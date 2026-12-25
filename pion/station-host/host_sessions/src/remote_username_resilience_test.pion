@@ -12,7 +12,25 @@ import "host_runtime"
 import "sql_db"
 import "station_sys"
 
-test "remote-username-resilience parity: RemoteMetaSurface reuses NameBook, degrades to None on PeerGone without negative caching, and caches hits on recovery" {
+// `job` looked up with `ask` answering in place of its station.
+fn run_remote_meta_lookup_job_with(
+  job : RemoteMetaLookupJob,
+  ask : (String, base_codec::Json) -> Result[base_codec::Json, String],
+  now_ms : Int64 = host_shim::wall_ms(),
+) -> Unit {
+  let mut rpc_ok = false
+  let wrapped_ask = fn(st : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+    match ask(st, req) {
+      Ok(v) => { rpc_ok = true; Ok(v) }
+      Err(e) => Err(e)
+    }
+  }
+  let got = remote_connect_meta_lookup_with(job.data, job.ws, job.connect, job.op, job.arg, wrapped_ask, expected_gen=Some(job.gen))
+  remote_meta_settle(job, got, rpc_ok, now_ms)
+}
+
+test "remote-username-resilience parity: RemoteMetaSurface reuses NameBook, degrades to None on PeerGone without negative caching, and caches hits on recovery" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("remote-username-resilience")
   let connect_id = "feishu1@st-origin"
   let book_json = base_codec::json_obj([
@@ -196,7 +214,8 @@ test "remote-username-resilience parity: card choices and author helper fall bac
   db.close()
 }
 
-test "remote-username-resilience parity: live WaitPool async userName plane lookup off sessions actor" {
+test "remote-username-resilience parity: live WaitPool async userName plane lookup off sessions actor" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("remote-username-waitpool")
   let connect_id = "feishu1@st-origin"
   let session_key = "feishu1@st-origin:oc_1:om_1"
@@ -294,7 +313,7 @@ test "remote-username-resilience parity: live WaitPool async userName plane look
     Ok(Some(Job::RemoteMetaLookup(j))) => j
     _ => panic("expected third queued RemoteMetaLookup job")
   }
-  run_remote_meta_lookup_job(job3)
+  run_remote_meta_lookup_job(w, job3, pool.forwards)
   match box.try_recv() {
     Ok(Some(_)) => ()
     _ => panic("expected wake on cancelled plane lookup")
@@ -307,7 +326,8 @@ test "remote-username-resilience parity: live WaitPool async userName plane look
   db.close()
 }
 
-test "remote-username-resilience parity: pending_turns batch with two untold choices by same viewer does not loop on PeerGone, checks route gen, and never blocks full mailbox" {
+test "remote-username-resilience parity: pending_turns batch with two untold choices by same viewer does not loop on PeerGone, checks route gen, and never blocks full mailbox" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("remote-username-batch-loop")
   let connect_id = "feishu1@st-origin"
   let session_key = "feishu1@st-origin:oc_1:om_1"
@@ -456,7 +476,8 @@ test "remote-username-resilience parity: pending_turns batch with two untold cho
   db.close()
 }
 
-test "remote-username-resilience parity: live deliver_pending_with resolves migrated non-@ connect via WaitPool and delivers resolved prompt" {
+test "remote-username-resilience parity: live deliver_pending_with resolves migrated non-@ connect via WaitPool and delivers resolved prompt" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("remote-username-deliver-pending")
   // Migrated connect ID without '@' (created locally, moved to another holder)
   let connect_id = "migrated-feishu-1"
@@ -518,10 +539,12 @@ test "remote-username-resilience parity: live deliver_pending_with resolves migr
   let input_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
   let input_box = match input_r { Ok(b) => b; Err(e) => panic(e) }
   owner.active.set(session_key, Running::{
+    queue: steer_queue(),
     progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cc", prompt: "",
     steerable: true, input: input_box, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "t-1", thread_id: 9L, trigger_ts: "om_9", opening: false,
     direct_ack: 0,
+    compact: false,
   })
   remote_meta_bind_runtime(dir, pool, Some(plane))
 
@@ -702,7 +725,8 @@ test "remote-username-resilience parity: live deliver_pending_with resolves migr
   db.close()
 }
 
-test "remote-username-resilience parity: cross-call REMOTE_META_CACHES and RemoteMetaLookupJob cover userEmail, userOf, and channelName" {
+test "remote-username-resilience parity: cross-call REMOTE_META_CACHES and RemoteMetaLookupJob cover userEmail, userOf, and channelName" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("remote-meta-all-ops")
   let connect_id = "feishu-allops@st-origin"
   remote_meta_invalidate(connect_id)

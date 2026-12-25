@@ -28,26 +28,18 @@ test "parity(egress): trace says country and data centre; no country, nothing" {
 }
 
 test "parity(egress): a look that fails keeps what the last one saw" {
-  let step = AtomicInt::new(0)
-  let look = EgressLook::new(fn(_ : Int) -> Result[String, String] {
-    let cur = step.load()
-    if cur == 0 { Ok(EG_TRACE) }
-    else if cur == 1 { Err("offline") }
-    else { Ok("loc=HK\ncolo=HKG\n") }
-  })
+  let look = EgressLook::from_replies([Ok(EG_TRACE), Err("offline"), Ok("loc=HK\ncolo=HKG\n")])
   eg_assert(look.now() is None, "initially None")
   look.look(-1)
   match look.now() {
     Some(eg) => eg_assert(eg.country == "US" && eg.colo == Some("SEA"), "first look US/SEA")
     None => panic("expected US/SEA")
   }
-  step.store(1)
   look.look(-1)
   match look.now() {
     Some(eg) => eg_assert(eg.country == "US" && eg.colo == Some("SEA"), "error retains US/SEA")
     None => panic("expected retained US/SEA")
   }
-  step.store(2)
   look.look(-1)
   match look.now() {
     Some(eg) => eg_assert(eg.country == "HK" && eg.colo == Some("HKG"), "updated to HK/HKG")
@@ -56,10 +48,7 @@ test "parity(egress): a look that fails keeps what the last one saw" {
 }
 
 test "parity(egress): host sample says where it leaves once known, and nothing before" {
-  let has_egress = AtomicInt::new(0)
-  let look = EgressLook::new(fn(_ : Int) -> Result[String, String] {
-    if has_egress.load() == 0 { Err("none yet") } else { Ok("loc=CN\ncolo=SHA\n") }
-  })
+  let look = EgressLook::from_replies([Ok("loc=CN\ncolo=SHA\n")])
   let gpus = GpuSampleCache::new()
   let host = HostSampleCache::new(gpus)
   let info_str = "{\"hostname\":\"h\",\"checkedAt\":1}"
@@ -68,7 +57,6 @@ test "parity(egress): host sample says where it leaves once known, and nothing b
   let first = host_sample_attach(host.await_info(s1), base_codec::json_null(), look.now())
   eg_assert(base_codec::json_get(first, "egress") is None, "no egress field before known")
 
-  has_egress.store(1)
   look.look(-1)
   // Cached machine reading is kept 10s, while egress reflects current EgressLook::now().
   let s2 = host.begin_info(2000L)

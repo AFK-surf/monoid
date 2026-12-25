@@ -12,7 +12,7 @@ import { log } from "../ops/log.ts";
 import { Browser } from "../browser/service.ts";
 import { Agents } from "../sessions/agents.ts";
 import { sender, senderTitleIfReady } from "../sessions/messages.ts";
-import { seenDevicesOf } from "../cloud/state.ts";
+import { personChainsOf, seenDevicesOf } from "../cloud/state.ts";
 import { ControlPlane, Events, Parts, Paths, Previous, Readers, Store } from "../services.ts";
 import { vaultTools } from "./tool.ts";
 import { SignIns } from "./signin.ts";
@@ -22,7 +22,8 @@ import { ofSites } from "../browser/signins.ts";
 import { plainStore, shown } from "./plain.ts";
 import { Secrets } from "./secrets.ts";
 import { vaultStore } from "./store.ts";
-import { type BoxCert, certOk } from "./crypto.ts";
+import { type BoxCert, type VaultReset, certOk, vaultResetOk } from "./crypto.ts";
+import { handlePutVaultReset, registerResetLiveCleanup } from "./reset.ts";
 import type { LockState } from "../../../shared/lock.ts";
 import { vaultWriteGate } from "./write-gate.ts";
 
@@ -34,11 +35,18 @@ export const VaultLive = Layer.effectDiscard(
     const parts = yield* Parts;
     const plane = yield* ControlPlane;
     const cloud = plane.state;
-    const { hub, remote, cardOutcomes, pages } = yield* Agents;
+    const { hub, remote, cardOutcomes, stationBase } = yield* Agents;
     const previous = yield* Previous;
     const vaults = vaultStore(store.db, previous.pid === null);
     // (what the vault's lock where no safe mode is made of besides the person logs: cloud/vault-lock.ts)
-    const held = { version: () => vaults.version(), vaults: (w: string) => vaults.vaults(w), boxes: (w: string) => vaults.boxes(w), certOk: (l: LockState, c: BoxCert) => certOk(l, c) === null };
+    const held = {
+      version: () => vaults.version(),
+      vaults: (w: string) => vaults.vaults(w),
+      boxes: (w: string) => vaults.boxes(w),
+      resets: (w: string) => vaults.resets(w),
+      certOk: (l: LockState, c: BoxCert) => certOk(l, c) === null,
+      resetOk: (l: LockState, r: VaultReset) => vaultResetOk(l, r) === null,
+    };
     // The lock a workspace's vault goes by (Cloud `vaultLock`): its lock in force where it is in security mode, else its
     // members' own locks; the home workspace's by null. A member who asks (`viewer`) is known by it from then on.
     const lock = (ws: string | null, viewer?: { workspace: string; sub: string; email: string; role?: string }) => {
@@ -55,10 +63,11 @@ export const VaultLive = Layer.effectDiscard(
       }
     });
     yield* Effect.addFinalizer(() => Effect.sync(() => writes.close()));
+    const plain = plainStore(store.db, () => seenDevicesOf(cloud).accounts());
     const browsers = yield* Browser;
     // The vault's secrets, asked for by agents and granted from the members' apps.
     const secrets = new Secrets({
-      db: store.db, vaults, plain: plainStore(store.db), hub, cardOutcomes, data, home: () => cloud.home(), lock, now: () => wall.now(),
+      db: store.db, vaults, plain, hub, cardOutcomes, data, home: () => cloud.home(), lock, personChains: () => [...personChainsOf(cloud).every()], now: () => wall.now(),
       title: (session) => sender(hub, session)[0] ?? null,
       titleIfReady: (session) => senderTitleIfReady(hub, session),
       // Commands with a secret on another station of the workspace ( 在另一台 station 上用).
@@ -78,6 +87,15 @@ export const VaultLive = Layer.effectDiscard(
         revokeSignIn: (session, request) => browsers.revokeSignIn(session, request),
         reconcileSignIns: (isActive) => browsers.reconcileSignIns(isActive),
       },
+      station: () => cloud.state?.station ?? null,
+    });
+    // (nothing of a grant goes with it: who may see them reads GET vault/grants again)
+    secrets.onGrantsChanged((ws) => events.tell("vault-grants-changed", {}, `vault-grants-changed\0${ws}`, { workspace: ws }));
+    registerResetLiveCleanup(store.db, {
+      beginReset: (ws, sub, gen) => secrets.beginReset(ws, sub, gen),
+      endReset: (ws, sub, prev) => secrets.endReset(ws, sub, prev),
+      applyResetCleanup: (ws, sub, cancelled, owners) => secrets.applyResetCleanup(ws, sub, cancelled, owners),
+      requestOwners: (ws) => secrets.requestOwners(ws),
     });
     const offCloud = cloud.listen(() => secrets.recheck());
     yield* Effect.addFinalizer(() => Effect.sync(() => offCloud()));
@@ -95,9 +113,9 @@ export const VaultLive = Layer.effectDiscard(
       db: store.db, hub, cardOutcomes, now: () => wall.now(), after: (ms, f) => wall.after(ms, f),
       backfill: { previousGone: previous.exited, priority: store.backfillPriority },
       workspace: (session) => store.sessionWs(session) ?? cloud.home(),
-      screenLink: (tab) => {
-        const s = pages();
-        return s ? `${s.origin}/w/${s.workspace}/s/${s.station}/screen/${encodeURIComponent(`browser:${tab}`)}` : null;
+      screenLink: (tab, session) => {
+        const base = stationBase(session);
+        return base ? `${base}/screen/${encodeURIComponent(`browser:${tab}`)}` : null;
       },
       browser: {
         tabs: (session) => browsers.tabs(session),
@@ -134,12 +152,12 @@ export const VaultLive = Layer.effectDiscard(
     });
     yield* Effect.addFinalizer(() => Effect.promise(() => signIns.close()));
     secrets.listen((r) => signIns.heard(r));
-    secrets.onPlainWritten((i) => events.tell("vault-plain", shown(i), `vault-plain\0${i.id}`, { workspace: i.ws, email: i.owner }));
+    secrets.onPlainWritten((i) => events.tell("vault-plain", shown(i), `vault-plain\0${i.id}`, plain.accounts.to(i.ws, i.owner)));
     // The grants, the boxes of requests waiting and the secrets to keep, only in memory: over to the next process at a
     // handover (an update), so no agent asks again.
     parts.carry("vault", () => secrets.carried(), (what) => {
       secrets.carry(what);
-      came();
+      came(true);
     });
     remote.bus.on("vault.", (peer, request, workspace) => secrets.heard(peer, workspace ?? cloud.home() ?? "", request));
     secrets.listen((r) => {
@@ -148,9 +166,14 @@ export const VaultLive = Layer.effectDiscard(
     });
     events.follow({ inVault: (viewer, vault) => secrets.inVault(viewer, vault) });
     // Once nothing more comes, the requests still waiting whose boxes did not come (a restart) get new ones.
-    function came() {
+    function came(carried: boolean) {
       if (!coming) return;
+      try { secrets.finishHandover(carried); }
+      catch (e) { log.warn("vault", "could not record startup", { error: (e as Error).message }); }
       coming = false;
+      // Whose each plain library kept from before is, said once, early: what tells it says less later.
+      try { plain.accounts.settle(); }
+      catch (e) { log.warn("vault", "whose the plain libraries are could not be kept: tried again as each is asked for", { error: (e as Error).message }); }
       secrets.reboxed();
       // Reconcile persisted browser sign-ins against the live keeper (handover carry or crash-restart) before
       // publishing resumed tabs and re-injecting passkeys for still-active grants.
@@ -158,7 +181,7 @@ export const VaultLive = Layer.effectDiscard(
         .catch((e) => log.warn("vault", "browser sign-in reconciliation failed", { error: (e as Error).message }))
         .finally(() => browsers.passkeysAgain());
     }
-    void previous.gone.then(came, came);
+    void previous.gone.then(() => came(false), () => came(false));
     parts.routes([
       ...vaultRoutes({
         vaults,
@@ -166,6 +189,20 @@ export const VaultLive = Layer.effectDiscard(
         chains: (ws) => cloud.vaultChains(ws, held),
         ownChains: (ws, sub) => cloud.vaultOwnChains(ws, sub),
         chainPaths: (ws) => cloud.vaultChainPaths(ws, held),
+        safeRoots: (ws) => cloud.vaultSafeRoots(ws),
+        resets: (ws, sub) => vaults.resets(ws, sub),
+        putReset: (viewer, rawBody) => handlePutVaultReset({
+          db: store.db,
+          vaults,
+          cloud,
+          now: () => wall.now(),
+          beginReset: (ws, sub, gen) => secrets.beginReset(ws, sub, gen),
+          endReset: (ws, sub, prev) => secrets.endReset(ws, sub, prev),
+          applyResetCleanup: (ws, sub, cancelled, owners) => secrets.applyResetCleanup(ws, sub, cancelled, owners),
+          requestOwners: (ws) => secrets.requestOwners(ws),
+          tellReset: (rec, hash) => events.tell("vault-reset", { ...rec, hash }, `vault-reset\0${rec.ws}\0${rec.sub}\0${rec.gen}`, { workspace: rec.ws, subs: [rec.sub] }),
+          tellGrantsChanged: (ws) => events.tell("vault-grants-changed", {}, `vault-grants-changed\0${ws}`, { workspace: ws }),
+        }, viewer, rawBody, held),
         events,
         beforeWrite: () => writes.wait(),
         boxed: (l, cert) => secrets.boxed(l, cert),

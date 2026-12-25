@@ -47,7 +47,7 @@ pub fn shortcuts_node(v : view::View, core : settings::Core, on_back~ : () -> Un
   // (what this page records, while it is the one that does: another made of the same page its own)
   keys_recorders.v += 1
   let me = keys_recorders.v
-  let win_id = ui::current_window_id()
+  let win_id = ui::reactive_window_id()
   let prefs = fn() { (core.topic)("prefs", collections::ordered_map_new()).get().value }
   // (whether an action's keys are changed here: the desktop app's alone, the core's `changeable`; in a browser, or
   // with a keyboard on a tablet or a phone, they are said and how a message is sent is chosen)
@@ -259,6 +259,10 @@ pub fn shortcuts_node(v : view::View, core : settings::Core, on_back~ : () -> Un
 fn shortcuts_search_node(parent : view::View, query : ui::Field, cleared : () -> Unit, searching : () -> Bool, stop : () -> Unit, press : () -> Unit) -> Unit {
   parent.box(fn(page) {
     sf::style_node(page, fn() { shortcuts_search_page() }, loc="src/sfpages/shortcuts.pion@stillfail")
+    // (narrow, what sending does is said right over it: a group's room between the two)
+    if sf::look_node(parent) is .Narrow {
+      page.margin(.Is((0.0, ui::Space::S3.px(), 0.0, 0.0)), loc="src/sfpages/shortcuts.pion@stillfail") |> ignore
+    }
     page.box(fn(f) {
       // (the row's room but the key's, as narrow as that leaves it)
       f.grow(.Is(1.0), loc="src/sfpages/shortcuts.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/shortcuts.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/shortcuts.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/shortcuts.pion@stillfail") |> ignore

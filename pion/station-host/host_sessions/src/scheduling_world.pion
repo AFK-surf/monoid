@@ -29,7 +29,7 @@ fn sched_target(row : base_codec::Json, inflight : Int = 0) -> base_codec::Json 
 // Which stations may run on a profile, as pion/sched says it (`shareScope`): a copy lent here, this station; one this
 // station shares by a `share.selector`, what the share that lends it reads of the selector
 // (`host_upkeep::share_selector_scope`: no station where it is no selector); another one this station shares (host_upkeep share.pion `allow_for`), with `allowAuto` the stations that
-// take chats assigned automatically (`auto`: full ones that said `acceptAutoChats`) and those `allow` names, else those
+// are on the whitelist (`auto`: full ones with its label, or from before that said `acceptAutoChats`) and those `allow` names, else those
 // `allow` names, else (`allow` null) every one; else its host alone. (pion/sched's own `auto` means a pool of the
 // policy's, which may not be the whitelist: the whitelist is said by name.)
 fn sched_share_scope(p : base_codec::Json, here : String, auto : Array[String]) -> base_codec::Json {
@@ -75,7 +75,8 @@ fn station_sessions_full(cfg : base_codec::Json, active : Int) -> Option[String]
 // one its host said (`sourceProfileId`), else its own.
 fn sched_account(p : base_codec::Json, here : String, auto : Array[String]) -> base_codec::Json { base_codec::json_obj(sched_account_fields(p,here,auto)) }
 
-fn sched_account_fields(p : base_codec::Json, here : String, auto : Array[String]) -> Array[(String,base_codec::Json)] {
+fn sched_account_fields(entry : base_codec::Json, here : String, auto : Array[String]) -> Array[(String,base_codec::Json)] {
+  let p = host_upkeep::pool_run_profile(entry)
   let id = field(p,"id")
   let share = prop(p,"share")
   let borrowed = prop(share,"borrowed") is Bool(true)
@@ -110,12 +111,15 @@ fn sched_account_fields(p : base_codec::Json, here : String, auto : Array[String
 // station is judged by what it tells the others of itself; none given, every enabled profile of the workspace, with
 // nothing said of its sessions.
 fn sched_world_input(rows : Array[base_codec::Json], cfg : base_codec::Json, here : String, ws : String, home : Option[String], usable : Option[Array[UsableAccount]] = None) -> base_codec::Json {
-  // (the stations that take chats assigned automatically: what a profile shared with `allowAuto` reaches by name)
+  // (the stations on the workspace's whitelist: what a profile shared with `allowAuto` reaches by name; one that reads
+  // selectors (`shareSelector`) by its label alone, as host_upkeep share_serve.pion reads its `describe`, one from
+  // before by `acceptAutoChats`)
   let auto : Array[String] = []
   for row in rows {
     let id = field(row,"id")
     let rig = field(row,"mode") == "tasks" || !(prop(row,"rig") is Null)
-    if id != "" && !id.starts_with("sandbox:") && !rig && prop(row,"acceptAutoChats") is Bool(true) { auto.push(id) }
+    let listed = if prop(row,"shareSelector") is Bool(true) { host_upkeep::on_whitelist(prop(row,"scheduling")) } else { prop(row,"acceptAutoChats") is Bool(true) }
+    if id != "" && !id.starts_with("sandbox:") && !rig && listed { auto.push(id) }
   }
   let accounts : Array[base_codec::Json] = []
   match usable {
@@ -130,6 +134,8 @@ fn sched_world_input(rows : Array[base_codec::Json], cfg : base_codec::Json, her
         match a.models { Some(ms) => base_codec::json_obj_set(fields,"models",strs_json(ms)); None => fields_drop(fields,"models") }
         fields_drop(fields,"disabledModels")
         if a.disabled.length() > 0 { fields.push(("disabledModels",summary_models(a.disabled))) }
+        fields_drop(fields,"ultrafastModels")
+        if a.ultrafast.length() > 0 { fields.push(("ultrafastModels",summary_models(a.ultrafast))) }
         let health : Array[(String,base_codec::Json)] = [("globalActiveSessions",base_codec::json_int(a.active))]
         match a.cap { Some(cap) if cap > 0 => health.push(("maxConcurrentSessions",base_codec::json_int(cap))); _ => () }
         for kv in a.circuit.fields() { health.push(kv) }
@@ -146,7 +152,10 @@ fn sched_world_input(rows : Array[base_codec::Json], cfg : base_codec::Json, her
           if allowed.length() == 0 { continue }
           let named = live_catalog_of(profile, base_codec::json_null()).models
           // Without a stored check, a discovery-only account can name only its explicit approvals.
-          let runs = if named.length() == 0 { allowed } else { named }
+          // (none turned off here for a pool account: `profile_model_disabled_for`, as the pick reads it)
+          let runs : Array[String] = []
+          for m in if named.length() == 0 { allowed } else { named } { if !station_drivers::profile_model_disabled_for(profile, "", m) { runs.push(m) } }
+          if runs.length() == 0 { continue }
           let fields = sched_account_fields(p,here,auto)
           base_codec::json_obj_set(fields,"models",strs_json(runs))
           fields_drop(fields,"disabledModels")

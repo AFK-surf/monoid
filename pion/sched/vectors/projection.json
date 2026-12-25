@@ -16503,6 +16503,130 @@
         ],
         "accounts": []
       }
+    },
+    {
+      "id": "ultrafast-models-sorted",
+      "description": "A bucket names each Ultrafast model once in order.",
+      "input": {
+        "stations": [
+          {
+            "id": "node-a",
+            "online": true,
+            "mode": "full",
+            "acceptAutoChats": true,
+            "scheduling": {
+              "accountSummary": [
+                {
+                  "runtime": "codex",
+                  "ultrafastModels": [
+                    "b",
+                    "a",
+                    "b"
+                  ],
+                  "usableCount": 1
+                }
+              ]
+            }
+          }
+        ],
+        "accounts": [],
+        "allowLegacyFallback": false
+      },
+      "assert": [
+        {
+          "path": "world.accounts.0.ultrafastModels.0",
+          "eq": "a"
+        },
+        {
+          "path": "world.accounts.0.ultrafastModels.1",
+          "eq": "b"
+        },
+        {
+          "path": "world.accounts.0.runtime",
+          "eq": "codex"
+        }
+      ],
+      "expectedWorld": {
+        "targets": [
+          {
+            "id": "node-a",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true
+          }
+        ],
+        "accounts": [
+          {
+            "id": "summary:node-a:0",
+            "profileId": "summary:node-a:0",
+            "runtime": "codex",
+            "billing": "prepaid",
+            "hostStationId": "node-a",
+            "shareScope": "host",
+            "summary": true,
+            "ultrafastModels": [
+              "a",
+              "b"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "ultrafast-models-empty",
+      "description": "An empty list says nothing about Ultrafast.",
+      "input": {
+        "stations": [
+          {
+            "id": "node-a",
+            "online": true,
+            "mode": "full",
+            "acceptAutoChats": true,
+            "scheduling": {
+              "accountSummary": [
+                {
+                  "runtime": "codex",
+                  "ultrafastModels": [],
+                  "usableCount": 1
+                }
+              ]
+            }
+          }
+        ],
+        "accounts": [],
+        "allowLegacyFallback": false
+      },
+      "assert": [
+        {
+          "path": "world.accounts.0.ultrafastModels",
+          "count": 0
+        },
+        {
+          "path": "world.accounts.0.runtime",
+          "eq": "codex"
+        }
+      ],
+      "expectedWorld": {
+        "targets": [
+          {
+            "id": "node-a",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true
+          }
+        ],
+        "accounts": [
+          {
+            "id": "summary:node-a:0",
+            "profileId": "summary:node-a:0",
+            "runtime": "codex",
+            "billing": "prepaid",
+            "hostStationId": "node-a",
+            "shareScope": "host",
+            "summary": true
+          }
+        ]
+      }
     }
   ]
 }

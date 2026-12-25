@@ -15,6 +15,8 @@ pub fn request_refusal_code(text : String) -> Option[base_codec::Json] {
   match text {
     "no such request to rename an item of a vault" | "no such request to delete an item of a vault" | "no such cross-workspace browse request" | "no such request to keep a secret in a vault" | "no such password request" => return vault_key("station.refused.request.gone")
     "the request changed while it was decided; try again" | "the request is already decided" => return vault_key("station.refused.request.changed")
+    "this station no longer holds the request's box (the host machine rebooted): ask again" | "the secret is gone (the host machine rebooted): the agent asks again" => return vault_key("station.refused.request.lostOnReboot")
+    "this station no longer holds the request's box (the station process restarted cold): ask again" | "the secret is gone (the station process restarted cold): the agent asks again" => return vault_key("station.refused.request.lostOnColdStart")
     "request expired" => return vault_key("station.refused.request.expired")
     "this station no longer holds the request's box (it restarted): ask again" | "the secret is gone (the station restarted): the agent asks again" => return vault_key("station.refused.request.lostOnRestart")
     "only the vault's members decide its requests" | "only the person it is kept for decides it" | "only the owner decides cross-workspace secret requests" | "only the requested person can approve this password request" | "only the requested person can deny this password request" | "only the owner can approve this describe" | "only the owner can approve this deletion" | "only the owner can deny this request" | "only the owner can decide" => return vault_key("station.refused.request.notYours")
@@ -133,6 +135,8 @@ pub fn classified_texts() -> Array[String] {
     "no such request to rename an item of a vault", "no such request to delete an item of a vault",
     "no such cross-workspace browse request", "no such request to keep a secret in a vault",
     "no such password request", "the request changed while it was decided; try again", "the request is already decided",
+    "this station no longer holds the request's box (the host machine rebooted): ask again", "the secret is gone (the host machine rebooted): the agent asks again",
+    "this station no longer holds the request's box (the station process restarted cold): ask again", "the secret is gone (the station process restarted cold): the agent asks again",
     "request expired", "this station no longer holds the request's box (it restarted): ask again",
     "the secret is gone (the station restarted): the agent asks again", "only the vault's members decide its requests",
     "only the person it is kept for decides it", "only the owner decides cross-workspace secret requests",

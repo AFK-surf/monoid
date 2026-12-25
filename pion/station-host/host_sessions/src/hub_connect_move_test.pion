@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_upkeep"
 import "sql_db"
@@ -58,7 +59,8 @@ test "hub_move_export normalizes legacy mode, bind, allowlist, and settings" {
   debug_assert(field(prop(fimp, "tenant"), "name") == "Example Org", "feishu tenant name round-trips")
 }
 
-test "hub_move_routes sanitizes station tokens and collapses single-session routes" {
+test "hub_move_routes sanitizes station tokens and collapses single-session routes" (w : World) {
+  station_sys::set_world(w)
   let data = rc_test_dir("hub-routes")
   let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(db.exec("CREATE TABLE threads (id TEXT PRIMARY KEY, channel TEXT, thread_ts TEXT); CREATE TABLE thread_sessions (connect TEXT, thread TEXT); CREATE TABLE connect_threads (connect TEXT, channel TEXT, thread_ts TEXT, station TEXT);").is_ok(), "ddl")
@@ -88,7 +90,8 @@ test "hub_move_routes sanitizes station tokens and collapses single-session rout
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "remote_connect_moved records and reverts Hub alias and enforces workspace/id guards" {
+test "remote_connect_moved records and reverts Hub alias and enforces workspace/id guards" (w : World) {
+  station_sys::set_world(w)
   let data = rc_test_dir("hub-moved-alias")
   let local = "gemini-monoid@origin-1"
   let hub_id = hub_connect_id_for(local)
@@ -121,7 +124,8 @@ test "remote_connect_moved records and reverts Hub alias and enforces workspace/
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "handle_connect_event_db self-heals legacy peer remote connects for Hub events" {
+test "handle_connect_event_db self-heals legacy peer remote connects for Hub events" (w : World) {
+  station_sys::set_world(w)
   let data = rc_test_dir("hub-self-heal")
   let db = rc_test_db()
   let moved_local = "gemini-monoid@origin-1"

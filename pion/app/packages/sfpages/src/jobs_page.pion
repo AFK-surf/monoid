@@ -4,19 +4,22 @@ import "settings"
 import "sf"
 import "sfbase"
 import "signals"
+import "ui"
 import "utf16"
 import "view"
 
 // 后台任务: every job, watch and web service running on the workspace's stations, however long each has been up (the
 // core's `longJobs` with `every`: what 待处理 shows of them is only those up an hour, and never a watch, so a
-// stillfail-cron watch had no place to be seen or stopped). Each group under its heading (the core's: 网页服务, 定时监控,
-// 后台任务, then simulators, terminals and views left up long), the viewer's own first and the others' after under
-// 其他运行中 · N; each row its dot, its name, where it is and how long it has been up, its stop (gone at once, back where
-// it could not be done), and pressed, its chat, where its log is.
+// stillfail-cron watch had no place to be seen or stopped). By the chats they run for, as the sidebar foot's 运行中 list
+// (job_chats.pion): a card a chat, its head the chat (its title, pressed opening it; where it runs, whether its agent
+// is at work or it is archived; 全部停止 where its jobs stop together), a row each of its jobs under it (its dot, its
+// name, what it last said; at its end how long it has been up beside its stop, gone at once, back where it could not
+// be done; pressed, where it is); what runs for no chat on a card of its own, 独立运行, last. The viewer's own first and
+// the others' after under 其他运行中, never mixed.
 
 ///|
 fn jobs_page_asked(ws : String) -> collections::OrderedMap[String, codec::Json] {
-  ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws)), ("every", codec::Json::True)]; collections::ordered_map_from_array(pairs) })
+  sfbase::long_jobs_every_asked(ws)
 }
 
 ///|
@@ -26,45 +29,33 @@ fn jobs_page_key(job : Option[codec::Json]) -> String {
 }
 
 ///|
-/// Its line under its name: where it is, then how long it has been up.
-fn jobs_page_where(job : Option[codec::Json]) -> String {
-  settings::join([settings::text(job, "whereText"), settings::text(job, "age")], " · ")
-}
-
-///|
 /// The workspace's background jobs as a settings page (`.Jobs`).
-pub fn jobs_page_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
+pub fn jobs_page_node(v : view::View, core : settings::Core, here : () -> settings::Here, src? : sfbase::Source, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
   let topic = fn() { (core.topic)("longJobs", jobs_page_asked(here().workspace)).get() }
   // (those stopped here: left out at once, back where the stop could not be done)
   let gone : signals::Signal[Array[String]] = signals::signal([])
-  // (a group's count, its head's ` · N`, said again of what is left: sfdesk's open_jobs_groups)
   let groups_of = fn(of : String) -> Array[codec::Json] {
     let out : Array[codec::Json] = []
     let stopped = gone.get()
     for g in settings::items(topic().value, of) {
-      let all = settings::items(Some(g), "jobs")
-      let left = collections::arr_filter(all, fn(j) { !stopped.contains(jobs_page_key(Some(j))) })
+      let left = collections::arr_filter(settings::items(Some(g), "jobs"), fn(j) { !stopped.contains(jobs_page_key(Some(j))) })
       if left.length() > 0 {
-        let head = jobs_page_recount(settings::text(Some(g), "head"), all.length(), left.length())
-        out.push(codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(of + "/" + settings::text(Some(g), "key"))), ("head", codec::Json::String(head)), ("jobs", codec::Json::Array(left))])))
+        out.push(codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(settings::text(Some(g), "key"))), ("jobs", codec::Json::Array(left))])))
       }
     }
     out
   }
-  let own = fn() { groups_of("groups") }
-  let others = fn() { groups_of("otherGroups") }
+  // (whose are listed: all, the viewer's own or the others'; chosen over the list where the others' are any)
+  let whose : signals::Signal[String] = signals::signal("all")
+  let own_all = signals::computed(fn(_) { job_chats(groups_of("groups")) }, same=fn(a, b) { a == b }, loc="src/sfpages/jobs_page.pion@stillfail")
+  let others_all = signals::computed(fn(_) { job_chats(groups_of("otherGroups")) }, same=fn(a, b) { a == b }, loc="src/sfpages/jobs_page.pion@stillfail")
+  let count_of = fn(chats : Array[JobChat]) { collections::arr_fold(chats, 0, fn(n, c) { n + c.jobs.length() }) }
+  let any_others = fn() { count_of(others_all.get()) > 0 }
+  let own = fn() { if whose.get() == "others" && any_others() { [] } else { own_all.get() } }
+  let others = fn() { if whose.get() == "mine" && any_others() { [] } else { others_all.get() } }
   let read = fn() { topic().value is Some(_) }
   let failed = fn() { !read() && topic().error is Some(_) }
-  // (the others' fold: the core's words while they count all it sent, else said again of those left)
-  let others_text = fn() {
-    let n = collections::arr_fold(others(), 0, fn(n, g) { n + settings::items(Some(g), "jobs").length() })
-    let value = topic().value
-    if settings::number(value, "otherCount").to_int() == n && settings::text(value, "otherText") != "" {
-      settings::text(value, "otherText")
-    } else {
-      sf::t("web-main.jobs.others", args=[("n", n.to_string())])
-    }
-  }
+  let others_n = fn() { count_of(others()).to_string() }
   let stop = fn(job : Option[codec::Json]) {
     let key = jobs_page_key(job)
     let (call, params, _) = sfbase::long_stop(settings::text(job, "station"), job)
@@ -73,45 +64,34 @@ pub fn jobs_page_node(v : view::View, core : settings::Core, here : () -> settin
       gone.set(collections::arr_filter(gone.untracked(), fn(k) { k != key }))
     })
   }
-  let jobs_of = fn(slot : view::View, list : () -> Array[codec::Json]) {
-    sf::group_node(slot, fn(rows) {
-      rows.each(list, fn(j) { jobs_page_key(Some(j)) }, fn(row, j) {
-        let jv = fn() { Some(j.get()) }
-        let stopping = fn() {
-          let (call, _, on) = sfbase::long_stop(settings::text(jv(), "station"), jv())
-          settings::is_doing(core, [call], on)
-        }
-        let body = fn(r : sf::RowScope) {
-          // (on its title's first line, across that line's middle, not the row's first line box's: a dot is no icon)
-          r.lead(icon_line=true, lines_from_lead=true, fn(l) {
-            sf::state_dot_node(l, size=job_dot_across, breathes=true, fn() { job_dot_tone(settings::text(jv(), "tone")) }, loc="src/sfpages/jobs_page.pion@stillfail")
-          })
-          r.title(cut=true)
-          r.note(fn() { jobs_page_where(jv()) }, cut=true)
-          r.tail(fn(t) {
-            sf::button_node(t, fn() {
-              match settings::text(settings::field(jv(), "stop"), "word") {
-                "" => sf::t("web-main.jobs.stop")
-                w => w
-              }
-            }, fn() { stop(signals::untracked(jv)) }, tone=.Ghost, busy=stopping, loc="src/sfpages/jobs_page.pion@stillfail")
-            |> ignore
-          })
-        }
-        row.pick(fn() { jobs_page_goes(jv()) }, fn(rp, goes) {
-          if goes {
-            sf::row_box_node(rp, fn() { settings::text(jv(), "name") }, press=fn() { jobs_page_go(core, signals::untracked(jv)) }, body, loc="src/sfpages/jobs_page.pion@stillfail")
-          } else {
-            sf::row_box_node(rp, fn() { settings::text(jv(), "name") }, body, loc="src/sfpages/jobs_page.pion@stillfail")
-          }
-        }, loc="src/sfpages/jobs_page.pion@stillfail")
-      }, loc="src/sfpages/jobs_page.pion@stillfail")
-    }, loc="src/sfpages/jobs_page.pion@stillfail")
+  // (a chat's jobs stopped together: each as its own stop is, those already stopping left as they are)
+  let stop_all = fn(jobs : Array[codec::Json]) {
+    for j in jobs {
+      let jv = Some(j)
+      let (call, _, on) = sfbase::long_stop(settings::text(jv, "station"), jv)
+      if !gone.untracked().contains(jobs_page_key(jv)) && !settings::is_doing(core, [call], on) {
+        stop(jv)
+      }
+    }
   }
-  sf::page_node(v, fn() { sf::t("web-pages.jobs.title") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.jobs.lead") }, fn() { ["jobs"] }, fn(b, _) {
-    b.show(fn() { !read() && !failed() }, fn(w) { sf::wait_line_node(w, fn() { sf::t("common.reading") }) |> ignore }, loc="src/sfpages/jobs_page.pion@stillfail")
-    b.show(failed, fn(n) {
-      sf::page_empty_room_node(n, fn(e) {
+  // (the page's list a block a heading, a chat's head or a job's row, each a piece of its chat's card: made only as it
+  // comes into view, a block given to another chat or job as one goes and another comes, so a workspace's hundred jobs
+  // open and scroll as ten do)
+  let model = signals::computed(fn(_) { jobs_page_model(read(), failed(), own(), others(), count_of(own_all.get()) + count_of(others_all.get()) > 0) }, same=fn(a, b) { a == b }, loc="src/sfpages/jobs_page.pion@stillfail")
+  let rows_by = v.keyed_by(fn() { model.get().rows }, fn(p) { p.0 }, same=fn(a, b) { a == b })
+  let row_block = fn(b : view::View, kind : Int, key : () -> String) {
+    let (piece, value) = so_part_of(rows_by, key, codec::Json::Null)
+    if kind == 4 || kind == 5 {
+      jobs_page_chat_node(b, core, piece, fn() { Some(value()) }, kind == 4, stop_all)
+    } else {
+      jobs_page_row_node(b, core, src, piece, fn() { Some(value()) }, kind == 0, stop)
+    }
+  }
+  sf::page_node(v, fn() { sf::t("web-pages.jobs.title") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.jobs.lead") }, fn() { model.get().keys }, reused=jobs_page_row_kind, make_reused=row_block, fn(b, key) {
+    match key {
+      "reading" => sf::wait_line_node(b, fn() { sf::t("common.reading") }) |> ignore
+      "failed" =>
+      sf::page_empty_room_node(b, fn(e) {
         sf::empty_state_node(e, "alert-circle", fn() {
           match topic().error {
             Some(err) => {
@@ -122,35 +102,379 @@ pub fn jobs_page_node(v : view::View, core : settings::Core, here : () -> settin
           }
         }, loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
       }, loc="src/sfpages/jobs_page.pion@stillfail")
-    }, loc="src/sfpages/jobs_page.pion@stillfail")
-    b.show(fn() { read() && own().is_empty() && others().is_empty() }, fn(n) {
-      sf::page_empty_room_node(n, fn(e) { sf::empty_state_node(e, "wait", fn() { sf::t("web-pages.jobs.none") }, loc="src/sfpages/jobs_page.pion@stillfail") |> ignore }, loc="src/sfpages/jobs_page.pion@stillfail")
-    }, loc="src/sfpages/jobs_page.pion@stillfail")
-    b.each(own, fn(g) { settings::text(Some(g), "key") }, fn(slot, g) {
-      sf::section_node(slot, fn() { settings::text(Some(g.get()), "head") }, fn(sec) { jobs_of(sec, fn() { settings::items(Some(g.get()), "jobs") }) }, loc="src/sfpages/jobs_page.pion@stillfail")
-    }, loc="src/sfpages/jobs_page.pion@stillfail")
-    // (the others' together under 其他运行中 · N, each of their groups headed in it: never mixed with the viewer's own)
-    b.show(fn() { !others().is_empty() }, fn(o) {
-      sf::section_node(o, others_text, fn(sec) {
-        sec.each(others, fn(g) { settings::text(Some(g), "key") }, fn(slot, g) {
-          sf::page_section_note_node(slot, fn() { settings::text(Some(g.get()), "head") }, loc="src/sfpages/jobs_page.pion@stillfail")
-          jobs_of(slot, fn() { settings::items(Some(g.get()), "jobs") })
-        }, loc="src/sfpages/jobs_page.pion@stillfail")
-      }, loc="src/sfpages/jobs_page.pion@stillfail")
-    }, loc="src/sfpages/jobs_page.pion@stillfail")
+      // (over the list: whose to list, how many of each; how many machines they run on, how many not doing well, how
+      // many archived chats still hold something up)
+      "bar" => jobs_page_bar_node(b, whose, fn() { count_of(own_all.get()) }, fn() { count_of(others_all.get()) }, fn() { collections::arr_concat(own(), others()) })
+      "none" =>
+      sf::page_empty_room_node(b, fn(e) { sf::empty_state_node(e, "wait", fn() { sf::t("web-pages.jobs.none") }, loc="src/sfpages/jobs_page.pion@stillfail") |> ignore }, loc="src/sfpages/jobs_page.pion@stillfail")
+      // (the others' together under 其他运行中 and how many, their chats' cards under it: never mixed with the
+      // viewer's own)
+      "others" => jobs_page_head_node(b, "", fn() { sf::t("web-main.jobs.othersHead") }, others_n)
+      k => row_block(b, jobs_page_row_kind(k).unwrap_or(0), fn() { k })
+    }
   })
 }
 
 ///|
-/// A group's head (`… · N` of `was`) said again of the `now` left; any other head as it is.
-fn jobs_page_recount(head : String, was : Int, now : Int) -> String {
-  let tail = " · " + was.to_string()
-  if was != now && head.ends_with(tail) {
-    utf16::exact_view(head, end=utf16::len(head) - utf16::len(tail)) + " · " + now.to_string()
-  } else {
-    head
+/// The page's list as blocks (jobs_page_node's): what it says while it reads, where it could not, or where none runs;
+/// else each of the viewer's own chats a card (its head `H/`, `A/` what runs for no chat's, then a row a job: `r/`, `R/` one that leads nowhere),
+/// then the others' heading and each of their chats a card. Each block the piece of its chat's card it is, and what
+/// it shows: a head its chat (jobs_page_chat_json), a row its job with what its chat says of it (`chatHost`, the
+/// station its chat runs on; `chatAlone`, of no chat).
+#derive(Eq)
+struct JobsPageModel {
+  keys : Array[String]
+  rows : Array[(String, sf::CardPiece, codec::Json)]
+}
+
+///|
+fn jobs_page_model(read : Bool, failed : Bool, own : Array[JobChat], others : Array[JobChat], any : Bool) -> JobsPageModel {
+  let keys : Array[String] = []
+  let rows : Array[(String, sf::CardPiece, codec::Json)] = []
+  if !read {
+    keys.push(if failed { "failed" } else { "reading" })
+    return JobsPageModel::{ keys, rows }
+  }
+  // (over the list while any runs, whose is listed or not)
+  if any {
+    keys.push("bar")
+  }
+  if own.is_empty() && others.is_empty() {
+    keys.push("none")
+    return JobsPageModel::{ keys, rows }
+  }
+  let card = fn(c : JobChat, of : String) {
+    // (a chat's head pressed opens it; the head of what runs for no chat a heading pressed by nothing, apart)
+    let head = if c.state is .Alone || c.session == "" { "A/" } else { "H/" }
+    let keyed : Array[(String, codec::Json)] = [(head + of + "/" + c.key, jobs_page_chat_json(c))]
+    for j in c.jobs {
+      // (one that leads nowhere apart: its block given only to another such, never made again as one that leads)
+      let at = if jobs_page_goes(Some(j)) { "r/" } else { "R/" }
+      let m = match j {
+        codec::Json::Object(o) => o.copy()
+        _ => collections::ordered_map_new()
+      }
+      m.set("chatHost", codec::Json::String(c.host))
+      m.set("chatAlone", if c.state is .Alone { codec::Json::True } else { codec::Json::False })
+      keyed.push((at + of + "/" + c.key + "|" + jobs_page_key(Some(j)), codec::Json::Object(m)))
+    }
+    for p in so_pieces(keyed) {
+      keys.push(p.0)
+      rows.push(p)
+    }
+  }
+  for c in own {
+    card(c, "m")
+  }
+  if !others.is_empty() {
+    keys.push("others")
+    for c in others {
+      card(c, "o")
+    }
+  }
+  JobsPageModel::{ keys, rows }
+}
+
+///|
+/// A chat as its head's block holds it: its title, state (job_chat_bucket's key), station's name, where it opens, how
+/// many run for it and those jobs (what 全部停止 stops).
+fn jobs_page_chat_json(c : JobChat) -> codec::Json {
+  let s = fn(x : String) { codec::Json::String(x) }
+  codec::Json::Object(collections::ordered_map_from_array([
+    ("title", s(c.title)),
+    ("state", s(job_chat_bucket(c.state))),
+    ("host", s(c.host)),
+    ("station", s(c.station)),
+    ("session", s(c.session)),
+    ("stopsAll", if job_chat_stops_all(c) { codec::Json::True } else { codec::Json::False }),
+    ("jobs", codec::Json::Array(c.jobs)),
+  ]))
+}
+
+///|
+/// A head's chat's state, of its block's (jobs_page_chat_json's).
+fn jobs_page_chat_state(v : Option[codec::Json]) -> JobChatState {
+  match settings::text(v, "state") {
+    "working" => .Working
+    "archived" => .Archived
+    "alone" => .Alone
+    _ => .Idle
   }
 }
+
+///|
+/// Which kind of block of the page's list is reused, by its key: a job's row that leads somewhere (`r/`) apart from one
+/// that leads nowhere (`R/`), a chat's head (`H/`) and the head of what runs for no chat (`A/`), each given only to another of its kind (a row made again as the
+/// other would make it whole again, as it scrolls); none, no such block.
+fn jobs_page_row_kind(key : String) -> Option[Int] {
+  if key.starts_with("r/") {
+    Some(0)
+  } else if key.starts_with("R/") {
+    Some(2)
+  } else if key.starts_with("H/") {
+    Some(4)
+  } else if key.starts_with("A/") {
+    Some(5)
+  } else {
+    Option::None
+  }
+}
+
+///|
+/// A group's heading over the pieces of its card, as section_node heads it: its kind's icon (`icon`, none where ""),
+/// its words and how many (`count`) close after them; narrow, only while it says something.
+fn jobs_page_head_node(b : view::View, icon : String, title : () -> String, count : () -> String) -> Unit {
+  let after = fn(e : view::View) { sf::words_node(e, count, fn() { jobs_page_count_words }, loc="src/sfpages/jobs_page.pion@stillfail") |> ignore }
+  let lead = fn(l : view::View) { sf::icon_node(l, icon, jobs_page_head_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore }
+  match sf::look_node(b) {
+    .Narrow =>
+    b.show(fn() { title() != "" }, fn(h) {
+      if icon != "" {
+        sf::heading_node(h, title, lead=lead, after=after, loc="src/sfpages/jobs_page.pion@stillfail")
+      } else {
+        sf::heading_node(h, title, after=after, loc="src/sfpages/jobs_page.pion@stillfail")
+      }
+    }, loc="src/sfpages/jobs_page.pion@stillfail")
+    _ =>
+    if icon != "" {
+      sf::section_heading_node(b, title, title_after=after, lead=lead, loc="src/sfpages/jobs_page.pion@stillfail")
+    } else {
+      sf::section_heading_node(b, title, title_after=after, loc="src/sfpages/jobs_page.pion@stillfail")
+    }
+  }
+}
+
+///|
+/// What is over the list (its `bar` block): where the others' are any, whose to list (all, the viewer's own, the
+/// others'), each with how many; at its end how many machines they run on, where any is not doing well (job_troubled)
+/// how many in amber, and where archived chats still hold something up how many, quiet.
+fn jobs_page_bar_node(b : view::View, whose : signals::Signal[String], own_n : () -> Int, others_n : () -> Int, chats : () -> Array[JobChat]) -> Unit {
+  let jobs = fn() {
+    let out : Array[codec::Json] = []
+    for c in chats() {
+      for j in c.jobs {
+        out.push(j)
+      }
+    }
+    out
+  }
+  let machines = fn() {
+    let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+    for j in jobs() {
+      let st = settings::text(Some(j), "station")
+      if st != "" {
+        seen.set(st, true)
+      }
+    }
+    seen.length()
+  }
+  let troubled = fn() { collections::arr_filter(jobs(), fn(j) { job_troubled(Some(j)) }).length() }
+  let archived = fn() { job_chats_in(chats(), .Archived) }
+  b.box(fn(row) {
+    row.row(.Is(true), loc="src/sfpages/jobs_page.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/jobs_page.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/jobs_page.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/jobs_page.pion@stillfail").padding(.Is((0.0, 0.0, 0.0, 16.0)), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
+    row.wraps(.Is(Some(8.0)), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
+    row.box(fn(chips) {
+      chips.row(.Is(true), loc="src/sfpages/jobs_page.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/jobs_page.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/jobs_page.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
+      chips.show(fn() { others_n() > 0 }, fn(c) {
+        c.row(.Is(true), loc="src/sfpages/jobs_page.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
+        for one in [("all", "web-main.jobs.all"), ("mine", "web-main.jobs.scope.mine"), ("others", "web-main.jobs.scope.others")] {
+          let (key, word) = one
+          sf::toggle_chip_node(c, fn() {
+            let n = match key {
+              "mine" => own_n()
+              "others" => others_n()
+              _ => own_n() + others_n()
+            }
+            sf::t(word) + " " + n.to_string()
+          }, fn() { whose.get() == key }, fn() { whose.set(key) }, loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
+        }
+      }, loc="src/sfpages/jobs_page.pion@stillfail")
+    }, loc="src/sfpages/jobs_page.pion@stillfail")
+    |> ignore
+    sf::words_node(row, fn() { sf::t("web-main.jobs.machines", args=[("n", machines().to_string())]) }, fn() { jobs_page_count_words }, loc="src/sfpages/jobs_page.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
+    row.show(fn() { troubled() > 0 }, fn(t) {
+      sf::words_node(t, fn() { sf::t("web-main.jobs.troubled", args=[("n", troubled().to_string())]) }, fn() { jobs_page_warn_words }, loc="src/sfpages/jobs_page.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
+    }, loc="src/sfpages/jobs_page.pion@stillfail")
+    row.show(fn() { archived() > 0 }, fn(t) {
+      sf::words_node(t, fn() { sf::t("web-main.jobs.archivedChats", args=[("n", archived().to_string())]) }, fn() { jobs_page_count_words }, loc="src/sfpages/jobs_page.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
+    }, loc="src/sfpages/jobs_page.pion@stillfail")
+  }, loc="src/sfpages/jobs_page.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// A chat's head, its card's top `piece`, read through `cv` (the chat its block is given now, jobs_page_chat_json's):
+/// its mark (a chat, an archived chat, a screen for what runs for no chat) where its jobs' dots' column starts, its title
+/// strong (the card's anchor); at its end the station it runs on (where the core names stations) and what it is doing
+/// (进行中 in green, 已归档), its words' end where its jobs' stops' words end; 全部停止 there instead where its jobs stop
+/// together (job_chat_stops_all). Pressed (`goes`), the chat opened; the jobs of no chat a head pressed by nothing, no
+/// ground under the hand, how many at its end.
+fn jobs_page_chat_node(b : view::View, core : settings::Core, piece : () -> sf::CardPiece, cv : () -> Option[codec::Json], goes : Bool, stop_all : (Array[codec::Json]) -> Unit) -> Unit {
+  b.grow(.Is(1.0), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
+  let state = fn() { jobs_page_chat_state(cv()) }
+  let stops_all = fn() { settings::flag(cv(), "stopsAll") }
+  let stopping = fn() {
+    collections::arr_iter(settings::items(cv(), "jobs")).any(fn(j) {
+      let (call, _, on) = sfbase::long_stop(settings::text(Some(j), "station"), Some(j))
+      settings::is_doing(core, [call], on)
+    })
+  }
+  let body = fn(r : sf::RowScope) {
+    r.lead(icon_line=true, lines_from_lead=true, fn(l) {
+      l.box(fn(m) {
+        m.width(.Is(Some(jobs_page_mark_w)), loc="src/sfpages/jobs_page.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/jobs_page.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
+        sf::icon_node(m, "chat", jobs_page_head_icon, .By(fn() { sf::theme().p.muted }), name_now=fn() { job_chat_icon(state()) }, loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
+      }, loc="src/sfpages/jobs_page.pion@stillfail")
+      |> ignore
+    })
+    r.title(tone=.RowStrong, cut=true)
+    r.tail(fn(t) {
+      t.row(.Is(true), loc="src/sfpages/jobs_page.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/jobs_page.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
+      // (where it runs and what it is doing, or how many where it is the jobs of no chat; their end where a stop's
+      // word ends, a button's padding in, where no button is at it)
+      t.box(fn(w) {
+        w.row(.Is(true), loc="src/sfpages/jobs_page.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/jobs_page.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/jobs_page.pion@stillfail").padding(.By(fn() { (0.0, 0.0, if stops_all() { 0.0 } else { sf::button_padx }, 0.0) }), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
+        w.show(fn() { !(state() is .Alone) && (!stops_all() || b.window_w() >= 360.0) && settings::text(cv(), "host") != "" }, fn(h) {
+          // (a station's name at most so wide, cut there: the chat's title the head's to keep)
+          h.max_width(.Is(Some(jobs_page_host_most)), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
+          sf::words_node(h, fn() { settings::text(cv(), "host") }, fn() { jobs_page_host_words }, loc="src/sfpages/jobs_page.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/jobs_page.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
+        }, loc="src/sfpages/jobs_page.pion@stillfail")
+        w.show(fn() { job_chat_state_said(state()).0 != "" }, fn(st) {
+          sf::words_node(st, fn() { job_chat_state_said(state()).0 }, fn() { jobs_page_state_words }, loc="src/sfpages/jobs_page.pion@stillfail")
+          .ink(.By(fn() { let p = sf::theme().p; if job_chat_state_said(state()).1 { p.green_ink } else { p.muted } }), loc="src/sfpages/jobs_page.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/jobs_page.pion@stillfail")
+        w.show(fn() { state() is .Alone }, fn(n) {
+          sf::words_node(n, fn() { settings::items(cv(), "jobs").length().to_string() }, fn() { jobs_page_count_words }, loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
+        }, loc="src/sfpages/jobs_page.pion@stillfail")
+      }, loc="src/sfpages/jobs_page.pion@stillfail")
+      |> ignore
+      t.show(stops_all, fn(k) {
+        sf::button_node(k, fn() { sf::t("web-main.jobs.stopAll") }, fn() { stop_all(settings::items(signals::untracked(cv), "jobs")) }, tone=.Ghost, busy=stopping, loc="src/sfpages/jobs_page.pion@stillfail")
+        // (read out by its chat's title: each card's apart)
+        .says(.By(fn() { Some(view::said(.Button, label=sf::t("web-main.jobs.stopAllOf", args=[("title", settings::text(cv(), "title"))]))) }), loc="src/sfpages/jobs_page.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/jobs_page.pion@stillfail")
+    })
+  }
+  sf::card_piece_node(b, piece, wide_group=true, fn(card) {
+    if goes {
+      sf::row_box_node(card, fn() { settings::text(cv(), "title") }, press=fn() {
+        let v = signals::untracked(cv)
+        (core.open_chat)(settings::text(v, "station"), settings::text(v, "session"), settings::text(v, "title"))
+      }, body, loc="src/sfpages/jobs_page.pion@stillfail")
+    } else {
+      sf::row_box_node(card, fn() { settings::text(cv(), "title") }, body, loc="src/sfpages/jobs_page.pion@stillfail")
+    }
+  }, loc="src/sfpages/jobs_page.pion@stillfail")
+}
+
+///|
+/// A job's row, the piece of its chat's card `piece` says, every part of it read through `jv` (the job its block is
+/// given now: a block given to another job shows, stops and opens that one): its dot where its chat's title starts, its
+/// name and after it how it is doing where not well; under them, a job of a chat what it last said and the station it
+/// runs on where that is not its chat's, a job of no chat where it runs (the sidebar list's lines, sfdesk's
+/// open_job_alone_node); at its end how long it has been up and its stop; pressed (`goes`: it leads somewhere), its
+/// chat, screen, terminal or page.
+fn jobs_page_row_node(b : view::View, core : settings::Core, src : Option[sfbase::Source], piece : () -> sf::CardPiece, jv : () -> Option[codec::Json], goes : Bool, stop : (Option[codec::Json]) -> Unit) -> Unit {
+  b.grow(.Is(1.0), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
+  let stopping = fn() {
+    let (call, _, on) = sfbase::long_stop(settings::text(jv(), "station"), jv())
+    settings::is_doing(core, [call], on)
+  }
+  let alone = fn() { settings::flag(jv(), "chatAlone") }
+  // (one waiting for room read out so, its row's words beside its name not read with it)
+  b.says(.By(fn() { if job_is_queued(jv()) || job_is_paused(jv()) { Some(view::said(.Group, label=job_said_as(jv()))) } else { Option::None } }), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
+  let body = fn(r : sf::RowScope) {
+    // (on its title's first line, across that line's middle, not the row's first line box's: a dot is no icon; its
+    // dot where its chat's head's title starts, past the marks' column)
+    r.lead(icon_line=true, lines_from_lead=true, fn(l) {
+      l.box(fn(m) {
+        m.width(.Is(Some(jobs_page_dot_in + jobs_page_dot)), loc="src/sfpages/jobs_page.pion@stillfail").row(.Is(true), loc="src/sfpages/jobs_page.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/jobs_page.pion@stillfail").lies_along(.Is(.End), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
+        sf::state_dot_node(m, size=jobs_page_dot, breathes=true, fn() { job_dot_of(jv()) }, loc="src/sfpages/jobs_page.pion@stillfail")
+      }, loc="src/sfpages/jobs_page.pion@stillfail")
+      |> ignore
+    })
+    // (after its name: how it is doing where not well)
+    r.title(cut=true, after=fn(a) {
+      a.row(.Is(true), loc="src/sfpages/jobs_page.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/jobs_page.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
+      job_marks_node(a, jv)
+    }, after_shown=fn() { job_troubled(jv()) || job_is_queued(jv()) || job_is_paused(jv()) })
+    // (under it: what it last said, where it runs where its chat's head does not say it)
+    r.below(fn(u) {
+      // (its lines where its title starts: past its dot and the 6 a lead stands from its title; their ends where its
+      // stop's word ends, a button's padding in)
+      u.row(.Is(false), loc="src/sfpages/jobs_page.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/jobs_page.pion@stillfail").gap(.Is(4.0), loc="src/sfpages/jobs_page.pion@stillfail").padding(.Is((jobs_page_lines_in, 2.0, sf::button_padx, 0.0)), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
+      u.pick(fn() { if alone() { 1 } else { 0 } }, fn(p, which) {
+        p.width_share(.Is(1.0), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
+        if which == 1 {
+          job_source_node(p, jv)
+        } else {
+          job_child_line_node(p, jv, fn() { settings::text(jv(), "chatHost") }, show_cadence=true)
+        }
+      }, loc="src/sfpages/jobs_page.pion@stillfail")
+    })
+    r.tail(fn(t) {
+      if src is Some(source) { job_schedule_actions_node(t, source, jv) }
+      // (how long it has been up where it says, beside its stop)
+      t.show(fn() { job_kind_of(jv()) != "schedule" && settings::text(jv(), "age") != "" }, fn(a) { sf::words_node(a, fn() { settings::text(jv(), "age") }, fn() { jobs_page_count_words }, loc="src/sfpages/jobs_page.pion@stillfail") |> ignore }, loc="src/sfpages/jobs_page.pion@stillfail")
+      sf::button_node(t, fn() {
+        match settings::text(settings::field(jv(), "stop"), "word") {
+          "" => sf::t("web-main.jobs.stop")
+          w => w
+        }
+      }, fn() { stop(signals::untracked(jv)) }, tone=.Ghost, busy=stopping, loc="src/sfpages/jobs_page.pion@stillfail")
+      |> ignore
+    })
+  }
+  sf::card_piece_node(b, piece, wide_group=true, fn(card) {
+    if goes {
+      sf::row_box_node(card, fn() { settings::text(jv(), "name") }, press=fn() { jobs_page_go(core, src, signals::untracked(jv)) }, body, loc="src/sfpages/jobs_page.pion@stillfail")
+    } else {
+      sf::row_box_node(card, fn() { settings::text(jv(), "name") }, body, loc="src/sfpages/jobs_page.pion@stillfail")
+    }
+  }, loc="src/sfpages/jobs_page.pion@stillfail")
+}
+
+///|
+/// How many a heading counts, how long a row has been up: the meta's, muted, its figures as wide as each other.
+let jobs_page_count_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, tabular=true)
+
+///|
+/// How many are not doing well, over the list: the meta's, amber.
+let jobs_page_warn_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.WarnInk, wrap=false, tabular=true)
+
+///|
+/// A row's dot: as small as the sidebar list's (sfdesk's open_job_dot_alone).
+let jobs_page_dot : Double = 6.0
+
+///|
+/// A chat's head's mark's column (its icon in its middle), and the icon.
+let jobs_page_mark_w : Double = 16.0
+
+///|
+let jobs_page_head_icon : Double = 14.0
+
+///|
+/// How far in a job's dot stands from where its row's lead starts: where its chat's head's title starts (the marks'
+/// column and the 6 a lead stands from its title, sf's lead_from_title).
+let jobs_page_dot_in : Double = jobs_page_mark_w + 6.0
+
+///|
+/// How far in a row's lines under its title stand from where its lead starts (jobs_page_row_node's): its dot, its
+/// room before it, and the 6 a lead stands from its title.
+let jobs_page_lines_in : Double = jobs_page_dot_in + jobs_page_dot + 6.0
+
+///|
+/// A chat's head's station's name: the meta's, muted, cut at jobs_page_host_most.
+let jobs_page_host_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, max_lines=1, w=.Cut)
+
+///|
+let jobs_page_host_most : Double = 200.0
+
+///|
+/// What a chat's head says it is doing: the meta's, medium (its ink green while its agent is at work).
+let jobs_page_state_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false)
 
 ///|
 /// Whether a row leads anywhere: a screen, a terminal, a web service, or its chat (sfdesk's open_job_goes).
@@ -161,7 +485,7 @@ fn jobs_page_goes(job : Option[codec::Json]) -> Bool {
 
 ///|
 /// A row pressed: a screen or a simulator to it, a terminal to it, a web service to its page, a task to its chat.
-fn jobs_page_go(core : settings::Core, job : Option[codec::Json]) -> Unit {
+fn jobs_page_go(core : settings::Core, src : Option[sfbase::Source], job : Option[codec::Json]) -> Unit {
   let station = settings::text(job, "station")
   let stop = settings::field(job, "stop")
   if settings::text(stop, "screen") != "" {
@@ -172,7 +496,12 @@ fn jobs_page_go(core : settings::Core, job : Option[codec::Json]) -> Unit {
     sfbase::open_page(.Service(station, settings::text(job, "id")))
   } else {
     match sfbase::job_chat(job) {
-      Some(c) => (core.open_chat)(c.station, c.session, c.title)
+      Some(c) => {
+        (core.open_chat)(c.station, c.session, c.title)
+        if src is Some(source) {
+          if signals::untracked(sfbase::shell.v.beside_room) { (sfbase::shell.v.open_job)(source, c, settings::text(job, "id")) }
+        }
+      }
       None => ()
     }
   }

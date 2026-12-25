@@ -17,7 +17,7 @@ fn notice_between_frames(opens : String) -> Unit {
 
 fn notice_delayed_parse(outcome : String, pinned : Bool, close_shell : Bool) -> Unit {
   new_run()
-  let base = sffixture::fixture("home-workspaces")
+  let base = notice_window_on(sffixture::fixture("home-workspaces"))
   let pending : Array[() -> Unit] = []
   let tabs : Array[String] = []
   let src = sfbase::shell_answers(sfbase::Source::{ ..base, call: fn(name, params, done) {
@@ -103,8 +103,15 @@ fn notice_delayed_parse(outcome : String, pinned : Bool, close_shell : Bool) -> 
       if pinned && !close_shell && ws_seen(t, src, receiver) != other { panic("disturbed the receiving workspace") }
     }
     "service" => {
-      if fronts != [receiver] || tabs != ["service:preview"] { panic("service did not open once in its workspace") }
-      if pinned && (ui::window_visible_of(0) || ws_seen(t, src, 0) != main) { panic("service restored the first window") }
+      // (over the whole window alone in its workspace's window, never put in the panel's tabs)
+      let station = if pinned { "ws2/st2" } else { "ws1/st1" }
+      let full_in = fn(wid : Int) {
+        let on = signals::ref_new(false)
+        t.in_window(wid, fn() { on.v = sfbase::tab_full_is(station, "s-c1", "service:preview") && sfbase::tab_full_lone() })
+        on.v
+      }
+      if fronts != [receiver] || tabs != [] || !full_in(receiver) { panic("service did not open once in its workspace, over the whole window alone") }
+      if pinned && (ui::window_visible_of(0) || ws_seen(t, src, 0) != main || full_in(0)) { panic("service restored the first window") }
     }
     "front-refused" => {
       if opened.length() != 1 || opened[0] <= 0 || opened[0] == receiver || !fronts.contains(opened[0]) {

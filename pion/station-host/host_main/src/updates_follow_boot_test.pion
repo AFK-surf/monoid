@@ -1,0 +1,84 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "station_sys"
+
+test "update.started keeps at and from and only writes a known boot ID" {
+  let j = update_started_json(123L, Some("v1"), Some("boot-a"))
+  debug_assert(base_codec::json_get(j, "bootId") is Some(Str("boot-a")), "boot ID")
+  debug_assert(base_codec::json_get(j, "from") is Some(Str("v1")), "previous version")
+  debug_assert(base_codec::json_get(j, "at") is Some(Num(_, _)), "start time")
+  for id in [None, Some("")] {
+    let legacy = update_started_json(123L, None, id)
+    debug_assert(base_codec::json_get(legacy, "bootId") is None, "omit unknown boot ID")
+    debug_assert(base_codec::json_get(legacy, "from") is Some(Null), "keep null version")
+    debug_assert(base_codec::json_get(legacy, "at") is Some(Num(_, _)), "keep start time")
+  }
+}
+
+fn follow_fixture(w : World, saved : Option[String], code : Option[String]) -> Updates {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-follow-" + station_sys::random_hex(8).unwrap_or("0000")
+  let dir = root + "/run"
+  debug_assert(station_sys::mkdir_p(dir), "create run directory")
+  let j = update_started_json(clock_now_ms(w), Some("v1"), saved)
+  debug_assert(station_sys::write_file_atomic(dir + "/update.started", base_codec::json_stringify(j).to_bytes()), "write start")
+  debug_assert(station_sys::write_file_atomic(dir + "/update.step", "install".to_bytes()), "write step")
+  match code {
+    Some(c) => debug_assert(station_sys::write_file_atomic(dir + "/update.exit", c.to_bytes()), "write exit")
+    None => ()
+  }
+  Updates::new(w, root, root + "/app", host_upkeep::UpdatesDoor::new(), host_runtime::CancelToken::new(), host_upkeep::MachineLogins::new(), station_only=true)
+}
+
+fn close_follow_fixture(u : Updates) -> Unit {
+  u.door.stop()
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), u.data)
+}
+
+fn assert_follow_cleared(w : World, u : Updates) -> Unit {
+  debug_assert(u.following is None, "no installer left to follow")
+  debug_assert(fs_read(w, u.data + "/run/update.started") is Err(_), "start removed")
+  debug_assert(fs_read(w, u.data + "/run/update.step") is Err(_), "step removed")
+}
+
+test "a reboot drops an unfinished update even with a blank exit file" (w : World) {
+  for code in [None, Some(" \n")] {
+    let u = follow_fixture(w, Some("boot-old"), code)
+    u.follow_started(w, current_boot_id=Some("boot-new"))
+    assert_follow_cleared(w, u)
+    close_follow_fixture(u)
+  }
+}
+
+test "an installer exit survives a reboot and completes the update" (w : World) {
+  let u = follow_fixture(w, Some("boot-old"), Some("0\n"))
+  u.follow_started(w, current_boot_id=Some("boot-new"))
+  debug_assert(u.following is Some(_), "follow recorded exit")
+  u.look_follow(w)
+  debug_assert(u.items["station"].done is Some(_), "reported success")
+  assert_follow_cleared(w, u)
+  close_follow_fixture(u)
+}
+
+test "same or unknown boot keeps following a recent update" (w : World) {
+  let same = Some("boot-same")
+  for ids in [(same, same), (None, same), (same, None), (same, Some(""))] {
+    let u = follow_fixture(w, ids.0, None)
+    u.follow_started(w, current_boot_id=ids.1)
+    debug_assert(u.following is Some(_), "keep following")
+    close_follow_fixture(u)
+  }
+}
+
+test "FOLLOW_LOOK_MS polls active updates at 200ms" (w : World) {
+  debug_assert(FOLLOW_LOOK_MS == 200L, "FOLLOW_LOOK_MS")
+  let u = follow_fixture(w, Some("boot-same"), None)
+  u.follow_started(w, current_boot_id=Some("boot-same"))
+  let before = clock_now_ms(w)
+  u.look_follow(w)
+  let after = clock_now_ms(w)
+  debug_assert(u.following is Some(_), "still following")
+  debug_assert(u.follow_at >= before + 200L && u.follow_at <= after + 200L, "follow_at scheduled at now + 200ms")
+  close_follow_fixture(u)
+}

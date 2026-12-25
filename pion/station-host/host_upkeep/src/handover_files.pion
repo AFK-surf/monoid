@@ -11,9 +11,11 @@ import "station_sys"
 // builders_replica's carry, in process, on the shell this data directory shares; between the two stations only what
 // the other lacks goes, each file named by its hash and checked by it there.
 
-fn with_files[T](data : String, work : (builders_replica::Files) -> Result[T,String]) -> Result[T,String] {
+// (`stopped`: whether who reads is told to stop, which ends its walks and the programs they run)
+fn with_files[T](data : String, work : (builders_replica::Files) -> Result[T,String], stopped : () -> Bool = fn() -> Bool { false }) -> Result[T,String] {
   if !host_native::acquire_shell(data + "/shell") { return Err("this station's shell is not available") }
-  let r = work(builders_replica::Files::new(builders_core::ShellClient::new(),"/"))
+  let sep = if windows() { "\\" } else { "/" }
+  let r = work(builders_replica::Files::new(builders_core::ShellClient::new(stopped=stopped),sep))
   host_native::release_shell()
   r
 }
@@ -33,14 +35,14 @@ let HEADROOM : Double = 1073741824.0
 let WENT : String = "a file went as it was sent: gathered again"
 let CHANGED : String = "a file changed as it was sent: gathered again"
 
-pub fn send_files(w : World, data : String, id : String, ws : String, keys : Array[String], begun : base_codec::Json, lang : Words, to_name : String, held : Bool, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], ask_file : (base_codec::Json,station_sys::ReadOnlyFile) -> Result[base_codec::Json,String], history : Bool = true, told : Option[HandoverTold] = None) -> Result[String,String] {
+pub fn send_files(w : World, data : String, id : String, ws : String, keys : Array[String], begun : base_codec::Json, lang : Words, to_name : String, held : Bool, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], ask_file : (base_codec::Json,station_sys::ReadOnlyFile) -> Result[base_codec::Json,SendFail], history : Bool = true, told : Option[HandoverTold] = None) -> Result[String,String] {
   let _ = w
   send_files_inner(data, id, ws, keys, begun, lang, to_name, held, ask, ask_file, history=history, told=told)
 }
 
 // The first pass says how far it went through what was gathered (bytes of the files looked up there and sent when
 // lacking, of all of them: handover.ts `progress`); the second, held, only its stage.
-fn send_files_inner(data : String, id : String, ws : String, keys : Array[String], begun : base_codec::Json, lang : Words, to_name : String, held : Bool, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], ask_file : (base_codec::Json,station_sys::ReadOnlyFile) -> Result[base_codec::Json,String], history : Bool = true, told : Option[HandoverTold] = None) -> Result[String,String] {
+fn send_files_inner(data : String, id : String, ws : String, keys : Array[String], begun : base_codec::Json, lang : Words, to_name : String, held : Bool, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], ask_file : (base_codec::Json,station_sys::ReadOnlyFile) -> Result[base_codec::Json,SendFail], history : Bool = true, told : Option[HandoverTold] = None) -> Result[String,String] {
   let tell = fn(stage : String, done : Int64, total : Int64) -> Unit { match told { Some(t) => (t.stage)(stage,done,total); None => () } }
   tell("gather",0L,0L)
   let scratch = scratch_of(data,id)
@@ -57,8 +59,24 @@ fn send_files_inner(data : String, id : String, ws : String, keys : Array[String
     let index_path = jstr(g,"index")
     let index = match files.read(index_path)? { Some(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(e) => return Err(e) }; None => return Err("no copy index") }
     // (before anything is sent: a linked worktree this station does not make again there, room there, files that fit a request)
+    let mut local_git_count = 0
+    let mut ext_git_count = 0
+    match jget(index,"gits") {
+      Arr(gs) => {
+        for gi in 0..<gs.length() {
+          if jstr(gs[gi],"localAdmin") != "" { local_git_count += 1 } else { ext_git_count += 1 }
+        }
+      }
+      _ => match base_codec::json_get(g,"gits") { Some(Num(n,_)) if n > 0.0 => { ext_git_count = n.to_int() }; _ => () }
+    }
+    let peer_local_gits = base_codec::json_get(begun,"localGits") is Some(Bool(true))
+    if local_git_count > 0 && !peer_local_gits {
+      return Err("Update " + to_name + " to move a chat with an intra-room linked git worktree")
+    }
     let peer_git = base_codec::json_get(begun,"git") is Some(Bool(true))
-    match base_codec::json_get(g,"gits") { Some(Num(n,_)) if n > 0.0 && !peer_git => return Err(why_in(lang,"noGit",[("station",to_name),("n",n.to_int().to_string())])); _ => () }
+    if ext_git_count > 0 && !peer_git {
+      return Err(why_in(lang,"noGit",[("station",to_name),("n",ext_git_count.to_string())]))
+    }
     let sessions : Array[base_codec::Json] = match jget(index,"sessions") { Arr(xs) => xs; _ => [] }
     match jget(index,"agent") { Obj(_) => sessions.push(jget(index,"agent")); _ => () }
     let bytes = match base_codec::json_get(g,"bytes") { Some(Num(n,_)) => n; _ => 0.0 }
@@ -111,7 +129,6 @@ fn send_files_inner(data : String, id : String, ws : String, keys : Array[String
     // Keep the legacy wire shape when the peer did not advertise packs. Both paths count
     // only data files, never the lists, index or bundles.
     let use_pack = jstr(begun,"pack") == PACK_ENCODING
-    let unans = why_in(lang,"carryUnanswered",[])
     let batch = fn(entries : Array[PackEntry]) -> Result[Unit,String] {
       if entries.length() == 0 { return Ok(()) }
       tell("lacking",gone,total)
@@ -119,7 +136,7 @@ fn send_files_inner(data : String, id : String, ws : String, keys : Array[String
         gone = gone + bytes
         tell(stage,gone,total)
       }
-      let _ = send_pack_batch(scratch,entries,held,ask,ask_file,unans,allow_pack=use_pack,progress=if told is Some(_) { Some(advance) } else { None })?
+      let _ = send_pack_batch(scratch,entries,held,ask,ask_file,allow_pack=use_pack,progress=if told is Some(_) { Some(advance) } else { None })?
       Ok(())
     }
     for s in sessions {
@@ -155,13 +172,101 @@ pub fn drop_scratch(data : String, id : String) -> Unit {
 
 // Where each runtime session's transcripts may be placed here (carry.ts `deriveAllowedTranscripts`): by the runtime
 // sessions the sender named for these keys and the rooms they have here, never a path the copy names alone.
-// The rooms of a hand-over's chats here and their workspaces, as this station derives them from their keys, never as
-// a copy names them: what its placing and its pruning go by alike.
-fn carry_rooms(files : builders_replica::Files, data : String, keys : Array[String]) -> (Map[String,String],Map[String,String]) {
+// The rooms of a hand-over's chats here and their workspaces: where the chat's rows and paths are mapped to, the copy's
+// own room under this data directory, taken only where it is one a station makes for that key
+// (`Files::own_session_room`), else the one this station derives from the key. What placing and pruning go by alike.
+fn occupied_other_rooms(files : builders_replica::Files, data : String, keys : Array[String]) -> Result[Map[String, Bool], String] {
+  let occupied : Map[String, Bool] = Map::new()
+  let db_path = data + "/stillfail.db"
+  if station_sys::lstat_raw(db_path).is_none() {
+    return Ok(occupied)
+  }
+  let db = match sql_db::Db::attach(db_path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  match db.set_read_pragmas(query_only=true) {
+    Ok(_) => ()
+    Err(e) => { db.close(); return Err(e.message) }
+  }
+  let ours = base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(keys)))
+  let rows = match db.all(
+    "SELECT key, COALESCE(workspace, '') AS workspace FROM sessions WHERE key NOT IN (SELECT value FROM json_each(?1))",
+    [ours],
+  ) {
+    Ok(rs) => rs
+    Err(e) => { db.close(); return Err(e.message) }
+  }
+  db.close()
+  for row in rows {
+    let other_key = match row.get("key") { Some(Str(s)) => s; _ => "" }
+    let other_ws = match row.get("workspace") { Some(Str(s)) => s; _ => "" }
+    if other_key != "" {
+      match files.session_room_dir_of(data, other_key) {
+        Some(r) => occupied.set(files.key(r), true)
+        None => ()
+      }
+      occupied.set(files.key(files.resolve(builders_replica::cmft_room_dir(data, other_key))), true)
+    }
+    if other_ws != "" {
+      match files.session_room_of_path(data, other_ws) {
+        Some(r) => occupied.set(files.key(r), true)
+        None => ()
+      }
+    }
+  }
+  Ok(occupied)
+}
+
+fn carry_rooms(files : builders_replica::Files, data : String, keys : Array[String], index : base_codec::Json) -> Result[(Map[String,String],Map[String,String]),String] {
+  let occupied = occupied_other_rooms(files, data, keys)?
   let rooms : Map[String,String] = Map::new()
   let workspaces : Map[String,String] = Map::new()
-  for k in keys { match files.session_room_dir_of(data,k) { Some(r) => { rooms.set(k,r); workspaces.set(k,files.join([r,"workspace"])) }; None => () } }
-  (rooms,workspaces)
+  let claimed : Map[String,String] = Map::new()
+  let put = fn(k : String, r : String) -> Result[Unit,String] {
+    let rk = files.key(r)
+    if occupied.contains(rk) {
+      return Err("session room occupied by another session")
+    }
+    match claimed.get(rk) {
+      Some(other) if other != k => return Err("session room claimed by another session in handover")
+      _ => ()
+    }
+    match rooms.get(k) {
+      Some(prev) => {
+        let pk = files.key(prev)
+        if pk != rk {
+          match claimed.get(pk) {
+            Some(owner) if owner == k => claimed.remove(pk)
+            _ => ()
+          }
+        }
+      }
+      None => ()
+    }
+    claimed.set(rk,k)
+    rooms.set(k,r)
+    workspaces.set(k,files.join([r,"workspace"]))
+    Ok(())
+  }
+  for k in keys {
+    match files.session_room_dir_of(data,k) {
+      Some(r) => put(k,r)?
+      None => ()
+    }
+  }
+  match jget(index,"sessions") {
+    Arr(xs) => { for s in xs {
+      let k = jstr(s,"key")
+      if !keys.contains(k) { continue }
+      match files.own_session_room(data,k,builders_replica::moved(files,jstr(s,"room"),jstr(index,"dataDir"),data)) {
+        Some(r) => put(k,r)?
+        None => ()
+      }
+    } }
+    _ => ()
+  }
+  Ok((rooms,workspaces))
 }
 
 // Where a hand-over's placing takes chat `key`'s paths from (carry.pion `resolve_carry_session_ctx` with projects): its
@@ -226,12 +331,28 @@ fn allowed_transcripts(files : builders_replica::Files, data : String, runtime_s
 }
 
 // What a hand-over's files are placed by: its index, read by the hash it was sent as, for the rooms of its own keys.
+// How long a hand-over waits for one emptying or packing its room to end.
+let ROOM_LOCK_MOST_MS : Int = 120000
+
+// Runs `f` under the `archive.lock` of each of `rooms` that is there: files put in a room as it is emptied would go too.
+fn with_room_locks[T](w : World, t : host_runtime::CancelToken, rooms : Map[String,String], f : () -> Result[T,String]) -> Result[T,String] {
+  let dirs : Array[String] = []
+  for k in rooms.keys() { let r = rooms[k]; if stat(r).kind == 1 && !dirs.contains(r) { dirs.push(r) } }
+  dirs.sort()
+  lock_rooms(w,t,dirs,0,f)
+}
+
+fn lock_rooms[T](w : World, t : host_runtime::CancelToken, dirs : Array[String], at : Int, f : () -> Result[T,String]) -> Result[T,String] {
+  if at >= dirs.length() { return f() }
+  with_file_lock(w,t,dirs[at] + "/archive.lock",ROOM_LOCK_MOST_MS,fn() -> Result[T,String] { lock_rooms(w,t,dirs,at + 1,f) })
+}
+
 pub fn place_carried(w : World, data : String, id : String, carry : String, keys : Array[String], runtime_sessions : base_codec::Json, from_data : String, stop : Option[host_runtime::CancelToken] = None, flushing : Option[(String) -> Result[Unit,String]] = None) -> Result[base_codec::Json,String] {
   let dir = handover_dir(data) + "/in/" + id
   with_files(data,fn(files : builders_replica::Files) -> Result[base_codec::Json,String] {
     let index_path = match files.safe_blob(in_files(data,id),carry)? { Some(p) => p; None => return Err("missing or unsafe copy index") }
     let index = match files.read(index_path)? { Some(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(e) => return Err(e) }; None => return Err("missing copy index") }
-    let (rooms,workspaces) = carry_rooms(files,data,keys)
+    let (rooms,workspaces) = carry_rooms(files,data,keys,index)?
     match jget(index,"sessions") {
       Arr(xs) => { for s in xs {
         if !keys.contains(jstr(s,"key")) { return Err("session key not authorized for this handover") }
@@ -242,34 +363,38 @@ pub fn place_carried(w : World, data : String, id : String, carry : String, keys
     }
     let _ = from_data
     let allowed = authorized_transcripts(files,data,keys,runtime_sessions,workspaces)?
-    let placed = builders_replica::carry_place(files,data,index_path,in_files(data,id),Some(dir + "/made.txt"),Some(dir + "/aside"),Some(dir + "/placed.txt"),true,allowed_rooms=Some(rooms),allowed_workspaces=Some(workspaces),allowed_transcripts=Some(allowed),skip_unallowed_transcripts=true)?
-    match jget(index, "gits") {
-      Arr(gs) if gs.length() > 0 => {
-        let room_list : Array[String] = []
-        for k in rooms.keys() { match rooms.get(k) { Some(r) => room_list.push(r); None => () } }
-        let tok = match stop { Some(t) => t; None => host_runtime::CancelToken::new() }
-        let rebuilt = rebuild_gits(
-          files,
-          data,
-          data + "/repos",
-          if from_data != "" { from_data } else { jstr(index, "dataDir") },
-          gs,
-          in_files(data, id),
-          fn(repo : String, args : Array[String]) -> Result[String, String] { default_run_git(w, tok, repo, args) },
-          Some(room_list),
-          fn(m : MadeGit) -> Result[Unit, String] { record_made_git(data, id, m) },
-        )
-        if stop is None { host_runtime::cancel(tok) }
-        let (_, failed_gits) = rebuilt
-        if failed_gits > 0 { return Err("git worktree rebuild failed (" + failed_gits.to_string() + ")") }
+    with_room_locks(w,stop.unwrap_or(host_runtime::CancelToken::new()),rooms,fn() -> Result[base_codec::Json,String] {
+      let placed = builders_replica::carry_place(files,data,index_path,in_files(data,id),Some(dir + "/made.txt"),Some(dir + "/aside"),Some(dir + "/placed.txt"),true,allowed_rooms=Some(rooms),allowed_workspaces=Some(workspaces),allowed_transcripts=Some(allowed),skip_unallowed_transcripts=true)?
+      match jget(index, "gits") {
+        Arr(gs) if gs.length() > 0 => {
+          let room_list : Array[String] = []
+          for k in rooms.keys() { match rooms.get(k) { Some(r) => room_list.push(r); None => () } }
+          let prior_local = prior_local_git_dirs(files, data, id)?
+          let tok = match stop { Some(t) => t; None => host_runtime::CancelToken::new() }
+          let rebuilt = rebuild_gits(
+            files,
+            data,
+            data + "/repos",
+            if from_data != "" { from_data } else { jstr(index, "dataDir") },
+            gs,
+            in_files(data, id),
+            fn(repo : String, args : Array[String]) -> Result[String, String] { default_run_git(w, tok, repo, args) },
+            Some(room_list),
+            fn(m : MadeGit) -> Result[Unit, String] { record_made_git(data, id, m) },
+            prior_local_dirs=prior_local,
+          )
+          if stop is None { host_runtime::cancel(tok) }
+          let (_, failed_gits) = rebuilt
+          if failed_gits > 0 { return Err("git worktree rebuild failed (" + failed_gits.to_string() + ")") }
+        }
+        _ => ()
       }
-      _ => ()
-    }
-    match flushing {
-      Some(f) => f(dir)?
-      None => { let _ = flush_once(dir)? }
-    }
-    Ok(jv(placed))
+      match flushing {
+        Some(f) => f(dir)?
+        None => { let _ = flush_once(dir)? }
+      }
+      Ok(jv(placed))
+    })
   })
 }
 
@@ -375,52 +500,93 @@ pub fn prune_carried(w : World, data : String, id : String, carry : String, keys
   if !valid_hash(carry) { return Ok(base_codec::json_obj([("pruned",base_codec::json_int(0))])) }
   let dir = handover_dir(data) + "/in/" + id
   with_files(data,fn(files : builders_replica::Files) -> Result[base_codec::Json,String] {
-    let index_path = match files.safe_blob(in_files(data,id),carry)? { Some(p) => p; None => return Err("missing or unsafe copy index") }
-    let index = match files.read(index_path)? { Some(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(e) => return Err(e) }; None => return Err("missing copy index") }
-    let from = jstr(index,"dataDir")
-    let (_,workspaces) = carry_rooms(files,data,keys)
-    let named : Map[String,Bool] = Map::new()
-    match jget(index,"sessions") {
-      Arr(xs) => { for s in xs {
-        let list = match files.safe_blob(in_files(data,id),jstr(s,"list"))? { Some(p) => p; None => return Err("missing carry list") }
-        // (each named where its placing put it: carry's own mapping, a transcript's project as this station names it)
-        let room = placing_room(files,workspaces,jstr(s,"key"))
-        files.each_line(list,fn(line : String) -> Result[Unit,String] {
-          match base_codec::json_parse(line) { Ok(f) => named.set(files.resolve(builders_replica::carried_to(files,jstr(f,"path"),from,data,room)),true); Err(_) => () }
-          Ok(())
-        })?
-      } }
-      _ => ()
-    }
-    // (what this station would carry of those chats now, as the sender's gathering decides it: a checkout's files as git
-    // lists them, rebuilt ones left; less what the copy names)
-    let gone : Array[String] = []
-    // (its own runtime sessions' files are its to prune, a database's -wal beside it too; another chat's never)
-    let allowed = authorized_transcripts(files,data,keys,runtime_sessions,workspaces)?
     let scratch = dir + "/prune"
     if !fs_mkdir_p(w,scratch) { return Err("cannot write " + scratch) }
-    let here = jv(builders_replica::carry_gather(files,data,data + "/stillfail.db","",false,scratch,None,Some(keys),[])?)
-    let mine = match files.read(jstr(here,"index"))? { Some(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(e) => return Err(e) }; None => return Err("no gathering of its rooms here") }
-    match jget(mine,"sessions") {
-      Arr(xs) => { for s in xs {
-        files.each_line(jstr(s,"at"),fn(line : String) -> Result[Unit,String] {
-          match base_codec::json_parse(line) { Ok(f) => { let p = jstr(f,"path"); if p != "" && !named.contains(files.resolve(p)) && files.carried_place(data,p) && (!files.is_transcript_path(data,p) || files.transcript_path_allowed(data,p,allowed)) { gone.push(p) } }; Err(_) => () }
-          Ok(())
-        })?
-      } }
-      _ => ()
-    }
-    if gone.length() > 0 && !fs_mkdir_p(w,dir + "/aside") { return Err("cannot set aside what is pruned") }
-    let mut n = 0
-    for p in gone {
-      n += 1
-      let name = "pruned-" + n.to_string()
-      // (recorded before it moves, as carry's own setting aside: a drop finds it either way)
-      let line = base_codec::json_stringify(base_codec::json_obj([("path",base_codec::json_str(p)),("name",base_codec::json_str(name))])) + "\n"
-      let was = if fs_exists(w,dir + "/aside/list.txt") { fs_read(w,dir + "/aside/list.txt")? } else { "" }
-      write_private(dir + "/aside/list.txt",was + line)?
-      files.rename(p,dir + "/aside/" + name)?
-    }
-    Ok(base_codec::json_obj([("pruned",base_codec::json_int(n))]))
+    prune_carried_with_gather(w,files,data,id,carry,keys,runtime_sessions,fn(f : builders_replica::Files, d : String, s : String, ks : Array[String]) -> Result[base_codec::Json,String] {
+      Ok(jv(builders_replica::carry_gather(f,d,d + "/stillfail.db","",false,s,None,Some(ks),[])?))
+    })
   })
+}
+
+fn prune_carried_with_gather(
+  w : World,
+  files : builders_replica::Files,
+  data : String,
+  id : String,
+  carry : String,
+  keys : Array[String],
+  runtime_sessions : base_codec::Json,
+  gather_fn : (builders_replica::Files, String, String, Array[String]) -> Result[base_codec::Json, String],
+) -> Result[base_codec::Json,String] {
+  if !valid_hash(carry) { return Ok(base_codec::json_obj([("pruned",base_codec::json_int(0))])) }
+  let dir = handover_dir(data) + "/in/" + id
+  let index_path = match files.safe_blob(in_files(data,id),carry)? { Some(p) => p; None => return Err("missing or unsafe copy index") }
+  let index = match files.read(index_path)? { Some(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(e) => return Err(e) }; None => return Err("missing copy index") }
+  let from = jstr(index,"dataDir")
+  let (rooms,workspaces) = carry_rooms(files,data,keys,index)?
+  let room_list : Array[String] = []
+  for k in rooms.keys() { match rooms.get(k) { Some(r) => room_list.push(r); None => () } }
+  let named : Map[String,Bool] = Map::new()
+  match jget(index,"sessions") {
+    Arr(xs) => { for s in xs {
+      let list = match files.safe_blob(in_files(data,id),jstr(s,"list"))? { Some(p) => p; None => return Err("missing carry list") }
+      // (each named where its placing put it: carry's own mapping, a transcript's project as this station names it)
+      let room = placing_room(files,workspaces,jstr(s,"key"))
+      files.each_line(list,fn(line : String) -> Result[Unit,String] {
+        match base_codec::json_parse(line) { Ok(f) => named.set(files.key(files.resolve(builders_replica::carried_to(files,jstr(f,"path"),from,data,room))),true); Err(_) => () }
+        Ok(())
+      })?
+    } }
+    _ => ()
+  }
+  let index_gits : Array[base_codec::Json] = match jget(index,"gits") { Arr(gs) => gs; _ => [] }
+  let local_keep = local_git_keep_paths(files,data,from,index_gits,Some(room_list))
+  // Reconcile pass-1 local git pointers BEFORE gathering, so deleted worktrees don't hide their leftovers.
+  let (unlinked_stale, stale_dirs) = reconcile_stale_local_gits(files,data,id,Some(room_list),local_keep,named)?
+  // (what this station would carry of those chats now, as the sender's gathering decides it: a checkout's files as git
+  // lists them, rebuilt ones left; less what the copy names)
+  let gone : Array[String] = []
+  // (its own runtime sessions' files are its to prune, a database's -wal beside it too; another chat's never)
+  let allowed = authorized_transcripts(files,data,keys,runtime_sessions,workspaces)?
+  let scratch = dir + "/prune"
+  if !fs_mkdir_p(w,scratch) { return Err("cannot write " + scratch) }
+  let here = gather_fn(files,data,scratch,keys)?
+  let mine = match files.read(jstr(here,"index"))? { Some(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(e) => return Err(e) }; None => return Err("no gathering of its rooms here") }
+  match jget(mine,"sessions") {
+    Arr(xs) => { for s in xs {
+      files.each_line(jstr(s,"at"),fn(line : String) -> Result[Unit,String] {
+        match base_codec::json_parse(line) { Ok(f) => {
+          let p = jstr(f,"path")
+          let rp = files.resolve(p)
+          let p_key = files.key(rp)
+          let room_ok = match files.session_room_of_path(data,p) {
+            Some(_) => {
+              let mut inside = false
+              for r in room_list {
+                if files.within(rp,files.resolve(r)) { inside = true; break }
+              }
+              inside
+            }
+            None => true
+          }
+          if p != "" && room_ok && !named.contains(p_key) && !local_keep.contains(p_key) && files.carried_place(data,p) && (!files.is_transcript_path(data,p) || files.transcript_path_allowed(data,p,allowed)) { gone.push(p) }
+        }; Err(_) => () }
+        Ok(())
+      })?
+    } }
+    _ => ()
+  }
+  if gone.length() > 0 && !fs_mkdir_p(w,dir + "/aside") { return Err("cannot set aside what is pruned") }
+  let mut n = 0
+  for p in gone {
+    n += 1
+    let name = "pruned-" + n.to_string()
+    // (recorded before it moves, as carry's own setting aside: a drop finds it either way)
+    let line = base_codec::json_stringify(base_codec::json_obj([("path",base_codec::json_str(p)),("name",base_codec::json_str(name))])) + "\n"
+    let was = if fs_exists(w,dir + "/aside/list.txt") { fs_read(w,dir + "/aside/list.txt")? } else { "" }
+    write_private(dir + "/aside/list.txt",was + line)?
+    files.rename(p,dir + "/aside/" + name)?
+  }
+  rmdir_empty_if_head_unnamed(files,data,stale_dirs,named)
+  Ok(base_codec::json_obj([("pruned",base_codec::json_int(unlinked_stale + n))]))
 }

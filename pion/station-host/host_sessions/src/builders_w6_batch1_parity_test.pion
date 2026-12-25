@@ -20,7 +20,8 @@ import "sql_db"
 import "station_store"
 import "station_sys"
 
-test "w6 builders-core & reader-contract-builders: invalid asks, coverage rows, CRLF/lone-surrogate/lossy-UTF-8, and missing DB attach" {
+test "w6 builders-core & reader-contract-builders: invalid asks, coverage rows, CRLF/lone-surrogate/lossy-UTF-8, and missing DB attach" (w : World) {
+  station_sys::set_world(w)
   // 1. session-counts & signin-save invalid asks + post-blocks coverage row check
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")

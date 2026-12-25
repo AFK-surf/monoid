@@ -1,3 +1,4 @@
+import "host_upkeep"
 import "base_codec"
 import "host_shim"
 import "js_json"
@@ -10,7 +11,7 @@ fn generic_acp_dir(home : String) -> String { home + "/acp/sessions" }
 
 fn make_acp_dir(dir : String) -> Result[Unit,String] {
   match station_sys::mkdir_mode(dir,mode=448) {
-    Ok | AlreadyExists if kind_of(dir) == "dir" => Ok(())
+    Ok | AlreadyExists if host_upkeep::kind_of(dir) == "dir" => Ok(())
     _ => Err("cannot create the ACP transcript directory")
   }
 }
@@ -22,7 +23,7 @@ fn prepare_generic_acp(home : String) -> Result[Unit,String] {
 
 fn generic_transcript_header(home : String, file : String) -> Result[Option[base_codec::Json],String] {
   let root = generic_acp_dir(home)
-  if kind_of(root) != "dir" { return Err("invalid ACP transcript directory") }
+  if host_upkeep::kind_of(root) != "dir" { return Err("invalid ACP transcript directory") }
   let f = match station_sys::file_open_ro_under_nofollow(root,file) {
     Ok(h) => h
     Err(-2) => return Ok(None)
@@ -60,7 +61,7 @@ fn generic_raw_id(id : String, profile : String, home : String, spec~ : String =
 fn generic_launch_spec_digest(spec : station_drivers::DriverLaunchSpec) -> String {
   match base_codec::json_parse(spec.setup_json.unwrap_or("")) {
     Ok(v) => field(v,"acpSpec")
-    Err(_) => station_drivers::acp_spec_digest(spec.program,spec.args)
+    Err(_) => station_drivers::acp_spec_digest(spec.program,spec.args.to_array())
   }
 }
 
@@ -71,7 +72,7 @@ fn start_generic_transcript(kept : KeptTranscript, data : String, id : String, c
   if raw.to_bytes().length() > 256 { fields.push(("acpSessionId",base_codec::json_str(raw))) }
   let dir = generic_acp_dir(kept.home)
   let name = local + ".jsonl"
-  if kind_of(dir) != "dir" { return Err("invalid ACP transcript directory") }
+  if host_upkeep::kind_of(dir) != "dir" { return Err("invalid ACP transcript directory") }
   let file = match station_sys::create_excl_open_under_nofollow(dir,name,mode=384) {
     Ok(f) => f
     Err(_) => return Err("cannot create the ACP transcript")
@@ -81,7 +82,7 @@ fn start_generic_transcript(kept : KeptTranscript, data : String, id : String, c
   let shared = data + "/transcripts/acp"
   let _ = station_sys::mkdir_p(data + "/transcripts")
   if written.is_err() || make_acp_dir(shared).is_err() ||
-  !(hard_link(dir + "/" + name,shared + "/" + name) || station_sys::symlink(station_sys::realpath(dir + "/" + name).unwrap_or(dir + "/" + name),shared + "/" + name)) {
+  !(host_upkeep::hard_link(dir + "/" + name,shared + "/" + name) == 0 || station_sys::symlink(station_sys::realpath(dir + "/" + name).unwrap_or(dir + "/" + name),shared + "/" + name)) {
     let _ = station_sys::unlink_under_nofollow(dir,name)
     return Err("cannot keep the ACP transcript")
   }

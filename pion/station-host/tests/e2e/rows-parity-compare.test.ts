@@ -7,8 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { fakeClaude } from "./cross-engine-harness.ts";
-import { Ids, Namer, checkDerived, checkKept, compare, compareCalls, comparePrompts, compareReads, counted, dump, normalize, promptsIn, timesGiven, type Dump } from "./rows-parity-compare.ts";
+import { fakeClaude, type Station } from "./cross-engine-harness.ts";
+import { Ids, Namer, checkDerived, checkKept, compare, compareCalls, comparePrompts, compareReads, counted, dump, dumpSnapshot, normalize, promptsIn, timesGiven, type Dump } from "./rows-parity-compare.ts";
+import { endedAfter, turnClosed } from "./rows-parity-stations.ts";
 
 /// A database as a station's would be after a chat was made in `dir` at `t0`: its own random key and token.
 function made(dir: string, t0: number, key: string, token: string, o: { told?: number | null; connect?: string } = {}) {
@@ -21,6 +22,34 @@ function made(dir: string, t0: number, key: string, token: string, o: { told?: n
   db.close();
   return path;
 }
+
+test("a WAL dump keeps a dropped table in its snapshot after the WITHOUT ROWID fallback", () => {
+  const dir = mkdtempSync(join(tmpdir(), "rp-wal-"));
+  try {
+    const path = join(dir, "stillfail.db");
+    const writer = new DatabaseSync(path);
+    try {
+      writer.exec(`
+        PRAGMA journal_mode = WAL;
+        CREATE TABLE a_wor (id INTEGER PRIMARY KEY) WITHOUT ROWID;
+        INSERT INTO a_wor VALUES (1), (2);
+        CREATE TABLE usage_main_calls (id INTEGER PRIMARY KEY);
+        INSERT INTO usage_main_calls VALUES (3), (4);
+      `);
+      const snapshot = dumpSnapshot(path, () => writer.exec("DROP TABLE usage_main_calls"));
+      assert.deepEqual(snapshot.a_wor!.rows.map((row) => ({ ...row })), [{ id: 1 }, { id: 2 }]);
+      assert.deepEqual(snapshot.usage_main_calls!.rows.map((row) => ({ ...row })), [{ id: 3 }, { id: 4 }]);
+
+      const next = dump(path);
+      assert.equal(next.usage_main_calls, undefined);
+      assert.deepEqual(next.a_wor, snapshot.a_wor);
+    } finally {
+      writer.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("two databases written alike compare equal whatever their ids, times and directories", () => {
   const a = mkdtempSync(join(tmpdir(), "rp-a-"));
@@ -353,4 +382,70 @@ test("unregistered UUIDs in user text are not erased while DB-registered station
   assert.equal(dPion.entries!.rows[0]!.turn_id, "<turns.id#1>");
   // Only the unregistered user body UUID differs.
   assert.deepEqual(compare(dNode, dPion).map((d) => d.key), ["entries.text: differs"]);
+});
+
+function withSettleFixture(fn: (ctx: { db: DatabaseSync; s: Station }) => void) {
+  const dir = mkdtempSync(join(tmpdir(), "rp-settle-"));
+  const dbPath = join(dir, "stillfail.db");
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE sessions (key TEXT PRIMARY KEY, running INTEGER);
+      CREATE TABLE turns (id TEXT PRIMARY KEY, session_key TEXT, started_at INTEGER, ended_at INTEGER, declared TEXT);
+      CREATE TABLE threads (id INTEGER PRIMARY KEY, title TEXT, auto_title TEXT, hidden_at INTEGER);
+      CREATE TABLE thread_sessions (thread INTEGER, session TEXT, joined_at INTEGER, PRIMARY KEY (thread, session));
+      CREATE TABLE entries (thread INTEGER, n INTEGER, author_kind TEXT, PRIMARY KEY (thread, n));
+      INSERT INTO sessions VALUES ('s1', 0);
+      INSERT INTO threads VALUES (1, NULL, NULL, NULL);
+      INSERT INTO thread_sessions VALUES (1, 's1', 100);
+      INSERT INTO entries VALUES (1, 1, 'person');
+    `);
+    const s = { data: dir, db: () => new DatabaseSync(dbPath, { readOnly: true }) } as unknown as Station;
+    fn({ db, s });
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("endedAfter waits across the Turn 1 to title turn gap, open title turn, and running=1; waiting skips titling", () => {
+  withSettleFixture(({ db, s }) => {
+    const before = new Set<string>();
+    // 1. Turn 1 ended (all_done), running=0, untitled visible thread with person message -> false.
+    db.prepare("INSERT INTO turns VALUES ('t1', 's1', 100, 200, 'all_done')").run();
+    assert.equal(endedAfter(s, "s1", before), false, "must wait for automatic title turn after Turn 1");
+
+    // 2. Turn 2 (title) running (ended_at=NULL, running=1), thread already titled -> false.
+    db.prepare("UPDATE threads SET auto_title = 'Twin chat' WHERE id = 1").run();
+    db.prepare("INSERT INTO turns VALUES ('t2', 's1', 210, NULL, NULL)").run();
+    db.prepare("UPDATE sessions SET running = 1 WHERE key = 's1'").run();
+    assert.equal(endedAfter(s, "s1", before), false, "must wait while title turn is still open");
+
+    // 3. Turn 2 ended (all_done), thread titled, but sessions.running=1 -> false.
+    db.prepare("UPDATE turns SET ended_at = 250, declared = 'all_done' WHERE id = 't2'").run();
+    assert.equal(endedAfter(s, "s1", before), false, "must wait until sessions.running is 0");
+
+    // 4. Turn 2 ended (all_done), thread titled, sessions.running=0 -> true.
+    db.prepare("UPDATE sessions SET running = 0 WHERE key = 's1'").run();
+    assert.equal(endedAfter(s, "s1", before), true, "settled once title turn ended and running=0");
+
+    // 5. Turn 1 ended with declared='waiting', running=0, thread untitled -> true.
+    db.exec("DELETE FROM turns; UPDATE threads SET title = NULL, auto_title = NULL WHERE id = 1;");
+    db.prepare("INSERT INTO turns VALUES ('t3', 's1', 300, 350, 'waiting')").run();
+    assert.equal(endedAfter(s, "s1", before), true, "waiting turn does not trigger title turn");
+  });
+});
+
+test("turnClosed requires zero open turns and sessions.running === 0", () => {
+  withSettleFixture(({ db, s }) => {
+    db.prepare("INSERT INTO turns VALUES ('t1', 's1', 100, NULL, NULL)").run();
+    assert.equal(turnClosed(s, "s1"), false, "open turn -> false");
+
+    db.prepare("UPDATE turns SET ended_at = 150, declared = 'all_done' WHERE id = 't1'").run();
+    db.prepare("UPDATE sessions SET running = 1 WHERE key = 's1'").run();
+    assert.equal(turnClosed(s, "s1"), false, "open=0 && running=1 -> false");
+
+    db.prepare("UPDATE sessions SET running = 0 WHERE key = 's1'").run();
+    assert.equal(turnClosed(s, "s1"), true, "open=0 && running=0 -> true");
+  });
 });

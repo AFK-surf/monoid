@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -8,22 +9,9 @@ import "ui"
 import "utf16"
 import "view"
 
-// Settings → MCP tab (`mcp_servers_page_node`, parallel to `memories_node` in memory.mbt):
-// manages station-hosted third-party MCP servers across all stations in the workspace,
-// using native compound rows (@sf.row_box_node) with status-tinted transport icons, status dots,
-// cross-station sharing badges, enable switches, and a full edit/manage dialog.
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: st_mcp_status_wrap
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: st_mcp_status
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: st_mcp_status_err
+// Settings → MCP 服务 (`mcp_servers_page_node`): every third-party MCP server the workspace's stations host, in one
+// list of compact rows (connects' shape: each says the station it runs on), split into shared and host-only where both
+// are there, and the dialog that adds one on a station chosen in it or edits one where it runs.
 
 ///|
 // kept across runs: a value (no field of it changes)
@@ -51,8 +39,8 @@ fn mcp_transport_icon(transport : String) -> String {
 }
 
 ///|
-fn mcp_dot_state(srv : Option[codec::Json]) -> String {
-  match settings::text(srv, "status") {
+fn mcp_dot_state(srv : core_bus::TypedMcpServer) -> String {
+  match srv.status {
     "ready" => "live"
     "connecting" | "reconnecting" => "busy"
     "failed" => "fail"
@@ -61,28 +49,34 @@ fn mcp_dot_state(srv : Option[codec::Json]) -> String {
 }
 
 ///|
-fn mcp_tile_icon_color(status : String) -> Int64 {
-  match status {
-    "ready" => ui::tree_theme().color(.Positive)
-    "failed" => ui::tree_theme().color(.Danger)
-    "connecting" | "reconnecting" => ui::tree_theme().color(.Warn)
-    _ => sf::theme().p.muted
+/// A server's transport mark's ink by its state: red while it fails, else muted (its dot says the rest).
+fn mcp_icon_tint(status : String) -> Int64 {
+  if status == "failed" {
+    ui::tree_theme().color(.Danger)
+  } else {
+    sf::theme().p.muted
   }
 }
 
 ///|
-fn mcp_transport_label(transport : String) -> String {
+/// A server's transport, short, as its row's second line says it: HTTP, SSE, else this machine's own command.
+fn mcp_transport_short(transport : String) -> String {
   match transport {
-    "http" => sf::t("web-pages.stations.mcpTypeHttp")
-    "sse" => sf::t("web-pages.stations.mcpTypeSse")
-    _ => sf::t("web-pages.stations.mcpTypeStdio")
+    "http" => "HTTP"
+    "sse" => "SSE"
+    _ => sf::t("web-pages.stations.mcpProtoStdio")
   }
 }
 
 ///|
-fn mcp_status_text(srv : Option[codec::Json]) -> String {
-  match settings::text(srv, "status") {
-    "ready" => sf::t("web-pages.stations.mcpStatusReady", args=[("tools", sfbase::count(srv, "toolCount").to_string())])
+fn mcp_status_text(srv : core_bus::TypedMcpServer) -> String {
+  match srv.status {
+    // (its green dot says it runs: its tools' count alone, short of room on a phone)
+    "ready" =>
+    match srv.tool_count {
+      0 => sf::t("web-pages.stations.mcpRunning")
+      n => sf::t("web-pages.stations.mcpTools", args=[("n", n.to_string())])
+    }
     "connecting" => sf::t("web-pages.stations.mcpStatusConnecting")
     "reconnecting" => sf::t("web-pages.stations.mcpStatusReconnecting")
     "disabled" => sf::t("web-pages.stations.mcpStatusDisabled")
@@ -92,42 +86,38 @@ fn mcp_status_text(srv : Option[codec::Json]) -> String {
 }
 
 ///|
-fn mcp_target_text(srv : Option[codec::Json]) -> String {
-  let transport = settings::text(srv, "transport")
-  if transport == "http" || transport == "sse" {
-    return settings::text(srv, "url")
+fn mcp_target_text(srv : core_bus::TypedMcpServer) -> String {
+  if srv.transport == "http" || srv.transport == "sse" {
+    return srv.url.unwrap_or("")
   }
-  let cmd = settings::text(srv, "command")
-  let args = collections::arr_filter_map(settings::items(srv, "args"), fn(a) {
-    match a {
-      codec::Json::String(s) => Some(s)
-      _ => Option::None
-    }
-  })
-  if args.length() == 0 {
-    cmd
-  } else {
-    cmd + " " + settings::join(args, " ")
+  let cmd = srv.command.unwrap_or("")
+  match srv.args {
+    Some(xs) if xs.length() > 0 => cmd + " " + settings::join(xs.to_array(), " ")
+    _ => cmd
   }
 }
 
 ///|
-fn mcp_map_to_lines(m : Option[codec::Json], sep : String) -> String {
+fn mcp_entries_to_lines(m : Option[ImmArray[core_bus::TypedStrEntry]], sep : String) -> String {
   match m {
-    Some(codec::Json::Object(entries)) => {
-      let keys : Array[String] = []
-      entries.each(fn(k, _) { keys.push(k) })
+    Some(entries) => {
+      let arr = entries.to_array()
+      let keys = collections::arr_map(arr, fn(e) { e.key })
       collections::arr_sort_string(keys)
+      let by_key : collections::OrderedMap[String, String] = collections::ordered_map_new()
+      for e in arr {
+        by_key.set(e.key, e.value)
+      }
       let lines : Array[String] = []
       for k in keys {
-        match collections::ordered_map_get_mapkey(entries, k) {
-          Some(codec::Json::String(v)) => lines.push(k + sep + v)
-          _ => ()
+        match collections::ordered_map_get_mapkey(by_key, k) {
+          Some(v) => lines.push(k + sep + v)
+          Option::None => ()
         }
       }
       settings::join(lines, "\n")
     }
-    _ => ""
+    Option::None => ""
   }
 }
 
@@ -188,25 +178,33 @@ fn mcp_parse_args_lines(raw : String) -> Array[codec::Json] {
 ///|
 /// Rebuilds a server entry JSON from its overview representation with `enabled` and `shared` set,
 /// keeping masked `env`/`headers` intact so the station preserves stored secrets.
-fn mcp_entry_with_flags(srv : Option[codec::Json], enabled : Bool, shared : Bool) -> codec::Json {
+fn mcp_entry_with_flags(srv : core_bus::TypedMcpServer, enabled : Bool, shared : Bool) -> codec::Json {
   let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  let transport = settings::text(srv, "transport")
-  if transport == "http" || transport == "sse" {
-    m.set("type", settings::str(transport))
-    m.set("url", settings::str(settings::text(srv, "url")))
-    match settings::field(srv, "headers") {
-      Some(codec::Json::Object(h)) => m.set("headers", codec::Json::Object(h))
-      _ => ()
+  if srv.transport == "http" || srv.transport == "sse" {
+    m.set("type", settings::str(srv.transport))
+    m.set("url", settings::str(srv.url.unwrap_or("")))
+    match srv.headers {
+      Some(hs) => {
+        let h : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+        for e in hs.to_array() { h.set(e.key, codec::Json::String(e.value)) }
+        m.set("headers", codec::Json::Object(h))
+      }
+      Option::None => ()
     }
   } else {
-    m.set("command", settings::str(settings::text(srv, "command")))
-    let args = settings::items(srv, "args")
-    if args.length() > 0 {
-      m.set("args", codec::Json::Array(args))
-    }
-    match settings::field(srv, "env") {
-      Some(codec::Json::Object(e)) => m.set("env", codec::Json::Object(e))
+    m.set("command", settings::str(srv.command.unwrap_or("")))
+    match srv.args {
+      Some(xs) if xs.length() > 0 =>
+      m.set("args", codec::Json::Array(collections::arr_map(xs.to_array(), codec::Json::string)))
       _ => ()
+    }
+    match srv.env {
+      Some(es) => {
+        let e_map : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+        for e in es.to_array() { e_map.set(e.key, codec::Json::String(e.value)) }
+        m.set("env", codec::Json::Object(e_map))
+      }
+      Option::None => ()
     }
   }
   if !enabled {
@@ -219,10 +217,126 @@ fn mcp_entry_with_flags(srv : Option[codec::Json], enabled : Bool, shared : Bool
 }
 
 ///|
-/// Settings → MCP tab (`McpServers` route), structured like `memories_node`:
-/// lists each station in the workspace with its managed MCP servers, enable and cross-station sharing toggles,
-/// reconnect/edit/delete actions, and an "Add MCP server" button for owners/admins.
-pub fn mcp_servers_page_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
+#derive(Eq)
+struct McpServed {
+  key : String
+  station : codec::Json
+  server : core_bus::TypedMcpServer
+}
+
+///|
+/// A server the list does not have (yet): what a row made before its server came shows until it does.
+fn mcp_served_none(key : String) -> McpServed {
+  let server = core_bus::TypedMcpServer::{
+    name: "",
+    transport: "",
+    enabled: false,
+    shared: false,
+    command: Option::None,
+    args: Option::None,
+    env: Option::None,
+    url: Option::None,
+    headers: Option::None,
+    status: "",
+    tool_count: 0,
+    tools: [].take_imm(),
+    tools_truncated: false,
+    error: Option::None,
+  }
+  McpServed::{ key, station: codec::Json::Null, server }
+}
+
+///|
+/// What MCP 服务 shows of the workspace's stations (mcp_tally): every server they host (`served`, one object each: its
+/// `key` its station's address and its name, `station` that station's row, `server` as the station says it), how many
+/// stations are away with none of their servers known (`offline`), up but not read yet (`reading`), up (`online`), and
+/// how many of the servers are shared across stations (`shared`).
+#derive(Eq)
+struct McpTally {
+  served : Array[McpServed]
+  offline : Int
+  reading : Int
+  online : Int
+  shared : Int
+}
+
+///|
+/// The workspace's stations (`rows`, as its list says them; each one as `read` reads it whole, its overview with its
+/// servers)
+/// told as MCP 服务 shows them: one list of every server, never a station that hosts none; a station away whose servers
+/// were read before keeps them (they are what it last said), one away with none known and one up not read yet counted
+/// apart, so the page never says there is none where it does not know; one up that could not be read is counted with
+/// those away (never waited for without end).
+fn mcp_tally(rows : Array[codec::Json], read : (String) -> settings::Read) -> McpTally {
+  let served : Array[McpServed] = []
+  let mut offline = 0
+  let mut reading = 0
+  let mut online = 0
+  let mut shared = 0
+  for st in rows {
+    let addr = settings::text(Some(st), "station")
+    let up = settings::flag(Some(st), "online")
+    let r = read(addr)
+    let sv = sfbase::station_view_of(r.value)
+    let overview = match sv { Some(s) => s.overview; Option::None => Option::None }
+    let list = match overview { Some(o) => o.mcp_servers.to_array(); Option::None => [] }
+    if up {
+      online += 1
+    }
+    if list.length() > 0 {
+      for srv in list {
+        if srv.shared {
+          shared += 1
+        }
+        served.push(McpServed::{ key: addr + "/" + srv.name, station: st, server: srv })
+      }
+    } else if !up || (overview is Option::None && r.error is Some(_)) {
+      offline += 1
+    } else if overview is Option::None {
+      reading += 1
+    }
+  }
+  McpTally::{ served: served, offline: offline, reading: reading, online: online, shared: shared }
+}
+
+///|
+/// Where a server is added unless chosen otherwise, of the stations up in `rows`: this machine's, else the first that
+/// hosts one already (in `served`), else the first; "" where none is up.
+fn mcp_default_host(rows : Array[codec::Json], served : Array[McpServed]) -> String {
+  let up = collections::arr_filter(rows, fn(s) { settings::flag(Some(s), "online") })
+  for s in up {
+    if settings::is_this_machine(Some(s)) {
+      return settings::text(Some(s), "station")
+    }
+  }
+  for s in up {
+    let addr = settings::text(Some(s), "station")
+    if collections::arr_iter(served).any(fn(x) { settings::text(Some(x.station), "station") == addr }) {
+      return addr
+    }
+  }
+  match collections::arr_get(up, 0) {
+    Some(s) => settings::text(Some(s), "station")
+    Option::None => ""
+  }
+}
+
+///|
+/// A station's name as MCP 服务 says it (its address where it has none).
+fn mcp_station_name(st : Option[codec::Json]) -> String {
+  match settings::text(st, "name") {
+    "" => settings::text(st, "station")
+    n => n
+  }
+}
+
+///|
+/// Settings → MCP 服务 (`McpServers` route): every server the workspace's stations host in one list (mcp_tally), split
+/// into those shared across stations and those their host alone uses where both are there, each row saying where it
+/// runs; one ＋ 添加 MCP 服务 at the title's end (in the bar its frame lends it, `bar_actions`) for owners and admins
+/// while a station is up, its dialog choosing where. With none hosted: a wait while a station up is not read, what to
+/// do while all are away, else the first one to add; stations away or not read yet said in a quiet line under it all.
+pub fn mcp_servers_page_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit) -> Unit {
   let topic = fn() { settings::stations_of(core, here()) }
   let stations = fn() {
     match topic().value {
@@ -234,165 +348,378 @@ pub fn mcp_servers_page_node(v : view::View, core : settings::Core, here : () ->
     let role = role_of(core, here())
     role == "owner" || role == "admin"
   }
-  // (the workspace's stations read and none: said so, never an empty page; not read yet: waited for)
-  let none = fn() { topic().value is Some(codec::Json::Array(a)) && a.length() == 0 }
-  sf::page_node(v, fn() { sf::t("web-pages.stations.mcp") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.stations.mcpLead") }, fn() { ["stations"] }, fn(b, _) {
-    b.show(none, fn(n) {
-      sf::page_empty_room_node(n, fn(e) {
-        sf::empty_state_node(e, "server", fn() { sf::t("web-pages.stations.mcpNoStations") }, action=fn(a) {
+  let read = fn(a : String) { settings::station_read(core, here(), a) }
+  let tally = signals::computed(fn(_) { mcp_tally(stations(), read) }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+  let served = fn() { tally.get().served }
+  // (none hosted, every station up read: the first one to add, its own button)
+  let first = fn() {
+    let t = tally.get()
+    t.served.length() == 0 && t.reading == 0 && t.online > 0
+  }
+  let add = fn(_ : view::View) { open_mcp_server_dialog(core, stations, read, mcp_default_host(signals::untracked(stations), signals::untracked(served)), Option::None) }
+  let actions = fn(l : view::View) {
+    l.show(fn() { manager() && tally.get().online > 0 && !first() }, fn(a) {
+      sf::page_add_node(a, fn() { sf::t("web-pages.stations.mcpAdd") }, add, loc="src/sfpages/station_mcp_node.pion@stillfail")
+    }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+  }
+  match bar_actions {
+    Some(f) => f(actions, fn(_) { sf::button_height() })
+    Option::None => ()
+  }
+  // (each server a block of its card, keyed by where it is listed: one card of all, or the shared ones' and the host-only
+  // ones' where both are there: `r/a/`, `r/s/`, `r/l/` and its station's address and its name)
+  let groups = signals::computed(fn(_) {
+    let t = tally.get()
+    let key = fn(g : String, x : McpServed) { "r/" + g + "/" + x.key }
+    if t.shared > 0 && t.shared < t.served.length() {
+      ([], collections::arr_map(collections::arr_filter(t.served, fn(x) { x.server.shared }), fn(x) { key("s", x) }), collections::arr_map(collections::arr_filter(t.served, fn(x) { !x.server.shared }), fn(x) { key("l", x) }))
+    } else {
+      (collections::arr_map(t.served, fn(x) { key("a", x) }), [], [])
+    }
+  }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+  let by_key = signals::computed(fn(_) {
+    let m : collections::OrderedMap[String, McpServed] = collections::ordered_map_new()
+    for x in tally.get().served {
+      m.set(x.key, x)
+    }
+    m
+  }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+  let blocks = signals::computed(fn(_) {
+    let out : Array[String] = []
+    match topic().value {
+      Some(codec::Json::Array(a)) if a.length() == 0 => return ["none"]
+      Some(codec::Json::Array(_)) => ()
+      _ => return [if topic().error is Some(_) { "failed" } else { "reading" }]
+    }
+    let t = tally.get()
+    if t.served.length() > 0 {
+      let g = groups.get()
+      if g.1.length() > 0 {
+        out.push("h/shared")
+        out.extend(g.1)
+        out.push("h/local")
+        out.extend(g.2)
+      } else {
+        out.extend(g.0)
+      }
+    } else if t.reading > 0 {
+      return ["reading"]
+    } else if t.online == 0 {
+      return ["away"]
+    } else {
+      out.push("first")
+    }
+    if t.offline > 0 {
+      out.push("note-away")
+    }
+    if t.reading > 0 {
+      out.push("note-reading")
+    }
+    out
+  }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+  let row_lit = sf::CardRowLit::new()
+  sf::page_node(v, fn() { sf::t("web-pages.stations.mcp") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.stations.mcpLead") }, actions=actions, fn() { blocks.get() }, fn(b, key) {
+    match key {
+      // (the workspace's stations read and none: said so, never an empty page)
+      "none" =>
+      sf::page_empty_room_node(b, fn(n) {
+        sf::empty_state_node(n, "server", fn() { sf::t("web-pages.stations.mcpNoStations") }, action=fn(a) {
           sf::button_node(a, fn() { sf::t("web-pages.addProfile.noOnline.action") }, fn() { (core.push)(settings::Route::Stations) }, loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/station_mcp_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/station_mcp_node.pion@stillfail")
-    }, loc="src/sfpages/station_mcp_node.pion@stillfail")
-    b.each(stations, fn(st) { settings::text(Some(st), "station") }, fn(slot, st) {
-      let addr = signals::untracked(fn() { settings::text(Some(st.get()), "station") })
-      let full = fn() { settings::station_of(core, here(), addr) }
-      let online = fn() { settings::flag(Some(st.get()), "online") }
-      let mcp_list = fn() { settings::items(settings::field(full(), "overview"), "mcpServers") }
-      // (its overview read: what it says of its servers is so, none among them too)
-      let read = fn() { settings::field(full(), "overview") is Some(codec::Json::Object(_)) }
-      let title = fn() {
-        let n = settings::text(Some(st.get()), "name")
-        if n != "" { n } else { addr }
-      }
-      mcp_station_card_node(slot, core, addr, title, mcp_list, manager, online, read)
-    }, loc="src/sfpages/station_mcp_node.pion@stillfail")
-  })
-}
-
-///|
-fn mcp_station_card_node(slot : view::View, core : settings::Core, address : String, title : () -> String, mcp_list : () -> Array[codec::Json], manager : () -> Bool, online : () -> Bool, read : () -> Bool) -> Unit {
-  let saving = fn() { settings::is_doing(core, ["mcpServers.save"], [("station", address)]) }
-  let can_edit = fn() { manager() && online() }
-  st_section_node(slot, title, count=fn() { mcp_list().length() }, ends=(can_edit, fn(e) {
-    sf::button_node(e, fn() { sf::t("web-pages.stations.mcpAdd") }, fn() { open_mcp_server_dialog(core, address, Option::None) }, icon="plus", tone=.Ghost, disabled=saving, loc="src/sfpages/station_mcp_node.pion@stillfail")
-    |> ignore
-  }), fn(sec) {
-    // (0: its servers; 1: none; 2: away, what it had unknown; 3: up, not read yet)
-    sec.pick(fn() {
-      if mcp_list().length() > 0 { 0 } else if !online() { 2 } else if !read() { 3 } else { 1 }
-    }, fn(p, which) {
-      if which == 1 {
-        sf::section_none_node(p, fn() { sf::t("web-pages.stations.mcpEmpty") }, loc="src/sfpages/station_mcp_node.pion@stillfail")
-      } else if which == 2 {
-        sf::section_none_node(p, fn() { sf::t("web-pages.stations.mcpOffline") }, loc="src/sfpages/station_mcp_node.pion@stillfail")
-      } else if which == 3 {
-        sf::section_none_node(p, fn() { sf::t("web-pages.stations.mcpReading") }, loc="src/sfpages/station_mcp_node.pion@stillfail")
-      } else {
-        sf::group_node(p, fn(g) {
-          g.each(mcp_list, fn(s) { settings::text(Some(s), "name") }, fn(row, s) {
-            let sv = fn() { Some(s.get()) }
-            let toggle_enabled = fn(next : Bool) {
-              let cur = Some(signals::untracked(fn() { s.get() }))
-              let name = settings::text(cur, "name")
-              if name == "" {
-                return
-              }
-              let servers : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-              servers.set(name, mcp_entry_with_flags(cur, next, settings::flag(cur, "shared")))
-              settings::act(core, sf::t("web-pages.stations.mcpToggleWhat"), "mcpServers.save", settings::obj([("station", settings::str(address)), ("servers", codec::Json::Object(servers))]))
+      // (every station away, none of their servers known: never said to have none, nothing offered to add)
+      "away" =>
+      sf::page_empty_room_node(b, fn(n) {
+        sf::empty_state_node(n, "server", fn() { sf::t("web-pages.stations.mcpAllOffline") }, loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+      // (the stations not to be read: what went wrong, never a wait that does not end)
+      "failed" =>
+      sf::page_empty_room_node(b, fn(n) {
+        sf::empty_state_node(n, "alert-circle", fn() {
+          match topic().error {
+            Some(err) =>
+            match settings::error_text(err) {
+              "" => sf::t("web-pages.stations.mcpReadingAll")
+              msg => msg
             }
-            let toggle_shared = fn(next : Bool) {
-              let cur = Some(signals::untracked(fn() { s.get() }))
-              let name = settings::text(cur, "name")
-              if name == "" {
-                return
-              }
-              let servers : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-              servers.set(name, mcp_entry_with_flags(cur, settings::flag(cur, "enabled"), next))
-              settings::act(core, sf::t("web-pages.stations.mcpShareWhat"), "mcpServers.save", settings::obj([("station", settings::str(address)), ("servers", codec::Json::Object(servers))]))
+            Option::None => sf::t("web-pages.stations.mcpReadingAll")
+          }
+        }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+      "reading" =>
+      sf::page_empty_room_node(b, fn(n) {
+        sf::wait_line_node(n, fn() { sf::t("web-pages.stations.mcpReadingAll") }, loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+      "first" =>
+      sf::page_gutter_node(b, fn(g) {
+        sf::first_one_node(g, fn() { sf::t("web-pages.stations.mcpFirst") }, lead=fn() { sf::t("web-pages.stations.mcpFirstLead") }, fn(a) {
+          a.pick(manager, fn(p, can) {
+            if can {
+              sf::button_opens_node(p, fn() { sf::t("web-pages.stations.mcpAdd") }, add, tone=.Primary, icon="plus", loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
+            } else {
+              sf::words_node(p, fn() { sf::t("web-pages.stations.mcpFirstMember") }, fn() { cn_note }, loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
             }
-            let open_edit = fn() {
-              open_mcp_server_dialog(core, address, Some(signals::untracked(fn() { s.get() })))
-            }
-            let delete_ask = fn() {
-              let name = settings::text(Some(signals::untracked(fn() { s.get() })), "name")
-              if name == "" {
-                return
-              }
-              sf::confirm(sf::t("web-pages.stations.mcpDeleteTitle"), sf::t("web-pages.stations.mcpDeleteBody"), sf::t("web-pages.stations.mcpDelete"), fn() {
-                let servers : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-                servers.set(name, codec::Json::Null)
-                settings::act(core, sf::t("web-pages.stations.mcpSave"), "mcpServers.save", settings::obj([("station", settings::str(address)), ("servers", codec::Json::Object(servers))]), done=sf::t("web-pages.stations.mcpDeleted"))
-              }, danger=true, facts=[(sf::t("common.confirmFact.mcp"), name)])
-            }
-            row.on_menu(fn(m) {
-              if !signals::untracked(can_edit) {
-                return
-              }
-              let cur = Some(signals::untracked(fn() { s.get() }))
-              let name = settings::text(cur, "name")
-              if name == "" {
-                return
-              }
-              let is_shared = settings::flag(cur, "shared")
-              let is_enabled = settings::flag(cur, "enabled")
-              let items : Array[Option[sf::MenuItem]] = [Some(sf::menu_item_of(sf::t("common.edit"), open_edit)), Some(sf::menu_item_of(if is_enabled { sf::t("web-pages.stations.mcpDisable") } else { sf::t("web-pages.stations.mcpEnable") }, fn() { toggle_enabled(!is_enabled) }),), Some(sf::menu_item_of(if is_shared { sf::t("web-pages.stations.mcpUnshare") } else { sf::t("web-pages.stations.mcpShared") }, fn() { toggle_shared(!is_shared) }),), if is_enabled {
-                Some(sf::menu_item_of(sf::t("web-pages.stations.mcpReload"), fn() {
-                  settings::act(core, sf::t("web-pages.stations.mcpReloadWhat"), "mcpServers.reload", settings::obj([("station", settings::str(address)), ("name", settings::str(name))]), done=sf::t("web-pages.stations.mcpReloaded"))
-                }),)
-              } else {
-                Option::None
-              }, Some(sf::menu_item_of(sf::t("web-pages.stations.mcpDelete"), delete_ask, danger=true))]
-              sf::menu(items, from=sf::at_point(m.wx, m.wy))
-            })
-            |> ignore
-            row.pick(can_edit, fn(rp, editable) {
-              let body = fn(r : sf::RowScope) {
-                r.lead(icon_line=true, fn(l) {
-                  sf::icon_node(l, mcp_transport_icon(signals::untracked(fn() { settings::text(sv(), "transport") })), 18.0, .By(fn() { mcp_tile_icon_color(settings::text(sv(), "status")) }), name_now=fn() { mcp_transport_icon(settings::text(sv(), "transport")) }, loc="src/sfpages/station_mcp_node.pion@stillfail")
-                  |> ignore
-                })
-                r.title(tone=.RowStrong, cut=true, after=fn(a) {
-                  a.show(fn() { settings::flag(sv(), "shared") }, fn(sh) {
-                    sf::badge_node(sh, fn() { sf::t("web-pages.stations.mcpSharedBadge") }, tone=.Blue, loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
-                  }, loc="src/sfpages/station_mcp_node.pion@stillfail")
-                })
-                r.note(fn() { settings::join([mcp_transport_label(settings::text(sv(), "transport")), mcp_target_text(sv())], " · ") }, cut=true)
-                r.note(fn() { settings::text(sv(), "error") }, tone=.NoteBad)
-                r.tail(fn(t) {
-                  t.box(fn(st) {
-                    sf::style_node(st, fn() { st_mcp_status_wrap() }, loc="src/sfpages/station_mcp_node.pion@stillfail")
-                    sf::state_dot_node(st, fn() { mcp_dot_state(sv()) }, loc="src/sfpages/station_mcp_node.pion@stillfail")
-                    st.pick(fn() { settings::text(sv(), "status") == "failed" }, fn(sp, is_err) {
-                      sf::words_node(sp, fn() { mcp_status_text(sv()) }, fn() { if is_err { st_mcp_status_err } else { st_mcp_status } }, loc="src/sfpages/station_mcp_node.pion@stillfail")
-                      |> ignore
-                    }, loc="src/sfpages/station_mcp_node.pion@stillfail")
-                  }, loc="src/sfpages/station_mcp_node.pion@stillfail")
-                  |> ignore
-                })
-                if editable {
-                  r.chevron()
-                }
-              }
-              if editable {
-                sf::row_box_node(rp, fn() { settings::text(sv(), "name") }, press=open_edit, body, loc="src/sfpages/station_mcp_node.pion@stillfail")
-              } else {
-                sf::row_box_node(rp, fn() { settings::text(sv(), "name") }, body, loc="src/sfpages/station_mcp_node.pion@stillfail")
-              }
-            }, loc="src/sfpages/station_mcp_node.pion@stillfail")
           }, loc="src/sfpages/station_mcp_node.pion@stillfail")
         }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+      }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+      "h/shared" =>
+      sf::section_heading_node(b, fn() { sf::t("web-pages.stations.mcpSharedBadge") }, title_after=fn(n) { mcp_count_node(n, fn() { tally.get().shared }) }, trailing=fn() { mcp_narrow_count(b, tally.get().shared) }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+      "h/local" =>
+      sf::section_heading_node(b, fn() { sf::t("web-pages.stations.mcpLocalSection") }, title_after=fn(n) { mcp_count_node(n, fn() { tally.get().served.length() - tally.get().shared }) }, trailing=fn() { mcp_narrow_count(b, tally.get().served.length() - tally.get().shared) }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+      k if k.starts_with("r/") => {
+        let group = utf16::slice(k, 2, 3)
+        let item = utf16::slice(k, 4, utf16::len(k))
+        let keys = fn() {
+          let g = groups.get()
+          match group {
+            "s" => g.1
+            "l" => g.2
+            _ => g.0
+          }
+        }
+        // (as the list has it now; as it was last while its block leaves)
+        let last : signals::Ref[McpServed] = signals::ref_new(mcp_served_none(item))
+        let x = signals::computed(fn(_) {
+          match collections::ordered_map_get_mapkey(by_key.get(), item) {
+            Some(v) => {
+              last.v = v
+              v
+            }
+            Option::None => last.v
+          }
+        }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+        let at = signals::computed(fn(_) { collections::arr_search_by(keys(), fn(y) { y == k }) }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+        let piece_last : signals::Ref[sf::CardPiece] = signals::ref_new(sf::CardPiece::CardWhole)
+        let piece = signals::computed(fn(_) {
+          match at.get() {
+            Some(i) => {
+              piece_last.v = sf::card_piece_of(i, keys().length())
+              piece_last.v
+            }
+            Option::None => piece_last.v
+          }
+        }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+        let prev = signals::computed(fn(_) {
+          match at.get() {
+            Some(i) if i > 0 => collections::arr_get(keys(), i - 1)
+            _ => Option::None
+          }
+        }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+        // (what a press acts on: the server as the list has it now, never as it was last, None once it is gone)
+        let now = fn() { collections::ordered_map_get_mapkey(signals::untracked(fn() { by_key.get() }), item) }
+        mcp_row_node(b, core, fn() { x.get() }, now, stations, read, manager, group == "a", fn() { piece.get() }, row_lit, k, fn() { prev.get() })
       }
-    }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+      "note-away" =>
+      sf::page_note_node(b, fn() { sf::t("web-pages.stations.mcpOfflineMore", args=[("n", tally.get().offline.to_string())]) }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+      _ =>
+      sf::page_note_node(b, fn() { sf::t("web-pages.stations.mcpReadingMore", args=[("n", tally.get().reading.to_string())]) }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+    }
   })
 }
 
 ///|
-fn open_mcp_server_dialog(core : settings::Core, address : String, editing : Option[codec::Json]) -> Unit {
+/// How many a heading of MCP 服务's says it holds, wide after its title (a station section's count's look).
+fn mcp_count_node(n : view::View, count : () -> Int) -> Unit {
+  sf::words_node(n, fn() { count().to_string() }, fn() { st_count }, loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
+}
+
+///|
+/// How many a heading of MCP 服务's says it holds at its line's end, narrow only (wide, after its title).
+fn mcp_narrow_count(b : view::View, count : Int) -> String {
+  match sf::look_node(b) {
+    sf::Look::Wide => ""
+    _ => count.to_string()
+  }
+}
+
+///|
+/// A server's compact row on MCP 服务's card (`x`, one of mcp_tally's `served`), connects' row's shape:
+/// - Line 1: its transport's mark in a 20 by 20 box (muted; red as it fails), its name (the shared badge after it where
+///   the list is not split by it: `badge`), and at its end its state's dot and words (its tools' count while it runs),
+///   the chevron while it may be edited.
+/// - Line 2, under its name: its station (mark and name), its transport short, where it connects to
+///   or what it runs (cut short): apart, never joined by `·`.
+/// - Line 3, under its name, while it says one and its station is up: its error whole, in red.
+/// Its station away (what it last said of it kept): its state said as that, grey, never as it last ran nor failed.
+/// Pressed (by owners and admins while its station is up), its dialog; its menu the same reach.
+fn mcp_row_node(b : view::View, core : settings::Core, x : () -> McpServed, now : () -> Option[McpServed], stations : () -> Array[codec::Json], read : (String) -> settings::Read, manager : () -> Bool, badge : Bool, piece : () -> sf::CardPiece, lit : sf::CardRowLit, key : String, prev_key : () -> Option[String]) -> Unit {
+  let sv = fn() { x().server }
+  let st = fn() { Some(x().station) }
+  let address = signals::untracked(fn() { settings::text(st(), "station") })
+  let name = fn() { sv().name }
+  let station_up = fn() { settings::flag(st(), "online") }
+  let can_edit = fn() { manager() && station_up() }
+  let station_name = fn() { mcp_station_name(st()) }
+  // (its reload on its way: a ring at its row's end, its menu's 重新加载 still meanwhile)
+  let reloading = fn() { settings::is_doing(core, ["mcpServers.reload"], [("station", address), ("name", name())]) }
+  // (one switch of it set, `field` to `next`, the other as the server is now, where it may still be changed: it is still
+  // listed, its station up, the viewer an owner or admin)
+  let save_flag = fn(what : String, field : String, next : Bool) {
+    guard now() is Some(cur) else { return }
+    let srv = cur.server
+    let n = srv.name
+    if n == "" || !signals::untracked(manager) || !settings::flag(Some(cur.station), "online") {
+      return
+    }
+    let enabled = if field == "enabled" { next } else { srv.enabled }
+    let shared = if field == "shared" { next } else { srv.shared }
+    let servers : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+    servers.set(n, mcp_entry_with_flags(srv, enabled, shared))
+    settings::act(core, what, "mcpServers.save", settings::obj([("station", settings::str(address)), ("servers", codec::Json::Object(servers))]))
+  }
+  let open_edit = fn() { open_mcp_server_dialog(core, stations, read, address, Some(signals::untracked(sv))) }
+  let delete_ask = fn() {
+    let n = signals::untracked(name)
+    if n == "" {
+      return
+    }
+    let host_name = signals::untracked(station_name)
+    sf::confirm(sf::t("web-pages.stations.mcpDeleteTitle"), sf::t("web-pages.stations.mcpDeleteBody"), sf::t("web-pages.stations.mcpDelete"), fn() {
+      let servers : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+      servers.set(n, codec::Json::Null)
+      settings::act(core, sf::t("web-pages.stations.mcpSave"), "mcpServers.save", settings::obj([("station", settings::str(address)), ("servers", codec::Json::Object(servers))]), done=sf::t("web-pages.stations.mcpDeleted"))
+    }, danger=true, facts=[(sf::t("common.confirmFact.mcp"), n), (sf::t("common.confirmFact.station"), host_name)])
+  }
+  b.grow(.Is(1.0), loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
+  sf::card_piece_node(b, piece, wide_group=true, wide_group_ends_pad=true, fn(card) {
+    sf::card_sep_node(card, piece, lit=lit, key=key, prev_key=prev_key, inset=ui::Space::S2.px(), loc="src/sfpages/station_mcp_node.pion@stillfail")
+    card.pick(can_edit, fn(rp, editable) {
+      rp.box(fn(row) {
+        row.transitions_only() |> ignore
+        sf::style_node(row, fn() { sf::list_row_style_own(row, cn_row_multi()) }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+        row.radius(.Is(sf::list_row_corner_own(row, sf::row_corner)), loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
+        if editable {
+          lit.bind_top(key, row)
+          sf::hover_ground_node(row)
+          sf::rippled_node(row, open_edit, sf::list_row_corner_own(row, sf::row_corner), fn() { name() + ", " + station_name() }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+          row.on_menu(fn(m) {
+            let cur = signals::untracked(sv)
+            let n = cur.name
+            if n == "" {
+              return
+            }
+            let is_shared = cur.shared
+            let is_enabled = cur.enabled
+            let items : Array[Option[sf::MenuItem]] = [Some(sf::menu_item_of(sf::t("common.edit"), open_edit)), Some(sf::menu_item_of(if is_enabled { sf::t("web-pages.stations.mcpDisable") } else { sf::t("web-pages.stations.mcpEnable") }, fn() { save_flag(sf::t("web-pages.stations.mcpToggleWhat"), "enabled", !is_enabled) }),), Some(sf::menu_item_of(if is_shared { sf::t("web-pages.stations.mcpUnshare") } else { sf::t("web-pages.stations.mcpShared") }, fn() { save_flag(sf::t("web-pages.stations.mcpShareWhat"), "shared", !is_shared) }),), if is_enabled {
+              Some(sf::menu_item_of(sf::t("web-pages.stations.mcpReload"), disabled=signals::untracked(reloading), fn() {
+                settings::act(core, sf::t("web-pages.stations.mcpReloadWhat"), "mcpServers.reload", settings::obj([("station", settings::str(address)), ("name", settings::str(n))]), done=sf::t("web-pages.stations.mcpReloaded"))
+              }),)
+            } else {
+              Option::None
+            }, Some(sf::menu_item_of(sf::t("web-pages.stations.mcpDelete"), delete_ask, danger=true))]
+            sf::menu(items, from=sf::at_point(m.wx, m.wy))
+          })
+          |> ignore
+        }
+        // Line 1: its transport's mark, its name (and the shared badge), its state at the end
+        row.box(fn(head) {
+          sf::style_node(head, fn() { cn_head() }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+          head.box(fn(m) {
+            sf::style_node(m, fn() { cn_mark_box() }, in_row=true, loc="src/sfpages/station_mcp_node.pion@stillfail")
+            sf::icon_node(m, mcp_transport_icon(signals::untracked(fn() { sv().transport })), mcp_icon_size, .By(fn() { mcp_icon_tint(if station_up() { sv().status } else { "" }) }), name_now=fn() { mcp_transport_icon(sv().transport) }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+          |> ignore
+          head.box(fn(n) {
+            sf::style_node(n, fn() { cn_name_row() }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+            n.grow(.Is(1.0), loc="src/sfpages/station_mcp_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_mcp_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
+            sf::words_node(n, name, fn() { if sv().enabled { st_mcp_name } else { st_mcp_name_off } }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+            .shrink(.Is(1.0), loc="src/sfpages/station_mcp_node.pion@stillfail")
+            .min_width(.Is(Some(0.0)), loc="src/sfpages/station_mcp_node.pion@stillfail")
+            |> ignore
+            if badge {
+              n.show(at_once=true, fn() { sv().shared }, fn(sh) {
+                sh.shrink(.Is(0.0), loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
+                sf::badge_node(sh, fn() { sf::t("web-pages.stations.mcpSharedBadge") }, tone=.Blue, loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
+              }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+            }
+          }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+          |> ignore
+          head.box(fn(e) {
+            sf::style_node(e, fn() { cn_end_state() }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+            e.shrink(.Is(0.0), loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
+            doing_mark_node(e, reloading, fn() { settings::failed_of(core, ["mcpServers.reload"], [("station", address), ("name", name())]) })
+            sf::state_dot_node(e, fn() { if station_up() { mcp_dot_state(sv()) } else { "off" } }, size=cn_dot_side, loc="src/sfpages/station_mcp_node.pion@stillfail")
+            sf::words_node(e, fn() { if station_up() { mcp_status_text(sv()) } else { sf::t("web-pages.stations.mcpStatusOffline") } }, fn() { if station_up() && sv().status == "failed" { cn_state_error } else { cn_meta_tabular } }, loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
+            if editable {
+              sf::icon_node(e, "chevron-right", mcp_chevron_size, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
+            }
+          }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+        |> ignore
+        // Line 2, under its name: its station, its transport short, where it connects to (apart, never joined by `·`)
+        row.box(fn(sub) {
+          sf::style_node(sub, fn() { st_mcp_sub_row() }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+          sub.fits(.Is(true), loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
+          sub.box(fn(s) {
+            sf::style_node(s, fn() { cn_station_slot() }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+            s.max_width(.Is(Some(mcp_station_max_w)), loc="src/sfpages/station_mcp_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/station_mcp_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
+            sfbase::station_mark_at_node(s, fn() { settings::text(st(), "station") }, fn() { settings::text(st(), "emoji") }, fn() { settings::text(st(), "icon") }, sfbase::StationMarkAt::Inline, loc="src/sfpages/station_mcp_node.pion@stillfail")
+            sf::words_node(s, fn() { mcp_station_name(st()) }, fn() { cn_meta_cut }, loc="src/sfpages/station_mcp_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_mcp_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+          |> ignore
+          sf::words_node(sub, fn() { mcp_transport_short(sv().transport) }, fn() { cn_meta }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+          .shrink(.Is(0.0), loc="src/sfpages/station_mcp_node.pion@stillfail")
+          .drops(.Is(cn_drop_model), loc="src/sfpages/station_mcp_node.pion@stillfail")
+          |> ignore
+          sf::words_node(sub, fn() { mcp_target_text(sv()) }, fn() { cn_meta_cut }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+          .grow(.Is(1.0), loc="src/sfpages/station_mcp_node.pion@stillfail")
+          .shrink(.Is(1.0), loc="src/sfpages/station_mcp_node.pion@stillfail")
+          .min_width(.Is(Some(0.0)), loc="src/sfpages/station_mcp_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+        |> ignore
+        // Line 3, under its name, while it says one: its error whole
+        row.show(at_once=true, fn() { station_up() && sv().error.unwrap_or("") != "" }, fn(er) {
+          sf::style_node(er, fn() { st_mcp_err_line() }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+          sf::words_node(er, fn() { sv().error.unwrap_or("") }, fn() { st_mcp_err }, loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+      }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+  }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+}
+
+///|
+/// The dialog that adds a server (`editing` None) on one of the workspace's stations up (`stations`, as they are now; at
+/// `address` first, chosen in its top field), or edits `editing` where it runs (`address`, said in that field, not to be
+/// changed: a server moves by being added elsewhere). Added, it is saved only where its station is still up and has
+/// none of its name yet (as `read` reads that station's servers now, read whole and without fault); else it says why,
+/// what was typed kept, the station chosen never changed for it.
+fn open_mcp_server_dialog(core : settings::Core, stations : () -> Array[codec::Json], read : (String) -> settings::Read, address : String, editing : Option[core_bus::TypedMcpServer]) -> Unit {
   let is_edit = editing is Some(_)
+  let host = signals::signal(address)
+  let row_of = fn(a : String) { collections::arr_find_first(stations(), fn(s) { settings::text(Some(s), "station") == a }) }
+  let host_name = fn(a : String) {
+    match row_of(a) {
+      Some(s) => mcp_station_name(Some(s))
+      Option::None => a
+    }
+  }
+  let host_up = fn(a : String) { row_of(a) is Some(s) && settings::flag(Some(s), "online") }
+  // (the stations up, and the one chosen while it is away: still seen as chosen, never swapped for another)
+  let hosts = fn() {
+    let out = collections::arr_map(collections::arr_filter(stations(), fn(s) { settings::flag(Some(s), "online") }), fn(s) { (settings::text(Some(s), "station"), mcp_station_name(Some(s))) })
+    let chosen = host.get()
+    if chosen != "" && !collections::arr_iter(out).any(fn(h) { h.0 == chosen }) {
+      out.push((chosen, host_name(chosen)))
+    }
+    out
+  }
   let init_transport = match editing {
-    Some(_) => {
-      let t = settings::text(editing, "transport")
-      if t == "http" || t == "sse" { t } else { "stdio" }
+    Some(ed) => {
+      if ed.transport == "http" || ed.transport == "sse" { ed.transport } else { "stdio" }
     }
     Option::None => "stdio"
   }
   let transport = signals::signal(init_transport)
-  let enabled = signals::signal(match editing { Some(_) => settings::flag(editing, "enabled"); Option::None => true })
-  let shared = signals::signal(match editing { Some(_) => settings::flag(editing, "shared"); Option::None => false })
+  let enabled = signals::signal(match editing { Some(ed) => ed.enabled; Option::None => true })
+  let shared = signals::signal(match editing { Some(ed) => ed.shared; Option::None => false })
   let err_msg : signals::Signal[String] = signals::signal("")
+  let open = signals::ref_new(true)
   // (its save out: the dialog stays, its buttons wait, until the station answered; closed only once it took it)
   let busy : signals::Signal[Bool] = signals::signal(false)
 
@@ -402,24 +729,34 @@ fn open_mcp_server_dialog(core : settings::Core, address : String, editing : Opt
   let f_env = ui::Field::new()
   let f_url = ui::Field::new()
   let f_headers = ui::Field::new()
+  let f_host = ui::Field::new()
+  f_host.set(signals::untracked(fn() { host_name(address) }))
 
-  if is_edit {
-    f_name.set(settings::text(editing, "name"))
-    f_cmd.set(settings::text(editing, "command"))
-    let args = collections::arr_filter_map(settings::items(editing, "args"), fn(a) {
-      match a {
-        codec::Json::String(s) => Some(s)
-        _ => Option::None
-      }
-    })
-    f_args.set(settings::join(args, "\n"))
-    f_env.set(mcp_map_to_lines(settings::field(editing, "env"), "="))
-    f_url.set(settings::text(editing, "url"))
-    f_headers.set(mcp_map_to_lines(settings::field(editing, "headers"), ": "))
+  match editing {
+    Some(ed) => {
+      f_name.set(ed.name)
+      f_cmd.set(ed.command.unwrap_or(""))
+      f_args.set(match ed.args { Some(xs) => settings::join(xs.to_array(), "\n"); Option::None => "" })
+      f_env.set(mcp_entries_to_lines(ed.env, "="))
+      f_url.set(ed.url.unwrap_or(""))
+      f_headers.set(mcp_entries_to_lines(ed.headers, ": "))
+    }
+    Option::None => ()
   }
 
   let title = if is_edit { sf::t("web-pages.stations.mcpEdit") } else { sf::t("web-pages.stations.mcpAdd") }
   open_dialog_nodes(title, fn(v, _) {
+    // (where it runs: chosen among the stations up while it is added; said, not to be changed, as it is edited)
+    sf::field_node(v, fn() { sf::t("web-pages.connect.station") }, fn(f) {
+      if is_edit {
+        sf::input_node(f, f_host, label=sf::t("web-pages.connect.station"), disabled=fn() { true }) |> ignore
+      } else {
+        sf::select_node(f, fn() { host.get() }, hosts, fn(a) {
+          host.set(a)
+          err_msg.set("")
+        }, label=fn() { sf::t("web-pages.connect.station") }, disabled=fn() { busy.get() }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+      }
+    }, loc="src/sfpages/station_mcp_node.pion@stillfail")
     sf::field_node(v, fn() { sf::t("web-pages.stations.mcpName") }, fn(f) {
       sf::input_node(f, f_name, placeholder=sf::t("web-pages.stations.mcpNamePh"), label=sf::t("web-pages.stations.mcpName"), disabled=fn() { is_edit })
       |> ignore
@@ -482,35 +819,53 @@ fn open_mcp_server_dialog(core : settings::Core, address : String, editing : Opt
       sf::words_node(e, fn() { err_msg.get() }, fn() { st_mcp_err }, loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/station_mcp_node.pion@stillfail")
   }, fn(v, shut) {
+    // (its three writes one at a time: the one pressed turns, the others still, the panel open till its station took
+    // it)
+    let removing : signals::Signal[Bool] = signals::signal(false)
+    let reloading : signals::Signal[Bool] = signals::signal(false)
+    let any_busy = fn() { busy.get() || removing.get() || reloading.get() }
+    let any_busy_now = fn() { busy.untracked() || removing.untracked() || reloading.untracked() }
     if is_edit {
-      let edit_name = settings::text(editing, "name")
+      let edit_name = match editing { Some(ed) => ed.name; Option::None => "" }
       sf::button_node(v, fn() { sf::t("web-pages.stations.mcpDelete") }, fn() {
-        if edit_name == "" {
+        if edit_name == "" || any_busy_now() {
           return
         }
         sf::confirm(sf::t("web-pages.stations.mcpDeleteTitle"), sf::t("web-pages.stations.mcpDeleteBody"), sf::t("web-pages.stations.mcpDelete"), fn() {
           let servers : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
           servers.set(edit_name, codec::Json::Null)
-          settings::act(core, sf::t("web-pages.stations.mcpSave"), "mcpServers.save", settings::obj([("station", settings::str(address)), ("servers", codec::Json::Object(servers))]), done=sf::t("web-pages.stations.mcpDeleted"))
-          shut()
-        }, danger=true, facts=[(sf::t("common.confirmFact.mcp"), edit_name)])
-      }, tone=.Danger, loc="src/sfpages/station_mcp_node.pion@stillfail")
+          if any_busy_now() {
+            return
+          }
+          removing.set(true)
+          settings::act(core, sf::t("web-pages.stations.mcpSave"), "mcpServers.save", settings::obj([("station", settings::str(address)), ("servers", codec::Json::Object(servers))]), done=sf::t("web-pages.stations.mcpDeleted"), then=fn(_) {
+            removing.set(false)
+            if open.v { shut() }
+          }, failed=fn() { removing.set(false) })
+        }, danger=true, facts=[(sf::t("common.confirmFact.mcp"), edit_name), (sf::t("common.confirmFact.station"), f_host.text())])
+      }, tone=.Danger, busy=fn() { removing.get() }, disabled=fn() { reloading.get() || busy.get() }, loc="src/sfpages/station_mcp_node.pion@stillfail")
       |> ignore
       v.show(fn() { enabled.get() }, fn(rb) {
         sf::button_node(rb, fn() { sf::t("web-pages.stations.mcpReload") }, fn() {
-          if edit_name == "" {
+          if edit_name == "" || any_busy_now() {
             return
           }
-          settings::act(core, sf::t("web-pages.stations.mcpReloadWhat"), "mcpServers.reload", settings::obj([("station", settings::str(address)), ("name", settings::str(edit_name))]), done=sf::t("web-pages.stations.mcpReloaded"))
-          shut()
-        }, tone=.Ghost, loc="src/sfpages/station_mcp_node.pion@stillfail")
+          reloading.set(true)
+          settings::act(core, sf::t("web-pages.stations.mcpReloadWhat"), "mcpServers.reload", settings::obj([("station", settings::str(address)), ("name", settings::str(edit_name))]), done=sf::t("web-pages.stations.mcpReloaded"), then=fn(_) {
+            reloading.set(false)
+            if open.v { shut() }
+          }, failed=fn() { reloading.set(false) })
+        }, tone=.Ghost, busy=fn() { reloading.get() }, disabled=fn() { removing.get() || busy.get() }, loc="src/sfpages/station_mcp_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/station_mcp_node.pion@stillfail")
       v.box(fn(sp) { sf::style_node(sp, fn() { st_mcp_dialog_foot_spacer() }, loc="src/sfpages/station_mcp_node.pion@stillfail") }, loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
     }
-    sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, disabled=fn() { busy.get() }, loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
+    settings::dialog_leave_node(v, fn() {
+      open.v = false
+      shut()
+    }, any_busy, loc="src/sfpages/station_mcp_node.pion@stillfail")
     sf::button_node(v, fn() { sf::t("common.save") }, fn() {
-      if busy.untracked() {
+      if any_busy_now() {
         return
       }
       let name = utf16::trim(f_name.text(), chars=" \t\r\n")
@@ -571,19 +926,53 @@ fn open_mcp_server_dialog(core : settings::Core, address : String, editing : Opt
       let servers : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
       servers.set(name, codec::Json::Object(entry))
       err_msg.set("")
+      let at = host.untracked()
+      if at == "" {
+        return
+      }
+      if !is_edit {
+        // (its station gone away since it was chosen: said, never saved elsewhere)
+        if !signals::untracked(fn() { host_up(at) }) {
+          err_msg.set(sf::t("web-pages.stations.mcpHostOffline", args=[("station", signals::untracked(fn() { host_name(at) }))]))
+          return
+        }
+        // (its servers not read whole yet, or not to be read: said, never saved blind)
+        let r = signals::untracked(fn() { read(at) })
+        match r.error {
+          Some(e) => {
+            err_msg.set(settings::error_text(e))
+            return
+          }
+          Option::None => ()
+        }
+        let overview = match sfbase::station_view_of(r.value) { Some(sv) => sv.overview; Option::None => Option::None }
+        if overview is Option::None {
+          err_msg.set(sf::t("web-pages.stations.mcpReading"))
+          return
+        }
+        // (one of its name there already: said, never written over)
+        let taken = match overview {
+          Some(ov) => collections::arr_iter(ov.mcp_servers.to_array()).any(fn(x) { x.name == name })
+          Option::None => false
+        }
+        if taken {
+          err_msg.set(sf::t("web-pages.stations.mcpNameExists", args=[("name", name)]))
+          return
+        }
+      }
       busy.set(true)
-      (core.call)("mcpServers.save", settings::obj([("station", settings::str(address)), ("servers", codec::Json::Object(servers))]), fn(r) {
+      (core.call)("mcpServers.save", settings::obj([("station", settings::str(at)), ("servers", codec::Json::Object(servers))]), fn(r) {
         busy.set(false)
         match r {
           Ok(_) => {
             (core.say)(sf::t("web-pages.stations.mcpSaved"))
-            shut()
+            if open.v { shut() }
           }
           // (refused: said in the dialog, what was typed kept)
-          Err(e) => err_msg.set(settings::error_text(e))
+          Err(e) => settings::dialog_refused(core, open, err_msg, sf::t("web-pages.stations.mcpSave"), e)
         }
       })
-    }, tone=.Primary, busy=fn() { busy.get() }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+    }, tone=.Primary, busy=fn() { busy.get() }, disabled=fn() { removing.get() || reloading.get() }, loc="src/sfpages/station_mcp_node.pion@stillfail")
     |> ignore
-  })
+  }, on_gone=fn() { open.v = false })
 }

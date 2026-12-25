@@ -8,6 +8,14 @@ fn compute_overview_patch(before : String, after : String, profile_patch~ : Bool
   match compare_overview(before, after, now).patch(profile_patch, false) { Some((wire, _)) => Some(wire); None => None }
 }
 
+fn compare_overview(before : String, after : String, now : Option[Int64]) -> OverviewChange {
+  OverviewCompare::new(now).compare(OverviewDoc::read(before), OverviewDoc::read(after))
+}
+
+fn overviews_comparable_equal(before_json : String, after_json : String, now~ : Option[Int64] = None) -> Bool {
+  before_json == after_json || compare_overview(before_json, after_json, now).equal
+}
+
 let OC_GIB : Int64 = 1073741824L
 
 fn oc_overview(free : Int64, total : Int64, sessions~ : Int = 1, rss~ : Int = 100, machine~ : String = "m1", copies~ : String = "{\"to\":10,\"chats\":3,\"keepers\":[{\"id\":\"k\",\"to\":10,\"at\":600000}]}") -> String {
@@ -60,4 +68,157 @@ test "account checks share a bounded publication deadline even with only local s
   o.due = 15000L
   o.accounts_changed(5002L)
   debug_assert(o.due == 5252L, "a later background update joins this one")
+}
+
+fn oc_quota_change(before : String, after : String, changed : Bool) -> Unit {
+  let prev = match base_codec::json_parse(before) { Ok(j) => j; Err(_) => panic(before) }
+  let next = match base_codec::json_parse(after) { Ok(j) => j; Err(_) => panic(after) }
+  debug_assert(same_profile_quota(Some(prev), next, None, 200L) == !changed, after)
+  oc_profile_patch(before, after, changed)
+}
+
+fn oc_profile_patch(before : String, after : String, changed : Bool) -> Unit {
+  let prefix = "{\"profiles\":["
+  let row = "{\"id\":\"p1\",\"runtime\":\"claude\",\"quota\":"
+  let suffix = "},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
+  let left = prefix + row + before + suffix
+  let right = prefix + row + after + suffix
+  debug_assert(overviews_comparable_equal(left, right) == !changed, right)
+  let patch = compute_overview_patch(left, right, profile_patch=true)
+  if changed {
+    debug_assert(patch == Some("{\"profilesPatch\":{\"set\":[" + row + after + "}]}}"), right)
+  } else {
+    debug_assert(patch.is_none(), right)
+  }
+}
+
+test "parity(events): same_profile_quota and profile patches compare seenAt by hour and preserve exact readings" {
+  let turn = "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":10}],\"checkedAt\":100,\"seenAt\":100}"
+  let tick = "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":10}],\"checkedAt\":200,\"seenAt\":200}"
+  let later = tick.replace("\"seenAt\":200", "\"seenAt\":3600200")
+  let probe = later.replace(",\"seenAt\":3600200", "")
+  oc_quota_change(turn, tick, false)
+  oc_quota_change(tick, later, true)
+  oc_quota_change(later, later.replace("3600200", "3600201"), false)
+  oc_quota_change(later, probe, true)
+  oc_quota_change(probe, later, true)
+  oc_quota_change(probe, later.replace("3600200", "null"), false)
+  oc_quota_change(later, later.replace("3600200", "3600202").replace(":10}", ":11}"), true)
+}
+
+test "parity(events): quota.seenAt alone crosses the hour once without checkedAt" {
+  let turn = "{\"state\":\"ok\",\"seenAt\":1797732000000}"
+  let tick = "{\"state\":\"ok\",\"seenAt\":1797735599999}"
+  let later = "{\"state\":\"ok\",\"seenAt\":1797735600001}"
+  oc_profile_patch(turn, tick, false)
+  oc_profile_patch(tick, later, true)
+  oc_profile_patch(later, "{\"state\":\"ok\",\"seenAt\":1797735600002}", false)
+}
+
+fn oc_plan_profile(check_plan_json : String, quota_plan_json : String, check_at : Int, quota_at : Int) -> String {
+  let cp = if check_plan_json == "" { "" } else { ",\"plan\":" + check_plan_json }
+  let qp = if quota_plan_json == "" { "" } else { ",\"plan\":" + quota_plan_json }
+  "{\"id\":\"p1\",\"runtime\":\"claude\",\"check\":{\"state\":\"ok\"" + cp + ",\"checkedAt\":" + check_at.to_string() +
+  "},\"quota\":{\"state\":\"ok\"" + qp + ",\"checkedAt\":" + quota_at.to_string() + "}}"
+}
+
+fn oc_plan_norm(p : String) -> base_codec::Json {
+  match base_codec::json_parse(p) {
+    Ok(j) => normalize_profile_comparable(j)
+    Err(_) => panic(p)
+  }
+}
+
+fn oc_plan_newer(p : String) -> Option[Bool] {
+  match base_codec::json_get(oc_plan_norm(p), "__quotaNewer") {
+    Some(Bool(b)) => Some(b)
+    Some(_) => panic("expected bool __quotaNewer in " + p)
+    None => None
+  }
+}
+
+test "parity(events): __quotaNewer is emitted only when check.plan and quota.plan are distinct non-empty strings" {
+  let same_and_absent : Array[(String, String, String)] = [
+    ("identical", "\"max_20x\"", "\"max_20x\""),
+    ("trimmed identical", "\" max_20x \"", "\"max_20x\""),
+    ("ascii ws identical", "\" \\t\\r\\npro\\n \"", "\"pro\""),
+    ("both missing", "", ""),
+    ("check missing", "", "\"max_20x\""),
+    ("quota missing", "\"max_20x\"", ""),
+    ("check empty", "\"\"", "\"max_20x\""),
+    ("quota empty", "\"max_20x\"", "\"\""),
+    ("check whitespace", "\"   \"", "\"max_20x\""),
+    ("quota whitespace", "\"max_20x\"", "\"   \""),
+    ("check null", "null", "\"max_20x\""),
+    ("quota number", "\"max_20x\"", "123"),
+    ("check bool", "true", "\"max_20x\""),
+    ("quota array", "\"max_20x\"", "[\"max_20x\"]"),
+  ]
+  for tc in same_and_absent {
+    let p_before = oc_plan_profile(tc.1, tc.2, 200, 100)
+    let p_after = oc_plan_profile(tc.1, tc.2, 200, 300)
+    let p_back = oc_plan_profile(tc.1, tc.2, 200, 50)
+    let n_before = oc_plan_norm(p_before)
+    let n_after = oc_plan_norm(p_after)
+    let n_back = oc_plan_norm(p_back)
+    debug_assert(oc_plan_newer(p_before).is_none(), tc.0 + ": before must omit __quotaNewer")
+    debug_assert(oc_plan_newer(p_after).is_none(), tc.0 + ": after must omit __quotaNewer")
+    debug_assert(oc_plan_newer(p_back).is_none(), tc.0 + ": back must omit __quotaNewer")
+    debug_assert(base_codec::json_stringify(n_before) == base_codec::json_stringify(n_after), tc.0 + ": normalized before==after")
+    debug_assert(base_codec::json_stringify(n_after) == base_codec::json_stringify(n_back), tc.0 + ": normalized after==back")
+    let ov1 = "{\"profiles\":[" + p_before + ",{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
+    let ov2 = "{\"profiles\":[" + p_after + ",{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
+    let ov3 = "{\"profiles\":[" + p_back + ",{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
+    debug_assert(overviews_comparable_equal(ov1, ov2) && overviews_comparable_equal(ov2, ov3), tc.0 + ": overviews equal")
+    debug_assert(compute_overview_patch(ov1, ov2, profile_patch=true).is_none(), tc.0 + ": qa<ca -> qa>ca emits no patch")
+    debug_assert(compute_overview_patch(ov2, ov3, profile_patch=true).is_none(), tc.0 + ": qa>ca -> qa<ca emits no patch")
+  }
+  let distinct : Array[(String, String, String)] = [
+    ("Pro vs Max", "\"Pro\"", "\"Max\""),
+    ("case-sensitive pro vs Pro", "\"pro\"", "\"Pro\""),
+    ("unicode nbsp pro vs \\u00a0pro", "\"pro\"", "\"\\u00a0pro\""),
+    ("unicode nbsp-only check", "\"\\u00a0\"", "\"pro\""),
+  ]
+  for tc in distinct {
+    let p_before = oc_plan_profile(tc.1, tc.2, 200, 100)
+    let p_after = oc_plan_profile(tc.1, tc.2, 200, 300)
+    let p_back = oc_plan_profile(tc.1, tc.2, 200, 50)
+    debug_assert(oc_plan_newer(p_before) == Some(false), tc.0 + ": before false")
+    debug_assert(oc_plan_newer(p_after) == Some(true), tc.0 + ": after true")
+    debug_assert(oc_plan_newer(p_back) == Some(false), tc.0 + ": back false")
+    let ov1 = "{\"profiles\":[" + p_before + ",{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
+    let ov2 = "{\"profiles\":[" + p_after + ",{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
+    let ov3 = "{\"profiles\":[" + p_back + ",{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
+    debug_assert(!overviews_comparable_equal(ov1, ov2) && !overviews_comparable_equal(ov2, ov3), tc.0 + ": overviews differ")
+    debug_assert(compute_overview_patch(ov1, ov2, profile_patch=true).is_some(), tc.0 + ": qa<ca -> qa>ca emits patch")
+    debug_assert(compute_overview_patch(ov2, ov3, profile_patch=true).is_some(), tc.0 + ": qa>ca -> qa<ca emits patch")
+  }
+  // Verify Pion String::trim() strips only ASCII [ \t\n\r], keeping NBSP, \v, and \f intact.
+  match base_codec::json_parse("\"\\u00a0pro\"") {
+    Ok(Str(nbsp_pro)) => {
+      debug_assert(nbsp_pro.length() == 5 && nbsp_pro.trim() == nbsp_pro, "String::trim must keep leading U+00A0 NBSP")
+    }
+    _ => panic("failed to parse \\u00a0pro JSON string")
+  }
+  debug_assert(" \t\n\rpro\r\n ".trim() == "pro", "String::trim must strip ASCII space/tab/LF/CR")
+  debug_assert("\u{000b}pro".trim() == "\u{000b}pro", "String::trim must keep VT")
+  debug_assert("\u{000c}pro".trim() == "\u{000c}pro", "String::trim must keep FF")
+  // First-check transitions (no plans, quota.checkedAt=100): absent <-> 0 silent, 0/absent <-> nonzero emits, nonzero -> nonzero silent.
+  let fc_absent = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"ok\",\"checkedAt\":100}},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
+  let fc_zero = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"check\":{\"state\":\"ok\",\"checkedAt\":0},\"quota\":{\"state\":\"ok\",\"checkedAt\":100}},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
+  let fc_200 = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"check\":{\"state\":\"ok\",\"checkedAt\":200},\"quota\":{\"state\":\"ok\",\"checkedAt\":100}},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
+  let fc_300 = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"check\":{\"state\":\"ok\",\"checkedAt\":300},\"quota\":{\"state\":\"ok\",\"checkedAt\":100}},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
+  let fc_300_q350 = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"check\":{\"state\":\"ok\",\"checkedAt\":300},\"quota\":{\"state\":\"ok\",\"checkedAt\":350}},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
+  debug_assert(overviews_comparable_equal(fc_absent, fc_zero), "absent == 0")
+  debug_assert(compute_overview_patch(fc_absent, fc_zero, profile_patch=true).is_none(), "absent -> 0 silent")
+  debug_assert(!overviews_comparable_equal(fc_zero, fc_200), "0 != 200")
+  debug_assert(compute_overview_patch(fc_zero, fc_200, profile_patch=true).is_some(), "0 -> 200 emits patch")
+  debug_assert(!overviews_comparable_equal(fc_absent, fc_200), "absent != 200")
+  debug_assert(compute_overview_patch(fc_absent, fc_200, profile_patch=true).is_some(), "absent -> 200 emits patch")
+  debug_assert(!overviews_comparable_equal(fc_200, fc_zero), "200 != 0")
+  debug_assert(compute_overview_patch(fc_200, fc_zero, profile_patch=true).is_some(), "200 -> 0 emits patch")
+  debug_assert(overviews_comparable_equal(fc_200, fc_300), "200 == 300")
+  debug_assert(compute_overview_patch(fc_200, fc_300, profile_patch=true).is_none(), "200 -> 300 silent")
+  debug_assert(overviews_comparable_equal(fc_300, fc_300_q350), "200->300 + quota 100->350 same hour equal")
+  debug_assert(compute_overview_patch(fc_300, fc_300_q350, profile_patch=true).is_none(), "300 + quota 100->350 silent")
 }

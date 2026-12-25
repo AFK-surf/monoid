@@ -13,7 +13,8 @@ import "station_ops"
 import "station_store"
 import "station_sys"
 
-test "failover_recheck: 1st refusal logical gen + AwaitCheck, 2nd refusal no CheckAny, API key check-only, and bg ok/signedOut/HostSaid preserve restricted" {
+test "failover_recheck: 1st refusal logical gen + AwaitCheck, 2nd refusal no CheckAny, API key check-only, and bg ok/signedOut/HostSaid preserve restricted" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-fr-gen-" + station_sys::random_hex(6).unwrap_or("0")
   let home_cc = dir + "/homes/cc1"
   let home_api = dir + "/homes/api1"
@@ -69,7 +70,7 @@ test "failover_recheck: 1st refusal logical gen + AwaitCheck, 2nd refusal no Che
   let jobs1 = ajq_drain_pool_jobs(pool)
   debug_assert(jobs1.length() == 1, "1st refusal enqueued exactly 1 CheckAny job, got " + jobs1.length().to_string())
   match jobs1[0].work {
-    CheckAny(jid, _, recheck, ticket, gen, _) => {
+    CheckAny(jid, _, recheck, ticket, gen, _, _) => {
       debug_assert(jid == "cc1" && recheck && ticket > 0L, "CheckAny id/recheck/ticket")
       debug_assert(gen == "gen:1", "CheckAny generation must be logical gen:1, got " + gen)
     }
@@ -95,7 +96,7 @@ test "failover_recheck: 1st refusal logical gen + AwaitCheck, 2nd refusal no Che
   debug_assert(jobs3.length() == 0, "subscription force=true must NOT enqueue follow-up CheckAny, got " + jobs3.length().to_string())
 
   // 4. Routine background quota poll (both `ok` and `signedOut: true`) + background `HostSaid` preserve blocked/restricted across restart!
-  write_restricted_quota_status(db, "cc1", "Account restricted: verification required", 2000L)
+  write_restricted_quota_status(db, host_upkeep::words_for("en"), "cc1", "Account restricted: verification required", 2000L)
   let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::product_of("") }
   let door2 = ProfileDoor::{
     data: dir, stop: host_runtime::CancelToken::new(), box: req_box, pool: pool, share: None,
@@ -119,10 +120,6 @@ test "failover_recheck: 1st refusal logical gen + AwaitCheck, 2nd refusal no Che
   )
   debug_assert(!changed_so && field(out_so, "state") == "blocked", "routine bg signedOut preserves restricted blocked")
 
-  let ok_j = match base_codec::json_parse(ok_quota) { Ok(j) => j; Err(_) => panic("parse ok") }
-  debug_assert(protect_restricted_quota(db, "cc1", Some(ok_j), true) is None, "background HostSaid quota blocked while restricted")
-  debug_assert(protect_restricted_quota(db, "cc1", Some(ok_j), false).is_some(), "explicit HostSaid quota allowed to clear restricted")
-
   // Explicit user refresh (stands=false) DOES clear blocked/restricted.
   let (qt2, _) = door2.tokens.begin_quota("cc1")
   let (changed_manual, out_manual, _) = door2.apply_quota_checked(
@@ -134,7 +131,7 @@ test "failover_recheck: 1st refusal logical gen + AwaitCheck, 2nd refusal no Che
   let _ = db.run("UPDATE sessions SET running=1 WHERE key='s-1'", [])
   let _ = db.run("INSERT INTO turns(id,session_key,kind,profile,started_at) VALUES('t-stop','s-1','message','cc1',1000)", [])
   let fake_run = r2_make_run("cc1", "t-stop", ["cc1"])
-  owner.failover.auth_recheck_waiters.set("cc1", [SuspendedAuthTurn::{ key: "s-1", run: fake_run, error_msg: "401", fail_kind: TurnFailKind::Auth, login_gen: 1L }])
+  owner.failover.auth_recheck_waiters.set("cc1", [SuspendedAuthTurn::{ key: "s-1", run: fake_run, error_msg: "401", fail_kind: TurnFailKind::Auth, login_gen: 1L, suspended_at_mono_ms: 0L }])
   debug_assert(has_auth_recheck_waiter(owner, "s-1"), "has_auth_recheck_waiter true while suspended")
   debug_assert(stop_suspended_auth_turn(db, owner, "s-1", 5000L), "stop_suspended_auth_turn settles waiter")
   debug_assert(!has_auth_recheck_waiter(owner, "s-1"), "waiter removed after stop")
@@ -153,7 +150,7 @@ test "failover_recheck: 1st refusal logical gen + AwaitCheck, 2nd refusal no Che
   let _ = db.run("UPDATE sessions SET running=1 WHERE key='s-1'", [])
   let _ = db.run("INSERT INTO turns(id,session_key,kind,profile,started_at) VALUES('t-del','s-1','message','cc1',6000)", [])
   let fake_run_del = Running::{ ..fake_run, turn: "t-del" }
-  owner.failover.auth_recheck_waiters.set("cc1", [SuspendedAuthTurn::{ key: "s-1", run: fake_run_del, error_msg: "401", fail_kind: TurnFailKind::Auth, login_gen: 1L }])
+  owner.failover.auth_recheck_waiters.set("cc1", [SuspendedAuthTurn::{ key: "s-1", run: fake_run_del, error_msg: "401", fail_kind: TurnFailKind::Auth, login_gen: 1L, suspended_at_mono_ms: 0L }])
   fail_auth_recheck_for_profile(db, owner, "cc1", "Profile cc1 was removed", 6500L)
   debug_assert(!has_auth_recheck_waiter(owner, "s-1"), "delete removed waiter")
   let st_del = match db.first("SELECT outcome, ended_at FROM turns WHERE id='t-del'", []) {

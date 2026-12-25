@@ -17,8 +17,6 @@ on:
       - "pion/rules/build.sh"
       - "pion/rules/js/**"
       - "pion/rules/test/**"
-      - "client/core-ts/src/rules-frozen.js"
-      - "client/core-ts/src/lock-form.ts"
       - "shared/lock-form.ts"
       - "shared/lock.ts"
       - "shared/rules-runtime.ts"
@@ -36,6 +34,7 @@ on:
       - "pion/rules/protocol/**"
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
+      - "pion/app/TOOLCHAIN"
       - "scripts/download-artifact.sh"
       - ".github/workflows/rules.yml"
   pull_request:
@@ -56,8 +55,6 @@ on:
       - "pion/rules/build.sh"
       - "pion/rules/js/**"
       - "pion/rules/test/**"
-      - "client/core-ts/src/rules-frozen.js"
-      - "client/core-ts/src/lock-form.ts"
       - "shared/lock-form.ts"
       - "shared/lock.ts"
       - "shared/rules-runtime.ts"
@@ -75,6 +72,7 @@ on:
       - "pion/rules/protocol/**"
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
+      - "pion/app/TOOLCHAIN"
       - "scripts/download-artifact.sh"
       - ".github/workflows/rules.yml"
   workflow_dispatch:
@@ -126,13 +124,15 @@ jobs:
 
   tools:
     if: github.repository_owner == 'AFK-surf' && (github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository))
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
       key: ${{ steps.key.outputs.key }}
-      hit: ${{ steps.had.outputs.cache-hit }}
+      hit: ${{ steps.had.outputs.hit }}
       artifact: ${{ steps.pack.outputs.name }}
-      sha256: ${{ steps.pack.outputs.sha256 }}
+      sha256: ${{ steps.had.outputs.sha256 || steps.pack.outputs.sha256 }}
     steps:
       - run: |
           echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -155,7 +155,7 @@ jobs:
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: sh pion/station/scripts/ensure-pionc.sh
-      - if: steps.pion.outputs.cache-hit != 'true'
+      - if: github.ref == 'refs/heads/main' && steps.pion.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/pion-station-toolchain
@@ -165,26 +165,33 @@ jobs:
           key=$(bash pion/rules/scripts/prepare-lean.sh --key)
           test -n "$key"
           echo "key=$key" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v6
-        id: had
-        with:
-          path: ${{ runner.temp }}/rules-lean/${{ steps.key.outputs.key }}
-          key: rules-lean-linux-x64-${{ steps.key.outputs.key }}
-          lookup-only: true
-      - if: steps.had.outputs.cache-hit != 'true'
+      - id: had
+        env:
+          LEAN_KEY: ${{ steps.key.outputs.key }}
+        run: |
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/rules-lean-cache"
+          asset="rules-lean-linux-x64-$LEAN_KEY.tar.zst"
+          digest=$(curl -fsSL --connect-timeout 5 --max-time 15 "$base/$asset.sha256" 2>/dev/null | awk 'NR==1{print $1}' || true)
+          if [[ "$digest" =~ ^[0-9a-f]{64}$ ]] && curl -fsSIL --connect-timeout 5 --max-time 15 "$base/$asset" >/dev/null 2>&1; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "sha256=$digest" >> "$GITHUB_OUTPUT"
+          else
+            echo "hit=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.had.outputs.hit != 'true'
         run: bash pion/rules/scripts/prepare-lean.sh
       # A large PR cache can be pruned before the next job starts.
       - id: pack
-        if: steps.had.outputs.cache-hit != 'true'
+        if: steps.had.outputs.hit != 'true'
         env:
           LEAN_KEY: ${{ steps.key.outputs.key }}
         run: |
           archive="$RUNNER_TEMP/rules-lean.tar.zst"
-          tar -I 'zstd -1' -cf "$archive" -C "$RULES_LEAN_CACHE" "$LEAN_KEY/bin/lean" "$LEAN_KEY/lib/lean" "$LEAN_KEY/upstream"
+          tar -I 'zstd -1 -T0' -cf "$archive" -C "$RULES_LEAN_CACHE" "$LEAN_KEY/bin/lean" "$LEAN_KEY/lib/lean" "$LEAN_KEY/upstream"
           digest=$(sha256sum "$archive")
           echo "name=rules-lean-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           echo "sha256=${digest%% *}" >> "$GITHUB_OUTPUT"
-      - if: steps.had.outputs.cache-hit != 'true'
+      - if: steps.had.outputs.hit != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.pack.outputs.name }}
@@ -192,11 +199,54 @@ jobs:
           compression-level: 0
           retention-days: 1
           if-no-files-found: error
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.had.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: ${{ runner.temp }}/rules-lean/${{ steps.key.outputs.key }}
-          key: rules-lean-linux-x64-${{ steps.key.outputs.key }}
+      - name: Publish immutable Lean dependency archive to the public release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.had.outputs.hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LEAN_KEY: ${{ steps.key.outputs.key }}
+          DIGEST: ${{ steps.pack.outputs.sha256 }}
+        run: |
+          tag=rules-lean-cache
+          asset="rules-lean-linux-x64-$LEAN_KEY.tar.zst"
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag"
+          have_asset=false
+          have_sha=false
+          if curl -fsSIL --connect-timeout 5 --max-time 15 "$base/$asset" >/dev/null 2>&1; then
+            have_asset=true
+          fi
+          if curl -fsSIL --connect-timeout 5 --max-time 15 "$base/$asset.sha256" >/dev/null 2>&1; then
+            have_sha=true
+          fi
+          if [ "$have_asset" = true ] && [ "$have_sha" = true ]; then
+            echo "Immutable asset $asset already published"
+            exit 0
+          fi
+          work="$RUNNER_TEMP/rules-lean-release"
+          mkdir -p "$work"
+          cp "$RUNNER_TEMP/rules-lean.tar.zst" "$work/$asset"
+          printf '%s  %s\n' "$DIGEST" "$asset" > "$work/$asset.sha256"
+          if ! gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Lean rules dependencies cache" \
+              --notes "Immutable rules-lean-linux-x64 archives built on main by .github/workflows/rules.yml."
+          fi
+          if [ "$have_asset" = true ]; then
+            curl -fsSL --retry 5 --retry-all-errors "$base/$asset" -o "$work/existing.tar.zst"
+            if ! echo "$DIGEST  $work/existing.tar.zst" | sha256sum --check; then
+              echo "::error::Existing immutable release asset $asset does not match $DIGEST"
+              exit 1
+            fi
+            gh release upload "$tag" "$work/$asset.sha256" -R "$GITHUB_REPOSITORY"
+          elif [ "$have_sha" = true ]; then
+            existing_sha=$(curl -fsSL --retry 5 --retry-all-errors "$base/$asset.sha256" | awk 'NR==1{print $1}')
+            if [ "$existing_sha" != "$DIGEST" ]; then
+              echo "::error::Existing immutable release checksum for $asset does not match $DIGEST"
+              exit 1
+            fi
+            gh release upload "$tag" "$work/$asset" -R "$GITHUB_REPOSITORY"
+          else
+            gh release upload "$tag" "$work/$asset" "$work/$asset.sha256" -R "$GITHUB_REPOSITORY"
+          fi
       - if: always()
         run: |
           elapsed=$(( $(date +%s) - JOB_START_EPOCH ))
@@ -219,6 +269,18 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /pion/rules/
+            /pion/client-core/
+            /pion/base/
+            /pion/plugin_sdk/
+            /pion/plugin_registry/
+            /pion/station/packages/sqlite_ffi/
+            /pion/station/scripts/ensure-pionc.sh
+            /pion/station/TOOLCHAIN
+            /pion/app/TOOLCHAIN
+            /scripts/download-artifact.sh
       - name: Check the upstream dependency key against this checkout
         run: |
           expected=$(bash pion/rules/scripts/prepare-lean.sh --key)
@@ -226,13 +288,24 @@ jobs:
             echo "::error::Lean dependency key does not match this checkout"
             exit 1
           fi
-      - if: needs.tools.outputs.hit == 'true'
+      - name: Download the immutable Lean dependencies from the public release
+        if: needs.tools.outputs.hit == 'true'
         id: restored
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ runner.temp }}/rules-lean/${{ needs.tools.outputs.key }}
-          key: rules-lean-linux-x64-${{ needs.tools.outputs.key }}
-          fail-on-cache-miss: true
+        env:
+          digest: ${{ needs.tools.outputs.sha256 }}
+        run: |
+          dir="$RUNNER_TEMP/rules-lean-download"
+          mkdir -p "$dir"
+          asset="rules-lean-linux-x64-$LEAN_KEY.tar.zst"
+          archive="$dir/$asset"
+          curl -fsSL --retry 5 --retry-all-errors "https://github.com/$GITHUB_REPOSITORY/releases/download/rules-lean-cache/$asset" -o "$archive"
+          if [[ ! "$digest" =~ ^[0-9a-f]{64}$ ]] || ! echo "$digest  $archive" | sha256sum --check; then
+            echo "::error::Lean dependency archive failed the SHA-256 check"
+            exit 1
+          fi
+          mkdir -p "$RULES_LEAN_CACHE"
+          tar -I 'zstd -d -T0' -xf "$archive" -C "$RULES_LEAN_CACHE" "$LEAN_KEY/bin/lean" "$LEAN_KEY/lib/lean" "$LEAN_KEY/upstream"
+          echo "cache-hit=true" >> "$GITHUB_OUTPUT"
       - name: Download the upstream Lean dependencies from this run
         if: needs.tools.outputs.hit != 'true'
         env:
@@ -248,7 +321,7 @@ jobs:
             exit 1
           fi
           mkdir -p "$RULES_LEAN_CACHE"
-          tar --zstd -xf "$archive" -C "$RULES_LEAN_CACHE" "$LEAN_KEY/bin/lean" "$LEAN_KEY/lib/lean" "$LEAN_KEY/upstream"
+          tar -I 'zstd -d -T0' -xf "$archive" -C "$RULES_LEAN_CACHE" "$LEAN_KEY/bin/lean" "$LEAN_KEY/lib/lean" "$LEAN_KEY/upstream"
       - name: Require the exact Lean runtime before starting proofs
         env:
           hit: ${{ needs.tools.outputs.hit }}
@@ -262,10 +335,12 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
-          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+          # (the client core's compiler, which prove-lean.sh extracts the Views package with: apptools.yml's key)
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/app/TOOLCHAIN') }}
       - name: Verify or bootstrap the pinned Pion compiler
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          PION_TOOLCHAIN_FILE: pion/app/TOOLCHAIN
         run: sh pion/station/scripts/ensure-pionc.sh
       - name: Prove the extracted rules and reject planted mistakes
         run: sh pion/rules/scripts/prove-lean.sh
@@ -284,6 +359,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 2
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /pion/rules/protocol/
       # Compare the PR merge with its base, or the push with the previous tip.
       # Run the proofs on dispatch and whenever the base is outside this checkout.
       - id: changes
@@ -296,7 +374,7 @@ jobs:
           fi
       - id: had
         if: steps.changes.outputs.skip != 'true'
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: ~/tamarin
           key: tamarin-1.12.0-maude-3.5.1
@@ -312,6 +390,11 @@ jobs:
           m=$(find ~/tamarin/maude -name 'maude*' -type f -perm -u+x | head -1)
           ln -sf "$m" bin/maude
           echo "$(dirname "$m")" > maude-lib
+      - if: github.ref == 'refs/heads/main' && steps.changes.outputs.skip != 'true' && steps.had.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/tamarin
+          key: ${{ steps.had.outputs.cache-primary-key }}
       - name: each lemma verified, each planted mistake caught
         if: steps.changes.outputs.skip != 'true'
         run: |

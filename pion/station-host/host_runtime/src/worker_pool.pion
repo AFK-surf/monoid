@@ -11,6 +11,11 @@ pub struct WorkQueue[T] {
   priv pending : Map[String, Option[T]]
   priv mut serial : Int64
   priv mut closed : Bool
+  priv mut lazy : Bool
+  priv mut max_workers : Int
+  priv mut spawned : Int
+  priv mut queued_ready : Int
+  priv free_indices : Array[Int]
 }
 
 pub struct WorkerPool[T] {
@@ -18,11 +23,52 @@ pub struct WorkerPool[T] {
   priv state : Mutex[WorkQueue[T]]
   priv limit : Int
   priv stop : CancelToken
+  // How long an idle worker waits after work before it hands its allocator caches back (trim_idle.pion).
+  priv idle_trim_wait_ms : Int64
+  // When `start_lazy` is used, workers exit after this idle window (if no work is queued) and respawn on submit.
+  priv idle_exit_ms : Int64
+  priv spawner : Option[LazySpawner]
+  priv spawn_slot : Int
 }
 
-fn[T] new_pool(limit : Int) -> WorkerPool[T] {
-  let queue : WorkQueue[T] = WorkQueue::{ pending: Map::new(), serial: 0L, closed: false }
-  WorkerPool::{ ready: BoundedChan::new(limit), state: Mutex::new(queue), limit: limit, stop: CancelToken::new() }
+fn[T] new_pool(
+  limit : Int,
+  idle_trim_wait_ms~ : Int64 = IDLE_TRIM_WAIT_MS,
+  idle_exit_ms~ : Int64 = IDLE_TRIM_WAIT_MS,
+  lazy~ : Bool = false,
+  max_workers~ : Int = 0,
+  spawner~ : Option[LazySpawner] = None,
+  spawn_slot~ : Int = -1,
+) -> WorkerPool[T] {
+  let free_indices : Array[Int] = []
+  if lazy {
+    for i in 0..<max_workers { free_indices.push(i) }
+  }
+  let queue : WorkQueue[T] = WorkQueue::{
+    pending: Map::new(),
+    serial: 0L,
+    closed: false,
+    lazy,
+    max_workers,
+    spawned: 0,
+    queued_ready: 0,
+    free_indices,
+  }
+  WorkerPool::{
+    ready: BoundedChan::new(limit),
+    state: Mutex::new(queue),
+    limit: limit,
+    stop: CancelToken::new(),
+    idle_trim_wait_ms,
+    idle_exit_ms,
+    spawner,
+    spawn_slot,
+  }
+}
+
+/// Current reserved/live worker count (intended for unit tests and diagnostics).
+pub fn[T] WorkerPool::spawned_count(self : WorkerPool[T]) -> Int {
+  self.state.with_lock(fn(state) { state.spawned })
 }
 
 // The limit counts distinct outstanding jobs, including running jobs. A running
@@ -30,69 +76,187 @@ fn[T] new_pool(limit : Int) -> WorkerPool[T] {
 // Use a key only for idempotent refreshes. Requests with individual replies
 // must omit it and handle Full and Closed at the caller.
 pub fn[T] WorkerPool::submit(self : WorkerPool[T], job : T, key : Option[String] = None) -> Submission {
-  let state = self.state.lock()
-  if state.closed {
-    self.state.unlock()
-    return Submission::Closed
-  }
-  let id = match key {
-    Some(k) => "k:" + k
-    None => {
-      state.serial = state.serial + 1L
-      state.serial.to_string()
+  self.state.with_lock(fn(state) {
+    if state.closed {
+      Submission::Closed
+    } else {
+      let id = match key {
+        Some(k) => "k:" + k
+        None => {
+          state.serial = state.serial + 1L
+          state.serial.to_string()
+        }
+      }
+      if state.pending.get(id).is_some() {
+        state.pending.set(id, Some(move job))
+        Submission::Coalesced
+      } else if state.pending.length() >= self.limit {
+        Submission::Full
+      } else if state.lazy && state.spawned == 0 {
+        // Call non-blocking `try_spawn` under `state` lock before enqueuing so concurrent
+        // submits racing with `spawner.close()` can never return a false `Accepted`.
+        let idx = match state.free_indices.pop() {
+          Some(v) => v
+          None => 0
+        }
+        let spawned_ok = match self.spawner {
+          Some(sp) => sp.try_spawn(self.spawn_slot, idx)
+          None => false
+        }
+        if !spawned_ok {
+          state.free_indices.push(idx)
+          Submission::Closed
+        } else if !self.ready.try_send(id) {
+          state.spawned = 1
+          Submission::Full
+        } else {
+          state.pending.set(id, Some(move job))
+          state.queued_ready = state.queued_ready + 1
+          state.spawned = 1
+          Submission::Accepted
+        }
+      } else if !self.ready.try_send(id) {
+        Submission::Full
+      } else {
+        state.pending.set(id, Some(move job))
+        state.queued_ready = state.queued_ready + 1
+        if state.lazy && state.spawned < state.max_workers && state.pending.length() > state.spawned {
+          let idx = match state.free_indices.pop() {
+            Some(v) => v
+            None => 0
+          }
+          let spawned_ok = match self.spawner {
+            Some(sp) => sp.try_spawn(self.spawn_slot, idx)
+            None => false
+          }
+          if spawned_ok {
+            state.spawned = state.spawned + 1
+          } else {
+            state.free_indices.push(idx)
+          }
+        }
+        Submission::Accepted
+      }
     }
-  }
-  if state.pending.get(id).is_some() {
-    state.pending.set(id, Some(move job))
-    self.state.unlock()
-    return Submission::Coalesced
-  }
-  if state.pending.length() >= self.limit || !self.ready.try_send(id) {
-    self.state.unlock()
-    return Submission::Full
-  }
-  state.pending.set(id, Some(move job))
-  self.state.unlock()
-  Submission::Accepted
+  })
 }
 
 // Graceful close drains accepted work. Cancellation also signals running jobs.
 // Deliver queued jobs with a cancelled token so their owner can finish replies.
 pub fn[T] WorkerPool::close(self : WorkerPool[T]) -> Unit {
-  let state = self.state.lock()
-  state.closed = true
-  if state.pending.length() == 0 { self.ready.close() }
-  self.state.unlock()
+  self.state.with_lock(fn(state) {
+    state.closed = true
+    if state.pending.length() == 0 { self.ready.close() }
+  })
 }
 
 pub fn[T] WorkerPool::cancel_all(self : WorkerPool[T]) -> Unit {
-  let state = self.state.lock()
-  state.closed = true
-  cancel(self.stop)
-  if state.pending.length() == 0 { self.ready.close() }
-  self.state.unlock()
+  self.state.with_lock(fn(state) {
+    state.closed = true
+    cancel(self.stop)
+    if state.pending.length() == 0 { self.ready.close() }
+  })
 }
 
-fn[T] WorkerPool::run_worker(self : WorkerPool[T], handle : (T, CancelToken) -> Unit) -> Unit {
-  while true {
-    let id = match self.ready.recv() { Some(k) => k; None => break }
-    let queue = self.state.lock()
-    let job = match queue.pending.get(id) {
-      Some(Some(v)) => v
-      _ => panic("worker received an unassigned key")
-    }
-    queue.pending.set(id, None)
-    self.state.unlock()
-    handle(move job, self.stop)
-    let state = self.state.lock()
-    match state.pending.get(id) {
-      Some(Some(_)) => {
-        if !self.ready.try_send(id) { panic("worker lost its reserved slot") }
+// `on_idle`: what the worker lets go of once it waited a while with no work (`recv_trim_idle`'s), on its own thread.
+pub fn[T] WorkerPool::run_worker(self : WorkerPool[T], handle : (T, CancelToken) -> Unit, on_idle~ : () -> Unit = fn() -> Unit { () }) -> Unit {
+  self.run_worker_with_index(-1, handle, on_idle=on_idle)
+}
+
+// Runs a lazy worker tied to `worker_idx` (returned to `free_indices` when the worker exits).
+pub fn[T] WorkerPool::run_lazy_worker(self : WorkerPool[T], worker_idx : Int, handle : (T, CancelToken) -> Unit, on_idle~ : () -> Unit = fn() -> Unit { () }) -> Unit {
+  self.run_worker_with_index(worker_idx, handle, on_idle=on_idle)
+}
+
+fn[T] WorkerPool::run_worker_with_index(self : WorkerPool[T], worker_idx : Int, handle : (T, CancelToken) -> Unit, on_idle~ : () -> Unit = fn() -> Unit { () }) -> Unit {
+  let is_lazy = self.spawner.is_some()
+  if !is_lazy {
+    let mut trimmed_idle = true
+    while true {
+      let (next, idle) = recv_trim_idle(
+        trimmed_idle,
+        fn() -> Option[String] { self.ready.recv() },
+        fn(ms : Int64) -> Result[Option[String], Unit] { self.ready.recv_timeout(ms) },
+        wait_ms=self.idle_trim_wait_ms,
+        on_idle=on_idle,
+      )
+      trimmed_idle = idle
+      let id = match next { Some(k) => k; None => break }
+      let mut next_job : Option[T] = None
+      self.state.with_lock(fn(queue) {
+        queue.queued_ready = queue.queued_ready - 1
+        next_job = queue.pending.get(id).unwrap_or(None)
+        queue.pending.set(id, None)
+      })
+      match next_job {
+        Some(job) => handle(move job, self.stop)
+        None => panic("worker received an unassigned key")
       }
-      _ => { let _ = state.pending.remove(id) }
+      self.state.with_lock(fn(state) {
+        match state.pending.get(id) {
+          Some(Some(_)) => {
+            if !self.ready.try_send(id) { panic("worker lost its reserved slot") }
+            state.queued_ready = state.queued_ready + 1
+          }
+          _ => { let _ = state.pending.remove(id) }
+        }
+        if state.closed && state.pending.length() == 0 { self.ready.close() }
+      })
+      trim_thread_if_due()
     }
-    if state.closed && state.pending.length() == 0 { self.ready.close() }
-    self.state.unlock()
+    return
+  }
+  while true {
+    let next = match self.ready.recv_timeout(self.idle_exit_ms) {
+      Ok(v) => v
+      Err(_) => {
+        on_idle()
+        trim_thread_if_due()
+        let should_exit = self.state.with_lock(fn(state) {
+          // Re-check both pending and ready counts under lock so no job arriving in the timeout window is stranded.
+          if state.pending.length() == 0 && state.queued_ready == 0 {
+            state.spawned = state.spawned - 1
+            if worker_idx >= 0 { state.free_indices.push(worker_idx) }
+            true
+          } else {
+            false
+          }
+        })
+        if should_exit { return }
+        continue
+      }
+    }
+    let id = match next {
+      Some(k) => k
+      None => {
+        self.state.with_lock(fn(state) {
+          state.spawned = state.spawned - 1
+          if worker_idx >= 0 { state.free_indices.push(worker_idx) }
+        })
+        break
+      }
+    }
+    let mut next_job : Option[T] = None
+    self.state.with_lock(fn(queue) {
+      queue.queued_ready = queue.queued_ready - 1
+      next_job = queue.pending.get(id).unwrap_or(None)
+      queue.pending.set(id, None)
+    })
+    match next_job {
+      Some(job) => handle(move job, self.stop)
+      None => panic("worker received an unassigned key")
+    }
+    self.state.with_lock(fn(state) {
+      match state.pending.get(id) {
+        Some(Some(_)) => {
+          if !self.ready.try_send(id) { panic("worker lost its reserved slot") }
+          state.queued_ready = state.queued_ready + 1
+        }
+        _ => { let _ = state.pending.remove(id) }
+      }
+      if state.closed && state.pending.length() == 0 { self.ready.close() }
+    })
+    trim_thread_if_due()
   }
 }
 
@@ -101,33 +265,50 @@ pub fn[T] WorkerPool::start(
   s : Scope,
   workers : Int,
   limit : Int,
-  make_handler : (Int) -> (T, CancelToken) -> Unit,
+  start_worker : (Scope, Int, WorkerPool[T]) -> Unit,
+  idle_trim_wait_ms~ : Int64 = IDLE_TRIM_WAIT_MS,
 ) -> WorkerPool[T] {
   if workers < 1 || limit < workers { panic("invalid worker pool bounds") }
-  let pool : WorkerPool[T] = new_pool(limit)
+  let pool : WorkerPool[T] = new_pool(limit, idle_trim_wait_ms=idle_trim_wait_ms)
   for i in 0..<workers {
-    let handle = make_handler(i)
-    // Transfer a handle to the synchronized state to each worker.
-    let worker = pool
-    spawn(s, fn() -> Unit {
-      let inbox = move worker
-      inbox.run_worker(move handle)
-    })
+    start_worker(s, i, pool)
   }
   pool
 }
 
-// Build a separate handler for each worker. Returning from use closes admission.
+/// Lazy variant backed by a pure-`Send` shared `LazySpawner`: starts 0 OS threads until `submit`,
+/// caps concurrency at `workers`, and exits idle workers after `idle_exit_ms`.
+/// The owning Scope's spawner loop dispatches `(slot, worker_idx)` to `run_lazy_worker(worker_idx, ...)`.
+/// Call `close()`/`cancel_all()` before closing the shared `LazySpawner`.
+pub fn[T] WorkerPool::start_lazy(
+  spawner : LazySpawner,
+  slot : Int,
+  workers : Int,
+  limit : Int,
+  idle_exit_ms~ : Int64 = IDLE_TRIM_WAIT_MS,
+) -> WorkerPool[T] {
+  if workers < 1 || limit < workers { panic("invalid worker pool bounds") }
+  new_pool(
+    limit,
+    idle_exit_ms=idle_exit_ms,
+    lazy=true,
+    max_workers=workers,
+    spawner=Some(spawner),
+    spawn_slot=slot,
+  )
+}
+
+// Spawn at the concrete job type so the compiler checks each worker’s captures. Returning from use closes admission.
 // Scope exit joins every worker, including those that were idle at close.
 pub fn[T] with_worker_pool(
   w : World,
   workers : Int,
   limit : Int,
-  make_handler : (Int) -> (T, CancelToken) -> Unit,
+  start_worker : (Scope, Int, WorkerPool[T]) -> Unit,
   use : (WorkerPool[T]) -> Unit,
 ) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
-    let pool : WorkerPool[T] = WorkerPool::start(s, workers, limit, make_handler)
+    let pool : WorkerPool[T] = WorkerPool::start(s, workers, limit, start_worker)
     use(pool)
     pool.close()
   })

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { PageHistory, placeOf, type HistoryPort, type Went } from "../web/src/mbui/page-history.ts";
+import { PageHistory, placeOf, type HistoryPort, type Went } from "../web/src/app/page-history.ts";
 
 /// A tab's session history as a browser keeps it: entries of a state and an address, `go` landing later (`land`), as
 /// a browser's does, and telling it (popstate) only then.

@@ -1,0 +1,21 @@
+import "base_codec"
+import "sql"
+
+test "elsewhere thread ids keep only integral JSON numbers" {
+  let ids = elsewhere_ids(parsed_opt(Some("[4,3.0,2.2,null,-1,true,\"5\",4]")))
+  sdet_must(ids.length() == 4 && ids[0] == 4 && ids[1] == 3 && ids[2] == -1 && ids[3] == 4, "integer ids in order")
+  sdet_must(elsewhere_ids(Some(base_codec::Json::Null)).length() == 0 && elsewhere_ids(None).length() == 0, "absent ids")
+}
+
+test "elsewhere empty requests leave the database alone" {
+  let fake = FakeDb::new()
+  let db = match open_account_db(fake.shell, "acct-elsewhere") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let before = fake.ran.length()
+  let probes = elsewhere_probes_many(db, "s", [], true, fn(s) { s == "chat" })
+  sdet_must(probes.length() == 0 && session_detail_threads_many(db, "s", []).length() == 0, "empty requests")
+  sdet_must(fake.ran.length() == before, "no reads")
+  db.close()
+}

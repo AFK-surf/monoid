@@ -1,0 +1,837 @@
+// `chat_opened_named` (`store`'s `chat_named.pion`, `schema.pion`), on real SQLite (`sqlite_shell`): what each target a
+// chat's opened list asks names (none, or its first candidate's columns and slim record), kept beside `chat` and
+// dropped by any write by either core of a row that is or could become one of its candidates; read of `chat` where none
+// is kept, with nothing written before the view, kept after it only where `chat` was not written since and no place
+// could change what it names; the same list shown either way, byte for byte. And `moved_stations_for`, as each pair's
+// own walk (`resolve_chat_now`) finds it.
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn om_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("chat_opened_named check failed: " + msg)
+  }
+}
+
+fn om_int(db : sql::Sql, q : String) -> Int {
+  match db.all(q) {
+    sql::SqlResult::Ok(rows) => if rows.length() > 0 { sql::col_int(rows[0], 0) } else { -1 }
+    sql::SqlResult::Err(e) => panic("chat_opened_named: " + q + ": " + e.message)
+  }
+}
+
+fn om_run(db : sql::Sql, q : String) -> Unit {
+  match db.run(q) {
+    sql::SqlResult::Err(e) => panic("chat_opened_named: " + q + ": " + e.message)
+    _ => ()
+  }
+}
+
+fn om_repeat(t : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n { sb.write_string(t) }
+  sb.to_string()
+}
+
+fn om_meta_rows(db : sql::Sql) -> Int {
+  om_int(db, "SELECT count(*) FROM chat_opened_named")
+}
+
+/// The statements from `from` on that write (and the transactions they open).
+fn om_writes(s : sqlite_shell::SqliteShell, from : Int) -> Array[String] {
+  let out : Array[String] = []
+  for i in from..<s.ran.length() {
+    let q = s.ran[i]
+    if q.starts_with("INSERT") || q.starts_with("UPDATE") || q.starts_with("DELETE") || q.starts_with("REPLACE") || q.starts_with("BEGIN") {
+      out.push(q)
+    }
+  }
+  out
+}
+
+/// Another core of the same account, as the app started again: nothing written, nothing held in memory.
+fn om_core_again(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+  let h = match store::open_account_db(s.sh, name) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("chat_opened_named: open: " + e.message)
+  }
+  let core = ClientCore::new(CO_WS, CO_ST, rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core.membership.set_unauthenticated(false)
+  let _ = core.membership.bind_station(CO_WS, CO_ST)
+  let _ = core.membership.bind_station(CO_WS, "ws/b")
+  core
+}
+
+fn om_opened(v : base_codec::Json) -> String {
+  match base_codec::json_get(v, "opened") {
+    Some(o) => base_codec::json_stringify(o)
+    None => panic("chat_opened_named: no opened")
+  }
+}
+
+/// The candidates read of `chat` as a chat opens warm that are not its opened list's: none, its own lineage's
+/// (`chat_lineage`) read of `chat_opened_named` too.
+let OM_LINEAGE_READS : Int = 0
+
+fn om_held(db : sql::Sql, station : String, req : String) -> Bool {
+  om_int(db, "SELECT count(*) FROM chat_opened_named WHERE station = '" + station + "' AND req_id = '" + req + "'") > 0
+}
+
+fn om_put(db : sql::Sql, station : String, req : String, id : String = "") -> Unit {
+  let named = if id == "" { req } else { id }
+  om_run(db, "INSERT OR REPLACE INTO chat_opened_named (station, req_id, found, archived, id, title, thread, archived_mark, mine, json) VALUES ('" + station + "', '" + req + "', 1, 0, '" + named + "', NULL, NULL, 0, 0, '{}')")
+}
+
+/// The opened list of a new core of the account (`om_core_again`): what it showed, and the statements it ran.
+fn om_reopen(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, thread : Int) -> (ClientCore, String, Int) {
+  let core = om_core_again(rt, s, name)
+  let from = s.ran.length()
+  let shown = om_opened(co_chat(core, thread))
+  (core, shown, from)
+}
+
+test "chat_opened_named: its triggers drop a target with any write of a row that is or could be its candidate, never with a place or what was read alone" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-om-triggers", 0, fresh_schema=true)
+  let db = core.db
+  om_must(db.verified_tables.contains(store::CHAT_OPENED_NAMED), "made and held read as the account opens")
+  om_must(om_int(db, "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'chat' AND name LIKE 'chat_opened_%'") == 4, "four triggers on chat")
+  let held = fn(req : String) -> Bool { om_held(db, "ws/a", req) }
+  for i in 0..<10 { om_put(db, "ws/a", "sub-" + i.to_string()) }
+  // (its place and what was read alone: kept)
+  om_run(db, "UPDATE chat SET ord = ord + 1 WHERE station = 'ws/a' AND id = 'sub-0'")
+  om_run(db, "UPDATE chat SET unread = 1, last_active = last_active + 1 WHERE station = 'ws/a' AND id = 'sub-0'")
+  om_must(held("sub-0"), "kept over ord, unread and last_active")
+  // (its record or any column it gives: dropped in that statement, that target alone)
+  om_run(db, "UPDATE chat SET json = json_set(json, '$.title', 'x') WHERE station = 'ws/a' AND id = 'sub-1'")
+  om_must(!held("sub-1") && held("sub-2"), "its record written drops it alone")
+  om_run(db, "UPDATE chat SET title = 'other' WHERE station = 'ws/a' AND id = 'sub-7'")
+  om_run(db, "UPDATE chat SET thread = 999 WHERE station = 'ws/a' AND id = 'sub-8'")
+  om_run(db, "UPDATE chat SET mine = 1 WHERE station = 'ws/a' AND id = 'sub-9'")
+  om_must(!held("sub-7") && !held("sub-8") && !held("sub-9"), "title, thread and mine each drop it")
+  om_put(db, "ws/a", "sub-7")
+  om_run(db, "UPDATE chat SET archived_mark = 1 WHERE station = 'ws/a' AND id = 'sub-7'")
+  om_must(!held("sub-7"), "its archive mark drops it")
+  // (the TypeScript core's write of a row whole, as it puts one)
+  om_run(db, "INSERT OR REPLACE INTO chat (station, id, archived, ord, session, json) SELECT station, id, archived, ord, session, json FROM chat WHERE station = 'ws/a' AND archived = 0 AND id = 'sub-2'")
+  om_must(!held("sub-2"), "a row put again drops it")
+  // (a REPLACE moving a row's session: the session it had dropped too, though no delete trigger runs)
+  om_run(db, "UPDATE chat SET session = 'old-session' WHERE station = 'ws/a' AND id = 'sub-6'")
+  om_put(db, "ws/a", "old-session", id="sub-6")
+  om_put(db, "ws/a", "sub-6")
+  om_put(db, "ws/a", "sub-8")
+  om_run(db, "INSERT OR REPLACE INTO chat (station, id, archived, ord, session, json) SELECT station, id, archived, ord, 'new-session', json FROM chat WHERE station = 'ws/a' AND archived = 0 AND id = 'sub-6'")
+  om_must(!held("old-session") && !held("sub-6") && held("sub-8"), "the replaced row's session and id dropped, no other")
+  om_run(db, "DELETE FROM chat WHERE station = 'ws/a' AND archived = 0 AND id = 'sub-3'")
+  om_must(!held("sub-3"), "a row deleted drops it")
+  // (a row whose id or session becomes a target's: that target dropped, as one more candidate)
+  om_put(db, "ws/a", "sub-4-moved")
+  om_put(db, "ws/a", "sub-4")
+  om_run(db, "UPDATE chat SET id = 'sub-4-moved' WHERE station = 'ws/a' AND archived = 0 AND id = 'sub-4'")
+  om_must(!held("sub-4") && !held("sub-4-moved"), "a key moved drops both keys")
+  om_put(db, "ws/a", "nobody")
+  om_run(db, "UPDATE chat SET session = 'nobody' WHERE station = 'ws/a' AND id = 'sub-5'")
+  om_must(!held("nobody"), "a session moved to a target none had drops it")
+  om_put(db, "ws/a", "sub-5")
+  om_run(db, "UPDATE chat SET archived = 1 WHERE station = 'ws/a' AND archived = 0 AND id = 'sub-5'")
+  om_must(!held("sub-5"), "archived drops it")
+  om_put(db, "ws/a", "fresh")
+  om_put(db, "ws/b", "fresh")
+  om_run(db, "INSERT INTO chat (station, id, archived, ord, session, json) VALUES ('ws/a', 'x-1', 0, 1, 'fresh', '{}')")
+  om_must(!held("fresh") && om_held(db, "ws/b", "fresh"), "a new chat of that session drops its station's alone")
+  om_put(db, "ws/a", "fresh")
+  om_put(db, "ws/a", "next")
+  om_put(db, "ws/a", "x-1")
+  om_run(db, "UPDATE chat SET session = 'next' WHERE station = 'ws/a' AND id = 'x-1'")
+  om_must(!held("fresh") && !held("next") && !held("x-1"), "both sessions and the id dropped")
+  for session in ["'next'", "'x-1'", "NULL"] {
+    om_run(db, "UPDATE chat SET session = " + session + " WHERE station = 'ws/a' AND id = 'x-1'")
+    om_put(db, "ws/a", "x-1")
+    om_put(db, "ws/a", "next")
+    om_run(db, "UPDATE chat SET title = 'changed' WHERE station = 'ws/a' AND id = 'x-1'")
+    om_must(!held("x-1") && held("next") == (session != "'next'"), "title update with session " + session)
+  }
+  om_run(db, "UPDATE chat SET session = 'next' WHERE station = 'ws/a' AND id = 'x-1'")
+  om_put(db, "ws/a", "x-1")
+  om_put(db, "ws/a", "next")
+  om_run(db, "DELETE FROM chat WHERE station = 'ws/a' AND id = 'x-1'")
+  om_must(!held("x-1") && !held("next") && om_held(db, "ws/b", "fresh"), "delete drops both names in one station")
+  // (one rolled back takes its drop back with it)
+  om_put(db, "ws/a", "sub-0")
+  om_run(db, "BEGIN")
+  om_run(db, "UPDATE chat SET json = '{}' WHERE station = 'ws/a' AND id = 'sub-0'")
+  om_must(!held("sub-0"), "dropped in the write's own statement")
+  om_run(db, "ROLLBACK")
+  om_must(held("sub-0"), "a rollback keeps it")
+  // (its triggers' cost on a write of a record: a search or two of its key, a few steps)
+  let steps_of = fn(q : String) -> Int64 {
+    let at = s.ran.length()
+    om_run(db, q)
+    s.ran_steps[at]
+  }
+  let with_trigger = steps_of("UPDATE chat SET json = json WHERE station = 'ws/a' AND archived = 0 AND id = 'sub-10'")
+  om_run(db, "DROP TRIGGER chat_opened_named_drop_upd_v2")
+  let without = steps_of("UPDATE chat SET json = json WHERE station = 'ws/a' AND archived = 0 AND id = 'sub-11'")
+  om_must(with_trigger - without <= 40L, "a record's write pays its trigger a few steps: " + with_trigger.to_string() + " vs " + without.to_string())
+  // (a trigger let go of, as a rebuild of `chat` would: the table emptied and its triggers made again as it opens)
+  let again = om_core_again(rt, s, "acct-om-triggers")
+  om_must(om_meta_rows(again.db) == 0, "made again empty where a trigger was missing: " + om_meta_rows(again.db).to_string())
+  om_must(om_int(again.db, "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'chat_opened_named_drop_%'") == 4, "its four triggers")
+  s.dispose()
+}
+
+test "chat_opened_named: an older build's chat_opened_meta and its four triggers are let go of as the database opens" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-om-upgrade", 0, fresh_schema=true)
+  let db = core.db
+  // (what the older build made, as it made it)
+  om_run(db, "CREATE TABLE IF NOT EXISTS chat_opened_meta (station TEXT NOT NULL, archived INTEGER NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, archived, id)) WITHOUT ROWID")
+  om_run(db, "CREATE TRIGGER IF NOT EXISTS chat_opened_meta_drop_ins AFTER INSERT ON chat BEGIN DELETE FROM chat_opened_meta WHERE station = NEW.station AND archived = NEW.archived AND id = NEW.id; END")
+  om_run(db, "CREATE TRIGGER IF NOT EXISTS chat_opened_meta_drop_upd AFTER UPDATE OF json ON chat BEGIN DELETE FROM chat_opened_meta WHERE station = OLD.station AND archived = OLD.archived AND id = OLD.id; END")
+  om_run(db, "CREATE TRIGGER IF NOT EXISTS chat_opened_meta_drop_key AFTER UPDATE OF station, archived, id ON chat BEGIN DELETE FROM chat_opened_meta WHERE station = OLD.station AND archived = OLD.archived AND id = OLD.id; END")
+  om_run(db, "CREATE TRIGGER IF NOT EXISTS chat_opened_meta_drop_del AFTER DELETE ON chat BEGIN DELETE FROM chat_opened_meta WHERE station = OLD.station AND archived = OLD.archived AND id = OLD.id; END")
+  om_run(db, "INSERT INTO chat_opened_meta (station, archived, id, json) VALUES ('ws/a', 0, 'sub-0', '{}')")
+  om_must(om_int(db, "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'chat' AND name LIKE 'chat_opened_%'") == 8, "eight before")
+  let again = om_core_again(rt, s, "acct-om-upgrade")
+  om_must(om_int(again.db, "SELECT count(*) FROM sqlite_master WHERE name LIKE 'chat_opened_meta%'") == 0, "the older table and triggers gone")
+  om_must(om_int(again.db, "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'chat' AND name LIKE 'chat_opened_%'") == 4, "four after")
+  om_must(om_int(again.db, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'chat_opened_named'") == 1 && again.db.verified_tables.contains(store::CHAT_OPENED_NAMED), "chat_opened_named stands")
+  // (opened again: nothing left to let go of, nothing made again)
+  let from = s.ran.length()
+  let third = om_core_again(rt, s, "acct-om-upgrade")
+  om_must(co_ran(s, from, "DROP ") == 0 && co_ran(s, from, "CREATE TABLE IF NOT EXISTS chat_opened_named") == 0, "a third open makes and drops nothing")
+  om_must(third.db.verified_tables.contains(store::CHAT_OPENED_NAMED), "held read")
+  s.dispose()
+}
+
+test "chat_opened_slim_json: what a chat's opened list shows of it is the same of the slim record as of the whole, byte for byte" {
+  let agent = fn(key : String, extra : Array[(String, base_codec::Json)]) -> base_codec::Json {
+    let fields : Array[(String, base_codec::Json)] = [
+      ("key", base_codec::json_str(key)), ("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-opus-5-5")),
+      ("effort", base_codec::json_str("high")), ("transcript", base_codec::json_str(om_repeat("x", 3000))),
+      ("cwd", base_codec::json_str("/w/" + om_repeat("d", 200))), ("profiles", base_codec::json_arr([base_codec::json_str("lin@example.com")])),
+      ("compactionTimes", base_codec::json_arr([base_codec::json_int(1), base_codec::json_int(2)])), ("usage", base_codec::json_obj([("in", base_codec::json_int(9))])),
+      ("runtimeSessionId", base_codec::json_str("rs-1")), ("watch", base_codec::json_obj([("names", base_codec::json_arr([base_codec::json_str("ci")]))])),
+    ]
+    for f in extra { fields.push(f) }
+    base_codec::json_obj(fields)
+  }
+  let turn = fn(ended : Bool, outcome : String, need : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("startedAt", base_codec::json_int64(1_790_000_000_000L)),
+      ("endedAt", if ended { base_codec::json_int64(1_790_000_100_000L) } else { base_codec::json_null() }),
+      ("outcome", if outcome.length() > 0 { base_codec::json_str(outcome) } else { base_codec::json_null() }),
+      ("need", base_codec::json_str(need)),
+      ("about", base_codec::json_obj([("seq", base_codec::json_int(4)), ("thread", base_codec::json_int(7))])),
+      ("usage", base_codec::json_obj([("in", base_codec::json_int(3))])), ("done", base_codec::json_str(om_repeat("y", 400))), ("error", base_codec::json_str("e")),
+    ])
+  }
+  let heavy : Array[(String, base_codec::Json)] = [
+    ("opened", base_codec::json_arr([base_codec::json_obj([("session", base_codec::json_str("deep")), ("title", base_codec::json_str(om_repeat("z", 500)))])])),
+    ("people", base_codec::json_arr([base_codec::json_str("lin@example.com"), base_codec::json_str("kai@example.com")])),
+    ("slack", base_codec::json_obj([("channel", base_codec::json_str("C1")), ("ts", base_codec::json_str("1.2"))])),
+    ("project", base_codec::json_str("Farview")), ("tags", base_codec::json_arr([base_codec::json_str("pion")])),
+    ("clientKey", base_codec::json_str("ck-1")), ("pinnedAt", base_codec::json_int64(1_790_000_000_000L)),
+    ("hidden", base_codec::json_bool(false)), ("muted", base_codec::json_bool(true)), ("opener", base_codec::json_str("parent-0")),
+    ("moved", base_codec::json_null()), ("mine", base_codec::json_bool(true)), ("unread", base_codec::json_bool(true)),
+    ("big", base_codec::json_num(12345678901234567890.0)), ("frac", base_codec::json_num(0.1)),
+  ]
+  let row = fn(fields : Array[(String, base_codec::Json)]) -> String {
+    let all : Array[(String, base_codec::Json)] = []
+    for f in heavy { all.push(f) }
+    for f in fields { all.push(f) }
+    base_codec::json_stringify(base_codec::json_obj(all))
+  }
+  let msg = fn(text : String) -> base_codec::Json { base_codec::json_obj([("text", base_codec::json_str(text))]) }
+  let raws : Array[String] = [
+    row([("id", base_codec::json_str("r0")), ("title", base_codec::json_str("运行中")), ("thread", base_codec::json_int(100)),
+      ("agents", base_codec::json_arr([agent("a0", [("process", base_codec::json_str("running")), ("lastTurn", turn(false, "", ""))])])),
+      ("last", base_codec::json_obj([("seq", base_codec::json_int(9)), ("text", base_codec::json_str("**一段** 很长的最后一句话，超过四十个字符的时候要被截断，并且带有 `代码` 与 [链接](https://example.com)")),
+        ("quotes", base_codec::json_arr([msg(om_repeat("q", 500))])), ("attachments", base_codec::json_arr([base_codec::json_obj([("path", base_codec::json_str("a.png"))])])),
+        ("author", base_codec::json_str("lin@example.com")), ("ts", base_codec::json_str("1.2"))]))]),
+    row([("id", base_codec::json_str("r1")), ("title", base_codec::json_str("等卡片")), ("thread", base_codec::json_int(101)), ("state", base_codec::json_str("block")),
+      ("agents", base_codec::json_arr([agent("a1", [("lastTurn", turn(true, "all_done", "请拍板"))])])),
+      ("card", base_codec::json_obj([("seq", base_codec::json_int(3)), ("card", base_codec::json_obj([("kind", base_codec::json_str("options")), ("options", base_codec::json_arr([msg(om_repeat("o", 300)), msg("b")]))])), ("message", msg("要不要合入这个 PR？"))]))]),
+    row([("id", base_codec::json_str("r2")), ("title", base_codec::json_str("")), ("thread", base_codec::json_int(102)),
+      ("agents", base_codec::json_arr([agent("a2", [("lastTurn", turn(true, "failed", ""))]), agent("a3", [("pending", base_codec::json_int(2))])])),
+      ("decision", base_codec::json_obj([("seq", base_codec::json_int(5)), ("dismissed", base_codec::json_bool(true)), ("message", msg("旧的决定"))])),
+      ("need", base_codec::json_obj([("seq", base_codec::json_int(6)), ("message", msg("要 Stripe 的测试 key"))]))]),
+    row([("id", base_codec::json_str("r3")), ("thread", base_codec::json_int(103)),
+      ("agents", base_codec::json_arr([agent("a4", [("lastTurn", turn(true, "all_done", "完成了"))])])), ("unread", base_codec::json_bool(false)),
+      ("last", base_codec::json_obj([("seq", base_codec::json_int(2)), ("text", base_codec::json_str(""))]))]),
+    // (a field named twice: as the record is read)
+    "{\"title\":\"first\",\"people\":[1],\"title\":\"second\",\"agents\":[],\"thread\":7.50,\"last\":{\"seq\":1e2,\"text\":\"\\u00e9\\ud83d\\ude00\"}}",
+  ]
+  let o = base_codec::json_obj([("session", base_codec::json_str("r")), ("title", base_codec::json_str("opened as")), ("led", base_codec::json_bool(true))])
+  for raw in raws {
+    let slim = store::chat_opened_slim_json(raw)
+    om_must(slim.length() < raw.length(), "slimmer: " + slim.length().to_string() + " of " + raw.length().to_string())
+    let whole_row = match base_codec::json_parse(raw) { base_codec::JsonParseResult::Ok(v) => v; _ => panic("raw") }
+    let slim_row = match base_codec::json_parse(slim) { base_codec::JsonParseResult::Ok(v) => v; _ => panic("slim does not parse: " + slim) }
+    for lang in ["zh", "en"] {
+      for archived in [false, true] {
+        let item = fn(r : base_codec::Json) -> String {
+          base_codec::json_stringify(present::opened_item(o, "ws/a", "r", Some(present::OpenedFound::{ row: Some(r), title: Some("column title"), thread: Some(100), archived }), Some(present::OpenedPlace::{ name: "A", emoji: Some("🚀"), icon: None, several: true }), lang))
+        }
+        om_must(item(whole_row) == item(slim_row), "opened_item: " + item(whole_row) + " vs " + item(slim_row))
+      }
+      let st = fn(r : base_codec::Json) -> String { base_codec::json_stringify(present::opened_state_json(present::opened_state(r, lang))) }
+      om_must(st(whole_row) == st(slim_row), "opened_state: " + st(whole_row) + " vs " + st(slim_row))
+    }
+    // (what the sub-chats' search reads of it: its id, its thread, its last words)
+    for k in ["id", "thread", "title"] {
+      om_must(base_codec::json_stringify(present::hw_at(whole_row, k)) == base_codec::json_stringify(present::hw_at(slim_row, k)), k + " kept as it stood")
+    }
+    for k in ["seq", "text"] {
+      om_must(base_codec::json_stringify(present::hw_at(present::hw_at(whole_row, "last"), k)) == base_codec::json_stringify(present::hw_at(present::hw_at(slim_row, "last"), k)), "last." + k + " kept as it stood")
+    }
+    for k in ["quotes", "attachments", "author", "ts"] {
+      om_must(base_codec::json_get(present::hw_at(slim_row, "last"), k).is_none(), "last." + k + " left out")
+    }
+    for k in ["opened", "people", "slack", "project", "tags", "clientKey", "pinnedAt", "hidden", "muted", "opener", "moved", "mine"] {
+      om_must(base_codec::json_get(slim_row, k).is_none(), k + " left out")
+    }
+  }
+  // (not an object, or not JSON: as it came)
+  for raw in ["[1,2]", "\"text\"", "null", "{\"id\":", "", "12"] {
+    om_must(store::chat_opened_slim_json(raw) == raw, "as it came: " + raw)
+  }
+}
+
+test "chat_opened_named: a cold open writes nothing before its view, keeps every target after it, and the next open reads no chat" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-om-cold", 0)
+  // (one of them archived: its columns alone shown and kept. Chat 7's agents' messages link every sub-chat on its
+  // station: the links read first, keeping the archived one, which the opened list takes of them (`DrawReads`))
+  om_run(core.db, "UPDATE chat SET archived = 1, archived_mark = 1 WHERE station = 'ws/a' AND archived = 0 AND id = 'sub-5'")
+  om_must(om_meta_rows(core.db) == 0, "none kept yet")
+  let from = s.ran.length()
+  let first = om_opened(co_chat(core, 7))
+  om_must(om_writes(s, from).length() == 0, "nothing written before the view: " + om_writes(s, from).join(" | "))
+  // (20 opened: 15 listed read of chat, 4 on station b naming none, the archived one of the links, its record read for
+  // its mention's agents as the links read it: all 20 held; and the links' 4 listed ones on this station the list
+  // names on station b, their records read for their mentions' agents: 24 held)
+  om_must(core.opened_meta.misses == 20 && core.opened_meta.hits == 0 && core.opened_meta.held() == 24, "20 records read of chat, 24 held: " + core.opened_meta.misses.to_string() + "/" + core.opened_meta.held().to_string())
+  om_must(co_ran(s, from, store::sql_chat_opened_named_many()) + co_ran(s, from, store::sql_chat_opened_named_station()) == 2, "one read of chat_opened_named for the links, one for the list")
+  // (chat 8 opened the first 10 of them too: read again, held once)
+  let _ = co_chat(core, 8)
+  om_must(core.opened_meta.held() == 24, "each held once: " + core.opened_meta.held().to_string())
+  let at = s.ran.length()
+  core.flush_all_md_stores()
+  om_must(core.opened_meta.written == 24 && core.opened_meta.held() == 0, "24 written after the view: " + core.opened_meta.written.to_string())
+  om_must(om_meta_rows(core.db) == 24, "24 kept")
+  let flushed = om_writes(s, at)
+  let mut puts = 0
+  for q in flushed { if q.starts_with("INSERT INTO chat_opened_named") || q.starts_with("INSERT OR REPLACE INTO chat_opened_named") { puts += 1 } }
+  // (the 20 found in one statement and the 4 naming none in another, both in one transaction)
+  om_must(puts == 2 && flushed.length() >= 3, "two statements in one transaction: " + puts.to_string() + " of " + flushed.length().to_string())
+  // (the app started again: every target read of chat_opened_named alone, the same list shown)
+  let (again, second, from2) = om_reopen(rt, s, "acct-om-cold", 7)
+  // (the page whole, its links and its opened list, read of what is kept: the links' targets (the sub-chats its last
+  // messages link, the archived one among them, which the opened list takes of them) and the opened list's other 19; no
+  // candidate or record of chat but its lineage's)
+  om_must(again.opened_meta.hits > 20 && again.opened_meta.misses == 0 && again.opened_meta.held() == 0, "kept read, none of chat: " + again.opened_meta.hits.to_string() + "/" + again.opened_meta.misses.to_string())
+  // (nor of its own lineage, kept as the links are: `chat_lineage`)
+  om_must(co_ran(s, from2, store::sql_chat_named_many()) == OM_LINEAGE_READS && co_ran(s, from2, store::sql_chat_records_many()) == 0, "no candidate or record read of chat for the list: " + co_ran(s, from2, store::sql_chat_named_many()).to_string() + "/" + co_ran(s, from2, store::sql_chat_records_many()).to_string())
+  om_must(om_writes(s, from2).length() == 0, "nothing written")
+  om_must(first == second, "the same list, byte for byte:\n" + first + "\n" + second)
+  // (each kept is no more than what the list and the links read of it: a listed one's slim record, an archived one's
+  // columns and its agents' runtime and model, none's nothing)
+  om_must(om_int(again.db, "SELECT count(*) FROM chat_opened_named m JOIN chat c ON c.station = m.station AND c.archived = m.archived AND c.id = m.id WHERE m.found = 1 AND m.archived = 0 AND length(m.json) < length(c.json)") == 19, "slim")
+  om_must(om_int(again.db, "SELECT count(*) FROM chat_opened_named WHERE found = 1 AND archived = 1 AND archived_mark = 1 AND json = '{\"~slim\":1,\"agents\":[{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}]}' AND id = 'sub-5'") == 1, "the archived one's columns and agents")
+  om_must(om_int(again.db, "SELECT count(*) FROM chat_opened_named WHERE found = 0 AND station = 'ws/b'") == 4, "the four naming none")
+  s.dispose()
+}
+
+test "chat_opened_named: a write of one target's chat reads that target alone again" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-om-one", 0)
+  let _ = co_chat(core, 7)
+  core.flush_all_md_stores()
+  om_must(om_meta_rows(core.db) == 24, "kept")
+  let writes = [
+    ("its record", true, "UPDATE chat SET json = json_set(json, '$.title', '改名了') WHERE station = 'ws/a' AND archived = 0 AND id = 'sub-3'"),
+    ("its title", false, "UPDATE chat SET title = '列标题' WHERE station = 'ws/a' AND archived = 0 AND id = 'sub-2'"),
+    ("archived", true, "UPDATE chat SET archived = 1, archived_mark = 1 WHERE station = 'ws/a' AND archived = 0 AND id = 'sub-1'"),
+    ("its session", false, "UPDATE chat SET session = 'sub-6-elsewhere' WHERE station = 'ws/a' AND archived = 0 AND id = 'sub-6'"),
+    ("a chat it named none of", true, "INSERT INTO chat (station, id, archived, ord, session, json) VALUES ('ws/b', 'sub-4', 0, 1, 'sub-4', '{\"id\":\"sub-4\",\"title\":\"来了\"}')"),
+  ]
+  // (a warm open: what the links and the list read of what is kept)
+  let warm_core = om_core_again(rt, s, "acct-om-one")
+  let mut was = om_opened(co_chat(warm_core, 7))
+  let warm = warm_core.opened_meta.hits
+  om_must(warm > 20 && warm_core.opened_meta.misses == 0, "warm: " + warm.to_string())
+  for w in writes {
+    om_run(core.db, w.2)
+    let (again, shown, from) = om_reopen(rt, s, "acct-om-one", 7)
+    // (the one written read again by the links and by the list, at most a few of its keys each; the rest of what is kept)
+    om_must(again.opened_meta.hits >= warm - 3 && again.opened_meta.misses <= 1, w.0 + ": the rest kept, the one read again: of " + warm.to_string() + ", " + again.opened_meta.hits.to_string() + "/" + again.opened_meta.misses.to_string())
+    om_must(co_ran(s, from, store::sql_chat_named_many()) <= OM_LINEAGE_READS + 2 && co_ran(s, from, store::sql_chat_records_many()) == again.opened_meta.misses, w.0 + ": one read of chat: " + co_ran(s, from, store::sql_chat_named_many()).to_string() + "/" + co_ran(s, from, store::sql_chat_records_many()).to_string() + "/" + again.opened_meta.misses.to_string())
+    // (a column the list does not show, or a session it was found by its id anyway, shows the same)
+    om_must((shown != was) == w.1, w.0 + ": shown anew or the same")
+    // (as a core reading chat alone shows it)
+    again.db.verified_tables.remove(store::CHAT_OPENED_NAMED)
+    again.chat_pages.clear()
+    om_must(om_opened(co_chat(again, 7)) == shown, w.0 + ": as chat gives it")
+    again.db.verified_tables.set(store::CHAT_OPENED_NAMED, true)
+    again.opened_meta.clear()
+    // (kept again after its view)
+    let (kept, _, _) = om_reopen(rt, s, "acct-om-one", 7)
+    kept.flush_all_md_stores()
+    om_must(om_meta_rows(core.db) == 24, w.0 + ": kept again, an archived one too: " + om_meta_rows(core.db).to_string())
+    was = shown
+  }
+  om_must(was.contains("改名了"), "the new title shown")
+  s.dispose()
+}
+
+test "chat_opened_named: a target whose first candidate a place could change is never kept, and a place moved shows the other" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-om-places", 0)
+  let db = core.db
+  // (two listed chats of session 'amb', neither its id; one of 'uniq'; 'lead' a listed chat's id and another's session)
+  om_run(db, "INSERT INTO chat (station, id, archived, ord, session, json) VALUES ('ws/a', 'amb-1', 0, 1, 'amb', '{\"id\":\"amb-1\"}'), ('ws/a', 'amb-2', 0, 2, 'amb', '{\"id\":\"amb-2\"}'), ('ws/a', 'uniq-1', 0, 1, 'uniq', '{\"id\":\"uniq-1\"}'), ('ws/a', 'lead', 0, 5, 'lead-s', '{\"id\":\"lead\"}'), ('ws/a', 'other', 0, 0, 'lead', '{\"id\":\"other\"}')")
+  // (an archived chat by the id and a listed one by its session: the listed one first, which a place could not change, yet two candidates)
+  om_run(db, "INSERT INTO chat (station, id, archived, ord, session, json) VALUES ('ws/a', 'arch', 1, 0, 'arch-s', '{\"id\":\"arch\"}'), ('ws/a', 'by-s', 0, 9, 'arch', '{\"id\":\"by-s\"}')")
+  let targets = [("ws/a", "amb"), ("ws/a", "uniq"), ("ws/a", "lead"), ("ws/a", "arch"), ("ws/a", "amb")]
+  let named = fn(p : store::OpenedMetaPending) -> Map[String, store::ChatNamed] {
+    match store::chat_named_many(db, targets, false, opened_meta=Some(p)) {
+      sql::SqlResult::Ok(m) => m
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  let id_of = fn(m : Map[String, store::ChatNamed], req : String) -> String {
+    match m.get("ws/a\u{1}" + req) { Some(n) => n.id; None => "" }
+  }
+  let p = store::OpenedMetaPending::new()
+  let m1 = named(p)
+  om_must(id_of(m1, "amb") == "amb-1" && id_of(m1, "uniq") == "uniq-1" && id_of(m1, "lead") == "lead" && id_of(m1, "arch") == "by-s", "first candidates")
+  om_must(p.held() == 2, "uniq and lead held, amb and arch not: " + p.held().to_string())
+  let _ = p.flush(db)
+  om_must(!om_held(db, "ws/a", "amb") && !om_held(db, "ws/a", "arch") && om_held(db, "ws/a", "uniq") && om_held(db, "ws/a", "lead"), "kept as held")
+  // (places moved: amb's first is now amb-2; lead and uniq keep theirs, kept)
+  om_run(db, "UPDATE chat SET ord = 3 WHERE station = 'ws/a' AND archived = 0 AND id = 'amb-1'")
+  om_run(db, "UPDATE chat SET ord = 9 WHERE station = 'ws/a' AND archived = 0 AND id = 'uniq-1'")
+  om_run(db, "UPDATE chat SET ord = -1 WHERE station = 'ws/a' AND archived = 0 AND id = 'other'")
+  om_must(om_held(db, "ws/a", "uniq") && om_held(db, "ws/a", "lead"), "a place leaves them")
+  let p2 = store::OpenedMetaPending::new()
+  let m2 = named(p2)
+  om_must(id_of(m2, "amb") == "amb-2", "the other shown at once: " + id_of(m2, "amb"))
+  om_must(id_of(m2, "uniq") == "uniq-1" && id_of(m2, "lead") == "lead" && p2.hits == 2, "kept ones read kept: " + p2.hits.to_string())
+  // (as chat alone gives them, whatever was kept)
+  db.verified_tables.remove(store::CHAT_OPENED_NAMED)
+  let m3 = named(store::OpenedMetaPending::new())
+  db.verified_tables.set(store::CHAT_OPENED_NAMED, true)
+  for req in ["amb", "uniq", "lead", "arch"] {
+    om_must(id_of(m2, req) == id_of(m3, req), req + ": as chat gives it")
+    match (m2.get("ws/a\u{1}" + req), m3.get("ws/a\u{1}" + req)) {
+      (Some(a), Some(b)) => om_must(a.json == b.json && a.title == b.title && a.thread == b.thread && a.archived == b.archived && a.marked == b.marked && a.mine == b.mine, req + ": the same columns")
+      _ => panic(req + ": not found")
+    }
+  }
+  s.dispose()
+}
+
+test "chat_opened_named: a page's links read it as their columns, keeping a listed one too, its record never taken away" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-om-links", 0)
+  let db = core.db
+  om_run(db, "INSERT INTO chat (station, id, archived, ord, session, title, json) VALUES ('ws/a', 'gone', 1, 0, 'gone', 'archived title', '{\"id\":\"gone\"}')")
+  // (two listed chats of session 'amb', neither its id: which is first a place could change, so never kept)
+  om_run(db, "INSERT INTO chat (station, id, archived, ord, session, json) VALUES ('ws/a', 'amb-1', 0, 1, 'amb', '{\"id\":\"amb-1\"}'), ('ws/a', 'amb-2', 0, 2, 'amb', '{\"id\":\"amb-2\"}')")
+  let targets = [("ws/a", "sub-0"), ("ws/a", "gone"), ("ws/a", "nobody"), ("ws/a", "amb")]
+  let links = fn(p : store::OpenedMetaPending) -> Map[String, store::ChatNamed] {
+    match store::chat_named_many(db, targets, false, columns_only=true, opened_meta=Some(p)) {
+      sql::SqlResult::Ok(m) => m
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  let opened = fn(p : store::OpenedMetaPending, of : Array[(String, String)]) -> Map[String, store::ChatNamed] {
+    match store::chat_named_many(db, of, false, opened_meta=Some(p)) {
+      sql::SqlResult::Ok(m) => m
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  let json_kept = fn(req : String) -> Int { om_int(db, "SELECT count(*) FROM chat_opened_named WHERE station = 'ws/a' AND req_id = '" + req + "' AND json IS NOT NULL") }
+  let from = s.ran.length()
+  let p = store::OpenedMetaPending::new()
+  let m1 = links(p)
+  om_must(co_ran(s, from, store::sql_chat_records_many()) == 0 && p.misses == 0, "no record read for the links")
+  om_must(p.held() == 3, "the listed one, the archived one and none held, the one a place could change not: " + p.held().to_string())
+  // (nothing written before the flush)
+  om_must(om_meta_rows(db) == 0, "nothing written as read")
+  let _ = p.flush(db)
+  om_must(om_held(db, "ws/a", "sub-0") && om_held(db, "ws/a", "gone") && om_held(db, "ws/a", "nobody") && !om_held(db, "ws/a", "amb"), "kept as held")
+  om_must(json_kept("sub-0") == 0, "the listed one kept of its columns alone")
+  // (the links again: every one kept read of what is kept, no candidate of chat; the one a place could change read again)
+  let at = s.ran.length()
+  let r = store::OpenedMetaPending::new()
+  let m2 = links(r)
+  om_must(r.hits == 3 && co_ran(s, at, store::sql_chat_named_many()) == 1 && r.held() == 0, "three kept, one read: " + r.hits.to_string())
+  for k in ["sub-0", "gone", "amb"] {
+    match (m1.get("ws/a\u{1}" + k), m2.get("ws/a\u{1}" + k)) {
+      (Some(a), Some(b)) => om_must(a.json.is_none() && b.json.is_none() && a.id == b.id && a.title == b.title && a.thread == b.thread && a.archived == b.archived && a.marked == b.marked && a.mine == b.mine, k + ": the same columns, no record")
+      _ => panic(k + ": not found")
+    }
+  }
+  om_must(m1.get("ws/a\u{1}nobody").is_none() && m2.get("ws/a\u{1}nobody").is_none(), "none names nothing")
+  // (the opened list reads the links' row of a listed one as not kept: its record read of chat, kept over it)
+  let at2 = s.ran.length()
+  let q = store::OpenedMetaPending::new()
+  let o1 = opened(q, [("ws/a", "sub-0"), ("ws/a", "gone")])
+  om_must(q.hits == 1 && q.misses == 1 && co_ran(s, at2, store::sql_chat_records_many()) == 1 && q.held() == 1, "the record read again, the archived one kept: " + q.hits.to_string() + "/" + q.misses.to_string())
+  om_must(o1.get("ws/a\u{1}sub-0") is Some(n) && n.json.is_some(), "its record shown")
+  let _ = q.flush(db)
+  om_must(json_kept("sub-0") == 1, "kept whole over the links' row")
+  // (the opened list again: read kept, its record as chat gives it)
+  let q2 = store::OpenedMetaPending::new()
+  let o2 = opened(q2, [("ws/a", "sub-0")])
+  om_must(q2.hits == 1 && q2.misses == 0, "kept whole read: " + q2.hits.to_string() + "/" + q2.misses.to_string())
+  om_must(o2.get("ws/a\u{1}sub-0") is Some(a) && o1.get("ws/a\u{1}sub-0") is Some(b) && a.json == b.json, "the same record")
+  // (a links' row put over a whole one, both read before chat was written: the record kept)
+  om_run(db, "DELETE FROM chat_opened_named")
+  let late = store::OpenedMetaPending::new()
+  let _ = links(late)
+  let whole = store::OpenedMetaPending::new()
+  let _ = opened(whole, [("ws/a", "sub-0")])
+  let _ = whole.flush(db)
+  om_must(json_kept("sub-0") == 1, "kept whole")
+  let _ = late.flush(db)
+  // (`sub-0` is already kept with its record and identical columns, so the guarded upsert skips rewriting it: 2 of 3 written)
+  om_must(json_kept("sub-0") == 1 && late.written == 2, "the links' row never takes the record away: " + late.written.to_string())
+  // (in one turn, the links then the opened list of one target: held once, whole)
+  om_run(db, "DELETE FROM chat_opened_named")
+  let both = store::OpenedMetaPending::new()
+  let _ = links(both)
+  let held = both.held()
+  let _ = opened(both, [("ws/a", "sub-0")])
+  om_must(both.held() == held, "held once: " + both.held().to_string())
+  let _ = both.flush(db)
+  om_must(json_kept("sub-0") == 1, "held whole")
+  // (a write of its chat drops the links' row as any)
+  let warm = store::OpenedMetaPending::new()
+  let _ = links(warm)
+  let _ = warm.flush(db)
+  for w in [
+    "UPDATE chat SET title = '列标题' WHERE station = 'ws/a' AND archived = 0 AND id = 'sub-0'",
+    "UPDATE chat SET archived = 1, archived_mark = 1 WHERE station = 'ws/a' AND archived = 0 AND id = 'sub-0'",
+    "DELETE FROM chat WHERE station = 'ws/a' AND id = 'sub-0'",
+  ] {
+    let again = store::OpenedMetaPending::new()
+    let _ = links(again)
+    let _ = again.flush(db)
+    om_must(om_held(db, "ws/a", "sub-0"), "kept before: " + w)
+    om_run(db, w)
+    om_must(!om_held(db, "ws/a", "sub-0"), "dropped: " + w)
+    // (as chat alone gives it)
+    let after = links(store::OpenedMetaPending::new())
+    db.verified_tables.remove(store::CHAT_OPENED_NAMED)
+    let plain = links(store::OpenedMetaPending::new())
+    db.verified_tables.set(store::CHAT_OPENED_NAMED, true)
+    match (after.get("ws/a\u{1}sub-0"), plain.get("ws/a\u{1}sub-0")) {
+      (Some(a), Some(b)) => om_must(a.id == b.id && a.title == b.title && a.archived == b.archived && a.marked == b.marked, w + ": as chat gives it")
+      (None, None) => ()
+      _ => panic(w + ": not as chat gives it")
+    }
+  }
+  s.dispose()
+}
+
+test "chat_opened_named: what was read before chat was written, or rolled back, is never kept" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-om-race", 0)
+  let _ = co_chat(core, 7)
+  om_must(core.opened_meta.held() == 24, "held")
+  // (a station's write of another chat between the view and the flush)
+  om_run(core.db, "UPDATE chat SET json = json_set(json, '$.title', 'later') WHERE station = 'ws/a' AND archived = 0 AND id = 'sub-1'")
+  core.flush_all_md_stores()
+  om_must(core.opened_meta.written == 0 && core.opened_meta.dropped == 24 && om_meta_rows(core.db) == 0, "none kept: " + core.opened_meta.dropped.to_string())
+  // (read again: kept now; then a write rolled back between: none kept)
+  core.chat_pages.clear()
+  let core2 = om_core_again(rt, s, "acct-om-race")
+  let _ = co_chat(core2, 7)
+  om_must(core2.opened_meta.held() == 24, "held again")
+  let _ = core2.db.exec("BEGIN")
+  let _ = core2.db.exec("ROLLBACK")
+  core2.flush_all_md_stores()
+  om_must(core2.opened_meta.written == 0 && om_meta_rows(core2.db) == 0, "a rollback lets go of them")
+  // (another database mounted meanwhile: none of the first's written to it)
+  let _ = co_chat(core2, 8)
+  core2.chat_pages.clear()
+  let held = core2.opened_meta.held()
+  om_must(held > 0, "held of the first")
+  s.seed_empty_account("acct-om-other")
+  let other = om_core_again(rt, s, "acct-om-other")
+  let _ = core2.opened_meta.flush(other.db)
+  om_must(om_meta_rows(other.db) == 0 && core2.opened_meta.held() == 0, "another database writes none of them")
+  s.dispose()
+}
+
+test "chat_opened_named: a read-only database reads chat as before and keeps nothing" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-om-ro", 0)
+  let whole = om_opened(co_chat(core, 7))
+  core.opened_meta.clear()
+  core.chat_pages.clear()
+  let again = om_core_again(rt, s, "acct-om-ro")
+  again.db.set_read_only(true)
+  let from = s.ran.length()
+  let read = om_opened(co_chat(again, 7))
+  om_must(again.opened_meta.held() == 0 && again.opened_meta.misses == 20, "read of chat, none held: " + again.opened_meta.held().to_string() + "/" + again.opened_meta.misses.to_string())
+  again.flush_all_md_stores()
+  om_must(om_writes(s, from).length() == 0 && om_meta_rows(again.db) == 0, "nothing written")
+  om_must(read == whole, "the same list")
+  // (a table not made: the whole record read, made slim as it is shown)
+  match store::chat_named_many(again.db, [(CO_ST, "sub-0")], false, opened_meta=Some(again.opened_meta)) {
+    sql::SqlResult::Ok(m) => om_must(m.get(CO_ST + "\u{1}sub-0").is_some(), "found")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  again.db.verified_tables.remove(store::CHAT_OPENED_NAMED)
+  again.db.set_read_only(false)
+  match store::chat_named_many(again.db, [(CO_ST, "sub-0")], false, opened_meta=Some(again.opened_meta)) {
+    sql::SqlResult::Ok(m) => match m.get(CO_ST + "\u{1}sub-0") {
+      Some(n) => om_must(n.json == Some(store::chat_opened_slim_json(om_record(again.db, "sub-0"))), "slim of the whole")
+      None => panic("not found")
+    }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  om_must(again.opened_meta.held() == 0, "nothing held without its table")
+  s.dispose()
+}
+
+/// `moved_stations_for`'s one statement: its answer and its VM steps.
+fn om_moved(s : sqlite_shell::SqliteShell, db : sql::Sql, targets : Array[(String, String)]) -> (Map[String, String], Int64) {
+  let from = s.ran.length()
+  let got = match store::moved_stations_for(db, targets) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(e) => panic("moved_stations_for: " + e.message)
+  }
+  let mut steps = -1L
+  let mut n = 0
+  for i in from..<s.ran.length() {
+    if s.ran[i].starts_with("WITH RECURSIVE opened_path(origin, session, station) AS (") {
+      steps = s.ran_steps[i]
+      n += 1
+    }
+  }
+  om_must(n == 1, "one statement: " + n.to_string())
+  (got, steps)
+}
+
+test "moved_stations_for: each pair once, where its own walk ends; an empty moved costs a few steps whatever the pairs" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-om-moved", 0)
+  let db = core.db
+  om_must(om_int(db, "SELECT count(*) FROM moved") == 0, "none moved")
+  let many : Array[(String, String)] = []
+  for i in 0..<120 { many.push(("ws/a", "s-" + i.to_string())) }
+  let (none, empty_steps) = om_moved(s, db, many)
+  om_must(none.keys().length() == 0 && empty_steps >= 0L && empty_steps < 50L, "empty moved: " + empty_steps.to_string() + " steps")
+  // (rows of other chats alone)
+  om_run(db, "INSERT INTO moved (station, session, there_station) VALUES ('ws/x', 'zzz', 'ws/y'), ('ws/z', 's-1', 'ws/y')")
+  let (unrelated, unrelated_steps) = om_moved(s, db, many)
+  om_must(unrelated.keys().length() == 0, "none of theirs")
+  om_must(unrelated_steps < 120L * 40L, "a key search a pair: " + unrelated_steps.to_string())
+  // (one hop, two hops, a cycle, one to itself, and a pair asked twice)
+  om_run(db, "INSERT INTO moved (station, session, there_station) VALUES ('ws/a', 'h1', 'ws/b'), ('ws/a', 'h2', 'ws/b'), ('ws/b', 'h2', 'ws/c'), ('ws/c', 'h2', 'ws/d'), ('ws/a', 'cy', 'ws/b'), ('ws/b', 'cy', 'ws/a'), ('ws/a', 'self', 'ws/a'), ('ws/b', 'cy2', 'ws/c'), ('ws/c', 'cy2', 'ws/b')")
+  let asked : Array[(String, String)] = [("ws/a", "h1"), ("ws/a", "h2"), ("ws/b", "h2"), ("ws/a", "cy"), ("ws/a", "self"), ("ws/a", "cy2"), ("ws/b", "cy2"), ("ws/a", "h1"), ("ws/a", "none"), ("ws/d", "h2")]
+  for p in many { asked.push(p) }
+  let (got, _) = om_moved(s, db, asked)
+  let single : Array[(String, String)] = []
+  for p in asked { if p.0 == "ws/a" { single.push(p) } }
+  let (one, _) = om_moved(s, db, single)
+  for p in single {
+    let key = p.0 + "\u{1}" + p.1
+    om_must(one.get(key) == got.get(key), "single walk: " + key)
+  }
+  let start = s.ran.length()
+  match store::moved_stations_for(db, []) {
+    sql::SqlResult::Ok(m) => om_must(m.length() == 0 && s.ran.length() == start, "empty walk")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  om_must(got.get("ws/a\u{1}h1") == Some("ws/b") && got.get("ws/a\u{1}h2") == Some("ws/d") && got.get("ws/b\u{1}h2") == Some("ws/d"), "hops followed to their end")
+  om_must(got.get("ws/a\u{1}cy").is_none() && got.get("ws/a\u{1}self").is_none() && got.get("ws/b\u{1}cy2").is_none(), "a cycle and a self move end nowhere")
+  // (each as its own walk finds it)
+  let mut found = 0
+  for p in asked {
+    let own = match store::resolve_chat_now(db, p.0, p.1) {
+      sql::SqlResult::Ok(Some(loc)) => Some(loc.station)
+      sql::SqlResult::Ok(None) => None
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    om_must(got.get(p.0 + "\u{1}" + p.1) == own, p.0 + " " + p.1 + ": as its own walk")
+    if own.is_some() { found += 1 }
+  }
+  om_must(got.keys().length() == 3 && found == 4, "three pairs moved, one asked twice: " + got.keys().length().to_string())
+  // (moved emptied again: a few steps again)
+  om_run(db, "DELETE FROM moved")
+  let (_, again_steps) = om_moved(s, db, asked)
+  om_must(again_steps < 50L, "emptied: " + again_steps.to_string())
+  s.dispose()
+}
+
+fn om_record(db : sql::Sql, id : String) -> String {
+  match db.all("SELECT json FROM chat WHERE station = 'ws/a' AND archived = 0 AND id = ?", params=[base_codec::json_str(id)]) {
+    sql::SqlResult::Ok(rows) => sql::col_text(rows[0], 0)
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+test "chat_opened_stations: where each opened chat is now, as chat_opened_entries says, reading no record of chat" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-om-stations", 0)
+  // (one moved to station b)
+  match store::put_moved(core.db, CO_ST, "sub-2", Some(store::MovedTo::{ station: "ws/b", thread: Some(500), there: None, at: Some(1L), came: false })) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  let parent = match core.chat_opened_source(CO_ST, Some(7), None) {
+    Some(r) => r
+    None => panic("parent")
+  }
+  let entries : Array[String] = []
+  for e in core.chat_opened_entries(CO_ST, parent, "zh", false) { entries.push(e.1) }
+  let from = s.ran.length()
+  let stations = core.chat_opened_stations(CO_ST, parent)
+  om_must(stations.join(",") == entries.join(","), stations.join(",") + " vs " + entries.join(","))
+  om_must(stations[2] == "ws/b" && stations[4] == "ws/b" && stations[0] == CO_ST, "moved and named: " + stations.join(","))
+  let mut arrays = 0
+  for i in from..<s.ran.length() {
+    let stmt = s.ran[i]
+    if stmt.contains("FROM chat_opened WHERE station=? AND id=?") { arrays += 1 }
+    om_must(!stmt.contains("FROM chat ") && !stmt.contains("JOIN chat ") && !stmt.contains("chat_opened_named"), "no chat read: " + stmt)
+  }
+  om_must(arrays <= 1, "at most one array point lookup")
+  // (the sub-chats' searches: one a station, of where each is now, no chat read for them)
+  let topic = protocol::Topic::{ name: "chatSubchats", params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(7)), ("q", base_codec::json_str("子会话"))] }
+  let at = s.ran.length()
+  let searches = core.subchats_searches(topic)
+  let named : Array[String] = []
+  for t in searches { named.push(topic_text(t, "station")) }
+  om_must(named.join(",") == CO_ST + ",ws/b", "searches: " + named.join(","))
+  let mut chat_reads = 0
+  for i in at..<s.ran.length() {
+    if s.ran[i].contains("CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.archived") { chat_reads += 1 }
+  }
+  om_must(chat_reads == 0, "no record read for the searches")
+  s.dispose()
+}
+
+/// A target's row as kept, each column quoted as SQLite holds it (its type and bytes).
+fn om_quoted(db : sql::Sql, station : String, req : String) -> String {
+  match db.all("SELECT found, quote(archived), quote(id), quote(title), quote(thread), quote(archived_mark), quote(mine), quote(json) FROM chat_opened_named WHERE station = ?1 AND req_id = ?2", params=[base_codec::json_str(station), base_codec::json_str(req)]) {
+    sql::SqlResult::Ok(rows) if rows.length() == 1 => {
+      let out : Array[String] = []
+      for i in 0..<8 { out.push(if i == 0 { sql::col_int(rows[0], 0).to_string() } else { sql::col_text(rows[0], i) }) }
+      out.join("|")
+    }
+    sql::SqlResult::Ok(_) => "none"
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+fn om_quote(db : sql::Sql, v : base_codec::Json) -> String {
+  sql::col_text(dns_ok(db.all("SELECT quote(?1)", params=[v]))[0], 0)
+}
+
+test "chat_opened_named: a batch keeps each target's columns as their own bound values would, byte for byte" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-om-batch", 0)
+  let db = core.db
+  om_run(db, "INSERT INTO chat(station,id,archived,ord,session,json) VALUES ('ws/z','x0',0,1,'s0','{}'), ('ws/z','x1',1,2,'s1','{}'), ('ws/z','x2',0,3,'s2','{}'), ('ws/z','x3',0,4,'taken','{}')")
+  let texts : Array[Option[String]] = [Some("q \"' \\ and\nline\t"), Some("中文 🙂 \u{2028}"), Some(""), Some("123"), None]
+  let found : Array[base_codec::Json] = []
+  let want : Array[(String, String)] = []
+  for i in 0..<texts.length() {
+    let t = texts[i]
+    let j = texts[(i + 2) % texts.length()]
+    let archived = if i == 1 { 1 } else { 0 }
+    let thread = if i % 2 == 0 { base_codec::json_int(100 + i) } else { base_codec::json_null() }
+    let id = "x" + (i % 3).to_string()
+    let req = "r" + i.to_string()
+    found.push(base_codec::json_arr([base_codec::json_str("ws/z"), base_codec::json_str(req), base_codec::json_int(archived), base_codec::json_str(id), pack_text(t), thread, base_codec::json_int(i % 2), base_codec::json_int(1 - i % 2), pack_text(j)]))
+    let jq = match j { Some(v) => om_quote(db, base_codec::json_str(v)); None => "NULL" }
+    let tq = match t { Some(v) => om_quote(db, base_codec::json_str(v)); None => "NULL" }
+    want.push((req, "1|" + archived.to_string() + "|'" + id + "'|" + tq + "|" + (if i % 2 == 0 { (100 + i).to_string() } else { "NULL" }) + "|" + (i % 2).to_string() + "|" + (1 - i % 2).to_string() + "|" + jq))
+  }
+  // (r1 names x1 archived; r3 names x0 listed though x0 is: r4 a chat not there)
+  found[4] = base_codec::json_arr([base_codec::json_str("ws/z"), base_codec::json_str("r4"), base_codec::json_int(0), base_codec::json_str("gone"), base_codec::json_null(), base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null()])
+  let batch = fn(stmt : String, rows : Array[base_codec::Json]) -> Int {
+    dns_ok(db.run(stmt, params=[base_codec::json_str(pack_array(rows))]))
+  }
+  om_must(batch(store::sql_chat_opened_named_put(), found) == 4, "four of five stand")
+  for i in 0..<4 { om_must(om_quoted(db, "ws/z", want[i].0) == want[i].1, "bytes of " + want[i].0 + ": " + om_quoted(db, "ws/z", want[i].0) + " vs " + want[i].1) }
+  om_must(om_quoted(db, "ws/z", "r4") == "none", "a chat not there is not kept")
+  // (put again without its record: the same chat's record kept; another chat's let go of)
+  let again = [
+    base_codec::json_arr([base_codec::json_str("ws/z"), base_codec::json_str("r0"), base_codec::json_int(0), base_codec::json_str("x0"), base_codec::json_str("T"), base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(1), base_codec::json_null()]),
+    base_codec::json_arr([base_codec::json_str("ws/z"), base_codec::json_str("r2"), base_codec::json_int(0), base_codec::json_str("x0"), base_codec::json_str("T"), base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(1), base_codec::json_null()]),
+  ]
+  om_must(batch(store::sql_chat_opened_named_put(), again) == 2, "both again")
+  om_must(om_quoted(db, "ws/z", "r0").ends_with("|" + om_quote(db, base_codec::json_str("")) ), "the same chat's record kept: " + om_quoted(db, "ws/z", "r0"))
+  om_must(om_quoted(db, "ws/z", "r2").ends_with("|NULL"), "another chat's record let go of: " + om_quoted(db, "ws/z", "r2"))
+  // (none: kept only where no chat has its id or session)
+  let none = [
+    base_codec::json_arr([base_codec::json_str("ws/z"), base_codec::json_str("x2")]),
+    base_codec::json_arr([base_codec::json_str("ws/z"), base_codec::json_str("taken")]),
+    base_codec::json_arr([base_codec::json_str("ws/z"), base_codec::json_str("free \"1\"")]),
+  ]
+  om_must(batch(store::sql_chat_opened_named_put_none(), none) == 1, "one names none")
+  om_must(om_quoted(db, "ws/z", "free \"1\"") == "0|0|''|NULL|NULL|0|0|NULL", "none's row: " + om_quoted(db, "ws/z", "free \"1\""))
+  om_must(om_quoted(db, "ws/z", "x2") == "none" && om_quoted(db, "ws/z", "taken") == "none", "a chat there is never kept as none")
+  om_must(batch(store::sql_chat_opened_named_put(), []) == 0 && batch(store::sql_chat_opened_named_put_none(), []) == 0, "an empty batch writes nothing")
+  s.dispose()
+}
+
+test "chat_opened_named: flush_turn writes 64 a turn, carries the rest over writes of chat and drops a target written meanwhile" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "acct-om-turns"
+  let core = co_open(rt, s, name, 0)
+  let raw = pack_children(150)
+  let shown = pack_show(core, raw)
+  let p = core.opened_meta
+  om_must(p.held() == 150, "150 held: " + p.held().to_string())
+  let turn = fn(want_held : Int, more : Bool) -> Unit {
+    let at = s.ran.length()
+    om_must(core.opened_meta.flush_turn(core.db) == more, "more " + want_held.to_string())
+    om_must(p.held() == want_held, "held " + p.held().to_string() + " of " + want_held.to_string())
+    let mut puts = 0
+    for q in om_writes(s, at) { if q.contains("INTO chat_opened_named") { puts += 1 } }
+    om_must(puts <= 2, "at most two statements a turn: " + puts.to_string())
+  }
+  turn(86, true)
+  om_must(p.written == 64 && om_meta_rows(core.db) == 64, "64 the first turn: " + p.written.to_string())
+  // (a chat no target names, then sub-100 (named by none held): only the second's target let go of)
+  let _ = dns_ok(core.events.apply_snapshot(base_codec::json_arr([oc_row("other", "other", 401, "New")])))
+  let _ = dns_ok(core.events.apply_snapshot(base_codec::json_arr([oc_row("sub-100", "sub-100", 300, "Now here")])))
+  om_must(p.held() == 86, "still held over the writes")
+  turn(21, true)
+  om_must(p.dropped == 1 && p.written == 128, "sub-100 let go of, 64 more: " + p.dropped.to_string() + "/" + p.written.to_string())
+  turn(0, false)
+  om_must(p.written == 149 && om_meta_rows(core.db) == 149 && !om_held(core.db, CO_ST, "sub-100"), "149 kept")
+  om_must(!core.opened_meta.flush_turn(core.db), "nothing more")
+  // (what is kept reads as the list did; what is held in memory too)
+  om_must(pack_show(core, raw) == pack_full(rt, s, name, raw), "held in memory as kept")
+  let cold = om_core_again(rt, s, name)
+  om_must(pack_show(cold, raw) == pack_full(rt, s, name, raw), "kept as read of chat")
+  om_must(shown.length() > 0, "shown")
+  s.dispose()
+}

@@ -1,4 +1,5 @@
 import "base_codec"
+import "js_json"
 
 // Mesh connection log lines matching `station/src/mesh/serve.ts:982-995` and `accept.ts:43`.
 struct MeshLogLine {
@@ -16,9 +17,6 @@ fn mesh_log_format_stderr(line : MeshLogLine) -> String {
       for kv in fs {
         let v = match kv.1 {
           Str(s) => s
-          Num(n, raw) => if raw != "" { raw } else { n.to_int64().to_string() }
-          Bool(b) => if b { "true" } else { "false" }
-          Null => "null"
           other => base_codec::json_stringify(other)
         }
         out = out + " " + kv.0 + "=" + v
@@ -29,28 +27,102 @@ fn mesh_log_format_stderr(line : MeshLogLine) -> String {
   out
 }
 
-// Where the station's log takes a line of the mesh (main.ts `hearLines`: its stderr and its OTLP export, which
-// scrubs it and takes `trace` as the record's `traceId`): level, target, message, fields, time. Set while the station's
-// log runs (host_upkeep `set_station_log`); with none, a line is kept in `said` for the plane's loop to write.
-let g_mesh_log_sink : Mutex[Option[(String, String, String, Array[(String, base_codec::Json)], Int64) -> Unit]] = Mutex::new(None)
+pub struct QueuedLogLine {
+  pub ms : Int64
+  pub level : Int
+  pub at : String
+  pub message : String
+  pub fields_json : String
+}
 
-pub fn set_mesh_log_sink(sink : Option[(String, String, String, Array[(String, base_codec::Json)], Int64) -> Unit]) -> Unit {
-  let _ = g_mesh_log_sink.lock()
-  g_mesh_log_sink.set(sink)
-  g_mesh_log_sink.unlock()
+// Mesh and station producers share one bounded queue, one drop counter
+// and one telemetry gate. Only the station export worker drains the queue.
+pub struct LogSink {
+  pub waiting : Mutex[Array[QueuedLogLine]]
+  pub dropped : AtomicInt
+  pub closed : AtomicInt
+  pub enabled : AtomicInt
+  pub limit : Int
+}
+
+pub fn trim_queued_logs(waiting : Array[QueuedLogLine], dropped : Int, limit : Int) -> (Array[QueuedLogLine], Int) {
+  let mut over = waiting.length() - limit
+  if over <= 0 { return (waiting, dropped) }
+  let next_dropped = dropped + over
+  let kept : Array[QueuedLogLine] = []
+  for line in waiting {
+    if over > 0 && line.level == 0 {
+      over -= 1
+    } else {
+      kept.push(line)
+    }
+  }
+  if over > 0 {
+    let tail : Array[QueuedLogLine] = []
+    for i in over..<kept.length() { tail.push(kept[i]) }
+    (tail, next_dropped)
+  } else {
+    (kept, next_dropped)
+  }
+}
+
+pub fn LogSink::add(self : LogSink, line : QueuedLogLine) -> Unit {
+  self.waiting.with_lock(fn(buf) {
+    if self.closed.load() == 0 && self.enabled.load() != 0 {
+      buf.push(line)
+      let (nw, nd) = trim_queued_logs(buf, self.dropped.load(), self.limit)
+      self.waiting.set(nw)
+      self.dropped.store(nd)
+    }
+  })
+}
+
+let g_mesh_log_sink : Mutex[Option[LogSink]] = Mutex::new(None)
+
+pub fn set_mesh_log_sink(sink : Option[LogSink]) -> Unit {
+  g_mesh_log_sink.update(fn(_) { sink })
 }
 
 fn Plane::emit_mesh_log(self : Plane, level : String, message : String, fields : Array[(String, base_codec::Json)]) -> Unit {
-  let sink = g_mesh_log_sink.lock()
-  g_mesh_log_sink.unlock()
-  mesh_line_to(sink, self.said, level, message, fields, clock_now_ms_host())
+  emit_mesh_line(self.said, level, message, fields, clock_now_ms_host())
 }
 
-fn mesh_line_to(sink : Option[(String, String, String, Array[(String, base_codec::Json)], Int64) -> Unit], said : Array[String], level : String, message : String, fields : Array[(String, base_codec::Json)], ms : Int64) -> Unit {
+pub fn emit_mesh_line(said : Array[String], level : String, message : String, fields : Array[(String, base_codec::Json)], ms : Int64) -> Unit {
+  let sink = g_mesh_log_sink.with_lock(fn(current) { current })
+  mesh_line_to(sink, said, level, message, fields, ms)
+}
+
+fn mesh_line_to(sink : Option[LogSink], said : Array[String], level : String, message : String, fields : Array[(String, base_codec::Json)], ms : Int64) -> Unit {
+  let doc = base_codec::json_obj(fields)
+  let text = mesh_log_format_stderr(MeshLogLine::{ ms, level, at: "mesh", message, fields: doc })
   match sink {
-    Some(hear) => hear(level, "mesh", message, fields, ms)
-    None => said.push(mesh_log_format_stderr(MeshLogLine::{ ms, level, at: "mesh", message, fields: base_codec::json_obj(fields) }))
+    Some(queue) => {
+      let severity = match level { "ERROR" => 2; "WARN" => 1; _ => 0 }
+      let label = match severity { 2 => " ERROR"; 1 => "  WARN"; _ => "  INFO" }
+      write_stderr_raw(js_json::format_iso_ms(ms) + label + " mesh: " + text + "\n")
+      if queue.enabled.load() != 0 {
+        queue.add(QueuedLogLine::{ ms, level: severity, at: "mesh", message, fields_json: base_codec::json_stringify(doc) })
+      }
+    }
+    None => said.push(text)
   }
+}
+
+// A line of the station's own (`station`, INFO), written as host_upkeep `station_log_emit_ms` writes one, for what is
+// said from this package or below host_upkeep.
+fn station_line(ms : Int64, message : String, fields : Array[(String, base_codec::Json)]) -> Unit {
+  let sink = g_mesh_log_sink.with_lock(fn(current) { current })
+  write_stderr_raw(station_line_to(sink, ms, message, fields))
+}
+
+// The line as written, put on `sink` too.
+fn station_line_to(sink : Option[LogSink], ms : Int64, message : String, fields : Array[(String, base_codec::Json)]) -> String {
+  let doc = base_codec::json_obj(fields)
+  match sink {
+    Some(queue) => queue.add(QueuedLogLine::{ ms, level: 0, at: "station", message, fields_json: base_codec::json_stringify(doc) })
+    None => ()
+  }
+  js_json::format_iso_ms(ms) + "  INFO station: " + mesh_log_format_stderr(MeshLogLine::{ ms, level: "INFO", at: "station", message, fields: doc }) + "\n"
 }
 
 fn Plane::log_member_connected(self : Plane, email : String, device : String, trace : String, via : String) -> Unit {
@@ -73,8 +145,14 @@ fn Plane::log_member_ended(self : Plane, device : String, trace : String, why : 
   self.emit_mesh_log("INFO", "a device's connection ended", fields)
 }
 
-fn Plane::log_connection_ended(self : Plane, error : String) -> Unit {
-  self.emit_mesh_log("INFO", "connection ended", [("error", base_codec::json_str(error))])
+// A connection that ended before its hello was let in (accept.ts): `error` the reason it was closed with, `cause` what
+// was behind it where that says more (the shell's error, the refusal's words), as Node's `error` says it.
+fn Plane::log_connection_ended(self : Plane, device : String, error : String, cause : String, lasted_ms : Int64) -> Unit {
+  let fields : Array[(String, base_codec::Json)] = [("error", base_codec::json_str(error))]
+  if cause != "" && cause != error { fields.push(("cause", base_codec::json_str(cause))) }
+  fields.push(("device", base_codec::json_str(short_device_id(device))))
+  fields.push(("lasted", base_codec::json_int64(lasted_ms)))
+  self.emit_mesh_log("INFO", "connection ended", fields)
 }
 
 fn Plane::drain_mesh_logs(self : Plane, w : World) -> Unit {

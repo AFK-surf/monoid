@@ -1,0 +1,136 @@
+import "sync"
+import "sql"
+import "store"
+
+/// What is kept of the workspace's inbox, a row a line.
+fn keep_rows(db : sql::Sql) -> String {
+  let out : Array[String] = []
+  match store::inbox_items_read(db, IT_WS1) {
+    sql::SqlResult::Ok(rows) => { for r in rows { out.push(r.kind + " " + r.key + " " + base_codec::json_stringify(r.json)) } }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  if out.length() == 0 { panic("missing inbox rows") }
+  out.join("\n")
+}
+
+fn keep_yield_marks(queued : Bool) -> String {
+  let sess = refresh_scene(false)
+  let st = IT_WS1 + "/" + IT_ST1
+  let key = "chat:" + st + "/c-42"
+  sess.core.set_choose_host(fn(_) { true }, fn() { 1700000000000L })
+  must_hold(sess.db.run("UPDATE chat SET unread=0, tone=NULL, asks=0 WHERE id='c-42'") is sql::SqlResult::Ok(_), "quiet chat")
+  sess.core.workspace_marks_changed(st, ["c-42"])
+  pf_send("{\"id\":60,\"call\":\"prefs.set\",\"params\":{\"experimental\":{\"inbox\":true}}}")
+  pf_send("{\"id\":61,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
+  fsl_wakes(sess)
+  pion_rt_test_emitted_clear()
+  pion_rt_test_set_queued(if queued { 1L } else { 0L }, 0L)
+  pf_send("{\"id\":62,\"call\":\"inbox.keep\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"key\":\"" + key + "\",\"seq\":1}}")
+  must_hold(fus_lines(62L).join("").contains("\"ok\":true"), "keep reply " + emitted_text())
+  must_hold(keep_rows(sess.db).contains("kept " + key + " "), "stored before reply")
+  let q = sess.refreshes
+  if queued {
+    let names : Array[String] = []
+    for i in q.head..<q.waiting.length() { names.push(q.waiting[i].name) }
+    must_hold(fus_lines(61L).length() == 0 && names.contains("workspaceMarks"), "marks wait intact " + names.join(",") + " sent " + emitted_text())
+  } else {
+    must_hold(fus_lines(61L).length() == 1 && q.left() == 0, "inline marks " + emitted_text())
+  }
+  pion_rt_test_set_queued(0L, 0L)
+  refresh_open(63, "chat", st, "\"thread\":42")
+  must_hold(fus_lines(63L).length() > 0 && !fus_lines(63L).join("").contains("\"error\""), "open chat")
+  if queued { must_hold(fus_lines(61L).length() == 0, "open first") }
+  fsl_wakes(sess)
+  let marks = fus_lines(61L)
+  must_hold(q.left() == 0 && marks.length() == 1, "one refresh " + emitted_text())
+  stop_runtime_session(sess)
+  set_current_session(None)
+  marks[0]
+}
+
+test "inbox.keep writes and replies before a queued chat opens, then emits the same marks on wake" {
+  let inline = keep_yield_marks(false)
+  must_hold(keep_yield_marks(true) == inline, "same marks")
+}
+
+test "inbox.keep leaves at most the frame limit for wake" {
+  let sess = fsl_inside(Harness::new(), 0, FRAME_REFRESHES_MOST + 3, 0, 0L)
+  pion_rt_test_set_queued(1L, 0L)
+  let left = run_frame_refreshes(sess, yield_first=true)
+  pion_rt_test_set_queued(0L, 0L)
+  must_hold(left && sess.refreshes.own_ran == 3 && sess.refreshes.left() == FRAME_REFRESHES_MOST, "bounded")
+  stop_runtime_session(sess)
+}
+
+/// Each transport holds its request until the test answers it.
+fn keep_stations(n : Int) -> (RuntimeSession, Array[RlhStation], Array[String]) {
+  let sess = refresh_scene(false)
+  sess.core.set_choose_host(fn(_) { true }, fn() { 1700000000000L })
+  let ids = [IT_ST1, IT_ST2]
+  for i in 2..<n { ids.push(IT_ST1.slice(0, 62) + (20 + i).to_string()) }
+  let raw = workspace_json(IT_WS1, ids).replace("\"rev\":1", "\"rev\":2")
+  let ws = match sync::parse_cloud_workspace_strict(rh_json(raw), IT_WS1) { Ok(v) => v; Err(e) => panic(e) }
+  must_hold(sess.core.commit_cloud_workspace(ws, req_seq=sess.core.membership.next_cloud_seq()) is Ok(true), "station roster")
+  let stations : Array[RlhStation] = []
+  for id in ids {
+    let at = IT_WS1 + "/" + id
+    let st = rlh_station()
+    stations.push(st)
+    sess.core.attach_station_transport(at, st.transport(), workspace=IT_WS1)
+    sess.core.note_station_link(at, sync::ConnectionState::Connected)
+    sess.station_online.set(at, true)
+  }
+  pf_send("{\"id\":60,\"call\":\"prefs.set\",\"params\":{\"experimental\":{\"inbox\":true}}}")
+  pf_send("{\"id\":61,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
+  fsl_wakes(sess)
+  for st in stations {
+    for _ in 0..<st.count("/inbox-state") { st.answer("/inbox-state", 403, "{}") }
+  }
+  fsl_wakes(sess)
+  pion_rt_test_emitted_clear()
+  (sess, stations, ids)
+}
+
+test "inbox.keep lets chat open before ten stations carry the record on wake" {
+  let (sess, stations, ids) = keep_stations(10)
+  let at = IT_WS1 + "/" + IT_ST1
+  let key = "chat:" + at + "/c-42"
+  let path = "/inbox-state"
+  let before : Array[Int] = []
+  for st in stations { before.push(st.count(path)) }
+  pion_rt_test_set_queued(1L, 0L)
+  pf_send("{\"id\":62,\"call\":\"inbox.keep\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"key\":\"" + key + "\",\"seq\":1}}")
+  pion_rt_test_set_queued(0L, 0L)
+  must_hold(fus_lines(62L).join("").contains("\"ok\":true") && !sess.sh.rt.idle(), "reply with ready work")
+  must_hold(keep_rows(sess.db).contains("kept " + key + " "), "stored before wake")
+  for i, st in stations { must_hold(st.count(path) == before[i], "no inline carry") }
+  refresh_open(63, "chat", at, "\"thread\":42")
+  must_hold(fus_lines(63L).length() > 0 && !fus_lines(63L).join("").contains("\"error\""), "chat first")
+  for i, st in stations { must_hold(st.count(path) == before[i], "chat left earlier tasks for wake") }
+  fsl_wakes(sess)
+  // (a few stations at a time: whole states share a few places)
+  let done : Array[Int] = []
+  for _ in stations { done.push(0) }
+  let mut most = 0
+  for _ in 0..<40 {
+    let mut out = 0
+    for i, st in stations {
+      let asked = st.count(path) - before[i]
+      must_hold(asked - done[i] <= 1, "one request at a time at " + ids[i])
+      if asked > done[i] {
+        out += 1
+        done[i] = asked
+        st.answer(path, 200, "{}")
+      }
+    }
+    if out == 0 { break }
+    if out > most { most = out }
+    fsl_wakes(sess)
+  }
+  must_hold(most > 0 && most < stations.length(), "never every station at once: " + most.to_string())
+  for i, _ in stations { must_hold(done[i] == 2, "one read and one write at " + ids[i] + ": " + done[i].to_string()) }
+  let kept = keep_rows(sess.db)
+  for id in ids { must_hold(kept.contains("station " + id + " {\"met\":true}"), "met and none owed " + id) }
+  stop_runtime_session(sess)
+  set_current_session(None)
+}

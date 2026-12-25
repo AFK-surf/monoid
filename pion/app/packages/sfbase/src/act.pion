@@ -1,5 +1,7 @@
 import "codec"
 import "collections"
+import "core_bus"
+import "hostapi"
 import "settings"
 import "sf"
 import "signals"
@@ -7,7 +9,7 @@ import "ui"
 import "view"
 
 // What is asked of the core from a button, for both frames (the web's AppState.act, useAct, doing.ts): under way on
-// its button until the core answers, said in a toast when done or when it could not be; nothing with MBUI_READONLY=1.
+// its button until the core answers, said in a toast when done or when it could not be; nothing with STILLFAIL_READONLY=1.
 
 ///|
 /// What was set going and is not answered yet (AppState.isDoing), by its key; what failed a moment ago (the core's
@@ -15,8 +17,19 @@ import "view"
 pub struct Acting {
   priv moves : sf::LiveMap[String, ChatMoveAsk]
   pub doing : sf::LiveMap[String, Bool]
+  // (what is asked under each key and not answered yet: it is under way till the last is)
+  priv asked : Map[String, ActAsked]
   pub failed : sf::LiveMap[String, Int]
   pub mut failed_n : Int
+}
+
+///|
+/// How many asked under one key are not answered yet, and whose they are where that was said (`act`'s `of_station`).
+/// Let go of as its account leaves: an answer after is of another's, never counted in what is asked under the key since.
+struct ActAsked {
+  mut left : Int
+  station : String
+  owner : String
 }
 
 ///|
@@ -28,6 +41,7 @@ pub struct Acting {
 pub fn acting_reset() -> Unit {
   acting.moves.clear(loc="src/sfbase/act.pion@stillfail")
   acting.doing.clear(loc="src/sfbase/act.pion@stillfail")
+  acting.asked.clear()
   acting.failed.clear(loc="src/sfbase/act.pion@stillfail")
 }
 
@@ -39,6 +53,25 @@ pub fn acting_reset() -> Unit {
 /// toast, a button's 已复制), so it shows only a copy made.
 pub fn copy_then(text : String, done : () -> Unit) -> Unit {
   ui::clipboard_set_then(text, shell_answer(fn(ok : Bool) {
+    if ok {
+      done()
+    } else {
+      copy_failed_said()
+    }
+  }))
+}
+
+///|
+/// `text` and its `html` put on the system's clipboard in one write (ui::clipboard_set_html_then: a rich editor pastes
+/// the HTML, a plain field the words; a host with no HTML on its clipboard puts the words alone), `done` run once the
+/// system took them, as copy_then has it: a refusal says it could not be, an answer to a shell closed since is
+/// nobody's. No `html` ("") is copy_then's plain copy.
+pub fn copy_html_then(text : String, html : String, done : () -> Unit) -> Unit {
+  if html == "" {
+    copy_then(text, done)
+    return
+  }
+  ui::clipboard_set_html_then(text, html, shell_answer(fn(ok : Bool) {
     if ok {
       done()
     } else {
@@ -82,9 +115,60 @@ pub fn copy_out(text : String, said? : String) -> Unit {
 }
 
 ///|
+/// `text` with its `html` put on the system's clipboard (copy_html_then) and, once the system took them, felt and
+/// `said` as copy_out has it.
+pub fn copy_html_out(text : String, html : String, said? : String) -> Unit {
+  copy_html_then(text, html, fn() {
+    ui::haptic(.KeyboardTap)
+    match said {
+      Some(words) => toast_later(words)
+      Option::None => ()
+    }
+  })
+}
+
+///|
+/// `data` (an image's bytes) put on the system's clipboard with structured diagnostic logs (`ui::log`) and honest
+/// toast feedback (`common.copied` when `toast_ok` is true; `common.copyFailed` on refusal). Uses
+/// `ui::clipboard_set_image_then` when the host provides a confirming hook (`hostapi::host().clipboard_set_image_then`),
+/// falling back to `ui::clipboard_set_image` on test stubs without one.
+pub fn copy_image_then(
+  source : String,
+  data : Bytes,
+  natural_side? : Double,
+  toast_ok~ : Bool = true,
+  done? : () -> Unit,
+) -> Unit {
+  let finish = fn(ok : Bool) {
+    if ok {
+      ui::log("copy-image: ok source=\{source} bytes=\{data.length()}")
+      ui::haptic(.KeyboardTap)
+      if toast_ok {
+        toast_later(sf::t("common.copied"))
+      }
+      match done {
+        Some(f) => f()
+        Option::None => ()
+      }
+    } else {
+      ui::log("copy-image: clipboard-failed source=\{source} bytes=\{data.length()}")
+      copy_failed_said()
+    }
+  }
+  match hostapi::host().clipboard_set_image_then {
+    Some(_) => ui::clipboard_set_image_then(data, shell_answer(finish), natural_side?=natural_side)
+    Option::None => finish(ui::clipboard_set_image(data, natural_side?=natural_side))
+  }
+}
+
+///|
 /// Says `words` in the toast from the next frame on (from a call's answer, between frames), with a button of
 /// `action`'s words on it doing `run` ("" none).
 pub fn toast_later(words : String, action? : String, run? : () -> Unit) -> Unit {
+  // (an answer of a window closed since: what it says was that window's)
+  if answer_window_gone.v {
+    return
+  }
   toast_to(app.toast, words, action?=action, run?=run)
 }
 
@@ -110,8 +194,9 @@ pub fn toast_words() -> String {
 /// when it did (with a button of `done_action`'s words doing `done_run`, "" none), why not said when it could not
 /// (`failed` told then); `at_once`: `done` said as it is asked, where the core has it done on the device at once (its
 /// rows: an archive), the station's answer said only when it is a no. What `done` says is felt as something done, a
-/// no as something refused. Nothing with MBUI_READONLY=1.
-pub fn act(src : Source, what : String, key : String, call : String, params : codec::Json, done? : String, done_action? : String, done_run? : () -> Unit, at_once? : Bool, ok? : (codec::Json) -> Unit, failed? : () -> Unit, current? : () -> Bool) -> Unit {
+/// no as something refused. `of_station`: whose station it is asked of; its account left or its workspace another's
+/// meanwhile, it is under way no more and its answer is told to nobody. Nothing with STILLFAIL_READONLY=1.
+pub fn act(src : Source, what : String, key : String, call : String, params : codec::Json, done? : String, done_action? : String, done_run? : () -> Unit, at_once? : Bool, ok? : (codec::Json) -> Unit, failed? : () -> Unit, of_station? : String) -> Unit {
   let done = match done { Some(x) => x, None => "" }
   let done_action = match done_action { Some(x) => x, None => "" }
   let done_run = match done_run { Some(x) => x, None => fn() { } }
@@ -124,7 +209,16 @@ pub fn act(src : Source, what : String, key : String, call : String, params : co
     failed()
     return
   }
+  let mine = match acting.asked.get(key) {
+    Some(a) if key != "" => a
+    _ => {
+      let station = of_station.unwrap_or("")
+      ActAsked::{ left: 0, station, owner: if station == "" { "" } else { workspace_owner_of(settings::workspace_of(station)) } }
+    }
+  }
+  mine.left += 1
   if key != "" {
+    acting.asked.set(key, mine)
     acting.doing.put(key, true)
     acting.failed.remove(key, loc="src/sfbase/act.pion@stillfail")
   }
@@ -141,9 +235,12 @@ pub fn act(src : Source, what : String, key : String, call : String, params : co
   }
   (src.call)(call, params, fn(res) {
     if archive is Some(action) { acted_here_done(action, res is Ok(_)) }
+    mine.left -= 1
+    let stands = acting.asked.get(key) is Some(a) && physical_equal(a, mine)
     // A late answer from a previous account must not clear the new account's action or tell it the result.
-    if current is Some(check) && !check() { return }
-    if key != "" {
+    if of_station is Some(_) && !stands { return }
+    if stands && mine.left <= 0 {
+      acting.asked.remove(key)
       acting.doing.remove(key, loc="src/sfbase/act.pion@stillfail")
     }
     if key != "" && res is Err(_) {
@@ -189,62 +286,23 @@ pub fn doing(key : String) -> Bool {
 // moved to 00_init_order.pion: failed_ms
 
 ///|
-/// What the core's `doing` is asked by (a topic and its params): what core_doing and core_failed read by.
-pub fn doing_ask() -> (String, collections::OrderedMap[String, codec::Json]) {
-  ("doing", collections::ordered_map_new())
-}
-
-///|
-/// The core's `doing` as it is now (doing_ask's).
-fn doing_now(src : Source) -> Option[codec::Json] {
-  let (name, params) = doing_ask()
-  src.topic(name, params).get().value
+/// The core's `doing` as it is now.
+pub fn doing_now(src : Source) -> ImmArray[core_bus::TypedDoing] {
+  doing_of(src.topic("doing", collections::ordered_map_new()).get().value)
 }
 
 ///|
 /// Whether one of `calls` about what `on` names is under way, as the core's `doing` says (doing.ts useDoing: its
 /// params as words).
 pub fn core_doing(src : Source, calls : Array[String], on : Array[(String, String)]) -> Bool {
-  for d in settings::items(doing_now(src), "doing") {
-    if settings::text(Some(d), "stage") != "failed" && doing_of(d, calls, on) {
-      return true
-    }
-  }
-  false
+  settings::doing_among(doing_now(src), fn(d) { settings::doing_matches(d, calls, on) }) is Some(_)
 }
 
 ///|
 /// Why one of `calls` about what `on` names failed a moment ago (the core keeps it a few seconds: doing.ts
 /// useDoingFailed), if it did.
 pub fn core_failed(src : Source, calls : Array[String], on : Array[(String, String)]) -> Option[String] {
-  core_failed_of(src, fn(d) { doing_of(d, calls, on) })
-}
-
-///|
-/// Why a call `of` takes (one of the core's `doing`, whole) failed a moment ago, if one did (core_failed's).
-pub fn core_failed_of(src : Source, of : (codec::Json) -> Bool) -> Option[String] {
-  let mut why : Option[String] = Option::None
-  for d in settings::items(doing_now(src), "doing") {
-    if settings::text(Some(d), "stage") == "failed" && of(d) {
-      why = Some(match settings::text(Some(d), "error") {
-        "" => sf::t("android-misc.failed")
-        e => e
-      },)
-    }
-  }
-  why
-}
-
-///|
-fn doing_of(d : codec::Json, calls : Array[String], on : Array[(String, String)]) -> Bool {
-  guard calls.contains(settings::text(Some(d), "call")) else { return false }
-  let params = settings::field(Some(d), "params")
-  for kv in on {
-    if settings::text(params, kv.0) != kv.1 {
-      return false
-    }
-  }
-  true
+  settings::failed_among(doing_now(src), fn(d) { settings::doing_matches(d, calls, on) })
 }
 
 ///|
@@ -314,13 +372,19 @@ struct ChatMoveAsk {
 }
 
 ///|
-fn chat_moves_revoke(matches : (String, String) -> Bool) -> Unit {
+/// What was asked of the stations of an account let go of (`matches`: its owner and station).
+fn asks_revoke(matches : (String, String) -> Bool) -> Unit {
+  for key in acting.asked.keys() {
+    if acting.asked.get(key) is Some(a) && a.station != "" && matches(a.owner, a.station) {
+      acting.asked.remove(key)
+      acting.doing.remove(key, loc="src/sfbase/act.pion@stillfail")
+    }
+  }
   for entry in signals::untracked(fn() { acting.moves.iter().collect() }) {
     let (key, a) = entry
     if matches(a.owner, a.station) {
       acted_here.remove(a.action)
       acting.moves.remove(key, loc="src/sfbase/act.pion@stillfail")
-      acting.doing.remove(key, loc="src/sfbase/act.pion@stillfail")
     }
   }
   for key in collections::ordered_map_keys_iter(chat_move_watchers).collect() {
@@ -336,7 +400,7 @@ fn chat_moves_revoke(matches : (String, String) -> Bool) -> Unit {
 pub fn chat_move_shown(station : String, session : String, actual : Option[ChatMoving]) -> Option[ChatMoving] {
   if actual is Some(_) { return actual }
   guard acting.moves.get(chat_move_key(station, session)) is Some(a) else { return None }
-  Some(ChatMoving::{ to: a.name, text: "", detail: sf::t("web-main.chat.moveRequesting"), held: false, progress: None })
+  Some(ChatMoving::{ can_move: false, can_pause: false, paused: false, stopping: false, to: a.name, text: "", detail: sf::t("web-main.chat.moveRequesting"), held: false, progress: None })
 }
 
 ///|
@@ -345,9 +409,8 @@ pub fn chat_move_ask(src : Source, station : String, session : String, to : Stri
   let key = chat_move_key(station, session)
   let action = acted_here_moved(station, session, to)
   let ask = ChatMoveAsk::{ action, station, owner: workspace_owner_of(settings::workspace_of(station)), name }
-  let current = fn() { signals::untracked(fn() { acting.moves.get(key) is Some(a) && physical_equal(a, ask) }) }
   acting.moves.put(key, ask)
-  act(src, sf::t("web-pages.stations.move.menu"), key, "move.start", params, current=current,
+  act(src, sf::t("web-pages.stations.move.menu"), key, "move.start", params, of_station=station,
     done=sf::t("web-main.chat.moveStarted", args=[("station", name)]),
     ok=fn(_) {
       // The core publishes its subscriptions before answering, even if no moving row remains.

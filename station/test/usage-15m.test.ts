@@ -15,7 +15,8 @@ import { test } from "node:test";
 import { makeStore, remoteRunsSince, usageGroups } from "./reference/store.ts";
 import { configProfiles, usage, usageHistory } from "./reference/usage.ts";
 import { Store } from "../src/store/store.ts";
-import { installUsage15m, usage15mQuery } from "../src/store/usage-15m.ts";
+import { usageGroupOf, usageGroups as storeUsageGroups } from "../src/store/usage.ts";
+import { installUsage15m, usage15mGroups, usage15mQuery } from "../src/store/usage-15m.ts";
 import { USAGE_CACHE_DROP_OLD } from "../src/store/usage-cache.ts";
 import { fillUsage15mStep } from "./reference/backfill/usage-retire.ts";
 import { drainUsageChats } from "../src/usage/module.ts";
@@ -39,9 +40,14 @@ const session = (store: Store, key: string, ws: string | null) => store.insertSe
 class Scopes {
   readonly #gone = new Map<string, string>();
   readonly db: DatabaseSync;
-  constructor(db: DatabaseSync) { this.db = db; this.seen(); }
+  readonly #workspace;
+  constructor(db: DatabaseSync) {
+    this.db = db;
+    this.#workspace = db.prepare("SELECT ws FROM sessions WHERE key = ?");
+    this.seen();
+  }
   of(key: string): string {
-    const row = this.db.prepare("SELECT ws FROM sessions WHERE key = ?").get(key) as { ws: string | null } | undefined;
+    const row = this.#workspace.get(key) as { ws: string | null } | undefined;
     return row !== undefined ? row.ws ?? "" : this.#gone.get(key) ?? "";
   }
   /// After each change: the sessions there now, and those gone that still have calls.
@@ -113,28 +119,28 @@ for (const recursive of ["OFF", "ON"]) test(`the quarters are the calls through 
       const at = next(6) * 400_000 - 900_000 + next(3) - (next(5) === 0 ? DAY : 0);
       const values = [id, at, key, next(3) || null, ["p", null][next(2)], ["cc", null][next(2)], ["claude", "codex"][next(2)], ["m", null][next(2)],
         next(2), next(9), next(9), next(9), next(9), next(9), 1 + next(3)];
-      const insert = (verb: string, tail = "") => db.prepare(`${verb} INTO usage ${COLUMNS} VALUES (${values.map(() => "?").join(", ")}) ${tail}`).run(...values as never[]);
+      const insert = (verb: string, tail = "") => store.prepareCached(`${verb} INTO usage ${COLUMNS} VALUES (${values.map(() => "?").join(", ")}) ${tail}`).run(...values as never[]);
       try {
         switch (op) {
           case 0: case 1: insert("INSERT"); break;
           case 2: insert("INSERT OR REPLACE"); break;
           case 3: insert("INSERT OR IGNORE"); break;
           case 4: insert("INSERT", "ON CONFLICT (id) DO UPDATE SET output = MAX(output, excluded.output), input = excluded.input"); break;
-          case 5: db.prepare("UPDATE usage SET output = output + 1, input = ? WHERE id = ?").run(next(9), id); break;
-          case 6: db.prepare("UPDATE usage SET at = ?, session = ?, fast = 1 - fast WHERE id = ?").run(at, key, id); break;
-          case 7: db.prepare("DELETE FROM usage WHERE id = ?").run(id); break;
-          case 8: db.prepare(`INSERT OR REPLACE INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws)
+          case 5: store.prepareCached("UPDATE usage SET output = output + 1, input = ? WHERE id = ?").run(next(9), id); break;
+          case 6: store.prepareCached("UPDATE usage SET at = ?, session = ?, fast = 1 - fast WHERE id = ?").run(at, key, id); break;
+          case 7: store.prepareCached("DELETE FROM usage WHERE id = ?").run(id); break;
+          case 8: store.prepareCached(`INSERT OR REPLACE INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws)
             VALUES (?, 'chat', 'thread', 'claude', 'cc', '/w', ?, 1, 1, ?)`).run(key, `t${next(4)}`, places[next(3)]!); break;
           case 9: store.deleteSession(key); break;
-          case 10: db.prepare("UPDATE sessions SET ws = ? WHERE key = ?").run(places[next(3)]!, key); break;
-          case 11: db.prepare("UPDATE sessions SET key = ? WHERE key = ?").run(keys[next(keys.length)]!, key); break;
+          case 10: store.prepareCached("UPDATE sessions SET ws = ? WHERE key = ?").run(places[next(3)]!, key); break;
+          case 11: store.prepareCached("UPDATE sessions SET key = ? WHERE key = ?").run(keys[next(keys.length)]!, key); break;
           case 12: {
             const from = places[next(3)]!, to = places[next(3)]!;
             store.setSessionsWs(from, to);
             scopes.moved(from ?? "", to ?? "");
             break;
           }
-          case 13: db.exec("DELETE FROM usage WHERE rowid IN (SELECT rowid FROM usage ORDER BY rowid LIMIT 2)"); break;
+          case 13: store.prepareCached("DELETE FROM usage WHERE rowid IN (SELECT rowid FROM usage ORDER BY rowid LIMIT 2)").run(); break;
         }
       } catch (error) {
         if (!/UNIQUE constraint/.test(String(error))) throw error;
@@ -412,4 +418,43 @@ test("the chats of sessions that moved are counted again by the station itself, 
     drain?.stop();
     store.close();
   }
+});
+
+test("the quarters a read takes are grouped once and kept in that order", () => {
+  const store = Store.open(":memory:");
+  try {
+    session(store, "a", "A");
+    for (const viewer of [null, { workspace: "A", home: false }, { workspace: "A", home: true }])
+      for (const tz of [0n, 7n, 345n]) for (const [from, to] of [[1n, BigInt(3 * DAY) + 5n], [0n, I64_MAX]] as [bigint, bigint][]) {
+        const q = usage15mQuery(from, to, tz, viewer)!;
+        const plan = (store.db.prepare(`EXPLAIN QUERY PLAN ${q.sql}`).all(...(q.args as never[])) as { detail: string }[]).map((r) => r.detail);
+        assert.ok(plan.includes("USE TEMP B-TREE FOR GROUP BY"), plan.join(" | "));
+        assert.ok(!plan.some((d) => d.includes("FOR ORDER BY")), `no second sort: ${plan.join(" | ")}`);
+      }
+  } finally { store.close(); }
+});
+
+test("streamed usage matches the grouped query across midnight, leap years and binary sort order", () => {
+  const store = Store.open(":memory:");
+  try {
+    session(store, "work", "W");
+    session(store, "home", null);
+    const insert = store.db.prepare(`INSERT INTO usage ${COLUMNS} VALUES (?,?,?,?,?,?,'codex',?,?,1,2,3,4,5,1)`);
+    const fields = [null, "", "a:b", "Ｚ", "😀"];
+    const times = [-2_220_001, -2_220_000, -900_001, -1, 0, 999, 900_001];
+    const viewers = [null, { workspace: "W", home: true }, { workspace: "W", home: false }];
+    for (const t of [Date.UTC(1900, 2, 1), 0, Date.UTC(2000, 1, 29), Date.UTC(2024, 1, 29)]) {
+      for (let i = 0; i < 70; i++) {
+        insert.run(`${t}:${i}`, t + times[i % 7], i % 3 === 0 ? "home" : "work", [null, 0, -2, 3][i % 4],
+          fields[i % 5], fields[Math.floor(i / 5) % 5], fields[Math.floor(i / 10) % 5], i % 3);
+      }
+      const spans = [[t, t], [t - 1, t + 1000], [t + 1, t + 1000], [t - 3_000_001, t + 900_002], [t - 4 * Q, t + 2 * Q], [t, I64_MAX]] as const;
+      for (const v of viewers) for (const offset of [0, 480, -300, 330, 345, 37]) for (const [from, to] of spans) {
+        const q = usage15mQuery(BigInt(from), BigInt(to), BigInt(offset), v);
+        const want = q ? store.db.prepare(q.sql).all(...q.args).map(usageGroupOf) : [];
+        assert.equal(JSON.stringify(usage15mGroups(store.db, BigInt(from), BigInt(to), BigInt(offset), v)), JSON.stringify(want));
+        if (!v && typeof to === "number") assert.deepEqual(storeUsageGroups(store.db, from, to, offset), want);
+      }
+    }
+  } finally { store.close(); }
 });

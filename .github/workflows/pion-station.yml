@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
     paths:
+      - "pion/runner/**"
+      - "pion/launcher/**"
       - "client/shell/**"
       - "pion/station/**"
       - "pion/station-test-harness/build.sh"
@@ -59,15 +61,12 @@ on:
       - "station/src/share/memory-mb.ts"
       - "station/src/share/memory.ts"
       - "station/src/store/archive-mark-index.ts"
-      - "station/src/store/archive-policy-index.ts"
       - "station/src/store/backfill.ts"
       - "station/src/store/card-post-index.ts"
       - "station/src/store/cc-thread-index.ts"
       - "station/src/store/chat-list.ts"
       - "station/src/store/latest-thread-index.ts"
       - "station/src/store/legacy-agent-build.ts"
-      - "station/src/store/legacy-decision-session.ts"
-      - "station/src/store/legacy-decision-time.ts"
       - "station/src/store/legacy-edits-build.ts"
       - "station/src/store/legacy-login-cards.ts"
       - "station/src/store/legacy-said-build.ts"
@@ -152,7 +151,9 @@ on:
       - "station/test/mb-memory-merge.test.ts"
       - "station/test/mb-outflow-chats.test.ts"
       - "station/test/mb-packed.test.ts"
+      - "station/test/_mb-replica-helpers.ts"
       - "station/test/mb-replica-carry.test.ts"
+      - "station/test/mb-replica-fold.test.ts"
       - "station/test/mb-replica.test.ts"
       - "station/test/open-stuck.test.ts"
       - "station/test/pi.test.ts"
@@ -215,15 +216,12 @@ on:
       - "station/test/vault-use-ambiguity.test.ts"
       - "station/test/reference/backfill/archive-last.ts"
       - "station/test/reference/backfill/archive-mark-index.ts"
-      - "station/test/reference/backfill/archive-policy-index.ts"
       - "station/test/reference/backfill/card-post-index.ts"
       - "station/test/reference/backfill/cc-thread-index.ts"
       - "station/test/reference/backfill/job-name-first.ts"
       - "station/test/reference/backfill/latest-thread-index.ts"
       - "station/test/reference/backfill/legacy-agent-build.ts"
       - "station/test/reference/backfill/legacy-closed-cards.ts"
-      - "station/test/reference/backfill/legacy-decision-session.ts"
-      - "station/test/reference/backfill/legacy-decision-time.ts"
       - "station/test/reference/backfill/legacy-login-cards.ts"
       - "station/test/reference/backfill/legacy-people-since.ts"
       - "station/test/reference/backfill/legacy-said-build.ts"
@@ -249,7 +247,6 @@ on:
       - "station/test/reference/share-skills.ts"
       - "station/test/reference/turn-state.ts"
       - "station/test/reference/workspace-archive.ts"
-      - "station/native/launcher/**"
       - "station/src/agents/mb-*.ts"
       - "station/src/replica/**"
       - "station/test/*pion*"
@@ -258,6 +255,7 @@ on:
       - "station/test/reader-*.test.ts"
       - "scripts/native.ts"
       - "scripts/wait-shell.sh"
+      - "scripts/acquire-pipeline-natives.sh"
       - "client/Cargo.toml"
       - "client/Cargo.lock"
       - "station/test/setup-env.mjs"
@@ -277,288 +275,23 @@ on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - "client/shell/**"
-      - "pion/station/**"
-      - "pion/station-test-harness/build.sh"
-      - "pion/station-test-harness/pion.toml"
-      - "pion/station-test-harness/pion.lock"
-      - "pion/station-test-harness/packages/station_readops_harness/**"
-      - "pion/base/**"
-      - "station/src/agents/acp.ts"
-      - "station/src/agents/claude.ts"
-      - "station/src/agents/codex.ts"
-      - "station/src/agents/cursor.ts"
-      - "station/src/agents/dsh.ts"
-      - "station/src/agents/mb-agents.ts"
-      - "station/src/agents/mb-program.ts"
-      - "station/src/agents/pi.ts"
-      - "station/src/jobs/dirsync.ts"
-      - "station/src/jobs/jobs.ts"
-      - "station/src/jobs/process-jobs-builder.ts"
-      - "station/src/jobs/remote.ts"
-      - "station/src/main.ts"
-      - "station/src/mesh/**"
-      - "station/src/move/live.ts"
-      - "station/src/move/station.ts"
-      - "station/src/ops/paths.ts"
-      - "station/src/read/**"
-      - "station/src/replica/carry.ts"
-      - "station/src/replica/chat.ts"
-      - "station/src/replica/handover.ts"
-      - "station/src/replica/manifest.ts"
-      - "station/src/replica/module.ts"
-      - "station/src/replica/restore.ts"
-      - "station/src/replica/retire.ts"
-      - "station/src/replica/runner.ts"
-      - "station/src/rig/main.ts"
-      - "station/src/search/module.ts"
-      - "station/src/search/scope-builder.ts"
-      - "station/src/search/search.ts"
-      - "station/src/services.ts"
-      - "station/src/sessions/actor.ts"
-      - "station/src/sessions/agents.ts"
-      - "station/src/sessions/footprint.ts"
-      - "station/src/sessions/hub.ts"
-      - "station/src/sessions/live.ts"
-      - "station/src/sessions/live-location-protocol.ts"
-      - "station/src/sessions/live-locator.ts"
-      - "station/src/sessions/mb-actor.ts"
-      - "station/src/sessions/packed-mb.ts"
-      - "station/src/sessions/post-block-builder.ts"
-      - "station/src/sessions/sandbox-name-builder.ts"
-      - "station/src/sessions/session-count-builder.ts"
-      - "station/src/sessions/session-directory-builder.ts"
-      - "station/src/sessions/workspace-activity-builder.ts"
-      - "station/src/share/memory-mb.ts"
-      - "station/src/share/memory.ts"
-      - "station/src/store/archive-mark-index.ts"
-      - "station/src/store/archive-policy-index.ts"
-      - "station/src/store/backfill.ts"
-      - "station/src/store/card-post-index.ts"
-      - "station/src/store/cc-thread-index.ts"
-      - "station/src/store/chat-list.ts"
-      - "station/src/store/latest-thread-index.ts"
-      - "station/src/store/legacy-agent-build.ts"
-      - "station/src/store/legacy-decision-session.ts"
-      - "station/src/store/legacy-decision-time.ts"
-      - "station/src/store/legacy-edits-build.ts"
-      - "station/src/store/legacy-login-cards.ts"
-      - "station/src/store/legacy-said-build.ts"
-      - "station/src/store/legacy-said-builder.ts"
-      - "station/src/store/post-blocks.ts"
-      - "station/src/store/said-state.ts"
-      - "station/src/store/schema.ts"
-      - "station/src/store/session-bindings-index.ts"
-      - "station/src/store/session-chat-index.ts"
-      - "station/src/store/session-counts.ts"
-      - "station/src/store/usage-15m.ts"
-      - "station/src/store/usage-chat-stats.ts"
-      - "station/src/store/usage-compact.ts"
-      - "station/src/store/usage-retire.ts"
-      - "station/src/store/widget-sources.ts"
-      - "station/src/usage/counter-mb.ts"
-      - "station/src/usage/counter.ts"
-      - "station/src/usage/minute-reader.ts"
-      - "station/src/usage/module.ts"
-      - "station/src/vault/member-index.ts"
-      - "station/src/vault/module.ts"
-      - "station/src/vault/pending-index.ts"
-      - "station/src/vault/rebox-index.ts"
-      - "station/src/vault/secrets.ts"
-      - "station/src/vault/signin-save-builder.ts"
-      - "station/src/vault/signin-save-index.ts"
-      - "station/src/vault/use-index.ts"
-      - "station/src/vault/use-reader-mb.ts"
-      - "station/src/xshare/index-builder.ts"
-      - "station/test/actor-afresh-source.test.ts"
-      - "station/test/actor-card-state-reader.test.ts"
-      - "station/test/autoarchive-last-bounded.test.ts"
-      - "station/test/carry-reference.ts"
-      - "station/test/carry-walk-bounded.test.ts"
-      - "station/test/chat-handover.test.ts"
-      - "station/test/chat-handover-back.test.ts"
-      - "station/test/chat-handover-flush.test.ts"
-      - "station/test/chat-handover-moves.test.ts"
-      - "station/test/chat-handover-steps.test.ts"
-      - "station/test/chat-handover-told.test.ts"
-      - "station/test/chat-handover-usage.test.ts"
-      - "station/test/claude.test.ts"
-      - "station/test/codex.test.ts"
-      - "station/test/cursor.test.ts"
-      - "station/test/dirsync.test.ts"
-      - "station/test/dsh.test.ts"
-      - "station/test/fb39-warm-auth-concurrency.test.ts"
-      - "station/test/fb44-auth-failover.test.ts"
-      - "station/test/footprint-mounts.ts"
-      - "station/test/footprint-reference.ts"
-      - "station/test/handover-undeclared-end.test.ts"
-      - "station/test/hub-codex-bad-request.test.ts"
-      - "station/test/hub-e2e.test.ts"
-      - "station/test/jobs.test.ts"
-      - "station/test/jobs-logs.test.ts"
-      - "station/test/jobs-main-thread.test.ts"
-      - "station/test/jobs-tools.test.ts"
-      - "station/test/live-follow-bounded.test.ts"
-      - "station/test/live-follow-order.test.ts"
-      - "station/test/live-locate-bounded.test.ts"
-      - "station/test/live-locate-hints.test.ts"
-      - "station/test/live-locate-lifecycle.test.ts"
-      - "station/test/mb-acp.test.ts"
-      - "station/test/mb-active-jobs.test.ts"
-      - "station/test/mb-agents-closed.test.ts"
-      - "station/test/mb-agents-end.test.ts"
-      - "station/test/mb-agents-leave.test.ts"
-      - "station/test/mb-archive-last.test.ts"
-      - "station/test/mb-archive-marks.test.ts"
-      - "station/test/mb-card-posts.test.ts"
-      - "station/test/mb-cc-index.test.ts"
-      - "station/test/mb-cursor.test.ts"
-      - "station/test/mb-dirsync.test.ts"
-      - "station/test/mb-dsh.test.ts"
-      - "station/test/mb-footprint.test.ts"
-      - "station/test/mb-idle-programs.test.ts"
-      - "station/test/mb-legacy-ids.test.ts"
-      - "station/test/mb-legacy-rest.test.ts"
-      - "station/test/mb-legacy.test.ts"
-      - "station/test/mb-live-locator.test.ts"
-      - "station/test/mb-lookups.test.ts"
-      - "station/test/mb-memory-merge.test.ts"
-      - "station/test/mb-outflow-chats.test.ts"
-      - "station/test/mb-packed.test.ts"
-      - "station/test/mb-replica-carry.test.ts"
-      - "station/test/mb-replica.test.ts"
-      - "station/test/open-stuck.test.ts"
-      - "station/test/pi.test.ts"
-      - "station/test/remote.test.ts"
-      - "station/test/remote-budget.test.ts"
-      - "station/test/remote-queue-bounded.test.ts"
-      - "station/test/remote-run-bounded.test.ts"
-      - "station/test/remote-run-index.test.ts"
-      - "station/test/remote-task-list-bounded.test.ts"
-      - "station/test/remote-task-workspace.test.ts"
-      - "station/test/replica-chat-bounded.test.ts"
-      - "station/test/replica-fakes.ts"
-      - "station/test/replica-manifest.test.ts"
-      - "station/test/replica-retire.test.ts"
-      - "station/test/replica-transcript.test.ts"
-      - "station/test/settle.test.ts"
-      - "station/test/waiting-progress.test.ts"
-      - "station/test/reference/replica-work.ts"
-      - "station/test/reference/transcript-paths.ts"
-      - "station/test/workers/live-locator-worker.ts"
-      - "station/test/live-reader-close.test.ts"
-      - "station/test/mb-page-letters.test.ts"
-      - "station/test/mb-post-blocks.test.ts"
-      - "station/test/mb-process-jobs.test.ts"
-      - "station/test/mb-reader.test.ts"
-      - "station/test/mb-reader-*.test.ts"
-      - "station/test/mb-reader-usage-page-fixture.ts"
-      - "station/test/mb-recent-chat.test.ts"
-      - "station/test/read-tail.test.ts"
-      - "station/test/mb-said.test.ts"
-      - "station/test/mb-sandbox-names.test.ts"
-      - "station/test/mb-search-history.test.ts"
-      - "station/test/mb-search-scope.test.ts"
-      - "station/test/mb-search.test.ts"
-      - "station/test/mb-session-backfill.test.ts"
-      - "station/test/mb-session-bindings.test.ts"
-      - "station/test/mb-session-counts.test.ts"
-      - "station/test/mb-session-list.test.ts"
-      - "station/test/mb-session-up-jobs.test.ts"
-      - "station/test/mb-share-skills.test.ts"
-      - "station/test/mb-signin-save.test.ts"
-      - "station/test/mb-turn-counts.test.ts"
-      - "station/test/mb-usage-check.test.ts"
-      - "station/test/mb-usage-counter.test.ts"
-      - "station/test/mb-usage-retire.test.ts"
-      - "station/test/mb-vault-uses.test.ts"
-      - "station/test/mb-widget-sources.test.ts"
-      - "station/test/memory-program.ts"
-      - "station/test/pion-sqlite-tx-scanner.ts"
-      - "station/test/reader-contract-builders.test.ts"
-      - "station/test/reader-contract-footprint.test.ts"
-      - "station/test/reader-contract-memory.test.ts"
-      - "station/test/reader-contract-packed.test.ts"
-      - "station/test/reader-contract-stdio.test.ts"
-      - "station/test/remote-windows-paths.test.ts"
-      - "station/test/served-programs.test.ts"
-      - "station/test/usage-counter-reference.ts"
-      - "station/test/usage-counter.test.ts"
-      - "station/test/usage-timing-bounded.test.ts"
-      - "station/test/vault-use-ambiguity.test.ts"
-      - "station/test/reference/backfill/archive-last.ts"
-      - "station/test/reference/backfill/archive-mark-index.ts"
-      - "station/test/reference/backfill/archive-policy-index.ts"
-      - "station/test/reference/backfill/card-post-index.ts"
-      - "station/test/reference/backfill/cc-thread-index.ts"
-      - "station/test/reference/backfill/job-name-first.ts"
-      - "station/test/reference/backfill/latest-thread-index.ts"
-      - "station/test/reference/backfill/legacy-agent-build.ts"
-      - "station/test/reference/backfill/legacy-closed-cards.ts"
-      - "station/test/reference/backfill/legacy-decision-session.ts"
-      - "station/test/reference/backfill/legacy-decision-time.ts"
-      - "station/test/reference/backfill/legacy-login-cards.ts"
-      - "station/test/reference/backfill/legacy-people-since.ts"
-      - "station/test/reference/backfill/legacy-said-build.ts"
-      - "station/test/reference/backfill/outflow-index.ts"
-      - "station/test/reference/backfill/page-letter-index.ts"
-      - "station/test/reference/backfill/post-blocks.ts"
-      - "station/test/reference/backfill/said-state.ts"
-      - "station/test/reference/backfill/session-bindings-index.ts"
-      - "station/test/reference/backfill/session-chat-index.ts"
-      - "station/test/reference/backfill/session-counts.ts"
-      - "station/test/reference/backfill/session-list-index.ts"
-      - "station/test/reference/backfill/session-up-jobs.ts"
-      - "station/test/reference/backfill/signin-save-index.ts"
-      - "station/test/reference/backfill/usage-retire.ts"
-      - "station/test/reference/backfill/widget-sources.ts"
-      - "station/test/reference/backfill/workspace-up-jobs.ts"
-      - "station/test/reference/chat-list/**"
-      - "station/test/reference/memory-merge.ts"
-      - "station/test/reference/packed.ts"
-      - "station/test/reference/search-scope-prepare.ts"
-      - "station/test/reference/search-sources.ts"
-      - "station/test/reference/search-worker.ts"
-      - "station/test/reference/share-skills.ts"
-      - "station/test/reference/turn-state.ts"
-      - "station/test/reference/workspace-archive.ts"
-      - "station/native/launcher/**"
-      - "station/src/agents/mb-*.ts"
-      - "station/src/replica/**"
-      - "station/test/*pion*"
-      - "station/test/front-alpns.test.ts"
-      - "station/test/front-bind-race.test.ts"
-      - "station/test/reader-*.test.ts"
-      - "scripts/native.ts"
-      - "scripts/wait-shell.sh"
-      - "client/Cargo.toml"
-      - "client/Cargo.lock"
-      - "station/test/setup-env.mjs"
-      - "station/test/pion-pinned.ts"
-      - "pion/station-host/host_connects/src/chrome_screen_passkey_hook.pion"
-      - "pion/station-host/tests/e2e/builders-readers-subprocess.test.ts"
-      - "pion/station-host/tests/e2e/builders-carry-permit-parity.test.ts"
-      - "pion/station-host/tests/e2e/conversation-backfill-subprocess.test.ts"
-      - "pion/station-host/tests/e2e/builders-readers-parity.test.ts"
-      - "pion/station-host/tests/e2e/browser-passkey-hook-parity.test.ts"
-      - "pion/station-host/tests/e2e/builders-reader-cold-parity.test.ts"
-      - "pion/station-host/tests/e2e/builders-front-serve-helpers.ts"
-      - "pion/station-host/tests/e2e/builders-front-serve-parity.test.ts"
-      - "pion/station-host/tests/e2e/mb-runtime-timeline-golden-parity.test.ts"
-      - "pion/station-host/tests/e2e/mb-dirsync-parity.test.ts"
-      - ".github/workflows/pion-station.yml"
+    # Intentionally omit `paths:` so Ruleset `pion-station-gate` never deadlocks unrelated PRs
+    # (`pion-unit` outputs all-false in ~8s and `pion-station-gate` passes; drafts/forks are skipped by job `if:`).
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('pion-station-pr-{0}', github.event.pull_request.number) || format('pion-station-{0}', github.ref) }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ${{ github.event_name == 'pull_request' && format('pion-station-pr-{0}', github.event.pull_request.number) || (github.event_name == 'merge_group' && format('pion-station-mg-{0}', github.sha) || format('pion-station-{0}', github.ref)) }}
+  cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 permissions:
   contents: read
   actions: read
 
 env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+  GIT_HTTP_LOW_SPEED_TIME: '20'
   PIPELINE_HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
 
 jobs:
@@ -566,18 +299,23 @@ jobs:
     if: ${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
+    env:
+      # What `pionc test pion/station` and `pion/base` read; the plan step takes only the sources in it.
+      PION_UNIT_PATHS: >-
+        .github scripts shared station libs vendor bin cloud client
+        pion/app/native pion/app/scripts
+        pion/station pion/station-main pion/station-host pion/station-test-harness
+        pion/cli pion/runner pion/launcher pion/base pion/rules pion/sched pion/plugin_registry pion/plugin_sdk pion/tools
     outputs:
       shell_missing: ${{ steps.shell-check.outputs.missing }}
       gate_natives_matrix: ${{ steps.shell-check.outputs.gate_natives_matrix }}
-      gate_natives_mesh: ${{ steps.shell-check.outputs.gate_natives_mesh }}
       gate_natives_other: ${{ steps.shell-check.outputs.gate_natives_other }}
       run_pion_station_unit: ${{ steps.plan.outputs.run_pion_station_unit }}
       run_pion_base_unit: ${{ steps.plan.outputs.run_pion_base_unit }}
       run_pion_unit: ${{ steps.plan.outputs.run_pion_unit }}
       run_build_linux: ${{ steps.shell-check.outputs.run_build_linux }}
-      gate_data_2: ${{ steps.plan.outputs.gate_data_2 }}
+      gate_data_2_workers_sqlite: ${{ steps.plan.outputs.gate_data_2_workers_sqlite }}
       gate_data_1_replica: ${{ steps.plan.outputs.gate_data_1_replica }}
-      gate_workers_sqlite: ${{ steps.plan.outputs.gate_workers_sqlite }}
       gate_w8_sessions_1: ${{ steps.plan.outputs.gate_w8_sessions_1 }}
       gate_w7_w8_sessions: ${{ steps.plan.outputs.gate_w7_w8_sessions }}
     steps:
@@ -586,37 +324,129 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/node
+        with:
+          sparse-checkout: |
+            .github/workflows
+            .github/actions/node
+            scripts
+            pion/station/scripts
+      - name: Check whether PR merge commit matches PR head tree on main
+        id: same-tree-check
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          exact="false"
+          if [ "$PR_BASE_REF" = "main" ] && [ -n "$PR_HEAD_SHA" ]; then
+            if git fetch --no-tags --depth=1 origin "$PR_HEAD_SHA" 2>/dev/null; then
+              head_tree="$(git rev-parse 'HEAD^{tree}' 2>/dev/null || true)"
+              pr_tree="$(git rev-parse "${PR_HEAD_SHA}^{tree}" 2>/dev/null || true)"
+              if [ -n "$head_tree" ] && [ "$head_tree" = "$pr_tree" ]; then
+                exact="true"
+              fi
+            fi
+          fi
+          echo "exact=$exact" >> "$GITHUB_OUTPUT"
+
+      - name: Exact PR head tree on main
+        if: github.event_name == 'pull_request' && steps.same-tree-check.outputs.exact == 'true'
+        run: echo "Verified HEAD^{tree} == PR head tree on main"
 
       - name: Plan pion-station jobs from changed paths
         id: plan
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref }}
+          GH_TOKEN: ${{ github.token }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
-          python3 -m unittest pion/station/scripts/test_ci_plan_pion_station.py
-          if [ "$EVENT_NAME" != "push" ] && [ "$EVENT_NAME" != "pull_request" ]; then
+          # The import map and the planner's tests read only the station's JS/TS and JSON, a third of the unit tests' tree.
+          expand_sources() {
+            # (with every file the checkout above took, the root's too: .node-version is read by actions/node)
+            local dir ext patterns=('/*' '!/*/' /.github/ /scripts/ '/pion/*' '!/pion/*/' '/pion/station/*' '!/pion/station/*/'
+              /pion/station/scripts/)
+            for dir in $PION_UNIT_PATHS; do
+              for ext in ts mts cts tsx js mjs cjs jsx json; do patterns+=("/$dir/**/*.$ext"); done
+            done
+            bash scripts/git-sparse-expand.sh set --no-cone "${patterns[@]}"
+          }
+          if [ "$EVENT_NAME" != "push" ] && [ "$EVENT_NAME" != "pull_request" ] && [ "$EVENT_NAME" != "merge_group" ]; then
+            expand_sources
+            python3 -m unittest pion/station/scripts/test_ci_plan_pion_station.py
             plan_out="$(python3 pion/station/scripts/ci_plan_pion_station.py --all)"
           elif [ "$REF_NAME" = "refs/heads/main" ]; then
+            expand_sources
+            python3 -m unittest pion/station/scripts/test_ci_plan_pion_station.py
+            bash scripts/git-history.sh main || true
             plan_out="$(python3 pion/station/scripts/ci_plan_pion_station.py --main)"
           else
             base=""
-            if bash scripts/git-history.sh main; then
-              if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-                base="$(git rev-parse -q --verify HEAD^1 || git merge-base origin/main HEAD 2>/dev/null || true)"
+            if [ "$EVENT_NAME" = "merge_group" ]; then
+              base="${MERGE_GROUP_BASE_SHA:-}"
+              if [[ "$base" =~ ^[0-9a-f]{40}$ ]]; then
+                GIT_NO_LAZY_FETCH=1 git cat-file -e "$base^{tree}" 2>/dev/null ||
+                  git fetch -q --no-tags --depth=1 origin "$base" 2>/dev/null ||
+                  PLAN_RANGE="$base..HEAD" bash scripts/git-history.sh --bounded main || base=""
               else
-                base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
+                base=""
               fi
+            elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+              if PLAN_RANGE='HEAD^1..HEAD' bash scripts/git-history.sh --bounded main; then
+                base="$(git rev-parse -q --verify HEAD^1 || git merge-base origin/main HEAD 2>/dev/null || true)"
+              fi
+            elif bash scripts/git-history.sh --bounded main; then
+              base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
             fi
             if [ -n "$base" ]; then
-              plan_out="$(git diff -z --no-renames --name-only "$base" HEAD | python3 pion/station/scripts/ci_plan_pion_station.py --nul)"
+              changed_file="$RUNNER_TEMP/changed.z"
+              git diff -z --no-renames --name-only "$base" HEAD > "$changed_file"
+              plan_args=(--nul)
+              help_out="$(python3 pion/station/scripts/ci_plan_pion_station.py --help 2>&1 || true)"
+              if [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "merge_group" ]; then
+                case "$help_out" in
+                  *--unfiltered*) plan_args+=(--unfiltered) ;;
+                esac
+              fi
+              if [ "$EVENT_NAME" = "pull_request" ]; then
+                case "$help_out" in
+                  *--pr*) plan_args+=(--pr) ;;
+                esac
+              fi
+              need_unittest=0
+              if tr '\0' '\n' < "$changed_file" | grep -Eq '^(pion/station/scripts/|\.github/workflows/pion-station\.yml$)'; then
+                need_unittest=1
+              fi
+              # Any answer but a clear "false" (an error's too) fetches the sources.
+              if [ "$need_unittest" = 1 ] ||
+                 [ "$(python3 pion/station/scripts/ci_plan_pion_station.py "${plan_args[@]}" --needs-import-map < "$changed_file" || true)" != false ]; then
+                expand_sources
+              fi
+              if [ "$need_unittest" = 1 ]; then
+                python3 -m unittest pion/station/scripts/test_ci_plan_pion_station.py
+              fi
+              plan_out="$(python3 pion/station/scripts/ci_plan_pion_station.py "${plan_args[@]}" < "$changed_file")"
             else
+              expand_sources
+              python3 -m unittest pion/station/scripts/test_ci_plan_pion_station.py
               echo "warning: git merge-base origin/main HEAD failed; failing open to all pion-station jobs"
               plan_out="$(python3 pion/station/scripts/ci_plan_pion_station.py --all)"
             fi
           fi
           printf '%s\n' "$plan_out" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Expand working tree for Pion unit tests
+        if: steps.plan.outputs.run_pion_unit == 'true'
+        run: |
+          set -euo pipefail
+          # (--cone: the plan step may have left the sparse checkout on file patterns)
+          bash scripts/git-sparse-expand.sh set --cone $PION_UNIT_PATHS
+
+      - if: steps.plan.outputs.run_build_linux == 'true' || steps.plan.outputs.any_gate == 'true' || steps.plan.outputs.need_gate_natives == 'true'
+        uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
 
       - name: Check whether shell-station, pion-reader, and Linux gate natives are prebuilt
         id: shell-check
@@ -627,9 +457,16 @@ jobs:
           PLAN_NEED_NATIVES: ${{ steps.plan.outputs.need_gate_natives }}
         run: |
           set -euo pipefail
+          if [ "$PLAN_BUILD_LINUX" != "true" ] && [ "$PLAN_ANY_GATE" != "true" ] && [ "$PLAN_NEED_NATIVES" != "true" ]; then
+            echo "missing=false" >> "$GITHUB_OUTPUT"
+            echo "run_build_linux=false" >> "$GITHUB_OUTPUT"
+            echo 'gate_natives_matrix={"include":[]}' >> "$GITHUB_OUTPUT"
+            echo "gate_natives_other=false" >> "$GITHUB_OUTPUT"
+            echo 'run_build_linux=false shell_missing=false gate_natives_matrix={"include":[]}'
+            exit 0
+          fi
           run_build="$PLAN_BUILD_LINUX"
           shell_missing="false"
-          mesh_missing=""
           other_parts=()
           want=()
           if [ "$run_build" = "true" ]; then
@@ -638,7 +475,7 @@ jobs:
             want+=("pion-reader:linux-x64")
           fi
           if [ "$PLAN_NEED_NATIVES" = "true" ]; then
-            want+=("mesh:linux-x64" "runner:linux-x64" "archive-rs:linux-x64" "cli:linux-x64")
+            want+=("runner:linux-x64" "cli:linux-x64")
           fi
           reader_missing="false"
           if [ "${#want[@]}" -gt 0 ]; then
@@ -647,8 +484,7 @@ jobs:
                 case "$item" in
                   shell-station:linux-x64) shell_missing="true" ;;
                   pion-reader:linux-x64) reader_missing="true" ;;
-                  mesh:linux-x64) mesh_missing="mesh:linux-x64" ;;
-                  runner:linux-x64|archive-rs:linux-x64|cli:linux-x64) other_parts+=("$item") ;;
+                  runner:linux-x64|cli:linux-x64) other_parts+=("$item") ;;
                 esac
               done <<< "$missing"
             else
@@ -658,8 +494,7 @@ jobs:
                 shell_missing="true"
               fi
               if [ "$PLAN_NEED_NATIVES" = "true" ]; then
-                mesh_missing="mesh:linux-x64"
-                other_parts=("runner:linux-x64" "archive-rs:linux-x64" "cli:linux-x64")
+                other_parts=("runner:linux-x64" "cli:linux-x64")
               fi
             fi
           fi
@@ -678,22 +513,13 @@ jobs:
           if [ "${#other_parts[@]}" -gt 0 ]; then
             other_missing="${other_parts[*]}"
           fi
-          entries=()
-          if [ -n "$mesh_missing" ]; then
-            entries+=("$(jq -cn --arg slot mesh --arg parts "$mesh_missing" '{slot: $slot, parts: $parts}')")
-          fi
+          gate_matrix='{"include":[]}'
           if [ -n "$other_missing" ]; then
-            entries+=("$(jq -cn --arg slot other --arg parts "$other_missing" '{slot: $slot, parts: $parts}')")
-          fi
-          if [ "${#entries[@]}" -gt 0 ]; then
-            gate_matrix="$(printf '%s\n' "${entries[@]}" | jq -cs '{include: .}')"
-          else
-            gate_matrix='{"include":[]}'
+            gate_matrix="$(jq -cn --arg slot other --arg parts "$other_missing" '{include: [{slot: $slot, parts: $parts}]}')"
           fi
           echo "missing=$shell_missing" >> "$GITHUB_OUTPUT"
           echo "run_build_linux=$run_build" >> "$GITHUB_OUTPUT"
           echo "gate_natives_matrix=$gate_matrix" >> "$GITHUB_OUTPUT"
-          echo "gate_natives_mesh=$([ -n "$mesh_missing" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "gate_natives_other=$([ -n "$other_missing" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "run_build_linux=$run_build shell_missing=$shell_missing gate_natives_matrix=$gate_matrix"
 
@@ -740,17 +566,17 @@ jobs:
           echo "PIONC=$PIONC" >> "$GITHUB_ENV"
           "$PIONC" --version
 
-      - name: Pion fmt, check, and unit tests
-        if: steps.plan.outputs.run_pion_unit == 'true'
+      - name: Pion station fmt, check, and unit tests
+        if: steps.plan.outputs.run_pion_station_unit == 'true'
         run: |
-          if [ "${{ steps.plan.outputs.run_pion_station_unit }}" = "true" ]; then
-            "$PIONC" fmt --check pion/station
-            "$PIONC" check --json pion/station
-            "$PIONC" test --json pion/station
-          fi
-          if [ "${{ steps.plan.outputs.run_pion_base_unit }}" = "true" ]; then
-            "$PIONC" test --json pion/base
-          fi
+          "$PIONC" fmt --check pion/station
+          "$PIONC" check --json pion/station
+          "$PIONC" test --json pion/station
+
+      - name: Pion base fmt, check, and unit tests
+        if: steps.plan.outputs.run_pion_base_unit == 'true'
+        run: |
+          "$PIONC" test --json pion/base
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -774,7 +600,29 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: &station-build-paths |
+            /*
+            !/*/
+            /.github/actions/
+            /scripts/
+            /libs/
+            /vendor/
+            /client/*
+            !/client/*/
+            /client/shell/
+            /cloud/pnpm-lock.yaml
+            /station/pnpm-lock.yaml
+            /pion/*
+            !/pion/*/
+            /pion/base/
+            /pion/rules/
+            /pion/station/
+            /pion/station-main/
+            /pion/station-test-harness/
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - name: Wait for same-SHA shell-station:linux-x64
         env:
           GH_TOKEN: ${{ github.token }}
@@ -807,36 +655,40 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github
+            scripts
+            shared
+            station
+            libs
+            vendor
+            bin
+            cloud
+            client
+            pion/app/native
+            pion/app/scripts
+            pion/station
+            pion/station-main
+            pion/station-host
+            pion/station-test-harness
+            pion/cli
+            pion/runner
+            pion/launcher
+            pion/base
+            pion/rules
+            pion/sched
+            pion/plugin_registry
+            pion/plugin_sdk
+            pion/tools
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - uses: ./.github/actions/setup-native-linux
         with:
           parts: ${{ matrix.parts }}
 
-      - name: Restore Cargo registry cache (mesh)
-        if: matrix.slot == 'mesh'
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: native-cargo-reg-v2-mesh-${{ hashFiles('station/native/mesh/Cargo.lock') }}
-          restore-keys: |
-            native-cargo-reg-v2-mesh-
-            check-rust-ubuntu-24.04-mesh-
-
-      - name: Restore Cargo registry cache (other)
-        if: matrix.slot == 'other'
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: native-cargo-reg-v2-other-${{ hashFiles('station/native/*/Cargo.lock', 'station/test/archive-rs/Cargo.lock') }}
-          restore-keys: native-cargo-reg-v2-other-
-
-      # (stillfail-cli is pure Pion: the pinned pionc, as pipeline.yml's natives-build keeps it)
-      - name: Restore the pinned Pion toolchain (cli)
-        if: contains(matrix.parts, 'cli:')
+      - name: Restore the pinned Pion toolchain (CLI, runner and launcher)
+        if: contains(matrix.parts, 'cli:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:')
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
@@ -849,22 +701,13 @@ jobs:
           path: ~/.cache/zig
           key: native-zig-cache-v1-linux-x64-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
           restore-keys: |
-            native-zig-cache-v1-linux-x64-shell-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
             native-zig-cache-v1-linux-x64-reader-
-            native-zig-cache-v1-linux-x64-shell-
             native-zig-cache-v1-linux-x64-
-
-      - name: Restore mesh Cargo target cache
-        if: matrix.slot == 'mesh'
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ runner.temp }}/native-target/native/mesh-linux-x64
-          key: native-mesh-cargo-v2-linux-x64-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock') }}
-          restore-keys: native-mesh-cargo-v2-linux-x64-${{ env.RUST_TOOLCHAIN }}-
 
       - name: Build missing Linux gate natives
         env:
           GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
           PARTS: ${{ matrix.parts }}
         run: |
           set -euo pipefail
@@ -906,8 +749,12 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *station-build-paths
 
       - uses: ./.github/actions/setup
+        with: { allow-preinstalled-node: 'true' }
 
       - name: Verify access to AFK-surf/pion and AFK-surf/pion-packages (fail loudly on missing PION_TOKEN)
         env:
@@ -954,98 +801,119 @@ jobs:
 
       - name: C shims strict compile, ASan/UBSan, TSan, and win32-x64 cross-compile
         run: |
-          cc -std=c11 -O2 -Wall -Wextra -Werror -DNDEBUG -DSTQ_OWNER_CHECK \
-            pion/station/packages/sqlite_ffi/native/station_sqlite.c \
-            pion/station/packages/sqlite_ffi/native/station_sqlite_test.c \
-            -lpthread -o "$RUNNER_TEMP/station_sqlite_test"
-          "$RUNNER_TEMP/station_sqlite_test"
+          set -euo pipefail
+          # The three native modes and the Windows compile write separate outputs.
+          pids=()
+          (
+            cc -std=c11 -O2 -Wall -Wextra -Werror -DNDEBUG -DSTQ_OWNER_CHECK \
+              pion/station/packages/sqlite_ffi/native/station_sqlite.c \
+              pion/station/packages/sqlite_ffi/native/station_sqlite_test.c \
+              -lpthread -o "$RUNNER_TEMP/station_sqlite_test"
+            "$RUNNER_TEMP/station_sqlite_test"
 
-          cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -DSTQ_OWNER_CHECK \
-            pion/station/packages/sqlite_ffi/native/station_sqlite.c \
-            pion/station/packages/sqlite_ffi/native/station_sqlite_test.c \
-            -lpthread -o "$RUNNER_TEMP/station_sqlite_test_asan"
-          "$RUNNER_TEMP/station_sqlite_test_asan"
+            cc -std=c11 -O2 -Wall -Wextra -Werror \
+              pion/station/packages/host_shim/native/station_host.c \
+              pion/station/packages/host_shim/native/host_shim_test.c \
+              -lpthread -o "$RUNNER_TEMP/host_shim_test"
+            "$RUNNER_TEMP/host_shim_test"
 
-          cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=thread -fno-omit-frame-pointer -DSTQ_OWNER_CHECK \
-            pion/station/packages/sqlite_ffi/native/station_sqlite.c \
-            pion/station/packages/sqlite_ffi/native/station_sqlite_test.c \
-            -lpthread -o "$RUNNER_TEMP/station_sqlite_test_tsan"
-          "$RUNNER_TEMP/station_sqlite_test_tsan"
+            cc -std=c11 -O2 -Wall -Wextra -Werror -DNDEBUG \
+              pion/station/packages/footprint/native/footprint_fs.c \
+              pion/station/packages/footprint/native/footprint_fs_test.c \
+              -o "$RUNNER_TEMP/footprint_fs_test"
+            "$RUNNER_TEMP/footprint_fs_test"
 
-          cc -std=c11 -O2 -Wall -Wextra -Werror \
-            pion/station/packages/host_shim/native/station_host.c \
-            pion/station/packages/host_shim/native/host_shim_test.c \
-            -lpthread -o "$RUNNER_TEMP/host_shim_test"
-          "$RUNNER_TEMP/host_shim_test"
+            cc -std=c11 -O2 -Wall -Wextra -Werror -DNDEBUG \
+              pion/station/packages/builders_replica/native/carry_fs.c \
+              pion/station/packages/builders_replica/native/carry_fs_test.c \
+              -o "$RUNNER_TEMP/carry_fs_test"
+            "$RUNNER_TEMP/carry_fs_test"
+          ) &
+          pids+=("$!")
 
-          cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
-            pion/station/packages/host_shim/native/station_host.c \
-            pion/station/packages/host_shim/native/host_shim_test.c \
-            -lpthread -o "$RUNNER_TEMP/host_shim_test_asan"
-          "$RUNNER_TEMP/host_shim_test_asan"
+          (
+            cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -DSTQ_OWNER_CHECK \
+              pion/station/packages/sqlite_ffi/native/station_sqlite.c \
+              pion/station/packages/sqlite_ffi/native/station_sqlite_test.c \
+              -lpthread -o "$RUNNER_TEMP/station_sqlite_test_asan"
+            "$RUNNER_TEMP/station_sqlite_test_asan"
 
-          cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=thread -fno-omit-frame-pointer \
-            pion/station/packages/host_shim/native/station_host.c \
-            pion/station/packages/host_shim/native/host_shim_test.c \
-            -lpthread -o "$RUNNER_TEMP/host_shim_test_tsan"
-          "$RUNNER_TEMP/host_shim_test_tsan"
+            cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+              pion/station/packages/host_shim/native/station_host.c \
+              pion/station/packages/host_shim/native/host_shim_test.c \
+              -lpthread -o "$RUNNER_TEMP/host_shim_test_asan"
+            "$RUNNER_TEMP/host_shim_test_asan"
 
-          cc -std=c11 -O2 -Wall -Wextra -Werror -DNDEBUG \
-            pion/station/packages/footprint/native/footprint_fs.c \
-            pion/station/packages/footprint/native/footprint_fs_test.c \
-            -o "$RUNNER_TEMP/footprint_fs_test"
-          "$RUNNER_TEMP/footprint_fs_test"
+            cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+              pion/station/packages/footprint/native/footprint_fs.c \
+              pion/station/packages/footprint/native/footprint_fs_test.c \
+              -o "$RUNNER_TEMP/footprint_fs_test_asan"
+            "$RUNNER_TEMP/footprint_fs_test_asan"
 
-          cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
-            pion/station/packages/footprint/native/footprint_fs.c \
-            pion/station/packages/footprint/native/footprint_fs_test.c \
-            -o "$RUNNER_TEMP/footprint_fs_test_asan"
-          "$RUNNER_TEMP/footprint_fs_test_asan"
+            cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+              pion/station/packages/builders_replica/native/carry_fs.c \
+              pion/station/packages/builders_replica/native/carry_fs_test.c \
+              -o "$RUNNER_TEMP/carry_fs_test_asan"
+            "$RUNNER_TEMP/carry_fs_test_asan"
+          ) &
+          pids+=("$!")
 
-          cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=thread -fno-omit-frame-pointer \
-            pion/station/packages/footprint/native/footprint_fs.c \
-            pion/station/packages/footprint/native/footprint_fs_test.c \
-            -o "$RUNNER_TEMP/footprint_fs_test_tsan"
-          "$RUNNER_TEMP/footprint_fs_test_tsan"
+          (
+            cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=thread -fno-omit-frame-pointer -DSTQ_OWNER_CHECK \
+              pion/station/packages/sqlite_ffi/native/station_sqlite.c \
+              pion/station/packages/sqlite_ffi/native/station_sqlite_test.c \
+              -lpthread -o "$RUNNER_TEMP/station_sqlite_test_tsan"
+            "$RUNNER_TEMP/station_sqlite_test_tsan"
 
-          cc -std=c11 -O2 -Wall -Wextra -Werror -DNDEBUG \
-            pion/station/packages/builders_replica/native/carry_fs.c \
-            pion/station/packages/builders_replica/native/carry_fs_test.c \
-            -o "$RUNNER_TEMP/carry_fs_test"
-          "$RUNNER_TEMP/carry_fs_test"
+            cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=thread -fno-omit-frame-pointer \
+              pion/station/packages/host_shim/native/station_host.c \
+              pion/station/packages/host_shim/native/host_shim_test.c \
+              -lpthread -o "$RUNNER_TEMP/host_shim_test_tsan"
+            "$RUNNER_TEMP/host_shim_test_tsan"
 
-          cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
-            pion/station/packages/builders_replica/native/carry_fs.c \
-            pion/station/packages/builders_replica/native/carry_fs_test.c \
-            -o "$RUNNER_TEMP/carry_fs_test_asan"
-          "$RUNNER_TEMP/carry_fs_test_asan"
+            cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=thread -fno-omit-frame-pointer \
+              pion/station/packages/footprint/native/footprint_fs.c \
+              pion/station/packages/footprint/native/footprint_fs_test.c \
+              -o "$RUNNER_TEMP/footprint_fs_test_tsan"
+            "$RUNNER_TEMP/footprint_fs_test_tsan"
 
-          cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=thread -fno-omit-frame-pointer \
-            pion/station/packages/builders_replica/native/carry_fs.c \
-            pion/station/packages/builders_replica/native/carry_fs_test.c \
-            -o "$RUNNER_TEMP/carry_fs_test_tsan"
-          "$RUNNER_TEMP/carry_fs_test_tsan"
+            cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=thread -fno-omit-frame-pointer \
+              pion/station/packages/builders_replica/native/carry_fs.c \
+              pion/station/packages/builders_replica/native/carry_fs_test.c \
+              -o "$RUNNER_TEMP/carry_fs_test_tsan"
+            "$RUNNER_TEMP/carry_fs_test_tsan"
+          ) &
+          pids+=("$!")
 
-          # Verify _WIN32 compilation path on every CI run with pinned Zig 0.16.0.
-          zbase="$HOME/.cache/pion-station-zig/0.16.0"
-          zbin="$zbase/zig-x86_64-linux-0.16.0/zig"
-          if [ ! -x "$zbin" ]; then
-            mkdir -p "$zbase"
-            tmp="$RUNNER_TEMP/zig.tar.xz"
-            curl -fsSL --retry 5 --retry-all-errors --speed-limit 1024 --speed-time 20 \
-              -o "$tmp" https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
-            echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  $tmp" | sha256sum -c --quiet
-            tar -xf "$tmp" -C "$zbase"
-            rm -f "$tmp"
-          fi
-          "$zbin" cc -target x86_64-windows-gnu -std=c11 -O2 -Wall -Wextra -Werror -c \
-            pion/station/packages/host_shim/native/station_host.c -o "$RUNNER_TEMP/station_host_win.o"
-          "$zbin" cc -target x86_64-windows-gnu -std=c11 -O2 -Wall -Wextra -Werror -c \
-            pion/station/packages/sqlite_ffi/native/station_sqlite.c -o "$RUNNER_TEMP/station_sqlite_win.o"
-          "$zbin" cc -target x86_64-windows-gnu -std=c11 -O2 -Wall -Wextra -Werror -c \
-            pion/station/packages/footprint/native/footprint_fs.c -o "$RUNNER_TEMP/footprint_fs_win.o"
-          "$zbin" cc -target x86_64-windows-gnu -std=c11 -O2 -Wall -Wextra -Werror -c \
-            pion/station/packages/builders_replica/native/carry_fs.c -o "$RUNNER_TEMP/carry_fs_win.o"
+          (
+            # Verify _WIN32 compilation path on every CI run with pinned Zig 0.16.0.
+            zbase="$HOME/.cache/pion-station-zig/0.16.0"
+            zbin="$zbase/zig-x86_64-linux-0.16.0/zig"
+            if [ ! -x "$zbin" ]; then
+              mkdir -p "$zbase"
+              tmp="$RUNNER_TEMP/zig.tar.xz"
+              curl -fsSL --retry 5 --retry-all-errors --speed-limit 1024 --speed-time 20 \
+                -o "$tmp" https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
+              echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  $tmp" | sha256sum -c --quiet
+              tar -xf "$tmp" -C "$zbase"
+              rm -f "$tmp"
+            fi
+            "$zbin" cc -target x86_64-windows-gnu -std=c11 -O2 -Wall -Wextra -Werror -c \
+              pion/station/packages/host_shim/native/station_host.c -o "$RUNNER_TEMP/station_host_win.o"
+            "$zbin" cc -target x86_64-windows-gnu -std=c11 -O2 -Wall -Wextra -Werror -c \
+              pion/station/packages/sqlite_ffi/native/station_sqlite.c -o "$RUNNER_TEMP/station_sqlite_win.o"
+            "$zbin" cc -target x86_64-windows-gnu -std=c11 -O2 -Wall -Wextra -Werror -c \
+              pion/station/packages/footprint/native/footprint_fs.c -o "$RUNNER_TEMP/footprint_fs_win.o"
+            "$zbin" cc -target x86_64-windows-gnu -std=c11 -O2 -Wall -Wextra -Werror -c \
+              pion/station/packages/builders_replica/native/carry_fs.c -o "$RUNNER_TEMP/carry_fs_win.o"
+          ) &
+          pids+=("$!")
+
+          failed=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || failed=1
+          done
+          exit "$failed"
 
       - name: Restore Zig sysroot cache (linux-x64)
         id: zig-cache
@@ -1289,21 +1157,53 @@ jobs:
             echo "::warning title=CI duration > 60s::build-linux took ${ELAPSED}s (> 60s budget)"
           fi
 
-  # Consolidated from 14 single-suite Linux gate jobs into 5 balanced shards (< 2 min each, 0 tests dropped)
+  # Consolidated from 14 single-suite Linux gate jobs into 4 shards (< 2 min each, 0 tests dropped)
   # to eliminate ~11 hosted ubuntu-24.04 VM launches and ~10 redundant artifact downloads per run.
-  gate-data-2:
+  gate-data-2-workers-sqlite:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     needs: [pion-unit, build-linux]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && needs.pion-unit.result == 'success' && (needs.build-linux.result == 'success' || (needs.build-linux.result == 'skipped' && needs.pion-unit.outputs.run_build_linux != 'true')) && needs.pion-unit.outputs.gate_data_2 == 'true' }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && needs.pion-unit.result == 'success' && (needs.build-linux.result == 'success' || (needs.build-linux.result == 'skipped' && needs.pion-unit.outputs.run_build_linux != 'true')) && needs.pion-unit.outputs.gate_data_2_workers_sqlite == 'true' }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: &station-gate-paths |
+            /*
+            !/*/
+            /.github/actions/
+            /scripts/
+            /libs/
+            /vendor/
+            /bin/
+            /shared/
+            /station/
+            /cloud/*
+            !/cloud/*/
+            /cloud/src/
+            /client/*
+            !/client/*/
+            /client/shell/
+            /client/i18n/
+            /pion/*
+            !/pion/*/
+            /pion/base/
+            /pion/rules/
+            /pion/station/
+            /pion/cli/
+            /pion/runner/
+            /pion/launcher/
+            /pion/station-host/*
+            !/pion/station-host/*/
+            /pion/station-host/host_connects/src/
+            /pion/station-host/tests/e2e/
 
       - uses: ./.github/actions/setup
+        with: { allow-preinstalled-node: 'true' }
 
       - name: Download and verify Linux binaries
         env:
@@ -1324,6 +1224,7 @@ jobs:
           test -x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
 
       - name: Install station dependencies
+        id: deps
         run: pnpm --dir station install --frozen-lockfile --prefer-offline
 
       - name: Run Wave 7 front gate (W7-A on Pion, strict TAP)
@@ -1386,7 +1287,9 @@ jobs:
 
           if ! DATA2_OUT="$(STILLFAIL_PION_READER="$BIN_PION" node --test --test-reporter=tap \
             station/test/mb-reader-usage-page.test.ts \
+            station/test/mb-reader-usage-page-en.test.ts \
             station/test/mb-reader-usage-page-compact.test.ts \
+            station/test/mb-reader-usage-page-compact-en.test.ts \
             station/test/mb-reader-outflow.test.ts \
             station/test/mb-reader-pages.test.ts \
             station/test/mb-reader-recent-chats.test.ts \
@@ -1409,13 +1312,198 @@ jobs:
           fi
           check_tap_strict "gate-w7-data-2 read-tail" "$TAIL_OUT"
 
+      # (the footprint tests mount a tmpfs in a user namespace, which Ubuntu 24.04's AppArmor keeps from a user's)
+      - run: sudo -n sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0 || true
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+
+      - name: Run footprint, memory, packed, Wave 4-6 builders/usage-counter, and Wave 8 foundation gates
+        # (its failures are told even where the steps before failed, as when it was a job of its own)
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          BIN_PION="$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
+
+          STILLFAIL_PION_READER="$BIN_PION" node -e 'import { resolve } from "node:path"; import { readerBinary } from "./station/src/read/mb-reader.ts"; const got = readerBinary(); const want = resolve(process.env.STILLFAIL_PION_READER); if (got !== want) { console.error("readerBinary mismatch:", { got, want }); process.exit(1); }'
+
+          VER_OUT="$("$BIN_PION" --version)"
+          printf '%s\n' "$VER_OUT"
+          MODES_CSV="$(printf '%s\n' "$VER_OUT" | sed -n 's/.*modes:\([^[:space:]]*\).*/\1/p')"
+          test -n "$MODES_CSV" || { echo "FAIL: empty MODES_CSV in $VER_OUT" >&2; exit 1; }
+          printf ',%s,\n' "$MODES_CSV" | grep -Fq ",sessions," || { echo "FAIL: missing exact mode sessions in $MODES_CSV" >&2; exit 1; }
+
+          # Use /dev/shm tmpfs for SQLite scratch + shared store-template.ts cache when available (>= 1 GiB free, executable).
+          SHM_TMP=""
+          if [ -d /dev/shm ] && [ -w /dev/shm ] && [ "$(df -Pk /dev/shm 2>/dev/null | awk 'NR == 2 { print $4 }')" -ge 1048576 ] 2>/dev/null; then
+            cand="$(mktemp -d /dev/shm/ci-wsql-XXXXXX 2>/dev/null || true)"
+            if [ -n "$cand" ] && cp /bin/true "$cand/exec-probe" 2>/dev/null && "$cand/exec-probe" 2>/dev/null; then
+              rm -f "$cand/exec-probe" 2>/dev/null || true
+              SHM_TMP="$cand"
+            elif [ -n "$cand" ]; then
+              rm -rf "$cand" 2>/dev/null || true
+            fi
+          fi
+          cleanup_tmp() {
+            [ -n "$SHM_TMP" ] && rm -rf "$SHM_TMP" 2>/dev/null || true
+          }
+          trap cleanup_tmp EXIT
+          if [ -n "$SHM_TMP" ]; then
+            export TMPDIR="$SHM_TMP"
+            export STILLFAIL_TEST_TMP="$SHM_TMP"
+            export NODE_COMPILE_CACHE="$SHM_TMP/node-compile-cache"
+          else
+            export NODE_COMPILE_CACHE="$RUNNER_TEMP/node-compile-cache"
+          fi
+
+          LOG_DIR="$RUNNER_TEMP/workers-sqlite-logs"
+          rm -rf "$LOG_DIR"
+          mkdir -p "$LOG_DIR"
+
+          check_tap_strict() {
+            local label="$1"
+            local out="$2"
+            local min_tests="${3:-1}"
+            printf '%s\n' "$out"
+            local t_count p_count
+            t_count="$(printf '%s\n' "$out" | sed -n 's/^# tests \([0-9][0-9]*\)$/\1/p' | tail -n 1)"
+            p_count="$(printf '%s\n' "$out" | sed -n 's/^# pass \([0-9][0-9]*\)$/\1/p' | tail -n 1)"
+            if ! test -n "$t_count" || ! test "$t_count" -ge "$min_tests" || ! test "$p_count" = "$t_count"; then
+              echo "FAIL: $label invalid TAP counts tests='$t_count' pass='$p_count' (min=$min_tests)" >&2
+              exit 1
+            fi
+            grep -qE '^# fail 0$' <<<"$out"
+            grep -qE '^# cancelled 0$' <<<"$out"
+            grep -qE '^# skipped 0$' <<<"$out"
+            grep -qE '^# todo 0$' <<<"$out"
+          }
+
+          run_tap_suite() {
+            local header="$1"
+            local min_tests="$2"
+            shift 2
+            echo "=== $header ==="
+            local out
+            if ! out="$("$@" 2>&1)"; then
+              printf '%s\n' "$out"
+              return 1
+            fi
+            check_tap_strict "$header" "$out" "$min_tests"
+          }
+
+          NODE_PRELOAD=(--import ./station/test/setup-env.mjs)
+
+          (
+            set -euo pipefail
+            run_tap_suite "reader-contract footprint/memory/packed/builders" 1 \
+              env STILLFAIL_READER_CANDIDATE="$BIN_PION" \
+              node "${NODE_PRELOAD[@]}" --test --test-concurrency=1 --test-reporter=tap \
+              station/test/reader-contract-footprint.test.ts \
+              station/test/reader-contract-memory.test.ts \
+              station/test/reader-contract-packed.test.ts \
+              station/test/reader-contract-builders.test.ts
+
+            run_tap_suite "mb footprint/memory/packed and W8-F contracts" 1 \
+              env STILLFAIL_PION_READER="$BIN_PION" \
+              node "${NODE_PRELOAD[@]}" --test --test-concurrency=1 --test-reporter=tap \
+              station/test/mb-footprint.test.ts \
+              station/test/mb-memory-merge.test.ts \
+              station/test/mb-share-skills.test.ts \
+              station/test/mb-packed.test.ts \
+              station/test/mb-reader-contracts.test.ts
+          ) > "$LOG_DIR/lane-1.log" 2>&1 &
+          pid1=$!
+
+          (
+            set -euo pipefail
+            run_tap_suite "mb-usage-counter.test.ts" 1 \
+              env STILLFAIL_PION_READER="$BIN_PION" \
+              node "${NODE_PRELOAD[@]}" --test --test-reporter=tap \
+              station/test/mb-usage-counter.test.ts
+
+            run_tap_suite "usage-timing-bounded.test.ts" 1 \
+              env STILLFAIL_PION_READER="$BIN_PION" \
+              node "${NODE_PRELOAD[@]}" --test --test-reporter=tap \
+              station/test/usage-timing-bounded.test.ts
+
+            # Deterministic subset of usage-counter.test.ts: exclude the local-snapshot test via --test-skip-pattern
+            # (in Node 24.x, excluded tests are not counted in `# skipped`, enforcing strict `# skipped 0`).
+            if ! USAGE_OUT="$(STILLFAIL_PION_READER="$BIN_PION" \
+              node "${NODE_PRELOAD[@]}" --test --test-reporter=tap --test-skip-pattern="^on a real station's copy" \
+              station/test/usage-counter.test.ts 2>&1)"; then
+              printf '%s\n' "$USAGE_OUT"
+              exit 1
+            fi
+            check_tap_strict "usage-counter.test.ts" "$USAGE_OUT" 47
+            grep -qE '^# tests 47$' <<<"$USAGE_OUT"
+            grep -qE '^# pass 47$' <<<"$USAGE_OUT"
+          ) > "$LOG_DIR/lane-2.log" 2>&1 &
+          pid2=$!
+
+          (
+            set -euo pipefail
+            run_tap_suite "Wave 4 SQLite builder mb-* suites" 1 \
+              env STILLFAIL_PION_READER="$BIN_PION" \
+              node "${NODE_PRELOAD[@]}" --test --test-concurrency=1 --test-reporter=tap \
+              station/test/mb-archive-marks.test.ts \
+              station/test/mb-session-bindings.test.ts \
+              station/test/mb-session-counts.test.ts \
+              station/test/mb-signin-save.test.ts \
+              station/test/mb-post-blocks.test.ts \
+              station/test/mb-usage-retire.test.ts \
+              station/test/mb-widget-sources.test.ts \
+              station/test/mb-card-posts.test.ts \
+              station/test/mb-lookups.test.ts \
+              station/test/mb-session-up-jobs.test.ts \
+              station/test/mb-outflow-chats.test.ts \
+              station/test/mb-search-scope.test.ts \
+              station/test/mb-session-list.test.ts \
+              station/test/mb-archive-last.test.ts \
+              station/test/mb-page-letters.test.ts \
+              station/test/autoarchive-last-bounded.test.ts
+          ) > "$LOG_DIR/lane-3.log" 2>&1 &
+          pid3=$!
+
+          (
+            set -euo pipefail
+            run_tap_suite "Wave 5 foundation, vault-uses, and MB Permit regression suites" 1 \
+              env STILLFAIL_PION_READER="$BIN_PION" \
+              node "${NODE_PRELOAD[@]}" --test --test-concurrency=1 --test-reporter=tap \
+              station/test/mb-turn-counts.test.ts \
+              station/test/mb-said.test.ts \
+              station/test/mb-cc-index.test.ts \
+              station/test/mb-usage-check.test.ts \
+              station/test/mb-vault-uses.test.ts \
+              station/test/vault-use-ambiguity.test.ts \
+              station/test/mb-legacy.test.ts \
+              station/test/mb-legacy-ids.test.ts \
+              station/test/mb-legacy-rest.test.ts \
+              station/test/mb-process-jobs.test.ts \
+              station/test/mb-sandbox-names.test.ts \
+              station/test/mb-session-backfill.test.ts \
+              station/test/mb-recent-chat.test.ts
+          ) > "$LOG_DIR/lane-4.log" 2>&1 &
+          pid4=$!
+
+          failed=0
+          lane_pids=("$pid1" "$pid2" "$pid3" "$pid4")
+          for idx in 0 1 2 3; do
+            lane=$((idx + 1))
+            rc=0
+            wait "${lane_pids[$idx]}" || rc=$?
+            cat "$LOG_DIR/lane-$lane.log"
+            if [ "$rc" -ne 0 ]; then
+              echo "::error::gate-data-2-workers-sqlite lane $lane failed (exit $rc)"
+              failed=1
+            fi
+          done
+          test "$failed" -eq 0
+
       - name: Warn if job exceeded 60s budget
         if: always()
         run: |
           ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
           echo "Job elapsed: ${ELAPSED}s"
           if [ "$ELAPSED" -gt 60 ]; then
-            echo "::warning title=CI duration > 60s::gate-data-2 took ${ELAPSED}s (> 60s budget)"
+            echo "::warning title=CI duration > 60s::gate-data-2-workers-sqlite took ${ELAPSED}s (> 60s budget)"
           fi
 
   gate-data-1-replica:
@@ -1429,8 +1517,12 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *station-gate-paths
 
       - uses: ./.github/actions/setup
+        with: { allow-preinstalled-node: 'true' }
 
       - name: Download and verify Linux binaries
         env:
@@ -1453,7 +1545,7 @@ jobs:
       - name: Install station dependencies
         run: pnpm --dir station install --frozen-lockfile --prefer-offline
 
-      - name: Run Wave 7 data-1 gate (stdio contract + mb-reader + first 17 mb-reader-* suites + idle/close forced Pion)
+      - name: Run Wave 7 data-1, Wave 6 live-locator/search, and Wave 6 replica gates on Pion
         run: |
           set -euo pipefail
           BIN_PION="$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
@@ -1461,17 +1553,49 @@ jobs:
           VER_OUT="$("$BIN_PION" --version)"
           printf '%s\n' "$VER_OUT"
           MODES_CSV="$(printf '%s\n' "$VER_OUT" | sed -n 's/.*modes:\([^[:space:]]*\).*/\1/p')"
-          printf ',%s,\n' "$MODES_CSV" | grep -Fq ",data," || { echo "FAIL: missing exact mode data in $MODES_CSV" >&2; exit 1; }
+          for m in data replica-export replica-restore replica-carry replica-chat; do
+            printf ',%s,\n' "$MODES_CSV" | grep -Fq ",$m," || { echo "FAIL: missing exact mode $m in $MODES_CSV" >&2; exit 1; }
+          done
+
+          # Use /dev/shm tmpfs for SQLite scratch + shared store-template.ts cache when available (>= 1 GiB free, executable).
+          SHM_TMP=""
+          if [ -d /dev/shm ] && [ -w /dev/shm ] && [ "$(df -Pk /dev/shm 2>/dev/null | awk 'NR == 2 { print $4 }')" -ge 1048576 ] 2>/dev/null; then
+            cand="$(mktemp -d /dev/shm/ci-data1-XXXXXX 2>/dev/null || true)"
+            if [ -n "$cand" ] && cp /bin/true "$cand/exec-probe" 2>/dev/null && "$cand/exec-probe" 2>/dev/null; then
+              rm -f "$cand/exec-probe" 2>/dev/null || true
+              SHM_TMP="$cand"
+            elif [ -n "$cand" ]; then
+              rm -rf "$cand" 2>/dev/null || true
+            fi
+          fi
+          cleanup_tmp() {
+            [ -n "$SHM_TMP" ] && rm -rf "$SHM_TMP" 2>/dev/null || true
+          }
+          trap cleanup_tmp EXIT
+          if [ -n "$SHM_TMP" ]; then
+            export TMPDIR="$SHM_TMP"
+            export STILLFAIL_TEST_TMP="$SHM_TMP"
+            export NODE_COMPILE_CACHE="$SHM_TMP/node-compile-cache"
+          else
+            export NODE_COMPILE_CACHE="$RUNNER_TEMP/node-compile-cache"
+          fi
+
+          # Run all 41 suites across 4 balanced lanes on the 4-vCPU runner (buffered per-lane logs,
+          # single shared store-template.ts via setup-env.mjs) with strict TAP verification on every suite.
+          LOG_DIR="$RUNNER_TEMP/data1-replica-logs"
+          rm -rf "$LOG_DIR"
+          mkdir -p "$LOG_DIR"
 
           check_tap_strict() {
             local label="$1"
             local out="$2"
+            local min_tests="${3:-1}"
             printf '%s\n' "$out"
             local t_count p_count
             t_count="$(printf '%s\n' "$out" | sed -n 's/^# tests \([0-9][0-9]*\)$/\1/p' | tail -n 1)"
             p_count="$(printf '%s\n' "$out" | sed -n 's/^# pass \([0-9][0-9]*\)$/\1/p' | tail -n 1)"
-            if ! test -n "$t_count" || ! test "$t_count" -ge 1 || ! test "$p_count" = "$t_count"; then
-              echo "FAIL: $label invalid TAP counts tests='$t_count' pass='$p_count'" >&2
+            if ! test -n "$t_count" || ! test "$t_count" -ge "$min_tests" || ! test "$p_count" = "$t_count"; then
+              echo "FAIL: $label invalid TAP counts tests='$t_count' pass='$p_count' (min=$min_tests)" >&2
               exit 1
             fi
             grep -qE '^# fail 0$' <<<"$out"
@@ -1480,129 +1604,20 @@ jobs:
             grep -qE '^# todo 0$' <<<"$out"
           }
 
-          if ! STDIO_OUT="$(STILLFAIL_READER_CANDIDATE="$BIN_PION" \
-            node --test --test-reporter=tap station/test/reader-contract-stdio.test.ts 2>&1)"; then
-            printf '%s\n' "$STDIO_OUT"
-            exit 1
-          fi
-          check_tap_strict "reader-contract-stdio.test.ts" "$STDIO_OUT"
-
-          if ! SUBPROC_OUT="$(STILLFAIL_PION_READER="$BIN_PION" \
-            node --test --test-reporter=tap pion/station-host/tests/e2e/builders-readers-subprocess.test.ts pion/station-host/tests/e2e/conversation-backfill-subprocess.test.ts pion/station-host/tests/e2e/builders-carry-permit-parity.test.ts 2>&1)"; then
-            printf '%s\n' "$SUBPROC_OUT"
-            exit 1
-          fi
-          check_tap_strict "builders-readers-subprocess.test.ts" "$SUBPROC_OUT"
-
-          if ! PARITY_SUBPROC_OUT="$(STILLFAIL_PION_READER="$BIN_PION" \
-            node --test --test-reporter=tap pion/station-host/tests/e2e/builders-readers-parity.test.ts 2>&1)"; then
-            printf '%s\n' "$PARITY_SUBPROC_OUT"
-            exit 1
-          fi
-          check_tap_strict "builders-readers-parity.test.ts" "$PARITY_SUBPROC_OUT"
-
-          if ! PASSKEY_HOOK_OUT="$(node --test --test-reporter=tap \
-            pion/station-host/tests/e2e/browser-passkey-hook-parity.test.ts 2>&1)"; then
-            printf '%s\n' "$PASSKEY_HOOK_OUT"
-            exit 1
-          fi
-          check_tap_strict "browser-passkey-hook-parity.test.ts" "$PASSKEY_HOOK_OUT"
-
-          if ! COLD_BUILDERS_OUT="$(STILLFAIL_PION_READER="$BIN_PION" \
-            node --test --test-reporter=tap pion/station-host/tests/e2e/builders-reader-cold-parity.test.ts 2>&1)"; then
-            printf '%s\n' "$COLD_BUILDERS_OUT"
-            exit 1
-          fi
-          check_tap_strict "builders-reader-cold-parity.test.ts" "$COLD_BUILDERS_OUT"
-
-          if ! FRONT_SERVE_OUT="$(STILLFAIL_PION_READER="$BIN_PION" \
-            node --test --test-reporter=tap pion/station-host/tests/e2e/builders-front-serve-parity.test.ts 2>&1)"; then
-            printf '%s\n' "$FRONT_SERVE_OUT"
-            exit 1
-          fi
-          check_tap_strict "builders-front-serve-parity.test.ts" "$FRONT_SERVE_OUT"
-
-          if ! DATA1_OUT="$(STILLFAIL_PION_READER="$BIN_PION" node --test --test-reporter=tap \
-            station/test/mb-reader.test.ts \
-            station/test/mb-reader-archive-look.test.ts \
-            station/test/mb-reader-background.test.ts \
-            station/test/mb-reader-card-pages.test.ts \
-            station/test/mb-reader-cards.test.ts \
-            station/test/mb-reader-changed.test.ts \
-            station/test/mb-reader-entries.test.ts \
-            station/test/mb-reader-jobs.test.ts \
-            station/test/mb-reader-line-separators.test.ts \
-            station/test/mb-reader-machine.test.ts \
-            station/test/mb-reader-mesh.test.ts \
-            station/test/mb-reader-messages.test.ts \
-            station/test/mb-reader-notices.test.ts \
-            station/test/mb-reader-open-jobs.test.ts \
-            station/test/mb-reader-outflow-chats.test.ts \
-            station/test/mb-reader-shared-chats.test.ts \
-            station/test/mb-reader-shared-rows-perf.test.ts \
-            station/test/mb-reader-timeline.test.ts \
-            station/test/mb-idle-programs.test.ts \
-            station/test/live-reader-close.test.ts 2>&1)"; then
-            printf '%s\n' "$DATA1_OUT"
-            exit 1
-          fi
-          check_tap_strict "gate-w7-data-1 forced Pion suites" "$DATA1_OUT"
-
-      - name: Run Wave 6 live-locator and search gates (Pion + idle subsets)
-        run: |
-          set -euo pipefail
-          BIN_PION="$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
-
-          LOC_OUT="$(STILLFAIL_PION_READER="$BIN_PION" node --test --test-reporter=tap station/test/mb-live-locator.test.ts)"
-          printf '%s\n' "$LOC_OUT"
-          grep -qE '^# tests [1-9][0-9]*$' <<<"$LOC_OUT"
-          grep -qE '^# skipped 0$' <<<"$LOC_OUT"
-
-          # Run ONLY the live-locator and search idle lifecycle cases from mb-idle-programs.test.ts (never feed --data to Pion)
-          IDLE_OUT="$(STILLFAIL_PION_READER="$BIN_PION" node --test --test-reporter=tap --test-name-pattern "live locator's program goes when trimmed|a search starts its program when asked" station/test/mb-idle-programs.test.ts)"
-          printf '%s\n' "$IDLE_OUT"
-          grep -qE '^# tests ([2-9]|[1-9][0-9]+)$' <<<"$IDLE_OUT"
-          grep -qE '^# skipped 0$' <<<"$IDLE_OUT"
-
-          SRCH_OUT="$(STILLFAIL_PION_READER="$BIN_PION" node --test --test-reporter=tap station/test/mb-search.test.ts station/test/mb-search-history.test.ts)"
-          printf '%s\n' "$SRCH_OUT"
-          grep -qE '^# tests ([2-9]|[1-9][0-9]+)$' <<<"$SRCH_OUT"
-          grep -qE '^# skipped 0$' <<<"$SRCH_OUT"
-
-      - name: Run Wave 6 replica gates on Pion
-        run: |
-          set -euo pipefail
-          BIN_PION="$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
-
-          VER_OUT="$("$BIN_PION" --version)"
-          printf '%s\n' "$VER_OUT"
-          MODES_CSV="$(printf '%s\n' "$VER_OUT" | sed -n 's/.*modes:\([^[:space:]]*\).*/\1/p')"
-          for m in replica-export replica-restore replica-carry replica-chat; do
-            printf ',%s,\n' "$MODES_CSV" | grep -Fq ",$m," || { echo "FAIL: missing exact mode $m in $MODES_CSV" >&2; exit 1; }
-          done
-
-          # Run the 9 independent suites concurrently across 4 lanes on the 4-vCPU runner (buffered per-lane logs)
-          # so the test step stays ~40 s instead of ~115-155 s serially under the 3-minute job cap.
-          LOG_DIR="$RUNNER_TEMP/w6-logs"
-          rm -rf "$LOG_DIR"
-          mkdir -p "$LOG_DIR"
-
           run_tap_suite() {
             local header="$1"
-            shift
+            local min_tests="$2"
+            shift 2
             echo "=== $header ==="
             local out
             if ! out="$("$@" 2>&1)"; then
               printf '%s\n' "$out"
               return 1
             fi
-            printf '%s\n' "$out"
-            grep -qE '^# tests [1-9]' <<<"$out"
-            grep -qE '^# fail 0$' <<<"$out"
-            grep -qE '^# skipped 0$' <<<"$out"
+            check_tap_strict "$header" "$out" "$min_tests"
           }
 
-          # Wrap BIN_PION to prove replica-carry spawns genuinely executed Pion .
+          # Wrap BIN_PION to prove replica-carry spawns genuinely executed Pion.
           RETIRE_LOG="$RUNNER_TEMP/retire-pion-spawns.log"
           RETIRE_PION_WRAP="$RUNNER_TEMP/retire-pion-wrap.sh"
           rm -f "$RETIRE_LOG"
@@ -1624,22 +1639,54 @@ jobs:
           EOF
           chmod +x "$CHAT_PION_WRAP"
 
+          NODE_PRELOAD=(--import ./station/test/setup-env.mjs)
+
           (
             set -euo pipefail
-            run_tap_suite "Pion replica-carry in Retire suite: station/test/replica-retire.test.ts" \
+            run_tap_suite "Pion replica-carry in Retire suite: station/test/replica-retire.test.ts" 1 \
               env STILLFAIL_PION_READER="$RETIRE_PION_WRAP" \
-              node --test --test-reporter=tap station/test/replica-retire.test.ts
+              node "${NODE_PRELOAD[@]}" --test --test-reporter=tap station/test/replica-retire.test.ts
             CARRY_SPAWNS="$(grep -c -- '--builder replica-carry' "$RETIRE_LOG" || true)"
             echo "replica-retire Pion replica-carry spawns: $CARRY_SPAWNS"
             test "${CARRY_SPAWNS:-0}" -gt 0
+
+            run_tap_suite "Pion security suite: station/test/replica-path-escape-security.test.ts" 1 \
+              env STILLFAIL_PION_READER="$BIN_PION" \
+              node "${NODE_PRELOAD[@]}" --test --test-reporter=tap station/test/replica-path-escape-security.test.ts
+
+            run_tap_suite "Wave 6 live-locator: station/test/mb-live-locator.test.ts" 1 \
+              env STILLFAIL_PION_READER="$BIN_PION" \
+              node "${NODE_PRELOAD[@]}" --test --test-reporter=tap station/test/mb-live-locator.test.ts
+
+            run_tap_suite "Wave 6 search: mb-search + mb-search-history" 2 \
+              env STILLFAIL_PION_READER="$BIN_PION" \
+              node "${NODE_PRELOAD[@]}" --test --test-concurrency=1 --test-reporter=tap \
+              station/test/mb-search.test.ts station/test/mb-search-history.test.ts
           ) > "$LOG_DIR/lane-1.log" 2>&1 &
           pid1=$!
 
           (
             set -euo pipefail
-            run_tap_suite "Pion security suite: station/test/replica-path-escape-security.test.ts" \
+            run_tap_suite "gate-w7-data-1 heavy and core readers" 1 \
               env STILLFAIL_PION_READER="$BIN_PION" \
-              node --test --test-reporter=tap station/test/replica-path-escape-security.test.ts
+              node "${NODE_PRELOAD[@]}" --test --test-concurrency=1 --test-reporter=tap \
+              station/test/mb-reader-timeline.test.ts \
+              station/test/mb-reader-shared-rows-perf.test.ts \
+              station/test/mb-reader-shared-chats.test.ts \
+              station/test/live-reader-close.test.ts \
+              station/test/mb-reader.test.ts \
+              station/test/mb-reader-archive-look.test.ts \
+              station/test/mb-reader-background.test.ts \
+              station/test/mb-reader-card-pages.test.ts \
+              station/test/mb-reader-cards.test.ts \
+              station/test/mb-reader-changed.test.ts
+
+            # Run ONLY the live-locator and search idle lifecycle cases from mb-idle-programs.test.ts (never feed --data to Pion)
+            run_tap_suite "Wave 6 live-locator/search idle subset: station/test/mb-idle-programs.test.ts" 2 \
+              env STILLFAIL_PION_READER="$BIN_PION" \
+              node "${NODE_PRELOAD[@]}" --test --test-reporter=tap \
+              --test-name-pattern "live locator's program goes when trimmed|a search starts its program when asked" \
+              station/test/mb-idle-programs.test.ts
           ) > "$LOG_DIR/lane-2.log" 2>&1 &
           pid2=$!
 
@@ -1647,29 +1694,61 @@ jobs:
             set -euo pipefail
             for suite in \
               station/test/mb-replica.test.ts \
+              station/test/mb-replica-fold.test.ts \
               station/test/replica-manifest.test.ts \
               station/test/mb-replica-carry.test.ts; do
-              run_tap_suite "Forced Pion suite: $suite" \
+              run_tap_suite "Forced Pion suite: $suite" 1 \
                 env STILLFAIL_PION_READER="$BIN_PION" \
-                node --test --test-reporter=tap "$suite"
+                node "${NODE_PRELOAD[@]}" --test --test-reporter=tap "$suite"
             done
           ) > "$LOG_DIR/lane-3.log" 2>&1 &
           pid3=$!
 
           (
             set -euo pipefail
-            run_tap_suite "Forced Pion suite: station/test/replica-transcript.test.ts" \
+            run_tap_suite "Forced Pion suite: station/test/replica-transcript.test.ts" 1 \
               env STILLFAIL_PION_READER="$BIN_PION" \
-              node --test --test-reporter=tap station/test/replica-transcript.test.ts
-            run_tap_suite "Pion replica-chat through the station's reader lookup: station/test/replica-chat-bounded.test.ts" \
+              node "${NODE_PRELOAD[@]}" --test --test-reporter=tap station/test/replica-transcript.test.ts
+
+            run_tap_suite "Pion replica-chat through the station's reader lookup: station/test/replica-chat-bounded.test.ts" 1 \
               env STILLFAIL_PION_READER="$CHAT_PION_WRAP" \
-              node --test --test-reporter=tap station/test/replica-chat-bounded.test.ts
+              node "${NODE_PRELOAD[@]}" --test --test-reporter=tap station/test/replica-chat-bounded.test.ts
             CHAT_SPAWNS="$(grep -c -- '--builder replica-chat' "$CHAT_LOG" || true)"
             echo "replica-chat-bounded Pion replica-chat spawns: $CHAT_SPAWNS"
             test "${CHAT_SPAWNS:-0}" -ge 5
-            run_tap_suite "Forced Pion suite: station/test/carry-walk-bounded.test.ts" \
+
+            run_tap_suite "Forced Pion suite: station/test/carry-walk-bounded.test.ts" 1 \
               env STILLFAIL_PION_READER="$BIN_PION" \
-              node --test --test-reporter=tap station/test/carry-walk-bounded.test.ts
+              node "${NODE_PRELOAD[@]}" --test --test-reporter=tap station/test/carry-walk-bounded.test.ts
+
+            run_tap_suite "reader-contract-stdio.test.ts" 1 \
+              env STILLFAIL_READER_CANDIDATE="$BIN_PION" \
+              node "${NODE_PRELOAD[@]}" --test --test-reporter=tap station/test/reader-contract-stdio.test.ts
+
+            run_tap_suite "pion/station-host e2e parity and subprocess suites" 1 \
+              env STILLFAIL_PION_READER="$BIN_PION" \
+              node "${NODE_PRELOAD[@]}" --test --test-concurrency=1 --test-reporter=tap \
+              pion/station-host/tests/e2e/builders-readers-subprocess.test.ts \
+              pion/station-host/tests/e2e/conversation-backfill-subprocess.test.ts \
+              pion/station-host/tests/e2e/builders-carry-permit-parity.test.ts \
+              pion/station-host/tests/e2e/builders-readers-parity.test.ts \
+              pion/station-host/tests/e2e/browser-passkey-hook-parity.test.ts \
+              pion/station-host/tests/e2e/builders-reader-cold-parity.test.ts \
+              pion/station-host/tests/e2e/builders-front-serve-parity.test.ts
+
+            run_tap_suite "gate-w7-data-1 forced Pion suites (remaining)" 1 \
+              env STILLFAIL_PION_READER="$BIN_PION" \
+              node "${NODE_PRELOAD[@]}" --test --test-concurrency=1 --test-reporter=tap \
+              station/test/mb-reader-entries.test.ts \
+              station/test/mb-reader-jobs.test.ts \
+              station/test/mb-reader-line-separators.test.ts \
+              station/test/mb-reader-machine.test.ts \
+              station/test/mb-reader-mesh.test.ts \
+              station/test/mb-reader-messages.test.ts \
+              station/test/mb-reader-notices.test.ts \
+              station/test/mb-reader-open-jobs.test.ts \
+              station/test/mb-reader-outflow-chats.test.ts \
+              station/test/mb-idle-programs.test.ts
           ) > "$LOG_DIR/lane-4.log" 2>&1 &
           pid4=$!
 
@@ -1681,7 +1760,7 @@ jobs:
             wait "${lane_pids[$idx]}" || rc=$?
             cat "$LOG_DIR/lane-$lane.log"
             if [ "$rc" -ne 0 ]; then
-              echo "::error::gate-w6-replica lane $lane failed (exit $rc)"
+              echo "::error::gate-data-1-replica lane $lane failed (exit $rc)"
               failed=1
             fi
           done
@@ -1696,219 +1775,33 @@ jobs:
             echo "::warning title=CI duration > 60s::gate-data-1-replica took ${ELAPSED}s (> 60s budget)"
           fi
 
-  gate-workers-sqlite:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    needs: [pion-unit, build-linux]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && needs.pion-unit.result == 'success' && (needs.build-linux.result == 'success' || (needs.build-linux.result == 'skipped' && needs.pion-unit.outputs.run_build_linux != 'true')) && needs.pion-unit.outputs.gate_workers_sqlite == 'true' }}
-    steps:
-      - name: Record job start time
-        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
-
-      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v7
-
-      - uses: ./.github/actions/setup
-
-      - name: Download and verify Linux binaries
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_BUILD_LINUX: ${{ needs.pion-unit.outputs.run_build_linux }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/bins"
-          if [ "$RUN_BUILD_LINUX" = "true" ]; then
-            bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-linux-bins "$RUNNER_TEMP/bins"
-            (cd "$RUNNER_TEMP/bins" && sha256sum -c SHA256SUMS)
-          else
-            reader_dir="$(node scripts/native.ts fetch pion-reader)"
-            test -x "$reader_dir/stillfail-pion"
-            cp "$reader_dir/stillfail-pion" "$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
-          fi
-          chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
-          test -x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
-
-      # (the footprint tests mount a tmpfs in a user namespace, which Ubuntu 24.04's AppArmor keeps from a user's)
-      - run: sudo -n sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0 || true
-
-      - name: Install station dependencies
-        run: pnpm --dir station install --frozen-lockfile --prefer-offline
-
-      - name: Run footprint, memory, and packed gates
-        run: |
-          set -euo pipefail
-          BIN_PION="$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
-
-          STILLFAIL_READER_CANDIDATE="$BIN_PION" node --test station/test/reader-contract-footprint.test.ts
-          STILLFAIL_PION_READER="$BIN_PION" node --test station/test/mb-footprint.test.ts
-
-          STILLFAIL_READER_CANDIDATE="$BIN_PION" node --test station/test/reader-contract-memory.test.ts
-          STILLFAIL_PION_READER="$BIN_PION" node --test station/test/mb-memory-merge.test.ts
-          STILLFAIL_PION_READER="$BIN_PION" node --test station/test/mb-share-skills.test.ts
-
-          STILLFAIL_READER_CANDIDATE="$BIN_PION" node --test station/test/reader-contract-packed.test.ts
-          STILLFAIL_PION_READER="$BIN_PION" node --test station/test/mb-packed.test.ts
-
-      - name: Run Wave 4 SQLite builder contracts and mb-* suites on Pion
-        run: |
-          set -euo pipefail
-          BIN_PION="$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
-
-          STILLFAIL_PION_READER="$BIN_PION" node -e 'import { resolve } from "node:path"; import { readerBinary } from "./station/src/read/mb-reader.ts"; const got = readerBinary(); const want = resolve(process.env.STILLFAIL_PION_READER); if (got !== want) { console.error("readerBinary mismatch:", { got, want }); process.exit(1); }'
-
-          STILLFAIL_READER_CANDIDATE="$BIN_PION" node --test station/test/reader-contract-builders.test.ts
-
-          STILLFAIL_PION_READER="$BIN_PION" node --test \
-            station/test/mb-archive-marks.test.ts \
-            station/test/mb-session-bindings.test.ts \
-            station/test/mb-session-counts.test.ts \
-            station/test/mb-signin-save.test.ts \
-            station/test/mb-post-blocks.test.ts \
-            station/test/mb-usage-retire.test.ts \
-            station/test/mb-widget-sources.test.ts \
-            station/test/mb-card-posts.test.ts \
-            station/test/mb-lookups.test.ts \
-            station/test/mb-session-up-jobs.test.ts \
-            station/test/mb-outflow-chats.test.ts \
-            station/test/mb-search-scope.test.ts \
-            station/test/mb-session-list.test.ts \
-            station/test/mb-archive-last.test.ts \
-            station/test/mb-page-letters.test.ts \
-            station/test/autoarchive-last-bounded.test.ts
-
-      - name: Run Wave 5 foundation, vault-uses, and MB Permit regression suites
-        run: |
-          set -euo pipefail
-          BIN_PION="$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
-
-          STILLFAIL_PION_READER="$BIN_PION" node --test \
-            station/test/mb-turn-counts.test.ts \
-            station/test/mb-said.test.ts \
-            station/test/mb-cc-index.test.ts \
-            station/test/mb-usage-check.test.ts \
-            station/test/mb-vault-uses.test.ts \
-            station/test/vault-use-ambiguity.test.ts \
-            station/test/mb-legacy.test.ts \
-            station/test/mb-legacy-ids.test.ts \
-            station/test/mb-legacy-rest.test.ts \
-            station/test/mb-process-jobs.test.ts \
-            station/test/mb-sandbox-names.test.ts \
-            station/test/mb-session-backfill.test.ts \
-            station/test/mb-recent-chat.test.ts
-
-      - name: Run Wave 6 usage-counter and cold-start/hot-reload selection gates
-        run: |
-          set -euo pipefail
-          BIN_PION="$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
-
-          check_tap_strict() {
-            local label="$1"
-            local out="$2"
-            printf '%s\n' "$out"
-            local tests_n pass_n
-            tests_n="$(printf '%s\n' "$out" | sed -n 's/^# tests \([0-9][0-9]*\)$/\1/p' | tail -n 1)"
-            pass_n="$(printf '%s\n' "$out" | sed -n 's/^# pass \([0-9][0-9]*\)$/\1/p' | tail -n 1)"
-            if ! grep -qE '^[1-9][0-9]*$' <<<"$tests_n"; then
-              echo "FAIL: $label reported invalid test count '$tests_n'" >&2
-              exit 1
-            fi
-            if [ "$pass_n" != "$tests_n" ]; then
-              echo "FAIL: $label pass ($pass_n) != tests ($tests_n)" >&2
-              exit 1
-            fi
-            grep -qE '^# fail 0$' <<<"$out"
-            grep -qE '^# skipped 0$' <<<"$out"
-          }
-
-          MB_USAGE_OUT="$(STILLFAIL_PION_READER="$BIN_PION" \
-            node --test --test-reporter=tap station/test/mb-usage-counter.test.ts)"
-          check_tap_strict "mb-usage-counter.test.ts" "$MB_USAGE_OUT"
-
-          TIMING_OUT="$(STILLFAIL_PION_READER="$BIN_PION" \
-            node --test --test-reporter=tap station/test/usage-timing-bounded.test.ts)"
-          check_tap_strict "usage-timing-bounded.test.ts" "$TIMING_OUT"
-
-          # Deterministic subset of usage-counter.test.ts: exclude the local-snapshot test via --test-skip-pattern
-          # (in Node 24.x, excluded tests are not counted in `# skipped`, enforcing strict `# skipped 0`).
-          USAGE_OUT="$(STILLFAIL_PION_READER="$BIN_PION" \
-            node --test --test-reporter=tap --test-skip-pattern="^on a real station's copy" station/test/usage-counter.test.ts)"
-          check_tap_strict "usage-counter.test.ts" "$USAGE_OUT"
-          grep -qE '^# tests 46$' <<<"$USAGE_OUT"
-          grep -qE '^# pass 46$' <<<"$USAGE_OUT"
-
-      - name: Run Wave 8 W8-F foundation gate (sessions contracts strict TAP)
-        run: |
-          set -euo pipefail
-          BIN_PION="$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
-
-          VER_OUT="$("$BIN_PION" --version)"
-          printf '%s\n' "$VER_OUT"
-          MODES_CSV="$(printf '%s\n' "$VER_OUT" | sed -n 's/.*modes:\([^[:space:]]*\).*/\1/p')"
-          test -n "$MODES_CSV" || { echo "FAIL: empty MODES_CSV in $VER_OUT" >&2; exit 1; }
-          printf ',%s,\n' "$MODES_CSV" | grep -Fq ",sessions," || { echo "FAIL: missing exact mode sessions in $MODES_CSV" >&2; exit 1; }
-
-          check_tap_strict() {
-            local label="$1"
-            local out="$2"
-            printf '%s\n' "$out"
-            local t_count p_count
-            t_count="$(printf '%s\n' "$out" | sed -n 's/^# tests \([0-9][0-9]*\)$/\1/p' | tail -n 1)"
-            p_count="$(printf '%s\n' "$out" | sed -n 's/^# pass \([0-9][0-9]*\)$/\1/p' | tail -n 1)"
-            if ! test -n "$t_count" || ! test "$t_count" -ge 1 || ! test "$p_count" = "$t_count"; then
-              echo "FAIL: $label invalid TAP counts tests='$t_count' pass='$p_count'" >&2
-              exit 1
-            fi
-            grep -qE '^# fail 0$' <<<"$out"
-            grep -qE '^# cancelled 0$' <<<"$out"
-            grep -qE '^# skipped 0$' <<<"$out"
-            grep -qE '^# todo 0$' <<<"$out"
-          }
-
-          if ! OUT="$(STILLFAIL_PION_READER="$BIN_PION" \
-            node --test --test-reporter=tap \
-            station/test/mb-reader-contracts.test.ts 2>&1)"; then
-            printf '%s\n' "$OUT"
-            exit 1
-          fi
-          check_tap_strict "gate-w8-foundation suites" "$OUT"
-
-      - name: Warn if job exceeded 60s budget
-        if: always()
-        run: |
-          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
-          echo "Job elapsed: ${ELAPSED}s"
-          if [ "$ELAPSED" -gt 60 ]; then
-            echo "::warning title=CI duration > 60s::gate-workers-sqlite took ${ELAPSED}s (> 60s budget)"
-          fi
-
   gate-w8-sessions-1:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     needs: [pion-unit, build-linux, gate-natives]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && needs.pion-unit.result == 'success' && (needs.build-linux.result == 'success' || (needs.build-linux.result == 'skipped' && needs.pion-unit.outputs.run_build_linux != 'true')) && contains(fromJSON('["success","skipped"]'), needs.gate-natives.result) && needs.pion-unit.outputs.gate_w8_sessions_1 == 'true' }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && needs.pion-unit.result == 'success' && (needs.build-linux.result == 'success' || (needs.build-linux.result == 'skipped' && needs.pion-unit.outputs.run_build_linux != 'true')) && (needs.gate-natives.result == 'success' || (needs.gate-natives.result == 'skipped' && needs.pion-unit.outputs.gate_natives_matrix == '{"include":[]}')) && needs.pion-unit.outputs.gate_w8_sessions_1 == 'true' }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *station-gate-paths
 
       - uses: ./.github/actions/setup
+        with: { allow-preinstalled-node: 'true' }
 
       - name: Restore Linux gate natives
         env:
           GH_TOKEN: ${{ github.token }}
-          NEED_MESH: ${{ needs.pion-unit.outputs.gate_natives_mesh }}
           NEED_OTHER: ${{ needs.pion-unit.outputs.gate_natives_other }}
         run: |
           set -euo pipefail
           inbox="$RUNNER_TEMP/natives"
           mkdir -p "$inbox"
           echo "STILLFAIL_NATIVE_INBOX=$inbox" >> "$GITHUB_ENV"
-          if [ "$NEED_MESH" = "true" ]; then
-            bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-gate-natives-mesh "$RUNNER_TEMP/gate-natives-mesh"
-            find "$RUNNER_TEMP/gate-natives-mesh" -maxdepth 1 -type f -name '*.tar.gz' -exec mv {} "$inbox"/ \;
-          fi
           if [ "$NEED_OTHER" = "true" ]; then
             bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-gate-natives-other "$RUNNER_TEMP/gate-natives-other"
             find "$RUNNER_TEMP/gate-natives-other" -maxdepth 1 -type f -name '*.tar.gz' -exec mv {} "$inbox"/ \;
@@ -1940,6 +1833,38 @@ jobs:
           BIN_PION="$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
           pnpm --dir station install --frozen-lockfile --prefer-offline
 
+          # Use /dev/shm tmpfs for SQLite scratch + shared store-template.ts cache when available (>= 1 GiB free, executable).
+          SHM_TMP=""
+          if [ -d /dev/shm ] && [ -w /dev/shm ] && [ "$(df -Pk /dev/shm 2>/dev/null | awk 'NR == 2 { print $4 }')" -ge 1048576 ] 2>/dev/null; then
+            cand="$(mktemp -d /dev/shm/ci-w8s1-XXXXXX 2>/dev/null || true)"
+            if [ -n "$cand" ] && cp /bin/true "$cand/exec-probe" 2>/dev/null && "$cand/exec-probe" 2>/dev/null; then
+              rm -f "$cand/exec-probe" 2>/dev/null || true
+              SHM_TMP="$cand"
+            elif [ -n "$cand" ]; then
+              rm -rf "$cand" 2>/dev/null || true
+            fi
+          fi
+          cleanup_tmp() {
+            [ -n "$SHM_TMP" ] && rm -rf "$SHM_TMP" 2>/dev/null || true
+          }
+          trap cleanup_tmp EXIT
+          if [ -n "$SHM_TMP" ]; then
+            export TMPDIR="$SHM_TMP"
+            export STILLFAIL_TEST_TMP="$SHM_TMP"
+            export NODE_COMPILE_CACHE="$SHM_TMP/node-compile-cache"
+          else
+            export NODE_COMPILE_CACHE="$RUNNER_TEMP/node-compile-cache"
+          fi
+
+          LOG_DIR="$RUNNER_TEMP/w8-sessions-1-logs"
+          rm -rf "$LOG_DIR"
+          mkdir -p "$LOG_DIR"
+
+          node scripts/native.ts run mesh runner archive-rs -- bash -s "$BIN_PION" "$LOG_DIR" <<'EOF'
+          set -euo pipefail
+          BIN_PION="$1"
+          LOG_DIR="$2"
+
           check_tap_strict() {
             local label="$1"
             local out="$2"
@@ -1957,30 +1882,83 @@ jobs:
             grep -qE '^# todo 0$' <<<"$out"
           }
 
-          if ! OUT="$(node scripts/native.ts run mesh runner archive-rs -- env \
-            STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_PION_SESSIONS=1 \
-            node --import ./station/test/setup-env.mjs --test --test-reporter=tap \
-            station/test/hub-e2e.test.ts \
-            station/test/hub-codex-bad-request.test.ts \
-            station/test/open-stuck.test.ts \
-            station/test/fb39-warm-auth-concurrency.test.ts \
-            station/test/fb44-auth-failover.test.ts \
-            station/test/fb66-tools-unreachable.test.ts \
-            station/test/waiting-progress.test.ts \
-            station/test/actor-afresh-source.test.ts \
-            station/test/actor-card-state-reader.test.ts \
-            station/test/handover-undeclared-end.test.ts \
-            station/test/chat-handover.test.ts \
-            station/test/chat-handover-back.test.ts \
-            station/test/chat-handover-flush.test.ts \
-            station/test/chat-handover-moves.test.ts \
-            station/test/chat-handover-steps.test.ts \
-            station/test/chat-handover-told.test.ts \
-            station/test/chat-handover-usage.test.ts 2>&1)"; then
-            printf '%s\n' "$OUT"
-            exit 1
-          fi
-          check_tap_strict "gate-w8-sessions-1 suites" "$OUT"
+          run_tap_suite() {
+            local header="$1"
+            shift
+            echo "=== $header ==="
+            local out
+            if ! out="$("$@" 2>&1)"; then
+              printf '%s\n' "$out"
+              return 1
+            fi
+            check_tap_strict "$header" "$out"
+          }
+
+          NODE_PRELOAD=(--import ./station/test/setup-env.mjs)
+
+          (
+            set -euo pipefail
+            run_tap_suite "gate-w8-sessions-1 lane 1" \
+              env STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_PION_SESSIONS=1 \
+              node "${NODE_PRELOAD[@]}" --test --test-concurrency=1 --test-reporter=tap \
+              station/test/chat-handover-moves.test.ts \
+              station/test/handover-undeclared-end.test.ts \
+              station/test/fb39-warm-auth-concurrency.test.ts \
+              station/test/actor-afresh-source.test.ts
+          ) > "$LOG_DIR/lane-1.log" 2>&1 &
+          pid1=$!
+
+          (
+            set -euo pipefail
+            run_tap_suite "gate-w8-sessions-1 lane 2" \
+              env STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_PION_SESSIONS=1 \
+              node "${NODE_PRELOAD[@]}" --test --test-concurrency=1 --test-reporter=tap \
+              station/test/chat-handover-back.test.ts \
+              station/test/open-stuck.test.ts \
+              station/test/waiting-progress.test.ts \
+              station/test/fb44-auth-failover.test.ts \
+              station/test/actor-card-state-reader.test.ts
+          ) > "$LOG_DIR/lane-2.log" 2>&1 &
+          pid2=$!
+
+          (
+            set -euo pipefail
+            run_tap_suite "gate-w8-sessions-1 lane 3" \
+              env STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_PION_SESSIONS=1 \
+              node "${NODE_PRELOAD[@]}" --test --test-concurrency=1 --test-reporter=tap \
+              station/test/chat-handover.test.ts \
+              station/test/chat-handover-told.test.ts \
+              station/test/hub-codex-bad-request.test.ts \
+              station/test/fb66-tools-unreachable.test.ts
+          ) > "$LOG_DIR/lane-3.log" 2>&1 &
+          pid3=$!
+
+          (
+            set -euo pipefail
+            run_tap_suite "gate-w8-sessions-1 lane 4" \
+              env STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_PION_SESSIONS=1 \
+              node "${NODE_PRELOAD[@]}" --test --test-concurrency=1 --test-reporter=tap \
+              station/test/chat-handover-steps.test.ts \
+              station/test/hub-e2e.test.ts \
+              station/test/chat-handover-flush.test.ts \
+              station/test/chat-handover-usage.test.ts
+          ) > "$LOG_DIR/lane-4.log" 2>&1 &
+          pid4=$!
+
+          failed=0
+          lane_pids=("$pid1" "$pid2" "$pid3" "$pid4")
+          for idx in 0 1 2 3; do
+            lane=$((idx + 1))
+            rc=0
+            wait "${lane_pids[$idx]}" || rc=$?
+            cat "$LOG_DIR/lane-$lane.log"
+            if [ "$rc" -ne 0 ]; then
+              echo "::error::gate-w8-sessions-1 lane $lane failed (exit $rc)"
+              failed=1
+            fi
+          done
+          test "$failed" -eq 0
+          EOF
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1995,30 +1973,29 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     needs: [pion-unit, build-linux, gate-natives]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && needs.pion-unit.result == 'success' && (needs.build-linux.result == 'success' || (needs.build-linux.result == 'skipped' && needs.pion-unit.outputs.run_build_linux != 'true')) && contains(fromJSON('["success","skipped"]'), needs.gate-natives.result) && needs.pion-unit.outputs.gate_w7_w8_sessions == 'true' }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && needs.pion-unit.result == 'success' && (needs.build-linux.result == 'success' || (needs.build-linux.result == 'skipped' && needs.pion-unit.outputs.run_build_linux != 'true')) && (needs.gate-natives.result == 'success' || (needs.gate-natives.result == 'skipped' && needs.pion-unit.outputs.gate_natives_matrix == '{"include":[]}')) && needs.pion-unit.outputs.gate_w7_w8_sessions == 'true' }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *station-gate-paths
 
       - uses: ./.github/actions/setup
+        with: { allow-preinstalled-node: 'true' }
 
       - name: Restore Linux gate natives
         env:
           GH_TOKEN: ${{ github.token }}
-          NEED_MESH: ${{ needs.pion-unit.outputs.gate_natives_mesh }}
           NEED_OTHER: ${{ needs.pion-unit.outputs.gate_natives_other }}
         run: |
           set -euo pipefail
           inbox="$RUNNER_TEMP/natives"
           mkdir -p "$inbox"
           echo "STILLFAIL_NATIVE_INBOX=$inbox" >> "$GITHUB_ENV"
-          if [ "$NEED_MESH" = "true" ]; then
-            bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-gate-natives-mesh "$RUNNER_TEMP/gate-natives-mesh"
-            find "$RUNNER_TEMP/gate-natives-mesh" -maxdepth 1 -type f -name '*.tar.gz' -exec mv {} "$inbox"/ \;
-          fi
           if [ "$NEED_OTHER" = "true" ]; then
             bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-gate-natives-other "$RUNNER_TEMP/gate-natives-other"
             find "$RUNNER_TEMP/gate-natives-other" -maxdepth 1 -type f -name '*.tar.gz' -exec mv {} "$inbox"/ \;
@@ -2045,7 +2022,7 @@ jobs:
       - name: Install station dependencies
         run: pnpm --dir station install --frozen-lockfile --prefer-offline
 
-      - name: Run Wave 7 serve gate (W7-G serve mode + served-programs strict TAP)
+      - name: Run Wave 7 serve and Wave 8 sessions-2/sessions-3 gates under forced Pion
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -2057,38 +2034,37 @@ jobs:
           MODES_CSV="$(printf '%s\n' "$VER_OUT" | sed -n 's/.*modes:\([^[:space:]]*\).*/\1/p')"
           printf ',%s,\n' "$MODES_CSV" | grep -Fq ",serve," || { echo "FAIL: missing exact mode serve in $MODES_CSV" >&2; exit 1; }
 
-          check_tap_strict() {
-            local label="$1"
-            local out="$2"
-            printf '%s\n' "$out"
-            local t_count p_count
-            t_count="$(printf '%s\n' "$out" | sed -n 's/^# tests \([0-9][0-9]*\)$/\1/p' | tail -n 1)"
-            p_count="$(printf '%s\n' "$out" | sed -n 's/^# pass \([0-9][0-9]*\)$/\1/p' | tail -n 1)"
-            if ! test -n "$t_count" || ! test "$t_count" -ge 1 || ! test "$p_count" = "$t_count"; then
-              echo "FAIL: $label invalid TAP counts tests='$t_count' pass='$p_count'" >&2
-              exit 1
+          # Use /dev/shm tmpfs for SQLite scratch + shared store-template.ts cache when available (>= 1 GiB free, executable).
+          SHM_TMP=""
+          if [ -d /dev/shm ] && [ -w /dev/shm ] && [ "$(df -Pk /dev/shm 2>/dev/null | awk 'NR == 2 { print $4 }')" -ge 1048576 ] 2>/dev/null; then
+            cand="$(mktemp -d /dev/shm/ci-w78s-XXXXXX 2>/dev/null || true)"
+            if [ -n "$cand" ] && cp /bin/true "$cand/exec-probe" 2>/dev/null && "$cand/exec-probe" 2>/dev/null; then
+              rm -f "$cand/exec-probe" 2>/dev/null || true
+              SHM_TMP="$cand"
+            elif [ -n "$cand" ]; then
+              rm -rf "$cand" 2>/dev/null || true
             fi
-            grep -qE '^# fail 0$' <<<"$out"
-            grep -qE '^# cancelled 0$' <<<"$out"
-            grep -qE '^# skipped 0$' <<<"$out"
-            grep -qE '^# todo 0$' <<<"$out"
-          }
-
-          if ! OUT="$(node scripts/native.ts run mesh -- env \
-            STILLFAIL_PION_READER="$BIN_PION" \
-            node --test --test-reporter=tap \
-            station/test/served-programs.test.ts 2>&1)"; then
-            printf '%s\n' "$OUT"
-            exit 1
           fi
-          check_tap_strict "gate-w7-serve suites" "$OUT"
+          cleanup_tmp() {
+            [ -n "$SHM_TMP" ] && rm -rf "$SHM_TMP" 2>/dev/null || true
+          }
+          trap cleanup_tmp EXIT
+          if [ -n "$SHM_TMP" ]; then
+            export TMPDIR="$SHM_TMP"
+            export STILLFAIL_TEST_TMP="$SHM_TMP"
+            export NODE_COMPILE_CACHE="$SHM_TMP/node-compile-cache"
+          else
+            export NODE_COMPILE_CACHE="$RUNNER_TEMP/node-compile-cache"
+          fi
 
-      - name: Run Wave 8 sessions-2 gate (6 runtimes + agents + zero-spawn)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
+          LOG_DIR="$RUNNER_TEMP/w7-w8-sessions-logs"
+          rm -rf "$LOG_DIR"
+          mkdir -p "$LOG_DIR"
+
+          node scripts/native.ts run mesh runner archive-rs cli -- bash -s "$BIN_PION" "$LOG_DIR" <<'EOF'
           set -euo pipefail
-          BIN_PION="$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
+          BIN_PION="$1"
+          LOG_DIR="$2"
 
           check_tap_strict() {
             local label="$1"
@@ -2107,78 +2083,104 @@ jobs:
             grep -qE '^# todo 0$' <<<"$out"
           }
 
-          if ! OUT="$(node scripts/native.ts run mesh runner archive-rs -- env \
-            STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_PION_SESSIONS=1 \
-            node --import ./station/test/setup-env.mjs --test --test-reporter=tap \
-            station/test/claude.test.ts \
-            station/test/codex.test.ts \
-            station/test/cursor.test.ts \
-            station/test/dsh.test.ts \
-            station/test/pi.test.ts \
-            station/test/mb-acp.test.ts \
-            station/test/mb-cursor.test.ts \
-            station/test/mb-dsh.test.ts \
-            station/test/mb-agents-end.test.ts \
-            station/test/mb-agents-leave.test.ts \
-            station/test/mb-agents-closed.test.ts \
-            station/test/settle.test.ts \
-            station/test/mb-active-jobs.test.ts \
-            station/test/live-locate-hints.test.ts \
-            station/test/remote-run-bounded.test.ts \
-            station/test/remote-task-workspace.test.ts \
-            station/test/remote-run-index.test.ts \
-            pion/station-host/tests/e2e/mb-runtime-timeline-golden-parity.test.ts 2>&1)"; then
-            printf '%s\n' "$OUT"
-            exit 1
-          fi
-          check_tap_strict "gate-w8-sessions-2 suites" "$OUT"
-
-      - name: Run Wave 8 sessions-3 gate (#live + #jobs + #remote + dirsync under forced Pion --sessions)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          BIN_PION="$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
-
-          check_tap_strict() {
-            local label="$1"
-            local out="$2"
-            printf '%s\n' "$out"
-            local t_count p_count
-            t_count="$(printf '%s\n' "$out" | sed -n 's/^# tests \([0-9][0-9]*\)$/\1/p' | tail -n 1)"
-            p_count="$(printf '%s\n' "$out" | sed -n 's/^# pass \([0-9][0-9]*\)$/\1/p' | tail -n 1)"
-            if ! test -n "$t_count" || ! test "$t_count" -ge 1 || ! test "$p_count" = "$t_count"; then
-              echo "FAIL: $label invalid TAP counts tests='$t_count' pass='$p_count'" >&2
-              exit 1
+          run_tap_suite() {
+            local header="$1"
+            shift
+            echo "=== $header ==="
+            local out
+            if ! out="$("$@" 2>&1)"; then
+              printf '%s\n' "$out"
+              return 1
             fi
-            grep -qE '^# fail 0$' <<<"$out"
-            grep -qE '^# cancelled 0$' <<<"$out"
-            grep -qE '^# skipped 0$' <<<"$out"
-            grep -qE '^# todo 0$' <<<"$out"
+            check_tap_strict "$header" "$out"
           }
 
-          if ! OUT="$(node scripts/native.ts run mesh runner archive-rs cli -- env \
-            STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_PION_SESSIONS=1 \
-            node --import ./station/test/setup-env.mjs --test --test-reporter=tap \
-            station/test/live-follow-order.test.ts \
-            station/test/live-follow-bounded.test.ts \
-            station/test/live-locate-bounded.test.ts \
-            station/test/live-locate-lifecycle.test.ts \
-            station/test/dirsync.test.ts \
-            station/test/mb-dirsync.test.ts \
-            station/test/remote.test.ts \
-            station/test/remote-budget.test.ts \
-            station/test/remote-queue-bounded.test.ts \
-            station/test/remote-task-list-bounded.test.ts \
-            station/test/jobs.test.ts \
-            station/test/jobs-logs.test.ts \
-            station/test/jobs-main-thread.test.ts \
-            station/test/jobs-tools.test.ts \
-            pion/station-host/tests/e2e/mb-dirsync-parity.test.ts 2>&1)"; then
-            printf '%s\n' "$OUT"
-            exit 1
-          fi
-          check_tap_strict "gate-w8-sessions-3 suites" "$OUT"
+          NODE_PRELOAD=(--import ./station/test/setup-env.mjs)
+
+          (
+            set -euo pipefail
+            run_tap_suite "gate-w7-w8-sessions lane 1" \
+              env STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_PION_SESSIONS=1 \
+              node "${NODE_PRELOAD[@]}" --test --test-concurrency=1 --test-reporter=tap \
+              pion/station-host/tests/e2e/mb-runtime-timeline-golden-parity.test.ts \
+              station/test/mb-dirsync.test.ts \
+              station/test/mb-agents-end.test.ts \
+              station/test/mb-agents-leave.test.ts \
+              station/test/mb-agents-closed.test.ts \
+              station/test/mb-active-jobs.test.ts \
+              station/test/live-locate-hints.test.ts \
+              station/test/mb-cursor.test.ts \
+              station/test/mb-dsh.test.ts
+          ) > "$LOG_DIR/lane-1.log" 2>&1 &
+          pid1=$!
+
+          (
+            set -euo pipefail
+            run_tap_suite "gate-w7-w8-sessions lane 2" \
+              env STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_PION_SESSIONS=1 \
+              node "${NODE_PRELOAD[@]}" --test --test-concurrency=1 --test-reporter=tap \
+              station/test/dirsync.test.ts \
+              station/test/remote.test.ts \
+              station/test/remote-budget.test.ts \
+              station/test/remote-queue-bounded.test.ts \
+              station/test/remote-task-list-bounded.test.ts \
+              station/test/remote-run-bounded.test.ts
+          ) > "$LOG_DIR/lane-2.log" 2>&1 &
+          pid2=$!
+
+          (
+            set -euo pipefail
+            run_tap_suite "gate-w7-w8-sessions lane 3" \
+              env STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_PION_SESSIONS=1 \
+              node "${NODE_PRELOAD[@]}" --test --test-concurrency=1 --test-reporter=tap \
+              station/test/codex.test.ts \
+              station/test/jobs-logs.test.ts \
+              station/test/jobs.test.ts \
+              station/test/jobs-main-thread.test.ts \
+              station/test/jobs-tools.test.ts \
+              station/test/claude.test.ts \
+              station/test/settle.test.ts \
+              station/test/mb-acp.test.ts
+          ) > "$LOG_DIR/lane-3.log" 2>&1 &
+          pid3=$!
+
+          (
+            set -euo pipefail
+            run_tap_suite "gate-w7-serve suites" \
+              env STILLFAIL_PION_READER="$BIN_PION" \
+              node "${NODE_PRELOAD[@]}" --test --test-reporter=tap \
+              station/test/served-programs.test.ts
+
+            run_tap_suite "gate-w7-w8-sessions lane 4" \
+              env STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_PION_SESSIONS=1 \
+              node "${NODE_PRELOAD[@]}" --test --test-concurrency=1 --test-reporter=tap \
+              pion/station-host/tests/e2e/mb-dirsync-parity.test.ts \
+              station/test/dsh.test.ts \
+              station/test/cursor.test.ts \
+              station/test/pi.test.ts \
+              station/test/remote-run-index.test.ts \
+              station/test/remote-task-workspace.test.ts \
+              station/test/live-follow-order.test.ts \
+              station/test/live-follow-bounded.test.ts \
+              station/test/live-locate-bounded.test.ts \
+              station/test/live-locate-lifecycle.test.ts
+          ) > "$LOG_DIR/lane-4.log" 2>&1 &
+          pid4=$!
+
+          failed=0
+          lane_pids=("$pid1" "$pid2" "$pid3" "$pid4")
+          for idx in 0 1 2 3; do
+            lane=$((idx + 1))
+            rc=0
+            wait "${lane_pids[$idx]}" || rc=$?
+            cat "$LOG_DIR/lane-$lane.log"
+            if [ "$rc" -ne 0 ]; then
+              echo "::error::gate-w7-w8-sessions lane $lane failed (exit $rc)"
+              failed=1
+            fi
+          done
+          test "$failed" -eq 0
+          EOF
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -2187,4 +2189,94 @@ jobs:
           echo "Job elapsed: ${ELAPSED}s"
           if [ "$ELAPSED" -gt 60 ]; then
             echo "::warning title=CI duration > 60s::gate-w7-w8-sessions took ${ELAPSED}s (> 60s budget)"
+          fi
+
+  pion-station-gate:
+    needs:
+      - pion-unit
+      - wait-shell
+      - gate-natives
+      - build-linux
+      - gate-data-2-workers-sqlite
+      - gate-data-1-replica
+      - gate-w8-sessions-1
+      - gate-w7-w8-sessions
+    if: ${{ always() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Check pion-station job results
+        env:
+          RES_PION_UNIT: ${{ needs.pion-unit.result }}
+          RES_WAIT_SHELL: ${{ needs.wait-shell.result }}
+          RES_GATE_NATIVES: ${{ needs.gate-natives.result }}
+          RES_BUILD_LINUX: ${{ needs.build-linux.result }}
+          RES_GATE_DATA_2_WORKERS_SQLITE: ${{ needs.gate-data-2-workers-sqlite.result }}
+          RES_GATE_DATA_1_REPLICA: ${{ needs.gate-data-1-replica.result }}
+          RES_GATE_W8_SESSIONS_1: ${{ needs.gate-w8-sessions-1.result }}
+          RES_GATE_W7_W8_SESSIONS: ${{ needs.gate-w7-w8-sessions.result }}
+          PLAN_GATE_NATIVES: ${{ needs.pion-unit.outputs.gate_natives_matrix != '{"include":[]}' }}
+          PLAN_BUILD_LINUX: ${{ needs.pion-unit.outputs.run_build_linux }}
+          PLAN_GATE_DATA_2_WORKERS_SQLITE: ${{ needs.pion-unit.outputs.gate_data_2_workers_sqlite }}
+          PLAN_GATE_DATA_1_REPLICA: ${{ needs.pion-unit.outputs.gate_data_1_replica }}
+          PLAN_GATE_W8_SESSIONS_1: ${{ needs.pion-unit.outputs.gate_w8_sessions_1 }}
+          PLAN_GATE_W7_W8_SESSIONS: ${{ needs.pion-unit.outputs.gate_w7_w8_sessions }}
+        run: |
+          set -euo pipefail
+          bad=0
+          echo "pion-unit: $RES_PION_UNIT"
+          if [ "$RES_PION_UNIT" != "success" ]; then
+            echo "::error::pion-unit ended with $RES_PION_UNIT"
+            bad=1
+          fi
+          for pair in \
+            "wait-shell:$RES_WAIT_SHELL" \
+            "gate-natives:$RES_GATE_NATIVES" \
+            "build-linux:$RES_BUILD_LINUX" \
+            "gate-data-2-workers-sqlite:$RES_GATE_DATA_2_WORKERS_SQLITE" \
+            "gate-data-1-replica:$RES_GATE_DATA_1_REPLICA" \
+            "gate-w8-sessions-1:$RES_GATE_W8_SESSIONS_1" \
+            "gate-w7-w8-sessions:$RES_GATE_W7_W8_SESSIONS"; do
+            job="${pair%%:*}"
+            res="${pair#*:}"
+            echo "$job: $res"
+            if [ "$res" != "success" ] && [ "$res" != "skipped" ]; then
+              echo "::error::$job ended with $res"
+              bad=1
+            fi
+          done
+          if [ "$PLAN_BUILD_LINUX" = "true" ] && [ "$RES_BUILD_LINUX" != "success" ]; then
+            echo "::error::build-linux was planned (run_build_linux=true) but ended with $RES_BUILD_LINUX"
+            bad=1
+          fi
+          if [ "$PLAN_GATE_NATIVES" = "true" ] && [ "$RES_GATE_NATIVES" != "success" ]; then
+            echo "::error::gate-natives was planned but ended with $RES_GATE_NATIVES"
+            bad=1
+          fi
+          for planned_pair in \
+            "gate-data-2-workers-sqlite:$PLAN_GATE_DATA_2_WORKERS_SQLITE:$RES_GATE_DATA_2_WORKERS_SQLITE" \
+            "gate-data-1-replica:$PLAN_GATE_DATA_1_REPLICA:$RES_GATE_DATA_1_REPLICA" \
+            "gate-w8-sessions-1:$PLAN_GATE_W8_SESSIONS_1:$RES_GATE_W8_SESSIONS_1" \
+            "gate-w7-w8-sessions:$PLAN_GATE_W7_W8_SESSIONS:$RES_GATE_W7_W8_SESSIONS"; do
+            job="${planned_pair%%:*}"
+            rest="${planned_pair#*:}"
+            planned="${rest%%:*}"
+            res="${rest#*:}"
+            if [ "$planned" = "true" ] && [ "$res" != "success" ]; then
+              echo "::error::$job was planned but ended with $res"
+              bad=1
+            fi
+          done
+          exit "$bad"
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::pion-station-gate took ${ELAPSED}s (> 60s budget)"
           fi

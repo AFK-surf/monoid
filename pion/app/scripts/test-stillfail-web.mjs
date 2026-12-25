@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // End-to-end check of the pure-Pion web bundle (`sh pion/app/scripts/build-stillfail.sh web`): the real
 // `stillfail_web.wasm` instantiated with Invar's `pion_wasm_rt_web.mjs` + `pion_host_bridge.mjs` and this app's
-// `pion_mbcore_bridge.mjs` (through `stillfail_web.mjs`), over an in-memory `globalThis.__mbhost` (host.js's message
-// queue as it is) and `globalThis.__mbcore` (web/src/mbui/core.ts's surface).
+// `pion_mbcore_bridge.mjs` and pion-native's `pion_gpu_webgl2.mjs` (through `stillfail_web.mjs`), over an in-memory `globalThis.__mbhost` (host.js's message
+// queue as it is) and `globalThis.__mbcore` (web/src/app/core.ts's surface).
 //
 // Usage: node pion/app/scripts/test-stillfail-web.mjs [bundle_dir]   (default pion/app/out/web)
 import { readFileSync } from "node:fs";
@@ -26,6 +26,7 @@ const host = {
   runs: [],
   presents: 0,
   frameRequests: 0,
+  stops: 0,
   faces: [],
   logs: [],
   frame: null,
@@ -114,6 +115,9 @@ const H = {
   present() {
     host.presents++;
   },
+  stop() {
+    host.stops++;
+  },
   faceAddAsync(face) {
     host.faces.push({ face, bytes: null });
     return true;
@@ -133,7 +137,7 @@ globalThis.__mbhost = new Proxy(H, {
   },
 });
 
-// ---- the page's core (web/src/mbui/core.ts's __mbcore), answering through the host's queue on "core" ----
+// ---- the page's core (web/src/app/core.ts's __mbcore), answering through the host's queue on "core" ----
 const core = { starts: [], sends: [], stops: 0, signIns: [] };
 const pageCore = {
   start(dataDir, cloud, beta) {
@@ -161,7 +165,7 @@ const drawFrames = async (n) => {
   }
 };
 const resetHost = () => {
-  Object.assign(host, { runs: [], presents: 0, frameRequests: 0, faces: [], frame: null, outside: null });
+  Object.assign(host, { runs: [], presents: 0, frameRequests: 0, stops: 0, faces: [], frame: null, outside: null });
   posted.length = 0;
   postTaken = [];
   postCur = null;
@@ -191,6 +195,7 @@ globalThis.sessionStorage = {
 // ---- 1. the module's imports: all resolved, no native core's ----
 const { createPionRuntime } = await import(pathToFileURL(join(bundle, "pion_wasm_rt_web.mjs")).href);
 const { attachHostBridge } = await import(pathToFileURL(join(bundle, "pion_host_bridge.mjs")).href);
+const { attachGpuBridge } = await import(pathToFileURL(join(bundle, "pion_gpu_webgl2.mjs")).href);
 const { attachMbcoreBridge, tabWorkspaceRead, tabWorkspaceWrite, tabWorkspaceForgetStale, TAB_WORKSPACE_KEY, TAB_WORKSPACE_LINK_KEY } = await import(
   pathToFileURL(join(bundle, "pion_mbcore_bridge.mjs")).href
 );
@@ -198,6 +203,7 @@ const { attachMbcoreBridge, tabWorkspaceRead, tabWorkspaceWrite, tabWorkspaceFor
   const rt = createPionRuntime({});
   attachHostBridge(rt);
   attachMbcoreBridge(rt);
+  attachGpuBridge(rt);
   const imports = WebAssembly.Module.imports(new WebAssembly.Module(wasmBytes));
   const unresolved = imports.filter((i) => i.kind === "function" && typeof rt.imports[i.module]?.[i.name] !== "function");
   const native = imports.filter((i) => i.name.startsWith("pion_mbc_"));
@@ -208,8 +214,10 @@ const { attachMbcoreBridge, tabWorkspaceRead, tabWorkspaceWrite, tabWorkspaceFor
   check(coreImports.length === 13, "all 13 mb_core_web_*/mb_stillfail_web_* imports present");
   check(
     ["mb_stillfail_web_tab_workspace", "mb_stillfail_web_tab_workspace_set", "mb_stillfail_web_tab_workspace_forget_stale"].every((n) => coreImports.some((i) => i.name === n)),
-    "the tab's workspace imports (mb_stillfail_web_tab_workspace, _set, _forget_stale) present",
+    "the tab's workspace imports present",
   );
+  const gpuImports = imports.filter((i) => i.name.startsWith("pion_gpu_"));
+  check(gpuImports.length > 0, `the recap's ThreeP device imports pion_gpu_* (${gpuImports.length}), each the WebGL2 bridge's`);
 }
 
 // ---- 2. control: a page without __mbcore (core_linked 0) runs the app without starting a core ----
@@ -416,6 +424,194 @@ check(host.faces.filter((f) => f.face === 3).length === 1, "the code face given 
   check(askedOf("ws-c").length === 0, "another tab's prefs (ws-c) did not move this tab: nothing asked of ws-c");
   check(tabStore.get(TAB_WORKSPACE_KEY) === "ws-b", "another tab's prefs left this tab's keeping as it was");
   check(!sent().some((s) => s.msg.call === "prefs.set" && s.msg.params?.workspace !== undefined), "this tab wrote no prefs' workspace of its own accord");
+  // ---- 9. opening a chat in the web bundle (exercises chat_rich_prewarm -> hostapi::shape_detached_able) ----
+  const lp = sent().findLast((s) => s.msg.call === "link.parse");
+  check(lp !== undefined, "chat open: link.parse requested");
+  if (lp) {
+    coreSays({ id: lp.msg.id, ok: { opens: "chat", workspace: "ws-b", station: "st-1", chat: "c-1" } });
+    await settle();
+    await drawFrames(4);
+    const chatSub = sent().findLast((s) => s.msg.subscribe?.topic === "chat");
+    check(chatSub !== undefined, "chat open: subscribed to chat topic");
+    if (chatSub) {
+      coreSays({
+        id: chatSub.msg.id,
+        value: {
+          title: "Test Chat",
+          entries: [
+            { seq: 1, role: "agent", text: "Hello **world** from web beta.", ts: 1_796_000_000_000 },
+          ],
+        },
+      });
+      await settle();
+      await drawFrames(4);
+      check(host.stops === 0, `chat open: Wasm instance stayed alive (host.stops=${host.stops})`);
+      check(
+        sent().some((s) => s.msg.call === "client.focus" && s.msg.params?.chat?.session === "c-1"),
+        "chat open: sent client.focus for opened chat",
+      );
+    }
+  }
+}
+
+// ---- 10. Comma look: opening rail places (Profile with quota windows, Stations, Remote, Connects, Usage, Files,
+// Vault, Jobs, Archive, Board, Attention) and Settings in the real Wasm bundle without stopping the instance ----
+{
+  const places = [
+    { id: "chats", label: "对话", kind: "chats" },
+    { id: "attention", label: "待处理", kind: "chats" },
+    { id: "board", label: "看板", kind: "workspace" },
+    { id: "profiles", label: "Profile", kind: "workspace" },
+    { id: "stations", label: "Station", kind: "workspace" },
+    { id: "remote", label: "远程", kind: "workspace" },
+    { id: "connects", label: "连接", kind: "workspace" },
+    { id: "usage", label: "用量", kind: "workspace" },
+    { id: "files", label: "文件", kind: "workspace" },
+    { id: "vault", label: "密钥", kind: "workspace" },
+    { id: "jobs", label: "任务", kind: "workspace" },
+    { id: "archive", label: "归档", kind: "chats" },
+  ];
+  const account = { sub: "u1", email: "lin@example.com", name: "Lin" };
+  const profileItems = [
+    {
+      key: "claude:acct-1",
+      usable: true,
+      several: false,
+      usedCount: 2,
+      profile: {
+        id: "p1", name: "Claude Main", runtime: "claude", plan: "Max 20x", status: "ok", email: "lin@example.com",
+        quota: { state: "ok", windows: [{ label: "5h", pct: 42, resetsAt: 1_796_010_000_000 }, { label: "7d", pct: 68, resetsAt: 1_796_400_000_000 }] },
+      },
+      members: [{ station: "ws-1/st-1", stationName: "Willow", profileId: "p1", role: "owner", usable: true }],
+    },
+    {
+      key: "codex:acct-2",
+      usable: true,
+      several: true,
+      usedCount: 1,
+      profile: {
+        id: "p2", name: "Codex Pro", runtime: "codex", plan: "Plus", status: "expired", email: "alice@example.com",
+        quota: { state: "ok", windows: [{ label: "5h", pct: 92, resetsAt: 1_796_010_000_000 }] },
+      },
+      members: [{ station: "ws-1/st-1", stationName: "Willow", profileId: "p2", role: "shared", usable: false, status: "expired" }],
+    },
+  ];
+  // The two usage topics, as the core sends them: every field of the struct the app reads them to (a field missing or
+  // renamed is a page with nothing on it), their topic said after the value (`view`).
+  const usage = {
+    split: "models", only: null, wait: { reading: false, failing: [], empty: false }, empty: false,
+    tiles: [{ label: "花费", value: "$12.34", change: "+5%", sub: "API 价", trend: "up" }], versus: "比前 7 天", period: "近 7 天",
+    series: [{ key: "opus", name: "Opus", costText: "$12.34" }],
+    daily: [{ day: "2026-10-28", label: "10/28", cost: 12.34, costText: "$12.34", calls: 42, callsText: "42 次", name: "今天", tick: "今天", shares: [1], partsText: ["$12.34"] }],
+    many: false, top: 20,
+    lists: [{ key: "models", title: "模型", items: [{ key: "opus", title: "Opus", sub: "", costText: "$12.34", share: 1, shareText: "100%", tokensText: "1.2M", deleted: false }], total: 1, parts: [{ key: "opus" }] }],
+    notes: [], basis: "按 API 价估算", prices: null, summary: null, detailsPreparing: false,
+  };
+  const load = (title, peakValue, avgValue) => ({ title, peakLabel: "峰值", peakValue, avgLabel: "平均", avgValue, top: 4000, topLabel: "4", zeroLabel: "0", empty: false });
+  const workload = {
+    title: "负荷", station: "", stationName: "", empty: false, concurrent: load("同时运行", "3", "1.5"), cpu: load("CPU", "2.5 核", "1.1 核"), memory: load("内存", "9 GB", "7 GB"),
+    series: ["Agent", "任务", "工具"], buckets: [{ at: 1_796_000_000_000, label: "10:00–12:00", tick: "10:00", agent: 1500, job: 0, task: 0, cpu: 1100, mem: 7000 }], stations: [], notes: [],
+  };
+  const views = new Set(["usage", "usageWorkload"]);
+  const fixtureByTopic = (topic) => {
+    switch (topic) {
+      case "accounts": return [account];
+      case "workspaces": return [{ account, workspaces: [{ id: "ws-1", name: "Acme", stations: 2, members: 2, role: "owner" }], invitations: [], loaded: true }];
+      case "prefs": return { workspace: "ws-1", language: "zh", christmasRecapSeen: true, features: { commaLook: true }, railView: { places, all: { items: places.map((p) => p.id) }, by: {} } };
+      case "stations": return { state: "fresh", items: [{ id: "ws-1/st-1", name: "Willow", online: true, os: "macos", arch: "arm64", version: "0.1.15298" }] };
+      case "profiles": return { state: "fresh", complete: true, items: profileItems, offers: [] };
+      case "profile": return profileItems[0];
+      case "profilesOverview": return { state: "fresh", complete: true, pools: [], stations: [{ id: "ws-1/st-1", name: "Willow", online: true }], items: profileItems };
+      case "chats": return { state: "fresh", rows: [{ station: "ws-1/st-1", session: "c-1", title: "Alpha Chat", updatedAt: 1_796_000_000_000, status: "idle" }] };
+      case "connects": return { state: "fresh", items: [{ id: "conn-1", kind: "slack", name: "Team Slack", status: "connected", station: "ws-1/st-1" }] };
+      case "usage": return usage;
+      case "usageWorkload": return workload;
+      case "vault": return { state: "fresh", stateKind: "unlocked", items: [{ id: "v1", name: "API_KEY", kind: "secret", updatedAt: 1_796_000_000_000 }] };
+      case "longJobs": return { state: "fresh", items: [{ id: "j1", station: "ws-1/st-1", name: "Build web", status: "running", startedAt: 1_796_000_000_000 }] };
+      case "remoteTabs": return { state: "fresh", items: [{ id: "rt-1", station: "ws-1/st-1", kind: "terminal", title: "bash — Willow" }] };
+      case "remoteFolders": return { state: "fresh", folders: [{ id: "f1", name: "Work", items: [{ id: "ri-1", folder: "f1", realm: "ws-1", station: "ws-1/st-1", kind: "terminal", title: "Willow shell" }] }], items: [] };
+      case "driveRoots": return { state: "fresh", items: [{ id: "ws-1/st-1", name: "Willow", kind: "station" }] };
+      case "drive": return { state: "fresh", path: "/", entries: [{ name: "README.md", kind: "file", size: 1024, mtime: 1_796_000_000_000 }] };
+      case "board": return { state: "fresh", columns: [{ id: "todo", title: "Todo", items: [] }] };
+      default: return { state: "fresh", items: [] };
+    }
+  };
+  const a11yNodes = new Map();
+  const prevA11yOn = H.a11yOn;
+  const prevA11yTree = H.a11yTree;
+  const prevCore = globalThis.__mbcore;
+  const prevConsoleError = console.error;
+  const commaErrors = [];
+  console.error = (...args) => {
+    commaErrors.push(args.map((a) => (a instanceof Error ? (a.stack || a.message) : String(a))).join(" "));
+  };
+  H.a11yOn = () => 1;
+  H.a11yTree = (raw) => {
+    for (const line of String(raw).split("\n")) {
+      if (!line) continue;
+      const p = line.split("\x1f");
+      if (p[0] === "T" && p[1] === "1") a11yNodes.clear();
+      else if (p[0] === "N") a11yNodes.set(p[1], { id: p[1], role: p[2], label: p[8] || "" });
+      else if (p[0] === "R" || p[0] === "D") for (const id of p.slice(1)) a11yNodes.delete(id);
+    }
+  };
+  globalThis.__mbcore = {
+    start: () => true,
+    stop() {},
+    signIn: () => true,
+    send(json) {
+      const m = JSON.parse(json);
+      if (m.subscribe) coreSays({ id: m.id, value: fixtureByTopic(m.subscribe.topic), ...(views.has(m.subscribe.topic) ? { view: m.subscribe.topic } : {}) });
+      else if (m.call) coreSays({ id: m.id, ok: m.call === "chats.window" ? fixtureByTopic("chats") : {} });
+    },
+  };
+  try {
+    for (const [tag, w, h] of [["wide", 1440, 900], ["medium", 900, 700]]) {
+      resetHost();
+      a11yNodes.clear();
+      tabStore.clear();
+      setAddress("/", "");
+      await boot();
+      const tick = async (n) => {
+        for (let i = 0; i < n; i++) {
+          host.clock += 16;
+          if (host.frame && host.stops === 0) host.frame(w, h, 2, host.clock);
+          await settle();
+        }
+      };
+      await tick(6);
+      let clicked = 0;
+      let clickedProfile = false;
+      let renderedClaudeMain = false;
+      let usageSaid = null;
+      for (const want of ["Profile", "Station", "远程", "连接", "用量", "文件", "密钥", "任务", "归档", "看板", "待处理", "设置"]) {
+        const node = [...a11yNodes.values()].find((n) => (n.role === "Button" || n.role === "Link" || n.role === "Tab") && n.label === want);
+        if (!node) continue;
+        H.post("a11y", JSON.stringify({ op: "press", action: "activate", id: Number(node.id) }));
+        await tick(5);
+        clicked++;
+        if (want === "Profile") {
+          clickedProfile = true;
+          renderedClaudeMain = [...a11yNodes.values()].some((n) => n.label.includes("Claude Main"));
+        }
+        if (want === "用量") usageSaid = [...a11yNodes.values()].map((n) => n.label).filter(Boolean);
+        if (host.stops > 0) break;
+      }
+      const uiFaults = host.logs.filter((l) => l.startsWith("ui fault:"));
+      check(clickedProfile && renderedClaudeMain, `comma Wasm smoke (${tag}): clicked Profile and rendered Claude Main quota row`);
+      check(usageSaid?.some((l) => l.includes("$12.34")) && usageSaid.some((l) => l.includes("2.5 核")), `comma Wasm smoke (${tag}): the usage page says its cost and its stations' load`);
+      const unread = host.logs.filter((l) => l.startsWith("view unread:"));
+      check(unread.length === 0, `comma Wasm smoke (${tag}): every struct the core sent was read${unread.length ? " (got " + unread.join("; ") + ")" : ""}`);
+      check(clicked >= 10, `comma Wasm smoke (${tag}): visited ${clicked} rail places & settings`);
+      check(uiFaults.length === 0, `comma Wasm smoke (${tag}): 0 ui faults in host.logs${uiFaults.length ? " (got " + uiFaults.join("; ") + ")" : ""}`);
+      check(host.stops === 0 && commaErrors.length === 0, `comma Wasm smoke (${tag}): 0 stops and 0 errors (stops=${host.stops}${commaErrors.length ? ", err=" + commaErrors[0].split("\n")[0] : ""})`);
+    }
+  } finally {
+    H.a11yOn = prevA11yOn;
+    H.a11yTree = prevA11yTree;
+    globalThis.__mbcore = prevCore;
+    console.error = prevConsoleError;
+  }
 }
 
 console.log("app -> core:\n  " + core.sends.map((s) => JSON.stringify(s.msg) + (s.bytes ? ` +${s.bytes.length} B` : "")).join("\n  "));

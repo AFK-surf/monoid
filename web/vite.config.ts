@@ -4,8 +4,9 @@ import { execFileSync } from "node:child_process";
 import { renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { adminPlugins } from "./admin-build.ts";
-import { appPackage } from "./build-assets.ts";
+import { adminPlugins, LANGS } from "./admin-build.ts";
+import { appPackage, buildJson } from "./build-assets.ts";
+import { pushWords, pushWordsLang } from "./push-words.ts";
 import { uiAlias } from "./ui/alias.ts";
 import { defineConfig } from "vite";
 
@@ -24,6 +25,8 @@ function buildNumber(): string | null {
 // Worker stillfail-web's assets (the desktop app carries it too); `pnpm dev:web` serves it. --mode cloud-admin: the admin's
 // console (admin/index.html), at / on its own host, into dist/cloud-admin (stillfail-admin's). A station serves no page.
 // The pages are Preact's (its compat layer stands in for React where a library asks for it: Radix).
+
+export { pushWords };
 
 export default defineConfig(({ command, mode }) => {
   const consoleBuild = mode === "cloud-admin";
@@ -46,17 +49,37 @@ export default defineConfig(({ command, mode }) => {
         name: "stillfail-build",
         apply: "build",
         generateBundle() {
-          if (!consoleBuild && build) this.emitFile({ type: "asset", fileName: "build.json", source: `${JSON.stringify({ version: build, build: Number(build.split(".")[2]), revision })}\n` });
+          if (!consoleBuild && build) {
+            this.emitFile({ type: "asset", fileName: "build.json", source: buildJson(build, revision, app) });
+          }
+        },
+      },
+      // The words a service worker says a push in (web/src/push-notice.ts): /push-words/<lang>.json, one file a language,
+      // built here and never kept in git; the dev server answers the same. The console says no push.
+      {
+        name: "stillfail-push-words",
+        apply: (_config, env) => !consoleBuild && (env.command === "build" || env.command === "serve"),
+        generateBundle() {
+          for (const lang of LANGS) this.emitFile({ type: "asset", fileName: `push-words/${lang}.json`, source: JSON.stringify(pushWords(lang)) });
+        },
+        configureServer(server) {
+          server.middlewares.use((req, res, next) => {
+            const lang = pushWordsLang((req.url ?? "").split("?")[0]!);
+            if (lang === undefined) return next();
+            res.setHeader("content-type", "application/json; charset=utf-8");
+            res.setHeader("cache-control", "no-cache");
+            res.end(JSON.stringify(pushWords(lang)));
+          });
         },
       },
       // The app's page is the built index.html, what every page of the app's answers with (the Worker's
-      // single-page-application fallback): the app drawn by mbui (mbui.html), as every device runs it. The web's own
+      // single-page-application fallback): the app drawn by Invar (app.html), as every device runs it. The web's own
       // React pages (index.html) become web.html, which src/web.ts serves at the few pages the app has none of yet.
       {
         name: "stillfail-app-page",
         apply: "build",
         transformIndexHtml(_html, ctx) {
-          if (ctx.path !== "/mbui.html" || !app || !Object.keys(app.imports).length) return;
+          if (ctx.path !== "/app.html" || !app || !Object.keys(app.imports).length) return;
           return [{ tag: "script", attrs: { type: "importmap" }, children: JSON.stringify({ imports: app.imports }), injectTo: "head-prepend" }];
         },
         writeBundle(options) {
@@ -64,15 +87,17 @@ export default defineConfig(({ command, mode }) => {
           // (the operator's console runs no app: the app's files public/ carries, public/mbui, stay out of its build)
           if (consoleBuild) return rmSync(join(options.dir, "mbui"), { recursive: true, force: true });
           renameSync(join(options.dir, "index.html"), join(options.dir, "web.html"));
-          renameSync(join(options.dir, "mbui.html"), join(options.dir, "index.html"));
+          renameSync(join(options.dir, "app.html"), join(options.dir, "index.html"));
         },
       },
     ],
     define: {
       // When this build was made: the core's worker of a newer build takes over from an older one (src/core/worker.ts).
       __BUILT_AT__: JSON.stringify(builtAt),
-      __MBUI_VERSION__: JSON.stringify(app?.version ?? String(builtAt)),
-      // Which build it is, as the app a message was sent from (src/api.ts).
+      __APP_VERSION__: JSON.stringify(app?.version ?? String(builtAt)),
+      __APP_WASM_HASHES__: JSON.stringify(app?.wasmHashes ?? {}),
+      __APP_WASM_SIZES__: JSON.stringify(app?.wasmSizes ?? {}),
+      // Which build it is, as the app a message was sent from (src/app/core.ts, src/core/worker.ts).
       __BUILD__: JSON.stringify(build),
       // Where a station's web services are shown (cloud/src/preview.ts); the dev rig gives its own.
       __PREVIEW_ORIGIN__: JSON.stringify(process.env.STILLFAIL_PREVIEW_ORIGIN ?? "https://preview.still.fail"),
@@ -93,8 +118,8 @@ export default defineConfig(({ command, mode }) => {
       emptyOutDir: true,
       target: "es2022",
       rollupOptions: {
-        // still.fail's app drawn by mbui (mbui.html: src/mbui/core.ts) beside the web's own pages, on the same core
-        ...(consoleBuild ? {} : { input: { main: here("index.html"), mbui: here("mbui.html") } }),
+        // still.fail's app drawn by Invar (app.html: src/app/core.ts) beside the web's own pages, on the same core
+        ...(consoleBuild ? {} : { input: { main: here("index.html"), app: here("app.html") } }),
         output: {
           // Scripts that come in as files (pdf.js's worker) keep their .mjs, and a module
           // loaded from a file served as application/octet-stream fails (strict MIME). The dev cloud and older hosts

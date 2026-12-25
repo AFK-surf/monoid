@@ -7,6 +7,8 @@
 //     up (its runner's own steps, the checkout, the caches and artifacts, the toolchains: INFRA_STEP);
 //   - stopped at native.ts's exact missing-prebuild diagnostic, with no other failed step or failure in its log.
 //     The native build or test never started. Supplying its artifact lets that work start on the next attempt;
+//   - did nothing but ask how the jobs it waits on ended (JOINS), and one of them failed or was cancelled in the same
+//     attempt: that one is judged, in its place;
 //   - cancelled with its whole run (a push after it, by hand, a dead runner's queue given up), before a job's time;
 //   - recorded cancelled by GitHub after its work had ended: every step succeeded or was skipped, the last the runner's
 //     own `Complete job`, ending within
@@ -37,7 +39,7 @@ import { pathToFileURL } from "node:url";
 export const RAN_OUT_S = 285;
 /** The steps that only set a job up: the runner's own, the checkout, the caches and artifacts, the toolchains. */
 export const INFRA_STEP =
-  /^(Set up job|Complete job|Post |Checkout|Run actions\/(checkout|cache|upload-artifact|download-artifact|setup-node)|Run \.\/\.github\/actions\/(node|setup|apt|msvc|(?:mbui-)?moonbit|natives))/;
+  /^(Set up job|Complete job|Post |Checkout|Run actions\/(checkout|cache|upload-artifact|download-artifact|setup-node)|Run \.\/\.github\/actions\/(node|setup|apt|msvc|natives))/;
 /** GitHub's or the network's failure, as a log says it. */
 export const INFRA_LOG = [
   /\b50[234] (Bad Gateway|Service Unavailable|Gateway Time-?out)\b/i,
@@ -70,6 +72,20 @@ export const SOFT_FAILED = [/\bFAILED\b/, /\btest\b.*\bfailed\b/i, /^✖ /m, /^n
 /** The runner asking GitHub for an action's download and the step's time running out with nothing said between: none
  * of the action ran (a step that ran and then timed out says its `Run` lines first). Names the step it was. */
 const STALLED = /^Getting action download info\n##\[error\]The action '([^'\n]+)' has timed out after \d+ minutes?\.$/gm;
+
+/** pipeline.yml's jobs that do no work of their own: each has one step, which fails where a job it waits on ended
+ * neither passed nor skipped. By name, the jobs it asks of (a matrix's say their entry in brackets after it). The
+ * test holds this to the workflow. */
+export const JOINS = { natives: ["natives-build-linux", "natives-readers-linux", "natives-build"] };
+
+/** The jobs of its attempt that a join's failure says again, each of them judged itself; none where the job is no
+ * join, did not simply fail (a time run out is its own), or has more to it than setting up and the one step. */
+export function saidAgain(job, jobs) {
+  const of = Object.hasOwn(JOINS, job.name) ? JOINS[job.name] : [];
+  const own = (job.steps ?? []).filter((s) => !INFRA_STEP.test(s.name));
+  if (job.conclusion !== "failure" || seconds(job) >= RAN_OUT_S || own.length !== 1 || own[0].conclusion !== "failure") return [];
+  return jobs.filter((j) => BAD.has(j.conclusion) && of.some((n) => j.name === n || j.name.startsWith(`${n} (`)));
+}
 
 /** Seconds a job stood idle after its last step before GitHub recorded it ended, at least, for GitHub's open job: one
  * cut at its own limit is recorded a second or two after its last step; the four open ones seen idled 66 to 147 s. */
@@ -230,7 +246,10 @@ export async function check(env = process.env, out = console) {
     for (const job of jobs) {
       // (the gate itself failed for the jobs it waits on: those are judged)
       if (!BAD.has(job.conclusion) || job.name === "gate") continue;
-      const v = await judge(job, run, () => from.log(job.id));
+      const again = saidAgain(job, jobs);
+      const v = again.length
+        ? { ok: true, why: `it only says how the jobs it waits on ended: ${again.map((j) => j.name).join(", ")}, judged here` }
+        : await judge(job, run, () => from.log(job.id));
       out.log(`attempt ${n}: ${job.name}: ${v.ok ? "let through" : "NOT let through"}: ${v.why}`);
       if (!v.ok) refused.push(`attempt ${n}: ${job.name}: ${v.why}`);
     }

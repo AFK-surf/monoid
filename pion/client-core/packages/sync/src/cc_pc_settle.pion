@@ -1,0 +1,365 @@
+// A turn's making of the workspace's kept accounts (`cc_pc_accounts.pion`): the stations marked read again a few a
+// turn, what they moved placed (`cc_pc_regroup.pion`), and what it touched counted a slice a turn.
+
+import "sql"
+import "store"
+
+/// What a view says of the roster it is of while a making's accounts are left to count (`PcRegroupLeft`): of none.
+let PC_VIEW_PART : String = "\u{1}part"
+
+/// A turn's making of the workspace's kept accounts: where its roster changed (or it was never whole and no making is
+/// under way), what is kept of the roster let go of (`pc_forget_ws_roster`) and every station marked, those of the
+/// roster and those something is kept of that are of it no more (each a station's own kept against what its overview
+/// says now, what moved alone written); then at most `PC_SETTLE_STATIONS` marked stations read again
+/// and their accounts made again, in one savepoint of the account's deferred transaction (`in_soon_tx`, committed with
+/// its other kept writes, never in this turn), the view written whole once none is left marked. Only once that is
+/// written are the pages that read it told (they read it on the same connection); more left, another turn after.
+/// Where it is being made whole, its accounts are placed only as its last station is read, of every station's
+/// profiles at once, never again a turn as each station comes; and a making that touched more than `PC_REGROUP_KEYS`
+/// accounts counts the rest a slice a turn after (`pc_settle_left`), before any station is read again.
+fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
+  self.pc_sync_losses()
+  self.pc_check_profile_generation()
+  let roster = match self.pc_roster(ws) {
+    Some(r) => r
+    None => return
+  }
+  // (nothing made past a boundary till each station is confirmed again: one not confirmed yet would be read as
+  // unreadable and kept so; each confirmed marks itself to be read again, `pc_station_confirmed`)
+  if !self.pc_confirmed(ws, roster) {
+    return
+  }
+  let view = match store::pc_view_of(self.db, ws) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(_) => return
+  }
+  // (accounts a making left to count, of this roster: counted first; of another, let go of with the making, made whole)
+  match self.pc.regroup_left.get(ws) {
+    Some(left) => {
+      if left.sig == roster.sig {
+        self.pc_settle_left(ws, roster, left)
+        return
+      }
+      self.pc.forget_parsed(ws)
+    }
+    None => ()
+  }
+  let whole_again = match view {
+    Some((_, sig)) => sig != roster.sig && self.pc.building.get(ws) != Some(roster.sig)
+    None => self.pc.building.get(ws) != Some(roster.sig)
+  }
+  // (all let go of to be made again, or what is kept as it stood: `changed`)
+  let t = PcTouched::new(whole_again)
+  // (its view kept whole of this roster already: written again only where a making changed what is kept)
+  let view_whole = !whole_again && (match view { Some((_, sig)) => sig == roster.sig; None => false })
+  let settled : Array[PcSettled] = []
+  // (the stations read again in this turn; one not read since all was let go of has nothing kept to read)
+  let read_now : Array[String] = []
+  let unread = if whole_again { None } else { self.pc.unread.get(ws) }
+  // (the stations a station's own tables keep anything of, read as its roster's are let go of: one of none is read as
+  // having nothing kept, `nothing_kept`)
+  let kept_at : Map[String, Bool] = Map::new()
+  // (written in the account's deferred transaction, its own savepoint: one that fails rolls back its own writes alone,
+  // and the commit, shared with the account's other kept writes, never waits on the disk in this turn)
+  let b = sql::Burst::new(self.db)
+  let deadline = Some(self.rt.now() + HISTORY_FLUSH_MS.to_int64())
+  let made = b.in_soon_tx(history_commit_timer(self.rt), fn(b : sql::Burst) -> sql::SqlResult[(Bool, Bool, Option[PcRegroupLeft])] {
+    if whole_again {
+      self.pc.forget_parsed(ws)
+      match store::pc_forget_ws_roster(b, ws) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+      match store::pc_kept_station_addresses(self.db, ws) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(xs) => {
+          for a in xs { kept_at.set(a, true) }
+        }
+      }
+      for s in roster.list {
+        match store::pc_mark_dirty(b, s.address) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+      }
+      // (a station kept of that is of the roster no more: read as not of it, all it keeps let go of)
+      for a in kept_at.keys() {
+        if roster.by_address.get(a).is_none() {
+          match store::pc_mark_dirty(b, a) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            _ => ()
+          }
+        }
+      }
+    }
+    let dirty = match store::pc_dirty_of(self.db, ws, PC_SETTLE_STATIONS) {
+      sql::SqlResult::Ok(d) => d
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    for a in dirty {
+      // (of a roster let go of and not read since; and of those, one whose own tables keep nothing of it)
+      let (roster_rebuild, nothing_kept) = if whole_again {
+        (true, !kept_at.contains(a))
+      } else {
+        match unread {
+          Some(m) => match m.get(a) { Some(none) => (true, none); None => (false, false) }
+          None => (false, false)
+        }
+      }
+      read_now.push(a)
+      match self.pc_materialize(b, ws, roster, a, roster_rebuild, nothing_kept, t, settled) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+      match store::pc_clear_dirty(b, a) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+    let marked = match store::pc_dirty_any(self.db, ws) {
+      sql::SqlResult::Ok(m) => m
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    // (where it is being made whole, nothing is placed till every station is read: then all at once, every station's
+    // profiles placed and their accounts counted, so a station read later never counts again what the ones before it
+    // placed. From here a making rolled back, or whose commit fails, lets go of all the workspace's profiles as
+    // parsed: the regroup held new ones before its commit, and one gone from the overview before the next making is
+    // in no row kept or read again, so nothing else would let it go)
+    let left : Option[PcRegroupLeft] = if view_whole || !marked {
+      if !view_whole {
+        for s in roster.list {
+          pc_push_new(t.addresses, t.addresses_seen, s.address)
+        }
+      }
+      match self.pc_regroup(b, ws, roster, t) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(x) => if x.done() { None } else { Some(x) }
+      }
+    } else {
+      None
+    }
+    let more = marked || left.is_some()
+    // (its view, the accounts counted in it: where it is whole of this roster already, written again by each turn
+    // that changed what is kept, more stations left marked or not, so what it counts is never behind what is kept,
+    // and not at all by a turn that changed nothing; where it is being made whole, written once none is left marked
+    // and every account is counted. Accounts left to count say a roster it is not of (`PC_VIEW_PART`): what is kept
+    // is `stale` meanwhile, and a run that ends before they are counted makes all whole again)
+    let write_view = if view_whole { t.changed || left.is_some() } else { !more }
+    if write_view {
+      self.pc.gen = self.pc.gen + 1L
+      match store::pc_put_view(b, ws, self.pc.gen, if left.is_some() { roster.sig + PC_VIEW_PART } else { roster.sig }) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+    sql::SqlResult::Ok((more, write_view, left))
+  }, deadline_ms=deadline)
+  let (more, write_view, left) = match made {
+    sql::SqlResult::Ok(x) => x
+    sql::SqlResult::Err(_) => {
+      self.pc.forget_parsed(ws)
+      return
+    }
+  }
+  // (what is held in memory below is of writes not yet committed: held only while the deferred transaction that
+  // carries them is not lost, `pc_sync_losses`)
+  if b.committed() > 0 {
+    self.pc.soon_pending = true
+    self.pc.soon_losses = self.db.soon_rollback_count()
+    self.pc.soon_commits = self.db.soon_commit_count()
+  }
+  // (profiles written: another workspace's list whole of one of their stations is of them no more, `pc_profile` keeping
+  // a station's profiles once whichever workspace's making wrote them)
+  let profiles = self.db.table_generation("pc_profile")
+  if profiles != self.pc.profile_generation {
+    let stale : Array[String] = []
+    let held = self.pc.whole.keys()
+    for w in self.pc.partial.keys() { if !held.contains(w) { held.push(w) } }
+    for w in held {
+      if w == ws { continue }
+      let shares = match self.pc.rosters.get(w) {
+        Some(r) => {
+          let mut any = false
+          for item in settled {
+            if r.by_address.get(item.address).is_some() { any = true }
+          }
+          any
+        }
+        None => true
+      }
+      if shares { stale.push(w) }
+    }
+    for w in stale {
+      self.pc.whole.remove(w)
+      self.pc.partial.remove(w)
+    }
+  }
+  self.pc.profile_generation = profiles
+  self.pc.account_generation = self.db.table_generation("pc_account")
+  for item in settled {
+    let mut kept_any = false
+    match item.slice {
+      Some(entry) => {
+        self.pc.station_slices.set(item.address, entry)
+        kept_any = true
+      }
+      None => self.pc.station_slices.remove(item.address)
+    }
+    match item.generation {
+      Some(entry) => {
+        self.pc.station_gens.set(item.address, entry)
+        kept_any = true
+      }
+      None => self.pc.station_gens.remove(item.address)
+    }
+    if item.sums.length() > 0 {
+      self.pc.profile_sums.set(item.address, item.sums)
+      kept_any = true
+    } else {
+      self.pc.profile_sums.remove(item.address)
+    }
+    if kept_any {
+      self.pc.note_cached_station(ws, item.address)
+    } else {
+      match self.pc.ws_cached_stations.get(ws) {
+        Some(m) => m.remove(item.address)
+        None => ()
+      }
+    }
+  }
+  // (what is being made, and of which roster, said only once written: a making rolled back leaves it as it stood, and
+  // its deferred commit lost lets it go of, so the next turn makes all again rather than say what is kept of the
+  // roster before fresh of this one)
+  if whole_again {
+    self.pc.building.set(ws, roster.sig)
+    self.pc.built.remove(ws)
+    let m : Map[String, Bool] = Map::new()
+    for x in roster.list {
+      // (of the workspace's range alone, which `pc_forget_ws_roster` let go of: each whether its own tables keep
+      // nothing of it)
+      if x.address.starts_with(ws + "/") { m.set(x.address, !kept_at.contains(x.address)) }
+    }
+    self.pc.unread.set(ws, m)
+  }
+  match self.pc.unread.get(ws) {
+    Some(m) => {
+      for a in read_now {
+        m.remove(a)
+      }
+    }
+    None => ()
+  }
+  match left {
+    Some(x) => self.pc.regroup_left.set(ws, x)
+    None => ()
+  }
+  // (a making that changed nothing is not counted: the list whole made of what is kept stands, `PwWhole.stamp`)
+  if t.changed || write_view {
+    self.pw_note_making(ws, t.keys, whole_again)
+  }
+  if !more {
+    self.pc.building.remove(ws)
+    self.pc.unread.remove(ws)
+    self.pc.built.set(ws, true)
+  }
+  if write_view {
+    // (the view written read back as written, or this run makes it no more: the pages that read it read the list
+    // made as before, and are told nothing more of it)
+    match store::pc_view_of(self.db, ws) {
+      sql::SqlResult::Ok(Some((gen, _))) if gen == self.pc.gen => ()
+      _ => {
+        self.pc.unkept.set(ws, true)
+        self.puts_known_for_workspace(ws)
+        return
+      }
+    }
+  }
+  self.puts_known_for_workspace(ws)
+  // (told only once written: a making rolled back says nothing it did not keep, and one whose deferred commit is lost
+  // is made again, `pc_sync_losses`)
+  self.pc_settled_tell(ws, more)
+  if more && self.pc_should_settle(ws) {
+    self.pc_settle_soon(ws)
+  }
+}
+
+/// A turn of what a making of workspace `ws` placed and left (`left`, of `roster`): a budget of its shares placed or
+/// accounts counted (`pc_regroup_step`) in one savepoint of the account's deferred transaction, the view written whole
+/// of the roster once the last is. One whose savepoint fails lets go of the making (`PcState::forget_parsed`): made
+/// whole again.
+fn ClientCore::pc_settle_left(self : ClientCore, ws : String, roster : PcRoster, left : PcRegroupLeft) -> Unit {
+  let b = sql::Burst::new(self.db)
+  let deadline = Some(self.rt.now() + HISTORY_FLUSH_MS.to_int64())
+  let made = b.in_soon_tx(history_commit_timer(self.rt), fn(b : sql::Burst) -> sql::SqlResult[(Array[String], Bool)] {
+    let said = match self.pc_regroup_step(b, ws, roster, left) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(x) => x
+    }
+    if left.done() {
+      self.pc.gen = self.pc.gen + 1L
+      match store::pc_put_view(b, ws, self.pc.gen, roster.sig) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+    match store::pc_dirty_any(self.db, ws) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(m) => sql::SqlResult::Ok((said, m))
+    }
+  }, deadline_ms=deadline)
+  let (said, marked) = match made {
+    sql::SqlResult::Ok(x) => x
+    sql::SqlResult::Err(_) => {
+      self.pc.forget_parsed(ws)
+      return
+    }
+  }
+  if b.committed() > 0 {
+    self.pc.soon_pending = true
+    self.pc.soon_losses = self.db.soon_rollback_count()
+    self.pc.soon_commits = self.db.soon_commit_count()
+  }
+  self.pc.account_generation = self.db.table_generation("pc_account")
+  self.pw_note_making(ws, said, false)
+  let done = left.done()
+  let more = !done || marked
+  if done {
+    self.pc.regroup_left.remove(ws)
+    if !marked {
+      self.pc.building.remove(ws)
+      self.pc.unread.remove(ws)
+      self.pc.built.set(ws, true)
+    }
+    match store::pc_view_of(self.db, ws) {
+      sql::SqlResult::Ok(Some((gen, _))) if gen == self.pc.gen => ()
+      _ => {
+        self.pc.unkept.set(ws, true)
+        self.puts_known_for_workspace(ws)
+        return
+      }
+    }
+  }
+  self.puts_known_for_workspace(ws)
+  self.pc_settled_tell(ws, more)
+  if more && self.pc_should_settle(ws) {
+    self.pc_settle_soon(ws)
+  }
+}
+
+/// Every profile of station `address` as parsed let go of, in every workspace (all it kept let go of at once).
+fn PcState::parsed_drop_station(self : PcState, address : String) -> Unit {
+  let head = address + "\n"
+  for w in self.parsed.keys() {
+    let m = match self.parsed.get(w) {
+      Some(m) => m
+      None => continue
+    }
+    let gone : Array[String] = []
+    for k in m.keys() {
+      if k.starts_with(head) { gone.push(k) }
+    }
+    for k in gone {
+      m.remove(k)
+    }
+  }
+}

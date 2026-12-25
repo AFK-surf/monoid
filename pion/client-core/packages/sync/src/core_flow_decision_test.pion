@@ -176,3 +176,38 @@ test "core-flows: a card let go is let go of once its own row no longer asks it"
   core.local_outbox.settle_rows_changed(addr)
   ch_must(flow_decision_overlays(core, addr) == 0, "A's row without the card lets the overlay go")
 }
+
+test "core-flows: a watching chat keeps its watch state line in the chat topic" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let db = SimAccountDb::new(rt)
+  let core = ch_core(rt, station, backing=Some(db))
+  let addr = ch_st("st1")
+  let agent = #|{"key":"k1","runtime":"agy","profile":"p1","process":"cold","pending":0,"watch":{"names":["periodic-reflect"],"since":1000,"at":2000},"lastTurn":{"id":"turn","kind":"input","startedAt":1500,"endedAt":2500,"outcome":"completed","declared":"waiting","ending":"waiting","waitSeconds":60,"waitFor":"next review","waitWatch":true}}
+  db.sessions.set(addr + ":k1", agent)
+  db.threads.set(addr + ":7", #|{"id":7,"session":"k1","sessions":[{"session":"k1"}],"title":"Watch","last":3,"read":3}
+  )
+  flow_decision_row(core, addr, "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7,\"agents\":[" + agent + "]}")
+  let view = ch_topic(core, 1, "{\"topic\":\"chat\",\"station\":\"" + addr + "\",\"thread\":7}")
+  ch_must(ch_s(view, "stateLead") == "watch" && ch_s(view, "stateText") != "" && ch_s(view, "stateRest") == ch_s(view, "stateText"),
+    "watching chat topic must emit watch footer: " + ch_s(view, "stateLead") + " / " + ch_s(view, "stateText"))
+}
+
+test "core-flows: an open need stays shown when a sibling agent is waiting on background work" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let db = SimAccountDb::new(rt)
+  let core = ch_core(rt, station, backing=Some(db))
+  let addr = ch_st("st1")
+  let blocked = #|{"key":"k1","runtime":"claude","profile":"p1","process":"cold","pending":0,"lastTurn":{"id":"t1","kind":"input","startedAt":1,"endedAt":2,"outcome":"completed","declared":"block","ending":"need_help","need":"Approve merge"}}
+  let waiting = #|{"key":"k2","runtime":"agy","profile":"p2","process":"cold","pending":0,"lastTurn":{"id":"t2","kind":"input","startedAt":1,"endedAt":2,"outcome":"completed","declared":"waiting","ending":"waiting","waitSeconds":60,"waitFor":"CI"}}
+  db.sessions.set(addr + ":k1", blocked)
+  db.sessions.set(addr + ":k2", waiting)
+  db.threads.set(addr + ":7", #|{"id":7,"session":"k1","sessions":[{"session":"k1"},{"session":"k2"}],"title":"Multi","last":3,"read":0}
+  )
+  let need = #|{"seq":3,"message":{"seq":3,"thread":7,"ts":"9.000003","authorKind":"agent","author":"k1","authorName":"Example","text":"Approve merge","attachments":[],"quotes":[],"createdAt":1},"before":[]}
+  flow_decision_row(core, addr, "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7,\"agents\":[" + blocked + "," + waiting + "],\"need\":" + need + "}")
+  let view = ch_topic(core, 1, "{\"topic\":\"chat\",\"station\":\"" + addr + "\",\"thread\":7}")
+  ch_must(ch_s(view, "stateLead") == "need" && ch_s(view, "stateAsk") == "3",
+    "waiting sibling must not suppress open need footer: " + ch_s(view, "stateLead"))
+}

@@ -13,10 +13,11 @@ import { Readers } from "../src/read/pool.ts";
 import { prepareLatestThreadStep } from "./reference/backfill/latest-thread-index.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { REFERENCE, readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 
-test("the reader reads a look of the auto-archive as the worker does", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("the reader reads a look of the auto-archive as the worker does", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-archive-look-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const db = store.db;

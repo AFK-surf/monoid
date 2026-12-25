@@ -1,0 +1,106 @@
+import "base_codec"
+import "station_sys"
+
+fn scg_json(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    Ok(j) => j
+    Err(e) => panic("json_parse failed: " + e)
+  }
+}
+
+test "pool login timezone, lang, and expected_ip validation" {
+  debug_assert(pool_is_timezone("Asia/Ho_Chi_Minh"), "valid tz")
+  debug_assert(pool_is_timezone("Etc/GMT+7"), "valid offset tz")
+  debug_assert(!pool_is_timezone("Asia/Tokyo bad"), "space rejected")
+  debug_assert(!pool_is_timezone(""), "empty tz rejected")
+
+  debug_assert(pool_is_lang("vi-VN"), "valid lang")
+  debug_assert(pool_is_lang("en-US"), "valid en-US")
+  debug_assert(pool_is_lang("en"), "valid en")
+  debug_assert(!pool_is_lang("vi_VN"), "underscore rejected")
+  debug_assert(!pool_is_lang("a"), "1-char rejected")
+  debug_assert(!pool_is_lang("en-12345678-12345678-12345678-1234"), ">32 char lang rejected")
+
+  match parse_pool_login_start(scg_json("{\"id\":\"plg_1\",\"runtime\":\"claude\",\"egress_timezone\":\"Asia/Ho_Chi_Minh\",\"egress_lang\":\"vi-VN\",\"egress_expected_ip\":\"203.0.113.42\"}")) {
+    Ok(a) => {
+      debug_assert(a.egress_timezone == Some("Asia/Ho_Chi_Minh"), "tz parsed")
+      debug_assert(a.egress_lang == Some("vi-VN"), "lang parsed")
+      debug_assert(a.egress_expected_ip == Some("203.0.113.42"), "expected_ip parsed")
+    }
+    Err(e) => panic("expected valid start: " + e)
+  }
+  debug_assert(parse_pool_login_start(scg_json("{\"id\":\"plg_2\",\"runtime\":\"claude\",\"egress_timezone\":\"bad tz\"}")).is_err(), "invalid tz rejected")
+  debug_assert(parse_pool_login_start(scg_json("{\"id\":\"plg_3\",\"runtime\":\"claude\",\"egress_lang\":\"bad_lang\"}")).is_err(), "invalid lang rejected")
+  debug_assert(parse_pool_login_start(scg_json("{\"id\":\"plg_4\",\"runtime\":\"claude\",\"egress_expected_ip\":\"not-ip\"}")).is_err(), "invalid expected_ip rejected")
+}
+
+test "pool_is_cgroup_path and account_egress cgroup_path validation and resolution" (w : World) {
+  station_sys::set_world(w)
+  let delegated = "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/monoid-egress/slot-esl_1"
+  debug_assert(pool_is_cgroup_path("/sys/fs/cgroup/monoid-pool/acct-1"), "valid cgroup path")
+  debug_assert(pool_is_cgroup_path(delegated), "delegated systemd user@uid.service cgroup path")
+  debug_assert(!pool_is_cgroup_path("/sys/fs/cgroup/a/../b"), "dotdot rejected")
+  debug_assert(!pool_is_cgroup_path("/tmp/cgroup/acct-1"), "non-cgroup prefix rejected")
+  debug_assert(!pool_is_cgroup_path("/sys/fs/cgroup/"), "empty tail rejected")
+  debug_assert(!pool_is_cgroup_path("/sys/fs/cgroup/acct;id"), "shell char rejected")
+
+  let valid_cfg = "{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"account_egress\":{\"prof-1\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"cgroup_path\":\"" + delegated + "\"},\"prof-2\":{\"source_ip\":\"203.0.113.10\",\"cgroup_path\":\"/sys/fs/cgroup/monoid-pool/prof-2\"}}}"
+  debug_assert(parse_pool_config(valid_cfg).is_ok(), "valid cgroup_path config accepted")
+
+  let only_cg = "{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"account_egress\":{\"prof-only\":{\"cgroup_path\":\"/sys/fs/cgroup/monoid-pool/prof-only\"}}}"
+  debug_assert(parse_pool_config(only_cg).is_err(), "cgroup_path-only config without proxy_url/source_ip rejected")
+
+  let bad_dotdot = "{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"account_egress\":{\"prof-1\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"cgroup_path\":\"/sys/fs/cgroup/a/../b\"}}}"
+  debug_assert(parse_pool_config(bad_dotdot).is_err(), "dotdot cgroup_path config rejected")
+
+  let bad_prefix = "{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"account_egress\":{\"prof-1\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"cgroup_path\":\"/var/cgroup/p\"}}}"
+  debug_assert(parse_pool_config(bad_prefix).is_err(), "non-cgroup prefix config rejected")
+
+  let dir = station_sys::tmpdir() + "/sf-pool-cg-" + station_sys::random_hex(6).unwrap_or("c")
+  debug_assert(station_sys::mkdir_p(dir + "/share"), "mkdir share")
+  let pool_json = "{\"revision\":1,\"role\":\"pool\",\"egress_strict\":true,\"account_egress\":{\"prof-1\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"cgroup_path\":\"" + delegated + "\"},\"prof-bad\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"cgroup_path\":\"/sys/fs/cgroup/a/../escape\"}}}\n"
+  debug_assert(station_sys::write_file_mode(dir + "/share/pool.json", pool_json.to_bytes(), 384), "write pool.json")
+
+  match pool_egress_for(Some(w), dir, "prof-1") {
+    PoolEgressRoute::EgressProxy(u, _) => debug_assert(u == "http://u:p@10.77.1.1:12360", "proxy_url preserved for in-process HTTP")
+    _ => panic("expected EgressProxy for prof-1")
+  }
+  match pool_egress_cgroup_for(Some(w), dir, "prof-1") {
+    Ok(Some(cg)) => debug_assert(cg == delegated, "delegated cgroup_path resolved")
+    _ => panic("expected cgroup_path for prof-1")
+  }
+  match pool_egress_for(Some(w), dir, "prof-bad") {
+    PoolEgressRoute::EgressRefused(why) => debug_assert(why.contains("invalid cgroup_path"), "invalid cgroup_path refused: " + why)
+    _ => panic("expected EgressRefused for invalid cgroup_path")
+  }
+  debug_assert(pool_egress_cgroup_for(Some(w), dir, "prof-bad").is_err(), "pool_egress_cgroup_for fails closed on invalid cgroup_path")
+
+  let sharing = sp_sharing(dir)
+  let st = sharing.pool_state(Some(w))
+  debug_assert(jtrue(st, "login_env_supported"), "pool_state exposes login_env_supported: true")
+  debug_assert(jtrue(st, "account_egress_env_supported"), "pool_state exposes account_egress_env_supported: true")
+  let expect_cg = station_sys::os_name() == "linux" && sh_exists(Some(w), "/sys/fs/cgroup/cgroup.controllers")
+  debug_assert(jtrue(st, "cgroup_egress_supported") == expect_cg, "pool_state cgroup_egress_supported matches linux cgroup v2")
+
+  let valid_tz_cfg = "{\"revision\":1,\"role\":\"consumer\",\"leases\":[],\"account_egress\":{\"sh-1\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"timezone\":\"Asia/Ho_Chi_Minh\"}}}"
+  debug_assert(parse_pool_config(valid_tz_cfg).is_ok(), "valid account_egress timezone accepted")
+  let bad_tz_cfg = "{\"revision\":1,\"role\":\"consumer\",\"leases\":[],\"account_egress\":{\"sh-1\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"timezone\":\"Asia/Bad tz\"}}}"
+  debug_assert(parse_pool_config(bad_tz_cfg).is_err(), "invalid account_egress timezone rejected")
+
+  let tz_dir = station_sys::tmpdir() + "/sf-pool-tz-" + station_sys::random_hex(6).unwrap_or("t")
+  debug_assert(station_sys::mkdir_p(tz_dir + "/share"), "mkdir tz share")
+  let tz_pool = "{\"revision\":1,\"role\":\"consumer\",\"account_egress\":{\"sh-tz\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"timezone\":\"Asia/Ho_Chi_Minh\"},\"sh-badtz\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"timezone\":\"bad tz\"}}}\n"
+  debug_assert(station_sys::write_file_mode(tz_dir + "/share/pool.json", tz_pool.to_bytes(), 384), "write tz pool.json")
+  debug_assert(pool_egress_timezone_for(Some(w), tz_dir, "local-p", share_id="sh-tz") == Some("Asia/Ho_Chi_Minh"), "timezone resolved via share_id")
+  debug_assert(pool_egress_timezone_for(Some(w), tz_dir, "sh-badtz").is_none(), "invalid stored timezone ignored")
+  pool_login_egress_override_set(tz_dir, "sh-tz", "http://u:p@10.77.1.1:12360")
+  debug_assert(pool_egress_timezone_for(Some(w), tz_dir, "local-p", share_id="sh-tz").is_none(), "login override suppresses account_egress timezone")
+  pool_login_egress_override_clear(tz_dir, "sh-tz")
+
+  let before_tz = scg_json("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"hosts\":[],\"told\":{},\"owed\":{},\"heard\":{},\"records\":{},\"local\":[],\"owned\":{},\"paused\":false,\"applied_profile_ops\":[],\"account_egress\":{\"keep\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"timezone\":\"Asia/Ho_Chi_Minh\"},\"changed\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"timezone\":\"Asia/Ho_Chi_Minh\"}}}")
+  let next_tz = scg_json("{\"revision\":2,\"role\":\"pool\",\"leases\":[],\"hosts\":[],\"told\":{},\"owed\":{},\"heard\":{},\"records\":{},\"local\":[],\"owned\":{},\"paused\":false,\"applied_profile_ops\":[],\"account_egress\":{\"keep\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"timezone\":\"Asia/Ho_Chi_Minh\"},\"changed\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"timezone\":\"America/Chicago\"}}}")
+  let met_tz = pool_meet(before_tz, next_tz)
+  let met_eg = jget(met_tz, "account_egress")
+  debug_assert(jstr(jget(met_eg, "keep"), "timezone") == "Asia/Ho_Chi_Minh", "pool_meet keeps matching timezone")
+  debug_assert(jget(met_eg, "changed") is Null, "pool_meet drops changed timezone")
+}

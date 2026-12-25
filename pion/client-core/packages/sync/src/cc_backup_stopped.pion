@@ -1,0 +1,89 @@
+// A workspace's chats no longer go to a station's S3 targets, those being another workspace's now: its owners and admins
+// are told once on each device, from when and where to set up one of their own. The station keeps when (its overview's
+// `copies.backup.s3StoppedAt`), so neither its restart nor its other engine tells it again.
+import "base_codec"
+import "i18n"
+import "present"
+import "protocol"
+import "sql"
+import "store"
+import "views"
+
+/// The stations of a workspace whose owners and admins were told here, by when each stopped.
+pub let BACKUP_STOPPED_PREF : String = "backupStoppedTold"
+
+/// When `copies` (an overview's) says the workspace's backup to S3 targets stopped, 0 where it does not.
+fn copies_stopped_at(copies : Option[base_codec::Json]) -> Int64 {
+  match copies {
+    Some(c) => match base_codec::json_get(c, "backup") {
+      Some(b) => present::cj_num(b, "s3StoppedAt").unwrap_or(0.0).to_int64()
+      None => 0L
+    }
+    None => 0L
+  }
+}
+
+fn ClientCore::backup_stopped_told(self : ClientCore, ws : String) -> Option[Array[(String, base_codec::Json)]] {
+  match store::get_workspace_pref(self.db, ws, BACKUP_STOPPED_PREF) {
+    sql::SqlResult::Ok(None) => Some([])
+    sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => Some(fs)
+      _ => Some([])
+    }
+    // (not known: told as it can be read, never twice)
+    sql::SqlResult::Err(_) => None
+  }
+}
+
+/// Tells the viewer that `station` stopped backing this workspace's chats up to S3 targets, where they may set one up
+/// and were not told here. Kept as told only once it is shown: with nobody looking it waits for the next overview or
+/// link.
+fn ClientCore::notice_backup_stopped(self : ClientCore, station : String) -> Unit {
+  let at = station.index_of("/")
+  if at <= 0 || self.db.is_closed() || self.db.is_read_only() { return }
+  let ws = station.slice(0, at)
+  let sid = station.slice(at + 1, station.length())
+  let seen = BACKUP_STOPPED_PREF + ":" + station
+  if self.notices.seen_system.contains(seen) || !self.can_read_workspace(ws) || self.station_confirm_pending(station) { return }
+  let role = self.choose_role(ws)
+  if (role != "owner" && role != "admin") || !self.choose_ws_held(ws) { return }
+  let stopped = match store::overview_backup_stopped_at(self.db, station) {
+    sql::SqlResult::Ok(Some(ms)) => ms
+    _ => return
+  }
+  let told = match self.backup_stopped_told(ws) {
+    Some(t) => t
+    None => return
+  }
+  if base_codec::json_obj_get(told, sid).is_some() {
+    self.notices.seen_system.set(seen, true)
+    return
+  }
+  let name = self.station_display_name(station)
+  let n = views::NoticeItemInput::{
+    id: self.notice_id_made(),
+    kind: "backup_stopped",
+    station,
+    workspace: ws,
+    station_id: sid,
+    session: "",
+    thread: None,
+    seq: None,
+    title: name,
+    body: i18n::tr(self.lang, "core-misc.notice.backupStopped", args=[("when", views::format_date_clock(stopped, self.utc_offset_min, self.lang))]),
+    tag: ws + "/" + sid + "/backup-stopped",
+    url: "/w/" + ws + "/s/" + sid + "/backup",
+    at: self.choose_now(),
+    station_name: Some(name),
+    target: None,
+  }
+  if !self.notice_noticed([n], self.notify_listened()) { return }
+  self.notices.seen_system.set(seen, true)
+  self.notices_hydrate_ws(ws)
+  self.notices.heard.push_system(ws, n)
+  self.notices_save_ws(ws)
+  told.push((sid, base_codec::json_int64(stopped)))
+  let _ = self.put_workspace_pref_soon_staged(ws, BACKUP_STOPPED_PREF, base_codec::json_stringify(base_codec::json_obj(told)))
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "notices" })
+  self.push_topic_changes("notify")
+}

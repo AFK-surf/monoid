@@ -96,7 +96,7 @@ fn pool_same_workspace_set(a : Array[String], b : Array[String]) -> Bool {
 
 // Whether an incoming pool copy matches the existing one closely enough to preserve `share.poolLocal`
 // (sessions/config.ts `samePoolCopy`).
-fn pool_same_copy(before : base_codec::Json, after : base_codec::Json) -> Bool {
+pub fn pool_same_copy(before : base_codec::Json, after : base_codec::Json) -> Bool {
   let prev = jget(before, "share")
   let next = jget(after, "share")
   if !jtrue(prev, "borrowed") || jstr(prev, "origin") != "pool" { return false }
@@ -134,6 +134,7 @@ fn pool_hosts_of(pool : base_codec::Json, home : String) -> Array[base_codec::Js
     let ws = if jstr(h, "consumerWorkspace") != "" { jstr(h, "consumerWorkspace") } else { home }
     if ws != "" { add(h, "local", ws) }
   }
+  if jstr(pool, "profile_mode") == "console_only" { return out }
   let recs = jget(pool, "records")
   let wss = keys_of(obj_fields(recs))
   wss.sort()
@@ -389,9 +390,11 @@ fn Sharing::pool_link_of(self : Sharing, host : String, id~ : String = "", as_ws
   None
 }
 
-// What a consumer shows an account pool with each ask: its unexpired membership proof and `accept_auto_chats`
-// (index.ts `poolProof`).
+// What a consumer shows an account pool with each ask: its unexpired membership proof, `accept_auto_chats` (whether it
+// is on its workspace's whitelist: the label `WHITELIST_LABEL`, as `tell_auto` says it, never `acceptAutoChats`) and
+// its scheduling (index.ts `poolProof`).
 fn Sharing::pool_proof_fields(self : Sharing) -> Array[(String, base_codec::Json)] {
+  if self.pool_console_only() { return [] }
   let out : Array[(String, base_codec::Json)] = []
   if self.rosters.membership_token != "" && self.rosters.membership_expires_at * 1000L > host_shim::wall_ms() {
     out.push(("proof", base_codec::json_str(self.rosters.membership_token)))
@@ -404,9 +407,15 @@ fn Sharing::pool_proof_fields(self : Sharing) -> Array[(String, base_codec::Json
       Err(_) => false
     }
   } else {
-    false
+    // (not told yet this run: the whitelist label as config.json says it now, as `tell_auto` will say it)
+    match sh_read_json(None, self.data + "/config.json") { Ok(cfg) => on_whitelist(scheduling_said(cfg)) && !self.rosters.rig; Err(_) => false }
   }
   out.push(("accept_auto_chats", base_codec::json_bool(accept)))
+  // (its labels and egress group, which a pool lends a profile with a share selector by: none said, none lent)
+  let said = if self.auto_said != "" { match base_codec::json_parse(self.auto_said) { Ok(j) => jget(j, "scheduling"); Err(_) => base_codec::json_null() } } else {
+    match sh_read_json(None, self.data + "/config.json") { Ok(cfg) => scheduling_said(cfg); Err(_) => base_codec::json_null() }
+  }
+  out.push(("scheduling", said))
   out
 }
 
@@ -471,6 +480,7 @@ fn Sharing::put_pool_host(self : Sharing, w : Option[World], as_ws : String, bod
     _ => return refused(400, "name must be a string of at most 120 characters")
   }
   let home = self.rosters.home
+  if self.pool_read_error.is_some() { return refused(500, POOL_NOT_KEPT) }
   for h in pool_array(self.pool, "hosts") {
     let cws = if jstr(h, "consumerWorkspace") != "" { jstr(h, "consumerWorkspace") } else { home }
     if jstr(h, "source") == "local" && jstr(h, "station") == station && cws == as_ws {
@@ -504,6 +514,7 @@ fn Sharing::put_pool_host(self : Sharing, w : Option[World], as_ws : String, bod
 
 // DELETE /pool/hosts/:station (accounts.ts `DELETE /pool/hosts/:station`, index.ts `deletePoolHost`).
 fn Sharing::delete_pool_host(self : Sharing, w : Option[World], as_ws : String, station : String) -> host_http::Reply {
+  if self.pool_read_error.is_some() { return refused(500, POOL_NOT_KEPT) }
   let home = self.rosters.home
   for h in pool_array(self.pool, "hosts") {
     let cws = if jstr(h, "consumerWorkspace") != "" { jstr(h, "consumerWorkspace") } else { home }

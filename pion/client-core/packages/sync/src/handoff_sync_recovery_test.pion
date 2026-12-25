@@ -1,0 +1,1775 @@
+// Deterministic regression tests for quiet stream handovers, opening handshake `missed`,
+// restored+resumed shared recovery, same-stream health recovery, and transient `/changed/shared`
+// + `check=1` + `/sessions` retry recovery.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "store"
+
+fn hsr_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("handoff sync recovery: " + msg)
+  }
+}
+
+fn hsr_chat_row(
+  id : String,
+  thread : Int,
+  title : String,
+  running : Bool,
+  last_active : Int64,
+  preview : String = "working",
+) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("archived", base_codec::json_int(0)),
+    ("ord", base_codec::json_num(1.0)),
+    ("thread", base_codec::json_int(thread)),
+    ("title", base_codec::json_str(title)),
+    ("running", base_codec::json_bool(running)),
+    ("lastActive", base_codec::json_int64(last_active)),
+    ("lastActiveAt", base_codec::json_int64(last_active)),
+    ("agents", base_codec::json_arr([
+      base_codec::json_obj([
+        ("key", base_codec::json_str("sess-" + thread.to_string())),
+        ("running", base_codec::json_bool(running)),
+      ]),
+    ])),
+    ("lastMessage", base_codec::json_obj([
+      ("n", base_codec::json_int(if running { 1 } else { 2 })),
+      ("text", base_codec::json_str(preview)),
+    ])),
+    ("mineOf", base_codec::json_arr([])),
+  ])
+}
+
+fn hsr_req_count(reqs : Array[String], exact : String) -> Int {
+  let mut n = 0
+  for i in 0..<reqs.length() {
+    if reqs[i] == exact {
+      n += 1
+    }
+  }
+  n
+}
+
+fn hsr_row_running_explicit(row : base_codec::Json) -> Option[Bool] {
+  match base_codec::json_get(row, "running") {
+    Some(base_codec::Json::Bool(b)) => Some(b)
+    _ => None
+  }
+}
+
+fn hsr_row_preview_text(row : base_codec::Json) -> Option[String] {
+  match base_codec::json_get(row, "lastMessage") {
+    Some(m) => proto_str(m, "text")
+    None => None
+  }
+}
+
+fn hsr_check_probe_waits_for_opening_cursor(split_chunks : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let name = if split_chunks { "hsr-cursor-split" } else { "hsr-cursor-single" }
+  let db = rs_open_db(rt, name, sim=Some(sim))
+  let address = OPS_WS + "/st-res"
+  let _ = store::heard_put(db, OPS_WS, address, "aaaa1111.100")
+  let st = ResumedStation::new()
+  let core = rs_core(rt, db, st)
+  core.start()
+  let _ = rt.run_ready()
+  hsr_must(st.streams.length() == 1 && st.streams[0].path.contains("since=aaaa1111.100"), "stream 1 sent persisted stale cursor: " + storm_paths(st))
+  // Wants change while stream 1 is still connecting.
+  core.events.set_wants_host(rt, true)
+  let _ = rt.run_ready()
+  hsr_must(st.streams.length() == 1, "no probe while stream 1 is still opening")
+  (st.streams[0].on_headers)([("content-type", "text/event-stream"), ("stillfail-build", "0.1.99999")])
+  let _ = rt.run_ready()
+  if split_chunks {
+    (st.streams[0].on_chunk)("retry: 3000\n\nevent: made\ndata: {\"rows\":true,\"marks\":true,\"shared\":true}\n\nevent: missed\ndata: {}\n\n".to_bytes())
+    let _ = rt.run_ready()
+    hsr_must(st.streams.length() == 1, "modern station waits for opening cursor id before probing: " + storm_paths(st))
+    (st.streams[0].on_chunk)("id: bbbb2222.200\n\n".to_bytes())
+    let _ = rt.run_ready()
+  } else {
+    (st.streams[0].on_chunk)("retry: 3000\n\nevent: made\ndata: {\"rows\":true,\"marks\":true,\"shared\":true}\n\nevent: missed\ndata: {}\n\nid: bbbb2222.200\n\n".to_bytes())
+    let _ = rt.run_ready()
+  }
+  hsr_must(st.streams.length() == 2, "probe opened once opening cursor arrived: " + storm_paths(st))
+  hsr_must(st.streams[1].path.contains("host=1") && st.streams[1].path.contains("since=bbbb2222.200"), "probe must carry new head cursor, not stale since: " + storm_paths(st))
+  core.stop()
+}
+
+test "handoff sync recovery: non-resumed probe waits for opening cursor before reconciling wants" {
+  hsr_check_probe_waits_for_opening_cursor(false)
+  hsr_check_probe_waits_for_opening_cursor(true)
+}
+
+test "handoff sync recovery: quiet handover preserves in-flight threads, overview, and shared list retry; real disconnect fences stale replies" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = rs_open_db(rt, "hsr-quiet-handover", sim=Some(sim))
+  let address = OPS_WS + "/st-res"
+  let reqs : Array[String] = []
+  let streams : Array[ResumedStreamOpen] = []
+  let held_threads : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let held_overviews : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let shared_attempts : Array[Int] = [0]
+  let tr = StationTransport::{
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      reqs.push(m + " " + p)
+      if p == "/threads?archived=0&page=" {
+        held_threads.push(k)
+        return
+      }
+      if p == "/overview" {
+        held_overviews.push(k)
+        return
+      }
+      if p == "/chats?shared=1" {
+        shared_attempts[0] += 1
+        if shared_attempts[0] == 1 {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"restarting\"}".to_bytes() }))
+        } else {
+          let row = hsr_chat_row("c-demo", 42, "Recovered Chat", false, 2000L, preview="finished")
+          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(base_codec::json_arr([row])).to_bytes() }))
+        }
+        return
+      }
+      let body = if p.starts_with("/chats?marks=1") {
+        "{\"reads\":{},\"pins\":{},\"selves\":[],\"hidden\":[],\"muted\":[]}"
+      } else if p.starts_with("/lock?after=") {
+        "{\"head\":null,\"entries\":[],\"serves\":[\"person\",\"devices\",\"device-keys\",\"told\",\"forks\",\"bodies\",\"logs\",\"builds\",\"carried\",\"bind\",\"rootout\",\"heads\",\"person-retire\"]}"
+      } else if p == "/sessions" {
+        "[]"
+      } else {
+        "{}"
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+    },
+    stream_k: fn(_p, _h, _c, k) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("unused")))
+    },
+  }
+  let es = StationEventStream::{
+    open_live_k: None,
+    open_k: fn(p, _h, on_headers, on_chunk, k) -> Unit {
+      streams.push(ResumedStreamOpen::{ path: p, on_headers, on_chunk, k })
+    },
+  }
+  let core = ClientCore::new(OPS_WS, address, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [(OPS_WS, "WS", "owner")]), req_seq=1L)
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+  let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"WS\",\"rev\":1,\"members\":[{\"id\":\"u-lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st-res\",\"name\":\"Studio\",\"online\":true}]}", confirmed=Some(1000L))
+  core.attach_station_transport(address, tr, workspace=OPS_WS, event_stream=Some(es))
+  core.start()
+  let _ = rt.run_ready()
+  hsr_must(streams.length() == 1, "initial stream opened")
+  (streams[0].on_headers)([("content-type", "text/event-stream"), ("stillfail-build", "0.1.99999")])
+  (streams[0].on_chunk)("event: made\ndata: {\"rows\":true,\"marks\":true,\"shared\":true}\n\nid: bbbb2222.10\n\n".to_bytes())
+  let _ = rt.run_ready()
+  hsr_must(held_threads.length() == 1, "initial GET /threads is in flight")
+  hsr_must(held_overviews.length() == 1, "initial GET /overview is in flight")
+  hsr_must(shared_attempts[0] == 1, "initial GET /chats?shared=1 failed 503 and armed retry")
+  let live_before = core.events.live_epoch()
+  let stream_epoch_before = core.events.stream_epoch
+  // Trigger quiet handover while threads + overview are in flight and shared list retry timer is sleeping.
+  core.events.set_wants_host(rt, true)
+  let _ = rt.run_ready()
+  hsr_must(streams.length() == 2 && streams[1].path.contains("since=bbbb2222.10"), "probe opened with live cursor")
+  (streams[1].on_headers)([("stillfail-resumed", "1"), ("stillfail-build", "0.1.99999")])
+  (streams[1].on_chunk)("event: made\ndata: {\"rows\":true,\"marks\":true,\"shared\":true}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  hsr_must(core.events.stream_epoch > stream_epoch_before, "stream_epoch advanced on handover")
+  hsr_must(core.events.live_epoch() == live_before, "live_epoch survived quiet handover")
+  hsr_must(held_overviews.length() == 2, "handover replaced in-flight initial GET /overview; got " + held_overviews.length().to_string())
+  // Answer replacement overview first, then late old overview; old answer must not overwrite stored name or seq.
+  (held_overviews[1])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"id\":\"st-res\",\"name\":\"Studio Fresh\",\"online\":true}".to_bytes() }))
+  let _ = rt.run_ready()
+  let done_seq = core.events.overview_read_answered()
+  hsr_must(done_seq >= 2 && !core.events.handoff.overview_pending, "replacement overview settled and cleared overview_pending")
+  (held_overviews[0])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"id\":\"st-res\",\"name\":\"Studio Stale\",\"online\":true}".to_bytes() }))
+  let _ = rt.run_ready()
+  hsr_must(core.events.overview_read_answered() == done_seq, "late old overview ignored")
+  let stored_ov = match store::get_station_doc(db, address, "overview") {
+    sql::SqlResult::Ok(Some(doc)) => doc.json
+    _ => ""
+  }
+  hsr_must(stored_ov.contains("Studio Fresh") && !stored_ov.contains("Studio Stale"), "stored overview kept Studio Fresh: " + stored_ov)
+  // Answer original held GET /threads AFTER handover: must commit and pay "threads".
+  (held_threads[0])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[{\"id\":42,\"last\":12,\"read\":12}]".to_bytes() }))
+  let _ = rt.run_ready()
+  hsr_must(sim.threads.get(address + ":42").is_some(), "threads response committed across quiet handover")
+  // Advance clock so cc_shared_list retry fires AFTER handover.
+  rt.advance(retry_after_ms(0) + 10)
+  let _ = rt.run_ready()
+  hsr_must(shared_attempts[0] == 2, "cc_shared_list retry survived quiet handover; attempts=" + shared_attempts[0].to_string())
+  let row = shared_fixture_row(sim, address + ":0:c-demo")
+  hsr_must(proto_str(row, "title") == Some("Recovered Chat") && hsr_row_running_explicit(row) == Some(false) && hsr_row_preview_text(row) == Some("finished"), "shared chat row persisted cleanly after handover retry")
+  hsr_must(!core.events.heard_needs_refresh(), "all owed lists paid across quiet handover")
+  hsr_must(store::heard_read(db, OPS_WS, address) == Some("bbbb2222.10"), "heard cursor persisted after handover completion")
+  // Now trigger a mid-stream missed, hold its GET /threads, then genuinely disconnect stream 2:
+  // live_epoch must advance and block the stale threads reply from committing.
+  (streams[1].on_chunk)("id: bbbb2222.11\nevent: missed\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  hsr_must(held_threads.length() == 2, "mid-stream missed started second GET /threads")
+  let live_before_eof = core.events.live_epoch()
+  (streams[1].k)(effect::Exit::Failed(effect::EffectError::IoError("eof")))
+  let _ = rt.run_ready()
+  hsr_must(core.events.live_epoch() > live_before_eof, "real disconnect advanced live_epoch")
+  (held_threads[1])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[{\"id\":99,\"last\":1,\"read\":0}]".to_bytes() }))
+  let _ = rt.run_ready()
+  hsr_must(sim.threads.get(address + ":99").is_none(), "stale threads reply after real disconnect must not commit")
+  core.stop()
+}
+
+test "handoff sync recovery: opening handshake missed invalidates loaded chatPeek without aborting initial snapshot, and split made does not double-fetch marks" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = rs_open_db(rt, "hsr-opening-missed", sim=Some(sim))
+  let address = OPS_WS + "/st-res"
+  let _ = store::heard_put(db, OPS_WS, address, "aaaa1111.100")
+  let st = ResumedStation::new()
+  st.shared_json = base_codec::json_stringify(base_codec::json_arr([hsr_chat_row("c-1", 42, "Initial Snapshot", false, 1500L, preview="done")]))
+  st.hold_shared = true
+  let core = rs_core(rt, db, st)
+  // Seed a Loaded chatPeek slot before the non-resumed reconnect to verify it gets invalidated!
+  let (pver, pdel, pchg) = core.chat_peeks.begin_load(address, "c-1")
+  let _ = core.chat_peeks.finish_load(
+    address,
+    "c-1",
+    pver,
+    pdel,
+    pchg,
+    Some(hsr_chat_row("c-1", 42, "Old Running Peek", true, 1000L, preview="running")),
+    1L,
+  )
+  hsr_must(core.chat_peeks.get(address, "c-1").is_some(), "seed Loaded chatPeek present")
+  core.start()
+  let _ = rt.run_ready()
+  hsr_must(st.streams.length() == 1 && st.streams[0].path.contains("since=aaaa1111.100"), "stream 1 sent stale since")
+  (st.streams[0].on_headers)([("content-type", "text/event-stream"), ("stillfail-build", "0.1.99999")])
+  // Split handshake: chunk 1 is `retry: 3000\n\n` (triggers on_connected), chunk 2 carries `made + missed + id`.
+  (st.streams[0].on_chunk)("retry: 3000\n\n".to_bytes())
+  let _ = rt.run_ready()
+  (st.streams[0].on_chunk)("event: made\ndata: {\"rows\":true,\"marks\":true,\"shared\":true}\n\nevent: missed\ndata: {}\n\nid: bbbb2222.200\n\n".to_bytes())
+  let _ = rt.run_ready()
+  rt.advance(views::EVENTS_COALESCE_MS + 10)
+  let _ = rt.run_ready()
+  hsr_must(core.events.resync_needed == 0, "opening handshake missed must not trigger duplicate resync; got " + core.events.resync_needed.to_string())
+  hsr_must(rs_count(st, "GET /chats?shared=1") == 1, "only one initial shared fetch; got " + rs_count(st, "GET /chats?shared=1").to_string())
+  hsr_must(rs_count(st, "GET /chats?marks=1&own=1") == 1, "split opening `made` must not schedule second marks fetch; got " + rs_count(st, "GET /chats?marks=1&own=1").to_string())
+  hsr_must(core.chat_peeks.slots.get(chat_peek_slot_key(address, "c-1")).is_none(), "non-resumed reconnect must invalidate Loaded chatPeek cache")
+  // Complete the held initial shared read; it must NOT have been aborted by shared_read_epoch_changed.
+  match st.shared_reply {
+    Some(reply) => reply(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: st.shared_json.to_bytes() }))
+    None => panic("missing held shared reply")
+  }
+  st.hold_shared = false
+  let _ = rt.run_ready()
+  let row = shared_fixture_row(sim, address + ":0:c-1")
+  hsr_must(proto_str(row, "title") == Some("Initial Snapshot") && hsr_row_running_explicit(row) == Some(false), "initial shared snapshot committed without abort")
+  hsr_must(store::heard_read(db, OPS_WS, address) == Some("bbbb2222.200"), "new head cursor persisted after initial snapshot")
+  // A subsequent mid-stream `missed` MUST still trigger resync and apply updated rows.
+  st.shared_json = base_codec::json_stringify(base_codec::json_arr([hsr_chat_row("c-1", 42, "Midstream Resynced", false, 2500L, preview="resynced")]))
+  (st.streams[0].on_chunk)("id: bbbb2222.201\nevent: missed\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  hsr_must(core.events.resync_needed == 1, "mid-stream missed must still increment resync_needed")
+  hsr_must(rs_count(st, "GET /chats?shared=1") == 2, "mid-stream missed triggered second shared fetch")
+  hsr_must(proto_str(shared_fixture_row(sim, address + ":0:c-1"), "title") == Some("Midstream Resynced"), "mid-stream missed refreshed row")
+  core.stop()
+}
+
+fn hsr_run_transient_shared_recovery(mode : String) -> Unit {
+  let rt = effect::Runtime::new()
+  let hdb = S1aDbHarness::new(rt, "hsr-shared-" + mode)
+  let address = OPS_WS + "/st-s1a"
+  let seed_row = hsr_chat_row("c-demo", 42, "Still Running", true, 1000L, preview="running...")
+  let updated_row = hsr_chat_row("c-demo", 42, "Stopped Cleanly", false, 3000L, preview="window closed")
+  let reqs : Array[String] = []
+  let streams : Array[ResumedStreamOpen] = []
+  let cur_rows : Array[Array[base_codec::Json]] = [[seed_row]]
+  let cur_etag : Array[String] = ["\"etag-1\""]
+  let post_failures_left : Array[Int] = [0]
+  let check_failures_left : Array[Int] = [0]
+  let tr = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      reqs.push(m + " " + p)
+      if m == "GET" && p == "/chats?shared=1&check=1" {
+        if check_failures_left[0] > 0 {
+          check_failures_left[0] -= 1
+          k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"busy\"}".to_bytes() }))
+          return
+        }
+        if s1a_header(h, "if-none-match") == Some(cur_etag[0]) {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 304, headers: [("etag", cur_etag[0])], body: Bytes::new(0) }))
+        } else {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"changed\":true}".to_bytes() }))
+        }
+        return
+      }
+      if m == "POST" && p == "/changed/shared" {
+        if post_failures_left[0] > 0 {
+          post_failures_left[0] -= 1
+          if mode == "post-io" {
+            k(effect::Exit::Failed(effect::EffectError::IoError("connection reset")))
+          } else {
+            k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"busy\"}".to_bytes() }))
+          }
+          return
+        }
+        let reply = b6c1_station_changed_reply(b, cur_rows[0])
+        k(effect::Exit::Succeeded(HttpReply::{ status: reply.status, headers: [("etag", cur_etag[0])], body: reply.body }))
+        return
+      }
+      if m == "GET" && p == "/chats?shared=1" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("etag", cur_etag[0])], body: base_codec::json_stringify(base_codec::json_arr(cur_rows[0])).to_bytes() }))
+        return
+      }
+      let body = if p.starts_with("/chats?marks=1") {
+        "{\"reads\":{},\"pins\":{},\"selves\":[\"U1\"],\"hidden\":[],\"muted\":[]}"
+      } else if p.starts_with("/lock?after=") {
+        "{\"head\":null,\"entries\":[],\"serves\":[\"person\",\"devices\",\"device-keys\",\"told\",\"forks\",\"bodies\",\"logs\",\"builds\",\"carried\",\"bind\",\"rootout\",\"heads\",\"person-retire\"]}"
+      } else if p == "/threads?archived=0&page=" || p == "/sessions" {
+        "[]"
+      } else {
+        "{}"
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+    },
+    stream_k: fn(_p, _h, _c, k) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("unused")))
+    },
+  }
+  let es = StationEventStream::{
+    open_live_k: None,
+    open_k: fn(p, _h, on_headers, on_chunk, k) -> Unit {
+      streams.push(ResumedStreamOpen::{ path: p, on_headers, on_chunk, k })
+    },
+  }
+  let core = ClientCore::new(OPS_WS, address, rt, hdb.db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [(OPS_WS, "WS", "owner")]), req_seq=1L)
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+  let _ = store::upsert_workspace(hdb.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"WS\",\"rev\":1,\"members\":[{\"id\":\"u-lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st-s1a\",\"name\":\"S1A\",\"online\":true}]}", confirmed=Some(1000L))
+  core.attach_station_transport(address, tr, workspace=OPS_WS, event_stream=Some(es))
+  core.start()
+  let _ = rt.run_ready()
+  (streams[0].on_headers)([("content-type", "text/event-stream")])
+  (streams[0].on_chunk)("id: abcdef.1\nevent: overview\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  let seed_stored = shared_fixture_row(hdb.sim, address + ":0:c-demo")
+  hsr_must(proto_str(seed_stored, "title") == Some("Still Running") && hsr_row_running_explicit(seed_stored) == Some(true) && hsr_row_preview_text(seed_stored) == Some("running..."), mode + ": seed row stored as running")
+  hsr_must(store::heard_read(hdb.db, OPS_WS, address) == Some("abcdef.1"), mode + ": seed cursor persisted")
+  // Station updates chat row and experiences transient outages longer than 700ms fast retries.
+  cur_rows[0] = [updated_row]
+  cur_etag[0] = "\"etag-2\""
+  if mode == "check-503" {
+    check_failures_left[0] = 2
+  } else {
+    // 5 failures exhausts attempt 0..3 (4 tries inside fetch_snapshot_k) and requires cc_shared_list retry!
+    post_failures_left[0] = 5
+  }
+  reqs.clear()
+  (streams[0].on_chunk)("id: abcdef.2\nevent: missed\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  // Pump virtual clock across fast retries (100+200+400ms) and cc_shared_list backoff retries.
+  for _ in 0..<20 {
+    rt.advance(1000)
+    let _ = rt.run_ready()
+  }
+  let row = shared_fixture_row(hdb.sim, address + ":0:c-demo")
+  hsr_must(proto_str(row, "title") == Some("Stopped Cleanly") && hsr_row_running_explicit(row) == Some(false) && hsr_row_preview_text(row) == Some("window closed"), mode + ": row must converge after transient failure; got " + base_codec::json_stringify(row) + " reqs=" + reqs.join(", "))
+  hsr_must(!core.events.heard_needs_refresh(), mode + ": shared list debt paid after recovery")
+  hsr_must(store::heard_read(hdb.db, OPS_WS, address) == Some("abcdef.2"), mode + ": heard cursor persisted after recovery")
+  if mode == "check-503" {
+    hsr_must(hsr_req_count(reqs, "GET /chats?shared=1&check=1") >= 3, mode + ": check=1 retried via cc_shared_list")
+  } else {
+    hsr_must(hsr_req_count(reqs, "POST /changed/shared") >= 6, mode + ": POST /changed/shared retried via cc_shared_list; count=" + hsr_req_count(reqs, "POST /changed/shared").to_string())
+  }
+  core.stop()
+}
+
+test "handoff sync recovery: transient POST /changed/shared and check=1 errors retry via cc_shared_list" {
+  hsr_run_transient_shared_recovery("post-503")
+  hsr_run_transient_shared_recovery("post-io")
+  hsr_run_transient_shared_recovery("check-503")
+}
+
+test "handoff sync recovery: restored+resumed shared 503 followed by EOF during backoff still reconciles on next resumed stream" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = rs_open_db(rt, "hsr-restored-resumed-eof", sim=Some(sim))
+  let address = OPS_WS + "/st-res"
+  // Seed prior session state (running row + persisted cursor).
+  let st0 = ResumedStation::new()
+  st0.shared_json = base_codec::json_stringify(base_codec::json_arr([hsr_chat_row("c-demo", 42, "Old Task", true, 1000L, preview="running")]))
+  let core0 = rs_core(rt, db, st0)
+  core0.start()
+  let _ = rt.run_ready()
+  (st0.streams[0].on_headers)([("content-type", "text/event-stream")])
+  (st0.streams[0].on_chunk)("id: cccc3333.10\nevent: overview\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  hsr_must(store::heard_read(db, OPS_WS, address) == Some("cccc3333.10"), "seed cursor saved")
+  core0.stop()
+  // Restart a fresh ClientCore on the same database: cursor is restored=true.
+  let st1 = ResumedStation::new()
+  st1.shared_json = base_codec::json_stringify(base_codec::json_arr([hsr_chat_row("c-demo", 42, "Old Task", false, 2000L, preview="stopped")]))
+  st1.fail_once = "/chats?shared=1"
+  let core1 = rs_core(rt, db, st1)
+  core1.start()
+  let _ = rt.run_ready()
+  hsr_must(st1.streams.length() == 1 && st1.streams[0].path.contains("since=cccc3333.10"), "restarted core sent restored cursor")
+  (st1.streams[0].on_headers)([("stillfail-resumed", "1")])
+  (st1.streams[0].on_chunk)(": ok\n\n".to_bytes())
+  let _ = rt.run_ready()
+  hsr_must(rs_count(st1, "GET /chats?shared=1") == 1, "first restored resumed stream tried shared and got 503")
+  hsr_must(hsr_row_running_explicit(shared_fixture_row(sim, address + ":0:c-demo")) == Some(true), "row still stale after 503")
+  // Stream hits EOF during the 2s retry backoff before retry fires!
+  (st1.streams[0].k)(effect::Exit::Failed(effect::EffectError::IoError("eof during backoff")))
+  let _ = rt.run_ready()
+  rt.advance(3000)
+  let _ = rt.run_ready()
+  hsr_must(st1.streams.length() == 2, "stream 2 reconnected")
+  (st1.streams[1].on_headers)([("stillfail-resumed", "1")])
+  (st1.streams[1].on_chunk)(": ok\n\n".to_bytes())
+  let _ = rt.run_ready()
+  hsr_must(rs_count(st1, "GET /chats?shared=1") == 2, "stream 2 resumed must still retry pending restored shared read")
+  let final_row = shared_fixture_row(sim, address + ":0:c-demo")
+  hsr_must(hsr_row_running_explicit(final_row) == Some(false) && hsr_row_preview_text(final_row) == Some("stopped"), "row converged to stopped after second resumed stream")
+  core1.stop()
+}
+
+test "handoff sync recovery: same-stream health false->true recovers dropped threads reply and marks retry without reopening stream" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = rs_open_db(rt, "hsr-health-recover", sim=Some(sim))
+  let address = OPS_WS + "/st-res"
+  let streams : Array[ResumedStreamOpen] = []
+  let health : Array[(effect::Exit[Bool]) -> Unit] = []
+  let held_threads : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let marks_attempts : Array[Int] = [0]
+  let threads_attempts : Array[Int] = [0]
+  let tr = StationTransport::{
+    request_k: fn(_m, p, _h, _b, k) -> Unit {
+      if p == "/threads?archived=0&page=" {
+        threads_attempts[0] += 1
+        if threads_attempts[0] == 1 {
+          held_threads.push(k)
+        } else {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[{\"id\":42,\"last\":5,\"read\":5}]".to_bytes() }))
+        }
+        return
+      }
+      if p.starts_with("/chats?marks=1") {
+        marks_attempts[0] += 1
+        if marks_attempts[0] == 1 {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{}".to_bytes() }))
+        } else {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"reads\":{},\"pins\":{},\"selves\":[],\"hidden\":[],\"muted\":[]}".to_bytes() }))
+        }
+        return
+      }
+      if p == "/chats?shared=1" {
+        let row = hsr_chat_row("c-demo", 42, "Health Recovered", false, 3000L, preview="published")
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(base_codec::json_arr([row])).to_bytes() }))
+        return
+      }
+      let body = if p == "/sessions" { "[]" } else { "{}" }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+    },
+    stream_k: fn(_p, _h, _c, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+  }
+  let es = StationEventStream::{
+    open_live_k: None,
+    open_k: fn(p, _h, on_headers, on_chunk, k) -> Unit {
+      streams.push(ResumedStreamOpen::{ path: p, on_headers, on_chunk, k })
+    },
+  }
+  let core = ClientCore::new(OPS_WS, address, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [(OPS_WS, "WS", "owner")]), req_seq=1L)
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+  let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"WS\",\"rev\":1,\"members\":[{\"id\":\"u-lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st-res\",\"name\":\"Studio\",\"online\":true}]}", confirmed=Some(1000L))
+  core.attach_station_transport(address, tr, workspace=OPS_WS, event_stream=Some(es))
+  core.events.set_mesh_health_watcher(fn(_up, k) { health.push(k) })
+  core.start()
+  let _ = rt.run_ready()
+  (streams[0].on_headers)([("content-type", "text/event-stream")])
+  (streams[0].on_chunk)("id: dddd4444.1\nevent: overview\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  hsr_must(health.length() == 1 && held_threads.length() == 1 && marks_attempts[0] == 1, "initial threads held, marks armed 2s retry, health watching")
+  // Mesh reports health=false -> link transitions to Reconnecting while SSE stream stays open.
+  (health[0])(effect::Exit::Succeeded(false))
+  let _ = rt.run_ready()
+  hsr_must(core.events.link.state == "reconnecting", "link marked reconnecting")
+  // While Reconnecting: held /threads answer arrives (dropped by Connected check) AND marks 2s retry timer expires (dropped by Connected check).
+  (held_threads[0])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[{\"id\":42,\"last\":5,\"read\":5}]".to_bytes() }))
+  rt.advance(2500)
+  let _ = rt.run_ready()
+  hsr_must(marks_attempts[0] == 1 && sim.threads.get(address + ":42").is_none(), "both dropped while reconnecting")
+  // Mesh reports health=true on the SAME stream (no new stream opened!).
+  hsr_must(health.length() == 2, "second health wait armed")
+  (health[1])(effect::Exit::Succeeded(true))
+  let _ = rt.run_ready()
+  hsr_must(streams.length() == 1, "same stream stayed open")
+  hsr_must(marks_attempts[0] == 2 && threads_attempts[0] == 2, "health recovery re-kicked marks and threads exactly once")
+  hsr_must(sim.threads.get(address + ":42").is_some(), "threads settled on health recovery")
+  hsr_must(proto_str(shared_fixture_row(sim, address + ":0:c-demo"), "title") == Some("Health Recovered"), "staged shared row published once marks recovered")
+  hsr_must(store::heard_read(db, OPS_WS, address) == Some("dddd4444.1"), "heard cursor persisted after same-stream health recovery")
+  // Advance past any prior retry deadlines: zero duplicate retries must fire.
+  rt.advance(10000)
+  let _ = rt.run_ready()
+  hsr_must(marks_attempts[0] == 2 && threads_attempts[0] == 2, "no duplicate marks/threads retry after recovery")
+  core.stop()
+}
+
+test "handoff sync recovery: probe EOF before first chunk preserves overview_pending, burst slicing reconciles at first chunk, and sessions 503 retries" {
+  // Part A: probe gets headers -> retires in-flight overview -> EOF before chunk -> subsequent resumed stream consumes overview_pending.
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = rs_open_db(rt, "hsr-probe-eof-overview", sim=Some(sim))
+  let address = OPS_WS + "/st-res"
+  let streams : Array[ResumedStreamOpen] = []
+  let overviews : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let sessions_attempts : Array[Int] = [0]
+  let tr = StationTransport::{
+    request_k: fn(_m, p, _h, _b, k) -> Unit {
+      if p == "/overview" {
+        overviews.push(k)
+        return
+      }
+      if p == "/sessions" {
+        sessions_attempts[0] += 1
+        if sessions_attempts[0] == 1 {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"busy\"}".to_bytes() }))
+        } else {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[]".to_bytes() }))
+        }
+        return
+      }
+      let body = if p.starts_with("/chats?marks=1") {
+        "{\"reads\":{},\"pins\":{},\"selves\":[],\"hidden\":[],\"muted\":[]}"
+      } else if p == "/chats?shared=1" || p == "/threads?archived=0&page=" {
+        "[]"
+      } else {
+        "{}"
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+    },
+    stream_k: fn(_p, _h, _c, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+  }
+  let es = StationEventStream::{
+    open_live_k: None,
+    open_k: fn(p, _h, on_headers, on_chunk, k) -> Unit {
+      streams.push(ResumedStreamOpen::{ path: p, on_headers, on_chunk, k })
+    },
+  }
+  let core = ClientCore::new(OPS_WS, address, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [(OPS_WS, "WS", "owner")]), req_seq=1L)
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+  let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"WS\",\"rev\":1,\"members\":[{\"id\":\"u-lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st-res\",\"name\":\"Studio\",\"online\":true}]}", confirmed=Some(1000L))
+  core.attach_station_transport(address, tr, workspace=OPS_WS, event_stream=Some(es))
+  core.start()
+  let _ = rt.run_ready()
+  (streams[0].on_headers)([("content-type", "text/event-stream")])
+  (streams[0].on_chunk)("id: eeee5555.1\nevent: overview\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  hsr_must(overviews.length() == 1 && sessions_attempts[0] == 1, "overview in flight and sessions got first 503")
+  // Let /sessions retry succeed so all 4 lists are paid and cursor persists before handover.
+  rt.advance(retry_after_ms(0) + 10)
+  let _ = rt.run_ready()
+  hsr_must(sessions_attempts[0] == 2 && store::heard_read(db, OPS_WS, address) == Some("eeee5555.1"), "sessions 503 retried once and paid heard cursor")
+  // Trigger handover probe while overview is still in flight; probe receives headers then EOF before first chunk!
+  core.events.set_wants_host(rt, true)
+  let _ = rt.run_ready()
+  hsr_must(streams.length() == 2, "probe stream 2 opened")
+  (streams[1].on_headers)([("stillfail-resumed", "1")])
+  (streams[1].k)(effect::Exit::Failed(effect::EffectError::IoError("eof before chunk")))
+  let _ = rt.run_ready()
+  rt.advance(3000)
+  let _ = rt.run_ready()
+  hsr_must(streams.length() == 3, "stream 3 reconnected after probe EOF")
+  (streams[2].on_headers)([("stillfail-resumed", "1")])
+  (streams[2].on_chunk)(": ok\n\n".to_bytes())
+  let _ = rt.run_ready()
+  hsr_must(overviews.length() == 2, "resumed stream 3 consumed overview_pending and re-issued GET /overview; got " + overviews.length().to_string())
+  (overviews[1])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"id\":\"st-res\",\"name\":\"Studio\",\"online\":true}".to_bytes() }))
+  let _ = rt.run_ready()
+  hsr_must(!core.events.handoff.overview_pending && core.events.overview_read_answered() >= 2, "overview_pending cleared after reply")
+  core.stop()
+
+  // Part B: burst slicing (`burst_slice_limit = 1`) still reconciles wants at the first chunk's committed cursor even as new chunks keep arriving.
+  let rt2 = effect::Runtime::new()
+  let st2 = ResumedStation::new()
+  let core2 = rs_core(rt2, rs_open_db(rt2, "hsr-burst-reconcile"), st2)
+  core2.events.woke.burst_slice_limit = 1
+  core2.start()
+  let _ = rt2.run_ready()
+  core2.events.set_wants_host(rt2, true)
+  let _ = rt2.run_ready()
+  (st2.streams[0].on_headers)([("content-type", "text/event-stream"), ("stillfail-build", "0.1.99999")])
+  (st2.streams[0].on_chunk)("id: ffff6666.1\nevent: presets\ndata: {\"n\":1}\n\nid: ffff6666.2\nevent: presets\ndata: {\"n\":2}\n\n".to_bytes())
+  let _ = rt2.run_ready()
+  // While burst drains slice 2, keep appending new events so the queue never empties first!
+  (st2.streams[0].on_chunk)("id: ffff6666.3\nevent: presets\ndata: {\"n\":3}\n\nid: ffff6666.4\nevent: presets\ndata: {\"n\":4}\n\n".to_bytes())
+  rt2.advance(1)
+  let _ = rt2.run_ready()
+  hsr_must(st2.streams.length() == 2 && st2.streams[1].path.contains("since=ffff6666.2"), "probe opened on chunk 1 committed boundary despite continuous backlog: " + storm_paths(st2))
+  core2.stop()
+}
+
+fn hsr_check_sibling_list_retry_barrier(hold_threads_first : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let tag = if hold_threads_first { "hold-threads" } else { "hold-sessions" }
+  let db = rs_open_db(rt, "hsr-barrier-" + tag, sim=Some(sim))
+  let address = OPS_WS + "/st-res"
+  let streams : Array[ResumedStreamOpen] = []
+  let held_sibling : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let retry_attempts : Array[Int] = [0]
+  let tr = StationTransport::{
+    request_k: fn(_m, p, _h, _b, k) -> Unit {
+      if hold_threads_first && p == "/threads?archived=0&page=" {
+        held_sibling.push(k)
+        return
+      }
+      if !hold_threads_first && p == "/sessions" {
+        held_sibling.push(k)
+        return
+      }
+      if (hold_threads_first && p == "/sessions") || (!hold_threads_first && p == "/threads?archived=0&page=") {
+        retry_attempts[0] += 1
+        if retry_attempts[0] == 1 {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"busy\"}".to_bytes() }))
+        } else {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[]".to_bytes() }))
+        }
+        return
+      }
+      let body = if p.starts_with("/chats?marks=1") {
+        "{\"reads\":{},\"pins\":{},\"selves\":[],\"hidden\":[],\"muted\":[]}"
+      } else if p == "/chats?shared=1" {
+        "[]"
+      } else {
+        "{}"
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+    },
+    stream_k: fn(_p, _h, _c, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+  }
+  let es = StationEventStream::{
+    open_live_k: None,
+    open_k: fn(p, _h, on_headers, on_chunk, k) -> Unit {
+      streams.push(ResumedStreamOpen::{ path: p, on_headers, on_chunk, k })
+    },
+  }
+  let core = ClientCore::new(OPS_WS, address, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [(OPS_WS, "WS", "owner")]), req_seq=1L)
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+  let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"WS\",\"rev\":1,\"members\":[{\"id\":\"u-lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st-res\",\"name\":\"Studio\",\"online\":true}]}", confirmed=Some(1000L))
+  core.attach_station_transport(address, tr, workspace=OPS_WS, event_stream=Some(es))
+  core.start()
+  let _ = rt.run_ready()
+  (streams[0].on_headers)([("content-type", "text/event-stream")])
+  (streams[0].on_chunk)("id: 1111aaaa.1\nevent: overview\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  hsr_must(held_sibling.length() == 1 && retry_attempts[0] == 1, tag + ": sibling held and first list got 503")
+  // Let the failing list retry and succeed BEFORE the held sibling finishes!
+  rt.advance(retry_after_ms(0) + 10)
+  let _ = rt.run_ready()
+  hsr_must(retry_attempts[0] == 2, tag + ": failing list retried and succeeded while sibling still held")
+  // Now release the held sibling.
+  (held_sibling[0])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[]".to_bytes() }))
+  let _ = rt.run_ready()
+  let link = core.history_link(address)
+  hsr_must(link.lists_left == 0, tag + ": lists_left must reach 0; got " + link.lists_left.to_string())
+  hsr_must(core.history_catching(address).is_none(), tag + ": history_catching must settle to None")
+  hsr_must(store::heard_read(db, OPS_WS, address) == Some("1111aaaa.1"), tag + ": heard cursor persisted")
+  core.stop()
+}
+
+test "handoff sync recovery: sibling retry finishing before held initial list still settles history barrier in both orders" {
+  hsr_check_sibling_list_retry_barrier(true)
+  hsr_check_sibling_list_retry_barrier(false)
+}
+
+test "handoff sync recovery: stale /sessions reply from prior epoch cannot settle a newer missed snapshot" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = rs_open_db(rt, "hsr-stale-sessions-epoch", sim=Some(sim))
+  let address = OPS_WS + "/st-res"
+  let streams : Array[ResumedStreamOpen] = []
+  let held_sessions : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let sessions_attempts : Array[Int] = [0]
+  let tr = StationTransport::{
+    request_k: fn(_m, p, _h, _b, k) -> Unit {
+      if p == "/sessions" {
+        sessions_attempts[0] += 1
+        if sessions_attempts[0] == 1 {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"busy\"}".to_bytes() }))
+        } else {
+          held_sessions.push(k)
+        }
+        return
+      }
+      let body = if p.starts_with("/chats?marks=1") {
+        "{\"reads\":{},\"pins\":{},\"selves\":[],\"hidden\":[],\"muted\":[]}"
+      } else if p == "/chats?shared=1" || p == "/threads?archived=0&page=" {
+        "[]"
+      } else {
+        "{}"
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+    },
+    stream_k: fn(_p, _h, _c, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+  }
+  let es = StationEventStream::{
+    open_live_k: None,
+    open_k: fn(p, _h, on_headers, on_chunk, k) -> Unit {
+      streams.push(ResumedStreamOpen::{ path: p, on_headers, on_chunk, k })
+    },
+  }
+  let core = ClientCore::new(OPS_WS, address, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [(OPS_WS, "WS", "owner")]), req_seq=1L)
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+  let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"WS\",\"rev\":1,\"members\":[{\"id\":\"u-lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st-res\",\"name\":\"Studio\",\"online\":true}]}", confirmed=Some(1000L))
+  core.attach_station_transport(address, tr, workspace=OPS_WS, event_stream=Some(es))
+  core.start()
+  let _ = rt.run_ready()
+  (streams[0].on_headers)([("content-type", "text/event-stream")])
+  (streams[0].on_chunk)("id: 2222bbbb.1\nevent: overview\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  // Advance to trigger epoch 1's /sessions retry (held in flight as held_sessions[0]).
+  rt.advance(retry_after_ms(0) + 10)
+  let _ = rt.run_ready()
+  hsr_must(held_sessions.length() == 1, "epoch 1 sessions retry held in flight")
+  // Real mid-stream missed bumps heard_epoch -> must dispatch a NEW /sessions (held_sessions[1]).
+  (streams[0].on_chunk)("id: 2222bbbb.2\nevent: missed\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  hsr_must(held_sessions.length() == 2, "epoch 2 missed started fresh /sessions instead of coalescing onto stale epoch 1")
+  // Deliver stale epoch 1 reply first: must NOT write old session or pay epoch 2 cursor.
+  (held_sessions[0])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[{\"key\":\"sess-stale\",\"title\":\"Stale\"}]".to_bytes() }))
+  let _ = rt.run_ready()
+  hsr_must(store::heard_read(db, OPS_WS, address).is_none(), "stale epoch 1 sessions reply must not pay epoch 2 cursor")
+  hsr_must(sim.sessions.get(address + ":sess-stale").is_none(), "stale epoch 1 session must not be written")
+  // Now deliver fresh epoch 2 reply: commits new session and pays epoch 2 cursor.
+  (held_sessions[1])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[{\"key\":\"sess-fresh\",\"title\":\"Fresh\"}]".to_bytes() }))
+  let _ = rt.run_ready()
+  hsr_must(sim.sessions.get(address + ":sess-fresh").is_some(), "fresh epoch 2 session committed")
+  hsr_must(store::heard_read(db, OPS_WS, address) == Some("2222bbbb.2"), "epoch 2 cursor persisted after fresh sessions reply")
+  core.stop()
+}
+
+test "handoff sync recovery: probe handover from Reconnecting recovers dropped threads, and health recovery cancels old sessions backoff" {
+  // Part A: probe handover while old stream is Reconnecting calls restore_connected -> link_recovered.
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = rs_open_db(rt, "hsr-probe-reconn-recover", sim=Some(sim))
+  let address = OPS_WS + "/st-res"
+  let streams : Array[ResumedStreamOpen] = []
+  let health : Array[(effect::Exit[Bool]) -> Unit] = []
+  let held_threads : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let threads_attempts : Array[Int] = [0]
+  let sessions_attempts : Array[Int] = [0]
+  let tr = StationTransport::{
+    request_k: fn(_m, p, _h, _b, k) -> Unit {
+      if p == "/threads?archived=0&page=" {
+        threads_attempts[0] += 1
+        if threads_attempts[0] == 1 {
+          held_threads.push(k)
+        } else {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[{\"id\":42,\"last\":3,\"read\":3}]".to_bytes() }))
+        }
+        return
+      }
+      if p == "/sessions" {
+        sessions_attempts[0] += 1
+        if sessions_attempts[0] == 1 {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"busy\"}".to_bytes() }))
+        } else {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[]".to_bytes() }))
+        }
+        return
+      }
+      let body = if p.starts_with("/chats?marks=1") {
+        "{\"reads\":{},\"pins\":{},\"selves\":[],\"hidden\":[],\"muted\":[]}"
+      } else if p == "/chats?shared=1" {
+        "[]"
+      } else {
+        "{}"
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+    },
+    stream_k: fn(_p, _h, _c, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+  }
+  let es = StationEventStream::{
+    open_live_k: None,
+    open_k: fn(p, _h, on_headers, on_chunk, k) -> Unit {
+      streams.push(ResumedStreamOpen::{ path: p, on_headers, on_chunk, k })
+    },
+  }
+  let core = ClientCore::new(OPS_WS, address, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [(OPS_WS, "WS", "owner")]), req_seq=1L)
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+  let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"WS\",\"rev\":1,\"members\":[{\"id\":\"u-lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st-res\",\"name\":\"Studio\",\"online\":true}]}", confirmed=Some(1000L))
+  core.attach_station_transport(address, tr, workspace=OPS_WS, event_stream=Some(es))
+  core.events.set_mesh_health_watcher(fn(_up, k) { health.push(k) })
+  core.start()
+  let _ = rt.run_ready()
+  (streams[0].on_headers)([("content-type", "text/event-stream")])
+  (streams[0].on_chunk)("id: 3333cccc.1\nevent: overview\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  hsr_must(held_threads.length() == 1 && sessions_attempts[0] == 1 && health.length() == 1, "threads held, sessions armed retry, health watching")
+  // Start probe while online, then old stream loses health -> Reconnecting, and held threads drops!
+  core.events.set_wants_host(rt, true)
+  let _ = rt.run_ready()
+  hsr_must(streams.length() == 2, "probe started while online")
+  (health[0])(effect::Exit::Succeeded(false))
+  let _ = rt.run_ready()
+  (held_threads[0])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[{\"id\":42,\"last\":3,\"read\":3}]".to_bytes() }))
+  let _ = rt.run_ready()
+  hsr_must(sim.threads.get(address + ":42").is_none(), "threads reply dropped while reconnecting")
+  // Probe opens resumed without missed: handover restores Connected and immediately recovers owed threads & sessions!
+  (streams[1].on_headers)([("stillfail-resumed", "1")])
+  (streams[1].on_chunk)(": ok\n\n".to_bytes())
+  let _ = rt.run_ready()
+  hsr_must(threads_attempts[0] == 2 && sessions_attempts[0] == 2, "probe handover from Reconnecting recovered threads and sessions exactly once")
+  hsr_must(sim.threads.get(address + ":42").is_some(), "threads settled via handover recovery")
+  hsr_must(store::heard_read(db, OPS_WS, address) == Some("3333cccc.1"), "cursor persisted via handover recovery")
+  // Advance past the original sessions backoff timer: old timer must NOT fire a duplicate /sessions request!
+  rt.advance(10000)
+  let _ = rt.run_ready()
+  hsr_must(sessions_attempts[0] == 2 && threads_attempts[0] == 2, "superseded backoff timer must not send duplicate requests")
+  core.stop()
+}
+
+test "handoff sync recovery: pending auth confirm chats dedup key, confirmed reconnect refresh, and deferred history catch-up" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = rs_open_db(rt, "hsr-confirm-dedup-epoch", sim=Some(sim))
+  let address = OPS_WS + "/st-res"
+  let streams : Array[ResumedStreamOpen] = []
+  let shared_attempts : Array[Int] = [0]
+  let marks_attempts : Array[Int] = [0]
+  let threads_attempts : Array[Int] = [0]
+  let sessions_attempts : Array[Int] = [0]
+  let tr = StationTransport::{
+    request_k: fn(_m, p, _h, _b, k) -> Unit {
+      if p == "/chats?shared=1" {
+        shared_attempts[0] += 1
+        if shared_attempts[0] == 1 {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"busy\"}".to_bytes() }))
+        } else if shared_attempts[0] == 2 {
+          let row = hsr_chat_row("c-conf", 42, "Confirmed", true, 2000L, preview="before reconnect")
+          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(base_codec::json_arr([row])).to_bytes() }))
+        } else {
+          let row = hsr_chat_row("c-conf", 42, "Confirmed", false, 3000L, preview="after reconnect")
+          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(base_codec::json_arr([row])).to_bytes() }))
+        }
+        return
+      }
+      if p.starts_with("/chats?marks=1") {
+        marks_attempts[0] += 1
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"reads\":{},\"pins\":{},\"selves\":[],\"hidden\":[],\"muted\":[]}".to_bytes() }))
+        return
+      }
+      if p == "/threads?archived=0&page=" {
+        threads_attempts[0] += 1
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[]".to_bytes() }))
+        return
+      }
+      if p == "/sessions" {
+        sessions_attempts[0] += 1
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[]".to_bytes() }))
+        return
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{}".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, _c, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+  }
+  let es = StationEventStream::{
+    open_live_k: None,
+    open_k: fn(p, _h, on_headers, on_chunk, k) -> Unit {
+      streams.push(ResumedStreamOpen::{ path: p, on_headers, on_chunk, k })
+    },
+  }
+  let core = ClientCore::new(OPS_WS, address, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [(OPS_WS, "WS", "owner")]), req_seq=1L)
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+  let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"WS\",\"rev\":1,\"members\":[{\"id\":\"u-lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st-res\",\"name\":\"Studio\",\"online\":true}]}", confirmed=Some(1000L))
+  core.attach_station_transport(address, tr, workspace=OPS_WS, event_stream=Some(es))
+  // Install pending auth confirm and re-admit the station on the same transport BEFORE SSE stream connects!
+  let cred = core.membership.bump_cred_epoch(OPS_WS)
+  let next_ag = (core.auth.workspace_auth_gen(OPS_WS) + 1).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(OPS_WS, next_ag, cred)
+  let _ = core.auth.bump_workspace(OPS_WS)
+  core.on_station_admitted_cred_epoch(address, cred)
+  core.ensure_confirmed_station_refresh(address, "chats:" + address)
+  let _ = rt.run_ready()
+  hsr_must(shared_attempts[0] == 1, "first confirm refresh attempted and failed 503 into backoff")
+  // Now SSE stream opens on the SAME transport_epoch: new live_epoch/heard_epoch must NOT be blocked by old dedup key!
+  core.start()
+  let _ = rt.run_ready()
+  (streams[0].on_headers)([("content-type", "text/event-stream")])
+  (streams[0].on_chunk)("id: 4444dddd.1\nevent: overview\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  hsr_must(shared_attempts[0] == 2, "new stream epoch confirm refresh was not blocked by old backoff dedup key; got " + shared_attempts[0].to_string())
+  hsr_must(core.can_read_station_key(address, "chats:" + address), "chats key confirmed after new stream epoch refresh")
+  hsr_must(sim.chats.get(address + ":0:c-conf").is_some(), "confirmed chat row persisted")
+  // Workspace still has PendingAuthConfirm: history_stream_opened must NOT strand catching=Some(-1) or lists_left>0,
+  // and must NOT falsely persist the heard cursor while threads/sessions are still owed.
+  hsr_must(core.history_catching(address).is_none(), "history_catching is None while PendingAuthConfirm blocks history")
+  let link_lists_left = match core.history.links.get(address) { Some(l) => l.lists_left; None => 0 }
+  hsr_must(link_lists_left == 0, "no dangling lists_left while PendingAuthConfirm blocks history")
+  hsr_must(core.events.heard_owes("threads") && core.events.heard_owes("sessions"), "threads and sessions remain owed while pending")
+  hsr_must(store::heard_read(db, OPS_WS, address).is_none(), "cursor not falsely persisted before threads/sessions run")
+  // Let old backoff timer expire: it must see stale live_epoch and NOT send a 3rd request.
+  rt.advance(10000)
+  let _ = rt.run_ready()
+  hsr_must(shared_attempts[0] == 2, "old backoff timer did not fire after new epoch succeeded")
+  let marks_before_reconnect = marks_attempts[0]
+  // Disconnect and reconnect non-resumed with since + made + missed + new id while chats key is confirmed
+  // and workspace still has PendingAuthConfirm: must fetch shared & marks exactly once and update running/preview!
+  (streams[0].k)(effect::Exit::Succeeded(()))
+  let _ = rt.run_ready()
+  rt.advance(2500)
+  let _ = rt.run_ready()
+  hsr_must(streams.length() >= 2, "reconnect stream opened")
+  (streams[1].on_headers)([("content-type", "text/event-stream")])
+  (streams[1].on_chunk)("event: made\ndata: {}\n\nevent: missed\ndata: {}\n\nid: 4444dddd.2\nevent: overview\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  rt.advance(50)
+  let _ = rt.run_ready()
+  hsr_must(shared_attempts[0] == 3, "confirmed station reconnect fetched shared exactly once (no swallow, no duplicate); got " + shared_attempts[0].to_string())
+  hsr_must(marks_attempts[0] == marks_before_reconnect + 1, "confirmed station reconnect fetched marks exactly once; got " + (marks_attempts[0] - marks_before_reconnect).to_string())
+  let updated_row = match sim.chats.get(address + ":0:c-conf") {
+    Some(r) => match base_codec::json_parse(r.json) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => base_codec::Json::Null
+    }
+    None => base_codec::Json::Null
+  }
+  hsr_must(hsr_row_running_explicit(updated_row) == Some(false) && hsr_row_preview_text(updated_row) == Some("after reconnect"), "reconnect refreshed top-level running=false and preview")
+  hsr_must(core.history_catching(address).is_none(), "history_catching stays None while workspace still pending")
+  // Now clear PendingAuthConfirm and resume workspace streams: owed history lists must catch up and persist cursor!
+  core.membership.clear_pending_auth_confirm(OPS_WS)
+  core.resume_workspace_streams(OPS_WS)
+  let _ = rt.run_ready()
+  hsr_must(threads_attempts[0] == 1 && sessions_attempts[0] == 1, "clearing PendingAuthConfirm fetched owed threads and sessions once")
+  hsr_must(core.history_catching(address).is_none(), "history_catching settled to None after catch-up")
+  let final_left = match core.history.links.get(address) { Some(l) => l.lists_left; None => 0 }
+  hsr_must(final_left == 0, "lists_left settled to 0 after catch-up")
+  hsr_must(store::heard_read(db, OPS_WS, address) == Some("4444dddd.2"), "cursor persisted once threads and sessions succeeded")
+  core.stop()
+}
+
+test "handoff sync recovery: real EOF drops /sessions waiters without accumulation and stop clears fallback map" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = rs_open_db(rt, "hsr-sessions-waiters-eof", sim=Some(sim))
+  let address = OPS_WS + "/st-res"
+  let streams : Array[ResumedStreamOpen] = []
+  let held_sessions : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let tr = StationTransport::{
+    request_k: fn(_m, p, _h, _b, k) -> Unit {
+      if p == "/sessions" {
+        held_sessions.push(k)
+        return
+      }
+      let body = if p == "/chats?shared=1" || p == "/threads?archived=0&page=" {
+        "[]"
+      } else if p.starts_with("/chats?marks=1") {
+        "{\"reads\":{},\"pins\":{},\"selves\":[],\"hidden\":[],\"muted\":[]}"
+      } else {
+        "{}"
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+    },
+    stream_k: fn(_p, _h, _c, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+  }
+  let es = StationEventStream::{
+    open_live_k: None,
+    open_k: fn(p, _h, on_headers, on_chunk, k) -> Unit {
+      streams.push(ResumedStreamOpen::{ path: p, on_headers, on_chunk, k })
+    },
+  }
+  let core = ClientCore::new(OPS_WS, address, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [(OPS_WS, "WS", "owner")]), req_seq=1L)
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+  let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"WS\",\"rev\":1,\"members\":[{\"id\":\"u-lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st-res\",\"name\":\"Studio\",\"online\":true}]}", confirmed=Some(1000L))
+  core.attach_station_transport(address, tr, workspace=OPS_WS, event_stream=Some(es))
+  core.start()
+  let _ = rt.run_ready()
+  // Stream 0 opens and starts /sessions #1 (held).
+  (streams[0].on_headers)([("content-type", "text/event-stream")])
+  (streams[0].on_chunk)("id: 5555eeee.1\nevent: overview\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  hsr_must(held_sessions.length() == 1, "first /sessions request in flight")
+  let w1_called : Array[Int] = [0]
+  core.sessions_read(address, done=Some(fn(_ok : Bool) -> Unit { w1_called[0] += 1 }))
+  hsr_must(core.transcripts.sessions_waiters.length() == 0, "active-stream waiters stay on sessions_active, not transcripts map")
+  // Real EOF #1 drops sessions_active and its waiters immediately.
+  (streams[0].k)(effect::Exit::Succeeded(()))
+  let _ = rt.run_ready()
+  hsr_must(core.events.handoff.sessions_active.is_none(), "EOF #1 cleared sessions_active")
+  hsr_must(core.transcripts.sessions_waiters.length() == 0, "EOF #1 left no waiters in transcripts map")
+  // Stream 1 opens and starts /sessions #2 (held).
+  rt.advance(2500)
+  let _ = rt.run_ready()
+  hsr_must(streams.length() >= 2, "stream 1 opened after EOF #1")
+  (streams[1].on_headers)([("content-type", "text/event-stream")])
+  (streams[1].on_chunk)("id: 5555eeee.2\nevent: overview\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  hsr_must(held_sessions.length() == 2, "second /sessions request in flight")
+  let w2_called : Array[Int] = [0]
+  core.sessions_read(address, done=Some(fn(_ok : Bool) -> Unit { w2_called[0] += 1 }))
+  let waiters_on_r2 = match core.events.handoff.sessions_active {
+    Some(active) => active.4.length()
+    None => -1
+  }
+  hsr_must(waiters_on_r2 == 2, "request #2 holds only its own listed+explicit waiters (no accumulation from #1); got " + waiters_on_r2.to_string())
+  // Late reply for #1 arrives while #2 is active: must NOT clear #2 or invoke #1/#2 waiters.
+  (held_sessions[0])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[{\"key\":\"s-stale\"}]".to_bytes() }))
+  let _ = rt.run_ready()
+  hsr_must(core.events.handoff.sessions_active.is_some(), "late #1 reply did not clear active #2")
+  hsr_must(w1_called[0] == 0 && w2_called[0] == 0, "late #1 reply invoked neither old nor new waiters")
+  // Real EOF #2 drops #2's waiters immediately.
+  (streams[1].k)(effect::Exit::Succeeded(()))
+  let _ = rt.run_ready()
+  hsr_must(core.events.handoff.sessions_active.is_none(), "EOF #2 cleared sessions_active")
+  // Stream 2 opens and starts /sessions #3 (held); then #3 succeeds and fires ONLY #3's waiter!
+  rt.advance(10000)
+  let _ = rt.run_ready()
+  hsr_must(streams.length() >= 3, "stream 2 opened after EOF #2")
+  (streams[2].on_headers)([("content-type", "text/event-stream")])
+  (streams[2].on_chunk)("id: 5555eeee.3\nevent: overview\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  hsr_must(held_sessions.length() == 3, "third /sessions request in flight")
+  let w3_called : Array[Int] = [0]
+  core.sessions_read(address, done=Some(fn(ok : Bool) -> Unit { if ok { w3_called[0] += 1 } }))
+  (held_sessions[2])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[{\"key\":\"s-fresh\"}]".to_bytes() }))
+  let _ = rt.run_ready()
+  hsr_must(w1_called[0] == 0 && w2_called[0] == 0 && w3_called[0] == 1, "only request #3 waiter fired")
+  hsr_must(store::heard_read(db, OPS_WS, address) == Some("5555eeee.3"), "cursor persisted on request #3")
+  // Verify stop() clears fallback transcripts.sessions_waiters and sessions_reading as well.
+  core.transcripts.sessions_waiters.set("other-st", [fn(_ok : Bool) -> Unit {}])
+  core.transcripts.sessions_reading.set("other-st", true)
+  core.stop()
+  hsr_must(core.events.handoff.sessions_active.is_none(), "stop cleared sessions_active")
+  hsr_must(core.transcripts.sessions_waiters.length() == 0, "stop cleared sessions_waiters")
+  hsr_must(core.transcripts.sessions_reading.length() == 0, "stop cleared sessions_reading")
+}
+
+test "handoff sync recovery: confirmed station resumed reconnect under pending auth confirm applies replayed chat-shared without stalling" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = rs_open_db(rt, "hsr-confirm-resumed-replay", sim=Some(sim))
+  let address = OPS_WS + "/st-res"
+  let streams : Array[ResumedStreamOpen] = []
+  let shared_attempts : Array[Int] = [0]
+  let marks_attempts : Array[Int] = [0]
+  let threads_attempts : Array[Int] = [0]
+  let sessions_attempts : Array[Int] = [0]
+  let tr = StationTransport::{
+    request_k: fn(_m, p, _h, _b, k) -> Unit {
+      if p == "/chats?shared=1" {
+        shared_attempts[0] += 1
+        if shared_attempts[0] == 1 {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"busy\"}".to_bytes() }))
+        } else {
+          let row = hsr_chat_row("c-conf", 42, "Confirmed", true, 2000L, preview="before resume")
+          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(base_codec::json_arr([row])).to_bytes() }))
+        }
+        return
+      }
+      if p.starts_with("/chats?marks=1") {
+        marks_attempts[0] += 1
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"reads\":{},\"pins\":{},\"selves\":[],\"hidden\":[],\"muted\":[]}".to_bytes() }))
+        return
+      }
+      if p == "/threads?archived=0&page=" {
+        threads_attempts[0] += 1
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[]".to_bytes() }))
+        return
+      }
+      if p == "/sessions" {
+        sessions_attempts[0] += 1
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[]".to_bytes() }))
+        return
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{}".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, _c, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+  }
+  let es = StationEventStream::{
+    open_live_k: None,
+    open_k: fn(p, _h, on_headers, on_chunk, k) -> Unit {
+      streams.push(ResumedStreamOpen::{ path: p, on_headers, on_chunk, k })
+    },
+  }
+  let core = ClientCore::new(OPS_WS, address, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [(OPS_WS, "WS", "owner")]), req_seq=1L)
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+  let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"WS\",\"rev\":1,\"members\":[{\"id\":\"u-lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st-res\",\"name\":\"Studio\",\"online\":true}]}", confirmed=Some(1000L))
+  core.attach_station_transport(address, tr, workspace=OPS_WS, event_stream=Some(es))
+  let cred = core.membership.bump_cred_epoch(OPS_WS)
+  let next_ag = (core.auth.workspace_auth_gen(OPS_WS) + 1).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(OPS_WS, next_ag, cred)
+  let _ = core.auth.bump_workspace(OPS_WS)
+  core.on_station_admitted_cred_epoch(address, cred)
+  core.ensure_confirmed_station_refresh(address, "chats:" + address)
+  let _ = rt.run_ready()
+  hsr_must(shared_attempts[0] == 1, "initial confirm failed 503")
+  core.start()
+  let _ = rt.run_ready()
+  (streams[0].on_headers)([("content-type", "text/event-stream")])
+  (streams[0].on_chunk)("id: 4444dddd.1\nevent: overview\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  hsr_must(shared_attempts[0] == 2 && core.can_read_station_key(address, "chats:" + address), "stream 0 confirmed chats key")
+  let shared_before_resume = shared_attempts[0]
+  let marks_before_resume = marks_attempts[0]
+  // Disconnect and reconnect RESUMED (stillfail-resumed: 1, no missed), replaying chat-shared with mineOf:[], running:false!
+  (streams[0].k)(effect::Exit::Succeeded(()))
+  let _ = rt.run_ready()
+  rt.advance(2500)
+  let _ = rt.run_ready()
+  hsr_must(streams.length() >= 2 && streams[1].path.contains("since=4444dddd.1"), "resumed reconnect carried since=4444dddd.1: " + (if streams.length() >= 2 { streams[1].path } else { "none" }))
+  (streams[1].on_headers)([("stillfail-resumed", "1"), ("stillfail-replay-end", "1")])
+  let replayed_row = base_codec::json_stringify(hsr_chat_row("c-conf", 42, "Confirmed", false, 3000L, preview="resumed update"))
+  (streams[1].on_chunk)(("id: 4444dddd.2\nevent: chat-shared\ndata: " + replayed_row + "\n\nevent: replay-end\ndata: {}\n\n").to_bytes())
+  let _ = rt.run_ready()
+  rt.advance(50)
+  let _ = rt.run_ready()
+  // Before PendingAuthConfirm clears: replayed chat-shared must already be persisted (NOT trapped in shared_events)!
+  hsr_must(shared_attempts[0] == shared_before_resume && marks_attempts[0] == marks_before_resume, "resumed reconnect kept valid viewer and chat baseline without extra shared/marks fetch")
+  hsr_must(core.events.shared_events.length() == 0, "shared_events remained empty (replayed row not stalled in memory)")
+  let resumed_row = match sim.chats.get(address + ":0:c-conf") {
+    Some(r) => match base_codec::json_parse(r.json) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => base_codec::Json::Null
+    }
+    None => base_codec::Json::Null
+  }
+  hsr_must(hsr_row_running_explicit(resumed_row) == Some(false) && hsr_row_preview_text(resumed_row) == Some("resumed update"), "replayed chat-shared updated top-level running=false and preview before pending cleared")
+  hsr_must(core.history_catching(address).is_none(), "history_catching stays None while pending")
+  hsr_must(store::heard_read(db, OPS_WS, address).is_none(), "cursor not falsely persisted before threads/sessions run")
+  // After PendingAuthConfirm clears: owed history lists catch up once each and persist cursor 4444dddd.2!
+  core.membership.clear_pending_auth_confirm(OPS_WS)
+  core.resume_workspace_streams(OPS_WS)
+  let _ = rt.run_ready()
+  hsr_must(threads_attempts[0] == 1 && sessions_attempts[0] == 1, "clearing pending fetched owed threads and sessions once each")
+  hsr_must(core.history_catching(address).is_none(), "history_catching settled to None")
+  hsr_must(store::heard_read(db, OPS_WS, address) == Some("4444dddd.2"), "cursor persisted as 4444dddd.2 after history catch-up")
+  core.stop()
+}
+
+test "handoff sync recovery: pre-start confirm snapshot does not mask post-start changes on non-resumed or cold stream open" {
+  for with_stale_since in [true, false] {
+    let rt = effect::Runtime::new()
+    let sim = SimAccountDb::new(rt)
+    let db = rs_open_db(rt, if with_stale_since { "hsr-prestart-since" } else { "hsr-prestart-cold" }, sim=Some(sim))
+    let address = OPS_WS + "/st-res"
+    if with_stale_since {
+      let _ = store::heard_put(db, OPS_WS, address, "4444dddd.1")
+    }
+    let streams : Array[ResumedStreamOpen] = []
+    let shared_attempts : Array[Int] = [0]
+    let station_running : Array[Bool] = [true]
+    let station_preview : Array[String] = ["still running"]
+    let tr = StationTransport::{
+      request_k: fn(_m, p, _h, _b, k) -> Unit {
+        if p == "/chats?shared=1" {
+          shared_attempts[0] += 1
+          let row = hsr_chat_row("c-conf", 42, "Confirmed", station_running[0], if station_running[0] { 2000L } else { 3000L }, preview=station_preview[0])
+          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(base_codec::json_arr([row])).to_bytes() }))
+          return
+        }
+        let body = if p.starts_with("/chats?marks=1") {
+          "{\"reads\":{},\"pins\":{},\"selves\":[],\"hidden\":[],\"muted\":[]}"
+        } else if p == "/threads?archived=0&page=" || p == "/sessions" {
+          "[]"
+        } else {
+          "{}"
+        }
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+      },
+      stream_k: fn(_p, _h, _c, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+    }
+    let es = StationEventStream::{
+      open_live_k: None,
+      open_k: fn(p, _h, on_headers, on_chunk, k) -> Unit {
+        streams.push(ResumedStreamOpen::{ path: p, on_headers, on_chunk, k })
+      },
+    }
+    let core = ClientCore::new(OPS_WS, address, rt, db, core_offline_transport(), fn() -> Unit {})
+    let _ = core.set_db_account_sub("u-lin")
+    let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [(OPS_WS, "WS", "owner")]), req_seq=1L)
+    core.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+    let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"WS\",\"rev\":1,\"members\":[{\"id\":\"u-lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st-res\",\"name\":\"Studio\",\"online\":true}]}", confirmed=Some(1000L))
+    core.attach_station_transport(address, tr, workspace=OPS_WS, event_stream=Some(es))
+    // Admit before core.start(): confirm refresh succeeds immediately with running=true.
+    let cred = core.membership.bump_cred_epoch(OPS_WS)
+    let next_ag = (core.auth.workspace_auth_gen(OPS_WS) + 1).to_int64()
+    let _ = core.membership.install_pending_auth_confirm(OPS_WS, next_ag, cred)
+    let _ = core.auth.bump_workspace(OPS_WS)
+    core.on_station_admitted_cred_epoch(address, cred)
+    let _ = rt.run_ready()
+    hsr_must(shared_attempts[0] == 1 && core.can_read_station_key(address, "chats:" + address), "pre-start confirm succeeded")
+    let pre_row = match sim.chats.get(address + ":0:c-conf") {
+      Some(r) => match base_codec::json_parse(r.json) {
+        base_codec::JsonParseResult::Ok(j) => j
+        base_codec::JsonParseResult::Err(_) => base_codec::Json::Null
+      }
+      None => base_codec::Json::Null
+    }
+    hsr_must(hsr_row_running_explicit(pre_row) == Some(true), "pre-start confirm stored running=true")
+    // Before SSE subscribes, chat finishes on station.
+    station_running[0] = false
+    station_preview[0] = "stopped before start"
+    core.start()
+    let _ = rt.run_ready()
+    hsr_must(streams.length() == 1, "stream opened on start")
+    (streams[0].on_headers)([("content-type", "text/event-stream")])
+    if with_stale_since {
+      (streams[0].on_chunk)("event: made\ndata: {}\n\nevent: missed\ndata: {}\n\nid: 4444dddd.2\nevent: overview\ndata: {}\n\n".to_bytes())
+    } else {
+      (streams[0].on_chunk)("id: 4444dddd.2\nevent: overview\ndata: {}\n\n".to_bytes())
+    }
+    let _ = rt.run_ready()
+    rt.advance(50)
+    let _ = rt.run_ready()
+    hsr_must(shared_attempts[0] == 2, "stream open fetched fresh shared snapshot covering subscription (not masked by pre-start confirm)")
+    let post_row = match sim.chats.get(address + ":0:c-conf") {
+      Some(r) => match base_codec::json_parse(r.json) {
+        base_codec::JsonParseResult::Ok(j) => j
+        base_codec::JsonParseResult::Err(_) => base_codec::Json::Null
+      }
+      None => base_codec::Json::Null
+    }
+    hsr_must(hsr_row_running_explicit(post_row) == Some(false) && hsr_row_preview_text(post_row) == Some("stopped before start"), "post-start snapshot refreshed top-level running=false and preview")
+    hsr_must(store::heard_read(db, OPS_WS, address).is_none(), "cursor waits for history catch-up while pending")
+    core.membership.clear_pending_auth_confirm(OPS_WS)
+    core.resume_workspace_streams(OPS_WS)
+    let _ = rt.run_ready()
+    hsr_must(store::heard_read(db, OPS_WS, address) == Some("4444dddd.2"), "cursor persisted only after fresh snapshot + history catch-up")
+    core.stop()
+  }
+}
+
+test "handoff sync recovery: in-flight pre-start confirm overlapping cold open coalesces one follow-up refresh on delayed 200 or 503" {
+  for old_returns_503 in [false, true] {
+    let rt = effect::Runtime::new()
+    let sim = SimAccountDb::new(rt)
+    let db = rs_open_db(rt, if old_returns_503 { "hsr-overlap-503" } else { "hsr-overlap-200" }, sim=Some(sim))
+    let address = OPS_WS + "/st-res"
+    let streams : Array[ResumedStreamOpen] = []
+    let held_shared : Array[(effect::Exit[HttpReply]) -> Unit] = []
+    let shared_attempts : Array[Int] = [0]
+    let tr = StationTransport::{
+      request_k: fn(_m, p, _h, _b, k) -> Unit {
+        if p == "/chats?shared=1" {
+          shared_attempts[0] += 1
+          held_shared.push(k)
+          return
+        }
+        let body = if p.starts_with("/chats?marks=1") {
+          "{\"reads\":{},\"pins\":{},\"selves\":[],\"hidden\":[],\"muted\":[]}"
+        } else if p == "/threads?archived=0&page=" || p == "/sessions" {
+          "[]"
+        } else {
+          "{}"
+        }
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+      },
+      stream_k: fn(_p, _h, _c, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+    }
+    let es = StationEventStream::{
+      open_live_k: None,
+      open_k: fn(p, _h, on_headers, on_chunk, k) -> Unit {
+        streams.push(ResumedStreamOpen::{ path: p, on_headers, on_chunk, k })
+      },
+    }
+    let core = ClientCore::new(OPS_WS, address, rt, db, core_offline_transport(), fn() -> Unit {})
+    let _ = core.set_db_account_sub("u-lin")
+    let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [(OPS_WS, "WS", "owner")]), req_seq=1L)
+    core.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+    let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"WS\",\"rev\":1,\"members\":[{\"id\":\"u-lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st-res\",\"name\":\"Studio\",\"online\":true}]}", confirmed=Some(1000L))
+    core.attach_station_transport(address, tr, workspace=OPS_WS, event_stream=Some(es))
+    // Admit before core.start(): marks completes, shared request A stays in flight.
+    let cred = core.membership.bump_cred_epoch(OPS_WS)
+    let next_ag = (core.auth.workspace_auth_gen(OPS_WS) + 1).to_int64()
+    let _ = core.membership.install_pending_auth_confirm(OPS_WS, next_ag, cred)
+    let _ = core.auth.bump_workspace(OPS_WS)
+    core.on_station_admitted_cred_epoch(address, cred)
+    let _ = rt.run_ready()
+    hsr_must(shared_attempts[0] == 1 && held_shared.length() == 1, "pre-start shared A is in flight")
+    hsr_must(!core.can_read_station_key(address, "chats:" + address), "chats key not yet confirmed while A is in flight")
+    // Start cold SSE stream (no missed) on the SAME transport while A is still in flight.
+    core.start()
+    let _ = rt.run_ready()
+    (streams[0].on_headers)([("content-type", "text/event-stream")])
+    (streams[0].on_chunk)("id: 6666ffff.1\nevent: overview\ndata: {}\n\n".to_bytes())
+    let _ = rt.run_ready()
+    // No concurrent duplicate request while A is still in flight!
+    hsr_must(shared_attempts[0] == 1, "no concurrent duplicate /chats while A is still in flight; got " + shared_attempts[0].to_string())
+    hsr_must(!core.can_read_station_key(address, "chats:" + address), "chats key still unconfirmed before A exits")
+    // Release stale A (either 200 with stale running=true or 503): stale reply must NOT confirm or write DB,
+    // and exiting A must launch follow-up request B (held for independent verification)!
+    if old_returns_503 {
+      (held_shared[0])(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"busy\"}".to_bytes() }))
+    } else {
+      let stale_row = hsr_chat_row("c-conf", 42, "Confirmed", true, 2000L, preview="stale pre-start")
+      (held_shared[0])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(base_codec::json_arr([stale_row])).to_bytes() }))
+    }
+    let _ = rt.run_ready()
+    hsr_must(shared_attempts[0] == 2 && held_shared.length() == 2, "follow-up refresh B fired exactly once after A exited; got " + shared_attempts[0].to_string())
+    // Before B responds: stale A MUST NOT have confirmed the key or written stale row to DB!
+    hsr_must(!core.can_read_station_key(address, "chats:" + address), "stale A did not prematurely confirm chats key before B answered")
+    hsr_must(sim.chats.get(address + ":0:c-conf").is_none(), "stale A row was not persisted to DB")
+    // Now release B: confirms key and stores fresh top-level running=false and preview!
+    let fresh_row = hsr_chat_row("c-conf", 42, "Confirmed", false, 3000L, preview="fresh after overlap")
+    (held_shared[1])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(base_codec::json_arr([fresh_row])).to_bytes() }))
+    let _ = rt.run_ready()
+    hsr_must(core.can_read_station_key(address, "chats:" + address), "chats key confirmed by follow-up refresh B")
+    let final_row = match sim.chats.get(address + ":0:c-conf") {
+      Some(r) => match base_codec::json_parse(r.json) {
+        base_codec::JsonParseResult::Ok(j) => j
+        base_codec::JsonParseResult::Err(_) => base_codec::Json::Null
+      }
+      None => base_codec::Json::Null
+    }
+    hsr_must(hsr_row_running_explicit(final_row) == Some(false) && hsr_row_preview_text(final_row) == Some("fresh after overlap"), "follow-up refresh stored fresh top-level running=false and preview")
+    // Advance past old 503 backoff window: stale timer must NOT fire a 3rd request.
+    rt.advance(10000)
+    let _ = rt.run_ready()
+    hsr_must(shared_attempts[0] == 2, "old 503 backoff timer did not fire after follow-up succeeded")
+    hsr_must(store::heard_read(db, OPS_WS, address).is_none(), "cursor waits for history catch-up while pending")
+    core.membership.clear_pending_auth_confirm(OPS_WS)
+    core.resume_workspace_streams(OPS_WS)
+    let _ = rt.run_ready()
+    hsr_must(store::heard_read(db, OPS_WS, address) == Some("6666ffff.1"), "cursor persisted after history catch-up")
+    core.stop()
+  }
+}
+
+test "handoff sync recovery: confirm rerun survives Reconnecting until health restores, and detached station callback cannot clear new station dedup" {
+  // Part A: A exits during Reconnecting (health=false), then health=true restores Connected and fires follow-up B once.
+  for old_returns_503 in [false, true] {
+    let rt = effect::Runtime::new()
+    let sim = SimAccountDb::new(rt)
+    let db = rs_open_db(rt, if old_returns_503 { "hsr-reconn-rerun-503" } else { "hsr-reconn-rerun-200" }, sim=Some(sim))
+    let address = OPS_WS + "/st-res"
+    let streams : Array[ResumedStreamOpen] = []
+    let health : Array[(effect::Exit[Bool]) -> Unit] = []
+    let held_shared : Array[(effect::Exit[HttpReply]) -> Unit] = []
+    let shared_attempts : Array[Int] = [0]
+    let tr = StationTransport::{
+      request_k: fn(_m, p, _h, _b, k) -> Unit {
+        if p == "/chats?shared=1" {
+          shared_attempts[0] += 1
+          held_shared.push(k)
+          return
+        }
+        let body = if p.starts_with("/chats?marks=1") {
+          "{\"reads\":{},\"pins\":{},\"selves\":[],\"hidden\":[],\"muted\":[]}"
+        } else if p == "/threads?archived=0&page=" || p == "/sessions" {
+          "[]"
+        } else {
+          "{}"
+        }
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+      },
+      stream_k: fn(_p, _h, _c, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+    }
+    let es = StationEventStream::{
+      open_live_k: None,
+      open_k: fn(p, _h, on_headers, on_chunk, k) -> Unit {
+        streams.push(ResumedStreamOpen::{ path: p, on_headers, on_chunk, k })
+      },
+    }
+    let core = ClientCore::new(OPS_WS, address, rt, db, core_offline_transport(), fn() -> Unit {})
+    let _ = core.set_db_account_sub("u-lin")
+    let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [(OPS_WS, "WS", "owner")]), req_seq=1L)
+    core.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+    let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"WS\",\"rev\":1,\"members\":[{\"id\":\"u-lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st-res\",\"name\":\"Studio\",\"online\":true}]}", confirmed=Some(1000L))
+    core.attach_station_transport(address, tr, workspace=OPS_WS, event_stream=Some(es))
+    core.events.set_mesh_health_watcher(fn(_was, cb) -> Unit { health.push(cb) })
+    let cred = core.membership.bump_cred_epoch(OPS_WS)
+    let next_ag = (core.auth.workspace_auth_gen(OPS_WS) + 1).to_int64()
+    let _ = core.membership.install_pending_auth_confirm(OPS_WS, next_ag, cred)
+    let _ = core.auth.bump_workspace(OPS_WS)
+    core.on_station_admitted_cred_epoch(address, cred)
+    let _ = rt.run_ready()
+    hsr_must(shared_attempts[0] == 1 && held_shared.length() == 1, "pre-start A in flight")
+    core.start()
+    let _ = rt.run_ready()
+    (streams[0].on_headers)([("content-type", "text/event-stream")])
+    (streams[0].on_chunk)("id: 7777aaaa.1\nevent: overview\ndata: {}\n\n".to_bytes())
+    let _ = rt.run_ready()
+    hsr_must(health.length() == 1 && shared_attempts[0] == 1, "health watcher armed and A still single-flight")
+    // Transition stream to Reconnecting via health=false BEFORE releasing A!
+    (health[0])(effect::Exit::Succeeded(false))
+    let _ = rt.run_ready()
+    if old_returns_503 {
+      (held_shared[0])(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"busy\"}".to_bytes() }))
+    } else {
+      let stale_row = hsr_chat_row("c-conf", 42, "Confirmed", true, 2000L, preview="stale during reconn")
+      (held_shared[0])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(base_codec::json_arr([stale_row])).to_bytes() }))
+    }
+    let _ = rt.run_ready()
+    // While Reconnecting: B must NOT fire yet, and confirm_refresh_rerun must remain queued!
+    hsr_must(shared_attempts[0] == 1 && core.events.handoff.confirm_refresh_rerun.is_some(), "rerun preserved while Reconnecting")
+    hsr_must(!core.can_read_station_key(address, "chats:" + address), "key still unconfirmed while Reconnecting")
+    // Now health=true arrives on the SAME SSE stream (no missed): fires B exactly once!
+    (health[1])(effect::Exit::Succeeded(true))
+    let _ = rt.run_ready()
+    hsr_must(shared_attempts[0] == 2 && held_shared.length() == 2, "health=true drained queued confirm rerun exactly once; got " + shared_attempts[0].to_string())
+    let fresh_row = hsr_chat_row("c-conf", 42, "Confirmed", false, 3000L, preview="recovered after health")
+    (held_shared[1])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(base_codec::json_arr([fresh_row])).to_bytes() }))
+    let _ = rt.run_ready()
+    hsr_must(core.can_read_station_key(address, "chats:" + address), "chats key confirmed after health recovery")
+    let row_j = match sim.chats.get(address + ":0:c-conf") {
+      Some(r) => match base_codec::json_parse(r.json) {
+        base_codec::JsonParseResult::Ok(j) => j
+        base_codec::JsonParseResult::Err(_) => base_codec::Json::Null
+      }
+      None => base_codec::Json::Null
+    }
+    hsr_must(hsr_row_running_explicit(row_j) == Some(false) && hsr_row_preview_text(row_j) == Some("recovered after health"), "top-level running=false and preview updated after health recovery")
+    rt.advance(10000)
+    let _ = rt.run_ready()
+    hsr_must(shared_attempts[0] == 2, "no duplicate request after old 503 backoff")
+    core.membership.clear_pending_auth_confirm(OPS_WS)
+    core.resume_workspace_streams(OPS_WS)
+    let _ = rt.run_ready()
+    hsr_must(store::heard_read(db, OPS_WS, address) == Some("7777aaaa.1"), "cursor persisted after history catch-up")
+    core.stop()
+  }
+  // Part B: Non-primary station detach + re-attach while old instance's A is held: late A must NOT clear B's dedup or rerun!
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = rs_open_db(rt, "hsr-detach-reattach-ownership", sim=Some(sim))
+  let primary = OPS_WS + "/st-main"
+  let extra = OPS_WS + "/st-extra"
+  let held_old : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let held_new : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let tr_old = StationTransport::{
+    request_k: fn(_m, p, _h, _b, k) -> Unit {
+      if p == "/chats?shared=1" { held_old.push(k); return }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{}".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, _c, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+  }
+  let tr_new = StationTransport::{
+    request_k: fn(_m, p, _h, _b, k) -> Unit {
+      if p == "/chats?shared=1" { held_new.push(k); return }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{}".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, _c, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+  }
+  let core = ClientCore::new(OPS_WS, primary, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [(OPS_WS, "WS", "owner")]), req_seq=1L)
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+  let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"WS\",\"rev\":1,\"members\":[{\"id\":\"u-lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st-main\",\"name\":\"Main\",\"online\":true},{\"id\":\"st-extra\",\"name\":\"Extra\",\"online\":true}]}", confirmed=Some(1000L))
+  core.attach_station_transport(extra, tr_old, workspace=OPS_WS)
+  let cred = core.membership.bump_cred_epoch(OPS_WS)
+  let next_ag = (core.auth.workspace_auth_gen(OPS_WS) + 1).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(OPS_WS, next_ag, cred)
+  let _ = core.auth.bump_workspace(OPS_WS)
+  core.on_station_admitted_cred_epoch(extra, cred)
+  let _ = rt.run_ready()
+  hsr_must(held_old.length() == 1, "old extra station instance started A")
+  // Detach and re-attach same station name with fresh instances (req_id resets to 1L, tr_ep resets to 0).
+  core.detach_station_transport(extra)
+  core.attach_station_transport(extra, tr_new, workspace=OPS_WS)
+  core.on_station_admitted_cred_epoch(extra, cred)
+  let _ = rt.run_ready()
+  hsr_must(held_new.length() == 1, "new extra station instance started B")
+  let new_ev = match core.station_events(extra) {
+    Some(ev) => ev
+    None => panic("missing new extra station events")
+  }
+  new_ev.handoff.confirm_refresh_rerun = Some((99L, 99))
+  // Late A from detached old instance finishes: must NOT remove B's dedup flag, active handle, or rerun!
+  (held_old[0])(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"old\"}".to_bytes() }))
+  let _ = rt.run_ready()
+  let new_sy = match core.station_sync(extra) {
+    Some(sy) => sy
+    None => panic("missing new extra station sync")
+  }
+  let dedup_key = core.account_epoch.to_string() + "|" + extra + "|" + new_sy.transport_epoch().to_string() + "|chats:" + extra
+  hsr_must(core.inflight_confirm_refresh.get(dedup_key).is_some(), "late old-instance A preserved new instance B's dedup flag")
+  hsr_must(new_ev.handoff.confirm_refresh_active.is_some(), "late old-instance A preserved new instance B's active state")
+  let rerun_kept = match new_ev.handoff.confirm_refresh_rerun {
+    Some(pair) => pair.0 == 99L && pair.1 == 99
+    None => false
+  }
+  hsr_must(rerun_kept, "late old-instance A preserved new instance B's queued rerun")
+  core.stop()
+}
+
+fn hsr_fence_retry(mode : String) -> Unit {
+  let marks = mode.starts_with("marks")
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = rs_open_db(rt, "hsr-fence-" + mode, sim=Some(sim))
+  let address = OPS_WS + "/st-res"
+  let streams : Array[ResumedStreamOpen] = []
+  let shared_attempts : Array[Int] = [0]
+  let marks_attempts : Array[Int] = [0]
+  let threads_attempts : Array[Int] = [0]
+  let sessions_attempts : Array[Int] = [0]
+  let hold = [false]
+  let held : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let tr = StationTransport::{
+    request_k: fn(_m, p, _h, _b, k) -> Unit {
+      if p == "/chats?shared=1" {
+        shared_attempts[0] += 1
+        if hold[0] && !marks { held.push(k); return }
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[]".to_bytes() }))
+        return
+      }
+      if p.starts_with("/chats?marks=1") {
+        marks_attempts[0] += 1
+        if hold[0] && marks { held.push(k); return }
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"reads\":{},\"pins\":{},\"selves\":[],\"hidden\":[],\"muted\":[]}".to_bytes() }))
+        return
+      }
+      if p == "/threads?archived=0&page=" {
+        threads_attempts[0] += 1
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[]".to_bytes() }))
+        return
+      }
+      if p == "/sessions" {
+        sessions_attempts[0] += 1
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[]".to_bytes() }))
+        return
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{}".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, _c, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+  }
+  let es = StationEventStream::{
+    open_live_k: None,
+    open_k: fn(p, _h, on_headers, on_chunk, k) -> Unit {
+      streams.push(ResumedStreamOpen::{ path: p, on_headers, on_chunk, k })
+    },
+  }
+  let core = ClientCore::new(OPS_WS, address, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [(OPS_WS, "WS", "owner")]), req_seq=1L)
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+  let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"WS\",\"rev\":1,\"members\":[{\"id\":\"u-lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st-res\",\"name\":\"Studio\",\"online\":true}]}", confirmed=Some(1000L))
+  core.attach_station_transport(address, tr, workspace=OPS_WS, event_stream=Some(es))
+  core.start()
+  let _ = rt.run_ready()
+  (streams[0].on_headers)([("content-type", "text/event-stream")])
+  (streams[0].on_chunk)("id: 4444dddd.1\nevent: overview\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  let ev = core.events
+  let sync = match core.station_sync(address) { Some(s) => s; None => panic("missing station") }
+  hold[0] = true
+  if marks {
+    core.schedule_marks_read(address, sync, [], [], true, at_once=true)
+  } else {
+    ev.shared_refetch = true
+    core.read_shared_list(sync, ev.heard_epoch())
+  }
+  let _ = rt.run_ready()
+  hsr_must(held.length() == 1, "one held " + mode)
+  if mode == "restored" || mode == "alone" {
+    hsr_must(ev.shared_list_read, "old snapshot in flight")
+    let reply = HttpReply::{ status: 200, headers: [], body: "[]".to_bytes() }
+    // Move the lane key without resetting reconciliation to exercise overlapping attempts.
+    sync.transport_epoch += 1L
+    if mode == "restored" {
+      ev.shared_refetch = false
+      ev.cursor.restored = true
+      ev.last_stream_resumed = true
+      core.on_station_connected(address, OPS_WS, sync, ev)
+      let _ = rt.run_ready()
+      hsr_must(ev.handoff.restored_shared_pending && held.length() == 2, "restored stream must start a fresh read")
+    }
+    (held[0])(effect::Exit::Succeeded(reply))
+    let _ = rt.run_ready()
+    if mode == "restored" {
+      hsr_must(ev.shared_list_read, "old response cleared the new read")
+      (held[1])(effect::Exit::Succeeded(reply))
+      let _ = rt.run_ready()
+      hsr_must(!ev.handoff.restored_shared_pending, "restored read applied")
+    }
+    hsr_must(!ev.shared_list_read, "stale read left a permanent in-flight flag")
+    core.stop()
+    return
+  }
+  let before = marks_attempts[0] + shared_attempts[0]
+  ev.shared_epoch += 1L
+  let row = base_codec::json_stringify(hsr_chat_row("c-fence", 42, "After", false, 3000L))
+  (streams[0].on_chunk)(("id: 4444dddd.2\nevent: chat-shared\ndata: " + row + "\n\n").to_bytes())
+  let _ = rt.run_ready()
+  hsr_must(ev.shared_events.length() > 0 && sim.chats.get(address + ":0:c-fence").is_none(), "buffered " + mode)
+  hold[0] = !marks
+  let body = if marks { "{\"reads\":{},\"pins\":{},\"selves\":[],\"hidden\":[],\"muted\":[]}" } else { "[]" }
+  (held[0])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+  let _ = rt.run_ready()
+  if mode.ends_with("blocked") {
+    let _ = core.membership.install_pending_auth_confirm(OPS_WS, 99L, core.membership.bump_cred_epoch(OPS_WS))
+  }
+  rt.advance(150)
+  let _ = rt.run_ready()
+  if mode.ends_with("blocked") {
+    hsr_must(marks_attempts[0] + shared_attempts[0] == before, "no retry under pending confirmation")
+  } else {
+    hsr_must(marks_attempts[0] + shared_attempts[0] == before + 1, "retry on current fence " + mode)
+    if !marks {
+      // A new snapshot supersedes earlier events. The one told while this retry is in flight must win.
+      hsr_must(held.length() == 2, "retry held")
+      let newer = base_codec::json_stringify(hsr_chat_row("c-newer", 43, "New", false, 4000L))
+      (streams[0].on_chunk)(("id: 4444dddd.3\nevent: chat-shared\ndata: " + newer + "\n\n").to_bytes())
+      let _ = rt.run_ready()
+      hsr_must(ev.shared_events.contains("c-newer"), "held during retry")
+      (held[1])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: ("[" + row + "]").to_bytes() }))
+      let _ = rt.run_ready()
+      hsr_must(sim.chats.get(address + ":0:c-newer").is_some(), "concurrent event persisted")
+    }
+    hsr_must(!ev.marks_pending && !ev.shared_refetch && ev.shared_events.length() == 0 && sim.chats.get(address + ":0:c-fence").is_some(), "flush held row " + mode)
+  }
+  core.stop()
+}
+
+test "vault settlement: marks fence retry" { hsr_fence_retry("marks") }
+test "vault settlement: snapshot fence retry" { hsr_fence_retry("snapshot") }
+test "vault settlement: admission blocks retry" {
+  hsr_fence_retry("marks-blocked")
+  hsr_fence_retry("snapshot-blocked")
+}
+
+test "vault settlement: a restored stream owns its snapshot across a fence change" {
+  hsr_fence_retry("restored")
+}
+
+test "vault settlement: a lone stale snapshot releases the read flag" {
+  hsr_fence_retry("alone")
+}
+
+struct HsrCancelStream {
+  path : String
+  on_headers : (Array[(String, String)]) -> Unit
+  on_chunk : (Bytes) -> Unit
+  done : effect::Deferred[effect::Exit[Unit]]
+  mut cancelled : Bool
+}
+
+test "handoff sync recovery: interrupting adopted StreamProbe resolves done_sig and leaks zero fibers" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = rs_open_db(rt, "hsr-adopted-interrupt", sim=Some(sim))
+  let address = OPS_WS + "/st-res"
+  let streams : Array[HsrCancelStream] = []
+  let tr = StationTransport::{
+    request_k: fn(_m : String, p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      let body = if p.starts_with("/chats?marks=1") {
+        "{\"reads\":{},\"pins\":{},\"selves\":[],\"hidden\":[],\"muted\":[]}"
+      } else if p.starts_with("/lock?after=") {
+        "{\"head\":null,\"entries\":[],\"serves\":[\"person\",\"devices\",\"device-keys\",\"told\",\"forks\",\"bodies\",\"logs\",\"builds\",\"carried\",\"bind\",\"rootout\",\"heads\",\"person-retire\"]}"
+      } else if p == "/sessions" || p == "/chats?shared=1" || p.starts_with("/threads") {
+        "[]"
+      } else {
+        "{}"
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+    },
+    stream_k: fn(_p, _h, _c, k) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("unused")))
+    },
+  }
+  let es = StationEventStream::{
+    open_live_k: None,
+    open_k: fn(p, _h, on_headers, on_chunk, k) -> Unit {
+      let done : effect::Deferred[effect::Exit[Unit]] = effect::Deferred::new()
+      let entry = HsrCancelStream::{ path: p, on_headers, on_chunk, done, cancelled: false }
+      streams.push(entry)
+      done.wait_k(fn(wex : effect::Exit[effect::Exit[Unit]]) -> Unit {
+        match wex {
+          effect::Exit::Interrupted => {
+            entry.cancelled = true
+            k(effect::Exit::Interrupted)
+          }
+          effect::Exit::Succeeded(ex) => k(ex)
+          effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+        }
+      })
+    },
+  }
+  let core = ClientCore::new(OPS_WS, address, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [(OPS_WS, "WS", "owner")]), req_seq=1L)
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+  let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"WS\",\"rev\":1,\"members\":[{\"id\":\"u-lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st-res\",\"name\":\"Studio\",\"online\":true}]}", confirmed=Some(1000L))
+  core.attach_station_transport(address, tr, workspace=OPS_WS, event_stream=Some(es))
+  let _ = rt.run_ready()
+  let (baseline_tasks, _, _, _, _, _) = rt.holding()
+
+  // 1. Open stream 1, establish it, then trigger quiet handover to stream 2 (adopted StreamProbe).
+  core.start()
+  let _ = rt.run_ready()
+  hsr_must(streams.length() == 1, "initial stream opened")
+  (streams[0].on_headers)([("content-type", "text/event-stream"), ("stillfail-build", "0.1.99999")])
+  (streams[0].on_chunk)("event: made\ndata: {\"rows\":true,\"marks\":true,\"shared\":true}\n\nid: bbbb2222.10\n\n".to_bytes())
+  let _ = rt.run_ready()
+
+  core.events.set_wants_host(rt, true)
+  let _ = rt.run_ready()
+  hsr_must(streams.length() == 2, "handoff probe opened")
+  (streams[1].on_headers)([("stillfail-resumed", "1"), ("stillfail-build", "0.1.99999")])
+  (streams[1].on_chunk)("event: made\ndata: {\"rows\":true,\"marks\":true,\"shared\":true}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  hsr_must(streams[0].cancelled, "old stream 1 cancelled on handover")
+  hsr_must(!streams[1].cancelled, "adopted stream 2 is active")
+
+  // 2. Interrupt the adopted stream directly via cancel_active_stream():
+  //    probe_cancel cancels stream 2, done_sig resolves so stream_loop_k reconnects (stream 3),
+  //    and child fiber exits cleanly without leaking live_tasks.
+  core.events.cancel_active_stream()
+  let _ = rt.run_ready()
+  hsr_must(streams[1].cancelled, "adopted stream 2 cancelled by probe_cancel")
+  rt.advance(reconnect_ms() + 100)
+  let _ = rt.run_ready()
+  hsr_must(streams.length() == 3, "done_sig resolved and stream loop reconnected to stream 3; got " + streams.length().to_string())
+
+  // 3. Also cover the edge case where p.ended is already Some(ex) before p.attach runs,
+  //    then stop and assert live_tasks returns to baseline (zero leaked fibers).
+  (streams[2].on_headers)([("content-type", "text/event-stream"), ("stillfail-build", "0.1.99999")])
+  (streams[2].on_chunk)("event: made\ndata: {\"rows\":true,\"marks\":true,\"shared\":true}\n\nid: bbbb2222.20\n\n".to_bytes())
+  let _ = rt.run_ready()
+  core.events.set_wants_logins(rt, ["login-1"])
+  let _ = rt.run_ready()
+  hsr_must(streams.length() == 4, "second handoff probe opened")
+  // Trigger probe_opened via on_headers, then end probe before stream_loop_k / p.attach runs.
+  (streams[3].on_headers)([("stillfail-resumed", "1"), ("stillfail-build", "0.1.99999")])
+  let _ = streams[3].done.succeed(effect::Exit::Succeeded(()))
+  let _ = rt.run_ready()
+  rt.advance(retry_after_ms(4) + 100)
+  let _ = rt.run_ready()
+  hsr_must(streams.length() == 5, "already-ended adopted probe settled cleanly and reconnected; got " + streams.length().to_string())
+
+  core.stop()
+  let _ = rt.run_ready()
+  let (live_after, _, _, _, _, _) = rt.holding()
+  hsr_must(
+    live_after == baseline_tasks,
+    "zero leaked fibers after interrupting adopted stream: baseline=" + baseline_tasks.to_string() + " live_after=" + live_after.to_string(),
+  )
+}

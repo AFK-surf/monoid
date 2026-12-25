@@ -122,7 +122,7 @@ test "prb paginated chat.remake, chat.derive, said.fill, and slack.identity conv
     }
   }
   prb_must(d_steps >= 3, "multi-page derive")
-  prb_must(prb_count(db, "SELECT count(*) FROM chat WHERE made = 5") == 10, "all 10 chats derived")
+  prb_must(prb_count(db, "SELECT count(*) FROM chat WHERE made = 8") == 10, "all 10 chats derived")
 
   // Test said.fill pagination by composite key (station, thread, n).
   for i in 1..<11 {
@@ -308,6 +308,7 @@ test "chat_counts: legacy replace waits for a rebuild after derive" {
 
 test "chat_counts: filtered list and groups agree with fallback on overlapping overlays" {
   let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("prb-counts")
   let db = prb_counts_open(sh, true, false)
   let sep = StringBuilder::new()
   sep.write_byte(1 as Byte)

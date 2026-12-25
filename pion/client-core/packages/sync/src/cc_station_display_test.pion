@@ -45,6 +45,7 @@ test "station display name: use the first nonempty name only after checking the 
 }
 
 fn sd_db(sh : sqlite_shell::SqliteShell, id : String) -> sql::Sql {
+  seed_empty_account(sh, id)
   match store::open_account_db(sh.sh, id) {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic(e.message)

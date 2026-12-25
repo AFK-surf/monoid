@@ -1,0 +1,286 @@
+import "base_codec"
+import "host_runtime"
+import "lock"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// Every state a request takes is told to the member streams as `vault-request`, once committed, to whom secrets.ts
+// `tells(r)` says (`request_told.pion`): its vault's members for an ordinary locked use, its owner for the plain library,
+// a save, a browse or a cross-workspace use, nobody where it names none. Never the workspace whole.
+
+fn told_ok[T, E](r : Result[T, E], label : String) -> T {
+  match r { Ok(v) => v; Err(_) => panic("unexpected error in " + label) }
+}
+
+fn told_path(name : String) -> String {
+  let suffix = match entropy(6) { Ok(b) => base_codec::hex_encode(b); Err(_) => "told" }
+  station_sys::tmpdir() + "/stillfail-vault-told-" + name + "-" + suffix + ".db"
+}
+
+fn told_db(path : String) -> sql_db::Db {
+  let db = told_ok(sql_db::Db::create(path), "db")
+  let _ = told_ok(station_store::init_schema(db), "store schema")
+  let _ = told_ok(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      ensure_vault_use_index_schema(t)?
+      station_store::install_card_outbox(t)?
+      t.exec("INSERT INTO sessions(key,ws,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by) VALUES('s1','w','c','thread','claude','p','/tmp','t1',1,1,'alice@example.com');")?
+      Ok(())
+    }),
+    "seed told db",
+  )
+  db
+}
+
+fn told_seed(db : sql_db::Db, id : String, fields : Array[(String, base_codec::Json)]) -> Unit {
+  let all : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(id)), ("ws", base_codec::json_str("w")), ("session", base_codec::json_str("s1")), ("chat", base_codec::json_str("s1")), ("item", base_codec::json_str("i1")), ("mode", base_codec::json_str("env")), ("hosts", base_codec::json_arr([])), ("reason", base_codec::json_str("x")), ("box", base_codec::json_str("")), ("status", base_codec::json_str("pending"))]
+  for kv in fields { base_codec::json_obj_set(all, kv.0, kv.1) }
+  let _ = told_ok(db.run("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w',?1,'s1','pending',?2)", [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(all)))]), "seed " + id)
+}
+
+fn told_door(path : String) -> VaultDoor {
+  let opened : Result[host_runtime::Mailbox[Read], String] = host_runtime::Mailbox::new(4)
+  let reads = match opened { Ok(b) => b; Err(e) => panic(e) }
+  let actor = VaultActor::{ reads: reads, path: path, stop: host_runtime::CancelToken::new(), held: Mutex::new(Map::new()), unsaved: Mutex::new(Map::new()), browser_changes: Mutex::new(Map::new()), request_changes: Mutex::new(Map::new()), card_outbox_dirty: AtomicInt::new(0), handover: VaultHandover::new() }
+  VaultDoor::{ actor: actor, station: "st", stop: host_runtime::CancelToken::new(), data: "/tmp" }
+}
+
+// The one `vault-request` told for `id`, as (status, to); panics where there is not exactly one change, or it is not one.
+fn told_one(door : VaultDoor, id : String, label : String) -> (String, String) {
+  let told = door.actor.take_browser_changes()
+  if told.length() != 1 { panic(label + ": one change told, got " + told.length().to_string()) }
+  let t = told[0]
+  if t.name != "vault-request" || t.key != "vault-request\x00" + id || field(t.data, "id") != id {
+    panic(label + ": a vault-request of " + id + ", got " + t.name + " " + t.key)
+  }
+  // (what is told is the request as kept: no secret, no field of one)
+  for k in ["secret", "value", "fields"] {
+    if base_codec::json_get(t.data, k).is_some() { panic(label + ": no " + k + " told") }
+  }
+  (field(t.data, "status"), base_codec::json_stringify(t.to))
+}
+
+let TO_VAULT : String = "{\"workspace\":\"w\",\"vault\":\"v1\"}"
+// (once she came with her account, her devices are told by it: plain_accounts.pion)
+let TO_SUB_A : String = "{\"workspace\":\"w\",\"subs\":[\"sub_a\"]}"
+let TO_ALICE : String = "{\"workspace\":\"w\",\"email\":\"alice@example.com\"}"
+
+test "vault-request goes to whom tells(r) says, never to the workspace whole" {
+  let j = fn(fields : Array[(String, base_codec::Json)]) -> String {
+    match vault_request_target("w", base_codec::json_obj(fields)) { Some(t) => base_codec::json_stringify(t); None => "none" }
+  }
+  let s = base_codec::json_str
+  let owner = ("owner", s("alice@example.com"))
+  debug_assert(j([("vault", s("v1")), owner]) == TO_VAULT, "a locked use: its vault's members, its owner aside")
+  debug_assert(j([("vault", s("plain")), owner]) == TO_ALICE, "the plain library: its owner")
+  let sub = ("ownerSub", s("sub_a"))
+  debug_assert(j([("vault", s("v1")), ("save", base_codec::json_obj([])), owner, sub]) == TO_SUB_A, "a save: its account")
+  debug_assert(j([("vault", s("v1")), ("save", base_codec::json_obj([])), owner]) == "none", "one that says an email alone (a station's from before): whoever has the email now may be another")
+  debug_assert(j([("vault", s("v1")), ("save", base_codec::json_bool(false))]) == TO_VAULT, "save false is no save")
+  debug_assert(j([("vault", s("")), ("browse", base_codec::json_obj([])), owner, sub]) == TO_SUB_A, "a browse: its account")
+  debug_assert(j([("vault", s("v1")), ("cross", base_codec::json_obj([])), owner, sub]) == TO_SUB_A, "a cross-workspace use: its account")
+  debug_assert(j([("vault", s("plain"))]) == "none" && j([("vault", s("plain")), ("owner", s(""))]) == "none", "no owner: nobody")
+  debug_assert(j([("vault", s(""))]) == "none" && j([]) == "none", "no vault: nobody")
+}
+
+test "a request is told as kept, only after its write is committed, and not where it names nobody" {
+  let path = told_path("kept")
+  let db = told_db(path)
+  let door = told_door(path)
+  told_seed(db, "r_v", [("vault", base_codec::json_str("v1")), ("at", base_codec::json_int(1))])
+  told_seed(db, "r_none", [("vault", base_codec::json_str("plain")), ("at", base_codec::json_int(1))])
+  let _ = db.tx(fn(tx : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+    door.actor.publish_vault_request_from_db(tx, "w", "r_v")
+    Ok(0)
+  })
+  debug_assert(door.actor.take_browser_changes().length() == 0, "nothing told inside a transaction")
+  door.actor.publish_vault_request_from_db(db, "w", "r_none")
+  door.actor.publish_vault_request_from_db(db, "w", "r_missing")
+  door.actor.publish_vault_request_from_db(db, "other", "r_v")
+  debug_assert(door.actor.take_browser_changes().length() == 0, "no owner, no row, another workspace: nothing told")
+  door.actor.publish_vault_request_from_db(db, "w", "r_v")
+  let _ = told_ok(db.run("UPDATE vault_requests SET status='denied',body=json_set(body,'$.status','denied') WHERE id='r_v'", []), "decide")
+  door.actor.publish_vault_request_from_db(db, "w", "r_v")
+  let (status, to) = told_one(door, "r_v", "burst")
+  debug_assert(status == "denied" && to == TO_VAULT, "a burst tells its latest alone, to the vault: " + status + " " + to)
+  db.close()
+}
+
+test "a request marked before a later write is told as the store keeps it when told, never as it was" {
+  let path = told_path("race")
+  let db = told_db(path)
+  let door = told_door(path)
+  told_seed(db, "r_r", [("vault", base_codec::json_str("v1")), ("at", base_codec::json_int(1))])
+  // (one writer marked it pending; another granted it before the marks were told)
+  door.actor.publish_vault_request_from_db(db, "w", "r_r")
+  let _ = told_ok(db.run("UPDATE vault_requests SET status='granted',body=json_set(body,'$.status','granted') WHERE id='r_r'", []), "grant")
+  let (s1, _) = told_one(door, "r_r", "after a later write")
+  debug_assert(s1 == "granted", "told as kept when told: " + s1)
+  // (the first writer's mark again, late: still the latest)
+  door.actor.publish_vault_request("w", "r_r", base_codec::json_obj([("status", base_codec::json_str("pending")), ("vault", base_codec::json_str("v1")), ("id", base_codec::json_str("r_r"))]))
+  let (s2, _) = told_one(door, "r_r", "a late mark")
+  debug_assert(s2 == "granted", "a late mark never tells an older state: " + s2)
+  db.close()
+  // (an actor with no store tells what it was given)
+  let bare = told_door("")
+  bare.actor.publish_vault_request("w", "r_b", base_codec::json_obj([("id", base_codec::json_str("r_b")), ("status", base_codec::json_str("pending")), ("vault", base_codec::json_str("v1"))]))
+  let (s3, to3) = told_one(bare, "r_b", "no store")
+  debug_assert(s3 == "pending" && to3 == TO_VAULT, "no store: as given " + s3 + " " + to3)
+}
+
+test "requests let go as the list is read, or as their chat ends, are told and their outcomes sent" {
+  let path = told_path("lazy")
+  let db = told_db(path)
+  let door = told_door(path)
+  told_seed(db, "r_old", [("vault", base_codec::json_str("plain")), ("owner", base_codec::json_str("alice@example.com")), ("at", base_codec::json_int(1))])
+  let m = Member::{ sub: "sub_a", email: "alice@example.com", workspace: "w", role: "member", device: "d1", lock_base: None, lock_proof: None }
+  let no_lock = fn(_ : String) -> Option[lock::LockState] { None }
+  let prepared = fn(_ : String, _ : Bool, _ : host_runtime::CancelToken) -> Result[Unit, String] { Ok(()) }
+  let (code, listed) = door.route_with(db, m, "GET", "/requests", [], "", 1000000000L, "w", fn() -> Bool { true }, no_lock, prepare_pending_fn=Some(prepared))
+  debug_assert(code == 200 && !listed.contains("r_old"), "a request past its day is not listed: " + code.to_string() + " " + listed)
+  let (s1, to1) = told_one(door, "r_old", "expired as read")
+  debug_assert(s1 == "expired" && to1 == TO_SUB_A, "expired as read, told its owner: " + s1 + " " + to1)
+  debug_assert(door.actor.take_card_outbox_dirty() && !door.actor.take_card_outbox_dirty(), "its outcome worker woken, once")
+  told_seed(db, "r_end", [("vault", base_codec::json_str("v1")), ("at", base_codec::json_int64(4000000000L))])
+  let _ = door.actor.end_session("s1")
+  let (s2, to2) = told_one(door, "r_end", "chat ended")
+  debug_assert(s2 == "expired" && to2 == TO_VAULT, "its chat ended: " + s2 + " " + to2)
+  debug_assert(door.actor.take_card_outbox_dirty(), "its outcome worker woken")
+  let _ = door.actor.end_session("s1")
+  debug_assert(door.actor.take_browser_changes().length() == 0 && !door.actor.take_card_outbox_dirty(), "nothing let go: nothing told")
+  db.close()
+}
+
+test "a browse asked, a request withdrawn and one expired are each told" (w : World) {
+  let path = told_path("life")
+  let db = told_db(path)
+  let _ = told_ok(db.exec("INSERT INTO session_creators(session_key,email_lower,sub) VALUES('s1','alice@example.com','sub_a')"), "whose chat it is")
+  let door = told_door(path)
+  let caller = Caller::{ token: "t1", workspace: "w" }
+  let asked = match door.browse_with(caller, "w", base_codec::json_obj([("reason", base_codec::json_str("need it"))]), fn() -> Int64 { 1000000L }) {
+    Ok(a) => a
+    Err(e) => panic("browse: " + e)
+  }
+  let (s1, to1) = told_one(door, asked.request, "browse")
+  debug_assert(s1 == "pending" && to1 == TO_SUB_A, "a browse asked: its account: " + s1 + " " + to1)
+  told_seed(db, "r_c", [("vault", base_codec::json_str("v1")), ("at", base_codec::json_int(1))])
+  debug_assert(door.cancel_request(w, caller, "w", "r_c").is_ok(), "withdrawn")
+  let (s2, to2) = told_one(door, "r_c", "cancel")
+  debug_assert(s2 == "withdrawn" && to2 == TO_VAULT, "withdrawn, to its vault: " + s2 + " " + to2)
+  debug_assert(door.cancel_request(w, caller, "w", "r_c").is_err() && door.actor.take_browser_changes().length() == 0, "nothing withdrawn: nothing told")
+  told_seed(db, "r_e", [("vault", base_codec::json_str("v1")), ("at", base_codec::json_int(1))])
+  debug_assert(door.expire_pending_request(db, "w", "r_e", 1000000000L).is_some(), "expired")
+  let (s3, to3) = told_one(door, "r_e", "expire")
+  debug_assert(s3 == "expired" && to3 == TO_VAULT, "expired, to its vault: " + s3 + " " + to3)
+  db.close()
+}
+
+test "a plain request denied by its owner's app is told to its owner" {
+  let path = told_path("plain")
+  let db = told_db(path)
+  let door = told_door(path)
+  told_seed(db, "r_p", [("vault", base_codec::json_str("plain")), ("owner", base_codec::json_str("alice@example.com")), ("at", base_codec::json_int(1000))])
+  let m = Member::{ sub: "sub_a", email: "alice@example.com", workspace: "w", role: "member", device: "d1", lock_base: None, lock_proof: None }
+  let no_lock = fn(_ : String) -> Option[lock::LockState] { None }
+  let (code, _) = door.route_with(db, m, "POST", "/plain/denials", [], "{\"request\":\"r_p\"}", 1001000L, "w", fn() -> Bool { true }, no_lock)
+  debug_assert(code == 200, "denied: " + code.to_string())
+  let (status, to) = told_one(door, "r_p", "deny")
+  debug_assert(status == "denied" && to == TO_SUB_A, "denied, to its owner: " + status + " " + to)
+  let (again, _) = door.route_with(db, m, "POST", "/plain/denials", [], "{\"request\":\"r_p\"}", 1001000L, "w", fn() -> Bool { true }, no_lock)
+  debug_assert(again != 200 && door.actor.take_browser_changes().length() == 0, "a refusal tells nothing")
+  db.close()
+}
+
+test "a mark whose read fails is kept and told on the next read; a burst is told a batch at a time" {
+  let path = told_path("keep")
+  let db = told_db(path)
+  let door = told_door(path)
+  told_seed(db, "r_k", [("vault", base_codec::json_str("v1")), ("at", base_codec::json_int(1))])
+  let _ = told_ok(db.run("UPDATE vault_requests SET status='granted',body=json_set(body,'$.status','granted') WHERE id='r_k'", []), "grant")
+  door.actor.publish_vault_request_from_db(db, "w", "r_k")
+  // (a connection the request cannot be read on: no vault_requests there)
+  let bad = told_ok(sql_db::Db::create(told_path("bad")), "bad db")
+  debug_assert(door.actor.take_browser_changes(db=Some(bad)).length() == 0, "nothing told where it could not be read")
+  bad.close()
+  let told = door.actor.take_browser_changes(db=Some(db))
+  debug_assert(told.length() == 1 && field(told[0].data, "status") == "granted", "kept, and told as kept on the next read")
+  debug_assert(door.actor.take_browser_changes(db=Some(db)).length() == 0, "told once")
+  // (70 marked: 64 told a turn, the rest the next)
+  for i in 0..<70 {
+    let id = "r_b" + i.to_string()
+    told_seed(db, id, [("vault", base_codec::json_str("v1")), ("at", base_codec::json_int(1))])
+    door.actor.publish_vault_request_from_db(db, "w", id)
+  }
+  let first = door.actor.take_browser_changes(db=Some(db))
+  let rest = door.actor.take_browser_changes(db=Some(db))
+  debug_assert(first.length() == 64 && rest.length() == 6, "a batch a turn: " + first.length().to_string() + " then " + rest.length().to_string())
+  db.close()
+}
+
+fn told_count(db : sql_db::Db, sql : String) -> Int {
+  match db.first(sql, []) {
+    Ok(Some(r)) => match r.get("n") { Some(Num(n, _)) => n.to_int(); _ => -1 }
+    _ => -1
+  }
+}
+
+test "a request with its card in the chat let go closes the card and queues its outcome once, and is told" {
+  let path = told_path("card")
+  let db = told_db(path)
+  let door = told_door(path)
+  let _ = told_ok(db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,card,at) VALUES(9,3,'c9','message','agent','s1','may I?','{\"type\":\"options\",\"vault\":{\"request\":\"r_c9\"}}',1);"), "card entry")
+  told_seed(db, "r_c9", [("vault", base_codec::json_str("v1")), ("at", base_codec::json_int(1))])
+  let _ = told_ok(db.run("UPDATE vault_requests SET thread=9, card_ts='c9' WHERE id='r_c9'", []), "its card")
+  debug_assert(door.expire_pending_request(db, "w", "r_c9", 1000000000L).is_some(), "let go")
+  let (status, to) = told_one(door, "r_c9", "card expired")
+  debug_assert(status == "expired" && to == TO_VAULT, "told: " + status + " " + to)
+  debug_assert(door.actor.take_card_outbox_dirty(), "its outcome worker woken")
+  debug_assert(told_count(db, "SELECT COUNT(*) AS n FROM closed_cards WHERE thread=9 AND n=3") == 1, "its card closed")
+  debug_assert(told_count(db, "SELECT COUNT(*) AS n FROM card_outbox WHERE thread=9 AND ts='c9' AND field='vault' AND json_extract(outcome,'$.status')='expired'") == 1, "its outcome queued")
+  debug_assert(door.expire_pending_request(db, "w", "r_c9", 1000001000L).is_none(), "let go once")
+  debug_assert(told_count(db, "SELECT COUNT(*) AS n FROM closed_cards WHERE thread=9") == 1 && told_count(db, "SELECT COUNT(*) AS n FROM card_outbox WHERE thread=9") == 1, "nothing written twice")
+  debug_assert(door.actor.take_browser_changes().length() == 0 && !door.actor.take_card_outbox_dirty(), "nothing told twice")
+  db.close()
+}
+
+test "ending a session uses the caller's connection for grants, listings and pending requests" {
+  // A second connection to :memory: cannot see the rows on this one.
+  let db = told_db(":memory:")
+  let door = told_door(":memory:")
+  told_seed(db, "r_end", [("vault", text("v1")), ("at", base_codec::json_int64(4000000000L))])
+  let _ = told_ok(db.exec(
+    "INSERT INTO vault_grants(ws,id,session,body) VALUES('w','g','s1','{}');" +
+    "INSERT INTO vault_cross_listings(ws,session,item,body,at) VALUES('w','s1','i','{}',1);",
+  ), "seed grants and listings")
+  debug_assert(door.actor.end_session("s1", db=Some(db)) == ["w:g"], "plain grant released")
+  debug_assert(db.first("SELECT 1 FROM vault_grants WHERE session='s1'", []) is Ok(None), "grant deleted")
+  debug_assert(db.first("SELECT 1 FROM vault_cross_listings WHERE session='s1'", []) is Ok(None), "listing deleted")
+  debug_assert(db.first("SELECT 1 FROM vault_requests WHERE id='r_end' AND status='expired'", []) is Ok(Some(_)), "request expired")
+  db.close()
+}
+
+test "a request whose card was never posted holds no secret or box here, whatever the store says; one that stands keeps them" (w : World) {
+  let path = told_path("uncarded")
+  let db = told_db(path)
+  let door = told_door(path)
+  let stage = fn(id : String) -> Unit {
+    told_seed(db, id, [("vault", base_codec::json_str("v1")), ("at", base_codec::json_int(1))])
+    unsaved_put(Some(door.actor.unsaved), "w", id, "{\"value\":\"sk-" + id + "\"}")
+    door.actor.held.with_lock(fn(entries) { entries.set(held_key("w", id), Held::Pending("box-" + id, 4000000000L)) })
+  }
+  let kept = fn(id : String) -> (Bool, Bool) {
+    let boxed = door.actor.held.with_lock(fn(entries) { let boxed = entries.contains(held_key("w", id)); boxed })
+    (unsaved_get(Some(door.actor.unsaved), "w", id).is_some(), boxed)
+  }
+  stage("r_gone")
+  stage("r_stands")
+  let _ = told_ok(db.exec("CREATE TRIGGER no_withdrawal BEFORE UPDATE ON vault_requests BEGIN SELECT RAISE(ABORT,'disk full'); END;"), "a store that takes no change")
+  let caller = Caller::{ token: "t1", workspace: "w" }
+  for id in ["r_gone", "r_stands"] { debug_assert(door.cancel_request(w, caller, "w", id).is_err(), "not withdrawn") }
+  debug_assert(kept("r_gone") == (true, true), "a withdrawal that failed lets go of nothing: its card may stand")
+  door.forget_unsaved("w", " r_gone ")
+  debug_assert(kept("r_gone") == (false, false), "let go of")
+  debug_assert(kept("r_stands") == (true, true), "the other's kept")
+  db.close()
+}

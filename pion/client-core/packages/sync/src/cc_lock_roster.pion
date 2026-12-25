@@ -63,14 +63,14 @@ fn ascii_lower_trim(s : String) -> String {
 /// This device's role in the lock `st` makes, as it signs there with its own key for `sub` (`signerRole`): None where
 /// it signs nothing (no key, a web page, another person's key, or one put in under their name by someone else).
 fn ClientCore::signer_role_in(self : ClientCore, st : lock::LockState, sub : String) -> Option[String] {
-  let key = match self.device_sign_key {
+  let key = match self.lock_sign_key_for_state(st) {
     Some(k) => k
     None => return None
   }
-  if self.device_kind != "app" || self.lock_writes.sign.is_none() {
+  if self.device_kind != "app" || self.signer_for_key(key).is_none() {
     return None
   }
-  match lock::signer(st, key, Some(self.rt.now().to_double() / 1000.0)) {
+  match self.lock_device_signer(st, key, self.rt.now().to_double() / 1000.0, prefer_sub=sub) {
     Some(by) => if by.sub == sub && by.own { Some(by.role) } else { None }
     None => None
   }
@@ -109,7 +109,7 @@ fn ClientCore::roster_managed_for(self : ClientCore, sub : String, ws : String, 
     }
     let (force, _) = match self.moved_force(ws) {
       Some(found) => found
-      None => return Err(lock_moved_err())
+      None => return Err(self.moved_not_trusted_err())
     }
     if force.on == "off" {
       if self.lock_reopened(ws) {
@@ -119,15 +119,17 @@ fn ClientCore::roster_managed_for(self : ClientCore, sub : String, ws : String, 
     }
     let role = match force.state.members.get(sub) { Some(m) => m.role; None => "" }
     let begins = self.personal_begins_here(ws)
+    // (in the words of a device not trusted there, `notTrustedHere`, never the chain's own English: its code stays)
     if force.on != "on" || (role != "owner" && role != "admin") || !(begins || self.moved_says_here()) {
-      return Err(lock_moved_err())
+      return Err(self.moved_not_trusted_err())
     }
     let bound = force.state.persons.get(sub).is_some() && force.state.persons.get(sub) == self.personal_root()
     if !bound && !begins && self.moved_bind_needed(ws, sub).is_none() {
       return Err(self.moved_not_trusted_err())
     }
     match moved_device_for(force.state, sub, self.device_id) {
-      Some(d) if d.sub == sub && d.kind == "app" && d.sign_key.is_some() => return Ok((force.state, role))
+      // (a moved statement is signed with this person's own lock's key, never the device's: a device there may have none)
+      Some(d) if d.sub == sub && d.kind == "app" => return Ok((force.state, role))
       _ => return Err(self.moved_not_trusted_err())
     }
   }

@@ -4,10 +4,12 @@ import "builders_vault"
 import "host_runtime"
 import "net"
 import "sql_db"
+import "station_common"
 import "station_store"
 import "station_vault"
 
 pub struct VaultHandover {
+  attribution : Mutex[Attribution]
   held_order : Mutex[Map[String, Int64]]
   next_order : AtomicInt
   by_session : Mutex[Map[String, Array[String]]]
@@ -24,6 +26,13 @@ pub struct VaultHandover {
   frozen : AtomicInt
   // The station's shared grants (mine_pool.pion), one an item, owner and mode; taken only under `VaultActor.held`.
   pool : Mutex[Map[String, Pooled]]
+  // Per `(ws + "\n" + sub)` reset generation barrier to block stale plaintext sealing during `PUT /vault/reset`.
+  reset_gens : Mutex[Map[String, Int64]]
+  // Optional fresh snapshot of kept `person-chains.json` for Rule 0 succession descendant checks (P0-B, Send-safe).
+  chains_json : Mutex[Array[String]]
+  // Certificates kept whose waiting saves could not be sealed to them (the store busy), and what wakes their retry.
+  reboxes : Mutex[Map[String, ReboxLater]]
+  rebox_wake : Channel[Bool]
 }
 
 fn VaultHandover::new(previous_gone : Bool = true, settled : Bool = true) -> VaultHandover {
@@ -32,6 +41,7 @@ fn VaultHandover::new(previous_gone : Bool = true, settled : Bool = true) -> Vau
   let settled_ch : Channel[Bool] = Channel::new(1)
   if settled { settled_ch.close() }
   VaultHandover::{
+    attribution: Mutex::new(Attribution::new()),
     held_order: Mutex::new(Map::new()),
     next_order: AtomicInt::new(0),
     by_session: Mutex::new(Map::new()),
@@ -45,7 +55,21 @@ fn VaultHandover::new(previous_gone : Bool = true, settled : Bool = true) -> Vau
     settled_ch: settled_ch,
     frozen: AtomicInt::new(0),
     pool: Mutex::new(Map::new()),
+    reset_gens: Mutex::new(Map::new()),
+    chains_json: Mutex::new([""]),
+    reboxes: Mutex::new(Map::new()),
+    rebox_wake: Channel::new(1),
   }
+}
+
+pub fn VaultHandover::set_chains_json(self : VaultHandover, raw : String) -> Unit {
+  self.chains_json.with_lock(fn(slot) {
+    slot[0] = raw
+  })
+}
+
+fn VaultHandover::chains_json_text(self : VaultHandover) -> String {
+  self.chains_json.with_lock(fn(slot) { slot[0] })
 }
 
 pub struct VaultActor {
@@ -55,6 +79,12 @@ pub struct VaultActor {
   held : Mutex[Map[String, Held]]
   unsaved : Mutex[Map[String, String]]
   browser_changes : Mutex[Map[String,(String,String,String,String)]]
+  // Requests changed since last told (`ws\x00id` to `(ws, id, body)`): read as the store keeps them as they are told
+  // (`take_browser_changes`), so a later state is never told over by an earlier one (request_told.pion).
+  request_changes : Mutex[Map[String,(String,String,String,Int)]]
+  // A card's outcome queued here where no decision was told (a request expired as read, a chat ended): the outcome
+  // worker is woken for it as the changes are told.
+  card_outbox_dirty : AtomicInt
   handover : VaultHandover
 }
 
@@ -67,7 +97,7 @@ pub fn VaultActor::uses(self : VaultActor, q : UsesQuery, token : host_runtime::
   }
   let result : Channel[VaultReply] = Channel::new(1)
   if !self.reads.send(Read::{
-    query: q, cancel: token, result: ReplyTo::Direct(result)
+    query: q, cancel: token, result: result
   }) {
     return reply(499, "vault stopped")
   }
@@ -84,7 +114,7 @@ fn VaultActor::prepare_pending(self : VaultActor, ws : String, locked : Bool) ->
   let _ = self.reads.send(Read::{
     query: UsesQuery::{ workspace: key, email: "", vault: "__pending_prep__", limit: 0 },
     cancel: self.stop,
-    result: ReplyTo::Direct(Channel::new(1)),
+    result: Channel::new(1),
   })
 }
 
@@ -99,7 +129,7 @@ fn VaultActor::prepare_pending_wait(self : VaultActor, ws : String, locked : Boo
   if !self.reads.send(Read::{
     query: UsesQuery::{ workspace: key, email: "", vault: "__pending_prep__", limit: 0 },
     cancel: token,
-    result: ReplyTo::Direct(ch),
+    result: ch,
   }) {
     return Err("cancelled")
   }
@@ -118,6 +148,15 @@ fn VaultActor::prepare_pending_wait(self : VaultActor, ws : String, locked : Boo
     }
   }
   Err("cancelled")
+}
+
+fn VaultActor::flush_pending_start(self : VaultActor) -> Unit {
+  if host_runtime::cancelled(self.stop) { return }
+  let _ = self.reads.send(Read::{
+    query: UsesQuery::{ workspace: "", email: "", vault: "__record_start__", limit: 0 },
+    cancel: self.stop,
+    result: Channel::new(1),
+  })
 }
 
 fn parse_pending_prep_key(raw : String) -> Option[(String, Bool)] {
@@ -142,8 +181,13 @@ fn VaultHandover::try_legacy_copy(self : VaultHandover, db : sql_db::Db, retire 
   Ok(())
 }
 
+// The station's data directory, whose `stillfail.db` is `path`.
+fn data_of(path : String) -> String {
+  if path.ends_with("/stillfail.db") { path.slice(0, path.length() - 13) } else { "" }
+}
+
 fn write_indexes(path : String, handover : VaultHandover, previous_gone : Bool, queue : Channel[String], done_box : host_runtime::Mailbox[PrepareDone], ready : Channel[Bool]) -> Unit {
-  let db = match sql_db::Db::create(path, wait_ms=2000) {
+  let db = match if sql_db::file_id_of(path).is_some() { sql_db::Db::attach(path, wait_ms=2000) } else { sql_db::Db::create(path, wait_ms=2000) } {
     Ok(db) => db
     Err(_) => {
       let _ = ready.send(false)
@@ -156,17 +200,31 @@ fn write_indexes(path : String, handover : VaultHandover, previous_gone : Bool, 
     // Hot startup may overlap the previous host's WAL writer. Probe after
     // readiness and retry a busy upgrade on the next preparation request.
     let _ = handover.try_legacy_copy(db, previous_gone)
+    let data = data_of(path)
+    let mut named = station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] { settle_plain_names(db, data) }).is_ok()
     let mut checked_triggers = match has_legacy_lookup_triggers(db) {
       Ok(false) => true
       Ok(true) => db.tx(upgrade_lookup_triggers).is_ok()
       Err(_) => false
     }
     while true {
-      let ws = match queue.recv() {
-        None => break
-        Some(ws) => ws
+      let ws = match host_runtime::recv_rest_idle(
+        -1L,
+        fn() -> Option[String] { queue.recv() },
+        fn(ms : Int64) -> Result[Option[String], Unit] { queue.recv_timeout(ms) },
+        fn() -> Unit { db.rest() },
+      ) {
+        Ok(Some(ws)) => ws
+        _ => break
+      }
+      if ws == "__record_start__" {
+        let _ = handover.flush_pending_start(db)
+        let _ = done_box.send(PrepareDone::{ ws, retryable: false })
+        continue
       }
       if handover.legacy_copied.load() == 0 { let _ = handover.try_legacy_copy(db, previous_gone) }
+      if !named { named = station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] { settle_plain_names(db, data) }).is_ok() }
+      if handover.has_pending_start() { let _ = handover.flush_pending_start(db) }
       if !checked_triggers {
         match db.tx(upgrade_lookup_triggers) {
           Ok(_) => checked_triggers = true
@@ -202,23 +260,27 @@ fn write_indexes(path : String, handover : VaultHandover, previous_gone : Bool, 
 
 struct VaultReader {
   waiting : Map[String, Array[Read]]
-  pending_ws : Array[String]
+  // What waits to be prepared, in order, each once (`pending_set`).
+  pending_ws : station_common::FifoQueue[String]
+  pending_set : Map[String, Bool]
   mut active_ws : String
 }
 
 fn VaultReader::new() -> VaultReader {
-  VaultReader::{ waiting: Map::new(), pending_ws: [], active_ws: "" }
+  VaultReader::{ waiting: Map::new(), pending_ws: station_common::FifoQueue::new(), pending_set: Map::new(), active_ws: "" }
+}
+
+/// Queue `ws` to be prepared unless it is already queued.
+fn VaultReader::queue_ws(self : VaultReader, ws : String) -> Unit {
+  if self.pending_set.contains(ws) { return }
+  self.pending_set.set(ws, true)
+  self.pending_ws.push(ws)
 }
 
 fn VaultReader::next_to_prepare(self : VaultReader) -> Option[String] {
-  if self.active_ws != "" || self.pending_ws.length() == 0 {
-    return None
-  }
-  let next_ws = self.pending_ws[0]
-  let rest : Array[String] = []
-  for i in 1..<self.pending_ws.length() { rest.push(self.pending_ws[i]) }
-  self.pending_ws.clear()
-  for x in rest { self.pending_ws.push(x) }
+  if self.active_ws != "" { return None }
+  let next_ws = match self.pending_ws.pop() { Some(ws) => ws; None => return None }
+  let _ = self.pending_set.remove(next_ws)
   self.active_ws = next_ws
   Some(next_ws)
 }
@@ -235,6 +297,18 @@ fn VaultReader::fail_ws(self : VaultReader, ws : String) -> Unit {
 }
 
 fn VaultReader::on_read(self : VaultReader, db : sql_db::Db, job : Read, stop : host_runtime::CancelToken) -> Option[String] {
+  if job.query.vault == "__record_start__" {
+    if host_runtime::cancelled(stop) || host_runtime::cancelled(job.cancel) {
+      deliver(job, reply(503, "read cancelled"))
+      return None
+    }
+    deliver(job, reply(200, "ok"))
+    let key = "__record_start__"
+    if key != self.active_ws {
+      self.queue_ws(key)
+    }
+    return self.next_to_prepare()
+  }
   if job.query.vault == "__pending_prep__" {
     if host_runtime::cancelled(stop) || host_runtime::cancelled(job.cancel) {
       deliver(job, reply(503, "read cancelled"))
@@ -251,8 +325,8 @@ fn VaultReader::on_read(self : VaultReader, db : sql_db::Db, job : Read, stop : 
           Some(jobs) => jobs.push(job)
           None => self.waiting.set(key, [job])
         }
-        if key != self.active_ws && !self.pending_ws.contains(key) {
-          self.pending_ws.push(key)
+        if key != self.active_ws {
+          self.queue_ws(key)
         }
         return self.next_to_prepare()
       }
@@ -273,8 +347,8 @@ fn VaultReader::on_read(self : VaultReader, db : sql_db::Db, job : Read, stop : 
         Some(jobs) => jobs.push(job)
         None => self.waiting.set(ws, [job])
       }
-      if ws != self.active_ws && !self.pending_ws.contains(ws) {
-        self.pending_ws.push(ws)
+      if ws != self.active_ws {
+        self.queue_ws(ws)
       }
       self.next_to_prepare()
     }
@@ -284,8 +358,8 @@ fn VaultReader::on_read(self : VaultReader, db : sql_db::Db, job : Read, stop : 
         Some(jobs) => jobs.push(job)
         None => self.waiting.set(key, [job])
       }
-      if key != self.active_ws && !self.pending_ws.contains(key) {
-        self.pending_ws.push(key)
+      if key != self.active_ws {
+        self.queue_ws(key)
       }
       self.next_to_prepare()
     }
@@ -294,6 +368,9 @@ fn VaultReader::on_read(self : VaultReader, db : sql_db::Db, job : Read, stop : 
 
 fn VaultReader::on_prepare_done(self : VaultReader, db : sql_db::Db, done : PrepareDone, stop : host_runtime::CancelToken) -> Option[String] {
   if done.ws == self.active_ws { self.active_ws = "" }
+  if done.ws == "__record_start__" {
+    return self.next_to_prepare()
+  }
   match parse_pending_prep_key(done.ws) {
     Some((ws, locked)) => {
       let ready = pending_prep_ready_in_db(db, ws, locked)
@@ -332,9 +409,7 @@ fn VaultReader::on_prepare_done(self : VaultReader, db : sql_db::Db, done : Prep
           }
           None => ()
         }
-        if !self.pending_ws.contains(done.ws) {
-          self.pending_ws.push(done.ws)
-        }
+        self.queue_ws(done.ws)
       }
       return self.next_to_prepare()
     }
@@ -373,6 +448,7 @@ fn VaultReader::drain_stopped(self : VaultReader) -> Unit {
   }
   self.waiting.clear()
   self.pending_ws.clear()
+  self.pending_set.clear()
   self.active_ws = ""
 }
 
@@ -396,9 +472,9 @@ fn reader(w : World, path : String, box : host_runtime::Mailbox[Read], done_box 
       return
     }
   }
-  let installed = db.exec("PRAGMA query_only = ON").is_ok() && reactor.add(w, box.fd, 0, net::EV_READ) && reactor.add(w, done_box.fd, 1, net::EV_READ)
+  let installed = db.set_query_only(true).is_ok() && reactor.add(w, box.fd, 0, net::EV_READ) && reactor.add(w, done_box.fd, 1, net::EV_READ)
   if installed {
-    let _ = db.exec("PRAGMA busy_timeout = " + VAULT_READER_RUNTIME_BUSY_TIMEOUT_MS.to_string())
+    let _ = db.set_busy_timeout_ms(VAULT_READER_RUNTIME_BUSY_TIMEOUT_MS)
   }
   let _ = ready.send(installed)
   let state = VaultReader::new()
@@ -416,13 +492,17 @@ fn reader(w : World, path : String, box : host_runtime::Mailbox[Read], done_box 
     }
   }
   if installed {
+    let mut rested = false
     while !host_runtime::cancelled(stop) {
-      let batch = match reactor.wait(w, -1) {
+      // timer: the connection let rest once, as nothing came for so long after its last read
+      let batch = match reactor.wait(w, if rested { -1 } else { host_runtime::IDLE_TRIM_WAIT_MS.to_int() }) {
         Ok(xs) => xs
         Err(_) => break
       }
+      rested = false
       for event in batch {
         match event {
+          Timeout => { db.rest(); rested = true }
           Source(0, _) => {
             while true {
               match box.receive() {
@@ -487,13 +567,14 @@ pub fn with_vault(w : World, path : String, run : (VaultActor) -> Unit, previous
             stop: stop,
             held: Mutex::new(Map::new()),
             unsaved: Mutex::new(Map::new()),
-            browser_changes: Mutex::new(Map::new()),
+            browser_changes: Mutex::new(Map::new()), request_changes: Mutex::new(Map::new()), card_outbox_dirty: AtomicInt::new(0),
             handover,
           }
-          spawn(rs, fn() -> Unit { recover_grants(w, actor, stop) })
+          spawn(rs, fn() -> Unit { recover_grants(w, actor, stop); actor.retry_reboxes(w) })
           started.store(1)
           run(actor)
           actor.wake_previous_waiters(false)
+          handover.rebox_wake.close()
         }
         host_runtime::cancel(stop)
       })

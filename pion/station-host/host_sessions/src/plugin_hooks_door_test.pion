@@ -18,6 +18,7 @@ import "station_sys"
 fn hk_dir(tag : String) -> String {
   let dir = station_sys::tmpdir() + "/hk-" + tag + "-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   hk_ck(station_sys::mkdir_p(dir), "mkdir " + dir)
+  hk_ck(station_sys::write_file_atomic(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}]}".to_bytes(), 384), "seed profile config")
   dir
 }
 
@@ -53,7 +54,8 @@ fn hk_take(feed : HookFeed, keys : Array[String]) -> Array[host_plugins::HookEve
   out
 }
 
-test "plugin hooks: turns started and ended through SessionEngine::store are put in memory, the actor's statements unchanged" {
+test "plugin hooks: turns started and ended through SessionEngine::store are put in memory, the actor's statements unchanged" (w : World) {
+  station_sys::set_world(w)
   let dir = hk_dir("turns")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   hk_seed_session(store.db, "CHAT/hk")
@@ -66,8 +68,8 @@ test "plugin hooks: turns started and ended through SessionEngine::store are put
   let turn = fn(id : String, status : String, declared : base_codec::Json) -> Array[String] {
     said.clear()
     engine.app.gen().counters.now = 5000.0
-    hk_ck(engine.store("startTurnFor", [base_codec::json_str(id), base_codec::json_str("CHAT/hk"), base_codec::json_str("message"), base_codec::json_obj([])]).is_ok(), "start " + id)
-    hk_ck(engine.store("endTurn", [base_codec::json_str(id), base_codec::json_str(status), base_codec::json_str("the model said: lin@example.com 4111"), declared, base_codec::json_null()]).is_ok(), "end " + id)
+    hk_ck(engine.start_turn_for(5000L, id, base_codec::json_str("CHAT/hk"), "message", base_codec::json_obj([]), quiet=true).is_ok(), "start " + id)
+    hk_ck(engine.end_turn(id, status, base_codec::json_str("the model said: lin@example.com 4111"), declared, base_codec::json_null(), stop_key=Some("CHAT/hk")).is_ok(), "end " + id)
     said.copy()
   }
   // (not armed: as before; armed: the very same statements, nothing read for the hooks)
@@ -127,7 +129,8 @@ test "plugin hooks: turns started and ended through SessionEngine::store are put
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "plugin hooks: a card closed by close_card_in_tx_db_matched, the station's or a member's, is put once" {
+test "plugin hooks: a card closed by close_card_in_tx_db_matched, the station's or a member's, is put once" (w : World) {
+  station_sys::set_world(w)
   let dir = hk_dir("cards")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
@@ -153,7 +156,8 @@ test "plugin hooks: a card closed by close_card_in_tx_db_matched, the station's 
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "plugin hooks: a job's end is told once from where every local job's end is kept, and from the store alone" {
+test "plugin hooks: a job's end is told once from where every local job's end is kept, and from the store alone" (w : World) {
+  station_sys::set_world(w)
   let dir = hk_dir("jobs")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   hk_seed_session(store.db, "CHAT/hk")
@@ -231,7 +235,8 @@ test "plugin hooks: a job's end is told once from where every local job's end is
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "plugin hooks: a chat of no workspace of its own is the home's only while the home is the one the station started with" {
+test "plugin hooks: a chat of no workspace of its own is the home's only while the home is the one the station started with" (w : World) {
+  station_sys::set_world(w)
   let dir = hk_dir("home")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   hk_seed_session(store.db, "CHAT/old", ws=base_codec::json_null())
@@ -264,12 +269,13 @@ test "plugin hooks: a chat of no workspace of its own is the home's only while t
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "plugin hooks: the hooks' own pool is bounded and its stop drops what waits, each counted, the writes untouched" {
+test "plugin hooks: the hooks' own pool is bounded and its stop drops what waits, each counted, the writes untouched" (w : World) {
+  station_sys::set_world(w)
   let dir = hk_dir("pool")
   let tools = host_plugins::PluginTools::new(dir, host_plugins::SyncBox::new())
   let pool = WaitPool::new(host_plugins::HOOK_THREADS, host_plugins::HOOK_QUEUE_MOST)
   let feed = HookFeed::new()
-  feed.arm(fn(key : String) -> Bool { pool.submit(Job::PluginHook(PluginHookJob::{ feed, tools, data: dir, key })) }, "ws1")
+  feed.arm(fn(key : String) -> Bool { pool.submit(Job::PluginHook(PluginHookJob::{ queue: feed.queue, tools, data: dir, key })) }, "ws1")
   // (no thread takes them here: what waits stays waiting)
   for i in 0..<(host_plugins::HOOK_QUEUE_MOST + 6) {
     feed.emit(host_plugins::HookEvent::{ ..host_plugins::hook_event("turn.started", 1L), session: "CHAT/" + i.to_string(), turn: "t" + i.to_string() })
@@ -284,7 +290,7 @@ test "plugin hooks: the hooks' own pool is bounded and its stop drops what waits
   // (a pool that refuses a key: it is dropped, never waits)
   let p2 = WaitPool::new(1, 1)
   let f2 = HookFeed::new()
-  f2.arm(fn(key : String) -> Bool { p2.submit(Job::PluginHook(PluginHookJob::{ feed: f2, tools, data: dir, key })) }, "ws1")
+  f2.arm(fn(key : String) -> Bool { p2.submit(Job::PluginHook(PluginHookJob::{ queue: f2.queue, tools, data: dir, key })) }, "ws1")
   f2.emit(host_plugins::HookEvent::{ ..host_plugins::hook_event("turn.started", 1L), session: "A", turn: "a" })
   f2.emit(host_plugins::HookEvent::{ ..host_plugins::hook_event("turn.started", 1L), session: "B", turn: "b" })
   hk_ck(f2.queue.waiting() == 1 && f2.queue.dropped.load() == 1, "refused by the full pool, dropped")

@@ -15,16 +15,16 @@ test "fx: started with full access in the profile's FX_HOME, on the plan's provi
     }
   }
   let u = make(ultra)
-  expect(u.program == "fx" && u.args == ["acp", "--permission-mode", "full-access", "--provider", "google"], "plan: " + u.args.join(" "))
-  expect(env_get(u.env, "FX_HOME") == Some("/data/homes/f1/fx/home"), "its FX_HOME")
-  expect(env_get(u.env, "FX_DISABLE_KEYCHAIN") == Some("1") && env_get(u.env, "FX_AUTO_UPGRADE") == Some("0"), "files, no upgrade of its own")
-  expect(env_get(u.env, "GEMINI_API_KEY") is None && env_get(u.env, "AI_GATEWAY_API_KEY") is None && env_get(u.env, "FX_MODEL") is None, "no key besides the plan's sign-in")
-  expect(env_get(u.env, "HOME") == Some("/home/alice"), "its HOME as the station's")
+  expect(u.program == "fx" && u.args == ["acp", "--permission-mode", "full-access", "--provider", "google"], "plan: " + u.args.to_array().join(" "))
+  expect(u.env_var("FX_HOME") == Some("/data/homes/f1/fx/home"), "its FX_HOME")
+  expect(u.env_var("FX_DISABLE_KEYCHAIN") == Some("1") && u.env_var("FX_AUTO_UPGRADE") == Some("0"), "files, no upgrade of its own")
+  expect(u.env_var("GEMINI_API_KEY") is None && u.env_var("AI_GATEWAY_API_KEY") is None && u.env_var("FX_MODEL") is None, "no key besides the plan's sign-in")
+  expect(u.env_var("HOME") == Some("/home/alice"), "its HOME as the station's")
   let k = make(keyed)
-  expect(k.args == ["acp", "--permission-mode", "full-access", "--provider", "gateway"], "a Gateway key's: " + k.args.join(" "))
-  expect(env_get(k.env, "AI_GATEWAY_API_KEY") == Some("gw-key"), "the profile's own key, not the station's")
+  expect(k.args == ["acp", "--permission-mode", "full-access", "--provider", "gateway"], "a Gateway key's: " + k.args.to_array().join(" "))
+  expect(k.env_var("AI_GATEWAY_API_KEY") == Some("gw-key"), "the profile's own key, not the station's")
   let n = make(named)
-  expect(n.args == ["acp", "--permission-mode", "full-access"] && env_get(n.env, "FX_PROVIDER") == Some("vertex"), "its own provider named")
+  expect(n.args == ["acp", "--permission-mode", "full-access"] && n.env_var("FX_PROVIDER") == Some("vertex"), "its own provider named")
   expect(match n.mcp_config_json { Some(j) => j.contains("Bearer tok"); None => false }, "the station's tools")
   // Its sign-in to the plan, and what its check says.
   match ultra_harness("fx") {

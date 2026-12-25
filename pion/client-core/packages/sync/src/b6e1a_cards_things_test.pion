@@ -446,7 +446,8 @@ test "b6e1a chat-things 6/11: a_chats_outline_is_which_messages_people_said_by_t
   let rt = effect::Runtime::new()
   let at0 = 1767605400000L // 2026-01-05T09:30:00Z
   let day = 86400000L
-  rt.advance(1775000000000)
+  // (`effect::Runtime::advance` takes an Int: the Int this once-larger literal was cut to, so the clock stands where the test was written)
+  rt.advance(1178506752)
   let (core, sim, st, station) = b6e1a_things_core(rt, [
     (1, "{\"thread\":7,\"n\":1,\"kind\":\"message\",\"ts\":\"1.0\",\"authorKind\":\"person\",\"author\":\"a@example.com\",\"text\":\"\\n  先看列表\\n第二行\",\"at\":" + at0.to_string() + "}"),
     (2, "{\"thread\":7,\"n\":2,\"kind\":\"message\",\"ts\":\"2.0\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"好，我看看\",\"at\":" + (at0 + 1000L).to_string() + "}"),

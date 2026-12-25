@@ -1,0 +1,1316 @@
+// Local short-lived subscription credential lease door (<data>/run/account-lease.sock, 0600, POSIX only).
+// 1:1 parity with `station/src/api/account-lease.ts`:
+//   GET  /v1/availability              ready runtimes for the resolved workspace
+//   POST /v1/leases                    acquire a short-lived execution token + non-proxy env + concurrency slot
+//   POST /v1/leases/:id/renew          extend lease TTL and/or refresh access token (Claude 401 / agy near-expiry)
+//   POST /v1/leases/:id/release        release concurrency slot and feed rate-limit / auth signals back into failover
+// NEVER proxies `claude`/`agy` traffic and NEVER returns refresh tokens.
+
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_native"
+import "host_runtime"
+import "host_upkeep"
+import "http"
+import "sql_db"
+import "station_cloud"
+import "station_common"
+import "station_drivers"
+import "station_sys"
+
+let ACCOUNT_LEASE_BODY_MOST : Int = 65536
+let ACCOUNT_LEASE_TTL_DEFAULT_SEC : Int = 90
+let ACCOUNT_LEASE_TTL_MIN_SEC : Int = 30
+let ACCOUNT_LEASE_TTL_MAX_SEC : Int = 300
+let ACCOUNT_LEASE_AGY_RENEW_MARGIN_MS : Int64 = 600000L
+let ACCOUNT_LEASE_CLAUDE_RENEW_MARGIN_MS : Int64 = 300000L
+let ACCOUNT_LEASE_DEFAULT_RETRY_AFTER_SEC : Int = 60
+
+struct ExternalLease {
+  id : String
+  profile_id : String
+  runtime : String
+  model : Option[String]
+  workspace : Option[String]
+  borrowed : Bool
+  slot_key : String
+  mut token_expires_at_ms : Int64
+  mut lease_expires_at_ms : Int64
+}
+
+struct AccountLeases {
+  leases : Map[String, ExternalLease]
+  // In-flight acquire slot reservations (`slot_key -> profile_id`) so concurrent acquires cannot race past maxSessions.
+  pending : Map[String, String]
+}
+
+fn AccountLeases::new() -> AccountLeases {
+  AccountLeases::{ leases: Map::new(), pending: Map::new() }
+}
+
+fn AccountLeases::next_lease_id(self : AccountLeases) -> Result[String, String] {
+  let _ = self
+  match station_sys::random_hex(12) {
+    Ok(h) if h.length() >= 12 => Ok("al_" + h)
+    _ => Err("entropy_unavailable")
+  }
+}
+
+/// Folds active and in-flight external leases into per-profile active counts.
+fn AccountLeases::add_active_counts(self : AccountLeases, counts : Map[String, Int]) -> Unit {
+  for id in self.leases.keys() {
+    let pid = self.leases[id].profile_id
+    counts.set(pid, counts.get(pid).unwrap_or(0) + 1)
+  }
+  for sk in self.pending.keys() {
+    let pid = self.pending[sk]
+    counts.set(pid, counts.get(pid).unwrap_or(0) + 1)
+  }
+}
+
+/// Expires leases past `lease_expires_at_ms`, releasing borrowed slots on their host station.
+fn AccountLeases::sweep(self : AccountLeases, now_ms : Int64, share : Option[host_upkeep::ShareHandle]) -> Bool {
+  let expired : Array[String] = []
+  for id in self.leases.keys() {
+    if self.leases[id].lease_expires_at_ms <= now_ms { expired.push(id) }
+  }
+  if expired.length() == 0 { return false }
+  for id in expired {
+    match self.leases.get(id) {
+      Some(l) => {
+        let _ = self.leases.remove(id)
+        if l.borrowed {
+          match share {
+            Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::SlotRelease(l.slot_key)) }
+            None => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  true
+}
+
+/// Releases all borrowed slots on station shutdown.
+fn AccountLeases::release_all(self : AccountLeases, share : Option[host_upkeep::ShareHandle]) -> Unit {
+  for id in self.leases.keys() {
+    let l = self.leases[id]
+    if l.borrowed {
+      match share {
+        Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::SlotRelease(l.slot_key)) }
+        None => ()
+      }
+    }
+  }
+  self.leases.clear()
+  self.pending.clear()
+}
+
+/// Exports non-expired external leases for `<data>/run/handover.json` (metadata only, never tokens/secrets).
+fn AccountLeases::export_handover(self : AccountLeases, now_ms : Int64) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for id in self.leases.keys() {
+    let l = self.leases[id]
+    if l.lease_expires_at_ms <= now_ms { continue }
+    let fields : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str(l.id)),
+      ("profileId", base_codec::json_str(l.profile_id)),
+      ("runtime", base_codec::json_str(l.runtime)),
+    ]
+    match l.model {
+      Some(m) if m != "" => fields.push(("model", base_codec::json_str(m)))
+      _ => ()
+    }
+    match l.workspace {
+      Some(ws) if ws != "" => fields.push(("workspace", base_codec::json_str(ws)))
+      _ => ()
+    }
+    fields.push(("borrowed", base_codec::json_bool(l.borrowed)))
+    fields.push(("slotKey", base_codec::json_str(l.slot_key)))
+    fields.push(("tokenExpiresAtMs", base_codec::json_int64(l.token_expires_at_ms)))
+    fields.push(("leaseExpiresAtMs", base_codec::json_int64(l.lease_expires_at_ms)))
+    out.push(base_codec::json_obj(fields))
+  }
+  out
+}
+
+/// Restores non-expired external leases from `<data>/run/handover.json`, re-adopting borrowed slots.
+fn AccountLeases::restore_handover(
+  self : AccountLeases,
+  items : Array[base_codec::Json],
+  now_ms : Int64,
+  adopt : (String, String, String) -> Unit,
+) -> Bool {
+  let mut restored = false
+  for item in items {
+    let id = field(item, "id")
+    let profile_id = field(item, "profileId")
+    let runtime = field(item, "runtime")
+    let slot_key = field(item, "slotKey")
+    let lease_expires_at_ms = match prop(item, "leaseExpiresAtMs") {
+      Num(n, _) => n.to_int64()
+      _ => 0L
+    }
+    if !valid_lease_id_segment(id) || profile_id == "" || (runtime != "claude" && runtime != "agy") || slot_key == "" || lease_expires_at_ms <= now_ms {
+      continue
+    }
+    let max_lease_exp = now_ms + ACCOUNT_LEASE_TTL_MAX_SEC.to_int64() * 1000L
+    let clamped_lease_exp = if lease_expires_at_ms > max_lease_exp { max_lease_exp } else { lease_expires_at_ms }
+    let token_expires_at_ms = match prop(item, "tokenExpiresAtMs") {
+      Num(n, _) => n.to_int64()
+      _ => 0L
+    }
+    let model = non_empty_lease_str(prop(item, "model"))
+    let workspace = non_empty_lease_str(prop(item, "workspace"))
+    let borrowed = prop(item, "borrowed") is Bool(true)
+    self.leases.set(id, ExternalLease::{
+      id: id,
+      profile_id: profile_id,
+      runtime: runtime,
+      model: model,
+      workspace: workspace,
+      borrowed: borrowed,
+      slot_key: slot_key,
+      token_expires_at_ms: token_expires_at_ms,
+      lease_expires_at_ms: clamped_lease_exp,
+    })
+    if borrowed {
+      adopt(profile_id, slot_key, workspace.unwrap_or(""))
+    }
+    restored = true
+  }
+  restored
+}
+
+/// Clears in-memory lease maps during handover without sending `SlotRelease` so the successor can adopt borrowed slots.
+fn AccountLeases::clear_for_handover(self : AccountLeases) -> Unit {
+  self.leases.clear()
+  self.pending.clear()
+}
+
+pub enum AccountLeaseJobKind {
+  Acquire(String, String, Option[String], Option[String], Option[String], Int, ImmArray[String], Bool, String)
+  Renew(String)
+}
+
+pub enum AccountLeaseFetchOutcome {
+  ClaudeCred(String, Int64, Bool)
+  AgyCred(String, String, Int64, Bool)
+  SlotCapped
+  Failed(String, Bool)
+}
+
+fn outcome_claimed_slot(outcome : AccountLeaseFetchOutcome) -> Bool {
+  match outcome {
+    ClaudeCred(_, _, claimed) => claimed
+    AgyCred(_, _, _, claimed) => claimed
+    Failed(_, claimed) => claimed
+    SlotCapped => false
+  }
+}
+
+pub struct AccountLeaseJobDone {
+  kind : AccountLeaseJobKind
+  slot_key : String
+  profile_id : String
+  outcome : AccountLeaseFetchOutcome
+  share : Option[host_upkeep::ShareHandle]
+  done : host_http::Pending
+}
+
+fn normalize_lease_runtime(raw : String) -> Option[String] {
+  let s = http::ascii_lower(raw.trim())
+  if s == "claude" || s == "claude_code" { return Some("claude") }
+  if s == "agy" { return Some("agy") }
+  None
+}
+
+/// Cooperative misrouting tripwire for honest local callers (such as `monoid-garden`) to prevent accidental red-team
+/// use of borrowed `claude`/`agy` subscriptions. Not an adversarial security boundary: `purpose` is caller-declared.
+fn is_red_team_purpose(raw : String) -> Bool {
+  http::ascii_lower(raw).contains("red_team")
+}
+
+fn clamp_lease_ttl(raw : base_codec::Json) -> Int {
+  match raw {
+    Num(n, _) => {
+      let v = n.to_int()
+      if v < ACCOUNT_LEASE_TTL_MIN_SEC { ACCOUNT_LEASE_TTL_MIN_SEC }
+      else if v > ACCOUNT_LEASE_TTL_MAX_SEC { ACCOUNT_LEASE_TTL_MAX_SEC }
+      else { v }
+    }
+    _ => ACCOUNT_LEASE_TTL_DEFAULT_SEC
+  }
+}
+
+fn non_empty_lease_str(j : base_codec::Json, max_len~ : Int = 256) -> Option[String] {
+  match j {
+    Str(s) => {
+      let t = s.trim()
+      if t.length() > 0 && t.length() <= max_len { Some(t) } else { None }
+    }
+    _ => None
+  }
+}
+
+fn valid_lease_id_segment(id : String) -> Bool {
+  if id.length() < 4 || id.length() > 128 { return false }
+  let bytes = id.to_bytes()
+  for i in 0..<bytes.length() {
+    let b = bytes[i].to_int()
+    let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95
+    if !ok { return false }
+  }
+  true
+}
+
+/// Default runtime environment variables for borrowed execution tokens (omits proxy variables because the station does
+/// not proxy `claude`/`agy` traffic; not a network/proxy containment boundary).
+fn lease_env_json(runtime : String) -> base_codec::Json {
+  if runtime == "claude" {
+    base_codec::json_obj([
+      ("CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH", base_codec::json_str("1")),
+      ("CLAUDE_CODE_ENTRYPOINT", base_codec::json_str("claude-desktop")),
+      ("CLAUDE_CODE_CERT_STORE", base_codec::json_str("bundled")),
+    ])
+  } else {
+    base_codec::json_obj([
+      ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", base_codec::json_str("1")),
+      ("SSH_CLIENT", base_codec::json_str("127.0.0.1 0 0")),
+      (station_drivers::AGY_NO_UPDATES_VAR, base_codec::json_str(station_drivers::AGY_NO_UPDATES_VALUE)),
+    ])
+  }
+}
+
+/// Resolves which Monoid workspace a lease request scopes to (1:1 with `resolveLeaseWorkspace` in Node).
+fn resolve_lease_workspace(
+  cloud : Option[station_cloud::CloudState],
+  req_ws : Option[String],
+  req_origin : Option[String],
+  req_slug : Option[String],
+) -> Result[(Option[String], Option[String]), (Int, String)] {
+  let enrolled : Map[String, Bool] = Map::new()
+  let mut home : Option[String] = None
+  match cloud {
+    Some(st) if st.removed_at.is_none() => {
+      if st.workspace != "" && st.rig.is_none() && st.access != "oneway" {
+        home = Some(st.workspace)
+        enrolled.set(st.workspace, true)
+      }
+      for j in st.joined {
+        if j.workspace != "" && j.rig.is_none() && j.access != "oneway" {
+          enrolled.set(j.workspace, true)
+        }
+      }
+    }
+    _ => ()
+  }
+  match req_ws {
+    Some(ws) if ws != "" => {
+      if !enrolled.contains(ws) { return Err((404, "workspace_not_found")) }
+      return Ok((Some(ws), home))
+    }
+    _ => ()
+  }
+  let norm_origin : Option[String] = match req_origin {
+    Some(o) if o != "" => match station_cloud::valid_garden_origin(o) {
+      Some(norm) => Some(norm)
+      None => return Err((400, "invalid_garden_origin"))
+    }
+    _ => None
+  }
+  let slug = match req_slug { Some(s) if s != "" => Some(s); _ => None }
+  let bindings = host_upkeep::active_garden_bindings(cloud)
+  if (norm_origin.is_some() || slug.is_some()) && bindings.length() > 0 {
+    for pair in bindings {
+      let (ws, g) = pair
+      let origin_ok = match norm_origin { Some(o) => g.origin == o; None => true }
+      let slug_ok = match slug { Some(s) => g.tenant_slug == s; None => true }
+      if origin_ok && slug_ok { return Ok((Some(ws), home)) }
+    }
+    return Err((404, "garden_workspace_mismatch"))
+  }
+  Ok((home, home))
+}
+
+pub struct AccountLeaseFetchJob {
+  stop : host_runtime::CancelToken
+  data : String
+  profile_id : String
+  profile_home : String
+  runtime : String
+  ws : String
+  borrowed : Bool
+  need_slot : Bool
+  // (the model group of the Team mark this account has here, `team_mark_of`; "": none)
+  team_group : String
+  slot_key : String
+  rejected : String
+  share : Option[host_upkeep::ShareHandle]
+  kind : AccountLeaseJobKind
+  done : host_http::Pending
+  box : host_runtime::Mailbox[Request]
+}
+
+fn AccountLeaseFetchJob::run(self : AccountLeaseFetchJob, w : World) -> Unit {
+  let outcome = fetch_lease_credential_worker(
+    w, self.stop, self.data, self.profile_id, self.profile_home, self.runtime, self.ws,
+    self.borrowed, self.need_slot, self.slot_key, self.rejected, self.share, team_group=self.team_group,
+  )
+  if !self.box.send(Request::AccountLeaseDone(AccountLeaseJobDone::{
+    kind: self.kind,
+    slot_key: self.slot_key,
+    profile_id: self.profile_id,
+    outcome: outcome,
+    share: self.share,
+    done: self.done,
+  })) {
+    if outcome_claimed_slot(outcome) {
+      match self.share {
+        Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::SlotRelease(self.slot_key)) }
+        None => ()
+      }
+    }
+    let _ = self.done.send_raw(503, [("Content-Type", "application/json")], "{\"error\":\"station_stopping\"}")
+  } else {
+    wake()
+  }
+}
+
+fn AccountLeaseFetchJob::refuse(self : AccountLeaseFetchJob) -> Unit {
+  let _ = self.done.send_raw(503, [("Content-Type", "application/json")], "{\"error\":\"station_stopping\"}")
+}
+
+fn load_config_for_lease(data : String) -> Option[base_codec::Json] {
+  match host_native::config_snapshot(data) {
+    Ok(snap) => match base_codec::json_parse(snap.raw) { Ok(j) => Some(j); Err(_) => None }
+    Err(_) => None
+  }
+}
+
+fn load_cloud_state_for_lease(data : String) -> Option[station_cloud::CloudState] {
+  match host_native::cloud_snapshot(data) {
+    Ok(snap) => match station_cloud::parse_cloud_state(snap.raw) { Ok(st) => Some(st); Err(_) => None }
+    Err(_) => None
+  }
+}
+
+fn lease_json_reply(status : Int, body : base_codec::Json, retry_after~ : Option[Int] = None) -> (Int, Array[(String, String)], String) {
+  let headers : Array[(String, String)] = [("Content-Type", "application/json")]
+  match retry_after {
+    Some(s) => headers.push(("Retry-After", s.to_string()))
+    None => ()
+  }
+  (status, headers, base_codec::json_stringify(body))
+}
+
+fn send_lease_json(done : host_http::Pending, status : Int, body : base_codec::Json, retry_after~ : Option[Int] = None) -> Unit {
+  let (st, headers, text) = lease_json_reply(status, body, retry_after=retry_after)
+  let _ = done.send_raw(st, headers, text)
+}
+
+fn lease_err_json(code : String, reason~ : Option[String] = None, retry_after~ : Option[Int] = None, detail~ : Option[String] = None) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [("error", base_codec::json_str(code))]
+  match reason { Some(r) => fields.push(("reason", base_codec::json_str(r))); None => () }
+  match retry_after { Some(s) => fields.push(("retry_after_sec", base_codec::json_int(s))); None => () }
+  match detail { Some(d) if d != "" => fields.push(("detail", base_codec::json_str(d))); _ => () }
+  base_codec::json_obj(fields)
+}
+
+fn lease_fits_model(
+  all : Array[(base_codec::Json, station_drivers::Profile)],
+  prof : station_drivers::Profile,
+  model : Option[String],
+) -> Bool {
+  if model.is_none() { return true }
+  if prof.allowed_models is Some(_) { return station_drivers::profile_serves_model(prof, model) }
+  if station_drivers::profile_refuses_model(prof, model) { return false }
+  if station_drivers::profile_serves_model(prof, model) { return true }
+  for pair in all {
+    if station_drivers::profile_serves_model(pair.1, model) { return false }
+  }
+  true
+}
+
+fn is_eligible_lease_profile(entry : base_codec::Json, prof : station_drivers::Profile, runtime : String, ws : Option[String], home : Option[String], console_only : Bool) -> Bool {
+  if prop(entry, "enabled") is Bool(false) { return false }
+  if prop(entry, "machine") is Bool(true) { return false }
+  if station_drivers::billed_per_use(prof) { return false }
+  if field(prop(entry, "access"), "kind") != "subscription" { return false }
+  if !resolved_profile_runtimes(entry).contains(runtime) { return false }
+  profile_allowed_in(entry, prof, ws, home, console_only=console_only) && copy_serves(entry, ws, home)
+}
+
+fn lease_health_for(
+  snap : ProfileStatusSnapshot,
+  owner : TurnOwner,
+  entry : base_codec::Json,
+  prof : station_drivers::Profile,
+  req_model : Option[String],
+  now_ms : Int64,
+) -> station_drivers::ProfileHealth {
+  let acc_key = snap.resolve_account_key(prof)
+  let eff_model = match req_model {
+    Some(m) if m != "" => Some(m)
+    _ => prof.model
+  }
+  let h = snap.health_at(
+    prof.id,
+    Some(owner),
+    now_ms,
+    host_unreachable=false,
+    account_key=acc_key,
+    agy=entry_runs_agy(entry),
+    model=eff_model,
+  )
+  let eff_quota = station_drivers::quota_for_model(h.quota, eff_model)
+  let unsup = owner.failover.is_model_unsupported(acc_key, eff_model.unwrap_or(""), h.check, now_ms)
+  station_drivers::ProfileHealth::{ ..h, quota: eff_quota, spent: h.spent || unsup }
+}
+
+fn lease_retry_after_from(snap : ProfileStatusSnapshot, owner : TurnOwner, entries : Array[(base_codec::Json, station_drivers::Profile)], model : Option[String], now_ms : Int64) -> Int {
+  let mut soonest : Int64 = -1L
+  for pair in entries {
+    let (_, prof) = pair
+    let acc_key = snap.resolve_account_key(prof)
+    let eff_model = match model {
+      Some(m) if m != "" => Some(m)
+      _ => prof.model
+    }
+    let h = snap.health_at(prof.id, Some(owner), now_ms, account_key=acc_key)
+    let eff_q = station_drivers::quota_for_model(h.quota, eff_model)
+    match eff_q {
+      Some(q) => {
+        for win in q.windows {
+          if win.used_percent >= 100 {
+            match win.resets_at {
+              Some(ra) if ra > now_ms => {
+                let delta = ra - now_ms
+                if soonest < 0L || delta < soonest { soonest = delta }
+              }
+              _ => ()
+            }
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  if soonest < 0L { return ACCOUNT_LEASE_DEFAULT_RETRY_AFTER_SEC }
+  let sec = ((soonest + 999L) / 1000L).to_int()
+  if sec < 5 { 5 } else if sec > 3600 { 3600 } else { sec }
+}
+
+fn lease_profile_under_cap(owner : TurnOwner, slots : Map[String, String], entry : base_codec::Json, prof : station_drivers::Profile, active : Map[String, Int]) -> Bool {
+  let remote = host_upkeep::remote_active_in(slots, entry)
+  let remote_cap = host_upkeep::remote_cap_in(slots, entry)
+  let eff_cap = match (prof.max_concurrent_sessions, remote_cap) {
+    (Some(a), Some(b)) => Some(if a < b { a } else { b })
+    (Some(a), None) => Some(a)
+    (None, Some(b)) => Some(b)
+    (None, None) => None
+  }
+  !station_drivers::is_session_capped(prof, eff_cap, active.get(prof.id).unwrap_or(0) + remote)
+}
+
+fn lease_active_map(owner : TurnOwner) -> Map[String, Int] {
+  collect_active_profile_counts(owner)
+}
+
+/// Evaluates `GET /v1/availability` synchronously on the sessions actor (zero blocking I/O).
+fn handle_account_lease_availability(
+  w_opt : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  cfg : base_codec::Json,
+  cloud : Option[station_cloud::CloudState],
+  query : String,
+  now_ms : Int64,
+) -> (Int, Array[(String, String)], String) {
+  if owner.failover.account_leases.sweep(now_ms, owner.borrow.share) { owner.borrow.sync_local_active(owner); owner.inbox_changed = true }
+  let qstr = "?" + query
+  let raw_rts_str = query_param(qstr, "runtimes").unwrap_or("claude,agy")
+  let runtimes : Array[String] = []
+  for part in raw_rts_str.split(",") {
+    let t = part.trim()
+    if t == "" { continue }
+    match normalize_lease_runtime(t) {
+      Some(norm) => if !station_common::str_array_contains(runtimes, norm) { runtimes.push(norm) }
+      None => return lease_json_reply(400, lease_err_json("invalid_runtime"))
+    }
+  }
+  if runtimes.length() == 0 { return lease_json_reply(400, lease_err_json("invalid_runtime")) }
+
+  let req_ws = match query_param(qstr, "workspace") { Some(s) if s.trim() != "" => Some(s.trim()); _ => None }
+  let req_origin = match query_param(qstr, "garden_origin") { Some(s) if s.trim() != "" => Some(s.trim()); _ => None }
+  let req_slug = match query_param(qstr, "tenant_slug") { Some(s) if s.trim() != "" => Some(s.trim()); _ => None }
+  let req_model = match query_param(qstr, "model") { Some(s) if s.trim() != "" => Some(s.trim()); _ => None }
+
+  let (ws, home) = match resolve_lease_workspace(cloud, req_ws, req_origin, req_slug) {
+    Ok(r) => r
+    Err((st, err)) => return lease_json_reply(st, lease_err_json(err))
+  }
+
+  let snap = ProfileStatusSnapshot::load(db)
+  let active = lease_active_map(owner)
+  let slots = owner.borrow.slots_snapshot()
+  let console_only = slots.get("pool:profile_mode") == Some("console_only") || is_console_only_mode(owner.borrow.share)
+  let raw = match prop(cfg, "profiles") { Arr(v) => v; _ => [] }
+  let positions = Some(first_profile_positions(raw))
+  let disabled = string_items(prop(cfg, "disabledRuntimes"))
+
+  let rt_fields : Array[(String, base_codec::Json)] = []
+  for rt in runtimes {
+    let rt_off = match w_opt {
+      Some(w) => runtime_refused(w, owner.data, cfg, rt).is_some()
+      None => has_name(disabled, rt)
+    }
+    if rt_off {
+      rt_fields.push((rt, base_codec::json_obj([("ready", base_codec::json_bool(false)), ("reason", base_codec::json_str("runtime_disabled"))])))
+      continue
+    }
+    let cands : Array[(base_codec::Json, station_drivers::Profile)] = []
+    for entry in raw {
+      let id = field(entry, "id")
+      if id == "" { continue }
+      let prof_raw = match parse_profile_config(cfg, owner.data, id, rt, positions~) { Ok(p) => p; Err(_) => continue }
+      if !is_eligible_lease_profile(entry, prof_raw, rt, ws, home, console_only) { continue }
+      cands.push((entry, snap.live_catalog(prof_raw)))
+    }
+    if cands.length() == 0 {
+      rt_fields.push((rt, base_codec::json_obj([("ready", base_codec::json_bool(false)), ("reason", base_codec::json_str("no_account"))])))
+      continue
+    }
+    let serving : Array[(base_codec::Json, station_drivers::Profile)] = []
+    for pair in cands {
+      let (_, p) = pair
+      if lease_fits_model(cands, p, req_model) { serving.push(pair) }
+    }
+    if serving.length() == 0 {
+      rt_fields.push((rt, base_codec::json_obj([("ready", base_codec::json_bool(false)), ("reason", base_codec::json_str("model_unavailable"))])))
+      continue
+    }
+    let usable_list : Array[(base_codec::Json, station_drivers::Profile)] = []
+    for pair in serving {
+      let (entry, p) = pair
+      let host_down = host_upkeep::host_unreachable_in(slots, borrowed_host_of(entry))
+      if host_down { continue }
+      let h = lease_health_for(snap, owner, entry, p, req_model, now_ms)
+      if station_drivers::profile_usable(h, now_ms) { usable_list.push(pair) }
+    }
+    if usable_list.length() == 0 {
+      let retry = lease_retry_after_from(snap, owner, serving, req_model, now_ms)
+      rt_fields.push((rt, base_codec::json_obj([("ready", base_codec::json_bool(false)), ("reason", base_codec::json_str("all_spent")), ("retry_after_sec", base_codec::json_int(retry))])))
+      continue
+    }
+    let mut uncapped = 0
+    for pair in usable_list {
+      let (entry, p) = pair
+      if lease_profile_under_cap(owner, slots, entry, p, active) { uncapped += 1 }
+    }
+    if uncapped == 0 {
+      rt_fields.push((rt, base_codec::json_obj([("ready", base_codec::json_bool(false)), ("reason", base_codec::json_str("all_capped")), ("retry_after_sec", base_codec::json_int(15))])))
+      continue
+    }
+    rt_fields.push((rt, base_codec::json_obj([("ready", base_codec::json_bool(true)), ("usable_profiles", base_codec::json_int(uncapped))])))
+  }
+
+  lease_json_reply(200, base_codec::json_obj([
+    ("workspace", base_codec::json_str(ws.unwrap_or(""))),
+    ("runtimes", base_codec::json_obj(rt_fields)),
+  ]))
+}
+
+/// Evaluates `POST /v1/leases/:id/release` synchronously on the sessions actor.
+fn handle_account_lease_release(
+  w_opt : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  cfg : base_codec::Json,
+  lease_id : String,
+  body_text : String,
+  now_ms : Int64,
+) -> (Int, Array[(String, String)], String) {
+  if owner.failover.account_leases.sweep(now_ms, owner.borrow.share) { owner.borrow.sync_local_active(owner); owner.inbox_changed = true }
+  let body = if body_text.trim() == "" {
+    base_codec::json_obj([])
+  } else {
+    match base_codec::json_parse(body_text) {
+      Ok(Obj(kvs)) => base_codec::json_obj(kvs)
+      _ => return lease_json_reply(400, lease_err_json("invalid_json"))
+    }
+  }
+  let lease = match owner.failover.account_leases.leases.get(lease_id) {
+    Some(l) => {
+      let _ = owner.failover.account_leases.leases.remove(lease_id)
+      l
+    }
+    None => return lease_json_reply(200, base_codec::json_obj([("released", base_codec::json_bool(true)), ("cooldown_applied", base_codec::json_bool(false))]))
+  }
+  if lease.borrowed {
+    match owner.borrow.share {
+      Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::SlotRelease(lease.slot_key)) }
+      None => ()
+    }
+  }
+  owner.borrow.sync_local_active(owner)
+  owner.inbox_changed = true
+
+  let outcome = http::ascii_lower(field(body, "outcome").trim())
+  let detail = non_empty_lease_str(prop(body, "detail"), max_len=512).unwrap_or("")
+  let mut cooldown_applied = false
+  let entry_opt = profile_entry_of(cfg, lease.profile_id)
+  let is_b = match entry_opt { Some(e) => borrows_login(e); None => false }
+
+  if outcome == "rate_limited" {
+    match entry_opt {
+      Some(entry) => {
+        let is_billed = match parse_profile_config(cfg, owner.data, lease.profile_id, lease.runtime) {
+          Ok(p) => station_drivers::billed_per_use(p)
+          Err(_) => false
+        }
+        if !is_billed {
+          let snap = ProfileStatusSnapshot::load_one(db, lease.profile_id)
+          let acc_key = resolve_account_key_by_id(w_opt, db, cfg, owner.data, lease.profile_id, lease.runtime, snapshot=Some(snap))
+          let h = snap.health_at(lease.profile_id, Some(owner), now_ms, account_key=acc_key)
+          let has_ok_quota = match h.quota { Some(q) => q.state == "ok"; None => false }
+          let eff_model = match lease.model {
+            Some(m) if m != "" => Some(m)
+            _ => optional(field(entry, "model"))
+          }
+          let group = spent_scope(entry_runs_agy(entry), h.quota, eff_model)
+          let msg = if detail != "" { detail } else { "rate limit reached" }
+          owner.failover.mark_spent_for_limit(db, acc_key, false, has_ok_quota, msg, now_ms, group=group)
+          cooldown_applied = true
+          if is_b {
+            match owner.borrow.share {
+              Some(sh) => {
+                let ch : Channel[Result[String, String]] = Channel::new(1)
+                let _ = sh.send(host_upkeep::ShareMsg::Status(lease.profile_id, false, msg, ch))
+              }
+              None => ()
+            }
+          }
+        }
+      }
+      None => ()
+    }
+  } else if outcome == "auth_failed" {
+    if is_b {
+      match owner.borrow.share {
+        Some(sh) => {
+          let ch : Channel[Result[String, String]] = Channel::new(1)
+          let _ = sh.send(host_upkeep::ShareMsg::Status(lease.profile_id, true, "", ch))
+        }
+        None => ()
+      }
+    } else {
+      match owner.failover.on_recheck_profile {
+        Some(recheck) => { let _ = recheck(lease.profile_id, true, "account_lease_auth_failed") }
+        None => ()
+      }
+    }
+  }
+  lease_json_reply(200, base_codec::json_obj([
+    ("released", base_codec::json_bool(true)),
+    ("cooldown_applied", base_codec::json_bool(cooldown_applied)),
+  ]))
+}
+
+fn fetch_lease_credential_worker(
+  w : World,
+  stop : host_runtime::CancelToken,
+  data : String,
+  profile_id : String,
+  profile_home : String,
+  runtime : String,
+  ws : String,
+  borrowed : Bool,
+  need_slot : Bool,
+  slot_key : String,
+  rejected : String,
+  share : Option[host_upkeep::ShareHandle],
+  team_group~ : String = "",
+) -> AccountLeaseFetchOutcome {
+  let mut slot_claimed = false
+  if borrowed && need_slot {
+    let sh = match share {
+      Some(s) => s
+      None => return AccountLeaseFetchOutcome::Failed("sharing unavailable", false)
+    }
+    let ch : Channel[Result[String, String]] = Channel::new(1)
+    if !sh.send(host_upkeep::ShareMsg::SlotClaim(profile_id, slot_key, ws, false, ch, team_group)) {
+      return AccountLeaseFetchOutcome::Failed("station stopping", false)
+    }
+    match host_runtime::wait_until(ch, stop, 15000L) {
+      Got(Ok(ans_text)) => {
+        match base_codec::json_parse(ans_text) {
+          Ok(ans) if prop(ans, "ok") is Bool(true) => { slot_claimed = true }
+          Ok(ans) if (prop(ans, "ok") is Bool(false)) && (prop(ans, "capped") is Bool(true)) => return AccountLeaseFetchOutcome::SlotCapped
+          Ok(ans) => {
+            let reason = field(ans, "error")
+            return AccountLeaseFetchOutcome::Failed(if reason != "" { reason } else { "slot claim refused" }, false)
+          }
+          Err(_) => return AccountLeaseFetchOutcome::Failed("invalid slot claim response", false)
+        }
+      }
+      Got(Err(e)) => return AccountLeaseFetchOutcome::Failed(e, false)
+      Closed | Stopped => return AccountLeaseFetchOutcome::Failed("station stopping", false)
+      Late => return AccountLeaseFetchOutcome::Failed("slot claim timed out", false)
+    }
+  }
+
+  let abs_home = resolve_profile_home_for(station_sys::os_name() == "win32", data, profile_home)
+
+  if runtime == "claude" {
+    if borrowed {
+      let sh = match share {
+        Some(s) => s
+        None => return AccountLeaseFetchOutcome::Failed("sharing unavailable", slot_claimed)
+      }
+      let rq = host_mesh::ReplyQueue::new(1)
+      let reply = host_mesh::Reply::{ queue: rq, token: 1L, wake: 0L }
+      if !sh.send(host_upkeep::ShareMsg::Lend(profile_id, ws, rejected, reply)) {
+        return AccountLeaseFetchOutcome::Failed("station stopping", slot_claimed)
+      }
+      match rq.recv_until(stop, 25000L) {
+        Got(ans) => match ans.result {
+          Ok(pa) => {
+            let j = pa.json()
+            let tok = field(j, "token")
+            let exp = match prop(j, "expiresAt") { Num(n, _) => n.to_int64(); _ => 0L }
+            if tok == "" { AccountLeaseFetchOutcome::Failed("no claude access token", slot_claimed) }
+            else { AccountLeaseFetchOutcome::ClaudeCred(tok, exp, slot_claimed) }
+          }
+          Err(e) => AccountLeaseFetchOutcome::Failed(e, slot_claimed)
+        }
+        Closed | Stopped => AccountLeaseFetchOutcome::Failed("station stopping", slot_claimed)
+        Late => AccountLeaseFetchOutcome::Failed("borrowed claude lend timed out", slot_claimed)
+      }
+    } else {
+      match claude_oauth_token(w, stop, abs_home, false, rejected, "", data=data, profile_id=profile_id) {
+        Ok(tok) => {
+          let exp = match claude_creds_read(w, stop, abs_home, false) {
+            Ok(c) => match claude_access(c) { Some((_, at)) => at; None => 0L }
+            Err(_) => 0L
+          }
+          AccountLeaseFetchOutcome::ClaudeCred(tok, exp, slot_claimed)
+        }
+        Err(e) => AccountLeaseFetchOutcome::Failed(e, slot_claimed)
+      }
+    }
+  } else {
+    // agy: never return refresh_token
+    if borrowed {
+      let sh = match share {
+        Some(s) => s
+        None => return AccountLeaseFetchOutcome::Failed("sharing unavailable", slot_claimed)
+      }
+      let rq = host_mesh::ReplyQueue::new(1)
+      let reply = host_mesh::Reply::{ queue: rq, token: 1L, wake: 0L }
+      if !sh.send(host_upkeep::ShareMsg::Lend(profile_id, ws, rejected, reply)) {
+        return AccountLeaseFetchOutcome::Failed("station stopping", slot_claimed)
+      }
+      match rq.recv_until(stop, 30000L) {
+        Got(ans) => match ans.result {
+          Ok(_) => ()
+          Err(e) => return AccountLeaseFetchOutcome::Failed(e, slot_claimed)
+        }
+        Closed | Stopped => return AccountLeaseFetchOutcome::Failed("station stopping", slot_claimed)
+        Late => return AccountLeaseFetchOutcome::Failed("borrowed agy lend timed out", slot_claimed)
+      }
+    } else {
+      let cur_exp = match station_sys::read_file_strict(host_upkeep::agy_token_file(abs_home)) {
+        Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(j) => host_upkeep::agy_expiry(j); Err(_) => 0L }
+        Err(_) => 0L
+      }
+      if rejected != "" || cur_exp - clock_now_ms(w) < host_upkeep::AGY_LEND_MS {
+        match host_upkeep::agy_renew(w, stop, abs_home, data=data, profile_id=profile_id) {
+          Ok(_) => ()
+          Err(e) => return AccountLeaseFetchOutcome::Failed(e, slot_claimed)
+        }
+      }
+    }
+    match host_upkeep::agy_read_stripped_token(abs_home) {
+      Ok((raw_tok, stripped, exp)) => AccountLeaseFetchOutcome::AgyCred(raw_tok, stripped, exp, slot_claimed)
+      Err(e) => AccountLeaseFetchOutcome::Failed(e, slot_claimed)
+    }
+  }
+}
+
+/// Picks the next eligible subscription profile for an acquire attempt and spawns the off-actor fetch worker,
+/// or finishes with an immediate 503 JSON reply when no candidates remain.
+fn start_account_lease_acquire_step(
+  w : World,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  cfg : base_codec::Json,
+  runtime : String,
+  model : Option[String],
+  ws : Option[String],
+  home : Option[String],
+  ttl_sec : Int,
+  tried : Array[String],
+  saw_capped_in : Bool,
+  last_err_in : String,
+  done : host_http::Pending,
+) -> Unit {
+  let now_ms = owner.wall_ms(w)
+  if owner.failover.account_leases.sweep(now_ms, owner.borrow.share) { owner.borrow.sync_local_active(owner); owner.inbox_changed = true }
+
+  if runtime_refused(w, owner.data, cfg, runtime).is_some() {
+    send_lease_json(done, 503, lease_err_json("no_available_account", reason=Some("runtime_disabled"), retry_after=Some(ACCOUNT_LEASE_DEFAULT_RETRY_AFTER_SEC)), retry_after=Some(ACCOUNT_LEASE_DEFAULT_RETRY_AFTER_SEC))
+    return
+  }
+
+  let snap = ProfileStatusSnapshot::load(db)
+  let active = lease_active_map(owner)
+  let slots = owner.borrow.slots_snapshot()
+  let console_only = slots.get("pool:profile_mode") == Some("console_only") || is_console_only_mode(owner.borrow.share)
+  let raw = match prop(cfg, "profiles") { Arr(v) => v; _ => [] }
+  let positions = Some(first_profile_positions(raw))
+
+  let eligible_all : Array[(base_codec::Json, station_drivers::Profile)] = []
+  for entry in raw {
+    let id = field(entry, "id")
+    if id == "" { continue }
+    let prof_raw = match parse_profile_config(cfg, owner.data, id, runtime, positions~) { Ok(p) => p; Err(_) => continue }
+    if !is_eligible_lease_profile(entry, prof_raw, runtime, ws, home, console_only) { continue }
+    eligible_all.push((entry, snap.live_catalog(prof_raw)))
+  }
+  if eligible_all.length() == 0 {
+    send_lease_json(done, 503, lease_err_json("no_available_account", reason=Some("no_account"), retry_after=Some(ACCOUNT_LEASE_DEFAULT_RETRY_AFTER_SEC)), retry_after=Some(ACCOUNT_LEASE_DEFAULT_RETRY_AFTER_SEC))
+    return
+  }
+
+  let serving : Array[(base_codec::Json, station_drivers::Profile)] = []
+  for pair in eligible_all {
+    let (_, p) = pair
+    if lease_fits_model(eligible_all, p, model) { serving.push(pair) }
+  }
+  if serving.length() == 0 {
+    send_lease_json(done, 503, lease_err_json("no_available_account", reason=Some("model_unavailable"), retry_after=Some(ACCOUNT_LEASE_DEFAULT_RETRY_AFTER_SEC)), retry_after=Some(ACCOUNT_LEASE_DEFAULT_RETRY_AFTER_SEC))
+    return
+  }
+
+  let mut saw_capped = saw_capped_in
+  let remaining_ids : Array[String] = []
+  let mut any_usable = false
+  for pair in serving {
+    let (entry, p) = pair
+    if station_common::str_array_contains(tried, p.id) { continue }
+    let host_down = host_upkeep::host_unreachable_in(slots, borrowed_host_of(entry))
+    if host_down { continue }
+    let h = lease_health_for(snap, owner, entry, p, model, now_ms)
+    if !station_drivers::profile_usable(h, now_ms) { continue }
+    any_usable = true
+    if !lease_profile_under_cap(owner, slots, entry, p, active) {
+      saw_capped = true
+      continue
+    }
+    remaining_ids.push(p.id)
+  }
+
+  if remaining_ids.length() == 0 {
+    let reason = if saw_capped { "all_capped" } else { "all_spent" }
+    let retry = if reason == "all_capped" { 15 } else { lease_retry_after_from(snap, owner, serving, model, now_ms) }
+    send_lease_json(done, 503, lease_err_json("no_available_account", reason=Some(reason), retry_after=Some(retry), detail=if last_err_in == "" { None } else { Some(last_err_in) }), retry_after=Some(retry))
+    return
+  }
+
+  let picked = match select_profile_with_config(Some(w), db, owner, cfg, home, now_ms, runtime, model, ws, remaining_ids, tried, false, only_paid=true, new_chat=true, snap=Some(snap)) {
+    Ok(p) => p
+    Err(e) => {
+      let reason = if saw_capped { "all_capped" } else { "all_spent" }
+      let retry = if reason == "all_capped" { 15 } else { lease_retry_after_from(snap, owner, serving, model, now_ms) }
+      send_lease_json(done, 503, lease_err_json("no_available_account", reason=Some(reason), retry_after=Some(retry), detail=Some(e)), retry_after=Some(retry))
+      return
+    }
+  }
+
+  let entry = match profile_entry_of(cfg, picked.id) { Some(e) => e; None => base_codec::json_obj([]) }
+  let borrowed = borrows_login(entry)
+  let lease_id = match owner.failover.account_leases.next_lease_id() {
+    Ok(id) => id
+    Err(e) => {
+      send_lease_json(done, 503, lease_err_json(e))
+      return
+    }
+  }
+  let slot_key = "lease:" + lease_id
+  let resolved_model = match model {
+    Some(m) => station_drivers::allowlist_spelling(picked, m).unwrap_or(m)
+    None => picked.model.unwrap_or("")
+  }
+  owner.failover.account_leases.pending.set(slot_key, picked.id)
+  owner.borrow.sync_local_active(owner)
+
+  let next_tried : Array[String] = []
+  for t in tried { next_tried.push(t) }
+  next_tried.push(picked.id)
+
+  let job_kind = AccountLeaseJobKind::Acquire(
+    lease_id,
+    runtime,
+    model,
+    ws,
+    home,
+    ttl_sec,
+    next_tried.to_imm(),
+    saw_capped,
+    resolved_model,
+  )
+  let fetch_job = AccountLeaseFetchJob::{
+    stop: owner.stop,
+    data: own_str(owner.data),
+    profile_id: own_str(picked.id),
+    profile_home: own_str(picked.home),
+    runtime: own_str(runtime),
+    ws: own_str(ws.unwrap_or("")),
+    borrowed: borrowed,
+    need_slot: borrowed,
+    team_group: own_str(match team_mark_of(Some(w), db, owner, picked.id, runtime, resolved_model) { Some(key) => spent_parts(key).1; None => "" }),
+    slot_key: own_str(slot_key),
+    rejected: "",
+    share: owner.borrow.share,
+    kind: job_kind,
+    done: done,
+    box: owner.box,
+  }
+  match owner.failover.waits {
+    Some(pool) => {
+      if !pool.submit(Job::AccountLeaseFetch(fetch_job)) {
+        let _ = owner.failover.account_leases.pending.remove(slot_key)
+        owner.borrow.sync_local_active(owner)
+        send_lease_json(done, 503, lease_err_json("station_busy"))
+      }
+    }
+    None => fetch_job.run(w)
+  }
+}
+
+/// Entry point on the sessions actor for `Command::AccountLease(action, id, query, body)`.
+fn handle_account_lease_command(
+  w : World,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  action : String,
+  id : String,
+  query : String,
+  body_text : String,
+  done : host_http::Pending,
+) -> Unit {
+  let now_ms = owner.wall_ms(w)
+  let cfg = match load_config_for_lease(owner.data) {
+    Some(c) => c
+    None => {
+      send_lease_json(done, 503, lease_err_json("station_starting"))
+      return
+    }
+  }
+  let cloud = load_cloud_state_for_lease(owner.data)
+
+  if action == "availability" {
+    let (st, headers, text) = handle_account_lease_availability(Some(w), db, owner, cfg, cloud, query, now_ms)
+    let _ = done.send_raw(st, headers, text)
+    return
+  }
+
+  if action == "release" {
+    let (st, headers, text) = handle_account_lease_release(Some(w), db, owner, cfg, id, body_text, now_ms)
+    let _ = done.send_raw(st, headers, text)
+    return
+  }
+
+  let body = if body_text.trim() == "" {
+    base_codec::json_obj([])
+  } else {
+    match base_codec::json_parse(body_text) {
+      Ok(Obj(kvs)) => base_codec::json_obj(kvs)
+      _ => {
+        send_lease_json(done, 400, lease_err_json("invalid_json"))
+        return
+      }
+    }
+  }
+
+  if action == "acquire" {
+    let rt = match normalize_lease_runtime(field(body, "runtime")) {
+      Some(r) => r
+      None => { send_lease_json(done, 400, lease_err_json("invalid_runtime")); return }
+    }
+    if is_red_team_purpose(field(body, "purpose")) {
+      send_lease_json(done, 403, lease_err_json("cvp_red_team_disallowed"))
+      return
+    }
+    let req_ws = non_empty_lease_str(prop(body, "workspace"))
+    let req_origin = non_empty_lease_str(prop(body, "garden_origin"), max_len=512)
+    let req_slug = non_empty_lease_str(prop(body, "tenant_slug"))
+    let req_model = non_empty_lease_str(prop(body, "model"))
+    let ttl_sec = clamp_lease_ttl(prop(body, "ttl_seconds"))
+    let (ws, home) = match resolve_lease_workspace(cloud, req_ws, req_origin, req_slug) {
+      Ok(r) => r
+      Err((st, err)) => { send_lease_json(done, st, lease_err_json(err)); return }
+    }
+    start_account_lease_acquire_step(w, db, owner, cfg, rt, req_model, ws, home, ttl_sec, [], false, "", done)
+    return
+  }
+
+  if action == "renew" {
+    if owner.failover.account_leases.sweep(now_ms, owner.borrow.share) { owner.borrow.sync_local_active(owner); owner.inbox_changed = true }
+    let lease = match owner.failover.account_leases.leases.get(id) {
+      Some(l) => l
+      None => { send_lease_json(done, 404, lease_err_json("lease_not_found")); return }
+    }
+    let (_, home) = match resolve_lease_workspace(cloud, lease.workspace, None, None) {
+      Ok(r) => r
+      Err(_) => (lease.workspace, None)
+    }
+    let slots = owner.borrow.slots_snapshot()
+    let console_only = slots.get("pool:profile_mode") == Some("console_only") || is_console_only_mode(owner.borrow.share)
+    let entry_opt = profile_entry_of(cfg, lease.profile_id)
+    let still_ok = match entry_opt {
+      Some(e) => match parse_profile_config(cfg, owner.data, lease.profile_id, lease.runtime) {
+        Ok(p) => is_eligible_lease_profile(e, p, lease.runtime, lease.workspace, home, console_only)
+        Err(_) => false
+      }
+      None => false
+    }
+    if !still_ok {
+      let _ = owner.failover.account_leases.leases.remove(id)
+      if lease.borrowed {
+        match owner.borrow.share {
+          Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::SlotRelease(lease.slot_key)) }
+          None => ()
+        }
+      }
+      owner.borrow.sync_local_active(owner)
+      send_lease_json(done, 409, lease_err_json("lease_revoked"))
+      return
+    }
+    let ttl_sec = clamp_lease_ttl(prop(body, "ttl_seconds"))
+    lease.lease_expires_at_ms = now_ms + ttl_sec.to_int64() * 1000L
+    let rejected = non_empty_lease_str(prop(body, "rejected_token"), max_len=4096).unwrap_or("")
+    let force_refresh = prop(body, "refresh") is Bool(true)
+    let margin = if lease.runtime == "claude" { ACCOUNT_LEASE_CLAUDE_RENEW_MARGIN_MS } else { ACCOUNT_LEASE_AGY_RENEW_MARGIN_MS }
+    let needs_rotate = rejected != "" || force_refresh || (lease.token_expires_at_ms > 0L && lease.token_expires_at_ms - now_ms < margin)
+    if !needs_rotate {
+      send_lease_json(done, 200, base_codec::json_obj([
+        ("lease_id", base_codec::json_str(lease.id)),
+        ("lease_expires_at_ms", base_codec::json_int64(lease.lease_expires_at_ms)),
+        ("expires_at_ms", base_codec::json_int64(lease.token_expires_at_ms)),
+        ("rotated", base_codec::json_bool(false)),
+      ]))
+      return
+    }
+    let entry = match entry_opt { Some(e) => e; None => base_codec::json_obj([]) }
+    let prof_home = field(entry, "home")
+    let borrowed = borrows_login(entry)
+    let fetch_job = AccountLeaseFetchJob::{
+      stop: owner.stop,
+      data: own_str(owner.data),
+      profile_id: own_str(lease.profile_id),
+      profile_home: own_str(prof_home),
+      runtime: own_str(lease.runtime),
+      ws: own_str(lease.workspace.unwrap_or("")),
+      borrowed: borrowed,
+      need_slot: false,
+      team_group: "",
+      slot_key: own_str(lease.slot_key),
+      rejected: own_str(rejected),
+      share: owner.borrow.share,
+      kind: AccountLeaseJobKind::Renew(own_str(lease.id)),
+      done: done,
+      box: owner.box,
+    }
+    match owner.failover.waits {
+      Some(pool) => {
+        if !pool.submit(Job::AccountLeaseFetch(fetch_job)) {
+          send_lease_json(done, 503, lease_err_json("station_busy"))
+        }
+      }
+      None => fetch_job.run(w)
+    }
+    return
+  }
+
+  send_lease_json(done, 404, lease_err_json("not_found"))
+}
+
+/// Settles the off-actor credential fetch back on the sessions actor.
+fn handle_account_lease_done(
+  w : World,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  job : AccountLeaseJobDone,
+) -> Unit {
+  let now_ms = owner.wall_ms(w)
+  match job.kind {
+    Acquire(lease_id, runtime, model, ws, home, ttl_sec, tried, saw_capped, resolved_model) => {
+      let _ = owner.failover.account_leases.pending.remove(job.slot_key)
+      match job.outcome {
+        ClaudeCred(tok, exp_ms, slot_claimed) => {
+          let lease_exp = now_ms + ttl_sec.to_int64() * 1000L
+          owner.failover.account_leases.leases.set(lease_id, ExternalLease::{
+            id: lease_id,
+            profile_id: job.profile_id,
+            runtime: runtime,
+            model: model,
+            workspace: ws,
+            borrowed: slot_claimed,
+            slot_key: job.slot_key,
+            token_expires_at_ms: exp_ms,
+            lease_expires_at_ms: lease_exp,
+          })
+          owner.borrow.sync_local_active(owner)
+          send_lease_json(job.done, 201, base_codec::json_obj([
+            ("lease_id", base_codec::json_str(lease_id)),
+            ("profile_id", base_codec::json_str(job.profile_id)),
+            ("runtime", base_codec::json_str(runtime)),
+            ("resolved_model", base_codec::json_str(resolved_model)),
+            ("expires_at_ms", base_codec::json_int64(exp_ms)),
+            ("lease_expires_at_ms", base_codec::json_int64(lease_exp)),
+            ("credential", base_codec::json_obj([("kind", base_codec::json_str("claude_oauth")), ("access_token", base_codec::json_str(tok))])),
+            ("env", lease_env_json(runtime)),
+          ]))
+        }
+        AgyCred(_raw_tok, stripped_json, exp_ms, slot_claimed) => {
+          let lease_exp = now_ms + ttl_sec.to_int64() * 1000L
+          team_try_begun(Some(w), db, owner, job.slot_key, job.profile_id, runtime, resolved_model, now_ms)
+          owner.failover.account_leases.leases.set(lease_id, ExternalLease::{
+            id: lease_id,
+            profile_id: job.profile_id,
+            runtime: runtime,
+            model: model,
+            workspace: ws,
+            borrowed: slot_claimed,
+            slot_key: job.slot_key,
+            token_expires_at_ms: exp_ms,
+            lease_expires_at_ms: lease_exp,
+          })
+          owner.borrow.sync_local_active(owner)
+          send_lease_json(job.done, 201, base_codec::json_obj([
+            ("lease_id", base_codec::json_str(lease_id)),
+            ("profile_id", base_codec::json_str(job.profile_id)),
+            ("runtime", base_codec::json_str(runtime)),
+            ("resolved_model", base_codec::json_str(resolved_model)),
+            ("expires_at_ms", base_codec::json_int64(exp_ms)),
+            ("lease_expires_at_ms", base_codec::json_int64(lease_exp)),
+            ("credential", base_codec::json_obj([("kind", base_codec::json_str("agy_token_file")), ("token_file_json", base_codec::json_str(stripped_json))])),
+            ("env", lease_env_json(runtime)),
+          ]))
+        }
+        SlotCapped => {
+          owner.borrow.sync_local_active(owner)
+          let cfg = load_config_for_lease(owner.data).unwrap_or(base_codec::json_obj([]))
+          start_account_lease_acquire_step(w, db, owner, cfg, runtime, model, ws, home, ttl_sec, tried.to_array(), true, "", job.done)
+        }
+        Failed(err, slot_claimed) => {
+          if slot_claimed {
+            match owner.borrow.share {
+              Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::SlotRelease(job.slot_key)) }
+              None => ()
+            }
+          }
+          owner.borrow.sync_local_active(owner)
+          let cfg = load_config_for_lease(owner.data).unwrap_or(base_codec::json_obj([]))
+          start_account_lease_acquire_step(w, db, owner, cfg, runtime, model, ws, home, ttl_sec, tried.to_array(), saw_capped, err, job.done)
+        }
+      }
+    }
+    Renew(lease_id) => {
+      let lease = match owner.failover.account_leases.leases.get(lease_id) {
+        Some(l) => l
+        None => {
+          send_lease_json(job.done, 404, lease_err_json("lease_not_found"))
+          return
+        }
+      }
+      match job.outcome {
+        ClaudeCred(tok, exp_ms, _) => {
+          lease.token_expires_at_ms = exp_ms
+          send_lease_json(job.done, 200, base_codec::json_obj([
+            ("lease_id", base_codec::json_str(lease.id)),
+            ("lease_expires_at_ms", base_codec::json_int64(lease.lease_expires_at_ms)),
+            ("expires_at_ms", base_codec::json_int64(exp_ms)),
+            ("rotated", base_codec::json_bool(true)),
+            ("credential", base_codec::json_obj([("kind", base_codec::json_str("claude_oauth")), ("access_token", base_codec::json_str(tok))])),
+          ]))
+        }
+        AgyCred(_raw_tok, stripped_json, exp_ms, _) => {
+          lease.token_expires_at_ms = exp_ms
+          send_lease_json(job.done, 200, base_codec::json_obj([
+            ("lease_id", base_codec::json_str(lease.id)),
+            ("lease_expires_at_ms", base_codec::json_int64(lease.lease_expires_at_ms)),
+            ("expires_at_ms", base_codec::json_int64(exp_ms)),
+            ("rotated", base_codec::json_bool(true)),
+            ("credential", base_codec::json_obj([("kind", base_codec::json_str("agy_token_file")), ("token_file_json", base_codec::json_str(stripped_json))])),
+          ]))
+        }
+        SlotCapped => send_lease_json(job.done, 503, lease_err_json("credential_refresh_failed", detail=Some("slot_capped")))
+        Failed(err, _) => send_lease_json(job.done, 503, lease_err_json("credential_refresh_failed", detail=Some(err)))
+      }
+    }
+  }
+}
+
+/// Registers the 4 routes on `<data>/run/account-lease.sock` (`host_main/src/main.pion`).
+pub fn register_account_lease(routes : host_http::Routes, box : host_runtime::Mailbox[Request]) -> Unit {
+  routes.add("GET", "/v1/availability", host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler {
+    let q = req.query
+    host_http::Handler::LaterText(fn(_text : String, done : host_http::Pending) -> Unit {
+      dispatch_later(box, Command::AccountLease("availability", "", q, ""), done)
+    })
+  }))
+  routes.add("POST", "/v1/leases", host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler {
+    match req.head.content_length() {
+      Some(n) if n > ACCOUNT_LEASE_BODY_MOST.to_int64() => return host_http::Handler::Respond(host_http::Reply::{ status: 413, body: "{\"error\":\"body_too_large\"}" })
+      _ => ()
+    }
+    host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit {
+      if text.to_bytes().length() > ACCOUNT_LEASE_BODY_MOST {
+        send_lease_json(done, 413, lease_err_json("body_too_large"))
+        return
+      }
+      dispatch_later(box, Command::AccountLease("acquire", "", "", text), done)
+    })
+  }))
+  routes.pattern("POST", "/v1/leases/:id/renew", host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler {
+    match req.head.content_length() {
+      Some(n) if n > ACCOUNT_LEASE_BODY_MOST.to_int64() => return host_http::Handler::Respond(host_http::Reply::{ status: 413, body: "{\"error\":\"body_too_large\"}" })
+      _ => ()
+    }
+    let parts = req.path.split("/")
+    let id = if parts.length() == 5 { parts[3] } else { "" }
+    if !valid_lease_id_segment(id) {
+      return host_http::Handler::Respond(host_http::Reply::{ status: 404, body: "{\"error\":\"not_found\"}" })
+    }
+    host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit {
+      if text.to_bytes().length() > ACCOUNT_LEASE_BODY_MOST {
+        send_lease_json(done, 413, lease_err_json("body_too_large"))
+        return
+      }
+      dispatch_later(box, Command::AccountLease("renew", id, "", text), done)
+    })
+  }))
+  routes.pattern("POST", "/v1/leases/:id/release", host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler {
+    match req.head.content_length() {
+      Some(n) if n > ACCOUNT_LEASE_BODY_MOST.to_int64() => return host_http::Handler::Respond(host_http::Reply::{ status: 413, body: "{\"error\":\"body_too_large\"}" })
+      _ => ()
+    }
+    let parts = req.path.split("/")
+    let id = if parts.length() == 5 { parts[3] } else { "" }
+    if !valid_lease_id_segment(id) {
+      return host_http::Handler::Respond(host_http::Reply::{ status: 404, body: "{\"error\":\"not_found\"}" })
+    }
+    host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit {
+      if text.to_bytes().length() > ACCOUNT_LEASE_BODY_MOST {
+        send_lease_json(done, 413, lease_err_json("body_too_large"))
+        return
+      }
+      dispatch_later(box, Command::AccountLease("release", id, "", text), done)
+    })
+  }))
+}

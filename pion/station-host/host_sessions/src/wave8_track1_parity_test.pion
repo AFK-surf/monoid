@@ -1,3 +1,4 @@
+import "station_sys"
 // Wave 8 Track 1 parity tests for `test_coverage_wave4_o1.json` & `test_coverage_wave4_o2.json`.
 // Covers opened-chat-said PageLetters handover/cancel via Readers (ReadIndexBuilder + answer_read_at_with_cancel)
 // and additional host_sessions parity assertions.
@@ -10,7 +11,8 @@ fn w8_rm_dir(dir : String) -> Unit {
   rihc_rm(dir)
 }
 
-test "parity(opened-chat-said): PageLetters handover and concurrent cancel through ReadIndexBuilder and answer_read_at_with_cancel" {
+test "parity(opened-chat-said): PageLetters handover and concurrent cancel through ReadIndexBuilder and answer_read_at_with_cancel" (w : World) {
+  station_sys::set_world(w)
   for missing_index in [false, true] {
     let dir = w8_temp_dir("ocs-" + missing_index.to_string())
     let path = dir + "/stillfail.db"
@@ -115,7 +117,8 @@ test "parity(opened-chat-said): PageLetters handover and concurrent cancel throu
   }
 }
 
-test "parity(old-turn-count-startup): all 5 production TURN_* slice SQLs use turns_by_session without TEMP B-TREE and resume across 150 new turns" {
+test "parity(old-turn-count-startup): all 5 production TURN_* slice SQLs use turns_by_session without TEMP B-TREE and resume across 150 new turns" (w : World) {
+  station_sys::set_world(w)
   let dir = w8_temp_dir("otcs")
   let path = dir + "/stillfail.db"
   let st = match station_store::Store::open(path) {
@@ -289,7 +292,8 @@ test "parity(notice-code): overageCreditsCode and ccCoded produce valid codes ma
   }
 }
 
-test "parity(orphan-runners): periodic sweep terminates timed-out live orphan runners only after take_up, before handover, and never held/new/terminal" {
+test "parity(orphan-runners): periodic sweep terminates timed-out live orphan runners only after take_up, before handover, and never held/new/terminal" (w : World) {
+  station_sys::set_world(w)
   let dir = w8_temp_dir("orphan-live-sweep")
   let runners_dir = station_drivers::runners_dir(dir, "/")
   debug_assert(station_sys::mkdir_p(runners_dir), "mkdir runners")

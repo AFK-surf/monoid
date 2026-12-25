@@ -415,10 +415,6 @@ fn canonical_std_with(out : StringBuilder, v : base_codec::Json, fmt_num : (Doub
   canonical_inner(out, v, true, fmt_num)
 }
 
-pub fn canonical(out : StringBuilder, v : base_codec::Json) -> Unit {
-  canonical_inner(out, v, true, fn(d : Double) -> String { js_json::stringify(js_json::JValue::Num(d)) })
-}
-
 fn u32_pair(hi : Int, lo : Int) -> Int64 {
   ((hi.to_int64() & 0xFFFF.to_int64()) << 16.to_int64()) | (lo.to_int64() & 0xFFFF.to_int64())
 }

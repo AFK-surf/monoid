@@ -21,26 +21,26 @@ fn ft_text(j : base_codec::Json) -> String {
 }
 
 test "features: the registry's experimental features, on as the prefs keep them, unknown and graduated ids ignored" {
-  ft_must(is_experimental_feature("board") && is_experimental_feature("cmdQuote") && is_experimental_feature("plugins") && is_experimental_feature("rateOverlay") && is_experimental_feature("commaLook") && is_experimental_feature("winTextPolish") && is_experimental_feature("telegram") && is_experimental_feature("inbox"), "the experimental features")
-  ft_must(!is_experimental_feature("projects") && !is_experimental_feature("terminal") && !is_experimental_feature(""), "graduated or unknown")
+  ft_must(is_experimental_feature("board") && is_experimental_feature("cmdQuote") && is_experimental_feature("plugins") && is_experimental_feature("commaLook") && is_experimental_feature("winTextPolish") && is_experimental_feature("telegram") && is_experimental_feature("inbox") && is_experimental_feature("remoteWorkspace"), "the experimental features")
+  ft_must(!is_experimental_feature("arcSidebar") && !is_experimental_feature("christmasRecap") && !is_experimental_feature("projects") && !is_experimental_feature("terminal") && !is_experimental_feature(""), "graduated or unknown")
   let prefs = ft_parse("{\"experimental\":{\"cmdQuote\":true,\"projects\":true,\"board\":false,\"nope\":true,\"selectionIntent\":\"yes\"}}")
   ft_must(ft_text(experimental_json(prefs)) == "{\"cmdQuote\":true}", "experimentalOf: " + ft_text(experimental_json(prefs)))
   ft_must(ft_text(experimental_json(ft_parse("{\"experimental\":[\"board\"]}"))) == "{}", "not a map: none")
   ft_must(ft_text(experimental_json(base_codec::Json::Null)) == "{}", "no prefs: none")
-  ft_must(ft_text(features_of(prefs, false)) == "{\"board\":false,\"cmdQuote\":true,\"plugins\":false,\"rateOverlay\":false,\"commaLook\":false,\"winTextPolish\":false,\"telegram\":false,\"inbox\":false,\"backupSlowTiming\":false}", "featuresOf: " + ft_text(features_of(prefs, false)))
-  ft_must(ft_text(features_of(prefs, true)) == "{\"board\":false,\"cmdQuote\":true,\"plugins\":false,\"rateOverlay\":false,\"commaLook\":false,\"winTextPolish\":false,\"telegram\":false,\"inbox\":false,\"backupSlowTiming\":true}", "featuresOf beta: " + ft_text(features_of(prefs, true)))
+  ft_must(ft_text(features_of(prefs, false)) == "{\"board\":false,\"cmdQuote\":true,\"plugins\":false,\"commaLook\":true,\"winTextPolish\":false,\"telegram\":false,\"inbox\":false,\"remoteWorkspace\":false,\"agentClickModel\":false,\"monoidLink\":false,\"backupSlowTiming\":false}", "featuresOf: " + ft_text(features_of(prefs, false)))
+  ft_must(ft_text(features_of(prefs, true)) == "{\"board\":false,\"cmdQuote\":true,\"plugins\":false,\"commaLook\":true,\"winTextPolish\":false,\"telegram\":false,\"inbox\":false,\"remoteWorkspace\":false,\"agentClickModel\":false,\"monoidLink\":false,\"backupSlowTiming\":true}", "featuresOf beta: " + ft_text(features_of(prefs, true)))
   ft_must(feature_enabled("cmdQuote", prefs, false) && !feature_enabled("board", prefs, true) && !feature_enabled("projects", prefs, true), "featureEnabled")
   let items = ft_text(experimental_items_of(prefs, false))
-  ft_must(items == "[{\"id\":\"board\",\"enabled\":false},{\"id\":\"cmdQuote\",\"enabled\":true},{\"id\":\"plugins\",\"enabled\":false},{\"id\":\"rateOverlay\",\"enabled\":false},{\"id\":\"commaLook\",\"enabled\":false},{\"id\":\"winTextPolish\",\"enabled\":false},{\"id\":\"telegram\",\"enabled\":false},{\"id\":\"inbox\",\"enabled\":false}]", "experimentalItemsOf: " + items)
+  ft_must(items == "[{\"id\":\"board\",\"enabled\":false},{\"id\":\"cmdQuote\",\"enabled\":true},{\"id\":\"plugins\",\"enabled\":false},{\"id\":\"commaLook\",\"enabled\":true},{\"id\":\"winTextPolish\",\"enabled\":false},{\"id\":\"telegram\",\"enabled\":false},{\"id\":\"inbox\",\"enabled\":false},{\"id\":\"remoteWorkspace\",\"enabled\":false},{\"id\":\"agentClickModel\",\"enabled\":false}]", "experimentalItemsOf: " + items)
   ft_must(station_feature_ids() == ["stationBackupSlowTiming"], "station beta feature registered")
 }
 
 test "features: beta, betaOnly and station features decided by the channel as the registry says" {
   let reg = [
-    FeatureSpec::{ id: "b", stage: "beta", beta_only: false, station: false },
-    FeatureSpec::{ id: "s", stage: "beta", beta_only: false, station: true },
-    FeatureSpec::{ id: "x", stage: "experimental", beta_only: true, station: false },
-    FeatureSpec::{ id: "y", stage: "experimental", beta_only: false, station: false },
+    FeatureSpec::{ id: "b", stage: "beta", beta_only: false, station: false, default_on: false },
+    FeatureSpec::{ id: "s", stage: "beta", beta_only: false, station: true, default_on: false },
+    FeatureSpec::{ id: "x", stage: "experimental", beta_only: true, station: false, default_on: false },
+    FeatureSpec::{ id: "y", stage: "experimental", beta_only: false, station: false, default_on: false },
   ]
   let prefs = ft_parse("{\"experimental\":{\"x\":true,\"y\":true,\"b\":true}}")
   ft_must(feature_enabled("b", prefs, true, registry=reg) && !feature_enabled("b", prefs, false, registry=reg), "beta: the channel's")
@@ -92,4 +92,47 @@ test "prefs.set: experimental takes only the registry's ids as booleans, false l
   // (what an older build kept of one since graduated goes with the next set, whatever it changes)
   ft_must(ok("{\"experimental\":{\"projects\":true,\"board\":true}}", "{\"appearance\":\"dark\"}") == "{\"experimental\":{\"board\":true},\"appearance\":\"dark\"}", "cleaned: " + ok("{\"experimental\":{\"projects\":true,\"board\":true}}", "{\"appearance\":\"dark\"}"))
   ft_must(ok("{\"experimental\":{\"projects\":true}}", "{\"appearance\":\"dark\"}") == "{\"appearance\":\"dark\"}", "none left: dropped")
+  // (commaLook is on by default: its false is what is kept, its true lets that go, as null does; a true kept by an older
+  // build is let go of with the next set)
+  ft_must(ok("{}", "{\"experimental\":{\"commaLook\":false}}") == "{\"experimental\":{\"commaLook\":false}}", "default on, off kept: " + ok("{}", "{\"experimental\":{\"commaLook\":false}}"))
+  ft_must(ok("{\"experimental\":{\"commaLook\":false}}", "{\"experimental\":{\"commaLook\":true}}") == "{}", "default on, on again: none kept")
+  ft_must(ok("{\"experimental\":{\"commaLook\":false,\"board\":true}}", "{\"experimental\":{\"commaLook\":null}}") == "{\"experimental\":{\"board\":true}}", "null lets the off go")
+  ft_must(ok("{}", "{\"experimental\":{\"commaLook\":true}}") == "{}", "its default said: none kept")
+  ft_must(ok("{\"experimental\":{\"commaLook\":true}}", "{\"appearance\":\"dark\"}") == "{\"appearance\":\"dark\"}", "an older build's true let go of")
+}
+
+test "features: one on by default is on till the device says false, the default never kept as a switch" {
+  ft_must(feature_default_on("commaLook") && !feature_default_on("board") && !feature_default_on("projects"), "commaLook alone on by default")
+  for none in ["{}", "{\"experimental\":{}}", "{\"experimental\":{\"commaLook\":true}}", "null"] {
+    ft_must(feature_enabled("commaLook", ft_parse(none), false) && feature_enabled("commaLook", ft_parse(none), true), "on: " + none)
+  }
+  let off = ft_parse("{\"experimental\":{\"commaLook\":false,\"board\":false,\"cmdQuote\":true}}")
+  ft_must(!feature_enabled("commaLook", off, false) && !feature_enabled("board", off, false), "off as said")
+  ft_must(ft_text(experimental_json(off)) == "{\"commaLook\":false,\"cmdQuote\":true}", "what is kept: " + ft_text(experimental_json(off)))
+  ft_must(ft_text(experimental_json(ft_parse("{\"experimental\":{\"commaLook\":true}}"))) == "{}", "the default said: none kept")
+  let reg = [
+    FeatureSpec::{ id: "d", stage: "experimental", beta_only: false, station: false, default_on: true },
+    FeatureSpec::{ id: "x", stage: "experimental", beta_only: true, station: false, default_on: true },
+  ]
+  ft_must(ft_text(experimental_items_of(base_codec::Json::Null, false, registry=reg)) == "[{\"id\":\"d\",\"enabled\":true}]", "items: on by default")
+  ft_must(ft_text(experimental_items_of(ft_parse("{\"experimental\":{\"d\":false}}"), false, registry=reg)) == "[{\"id\":\"d\",\"enabled\":false}]", "items: off as said")
+  ft_must(!feature_enabled("x", base_codec::Json::Null, false, registry=reg) && feature_enabled("x", base_codec::Json::Null, true, registry=reg), "betaOnly still hidden on stable")
+}
+
+test "features: only a station that says scheduling switches chats" {
+  ft_must(station_switches_chats(ft_parse("{\"features\":[\"terminal\",\"projects\",\"folders\",\"stationMove\",\"scheduling\",\"plugins\",\"memberMentions\"]}")), "a Pion station")
+  ft_must(!station_switches_chats(ft_parse("{\"features\":[\"terminal\",\"projects\",\"folders\",\"stationMove\",\"memberMentions\"]}")), "a Node station")
+  ft_must(!station_switches_chats(base_codec::Json::Null), "an overview not read")
+}
+
+test "features: only a station that says so hands a chat over with a model" {
+  ft_must(station_moves_with_model(ft_parse("{\"features\":[\"scheduling\",\"chatModelHandoff\"]}")), "one that says so")
+  ft_must(!station_moves_with_model(ft_parse("{\"features\":[\"scheduling\"]}")), "one before it")
+  ft_must(!station_moves_with_model(base_codec::Json::Null), "an overview not read")
+}
+
+test "features: only a station that says authActions accepts auth retry and reassign" {
+  ft_must(station_acts_on_auth(ft_parse("{\"features\":[\"scheduling\",\"authActions\"]}")), "one that says so")
+  ft_must(!station_acts_on_auth(ft_parse("{\"features\":[\"scheduling\",\"chatModelHandoff\"]}")), "one before it")
+  ft_must(!station_acts_on_auth(base_codec::Json::Null), "an overview not read")
 }

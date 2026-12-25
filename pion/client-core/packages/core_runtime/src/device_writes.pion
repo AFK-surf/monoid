@@ -2,11 +2,15 @@
 import "base_codec"
 import "effect"
 import "shell"
+import "sql"
+import "store"
+import "sync"
 
 struct DeviceWrites {
   deleting : Map[String,Bool]
   deleted : Array[String]
   mut closed : Bool
+  mut on_conn_seq_floor_done : Option[(Int, Result[Unit, String]) -> Unit]
   pending : Map[Int64, String]
   failed : Map[String, String]
   latest : Map[String, Int64]
@@ -14,11 +18,16 @@ struct DeviceWrites {
   pending_delete : Map[String, Bool]
   writing : Map[String, Bool]
   prefs_siblings : Map[String, base_codec::Json]
+  /// Whether `device/prefs` as last read or written says reports are undecided, and who says so (reports_consent.pion).
+  mut prefs_marked : Bool
+  mut consent : Option[sync::ReportsConsent]
   gens : Map[String, Int]
+  /// Those told once what is held of a key is written, or that it could not be (`queue_k`).
+  told : Map[String, Array[(Result[Unit, String]) -> Unit]]
 }
 
 fn DeviceWrites::new(sh : shell::Shell) -> DeviceWrites {
-  let writes = DeviceWrites::{ deleting: Map::new(), deleted: [], closed: false, prefs_siblings: Map::new(), pending: Map::new(), failed: Map::new(), latest: Map::new(), dirty: Map::new(), pending_delete: Map::new(), writing: Map::new(), gens: Map::new() }
+  let writes = DeviceWrites::{ on_conn_seq_floor_done: None, deleting: Map::new(), deleted: [], closed: false, prefs_siblings: Map::new(), prefs_marked: false, consent: None, pending: Map::new(), failed: Map::new(), latest: Map::new(), dirty: Map::new(), pending_delete: Map::new(), writing: Map::new(), gens: Map::new(), told: Map::new() }
   sh.observe_calls(fn(id : Int64, op : String, args : base_codec::Json) -> Option[(effect::Exit[shell::Answer]) -> Unit] {
     if op != "storage.set" && op != "storage.delete" { return None }
     let key = match base_codec::json_get(args, "key") {
@@ -27,7 +36,7 @@ fn DeviceWrites::new(sh : shell::Shell) -> DeviceWrites {
     }
     if op == "storage.delete" && !key.starts_with("credential/") && key != "login" { return None }
     match key {
-      "login" | "notify" | "device/prefs" | "device/changelog" | "device/choice" | "device/chat_ref" | "device/drive_place" | "device/verified" | "device/keys" | "device/auth" => ()
+      "login" | "notify" | "device/prefs" | "device/changelog" | "device/choice" | "device/chat_ref" | "device/drive_place" | "device/verified" | "device/keys" | "device/auth" | "device/conn_seq_floor" | "handover/give" | "handover/take" => ()
       _ => if !(op == "storage.set" && (key.starts_with("db-damaged/") || key.starts_with("former-imported/"))) && !(op == "storage.delete" && key.starts_with("credential/")) { return None }
     }
     writes.pending.set(id, key)
@@ -49,11 +58,31 @@ fn DeviceWrites::new(sh : shell::Shell) -> DeviceWrites {
 // Preferences and reading positions may answer as soon as accepted. Serialize whole-table snapshots
 // for each key so that a slow write can never replace a newer one.
 fn DeviceWrites::queue(self : DeviceWrites, sh : shell::Shell, key : String, doc : base_codec::Json) -> Unit {
-  if self.closed { return }
-  self.gens.set(key, self.gens.get(key).unwrap_or(0) + 1)
+  let _ = self.queue_gen(sh, key, doc)
+}
+
+/// `doc` written under `key`, `k` told once it is, or a newer one of the key in its place, or that neither could be: what
+/// failed is kept to write by nobody, its asker holding what stands.
+fn DeviceWrites::queue_k(self : DeviceWrites, sh : shell::Shell, key : String, doc : base_codec::Json, k : (Result[Unit, String]) -> Unit) -> Unit {
+  if self.closed {
+    k(Err("closed"))
+    return
+  }
+  match self.told.get(key) {
+    Some(ks) => ks.push(k)
+    None => self.told.set(key, [k])
+  }
+  let _ = self.queue_gen(sh, key, doc)
+}
+
+fn DeviceWrites::queue_gen(self : DeviceWrites, sh : shell::Shell, key : String, doc : base_codec::Json) -> Int {
+  if self.closed { return 0 }
+  let gen = self.gens.get(key).unwrap_or(0) + 1
+  self.gens.set(key, gen)
   self.pending_delete.remove(key)
   self.dirty.set(key, doc)
   self.start(sh, key)
+  gen
 }
 
 fn DeviceWrites::queue_delete(self : DeviceWrites, sh : shell::Shell, key : String) -> Unit {
@@ -86,10 +115,19 @@ fn DeviceWrites::start(self : DeviceWrites, sh : shell::Shell, key : String) -> 
     if self.pending_delete.contains(key) || self.dirty.contains(key) {
       self.start(sh, key)
     } else {
+      if key == "device/conn_seq_floor" && self.gens.get(key) == Some(gen) {
+        match self.on_conn_seq_floor_done {
+          Some(done) => done(gen, result)
+          None => ()
+        }
+      }
+      let told = self.told.get(key).unwrap_or([])
+      self.told.remove(key)
       match result {
-        Err(_) => if !self.closed && self.gens.get(key).unwrap_or(0) == gen { self.dirty.set(key, doc) }
+        Err(_) => if told.length() == 0 && !self.closed && self.gens.get(key).unwrap_or(0) == gen { self.dirty.set(key, doc) }
         Ok(_) => ()
       }
+      for k in told { k(result) }
     }
   })
 }
@@ -120,4 +158,129 @@ fn runtime_flush_device(sess : RuntimeSession, drain : (() -> Bool, Int64) -> Bo
   }
   for key in failures.keys() { errors.push(key + ": " + failures.get(key).unwrap_or("write failed")) }
   errors
+}
+
+fn runtime_account_key(sess : RuntimeSession) -> String {
+  let dev = slot_dev(sess)
+  let primary = dev.core.db_account_sub.unwrap_or("")
+  if primary == "" { return "" }
+  let subs = [primary]
+  for a in dev.accounts {
+    if a.sub != "" && !subs.contains(a.sub) { subs.push(a.sub) }
+  }
+  subs.sort()
+  primary + "|" + subs.join(",")
+}
+
+fn bump_and_emit_account_identity(sess : RuntimeSession) -> Unit {
+  let dev = slot_dev(sess)
+  dev.core.auth.set_account_key(runtime_account_key(dev))
+  dev.core.auth.advance_auth_epoch()
+  let _ = dev.core.emit_auth_handshake()
+}
+
+// Without a mounted slot we cannot enumerate all the workspaces to invalidate.
+fn invalidate_unmounted_account(sess : RuntimeSession) -> Unit {
+  let dev = slot_dev(sess)
+  dev.core.auth.set_account_key(runtime_account_key(dev))
+  let _ = dev.core.auth.bump_all()
+}
+
+fn db_auth_epoch(db : sql::Sql) -> Int64 {
+  match store::get_account_doc(db, "auth_epoch") {
+    sql::SqlResult::Ok(Some(raw)) => store::parse_conn_seq_raw(raw)
+    _ => 0L
+  }
+}
+
+fn mark_auth_epoch_persist_failed(sess : RuntimeSession, reason : String) -> Unit {
+  let dev = slot_dev(sess)
+  if dev.auth_epoch_persist_failed { return }
+  dev.auth_epoch_persist_failed = true
+  log_runtime_warn("auth_epoch persistence failed; epoch retention disabled (reason=" + reason + ")")
+}
+
+fn next_process_auth_epoch() -> Int64 {
+  store::next_monotonic_conn_seq(g_last_device_auth_epoch[0], now_ms=pion_core_wall_now_ms(), floor=g_last_device_auth_epoch[0])
+}
+
+fn note_process_auth_epoch_committed(epoch : Int64) -> Unit {
+  if epoch > g_last_device_auth_epoch[0] { g_last_device_auth_epoch[0] = epoch }
+}
+
+fn wire_process_auth_epoch_tx(core : sync::ClientCore) -> Unit {
+  core.auth.set_auth_epoch_tx(Some(next_process_auth_epoch), Some(note_process_auth_epoch_committed))
+}
+
+fn next_runtime_auth_epoch(sess : RuntimeSession) -> Int64 {
+  let dev = slot_dev(sess)
+  store::next_monotonic_conn_seq(dev.device_auth_epoch, now_ms=pion_core_wall_now_ms(), floor=g_last_device_auth_epoch[0])
+}
+
+fn note_runtime_auth_epoch_tx_committed(sess : RuntimeSession, epoch : Int64) -> Unit {
+  if epoch <= 0L { return }
+  let dev = slot_dev(sess)
+  if epoch > g_last_device_auth_epoch[0] { g_last_device_auth_epoch[0] = epoch }
+  if epoch > dev.device_auth_epoch { dev.device_auth_epoch = epoch }
+  dev.core.auth.set_auth_epoch(0L)
+  if epoch > store::MAX_PERSISTED_CONN_SEQ { mark_auth_epoch_persist_failed(dev, "epoch_overflow") }
+}
+
+// Record the new epoch in SQLite before queuing the host write.
+// No page may reuse the previous epoch while that write is in flight.
+fn bump_runtime_auth_epoch(sess : RuntimeSession) -> Int64 {
+  let dev = slot_dev(sess)
+  // Switching to memory drops db_account_sub inside ClientCore, just before its global boundary.
+  dev.core.auth.set_account_key(runtime_account_key(dev))
+  let next = store::next_monotonic_conn_seq(dev.device_auth_epoch, now_ms=pion_core_wall_now_ms(), floor=g_last_device_auth_epoch[0])
+  g_last_device_auth_epoch[0] = next
+  dev.device_auth_epoch = next
+  dev.core.auth.set_auth_epoch(0L)
+  if next > store::MAX_PERSISTED_CONN_SEQ { mark_auth_epoch_persist_failed(dev, "epoch_overflow") }
+  for s in all_slots(dev) {
+    if !s.db.temporary {
+      if s.db.is_read_only() {
+        mark_auth_epoch_persist_failed(dev, "sqlite_read_only")
+      } else if !write_auth_epoch(s.db, next) {
+        mark_auth_epoch_persist_failed(dev, "sqlite_write_failed")
+      }
+    }
+  }
+  dev.pending_auth_epoch_target = next
+  dev.pending_auth_epoch_gen = dev.device_writes.queue_gen(dev.sh, "device/conn_seq_floor", auth_floor_doc(dev.device_conn_seq, next))
+  if dev.pending_auth_epoch_gen == 0 { mark_auth_epoch_persist_failed(dev, "device_write_not_queued") }
+  0L
+}
+
+fn wire_runtime_auth_epoch(sess : RuntimeSession, epoch : Int64, ok : Bool) -> Unit {
+  let dev = slot_dev(sess)
+  dev.slots.startup_auth_epoch_base = epoch
+  match dev.core.db_account_sub {
+    Some(primary_sub) => dev.slots.auth_epoch_checked_subs.set(primary_sub, true)
+    None => ()
+  }
+  dev.device_auth_epoch = epoch
+  dev.persisted_auth_epoch = if ok { epoch } else { 0L }
+  if ok { dev.auth_epoch_persist_failed = false } else { mark_auth_epoch_persist_failed(dev, "startup_persist_failed") }
+  dev.core.auth.set_account_key(runtime_account_key(dev))
+  dev.core.auth.set_auth_epoch(dev.persisted_auth_epoch)
+  dev.core.auth.set_auth_epoch_bumper(Some(fn() { bump_runtime_auth_epoch(sess) }))
+  dev.core.auth.set_auth_epoch_tx(Some(fn() { next_runtime_auth_epoch(sess) }), Some(fn(ep) { note_runtime_auth_epoch_tx_committed(sess, ep) }))
+  dev.device_writes.on_conn_seq_floor_done = Some(fn(gen, result) {
+    let current = slot_dev(sess)
+    if current.stopped || current.pending_auth_epoch_gen != gen || current.pending_auth_epoch_target != current.device_auth_epoch { return }
+    match result {
+      Err(_) => {
+        mark_auth_epoch_persist_failed(current, "device_floor_write_failed")
+        current.core.auth.set_auth_epoch(0L)
+      }
+      Ok(_) => if !current.auth_epoch_persist_failed {
+        current.persisted_auth_epoch = current.device_auth_epoch
+        current.core.auth.set_auth_epoch(current.persisted_auth_epoch)
+        let _ = current.core.emit_auth_handshake()
+      }
+    }
+  })
+  // Startup can replay permission changes before the device writer is connected.
+  if dev.core.auth.take_epoch_advance_missed() { dev.core.auth.advance_auth_epoch() }
 }

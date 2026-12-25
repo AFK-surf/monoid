@@ -2,7 +2,7 @@
 // it) under the real runner: turns, failures and how they are told apart, abort, steer, a turn of its own, the process
 // exiting, background_tools, what it is started with, and a session taken up by a next driver (with a snapshot, and
 // after a crash) with its turn's end told once and no live event twice.
-import { servedAt } from "../src/agents/profiles.ts";
+import { keyHelperCommand, servedAt } from "../src/agents/profiles.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -19,7 +19,7 @@ import { turnAfter } from "./reference/live.ts";
 import { RenewRefused } from "../src/accounts/console.ts";
 import { claudeOAuthToken, saveClaudeToken } from "../src/accounts/oauth.ts";
 import { Said } from "../src/ops/i18n.ts";
-import { REPO_RULES_COMMAND, REPO_RULES_HOOK, hookCommand, hookNode } from "../src/agents/repo-rules.ts";
+import { REPO_RULES_COMMAND, REPO_RULES_HOOK, agyHookCommand, hookCommand, hookCommandIn, hookNode } from "../src/agents/repo-rules.ts";
 import { SLACK_SPOKEN, SPEAKS } from "../src/tools/mcp.ts";
 import { claudeProject } from "../src/read/transcript.ts";
 import { AgentsHost } from "../src/agents/mb-agents.ts";
@@ -283,14 +283,14 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     const [silent] = settings.hooks.PreToolUse;
     assert.equal(settings.hooks.PreToolUse.length, 1);
     assert.equal(silent.matcher, [...SPEAKS, "slack_api"].map((tool) => `mcp__stillfail__${tool}`).join("|"));
-    assert.equal(silent.matcher, "mcp__stillfail__chat_post|mcp__stillfail__chat_state|mcp__stillfail__session_send|mcp__stillfail__chat_create|mcp__stillfail__chat_leave|mcp__stillfail__chat_archive|mcp__stillfail__chat_configure|mcp__stillfail__project_manage|mcp__stillfail__slack_api");
+    assert.equal(silent.matcher, "mcp__stillfail__chat_post|mcp__stillfail__chat_state|mcp__stillfail__session_send|mcp__stillfail__chat_create|mcp__stillfail__chat_leave|mcp__stillfail__chat_archive|mcp__stillfail__chat_configure|mcp__stillfail__slack_api");
     // One command, the hook's file by the station's Node, told the Slack methods that write as one quoted word, and
     // given up on (the call let through) after seconds, not Claude Code's ten minutes.
     assert.deepEqual(silent.hooks, [{ type: "command", command: hookCommand(SUBAGENT_HOOK, SLACK_SPOKEN.join(",")), timeout: 10 }]);
     assert.equal(silent.hooks[0].command, `'${process.execPath}' '${SUBAGENT_HOOK}' '${SLACK_SPOKEN.join(",")}' 2>/dev/null || true`);
     assert.match(silent.hooks[0].command, /' 'chat\.postMessage,chat\.postEphemeral,[A-Za-z.,]+,assistant\.threads\.,chat\.startStream,chat\.appendStream,chat\.stopStream' 2>/);
-    // No settings file of the machine, the project or the working directory turns the hook off (a subagent wrote one).
-    assert.equal(settings.disableAllHooks, false);
+    // Never silently override an operator's `disableAllHooks` setting.
+    assert.equal("disableAllHooks" in settings, false);
     const [compacted] = settings.hooks.SessionStart;
     assert.equal(compacted.matcher, "compact");
     assert.ok(compacted.hooks[0].command.includes(REPO_RULES_HOOK), compacted.hooks[0].command);
@@ -300,6 +300,16 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     assert.equal(env.STILLFAIL_RUNTIME_SESSION_ID, session.id());
     assert.equal(env.CLAUDE_CODE_CERT_STORE, "bundled");
     assert.equal(env.CLAUDE_CODE_SILENT_TURN_REMINDER, "0");
+    assert.equal(env.DISABLE_ERROR_REPORTING, "1");
+    assert.equal(env.BUN_ENABLE_CRASH_REPORTING, "0");
+    assert.equal(env.CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY, "1");
+    assert.equal(env.DISABLE_BUG_COMMAND, "1");
+    assert.equal(env.DISABLE_FEEDBACK_COMMAND, "1");
+    assert.equal(env.CLAUDE_CODE_DISABLE_VITALS_EMITTER, "1");
+    assert.equal(env.DISABLE_TELEMETRY, "1");
+    assert.equal(env.DO_NOT_TRACK, "1");
+    assert.equal(env.CLAUDE_CODE_ATTRIBUTION_HEADER, undefined);
+    assert.equal(env.DISABLE_AUTOUPDATER, undefined);
     assert.equal(env.CLAUDECODE, undefined);
     assert.equal(env.IS_SANDBOX, process.getuid?.() === 0 ? "1" : undefined, "root may skip permissions only as a sandbox");
     assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, undefined, "not a profile's own");
@@ -328,11 +338,43 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     const started = JSON.parse(readFileSync(o.dump, "utf8").trim());
     assert.ok(!started.argv.includes("--append-system-prompt-file") && !started.argv.includes("--append-system-prompt") && !started.argv.includes("--disallowedTools"));
     const settings = JSON.parse(started.argv[started.argv.indexOf("--settings") + 1]);
-    assert.deepEqual(Object.keys(settings), ["disableAllHooks", "hooks"]);
-    assert.equal(settings.disableAllHooks, false);
+    assert.deepEqual(Object.keys(settings), ["hooks"]);
+    assert.equal("disableAllHooks" in settings, false);
     assert.deepEqual(settings.hooks, SILENT_SUBAGENTS);
     assert.equal(settings.enableArtifact, undefined);
     assert.equal(started.env.CLAUDE_CODE_DISABLE_ARTIFACT, undefined);
+    await session.dispose();
+  });
+
+  test("privacy env defaults do not overwrite explicit values and never set forbidden vars on subscriptions", async () => {
+    const d = driver();
+    const o = options();
+    o.profile = {
+      ...o.profile,
+      access: { kind: "subscription" },
+      env: {
+        ...(o.profile.env ?? {}),
+        DISABLE_TELEMETRY: "0",
+        DO_NOT_TRACK: "0",
+        BUN_ENABLE_CRASH_REPORTING: "1",
+      },
+    };
+    const { push, until } = listen();
+    const session = await d.open(o, push);
+    await session.prompt("say:hi");
+    await until(ended(1));
+    const started = JSON.parse(readFileSync(o.dump, "utf8").trim());
+    assert.equal(started.env.DISABLE_TELEMETRY, "0");
+    assert.equal(started.env.DO_NOT_TRACK, "0");
+    assert.equal(started.env.BUN_ENABLE_CRASH_REPORTING, "1");
+    assert.equal(started.env.DISABLE_ERROR_REPORTING, "1");
+    assert.equal(started.env.CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY, "1");
+    assert.equal(started.env.DISABLE_BUG_COMMAND, "1");
+    assert.equal(started.env.DISABLE_FEEDBACK_COMMAND, "1");
+    assert.equal(started.env.CLAUDE_CODE_DISABLE_VITALS_EMITTER, "1");
+    assert.equal(started.env.CLAUDE_CODE_ATTRIBUTION_HEADER, undefined);
+    assert.equal(started.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, undefined);
+    assert.equal(started.env.DISABLE_AUTOUPDATER, undefined);
     await session.dispose();
   });
 
@@ -436,6 +478,19 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     assert.equal(hookCommand("/a b/it's.mjs", "x y", "$(z)"), `'${process.execPath}' '/a b/it'\\''s.mjs' 'x y' '$(z)' 2>/dev/null || true`);
   });
 
+  test("a release's own program runs the hooks it knows, Node only where it cannot start", () => {
+    const [station, node] = [join("/app", "station"), join("/app", "node", "bin", "node")];
+    const [native, rules, silent, stop] = ["stillfail-station-pion", "repo-rules-hook.mjs", "subagent-hook.mjs", "agy-stop-hook.mjs"].map((name) => join(station, name));
+    const release = (path: string) => path === native || path === node;
+    assert.equal(hookCommandIn(release, rules), `'${native}' '${rules}' 2>/dev/null || '${node}' '${rules}' 2>/dev/null || true`);
+    assert.equal(hookCommandIn(release, silent, "a,b"), `'${native}' '${silent}' 'a,b' 2>/dev/null || '${node}' '${silent}' 'a,b' 2>/dev/null || true`);
+    assert.equal(agyHookCommand(rules, "linux", release), `'${native}' '${rules}' 2>/dev/null || '${node}' '${rules}' 2>/dev/null || printf '{}'`);
+    assert.equal(agyHookCommand(rules, "windows", (path) => path === `${native}.exe` || path === node), `call "${native}.exe" "${rules}" 2>nul || call "${node}" "${rules}" 2>nul || echo {}`);
+    // A hook the program does not run stays Node's, and so does each in a release without the program.
+    assert.equal(agyHookCommand(stop, "linux", release), `'${node}' '${stop}' 2>/dev/null || printf '{}'`);
+    assert.equal(hookCommandIn((path) => path === node, rules), `'${node}' '${rules}' 2>/dev/null || true`);
+  });
+
   test("sets of hooks are joined event by event, none replacing another's", () => {
     const a = { PreToolUse: [{ matcher: "A" }], PostToolUse: [{ matcher: "B" }] };
     assert.deepEqual(hooksOf(a, SILENT_SUBAGENTS), { PreToolUse: [{ matcher: "A" }, ...SILENT_SUBAGENTS.PreToolUse], PostToolUse: [{ matcher: "B" }] });
@@ -514,10 +569,18 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     await until(ended(1));
     const started = JSON.parse(readFileSync(o.dump, "utf8").trim());
     const at = started.argv.indexOf("--settings");
-    assert.equal(JSON.parse(started.argv[at + 1]).apiKeyHelper, `cat '${join(data, "kimi'\\''s home", "kimi-code.token")}'`);
+    assert.equal(JSON.parse(started.argv[at + 1]).apiKeyHelper, keyHelperCommand(join(data, "kimi's home", "kimi-code.token")));
     assert.equal(started.env.ANTHROPIC_BASE_URL, "https://api.kimi.com/coding");
     assert.deepEqual([started.env.ANTHROPIC_AUTH_TOKEN, started.env.ANTHROPIC_API_KEY, started.env.CLAUDE_CODE_API_KEY_HELPER_TTL_MS], [undefined, undefined, "60000"]);
     await session.dispose();
+  });
+
+  test("a Kimi sign-in's key helper reads its file with the shell Claude Code runs it in", () => {
+    assert.equal(keyHelperCommand("/home/kimi it's/token", "linux"), "cat '/home/kimi it'\\''s/token'");
+    assert.equal(keyHelperCommand("/home/kimi/token", "macos"), "cat '/home/kimi/token'");
+    assert.equal(keyHelperCommand("C:\\Users\\kimi\\kimi-code.token", "windows"), 'cmd /c type "C:\\Users\\kimi\\kimi-code.token"');
+    // As cmd_quote on the Pion station does: a quote in the file is dropped, so both stations stay 1:1.
+    assert.equal(keyHelperCommand('C:\\a"b\\token', "windows"), 'cmd /c type "C:\\ab\\token"');
   });
 
   test("a failed result is told apart by what claude said; is_error decides, not subtype", async () => {
@@ -955,6 +1018,37 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     release.resolve();
     await assert.rejects(pending, /agents were let go/);
     await taken.dispose();
+  });
+
+  // The Pion station's own words of a process it leaves running, held to the same file by its claude_left_snapshot_test.pion.
+  const leftByPion = (mode: "print" | "terminal"): ClaudeSnapshot =>
+    JSON.parse(JSON.parse(readFileSync(join(dirname(fake), "fixtures", "claude-left-by-pion.json"), "utf8"))[mode]);
+  const takenUp = async (tui: boolean, left: ClaudeSnapshot, events: (event: RuntimeEvent) => void) => {
+    const first = driver();
+    const o = options({ tui });
+    const session = await first.open(o, () => {});
+    await first.freeze();
+    const { runner } = session.snapshot() as ClaudeSnapshot;
+    first.detach();
+    await allLeft();
+    return driver().adopt(o, { ...left, id: session.id()!, runner }, events);
+  };
+  test("a session the Pion station left idle in print mode goes on with its next turn here", async () => {
+    const over = Promise.withResolvers<RuntimeEvent>();
+    const taken = await takenUp(false, leftByPion("print"), (event) => {
+      if (event.type === "turnEnded") over.resolve(event);
+    });
+    await taken.prompt("say:after");
+    assert.deepEqual(outcome([await over.promise]), { kind: "completed" });
+    await taken.dispose();
+  });
+  test("one the Pion station left idle in a terminal is started again here only once its own login is about to run out", async () => {
+    const left = leftByPion("terminal");
+    for (const [snapshot, again] of [[left, false], [{ ...left, machineExpires: Date.now() }, true]] as const) {
+      const taken = await takenUp(true, snapshot, () => {});
+      assert.equal(taken.outlived!(), again);
+      await taken.dispose();
+    }
   });
 
   test("a detached Claude driver cannot replace a runner the next driver has adopted", async () => {

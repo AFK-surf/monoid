@@ -3,7 +3,8 @@ import "host_upkeep"
 import "sql_db"
 import "station_sys"
 
-test "archive fairness: permanent first failure does not consume a second room's turn" {
+test "archive fairness: permanent first failure does not consume a second room's turn" (w : World) {
+  station_sys::set_world(w)
   let base = cs_scratch("ordered-failure")
   let data = station_sys::realpath(base).unwrap_or(base)
   let db = wt_setup_db(data)
@@ -34,8 +35,8 @@ test "archive fairness: permanent first failure does not consume a second room's
   let order : Array[String] = []
   let mut scans = 0
   db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
-    if sql.contains("SELECT key,workspace,cwd FROM sessions") {
-      debug_assert(rows == 1, "one other room")
+    if sql == SESSION_PATHS_PAGE {
+      debug_assert(rows == 2, "own room and one other")
       scans += 1
     }
   }))
@@ -66,7 +67,7 @@ test "archive fairness: permanent first failure does not consume a second room's
     debug_assert(!owner.rooms.has_active_leases() && read(good + "/work") == payload, "released after error")
     debug_assert(page() is More && order[2 * round + 1] == "later", "other room processed next")
     debug_assert(!owner.rooms.has_active_leases() && station_sys::lstat_raw_err(good + "/work") is Err(-2), "removed and released")
-    debug_assert(page() is Done(None) && order.length() == 2 * round + 2 && scans == order.length(), "one check per attempt")
+    debug_assert(page() is Done(None) && order.length() == 2 * round + 2 && scans == 1, "one path scan across both rounds")
     debug_assert(read(bad + "/work") == "retained" && read(bad + "/uploads/keep") == "failed" && read(good + "/uploads/keep") == "later", "other contents intact")
   }
   db.set_query_observer(None)

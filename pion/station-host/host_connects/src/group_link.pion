@@ -174,7 +174,7 @@ pub fn GroupLink::connect(
     Err(e) => return GroupConnectOutcome::Unreached("bind failed: " + e)
   }
   match conn_slot {
-    Some(mu) => { let a = mu.lock(); a[1] = eid; mu.unlock() }
+    Some(mu) => { mu.with_lock(fn(a) { a[1] = eid }) }
     None => ()
   }
   if token_cancelled(cancel) || token_cancelled(stop) {
@@ -200,7 +200,7 @@ pub fn GroupLink::connect(
   }
   if conn_id < 0L { return GroupConnectOutcome::Unreached("iroh.connect returned no conn id") }
   match conn_slot {
-    Some(mu) => { let a = mu.lock(); a[0] = conn_id; mu.unlock() }
+    Some(mu) => { mu.with_lock(fn(a) { a[0] = conn_id }) }
     None => ()
   }
   if token_cancelled(cancel) || token_cancelled(stop) {
@@ -471,7 +471,7 @@ fn upload_file_nofollow(link : GroupLink, space : String, file : GroupOutFile, d
   }
   if size > GROUP_FILE_MOST {
     let _ = hc_fs_close_root(root_fd)
-    return Err(file.name + " exceeds 512 MiB limit")
+    return Err(file.name + " is " + size.to_string() + " bytes, more than the anchor takes (" + GROUP_FILE_MOST.to_string() + ")")
   }
   let head_len = if size < 262144L { size.to_int() } else { 262144 }
   let sides = match read_file_nofollow_range(root_fd, file.rel_path, 0L, head_len) {
@@ -523,7 +523,7 @@ fn upload_file_nofollow(link : GroupLink, space : String, file : GroupOutFile, d
     // Legacy anchor fallback: whole upload capped at 32 MiB (surface.ts:846).
     if size > GROUP_WHOLE_MOST {
       let _ = hc_fs_close_root(root_fd)
-      return Err(file.name + " exceeds 32 MiB whole-upload limit for this anchor")
+      return Err(file.name + " is " + size.to_string() + " bytes, more than this anchor takes (" + GROUP_WHOLE_MOST.to_string() + "): it takes larger files once it is updated")
     }
     let whole_res = read_file_nofollow_range(root_fd, file.rel_path, 0L, size.to_int())
     let _ = hc_fs_close_root(root_fd)

@@ -13,7 +13,8 @@ import "station_jobs"
 import "station_ops"
 import "station_sys"
 
-test "remote-username-resilience parity: cc_send_one routes remote connect through userOf + remote_connect_post with job.stop cancel" {
+test "remote-username-resilience parity: cc_send_one routes remote connect through userOf + remote_connect_post with job.stop cancel" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("remote-cc-dispatch")
   let connect_id = "feishu1@st-origin"
   let described = base_codec::json_obj([
@@ -195,7 +196,8 @@ test "remote-username-resilience parity: cc_send_one routes remote connect throu
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "remote-username-resilience parity: production WaitPool remote_meta_warm_inbound + session_person + miss TTL + HUB_PEER + merge_host_pressure" {
+test "remote-username-resilience parity: production WaitPool ask_starter_email + session_person + miss TTL + HUB_PEER + merge_host_pressure" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("remote-meta-warm-inbound")
   let connect_id = "sl1@st-origin"
   let described = base_codec::json_obj([
@@ -214,9 +216,9 @@ test "remote-username-resilience parity: production WaitPool remote_meta_warm_in
   remote_meta_bind_runtime(dir, pool, Some(plane))
 
   // Inbound remote message warms `userEmail` off-actor on WaitPool (no unused channelName RPC).
-  remote_meta_warm_inbound(stop, dir, "ws1", connect_id, "U_LIN", box)
+  let _ = ask_starter_email(stop, dir, "ws1", connect_id, "slack", "U_LIN", box, host_shim::wall_ms())
   // Duplicate inbound call while inflight is deduplicated (0 extra jobs).
-  remote_meta_warm_inbound(stop, dir, "ws1", connect_id, "U_LIN", box)
+  let _ = ask_starter_email(stop, dir, "ws1", connect_id, "slack", "U_LIN", box, host_shim::wall_ms())
 
   let j1 = match pool.queue.try_recv() { Ok(Some(Job::RemoteMetaLookup(j))) => j; _ => panic("expected userEmail job 1") }
   debug_assert(pool.queue.try_recv().is_err(), "deduplicated inflight enqueues exactly 1 userEmail job")
@@ -228,16 +230,16 @@ test "remote-username-resilience parity: production WaitPool remote_meta_warm_in
   debug_assert(box.try_recv().is_err(), "background userEmail warmup does not emit spurious Notified")
 
   // Phase 1b: Ok(null) -> cached for STARTER_EMAIL_MISS_TTL_MS so repeated inbound messages enqueue 0 jobs!
-  remote_meta_warm_inbound(stop, dir, "ws1", connect_id, "U_NOEMAIL", box)
+  let _ = ask_starter_email(stop, dir, "ws1", connect_id, "slack", "U_NOEMAIL", box, host_shim::wall_ms())
   let j_null = match pool.queue.try_recv() { Ok(Some(Job::RemoteMetaLookup(j))) => j; _ => panic("expected U_NOEMAIL job") }
   run_remote_meta_lookup_job_with(j_null, fn(_st : String, _req : base_codec::Json) -> Result[base_codec::Json, String] {
     Ok(base_codec::json_obj([("result", base_codec::json_null())]))
   })
-  remote_meta_warm_inbound(stop, dir, "ws1", connect_id, "U_NOEMAIL", box)
+  let _ = ask_starter_email(stop, dir, "ws1", connect_id, "slack", "U_NOEMAIL", box, host_shim::wall_ms())
   debug_assert(pool.queue.try_recv().is_err(), "Ok(null) userEmail suppresses re-lookup within STARTER_EMAIL_MISS_TTL_MS")
 
   // Phase 2: Peer recovers for U_LIN -> next inbound warm enqueues again and populates REMOTE_META_CACHES.
-  remote_meta_warm_inbound(stop, dir, "ws1", connect_id, "U_LIN", box)
+  let _ = ask_starter_email(stop, dir, "ws1", connect_id, "slack", "U_LIN", box, host_shim::wall_ms())
   let j2 = match pool.queue.try_recv() { Ok(Some(Job::RemoteMetaLookup(j))) => j; _ => panic("expected recovery userEmail job") }
   run_remote_meta_lookup_job_with(j2, fn(_st : String, _req : base_codec::Json) -> Result[base_codec::Json, String] {
     Ok(base_codec::json_obj([("result", base_codec::json_str("Lin@Example.com"))]))
@@ -252,7 +254,7 @@ test "remote-username-resilience parity: production WaitPool remote_meta_warm_in
   debug_assert(session_person(db, row) == "lin@example.com", "session_person resolves cached remote userEmail: " + session_person(db, row))
 
   // Subsequent warm on cached key enqueues 0 jobs.
-  remote_meta_warm_inbound(stop, dir, "ws1", connect_id, "U_LIN", box)
+  let _ = ask_starter_email(stop, dir, "ws1", connect_id, "slack", "U_LIN", box, host_shim::wall_ms())
   debug_assert(pool.queue.try_recv().is_err(), "cached key enqueues 0 jobs")
 
   // P2-3: HUB_PEER connect wire ID resolution (`connectId` when moved to hub, else `known_id`).
@@ -301,7 +303,8 @@ fn wait_proc_reaped(pid : Int, timeout_ms : Int64, on_sys : (Int64, station_sys:
   saw_exit && station_sys::proc_kill(pid, 0, false) != 0
 }
 
-test "memory-watch parity: stop_job_under_pressure kills real local and remote sleep child processes and CcSendJob::run records cancel" {
+test "memory-watch parity: stop_job_under_pressure kills real local and remote sleep child processes and CcSendJob::run records cancel" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("stop-job-real-sleep")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic("open db: " + e.message) }
   let db = store.db

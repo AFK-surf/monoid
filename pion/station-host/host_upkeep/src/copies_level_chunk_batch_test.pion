@@ -1,0 +1,210 @@
+// A level asks the real export for chunks `CHUNK_SOURCE_BATCH` at a time (places.ts `level`), attachments a transcript
+// also names among them whether the place keeps transcripts or not, so its bounded chunk cache never holds more than its
+// budget while every chunk goes; the partial head goes before the first transcript, and a chunk the cache evicted after
+// naming it is asked for again.
+
+import "base_codec"
+import "builders_replica"
+import "crypto"
+import "host_mesh"
+import "host_native"
+import "js_json"
+import "station_replica"
+import "station_sys"
+import "host_shim"
+
+fn clb_make(root : String, files_n : Int) -> (String, String, Array[String]) {
+  let sub = root + "/src"
+  debug_assert(station_sys::mkdir_p(sub), "mkdir src")
+  let db_path = sub + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let _ = rw3_insert_chat(db, sub, "chat:a", Some(RW3_HOME), 1)
+  let dir = sub + "/homes/p1/agy/.gemini/antigravity-cli/brain/cid-cache"
+  debug_assert(station_sys::mkdir_p(dir), "mkdir brain")
+  let files : Array[String] = []
+  for i in 0..<files_n {
+    let f = dir + "/t" + i.to_string() + ".md"
+    debug_assert(station_sys::write_file_mode(f, rcc_noise(i + 1, 3000).to_bytes()), "write " + f)
+    files.push(f)
+  }
+  debug_assert(db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('chat:a','cid-cache','p1',1,'agy')", []).is_ok(), "ins rs")
+  db.close()
+  (sub, db_path, files)
+}
+
+struct ClbRun {
+  asks : Array[Int]
+  peak : Int
+  budget : Int
+  evicted : Bool
+  seen : Array[String]
+  chunks : Array[String]
+  keeper : String
+  missing : Int
+}
+
+// Exports some 21 chunks with a cache of about ten, then levels a keeper with the first `attached_n` chunks as the
+// chat's attachments too, the cache letting the chunk `evict_at` go once after naming it.
+fn clb_run(tag : String, attached_n : Int, include : Bool, evict_at : Int) -> ClbRun {
+  let (_parent, root) = rw3_tmp(tag)
+  let data = root + "/data"
+  debug_assert(station_sys::mkdir_p(data), "mkdir data")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let (sub, db_path, files) = clb_make(root, 7)
+  let rep = sub + "/rep"
+  // (about ten chunks fit: each 1024-byte chunk stores some 520 bytes)
+  let budget = 5600.0
+  let exp = rcc_exporter(sub, db_path, budget, fn() -> Double { 1700000000000.0 })
+  let _ = rw7_drain_bounded(exp, rcc_told())
+  let chunks = rcc_chunks(rep, files)
+  debug_assert(chunks.length() >= 2 * CHUNK_SOURCE_BATCH, "enough chunks to need batches, got " + chunks.length().to_string())
+  debug_assert(rcc_dir_bytes(rep + "/chunks") <= budget.to_int(), "exported within the budget")
+
+  let attached : Map[String, Int64] = Map::new()
+  for i in 0..<attached_n { attached.set(chunks[i], 1L) }
+  let tf : Map[String, Int64] = Map::new()
+  for c in chunks { tf.set(c, 1L) }
+  let head = station_replica::Head::{ ..test_head(2L, [], attached), transcript_files: Some(tf) }
+
+  let asks : Array[Int] = []
+  let mut peak = 0
+  let evict_once = chunks[evict_at]
+  let mut evicted = false
+  let sources = fn(hs : Array[String]) -> Result[Map[String, String], String] {
+    asks.push(hs.length())
+    let srcs = rw7_ask_sources(exp, hs)
+    let bytes = rcc_dir_bytes(rep + "/chunks")
+    if bytes > peak { peak = bytes }
+    let out : Map[String, String] = Map::new()
+    for h in hs {
+      match rcc_source(srcs, h) { Some(p) => out.set(h, p); None => () }
+    }
+    // (the cache lets one go after naming it, before it is read)
+    if hs.length() > 1 && !evicted && hs.contains(evict_once) {
+      evicted = true
+      match out.get(evict_once) { Some(p) => debug_assert(upkeep_remove_file(p.as_cstr()) == 1, "evict"); None => panic("not named") }
+    }
+    Ok(out)
+  }
+
+  let keeper = data + "/keeper"
+  let roots : Map[String, String] = Map::new()
+  roots.set(OTHER, kept_root(keeper))
+  let online : Map[String, Bool] = Map::new()
+  online.set(OTHER, true)
+  let inner = rsc_mesh_ask(roots, online, [0])
+  let seen : Array[String] = []
+  let ask = fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    if jstr(r, "method") == "replica.put" {
+      let partial = jstr(r, "kind") == "head" && (match b { Some(x) => jtrue(json_of(x.to_string()), "partial"); None => false })
+      let name = jstr(r, "name")
+      seen.push(if partial { "partial" } else if jstr(r, "kind") == "file" { if attached.contains(name) { "attachment" } else { "transcript" } } else { jstr(r, "kind") })
+    }
+    inner("w1", OTHER, r, b)
+  }
+  let missing = match level_place_with(
+    data, "w1", head, None, sources, fn(_ : Known, _ : Int) -> Unit { () }, ask,
+    fn(h : station_replica::Head) -> Result[Option[Map[String, Int64]], String] { Ok(h.transcript_files) },
+    include_transcripts=include,
+  ) {
+    Ok(Level(_, missing, _)) => missing
+    Ok(Behind) => panic("behind")
+    Err(e) => panic(e.why)
+  }
+  exp.close()
+  host_native::release_shell()
+  ClbRun::{ asks: asks, peak: peak, budget: budget.to_int(), evicted: evicted, seen: seen, chunks: chunks, keeper: kept_root(keeper), missing: missing }
+}
+
+fn clb_bounded(r : ClbRun) -> Unit {
+  for n in r.asks { debug_assert(n <= CHUNK_SOURCE_BATCH, "asked " + n.to_string() + " chunks at once") }
+  debug_assert(r.peak <= r.budget, "chunks/ held " + r.peak.to_string() + " bytes, past the budget")
+  let mut alone = false
+  for n in r.asks { if n == 1 { alone = true } }
+  debug_assert(r.evicted && alone, "the evicted chunk asked for again alone")
+  debug_assert(r.missing == 0, "nothing missing, got " + r.missing.to_string())
+}
+
+fn clb_holds(r : ClbRun, c : String) -> Bool { is_file_under(r.keeper, "w1/" + ORIGIN + "/files/" + c) }
+
+test "a level with transcripts asks the export's chunk cache a batch at a time, within its budget, and asks again for one evicted" (w : World) {
+  host_shim::set_world(w)
+  let r = clb_run("level-chunk-batch", 3, true, 12)
+  clb_bounded(r)
+  for c in r.chunks { debug_assert(clb_holds(r, c), "keeper holds " + c) }
+  let seen = r.seen
+  let mut first = -1
+  for i in 0..<seen.length() { if first < 0 && seen[i] == "transcript" { first = i } }
+  debug_assert(first > 0, "a transcript sent after the chats: " + seen.join(" "))
+  let mut partials = 0
+  for i in 0..<first { if seen[i] == "partial" { partials += 1 } else { debug_assert(seen[i] == "attachment", "before the transcripts: " + seen[i]) } }
+  debug_assert(partials == 1 && seen[first - 1] == "partial", "one partial head right before the first transcript: " + seen.join(" "))
+  debug_assert(seen[seen.length() - 1] == "head", "the whole head last")
+}
+
+test "a level without transcripts asks for attachments that are chunks too a batch at a time, within the budget, and asks again for one evicted" (w : World) {
+  host_shim::set_world(w)
+  let r = clb_run("level-chunk-batch-keeper", 10, false, 2)
+  clb_bounded(r)
+  for i in 0..<r.chunks.length() {
+    debug_assert(clb_holds(r, r.chunks[i]) == (i < 10), "keeper holds the attachments alone: " + i.to_string())
+  }
+  debug_assert(!r.seen.contains("transcript") && !r.seen.contains("partial"), "no transcript, no partial head: " + r.seen.join(" "))
+}
+
+test "a level asks for local attachments LOCAL_SOURCE_BATCH at a time and sends them all" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, root) = rw3_tmp("level-local-batch")
+  let data = root + "/data"
+  debug_assert(station_sys::mkdir_p(data), "mkdir data")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let src = root + "/src"
+  debug_assert(station_sys::mkdir_p(src), "mkdir src")
+  let by_hash : Map[String, Bytes] = Map::new()
+  let attached : Map[String, Int64] = Map::new()
+  for i in 0..<70 {
+    let b = ("local attachment number " + i.to_string()).to_bytes()
+    by_hash.set(crypto::sha256_hex(b), b)
+    attached.set(crypto::sha256_hex(b), b.length().to_int64())
+  }
+  let head = station_replica::Head::{ ..test_head(2L, [], attached), transcript_files: Some(Map::new()) }
+  let asks : Array[Int] = []
+  let sources = fn(hs : Array[String]) -> Result[Map[String, String], String] {
+    asks.push(hs.length())
+    let out : Map[String, String] = Map::new()
+    for h in hs {
+      let p = src + "/" + h
+      debug_assert(station_sys::write_file_mode(p, by_hash[h]), "write attachment")
+      out.set(h, p)
+    }
+    Ok(out)
+  }
+  let keeper = data + "/keeper"
+  let roots : Map[String, String] = Map::new()
+  roots.set(OTHER, kept_root(keeper))
+  let online : Map[String, Bool] = Map::new()
+  online.set(OTHER, true)
+  let inner = rsc_mesh_ask(roots, online, [0])
+  let ask = fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] { inner("w1", OTHER, r, b) }
+  let missing = match level_place_with(
+    data, "w1", head, None, sources, fn(_ : Known, _ : Int) -> Unit { () }, ask,
+    fn(h : station_replica::Head) -> Result[Option[Map[String, Int64]], String] { Ok(h.transcript_files) },
+    include_transcripts=true,
+  ) {
+    Ok(Level(_, missing, _)) => missing
+    Ok(Behind) => panic("behind")
+    Err(e) => panic(e.why)
+  }
+  host_native::release_shell()
+  debug_assert(missing == 0, "nothing missing, got " + missing.to_string())
+  let mut total = 0
+  for n in asks {
+    debug_assert(n > 0 && n <= LOCAL_SOURCE_BATCH, "asked " + n.to_string() + " attachments at once")
+    total += n
+  }
+  debug_assert(total == 70 && asks.length() == 3 && asks[0] == 32 && asks[1] == 32 && asks[2] == 6,
+    "every attachment asked once in batches of 32, 32, 6")
+  for h in by_hash.keys() {
+    debug_assert(is_file_under(kept_root(keeper), "w1/" + ORIGIN + "/files/" + h), "keeper holds " + h)
+  }
+}

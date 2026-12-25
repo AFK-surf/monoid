@@ -87,10 +87,24 @@ pub fn rig_card_node(v : view::View, core : Option[Core], station : String, card
       fill("web-pages.devices.ask.title", [("device", c.device), ("name", c.name)])
     }
   }
-  vault_pass_card_node(v, fn(k) {
+  // (Comma's look: 拒绝 in its foot beside 允许; the × only where its foot has no buttons, a web page's)
+  let comma = sf::comma_look_now()
+  let top_deny = fn() {
+    can_deny() &&
+    (!comma ||
+      (match core {
+        Some(c) =>
+        match rig_lacks(c, station) {
+          Some((_, false)) => true
+          _ => false
+        }
+        Option::None => true
+    }))
+  }
+  vault_pass_card_node(v, comma_card=comma, fn(k) {
     k.box(fn(what) {
       sf::style_node(what, fn() { sf::ask_what }, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
-      what.padding(.Is((sf::card_pad, 18.0, sf::card_pad, 12.0)), loc="src/sfapp/settings/rig_ask_node.pion@stillfail") |> ignore
+      what.padding(.Is(if comma { (16.0, 16.0, 16.0, 12.0) } else { (sf::card_pad_now(), 18.0, sf::card_pad_now(), 12.0) }), loc="src/sfapp/settings/rig_ask_node.pion@stillfail") |> ignore
       what.box(fn(head) {
         sf::style_node(head, fn() { vault_head_wrap() }, in_row=true, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
         head.box(fn(title_col) {
@@ -104,7 +118,7 @@ pub fn rig_card_node(v : view::View, core : Option[Core], station : String, card
         |> ignore
         match core {
           Some(c) =>
-          ask_top_dismiss_node(head, can_deny, fn() { tr("android-settings.vault.act.deny") }, fn() { pending() == Some(false) }, under, fn() { rig_decide(c, station, card, fn() { ("", 0) }, false) })
+          ask_top_dismiss_node(head, top_deny, fn() { tr("android-settings.vault.act.deny") }, fn() { pending() == Some(false) }, under, fn() { rig_decide(c, station, card, fn() { ("", 0) }, false) }, comma_pad=comma)
           Option::None => ()
         }
       }, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
@@ -121,11 +135,11 @@ pub fn rig_card_node(v : view::View, core : Option[Core], station : String, card
         match (here, core) {
           (true, Some(core)) =>
           answered_in_place_node(p, fn() { collections::opt_map(card().ended, fn(e) { (e.0, [text::span(e.1)]) }) }, fn(a) {
-            ask_tray_node(a, fn(tray) { rig_foot_node(tray, core, station, card, lock) })
+            ask_tray_node(a, words_in=comma, fn(tray) { rig_foot_node(tray, core, station, card, lock, comma=comma) })
           })
           _ =>
-          ask_tray_node(p, fn(tray) {
-            ask_tray_note_node(tray, fn() { card().who.unwrap_or("") }, standalone=fn() { true })
+          ask_tray_node(p, words_in=comma, fn(tray) {
+            ask_tray_note_node(tray, fn() { card().who.unwrap_or("") }, standalone=fn() { true }, words_in=comma)
           })
         }
       }, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
@@ -156,8 +170,10 @@ fn rig_lacks(core : Core, station : String) -> Option[(String, Bool)] {
 /// Its answer tray in `v` (rig_foot's, as nodes), as the card and the core say it now: 允许 (for the time chosen) and
 /// the time's choice (deny lives in the card's top-right `×`); on a device that does not sign as its person, what
 /// first, and the way there in 允许's place. Pressed, the one pressed turns and neither takes a press till the core has
-/// it (vault_pending, its doing).
-fn rig_foot_node(v : view::View, core : Core, station : String, card : () -> RigCard, lock : () -> Unit) -> Unit {
+/// it (vault_pending, its doing). `comma`: Comma's look, as vault_foot_node's: the time at the start, 拒绝 and 允许
+/// together at the end.
+fn rig_foot_node(v : view::View, core : Core, station : String, card : () -> RigCard, lock : () -> Unit, comma? : Bool) -> Unit {
+  let comma = match comma { Some(c) => c, None => false }
   let key = fn() { "rig/" + card().request }
   let lacks = fn() { rig_lacks(core, station) }
   let times = fn() {
@@ -193,7 +209,7 @@ fn rig_foot_node(v : view::View, core : Core, station : String, card : () -> Rig
   }
   v.show(fn() { lacks() is Some(_) }, fn(s) {
     s.width_share(.Is(1.0), loc="src/sfapp/settings/rig_ask_node.pion@stillfail") |> ignore
-    ask_tray_note_node(s, fn() { collections::opt_map(lacks(), fn(l) { l.0 }).unwrap_or("") }, standalone=fn() { first() == 2 })
+    ask_tray_note_node(s, fn() { collections::opt_map(lacks(), fn(l) { l.0 }).unwrap_or("") }, standalone=fn() { first() == 2 }, words_in=comma)
   }, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
   let allow_btn = fn(p : view::View) {
     sf::button_node(p, fn() { tr("android-settings.vault.act.allow") }, fn() { rig_decide(core, station, card, time, true) }, tone=.Primary, busy=fn() { pending() == Some(true) }, disabled=under, card_words=true, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
@@ -203,8 +219,12 @@ fn rig_foot_node(v : view::View, core : Core, station : String, card : () -> Rig
     sf::foot_chooser_node(at, fn() {
       let t = time()
       rig_timeout_short(t.0, t.1)
-    }, fn() { collections::arr_map(times(), fn(t) { (label(t), rig_timeout_words(t.0, t.1)) }) }, fn() { label(time()) }, fn(s) { vault_picked.put(signals::untracked(key), s) }, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
+    }, fn() { collections::arr_map(times(), fn(t) { (label(t), rig_timeout_words(t.0, t.1)) }) }, fn() { label(time()) }, fn(s) { vault_picked.put(signals::untracked(key), s) }, flush=comma, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
     |> ignore
+  }
+  if comma {
+    rig_foot_comma(v, core, station, card, lock, time, under, pending, first, choice)
+    return
   }
   v.show(fn() { first() != 2 }, fn(act) {
     act.width_share(.Is(1.0), loc="src/sfapp/settings/rig_ask_node.pion@stillfail") |> ignore
@@ -242,6 +262,30 @@ fn rig_foot_node(v : view::View, core : Core, station : String, card : () -> Rig
         }, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
         |> ignore
       }
+    }, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
+  }, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
+}
+
+///|
+/// Its answer tray's row in Comma's look (rig_foot_node's, `comma`): the time at the start where it can be allowed, and
+/// at the end 拒绝 then 允许 (or the way to the lock), with the shared action padding and minimum width; none on a web page (its card's ×
+/// the way out).
+fn rig_foot_comma(v : view::View, core : Core, station : String, card : () -> RigCard, lock : () -> Unit, time : () -> (String, Int), under : () -> Bool, pending : () -> Option[Bool], first : () -> Int, choice : (view::View) -> Unit) -> Unit {
+  v.show(fn() { first() != 2 }, fn(act) {
+    act.width_share(.Is(1.0), loc="src/sfapp/settings/rig_ask_node.pion@stillfail") |> ignore
+    act.pick(fn() { first() == 0 }, fn(row, has_choice) {
+      comma_ask_foot(row, if has_choice { Some(choice) } else { Option::None }, fn(g) {
+        sf::button_node(g, fn() { tr("android-settings.vault.act.deny") }, fn() { rig_decide(core, station, card, fn() { ("", 0) }, false) }, tone=.Plain, busy=fn() { pending() == Some(false) }, disabled=under, card_words=false, pad_x=comma_ask_btn_pad_x, min_width=comma_ask_btn_min_w, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
+        |> ignore
+        g.pick(fn() { first() == 0 }, fn(p, allow) {
+          if allow {
+            sf::button_node(p, fn() { tr("android-settings.vault.act.allow") }, fn() { rig_decide(core, station, card, time, true) }, tone=.Primary, busy=fn() { pending() == Some(true) }, disabled=under, card_words=false, pad_x=comma_ask_btn_pad_x, min_width=comma_ask_btn_min_w, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
+            |> ignore
+          } else {
+            sf::button_node(p, fn() { tr("web-pages.security.trustGo") }, lock, tone=.Primary, card_words=false, pad_x=comma_ask_btn_pad_x, min_width=comma_ask_btn_min_w, loc="src/sfapp/settings/rig_ask_node.pion@stillfail") |> ignore
+          }
+        }, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
+      })
     }, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
   }, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
 }

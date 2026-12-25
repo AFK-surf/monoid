@@ -1,0 +1,546 @@
+// Reads at the visible chat boundary, including old database layouts.
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "store"
+import "sync"
+import "views"
+
+fn ba_lower(s : String) -> String {
+  let b = StringBuilder::new()
+  for i in 0..<s.length() { b.write_byte(js_lower(s.code_unit_at(i)).to_byte()) }
+  b.to_string()
+}
+fn ba_word(q : String,word : String) -> Bool {
+  let parts = q.split(word)
+  for i in 1..<parts.length() {
+    let a = parts[i-1]
+    let b = parts[i]
+    if (a == "" || !js_word(a.code_unit_at(a.length()-1))) && (b == "" || !js_word(b.code_unit_at(0))) { return true }
+  }
+  false
+}
+fn ba_table(q : String,table : String) -> Bool {
+  let lower = ba_lower(gs_norm_ws(q))
+  ba_word(lower,"from "+table) || ba_word(lower,"join "+table)
+}
+fn BudgetDb::entry(self : BudgetDb,th : Int,n : Int,msg : base_codec::Json) -> Result[Unit,String] {
+  self.put("INSERT INTO entry(station,thread,n,json) VALUES (?,?,?,?)",[js(BA_ST),ji(th),ji(n),js(encoded(msg))])
+}
+fn ba_messages(v : base_codec::Json,first : Int,last : Int) -> Result[Unit,String] {
+  ba_eq(ba_column(ba_arr(v,"messages"),"seq"),ba_seq(first,last),"message window")
+}
+fn ba_body_reads(d : BudgetDb,wanted : Int,skip_empty : Bool) -> Result[Unit,String] {
+  let trace : Array[base_codec::Json] = []
+  for q in d.log {
+    if q.op == "sql.all" && ba_lower(q.sql).starts_with("select n, json from entry where") && (!skip_empty || q.rows.length() > 0) { trace.push(ji(q.rows.length())) }
+  }
+  ba_eq(jarr(trace),jarr([ji(wanted)]),"entry reads")
+}
+/// a chat reads its requested tail and forgets the row count when its last subscriber leaves
+fn budget_chat_tail(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.shared
+  d.exec("BEGIN")?
+  for n in 1..<301 {
+    let msg = jobj([("station", js(BA_ST)), ("thread", ji(47)), ("n", ji(n)), ("kind", js("message")), ("authorKind", js("person")), ("author", js(BA_EMAIL)), ("ts", js(n.to_string()+".0")), ("at", ji64(BA_NOW+n.to_int64())), ("text", js("Entry "+n.to_string()))])
+    d.entry(47,n,msg)?
+  }
+  d.exec("INSERT INTO thread(station,id,listed,last,json) VALUES ('ws/maple',47,1,300,'{\"id\":47,\"last\":300,\"read\":300,\"unread\":0}'); COMMIT")?
+  d.exec("INSERT INTO chat(station,archived,id,session,thread,json,ord) VALUES ('ws/maple',0,'window-47','window-47',47,'{\"id\":\"window-47\",\"session\":\"window-47\",\"thread\":47}',0)")?
+  d.restart()?
+  let _ = d.call(72,"chat.window",jobj([("station", js(BA_ST)), ("session", js("window-47")), ("rows", ji(30))]))?
+  let v = d.value(71,jobj([("topic", js("chat")), ("station", js(BA_ST)), ("session", js("window-47"))]))?
+  ensure(ba_arr(v,"messages").length() == 30,"session")?
+  d.unsub(71)?
+  let sizes : Array[Int] = []
+  let topic = jobj([("topic", js("chat")), ("station", js(BA_ST)), ("thread", ji(47)), ("compact", jb(true))])
+  for wanted in [30,50] {
+    if wanted == 30 { let _ = d.call(72,"chat.window",jobj([("station", js(BA_ST)), ("thread", ji(47)), ("rows", ji(30))]))? }
+    d.log.clear()
+    let reply = d.value(71,topic)?
+    sizes.push(wire_size(ba_get(reply,"messages")))
+    ba_messages(reply,301-wanted,300)?
+    ba_body_reads(d,wanted,false)?
+    let extra = if wanted == 30 { 20 } else { 50 }
+    d.log.clear()
+    let older = d.call(73,"chat.older",if wanted == 30 { jobj([("station", js(BA_ST)), ("thread", ji(47)), ("rows", ji(20))]) } else { ba_target(47) })?
+    ensure(j_b(ba_get(older,"ok"),"more"),"older")?
+    ba_messages(d.value(74,topic)?,301-wanted-extra,300)?
+    ba_body_reads(d,extra,true)?
+    d.unsub(74)?
+    d.unsub(71)?
+  }
+  ensure(sizes[0]*100 <= sizes[1]*62,"message bytes")?
+  Ok(())
+}
+
+fn ba_child(d : BudgetDb,station : String,archived : Int,row : base_codec::Json) -> Result[Unit,String] {
+  d.put("INSERT INTO chat(station,archived,id,session,thread,title,json,ord) VALUES (?,?,?,?,?,?,?,0)",[js(station),ji(archived),j_get(row,"id"),j_get(row,"session"),j_get(row,"thread"),j_get(row,"title"),js(encoded(row))])
+}
+/// cold chat and sub-chat pages batch moved links and read archived records only for a search
+fn budget_moved_links(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.shared
+  let opened : Array[base_codec::Json] = []
+  for i in 0..<80 { opened.push(jobj([("session", js("child-"+i.to_string())), ("led", jb(true))])) }
+  d.exec("BEGIN")?
+  ba_child(d,BA_ST,0,jobj([("id", js("parent")), ("session", js("parent")), ("thread", ji(4848)), ("title", js("Leader")), ("opened", jarr(opened))]))?
+  let bodies : Map[String,Bool] = Map::new()
+  for i in 0..<80 {
+    let id = j_get(opened[i],"session")
+    let text = if i == 6 { "locate this phrase" } else { "progress" }
+    let row = jobj([("id", id), ("session", id), ("thread", ji(5000+i)), ("title", js("Task "+i.to_string())), ("last", jobj([("seq", ji(1)), ("authorKind", js("agent")), ("author", id), ("text", js(text))])), ("agents", jarr([]))])
+    ba_child(d,if i == 0 { "ws/elm" } else { BA_ST },if i >= 4 { 1 } else { 0 },row)?
+    if i >= 4 { bodies.set(encoded(row),true) }
+  }
+  d.exec("INSERT INTO moved(station,session,there_station) VALUES ('ws/maple','child-0','ws/middle'),('ws/middle','child-0','ws/elm'),('ws/maple','child-1','ws/elm'),('ws/elm','child-1','ws/maple')")?
+  ba_child(d,BA_ST,1,jobj([("id", js("child-2")), ("session", js("duplicate")), ("thread", ji(8999)), ("title", js("Older archived record"))]))?
+  d.exec("COMMIT")?
+  let mut cold = true
+  for id in [75,75,75,76,77] {
+    d.restart()?
+    d.log.clear()
+    let query = if id == 76 { "" } else { "locate" }
+    let topic = if id == 75 { jobj([("topic", js("chat")), ("compact", jb(true))]) } else { jobj([("topic", js("chatSubchats")), ("q", js(query))]) }
+    let v = d.value(id,patch(ba_target(4848),fields(topic)))?
+    let mut archived = 0
+    let mut moves = 0
+    let mut batches = 0
+    let mut children = 0
+    for item in d.log {
+      if item.op != "sql.all" { continue }
+      for row in item.rows { for x in as_arr(row) { if bodies.contains(as_text(x)) { archived += 1 } } }
+      let q = ba_lower(item.sql)
+      if ba_table(q,"moved") { moves += 1 }
+      if q.starts_with("with recursive opened_path") || q.starts_with("select station, session, there_station from moved where station >= ''") { batches += 1 }
+      if q.contains("json_each(?1) as k cross join chat") { children += 1 }
+    }
+    ensure(if id == 77 { archived > 0 } else { archived == 0 },"archived reads")?
+    let rows = ba_arr(v,if id == 75 { "opened" } else { "items" })
+    if id == 77 {
+      ensure(rows.length() == 1 && j_s(rows[0],"session") == "child-6" && j_b(rows[0],"archived"),"search")?
+      continue
+    }
+    ensure(rows.length() == 80,"opened")?
+    if id == 76 { continue }
+    ensure(batches <= 1 && moves < 10 && children <= 2,"batched reads")?
+    if cold { ensure(batches == 1 && children >= 1,"cold batched reads")? }
+    cold = false
+    for i in 0..<80 {
+      let row = by_field(rows,"session",j_get(opened[i],"session"))
+      ensure(j_s(row,"title") == "Task "+i.to_string(),"title")?
+      if i < 2 { ensure(j_s(row,"station") == (if i == 0 { "ws/elm" } else { BA_ST }),"moved")? }
+      if i >= 4 { ensure(j_b(rows[i],"archived"),"archived")? }
+    }
+  }
+  Ok(())
+}
+
+fn ba_anchor(d : BudgetDb,th : Int,last : Int,read : Int) -> Result[Unit,String] {
+  let doc = jobj([("id", ji(th)), ("last", ji(last)), ("read", ji(read)), ("unread", ji(last-read))])
+  d.put("INSERT OR REPLACE INTO thread(station,id,listed,last,read,unread,json) VALUES (?,?,1,?,?,?,?)",[js(BA_ST),ji(th),ji(last),ji(read),ji(last-read),js(encoded(doc))])
+}
+fn ba_place(d : BudgetDb,id : Int,th : Int,seq : Int) -> Result[Unit,String] {
+  let offset = base_codec::json_num(3.5)
+  let _ = d.call(id,"chat.place",jobj([("station", js(BA_ST)), ("thread", ji(th)), ("seq", ji(seq)), ("offset", offset)]))?
+  Ok(())
+}
+fn ba_chat(th : Int) -> base_codec::Json { jobj([("topic", js("chat")), ("station", js(BA_ST)), ("thread", ji(th))]) }
+/// the first unread or saved entry opens with a full page on either side, or a weighted window (`chat.window`) with what
+/// fills its screen from it and a few messages above it
+fn budget_open_anchor(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.shared
+  for n in 1..<121 { d.entry(478,n,jobj([("station", js(BA_ST)), ("thread", ji(478)), ("n", ji(n)), ("kind", js("message")), ("authorKind", js("person")), ("author", js(BA_EMAIL)), ("text", js("entry "+n.to_string()))]))? }
+  for spec in [(100,40,101,51,120,91),(120,40,40,1,89,34),(120,121,0,0,120,0)] {
+    let (read,place,at,first0,last0,weighted_first) = spec
+    ba_anchor(d,478,120,read)?
+    for rows in [30,50] {
+      d.restart()?
+      ba_place(d,70,478,place)?
+      if rows == 30 { let _ = d.call(72,"chat.window",jobj([("station", js(BA_ST)), ("thread", ji(478)), ("rows", ji(30))]))? }
+      let v = d.value(71,ba_chat(478))?
+      ba_eq(j_get(v,"at"),if at == 0 { base_codec::Json::Null } else { ji(at) },"anchor")?
+      ba_eq(j_get(v,"atOffset"),if at == 40 { base_codec::json_num(3.5) } else { base_codec::Json::Null },"offset")?
+      // (weighted at its saved place 40: 30 shown from it, 6 above)
+      let (first,last) = if rows == 30 && weighted_first > 0 { (weighted_first,if at == 40 { 69 } else { last0 }) } else { (first0,last0) }
+      ba_messages(v,if first == 0 { 121-rows } else { first },last)?
+    }
+  }
+  Ok(())
+}
+
+/// unread and saved anchors at the tail follow new entries past the opening page
+fn budget_follow_tail(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.shared
+  for th in [479,480] {
+    let unread = th == 479
+    ba_anchor(d,th,400,if unread { 389 } else { 400 })?
+    d.restart()?
+    for spec in [(2,340,400,1),(3,340,445,401),(5,335,445,0),(6,335,550,446)] {
+      let (id,first,last,from) = spec
+      if from > 0 {
+        let entries : Array[base_codec::Json] = []
+        for n in from..<(last+1) { entries.push(jobj([("thread", ji(th)), ("n", ji(n)), ("kind", js("message")), ("authorKind", js("person")), ("author", js(BA_EMAIL)), ("text", js("Line "+n.to_string()))])) }
+        let _ = d.entries(th,last,entries)?
+      } else { let _ = d.call(4,"chat.older",jobj([("station", js(BA_ST)), ("thread", ji(th)), ("rows", ji(5))]))? }
+      if id == 2 { ba_place(d,1,th,if unread { 42 } else { 390 })? }
+      let v = d.value(id,ba_chat(th))?
+      ensure(j_i(v,"at") == 390 && ba_get(v,"newer") is base_codec::Json::Bool(false),"anchor")?
+      ba_eq(j_get(v,"atOffset"),if unread { base_codec::Json::Null } else { base_codec::json_num(3.5) },"offset")?
+      ba_messages(v,first,last)?
+    }
+  }
+  Ok(())
+}
+
+/// an older page made entirely of edits keeps its boundary for the next page
+fn budget_edits_boundary(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.shared
+  d.restart()?
+  let entries : Array[base_codec::Json] = []
+  let visible : Array[base_codec::Json] = []
+  for n in 1..<151 {
+    let kind = if n > 50 && n <= 100 { "edit" } else { "message" }
+    if kind == "message" { visible.push(ji(n)) }
+    entries.push(jobj([("station", js(BA_ST)), ("thread", ji(481)), ("n", ji(n)), ("kind", js(kind)), ("text", js("Line "+n.to_string()))]))
+  }
+  let _ = d.entries(481,150,entries)?
+  for id in [1,3] {
+    let v = d.value(id,ba_chat(481))?
+    ensure(j_i(ba_arr(v,"messages")[0],"seq") == 101,"edit boundary")?
+    let reply = d.call(id+1,"chat.older",ba_target(481))?
+    ba_eq(ba_get(ba_get(reply,"ok"),"more"),jb(id == 1),"more")?
+  }
+  ba_eq(ba_column(ba_arr(d.value(5,ba_chat(481))?,"messages"),"seq"),jarr(visible),"visible")?
+  Ok(())
+}
+
+fn ba_overview(d : BudgetDb,addr : String,doc : base_codec::Json) -> Result[Unit,String] {
+  d.put("INSERT OR REPLACE INTO station(address,kind,json) VALUES (?,'overview',?)",[js(addr),js(encoded(doc))])
+}
+fn ba_no_full(d : BudgetDb,large : String) -> Result[Unit,String] {
+  for item in d.log { for row in item.rows { for v in as_arr(row) { ensure(!as_text(v).contains(large),item.sql)? } } }
+  Ok(())
+}
+/// a cold chat reads its station part, its own profiles, and only replacement ids on another station
+fn budget_station_parts(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.shared
+  let own = jobj([("id", js("profile-one")), ("name", js("Own account")), ("runtime", js("claude"))])
+  let large = "OVERVIEW-ONLY-"+repeat_str("a",12000)
+  let ignored = jobj([("id", js("unrelated")), ("name", js(large)), ("runtime", js("codex"))])
+  ba_overview(d,BA_ST,jobj([("id", js("maple")), ("profiles", jarr([own, ignored])), ("connects", jarr([])), ("ballast", js(large))]))?
+  ba_overview(d,"ws/elsewhere",jobj([("copies", jobj([("formerly", jarr([js("retired")]))])), ("profiles", jarr([ignored])), ("ballast", js(large))]))?
+  let row = jobj([("id", js("agent-474")), ("thread", ji(474)), ("session", js("agent-474")), ("agents", jarr([jobj([("key", js("agent-474")), ("profile", js("profile-one")), ("runtime", js("claude"))])]))])
+  d.put("INSERT INTO chat(station,archived,id,session,thread,json,ord) VALUES ('ws/maple',0,'agent-474','agent-474',474,?,0)",[js(encoded(row))])?
+  let link = "https://app.still.fail/o/ws/retired/CHAT%2F22"
+  d.entry(474,1,jobj([("n", ji(1)), ("kind", js("message")), ("text", js(link))]))?
+  d.entry(474,2,jobj([("n", ji(2)), ("kind", js("message")), ("authorKind", js("ember")), ("author", js("station")), ("ts", js("t2")), ("text", js("⚠️ 账号认证失败：重新登录")), ("profile", js("profile-one"))]))? // non-ui: search and wire fixture
+  let mut kept = base_codec::Json::Null
+  for i in 0..<3 {
+    if i > 0 {
+      d.exec("DROP TRIGGER station_part_put; DROP TRIGGER station_part_set; CREATE TRIGGER station_part_put AFTER INSERT ON station WHEN new.kind='overview' BEGIN INSERT OR REPLACE INTO station_part(address,part) VALUES(new.address,'{}'); END; CREATE TRIGGER station_part_set AFTER UPDATE OF json ON station WHEN new.kind='overview' BEGIN INSERT OR REPLACE INTO station_part(address,part) VALUES(new.address,'{}'); END; DELETE FROM station_part; INSERT INTO station_part(address,part) SELECT address,'{}' FROM station WHERE kind='overview';")?
+      if i == 1 { d.exec("ALTER TABLE station_part DROP COLUMN chat")? }
+      else { d.exec("UPDATE station_part_profiles SET profiles=NULL WHERE address='ws/maple'")? }
+    }
+    if i < 2 { d.restart(account=true)? }
+    if i == 1 { ba_eq(jarr(d.gs.all("SELECT count(*) FROM station_part WHERE chat IS NULL",[])?),ba_json("[[0]]"),"rebuilt")? }
+    d.log.clear()
+    let v = d.value(83,ba_chat(474))?
+    ensure(j_s(ba_get(ba_arr(v,"agents")[0],"profile"),"name") == "Own account","profile")?
+    let msgs = ba_arr(v,"messages")
+    ensure(j_s(msgs[0],"text") == link && j_s(ba_get(msgs[1],"notice"),"words").contains("Own account"),"notice")?
+    let dest = d.call(84,"link.parse",jobj([("url", js(link))]))?
+    ensure(j_s(ba_get(dest,"ok"),"station") == "elsewhere","link")?
+    ba_no_full(d,large)?
+    if i == 0 {
+      kept = v
+      let mut reads = 0
+      for item in d.log { if item.op == "sql.all" && item.sql.contains("FROM station_part_profiles") && item.sql.contains("profiles ->") { reads += 1 } }
+      ensure(reads == 1,"profile reads")?
+    } else { ba_eq(v,kept,"older")? }
+    d.unsub(83)?
+  }
+  Ok(())
+}
+
+/// cold chat headers use the overview part even when an older writer left it empty
+fn budget_old_overview(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.fresh()?
+  let ballast = "FULL-OVERVIEW-ONLY-"+repeat_str("a",12000)
+  ba_overview(d,BA_ST,jobj([("id", js("maple")), ("online", jb(true)), ("features", jarr([js("projects")])), ("ballast", js(ballast))]))?
+  for id in [85,86] {
+    if id == 86 { d.exec("DELETE FROM station_part WHERE address='ws/maple'")? }
+    d.log.clear()
+    let v = d.value(id,pc_topic("chats"))?
+    ensure(j_b(v,"projects"),"projects")?
+    ba_no_full(d,ballast)?
+    let mut reads = 0
+    for item in d.log { if item.sql == "SELECT part IS NOT NULL, part FROM station_part WHERE address = ?1" { reads += 1 } }
+    ensure(reads == 1,"header reads")?
+    d.unsub(id)?
+  }
+  Ok(())
+}
+
+fn ba_software() -> base_codec::Json { jobj([("updatable", jb(true)), ("newer", jb(true)), ("channel", js("beta")), ("version", js("1")), ("latest", js("2"))]) }
+fn ba_settings(d : BudgetDb,group : Array[String]) -> Result[Int,String] {
+  d.restart(account=true)?
+  d.log.clear()
+  let mut statements = 0
+  for i in 0..<group.length() {
+    let k = group[i]
+    let topic = match k {
+      "mine" => jobj([("topic", js("connects")), ("mine", jb(true)), ("scope", js("ws"))])
+      "archiving" => jobj([("topic", js("stationPart")), ("station", js(BA_ST)), ("scope", js("ws")), ("part", js(k))])
+      "workspace" | "vaults" => jobj([("topic", js(k)), ("workspace", js("ws"))])
+      "connect" => jobj([("topic", js("connect")), ("id", js("c")), ("station", js(BA_ST)), ("scope", js("ws"))])
+      "usage" => jobj([("topic", js("usage")), ("scope", js("ws")), ("days", ji(7))])
+      _ => pc_topic(k)
+    }
+    let v = d.value(90+i,topic)?
+    if k == "stationUpdates" { ensure(j_i(v,"offered") == 1,k)? }
+    statements += d.count.statements
+  }
+  for item in d.log { if item.op == "sql.all" { ensure(!ba_table(item.sql,"part"),item.sql)? } }
+  Ok(statements)
+}
+/// settings pages answer without whole overviews and keep their SQL counts at five times the logs
+fn budget_settings_reads(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.fresh()?
+  let large = "only in whole overview"
+  let overview = jobj([("id", js("maple")), ("name", js("Maple")), ("online", jb(true)), ("ballast", js(large)), ("software", ba_software()), ("profiles", jarr([jobj([("id", js("p")), ("name", js("Profile")), ("runtime", js("claude"))])])), ("connects", jarr([jobj([("id", js("c")), ("kind", js("slack"))])])), ("automaticDecisions", jobj([("settings", jobj([]))])), ("archiving", jobj([]))])
+  d.exec("INSERT INTO workspace(id,json) VALUES ('ws','{\"id\":\"ws\",\"name\":\"Example\",\"role\":\"owner\",\"stations\":[{\"id\":\"maple\",\"name\":\"Maple\"}]}')")?
+  ba_overview(d,BA_ST,overview)?
+  let groups = [["workspace","stations","connects","vaults","profiles"],["stations","connects"],["mine"],["connect"],["stations"],["profiles"],["vaults"],["settings","archiving"],["archive"],["stationUpdates"],["usage"]]
+  let _ = ba_settings(d,groups[0])?
+  let one : Array[Int] = []
+  for span in [(0,12),(12,60)] {
+    d.exec("BEGIN")?
+    for id in span.0..<span.1 {
+      d.put("INSERT INTO thread(station,id,listed,last,json) VALUES (?, ?,1,4,?)",[js(BA_ST),ji(id),js(encoded(jobj([("id", ji(id)), ("last", ji(4))])))])?
+      for n in 1..<5 { d.entry(id,n,jobj([("n", ji(n)), ("kind", js("message")), ("text", js("line"))]))? }
+    }
+    d.exec("COMMIT")?
+    for i in 0..<groups.length() {
+      let count = ba_settings(d,groups[i])?
+      ba_no_full(d,large)?
+      if span.0 == 0 { one.push(count) } else { ensure_eq_int(count,one[i],groups[i][0])? }
+    }
+  }
+  Ok(())
+}
+
+/// station updates keep dismissed releases on current and older projection schemas
+fn budget_dismissed_releases(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.fresh()?
+  d.exec("INSERT OR REPLACE INTO workspace(id,json) VALUES ('ws','{\"id\":\"ws\",\"role\":\"owner\",\"stations\":[{\"id\":\"maple\"}]}')")?
+  let software = ba_software()
+  let dismissed = jobj([("software", software), ("dismissedUpdate", js("beta:2"))])
+  let mut id = 0
+  for old in [false,true] {
+    if old { d.exec("ALTER TABLE station_part RENAME COLUMN software TO old_software")? }
+    for data in [jobj([("software", software)]),dismissed,jobj([("overview", dismissed)])] {
+      ba_overview(d,BA_ST,patch(jobj([("id", js("maple")), ("online", jb(true))]),fields(data)))?
+      let v = d.value(id+1,pc_topic("stationUpdates"))?
+      ba_eq(ba_get(v,"offered"),ji(if id%3 == 0 { 1 } else { 0 }),"dismissal")?
+      id += 1
+    }
+  }
+  Ok(())
+}
+
+fn ba_listed(gs : gate_session::GateSql) -> Result[base_codec::Json,String] {
+  let rt = effect::Runtime::live(fn() -> Int64 { 1796990400000L })
+  let db = match store::open_account_db(gate_shell(rt,gs),"real",slack_read=Some(sync::slack_read_item)) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => return Err(e.message)
+  }
+  let core = sync::ClientCore::new("ws","ws/st",rt,db,noop_transport(),fn() -> Unit {})
+  let brief = views::StationBrief::{address:"ws/st", id:"st",name:"Device",emoji:None,icon:None,online:true,updating:false, late: false,offline_text:None,reconnecting_text:None,running:0}
+  let res = views::project_chats(db,"ws",[brief],1L,core.rows_memo,core.viewer_marks,lang="en")
+  core.rows_memo.flush_listed(db)
+  core.stop()
+  db.close()
+  match res { sql::SqlResult::Ok(v) => Ok(v); sql::SqlResult::Err(e) => Err(e.message) }
+}
+/// a cold list rebuilds its rows when an older writer removed the table or its triggers
+fn budget_rebuild_list(g : Budgets, world : World) -> Result[Unit, String] {
+  let gs = gate_session::GateSql::open(g.dir+"/rows")?
+  let _ = ba_init(gs)?
+  gs.exec("INSERT INTO chat(station,id,archived,ord,last_active,mine,made,title,json) VALUES ('ws/st','7',0,1,5,1,3,'Original','{\"id\":\"7\",\"thread\":7,\"title\":\"Original\"}')")?
+  ba_eq(ba_column(ba_items(ba_listed(gs)?),"title"),jarr([js("Original")]),"original")?
+  for missing in [true,false] {
+    gs.exec("DROP TRIGGER chat_row_put; DROP TRIGGER chat_row_set; DROP TRIGGER chat_row_drop")?
+    if missing { gs.exec("DROP TABLE chat_row")? }
+    let title = js(if missing { "After missing table" } else { "After missing triggers" })
+    let _ = gs.run("UPDATE chat SET json=json_set(json,'$.title',?),title=?,made=-made",[title,title])?
+    if !missing { ensure(as_text(as_arr(gs.all("SELECT sent FROM chat_row",[])?[0])[0]).contains("After missing table"),"stale row")? }
+    let _ = ba_init(gs)?
+    ensure(gs.all("SELECT id FROM chat_row",[])?.length() == 0,"rows dropped")?
+    let rebuilt = ba_listed(gs)?
+    ba_eq(ba_column(ba_items(rebuilt),"title"),jarr([title]),"rebuilt")?
+    ba_eq(jarr(gs.all("SELECT id FROM chat_row",[])?),ba_json("[[\"7\"]]"),"row id")?
+    let (_,c) = ba_init(gs)?
+    ensure(c.writes == 0,"warm writes")?
+    ba_eq(ba_listed(gs)?,rebuilt,"warm list")?
+  }
+  gs.close()
+  Ok(())
+}
+
+/// opening after legacy writes derives only their rows and keeps the next open read-only
+fn budget_legacy_rows(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.fresh()?
+  let put = "INSERT INTO chat(station,id,archived,ord,last_active,mine,made,json) VALUES('ws/st',?,?,1,5,1,?,?)"
+  d.put(put,[js("unaffected"),ji(0),ji(-8),js(encoded(jobj([("title", js("Current"))])))])?
+  d.exec("UPDATE chat SET title='Current',hidden=0,archived_mark=0,watched=0,waiting=0 WHERE id='unaffected'")?
+  d.put(put,[js("new"),ji(0),base_codec::Json::Null,js(encoded(jobj([("title", js("New")), ("tags", jarr([js("current")])), ("agents", jarr([jobj([("key", js("agent")), ("process", js("running")), ("watch", jobj([("names", jarr([js("CI")]))]))])]))])))])?
+  d.put(put,[js("hidden"),ji(0),ji(1),js(encoded(jobj([("title", js("Hidden")), ("hidden", jb(true))])))])?
+  d.put(put,[js("archived"),ji(1),base_codec::Json::Null,js(encoded(jobj([("title", js("Old")), ("archived", jobj([("at", ji(9)), ("by", js("manual"))]))])))])?
+  d.exec("DROP INDEX chat_unmade; CREATE INDEX chat_unmade ON chat (made) WHERE made IS NULL OR made NOT IN (1, -1)")?
+  ba_eq(jarr(d.gs.all("SELECT count(*) FROM chat WHERE made IS NULL OR made NOT IN (8, -8)",[])?),ba_json("[[3]]"),"unmade")?
+  d.log.clear()
+  let h = match store::open_account_db(ba_shell(d.rt,d.gs,d.log),"real",slack_read=Some(sync::slack_read_item)) { sql::SqlResult::Ok(h) => h; sql::SqlResult::Err(e) => return Err(e.message) }
+  h.db.close()
+  let mut repaired = 0
+  for item in d.log {
+    if item.sql.contains("SELECT rowid,") && item.sql.contains("json_extract(json, '$.agents')") {
+      for row in item.rows {
+        let r = as_arr(row)
+        if r.length() == 2 || (!protocol::json_equal(r[4],ji(8)) && !protocol::json_equal(r[4],ji(-8))) { repaired += 1 }
+      }
+    }
+  }
+  ensure_eq_int(repaired,3,"repaired")?
+  ba_eq(jarr(d.gs.all("SELECT id,made,title,hidden,archived_mark,state,watched,waiting FROM chat ORDER BY id",[])?),ba_json("[[\"archived\",8,\"Old\",0,1,null,0,0],[\"hidden\",8,\"Hidden\",1,0,null,0,0],[\"new\",8,\"New\",0,0,\"run\",1,0],[\"unaffected\",-8,\"Current\",0,0,null,0,0]]"),"chat")?
+  ba_eq(jarr(d.gs.all("SELECT session,id FROM chat_agent",[])?),ba_json("[[\"agent\",\"new\"]]"),"agent")?
+  ba_eq(jarr(d.gs.all("SELECT tag,state,watched FROM chat_tag",[])?),ba_json("[[\"current\",\"run\",1]]"),"tag")?
+  let (rt,db) = gate_account_db(d.gs,"real")?
+  let core = sync::ClientCore::new("ws","ws/st",rt,db,noop_transport(),fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-parity")
+  core.maint_open()
+  let _ = core.maint_run()
+  let _ = core.maint_take_told()
+  db.close()
+  let plan = d.gs.plan("SELECT 1 FROM chat WHERE made IS NULL LIMIT 1",[])?
+  ensure(plan[0].contains("COVERING INDEX chat_unmade"),"unmade index")?
+  let (_,c) = ba_init(d.gs)?
+  ensure(c.writes == 0 && c.transactions == 0,"next open")?
+  Ok(())
+}
+
+fn ba_actor(key : String,process : String) -> base_codec::Json {
+  jobj([("key", js(key)), ("process", js(process)), ("runtime", js("claude")), ("connect", js("c1")), ("profile", js("p1")), ("model", js("opus")), ("effort", base_codec::Json::Null), ("pending", ji(0)), ("lastTurn", base_codec::Json::Null)])
+}
+fn ba_draw_session(d : BudgetDb,turns : Int) -> Result[Unit,String] {
+  let v = jobj([("session", jobj([("key", js("draw-agent")), ("workspace", js("/w")), ("turns", ji(turns)), ("lastActiveAt", ji64(BA_NOW+turns.to_int64()))])), ("threads", jarr([])), ("turns", jarr([]))])
+  d.begin("session")
+  let saved = store::session_detail_put(d.db,BA_ST,"draw-agent",v)
+  d.finish()
+  ensure(saved,"session saved")
+}
+fn ba_shown(v : base_codec::Json) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for m in ba_arr(v,"messages") {
+    let files : Array[base_codec::Json] = []
+    for f in get_arr(m,"attachments") { files.push(jarr([j_get(f,"owner"),jb(j_b(f,"held"))])) }
+    let links : Array[base_codec::Json] = []
+    for c in get_arr(m,"chats") { links.push(jarr([j_get(c,"title"),j_get(c,"thread"),jb(j_b(c,"archived"))])) }
+    out.push(jarr([j_get(m,"seq"),jarr(files),jarr(links)]))
+  }
+  jarr(out)
+}
+fn ba_draw_reads(d : BudgetDb,first : Bool) -> Result[Unit,String] {
+  let mut kept = 0
+  let mut formerly = 0
+  let mut linked = 0
+  let mut opened = 0
+  for item in d.log {
+    if item.op != "sql.all" { continue }
+    if ba_word(item.sql,"file_kept") { kept += 1 }
+    if ba_word(item.sql,"p.formerly") { formerly += 1 }
+    if ba_table(item.sql,"chat") {
+      let args = encoded(jarr(item.params))
+      if args.contains("linked-draw-") { linked += 1 }
+      if args.contains("opened-draw-") { opened += 1 }
+    }
+  }
+  ensure(if first { linked == 2 && opened > 0 && kept > 0 && formerly > 0 } else { linked+opened+kept+formerly == 0 },"file and chat reads")
+}
+/// twenty live chat draws reuse file presence and linked and opened chats, including misses
+fn budget_live_draws(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.shared
+  d.restart(account=true)?
+  let children : Array[base_codec::Json] = []
+  let links : Array[base_codec::Json] = []
+  let opened : Array[base_codec::Json] = []
+  let ids : Array[String] = []
+  for i in 0..<10 {
+    let key = "opened-draw-"+i.to_string()
+    let id = js(key)
+    let process = if i%2 == 1 { "cold" } else { "running" }
+    children.push(jobj([("id", id), ("thread", ji(7220+i)), ("session", id), ("title", id), ("agents", jarr([ba_actor("o"+i.to_string(),process)]))]))
+    opened.push(jobj([("session", id)]))
+    ids.push(key)
+    let link = js("linked-draw-"+i.to_string())
+    let row = jobj([("id", link), ("thread", ji(7201+i)), ("session", link), ("title", js("Linked "+i.to_string())), ("agents", jarr([]))])
+    if i == 9 { put_field(row,"archived",jobj([("at", ji64(BA_NOW))])) }
+    links.push(row)
+  }
+  let key = js("draw-agent")
+  let parent = jobj([("id", key), ("thread", ji(7200)), ("session", key), ("title", key), ("agents", jarr([jobj([("key", key)])])), ("opened", jarr(opened))])
+  d.put("INSERT INTO thread(station,id,listed,last,json) VALUES (?,7200,1,31,?)",[js(BA_ST),js(encoded(jobj([("id", ji(7200)), ("last", ji(31)), ("sessions", jarr([jobj([("session", key)])])), ("title", js("Draw"))])))])?
+  for rows in [[parent],links,children] {
+    for r in rows {
+      let arch = ji(if has(r,"archived") { 1 } else { 0 })
+      d.put("INSERT INTO chat(station,archived,archived_mark,id,session,thread,title,json,ord) VALUES (?,?,?,?,?,?,?,?,0)",[js(BA_ST),arch,arch,j_get(r,"id"),j_get(r,"session"),j_get(r,"thread"),j_get(r,"title"),js(encoded(r))])?
+    }
+  }
+  for i in 0..<31 {
+    let text = if i >= 20 && i < 30 { "See https://app.still.fail/chats/"+j_s(links[i-20],"id") } else { "Update" }
+    let entry = jobj([("thread", ji(7200)), ("n", ji(i+1)), ("kind", js("message")), ("ts", js((i+1).to_string()+".0")), ("at", ji64(BA_NOW+i.to_int64())), ("authorKind", js("agent")), ("author", key), ("text", js(text))])
+    if i < 20 {
+      let name = "draw-"+i.to_string()+".png"
+      let path = (if i == 0 { "C:\\w\\" } else { "/w/" })+name
+      put_field(entry,"attachments",jarr([jobj([("name", js(name)), ("path", js(path)), ("size", ji(10))])]))
+    }
+    d.entry(7200,i+1,entry)?
+  }
+  for i in 0..<19 {
+    d.begin("preview")
+    d.core.keep_file(BA_ST,"draw-agent","draw-"+i.to_string()+".png","thumb","image/png","AAAA")
+    d.finish()
+  }
+  ba_draw_session(d,0)?
+  d.log.clear()
+  let topic = ba_chat(7200)
+  let first = d.value(701,topic)?
+  let original = ba_shown(first)
+  for i in 0..<20 { ba_eq(as_arr(as_arr(original)[i])[1],jarr([jarr([key,jb(i<19)])]),"preview")? }
+  for i in 0..<10 { ba_eq(as_arr(as_arr(original)[20+i])[2],jarr([jarr([j_get(links[i],"title"),ji(7201+i),jb(i==9)])]),"link")? }
+  let actual : Array[String] = []
+  for r in ba_arr(first,"opened") { actual.push(j_s(r,"session")) }
+  ba_same_keys(actual,ids,"opened")?
+  ba_draw_reads(d,true)?
+  d.log.clear()
+  for i in 1..<21 {
+    ba_draw_session(d,i)?
+    let v = d.value(701+i,topic)?
+    ba_eq(ba_shown(v),original,"draw")?
+    ba_eq(ba_get(v,"opened"),ba_get(first,"opened"),"opened")?
+  }
+  ba_draw_reads(d,false)?
+  d.core.keep_file(BA_ST,"draw-agent","draw-19.png","poster","image/png","AAAA")
+  let _ = d.db.flush_soon()
+  let _ = d.snapshot([patch(links[0],[("title",js("Renamed"))]),patch(children[1],[("agents",jarr([ba_actor("o1","running")]))])])?
+  let changed = d.value(722,topic)?
+  let shown = as_arr(ba_shown(changed))
+  ba_eq(as_arr(shown[19])[1],jarr([jarr([key,jb(true)])]),"poster")?
+  ba_eq(as_arr(shown[20])[2],ba_json("[[\"Renamed\",7201,false]]"),"renamed")?
+  ensure(j_s(by_field(ba_arr(changed,"opened"),"session",j_get(children[1],"id")),"mark") == "run","running")?
+  d.restart(account=true)?
+  let cold = d.value(723,topic)?
+  ba_eq(ba_shown(cold),ba_shown(changed),"cold")?
+  ba_eq(ba_get(cold,"opened"),ba_get(changed,"opened"),"cold opened")?
+  Ok(())
+}

@@ -1,0 +1,114 @@
+import "collections"
+import "sf"
+import "sfbase"
+import "signals"
+import "view"
+
+///|
+test "Chat rows keep their bindings asleep across working updates" {
+  // The taller windows keep at least 15 messages on screen with the same row geometry.
+  for screen in [(351.0, 805.0, 2, 120.0), (1440.0, 900.0, 0, 60.0), (351.0, 1540.0, 2, 120.0), (1440.0, 1760.0, 0, 60.0)] {
+    let (w, h, platform, hz) = screen
+    cp_reset()
+    let src = body_src("chat-working")
+    let working = collections::opt_unwrap(body_read(src)).0.agents[0]
+    let a = sfbase::Agent::{ ..working, key: "runner", status: "running", started: true, wait: Some((1.7e12, None, "Planning")) }
+    let msg = fn(i : Int) {
+      let m = sfbase::message_of(cp_proposal_msg(i))
+      let words = "Line " + i.to_string()
+      let late = i == 19
+      sfbase::Message::{ ..m, text: words, md: Some(body_md(words)), proposal: if late { m.proposal } else { None }, by: sfbase::By::{ ..m.by, name: if late { "Late" } else { "Runner" }, agent: if late { "late" } else { a.key } } }
+    }
+    let rows : Array[sfbase::Message] = []
+    for i in 1..<21 { rows.push(msg(i)) }
+    let initial = sfbase::ChatView::{ ..cp_chat_view(false, []), agents: [a], messages: rows, state: Some(("Planning", "", "Planning")) }
+    let cv = signals::signal(initial)
+    let entries = signals::signal(sfbase::entries_of(initial))
+    let views : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+    let t = body_new(src, w, h, platform, cv, entries, made=fn(k, p) { body_view_holds(views, k, p) })
+    t.set_frame_period(1000.0 / hz)
+    let update = fn(name : String, limit : Int, next : sfbase::ChatView) {
+      t.run_for(1000.0)
+      t.tree_frames_from_now()
+      cv.set(next)
+      if name != "unread" && name != "projects" && name != "hide" { entries.set(sfbase::entries_of(next)) }
+      t.frame()
+      let bindings = hs_sum(t.tree_frames()).3
+      if bindings > limit { panic("\{name} on platform \{platform}: \{bindings} bindings, limit \{limit}") }
+      let visible = body_new_rows(views, 2.0, h)
+      if name == "step" {
+        let count = collections::arr_filter(visible, fn(row) { row.0.starts_with("m:cp") }).length()
+        if count < (if h > 1000.0 { 15 } else { 8 }) || !collections::arr_iter(visible).any(fn(row) { row.0 == "act:runner" }) {
+          panic("expected visible messages and a working agent")
+        }
+      }
+      if name == "append" && !collections::arr_iter(visible).any(fn(row) { row.0 == "m:cp21" }) {
+        panic("new message missed its first frame")
+      }
+      if cp_find_word(t, "创建") is Some(_) { panic("proposal visibility after " + name) }
+      if (t.query(.Link, label="Late") is Some(_)) != (name == "agent") { panic("agent link after " + name) }
+    }
+    update("step", 11, sfbase::ChatView::{ ..initial, agents: [sfbase::Agent::{ ..a, wait: Some((1.7e12, None, "Reading")) }] })
+    update("unread", 4, sfbase::ChatView::{ ..cv.get(), unread: 5.0 })
+    update("state", 8, sfbase::ChatView::{ ..cv.get(), state: Some(("Reading", "", "Reading")) })
+    update("append", 38, sfbase::ChatView::{ ..cv.get(), messages: collections::arr_concat(rows, [msg(21)]) })
+    update("projects", 50, sfbase::ChatView::{ ..cv.get(), folders: true })
+    // Only cp19 names Late. Joining or leaving costs 5 to 7 bindings even in the taller windows.
+    update("agent", 10, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], sfbase::Agent::{ ..a, key: "late", status: "idle" }] })
+    update("removed", 10, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0]] })
+    update("hide", 50, sfbase::ChatView::{ ..cv.get(), folders: false })
+    update("agent", 10, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], sfbase::Agent::{ ..a, key: "late", status: "idle" }] })
+    update("empty", 10, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], sfbase::Agent::{ ..a, key: "", status: "idle" }] })
+    t.run_for(1000.0)
+    let first = msg(22)
+    let joined = sfbase::Agent::{ ..a, key: "new", status: "idle" }
+    let reply = sfbase::Message::{ ..first, by: sfbase::By::{ ..first.by, name: "Newcomer", agent: joined.key } }
+    let next = sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], joined], messages: collections::arr_concat(cv.get().messages, [reply]) }
+    cv.set(next)
+    entries.set(sfbase::entries_of(next))
+    t.frame()
+    if t.query(.Link, label="Newcomer") is None { panic("missing agent link on the first frame of its first message") }
+    t.dispose()
+  }
+  cp_reset()
+}
+
+///|
+test "Chat rows share status only within the same station and session" {
+  cp_reset()
+  let src = body_src("chat-working")
+  let initial = cp_chat_view(false, [cp_proposal_msg(1)])
+  let cv = signals::signal(initial)
+  let views : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+  let t = body_new(src, 390.0, 844.0, 2, cv, signals::signal(sfbase::entries_of(initial)), made=fn(k, p) { body_view_holds(views, k, p) })
+  t.frame()
+  let v = collections::opt_unwrap(collections::ordered_map_get_mapkey(views, "m:cp1"))
+  let here = MessageNodeHere::{ station: body_ref.station, session: body_ref.session, view: fn() { initial }, width: fn() { 390.0 }, tips: sf::TipLayer::new(fn() { Option::None }), stint: fn() { 0 }, jump: Option::None, picture: Option::None }
+  let row = chat_row_view(v, here)
+  let status = fn() { ((row.offline)(), (row.archived)(), (row.moving)()) }
+  let reads = signals::ref_new(0)
+  let w = signals::watch(fn() { reads.v = reads.v + 1 })
+  if w.read(status) != (false, false, false) { panic("initial status") }
+  cv.set(sfbase::ChatView::{ ..initial, unread: 3.0 })
+  t.frame()
+  if w.changed_now() || reads.v != 0 { panic("unread woke status") }
+  cv.set(sfbase::ChatView::{ ..initial, offline: true })
+  if w.read(status) != (true, false, false) { panic("offline") }
+  cv.set(sfbase::ChatView::{ ..initial, archived: true, folders: true, moving: Some(sfbase::ChatMoving::{ can_move: false, can_pause: false, paused: false, stopping: false, to: "other", text: "", held: false, detail: "", progress: None }) })
+  if w.read(status) != (false, true, true) { panic("move") }
+  for other in [MessageNodeHere::{ ..here, station: "other" }, MessageNodeHere::{ ..here, session: "other" }] {
+    let local = chat_row_view(v, other)
+    if (local.moving)() || (local.archived)() { panic("borrowed another chat") }
+  }
+  cv.set(initial)
+  if w.read(status) != (false, false, false) { panic("status did not reset") }
+  let key = sfbase::chat_move_key(body_ref.station, body_ref.session)
+  sfbase::acting.doing.put(key, true)
+  if !w.changed_now() { panic("pending move did not wake status") }
+  if w.read(status) != (false, false, true) { panic("pending move did not reach the row") }
+  sfbase::acting.doing.remove(key)
+  if w.read(status) != (false, false, false) { panic("row still moving after the request ended") }
+  w.stop()
+  t.dispose()
+  cp_reset()
+}

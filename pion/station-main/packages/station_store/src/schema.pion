@@ -22,6 +22,7 @@
 
 import "base_codec"
 import "sql_db"
+import "job_runs"
 import "station_common"
 
 pub let SCHEMA_VERSION : Int = 13
@@ -71,7 +72,11 @@ pub fn system_card_sql(col : String) -> String {
   col +
   ", '$.password') = 'object' OR json_type(" +
   col +
-  ", '$.plugin') = 'object', 0) END)"
+  ", '$.plugin') = 'object' OR json_type(" +
+  col +
+  ", '$.enroll') = 'object' OR json_type(" +
+  col +
+  ", '$.folderOrganize') = 'object', 0) END)"
 }
 
 pub fn headed_from(text : String) -> (String, Option[String]) {
@@ -124,12 +129,9 @@ pub fn headed_from(text : String) -> (String, Option[String]) {
   (head, None)
 }
 
+/// Whether `table` has `column`, as the connection keeps it across reads (`sql_db::Db::has_column`).
 pub fn has_column(db : sql_db::Db, table : String, column : String) -> Result[Bool, sql_db::SqlError] {
-  match db.first("SELECT 1 FROM pragma_table_info('" + table + "') WHERE name = ?", [base_codec::json_str(column)]) {
-    Ok(Some(_)) => Ok(true)
-    Ok(None) => Ok(false)
-    Err(e) => Err(e)
-  }
+  db.has_column(table, column)
 }
 
 pub fn table_columns(db : sql_db::Db, table : String) -> Result[Array[String], sql_db::SqlError] {
@@ -425,7 +427,7 @@ fn add_client_columns_and_merged(db : sql_db::Db) -> Result[Unit, sql_db::SqlErr
   }
   let _ = install_legacy_edits(db, prefer_native=true)?
   add_login_card_index(db)?
-  // Ensure `merged` view exists and includes client, agent_identity, letter.
+  // Ensure `merged` view exists and includes client, agent_identity, letter, and from_bot.
   let has_view = match db.has_schema("view", "merged") {
     Ok(v) => v
     Err(e) => return Err(e)
@@ -441,7 +443,7 @@ fn add_client_columns_and_merged(db : sql_db::Db) -> Result[Unit, sql_db::SqlErr
   }
   if need_rebuild {
     match with_write_tx(db, "st_schema_mig", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      t.exec("DROP VIEW IF EXISTS merged; " + MERGED_VIEW_SQL)
+      rebuild_merged_view_in_tx(t)
     }) {
       Ok(_) => ()
       Err(e) => return Err(e)
@@ -456,6 +458,10 @@ pub let DEFAULT_HIDDEN_ASKED : String =
 "WHEN NEW.kind = 'message' AND (NEW.card IS NOT NULL OR NEW.options IS NOT NULL) BEGIN\n" +
 "  UPDATE threads SET default_hidden = 0 WHERE id = NEW.thread AND default_hidden = 1;\nEND;"
 
+// Skip malformed usage when SQLite builds or updates the index.
+let SESSION_USAGE_UNPRICED_INDEX : String =
+"CREATE INDEX IF NOT EXISTS session_usage_unpriced ON session_usage (session) WHERE json_valid(usage) AND json_extract(usage, '$.unpricedCalls') > 0;"
+
 fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   // Threads columns
   let thread_cols : Array[(String, String)] = [
@@ -465,8 +471,11 @@ fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::Sq
     ("links", "TEXT"),
     ("project", "TEXT"),
     ("project_locked", "INTEGER NOT NULL DEFAULT 0"),
+    ("auto_project", "INTEGER NOT NULL DEFAULT 1"),
     ("tags", "TEXT"),
     ("default_hidden", "INTEGER NOT NULL DEFAULT 0"),
+    // (how often its project was written: one more each write, schema.ts `addProjectColumns`)
+    ("project_rev", "INTEGER NOT NULL DEFAULT 0"),
   ]
   for i in 0..<thread_cols.length() {
     let (col, kind) = thread_cols[i]
@@ -501,7 +510,6 @@ fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::Sq
     ("sessions", "came_from", "TEXT"),
     ("sessions", "began_on", "TEXT"),
     ("sessions", "conv", "TEXT"),
-    ("archive_policy", "ws", "TEXT"),
     ("opened_chats", "opener_title", "TEXT"),
     ("opened_chats", "led", "INTEGER"),
     ("thread_sessions", "left_at", "INTEGER"),
@@ -518,6 +526,7 @@ fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::Sq
     ("usage", "context_window", "INTEGER"),
     // the one chat a share gives, kept as the Node station keeps it (station/src/store/schema.ts addShareThreadColumn)
     ("chat_shares", "thread", "INTEGER"),
+    ("handed_over", "vault_owners", "TEXT"),
   ]
   for i in 0..<misc_cols.length() {
     let (tbl, col, kind) = misc_cols[i]
@@ -582,16 +591,18 @@ fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::Sq
     "CREATE INDEX IF NOT EXISTS sessions_conv_todo ON sessions (key) WHERE scope = 'thread' AND conv IS NULL;" +
     "CREATE INDEX IF NOT EXISTS sessions_conv_grouped ON sessions (conv, key) WHERE conv IS NOT NULL AND conv != key;" +
     "CREATE INDEX IF NOT EXISTS turns_by_end ON turns (session_key, ended_at);" +
+    "CREATE INDEX IF NOT EXISTS turns_by_session_thread ON turns (session_key, started_at) WHERE thread IS NOT NULL;" +
+    SESSION_USAGE_UNPRICED_INDEX +
     "CREATE INDEX IF NOT EXISTS turns_waiting ON turns (ended_at) WHERE declared IN ('block', 'need_help', 'need_human', 'need_decision');" +
     "CREATE INDEX IF NOT EXISTS sessions_put_away ON sessions (archived_at, key) WHERE archived_at IS NOT NULL;" +
     "CREATE INDEX IF NOT EXISTS threads_put_away ON threads (hidden_at, id) WHERE hidden_at IS NOT NULL;" +
     "CREATE INDEX IF NOT EXISTS sessions_models ON sessions (created_by, created_at, runtime, model);" +
-    "CREATE INDEX IF NOT EXISTS jobs_ended ON jobs (ended_at);",
+    "DROP INDEX IF EXISTS sessions_by_creator;" +
+    "DROP INDEX IF EXISTS jobs_ended;",
   )?;
   add_thread_sessions_joined_index(db)?
+  add_archived_key_index(db)?
   add_effort_index(db)?
-  install_decision_check_indexes(db)?
-  install_archive_policy_index(db)?
   install_latest_thread_index(db)
 }
 
@@ -612,6 +623,27 @@ pub fn add_thread_sessions_joined_index(db : sql_db::Db) -> Result[Unit, sql_db:
       return Ok(())
     }
     t.exec("CREATE INDEX IF NOT EXISTS thread_sessions_thread_joined ON thread_sessions (thread, joined_at) WHERE connect != 'chat'")
+  })
+}
+
+/// Bounded `sessions_archived_key` installation (`station/src/store/schema.ts` `addArchivedKeyIndex`):
+/// installs on new or small stores (<= 64 sessions) inside a write transaction, rechecking both
+/// index presence and row count under the lock so large older stores never block on startup.
+pub fn add_archived_key_index(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if db.has_schema("index", "sessions_archived_key")? {
+    return Ok(())
+  }
+  if db.first("SELECT 1 FROM sessions LIMIT 1 OFFSET 64", [])?.is_some() {
+    return Ok(())
+  }
+  with_write_tx(db, "st_add_archived_key_index", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    if t.has_schema("index", "sessions_archived_key")? {
+      return Ok(())
+    }
+    if t.first("SELECT 1 FROM sessions LIMIT 1 OFFSET 64", [])?.is_some() {
+      return Ok(())
+    }
+    t.exec("CREATE INDEX IF NOT EXISTS sessions_archived_key ON sessions ((archived_at IS NOT NULL), key, archived_at) WHERE archived_at IS NOT NULL")
   })
 }
 
@@ -702,7 +734,7 @@ pub let THREAD_STATE_SEEK_SQL : String = "WITH RECURSIVE state_threads(thread) A
 " (SELECT COUNT(*) FROM entries AS e INDEXED BY entries_letters WHERE e.thread = t.thread AND e.kind = 'message' AND e.letter IS NOT NULL)" +
 " FROM state_threads t WHERE t.thread IS NOT NULL"
 
-let THREAD_STATE_SCAN_SQL : String = "INSERT INTO thread_state SELECT thread, MAX(n)," +
+let THREAD_STATE_SCAN_SQL : String = "INSERT INTO thread_state (thread, last_n, said_n, person_n, letters) SELECT thread, MAX(n)," +
 " MAX(CASE WHEN kind = 'message' AND letter IS NULL THEN n END)," +
 " MIN(CASE WHEN kind = 'message' AND author_kind = 'person' THEN n END)," +
 " COUNT(CASE WHEN kind = 'message' AND letter IS NOT NULL THEN 1 END)" +
@@ -760,7 +792,7 @@ pub fn add_list_state(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let thread_state_sql = if has_said_now && has_people_idx && has_letters_idx { THREAD_STATE_SEEK_SQL } else { THREAD_STATE_SCAN_SQL }
     t.exec(
       "CREATE TABLE thread_state (" +
-      "  thread INTEGER PRIMARY KEY, last_n INTEGER NOT NULL, said_n INTEGER, person_n INTEGER, letters INTEGER NOT NULL" +
+      "  thread INTEGER PRIMARY KEY, last_n INTEGER NOT NULL, said_n INTEGER, person_n INTEGER, letters INTEGER NOT NULL, said_other_n INTEGER, said_other_known INTEGER NOT NULL DEFAULT 0" +
       ");" +
       "CREATE TABLE thread_people (" +
       "  thread INTEGER NOT NULL, author TEXT NOT NULL, first_n INTEGER NOT NULL, PRIMARY KEY (thread, author)" +
@@ -773,7 +805,7 @@ pub fn add_list_state(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     t.exec(
       "INSERT INTO thread_people SELECT thread, author, MIN(n) FROM entries WHERE kind = 'message' AND author_kind = 'person' GROUP BY thread, author;" +
       SESSION_FIRST_INITIAL_SQL + ";" +
-      "CREATE TRIGGER thread_state_add AFTER INSERT ON entries BEGIN INSERT INTO thread_state VALUES (NEW.thread, NEW.n, CASE WHEN NEW.kind = 'message' AND NEW.letter IS NULL THEN NEW.n END, CASE WHEN NEW.kind = 'message' AND NEW.author_kind = 'person' THEN NEW.n END, CASE WHEN NEW.kind = 'message' AND NEW.letter IS NOT NULL THEN 1 ELSE 0 END) ON CONFLICT (thread) DO UPDATE SET last_n = MAX(last_n, excluded.last_n), said_n = CASE WHEN excluded.said_n IS NULL THEN said_n WHEN said_n IS NULL THEN excluded.said_n ELSE MAX(said_n, excluded.said_n) END, person_n = CASE WHEN excluded.person_n IS NULL THEN person_n WHEN person_n IS NULL THEN excluded.person_n ELSE MIN(person_n, excluded.person_n) END, letters = letters + excluded.letters; INSERT INTO thread_people SELECT NEW.thread, NEW.author, NEW.n WHERE NEW.kind = 'message' AND NEW.author_kind = 'person' ON CONFLICT (thread, author) DO UPDATE SET first_n = MIN(first_n, excluded.first_n); END;" +
+      "CREATE TRIGGER thread_state_add AFTER INSERT ON entries BEGIN INSERT INTO thread_state (thread, last_n, said_n, person_n, letters) VALUES (NEW.thread, NEW.n, CASE WHEN NEW.kind = 'message' AND NEW.letter IS NULL THEN NEW.n END, CASE WHEN NEW.kind = 'message' AND NEW.author_kind = 'person' THEN NEW.n END, CASE WHEN NEW.kind = 'message' AND NEW.letter IS NOT NULL THEN 1 ELSE 0 END) ON CONFLICT (thread) DO UPDATE SET last_n = MAX(last_n, excluded.last_n), said_n = CASE WHEN excluded.said_n IS NULL THEN said_n WHEN said_n IS NULL THEN excluded.said_n ELSE MAX(said_n, excluded.said_n) END, person_n = CASE WHEN excluded.person_n IS NULL THEN person_n WHEN person_n IS NULL THEN excluded.person_n ELSE MIN(person_n, excluded.person_n) END, letters = letters + excluded.letters; INSERT INTO thread_people SELECT NEW.thread, NEW.author, NEW.n WHERE NEW.kind = 'message' AND NEW.author_kind = 'person' ON CONFLICT (thread, author) DO UPDATE SET first_n = MIN(first_n, excluded.first_n); END;" +
       "CREATE TRIGGER thread_state_drop AFTER DELETE ON entries BEGIN DELETE FROM thread_state WHERE thread = OLD.thread; DELETE FROM thread_people WHERE thread = OLD.thread; END;" +
       session_first_add +
       session_first_drop,
@@ -847,7 +879,7 @@ fn add_derived_state_tables(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql
     for name in ["pending_system_cards_post", "pending_cards_post"] {
       match t.sqlite_master_sql("trigger", name) {
         Ok(Some(sql)) =>
-        if !station_common::str_contains(sql, "'$.plugin'") {
+        if !station_common::str_contains(sql, "'$.plugin'") || !station_common::str_contains(sql, "'$.enroll'") || !station_common::str_contains(sql, "'$.folderOrganize'") {
           return Ok(false)
         }
         Ok(None) => return Ok(false)
@@ -1044,6 +1076,10 @@ fn run_v13_migrations(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::S
   match add_client_columns_and_merged(db) { Ok(_) => (), Err(e) => return Err(e) }
   match add_remaining_columns_and_indexes(db) { Ok(_) => (), Err(e) => return Err(e) }
   add_cloud_archive(db)?
+  // (a context rotated to go on afresh, kept over restarts and handovers: store.ts `addReadBack`)
+  match db.exec(SESSION_READ_BACK_DDL) { Ok(_) => (), Err(e) => return Err(e) }
+  // (the stations a native chat may be handed to by itself: store.ts `addSessionStations`)
+  match db.exec(SESSION_STATIONS_DDL) { Ok(_) => (), Err(e) => return Err(e) }
   match add_letters_table(db) { Ok(_) => (), Err(e) => return Err(e) }
   match add_list_state(db) { Ok(_) => (), Err(e) => return Err(e) }
   match add_said_index(db) { Ok(_) => (), Err(e) => return Err(e) }
@@ -1061,8 +1097,13 @@ fn run_v13_migrations(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::S
   match install_other_active_jobs(db) { Ok(_) => (), Err(e) => return Err(e) }
   match install_remote_queue_index(db) { Ok(_) => (), Err(e) => return Err(e) }
   match install_remote_runs(db) { Ok(_) => (), Err(e) => return Err(e) }
-  match install_job_ended_time(db) { Ok(_) => (), Err(e) => return Err(e) }
   match install_job_workload_ended(db) { Ok(_) => (), Err(e) => return Err(e) }
+  let wl_ready = match job_workload_ended_ready(db) { Ok(v) => v, Err(e) => return Err(e) }
+  if wl_ready {
+    match retire_job_ended_time(db) { Ok(_) => (), Err(e) => return Err(e) }
+  } else {
+    match install_job_ended_time(db) { Ok(_) => (), Err(e) => return Err(e) }
+  }
   match install_turn_workload_ended(db) { Ok(_) => (), Err(e) => return Err(e) }
   match install_job_ends(db) { Ok(_) => (), Err(e) => return Err(e) }
   match install_session_up_jobs(db) { Ok(_) => (), Err(e) => return Err(e) }
@@ -1073,6 +1114,8 @@ fn run_v13_migrations(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::S
   install_attachment_changes(db)?
   // (the chats put in here by a hand-over or move, never cleared: core_ddl's, made here on a store from before it)
   db.exec("CREATE TABLE IF NOT EXISTS moved_in_sessions (session TEXT PRIMARY KEY) WITHOUT ROWID")?
+  // (a job's runs and what it is for: the package job_runs, made here on a store from before them)
+  job_runs::install_job_runs(db)?
   match add_column_if_missing(db, "rig_adds", "pin", "TEXT") { Ok(_) => (), Err(e) => return Err(e) }
   match rename_own_chats(db) { Ok(_) => (), Err(e) => return Err(e) }
   match repair_conversations(db) { Ok(_) => (), Err(e) => return Err(e) }
@@ -1088,21 +1131,7 @@ pub fn init_schema(
   read_archive : Option[(Int64, (String) -> Result[Unit, String]) -> Result[Unit, String]] = None,
   remove_archive : Option[(Int64) -> Unit] = None,
 ) -> Result[Int, sql_db::SqlError] {
-  match db.exec(
-    "PRAGMA busy_timeout = " +
-    wait_ms.to_string() +
-    "; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;" +
-    " PRAGMA cache_size = -" +
-    CACHE_KIB.to_string() +
-    "; PRAGMA wal_autocheckpoint = " +
-    WAL_PAGES.to_string() +
-    "; PRAGMA journal_size_limit = " +
-    WAL_KEEP_BYTES.to_string() +
-    ";",
-  ) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
+  db.set_store_open_pragmas(wait_ms, CACHE_KIB, WAL_PAGES, WAL_KEEP_BYTES)?
   let has_any_table = match db.first(
     "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' LIMIT 1",
     [],
@@ -1242,7 +1271,7 @@ pub fn ensure_restore_target_schema(
   "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN (" +
   "'threads', 'sessions', 'thread_sessions', 'entries', 'letters', 'turns', " +
   "'runtime_sessions', 'closed_cards', 'entry_proposals', 'proposal_outcomes', " +
-  "'reads', 'hidden_chats', 'muted_chats', 'kept_chats', 'dismissed', 'pins', 'opened_chats')"
+  "'reads', 'hidden_chats', 'muted_chats', 'thread_mentions', 'kept_chats', 'dismissed', 'pins', 'opened_chats')"
   let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let cur_ver = match user_version(t) {
       Ok(v) => v
@@ -1282,7 +1311,7 @@ pub fn ensure_restore_target_schema(
       Ok(None) => 0.to_int64()
       Err(e) => return Err(e)
     }
-    if final_restore_tables != 17.to_int64() {
+    if final_restore_tables != 18.to_int64() {
       return Err(sql_db::sql_error(1, "incomplete_restore_schema"))
     }
     Ok(())

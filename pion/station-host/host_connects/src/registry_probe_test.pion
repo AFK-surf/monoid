@@ -1,0 +1,61 @@
+import "station_sys"
+
+test "npmrc uses the last valid registry for the package scope before the general registry" {
+  let config = " registry = https://old.example.com/\r\n" +
+  "@openai:registry=http://old.example.com/\r\n" +
+  " @OpenAI:Registry = 'https://mirror.example.com/npm///' \r\n" +
+  "REGISTRY = \"http://general.example.com/a=b/\"\r\n" +
+  " # registry=https://comment.example.com\n ; @openai:registry=https://comment.example.com\n" +
+  "//mirror.example.com/npm/:_authToken=example\n@openai:registry=file:///invalid\n"
+  debug_assert(npmrc_registry_for(config, "@openai/codex") == Some("https://mirror.example.com/npm"), "scope")
+  debug_assert(npmrc_registry_for(config, "@other/pkg") == Some("http://general.example.com/a=b"), "other scope")
+  debug_assert(npmrc_registry_for(config, "pkg") == Some("http://general.example.com/a=b"), "unscoped")
+}
+
+test "npmrc skips credentials, empty settings and invalid registry URLs" {
+  let config = "# registry=https://ignored.example.com\n;registry=http://ignored.example.com\n" +
+  "//mirror.example.com/:_authToken=https://ignored.example.com\n_authToken=example\n" +
+  "registry=\nregistry=   \nregistry=file:///tmp\nregistry=https://\nregistry=http://bad host\n" +
+  "registry='https://mirror.example.com/\npath'\nregistry=https://bad\thost\n" +
+  "registry=https://user:pass@mirror.example.com/\n"
+  debug_assert(npmrc_registry_for(config, "@openai/codex") is None, "invalid entries")
+  debug_assert(valid_npm_registry_url("https://mirror.example.com/\npath") is None, "embedded newline")
+}
+
+test "npmrc userconfig overrides the platform home directory" {
+  debug_assert(npmrc_user_path_of("linux", Some(" a "), Some("b"), Some("/home"), None, "/sys") == Some("a"), "lower")
+  debug_assert(npmrc_user_path_of("win32", Some(" "), Some(" b "), None, Some("C:\\home"), "") == Some("b"), "upper")
+  debug_assert(npmrc_user_path_of("win32", None, None, Some("D:\\home"), Some("C:\\Users\\alice\\"), "E:\\sys") == Some("C:\\Users\\alice\\.npmrc"), "profile")
+  debug_assert(npmrc_user_path_of("win32", None, None, Some("D:\\home/"), Some(" "), "E:\\sys") == Some("D:\\home\\.npmrc"), "Windows HOME")
+  debug_assert(npmrc_user_path_of("win32", None, None, None, None, "E:\\sys") == Some("E:\\sys\\.npmrc"), "Windows fallback")
+  debug_assert(npmrc_user_path_of("linux", None, None, Some("/home/alice//"), Some("/other"), "/sys") == Some("/home/alice/.npmrc"), "HOME")
+  debug_assert(npmrc_user_path_of("darwin", None, None, Some(" "), Some("/other"), "/sys/") == Some("/sys/.npmrc"), "POSIX fallback")
+  debug_assert(npmrc_user_path_of("linux", None, None, None, None, "") is None, "no home")
+}
+
+test "npm registry environment settings take precedence over the user file" (w : World) {
+  station_sys::set_world(w)
+  let path = station_sys::tmpdir() + "/registry-" + getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".npmrc"
+  let config = "registry=https://general.example.com/\n@openai:registry=https://mirror.example.com/npm/\n"
+  debug_assert(fs_write(w, path, config).is_ok(), "write temporary npmrc")
+  // Supply the environment per call so the test never changes process-wide settings.
+  let lookup = fn(lower : String, upper : String) -> Option[String] {
+    npm_registry_from_env(w, "codex", fn(key : String) -> Option[String] {
+      match key {
+        "npm_config_userconfig" => Some(path)
+        "npm_config_registry" => if lower == "" { None } else { Some(lower) }
+        "NPM_CONFIG_REGISTRY" => if upper == "" { None } else { Some(upper) }
+        _ => None
+      }
+    })
+  }
+  let lower = lookup(" https://lower.example.com/ ", "https://upper.example.com")
+  let upper = lookup(" ", " https://upper.example.com ")
+  let file = lookup("", "")
+  let _ = fs_remove(w, path)
+  debug_assert(lower == Some("https://lower.example.com/"), "lowercase first")
+  debug_assert(upper == Some("https://upper.example.com"), "uppercase fallback")
+  debug_assert(file == Some("https://mirror.example.com/npm"), "read scoped registry from disk")
+  debug_assert(lookup("", "") is None, "missing file")
+  debug_assert(resolve_npm_registry(w, "codex", Some("")) == Some(""), "explicit override")
+}

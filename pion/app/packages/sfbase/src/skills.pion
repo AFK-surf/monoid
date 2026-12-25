@@ -29,6 +29,7 @@ struct SkillField {
   at_of : signals::Signal[String]
   at : signals::Signal[Option[(Int, String)]]
   closed : signals::Signal[Int]
+  mut stop_follow : () -> Unit
 }
 
 ///|
@@ -50,7 +51,28 @@ struct SkillCatalog {
 // moved to 00_init_order.pion: skill_catalogs
 
 ///|
+fn skills_release(f : SkillField) -> Unit {
+  (f.stop_follow)()
+  f.stop_follow = fn() { }
+  f.input = Option::None
+}
+
+///|
+pub fn skills_drop(key : String) -> Unit {
+  match collections::ordered_map_get_mapkey(skill_fields, key) {
+    Some(f) => {
+      skill_fields.remove(key)
+      skills_release(f)
+    }
+    Option::None => ()
+  }
+}
+
+///|
 pub fn skills_reset() -> Unit {
+  for f in collections::ordered_map_values_iter(skill_fields).collect() {
+    skills_release(f)
+  }
   skill_fields.clear()
   skill_catalogs.clear()
 }
@@ -65,6 +87,7 @@ fn skill_field(key : String) -> SkillField {
         at_of: signals::signal("", same=fn(a, b) { a == b }),
         at: signals::signal(Option::None),
         closed: signals::signal(-1),
+        stop_follow: fn() { },
       }
       skill_fields.set(key, f)
       f
@@ -105,9 +128,10 @@ fn is_skill_space(u : Int) -> Bool {
 pub fn skills_follow(key : String, input : ui::Field) -> Unit {
   let f = skill_field(key)
   f.input = Some(input)
+  (f.stop_follow)()
   // (words set by the app itself with no `/` where the menu was closed (a message sent): the next `/` typed there is
   // another's, its menu free to open, as refs_follow's `@`)
-  signals::effect(fn() {
+  let stop_closed = signals::effect(fn() {
     let now = input.text()
     signals::untracked(fn() {
       let closed = f.closed.get()
@@ -116,7 +140,7 @@ pub fn skills_follow(key : String, input : ui::Field) -> Unit {
       }
     })
   }, loc="src/sfbase/skills.pion@stillfail")
-  |> ignore
+  f.stop_follow = stop_closed
 }
 
 ///|
@@ -147,15 +171,18 @@ pub fn skills_may_be_at(words : String, caret : Int) -> Bool {
 ///|
 /// The person's edit `e` of draft `key`'s field (`input`), tracking `/query` at the caret for the skill menu.
 pub fn skills_edited(src : Source, key : String, input : ui::Field, e : ui::FieldEdit) -> Unit {
+  if refs_is_syncing(key) {
+    return
+  }
   let f = skill_field(key)
   f.input = Some(input)
   let (anchor, caret) = e.selection
   let now = e.now
-  // (the `/` whose menu was closed changed or written before: another `/` may stand there now, refs_reopen_from's)
-  if now != e.was {
-    let (start, _, _) = e.span()
+  // (the `/` whose menu was closed changed or replaced: another `/` may stand there now, refs_reopen_from's)
+  let reopen_at = edit_reopen_at(e)
+  if reopen_at >= 0 {
     let closed = f.closed.get()
-    if closed >= 0 && start <= closed {
+    if closed >= 0 && reopen_at <= closed {
       f.closed.set(-1)
       f.at.set(Option::None)
     }
@@ -379,6 +406,7 @@ pub fn skills_runtime_label(runtime : String) -> String {
     "pi" => "Pi"
     "kiro" => "Kiro"
     "fx" => "fx"
+    "vibe" => "Mistral Vibe"
     "acp" => "ACP"
     "mar" => "Monoid Agent Runtime"
     _ => ""

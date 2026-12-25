@@ -54,6 +54,10 @@ fn personal_comma_owner_email(c : js_json::JValue) -> String {
 }
 
 pub struct Known {
+  db : sql_db::Db
+  mut cached_accounts : Option[Accounts]
+  // When the station's other process changed what they are read from (unix ms, 0: not said).
+  accounts_since : Int64
   pub client : builders_core::ShellClient
   pub data : String
   pub sep : String
@@ -66,7 +70,7 @@ pub struct Known {
   mut cached_places : Option[Map[String, Place]]
   books : Map[String, js_json::JValue]
   book_indexes : Map[String, Map[String, js_json::JValue]]
-  mut cached_config : Option[(Array[(String, String)], Bool)]
+  mut cached_config : Option[Array[(String, String)]]
   mut has_runtime_sessions_ordered : Option[Bool]
   pub original_runtimes : Map[String, base_codec::Json]
 }
@@ -95,6 +99,7 @@ fn pairs_of(v : Option[base_codec::Json]) -> Map[String, String] {
 }
 
 pub fn Known::of(
+  db : sql_db::Db,
   client : builders_core::ShellClient,
   data : String,
   sep : String,
@@ -118,6 +123,9 @@ pub fn Known::of(
     _ => 0.0
   }
   Known::{
+    db: db,
+    cached_accounts: None,
+    accounts_since: match json_val(ask, "accountsAt") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L },
     client: client,
     data: data,
     sep: sep,
@@ -402,21 +410,16 @@ fn Known::book_entry(self : Known, platform : String, key : String) -> Result[Op
   Ok(idx.get(key))
 }
 
-pub fn Known::config(self : Known) -> Result[(Array[(String, String)], Bool), ReadError] {
+pub fn Known::config(self : Known) -> Result[Array[(String, String)], ReadError] {
   match self.cached_config {
     Some(c) => return Ok(c)
     None => ()
   }
   let connects : Array[(String, String)] = []
-  let mut reviews = false
   match read_text(self.client, join_path(self.sep, self.data, "config.json"), false) {
     Ok(Some(t)) => {
       match js_json::parse(t) {
         Ok(raw) => {
-          reviews = match jget(jget(jget(Some(raw), "automaticDecisions"), "completion"), "enabled") {
-            Some(js_json::JValue::Bool(true)) => true
-            _ => false
-          }
           let is_non_null = match raw {
             js_json::JValue::Null => false
             _ => true
@@ -451,9 +454,8 @@ pub fn Known::config(self : Known) -> Result[(Array[(String, String)], Bool), Re
     Ok(None) => ()
     Err(e) => return Err(e)
   }
-  let c = (connects, reviews)
-  self.cached_config = Some(c)
-  Ok(c)
+  self.cached_config = Some(connects)
+  Ok(connects)
 }
 
 pub fn Known::place(self : Known, connect : String) -> Result[Option[Place], ReadError] {
@@ -571,6 +573,99 @@ pub fn Known::team_name(self : Known, connect : String) -> Result[base_codec::Js
   }
 }
 
+/// Whose the emails rows were written by are (accounts.pion), read once.
+pub fn Known::accounts(self : Known) -> Result[Accounts, ReadError] {
+  match self.cached_accounts { Some(a) => return Ok(a); None => () }
+  match accounts_of(self.db, since=self.accounts_since) {
+    Ok(a) => { self.cached_accounts = Some(a); Ok(a) }
+    Err(e) => Err(map_sql_err(e))
+  }
+}
+
+/// `reference` as `Accounts::name` says it, of a row written at `at`; `session`: the one it is `created_by` of.
+pub fn Known::named(
+  self : Known,
+  reference : base_codec::Json,
+  at : base_codec::Json,
+  session~ : base_codec::Json = base_codec::json_null(),
+) -> Result[base_codec::Json, ReadError] {
+  let r = match reference { base_codec::Json::Str(s) => s; _ => return Ok(reference) }
+  let accounts = self.accounts()?
+  let sub = if accounts.unsure(r) && session is base_codec::Json::Str(_) { session_account(self.db, session)? } else { "" }
+  Ok(base_codec::json_str(accounts.name(r, num(at), sub~)))
+}
+
+/// The people of `thread` (their `refs`), each as what they wrote there says.
+pub fn Known::people_of(self : Known, thread : base_codec::Json, refs : base_codec::Json) -> Result[Array[base_codec::Json], ReadError] {
+  self.people(base_codec::json_arr(self.refs_of(thread, refs)?))
+}
+
+pub fn Known::refs_of(self : Known, thread : base_codec::Json, refs : base_codec::Json) -> Result[Array[base_codec::Json], ReadError] {
+  let items = match refs { base_codec::Json::Arr(xs) => xs; _ => return Ok([]) }
+  let accounts = self.accounts()?
+  let named : Array[base_codec::Json] = []
+  for i in 0..<items.length() {
+    match items[i] {
+      base_codec::Json::Str(r) if accounts.unsure(r) => {
+        // (its first and its last here: two accounts' where they differ)
+        let mut any = false
+        for way in ["n", "n DESC"] {
+          match one(self.db, "SELECT at FROM entries WHERE thread = ? AND kind = 'message' AND author_kind = 'person' AND author = ? ORDER BY " + way + " LIMIT 1", [thread, items[i]]) {
+            Ok(Some(e)) => { any = true; named.push(base_codec::json_str(accounts.name(r, num(field(e, "at"))))) }
+            Ok(None) => ()
+            Err(e) => return Err(e)
+          }
+        }
+        if !any { named.push(base_codec::json_str(accounts.name(r, 0.0))) }
+      }
+      base_codec::Json::Str(r) => named.push(base_codec::json_str(accounts.name(r, 0.0)))
+      _ => named.push(items[i])
+    }
+  }
+  Ok(named)
+}
+
+/// An entry's author, a person's email as `named`.
+pub fn Known::author_named(
+  self : Known,
+  kind : base_codec::Json,
+  author : base_codec::Json,
+  at : base_codec::Json,
+) -> Result[base_codec::Json, ReadError] {
+  if kind is base_codec::Json::Str("person") { self.named(author, at) } else { Ok(author) }
+}
+
+/// `said` (a chat's last word: its `n`, `authorKind`, `author`) of `thread` with its author as `named`.
+pub fn Known::said_named(self : Known, thread : base_codec::Json, said : base_codec::Json) -> Result[base_codec::Json, ReadError] {
+  let author = json_val_or_null(said, "author")
+  let r = match author { base_codec::Json::Str(r) if json_val_or_null(said, "authorKind") is base_codec::Json::Str("person") => r; _ => return Ok(said) }
+  let mut at = base_codec::json_null()
+  if self.accounts()?.unsure(r) {
+    match one(self.db, "SELECT at FROM entries WHERE thread = ? AND n = ?", [thread, json_val_or_null(said, "n")])? {
+      Some(e) => at = field(e, "at")
+      None => ()
+    }
+  }
+  let to = self.named(author, at)?
+  if base_codec::json_eq(to, author) { return Ok(said) }
+  let out : Array[(String, base_codec::Json)] = []
+  match said {
+    base_codec::Json::Obj(fields) => { for i in 0..<fields.length() { out.push(if fields[i].0 == "author" { ("author", to) } else { fields[i] }) } }
+    _ => ()
+  }
+  Ok(base_codec::json_obj(out))
+}
+
+/// `creator` of `named`.
+pub fn Known::creator_at(
+  self : Known,
+  reference : base_codec::Json,
+  at : base_codec::Json,
+  session~ : base_codec::Json = base_codec::json_null(),
+) -> Result[base_codec::Json, ReadError] {
+  self.creator(self.named(reference, at, session~)?)
+}
+
 pub fn Known::creator(
   self : Known,
   reference : base_codec::Json,
@@ -578,6 +673,17 @@ pub fn Known::creator(
   let r = match reference {
     base_codec::Json::Str(s) => s
     _ => return Ok(base_codec::json_null())
+  }
+  // (an email whose account cannot be told: nobody's, with the email for a name)
+  if r.starts_with(UNCLAIMED) {
+    return Ok(
+      base_codec::json_obj([
+        ("id", base_codec::json_str(r)),
+        ("name", base_codec::json_str(unclaimed_email(r))),
+        ("email", base_codec::json_null()),
+        ("via", base_codec::json_str("cloud")),
+      ]),
+    )
   }
   // (the turns no person started, `station/src/store/rows.ts` `AUTOMATED_PERSON`: no person, so none to say; the
   // client names their row in its own words)
@@ -857,6 +963,31 @@ pub fn Known::author_names_preloaded(
   }
 }
 
+/// `author_names_preloaded` with its sessions as briefs (`sessions`, shared: keys added to it later are seen too); an
+/// author not in it is read as `session_of` reads one.
+pub fn Known::author_names_sessions_brief(
+  self : Known,
+  db : sql_db::Db,
+  surface : base_codec::Json,
+  members : Array[Map[String, base_codec::Json]],
+  sessions : Map[String, SessionBrief],
+) -> Names {
+  Names::{
+    known: self,
+    db: db,
+    surface: surface,
+    members: members,
+    sessions: None,
+    brief_members: None,
+    brief_sessions: Some(sessions),
+    last_key: "",
+    last_name: None,
+    last_pic: None,
+    names: None,
+    pictures: None,
+  }
+}
+
 pub fn Known::author_names_brief(
   self : Known,
   db : sql_db::Db,
@@ -982,6 +1113,7 @@ pub fn Names::name(
   kind : String,
   author : String,
 ) -> Result[base_codec::Json, ReadError] {
+  if author.starts_with(UNCLAIMED) { return Ok(base_codec::json_str(unclaimed_email(author))) }
   let key = kind + ":" + author
   match self.names {
     Some(nmap) => {
@@ -1043,7 +1175,7 @@ pub fn Names::name(
       }
       _ => sess_connect
     }
-    let (connects, _) = match self.known.config() {
+    let connects = match self.known.config() {
       Ok(c) => c
       Err(e) => return Err(e)
     }
@@ -1625,6 +1757,7 @@ pub fn message_view(
     _ => ()
   }
   let kind = js_text(author_kind_v)
+  author_v = names.known.author_named(author_kind_v, author_v, created_at_v)?
   let author = js_text(author_v)
   let mut author_name = match names.name(kind, author) {
     Ok(v) => v

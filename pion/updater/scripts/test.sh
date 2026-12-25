@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Full deterministic verification suite for `pion/updater`:
-# 1. `pionc fmt --check` + `pionc check --json` + `pionc test --json` (updater_core + updater_cli)
-# 2. C11/ObjC OS shim strict `-Wall -Wextra -Werror` unit & OS-primitive tests (`updater_sys_test.c`)
-# 3. Real native binary build (`stillfail-updater`)
-# 4. E2E fault-injection tests against the real `stillfail-updater` binary (4a–4k):
+# 1. `pionc fmt --check` + `pionc check --json` + `pionc test --json` (updater_cli)
+# 2. Real native binary build (`stillfail-updater`)
+# 3. E2E fault-injection tests against the real `stillfail-updater` binary (4a–4k):
 #    - 4a: Atomic swap happy path (apply-mac + env nonce + ppid default + backup cleanup + lkg.json)
 #    - 4a': A trial that commits its health and quits at once is committed, not taken for a crash
 #    - 4b: Atomic swap immediate crash -> fast zombie-reap detection + rollback + quarantine + relaunch old
+#    - 4b': A new build macOS refuses to open is asked for again; refused every time, it is given back, never
+#           quarantined, recorded with a longer hold each time, and the old build is opened. One that crashes is quarantined,
+#           also where it was refused before or nobody saw it run, and is never recorded as opened
 #    - 4c: Real TS `release-sign.ts` (desktop + station) -> `verify-manifest` -> `stage` -> `launch-slot` -> `commit-health` + GC
 #    - 4d: Immutable slot crash (fast reap) + hung trial child termination -> rollback + quarantine
 #    - 4d': A slot that crashes once is launched again within its attempts and committed, not quarantined
@@ -14,28 +16,30 @@
 #    - 4e: `recover` under unwritable target parent preserves backup & state, then recovers idempotently
 #    - 4f: `apply-mac` refuses in-flight `Trial` without destroying existing backup
 #    - 4g: Crash mid-`Swapping` after RENAME_SWAP before backup rename -> `recover` restores OLD without blacklisting candidate
+#    - 4g': Giving a refused build back, cut short -> `recover` restores OLD without blacklisting candidate
 #    - 4h: Crash mid-`RollingBack` after rollback swap -> `recover` does NOT double-swap BAD back
 #    - 4i: `commit-health` rejects invalid/self PID and missing nonce during watched trial
+#    - 4i': (macOS) a nonce-less `commit-health` adopts the trial only for the trial's process inside the target bundle
+#    - 4i'': (macOS) `recover` committing a trial leaves no LaunchServices record of an older updater's `backup.app`
+#    - 4i''': (macOS) a process of the replaced build, started by LaunchServices from the target, is never the trial's
 #    - 4j: Concurrent double `launch-slot` during active `Trial` does not clobber nonce or quarantine healthy build
 #    - 4k: Corrupt `state.json` falls back strictly to `lkg.json` (never boots unverified highest slot)
+#    - 4m': (macOS) a build that crashes as it starts is quarantined, one ended as the system ends an app it refuses (SIGKILL) is only given back
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 UPDATER_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 ROOT="$(cd "$UPDATER_DIR/../.." && pwd)"
 STATION_PION_DIR="$ROOT/pion/station"
-SYS_NATIVE="$UPDATER_DIR/packages/updater_sys/native"
 
 ENV_OUT="$(sh "$STATION_PION_DIR/scripts/ensure-pionc.sh" --print-env)" || exit $?
 eval "$ENV_OUT"
 
-echo "=== [1/4] pionc fmt / check / test ==="
+echo "=== [1/3] pionc fmt / check / test ==="
 "$PIONC" fmt --check "$UPDATER_DIR"
 "$PIONC" check --json "$UPDATER_DIR"
-"$PIONC" test --json --package updater_core "$UPDATER_DIR"
 "$PIONC" test --json --package updater_cli "$UPDATER_DIR"
 
-echo "=== [2/4] C11/ObjC updater_sys_test (-Wall -Wextra -Werror) ==="
 work="$(mktemp -d "${TMPDIR:-/tmp}/pion-updater-test.XXXXXX")"
 cleanup() {
   chmod -R u+rwx "$work" 2>/dev/null || true
@@ -43,26 +47,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if [ "$(uname -s)" = "Darwin" ]; then
-  cc -std=c11 -O2 -Wall -Wextra -Werror -c "$SYS_NATIVE/updater_sys.c" -o "$work/updater_sys.o"
-  cc -std=c11 -O2 -Wall -Wextra -Werror -c "$SYS_NATIVE/updater_sys_posix.c" -o "$work/updater_sys_posix.o"
-  cc -O2 -fobjc-arc -Wall -Wextra -Werror -c "$SYS_NATIVE/updater_sys_mac.m" -o "$work/updater_sys_mac.o"
-  cc -std=c11 -O2 -Wall -Wextra -Werror -c "$SYS_NATIVE/updater_sys_test.c" -o "$work/updater_sys_test.o"
-  cc -O2 -o "$work/updater_sys_test" "$work/updater_sys.o" "$work/updater_sys_posix.o" "$work/updater_sys_mac.o" "$work/updater_sys_test.o" -framework AppKit -framework Foundation -framework Security -lobjc
-else
-  cc -std=c11 -O2 -Wall -Wextra -Werror -o "$work/updater_sys_test" \
-    "$SYS_NATIVE/updater_sys.c" "$SYS_NATIVE/updater_sys_posix.c" "$SYS_NATIVE/updater_sys_test.c" -lpthread
-fi
-"$work/updater_sys_test"
-
-echo "=== [3/4] Build native stillfail-updater binary ==="
+echo "=== [2/3] Build native stillfail-updater binary ==="
 BIN="$work/stillfail-updater"
 UPDATER_HOST_CC=1 bash "$SCRIPT_DIR/build.sh" "" "$BIN"
 VER="$("$BIN" --version)"
 echo "built: $VER ($(wc -c < "$BIN" | tr -d ' ') bytes)"
 echo "$VER" | grep -q "stillfail-updater 0.1.0"
 
-echo "=== [4/4] E2E fault-injection tests against real stillfail-updater binary ==="
+echo "=== [3/3] E2E fault-injection tests against real stillfail-updater binary ==="
 
 wait_file_eq() {
   local path="$1" expected="$2" tries="${3:-20}" step="${4:-0.05}"
@@ -114,8 +106,10 @@ chmod +x "$T1/fake-launch-ok.sh"
 [ "$(cat "$T1/target/version.txt")" = "NEW-101" ]
 grep -q '"phase":"committed"' "$T1/state/state.json"
 grep -q '"build":101' "$T1/state/lkg.json"
-[ ! -d "$T1/state/backup/100/backup.app" ]
-echo "E2E 4a PASS: atomic swap + env nonce + ppid health commit + lkg.json + backup cleaned"
+[ ! -d "$T1/state/backup/100/prev.bundle" ]
+# No copy of the app other than the target is left as a `*.app` (LaunchServices would list it as a second app).
+[ -z "$(find "$T1" -name '*.app' 2>/dev/null)" ]
+echo "E2E 4a PASS: atomic swap + env nonce + ppid health commit + lkg.json + backup cleaned, no *.app left"
 
 # Order a trial's quit before its watcher's next look, whatever the scheduler does: the trial stops its watcher
 # (`$PPID`) before it writes its receipt, and this resumes the watcher only once the trial has exited (a zombie the
@@ -186,6 +180,86 @@ done
 grep -q 'OLD-200' "$T2/launched.log"
 echo "E2E 4b PASS: crashed new build reaped fast, rolled back, quarantined 201, and relaunched OLD-200"
 
+# 4b'. The system refuses to open the new build (nothing of it ran), told from a build that crashes.
+T2R="$work/e2e-swap-refused"
+mkdir -p "$T2R/state"
+cat > "$T2R/open.sh" <<EOF
+#!/bin/sh
+ver=\$(cat "\$1/version.txt")
+echo "\$ver" >> "$T2R/launched.log"
+[ "\$ver" = NEW-211 ] && "$BIN" commit-health --state-dir "\$2" --build 211 && sleep 1
+case "\$ver" in CRASH-*) exit 134 ;; esac
+exit 0
+EOF
+chmod +x "$T2R/open.sh"
+refused_update() { # <refusals> <version text> <build> <launch-cmd> [health timeout ms]
+  rm -rf "$T2R/target" "$T2R/staged"
+  : > "$T2R/launched.log"
+  mkdir -p "$T2R/target" "$T2R/staged"
+  printf 'OLD-210' > "$T2R/target/version.txt"
+  printf '%s' "$2" > "$T2R/staged/version.txt"
+  STILLFAIL_UPDATER_TEST_REFUSE_OPENS="$1" "$BIN" apply-mac --target "$T2R/target" --staged "$T2R/staged" \
+    --state-dir "$T2R/state" --build "$3" --prev-build 210 --reopen 1 --health-timeout-ms "${5:-6000}" \
+    --skip-mac-bundle-check 1 --launch-cmd "$4"
+}
+given_back() { # <build>: the old build is back, the new one kept for later and not called bad
+  [ "$(cat "$T2R/target/version.txt")" = "OLD-210" ]
+  grep -q '"phase":"idle"' "$T2R/state/state.json"
+  grep -q '"currentBuild":210' "$T2R/state/state.json"
+  grep -q '"badBuilds":\[\]' "$T2R/state/state.json"
+  ! grep -q "$1" "$T2R/launched.log" || { echo "FAIL: build $1 ran though it was refused" >&2; exit 1; }
+}
+record_field() { sed -n 's/.*"'"$1"'":\([0-9a-z]*\).*/\1/p' "$T2R/state/open-failures.json"; }
+# (nothing the system can start at all: neither build opens, and the new one is not to blame)
+if refused_update 0 GONE-212 212 "$T2R/no-such-program"; then
+  echo "FAIL: apply-mac should exit non-zero when the new build does not open" >&2
+  exit 1
+fi
+given_back 212
+[ "$(record_field build) $(record_field opened) $(record_field count) $(record_field tries)" = "212 false 1 7" ]
+[ $(($(record_field retryAt) - $(record_field at))) = 1800 ]
+# (the same build again: held longer; the old build is refused twice too, and opened all the same)
+if refused_update 9 GONE-212 212 "$T2R/open.sh"; then
+  echo "FAIL: apply-mac should exit non-zero when the new build does not open" >&2
+  exit 1
+fi
+given_back 212
+[ "$(record_field count)" = 2 ]
+[ $(($(record_field retryAt) - $(record_field at))) = 7200 ]
+wait_file_eq "$T2R/launched.log" "OLD-210" 20 0.05
+# (no answer in time, then the new build comes up by itself and crashes before anyone sees it: quarantined)
+if refused_update unanswered CRASH-214 214 "$T2R/open.sh" 3000; then
+  echo "FAIL: apply-mac should exit non-zero on rollback" >&2
+  exit 1
+fi
+[ "$(cat "$T2R/target/version.txt")" = "OLD-210" ]
+grep -q CRASH-214 "$T2R/launched.log"
+grep -q '"badBuilds":\[214\]' "$T2R/state/state.json" || { echo "FAIL: a build that crashed unseen was not quarantined" >&2; exit 1; }
+[ "$(record_field build) $(record_field count)" = "212 2" ]
+# (refused before, then refused and not answered for: never told as opened, and the refusals counted so far stay)
+if refused_update refused,unanswered HANG-212 212 "$T2R/open.sh" 3000; then
+  echo "FAIL: apply-mac should exit non-zero on rollback" >&2
+  exit 1
+fi
+grep -q '"badBuilds":\[214,212\]' "$T2R/state/state.json"
+[ "$(record_field build) $(record_field opened) $(record_field count)" = "212 false 2" ] ||
+  { echo "FAIL: an open nobody saw was told as opened: $(cat "$T2R/state/open-failures.json")" >&2; exit 1; }
+# (refused, then it crashes both times it runs: quarantined, as any crash is)
+if refused_update 1 CRASH-213 213 "$T2R/open.sh"; then
+  echo "FAIL: apply-mac should exit non-zero on rollback" >&2
+  exit 1
+fi
+[ "$(cat "$T2R/target/version.txt")" = "OLD-210" ]
+grep -q '"badBuilds":\[214,212,213\]' "$T2R/state/state.json"
+[ "$(grep -c CRASH-213 "$T2R/launched.log")" = 2 ]
+# (refused twice, then it opens: committed, and told as opened)
+refused_update 2 NEW-211 211 "$T2R/open.sh"
+[ "$(cat "$T2R/target/version.txt")" = "NEW-211" ]
+grep -q '"phase":"committed"' "$T2R/state/state.json"
+[ "$(grep -c NEW-211 "$T2R/launched.log")" = 1 ]
+[ "$(record_field build) $(record_field opened) $(record_field tries) $(record_field retryAt)" = "211 true 3 0" ]
+echo "E2E 4b' PASS: a refused build is asked for again, given back without quarantine and held longer each time; a crash still quarantines"
+
 # 4c. Full TS release-sign.ts -> verify-manifest (desktop + station) -> stage --slot-root -> launch-slot -> commit-health + GC
 # NOTE: releases/301 is NOT pre-created; `stage --slot-root` itself verifies the signed tar.gz and extracts it atomically!
 T3="$work/e2e-slot-ok"
@@ -218,6 +292,77 @@ if command -v node >/dev/null 2>&1 && [ -f "$ROOT/scripts/release-sign.ts" ]; th
     "$T3/station.json" --build 301 --commit deadbeef1234 "linux-x64=$T3/dist/stillfail-mbui-301-x64-linux.tar.gz"
   "$BIN" verify-manifest --manifest "$T3/station.json" --kind stillfail-station-release \
     --platform linux-x64 --current-build 300 --keys "$PUB_KEY" | grep -q '"build":301'
+
+  # 4c.1. Serve only public fixtures. Read the bound port from the server's first line.
+  (
+    plan="$work/station-plan"
+    mkdir -p "$plan/public/releases" "$plan/state"
+    env -u CI -u RELEASE_SIGNING_KEY_PQ RELEASE_SIGNING_KEY="$(cat "$T3/test-key.pem")" \
+      node "$ROOT/scripts/release-sign.ts" station "$plan/public/releases/station.json" \
+      --build 16801 --commit deadbeef1234 "linux-x64=$T3/dist/stillfail-mbui-301-x64-linux.tar.gz"
+    mkfifo "$plan/ready"
+    python3 -u -m http.server 0 --bind 127.0.0.1 --directory "$plan/public" > "$plan/ready" &
+    server_pid=$!
+    stop_plan_server() {
+      if [ "$server_pid" -gt 1 ]; then
+        kill "$server_pid" 2>/dev/null || true
+        wait "$server_pid" 2>/dev/null || true
+      fi
+    }
+    trap stop_plan_server EXIT
+    IFS= read -r ready < "$plan/ready"
+    [[ "$ready" =~ port[[:space:]]+([0-9]+) ]]
+    origin="http://127.0.0.1:${BASH_REMATCH[1]}"
+    STILLFAIL_RELEASE_KEYS="$PUB_KEY" NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 \
+      python3 - "$BIN" "$origin" "$plan" "$ART_SHA" "$ART_SIZE" "$T1/state/state.json" <<'PY'
+import json, os, pathlib, subprocess, sys
+
+binary, origin, root, sha, size, state = sys.argv[1:]
+root = pathlib.Path(root)
+downloads = root / "nested/downloads"
+assert not downloads.exists()
+feed = root / "public/releases/station.json"
+signed = json.loads(feed.read_text())
+
+def run(*args, reject=False):
+    p = subprocess.run([binary, "station-plan", "--origin", origin + "///", "--platform", "linux-x64",
+                        "--work-dir", str(downloads), *args], capture_output=True, text=True)
+    assert downloads.is_dir(), downloads
+    assert not list(downloads.iterdir()), list(downloads.iterdir())
+    if reject:
+        assert p.returncode == 1 and not p.stdout and "station-plan: rejected: " in p.stderr, p
+        return p.stderr
+    assert p.returncode == 0 and p.stdout.endswith("\n") and len(p.stdout.splitlines()) == 1, p
+    return json.loads(p.stdout)
+
+script = str(root / 'install "station".sh')
+assert run("--current-build", "16800", "--script", script, "--lang", "zh") == {
+    "ok": True, "update": True, "kind": "stillfail-station-release", "version": "0.1.16801",
+    "build": 16801, "commit": "deadbeef1234", "platform": "linux-x64", "channel": "stable",
+    "origin": origin, "sha256": sha, "size": int(size), "nodeSha256": "0"*64, "keyId": signed["key"],
+    "script": script, "env": {"STILLFAIL_ORIGIN": origin, "STILLFAIL_CHANNEL": "stable",
+        "STILLFAIL_RELEASE_BUILD": "16801", "STILLFAIL_RELEASE_SHA256": sha,
+        "STILLFAIL_NODE_SHA256": "0"*64, "STILLFAIL_INSTALL_LANG": "zh"}}
+assert run("--current-build", "16801") == {"ok": True, "update": False, "reason": "up_to_date",
+    "channel": "stable", "platform": "linux-x64", "currentBuild": 16801}
+run("--bad-builds", "16801", reject=True)
+run("--keys", "", reject=True)
+sig = signed["signature"]
+(root / "public/bad.json").write_text(json.dumps(dict(signed, signature=("B" if sig[0] == "A" else "A") + sig[1:])))
+run("--feed-url", origin + "/bad.json", "--current-build", "16801", reject=True)
+run("--feed-url", origin + "/missing.json", reject=True)
+offline = run("--manifest", str(feed), "--channel", "beta", "--keys", os.environ["STILLFAIL_RELEASE_KEYS"])
+assert "script" not in offline and offline["env"]["STILLFAIL_INSTALL_LANG"] == "en" and offline["channel"] == "beta"
+saved = json.loads(pathlib.Path(state).read_text())
+saved["badBuilds"] = [16801]
+(root / "state/state.json").write_text(json.dumps(saved))
+run("--state-dir", str(root / "state"), "--bad-builds", "1", reject=True)
+with (root / "large.json").open("wb") as f:
+    f.truncate(16777217)
+assert "16 MiB" in run("--manifest", str(root / "large.json"), reject=True)
+PY
+  )
+  echo "E2E 4c.1 PASS: station-plan signed HTTP update, current, quarantine, tampering, trust, 404, cleanup and offline size limit"
 
   # Full chain with ZERO hand-written state.json and ZERO pre-created releases/301!
   "$BIN" launch-slot --root "$T3" --state-dir "$T3/state" --exe app --initial-build 300
@@ -398,6 +543,19 @@ grep -q '"currentBuild":700' "$T7/state/state.json"
 grep -q '"badBuilds":\[\]' "$T7/state/state.json"
 echo "E2E 4g PASS: post-swap/pre-rename Swapping crash recovered OLD-700 from staged without blacklisting 701"
 
+# 4g'. The same phase with the old build already in the backup, as a give-back of a refused build cut short leaves it.
+T7R="$work/e2e-recover-give-back"
+mkdir -p "$T7R/target" "$T7R/state/backup/710/prev.bundle"
+printf '711\n' > "$T7R/target/.updater-build"
+printf '710\n' > "$T7R/state/backup/710/prev.bundle/.updater-build"
+printf '{"schemaVersion":1,"phase":"swapping","currentBuild":710,"previousBuild":710,"pendingBuild":0,"trialBuild":711,"trialNonce":"","trialPid":0,"trialAttempts":1,"maxTrialAttempts":2,"stagedPath":"%s","stagedSha256":"","backupPath":"%s","targetPath":"%s","badBuilds":[],"lastError":"","updatedAt":1}\n' \
+  "$T7R/staged" "$T7R/state/backup/710/prev.bundle" "$T7R/target" > "$T7R/state/state.json"
+"$BIN" recover --state-dir "$T7R/state" --skip-mac-bundle-check 1
+grep -q '710' "$T7R/target/.updater-build"
+grep -q '"phase":"idle"' "$T7R/state/state.json"
+grep -q '"badBuilds":\[\]' "$T7R/state/state.json"
+echo "E2E 4g' PASS: a give-back cut short recovers the old build without blacklisting the new one"
+
 # 4h. Interrupted RollingBack AFTER rollback swap already restored OLD-750 to target -> recover must NOT double-swap!
 T8="$work/e2e-double-swap-guard"
 mkdir -p "$T8/target" "$T8/state/backup/750/backup.app"
@@ -425,6 +583,177 @@ fi
 STILLFAIL_UPDATER_NONCE="secret-nonce" "$BIN" commit-health --state-dir "$T9/state" --build 801
 grep -q '"phase":"committed"' "$T9/state/state.json"
 echo "E2E 4i PASS: commit-health enforces nonce during watched trial and accepts env nonce + ppid"
+
+# 4i'. (macOS) commit-health without a nonce adopts the trial only for a process of the new build inside the target
+# bundle (one LaunchServices answered the helper's launch with): never one outside it, as a process of the replaced
+# build is once the swap moved its files to the backup; never another PID than the trial's.
+if [ "$(uname -s)" = Darwin ]; then
+  T9A="$work/e2e-commit-adopt"
+  mkdir -p "$T9A/state" "$T9A/Apps/App.app/Contents/MacOS" "$T9A/backup/prev.bundle/Contents/MacOS"
+  cat > "$T9A/Apps/App.app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.example.adopt</string><key>CFBundleVersion</key><string>901</string></dict></plist>
+PLIST
+  cat > "$T9A/backup/prev.bundle/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.example.adopt</string><key>CFBundleVersion</key><string>900</string></dict></plist>
+PLIST
+  # Built here (the linker signs it ad hoc): a copy of a system binary is killed at exec inside a bundle, and on some
+  # macOS releases even once re-signed ad hoc.
+  printf '#include <unistd.h>\nint main(void) { sleep(30); return 0; }\n' > "$T9A/sample.c"
+  cc -o "$T9A/Apps/App.app/Contents/MacOS/App" "$T9A/sample.c"
+  cp "$T9A/Apps/App.app/Contents/MacOS/App" "$T9A/backup/prev.bundle/Contents/MacOS/App"
+  "$T9A/Apps/App.app/Contents/MacOS/App" &
+  IN_PID=$!
+  "$T9A/backup/prev.bundle/Contents/MacOS/App" &
+  OUT_PID=$!
+  adopt_state() {
+    printf '{"schemaVersion":1,"phase":"trial","currentBuild":900,"previousBuild":900,"pendingBuild":0,"trialBuild":901,"trialNonce":"adopt-nonce","trialPid":%s,"trialAttempts":1,"maxTrialAttempts":2,"stagedPath":"","backupPath":"%s","targetPath":"%s","badBuilds":[],"lastError":"","updatedAt":1}\n' \
+      "$1" "$T9A/backup/prev.bundle" "${2:-$T9A/Apps/App.app}" > "$T9A/state/state.json"
+    rm -f "$T9A/state/health.json"
+  }
+  adopt() { STILLFAIL_UPDATER_NONCE="" "$BIN" commit-health --state-dir "$T9A/state" --build "$1" --pid "$2" --bundle-path "$3" 2>/dev/null; }
+  sleep 0.2
+  adopt_state "$OUT_PID"
+  if adopt 901 "$OUT_PID" "$T9A/Apps/App.app"; then echo "FAIL: adopted a process outside the target (the replaced build's)" >&2; exit 1; fi
+  adopt_state 0
+  if adopt 901 "$OUT_PID" "$T9A/Apps/App.app"; then echo "FAIL: adopted a process outside the target with no trial pid" >&2; exit 1; fi
+  adopt_state 999999
+  if adopt 901 "$IN_PID" "$T9A/Apps/App.app"; then echo "FAIL: adopted another pid than the trial's" >&2; exit 1; fi
+  adopt_state "$IN_PID"
+  if adopt 901 "$IN_PID" "$T9A/backup/prev.bundle"; then echo "FAIL: adopted with a bundle path other than the target" >&2; exit 1; fi
+  # Another build than the trial's is no trial receipt at all: commit-health records it as a steady one (exit 0, as
+  # before), never with the trial's nonce, and the trial stays open.
+  adopt 902 "$IN_PID" "$T9A/Apps/App.app" || true
+  if grep -q 'adopt-nonce' "$T9A/state/health.json" 2>/dev/null; then echo "FAIL: adopted another build than the trial's" >&2; exit 1; fi
+  grep -q '"phase":"trial"' "$T9A/state/state.json"
+  # A target bundle whose CFBundleVersion does not match trial_build must never be adopted without a nonce. A bundle of
+  # its own: macOS may refuse to change the files of an app that runs.
+  mkdir -p "$T9A/Apps/Other.app/Contents/MacOS"
+  cp "$T9A/backup/prev.bundle/Contents/Info.plist" "$T9A/Apps/Other.app/Contents/Info.plist"
+  cp "$T9A/backup/prev.bundle/Contents/MacOS/App" "$T9A/Apps/Other.app/Contents/MacOS/App"
+  "$T9A/Apps/Other.app/Contents/MacOS/App" &
+  OTHER_PID=$!
+  sleep 0.2
+  adopt_state 0 "$T9A/Apps/Other.app"
+  if adopt 901 "$OTHER_PID" "$T9A/Apps/Other.app"; then echo "FAIL: adopted a target bundle whose CFBundleVersion did not match trial_build" >&2; exit 1; fi
+  adopt_state "$IN_PID"
+  adopt 901 "$IN_PID" "$T9A/Apps/App.app"
+  grep -q '"phase":"committed"' "$T9A/state/state.json"
+  grep -q 'adopt-nonce' "$T9A/state/health.json"
+  adopt_state 0
+  adopt 901 "$IN_PID" "$T9A/Apps/App.app"
+  grep -q '"phase":"committed"' "$T9A/state/state.json"
+  kill "$IN_PID" "$OUT_PID" "$OTHER_PID" 2>/dev/null || true
+  wait "$IN_PID" "$OUT_PID" "$OTHER_PID" 2>/dev/null || true
+  echo "E2E 4i' PASS: commit-health adopts the trial only for the trial's process inside the target bundle"
+fi
+
+# 4i''. (macOS) A trial whose receipt is on disk but was never committed: `recover` commits it and lets the replaced
+# build go. An older updater kept that build as `backup.app`, an app of its own to LaunchServices, whose record must go
+# with it (`lsregister -u` once the bundle is removed finds nothing to drop).
+if [ "$(uname -s)" = Darwin ]; then
+  T9B="$work/e2e-recover-commit"
+  LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister
+  RC_ID="dev.example.recover-commit.p$$"
+  RC_BACKUP="$T9B/state/backup/910/backup.app"
+  mkdir -p "$T9B/Apps/App.app/Contents/MacOS" "$RC_BACKUP/Contents/MacOS"
+  rc_plist() {
+    printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>%s</string><key>CFBundleExecutable</key><string>App</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleVersion</key><string>%s</string></dict></plist>\n' "$RC_ID" "$1"
+  }
+  rc_plist 911 > "$T9B/Apps/App.app/Contents/Info.plist"
+  rc_plist 910 > "$RC_BACKUP/Contents/Info.plist"
+  printf '#include <unistd.h>\nint main(void) { sleep(30); return 0; }\n' > "$T9B/sample.c"
+  cc -o "$T9B/Apps/App.app/Contents/MacOS/App" "$T9B/sample.c"
+  cp "$T9B/Apps/App.app/Contents/MacOS/App" "$RC_BACKUP/Contents/MacOS/App"
+  # This run's alone: a run that failed here left its record behind.
+  rc_records() { "$LSREGISTER" -dump | grep -E '^path:' | grep -cF "/$(basename "$work")/e2e-recover-commit/state/backup/910/backup.app" || true; }
+  "$LSREGISTER" -f "$RC_BACKUP"
+  [ "$(rc_records)" -ge 1 ] || { echo "FAIL: backup.app was not registered to begin with" >&2; exit 1; }
+  "$T9B/Apps/App.app/Contents/MacOS/App" &
+  RC_PID=$!
+  printf '{"schemaVersion":1,"phase":"trial","currentBuild":910,"previousBuild":910,"pendingBuild":0,"trialBuild":911,"trialNonce":"rc-nonce","trialPid":%s,"trialAttempts":1,"maxTrialAttempts":2,"stagedPath":"","backupPath":"%s","targetPath":"%s","badBuilds":[],"lastError":"","updatedAt":1}\n' \
+    "$RC_PID" "$RC_BACKUP" "$T9B/Apps/App.app" > "$T9B/state/state.json"
+  printf '{"build":911,"pid":%s,"nonce":"rc-nonce","recordedAt":1}\n' "$RC_PID" > "$T9B/state/health.json"
+  "$BIN" recover --state-dir "$T9B/state"
+  grep -q '"phase":"committed"' "$T9B/state/state.json"
+  [ ! -e "$RC_BACKUP" ]
+  kill "$RC_PID" 2>/dev/null || true
+  wait "$RC_PID" 2>/dev/null || true
+  RC_LEFT="$(rc_records)"
+  "$LSREGISTER" -u "$T9B/Apps/App.app" 2>/dev/null || true
+  [ "$RC_LEFT" = 0 ] || { echo "FAIL: $RC_LEFT LaunchServices record(s) of the removed backup.app left" >&2; exit 1; }
+  echo "E2E 4i'' PASS: recover committed the trial and left no LaunchServices record of backup.app"
+fi
+
+# 4i'''. (macOS) A process of the replaced build that LaunchServices started from the target: after the swap its files lie
+# in the backup, but `NSRunningApplication.bundleURL` still names the target. Neither `adopts_trial` nor a receipt with the
+# trial's nonce may take it for the new build's.
+if [ "$(uname -s)" = Darwin ]; then
+  T9C="$work/e2e-stale-bundle"
+  SB_APP="$T9C/Apps/App.app"
+  mkdir -p "$T9C/state" "$T9C/backup" "$SB_APP/Contents/MacOS" "$T9C/next.bundle/Contents/MacOS"
+  sb_plist() {
+    printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.example.stale.p%s</string><key>CFBundleExecutable</key><string>App</string><key>CFBundlePackageType</key><string>APPL</string><key>LSUIElement</key><true/><key>CFBundleVersion</key><string>%s</string></dict></plist>\n' "$$" "$1"
+  }
+  sb_plist 920 > "$SB_APP/Contents/Info.plist"
+  sb_plist 921 > "$T9C/next.bundle/Contents/Info.plist"
+  # Says its PID once it has checked in.
+  cat > "$T9C/app.m" <<'OBJC'
+#import <Cocoa/Cocoa.h>
+@interface D : NSObject <NSApplicationDelegate>
+@end
+@implementation D
+- (void)applicationDidFinishLaunching:(NSNotification *)n {
+  NSString *out = NSProcessInfo.processInfo.arguments[1];
+  [[NSString stringWithFormat:@"%d", getpid()] writeToFile:out atomically:YES encoding:NSUTF8StringEncoding error:nil];
+  [NSTimer scheduledTimerWithTimeInterval:60 repeats:NO block:^(NSTimer *t) { exit(0); }];
+}
+@end
+int main(void) {
+  @autoreleasepool {
+    D *d = [D new];
+    NSApplication.sharedApplication.delegate = d;
+    [NSApp run];
+  }
+}
+OBJC
+  cat > "$T9C/url.m" <<'OBJC'
+#import <Cocoa/Cocoa.h>
+int main(int c, char **v) {
+  @autoreleasepool {
+    NSRunningApplication *a = [NSRunningApplication runningApplicationWithProcessIdentifier:atoi(v[1])];
+    puts(a.bundleURL.path.lastPathComponent.UTF8String ?: "");
+  }
+}
+OBJC
+  cc -fobjc-arc -framework Cocoa -o "$SB_APP/Contents/MacOS/App" "$T9C/app.m"
+  cc -fobjc-arc -framework Cocoa -o "$T9C/url" "$T9C/url.m"
+  cp "$SB_APP/Contents/MacOS/App" "$T9C/next.bundle/Contents/MacOS/App"
+  open -g "$SB_APP" --args "$T9C/pid"
+  for _ in $(seq 100); do [ -s "$T9C/pid" ] && break; sleep 0.1; done
+  SB_PID="$(cat "$T9C/pid")"
+  mv "$SB_APP" "$T9C/backup/prev.bundle"
+  mv "$T9C/next.bundle" "$SB_APP"
+  # What makes the case: the system still names the target for it.
+  [ "$("$T9C/url" "$SB_PID")" = App.app ] || echo "note: the system no longer names the target for the replaced process"
+  sb_state() {
+    printf '{"schemaVersion":1,"phase":"trial","currentBuild":920,"previousBuild":920,"pendingBuild":0,"trialBuild":921,"trialNonce":"sb-nonce","trialPid":%s,"trialAttempts":1,"maxTrialAttempts":2,"stagedPath":"","backupPath":"%s","targetPath":"%s","badBuilds":[],"lastError":"","updatedAt":1}\n' \
+      "$1" "$T9C/backup/prev.bundle" "$SB_APP" > "$T9C/state/state.json"
+    rm -f "$T9C/state/health.json"
+  }
+  sb_health() { STILLFAIL_UPDATER_NONCE="$1" "$BIN" commit-health --state-dir "$T9C/state" --build 921 --pid "$SB_PID" --bundle-path "$SB_APP" 2>/dev/null; }
+  SB_FAIL=""
+  sb_state 0
+  if sb_health ""; then SB_FAIL="adopted a process of the replaced build as the trial's"; fi
+  sb_state 0
+  if [ -z "$SB_FAIL" ] && sb_health sb-nonce; then SB_FAIL="took the receipt of a process of the replaced build"; fi
+  [ -n "$SB_FAIL" ] || [ -d "$T9C/backup/prev.bundle" ] || SB_FAIL="the good build is gone"
+  kill "$SB_PID" 2>/dev/null || true
+  /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister -u "$SB_APP" 2>/dev/null || true
+  [ -z "$SB_FAIL" ] || { echo "FAIL: $SB_FAIL" >&2; exit 1; }
+  echo "E2E 4i''' PASS: a process of the replaced build is never taken for the trial's, though the system still names the target for it"
+fi
 
 # 4j. (R5) Concurrent double launch-slot during active Trial MUST NOT clobber nonce or quarantine healthy build!
 T10="$work/e2e-concurrent-slot"
@@ -699,12 +1028,47 @@ EOF
   wait_file_grep "$T15/old_ran.txt" 'old-1200' 20 0.1
   echo "E2E 4m PASS: macOS NSWorkspace pre-check-in commit & pre-check-in hang termination + rollback + old relaunch verified"
 
+  # Case 3: LaunchServices answers "no error, no process" both of a build that crashes as it starts and of one the system
+  # does not let run. The first is quarantined after its two starts, the second only given back.
+  mkdir -p "$T15/NewCrash.app/Contents/MacOS" "$T15/NewKilled.app/Contents/MacOS" "$T15/state3" "$T15/state4"
+  make_mac_plist "$T15/NewCrash.app" 1203
+  make_mac_plist "$T15/NewKilled.app" 1204
+  printf '#include <stdlib.h>\nint main(void) { abort(); }\n' > "$T15/crash.c"
+  # (ended by SIGKILL, as the system ends an app it does not let run. An app of an altered page would leave it to the
+  # machine: the macOS 26 runners run one. invar's own updater_sys test covers the kernel's refusal)
+  printf '#include <signal.h>\nint main(void) { return raise(SIGKILL); }\n' > "$T15/killed.c"
+  cc -O2 "$T15/crash.c" -o "$T15/NewCrash.app/Contents/MacOS/stillfail"
+  cc -O2 "$T15/killed.c" -o "$T15/NewKilled.app/Contents/MacOS/stillfail"
+  codesign --force --deep -s - "$T15/NewCrash.app" "$T15/NewKilled.app" 2>/dev/null
+  cp -a "$T15/Old.app" "$T15/Target3.app"
+  cp -a "$T15/Old.app" "$T15/Target4.app"
+  rm -f "$T15/old_ran.txt"
+  if TEST_OLD_MARKER="$T15/old_ran.txt" "$BIN" apply-mac --target "$T15/Target3.app" --staged "$T15/NewCrash.app" \
+    --state-dir "$T15/state3" --build 1203 --prev-build 1200 --reopen 1 --health-timeout-ms 20000 --require-signed 0; then
+    echo "FAIL: apply-mac should roll back a macOS build that crashes as it starts" >&2
+    exit 1
+  fi
+  grep -q '"badBuilds":\[1203\]' "$T15/state3/state.json" || { cat "$T15/state3/updater.log" >&2; exit 1; }
+  wait_file_grep "$T15/old_ran.txt" 'old-1200' 20 0.1
+  rm -f "$T15/old_ran.txt"
+  if TEST_OLD_MARKER="$T15/old_ran.txt" "$BIN" apply-mac --target "$T15/Target4.app" --staged "$T15/NewKilled.app" \
+    --state-dir "$T15/state4" --build 1204 --prev-build 1200 --reopen 1 --health-timeout-ms 20000 --require-signed 0; then
+    echo "FAIL: apply-mac should give back a macOS build the system does not let run" >&2
+    exit 1
+  fi
+  grep -q '"currentBuild":1200' "$T15/state4/state.json"
+  grep -q '"badBuilds":\[\]' "$T15/state4/state.json" || { cat "$T15/state4/updater.log" >&2; exit 1; }
+  grep -q '"count":1' "$T15/state4/open-failures.json"
+  grep -q '1200' "$T15/Target4.app/Contents/Info.plist"
+  wait_file_grep "$T15/old_ran.txt" 'old-1200' 20 0.1
+  echo "E2E 4m' PASS: macOS quarantines a build that crashes as it starts and only gives back one ended by SIGKILL"
+
   echo "=== [4p] macOS E2E: post-accept running-bundle grace window (transient child vs persistent Dock reopen) ==="
   T17="$work/e2e-mac-grace"
   mkdir -p "$T17"
   cp -a "$T15/Old.app" "$T17/TargetGraceOk.app"
   cp -a "$T15/Target1.app" "$T17/NewGraceOk.app"
-  # Spawn a transient process inside TargetGraceOk.app that exits after ~0.4s (simulating MBUI_WINDOW_OF child)
+  # Spawn a transient process inside TargetGraceOk.app that exits after ~0.4s (simulating INVAR_WINDOW_OF child)
   cat > "$T17/transient.c" <<EOF
 #include <unistd.h>
 int main(void) { usleep(800000); return 0; }
@@ -867,7 +1231,7 @@ if [ "$(uname -s)" = "Linux" ] && [ -f "$ROOT/pion/app/linux/install.sh" ]; then
   XDG_DATA_HOME="$XDG_TEST" sh "$T19/pkg201/install.sh" >/dev/null
   grep -q '"phase":"staged"' "$XDG_TEST/fail.still.mbui/updater/state.json"
   [ -d "$XDG_TEST/fail.still.mbui/releases/199" ]
-  grep -q 'export MBUI_APP_ID=' "$XDG_TEST/fail.still.mbui/app/stillfail"
+  grep -q 'export INVAR_APP_ID=' "$XDG_TEST/fail.still.mbui/app/stillfail"
   env -i PATH="$PATH" HOME="$HOME" "$XDG_TEST/fail.still.mbui/app/stillfail"
   grep -q '"phase":"committed"' "$XDG_TEST/fail.still.mbui/updater/state.json"
   grep -q '"currentBuild":201' "$XDG_TEST/fail.still.mbui/updater/state.json"
@@ -970,7 +1334,93 @@ if [ "$(uname -s)" = "Linux" ] && [ -f "$ROOT/pion/app/linux/install.sh" ]; then
   grep -q '"currentBuild":199' "$T19C/xdg/fail.still.mbui/updater/state.json"
   grep -q '"badBuilds":\[202,203\]' "$T19C/xdg/fail.still.mbui/updater/state.json"
   grep -q 'ran-199-partial' "$T19C/ran.log"
-  echo "E2E 4r PASS: Linux install.sh rollbackable legacy migration, autostart wrapper env, same-build repair, stale-state & partial-prev fail-closed recovery, interrupted-replace recovery (launch & stage), rollback, and quarantine verified"
+
+  # 7. A migration from a flat install killed after each change install.sh makes (bash's DEBUG trap, SIGKILL):
+  # what the old icon opens (`app/stillfail`) must still open the old or the new version, and installing again must
+  # finish, with the real old version in the rollback slot and none of the killed installer's files left.
+  T19D="$work/e2e-linux-killed"
+  D_ROOT="$T19D/home/.local/share/fail.still.mbui"
+  D_APPS="$T19D/home/.local/share/applications"
+  mkdir -p "$T19D/flat" "$T19D/pkg"
+  printf '#!/bin/sh\n[ -f "$(dirname "$0")/core.hbc" ] || exit 42\necho ran-199 >> "%s/ran.log"\n' "$T19D" > "$T19D/flat/stillfail"
+  chmod +x "$T19D/flat/stillfail"
+  printf 'legacy-hbc-199\n' > "$T19D/flat/core.hbc"
+  printf '0.1.199\n' > "$T19D/flat/VERSION"
+  make_linux_pkg "$T19D/pkg" 200 "$(printf '#!/bin/sh\necho ran-200 >> "%s/ran.log"\n"%s/stillfail-updater" commit-health --state-dir "%s/updater" --build 200' "$T19D" "$D_ROOT" "$D_ROOT")"
+  # The files there and what they hold (the updater's own state, which holds the time, by name alone), pids taken out
+  cat > "$T19D/state.sh" <<'EOF'
+cd "$HOME" && { find . && find . -type f ! -path '*/updater/*' -exec cksum {} +; } |
+  sed -E 's/\.[0-9]+(\/|$)/.pid\1/g' | sort | cksum
+EOF
+  # Before each command: a line of what is there (KILL_AT=never), or the kill at the one it says
+  cat > "$T19D/kill-at.sh" <<'EOF'
+set -T
+kill_step=0
+trap 'if [ "$BASH_SUBSHELL" = 0 ]; then
+  kill_step=$((kill_step + 1))
+  if [ "$KILL_AT" = never ]; then env -u BASH_ENV sh "${KILL_LOG%/*}/state.sh" >> "$KILL_LOG"
+  elif [ "$kill_step" = "$KILL_AT" ]; then echo "$BASH_COMMAND" > "$KILL_LOG"; kill -9 $$; fi
+fi' DEBUG
+EOF
+  killed_env() { env -u XDG_DATA_HOME -u XDG_CONFIG_HOME HOME="$T19D/home" "$@"; }
+  # What the old icon opens: the old version, the new one, or nothing
+  opened() {
+    : > "$T19D/ran.log"
+    killed_env "$D_ROOT/app/stillfail" >/dev/null 2>&1 || true
+    tr '\n' ' ' < "$T19D/ran.log"
+  }
+  killed_failures=0
+  killed_fail() { echo "FAIL: killed before step $step ($(head -n 1 "$T19D/killed")): $1" >&2; killed_failures=$((killed_failures + 1)); }
+  flat_home() {
+    rm -rf "${T19D:?}/home"
+    mkdir -p "$D_ROOT/releases" "$D_APPS"
+    cp -a "$T19D/flat" "$D_ROOT/app"
+    printf '[Desktop Entry]\nExec="%s/app/stillfail"\n' "$D_ROOT" > "$D_APPS/fail.still.mbui.desktop"
+  }
+  # Most commands change no file: the kills are before those whose files differ from the command's before.
+  flat_home
+  killed_env BASH_ENV="$T19D/kill-at.sh" KILL_AT=never KILL_LOG="$T19D/states" bash "$T19D/pkg/install.sh" >/dev/null
+  killed_steps="$(awk '$0 != last { print NR } { last = $0 }' "$T19D/states")"
+  killed_checked=0
+  for step in $killed_steps; do
+    flat_home
+    if [ "$step" = 1 ]; then
+      # (what killed installers left, older ones too, and one name that is not an installer's)
+      mkdir -p "$D_ROOT/releases/198.staging.999999" "$D_ROOT/.legacy-app.999999" "$D_ROOT/releases/198.staging.keep"
+      : > "$D_ROOT/app/stillfail.new.999999"
+      : > "$D_ROOT/stillfail-updater.new.999999"
+      : > "$D_APPS/fail.still.mbui.desktop.new.999999"
+    fi
+    rc=0
+    # (in a subshell of its own, whose word of the kill goes with it)
+    (killed_env BASH_ENV="$T19D/kill-at.sh" KILL_AT="$step" KILL_LOG="$T19D/killed" bash "$T19D/pkg/install.sh" >/dev/null; exit $?) 2>/dev/null || rc=$?
+    [ "$rc" = 137 ] || { echo "FAIL: install.sh ended with $rc, not killed before step $step" >&2; exit 1; }
+    killed_checked=$((killed_checked + 1))
+
+    rm -rf "${T19D:?}/kept"
+    cp -a "$T19D/home" "$T19D/kept"
+    case "$(opened)" in "ran-199 " | "ran-200 ") ;; *) killed_fail "the old icon opens nothing" ;; esac
+    # (install again from what the kill left, not from what opening the app made of it)
+    rm -rf "${T19D:?}/home"
+    mv "$T19D/kept" "$T19D/home"
+    killed_env sh "$T19D/pkg/install.sh" >/dev/null || { killed_fail "installing again failed"; continue; }
+    for f in stillfail core.hbc VERSION; do
+      cmp -s "$T19D/flat/$f" "$D_ROOT/releases/199/$f" || killed_fail "the rollback slot has not the old version's $f"
+    done
+    grep -q '"currentBuild":199' "$D_ROOT/updater/state.json" || killed_fail "the state does not roll back to 199"
+    [ ! -e "$D_ROOT/releases/1" ] || killed_fail "the launcher script was kept as an old version"
+    grep -q 'launch-slot' "$D_APPS/fail.still.mbui.desktop" || killed_fail "the new icon is missing"
+    [ "$(ls -A "$D_ROOT/app" | LC_ALL=C sort | tr '\n' ' ')" = ".updater-wrapper stillfail " ] || killed_fail "app/ holds $(ls -A "$D_ROOT/app" | tr '\n' ' ')"
+    left="$(find "$T19D/home" | grep -E '\.(new|staging|legacy-app)\.[0-9]+$' || true)"
+    [ -z "$left" ] || killed_fail "left behind: $(echo "$left" | sed 's|.*/||' | tr '\n' ' ')"
+    [ "$step" != 1 ] || [ -d "$D_ROOT/releases/198.staging.keep" ] || killed_fail "a directory that is not the installer's was removed"
+    [ "$(opened)" = "ran-200 " ] || killed_fail "the new version does not open after installing again"
+  done
+  [ "$killed_checked" -gt 5 ] || { echo "FAIL: only $killed_checked states of a killed install checked" >&2; exit 1; }
+  [ "$killed_failures" = 0 ] || { echo "FAIL: $killed_failures failures over $killed_checked states of a killed install" >&2; exit 1; }
+  echo "killed at $killed_checked different states of $(wc -l < "$T19D/states" | tr -d ' ') commands: each opens and installs again"
+
+  echo "E2E 4r PASS: Linux install.sh rollbackable legacy migration, autostart wrapper env, same-build repair, stale-state & partial-prev fail-closed recovery, interrupted-replace recovery (launch & stage), rollback, quarantine, and a migration killed at every step verified"
 fi
 
 echo "=== [4s] E2E: launch-slot --run-dir current (fixed path, cwd=root, rollback, live-instance deferral, repair, fallbacks) ==="
@@ -1166,5 +1616,334 @@ grep -Fq '"pendingBuild":1702' "$T21/state/state.json"
 grep -Fq '"badBuilds":[1701]' "$T21/state/state.json"
 grep -q 'stage-slot: cleared quarantine for build=1702' "$T21/state/updater.log"
 echo "E2E 4t PASS: stage-slot --clear-quarantine unblocks target build, preserves other badBuilds and downgrade guard"
+
+# 4u. Native `station-apply` E2E (Unix): hot handoff (4n-1), failure auto-rollback (4n-2),
+# SHA-256 fail-closed (4n-3), clean exit-75 fallback (4n-4), same-version fast exit (4n-5).
+case "$(uname -s)" in
+  Linux|Darwin)
+    echo "=== [4u] E2E: station-apply (4n-1..4n-5) ==="
+    (
+      set -euo pipefail
+      SA_PID=""
+      sa_cleanup() {
+        if [ -n "${SA_PID:-}" ] && [ "$SA_PID" -gt 0 ] 2>/dev/null; then
+          kill "$SA_PID" 2>/dev/null || true
+          wait "$SA_PID" 2>/dev/null || true
+        fi
+        SA_PID=""
+      }
+      trap sa_cleanup EXIT
+
+      sa_sha256() {
+        if command -v sha256sum >/dev/null 2>&1; then
+          sha256sum "$1" | awk '{print $1}'
+        else
+          shasum -a 256 "$1" | awk '{print $1}'
+        fi
+      }
+
+      sa_assert_clean() {
+        local d="$1"
+        [ ! -e "$d/run/install.lock" ] || { echo "FAIL: install.lock leaked in $d" >&2; exit 1; }
+        local left
+        left="$(find "$d/run" -maxdepth 1 -name '.stage-*' 2>/dev/null || true)"
+        [ -z "$left" ] || { echo "FAIL: stage dir leaked: $left" >&2; exit 1; }
+      }
+
+      make_fake_rescue() {
+        local d="$1"
+        mkdir -p "$d/rescue/bin/current"
+        printf '#!/bin/sh\nexit 0\n' > "$d/rescue/bin/current/stillfail-rescue"
+        chmod +x "$d/rescue/bin/current/stillfail-rescue"
+      }
+
+      start_fake_launcher() {
+        local src_c="$1" data_dir="$2" run_dir="$3" started="$4" mode="$5" sig_mark="${6:-}"
+        local fake_bin="$data_dir/app/stillfail-station-fake"
+        mkdir -p "$data_dir/app"
+        cat > "$src_c" <<'EOF'
+#include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static volatile sig_atomic_t g_usr2 = 0;
+static volatile sig_atomic_t g_stop = 0;
+
+static void on_usr2(int sig) { (void)sig; g_usr2 = 1; }
+static void on_stop(int sig) { (void)sig; g_stop = 1; }
+
+static void write_file_atomic(const char *path, const char *body) {
+  char tmp[4096];
+  int n = snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+  if (n <= 0 || (size_t)n >= sizeof(tmp)) return;
+  FILE *fp = fopen(tmp, "wb");
+  if (!fp) return;
+  fputs(body, fp);
+  fclose(fp);
+  rename(tmp, path);
+}
+
+static void write_receipt(const char *run_dir, long long started) {
+  char path[4096];
+  char body[256];
+  snprintf(path, sizeof(path), "%s/station.json", run_dir);
+  snprintf(body, sizeof(body), "{\"pid\":%ld,\"startedAt\":%lld,\"handoff\":1,\"renew\":1}\n",
+           (long)getpid(), started);
+  write_file_atomic(path, body);
+}
+
+int main(int argc, char **argv) {
+  if (argc < 4) return 2;
+  const char *run_dir = argv[1];
+  long long init_started = atoll(argv[2]);
+  const char *mode = argv[3];
+  const char *sig_mark = (argc >= 5 && argv[4][0] != '\0') ? argv[4] : NULL;
+  struct sigaction sa_u, sa_s;
+  memset(&sa_u, 0, sizeof(sa_u));
+  sa_u.sa_handler = on_usr2;
+  sigaction(SIGUSR2, &sa_u, NULL);
+  memset(&sa_s, 0, sizeof(sa_s));
+  sa_s.sa_handler = on_stop;
+  sigaction(SIGTERM, &sa_s, NULL);
+  sigaction(SIGINT, &sa_s, NULL);
+  write_receipt(run_dir, init_started);
+  while (!g_stop) {
+    if (g_usr2) {
+      g_usr2 = 0;
+      if (sig_mark) write_file_atomic(sig_mark, "usr2\n");
+      if (strcmp(mode, "ok") == 0) {
+        write_receipt(run_dir, init_started + 1);
+      } else if (strcmp(mode, "fail") == 0) {
+        char p_err[4096], p_fail[4096];
+        snprintf(p_err, sizeof(p_err), "%s/handoff-error", run_dir);
+        snprintf(p_fail, sizeof(p_fail), "%s/handoff-failed", run_dir);
+        write_file_atomic(p_err, "port busy\n");
+        write_file_atomic(p_fail, "new station failed to start\n");
+      }
+    }
+    usleep(20000);
+  }
+  return 0;
+}
+EOF
+        "${CC:-cc}" -O2 -Wall -Wextra -Werror -o "$fake_bin" "$src_c"
+        "$fake_bin" "$run_dir" "$started" "$mode" "$sig_mark" &
+        SA_PID=$!
+        wait_file_grep "$run_dir/station.json" "\"startedAt\":$started" 40 0.05
+      }
+
+      sa_work="$(cd "$work" && pwd -P)"
+
+      make_station_tar() {
+        local src="$1" out="$2" ver="$3" node_ver="${4:-}"
+        rm -rf "$src"
+        mkdir -p "$src/stillfail/station"
+        printf '%s\n' "$ver" > "$src/stillfail/VERSION"
+        printf '#!/bin/sh\nexit 0\n' > "$src/stillfail/station/stillfail-station-pion"
+        chmod +x "$src/stillfail/station/stillfail-station-pion"
+        if [ -n "$node_ver" ]; then
+          printf '%s\n' "$node_ver" > "$src/stillfail/NODE_VERSION"
+        fi
+        tar -cf "$out" -C "$src" stillfail
+      }
+
+      # 4n-1: Happy hot handoff + NODE_VERSION symlink + handed archive cleanup + prune_node + sweep .stage-* + update.exit=0
+      T22="$sa_work/e2e-sa-ok"
+      mkdir -p "$T22/data/app" "$T22/data/run/.stage-stale123" "$T22/data/node/v22.14.0/bin" \
+        "$T22/data/node/v20.11.0" "$T22/data/node/node-v24.22.1" "$T22/data/node/global" \
+        "$T22/stillfail-handed.e2e"
+      make_fake_rescue "$T22/data"
+      printf '0.1.100\n' > "$T22/data/app/VERSION"
+      printf 'canary\n' > "$T22/data/app/CHANNEL"
+      printf '#!/bin/sh\nexit 0\n' > "$T22/data/node/v22.14.0/bin/node"
+      chmod +x "$T22/data/node/v22.14.0/bin/node"
+      make_station_tar "$T22/src" "$T22/stillfail-handed.e2e/stillfail.tar" "0.1.101" "22.14.0"
+      SHA1="$(sa_sha256 "$T22/stillfail-handed.e2e/stillfail.tar")"
+      start_fake_launcher "$T22/launcher.c" "$T22/data" "$T22/data/run" 1000 "ok" "$T22/sig1"
+      "$BIN" station-apply \
+        --data "$T22/data" --app "$T22/data/app" \
+        --archive "$T22/stillfail-handed.e2e/stillfail.tar" --sha256 "$SHA1" \
+        --channel stable --run 1001 --handoff-wait-ms 5000 --poll-ms 25 \
+        --log "$T22/data/run/update.log" --write-exit
+      sa_cleanup
+      [ "$(cat "$T22/data/run/update.exit")" = "0" ]
+      [ "$(cat "$T22/data/run/update.exit.1001")" = "0" ]
+      [ "$(cat "$T22/data/app/VERSION")" = "0.1.101" ]
+      [ "$(cat "$T22/data/app/CHANNEL")" = "stable" ]
+      [ -L "$T22/data/app/node" ]
+      [ "$(readlink "$T22/data/app/node")" = "$T22/data/node/v22.14.0" ]
+      [ ! -e "$T22/data/app.old" ]
+      [ ! -e "$T22/stillfail-handed.e2e" ]
+      [ ! -e "$T22/data/run/.stage-stale123" ]
+      [ ! -e "$T22/data/node/v20.11.0" ]
+      [ -d "$T22/data/node/v22.14.0" ]
+      [ -d "$T22/data/node/node-v24.22.1" ]
+      [ -d "$T22/data/node/global" ]
+      sa_assert_clean "$T22/data"
+      echo "E2E 4n-1 PASS: station-apply happy hot handoff verified"
+
+      # 4n-2: Handoff failure on same live launcher -> automatic atomic rollback + log detail + clean app.failed
+      T23="$sa_work/e2e-sa-rb"
+      mkdir -p "$T23/data/app" "$T23/data/run"
+      make_fake_rescue "$T23/data"
+      printf '0.1.100\n' > "$T23/data/app/VERSION"
+      make_station_tar "$T23/src" "$T23/release.tar" "0.1.101"
+      SHA2="$(sa_sha256 "$T23/release.tar")"
+      start_fake_launcher "$T23/launcher.c" "$T23/data" "$T23/data/run" 2000 "fail"
+      set +e
+      "$BIN" station-apply \
+        --data "$T23/data" --app "$T23/data/app" \
+        --archive "$T23/release.tar" --sha256 "$SHA2" \
+        --channel stable --run 1002 --handoff-wait-ms 5000 --poll-ms 25 \
+        --log "$T23/data/run/update.log" --write-exit
+      rc2=$?
+      set -e
+      sa_cleanup
+      [ "$rc2" = "1" ] || { echo "FAIL 4n-2: expected rc=1, got $rc2" >&2; exit 1; }
+      [ "$(cat "$T23/data/run/update.exit")" = "1" ]
+      [ "$(cat "$T23/data/app/VERSION")" = "0.1.100" ]
+      [ ! -e "$T23/data/app.failed" ]
+      [ ! -e "$T23/data/app.old" ]
+      grep -q 'port busy' "$T23/data/run/update.log"
+      grep -q 'rolled back' "$T23/data/run/update.log"
+      sa_assert_clean "$T23/data"
+      echo "E2E 4n-2 PASS: station-apply handoff failure auto-rollback verified"
+
+      # 4n-2b: Handoff timeout (noAnswer) -> do NOT rollback new app, exit 76
+      T23B="$sa_work/e2e-sa-noans"
+      mkdir -p "$T23B/data/app" "$T23B/data/run"
+      make_fake_rescue "$T23B/data"
+      printf '0.1.100\n' > "$T23B/data/app/VERSION"
+      make_station_tar "$T23B/src" "$T23B/release.tar" "0.1.101"
+      SHA2B="$(sa_sha256 "$T23B/release.tar")"
+      start_fake_launcher "$T23B/launcher.c" "$T23B/data" "$T23B/data/run" 2100 "ignore"
+      set +e
+      "$BIN" station-apply \
+        --data "$T23B/data" --app "$T23B/data/app" \
+        --archive "$T23B/release.tar" --sha256 "$SHA2B" \
+        --channel stable --run 1022 --handoff-wait-ms 250 --poll-ms 25 \
+        --log "$T23B/data/run/update.log" --write-exit
+      rc2b=$?
+      set -e
+      sa_cleanup
+      [ "$rc2b" = "76" ] || { echo "FAIL 4n-2b: expected rc=76, got $rc2b" >&2; exit 1; }
+      [ "$(cat "$T23B/data/run/update.exit")" = "76" ]
+      [ "$(cat "$T23B/data/app/VERSION")" = "0.1.101" ]
+      grep -q 'skipping rollback (exit 76)' "$T23B/data/run/update.log"
+      sa_assert_clean "$T23B/data"
+      echo "E2E 4n-2b PASS: station-apply noAnswer skips rollback (exit 76) and preserves new app"
+
+      # 4n-3: SHA-256 mismatch fail-closed (no extraction, app untouched)
+      T24="$sa_work/e2e-sa-sha"
+      mkdir -p "$T24/data/app" "$T24/data/run"
+      make_fake_rescue "$T24/data"
+      printf '0.1.100\n' > "$T24/data/app/VERSION"
+      make_station_tar "$T24/src" "$T24/release.tar" "0.1.101"
+      start_fake_launcher "$T24/launcher.c" "$T24/data" "$T24/data/run" 3000 "ok"
+      set +e
+      "$BIN" station-apply \
+        --data "$T24/data" --app "$T24/data/app" \
+        --archive "$T24/release.tar" \
+        --sha256 "0000000000000000000000000000000000000000000000000000000000000000" \
+        --channel stable --run 1003 --log "$T24/data/run/update.log" --write-exit
+      rc3=$?
+      set -e
+      sa_cleanup
+      [ "$rc3" = "1" ] || { echo "FAIL 4n-3: expected rc=1, got $rc3" >&2; exit 1; }
+      [ "$(cat "$T24/data/run/update.exit")" = "1" ]
+      [ "$(cat "$T24/data/app/VERSION")" = "0.1.100" ]
+      sa_assert_clean "$T24/data"
+      echo "E2E 4n-3 PASS: station-apply SHA-256 mismatch fail-closed verified"
+
+      # 4n-4: Clean exit 75 fallback (OVERRIDE without/with --write-exit, missing Node, handoff=0, missing rescue)
+      T25="$sa_work/e2e-sa-fb"
+      mkdir -p "$T25/data/app" "$T25/data/run"
+      make_fake_rescue "$T25/data"
+      printf '0.1.100\n' > "$T25/data/app/VERSION"
+      make_station_tar "$T25/src" "$T25/release.tar" "0.1.101" "99.0.0"
+      SHA4="$(sa_sha256 "$T25/release.tar")"
+      start_fake_launcher "$T25/launcher.c" "$T25/data" "$T25/data/run" 4000 "ok"
+      # 4n-4a: app/OVERRIDE without --write-exit -> rc=75, update.exit NOT written
+      touch "$T25/data/app/OVERRIDE"
+      set +e
+      "$BIN" station-apply \
+        --data "$T25/data" --app "$T25/data/app" --archive "$T25/release.tar" --sha256 "$SHA4"
+      rc4a=$?
+      set -e
+      [ "$rc4a" = "75" ] || { echo "FAIL 4n-4a: expected rc=75, got $rc4a" >&2; exit 1; }
+      [ ! -e "$T25/data/run/update.exit" ]
+      # 4n-4a': app/OVERRIDE with --write-exit -> rc=75, update.exit == 75
+      set +e
+      "$BIN" station-apply \
+        --data "$T25/data" --app "$T25/data/app" --archive "$T25/release.tar" --sha256 "$SHA4" --run 1004 --write-exit
+      rc4a2=$?
+      set -e
+      [ "$rc4a2" = "75" ] || { echo "FAIL 4n-4a': expected rc=75, got $rc4a2" >&2; exit 1; }
+      [ "$(cat "$T25/data/run/update.exit")" = "75" ]
+      [ "$(cat "$T25/data/run/update.exit.1004")" = "75" ]
+      rm -f "$T25/data/app/OVERRIDE" "$T25/data/run/update.exit" "$T25/data/run/update.exit.1004"
+      # 4n-4b: missing cached Node -> rc=75, update.exit == 75
+      set +e
+      "$BIN" station-apply \
+        --data "$T25/data" --app "$T25/data/app" --archive "$T25/release.tar" --sha256 "$SHA4" --write-exit
+      rc4b=$?
+      set -e
+      [ "$rc4b" = "75" ] || { echo "FAIL 4n-4b: expected rc=75, got $rc4b" >&2; exit 1; }
+      [ "$(cat "$T25/data/run/update.exit")" = "75" ]
+      [ "$(cat "$T25/data/app/VERSION")" = "0.1.100" ]
+      rm -f "$T25/data/run/update.exit"
+      # 4n-4d: Unix missing stillfail-rescue -> rc=75, update.exit == 75
+      make_station_tar "$T25/src-no-node" "$T25/release-no-node.tar" "0.1.101"
+      SHA4D="$(sa_sha256 "$T25/release-no-node.tar")"
+      rm -rf "$T25/data/rescue"
+      set +e
+      "$BIN" station-apply \
+        --data "$T25/data" --app "$T25/data/app" --archive "$T25/release-no-node.tar" --sha256 "$SHA4D" --write-exit
+      rc4d=$?
+      set -e
+      [ "$rc4d" = "75" ] || { echo "FAIL 4n-4d: expected rc=75, got $rc4d" >&2; exit 1; }
+      [ "$(cat "$T25/data/run/update.exit")" = "75" ]
+      [ "$(cat "$T25/data/app/VERSION")" = "0.1.100" ]
+      rm -f "$T25/data/run/update.exit"
+      make_fake_rescue "$T25/data"
+      sa_assert_clean "$T25/data"
+      sa_cleanup
+      # 4n-4c: handoff=0 in station.json -> rc=75, update.exit == 75
+      printf '{"pid":%s,"startedAt":4001,"handoff":0,"renew":1}\n' "$$" > "$T25/data/run/station.json"
+      set +e
+      "$BIN" station-apply \
+        --data "$T25/data" --app "$T25/data/app" --archive "$T25/release.tar" --sha256 "$SHA4" --write-exit
+      rc4c=$?
+      set -e
+      [ "$rc4c" = "75" ] || { echo "FAIL 4n-4c: expected rc=75, got $rc4c" >&2; exit 1; }
+      [ "$(cat "$T25/data/run/update.exit")" = "75" ]
+      [ "$(cat "$T25/data/app/VERSION")" = "0.1.100" ]
+      sa_assert_clean "$T25/data"
+      echo "E2E 4n-4 PASS: station-apply clean exit 75 fallbacks (incl. missing rescue & --write-exit) verified"
+
+      # 4n-5: Same-version fast exit 0 updates CHANNEL without sending SIGUSR2
+      T26="$sa_work/e2e-sa-same"
+      mkdir -p "$T26/data/app" "$T26/data/run"
+      make_fake_rescue "$T26/data"
+      printf '0.1.101\n' > "$T26/data/app/VERSION"
+      printf 'beta\n' > "$T26/data/app/CHANNEL"
+      make_station_tar "$T26/src" "$T26/release.tar" "0.1.101"
+      SHA5="$(sa_sha256 "$T26/release.tar")"
+      start_fake_launcher "$T26/launcher.c" "$T26/data" "$T26/data/run" 5000 "ok" "$T26/sig5"
+      "$BIN" station-apply \
+        --data "$T26/data" --app "$T26/data/app" --archive "$T26/release.tar" --sha256 "$SHA5" \
+        --channel stable --run 1005 --write-exit
+      sa_cleanup
+      [ "$(cat "$T26/data/run/update.exit")" = "0" ]
+      [ "$(cat "$T26/data/app/CHANNEL")" = "stable" ]
+      [ ! -e "$T26/sig5" ] || { echo "FAIL 4n-5: SIGUSR2 must not be sent on same version" >&2; exit 1; }
+      sa_assert_clean "$T26/data"
+      echo "E2E 4n-5 PASS: station-apply same-version fast exit verified"
+    )
+    ;;
+esac
 
 echo "ALL pion/updater TESTS PASSED"

@@ -94,3 +94,94 @@ test "a page whose blocks are taken again, wide: a few made for 200, the first's
   if !(collections::arr_iter(top).any(fn(l) { l.starts_with("block b0 ") })) { panic("assertion failed at page_reused_wbtest.mbt:98: expected true") }
   if !((mid, top) == (mid_was, top_was)) { panic("assert_eq failed at page_reused_wbtest.mbt:99") }
 }
+
+///|
+/// A page of 200 blocks in a Tester `w` wide, "b0" kept made (page_node's `keep_alive`): scrolled down past it to
+/// 3000 and back to its top, how many times "b0" was made and whether it draws at the top; then let go of while out of
+/// sight (gone from `keep_alive()`), scrolled back, made again; then gone from `blocks()` while kept, its place the
+/// next block's.
+fn kept_page(w : Double) -> (Int, Bool, Bool, Int, Bool, Bool, Array[Int]) {
+  let t = ui::Tester::new(fn(_c) { }, w=w, h=800.0, platform=2, loc="src/controls/page_reused_wbtest.pion:kept@ui")
+  let scroll = view::Scroll::list()
+  let made_b0 = signals::ref_new(0)
+  let gone_b0 = signals::ref_new(0)
+  // (how many times "b0" was let go as each step ends: kept, let go of, gone from the blocks)
+  let gone_at : Array[Int] = []
+  let kept : signals::Signal[Array[String]] = signals::signal(["b0"])
+  let all : signals::Signal[Array[String]] = signals::signal(collections::arr_makei(200, fn(i) { "b\{i}" }))
+  ui::set_view_app(fn(root) {
+    root.box(fn(b) {
+      b.height(.Is(Some(800.0)), loc="src/controls/page_reused_wbtest.pion:kept@ui").width(.Is(Some(w)), loc="src/controls/page_reused_wbtest.pion:kept@ui") |> ignore
+      page_node(b, fn() { "Title" }, fn() { all.get() }, fn(v, k) {
+        if k == "b0" {
+          made_b0.v = made_b0.v + 1
+          v.owns(fn() { gone_b0.v = gone_b0.v + 1 }) |> ignore
+        }
+        v.box(fn(x) { x.height(.Is(Some(60.0)), loc="src/controls/page_reused_wbtest.pion:kept@ui").words(.By(fn() { "block " + k }), loc="src/controls/page_reused_wbtest.pion:kept@ui") |> ignore }, loc="src/controls/page_reused_wbtest.pion:kept@ui") |> ignore
+      }, on_back=fn() { }, width=fn() { w }, scroll=scroll, keep_alive=fn() { kept.get() })
+    }, loc="src/controls/page_reused_wbtest.pion:kept@ui")
+    |> ignore
+  })
+  t.draw()
+  let shows = fn(words : String) {
+    match ui::view_tree() {
+      Some(tree) => collections::arr_iter(tree.drawn()).any(fn(d) { d.words == words && d.y + d.h > 0.0 && d.y < 800.0 })
+      Option::None => false
+    }
+  }
+  let at = fn(y : Double) {
+    scroll.put(y)
+    t.draw()
+    t.draw()
+  }
+  let down = fn() {
+    let mut y = 0.0
+    while y < 3000.0 {
+      y = y + 60.0
+      at(y)
+    }
+  }
+  let up = fn() {
+    let mut y = 3000.0
+    while y > 0.0 {
+      y = y - 60.0
+      at(y)
+    }
+  }
+  down()
+  let gone = !shows("block b0")
+  up()
+  let kept_made = made_b0.v
+  let kept_back = shows("block b0") && gone
+  gone_at.push(gone_b0.v)
+  // (let go of out of sight: made again as it is scrolled back)
+  down()
+  kept.set([])
+  t.draw()
+  up()
+  let freed_made = made_b0.v
+  let freed_back = shows("block b0")
+  gone_at.push(gone_b0.v)
+  // (gone from the page's blocks while kept: gone from the tree, the next block in its place)
+  kept.set(["b0"])
+  t.draw()
+  all.set(collections::arr_makei(199, fn(i) { "b\{i + 1}" }))
+  // (its going is a way of the list's: at rest after)
+  t.run_for(ui::move_most_ms + 500.0)
+  let removed = !shows("block b0") && shows("block b1")
+  gone_at.push(gone_b0.v)
+  (kept_made, kept_back, removed, freed_made, freed_back, gone, gone_at)
+}
+
+///|
+test "a page's kept block, narrow and wide: made once through scrolling away and back, made again once let go, gone with its key" {
+  for w in [390.0, 1200.0] {
+    let (kept_made, kept_back, removed, freed_made, freed_back, gone, gone_at) = kept_page(w)
+    if gone_at != [0, 1, 2] { panic("\{w}: kept block let go \{gone_at[0]}, \{gone_at[1]}, \{gone_at[2]} times after kept, let go of, gone; expected 0, 1, 2") }
+    if kept_made != 1 { panic("\{w}: kept block made \{kept_made} times, expected 1") }
+    if !(gone && kept_back) { panic("\{w}: kept block not drawn back at the top (gone out of sight \{gone})") }
+    if freed_made != 2 { panic("\{w}: let-go block made \{freed_made} times in all, expected 2") }
+    if !freed_back { panic("\{w}: let-go block not drawn back at the top") }
+    if !removed { panic("\{w}: a kept block gone from blocks() still draws, or its next does not") }
+  }
+}

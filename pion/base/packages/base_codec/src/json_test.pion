@@ -1,4 +1,4 @@
-// JSON string escaping tests: the run-copying `write_json_string` against fixed vectors and against
+// JSON string escaping tests: the run-copying `json_write_string_to` against fixed vectors and against
 // the previous byte-at-a-time writer kept here as the reference.
 
 fn ref_json_string(s : String) -> String {
@@ -498,4 +498,24 @@ test "json_int, json_int64, json_num_repr, and json_eq boundary precision" {
   jn_assert(!json_eq(huge, json_num(18446744073709551616.0)) && !json_eq(json_num(18446744073709551616.0), huge), "past u64 says no double")
   jn_assert(json_eq(huge, jn_must_parse("18446744073709551617")), "past u64 == its own text")
   jn_assert(json_eq(json_int64(9007199254740993L), jn_must_parse("9007199254740993")), "2^53+1 eq")
+}
+
+test "JSON numbers append the same bytes as json_num_repr" {
+  let mut power = 1L
+  for _ in 0..<19 {
+    for v in [power, -power, power - 1L, 1L - power, -9223372036854775807L - 1L, 9223372036854775807L] {
+      let b = StringBuilder::new()
+      write_json_int64(b, v)
+      jn_assert(b.to_string() == v.to_string(), "signed decimal")
+    }
+    if power < 1000000000000000000L { power = power * 10L }
+  }
+  for n in [0.0, -0.0, 1.0, -1.0, 9007199254740991.0, -9007199254740991.0, 0.125, 0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0] {
+    for repr in ["", "1.00e+2"] {
+      let b = StringBuilder::new()
+      let j = Json::Num(n, repr)
+      json_write_to(b, j)
+      jn_assert(b.to_string() == json_num_repr(n, repr) && json_stringify(j) == b.to_string(), "append")
+    }
+  }
 }

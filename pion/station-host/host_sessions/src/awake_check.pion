@@ -144,6 +144,23 @@ fn awake_needs_hold_on_db(
   Ok(false)
 }
 
+/// Whether anything a person began is still under way in the store of `data`: what keeps a machine awake (a turn, an
+/// agent waiting on work of its own, a job with no port), and what a station whose app is gone sees to its end. A store
+/// that cannot be read holds.
+pub fn store_needs_hold(data : String, now_ms : Int64) -> Bool {
+  let db = match sql_db::Db::attach(data + "/stillfail.db") { Ok(d) => d; Err(_) => return true }
+  let held = match station_store::list_adoptable_jobs(db) {
+    Ok(rows) => {
+      let jobs : Array[station_jobs::JobRecord] = []
+      for r in rows { jobs.push(stored_job(r)) }
+      awake_needs_hold_on_db(db, 0, fn() { jobs }, now_ms).unwrap_or(true)
+    }
+    Err(_) => true
+  }
+  db.close()
+  held
+}
+
 fn AwakeHolder::needs_hold_at_result(
   jobs : station_jobs::JobManager,
   owner : TurnOwner,

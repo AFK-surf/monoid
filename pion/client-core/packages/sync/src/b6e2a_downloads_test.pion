@@ -58,13 +58,13 @@ test "B6e-2a downloads: discover an old chat file's size, including empty and mi
   station.part(0L, None, Bytes::new(0))
   let _ = rt.run_ready()
   let empty = dl_list(core, 22)
-  dl_must(empty.contains("\"name\":\"empty.zip\",\"title\":\"empty.zip\",\"size\":0,\"loaded\":0,\"progress\":1,\"state\":\"ready\"") && station.seen.length() == 3, "empty ready after one request: " + empty)
+  dl_must(empty.contains("\"name\":\"empty.zip\",\"title\":\"empty.zip\",\"size\":0,\"loaded\":0,\"progress\":1.0,\"state\":\"ready\"") && station.seen.length() == 3, "empty ready after one request: " + empty)
   let _ = dl_call(core, 5, "download.start", b6e2a_chat_download("missing.zip", 0L))
   let _ = rt.run_ready()
   station.reply(404, [("Content-Type", "application/json")], "{\"code\":\"not_found\",\"error\":\"File is gone\"}".to_bytes())
   let _ = rt.run_ready()
   let missing = dl_list(core, 23)
-  dl_must(missing.contains("\"name\":\"missing.zip\",\"title\":\"missing.zip\",\"size\":0,\"loaded\":0,\"progress\":1,\"state\":\"failed\"") && station.seen.length() == 4, "missing file fails: " + missing)
+  dl_must(missing.contains("\"name\":\"missing.zip\",\"title\":\"missing.zip\",\"size\":0,\"loaded\":0,\"progress\":1.0,\"state\":\"failed\"") && station.seen.length() == 4, "missing file fails: " + missing)
 }
 
 test "B6e-2a downloads: a chat attachment keeps its sender's title and its station name" {
@@ -182,6 +182,7 @@ test "B6e-2a downloads: a head timeout retries on a live link" {
   let attempts : Array[String] = []
   let cut = [0]
   core.attach_station_transport(DL_ST, st.transport(), workspace=OPS_WS, streams=Some(StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(
       _method : String,
@@ -274,7 +275,7 @@ test "B6e-2a downloads: a drive file discovers its size and an empty file is rea
   station.part(0L, Some(78L), Bytes::new(0))
   let _ = rt.run_ready()
   let view = dl_list(core, 4)
-  dl_must(station.seen.length() == 3 && view.contains("\"name\":\"empty.bin\",\"title\":\"empty.bin\",\"size\":0,\"loaded\":0,\"progress\":1,\"state\":\"ready\""), "the empty file is ready after its size probe: " + view)
+  dl_must(station.seen.length() == 3 && view.contains("\"name\":\"empty.bin\",\"title\":\"empty.bin\",\"size\":0,\"loaded\":0,\"progress\":1.0,\"state\":\"ready\""), "the empty file is ready after its size probe: " + view)
 }
 
 test "B6e-2a downloads: a prior preview stays kept after an unreadable save" {

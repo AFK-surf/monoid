@@ -1,0 +1,352 @@
+import "base_codec"
+import "jscase"
+import "station_vault"
+
+// Input validation and path expansion for secret_save, shared between host_sessions
+// (pre-capture validation before executing local/remote commands) and host_vault
+// (request_save_in_db), aligned with station/src/vault/secrets.ts:2583-2625.
+
+let NO_ONE_TO_KEEP_FOR : String = "No one started this chat: there is no one to keep a secret for; name the person it is for (person)."
+
+pub struct CapturedSave {
+  pub secret : String
+  pub command : String
+  pub filename : String
+  pub run_on : Option[(String, String)]
+}
+
+pub struct ValidatedSave {
+  pub kind : String
+  pub name : String
+  pub about : String
+  pub reason : String
+  pub modes : Array[String]
+  pub hosts : Array[String]
+  pub oauth : String
+  pub env_name : String
+  pub username : String
+  pub filename : String
+  pub command : String
+  pub from_path : Bool
+  pub has_direct_value : Bool
+}
+
+pub fn expand_save_path_command(path : String) -> String {
+  let quoted = fn(p : String) -> String { "'" + p.replace("'", "'\\''") + "'" }
+  let target = if path.starts_with("~/") {
+    "\"$HOME\"/" + quoted(path.slice(2, path.length()))
+  } else {
+    quoted(path)
+  }
+  "cat -- " + target
+}
+
+pub fn save_path_basename(path : String) -> String {
+  let mut end = path.length()
+  while end > 0 && (path.code_unit_at(end - 1) == 47 || path.code_unit_at(end - 1) == 92) {
+    end = end - 1
+  }
+  if end == 0 { return "" }
+  let mut cut = end - 1
+  while cut >= 0 && path.code_unit_at(cut) != 47 && path.code_unit_at(cut) != 92 {
+    cut = cut - 1
+  }
+  path.slice(cut + 1, end)
+}
+
+fn has_direct_save_value(kind : String, args : base_codec::Json) -> Bool {
+  let raw_val = field(args, "value")
+  let secret = field(args, "secret")
+  let chosen = if raw_val != "" { raw_val } else { secret }
+  match kind {
+    "token" => chosen != ""
+    "login" => field(args, "password") != "" || chosen != ""
+    "ssh_key" => field(args, "private_key") != "" || chosen != ""
+    "file" => field(args, "content") != "" || chosen != ""
+    "browser" => field(args, "cookies") != "" || chosen != ""
+    _ => chosen != ""
+  }
+}
+
+fn validate_save_filename(name : String) -> Result[Unit, GrantError] {
+  if name != "" && (js_length(name) > 200 || name.contains("/") || name.contains("\\") || name.contains("\u{0}") || name == "." || name == "..") {
+    return Err(Refused(400, "a file's name is a name, not a path"))
+  }
+  Ok(())
+}
+
+// Validates the secret source (`kind`, `browser`, `path`, `command`, `value`) before resolving `station`,
+// matching Node `secrets.ts:2583-2596` ordering so `station` without command/path fails with "give command".
+pub fn validate_save_source(args : base_codec::Json) -> Result[(String, String, Bool, String), String] {
+  let kind = match normalize_secret_kind(field(args, "kind")) {
+    Some(k) => k
+    None => return Err("kind must be token, login, ssh_key, file, or browser")
+  }
+  if kind != "browser" && base_codec::json_get(args, "browser").is_some() {
+    return Err("browser says where a sign-in is read from: give kind browser")
+  }
+  let path = field(args, "path")
+  let raw_command = field(args, "command")
+  let has_val = has_direct_save_value(kind, args)
+  if path != "" && kind != "file" {
+    return Err("path is a file's: give kind file")
+  }
+  if path != "" && (raw_command != "" || has_val) {
+    return Err("Give a file as path, command or value, one of them.")
+  }
+  if path.contains("\x00") {
+    return Err("invalid file path")
+  }
+  let from_path = path != ""
+  let command = if from_path { expand_save_path_command(path) } else { raw_command }
+  let raw_filename = field(args, "filename").trim()
+  let filename = if kind == "file" {
+    if raw_filename != "" { raw_filename } else if from_path { save_path_basename(path).trim() } else { "" }
+  } else {
+    ""
+  }
+  Ok((kind, command, from_path, filename))
+}
+
+pub fn validate_save_input(
+  args : base_codec::Json,
+  require_about~ : Bool = true,
+  allow_captured~ : Bool = false,
+) -> Result[ValidatedSave, GrantError] {
+  let kind = match normalize_secret_kind(field(args, "kind")) {
+    Some(k) => k
+    None => return Err(Refused(400, "kind must be token, login, ssh_key, file, or browser"))
+  }
+  if kind != "browser" && base_codec::json_get(args, "browser").is_some() {
+    return Err(Refused(400, "browser says where a sign-in is read from: give kind browser"))
+  }
+  let path = field(args, "path")
+  let raw_command = field(args, "command")
+  let has_val = has_direct_save_value(kind, args)
+  if !allow_captured {
+    if path != "" && kind != "file" {
+      return Err(Refused(400, "path is a file's: give kind file"))
+    }
+    if path != "" && (raw_command != "" || has_val) {
+      return Err(Refused(400, "Give a file as path, command or value, one of them."))
+    }
+    if path.contains("\x00") {
+      return Err(Refused(400, "invalid file path"))
+    }
+  }
+  let from_path = !allow_captured && path != ""
+  let command = if from_path { expand_save_path_command(path) } else { raw_command }
+  let name = field(args, "name").trim()
+  let about = field(args, "about").trim()
+  let reason = field(args, "reason").trim()
+  if name == "" || js_length(name) > 200 {
+    return Err(Refused(400, "name is required (at most 200 characters): what the person and agents will know it by"))
+  }
+  if require_about && about == "" {
+    return Err(Refused(400, "about is required"))
+  }
+  if js_length(about) > ABOUT_MOST {
+    return Err(Refused(400, "about is at most " + ABOUT_MOST.to_string() + " characters"))
+  }
+  if reason == "" {
+    return Err(Refused(400, "reason is required"))
+  }
+  if !allow_captured && has_val && raw_command != "" {
+    return Err(Refused(400, "Give the secret as value or as a command that prints it (command), not both; neither, and the card asks the person to type it in."))
+  }
+  let raw_modes = arr(args, "modes")
+  let modes : Array[String] = []
+  if raw_modes.length() == 0 {
+    // (secrets.ts `save`: an SSH key by ssh, a file as a file, a sign-in into the browser, else the proxy to the hosts
+    // given, else the environment)
+    let given_hosts = arr(args, "hosts").length() > 0 || field(args, "oauth") != ""
+    if (kind == "token" || kind == "login") && given_hosts { modes.push("proxy") }
+    else if kind == "token" || kind == "login" { modes.push("env") }
+    else { for m in default_modes_for_kind(kind) { modes.push(m) } }
+  } else {
+    for m in raw_modes {
+      let lm = jscase::lower(m.trim())
+      if !valid_mode_for_kind(kind, lm) {
+        return Err(Refused(400, "delivery mode " + m + " is not valid for " + kind))
+      }
+      if !modes.contains(lm) { modes.push(lm) }
+    }
+  }
+  // `oauth`: a token the person signs in for on the card (secrets.ts `OAUTH`), given through the proxy to its hosts alone.
+  let oauth = field(args, "oauth")
+  let oauth_hosts : Option[Array[String]] = match oauth {
+    "" => None
+    "slack" => Some(["slack.com"])
+    _ => return Err(Refused(400, "oauth is one of slack"))
+  }
+  if oauth != "" {
+    let given = has_val || raw_command != "" || path != "" || field(args, "station").trim() != ""
+    if kind != "token" || given {
+      return Err(Refused(400, "oauth is a token the person signs in for on the card: kind token, and no value, command, path or station"))
+    }
+    for m in raw_modes {
+      if jscase::lower(m.trim()) != "proxy" {
+        return Err(Refused(400, "oauth's token is given through the proxy to slack.com alone"))
+      }
+    }
+    modes.clear()
+    modes.push("proxy")
+  }
+  if modes.contains("ssh") != (kind == "ssh_key") {
+    return Err(Refused(400, "an SSH key is given by ssh (or env), and only an SSH key is"))
+  }
+  let hosts : Array[String] = []
+  let given_hosts : Array[String] = match oauth_hosts {
+    Some(hs) => { for h in hs { hosts.push(h) }; [] }
+    None => arr(args, "hosts")
+  }
+  for h in given_hosts {
+    let lh = jscase::lower(h.trim())
+    if lh == "" || hosts.contains(lh) { continue }
+    if !station_vault::is_valid_vault_host_pattern(lh) {
+      return Err(Refused(400, "invalid host pattern: " + h))
+    }
+    hosts.push(lh)
+  }
+  let env_name = field(args, "env").trim()
+  if env_name != "" && !env_shape(env_name) {
+    return Err(Refused(400, "env is an environment variable name"))
+  }
+  let username = field(args, "username").trim()
+  let raw_filename = field(args, "filename").trim()
+  let filename = if kind == "file" {
+    if raw_filename != "" { raw_filename } else if from_path { save_path_basename(path).trim() } else { "" }
+  } else {
+    ""
+  }
+  if kind == "file" { validate_save_filename(filename)? }
+  if kind == "file" && !allow_captured && (field(args, "value").to_bytes().length() > FILE_MOST || field(args, "secret").to_bytes().length() > FILE_MOST) {
+    return Err(Refused(400, "The file is more than " + (FILE_MOST / 1024).to_string() + " KB; nothing was kept."))
+  }
+  let v = ValidatedSave::{
+    kind,
+    name,
+    about,
+    reason,
+    modes,
+    hosts,
+    oauth,
+    env_name,
+    username,
+    filename,
+    command,
+    from_path,
+    has_direct_value: has_val,
+  }
+  // (what the rules for an item refuse, refused before a command printing the secret is run: secrets.ts `draft`)
+  match plain_ok(None, v.draft(field(args, "public_key")), "draft") { Some(why) => Err(Refused(400, why)); None => Ok(v) }
+}
+
+// The item it would be, its secret one that says nothing, as the rules for an item read it.
+fn ValidatedSave::draft(self : ValidatedSave, public_key : String) -> base_codec::Json {
+  let shown : Array[(String, base_codec::Json)] = [("name", text(self.name)), ("kind", text(self.kind)), ("modes", strings(self.modes)), ("hosts", strings(self.hosts)), ("about", text(self.about))]
+  if self.env_name != "" { shown.push(("env", text(self.env_name))) }
+  let fields : Array[(String, base_codec::Json)] = match self.kind {
+    "token" => [("value", text("eA=="))]
+    "login" => [("username", text(self.username)), ("password", text("eA=="))]
+    "ssh_key" => [("private_key", text("eA==")), ("public_key", text(public_key))]
+    "browser" => [("cookies", text("eA=="))]
+    _ => if self.filename != "" { [("content", text("eA==")), ("filename", text(self.filename))] } else { [("content", text("eA=="))] }
+  }
+  base_codec::json_obj([
+    ("id", text("i_00000000000000000000000000")), ("owner", text("draft")), ("at", base_codec::json_int(0)), ("kind", text(self.kind)), ("name", text(self.name)),
+    ("notes", text(self.about)), ("fields", base_codec::json_obj(fields)), ("listing", base_codec::json_obj(shown)),
+  ])
+}
+
+pub fn validate_save_args_str(args : base_codec::Json, require_about~ : Bool = true) -> Result[ValidatedSave, String] {
+  match validate_save_input(args, require_about=require_about) {
+    Ok(v) => Ok(v)
+    Err(e) => Err(grant_error(e))
+  }
+}
+
+fn build_staged_fields_checked(
+  kind : String,
+  args : base_codec::Json,
+  filename : String,
+  captured : Option[CapturedSave],
+) -> Result[base_codec::Json, GrantError] {
+  let out : Array[(String, base_codec::Json)] = []
+  match captured {
+    Some(cap) => {
+      if cap.secret == "" {
+        return Err(Refused(400, "The secret is empty; nothing was kept."))
+      }
+      match kind {
+        "token" => out.push(("value", text(cap.secret)))
+        "login" => {
+          let u = field(args, "username")
+          if u != "" { out.push(("username", text(u))) }
+          out.push(("password", text(cap.secret)))
+        }
+        "ssh_key" => {
+          out.push(("private_key", text(cap.secret)))
+          if field(args, "public_key") != "" { out.push(("public_key", text(field(args, "public_key")))) }
+        }
+        "file" => {
+          if filename != "" { out.push(("filename", text(filename))) }
+          if cap.secret.length() % 4 != 0 || !base64_shape(cap.secret) {
+            return Err(Refused(400, "a file's content is its bytes in base64"))
+          }
+          if base64_bytes(cap.secret) > FILE_MOST {
+            return Err(Refused(400, "The file is more than " + (FILE_MOST / 1024).to_string() + " KB; nothing was kept."))
+          }
+          out.push(("content", text(cap.secret)))
+        }
+        "browser" => out.push(("cookies", text(cap.secret)))
+        _ => ()
+      }
+      return Ok(base_codec::json_obj(out))
+    }
+    None => ()
+  }
+  let raw_val = field(args, "value")
+  let secret = field(args, "secret")
+  let chosen = if raw_val != "" { raw_val } else { secret }
+  match kind {
+    "token" => if chosen != "" { out.push(("value", text(chosen))) }
+    "login" => {
+      let u = field(args, "username")
+      if u != "" { out.push(("username", text(u))) }
+      let pw = if field(args, "password") != "" { field(args, "password") } else { chosen }
+      if pw != "" { out.push(("password", text(pw))) }
+    }
+    "ssh_key" => {
+      let pk = if field(args, "private_key") != "" { field(args, "private_key") } else { chosen }
+      if pk != "" { out.push(("private_key", text(pk))) }
+      // (its public half, when given: secrets.ts `fieldsOf`)
+      if pk != "" && field(args, "public_key") != "" { out.push(("public_key", text(field(args, "public_key")))) }
+    }
+    "file" => {
+      if filename != "" { out.push(("filename", text(filename))) }
+      let raw_content = field(args, "content")
+      if raw_content != "" {
+        if raw_content.length() % 4 != 0 || !base64_shape(raw_content) {
+          return Err(Refused(400, "a file's content is its bytes in base64"))
+        }
+        if base64_bytes(raw_content) > FILE_MOST {
+          return Err(Refused(400, "The file is more than " + (FILE_MOST / 1024).to_string() + " KB; nothing was kept."))
+        }
+        out.push(("content", text(raw_content)))
+      } else if chosen != "" {
+        let raw_bytes = chosen.to_bytes()
+        if raw_bytes.length() > FILE_MOST {
+          return Err(Refused(400, "The file is more than " + (FILE_MOST / 1024).to_string() + " KB; nothing was kept."))
+        }
+        out.push(("content", text(base_codec::base64_encode(raw_bytes))))
+      }
+    }
+    "browser" => {
+      let ck = if field(args, "cookies") != "" { field(args, "cookies") } else { chosen }
+      if ck != "" { out.push(("cookies", text(ck))) }
+    }
+    _ => ()
+  }
+  Ok(base_codec::json_obj(out))
+}

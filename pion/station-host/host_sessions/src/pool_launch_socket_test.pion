@@ -1,0 +1,139 @@
+import "station_drivers"
+import "station_sys"
+
+test "launch_socket wraps non-PTY specs, gates PTY claude-tui via env, and fails closed" (w : World) {
+  station_sys::set_world(w)
+  let sock = "/run/monoid-launch/spawn.sock"
+  let route = host_upkeep::PoolEgressRoute::EgressProxy("http://u:p@10.77.1.1:12360", [])
+  let base_spec = station_drivers::DriverLaunchSpec::{
+    runtime: station_drivers::RuntimeKind::Claude,
+    program: "claude",
+    args: ["--print", "hi"].to_imm(),
+    env: [
+      ("HOME", "/tmp/h"),
+      ("HTTPS_PROXY", "http://127.0.0.1:8080"),
+      ("NO_PROXY", "localhost"),
+    ].to_imm(),
+    cwd: "/tmp",
+    bridge_script: None,
+    mcp_config_json: None,
+    settings_json: None,
+    setup_json: None,
+    patch_yaml: None,
+    opening_meta_json: None,
+    rules_dir: None,
+    silent_subagents_enabled: false,
+    pty_mode: false,
+    no_local_tools: false,
+    codex_turn_tier: None,
+  }
+
+  let wrapped = match apply_pool_egress_route_to_launch(
+    route,
+    base_spec,
+    w=Some(w),
+    launch_socket=Some(("sh-1", sock)),
+    timezone=Some("Asia/Tokyo"),
+    os_name="linux",
+    check_socket=Some(fn(_ : String) -> Result[Unit, String] { Ok(()) }),
+    self_exe=Some("/opt/stillfail/stillfail-station-pion"),
+  ) {
+    Ok(s) => s
+    Err(e) => panic("expected wrapped launch_socket spec, got: " + e)
+  }
+  debug_assert(wrapped.program == "/opt/stillfail/stillfail-station-pion", "program is self exe")
+  let wargs = wrapped.args.to_array()
+  debug_assert(wargs.length() == 6 && wargs[0] == "launch-socket" && wargs[1] == sock && wargs[2] == "sh-1" && wargs[3] == "claude" && wargs[4] == "--print", "launch-socket argv")
+  let mut saw_tz = false
+  for kv in wrapped.env.to_array() {
+    debug_assert(!POOL_ALL_PROXY_ENV_KEYS.contains(kv.0), "proxy env var stripped")
+    debug_assert(kv.0 != POOL_LAUNCH_SOCKET_ENV_KEY && kv.0 != POOL_LAUNCH_KEY_ENV_KEY, "internal launch keys stripped for non-PTY")
+    if kv.0 == "TZ" && kv.1 == "Asia/Tokyo" { saw_tz = true }
+  }
+  debug_assert(saw_tz, "slot TZ set")
+
+  // PTY native claude-tui passes socket and key through env (never wrapping the station binary).
+  let pty_spec = station_drivers::DriverLaunchSpec::{
+    ..base_spec,
+    program: "/opt/stillfail/stillfail-station-pion",
+    args: ["claude-tui", "/opt/stillfail/stillfail-station-pion", "/opt/runner", "/usr/bin/claude", "--settings", "{}"].to_imm(),
+    pty_mode: true,
+  }
+  let pty_out = match apply_pool_egress_route_to_launch(
+    route,
+    pty_spec,
+    w=Some(w),
+    launch_socket=Some(("sh-1", sock)),
+    os_name="linux",
+    check_socket=Some(fn(_ : String) -> Result[Unit, String] { Ok(()) }),
+    self_exe=Some("/opt/stillfail/stillfail-station-pion"),
+  ) {
+    Ok(s) => s
+    Err(e) => panic("expected PTY launch_socket spec, got: " + e)
+  }
+  debug_assert(pty_out.args.to_array()[0] == "claude-tui", "PTY argv stays claude-tui")
+  let mut saw_sock = false
+  let mut saw_key = false
+  for kv in pty_out.env.to_array() {
+    if kv.0 == POOL_LAUNCH_SOCKET_ENV_KEY && kv.1 == sock { saw_sock = true }
+    if kv.0 == POOL_LAUNCH_KEY_ENV_KEY && kv.1 == "sh-1" { saw_key = true }
+  }
+  debug_assert(saw_sock && saw_key, "PTY env carries launch socket and key")
+
+  // Non-native PTY bridge must fail closed.
+  let node_pty = station_drivers::DriverLaunchSpec::{
+    ..base_spec,
+    program: "node",
+    args: ["/opt/claude-tui.mjs", "node", "/opt/runner", "claude"].to_imm(),
+    pty_mode: true,
+  }
+  debug_assert(
+    apply_pool_egress_route_to_launch(
+      route,
+      node_pty,
+      w=Some(w),
+      launch_socket=Some(("sh-1", sock)),
+      os_name="linux",
+      check_socket=Some(fn(_ : String) -> Result[Unit, String] { Ok(()) }),
+      self_exe=Some("/opt/stillfail/stillfail-station-pion"),
+    ).is_err(),
+    "node PTY must fail closed",
+  )
+
+  // Missing/invalid socket fails closed.
+  debug_assert(
+    apply_pool_egress_route_to_launch(
+      route,
+      base_spec,
+      w=Some(w),
+      launch_socket=Some(("sh-1", sock)),
+      os_name="linux",
+      check_socket=Some(fn(_ : String) -> Result[Unit, String] { Err("missing socket") }),
+      self_exe=Some("/opt/stillfail/stillfail-station-pion"),
+    ).is_err(),
+    "missing socket must fail closed",
+  )
+
+  // pool_cgroup_prepare_spawn unwraps launch_socket ahead of cgroup_path and strips internal keys.
+  let env_map : Map[String, String] = Map::new()
+  env_map.set(POOL_LAUNCH_SOCKET_ENV_KEY, sock)
+  env_map.set(POOL_LAUNCH_KEY_ENV_KEY, "prof-1")
+  env_map.set(POOL_CGROUP_ENV_KEY, "/sys/fs/cgroup/monoid/slot-1")
+  env_map.set("HTTPS_PROXY", "http://127.0.0.1:9999")
+  let unset : Array[String] = []
+  let prep = match pool_cgroup_prepare_spawn(
+    w,
+    ["claude", "auth", "status"],
+    env_map,
+    unset,
+    os_name="linux",
+    check_socket=Some(fn(_ : String) -> Result[Unit, String] { Ok(()) }),
+    self_exe=Some("/opt/stillfail/stillfail-station-pion"),
+  ) {
+    Ok(a) => a
+    Err(e) => panic("pool_cgroup_prepare_spawn launch_socket failed: " + e)
+  }
+  debug_assert(prep[0] == "/opt/stillfail/stillfail-station-pion" && prep[1] == "launch-socket" && prep[2] == sock && prep[3] == "prof-1" && prep[4] == "claude", "prepare_spawn wraps launch-socket")
+  debug_assert(!env_map.contains(POOL_LAUNCH_SOCKET_ENV_KEY) && !env_map.contains(POOL_LAUNCH_KEY_ENV_KEY) && !env_map.contains(POOL_CGROUP_ENV_KEY) && !env_map.contains("HTTPS_PROXY"), "internal and proxy keys stripped")
+  debug_assert(unset.contains(POOL_LAUNCH_SOCKET_ENV_KEY) && unset.contains(POOL_LAUNCH_KEY_ENV_KEY), "launch keys added to unset")
+}

@@ -1,0 +1,274 @@
+import "base_codec"
+import "host_shim"
+import "sql_db"
+import "station_store"
+
+fn scan_seed(db : sql_db::Db, count : Int) -> Array[String] {
+  cb_run(db, "WITH RECURSIVE x(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM x WHERE i<" + count.to_string() + ") " +
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,archived_at) " +
+    "SELECT 's'||i,'c','thread','claude','cc','/w','s'||i,i,1,i FROM x;" +
+    "INSERT INTO threads(id,surface,channel,thread_ts,created_at) SELECT created_at,'s','C',key,1 FROM sessions;" +
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) SELECT created_at,key,'c',1 FROM sessions")
+  let keys : Array[String] = []
+  for i in 1..<(count + 1) { keys.push("s" + i.to_string()) }
+  keys
+}
+
+fn scan_receipts(db : sql_db::Db, predicate : String) -> Unit {
+  cb_run(db,"INSERT INTO cloud_archives(conversation_key,target_id,ws,archive_id,manifest_key,manifest_sha256,max_archived_at,max_entry_n_json,has_chat,has_transcripts,uploaded_at,evicted_at) " +
+    "SELECT key,'r2','ws',key,'m','sha',archived_at,json_object(CAST(created_at AS TEXT),json_array(0,0)),1,1,100,cloud_evicted_at FROM sessions WHERE " + predicate)
+}
+
+fn scan_evict(db : sql_db::Db, count : Int) -> Unit {
+  cb_run(db,"UPDATE sessions SET cloud_evicted_at=1 WHERE created_at<=" + count.to_string() + "; UPDATE threads SET cloud_evicted_at=1 WHERE id<=" + count.to_string())
+}
+
+fn scan_batch(db : sql_db::Db, keys : Array[String]) -> Map[String, station_store::CloudScanEntry] {
+  match live_ok(catalog_sql(station_store::cloud_scan_inputs_batch(db, keys))) {
+    Some(m) => m
+    None => panic("unexpected batch overflow")
+  }
+}
+
+fn scan_query(sql : String) -> Bool {
+  sql.contains("CROSS JOIN sessions s") || sql.contains("CROSS JOIN thread_sessions ts INDEXED") ||
+  sql.contains("FROM entries WHERE thread = CAST") || sql.contains("CROSS JOIN cloud_archives c")
+}
+
+test "archive batch T1 plans and tail steps" (w : World) {
+  host_shim::set_world(w)
+  let rig = CaRig::new()
+  let db = rig.db
+  let _ = scan_seed(db, 800)
+  scan_evict(db, 200)
+  scan_receipts(db,"created_at<=600")
+  cb_run(db,"UPDATE sessions SET conv='s1' WHERE key='s2'; INSERT INTO deliveries VALUES(701,1,'s701',NULL)")
+  let keys = ["s1","s300","s701","s800"]
+  for analyzed in [false, true] {
+
+    let mut previous = 0
+    for size in [10, 2000] {
+      let series = "WITH RECURSIVE x(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM x WHERE i<" + size.to_string() + ") "
+      cb_run(db, series + "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) SELECT 1,i,'message','m'||i,'person','p','t',1 FROM x;" +
+        series + "INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) SELECT 1,i,'l'||i,'person','p','t',1,'{}' FROM x")
+      if analyzed { cb_run(db,"ANALYZE") }
+      let queries : Array[(String, Array[base_codec::Json])] = []
+      let mut steps = 0
+      db.set_query_observer(Some(fn(sql : String, args : Array[base_codec::Json], _rows : Int, n : Int) -> Unit {
+        if scan_query(sql) { queries.push((sql, args)); steps += n }
+      }))
+      let batch = scan_batch(db, keys)
+      db.set_query_observer(None)
+      debug_assert(batch["s1"].conv.max_n["1"] == (size.to_int64(), size.to_int64()),"tail values")
+      debug_assert(queries.length() == 4 && steps>0 && (previous == 0 || steps == previous),"bounded steps " + steps.to_string())
+      previous = steps
+      for q in queries {
+        for row in live_ok(catalog_sql(db.all("EXPLAIN QUERY PLAN " + q.0, q.1))) {
+          let detail = text_of(row,"detail")
+          debug_assert(!detail.contains("TEMP B-TREE") && (!detail.starts_with("SCAN ") || detail.contains("VIRTUAL TABLE")), detail)
+        }
+      }
+      let mut seeks = 0
+      for row in live_ok(catalog_sql(db.all("EXPLAIN " + queries[2].0, queries[2].1))) {
+        let op = text_of(row,"opcode")
+        if op == "SeekLE" { seeks += 1 }
+        debug_assert(op != "Next","no forward log scan")
+      }
+      debug_assert(seeks == 2,"both tails seek")
+      cb_run(db,"DELETE FROM entries; DELETE FROM letters")
+    }
+  }
+  db.close()
+  ca_cleanup(rig.root)
+}
+
+test "archive batch T2 settled pages skip guards" (w : World) {
+  host_shim::set_world(w)
+  let rig = CaRig::new()
+  let db = rig.db
+  let _ = scan_seed(db, 200)
+  scan_evict(db, 100)
+  let now = 30L * CLOUD_DAY_MS
+  rig.now_ref[0] = now
+  cb_run(db,"UPDATE sessions SET archived_at=" + (now-2L * CLOUD_DAY_MS).to_string() + " WHERE created_at>150")
+  scan_receipts(db,"1")
+  cb_run(db,"UPDATE cloud_archives SET touched_at=" + (now-1L).to_string() + " WHERE max_archived_at BETWEEN 101 AND 150")
+  for days in [15, 0] {
+    let cloud = rig.cloud(days = days, seal_most = 0)
+    let mut pages = 0
+    let mut batches = 0
+    let mut guards = 0
+    let mut total = 0
+    db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _n : Int) -> Unit {
+      total += 1
+      if sql.contains("sessions_put_away") { pages += 1 }
+      if scan_query(sql) { batches += 1 }
+      if sql.contains("deliveries_pending") { guards += 1 }
+    }))
+    let done = live_ok(cloud.upkeep(db, now))
+    db.set_query_observer(None)
+    debug_assert(guards == 0,"settled guards " + guards.to_string())
+    debug_assert(pages == 5 && batches == 16 && total <= 40,"pages/batches/total " + pages.to_string() + "/" + batches.to_string() + "/" + total.to_string())
+    debug_assert(cloud.evict_cursor.is_none() && done.sealed == 0 && done.evicted == 0,"fully settled")
+  }
+  db.close()
+  ca_cleanup(rig.root)
+}
+
+fn scan_action(status : CloudScan, held : Bool) -> String {
+  match status {
+    CloudScan::Seal => "seal"
+    CloudScan::Check => if held { "skip" } else { "check" }
+    CloudScan::Settled | CloudScan::Bare => "skip"
+  }
+}
+
+fn scan_compare(rig : CaRig, keys : Array[String]) -> Unit {
+  let cloud = rig.cloud()
+  let targets = cloud.targets(true)
+  let db = rig.db
+  let batch = scan_batch(db, keys)
+  let now = 30L * CLOUD_DAY_MS
+  for a in keys {
+    for days in [0, 15] {
+      let single = cloud.scan_status(db, a, targets, "ws", now, days)
+      for held in [false, true] {
+        let got = cloud.resolve_batched_status(db, batch[a], targets, "ws", now, days, held)
+        debug_assert(scan_action(single, held) == scan_action(got, held),"scan mismatch " + a)
+      }
+    }
+  }
+}
+
+test "archive batch T3 all holds on seals and checks" (w : World) {
+  host_shim::set_world(w)
+  let rig = CaRig::new()
+  let db = rig.db
+  let cloud = rig.cloud()
+  let targets = cloud.targets(true)
+  let now = 30L * CLOUD_DAY_MS
+  let keys = scan_seed(db, 2)
+  scan_receipts(db,"key='s2'")
+  let batch = scan_batch(db, keys)
+  for mask in 0..<16 {
+    cb_run(db,"DELETE FROM deliveries; DELETE FROM pending_cards; DELETE FROM pending_system_cards; DELETE FROM thread_sessions WHERE session='other'")
+    if mask % 2 == 1 { cb_run(db,"INSERT INTO deliveries SELECT thread,1,session,NULL FROM thread_sessions") }
+    if mask/2 % 2 == 1 { cb_run(db,"INSERT INTO pending_system_cards VALUES(1,1),(2,1)") }
+    if mask/4 % 2 == 1 { cb_run(db,"INSERT INTO pending_cards VALUES(1,1),(2,1)") }
+    if mask >= 8 { cb_run(db,"INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'other','c',1),(2,'other','c',1)") }
+    for a in keys {
+      let single = cloud.scan_status(db, a, targets, "ws", now, 15)
+      for held in [false, true] {
+        let mut guards = 0
+        db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _n : Int) -> Unit {
+          if sql.contains("deliveries_pending") { guards += 1 }
+        }))
+        let got = cloud.resolve_batched_status(db, batch[a], targets, "ws", now, 15, held)
+        db.set_query_observer(None)
+        debug_assert(scan_action(single, held) == scan_action(got, held),"guard mask " + mask.to_string() + " " + a)
+        debug_assert(guards == (if held && a == "s2" { 0 } else { 1 }),"guard count " + a)
+      }
+    }
+  }
+  db.close()
+  ca_cleanup(rig.root)
+}
+
+test "archive batch T4 groups boundaries and legacy index" (w : World) {
+  host_shim::set_world(w)
+  let rig = CaRig::new()
+  let db = rig.db
+  let _ = scan_seed(db, 90)
+  cb_run(db,"UPDATE sessions SET conv='s1' WHERE created_at<=2; UPDATE sessions SET archived_at=NULL WHERE key='s3';" +
+    "UPDATE sessions SET running=1 WHERE key='s4'; UPDATE sessions SET conv='s5',ws='other' WHERE key='s6';" +
+    "UPDATE sessions SET ws='retired:w' WHERE key='s7'; UPDATE sessions SET conv='big' WHERE created_at>20;" +
+    "DELETE FROM thread_sessions WHERE session='s8'; WITH RECURSIVE x(i) AS (VALUES(101) UNION ALL SELECT i+1 FROM x WHERE i<612) " +
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) SELECT i,'s9','c',1 FROM x;" +
+    "UPDATE sessions SET cloud_evicted_at=1 WHERE key IN ('s10','s11','s12'); DELETE FROM threads WHERE id=11")
+  scan_receipts(db,"key IN ('s10','s11','s12','s13')")
+  cb_run(db,"UPDATE cloud_archives SET max_archived_at=0 WHERE conversation_key='s10';" +
+    "WITH RECURSIVE x(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM x WHERE i<70) " +
+    "INSERT INTO cloud_archives(conversation_key,target_id,ws,archive_id,manifest_key,manifest_sha256,max_archived_at,max_entry_n_json,has_chat,has_transcripts,uploaded_at) " +
+    "SELECT 's13','t'||i,'ws','a','m','sha',13,'{}',1,1,1 FROM x")
+  let keys = ["s1","s1","s2","s3","s4","s5","s7","s8","s9","s10","s11","s12","s13","big","missing"]
+  for legacy in [false, true] {
+    if legacy { cb_run(db,"DROP INDEX sessions_conv_grouped") }
+    let m = scan_batch(db, keys)
+    debug_assert(m["s1"].conv.threads == [1L, 2L] && m["s2"].conv.threads == [2L],"group and overlapping owner")
+    for pair in [("s3","not archived"), ("s4","running"), ("s5","several workspaces"), ("s7","retired"), ("s8","no threads"), ("s9","too many threads"), ("big","too many sessions"), ("missing","no sessions")] {
+      debug_assert(m[pair.0].conv.blocked == Some(pair.1) && !m[pair.0].needs_sql_guard, pair.1)
+    }
+    debug_assert(!m["s11"].conv.wholly && m["s11"].conv.max_n["11"] == (0L, 0L) && !m["s12"].conv.wholly,"partial eviction")
+    let cloud = rig.cloud()
+    debug_assert(cloud.resolve_batched_status(db, m["s10"], cloud.targets(true), "ws", 30L * CLOUD_DAY_MS, 15, false) is CloudScan::Seal,"stale partial")
+    let rs = live_ok(catalog_sql(station_store::cloud_receipts(db,"s13")))
+    debug_assert(m["s13"].receipts.length() == 64,"receipt cap")
+    for i in 0..<64 { debug_assert(rs[i].target_id == m["s13"].receipts[i].target_id,"receipt order") }
+    scan_compare(rig, keys)
+  }
+  db.close()
+  ca_cleanup(rig.root)
+}
+
+test "archive batch T5 overflow falls back to individual reads" (w : World) {
+  host_shim::set_world(w)
+  let rig = CaRig::new()
+  let db = rig.db
+  let _ = scan_seed(db, 70)
+  cb_run(db,"UPDATE sessions SET conv='big'")
+  debug_assert(live_ok(catalog_sql(station_store::cloud_scan_inputs_batch(db, ["big","big"]))).is_none(),"page overflow")
+  let cloud = rig.cloud(seal_most = 0)
+  let now = 2L * CLOUD_DAY_MS
+  rig.now_ref[0] = now
+  debug_assert(cloud.scan_status(db,"big", cloud.targets(true), "ws", now, 15) is CloudScan::Settled,"single settled")
+  let mut singles = 0
+  db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _n : Int) -> Unit {
+    if sql.contains("FROM sessions WHERE conv = ?1 AND") { singles += 1 }
+  }))
+  let done = live_ok(cloud.upkeep(db, now))
+  db.set_query_observer(None)
+  debug_assert(singles == 1 && cloud.evict_cursor.is_none() && done.sealed == 0 && done.evicted == 0,"one fallback")
+  db.close()
+  ca_cleanup(rig.root)
+}
+
+test "archive batch T6 seal budget stops guards" (w : World) {
+  host_shim::set_world(w)
+  let rig = CaRig::new()
+  let db = rig.db
+  let _ = scan_seed(db, 10)
+  let cloud = rig.cloud(seal_most = 0)
+  rig.now_ref[0] = 2L * CLOUD_DAY_MS
+  let mut guards = 0
+  db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _n : Int) -> Unit {
+    if sql.contains("deliveries_pending") { guards += 1 }
+  }))
+  let done = live_ok(cloud.upkeep(db, rig.now_ref[0]))
+  db.set_query_observer(None)
+  debug_assert(guards == 1 && cloud.evict_cursor.is_none() && done.sealed == 0,"only first guard")
+  db.close()
+  ca_cleanup(rig.root)
+}
+
+test "archive batch T7 seeded scan oracle" (w : World) {
+  host_shim::set_world(w)
+  let rig = CaRig::new()
+  let db = rig.db
+  let keys = scan_seed(db, 120)
+  let mut seed = 71
+  cb_run(db,"BEGIN")
+  for key in keys {
+    seed = (seed * 48271) % 32749
+    let id = seed.to_string()
+    cb_run(db,"UPDATE sessions SET running=(" + id + "%13=0), cloud_evicted_at=CASE WHEN " + id + "%4=0 THEN 1 END WHERE key='" + key + "';" +
+      "UPDATE threads SET cloud_evicted_at=1 WHERE thread_ts='" + key + "' AND " + id + "%3=0;" +
+      "INSERT INTO deliveries SELECT thread,1,session,NULL FROM thread_sessions WHERE session='" + key + "' AND " + id + "%5=0")
+    if seed % 7<5 { scan_receipts(db,"key='" + key + "'") }
+    if seed % 11 == 0 { cb_run(db,"UPDATE cloud_archives SET max_archived_at=0 WHERE conversation_key='" + key + "'") }
+    if seed % 8 == 1 { cb_run(db,"UPDATE cloud_archives SET touched_at=" + (30L * CLOUD_DAY_MS-1L).to_string() + " WHERE conversation_key='" + key + "'") }
+  }
+  cb_run(db,"COMMIT")
+  scan_compare(rig, keys)
+  db.close()
+  ca_cleanup(rig.root)
+}

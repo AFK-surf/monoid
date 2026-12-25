@@ -105,6 +105,17 @@ export const SOURCES: Source[] = [
   "mark": "kimi",
   "anthropic": "https://api.kimi.com/coding",
   "chat": "https://api.kimi.com/coding/v1",
+  "responses": "https://api.kimi.com/coding/v1",
+  "auth": "bearer"
+ },
+ {
+  "id": "kimi-code-global",
+  "name": "Kimi Code (Global)",
+  "group": "labs",
+  "mark": "kimi",
+  "anthropic": "https://api.kimi.ai/coding",
+  "chat": "https://api.kimi.ai/coding/v1",
+  "responses": "https://api.kimi.ai/coding/v1",
   "auth": "bearer"
  },
  {

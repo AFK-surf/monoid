@@ -1,0 +1,17 @@
+import "base_codec"
+
+test "session ranks keep a maximum set even when the first old rank is high" {
+  let have : Map[String, Array[base_codec::Json]] = Map::new()
+  for pair in [("a", 9), ("b", 1), ("c", 2), ("d", 2), ("e", 5)] {
+    have.set(pair.0, [base_codec::json_str(pair.0), base_codec::json_int(pair.1)])
+  }
+  let ranks = session_ranks(["a", "b", "c", "d", "e", "f"], have)
+  if ranks.length() != 6 || ranks[0] != 0.0 || ranks[1] != 1.0 || ranks[4] != 5.0 || ranks[5] != 6.0 {
+    panic("keep the chain of three and extend both ends")
+  }
+  if !(ranks[1] < ranks[2] && ranks[2] < ranks[3] && ranks[3] < ranks[4] && (ranks[2] == 2.0 || ranks[3] == 2.0)) {
+    panic("keep one of the equal ranks")
+  }
+  have.set("a", [base_codec::json_str("a"), base_codec::json_num(1000000000000.0)])
+  if session_ranks(["a", "tail"], have).length() != 0 { panic("normalize an out-of-range tail") }
+}

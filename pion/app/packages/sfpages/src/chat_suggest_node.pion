@@ -1,0 +1,170 @@
+import "codec"
+import "collections"
+import "headless"
+import "motion"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// What the viewer may say next, at the end of a chat's list once its agents are done (sfbase's chat_suggested): each in
+// a bubble of the viewer's own at the list's right, only its line drawn, over the composer. Pressed, its words go in the
+// composer's field, never sent. Nothing shows while it is asked nor where there is none.
+
+///|
+/// How long a chat stands still, shown, before suggestions are asked for it: passing through asks nothing.
+let suggest_rest_ms : Double = 800.0
+
+///|
+/// How far one bubble is from the next.
+let suggest_gap : Double = 8.0
+
+///|
+/// The most lines a bubble shows of what it puts in the field.
+let suggest_lines : Int = 5
+
+///|
+/// The entry chat `view` ends at, where the viewer may be about to say something there: an agent spoke last (`last`),
+/// none is at work, nothing waits to be decided, and it can be written in from here.
+fn suggest_end(src : sfbase::Source, r : sfbase::ChatRef, view : () -> sfbase::ChatView, last : () -> Option[(Double, Bool)], enabled : () -> Bool) -> Option[(Double, Double)] {
+  guard sfbase::suggests_on.v && !src.read_only && enabled() else { return Option::None }
+  let v = view()
+  guard v.thread is Some(thread) && !v.newer && !v.archived && !v.offline && !v.pending && v.moving is Option::None else { return Option::None }
+  guard v.asks.is_empty() && v.outbox.is_empty() && !collections::arr_iter(v.agents).any(sfbase::at_work) else { return Option::None }
+  guard sfbase::sending_now(r.station + "\u{1}" + r.session).is_empty() else { return Option::None }
+  match last() {
+    Some((seq, true)) => Some((thread, seq))
+    _ => Option::None
+  }
+}
+
+///|
+/// The last message said in chat `r`: its entry, and whether an agent said it.
+fn suggest_last(src : sfbase::Source, r : sfbase::ChatRef, view : () -> sfbase::ChatView) -> Option[(Double, Bool)] {
+  let whole = view().messages
+  if !whole.is_empty() {
+    let mut i = whole.length() - 1
+    while i >= 0 {
+      if !whole[i].system { return Some((whole[i].seq, whole[i].author_kind == "agent")) }
+      i -= 1
+    }
+    return Option::None
+  }
+  guard sfbase::chat_messages(src, r) is Some(ms) else { return Option::None }
+  let keys = ms.keys()
+  let mut i = keys.length() - 1
+  while i >= 0 {
+    match ms.said(keys[i]) {
+      Some(m) if !m.system => return Some((m.seq, m.author_kind == "agent"))
+      _ => ()
+    }
+    i -= 1
+  }
+  Option::None
+}
+
+///|
+/// What may be said next in chat `r`, in its list's foot `foot` over its composer, `side` in from the list's sides (its
+/// messages') and the list `width` wide: asked for while the page `shows`, shown while the draft is empty. At the list's
+/// end alone (`scroll`): as the reader leaves it they fade where they are, their room kept, so nothing read moves. How
+/// tall they stand told in `tall`.
+fn chat_suggest_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, view : () -> sfbase::ChatView, scroll : view::Scroll, width : () -> Double, side : () -> Double, shows : () -> Bool, tall : signals::Signal[Double]) -> Unit {
+  let draft = r.station + ":" + r.session
+  let w = signals::untracked(fn() { sfbase::writing(src, draft) })
+  let kept = signals::untracked(fn() { sfbase::chat_suggested(r, view().me) })
+  let ws = settings::workspace_of(r.station)
+  // Narrow straight to the bool so unrelated changes on `settings` (e.g. decisionsOn) do not wake `end`.
+  let reply_suggest_on = signals::computed(fn(was) {
+    let t = src.topic("settings", collections::ordered_map_from_array([("scope", settings::str(ws))])).get()
+    match (t.value, t.error, was) {
+      (None, None, Some(prev)) => prev
+      _ => !(settings::field(t.value, "replySuggest") is Some(codec::Json::False))
+    }
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_suggest_node.pion@stillfail")
+  let enabled = fn() { reply_suggest_on.get() }
+  let end = signals::computed(fn(_) { suggest_end(src, r, view, fn() { suggest_last(src, r, view) }, enabled) }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_suggest_node.pion@stillfail")
+  let blank = fn() { w.text.get().trim() == "" && w.files.get().is_empty() && w.quotes.get().is_empty() }
+  let items = fn() {
+    match end.get() {
+      Some((_, seq)) => {
+        let (at, items) = kept.get()
+        if at == seq { items } else { [] }
+      }
+      Option::None => []
+    }
+  }
+  let open = fn() { !items().is_empty() && blank() }
+  let stood : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  // (nothing of it made as a chat opens: from the first ask on, its room there for what comes)
+  let asked = signals::signal(kept.untracked().0 >= 0.0)
+  foot.owns(fn() { end.retire(); reply_suggest_on.retire() }) |> ignore
+  foot.reacts(fn() { if shows() && blank() { end.get() } else { Option::None } }, fn(at) {
+    (stood.v)()
+    stood.v = fn() { }
+    guard at is Some((thread, seq)) && kept.untracked().0 != seq else { return }
+    stood.v = foot.at_moment(foot.cause_at() + suggest_rest_ms, fn() {
+      asked.set(true)
+      sfbase::suggest_ask(src, r, thread, seq, kept)
+    }, loc="src/sfpages/chat_suggest_node.pion@stillfail")
+  })
+  foot.show(at_once=true, fn() { asked.get() }, fn(o) {
+    o.fills_across(.Is(true), loc="src/sfpages/chat_suggest_node.pion@stillfail") |> ignore
+    o.owns(fn() { tall.set(0.0) }) |> ignore
+    o.reacts(fn() { collections::opt_map(o.laid_size_told(), fn(s) { s.1 }).unwrap_or(0.0) }, fn(h) { tall.set(h) })
+    // (at the list's end: there as found, then fading as the reader leaves it and comes back)
+    let at_foot = fn() { scroll.at_foot_now() }
+    let near = motion::NodeWay::new(if signals::untracked(at_foot) { 1.0 } else { 0.0 })
+    o.reacts(at_foot, at_start=false, fn(on) { near.go_ms(o, if on { 1.0 } else { 0.0 }, float_ms, loc="src/sfpages/chat_suggest_node.pion@stillfail") })
+    o.alpha(.By(fn() { near.shown(o) * sf::sheet_foot_alpha(o) }), loc="src/sfpages/chat_suggest_node.pion@stillfail")
+    .presses(.By(at_foot))
+    .hides(.By(fn() { !at_foot() }), loc="src/sfpages/chat_suggest_node.pion@stillfail")
+    |> ignore
+    // (what it last showed kept on its way out: the words pressed fold with their bubble, never an empty one)
+    let shown : signals::Signal[Array[String]] = signals::signal(signals::untracked(items), same=fn(a, b) { a == b })
+    o.reacts(items, at_start=false, fn(now) { if !now.is_empty() { shown.set(now) } })
+    sf::fold_part_node(o, open, fn(col) {
+      col.lines_up(.Is(Some(.End)), loc="src/sfpages/chat_suggest_node.pion@stillfail")
+      .gap(.Is(suggest_gap), loc="src/sfpages/chat_suggest_node.pion@stillfail")
+      .padding(.By(fn() { (side(), ring_room, side(), ring_room) }), loc="src/sfpages/chat_suggest_node.pion@stillfail")
+      |> ignore
+      col.each(fn() { shown.get() }, fn(s) { s }, fn(slot, s) {
+        let words = s.untracked()
+        suggest_bubble_node(slot, words, width, fn() { sfbase::draft_give(draft, .Followed(words)) })
+      }, loc="src/sfpages/chat_suggest_node.pion@stillfail")
+    }, loc="src/sfpages/chat_suggest_node.pion@stillfail")
+  }, loc="src/sfpages/chat_suggest_node.pion@stillfail")
+}
+
+///|
+/// One of them: `words` in a bubble as the viewer's own said is (its corner, its room, as wide at most), on the page's
+/// ground with a line round it, its words muted, plain under the hand; `press` done as it is pressed.
+fn suggest_bubble_node(parent : view::View, words : String, width : () -> Double, press : () -> Unit) -> Unit {
+  headless::button(made_for="src/sfpages/chat_suggest_node.pion@stillfail", parent, fn() { sf::t("web-main.chat.suggest", args=[("words", words)]) }, fn(_) { press() }, fn(v, b) {
+    let lit = fn() { b.focus_shown() || b.hovered() || b.pressed() }
+    let hand = motion::NodeWay::new(0.0)
+    v.reacts(lit, at_start=false, fn(on) { hand.go_ms(v, if on { 1.0 } else { 0.0 }, 120.0, loc="src/sfpages/chat_suggest_node.pion@stillfail") })
+    v
+    .focus_ring_theme(loc="src/sfpages/chat_suggest_node.pion@stillfail")
+    .padding(.Is((13.0, comma_bubble_in_y, 13.0, comma_bubble_in_y)), loc="src/sfpages/chat_suggest_node.pion@stillfail")
+    .min_height(.Is(Some(44.0)), loc="src/sfpages/chat_suggest_node.pion@stillfail")
+    .lies_along(.Is(.Middle), loc="src/sfpages/chat_suggest_node.pion@stillfail")
+    .max_width(.By(fn() { Some(sf::dmin(500.0, mine_most_of(width()))) }), loc="src/sfpages/chat_suggest_node.pion@stillfail")
+    .radius(.Is(comma_bubble_radius), loc="src/sfpages/chat_suggest_node.pion@stillfail")
+    .ground(.By(fn() { let p = sf::theme().p; sf::over(p.bg, sf::alpha(p.hover, hand.shown(v))) }), loc="src/sfpages/chat_suggest_node.pion@stillfail")
+    .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfpages/chat_suggest_node.pion@stillfail")
+    |> ignore
+    motion::press_feel(v, hovers=false, loc="src/sfpages/chat_suggest_node.pion@stillfail") |> ignore
+    v.box(fn(t) {
+      t.words(.Is(words), loc="src/sfpages/chat_suggest_node.pion@stillfail")
+      .words_look(.By(fn() {
+        let base = ui::style_words(sf::theme().t.words)
+        let ps = sfbase::prose_text_scale()
+        view::WordsLook::{ ..base, size: base.size * ps, line: base.line * ps * sfbase::prose_line_scale(), max_lines: suggest_lines }
+      }), loc="src/sfpages/chat_suggest_node.pion@stillfail")
+      .ink(.By(fn() { let p = sf::theme().p; sf::mix(p.text, hand.shown(v), p.muted) }), loc="src/sfpages/chat_suggest_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/chat_suggest_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/chat_suggest_node.pion@stillfail") |> ignore
+}

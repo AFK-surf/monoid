@@ -302,7 +302,7 @@ test "wide: a row's menu has 接力到频道 for a chat with an agent" {
   t.right_click(x, y)
   t.frame()
   open_share(t)
-  if !(t.find("接力到频道") is Some(_)) { panic("assertion failed at wide_rail_wbtest.mbt:296: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+  if !(t.find("在频道中继续") is Some(_)) { panic("assertion failed at wide_rail_wbtest.mbt:296: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
 }
 
 ///|
@@ -313,7 +313,7 @@ test "wide: 已归档 one of the sidebar's lists, slid to: its rows under its fi
   let row = fn(id : String, title : String) -> codec::Json {
     codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String(id)), ("session", codec::Json::String("s-" + id)), ("thread", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("title", codec::Json::String(title)), ("last", codec::Json::String("说完了")), ("at", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("clock", codec::Json::String("14:05")), ("how", codec::Json::String("手动归档")), ("deletable", codec::Json::True)]))
   }
-  let archive : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("days", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("今天")), ("items", codec::Json::Array([row("a1", "整理上个月的发票"), row("a2", "试一下新的图标尺寸")]))]))]))]))
+  let archive : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("days", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("今天")), ("items", codec::Json::Array([row("a1", "整理上个月的发票"), row("a2", "试一下新的图标尺寸")]))]))])), ("errors", codec::Json::Array([])), ("wait", codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)])))]))
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
     if name == "archive" {
       sfbase::Topic::{ value: Some(archive), error: Option::None, version: 1 }
@@ -532,16 +532,21 @@ test "wide: 待处理's panel lists a chat that waits on the viewer; 忽略 on i
   let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label="待处理")).rect
   t.tap(bx + bw / 2.0, by + bh / 2.0)
   t.frame()
+  // (the chat open beside it has a card with a 忽略 of its own: the row's alone, on the line of its words)
+  let row_dismiss = fn(at : (Double, Double)) {
+    collections::arr_filter(t.words(), fn(w) { w.0 == "忽略" && w.2 < at.1 + 30.0 && w.2 + w.4 > at.1 - 30.0 })
+  }
   // one gone wrong is not let go from here
   let (ax, ay) = collections::opt_unwrap(t.find("磁盘满了"))
   t.move_to(ax, ay)
   t.frame()
-  if !(t.find("忽略") is Option::None) { panic("assertion failed at wide_rail_wbtest.mbt:586: expected true") }
+  if row_dismiss((ax, ay)).length() != 0 { panic("assertion failed at wide_rail_wbtest.mbt:586: expected true") }
   let (x, y) = collections::opt_unwrap(t.find("选一个发布日期"))
   t.move_to(x, y)
   t.frame()
-  let (dx, dy) = collections::opt_unwrap(t.find("忽略"))
-  t.tap(dx, dy)
+  let its = row_dismiss((x, y))
+  if its.length() != 1 { panic("the row's 忽略: \{its.length()}") }
+  t.tap(its[0].1 + its[0].3 / 2.0, its[0].2 + its[0].4 / 2.0)
   // (its row closing its room as it goes, gone once that is over)
   t.run_for(ui::move_most_ms)
   let d = named(calls, "decision.dismiss")
@@ -642,7 +647,7 @@ test "wide: shown a while, the page moves aside as far as what it shows is from 
 /// Where a chat's bar has its title (x, y): the first words of it built, the page's (built before the sidebar's list).
 fn bar_title_at(t : ui::Tester) -> (Double, Double) {
   let (x, y, _, _) = collections::opt_unwrap(t.rect_of("整理发布清单"))
-  if !(y < sf::wide_bar_h) { panic("assertion failed at wide_rail_wbtest.mbt:692: not the bar's: \{dmath::format_double_shortest(y)}") }
+  if !(y < sf::wide_bar_h()) { panic("assertion failed at wide_rail_wbtest.mbt:692: not the bar's: \{dmath::format_double_shortest(y)}") }
   (x, y)
 }
 
@@ -684,11 +689,203 @@ test "wide: the sidebar shown a while pinned open by its place pressed again, an
   let edge = sfdesk::closed_bar_in + sfdesk::rail_closed_w + sfdesk::wide.side_w.get()
   let least = edge + sfdesk::bar_in + 8.0
   if !((shown_x - sf::dmax(shown_words, least)).abs() <= 1.0 && (again_x - sf::dmax(again_words, least)).abs() <= 1.0) { panic("assertion failed at wide_rail_wbtest.mbt:736: shown: the title from \{dmath::format_double_shortest(shown_x)} (words \{dmath::format_double_shortest(shown_words)}) and again \{dmath::format_double_shortest(again_x)} (words \{dmath::format_double_shortest(again_words)}), its least start \{dmath::format_double_shortest(least)}") }
+  if !((again_words - shown_words).abs() <= 1.0 && (again_x - shown_x).abs() <= 1.0) { panic("repeated open<->floating toggle drifted: shown=(\{dmath::format_double_shortest(shown_x)}, \{dmath::format_double_shortest(shown_words)}), again=(\{dmath::format_double_shortest(again_x)}, \{dmath::format_double_shortest(again_words)})") }
   if !(back_x >= sf::dmin(open_x, again_x) && back_x <= sf::dmax(open_x, again_x)) { panic("assertion failed at wide_rail_wbtest.mbt:740: open \{dmath::format_double_shortest(open_x)}, halfway \{dmath::format_double_shortest(back_x)}, shown \{dmath::format_double_shortest(again_x)}") }
 }
 
 ///|
-test "wide, the window's buttons in the app's top row: the sidebar shown a while is under their row, a chat's title stays beside them as folded; pinned open, it goes with the page past the sidebar, and back where the chat's words start" {
+test "wide: repeated rail-tab float toggles, hover peeks, and mid-flight reversals keep the exact same peek shift" {
+  // Reference shift: folded at rest, then hover the rail once.
+  let t_ref = wide_tester([], mode="chat")
+  t_ref.key(ui::key_of_char('\\'), mods=ui::mod_cmd)
+  t_ref.move_to(1000.0, 400.0)
+  t_ref.run_for(ui::move_most_ms)
+  let folded_words = collections::opt_unwrap(t_ref.rect_of("高度先按 90 估")).0
+  let (rx, ry, rw, rh) = collections::opt_unwrap(t_ref.query(.Button, label="文件")).rect
+  t_ref.move_to(rx + rw / 2.0, ry + rh / 2.0)
+  t_ref.run_for(sfdesk::peek_enter_ms)
+  t_ref.run_for(ui::move_most_ms)
+  let want_words = collections::opt_unwrap(t_ref.rect_of("高度先按 90 估")).0
+  let edge = sfdesk::closed_bar_in + sfdesk::rail_closed_w + sfdesk::wide.side_w.get()
+  let least = edge + sfdesk::peek_gap
+  if !(want_words > folded_words + 1.0 && want_words >= least - 1.0) { panic("expected reference peek shift to clear sidebar edge: folded=\{dmath::format_double_shortest(folded_words)}, peek=\{dmath::format_double_shortest(want_words)}, least=\{dmath::format_double_shortest(least)}") }
+  // Repeated hover -> leave -> hover must land at the exact same position every time.
+  for cycle in 0..<3 {
+    t_ref.move_to(1000.0, 400.0)
+    t_ref.run_for(sfdesk::peek_leave_ms)
+    t_ref.run_for(ui::move_most_ms)
+    t_ref.move_to(rx + rw / 2.0, ry + rh / 2.0)
+    t_ref.run_for(sfdesk::peek_enter_ms)
+    t_ref.run_for(ui::move_most_ms)
+    let got = collections::opt_unwrap(t_ref.rect_of("高度先按 90 估")).0
+    if !((got - want_words).abs() <= 1.0) { panic("hover peek cycle \{cycle} drifted: got \{dmath::format_double_shortest(got)}, want \{dmath::format_double_shortest(want_words)}") }
+  }
+  // Mid-flight reversal: Peek -> Folded interrupted at 50 ms -> Peek.
+  sfdesk::wide.peeking.set(false)
+  t_ref.run_for(50.0)
+  sfdesk::wide.peeking.set(true)
+  t_ref.run_for(ui::move_most_ms)
+  let mid_fold = collections::opt_unwrap(t_ref.rect_of("高度先按 90 估")).0
+  if !((mid_fold - want_words).abs() <= 1.0) { panic("mid-flight peek->folded->peek drifted: got \{dmath::format_double_shortest(mid_fold)}, want \{dmath::format_double_shortest(want_words)}") }
+
+  // Repeated Open <-> Float by clicking the active rail tab must match the reference shift on every cycle.
+  let t = wide_tester([], mode="chat")
+  let press_lit = fn() {
+    let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label="对话")).rect
+    t.tap(bx + bw / 2.0, by + bh / 2.0)
+  }
+  for cycle in 0..<4 {
+    press_lit()
+    t.run_for(ui::move_most_ms)
+    if !(sfdesk::wide.folded.get() && sfdesk::wide.peeking.get()) { panic("cycle \{cycle}: expected folded+peeking") }
+    let got = collections::opt_unwrap(t.rect_of("高度先按 90 估")).0
+    if !((got - want_words).abs() <= 1.0) { panic("rail-tab float cycle \{cycle} drifted: got \{dmath::format_double_shortest(got)}, want \{dmath::format_double_shortest(want_words)}") }
+    press_lit()
+    t.run_for(ui::move_most_ms)
+    if sfdesk::wide.folded.get() { panic("cycle \{cycle}: expected open") }
+  }
+  // Mid-flight reversal: Peek -> Open interrupted at 50 ms -> Peek.
+  press_lit()
+  t.run_for(ui::move_most_ms)
+  press_lit()
+  t.run_for(50.0)
+  press_lit()
+  t.run_for(ui::move_most_ms)
+  let mid_open = collections::opt_unwrap(t.rect_of("高度先按 90 估")).0
+  if !((mid_open - want_words).abs() <= 1.0) { panic("mid-flight peek->open->peek drifted: got \{dmath::format_double_shortest(mid_open)}, want \{dmath::format_double_shortest(want_words)}") }
+  // Rapid multi-tap genuinely inside a single 7 FPS frame (4 x 10 ms < 142.8 ms): Peek -> Open -> Peek -> Open -> Peek.
+  let orig_period = t.frame_period()
+  t.set_frame_period(1000.0 / 7.0)
+  press_lit()
+  t.run_for(10.0)
+  press_lit()
+  t.run_for(10.0)
+  press_lit()
+  t.run_for(10.0)
+  press_lit()
+  t.set_frame_period(orig_period)
+  t.run_for(ui::move_most_ms)
+  let rapid_mid = collections::opt_unwrap(t.rect_of("高度先按 90 估")).0
+  if !((rapid_mid - want_words).abs() <= 1.0) { panic("rapid multi-tap reversal drifted: got \{dmath::format_double_shortest(rapid_mid)}, want \{dmath::format_double_shortest(want_words)}") }
+
+  // Switching through 看板 (bare place, r.peek == false) and back to 对话 while `wide.peeking` remains true must
+  // re-measure peek shift instead of dropping shift to 0 and covering the chat body.
+  let (t_board, _) = board_at("board", 1280.0, 800.0)
+  board_rail_press(t_board, "对话")
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  t_board.run_for(ui::move_most_ms)
+  let (bdx, bdy, bdw, bdh) = match board_rail_rect(t_board, "对话") {
+    Some(r) => r
+    Option::None => panic("board detour: missing 对话 button")
+  }
+  t_board.move_to(bdx + bdw / 2.0, bdy + bdh / 2.0)
+  t_board.tap(bdx + bdw / 2.0, bdy + bdh / 2.0)
+  t_board.run_for(ui::move_most_ms)
+  if !(sfdesk::wide.folded.get() && sfdesk::wide.peeking.get()) { panic("board detour: expected folded+peeking on chat") }
+  let want_board_chat = match t_board.rect_of("高度先按 90 估") {
+    Some(r) => r.0
+    Option::None => panic("board detour: missing chat text before board switch")
+  }
+  if !(want_board_chat >= least - 1.0) { panic("board detour: expected initial peek shift to clear sidebar edge: got \{dmath::format_double_shortest(want_board_chat)}, least \{dmath::format_double_shortest(least)}") }
+  board_rail_press(t_board, "看板")
+  t_board.run_for(ui::move_most_ms)
+  if !(sfdesk::wide.folded.get() && sfdesk::wide.peeking.get()) { panic("board detour: expected wide.peeking to stay true on 看板") }
+  board_rail_press(t_board, "对话")
+  t_board.run_for(ui::move_most_ms)
+  if !(sfdesk::wide.folded.get() && sfdesk::wide.peeking.get()) { panic("board detour: expected folded+peeking after returning to 对话") }
+  let got_board_chat = match t_board.rect_of("高度先按 90 估") {
+    Some(r) => r.0
+    Option::None => panic("board detour: missing chat text after returning from 看板")
+  }
+  if !((got_board_chat - want_board_chat).abs() <= 1.0) { panic("peek->board->chat lost peek shift: got \{dmath::format_double_shortest(got_board_chat)}, want \{dmath::format_double_shortest(want_board_chat)}") }
+
+  // Mid-flight reversal while the chat's right side panel is actively sliding (`side_active == true`) must stay
+  // bounded between the no-panel and settled-panel peek positions, and settled-panel toggles must not drift.
+  let t_panel = wide_tester([], mode="chat")
+  let p_lit = fn() {
+    let (bx, by, bw, bh) = collections::opt_unwrap(t_panel.query(.Button, label="对话")).rect
+    t_panel.tap(bx + bw / 2.0, by + bh / 2.0)
+  }
+  if t_panel.query(.Button, label="打开侧栏") is Some(btn) {
+    let (px, py, pw, ph) = btn.rect
+    // Start right side-panel slide and mid-flight sidebar fold reversal concurrently.
+    p_lit()
+    t_panel.run_for(ui::move_most_ms)
+    p_lit()
+    t_panel.tap(px + pw / 2.0, py + ph / 2.0)
+    t_panel.run_for(50.0)
+    p_lit()
+    t_panel.run_for(ui::move_most_ms)
+    if !(sfdesk::wide.folded.get() && sfdesk::wide.peeking.get()) { panic("side-panel mid-flight: expected folded+peeking") }
+    let got_sliding = collections::opt_unwrap(t_panel.rect_of("高度先按 90 估")).0
+    // With right side panel settled open, repeated toggles must land at the exact same position every cycle.
+    p_lit()
+    t_panel.run_for(ui::move_most_ms)
+    p_lit()
+    t_panel.run_for(ui::move_most_ms)
+    let want_panel = collections::opt_unwrap(t_panel.rect_of("高度先按 90 估")).0
+    p_lit()
+    t_panel.run_for(ui::move_most_ms)
+    p_lit()
+    t_panel.run_for(ui::move_most_ms)
+    let again_panel = collections::opt_unwrap(t_panel.rect_of("高度先按 90 估")).0
+    if !((again_panel - want_panel).abs() <= 1.0) { panic("settled side-panel repeated toggle drifted: got \{dmath::format_double_shortest(again_panel)}, want \{dmath::format_double_shortest(want_panel)}") }
+    if !(got_sliding >= want_panel - 1.0 && got_sliding <= want_words + 1.0) { panic("sliding side-panel mid-flight reversal out of bounds: got \{dmath::format_double_shortest(got_sliding)}, bounds [\{dmath::format_double_shortest(want_panel)}, \{dmath::format_double_shortest(want_words)}]") }
+    // Hovering the folded rail while the right side panel is sliding at 7 FPS (fold itself at rest) must measure
+    // the exact at-time layout rather than stale pre-frame placement (t=0 would yield shift=want_words-folded_words).
+    let t_slide = wide_tester([], mode="chat")
+    t_slide.key(ui::key_of_char('\\'), mods=ui::mod_cmd)
+    t_slide.move_to(1000.0, 400.0)
+    t_slide.run_for(ui::move_most_ms)
+    let (srx, sry, srw, srh) = collections::opt_unwrap(t_slide.query(.Button, label="文件")).rect
+    let (spx, spy, spw, sph) = collections::opt_unwrap(t_slide.query(.Button, label="打开侧栏")).rect
+    // Start right side panel sliding open, then place pointer on rail and let hover-peek fire mid-slide at 7 FPS.
+    let orig_slide_period = t_slide.frame_period()
+    t_slide.set_frame_period(1000.0 / 7.0)
+    t_slide.tap(spx + spw / 2.0, spy + sph / 2.0)
+    t_slide.move_to(srx + srw / 2.0, sry + srh / 2.0)
+    t_slide.run_for(sfdesk::peek_enter_ms + 50.0)
+    t_slide.set_frame_period(orig_slide_period)
+    t_slide.run_for(ui::move_most_ms)
+    if !(sfdesk::wide.folded.get() && sfdesk::wide.peeking.get()) { panic("7 FPS sliding side-panel hover-peek: expected folded+peeking") }
+    if !(t_slide.query(.Button, label="收起侧栏") is Some(_)) { panic("7 FPS sliding side-panel hover-peek: expected right side panel open") }
+    let got_hover_sliding = match t_slide.rect_of("高度先按 90 估") {
+      Some(r) => r.0
+      Option::None => panic("7 FPS sliding side-panel hover-peek: missing chat text")
+    }
+    // Folded hover-peek with the right panel open clears the sidebar edge (`want_words`); a stale t=0 measurement would under-shift to ~164.
+    if !((got_hover_sliding - want_words).abs() <= 1.0) { panic("7 FPS sliding side-panel hover-peek drifted: got \{dmath::format_double_shortest(got_hover_sliding)}, want \{dmath::format_double_shortest(want_words)}") }
+  }
+
+  // Mid-flight reversal on NewChat (`pane_entry_locks` == false) keeps the composer steady across toggles.
+  let t_new = wide_tester([], mode="home")
+  let (nx, ny, nw, nh) = collections::opt_unwrap(t_new.query(.Button, label="新建对话")).rect
+  t_new.tap(nx + nw / 2.0, ny + nh / 2.0)
+  t_new.run_for(ui::move_most_ms)
+  let p_new = fn() {
+    let (bx, by, bw, bh) = collections::opt_unwrap(t_new.query(.Button, label="对话")).rect
+    t_new.tap(bx + bw / 2.0, by + bh / 2.0)
+  }
+  p_new()
+  t_new.run_for(ui::move_most_ms)
+  let new_peek_1 = collections::opt_unwrap(t_new.rect_of("做任何事")).0
+  p_new()
+  t_new.run_for(50.0)
+  p_new()
+  t_new.run_for(ui::move_most_ms)
+  let new_peek_mid = collections::opt_unwrap(t_new.rect_of("做任何事")).0
+  if !((new_peek_mid - new_peek_1).abs() <= 1.0) { panic("NewChat mid-flight reversal drifted: first \{dmath::format_double_shortest(new_peek_1)}, mid \{dmath::format_double_shortest(new_peek_mid)}") }
+  // Also check a second full cycle on NewChat lands identically.
+  p_new()
+  t_new.run_for(ui::move_most_ms)
+  p_new()
+  t_new.run_for(ui::move_most_ms)
+  let new_peek_2 = collections::opt_unwrap(t_new.rect_of("做任何事")).0
+  if !((new_peek_2 - new_peek_1).abs() <= 1.0) { panic("NewChat repeated toggle drifted: first \{dmath::format_double_shortest(new_peek_1)}, second \{dmath::format_double_shortest(new_peek_2)}") }
+}
+
+///|
+test "wide, the window's buttons in the app's top row: the sidebar shown a while is under their row, a chat's title moves with the page as it peeks and pins open, and lands at the same place either way" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat", window_inset=true)
   let press_lit = fn() {
@@ -703,15 +900,18 @@ test "wide, the window's buttons in the app's top row: the sidebar shown a while
   t.run_for(ui::move_most_ms)
   if !(sfdesk::wide.folded.get() && !sfdesk::wide.peeking.get()) { panic("assertion failed at wide_rail_wbtest.mbt:760: expected true") }
   let (folded_x, _) = bar_title_at(t)
-  // the pointer on the rail: shown a while, the title where it was halfway and after
+  // the pointer on the rail: shown a while, the title moves with the chat column from folded to peek
   let (rx, ry, rw, rh) = collections::opt_unwrap(t.query(.Button, label="文件")).rect
   t.move_to(rx + rw / 2.0, ry + rh / 2.0)
   t.run_for(sfdesk::peek_enter_ms)
   t.run_for(ui::move_most_ms / 2.0)
-  if !((bar_title_at(t).0 - folded_x).abs() < 0.01) { panic("assertion failed at wide_rail_wbtest.mbt:767: halfway at \{dmath::format_double_shortest(bar_title_at(t).0)}, folded \{dmath::format_double_shortest(folded_x)}") }
+  let (peek_mid_x, _) = bar_title_at(t)
   t.run_for(ui::move_most_ms)
   if !(sfdesk::wide.peeking.get()) { panic("assertion failed at wide_rail_wbtest.mbt:769: expected true") }
-  if !((bar_title_at(t).0 - folded_x).abs() < 0.01) { panic("assertion failed at wide_rail_wbtest.mbt:770: shown at \{dmath::format_double_shortest(bar_title_at(t).0)}, folded \{dmath::format_double_shortest(folded_x)}") }
+  let (shown_x, _) = bar_title_at(t)
+  let shown_words = collections::opt_unwrap(t.rect_of("高度先按 90 估")).0
+  if !((shown_x - shown_words).abs() <= 1.0 && shown_x >= folded_x - 0.01) { panic("assertion failed at wide_rail_wbtest.mbt:770: shown at \{dmath::format_double_shortest(shown_x)}, words \{dmath::format_double_shortest(shown_words)}, folded \{dmath::format_double_shortest(folded_x)}") }
+  if !(peek_mid_x >= folded_x - 0.01 && peek_mid_x <= shown_x + 0.01) { panic("assertion failed at wide_rail_wbtest.mbt:767: halfway at \{dmath::format_double_shortest(peek_mid_x)}, folded \{dmath::format_double_shortest(folded_x)}, shown \{dmath::format_double_shortest(shown_x)}") }
   // its place pressed: open, the title on its way past the sidebar with the page
   press_lit()
   t.run_for(ui::move_most_ms / 2.0)
@@ -721,14 +921,13 @@ test "wide, the window's buttons in the app's top row: the sidebar shown a while
   let (open_x, _) = bar_title_at(t)
   if !(open_x > sfdesk::rail_w + sfdesk::wide.side_w.get()) { panic("assertion failed at wide_rail_wbtest.mbt:778: open at \{dmath::format_double_shortest(open_x)}") }
   if !(mid_x > folded_x && mid_x < open_x) { panic("assertion failed at wide_rail_wbtest.mbt:779: folded \{dmath::format_double_shortest(folded_x)}, halfway \{dmath::format_double_shortest(mid_x)}, open \{dmath::format_double_shortest(open_x)}") }
-  // pressed again: shown a while, where the chat's words start (the page moved aside as it is from there), never before
-  // where it was beside the window's buttons
+  // pressed again: shown a while, at the exact same place as hover-peek and aligned with the chat's words
   press_lit()
   t.run_for(ui::move_most_ms)
   if !(sfdesk::wide.peeking.get()) { panic("assertion failed at wide_rail_wbtest.mbt:784: expected true") }
   let (back_x, _) = bar_title_at(t)
   let back_words = collections::opt_unwrap(t.rect_of("高度先按 90 估")).0
-  if !((back_x - back_words).abs() <= 1.0 && back_x >= folded_x - 0.01) { panic("assertion failed at wide_rail_wbtest.mbt:787: back at \{dmath::format_double_shortest(back_x)}, the words from \{dmath::format_double_shortest(back_words)}, folded \{dmath::format_double_shortest(folded_x)}") }
+  if !((back_x - back_words).abs() <= 1.0 && (back_x - shown_x).abs() <= 1.0 && back_x >= folded_x - 0.01) { panic("assertion failed at wide_rail_wbtest.mbt:787: back at \{dmath::format_double_shortest(back_x)}, the words from \{dmath::format_double_shortest(back_words)}, shown \{dmath::format_double_shortest(shown_x)}, folded \{dmath::format_double_shortest(folded_x)}") }
 }
 
 ///|
@@ -798,7 +997,8 @@ test "wide: the settings list stays in place as a download starts" {
   let t = screen_in("settings-about", ("wide", 1280.0, 800.0, 0, ""), "zh", loc="src/sfapp/wide_rail_wbtest.mbt:857:11-857:76@stillfail")
   sfbase::update_reset()
   t.run_for(ui::move_most_ms)
-  let side_names = fn() { collections::arr_filter(t.words(), fn(w) { w.0 == "林" && w.1 < 300.0 }) }
+  // (the name, never the letter of its own face before it: narrower)
+  let side_names = fn() { collections::arr_filter(t.words(), fn(w) { w.0 == "林" && w.1 < 300.0 && w.3 > 11.0 }) }
   let before = side_names()
   if !(before.length() == 1) { panic("assert_eq failed at wide_rail_wbtest.mbt:862") }
   sffixture::fixture_update("0.1.9999")
@@ -846,8 +1046,8 @@ test "wide: a downloading update shows its progress where restart will be offere
   let before = collections::opt_unwrap(downloading).rect
   let (x, y, w, h) = before
   t.move_to(x + w / 2.0, y + h / 2.0)
-  t.run_for(sf::tip_delay_ms * 2.0)
-  if !(t.find("正在下载 0.1.9999 · 40% · 22.4 MB") is Some(_)) { panic("assertion failed at wide_rail_wbtest.mbt:909: the download's progress in its tip") }
+  t.run_for(sf::hover_card_open_ms + ui::move_most_ms)
+  if !(t.find("40%") is Some(_) && t.find("正在下载更新") is Some(_)) { panic("assertion failed at wide_rail_wbtest.mbt:909: the download's progress in its card") }
   t.click(.Button, label="正在下载 0.1.9999")
   t.run_for(motion::dialog_ms)
   if !(t.find("正在下载 0.1.9999 · 40% · 22.4 MB") is Some(_)) { panic("assertion failed at wide_rail_wbtest.mbt:912: the download's details") }
@@ -937,38 +1137,97 @@ test "wide: a newer build of the desktop app ready: 重启更新 sits in the rai
 }
 
 ///|
-test "wide: 重启更新 a mark alone, its tip as the pointer rests on it says what it does in every state it shows in: to which build; while still.fail cloud is asked first, that (the key staying); while it goes in, that" {
+test "wide: 重启更新 a mark alone, its card as the pointer rests on it says how it stands, each thing once: ready (from and to on one line, what it brings, when it goes in, the press); while still.fail cloud is asked first; while it goes in" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat")
   sffixture::fixture_update("0.1.9999")
   sffixture::fixture_update_goes("0.1.9999", "ready", away=false)
   t.frame()
   t.run_for(ui::move_most_ms)
-  let said = fn(s : String) { collections::arr_filter(t.words(), fn(w) { w.0.contains(s) && w.5 > 0.5 }) }
-  if !(said("重启以更新到 0.1.9999").length() == 0) { panic("assert_eq failed at wide_rail_wbtest.mbt:1010") }
+  let said = fn(s : String) { collections::arr_filter(t.words(), fn(w) { w.0 == s && w.5 > 0.5 }) }
+  let all = fn() { collections::arr_map(t.words(), fn(w) { w.0 }).join("|") }
+  if !(said("新版本已就绪").length() == 0) { panic("no card before the pointer rests on the key: \{all()}") }
   let (x, y, w, h) = collections::opt_unwrap(t.query(.Button, label="重启更新")).rect
   t.move_to(x + w / 2.0, y + h / 2.0)
-  t.run_for(sf::tip_delay_ms * 2.0)
-  let tip = said("重启以更新到 0.1.9999")
-  if !(tip.length() == 1) { panic("assert_eq failed at wide_rail_wbtest.mbt:1015: its tip: \{collections::arr_map(t.words(), fn(w) { w.0 }).join("|")}") }
+  t.run_for(sf::hover_card_open_ms + ui::move_most_ms)
+  let title = said("新版本已就绪")
+  if !(title.length() == 1) { panic("its card's title once: \{all()}") }
   // beside the rail key to its right, inside the window
-  if !(tip[0].1 >= x + w) { panic("assertion failed at wide_rail_wbtest.mbt:1017: \{{ let tup = tip[0]; repr_tuple([utf16::debug_quote(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3), dmath::format_double_shortest(tup.4), dmath::format_double_shortest(tup.5)]) }} right of \{dmath::format_double_shortest(x + w)}") }
-  if !(tip[0].2 >= 0.0) { panic("assertion failed at wide_rail_wbtest.mbt:1018: \{{ let tup = tip[0]; repr_tuple([utf16::debug_quote(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3), dmath::format_double_shortest(tup.4), dmath::format_double_shortest(tup.5)]) }}") }
+  if !(title[0].1 >= x + w) { panic("the card right of the key: \{dmath::format_double_shortest(title[0].1)} >= \{dmath::format_double_shortest(x + w)}") }
+  if !(title[0].2 >= 0.0) { panic("the card inside the window") }
+  // each version once, on one line: this build's, then the newer one's, and how many builds newer
+  let from = said("0.1.1300")
+  let to = said("0.1.9999")
+  if !(from.length() == 1 && to.length() == 1) { panic("each version once: \{all()}") }
+  if !((from[0].2 - to[0].2).abs() < 0.5 && from[0].1 < to[0].1) { panic("from and to on one line, from first") }
+  if !(said("+8699").length() == 1) { panic("how many builds newer: \{all()}") }
+  if !(said("已下载").length() == 1) { panic("its tag: \{all()}") }
+  // when it goes in, said without the versions again (the old line ran them together: 0.1.9999 twice)
+  if !(collections::arr_iter(t.words()).any(fn(w) { w.0 == "退出时自动安装" && w.5 > 0.5 })) { panic("when it goes in: \{all()}") }
+  if collections::arr_iter(t.words()).any(fn(w) { w.0.contains("重启以更新到") || (w.0.contains(" · ") && w.0.contains("0.1.")) }) { panic("nothing run together: \{all()}") }
+  // what it brings: its first two, and how many more
+  if !(said("改进：对话列表滑到底时不再多停一下").length() == 1 && said("修复：图片预览关闭后偶尔留下一块空白").length() == 1) { panic("its news: \{all()}") }
+  if !(said("新增：设置里可以给 station 起别名").length() == 0 && said("还有 1 项").length() == 1) { panic("two of its news, then how many more: \{all()}") }
+  if !(t.query(.Button, label="立即重启并更新") is Some(_)) { panic("its press in the card") }
   // pressed, still.fail cloud asked first: the key stays, under way, said so
   sfbase::update.checking.set(true)
   t.frame()
-  t.run_for(sf::tip_delay_ms * 2.0)
+  t.run_for(ui::move_most_ms)
   let checking = t.query(.Button, label="正在检查最新版本")
-  if !(checking is Some(_)) { panic("assertion failed at wide_rail_wbtest.mbt:1024: the key while it asks") }
-  if !(collections::opt_unwrap(checking).disabled) { panic("assertion failed at wide_rail_wbtest.mbt:1025: expected true") }
-  if !(said("正在检查最新版本").length() == 1) { panic("assert_eq failed at wide_rail_wbtest.mbt:1026: \{collections::arr_map(t.words(), fn(w) { w.0 }).join("|")}") }
+  if !(checking is Some(_)) { panic("the key while it asks") }
+  if !(collections::opt_unwrap(checking).disabled) { panic("the key while it asks takes no press") }
+  if !(said("正在检查最新版本").length() == 1) { panic("the card says it asks: \{all()}") }
+  if t.query(.Button, label="立即重启并更新") is Some(_) { panic("no press while it asks") }
   sfbase::update.checking.set(false)
   // going in
   t.tells_update("{\"phase\":\"installing\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-beta-0.1.9999.apk\"}")
   t.frame()
-  t.run_for(sf::tip_delay_ms * 2.0)
-  if !(collections::opt_unwrap(t.query(.Button, label="正在重启")).disabled) { panic("assertion failed at wide_rail_wbtest.mbt:1032: expected true") }
-  if !(said("正在安装 0.1.9999").length() == 1) { panic("assert_eq failed at wide_rail_wbtest.mbt:1033: \{collections::arr_map(t.words(), fn(w) { w.0 }).join("|")}") }
+  t.run_for(ui::move_most_ms)
+  if !(collections::opt_unwrap(t.query(.Button, label="正在重启")).disabled) { panic("the key while it goes in takes no press") }
+  if !(said("正在安装更新").length() == 1 && said("0.1.9999").length() == 1) { panic("the card while it goes in: \{all()}") }
+}
+
+///|
+test "wide: the update's card says each stage in its own words: coming (how far, how big, its bar), offered (its size, download now), failed (why, download again); its button presses what the key does and shuts it, as a press on the key shuts it" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="chat")
+  sffixture::fixture_update("0.1.9999")
+  sffixture::fixture_update_goes("0.1.9999", "downloading", percent=68, away=false)
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  let said = fn(s : String) { collections::arr_filter(t.words(), fn(w) { w.0 == s && w.5 > 0.5 }) }
+  let all = fn() { collections::arr_map(t.words(), fn(w) { w.0 }).join("|") }
+  let key = fn() { collections::opt_unwrap(t.query(.Button, label=update_said_now())).rect }
+  let (x, y, w, h) = key()
+  t.move_to(x + w / 2.0, y + h / 2.0)
+  t.run_for(sf::hover_card_open_ms + ui::move_most_ms)
+  if !(said("正在下载更新").length() == 1 && said("68%").length() == 1) { panic("coming: \{all()}") }
+  if !(said(sf::file_size(23515867.0)).length() == 1) { panic("coming: its size beside the versions: \{all()}") }
+  if !(said("0.1.9999").length() == 1) { panic("coming: its version once: \{all()}") }
+  if !(t.query(.Button, label="查看下载详情") is Some(_)) { panic("coming: its press") }
+  // offered: its size its tag, download now
+  sffixture::fixture_update_goes("0.1.9999", "", away=false)
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(said("发现新版本").length() == 1 && said(sf::file_size(23515867.0)).length() == 1) { panic("offered: \{all()}") }
+  if !(t.query(.Button, label="立即下载") is Some(_)) { panic("offered: its press") }
+  // failed: why, download again
+  t.tells_update("{\"phase\":\"failed\",\"percent\":-1,\"error\":\"incomplete\",\"file\":\"stillfail-beta-0.1.9999.apk\"}")
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(said("更新下载失败").length() == 1 && said("需重试").length() == 1 && said("下载的文件不完整，请重试").length() == 1) { panic("failed: \{all()}") }
+  // its button: the key's press, the card shut
+  sffixture::fixture_update_goes("0.1.9999", "ready", away=false)
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label="立即重启并更新")).rect
+  t.move_to(bx + bw / 2.0, by + bh / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !(said("新版本已就绪").length() == 1) { panic("the card stays as the pointer goes into it: \{all()}") }
+  t.tap(bx + bw / 2.0, by + bh / 2.0)
+  if !(t.update_asked().contains("apply")) { panic("its button applies the update: \{t.update_asked().join("|")}") }
+  t.run_for(ui::move_most_ms)
+  if !(said("新版本已就绪").length() == 0) { panic("its button shuts it: \{all()}") }
 }
 
 ///|
@@ -1018,6 +1277,16 @@ test "wide: the lists' filter (components.tsx MineFilter): its tip; its menu has
   t.frame()
   if !(sfdesk::lit_place() == "chats") { panic("assert_eq failed at wide_rail_wbtest.mbt:1081") }
   if !(collections::arr_iter(named(calls, "prefs.set")).any(fn(m) { settings::field(settings::field(Some(m.params), "listFilter"), "ws1") == Some(codec::Json::String("mine")) })) { panic("assertion failed at wide_rail_wbtest.mbt:1082: expected true") }
+  // Switching to another rail entry and back to 对话 preserves the remembered scope filter
+  t.run_for(ui::move_most_ms)
+  let (stx, sty, stw, sth) = collections::opt_unwrap(t.query(.Button, label="文件")).rect
+  t.tap(stx + stw / 2.0, sty + sth / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !(sfdesk::lit_place() == "files") { panic("expected files place after tapping 文件, got: " + sfdesk::lit_place()) }
+  let (chx, chy, chw, chh) = collections::opt_unwrap(t.query(.Button, label="对话")).rect
+  t.tap(chx + chw / 2.0, chy + chh / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !(t.query(.Button, label="筛选会话：我参与的") is Some(_)) { panic("switching rail entries and returning to 对话 must preserve previous scope filter: filter=\{sfbase::app.filters.get("ws1").unwrap_or("none")} lit=\{sfdesk::lit_place()} side=\{sfdesk::side_place()}") }
 }
 
 ///|
@@ -1172,7 +1441,7 @@ test "wide: switching rail places with same-width sidebars starts no fold motion
 }
 
 ///|
-test "wide: the sidebar folded, 更新 in the closed rail says what it offers as the pointer rests on it; pressed, its tip shut" {
+test "wide: the sidebar folded, 更新 in the closed rail says what it offers as the pointer rests on it; pressed, its card shut" {
   let t = wide_tester([], mode="chat")
   sffixture::fixture_update("0.1.9999")
   t.frame()
@@ -1183,13 +1452,13 @@ test "wide: the sidebar folded, 更新 in the closed rail says what it offers as
   let (px, py, pw, _) = collections::opt_unwrap(t.query(.Button, label="星火工作室")).rect
   if !((x + w / 2.0 - (px + pw / 2.0)).abs() < 0.5) { panic("assertion failed at wide_rail_wbtest.mbt:1249: folded 更新 mid \{dmath::format_double_shortest(x + w / 2.0)}, workspace mid \{dmath::format_double_shortest(px + pw / 2.0)}") }
   if !(y + h <= py && py - (y + h) <= 20.0) { panic("assertion failed at wide_rail_wbtest.mbt:1250: folded 更新 bottom \{dmath::format_double_shortest(y + h)}, workspace top \{dmath::format_double_shortest(py)}") }
-  let tip = fn() { collections::arr_iter(t.words()).any(fn(s) { s.0 == update_tip_now() }) }
+  let tip = fn() { collections::arr_iter(t.words()).any(fn(s) { s.0 == "发现新版本" && s.5 > 0.5 }) }
   t.move_to(x + w / 2.0, y + h / 2.0)
-  t.run_for(sf::tip_delay_ms + ui::move_most_ms)
-  if !(tip()) { panic("assertion failed at wide_rail_wbtest.mbt:1254: its tip, the pointer resting on it") }
+  t.run_for(sf::hover_card_open_ms + ui::move_most_ms)
+  if !(tip()) { panic("assertion failed at wide_rail_wbtest.mbt:1254: its card, the pointer resting on it") }
   t.click(.Button, label=update_said_now())
   t.run_for(ui::move_most_ms)
-  if tip() { panic("assertion failed at wide_rail_wbtest.mbt:1257: its tip shut by the press, the pointer still on it") }
+  if tip() { panic("assertion failed at wide_rail_wbtest.mbt:1257: its card shut by the press, the pointer still on it") }
 }
 
 ///|
@@ -1313,12 +1582,6 @@ test "wide: lazy rail transfers key unmounts when transfers finish, remounts cle
 /// What the update key says now, and its tip (sfdesk brand.mbt's update_said).
 fn update_said_now() -> String {
   sfbase::update_stands().label
-}
-
-///|
-fn update_tip_now() -> String {
-  let stands = sfbase::update_stands()
-  stands.label + (if stands.note == "" { "" } else { " · " + stands.note })
 }
 
 ///|
@@ -1544,4 +1807,393 @@ test "wide: the settings' list is never folded nor shown a while over the page: 
   t.run_for(sfdesk::peek_leave_ms + ui::move_most_ms)
   t.frame()
   if !(t.find("返回会话") is Some(_)) { panic("assertion failed: the settings' list still open with the pointer off it") }
+}
+
+///|
+/// The update card's head right of the rail's key `key_right`, its title `title` (x, y, w, h): the middle of what its
+/// mark draws left of the title on the title's line (its glyph's tiles and lines, a download's ring whole), and any
+/// ground drawn under the mark (none now: the mark stands bare).
+fn rail_card_mark_middle(t : ui::Tester, key_right : Double, title : (Double, Double, Double, Double)) -> (Option[(Double, Double)], Int) {
+  let (tx, ty, _, th) = title
+  let x0 = key_right
+  let x1 = tx - 1.0
+  let y0 = ty - 6.0
+  let y1 = ty + th + 6.0
+  let within = fn(a : Double, b : Double, c : Double, d : Double) { a >= x0 && c <= x1 && b >= y0 && d <= y1 }
+  let mut left = x1
+  let mut top = y1
+  let mut right = x0
+  let mut bottom = y0
+  let mut any = false
+  let mut grounds = 0
+  for r in t.drawn_rects() {
+    if within(r.0, r.1, r.0 + r.2, r.1 + r.3) && r.2 >= 12.0 && r.3 >= 12.0 && r.2 <= 32.0 { grounds = grounds + 1 }
+  }
+  for r in t.drawn_rect_corners() {
+    if within(r.0, r.1, r.0 + r.2, r.1 + r.3) && r.2 >= 12.0 && r.3 >= 12.0 && r.2 <= 32.0 { grounds = grounds + 1 }
+  }
+  for s in t.drawn_shapes() {
+    if within(s.0, s.1, s.0 + s.2, s.1 + s.3) {
+      any = true
+      left = sf::dmin(left, s.0)
+      right = sf::dmax(right, s.0 + s.2)
+      top = sf::dmin(top, s.1)
+      bottom = sf::dmax(bottom, s.1 + s.3)
+    }
+  }
+  for l in t.drawn_lines() {
+    if within(sf::dmin(l.0, l.2), sf::dmin(l.1, l.3), sf::dmax(l.0, l.2), sf::dmax(l.1, l.3)) {
+      any = true
+      left = sf::dmin(left, sf::dmin(l.0, l.2))
+      right = sf::dmax(right, sf::dmax(l.0, l.2))
+      top = sf::dmin(top, sf::dmin(l.1, l.3))
+      bottom = sf::dmax(bottom, sf::dmax(l.1, l.3))
+    }
+  }
+  // a download's ring: its circle, whole however far it has come
+  for a in t.drawn_arcs() {
+    if within(a.0 - a.2, a.1 - a.2, a.0 + a.2, a.1 + a.2) {
+      any = true
+      left = sf::dmin(left, a.0 - a.2)
+      right = sf::dmax(right, a.0 + a.2)
+      top = sf::dmin(top, a.1 - a.2)
+      bottom = sf::dmax(bottom, a.1 + a.2)
+    }
+  }
+  (if any { Some(((left + right) / 2.0, (top + bottom) / 2.0)) } else { Option::None }, grounds)
+}
+
+///|
+test "wide: the update card's mark stands bare on its title's line, coming, failed and ready alike; ready's dot of light in the middle of its ring" {
+  let t = wide_tester([], mode="chat")
+  sffixture::fixture_update("0.1.9999")
+  sffixture::fixture_update_goes("0.1.9999", "downloading", percent=40, away=false)
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  let (x, y, w, h) = collections::opt_unwrap(t.query(.Button, label=update_said_now())).rect
+  t.move_to(x + w / 2.0, y + h / 2.0)
+  t.run_for(sf::hover_card_open_ms + ui::move_most_ms)
+  let centred = fn(stage : String, title : String) {
+    let tw = match collections::arr_iter(t.words()).find_first(fn(w) { w.0 == title && w.5 > 0.5 }) {
+      Some(w) => w
+      Option::None => panic("\{stage}: its title \{title}")
+    }
+    let (m, grounds) = rail_card_mark_middle(t, x + w, (tw.1, tw.2, tw.3, tw.4))
+    if grounds != 0 { panic("\{stage}: a ground under the mark (\{grounds})") }
+    let (_, my) = match m {
+      Some(m) => m
+      Option::None => panic("\{stage}: the card's mark")
+    }
+    let ty = tw.2 + tw.4 / 2.0
+    // (the triangle's own ink sits 0.75 high in its square, as the icon set draws it optically)
+    let most = if stage == "failed" { 1.0 } else { 0.5 }
+    if !((my - ty).abs() <= most) { panic("\{stage}: the mark's middle \{dmath::format_double_shortest(my)}, its title line's \{dmath::format_double_shortest(ty)}") }
+  }
+  centred("coming", "正在下载更新")
+  t.tells_update("{\"phase\":\"failed\",\"percent\":-1,\"error\":\"incomplete\",\"file\":\"stillfail-beta-0.1.9999.apk\"}")
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  centred("failed", "更新下载失败")
+  sffixture::fixture_update_goes("0.1.9999", "ready", away=false)
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  centred("ready", "新版本已就绪")
+  // ready's tag: a 5 dot in the middle of its 11 ring, before 已下载
+  let rings = collections::arr_filter(t.drawn_rect_corners(), fn(r) { (r.2 - 11.0).abs() < 0.25 && (r.3 - 11.0).abs() < 0.25 && r.0 > x + w })
+  let dots = collections::arr_filter(t.drawn_rect_corners(), fn(r) { (r.2 - 5.0).abs() < 0.25 && (r.3 - 5.0).abs() < 0.25 && r.0 > x + w })
+  if !(rings.length() == 1 && dots.length() >= 1) { panic("ready: its dot and ring (\{rings.length()}, \{dots.length()})") }
+  let ring = rings[0]
+  if !(collections::arr_iter(dots).any(fn(d) { (d.0 + 2.5 - (ring.0 + 5.5)).abs() <= 0.25 && (d.1 + 2.5 - (ring.1 + 5.5)).abs() <= 0.25 })) { panic("ready: the dot off its ring's middle") }
+}
+
+///|
+test "QCC rail button is mounted only on macOS and Windows desktops when enabled" {
+  let check_qcc_absent = fn(t : ui::Tester, platform : Int, ctx : String, check_rule : Bool) {
+    for forbidden in ["QCC", "QCC · \u{2325}Space", "QCC · Alt+Space"] {
+      if t.query(.Button, label=forbidden) is Some(_) {
+        panic("platform " + platform.to_string() + " " + ctx + ": QCC rail button must be absent")
+      }
+    }
+    if check_rule {
+      let usage = collections::opt_unwrap(t.query(.Button, label="用量"))
+      let usage_bottom = usage.rect.1 + usage.rect.3
+      let rules = collections::arr_filter(collections::opt_unwrap(ui::view_tree()).drawn(), fn(d) {
+        (d.w - 20.0).abs() < 0.25 && (d.h - 1.0).abs() < 0.25 && d.y >= usage_bottom - 0.5 && d.x < 60.0
+      })
+      if rules.length() != 0 {
+        panic("platform " + platform.to_string() + " " + ctx + ": unexpected divider below 用量 without QCC")
+      }
+    }
+  }
+  let check_qcc_layout = fn(t : ui::Tester, platform : Int, label : String, ctx : String, min_ws_gap : Double) {
+    let usage = collections::opt_unwrap(t.query(.Button, label="用量"))
+    let qcc = collections::opt_unwrap(t.query(.Button, label=label))
+    let ws = collections::opt_unwrap(t.query(.Button, label="星火工作室"))
+    let gear = collections::opt_unwrap(t.query(.Button, label="设置"))
+    let usage_bottom = usage.rect.1 + usage.rect.3
+    let qcc_top = qcc.rect.1
+    let qcc_bottom = qcc.rect.1 + qcc.rect.3
+    let qcc_cx = qcc.rect.0 + qcc.rect.2 / 2.0
+    let usage_cx = usage.rect.0 + usage.rect.2 / 2.0
+    let ws_cx = ws.rect.0 + ws.rect.2 / 2.0
+    let gear_cx = gear.rect.0 + gear.rect.2 / 2.0
+    if !(qcc_top >= usage_bottom + 0.5) {
+      panic("platform " + platform.to_string() + " " + ctx + ": QCC must sit below places group (用量)")
+    }
+    let rules = collections::arr_filter(collections::opt_unwrap(ui::view_tree()).drawn(), fn(d) {
+      (d.w - 20.0).abs() < 0.25 && (d.h - 1.0).abs() < 0.25 && d.y >= usage_bottom - 0.5 && d.y + d.h <= qcc_top + 0.5
+    })
+    if rules.length() != 1 {
+      panic("platform " + platform.to_string() + " " + ctx + ": expected 1px divider (20x1) between 用量 and QCC, got " + rules.length().to_string())
+    }
+    let rule = rules[0]
+    let rule_cx = rule.x + rule.w / 2.0
+    if !((rule_cx - qcc_cx).abs() <= 0.5 && (usage_cx - qcc_cx).abs() <= 0.5 && (ws_cx - qcc_cx).abs() <= 0.5 && (gear_cx - qcc_cx).abs() <= 0.5) {
+      panic("platform " + platform.to_string() + " " + ctx + ": QCC, divider, 用量, workspace, and settings must align horizontally")
+    }
+    if !(ws.rect.1 >= qcc_bottom + min_ws_gap) {
+      panic("platform " + platform.to_string() + " " + ctx + ": QCC must stay separated above workspace area (gap=" + dmath::format_double_shortest(ws.rect.1 - qcc_bottom) + ")")
+    }
+    if !(ws.rect.1 + ws.rect.3 <= gear.rect.1 + 0.5) {
+      panic("platform " + platform.to_string() + " " + ctx + ": workspace switcher must sit above settings gear")
+    }
+    if !(t.corner_faults() == []) {
+      panic("platform " + platform.to_string() + " " + ctx + ": unexpected corner faults")
+    }
+  }
+  let cases = [
+    (0, Some("QCC · \u{2325}Space")),
+    (3, Some("QCC · Alt+Space")),
+    (1, Option::None),
+    (2, Option::None),
+    (4, Option::None),
+    (5, Option::None),
+  ]
+  for c in cases {
+    let platform = c.0
+    let want_label = c.1
+    let t = wide_tester([], platform=platform)
+    match want_label {
+      Some(label) => {
+        // Default off: 0 QCC button and 0 divider below 用量.
+        check_qcc_absent(t, platform, "default-off", true)
+        // Turning QCC on mounts the button and divider immediately.
+        settings::skydive_set_hotkey_mode(true)
+        t.run_for(ui::move_most_ms)
+        check_qcc_layout(t, platform, label, "open", 100.0)
+        if platform == 0 {
+          t.key(ui::key_of_char('\\'), mods=ui::mod_cmd)
+          t.run_for(ui::move_most_ms)
+          check_qcc_layout(t, platform, label, "closed", 100.0)
+        }
+        // Turning QCC back off removes the button and divider immediately.
+        settings::skydive_set_hotkey_mode(false)
+        t.run_for(ui::move_most_ms)
+        check_qcc_absent(t, platform, "toggled-off", true)
+        settings::reset()
+      }
+      Option::None => {
+        check_qcc_absent(t, platform, "default-off", platform == 5)
+        settings::skydive_set_hotkey_mode(true)
+        t.run_for(ui::move_most_ms)
+        check_qcc_absent(t, platform, "enabled-non-desktop", platform == 5)
+        settings::reset()
+      }
+    }
+  }
+  // Short window (when enabled): places scroll while QCC stays visible outside the scroll container and above workspace switcher.
+  let t_short = wide_tester([], platform=0, h=380.0, before=fn(_src) {
+    settings::skydive_set_hotkey_mode(true)
+  })
+  let qcc_short = collections::opt_unwrap(t_short.query(.Button, label="QCC · \u{2325}Space"))
+  let ws_short = collections::opt_unwrap(t_short.query(.Button, label="星火工作室"))
+  let files_short = collections::opt_unwrap(t_short.query(.Button, label="文件"))
+  let before_qcc_y = qcc_short.rect.1
+  if !(qcc_short.rect.1 + qcc_short.rect.3 <= ws_short.rect.1 + 0.5) {
+    panic("short window: QCC must remain above workspace switcher")
+  }
+  if !(qcc_short.rect.1 >= 0.0 && qcc_short.rect.1 + qcc_short.rect.3 <= 380.0) {
+    panic("short window: QCC must remain within viewport")
+  }
+  t_short.wheel(files_short.rect.0 + files_short.rect.2 / 2.0, files_short.rect.1 + files_short.rect.3 / 2.0, 200.0)
+  t_short.run_for(ui::move_most_ms)
+  let qcc_after = collections::opt_unwrap(t_short.query(.Button, label="QCC · \u{2325}Space"))
+  if !((qcc_after.rect.1 - before_qcc_y).abs() <= 0.5) {
+    panic("short window: QCC must not scroll with places")
+  }
+  if !(t_short.corner_faults() == []) {
+    panic("short window: unexpected corner faults")
+  }
+  settings::reset()
+}
+
+///|
+test "QCC rail button navigates to Route::Skydive when signed out and toggles capsule when signed in" {
+  let toggles : signals::Ref[Int] = signals::ref_new(0)
+  // Signed out: navigates to Settings -> QCC.
+  let t_out = wide_tester([], platform=0, before=fn(_src) {
+    settings::skydive_set_state(settings::SkydiveUiState::{
+      ..settings::skydive_default_state(),
+      supported: true,
+      available: true,
+      auth_status: "signed_out",
+      hotkey_enabled: true,
+      hotkey_accel: "Alt+Space",
+    })
+    settings::skydive_set_actions(settings::SkydiveUiActions::{
+      ..settings::skydive_noop_actions(),
+      toggle_capsule: fn() { toggles.v += 1 },
+    })
+  })
+  t_out.click(.Button, label="QCC · \u{2325}Space")
+  t_out.draw()
+  match sfbase::app.nav.top() {
+    sfbase::Page::Setting(.Skydive) => ()
+    _ => panic("signed-out QCC rail click must open Route::Skydive")
+  }
+  if toggles.v != 0 {
+    panic("signed-out QCC rail click must not invoke toggle_capsule")
+  }
+
+  // Signed in (local standalone ready): invokes toggle_capsule without navigating away from home.
+  let t_in = wide_tester([], platform=0, before=fn(_src) {
+    settings::skydive_set_state(settings::SkydiveUiState::{
+      ..settings::skydive_default_state(),
+      supported: true,
+      available: true,
+      auth_source: "standalone",
+      auth_status: "signed_in",
+      auth_email: "lin@example.com",
+      standalone_status: "signed_in",
+      standalone_email: "lin@example.com",
+      hotkey_enabled: true,
+      hotkey_accel: "Ctrl+Shift+K",
+    })
+    settings::skydive_set_actions(settings::SkydiveUiActions::{
+      ..settings::skydive_noop_actions(),
+      toggle_capsule: fn() { toggles.v += 1 },
+    })
+  })
+  t_in.click(.Button, label="QCC · \u{2303}\u{21E7}K")
+  t_in.draw()
+  if toggles.v != 1 {
+    panic("signed-in QCC rail click must invoke toggle_capsule once, got " + toggles.v.to_string())
+  }
+  match sfbase::app.nav.top() {
+    sfbase::Page::NewChat => ()
+    _ => panic("signed-in QCC rail click must keep NewChat active")
+  }
+  settings::reset()
+}
+
+///|
+test "QCC capsule opens via window_open_here, mounts skydive_capsule_window_tree, and closes cleanly" {
+  new_run()
+  let src = sffixture::fixture("home")
+  let t = wsw_tester(src, 60.0, platform=0)
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    auth_source: "profile",
+    auth_profile_station: "ws1/mac1",
+    auth_profile_id: "cx-mac1",
+    auth_profile_label: "lin@example.com (Pro)",
+    hotkey_enabled: true,
+    hotkey_registered: true,
+    capsule_open: false,
+    phase: "idle",
+  })
+  let wid = ui::window_open_here(settings::skydive_capsule_window_spec(0))
+  if wid <= 0 {
+    panic("ui::window_open_here must return wid > 0 for skydive capsule")
+  }
+  let has_wid = fn(w : Int) -> Bool {
+    let mut found = false
+    for pair in ui::windows_open_here() {
+      if pair.0 == w { found = true }
+    }
+    found
+  }
+  if !has_wid(wid) {
+    panic("ui::windows_open_here() must include opened capsule wid")
+  }
+  settings::skydive_set_capsule_window_id(wid)
+  settings::skydive_update_state(fn(s) {
+    settings::SkydiveUiState::{ ..s, capsule_open: true }
+  })
+  ui::when_window_closed(fn(closed_wid) {
+    if settings::skydive_is_capsule_window_id(closed_wid) {
+      settings::skydive_set_capsule_window_id(0)
+      settings::skydive_update_state(fn(s) {
+        settings::SkydiveUiState::{ ..s, capsule_open: false }
+      })
+    }
+  })
+  t.set_window_beside_size(wid, 480.0, 120.0)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    let rendered_listening = t.find(sf::t("web-pages.skydive.capsule.listening"))
+    let mut has_capsule_node = rendered_listening is Some(_)
+    if !has_capsule_node {
+      has_capsule_node = t.query(.Button, label=sf::t("web-pages.skydive.capsule.stop")) is Some(_)
+    }
+    if !has_capsule_node {
+      panic("skydive_capsule_window_tree did not mount visible capsule content in beside window")
+    }
+  })
+  ui::window_close_here(wid)
+  t.draw()
+  if settings::skydive_state_untracked().capsule_open || settings::skydive_capsule_window_id() != 0 {
+    panic("closing capsule window must clear capsule_open and capsule_window_id")
+  }
+  if has_wid(wid) {
+    panic("closed capsule wid must be unregistered from ui::windows_open_here()")
+  }
+  settings::reset()
+}
+
+///|
+test "QCC's rail button and account are there as the app is started again" {
+  new_run()
+  let base = sffixture::fixture("home")
+  let kept = codec::Json::Object(collections::ordered_map_from_array([
+    ("on", codec::Json::String("1")),
+    ("source", codec::Json::String("profile")),
+    ("station", codec::Json::String("ws1/mac1")),
+    ("profile", codec::Json::String("cx-mac1")),
+    ("label", codec::Json::String("lin@example.com (Pro)")),
+  ]))
+  let writes : Array[String] = []
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let tp = (base.topic_read)(name, params)
+      match tp.value {
+        Some(codec::Json::Object(m)) if name == "prefs" => {
+          let v = m.copy()
+          v.set("qcc", kept)
+          sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(v)) }
+        }
+        _ => tp
+      }
+    },
+    call: fn(name, params, done) {
+      if name == "prefs.set" && settings::has(Some(params), "qcc") { writes.push(params.stringify()) }
+      (base.call)(name, params, done)
+    },
+  }
+  let t = wsw_tester(src, 60.0, platform=0)
+  if t.query(.Button, label="QCC · \u{2325}Space") is Option::None {
+    panic("QCC kept on must be on the rail as the app starts")
+  }
+  if !settings::skydive_has_ready_account(settings::skydive_state_untracked()) {
+    panic("the account kept must be chosen as the app starts")
+  }
+  if !writes.is_empty() { panic("a start writes nothing: " + writes.join(",")) }
+  settings::skydive_set_hotkey_mode(false)
+  t.run_for(ui::move_most_ms)
+  if writes != ["{\"qcc\":{\"on\":null}}"] { panic("turning it off is kept: " + writes.join(",")) }
+  settings::reset()
 }

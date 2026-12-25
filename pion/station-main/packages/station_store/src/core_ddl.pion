@@ -1,31 +1,83 @@
 // Core SQLite table and index DDL extracted from `schema.pion`.
 
 // A member's keyed message's answer, kept with the message (host_mesh member_once_store.pion), read by both stations as
-// they take a station up: the same text as store/schema.ts `SCHEMA`'s, made too where a store has none.
-pub let KEPT_SENDS_DDL : String = "CREATE TABLE IF NOT EXISTS kept_sends (viewer TEXT NOT NULL, workspace TEXT NOT NULL, thread INTEGER NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, status INTEGER NOT NULL, headers TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (viewer, workspace, thread, key));CREATE INDEX IF NOT EXISTS kept_sends_at ON kept_sends(at);"
+// they take a station up and before they write a keyed message, gone with its thread: the same text as store/schema.ts `SCHEMA`'s, made too where a store has none.
+pub let KEPT_SENDS_DDL : String = "CREATE TABLE IF NOT EXISTS kept_sends (viewer TEXT NOT NULL, workspace TEXT NOT NULL, thread INTEGER NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, status INTEGER NOT NULL, headers TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (viewer, workspace, thread, key));CREATE INDEX IF NOT EXISTS kept_sends_at ON kept_sends(at);CREATE INDEX IF NOT EXISTS kept_sends_thread ON kept_sends(thread, at);"
+
+// Members' keyed writes done once across processes (host_mesh member_writes_store.pion), written and read by both
+// stations: the same text as store/schema.ts `SCHEMA`'s, made too where a store has none.
+pub let KEPT_WRITES_DDL : String = "CREATE TABLE IF NOT EXISTS kept_writes (viewer TEXT NOT NULL, workspace TEXT NOT NULL, path TEXT NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, status INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (viewer, workspace, path, key));CREATE INDEX IF NOT EXISTS kept_writes_at ON kept_writes(at);"
 
 // Accounts whose allowance a turn ran into (host_sessions `failover_state.pion`, station `accounts.ts`), by account and
 // model group (`scope`, '' the whole account), kept across restarts and handovers; read by `until_at`.
+// `is_api`: 0 a subscription's limit, 1 an API key out of credits, 2 an administrator-managed plan's (`SPENT_KIND_ADMIN`).
 pub let PROFILE_SPENT_DDL : String = "CREATE TABLE IF NOT EXISTS profile_spent (account TEXT NOT NULL, scope TEXT NOT NULL DEFAULT '', spent_at INTEGER NOT NULL, until_at INTEGER NOT NULL, strikes INTEGER NOT NULL DEFAULT 1, is_api INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (account, scope)) WITHOUT ROWID;CREATE INDEX IF NOT EXISTS profile_spent_until ON profile_spent(until_at);"
 
 // Per-person inbox triage state (dismissed alerts/failures and snoozed items; host_sessions `inbox_state.pion`,
 // station `api/routes/inbox-state.ts`), carried across devices and kept across restarts/handovers.
 pub let INBOX_STATE_DDL : String = "CREATE TABLE IF NOT EXISTS inbox_state (ws TEXT NOT NULL, sub TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (ws, sub));"
 
+// The emails each account came with here (host_sessions `account_emails.pion`, station `store/account-emails.ts`), kept
+// though the account's email changes. `first_at`, `last_at`: when seen with it, unix ms; 0: before the station kept when.
+pub let ACCOUNT_EMAILS_DDL : String = "CREATE TABLE IF NOT EXISTS account_emails (ws TEXT NOT NULL, sub TEXT NOT NULL, email TEXT NOT NULL, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, cred_iat INTEGER NOT NULL DEFAULT 0, settled INTEGER NOT NULL DEFAULT 0, shown TEXT NOT NULL DEFAULT '', PRIMARY KEY (ws, sub, email)) WITHOUT ROWID;"
+
+/// The table where there is none, else the columns one made before them lacks.
+pub fn ensure_account_emails(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if !db.has_schema("table", "account_emails")? { return db.exec(ACCOUNT_EMAILS_DDL) }
+  for column in ["cred_iat INTEGER NOT NULL DEFAULT 0", "settled INTEGER NOT NULL DEFAULT 0", "shown TEXT NOT NULL DEFAULT ''"] {
+    if !db.has_column("account_emails", column.slice(0, column.index_of(" ")))? { let _ = db.exec("ALTER TABLE account_emails ADD COLUMN " + column)? }
+  }
+  Ok(())
+}
+
+pub let SIDEBAR_ORDERS_DDL : String = "CREATE TABLE IF NOT EXISTS sidebar_orders (ws TEXT NOT NULL, sub TEXT NOT NULL, orders TEXT NOT NULL, PRIMARY KEY (ws, sub));"
+
+// Per-person reply suggestion preference (host_sessions `member_settings.pion`, station `api/routes/reply-suggest.ts`),
+// carried across devices and workspaces as progress_prefs is.
+pub let REPLY_SUGGEST_PREFS_DDL : String = "CREATE TABLE IF NOT EXISTS reply_suggest_prefs (ws TEXT NOT NULL, sub TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (ws, sub));"
+
+// Per-session compaction timestamp ring (bounded 20-entry ascending JSON array of epoch-ms);
+// kept in a side table so `sessions` row width and scan cost stay unchanged for uncompacted sessions.
+pub let SESSION_COMPACTIONS_DDL : String = "CREATE TABLE IF NOT EXISTS session_compactions (session TEXT PRIMARY KEY, times TEXT NOT NULL) WITHOUT ROWID;"
+
+// Sessions whose context a person rotated to go on afresh (store.ts `addReadBack`, `setRuntimeSessionId` readBack),
+// counted only while their runtime session is none: few and brief, kept beside `sessions` rather than widening it.
+pub let SESSION_READ_BACK_DDL : String = "CREATE TABLE IF NOT EXISTS session_read_back (session TEXT PRIMARY KEY) WITHOUT ROWID;"
+
+// The stations a native chat may be handed to by itself (host_sessions `session_stations.pion`, store.ts
+// `addSessionStations`): `auto` 1 for one its opener left to automatic assignment, else `stations` its JSON list of two
+// or more. A chat with no row stays on the station it is on unless a person moves it.
+pub let SESSION_STATIONS_DDL : String = "CREATE TABLE IF NOT EXISTS session_stations (session TEXT PRIMARY KEY, auto INTEGER NOT NULL DEFAULT 0, stations TEXT) WITHOUT ROWID;"
+
+// Unread @-mention marks per lowercased viewer email and thread; cleared on read (n <= read_n) or thread delete.
+pub let THREAD_MENTIONS_DDL : String = "CREATE TABLE IF NOT EXISTS thread_mentions (viewer TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (viewer, thread));"
+
+// Last applied home workspace; updated atomically with `sessions.ws` rewrites so home workspace
+// promotion / re-enrollment survives a crash between `cloud.json` write and DB commit.
+pub let STATION_HOME_WS_DDL : String = "CREATE TABLE IF NOT EXISTS station_home_ws (id INTEGER PRIMARY KEY CHECK (id = 1), home TEXT NOT NULL, last_move TEXT NOT NULL DEFAULT '');"
+
+// Strictly monotonic AUTOINCREMENT sequence of ended declared turns resolved to their verified local thread_id.
+// Single invariant: `seq` advances ONLY when a turn's synced status content (`declared`, `ended_at`, `need`,
+// `wait_for`, `detail`, `thread`, `about_thread`, `session_key`) is newly recorded or genuinely changes —
+// NEVER on `DELETE` + `INSERT OR IGNORE` (cloud-archive eviction/restore) and NEVER on no-op `UPDATE`s.
+// Startup DDL is O(1): `turn_sync_seq_meta` records `(complete, last_rowid, end_rowid)` and reserves
+// `sqlite_sequence > end_rowid` so lazy batched backfill assigns `seq = turns.rowid` while live writes get `seq > end_rowid`.
+pub let TURN_SYNC_SEQ_DDL : String = "CREATE TABLE IF NOT EXISTS turn_sync_seq (seq INTEGER PRIMARY KEY AUTOINCREMENT, turn_id TEXT NOT NULL UNIQUE, thread_id INTEGER NOT NULL, session_key TEXT NOT NULL, ended_at INTEGER NOT NULL);" +
+"CREATE TABLE IF NOT EXISTS turn_sync_seq_meta (id INTEGER PRIMARY KEY CHECK (id = 1), complete INTEGER NOT NULL, last_rowid INTEGER NOT NULL DEFAULT 0, end_rowid INTEGER NOT NULL DEFAULT 0);" +
+"CREATE INDEX IF NOT EXISTS turn_sync_seq_thread ON turn_sync_seq (thread_id, seq);" +
+"CREATE INDEX IF NOT EXISTS turn_sync_seq_hist ON turn_sync_seq (thread_id, ended_at, turn_id);" +
+"CREATE INDEX IF NOT EXISTS turn_sync_seq_session ON turn_sync_seq (session_key, thread_id);" +
+"CREATE TRIGGER IF NOT EXISTS turn_sync_seq_ins AFTER INSERT ON turns WHEN NEW.declared IS NOT NULL AND NEW.ended_at IS NOT NULL BEGIN INSERT INTO turn_sync_seq (turn_id, thread_id, session_key, ended_at) SELECT NEW.id, COALESCE((SELECT t.id FROM threads t WHERE t.id = NEW.thread AND (t.home = NEW.session_key OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.thread = t.id AND ts.session = NEW.session_key))), (SELECT t.id FROM threads t WHERE t.id = NEW.about_thread AND (t.home = NEW.session_key OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.thread = t.id AND ts.session = NEW.session_key))), (SELECT id FROM threads WHERE home = NEW.session_key LIMIT 1), (SELECT thread FROM thread_sessions WHERE session = NEW.session_key ORDER BY joined_at ASC LIMIT 1), 0), NEW.session_key, NEW.ended_at WHERE NOT EXISTS (SELECT 1 FROM turn_sync_seq WHERE turn_id = NEW.id); END;" +
+"CREATE TRIGGER IF NOT EXISTS turn_sync_seq_upd AFTER UPDATE OF id, declared, ended_at, need, wait_for, detail, thread, about_thread, session_key ON turns WHEN (OLD.id IS NOT NEW.id OR OLD.declared IS NOT NEW.declared OR OLD.ended_at IS NOT NEW.ended_at OR OLD.need IS NOT NEW.need OR OLD.wait_for IS NOT NEW.wait_for OR OLD.detail IS NOT NEW.detail OR OLD.thread IS NOT NEW.thread OR OLD.about_thread IS NOT NEW.about_thread OR OLD.session_key IS NOT NEW.session_key) BEGIN DELETE FROM turn_sync_seq WHERE turn_id = OLD.id OR turn_id = NEW.id; INSERT INTO turn_sync_seq (turn_id, thread_id, session_key, ended_at) SELECT NEW.id, COALESCE((SELECT t.id FROM threads t WHERE t.id = NEW.thread AND (t.home = NEW.session_key OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.thread = t.id AND ts.session = NEW.session_key))), (SELECT t.id FROM threads t WHERE t.id = NEW.about_thread AND (t.home = NEW.session_key OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.thread = t.id AND ts.session = NEW.session_key))), (SELECT id FROM threads WHERE home = NEW.session_key LIMIT 1), (SELECT thread FROM thread_sessions WHERE session = NEW.session_key ORDER BY joined_at ASC LIMIT 1), 0), NEW.session_key, NEW.ended_at WHERE NEW.declared IS NOT NULL AND NEW.ended_at IS NOT NULL; END;" +
+"CREATE TRIGGER IF NOT EXISTS turn_sync_seq_join AFTER INSERT ON thread_sessions BEGIN UPDATE turn_sync_seq SET thread_id = NEW.thread WHERE session_key = NEW.session AND thread_id = 0; END;" +
+"CREATE TRIGGER IF NOT EXISTS turn_sync_seq_home AFTER INSERT ON threads WHEN NEW.home IS NOT NULL BEGIN UPDATE turn_sync_seq SET thread_id = NEW.id WHERE session_key = NEW.home AND thread_id = 0; END;" +
+"CREATE TRIGGER IF NOT EXISTS turn_sync_seq_home_upd AFTER UPDATE OF home ON threads WHEN NEW.home IS NOT NULL AND (OLD.home IS NULL OR OLD.home != NEW.home) BEGIN UPDATE turn_sync_seq SET thread_id = NEW.id WHERE session_key = NEW.home AND thread_id = 0; END;" +
+"INSERT INTO turn_sync_seq (seq, turn_id, thread_id, session_key, ended_at) SELECT MAX(COALESCE((SELECT MAX(rowid) FROM turns), 0), COALESCE((SELECT MAX(seq) FROM turn_sync_seq), 0)) + 1, '__init__', 0, '', 0 WHERE NOT EXISTS (SELECT 1 FROM turn_sync_seq_meta WHERE id = 1) AND EXISTS (SELECT 1 FROM turns LIMIT 1);" +
+"DELETE FROM turn_sync_seq WHERE turn_id = '__init__';" +
+"INSERT OR IGNORE INTO turn_sync_seq_meta (id, complete, last_rowid, end_rowid) SELECT 1, CASE WHEN EXISTS (SELECT 1 FROM turns LIMIT 1) THEN 0 ELSE 1 END, 0, COALESCE((SELECT MAX(rowid) FROM turns), 0);"
+
 pub fn core_schema_ddl() -> String {
   mesh_schema_ddl() +
-  "CREATE TABLE IF NOT EXISTS archive_suggestions (" +
-  "  thread INTEGER PRIMARY KEY, version INTEGER NOT NULL, at INTEGER NOT NULL" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS archive_policy (" +
-  "  id INTEGER PRIMARY KEY, at INTEGER NOT NULL, policy TEXT NOT NULL, author TEXT NOT NULL, summary TEXT NOT NULL, ws TEXT" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS archive_verdicts (" +
-  "  thread INTEGER PRIMARY KEY, version INTEGER NOT NULL, at INTEGER NOT NULL, verdict TEXT NOT NULL" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS decision_checks (" +
-  "  id INTEGER PRIMARY KEY, session TEXT NOT NULL, created_at INTEGER NOT NULL, result TEXT NOT NULL" +
-  ");" +
   "CREATE TABLE IF NOT EXISTS sessions (" +
   "  key TEXT PRIMARY KEY, connect TEXT NOT NULL, scope TEXT NOT NULL, title TEXT, created_by TEXT," +
   "  runtime TEXT NOT NULL, profile TEXT NOT NULL, profile_pinned INTEGER NOT NULL DEFAULT 0, profiles TEXT," +
@@ -35,16 +87,18 @@ pub fn core_schema_ddl() -> String {
   "  last_active_at INTEGER NOT NULL, archived_at INTEGER, archived_by TEXT, shown_at INTEGER," +
   "  cwd TEXT, original_runtime TEXT, conv TEXT, told_notes INTEGER, ws TEXT, came_from TEXT, began_on TEXT, cloud_evicted_at INTEGER" +
   ");" +
+  SESSION_COMPACTIONS_DDL +
+  SESSION_READ_BACK_DDL +
+  SESSION_STATIONS_DDL +
   "CREATE INDEX IF NOT EXISTS sessions_live ON sessions (last_active_at) WHERE archived_at IS NULL;" +
   "CREATE INDEX IF NOT EXISTS sessions_live_profile ON sessions (profile, key) WHERE archived_at IS NULL;" +
   "CREATE INDEX IF NOT EXISTS sessions_running ON sessions (key) WHERE running = 1;" +
-  "CREATE INDEX IF NOT EXISTS sessions_by_creator ON sessions (created_by, created_at);" +
   "CREATE TABLE IF NOT EXISTS threads (" +
   "  id INTEGER PRIMARY KEY AUTOINCREMENT, surface TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL," +
   "  title TEXT, created_by TEXT, created_at INTEGER NOT NULL, archived_at INTEGER, home TEXT," +
   "  hidden_at INTEGER, hidden_by TEXT, shown_at INTEGER, auto_title TEXT, auto_title_n INTEGER," +
   "  auto_title_changes INTEGER NOT NULL DEFAULT 0, links TEXT, project TEXT," +
-  "  project_locked INTEGER NOT NULL DEFAULT 0, tags TEXT, default_hidden INTEGER NOT NULL DEFAULT 0, cloud_evicted_at INTEGER," +
+  "  project_locked INTEGER NOT NULL DEFAULT 0, auto_project INTEGER NOT NULL DEFAULT 1, tags TEXT, default_hidden INTEGER NOT NULL DEFAULT 0, cloud_evicted_at INTEGER, project_rev INTEGER NOT NULL DEFAULT 0," +
   "  UNIQUE (surface, channel, thread_ts)" +
   ");" +
   "CREATE TABLE IF NOT EXISTS thread_sessions (" +
@@ -120,6 +174,7 @@ pub fn core_schema_ddl() -> String {
   "CREATE TABLE IF NOT EXISTS muted_chats (" +
   "  viewer TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (viewer, thread)" +
   ");" +
+  THREAD_MENTIONS_DDL +
   "CREATE TABLE IF NOT EXISTS profile_status (" +
   "  profile TEXT PRIMARY KEY, check_json TEXT, checked_at INTEGER, quota_json TEXT, quota_at INTEGER" +
   ");" +
@@ -147,12 +202,12 @@ pub fn core_schema_ddl() -> String {
   "  cwd TEXT NOT NULL, port INTEGER, token TEXT NOT NULL UNIQUE, state TEXT NOT NULL, pgid INTEGER," +
   "  exit_code INTEGER, started_at INTEGER NOT NULL, ended_at INTEGER, restarts INTEGER NOT NULL DEFAULT 0," +
   "  log TEXT NOT NULL, watch INTEGER NOT NULL DEFAULT 0, queued INTEGER, screen INTEGER, size TEXT, small INTEGER," +
-  "  ran_at INTEGER" +
+  "  ran_at INTEGER, kind TEXT, summary TEXT, run_count INTEGER NOT NULL DEFAULT 0, schedule_json TEXT," +
+  " prompt TEXT, paused INTEGER NOT NULL DEFAULT 0, next_run_at INTEGER, last_slot TEXT, move_lease TEXT" +
   ");" +
   "CREATE INDEX IF NOT EXISTS jobs_by_session ON jobs (session_key);" +
   "CREATE INDEX IF NOT EXISTS jobs_state ON jobs (state);" +
   "CREATE INDEX IF NOT EXISTS jobs_up ON jobs (state, port);" +
-  "CREATE INDEX IF NOT EXISTS jobs_ended ON jobs (ended_at);" +
   "CREATE TABLE IF NOT EXISTS host_15m (" +
   "  quarter INTEGER PRIMARY KEY, cpu_last_at INTEGER NOT NULL, cpu_up_ms INTEGER NOT NULL," +
   "  cpu_core_ms INTEGER NOT NULL, cpu_peak_milli INTEGER NOT NULL, mem_last_at INTEGER NOT NULL," +
@@ -166,8 +221,9 @@ pub fn core_schema_ddl() -> String {
   "CREATE TABLE IF NOT EXISTS identities (" +
   "  viewer TEXT NOT NULL, slack_user TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (viewer, slack_user)" +
   ");" +
+  USER_FOLDERS_DDL +
   "CREATE TABLE IF NOT EXISTS pins (" +
-  "  viewer TEXT NOT NULL, session TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (viewer, session)" +
+  "  viewer TEXT NOT NULL, session TEXT NOT NULL, at INTEGER NOT NULL, folder TEXT, PRIMARY KEY (viewer, session)" +
   ");" +
   "CREATE TABLE IF NOT EXISTS widget_states (" +
   "  session TEXT NOT NULL, path TEXT NOT NULL, state TEXT NOT NULL, model TEXT," +
@@ -180,6 +236,7 @@ pub fn core_schema_ddl() -> String {
   "  viewer TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (viewer, thread)" +
   ");" +
   KEPT_SENDS_DDL +
+  KEPT_WRITES_DDL +
   "CREATE TABLE IF NOT EXISTS closed_cards (" +
   "  thread INTEGER NOT NULL, n INTEGER NOT NULL, viewer TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (thread, n)" +
   ");" +
@@ -197,7 +254,7 @@ pub fn core_schema_ddl() -> String {
   "  fast INTEGER NOT NULL DEFAULT 0, input INTEGER NOT NULL, cache_read INTEGER NOT NULL," +
   "  cache_write INTEGER NOT NULL, cache_write_long INTEGER NOT NULL, output INTEGER NOT NULL," +
   "  calls INTEGER NOT NULL DEFAULT 1, context INTEGER, context_window INTEGER" +
-  ", rollup_counted INTEGER NOT NULL DEFAULT 0, gen_ms INTEGER NOT NULL DEFAULT 0, gen_output INTEGER NOT NULL DEFAULT 0" +
+  ", rollup_counted INTEGER NOT NULL DEFAULT 0, gen_ms INTEGER NOT NULL DEFAULT 0, gen_output INTEGER NOT NULL DEFAULT 0, compact_counted INTEGER NOT NULL DEFAULT 0" +
   ");" +
   "CREATE INDEX IF NOT EXISTS usage_at ON usage (at);" +
   "CREATE INDEX IF NOT EXISTS usage_session ON usage (session, at);" +
@@ -208,7 +265,8 @@ pub fn core_schema_ddl() -> String {
   "CREATE INDEX IF NOT EXISTS runtime_sessions_by_id ON runtime_sessions (id);" +
   "CREATE INDEX IF NOT EXISTS sessions_by_runtime_id ON sessions (runtime_session_id) WHERE runtime_session_id IS NOT NULL;" +
   "CREATE TABLE IF NOT EXISTS usage_files (" +
-  "  path TEXT PRIMARY KEY, session TEXT, offset INTEGER NOT NULL, model TEXT" +
+  "  path TEXT PRIMARY KEY, session TEXT, offset INTEGER NOT NULL, model TEXT," +
+  "  counter_cutoff INTEGER, counter_anchor TEXT, speed TEXT" +
   ");" +
   "CREATE TABLE IF NOT EXISTS opened_chats (" +
   "  child_station TEXT NOT NULL, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL," +
@@ -249,7 +307,10 @@ pub fn core_schema_ddl() -> String {
   "  ws TEXT NOT NULL, sub TEXT NOT NULL, email TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (ws, sub)" +
   ");" +
   "CREATE INDEX IF NOT EXISTS progress_prefs_by_email ON progress_prefs (ws, email);" +
+  REPLY_SUGGEST_PREFS_DDL +
   INBOX_STATE_DDL +
+  ACCOUNT_EMAILS_DDL +
+  SIDEBAR_ORDERS_DDL +
   "CREATE TABLE IF NOT EXISTS workspace_settings (" +
   "  ws TEXT PRIMARY KEY, json TEXT NOT NULL" +
   ");" +
@@ -260,7 +321,7 @@ pub fn core_schema_ddl() -> String {
   "  workspace TEXT NOT NULL, sub TEXT NOT NULL, json TEXT NOT NULL, meta TEXT, PRIMARY KEY (workspace, sub)" +
   ");" +
   "CREATE TABLE IF NOT EXISTS session_creators (" +
-  "  session_key TEXT PRIMARY KEY, email_lower TEXT, sub TEXT NOT NULL" +
+  "  session_key TEXT PRIMARY KEY, email_lower TEXT, sub TEXT NOT NULL, initial_folder TEXT" +
   ");" +
   "CREATE INDEX IF NOT EXISTS session_creators_by_email ON session_creators (email_lower, sub) WHERE email_lower IS NOT NULL;" +
   "CREATE TABLE IF NOT EXISTS project_rename_events (" +
@@ -281,7 +342,7 @@ pub fn core_schema_ddl() -> String {
   "  ws TEXT NOT NULL, sub TEXT NOT NULL, drafts TEXT NOT NULL, PRIMARY KEY (ws, sub)" +
   ");" +
   "CREATE TABLE IF NOT EXISTS handed_over (" +
-  "  session TEXT PRIMARY KEY, station TEXT NOT NULL, ws TEXT, thread INTEGER, there INTEGER, at INTEGER NOT NULL" +
+  "  session TEXT PRIMARY KEY, station TEXT NOT NULL, ws TEXT, thread INTEGER, there INTEGER, at INTEGER NOT NULL, vault_owners TEXT" +
   ");" +
   "CREATE TABLE IF NOT EXISTS cut_off_let_be (" +
   "  session TEXT PRIMARY KEY, turn TEXT NOT NULL, at INTEGER NOT NULL" +
@@ -302,7 +363,9 @@ pub fn core_schema_ddl() -> String {
   "CREATE TABLE IF NOT EXISTS rig_outbox (" +
   "  n INTEGER PRIMARY KEY AUTOINCREMENT, ws TEXT NOT NULL, rig TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL" +
   ");" +
-  "CREATE INDEX IF NOT EXISTS rig_outbox_by_rig ON rig_outbox (ws, rig, n);"
+  "CREATE INDEX IF NOT EXISTS rig_outbox_by_rig ON rig_outbox (ws, rig, n);" +
+  STATION_HOME_WS_DDL +
+  TURN_SYNC_SEQ_DDL
 }
 
 pub let MERGED_VIEW_SQL : String = "CREATE VIEW merged AS SELECT m.thread, m.n, m.ts, m.author_kind, m.author, CASE WHEN e.n IS NULL THEN m.text ELSE e.text END AS text, CASE WHEN e.n IS NULL THEN m.attachments ELSE e.attachments END AS attachments, CASE WHEN e.n IS NULL THEN m.quotes ELSE e.quotes END AS quotes, m.declared, m.client, m.agent_identity, m.at AS created_at, e.at AS edited_at, m.letter, m.from_bot FROM entries m LEFT JOIN entries e ON e.thread = m.thread AND e.n = (SELECT MAX(x.n) FROM entries x WHERE x.thread = m.thread AND x.target = m.n) WHERE m.kind = 'message';"

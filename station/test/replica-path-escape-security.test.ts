@@ -24,6 +24,7 @@ import { sessionUploadTag } from "../src/sessions/uploads-dir.ts";
 import { Store } from "../src/store/store.ts";
 import { nothingTold } from "./reference/replica-export.ts";
 import { HOME, ORIGIN, attach, chat, station } from "./replica-fakes.ts";
+import { missing } from "./prereq.ts";
 
 const NOW = 1_700_000_000_000;
 const cleanupDirs: string[] = [];
@@ -34,7 +35,7 @@ async function* oneBytes(buf: Buffer): AsyncIterable<Buffer> { yield buf; }
 
 /// Runs `fn` with the station's reader (`stillfail-pion`); skipped where it is not built.
 async function forEachEngine(t: test.TestContext, fn: (engine: "pion") => Promise<void>) {
-  if (pionBinary() === null) return t.skip("no reader binary built");
+  if (pionBinary() === null) return missing(t, "no reader binary built");
   resetReaderSelectionStateForTest();
   try { await fn("pion"); } finally { resetReaderSelectionStateForTest(); }
 }
@@ -526,7 +527,7 @@ test("Node Copies peer restore + openVerifiedFile + level() enforce SHA-256, O_N
           if (req.method === "replica.get") return withBytes({}, oneBytes(readFn(req.gen ?? null, req.name)));
           return { ok: true };
         },
-        peers: () => [], roster: () => [], home: () => HOME, restart: async () => null, backup: () => ({ mode: "auto", stations: [], acceptOthers: true, s3: [] }), changed: () => {},
+        peers: () => [], roster: () => [], places: () => ({ home: HOME, workspaces: [{ workspace: HOME, name: "o" }] }), restart: async () => null, backup: () => ({ mode: "auto", stations: [], acceptOthers: true, s3: [] }), changed: () => {},
         fibers: { now: () => NOW, sleep: async () => {}, after: () => () => {}, fork: () => ({ interrupt: async () => {} }) } as any,
       } as any),
     };

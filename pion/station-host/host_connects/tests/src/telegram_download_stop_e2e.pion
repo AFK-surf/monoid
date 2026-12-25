@@ -1,13 +1,19 @@
 import "host_connects"
 import "host_runtime"
+import "host_upkeep"
+import "station_ops"
 
 // A file's download from Telegram ends when its connect stops (`host_connects::tg_file_get`, what `telegram_download` does
 // once `getFile` answered): a loopback stand-in for the file's server takes the request and then writes nothing. It only
 // reads until the client side closes the socket (EOF), which comes once the stop is given and the request is cut short.
 // The request must return a transport error with no answer (status 0), never a file. Event-driven: the stop is given
-// once the server has the request, the server ends once the client is gone, and nothing waits on a clock.
+// once the server has the request, the server ends once the client is gone, and nothing waits on a clock. The stop must
+// also be what ended the request: from the stop until the request returned and the client was gone it takes less than
+// `TG_API_DEADLINE_MS` (a lost stop would end it at the download's deadline, four times that, with the same status 0).
+// A call that ends before the server has a request, or a server that gets another request, gives the stop at once and fails the
+// test, never leaving the server's accept waiting.
 
-fn tg_stop_mock_read_request(w : World, fd : Int) -> Unit {
+fn tg_stop_mock_read_request(w : World, fd : Int) -> String {
   let mut acc = ""
   while !acc.contains("\r\n\r\n") {
     let chunk = tcp_read(w, fd, 8192)
@@ -15,43 +21,103 @@ fn tg_stop_mock_read_request(w : World, fd : Int) -> Unit {
     acc = acc + chunk
     if acc.length() > 16384 { break }
   }
+  acc
 }
 
-fn test_telegram_download_stop_e2e(w : World) -> Result[Unit, String] {
+/// `early`: the call is one that fails before any request (a url that is no Telegram file's), which the run must report.
+fn tg_download_stop_run(w : World, early : Bool) -> Result[Int64, String] {
   let listener = tcp_listen(w, "127.0.0.1", 0)
   if listener < 0 { return Err("tcp_listen failed") }
   let port = tcp_local_port(w, listener)
   let url = "http://127.0.0.1:" + port.to_string() + "/file/bot1:x/photos/a.jpg"
-  let got_request : Channel[Int] = Channel::new(1)
+  let first : Channel[Int] = Channel::new(2)
   let client_gone : Channel[Int] = Channel::new(1)
   let outcome : Channel[Result[Unit, String]] = Channel::new(1)
   let stop = host_runtime::CancelToken::new()
   let fd = host_runtime::subscribe(stop)
+  let mut stop_ms = 0L
+  let mut result : Result[Unit, String] = Err("no outcome")
   scope(w, fn(s : Scope) -> Unit {
     // the file's server: takes the request, writes nothing, then waits for the client to go (EOF)
     spawn(s, fn() -> Unit {
       let client = tcp_accept(w, listener)
-      if client < 0 { return }
-      tg_stop_mock_read_request(w, client)
-      let _ = got_request.send(1)
+      if client < 0 {
+        let _ = first.send(0)
+        return
+      }
+      let head = tg_stop_mock_read_request(w, client)
+      if !head.contains("GET ") {
+        tcp_close(w, client)
+        let _ = first.send(0)
+        return
+      }
+      let _ = first.send(1)
       while tcp_read(w, client, 1) != "" {}
       tcp_close(w, client)
       let _ = client_gone.send(1)
     })
     // the request, as the download makes it, over the stop's descriptor
     spawn(s, fn() -> Unit {
-      let out : Result[Unit, String] = match host_connects::tg_file_get("1:x", url, 1048576L, fd) {
-        Ok(_) => Err("a stopped request gave a file")
-        // (the transport names no cause: a stop, a deadline and a closed socket all say "HTTP request failed", status 0, no answer)
-        Err(e) => if e.status == 0 { Ok(()) } else { Err("a stopped request got an answer: status " + e.status.to_string()) }
+      let out : Result[Unit, String] = if early {
+        let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+        match host_connects::telegram_download_with(words, "1:x", "a.jpg", "https://example.invalid/a.jpg", stop, fd) {
+          Ok(_) => Err("a download of no Telegram file was made")
+          Err(e) => Err(e)
+        }
+      } else {
+        match host_connects::tg_file_get("1:x", url, 1048576L, fd) {
+          Ok(_) => Err("a stopped request gave a file")
+          // (the transport names no cause: a stop, a deadline and a closed socket all say "HTTP request failed", status 0, no answer)
+          Err(e) => if e.status == 0 { Ok(()) } else { Err("a stopped request got an answer: status " + e.status.to_string()) }
+        }
       }
       let _ = outcome.send(out)
+      let _ = first.send(2)
     })
-    let _ = got_request.recv()
+    let word = first.recv().unwrap_or(0)
+    let stopped_at = clock_monotonic_us()
     host_runtime::cancel(stop)
+    if word == 2 {
+      // (the call ended with no request: the server waits at its accept, a sentinel connection ends that)
+      let ended = match outcome.recv().unwrap_or(Err("no outcome")) { Ok(_) => "it returned"; Err(e) => e }
+      stop_ms = (clock_monotonic_us() - stopped_at) / 1000L
+      result = Err("the call ended before Telegram was asked: " + ended)
+      let sentinel = tcp_connect(w, "127.0.0.1", port)
+      if sentinel >= 0 { tcp_close(w, sentinel) }
+      return
+    }
+    if word == 0 {
+      stop_ms = (clock_monotonic_us() - stopped_at) / 1000L
+      result = Err("the stand-in took no request of the call (tcp_accept failed or another request)")
+      return
+    }
     let _ = client_gone.recv()
+    result = outcome.recv().unwrap_or(Err("no outcome"))
+    stop_ms = (clock_monotonic_us() - stopped_at) / 1000L
   })
   tcp_close(w, listener)
   host_runtime::unsubscribe(w, stop, fd)
-  outcome.recv().unwrap_or(Err("no outcome"))
+  match result {
+    Err(e) => Err(e)
+    Ok(_) => Ok(stop_ms)
+  }
+}
+
+fn test_telegram_download_stop_e2e(w : World) -> Result[Unit, String] {
+  let ms = tg_download_stop_run(w, false)?
+  if ms >= host_connects::TG_API_DEADLINE_MS.to_int64() {
+    return Err("a stopped request took " + ms.to_string() + " ms to end, the limit is " +
+      host_connects::TG_API_DEADLINE_MS.to_string() + " ms")
+  }
+  // a call that ends before it asks Telegram is an error at once, never a wait for a request that will not come
+  let before = clock_monotonic_us()
+  match tg_download_stop_run(w, true) {
+    Ok(_) => return Err("a call that asked nothing passed")
+    Err(e) => if !e.contains("before Telegram was asked") { return Err("the early end was not named: " + e) }
+  }
+  let took = (clock_monotonic_us() - before) / 1000L
+  if took >= (host_connects::TG_API_DEADLINE_MS / 2).to_int64() {
+    return Err("a call that ends before it asks took " + took.to_string() + " ms")
+  }
+  Ok(())
 }

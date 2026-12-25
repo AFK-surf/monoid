@@ -57,9 +57,10 @@ fn same_local(a : reg::LocalPlugin, b : reg::LocalPlugin) -> Bool {
 /// Whether the disk must hear of it (the syncing thread's `flush_traps`).
 pub fn ran_here(data : String, ws : String, id : String, sha : String, why : String, ok : Bool, at_ms : Int64) -> Bool {
   let key = kept_key(data, ws, id, sha)
-  let held = LOCAL_TRAPS.lock()
-  let had = held.contains(key)
-  LOCAL_TRAPS.unlock()
+  let had = LOCAL_TRAPS.with_lock(fn(held) {
+    let had = held.contains(key)
+    had
+  })
   // (read from the disk once, as this module first runs here)
   let seed = if had {
     None
@@ -75,20 +76,21 @@ pub fn ran_here(data : String, ws : String, id : String, sha : String, why : Str
     }
     Some(LocalKept::{ plugin: p, sha, dirty: false, rev: 0 })
   }
-  let m = LOCAL_TRAPS.lock()
-  let base = match (m.get(key), seed) {
-    (Some(k), _) => k
-    (None, Some(k)) => k
-    (None, None) => LocalKept::{ plugin: fresh(id, sha), sha, dirty: false, rev: 0 }
-  }
-  // (runs ending on several threads come in any order: `reg::record_trap` judges the window from the latest of them)
-  let next = step(ws, base.plugin, sha, why, ok, at_ms)
-  let changed = !same_local(next, base.plugin)
-  let rev = if changed { LOCAL_REV.fetch_add(1) + 1 } else { base.rev }
-  m.set(key, LocalKept::{ plugin: next, sha, dirty: base.dirty || changed, rev })
-  LOCAL_TRAPS.unlock()
+  let (changed, quarantined) = LOCAL_TRAPS.with_lock(fn(m) {
+    let base = match (m.get(key), seed) {
+      (Some(k), _) => k
+      (None, Some(k)) => k
+      (None, None) => LocalKept::{ plugin: fresh(id, sha), sha, dirty: false, rev: 0 }
+    }
+    // (runs ending on several threads come in any order: `reg::record_trap` judges the window from the latest of them)
+    let next = step(ws, base.plugin, sha, why, ok, at_ms)
+    let changed = !same_local(next, base.plugin)
+    let rev = if changed { LOCAL_REV.fetch_add(1) + 1 } else { base.rev }
+    m.set(key, LocalKept::{ plugin: next, sha, dirty: base.dirty || changed, rev })
+    (changed, base.plugin.quarantined.is_none() && next.quarantined.is_some())
+  })
   // (one quarantined just now: whatever runs it hears at once, a connect's driver too)
-  if base.plugin.quarantined.is_none() && next.quarantined.is_some() {
+  if quarantined {
     connects_changed()
   }
   changed
@@ -96,20 +98,20 @@ pub fn ran_here(data : String, ws : String, id : String, sha : String, why : Str
 
 /// Whether plugin `id`'s module `sha` of `ws` is quarantined as its runs here left it (nothing read).
 pub fn is_quarantined_here(data : String, ws : String, id : String, sha : String) -> Bool {
-  let m = LOCAL_TRAPS.lock()
-  let out = match m.get(kept_key(data, ws, id, sha)) {
-    Some(k) => k.plugin.quarantined.is_some()
-    None => false
-  }
-  LOCAL_TRAPS.unlock()
+  let out = LOCAL_TRAPS.with_lock(fn(m) {
+    let out = match m.get(kept_key(data, ws, id, sha)) {
+      Some(k) => k.plugin.quarantined.is_some()
+      None => false
+    }
+    out
+  })
   out
 }
 
 /// `st` (`ws`'s state on the disk) with what runs here kept of each plugin over it, for the modules `r` has installed.
 pub fn local_over(data : String, st : reg::LocalState, r : reg::PluginRegistry) -> reg::LocalState {
-  let m = LOCAL_TRAPS.lock()
-  let out = over_held(m, data, st, r)
-  LOCAL_TRAPS.unlock()
+  let mut out = st
+  LOCAL_TRAPS.with_lock(fn(m) { out = over_held(m, data, st, r) })
   out
 }
 
@@ -117,7 +119,7 @@ fn over_held(m : Map[String, LocalKept], data : String, st : reg::LocalState, r 
   let mut out = st
   for e in r.entries {
     match m.get(kept_key(data, st.workspace, e.id, e.wasm_sha256)) {
-      Some(k) => out = with_local(out, k.plugin)
+      Some(k) => out = with_local(out, reg::LocalPlugin::{ ..k.plugin, traps: k.plugin.traps.copy() })
       None => {
         // (what the disk keeps of another module of the plugin is not the installed one's)
         let p = reg::local_of(out, e.id)
@@ -158,25 +160,25 @@ fn installed_key(r : reg::PluginRegistry, prefix : String, key : String) -> Bool
 /// installed again starts from the disk as it is then.
 pub fn prune_traps(data : String, r : reg::PluginRegistry) -> Unit {
   let prefix = data + "\n" + r.workspace + "\n"
-  let m = LOCAL_TRAPS.lock()
-  for key in m.keys() {
-    if key.starts_with(prefix) && !installed_key(r, prefix, key) {
-      let _ = m.remove(key)
+  LOCAL_TRAPS.with_lock(fn(m) {
+    for key in m.keys() {
+      if key.starts_with(prefix) && !installed_key(r, prefix, key) {
+        let _ = m.remove(key)
+      }
     }
-  }
-  LOCAL_TRAPS.unlock()
+  })
 }
 
 // Marks written what `taken` (each key and the change it had) took, where nothing changed it since.
 fn mark_written(taken : Array[(String, Int)]) -> Unit {
-  let m = LOCAL_TRAPS.lock()
-  for t in taken {
-    match m.get(t.0) {
-      Some(k) if k.rev == t.1 => m.set(t.0, LocalKept::{ ..k, dirty: false })
-      _ => ()
+  LOCAL_TRAPS.with_lock(fn(m) {
+    for t in taken {
+      match m.get(t.0) {
+        Some(k) if k.rev == t.1 => m.set(t.0, LocalKept::{ ..k, dirty: false })
+        _ => ()
+      }
     }
-  }
-  LOCAL_TRAPS.unlock()
+  })
 }
 
 /// Writes into `local-state.json` what runs here changed of `ws`'s plugins whose modules are still the ones installed,
@@ -191,21 +193,21 @@ pub fn flush_traps(data : String, ws : String) -> Bool {
   let prefix = data + "\n" + ws + "\n"
   let mut st = st0
   let taken : Array[(String, Int)] = []
-  let m = LOCAL_TRAPS.lock()
-  for key in m.keys() {
-    if !key.starts_with(prefix) {
-      continue
-    }
-    // (a module no longer installed is never written, whatever ran since it was let go)
-    match m.get(key) {
-      Some(k) if k.dirty && installed_key(r, prefix, key) => {
-        st = with_local(st, k.plugin)
-        taken.push((key, k.rev))
+  LOCAL_TRAPS.with_lock(fn(m) {
+    for key in m.keys() {
+      if !key.starts_with(prefix) {
+        continue
       }
-      _ => ()
+      // (a module no longer installed is never written, whatever ran since it was let go)
+      match m.get(key) {
+        Some(k) if k.dirty && installed_key(r, prefix, key) => {
+          st = with_local(st, k.plugin)
+          taken.push((key, k.rev))
+        }
+        _ => ()
+      }
     }
-  }
-  LOCAL_TRAPS.unlock()
+  })
   if reg::local_json(st) != reg::local_json(st0) && save_local(data, st) is Err(_) {
     return false
   }
@@ -229,33 +231,29 @@ pub fn lift_quarantine(data : String, ws : String, id : String) -> Result[Unit, 
   let disk = load_local(data, ws)?
   let prefix = data + "\n" + ws + "\n"
   let taken : Array[(String, Int)] = []
-  let m = LOCAL_TRAPS.lock()
-  let lifted = match reg::clear_quarantine(over_held(m, data, disk, r), id) {
-    Ok(st) => st
-    Err(e) => {
-      LOCAL_TRAPS.unlock()
-      return Err(e)
-    }
-  }
-  for key in m.keys() {
-    if key.starts_with(prefix) && installed_key(r, prefix, key) {
-      match m.get(key) {
-        Some(k) => taken.push((key, k.rev))
-        None => ()
+  let mut snapshot = disk
+  LOCAL_TRAPS.with_lock(fn(m) {
+    snapshot = over_held(m, data, disk, r)
+    for key in m.keys() {
+      if key.starts_with(prefix) && installed_key(r, prefix, key) {
+        match m.get(key) {
+          Some(k) => taken.push((key, k.rev))
+          None => ()
+        }
       }
     }
-  }
-  LOCAL_TRAPS.unlock()
+  })
+  let lifted = reg::clear_quarantine(snapshot, id)?
   save_local(data, reg::prune_local(lifted, r))?
-  let m2 = LOCAL_TRAPS.lock()
-  for t in taken {
-    match m2.get(t.0) {
-      Some(k) if k.rev == t.1 =>
-      m2.set(t.0, LocalKept::{ ..k, plugin: if k.plugin.id == id { reg::local_of(lifted, id) } else { k.plugin }, dirty: false })
-      _ => ()
+  LOCAL_TRAPS.with_lock(fn(m2) {
+    for t in taken {
+      match m2.get(t.0) {
+        Some(k) if k.rev == t.1 =>
+        m2.set(t.0, LocalKept::{ ..k, plugin: if k.plugin.id == id { reg::local_of(lifted, id) } else { k.plugin }, dirty: false })
+        _ => ()
+      }
     }
-  }
-  LOCAL_TRAPS.unlock()
+  })
   // (the connects told again once the memory says it is lifted: what `save_local` told them read it before)
   connects_changed()
   Ok(())

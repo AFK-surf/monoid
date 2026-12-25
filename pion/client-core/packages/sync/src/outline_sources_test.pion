@@ -8,6 +8,7 @@ import "store"
 test "session detail asks for each thread once in station order, with its marks" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("detail-threads")
   let db = pcb_ok(store::open_account_db(sh.sh, "detail-threads")).db
   let _ = pcb_ok(db.run(
     "INSERT INTO thread(station,id,sort_at,created_at,last,read,unread,json) VALUES " +
@@ -22,7 +23,7 @@ test "session detail asks for each thread once in station order, with its marks"
   let read = fn(key : String) -> Array[base_codec::Json] {
     present::hw_arr(store::session_detail(db, "s", key).unwrap_or(base_codec::Json::Null), "threads")
   }
-  let query = "SELECT t.json, t.last, t.read, t.unread FROM json_each"
+  let query = "SELECT t.json, t.last, t.read, t.unread, t.id FROM json_each"
   let start = sh.ran.length()
   let rows = read("a")
   let ids : Array[Int] = []
@@ -38,6 +39,7 @@ test "session detail asks for each thread once in station order, with its marks"
 test "outline rows and search share sources per agent only within the call" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("outline-sources")
   let db = pcb_ok(store::open_account_db(sh.sh, "outline-sources")).db
   let core = ch_core_db(rt, ChStation::new(), db)
   let st = ch_st("st1")
@@ -71,7 +73,7 @@ test "outline rows and search share sources per agent only within the call" {
   }
   let start = sh.ran.length()
   let source_of = core.outline_sources(st, base_codec::Json::Null)
-  let detail = "SELECT detail FROM session WHERE station = ? AND key = ?"
+  let detail = store::sql_session_detail_session_and_threads(true)
   ch_must(pcs_asked(sh, start, sh.ran.length(), detail) == 0, "lazy session reads")
   for key in ["a", "b", "a", "b"] {
     let source = source_of(key)

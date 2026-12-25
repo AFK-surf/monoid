@@ -19,6 +19,7 @@ pub enum RuntimeKind {
   Copilot
   Kiro
   Fx
+  Vibe
   Acp
   Mar
 }
@@ -37,6 +38,7 @@ pub fn runtime_kinds() -> Array[RuntimeKind] {
     RuntimeKind::Copilot,
     RuntimeKind::Kiro,
     RuntimeKind::Fx,
+    RuntimeKind::Vibe,
     RuntimeKind::Acp,
     RuntimeKind::Mar,
   ]
@@ -56,6 +58,7 @@ pub fn runtime_kind_to_str(r : RuntimeKind) -> String {
     RuntimeKind::Copilot => "copilot"
     RuntimeKind::Kiro => "kiro"
     RuntimeKind::Fx => "fx"
+    RuntimeKind::Vibe => "vibe"
     RuntimeKind::Acp => "acp"
     RuntimeKind::Mar => "mar"
   }
@@ -86,6 +89,8 @@ pub fn runtime_kind_from_str(s : String) -> Option[RuntimeKind] {
     Some(RuntimeKind::Kiro)
   } else if s == "fx" {
     Some(RuntimeKind::Fx)
+  } else if s == "vibe" {
+    Some(RuntimeKind::Vibe)
   } else if s == "acp" {
     Some(RuntimeKind::Acp)
   } else if s == "mar" {
@@ -113,6 +118,7 @@ pub fn runtime_label(r : RuntimeKind) -> String {
     RuntimeKind::Copilot => "GitHub Copilot"
     RuntimeKind::Kiro => "Kiro"
     RuntimeKind::Fx => "fx"
+    RuntimeKind::Vibe => "Mistral Vibe"
     RuntimeKind::Acp => "ACP"
     RuntimeKind::Mar => "Monoid Agent Runtime"
   }
@@ -204,6 +210,7 @@ pub struct Via {
 }
 
 pub struct AcpSpec {
+  pub builtin : Option[String]
   pub command : String
   pub args : Array[String]
 }
@@ -221,6 +228,8 @@ pub struct Profile {
   pub disabled_models : Array[String]
   /// Some([]) means allowlist mode with no permitted models.
   pub allowed_models : Option[Array[String]]
+  /// In allowlist mode, the models turned off on this station though the list lets them in (`MODELS_OFF_HERE`).
+  pub models_off_here : Array[String]
   pub access_kind : AccessKind
   pub access_key : String
   pub access_provider : Option[String]
@@ -231,6 +240,10 @@ pub struct Profile {
   /// The plan a subscription is on (`access.plan`: the Google AI Ultra plan's, ultra.pion), none for its runtime's own.
   pub access_plan : Option[String]
   pub env : Array[(String, String)]
+  /// The command Claude Code asks for its key, as the terminal's own is set up ("" none), and Codex's `-c` settings of
+  /// the terminal's: read as a process starts on the terminal's key, never kept in config.json.
+  pub key_command : String
+  pub terminal_overrides : Array[(String, String)]
   pub borrowed : Bool
   pub share_id : Option[String]
   pub share_host : Option[String]
@@ -240,9 +253,6 @@ pub struct Profile {
   /// Whether an Antigravity CLI subscription profile may call Google's Cloud Code API directly
   /// beside `agy -p /usage` (`f5bbb1cbf3` #8859: defaults to `false` unless explicitly turned on).
   pub direct_quota : Bool
-  /// Whether an Antigravity CLI subscription profile opts into the local proxy that cuts stalled
-  /// Google upstream streams early (defaults to `false` unless explicitly turned on).
-  pub agy_fast_reset : Bool
   /// Whether Claude Code sessions on this profile may publish claude.ai Artifacts (default `true`).
   pub claude_artifacts : Bool
   /// Explicit user-configured priority for pay-as-you-go API key profiles (smaller integer = higher priority).
@@ -264,6 +274,7 @@ pub fn Profile::default(id : String, runtime : Option[RuntimeKind], home : Strin
     models: [],
     disabled_models: [],
     allowed_models: None,
+    models_off_here: [],
     access_kind: AccessKind::Env,
     access_key: "",
     access_provider: None,
@@ -273,6 +284,8 @@ pub fn Profile::default(id : String, runtime : Option[RuntimeKind], home : Strin
     access_login: false,
     access_plan: None,
     env: [],
+    key_command: "",
+    terminal_overrides: [],
     borrowed: false,
     share_id: None,
     share_host: None,
@@ -280,7 +293,6 @@ pub fn Profile::default(id : String, runtime : Option[RuntimeKind], home : Strin
     withheld: [],
     max_concurrent_sessions: None,
     direct_quota: false,
-    agy_fast_reset: false,
     claude_artifacts: true,
     priority: None,
     managed: false,
@@ -346,11 +358,6 @@ pub struct OpenOptions {
   pub model_output : Option[Int]
   pub model_sees_images : Option[Bool]
   pub git_identity : Option[SessionGitIdentity]
-  /// Wrap consumer `agy` subscriptions with the per-process pure-Pion loopback upstream proxy
-  /// (`stillfail-station-pion agy-upstream-proxy`).
-  pub agy_upstream_proxy : Bool
-  /// Executable path to `stillfail-station-pion` used as the pure-Pion `agy-upstream-proxy` wrapper.
-  pub agy_upstream_proxy_bin : Option[String]
   /// The host's own skills a Codex thread is opened with turned off (codex.ts `hostSkillsOff`), their SKILL.md paths.
   pub host_skills_off : Array[String]
 }
@@ -463,8 +470,6 @@ pub fn OpenOptions::new(
     model_output: None,
     model_sees_images: None,
     git_identity: None,
-    agy_upstream_proxy: false,
-    agy_upstream_proxy_bin: None,
     host_skills_off: [],
   }
 }
@@ -473,8 +478,8 @@ pub fn OpenOptions::new(
 pub struct DriverLaunchSpec {
   pub runtime : RuntimeKind
   pub program : String
-  pub args : Array[String]
-  pub env : Array[(String, String)]
+  pub args : ImmArray[String]
+  pub env : ImmArray[(String, String)]
   pub cwd : String
   pub bridge_script : Option[String]
   pub mcp_config_json : Option[String]
@@ -675,6 +680,13 @@ pub fn driver_capabilities(runtime : RuntimeKind) -> DriverCapabilities {
       opening_meta: false,
       notice_failure: false,
     }
+    RuntimeKind::Vibe => DriverCapabilities::{
+      outlived: false,
+      sign_in_expired: false,
+      set_model: true,
+      opening_meta: false,
+      notice_failure: false,
+    }
     RuntimeKind::Mar => DriverCapabilities::{
       outlived: true,
       sign_in_expired: true,
@@ -729,7 +741,7 @@ pub fn failure_reason_to_str(r : FailureReason) -> String {
 pub enum TurnOutcome {
   Completed
   Aborted
-  Failed(FailureReason, String, Bool)
+  Failed(FailureReason, String)
 }
 
 pub struct FailureWords {
@@ -757,7 +769,6 @@ pub fn speaks_tools() -> Array[String] {
     "chat_leave",
     "chat_archive",
     "chat_configure",
-    "project_manage",
   ]
 }
 
@@ -788,27 +799,6 @@ pub fn slack_spoken() -> Array[String] {
   out
 }
 
-pub fn is_slack_write(method : String) -> Bool {
-  let list = slack_writes()
-  for i in 0..<list.length() {
-    if station_common::str_has_prefix(method, list[i]) {
-      return true
-    }
-  }
-  false
-}
-
-pub fn station_tool(name : String) -> Bool {
-  let servers = tool_servers()
-  for i in 0..<servers.length() {
-    let s = servers[i]
-    if station_common::str_has_prefix(name, "mcp__" + s + "__") || station_common::str_has_prefix(name, s + "__") {
-      return true
-    }
-  }
-  false
-}
-
 pub fn failure_rest(text : String) -> FailureReason {
   let lower = station_common::ascii_lower(text)
   let context_words = [
@@ -824,6 +814,11 @@ pub fn failure_rest(text : String) -> FailureReason {
   ]
   if any_contains(lower, context_words) {
     return FailureReason::Context
+  }
+  let trimmed = lower.trim()
+  if trimmed == "⚠ there was a network issue connecting to the server, please try again." ||
+  trimmed == "⚠\u{fe0f} there was a network issue connecting to the server, please try again." {
+    return FailureReason::Network
   }
   let net_words = [
     "stream disconnected",
@@ -873,13 +868,58 @@ pub fn credit_limit_phrases() -> Array[String] {
   ]
 }
 
-/// True when provider output says the account itself is restricted (Verification Portal / cannot receive replies).
-/// Mirrors `accountRestricted` in `station/src/agents/runtime.ts`.
+/// True when provider output says the account itself is restricted (Verification Portal / cannot receive replies, or
+/// Google closing an Antigravity account for its terms). Mirrors `accountRestricted` in `station/src/agents/runtime.ts`.
 pub fn account_restricted(text : String) -> Bool {
   let lower = station_common::ascii_lower(text)
   station_common::str_contains(lower, "can't receive replies") ||
   station_common::str_contains(lower, "cannot receive replies") ||
-  station_common::str_contains(lower, "verification portal")
+  station_common::str_contains(lower, "verification portal") ||
+  station_common::str_contains(lower, "disabled in this account for violation of terms of service")
+}
+
+/// True when provider output explicitly states the account or organization is restricted, on hold, disabled, or
+/// suspended (mirrors `providerAccountRestricted` in `station/src/agents/runtime.ts`).
+pub fn provider_account_restricted(text : String) -> Bool {
+  if account_restricted(text) { return true }
+  let lower = station_common::ascii_lower(text)
+  for w in [
+    "organization has been disabled",
+    "account is on hold",
+    "account on hold",
+    "account has been disabled",
+    "account is disabled",
+    "account is suspended",
+    "account has been suspended",
+    "account has been deactivated",
+    "account is banned",
+    "account has been banned",
+    "account has been terminated",
+  ] {
+    if station_common::str_contains(lower, w) { return true }
+  }
+  false
+}
+
+/// True when provider refusal text names an account-level block (mirrors `blocked` in `station/src/accounts/quota.ts`).
+pub fn quota_blocked_words(text : String) -> Bool {
+  let lower = station_common::ascii_lower(text)
+  for w in [
+    "on hold",
+    "restricted",
+    "suspend",
+    "disabled",
+    "deactivat",
+    "banned",
+    "terminated",
+    "violat",
+    "can't receive replies",
+    "cannot receive replies",
+    "verification portal",
+  ] {
+    if station_common::str_contains(lower, w) { return true }
+  }
+  false
 }
 
 pub fn is_credit_failure(text : String) -> Bool {
@@ -1087,14 +1127,6 @@ pub fn opt_str_is_some(o : Option[String]) -> Bool {
 
 pub fn opt_str_eq(a : Option[String], b : Option[String]) -> Bool { station_common::opt_str_eq(a, b) }
 
-pub fn opt_bool_eq(a : Option[Bool], b : Option[Bool]) -> Bool {
-  match (a, b) {
-    (Some(x), Some(y)) => x == y
-    (None, None) => true
-    _ => false
-  }
-}
-
 pub fn keep_local(env : Array[(String, String)]) -> Array[(String, String)] {
   let has_proxy = opt_str_is_some(env_get_ci(env, "HTTPS_PROXY")) ||
   opt_str_is_some(env_get_ci(env, "HTTP_PROXY")) ||
@@ -1167,6 +1199,12 @@ pub fn clean_env(
 
 pub fn env_get(env : Array[(String, String)], key : String) -> Option[String] {
   for pair in env { if pair.0 == key { return Some(pair.1) } }
+  None
+}
+
+/// The value the launch sets for `key` (`env_get` over its environment).
+pub fn DriverLaunchSpec::env_var(self : DriverLaunchSpec, key : String) -> Option[String] {
+  for pair in self.env { if pair.0 == key { return Some(pair.1) } }
   None
 }
 

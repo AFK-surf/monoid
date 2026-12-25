@@ -1,4 +1,5 @@
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -45,7 +46,7 @@ fn FolderOf::rights(self : FolderOf, src : sfbase::Source) -> sfbase::DvRights {
 /// The folder's browsing, as the files' page shows it (`page`'s), `view` its way as it is now.
 pub fn FolderOf::browse(self : FolderOf, src : sfbase::Source, view : () -> String) -> Browse {
   let at = self.at
-  let open_row = fn(in_ : sfbase::DriveAt, e : sfbase::DvEntry) {
+  let open_row = fn(in_ : sfbase::DriveAt, e : core_bus::TypedDriveEntry) {
     let near = if in_.path == at.path {
       signals::untracked(fn() { self.browse_of(src, view).arranged(src, in_.path) }).unwrap_or([e])
     } else {
@@ -85,7 +86,7 @@ fn FolderOf::browse_of(self : FolderOf, src : sfbase::Source, view : () -> Strin
 
 ///|
 /// A row's menu (FolderView itemsIn): about what is chosen when it is among it and more than it, else about it alone.
-fn row_items(src : sfbase::Source, f : FolderOf, b : Browse, in_ : sfbase::DriveAt, e : sfbase::DvEntry) -> Array[Option[sf::MenuItem]] {
+fn row_items(src : sfbase::Source, f : FolderOf, b : Browse, in_ : sfbase::DriveAt, e : core_bus::TypedDriveEntry) -> Array[Option[sf::MenuItem]] {
   let all = b.chosen_with(src, in_.path, e)
   let root = in_.root.unwrap_or("")
   let st = (f.st)()
@@ -382,7 +383,7 @@ pub fn folder_view_node(parent : view::View, src : sfbase::Source, f : FolderOf,
           } else {
             match collections::arr_get(ch.names, 0) {
               Some(n) =>
-              match collections::arr_iter(sfbase::dv_entries(src, at.station, root, ch.folder).unwrap_or([])).find_first(fn(e) { e.name == n }) {
+              match sfbase::dv_entry_first(sfbase::dv_entries(src, at.station, root, ch.folder).unwrap_or([]), fn(e) { e.name == n }) {
                 Some(e) => One(sfbase::DriveAt::{ ..at, path: ch.folder }, e)
                 None => Previewed::Nothing
               }
@@ -566,7 +567,7 @@ pub fn folder_actions_node(parent : view::View, src : sfbase::Source, f : Folder
     }))
     let preview = row.box(fn(p) {
       p.drops(.Is(folder_drop_preview), loc="src/sfpages/folder_node.pion@stillfail").laid_nowhere(.By(fn() { !pane_fits(room()) }), loc="src/sfpages/folder_node.pion@stillfail") |> ignore
-      sf::icon_button_node(p, "panel-open", fn() { sf::t(if previewing() { "web-pages.files.hidePreview" } else { "web-pages.files.showPreview" }) }, fn() { set_preview_shown(src, "page", !signals::untracked(previewing)) }, tips?=tips, icon_now=fn() { if previewing() { "panel-close" } else { "panel-open" } }, shortcut="files.preview", ink=fn() { lit(previewing()) }, on=previewing, loc="src/sfpages/folder_node.pion@stillfail")
+      sf::icon_button_node(p, "panel-open", fn() { sf::t(if previewing() { "web-pages.files.hidePreview" } else { "web-pages.files.showPreview" }) }, fn() { set_preview_shown(src, "page", !signals::untracked(previewing)) }, tips?=tips, icon_now=fn() { if previewing() { "panel-close" } else { "panel-open" } }, shortcut="files.preview", ink=fn() { lit(previewing()) }, on=previewing, pane=.Now(previewing), loc="src/sfpages/folder_node.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/folder_node.pion@stillfail")
     parts.push((preview, fn() {
@@ -683,6 +684,7 @@ fn uploads_node(parent : view::View, src : sfbase::Source, ups_here : () -> Arra
 /// size); its name taken there (替换, 保留两者), or why it failed (重试); × lets it go. Wide, how far beside its name;
 /// narrower than its columns need (row_stack_below), under it, as a list's row says what it is.
 fn upload_row_node(parent : view::View, src : sfbase::Source, u : sfbase::DvUpload) -> Unit {
+  let key_inset = if sf::list_row_flush(parent) { sf::list_pad } else { 0.0 }
   let size = upload_size(u)
   let part = fn() { if size > 0.0 { sf::dmin(u.sent.get().to_double() / size, 1.0) } else { 0.0 } }
   let how_far = fn() {
@@ -706,16 +708,20 @@ fn upload_row_node(parent : view::View, src : sfbase::Source, u : sfbase::DvUplo
         let retries = fn() { failed() && sfbase::dv_up_retries(u) }
         // (its keys over its first line's end, each in the middle of a square as tall as that line: the last 8 in
         // from the row's end and top, concentric with the card's corner where the row is its first)
-        let key_in = fn(parent : view::View, made : (view::View) -> Unit) {
+        let key_in = fn(parent : view::View, made : (view::View) -> view::View) {
           parent.box(fn(sq) {
             sf::style_node(sq, fn() { upload_key_square() }, in_row=true, loc="src/sfpages/folder_node.pion@stillfail")
-            made(sq)
+            let key = made(sq)
+            if sf::comma_look_now() { key.radius(.Is(sf::comma_control_corner), loc="src/sfpages/folder_node.pion@stillfail") |> ignore }
           }, loc="src/sfpages/folder_node.pion@stillfail")
           |> ignore
         }
         g.box(fn(o) {
           o.over(.Is(true), loc="src/sfpages/folder_node.pion@stillfail") |> ignore
           sf::style_node(o, fn() { upload_keys() }, loc="src/sfpages/folder_node.pion@stillfail")
+          if key_inset > 0.0 {
+            o.padding(.Is((0.0, key_inset, key_inset, 0.0)), loc="src/sfpages/folder_node.pion@stillfail") |> ignore
+          }
           o.show(retries, at_once=true, fn(r) {
             key_in(r, fn(sq) {
               sf::icon_button_node(sq, "retry", fn() { sf::t("web-pages.drive.retry") }, fn() {
@@ -724,7 +730,6 @@ fn upload_row_node(parent : view::View, src : sfbase::Source, u : sfbase::DvUplo
                 u.sent.set(0)
                 sfbase::dv_pump(src)
               }, loc="src/sfpages/folder_node.pion@stillfail")
-              |> ignore
             })
           }, loc="src/sfpages/folder_node.pion@stillfail")
           key_in(o, fn(sq) {
@@ -736,12 +741,14 @@ fn upload_row_node(parent : view::View, src : sfbase::Source, u : sfbase::DvUplo
                 sfbase::dv_pump(src)
               }
             }, loc="src/sfpages/folder_node.pion@stillfail")
-            |> ignore
           })
         }, loc="src/sfpages/folder_node.pion@stillfail")
         |> ignore
         held.box(fn(first) {
           sf::style_node(first, fn() { upload_first() }, loc="src/sfpages/folder_node.pion@stillfail")
+          if key_inset > 0.0 {
+            first.margin(.Is((0.0, key_inset, 0.0, 0.0)), loc="src/sfpages/folder_node.pion@stillfail") |> ignore
+          }
           sf::icon_node(first, "upload", signals::untracked(fn() { sf::theme().items.mark }), .By(fn() { sf::theme().p.muted }), loc="src/sfpages/folder_node.pion@stillfail") |> ignore
           first.box(fn(n) {
             sf::style_node(n, fn() { upload_name() }, in_row=true, loc="src/sfpages/folder_node.pion@stillfail")
@@ -758,7 +765,7 @@ fn upload_row_node(parent : view::View, src : sfbase::Source, u : sfbase::DvUplo
           |> ignore
           // (the room its keys take over its end)
           first.box(fn(k) {
-            k.shrink(.Is(0.0), loc="src/sfpages/folder_node.pion@stillfail").width(.By(fn() { Some(if retries() { 2.0 * upload_key_side } else { upload_key_side }) }), loc="src/sfpages/folder_node.pion@stillfail") |> ignore
+            k.shrink(.Is(0.0), loc="src/sfpages/folder_node.pion@stillfail").width(.By(fn() { Some(key_inset + (if retries() { 2.0 * upload_key_side } else { upload_key_side })) }), loc="src/sfpages/folder_node.pion@stillfail") |> ignore
           }, loc="src/sfpages/folder_node.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/folder_node.pion@stillfail")

@@ -1,5 +1,5 @@
-// Unified `db.row_caches` / `db.list_caches` read cache for hot `store` tables (`account_doc`, `workspace`,
-// `workspace_pref`, empty `changing` reads). Each cache entry is guarded by its table's generation (`db.table_generation(...)`) and only
+// Unified `db.row_caches` / `db.list_caches` / `db.json_caches` read cache for hot `store` tables (`account_doc`, `workspace`,
+// `workspace_pref`, `changing` station reads, `station_has_overview`, `sync_tag_row`; `outbox` rows, a thread's move and a session's jobs: `open_reads.pion`). Each cache entry is guarded by its table's generation (`db.table_generation(...)`) and only
 // active on verified, writable handles (`row_cache_trusted`). Raw SQL writes, `Burst::in_tx` rollbacks
 // (`any_table_gen`), `set_read_only`, and `close` invalidate automatically (fail-open). `SqlResult::Err` is never cached.
 
@@ -7,16 +7,42 @@ import "base_codec"
 import "sql"
 
 let ROW_CACHE_MAX : Int = 1024
-let CACHE_CHANGING_EMPTY : String = "changing_empty"
+let CACHE_CHANGING_STATION : String = "changing_station"
+let CHANGING_CACHE_MAX_ROWS : Int = 64
+let CHANGING_CACHE_MAX_BYTES : Int = 65536
 let CACHE_ACCOUNT_DOC : String = "account_doc_row"
+// (`account_doc` rows as `put_account_doc` last wrote them, `confirmed` with them: what a write the same finds, so
+// nothing is written again; never a read's, which takes no `confirmed`)
+let CACHE_ACCOUNT_DOC_EXACT : String = "account_doc_exact"
+// (the deferred batch each row of `CACHE_ACCOUNT_DOC_EXACT` was written in: `row_cache_batch_tag`)
+let CACHE_ACCOUNT_DOC_EXACT_BATCH : String = "account_doc_exact_batch"
+// (`db.json_caches` of `account_doc` rows as parsed, by `name` after this)
+let CACHE_ACCOUNT_DOC_JSON_PREFIX : String = "account_doc:"
 let CACHE_WORKSPACE_ALL : String = "workspace_all"
 let CACHE_WORKSPACE_LIST : String = "workspace_list"
 let CACHE_WORKSPACE_ONE : String = "workspace_one"
 let CACHE_WORKSPACE_ONE_ABSENT : String = "workspace_one_absent"
+let CACHE_META : String = "meta_row"
 let CACHE_WORKSPACE_PREF : String = "workspace_pref_row"
+let CACHE_STATION_HAS_OVERVIEW : String = "station_has_overview"
+let CACHE_SYNC_TAG : String = "sync_tag_row"
 
 pub fn row_cache_trusted(db : sql::Sql) -> Bool {
   db.verified_tables.contains("station_fit") && !db.is_read_only()
+}
+
+// What a present row is kept with (`row_caches`' `Some(tag)`): the deferred batch open as it was read or written
+// (`Sql::soon_batch`, from 1), or 0 where none was, the row then committed or in a transaction whose rollback moves
+// every table's generation. A row of the batch still open is not yet on disk: a write of the same outside any step
+// of that batch is written, so it commits the batch as it always did (`row_cache_skips_same`).
+fn row_cache_batch_tag(db : sql::Sql) -> Int64 {
+  if db.has_soon_open() { db.soon_batch() } else { 0L }
+}
+
+// Whether a write of what a row kept with `tag` holds may be left unwritten: anywhere but where it would commit the
+// deferred batch that row is still only in.
+fn row_cache_skips_same(db : sql::Sql, tag : Int64) -> Bool {
+  !(db.has_soon_open() && !db.in_savepoint() && tag == db.soon_batch())
 }
 
 fn row_cache_pref_key(workspace : String, key : String) -> String {
@@ -34,24 +60,48 @@ fn row_cache_bounded_set(
   map.set(key, value)
 }
 
+fn row_cache_lookup_opt_str(
+  db : sql::Sql,
+  cache_key : String,
+  table : String,
+  entry_key : String,
+) -> (Int64, Option[(Int64, Option[String])]) {
+  if !row_cache_trusted(db) || db.is_closed() {
+    return (-1L, None)
+  }
+  let cur_gen = db.table_generation(table)
+  match db.row_caches.get(cache_key) {
+    Some((cached_gen, map)) if cached_gen == cur_gen =>
+    match map.get(entry_key) {
+      Some((Some(tag), s)) => (cur_gen, Some((tag, Some(s))))
+      Some((None, _)) => (cur_gen, Some((0L, None)))
+      None => (cur_gen, None)
+    }
+    _ => (cur_gen, None)
+  }
+}
+
+fn row_cache_get_opt_str_with_gen(
+  db : sql::Sql,
+  cache_key : String,
+  table : String,
+  entry_key : String,
+) -> Option[(Int64, Option[String])] {
+  match row_cache_lookup_opt_str(db, cache_key, table, entry_key) {
+    (cur_gen, Some((_, v))) => Some((cur_gen, v))
+    _ => None
+  }
+}
+
 fn row_cache_get_opt_str(
   db : sql::Sql,
   cache_key : String,
   table : String,
   entry_key : String,
 ) -> Option[Option[String]] {
-  if !row_cache_trusted(db) {
-    return None
-  }
-  let cur_gen = db.table_generation(table)
-  match db.row_caches.get(cache_key) {
-    Some((cached_gen, map)) if cached_gen == cur_gen =>
-    match map.get(entry_key) {
-      Some((Some(_), json)) => Some(Some(json))
-      Some((None, _)) => Some(None)
-      None => None
-    }
-    _ => None
+  match row_cache_get_opt_str_with_gen(db, cache_key, table, entry_key) {
+    Some((_, v)) => Some(v)
+    None => None
   }
 }
 
@@ -63,7 +113,7 @@ fn row_cache_put_opt_str_read(
   entry_key : String,
   doc : Option[String],
 ) -> Unit {
-  if !row_cache_trusted(db) || db.table_generation(table) != read_gen {
+  if !row_cache_trusted(db) || db.is_closed() || read_gen < 0L || db.table_generation(table) != read_gen {
     return
   }
   let map = match db.row_caches.get(cache_key) {
@@ -71,11 +121,40 @@ fn row_cache_put_opt_str_read(
     _ => Map::new()
   }
   let encoded = match doc {
-    Some(j) => (Some(1L), j)
+    Some(j) => (Some(row_cache_batch_tag(db)), j)
     None => (None, "")
   }
   row_cache_bounded_set(map, entry_key, encoded)
   db.row_caches.set(cache_key, (read_gen, map))
+}
+
+// What a write that began at `before_gen` puts in `cache_key`'s map, kept across it, only where this write alone
+// moved the table (`before_gen + 1`): another write of it meanwhile (a deferred batch's held positions written as the
+// write commits it) leaves the map to lapse. Where no map of `before_gen` is kept, one is begun of this row alone.
+fn row_cache_on_write(
+  db : sql::Sql,
+  cache_key : String,
+  table : String,
+  before_gen : Int64,
+  entry_key : String,
+  value : Option[(Option[Int64], String)],
+) -> Unit {
+  if !row_cache_trusted(db) || db.is_closed() {
+    return
+  }
+  let after_gen = db.table_generation(table)
+  if after_gen != before_gen + 1L {
+    return
+  }
+  let map = match db.row_caches.get(cache_key) {
+    Some((cached_gen, m)) if cached_gen == before_gen => m
+    _ => Map::new()
+  }
+  match value {
+    Some(v) => row_cache_bounded_set(map, entry_key, v)
+    None => map.remove(entry_key)
+  }
+  db.row_caches.set(cache_key, (after_gen, map))
 }
 
 fn row_cache_on_opt_str_write(
@@ -86,26 +165,17 @@ fn row_cache_on_opt_str_write(
   entry_key : String,
   doc : Option[String],
 ) -> Unit {
-  if !row_cache_trusted(db) {
-    return
+  let encoded = match doc {
+    Some(j) => (Some(row_cache_batch_tag(db)), j)
+    None => (None, "")
   }
-  match db.row_caches.get(cache_key) {
-    Some((cached_gen, map)) if cached_gen == before_gen => {
-      let encoded = match doc {
-        Some(j) => (Some(1L), j)
-        None => (None, "")
-      }
-      row_cache_bounded_set(map, entry_key, encoded)
-      db.row_caches.set(cache_key, (db.table_generation(table), map))
-    }
-    _ => ()
-  }
+  row_cache_on_write(db, cache_key, table, before_gen, entry_key, Some(encoded))
 }
 
 // --- `account_doc` ---
 
-fn row_cache_get_account_doc(db : sql::Sql, name : String) -> Option[Option[String]] {
-  row_cache_get_opt_str(db, CACHE_ACCOUNT_DOC, "account_doc", name)
+fn row_cache_get_account_doc_with_gen(db : sql::Sql, name : String) -> Option[(Int64, Option[String])] {
+  row_cache_get_opt_str_with_gen(db, CACHE_ACCOUNT_DOC, "account_doc", name)
 }
 
 fn row_cache_put_account_doc_read(db : sql::Sql, read_gen : Int64, name : String, doc : Option[String]) -> Unit {
@@ -114,6 +184,70 @@ fn row_cache_put_account_doc_read(db : sql::Sql, read_gen : Int64, name : String
 
 fn row_cache_on_account_doc_write(db : sql::Sql, before_gen : Int64, name : String, doc : Option[String]) -> Unit {
   row_cache_on_opt_str_write(db, CACHE_ACCOUNT_DOC, "account_doc", before_gen, name, doc)
+  // A changed layer invalidates itself and its dependent view. Other rows survive this one known write.
+  db.json_caches.remove(CACHE_ACCOUNT_DOC_JSON_PREFIX + name)
+  if name == PREFS_OVERLAY_DOC_NAME { db.json_caches.remove(CACHE_ACCOUNT_DOC_JSON_PREFIX + PREFS_DOC_NAME) }
+  if name == PREFS_DOC_NAME { db.json_caches.remove(CACHE_ACCOUNT_DOC_JSON_PREFIX + PREFS_BASE_CACHE_NAME) }
+  let after_gen = db.table_generation("account_doc")
+  if !row_cache_trusted(db) || db.is_closed() || after_gen != before_gen + 1L { return }
+  for key in db.json_caches.keys() {
+    if key.starts_with(CACHE_ACCOUNT_DOC_JSON_PREFIX) && db.json_caches.get(key) is Some((gen, cached)) && gen == before_gen {
+      db.json_caches.set(key, (after_gen, cached))
+    }
+  }
+}
+
+// An `account_doc` row as a caller parsed it (`get_device_prefs`), where nothing has written the table since but
+// writes of other rows (`row_cache_on_account_doc_write`). Shared by every reader: never changed in place.
+fn row_cache_get_account_doc_json(db : sql::Sql, name : String) -> Option[base_codec::Json] {
+  if !row_cache_trusted(db) || db.is_closed() {
+    return None
+  }
+  match db.json_caches.get(CACHE_ACCOUNT_DOC_JSON_PREFIX + name) {
+    Some((cached_gen, doc)) if cached_gen == db.table_generation("account_doc") => Some(doc)
+    _ => None
+  }
+}
+
+// What a caller parsed of `name` as read at `read_gen` (or wrote, as the table now stands), kept only where nothing
+// has written the table since.
+fn row_cache_put_account_doc_json(db : sql::Sql, read_gen : Int64, name : String, doc : base_codec::Json) -> Unit {
+  if !row_cache_trusted(db) || db.is_closed() || db.table_generation("account_doc") != read_gen {
+    return
+  }
+  db.json_caches.set(CACHE_ACCOUNT_DOC_JSON_PREFIX + name, (read_gen, doc))
+}
+
+// The row `put_account_doc` last wrote of `name`, `confirmed` and `json`, where nothing has written the table since
+// and a write of the same may be left unwritten (`row_cache_skips_same`).
+fn row_cache_get_account_doc_exact(db : sql::Sql, name : String) -> Option[(Option[Int64], String)] {
+  if !row_cache_trusted(db) || db.is_closed() {
+    return None
+  }
+  match db.row_caches.get(CACHE_ACCOUNT_DOC_EXACT) {
+    Some((cached_gen, map)) if cached_gen == db.table_generation("account_doc") =>
+    match (map.get(name), db.row_caches.get(CACHE_ACCOUNT_DOC_EXACT_BATCH)) {
+      (Some(row), Some((batch_gen, batches))) if batch_gen == cached_gen =>
+      match batches.get(name) {
+        Some((Some(tag), _)) if row_cache_skips_same(db, tag) => Some(row)
+        _ => None
+      }
+      _ => None
+    }
+    _ => None
+  }
+}
+
+// `put_account_doc`'s row kept as written (`Some`), or let go of as it is deleted (`None`).
+fn row_cache_on_account_doc_exact_write(
+  db : sql::Sql,
+  before_gen : Int64,
+  name : String,
+  row : Option[(Option[Int64], String)],
+) -> Unit {
+  row_cache_on_write(db, CACHE_ACCOUNT_DOC_EXACT, "account_doc", before_gen, name, row)
+  let batch = match row { Some(_) => Some((Some(row_cache_batch_tag(db)), "")); None => None }
+  row_cache_on_write(db, CACHE_ACCOUNT_DOC_EXACT_BATCH, "account_doc", before_gen, name, batch)
 }
 
 // --- `workspace` ---
@@ -139,7 +273,7 @@ fn row_cache_list_workspaces(db : sql::Sql) -> Option[Array[WorkspaceRow]] {
 fn row_cache_put_workspace_all(
   db : sql::Sql,
   read_gen : Int64,
-  raw_rows : Array[Array[base_codec::Json]],
+  text_ids : Array[Bool],
   rows : Array[WorkspaceRow],
 ) -> Unit {
   if !row_cache_trusted(db) || db.table_generation("workspace") != read_gen {
@@ -152,7 +286,7 @@ fn row_cache_put_workspace_all(
     let r = rows[i]
     list.push((r.id, r.confirmed, r.json))
     if clean_keys {
-      let is_text_id = i < raw_rows.length() && raw_rows[i].length() > 0 && (raw_rows[i][0] is base_codec::Json::Str(_))
+      let is_text_id = i < text_ids.length() && text_ids[i]
       if is_text_id && map.get(r.id).is_none() {
         map.set(r.id, (r.confirmed, r.json))
       } else {
@@ -262,8 +396,65 @@ fn row_cache_on_workspace_upsert(
 
 // --- `workspace_pref` ---
 
+// Leave room for point reads after startup without evicting the whole cache.
+let PREF_PRELOAD_CACHE_CEILING : Int = ROW_CACHE_MAX - 128
+
+fn row_cache_workspace_pref_len(db : sql::Sql, gen : Int64) -> Int {
+  match db.row_caches.get(CACHE_WORKSPACE_PREF) {
+    Some((g, m)) if g == gen => m.length()
+    _ => 0
+  }
+}
+
+fn row_cache_keep_pref_many(db : sql::Sql, gen : Int64, groups : Map[String, Map[String, Option[String]]]) -> Unit {
+  if db.is_closed() || !row_cache_trusted(db) || gen != pref_table_gen(db) { return }
+  let map = match db.row_caches.get(CACHE_WORKSPACE_PREF) {
+    Some((g, m)) if g == gen => m
+    _ => Map::new()
+  }
+  let tag = Some(row_cache_batch_tag(db))
+  for workspace in groups.keys() {
+    if let Some(entries) = groups.get(workspace) {
+      for key in entries.keys() {
+        let value = match entries.get(key) {
+          Some(Some(j)) => (tag, j)
+          _ => (None, "")
+        }
+        row_cache_bounded_set(map, row_cache_pref_key(workspace, key), value)
+      }
+    }
+  }
+  db.row_caches.set(CACHE_WORKSPACE_PREF, (gen, map))
+}
+
+// Publish only once all chunks succeeded. Missing rows use the same encoding as point reads.
+fn row_cache_keep_pref_batch(db : sql::Sql, gen : Int64, workspace : String, entries : Map[String, Option[String]]) -> Unit {
+  if db.is_closed() || !row_cache_trusted(db) || gen != db.table_generation("workspace_pref") { return }
+  let map = match db.row_caches.get(CACHE_WORKSPACE_PREF) {
+    Some((g, m)) if g == gen => m
+    _ => Map::new()
+  }
+  let tag = Some(row_cache_batch_tag(db))
+  for key in entries.keys() {
+    let value = match entries.get(key) {
+      Some(Some(j)) => (tag, j)
+      _ => (None, "")
+    }
+    row_cache_bounded_set(map, row_cache_pref_key(workspace, key), value)
+  }
+  db.row_caches.set(CACHE_WORKSPACE_PREF, (gen, map))
+}
+
 fn row_cache_get_workspace_pref(db : sql::Sql, workspace : String, key : String) -> Option[Option[String]] {
   row_cache_get_opt_str(db, CACHE_WORKSPACE_PREF, "workspace_pref", row_cache_pref_key(workspace, key))
+}
+
+// A present preference row with the batch it is kept with, where kept.
+fn row_cache_get_workspace_pref_tagged(db : sql::Sql, workspace : String, key : String) -> Option[(Int64, String)] {
+  match row_cache_lookup_opt_str(db, CACHE_WORKSPACE_PREF, "workspace_pref", row_cache_pref_key(workspace, key)) {
+    (_, Some((tag, Some(json)))) => Some((tag, json))
+    _ => None
+  }
 }
 
 fn row_cache_put_workspace_pref_read(
@@ -286,6 +477,24 @@ fn row_cache_on_workspace_pref_write(
   row_cache_on_opt_str_write(db, CACHE_WORKSPACE_PREF, "workspace_pref", before_gen, row_cache_pref_key(workspace, key), doc)
 }
 
+// Several preference rows written by statements that began at `before_gen`: the row cache kept across them, as
+// `row_cache_on_workspace_pref_write` keeps it across one.
+fn row_cache_on_workspace_pref_writes(db : sql::Sql, before_gen : Int64, rows : Array[(String, String, String)]) -> Unit {
+  if !row_cache_trusted(db) {
+    return
+  }
+  match db.row_caches.get(CACHE_WORKSPACE_PREF) {
+    Some((cached_gen, map)) if cached_gen == before_gen => {
+      for row in rows {
+        let (ws, key, raw) = row
+        row_cache_bounded_set(map, row_cache_pref_key(ws, key), (Some(row_cache_batch_tag(db)), raw))
+      }
+      db.row_caches.set(CACHE_WORKSPACE_PREF, (db.table_generation("workspace_pref"), map))
+    }
+    _ => ()
+  }
+}
+
 /// The list marker that a read of the chat list shows. A writer still
 /// checks its own transaction before it changes the marker.
 pub fn chats_listed(db : sql::Sql, station : String) -> Bool {
@@ -295,9 +504,9 @@ pub fn chats_listed(db : sql::Sql, station : String) -> Bool {
     None => ()
   }
   let gen = db.table_generation("list")
-  match db.all("SELECT 1 FROM list WHERE station = ? AND list = 'chats'", params=[base_codec::json_str(station)]) {
-    sql::SqlResult::Ok(rows) => {
-      let listed = rows.length() > 0
+  match row_typed(db, "SELECT 1 FROM list WHERE station = ? AND list = 'chats'", [sql::SqlParam::Text(station)], fn(_ : sql::SqlRow) -> Bool { true }) {
+    sql::SqlResult::Ok(found) => {
+      let listed = found.is_some()
       row_cache_put_opt_str_read(db, cache, "list", gen, station, if listed { Some("") } else { None })
       listed
     }
@@ -305,21 +514,495 @@ pub fn chats_listed(db : sql::Sql, station : String) -> Bool {
   }
 }
 
-/// Only a successful empty station lookup can serve another row.
-/// A write to changing or a rollback advances the generation for every station.
+fn changing_cache_find_colon(s : String, start : Int) -> Int {
+  let n = s.length()
+  let mut i = start
+  while i < n {
+    if (s.code_unit_at(i) & 0xFF) == 58 {
+      return i
+    }
+    i += 1
+  }
+  -1
+}
+
+// Parse a canonical signed 32-bit decimal `Int` from `s[start..end)` (no leading `+`, no `-0`, no leading zeros).
+fn changing_cache_parse_id(s : String, start : Int, end : Int) -> Option[Int] {
+  if end <= start {
+    return None
+  }
+  let mut i = start
+  let mut neg = false
+  if (s.code_unit_at(i) & 0xFF) == 45 {
+    neg = true
+    i += 1
+    if i >= end {
+      return None
+    }
+  }
+  let first = s.code_unit_at(i) & 0xFF
+  if first == 48 && (end - i > 1 || neg) {
+    return None
+  }
+  // Accumulate negative to cover INT32_MIN (-2147483648) without overflow.
+  let limit : Int64 = if neg { -2147483648L } else { -2147483647L }
+  let mut acc : Int64 = 0L
+  while i < end {
+    let ch = s.code_unit_at(i) & 0xFF
+    if ch < 48 || ch > 57 {
+      return None
+    }
+    let d = (ch - 48).to_int64()
+    if acc < (limit + d) / 10L {
+      return None
+    }
+    acc = acc * 10L - d
+    i += 1
+  }
+  Some(if neg { acc.to_int() } else { (-acc).to_int() })
+}
+
+// Parse a canonical unsigned byte length in `0..=CHANGING_CACHE_MAX_BYTES` from `s[start..end)`.
+fn changing_cache_parse_len(s : String, start : Int, end : Int) -> Option[Int] {
+  if end <= start {
+    return None
+  }
+  if end - start > 1 && (s.code_unit_at(start) & 0xFF) == 48 {
+    return None
+  }
+  let mut acc = 0
+  let mut i = start
+  while i < end {
+    let ch = s.code_unit_at(i) & 0xFF
+    if ch < 48 || ch > 57 {
+      return None
+    }
+    let d = ch - 48
+    if acc > (CHANGING_CACHE_MAX_BYTES - d) / 10 {
+      return None
+    }
+    acc = acc * 10 + d
+    i += 1
+  }
+  Some(acc)
+}
+
+// Length-prefixed bijection over non-empty `changing` rows of one station:
+// `<id>:<byte_len>:<json>` concatenated directly. Pion `String` is UTF-8 byte-indexed, so any
+// bytes (colons, newlines, NUL, invalid JSON, multi-byte UTF-8) round-trip losslessly.
+// The decoder rejects intra-frame truncation, non-canonical numbers, and out-of-bounds lengths
+// (truncation falling exactly on a complete row boundary remains a valid prefix).
+fn changing_cache_encode(rows : Array[ChangingRow]) -> Option[String] {
+  if rows.length() == 0 || rows.length() > CHANGING_CACHE_MAX_ROWS {
+    return None
+  }
+  let sb = StringBuilder::new()
+  let mut total = 0
+  for r in rows {
+    let json_len = r.json.length()
+    if json_len > CHANGING_CACHE_MAX_BYTES - total {
+      return None
+    }
+    let id_s = r.id.to_string()
+    let len_s = json_len.to_string()
+    let header_len = id_s.length() + 1 + len_s.length() + 1
+    if header_len > CHANGING_CACHE_MAX_BYTES - total - json_len {
+      return None
+    }
+    total += header_len + json_len
+    sb.write_string(id_s)
+    sb.write_byte(58 as Byte)
+    sb.write_string(len_s)
+    sb.write_byte(58 as Byte)
+    sb.write_string(r.json)
+  }
+  Some(sb.to_string())
+}
+
+// Always returns a freshly allocated `Array[ChangingRow]` so caller mutation cannot pollute the cache.
+fn changing_cache_decode(station : String, encoded : String) -> Option[Array[ChangingRow]] {
+  let n = encoded.length()
+  if n == 0 || n > CHANGING_CACHE_MAX_BYTES {
+    return None
+  }
+  let out : Array[ChangingRow] = []
+  let mut pos = 0
+  while pos < n {
+    if out.length() >= CHANGING_CACHE_MAX_ROWS {
+      return None
+    }
+    let c1 = changing_cache_find_colon(encoded, pos)
+    if c1 < 0 {
+      return None
+    }
+    let id = match changing_cache_parse_id(encoded, pos, c1) {
+      Some(v) => v
+      None => return None
+    }
+    let c2 = changing_cache_find_colon(encoded, c1 + 1)
+    if c2 < 0 {
+      return None
+    }
+    let json_len = match changing_cache_parse_len(encoded, c1 + 1, c2) {
+      Some(v) => v
+      None => return None
+    }
+    let body_start = c2 + 1
+    if json_len > n - body_start {
+      return None
+    }
+    let body_end = body_start + json_len
+    out.push(ChangingRow::{ station, id, json: encoded.slice(body_start, body_end) })
+    pos = body_end
+  }
+  Some(out)
+}
+
+fn changing_cache_lookup(db : sql::Sql, station : String) -> Option[Array[ChangingRow]] {
+  match row_cache_get_opt_str(db, CACHE_CHANGING_STATION, "changing", station) {
+    Some(None) => Some([])
+    Some(Some(encoded)) => changing_cache_decode(station, encoded)
+    None => None
+  }
+}
+
+fn changing_cache_store(db : sql::Sql, read_gen : Int64, station : String, rows : Array[ChangingRow]) -> Unit {
+  if rows.length() == 0 {
+    row_cache_put_opt_str_read(db, CACHE_CHANGING_STATION, "changing", read_gen, station, None)
+    return
+  }
+  match changing_cache_encode(rows) {
+    Some(encoded) => row_cache_put_opt_str_read(db, CACHE_CHANGING_STATION, "changing", read_gen, station, Some(encoded))
+    None => ()
+  }
+}
+
+fn changing_cache_store_batch(
+  db : sql::Sql,
+  read_gen : Int64,
+  stations : Array[String],
+  by_station : Map[String, Array[ChangingRow]],
+) -> Unit {
+  if read_gen < 0L || !DbGuard::new(["changing"]).matches_gens(db, [read_gen]) {
+    return
+  }
+  let map = match db.row_caches.get(CACHE_CHANGING_STATION) {
+    Some((cached_gen, m)) if cached_gen == read_gen => m
+    _ => Map::new()
+  }
+  let tag = Some(row_cache_batch_tag(db))
+  let mut wrote = false
+  for st in stations {
+    let rows = by_station.get(st).unwrap_or([])
+    if rows.length() == 0 {
+      row_cache_bounded_set(map, st, (None, ""))
+      wrote = true
+    } else {
+      match changing_cache_encode(rows) {
+        Some(encoded) => {
+          row_cache_bounded_set(map, st, (tag, encoded))
+          wrote = true
+        }
+        None => ()
+      }
+    }
+  }
+  if wrote {
+    db.row_caches.set(CACHE_CHANGING_STATION, (read_gen, map))
+  }
+}
+
+/// Station-scoped `changing` read cache (empty as `None`, bounded non-empty rows as length-prefixed `Some`).
+/// A write to `changing`, raw SQL exec, rollback, `set_read_only`, or `close` invalidates every station.
+/// Oversized stations (>64 rows or >65536 encoded bytes) and frame decode errors fail open to SQLite.
 pub fn changing_for_chat_row(db : sql::Sql, station : String) -> sql::SqlResult[Array[ChangingRow]] {
   if db.is_closed() || !row_cache_trusted(db) {
     return list_changing_for_station(db, station)
   }
-  if row_cache_get_opt_str(db, CACHE_CHANGING_EMPTY, "changing", station) is Some(None) {
-    return sql::SqlResult::Ok([])
+  match changing_cache_lookup(db, station) {
+    Some(rows) => return sql::SqlResult::Ok(rows)
+    None => ()
   }
   let gen = db.table_generation("changing")
   let result = list_changing_for_station(db, station)
   match result {
-    sql::SqlResult::Ok(rows) if rows.length() == 0 && !db.is_closed() =>
-    row_cache_put_opt_str_read(db, CACHE_CHANGING_EMPTY, "changing", gen, station, None)
+    sql::SqlResult::Ok(rows) if !db.is_closed() => changing_cache_store(db, gen, station, rows)
     _ => ()
   }
   result
+}
+
+/// `changing_for_chat_row` of each of `stations` at once: cached stations read nothing, the rest in one
+/// statement, each station's rows in `id` order as one station's are read; bounded results are cached per station.
+/// If `changing` advances between partial cache hits and the SQL miss read, retries once across all unique
+/// stations so callers never receive a torn snapshot.
+pub fn changing_for_chat_rows(db : sql::Sql, stations : Array[String]) -> sql::SqlResult[Map[String, Array[ChangingRow]]] {
+  let out : Map[String, Array[ChangingRow]] = Map::new()
+  let trusted = !db.is_closed() && row_cache_trusted(db)
+  let gen = if trusted { db.table_generation("changing") } else { -1L }
+  let cache_map : Option[Map[String, (Option[Int64], String)]] = if trusted {
+    match db.row_caches.get(CACHE_CHANGING_STATION) {
+      Some((cached_gen, m)) if cached_gen == gen => Some(m)
+      _ => None
+    }
+  } else {
+    None
+  }
+  let asked : Array[String] = []
+  let mut hit_count = 0
+  for st in stations {
+    if out.contains(st) { continue }
+    match cache_map {
+      Some(map) => match map.get(st) {
+        Some((None, _)) => {
+          out.set(st, [])
+          hit_count += 1
+          continue
+        }
+        Some((Some(_), encoded)) => match changing_cache_decode(st, encoded) {
+          Some(rows) => {
+            out.set(st, rows)
+            hit_count += 1
+            continue
+          }
+          None => ()
+        }
+        None => ()
+      }
+      None => ()
+    }
+    out.set(st, [])
+    asked.push(st)
+  }
+  if asked.length() == 0 {
+    return sql::SqlResult::Ok(out)
+  }
+  let snap = DbGuard::new(["changing"])
+  let settled = if trusted { snap.settle(db) is DbSettle::Reset } else { false }
+  let rows = match list_changing_for_stations(db, asked) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => rows
+  }
+  if hit_count > 0 && (!settled || snap.gens[0] != gen || !snap.is_current(db)) {
+    let all_unique : Array[String] = []
+    for st in out.keys() { all_unique.push(st) }
+    out.clear()
+    for st in all_unique { out.set(st, []) }
+    let retry_snap = DbGuard::new(["changing"])
+    let retry_settled = retry_snap.settle(db) is DbSettle::Reset
+    let retry_rows = match list_changing_for_stations(db, all_unique) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(retry_rows) => retry_rows
+    }
+    for r in retry_rows {
+      match out.get(r.station) {
+        Some(xs) => xs.push(r)
+        None => ()
+      }
+    }
+    if retry_settled && retry_snap.is_current(db) {
+      changing_cache_store_batch(db, retry_snap.gens[0], all_unique, out)
+    }
+    return sql::SqlResult::Ok(out)
+  }
+  for r in rows {
+    match out.get(r.station) {
+      Some(xs) => xs.push(r)
+      None => ()
+    }
+  }
+  if settled && snap.is_current(db) {
+    changing_cache_store_batch(db, snap.gens[0], asked, out)
+  }
+  sql::SqlResult::Ok(out)
+}
+
+// --- `station_has_overview` ---
+
+let STATION_HAS_OVERVIEW_COMPLETE : String = "c"
+let STATION_HAS_OVERVIEW_ADDR_PREFIX : String = "a:"
+
+fn station_has_overview_key(address : String) -> String {
+  STATION_HAS_OVERVIEW_ADDR_PREFIX + address
+}
+
+fn station_has_overview_point_fallback(
+  db : sql::Sql,
+  read_gen : Int64,
+  key : String,
+  address : String,
+) -> Bool {
+  match row_typed(db, "SELECT 1 FROM station WHERE address = ? AND kind = 'overview' AND json_valid(json) LIMIT 1", [sql::SqlParam::Text(address)], fn(_ : sql::SqlRow) -> Bool { true }) {
+    sql::SqlResult::Ok(found) => {
+      let has = found.is_some()
+      row_cache_put_opt_str_read(db, CACHE_STATION_HAS_OVERVIEW, "station", read_gen, key, if has { Some("") } else { None })
+      has
+    }
+    sql::SqlResult::Err(_) => false
+  }
+}
+
+/// Whether `address` has a `station(kind='overview')` row with valid JSON, cached per station against `station`
+/// table generation so reconnect/fetch checks avoid reading overflow JSON pages and re-running `json_valid`.
+/// When `station_part` is verified, cold loads run a single bounded covering-index preheat and single-row misses
+/// query `station_part` first, falling back to `json_valid(json)` only when `station_part` is absent.
+pub fn station_has_overview_doc(db : sql::Sql, address : String) -> Bool {
+  let key = station_has_overview_key(address)
+  let (read_gen, hit) = row_cache_lookup_opt_str(db, CACHE_STATION_HAS_OVERVIEW, "station", key)
+  match hit {
+    Some((_, v)) => return v.is_some()
+    None => ()
+  }
+  if !db.verified_tables.contains("station_part") {
+    return station_has_overview_point_fallback(db, read_gen, key, address)
+  }
+  // Invariant: `upsert_overview_with_parts` is the only writer that changes `station.made` and guards
+  // `value is Json::Obj(_)`; all other writers keep `made`, so `station_part_put`/`station_part_set` drop invalid JSON.
+  let trusted = read_gen >= 0L
+  let warm = if trusted {
+    match db.row_caches.get(CACHE_STATION_HAS_OVERVIEW) {
+      Some((cached_gen, map)) if cached_gen == read_gen => {
+        if map.contains(STATION_HAS_OVERVIEW_COMPLETE) {
+          return false
+        }
+        true
+      }
+      _ => false
+    }
+  } else {
+    false
+  }
+  let mut need_fallback = false
+  if trusted && !warm {
+    let limit = ROW_CACHE_MAX - 1
+    let stmt = "SELECT s.address, p.address IS NOT NULL FROM station AS s LEFT JOIN station_part AS p ON p.address = s.address WHERE s.kind = 'overview' LIMIT " + limit.to_string()
+    let rows = match rows_typed(db, stmt, [], fn(r : sql::SqlRow) -> (String, Bool) {
+      (r.col_text(0), r.col_int(1) != 0)
+    }) {
+      sql::SqlResult::Ok(rs) => rs
+      sql::SqlResult::Err(_) => return false
+    }
+    let map : Map[String, (Option[Int64], String)] = Map::new()
+    let tag = Some(row_cache_batch_tag(db))
+    let mut unverified = 0
+    for item in rows {
+      let (addr, has_part) = item
+      if has_part {
+        map.set(station_has_overview_key(addr), (tag, ""))
+      } else {
+        unverified += 1
+        if addr == address {
+          need_fallback = true
+        }
+      }
+    }
+    let complete = rows.length() < limit && unverified == 0
+    if complete {
+      map.set(STATION_HAS_OVERVIEW_COMPLETE, (None, ""))
+    }
+    let (now_gen, _) = row_cache_lookup_opt_str(db, CACHE_STATION_HAS_OVERVIEW, "station", STATION_HAS_OVERVIEW_COMPLETE)
+    if now_gen == read_gen {
+      db.row_caches.set(CACHE_STATION_HAS_OVERVIEW, (read_gen, map))
+    }
+    match map.get(key) {
+      Some((Some(_), _)) => return true
+      _ => ()
+    }
+    if rows.length() < limit && !need_fallback {
+      if !complete && now_gen == read_gen {
+        row_cache_bounded_set(map, key, (None, ""))
+      }
+      return false
+    }
+  }
+  if !need_fallback {
+    match row_typed(
+      db,
+      "SELECT p.address IS NOT NULL FROM station AS s LEFT JOIN station_part AS p ON p.address = s.address WHERE s.address = ? AND s.kind = 'overview' LIMIT 1",
+      [sql::SqlParam::Text(address)],
+      fn(r : sql::SqlRow) -> Bool { r.col_int(0) != 0 },
+    ) {
+      sql::SqlResult::Ok(Some(true)) => {
+        if trusted {
+          row_cache_put_opt_str_read(db, CACHE_STATION_HAS_OVERVIEW, "station", read_gen, key, Some(""))
+        }
+        return true
+      }
+      sql::SqlResult::Ok(None) => {
+        if trusted {
+          row_cache_put_opt_str_read(db, CACHE_STATION_HAS_OVERVIEW, "station", read_gen, key, None)
+        }
+        return false
+      }
+      sql::SqlResult::Ok(Some(false)) => ()
+      sql::SqlResult::Err(_) => return false
+    }
+  }
+  station_has_overview_point_fallback(db, read_gen, key, address)
+}
+
+/// Advance `CACHE_STATION_HAS_OVERVIEW` across a single `station` overview write/delete for `address`.
+/// Known-valid writes write through in place; known-invalid/deleted writes drop only `address`; unknown writes
+/// also drop the full-scan completeness marker so subsequent misses re-verify (fail-closed).
+fn station_has_overview_on_write(
+  db : sql::Sql,
+  before_gen : Int64,
+  after_gen : Int64,
+  address : String,
+  has_valid : Option[Bool] = None,
+) -> Unit {
+  if !row_cache_trusted(db) || db.is_closed() || after_gen == before_gen {
+    return
+  }
+  if after_gen != before_gen + 1L {
+    return
+  }
+  match db.row_caches.get(CACHE_STATION_HAS_OVERVIEW) {
+    Some((cached_gen, map)) if cached_gen == before_gen => {
+      let key = station_has_overview_key(address)
+      match has_valid {
+        Some(true) => row_cache_bounded_set(map, key, (Some(row_cache_batch_tag(db)), ""))
+        Some(false) => map.remove(key)
+        None => {
+          map.remove(key)
+          map.remove(STATION_HAS_OVERVIEW_COMPLETE)
+        }
+      }
+      db.row_caches.set(CACHE_STATION_HAS_OVERVIEW, (after_gen, map))
+    }
+    _ => ()
+  }
+}
+
+// --- `sync_tag` ---
+
+fn row_cache_sync_tag_key(station : String, kind : String) -> String {
+  station.length().to_string() + ":" + station + ":" + kind
+}
+
+// Lossless bijection over `Option[(String, String)]`: `None` encodes to `""`, `Some((etag, scope))` encodes to a
+// JSON 2-element string array (always starts with `[`, never `""`). Always stored with `Some(encoded)` so negative
+// entries retain `row_cache_batch_tag(db)`.
+fn row_cache_encode_sync_tag(tag : Option[(String, String)]) -> String {
+  match tag {
+    None => ""
+    Some((etag, tag_scope)) => base_codec::json_stringify(base_codec::json_arr([
+      base_codec::json_str(etag),
+      base_codec::json_str(tag_scope),
+    ]))
+  }
+}
+
+fn row_cache_decode_sync_tag(raw : String) -> Option[Option[(String, String)]] {
+  if raw.length() == 0 {
+    return Some(None)
+  }
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) if xs.length() == 2 =>
+    match (xs[0], xs[1]) {
+      (base_codec::Json::Str(etag), base_codec::Json::Str(tag_scope)) => Some(Some((etag, tag_scope)))
+      _ => None
+    }
+    _ => None
+  }
 }

@@ -1,0 +1,130 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+
+fn slim_put(ev : StationEvents, payload : base_codec::Json) -> ChatPut {
+  match sql::Burst::new(ev.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[ChatPut] {
+    ev.upsert_chat_shared_in_burst(b, payload, ChatWriteSource::Listed)
+  }) {
+    sql::SqlResult::Ok(put) => put
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+fn slim_saved(db : sql::Sql) -> base_codec::Json {
+  match mt_rows(db, "SELECT json FROM chat WHERE id='k1'")[0][0] {
+    base_codec::Json::Str(raw) => cue_json(raw)
+    _ => panic("missing saved row")
+  }
+}
+
+fn slim_chat_writes(sh : sqlite_shell::SqliteShell, start : Int) -> Int {
+  let mut writes = 0
+  for i in start..<sh.ran.length() {
+    let q = sh.ran[i]
+    if q.starts_with("UPDATE chat ") || q.starts_with("DELETE FROM chat ") ||
+    q.starts_with("INSERT INTO chat ") || q.starts_with("INSERT OR REPLACE INTO chat ") { writes += 1 }
+  }
+  writes
+}
+
+test "chat_asks_slim shared answers move the digest alone" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = sd_db(sh, DK_ACCT)
+  let core = ch_core_db(rt, ChStation::new(), db)
+  let row = cue_json(#|{"id":"k1","session":"k1","thread":7,"mineOf":[{"id":"lin@example.com"}],"answeredBy":[{"by":{"id":"lin@example.com"},"seq":4,"at":1797200000000}]}
+  )
+  let first = slim_put(core.events, row)
+  let saved = slim_saved(db)
+  ch_must(first.chat_writes == 1 && j_bool(saved, "mine") && !j_has(saved, "answered") && !j_has(saved, "answeredBy"), "only mine projected")
+  let start = sh.ran.length()
+  let next = slim_put(core.events, j_set_field(row, "answeredBy", cue_json("[]")))
+  ch_must(!next.changed && next.chat_writes == 0 && slim_chat_writes(sh, start) == 0, "same row after answer expired")
+  db.close()
+  sh.dispose()
+}
+
+fn slim_outputs(original : Bool) -> Array[String] {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let core = ac_core(rt, remote, db)
+  ac_thread(core, "chat", 9, [oe_said(9, "claude", "ok")])
+  let mut text = "Merge it?"
+  for _ in 0..<9 { text = text + text }
+  let msg = cue_json(#|{"author":"k1","authorName":"Example","agentIdentity":{"model":"claude-opus-5-5","effort":"medium"},"ts":"9.10","createdAt":1,"editedAt":2,"seq":10,"thread":7,"mine":false,"system":false,"card":{},"options":[],"attachments":[{}],"quotes":[{}],"authorPicture":"picture"}
+  )
+  let full = j_set_field(msg, "text", base_codec::json_str(text))
+  let row = cue_json(ac_row(10))
+  let card = j_set_field(j_set_field(shared_field(row, "card"), "message", full), "before", cue_json("[{},{}]"))
+  let decision = cue_json(#|{"seq":10,"before":[{}],"options":[{"label":"Yes"},{"label":"Hold"}]}
+  )
+  let need = cue_json(#|{"seq":3,"before":[{}],"decider":"lin@example.com","dismissed":true,"message":{"text":"Old","seq":3}}
+  )
+  let asked = j_set_field(j_set_field(j_set_field(row, "card", card), "decision", decision), "need", need)
+  let raw = base_codec::json_stringify(j_set_field(asked, "answered", cue_json("[{}]")))
+  ac_put(core, raw)
+  if original {
+    // Read a row kept by the previous core, bypassing today's writer.
+    mt_run(db, "UPDATE chat SET json=? WHERE id='k1'", params=[base_codec::json_str(raw)])
+  } else {
+    let saved = slim_saved(db)
+    ch_must(!j_has(saved, "answered") && !j_has(saved, "decision") && !j_has(shared_field(saved, "card"), "before"), "no duplicate question")
+    let kept = ch_at(saved, ["card", "message"])
+    let wanted = j_without_keys(full, ["seq", "thread", "mine", "system", "card", "options", "attachments", "quotes", "authorPicture"])
+    ch_must(base_codec::json_stringify(kept) == base_codec::json_stringify(wanted), "exact seven fields")
+    ch_must(ch_s(saved, "need") == "{\"seq\":3,\"decider\":\"lin@example.com\",\"dismissed\":true,\"message\":{\"text\":\"Old\"}}", "need retains its state")
+    ch_must(physical_equal(saved, slim_chat_asks(saved)), "idempotent")
+  }
+  ac_settle(core)
+  let list = ch_topic(core, 1, "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}")
+  let marks = ch_topic(core, 2, "{\"topic\":\"workspaceMarks\"}")
+  let chat = ch_topic(core, 3, "{\"topic\":\"chat\",\"station\":\"" + ch_st("st1") + "\",\"thread\":7}")
+  ac_answer(core, 4, 10)
+  let quotes = ch_s(flow_request_body(remote, "/threads/7/messages"), "quotes")
+  ch_must(quotes.contains(text) && quotes.contains("Opus 5.5") && quotes.contains("9.10"), "quote text, author and timestamp")
+  db.close()
+  sh.dispose()
+  [base_codec::json_stringify(list), base_codec::json_stringify(marks), base_codec::json_stringify(chat), quotes]
+}
+
+test "chat_asks_slim preserves chats, workspaceMarks, chat and decision.answer quote bytes" {
+  let before = slim_outputs(true)
+  let after = slim_outputs(false)
+  for i in 0..<4 { ch_must(before[i] == after[i], "output " + i.to_string()) }
+}
+
+test "chat_asks_slim keeps independent decisions and custom fields" {
+  let row = cue_json(#|{"note":"wide","decision":{"seq":4,"before":[],"options":[],"message":{"text":"Ask","extra":true}}}
+  )
+  let legacy = slim_chat_asks(row)
+  ch_must(base_codec::json_stringify(legacy) == "{\"note\":\"wide\",\"decision\":{\"seq\":4,\"options\":[],\"message\":{\"text\":\"Ask\"}}}", "legacy decision")
+  for raw in ["{\"seq\":4,\"card\":null}", "{\"seq\":5,\"card\":{}}", "{\"seq\":4,\"card\":{},\"dismissed\":true}", "{\"card\":{}}"] {
+    let kept = slim_chat_asks(j_set_field(row, "card", cue_json(raw)))
+    ch_must(ch_s(kept, "decision") == ch_s(legacy, "decision"), "separate decision: " + raw)
+  }
+  let clean = cue_json("{\"note\":\"wide\"}")
+  ch_must(physical_equal(clean, slim_chat_asks(clean)), "unchanged ordinary row")
+  let answered_by_only = cue_json("{\"note\":\"wide\",\"answeredBy\":[{\"seq\":4,\"by\":{\"id\":\"lin@example.com\"}}]}")
+  ch_must(base_codec::json_stringify(slim_chat_asks(answered_by_only)) == "{\"note\":\"wide\"}", "answeredBy stripped alone")
+}
+
+test "chat_asks_slim dismiss SSE clears the options card" {
+  let rt = effect::Runtime::new()
+  let (db, sh) = oe_db(rt)
+  let core = ac_core(rt, ChStation::new(), db)
+  let row = j_set_field(cue_json(ac_row(10)), "decision", cue_json("{\"seq\":10}"))
+  ac_put(core, base_codec::json_stringify(row))
+  ch_must(!j_has(slim_saved(db), "decision") && mt_rows(db, "SELECT 1 FROM chat WHERE asks=1").length() == 1, "pending card alone")
+  match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    core.events.apply_one_sse_event_untimed(b, "dismiss", cue_json("{\"thread\":7,\"n\":10}"), [], [], [false], [], [0], [], [])
+  }) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  ch_must(j_bool(shared_field(slim_saved(db), "card"), "dismissed") && mt_rows(db, "SELECT 1 FROM chat WHERE asks=0").length() == 1, "dismissed")
+  db.close()
+  sh.dispose()
+}

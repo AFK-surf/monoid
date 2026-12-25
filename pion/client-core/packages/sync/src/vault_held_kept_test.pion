@@ -23,6 +23,7 @@ fn vhk_open(name : String) -> VhkWorld {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let st = VtStation::new()
+  seed_empty_account(s, name)
   let db = match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic(e.message)
@@ -345,6 +346,7 @@ test "vault held kept: a record held of one database handle is never read of ano
   vhk_put(core, "{\"keeps\":[\"one\"]}")
   let one = vhk_held(core)
   let first = core.db
+  w.sh.seed_empty_account("vhk-handles-other")
   let other = match store::open_account_db(w.sh.sh, "vhk-handles-other") {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic(e.message)

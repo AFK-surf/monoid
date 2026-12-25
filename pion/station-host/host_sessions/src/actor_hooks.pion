@@ -8,11 +8,24 @@ import "station_drivers"
 // Structured failure category propagated from runtime drivers (`runner.pion`, `bridge_common.pion`)
 // to `turn_finish.pion::finish` so model failures persist `station.notice.modelWhy` via `EntryNotice::coded`.
 pub enum TurnFailKind {
+  RuntimeMissing(String)
   Model
   RateLimit
   Overloaded
   Auth
+  Refused
+  Blocked
+  Denied
+  Network
+  Context
+  Exited
   ModelUnsupported
+  // Its session not open in time, its prompt never given (open_retry.pion).
+  OpenTimeout
+  // Its prompt given and never answered: it may be at work, so nothing gives it again.
+  Unanswered
+  // Nothing heard of its model for too long: left for a person, unlike a connection lost.
+  Silent
   Other
 }
 
@@ -41,24 +54,26 @@ pub fn ActorClock::new(wall_ms : Int64, mono_ms : Int64) -> ActorClock {
 }
 
 pub fn ActorClock::now_wall(self : ActorClock) -> Int64 {
-  let st = self.state.lock()
-  let v = st[0].0
-  self.state.unlock()
+  let v = self.state.with_lock(fn(st) {
+    let v = st[0].0
+    v
+  })
   v
 }
 
 pub fn ActorClock::now_mono(self : ActorClock) -> Int64 {
-  let st = self.state.lock()
-  let v = st[0].1
-  self.state.unlock()
+  let v = self.state.with_lock(fn(st) {
+    let v = st[0].1
+    v
+  })
   v
 }
 
 pub fn ActorClock::advance(self : ActorClock, delta_ms : Int64) -> Unit {
-  let st = self.state.lock()
-  let cur = st[0]
-  st[0] = (cur.0 + delta_ms, cur.1 + delta_ms)
-  self.state.unlock()
+  self.state.with_lock(fn(st) {
+    let cur = st[0]
+    st[0] = (cur.0 + delta_ms, cur.1 + delta_ms)
+  })
 }
 
 pub struct ActorRunnerRequest {
@@ -69,6 +84,7 @@ pub struct ActorRunnerRequest {
 pub struct ActorHooks {
   pub clock : Option[ActorClock]
   pub runner_launches : Option[Channel[ActorRunnerRequest]]
+  pub suppress_host_daemons : Bool
 }
 
 fn hooks_wall_ms(w : World, hooks : Option[ActorHooks]) -> Int64 {
@@ -138,13 +154,13 @@ pub fn drive_claude_stream_result(
   }
   let input = RunnerInput::{
     compact: compact,
-    data: "",
+    data: "", mid_turn_waits: None,
     profile_home: "",
     mcp_url: "",
     credential: "",
     model: "",
     effort: "",
-    instructions: "", skills_dir: None,
+    instructions: "", skills_dir: None, ws: "", share: None,
     resume: "",
     sessions: sessions,
     inbox: dummy_inbox,
@@ -239,13 +255,13 @@ pub fn drive_bridge_events_json(
   }
   let input = RunnerInput::{
     compact: false,
-    data: "",
+    data: "", mid_turn_waits: None,
     profile_home: "",
     mcp_url: "",
     credential: "",
     model: "",
     effort: "",
-    instructions: "", skills_dir: None,
+    instructions: "", skills_dir: None, ws: "", share: None,
     resume: "",
     sessions: sessions,
     inbox: dummy_inbox,
@@ -285,7 +301,7 @@ pub fn send_title_done(
   ws : String,
 ) -> Result[host_http::Reply, String] {
   let ch : Channel[host_http::Reply] = Channel::new(1)
-  let viewer = host_mesh::Viewer::{
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     sub: "u1",
     email: "lin@example.com",
     name: "Lin",

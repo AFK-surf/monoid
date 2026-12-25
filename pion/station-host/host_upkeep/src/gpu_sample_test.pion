@@ -44,8 +44,9 @@ fn put_drm_card(root : String, card : String, slot : String, fields : Array[(Str
   }
 }
 
-test "Linux DRM cards keep discrete AMD measurements and skip integrated graphics" {
-  let root = "/tmp/host-gpu-test-" + clock_monotonic_us().to_string()
+test "Linux DRM cards keep discrete AMD measurements and skip integrated graphics" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/host-gpu-test-" + clock_monotonic_us().to_string()
   put_drm_card(root, "card0", "0000:01:00.0", [
     ("vendor","0x1002"), ("device","0x744c"), ("gpu_busy_percent","73"),
     ("mem_info_vram_total","17179869184"), ("mem_info_vram_used","2147483648"),
@@ -59,7 +60,7 @@ test "Linux DRM cards keep discrete AMD measurements and skip integrated graphic
   let drm = drm_cards(root + "/drm")
   let cards = measured_drm_cards(drm, names)
   let unnamed = measured_drm_cards(drm, Map::new())
-  debug_assert(remove_tree_under_root("/tmp", root).is_ok(), "clean DRM fixture")
+  debug_assert(remove_tree_under_root(station_sys::tmpdir(), root).is_ok(), "clean DRM fixture")
   debug_assert(cards.length() == 1, "only the discrete AMD card")
   let gpu = cards[0].value
   debug_assert(gpu.name == "AMD Radeon RX 7900" && gpu.busy == Some(0.73), "PCI name and utilization")

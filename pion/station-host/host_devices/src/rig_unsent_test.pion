@@ -1,0 +1,113 @@
+import "base_codec"
+import "host_runtime"
+import "station_rig"
+
+struct RigUnsentRig {
+  store : DevicesStore
+  state : RigReqHostState
+  sent : Array[Int]
+}
+
+fn rig_unsent_rig() -> RigUnsentRig {
+  let store = match DevicesStore::open(":memory:", "ws") { Ok(s) => s; Err(e) => panic(e) }
+  RigUnsentRig::{ store: store, state: build_host_rig_requests(store, fn() -> Int64 { 1000L }, [1L]), sent: [] }
+}
+
+fn RigUnsentRig::dispatch(self : RigUnsentRig) -> (String, String, ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant], Channel[RigHostOp]) -> Unit {
+  fn(_ws : String, _rig : String, rows : ImmArray[(Int64, String, String)], _grants : ImmArray[RigPendingGrant], _bridge : Channel[RigHostOp]) -> Unit { self.sent.push(rows.length()) }
+}
+
+fn RigUnsentRig::queue(self : RigUnsentRig, kind : String) -> Unit {
+  handle_rig_outbox_enqueue_async_with(self.store, self.state, "ws", "r", kind, "{}", 1000L, Channel::new(1), self.dispatch())
+}
+
+fn RigUnsentRig::bring(self : RigUnsentRig, asked : Int64) -> Unit { handle_rig_bring_with(self.store, self.state, "ws", "r", asked, 1000L, self.dispatch()) }
+
+fn RigUnsentRig::done(self : RigUnsentRig, deleted : Array[Int64], had_transient : Bool) -> Unit {
+  handle_rig_outbox_async_done_with(self.store, self.state, "ws", "r", deleted.to_imm(), [].to_imm(), had_transient, 1001L, self.dispatch())
+}
+
+fn RigUnsentRig::rows(self : RigUnsentRig) -> Array[Int64] {
+  let out : Array[Int64] = []
+  for row in rig_outbox_rows(self.store.db, "ws", "r") { out.push(row.0) }
+  out
+}
+
+fn RigUnsentRig::waits(self : RigUnsentRig) -> Bool { self.store.rig_unsent.waits("ws", "r") }
+
+// Up to which number a try was told to have ended (0: none was).
+fn RigUnsentRig::tried(self : RigUnsentRig) -> Int64 {
+  // (a note of its own marks the end of those told so far)
+  let _ = self.store.rig_unsent.tell(host_runtime::RigNote::Tried("", "", 0L))
+  match self.store.rig_unsent.next() {
+    Some(host_runtime::RigNote::Tried("ws", "r", asked)) => { let _ = self.store.rig_unsent.next(); asked }
+    _ => 0L
+  }
+}
+
+test "an end of a grant is marked as it is queued and cleared only once every one got there" {
+  let t = rig_unsent_rig()
+  t.store.rig_host_bridge = Some(Channel::new(1))
+  t.queue("settings")
+  debug_assert(!t.waits(), "what narrows no grant holds nothing")
+  t.done(t.rows(), false)
+  t.queue("revoke")
+  debug_assert(t.waits(), "marked before whoever ended it is answered")
+  let first = t.rows()
+  t.queue("release")
+  t.done(first, false)
+  debug_assert(t.waits() && t.rows().length() == 1, "the second is still queued")
+  t.done(t.rows(), false)
+  debug_assert(!t.waits() && t.rows().length() == 0, "none is queued")
+  debug_assert(t.tried() == 0L, "nobody waited, nobody is told")
+  t.store.close()
+}
+
+test "what is asked for is brought at once, and its end told whether it got there or not" {
+  let t = rig_unsent_rig()
+  t.store.rig_host_bridge = Some(Channel::new(1))
+  t.queue("revoke")
+  t.bring(1L)
+  debug_assert(t.tried() == 0L, "one is on its way")
+  // (asked for meanwhile, so tried once more; that one fails too)
+  t.done([], true)
+  debug_assert(t.tried() == 0L && t.sent.length() == 2, "sent once more")
+  // (another asks during that one, which began before it: a third is its own, and speaks for both)
+  t.bring(2L)
+  t.done([], true)
+  debug_assert(t.tried() == 0L && t.sent.length() == 3, "sent for the later one too")
+  t.done([], true)
+  debug_assert(t.tried() == 2L && t.waits(), "told that the try ended, the mark kept")
+  // (its retry waits 5 s; one asked for does not)
+  t.bring(3L)
+  debug_assert(t.sent.length() == 4, "brought at once")
+  t.done(t.rows(), false)
+  debug_assert(t.tried() == 3L && !t.waits(), "told once it got there")
+  // (given up on after an hour, it is still brought when asked for)
+  t.queue("revoke")
+  t.done([], true)
+  match t.state.outbox.carry.get(rig_pair_key("ws", "r")) { Some(e) => e.over = true; None => panic("a retry kept") }
+  let before = t.sent.length()
+  t.bring(4L)
+  debug_assert(t.sent.length() == before + 1, "brought though its retries were over")
+  t.store.close()
+}
+
+test "with nothing to bring or no way to bring it whoever waits is told at once" {
+  let t = rig_unsent_rig()
+  t.bring(1L)
+  debug_assert(t.tried() == 1L && t.sent.length() == 0, "nothing waits")
+  t.queue("release")
+  t.bring(2L)
+  debug_assert(t.tried() == 2L && t.waits() && t.sent.length() == 0, "no bridge yet: told, the mark kept")
+  t.store.close()
+}
+
+test "an end of a grant left queued by the process before is marked as the station starts" {
+  let t = rig_unsent_rig()
+  debug_assert(rig_outbox_queue(t.store.db, "ws", "r", "revoke", "{}") && rig_outbox_queue(t.store.db, "ws", "r2", "settings", "{}"), "left by the process before")
+  debug_assert(!t.waits(), "not known yet")
+  rig_unsent_load(t.store)
+  debug_assert(t.waits() && !t.store.rig_unsent.waits("ws", "r2"), "the revoke alone holds")
+  t.store.close()
+}

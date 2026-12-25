@@ -42,31 +42,6 @@ export const SCHEMA = `
 ${ENROLLMENT_TABLES}
 ${ANNOUNCEMENT_TABLE}
 ${RELAY_RECORD_TABLE}
-CREATE TABLE IF NOT EXISTS archive_suggestions (
-  thread INTEGER PRIMARY KEY,
-  version INTEGER NOT NULL,
-  at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS archive_policy (
-  id INTEGER PRIMARY KEY,
-  at INTEGER NOT NULL,
-  policy TEXT NOT NULL,
-  author TEXT NOT NULL,
-  summary TEXT NOT NULL
-, ws TEXT);
-CREATE TABLE IF NOT EXISTS archive_verdicts (
-  thread INTEGER PRIMARY KEY,
-  version INTEGER NOT NULL,
-  at INTEGER NOT NULL,
-  verdict TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS decision_checks (
-  id INTEGER PRIMARY KEY,
-  session TEXT NOT NULL,
-  created_at INTEGER NOT NULL,
-  result TEXT NOT NULL
-);
--- Decision lookups are installed after SCHEMA: an older populated table must not be indexed in one long startup write.
 CREATE TABLE IF NOT EXISTS sessions (
   key TEXT PRIMARY KEY,
   connect TEXT NOT NULL,
@@ -99,14 +74,21 @@ CREATE TABLE IF NOT EXISTS sessions (
   original_runtime TEXT,
   conv TEXT
 , told_notes INTEGER, ws TEXT, came_from TEXT, began_on TEXT, cloud_evicted_at INTEGER);
+CREATE TABLE IF NOT EXISTS session_compactions (
+  session TEXT PRIMARY KEY,
+  times TEXT NOT NULL
+) WITHOUT ROWID;
+-- Sessions whose context a person rotated to go on afresh (store.ts setRuntimeSessionId readBack): few and brief,
+-- kept beside sessions rather than widening every row of it.
+CREATE TABLE IF NOT EXISTS session_read_back (session TEXT PRIMARY KEY) WITHOUT ROWID;
+-- The stations a native chat may be handed to by itself (addSessionStations): none for one that stays where it is.
+CREATE TABLE IF NOT EXISTS session_stations (session TEXT PRIMARY KEY, auto INTEGER NOT NULL DEFAULT 0, stations TEXT) WITHOUT ROWID;
 -- The sessions shown (store.ts LIVE_SESSIONS): what the station's own periodic work goes over; the archived ones only grow.
 CREATE INDEX IF NOT EXISTS sessions_live ON sessions (last_active_at) WHERE archived_at IS NULL;
 -- Live sessions by profile (rows.ts LIVE_ON_PROFILE, LIVE_WITNESSES_ON_PROFILES): O(log N) covering seek per profile.
 CREATE INDEX IF NOT EXISTS sessions_live_profile ON sessions (profile, key) WHERE archived_at IS NULL;
 -- The sessions running (store.ts ANY_RUNNING, RUNNING_SESSIONS).
 CREATE INDEX IF NOT EXISTS sessions_running ON sessions (key) WHERE running = 1;
--- The sessions someone started lately (store.ts modelsUsedBy: the models they chose, as a chat is opened for them).
-CREATE INDEX IF NOT EXISTS sessions_by_creator ON sessions (created_by, created_at);
 CREATE TABLE IF NOT EXISTS threads (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   surface TEXT NOT NULL,
@@ -126,6 +108,7 @@ CREATE TABLE IF NOT EXISTS threads (
   links TEXT,
   project TEXT,
   project_locked INTEGER NOT NULL DEFAULT 0,
+  auto_project INTEGER NOT NULL DEFAULT 1,
   tags TEXT,
   default_hidden INTEGER NOT NULL DEFAULT 0, cloud_evicted_at INTEGER,
   UNIQUE (surface, channel, thread_ts)
@@ -290,6 +273,14 @@ CREATE TABLE IF NOT EXISTS muted_chats (
   thread INTEGER NOT NULL,
   PRIMARY KEY (viewer, thread)
 );
+-- Unread @-mention marks per lowercased viewer email and thread; cleared on read (n <= read_n) or thread delete.
+CREATE TABLE IF NOT EXISTS thread_mentions (
+  viewer TEXT NOT NULL,
+  thread INTEGER NOT NULL,
+  n INTEGER NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (viewer, thread)
+);
 CREATE TABLE IF NOT EXISTS profile_status (
   profile TEXT PRIMARY KEY,
   check_json TEXT, checked_at INTEGER,
@@ -370,10 +361,18 @@ CREATE TABLE IF NOT EXISTS identities (
 );
 -- Came after schema version 12 without changing it: made in place on open, like add_archive_columns' columns.
 -- The chats a viewer keeps at the top of their list, by their item's id (its session's key), and since when.
+CREATE TABLE IF NOT EXISTS folder_migrations (ws TEXT NOT NULL, sub TEXT NOT NULL, discovered TEXT NOT NULL, PRIMARY KEY (ws, sub));
+CREATE TABLE IF NOT EXISTS user_folders (
+  ws TEXT NOT NULL,
+  sub TEXT NOT NULL,
+  json TEXT NOT NULL,
+  PRIMARY KEY (ws, sub)
+);
 CREATE TABLE IF NOT EXISTS pins (
   viewer TEXT NOT NULL,
   session TEXT NOT NULL,
   at INTEGER NOT NULL,
+  folder TEXT,
   PRIMARY KEY (viewer, session)
 );
 CREATE TABLE IF NOT EXISTS widget_states (
@@ -400,11 +399,18 @@ CREATE TABLE IF NOT EXISTS kept_chats (
   thread INTEGER NOT NULL,
   PRIMARY KEY (viewer, thread)
 );
--- A member's keyed message's answer, kept by a Pion station with the message (host_mesh member_once_store.pion,
--- station_store KEPT_SENDS_DDL: the same text), read here as the station is taken up (sessions/hub.ts
--- \`takeUpKeptSends\`) and let go past its ten minutes (\`dropKeptSendsPast\`): never written here.
+-- A member's keyed message's answer, for as long as its chat, so one sent again days later is not written twice: kept by
+-- a Pion station in the message's own transaction (host_mesh member_once_store.pion, station_store KEPT_SENDS_DDL: the
+-- same text), here right after it (api/admin.ts \`#keepSent\`); the last ten minutes' read as the station is taken up
+-- (sessions/hub.ts \`takeUpKeptSends\`), any other as its key is asked again (\`keptSend\`); gone with its thread.
 CREATE TABLE IF NOT EXISTS kept_sends (viewer TEXT NOT NULL, workspace TEXT NOT NULL, thread INTEGER NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, status INTEGER NOT NULL, headers TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (viewer, workspace, thread, key));
 CREATE INDEX IF NOT EXISTS kept_sends_at ON kept_sends(at);
+CREATE INDEX IF NOT EXISTS kept_sends_thread ON kept_sends(thread, at);
+-- Members' keyed writes whose effect must not come twice (api/kept-writes.ts; host_mesh member_writes_store.pion, the
+-- same text as station_store KEPT_WRITES_DDL), written and read by both stations: \`status\` 0 is one begun and not
+-- answered, let go past its ten minutes (\`dropKeptWritesPast\`). Never what was sent, nor a credential.
+CREATE TABLE IF NOT EXISTS kept_writes (viewer TEXT NOT NULL, workspace TEXT NOT NULL, path TEXT NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, status INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (viewer, workspace, path, key));
+CREATE INDEX IF NOT EXISTS kept_writes_at ON kept_writes(at);
 -- A card closed by its viewer or withdrawn by its author.
 CREATE TABLE IF NOT EXISTS closed_cards (
   thread INTEGER NOT NULL,
@@ -569,6 +575,10 @@ CREATE TABLE IF NOT EXISTS device_builds_since (
   one INTEGER PRIMARY KEY CHECK (one = 1),
   at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sidebar_orders (
+  ws TEXT NOT NULL, sub TEXT NOT NULL, orders TEXT NOT NULL, PRIMARY KEY (ws, sub)
+);
+
 -- The models a person starred in a workspace, as their devices carry them (api/routes/stars.ts; the stars as JSON,
 -- the Stars of preset-records.ts, the core's): one row a person (their sub) a workspace, read by its key.
 CREATE TABLE IF NOT EXISTS model_stars (
@@ -588,6 +598,14 @@ CREATE TABLE IF NOT EXISTS progress_prefs (
   PRIMARY KEY (ws, sub)
 );
 CREATE INDEX IF NOT EXISTS progress_prefs_by_email ON progress_prefs (ws, email);
+-- Whether a person is offered reply suggestions in chats, carried across devices and workspaces as progress_prefs is
+-- (api/routes/reply-suggest.ts): one row per person per workspace.
+CREATE TABLE IF NOT EXISTS reply_suggest_prefs (
+  ws TEXT NOT NULL,
+  sub TEXT NOT NULL,
+  json TEXT NOT NULL,
+  PRIMARY KEY (ws, sub)
+);
 -- Per-person inbox triage state (dismissed alerts/failures and snoozed items) carried across devices
 -- (api/routes/inbox-state.ts; InboxState JSON of core-ts/src/inbox-state.ts): one row per person per workspace.
 CREATE TABLE IF NOT EXISTS inbox_state (
@@ -596,6 +614,22 @@ CREATE TABLE IF NOT EXISTS inbox_state (
   json TEXT NOT NULL,
   PRIMARY KEY (ws, sub)
 );
+-- The emails each account came with here (store/account-emails.ts), kept though the account's email changes: what is
+-- kept by an email alone is told by it whose it was. first_at, last_at: when seen with it, unix ms; 0: before the
+-- station kept when. cred_iat: when the newest credential with it was issued, unix seconds (0: not said). settled:
+-- whether the marks kept by it (store/account-marks.ts) were dealt with. shown: the email in the case its newest
+-- credential says it, which marks are kept by ('': not said).
+CREATE TABLE IF NOT EXISTS account_emails (
+  ws TEXT NOT NULL,
+  sub TEXT NOT NULL,
+  email TEXT NOT NULL,
+  first_at INTEGER NOT NULL,
+  last_at INTEGER NOT NULL,
+  cred_iat INTEGER NOT NULL DEFAULT 0,
+  settled INTEGER NOT NULL DEFAULT 0,
+  shown TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (ws, sub, email)
+) WITHOUT ROWID;
 -- Workspace-wide shared settings carried across a workspace's stations and devices (api/routes/workspace-settings.ts;
 -- JSON, the WorkspaceSettings of core-ts/src/workspace-settings.ts): one row per workspace.
 CREATE TABLE IF NOT EXISTS workspace_settings (
@@ -616,7 +650,8 @@ CREATE TABLE IF NOT EXISTS preset_projects (
 CREATE TABLE IF NOT EXISTS session_creators (
   session_key TEXT PRIMARY KEY,
   email_lower TEXT,
-  sub TEXT NOT NULL
+  sub TEXT NOT NULL,
+  initial_folder TEXT
 );
 CREATE INDEX IF NOT EXISTS session_creators_by_email ON session_creators (email_lower, sub) WHERE email_lower IS NOT NULL;
 -- Ordered append-only log of workspace project renames/merges:
@@ -667,7 +702,8 @@ CREATE TABLE IF NOT EXISTS handed_over (
   ws TEXT,
   thread INTEGER,
   there INTEGER,
-  at INTEGER NOT NULL
+  at INTEGER NOT NULL,
+  vault_owners TEXT
 );
 -- The chats a restart cut off (their latest turn ended 'other: cut off by restart') a person let be (sessions/hub.ts
 -- dismissInterrupted): by session, the turn let be. A later turn cut off is offered again.
@@ -701,6 +737,8 @@ CREATE TABLE IF NOT EXISTS cap_admitted (
 -- Accounts whose allowance a turn ran into (accounts.ts spent / scopeSpent / creditSpent; host_sessions
 -- failover_state.pion), kept across restarts and handovers so accounts without a quota API are not retried on every
 -- station update or short timer. Cleared on quota headroom, a succeeding turn after cooldown, manual reset, or sign-in.
+-- is_api: 0 a subscription's limit, 1 an API key out of credits, 2 an administrator-managed plan's (SPENT_KIND_ADMIN),
+-- which quota headroom does not clear; a station from before reads 2 as 0.
 CREATE TABLE IF NOT EXISTS profile_spent (
   account TEXT NOT NULL,
   scope TEXT NOT NULL DEFAULT '',
@@ -812,6 +850,7 @@ export function addArchiveColumns(db: DatabaseSync): void {
   for (const [column, kind] of [["archived_by", "TEXT"], ["shown_at", "INTEGER"], ["cwd", "TEXT"], ["fast", "INTEGER"], ["speed", "TEXT"], ["tui", "INTEGER"], ["afresh", "INTEGER"], ["context", "INTEGER"], ["context_before", "INTEGER"], ["profiles", "TEXT"], ["compactions", "INTEGER"]]) {
     if (!has(db, "sessions", column!)) db.exec(`ALTER TABLE sessions ADD COLUMN ${column} ${kind}`);
   }
+  db.exec("CREATE TABLE IF NOT EXISTS session_compactions (session TEXT PRIMARY KEY, times TEXT NOT NULL) WITHOUT ROWID;");
   // Came with waiting's limit, after the turns table.
   if (!has(db, "turns", "wait_seconds")) db.exec("ALTER TABLE turns ADD COLUMN wait_seconds INTEGER");
   // Came with saying what a wait is for (chat_state waiting `for`).
@@ -1230,7 +1269,7 @@ const SESSION_FIRST_DROP = `CREATE TRIGGER session_first_drop AFTER DELETE ON de
 END;`;
 const ENTRIES_SAID_INDEX = "CREATE INDEX IF NOT EXISTS entries_said ON entries (thread, n, author_kind, author, letter) WHERE kind = 'message' AND letter IS NULL";
 
-const THREAD_STATE_SCAN = `INSERT INTO thread_state
+const THREAD_STATE_SCAN = `INSERT INTO thread_state (thread, last_n, said_n, person_n, letters)
   SELECT thread, MAX(n), MAX(CASE WHEN kind = 'message' AND letter IS NULL THEN n END),
     MIN(CASE WHEN kind = 'message' AND author_kind = 'person' THEN n END), COUNT(CASE WHEN kind = 'message' AND letter IS NOT NULL THEN 1 END)
   FROM entries GROUP BY thread;`;
@@ -1274,7 +1313,7 @@ INSERT INTO thread_people
   SELECT thread, author, MIN(n) FROM entries WHERE kind = 'message' AND author_kind = 'person' GROUP BY thread, author;
 ${SESSION_FIRST_INITIAL};
 CREATE TRIGGER thread_state_add AFTER INSERT ON entries BEGIN
-  INSERT INTO thread_state VALUES (NEW.thread, NEW.n,
+  INSERT INTO thread_state (thread, last_n, said_n, person_n, letters) VALUES (NEW.thread, NEW.n,
       CASE WHEN NEW.kind = 'message' AND NEW.letter IS NULL THEN NEW.n END,
       CASE WHEN NEW.kind = 'message' AND NEW.author_kind = 'person' THEN NEW.n END,
       CASE WHEN NEW.kind = 'message' AND NEW.letter IS NOT NULL THEN 1 ELSE 0 END)
@@ -1641,7 +1680,9 @@ export function addPendingSystemCards(db: DatabaseSync): void {
   const made = () => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pending_system_cards'").get() !== undefined;
   const current = () => {
     const sql = (name: string) => (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?").get(name) as { sql: string } | undefined)?.sql ?? "";
-    return sql("pending_system_cards_post").includes("'$.plugin'") && sql("pending_cards_post").includes("'$.plugin'");
+    const a = sql("pending_system_cards_post");
+    const b = sql("pending_cards_post");
+    return a.includes("'$.plugin'") && b.includes("'$.plugin'") && a.includes("'$.enroll'") && b.includes("'$.enroll'") && a.includes("'$.folderOrganize'") && b.includes("'$.folderOrganize'");
   };
   if (made() && current()) return;
   db.exec("BEGIN IMMEDIATE");
@@ -1665,6 +1706,8 @@ export function addPendingSystemCards(db: DatabaseSync): void {
 ///   it had was read.
 /// - turns_by_end: a session's turns by when they ended (`TOLD_BLOCKED`, whether a blocked ask was told already): by
 ///   when they started, every turn the session had was read.
+/// - turns_by_session_thread: skip turns without a thread when routing a notice. Keep rowid directly after started_at
+///   so the last row wins a tie without a sort.
 /// - turns_waiting: the turns that ended asking for a person, by when: by turns_ended, every turn of the week was looked
 ///   at, 0.4-1.1 s at a time on a busy station (mm2, 2026-11-23). store.ts WAITING_FOR_PEOPLE reads by sessions_live
 ///   now; the index stays, as an older station handed this database reads by it.
@@ -1673,7 +1716,11 @@ export function addPendingSystemCards(db: DatabaseSync): void {
 export function addTellIndexes(db: DatabaseSync): void {
   addSaidIndex(db);
   addAgentIndex(db);
+  // Always install both v13 baseline indexes (turns_by_end and turns_waiting). Reads force INDEXED BY turns_by_end.
   db.exec("CREATE INDEX IF NOT EXISTS turns_by_end ON turns (session_key, ended_at)");
+  addTurnsSessionThreadIndex(db);
+  // Catalog refresh reads only sessions with unpriced calls. Skip malformed usage on upgrade and on writes.
+  addSessionUsageUnpricedIndex(db);
   db.exec("CREATE INDEX IF NOT EXISTS turns_waiting ON turns (ended_at) WHERE declared IN ('block', 'need_help', 'need_human', 'need_decision')");
   // The archive's, a page at a time by
   // when each was archived (ARCHIVED_PAGE): its whole list was made at once, 60 s on a station (2026-11-03).
@@ -1681,7 +1728,30 @@ export function addTellIndexes(db: DatabaseSync): void {
   db.exec("CREATE INDEX IF NOT EXISTS threads_put_away ON threads (hidden_at, id) WHERE hidden_at IS NOT NULL");
   db.exec("CREATE INDEX IF NOT EXISTS sessions_models ON sessions (created_by, created_at, runtime, model)");
   addThreadSessionsJoinedIndex(db);
+  addArchivedKeyIndex(db);
   addEffortIndex(db);
+}
+
+function addTurnsSessionThreadIndex(db: DatabaseSync): void {
+  const installed = () => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'turns_by_session_thread'").get() !== undefined;
+  const small = () => db.prepare("SELECT 1 FROM turns LIMIT 1 OFFSET 64").get() === undefined;
+  if (installed() || !small()) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!installed() && small()) db.exec("CREATE INDEX IF NOT EXISTS turns_by_session_thread ON turns (session_key, started_at) WHERE thread IS NOT NULL");
+    db.exec("COMMIT");
+  } catch (error) { try { db.exec("ROLLBACK"); } catch {} throw error; }
+}
+
+function addSessionUsageUnpricedIndex(db: DatabaseSync): void {
+  const installed = () => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'session_usage_unpriced'").get() !== undefined;
+  const small = () => db.prepare("SELECT 1 FROM session_usage LIMIT 1 OFFSET 64").get() === undefined;
+  if (installed() || !small()) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!installed() && small()) db.exec("CREATE INDEX IF NOT EXISTS session_usage_unpriced ON session_usage (session) WHERE json_valid(usage) AND json_extract(usage, '$.unpricedCalls') > 0");
+    db.exec("COMMIT");
+  } catch (error) { try { db.exec("ROLLBACK"); } catch {} throw error; }
 }
 
 /// Bounded `thread_sessions_thread_joined` installation (as `addEffortIndex`): installs on new or small stores
@@ -1731,6 +1801,19 @@ function addSaidIndex(db: DatabaseSync): void {
   if (prepare) installLegacySaid(db, true);
 }
 
+/// Bounded `sessions_archived_key` installation (as `addEffortIndex`): installs on new or small stores
+/// (<= 64 sessions) inside `BEGIN IMMEDIATE`, skipping large older stores so opening never blocks on full-table index creation.
+function addArchivedKeyIndex(db: DatabaseSync): void {
+  const installed = () => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'sessions_archived_key'").get() !== undefined;
+  const small = () => db.prepare("SELECT 1 FROM sessions LIMIT 1 OFFSET 64").get() === undefined;
+  if (installed() || !small()) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!installed() && small()) db.exec("CREATE INDEX IF NOT EXISTS sessions_archived_key ON sessions ((archived_at IS NOT NULL), key, archived_at) WHERE archived_at IS NOT NULL");
+    db.exec("COMMIT");
+  } catch (error) { try { db.exec("ROLLBACK"); } catch {} throw error; }
+}
+
 /// A new or small store can install this at once. An older large store keeps the existing creator/time lookup for
 /// effort choices: building a native index over its whole sessions table would hold up the previous writer.
 function addEffortIndex(db: DatabaseSync): void {
@@ -1768,15 +1851,145 @@ export function addListState(db: DatabaseSync): void {
   }
 }
 
+/// `session_read_back`: the sessions whose context a person rotated to go on afresh (`clear` with `readBack`), told to
+/// read back their earlier work as their next conversation starts; kept so a restart or a handover between engines
+/// keeps it. A row counts only while its session has no runtime session (`runtime_session_id` NULL): any written
+/// deletes it. A side table, as `session_compactions`: `sessions` is read whole by hot reads and never widened for it.
+export function addReadBack(db: DatabaseSync): void {
+  db.exec("CREATE TABLE IF NOT EXISTS session_read_back (session TEXT PRIMARY KEY) WITHOUT ROWID;");
+}
+
+/// `session_stations`: the stations a native chat may be handed to by itself (Pion host_sessions
+/// `session_stations.pion`): `auto` 1 for one its opener left to automatic assignment, else `stations` its JSON list of
+/// two or more. A chat with no row stays on the station it is on unless a person moves it; few rows, so a side table.
+export function addSessionStations(db: DatabaseSync): void {
+  db.exec("CREATE TABLE IF NOT EXISTS session_stations (session TEXT PRIMARY KEY, auto INTEGER NOT NULL DEFAULT 0, stations TEXT) WITHOUT ROWID;");
+}
+
+export const STATION_HOME_WS_DDL =
+  "CREATE TABLE IF NOT EXISTS station_home_ws (id INTEGER PRIMARY KEY CHECK (id = 1), home TEXT NOT NULL, last_move TEXT NOT NULL DEFAULT '');";
+
+export function addStationHomeWs(db: DatabaseSync): void {
+  db.exec(STATION_HOME_WS_DDL);
+}
+
+// Single invariant: `seq` advances ONLY when a turn's synced status content (`declared`, `ended_at`, `need`,
+// `wait_for`, `detail`, `thread`, `about_thread`, `session_key`) is newly recorded or genuinely changes —
+// NEVER on `DELETE` + `INSERT OR IGNORE` (cloud-archive eviction/restore) and NEVER on no-op `UPDATE`s.
+// Startup DDL is O(1): `turn_sync_seq_meta` records `(complete, last_rowid, end_rowid)` and reserves
+// `sqlite_sequence > end_rowid` so lazy batched backfill assigns `seq = turns.rowid` while live writes get `seq > end_rowid`.
+export const TURN_SYNC_SEQ_DDL = `
+CREATE TABLE IF NOT EXISTS turn_sync_seq (seq INTEGER PRIMARY KEY AUTOINCREMENT, turn_id TEXT NOT NULL UNIQUE, thread_id INTEGER NOT NULL, session_key TEXT NOT NULL, ended_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS turn_sync_seq_meta (id INTEGER PRIMARY KEY CHECK (id = 1), complete INTEGER NOT NULL, last_rowid INTEGER NOT NULL DEFAULT 0, end_rowid INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS turn_sync_seq_thread ON turn_sync_seq (thread_id, seq);
+CREATE INDEX IF NOT EXISTS turn_sync_seq_hist ON turn_sync_seq (thread_id, ended_at, turn_id);
+CREATE INDEX IF NOT EXISTS turn_sync_seq_session ON turn_sync_seq (session_key, thread_id);
+CREATE TRIGGER IF NOT EXISTS turn_sync_seq_ins AFTER INSERT ON turns WHEN NEW.declared IS NOT NULL AND NEW.ended_at IS NOT NULL BEGIN INSERT INTO turn_sync_seq (turn_id, thread_id, session_key, ended_at) SELECT NEW.id, COALESCE((SELECT t.id FROM threads t WHERE t.id = NEW.thread AND (t.home = NEW.session_key OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.thread = t.id AND ts.session = NEW.session_key))), (SELECT t.id FROM threads t WHERE t.id = NEW.about_thread AND (t.home = NEW.session_key OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.thread = t.id AND ts.session = NEW.session_key))), (SELECT id FROM threads WHERE home = NEW.session_key LIMIT 1), (SELECT thread FROM thread_sessions WHERE session = NEW.session_key ORDER BY joined_at ASC LIMIT 1), 0), NEW.session_key, NEW.ended_at WHERE NOT EXISTS (SELECT 1 FROM turn_sync_seq WHERE turn_id = NEW.id); END;
+CREATE TRIGGER IF NOT EXISTS turn_sync_seq_upd AFTER UPDATE OF id, declared, ended_at, need, wait_for, detail, thread, about_thread, session_key ON turns WHEN (OLD.id IS NOT NEW.id OR OLD.declared IS NOT NEW.declared OR OLD.ended_at IS NOT NEW.ended_at OR OLD.need IS NOT NEW.need OR OLD.wait_for IS NOT NEW.wait_for OR OLD.detail IS NOT NEW.detail OR OLD.thread IS NOT NEW.thread OR OLD.about_thread IS NOT NEW.about_thread OR OLD.session_key IS NOT NEW.session_key) BEGIN DELETE FROM turn_sync_seq WHERE turn_id = OLD.id OR turn_id = NEW.id; INSERT INTO turn_sync_seq (turn_id, thread_id, session_key, ended_at) SELECT NEW.id, COALESCE((SELECT t.id FROM threads t WHERE t.id = NEW.thread AND (t.home = NEW.session_key OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.thread = t.id AND ts.session = NEW.session_key))), (SELECT t.id FROM threads t WHERE t.id = NEW.about_thread AND (t.home = NEW.session_key OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.thread = t.id AND ts.session = NEW.session_key))), (SELECT id FROM threads WHERE home = NEW.session_key LIMIT 1), (SELECT thread FROM thread_sessions WHERE session = NEW.session_key ORDER BY joined_at ASC LIMIT 1), 0), NEW.session_key, NEW.ended_at WHERE NEW.declared IS NOT NULL AND NEW.ended_at IS NOT NULL; END;
+CREATE TRIGGER IF NOT EXISTS turn_sync_seq_join AFTER INSERT ON thread_sessions BEGIN UPDATE turn_sync_seq SET thread_id = NEW.thread WHERE session_key = NEW.session AND thread_id = 0; END;
+CREATE TRIGGER IF NOT EXISTS turn_sync_seq_home AFTER INSERT ON threads WHEN NEW.home IS NOT NULL BEGIN UPDATE turn_sync_seq SET thread_id = NEW.id WHERE session_key = NEW.home AND thread_id = 0; END;
+CREATE TRIGGER IF NOT EXISTS turn_sync_seq_home_upd AFTER UPDATE OF home ON threads WHEN NEW.home IS NOT NULL AND (OLD.home IS NULL OR OLD.home != NEW.home) BEGIN UPDATE turn_sync_seq SET thread_id = NEW.id WHERE session_key = NEW.home AND thread_id = 0; END;
+INSERT INTO turn_sync_seq (seq, turn_id, thread_id, session_key, ended_at) SELECT MAX(COALESCE((SELECT MAX(rowid) FROM turns), 0), COALESCE((SELECT MAX(seq) FROM turn_sync_seq), 0)) + 1, '__init__', 0, '', 0 WHERE NOT EXISTS (SELECT 1 FROM turn_sync_seq_meta WHERE id = 1) AND EXISTS (SELECT 1 FROM turns LIMIT 1);
+DELETE FROM turn_sync_seq WHERE turn_id = '__init__';
+INSERT OR IGNORE INTO turn_sync_seq_meta (id, complete, last_rowid, end_rowid) SELECT 1, CASE WHEN EXISTS (SELECT 1 FROM turns LIMIT 1) THEN 0 ELSE 1 END, 0, COALESCE((SELECT MAX(rowid) FROM turns), 0);
+`;
+
+export function addTurnSyncSeq(db: DatabaseSync): void {
+  const names = new Set(
+    (
+      db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE name IN ('turn_sync_seq', 'turn_sync_seq_meta', 'turn_sync_seq_thread', 'turn_sync_seq_hist', 'turn_sync_seq_session')",
+        )
+        .all() as Array<{ name: string }>
+    ).map((r) => r.name),
+  );
+  if (
+    names.has("turn_sync_seq") &&
+    names.has("turn_sync_seq_meta") &&
+    names.has("turn_sync_seq_thread") &&
+    names.has("turn_sync_seq_hist") &&
+    names.has("turn_sync_seq_session")
+  ) {
+    return;
+  }
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(TURN_SYNC_SEQ_DDL);
+    db.exec("COMMIT");
+  } catch (e) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {}
+    throw e;
+  }
+}
+
+/**
+ * Lazily installs `turn_sync_seq` (if missing) and advances historical `turns` backfill by at most
+ * `batchSize` rows in a single short write transaction. Returns `true` once `complete = 1`.
+ */
+export function stepTurnSyncSeqBackfill(db: DatabaseSync, batchSize = 1000): boolean {
+  const cap = Math.max(1, Math.trunc(batchSize));
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(TURN_SYNC_SEQ_DDL);
+    const meta = db
+      .prepare("SELECT complete, last_rowid, end_rowid FROM turn_sync_seq_meta WHERE id = 1")
+      .get() as { complete?: number; last_rowid?: number; end_rowid?: number } | undefined;
+    if (!meta) {
+      db.exec("COMMIT");
+      return false;
+    }
+    if (Number(meta.complete ?? 0) !== 0) {
+      db.exec("COMMIT");
+      return true;
+    }
+    const lastRowid = Number(meta.last_rowid ?? 0);
+    const endRowid = Number(meta.end_rowid ?? 0);
+    const bounds = db
+      .prepare(
+        "SELECT COALESCE(MAX(rowid), 0) AS hi, COUNT(*) AS cnt FROM (SELECT rowid FROM turns WHERE rowid > ? AND rowid <= ? ORDER BY rowid ASC LIMIT ?)",
+      )
+      .get(lastRowid, endRowid, cap) as { hi?: number; cnt?: number } | undefined;
+    const hi = Number(bounds?.hi ?? 0);
+    const cnt = Number(bounds?.cnt ?? 0);
+    if (cnt === 0 || hi <= lastRowid) {
+      db.prepare("UPDATE turn_sync_seq_meta SET complete = 1, last_rowid = ? WHERE id = 1").run(endRowid);
+      db.exec("COMMIT");
+      return true;
+    }
+    db.prepare(
+      "INSERT INTO turn_sync_seq (seq, turn_id, thread_id, session_key, ended_at) " +
+        "SELECT t.rowid, t.id, COALESCE(" +
+        "(SELECT th.id FROM threads th WHERE th.id = t.thread AND (th.home = t.session_key OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.thread = th.id AND ts.session = t.session_key))), " +
+        "(SELECT th.id FROM threads th WHERE th.id = t.about_thread AND (th.home = t.session_key OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.thread = th.id AND ts.session = t.session_key))), " +
+        "(SELECT id FROM threads WHERE home = t.session_key LIMIT 1), " +
+        "(SELECT thread FROM thread_sessions WHERE session = t.session_key ORDER BY joined_at ASC LIMIT 1), 0), " +
+        "t.session_key, t.ended_at FROM turns t " +
+        "WHERE t.rowid > ? AND t.rowid <= ? AND t.declared IS NOT NULL AND t.ended_at IS NOT NULL " +
+        "AND NOT EXISTS (SELECT 1 FROM turn_sync_seq WHERE turn_id = t.id) ORDER BY t.rowid ASC",
+    ).run(lastRowid, hi);
+    const done = hi >= endRowid || cnt < cap;
+    db.prepare("UPDATE turn_sync_seq_meta SET last_rowid = ?, complete = ? WHERE id = 1").run(hi, done ? 1 : 0);
+    db.exec("COMMIT");
+    return done;
+  } catch (e) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {}
+    throw e;
+  }
+}
+
 /// The columns a station in several workspaces came with: which workspace a session's chat
-/// is in (sessions.ws) and whose archive policy a row is (archive_policy.ws); NULL is the station's home workspace.
+/// is in (sessions.ws); NULL is the station's home workspace.
 export function addWorkspaceColumns(db: DatabaseSync): void {
   if (!has(db, "sessions", "ws")) db.exec("ALTER TABLE sessions ADD COLUMN ws TEXT");
   // A chat handed here from another station (replica/handover.ts): the station it came from (none: it began here, or
   // came back to where it began) and the one it began on (none: here).
   if (!has(db, "sessions", "came_from")) db.exec("ALTER TABLE sessions ADD COLUMN came_from TEXT");
   if (!has(db, "sessions", "began_on")) db.exec("ALTER TABLE sessions ADD COLUMN began_on TEXT");
-  if (!has(db, "archive_policy", "ws")) db.exec("ALTER TABLE archive_policy ADD COLUMN ws TEXT");
   // The sessions counted by connect and workspace (store.ts SESSION_COUNTS, in every overview): from the index alone.
   db.exec("CREATE INDEX IF NOT EXISTS sessions_by_connect ON sessions (connect, ws)");
   // Which workspace each session is in, by its key (read/store.ts SEEN_OF, in each usage read): from the index alone,
@@ -1784,9 +1997,15 @@ export function addWorkspaceColumns(db: DatabaseSync): void {
   db.exec("CREATE INDEX IF NOT EXISTS sessions_ws ON sessions (key, ws)");
   // A workspace's sessions by key (store.ts sessionsOfWs: what a migration plans, move/), a page at a time. On an
   // expression the other reads of `ws` do not name, so that it changes none of their plans (a plain (ws, key) index
-  // took the join of legacy-decision-session-store.test.ts's sessions by key from its index).
+  // took the join of sessions by key from its index).
   db.exec("DROP INDEX IF EXISTS sessions_by_ws");
   db.exec("CREATE INDEX IF NOT EXISTS sessions_of_ws ON sessions (COALESCE(ws, ''), key)");
+  // Drop retired indexes only when present so clean stores do not take a write lock at open:
+  // - `sessions_by_creator` is strictly covered by `sessions_models (created_by, created_at, runtime, model)`.
+  // - `jobs_ended` is replaced by `job_workload_ended` and must never be built synchronously at open.
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name IN ('sessions_by_creator', 'jobs_ended') LIMIT 1").get() !== undefined) {
+    db.exec("DROP INDEX IF EXISTS sessions_by_creator; DROP INDEX IF EXISTS jobs_ended;");
+  }
 }
 
 /// Conversation anchor column (`sessions.conv`) and its lookup indexes.
@@ -1800,6 +2019,13 @@ export function addConvColumn(db: DatabaseSync): void {
 /// Chat classification columns (`threads.project`, `threads.project_locked`, `threads.tags`) and
 /// non-blocking project creation proposals (`entries.proposal`), plus partial indexes for bounded lookups.
 export function addProjectColumns(db: DatabaseSync): void {
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pins'").get() && !has(db, "pins", "folder")) db.exec("ALTER TABLE pins ADD COLUMN folder TEXT");
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_creators'").get() && !has(db, "session_creators", "initial_folder")) db.exec("ALTER TABLE session_creators ADD COLUMN initial_folder TEXT");
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_emails'").get()) {
+    for (const column of ["cred_iat INTEGER NOT NULL DEFAULT 0", "settled INTEGER NOT NULL DEFAULT 0", "shown TEXT NOT NULL DEFAULT ''"]) {
+      if (!has(db, "account_emails", column.slice(0, column.indexOf(" ")))) db.exec(`ALTER TABLE account_emails ADD COLUMN ${column}`);
+    }
+  }
   const hasPresetProjectsTbl = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'preset_projects'").get() !== undefined;
   if (hasPresetProjectsTbl && !has(db, "preset_projects", "meta")) db.exec("ALTER TABLE preset_projects ADD COLUMN meta TEXT");
   const hasRenameEventsTbl = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_rename_events'").get() !== undefined;
@@ -1808,8 +2034,11 @@ export function addProjectColumns(db: DatabaseSync): void {
   if (hasRenameEventsTbl && !has(db, "project_rename_events", "remote_updated")) db.exec("ALTER TABLE project_rename_events ADD COLUMN remote_updated INTEGER NOT NULL DEFAULT 0");
   if (hasRenameEventsTbl) db.exec("CREATE INDEX IF NOT EXISTS project_rename_events_ws_at ON project_rename_events (workspace, renamed_at)");
   if (!has(db, "threads", "project")) db.exec("ALTER TABLE threads ADD COLUMN project TEXT");
+  if (!has(db, "threads", "auto_project")) db.exec("ALTER TABLE threads ADD COLUMN auto_project INTEGER NOT NULL DEFAULT 1");
   if (!has(db, "threads", "project_locked")) db.exec("ALTER TABLE threads ADD COLUMN project_locked INTEGER NOT NULL DEFAULT 0");
   if (!has(db, "threads", "tags")) db.exec("ALTER TABLE threads ADD COLUMN tags TEXT");
+  // (how often its project was written: one more each write, so a device tells a newer word on it from an older one)
+  if (!has(db, "threads", "project_rev")) db.exec("ALTER TABLE threads ADD COLUMN project_rev INTEGER NOT NULL DEFAULT 0");
   if (!has(db, "entries", "proposal")) db.exec("ALTER TABLE entries ADD COLUMN proposal TEXT");
   if (!has(db, "entries", "from_bot")) {
     db.exec("ALTER TABLE entries ADD COLUMN from_bot INTEGER");
@@ -2085,6 +2314,12 @@ export function addProjectColumns(db: DatabaseSync): void {
       throw e;
     }
   }
+}
+
+/// Forward-only `vault_owners` JSON array column on `handed_over` so revoking source `vault_grants` on move commit
+/// keeps the moved chat's vault dependencies visible to `back` / `chat_needs` until the chat returns.
+export function addHandedOverVaultOwners(db: DatabaseSync): void {
+  if (!has(db, "handed_over", "vault_owners")) db.exec("ALTER TABLE handed_over ADD COLUMN vault_owners TEXT");
 }
 
 /// Forward-only metadata columns for `deferred_files` (platform thumbnail/poster URLs, intrinsic dimensions, and

@@ -1,0 +1,940 @@
+// Durable Monoid Hub mailbox deduplication, deterministic rejection receipts,
+// unresolved transient-failure tracking, and monotonic cursor storage.
+//
+// Invariants:
+// - Deduplication scope is `(hub_id, station_id, workspace_id, is_named, dedup_id)`.
+//   Named messages (`msg_id != ""`) use `(1, msg_id)` with NO 1024-entry eviction cap.
+//   Empty `msg_id` messages (`msg_id == ""`) use `(0, seq.to_string())`, so two
+//   different messages with empty `msg_id` never collapse into one another.
+// - Business writes and receipt insertion commit atomically in the SAME SQLite
+//   transaction via `hub_inbox_apply_tx` (using `sql_db::Db::tx` / `with_write_tx`,
+//   zero raw transaction SQL here).
+// - Deterministic refusals persist an `'rejected'` receipt and remove any pending
+//   entry so cumulative ACK may advance past them.
+// - Transient failures persist only in `hub_inbox_pending` (no receipt row) so
+//   cumulative ACK never skips past an unresolved earlier sequence across
+//   disconnects or restarts.
+// - Tables are created lazily via `hub_inbox_ensure` (no `SCHEMA_VERSION` bump,
+//   no hot-handover write lock during `open_schema_db`).
+
+import "base_codec"
+import "sql_db"
+
+pub let HUB_INBOX_RECEIPTS_DDL : String = "CREATE TABLE IF NOT EXISTS hub_inbox_receipts (" +
+"  hub_id TEXT NOT NULL," +
+"  station_id TEXT NOT NULL," +
+"  workspace_id TEXT NOT NULL," +
+"  is_named INTEGER NOT NULL," +
+"  dedup_id TEXT NOT NULL," +
+"  seq INTEGER NOT NULL," +
+"  outcome TEXT NOT NULL CHECK (outcome IN ('applied', 'rejected'))," +
+"  detail TEXT NOT NULL DEFAULT ''," +
+"  at INTEGER NOT NULL," +
+"  PRIMARY KEY (hub_id, station_id, workspace_id, is_named, dedup_id)" +
+") WITHOUT ROWID;"
+
+pub let HUB_INBOX_PENDING_DDL : String = "CREATE TABLE IF NOT EXISTS hub_inbox_pending (" +
+"  hub_id TEXT NOT NULL," +
+"  station_id TEXT NOT NULL," +
+"  workspace_id TEXT NOT NULL," +
+"  seq INTEGER NOT NULL," +
+"  msg_id TEXT NOT NULL DEFAULT ''," +
+"  reason TEXT NOT NULL DEFAULT ''," +
+"  attempts INTEGER NOT NULL DEFAULT 1," +
+"  updated_at INTEGER NOT NULL," +
+"  handler_failures INTEGER NOT NULL DEFAULT 0," +
+"  first_failed_at INTEGER NOT NULL DEFAULT 0," +
+"  PRIMARY KEY (hub_id, station_id, workspace_id, seq)" +
+") WITHOUT ROWID;"
+
+pub let HUB_INBOX_CURSOR_DDL : String = "CREATE TABLE IF NOT EXISTS hub_inbox_cursor (" +
+"  hub_id TEXT NOT NULL," +
+"  station_id TEXT NOT NULL," +
+"  epoch INTEGER NOT NULL DEFAULT 0," +
+"  last_inbox_seq INTEGER NOT NULL DEFAULT 0," +
+"  updated_at INTEGER NOT NULL DEFAULT 0," +
+"  PRIMARY KEY (hub_id, station_id)" +
+") WITHOUT ROWID;"
+
+pub let HUB_RELAY_DEDUP_DDL : String = "CREATE TABLE IF NOT EXISTS hub_relay_dedup (" +
+"  source_peer TEXT NOT NULL," +
+"  workspace_id TEXT NOT NULL," +
+"  method TEXT NOT NULL," +
+"  target TEXT NOT NULL DEFAULT ''," +
+"  relay_key TEXT NOT NULL," +
+"  at INTEGER NOT NULL," +
+"  PRIMARY KEY (source_peer, workspace_id, method, target, relay_key)" +
+") WITHOUT ROWID;"
+
+pub let HUB_INBOX_ACTIONS_DDL : String = "CREATE TABLE IF NOT EXISTS hub_inbox_actions (" +
+"  hub_id TEXT NOT NULL," +
+"  station_id TEXT NOT NULL," +
+"  workspace_id TEXT NOT NULL," +
+"  is_named INTEGER NOT NULL," +
+"  dedup_id TEXT NOT NULL," +
+"  seq_idx INTEGER NOT NULL DEFAULT 0," +
+"  action TEXT NOT NULL," +
+"  session_key TEXT NOT NULL," +
+"  about_thread INTEGER NOT NULL," +
+"  about_n INTEGER NOT NULL," +
+"  target_id TEXT NOT NULL DEFAULT ''," +
+"  status TEXT NOT NULL DEFAULT 'pending'," +
+"  result_turn_id TEXT NOT NULL DEFAULT ''," +
+"  fail_reason TEXT NOT NULL DEFAULT ''," +
+"  created_at INTEGER NOT NULL," +
+"  updated_at INTEGER NOT NULL," +
+"  PRIMARY KEY (hub_id, station_id, workspace_id, is_named, dedup_id, seq_idx)" +
+") WITHOUT ROWID;"
+
+pub let HUB_HANDOVER_PEERS_DDL : String = "CREATE TABLE IF NOT EXISTS hub_handover_peers (" +
+"  session_key TEXT NOT NULL," +
+"  peer_station TEXT NOT NULL," +
+"  at INTEGER NOT NULL," +
+"  PRIMARY KEY (session_key, peer_station)" +
+") WITHOUT ROWID;"
+
+pub let HUB_INBOX_RECEIPTS_SEQ_INDEX_DDL : String = "CREATE INDEX IF NOT EXISTS hub_inbox_receipts_seq ON hub_inbox_receipts(hub_id, station_id, workspace_id, seq);"
+
+pub let HUB_INBOX_DDL : String = HUB_INBOX_RECEIPTS_DDL + HUB_INBOX_PENDING_DDL + HUB_INBOX_CURSOR_DDL + HUB_RELAY_DEDUP_DDL + HUB_INBOX_ACTIONS_DDL + HUB_HANDOVER_PEERS_DDL + HUB_INBOX_RECEIPTS_SEQ_INDEX_DDL
+
+pub enum HubInboxOutcome {
+  Applied
+  Rejected
+}
+
+pub struct HubInboxScope {
+  pub hub_id : String
+  pub station_id : String
+  pub workspace_id : String
+  pub seq : Int64
+  pub msg_id : String
+}
+
+pub struct HubInboxReceipt {
+  pub seq : Int64
+  pub outcome : HubInboxOutcome
+  pub detail : String
+  pub at : Int64
+}
+
+pub enum HubInboxTxResult {
+  Applied
+  Duplicate(HubInboxReceipt)
+}
+
+/// Maps `(msg_id, seq)` to `(is_named, dedup_id)`.
+/// Named messages use `(1, msg_id)` so replays with a newer `seq` still match forever.
+/// Empty `msg_id` uses `(0, seq.to_string())` so distinct unnamed messages never fold.
+pub fn hub_inbox_dedup_key(msg_id : String, seq : Int64) -> (Int, String) {
+  if msg_id != "" {
+    (1, msg_id)
+  } else {
+    (0, seq.to_string())
+  }
+}
+
+pub fn hub_inbox_outcome_str(outcome : HubInboxOutcome) -> String {
+  match outcome {
+    HubInboxOutcome::Applied => "applied"
+    HubInboxOutcome::Rejected => "rejected"
+  }
+}
+
+fn hub_inbox_outcome_parse(raw : String) -> HubInboxOutcome {
+  if raw == "rejected" {
+    HubInboxOutcome::Rejected
+  } else {
+    HubInboxOutcome::Applied
+  }
+}
+
+fn hub_inbox_receipt_of_row(row : Map[String, base_codec::Json]) -> HubInboxReceipt {
+  HubInboxReceipt::{
+    seq: row_i64(row, "seq", 0L),
+    outcome: hub_inbox_outcome_parse(row_str(row, "outcome", "applied")),
+    detail: row_str(row, "detail", ""),
+    at: row_i64(row, "at", 0L),
+  }
+}
+
+/// Transport-authenticated cross-station relay deduplication key.
+/// Kept strictly separate from `hub_inbox_receipts` / `hub_inbox_pending` so a peer
+/// can never touch another station's Hub mailbox receipts or ACK barriers.
+pub struct HubRelayDedupKey {
+  pub source_peer : String
+  pub workspace_id : String
+  pub method : String
+  pub target : String
+  pub relay_key : String
+}
+
+/// Looks up a committed relay deduplication row for `key` in SQLite.
+pub fn hub_relay_lookup(db : sql_db::Db, key : HubRelayDedupKey) -> Result[Bool, sql_db::SqlError] {
+  let row = db.first(
+    "SELECT 1 FROM hub_relay_dedup WHERE source_peer = ?1 AND workspace_id = ?2 AND method = ?3 AND target = ?4 AND relay_key = ?5",
+    [
+      base_codec::json_str(key.source_peer),
+      base_codec::json_str(key.workspace_id),
+      base_codec::json_str(key.method),
+      base_codec::json_str(key.target),
+      base_codec::json_str(key.relay_key),
+    ],
+  )?
+  Ok(row.is_some())
+}
+
+/// Inserts a relay deduplication row within open write transaction `t`.
+/// Returns `true` if a new row was inserted, `false` if already present.
+pub fn hub_relay_put_tx(t : sql_db::Db, key : HubRelayDedupKey, at : Int64) -> Result[Bool, sql_db::SqlError] {
+  let res = t.run(
+    "INSERT OR IGNORE INTO hub_relay_dedup(source_peer, workspace_id, method, target, relay_key, at) " +
+    "VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+    [
+      base_codec::json_str(key.source_peer),
+      base_codec::json_str(key.workspace_id),
+      base_codec::json_str(key.method),
+      base_codec::json_str(key.target),
+      base_codec::json_str(key.relay_key),
+      sql_db::int64_to_json(at),
+    ],
+  )?
+  Ok(res > 0)
+}
+
+pub fn hub_inbox_put_action_tx(
+  t : sql_db::Db,
+  key : HubInboxScope,
+  action : String,
+  session_key : String,
+  about_thread : Int64,
+  about_n : Int64,
+  at : Int64,
+  seq_idx~ : Int = 0,
+  target_id~ : String = "",
+) -> Result[Bool, sql_db::SqlError] {
+  let (is_named, dedup_id) = hub_inbox_dedup_key(key.msg_id, key.seq)
+  let res = t.run(
+    "INSERT OR IGNORE INTO hub_inbox_actions(hub_id, station_id, workspace_id, is_named, dedup_id, seq_idx, action, session_key, about_thread, about_n, target_id, status, created_at, updated_at) " +
+    "VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'pending', ?12, ?12)",
+    [
+      base_codec::json_str(key.hub_id),
+      base_codec::json_str(key.station_id),
+      base_codec::json_str(key.workspace_id),
+      base_codec::json_int(is_named),
+      base_codec::json_str(dedup_id),
+      base_codec::json_int(seq_idx),
+      base_codec::json_str(action),
+      base_codec::json_str(session_key),
+      sql_db::int64_to_json(about_thread),
+      sql_db::int64_to_json(about_n),
+      base_codec::json_str(target_id),
+      sql_db::int64_to_json(at),
+    ],
+  )?
+  Ok(res > 0)
+}
+
+pub struct HubInboxAction {
+  pub key : HubInboxScope
+  pub seq_idx : Int
+  pub action : String
+  pub session_key : String
+  pub about_thread : Int64
+  pub about_n : Int64
+  pub target_id : String
+  pub status : String
+  pub result_turn_id : String
+  pub fail_reason : String
+  pub created_at : Int64
+}
+
+fn hub_inbox_action_of_row(r : Map[String, base_codec::Json]) -> HubInboxAction {
+  let is_named = row_i64(r, "is_named", 0L) != 0L
+  let dedup_id = row_str(r, "dedup_id", "")
+  let (seq, msg_id) = if is_named {
+    (0L, dedup_id)
+  } else {
+    (sql_db::parse_int64_strict(dedup_id).unwrap_or(0L), "")
+  }
+  HubInboxAction::{
+    key: HubInboxScope::{
+      hub_id: row_str(r, "hub_id", ""),
+      station_id: row_str(r, "station_id", ""),
+      workspace_id: row_str(r, "workspace_id", ""),
+      seq,
+      msg_id,
+    },
+    seq_idx: row_i64(r, "seq_idx", 0L).to_int(),
+    action: row_str(r, "action", ""),
+    session_key: row_str(r, "session_key", ""),
+    about_thread: row_i64(r, "about_thread", 0L),
+    about_n: row_i64(r, "about_n", 0L),
+    target_id: row_str(r, "target_id", ""),
+    status: row_str(r, "status", "pending"),
+    result_turn_id: row_str(r, "result_turn_id", ""),
+    fail_reason: row_str(r, "fail_reason", ""),
+    created_at: row_i64(r, "created_at", 0L),
+  }
+}
+
+pub fn hub_inbox_load_pending_actions(db : sql_db::Db) -> Result[Array[HubInboxAction], sql_db::SqlError] {
+  let rows = db.all(
+    "SELECT hub_id, station_id, workspace_id, is_named, dedup_id, seq_idx, action, session_key, about_thread, about_n, target_id, status, result_turn_id, fail_reason, created_at " +
+    "FROM hub_inbox_actions WHERE status IN ('pending', 'starting', 'cleanup') " +
+    "ORDER BY created_at ASC, hub_id ASC, station_id ASC, workspace_id ASC, is_named ASC, dedup_id ASC, seq_idx ASC",
+    [],
+  )?
+  let out : Array[HubInboxAction] = []
+  for r in rows {
+    out.push(hub_inbox_action_of_row(r))
+  }
+  Ok(out)
+}
+
+pub fn hub_inbox_get_action(
+  db : sql_db::Db,
+  key : HubInboxScope,
+  seq_idx~ : Int = 0,
+) -> Result[Option[HubInboxAction], sql_db::SqlError] {
+  let (is_named, dedup_id) = hub_inbox_dedup_key(key.msg_id, key.seq)
+  let row = db.first(
+    "SELECT hub_id, station_id, workspace_id, is_named, dedup_id, seq_idx, action, session_key, about_thread, about_n, target_id, status, result_turn_id, fail_reason, created_at " +
+    "FROM hub_inbox_actions " +
+    "WHERE hub_id = ?1 AND station_id = ?2 AND workspace_id = ?3 AND is_named = ?4 AND dedup_id = ?5 AND seq_idx = ?6",
+    [
+      base_codec::json_str(key.hub_id),
+      base_codec::json_str(key.station_id),
+      base_codec::json_str(key.workspace_id),
+      base_codec::json_int(is_named),
+      base_codec::json_str(dedup_id),
+      base_codec::json_int(seq_idx),
+    ],
+  )?
+  match row {
+    Some(r) => Ok(Some(hub_inbox_action_of_row(r)))
+    None => Ok(None)
+  }
+}
+
+pub fn hub_inbox_mark_action_status_tx(
+  t : sql_db::Db,
+  key : HubInboxScope,
+  status : String,
+  at : Int64,
+  seq_idx~ : Int = 0,
+) -> Result[Unit, sql_db::SqlError] {
+  let (is_named, dedup_id) = hub_inbox_dedup_key(key.msg_id, key.seq)
+  let _ = t.run(
+    "UPDATE hub_inbox_actions SET status = ?7, updated_at = ?8 " +
+    "WHERE hub_id = ?1 AND station_id = ?2 AND workspace_id = ?3 AND is_named = ?4 AND dedup_id = ?5 AND seq_idx = ?6",
+    [
+      base_codec::json_str(key.hub_id),
+      base_codec::json_str(key.station_id),
+      base_codec::json_str(key.workspace_id),
+      base_codec::json_int(is_named),
+      base_codec::json_str(dedup_id),
+      base_codec::json_int(seq_idx),
+      base_codec::json_str(status),
+      sql_db::int64_to_json(at),
+    ],
+  )?
+  Ok(())
+}
+
+pub fn hub_inbox_mark_action_status(
+  db : sql_db::Db,
+  key : HubInboxScope,
+  status : String,
+  at : Int64,
+  seq_idx~ : Int = 0,
+) -> Result[Unit, sql_db::SqlError] {
+  hub_inbox_mark_action_status_tx(db, key, status, at, seq_idx~)
+}
+
+pub fn hub_inbox_mark_action_starting(
+  db : sql_db::Db,
+  key : HubInboxScope,
+  result_turn_id : String,
+  at : Int64,
+  seq_idx~ : Int = 0,
+) -> Result[Unit, sql_db::SqlError] {
+  let (is_named, dedup_id) = hub_inbox_dedup_key(key.msg_id, key.seq)
+  let _ = db.run(
+    "UPDATE hub_inbox_actions SET status = 'starting', result_turn_id = ?7, fail_reason = '', updated_at = ?8 " +
+    "WHERE hub_id = ?1 AND station_id = ?2 AND workspace_id = ?3 AND is_named = ?4 AND dedup_id = ?5 AND seq_idx = ?6",
+    [
+      base_codec::json_str(key.hub_id),
+      base_codec::json_str(key.station_id),
+      base_codec::json_str(key.workspace_id),
+      base_codec::json_int(is_named),
+      base_codec::json_str(dedup_id),
+      base_codec::json_int(seq_idx),
+      base_codec::json_str(result_turn_id),
+      sql_db::int64_to_json(at),
+    ],
+  )?
+  Ok(())
+}
+
+pub fn hub_inbox_reset_action_pending_tx(
+  t : sql_db::Db,
+  key : HubInboxScope,
+  at : Int64,
+  seq_idx~ : Int = 0,
+) -> Result[Unit, sql_db::SqlError] {
+  let (is_named, dedup_id) = hub_inbox_dedup_key(key.msg_id, key.seq)
+  let _ = t.run(
+    "UPDATE hub_inbox_actions SET status = 'pending', result_turn_id = '', fail_reason = '', updated_at = ?7 " +
+    "WHERE hub_id = ?1 AND station_id = ?2 AND workspace_id = ?3 AND is_named = ?4 AND dedup_id = ?5 AND seq_idx = ?6",
+    [
+      base_codec::json_str(key.hub_id),
+      base_codec::json_str(key.station_id),
+      base_codec::json_str(key.workspace_id),
+      base_codec::json_int(is_named),
+      base_codec::json_str(dedup_id),
+      base_codec::json_int(seq_idx),
+      sql_db::int64_to_json(at),
+    ],
+  )?
+  Ok(())
+}
+
+pub fn hub_inbox_mark_action_cleanup(
+  db : sql_db::Db,
+  key : HubInboxScope,
+  result_turn_id : String,
+  fail_reason : String,
+  at : Int64,
+  seq_idx~ : Int = 0,
+) -> Result[Unit, sql_db::SqlError] {
+  let (is_named, dedup_id) = hub_inbox_dedup_key(key.msg_id, key.seq)
+  let _ = db.run(
+    "UPDATE hub_inbox_actions SET status = 'cleanup', result_turn_id = ?7, fail_reason = ?8, updated_at = ?9 " +
+    "WHERE hub_id = ?1 AND station_id = ?2 AND workspace_id = ?3 AND is_named = ?4 AND dedup_id = ?5 AND seq_idx = ?6",
+    [
+      base_codec::json_str(key.hub_id),
+      base_codec::json_str(key.station_id),
+      base_codec::json_str(key.workspace_id),
+      base_codec::json_int(is_named),
+      base_codec::json_str(dedup_id),
+      base_codec::json_int(seq_idx),
+      base_codec::json_str(result_turn_id),
+      base_codec::json_str(fail_reason),
+      sql_db::int64_to_json(at),
+    ],
+  )?
+  Ok(())
+}
+
+pub fn hub_inbox_mark_action_done(
+  db : sql_db::Db,
+  key : HubInboxScope,
+  at : Int64,
+  seq_idx~ : Int = 0,
+) -> Result[Unit, sql_db::SqlError] {
+  hub_inbox_mark_action_status(db, key, "done", at, seq_idx~)
+}
+
+pub fn hub_inbox_clear_pending_tx(t : sql_db::Db, key : HubInboxScope) -> Result[Array[Int64], sql_db::SqlError] {
+  let seqs : Array[Int64] = []
+  if key.msg_id != "" {
+    let params = [
+      base_codec::json_str(key.hub_id),
+      base_codec::json_str(key.station_id),
+      base_codec::json_str(key.workspace_id),
+      sql_db::int64_to_json(key.seq),
+      base_codec::json_str(key.msg_id),
+    ]
+    let rows = t.all(
+      "SELECT DISTINCT seq FROM hub_inbox_pending WHERE hub_id = ?1 AND station_id = ?2 AND workspace_id = ?3 AND (seq = ?4 OR msg_id = ?5)",
+      params,
+    )?
+    for r in rows {
+      let s = row_i64(r, "seq", 0L)
+      if s > 0L { seqs.push(s) }
+    }
+    let _ = t.run(
+      "DELETE FROM hub_inbox_pending WHERE hub_id = ?1 AND station_id = ?2 AND workspace_id = ?3 AND (seq = ?4 OR msg_id = ?5)",
+      params,
+    )?
+  } else {
+    let params = [
+      base_codec::json_str(key.hub_id),
+      base_codec::json_str(key.station_id),
+      base_codec::json_str(key.workspace_id),
+      sql_db::int64_to_json(key.seq),
+    ]
+    let rows = t.all(
+      "SELECT DISTINCT seq FROM hub_inbox_pending WHERE hub_id = ?1 AND station_id = ?2 AND workspace_id = ?3 AND seq = ?4",
+      params,
+    )?
+    for r in rows {
+      let s = row_i64(r, "seq", 0L)
+      if s > 0L { seqs.push(s) }
+    }
+    let _ = t.run(
+      "DELETE FROM hub_inbox_pending WHERE hub_id = ?1 AND station_id = ?2 AND workspace_id = ?3 AND seq = ?4",
+      params,
+    )?
+  }
+  Ok(seqs)
+}
+
+/// Lists all unresolved pending sequence numbers for `(hub_id, station_id)` inside an open handle/tx.
+pub fn hub_inbox_pending_seqs_tx(
+  t : sql_db::Db,
+  hub_id : String,
+  station_id : String,
+) -> Result[Array[Int64], sql_db::SqlError] {
+  let rows = t.all(
+    "SELECT DISTINCT seq FROM hub_inbox_pending WHERE hub_id = ?1 AND station_id = ?2 ORDER BY seq ASC",
+    [base_codec::json_str(hub_id), base_codec::json_str(station_id)],
+  )?
+  let out : Array[Int64] = []
+  for i in 0..<rows.length() {
+    let seq = row_i64(rows[i], "seq", 0L)
+    if seq > 0L {
+      out.push(seq)
+    }
+  }
+  Ok(out)
+}
+
+/// Clears pending rows matching `key` (by `seq` or named `msg_id`) ONLY if a committed receipt
+/// matching `key` already exists in SQLite within the same transaction, returning ONLY the
+/// sequence numbers actually deleted because they matched the committed receipt (proof-carrying).
+pub fn hub_inbox_resolve_pending_seqs_from_receipt(
+  db : sql_db::Db,
+  key : HubInboxScope,
+) -> Result[Array[Int64], sql_db::SqlError] {
+  with_write_tx(db, "hub_inbox_resolve_pending", fn(t : sql_db::Db) -> Result[Array[Int64], sql_db::SqlError] {
+    match hub_inbox_lookup(t, key)? {
+      Some(_) => hub_inbox_clear_pending_tx(t, key)
+      None => Ok([])
+    }
+  })
+}
+
+/// Clears a pending row for `key.seq` ONLY if a committed receipt matching `key`
+/// already exists in SQLite within the same transaction.
+pub fn hub_inbox_resolve_pending_from_receipt(
+  db : sql_db::Db,
+  key : HubInboxScope,
+) -> Result[Bool, sql_db::SqlError] {
+  with_write_tx(db, "hub_inbox_resolve_pending", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    match hub_inbox_lookup(t, key)? {
+      Some(_) => {
+        let cleared = hub_inbox_clear_pending_tx(t, key)?
+        Ok(cleared.length() > 0)
+      }
+      None => Ok(false)
+    }
+  })
+}
+
+/// Ensures the durable Hub inbox tables exist on `db`. Idempotent.
+pub fn hub_inbox_ensure(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let has = db.has_schemas([
+    ("table", "hub_inbox_receipts"),
+    ("table", "hub_inbox_pending"),
+    ("table", "hub_inbox_cursor"),
+    ("table", "hub_relay_dedup"),
+    ("table", "hub_inbox_actions"),
+    ("table", "hub_handover_peers"),
+    ("index", "hub_inbox_receipts_seq"),
+  ])?
+  if !(has[0] && has[1] && has[2] && has[3] && has[4] && has[5] && has[6]) {
+    let _ = db.exec(HUB_INBOX_DDL)?
+  }
+  if has[1] && !has_column(db, "hub_inbox_pending", "first_failed_at")? { hub_inbox_pending_add_failures(db)? }
+  Ok(())
+}
+
+// A store made before a message's own failures were counted. (Looked at again in the write: another process may have
+// added them.)
+fn hub_inbox_pending_add_failures(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  with_write_tx(db, "hub_inbox_pending_failures", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for column in ["handler_failures", "first_failed_at"] {
+      if !has_column(t, "hub_inbox_pending", column)? {
+        let _ = t.exec("ALTER TABLE hub_inbox_pending ADD COLUMN " + column + " INTEGER NOT NULL DEFAULT 0")?
+      }
+    }
+    Ok(())
+  })
+}
+
+fn hub_inbox_has_table(db : sql_db::Db, name : String) -> Result[Bool, sql_db::SqlError] {
+  db.has_schema("table", name)
+}
+
+/// Ensures the durable handover peer provenance table exists on `db`. Idempotent.
+pub fn hub_handover_peers_ensure(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if db.has_schema("table", "hub_handover_peers")? {
+    return Ok(())
+  }
+  let _ = db.exec(HUB_HANDOVER_PEERS_DDL)?
+  Ok(())
+}
+
+/// Records an authenticated handover sender station for `session_key` within open write tx `t`.
+pub fn hub_handover_record_peer_tx(
+  t : sql_db::Db,
+  session_key : String,
+  peer_station : String,
+  at : Int64,
+) -> Result[Unit, sql_db::SqlError] {
+  if session_key == "" || peer_station == "" { return Ok(()) }
+  let _ = t.run(
+    "INSERT INTO hub_handover_peers(session_key, peer_station, at) VALUES(?1, ?2, ?3) " +
+    "ON CONFLICT(session_key, peer_station) DO UPDATE SET at = excluded.at",
+    [
+      base_codec::json_str(session_key),
+      base_codec::json_str(peer_station),
+      sql_db::int64_to_json(at),
+    ],
+  )?
+  Ok(())
+}
+
+/// Returns whether `peer_station` is authorized as a prior authenticated handover sender for `session_key`.
+/// Checks live `came_from` / `began_on` first, then `hub_handover_peers` (preserving provenance across A->B->A).
+pub fn hub_handover_peer_authorized(
+  db : sql_db::Db,
+  session_key : String,
+  peer_station : String,
+  came_from : String,
+  began_on : String,
+) -> Result[Bool, sql_db::SqlError] {
+  if peer_station == "" { return Ok(false) }
+  if came_from == peer_station || began_on == peer_station { return Ok(true) }
+  if !hub_inbox_has_table(db, "hub_handover_peers")? { return Ok(false) }
+  let row = db.first(
+    "SELECT 1 FROM hub_handover_peers WHERE session_key = ?1 AND peer_station = ?2 LIMIT 1",
+    [base_codec::json_str(session_key), base_codec::json_str(peer_station)],
+  )?
+  Ok(row.is_some())
+}
+
+/// Looks up a committed receipt for `key` in SQLite.
+pub fn hub_inbox_lookup(db : sql_db::Db, key : HubInboxScope) -> Result[Option[HubInboxReceipt], sql_db::SqlError] {
+  let (is_named, dedup_id) = hub_inbox_dedup_key(key.msg_id, key.seq)
+  let row = db.first(
+    "SELECT seq, outcome, detail, at FROM hub_inbox_receipts " +
+    "WHERE hub_id = ?1 AND station_id = ?2 AND workspace_id = ?3 AND is_named = ?4 AND dedup_id = ?5",
+    [
+      base_codec::json_str(key.hub_id),
+      base_codec::json_str(key.station_id),
+      base_codec::json_str(key.workspace_id),
+      base_codec::json_int(is_named),
+      base_codec::json_str(dedup_id),
+    ],
+  )?
+  match row {
+    Some(r) => Ok(Some(hub_inbox_receipt_of_row(r)))
+    None => Ok(None)
+  }
+}
+
+/// Inserts a receipt row within an open write transaction `t`, clears all matching pending rows,
+/// and returns `(inserted, cleared_seqs)` (proof-carrying: ONLY the seqs matched & deleted).
+pub fn hub_inbox_put_receipt_resolved_tx(
+  t : sql_db::Db,
+  key : HubInboxScope,
+  outcome : HubInboxOutcome,
+  detail : String,
+  at : Int64,
+) -> Result[(Bool, Array[Int64]), sql_db::SqlError] {
+  let (is_named, dedup_id) = hub_inbox_dedup_key(key.msg_id, key.seq)
+  let res = t.run(
+    "INSERT OR IGNORE INTO hub_inbox_receipts(hub_id, station_id, workspace_id, is_named, dedup_id, seq, outcome, detail, at) " +
+    "VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+    [
+      base_codec::json_str(key.hub_id),
+      base_codec::json_str(key.station_id),
+      base_codec::json_str(key.workspace_id),
+      base_codec::json_int(is_named),
+      base_codec::json_str(dedup_id),
+      sql_db::int64_to_json(key.seq),
+      base_codec::json_str(hub_inbox_outcome_str(outcome)),
+      base_codec::json_str(detail),
+      sql_db::int64_to_json(at),
+    ],
+  )?
+  let cleared = hub_inbox_clear_pending_tx(t, key)?
+  Ok((res > 0, cleared))
+}
+
+/// Inserts a receipt row within an open write transaction `t` and clears any pending row for `key.seq`
+/// (and matching named `msg_id`). Returns `true` if a new receipt was inserted.
+pub fn hub_inbox_put_receipt_tx(
+  t : sql_db::Db,
+  key : HubInboxScope,
+  outcome : HubInboxOutcome,
+  detail : String,
+  at : Int64,
+) -> Result[Bool, sql_db::SqlError] {
+  let (inserted, _) = hub_inbox_put_receipt_resolved_tx(t, key, outcome, detail, at)?
+  Ok(inserted)
+}
+
+/// Runs `apply(t)` and writes the `'applied'` receipt in ONE atomic SQLite transaction.
+/// If a receipt already exists for `key`, skips `apply` and returns `Duplicate(receipt)`.
+/// If `apply(t)` returns `Err`, the entire transaction rolls back (no business write, no receipt).
+pub fn hub_inbox_apply_tx(
+  db : sql_db::Db,
+  key : HubInboxScope,
+  at : Int64,
+  apply : (sql_db::Db) -> Result[Unit, sql_db::SqlError],
+) -> Result[HubInboxTxResult, sql_db::SqlError] {
+  with_write_tx(db, "hub_inbox_apply", fn(t : sql_db::Db) -> Result[HubInboxTxResult, sql_db::SqlError] {
+    match hub_inbox_lookup(t, key)? {
+      Some(existing) => {
+        let _ = hub_inbox_clear_pending_tx(t, key)?
+        Ok(HubInboxTxResult::Duplicate(existing))
+      }
+      None => {
+        apply(t)?
+        let inserted = hub_inbox_put_receipt_tx(t, key, HubInboxOutcome::Applied, "", at)?
+        if inserted {
+          Ok(HubInboxTxResult::Applied)
+        } else {
+          match hub_inbox_lookup(t, key)? {
+            Some(existing) => Ok(HubInboxTxResult::Duplicate(existing))
+            None => Err(sql_db::SqlError::{ code: 1, message: "hub_inbox_receipts insert ignored without existing row" })
+          }
+        }
+      }
+    }
+  })
+}
+
+/// Persists a deterministic refusal receipt, clears all matching pending rows, and returns `(result, cleared_seqs)`.
+pub fn hub_inbox_record_rejection_seqs(
+  db : sql_db::Db,
+  key : HubInboxScope,
+  detail : String,
+  at : Int64,
+) -> Result[(HubInboxTxResult, Array[Int64]), sql_db::SqlError] {
+  with_write_tx(db, "hub_inbox_reject", fn(t : sql_db::Db) -> Result[(HubInboxTxResult, Array[Int64]), sql_db::SqlError] {
+    match hub_inbox_lookup(t, key)? {
+      Some(existing) => {
+        let cleared = hub_inbox_clear_pending_tx(t, key)?
+        Ok((HubInboxTxResult::Duplicate(existing), cleared))
+      }
+      None => {
+        let (_, cleared) = hub_inbox_put_receipt_resolved_tx(t, key, HubInboxOutcome::Rejected, detail, at)?
+        Ok((HubInboxTxResult::Applied, cleared))
+      }
+    }
+  })
+}
+
+pub let HUB_INBOX_PRUNE_STALE_PENDING_SQL : String =
+"DELETE FROM hub_inbox_pending WHERE hub_id = ?1 AND station_id = ?2 AND (" +
+"  seq <= COALESCE((SELECT last_inbox_seq FROM hub_inbox_cursor WHERE hub_id = ?1 AND station_id = ?2), 0)" +
+"  OR (hub_inbox_pending.seq > 0 AND EXISTS (" +
+"    SELECT 1 FROM hub_inbox_receipts r " +
+"    WHERE r.hub_id = hub_inbox_pending.hub_id " +
+"      AND r.station_id = hub_inbox_pending.station_id " +
+"      AND r.workspace_id = hub_inbox_pending.workspace_id " +
+"      AND r.seq = hub_inbox_pending.seq" +
+"  ))" +
+"  OR (hub_inbox_pending.msg_id != '' AND EXISTS (" +
+"    SELECT 1 FROM hub_inbox_receipts r " +
+"    WHERE r.hub_id = hub_inbox_pending.hub_id " +
+"      AND r.station_id = hub_inbox_pending.station_id " +
+"      AND r.workspace_id = hub_inbox_pending.workspace_id " +
+"      AND r.is_named = 1 " +
+"      AND r.dedup_id = hub_inbox_pending.msg_id" +
+"  ))" +
+")"
+
+/// Deletes orphan `hub_inbox_pending` rows for `(hub_id, station_id)` that are already at/below
+/// the durable cursor or already have a matching committed receipt in `hub_inbox_receipts`.
+pub fn hub_inbox_prune_stale_pending(
+  db : sql_db::Db,
+  hub_id : String,
+  station_id : String,
+) -> Result[Int, sql_db::SqlError] {
+  let has_pending = db.first(
+    "SELECT 1 FROM hub_inbox_pending WHERE hub_id = ?1 AND station_id = ?2 LIMIT 1",
+    [base_codec::json_str(hub_id), base_codec::json_str(station_id)],
+  )?
+  if has_pending.is_none() {
+    return Ok(0)
+  }
+  with_write_tx(db, "hub_inbox_prune_pending", fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+    let deleted = t.run(
+      HUB_INBOX_PRUNE_STALE_PENDING_SQL,
+      [base_codec::json_str(hub_id), base_codec::json_str(station_id)],
+    )?
+    Ok(deleted)
+  })
+}
+
+/// Loads all unresolved pending sequence numbers for `(hub_id, station_id)`.
+pub fn hub_inbox_load_pending_seqs(
+  db : sql_db::Db,
+  hub_id : String,
+  station_id : String,
+) -> Result[Array[Int64], sql_db::SqlError] {
+  hub_inbox_pending_seqs_tx(db, hub_id, station_id)
+}
+
+/// Atomically records an unresolved transient failure for `key.seq` ONLY if `key.seq`
+/// is strictly past the durable cursor and has no matching committed receipt yet.
+/// Prevents orphan `hub_inbox_pending` rows when flushing `unpersisted_blocked` on reconnect.
+/// Returns `Ok(true)` if a pending row was written, `Ok(false)` if already acked or receipted.
+pub fn hub_inbox_record_transient_if_unreceipted(
+  db : sql_db::Db,
+  key : HubInboxScope,
+  reason : String,
+  at : Int64,
+) -> Result[Bool, sql_db::SqlError] {
+  with_write_tx(db, "hub_inbox_transient_guard", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    let cursor_row = t.first(
+      "SELECT last_inbox_seq FROM hub_inbox_cursor WHERE hub_id = ?1 AND station_id = ?2",
+      [base_codec::json_str(key.hub_id), base_codec::json_str(key.station_id)],
+    )?
+    let last_seq = match cursor_row {
+      Some(r) => row_i64(r, "last_inbox_seq", 0L)
+      None => 0L
+    }
+    if key.seq <= last_seq {
+      return Ok(false)
+    }
+    if hub_inbox_lookup(t, key)?.is_some() {
+      return Ok(false)
+    }
+    let _ = t.run(
+      "INSERT INTO hub_inbox_pending(hub_id, station_id, workspace_id, seq, msg_id, reason, attempts, updated_at) " +
+      "VALUES(?1, ?2, ?3, ?4, ?5, ?6, 1, ?7) " +
+      "ON CONFLICT(hub_id, station_id, workspace_id, seq) DO UPDATE SET " +
+      "msg_id = excluded.msg_id, reason = excluded.reason, attempts = hub_inbox_pending.attempts + 1, updated_at = excluded.updated_at",
+      [
+        base_codec::json_str(key.hub_id),
+        base_codec::json_str(key.station_id),
+        base_codec::json_str(key.workspace_id),
+        sql_db::int64_to_json(key.seq),
+        base_codec::json_str(key.msg_id),
+        base_codec::json_str(reason),
+        sql_db::int64_to_json(at),
+      ],
+    )?
+    Ok(true)
+  })
+}
+
+/// Notes one failure at `at` (ms) of the pending message of `key` where it was handled: how often it failed there, and
+/// when first. `attempts` counts more (each delivery, each time there was no room). `(0, at)` with none pending.
+pub fn hub_inbox_note_handler_failure(db : sql_db::Db, key : HubInboxScope, at : Int64) -> Result[(Int64, Int64), sql_db::SqlError] {
+  let whole = [
+    base_codec::json_str(key.hub_id),
+    base_codec::json_str(key.station_id),
+    base_codec::json_str(key.workspace_id),
+    sql_db::int64_to_json(key.seq),
+  ]
+  with_write_tx(db, "hub_inbox_handler_failure", fn(t : sql_db::Db) -> Result[(Int64, Int64), sql_db::SqlError] {
+    let _ = t.run(
+      "UPDATE hub_inbox_pending SET handler_failures = handler_failures + 1, " +
+      "first_failed_at = CASE WHEN first_failed_at = 0 THEN ?5 ELSE first_failed_at END " +
+      "WHERE hub_id = ?1 AND station_id = ?2 AND workspace_id = ?3 AND seq = ?4",
+      [whole[0], whole[1], whole[2], whole[3], sql_db::int64_to_json(at)],
+    )?
+    let row = t.first(
+      "SELECT handler_failures, first_failed_at FROM hub_inbox_pending WHERE hub_id = ?1 AND station_id = ?2 AND workspace_id = ?3 AND seq = ?4",
+      whole,
+    )?
+    Ok(match row {
+      Some(r) => (row_i64(r, "handler_failures", 0L), row_i64(r, "first_failed_at", at))
+      None => (0L, at)
+    })
+  })
+}
+
+/// Loads all unresolved pending `(seq, workspace_id, msg_id)` entries for `(hub_id, station_id)`.
+pub fn hub_inbox_load_pending_ws_entries(
+  db : sql_db::Db,
+  hub_id : String,
+  station_id : String,
+) -> Result[Array[(Int64, String, String)], sql_db::SqlError] {
+  let rows = db.all(
+    "SELECT seq, workspace_id, msg_id FROM hub_inbox_pending WHERE hub_id = ?1 AND station_id = ?2 ORDER BY seq ASC",
+    [base_codec::json_str(hub_id), base_codec::json_str(station_id)],
+  )?
+  let out : Array[(Int64, String, String)] = []
+  for i in 0..<rows.length() {
+    let seq = row_i64(rows[i], "seq", 0L)
+    if seq > 0L {
+      out.push((seq, row_str(rows[i], "workspace_id", ""), row_str(rows[i], "msg_id", "")))
+    }
+  }
+  Ok(out)
+}
+
+/// Loads durable `(epoch, last_inbox_seq)` for `(hub_id, station_id)`.
+pub fn hub_inbox_cursor_load(
+  db : sql_db::Db,
+  hub_id : String,
+  station_id : String,
+) -> Result[(Int64, Int64), sql_db::SqlError] {
+  let row = db.first(
+    "SELECT epoch, last_inbox_seq FROM hub_inbox_cursor WHERE hub_id = ?1 AND station_id = ?2",
+    [base_codec::json_str(hub_id), base_codec::json_str(station_id)],
+  )?
+  match row {
+    Some(r) => Ok((row_i64(r, "epoch", 0L), row_i64(r, "last_inbox_seq", 0L)))
+    None => Ok((0L, 0L))
+  }
+}
+
+/// Monotonically advances durable `(epoch, last_inbox_seq)` ONLY if no unresolved row in
+/// `hub_inbox_pending` has `seq <= last_inbox_seq` for `(hub_id, station_id)`.
+/// Pending rows are cleared atomically inside the receipt transaction, never by cursor advance.
+pub fn hub_inbox_cursor_advance(
+  db : sql_db::Db,
+  hub_id : String,
+  station_id : String,
+  epoch : Int64,
+  last_inbox_seq : Int64,
+  at : Int64,
+) -> Result[Unit, sql_db::SqlError] {
+  with_write_tx(db, "hub_inbox_cursor", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let min_row = t.first(
+      "SELECT MIN(seq) AS min_seq FROM hub_inbox_pending WHERE hub_id = ?1 AND station_id = ?2",
+      [base_codec::json_str(hub_id), base_codec::json_str(station_id)],
+    )?
+    match min_row {
+      Some(r) => match r.get("min_seq") {
+        Some(Num(v, _)) => {
+          let min_seq = v.to_int64()
+          if min_seq > 0L && last_inbox_seq >= min_seq {
+            return Err(sql_db::SqlError::{
+              code: 1,
+              message: "cannot advance hub inbox cursor to " + last_inbox_seq.to_string() +
+              " past unresolved pending seq " + min_seq.to_string(),
+            })
+          }
+        }
+        _ => ()
+      }
+      None => ()
+    }
+    let _ = t.run(
+      "INSERT INTO hub_inbox_cursor(hub_id, station_id, epoch, last_inbox_seq, updated_at) " +
+      "VALUES(?1, ?2, ?3, ?4, ?5) " +
+      "ON CONFLICT(hub_id, station_id) DO UPDATE SET " +
+      "epoch = CASE WHEN excluded.epoch > hub_inbox_cursor.epoch THEN excluded.epoch ELSE hub_inbox_cursor.epoch END, " +
+      "last_inbox_seq = CASE WHEN excluded.last_inbox_seq > hub_inbox_cursor.last_inbox_seq THEN excluded.last_inbox_seq ELSE hub_inbox_cursor.last_inbox_seq END, " +
+      "updated_at = excluded.updated_at",
+      [
+        base_codec::json_str(hub_id),
+        base_codec::json_str(station_id),
+        sql_db::int64_to_json(epoch),
+        sql_db::int64_to_json(last_inbox_seq),
+        sql_db::int64_to_json(at),
+      ],
+    )?
+    Ok(())
+  })
+}

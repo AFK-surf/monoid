@@ -306,7 +306,8 @@ fn bar_scroll_watch_node(b : view::View, ws : () -> Option[sfbase::Workspace]) -
     guard ui::view_tree() is Some(tree) else { return None }
     let mut best : Option[view::Scroll] = Option::None
     let mut best_most = 0.0
-    { let it = collections::ordered_map_iter_lazy(tree.lists_scrolled); while true { match (it.next)() { Some((_, s)) => {
+    for p in tree.lists_scrolled {
+      let s = p.1
       match s.shown_by() {
         Some(v) if v.alive() && tree.takes_keys(v.id()) => {
           let most = s.reach()
@@ -317,7 +318,7 @@ fn bar_scroll_watch_node(b : view::View, ws : () -> Option[sfbase::Workspace]) -
         }
         _ => ()
       }
-    }, None => break } } }
+    }
     match best {
       Some(s) => {
         let key = w.id + ":" + active
@@ -355,7 +356,7 @@ fn bar_scroll_watch_node(b : view::View, ws : () -> Option[sfbase::Workspace]) -
 ///|
 /// The bottom bar drawn in `g`, its glass's node (bar_glass_node: so what a press there goes to holds what it draws),
 /// shown on a place's top page with nothing over it; going down out of the way as it is hidden,
-/// taking nothing as it goes (View::show's `leave`). `ws`: the workspace in view.
+/// taking nothing as it goes, parked after its leave. `ws`: the workspace in view.
 fn bar_node(g : view::View, src : sfbase::Source, ws : () -> Option[sfbase::Workspace]) -> Unit {
   g.box(fn(b) {
     b.transitions_only().over(.Is(true), loc="src/sfapp/bar_node.pion@stillfail") |> ignore
@@ -363,16 +364,51 @@ fn bar_node(g : view::View, src : sfbase::Source, ws : () -> Option[sfbase::Work
     bar_scroll_watch_node(b, ws)
     // (what waits on what moves told as the bar is told anew: when all of it is at rest, BarModel::rest)
     b.reacts(fn() { bar_said.get() }, fn(_) { b.said_moving("bar", "the bar's springs", fn(_) { bar.rest() }) })
-    // (none before its width is known: it is first laid out where it goes, at once, bar_tell; its leave scoped to `b`)
+    // (none before its width is known: it is first laid out where it goes, at once, bar_tell)
     let bar_open = fn() {
       match bar_told_now.get() {
         Some(t) => t.width > 0.0 && (t.shown || bar_nav_gesturing())
         Option::None => false
       }
     }
-    let bar_shown = signals::signal(signals::untracked(bar_open), same=fn(a, b) { a == b })
-    b.reacts(bar_open, fn(on) { view::transition(within=b, fn() { bar_shown.set(on) }) }, at_start=false)
-    b.show(at_once=true, fn() { bar_shown.get() }, fn(holder) { bar_holder_node(holder, src, ws) }, leave=bar_hide_ms, loc="src/sfapp/bar_node.pion@stillfail")
+    let mounted = signals::signal(signals::untracked(bar_open), same=fn(a, b) { a == b })
+    let hide_at = signals::ref_new(-1.0)
+    let back_until = signals::ref_new(-1.0)
+    let cancel : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+    b.owns(fn() { (cancel.v)() }) |> ignore
+    b.reacts(bar_open, fn(on) {
+      let now = b.cause_at()
+      (cancel.v)()
+      cancel.v = fn() { }
+      if on {
+        // A return from a partial leave retraces the elapsed part of that leave.
+        back_until.v = if mounted.untracked() && hide_at.v >= 0.0 {
+          now + sf::dclamp(now - hide_at.v, 0.0, bar_hide_ms)
+        } else { -1.0 }
+        hide_at.v = -1.0
+        view::transition(within=b, fn() { mounted.set(true) })
+      } else {
+        hide_at.v = now - sf::dclamp(back_until.v - now, 0.0, bar_hide_ms)
+        let due = hide_at.v + bar_hide_ms
+        if ui::reduced_motion() || due <= now {
+          mounted.set(false)
+        } else {
+          cancel.v = b.at_moment(due, fn() {
+            hide_at.v = -1.0
+            mounted.set(false)
+          }, loc="src/sfapp/bar_node.pion@stillfail")
+        }
+      }
+    }, at_start=false)
+    b.each(fn() { if mounted.get() { [0] } else { [] } }, fn(k) { k }, fn(holder, _) {
+      holder.presses(.By(bar_open)) |> ignore
+      bar_holder_node(holder, src, ws)
+    }, at_once=true, keeps=fn() {
+      match bar_told_now.get() {
+        Some(t) if t.width > 0.0 => [0]
+        _ => []
+      }
+    }, loc="src/sfapp/bar_node.pion@stillfail")
   }, loc="src/sfapp/bar_node.pion@stillfail")
   |> ignore
 }
@@ -410,6 +446,18 @@ fn bar_fg_alpha(v : view::View) -> Double {
     sf::dclamp((eff - 0.75) / 0.25, 0.0, 1.0)
   } else {
     1.0
+  }
+}
+
+///|
+/// Liquid and frosted glass apply the morph opacity twice, once to the children and once
+/// through the foreground lens. Solid glass has no lens, so apply both factors here to
+/// keep tab captions and menu rows from showing through each other during the crossfade.
+fn bar_morph_alpha(v : view::View, shown : Double) -> Double {
+  if v.glass_solid() {
+    shown * shown
+  } else {
+    shown
   }
 }
 
@@ -1060,7 +1108,7 @@ fn bar_rows_node(holder : view::View) -> Unit {
           }), loc="src/sfapp/bar_node.pion@stillfail")
           .height(.By(fn() { Some(bar_laid_now().panel) }), loc="src/sfapp/bar_node.pion@stillfail")
           .offset(.By(fn() { (0.0, -row_top()) }), loc="src/sfapp/bar_node.pion@stillfail")
-          .alpha(.By(fn() { shown(rows) * bar_fg_alpha(rows) }), loc="src/sfapp/bar_node.pion@stillfail")
+          .alpha(.By(fn() { bar_morph_alpha(rows, shown(rows)) * bar_fg_alpha(rows) }), loc="src/sfapp/bar_node.pion@stillfail")
           .content_lens(.By(fn() {
             sf::bar_morph_lens(shown(rows), morph_blur)
           }), loc="src/sfapp/bar_node.pion@stillfail")
@@ -1084,7 +1132,7 @@ fn bar_rows_node(holder : view::View) -> Unit {
             let i = fn() { collections::arr_search(bar_laid_now().menu, key).unwrap_or(0) }
             let own = fn(n : view::View) { menu.row_at(i(), bar_moment(n, BarPart::Menu, bar_menu_until())) }
             row
-            .alpha(.By(fn() { own(row).1 }), loc="src/sfapp/bar_node.pion@stillfail")
+            .alpha(.By(fn() { bar_morph_alpha(row, own(row).1) }), loc="src/sfapp/bar_node.pion@stillfail")
             .content_lens(.By(fn() { sf::bar_morph_lens(own(row).1, morph_blur) }), loc="src/sfapp/bar_node.pion@stillfail")
             |> ignore
             bar_moved(row, BarPart::Menu, bar_menu_until, fn(t) { (0.0, menu.row_at(i(), t).0) })
@@ -1127,7 +1175,7 @@ struct BarPlaceMarks {
 /// under a page pushed over its place, what they read is let go of and the marks kept as last said, so the chats' list
 /// held for its trouble alone is not told each station's change while a chat scrolls (sfapp_realsize's
 /// scroll_scale_test). Read again as it shows, what the core said last of the chats' list (`lasting`) at once. Replays of
-/// traces from before read them all along (`MBUI_COVERED_PARK`).
+/// traces from before read them all along (`STILLFAIL_COVERED_PARK`).
 fn bar_place_marks_node(b : view::View, src : sfbase::Source, ws : () -> Option[sfbase::Workspace]) -> Unit {
   b.reacts(fn() {
     let shows = match bar_told_now.get() {
@@ -1180,14 +1228,15 @@ fn bar_dot_of(key : String) -> Int64 {
 
 ///|
 /// A place of the bar or the panel (place_at's) in `at`, its slot 44 high round its middle, as the library draws one
-/// (@sf.bar_place_node): lit as far as `lit_at` has it as each frame is drawn, its dot, read out by its name.
+/// (@sf.bar_place_node): lit as far as `lit_at` has it as each frame is drawn, its dot, read out by its name. Its icon
+/// acts once as a finger chooses it (BarModel's `chosen`), never as it is pressed again while it is the one shown.
 fn bar_face_node(at : view::View, key : String, part : BarPart, lit_at : (Double) -> Double, lit_until : () -> Double) -> Unit {
   sf::bar_place_node(at, sfbase::place_icon(key), if key == "stations" {
     Some(fn() { bar_place_marks.get().glance })
   } else {
     Option::None
   }, fn(n) { lit_at(bar_moment(n, part, lit_until())) }, // (its dot is drawn over the lens and the menu, not here: bar_dots_node)
-  fn() { 0L }, fn() { bar_said_of(key) }, label=fn() { place_label(key) }, loc="src/sfapp/bar_node.pion@stillfail")
+  fn() { 0L }, fn() { bar_said_of(key) }, label=fn() { place_label(key) }, plays=fn() { bar.chosen.get() == key }, loc="src/sfapp/bar_node.pion@stillfail")
 }
 
 ///|
@@ -1241,6 +1290,14 @@ fn bar_more_key() -> String {
 }
 
 ///|
+/// Whether the last slot's icon, drawn by `n`, is to act: its place was picked in the menu, and the glass has folded back
+/// so far that the tabs are seen again (an act under the menu would be over before anyone saw it).
+fn bar_more_plays(n : view::View) -> Bool {
+  let key = bar_more_key()
+  key != "" && bar.chosen.get() == key && bar_menu.tabs_shown_at(bar_moment(n, .Menu, bar_menu.morph_ends())) > 0.8
+}
+
+///|
 /// Laid-out left edge of slot `i` at resting notch position for capsule width `w`.
 fn bar_x_laid(w : Double, i : Int) -> Double {
   bar_part_said(.Notch) |> ignore
@@ -1273,10 +1330,10 @@ fn bar_face_mirror_node(at : view::View, key : String, lit : Bool) -> Unit {
   let color = fn() { bar_mirror_ink(lit) }
   at.lines_up(.Is(Some(.Middle)), loc="src/sfapp/bar_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfapp/bar_node.pion@stillfail").gap(.Is(2.0), loc="src/sfapp/bar_node.pion@stillfail") |> ignore
   if key == "stations" {
-    sf::station_glyph_node(at, fn() { bar_place_marks.get().glance }, 22.0, color, fn() { sf::theme().p.red }, loc="src/sfapp/bar_node.pion@stillfail")
+    sf::station_glyph_node(at, fn() { bar_place_marks.get().glance }, 22.0, color, fn() { sf::theme().p.red }, plays=fn() { bar.chosen.get() == key }, loc="src/sfapp/bar_node.pion@stillfail")
     |> ignore
   } else {
-    sf::icon_node(at, sfbase::place_icon(key), 22.0, .By(color), loc="src/sfapp/bar_node.pion@stillfail") |> ignore
+    sf::moving_icon_node(at, fn() { sfbase::place_icon(key) }, 22.0, color, fn() { bar.chosen.get() == key }, loc="src/sfapp/bar_node.pion@stillfail") |> ignore
   }
   at.box(words_as_said=true, fn(w) {
     w
@@ -1314,13 +1371,13 @@ fn bar_more_mirror_node(at : view::View, icon : () -> String, glance : () -> Opt
         p.width(.Is(Some(28.0)), loc="src/sfapp/bar_node.pion@stillfail").height(.Is(Some(28.0)), loc="src/sfapp/bar_node.pion@stillfail") |> ignore
         p.show(at_once=true, fn() { glance() is Option::None }, fn(i) {
           i.over(.Is(true), loc="src/sfapp/bar_node.pion@stillfail") |> ignore
-          sf::icon_node(i, "", 28.0, .By(color), name_now=icon, loc="src/sfapp/bar_node.pion@stillfail") |> ignore
+          sf::moving_icon_node(i, icon, 28.0, color, fn() { bar_more_plays(i) }, loc="src/sfapp/bar_node.pion@stillfail") |> ignore
         }, loc="src/sfapp/bar_node.pion@stillfail")
         p.show(at_once=true, fn() { glance() is Some(_) }, fn(g) {
           g.over(.Is(true), loc="src/sfapp/bar_node.pion@stillfail") |> ignore
           sf::station_glyph_node(g, fn() {
             glance().unwrap_or(sf::GlyphCounts::{ online: 0, dim: 0, failing: 0, working: 0, asleep: false, connecting: 0 })
-          }, 28.0, color, fn() { sf::theme().p.red }, loc="src/sfapp/bar_node.pion@stillfail")
+          }, 28.0, color, fn() { sf::theme().p.red }, plays=fn() { bar_more_plays(g) }, loc="src/sfapp/bar_node.pion@stillfail")
           |> ignore
         }, loc="src/sfapp/bar_node.pion@stillfail")
       }, loc="src/sfapp/bar_node.pion@stillfail")
@@ -1429,7 +1486,7 @@ fn bar_places_node(holder : view::View, w : () -> Double, row_top : () -> Double
         Option::None
       }
     }), loc="src/sfapp/bar_node.pion@stillfail")
-    .alpha(.By(fn() { shown() * bar_fg_alpha(row) }), loc="src/sfapp/bar_node.pion@stillfail")
+    .alpha(.By(fn() { bar_morph_alpha(row, shown()) * bar_fg_alpha(row) }), loc="src/sfapp/bar_node.pion@stillfail")
     .content_lens(.By(fn() { sf::bar_morph_lens(shown(), morph_blur) }), loc="src/sfapp/bar_node.pion@stillfail")
     |> ignore
     row.each(at_once=true, bar_fixed_items, fn(k) { k }, fn(p, key) {
@@ -1470,7 +1527,7 @@ fn bar_places_node(holder : view::View, w : () -> Double, row_top : () -> Double
             bar.open_menu(false, 0.0, t)
           }
           bar_retell(t)
-        }, chosen=fn(n) { bar.more_chosen.value_at(bar_moment(n, .More, bar.more_chosen.ends_at())) }, chosen_at=fn(t) { bar.more_chosen.value_at(t) }, chosen_move=fn(n, f) { bar_moved(n, .More, fn() { bar.more_chosen.ends_at() }, f) }, loc="src/sfapp/bar_node.pion@stillfail")
+        }, chosen=fn(n) { bar.more_chosen.value_at(bar_moment(n, .More, bar.more_chosen.ends_at())) }, chosen_at=fn(t) { bar.more_chosen.value_at(t) }, chosen_move=fn(n, f) { bar_moved(n, .More, fn() { bar.more_chosen.ends_at() }, f) }, plays=bar_more_plays, loc="src/sfapp/bar_node.pion@stillfail")
       })
       |> ignore
     }, loc="src/sfapp/bar_node.pion@stillfail")

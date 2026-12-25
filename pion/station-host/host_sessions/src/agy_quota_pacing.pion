@@ -1,0 +1,319 @@
+// station/src/accounts/index.ts: serialize local Antigravity usage reads and stagger provider polls.
+import "base_codec"
+import "host_mesh"
+import "sql_db"
+import "station_common"
+import "station_sys"
+
+fn crypto_rand_unit() -> Double {
+  match station_sys::random_bytes(4) {
+    Ok(b) if b.length() == 4 => {
+      let b0 = (b[0].to_int() & 255).to_int64()
+      let b1 = (b[1].to_int() & 255).to_int64()
+      let b2 = (b[2].to_int() & 255).to_int64()
+      let b3 = (b[3].to_int() & 255).to_int64()
+      let v = (b0 << 24L) | (b1 << 16L) | (b2 << 8L) | b3
+      v.to_double() / 4294967296.0
+    }
+    _ => 0.5
+  }
+}
+
+// CheckAny and CheckAnyByPerson share the local agy quota slot even when the
+// catalog succeeds. A worker can fall back to /usage on an empty catalog, so
+// concurrent catalog checks could otherwise start several CLI probes at once.
+struct AgyQuotaLane {
+  mut active : Option[ProfileJob]
+  urgent : station_common::FifoQueue[ProfileJob]
+  waiting : station_common::FifoQueue[ProfileJob]
+  due : Map[String,Int64]
+}
+
+fn AgyQuotaLane::new() -> AgyQuotaLane {
+  AgyQuotaLane::{active:None,urgent:station_common::FifoQueue::new(),waiting:station_common::FifoQueue::new(),due:Map::new()}
+}
+
+fn AgyQuotaLane::promote(self : AgyQuotaLane, id : String) -> Unit {
+  self.waiting.retain(fn(job : ProfileJob) -> Bool {
+    match job.work {
+      QuotaAny(jid,_,_,_) if jid == id => { self.urgent.push(job); false }
+      _ => true
+    }
+  })
+}
+
+let CLAUDE_QUOTA_EVERY_MS : Int64 = 2700000L
+let CLAUDE_QUOTA_JITTER_MS : Int64 = 900000L
+let CLAUDE_QUOTA_MIN_MS : Int64 = 1800000L
+let CLAUDE_QUOTA_BACKOFF_CAP_MS : Int64 = 21600000L
+let CLAUDE_QUOTA_RETRY_AFTER_MAX_MS : Int64 = 86400000L
+
+fn local_agy_subscription(p : base_codec::Json) -> Bool {
+  field(p,"runtime") == "agy" && field(prop(p,"access"),"kind") == "subscription" && !is_borrowed(p)
+}
+
+fn local_claude_subscription(p : base_codec::Json) -> Bool {
+  field(p,"runtime") == "claude" && field(prop(p,"access"),"kind") == "subscription" && !is_borrowed(p)
+}
+
+fn claude_next_due_with(now : Int64, unit : Double) -> Int64 {
+  now + CLAUDE_QUOTA_EVERY_MS + agy_sample(unit, 2L * CLAUDE_QUOTA_JITTER_MS + 1L) - CLAUDE_QUOTA_JITTER_MS
+}
+
+// Claude 429/5xx exponential backoff: 30m -> 60m -> 120m -> 240m -> 360m (6h cap), ±20% uniform jitter.
+fn claude_backoff_delay_ms(streak : Int, unit : Double) -> Int64 {
+  let step =
+  if streak <= 1 { 1800000L }
+  else if streak == 2 { 3600000L }
+  else if streak == 3 { 7200000L }
+  else if streak == 4 { 14400000L }
+  else { CLAUDE_QUOTA_BACKOFF_CAP_MS }
+  let spread = step / 5L
+  let jitter = agy_sample(unit, 2L * spread + 1L) - spread
+  let v = step + jitter
+  if v < 1L { 1L } else if v > CLAUDE_QUOTA_BACKOFF_CAP_MS { CLAUDE_QUOTA_BACKOFF_CAP_MS } else { v }
+}
+
+fn ProfileDoor::agy_work(self : ProfileDoor, work : ProfileWork) -> Bool {
+  let (id,text) = match work {
+    QuotaAny(id,text,_,_) => (id,text)
+    CheckAny(id,text,_,_,_,_,_) => (id,text)
+    CheckAnyByPerson(id,text,_,_,_,_,_) => (id,text)
+    _ => return false
+  }
+  if text == "" { return match profile_from_config(None,self.data,id) { Some(p) => local_agy_subscription(p); None => false } }
+  match base_codec::json_parse(text) { Ok(p) => local_agy_subscription(p); Err(_) => false }
+}
+
+fn ProfileDoor::submit_agy(self : ProfileDoor, work : ProfileWork, ask : Option[host_mesh::MemberAsk]) -> Bool {
+  let lane = self.tokens.agy
+  // Background jobs also need unique tokens. Refused carries only the token.
+  self.next += 1L
+  let token = self.next
+  match ask { Some(a) => self.asks.set(token,a); None => () }
+  let job = ProfileJob::{work:work,data:self.data,stop:self.stop,box:self.box,share:self.share,ask:token}
+  if lane.active.is_some() {
+    if ask.is_some() { lane.urgent.push(job) } else { lane.waiting.push(job) }
+    return true
+  }
+  if self.pool.submit(Profile(job)) { lane.active = Some(job); return true }
+  let _ = self.asks.remove(token)
+  false
+}
+
+fn agy_next_due_with(now : Int64, base : Int64, unit : Double) -> Int64 {
+  now + base + agy_sample(unit,90001L) - 45000L
+}
+
+fn agy_next_due(now : Int64, unit : Double) -> Int64 {
+  agy_next_due_with(now,QUOTA_EVERY_MS,unit)
+}
+
+fn ProfileDoor::fail_agy_job(self : ProfileDoor, db : sql_db::Db, job : ProfileJob, now : Int64, status : Int, words : String) -> Unit {
+  answer_refused(self.asker(job.ask),status,words)
+  for f in self.tokens.check_followers(job.ask) { answer_refused(Some(f),status,words) }
+  match job.work {
+    QuotaAny(id,_,ticket,_) => {
+      if self.tokens.quota_in_flight.get(id) == Some(ticket) {
+        let _ = self.tokens.quota_in_flight.remove(id)
+      }
+      // Changing the login clears the ticket before the queued job can settle its borrowers.
+      self.settle_lent_health_for(db,id,false,now)
+      for a in self.tokens.take_quota_waiters(ticket) { answer_refused(Some(a),status,words) }
+    }
+    CheckAnyByPerson(id,_,_,ticket,_,_,_) => { let _ = self.tokens.finish_check(id,ticket,now) }
+    CheckAny(id,_,_,ticket,_,_,_) => {
+      let _ = self.tokens.finish_check(id,ticket,now)
+      let br = self.tokens.borrowed
+      if br.local_recheck.get(id) == Some(ticket) {
+        let _ = br.local_recheck.remove(id)
+        br.lent_gate.recheck_unanswered.set(id,true)
+        self.settle_lent_health_for(db,id,true,now)
+      }
+    }
+    _ => ()
+  }
+}
+
+fn ProfileDoor::release_agy(self : ProfileDoor, db : sql_db::Db, token : Int64, now : Int64, refusal : Option[(Int,String)], read~ : Bool = false) -> Unit {
+  let lane = self.tokens.agy
+  let job = match lane.active { Some(j) if j.ask == token => j; _ => return }
+  lane.active = None
+  match refusal {
+    Some((status,words)) => self.fail_agy_job(db,job,now,status,words)
+    None => match job.work {
+      QuotaAny(id,_,ticket,_) => if self.tokens.quota_current(id,ticket) {
+        if self.quota_polling_paused(db,id) { let _ = lane.due.remove(id) }
+        else { lane.due.set(id,agy_next_due_with(now,self.tokens.quota_backoff_delay(id),crypto_rand_unit())) }
+      }
+      CheckAny(id,_,_,_,_,_,_) => if read {
+        if self.quota_polling_paused(db,id) { let _ = lane.due.remove(id) }
+        else { lane.due.set(id,agy_next_due_with(now,self.tokens.quota_backoff_delay(id),crypto_rand_unit())) }
+      }
+      CheckAnyByPerson(id,_,_,_,_,_,_) => if read {
+        if self.quota_polling_paused(db,id) { let _ = lane.due.remove(id) }
+        else { lane.due.set(id,agy_next_due_with(now,self.tokens.quota_backoff_delay(id),crypto_rand_unit())) }
+      }
+      _ => ()
+    }
+  }
+  while true {
+    let next = match lane.urgent.pop() { Some(j) => j; None => match lane.waiting.pop() { Some(j) => j; None => return } }
+    let stale = match next.work {
+      QuotaAny(id,_,ticket,_) => !self.tokens.quota_current(id,ticket)
+      _ => false
+    }
+    if stale {
+      self.fail_agy_job(db,next,now,409,failover_words_for(None,self.data).tr("station.profile.changedRecheck",[]))
+      continue
+    }
+    if self.pool.submit(Profile(next)) { lane.active = Some(next); return }
+    self.fail_agy_job(db,next,now,503,"the station is busy; try again shortly")
+  }
+}
+
+fn AgyQuotaLane::earliest(self : AgyQuotaLane, limit : Int64) -> Int64 {
+  let mut at = limit
+  for id in self.due.keys() { if self.due[id] < at { at = self.due[id] } }
+  at
+}
+
+// A sleeping station may wake with several expired slots. Spread them over a new
+// window together with new accounts. A single wake keeps its original deadline.
+fn TokenQuotas::plan_agy_round(self : TokenQuotas, ps : Array[base_codec::Json], now : Int64, regular : Bool, random : () -> Double, skip~ : (String) -> Bool = fn(_ : String) -> Bool { false }) -> Unit {
+  let due = self.agy.due
+  let enabled : Map[String,Bool] = Map::new()
+  for p in ps {
+    let id = field(p,"id")
+    if local_agy_subscription(p) && !(prop(p,"enabled") is Bool(false)) && !skip(id) { enabled.set(id,true) }
+  }
+  let gone : Array[String] = []
+  for id in due.keys() { if !enabled.contains(id) { gone.push(id) } }
+  for id in gone { let _ = due.remove(id) }
+  let batch : Array[String] = []
+  for id in enabled.keys() {
+    let ready = match due.get(id) { Some(at) => at <= now; None => regular && !self.quota_backed_off(id,now) }
+    if ready {
+      let _ = due.remove(id)
+      if !self.quota_in_flight.contains(id) { batch.push(id) }
+    }
+  }
+  if batch.length() == 1 { due.set(batch[0],now) }
+  else { agy_stagger(due,batch,now,random) }
+}
+
+fn agy_sample(unit : Double, limit : Int64) -> Int64 {
+  let value = (unit * limit.to_double()).to_int64()
+  if value >= limit { limit - 1L } else { value }
+}
+
+fn stagger_due_window(due : Map[String,Int64], ids : Array[String], now : Int64, window_ms : Int64, random : () -> Double) -> Unit {
+  let n = ids.length()
+  if n == 0 { return }
+  let slot = if n.to_int64() > window_ms { 1L } else { window_ms / n.to_int64() }
+  for i in 0..<n {
+    let j = i + agy_sample(random(),(n - i).to_int64()).to_int()
+    let id = ids[j]
+    ids[j] = ids[i]
+    ids[i] = id
+    let offset = if i == 0 { 0L } else { slot * i.to_int64() + agy_sample(random(),slot) }
+    due.set(id,now + offset)
+  }
+}
+
+fn agy_stagger(due : Map[String,Int64], ids : Array[String], now : Int64, random : () -> Double) -> Unit {
+  stagger_due_window(due,ids,now,QUOTA_EVERY_MS,random)
+}
+
+fn claude_stagger(due : Map[String,Int64], ids : Array[String], now : Int64, random : () -> Double) -> Unit {
+  stagger_due_window(due,ids,now,CLAUDE_QUOTA_EVERY_MS,random)
+}
+
+fn TokenQuotas::claude_earliest(self : TokenQuotas, limit : Int64) -> Int64 {
+  let mut at = limit
+  for id in self.claude_due.keys() { if self.claude_due[id] < at { at = self.claude_due[id] } }
+  at
+}
+
+// Passive `rate_limit_event` fallback polling window for local OAuth Claude subscriptions: 6h ± 1h ([5h, 7h]).
+let CLAUDE_PASSIVE_FALLBACK_EVERY_MS : Int64 = 21600000L
+let CLAUDE_PASSIVE_FALLBACK_JITTER_MS : Int64 = 3600000L
+let CLAUDE_PASSIVE_FALLBACK_MIN_MS : Int64 = 18000000L
+let CLAUDE_PASSIVE_WRITE_THROTTLE_MS : Int64 = 60000L
+
+fn TokenQuotas::defer_claude_passive_due(
+  self : TokenQuotas,
+  id : String,
+  now : Int64,
+  random~ : () -> Double = fn() -> Double { crypto_rand_unit() },
+) -> Unit {
+  let current_due = self.claude_due.get(id).unwrap_or(0L)
+  let backoff_until = match self.quota_backoff.get(id) { Some((_, retry_at)) => retry_at; None => 0L }
+  let effective = if current_due > backoff_until { current_due } else { backoff_until }
+  if effective >= now + CLAUDE_PASSIVE_FALLBACK_MIN_MS { return }
+  let span = 2L * CLAUDE_PASSIVE_FALLBACK_JITTER_MS
+  let unit = random()
+  let clamped = if unit < 0.0 { 0.0 } else if unit > 1.0 { 1.0 } else { unit }
+  let jitter = (clamped * span.to_double()).to_int64() - CLAUDE_PASSIVE_FALLBACK_JITTER_MS
+  let fallback = now + CLAUDE_PASSIVE_FALLBACK_EVERY_MS + jitter
+  self.claude_due.set(id, if effective > fallback { effective } else { fallback })
+}
+
+fn TokenQuotas::reschedule_claude_quota(self : TokenQuotas, id : String, now : Int64, paused : Bool, random~ : () -> Double = fn() -> Double { crypto_rand_unit() }) -> Unit {
+  if paused {
+    let _ = self.claude_due.remove(id)
+    return
+  }
+  match self.quota_backoff.get(id) {
+    Some((_, retry_at)) if retry_at > now => self.claude_due.set(id, retry_at)
+    _ => self.claude_due.set(id, claude_next_due_with(now, random()))
+  }
+}
+
+// Spread due/unscheduled local Claude OAuth subscriptions across a 45m window (Fisher-Yates + jitter),
+// mirroring `plan_agy_round` so startup, first-follow, and sleep wakes never fire all Claude accounts at once.
+// When `claude_due` has no entry yet (e.g. after restart), honor persisted SQLite `checkedAt` if still within
+// `CLAUDE_QUOTA_MIN_MS` instead of probing immediately.
+fn TokenQuotas::plan_claude_round(
+  self : TokenQuotas,
+  ps : Array[base_codec::Json],
+  now : Int64,
+  regular : Bool,
+  random : () -> Double,
+  skip~ : (String) -> Bool = fn(_ : String) -> Bool { false },
+  last_checked_at~ : (String) -> Int64 = fn(_ : String) -> Int64 { 0L },
+) -> Unit {
+  let due = self.claude_due
+  let enabled : Map[String,Bool] = Map::new()
+  for p in ps {
+    let id = field(p,"id")
+    if local_claude_subscription(p) && !(prop(p,"enabled") is Bool(false)) && !skip(id) { enabled.set(id,true) }
+  }
+  let gone : Array[String] = []
+  for id in due.keys() { if !enabled.contains(id) { gone.push(id) } }
+  for id in gone { let _ = due.remove(id) }
+  let batch : Array[String] = []
+  for id in enabled.keys() {
+    match due.get(id) {
+      Some(at) => {
+        if at <= now && !self.quota_backed_off(id, now) {
+          let _ = due.remove(id)
+          if !self.quota_in_flight.contains(id) { batch.push(id) }
+        }
+      }
+      None => {
+        if regular && !self.quota_backed_off(id, now) {
+          let last = last_checked_at(id)
+          let age = now - last
+          if last > 0L && age >= 0L && age < CLAUDE_QUOTA_MIN_MS {
+            due.set(id, claude_next_due_with(last, random()))
+          } else if !self.quota_in_flight.contains(id) {
+            batch.push(id)
+          }
+        }
+      }
+    }
+  }
+  if batch.length() == 1 { due.set(batch[0], now) }
+  else { claude_stagger(due, batch, now, random) }
+}

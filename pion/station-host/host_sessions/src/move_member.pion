@@ -8,25 +8,54 @@ import "sql_db"
 import "station_common"
 
 fn MovingOut::includes_session(self : MovingOut, key : String) -> Bool {
-  let m = self.chats.lock()
-  let mut found = false
-  for id in m.keys() {
-    match m.get(id) {
-      Some(c) if c.sessions.contains(key) => { found = true; break }
-      _ => ()
+  let found = self.chats.with_lock(fn(m) {
+    let mut found = false
+    for id in m.keys() {
+      match m.get(id) {
+        Some(c) if c.sessions.contains(key) => { found = true; break }
+        _ => ()
+      }
     }
-  }
-  self.chats.unlock()
+    found
+  })
   found
 }
 
-fn moving_here(owner : TurnOwner, key : String) -> Bool {
+// Whether `key` goes with the turn under way of `ws`: not one waiting for its turn, nor one already gone whose show is
+// still owed.
+fn MovingOut::in_turn(self : MovingOut, ws : String, key : String) -> Bool {
+  self.chats.with_lock(fn(m) {
+    for id in m.keys() {
+      match m.get(id) {
+        Some(c) if c.ws == ws && c.stage != "queued" && c.stage != "show" && c.sessions.contains(key) => return true
+        _ => ()
+      }
+    }
+    false
+  })
+}
+
+fn station_moving_here(owner : TurnOwner, key : String) -> Bool {
   match owner.moves { Some(h) => h.shown.includes_session(key); None => false }
+}
+
+fn moving_here(owner : TurnOwner, key : String) -> Bool {
+  if owner.failover.handoff_in_flight.contains(key) { return true }
+  station_moving_here(owner, key)
+}
+
+// Whether chat `key` is being handed here, its files put in its room before its row says so.
+fn coming_here(owner : TurnOwner, key : String) -> Bool {
+  is_coming_in(match owner.moves { Some(h) => Some(h.shown.coming); None => None }, key)
+}
+
+fn is_coming_in(coming : Option[Mutex[host_upkeep::HandInIndex]], key : String) -> Bool {
+  match coming { Some(m) => m.with_lock(fn(idx) { let on = idx.is_coming(key); on }); None => false }
 }
 
 fn session_action(method : String, action : String) -> Bool {
   match method {
-    "POST" => ["archive","stop","cancel-retry","reassign","warm","clear","evict","compact","retry","settings","title"].contains(action)
+    "POST" => ["archive","stop","cancel-retry","reassign","warm","clear","evict","compact","retry","settings","title","handoff"].contains(action)
     "DELETE" => ["archive","jobs","pin"].contains(action)
     "PUT" => ["pin","widget-state","xshare"].contains(action)
     _ => false
@@ -58,6 +87,11 @@ fn write_targets(db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk,
     if keys.length() == 0 { return Ok([]) }
     source = "SELECT value FROM json_each(?3)"
     args.push(base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(keys))))
+  } else if method == "POST" && (path == "/sessions/unlock-auto" || path == "/sessions/handoff-batch") {
+    let keys = switch_body_keys(ask.json())
+    if keys.length() == 0 { return Ok([]) }
+    source = "SELECT value FROM json_each(?3)"
+    args.push(base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(keys))))
   } else if p[1] == "sessions" && ((n == 3 && method == "DELETE") || (n == 4 && session_action(method,p[3]))) {
     source = "SELECT ?3"
     args.push(base_codec::json_str(http::url_decode(p[2].replace("+","%2B"))))
@@ -78,19 +112,40 @@ fn write_targets(db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk,
     }
   }
   if source == "" { return Ok([]) }
-  let sql = "SELECT s.key AS session,h.session AS gone FROM sessions s LEFT JOIN handed_over h ON h.session=s.key WHERE (s.ws=?1 OR (s.ws IS NULL AND ?2)) AND s.key IN (" + source + ")"
+  let sql = "SELECT s.key AS session,h.session AS gone FROM sessions s LEFT JOIN handed_over h ON h.session=s.key WHERE (s.ws=?1 OR (COALESCE(s.ws,'')='' AND ?2)) AND s.key IN (" + source + ")"
+  let batch_skip_gone = method == "POST" && (path == "/sessions/unlock-auto" || path == "/sessions/handoff-batch")
   let targets : Array[(String,Bool)] = []
-  for row in db.all(sql,args)? { targets.push((text_column(row,"session"),text_column(row,"gone") != "")) }
+  for row in db.all(sql,args)? {
+    let sess = text_column(row,"session")
+    let gone = text_column(row,"gone") != ""
+    if batch_skip_gone && (gone || station_moving_here(owner,sess)) { continue }
+    targets.push((sess,gone))
+  }
   Ok(targets)
 }
 
-fn admit_member_write(db : sql_db::Db, owner : TurnOwner, raw : host_mesh::MemberAsk) -> Option[host_mesh::MemberAsk] {
+fn admit_member_write(w : World, db : sql_db::Db, owner : TurnOwner, raw : host_mesh::MemberAsk) -> Option[host_mesh::MemberAsk] {
   let path = path_of(raw)
   let ask = match owner.once.take(raw, path, project=Some(once_compat_project)) { Some(a) => a; None => return None }
   if ask.method == "GET" || ask.method == "HEAD" { return Some(ask) }
+  if let Some(r) = outcome_unknown_before(w, owner.data, ask, path) {
+    ask.answer(r.status, "application/json", r.body)
+    return None
+  }
+  let unread = fn(e : sql_db::SqlError) -> Unit {
+    let sends = owner.failover.spans.sends
+    sends.refused(ask, sends.taken_at, 503, "admit", send_store_error(e))
+    ask.answer(503,"application/json",said_body(e.message),no_cache=true)
+  }
+  // (a message in the store under its key is answered as it was first, before its files, cards or chat are looked at)
+  match ask.sent_before(db, once_compat_project) {
+    Ok(true) => return None
+    Ok(false) => ()
+    Err(e) => { unread(e); return None }
+  }
   let targets = match write_targets(db,owner,ask,path) {
     Ok(ks) => ks
-    Err(e) => { ask.answer(503,"application/json",said_body(e.message),no_cache=true); return None }
+    Err(e) => { unread(e); return None }
   }
   if targets.length() == 0 { return Some(ask) }
   let keys : Array[String] = []
@@ -99,7 +154,9 @@ fn admit_member_write(db : sql_db::Db, owner : TurnOwner, raw : host_mesh::Membe
     keys.push(key)
     // After gone, before show, the source can still see the session. This
     // record survives a restart. After show, unseen supplies the real moved.
-    if gone || moving_here(owner,key) {
+    // Zero-file handoff only blocks member writes once Fence 2 commits `handed_over` (`gone`),
+    // so probing/staging on single-station or unreachable-peer workspaces never false-409s writes.
+    if gone || station_moving_here(owner,key) {
       let r = coded(409,"This chat is moving to another station. Try again when the move is complete.","station.refused.chat.moving")
       ask.answer(r.status,"application/json",r.body,no_cache=true)
       return None

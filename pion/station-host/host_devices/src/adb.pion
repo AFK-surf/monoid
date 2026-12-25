@@ -9,11 +9,6 @@ extern "C" fn hd_tcp_read_nb(fd : Int, buf : Ptr, cap : Int) -> Int
 extern "C" fn hd_poll_write_broken(fd : Int) -> Int
 extern "C" fn hd_shutdown_wr(fd : Int) -> Int
 
-pub enum PhoneTransport {
-  // Real TCP endpoint representing the phone's adbd tunnel endpoint (host, port).
-  TcpEndpoint(String, Int)
-}
-
 pub fn parse_adb_share_head(line : String) -> Result[adb_proto::AdbShareAsk, String] {
   match adb_proto::AdbHeadEnvelope::from_json(line) {
     Ok(env) => Ok(env.adb)
@@ -21,14 +16,13 @@ pub fn parse_adb_share_head(line : String) -> Result[adb_proto::AdbShareAsk, Str
   }
 }
 
-pub fn write_all_nosig(
+pub fn write_all_bytes_nosig(
   w : World,
   fd : Int,
-  data : String,
+  bytes : Bytes,
   token : host_runtime::CancelToken,
   timeout_ms : Int,
 ) -> Result[Unit, String] {
-  let bytes = data.to_bytes()
   let total = bytes.length()
   if total == 0 { return Ok(()) }
   if !tcp_set_nonblock(w, fd, true) {
@@ -47,7 +41,7 @@ pub fn write_all_nosig(
       reactor.close(w)
       return Err("write cancelled")
     }
-    let slice_bytes = if offset == 0 { bytes } else { data.slice(offset, total).to_bytes() }
+    let slice_bytes = if offset == 0 { bytes } else { bytes.slice(offset, total) }
     let n = hd_tcp_write_nosig(fd, bytes_data_ptr(slice_bytes), slice_bytes.length())
     let _ = slice_bytes.length()
     if n > 0 {
@@ -91,6 +85,35 @@ pub fn write_all_nosig(
   }
   reactor.close(w)
   Ok(())
+}
+
+// Raw non-blocking socket read returning binary-safe `Bytes` (`Ok(Some(chunk))` for data,
+// `Ok(None)` for clean EOF, `Err(-2)` for EAGAIN, `Err(-1)` for socket error).
+pub fn read_bytes_nb(fd : Int, max_bytes : Int) -> Result[Option[Bytes], Int] {
+  let cap = if max_bytes <= 0 { 1 } else { max_bytes }
+  let buf = ptr_alloc(cap.to_int64())
+  let n = hd_tcp_read_nb(fd, buf, cap)
+  if n > 0 {
+    let out = bytes_from_ptr(buf, n)
+    ptr_free(buf)
+    Ok(Some(out))
+  } else if n == 0 {
+    ptr_free(buf)
+    Ok(None)
+  } else {
+    ptr_free(buf)
+    Err(n)
+  }
+}
+
+pub fn write_all_nosig(
+  w : World,
+  fd : Int,
+  data : String,
+  token : host_runtime::CancelToken,
+  timeout_ms : Int,
+) -> Result[Unit, String] {
+  write_all_bytes_nosig(w, fd, data.to_bytes(), token, timeout_ms)
 }
 
 // Reads one NDJSON line (`\n`-terminated) from `fd`.
@@ -268,10 +291,10 @@ fn run_phone_share_body(
         host_runtime::Ready::Source(ShareWatch::StateMail, _) => {
           while state_wake.receive() != None {}
           let pending : Array[String] = []
-          let q = state_queue.lock()
-          for item in q { pending.push(item) }
-          while q.length() > 0 { let _ = q.pop() }
-          state_queue.unlock()
+          state_queue.with_lock(fn(q) {
+            for item in q { pending.push(item) }
+            while q.length() > 0 { let _ = q.pop() }
+          })
           for ev_json in pending {
             let line = ev_json + "\n"
             if write_all_nosig(w, conn_fd, line, token, 5000).is_err() {

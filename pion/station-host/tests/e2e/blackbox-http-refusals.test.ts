@@ -219,6 +219,7 @@ test("blackbox HTTP: refusals carry their codes (B1 to B8)", { skip, timeout: 12
     );
     coded(await s.ask(s.member, "PUT", "/memory", { path: "MEMORY.md", text: "x".repeat(524_289) }), 413, "a file of the memory is at most 524288 bytes", "station.refused.memory.tooLarge", { most: 524288 });
     coded(await s.ask(s.member, "PUT", "/memory", { path: "MEMORY.md", text: "x", baseHash: "a".repeat(64) }), 409, "the file changed since it was read", "station.refused.memory.changed");
+    coded(await s.ask(s.member, "POST", "/memory", { name: "node_modules", text: "x" }), 400, "not a name of a skill a person makes", "station.refused.memory.badName");
     // a member's share of a profile is refused first as `station.share.managersOnly` words, which no key names.
     const noProfile = await s.ask(s.member, "POST", "/profiles/nope/share", {});
     seen.push(noProfile.text);
@@ -310,7 +311,7 @@ test("blackbox HTTP: refusals carry their codes (B1 to B8)", { skip, timeout: 12
     same(await s.ask(s.member, "PUT", "/diagnostics/settings", { logs: false }), row("diagnostics.managersOnly"));
     // S3: a part of a file gone before its open is 404 here, as a file is (S2).
     same(await s.ask(s.member, "GET", `/sessions/${encKey}/parts?name=gone.txt`), row("parts.vanished"));
-    // S47: a 33rd pinned folder (the limit Node has; Pion's own words and member order).
+    // S47: a 33rd pinned folder (the limit and the words Node has; Pion's own member order).
     same(await s.ask(s.owner, "PUT", "/drive/roots", { roots: Array.from({ length: 33 }, (_, i) => join(s.a.data, `root${i}`)) }), row("drive.tooManyRoots"));
     // (a list of 32 is no refusal of the limit)
     const most = await s.ask(s.owner, "PUT", "/drive/roots", { roots: Array.from({ length: 32 }, (_, i) => join(s.a.data, `root${i}`)) });

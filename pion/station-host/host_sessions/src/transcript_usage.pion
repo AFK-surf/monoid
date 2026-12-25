@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "builders_core"
 import "builders_usage"
@@ -15,30 +16,119 @@ let usage_shell_id : Int64 = -9223372036854775807L
 
 struct UsageCompletion { error : String; json : String; bytes : Option[String] }
 
+struct UsageEventPending {
+  mut recorded : Bool
+  mut all : Bool
+  mut from : Option[Int64]
+}
+
 struct UsageCounter {
   pending : Mutex[Map[String,Int64]]
   flushed : Mutex[Map[String,Int64]]
   failed : Mutex[Map[String,Int64]]
   seq : AtomicInt
   dead : AtomicInt
+  /// Above 0: the next sweep looks for sessions whose calls were recorded but not said in `session_usage`
+  /// (`unsaved_sessions`): as a process starts (one before it stopped or died between the two) and after a pass or a
+  /// save failed.
+  look : AtomicInt
+  /// Above 0 until a pass over every session has gone through since this process started: what was counted may lack calls
+  /// (Node's `readingAll`).
+  reading : AtomicInt
   wake : Channel[Bool]
+  wake_flag : Mutex[UsageWakeFlag]
   done : Channel[UsageCompletion]
   /// Told as calls are counted: the cache statistic's sessions they noted made again (`run_usage_cache_fill`).
   cache_wake : CacheWake
   /// Sessions whose saved usage was updated by the background counter; drained on the sessions actor to notify `#live`.
   usage_ready : Mutex[Array[String]]
+  /// Pending real-time `usage` SSE notification carrying the earliest recorded call timestamp (`from`), drained on the actor.
+  usage_event : Mutex[UsageEventPending]
+  /// Optional trailing-60m booked call tracker (`accountResilience.maxCallsPerHour`), updated off-actor.
+  hourly : Option[HourlyCalls]
 }
 
-fn UsageCounter::new() -> UsageCounter {
-  UsageCounter::{pending:Mutex::new(Map::new()),flushed:Mutex::new(Map::new()),failed:Mutex::new(Map::new()),seq:AtomicInt::new(0),dead:AtomicInt::new(0),wake:Channel::new(1),done:Channel::new(1),cache_wake:CacheWake::new(),usage_ready:Mutex::new([])}
+fn UsageCounter::new(hourly~ : Option[HourlyCalls] = None) -> UsageCounter {
+  let uw = match hourly {
+    Some(hc) => hc.wake
+    None => UsageWake::new()
+  }
+  UsageCounter::{
+    pending:Mutex::new(Map::new()),
+    flushed:Mutex::new(Map::new()),
+    failed:Mutex::new(Map::new()),
+    seq:AtomicInt::new(0),
+    dead:AtomicInt::new(0),
+    look:AtomicInt::new(1),
+    reading:AtomicInt::new(1),
+    wake:uw.ch,
+    wake_flag:uw.flag,
+    done:Channel::new(1),
+    cache_wake:CacheWake::new(),
+    usage_ready:Mutex::new([]),
+    usage_event:Mutex::new(UsageEventPending::{ recorded: false, all: false, from: None }),
+    hourly:hourly,
+  }
+}
+
+fn UsageCounter::signal_wake(self : UsageCounter) -> Unit {
+  let send = self.wake_flag.with_lock(fn(f) {
+    if f.sent { false } else { f.sent = true; true }
+  })
+  if send { let _ = self.wake.send(true) }
+}
+
+fn UsageCounter::clear_wake(self : UsageCounter) -> Unit {
+  self.wake_flag.with_lock(fn(f) { f.sent = false })
+}
+
+fn UsageCounter::record_usage_event(self : UsageCounter, from_opt : Option[Int64]) -> Bool {
+  self.usage_event.with_lock(fn(ev) {
+    let was = ev.recorded
+    ev.recorded = true
+    match from_opt {
+      None => {
+        ev.all = true
+        ev.from = None
+      }
+      Some(f) => if !ev.all {
+        match ev.from {
+          None => ev.from = Some(f)
+          Some(prev) if f < prev => ev.from = Some(f)
+          _ => ()
+        }
+      }
+    }
+    !was
+  })
+}
+
+fn UsageCounter::record_sweep_answer(self : UsageCounter, answer : base_codec::Json) -> Bool {
+  let added = match base_codec::json_get(answer, "added") { Some(Num(d, _)) => d.to_int(); _ => 0 }
+  let ans_from : Option[Int64] = match base_codec::json_get(answer, "from") { Some(Num(d, _)) => Some(d.to_int64()); _ => None }
+  if added > 0 || ans_from.is_some() {
+    return self.record_usage_event(ans_from)
+  }
+  false
+}
+
+fn UsageCounter::take_usage_event(self : UsageCounter) -> Option[Option[Int64]] {
+  self.usage_event.with_lock(fn(ev) {
+    if !ev.recorded { return None }
+    let out = if ev.all { None } else { ev.from }
+    ev.recorded = false
+    ev.all = false
+    ev.from = None
+    Some(out)
+  })
 }
 
 fn UsageCounter::take_counted(self : UsageCounter) -> Array[String] {
-  let q = self.usage_ready.lock()
   let out : Array[String] = []
-  for k in q { out.push(k) }
-  q.clear()
-  self.usage_ready.unlock()
+  self.usage_ready.with_lock(fn(q) {
+    for k in q { out.push(k) }
+    q.clear()
+  })
   out
 }
 
@@ -46,13 +136,25 @@ fn UsageCounter::is_dead(self : UsageCounter) -> Bool {
   self.dead.load() != 0
 }
 
+/// Whether every session is still being read for the first time since this process started. A counter that ended reads
+/// nothing more.
+fn UsageCounter::reading_all(self : UsageCounter) -> Bool {
+  self.reading.load() != 0 && !self.is_dead()
+}
+
+/// `reading_all` of the station's counter, as the usage reads say it.
+fn usage_reading_all(owner : TurnOwner) -> Bool {
+  match owner.cmft.counter { Some(c) => c.reading_all(); None => false }
+}
+
 fn UsageCounter::changed_seq(self : UsageCounter,key : String) -> Int64 {
   let gen = (self.seq.fetch_add(1) + 1).to_int64()
-  let pending = self.pending.lock()
-  let notify = pending.length() == 0
-  pending.set(key,gen)
-  self.pending.unlock()
-  if notify { let _ = self.wake.send(true) }
+  let notify = self.pending.with_lock(fn(pending) {
+    let notify = pending.length() == 0
+    pending.set(key,gen)
+    notify
+  })
+  if notify { self.signal_wake() }
   gen
 }
 
@@ -61,28 +163,30 @@ fn UsageCounter::changed(self : UsageCounter,key : String) -> Unit {
 }
 
 fn UsageCounter::flushed_at(self : UsageCounter,key : String) -> Int64 {
-  let m = self.flushed.lock()
-  let v = m.get(key).unwrap_or(0L)
-  self.flushed.unlock()
+  let v = self.flushed.with_lock(fn(m) {
+    let v = m.get(key).unwrap_or(0L)
+    v
+  })
   v
 }
 
 fn UsageCounter::failed_at(self : UsageCounter,key : String) -> Int64 {
-  let m = self.failed.lock()
-  let v = m.get(key).unwrap_or(0L)
-  self.failed.unlock()
+  let v = self.failed.with_lock(fn(m) {
+    let v = m.get(key).unwrap_or(0L)
+    v
+  })
   v
 }
 
 fn UsageCounter::mark_flushed(self : UsageCounter, batch : Array[(String, Int64)], on_notify : Option[() -> Unit] = None) -> Unit {
   if batch.length() == 0 { return }
-  let m = self.flushed.lock()
-  for it in batch {
-    let (k, gen) = it
-    let cur = m.get(k).unwrap_or(0L)
-    if gen > cur { m.set(k, gen) }
-  }
-  self.flushed.unlock()
+  self.flushed.with_lock(fn(m) {
+    for it in batch {
+      let (k, gen) = it
+      let cur = m.get(k).unwrap_or(0L)
+      if gen > cur { m.set(k, gen) }
+    }
+  })
   match on_notify {
     Some(cb) => cb()
     None => ()
@@ -92,22 +196,26 @@ fn UsageCounter::mark_flushed(self : UsageCounter, batch : Array[(String, Int64)
 
 fn UsageCounter::mark_failed(self : UsageCounter,batch : Array[(String,Int64)]) -> Unit {
   if batch.length() == 0 { return }
-  let m = self.failed.lock()
-  for it in batch {
-    let (k, gen) = it
-    let cur = m.get(k).unwrap_or(0L)
-    if gen > cur { m.set(k, gen) }
-  }
-  self.failed.unlock()
+  self.failed.with_lock(fn(m) {
+    for it in batch {
+      let (k, gen) = it
+      let cur = m.get(k).unwrap_or(0L)
+      if gen > cur { m.set(k, gen) }
+    }
+  })
   wake()
 }
 
+let USAGE_COUNTER_TABLE : String = "CREATE TABLE IF NOT EXISTS usage_counter (id INTEGER PRIMARY KEY CHECK(id=1),since INTEGER NOT NULL,through INTEGER NOT NULL)"
+
 fn counter_schema(db : sql_db::Db,now : Int64) -> Result[Unit,sql_db::SqlError] {
-  if db.has_schema("table", "usage_counter")? &&
-  station_store::has_column(db,"usage_files","speed")? && station_store::has_column(db,"usage_files","counter_cutoff")? && station_store::has_column(db,"usage_files","counter_anchor")? { return Ok(()) }
+  let cols = db.has_columns([("usage_files","speed"),("usage_files","counter_cutoff"),("usage_files","counter_anchor")])?
+  if cols[0] && cols[1] && cols[2] && db.has_schema("table", "usage_counter")? {
+    if db.first("SELECT 1 FROM usage_counter WHERE id = 1", [])?.is_some() { return Ok(()) }
+  }
   db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-    t.exec("CREATE TABLE IF NOT EXISTS usage_counter (id INTEGER PRIMARY KEY CHECK(id=1),since INTEGER NOT NULL,through INTEGER NOT NULL)")?
-    let _ = t.run("INSERT OR IGNORE INTO usage_counter VALUES(1,?1,?1)",[base_codec::json_int64(now)])?
+    t.exec(USAGE_COUNTER_TABLE)?
+    let _ = t.run("INSERT OR IGNORE INTO usage_counter(id,since,through) VALUES(1,?1,?1)",[base_codec::json_int64(now)])?
     for col in [("counter_cutoff","INTEGER"),("counter_anchor","TEXT"),("speed","TEXT")] {
       let (name,kind) = col
       let _ = station_store::add_column_if_missing(t,"usage_files",name,kind)?
@@ -412,6 +520,41 @@ fn save_count(t : sql_db::Db, state : readops_core::ReaderState, key : String, d
   save_count_with_price(t, key, fn(m : String) -> Option[readops_local::Price] { readops_local::price(state, m) })
 }
 
+/// How many sessions one read of `unsaved_sessions` looks at.
+let USAGE_UNSAVED_PAGE : Int = 500
+
+/// Sessions here whose recorded calls say more than their `session_usage` (or that have none). A call's row, its
+/// file's position and its session's `usage_totals` are one transaction and `session_usage` the next, so once a
+/// process ends between them no pass names the session again: the totals are what tells it. One saying less than was
+/// saved is left alone (a chat moved here before its calls). Read a page at a time, no more once `stop` is cancelled.
+fn unsaved_sessions(db : sql_db::Db, stop : Option[host_runtime::CancelToken]) -> Result[Array[String], sql_db::SqlError] {
+  let out : Array[String] = []
+  let mut after = ""
+  while !sweep_stopped(stop) {
+    let rows = db.all(
+      "WITH g AS (SELECT session, SUM(calls) AS calls, SUM(output) AS output FROM usage_totals WHERE session > ?1 GROUP BY session ORDER BY session LIMIT ?2) " +
+      "SELECT g.session AS session, EXISTS (SELECT 1 FROM sessions s WHERE s.key = g.session) AND (u.session IS NULL OR NOT json_valid(u.usage) OR " +
+      "COALESCE(json_extract(CASE WHEN json_valid(u.usage) THEN u.usage END, '$.modelCalls'), -1) < g.calls OR " +
+      "COALESCE(json_extract(CASE WHEN json_valid(u.usage) THEN u.usage END, '$.outputTokens'), -1) < g.output) AS unsaved " +
+      "FROM g LEFT JOIN session_usage u ON u.session = g.session ORDER BY g.session",
+      [base_codec::json_str(after), base_codec::json_int(USAGE_UNSAVED_PAGE)],
+    )?
+    for r in rows {
+      after = text_column(r, "session")
+      if count_number(r, "unsaved") != 0.0 { out.push(after) }
+    }
+    if rows.length() < USAGE_UNSAVED_PAGE { break }
+  }
+  Ok(out)
+}
+
+fn sweep_stopped(stop : Option[host_runtime::CancelToken]) -> Bool {
+  match stop { Some(t) => host_runtime::cancelled(t); None => false }
+}
+
+/// One pass: the calls recorded, then each counted session's `session_usage` in a transaction of its own. Once `stop`
+/// is cancelled the one under way is written and no other begun: what is left is `unsaved_sessions` for the next
+/// process, and failed for who waits on it here.
 fn UsageCounter::sweep_once(
   self : UsageCounter,
   db : sql_db::Db,
@@ -426,25 +569,45 @@ fn UsageCounter::sweep_once(
   batch : Array[(String, Int64)],
   on_err : (String) -> Unit,
   on_notify : Option[() -> Unit] = None,
+  stop~ : Option[host_runtime::CancelToken] = None,
 ) -> Result[Int, String] {
   match counter_schema(db, started) {
-    Err(e) => { on_err(e.message); self.mark_failed(batch); return Err(e.message) }
+    Err(e) => {
+      on_err(e.message)
+      self.mark_failed(batch)
+      match self.hourly { Some(hc) if hc.is_enabled() => { let _ = hc.set_error(now_ms, e.message) }; _ => () }
+      return Err(e.message)
+    }
     Ok(_) => ()
   }
   let ask = build_usage_counter_ask(data, now_ms, homes, keys, first_sweep)
   match counter.read(ask) {
     Err(e) => {
-      on_err("usage counter: " + e)
+      // (what it recorded before it failed is named by no later pass)
+      self.look.store(1)
+      if !sweep_stopped(stop) { on_err("usage counter: " + e) }
       self.mark_failed(batch)
+      match self.hourly { Some(hc) if hc.is_enabled() => { let _ = hc.set_error(now_ms, "usage counter: " + e) }; _ => () }
       Err(e)
     }
     Ok(answer) => {
       let counted = string_items(prop(answer, "sessions"))
       for k in keys { if k != "" && !counted.contains(k) { counted.push(k) } }
+      if self.look.load() != 0 {
+        match unsaved_sessions(db, stop) {
+          Ok(more) => {
+            self.look.store(0)
+            for k in more { if !counted.contains(k) { counted.push(k) } }
+          }
+          Err(e) => on_err("usage counter: sessions left unsaved not read: " + e.message)
+        }
+      }
       let save_err : Map[String, Bool] = Map::new()
       for k in counted {
+        if sweep_stopped(stop) { save_err.set(k, true); continue }
         match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { save_count(t, state, k, data=data) }) {
-          Err(e) => { on_err(e.message); save_err.set(k, true) }
+          // (its calls are recorded: no later pass names it but one that looks)
+          Err(e) => { on_err(e.message); save_err.set(k, true); self.look.store(1) }
           Ok(_) => ()
         }
       }
@@ -453,55 +616,105 @@ fn UsageCounter::sweep_once(
       for it in batch {
         if save_err.contains(it.0) { err_batch.push(it) } else { ok_batch.push(it) }
       }
+      let first_done = keys.contains("") && self.reading.load() != 0
+      if first_done { self.reading.store(0) }
       self.mark_flushed(ok_batch, on_notify=on_notify)
       self.mark_failed(err_batch)
       if has_usage_chat_dirty(db) { enqueue_usage_maintenance() }
+      let added = match base_codec::json_get(answer, "added") { Some(Num(d, _)) => d.to_int(); _ => 0 }
+      let mut woke = self.record_sweep_answer(answer)
+      // (nothing new counted: a page that was told the numbers may lack calls is told they are whole)
+      if first_done && added == 0 && !(base_codec::json_get(answer, "from") is Some(Num(_, _))) && self.record_usage_event(None) { woke = true }
       if counted.length() > 0 {
         self.cache_wake.tell()
-        let q = self.usage_ready.lock()
-        let mut pushed = false
-        for k in counted {
-          if k != "" && !save_err.contains(k) && !q.contains(k) { q.push(k); pushed = true }
-        }
-        self.usage_ready.unlock()
-        if pushed { wake() }
+        let pushed = self.usage_ready.with_lock(fn(q) {
+          let mut pushed = false
+          for k in counted {
+            if k != "" && !save_err.contains(k) && !q.contains(k) { q.push(k); pushed = true }
+          }
+          pushed
+        })
+        if pushed { woke = true }
       }
-      Ok(match base_codec::json_get(answer, "added") { Some(Num(d, _)) => d.to_int(); _ => 0 })
+      if woke { wake() }
+      match self.hourly {
+        Some(hc) if hc.is_enabled() && !sweep_stopped(stop) => { let _ = refresh_hourly_calls_into(hc, db, data, now_ms) }
+        _ => ()
+      }
+      Ok(added)
     }
   }
 }
 
-fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : Int64, stop : host_runtime::CancelToken) -> Unit {
+/// `timed_wake`: the wake's wait with a deadline, the channel's own unless given.
+fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : Int64, stop : host_runtime::CancelToken, timed_wake~ : Option[(Int64) -> Result[Option[Bool], Unit]] = None) -> Unit {
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
-    Ok(d) => d
+    Ok(d) => { let _ = d.set_writer_wal_pragmas(); d }
     Err(e) => { io_eprintln(w, e.message); self.dead.store(1); wake(); return }
   }
   let client = builders_core::ShellClient::new(routed=Some(fn(op : String, raw : String, payload : Option[Bytes]) -> Result[host_shim::ShellDone, builders_core::ShellError] {
     if host_runtime::cancelled(stop) { return Err(builders_core::shell_error("station stopping")) }
     host_shim::shell_call(usage_shell_id, op, raw, payload)
     match self.done.recv() { Some(d) => Ok(host_shim::ShellDone::{ id: usage_shell_id, error: d.error, json: d.json, bytes: match d.bytes { Some(b) => base_codec::base64_decode(b); None => None } }); None => Err(builders_core::shell_error("station stopping")) }
-  }))
+  }), stopped=fn() -> Bool { host_runtime::cancelled(stop) })
   let counter = builders_usage::Counter::new(client, db, "/")
-  let state = readops_core::ReaderState::new(client, "/")
+  // (the writer's lock left free a moment between two transactions the counter split; not once the station stops)
+  counter.pace = builders_usage::TxPace::{ ..counter.pace, on_yield: fn() -> Unit { if !host_runtime::cancelled(stop) { sleep_ms(w, builders_usage::USAGE_TX_YIELD_MS) } } }
+  let held : Array[readops_core::ReaderState] = []
+  // (the positions it keeps between passes, told for `stillfail heap` after each)
+  let kept_files = host_runtime::Told::new(host_runtime::Live::UsageCounterFiles)
   let mut first_sweep = true
-  while self.wake.recv().is_some() && !host_runtime::cancelled(stop) {
-    let pending = self.pending.lock()
-    let keys = pending.keys()
-    let batch : Array[(String, Int64)] = []
-    for k in keys {
-      batch.push((k, pending[k]))
-      let _ = pending.remove(k)
-    }
-    self.pending.unlock()
+  // (the first pass over every session failed: the next pass is over every one again)
+  let mut all_again = false
+  // (its opening read the schema: let go of should no work come)
+  let mut trimmed_idle = false
+  while !host_runtime::cancelled(stop) {
+    let (got, idle) = host_runtime::recv_trim_idle(
+      trimmed_idle,
+      fn() -> Option[Bool] { self.wake.recv() },
+      fn(ms : Int64) -> Result[Option[Bool], Unit] { match timed_wake { Some(f) => f(ms); None => self.wake.recv_timeout(ms) } },
+      on_idle=fn() -> Unit { held.clear(); db.rest() },
+    )
+    trimmed_idle = idle
+    if got.is_none() || host_runtime::cancelled(stop) { break }
+    self.clear_wake()
+    let (keys, batch) = self.pending.with_lock(fn(pending) {
+      let keys = pending.keys()
+      let batch : Array[(String, Int64)] = []
+      for k in keys {
+        batch.push((k, pending[k]))
+        let _ = pending.remove(k)
+      }
+      (keys, batch)
+    })
+    if all_again && !keys.contains("") { keys.push("") }
     let homes : Array[base_codec::Json] = []
     match disk_json(w, data + "/config.json") { Ok(cfg) => match prop(cfg, "profiles") {
-      Arr(ps) => { for p in ps { let h = field(p, "home"); if h != "" { homes.push(base_codec::json_str(if h.starts_with("/") { h } else { data + "/" + h })) } } }
+      Arr(ps) => { for p in ps { let h = field(p, "home"); if h != "" { homes.push(base_codec::json_str(station_sys::resolve_under(data, h))) } } }
       _ => ()
     }; _ => () }
     let use_first = first_sweep
-    if keys.contains("") && first_sweep { first_sweep = false }
-    let _ = self.sweep_once(db, counter, state, data, started, clock_now_ms(w), homes, keys, use_first, batch, fn(msg : String) -> Unit { io_eprintln(w, msg) })
+    let hourly_asked = match self.hourly { Some(hc) => hc.take_refresh_needed(); None => false }
+    if keys.length() == 0 && batch.length() == 0 && !use_first && hourly_asked {
+      match self.hourly {
+        Some(hc) => { let _ = refresh_hourly_calls_into(hc, db, data, clock_now_ms(w)) }
+        None => ()
+      }
+      host_runtime::trim_thread_if_due()
+      continue
+    }
+    if held.length() == 0 { held.push(readops_core::ReaderState::new(client, "/")) }
+    let state = held[0]
+    let swept = self.sweep_once(db, counter, state, data, started, clock_now_ms(w), homes, keys, use_first, batch, fn(msg : String) -> Unit { io_eprintln(w, msg) }, stop=Some(stop))
+    if keys.contains("") {
+      all_again = swept.is_err()
+      if swept.is_ok() { first_sweep = false }
+    }
+    kept_files.set(counter.kept_files())
+    host_runtime::trim_thread_if_due()
   }
+  held.clear()
+  kept_files.forget()
   self.dead.store(1)
   wake()
   db.close()

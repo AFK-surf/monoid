@@ -29,7 +29,7 @@ import { clean, inside, segments } from "../ops/paths.ts";
 import { walkBounded } from "../ops/walk.ts";
 import { link as symlinkOrStandIn } from "../ops/links.ts";
 import { platform } from "../platform/index.ts";
-import { PackAborted, type PackedProgram, packedProgram, runPackedOnce } from "./packed-mb.ts";
+import { PackAborted, type PackedProgram, packedProgram, runPackedBackground } from "./packed-mb.ts";
 
 export type ArchiveProgramOpts = { program?: PackedProgram };
 export type PackFileOpts = ArchiveProgramOpts & {
@@ -554,7 +554,7 @@ export async function packWorkspaceIf(
     // Into `temp`, every entry read back to the end of the zstd stream and its checksum, and the workspace found as it
     // was before (each path's size and modification time) before any original is touched.
     try {
-      await runPackedOnce("workspace.pack", { dir: workspace, out: temp }, { background: true, signal: opts?.signal });
+      await runPackedBackground("workspace.pack", { dir: workspace, out: temp }, { signal: opts?.signal });
     } catch (error) {
       await unlockWorktrees(room).catch(() => {});
       if (opts?.signal?.aborted || error instanceof PackAborted) return;
@@ -669,6 +669,14 @@ export async function restoreWorkspace(room: string, opts?: ArchiveProgramOpts):
   await unlockWorktrees(room);
 }
 
+// The Node peer reader caches files under the first 12 hex digits of the station ID.
+const LEGACY_PEER_UPLOADS_DIR = /^[0-9a-f]{12}$/;
+const isRealDir = async (path: string) => {
+  const st = await lstatOrNull(path);
+  return st !== null && !st.isSymbolicLink() && st.isDirectory();
+};
+const workspaceRemnants = ["workspace.retiring", "workspace.restored-old", "workspace.restoring"];
+
 /// What an archived workspace keeps once it has been archived long enough: the files sent in its chat (`uploads/`), out
 /// of its archive and on the disk again; the rest of it is removed, packed or not, and its worktrees are let go (`git
 /// worktree prune` cleans them up). The caller holds the room's lock. The archive goes only once the uploads are out of
@@ -692,13 +700,21 @@ export async function emptyWorkspace(room: string, opts?: ArchiveProgramOpts): P
     await removeTree(stage);
   }
   // What an interrupted packing or restoring left beside it (restoreWorkspace overlays these too).
-  for (const left of ["workspace.retiring", "workspace.restored-old", "workspace.restoring"]) {
+  for (const left of workspaceRemnants) {
     if (!(await isDir(join(room, left)))) continue;
     await takeUploads(join(room, left), workspace);
     await removeTree(join(room, left));
   }
   for (const entry of await readdir(workspace)) {
     if (entry !== "uploads") await removeTree(join(workspace, entry), { force: true });
+  }
+  const uploads = join(workspace, "uploads");
+  if (await isRealDir(uploads)) {
+    for (const entry of await readdir(uploads)) {
+      if (LEGACY_PEER_UPLOADS_DIR.test(entry) && await isRealDir(join(uploads, entry))) {
+        await removeTree(join(uploads, entry), { force: true });
+      }
+    }
   }
   await readingsGone(room);
   await unlockWorktrees(room);
@@ -708,11 +724,14 @@ export async function emptyWorkspace(room: string, opts?: ArchiveProgramOpts): P
 /// The files in `from`'s uploads moved into `workspace`'s, durably; those already there are kept (one put back on the
 /// disk to be read, api/routes/sessions.ts, is the same file).
 async function takeUploads(from: string, workspace: string): Promise<void> {
-  if (!(await isDir(join(from, "uploads")))) return;
+  const source = join(from, "uploads");
+  if (!(await isRealDir(source))) return;
   const into = join(workspace, "uploads");
   await mkdir(into, { recursive: true });
-  for (const entry of await readdir(join(from, "uploads"))) {
-    if (!(await lstatOrNull(join(into, entry)))) await renameRetrying(join(from, "uploads", entry), join(into, entry));
+  if (!(await isRealDir(into))) throw new Error("cannot move uploads into " + into);
+  for (const entry of await readdir(source)) {
+    if (LEGACY_PEER_UPLOADS_DIR.test(entry) && await isRealDir(join(source, entry))) continue;
+    if (!(await lstatOrNull(join(into, entry)))) await renameRetrying(join(source, entry), join(into, entry));
   }
   await syncDir(into);
 }
@@ -721,7 +740,16 @@ async function takeUploads(from: string, workspace: string): Promise<void> {
 export async function holdsMore(room: string): Promise<boolean> {
   if (await exists(workspaceArchive(room))) return true;
   const names = await readdir(join(room, "workspace")).catch(() => [] as string[]);
-  return names.some((name) => name !== "uploads");
+  if (names.some((name) => name !== "uploads")) return true;
+  for (const left of workspaceRemnants) {
+    if (await isRealDir(join(room, left))) return true;
+  }
+  const uploads = join(room, "workspace", "uploads");
+  if (!(await isRealDir(uploads))) return false;
+  for (const entry of await readdir(uploads).catch(() => [] as string[])) {
+    if (LEGACY_PEER_UPLOADS_DIR.test(entry) && await isRealDir(join(uploads, entry))) return true;
+  }
+  return false;
 }
 
 /// An archived attachment is read directly from the tar stream, without inflating the whole workspace on disk.

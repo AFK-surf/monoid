@@ -18,317 +18,215 @@ import "ui"
 fn remote_faults(t : ui::Tester) -> Array[String] {
   collections::arr_filter(t
     .audit(), fn(f) {
-      (f.contains("remote_node") || f.contains("side_node.pion")) &&
+      (f.contains("remote_node") || f.contains("remote_hub_node") || f.contains("remote_folders_node") || f.contains("remote_launcher_node") || f.contains("remote_arc") || f.contains("side_node.pion")) &&
       // (the sidebar's edge to drag, laid over its own side as every place's sidebar has it)
       !(f.contains("ui/src/controls/edge_node.mbt:") && f.contains("in what was asked for at stillfail/src/sfdesk/pane_view.pion")) &&
       !(f.starts_with("apart: ") && f.contains("made at stillfail/src/sfdesk/rail_node.pion")) &&
       // (on 小屏 the list runs on under the bottom bar's glass, as the chats' list does: a row there is pressed where the
       // glass does not lie over it)
-      !(f.starts_with("apart: ") && f.contains("made at stillfail/src/sfapp/bar.pion"))
+      !(f.starts_with("apart: ") && f.contains("made at stillfail/src/sfapp/bar.pion")) &&
+      // (大屏: the pane runs on under the place's list beside it, as every place's page does under its sidebar)
+      !(f.starts_with("apart: ") && f.contains("(a node of the window's tree's at 56,0 1224×800)"))
   })
 
 }
 
 ///|
-/// 小屏's 远程 at rest, held: Willow's and Maple's headings, each with its ＋ named by its station; the bottom bar's notch
-/// closed (no ＋ there besides theirs); no fault of 远程's own.
+/// 远程 at rest, held: Willow's and Maple's lines in ＋'s sheet, each pressed whole; no fault of 远程's own.
 fn remote_small_clean(t : ui::Tester, msg : String) -> Result[Unit, MbtFailure] {
+  if !(t.corner_faults() == []) { return Err(Failure(msg + ": corners " + t.corner_faults().join("; "))) }
+  if !(t.first_line_faults() == []) { return Err(Failure(msg + ": first lines " + t.first_line_faults().join("; "))) }
+  let list_faults = remote_faults(t)
+  if !(list_faults == []) { return Err(Failure(msg + ":\n" + list_faults.join("\n"))) }
+  // (the machines in ＋'s sheet: each one's line with its keys)
+  remote_phone_new(t)
   for st in ["Willow", "Maple"] {
-    if !(t.find(st) is Some(_)) { return Err(Failure("assertion failed at remote_wbtest.mbt:27: " + msg + ": heading " + st)) }
-    if !(t.query(.Button, label="在 " + st + " 新建视图") is Some(_)) { return Err(Failure("assertion failed at remote_wbtest.mbt:28: " + msg + ": " + st + "'s ＋")) }
+    if !(t.find(st) is Some(_)) { remote_connect_back(t); return Err(Failure(msg + ": block " + st)) }
   }
-  if !(collections::opt_map(bar.told, fn(b) { b.action }) == Some("")) { return Err(Failure("assert_eq failed at remote_wbtest.mbt:30: " + msg + ": the notch's ＋")) }
-  if !(t.corner_faults() == []) { return Err(Failure("assert_eq failed at remote_wbtest.mbt:31: " + msg)) }
-  if !(t.first_line_faults() == []) { return Err(Failure("assert_eq failed at remote_wbtest.mbt:32: " + msg)) }
+  if launcher_line(t, "Willow").is_empty() || launcher_line(t, "Maple").is_empty() { remote_connect_back(t); return Err(Failure(msg + ": each machine's line")) }
+  if !(t.corner_faults() == []) { remote_connect_back(t); return Err(Failure(msg + ": corners " + t.corner_faults().join("; "))) }
+  if !(t.first_line_faults() == []) { return Err(Failure(msg + ": first lines " + t.first_line_faults().join("; "))) }
   let faults = remote_faults(t)
-  if !(faults == []) { return Err(Failure("assert_eq failed at remote_wbtest.mbt:34: " + msg + ":\n" + faults.join("\n"))) }
+  remote_connect_back(t)
+  t.run_for(ui::move_most_ms)
+  if !(faults == []) { return Err(Failure(msg + ":\n" + faults.join("\n"))) }
   Ok(())
 }
 
 ///|
-test "小屏 Place(\"remote\"): each station under its heading with its ＋, its display, simulator, tabs and terminals; no ＋ in the bar's notch" {
-  new_run()
-  let src = fixture_app("place-remote")
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest.mbt:42:11-42:100@stillfail")
-  t.run_for(first_page_ms + ui::move_most_ms)
-  if !(sfbase::app.nav.top() == .Place("remote")) { panic("assertion failed at remote_wbtest.mbt:44: expected true") }
-  // (each station's heading, then its rows: the display always there, the simulator, the tabs, the terminals)
-  for row in ["桌面", "iPhone 17 Pro", "发布清单 - localhost:5173", "收件箱 - Proton Mail", "station", "still.fail", "~", "maple-worker"] {
-    if !(t.query(.Link, label=row) is Some(_)) { panic("assertion failed at remote_wbtest.mbt:47: row " + row) }
-  }
-  // (under each name what it is, never its name again: the display's size, the agent driving, the folder whole)
-  if !(t.find("3024 × 1964 · 无人在看") is Some(_)) { panic("assertion failed at remote_wbtest.mbt:50: expected true") }
-  if !(t.find("2560 × 1440 · 无人在看") is Some(_)) { panic("assertion failed at remote_wbtest.mbt:51: Maple's display") }
-  if !(t.find("Agent 正在操作 · localhost:5173") is Some(_)) { panic("assertion failed at remote_wbtest.mbt:52: expected true") }
-  if !(t.find("~/still.fail/station · 左子健 控制中") is Some(_)) { panic("assertion failed at remote_wbtest.mbt:53: expected true") }
-  // (no card's pills nor chevrons of before)
-  if !(t.query(.Button, label="浏览器") is Option::None) { panic("assertion failed at remote_wbtest.mbt:55: expected true") }
-  if !(t.query(.Button, label="终端") is Option::None) { panic("assertion failed at remote_wbtest.mbt:56: expected true") }
-  (match remote_small_clean(t, "at rest") { Ok(v) => v, Err(e) => panic((e).to_string()) })
-  // Willow's ＋: 新建终端 and 新建浏览器标签页 from it; 新建终端 picked, a new terminal's page on Willow
-  t.click(.Button, label="在 Willow 新建视图")
+/// A phone's 远程: the bottom bar's ＋ pressed (its action disc, bar_place_add's), the machines' sheet up and at rest.
+fn remote_phone_new(t : ui::Tester) -> Unit {
+  let (x, y) = remote_bar_plus_at()
+  t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  if !(t.find("新建终端") is Some(_)) { panic("assertion failed at remote_wbtest.mbt:61: expected true") }
-  if !(t.find("新建浏览器标签页") is Some(_)) { panic("assertion failed at remote_wbtest.mbt:62: expected true") }
-  t.tap_text("新建终端")
-  t.run_for(ui::move_most_ms)
-  match sfbase::app.nav.top() {
-    sfbase::Page::Terminal(at) => { if !((at.station, at.terminal) == ("ws1/st1", "new")) { panic("assert_eq failed at remote_wbtest.mbt:66") } }
-    _ => { panic("abort: fail at remote_wbtest.mbt:67: not a terminal on top") }
-  }
+  t.run_for(sf::presented_rest() - t.time())
 }
 
 ///|
-test "小屏 Place(\"remote\"): Maple's ＋, 新建浏览器标签页: a new tab of Maple's browser, its page" {
-  new_run()
-  let src = fixture_app("place-remote")
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest.mbt:75:11-75:100@stillfail")
-  t.run_for(first_page_ms + ui::move_most_ms)
-  t.click(.Button, label="在 Maple 新建视图")
-  t.run_for(ui::move_most_ms)
-  t.tap_text("新建浏览器标签页")
-  t.run_for(ui::move_most_ms)
-  match sfbase::app.nav.top() {
-    sfbase::Page::Screen(at) => { if !(at.station == "ws1/st2" && at.screen.starts_with("browser:u_")) { panic("assertion failed at remote_wbtest.mbt:82: " + at.station + " " + at.screen) } }
-    _ => { panic("abort: fail at remote_wbtest.mbt:83: not a screen on top") }
-  }
-  if !(t.find("无法打开新标签页") is Option::None) { panic("assertion failed at remote_wbtest.mbt:85: the new tab made, nothing failed") }
+/// Whether 远程's band's 新建 (a desktop's sidebar's, over its list) is seen.
+fn remote_band_new_seen(t : ui::Tester) -> Bool {
+  collections::arr_any(t.all(.Button), fn(b) { b.label == "连接远程" && !b.hidden })
 }
 
 ///|
-test "小屏 Place(\"remote\"): a row pressed opens its page" {
-  new_run()
-  let src = fixture_app("place-remote")
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest.mbt:92:11-92:100@stillfail")
-  t.run_for(first_page_ms + ui::move_most_ms)
-  t.click(.Link, label="still.fail")
+/// A phone's 连接远程 gone back from (its page closed: 远程 again).
+fn remote_connect_back(t : ui::Tester) -> Unit {
+  sfbase::close_page(.RemoteConnect) |> ignore
   t.run_for(ui::move_most_ms)
-  match sfbase::app.nav.top() {
-    sfbase::Page::Terminal(at) => { if !(at.terminal == "term-2") { panic("assert_eq failed at remote_wbtest.mbt:97") } }
-    _ => { panic("abort: fail at remote_wbtest.mbt:98: not term-2 on top") }
-  }
 }
 
 ///|
-/// 大屏's 远程 at rest, held: the list beside the pane, the pane's own bar alone at its top (no row of tabs over it,
-/// the list being that row), the row shown selected, no fault of 远程's own.
-fn remote_wide_clean(t : ui::Tester, msg : String) -> Unit {
-  if !(t.query(.Button, label="新建远程标签") is Option::None) { panic("assertion failed at remote_wbtest.mbt:106: " + msg + ": no row of tabs' ＋") }
-  for title in ["桌面", "iPhone 17 Pro", "发布清单 - localhost:5173", "收件箱 - Proton Mail", "still.fail"] {
-    if !(t.query(.Button, label="关闭 " + title) is Option::None) { panic("assertion failed at remote_wbtest.mbt:108: " + msg + ": no tab's × for " + title) }
-  }
-  if !(t.corner_faults() == []) { panic("assert_eq failed at remote_wbtest.mbt:110: " + msg) }
-  if !(t.first_line_faults() == []) { panic("assert_eq failed at remote_wbtest.mbt:111: " + msg) }
-  let faults = remote_faults(t)
-  if !(faults == []) { panic("assert_eq failed at remote_wbtest.mbt:113: " + msg + ":\n" + faults.join("\n")) }
+/// Whether 连接远程 is up: a phone's page of it on top, or the wide frame's 远程 with no tab shown (its canvas the
+/// machines' page).
+fn remote_connect_up() -> Bool {
+  let top = sfbase::app.nav.top()
+  top is .RemoteConnect || (top is .Place("remote") && sfbase::remote_space_active("ws1") == "")
 }
 
 ///|
-/// The tab in front of ws1's workbench, as its kind and id.
-fn remote_front_now(src : sfbase::Source) -> String {
-  let (tabs, act) = sfbase::remote_tabs_of(src, "ws1")
-  match collections::arr_iter(tabs).find_first(fn(p) { p.0 == act }) {
-    Some((_, Screen(a))) => "screen " + a.screen
-    Some((_, Terminal(a))) => "terminal " + a.terminal
-    None => ""
-  }
-}
-
-///|
-/// The station of the tab in front of ws1's workbench.
-fn remote_front_station(src : sfbase::Source) -> String {
-  let (tabs, act) = sfbase::remote_tabs_of(src, "ws1")
-  match collections::arr_iter(tabs).find_first(fn(p) { p.0 == act }) {
-    Some((_, tab)) => tab.station()
-    None => ""
-  }
-}
-
-///|
-/// 中屏 and 大屏's 远程 sidebar, held: no row of its own over the list (no band's 新建终端 nor browser key), each
-/// station's heading with its ＋.
-fn remote_side_heads(t : ui::Tester, msg : String) -> Unit {
-  if !(t.query(.Button, label="新建终端") is Option::None) { panic("assertion failed at remote_wbtest.mbt:141: " + msg + ": no band's 新建终端") }
-  if !(t.query(.Button, label="打开浏览器") is Option::None) { panic("assertion failed at remote_wbtest.mbt:142: " + msg + ": no band's browser key") }
-  for st in ["Willow", "Maple"] {
-    if !(t.find(st) is Some(_)) { panic("assertion failed at remote_wbtest.mbt:144: " + msg + ": heading " + st) }
-    if !(t.query(.Button, label="在 " + st + " 新建视图") is Some(_)) { panic("assertion failed at remote_wbtest.mbt:145: " + msg + ": " + st + "'s ＋") }
-  }
-}
-
-///|
-test "大屏 Place(\"remote\"): the stations' headings and their ＋ beside the tab shown under the pane's one bar; rows of both stations shown there, kept behind; a ＋'s new views made on its station" {
-  new_run()
-  let src = fixture_app("place-remote-tabs")
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=820.0, platform=0, loc="src/sfapp/remote_wbtest.mbt:153:11-153:101@stillfail")
-  t.run_for(first_page_ms + ui::move_most_ms)
-  if !(sfbase::app.nav.top() == .Place("remote")) { panic("assertion failed at remote_wbtest.mbt:155: expected true") }
-  remote_side_heads(t, "at first")
-  for row in ["桌面", "iPhone 17 Pro", "发布清单 - localhost:5173", "收件箱 - Proton Mail", "still.fail", "maple-worker"] {
-    if !(t.query(.Link, label=row) is Some(_)) { panic("assertion failed at remote_wbtest.mbt:158: row " + row) }
-  }
-  // (the tab in front as the fixture left it: the terminal, its bar's folder and 控制中心 at the pane's top)
-  if !(remote_front_now(src) == "terminal term-2") { panic("assert_eq failed at remote_wbtest.mbt:161") }
-  if !(sfbase::remote_tabs_of(src, "ws1").0.length() == 3) { panic("assert_eq failed at remote_wbtest.mbt:162") }
-  if !(t.query(.Button, label="控制中心") is Some(_)) { panic("assertion failed at remote_wbtest.mbt:163: the terminal's 控制中心") }
-  remote_wide_clean(t, "at first")
-  // each row pressed, Willow's and Maple's: shown in the pane at once, under its own one bar; what was shown kept
-  let steps : Array[(String, String, String, Int)] = [("iPhone 17 Pro", "ws1/st1", "screen sim:iphone", 4), ("maple-worker", "ws1/st2", "terminal term-m1", 5), ("收件箱 - Proton Mail", "ws1/st1", "screen browser:u_mail", 6), ("still.fail", "ws1/st1", "terminal term-2", 6)]
-  for step in steps {
-    let (row, station, front, kept) = step
-    t.click(.Link, label=row)
-    t.run_for(ui::move_most_ms)
-    if !(remote_front_now(src) == front) { panic("assert_eq failed at remote_wbtest.mbt:176: " + row) }
-    if !(remote_front_station(src) == station) { panic("assert_eq failed at remote_wbtest.mbt:177: " + row) }
-    if !(sfbase::remote_tabs_of(src, "ws1").0.length() == kept) { panic("assert_eq failed at remote_wbtest.mbt:178: " + row) }
-    remote_wide_clean(t, row)
-  }
-  // ⌘⇧] and ⌘⇧[: the list's next row, then back to the one before (still.fail's terminal)
-  sfpages::remote_row_step(src, "ws1", 1)
-  t.run_for(ui::move_most_ms)
-  let next = remote_front_now(src)
-  if !(next != "terminal term-2" && next != "") { panic("assertion failed at remote_wbtest.mbt:185: ⌘⇧] from still.fail: " + next) }
-  remote_wide_clean(t, "⌘⇧]")
-  sfpages::remote_row_step(src, "ws1", -1)
-  t.run_for(ui::move_most_ms)
-  if !(remote_front_now(src) == "terminal term-2") { panic("assert_eq failed at remote_wbtest.mbt:189: ⌘⇧[ back") }
-  // Willow's ＋, 新建终端: a new terminal on Willow shown, another tab
-  let before = sfbase::remote_tabs_of(src, "ws1").0.length()
-  t.click(.Button, label="在 Willow 新建视图")
-  t.run_for(ui::move_most_ms)
-  if !(t.find("新建浏览器标签页") is Some(_)) { panic("assertion failed at remote_wbtest.mbt:194: Willow's ＋ menu") }
-  remote_wide_clean(t, "Willow's ＋ menu")
-  t.tap_text("新建终端")
-  t.run_for(ui::move_most_ms)
-  let made = remote_front_now(src)
-  if !(made.starts_with("terminal ") && made != "terminal term-2") { panic("assertion failed at remote_wbtest.mbt:199: 新建终端: " + made) }
-  if !(remote_front_station(src) == "ws1/st1") { panic("assert_eq failed at remote_wbtest.mbt:200") }
-  // (made on Willow and listed there at once: its row, under Willow's heading, its folder's name)
-  if !(made == "terminal term-9") { panic("assert_eq failed at remote_wbtest.mbt:202") }
-  if !(t.query(.Link, label="app") is Some(_)) { panic("assertion failed at remote_wbtest.mbt:203: 新建终端's row") }
-  if !(sfbase::remote_tabs_of(src, "ws1").0.length() == (before + 1)) { panic("assert_eq failed at remote_wbtest.mbt:204") }
-  remote_wide_clean(t, "新建终端")
-  // Maple's ＋, 新建浏览器标签页: a new tab of Maple's browser shown, another tab
-  t.click(.Button, label="在 Maple 新建视图")
-  t.run_for(ui::move_most_ms)
-  t.tap_text("新建浏览器标签页")
-  t.run_for(ui::move_most_ms)
-  let tab = remote_front_now(src)
-  if !(tab.starts_with("screen browser:u_")) { panic("assertion failed at remote_wbtest.mbt:212: 新建浏览器标签页: " + tab) }
-  if !(remote_front_station(src) == "ws1/st2") { panic("assert_eq failed at remote_wbtest.mbt:213") }
-  // (made on Maple and listed there at once: a blank tab's row, under Maple's heading)
-  if !(t.query(.Link, label="新标签页") is Some(_)) { panic("assertion failed at remote_wbtest.mbt:215: 新建浏览器标签页's row") }
-  if !(sfbase::remote_tabs_of(src, "ws1").0.length() == (before + 2)) { panic("assert_eq failed at remote_wbtest.mbt:216") }
-  if !(t.find("无法打开新标签页") is Option::None) { panic("assertion failed at remote_wbtest.mbt:217: the new tab made, nothing failed") }
-  remote_wide_clean(t, "新建浏览器标签页")
-  // a mouse over a tab's row: its × at its top end
-  match t.query(.Link, label="收件箱 - Proton Mail") {
-    Some(s) => {
-      let (x, y, w, h) = s.rect
-      t.move_to(x + w / 2.0, y + h / 2.0)
+/// The middle of the bottom bar's action disc (its ＋ on 远程) where the bar was last made.
+fn remote_bar_plus_at() -> (Double, Double) {
+  match bar_action_anchor.v {
+    Some(n) if n.alive() => {
+      let (x, y, w, h) = n.placed_window_now()
+      (x + w / 2.0, y + h / 2.0)
     }
-    Option::None => { panic("abort: fail at remote_wbtest.mbt:225: the mail tab's row") }
+    _ => panic("the bottom bar's ＋")
   }
+}
+
+///|
+/// Whether 远程 lists a row named `title` now (a view of a station's, or what is open now).
+fn remote_lists(t : ui::Tester, title : String) -> Bool {
+  t.find(title) is Some(_)
+}
+
+///|
+test "小屏 Place(\"remote\"): 与我有关 at first (the person's own tab, no one's terminals, no display row: its 桌面 key); 全部 every view; no kind's chips, no words' field over two machines" {
+  new_run()
+  let src = fixture_app("place-remote-ws")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:60")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  if !(sfbase::app.nav.top() == .Place("remote")) { panic("远程's page") }
+  // 与我有关: the person's own tab alone, every station's keys
+  if !remote_lists(t, "收件箱 - Proton Mail") { panic("与我有关: the person's own tab") }
+  for row in ["station", "maple-worker", "iPhone 17 Pro", "3024 × 1964 · 无人在看"] {
+    if remote_lists(t, row) { panic("与我有关: none of " + row) }
+  }
+  // (no form over the machines: no kind's chips, no words' field where there are a few)
+  for w in ["屏幕", "筛选机器"] {
+    if remote_lists(t, w) { panic("与我有关: no " + w) }
+  }
+  (match remote_small_clean(t, "与我有关") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  // 全部: every view but the displays (their 桌面 keys), a line each under 已打开
+  sfbase::remote_show_all("ws1", true)
   t.run_for(ui::move_most_ms)
-  if !(t.query(.Button, label="关闭标签页 收件箱 - Proton Mail") is Some(_)) { panic("assertion failed at remote_wbtest.mbt:228: the row's ×") }
-  remote_wide_clean(t, "a row's ×")
-  // a mouse over Maple's ＋: its ground, clear of the corners
-  match t.query(.Button, label="在 Maple 新建视图") {
-    Some(s) => {
-      let (x, y, w, h) = s.rect
-      t.move_to(x + w / 2.0, y + h / 2.0)
+  for row in ["iPhone 17 Pro", "发布清单 - localhost:5173", "收件箱 - Proton Mail", "station", "still.fail", "maple-worker"] {
+    if !remote_lists(t, row) { panic("全部: row " + row) }
+  }
+  if remote_lists(t, "3024 × 1964 · 无人在看") { panic("全部: no display's row, its 桌面 key") }
+  (match remote_small_clean(t, "全部") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  // (two machines: no words' field, 全部 or not)
+  if remote_lists(t, "筛选机器") { panic("全部: no words' field over two machines") }
+}
+
+///|
+test "小屏 Place(\"remote\"): Willow's 新建终端 a new terminal's page on Willow; Maple's 打开浏览器 a new tab of Maple's browser; a row pressed opens its page" {
+  new_run()
+  let src = fixture_app("place-remote-ws")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:95")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  remote_phone_new(t)
+  launcher_connect(t, "Willow", "新建终端")
+  match sfbase::app.nav.top() {
+    // (a new one on Willow, its page the terminal's own once the station names it: narrow_shell's terminal_named)
+    sfbase::Page::Terminal(at) => if at.station != "ws1/st1" { panic("新建终端 on Willow: " + at.station) }
+    _ => panic("新建终端: not a terminal on top")
+  }
+  sfbase::go_back() |> ignore
+  t.run_for(ui::move_most_ms)
+  remote_phone_new(t)
+  launcher_connect(t, "Maple", "打开浏览器")
+  match sfbase::app.nav.top() {
+    sfbase::Page::Screen(at) => if !(at.station == "ws1/st2" && at.screen.starts_with("browser:u_")) { panic("新建浏览器 on Maple: " + at.station + " " + at.screen) }
+    _ => panic("新建浏览器: not a screen on top")
+  }
+  if !(t.find("无法打开新标签页") is Option::None) { panic("the new tab made, nothing failed") }
+  sfbase::go_back() |> ignore
+  t.run_for(ui::move_most_ms)
+  sfbase::remote_show_all("ws1", true)
+  t.run_for(ui::move_most_ms)
+  t.tap_text("iPhone 17 Pro")
+  t.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    sfbase::Page::Screen(at) => if at.screen != "sim:iphone" { panic("its row: " + at.screen) }
+    _ => panic("its row: not the simulator's screen on top")
+  }
+}
+
+///|
+/// `base` with no station's browser tabs (none of the person's own then, a display or a simulator theirs only as they
+/// watch it): 远程's 与我有关 with nothing of theirs.
+fn remote_no_tabs(base : sfbase::Source) -> sfbase::Source {
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let tp = (base.topic_read)(name, params)
+    guard name == "screens" else { return tp }
+    guard tp.value is Some(codec::Json::Object(m)) else { return tp }
+    let pairs : Array[(String, codec::Json)] = []
+    let it = collections::ordered_map_iter_lazy(m)
+    while true {
+      match (it.next)() {
+        Some((k, v)) =>
+        if k == "screens" {
+          pairs.push((k, codec::Json::Array(collections::arr_filter(settings::items(tp.value, "screens"), fn(sc) { settings::text(Some(sc), "kind") != "browser" }))))
+        } else {
+          pairs.push((k, v))
+        }
+        Option::None => break
+      }
     }
-    Option::None => { panic("abort: fail at remote_wbtest.mbt:236: Maple's ＋") }
-  }
-  t.run_for(ui::move_most_ms)
-  remote_wide_clean(t, "Maple's ＋ under the mouse")
+    sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(collections::ordered_map_from_array(pairs))) }
+  } }
 }
 
 ///|
-test "中屏 Place(\"remote\"): the stations' headings and their ＋ on the tape, a mouse's and a finger's, clear of the panel's corners" {
-  for platform in [0, 2] {
-    new_run()
-    let src = fixture_app("place-remote-tabs")
-    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=900.0, h=720.0, platform=platform, loc="src/sfapp/remote_wbtest.mbt:247:13-247:101@stillfail")
-    t.run_for(first_page_ms + ui::move_most_ms)
-    let msg = "中屏 platform \{platform}"
-    if !(sfbase::app.nav.top() == .Place("remote")) { panic("assertion failed at remote_wbtest.mbt:250: " + msg) }
-    remote_side_heads(t, msg)
-    remote_wide_clean(t, msg)
-    t.click(.Button, label="在 Willow 新建视图")
-    t.run_for(ui::move_most_ms)
-    if !(t.find("新建终端") is Some(_)) { panic("assertion failed at remote_wbtest.mbt:255: " + msg + ": Willow's ＋ menu") }
-    remote_wide_clean(t, msg + ": Willow's ＋ menu")
-    t.tap_text("新建终端")
-    t.run_for(ui::move_most_ms)
-    if !(remote_front_station(src) == "ws1/st1") { panic("assert_eq failed at remote_wbtest.mbt:259: " + msg) }
-    if !(remote_front_now(src).starts_with("terminal ")) { panic("assertion failed at remote_wbtest.mbt:260: " + msg + ": " + remote_front_now(src)) }
-    remote_wide_clean(t, msg + ": 新建终端")
-  }
-}
-
-///|
-test "大屏 Place(\"remote\"): the sidebar folded and shown a while over the page, its headings and their ＋ clear of its corners" {
+test "小屏 Place(\"remote\"): 与我有关 with nothing of the person's: each machine's line with its keys, no white page; 全部 every view" {
   new_run()
-  let src = fixture_app("place-remote-tabs")
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=820.0, platform=0, loc="src/sfapp/remote_wbtest.mbt:269:11-269:101@stillfail")
+  let src = remote_no_tabs(fixture_app("place-remote-ws"))
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:150")
   t.run_for(first_page_ms + ui::move_most_ms)
-  sfdesk::wide.folded.set(true)
+  if !(sfbase::app.nav.top() == .Place("remote")) { panic("远程's page") }
+  if remote_lists(t, "iPhone 17 Pro") { panic("与我有关: none of another's") }
+  (match remote_small_clean(t, "与我有关, none") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  // (全部 chosen of the filter at its title's end, as the chats' is)
+  t.click(.Button, label="筛选远程：与我有关")
   t.run_for(ui::move_most_ms)
-  if !(t.corner_faults() == []) { panic("assert_eq failed at remote_wbtest.mbt:273: folded") }
-  sfdesk::wide.peeking.set(true)
-  // (the mouse kept over it, so it stays shown)
-  t.move_to(150.0, 400.0)
+  t.tap_text("全部")
   t.run_for(ui::move_most_ms)
-  if !(sfdesk::wide.peeking.get()) { panic("assertion failed at remote_wbtest.mbt:278: shown a while") }
-  remote_side_heads(t, "shown a while")
-  if !(t.corner_faults() == []) { panic("assert_eq failed at remote_wbtest.mbt:280: shown a while") }
-  if !(t.first_line_faults() == []) { panic("assert_eq failed at remote_wbtest.mbt:281: shown a while") }
-  // (the sidebar shown a while lies over the page beside it, whose own presses it covers there: the frame's, not 远程's;
-  // two of 远程's own drawn over each other still are)
-  let faults = collections::arr_filter(remote_faults(t), fn(f) {
-    !f.starts_with("apart: ") || f.split("stillfail/src/sfpages/remote_node.pion").length() > 2
-  })
-  if !(faults == []) { panic("assert_eq failed at remote_wbtest.mbt:287: shown a while:\n" + faults.join("\n")) }
+  if !sfbase::remote_shows_all("ws1") { panic("全部 chosen") }
+  if !remote_lists(t, "iPhone 17 Pro") { panic("全部: every view") }
 }
 
 ///|
-test "大屏 Place(\"remote\") with no tab opened: the list's first row shown and selected, kept once another is shown" {
+test "小屏: a tab of a station's browser opened from 远程 and gone back from: kept going by its mark (web), listed once under 已打开" {
   new_run()
-  let src = fixture_app("place-remote")
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=820.0, platform=0, loc="src/sfapp/remote_wbtest.mbt:294:11-294:101@stillfail")
+  let src = fixture_app("place-remote-ws")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:175")
   t.run_for(first_page_ms + ui::move_most_ms)
-  if !(sfbase::app.nav.top() == .Place("remote")) { panic("assertion failed at remote_wbtest.mbt:296: expected true") }
-  if !(sfbase::remote_tabs_of(src, "ws1").0.length() == 0) { panic("assert_eq failed at remote_wbtest.mbt:297") }
-  // (the desktop's viewer at the pane's top: its 控制中心; no words of an empty workbench)
-  if !(t.query(.Button, label="控制中心") is Some(_)) { panic("assertion failed at remote_wbtest.mbt:299: the desktop shown") }
-  if !(t.find("从左侧打开桌面、浏览器或终端，或点选活跃会话") is Option::None) { panic("assertion failed at remote_wbtest.mbt:300: expected true") }
-  remote_wide_clean(t, "first row")
-  t.click(.Link, label="iPhone 17 Pro")
+  t.tap_text("收件箱 - Proton Mail")
   t.run_for(ui::move_most_ms)
-  if !(remote_front_now(src) == "screen sim:iphone") { panic("assert_eq failed at remote_wbtest.mbt:304") }
-  // (the desktop shown till then kept among the tabs, its screen covered, not let go)
-  let kept = collections::arr_map(sfbase::remote_tabs_of(src, "ws1").0, fn(p) { p.0 })
-  if !(kept.length() == 2) { panic("assert_eq failed at remote_wbtest.mbt:307: " + kept.join(", ")) }
-  // (wide simulator in 远程 workbench: unified Proposal C top bar, pure stage, collapsible 调试 drawer, zero layout/contrast/height faults)
-  if !(t.query(.Button, label="主屏幕") is Some(_)) { panic("assertion failed at remote_wbtest.mbt:309: simulator top-bar home button") }
-  if !(t.query(.Button, label="旋转") is Some(_)) { panic("assertion failed at remote_wbtest.mbt:310: simulator top-bar rotate button") }
-  if !(t.query(.Button, label="截图") is Some(_)) { panic("assertion failed at remote_wbtest.mbt:311: simulator top-bar screenshot button") }
-  if !(t.query(.Button, label="展开右栏") is Some(_)) { panic("assertion failed at remote_wbtest.mbt:312: simulator top-bar 调试 toggle collapsed") }
-  if !(t.find("在设备里打开") is Option::None) { panic("assertion failed at remote_wbtest.mbt:313: debug drawer collapsed by default") }
-  if !(t.height_faults() == []) { panic("assert_eq failed at remote_wbtest.mbt:314: iPhone 17 Pro height faults") }
-  if !(t.contrast_faults() == []) { panic("assert_eq failed at remote_wbtest.mbt:315: iPhone 17 Pro contrast faults") }
-  remote_wide_clean(t, "iPhone 17 Pro")
-  t.click(.Button, label="展开右栏")
+  match sfbase::app.nav.top() {
+    sfbase::Page::Screen(at) => if at.screen != "browser:u_mail" { panic("its tab: " + at.screen) }
+    _ => panic("its tab: not a screen on top")
+  }
+  sfbase::go_back() |> ignore
   t.run_for(ui::move_most_ms)
-  if !(t.find("在设备里打开") is Some(_)) { panic("assertion failed at remote_wbtest.mbt:319: debug drawer opened") }
-  if !(t.query(.Button, label="收起右栏") is Some(_)) { panic("assertion failed at remote_wbtest.mbt:320: simulator top-bar 调试 toggle open") }
-  if !(t.height_faults() == []) { panic("assert_eq failed at remote_wbtest.mbt:321: iPhone 17 Pro drawer open height faults") }
-  if !(t.contrast_faults() == []) { panic("assert_eq failed at remote_wbtest.mbt:322: iPhone 17 Pro drawer open contrast faults") }
-  remote_wide_clean(t, "iPhone 17 Pro drawer open")
-  t.click(.Button, label="收起右栏")
-  t.run_for(ui::move_most_ms)
-  if !(t.find("在设备里打开") is Option::None) { panic("assertion failed at remote_wbtest.mbt:326: debug drawer closed") }
+  let kept = sfbase::remote_space_tabs("ws1")
+  if kept.length() != 1 { panic("kept going: \{kept.length()}") }
+  if sfbase::remote_page_icon(kept[0].page) != "web" { panic("its mark: " + sfbase::remote_page_icon(kept[0].page)) }
+  if !(sfbase::app.nav.top() == .Place("remote")) || !remote_lists(t, "已打开") { panic("远程's 已打开") }
+  let listed = collections::arr_filter(t.all(.Link), fn(b) { b.label.contains("收件箱 - Proton Mail") }).length()
+  if listed != 1 { panic("listed once, under 已打开: \{listed}") }
 }
 
 ///|
@@ -367,7 +265,7 @@ test "小屏下方栏: Profile and Station fill the first bar's 2nd and 3rd slot
   if !(cur == 0) { panic("assert_eq failed at remote_wbtest.mbt:362") }
   // (远程 opened as from the second bar: that bar in view)
   fresh_app()
-  let src = fixture_app("place-remote")
+  let src = fixture_app("place-remote-ws")
   let (sets, cur) = sfbase::bars_in(src, "ws1")
   if !(sets[1] == ["remote", "archive", "usage", "connects"]) { panic("assert_eq failed at remote_wbtest.mbt:367") }
   if !(cur == 1) { panic("assert_eq failed at remote_wbtest.mbt:368") }
@@ -447,8 +345,8 @@ test "大屏切换会话时远程红点不闪烁：新会话 chat topic 未返�
 }
 
 ///|
-test "remote workbench and simulator keep zero new layout, corner, contrast, room and squeeze faults across all 7 windows in zh and en" {
-  let modes = ["place-remote", "place-remote-tabs", "screen-live", "screen-simulator"]
+test "remote page and simulator keep zero new layout, corner, contrast, room and squeeze faults across all 7 windows in zh and en" {
+  let modes = ["place-remote", "place-remote-tabs", "place-remote-ws", "place-remote-live", "screen-live", "screen-simulator"]
   let wrong : Array[String] = []
   let check = fn(tag : String, faults : Array[String]) {
     if !faults.is_empty() {
@@ -467,11 +365,7 @@ test "remote workbench and simulator keep zero new layout, corner, contrast, roo
             corners.push(f)
           }
         }
-        let known = if mode == "screen-simulator" && (win.0 == "touch" || win.0 == "desk-win") {
-          1
-        } else {
-          collections::ordered_map_get_mapkey(corners_everywhere_known, at).unwrap_or(0)
-        }
+        let known = collections::ordered_map_get_mapkey(corners_everywhere_known, at).unwrap_or(0)
         if corners.length() != known {
           wrong.push("corners \{at}: \{corners.length()} vs \{known} known | " + corners.join(" | "))
         }
@@ -498,69 +392,1308 @@ test "remote workbench and simulator keep zero new layout, corner, contrast, roo
 }
 
 ///|
-test "大屏 Place(\"remote\") 在新窗口打开: workbench switches away from popped-out screen, sidebar click fronts standalone window, and step skips it" {
+/// 大屏 over 远程's stations (Home as the app starts), windows of this run opening beside it: acct-a signed in, its
+/// workspace ws1's owner known.
+fn remote_live_desk() -> (ui::Tester, sfbase::Source) {
   new_run()
-  let src = fixture_app("place-remote")
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=820.0, platform=3, loc="src/sfapp/remote_wbtest.mbt:510:11-510:101@stillfail")
+  let src = fixture_app("place-remote-home")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=820.0, platform=0, windows_beside=true, loc="src/sfapp/remote_wbtest_test.pion:600")
   t.set_window_opens(true)
   t.set_windows_in_process(true)
-  t.set_window_beside_size(1, 1440.0, 900.0)
+  t.set_window_beside_size(1, 960.0, 720.0)
+  t.set_window_beside_size(2, 880.0, 580.0)
+  sfbase::accounts_subs_sync(["acct-a"])
+  sfbase::workspace_owner_set("ws1", "acct-a")
   t.run_for(first_page_ms + ui::move_most_ms)
-  if !(sfbase::app.nav.top() == .Place("remote")) { panic("assertion failed at remote_wbtest.mbt:515: expected true") }
-  // Initial default front is Willow's display (`desktop`), shown without being saved in remote_tabs_raw yet.
-  if !(remote_front_now(src) == "") { panic("assert_eq failed at remote_wbtest.mbt:517: default first row not yet in remote_tabs_raw") }
-  if !(t.query(.Button, label=sf::t("web-pages.screen.panel")) is Some(_)) { panic("assertion failed at remote_wbtest.mbt:518: expected true") }
-  // Pop out the default first screen via 控制中心 -> 在新窗口打开.
-  t.click(.Button, label=sf::t("web-pages.screen.panel"))
-  t.run_for(ui::move_most_ms)
-  t.tap_text("在新窗口打开")
-  t.run_for(ui::move_most_ms)
-  if !(t.windows_beside().length() == 1) { panic("assert_eq failed at remote_wbtest.mbt:524: standalone window opened for Willow's display") }
-  let wid = t.windows_beside()[0].0
-  // Window 0 switched away from `desktop` to the next confirmed row (iPhone 17 Pro simulator), never duplicating.
-  if !(t.query(.Button, label="主屏幕") is Some(_)) { panic("assertion failed at remote_wbtest.mbt:527: Window 0 moved to next non-windowed row (iPhone 17 Pro)") }
-  // Clicking Willow's display row in Window 0's sidebar fronts Window 1 and keeps Window 0 on iPhone 17 Pro.
-  let desktop_rows = t.all(.Link, label="桌面")
-  if !(desktop_rows.length() >= 1) { panic("assertion failed at remote_wbtest.mbt:530: expected true") }
-  t.tap(desktop_rows[0].rect.0 + 10.0, desktop_rows[0].rect.1 + 10.0)
-  t.draw()
-  if !(t.window_ids_fronted() == [wid]) { panic("assert_eq failed at remote_wbtest.mbt:533: sidebar click fronts standalone window") }
-  if !(sfbase::toast_words() == sf::t("web-pages.screen.windowOpen")) { panic("assert_eq failed at remote_wbtest.mbt:534") }
-  if !(t.query(.Button, label="主屏幕") is Some(_)) { panic("assertion failed at remote_wbtest.mbt:535: Window 0 did not reopen popped-out display") }
-  // Stepping backward from iPhone 17 Pro skips the popped-out display and wraps to the last confirmed row (Maple's term-m1).
-  sfpages::remote_row_step(src, "ws1", -1)
-  t.draw()
-  if !(remote_front_now(src) == "terminal term-m1") { panic("assert_eq failed at remote_wbtest.mbt:539: step -1 skips standalone-windowed display") }
-  if !(remote_front_station(src) == "ws1/st2") { panic("assert_eq failed at remote_wbtest.mbt:540: step -1 wraps to Maple's last row") }
-  // Stepping forward from the last confirmed row skips the popped-out display and returns to iPhone 17 Pro.
-  sfpages::remote_row_step(src, "ws1", 1)
-  t.draw()
-  if !(remote_front_now(src) == "screen sim:iphone") { panic("assert_eq failed at remote_wbtest.mbt:544: step +1 skips standalone-windowed display") }
-  if !(remote_front_station(src) == "ws1/st1") { panic("assert_eq failed at remote_wbtest.mbt:545: step +1 returns to Willow's iPhone 17 Pro") }
-  // Closing Window 1 clears standalone ownership cleanly.
-  t.close_window_beside(wid)
-  t.run_for(ui::move_most_ms)
-  if !(t.windows_beside() == []) { panic("assert_eq failed at remote_wbtest.mbt:549") }
+  (t, src)
 }
 
 ///|
-test "remote list fades its sidebar color below the window title" {
+/// What is open now, as 远程 lists it (正在打开's rows): each window's page of its own, then each tab's.
+fn remote_live_pages() -> Array[sfbase::Page] {
+  let out : Array[sfbase::Page] = []
+  for w in sfbase::open_remote_windows() {
+    out.push(w.1)
+  }
+  for x in sfbase::remote_space_all() {
+    out.push(x.1.page)
+  }
+  out
+}
+
+///|
+test "大屏, windows open: a sign-in's screen a window of its own, a terminal a tab of 远程's, the rail's count both; ⌘K offers both; 远程's sidebar its window and its tab; the window's × closing it; another account's never listed" {
+  let (t, src) = remote_live_desk()
+  let top = sfbase::app.nav.top()
+  let sign_in = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "", until_gone: true })
+  let term = sfbase::Page::Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" })
+  sfbase::open_page(sign_in)
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside().length() != 1 || sfbase::app.nav.top() != top { panic("the sign-in in a window of its own, the page in view kept") }
+  sfbase::open_page(term)
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside().length() != 1 { panic("the terminal no window of its own") }
+  if sfbase::app.nav.top() != .Place("remote") || sfbase::remote_space_tabs("ws1").length() != 1 { panic("the terminal a tab of 远程's, 远程 in place") }
+  if remote_live_pages() != [sign_in, term] { panic("what is open: the sign-in's window, the terminal's tab") }
+  if sfdesk::remote_open_count(src) != 2 { panic("the rail's count") }
+  let offered = sfdesk::remote_live_offered()
+  if collections::arr_map(offered, fn(o) { o.label }) != ["desktop", "~/still.fail"] || collections::arr_any(offered, fn(o) { o.typed || o.group != "global" }) { panic("⌘K offers both, before anything is typed") }
+  // 远程's list: its window and its tab a line each under 已打开
+  for words in ["等待登录", "已打开", "~/still.fail"] {
+    if t.find(words) is Option::None { panic("远程's sidebar says " + words) }
+  }
+  if t.corner_faults() != [] { panic("corners: " + t.corner_faults().join("; ")) }
+  // the window's row under the pointer: its ×, pressed, closes it
+  let row = collections::opt_unwrap(t.query(.Link, label="desktop"))
+  t.move_to(row.rect.0 + row.rect.2 / 2.0, row.rect.1 + row.rect.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="关闭窗口 desktop")
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside() != [] || remote_live_pages() != [term] { panic("the window closed, the tab kept") }
+  // another account in view: none of acct-a's
+  sfbase::account_principal_set("acct-b")
+  sfbase::accounts_subs_sync(["acct-b"])
+  t.run_for(ui::move_most_ms)
+  if remote_live_pages() != [] || sfdesk::remote_open_count(src) != 0 { panic("acct-a's listed under acct-b") }
+}
+
+///|
+test "大屏 filling the screen: a terminal and a sign-in's screen tabs of 远程's, never on the stack nor a window; the chats' sidebar's foot says the sign-in alone (登录中), pressed 远程 with it shown; its × closes its tab, what it held let go of" {
   new_run()
-  let src = fixture_app("place-remote-tabs")
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, window_inset=true, loc="src/sfapp/remote_wbtest_test.pion")
+  let base = fixture_app("place-remote-home")
+  let opened : Array[Int] = []
+  let cancelled : Array[Int] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, stream: fn(name, params, bytes, value, done) {
+    if name == "terminal.view" {
+      opened.push(9000 + opened.length())
+      9000 + opened.length() - 1
+    } else {
+      (base.stream)(name, params, bytes, value, done)
+    }
+  }, cancel: fn(id) { cancelled.push(id); (base.cancel)(id) } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=820.0, platform=0, windows_beside=true, loc="src/sfapp/remote_wbtest_test.pion:700")
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  t.ctx().set_full_screen(true)
   t.run_for(first_page_ms + ui::move_most_ms)
-  if sfbase::app.nav.top() != .Place("remote") { panic("remote list missing") }
-  let mut found = false
-  for a in t.drawn_instances() {
-    if a[0] < 180.0 && a[1] < 45.0 && a[2] > 100.0 && a[2] < 420.0 && a[3] > 0.0 && a[3] < 200.0 {
-      if (a[5] == 5.0 || a[5] == 6.0) && a[55] != 0.0 { panic("remote title captures the list") }
-      if a[5] == 0.0 && a[55] == -14.0 {
-        // This row hosts the window controls. The platform draws those controls itself.
-        if title_band_alpha(a, a[1] + sfdesk::side_top_h() / 2.0) < 0.9 { panic("remote window controls show the list behind them") }
-        found = true
+  let term = sfbase::Page::Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" })
+  let sign_in = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:T1", title: "登录 GitHub", until_gone: true })
+  sfbase::open_page(term)
+  t.run_for(ui::move_most_ms)
+  sfbase::open_page(sign_in)
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside() != [] { panic("filling the screen: no window of its own") }
+  if sfbase::app.nav.top() != .Place("remote") || remote_live_pages() != [term, sign_in] { panic("both tabs of 远程's") }
+  if opened.length() != 1 { panic("one stream opened") }
+  // the chats: the foot says the sign-in alone, the terminal the rail's count's
+  sfbase::go_place("chats", kept=true) |> ignore
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="登录中") is Option::None { panic("the foot says the sign-in") }
+  if t.find("2 个进行中") is Some(_) || t.query(.Button, label="~/still.fail") is Some(_) { panic("the foot says the sign-in alone") }
+  if cancelled.contains(9000) { panic("its stream kept as 远程 is left") }
+  t.click(.Button, label="登录中")
+  t.run_for(ui::move_most_ms)
+  let id = collections::opt_unwrap(collections::arr_find_first(sfbase::remote_space_tabs("ws1"), fn(x) { x.page == sign_in })).id
+  if sfbase::app.nav.top() != .Place("remote") || sfbase::remote_space_active("ws1") != id { panic("pressed: 远程, the sign-in shown") }
+  // the terminal's tab closed: its stream let go of
+  sfbase::remote_space_close("ws1", collections::opt_unwrap(collections::arr_find_first(sfbase::remote_space_tabs("ws1"), fn(x) { x.page == term })).id)
+  t.run_for(ui::move_most_ms)
+  if !cancelled.contains(9000) { panic("its stream let go of as its tab closes") }
+}
+
+///|
+test "小屏: a screen opened and gone back from is a tab kept going: its tag floating over Home (no ×, no room taken from the top), 远程's page lists it under 已打开; more than one, how many; closed from 远程, none left and no tag" {
+  new_run()
+  let src = fixture_app("place-remote-home")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:760")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let screen = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })
+  let term = sfbase::Page::Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" })
+  sfbase::open_page(screen)
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.top() != screen || sfbase::remote_space_tabs("ws1").length() != 1 { panic("the screen on the stack, a tab of 远程's") }
+  t.back()
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_tabs("ws1").length() != 1 { panic("the screen kept going") }
+  // (a tag floating at the window's side, read out as what it is, its name on it; no × of its own: nothing pressed
+  // beside it ends the session; no room taken from the pages' top)
+  let tag = match t.query(.Button, label="远程：Willow 的桌面") {
+    Some(b) => b
+    Option::None => panic("its tag on Home, read out as what it is")
+  }
+  if t.find("Willow 的桌面") is Option::None { panic("its name on the tag") }
+  if t.query(.Button, label="关闭标签 Willow 的桌面") is Some(_) { panic("no × on the tag") }
+  if (390.0 - (tag.rect.0 + tag.rect.2) - 12.0).abs() > 1.0 || tag.rect.1 < 200.0 { panic("the tag at the window's right side, below its top: \{tag.rect.0}, \{tag.rect.1}, \{tag.rect.2}") }
+  if t.corner_faults() != [] { panic("corners: " + t.corner_faults().join("; ")) }
+  // a terminal too: the tag says how many
+  sfbase::open_page(term)
+  t.run_for(ui::move_most_ms)
+  t.back()
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_tabs("ws1").length() != 2 { panic("both kept going") }
+  if t.find("远程 2") is Option::None || t.query(.Button, label="已打开 2 个远程") is Option::None { panic("the tag's count") }
+  // 远程's page: 已打开, each row
+  sfbase::go_place("remote", kept=true) |> ignore
+  t.run_for(ui::move_most_ms)
+  for words in ["已打开", "Willow", "Willow 的桌面", "~/still.fail"] {
+    if t.find(words) is Option::None { panic("远程's page says " + words) }
+  }
+  if t.first_line_faults() != [] { panic("first lines: " + t.first_line_faults().join("; ")) }
+  // (under a finger each row's × always there)
+  t.click(.Button, label="关闭标签 Willow 的桌面")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="关闭标签 ~/still.fail")
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_tabs("ws1").is_empty() { panic("both closed") }
+  if t.find("Willow 的桌面") is Some(_) || t.find("~/still.fail") is Some(_) { panic("nothing open listed") }
+}
+
+///|
+test "小屏: a sign-in's screen opened from a chat and gone back from: its tag floating over the page, the chat's bar where it was; pressed, the screen back on top" {
+  new_run()
+  let src = fixture_app("place-remote-home")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:880")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfbase::open_chat(r)
+  t.run_for(ui::move_most_ms)
+  let sign_in = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "登录 GitHub", until_gone: true })
+  sfbase::open_page(sign_in)
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.top() != sign_in { panic("the sign-in's screen on top") }
+  // (on top, the tag says none of it)
+  if t.query(.Button, label="远程等待登录：登录 GitHub") is Some(_) { panic("no tag for the page on top") }
+  t.back()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() is .Chat(_)) { panic("back in the chat") }
+  // (its tag over the page, says 等待登录, read out as a sign-in waited for: floating at the side, the chat's bar where
+  // it is with none, at the window's top under the status bar)
+  let tag = match t.query(.Button, label="远程等待登录：登录 GitHub") {
+    Some(b) => b
+    Option::None => panic("its tag over the chat")
+  }
+  if t.find("等待登录") is Option::None { panic("等待登录 on the tag") }
+  if tag.rect.1 < 200.0 || tag.rect.2 > 161.0 { panic("a small tag floating, not a bar over the top: \{tag.rect.1}, \{tag.rect.2}") }
+  match t.rect_of("整理发布清单") {
+    Some((_, y, _, _)) => if y > 80.0 { panic("the chat's bar pushed down: \{y}") }
+    Option::None => panic("整理发布清单 shown")
+  }
+  if t.corner_faults() != [] { panic("corners: " + t.corner_faults().join("; ")) }
+  t.click(.Button, label="远程等待登录：登录 GitHub")
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.top() != sign_in { panic("the sign-in's screen back on top") }
+}
+
+///|
+test "小屏: over a station's screen or terminal no tag, though another tab is kept going; the screen's first key goes back (‹ 返回), its tab kept, not a × that reads as ending it" {
+  new_run()
+  let src = fixture_app("place-remote-home")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:960")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let screen = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })
+  let term = sfbase::Page::Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" })
+  sfbase::open_page(term)
+  t.run_for(ui::move_most_ms)
+  t.back()
+  t.run_for(ui::move_most_ms)
+  if !sfbase::active_strip_up() { panic("the terminal's tag over Home") }
+  sfbase::open_page(screen)
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.top() != screen { panic("the screen on top") }
+  if sfbase::active_strip_up() || t.query(.Button, label="远程：~/still.fail") is Some(_) { panic("no tag over the screen") }
+  if t.query(.Button, label="关闭") is Some(_) { panic("no × on the screen's bar") }
+  t.click(.Button, label="返回")
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.top() == screen || sfbase::remote_space_tabs("ws1").length() != 2 { panic("back, the screen's tab kept going") }
+  if t.find("远程 2") is Option::None { panic("both said on the tag") }
+  // (the terminal on top: no tag over it either)
+  sfbase::open_page(term)
+  t.run_for(ui::move_most_ms)
+  if sfbase::active_strip_up() { panic("no tag over the terminal") }
+}
+
+///|
+test "大屏 filling the screen: a new terminal a tab of 远程's, named by its station as it opens; 远程 left, its stream kept going; ended unseen, its tab goes by itself, its stream let go of" {
+  new_run()
+  let base = fixture_app("place-remote-home")
+  let answers : Array[(codec::Json, Option[Bytes]) -> Unit] = []
+  let cancelled : Array[Int] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, stream: fn(name, params, bytes, value, done) {
+    if name == "terminal.view" {
+      answers.push(value)
+      9100 + answers.length()
+    } else {
+      (base.stream)(name, params, bytes, value, done)
+    }
+  }, cancel: fn(id) { cancelled.push(id); (base.cancel)(id) } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=820.0, platform=0, windows_beside=true, loc="src/sfapp/remote_wbtest_test.pion:930")
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  t.ctx().set_full_screen(true)
+  t.run_for(first_page_ms + ui::move_most_ms)
+  sfbase::open_terminal("ws1/st1", "new", "", "")
+  t.run_for(ui::move_most_ms)
+  (answers[0])(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("term-9")), ("cwd", codec::Json::String("/work/proj")), ("phase", codec::Json::String("live"))])))])), Option::None)
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_has_terminal("ws1/st1", "term-9") || sfbase::remote_space_tabs("ws1").length() != 1 { panic("its tab the terminal named's") }
+  sfbase::go_place("chats", kept=true) |> ignore
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_tabs("ws1").length() != 1 || cancelled.contains(9101) { panic("kept going, its stream on") }
+  // (not one that wants the person: none at the chats' sidebar's foot, the rail's count says it)
+  if t.query(.Button, label="/work/proj") is Some(_) { panic("no line at the foot for a terminal") }
+  if sfdesk::remote_open_count(src) != 1 { panic("the rail's count") }
+  (answers[0])(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("term-9")), ("phase", codec::Json::String("ended"))])))])), Option::None)
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_tabs("ws1").is_empty() { panic("ended unseen: its tab gone by itself") }
+  if !cancelled.contains(9101) { panic("its stream let go of") }
+  // (远程 shown again: no tab, the launchpad bare; nothing let go of twice)
+  sfbase::go_place("remote", kept=true) |> ignore
+  t.run_for(ui::move_most_ms)
+  if collections::arr_filter(cancelled, fn(x) { x == 9101 }).length() != 1 { panic("its stream let go of once") }
+}
+
+///|
+/// `base` telling `asked` every topic it is asked for, by name.
+fn remote_asked_of(base : sfbase::Source, asked : Array[String]) -> sfbase::Source {
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if !asked.contains(name) {
+      asked.push(name)
+    }
+    (base.topic_read)(name, params)
+  } }
+}
+
+///|
+/// 实验性功能's remoteWorkspace turned `on` or off on this device, as its switch does (`prefs.set`).
+fn remote_workspace_set(t : ui::Tester, src : sfbase::Source, on : Bool) -> Unit {
+  (src.call)("prefs.set", settings::obj([("experimental", settings::obj([("remoteWorkspace", if on { codec::Json::True } else { codec::Json::Null })]))]), fn(_) { })
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+test "大屏 远程 as it was (实验性功能 remoteWorkspace off, as it starts): each station under its heading beside its workbench; a sign-in's screen no window of its own; no count on the rail, no foot line, nothing of it in ⌘K, no wsRecords asked" {
+  new_run()
+  let asked : Array[String] = []
+  let src = remote_asked_of(fixture_app("place-remote"), asked)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=820.0, platform=0, windows_beside=true, loc="src/sfapp/remote_wbtest_test.pion:off")
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  t.run_for(first_page_ms + ui::move_most_ms)
+  if sfbase::remote_workspace_on(src) { panic("off as it starts") }
+  if sfbase::app.nav.top() != .Place("remote") { panic("远程's place") }
+  if t.query(.Button, label="在 Willow 新建视图") is Option::None { panic("each station under its heading, its 新建视图") }
+  if remote_band_new_seen(t) || t.find("在线机器 (2)") is Some(_) || t.find("已打开") is Some(_) { panic("none of the new 远程") }
+  // (a sign-in's screen: on the stack where it ever went, no window of its own)
+  sfbase::open_page(.Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:T1", title: "登录 GitHub", until_gone: true }))
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside().length() != 0 { panic("no window of its own") }
+  if !sfbase::remote_space_all().is_empty() { panic("no tab of the new 远程's") }
+  if sfdesk::remote_open_count(src) != 0 { panic("no count on the rail") }
+  if t.find("登录中") is Some(_) { panic("no foot line") }
+  // (⌘K offers nothing of what 远程 holds open, a tab of the new 远程's left over included: no window of its own, no tab)
+  sfbase::remote_space_open("ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })) |> ignore
+  let w = collections::opt_unwrap(sfbase::workspace_in_view(src).0)
+  let offered = collections::arr_filter(sfdesk::switcher_offered(src, w, true), fn(o) { o.id.starts_with("remote.window.") || o.id.starts_with("remote.tab.") })
+  if !offered.is_empty() { panic("nothing in ⌘K: \{offered.length()}") }
+  if asked.contains("wsRecords") { panic("no wsRecords asked") }
+  let faults = remote_faults(t)
+  if faults != [] { panic("as it was:\n" + faults.join("\n")) }
+}
+
+///|
+test "小屏 远程 as it was (实验性功能 remoteWorkspace off): its page of the stations' views, no strip over Home, nothing of the new 远程's" {
+  new_run()
+  let src = fixture_app("place-remote")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:off-small")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  if !(sfbase::app.nav.top() == .Place("remote")) { panic("远程's page") }
+  if t.find("Willow") is Option::None || t.find("在线机器 (2)") is Some(_) || t.find("已打开") is Some(_) { panic("its page as it was") }
+  sfbase::open_page(.Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false }))
+  t.run_for(ui::move_most_ms)
+  sfbase::go_back() |> ignore
+  t.run_for(ui::move_most_ms)
+  if sfbase::active_strip_up() || !sfbase::remote_space_all().is_empty() { panic("no strip, no tab kept") }
+}
+
+///|
+test "大屏 实验性功能 remoteWorkspace turned on and off as 远程 is in view: the new 远程 at once; off with tabs open and 连接远程 shown, its tabs closed, its workbench at once, no fault; on again, the new 远程" {
+  new_run()
+  let src = fixture_app("place-remote-arc")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=820.0, platform=0, windows_beside=true, loc="src/sfapp/remote_wbtest_test.pion:switch")
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  t.host_says_finger(Some(false))
+  t.run_for(first_page_ms + ui::move_most_ms)
+  if !sfbase::remote_workspace_on(src) || sfbase::remote_space_all().length() != 3 || !remote_band_new_seen(t) { panic("on: its tabs, its sidebar") }
+  ignore(ui::view_action("remote.tab_new"))
+  t.run_for(ui::move_most_ms)
+  if !remote_connect_up() || sf::presenting() { panic("on: 连接远程's page") }
+  // off: what it held let go of, its panel gone, its workbench
+  remote_workspace_set(t, src, false)
+  if sfbase::remote_workspace_on(src) { panic("off") }
+  if !sfbase::remote_space_all().is_empty() { panic("off: its tabs closed") }
+  if remote_band_new_seen(t) || t.query(.Button, label="在 Willow 新建视图") is Option::None { panic("off: its workbench at once") }
+  let faults = remote_faults(t)
+  if faults != [] { panic("off:\n" + faults.join("\n")) }
+  // on again: the new 远程, bare (none of its tabs kept)
+  remote_workspace_set(t, src, true)
+  if !sfbase::remote_workspace_on(src) || t.query(.Button, label="在 Willow 新建视图") is Some(_) { panic("on again: the new 远程") }
+  if t.find("在线机器 (2)") is Option::None { panic("on again: its launchpad") }
+}
+
+///|
+test "小屏 远程: 已打开 a line each, a tab and what runs on a machine to take over alike, never a card; each pressed opens it" {
+  new_run()
+  let src = fixture_app("place-remote-20")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:1040")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  if t.find("已打开") is Option::None || t.find("已固定") is Option::None { panic("已固定 and 已打开's headings") }
+  let mail = match t.query(.Link, label="收件箱 - Proton Mail") {
+    Some(b) => b
+    Option::None => panic("the tab's line")
+  }
+  let term = match t.query(.Link, label="api") {
+    Some(b) => b
+    Option::None => panic("the terminal's line")
+  }
+  // (one under the other, as high as each other: a list's lines, never cards side by side)
+  if (mail.rect.0 - term.rect.0).abs() > 0.5 || (mail.rect.3 - term.rect.3).abs() > 0.5 || mail.rect.3 > 60.0 { panic("a line each: \{mail.rect.0}, \{mail.rect.3}; \{term.rect.0}, \{term.rect.3}") }
+  if t.corner_faults() != [] { panic("corners: " + t.corner_faults().join("; ")) }
+  t.click(.Link, label="api")
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() is sfbase::Page::Terminal(_)) { panic("the terminal opened") }
+}
+
+///|
+/// What machine `name`'s line in ＋'s sheet says at its end (what it alone opens: 终端, 桌面, 浏览器), "" where it says
+/// none of them (its chevron, or nothing).
+fn remote_line_end(t : ui::Tester, name : String) -> String {
+  match collections::arr_find_first(launcher_line(t, name), fn(_) { true }) {
+    Some(l) => {
+      let ends = collections::arr_filter(t.text_runs(), fn(r) { (r.text == "终端" || r.text == "桌面" || r.text == "浏览器") && r.x0 > l.rect.0 + l.rect.2 / 2.0 && r.x1 <= l.rect.0 + l.rect.2 + 0.5 && r.base >= l.rect.1 && r.base <= l.rect.1 + l.rect.3 })
+      collections::opt_map_or(collections::arr_find_first(ends, fn(_) { true }), "", fn(r) { r.text })
+    }
+    Option::None => ""
+  }
+}
+
+///|
+test "小屏 远程's 连接远程: a machine with a terminal alone and nothing running opens one as its line is pressed (终端 said at its end); one with more opens what each is under it, one machine's at a time; no key it has not, faint or not" {
+  new_run()
+  let src = fixture_app("place-remote-20")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=1600.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:1080")
+  t.host_says_finger(Some(true))
+  t.run_for(first_page_ms + ui::move_most_ms)
+  remote_phone_new(t)
+  // (nothing it has not, faint or said why, on any line)
+  if collections::arr_any(t.all(.Button), fn(b) { !b.hidden && (b.label.contains(": 无本机桌面") || b.label.contains(": 未安装或未启用浏览器")) }) { panic("no key a machine has not") }
+  // (one opened, its things under it; another opened, the first shut)
+  launcher_connect_open(t, "studio-east-0")
+  for w in ["查看桌面", "新建终端"] {
+    if t.query(.Button, label="studio-east-0 " + w) is Option::None { panic("studio-east-0 open: " + w) }
+  }
+  if t.find("Agent 正在操作") is Option::None { panic("studio-east-0 open: 查看桌面 says an agent drives it") }
+  launcher_connect_open(t, "dev-box-1")
+  if t.query(.Button, label="dev-box-1 新建终端") is Option::None { panic("dev-box-1 open") }
+  if t.query(.Button, label="studio-east-0 新建终端") is Some(_) { panic("studio-east-0 shut as dev-box-1 opens") }
+  // (a terminal alone, nothing running: its line pressed, a new terminal on it at once)
+  let lone = collections::arr_find_first(launcher_twenty, fn(n) { remote_line_end(t, n) == "终端" })
+  match lone {
+    Some(name) => {
+      let l = launcher_line(t, name)[0]
+      t.tap(l.rect.0 + l.rect.2 / 2.0, l.rect.1 + l.rect.3 / 2.0)
+      t.run_for(ui::move_most_ms)
+      if remote_connect_up() { panic(name + ": the sheet closed") }
+      if !(sfbase::app.nav.top() is sfbase::Page::Terminal(_)) { panic(name + ": a terminal opened at once") }
+    }
+    Option::None => panic("a machine with a terminal alone")
+  }
+}
+
+///|
+test "远程 with much open: 已打开 lists all eight a line each, on a phone's page and a wide window's list, none folded away" {
+  for at in [(390.0, 844.0, 2), (1280.0, 800.0, 0)] {
+    let (w, h, platform) = at
+    new_run()
+    let src = fixture_app("place-remote-20-many")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, windows_beside=platform == 0, loc="src/sfapp/remote_wbtest_test.pion:1100")
+    t.run_for(first_page_ms + ui::move_most_ms)
+    if platform == 0 {
+      t.click(.Button, label="远程")
+      t.run_for(ui::move_most_ms)
+    }
+    let titles = ["收件箱 - Proton Mail", "api", "web", "nightly", "run-7", "agent", "proxy", "ios"]
+    let listed = collections::arr_filter(titles, fn(n) { t.query(.Link, label=n) is Some(_) }).length()
+    if listed != 8 || t.find("查看全部") is Some(_) { panic("\{w}: all eight, none folded: \{listed}") }
+  }
+}
+
+///|
+test "小屏 远程: the floating tag carried 1:1 by a finger and flung: let go, it springs to the side it was flung to from where it was, a layer moved each frame (nothing laid out), then still; caught again mid-way it stays under the finger" {
+  new_run()
+  let src = fixture_app("place-remote-home")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:tag-spring")
+  if !ui::test_at_a_rate() {
+    t.set_frame_period(1000.0 / 60.0)
+  }
+  t.run_for(first_page_ms + ui::move_most_ms)
+  sfbase::open_page(sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false }))
+  t.run_for(ui::move_most_ms)
+  t.back()
+  t.run_for(ui::move_most_ms)
+  let tag = fn() {
+    match t.query(.Button, label="远程：Willow 的桌面") {
+      Some(b) => b.rect
+      Option::None => panic("its tag")
+    }
+  }
+  let (x0, y0, w0, h0) = tag()
+  if h0 < 44.0 { panic("a finger's room of it at least 44 high: \{h0}") }
+  let cx = x0 + w0 / 2.0
+  let cy = y0 + h0 / 2.0
+  // (carried: under the finger as it goes, 1:1)
+  t.touch(0, cx, cy)
+  t.frame()
+  let mut x = cx
+  for _ in 0..<6 {
+    x = x - 20.0
+    t.touch(1, x, cy + 10.0)
+    t.frame()
+  }
+  let (xc, yc, _, _) = tag()
+  if (xc - (x0 - 120.0)).abs() > 1.5 || (yc - (y0 + 10.0)).abs() > 1.5 { panic("under the finger: \{xc}, \{yc} for \{x0 - 120.0}, \{y0 + 10.0}") }
+  // (flung on to the left and let go: to the left side, from where it was, a layer's move each frame)
+  x = x - 30.0
+  t.touch(1, x, cy + 10.0)
+  t.touch(2, x, cy + 10.0)
+  t.tree_frames_from_now()
+  let xs : Array[Double] = []
+  for _ in 0..<(ui::move_most_ms / 16.0).to_int() {
+    t.frame()
+    xs.push(tag().0)
+  }
+  let laid = collections::arr_map(t.tree_frames(), fn(f) { f.laid.to_string() }).join(",")
+  for i, f in t.tree_frames() {
+    if i > 0 && f.laid > 0 { panic("the spring's frames lay nothing out: " + laid) }
+  }
+  let (xe, ye, _, _) = tag()
+  if (xe - 12.0).abs() > 1.0 { panic("at the left side, 12 in: \{xe}") }
+  if (ye - (y0 + 10.0)).abs() > 1.0 { panic("as far down as it was let go: \{ye}") }
+  if xs.length() < 2 || (xs[0] - xc).abs() > 60.0 { panic("from where it was let go, never jumped: " + xs.length().to_string()) }
+  // (then still: where it came to, nothing of it laid out again as the frames go on)
+  t.tree_frames_from_now()
+  t.run_for(2000.0)
+  let (xr, yr, _, _) = tag()
+  if xr != xe || yr != ye { panic("still where it came to: \{xr}, \{yr}") }
+  for f in t.tree_frames() {
+    if f.laid > 0 { panic("at rest, nothing laid out") }
+  }
+  // (caught again mid-way: under the finger where it was caught, never where it was going)
+  let (x1, y1, w1, h1) = tag()
+  t.touch(0, x1 + w1 / 2.0, y1 + h1 / 2.0)
+  t.frame()
+  t.touch(1, 300.0, y1 + h1 / 2.0)
+  t.touch(2, 300.0, y1 + h1 / 2.0)
+  t.frame()
+  t.frame()
+  let (xm, _, _, _) = tag()
+  t.touch(0, xm + w1 / 2.0, y1 + h1 / 2.0)
+  t.touch(1, xm + w1 / 2.0 - 12.0, y1 + h1 / 2.0)
+  t.frame()
+  let (xh, _, _, _) = tag()
+  if (xh - (xm - 12.0)).abs() > 1.5 { panic("caught where it was: \{xh} for \{xm - 12.0}") }
+  t.touch(2, xm + w1 / 2.0 - 12.0, y1 + h1 / 2.0)
+  t.run_for(ui::move_most_ms)
+  // (carried from the right past the middle to the left, then flung back right as it is let go: to the side it is
+  // flung to, not the one it was let go nearer)
+  let (xa, ya, wa, ha) = tag()
+  let ty = ya + ha / 2.0
+  // (a frame between each of the finger's moves, at the times it made them)
+  let mut fx = xa + wa / 2.0
+  t.touch_at(0, fx, ty, t.time())
+  t.frame()
+  for dx in [-12.0, -12.0, -12.0, -12.0, -12.0, -12.0, -12.0, -12.0, -12.0, -12.0, -12.0, -12.0, -12.0, -12.0, -12.0, 10.0, 14.0, 18.0] {
+    fx = fx + dx
+    t.touch_at(1, fx, ty, t.time())
+    t.frame()
+  }
+  t.touch_at(2, fx, ty, t.time())
+  t.run_for(ui::move_most_ms)
+  if (390.0 - (tag().0 + wa) - 12.0).abs() > 1.0 { panic("flung right from past the middle: to the right side: \{tag().0} from \{xa}, let go at \{fx}") }
+  // (held still, then carried: it follows from where it was held)
+  let (xh0, yh0, wh0, hh0) = tag()
+  t.touch(0, xh0 + wh0 / 2.0, yh0 + hh0 / 2.0)
+  t.run_for(600.0)
+  t.touch(1, xh0 + wh0 / 2.0 + 40.0, yh0 + hh0 / 2.0 + 20.0)
+  t.frame()
+  let (xh1, yh1, _, _) = tag()
+  if (xh1 - (xh0 + 40.0)).abs() > 1.5 || (yh1 - (yh0 + 20.0)).abs() > 1.5 { panic("held then carried 1:1: \{xh1}, \{yh1}") }
+  t.touch(2, xh0 + wh0 / 2.0 + 40.0, yh0 + hh0 / 2.0 + 20.0)
+  t.run_for(ui::move_most_ms)
+  // (with motion reduced: let go, there at once)
+  t.set_reduce_motion(true)
+  let (xr, yr, wr, hr) = tag()
+  t.touch(0, xr + wr / 2.0, yr + hr / 2.0)
+  t.touch(1, 330.0, yr + hr / 2.0)
+  t.touch(2, 330.0, yr + hr / 2.0)
+  t.frame()
+  let (xz, _, wz, _) = tag()
+  t.set_reduce_motion(false)
+  if (390.0 - (xz + wz) - 12.0).abs() > 1.0 { panic("motion reduced: at its side at once: \{xz}") }
+}
+
+///|
+test "小屏 远程 with a finger: 已打开's line of what runs on a machine keeps no × (its menu's 关闭标签页 / 结束会话 alone ends it); nothing on the machine ended by a slip of the hand" {
+  new_run()
+  let ends : Array[String] = []
+  let made = fixture_app("place-remote-20")
+  let src = sfbase::Source::{ ..made, call: fn(name, params, done) {
+    if name.ends_with(".close") || name.ends_with(".end") || name.ends_with(".stop") { ends.push(name) }
+    (made.call)(name, params, done)
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:finger-rooms")
+  t.host_says_finger(Some(true))
+  t.run_for(first_page_ms + ui::move_most_ms)
+  // (what runs on a machine (收件箱, api): no × on its line)
+  for title in ["收件箱 - Proton Mail", "api"] {
+    if collections::arr_any(t.all(.Button), fn(b) { !b.hidden && b.label.ends_with(" " + title) && b.rect.2 < 100.0 }) { panic(title + ": no × on its line") }
+  }
+  // (held: its menu, 关闭标签页 there in the danger's ink; nothing ended by holding it)
+  let api = collections::opt_unwrap(t.query(.Link, label="收件箱 - Proton Mail"))
+  let (x, y) = (api.rect.0 + api.rect.2 / 2.0, api.rect.1 + api.rect.3 / 2.0)
+  t.press_at(x, y)
+  t.run_for(ui::long_press_ms)
+  t.release(x, y)
+  t.run_for(ui::move_most_ms)
+  if t.find("关闭标签页") is Option::None { panic("收件箱's menu: 关闭标签页") }
+  sf::close_all_presented()
+  t.run_for(ui::move_most_ms)
+  if ends != [] { panic("nothing ended: " + ends.join(", ")) }
+  // (清理: the local tabs of no bookmark closed, said so; nothing on a machine ended)
+  sfbase::remote_space_open("ws1", sfbase::Page::Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-9", watch: false, cwd: "~/x" })) |> ignore
+  t.run_for(ui::move_most_ms)
+  match t.query(.Button, label="关闭本地未固定标签（不结束远端进程）") {
+    Some(k) => {
+      t.tap(k.rect.0 + k.rect.2 / 2.0, k.rect.1 + k.rect.3 / 2.0)
+      t.run_for(ui::move_most_ms)
+      if ends != [] { panic("清理 ended nothing on a machine: " + ends.join(", ")) }
+      if !sfbase::remote_space_tabs("ws1").is_empty() { panic("清理: the local tabs closed") }
+    }
+    Option::None => panic("清理, said whole")
+  }
+}
+
+///|
+test "小屏 远程's 连接远程 sheet with a finger at 320, 360, 374, 375 and 390, iOS and Android: a machine a line each (56 to 64 high), its whole name over how it is; one opened, what it opens a line each a finger's room (44, Android's 48) high, as far in as its name, nothing squeezed nor over another" {
+  let errs : Array[String] = []
+  for w in [320.0, 360.0, 374.0, 375.0, 390.0] {
+    for platform in [1, 2] {
+      new_run()
+      let src = fixture_app("place-remote-20")
+      let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=1600.0, platform=platform, loc="src/sfapp/remote_wbtest_test.pion:finger-widths")
+      t.host_says_finger(Some(true))
+      t.run_for(first_page_ms + ui::move_most_ms)
+      remote_phone_new(t)
+      let at = "\{w} " + (if platform == 2 { "Android" } else { "iOS" })
+      let reach = if platform == 2 { 48.0 } else { 44.0 }
+      for name in ["studio-east-0", "us-west-build-1", "office-north-1", "dev-box-1"] {
+        match collections::arr_find_first(launcher_line(t, name), fn(_) { true }) {
+          Some(l) => {
+            if l.rect.3 < 56.0 - 0.5 || l.rect.3 > 64.0 { errs.push(at + ": " + name + "'s line \{l.rect.3} high") }
+            if !collections::arr_any(t.text_runs(), fn(r) { r.text == name && r.x1 <= l.rect.0 + l.rect.2 }) { errs.push(at + ": " + name + " whole on its line") }
+          }
+          Option::None => errs.push(at + ": " + name + "'s line")
+        }
+      }
+      // (studio-east-0 opened: 查看桌面 … 新建终端, each a finger's room high, from its name's start)
+      launcher_connect_open(t, "studio-east-0")
+      let line = collections::opt_unwrap(collections::arr_find_first(launcher_line(t, "studio-east-0"), fn(_) { true }))
+      let name_x = collections::opt_map_or(collections::arr_find_first(t.text_runs(), fn(r) { r.text == "studio-east-0" && r.base >= line.rect.1 && r.base <= line.rect.1 + line.rect.3 }), 0.0, fn(r) { r.x0 })
+      for what in ["查看桌面", "新建终端"] {
+        match t.query(.Button, label="studio-east-0 " + what) {
+          Some(k) => {
+            if k.rect.3 < reach - 0.5 { errs.push(at + ": " + what + " \{k.rect.3} high") }
+            match collections::arr_find_first(t.text_runs(), fn(r) { r.text == what && r.base >= k.rect.1 && r.base <= k.rect.1 + k.rect.3 }) {
+              Some(r) => if r.x0 < name_x - 0.5 { errs.push(at + ": " + what + " at \{r.x0}, before its name at \{name_x}") }
+              Option::None => errs.push(at + ": " + what + " not drawn whole")
+            }
+          }
+          Option::None => errs.push(at + ": " + what + " under studio-east-0")
+        }
+      }
+      if t.corner_faults() != [] { errs.push(at + ", corners: " + t.corner_faults().join("; ")) }
+      for f in t.squeeze_faults() {
+        if f.contains("remote_") { errs.push(at + ", squeezed: " + f) }
+      }
+      for f in t.audit() {
+        if f.contains("overlap") { errs.push(at + ": " + f) }
+      }
+      for f in t.contrast_faults() {
+        if f.contains("remote") { errs.push(at + ", contrast: " + f) }
       }
     }
   }
-  if !found { panic("missing remote title ground fade") }
-  t.dispose()
+  if errs != [] { panic(errs.join("\n")) }
+}
+
+///|
+test "小屏 实验性功能 remoteWorkspace turned off and on again as 远程 is in view: off, no filter on its top bar and no ＋ on the bottom bar; on again, one filter that works" {
+  new_run()
+  let src = fixture_app("place-remote-ws")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:toggle-small")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  if !(sfbase::app.nav.top() == .Place("remote")) || t.all(.Button, label="筛选远程：与我有关").length() != 1 { panic("on: its filter") }
+  if !(bar_told_now.untracked() is Some(b) && b.action != "") { panic("on: the bottom bar's ＋") }
+  // off: 远程 as it was in place, nothing of the new 远程's on either bar
+  remote_workspace_set(t, src, false)
+  if sfbase::remote_workspace_on(src) || !(sfbase::app.nav.top() == .Place("remote")) { panic("off, in place") }
+  if t.query(.Button, label="筛选远程：与我有关") is Some(_) || t.query(.Button, label="筛选远程：全部") is Some(_) { panic("off: no filter left on the top bar") }
+  if bar_told_now.untracked() is Some(b) && b.action != "" { panic("off: no ＋ on the bottom bar") }
+  // on again: one filter, as it was, choosing 全部
+  remote_workspace_set(t, src, true)
+  if !(sfbase::app.nav.top() == .Place("remote")) { panic("on again: 远程's page") }
+  if t.all(.Button, label="筛选远程：与我有关").length() != 1 { panic("on again: one filter alone") }
+  if !(bar_told_now.untracked() is Some(b) && b.action != "") { panic("on again: the bottom bar's ＋") }
+  t.click(.Button, label="筛选远程：与我有关")
+  t.run_for(ui::move_most_ms)
+  t.tap_text("全部")
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_shows_all("ws1") { panic("on again: its filter works") }
+  if t.all(.Button, label="筛选远程：全部").length() != 1 || t.query(.Button, label="筛选远程：与我有关") is Some(_) { panic("on again: one filter alone, 全部 chosen") }
+}
+
+///|
+fn bc_screen_item(id : String, title : String, closable : Bool, opening? : Bool, kind? : String) -> codec::Json {
+  let opening = opening.unwrap_or(false)
+  let kind = kind.unwrap_or("browser")
+  settings::obj([
+    ("id", settings::str(id)),
+    ("kind", settings::str(kind)),
+    ("title", settings::str(title)),
+    ("closable", if closable { codec::Json::True } else { codec::Json::False }),
+    ("opening", if opening { codec::Json::True } else { codec::Json::False }),
+    ("openUrl", codec::Json::True),
+  ])
+}
+
+///|
+fn bc_screens_topic(items : Array[codec::Json], version : Int, confirmed? : Bool) -> sfbase::Topic {
+  let confirmed = confirmed.unwrap_or(true)
+  sfbase::Topic::{
+    value: Some(settings::obj([
+      ("known", if confirmed { codec::Json::True } else { codec::Json::False }),
+      ("confirmed", if confirmed { codec::Json::True } else { codec::Json::False }),
+      ("control", codec::Json::True),
+      ("browser", codec::Json::True),
+      ("screens", codec::Json::Array(items)),
+    ])),
+    error: Option::None,
+    version: version,
+  }
+}
+
+///|
+fn bc_screen_state(phase : String, title : String, kind? : String) -> codec::Json {
+  let kind = kind.unwrap_or("browser")
+  settings::obj([
+    ("state", settings::obj([
+      ("phase", settings::str(phase)),
+      ("title", settings::str(title)),
+      ("kind", settings::str(kind)),
+      ("control", codec::Json::True),
+      ("may", codec::Json::True),
+      ("others", codec::Json::Array([])),
+      ("line", settings::str("控制")),
+      ("codec", settings::str("jpeg")),
+      ("width", codec::Json::Number(800.0, Option::None)),
+      ("height", codec::Json::Number(600.0, Option::None)),
+      ("openUrl", codec::Json::True),
+    ])),
+  ])
+}
+
+///|
+fn bc_fixture(screens_sig : signals::Signal[sfbase::Topic], closed : Array[String], answers : Array[(codec::Json, Option[Bytes]) -> Unit]) -> sfbase::Source {
+  let base = fixture_app("place-remote-home")
+  sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "screens" {
+        screens_sig.get()
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+    call: fn(name, params, done) {
+      if name == "screen.close" {
+        closed.push(settings::text(Some(params), "screen"))
+        done(Ok(settings::obj([])))
+      } else {
+        (base.call)(name, params, done)
+      }
+    },
+    stream: fn(name, params, bytes, value, done) {
+      if name == "screen.view" {
+        answers.push(value)
+        9300 + answers.length()
+      } else {
+        (base.stream)(name, params, bytes, value, done)
+      }
+    },
+  }
+}
+
+///|
+test "小屏 远程: 控制中心 断开 closes remote_space and hides floating pill" {
+  new_run()
+  let screens = signals::signal(bc_screens_topic([bc_screen_item("browser:LIVE1", "Welcome back - OpenAI", true)], 1))
+  let closed : Array[String] = []
+  let answers : Array[(codec::Json, Option[Bytes]) -> Unit] = []
+  let src = bc_fixture(screens, closed, answers)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:bc-disconnect")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let page = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:LIVE1", title: "Welcome back - OpenAI", until_gone: false })
+  sfbase::open_page(page)
+  t.run_for(ui::move_most_ms)
+  (answers[answers.length() - 1])(bc_screen_state("live", "Welcome back - OpenAI"), Option::None)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-pages.screen.panel"))
+  t.run_for(sf::later_ms + ui::move_most_ms)
+  t.tap_text(sf::t("web-pages.screen.leave"))
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_tabs("ws1").is_empty() { panic("断开 must close remote_space tab") }
+  if sfbase::app.nav.top() == page { panic("断开 must pop screen page") }
+  if sfbase::active_strip_up() { panic("floating pill must hide after 断开") }
+}
+
+///|
+test "小屏 远程: phase gone evicts until_gone=false browser screen" {
+  new_run()
+  let screens = signals::signal(bc_screens_topic([bc_screen_item("browser:GONE1", "Temp Tab", true)], 1))
+  let closed : Array[String] = []
+  let answers : Array[(codec::Json, Option[Bytes]) -> Unit] = []
+  let src = bc_fixture(screens, closed, answers)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:bc-gone")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  sfbase::open_page(.Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:GONE1", title: "Temp Tab", until_gone: false }))
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_tabs("ws1").length() != 1 { panic("tab opened") }
+  (answers[answers.length() - 1])(bc_screen_state("gone", "Temp Tab"), Option::None)
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_tabs("ws1").is_empty() { panic("phase gone must evict until_gone=false tab") }
+  if sfbase::active_strip_up() { panic("no floating pill after gone") }
+}
+
+///|
+test "小屏 远程: floating pill resolves live title or browser fallback instead of raw browser id" {
+  new_run()
+  let screens = signals::signal(bc_screens_topic([bc_screen_item("browser:BC401234", "Welcome back - OpenAI", true)], 1))
+  let closed : Array[String] = []
+  let answers : Array[(codec::Json, Option[Bytes]) -> Unit] = []
+  let src = bc_fixture(screens, closed, answers)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:bc-title")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  sfbase::open_page(.Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:BC401234", title: "", until_gone: false }))
+  t.run_for(ui::move_most_ms)
+  t.back()
+  t.run_for(ui::move_most_ms)
+  if t.find("Welcome back - OpenAI") is Option::None { panic("pill must show live title from screens topic") }
+  if t.find("browser:BC401234") is Some(_) { panic("pill must not show raw browser id") }
+  // Unlisted browser:* screen with empty title falls back to 浏览器标签页
+  sfbase::remote_space_close_screen("ws1/st1", "browser:BC401234")
+  sfbase::open_page(.Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:DEADBEEF", title: "", until_gone: false }))
+  t.run_for(ui::move_most_ms)
+  t.back()
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("core-views.screen.kind.browser")) is Option::None { panic("unlisted browser id must fall back to 浏览器标签页") }
+  if t.find("browser:DEADBEEF") is Some(_) { panic("fallback must not show raw browser id") }
+}
+
+///|
+test "小屏 远程: confirmed screens topic dropping live screen evicts it; unconfirmed and never-seen stay" {
+  new_run()
+  let screens = signals::signal(bc_screens_topic([bc_screen_item("browser:LIVE1", "Live Tab", true)], 1))
+  let closed : Array[String] = []
+  let answers : Array[(codec::Json, Option[Bytes]) -> Unit] = []
+  let src = bc_fixture(screens, closed, answers)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:bc-watch")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  sfbase::open_page(.Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:LIVE1", title: "Live Tab", until_gone: false }))
+  t.run_for(ui::move_most_ms)
+  t.back()
+  t.run_for(ui::move_most_ms)
+  // Unconfirmed topic (version -1) must NOT evict
+  screens.set(bc_screens_topic([], -1, confirmed=false))
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_tabs("ws1").length() != 1 { panic("unconfirmed screens must not evict live tab") }
+  // Never-seen mock id must NOT be evicted even when confirmed list drops LIVE1
+  sfbase::remote_space_open("ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:NEVER_SEEN", title: "Mock Tab", until_gone: false })) |> ignore
+  t.run_for(ui::move_most_ms)
+  screens.set(bc_screens_topic([], 2, confirmed=true))
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_has_screen("ws1/st1", "browser:LIVE1") { panic("confirmed drop must evict previously-live tab") }
+  if !sfbase::remote_space_has_screen("ws1/st1", "browser:NEVER_SEEN") { panic("never-seen mock tab must stay") }
+}
+
+///|
+test "小屏 远程: ended screen shows 关闭 instead of 返回 and removes tab from remote_space" {
+  new_run()
+  let screens = signals::signal(bc_screens_topic([bc_screen_item("browser:END1", "Ended Tab", true)], 1))
+  let closed : Array[String] = []
+  let answers : Array[(codec::Json, Option[Bytes]) -> Unit] = []
+  let src = bc_fixture(screens, closed, answers)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:bc-ended")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  sfbase::open_page(.Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:END1", title: "Ended Tab", until_gone: false }))
+  t.run_for(ui::move_most_ms)
+  (answers[answers.length() - 1])(bc_screen_state("ended", "Ended Tab"), Option::None)
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label=sf::t("common.back")) is Some(_) { panic("ended screen must not show 返回") }
+  if t.query(.Button, label=sf::t("android-misc.screen.close")) is Option::None { panic("ended screen must show 关闭") }
+  t.click(.Button, label=sf::t("android-misc.screen.close"))
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_tabs("ws1").is_empty() { panic("关闭 on ended screen must remove tab from remote_space") }
+  if sfbase::active_strip_up() { panic("no floating pill after closing ended screen") }
+}
+
+///|
+test "小屏 远程: floating pill long-press menu closes closable browser tab or dismisses desktop tab; quick tap reopens" {
+  new_run()
+  let screens = signals::signal(bc_screens_topic([bc_screen_item("browser:LP1", "OpenAI", true)], 1))
+  let closed : Array[String] = []
+  let answers : Array[(codec::Json, Option[Bytes]) -> Unit] = []
+  let src = bc_fixture(screens, closed, answers)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:bc-longpress")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let page = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:LP1", title: "OpenAI", until_gone: false })
+  sfbase::open_page(page)
+  t.run_for(ui::move_most_ms)
+  t.back()
+  t.run_for(ui::move_most_ms)
+  // Quick tap reopens
+  let tag = collections::opt_unwrap(t.query(.Button, label="远程：OpenAI"))
+  let (cx, cy) = (tag.rect.0 + tag.rect.2 / 2.0, tag.rect.1 + tag.rect.3 / 2.0)
+  t.tap(cx, cy)
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.top() != page { panic("quick tap must reopen screen") }
+  t.back()
+  t.run_for(ui::move_most_ms)
+  // Long-press-release on closable browser tab shows 关闭此标签页 and 关闭标签
+  let tag2 = collections::opt_unwrap(t.query(.Button, label="远程：OpenAI"))
+  let (cx2, cy2) = (tag2.rect.0 + tag2.rect.2 / 2.0, tag2.rect.1 + tag2.rect.3 / 2.0)
+  t.touch_at(0, cx2, cy2, t.time())
+  t.run_for(ui::long_press_ms + 50.0)
+  t.touch_at(2, cx2, cy2, t.time())
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-pages.screen.closeTabFull")) is Option::None { panic("long-press on closable browser tab must offer 关闭此标签页") }
+  if t.find(sf::t("web-pages.remote.arc.close")) is Option::None { panic("long-press on closable browser tab must offer 关闭标签") }
+  t.tap_text(sf::t("web-pages.screen.closeTabFull"))
+  t.run_for(ui::move_most_ms)
+  if closed != ["browser:LP1"] { panic("关闭此标签页 must send screen.close: " + closed.join(",")) }
+  if !sfbase::remote_space_tabs("ws1").is_empty() || sfbase::active_strip_up() { panic("tab and pill gone after 关闭此标签页") }
+  // Non-closable desktop screen offers only 关闭标签
+  sfbase::open_page(.Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false }))
+  t.run_for(ui::move_most_ms)
+  t.back()
+  t.run_for(ui::move_most_ms)
+  let dtag = collections::opt_unwrap(t.query(.Button, label="远程：Willow 的桌面"))
+  let (dx, dy) = (dtag.rect.0 + dtag.rect.2 / 2.0, dtag.rect.1 + dtag.rect.3 / 2.0)
+  t.touch_at(0, dx, dy, t.time())
+  t.run_for(ui::long_press_ms + 50.0)
+  t.touch_at(2, dx, dy, t.time())
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-pages.screen.closeTabFull")) is Some(_) { panic("desktop screen must not offer 关闭此标签页") }
+  if t.find(sf::t("web-pages.remote.arc.close")) is Option::None { panic("desktop screen must offer 关闭标签") }
+  t.tap_text(sf::t("web-pages.remote.arc.close"))
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_tabs("ws1").is_empty() || sfbase::active_strip_up() { panic("desktop tab and pill gone after 关闭标签") }
+}
+
+///|
+test "小屏 远程: tabs panel 关闭此标签页 closes single tab and switches in place for two tabs" {
+  new_run()
+  let screens = signals::signal(bc_screens_topic([bc_screen_item("browser:T1", "Tab One", true)], 1))
+  let closed : Array[String] = []
+  let answers : Array[(codec::Json, Option[Bytes]) -> Unit] = []
+  let src = bc_fixture(screens, closed, answers)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:bc-tabs-single")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  sfbase::open_page(.Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:T1", title: "Tab One", until_gone: false }))
+  t.run_for(ui::move_most_ms)
+  (answers[answers.length() - 1])(bc_screen_state("live", "Tab One"), Option::None)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-pages.screen.tabs") + " 1")
+  t.run_for(sf::later_ms + ui::move_most_ms)
+  t.tap_text(sf::t("web-pages.screen.closeTabFull"))
+  t.run_for(ui::move_most_ms)
+  if closed != ["browser:T1"] { panic("single tab 关闭此标签页 must send screen.close") }
+  if !sfbase::remote_space_tabs("ws1").is_empty() || sfbase::active_strip_up() { panic("single tab 关闭此标签页 must empty remote_space") }
+  // Two closable tabs: closing T1 switches in place to T2 and updates remote_space
+  closed.clear()
+  screens.set(bc_screens_topic([bc_screen_item("browser:T1", "Tab One", true), bc_screen_item("browser:T2", "Tab Two", true)], 2))
+  sfbase::open_page(.Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:T1", title: "Tab One", until_gone: false }))
+  t.run_for(ui::move_most_ms)
+  (answers[answers.length() - 1])(bc_screen_state("live", "Tab One"), Option::None)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-pages.screen.tabs") + " 2")
+  t.run_for(sf::later_ms + ui::move_most_ms)
+  t.tap_text(sf::t("web-pages.screen.closeTabFull"))
+  t.run_for(ui::move_most_ms)
+  if closed != ["browser:T1"] { panic("two-tab 关闭此标签页 must send screen.close for T1") }
+  if !sfbase::remote_space_has_screen("ws1/st1", "browser:T2") || sfbase::remote_space_has_screen("ws1/st1", "browser:T1") { panic("remote_space must replace T1 with T2") }
+  t.back()
+  t.run_for(ui::move_most_ms)
+  if t.find("Tab Two") is Option::None || t.find("Tab One") is Some(_) { panic("pill after back must show Tab Two") }
+}
+
+///|
+test "小屏 远程: reopening a tab from the floating pill after switching workspace keeps one canonical tab under its station's workspace" {
+  new_run()
+  let src = fixture_app("place-remote-home")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:cross-ws-dedupe-small")
+  t.host_says_finger(Some(true))
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let desk = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })
+  sfbase::open_page(desk)
+  t.run_for(ui::move_most_ms)
+  t.back()
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_all().length() != 1 || sfbase::remote_space_tabs("ws1").length() != 1 {
+    panic("initial single tab under ws1")
+  }
+  sfbase::window_workspace_to("ws2", fn(ws) { sfbase::workspace_pref_set(src, ws) }) |> ignore
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="远程：Willow 的桌面") is Option::None {
+    panic("floating pill still visible after switching to ws2")
+  }
+  t.click(.Button, label="远程：Willow 的桌面")
+  t.run_for(ui::move_most_ms)
+  t.back()
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_all().length() != 1 {
+    panic("expected 1 canonical tab across workspaces, got \{sfbase::remote_space_all().length()}")
+  }
+  if sfbase::remote_space_tabs("ws1").length() != 1 || !sfbase::remote_space_tabs("ws2").is_empty() {
+    panic("expected tab strictly under ws1 and none under ws2")
+  }
+  if sfpages::remote_strip_rows(src).length() != 1 {
+    panic("expected 1 row in active strip / 正在打开 sheet")
+  }
+  let tab_id = sfbase::remote_space_tabs("ws1")[0].id
+  sfbase::remote_space_close("ws1", tab_id)
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_all().is_empty() || !sfpages::remote_strip_rows(src).is_empty() {
+    panic("closing the single tab clears remote_space_all completely")
+  }
+}
+
+///|
+test "大屏 远程: opening a remote tab belonging to another workspace switches to its workspace without duplicating it" {
+  let (t, src) = remote_live_desk()
+  let desk = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })
+  sfbase::open_page(desk)
+  t.run_for(ui::move_most_ms)
+  sfbase::window_workspace_to("ws2", fn(ws) { sfbase::workspace_pref_set(src, ws) }) |> ignore
+  t.run_for(ui::move_most_ms)
+  sfbase::open_page(desk)
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_all().length() != 1 || !sfbase::remote_space_tabs("ws2").is_empty() {
+    panic("expected no duplicate tab under ws2: all=\{sfbase::remote_space_all().length()} ws2=\{sfbase::remote_space_tabs("ws2").length()}")
+  }
+  match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+    Some(w) if w.id == "ws1" => ()
+    _ => panic("expected wide frame to switch back to ws1")
+  }
+  if sfbase::app.nav.top() != .Place("remote") || sfbase::remote_space_active("ws1") == "" {
+    panic("expected ws1 remote place showing the tab")
+  }
+  // Direct remote_space_open with mismatched ws also stores canonically under ws1
+  let bare_ok = sfbase::remote_space_open("ws2", .Terminal(sfbase::TerminalAt::{ station: "bare", terminal: "term-1", watch: false, cwd: "~" }))
+  if bare_ok == "" || sfbase::remote_space_tabs("ws2").length() != 1 {
+    panic("bare station without workspace prefix should fall back to caller ws")
+  }
+}
+
+///|
+test "大屏 远程: reopening and taking back a tab from a hidden workspace switches to it; unavailable workspace refuses" {
+  let (t, src) = remote_live_desk()
+  let desk = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })
+  let term = sfbase::Page::Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-hidden", watch: false, cwd: "~" })
+  sfbase::open_page(desk)
+  t.run_for(ui::move_most_ms)
+  sfbase::window_workspace_to("ws2", fn(ws) { sfbase::workspace_pref_set(src, ws) }) |> ignore
+  t.run_for(ui::move_most_ms)
+  let hidden_entries = collections::ordered_map_from_array([("ws1", codec::Json::True)])
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("hiddenWorkspaces", codec::Json::Object(hidden_entries))])), sfbase::answer_unread)
+  t.run_for(ui::move_most_ms)
+  if collections::arr_any(signals::untracked(fn() { sfbase::workspace_in_view(src).1 }), fn(w) { w.id == "ws1" }) {
+    panic("setup: expected ws1 filtered out of visible workspaces")
+  }
+  sfbase::open_page(desk)
+  t.run_for(ui::move_most_ms)
+  match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+    Some(w) if w.id == "ws1" => ()
+    _ => panic("expected hidden workspace ws1 to become active on reopen")
+  }
+  if sfbase::remote_space_tabs("ws1").length() != 1 || !sfbase::remote_space_tabs("ws2").is_empty() || sfbase::app.nav.top() != .Place("remote") || sfbase::remote_space_active("ws1") == "" {
+    panic("expected reopened tab active in hidden ws1 remote place")
+  }
+  sfbase::window_workspace_to("ws2", fn(ws) { sfbase::workspace_pref_set(src, ws) }) |> ignore
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::shell.v.tab)(term) {
+    panic("expected take_to_remote_space to accept hidden member workspace ws1")
+  }
+  t.run_for(ui::move_most_ms)
+  match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+    Some(w) if w.id == "ws1" => ()
+    _ => panic("expected hidden workspace ws1 active after window intake")
+  }
+  if !sfbase::remote_space_has(term) || !sfbase::remote_space_tabs("ws2").is_empty() {
+    panic("expected taken-back terminal strictly under ws1")
+  }
+  let missing = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws_missing/st9", screen: "desktop", title: "Missing", until_gone: false })
+  if (sfbase::shell.v.tab)(missing) {
+    panic("expected unavailable workspace intake to return false")
+  }
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_tabs("ws_missing").is_empty() {
+    panic("expected no tab created for unavailable workspace")
+  }
+  match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+    Some(w) if w.id == "ws1" => ()
+    _ => panic("expected current workspace unchanged after unavailable intake")
+  }
+  sfbase::open_page(missing)
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_tabs("ws_missing").is_empty() {
+    panic("expected no tab created when opening unavailable workspace page")
+  }
+  match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+    Some(w) if w.id == "ws1" => ()
+    _ => panic("expected current workspace unchanged after unavailable open_page")
+  }
+  if sfbase::app.nav.top() != missing {
+    panic("expected unavailable workspace open_page to fall back to open_page_here")
+  }
+}
+
+///|
+test "大屏 远程: moving a workspace to its own window transfers tabs and bookmark bindings across shells without duplication" {
+  let (t, src) = remote_live_desk()
+  sfbase::account_principal_set("u1")
+  sfbase::accounts_subs_sync(["u1"])
+  sfbase::workspace_owner_set("ws1", "u1")
+  sfbase::workspace_owner_set("ws2", "u1")
+  let desk = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })
+  sfbase::open_page(desk)
+  t.run_for(ui::move_most_ms)
+  let ws1_tabs = sfbase::remote_space_tabs("ws1")
+  if ws1_tabs.length() != 1 { panic("setup: expected 1 ws1 tab") }
+  let tab_id = ws1_tabs[0].id
+  sfbase::remote_item_bind("ws1", "bm-1", tab_id)
+  sfbase::window_workspace_to("ws2", fn(ws) { sfbase::workspace_pref_set(src, ws) }) |> ignore
+  t.run_for(ui::move_most_ms)
+  if !sfbase::workspace_window_open("ws1") { panic("setup: workspace window did not open") }
+  t.run_for(ui::move_most_ms + sfbase::switch_wait_ms)
+  let beside = t.windows_beside()
+  if beside.length() != 1 { panic("expected 1 workspace window beside main, got \{beside.length()}") }
+  let wid = beside[0].0
+  if !sfbase::remote_space_tabs("ws1").is_empty() || !sfbase::remote_item_binds_of("ws1").is_empty() {
+    panic("expected shell 0 to hand off ws1 tabs and bindings to window \{wid}")
+  }
+  t.in_window(wid, fn() {
+    if sfbase::remote_space_tabs("ws1").length() != 1 || sfbase::remote_space_active("ws1") != tab_id {
+      panic("expected window \{wid} to own the handed-off ws1 tab")
+    }
+    if sfbase::remote_item_binds_of("ws1") != [("bm-1", tab_id)] {
+      panic("expected window \{wid} to receive ws1 bookmark bindings")
+    }
+  })
+  // Reopening from shell 0 forwards to window `wid` without duplicating across shells
+  sfbase::open_page(desk)
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_tabs("ws1").is_empty() {
+    panic("expected shell 0 to keep 0 ws1 tabs after cross-shell reopen")
+  }
+  t.in_window(wid, fn() {
+    if sfbase::remote_space_tabs("ws1").length() != 1 {
+      panic("expected window \{wid} to keep 1 ws1 tab after cross-shell reopen")
+    }
+  })
+  // Taking ws1 back to shell 0 hands back the tab and bookmark binding
+  t.in_window(wid, fn() { sfbase::workspace_window_take_back(src, "ws1") |> ignore })
+  t.run_for(ui::move_most_ms + sfbase::switch_wait_ms)
+  if !t.windows_beside().is_empty() { panic("expected ws1 window closed after take back") }
+  if sfbase::remote_space_tabs("ws1").length() != 1 || sfbase::remote_item_binds_of("ws1") != [("bm-1", tab_id)] {
+    panic("expected shell 0 to regain ws1 tab and bookmark binding on take back")
+  }
+  // Reopen in a second window and close it there: no stale copy or binding remains in shell 0
+  if !sfbase::workspace_window_open("ws1") { panic("setup: second workspace window did not open") }
+  t.run_for(ui::move_most_ms + sfbase::switch_wait_ms)
+  let wid2 = t.windows_beside()[0].0
+  t.in_window(wid2, fn() {
+    if sfbase::remote_space_tabs("ws1").length() != 1 { panic("expected ws1 tab moved to window \{wid2}") }
+    sfbase::remote_space_close("ws1", tab_id)
+    if !sfbase::remote_item_binds_of("ws1").is_empty() {
+      panic("expected closing the moved tab in window \{wid2} to clear its bookmark binding")
+    }
+  })
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_has(desk) {
+    panic("expected closing the moved tab in window \{wid2} to leave no live copy in any shell")
+  }
+  // Opening a terminal in wid2 and closing wid2 directly releases its session via window_shell_gone
+  let term2 = sfbase::Page::Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-win-close", watch: false, cwd: "~" })
+  t.in_window(wid2, fn() {
+    sfbase::open_page(term2)
+  })
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_has(term2) {
+    panic("setup: expected term2 open in window \{wid2}")
+  }
+  let released : Array[sfbase::Page] = []
+  t.in_window(wid2, fn() {
+    let saved_shell = sfbase::shell.v
+    sfbase::shell.v = sfbase::Shell::{ ..saved_shell, release: fn(p) {
+      released.push(p)
+      (saved_shell.release)(p)
+    } }
+  })
+  t.close_window_beside(wid2)
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_has(term2) {
+    panic("expected closing window \{wid2} directly to remove term2")
+  }
+  if released != [term2] {
+    panic("expected closing window \{wid2} directly to release term2 exactly once, got \{released.length()}")
+  }
+}
+
+///|
+test "大屏 远程: unavailable workspace with pinned window refuses reopen and take-back without forwarding" {
+  new_run()
+  let base = fixture_app("place-remote-home")
+  let ws_outage : signals::Signal[Bool] = signals::signal(false)
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let got = (base.topic_read)(name, params)
+    if name == "workspaces" && ws_outage.get() {
+      let acct1 = codec::Json::Object(collections::ordered_map_from_array([
+        ("account", codec::Json::Object(collections::ordered_map_from_array([
+          ("sub", codec::Json::String("u1")),
+          ("email", codec::Json::String("u1@example.com")),
+        ]))),
+        ("workspaces", codec::Json::Array([])),
+        ("invitations", codec::Json::Array([])),
+        ("loaded", codec::Json::False),
+        ("error", codec::Json::String("offline")),
+      ]))
+      let acct2 = codec::Json::Object(collections::ordered_map_from_array([
+        ("account", codec::Json::Object(collections::ordered_map_from_array([
+          ("sub", codec::Json::String("u2")),
+          ("email", codec::Json::String("u2@example.com")),
+        ]))),
+        ("workspaces", codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("id", codec::Json::String("ws2")),
+            ("name", codec::Json::String("WS2")),
+          ])),
+        ])),
+        ("invitations", codec::Json::Array([])),
+        ("loaded", codec::Json::True),
+      ]))
+      sfbase::Topic::{ ..got, value: Some(codec::Json::Array([acct1, acct2])) }
+    } else {
+      got
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=820.0, platform=0, windows_beside=true, loc="src/sfapp/remote_wbtest_test.pion:1590")
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  t.set_window_beside_size(1, 960.0, 720.0)
+  sfbase::account_principal_set("u1")
+  sfbase::accounts_subs_sync(["u1", "u2"])
+  sfbase::workspace_owner_set("ws1", "u1")
+  sfbase::workspace_owner_set("ws2", "u2")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  sfbase::window_workspace_to("ws2", fn(ws) { sfbase::workspace_pref_set(src, ws) }) |> ignore
+  t.run_for(ui::move_most_ms)
+  if !sfbase::workspace_window_open("ws1") { panic("setup: ws1 window did not open") }
+  t.run_for(ui::move_most_ms + sfbase::switch_wait_ms)
+  let wid = match sfbase::workspace_window_of("ws1") {
+    Some(id) => id
+    None => panic("setup: ws1 window id missing")
+  }
+  ws_outage.set(true)
+  t.run_for(ui::move_most_ms)
+  if sfbase::workspace_window_of("ws1") != Some(wid) {
+    panic("setup: pinned ws1 window should remain registered during unsettled account read")
+  }
+  if sfbase::workspace_is_member(src, "ws1") {
+    panic("setup: ws1 should not be a member during account outage")
+  }
+  let desk = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })
+  if (sfbase::shell.v.tab)(desk) {
+    panic("expected take_to_remote_space to refuse unavailable workspace even with pinned window")
+  }
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    if !sfbase::remote_space_tabs("ws1").is_empty() {
+      panic("expected unavailable take-back not to forward into pinned ws1 window")
+    }
+  })
+  sfbase::open_page(desk)
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    if !sfbase::remote_space_tabs("ws1").is_empty() {
+      panic("expected unavailable open_page not to forward into pinned ws1 window")
+    }
+  })
+  if sfbase::app.nav.top() != desk {
+    panic("expected unavailable open_page to fall back locally to open_page_here")
+  }
+}
+
+///|
+test "小屏 远程: an Android screen keeps its tab as its device goes: the view away, and the list without it" {
+  new_run()
+  let screens = signals::signal(bc_screens_topic([bc_screen_item("android:emulator-5554", "Pixel 9", true), bc_screen_item("browser:LIVE1", "Live Tab", true)], 1))
+  let closed : Array[String] = []
+  let answers : Array[(codec::Json, Option[Bytes]) -> Unit] = []
+  let src = bc_fixture(screens, closed, answers)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:bc-away")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  sfbase::remote_space_open("ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:LIVE1", title: "Live Tab", until_gone: false })) |> ignore
+  sfbase::open_page(.Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "android:emulator-5554", title: "Pixel 9", until_gone: false }))
+  t.run_for(ui::move_most_ms)
+  (answers[answers.length() - 1])(bc_screen_state("away", "Pixel 9"), Option::None)
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_has_screen("ws1/st1", "android:emulator-5554") { panic("a view away keeps its tab") }
+  screens.set(bc_screens_topic([], 2, confirmed=true))
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_has_screen("ws1/st1", "android:emulator-5554") { panic("the list without it keeps its tab") }
+  if sfbase::remote_space_has_screen("ws1/st1", "browser:LIVE1") { panic("a browser tab gone from the list is still evicted") }
+}
+
+///|
+test "小屏 远程: an iOS Simulator keeps its tab as its device goes: the view away, and the list without it" {
+  new_run()
+  let sim_id = "simulator:00000000-0000-0000-0000-000000000001"
+  let screens = signals::signal(bc_screens_topic([bc_screen_item(sim_id, "Demo iPhone · iOS 27.0", true, kind="simulator"), bc_screen_item("browser:LIVE1", "Live Tab", true)], 1))
+  let closed : Array[String] = []
+  let answers : Array[(codec::Json, Option[Bytes]) -> Unit] = []
+  let src = bc_fixture(screens, closed, answers)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:bc-away-ios")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  sfbase::remote_space_open("ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:LIVE1", title: "Live Tab", until_gone: false })) |> ignore
+  sfbase::open_page(.Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: sim_id, title: "Demo iPhone · iOS 27.0", until_gone: false }))
+  t.run_for(ui::move_most_ms)
+  (answers[answers.length() - 1])(bc_screen_state("away", "Demo iPhone · iOS 27.0", kind="simulator"), Option::None)
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_has_screen("ws1/st1", sim_id) { panic("a simulator view away keeps its tab") }
+  screens.set(bc_screens_topic([], 2, confirmed=true))
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_has_screen("ws1/st1", sim_id) { panic("the list without the simulator keeps its tab") }
+  if sfbase::remote_space_has_screen("ws1/st1", "browser:LIVE1") { panic("a browser tab gone from the list is still evicted") }
 }

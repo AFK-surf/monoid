@@ -1,6 +1,10 @@
 import { crc32, deflateSync } from "node:zlib";
 
 export function png4k() {
+  return gradientPng(3840, 2160);
+}
+
+export function gradientPng(w: number, h: number) {
   const int = (n: number) => {
     const b = Buffer.alloc(4);
     b.writeUInt32BE(n);
@@ -10,7 +14,6 @@ export function png4k() {
     const data = Buffer.concat([Buffer.from(name),payload]);
     return Buffer.concat([int(payload.length),data,int(crc32(data))]);
   };
-  const w = 3840, h = 2160;
   const pixels = Buffer.alloc((1+w*3)*h);
   for (let y = 0; y < h; y++) {
     let i = y*(1+w*3)+1;

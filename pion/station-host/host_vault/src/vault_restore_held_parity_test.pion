@@ -132,7 +132,7 @@ test "parity(vault-held-bounded): vault_grants_session O(1) vm_steps bound, orde
     }
     debug_assert(listed.contains("g_target_1") && !listed.contains("g_target_once"), "list_plain shows active grant and hides exhausted once grant")
     let forgotten : Array[String] = []
-    rh_ok(end_session_in_db(db, "s_target", forgotten), "end_session_in_db")
+    rh_ok(end_session_in_db(db, "s_target", forgotten, []), "end_session_in_db")
     db.set_query_observer(None)
 
     // Verify deterministic order and other sessions intact!

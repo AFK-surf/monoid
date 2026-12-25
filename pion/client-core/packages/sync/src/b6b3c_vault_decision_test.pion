@@ -253,7 +253,7 @@ test "vault B6b-3c: expired approval and denial both drop the pending request" {
     let shown = vt_topic(core, 2, "vaults", "")
     vt_must(shown.contains(rid), "request starts pending: " + shown)
     let endpoint = if call == "approve" { "POST /vault/grants" } else { "POST /vault/denials" }
-    st.routes.set(endpoint, (409, "{\"code\":\"vault_refused\",\"error\":\"the request is expired\"}"))
+    st.routes.set(endpoint, (409, "{\"code\":\"vault_refused\",\"error\":\"words of the station\",\"errorCode\":{\"key\":\"station.refused.request.expired\"}}"))
     let failure = vt_call(core, 44, "vault." + call, "{" + vt_ws() + ",\"request\":\"" + rid + "\",\"scope\":\"once\"}")
     vt_must(vt_code(failure) == "vault_refused", "the station refused the expired request")
     vt_must(!vt_topic(core, 3, "vaults", "").contains(rid), "the still-pending reply cannot keep an expired request visible")
@@ -592,7 +592,8 @@ test "vault B6b-3c: request grant limits follow the item before the vault defaul
   let rt = effect::Runtime::new()
   let st = VtStation::new()
   let host = VtHost::new()
-  let core = vt_core(rt, "b6b3c-grant-defaults", st, host)
+  let sim_db = SimAccountDb::new(rt)
+  let core = vt_core(rt, "b6b3c-grant-defaults", st, host, kept=Some(sim_db))
   let args = "{" + vt_ws()
   let _ = vt_topic(core, 1, "vaults", "")
   let _ = rt.run_ready()
@@ -634,7 +635,18 @@ test "vault B6b-3c: request grant limits follow the item before the vault defaul
       vj_num(grant, "exp") - vj_num(grant, "at") == seconds &&
       vault_core::signed_ok(codec_to_form(grant), vault_core::tag_grant), "the signed grant keeps the chosen scope and duration")
   }
+  // (the inbox on: the chat that asked kept in 待处理 as each of its requests is answered, approved or denied)
+  let _ = vt_call(core, 90, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  sim_db.chats.set(vt_addr() + ":0:fixture-session", SimChatRow::{
+    station: vt_addr(), archived: 0, id: "fixture-session", ord: 1.0, thread: Some(31), session: Some("fixture-session"),
+    pinned_at: None, last_active: 5000L, unread: 0, tone: None, asks: 0,
+    json: "{\"id\":\"fixture-session\",\"session\":\"fixture-session\",\"thread\":31,\"title\":\"Asks\",\"lastActiveAt\":5000,\"last\":{\"seq\":3}}",
+  })
+  sim_db.chat_order.push(vt_addr() + ":0:fixture-session")
+  let asked_key = "chat:" + vt_addr() + "/fixture-session"
+  vt_must(!core.inbox_state_shown(LW_WS).kept.contains(asked_key), "not kept before it is answered")
   let _ = vt_ok(vt_call(core, 82, "vault.deny", args + ",\"request\":\"r_deny\"}"))
+  vt_must(core.inbox_state_shown(LW_WS).kept.contains(asked_key), "denied: the chat that asked kept in 待处理")
   let denial = vs_body(st, "POST /vault/denials")
   vt_must(vj_text(denial, "request") == "r_deny" && vault_core::signed_ok(codec_to_form(denial), vault_core::tag_deny), "the denial is signed for that request")
   let again = vt_call(core, 83, "vault.deny", args + ",\"request\":\"r_deny\"}")
@@ -961,5 +973,30 @@ test "vault B6b-3c: an existing unkeyed personal vault with setUp=false reports 
   for rid in ["r_unsetup_sealed", "r_unsetup_typed", "r_unsetup_unsynced"] {
     let ans = phone.vault_ask_answer(LW_WS, rid, true, false, None)
     vt_must(vj_text(ans, "answer") == "noKey", "ask answer for " + rid + " must be noKey: " + base_codec::json_stringify(ans))
+  }
+}
+
+test "compat: uncoded request-gone refusal keeps the pending request" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let core = vt_core(rt, "compat-req-gone", st, VtHost::new())
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let vid = vt_made(core, st)
+  let item = vs_item(core, vid, "fixture-token")
+  for call in ["approve", "deny"] {
+    let rid = "r_uncoded_" + call
+    let request = b6b3c_request(rid, vid, item, [])
+    st.requests.clear()
+    st.requests.push(request)
+    core.station_memory_told(vt_addr(), "vault-request", request)
+    let _ = rt.run_ready()
+    let endpoint = if call == "approve" { "POST /vault/grants" } else { "POST /vault/denials" }
+    let body = if call == "approve" { "{\"code\":\"vault_refused\",\"error\":\"the request is expired\"}" } else { "{\"code\":\"vault_refused\",\"error\":\"no such request\"}" }
+    st.routes.set(endpoint, (409, body))
+    let failure = vt_call(core, 44, "vault." + call, "{" + vt_ws() + ",\"request\":\"" + rid + "\",\"scope\":\"once\"}")
+    vt_must(vt_code(failure) == "vault_refused", "station refused: " + call)
+    vt_must(vt_topic(core, 3, "vaults", "").contains(rid), "uncoded refusal must not drop " + rid)
+    st.routes.remove(endpoint)
   }
 }

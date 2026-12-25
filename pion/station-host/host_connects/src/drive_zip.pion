@@ -1,6 +1,7 @@
 import "base_codec"
 import "flate"
 import "host_runtime"
+import "station_common"
 import "station_sys"
 
 extern "C" fn hc_path_mkdir(path : Ptr, mode : Int) -> Int
@@ -59,7 +60,7 @@ struct ZipBudget {
   mut read : Int64
 }
 
-fn zip_too_big() -> DriveErr { d_err(413, "too_large", "too big to send") }
+fn zip_too_big() -> DriveErr { d_err(413, "too_large", DRIVE_TOO_BIG) }
 
 // Names in the order of their bytes, as zip.ts sorts them.
 fn zip_sorted(names : Array[String]) -> Array[String] {
@@ -297,9 +298,29 @@ fn ZipStreamWriter::finish(self : ZipStreamWriter, dest : String) -> Result[Int6
   Ok(self.offset)
 }
 
-// Walks `full` collecting metadata only (ZERO file bytes) BEFORE creating any output directory or temp file,
-// preventing self-inclusion when `tmp` or `dest` lies inside `full`.
 fn zip_rel_under_root(real : String, root_real : String) -> Option[String] {
+  zip_rel_under_root_for(real, root_real, hc_is_windows() == 1)
+}
+
+fn zip_rel_under_root_for(real : String, root_real : String, is_win : Bool) -> Option[String] {
+  if is_win {
+    let path = real.replace("\\", "/")
+    let root = root_real.replace("\\", "/")
+    let mut end = root.length()
+    while end > 1 && root.code_unit_at(end - 1) == 47 {
+      if end == 3 && root.code_unit_at(1) == 58 { break }
+      end = end - 1
+    }
+    if end == 0 || path.length() <= end { return None }
+    // Fold only the prefix. The file open needs the original relative spelling.
+    if station_common::ascii_lower(path.slice(0, end)) != station_common::ascii_lower(root.slice(0, end)) { return None }
+    if root.code_unit_at(end - 1) != 47 {
+      if path.code_unit_at(end) != 47 { return None }
+      end = end + 1
+    }
+    if end == path.length() { return None }
+    return Some(path.slice(end, path.length()))
+  }
   if root_real == "" || real.length() <= root_real.length() { return None }
   if root_real == "/" {
     return if real.starts_with("/") { Some(real.slice(1, real.length())) } else { None }
@@ -313,6 +334,8 @@ fn zip_rel_under_root(real : String, root_real : String) -> Option[String] {
   None
 }
 
+// Walks `full` collecting metadata only (ZERO file bytes) BEFORE creating any output directory or temp file,
+// preventing self-inclusion when `tmp` or `dest` lies inside `full`.
 fn plan_zip_files_safe(
   full : String,
   prefix : String,
@@ -322,6 +345,9 @@ fn plan_zip_files_safe(
   budget : ZipBudget = ZipBudget::{ read: 0L },
   depth : Int = 0,
   most : Int64 = ZIP_MOST,
+  data : String = "",
+  allow_session_ws : Bool = false,
+  data_real : String = "",
 ) -> Result[Unit, DriveErr] {
   let lst = match stat_nofollow(full) {
     Ok(s) => s
@@ -334,7 +360,7 @@ fn plan_zip_files_safe(
     Some(p) => p
     None => return Err(d_err(403, "path_escape", "cannot resolve path while zipping"))
   }
-  if is_protected_candidate(real, prot) {
+  if is_protected_for(real, data, prot, allow_session_ws, data_real=data_real) || is_protected_for(full, data, prot, allow_session_ws, data_real=data_real) {
     return Err(d_err(403, "protected", "station data directory is protected"))
   }
   if !path_within(real, root_real) {
@@ -349,7 +375,7 @@ fn plan_zip_files_safe(
     out.push(ZipPlanEntry::{ full: full, root: root_real, rel: "", name: prefix + "/", is_dir: true, size: 0L, mtime_ms: lst.mtime_ms })
     for name in zip_sorted(xs) {
       if name.starts_with(".stillfail-up-") { continue }
-      plan_zip_files_safe(full + "/" + name, prefix + "/" + name, root_real, prot, out, budget=budget, depth=depth + 1, most=most)?
+      plan_zip_files_safe(full + "/" + name, prefix + "/" + name, root_real, prot, out, budget=budget, depth=depth + 1, most=most, data=data, allow_session_ws=allow_session_ws, data_real=data_real)?
     }
   } else {
     if budget.read + lst.size > most { return Err(zip_too_big()) }
@@ -457,7 +483,7 @@ fn drive_op_zip_with_prot(data : String, prot : Array[String], viewer : DriveVie
   let zips = tmp + "/stillfail-zips-" + hc_euid().to_string()
   zips_sweep(zips, now)
   let plan : Array[ZipPlanEntry] = []
-  plan_zip_files_safe(full, drive_base_name(full), root_real, prot, plan)?
+  plan_zip_files_safe(full, drive_base_name(full), root_real, prot, plan, data=data, allow_session_ws=anywhere && viewer.home && viewer.allow_anywhere, data_real=drive_data_real(data))?
   if !zips_private(zips) { return Err(d_err(500, "io", "the temporary files' zips folder is not this station's own")) }
   let dir = zips + "/" + random_hex_str(16)
   if hc_path_mkdir(dir.as_cstr(), 448) != 0 { return Err(d_err(500, "io", "cannot make a folder for the zip")) }
@@ -527,7 +553,7 @@ fn drive_op_stage_with_prot(data : String, prot : Array[String], viewer : DriveV
   let base = drive_base_name(full)
   if st.is_dir {
     let plan : Array[ZipPlanEntry] = []
-    plan_zip_files_safe(full, base, root_real, prot, plan)?
+    plan_zip_files_safe(full, base, root_real, prot, plan, data=data, allow_session_ws=anywhere && viewer.home && viewer.allow_anywhere, data_real=drive_data_real(data))?
     let (shown, dest) = match into(base + ".zip") { Ok(p) => p; Err(e) => return Err(d_err(500, "io", e)) }
     let total_sz = write_zip_plan_direct(plan, dest)?
     return Ok(base_codec::json_obj([

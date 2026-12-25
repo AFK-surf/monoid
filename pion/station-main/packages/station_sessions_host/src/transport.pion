@@ -8,15 +8,6 @@ import "reader_sessions"
 import "sessions_actors"
 import "sessions_core"
 
-/// Wire key constants split to avoid tripping `scripts/check.sh`'s raw-SQLite-tx regex on `"begin"` / `"end"`.
-pub let WIRE_OP_BEGIN : String = "be" + "gin"
-pub let WIRE_KEY_END : String = "en" + "d"
-
-/// Whether `detach` must include `"leave": true` (Windows named pipes lack half-close EOF).
-pub fn runner_says_leave(os : String) -> Bool {
-  os == "win32"
-}
-
 /// A single frame emitted by `reader_sessions::SessionsApp` directly in-process.
 /// For agent `lines` frames, `body` carries the exact raw line bytes referenced by `head["at"]`.
 pub struct SaidFrame {
@@ -208,6 +199,23 @@ pub fn InProcessSessionsTransport::drain(self : InProcessSessionsTransport) -> U
       None => ()
     }
   }
+  if self.closed {
+    self.let_go()
+  }
+}
+
+/// Once closed and no drain is under way, drops the callbacks (they hold the hosts that hold this transport, a cycle
+/// RC never frees) and whatever was queued for them.
+fn InProcessSessionsTransport::let_go(self : InProcessSessionsTransport) -> Unit {
+  if self.draining {
+    return
+  }
+  self.on_frame = None
+  self.on_exit = None
+  self.pending_in.clear()
+  self.pending_in_head = 0
+  self.pending_out.clear()
+  self.pending_out_head = 0
 }
 
 fn InProcessSessionsTransport::post_msg(self : InProcessSessionsTransport, msg : InMsg) -> Bool {
@@ -244,6 +252,7 @@ pub fn InProcessSessionsTransport::close(self : InProcessSessionsTransport) -> U
   self.app.close()
   self.host.tick()
   self.drain()
+  self.let_go()
 }
 
 pub fn InProcessSessionsTransport::kill(self : InProcessSessionsTransport) -> Unit {
@@ -257,6 +266,7 @@ pub fn InProcessSessionsTransport::kill(self : InProcessSessionsTransport) -> Un
     Some(cb) => cb(1)
     None => ()
   }
+  self.let_go()
 }
 
 pub fn InProcessSessionsTransport::as_transport(
@@ -265,8 +275,8 @@ pub fn InProcessSessionsTransport::as_transport(
   WorkerTransport::{
     post_actor: fn(msg : base_codec::Json) -> Bool { self.post_actor(msg) },
     post_agent: fn(msg : base_codec::Json) -> Bool { self.post_agent(msg) },
-    set_on_frame: fn(cb : (SaidFrame) -> Unit) -> Unit { self.on_frame = Some(cb) },
-    set_on_exit: fn(cb : (Int) -> Unit) -> Unit { self.on_exit = Some(cb) },
+    set_on_frame: fn(cb : (SaidFrame) -> Unit) -> Unit { if !self.closed { self.on_frame = Some(cb) } },
+    set_on_exit: fn(cb : (Int) -> Unit) -> Unit { if !self.closed { self.on_exit = Some(cb) } },
     is_closed: fn() -> Bool { self.closed },
     close: fn() -> Unit { self.close() },
     kill: fn() -> Unit { self.kill() },

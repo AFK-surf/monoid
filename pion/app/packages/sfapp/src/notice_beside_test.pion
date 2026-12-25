@@ -6,7 +6,7 @@ import "ui"
 
 fn notice_in_chat_window(delayed : Bool) -> Unit {
   new_run()
-  let base = sffixture::fixture("home-workspaces")
+  let base = notice_window_on(sffixture::fixture("home-workspaces"))
   let replies : Array[() -> Unit] = []
   let src = sfbase::shell_answers(sfbase::Source::{ ..base, call: fn(name, params, done) {
     if name == "link.parse" {
@@ -31,6 +31,12 @@ fn notice_in_chat_window(delayed : Bool) -> Unit {
   t.run_for(ui::move_most_ms)
   let first = check_chat_spec(t, "chat-notice", 560.0, 640.0)
   t.set_window_state(first, true, true)
+  // (something written there and not sent: the next notice opens a window more)
+  t.in_window(first, fn() {
+    t.tap_text("发消息")
+    t.type_text("小窗草稿")
+  })
+  t.run_for(ui::move_most_ms)
   let host = hostapi::host()
   let fronts : Array[Int] = []
   hostapi::set_host(hostapi::Host::{ ..host, window_front_id: fn(id) {

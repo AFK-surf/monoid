@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "sf"
 import "sfbase"
@@ -57,7 +58,7 @@ fn things_tile_tester(file : codec::Json, w : Double, h : Double, thumb : String
   }, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     let line = root.box(fn(v) { v.row(.Is(true), loc="src/sfpages/things_kind_read_wbtest.mbt:52:35-52:50@stillfail") |> ignore }, loc="src/sfpages/things_kind_read_wbtest.mbt:52:18-52:63@stillfail")
-    media_tile_node(line, src, r, 1.0, codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("file", file)])), w, h, fn(_) { })
+    media_tile_node(line, src, r, 1.0, core_bus::TypedChatThing::{ ..sfbase::chat_thing_empty(), seq: 1.0, file: sfbase::chat_thing_file_of(Some(file)) }, w, h, fn(_) { })
     sf::presented_nodes(root, loc="src/sfpages/things_kind_read_wbtest.mbt:54:7-54:32@stillfail")
   }, w=300.0, h=300.0, images=images, loc="src/sfpages/things_kind_read_wbtest.mbt:42:11-59:4@stillfail")
   t.run_for(ui::move_most_ms)
@@ -82,7 +83,7 @@ test "the chat's things: a picture sent before sizes were kept is as wide for as
   // (5 wide for 7 high, as its header says: pixels_test's)
   let hash = "1QcSHQRnh493V4dIh4eXh1h4kJUI"
   let file : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("old.png")), ("path", codec::Json::String("/w/uploads/old.png")), ("owner", codec::Json::String("ag")), ("thumbhash", codec::Json::String(hash))]))
-  if !(media_aspect(codec::Json::Object(collections::ordered_map_from_array([("file", file)]))) == (5.0 / 7.0)) { panic("assert_eq failed at things_kind_read_wbtest.mbt:82") }
+  if !(media_aspect(core_bus::TypedChatThing::{ ..sfbase::chat_thing_empty(), file: sfbase::chat_thing_file_of(Some(file)) }) == (5.0 / 7.0)) { panic("assert_eq failed at things_kind_read_wbtest.mbt:82") }
   // (a tile wider than that for its height: covering it from its top, its likeness and its picture alike)
   let t = things_tile_tester(file, 100.0, 100.0, "old-thumb.png", [("old-thumb.png", 250, 350)])
   let p = t.drawn_images()[0]
@@ -105,7 +106,9 @@ test "the chat's things: a video tile skips a truncated ThumbHash while waiting 
   let short = "y/cBBIAwV3yaZ4eWZ3Ofdviq"
   if previews("tile.mp4", short) != 0 { panic("truncated video preview drawn") }
   if previews("tile.mp4", short + "SQ==") != 1 { panic("complete video preview missing") }
-  if previews("tile.png", short) != 1 { panic("picture fallback changed") }
+  // (a picture's the same: the reference decode takes no hash short of its header's size; the picture itself as ever)
+  if previews("tile.png", short) != 0 { panic("truncated picture preview drawn") }
+  if previews("tile.png", short + "SQ==") != 1 { panic("complete picture preview missing") }
 }
 
 ///|

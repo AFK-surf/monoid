@@ -36,16 +36,16 @@
     },
     "actor": {
       "store": [
+        "bindJobRuns",
         "declareTurn",
         "endCutOff",
         "endTurn",
-        "entriesBefore",
+        "failureNoticeCandidate",
         "forgetWait",
         "getSession",
         "hasPending",
         "hasSessionActiveWatch",
         "lastTurn",
-        "latestThread",
         "latestTurn",
         "leftThread",
         "markDelivered",
@@ -62,9 +62,12 @@
         "setWaitFor",
         "slackStop",
         "startTurnFor",
-        "stopWait"
+        "stopJobRuns",
+        "stopWait",
+        "unbindJobRuns"
       ],
       "storeLocalSqlite": [
+        "bindJobRuns",
         "declareTurn",
         "endCutOff",
         "endTurn",
@@ -90,7 +93,9 @@
         "setWaitFor",
         "slackStop",
         "startTurnFor",
-        "stopWait"
+        "stopJobRuns",
+        "stopWait",
+        "unbindJobRuns"
       ],
       "deps": [
         "backgroundOnMessage",
@@ -158,15 +163,16 @@
       ],
       "words": [
         "BACKGROUND_STOPPED_WAITING",
+        "GO_ON_AFTER_AFRESH",
         "GO_ON_AFTER_AUTH",
         "GO_ON_AFTER_CODEX_UPDATE",
         "GO_ON_AFTER_CONTINUE",
         "GO_ON_AFTER_FAILED",
+        "GO_ON_AFTER_FAILOVER",
         "GO_ON_AFTER_NETWORK",
         "GO_ON_AFTER_OVERLOADED",
         "GO_ON_AFTER_REFILL",
         "GO_ON_AFTER_SPENT",
-        "GO_ON_AFTER_STALL",
         "GO_ON_AFTER_SWITCH",
         "GO_ON_AFTER_UNANSWERED",
         "NUDGE",
@@ -186,7 +192,6 @@
         "runtimeLabel",
         "shownLimitOf",
         "silentProgress",
-        "spentBefore",
         "waitOver"
       ],
       "tell": [
@@ -226,10 +231,10 @@
         "jobAtPort",
         "jobByToken",
         "jobEnded",
+        "jobsHeldFull",
         "jobsUp",
         "now",
-        "remoteQueueJobs",
-        "runningJobsAtLeast"
+        "remoteQueueJobs"
       ],
       "tell": [
         "log",
@@ -371,6 +376,7 @@
         "postedForTurn",
         "postedNow",
         "putAway",
+        "quotaRead",
         "reassign",
         "recover",
         "release",
@@ -419,6 +425,7 @@
       "remote": [
         "attached",
         "budget",
+        "cancelRelief",
         "changed",
         "close",
         "closeSession",

@@ -1,0 +1,796 @@
+// Single-station stuck native chat switch prompt derivation (`ChatView.switchStation`)
+// and local dismissal persistence (`chat.dismissSwitchStation` -> `meta['switchStationDismissed']`).
+
+import "account_rules"
+import "base_codec"
+import "i18n"
+import "present"
+import "protocol"
+import "session_state"
+import "sql"
+import "store"
+
+/// Where dismissed switch-station prompts are kept in the account's database:
+/// `[[station, session, at], ...]`, newest first.
+let SWITCH_STATION_DISMISSED_META : String = "switchStationDismissed"
+
+let SWITCH_STATION_DISMISSED_LIMIT : Int = 200
+
+fn ClientCore::switch_station_dismissed_all(self : ClientCore) -> Array[(String, String, Double)] {
+  let raw = match store::get_meta(self.db, SWITCH_STATION_DISMISSED_META) {
+    sql::SqlResult::Ok(Some(s)) => s
+    _ => return []
+  }
+  let list = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => return []
+  }
+  let out : Array[(String, String, Double)] = []
+  for item in list {
+    match item {
+      base_codec::Json::Arr(xs) if xs.length() >= 3 =>
+      match (xs[0], xs[1], xs[2]) {
+        (base_codec::Json::Str(st), base_codec::Json::Str(sess), base_codec::Json::Num(ts, _)) if ts > 0.0 && ts == ts && ts < 1.0e308 =>
+        out.push((st, sess, ts))
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+fn ClientCore::switch_station_dismissed_at(self : ClientCore, station : String, session : String) -> Double {
+  let mut best = 0.0
+  for e in self.switch_station_dismissed_all() {
+    if e.0 == station && e.1 == session && e.2 > best {
+      best = e.2
+    }
+  }
+  best
+}
+
+/// Which stations' accounts and links each chat shown was made of (`chat_ident`): a stuck chat's alone, so a quota read
+/// again makes no other chat's page again (`view_work.pion` "quota six pages").
+pub struct ChatAccounts {
+  // (the page being made: `with_chat_station` begins it)
+  reading : Map[String, Bool]
+  shown : Map[String, Array[String]]
+}
+
+fn ChatAccounts::new() -> ChatAccounts {
+  ChatAccounts::{ reading: Map::new(), shown: Map::new() }
+}
+
+/// The page begun by `with_chat_station` is the chat `ident`'s.
+fn ChatAccounts::made(self : ChatAccounts, ident : String) -> Unit {
+  if self.reading.length() == 0 {
+    self.shown.remove(ident)
+  } else {
+    self.shown.set(ident, self.reading.keys())
+  }
+}
+
+fn ChatAccounts::clear(self : ChatAccounts) -> Unit {
+  self.reading.clear()
+  self.shown.clear()
+}
+
+fn ChatAccounts::drop_stations(self : ChatAccounts, stations : Array[String]) -> Unit {
+  for ident in self.shown.keys() {
+    let kept : Array[String] = []
+    for st in self.shown.get(ident).unwrap_or([]) {
+      if !stations.contains(st) { kept.push(st) }
+    }
+    if kept.length() == 0 { self.shown.remove(ident) } else { self.shown.set(ident, kept) }
+  }
+}
+
+/// Whether the chat `ident` was made of the accounts of a station in `touched`; with none, whether any chat was.
+fn ChatAccounts::reads_any(self : ChatAccounts, touched : Map[String, Bool], ident~ : Option[String] = None) -> Bool {
+  let idents = match ident { Some(i) => [i]; None => self.shown.keys() }
+  for i in idents {
+    for st in self.shown.get(i).unwrap_or([]) {
+      if touched.contains(st) { return true }
+    }
+  }
+  false
+}
+
+/// A station's accounts or link moved: the stuck chats made of them are made again (`touched_refresh`).
+fn ClientCore::chat_accounts_touched(self : ClientCore, st : String) -> Unit {
+  if self.transcripts.chat_accounts.shown.length() > 0 {
+    self.frame_touched.accounts.set(self.page_station(st), true)
+  }
+}
+
+/// Whether the session record `row` is at work again. Its `lastTurn` stays the failed one until its next turn is written
+/// down, so a chat gone on read as stuck by that alone.
+fn switch_gone_on(row : base_codec::Json) -> Bool {
+  session_state::raw_session(row).at_work()
+}
+
+/// `ChatView.refillsAt`: when the quota a chat's one agent is stuck on is given again. Its own account's, or, left to the
+/// station, the first of those it may go on on. None (and nothing read) for a chat not stuck on its quota, or gone on.
+fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : base_codec::Json, row_agents : Array[base_codec::Json], now_ms : Double) -> Option[Double] {
+  if present::cj_true(out, "archived") {
+    return None
+  }
+  let agents = present::cj_arr(out, "agents")
+  if agents.length() > 1 || row_agents.length() == 0 || (agents.length() == 0 && row_agents.length() > 1) {
+    return None
+  }
+  let sess = if agents.length() == 1 { present::cj_at(agents[0], "session") } else { row_agents[0] }
+  let row = match switch_find_row_agent(row_agents, cj_string(sess, "key").unwrap_or("")) {
+    Some(r) => r
+    None => return None
+  }
+  if switch_gone_on(row) {
+    return None
+  }
+  let turn = present::cj_at(row, "lastTurn")
+  match account_rules::stuck_reason(cj_string(turn, "outcome").unwrap_or(""), cj_string(turn, "detail").unwrap_or("")) {
+    Some("rate_limit") | Some("limit") => ()
+    _ => return None
+  }
+  let said = fn(key : String) -> String {
+    match cj_string(sess, key) {
+      Some(s) if s != "" => s
+      _ => cj_string(row, key).unwrap_or("")
+    }
+  }
+  let own = said("profile")
+  if own == "" {
+    return None
+  }
+  self.transcripts.chat_accounts.reading.set(self.page_station(station), true)
+  let profiles = match self.choose_readable_profiles(station) {
+    Some(ps) => ps
+    None => return None
+  }
+  let runtime = said("runtime")
+  let model = said("model")
+  let mut at : Option[Double] = None
+  for p in profiles {
+    if cj_string(p, "id") == Some(own) {
+      at = account_rules::quota_refill_at(present::profile_quota(p), model, now_ms)
+    }
+  }
+  if at.is_none() || present::cj_true(sess, "profilePinned") || present::cj_true(row, "profilePinned") {
+    return at
+  }
+  let kept = present::ch_strings(present::cj_arr(sess, "profiles"))
+  for p in profiles {
+    let id = cj_string(p, "id").unwrap_or("")
+    if id == own || (kept.length() > 0 && !kept.contains(id)) || account_rules::profile_runs_rank(p, runtime, model, ws=choose_scope_of(station)) != Some(0) {
+      continue
+    }
+    match (account_rules::quota_refill_at(present::profile_quota(p), model, now_ms), at) {
+      (Some(r), Some(a)) if r < a => at = Some(r)
+      _ => ()
+    }
+  }
+  at
+}
+
+fn switch_find_row_agent(row_agents : Array[base_codec::Json], key : String) -> Option[base_codec::Json] {
+  if key == "" {
+    return None
+  }
+  for r in row_agents {
+    if cj_string(r, "key") == Some(key) {
+      return Some(r)
+    }
+  }
+  None
+}
+
+fn switch_opt_bool(j : base_codec::Json, key : String) -> Option[Bool] {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Bool(b)) => Some(b)
+    _ => None
+  }
+}
+
+fn switch_obj_or_none(j : base_codec::Json, key : String) -> Option[base_codec::Json] {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Obj(fs)) => Some(base_codec::Json::Obj(fs))
+    _ => None
+  }
+}
+
+/// The chat page `out` with no agent saying `stationAuto`, for a station that cannot switch a chat
+/// (`store::station_switches_chats`): the app's chat menu offers the switch wherever an agent says it.
+fn without_station_auto(out : base_codec::Json) -> base_codec::Json {
+  let agents = present::cj_arr(out, "agents")
+  let mut said = false
+  for a in agents {
+    if base_codec::json_get(a, "stationAuto").is_some() {
+      said = true
+    }
+  }
+  if !said {
+    return out
+  }
+  let kept : Array[base_codec::Json] = []
+  for a in agents {
+    kept.push(present::cj_without(a, "stationAuto"))
+  }
+  present::cj_with(out, "agents", base_codec::json_arr(kept))
+}
+
+/// Attach `againSession` (retry) and/or `reassignSession` (switch account) to the matching failed
+/// `auth:` notice in `out.messages` when the current station already has a usable account, so
+/// suppressing `switchStation` never leaves the notice without an actionable button.
+fn mark_auth_local_notice(
+  out : base_codec::Json,
+  sess_key : String,
+  about : base_codec::Json,
+  own_ok : Bool,
+  other_ok : Bool,
+) -> base_codec::Json {
+  if !own_ok && !other_ok {
+    return out
+  }
+  let about_seq = match present::cj_num(about, "seq") {
+    Some(n) if n > 0.0 => n
+    _ => return out
+  }
+  let about_ts = cj_string(about, "ts").unwrap_or("")
+  let about_thread = present::cj_num(about, "thread")
+  let view_thread = present::cj_num(present::cj_at(out, "thread"), "id")
+  match (view_thread, about_thread) {
+    (Some(t1), Some(t2)) if t1 != t2 => return out
+    (_, None) => return out
+    _ => ()
+  }
+  let msgs = present::cj_arr(out, "messages")
+  if msgs.length() == 0 {
+    return out
+  }
+  let mut changed = false
+  let next_msgs : Array[base_codec::Json] = []
+  for m in msgs {
+    if !changed && present::cj_true(m, "system") {
+      let notice = present::cj_get(m, "notice").unwrap_or(base_codec::Json::Null)
+      if present::cj_is_obj(notice) && present::cj_true(notice, "failed") {
+        let m_seq = present::cj_num(m, "seq").unwrap_or(-1.0)
+        let m_ts = cj_string(m, "ts").unwrap_or("")
+        let last_seq = present::cj_num(notice, "lastSeq").unwrap_or(-1.0)
+        let hit = (m_seq == about_seq && (about_ts == "" || m_ts == about_ts)) || (last_seq == about_seq)
+        if hit {
+          let mut n2 = notice
+          if own_ok {
+            n2 = present::cj_with(n2, "againSession", base_codec::json_str(sess_key))
+          }
+          if other_ok {
+            n2 = present::cj_with(n2, "reassignSession", base_codec::json_str(sess_key))
+          }
+          next_msgs.push(present::cj_with(m, "notice", n2))
+          changed = true
+          continue
+        }
+      }
+    }
+    next_msgs.push(m)
+  }
+  if changed { present::cj_with(out, "messages", base_codec::json_arr(next_msgs)) } else { out }
+}
+
+/// Strip the internal `handoffStage` carrier from `out.agents[]` after `with_chat_station` projects it
+/// onto `ChatView.handoffStage` (zero allocation when no agent carries it).
+fn without_handoff_stage(out : base_codec::Json) -> base_codec::Json {
+  let agents = present::cj_arr(out, "agents")
+  let mut said = false
+  for a in agents {
+    if base_codec::json_get(a, "handoffStage").is_some() {
+      said = true
+    }
+  }
+  if !said {
+    return out
+  }
+  let kept : Array[base_codec::Json] = []
+  for a in agents {
+    kept.push(present::cj_without(a, "handoffStage"))
+  }
+  present::cj_with(out, "agents", base_codec::json_arr(kept))
+}
+
+/// Normalize a raw `handoffStage` object carried on `out.agents[]` or `row_agents[]` (zero SQL reads).
+/// Pre-commit stages (`preparing | contacting | transferring`) stay separate from `moving`; `activating`
+/// (post-Fence-2 202 window) is mapped to `ChatMoving` by `cc_chat_station.pion` so writes stay locked.
+fn normalize_handoff_stage(src : base_codec::Json) -> Option[base_codec::Json] {
+  let hs = match switch_obj_or_none(src, "handoffStage") {
+    Some(j) => j
+    None => return None
+  }
+  let stage = cj_string(hs, "stage").unwrap_or("")
+  if stage != "preparing" && stage != "contacting" && stage != "transferring" && stage != "activating" {
+    return None
+  }
+  let done = present::cj_num(hs, "done").unwrap_or(0.0)
+  let total = present::cj_num(hs, "total").unwrap_or(0.0)
+  let to_name = cj_string(hs, "toName").unwrap_or("")
+  Some(base_codec::json_obj([
+    ("stage", base_codec::json_str(stage)),
+    ("done", base_codec::json_num(done)),
+    ("total", base_codec::json_num(total)),
+    ("toName", base_codec::json_str(to_name)),
+  ]))
+}
+
+/// Project an in-flight native chat handoff stage from the already-loaded `out.agents` (or `row_agents`).
+fn handoff_stage_of(out : base_codec::Json, row_agents : Array[base_codec::Json]) -> Option[base_codec::Json] {
+  for a in present::cj_arr(out, "agents") {
+    match normalize_handoff_stage(a) {
+      Some(st) => return Some(st)
+      None => ()
+    }
+  }
+  for r in row_agents {
+    match normalize_handoff_stage(r) {
+      Some(st) => return Some(st)
+      None => ()
+    }
+  }
+  None
+}
+
+/// Build a `ChatMoving` payload for a native chat in post-Fence-2 `activating` stage,
+/// reusing existing `ChatMoving` fields and `core-logic.looks.moving*` copy.
+fn handoff_activating_moving(stage : base_codec::Json, lang : String) -> base_codec::Json {
+  let to = cj_string(stage, "toName").unwrap_or("")
+  base_codec::json_obj([
+    ("to", base_codec::json_str(to)),
+    ("text", base_codec::json_str(i18n::tr(lang, "core-logic.looks.moving", [("station", to)]))),
+    ("held", base_codec::json_bool(false)),
+    ("detail", base_codec::json_str(i18n::tr(lang, "core-logic.looks.moving.stage.show"))),
+  ])
+}
+
+/// Derive `ChatView.switchStation` when all preconditions hold (the caller asks only where the station can switch,
+/// `store::station_switches_chats`):
+/// - live, non-archived, non-offline, non-moving native chat
+/// - session explicitly carries `stationAuto == false` (older stations omitting it yield `None`)
+/// - latest turn failed with local account unavailability, and the agent is not at work again since
+/// - workspace has >= 1 other online non-tasks station that can take a chat too (best-fit first)
+/// - `last_turn_at > switchStationDismissed(station, session)`
+fn ClientCore::switch_station_view(
+  self : ClientCore,
+  station : String,
+  out : base_codec::Json,
+  row_agents : Array[base_codec::Json],
+  host : TopicHost,
+) -> Option[base_codec::Json] {
+  self.switch_station_apply(station, out, row_agents, host).1
+}
+
+fn ClientCore::switch_station_apply(
+  self : ClientCore,
+  station : String,
+  out : base_codec::Json,
+  row_agents : Array[base_codec::Json],
+  host : TopicHost,
+  auth_actions~ : Bool = false,
+) -> (base_codec::Json, Option[base_codec::Json]) {
+  if present::cj_true(out, "archived") || present::cj_true(out, "offline") {
+    return (out, None)
+  }
+  if base_codec::json_get(out, "moving").is_some() {
+    return (out, None)
+  }
+  let chat_connect = cj_string(out, "connect").unwrap_or("")
+  let thread_surface = cj_string(present::cj_at(out, "thread"), "surface").unwrap_or("")
+  let out_agents = present::cj_arr(out, "agents")
+  if out_agents.length() > 1 || (out_agents.length() == 0 && row_agents.length() > 1) {
+    return (out, None)
+  }
+  let mut sess_key = ""
+  let mut own_profile = ""
+  let mut profile_pinned = false
+  let mut kept : Array[String] = []
+  let mut runtime = ""
+  let mut model = ""
+  let mut reason = ""
+  let mut last_turn_at = 0.0
+  let mut last_turn_about = base_codec::Json::Null
+  let mut matched = false
+  let first_non_empty = fn(xs : Array[String]) -> String {
+    for x in xs { if x != "" { return x } }
+    ""
+  }
+  let first_kept = fn(a : base_codec::Json, b : base_codec::Json, c : base_codec::Json) -> Array[String] {
+    let k1 = present::ch_strings(present::cj_arr(a, "profiles"))
+    if k1.length() > 0 { return k1 }
+    let k2 = present::ch_strings(present::cj_arr(b, "profiles"))
+    if k2.length() > 0 { return k2 }
+    present::ch_strings(present::cj_arr(c, "profiles"))
+  }
+  let resolve_candidate_turn = fn(key : String, r_turn : Option[base_codec::Json], fb_opt : Option[base_codec::Json], rt_in : String, md_in : String) -> Option[(String, Double, String, String, base_codec::Json)] {
+    let mut rt = rt_in
+    let mut md = md_in
+    let lt = match r_turn {
+      Some(t) => t
+      None => {
+        let src_opt = match fb_opt {
+          Some(s) => Some(s)
+          None => match store::session_summary(self.db, station, key) {
+            Some(sum) => Some(sum)
+            None => store::session_detail_session(self.db, station, key)
+          }
+        }
+        match src_opt {
+          Some(src) => {
+            if rt == "" { rt = cj_string(src, "runtime").unwrap_or("") }
+            if md == "" { md = cj_string(src, "model").unwrap_or("") }
+            match switch_obj_or_none(src, "lastTurn") {
+              Some(t) => t
+              None => return None
+            }
+          }
+          None => return None
+        }
+      }
+    }
+    let out_s = cj_string(lt, "outcome").unwrap_or("")
+    let det_s = cj_string(lt, "detail").unwrap_or("")
+    let r = match account_rules::stuck_reason(out_s, det_s) {
+      Some(x) => x
+      None => return None
+    }
+    let ended_at = present::cj_num(lt, "endedAt").unwrap_or(0.0)
+    let started_at = present::cj_num(lt, "startedAt").unwrap_or(0.0)
+    let at = if ended_at > 0.0 { ended_at } else { started_at }
+    if at <= 0.0 {
+      return None
+    }
+    Some((r, at, rt, md, present::cj_at(lt, "about")))
+  }
+  if out_agents.length() > 0 {
+    for a in out_agents {
+      let sess = present::cj_at(a, "session")
+      let a_key = cj_string(sess, "key").unwrap_or("")
+      if a_key == "" {
+        continue
+      }
+      let row_opt = switch_find_row_agent(row_agents, a_key)
+      let row_j = row_opt.unwrap_or(base_codec::Json::Null)
+      if switch_gone_on(row_j) {
+        continue
+      }
+      // Read `stationAuto` from shown agent first, then row agent.
+      let mut st_auto = match switch_opt_bool(a, "stationAuto") {
+        Some(b) => Some(b)
+        None => switch_opt_bool(row_j, "stationAuto")
+      }
+      if st_auto == Some(true) {
+        continue
+      }
+      let r_turn = switch_obj_or_none(row_j, "lastTurn")
+      // When `stationAuto` is absent on both `out.agents` and `row_agents`, only touch SQLite
+      // if `lastTurn` is already a stuck local-account failure (zero extra reads on healthy chats).
+      let mut fb_src : Option[base_codec::Json] = None
+      if st_auto.is_none() {
+        match r_turn {
+          Some(lt) => {
+            if account_rules::stuck_reason(cj_string(lt, "outcome").unwrap_or(""), cj_string(lt, "detail").unwrap_or("")).is_none() {
+              continue
+            }
+            fb_src = match store::session_summary(self.db, station, a_key) {
+              Some(sum) => Some(sum)
+              None => store::session_detail_session(self.db, station, a_key)
+            }
+            match fb_src {
+              Some(src) => st_auto = switch_opt_bool(src, "stationAuto")
+              None => ()
+            }
+          }
+          None => continue
+        }
+      }
+      if st_auto != Some(false) {
+        continue
+      }
+      // Native check: sess.connect -> r.connect -> fb_src.connect -> out.connect;
+      // when empty/null require thread.surface native.
+      let fb_conn = match fb_src {
+        Some(src) => cj_string(src, "connect").unwrap_or("")
+        None => ""
+      }
+      let conn = {
+        let c1 = cj_string(sess, "connect").unwrap_or("")
+        if c1 != "" {
+          c1
+        } else {
+          let c2 = cj_string(row_j, "connect").unwrap_or("")
+          if c2 != "" {
+            c2
+          } else if fb_conn != "" {
+            fb_conn
+          } else {
+            chat_connect
+          }
+        }
+      }
+      let is_native = if conn != "" {
+        account_rules::is_native_connect(conn)
+      } else {
+        account_rules::is_native_connect(thread_surface)
+      }
+      if !is_native {
+        continue
+      }
+      let rt0 = cj_string(sess, "runtime").unwrap_or(cj_string(row_j, "runtime").unwrap_or(""))
+      let md0 = cj_string(sess, "model").unwrap_or(cj_string(row_j, "model").unwrap_or(""))
+      match resolve_candidate_turn(a_key, r_turn, fb_src, rt0, md0) {
+        Some((r, at, rt, md, about)) => {
+          let fb_j = fb_src.unwrap_or(base_codec::Json::Null)
+          sess_key = a_key
+          own_profile = first_non_empty([
+            cj_string(sess, "profile").unwrap_or(""),
+            cj_string(row_j, "profile").unwrap_or(""),
+            cj_string(fb_j, "profile").unwrap_or(""),
+          ])
+          profile_pinned = present::cj_true(sess, "profilePinned") || present::cj_true(row_j, "profilePinned") || present::cj_true(fb_j, "profilePinned")
+          kept = first_kept(sess, row_j, fb_j)
+          reason = r
+          last_turn_at = at
+          last_turn_about = about
+          runtime = rt
+          model = md
+          matched = true
+          break
+        }
+        None => continue
+      }
+    }
+  } else {
+    for r in row_agents {
+      let r_key = cj_string(r, "key").unwrap_or("")
+      if r_key == "" || switch_gone_on(r) {
+        continue
+      }
+      let mut st_auto = switch_opt_bool(r, "stationAuto")
+      if st_auto == Some(true) {
+        continue
+      }
+      let r_turn = switch_obj_or_none(r, "lastTurn")
+      let mut fb_src : Option[base_codec::Json] = None
+      if st_auto.is_none() {
+        match r_turn {
+          Some(lt) => {
+            if account_rules::stuck_reason(cj_string(lt, "outcome").unwrap_or(""), cj_string(lt, "detail").unwrap_or("")).is_none() {
+              continue
+            }
+            fb_src = match store::session_summary(self.db, station, r_key) {
+              Some(sum) => Some(sum)
+              None => store::session_detail_session(self.db, station, r_key)
+            }
+            match fb_src {
+              Some(src) => st_auto = switch_opt_bool(src, "stationAuto")
+              None => ()
+            }
+          }
+          None => continue
+        }
+      }
+      if st_auto != Some(false) {
+        continue
+      }
+      let fb_conn = match fb_src {
+        Some(src) => cj_string(src, "connect").unwrap_or("")
+        None => ""
+      }
+      let c_r = {
+        let c1 = cj_string(r, "connect").unwrap_or("")
+        if c1 != "" { c1 } else if fb_conn != "" { fb_conn } else { chat_connect }
+      }
+      let is_native = if c_r != "" {
+        account_rules::is_native_connect(c_r)
+      } else {
+        account_rules::is_native_connect(thread_surface)
+      }
+      if !is_native {
+        continue
+      }
+      let rt0 = cj_string(r, "runtime").unwrap_or("")
+      let md0 = cj_string(r, "model").unwrap_or("")
+      match resolve_candidate_turn(r_key, r_turn, fb_src, rt0, md0) {
+        Some((rs, at, rt, md, about)) => {
+          let fb_j = fb_src.unwrap_or(base_codec::Json::Null)
+          sess_key = r_key
+          own_profile = first_non_empty([
+            cj_string(r, "profile").unwrap_or(""),
+            cj_string(fb_j, "profile").unwrap_or(""),
+          ])
+          profile_pinned = present::cj_true(r, "profilePinned") || present::cj_true(fb_j, "profilePinned")
+          kept = first_kept(r, fb_j, base_codec::Json::Null)
+          reason = rs
+          last_turn_at = at
+          last_turn_about = about
+          runtime = rt
+          model = md
+          matched = true
+          break
+        }
+        None => continue
+      }
+    }
+  }
+  if !matched || sess_key == "" {
+    return (out, None)
+  }
+  if last_turn_at <= self.switch_station_dismissed_at(station, sess_key) {
+    return (out, None)
+  }
+  let ws = choose_scope_of(station)
+  let here_id = present::choose_station_id(station)
+  let now_ms = host.now_ms.to_double()
+  // Do not suggest another station when this station already has a freshly verified usable account for the session.
+  self.transcripts.chat_accounts.reading.set(self.page_station(station), true)
+  match self.choose_readable_profiles(station) {
+    Some(local_profiles) => {
+      let usable = account_rules::local_usable_accounts(local_profiles, own_profile, profile_pinned, kept, runtime, model, ws, reason, last_turn_at, now_ms, present::profile_quota, present::team_refuses)
+      if usable.own_ok || usable.other_ok {
+        let next_out = if reason == "auth" && auth_actions {
+          mark_auth_local_notice(out, sess_key, last_turn_about, usable.own_ok, usable.other_ok)
+        } else {
+          out
+        }
+        return (next_out, None)
+      }
+    }
+    None => ()
+  }
+  let ranked : Array[(String, String, account_rules::SwitchFit)] = []
+  for s in self.choose_ws_stations(ws) {
+    let id = cj_string(s, "id").unwrap_or("")
+    if id == "" || id == here_id {
+      continue
+    }
+    if cj_string(s, "mode") == Some("tasks") {
+      continue
+    }
+    let addr = ws + "/" + id
+    if !self.can_read_station_key(addr, "chats:" + addr) {
+      continue
+    }
+    self.transcripts.chat_accounts.reading.set(self.page_station(addr), true)
+    if self.station_link_shown(addr, host_link_up(host, addr)).down {
+      continue
+    }
+    if !store::station_switches_chats(self.choose_overview(addr).unwrap_or(base_codec::Json::Null)) {
+      continue
+    }
+    let name = cj_string(s, "name").unwrap_or(id)
+    let fit = match self.choose_readable_profiles(addr) {
+      Some(profiles) => match account_rules::profile_list_fit(profiles, runtime, model, now_ms, present::profile_quota, present::team_refuses, ws=ws) {
+        Some(f) => f
+        None => {
+          // (offered as its quota is given again)
+          match account_rules::profile_list_refill(profiles, runtime, model, now_ms, present::profile_quota, ws=ws) {
+            Some(at) => self.chat_again_in(at - now_ms, host.now_ms)
+            None => ()
+          }
+          continue
+        }
+      }
+      None => continue
+    }
+    ranked.push((name, id, fit))
+  }
+  if ranked.length() == 0 {
+    return (out, None)
+  }
+  // Stable insertion sort: the best fit, then the most quota left (known before unknown), then by name.
+  let before = fn(a : (String, String, account_rules::SwitchFit), b : (String, String, account_rules::SwitchFit)) -> Bool {
+    if a.2.rank != b.2.rank {
+      return a.2.rank < b.2.rank
+    }
+    let (la, lb) = (a.2.left.unwrap_or(-1.0), b.2.left.unwrap_or(-1.0))
+    if la != lb { la > lb } else { a.0 < b.0 }
+  }
+  for i in 1..<ranked.length() {
+    let cur = ranked[i]
+    let mut j = i
+    while j > 0 && before(cur, ranked[j - 1]) {
+      ranked[j] = ranked[j - 1]
+      j -= 1
+    }
+    ranked[j] = cur
+  }
+  let targets : Array[base_codec::Json] = []
+  for t in ranked {
+    let fs : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str(t.1)),
+      ("name", base_codec::json_str(t.0)),
+      ("fit", base_codec::json_str(t.2.fit)),
+    ]
+    if t.2.profile != "" {
+      fs.push(("profile", base_codec::json_str(t.2.profile)))
+    }
+    match t.2.left {
+      Some(l) => fs.push(("left", base_codec::json_num(l)))
+      None => ()
+    }
+    targets.push(base_codec::json_obj(fs))
+  }
+  (
+    out,
+    Some(base_codec::json_obj([
+      ("session", base_codec::json_str(sess_key)),
+      ("reason", base_codec::json_str(reason)),
+      ("at", base_codec::json_num(last_turn_at)),
+      ("targets", base_codec::json_arr(targets)),
+    ])),
+  )
+}
+
+/// `chat.dismissSwitchStation {station, session, at}`: dismiss the inline switch-station prompt
+/// until a newer failing turn arrives, stored in the account database like `moveFailedDismissed`.
+fn ClientCore::call_chat_dismiss_switch_station(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let p = match read_params(self.lang, params, [
+    param("station", ParamKind::Str, ParamMode::Req),
+    param("session", ParamKind::Str, ParamMode::Req),
+    param("at", ParamKind::U64, ParamMode::Req),
+  ]) {
+    Ok(p) => p
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+  }
+  let station = param_str(p, "station")
+  let session = param_str(p, "session")
+  if station == "" {
+    return Some(protocol::CoreEvent::Err(id, pk_missing(self.lang, "station")))
+  }
+  if session == "" {
+    return Some(protocol::CoreEvent::Err(id, pk_missing(self.lang, "session")))
+  }
+  let at = match p.get("at") {
+    Some(base_codec::Json::Num(n, _)) => n
+    _ => 0.0
+  }
+  if !self.move_failed_writable(station) {
+    return Some(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
+  }
+  let all = self.switch_station_dismissed_all()
+  let mut prev = 0.0
+  for e in all {
+    if e.0 == station && e.1 == session && e.2 > prev {
+      prev = e.2
+    }
+  }
+  if at <= prev {
+    return Some(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
+  }
+  let entries : Array[(String, String, Double)] = [(station, session, at)]
+  for e in all {
+    if e.0 == station && e.1 == session {
+      continue
+    }
+    let mut seen = false
+    for x in entries {
+      if x.0 == e.0 && x.1 == e.1 {
+        seen = true
+      }
+    }
+    if !seen {
+      entries.push(e)
+    }
+  }
+  sort_newest_first(entries)
+  let kept : Array[base_codec::Json] = []
+  for i in 0..<entries.length() {
+    if i >= SWITCH_STATION_DISMISSED_LIMIT {
+      break
+    }
+    let e = entries[i]
+    kept.push(base_codec::json_arr([base_codec::json_str(e.0), base_codec::json_str(e.1), base_codec::json_num(e.2)]))
+  }
+  match store::put_meta(self.db, SWITCH_STATION_DISMISSED_META, base_codec::json_stringify(base_codec::json_arr(kept))) {
+    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: e.to_string() }))
+    sql::SqlResult::Ok(_) => ()
+  }
+  self.chat_told_again()
+  Some(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
+}

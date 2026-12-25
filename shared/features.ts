@@ -4,7 +4,7 @@
 //   the station runs (`station: true`) is the station's, by the channel it is updated on (station/src/features.ts
 //   `stationFeature`), said in its overview (`features`) and read there by the app; the device's own, by
 //   host.testChannel().
-// - `experimental`: off by default on both channels, a per-device switch in 设置 › 实验性功能. `betaOnly` shows its
+// - `experimental`: off by default on both channels (on where `defaultOn` says so), an account-synced switch in 设置 › 实验性功能. `betaOnly` shows its
 //   switch on the test channel alone: what still replaces a working path step by step is not offered to people on
 //   stable (the owner's reason for 实验性功能, 2026-11-16: 「别把用户搞得没法用」).
 //
@@ -19,17 +19,21 @@ export interface FeatureSpec {
   readonly betaOnly?: boolean;
   /// A `beta` feature whose code runs on the station: the station's channel decides it, never the device's.
   readonly station?: boolean;
+  /// An `experimental` feature on until the device turns it off (`prefs.experimental` keeps that `false`).
+  readonly defaultOn?: boolean;
 }
 
 export const FEATURES = {
   board: { stage: "experimental" },
   cmdQuote: { stage: "experimental" },
   plugins: { stage: "experimental" },
-  rateOverlay: { stage: "experimental" },
-  commaLook: { stage: "experimental" },
+  commaLook: { stage: "experimental", defaultOn: true },
   winTextPolish: { stage: "experimental" },
   telegram: { stage: "experimental" },
   inbox: { stage: "experimental" },
+  remoteWorkspace: { stage: "experimental" },
+  agentClickModel: { stage: "experimental" },
+  monoidLink: { stage: "experimental", betaOnly: true },
   backupSlowTiming: { stage: "beta" },
   stationBackupSlowTiming: { stage: "beta", station: true },
 } as const satisfies Record<string, FeatureSpec>;
@@ -48,13 +52,16 @@ export function isExperimentalFeature(id: string): id is FeatureId {
   return has(FEATURES, id) && FEATURES[id as FeatureId].stage === "experimental";
 }
 
-/// Experimental switches turned on on this device (`prefs.experimental`), ignoring unknown or graduated ids.
+/// Experimental switches this device set away from their default (`prefs.experimental`): one turned on, or one on by
+/// default (`defaultOn`) turned off; ignoring unknown or graduated ids and what says the default.
 export function experimentalOf(prefs: unknown, registry: Record<string, FeatureSpec> = FEATURES): Record<string, boolean> {
   const out: Record<string, boolean> = {};
   const raw = isObj(prefs) && isObj(prefs.experimental) ? prefs.experimental : null;
   if (raw !== null) {
     for (const key of Object.keys(raw)) {
-      if (has(registry, key) && registry[key]!.stage === "experimental" && raw[key] === true) out[key] = true;
+      if (!has(registry, key) || registry[key]!.stage !== "experimental") continue;
+      const v = raw[key];
+      if (typeof v === "boolean" && v !== (registry[key]!.defaultOn === true)) out[key] = v;
     }
   }
   return out;
@@ -66,7 +73,8 @@ export function featureEnabled(id: FeatureId, prefs: unknown, testChannel: boole
   if (spec === undefined || spec.station === true) return false;
   if (spec.stage === "beta") return testChannel;
   if (spec.betaOnly === true && !testChannel) return false;
-  return experimentalOf(prefs, registry)[id] === true;
+  const exp = experimentalOf(prefs, registry);
+  return Object.prototype.hasOwnProperty.call(exp, id) ? exp[id]! : spec.defaultOn === true;
 }
 
 /// Every one of the device's own features (not those a station decides) on this device: the prefs' `features`, all the
@@ -81,11 +89,10 @@ export function featuresOf(prefs: unknown, testChannel: boolean, registry: Recor
 
 /// Items visible in 设置 › 实验性功能 on this channel, in registry order (empty when none: the settings row hides).
 export function experimentalItemsOf(prefs: unknown, testChannel: boolean, registry: Record<string, FeatureSpec> = FEATURES): { id: string; enabled: boolean }[] {
-  const exp = experimentalOf(prefs, registry);
   const out: { id: string; enabled: boolean }[] = [];
   for (const id of Object.keys(registry)) {
     const spec = registry[id]!;
-    if (spec.stage === "experimental" && (spec.betaOnly !== true || testChannel)) out.push({ id, enabled: exp[id] === true });
+    if (spec.stage === "experimental" && (spec.betaOnly !== true || testChannel)) out.push({ id, enabled: featureEnabled(id as FeatureId, prefs, testChannel, registry) });
   }
   return out;
 }

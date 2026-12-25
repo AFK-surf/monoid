@@ -1,0 +1,30 @@
+import "base_codec"
+
+fn cjs_page(target : String, context : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("targetId", base_codec::json_str(target)),
+    ("type", base_codec::json_str("page")),
+    ("browserContextId", base_codec::json_str(context)),
+  ])
+}
+
+fn cjs_paused(hits : Array[String]) -> base_codec::Json {
+  let xs : Array[base_codec::Json] = []
+  for h in hits { xs.push(base_codec::json_str(h)) }
+  base_codec::json_obj([("hitBreakpoints", base_codec::json_arr(xs))])
+}
+
+test "a person's page is adopted beside a context the station made, never inside one" {
+  let ours = [base_codec::json_str("ctx-station")]
+  if !user_page_target(cjs_page("T1", "ctx-person"), "T1", ours) { panic("a page in another context is the person's") }
+  if user_page_target(cjs_page("T1", "ctx-station"), "T1", ours) { panic("a page in the station's context is not") }
+  if user_page_target(cjs_page("T2", "ctx-person"), "T1", ours) { panic("another target is not this tab") }
+  if !user_page_target(cjs_page("T1", "ctx-person"), "T1", []) { panic("with no context of the station's, the page is the person's") }
+}
+
+test "a pause is the station's passkey breakpoint only where it is among the hits" {
+  if site_key_hit(cjs_paused(["bp-other"]), "bp-ours") { panic("another breakpoint is not ours") }
+  if !site_key_hit(cjs_paused(["bp-other", "bp-ours"]), "bp-ours") { panic("our breakpoint among others is ours") }
+  if site_key_hit(cjs_paused(["bp-other"]), "") { panic("a tab with no breakpoint has no hit") }
+  if site_key_hit(base_codec::json_obj([]), "bp-ours") { panic("a pause with no hits is not ours") }
+}

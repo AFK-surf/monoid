@@ -5,7 +5,7 @@ import "signals"
 import "ui"
 import "view"
 
-// A bar of tabs (标签栏) as nodes of the window's tree, made once: one of mbui's tab lists (@headless.radio_group, kind
+// A bar of tabs (标签栏) as nodes of the window's tree, made once: one of Invar's tab lists (@headless.radio_group, kind
 // Tab), so Tab stops at the tab in front alone, ← → Home End step along them choosing each, a screen reader reads a
 // tab list of tabs; each tab what its page draws in it (a mark, its words), its × at its end concentric with it where
 // it closes (a control of its own beside what brings it in front, never in it), and what follows them (＋, a tool) in
@@ -160,7 +160,8 @@ pub fn tab_bar_node(parent : view::View, label : () -> String, keys : () -> Arra
             slot.box(fn(pill) {
               pill
               .over(view::Live::Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/controls/tab_bar_node.pion@ui")
-              .radius(view::Live::Is(1.0e6), loc="src/controls/tab_bar_node.pion@ui")
+              // (a capsule; in Comma's look a panel's tab's radius-xs (RightSidebar's), a chip's a control's)
+              .radius(view::Live::Is(if comma_look_now() { if look is .Chip { comma_control_corner } else { comma_tab_corner } } else { 1.0e6 }), loc="src/controls/tab_bar_node.pion@ui")
               .ground(view::Live::By(fn() {
                 if is_front() {
                   match look {

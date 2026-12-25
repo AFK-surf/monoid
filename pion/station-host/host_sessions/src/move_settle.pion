@@ -7,25 +7,25 @@ import "host_upkeep"
 // modeled on `MoveHandle`'s `sizes_wake` worker so backlog sync never blocks `turn_loop` or startup `settle_all`.
 fn MoveHandle::wake_usage_sync(self : MoveHandle, only : String) -> Unit {
   if self.usage_stop.load() != 0 { return }
-  let q = self.usage_pending.lock()
-  if !q.contains(only) && !q.contains("") {
-    if only == "" {
-      while q.length() > 0 { let _ = q.pop() }
+  self.usage_pending.with_lock(fn(q) {
+    if !q.contains(only) && !q.contains("") {
+      if only == "" {
+        while q.length() > 0 { let _ = q.pop() }
+      }
+      q.push(only)
     }
-    q.push(only)
-  }
-  self.usage_pending.unlock()
+  })
   self.usage_wake.notify()
 }
 
 fn MoveHandle::start_usage_sync(self : MoveHandle, w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox) -> Unit {
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("move_usage", fn() -> Unit {
     while self.usage_wake.wait() && self.usage_stop.load() == 0 {
       let batch : Array[String] = []
-      let q = self.usage_pending.lock()
-      for t in q { batch.push(t) }
-      while q.length() > 0 { let _ = q.pop() }
-      self.usage_pending.unlock()
+      self.usage_pending.with_lock(fn(q) {
+        for t in q { batch.push(t) }
+        while q.length() > 0 { let _ = q.pop() }
+      })
       let (here, home) = here_of(plane)
       if here == "" { continue }
       let lang = host_upkeep::config_lang(w, data)
@@ -36,15 +36,15 @@ fn MoveHandle::start_usage_sync(self : MoveHandle, w : World, s : Scope, data : 
         }, stop=Some(self.usage_stop))
       }
     }
-  })
+  }) })
 }
 
 // What hand-overs from here still owe the other stations (host_upkeep `settle_outs`), at start and before each turn.
-fn settle(w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], only : String, kept_sends : Option[(Map[Int64, Int64]) -> Result[Array[base_codec::Json], String]] = None, told : Option[host_upkeep::OutsTold] = None) -> Unit {
+fn settle(w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], only : String, kept_sends : Option[(Map[Int64, Int64]) -> Result[Array[base_codec::Json], String]] = None, told : Option[host_upkeep::OutsTold] = None, order~ : host_upkeep::SettleOrder = host_upkeep::SettleOrder::new(), stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Unit {
   let (here, _) = here_of(plane)
-  if here == "" { return }
+  if here == "" || host_runtime::cancelled(stop) { return }
   let lang = host_upkeep::config_lang(w, data)
   host_upkeep::settle_outs(w, data, here, only, hooks_for(data, box), fn(to : String, ws : String) -> ((base_codec::Json, Option[String]) -> Result[base_codec::Json, String]) {
-    fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] { ask_station(lang, plane, ws, to, req, bytes) }
-  }, routes=Some(hub_handover_routes(plane)), kept_sends=kept_sends, told=told)
+    fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] { ask_station(lang, plane, ws, to, req, bytes, stop=stop) }
+  }, routes=Some(hub_handover_routes(plane)), kept_sends=kept_sends, told=told, order=order)
 }

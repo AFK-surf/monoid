@@ -1,0 +1,21 @@
+import "readops_core"
+import "base_codec"
+
+test "shared slim routes only whole reads to the projection" {
+  let v = base_codec::json_obj([])
+  let q = [("shared", "1")]
+  for key in ["", "session", "thread", "archived"] {
+    let pairs = if key == "" { q } else { [("shared", "1"), (key, "1")] }
+    let get = route_read("/admin/api/chats", pairs, v, "en", slim=true)
+    let post = changed_read("/admin/api/changed/shared", pairs, v, "en", "{\"held\":{}}".to_bytes(), [], slim=true)
+    for route in [get, post] {
+      match route {
+        Route::Read(op, a) => {
+          let args = if op == "changed" { readops_core::json_val_or_null(a, "args") } else { a }
+          if (readops_core::json_val(args, "slim") is Some(base_codec::Json::Bool(true))) != (key == "") { panic("projection scope " + key) }
+        }
+        _ => panic("read")
+      }
+    }
+  }
+}

@@ -42,10 +42,11 @@ fn PreviewPool::new(max_concurrent : Int) -> PreviewPool {
 }
 
 fn PreviewPool::gone(self : PreviewPool, token : Int64) -> Unit {
-  let m = self.active.lock()
-  let slot = m.get(token)
-  let _ = m.remove(token)
-  self.active.unlock()
+  let slot = self.active.with_lock(fn(m) {
+    let slot = m.get(token)
+    let _ = m.remove(token)
+    slot
+  })
   match slot {
     Some(sl) => {
       host_runtime::cancel(sl.cancel)
@@ -56,9 +57,10 @@ fn PreviewPool::gone(self : PreviewPool, token : Int64) -> Unit {
 }
 
 fn PreviewPool::ready(self : PreviewPool, token : Int64) -> Unit {
-  let m = self.active.lock()
-  let slot = m.get(token)
-  self.active.unlock()
+  let slot = self.active.with_lock(fn(m) {
+    let slot = m.get(token)
+    slot
+  })
   match slot {
     Some(sl) => { let _ = sl.ready.send(true) }
     None => ()
@@ -67,13 +69,14 @@ fn PreviewPool::ready(self : PreviewPool, token : Int64) -> Unit {
 
 fn PreviewPool::stop(self : PreviewPool) -> Unit {
   self.stopped.store(1)
-  let m = self.active.lock()
-  let slots : Array[PreviewSlot] = []
-  for k in m.keys() {
-    match m.get(k) { Some(sl) => slots.push(sl); None => () }
-  }
-  m.clear()
-  self.active.unlock()
+  let slots = self.active.with_lock(fn(m) {
+    let slots : Array[PreviewSlot] = []
+    for k in m.keys() {
+      match m.get(k) { Some(sl) => slots.push(sl); None => () }
+    }
+    m.clear()
+    slots
+  })
   for sl in slots {
     host_runtime::cancel(sl.cancel)
     sl.ready.close()
@@ -81,10 +84,11 @@ fn PreviewPool::stop(self : PreviewPool) -> Unit {
 }
 
 fn PreviewPool::release(self : PreviewPool, token : Int64) -> Unit {
-  let m = self.active.lock()
-  let slot = m.get(token)
-  let _ = m.remove(token)
-  self.active.unlock()
+  let slot = self.active.with_lock(fn(m) {
+    let slot = m.get(token)
+    let _ = m.remove(token)
+    slot
+  })
   match slot {
     Some(sl) => sl.ready.close()
     None => ()
@@ -108,20 +112,19 @@ fn PreviewPool::submit(
   }
   let token = ask.token()
   let slot = PreviewSlot::{ cancel: host_runtime::CancelToken::new(), ready: Channel::new(1) }
-  let m = self.active.lock()
-  if self.stopped.load() != 0 {
-    self.active.unlock()
+  let accepted = self.active.with_lock(fn(m) {
+    if self.stopped.load() != 0 { false } else { m.set(token, slot); true }
+  })
+  if !accepted {
     slot.ready.close()
     let _ = self.count.fetch_add(-1)
     return false
   }
-  m.set(token, slot)
-  self.active.unlock()
   let pool = self
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("member_preview", fn() -> Unit {
     run_member_preview(w, data, ask, port, upstream_path, slot)
     pool.release(token)
-  })
+  }) })
   true
 }
 
@@ -216,7 +219,7 @@ pub fn filter_member_preview_resp_headers(headers : Array[http1::Header], port :
   let idx : Map[String, Int] = Map::new()
   for h in headers {
     let kl = jscase::ascii_lower(h.name)
-    if is_preview_hop_header(kl) || is_preview_framing_header(kl) || kl == "content-length" { continue }
+    if is_preview_hop_header(kl) || is_preview_framing_header(kl) || kl == "x-stillfail-wire-encoding" || kl == "content-length" { continue }
     let hv = if kl == "location" { rewrite_member_preview_location(h.value, port) } else { h.value }
     match idx.get(kl) {
       Some(i) => out[i] = (kl, out[i].1 + ", " + hv)

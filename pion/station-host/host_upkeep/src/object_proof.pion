@@ -24,7 +24,11 @@ fn Catalog::uploaded(self : Catalog, path : String, p : station_replica::S3Write
 }
 
 fn Catalog::upload(self : Catalog, path : String, body : Bytes) -> Result[Unit,String] {
-  self.uploaded(path,catalog_s3(self.client.put_tracked(path,body))?)
+  let w = match self.sink.kind {
+    station_replica::ReplicaSinkKind::CloudBroker => catalog_s3((self.sink.put_immutable)(path,body))?
+    station_replica::ReplicaSinkKind::ByoS3 => catalog_s3(self.client.put_tracked(path,body))?
+  }
+  self.uploaded(path,w)
 }
 
 fn decode_proof(row : String) -> Result[station_replica::S3Write,String] {
@@ -40,7 +44,10 @@ fn decode_proof(row : String) -> Result[station_replica::S3Write,String] {
 
 fn Catalog::proof_piece(self : Catalog, path : String, p : station_replica::S3Write, at : Int64, n : Int) -> Result[Bytes,String] {
   self.check_read()?
-  let r = catalog_s3(self.client.get_range(path,Some(at),n))?
+  let r = match self.sink.kind {
+    station_replica::ReplicaSinkKind::CloudBroker => catalog_s3((self.sink.get_range)(path,Some(at),n,None))?
+    station_replica::ReplicaSinkKind::ByoS3 => catalog_s3(self.client.get_range(path,Some(at),n))?
+  }
   if r.total != p.size || r.body.length()!=n || (r.etag != "" && r.etag != p.etag.unwrap_or(r.etag)) {
     return Err(catalog_bad)
   }
@@ -51,7 +58,11 @@ fn Catalog::verified_tail(self : Catalog, path : String, size : Int64, at : Int,
   let p = decode_proof(self.get("p:"+path)?.unwrap_or(""))?
   if p.size != size || size >= 16777216L || at+n != size.to_int() { return Err(catalog_bad) }
   if let Some(tag) = p.etag {
-    match self.client.get_range(path,Some(at.to_int64()),n,Some(tag)) {
+    let range_res = match self.sink.kind {
+      station_replica::ReplicaSinkKind::CloudBroker => (self.sink.get_range)(path,Some(at.to_int64()),n,Some(tag))
+      station_replica::ReplicaSinkKind::ByoS3 => self.client.get_range(path,Some(at.to_int64()),n,Some(tag))
+    }
+    match range_res {
       Ok(r) => {
         if r.total != size || r.etag != tag || r.body.length()!=n { return Err(catalog_bad) }
         return Ok(r.body)
@@ -64,10 +75,15 @@ fn Catalog::verified_tail(self : Catalog, path : String, size : Int64, at : Int,
   Ok(slice_bytes(body,at,n))
 }
 
-fn Catalog::verify_direct(self : Catalog, path : String, yield_asks : () -> Unit) -> Result[Unit,String] {
+fn Catalog::verify_direct(self : Catalog, path : String, yield_asks : () -> Unit,
+  cancelled : () -> Bool = fn() -> Bool { false }) -> Result[Unit,String] {
   let p = decode_proof(self.get("p:"+path)?.unwrap_or(""))?
   if let Some(tag) = p.etag {
-    match catalog_s3(self.client.head_version(path,tag))? {
+    let head_res = match self.sink.kind {
+      station_replica::ReplicaSinkKind::CloudBroker => catalog_s3((self.sink.head_version)(path,tag))?
+      station_replica::ReplicaSinkKind::ByoS3 => catalog_s3(self.client.head_version(path,tag))?
+    }
+    match head_res {
       None => return Err(s3_error_text(station_replica::S3ErrorKind::NotFound))
       Some(head) => {
         if head.size != p.size || head.etag.unwrap_or(tag) != tag { return Err(catalog_bad) }
@@ -79,6 +95,7 @@ fn Catalog::verify_direct(self : Catalog, path : String, yield_asks : () -> Unit
   let mut at = 0L
   while at < p.size {
     yield_asks()
+    if cancelled() { return Err(CLOUD_STOPPED) }
     let n = if p.size-at > 8388608L { 8388608 } else { (p.size-at).to_int() }
     hash.update(self.proof_piece(path,p,at,n)?)
     at += n.to_int64()

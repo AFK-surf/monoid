@@ -11,8 +11,13 @@ const pending = [
   "pion_core_former_file",
   "pion_core_kept_read", "pion_core_kept_stage", "pion_core_listen_close", "pion_core_listen_next",
   "pion_core_listen_open", "pion_core_listen_respond", "pion_core_picked_hash", "pion_core_picked_read",
-  "pion_core_picked_release", "pion_core_secure_ask", "pion_core_secure_delete", "pion_core_secure_get",
-  "pion_core_secure_get_many", "pion_core_secure_past", "pion_core_secure_set",
+  "pion_core_picked_release", "pion_core_secure_ask", "pion_core_secure_ask_strict", "pion_core_secure_check_user", "pion_core_secure_delete", "pion_core_secure_get",
+  "pion_core_secure_get_many", "pion_core_secure_kek_backend", "pion_core_secure_kek_get",
+  "pion_core_secure_kek_set", "pion_core_secure_legacy_allow", "pion_core_secure_legacy_dir",
+  "pion_core_secure_past", "pion_core_secure_set", "pion_core_secure_strict_can", "pion_core_secure_v2_canon",
+  "pion_core_secure_v2_dir_nonempty", "pion_core_secure_v2_mode", "pion_core_secure_v2_read",
+  "pion_core_secure_v2_remove", "pion_core_secure_v2_same_file", "pion_core_secure_v2_secure_scan",
+  "pion_core_secure_v2_write",
 ];
 
 const decode = new TextDecoder("utf-8", {fatal:true});
@@ -263,7 +268,9 @@ export async function instance(mod, createPionRuntime, open, dir, store, instanc
         function observe(ptr) {
           const bytes = view(args[3], 8n);
           const len = new DataView(bytes.buffer, bytes.byteOffset, 8).getBigInt64(0, true);
-          const reply = JSON.parse(decode.decode(view(ptr, len)));
+          // (a `sql.all.bin` frame starts with 0, where a JSON answer starts with '{')
+          const raw = view(ptr, len);
+          const reply = raw[0] === 0 ? {} : JSON.parse(decode.decode(raw));
           if (dbName !== undefined && starts.length) {
             (starts.at(-1).opens ??= []).push({name:dbName, suspended:result instanceof Promise, ...reply});
             if (dbName === "drive-kept") driveId = reply.value?.id;

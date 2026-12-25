@@ -2,18 +2,18 @@
 // viewer's workspace alone), asked (`GET /overview`) and told on a stream coming back (`GET /events?since=`): a member
 // of the home workspace and one of the workspace the station joined each see their own connects, chats counted, mesh
 // name and the stations a shared profile names, none of the other's; and what each is told goes through the real
-// core's `Overview` shape (present.ts `decorate`, conform.ts) with nothing dropped, a disabled Feishu connect that names
+// cores' `Overview` shape (core-shown.ts, conform.ts) with nothing dropped, a disabled Feishu connect that names
 // no way among it. Under scripts/native.ts run (mesh runner), as whole-move-workspaces.test.ts.
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import { join } from "node:path";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
 import { conformTy } from "../../../../shared/conform.ts";
-import * as present from "../../../../client/core-ts/src/present.ts";
+import { asCoreShows } from "./core-shown.ts";
 import { adminCall, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { stationDir, fresh, plane, launch, given, readJson, binOf, http, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 
@@ -21,6 +21,26 @@ setupRetireHarness();
 
 // (a station of the home workspace alone, never reached: named by the share, told of it, shown to the home's members)
 const ELSEWHERE = "e".repeat(64);
+
+/// Resolves once the station took in that `ep`'s device left: what of its asks waited is told to the sessions actor
+/// before the line is written, so whatever is asked of the actor from here on finds their slots free.
+const left = (station: { said: () => string; err: () => string }, ep: { id: () => string }) =>
+  given("the device's connection ended", () => station.said().split("\n").some((l) => l.includes("a device's connection ended") && l.includes(ep.id().slice(0, 12))), station.err);
+
+/// `p`, or an error saying `msg()` as things stand once `ms` ran out.
+async function withTimeout<T>(p: Promise<T>, ms: number, msg: () => string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      p,
+      new Promise<never>((_, rej) => {
+        timer = setTimeout(() => rej(new Error(msg())), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 /// The first `event: overview` a member's stream coming back from `since` is told, as it was sent.
 async function resumedOverview(conn: Connection, since: string): Promise<any> {
@@ -58,14 +78,15 @@ async function logAt(conn: Connection): Promise<string> {
   }
 }
 
-/// An overview as the core makes it its value: decorated and put through its shape; what it dropped of the connects.
+/// An overview as a core shows it (`core-shown.ts`: what the core makes of it defaulted), put through its shape; what
+/// it dropped of the connects.
 function throughCore(o: any): { shaped: any; dropped: number } {
-  const c = { now: Date.now(), offsetMin: 0 };
-  const r: any = conformTy("Overview", present.decorate({ topic: "overview", station: "w/s" }, structuredClone(o), c));
+  const r: any = conformTy("Overview", asCoreShows("Overview", structuredClone(o)));
   assert.ok("ok" in r, `the core refuses the overview: ${r.error}`);
   return { shaped: r.ok, dropped: o.connects.length - r.ok.connects.length };
 }
 
+describe("overview workspaces", { concurrency: 2 }, () => {
 test("each member's overview, asked and told on a stream coming back, is of their workspace alone and goes through the core whole", { skip, timeout: 45000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const slack = { id: "s1", kind: "slack", enabled: true, mode: "single-session", bind: { runtime: "claude", profile: "p" }, slack: { appToken: "xapp-1-fixture-app-token", botToken: "xoxb-fixture-bot-token" } };
@@ -128,7 +149,7 @@ test("each member's overview, asked and told on a stream coming back, is of thei
       assert.equal(share.users.includes(ELSEWHERE), name === "Home", `${who}: a station of the home workspace alone shown to its members`);
       assert.deepEqual(o.profiles[0].usedBy, mine, `${who}: the connects a profile runs, of its own workspace alone`);
       assert.equal(o.autoChats.enabled, true, `${who}: takes chats assigned automatically, as config.json says`);
-      assert.deepEqual(o.features, ["terminal", "projects", "stationMove", "scheduling"], `${who}: advertises graduated features including projects and the scheduler`);
+      assert.deepEqual(o.features, ["terminal", "projects", "folders", "stationMove", "scheduling", "schedulingPropose", "plugins", "memberMentions", "mergedEntry", "lightMove", "chatModelHandoff", "authActions", "moveSkipModules"], `${who}: advertises graduated features including projects, the scheduler, plugins, and member mentions`);
       assert.equal(o.autoChats.canEdit, name === "Home", `${who}: only the station's managers change it (the joined member is no manager)`);
       const { shaped, dropped } = throughCore(o);
       assert.equal(dropped, 0, `${who}: the core keeps every connect`);
@@ -152,6 +173,8 @@ test("old v13 store without session_count_meta backfills in background and waits
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({
     language: "en",
+    autoArchiveDays: 0,
+    slackArchiveDays: 0,
     connects: [
       { id: "s1", kind: "slack", enabled: false, mode: "multi-session", bind: { runtime: "claude", profile: "p" } },
       { id: "f1", kind: "feishu", enabled: false, mode: "multi-session", bind: { runtime: "claude", profile: "p" }, feishu: { appId: "cli_old", appSecret: "sec_old" } },
@@ -174,19 +197,27 @@ test("old v13 store without session_count_meta backfills in background and waits
     "DROP TRIGGER IF EXISTS session_count_drop;" +
     "DROP TABLE IF EXISTS session_count_meta; DROP TABLE IF EXISTS session_count_seen;" +
     "DROP TABLE IF EXISTS session_count_replaced; DROP TABLE IF EXISTS session_count_groups;" +
-    "DROP TABLE IF EXISTS session_count_totals;",
+    "DROP TABLE IF EXISTS session_count_totals;" +
+    "PRAGMA wal_checkpoint(TRUNCATE);",
   );
+  seeded.close();
+  // Keep a clean empty v13 template DB (without session_count_*) for sub-cases 3 & 4 below.
+  const templateDbPath = join(fresh("v13-tpl"), "stillfail.db");
+  copyFileSync(dbPath, templateDbPath);
+  // Run the three independent upgrade-backfill stations in parallel once templateDbPath is ready.
+  const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
+  const runPrimary = async () => {
+  const seededRows = new DatabaseSync(dbPath, { timeout: 5000 });
   for (let i = 0; i < 40; i++) {
-    seeded.prepare(
+    seededRows.prepare(
       "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?,'s1','thread','claude','p','/w',?,?,?,'w1')",
     ).run(`old-${i}`, `tok-${i}`, i + 1, i + 1);
   }
-  seeded.close();
+  seededRows.close();
   // Hold a write lock before launch so the background worker cannot install until unlocked.
   const holder = new DatabaseSync(dbPath, { timeout: 5000 });
   holder.exec("BEGIN IMMEDIATE");
   const station = await launch(a.data, a.app, { PATH: binOf("a-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
-  const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const ep = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   const cleanupFns: Array<() => void | Promise<void>> = [];
   try {
@@ -239,7 +270,7 @@ test("old v13 store without session_count_meta backfills in background and waits
     //    then confirm home.conn's requests are admitted and parked (would fail with 503 if profiles.gone(token) were removed).
     await epDrop.close();
     await Promise.all(droppedReqs);
-    await new Promise((r) => setTimeout(r, 100));
+    await left(station, epDrop);
     // 1b. P1-1 + R8 P2-2:
     //     First verify an async POST /profiles whose member disconnects mid-probe releases its slot and does NOT park on completion;
     //     then verify a live async POST /profiles with paused probe holds its reserved slot while 32 GETs try to fill the queue.
@@ -277,12 +308,27 @@ test("old v13 store without session_count_meta backfills in background and waits
       goneProfBody,
     ).catch(() => null);
     await goneSeen;
+    // 31 of 32 GETs fill the queue beside the slot GoneProf holds: the one refused says all 32 reached the actor.
+    const epFill = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+    let epFillClosed: Promise<void> | null = null;
+    const closeEpFill = () => (epFillClosed ??= epFill.close());
+    cleanupFns.push(closeEpFill);
+    const fillConn = await openAdminConn(epFill, a.id, `127.0.0.1:${port}`, signMemberJwt("w1", epFill.id()));
+    let settledFill = 0;
+    const fillReqs = Array.from({ length: 32 }, () => adminCall(fillConn.conn, "GET", "/overview").then((r) => { settledFill++; return r; }).catch(() => null));
+    const fillOverflow = await Promise.race(fillReqs);
+    assert.equal(fillOverflow?.status, 503, `32nd GET while GoneProf's async POST /profiles holds 1 reserved slot must hit 503: ${fillOverflow?.body}`);
+    // (a DELETE of no connect takes no slot: refused 503 while none is free, else 400)
+    const noConnect = () => adminCall(home.conn, "DELETE", "/connects/none-such");
     await epGone.close();
     await goneProfReq;
-    await new Promise((r) => setTimeout(r, 80));
+    await left(station, epGone);
+    const heldByGone = await noConnect();
+    assert.equal(heldByGone.status, 503, `GoneProf keeps its slot until its probe ends, its member gone: ${heldByGone.body}`);
     releaseGone();
-    await new Promise((r) => setTimeout(r, 150));
-    // Now start live Review profile; if GoneProf had leaked a parked slot, only 30 GETs would fit instead of 31.
+    // GoneProf ends without parking: its slot comes free while the 31 GETs stay parked (parked for nobody, it never would).
+    await given("GoneProf's slot free", async () => (await noConnect()).status === 400, station.err);
+    // Now start live Review profile: it takes that slot, the only one free.
     const reviewProfilePromise = adminCall(
       home.conn,
       "POST",
@@ -292,25 +338,16 @@ test("old v13 store without session_count_meta backfills in background and waits
     );
     reviewProfilePromise.catch(() => {});
     await revSeen;
-    const epFill = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
-    let epFillClosed: Promise<void> | null = null;
-    const closeEpFill = () => (epFillClosed ??= epFill.close());
-    cleanupFns.push(closeEpFill);
-    const fillConn = await openAdminConn(epFill, a.id, `127.0.0.1:${port}`, signMemberJwt("w1", epFill.id()));
-    let settledFill = 0;
-    const fillReqs = Array.from({ length: 32 }, () => adminCall(fillConn.conn, "GET", "/overview").then((r) => { settledFill++; return r; }).catch(() => null));
-    const fillOverflow = await Promise.race(fillReqs);
-    assert.equal(fillOverflow?.status, 503, `32nd GET while async POST /profiles holds 1 reserved slot must hit 503: ${fillOverflow?.body}`);
-    // Verify the remaining 31 GETs did NOT immediately 503 (proving GoneProf did not leak a parked slot).
-    await new Promise((r) => setTimeout(r, 60));
+    const revOverflow = await adminCall(home.conn, "GET", "/overview");
+    assert.equal(revOverflow.status, 503, `32nd GET while async POST /profiles holds 1 reserved slot must hit 503: ${revOverflow.body}`);
     assert.equal(settledFill, 1, `exactly 1 of 32 fill GETs should overflow 503 (GoneProf must leak 0 parked slots), got ${settledFill}`);
     releaseRev();
-    await new Promise((r) => setTimeout(r, 120));
+    await given("Review written", () => ((readJson(join(a.data, "config.json")).profiles ?? []) as Array<{ id: string }>).some((p) => p.id === "review"), station.err);
     await closeEpFill();
     await Promise.all(fillReqs);
+    await left(station, epFill);
     mockApi.closeAllConnections();
     await new Promise<void>((r) => mockApi.close(() => r()));
-    await new Promise((r) => setTimeout(r, 80));
     // 2. While STILL locked, send member GET /overview, local GET /admin-api/overview, PUT /auto-chats, POST /profiles, and POST /comma/connects (P1-1).
     //    All must park (not settle before COMMIT, not 503) while both member GET /jobs and local GET /admin-api/jobs still answer 200 immediately.
     let commaSettled = false;
@@ -370,10 +407,11 @@ test("old v13 store without session_count_meta backfills in background and waits
     const commaConnects = (commaJson.overview?.connects ?? []) as Array<{ id: string }>;
     assert.deepEqual(commaConnects.filter((c) => c.id.startsWith("comma")).map((c) => c.id), ["comma"], `exactly one comma connect created: ${comma.body}`);
     // R9 P1: Retry GoneProf with the original idempotency-key on a fresh connection -> must immediately settle with 200 & original id (never hang or create goneprof-2).
-    const retryGoneProf = await Promise.race([
+    const retryGoneProf = await withTimeout(
       adminCall(home.conn, "POST", "/profiles", { "content-type": "application/json", "idempotency-key": "r10-gone-prof-key" }, goneProfBody),
-      new Promise<never>((_, rej) => setTimeout(() => rej(new Error("idempotent retry of GoneProf hung after disconnect")), 2000)),
-    ]);
+      2000,
+      () => "idempotent retry of GoneProf hung after disconnect",
+    );
     assert.equal(retryGoneProf.status, 200, `idempotent retry of GoneProf must return 200: ${retryGoneProf.body}`);
     const retryGoneJson = JSON.parse(retryGoneProf.body);
     assert.equal(retryGoneJson.id, "goneprof", `idempotent retry must return original id: ${retryGoneProf.body}`);
@@ -433,27 +471,16 @@ test("old v13 store without session_count_meta backfills in background and waits
     await ep.close();
     await station.stop();
   }
+  };
   // 3. P1-2: Permanent worker DDL failure (pre-existing session_count_seen) must fail both parked GET and subsequent GET with 500 (never hang).
+  const runB = async () => {
   const b = stationDir({ language: "en", connects: [] });
   const bMem = { workspace: "w1", workspace_name: "Home", name: "b", peers: [{ id: b.id, name: "b", ips: [] as string[] }], grant_keys: grantKeys, joined: [] };
   const pb = await plane(() => ({ ...bMem, workspaces: [] }));
   mkdirSync(join(b.data, "mesh"), { recursive: true });
   writeFileSync(join(b.data, "mesh", "cloud.json"), JSON.stringify({ ...bMem, station: b.id, origin: pb.origin, relay_url: "", relay_urls: [], revocations: [] }));
-  const initB = await launch(b.data, b.app, { PATH: binOf("a-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "b", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
-  await given("initB mesh listening", () => initB.meshPort(), initB.err);
-  await initB.stop();
   const dbPathB = join(b.data, "stillfail.db");
-  const prepB = new DatabaseSync(dbPathB, { timeout: 5000 });
-  prepB.exec(
-    "DROP TRIGGER IF EXISTS session_count_seen_add; DROP TRIGGER IF EXISTS session_count_seen_drop;" +
-    "DROP TRIGGER IF EXISTS session_count_before_add; DROP TRIGGER IF EXISTS session_count_add;" +
-    "DROP TRIGGER IF EXISTS session_count_before_change; DROP TRIGGER IF EXISTS session_count_change;" +
-    "DROP TRIGGER IF EXISTS session_count_drop;" +
-    "DROP TABLE IF EXISTS session_count_meta; DROP TABLE IF EXISTS session_count_seen;" +
-    "DROP TABLE IF EXISTS session_count_replaced; DROP TABLE IF EXISTS session_count_groups;" +
-    "DROP TABLE IF EXISTS session_count_totals;",
-  );
-  prepB.close();
+  copyFileSync(templateDbPath, dbPathB);
   const holderB = new DatabaseSync(dbPathB, { timeout: 5000 });
   holderB.exec("BEGIN IMMEDIATE");
   const stationB = await launch(b.data, b.app, { PATH: binOf("a-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "b", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
@@ -467,10 +494,11 @@ test("old v13 store without session_count_meta backfills in background and waits
     const firstRes = await firstGet;
     assert.equal(firstRes.status, 500, `first parked GET after worker DDL failure must be 500: ${firstRes.body}`);
     assert.match(firstRes.body, /session_count_seen/);
-    const secondRes = await Promise.race([
+    const secondRes = await withTimeout(
       adminCall(connB.conn, "GET", "/overview"),
-      new Promise<never>((_, rej) => setTimeout(() => rej(new Error("second GET /overview hung after permanent worker failure")), 2000)),
-    ]);
+      2000,
+      () => "second GET /overview hung after permanent worker failure",
+    );
     assert.equal(secondRes.status, 500, `second GET after worker DDL failure must immediately be 500: ${secondRes.body}`);
     assert.match(secondRes.body, /session_count_seen/);
   } finally {
@@ -479,8 +507,10 @@ test("old v13 store without session_count_meta backfills in background and waits
     await epB.close();
     await stationB.stop();
   }
+  };
   // 4. R11 P1: 31 parked GET /overview + concurrent member PUT/DELETE /connects/:id must reserve slot in ConnectsDoor::later
   // so every 503-rejected PUT/DELETE leaves config.json completely untouched (no post-write 503).
+  const runC = async () => {
   const cConnects = ["c1", "c2", "c3", "c4", "c5", "c6"].map((id, idx) => ({
     id,
     type: "slack",
@@ -494,46 +524,59 @@ test("old v13 store without session_count_meta backfills in background and waits
   const pc = await plane(() => ({ ...cMem, workspaces: [] }));
   mkdirSync(join(c.data, "mesh"), { recursive: true });
   writeFileSync(join(c.data, "mesh", "cloud.json"), JSON.stringify({ ...cMem, station: c.id, origin: pc.origin, relay_url: "", relay_urls: [], revocations: [] }));
-  const initC = await launch(c.data, c.app, { PATH: binOf("a-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "c", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
-  await given("initC mesh listening", () => initC.meshPort(), initC.err);
-  await initC.stop();
   const dbPathC = join(c.data, "stillfail.db");
-  const prepC = new DatabaseSync(dbPathC, { timeout: 5000 });
-  prepC.exec(
-    "DROP TRIGGER IF EXISTS session_count_seen_add; DROP TRIGGER IF EXISTS session_count_seen_drop;" +
-    "DROP TRIGGER IF EXISTS session_count_before_add; DROP TRIGGER IF EXISTS session_count_add;" +
-    "DROP TRIGGER IF EXISTS session_count_before_change; DROP TRIGGER IF EXISTS session_count_change;" +
-    "DROP TRIGGER IF EXISTS session_count_drop;" +
-    "DROP TABLE IF EXISTS session_count_meta; DROP TABLE IF EXISTS session_count_seen;" +
-    "DROP TABLE IF EXISTS session_count_replaced; DROP TABLE IF EXISTS session_count_groups;" +
-    "DROP TABLE IF EXISTS session_count_totals;",
-  );
-  prepC.close();
+  copyFileSync(templateDbPath, dbPathC);
+  // The Bot API as a new Telegram connect asks it about its token: answered that the token is wrong, once `refuseBot`.
+  let botAsked!: () => void;
+  let refuseBot!: () => void;
+  const botSeen = new Promise<void>((r) => { botAsked = r; });
+  const botGate = new Promise<void>((r) => { refuseBot = r; });
+  const botApi = createServer(async (_req, res) => {
+    botAsked();
+    await botGate;
+    res.writeHead(401, { "content-type": "application/json", connection: "close" });
+    res.end(JSON.stringify({ ok: false, error_code: 401, description: "Unauthorized" }));
+  });
+  await new Promise<void>((r) => botApi.listen(0, "127.0.0.1", () => r()));
+  const botUrl = `http://127.0.0.1:${(botApi.address() as { port: number }).port}`;
   const holderC = new DatabaseSync(dbPathC, { timeout: 5000 });
   holderC.exec("BEGIN IMMEDIATE");
-  const stationC = await launch(c.data, c.app, { PATH: binOf("a-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "c", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+  const stationC = await launch(c.data, c.app, { PATH: binOf("a-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "c", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", STILLFAIL_TELEGRAM_API_URL: botUrl });
   const epC = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   try {
     const portC = await given("stationC mesh listening", () => stationC.meshPort(), stationC.err);
     const connC = await openAdminConn(epC, c.id, `127.0.0.1:${portC}`, signMemberJwt("w1", epC.id()));
-    const parkedGets = Array.from({ length: 31 }, () => {
+    // Each request comes on a stream of its own, so the order sent is not the order they reach the actor in. A Telegram
+    // connect being added holds one slot while 32 GETs ask for the 31 left: the one refused says all 32 reached the
+    // actor and 31 are parked. The connect is then refused, its slot let go before its answer: one slot is free.
+    const adding = adminCall(
+      connC.conn,
+      "POST",
+      "/telegram/connects",
+      { "content-type": "application/json" },
+      Buffer.from(JSON.stringify({ bind: { runtime: "claude" }, telegram: { botToken: `123456789:${"A".repeat(35)}` } })),
+    );
+    adding.catch(() => {});
+    await Promise.race([botSeen, adding.then((r) => { throw new Error(`POST /telegram/connects answered before its bot was asked: ${r.status} ${r.body}`); })]);
+    const parkedGets = Array.from({ length: 32 }, () => {
       const p = adminCall(connC.conn, "GET", "/overview");
       p.catch(() => {});
       return p;
     });
-    // Wait until a 32nd probe GET would be the last slot: wait for the 31 GETs to reach the actor (verified by 5 of 6 writes returning 503 before COMMIT).
-    await new Promise((r) => setTimeout(r, 250));
+    const overflowC = await Promise.race(parkedGets);
+    assert.equal(overflowC.status, 503, `32nd GET while a connect being added holds 1 slot must hit 503: ${overflowC.body}`);
+    refuseBot();
+    const added = await adding;
+    assert.equal(added.status, 400, `a connect with a wrong bot token must be refused: ${added.body}`);
     const putIds = ["c1", "c2", "c3"];
     const delIds = ["c4", "c5", "c6"];
-    let rejectedBeforeCommit = 0;
+    const answeredBeforeCommit: number[] = [];
     let resolveFive503!: () => void;
     const five503Ready = new Promise<void>((resolve) => { resolveFive503 = resolve; });
     const trackWrite = (p: Promise<{ status: number; body: string }>) =>
       p.then((r) => {
-        if (r.status === 503) {
-          rejectedBeforeCommit += 1;
-          if (rejectedBeforeCommit === 5) resolveFive503();
-        }
+        answeredBeforeCommit.push(r.status);
+        if (answeredBeforeCommit.filter((status) => status === 503).length === 5) resolveFive503();
         return r;
       });
     const putPromises = putIds.map((id, idx) =>
@@ -549,17 +592,18 @@ test("old v13 store without session_count_meta backfills in background and waits
     for (const pending of [...putPromises, ...delPromises]) {
       pending.catch(() => {});
     }
-    await Promise.race([
+    await withTimeout(
       five503Ready,
-      new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`expected 5 concurrent writes to be rejected 503 before COMMIT, got ${rejectedBeforeCommit}`)), 5000)),
-    ]);
+      5000,
+      () => `expected 5 concurrent writes to be rejected 503 before COMMIT, got ${answeredBeforeCommit.filter((status) => status === 503).length} (answered: ${JSON.stringify(answeredBeforeCommit)})`,
+    );
     holderC.exec("COMMIT");
     const [getRes, putRes, delRes] = await Promise.all([
       Promise.all(parkedGets),
       Promise.all(putPromises),
       Promise.all(delPromises),
     ]);
-    for (const r of getRes) assert.equal(r.status, 200, r.body);
+    assert.deepEqual(getRes.map((r) => r.status).sort(), [...Array.from({ length: 31 }, () => 200), 503], "the 31 parked GETs are answered, the one refused above stays the only one");
     const allWrites = [...putRes, ...delRes];
     assert.equal(allWrites.filter((r) => r.status === 200).length, 1, `exactly 1 concurrent write should claim the 32nd slot: ${JSON.stringify(allWrites.map((r) => r.status))}`);
     assert.equal(allWrites.filter((r) => r.status === 503).length, 5, `remaining 5 concurrent writes must be rejected 503: ${JSON.stringify(allWrites.map((r) => r.status))}`);
@@ -583,9 +627,15 @@ test("old v13 store without session_count_meta backfills in background and waits
       }
     });
   } finally {
+    refuseBot();
+    botApi.closeAllConnections();
+    botApi.close();
     try { holderC.exec("ROLLBACK"); } catch {}
     holderC.close();
     await epC.close();
     await stationC.stop();
   }
+  };
+  await Promise.all([runPrimary(), runB(), runC()]);
+});
 });

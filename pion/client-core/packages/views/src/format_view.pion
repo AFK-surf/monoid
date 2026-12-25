@@ -1,12 +1,13 @@
 // 1:1 formatting helpers aligned with `client/core-ts/src/{util,format,plain,titles,present,shapes/model}.ts`:
 // - Local calendar date/time (`local_day`, `local_parts`, `format_day_label`, `format_relative_time`, `format_absolute_time`)
-// - Plain-text single-line message preview (`plain_text_preview`)
+// - Plain-text single-line message preview (`format_view_plain.pion`: `plain_text_preview`)
 // - Model maker & display label (`format_view_models.pion`: `maker_of_model`, `lab_maker`, `model_display_name`, `format_agent_label`, `present_listed_agent`)
 
 import "base_codec"
 import "i18n"
 import "markdown"
 import "regex"
+import "words"
 
 let fv_day_ms : Int64 = 86400000.to_int64()
 let fv_min_ms : Int64 = 60000.to_int64()
@@ -48,15 +49,12 @@ pub fn local_parts(ms : Int64, utc_offset_min : Int) -> (Int, Int, Int, Int, Int
   (y, m, d, weekday, in_day / 60, in_day % 60)
 }
 
-fn pad2(n : Int) -> String {
-  if n < 10 {
-    "0" + n.to_string()
-  } else {
-    n.to_string()
-  }
+pub fn format_month_day(month : Int, day : Int, lang : String) -> String {
+  format_month(month, lang).replace("{day}", day.to_string())
 }
 
-pub fn format_month_day(month : Int, day : Int, lang : String) -> String {
+/// A day of `month` as `lang` says it, its number yet to be put in place of `{day}`.
+pub fn format_month(month : Int, lang : String) -> String {
   let key = match month {
     1 => "core-logic.format.date.1"
     2 => "core-logic.format.date.2"
@@ -72,7 +70,7 @@ pub fn format_month_day(month : Int, day : Int, lang : String) -> String {
     12 => "core-logic.format.date.12"
     _ => "core-logic.format.date.12"
   }
-  i18n::tr(lang, key, args=[("day", day.to_string())])
+  i18n::tr(lang, key)
 }
 
 /// Exact port of `client/core-ts/src/format.ts` `dayLabelIn(lang, ms, now, offsetMin)`.
@@ -102,20 +100,49 @@ pub fn format_day_label(ms : Int64, now_ms : Int64, utc_offset_min : Int, lang :
   format_month_day(month, day, lang)
 }
 
+/// Writes `n` (0..99) in ASCII digits: two, or (`pad` false) as few as it takes.
+fn fv_write_digits(sb : StringBuilder, n : Int, pad : Bool) -> Unit {
+  if pad || n >= 10 {
+    sb.write_byte((48 + n / 10) as Byte)
+  }
+  sb.write_byte((48 + n % 10) as Byte)
+}
+
+/// `HH:MM` of an hour and minute, each of two digits, one string made.
+fn fv_clock_of(h : Int, m : Int) -> String {
+  let sb = StringBuilder::with_capacity(5)
+  fv_write_digits(sb, h, true)
+  sb.write_byte(58 as Byte)
+  fv_write_digits(sb, m, true)
+  sb.to_string()
+}
+
 pub fn format_clock(ms : Int64, utc_offset_min : Int) -> String {
   let (_, _, _, _, h, m) = local_parts(ms, utc_offset_min)
-  pad2(h) + ":" + pad2(m)
+  fv_clock_of(h, m)
 }
 
 pub fn format_date_clock(ms : Int64, utc_offset_min : Int, lang : String) -> String {
   let (_, month, day, _, h, m) = local_parts(ms, utc_offset_min)
-  i18n::tr(lang, "core-logic.format.date_time", args=[("date", format_month_day(month, day, lang)), ("time", pad2(h) + ":" + pad2(m))])
+  i18n::tr(lang, "core-logic.format.date_time", args=[("date", format_month_day(month, day, lang)), ("time", fv_clock_of(h, m))])
 }
 
+/// `M/D HH:MM:SS`, the month and its day of as few digits as they take, one string made (each part is of one or two
+/// digits: a month, a day of it, an hour, a minute, a second).
 pub fn format_absolute_time(ms : Int64, utc_offset_min : Int) -> String {
   let (_, month, day, _, h, m) = local_parts(ms, utc_offset_min)
   let s = rem_euclid(floor_div(ms, 1000.to_int64()), 60.to_int64()).to_int()
-  month.to_string() + "/" + day.to_string() + " " + pad2(h) + ":" + pad2(m) + ":" + pad2(s)
+  let sb = StringBuilder::with_capacity(14)
+  fv_write_digits(sb, month, false)
+  sb.write_byte(47 as Byte)
+  fv_write_digits(sb, day, false)
+  sb.write_byte(32 as Byte)
+  fv_write_digits(sb, h, true)
+  sb.write_byte(58 as Byte)
+  fv_write_digits(sb, m, true)
+  sb.write_byte(58 as Byte)
+  fv_write_digits(sb, s, true)
+  sb.to_string()
 }
 
 fn round_half_away(v : Double) -> Int64 {
@@ -140,8 +167,8 @@ pub fn format_relative_time(ms : Int64, now_ms : Int64, utc_offset_min : Int, la
   if hours < 24.to_int64() {
     return i18n::tr(lang, "core-logic.format.ago.hours", args=[("n", hours.to_string())])
   }
-  let (_, month, day, _, _, _) = local_parts(ms, utc_offset_min)
-  let time_s = format_clock(ms, utc_offset_min)
+  let (_, month, day, _, h, m) = local_parts(ms, utc_offset_min)
+  let time_s = fv_clock_of(h, m)
   if local_day(now_ms, utc_offset_min) - local_day(ms, utc_offset_min) == 1.to_int64() {
     return i18n::tr(lang, "core-logic.format.ago.yesterday", args=[("time", time_s)])
   }
@@ -149,381 +176,28 @@ pub fn format_relative_time(ms : Int64, now_ms : Int64, utc_offset_min : Int, la
 }
 
 // ---------------------------------------------------------------------------
-// Plain-text single-line preview (`plain.ts` + `titles.ts` `cleanText`)
-// Powered by `AFK-surf/pion-packages` `regex-v0.1.0` (linear-time Unicode NFA/DFA).
-// ---------------------------------------------------------------------------
-
-fn fv_compile_re(pat : String) -> regex::Regex {
-  match regex::compile(pat) {
-    Ok(r) => r
-    Err(_) => panic("invalid static regex: " + pat)
-  }
-}
-
-fn fv_re_replace_cb(re : regex::Regex, text : String, f : (regex::Captures) -> String) -> String {
-  let caps = re.captures_iter(text)
-  if caps.length() == 0 {
-    return text
-  }
-  let sb = StringBuilder::new()
-  let mut last = 0
-  for i in 0..<caps.length() {
-    let c = caps[i]
-    match c.get(0) {
-      Some(m0) => {
-        if m0.start > last {
-          sb.write_string(text.slice(last, m0.start))
-        }
-        sb.write_string(f(c))
-        last = m0.end
-      }
-      None => ()
-    }
-  }
-  if last < text.length() {
-    sb.write_string(text.slice(last, text.length()))
-  }
-  sb.to_string()
-}
-
-fn fv_is_digit(c : Int) -> Bool {
-  c >= 48 && c <= 57
-}
-
-fn fv_is_word_byte(c : Int) -> Bool {
-  (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95
-}
-
-fn fv_index_of(s : String, needle : String) -> Int {
-  let n = s.length()
-  let m = needle.length()
-  if m == 0 {
-    return 0
-  }
-  if m > n {
-    return -1
-  }
-  for i in 0..<(n - m + 1) {
-    if s.slice(i, i + m) == needle {
-      return i
-    }
-  }
-  -1
-}
-
-fn fv_is_image_url(url : String) -> Bool {
-  let low = ascii_lower(url)
-  let qi = fv_index_of(low, "?")
-  let q = if qi >= 0 { low.slice(0, qi) } else { low }
-  q.ends_with(".png") ||
-  q.ends_with(".jpg") ||
-  q.ends_with(".jpeg") ||
-  q.ends_with(".gif") ||
-  q.ends_with(".webp") ||
-  q.ends_with(".svg") ||
-  q.ends_with(".heic") ||
-  q.ends_with(".avif")
-}
-
-fn fv_starts_with_scheme(url : String) -> Bool {
-  let low = ascii_lower(url)
-  low.starts_with("http://") || low.starts_with("https://") || low.starts_with("mailto:") || low.starts_with("www.")
-}
-
-fn fv_starts_with_http_or_mailto(url : String) -> Bool {
-  let low = ascii_lower(url)
-  low.starts_with("http://") || low.starts_with("https://") || low.starts_with("mailto:")
-}
-
-fn s_code(s : String, idx : Int) -> Int {
-  s.code_unit_at(idx)
-}
-
-fn fv_strip_italic_delim(part : String, delim_re : regex::Regex) -> String {
-  // Apply `/(^|[^\w*])([*_])(?=[^\s*_])([^\n]*?[^\s*_])\2(?![\w*])/gm` safely with Unicode regex
-  let caps = delim_re.captures_iter(part)
-  if caps.length() == 0 {
-    return part
-  }
-  let n = part.length()
-  let sb = StringBuilder::new()
-  let mut last = 0
-  for i in 0..<caps.length() {
-    let c = caps[i]
-    match (c.get(0), c.get(1)) {
-      (Some(m0), Some(inner)) => {
-        let prev_ok = if m0.start == 0 {
-          true
-        } else {
-          let pc = s_code(part, m0.start - 1)
-          pc == 10 || (!fv_is_word_byte(pc) && pc != 42)
-        }
-        let after_ok = if m0.end >= n {
-          true
-        } else {
-          let ac = s_code(part, m0.end)
-          !fv_is_word_byte(ac) && ac != 42
-        }
-        if prev_ok && after_ok && m0.start >= last {
-          if m0.start > last {
-            sb.write_string(part.slice(last, m0.start))
-          }
-          sb.write_string(inner.as_str())
-          last = m0.end
-        }
-      }
-      _ => ()
-    }
-  }
-  if last < n {
-    sb.write_string(part.slice(last, n))
-  }
-  sb.to_string()
-}
-
-// Module-level compiled regular expressions (compiled once per process, zero per-call compilation).
-let g_re_img : regex::Regex = fv_compile_re("!\\[[^\\]\\n]*\\]\\(\\s*<?([^)\\s>]*)>?[^)]*\\)")
-let g_re_link : regex::Regex = fv_compile_re("\\[([^\\]\\n]*)\\]\\(\\s*<?([^)\\s>]*)>?[^)]*\\)")
-let g_re_slack_link_label : regex::Regex = fv_compile_re("<(?:https?|mailto):[^>\\|\\s]+\\|([^>]+)>")
-let g_re_slack_link_bare : regex::Regex = fv_compile_re("<(?:https?|mailto):[^>\\|\\s]+>")
-let g_re_slack_chan : regex::Regex = fv_compile_re("<#[A-Z0-9]+\\|([^>]+)>")
-let g_re_slack_user : regex::Regex = fv_compile_re("<@[A-Z0-9]+\\|([^>]+)>")
-let g_re_slack_special : regex::Regex = fv_compile_re("<!(here|channel|everyone)(?:\\|[^>]*)?>")
-let g_re_bare_url : regex::Regex = fv_compile_re("(?i)https?://[^\\s<>()\u{E000}-\u{F8FF}]+")
-let g_re_bold_star : regex::Regex = fv_compile_re("\\*\\*(\\S[^\\n]*?\\S|\\S)\\*\\*")
-let g_re_bold_under : regex::Regex = fv_compile_re("__(\\S[^\\n]*?\\S|\\S)__")
-let g_re_strike : regex::Regex = fv_compile_re("~~(\\S[^\\n]*?\\S|\\S)~~")
-let g_re_italic_star : regex::Regex = fv_compile_re("\\*([^\\s*_][^\\n]*?[^\\s*_]|[^\\s*_])\\*")
-let g_re_italic_under : regex::Regex = fv_compile_re("_([^\\s*_][^\\n]*?[^\\s*_]|[^\\s*_])_")
-let g_re_escape : regex::Regex = fv_compile_re("\\\\([\\\\`*_{}\\[\\]()#+\\-.!|~>])")
-let g_re_fence : regex::Regex = fv_compile_re("^ {0,3}(?:```|~~~)")
-let g_re_table_sep : regex::Regex = fv_compile_re("^\\s*\\|?\\s*:?-{3,}:?\\s*(?:\\|\\s*:?-{3,}:?\\s*)*\\|?\\s*$")
-let g_re_heading_quote : regex::Regex = fv_compile_re("^ {0,3}(?:#{1,6}\\s+|>\\s?)+")
-let g_re_list : regex::Regex = fv_compile_re("^\\s*(?:[-*+•]|\\d+[.)])\\s+(?:\\[[ xX]\\]\\s+)?")
-let g_re_table_row : regex::Regex = fv_compile_re("^\\s*\\|(.*?)\\|?\\s*$")
-let g_re_hr : regex::Regex = fv_compile_re("^ {0,3}(?:[-*_]\\s*){3,}$")
-let g_re_mentions : regex::Regex = fv_compile_re("<@[A-Z0-9]+>")
-let g_re_ws : regex::Regex = fv_compile_re("\\s+")
-
-// Module-level compiled regexes for `markdown.ts` + `paths.ts` + `bareLinks.ts`
-
-fn fv_replace_literal(s : String, needle : String, repl : String) -> String {
-  let nlen = needle.length()
-  if nlen == 0 || !s.contains(needle) {
-    return s
-  }
-  let sb = StringBuilder::new()
-  let slen = s.length()
-  let mut pos = 0
-  while pos < slen {
-    let sub = s.slice(pos, slen)
-    let idx = fv_index_of(sub, needle)
-    if idx < 0 {
-      sb.write_string(sub)
-      break
-    }
-    if idx > 0 {
-      sb.write_string(sub.slice(0, idx))
-    }
-    sb.write_string(repl)
-    pos += idx + nlen
-  }
-  sb.to_string()
-}
-
-fn fv_strip_inline_marks(part : String, w_link : String, w_image : String, w_file : String) -> String {
-  let mut s = fv_re_replace_cb(g_re_img, part, fn(c : regex::Captures) -> String {
-    let url = match c.get(1) { Some(m) => m.as_str(); None => "" }
-    if fv_starts_with_http_or_mailto(url) || fv_is_image_url(url) { w_image } else { w_file }
-  })
-  s = fv_re_replace_cb(g_re_link, s, fn(c : regex::Captures) -> String {
-    let label = match c.get(1) { Some(m) => m.as_str(); None => "" }
-    let url = match c.get(2) { Some(m) => m.as_str(); None => "" }
-    if label.trim().length() > 0 {
-      label
-    } else if fv_starts_with_scheme(url) {
-      w_link
-    } else if fv_is_image_url(url) {
-      w_image
-    } else {
-      w_file
-    }
-  })
-  s = g_re_slack_link_label.replace_all(s, "$1")
-  s = g_re_slack_link_bare.replace_all(s, w_link)
-  s = g_re_slack_chan.replace_all(s, "#$1")
-  s = g_re_slack_user.replace_all(s, "@$1")
-  s = g_re_slack_special.replace_all(s, "@$1")
-  s = g_re_bare_url.replace_all(s, w_link)
-  s = g_re_bold_star.replace_all(s, "$1")
-  s = g_re_bold_under.replace_all(s, "$1")
-  s = g_re_strike.replace_all(s, "$1")
-  s = fv_strip_italic_delim(s, g_re_italic_star)
-  s = fv_strip_italic_delim(s, g_re_italic_under)
-  s = g_re_escape.replace_all(s, "$1")
-  s = fv_replace_literal(s, "&lt;", "<")
-  s = fv_replace_literal(s, "&gt;", ">")
-  s = fv_replace_literal(s, "&amp;", "&")
-  s
-}
-
-/// Convert raw message Markdown text into single-line plain preview text
-/// (1:1 port of `format.cleanText(format.plainText(text))` using cached `regex-v0.1.0`).
-pub fn plain_text_preview(text : String, lang : String = "zh") -> String {
-  let w_link = i18n::tr(lang, "core-views.plain.link")
-  let w_image = i18n::tr(lang, "core-views.plain.image")
-  let w_file = i18n::tr(lang, "core-views.plain.file")
-
-  // Split by lines, drop fence lines & table separator lines, strip line prefixes.
-  let cleaned_lines = StringBuilder::new()
-  let n = text.length()
-  let mut start = 0
-  let mut line_idx = 0
-  while start <= n {
-    let mut end = start
-    while end < n && s_code(text, end) != 10 {
-      end += 1
-    }
-    let line = if end > start && s_code(text, end - 1) == 13 {
-      text.slice(start, end - 1)
-    } else {
-      text.slice(start, end)
-    }
-    if !g_re_fence.is_match(line) && !g_re_table_sep.is_match(line) {
-      let mut stripped = g_re_heading_quote.replace(line, "")
-      stripped = g_re_list.replace(stripped, "")
-      stripped = fv_re_replace_cb(g_re_table_row, stripped, fn(c : regex::Captures) -> String {
-        let inner = match c.get(1) { Some(m) => m.as_str(); None => "" }
-        let csb = StringBuilder::new()
-        let mut cs = 0
-        let mut ci_idx = 0
-        for ci in 0..<(inner.length() + 1) {
-          if ci == inner.length() || s_code(inner, ci) == 124 {
-            if ci_idx > 0 {
-              csb.write_string(" ")
-            }
-            csb.write_string(inner.slice(cs, ci).trim())
-            ci_idx += 1
-            cs = ci + 1
-          }
-        }
-        csb.to_string()
-      })
-      if g_re_hr.is_match(stripped) {
-        stripped = ""
-      }
-      if line_idx > 0 {
-        cleaned_lines.write_string("\n")
-      }
-      cleaned_lines.write_string(stripped)
-      line_idx += 1
-    }
-    if end >= n {
-      break
-    }
-    start = end + 1
-  }
-  let joined = cleaned_lines.to_string()
-
-  // As in plain.ts, hold each code span and original private-use character as one letter so
-  // emphasis and link labels can cross code. Marks can discard letters (e.g. an image label).
-  let kept : Array[String] = []
-  let held = StringBuilder::new()
-  let raw = joined.to_bytes()
-  let jn = joined.length()
-  let mut pos = 0
-  let mut seg_start = 0
-  while pos < jn {
-    let (cp, next) = jc_decode_utf8_at(raw, pos, jn)
-    let mut end = next
-    let mut ticks = 0
-    if cp == 96 {
-      let mut max_ticks = 0
-      while pos + max_ticks < jn && s_code(joined, pos + max_ticks) == 96 {
-        max_ticks += 1
-      }
-      // Match JS `/(`+)([^`]*?)\1/` with greedy-then-backtrack tick count.
-      ticks = max_ticks
-      let mut close_at = -1
-      while ticks >= 1 && close_at < 0 {
-        let mut p = pos + ticks
-        while p + ticks <= jn {
-          if s_code(joined, p) == 96 {
-            let mut t2 = 0
-            while p + t2 < jn && s_code(joined, p + t2) == 96 {
-              t2 += 1
-            }
-            if t2 >= ticks {
-              close_at = p
-            }
-            break
-          } else {
-            p += 1
-          }
-        }
-        if close_at < 0 {
-          ticks -= 1
-        }
-      }
-      if close_at < 0 {
-        pos += max_ticks
-        continue
-      }
-      end = close_at + ticks
-    } else if cp < 0xE000 || cp > 0xF8FF {
-      pos = next
-      continue
-    }
-    if pos > seg_start {
-      held.write_string(joined.slice(seg_start, pos))
-    }
-    let key = 0xE000 + kept.length()
-    if key <= 0xF8FF {
-      jc_write_point(held, key)
-      kept.push(joined.slice(pos + ticks, end - ticks))
-    } else if ticks > 0 {
-      // Past the last letter, plain.ts drops private-use characters and strips marks from code too.
-      held.write_string(joined.slice(pos + ticks, end - ticks))
-    }
-    pos = end
-    seg_start = end
-  }
-  if seg_start > 0 && seg_start < jn {
-    held.write_string(joined.slice(seg_start, jn))
-  }
-  let part = if kept.length() == 0 { joined } else { held.to_string() }
-  let stripped = fv_strip_inline_marks(part, w_link, w_image, w_file)
-  let no_mentions = g_re_mentions.replace_all(fv_restore_code(stripped, kept), "")
-  g_re_ws.replace_all(no_mentions, " ").trim()
-}
-
-fn fv_restore_code(text : String, kept : Array[String]) -> String {
-  if kept.length() == 0 { return text }
-  let raw = text.to_bytes()
-  let out = StringBuilder::new()
-  let mut pos = 0
-  while pos < raw.length() {
-    let (cp, next) = jc_decode_utf8_at(raw, pos, raw.length())
-    let index = cp - 0xE000
-    if index >= 0 && index < kept.length() {
-      out.write_string(kept[index])
-    } else {
-      jc_write_point(out, cp)
-    }
-    pos = next
-  }
-  out.to_string()
-}
-
-// ---------------------------------------------------------------------------
 // Compact Markdown AST (`client/core-ts/src/markdown.ts` `Md` format)
-// Powered by `AFK-surf/pion-packages` `markdown-v0.3.0` (full CommonMark + GFM).
+// Powered by `AFK-surf/pion-packages` `markdown-v0.6.0` (full CommonMark + GFM).
 // ---------------------------------------------------------------------------
+
+/// Markdown keeps station and member addresses without turning them into chat previews or cards.
+/// A link with a Markdown title (`[@Ana](mailto:ana@example.com "title")`) is NOT a member mention.
+fn md_link_to(href : String, title~ : String = "", label~ : String = "", origin~ : String = "") -> Option[base_codec::Json] {
+  match words::station_of_ref(href, origin~) {
+    Some(station) => Some(base_codec::json_obj([("station", base_codec::json_str(station))]))
+    None =>
+    if title == "" && words::is_member_ref(label, href) {
+      Some(base_codec::json_obj([("member", base_codec::json_bool(true))]))
+    } else {
+      link_to(href, origin~)
+    }
+  }
+}
 
 /// A link's attributes with what it is to last, where it is to something the clients draw (`markdown.ts` `to`:
 /// `refLinks.ts` `linkTo`).
-fn md_link_attrs(af : Array[(String, base_codec::Json)], href : String) -> base_codec::Json {
-  match link_to(href) {
+fn md_link_attrs(af : Array[(String, base_codec::Json)], href : String, title~ : String = "", label~ : String = "") -> base_codec::Json {
+  match md_link_to(href, title~, label~) {
     Some(to) => af.push(("to", to))
     None => ()
   }
@@ -634,15 +308,17 @@ struct MdFrame {
   attrs : Option[base_codec::Json]
   children : Array[base_codec::Json]
   is_code_block : Bool
-  mut code_buf : String
+  /// A code block's words, a picture's (`alt`) and a link's as read (`plain`): built as they come, each only on its own kind of
+  /// frame, so a block of many runs of words is read in time linear in its length.
+  code_buf : Option[StringBuilder]
   is_image : Bool
   image_src : String
   image_title : String
-  mut image_alt : String
+  image_alt : Option[StringBuilder]
   is_link : Bool
   link_href : String
   link_title : String
-  mut link_plain : String
+  link_plain : Option[StringBuilder]
   mut task_checked : Option[Bool]
   table_align : Array[Option[String]]
   table_rows : Array[Array[String]]
@@ -650,7 +326,7 @@ struct MdFrame {
   /// Where among `children` the links found bare in the words stand (no link written as one: `md_line_paragraphs`).
   auto_links : Array[Int]
   /// A code block's words' place in the text read (`[start, end)`), and whether it is fenced (`md_spans.pion`).
-  code_at : (Int, Int)
+  mut code_at : (Int, Int)
   fenced : Bool
 }
 
@@ -673,15 +349,15 @@ fn md_new_frame(
     attrs: attrs,
     children: [],
     is_code_block: is_code_block,
-    code_buf: "",
+    code_buf: if is_code_block { Some(StringBuilder::new()) } else { None },
     is_image: is_image,
     image_src: image_src,
     image_title: image_title,
-    image_alt: "",
+    image_alt: if is_image { Some(StringBuilder::new()) } else { None },
     is_link: is_link,
     link_href: link_href,
     link_title: link_title,
-    link_plain: "",
+    link_plain: if is_link { Some(StringBuilder::new()) } else { None },
     task_checked: None,
     table_align: table_align,
     table_rows: [],
@@ -689,6 +365,20 @@ fn md_new_frame(
     auto_links: [],
     code_at,
     fenced,
+  }
+}
+
+fn md_sb_write(b : Option[StringBuilder], s : String) -> Unit {
+  match b {
+    Some(sb) => sb.write_string(s)
+    None => ()
+  }
+}
+
+fn md_sb_text(b : Option[StringBuilder]) -> String {
+  match b {
+    Some(sb) => sb.to_string()
+    None => ""
   }
 }
 
@@ -749,7 +439,7 @@ fn md_push_child(stack : Array[MdFrame], root : Array[base_codec::Json], node : 
 }
 
 /// Parse Markdown into the compact `Md` JSON tree (`client/core-ts/src/markdown.ts`)
-/// backed by official `markdown-v0.3.0` with explicit `TagEnd` whitelist, task lists,
+/// backed by official `markdown-v0.6.0` with explicit `TagEnd` whitelist, task lists,
 /// GFM table align/md/csv, file path attrs (`paths.ts`), and bare links (`bareLinks.ts`).
 /// Whether `ev` is a block's words (`inlinesOf`'s tokens).
 fn md_inline_event(ev : markdown::Event) -> Bool {
@@ -792,7 +482,7 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
   let mut tables_seen = 0
   // Words and the line breaks between them read as one text, as markdown.ts reads them (`inlinesOf`): its bare
   // addresses found in all of it.
-  let mut pend = ""
+  let pend = StringBuilder::new()
   let mut pend_link = false
 
   for i in 0..<events.length() {
@@ -806,8 +496,8 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
       _ => false
     }
     if !buffered && pend.length() > 0 {
-      md_push_text(prep, ms, stack, root, pend, pend_link)
-      pend = ""
+      md_push_text(prep, ms, stack, root, pend.to_string(), pend_link)
+      pend.reset()
     }
     // (a task's `[ ]` its item's first words alone, something else after it: `mdRead.ts` `task`)
     if ms.task && md_inline_event(ev) && !(ev is markdown::Event::Text(_) || ev is markdown::Event::SoftBreak || ev is markdown::Event::TaskListMarker(_)) {
@@ -817,7 +507,8 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
     match ev {
       markdown::Event::Start(tag) => match tag {
         markdown::Tag::Emphasis | markdown::Tag::Strong | markdown::Tag::Strikethrough | markdown::Tag::Link(_, _, _, _) | markdown::Tag::Image(_, _, _, _) => ()
-        markdown::Tag::Paragraph | markdown::Tag::Heading(_) => ms_block_at(ms, events[i].start, events[i].end)
+        markdown::Tag::Paragraph => ms_block_at(ms, events[i].start, events[i].end)
+        markdown::Tag::Heading(_) => ms_heading_at(ms, events[i].start, events[i].end)
         markdown::Tag::Table(_) => {
           ms_off(ms)
           table_line = ms_line(ms, events[i].start)
@@ -861,7 +552,9 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
             }
             let attrs = if lang_s.length() > 0 { Some(base_codec::json_obj([("lang", base_codec::json_str(lang_s))])) } else { None }
             let fenced = kind is markdown::CodeBlockKind::Fenced(_)
-            stack.push(md_new_frame("pre", attrs=attrs, is_code_block=true, code_at=(events[i].start, events[i].end), fenced=fenced))
+            // (where its words stand: its first words' place, set as they come (`Text`), never the block's own, which
+            // spans its fences)
+            stack.push(md_new_frame("pre", attrs=attrs, is_code_block=true, code_at=(-1, -1), fenced=fenced))
           }
           markdown::Tag::List(start_opt) => {
             let attrs = match start_opt {
@@ -948,7 +641,7 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
           match stack.pop() {
             Some(frame) => {
               let node = if frame.is_code_block {
-                let mut code_str = frame.code_buf
+                let mut code_str = md_sb_text(frame.code_buf)
                 if code_str.ends_with("\n") {
                   code_str = code_str.slice(0, code_str.length() - 1)
                 }
@@ -971,8 +664,9 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
                 md_pre_node(prep, ms, code_str, lang, first, last, frame.fenced)
               } else if frame.is_image {
                 let imf : Array[(String, base_codec::Json)] = [("src", base_codec::json_str(frame.image_src))]
-                if frame.image_alt.length() > 0 {
-                  imf.push(("alt", base_codec::json_str(frame.image_alt)))
+                let alt = md_sb_text(frame.image_alt)
+                if alt.length() > 0 {
+                  imf.push(("alt", base_codec::json_str(alt)))
                 }
                 if frame.image_title.length() > 0 {
                   imf.push(("title", base_codec::json_str(frame.image_title)))
@@ -987,11 +681,12 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
                 if !md_has_scheme(frame.link_href) || md_drive(frame.link_href) {
                   md_push_path_attrs(af, dec_href)
                 }
-                let plain_trimmed = frame.link_plain.trim()
+                let plain = md_sb_text(frame.link_plain)
+                let plain_trimmed = plain.trim()
                 if plain_trimmed == frame.link_href || plain_trimmed == dec_href {
                   af.push(("bare", base_codec::json_bool(true)))
                 }
-                base_codec::json_arr([base_codec::json_str("a"), base_codec::json_arr(frame.children), md_link_attrs(af, frame.link_href)])
+                base_codec::json_arr([base_codec::json_str("a"), base_codec::json_arr(frame.children), md_link_attrs(af, frame.link_href, title=frame.link_title, label=plain)])
               } else if frame.tag == "li" {
                 match frame.task_checked {
                   Some(chk) => base_codec::json_arr([
@@ -1059,24 +754,27 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
         if stack.length() > 0 {
           let top = stack[stack.length() - 1]
           if top.is_code_block {
-            top.code_buf = top.code_buf + md_unmark(prep, t, true)
+            if top.code_at.0 < 0 {
+              top.code_at = (events[i].start, events[i].end)
+            }
+            md_sb_write(top.code_buf, md_unmark(prep, t, true))
           } else if md_image_at(stack) >= 0 {
             let img = stack[md_image_at(stack)]
-            img.image_alt = img.image_alt + md_unmark(prep, t, false)
+            md_sb_write(img.image_alt, md_unmark(prep, t, false))
           } else {
             if link_depth > 0 {
               let plain = md_unmark(prep, t, false)
               for si in 0..<stack.length() {
                 if stack[si].is_link {
-                  stack[si].link_plain = stack[si].link_plain + plain
+                  md_sb_write(stack[si].link_plain, plain)
                 }
               }
             }
-            pend = pend + t
+            pend.write_string(t)
             pend_link = link_depth > 0
           }
         } else {
-          pend = pend + t
+          pend.write_string(t)
           pend_link = false
         }
       }
@@ -1084,12 +782,12 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
         let c = md_unmark(prep, code, true)
         if md_image_at(stack) >= 0 {
           let img = stack[md_image_at(stack)]
-          img.image_alt = img.image_alt + c
+          md_sb_write(img.image_alt, c)
         } else {
           if link_depth > 0 {
             for si in 0..<stack.length() {
               if stack[si].is_link {
-                stack[si].link_plain = stack[si].link_plain + c
+                md_sb_write(stack[si].link_plain, c)
               }
             }
           }
@@ -1107,19 +805,19 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
       }
       markdown::Event::SoftBreak => {
         if stack.length() > 0 && stack[stack.length() - 1].is_code_block {
-          stack[stack.length() - 1].code_buf = stack[stack.length() - 1].code_buf + "\n"
+          md_sb_write(stack[stack.length() - 1].code_buf, "\n")
         } else if md_image_at(stack) >= 0 {
           let img = stack[md_image_at(stack)]
-          img.image_alt = img.image_alt + "\n"
+          md_sb_write(img.image_alt, "\n")
         } else {
           if link_depth > 0 {
             for si in 0..<stack.length() {
               if stack[si].is_link {
-                stack[si].link_plain = stack[si].link_plain + "\n"
+                md_sb_write(stack[si].link_plain, "\n")
               }
             }
           }
-          pend = pend + "\n"
+          pend.write_string("\n")
           pend_link = link_depth > 0
         }
       }
@@ -1127,7 +825,7 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
         // (a picture's words keep it as a line's end: `plain`)
         if md_image_at(stack) >= 0 {
           let img = stack[md_image_at(stack)]
-          img.image_alt = img.image_alt + "\n"
+          md_sb_write(img.image_alt, "\n")
         } else {
           md_push_child(stack, root, base_codec::json_arr([base_codec::json_str("br")]))
         }
@@ -1149,7 +847,7 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
     }
   }
   if pend.length() > 0 {
-    md_push_text(prep, ms, stack, root, pend, pend_link)
+    md_push_text(prep, ms, stack, root, pend.to_string(), pend_link)
   }
   base_codec::json_arr(root)
 }

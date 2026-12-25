@@ -1,7 +1,6 @@
 import "codec"
 import "collections"
 import "dmath"
-import "halt"
 import "sf"
 import "sfbase"
 import "signals"
@@ -465,7 +464,7 @@ test "mixed block kinds and multi-slice attachments/cards scroll cleanly under c
   let after = tree.work()
   let hot_made = after.made - before.made
   let hot_laid = after.laid - before.laid
-  halt::println("MIXED_HOT_POOL made=\{hot_made} laid=\{hot_laid}")
+  ui::log("MIXED_HOT_POOL made=\{hot_made} laid=\{hot_laid}")
   // Visual equivalence: every row wholly in sight must draw identically to a fresh whole-chat render
   if !(t.audit() == []) { panic("audit failed after mixed-block reuse scroll") }
   let foot = body_foot(sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_new())))
@@ -638,9 +637,14 @@ test "a loading image drops its timer while parked and shows progress when scrol
     if !parked.v { break }
   }
   t.run_for(coming_in_ms + ui::move_most_ms)
+  if parked.v || blocks.length() != 1 || tree.subtree_timeline_count(blocks[0]) != 0 { panic("expected the same image to wake and finish its progress timer") }
+  // The first notch wakes the row while its bottom-left badge still sits below the 650pt viewport (y=791.6)
+  // and is rightly culled by off-window culling; scroll one more notch to bring the badge into view.
+  t.wheel(195.0, 325.0, 300.0)
+  t.frame()
   let shade = match sf::video_shade { .Data(v) => v, _ => panic("expected the progress badge colour") }
   let badges = collections::arr_filter(t.drawn_rect_corners(), fn(r) { r.4 == shade })
-  if parked.v || blocks.length() != 1 || badges.length() != 1 || tree.subtree_timeline_count(blocks[0]) != 0 { panic("expected one progress badge on the same image after wake") }
+  if parked.v || blocks.length() != 1 || badges.length() != 1 || badges[0].1 < 0.0 || badges[0].1 + badges[0].3 > 650.0 || tree.subtree_timeline_count(blocks[0]) != 0 { panic("expected one visible progress badge on the same image after wake") }
   t.dispose()
 }
 

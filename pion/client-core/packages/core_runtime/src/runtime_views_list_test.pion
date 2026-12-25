@@ -1,4 +1,5 @@
 import "base_codec"
+import "views"
 import "effect"
 import "present"
 import "protocol"
@@ -210,7 +211,7 @@ test "runtime: a committed chat failure updates the held workspace attention lis
   let held : Array[base_codec::Json] = []
   let saw : Array[String] = []
   h.extra_sql.push(fn(stmt, args) {
-    if stmt == "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)" {
+    if stmt == "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)" || stmt == views::MARKS_ONE {
       saw.push("station")
       return Some(held)
     }

@@ -1,29 +1,103 @@
 import assert from "node:assert/strict";
-import { execFile, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, spawn } from "node:child_process";
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { describe, test } from "node:test";
+import { delimiter, join } from "node:path";
+import { after, describe, test } from "node:test";
 import { promisify } from "node:util";
+import { crc32 } from "node:zlib";
 import { bundledWindowsInstallScript, windowsInstallScript } from "../src/install-windows.ts";
 
-const hasWinPowershell = spawnSync("powershell", ["-NoProfile", "-Command", "exit 0"]).status === 0;
+function makeStoredZip(entries: { name: string; data: Buffer | string }[]): Buffer {
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, "utf8");
+    const dataBuf = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data, "utf8");
+    const crc = crc32(dataBuf) >>> 0;
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(dataBuf.length, 18);
+    local.writeUInt32LE(dataBuf.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    locals.push(local, nameBuf, dataBuf);
+
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(dataBuf.length, 20);
+    central.writeUInt32LE(dataBuf.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt32LE(offset, 42);
+    centrals.push(central, nameBuf);
+
+    offset += local.length + nameBuf.length + dataBuf.length;
+  }
+  const cdBuf = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, cdBuf, eocd]);
+}
+
+function findExecutable(name: string): string | undefined {
+  const isWin = process.platform === "win32";
+  const exts = isWin
+    ? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM").split(";").filter(Boolean)
+    : [""];
+  const check = (candidate: string): string | undefined => {
+    try {
+      if (!statSync(candidate).isFile()) return undefined;
+      if (!isWin) accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch {
+      return undefined;
+    }
+  };
+  if (name.includes("/") || (isWin && name.includes("\\"))) {
+    return check(name) ?? (isWin ? exts.map((ext) => check(name + ext)).find(Boolean) : undefined);
+  }
+  for (const dir of (process.env.PATH ?? "").split(delimiter).filter(Boolean)) {
+    const hit = isWin
+      ? exts.map((ext) => check(join(dir, name + ext))).find(Boolean) ?? check(join(dir, name))
+      : check(join(dir, name));
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+const hasWinPowershell = process.platform === "win32" && Boolean(findExecutable("powershell"));
 /** PowerShell here, if any: Windows' own, or pwsh (STILLFAIL_PWSH names one elsewhere). */
 const powershell =
-  (process.env.STILLFAIL_PWSH && spawnSync(process.env.STILLFAIL_PWSH, ["-NoProfile", "-Command", "exit 0"]).status === 0
+  (process.env.STILLFAIL_PWSH && findExecutable(process.env.STILLFAIL_PWSH)
     ? process.env.STILLFAIL_PWSH
     : undefined) ??
   (hasWinPowershell ? "powershell" : undefined) ??
-  (spawnSync("pwsh", ["-NoProfile", "-Command", "exit 0"]).status === 0 ? "pwsh" : undefined);
-const hasCmd = Boolean(powershell) && spawnSync("cmd", ["/d", "/c", "exit 0"]).status === 0;
+  (findExecutable("pwsh") ? "pwsh" : undefined);
+const hasCmd = Boolean(powershell) && process.platform === "win32" && Boolean(findExecutable("cmd"));
 const execFileAsync = promisify(execFile);
 const q = (s: string) => s.replaceAll("'", "''");
+const psValue = (v: string | undefined) => (v === undefined || v === "" ? "$null" : `'${q(v)}'`);
+
+type PsResult = { status: number; stdout: string; stderr: string };
 
 async function runPs(
   exe: string,
   args: string[],
   options: { env?: NodeJS.ProcessEnv; timeout?: number } = {},
-): Promise<{ status: number; stdout: string; stderr: string }> {
+): Promise<PsResult> {
   try {
     const { stdout, stderr } = await execFileAsync(exe, args, {
       encoding: "utf8" as const,
@@ -41,7 +115,205 @@ async function runPs(
   }
 }
 
+// One persistent PowerShell per executable avoids paying cold CLR and
+// Microsoft.PowerShell.Management module-load cost (~22-30 s on Windows ARM64) per test.
+type SharedPsWorker = {
+  dir: string;
+  proc: ReturnType<typeof spawn>;
+  stderr: string;
+  buf: string;
+  seq: number;
+  exited: Promise<void>;
+  dead: Error | null;
+  waiter: { token: string; resolve: () => void; reject: (err: Error) => void } | null;
+  queue: Promise<void>;
+};
+
+const sharedWorkers = new Map<string, SharedPsWorker>();
+
+function getSharedWorker(exe: string): SharedPsWorker {
+  const existing = sharedWorkers.get(exe);
+  if (existing && !existing.dead) return existing;
+  const dir = mkdtempSync(join(tmpdir(), "install-ps-worker-"));
+  const host = join(dir, "worker.ps1");
+  writeFileSync(
+    host,
+    "\ufeff" +
+      [
+        "$ErrorActionPreference = 'Stop'",
+        "while ($null -ne ($__job = [Console]::In.ReadLine())) {",
+        "  if ($__job -eq 'EXIT') { break }",
+        "  try { & $__job } catch { [Console]::Error.WriteLine($_.ToString()) }",
+        "}",
+      ].join("\n") +
+      "\n",
+  );
+  const proc = spawn(exe, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", host], {
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const worker: SharedPsWorker = {
+    dir,
+    proc,
+    stderr: "",
+    buf: "",
+    seq: 0,
+    exited: new Promise<void>((resolve) => {
+      proc.once("close", () => resolve());
+      proc.once("error", () => resolve());
+    }),
+    dead: null,
+    waiter: null,
+    queue: Promise.resolve(),
+  };
+  const fail = (err: Error) => {
+    if (worker.dead) return;
+    worker.dead = err;
+    const w = worker.waiter;
+    worker.waiter = null;
+    if (w) w.reject(err);
+  };
+  proc.stderr?.on("data", (chunk: Buffer) => {
+    worker.stderr += chunk.toString("utf8");
+  });
+  proc.stdout?.on("data", (chunk: Buffer) => {
+    worker.buf += chunk.toString("utf8");
+    let nl: number;
+    while ((nl = worker.buf.indexOf("\n")) >= 0) {
+      const line = worker.buf.slice(0, nl).replace(/\r$/, "");
+      worker.buf = worker.buf.slice(nl + 1);
+      if (worker.waiter && line === worker.waiter.token) {
+        const w = worker.waiter;
+        worker.waiter = null;
+        w.resolve();
+      }
+    }
+  });
+  proc.once("error", (err) => fail(err));
+  proc.once("close", (code, signal) => {
+    fail(new Error(`shared PowerShell exited (${code ?? signal}): ${worker.stderr.trim()}`));
+  });
+  sharedWorkers.set(exe, worker);
+  return worker;
+}
+
+function runSharedPs(
+  exe: string,
+  target: { file: string } | { command: string },
+  options: { envOverrides?: Record<string, string | undefined>; timeout?: number } = {},
+): Promise<PsResult> {
+  const worker = getSharedWorker(exe);
+  const run = async (): Promise<PsResult> => {
+    const id = ++worker.seq;
+    const token = `__PS_JOB_DONE_${id}__`;
+    const innerFile = "file" in target ? target.file : join(worker.dir, `inner-${id}.ps1`);
+    const wrapperFile = join(worker.dir, `wrap-${id}.ps1`);
+    const outFile = join(worker.dir, `out-${id}.txt`);
+    const errFile = join(worker.dir, `err-${id}.txt`);
+    const exitFile = join(worker.dir, `exit-${id}.txt`);
+    if ("command" in target) {
+      writeFileSync(innerFile, "\ufeff" + target.command + "\n");
+    }
+    const overrides = Object.entries(options.envOverrides ?? {});
+    const applyEnv = overrides.map(
+      ([k, v]) => `[Environment]::SetEnvironmentVariable('${q(k)}', ${psValue(v)}, 'Process')`,
+    );
+    writeFileSync(
+      wrapperFile,
+      "\ufeff" +
+        [
+          `$__out = '${q(outFile)}'`,
+          `$__err = '${q(errFile)}'`,
+          `$__exit = '${q(exitFile)}'`,
+          "$__code = 0",
+          "$__errText = ''",
+          "$__outLines = @()",
+          "$__savedCwd = (Get-Location).Path",
+          "$__savedEnv = @{}",
+          "$__curEnv = [Environment]::GetEnvironmentVariables('Process')",
+          "foreach ($__k in $__curEnv.Keys) { $__savedEnv[[string]$__k] = [string]$__curEnv[$__k] }",
+          ...applyEnv,
+          "try {",
+          "  $ErrorActionPreference = 'Continue'",
+          `  $__outLines = @(& '${q(innerFile)}' | ForEach-Object { [string]$_ })`,
+          "} catch {",
+          "  $__code = 1",
+          "  $__errText = $_.ToString()",
+          "} finally {",
+          "  $__afterEnv = [Environment]::GetEnvironmentVariables('Process')",
+          "  foreach ($__k in @($__afterEnv.Keys)) { if (-not $__savedEnv.ContainsKey([string]$__k)) { [Environment]::SetEnvironmentVariable([string]$__k, $null, 'Process') } }",
+          "  foreach ($__k in $__savedEnv.Keys) { [Environment]::SetEnvironmentVariable($__k, $__savedEnv[$__k], 'Process') }",
+          "  try { Set-Location -LiteralPath $__savedCwd } catch {}",
+          "}",
+          "[IO.File]::WriteAllText($__out, ($__outLines -join \"`n\"), [Text.UTF8Encoding]::new($false))",
+          "[IO.File]::WriteAllText($__err, $__errText, [Text.UTF8Encoding]::new($false))",
+          "[IO.File]::WriteAllText($__exit, [string]$__code, [Text.UTF8Encoding]::new($false))",
+          `[Console]::Out.WriteLine('${token}')`,
+          "[Console]::Out.Flush()",
+        ].join("\n") +
+        "\n",
+    );
+    try {
+      if (worker.dead) throw worker.dead;
+      const done = new Promise<void>((resolve, reject) => {
+        const timer =
+          options.timeout !== undefined
+            ? setTimeout(() => {
+                if (worker.waiter?.token !== token) return;
+                worker.waiter = null;
+                worker.proc.kill();
+                reject(new Error(`shared PowerShell timed out after ${options.timeout} ms`));
+              }, options.timeout)
+            : undefined;
+        worker.waiter = {
+          token,
+          resolve: () => {
+            if (timer) clearTimeout(timer);
+            resolve();
+          },
+          reject: (err) => {
+            if (timer) clearTimeout(timer);
+            reject(err);
+          },
+        };
+      });
+      worker.proc.stdin!.write(wrapperFile + "\n");
+      await done;
+      const status = Number.parseInt(readFileSync(exitFile, "utf8").trim(), 10) || 0;
+      const stdout = readFileSync(outFile, "utf8");
+      const stderr = readFileSync(errFile, "utf8");
+      return { status, stdout, stderr };
+    } catch (err) {
+      return { status: 1, stdout: "", stderr: err instanceof Error ? err.message : String(err) };
+    } finally {
+      if ("command" in target) rmSync(innerFile, { force: true });
+      for (const f of [wrapperFile, outFile, errFile, exitFile]) rmSync(f, { force: true });
+    }
+  };
+  const next = worker.queue.then(run, run);
+  worker.queue = next.then(
+    () => {},
+    () => {},
+  );
+  return next;
+}
+
 describe("Windows installer", { concurrency: 4 }, () => {
+
+after(async () => {
+  const workers = [...sharedWorkers.values()];
+  sharedWorkers.clear();
+  for (const w of workers) {
+    try {
+      if (!w.dead && w.proc.stdin?.writable) w.proc.stdin.end("EXIT\n");
+    } catch {}
+    const timer = setTimeout(() => {
+      try { w.proc.kill(); } catch {}
+    }, 2000);
+    await w.exited;
+    clearTimeout(timer);
+    rmSync(w.dir, { recursive: true, force: true });
+  }
+});
 
 test("the Windows installer has every placeholder filled, in both languages and channels", () => {
   for (const lang of ["zh", "en"] as const) {
@@ -55,6 +327,22 @@ test("the Windows installer has every placeholder filled, in both languages and 
   assert.match(windowsInstallScript("https://ember.test", "stable", "en"), /\('[^']*\{0\}[^']*' -f \$nodeVersion\)/);
 });
 
+test("the Windows installer a release carries says the product of the cloud it is told, a station come from still.fail's as still.fail's", () => {
+  for (const lang of ["zh", "en"] as const) {
+    const script = bundledWindowsInstallScript(lang);
+    // (what is said: neither the comments, nor the task names and homes the script goes by)
+    const said = script.split("\n").filter((l) => /^\s*[^#\s]/.test(l) && /still\.fail/.test(l) && !/\$productName = 'still\.fail'|HasStation \$before 'still\.fail'/.test(l));
+    assert.equal(said.length, 1, said.join("\n"));
+    assert.match(said[0]!, /stillfail[^']*STILLFAIL_DATA=\{1\}/);
+    // The cloud's name is taken before the station's own home may make $productName another's.
+    const named = script.indexOf("$cloudName = $productName");
+    assert.ok(named > script.indexOf("$productName = 'monoid'") && named < script.indexOf("$leafData -eq '.stillfail'"));
+  }
+  const script = bundledWindowsInstallScript("en");
+  assert.ok(script.includes("Say (('{0} station updated; running agents weren''t interrupted' -f $cloudName))"));
+  assert.ok(script.includes("Say (('{0} station is already up to date ({1}); no update needed' -f $cloudName, $short))"));
+});
+
 test("the installer a Windows release carries is the cloud's, its cloud the one the station names", () => {
   for (const lang of ["zh", "en"] as const) {
     const script = bundledWindowsInstallScript(lang);
@@ -66,11 +354,23 @@ test("the installer a Windows release carries is the cloud's, its cloud the one 
   const script = windowsInstallScript("https://ember.test");
   // The release's hash, when the station gives it, checked before it is opened; its own installer handed it, once.
   assert.match(script, /if \(\$env:STILLFAIL_RELEASE_SHA256 -and \(Get-FileHash -Algorithm SHA256 \$zip\)\.Hash -ne \$env:STILLFAIL_RELEASE_SHA256\) \{ Fail/);
-  assert.ok(script.indexOf("STILLFAIL_RELEASE_SHA256 -and (Get-FileHash") < script.indexOf("Expand-Archive -Path $zip"));
+  const hashIdx = script.indexOf("STILLFAIL_RELEASE_SHA256 -and (Get-FileHash");
+  assert.ok(hashIdx < script.indexOf('Extract-ZipMember $zip "stillfail/bin/install.$lang.ps1"'));
+  assert.ok(hashIdx < script.indexOf("Expand-ZipFast $zip $tmp"));
   assert.ok(script.includes("-match '[\\\\/]stillfail-handed-[0-9a-f]+[\\\\/]stillfail\\.zip$'"));
-  assert.match(script, /if \(\$env:STILLFAIL_RELEASE_SHA256 -and -not \$env:STILLFAIL_INSTALLER_HANDED -and \(Test-Path -LiteralPath \$itsOwn\)\)/);
+  assert.match(script, /if \(\$env:STILLFAIL_RELEASE_SHA256 -and -not \$env:STILLFAIL_INSTALLER_HANDED -and \$lang -match '\\A\[A-Za-z0-9_-\]\+\\z'\) \{\s*\$itsOwn = Join-Path \$tmp 'install-handed\.ps1'\s*if \(Extract-ZipMember \$zip "stillfail\/bin\/install\.\$lang\.ps1" \$itsOwn\)/);
   // node.exe checked by its signed hash when there is one.
   assert.match(script, /if \(\$signedNode -and \(Get-FileHash -Algorithm SHA256 \(Join-Path \$part 'node\.exe'\)\)\.Hash -ne \$signedNode\) \{ Fail/);
+});
+
+test("a running Windows station joins one more workspace before anything of it is stopped or replaced", () => {
+  const script = windowsInstallScript("https://ember.test");
+  const early = script.indexOf("$enrollCode = JoinStation $new");
+  assert.ok(early > 0);
+  assert.match(script, /if \(\$kept -and \$null -eq \$kept\.removed_at\) \{\n    \$enrollCode = JoinStation \$new\n    if \(\$enrollCode -ne 0\) \{ exit \$enrollCode \}\n    \$joining = \$false/);
+  for (const later of ["if (Ask 'handover')", "if (Ask 'drain')", "Stop-ScheduledTask -TaskName $task", "try { Swap }", "$enrollCode = JoinStation $app"]) assert.ok(script.indexOf(later) > early, later);
+  // What the station's command says is shown, never taken for the function's answer.
+  assert.match(script, /enroll \$origin \$asked --stay --data \$data @pin \| Out-Host\n    \$code = \$LASTEXITCODE/);
 });
 
 test("the station's logon task runs elevated only when -Admin is asked for, and keeps it over updates", () => {
@@ -133,6 +433,59 @@ test("the Windows installer checks for Git Bash and warns before and after insta
     assert.ok(postIdx > dlIdx, "post-install Git Bash check must run after install");
     const noGitCount = script.match(/git-scm\.com\/download\/win/g)?.length ?? 0;
     assert.equal(noGitCount, 2, "expected both pre-install and post-install Git Bash reminders");
+  }
+});
+
+test("the monoid Windows installer goes on with the still.fail station already here", { skip: powershell ? false : "no PowerShell here" }, async () => {
+  const script = windowsInstallScript("https://app.monoid.build");
+  const fn = (name: string) => script.match(new RegExp(`^function ${name}\\(.*?^}$`, "ms"))![0];
+  const dir = mkdtempSync(join(tmpdir(), "install-ps-home-"));
+  try {
+    const at = (name: string, ...files: string[]) => {
+      const home = join(dir, name);
+      mkdirSync(home);
+      for (const file of files) mkdirSync(join(home, file), { recursive: true });
+      return home;
+    };
+    const homes: [string, string, string][] = [
+      [at("run-by-the-app", ".stillfail/bundled"), "", ".stillfail"],
+      [at("installed", ".stillfail/app"), "", ".stillfail"],
+      [at("both", ".stillfail/app", ".monoid/app"), "", ".monoid"],
+      [at("fresh"), "", ".monoid"],
+      [at("empty", ".stillfail"), "", ".monoid"],
+      [at("tasks", ".stillfail/app"), "9d2e6a41c07b", ".monoid"],
+      [at("only-tasks", ".stillfail/mesh"), "", ".monoid"],
+      [at("its-task", ".stillfail"), "", ".stillfail"],
+      [at("its-task-named", ".stillfail"), "", ".stillfail"],
+      [at("its-task-slashes", ".stillfail"), "", ".stillfail"],
+      [at("another-homes-task", ".stillfail"), "", ".monoid"],
+    ];
+    const cloud = { origin: "https://app.still.fail", workspace: "w1", joined: [{ workspace: "w2", rig: { owner: "u2" } }] };
+    writeFileSync(join(homes[1]![0], ".stillfail", "app", "x"), "");
+    mkdirSync(join(homes[1]![0], ".stillfail", "mesh"));
+    writeFileSync(join(homes[1]![0], ".stillfail", "mesh", "cloud.json"), JSON.stringify(cloud, null, 2));
+    writeFileSync(join(dir, "only-tasks", ".stillfail", "mesh", "cloud.json"), JSON.stringify({ ...cloud, rig: { owner: "u1" } }, null, 2));
+    writeFileSync(join(dir, "its-task-named", ".stillfail", "windows.json"), '{ "task": "mine" }');
+    // (the machine's tasks, by name, in place of Windows' own: what each runs)
+    const tasks = (home: string) => {
+      const of = (name: string, data: string) => `if ($TaskPath -eq '\\' -and $TaskName -eq '${name}') { return @{ Actions = @(@{ Execute = 'station-w.exe'; Arguments = 'run --data "${q(data)}"'; WorkingDirectory = $null }) } }`;
+      const said: Record<string, string> = {
+        [join(dir, "its-task")]: of("still.fail station", join(home, ".stillfail")),
+        [join(dir, "its-task-named")]: of("mine", join(home, ".stillfail")),
+        [join(dir, "its-task-slashes")]: of("still.fail station", `${home.replaceAll("\\", "/")}\\.stillfail`),
+        [join(dir, "another-homes-task")]: of("still.fail station", join(home, ".stillfail-test")),
+      };
+      return `function Get-ScheduledTask { param($TaskPath, $TaskName) ${said[home] ?? ""}; throw 'no such task' }`;
+    };
+    const file = join(dir, "home.ps1");
+    writeFileSync(file, "\ufeff" + ["$product = 'monoid'; $productName = 'monoid'", "function Say([string]$t) { [Console]::Error.WriteLine($t) }", fn("HasStation"), fn("OnlyTasks"), fn("StationHome"),
+      ...homes.map(([home, rig]) => `${tasks(home)}\n$Rig = '${rig}'; [Console]::Out.WriteLine((StationHome '${q(home)}'))`)].join("\n"));
+    const ran = await runPs(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file]);
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.deepEqual(ran.stdout.trim().split(/\r?\n/), homes.map(([home, , own]) => join(home, own)));
+    assert.ok(ran.stderr.includes(`STILLFAIL_DATA=${join(homes[0]![0], ".monoid")}`), ran.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -212,6 +565,61 @@ test("another product's command the installer writes runs its release on its own
   }
 });
 
+test("InstallCli installs native <product>.exe, replaces in place, manages custom -Data sidecar, and removes legacy .cmd", { skip: !hasWinPowershell && "no PowerShell" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "install-cli-"));
+  try {
+    const home = join(dir, "张😀");
+    const bin = join(dir, "bin");
+    const defaultData = join(home, ".stillfail");
+    const defaultApp = join(defaultData, "app");
+    const customData = join(dir, "custom-data");
+    const customApp = join(customData, "app");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(defaultApp, { recursive: true });
+    mkdirSync(customApp, { recursive: true });
+    const src1 = join(dir, "src1.exe");
+    const src2 = join(dir, "src2.exe");
+    writeFileSync(src1, "cli-v1");
+    writeFileSync(src2, "cli-v2");
+    writeFileSync(join(bin, "stillfail.cmd"), "@legacy\r\n");
+    writeFileSync(join(bin, "stillfail.app"), "D:\\stale\\app");
+    const script = windowsInstallScript("https://ember.test");
+    const fn = script.match(/^function InstallCli\(.*?^}$/ms)![0];
+    assert.doesNotMatch(fn, /\bFail\b/, "InstallCli must throw rather than calling Fail so RollbackRestart catches errors");
+    const psFile = join(dir, "run.ps1");
+    writeFileSync(
+      psFile,
+      "\uFEFF" + [
+        "$ErrorActionPreference = 'Stop'",
+        "$product = 'stillfail'",
+        "$data = $env:TEST_DATA",
+        "$app = $env:TEST_APP",
+        fn,
+        "InstallCli (Join-Path $env:TEST_BIN 'stillfail.exe') $env:TEST_SRC",
+      ].join("\n"),
+    );
+    // 1. Default home install: copies binary, removes stale sidecar and legacy .cmd.
+    let res = await runPs("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", psFile], {
+      env: { ...process.env, USERPROFILE: home, TEST_BIN: bin, TEST_DATA: defaultData, TEST_APP: defaultApp, TEST_SRC: src1 },
+    });
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    assert.equal(readFileSync(join(bin, "stillfail.exe"), "utf8"), "cli-v1");
+    assert.equal(existsSync(join(bin, "stillfail.cmd")), false, "legacy .cmd removed");
+    assert.equal(existsSync(join(bin, "stillfail.app")), false, "stale sidecar removed for default home");
+    // 2. Custom -Data upgrade: replaces binary in place and writes UTF-8 sidecar without BOM.
+    res = await runPs("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", psFile], {
+      env: { ...process.env, USERPROFILE: home, TEST_BIN: bin, TEST_DATA: customData, TEST_APP: customApp, TEST_SRC: src2 },
+    });
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    assert.equal(readFileSync(join(bin, "stillfail.exe"), "utf8"), "cli-v2");
+    const sidecarBytes = readFileSync(join(bin, "stillfail.app"));
+    assert.notEqual(sidecarBytes[0], 0xef, "sidecar written without UTF-8 BOM");
+    assert.equal(sidecarBytes.toString("utf8"), customApp);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the Windows installer is one PowerShell parses", { skip: !hasWinPowershell && "no PowerShell" }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "install-ps1-"));
   try {
@@ -222,11 +630,9 @@ test("the Windows installer is one PowerShell parses", { skip: !hasWinPowershell
       return `@('${lang}','${q(file)}')`;
     });
     // Parse both in one PowerShell without Join-Path (avoids loading Microsoft.PowerShell.Management, ~22 s on ARM64).
-    const parsed = await runPs("powershell", [
-      "-NoProfile",
-      "-Command",
-      `@(${entries.join(",")}) | ForEach-Object { $e = $null; $l = $_[0]; [void][System.Management.Automation.Language.Parser]::ParseFile($_[1], [ref]$null, [ref]$e); $e | ForEach-Object { ('{0}:{1}: {2}' -f $l, $_.Extent.StartLineNumber, $_.Message) } }`,
-    ]);
+    const parsed = await runSharedPs("powershell", {
+      command: `@(${entries.join(",")}) | ForEach-Object { $e = $null; $l = $_[0]; [void][System.Management.Automation.Language.Parser]::ParseFile($_[1], [ref]$null, [ref]$e); $e | ForEach-Object { ('{0}:{1}: {2}' -f $l, $_.Extent.StartLineNumber, $_.Message) } }`,
+    });
     assert.equal(parsed.status, 0, parsed.stderr);
     assert.equal(parsed.stdout.trim(), "", parsed.stdout);
   } finally {
@@ -258,7 +664,7 @@ test("the Windows installer reports the new process's handover reason, falling b
         ].join("\n") +
         "\n",
     );
-    const result = await runPs(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file]);
+    const result = await runSharedPs(powershell!, { file });
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(result.stdout.trim().split(/\r?\n/), [
       "the new station exited with 1",
@@ -308,6 +714,71 @@ test("a Windows station updating itself installs only the release its signed wor
   } finally {
     server.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a Windows station updating itself asks first for its build's own archive, the channel's name only where none is kept", () => {
+  for (const script of [windowsInstallScript("https://ember.test"), bundledWindowsInstallScript("en"), bundledWindowsInstallScript("zh")]) {
+    // Only a build that is a number and a hash that is one name the archive, its hash in lower case as kept.
+    // (anchored by \A and \z: .NET's $ also matches before a final newline, which would end up in the path)
+    assert.ok(script.includes("$env:STILLFAIL_RELEASE_BUILD -match '\\A[0-9]+\\z' -and $env:STILLFAIL_RELEASE_SHA256 -match '\\A[0-9a-fA-F]{64}\\z'"));
+    assert.doesNotMatch(script, /STILLFAIL_RELEASE_(BUILD|SHA256) -match '[^']*\$'/, "never $, which matches before a final newline too");
+    assert.ok(script.includes('$own = "station/archive/$channel/$($env:STILLFAIL_RELEASE_BUILD)-$($env:STILLFAIL_RELEASE_SHA256.ToLowerInvariant())-$platform.zip"'));
+    const own = script.indexOf('Download "$origin/releases/$own" $zip');
+    const named = script.indexOf('Download "$origin/releases/$release" $zip');
+    assert.ok(own > 0 && own < named && named < script.indexOf('Extract-ZipMember $zip "stillfail/bin/install.$lang.ps1"') && named < script.indexOf("Expand-ZipFast $zip $tmp"), "its own archive first, before anything is opened");
+    // Its own archive not kept (404) falls back to the channel's name; anything else fails.
+    assert.ok(/Download "\$origin\/releases\/\$own" \$zip\n\s*\} catch \{\n\s*\$status = \$null\n\s*try \{ \$status = \[int\]\$_\.Exception\.Response\.StatusCode \} catch \{\}\n\s*if \(\$status -ne 404\) \{ throw \}\n\s*Download "\$origin\/releases\/\$release" \$zip/.test(script), "404 alone falls back");
+  }
+});
+
+test("a Windows station updating itself downloads its build's own archive, never what the channel's name holds by then", { skip: !powershell && "no PowerShell" }, async () => {
+  const { createHash } = await import("node:crypto");
+  const { execFile, execFileSync } = await import("node:child_process");
+  const { createServer } = await import("node:http");
+  for (const [name, own, ok, asked] of [
+    ["the channel's name already holds a newer release", 200, true, ["own"]],
+    ["its own archive not kept", 404, true, ["own", "named"]],
+    ["the cloud failing its own archive", 500, false, ["own"]],
+  ] as const) {
+    const dir = mkdtempSync(join(tmpdir(), "install-own-"));
+    const said: string[] = [];
+    let ownPath = "";
+    const server = createServer((req, res) => {
+      said.push(req.url ?? "");
+      if (req.url === ownPath) return void (own === 200 ? res.end(readFileSync(join(dir, "release.zip"))) : res.writeHead(own).end());
+      if (req.url === "/releases/beta/stillfail-station-win32-x64.zip") return void res.end(readFileSync(join(dir, own === 200 ? "newer.zip" : "release.zip")));
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const release = join(dir, "release", "stillfail", "bin");
+      mkdirSync(release, { recursive: true });
+      writeFileSync(join(release, "install.en.ps1"), "Set-Content -Path (Join-Path $env:STILLFAIL_DATA 'handed') -Value 'handed'\nexit 0\n");
+      execFileSync("zip", ["-qr", join(dir, "release.zip"), "stillfail"], { cwd: join(dir, "release") });
+      writeFileSync(join(release, "VERSION"), "newer\n");
+      execFileSync("zip", ["-qr", join(dir, "newer.zip"), "stillfail"], { cwd: join(dir, "release") });
+      const sha = createHash("sha256").update(readFileSync(join(dir, "release.zip"))).digest("hex");
+      ownPath = `/releases/station/archive/beta/8164-${sha}-win32-x64.zip`;
+      const data = join(dir, "data");
+      mkdirSync(join(data, "mesh"), { recursive: true });
+      writeFileSync(join(data, "mesh", "cloud.json"), "{}");
+      const script = join(dir, "install.ps1");
+      writeFileSync(script, bundledWindowsInstallScript("en"));
+      const done = await new Promise<{ code: number; out: string }>((resolve) =>
+        execFile(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script], {
+          env: { ...process.env, STILLFAIL_ORIGIN: `http://127.0.0.1:${(server.address() as { port: number }).port}`, STILLFAIL_DATA: data, STILLFAIL_CHANNEL: "beta", STILLFAIL_RELEASE_SHA256: sha.toUpperCase(), STILLFAIL_RELEASE_BUILD: "8164", STILLFAIL_INSTALL_LANG: "en", PROCESSOR_ARCHITECTURE: "AMD64", USERPROFILE: dir },
+          timeout: 120_000,
+        }, (e, out, err) => resolve({ code: e ? ((e as { code?: number }).code ?? 1) : 0, out: out + err })),
+      );
+      assert.equal(done.code === 0, ok, `${name}: ${done.out}`);
+      assert.doesNotMatch(done.out, /doesn't match its signature/, name);
+      assert.deepEqual([...new Set(said)], asked.map((a) => (a === "own" ? ownPath : "/releases/beta/stillfail-station-win32-x64.zip")), name);
+      assert.equal(existsSync(join(data, "handed")), ok, name);
+    } finally {
+      server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 });
 
@@ -502,8 +973,8 @@ test("a Windows release with no NODE_VERSION (the MoonBit station) gets no Node:
     assert.ok(block.includes(what), what);
     assert.ok(!outside.includes(what), `${what} outside the block for a release that names its Node`);
   }
-  // Its cache beside the data: the others' where it runs on one, all of it where it runs on none.
-  assert.match(script, /if \(\$nodeDir\) \{\n  Get-ChildItem \(Join-Path \$data 'node'\) -Directory[^\n]*\n\} else \{\n  Remove-Item -LiteralPath \(Join-Path \$data 'node'\) -Recurse -Force -ErrorAction SilentlyContinue\n\}/);
+  // Its cache beside the data: only legacy v[0-9]* runtime dirs are pruned (preserving station-owned node-v* and global).
+  assert.match(script, /\$keepNode = if \(\$nodeDir\) \{ Split-Path -Leaf \$nodeDir \} else \{ \$null \}\n  Get-ChildItem -LiteralPath \(Join-Path \$data 'node'\) -Directory -ErrorAction SilentlyContinue \| Where-Object \{ \$_\.Name -cmatch '\^v\[0-9\]' -and \(-not \$keepNode -or \$_\.Name -ne \$keepNode\) \} \| Remove-Item -Recurse -Force -ErrorAction SilentlyContinue/);
   // What runs of a release is ended by its programs' names, the MoonBit station's among them.
   assert.match(script, /\$_\.Name -in 'node\.exe', 'stillfail-station\.exe', 'stillfail-station-w\.exe', 'stillfail-reader\.exe'/);
 });
@@ -566,7 +1037,9 @@ test("PeSubsystem reads a PE file's subsystem, and 0 from what is not one", { sk
     const notPe = pe(2);
     notPe.write("XX", 0x80, "latin1");
     writeFileSync(join(dir, "notpe.exe"), notPe);
-    const run = await runPs(powershell!, ["-NoProfile", "-Command", `${fn}\n'gui','cui','short','notpe','missing' | ForEach-Object { PeSubsystem (Join-Path '${q(dir)}' "$_.exe") }`]);
+    const run = await runSharedPs(powershell!, {
+      command: `${fn}\n'gui','cui','short','notpe','missing' | ForEach-Object { PeSubsystem (Join-Path '${q(dir)}' "$_.exe") }`,
+    });
     assert.equal(run.status, 0, run.stderr);
     assert.deepEqual(run.stdout.trim().split(/\r?\n/), ["2", "3", "0", "0", "0"]);
   } finally {
@@ -625,7 +1098,9 @@ test("the Windows installer's architecture: the machine's, STILLFAIL_ARCH's, or 
       const set = ["STILLFAIL_ARCH", "STILLFAIL_RELEASE_SHA256"].map((k) => `$env:${k} = '${env[k] ?? ""}'`).join("\n");
       return `& {\n${set}\n$data = '${q(data)}'\ntry {\n${block}\nWrite-Output "$platform $nodeArch $('{0:X}' -f $wantMachine)"\n} catch { Write-Output "fail $($_.Exception.Message)" }\n}`;
     });
-    const done = await runPs(powershell!, ["-NoProfile", "-Command", `function Fail([string]$m) { throw $m }\n${each.join("\n")}`]);
+    const done = await runSharedPs(powershell!, {
+      command: `function Fail([string]$m) { throw $m }\n${each.join("\n")}`,
+    });
     assert.equal(done.status, 0, done.stderr);
     const lines = done.stdout.trim().split(/\r?\n/);
     assert.equal(lines.length, cases.length, done.stdout);
@@ -671,7 +1146,9 @@ test("PeMachine reads a PE file's machine, and 0 from what is not one", { skip: 
     writeFileSync(join(dir, "arm64.exe"), pe(0xaa64));
     writeFileSync(join(dir, "x64.exe"), pe(0x8664));
     writeFileSync(join(dir, "short.exe"), Buffer.from("MZ"));
-    const run = await runPs(powershell!, ["-NoProfile", "-Command", `${fn}\n'arm64','x64','short','missing' | ForEach-Object { PeMachine (Join-Path '${q(dir)}' "$_.exe") }`]);
+    const run = await runSharedPs(powershell!, {
+      command: `${fn}\n'arm64','x64','short','missing' | ForEach-Object { PeMachine (Join-Path '${q(dir)}' "$_.exe") }`,
+    });
     assert.equal(run.status, 0, run.stderr);
     assert.deepEqual(run.stdout.trim().split(/\r?\n/), [String(0xaa64), String(0x8664), "0", "0"]);
   } finally {
@@ -737,8 +1214,8 @@ test("Windows on ARM64 installs x64's release where its own is not out on the ch
         ].join("\n") +
         "\n",
     );
-    const ran = await runPs(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", psFile], {
-      env: { ...process.env, STILLFAIL_DOWNLOAD_PAUSES: "", STILLFAIL_RELEASE_SHA256: "", STILLFAIL_ARCHIVE: "" },
+    const ran = await runSharedPs(powershell!, { file: psFile }, {
+      envOverrides: { STILLFAIL_DOWNLOAD_PAUSES: undefined, STILLFAIL_RELEASE_SHA256: undefined, STILLFAIL_ARCHIVE: undefined },
       timeout: 120_000,
     });
     assert.equal(ran.status, 0, ran.stdout + ran.stderr);
@@ -785,7 +1262,7 @@ test("RescueTakesOver: a console rescue or one of the other machine is replaced,
       [f("x64-gui.exe"), f("arm64-gui.exe"), f("missing"), true], // no version known: replaced
     ];
     const lines = cases.map(([i, s2, v]) => `RescueTakesOver '${q(i)}' '${q(s2)}' '${q(v)}' '${q(f("build"))}'`).join("\n");
-    const run = await runPs(powershell!, ["-NoProfile", "-Command", `${fns.join("\n")}\n${lines}`]);
+    const run = await runSharedPs(powershell!, { command: `${fns.join("\n")}\n${lines}` });
     assert.equal(run.status, 0, run.stderr);
     assert.deepEqual(run.stdout.trim().split(/\r?\n/), cases.map(([, , , w]) => (w ? "True" : "False")));
   } finally {
@@ -823,6 +1300,62 @@ test("the Windows non-handoff restart holds install.lock\\pid, backs up the Sche
   const startIdx = script.indexOf("Register-ScheduledTask -TaskName $task -Action $action");
   const cleanupCallIdx = script.indexOf("\nCleanupOld\n");
   assert.ok(startIdx > 0 && cleanupCallIdx > startIdx, "CleanupOld must run after station startup succeeds");
+});
+
+test("Windows RollbackRestart, handoff, and upToDate gates reject self-heal startedAt=0", async (t) => {
+  const scripts = [windowsInstallScript("https://ember.test", "stable", "en"), bundledWindowsInstallScript("en")];
+  const handoff = "(StartedReady $now) -and $now.startedAt -ne $started -and $now.pid -and (Get-Process -Id $now.pid -ErrorAction SilentlyContinue)";
+  for (const script of scripts) {
+    assert.ok(script.includes("function StartedReady($s) { [bool]($s -and ($s.startedAt -as [int64]) -gt 0) }"));
+    assert.ok(script.includes("if (-not $joining -and $station -and (StartedReady $said) -and $haveTask"));
+    assert.ok(script.includes("$handoffWaitSec = if ($env:STILLFAIL_HANDOFF_WAIT_SEC) { [int]$env:STILLFAIL_HANDOFF_WAIT_SEC } else { 180 }"));
+    assert.ok(script.includes("$deadline = (Get-Date).AddSeconds($handoffWaitSec)"));
+    assert.ok(script.includes(`if (${handoff})`));
+    assert.ok(script.includes("if ((StartedReady $now) -and ($now.startedAt -ne $prevStarted) -and $now.pid -and (Get-Process -Id $now.pid -ErrorAction SilentlyContinue))"));
+  }
+  await t.test("RollbackRestart checks launcher receipts in PowerShell", { skip: !powershell && "no PowerShell" }, async () => {
+    const fn = /^function StartedReady.*$/m.exec(scripts[0]!)![0];
+    const result = await runSharedPs(powershell!, { command: `
+$ErrorActionPreference = 'Stop'
+${fn}
+foreach ($json in @('{"startedAt":0}', '{"startedAt":"0"}', '{}', '{"startedAt":null}', '{"startedAt":-1}')) {
+  if (StartedReady ($json | ConvertFrom-Json)) { throw $json }
+}
+if (StartedReady $null) { throw 'null receipt' }
+if (-not (StartedReady ('{"startedAt":1700000000000}' | ConvertFrom-Json))) { throw 'ready' }
+$started = 1700000000000
+$now = '{"startedAt":0}' | ConvertFrom-Json
+$now | Add-Member -NotePropertyName pid -NotePropertyValue $PID
+if (${handoff}) { throw 'idle launcher accepted' }
+$started = 0
+$now.startedAt = 1700000099999
+if (-not (${handoff})) { throw 'recovery rejected' }
+` });
+    assert.equal(result.status, 0, result.stderr);
+  });
+});
+
+test("the Windows installer hands over only to a launcher that becomes the release's own; one from before is restarted", { skip: !powershell && "no PowerShell" }, async () => {
+  for (const script of [windowsInstallScript("https://ember.test", "stable", "en"), bundledWindowsInstallScript("en")]) {
+    const gate = /^if \((-not \$joining [^\n]*\$said\.handoff[^\n]*)\) \{$/m.exec(script)?.[1];
+    assert.ok(gate);
+    const result = await runSharedPs(powershell!, { command: `
+$ErrorActionPreference = 'Stop'
+$joining = $false
+$station = 1
+$sameTask = $true
+$said = '{"startedAt":1700000000000,"handoff":1,"drain":1,"channel":1}' | ConvertFrom-Json
+if (${gate}) { throw 'handed over to a launcher that stays as it is' }
+$said = '{"startedAt":1700000000000,"handoff":1,"drain":1,"channel":1,"renew":1}' | ConvertFrom-Json
+if (-not (${gate})) { throw 'a launcher that renews itself was not handed over to' }
+$sameTask = $false
+if (${gate}) { throw 'another task' }
+$said = $null
+$sameTask = $true
+if (${gate}) { throw 'no launcher' }
+` });
+    assert.equal(result.status, 0, result.stderr);
+  }
 });
 
 test("Windows RollbackRestart restores the previous app directory, Scheduled Task XML, and falls back or unregisters newly created tasks", { skip: !powershell && "no PowerShell" }, async () => {
@@ -880,7 +1413,7 @@ test("Windows RollbackRestart restores the previous app directory, Scheduled Tas
       runner,
       "\ufeff" + ["$ErrorActionPreference = 'Stop'", ...prepared.map(({ file }) => `& '${q(file)}'`)].join("\n") + "\n",
     );
-    const ran = await runPs(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", runner]);
+    const ran = await runSharedPs(powershell!, { file: runner });
     assert.equal(ran.status, 0, ran.stdout + ran.stderr);
     for (const { mode, appDir, oldDir, logFile, errFile } of prepared) {
       assert.equal(existsSync(errFile), true, `${mode}: Fail was called`);
@@ -902,6 +1435,146 @@ test("Windows RollbackRestart restores the previous app directory, Scheduled Tas
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Windows CleanupOld only prunes legacy v[0-9]* runtime dirs and preserves node-v*, global, and <data>\\node", async (t) => {
+  for (const script of [windowsInstallScript("https://ember.test", "stable", "en"), bundledWindowsInstallScript("en")]) {
+    const fn = /^function CleanupOld \{[\s\S]*?^\}$/m.exec(script)?.[0];
+    assert.ok(fn, "CleanupOld function found");
+    assert.match(fn, /\$_\.Name -cmatch '\^v\[0-9\]'/, "only legacy v[0-9]* runtime directories are targeted");
+    assert.match(fn, /\$keepNode = if \(\$nodeDir\) \{ Split-Path -Leaf \$nodeDir \} else \{ \$null \}/, "handles both set and empty $nodeDir");
+    assert.doesNotMatch(fn, /Remove-Item\b[^\n]*Join-Path \$data 'node'/, "never removes <data>\\node itself");
+  }
+  await t.test("CleanupOld executes cleanly in PowerShell for set and null $nodeDir", { skip: !powershell && "no PowerShell" }, async () => {
+    const script = windowsInstallScript("https://ember.test", "stable", "en");
+    const fn = /^function CleanupOld \{[\s\S]*?^\}$/m.exec(script)?.[0];
+    assert.ok(fn);
+    const root = mkdtempSync(join(tmpdir(), "win-cleanup-old-"));
+    const decoy = join(root, "decoy-station");
+    mkdirSync(join(decoy, "node", "v20.0.0"), { recursive: true });
+    writeFileSync(join(decoy, "node", "v20.0.0", "keep"), "untouched");
+    try {
+      const modes = ["with-node-dir", "null-node-dir"] as const;
+      const each = modes.map((mode) => {
+        const data = join(root, mode);
+        const nodeRoot = join(data, "node");
+        mkdirSync(join(nodeRoot, "v22.19.0"), { recursive: true });
+        mkdirSync(join(nodeRoot, "v24.21.0"), { recursive: true });
+        mkdirSync(join(nodeRoot, "node-v24.22.1-win-x64"), { recursive: true });
+        mkdirSync(join(nodeRoot, "global"), { recursive: true });
+        writeFileSync(join(nodeRoot, "node-v24.22.1-win-x64", "npm.cmd"), "own-npm");
+        writeFileSync(join(nodeRoot, "global", "codex.cmd"), "global-codex");
+        const nodeDirExpr = mode === "with-node-dir" ? `'${q(join(nodeRoot, "v24.21.0"))}'` : "$null";
+        return `& {\n$data = '${q(data)}'\n$nodeDir = ${nodeDirExpr}\n$old = {}\n${fn}\nCleanupOld\n}`;
+      });
+      const psFile = join(root, "cleanup.ps1");
+      writeFileSync(psFile, "\ufeff$ErrorActionPreference = 'Stop'\n" + each.join("\n") + "\n");
+      const env: Record<string, string> = { STILLFAIL_DATA: decoy };
+      for (const k of ["PATH", "Path", "SYSTEMROOT", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP", "HOME", "USERPROFILE", "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"]) {
+        if (process.env[k]) env[k] = process.env[k]!;
+      }
+      const ran = await runPs(
+        powershell!,
+        ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", psFile],
+        { env: env as unknown as NodeJS.ProcessEnv, timeout: 60_000 },
+      );
+      assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+      for (const mode of modes) {
+        const nodeRoot = join(root, mode, "node");
+        assert.equal(existsSync(nodeRoot), true, `${mode}: <data>\\node preserved`);
+        assert.equal(existsSync(join(nodeRoot, "v22.19.0")), false, `${mode}: old legacy v22 pruned`);
+        assert.equal(existsSync(join(nodeRoot, "v24.21.0")), mode === "with-node-dir", `${mode}: current v24 kept iff $nodeDir set`);
+        assert.equal(readFileSync(join(nodeRoot, "node-v24.22.1-win-x64", "npm.cmd"), "utf8"), "own-npm", `${mode}: station own-Node preserved`);
+        assert.equal(readFileSync(join(nodeRoot, "global", "codex.cmd"), "utf8"), "global-codex", `${mode}: global npm packages preserved`);
+      }
+      assert.equal(readFileSync(join(decoy, "node", "v20.0.0", "keep"), "utf8"), "untouched", "decoy STILLFAIL_DATA untouched");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+test("Windows Extract-ZipMember and Expand-ZipFast handle single-member handoff and reject ZipSlip entries", { skip: !powershell && "no PowerShell here" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "win-zip-fast-"));
+  try {
+    const script = windowsInstallScript("https://ember.test", "stable", "en");
+    const extractFn = /^function Extract-ZipMember\(.*?^\}$/ms.exec(script)?.[0];
+    const expandFn = /^function Expand-ZipFast\(.*?^\}$/ms.exec(script)?.[0];
+    assert.ok(extractFn && expandFn);
+
+    const writeZip = (name: string, entries: { name: string; data: Buffer | string }[]) => {
+      const p = join(dir, name);
+      writeFileSync(p, makeStoredZip(entries));
+      return p;
+    };
+    const goodZip = writeZip("good.zip", [
+      { name: "stillfail/bin/install.en.ps1", data: "Write-Output ok\n" },
+      { name: "stillfail/station/sentinel.bin", data: "payload" },
+      { name: "stillfail/empty/", data: "" },
+    ]);
+    const winsepZip = writeZip("winsep.zip", [{ name: "stillfail\\bin\\install.EN.ps1", data: "winsep-ok" }]);
+    const badEntries = [
+      "../escape.txt",
+      "stillfail/../../escape.txt",
+      "stillfail\\..\\..\\escape.txt",
+      "/abs-evil.txt",
+      "C:/drive-evil.txt",
+      "C:drive-rel.txt",
+      "stillfail/file.txt:ads",
+      "stillfail/null\0byte.txt",
+    ];
+    const badZips = badEntries.map((entry, idx) => ({ entry, path: writeZip(`bad-${idx}.zip`, [{ name: entry, data: "evil" }]) }));
+    const corruptCdBuf = makeStoredZip([{ name: "stillfail/ok.txt", data: "ok" }]);
+    const cdOffset = corruptCdBuf.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+    assert.ok(cdOffset > 0, "central directory signature present");
+    corruptCdBuf.fill(0x58, cdOffset, cdOffset + 4);
+    const corruptCdZip = join(dir, "corrupt-cd.zip");
+    writeFileSync(corruptCdZip, corruptCdBuf);
+    const dest = join(dir, "dest");
+    const single = join(dir, "single.ps1");
+    const single2 = join(dir, "single2.ps1");
+    const psFile = join(dir, "run.ps1");
+    writeFileSync(
+      psFile,
+      "\ufeff" +
+        [
+          "$ErrorActionPreference = 'Stop'",
+          extractFn,
+          expandFn,
+          `if (-not (Extract-ZipMember '${q(goodZip)}' 'stillfail/bin/install.en.ps1' '${q(single)}')) { throw 'missing member' }`,
+          `if (Extract-ZipMember '${q(goodZip)}' 'stillfail/bin/missing.ps1' '${q(join(dir, "nope.ps1"))}') { throw 'unexpected hit' }`,
+          `if (-not (Extract-ZipMember '${q(winsepZip)}' 'stillfail/bin/install.en.ps1' '${q(single2)}')) { throw 'winsep miss' }`,
+          `Expand-ZipFast '${q(goodZip)}' '${q(dest)}'`,
+          ...badZips.map(
+            ({ entry, path }, idx) =>
+              `$bad${idx} = $false; try { Expand-ZipFast '${q(path)}' '${q(join(dir, "bad-dest"))}' } catch { $bad${idx} = $true }; if (-not $bad${idx}) { throw 'accepted ZipSlip: ${q(entry.replaceAll("\0", "\\0"))}' }`,
+          ),
+          `$corruptCd = $false; try { Expand-ZipFast '${q(corruptCdZip)}' '${q(join(dir, "corrupt-dest"))}' } catch { $corruptCd = $true }; if (-not $corruptCd) { throw 'accepted corrupt central directory' }`,
+          `$corruptCdMember = $false; try { [void](Extract-ZipMember '${q(corruptCdZip)}' 'stillfail/ok.txt' '${q(join(dir, "corrupt-single.txt"))}') } catch { $corruptCdMember = $true }; if (-not $corruptCdMember) { throw 'Extract-ZipMember accepted corrupt central directory' }`,
+          "Write-Output 'ZIP_OK'",
+        ].join("\n") +
+        "\n",
+    );
+    const env: Record<string, string> = {};
+    for (const k of ["PATH", "Path", "SYSTEMROOT", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP", "HOME", "USERPROFILE", "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"]) {
+      if (process.env[k]) env[k] = process.env[k]!;
+    }
+    const res = await runPs(
+      powershell!,
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", psFile],
+      { env: env as unknown as NodeJS.ProcessEnv, timeout: 60_000 },
+    );
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    assert.match(res.stdout, /ZIP_OK/);
+    assert.equal(readFileSync(single, "utf8"), "Write-Output ok\n");
+    assert.equal(readFileSync(single2, "utf8"), "winsep-ok");
+    assert.equal(readFileSync(join(dest, "stillfail", "station", "sentinel.bin"), "utf8"), "payload");
+    assert.equal(existsSync(join(dest, "stillfail", "empty")), true);
+    assert.equal(existsSync(join(dir, "escape.txt")), false);
+    assert.equal(existsSync(join(dir, "bad-dest")), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 });

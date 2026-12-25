@@ -1,0 +1,133 @@
+import "base_codec"
+import "protocol"
+import "sync"
+
+fn overlay_reader(ws : String) -> protocol::Topic {
+  protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str(ws))] }
+}
+
+fn overlay_plan(sess : RuntimeSession) -> (CallRefresh, OverlayLists) {
+  sess.core.outbox.clear()
+  sess.refreshes.let_go()
+  let req = protocol::CoreRequest::Call(3L, "chat.hide", base_codec::json_obj([]), None)
+  let c = match chat_call_refresh(sess, req) { Some(call) => call; None => panic("no call") }
+  let ev = sync::CoreEvent::OverlayApplied(IT_WS1 + "/" + IT_ST1, "thread:42", "chat.hide")
+  sess.core.outbox.tell(ev)
+  let _ = sess.core.outbox.take()
+  c.events = 1
+  match overlay_lists(sess, IT_WS1, ev, Some(c)) {
+    Some(l) => (c, l)
+    None => panic("no plan")
+  }
+}
+
+test "overlay scope: the call finishes just its own queued or partial lists in place" {
+  let h = Harness::new()
+  let sess = rtc_session(h, 90)
+  sess.live_sync_enabled = true
+  let q = sess.refreshes
+  for id in [20L, 21L, 22L] {
+    let _ = runtime_subscribe(sess, id, overlay_reader(IT_WS1), false, None, None)
+  }
+  for partial in [false, true] {
+    let (c, l) = overlay_plan(sess)
+    let readers = l.readers
+    rtc_must(readers.length() == 3, "three lists")
+    for reader in readers { reader.last_val = None }
+    refresh_later(sess, "chats", lists=Some(l))
+    if partial {
+      q.waiting[0] = match run_frame_refresh(sess, q.waiting[0], None, may_yield=Some(fn() { true })) {
+        Some(r) => r
+        None => panic("no remainder")
+      }
+      rtc_must(readers[0].last_val.is_some() && readers[1].last_val.is_none(), "one reader")
+      readers[0].last_val = None
+    }
+    refresh_later(sess, "chats", header_only=true)
+    refresh_later(sess, "chats")
+    rtc_must(c.finish_overlay_lists(sess) && l.complete, "completed before followers")
+    rtc_must(readers[0].last_val.is_none() == partial && readers[1].last_val.is_some() && readers[2].last_val.is_some(), "no repeated first reader")
+    rtc_must(q.left() == 2 && q.waiting[0].header_only && !q.waiting[1].header_only, "other tasks keep their order")
+    rtc_must(c.finish_overlay_lists(sess) && q.left() == 2, "already complete")
+  }
+  sess.core.stop()
+}
+
+test "overlay scope: empty lists, changed readers, account and permission boundaries" {
+  let h = Harness::new()
+  let sess = rtc_session(h, 30)
+  sess.live_sync_enabled = true
+  sess.core.membership.set_role(IT_WS2, "member")
+  let (c, l) = overlay_plan(sess)
+  let accept = l.filter(sess)
+  rtc_must(l.readers.length() == 0 && !accept(overlay_reader(IT_WS2)), "other workspace")
+  rtc_must(accept(overlay_reader("")) && accept(overlay_reader("unknown")) && accept(protocol::Topic::{ name: "chats", params: [] }), "unknown scope")
+  for flag in ["mine", "hidden", "unread", "archived"] {
+    let topic = overlay_reader(IT_WS1)
+    topic.params.push((flag, base_codec::json_bool(true)))
+    rtc_must(accept(topic), "all filter variants")
+  }
+  refresh_later(sess, "chats", lists=Some(l))
+  rtc_must(c.finish_overlay_lists(sess), "no readers")
+  let _ = runtime_subscribe(sess, 20L, overlay_reader(IT_WS1), false, None, None)
+  rtc_must(!c.finish_overlay_lists(sess), "new reader")
+  let (next, plan) = overlay_plan(sess)
+  refresh_later(sess, "chats", lists=Some(plan))
+  let replacement = RuntimeSub::{ ..plan.readers[0], last_val: None }
+  sess.runtime_subs.set(20L, replacement.topic, protocol::topic_key(replacement.topic), replacement)
+  rtc_must(!plan.current(sess) && !next.finish_overlay_lists(sess) && sess.refreshes.left() == 1, "replaced reader")
+  let (last, pass) = overlay_plan(sess)
+  refresh_later(sess, "chats", lists=Some(pass))
+  sess.live_sync_enabled = false
+  rtc_must(!last.finish_overlay_lists(sess), "not live")
+  sess.live_sync_enabled = true
+  sess.db.set_read_only(true)
+  rtc_must(!last.finish_overlay_lists(sess), "read only")
+  sess.db.set_read_only(false)
+  let other = rtc_session(Harness::new(), 1)
+  sess.slots.others.push(other)
+  rtc_must(!last.finish_overlay_lists(sess), "other account")
+  sess.slots.others.clear()
+  other.core.stop()
+  let _ = sess.core.auth.bump_aggregate()
+  rtc_must(!last.finish_overlay_lists(sess), "auth changed")
+  let (_, old) = overlay_plan(sess)
+  sess.core.account_epoch += 1L
+  rtc_must(!old.current(sess), "account changed")
+  sess.core.stop()
+}
+
+test "a list's cause is what its frame's events were, whether its refresh can be narrowed or not" {
+  let st = IT_WS1 + "/" + IT_ST1
+  let applied = sync::CoreEvent::OverlayApplied(st, "thread:42", "chat.hide")
+  let back = sync::CoreEvent::OverlayRolledBack(st, "thread:42", "chat.hide", "offline", "offline")
+  let read = sync::CoreEvent::ThreadReadChanged(st, 42, 0, 0)
+  for want in [([], "event"), ([applied], "overlay"), ([back], "overlay"), ([applied, back], "overlay"), ([read], "event"), ([back, read], "event")] {
+    rtc_must(chats_event_why(want.0) == want.1, want.0.length().to_string() + " events said " + chats_event_why(want.0))
+  }
+  let sess = rtc_session(Harness::new(), 30)
+  sess.live_sync_enabled = true
+  let _ = runtime_subscribe(sess, 20L, overlay_reader(IT_WS1), false, None, None)
+  // the same refusal: its workspace's lists alone, then every list
+  for whole in [false, true] {
+    sess.refreshes.let_go()
+    let t = sync::ChatTally::new()
+    t.overlay_workspace = Some(IT_WS1)
+    t.chat_all = whole
+    chats_later(sess, [back], t, None, None)
+    let r = sess.refreshes.waiting[0]
+    rtc_must(r.lists.is_none() == whole && r.why == Some("overlay"), "a refusal: " + r.why.unwrap_or(""))
+  }
+  // a chat read, in a pass of its call's own
+  sess.core.outbox.clear()
+  sess.refreshes.let_go()
+  let req = protocol::CoreRequest::Call(3L, "chat.read", base_codec::json_obj([]), None)
+  let c = match chat_call_refresh(sess, req) { Some(call) => call; None => panic("no call") }
+  sess.core.outbox.tell(read)
+  let _ = sess.core.outbox.take()
+  c.events = 1
+  chats_later(sess, [read], sync::ChatTally::new(), Some([(st, "c-42")]), Some(c))
+  let r = sess.refreshes.waiting[0]
+  rtc_must(r.lists.is_some() && r.why == Some("event"), "a chat read: " + r.why.unwrap_or(""))
+  sess.core.stop()
+}

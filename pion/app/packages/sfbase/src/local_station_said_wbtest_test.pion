@@ -1,0 +1,76 @@
+import "settings"
+import "ui"
+
+// What the host says of this machine's station, as the frames ask it many times over: this_machine's words parsed once
+// while they stay the same (a machine with no station too), parsed anew as they change; and the host's `local_station`
+// message (posted only as what it says changes) heard by every page that reads it.
+
+///|
+test "this_machine: the host's words parsed once while they stay the same, a machine with no station too" {
+  reset()
+  let t = ui::Tester::new(fn(_) { }, loc="src/sfbase/local_station_said_wbtest_test.pion:12@stillfail")
+  t.set_app_said("local_station", "")
+  if this_machine() != "" {
+    panic("expected no station here")
+  }
+  // (none here: the empty words kept with what they said, so the next ask parses nothing)
+  if !(machine_said.v == Some(("", ""))) {
+    panic("expected the empty words kept")
+  }
+  // what is kept for the same words is what is said: they are never parsed again
+  machine_said.v = Some(("", "ws-kept/st-kept"))
+  if this_machine() != "ws-kept/st-kept" {
+    panic("expected the same words answered from what was kept")
+  }
+  // words changed (a station added here): parsed anew, at once
+  t.set_app_said("local_station", "{\"runner\":\"service\",\"workspace\":{\"id\":\"ws1\",\"station\":\"st1\"}}")
+  if this_machine() != "ws1/st1" {
+    panic("expected the new words parsed")
+  }
+  // another station here while the app is open (its installer run again): that one is this machine, not the one before
+  t.set_app_said("local_station", "{\"runner\":\"service\",\"workspace\":{\"id\":\"ws1\",\"station\":\"st2\"}}")
+  if this_machine() != "ws1/st2" || !own_screen("ws1/st2", "desktop") || own_screen("ws1/st1", "desktop") {
+    panic("expected the station here now, not the one before")
+  }
+  // the workspace it joined besides its first: this machine there too, its host naming the first alone; another
+  // station of that workspace is not, nor is an address of none
+  if !is_this_machine("ws1/st2") || !is_this_machine("ws5/st2") || !own_screen("ws5/st2", "desktop") {
+    panic("expected this machine in every workspace it is in")
+  }
+  if is_this_machine("ws5/st9") || is_this_machine("ws5/") || is_this_machine("") {
+    panic("expected no other station taken for this machine")
+  }
+  // taken away here: this machine is none
+  t.set_app_said("local_station", "{\"runner\":\"none\",\"uninstalled\":true,\"workspace\":{\"id\":\"ws1\",\"station\":\"st2\"}}")
+  if this_machine() != "" || is_this_machine("ws1/st2") || is_this_machine("") {
+    panic("expected no station here once taken away")
+  }
+  reset()
+  if !(machine_said.v is Option::None) || !(machine_here.v is Option::None) {
+    panic("expected reset to forget what was kept")
+  }
+  t.dispose()
+}
+
+///|
+test "the host's local_station message: what it says now heard by the settings' signal, as the frame begins" {
+  reset()
+  settings::reset()
+  let t = ui::Tester::new(fn(_) { }, loc="src/sfbase/local_station_said_wbtest_test.pion:41@stillfail")
+  t.set_app_said("local_station", "")
+  if settings::local_station_said() != "" {
+    panic("expected nothing said at first")
+  }
+  let running = "{\"runner\":\"service\",\"workspace\":{\"id\":\"ws1\",\"station\":\"st1\"}}"
+  t.set_app_said("local_station", running)
+  // (not heard before the host posts it)
+  if settings::local_station_said() != "" {
+    panic("expected the signal unchanged before the host posts")
+  }
+  t.post("local_station", "{}")
+  t.draw()
+  if settings::local_station_said() != running {
+    panic("expected the posted change heard: " + settings::local_station_said())
+  }
+  t.dispose()
+}

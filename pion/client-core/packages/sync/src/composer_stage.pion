@@ -201,7 +201,7 @@ fn ClientCore::composer_stage_due(self : ClientCore, key : String, st : String, 
     }
   }
   if waiting {
-    let _ = self.composers.changed(key, s, count=true)
+    let _ = self.composers.changed(key, s, count=true, edited=false)
     self.composer_told([key])
   }
 }
@@ -398,7 +398,12 @@ fn ClientCore::composer_stage(self : ClientCore, st : String, f : ComposerFile, 
             failed(self.station_refusal(reply.status, said), false)
           }
         }
-        _ => failed(protocol::CoreError::{ code: "mesh", message: "" }, true)
+        effect::Exit::Failed(e) =>
+        match handshake_refusal_core_error(e, self.lang, self.cloud_origin) {
+          Some(ce) => failed(ce, false)
+          None => failed(protocol::CoreError::{ code: "mesh", message: "" }, true)
+        }
+        effect::Exit::Interrupted => failed(protocol::CoreError::{ code: "mesh", message: "" }, true)
       }
     })
   })
@@ -527,7 +532,7 @@ pub fn LocalOutbox::upload_changed(self : LocalOutbox, upload : String, patch : 
       sql::SqlResult::Ok(_) => (self.on_thread_outbox)(st, th)
       sql::SqlResult::Err(_) => ()
     }
-    self.outbox.tell(CoreEvent::OverlayApplied(st, "outbox", "upload"))
+    self.tell_target(CoreEvent::OverlayApplied(st, "outbox", "upload"), Some(th))
   }
 }
 

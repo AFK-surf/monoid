@@ -173,14 +173,14 @@ test "control hello_line and request head_line" {
 test "Carry lines and reply_head" {
   let carry = Carry::new()
   carry.push("{\"status\":20".to_bytes())
-  debug_assert(carry.line().is_none(), "incomplete")
+  guard carry.line().is_none() else { panic("incomplete") }
   carry.push("0}\nbody\nmore".to_bytes())
   match carry.line() {
     Some(l) => debug_assert(l == "{\"status\":200}", "first line")
     None => debug_assert(false, "expected line")
   }
   debug_assert(carry.length() == 9, "rest len")
-  debug_assert(w_bytes_eq(carry.take(), "body\nmore".to_bytes()), "rest bytes")
+  guard w_bytes_eq(carry.take(), "body\nmore".to_bytes()) else { panic("rest bytes") }
   debug_assert(carry.length() == 0, "empty after take")
 
   match reply_head("{\"status\":201,\"headers\":{\"content-type\":\"application/json\",\"n\":3}}") {
@@ -239,7 +239,7 @@ test "SSE basic, chunked, BOM, JS trim, invalid UTF-8, CR drop, and TooLong" {
     }
   }
   debug_assert(evs_eq(one, expected), "byte by byte")
-  debug_assert(evs_eq(feed_ok(sse, "\n\n".to_bytes()), [ev("late", "x", None)]), "ended")
+  guard evs_eq(feed_ok(sse, "\n\n".to_bytes()), [ev("late", "x", None)]) else { panic("ended") }
 
   // JS trim & BOM & invalid UTF-8
   let blank = "\u{000B}\u{000C}\u{00A0}\u{1680}\u{2000}\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}\t "
@@ -268,10 +268,10 @@ test "SSE basic, chunked, BOM, JS trim, invalid UTF-8, CR drop, and TooLong" {
   debug_assert(over_ov && evs_eq(evs_ov, [ev("message", "a", None)]), "over bound")
 
   let s4 = Sse::new(most=4)
-  debug_assert(evs_eq(feed_ok(s4, "abcd\n".to_bytes()), []), "4+nl")
-  debug_assert(evs_eq(feed_ok(s4, "\n".to_bytes()), []), "blank")
-  debug_assert(evs_eq(feed_ok(s4, "abcd".to_bytes()), []), "4")
-  debug_assert(evs_eq(feed_ok(s4, "e".to_bytes()), []), "5")
+  guard evs_eq(feed_ok(s4, "abcd\n".to_bytes()), []) else { panic("4+nl") }
+  guard evs_eq(feed_ok(s4, "\n".to_bytes()), []) else { panic("blank") }
+  guard evs_eq(feed_ok(s4, "abcd".to_bytes()), []) else { panic("4") }
+  guard evs_eq(feed_ok(s4, "e".to_bytes()), []) else { panic("5") }
   match refused(s4, "f".to_bytes()) {
     Some(m) => debug_assert(m == 4, "refused 4")
     None => debug_assert(false, "expected refused")

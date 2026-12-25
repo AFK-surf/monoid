@@ -168,13 +168,16 @@ test "the chat's … waiting for its whole row 1 s late, then the chat left, the
   let late = row_late_ms
   let faults : Array[String] = []
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  // Run "workspace switched" last per screen so one Tester serves all three leave cases per screen.
+  let leaves = ["chat left", "something else put up", "workspace switched"]
   for s in wait_screens {
     let (name, w, h, platform) = s
-    for what in chat_menu_leaves {
+    let calls : Array[Made] = []
+    let sent : Array[String] = []
+    let (t, src) = waits_tester(calls, sent, "home-pins", w, h, platform, late)
+    for what in leaves {
       let at = name + " " + what
-      let calls : Array[Made] = []
-      let sent : Array[String] = []
-      let (t, src) = waits_tester(calls, sent, "home-pins", w, h, platform, late)
+      let sent_from = sent.length()
       collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::open_page(.Chat(r)) })
       t.frame()
       // (its "…" pressed when a hand can: once the chat's page has come in (a Move, move_most_ms at the most), its row
@@ -197,10 +200,17 @@ test "the chat's … waiting for its whole row 1 s late, then the chat left, the
         faults.push(at + ": opened when the row came \{repr_array(collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.0 == "标题" || w.0 == "固定" || w.0 == "别的菜单" }), fn(x) { repr_tuple([utf16::debug_quote(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), dmath::format_double_shortest(x.4), dmath::format_double_shortest(x.5)]) }))}")
       }
       if what != "something else put up" {
-        let (asked, gone) = asked_and_gone(sent, "chatRow")
+        let since = collections::array_slice_clamp(sent, sent_from, sent.length())
+        let (asked, gone) = asked_and_gone(since, "chatRow")
         if !collections::arr_iter(asked).all(fn(id) { gone.contains(id) }) {
           faults.push(at + ": chatRow held on: asked \{repr_array(collections::arr_map(asked, fn(x) { (x).to_string() }))}, let go of \{repr_array(collections::arr_map(gone, fn(x) { (x).to_string() }))}")
         }
+      } else {
+        collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
+          sf::close_presented()
+          sfbase::close_page(sfbase::Page::Chat(r)) |> ignore
+        })
+        t.run_for(ui::move_most_ms)
       }
     }
   }

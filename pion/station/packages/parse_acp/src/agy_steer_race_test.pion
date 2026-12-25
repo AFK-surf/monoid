@@ -1,0 +1,253 @@
+// Regression tests for Antigravity CLI out-of-order prompt answers during concurrent promptTakeover steers.
+
+import "js_json"
+import "live_wire"
+
+fn asr_fmt_num(d : Double) -> String {
+  if d == 0.0 {
+    "0"
+  } else if js_json::is_safe_integer(d) {
+    d.to_int64().to_string()
+  } else {
+    d.to_string()
+  }
+}
+
+fn asr_j(s : String) -> js_json::JValue {
+  match js_json::parse(s) {
+    Ok(v) => v
+    Err(e) => panic("bad json: " + e + " in " + s)
+  }
+}
+
+fn asr_has_turn_ended(events : Array[js_json::JValue]) -> Bool {
+  for ev in events {
+    if live_wire::is_str(ev.get("type"), "turnEnded") {
+      return true
+    }
+  }
+  false
+}
+
+fn asr_has_turn_started(events : Array[js_json::JValue]) -> Bool {
+  for ev in events {
+    if live_wire::is_str(ev.get("type"), "turnStarted") {
+      return true
+    }
+  }
+  false
+}
+
+fn asr_turn_ended_kind(events : Array[js_json::JValue]) -> Option[String] {
+  for ev in events {
+    if live_wire::is_str(ev.get("type"), "turnEnded") {
+      return live_wire::str(live_wire::field(ev.get("outcome"), "kind"))
+    }
+  }
+  None
+}
+
+fn asr_has_kept_assistant(events : Array[js_json::JValue], text : String) -> Bool {
+  for ev in events {
+    if live_wire::is_str(ev.get("type"), "kept") {
+      let line = ev.get("line")
+      if live_wire::is_str(live_wire::field(line, "type"), "assistant") &&
+      live_wire::is_str(live_wire::field(line, "text"), text) {
+        return true
+      }
+    }
+  }
+  false
+}
+
+test "parse_acp: agy out-of-order steer end_turn promotes remaining in-flight prompt and keeps turn open" {
+  let s = Session::new("agy", true)
+  s.opened(resumed=false)
+  let _ = s.prompted(js_json::utf16_units("prompt:p0"), js_json::utf16_units("initial"))
+  let _ = s.injected(js_json::utf16_units("steer:s1"), true, js_json::utf16_units("first steer"))
+  let _ = s.injected(js_json::utf16_units("steer:s2"), true, js_json::utf16_units("second steer"))
+
+  // steer:s2 returns end_turn first while prompt:p0 and steer:s1 remain unanswered.
+  let said_s2 = s.line_with(
+    asr_j("{\"jsonrpc\":\"2.0\",\"id\":\"steer:s2\",\"result\":{\"stopReason\":\"end_turn\"}}"),
+    fn() -> Double { 1000.0 },
+    asr_fmt_num,
+  )
+  debug_assert(!said_s2.node, "agy out-of-order reply handled by parse_acp")
+  debug_assert(!asr_has_turn_ended(said_s2.events), "must not emit turnEnded while steer:s1 is unanswered")
+  debug_assert(said_s2.events.length() == 1 && live_wire::is_str(said_s2.events[0].get("type"), "answered") && said_s2.events[0].get("outcome") is None, "emits answered without outcome")
+  debug_assert(s.turn.busy, "turn stays busy after out-of-order steer:s2")
+  debug_assert(s.turn.owner == Some(js_json::utf16_units("steer:s1")), "most recent remaining prompt promoted to owner")
+
+  // prompt:p0 replies next: removed from steering, turn still busy on steer:s1.
+  let said_p0 = s.line_with(
+    asr_j("{\"jsonrpc\":\"2.0\",\"id\":\"prompt:p0\",\"result\":{\"stopReason\":\"end_turn\"}}"),
+    fn() -> Double { 1001.0 },
+    asr_fmt_num,
+  )
+  debug_assert(!asr_has_turn_ended(said_p0.events) && s.turn.busy && s.turn.steering.length() == 0, "prompt:p0 drains steering without ending turn")
+  debug_assert(s.turn.owner == Some(js_json::utf16_units("steer:s1")), "steer:s1 remains owner")
+
+  // steer:s1 finishes last: emits turnEnded completed.
+  let said_s1 = s.line_with(
+    asr_j("{\"jsonrpc\":\"2.0\",\"id\":\"steer:s1\",\"result\":{\"stopReason\":\"end_turn\"}}"),
+    fn() -> Double { 1002.0 },
+    asr_fmt_num,
+  )
+  debug_assert(asr_has_turn_ended(said_s1.events) && !s.turn.busy && s.turn.owner is None, "turn finishes cleanly when steer:s1 answers")
+}
+
+test "parse_acp: agy error reply and aborting turn still end immediately with steering present" {
+  // Error reply ends turn immediately.
+  let s_err = Session::new("agy", true)
+  s_err.opened(resumed=false)
+  let _ = s_err.prompted(js_json::utf16_units("prompt:e0"), js_json::utf16_units("init"))
+  let _ = s_err.injected(js_json::utf16_units("steer:e1"), true, js_json::utf16_units("steer"))
+  let said_err = s_err.line_with(
+    asr_j("{\"jsonrpc\":\"2.0\",\"id\":\"steer:e1\",\"error\":{\"code\":-32603,\"message\":\"boom\"}}"),
+    fn() -> Double { 1000.0 },
+    asr_fmt_num,
+  )
+  debug_assert(asr_has_turn_ended(said_err.events) && !s_err.turn.busy, "JSON-RPC error ends turn immediately")
+  debug_assert(s_err.turn.steering.length() == 0, "JSON-RPC error clears agy steering")
+
+  // Aborting turn ends immediately even when steering is non-empty.
+  let s_abort = Session::new("agy", true)
+  s_abort.opened(resumed=false)
+  let _ = s_abort.prompted(js_json::utf16_units("prompt:a0"), js_json::utf16_units("init"))
+  let _ = s_abort.injected(js_json::utf16_units("steer:a1"), true, js_json::utf16_units("steer"))
+  s_abort.turn.aborting = true
+  let said_abort = s_abort.line_with(
+    asr_j("{\"jsonrpc\":\"2.0\",\"id\":\"steer:a1\",\"result\":{\"stopReason\":\"cancelled\"}}"),
+    fn() -> Double { 1000.0 },
+    asr_fmt_num,
+  )
+  debug_assert(asr_has_turn_ended(said_abort.events) && !s_abort.turn.busy, "aborting turn ends immediately")
+  debug_assert(s_abort.turn.steering.length() == 0, "aborting turn clears agy steering")
+}
+
+test "parse_acp: agy next turn after aborted or errored steer finishes cleanly without zombie promotion" {
+  // 1. After JSON-RPC error on a steered turn.
+  let s_err = Session::new("agy", true)
+  s_err.opened(resumed=false)
+  let _ = s_err.prompted(js_json::utf16_units("prompt:e0"), js_json::utf16_units("init"))
+  let _ = s_err.injected(js_json::utf16_units("steer:e1"), true, js_json::utf16_units("steer"))
+  let _ = s_err.line_with(
+    asr_j("{\"jsonrpc\":\"2.0\",\"id\":\"steer:e1\",\"error\":{\"code\":-32603,\"message\":\"boom\"}}"),
+    fn() -> Double { 1000.0 },
+    asr_fmt_num,
+  )
+  let _ = s_err.prompted(js_json::utf16_units("prompt:next"), js_json::utf16_units("next turn"))
+  let _ = s_err.line_with(
+    asr_j("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"reply after error\"}}}}"),
+    fn() -> Double { 1001.0 },
+    asr_fmt_num,
+  )
+  let next_err = s_err.line_with(
+    asr_j("{\"jsonrpc\":\"2.0\",\"id\":\"prompt:next\",\"result\":{\"stopReason\":\"end_turn\"}}"),
+    fn() -> Double { 1002.0 },
+    asr_fmt_num,
+  )
+  debug_assert(asr_has_kept_assistant(next_err.events, "reply after error"), "flushes assistant text after errored steer")
+  debug_assert(asr_turn_ended_kind(next_err.events) == Some("completed"), "emits turnEnded completed after errored steer")
+  debug_assert(!s_err.turn.busy && s_err.turn.owner is None && s_err.turn.steering.length() == 0, "idle clean state after errored steer")
+
+  // 2. After aborted steered turn.
+  let s_abort = Session::new("agy", true)
+  s_abort.opened(resumed=false)
+  let _ = s_abort.prompted(js_json::utf16_units("prompt:a0"), js_json::utf16_units("init"))
+  let _ = s_abort.injected(js_json::utf16_units("steer:a1"), true, js_json::utf16_units("steer"))
+  s_abort.turn.aborting = true
+  let _ = s_abort.line_with(
+    asr_j("{\"jsonrpc\":\"2.0\",\"id\":\"steer:a1\",\"result\":{\"stopReason\":\"cancelled\"}}"),
+    fn() -> Double { 2000.0 },
+    asr_fmt_num,
+  )
+  let _ = s_abort.prompted(js_json::utf16_units("prompt:next"), js_json::utf16_units("next turn"))
+  let _ = s_abort.line_with(
+    asr_j("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"reply after abort\"}}}}"),
+    fn() -> Double { 2001.0 },
+    asr_fmt_num,
+  )
+  let next_abort = s_abort.line_with(
+    asr_j("{\"jsonrpc\":\"2.0\",\"id\":\"prompt:next\",\"result\":{\"stopReason\":\"end_turn\"}}"),
+    fn() -> Double { 2002.0 },
+    asr_fmt_num,
+  )
+  debug_assert(asr_has_kept_assistant(next_abort.events, "reply after abort"), "flushes assistant text after aborted steer")
+  debug_assert(asr_turn_ended_kind(next_abort.events) == Some("completed"), "emits turnEnded completed after aborted steer")
+  debug_assert(!s_abort.turn.busy && s_abort.turn.owner is None && s_abort.turn.steering.length() == 0, "idle clean state after aborted steer")
+}
+
+test "parse_acp: agy late superseded prompt answer while idle emits answered without turnStarted or turnEnded" {
+  let s = Session::new("agy", true)
+  s.opened(resumed=false)
+  let _ = s.prompted(js_json::utf16_units("prompt:a0"), js_json::utf16_units("init"))
+  let _ = s.injected(js_json::utf16_units("steer:a1"), true, js_json::utf16_units("steer"))
+  s.turn.aborting = true
+  let _ = s.line_with(
+    asr_j("{\"jsonrpc\":\"2.0\",\"id\":\"steer:a1\",\"result\":{\"stopReason\":\"cancelled\"}}"),
+    fn() -> Double { 1000.0 },
+    asr_fmt_num,
+  )
+
+  // Late cancelled reply for old prompt:a0 arrives while idle.
+  let late_cancel = s.line_with(
+    asr_j("{\"jsonrpc\":\"2.0\",\"id\":\"prompt:a0\",\"result\":{\"stopReason\":\"cancelled\"}}"),
+    fn() -> Double { 1001.0 },
+    asr_fmt_num,
+  )
+  debug_assert(!late_cancel.node, "late cancelled reply handled without forwarding to node")
+  debug_assert(late_cancel.events.length() == 1 && live_wire::is_str(late_cancel.events[0].get("type"), "answered") && late_cancel.events[0].get("outcome") is None, "emits answered without outcome")
+  debug_assert(!asr_has_turn_started(late_cancel.events) && !asr_has_turn_ended(late_cancel.events), "must not synthesize turnStarted/turnEnded")
+
+  // Late end_turn reply for another old prompt while still idle.
+  let late_end = s.line_with(
+    asr_j("{\"jsonrpc\":\"2.0\",\"id\":\"prompt:a0b\",\"result\":{\"stopReason\":\"end_turn\"}}"),
+    fn() -> Double { 1002.0 },
+    asr_fmt_num,
+  )
+  debug_assert(!late_end.node, "late end_turn reply handled without forwarding to node")
+  debug_assert(late_end.events.length() == 1 && live_wire::is_str(late_end.events[0].get("type"), "answered") && late_end.events[0].get("outcome") is None, "emits answered without outcome for late end_turn")
+  debug_assert(!asr_has_turn_started(late_end.events) && !asr_has_turn_ended(late_end.events), "must not synthesize turnStarted/turnEnded for late end_turn")
+
+  // Subsequent turn still completes cleanly.
+  let _ = s.prompted(js_json::utf16_units("prompt:next2"), js_json::utf16_units("next2"))
+  let _ = s.line_with(
+    asr_j("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"after late replies\"}}}}"),
+    fn() -> Double { 1003.0 },
+    asr_fmt_num,
+  )
+  let next2 = s.line_with(
+    asr_j("{\"jsonrpc\":\"2.0\",\"id\":\"prompt:next2\",\"result\":{\"stopReason\":\"end_turn\"}}"),
+    fn() -> Double { 1004.0 },
+    asr_fmt_num,
+  )
+  debug_assert(asr_has_kept_assistant(next2.events, "after late replies"), "flushes assistant text on next2")
+  debug_assert(asr_turn_ended_kind(next2.events) == Some("completed"), "next2 completes cleanly")
+  debug_assert(!s.turn.busy && s.turn.owner is None && s.turn.steering.length() == 0, "clean idle state after next2")
+}
+
+test "parse_acp: agy Session::of_state with stale steering clears it on prompted and finishes cleanly" {
+  let s = Session::of_state(
+    "agy",
+    true,
+    Some(asr_j("{\"busy\":false,\"aborting\":false,\"owner\":null,\"steering\":[\"prompt:old\"]}")),
+    Some(asr_j("{\"session\":\"s-1\",\"loading\":false}")),
+  )
+  let _ = s.prompted(js_json::utf16_units("prompt:fresh"), js_json::utf16_units("fresh"))
+  debug_assert(s.turn.steering.length() == 0, "prompted clears stale steering loaded from old snapshot")
+  let _ = s.line_with(
+    asr_j("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"fresh reply\"}}}}"),
+    fn() -> Double { 1000.0 },
+    asr_fmt_num,
+  )
+  let said = s.line_with(
+    asr_j("{\"jsonrpc\":\"2.0\",\"id\":\"prompt:fresh\",\"result\":{\"stopReason\":\"end_turn\"}}"),
+    fn() -> Double { 1001.0 },
+    asr_fmt_num,
+  )
+  debug_assert(asr_has_kept_assistant(said.events, "fresh reply"), "flushes assistant text on fresh turn")
+  debug_assert(asr_turn_ended_kind(said.events) == Some("completed"), "fresh turn completes cleanly")
+  debug_assert(!s.turn.busy && s.turn.owner is None && s.turn.steering.length() == 0, "clean idle state after fresh turn")
+}

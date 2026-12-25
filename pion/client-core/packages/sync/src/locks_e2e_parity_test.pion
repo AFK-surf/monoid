@@ -33,7 +33,7 @@ test "a personal pairing prompt names each workspace bound to that lock" {
     at: 1L,
     until: 300000L,
     places: [],
-    hidden: false, proved: false, pending_id: None, on_settled: fn(_ : base_codec::Json) -> Unit { () },
+    hidden: false, proved: false, pending_id: None, kept_signers: Map::new(), on_settled: fn(_ : base_codec::Json) -> Unit { () },
     on_away: fn() {},
     on_end: fn() {},
     personal: Some(PairAskPersonal::{ subs: [sub], key: "", later: true }),
@@ -45,6 +45,7 @@ test "a personal pairing prompt names each workspace bound to that lock" {
   let prompt = core.lock_pairing_prompts[0]
   pr_must(prompt.workspaces.length() == 1 && cj_string(prompt.workspaces[0], "id") == Some(LW_WS), "the prompt names the bound workspace")
   core.stop()
+  ho_reset()
 }
 
 test "a web page waits for workspace approval when its person already has a personal lock" {
@@ -53,4 +54,5 @@ test "a web page waits for workspace approval when its person already has a pers
   let (waiting, approvers) = core.pair_waiting_in(lw_pub_hex(lw_seed(412)))
   pr_must(waiting == [LW_WS] && approvers.get(LW_WS).is_some(), "the bound person can approve a web page on the workspace lock")
   core.stop()
+  ho_reset()
 }

@@ -1,0 +1,247 @@
+import "base_codec"
+import "host_runtime"
+import "station_connects"
+import "station_sys"
+
+fn ftlc_serve(w : World, lfd : Int, stop : AtomicInt) -> Unit {
+  while stop.load() == 0 {
+    let cfd = tcp_accept(w, lfd)
+    if cfd < 0 { break }
+    if stop.load() != 0 { tcp_close(w, cfd); break }
+    let (method, target, body) = fbm_read_req(w, cfd)
+    let resp = if target.contains("/tenant_access_token/") {
+      "{\"code\":0,\"tenant_access_token\":\"t-unit\",\"expire\":7200}"
+    } else if method == "GET" && target.starts_with("/open-apis/im/v1/chats/") {
+      let cid = target.slice("/open-apis/im/v1/chats/".length(), target.length())
+      if cid.starts_with("oc_topic") {
+        "{\"code\":0,\"data\":{\"chat_mode\":\"topic\",\"name\":\"TopicRoom\"}}"
+      } else {
+        "{\"code\":0,\"data\":{\"chat_mode\":\"group\",\"name\":\"RegRoom\"}}"
+      }
+    } else if method == "GET" && target.starts_with("/open-apis/im/v1/messages/") {
+      let mid = target.slice("/open-apis/im/v1/messages/".length(), target.length())
+      if mid == "om_rb_pos" {
+        "{\"code\":0,\"data\":{\"items\":[{\"message_id\":\"om_rb_pos\",\"thread_id\":\"omt_rb_pos\",\"message_position\":9}]}}"
+      } else {
+        "{\"code\":0,\"data\":{\"items\":[{\"message_id\":\"" + mid + "\"}]}}"
+      }
+    } else if target.ends_with("/reply") {
+      if target.contains("/om_b1/") {
+        "{\"code\":0,\"data\":{\"message_id\":\"om_b2\",\"thread_id\":\"omt_b2\",\"message_position\":2}}"
+      } else if target.contains("/om_hp1/") {
+        "{\"code\":0,\"data\":{\"message_id\":\"om_hp2\",\"thread_id\":\"omt_hp2\"}}"
+      } else {
+        "{\"code\":0,\"data\":{\"message_id\":\"om_rep_meta\",\"thread_id\":\"omt_rep_meta\",\"message_position\":7}}"
+      }
+    } else {
+      let j = fbm_parse_obj(body)
+      let rid = j_str(j, "receive_id")
+      if rid == "oc_reg_extra" {
+        "{\"code\":0,\"data\":{\"message_id\":\"om_reg_extra\",\"chat_id\":\"oc_reg_extra\",\"thread_id\":\"omt_reg_extra\",\"message_position\":\"3\"}}"
+      } else if rid == "oc_reg_split" {
+        "{\"code\":0,\"data\":{\"message_id\":\"om_b1\",\"chat_id\":\"oc_reg_split\"}}"
+      } else if rid == "oc_reg_pair" {
+        "{\"code\":0,\"data\":{\"message_id\":\"om_hp1\",\"chat_id\":\"oc_reg_pair\",\"message_position\":9}}"
+      } else if rid == "ou_ada_flat" {
+        "{\"code\":0,\"data\":{\"message_id\":\"om_dm_flat\",\"chat_id\":\"oc_dm_flat\",\"thread_id\":\"omt_dm_sub\",\"message_position\":1}}"
+      } else if rid == "oc_topic_rb" {
+        "{\"code\":0,\"data\":{\"message_id\":\"om_rb_pos\",\"chat_id\":\"oc_topic_rb\"}}"
+      } else {
+        "{\"code\":0,\"data\":{\"message_id\":\"om_other\",\"chat_id\":\"" + rid + "\"}}"
+      }
+    }
+    fbm_send_json(w, cfd, resp)
+    tcp_close(w, cfd)
+  }
+  tcp_close(w, lfd)
+}
+
+test "FB-254: feishu_heard, feishu_post_message_meta, and feishu_begin_message_checked_meta preserve open_thread_id and message_position" (w : World) {
+  station_sys::set_world(w)
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  fbm_check(lfd >= 0, "tcp_listen failed")
+  let port = tcp_local_port(w, lfd)
+  fbm_check(port > 0, "tcp_local_port failed")
+  let base = "http://127.0.0.1:" + port.to_string()
+  let stop_srv = AtomicInt::new(0)
+  let dir = "/tmp/ftl-hc-" + clock_now_ms(w).to_string()
+  fbm_check(fs_mkdir_p(w, dir), "mkdir dir")
+  let cfg_json =
+  "{\"connects\":[{" +
+  "\"id\":\"fs-1\",\"kind\":\"feishu\",\"workspace\":\"ws-1\",\"enabled\":true," +
+  "\"feishu\":{\"appId\":\"cli_1\",\"appSecret\":\"sec_1\",\"domain\":\"feishu\",\"threads\":true,\"directThreads\":false}" +
+  "},{" +
+  "\"id\":\"fs-flat\",\"kind\":\"feishu\",\"workspace\":\"ws-1\",\"enabled\":true," +
+  "\"feishu\":{\"appId\":\"cli_2\",\"appSecret\":\"sec_2\",\"domain\":\"feishu\",\"threads\":false,\"directThreads\":false}" +
+  "}]}"
+  fbm_check(fs_write(w, dir + "/config.json", cfg_json).is_ok(), "write config.json")
+  let cfgs = read_connects_config_path(dir)
+  fbm_check(cfgs.length() == 2, "expected 2 configs")
+  let cfg = cfgs[0]
+  let cfg_flat = cfgs[1]
+
+  // Edge cases of feishu_position_value
+  fbm_check(station_connects::feishu_position_value(base_codec::json_int(0)) == "0", "0 preserved")
+  fbm_check(station_connects::feishu_position_value(base_codec::json_int(-1)) == "", "negative dropped")
+  fbm_check(station_connects::feishu_position_value(base_codec::Json::Num(1.5, "1.5")) == "", "float dropped")
+  fbm_check(station_connects::feishu_position_value(base_codec::json_str(" 42 ")) == "42", "trimmed string kept")
+  fbm_check(station_connects::feishu_position_value(base_codec::json_null()) == "", "null dropped")
+
+  let ev_reg_json = match base_codec::json_parse("{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_ada\"}},\"message\":{\"chat_id\":\"oc_reg_in\",\"chat_type\":\"group\",\"message_id\":\"om_reg_2\",\"root_id\":\"om_reg_1\",\"thread_id\":\" omt_in_1 \",\"message_position\":12,\"message_type\":\"text\",\"content\":\"{\\\"text\\\":\\\"hi\\\"}\",\"create_time\":\"1000\",\"mentions\":[{\"key\":\"@_user_1\",\"id\":{\"open_id\":\"ou_bot\"}}]}}") {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  let p_reg = match station_connects::feishu_parse_message_for_app(ev_reg_json, "ou_bot", "cli_1") {
+    Some(v) => v
+    None => panic("parse reg")
+  }
+  fbm_check(p_reg.topic == Some("omt_in_1"), "topic trimmed")
+  fbm_check(p_reg.message_position == Some("12"), "position normalized")
+
+  let ev_topic_json = match base_codec::json_parse("{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_ada\"}},\"message\":{\"chat_id\":\"oc_topic_in\",\"chat_type\":\"group\",\"message_id\":\"om_top_1\",\"thread_id\":\"omt_topic_in\",\"message_type\":\"text\",\"content\":\"{\\\"text\\\":\\\"topic\\\"}\",\"create_time\":\"1001\"}}") {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  let p_topic = match station_connects::feishu_parse_message_for_app(ev_topic_json, "ou_bot", "cli_1") {
+    Some(v) => v
+    None => panic("parse topic")
+  }
+  fbm_check(p_topic.topic == Some("omt_topic_in"), "topic parsed")
+  fbm_check(p_topic.message_position is None, "absent position stays None")
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() { ftlc_serve(w, lfd, stop_srv) })
+    let inbound : Channel[ConnectInboundEvent] = Channel::new(4)
+    let got : Mutex[Array[ConnectInboundEvent]] = Mutex::new([])
+    let stop_tok = host_runtime::CancelToken::new()
+    spawn(s, fn() {
+      for _ in 0..<3 {
+        match inbound.recv_timeout(5000L) {
+          Ok(Some(ev)) => {
+            got.with_lock(fn(xs) { xs.push(ev) })
+            match ev.ack { Some(a) => { let _ = a.send(true) }; None => () }
+          }
+          _ => break
+        }
+      }
+    })
+    let link = FeishuLink::{
+      data_dir: dir,
+      base,
+      tenant_token: "t-unit",
+      people: PeopleNames::new(),
+      inbound,
+      seen: FeishuSeenTracker::new(dir, "fs-1"),
+      stop: stop_tok,
+    }
+    let chat_topics : Map[String, Bool] = Map::new()
+    fbm_check(feishu_heard(w, link, cfg, chat_topics, "t1", p_reg), "heard reg")
+    fbm_check(feishu_heard(w, link, cfg, chat_topics, "t1", p_topic), "heard topic")
+    // P1-1: flat group inbound carrying thread_id/message_position must leave event fields empty
+    let ev_flat_json = match base_codec::json_parse("{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_ada\"}},\"message\":{\"chat_id\":\"oc_flat_in\",\"chat_type\":\"group\",\"message_id\":\"om_flat_1\",\"thread_id\":\"omt_flat_sub\",\"message_position\":8,\"message_type\":\"text\",\"content\":\"{\\\"text\\\":\\\"hi\\\"}\",\"create_time\":\"1002\",\"mentions\":[{\"key\":\"@_user_1\",\"id\":{\"open_id\":\"ou_bot\"}}]}}") {
+      Ok(v) => v
+      Err(e) => panic(e)
+    }
+    let p_flat = match station_connects::feishu_parse_message_for_app(ev_flat_json, "ou_bot", "cli_2") {
+      Some(v) => v
+      None => panic("parse flat")
+    }
+    fbm_check(feishu_heard(w, link, cfg_flat, chat_topics, "t1", p_flat), "heard flat")
+    got.with_lock(fn(xs) {
+      fbm_check(xs.length() == 3, "expected 3 inbound events")
+      fbm_check(xs[0].thread_ts == "om_reg_1", "reg thread_ts stays root_id: " + xs[0].thread_ts)
+      fbm_check(xs[0].open_thread_id == "omt_in_1", "reg open_thread_id")
+      fbm_check(xs[0].message_position == "12", "reg message_position")
+      fbm_check(xs[1].thread_ts == "omt_topic_in", "topic thread_ts is omt")
+      fbm_check(xs[1].open_thread_id == "omt_topic_in", "topic open_thread_id")
+      fbm_check(xs[1].message_position == "", "topic missing message_position stays empty")
+      fbm_check(xs[2].open_thread_id == "", "flat inbound must drop open_thread_id: " + xs[2].open_thread_id)
+      fbm_check(xs[2].message_position == "", "flat inbound must drop message_position: " + xs[2].message_position)
+    })
+
+    // feishu_post_message_meta captures reply thread_id + message_position
+    let post_meta = match feishu_post_message_meta(w, dir, "fs-1", "ws-1", "ws-1", "oc_reg_in", Some("om_reg_1"), "reply", [], None, reply_in_thread=true, card_thread_ts="om_reg_1", base_override=base) {
+      Ok(v) => v
+      Err(e) => panic("post_meta: " + e)
+    }
+    fbm_check(post_meta.message_id == "om_rep_meta", "post message_id")
+    fbm_check(post_meta.open_thread_id == "omt_rep_meta", "post open_thread_id")
+    fbm_check(post_meta.message_position == "7", "post message_position")
+
+    // P1-1: flat outbound with explicit replyTo must NOT return sub-topic links
+    let flat_post = match feishu_post_message_meta(w, dir, "fs-flat", "ws-1", "ws-1", "oc_flat_in", Some("om_sub_target"), "reply flat", [], None, reply_in_thread=true, card_thread_ts="om_flat_1", base_override=base) {
+      Ok(v) => v
+      Err(e) => panic("flat_post: " + e)
+    }
+    fbm_check(flat_post.open_thread_id == "", "flat replyTo must drop open_thread_id: " + flat_post.open_thread_id)
+    fbm_check(flat_post.message_position == "", "flat replyTo must drop message_position: " + flat_post.message_position)
+
+    // feishu_begin_message_checked_meta preserves Regular thread_ts while capturing extra thread_id + message_position
+    let reg_begin = match feishu_begin_message_checked_meta(w, dir, "fs-1", "ws-1", "ws-1", "oc_reg_extra", "hi", [], None, base_override=base) {
+      Ok(v) => v
+      Err(FeishuBeginBeforePost(e)) => panic("reg_begin before: " + e)
+      Err(FeishuBeginUnknown(e)) => panic("reg_begin unknown: " + e)
+      Err(FeishuBeginAfterPost(_, _, _, e)) => panic("reg_begin after: " + e)
+    }
+    fbm_check(reg_begin.thread_ts == "om_reg_extra", "regular thread_ts stays message_id")
+    fbm_check(reg_begin.open_thread_id == "omt_reg_extra", "regular open_thread_id captured")
+    fbm_check(reg_begin.message_position == "3", "regular message_position captured")
+
+    // P1-1: flat begin on regular group and DM must NOT return sub-topic links
+    let flat_g_begin = match feishu_begin_message_checked_meta(w, dir, "fs-flat", "ws-1", "ws-1", "oc_reg_extra", "hi flat", [], None, base_override=base) {
+      Ok(v) => v
+      Err(FeishuBeginBeforePost(e)) => panic("flat_g_begin before: " + e)
+      Err(FeishuBeginUnknown(e)) => panic("flat_g_begin unknown: " + e)
+      Err(FeishuBeginAfterPost(_, _, _, e)) => panic("flat_g_begin after: " + e)
+    }
+    fbm_check(flat_g_begin.open_thread_id == "", "flat group begin must drop open_thread_id: " + flat_g_begin.open_thread_id)
+    fbm_check(flat_g_begin.message_position == "", "flat group begin must drop message_position: " + flat_g_begin.message_position)
+    let flat_dm_begin = match feishu_begin_message_checked_meta(w, dir, "fs-flat", "ws-1", "ws-1", "ou_ada_flat", "hi dm", [], None, base_override=base) {
+      Ok(v) => v
+      Err(FeishuBeginBeforePost(e)) => panic("flat_dm_begin before: " + e)
+      Err(FeishuBeginUnknown(e)) => panic("flat_dm_begin unknown: " + e)
+      Err(FeishuBeginAfterPost(_, _, _, e)) => panic("flat_dm_begin after: " + e)
+    }
+    fbm_check(flat_dm_begin.open_thread_id == "", "flat DM begin must drop open_thread_id: " + flat_dm_begin.open_thread_id)
+    fbm_check(flat_dm_begin.message_position == "", "flat DM begin must drop message_position: " + flat_dm_begin.message_position)
+
+    // P2-1: follow-up /reply chunk in thread mode supplies open_thread_id and message_position
+    let sb = StringBuilder()
+    for _ in 0..<6000 { sb.write_string("a") }
+    sb.write_string("\n\nb")
+    let split_begin = match feishu_begin_message_checked_meta(w, dir, "fs-1", "ws-1", "ws-1", "oc_reg_split", sb.to_string(), [], None, base_override=base) {
+      Ok(v) => v
+      Err(FeishuBeginBeforePost(e)) => panic("split_begin before: " + e)
+      Err(FeishuBeginUnknown(e)) => panic("split_begin unknown: " + e)
+      Err(FeishuBeginAfterPost(_, _, _, e)) => panic("split_begin after: " + e)
+    }
+    fbm_check(split_begin.thread_ts == "om_b1", "split begin thread_ts stays message_id")
+    fbm_check(split_begin.open_thread_id == "omt_b2", "split begin open_thread_id from follow-up reply: " + split_begin.open_thread_id)
+    fbm_check(split_begin.message_position == "2", "split begin message_position from follow-up reply: " + split_begin.message_position)
+
+    // R3 [P2-1]: chunk 0 has message_position without thread_id; chunk 1 supplies thread_id without message_position
+    let pair_begin = match feishu_begin_message_checked_meta(w, dir, "fs-1", "ws-1", "ws-1", "oc_reg_pair", sb.to_string(), [], None, base_override=base) {
+      Ok(v) => v
+      Err(FeishuBeginBeforePost(e)) => panic("pair_begin before: " + e)
+      Err(FeishuBeginUnknown(e)) => panic("pair_begin unknown: " + e)
+      Err(FeishuBeginAfterPost(_, _, _, e)) => panic("pair_begin after: " + e)
+    }
+    fbm_check(pair_begin.open_thread_id == "omt_hp2", "pair begin open_thread_id from follow-up reply: " + pair_begin.open_thread_id)
+    fbm_check(pair_begin.message_position == "", "pair begin must clear stale chunk-0 pos: " + pair_begin.message_position)
+
+    // Topic readback captures thread_id + message_position from GET /messages/:id
+    let rb_begin = match feishu_begin_message_checked_meta(w, dir, "fs-1", "ws-1", "ws-1", "oc_topic_rb", "hi", [], None, base_override=base) {
+      Ok(v) => v
+      Err(FeishuBeginBeforePost(e)) => panic("rb_begin before: " + e)
+      Err(FeishuBeginUnknown(e)) => panic("rb_begin unknown: " + e)
+      Err(FeishuBeginAfterPost(_, _, _, e)) => panic("rb_begin after: " + e)
+    }
+    fbm_check(rb_begin.thread_ts == "omt_rb_pos", "readback thread_ts")
+    fbm_check(rb_begin.open_thread_id == "omt_rb_pos", "readback open_thread_id")
+    fbm_check(rb_begin.message_position == "9", "readback message_position")
+
+    stop_srv.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", port)
+    if wake >= 0 { tcp_close(w, wake) }
+  })
+}

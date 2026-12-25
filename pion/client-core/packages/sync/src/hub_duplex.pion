@@ -1,0 +1,853 @@
+// Full-duplex `streams-v1` stream open (`duplex_k` / `screen_k`) on a `SharedHubLink`.
+// Sends `HUB_OPEN` with `flags = 0` (no `HUB_FIN`), merges `more` JSON fields into `meta`,
+// supports consumer-driven `take_k` + `HUB_WIN` backpressure, upload `write_k` + `send_credit`
+// backpressure, idempotent `close()` emitting `HUB_RST(HUB_CANCEL)`, and strict `may_send()` gating.
+import "base_codec"
+import "effect"
+import "shell"
+
+fn hub_duplex_meta(
+  method_name : String,
+  path : String,
+  headers : Array[(String, String)],
+  credential : String,
+  more : Array[(String, base_codec::Json)],
+) -> String {
+  let hdrs : Array[base_codec::Json] = []
+  for pair in headers {
+    hdrs.push(base_codec::json_arr([base_codec::json_str(pair.0), base_codec::json_str(pair.1)]))
+  }
+  let pairs : Array[(String, base_codec::Json)] = [
+    ("method", base_codec::json_str(method_name)),
+    ("path", base_codec::json_str(path)),
+    ("headers", base_codec::json_arr(hdrs)),
+    ("credential", base_codec::json_str(credential)),
+    ("sse", base_codec::json_bool(false)),
+    ("duplex", base_codec::json_bool(true)),
+  ]
+  for entry in more {
+    if entry.0 != "duplex" {
+      pairs.push(entry)
+    }
+  }
+  base_codec::json_stringify(base_codec::json_obj(pairs))
+}
+
+fn SharedHubLink::duplex_close_stream(self : SharedHubLink, st : HubStream, send_rst : Bool) -> Unit {
+  if st.sid != 0L {
+    self.streams.remove(st.sid)
+  }
+  self.stream_ended()
+  st.inbox.shutdown()
+  if send_rst && st.error.is_none() && !st.received_fin {
+    self.reset_stream(st, HUB_CANCEL)
+  }
+}
+
+/// Queue decoded/wire receive credit back to the Hub peer as one coalesced `HUB_WIN` per stream.
+fn SharedHubLink::flush_stream_win(self : SharedHubLink, st : HubStream, may_send : () -> Bool) -> Unit {
+  if st.win_flushing || st.pending_win_decoded <= 0L || st.remote_ended || st.received_fin || st.error.is_some() {
+    return
+  }
+  st.win_flushing = true
+  let made : Array[Bool] = [false]
+  self.enqueue(HubOut::{
+    make: fn() -> Option[HubFrame] {
+      made[0] = true
+      st.win_flushing = false
+      if st.pending_win_decoded <= 0L || st.remote_ended || st.received_fin || st.error.is_some() || !may_send() {
+        return None
+      }
+      let dec = st.pending_win_decoded
+      let wire = st.pending_win_wire
+      st.pending_win_decoded = 0L
+      st.pending_win_wire = 0
+      st.read_granted_total += dec
+      st.read_wire_credit += wire
+      Some(HubFrame::{ kind: HUB_WIN, flags: 0, sid: st.sid, payload: hub_number(dec, 4) })
+    },
+    sent: fn(_ : effect::Exit[Unit]) -> Unit {
+      if !made[0] {
+        st.win_flushing = false
+      }
+    },
+  })
+}
+
+/// FIFO single-writer queue for a full-duplex Hub stream.
+/// Serializes concurrent `write_k` calls so frames never interleave or fail with spurious `Interrupted`.
+struct HubDuplexWriter {
+  link : SharedHubLink
+  stream : HubStream
+  closed : Array[Bool]
+  may_send : () -> Bool
+  queue : Array[(Bytes, (effect::Exit[Unit]) -> Unit)]
+  mut head : Int
+  mut busy : Bool
+}
+
+fn HubDuplexWriter::enqueue(self : HubDuplexWriter, bytes : Bytes, wk : (effect::Exit[Unit]) -> Unit) -> Unit {
+  if self.closed[0] || !self.may_send() {
+    wk(effect::Exit::Interrupted)
+    return
+  }
+  if bytes.length() == 0 && !self.busy {
+    wk(effect::Exit::Succeeded(()))
+    return
+  }
+  self.queue.push((bytes, wk))
+  if !self.busy {
+    self.drain_next()
+  }
+}
+
+fn HubDuplexWriter::cancel_pending(self : HubDuplexWriter) -> Unit {
+  while self.head < self.queue.length() {
+    let (_, wk) = self.queue[self.head]
+    self.head += 1
+    wk(effect::Exit::Interrupted)
+  }
+  self.queue.clear()
+  self.head = 0
+}
+
+fn HubDuplexWriter::drain_next(self : HubDuplexWriter) -> Unit {
+  if self.head >= self.queue.length() {
+    self.queue.clear()
+    self.head = 0
+    self.busy = false
+    return
+  }
+  let (bytes, wk) = self.queue[self.head]
+  self.head += 1
+  if self.head == self.queue.length() {
+    self.queue.clear()
+    self.head = 0
+  }
+  if self.closed[0] || !self.may_send() {
+    self.busy = false
+    wk(effect::Exit::Interrupted)
+    self.cancel_pending()
+    return
+  }
+  self.busy = true
+  // P2-9: run each queued write on its own fiber so interrupting writer A never interrupts queued writer B.
+  let _ = self.link.sh.rt.fork_quiet_named("hub-duplex-write", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.link.duplex_write_step_k(self.stream, bytes, 0, self.closed, self.may_send, fn(ex : effect::Exit[Unit]) -> Unit {
+      wk(ex)
+      if self.closed[0] || !self.may_send() {
+        self.busy = false
+        self.cancel_pending()
+        done(effect::Exit::Succeeded(()))
+        return
+      }
+      self.drain_next()
+      done(effect::Exit::Succeeded(()))
+    })
+  })
+}
+
+/// Write bytes over an open full-duplex `HubStream` in chunks bounded by `HUB_CHUNK` and `send_credit`,
+/// waiting on `st.send_wakeup` when peer credit is exhausted (`HUB_WIN` backpressure).
+fn SharedHubLink::duplex_write_step_k(
+  self : SharedHubLink,
+  st : HubStream,
+  bytes : Bytes,
+  offset : Int,
+  closed : Array[Bool],
+  may_send : () -> Bool,
+  k : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  if offset >= bytes.length() {
+    k(effect::Exit::Succeeded(()))
+    return
+  }
+  if effect::is_interrupted() || closed[0] || !may_send() {
+    k(effect::Exit::Interrupted)
+    return
+  }
+  match st.error {
+    Some(e) => {
+      k(effect::Exit::Failed(e))
+      return
+    }
+    None => ()
+  }
+  if st.remote_ended || self.closed {
+    k(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
+    return
+  }
+  if st.send_credit <= 0 {
+    st.send_wakeup.wait_k(fn(ex : effect::Exit[Unit]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(_) => self.duplex_write_step_k(st, bytes, offset, closed, may_send, k)
+        other => k(other)
+      }
+    })
+    return
+  }
+  let available = if st.send_credit < HUB_CHUNK { st.send_credit } else { HUB_CHUNK }
+  let remaining = bytes.length() - offset
+  let size = if available < remaining { available } else { remaining }
+  let end = offset + size
+  let gone : Array[Bool] = [false]
+  let credit_short : Array[Bool] = [false]
+  let sent : effect::Deferred[effect::Exit[Unit]] = effect::Deferred::new()
+  self.enqueue(HubOut::{
+    make: fn() -> Option[HubFrame] {
+      if gone[0] || closed[0] || st.error.is_some() || !may_send() {
+        return None
+      }
+      if st.send_credit < size {
+        credit_short[0] = true
+        return None
+      }
+      st.send_credit -= size
+      Some(HubFrame::{
+        kind: HUB_DATA,
+        flags: 0,
+        sid: st.sid,
+        payload: bytes.slice(offset, end),
+      })
+    },
+    sent: fn(ex : effect::Exit[Unit]) -> Unit { let _ = sent.succeed(ex) },
+  })
+  sent.wait_k(fn(waited : effect::Exit[effect::Exit[Unit]]) -> Unit {
+    if credit_short[0] {
+      if closed[0] || !may_send() {
+        k(effect::Exit::Interrupted)
+        return
+      }
+      match st.error {
+        Some(e) => {
+          k(effect::Exit::Failed(e))
+          return
+        }
+        None => ()
+      }
+      if st.send_credit > 0 {
+        self.duplex_write_step_k(st, bytes, offset, closed, may_send, k)
+      } else {
+        st.send_wakeup.wait_k(fn(wx : effect::Exit[Unit]) -> Unit {
+          match wx {
+            effect::Exit::Succeeded(_) => self.duplex_write_step_k(st, bytes, offset, closed, may_send, k)
+            other => k(other)
+          }
+        })
+      }
+      return
+    }
+    match waited {
+      effect::Exit::Succeeded(effect::Exit::Succeeded(_)) =>
+      self.duplex_write_step_k(st, bytes, end, closed, may_send, k)
+      effect::Exit::Succeeded(other) => k(other)
+      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+      effect::Exit::Interrupted => {
+        gone[0] = true
+        k(effect::Exit::Interrupted)
+      }
+    }
+  })
+}
+
+/// Open a full-duplex `StationDuplex` stream over this `SharedHubLink`.
+fn SharedHubLink::open_duplex_k(
+  self : SharedHubLink,
+  workspace : String,
+  station : String,
+  method_name : String,
+  path : String,
+  headers : Array[(String, String)],
+  more : Array[(String, base_codec::Json)],
+  credential : String,
+  started : Array[Bool],
+  may_send : () -> Bool,
+  k : (effect::Exit[StationDuplex]) -> Unit,
+  head_timeout_ms : Option[Int] = None,
+) -> Unit {
+  if !may_send() {
+    k(effect::Exit::Interrupted)
+    return
+  }
+  if !self.workspaces.contains(workspace) {
+    k(effect::Exit::Failed(hub_error("cross_workspace")))
+    return
+  }
+  if !self.duplex {
+    k(effect::Exit::Failed(hub_error("unsupported")))
+    return
+  }
+  if self.closed || self.next_sid == HUB_U32_MAX {
+    k(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
+    return
+  }
+  let key = workspace + "/" + station
+  if !self.is_online(key) {
+    k(effect::Exit::Failed(hub_reset_error(HUB_STATION_OFFLINE)))
+    return
+  }
+  let st = HubStream::{
+    sid: 0L,
+    workspace: workspace,
+    lane: 0,
+    inbox: effect::Queue::bounded(1024),
+    remote_ended: false,
+    error: None,
+    queued_bytes: 0,
+    send_credit: HUB_WINDOW,
+    read_granted_total: HUB_WINDOW.to_int64(),
+    read_decoded_total: 0L,
+    read_wire_credit: HUB_WINDOW,
+    pending_win_decoded: 0L,
+    pending_win_wire: 0,
+    win_flushing: false,
+    send_wakeup: effect::Deferred::new(),
+    sent_open: false,
+    sent_rst: false,
+    opened_at: -1L,
+    sent_fin: false,
+    received_head: false,
+    received_fin: false,
+  }
+  let ended : Array[Bool] = [false]
+  let refused : Array[Option[effect::Exit[Unit]]] = [None]
+  let opened : effect::Deferred[effect::Exit[Unit]] = effect::Deferred::new()
+  let deadline = self.sh.rt.fork_quiet_named("hub-duplex-head-deadline", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    let eff_head_ms = match head_timeout_ms {
+      Some(ms) => if ms > 0 { ms } else { 1 }
+      None => self.req_timeout_ms
+    }
+    effect::sleep_k(eff_head_ms, fn(ex : effect::Exit[Unit]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(_) => if !st.received_head && st.error.is_none() && !st.remote_ended && !ended[0] {
+          st.stop(hub_error(HUB_TIMEOUT))
+          if st.sent_open && self.sh.rt.now() - st.opened_at >= (self.req_timeout_ms / 2).to_int64() {
+            self.suspect_on_timeout()
+          }
+          self.reset_stream(st, HUB_CANCEL)
+          let _ = opened.succeed(effect::Exit::Failed(hub_error(HUB_TIMEOUT)))
+        }
+        _ => ()
+      }
+      done(effect::Exit::Succeeded(()))
+    })
+  })
+  let fail_open = fn(ex : effect::Exit[StationDuplex], send_rst : Bool) -> Unit {
+    if ended[0] {
+      return
+    }
+    ended[0] = true
+    deadline.interrupt()
+    self.duplex_close_stream(st, send_rst)
+    k(ex)
+  }
+  self.enqueue(HubOut::{
+    make: fn() -> Option[HubFrame] {
+      if ended[0] || st.error.is_some() || !may_send() {
+        return None
+      }
+      if self.next_sid == HUB_U32_MAX {
+        refused[0] = Some(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
+        self.close(HUB_UNAVAILABLE)
+        return None
+      }
+      if !self.workspaces.contains(workspace) {
+        refused[0] = Some(effect::Exit::Failed(hub_error("cross_workspace")))
+        return None
+      }
+      if !self.duplex {
+        refused[0] = Some(effect::Exit::Failed(hub_error("unsupported")))
+        return None
+      }
+      if !self.is_online(key) {
+        refused[0] = Some(effect::Exit::Failed(hub_reset_error(HUB_STATION_OFFLINE)))
+        return None
+      }
+      let meta = hub_duplex_meta(method_name, path, headers, credential, more)
+      let initial = match hub_make_open(workspace, station, meta, Bytes::new(0)) {
+        Some(payload) => payload
+        None => {
+          refused[0] = Some(effect::Exit::Failed(hub_reset_error(HUB_UNSUPPORTED)))
+          return None
+        }
+      }
+      self.next_sid += 1L
+      st.sid = self.next_sid
+      self.streams.set(st.sid, st)
+      started[0] = true
+      st.sent_open = true
+      st.opened_at = self.sh.rt.now()
+      // Full-duplex OPEN: flags = 0 (never HUB_FIN).
+      Some(HubFrame::{ kind: HUB_OPEN, flags: 0, sid: st.sid, payload: initial })
+    },
+    sent: fn(ex : effect::Exit[Unit]) -> Unit {
+      let _ = opened.succeed(match refused[0] { Some(why) => why; None => ex })
+    },
+  })
+  opened.wait_k(fn(waited : effect::Exit[effect::Exit[Unit]]) -> Unit {
+    let open_ex = match waited {
+      effect::Exit::Succeeded(ex) => ex
+      effect::Exit::Failed(e) => effect::Exit::Failed(e)
+      effect::Exit::Interrupted => effect::Exit::Interrupted
+    }
+    match open_ex {
+      effect::Exit::Succeeded(_) => {
+        if !may_send() {
+          fail_open(effect::Exit::Interrupted, true)
+          return
+        }
+        st.inbox.take_k(fn(ex : effect::Exit[(HubFrame, Int64)]) -> Unit {
+          deadline.interrupt()
+          if effect::is_interrupted() || !may_send() {
+            fail_open(effect::Exit::Interrupted, true)
+            return
+          }
+          match st.error {
+            Some(e) => {
+              fail_open(effect::Exit::Failed(e), false)
+              return
+            }
+            None => ()
+          }
+          match ex {
+            effect::Exit::Succeeded((frame, granted_at_arrival)) => {
+              st.queued_bytes -= HUB_HEAD + frame.payload.length()
+              if frame.kind != HUB_RES {
+                self.reject_stream(st, HUB_PROTOCOL_ERROR)
+                fail_open(effect::Exit::Failed(hub_reset_error(HUB_PROTOCOL_ERROR)), false)
+                return
+              }
+              let meta = match hub_meta_at(frame.payload, 0) {
+                Some(m) => m
+                None => {
+                  self.reject_stream(st, HUB_PROTOCOL_ERROR)
+                  fail_open(effect::Exit::Failed(hub_reset_error(HUB_PROTOCOL_ERROR)), false)
+                  return
+                }
+              }
+              let (status, resp_headers) = match hub_reply_head(meta.text) {
+                Some(head) => head
+                None => {
+                  self.reject_stream(st, HUB_PROTOCOL_ERROR)
+                  fail_open(effect::Exit::Failed(hub_reset_error(HUB_PROTOCOL_ERROR)), false)
+                  return
+                }
+              }
+              hub_unpack_k(self.sh, frame.flags, meta.body, fn(unpacked : effect::Exit[Bytes]) -> Unit {
+                if effect::is_interrupted() || !may_send() {
+                  fail_open(effect::Exit::Interrupted, true)
+                  return
+                }
+                match unpacked {
+                  effect::Exit::Succeeded(first_piece) => {
+                    let consumed = first_piece.length().to_int64()
+                    let decoded = st.read_decoded_total + consumed
+                    if decoded > granted_at_arrival {
+                      self.reject_stream(st, HUB_PROTOCOL_ERROR)
+                      fail_open(effect::Exit::Failed(hub_reset_error(HUB_PROTOCOL_ERROR)), false)
+                      return
+                    }
+                    st.read_decoded_total = decoded
+                    let res_fin = (frame.flags & HUB_FIN) != 0
+                    if res_fin {
+                      st.received_fin = true
+                    }
+                    let closed : Array[Bool] = [false]
+                    let pending_first : Array[Option[(Bytes, Int)]] = [
+                      if consumed > 0L { Some((first_piece, meta.body.length())) } else { None },
+                    ]
+                    let fin_delivered : Array[Bool] = [false]
+                    let close_fn = fn() -> Unit {
+                      if !closed[0] {
+                        closed[0] = true
+                        ended[0] = true
+                        // Send HUB_RST(HUB_CANCEL) before st.stop sets st.error (only when remote hasn't already reset/finished).
+                        self.duplex_close_stream(st, true)
+                        st.stop(hub_error("hub_cancelled"))
+                      }
+                    }
+                    let take_next = fn(tk : (effect::Exit[Option[Bytes]]) -> Unit) -> Unit {
+                      if effect::is_interrupted() || closed[0] || !may_send() {
+                        close_fn()
+                        tk(effect::Exit::Interrupted)
+                        return
+                      }
+                      if !st.received_fin {
+                        match st.error {
+                          Some(e) => {
+                            closed[0] = true
+                            ended[0] = true
+                            self.duplex_close_stream(st, false)
+                            tk(effect::Exit::Failed(e))
+                            return
+                          }
+                          None => ()
+                        }
+                      }
+                      match pending_first[0] {
+                        Some((piece, wire_len)) => {
+                          pending_first[0] = None
+                          if !res_fin && !st.remote_ended {
+                            st.pending_win_decoded += piece.length().to_int64()
+                            st.pending_win_wire += wire_len
+                            self.flush_stream_win(st, may_send)
+                          }
+                          tk(effect::Exit::Succeeded(Some(piece)))
+                          return
+                        }
+                        None => ()
+                      }
+                      if st.received_fin {
+                        if !fin_delivered[0] {
+                          fin_delivered[0] = true
+                          closed[0] = true
+                          ended[0] = true
+                          self.duplex_close_stream(st, false)
+                        }
+                        tk(effect::Exit::Succeeded(None))
+                        return
+                      }
+                      st.inbox.take_k(fn(tex : effect::Exit[(HubFrame, Int64)]) -> Unit {
+                        if effect::is_interrupted() || closed[0] || !may_send() {
+                          close_fn()
+                          tk(effect::Exit::Interrupted)
+                          return
+                        }
+                        match st.error {
+                          Some(e) => {
+                            closed[0] = true
+                            ended[0] = true
+                            self.duplex_close_stream(st, false)
+                            tk(effect::Exit::Failed(e))
+                            return
+                          }
+                          None => ()
+                        }
+                        match tex {
+                          effect::Exit::Succeeded((df, g)) => {
+                            st.queued_bytes -= HUB_HEAD + df.payload.length()
+                            if df.kind != HUB_DATA {
+                              self.reject_stream(st, HUB_PROTOCOL_ERROR)
+                              closed[0] = true
+                              ended[0] = true
+                              self.duplex_close_stream(st, false)
+                              tk(effect::Exit::Failed(hub_reset_error(HUB_PROTOCOL_ERROR)))
+                              return
+                            }
+                            hub_unpack_k(self.sh, df.flags, df.payload, fn(dec_ex : effect::Exit[Bytes]) -> Unit {
+                              if effect::is_interrupted() || closed[0] || !may_send() {
+                                close_fn()
+                                tk(effect::Exit::Interrupted)
+                                return
+                              }
+                              match dec_ex {
+                                effect::Exit::Succeeded(piece) => {
+                                  let c = piece.length().to_int64()
+                                  let total = st.read_decoded_total + c
+                                  if total > g {
+                                    self.reject_stream(st, HUB_PROTOCOL_ERROR)
+                                    closed[0] = true
+                                    ended[0] = true
+                                    self.duplex_close_stream(st, false)
+                                    tk(effect::Exit::Failed(hub_reset_error(HUB_PROTOCOL_ERROR)))
+                                    return
+                                  }
+                                  st.read_decoded_total = total
+                                  let fin = (df.flags & HUB_FIN) != 0
+                                  if fin {
+                                    st.received_fin = true
+                                  } else if c > 0L && !st.remote_ended {
+                                    st.pending_win_decoded += c
+                                    st.pending_win_wire += df.payload.length()
+                                    self.flush_stream_win(st, may_send)
+                                  }
+                                  if c > 0L {
+                                    tk(effect::Exit::Succeeded(Some(piece)))
+                                  } else if fin {
+                                    fin_delivered[0] = true
+                                    closed[0] = true
+                                    ended[0] = true
+                                    self.duplex_close_stream(st, false)
+                                    tk(effect::Exit::Succeeded(None))
+                                  } else {
+                                    // Empty non-FIN frame: deliver empty piece so caller continues pulling without recursion cycle.
+                                    tk(effect::Exit::Succeeded(Some(piece)))
+                                  }
+                                }
+                                effect::Exit::Failed(e) => {
+                                  self.reject_stream(st, HUB_PROTOCOL_ERROR)
+                                  closed[0] = true
+                                  ended[0] = true
+                                  self.duplex_close_stream(st, false)
+                                  tk(effect::Exit::Failed(e))
+                                }
+                                effect::Exit::Interrupted => {
+                                  close_fn()
+                                  tk(effect::Exit::Interrupted)
+                                }
+                              }
+                            })
+                          }
+                          effect::Exit::Failed(_) if st.remote_ended => {
+                            closed[0] = true
+                            ended[0] = true
+                            self.duplex_close_stream(st, false)
+                            tk(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
+                          }
+                          effect::Exit::Failed(e) => {
+                            closed[0] = true
+                            ended[0] = true
+                            self.duplex_close_stream(st, false)
+                            tk(effect::Exit::Failed(e))
+                          }
+                          effect::Exit::Interrupted => {
+                            close_fn()
+                            tk(effect::Exit::Interrupted)
+                          }
+                        }
+                      })
+                    }
+                    let writer = HubDuplexWriter::{ link: self, stream: st, closed, may_send, queue: [], head: 0, busy: false }
+                    let duplex = StationDuplex::{
+                      status,
+                      headers: resp_headers,
+                      take_k: take_next,
+                      write_k: fn(bytes : Bytes, wk : (effect::Exit[Unit]) -> Unit) -> Unit {
+                        writer.enqueue(bytes, wk)
+                      },
+                      close: close_fn,
+                    }
+                    k(effect::Exit::Succeeded(duplex))
+                  }
+                  effect::Exit::Failed(e) => {
+                    self.reject_stream(st, HUB_PROTOCOL_ERROR)
+                    fail_open(effect::Exit::Failed(e), false)
+                  }
+                  effect::Exit::Interrupted => fail_open(effect::Exit::Interrupted, true)
+                }
+              })
+            }
+            effect::Exit::Failed(_) if st.remote_ended => fail_open(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)), false)
+            effect::Exit::Failed(e) => fail_open(effect::Exit::Failed(e), false)
+            effect::Exit::Interrupted => fail_open(effect::Exit::Interrupted, true)
+          }
+        })
+      }
+      effect::Exit::Failed(e) => fail_open(effect::Exit::Failed(e), false)
+      effect::Exit::Interrupted => fail_open(effect::Exit::Interrupted, true)
+    }
+  })
+}
+
+fn Transport::duplex_attempt_k(
+  self : Transport,
+  link : SharedHubLink,
+  method_name : String,
+  path : String,
+  headers : Array[(String, String)],
+  more : Array[(String, base_codec::Json)],
+  fresh : Bool,
+  started : Array[Bool],
+  may_send : () -> Bool,
+  k : (effect::Exit[StationDuplex]) -> Unit,
+  deadline_at : Option[Int64] = None,
+) -> Unit {
+  if effect::is_interrupted() || !may_send() {
+    k(effect::Exit::Interrupted)
+    return
+  }
+  self.wait_budget_k(link.sh, deadline_at, fn(done : (effect::Exit[String]) -> Unit) -> Unit {
+    self.get_credential_k(fresh, done)
+  }, fn(ex : effect::Exit[String]) -> Unit {
+    if !may_send() {
+      k(effect::Exit::Interrupted)
+      return
+    }
+    match ex {
+      effect::Exit::Succeeded(credential) => {
+        if credential == "" {
+          k(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
+          return
+        }
+        let head_timeout_ms : Option[Int] = match deadline_at {
+          Some(dl) => {
+            let rem = dl - link.sh.rt.now()
+            if rem <= 0L {
+              k(effect::Exit::Failed(hub_error(HUB_TIMEOUT)))
+              return
+            }
+            Some(rem.to_int())
+          }
+          None => None
+        }
+        link.open_duplex_k(
+          self.workspace,
+          self.station,
+          method_name,
+          admin_api_path(path),
+          wire_only_stripped(headers),
+          more,
+          credential,
+          started,
+          may_send,
+          fn(res : effect::Exit[StationDuplex]) -> Unit {
+            if !may_send() {
+              match res {
+                effect::Exit::Succeeded(d) => (d.close)()
+                _ => ()
+              }
+              k(effect::Exit::Interrupted)
+              return
+            }
+            match res {
+              effect::Exit::Succeeded(d) if d.status == 401 && !fresh => {
+                (d.close)()
+                started[0] = false
+                self.duplex_attempt_k(link, method_name, path, headers, more, true, started, may_send, k, deadline_at=deadline_at)
+              }
+              _ => {
+                if res is effect::Exit::Succeeded(_) {
+                  self.note_path(headers, "hub")
+                }
+                k(res)
+              }
+            }
+          },
+          head_timeout_ms=head_timeout_ms,
+        )
+      }
+      effect::Exit::Failed(effect::EffectError::Custom(code)) if code == HUB_TIMEOUT => k(effect::Exit::Failed(hub_error(HUB_TIMEOUT)))
+      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+    }
+  })
+}
+
+fn Transport::duplex_route_k(
+  self : Transport,
+  method_name : String,
+  path : String,
+  headers : Array[(String, String)],
+  more : Array[(String, base_codec::Json)],
+  fallback_to_mesh : (Array[(String, String)]) -> Unit,
+  k : (effect::Exit[StationDuplex]) -> Unit,
+) -> Unit {
+  let req_headers = wake_intent(method_name, path, headers)
+  let trace = (self.trace_fence)(req_headers)
+  let headers_now = fn() -> Array[(String, String)] {
+    match station_headers_at_send(req_headers, trace) {
+      Some(at_send) => at_send()
+      None => req_headers
+    }
+  }
+  let on_p2p = fn() -> Unit { fallback_to_mesh(headers_now()) }
+  let fallback = fn(code : String) -> Unit { fallback_to_mesh(hub_fell_back(headers_now(), code)) }
+  let mode = self.trust_mode()
+  let cross_ws = self.trust.is_cross_workspace(self.workspace)
+  if mode.hub_only() && !cross_ws && !self.trust.hub_eligible() {
+    k(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
+    return
+  }
+  let start_epoch = (self.trust.account_epoch)()
+  let may_send = fn() -> Bool {
+    self.trust.still_valid(start_epoch) && !self.trust.is_cross_workspace(self.workspace)
+  }
+  let active = self.pool.active_link(self.workspace)
+  let hub_duplex_cap = match active {
+    Some(l) => if mode.hub_only() && !l.welcomed { true } else { l.duplex }
+    None => mode.hub_only()
+  }
+  let decision = hub_decide_route(mode, cross_ws, path, req_headers, method_name=method_name, duplex=true, hub_duplex_cap=hub_duplex_cap)
+  let allow_fallback = match decision {
+    HubRouteTarget::Hub(fb) => fb
+    HubRouteTarget::Unsupported(_) => {
+      k(effect::Exit::Failed(hub_error("unsupported")))
+      return
+    }
+    HubRouteTarget::Iroh(_) => {
+      on_p2p()
+      return
+    }
+  }
+  let link = match self.pool.route_link(self.workspace) {
+    Some(l) => l
+    None => {
+      if allow_fallback {
+        fallback(HUB_FALLBACK_DOWN)
+      } else {
+        k(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
+      }
+      return
+    }
+  }
+  let ready = match link.rosters.get(self.workspace) {
+    Some(r) => r
+    None => {
+      if allow_fallback {
+        fallback(HUB_FALLBACK_DOWN)
+      } else {
+        k(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
+      }
+      return
+    }
+  }
+  let key = self.workspace + "/" + self.station
+  let budget_dl : Option[Int64] = Some(link.sh.rt.now() + link.req_timeout_ms.to_int64())
+  self.wait_budget_k(link.sh, budget_dl, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    ready.wait_k(done)
+  }, fn(ex : effect::Exit[Unit]) -> Unit {
+    if !may_send() {
+      k(effect::Exit::Interrupted)
+      return
+    }
+    match ex {
+      effect::Exit::Succeeded(_) => {
+        if link.closed || !link.is_online(key) {
+          if allow_fallback {
+            fallback(if link.closed { HUB_FALLBACK_DOWN } else { HUB_FALLBACK_OFFLINE })
+          } else {
+            k(effect::Exit::Failed(hub_error(if link.closed { HUB_UNAVAILABLE } else { "hub_rst:1" })))
+          }
+          return
+        }
+        // P1-5: re-check `duplex-v1` capability after link/roster handshake completes.
+        if !link.duplex {
+          if allow_fallback {
+            fallback("duplex_unnegotiated")
+          } else {
+            k(effect::Exit::Failed(hub_error("unsupported")))
+          }
+          return
+        }
+        let started = [false]
+        let opened_at = link.life_at(key)
+        self.duplex_attempt_k(link, method_name, path, req_headers, more, false, started, may_send, fn(res : effect::Exit[StationDuplex]) -> Unit {
+          if !may_send() {
+            match res {
+              effect::Exit::Succeeded(d) => (d.close)()
+              _ => ()
+            }
+            k(effect::Exit::Interrupted)
+            return
+          }
+          if res is effect::Exit::Failed(e) {
+            let _ = self.note_hub_gone(link, opened_at, effect::Exit::Failed(e))
+          }
+          match res {
+            effect::Exit::Failed(e) if allow_fallback => {
+              let fake_ex : effect::Exit[Unit] = effect::Exit::Failed(e)
+              if hub_failure_may_fallback(hub_failure_kind(fake_ex), started[0], false, method_name, req_headers, false, allow_fallback) {
+                fallback(hub_fallback_code(fake_ex))
+              } else {
+                k(effect::Exit::Failed(e))
+              }
+            }
+            _ => k(res)
+          }
+        }, deadline_at=if allow_fallback { budget_dl } else { None })
+      }
+      effect::Exit::Failed(_) => if allow_fallback { fallback(hub_fallback_code(ex)) } else { k(effect::Exit::Failed(hub_error(HUB_TIMEOUT))) }
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+    }
+  })
+}

@@ -1,3 +1,4 @@
+import "comma_tokens"
 import "dmath"
 import "motion"
 import "paint"
@@ -6,14 +7,15 @@ import "ui"
 import "view"
 
 // still.fail's parts (web/ui parts.tsx, styles/controls.css.ts, page.css.ts,
-// waiting.tsx), drawn with mbui: buttons, icon buttons, chips, a segmented
+// waiting.tsx), drawn with Invar: buttons, icon buttons, chips, a segmented
 // choice, small panels and their rows, page heads and cards, and the three
 // ways of waiting.
 
 ///|
 /// What a button is (controls.css.ts): `Plain` lined, on the canvas;
 /// `Primary` the one thing to do, solid; `Ghost` words alone, a ground
-/// under the pointer or while busy; `Danger` lined, its words red; `DangerSolid` solid red.
+/// under the pointer or while busy; `Danger` lined, its words red; `DangerSolid` solid red; `Ink` solid in the words'
+/// own ink, the one thing to do where an accent would outweigh what it stands among (a card in the sidebar).
 
 #derive(Eq)
 pub enum Tone {
@@ -23,6 +25,7 @@ pub enum Tone {
   Danger
   DangerSolid
   GhostDanger
+  Ink
 }
 
 ///|
@@ -44,10 +47,17 @@ pub fn button_start_reach() -> ui::Style {
 // moved to 00_init_order.pion: button_icon
 
 ///|
-/// A button's height (button_h = 32, matching icon_button_side / float_button_side / bar_key_side / dialog_close), on
+/// A button's height (button_h = 32, matching icon_button_side / float_button_side / bar_key_side() / dialog_close), on
 /// every screen with either native input; its press reaching the 44 every press has.
 pub fn button_height() -> Double {
   button_h
+}
+
+///|
+/// A compact button's height (button_node's `compact`: a card's acts among quiet rows): lower under a pointer, a
+/// finger's button_height still.
+pub fn compact_button_height() -> Double {
+  if theme().touch { button_h } else { compact_button_h }
 }
 
 ///|
@@ -101,8 +111,14 @@ pub fn segmented_height() -> Double {
   if look() is .Narrow {
     segmented_narrow_h
   } else {
-    segmented_h + 2.0 * segmented_pad
+    segmented_track_h()
   }
+}
+
+///|
+/// How high a wide page's segmented control is: its options and its pad round them as seg_node lays it (Comma's 2).
+fn segmented_track_h() -> Double {
+  segmented_h + 2.0 * (if comma_look_set.untracked() { 2.0 } else { segmented_pad })
 }
 
 // ---------------------------------------------------------------------------
@@ -220,6 +236,8 @@ pub struct MenuItem {
   pub mark : Option[ChoiceMark]
   pub danger : Bool
   pub disabled : Bool
+  pub disabled_by : Option[() -> Bool]
+  pub stays_open : Bool
   pub chosen : Option[Bool]
   pub checkbox : Bool
   pub heading : Bool
@@ -231,7 +249,13 @@ pub struct MenuItem {
 }
 
 ///|
-pub fn menu_item_of(label : String, select : () -> Unit, icon? : String, mark? : ChoiceMark, danger? : Bool, disabled? : Bool, chosen? : Bool, checked? : Bool, heading? : Bool, further? : Bool, quick? : Bool, submenu? : () -> Array[Option[MenuItem]], submenu_panel? : (view::View, () -> Unit) -> Unit, submenu_panel_w? : Double) -> MenuItem {
+/// A repeating command can reach its limit while the same menu is still on screen.
+fn menu_disabled(item : MenuItem) -> Bool {
+  item.disabled || (item.disabled_by is Some(off) && off())
+}
+
+///|
+pub fn menu_item_of(label : String, select : () -> Unit, icon? : String, mark? : ChoiceMark, danger? : Bool, disabled? : Bool, disabled_by? : () -> Bool, stays_open~ : Bool = false, chosen? : Bool, checked? : Bool, heading? : Bool, further? : Bool, quick? : Bool, submenu? : () -> Array[Option[MenuItem]], submenu_panel? : (view::View, () -> Unit) -> Unit, submenu_panel_w? : Double) -> MenuItem {
   let icon = match icon { Some(v) => v, None => "" }
   let danger = match danger { Some(v) => v, None => false }
   let disabled = match disabled { Some(v) => v, None => false }
@@ -245,12 +269,30 @@ pub fn menu_item_of(label : String, select : () -> Unit, icon? : String, mark? :
   }
 
   MenuItem::{
-    label: label, icon: icon, mark: mark, danger: danger, disabled: disabled, heading: heading, further: further, quick: quick, select: select,
+    label: label, icon: icon, mark: mark, danger: danger, disabled: disabled, disabled_by, stays_open, heading: heading, further: further, quick: quick, select: select,
     chosen: if checked is Some(_) { checked } else { chosen },
     checkbox: checked is Some(_),
     submenu: submenu,
     submenu_panel: submenu_panel,
   }
+}
+
+///|
+/// A menu item whose sole action is opening `submenu`: cascades beside the menu on a wide pointer Comma menu,
+/// and drills down in place (a level of the same popover or sheet, titled `title` or `label`) on touch, narrow
+/// screens, or default glass look. Prefer this over `menu_item_of(..., fn() { }, submenu=...)`.
+pub fn menu_submenu_of(label : String, submenu : () -> Array[Option[MenuItem]], icon? : String, mark? : ChoiceMark, danger? : Bool, disabled? : Bool, disabled_by? : () -> Bool, title? : String, from? : Beside, along? : view::Along) -> MenuItem {
+  let sub_title = match title {
+    Some(v) => v
+    Option::None => label
+  }
+  let anchor = match from {
+    Some(v) => v
+    Option::None => at_point(0.0, 0.0)
+  }
+  menu_item_of(label, fn() {
+    menu(submenu(), from=anchor, title=sub_title, along?=along)
+  }, icon?=icon, mark?=mark, danger?=danger, disabled?=disabled, disabled_by?=disabled_by, further=true, submenu=submenu)
 }
 
 ///|
@@ -373,7 +415,7 @@ pub fn menu_shown(key : String) -> Bool {
 ///|
 /// A switch's size by the look, one for every switch of it, with a finger or a mouse, however wide the window: narrow,
 /// 63 by 28 (@glass.toggle_w by @glass.toggle_h, liquid glass's 2.25 to 1); wide, 50 by 22, to a wide row's line.
-fn switch_size(look : Look) -> (Double, Double) {
+pub fn switch_size(look : Look) -> (Double, Double) {
   match look {
     .Narrow => (narrow_rows.switch_w, narrow_rows.switch_h)
     Look::Wide => (wide_rows.switch_w, wide_rows.switch_h)
@@ -540,7 +582,7 @@ fn head_line_drop(v : view::View, size : ui::TextSize, leading? : ui::Leading, h
 /// An untitled dialog's close button (dialog): in its top right corner as far in as makes it concentric with it
 /// (capsule_in), from its outer edges (a layer is laid over the whole of the box, its padding too).
 fn dialog_close_corner() -> ui::Style {
-  let d = paint::capsule_in(dialog_r, dialog_corner_key_side)
+  let d = dialog_corner_key_inset()
   ui::style(mt=room(d), mr=room(d))
 }
 
@@ -553,25 +595,27 @@ fn dialog_close_corner() -> ui::Style {
 /// How far from its padding's end the first row of an untitled or stepped dialog keeps clear of its 36pt close button
 /// (and 8pt gap).
 fn dialog_close_clear() -> Double {
-  paint::capsule_in(dialog_r, dialog_corner_key_side) - dialog_pad + dialog_corner_key_side + 8.0
+  dialog_corner_key_inset() - dialog_pad + dialog_corner_key_side + 8.0
 }
 
 ///|
 /// An untitled dialog's body from under its 36pt close button (no title over it to stand 18 under): what it holds
 /// clear of the button in its corner, pressed where it is drawn (the user, 2026-11-04: 内容让开关闭按钮).
 fn dialog_untitled_top() -> ui::Style {
-  ui::style(pt=room(paint::capsule_in(dialog_r, dialog_corner_key_side) + dialog_corner_key_side - dialog_pad))
+  ui::style(pt=room(dialog_corner_key_inset() + dialog_corner_key_side - dialog_pad))
 }
 
 ///|
 /// Where its close button stands at its title's row's end: in its top right corner as far in as makes it concentric
 /// with `dialog_r` (`capsule_in(38, 36) = 20`).
-/// `drop`: how far further down it stands to be on its title's first line (head_line_drop).
-fn dialog_close_at(drop? : Double) -> ui::Style {
+/// `drop`: how far further down it stands to be on its title's first line (head_line_drop); `end`: how far in its end
+/// stands from the dialog's (dialog_corner_key_inset where not said).
+fn dialog_close_at(drop? : Double, end? : Double) -> ui::Style {
   let drop = match drop { Some(v) => v, None => 0.0 }
 
-  let d = paint::capsule_in(dialog_r, dialog_corner_key_side)
-  ui::style(mt=room(d - dialog_pad + drop), mr=room(d - dialog_pad))
+  let d = dialog_corner_key_inset()
+  let end = match end { Some(v) => v, None => d }
+  ui::style(mt=room(d - dialog_pad + drop), mr=room(end - dialog_pad))
 }
 
 ///|
@@ -580,7 +624,7 @@ fn dialog_close_at(drop? : Double) -> ui::Style {
 fn dialog_back_at(drop? : Double) -> ui::Style {
   let drop = match drop { Some(v) => v, None => 0.0 }
 
-  let d = paint::capsule_in(dialog_r, dialog_corner_key_side)
+  let d = dialog_corner_key_inset()
   ui::style(ml=room(d - panel_words), mt=room(d - dialog_pad + drop))
 }
 
@@ -679,7 +723,7 @@ fn dialog_foot_room(footed : Bool) -> Double {
 /// capsule and lines to type in (textarea) are one grown taller, its corners its ends'.
 pub fn field_round() -> Double {
   // (Comma's look: a field's corner its controls', not a capsule's)
-  if comma_look() { comma_control_corner } else { theme().control_h / 2.0 }
+  control_corner_live(fn() { theme().control_h / 2.0 })
 }
 
 ///|
@@ -991,7 +1035,7 @@ fn option_type() -> OptionType {
 /// web's `width: fit-content; min-width: min(100%, 460px)`), where it is at most as its layout gives it (the card fills
 /// where it is up to this: never its room read back from a frame before, which a chat's first frame has not, the card
 /// laid out none wide there and the list again in the next); on a phone where it is's (none).
-fn options_most(options : Array[(String, String, Bool)], ot : OptionType, wide : Bool) -> Double {
+fn options_most(options : Array[(String, String, Bool)], ot : OptionType, wide : Bool, comma~ : Bool = false) -> Double {
   if !wide {
     return 1.0e9
   }
@@ -1000,7 +1044,11 @@ fn options_most(options : Array[(String, String, Bool)], ot : OptionType, wide :
     words = dmax(words, ui::text_advance(o.0, size=ot.label, weight=500))
     words = dmax(words, ui::text_advance(o.1, size=ot.detail, weight=400))
   }
-  // (the card's inset each side, the row's number in by 8 and 12 after it, the row's 12 at its end)
+  // (the card's inset each side, the row's number in by 8 and 12 after it, the row's 12 at its end; in Comma's look
+  // the card's corner_inset and the row's space-lg)
+  if comma {
+    return dmax(options_least_wide, corner_inset * 2.0 + comma_tokens::space_lg + ot.disc + option_row_gap + words + comma_tokens::space_lg).ceil()
+  }
   dmax(options_least_wide, options_card_pad * 2.0 + ot.pad_in + ot.disc + 12.0 + words + 12.0).ceil()
 }
 
@@ -1008,7 +1056,7 @@ fn options_most(options : Array[(String, String, Bool)], ot : OptionType, wide :
 /// The widest a card of `options` needs to be (at least 460pt on wide screens, unbounded on narrow screens),
 /// reusing `options_most` for multi-select cards wrapped in `ask_glass_card_node`.
 pub fn options_most_width(options : Array[(String, String, Bool)], wide : Bool) -> Double {
-  options_most(options, option_type(), wide)
+  options_most(options, option_type(), wide, comma=comma_look_set.untracked())
 }
 
 ///|
@@ -1230,10 +1278,7 @@ pub fn waiting_page_node(parent : view::View, mark : String, title : () -> Strin
 pub fn coming_mark_node(parent : view::View, coming : () -> Double, size : Double, color : () -> Int64, loc~ : String = "") -> Unit {
   let stroke = icon_stroke * size / 24.0
   let side = size * coming_ring / 24.0 + stroke
-  let pi = 3.141592653589793
-  let mid = side / 2.0
-  let r = mid - stroke / 2.0
-  let ring = paint::arc(mid, mid, r, from=0.0, sweep=2.0 * pi)
+  let ring = SpinRing::new(side, stroke)
   let part = fn() {
     let k = coming()
     if k < 0.0 {
@@ -1254,13 +1299,7 @@ pub fn coming_mark_node(parent : view::View, coming : () -> Double, size : Doubl
       .width(.Is(Some(side)), loc="src/controls/parts.pion@ui")
       .height(.Is(Some(side)), loc="src/controls/parts.pion@ui")
       .lines(.By(fn() {
-        let t = theme()
-        let shown = way.shown(m)
-        let lines = [paint::line(ring, width=stroke, color=t.p.line_strong)]
-        if shown > 0.0 {
-          lines.push(paint::line(paint::arc(mid, mid, r, from=-0.5 * pi, sweep=shown * 2.0 * pi), width=stroke, color=t.p.accent))
-        }
-        lines
+        ring.come_lines(way.shown(m), theme().p)
       }), loc="src/controls/parts.pion@ui")
       |> ignore
     }, loc="src/controls/parts.pion@ui")
@@ -1314,3 +1353,20 @@ fn coming_mark_box(size : Double) -> ui::Style {
 /// A menu's row at a dialog's foot: a capsule (row_line's there).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: menu_row_capsule
+
+///|
+fn dialog_corner_key_inset() -> Double {
+  if comma_look_now() { 12.0 } else { paint::capsule_in(dialog_r, dialog_corner_key_side) }
+}
+
+///|
+pub fn dialog_foot_inset() -> Double {
+  if comma_look_now() { dialog_pad } else { paint::capsule_in(dialog_r, button_height()) }
+}
+
+///|
+/// How far in from a small panel's sides and foot its foot's buttons stand (panel_corner_foot's): concentric with its
+/// corner, as far as a capsule's own room says; Comma's, its padding.
+pub fn panel_foot_inset() -> Double {
+  if comma_look_now() { panel_pad } else { paint::capsule_in(r_menu, button_height()) }
+}

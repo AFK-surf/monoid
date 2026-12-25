@@ -1,0 +1,1743 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+
+fn skydive_has_row(rows : Array[SettingsRow], key : String) -> Bool {
+  collections::arr_iter(rows).any(fn(r) { r.key == key })
+}
+
+test "skydive settings row is visible only on macOS and Windows desktops" {
+  let cases = [(0, true), (3, true), (1, false), (2, false), (4, false), (5, false)]
+  for c in cases {
+    let platform = c.0
+    let want = c.1
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::set_words(sfbase::fill)
+    let t = ui::Tester::new(fn(_) { }, w=1080.0, h=760.0, platform=platform)
+    let src = sffixture::fixture("settings")
+    let core = sfbase::settings_core(src, rig_workspace)
+    let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
+    let rows = settings_rows_of(core, here, bars=false, kept="")
+    let got = skydive_has_row(rows, "skydive")
+    let _ = t
+    if got != want {
+      panic("platform " + platform.to_string() + ": expected skydive row visible=" + want.to_string())
+    }
+  }
+  settings::reset()
+}
+
+test "all web-pages.skydive.* i18n keys resolve via sf::t" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  let _ = ui::Tester::new(fn(_) { }, w=1080.0, h=760.0, platform=0)
+  let keys : Array[String] = [
+    "web-pages.skydive.account.cancelLogin",
+    "web-pages.skydive.account.choose",
+    "web-pages.skydive.account.directDesc",
+    "web-pages.skydive.account.directPending",
+    "web-pages.skydive.account.directSubtitle",
+    "web-pages.skydive.account.directTitle",
+    "web-pages.skydive.account.disconnect",
+    "web-pages.skydive.account.emptyDesc",
+    "web-pages.skydive.account.error",
+    "web-pages.skydive.account.importAction",
+    "web-pages.skydive.account.importHint",
+    "web-pages.skydive.account.importPlaceholder",
+    "web-pages.skydive.account.importTitle",
+    "web-pages.skydive.account.rowValueAway",
+    "web-pages.skydive.account.rowValueOff",
+    "web-pages.skydive.account.rowValueOn",
+    "web-pages.skydive.account.signedInUnnamed",
+    "web-pages.skydive.account.stationAway",
+    "web-pages.skydive.account.useTitle",
+    "web-pages.skydive.account.workspaceSub",
+    "web-pages.skydive.capsule.confirmCancel",
+    "web-pages.skydive.capsule.confirmContinue",
+    "web-pages.skydive.capsule.confirmRemaining",
+    "web-pages.skydive.capsule.confirmTitle",
+    "web-pages.skydive.capsule.copied",
+    "web-pages.skydive.capsule.failed",
+    "web-pages.skydive.capsule.label",
+    "web-pages.skydive.capsule.listening",
+    "web-pages.skydive.capsule.mute",
+    "web-pages.skydive.capsule.paused",
+    "web-pages.skydive.capsule.resume",
+    "web-pages.skydive.capsule.send",
+    "web-pages.skydive.capsule.stop",
+    "web-pages.skydive.capsule.type",
+    "web-pages.skydive.capsule.unmute",
+    "web-pages.skydive.dryRun.note",
+    "web-pages.skydive.dryRun.title",
+    "web-pages.skydive.enable.description",
+    "web-pages.skydive.enable.title",
+    "web-pages.skydive.launch.hide",
+    "web-pages.skydive.launch.needAccount",
+    "web-pages.skydive.launch.open",
+    "web-pages.skydive.launch.readyProfile",
+    "web-pages.skydive.launch.readyStandalone",
+    "web-pages.skydive.launch.start",
+    "web-pages.skydive.launch.title",
+    "web-pages.skydive.launch.unavailable",
+    "web-pages.skydive.reasoning.high",
+    "web-pages.skydive.reasoning.low",
+    "web-pages.skydive.reasoning.medium",
+    "web-pages.skydive.reasoning.title",
+    "web-pages.skydive.section.accounts",
+    "web-pages.skydive.section.behavior",
+    "web-pages.skydive.section.control",
+    "web-pages.skydive.shortcut.clear",
+    "web-pages.skydive.shortcut.conflict",
+    "web-pages.skydive.shortcut.description",
+    "web-pages.skydive.shortcut.failed",
+    "web-pages.skydive.shortcut.press",
+    "web-pages.skydive.shortcut.title",
+    "web-pages.skydive.status.failed",
+    "web-pages.skydive.title",
+    "web-pages.skydive.unrestricted.confirmAction",
+    "web-pages.skydive.unrestricted.confirmApprovals",
+    "web-pages.skydive.unrestricted.confirmCancel",
+    "web-pages.skydive.unrestricted.confirmDanger",
+    "web-pages.skydive.unrestricted.confirmLimits",
+    "web-pages.skydive.unrestricted.confirmPasswords",
+    "web-pages.skydive.unrestricted.confirmTitle",
+    "web-pages.skydive.unrestricted.note",
+    "web-pages.skydive.unrestricted.on",
+    "web-pages.skydive.unrestricted.title",
+  ]
+  for k in keys {
+    let word = sf::t(k)
+    if word == "" || word == k {
+      panic("missing i18n translation for " + k)
+    }
+  }
+  if sf::t("web-pages.skydive.title") != "QCC" {
+    panic("web-pages.skydive.title must be QCC, got " + sf::t("web-pages.skydive.title"))
+  }
+}
+
+test "skydive settings page renders 1:1 Comma card with zero corner faults and guards unrestricted dialog" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let src = sffixture::fixture("settings")
+  let core = sfbase::settings_core(src, rig_workspace)
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    auth_source: "standalone",
+    auth_status: "signed_in",
+    auth_email: "lin@example.com",
+    standalone_status: "signed_in",
+    standalone_email: "lin@example.com",
+    hotkey_enabled: true,
+    hotkey_registered: true,
+    emergency_stop_registered: false,
+    dry_run: false,
+    reasoning: "medium",
+    unrestricted_control: false,
+    unrestricted_dialog_open: false,
+  })
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() {
+      sf::presented(c)
+    })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_node(root, core, fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }, on_back=fn() { }, frame=fn() { sf::no_frame })
+    sf::presented_nodes(root)
+  }, w=1080.0, h=760.0, platform=0)
+  t.draw()
+  if !t.corner_faults().is_empty() {
+    panic("skydive settings page produced corner faults")
+  }
+  if t.find("lin@example.com") is None {
+    panic("skydive settings page did not render signed-in fixture email")
+  }
+  if settings::skydive_state_untracked().unrestricted_control {
+    panic("unrestricted_control must start off")
+  }
+  // Open unrestricted dialog and verify Enter does not enable unrestricted_control.
+  settings::skydive_set_unrestricted_dialog_open(true)
+  t.draw()
+  if t.find(sf::t("web-pages.skydive.unrestricted.confirmDanger")) is None {
+    panic("unrestricted dialog did not render danger heading")
+  }
+  t.key(ui::key_code_enter)
+  t.draw()
+  if settings::skydive_state_untracked().unrestricted_control {
+    panic("Enter key must NEVER accept unrestricted control risk dialog")
+  }
+  settings::reset()
+}
+
+test "skydive settings page shows Start QCC / Hide QCC when signed in and invokes toggle_capsule" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let src = sffixture::fixture("settings")
+  let core = sfbase::settings_core(src, rig_workspace)
+  let toggles : signals::Ref[Int] = signals::ref_new(0)
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    auth_source: "standalone",
+    auth_status: "signed_in",
+    auth_email: "lin@example.com",
+    standalone_status: "signed_in",
+    standalone_email: "lin@example.com",
+    capsule_open: false,
+  })
+  settings::skydive_set_actions(settings::SkydiveUiActions::{
+    ..settings::skydive_noop_actions(),
+    toggle_capsule: fn() {
+      toggles.v += 1
+      settings::skydive_update_state(fn(s) {
+        settings::SkydiveUiState::{ ..s, capsule_open: !s.capsule_open }
+      })
+    },
+  })
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() {
+      sf::presented(c)
+    })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_node(root, core, fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }, on_back=fn() { }, frame=fn() { sf::no_frame })
+    sf::presented_nodes(root)
+  }, w=1080.0, h=760.0, platform=0)
+  t.draw()
+  let start_label = sf::t("web-pages.skydive.launch.start")
+  let hide_label = sf::t("web-pages.skydive.launch.hide")
+  t.click(.Button, label=start_label)
+  t.draw()
+  if toggles.v != 1 {
+    panic("expected Start QCC button to call toggle_capsule once, got " + toggles.v.to_string())
+  }
+  if t.query(.Button, label=hide_label) is None {
+    panic("expected button label to switch to Hide QCC when capsule is open")
+  }
+  t.click(.Button, label=hide_label)
+  t.draw()
+  if toggles.v != 2 {
+    panic("expected Hide QCC button to call toggle_capsule twice, got " + toggles.v.to_string())
+  }
+  settings::reset()
+}
+
+test "skydive capsule renders 1:1 Comma pill, step bubble, and confirm card cleanly" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    running: true,
+    auth_status: "signed_in",
+    auth_email: "lin@example.com",
+    capsule_open: true,
+    session_gen: 1,
+    phase: "confirming",
+    mic_on: true,
+    level: 0.35,
+    online: true,
+    steps: [("Preparing action", "working")],
+    confirm_id: "cmd_1",
+    confirm_action: "Move the selected drafts from Inbox to Archive.",
+    confirm_remaining_ms: 4200,
+    confirm_total_ms: 8000,
+  })
+  let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_capsule_node(root)
+  }, w=480.0, h=440.0, platform=0)
+  t.draw()
+  if !t.corner_faults().is_empty() {
+    panic("skydive capsule produced corner faults: " + t.corner_faults().join("; "))
+  }
+  if t.find("Preparing action") is None {
+    panic("skydive capsule did not render step bubble")
+  }
+  if t.find("Move the selected drafts from Inbox to Archive.") is None {
+    panic("skydive capsule did not render confirm card body")
+  }
+  settings::reset()
+}
+
+test "skydive capsule names the grants it waits for, and says when still.fail Helper did not come" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  let waiting = settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    auth_status: "signed_in",
+    capsule_open: true,
+    grants_missing: ["capture", "microphone"],
+  }
+  settings::skydive_set_state(waiting)
+  let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_capsule_node(root)
+  }, w=480.0, h=440.0, platform=0)
+  t.draw()
+  if !t.corner_faults().is_empty() {
+    panic("the grants card produced corner faults: " + t.corner_faults().join("; "))
+  }
+  for key in [
+    "web-pages.skydive.grants.title",
+    "web-pages.skydive.grants.waiting",
+    "core-views.permissions.capture.name",
+    "web-pages.permissions.microphone.name",
+    "station.helper.window.allow",
+    "web-pages.skydive.grants.view",
+  ] {
+    if t.find(sf::t(key)) is None { panic("the grants card does not say " + key) }
+  }
+  if t.find(sf::t("core-views.permissions.control.name")) is Some(_) {
+    panic("the grants card names a grant the Helper has")
+  }
+  // (asked for: the card leaves the Helper's window clear, and the capsule keeps a way back to it)
+  settings::skydive_ask_grants()
+  t.draw()
+  if t.find(sf::t("web-pages.skydive.grants.title")) is Some(_) {
+    panic("the grants card stayed over the window that asks for them")
+  }
+  if t.find(sf::t("web-pages.skydive.grants.waiting")) is None || t.find(sf::t("station.helper.window.allow")) is None {
+    panic("the capsule has no way back to the window that asks for the grants")
+  }
+  if !t.corner_faults().is_empty() {
+    panic("the capsule asked for grants produced corner faults: " + t.corner_faults().join("; "))
+  }
+  settings::skydive_set_state(settings::SkydiveUiState::{ ..waiting, grants_missing: [], helper_failed: "helper" })
+  t.draw()
+  if t.find(sf::t("web-pages.skydive.grants.retry")) is None {
+    panic("a Helper that did not come has no way to try again")
+  }
+  // (refused: why, by what the person can do of it, and the way to try again)
+  for of in [("app", "web-pages.skydive.grants.refusedAppHint"), ("start", "web-pages.skydive.grants.refusedHint")] {
+    settings::skydive_set_state(settings::SkydiveUiState::{ ..waiting, grants_missing: [], helper_failed: of.0 })
+    t.draw()
+    for key in ["web-pages.skydive.grants.refusedTitle", of.1, "web-pages.skydive.grants.retry"] {
+      if t.find(sf::t(key)) is None { panic("QCC refused (" + of.0 + ") does not say " + key) }
+    }
+    if t.find(sf::t("web-pages.skydive.grants.failedTitle")) is Some(_) { panic("a Helper that refused is said not to have come") }
+    if !t.corner_faults().is_empty() { panic("the refusal's card produced corner faults: " + t.corner_faults().join("; ")) }
+  }
+  settings::skydive_set_state(settings::SkydiveUiState::{ ..waiting, grants_missing: [] })
+  t.draw()
+  if t.find(sf::t("web-pages.skydive.grants.title")) is Some(_) {
+    panic("the grants card stayed after the grants were given")
+  }
+  settings::reset()
+}
+
+test "skydive shortcut recorder cancels on Escape, resets on Backspace/Delete, and records combos" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let src = sffixture::fixture("settings")
+  let core = sfbase::settings_core(src, rig_workspace)
+  let recorded : signals::Ref[Array[String]] = signals::ref_new([])
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    hotkey_enabled: true,
+    hotkey_registered: true,
+    hotkey_accel: "Alt+Space",
+  })
+  settings::skydive_set_actions(settings::SkydiveUiActions::{
+    ..settings::skydive_noop_actions(),
+    set_hotkey_accel: fn(accel) { recorded.v.push(accel) },
+  })
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() {
+      sf::presented(c)
+    })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_node(root, core, fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }, on_back=fn() { }, frame=fn() { sf::no_frame })
+    sf::presented_nodes(root)
+  }, w=1080.0, h=760.0, platform=0)
+  t.draw()
+  // Keys outside recording mode must not mutate hotkey_accel.
+  t.key(ui::key_of_char('k'), mods=ui::mod_ctrl | ui::mod_shift_key)
+  t.draw()
+  if !recorded.v.is_empty() || settings::skydive_state_untracked().hotkey_accel != "Alt+Space" {
+    panic("shortcut changed while not recording")
+  }
+  // Start recording and cancel with Escape.
+  settings::skydive_update_state(fn(s) { settings::SkydiveUiState::{ ..s, hotkey_recording: true } })
+  t.draw()
+  t.key(ui::key_escape)
+  t.draw()
+  if settings::skydive_state_untracked().hotkey_recording || settings::skydive_state_untracked().hotkey_accel != "Alt+Space" || !recorded.v.is_empty() {
+    panic("Escape must cancel shortcut recording without changing accel")
+  }
+  // Record Ctrl+Shift+K.
+  settings::skydive_update_state(fn(s) { settings::SkydiveUiState::{ ..s, hotkey_recording: true } })
+  t.draw()
+  t.key(ui::key_of_char('k'), mods=ui::mod_ctrl | ui::mod_shift_key)
+  t.draw()
+  if settings::skydive_state_untracked().hotkey_recording || settings::skydive_state_untracked().hotkey_accel != "Ctrl+Shift+K" || recorded.v != ["Ctrl+Shift+K"] {
+    panic("Ctrl+Shift+K recording failed")
+  }
+  // Reset to default with Backspace.
+  settings::skydive_update_state(fn(s) { settings::SkydiveUiState::{ ..s, hotkey_recording: true } })
+  t.draw()
+  t.key(ui::key_code_backspace)
+  t.draw()
+  if settings::skydive_state_untracked().hotkey_recording || settings::skydive_state_untracked().hotkey_accel != "" || recorded.v != ["Ctrl+Shift+K", ""] {
+    panic("Backspace must reset hotkey_accel to default empty string")
+  }
+  // Record Meta+Shift+Space.
+  settings::skydive_update_state(fn(s) { settings::SkydiveUiState::{ ..s, hotkey_recording: true } })
+  t.draw()
+  t.key(ui::key_space, mods=ui::mod_cmd | ui::mod_shift_key)
+  t.draw()
+  if settings::skydive_state_untracked().hotkey_recording || settings::skydive_state_untracked().hotkey_accel != "Meta+Shift+Space" || recorded.v != ["Ctrl+Shift+K", "", "Meta+Shift+Space"] {
+    panic("Meta+Shift+Space recording failed")
+  }
+  // Reset to default with Delete.
+  settings::skydive_update_state(fn(s) { settings::SkydiveUiState::{ ..s, hotkey_recording: true } })
+  t.draw()
+  t.key(ui::key_code_delete)
+  t.draw()
+  if settings::skydive_state_untracked().hotkey_recording || settings::skydive_state_untracked().hotkey_accel != "" || recorded.v != ["Ctrl+Shift+K", "", "Meta+Shift+Space", ""] {
+    panic("Delete must reset hotkey_accel to default empty string")
+  }
+  settings::reset()
+}
+
+test "skydive capsule reports fit height, hit rects, and invokes take_focus for composer" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    running: true,
+    auth_status: "signed_in",
+    capsule_open: true,
+    session_gen: 1,
+    phase: "confirming",
+    mic_on: true,
+    online: true,
+    steps: [("Preparing action", "working")],
+    confirm_id: "cmd_1",
+    confirm_action: "Move the selected drafts from Inbox to Archive, including drafts with attachments and scheduled replies. This will change where they appear on your other devices. You can move individual messages back from Archive later.",
+    confirm_remaining_ms: 4200,
+    confirm_total_ms: 8000,
+  })
+  let fits : signals::Ref[Array[Double]] = signals::ref_new([])
+  let last_rects : signals::Ref[Array[(Double, Double, Double, Double)]] = signals::ref_new([])
+  let focus_calls = signals::ref_new(0)
+  let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_capsule_node(
+      root,
+      composer_open=true,
+      take_focus=fn() { focus_calls.v += 1 },
+      hit_rects=fn(rects) { last_rects.v = rects },
+      fit=fn(h) { fits.v.push(h) },
+    )
+  }, w=480.0, h=440.0, platform=0)
+  t.draw()
+  t.advance(1.0)
+  if focus_calls.v != 1 {
+    panic("expected take_focus to be called once when composer opens, got " + focus_calls.v.to_string())
+  }
+  if last_rects.v.length() != 4 {
+    panic("expected 4 hit rects (bubble + confirm + composer + pill), got " + last_rects.v.length().to_string())
+  }
+  if fits.v.is_empty() {
+    panic("expected fit callback to report fitted capsule height")
+  }
+  let open_h = fits.v[fits.v.length() - 1]
+  // Close composer with Escape and verify hit rect withdraws and fitted height shrinks.
+  t.key(ui::key_escape)
+  t.draw()
+  if last_rects.v.length() != 3 {
+    panic("expected 3 hit rects after closing composer, got " + last_rects.v.length().to_string())
+  }
+  let closed_h = fits.v[fits.v.length() - 1]
+  if closed_h >= open_h || closed_h <= 82.0 || closed_h > 440.0 {
+    panic("expected closed_h (" + closed_h.to_string() + ") in (82, open_h=" + open_h.to_string() + ")")
+  }
+  settings::reset()
+}
+
+fn skydive_profiles_core(base : settings::Core, payload : String) -> settings::Core {
+  let parsed = match codec::parse_json(payload) { Ok(v) => Some(v); Err(_) => panic("invalid profiles json") }
+  settings::Core::{
+    ..base,
+    topic: fn(name, params) {
+      if name == "profiles" {
+        signals::computed(fn(_) { settings::Read::{ value: parsed, error: Option::None, version: 1 } })
+      } else {
+        (base.topic)(name, params)
+      }
+    },
+  }
+}
+
+test "skydive settings page shows 3 decoupled sections with compact 1-row picker and zero-connect selection" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let base_core = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+  let profiles_json =
+  #|{
+  #|  "items": [
+  #|    {
+  #|      "key": "sub:codex:lin@example.com",
+  #|      "title": "lin@example.com",
+  #|      "profile": { "id": "cx-mac1", "email": "lin@example.com", "runtime": "codex", "planText": "Pro", "access": { "kind": "subscription" } },
+  #|      "stations": [ { "id": "mac1", "name": "Home-Mac" } ],
+  #|      "members": [ { "station": "ws1/mac1", "stationId": "mac1", "profileId": "cx-mac1", "role": "host", "online": true, "usable": true } ]
+  #|    },
+  #|    {
+  #|      "key": "sub:codex:alex@example.com",
+  #|      "title": "alex@example.com",
+  #|      "profile": { "id": "cx-pool", "email": "alex@example.com", "runtime": "codex", "planText": "Plus", "access": { "kind": "subscription" } },
+  #|      "stations": [ { "id": "pool1", "name": "Team-Pool" } ],
+  #|      "members": [ { "station": "ws1/pool1", "stationId": "pool1", "profileId": "cx-pool", "role": "user", "online": true, "usable": true } ]
+  #|    }
+  #|  ]
+  #|}
+  let core = skydive_profiles_core(base_core, profiles_json)
+  let reqs : signals::Ref[Array[String]] = signals::ref_new([])
+  let opens : signals::Ref[Int] = signals::ref_new(0)
+  settings::skydive_set_profile_lease_requester(fn(st, id, label, force) {
+    reqs.v.push(st + "#" + id + "|" + label + "|" + force.to_string())
+  })
+  settings::skydive_set_actions(settings::SkydiveUiActions::{
+    ..settings::skydive_noop_actions(),
+    toggle_capsule: fn() { opens.v += 1 },
+  })
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    auth_source: "standalone",
+    auth_status: "signed_in",
+    auth_email: "kai@example.com",
+    standalone_status: "signed_in",
+    standalone_email: "kai@example.com",
+    hotkey_enabled: true,
+    hotkey_registered: true,
+  })
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_node(root, core, fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }, on_back=fn() { }, frame=fn() { sf::no_frame })
+    sf::presented_nodes(root)
+  }, w=1080.0, h=760.0, platform=0)
+  t.draw()
+  if !t.corner_faults().is_empty() {
+    panic("skydive settings page produced corner faults: " + t.corner_faults().join("; "))
+  }
+  for key in ["web-pages.skydive.section.control", "web-pages.skydive.section.accounts", "web-pages.skydive.section.behavior"] {
+    if t.find(sf::t(key)) is None {
+      panic("missing section header: " + key)
+    }
+  }
+  // Open picker from local account trigger -> select Profile A -> reopen -> Profile B -> Local.
+  t.click(.Button, label="kai@example.com")
+  t.draw()
+  t.click(.Radio, label="lin@example.com")
+  t.draw()
+  t.advance(0.35)
+  t.draw()
+  if settings::skydive_state_untracked().auth_source != "profile" || settings::skydive_state_untracked().auth_profile_id != "cx-mac1" {
+    panic("picking Profile A did not select Profile A")
+  }
+  t.click(.Button, label="lin@example.com")
+  t.draw()
+  if t.find("kai@example.com") is None {
+    panic("reopened picker must keep signed-in local account at top of list")
+  }
+  t.click(.Radio, label="alex@example.com")
+  t.draw()
+  t.advance(0.35)
+  t.draw()
+  if settings::skydive_state_untracked().auth_profile_id != "cx-pool" {
+    panic("picking Profile B did not select Profile B")
+  }
+  t.click(.Button, label="alex@example.com")
+  t.draw()
+  t.click(.Radio, label="kai@example.com")
+  t.draw()
+  if settings::skydive_state_untracked().auth_source != "standalone" || settings::skydive_state_untracked().standalone_status != "signed_in" {
+    panic("picking local account did not restore standalone selection")
+  }
+  if !reqs.v.is_empty() || opens.v != 0 {
+    panic("selecting accounts must never request a lease or open capsule")
+  }
+  // Launch row surfaces lease/runtime error clearly.
+  settings::skydive_update_state(fn(s) {
+    settings::SkydiveUiState::{ ..s, auth_status: "error", auth_error: "station unavailable", last_error: "station unavailable" }
+  })
+  t.draw()
+  if t.find("station unavailable") is None {
+    panic("skydive launch row did not render lease error text")
+  }
+  // Empty profiles + signed-out state: trigger opens pinned footer actions (direct login + import).
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let empty_core = skydive_profiles_core(sfbase::settings_core(sffixture::fixture("settings"), rig_workspace), "{\"items\":[]}")
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+  })
+  let t2 = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_node(root, empty_core, fn() { settings::here_of(empty_core, rig_workspace.id, rig_workspace.name) }, on_back=fn() { }, frame=fn() { sf::no_frame })
+    sf::presented_nodes(root)
+  }, w=1080.0, h=760.0, platform=0)
+  t2.draw()
+  if t2.find(sf::t("web-pages.skydive.launch.needAccount")) is None {
+    panic("no-account state must show guidance in independent launch row")
+  }
+  t2.click(.Button, label=sf::t("web-pages.skydive.account.choose"))
+  t2.draw()
+  if t2.query(.Button, label=sf::t("web-pages.skydive.account.directTitle")) is None {
+    panic("empty picker popover must show direct sign-in action")
+  }
+  if t2.query(.Button, label=sf::t("web-pages.skydive.account.importTitle")) is None {
+    panic("empty picker popover must show import auth.json action")
+  }
+  settings::reset()
+}
+
+test "skydive 22-account picker stays 1-row high, searches, selects lazily, and pins footer actions" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let base_core = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+  let items : Array[String] = []
+  let names = [
+    "lin", "alex", "mira", "noah", "sana", "omar", "tessa", "dev", "hana", "ravi", "chloe",
+    "yuto", "nadia", "ben", "iris", "leo", "zoe", "marco", "nina", "taro", "eva", "sam",
+  ]
+  for i = 0; i < names.length(); i = i + 1 {
+    let n = names[i]
+    let plan = if i % 2 == 0 { "Pro" } else { "Plus" }
+    let st = "st-" + i.to_string()
+    let pid = "cx-" + i.to_string()
+    items.push("{\"key\":\"sub:codex:" + n + "@example.com\",\"title\":\"" + n + "@example.com\",\"profile\":{\"id\":\"" + pid + "\",\"email\":\"" + n + "@example.com\",\"runtime\":\"codex\",\"planText\":\"" + plan + "\",\"access\":{\"kind\":\"subscription\"}},\"stations\":[{\"id\":\"" + st + "\",\"name\":\"Node-" + i.to_string() + "\"}],\"members\":[{\"station\":\"ws1/" + st + "\",\"stationId\":\"" + st + "\",\"profileId\":\"" + pid + "\",\"role\":\"user\",\"online\":true,\"usable\":true}]}")
+  }
+  let many_core = skydive_profiles_core(base_core, "{\"items\":[" + items.join(",") + "]}")
+  let reqs : signals::Ref[Array[String]] = signals::ref_new([])
+  let logins : signals::Ref[Int] = signals::ref_new(0)
+  let opens : signals::Ref[Int] = signals::ref_new(0)
+  settings::skydive_set_profile_lease_requester(fn(st, id, _l, _f) { reqs.v.push(st + "#" + id) })
+  settings::skydive_set_actions(settings::SkydiveUiActions::{
+    ..settings::skydive_noop_actions(),
+    auth_login: fn() { logins.v += 1 },
+    toggle_capsule: fn() { opens.v += 1 },
+  })
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    auth_source: "profile",
+    auth_profile_station: "ws1/st-0",
+    auth_profile_id: "cx-0",
+    auth_profile_label: "lin@example.com (Pro)",
+  })
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_node(root, many_core, fn() { settings::here_of(many_core, rig_workspace.id, rig_workspace.name) }, on_back=fn() { }, frame=fn() { sf::no_frame })
+    sf::presented_nodes(root)
+  }, w=1280.0, h=800.0, platform=0)
+  t.draw()
+  // Settings page stays compact: 22nd account is NOT rendered flat on the page.
+  if t.find("sam@example.com") is Some(_) {
+    panic("22 accounts must not be rendered flat on the settings page")
+  }
+  // Open picker popover.
+  let trigger_rect = t.get(.Button, label="lin@example.com").rect
+  t.click(.Button, label="lin@example.com")
+  t.draw()
+  // Search input appears because entries >= 6.
+  let search_rect = t.get(.TextField, label=sf::t("common.search")).rect
+  // Pinned footer actions are visible even with 22 profiles.
+  let direct_rect = t.get(.Button, label=sf::t("web-pages.skydive.account.directTitle")).rect
+  let import_rect = t.get(.Button, label=sf::t("web-pages.skydive.account.importTitle")).rect
+  let overlaps_y = fn(a : (Double, Double, Double, Double), b : (Double, Double, Double, Double)) -> Bool {
+    a.1 < b.1 + b.3 && b.1 < a.1 + a.3
+  }
+  if overlaps_y(search_rect, trigger_rect) || overlaps_y(direct_rect, trigger_rect) || overlaps_y(import_rect, trigger_rect) {
+    panic(
+      "account picker popover overlapped trigger button vertically: trigger=(" +
+      trigger_rect.1.to_string() + "," + (trigger_rect.1 + trigger_rect.3).to_string() +
+      ") search=(" + search_rect.1.to_string() + "," + (search_rect.1 + search_rect.3).to_string() +
+      ") direct=(" + direct_rect.1.to_string() + "," + (direct_rect.1 + direct_rect.3).to_string() +
+      ") import=(" + import_rect.1.to_string() + "," + (import_rect.1 + import_rect.3).to_string() + ")",
+    )
+  }
+  // Search filters down to the matching account.
+  t.tap(search_rect.0 + search_rect.2 / 2.0, search_rect.1 + search_rect.3 / 2.0)
+  t.draw()
+  t.type_text("marco")
+  t.draw()
+  t.advance(0.35)
+  t.draw()
+  let q_val = t.get(.TextField, label=sf::t("common.search")).value
+  if q_val != "marco" {
+    panic("search field did not receive typed query, got: " + q_val)
+  }
+  if t.find("alex@example.com") is Some(_) {
+    panic("search did not filter out non-matching account alex@example.com")
+  }
+  if t.find("marco@example.com") is None {
+    panic("search did not keep matching account marco@example.com")
+  }
+  t.click(.Radio, label="marco@example.com")
+  t.draw()
+  let picked = settings::skydive_state_untracked()
+  if picked.auth_profile_id != "cx-17" {
+    panic("search + pick did not select marco@example.com (cx-17), got source=" + picked.auth_source + " id=" + picked.auth_profile_id)
+  }
+  if !reqs.v.is_empty() || opens.v != 0 {
+    panic("picking from 22-account popover must not lease or open capsule")
+  }
+  t.advance(0.35)
+  t.draw()
+  // Footer direct sign-in triggers auth_login once.
+  t.click(.Button, label="marco@example.com")
+  t.draw()
+  t.click(.Button, label=sf::t("web-pages.skydive.account.directTitle"))
+  t.draw()
+  t.advance(0.35)
+  t.draw()
+  if logins.v != 1 {
+    panic("clicking direct sign-in in popover footer must invoke auth_login once")
+  }
+  // Footer import auth.json opens import dialog.
+  t.click(.Button, label="marco@example.com")
+  t.draw()
+  t.click(.Button, label=sf::t("web-pages.skydive.account.importTitle"))
+  t.draw()
+  if t.find(sf::t("web-pages.skydive.account.importAction")) is None {
+    panic("clicking import auth.json in popover footer must open import dialog")
+  }
+  settings::reset()
+}
+
+test "skydive capsule composer preserves input when start_prompt rejects and submits once ready" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  let ready = signals::ref_new(false)
+  let attempts : signals::Ref[Array[String]] = signals::ref_new([])
+  let started : signals::Ref[Array[String]] = signals::ref_new([])
+  let waiting_msg = "Waiting for workspace Codex subscription authorization"
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    capsule_open: true,
+    auth_source: "profile",
+    auth_profile_station: "ws1/st-b",
+    auth_profile_id: "cx-b",
+    auth_status: "signing_in",
+    phase: "idle",
+    last_error: "",
+  })
+  settings::skydive_set_actions(settings::SkydiveUiActions::{
+    ..settings::skydive_noop_actions(),
+    start_prompt: fn(prompt) {
+      attempts.v.push(prompt)
+      if !ready.v {
+        settings::skydive_update_state(fn(s) {
+          settings::SkydiveUiState::{ ..s, last_error: waiting_msg }
+        })
+        return false
+      }
+      started.v.push(prompt)
+      true
+    },
+  })
+  let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_capsule_node(root, composer_open=true)
+  }, w=480.0, h=440.0, platform=0)
+  t.draw()
+  t.advance(1.0)
+  t.draw()
+  let send_label = sf::t("web-pages.skydive.capsule.send")
+  let type_label = sf::t("web-pages.skydive.capsule.type")
+  let field_rect = t.get(.TextField, label=type_label).rect
+  t.tap(field_rect.0 + field_rect.2 / 2.0, field_rect.1 + field_rect.3 / 2.0)
+  t.type_text("Check unread mail")
+  t.draw()
+  if t.get(.TextField, label=type_label).value != "Check unread mail" {
+    panic("composer did not show typed prompt before submit, got: " + t.get(.TextField, label=type_label).value)
+  }
+  // Profile B lease is still in flight: pressing Enter keeps composer open and preserves input.
+  t.key(ui::key_code_enter)
+  t.draw()
+  if attempts.v != ["Check unread mail"] || !started.v.is_empty() {
+    panic("expected 1 rejected attempt and 0 accepted starts")
+  }
+  if t.query(.Button, label=send_label) is None {
+    panic("composer closed when start_prompt rejected")
+  }
+  if t.get(.TextField, label=type_label).value != "Check unread mail" {
+    panic("composer cleared user input when start_prompt rejected")
+  }
+  let rejected = settings::skydive_state_untracked()
+  if rejected.phase != "idle" || rejected.last_error != waiting_msg {
+    panic("rejected capsule submit must stay idle and keep waiting message")
+  }
+  // Once Profile B lease arrives, clicking Send submits once, clears input, and closes composer.
+  ready.v = true
+  t.click(.Button, label=send_label)
+  t.draw()
+  if started.v != ["Check unread mail"] {
+    panic("expected exactly 1 accepted start after Profile B becomes ready")
+  }
+  if t.query(.Button, label=send_label) is Some(_) {
+    panic("composer stayed open after accepted submit")
+  }
+  let accepted = settings::skydive_state_untracked()
+  if accepted.phase != "connecting" || accepted.activity != "Check unread mail" || accepted.last_error != "" {
+    panic("accepted capsule submit did not enter connecting and clear last_error")
+  }
+  // Reopening composer confirms the text field itself was cleared.
+  t.click(.Button, label=type_label)
+  t.draw()
+  if t.get(.TextField, label=type_label).value != "" {
+    panic("reopened composer retained previously submitted text")
+  }
+  settings::reset()
+}
+
+test "skydive capsule blocks submit and mic across profile switch even with stale working or done+online state" {
+  let cases = [("working", true), ("done", true)]
+  for c in cases {
+    let stale_phase = c.0
+    let stale_online = c.1
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sf::set_words(sfbase::fill)
+    let ready = signals::ref_new(false)
+    let send_attempts : signals::Ref[Array[String]] = signals::ref_new([])
+    let mic_attempts : signals::Ref[Array[Bool]] = signals::ref_new([])
+    let sent_commands : signals::Ref[Array[String]] = signals::ref_new([])
+    let waiting_msg = "Waiting for workspace Codex subscription authorization"
+    settings::skydive_set_state(settings::SkydiveUiState::{
+      ..settings::skydive_default_state(),
+      supported: true,
+      available: true,
+      running: true,
+      capsule_open: true,
+      auth_source: "profile",
+      auth_profile_station: "ws1/st-a",
+      auth_profile_id: "cx-a",
+      auth_profile_label: "a@example.com (Pro)",
+      auth_status: "signed_in",
+      phase: stale_phase,
+      online: stale_online,
+      mic_on: false,
+      activity: "Profile A activity",
+    })
+    settings::skydive_set_actions(settings::SkydiveUiActions::{
+      ..settings::skydive_noop_actions(),
+      start_prompt: fn(prompt) {
+        if !ready.v {
+          settings::skydive_update_state(fn(s) {
+            settings::SkydiveUiState::{ ..s, last_error: waiting_msg }
+          })
+          return false
+        }
+        sent_commands.v.push("start:" + prompt)
+        true
+      },
+      send_text: fn(prompt) {
+        send_attempts.v.push(prompt)
+        if !ready.v {
+          settings::skydive_update_state(fn(s) {
+            settings::SkydiveUiState::{ ..s, last_error: waiting_msg }
+          })
+          return false
+        }
+        sent_commands.v.push("send:" + prompt)
+        true
+      },
+      set_mic: fn(on) {
+        mic_attempts.v.push(on)
+        if !ready.v {
+          settings::skydive_update_state(fn(s) {
+            settings::SkydiveUiState::{ ..s, last_error: waiting_msg }
+          })
+          return false
+        }
+        sent_commands.v.push("mic:" + on.to_string())
+        true
+      },
+    })
+    // Switching from Profile A to Profile B immediately clears prior session fields.
+    settings::skydive_select_profile("ws1/st-b", "cx-b", "b@example.com (Pro)")
+    let bound = settings::skydive_state_untracked()
+    if bound.phase != "idle" || bound.online || bound.mic_on || bound.auth_profile_id != "cx-b" {
+      panic(stale_phase + ": select_profile did not clear stale session fields before switching to B")
+    }
+    // Deliberately simulate stale helper state remaining on screen before B's lease arrives.
+    settings::skydive_update_state(fn(s) {
+      settings::SkydiveUiState::{ ..s, phase: stale_phase, online: stale_online, mic_on: false }
+    })
+    let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.grow(.Is(1.0)) |> ignore
+      skydive_capsule_node(root, composer_open=true)
+    }, w=480.0, h=440.0, platform=0)
+    t.draw()
+    t.advance(1.0)
+    t.draw()
+    let send_label = sf::t("web-pages.skydive.capsule.send")
+    let type_label = sf::t("web-pages.skydive.capsule.type")
+    let unmute_label = sf::t("web-pages.skydive.capsule.unmute")
+    let mute_label = sf::t("web-pages.skydive.capsule.mute")
+    let field_rect = t.get(.TextField, label=type_label).rect
+    t.tap(field_rect.0 + field_rect.2 / 2.0, field_rect.1 + field_rect.3 / 2.0)
+    t.type_text("Check unread mail")
+    t.draw()
+    // Submit while B's lease is missing: nothing sent, composer stays open and editable.
+    t.key(ui::key_code_enter)
+    t.draw()
+    if send_attempts.v != ["Check unread mail"] || !sent_commands.v.is_empty() {
+      panic(stale_phase + ": expected 1 rejected send_text attempt and 0 sent commands")
+    }
+    if t.query(.Button, label=send_label) is None {
+      panic(stale_phase + ": composer closed when send_text rejected")
+    }
+    if t.get(.TextField, label=type_label).value != "Check unread mail" {
+      panic(stale_phase + ": composer cleared input when send_text rejected")
+    }
+    // Confirm the preserved input remains editable (click right end of field to append).
+    let cur_rect = t.get(.TextField, label=type_label).rect
+    t.tap(cur_rect.0 + cur_rect.2 - 4.0, cur_rect.1 + cur_rect.3 / 2.0)
+    t.type_text(" now")
+    t.draw()
+    let edited_val = t.get(.TextField, label=type_label).value
+    if edited_val != "Check unread mail now" {
+      panic(stale_phase + ": preserved composer text was not editable after rejection, got: " + edited_val)
+    }
+    // Trigger mic on while B's lease is missing: nothing sent and mic_on stays false.
+    t.click(.Button, label=unmute_label)
+    t.draw()
+    if mic_attempts.v != [true] || !sent_commands.v.is_empty() {
+      panic(stale_phase + ": expected 1 rejected set_mic(true) attempt and 0 sent commands")
+    }
+    if settings::skydive_state_untracked().mic_on || t.query(.Button, label=mute_label) is Some(_) {
+      panic(stale_phase + ": rejected set_mic(true) flipped mic_on to true")
+    }
+    // Once Profile B becomes ready, retry sends exactly once, clears input, and closes composer.
+    ready.v = true
+    t.click(.Button, label=send_label)
+    t.draw()
+    if sent_commands.v != ["send:Check unread mail now"] {
+      panic(stale_phase + ": expected exactly 1 sent command after B becomes ready, got " + sent_commands.v.join(","))
+    }
+    if t.query(.Button, label=send_label) is Some(_) {
+      panic(stale_phase + ": composer stayed open after accepted retry")
+    }
+    t.click(.Button, label=type_label)
+    t.draw()
+    if t.get(.TextField, label=type_label).value != "" {
+      panic(stale_phase + ": reopened composer retained previously submitted text")
+    }
+  }
+  settings::reset()
+}
+
+test "skydive settings page keeps Disconnect retry button when standalone logout fails" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let src = sffixture::fixture("settings")
+  let core = sfbase::settings_core(src, rig_workspace)
+  let logouts = signals::ref_new(0)
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    auth_source: "standalone",
+    auth_status: "error",
+    auth_logout_failed: true,
+    auth_email: "lin@example.com",
+    auth_error: "secure secret delete failed",
+    standalone_status: "error",
+    standalone_logout_failed: true,
+    standalone_email: "lin@example.com",
+    standalone_error: "secure secret delete failed",
+  })
+  settings::skydive_set_actions(settings::SkydiveUiActions::{
+    ..settings::skydive_noop_actions(),
+    auth_logout: fn() {
+      logouts.v += 1
+    },
+  })
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_node(root, core, fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }, on_back=fn() { }, frame=fn() { sf::no_frame })
+    sf::presented_nodes(root)
+  }, w=1080.0, h=760.0, platform=0)
+  t.draw()
+  if !t.corner_faults().is_empty() {
+    panic("skydive logout-error settings page produced corner faults: " + t.corner_faults().join("; "))
+  }
+  if t.find("lin@example.com") is None {
+    panic("logout-error account row must keep signed-in email description")
+  }
+  if t.find("secure secret delete failed") is None {
+    panic("logout-error account row must display delete failure message")
+  }
+  if t.query(.Button, label=sf::t("web-pages.skydive.account.choose")) is Some(_) {
+    panic("logout-error account row must not fall back to unassigned picker placeholder")
+  }
+  let disconnect_label = sf::t("web-pages.skydive.account.disconnect")
+  t.click(.Button, label=disconnect_label)
+  t.draw()
+  if logouts.v != 1 {
+    panic("clicking Sign out in logout-error state must retry auth_logout once, got " + logouts.v.to_string())
+  }
+  settings::reset()
+}
+
+test "skydive settings page fits narrow width without overflowing controls" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let src = sffixture::fixture("settings")
+  let core = sfbase::settings_core(src, rig_workspace)
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    standalone_status: "signed_out",
+  })
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_node(root, core, fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }, on_back=fn() { }, frame=fn() { sf::no_frame })
+    sf::presented_nodes(root)
+  }, w=440.0, h=844.0, platform=0)
+  t.draw()
+  if !t.corner_faults().is_empty() {
+    panic("narrow skydive settings page produced corner faults: " + t.corner_faults().join("; "))
+  }
+  let launch = t.get(.Button, label=sf::t("web-pages.skydive.launch.start")).rect
+  if launch.0 + launch.2 > 440.0 {
+    panic("launch button overflowed narrow 440px viewport: right=" + (launch.0 + launch.2).to_string())
+  }
+  let picker = t.get(.Button, label=sf::t("web-pages.skydive.account.choose")).rect
+  if picker.0 + picker.2 > 440.0 {
+    panic("account picker trigger overflowed narrow 440px viewport: right=" + (picker.0 + picker.2).to_string())
+  }
+  settings::reset()
+}
+
+test "launch row shows start button when phase is working but capsule window is closed" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let src = sffixture::fixture("settings")
+  let core = sfbase::settings_core(src, rig_workspace)
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    phase: "working",
+    capsule_open: false,
+    auth_source: "standalone",
+    auth_status: "signed_in",
+    standalone_status: "signed_in",
+    standalone_email: "kai@example.com",
+  })
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_node(root, core, fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }, on_back=fn() { }, frame=fn() { sf::no_frame })
+    sf::presented_nodes(root)
+  }, w=1080.0, h=760.0, platform=0)
+  t.draw()
+  if t.query(.Button, label=sf::t("web-pages.skydive.launch.start")) is None {
+    panic("launch row must show Start QCC when capsule_open is false even if phase is working")
+  }
+  if t.query(.Button, label=sf::t("web-pages.skydive.launch.hide")) is Some(_) {
+    panic("launch row must not show Hide QCC when capsule_open is false")
+  }
+  settings::reset()
+}
+
+test "skydive picker renders live quota chips and fallback states, never on standalone" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let base_core = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+  let profiles_json =
+  #|{
+  #|  "items": [
+  #|    {
+  #|      "key": "sub:codex:lin@example.com",
+  #|      "title": "lin@example.com",
+  #|      "profile": {
+  #|        "id": "cx-ok",
+  #|        "email": "lin@example.com",
+  #|        "runtime": "codex",
+  #|        "planText": "Pro",
+  #|        "quota": {
+  #|          "state": "ok",
+  #|          "windows": [
+  #|            { "label": "5 小时", "mark": "5H", "left": 92, "level": "ok", "refills": "4 小时后恢复" },
+  #|            { "label": "每周", "mark": "W", "left": 78, "level": "ok", "refills": "3 天后恢复" }
+  #|          ]
+  #|        },
+  #|        "access": { "kind": "subscription" }
+  #|      },
+  #|      "stations": [ { "id": "mac1", "name": "Home-Mac" } ],
+  #|      "members": [ { "station": "ws1/mac1", "stationId": "mac1", "profileId": "cx-ok", "role": "host", "online": true, "usable": true } ]
+  #|    },
+  #|    {
+  #|      "key": "sub:codex:mira@example.com",
+  #|      "title": "mira@example.com",
+  #|      "profile": {
+  #|        "id": "cx-empty",
+  #|        "email": "mira@example.com",
+  #|        "runtime": "codex",
+  #|        "planText": "Pro",
+  #|        "quota": {
+  #|          "state": "ok",
+  #|          "windows": [
+  #|            { "label": "5 小时", "mark": "5H", "left": 0, "level": "red", "refills": "2 小时后恢复", "refillShort": "2h" },
+  #|            { "label": "每周", "mark": "W", "left": 45, "level": "ok", "refills": "5 天后恢复" }
+  #|          ]
+  #|        },
+  #|        "access": { "kind": "subscription" }
+  #|      },
+  #|      "stations": [ { "id": "pool1", "name": "Team-Pool" } ],
+  #|      "members": [ { "station": "ws1/pool1", "stationId": "pool1", "profileId": "cx-empty", "role": "user", "online": true, "usable": true } ]
+  #|    },
+  #|    {
+  #|      "key": "sub:codex:noah@example.com",
+  #|      "title": "noah@example.com",
+  #|      "profile": {
+  #|        "id": "cx-null",
+  #|        "email": "noah@example.com",
+  #|        "runtime": "codex",
+  #|        "planText": "Plus",
+  #|        "quota": null,
+  #|        "access": { "kind": "subscription" }
+  #|      },
+  #|      "stations": [ { "id": "pool1", "name": "Team-Pool" } ],
+  #|      "members": [ { "station": "ws1/pool1", "stationId": "pool1", "profileId": "cx-null", "role": "user", "online": true, "usable": true } ]
+  #|    },
+  #|    {
+  #|      "key": "sub:codex:sana@example.com",
+  #|      "title": "sana@example.com",
+  #|      "profile": {
+  #|        "id": "cx-blk",
+  #|        "email": "sana@example.com",
+  #|        "runtime": "codex",
+  #|        "planText": "Pro",
+  #|        "quota": {
+  #|          "state": "blocked",
+  #|          "detail": "本周额度已用完",
+  #|          "windows": []
+  #|        },
+  #|        "access": { "kind": "subscription" }
+  #|      },
+  #|      "stations": [ { "id": "mac1", "name": "Home-Mac" } ],
+  #|      "members": [ { "station": "ws1/mac1", "stationId": "mac1", "profileId": "cx-blk", "role": "host", "online": true, "usable": true } ]
+  #|    }
+  #|  ]
+  #|}
+  let core = skydive_profiles_core(base_core, profiles_json)
+  let reqs : signals::Ref[Array[String]] = signals::ref_new([])
+  settings::skydive_set_profile_lease_requester(fn(st, id, _l, _f) { reqs.v.push(st + "#" + id) })
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    auth_source: "standalone",
+    auth_status: "signed_in",
+    auth_email: "kai@example.com",
+    standalone_status: "signed_in",
+    standalone_email: "kai@example.com",
+  })
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_node(root, core, fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }, on_back=fn() { }, frame=fn() { sf::no_frame })
+    sf::presented_nodes(root)
+  }, w=1280.0, h=800.0, platform=0)
+  t.draw()
+  // Collapsed standalone row must not show quota unchecked wording or fake percentages.
+  let unchecked = sf::t("web-main.quota.unchecked")
+  if t.find(unchecked) is Some(_) || t.find("92%") is Some(_) {
+    panic("collapsed standalone row must not render quota text or chips")
+  }
+  // Open picker popover and verify chips + refill countdown + unchecked + blocked.
+  t.click(.Button, label="kai@example.com")
+  t.draw()
+  if !t.corner_faults().is_empty() {
+    panic("skydive quota picker produced corner faults: " + t.corner_faults().join("; "))
+  }
+  for want in ["92%", "78%", "2h", "45%", unchecked, "本周额度已用完"] {
+    if t.find(want) is None {
+      panic("account picker popover did not render expected quota marker: " + want)
+    }
+  }
+  // Standalone entry itself must not carry unchecked text inside its row bounds.
+  let kai_rect = t.get(.Radio, label="kai@example.com").rect
+  let unchecked_pt = match t.find(unchecked) {
+    Some(p) => p
+    Option::None => panic("expected unchecked text point")
+  }
+  let inside_kai = unchecked_pt.1 >= kai_rect.1 && unchecked_pt.1 <= kai_rect.1 + kai_rect.3
+  if inside_kai {
+    panic("standalone picker row must not show quota unchecked wording")
+  }
+  // Keyboard navigation + Enter selects without requesting lease.
+  t.key(ui::key_code_down)
+  t.draw()
+  t.key(ui::key_code_enter)
+  t.draw()
+  t.advance(0.35)
+  t.draw()
+  if settings::skydive_state_untracked().auth_profile_id != "cx-ok" {
+    panic("Down+Enter from standalone did not select cx-ok, got: " + settings::skydive_state_untracked().auth_profile_id)
+  }
+  if !reqs.v.is_empty() {
+    panic("selecting profile with quota must not request lease")
+  }
+  // Collapsed row now displays selected profile quota chips.
+  if t.find("92%") is None || t.find("78%") is None {
+    panic("collapsed profile row did not display selected profile quota chips")
+  }
+  // Narrow 440x844 viewport with selected profile quota chips must not overflow or fault corners.
+  let t_narrow = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_node(root, core, fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }, on_back=fn() { }, frame=fn() { sf::no_frame })
+    sf::presented_nodes(root)
+  }, w=440.0, h=844.0, platform=0)
+  t_narrow.draw()
+  if !t_narrow.corner_faults().is_empty() {
+    panic("narrow 440px skydive row with quota chips produced corner faults: " + t_narrow.corner_faults().join("; "))
+  }
+  if t_narrow.find("92%") is None || t_narrow.find("78%") is None {
+    panic("narrow 440px collapsed profile row did not render quota chips")
+  }
+  let launch = t_narrow.get(.Button, label=sf::t("web-pages.skydive.launch.start")).rect
+  if launch.0 + launch.2 > 440.0 {
+    panic("narrow 440px launch button overflowed: right=" + (launch.0 + launch.2).to_string())
+  }
+  let picker = t_narrow.get(.Button, label="lin@example.com").rect
+  if picker.0 + picker.2 > 440.0 {
+    panic("narrow 440px picker button overflowed: right=" + (picker.0 + picker.2).to_string())
+  }
+  // Standalone-only picker must never display quota unchecked wording.
+  let empty_core = skydive_profiles_core(base_core, "{\"items\":[]}")
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    auth_source: "standalone",
+    auth_status: "signed_in",
+    auth_email: "kai@example.com",
+    standalone_status: "signed_in",
+    standalone_email: "kai@example.com",
+  })
+  let t_solo = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_node(root, empty_core, fn() { settings::here_of(empty_core, rig_workspace.id, rig_workspace.name) }, on_back=fn() { }, frame=fn() { sf::no_frame })
+    sf::presented_nodes(root)
+  }, w=1080.0, h=760.0, platform=0)
+  t_solo.draw()
+  t_solo.click(.Button, label="kai@example.com")
+  t_solo.draw()
+  if t_solo.find(unchecked) is Some(_) {
+    panic("standalone-only picker must never show quota unchecked wording")
+  }
+  settings::reset()
+}
+
+test "skydive capsule composer stays steady across mic_rms, streaming speech, and title updates" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    running: true,
+    capsule_open: true,
+    session_gen: 1,
+    phase: "listening",
+    title: "Short",
+    speech: "Listening",
+    agent_message: "Listening",
+    steps: [("Opened Finder", "working")],
+    step_copies: ["Opened Finder"],
+    mic_on: true,
+    online: true,
+    level: 0.05,
+  })
+  let hit_calls = signals::ref_new(0)
+  let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_capsule_node(
+      root,
+      composer_open=true,
+      hit_rects=fn(_) { hit_calls.v += 1 },
+    )
+  }, w=480.0, h=440.0, platform=0)
+  t.draw()
+  t.advance(1.0)
+  t.draw()
+  let type_label = sf::t("web-pages.skydive.capsule.type")
+  let base_rect = t.get(.TextField, label=type_label).rect
+  let hit_before_levels = hit_calls.v
+  let levels = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95]
+  for lv in levels {
+    settings::skydive_update_state(fn(s) {
+      settings::SkydiveUiState::{ ..s, level: lv }
+    })
+    t.draw()
+    let r = t.get(.TextField, label=type_label).rect
+    if r.0 != base_rect.0 || r.1 != base_rect.1 || r.2 != base_rect.2 || r.3 != base_rect.3 {
+      panic(
+        "composer TextField moved on level=" + lv.to_string() +
+        " base=(" + base_rect.0.to_string() + "," + base_rect.1.to_string() + "," + base_rect.2.to_string() + "," + base_rect.3.to_string() +
+        ") got=(" + r.0.to_string() + "," + r.1.to_string() + "," + r.2.to_string() + "," + r.3.to_string() + ")",
+      )
+    }
+  }
+  if hit_calls.v != hit_before_levels {
+    panic(
+      "hit_rects must not fire on level-only mic_rms updates: before=" +
+      hit_before_levels.to_string() + " after=" + hit_calls.v.to_string(),
+    )
+  }
+  // Repeated mic_on flips must keep Mic, Edit, Stop, and TextField rects completely fixed with zero hit_rects churn.
+  let mute_label = sf::t("web-pages.skydive.capsule.mute")
+  let unmute_label = sf::t("web-pages.skydive.capsule.unmute")
+  let stop_label = sf::t("web-pages.skydive.capsule.stop")
+  let base_mic_rect = t.get(.Button, label=mute_label).rect
+  let base_edit_rect = t.get(.Button, label=type_label).rect
+  let base_stop_rect = t.get(.Button, label=stop_label).rect
+  let hit_before_mic = hit_calls.v
+  let same_rect = fn(a : (Double, Double, Double, Double), b : (Double, Double, Double, Double)) -> Bool {
+    a.0 == b.0 && a.1 == b.1 && a.2 == b.2 && a.3 == b.3
+  }
+  for next_mic in [false, true, false] {
+    settings::skydive_update_state(fn(s) {
+      settings::SkydiveUiState::{ ..s, mic_on: next_mic }
+    })
+    t.draw()
+    let expected_mic_label = if next_mic { mute_label } else { unmute_label }
+    let unexpected_mic_label = if next_mic { unmute_label } else { mute_label }
+    let mic_r = t.get(.Button, label=expected_mic_label).rect
+    if t.query(.Button, label=unexpected_mic_label) is Some(_) {
+      panic("mic button kept stale accessibility label after mic_on=" + next_mic.to_string())
+    }
+    let edit_r = t.get(.Button, label=type_label).rect
+    let stop_r = t.get(.Button, label=stop_label).rect
+    let field_r = t.get(.TextField, label=type_label).rect
+    if !same_rect(mic_r, base_mic_rect) || !same_rect(edit_r, base_edit_rect) || !same_rect(stop_r, base_stop_rect) || !same_rect(field_r, base_rect) {
+      panic("mic_on=" + next_mic.to_string() + " moved pill controls or composer TextField")
+    }
+  }
+  if hit_calls.v != hit_before_mic {
+    panic(
+      "hit_rects must not fire on mic_on flips: before=" +
+      hit_before_mic.to_string() + " after=" + hit_calls.v.to_string(),
+    )
+  }
+  let updates = [
+    ("Checking the inbox", "Reading latest messages"),
+    ("A much longer task title currently running on the desktop", "Reading latest messages from the team folder and summarizing pending follow-ups for today"),
+    ("Ready", "Reading latest messages from the team folder and summarizing pending follow-ups for today, then preparing a concise draft reply with the requested schedule details."),
+    ("Almost done", "Done checking the inbox."),
+  ]
+  for i in 0..<updates.length() {
+    let u = updates[i]
+    let lv = levels[i % levels.length()]
+    settings::skydive_update_state(fn(s) {
+      settings::SkydiveUiState::{ ..s, level: lv, title: u.0, speech: u.1, agent_message: u.1 }
+    })
+    t.draw()
+    t.advance(0.12)
+    t.draw()
+    let r = t.get(.TextField, label=type_label).rect
+    if r.0 != base_rect.0 || r.1 != base_rect.1 || r.2 != base_rect.2 || r.3 != base_rect.3 {
+      panic(
+        "composer TextField moved on title/speech update " + i.to_string() +
+        " base=(" + base_rect.0.to_string() + "," + base_rect.1.to_string() + "," + base_rect.2.to_string() + "," + base_rect.3.to_string() +
+        ") got=(" + r.0.to_string() + "," + r.1.to_string() + "," + r.2.to_string() + "," + r.3.to_string() + ")",
+      )
+    }
+  }
+  if !t.corner_faults().is_empty() {
+    panic("skydive capsule stability test produced corner faults: " + t.corner_faults().join("; "))
+  }
+  settings::reset()
+}
+
+test "skydive capsule stop clears steps and speech bubbles and closes in listening and working phases" {
+  for phase in ["listening", "working"] {
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sf::set_words(sfbase::fill)
+    let events : signals::Ref[Array[String]] = signals::ref_new([])
+    settings::skydive_set_state(settings::SkydiveUiState::{
+      ..settings::skydive_default_state(),
+      supported: true,
+      available: true,
+      running: true,
+      capsule_open: true,
+      session_gen: 1,
+      phase: phase,
+      mic_on: true,
+      online: true,
+      level: 0.4,
+      steps: [("Clicking Continue", "working"), ("Opened Settings", "past")],
+      step_copies: ["Clicking Continue full", "Opened Settings full"],
+      speech: "Reading the dialog on screen",
+      agent_message: "Reading the dialog on screen",
+    })
+    settings::skydive_set_actions(settings::SkydiveUiActions::{
+      ..settings::skydive_noop_actions(),
+      stop: fn() { events.v.push("stop") },
+      close_capsule: fn() {
+        events.v.push("close")
+        settings::skydive_update_state(fn(s) {
+          settings::SkydiveUiState::{ ..s, capsule_open: false }
+        })
+      },
+    })
+    let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.grow(.Is(1.0)) |> ignore
+      skydive_capsule_node(root)
+    }, w=480.0, h=440.0, platform=0)
+    t.draw()
+    t.advance(1.0)
+    t.draw()
+    if t.find("Clicking Continue") is None || t.find("Reading the dialog on screen") is None {
+      panic(phase + ": expected step bubble and speech card to render before stop")
+    }
+    t.click(.Button, label=sf::t("web-pages.skydive.capsule.stop"))
+    t.draw()
+    let after = settings::skydive_state_untracked()
+    if after.phase != "idle" || after.capsule_open || after.mic_on || after.online {
+      panic(phase + ": stop did not reset phase/capsule_open/mic_on/online")
+    }
+    if !after.steps.is_empty() || !after.step_copies.is_empty() || after.speech != "" || after.agent_message != "" {
+      panic(phase + ": stop did not clear steps/step_copies/speech/agent_message")
+    }
+    if t.find("Clicking Continue") is Some(_) {
+      panic(phase + ": stale step bubble 'Clicking Continue' stayed rendered after stop")
+    }
+    if t.find("Opened Settings") is Some(_) {
+      panic(phase + ": stale step bubble 'Opened Settings' stayed rendered after stop")
+    }
+    if t.find("Reading the dialog on screen") is Some(_) {
+      panic(phase + ": stale speech card stayed rendered after stop")
+    }
+    if events.v != ["stop", "close"] {
+      panic(phase + ": expected stop then close actions, got " + events.v.join(","))
+    }
+  }
+  settings::reset()
+}
+
+/// Two workspaces of the person's, each lending accounts of its own; ws2's `mac2` online as `up` says.
+fn skydive_two_spaces_core(base : settings::Core, up : signals::Signal[Bool], alone~ : Bool = false) -> settings::Core {
+  let json = fn(raw : String) -> Option[codec::Json] {
+    match codec::parse_json(raw) { Ok(v) => Some(v); Err(_) => panic("invalid json: " + raw) }
+  }
+  let account = fn(ws : String, st : String, id : String, email : String, online : Bool) -> String {
+    let on = online.to_string()
+    "{\"key\":\"" + ws + id + "\",\"station\":\"" + ws + "/" + st + "\",\"usable\":" + on + ",\"profile\":{\"id\":\"" + id + "\",\"email\":\"" + email + "\",\"runtime\":\"codex\",\"planText\":\"Pro\",\"access\":{\"kind\":\"subscription\"}}}"
+  }
+  settings::Core::{
+    ..base,
+    topic: fn(name, params) {
+      let asked = settings::text(Some(codec::Json::Object(params)), "scope")
+      match name {
+        "workspaces" | "profiles" | "stations" => signals::computed(fn(_) {
+          let on = up.get()
+          let raw = match (name, asked) {
+            ("workspaces", _) => "[{\"account\":{\"sub\":\"u\"},\"workspaces\":[{\"id\":\"ws2\",\"name\":\"Studio\"},{\"id\":\"" + rig_workspace.id + "\",\"name\":\"Home\"}]},{\"account\":{\"sub\":\"v\"},\"workspaces\":[{\"id\":\"ws2\",\"name\":\"Studio\"}]}]"
+            ("profiles", "ws2") => "{\"items\":[" + account("ws2", "mac2", "cx", "kai@example.com", on) + "]}"
+            ("profiles", _) => "{\"items\":[" + account(rig_workspace.id, "mac1", "cx", "lin@example.com", true) + "," + account(rig_workspace.id, "mac1", "cy", "alex@example.com", true) + "]}"
+            ("stations", "ws2") => "[{\"station\":\"ws2/mac2\",\"name\":\"Studio-Mac\",\"online\":" + on.to_string() + "}]"
+            _ => "[{\"station\":\"" + rig_workspace.id + "/mac1\",\"name\":\"Home-Mac\",\"online\":true}]"
+          }
+          settings::Read::{ value: json(raw), error: Option::None, version: 1 }
+        })
+        "prefs" if alone => signals::computed(fn(_) {
+          settings::Read::{ value: json("{\"otherWorkspaces\":\"off\"}"), error: Option::None, version: 1 }
+        })
+        _ => (base.topic)(name, params)
+      }
+    },
+  }
+}
+
+test "skydive picker lists every workspace's accounts under its name, and says where the chosen one is" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let up = signals::signal(true)
+  let core = skydive_two_spaces_core(sfbase::settings_core(sffixture::fixture("settings"), rig_workspace), up)
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    auth_source: "profile",
+    auth_profile_station: rig_workspace.id + "/mac1",
+    auth_profile_id: "cx",
+    auth_profile_label: "lin@example.com (Pro)",
+  })
+  let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_node(root, core, here, on_back=fn() { }, frame=fn() { sf::no_frame })
+    sf::presented_nodes(root)
+  }, w=1280.0, h=900.0, platform=0)
+  t.draw()
+  if t.find("Home, Home-Mac") is None {
+    panic("the account row must say the workspace and station of the chosen account")
+  }
+  t.click(.Button, label="lin@example.com")
+  t.draw()
+  let lin = t.get(.Radio, label="lin@example.com").rect
+  let alex = t.get(.Radio, label="alex@example.com").rect
+  let kai = t.get(.Radio, label="kai@example.com").rect
+  if alex.1 < lin.1 + lin.3 + 1.0 {
+    panic("two rows' grounds touch: " + (lin.1 + lin.3).to_string() + " and " + alex.1.to_string())
+  }
+  if t.find("Studio") is None || t.find("Home") is None {
+    panic("each workspace's accounts must stand under its name")
+  }
+  if kai.1 < alex.1 + alex.3 + 16.0 {
+    panic("the workspace in view must come first, the next one's name between them")
+  }
+  t.click(.Radio, label="kai@example.com")
+  t.draw()
+  t.advance(0.35)
+  t.draw()
+  if settings::skydive_state_untracked().auth_profile_station != "ws2/mac2" {
+    panic("an account of another workspace was not chosen")
+  }
+  if t.find("Studio, Studio-Mac") is None {
+    panic("the chosen account of another workspace must say where it is")
+  }
+  let value = fn() -> String {
+    for row in settings_rows_of(core, here(), bars=false, kept="") {
+      if row.key == "skydive" { return row.value }
+    }
+    ""
+  }
+  if value() != sf::t("web-pages.skydive.account.rowValueOn") {
+    panic("an account online must read ready, got " + value())
+  }
+  // Its station goes: not ready, and what to do said, though the workspace in view is all online.
+  up.set(false)
+  t.draw()
+  if t.find(sf::t("web-pages.skydive.account.stationAway", args=[("station", "Studio-Mac")])) is None {
+    panic("an account whose station is offline must say what to do")
+  }
+  if value() != sf::t("web-pages.skydive.account.rowValueAway") {
+    panic("an account whose station is offline must not read ready, got " + value())
+  }
+  settings::reset()
+}
+
+test "skydive offers another workspace's accounts, never as offline, where the device follows the one in view alone" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::set_words(sfbase::fill)
+  // ws2's stations are let go of: they read as offline, up or not.
+  let core = skydive_two_spaces_core(sfbase::settings_core(sffixture::fixture("settings"), rig_workspace), signals::signal(false), alone=true)
+  let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
+  let emails : Array[String] = []
+  for c in sd_all_choices(core, here) { emails.push(c.email) }
+  if emails != ["lin@example.com", "alex@example.com", "kai@example.com"] {
+    panic("every workspace's accounts must be offered, got " + emails.join(","))
+  }
+  let chosen = settings::SkydiveUiState::{
+    ..settings::skydive_default_state(), auth_source: "profile", auth_profile_station: "ws2/mac2", auth_profile_id: "cx",
+  }
+  if settings::skydive_profile_place(core, here, chosen) != Some(("Studio", "Studio-Mac", false)) {
+    panic("a station not linked is not known to be offline")
+  }
+  let there = settings::here_of(core, "ws2", "Studio")
+  if settings::skydive_profile_place(core, there, chosen) != Some(("Studio", "Studio-Mac", true)) {
+    panic("a station of the workspace in view is offline as it reads")
+  }
+  settings::reset()
+}
+
+test "skydive capsule says why a press was refused, that it connects, and never that it listens then" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  let said = fn(phase : String, title : String, raw : String) -> String {
+    cua_pill_words(settings::SkydiveUiState::{
+      ..settings::skydive_default_state(), capsule_open: true, phase: phase, title: title, last_error: raw,
+    })
+  }
+  let away = "Studio-Mac is offline"
+  for c in [
+    ("idle", "", "", "capsule.listening"),
+    ("connecting", "", "", "capsule.connecting"),
+    ("listening", "", "webrtc_disconnected", "capsule.listening"),
+    ("error", "", "", "capsule.failed"),
+    ("idle", "", "Waiting for workspace Codex subscription authorization", "error.waiting"),
+    ("error", "Old task", "SkydiveHost exited unexpectedly", "error.stopped"),
+    ("error", "", "SkydiveHost not found", "error.missing"),
+    ("error", "", "webrtc_connect_timeout ice=failed", "error.network"),
+    ("error", "", "Enable Screen Recording in System Settings > Privacy & Security, then retry.", "error.screen"),
+    ("error", "", "Enable Accessibility in System Settings > Privacy & Security, then retry.", "error.accessibility"),
+    ("error", "", "Missing access token from station", "error.token"),
+  ] {
+    let want = sf::t("web-pages.skydive." + c.3)
+    if want.contains("web-pages") || said(c.0, c.1, c.2) != want {
+      panic(c.0 + " with \"" + c.2 + "\" must say " + want + ", got " + said(c.0, c.1, c.2))
+    }
+  }
+  // (a station's own words are the person's already)
+  if said("error", "", away) != away {
+    panic("a station's words must be kept, got " + said("error", "", away))
+  }
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(), supported: true, available: true, capsule_open: true, phase: "error", last_error: "Failed to send command to SkydiveHost",
+  })
+  let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_capsule_node(root)
+  }, w=480.0, h=440.0, platform=0)
+  t.draw()
+  t.advance(1.0)
+  t.draw()
+  if t.find(sf::t("web-pages.skydive.error.stopped")) is None {
+    panic("the capsule must show why it stopped")
+  }
+  settings::reset()
+}

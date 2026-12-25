@@ -1,0 +1,265 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_ops"
+import "station_sys"
+
+// `scheduling_policy`'s labels and shares (label_share.pion, label_share_job.pion, label_share_card.pion): which change
+// lends a shared account to a station it was not lent to, the card an owner or admin confirms it on, and a station's own
+// part made through config.json's one writer. Made-up stations, accounts and workspaces.
+
+fn lst_j(s : String) -> base_codec::Json { match base_codec::json_parse(s) { Ok(j) => j; Err(_) => panic("bad json " + s) } }
+
+fn lst_s(j : base_codec::Json) -> String { base_codec::json_stringify(j) }
+
+fn lst_words() -> host_upkeep::Words { host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() } }
+
+// Three stations: s-a (gpu), s-b (says nothing), s-c (on the workspace whitelist).
+fn lst_said() -> Array[(String, base_codec::Json)] {
+  [("s-a", lst_j("{\"labels\":{\"gpu\":\"1\"}}")), ("s-b", base_codec::json_null()), ("s-c", lst_j("{\"labels\":{\"工作区白名单\":\"true\"}}"))]
+}
+
+fn lst_set(said : Array[(String, base_codec::Json)], id : String, set : String) -> Array[(String, base_codec::Json)] {
+  let out = said.copy()
+  for i in 0..<out.length() {
+    if out[i].0 == id {
+      match lbl_station_patched(out[i].1, lst_j(set)) { Ok(v) => out[i] = (id, lbl_said(v)); Err(e) => panic(e) }
+    }
+  }
+  out
+}
+
+test "label share: a station's labels lend a selector's account to it, and only those it newly matches need a card" {
+  let profiles = [
+    lst_j("{\"station\":\"s-a\",\"id\":\"p-wl\",\"name\":\"whitelisted\",\"share\":{\"allow\":null,\"selector\":{\"matchLabels\":{\"工作区白名单\":\"true\"}}}}"),
+    lst_j("{\"station\":\"s-a\",\"id\":\"p-list\",\"name\":\"listed\",\"share\":{\"allow\":[\"s-b\"]}}"),
+  ]
+  let said = lst_said()
+  sched_must(lst_s(strs_json(lbl_lent_to(prop(profiles[0], "share"), "s-a", said))) == "[\"s-c\"]", "lent by its selector alone")
+  // s-b labelled onto the whitelist: the selector's account is lent to it too, the listed one is not changed
+  let (wider, widened) = lbl_affected(profiles, said, lst_set(said, "s-b", "{\"labels\":{\"工作区白名单\":\"true\"}}"))
+  sched_must(widened && wider.length() == 1, "widened: " + lst_s(base_codec::json_arr(wider)))
+  sched_must(field(wider[0], "profile") == "p-wl" && lst_s(prop(wider[0], "before")) == "[\"s-c\"]" && lst_s(prop(wider[0], "after")) == "[\"s-b\",\"s-c\"]", "before and after: " + lst_s(wider[0]))
+  // s-c taken off it (a label set to null): narrowed, said, made at once
+  let (narrower, narrowed) = lbl_affected(profiles, said, lst_set(said, "s-c", "{\"labels\":{\"工作区白名单\":null}}"))
+  sched_must(!narrowed && narrower.length() == 1 && lst_s(prop(narrower[0], "after")) == "[]", "narrowed: " + lst_s(base_codec::json_arr(narrower)))
+  // a label no selector reads, or an egress group none names: nothing
+  let (none, wid) = lbl_affected(profiles, said, lst_set(lst_set(said, "s-b", "{\"labels\":{\"team\":\"x\"}}"), "s-b", "{\"egressGroup\":\"eu\"}"))
+  sched_must(!wid && none.length() == 0, "no share changed")
+  // an egress group a selector names
+  let eg = [lst_j("{\"station\":\"s-a\",\"id\":\"p-eg\",\"share\":{\"allow\":null,\"selector\":{\"egressGroup\":\"eu\"}}}")]
+  let (eu, eu_wid) = lbl_affected(eg, said, lst_set(said, "s-b", "{\"egressGroup\":\"eu\"}"))
+  sched_must(eu_wid && eu.length() == 1 && lst_s(prop(eu[0], "after")) == "[\"s-b\"]", "egress group: " + lst_s(base_codec::json_arr(eu)))
+}
+
+test "label share: a station's labels and egress group are changed whole and checked as config.json's are" {
+  let cur = lst_j("{\"labels\":{\"gpu\":\"1\",\"team\":\"a\"},\"egressGroup\":\"eu\",\"maxSessions\":3}")
+  match lbl_station_patched(cur, lst_j("{\"labels\":{\"team\":null,\"工作区白名单\":\"true\"},\"egressGroup\":\"\"}")) {
+    Ok(v) => {
+      sched_must(lst_s(prop(v, "labels")) == "{\"gpu\":\"1\",\"工作区白名单\":\"true\"}", "labels patched: " + lst_s(v))
+      sched_must(prop(v, "egressGroup") is Null && !(prop(v, "maxSessions") is Null), "egress group taken off, the rest kept: " + lst_s(v))
+    }
+    Err(e) => panic(e)
+  }
+  sched_must(lbl_station_patched(cur, lst_j("{\"labels\":{\"gpu\":1}}")) is Err(_), "a label's value is a string")
+  sched_must(lbl_station_patched(cur, lst_j("{\"labels\":[\"gpu\"]}")) is Err(_), "labels are an object")
+  sched_must(lbl_station_patched(cur, lst_j("{\"egressGroup\":3}")) is Err(_), "an egress group is a string")
+  sched_must(lbl_station_patched(lst_j("{\"labels\":{\"a\":\"1\"}}"), lst_j("{\"labels\":{\"a\":null}}")) is Ok(Null), "nothing left: none")
+}
+
+test "label share: a share turned off or narrowed is made at once; turned on, widened or given a selector waits for a card" {
+  let said = lst_said()
+  let listed = lst_j("{\"allow\":[\"s-b\",\"s-c\"]}")
+  let widens = fn(cur : base_codec::Json, body : String) -> Bool { lbl_share_widens(cur, lbl_share_after(cur, lst_j(body)), "s-a", said) }
+  sched_must(!widens(listed, "{\"on\":false}"), "turned off")
+  sched_must(!widens(listed, "{\"on\":true,\"allow\":[\"s-c\"]}"), "a station taken off its list")
+  // nothing given but on: written as every station (share_profile's allow not given), never its list kept
+  sched_must(widens(listed, "{\"on\":true}") && prop(lbl_share_after(listed, lst_j("{\"on\":true}")), "allow") is Null, "on alone: every station, a card")
+  sched_must(lbl_share_body(listed, lst_j("{\"profile\":\"p\",\"on\":true}")) is Err(_) && lbl_share_body(listed, lst_j("{\"profile\":\"p\",\"on\":true,\"selector\":null}")) is Err(_), "on with no allow nor selector: refused, allow null must be said")
+  sched_must(lbl_share_body(base_codec::json_null(), lst_j("{\"profile\":\"p\"}")) is Err(_), "turned on with nothing: refused")
+  sched_must(lbl_share_body(listed, lst_j("{\"profile\":\"p\",\"on\":false}")) is Ok(_), "turned off: nothing else needed")
+  // a list naming a station not heard now (offline, not yet joined, of another workspace) widens all the same
+  sched_must(widens(listed, "{\"on\":true,\"allow\":[\"s-b\",\"s-c\",\"s-zz\"]}"), "a station not answering put on its list")
+  sched_must(!widens(listed, "{\"on\":true,\"allow\":[\"s-a\",\"s-b\"]}"), "its host named, one taken off: no wider")
+  sched_must(widens(base_codec::json_null(), "{\"on\":true,\"allow\":[\"s-c\"]}"), "turned on")
+  sched_must(widens(lst_j("{\"allow\":[\"s-c\"]}"), "{\"on\":true,\"allow\":[\"s-b\",\"s-c\"]}"), "a station put on its list")
+  sched_must(widens(listed, "{\"on\":true,\"allow\":null}"), "every station, those to come too")
+  sched_must(widens(listed, "{\"on\":true,\"selector\":{\"matchLabels\":{\"gpu\":\"1\"}}}"), "a selector given, whomever it lends to now")
+  let sel = lst_j("{\"allow\":null,\"selector\":{\"matchLabels\":{\"工作区白名单\":\"true\"}}}")
+  sched_must(widens(sel, "{\"on\":true,\"selector\":null,\"allow\":[\"s-c\"]}"), "a selector taken off is a change of its rule too")
+  sched_must(!widens(sel, "{\"on\":false}") && !widens(sel, "{\"on\":true}"), "a selector's share turned off, or left")
+  // an older client's allowAuto is the whitelist label's selector
+  let auto = lbl_share_after(listed, lst_j("{\"on\":true,\"allowAuto\":true}"))
+  sched_must(lst_s(prop(auto, "selector")) == lst_s(host_upkeep::whitelist_selector()) && prop(auto, "allow") is Null, "allowAuto: " + lst_s(auto))
+  sched_must(lst_s(lbl_share_after(sel, lst_j("{\"on\":true,\"allow\":[\"s-b\"]}"))) == lst_s(sel), "a selector given stands over an allow list given without it")
+}
+
+// A labels and shares card posted in thread 20 of fp_test_setup's chat: its proposal's id and its card's number.
+fn lst_post(db : sql_db::Db, owner : TurnOwner, ops : String, at : Int64) -> (String, Int64) {
+  let id = match label_share_post(db, lst_words(), owner.box, "CHAT/2000.1", "ws-1", ops, "The card's words.", at) { Ok(id) => id; Err(e) => panic(e) }
+  match db.first("SELECT n FROM entries WHERE thread=20 AND card IS NOT NULL ORDER BY n DESC LIMIT 1", []) { Ok(Some(r)) => (id, int_column(r, "n")); _ => panic("no card") }
+}
+
+fn lst_press(w : World, db : sql_db::Db, owner : TurnOwner, v : host_mesh::Viewer, n : Int64, option_id : String) -> host_http::Reply {
+  let label = lst_words().tr(if option_id == "confirm" { "station.labelShare.card.confirm" } else { "station.labelShare.card.decline" }, [])
+  let body = lst_s(base_codec::json_obj([("n", base_codec::json_int64(n)), ("option", base_codec::json_str(label)), ("optionId", base_codec::json_str(option_id))]))
+  let press = SchedPress::{ viewer: v, set: fn(_ : String, _ : SchedPolicy) -> Unit { () } }
+  close_card(w, db, "20", body, v.email, owner=Some(owner), role=v.role, ws=Some(v.workspace), lang="en", press=Some(press))
+}
+
+fn lst_status(db : sql_db::Db, id : String) -> String { match label_share_get(db, id) { Some(p) => p.status; None => panic("no proposal " + id) } }
+
+fn lst_viewer(role : String, ws~ : String = "ws-1") -> host_mesh::Viewer { fp_viewer(role, role + "@example.com", "sub-" + role, ws) }
+
+// What the actor was asked to make (`LabelShare` "run"), the rest of its mailbox let go.
+fn lst_runs(owner : TurnOwner) -> Array[LabelShareSaid] {
+  let out : Array[LabelShareSaid] = []
+  while true {
+    match owner.box.try_recv() { Ok(Some(Request::LabelShare(s))) => out.push(s); Ok(Some(_)) => (); _ => break }
+  }
+  out
+}
+
+fn lst_told(owner : TurnOwner) -> String {
+  let out : Array[String] = []
+  for note in owner.notices.pending.get("CHAT/2000.1").unwrap_or([]) { out.push(note.text) }
+  out.join("\n")
+}
+
+let LST_OPS : String = "[{\"station\":\"s-b\",\"set\":{\"labels\":{\"工作区白名单\":\"true\"}}}]"
+
+test "label share card: only an owner or admin of the workspace confirms it, once, and the change goes to be made" (w : World) {
+  let (db, owner, _) = fp_test_setup(w)
+  let (id, n) = lst_post(db, owner, LST_OPS, clock_now_ms(w))
+  let _ = lst_runs(owner)
+  for v in [lst_viewer("member"), lst_viewer("viewer"), host_mesh::Viewer::{ ..lst_viewer("admin"), sub: "" }] {
+    let r = lst_press(w, db, owner, v, n, "confirm")
+    sched_must(r.status == 403 && r.body.contains("station.refused.scheduling.managersOnly"), "not " + v.role + ": " + r.status.to_string() + " " + r.body)
+  }
+  let other = lst_press(w, db, owner, lst_viewer("owner", ws="ws-2"), n, "confirm")
+  sched_must(other.status == 409, "another workspace's owner: " + other.body)
+  sched_must(lst_status(db, id) == "pending" && lst_runs(owner).length() == 0, "nothing made, the card still waits")
+  let done = lst_press(w, db, owner, lst_viewer("admin"), n, "confirm")
+  sched_must(done.status == 200 && lst_status(db, id) == "confirmed", "confirmed: " + done.body)
+  let runs = lst_runs(owner)
+  sched_must(runs.length() == 1 && runs[0].kind == "run" && runs[0].ops == LST_OPS && runs[0].by == "admin@example.com" && runs[0].session == "CHAT/2000.1", "sent to be made once, as theirs")
+  sched_must(lst_told(owner).contains("admin@example.com confirmed"), "its agent told: " + lst_told(owner))
+  let again = lst_press(w, db, owner, lst_viewer("owner"), n, "confirm")
+  sched_must(again.status == 409 && lst_runs(owner).length() == 0, "a second press makes nothing: " + again.body)
+  db.close()
+}
+
+test "label share card: declined by any member who writes; void after its day or once its chat is archived" (w : World) {
+  let (db, owner, _) = fp_test_setup(w)
+  let now = clock_now_ms(w)
+  let (id, n) = lst_post(db, owner, LST_OPS, now)
+  let ro = lst_press(w, db, owner, lst_viewer("viewer"), n, "decline")
+  sched_must(ro.status == 403, "a read-only member: " + ro.body)
+  let r = lst_press(w, db, owner, lst_viewer("member"), n, "decline")
+  sched_must(r.status == 200 && lst_status(db, id) == "declined" && lst_runs(owner).length() == 0, "declined: " + r.body)
+  sched_must(lst_told(owner).contains("declined"), "its agent told")
+  let (old_id, old) = lst_post(db, owner, LST_OPS, now - SCHED_PROPOSAL_TTL_MS - 1L)
+  let expired = lst_press(w, db, owner, lst_viewer("admin"), old, "confirm")
+  sched_must(expired.status == 409 && expired.body.contains("station.refused.scheduling.expired"), "its day over: " + expired.body)
+  sched_must(lst_status(db, old_id) == "void" && lst_told(owner).contains("a day went by"), "void then, its agent told: " + lst_told(owner))
+  let (_, late) = lst_post(db, owner, LST_OPS, now)
+  sched_must(db.exec("UPDATE sessions SET archived_at=1 WHERE key='CHAT/2000.1'").is_ok(), "archived")
+  let gone = lst_press(w, db, owner, lst_viewer("admin"), late, "confirm")
+  sched_must(gone.status == 409 && gone.body.contains("station.refused.scheduling.gone"), "an archived chat's: " + gone.body)
+  sched_must(sched_unposted(db, "CHAT/2000.1") is Some(_), "and no card is posted for it again")
+  let _ = lst_runs(owner)
+  db.close()
+}
+
+test "label share: a station makes its own part through config.json's writer, never another's account" (w : World) {
+  station_sys::set_world(w)
+  let root = ace_root("{\"scheduling\":{\"maxSessions\":4},\"profiles\":[{\"id\":\"own\",\"runtime\":\"codex\",\"withheld\":[\"ws-9\"]},{\"id\":\"lent\",\"runtime\":\"codex\",\"sourceProfileId\":\"x\",\"share\":{\"borrowed\":true}}]}")
+  let owner = wt_test_owner(root)
+  let here = LblHere::{ data: root, plane: None, share: None, box: owner.box, stop: host_runtime::CancelToken::new() }
+  let ops = lst_j("{\"station\":\"s-a\",\"set\":{\"labels\":{\"工作区白名单\":\"true\"},\"egressGroup\":\"eu\"},\"profiles\":[{\"id\":\"own\",\"labels\":{\"team\":\"a\"}},{\"id\":\"lent\",\"labels\":{\"team\":\"b\"}}],\"shares\":[{\"profile\":\"own\",\"body\":{\"on\":false}}]}")
+  let r = here.apply(w, ops, "admin@example.com", "ws-1", "ws-1")
+  sched_must(prop(prop(r, "station"), "ok") is Bool(true), "station: " + lst_s(r))
+  let profiles = values(prop(r, "profiles"))
+  sched_must(profiles.length() == 2 && prop(prop(profiles[0], "result"), "ok") is Bool(true) && prop(prop(profiles[1], "result"), "ok") is Bool(false), "own changed, the lent copy refused: " + lst_s(r))
+  sched_must(field(prop(profiles[1], "result"), "error").contains("another station's"), "says where to change it")
+  sched_must(prop(prop(values(prop(r, "shares"))[0], "result"), "ok") is Bool(false), "no share actor: refused, never written here")
+  let cfg = base_codec::json_obj(read_config_obj(w, root))
+  let sch = prop(cfg, "scheduling")
+  sched_must(field(prop(sch, "labels"), "工作区白名单") == "true" && field(sch, "egressGroup") == "eu" && !(prop(sch, "maxSessions") is Null), "config.json: " + lst_s(sch))
+  let read = lbl_read_here(cfg, "s-a", "ws-1", "ws-1")
+  sched_must(lst_s(prop(read, "scheduling")) == "{\"labels\":{\"工作区白名单\":\"true\"},\"egressGroup\":\"eu\"}", "said for selectors: " + lst_s(read))
+  let ps = values(prop(read, "profiles"))
+  sched_must(ps.length() == 1 && field(ps[0], "id") == "own" && field(prop(ps[0], "labels"), "team") == "a" && prop(ps[0], "share") is Null, "its own accounts alone: " + lst_s(read))
+  // labels taken off: config.json keeps the rest
+  // judged by labels that are not what it has now: refused, nothing changed
+  let stale = here.apply(w, lst_j("{\"set\":{\"labels\":{\"x\":\"1\"}},\"expect\":null}"), "admin@example.com", "ws-1", "ws-1")
+  sched_must(prop(prop(stale, "station"), "ok") is Bool(false) && field(prop(stale, "station"), "error").contains("changed since"), "stale expect refused: " + lst_s(stale))
+  let held = here.apply(w, lst_j("{\"set\":{\"labels\":{\"x\":\"1\"}},\"expect\":{\"labels\":{\"工作区白名单\":\"true\"},\"egressGroup\":\"eu\"}}"), "admin@example.com", "ws-1", "ws-1")
+  sched_must(prop(prop(held, "station"), "ok") is Bool(true), "expect as it is: made: " + lst_s(held))
+  // an account withheld from another workspace is not that one's to change
+  let elsewhere = here.apply(w, lst_j("{\"profiles\":[{\"id\":\"own\",\"labels\":{\"team\":\"z\"}}]}"), "admin@example.com", "ws-9", "ws-1")
+  sched_must(prop(prop(values(prop(elsewhere, "profiles"))[0], "result"), "ok") is Bool(false), "another workspace's: refused: " + lst_s(elsewhere))
+  let back = here.apply(w, lst_j("{\"set\":{\"labels\":{\"工作区白名单\":null,\"x\":null},\"egressGroup\":\"\"}}"), "admin@example.com", "ws-1", "ws-1")
+  sched_must(lst_s(prop(prop(prop(back, "station"), "scheduling"), "labels")) == "null" && field(prop(base_codec::json_obj(read_config_obj(w, root)), "scheduling"), "egressGroup") == "", "taken off: " + lst_s(back))
+  ace_gone(root)
+}
+
+// A world of lst_said's stations, s-a's accounts given, those named unreachable not heard.
+fn lst_world(profiles : Array[base_codec::Json], unreachable : Array[String]) -> LblWorld {
+  LblWorld::{ said: lst_said(), names: Map::new(), full: ["s-a", "s-b", "s-c", "s-d"], profiles: profiles, unreachable: unreachable, multi: [] }
+}
+
+fn lst_items(items : String) -> base_codec::Json { lst_j("{\"items\":" + items + "}") }
+
+test "label share: share_set takes allow only as null or a list of stations, and a list beside a selector only with selector null" {
+  let sel = lst_j("{\"allow\":null,\"selector\":{\"matchLabels\":{\"gpu\":\"1\"}}}")
+  let listed = lst_j("{\"allow\":[\"s-b\"]}")
+  for bad in ["\"all\"", "true", "{}", "[123]", "[\"\"]"] {
+    sched_must(lbl_share_body(listed, lst_j("{\"profile\":\"p\",\"on\":true,\"allow\":" + bad + "}")) is Err(_), "allow refused: " + bad)
+  }
+  sched_must(lbl_share_body(sel, lst_j("{\"profile\":\"p\",\"on\":true,\"allow\":[\"s-b\"]}")) is Err(_), "a list to a selector's account without selector null")
+  sched_must(lbl_share_body(listed, lst_j("{\"profile\":\"p\",\"on\":true,\"allow\":[\"s-b\"],\"selector\":{\"matchLabels\":{\"gpu\":\"1\"}}}")) is Err(_), "a list beside a selector")
+  sched_must(lbl_share_body(sel, lst_j("{\"profile\":\"p\",\"on\":true,\"allow\":[\"s-b\"],\"selector\":null}")) is Ok(_), "selector null with a list")
+  sched_must(lbl_share_body(listed, lst_j("{\"profile\":\"p\",\"on\":true,\"allow\":null}")) is Ok(_), "every station")
+  // allow "all" never slips through as a narrowing made at once
+  let world = lst_world([lst_j("{\"station\":\"s-a\",\"id\":\"p-list\",\"name\":\"listed\",\"share\":{\"allow\":[\"s-b\",\"s-c\"]}}")], [])
+  sched_must(lbl_share_plan(world, lst_items("[{\"station\":\"s-a\",\"profile\":\"p-list\",\"on\":true,\"allow\":\"all\"}]")) is Err(_), "allow all refused whole")
+  sched_must(lbl_share_plan(world, lst_items("[{\"station\":\"s-a\",\"profile\":\"p-list\",\"on\":false},{\"station\":\"s-a\",\"profile\":\"p-list\",\"on\":true}]")) is Err(_), "an account named twice")
+  match lbl_share_plan(world, lst_items("[{\"station\":\"s-a\",\"profile\":\"p-list\",\"on\":true,\"allow\":null}]")) {
+    Ok((now, card, affected)) => sched_must(now.length() == 0 && card.length() == 1 && prop(affected[0], "every") is Bool(true), "every station: a card saying so: " + lst_s(base_codec::json_arr(affected)))
+    Err(e) => panic(e)
+  }
+  // a selector's egressGroup null names no egress group, as pion/sched validates it
+  let p = lst_j("{\"share\":{\"selector\":{\"matchLabels\":{\"gpu\":\"1\"},\"egressGroup\":null}}}")
+  sched_must(host_upkeep::share_selector_lends(p, lst_j("{\"labels\":{\"gpu\":\"1\"},\"egressGroup\":\"eu\"}")) && host_upkeep::share_selector_lends(p, lst_j("{\"labels\":{\"gpu\":\"1\"}}")), "egressGroup null: no egress filter")
+}
+
+test "label share: station_set waits for a card while a full station did not answer, and names each station once" {
+  let profiles = [lst_j("{\"station\":\"s-a\",\"id\":\"p-wl\",\"name\":\"whitelisted\",\"share\":{\"allow\":null,\"selector\":{\"matchLabels\":{\"工作区白名单\":\"true\"}}}}")]
+  let team = "[{\"station\":\"s-b\",\"labels\":{\"team\":\"x\"}}]"
+  match lbl_station_plan(lst_world(profiles, []), lst_items(team)) {
+    Ok((_, affected, card)) => sched_must(!card && affected.length() == 0, "all heard, nothing widened: made at once")
+    Err(e) => panic(e)
+  }
+  match lbl_station_plan(lst_world(profiles, ["s-d"]), lst_items(team)) {
+    Ok((_, _, card)) => sched_must(card, "s-d not heard: its shares unknown, a card")
+    Err(e) => panic(e)
+  }
+  sched_must(lbl_station_plan(lst_world(profiles, []), lst_items("[{\"station\":\"s-b\",\"labels\":{\"team\":\"x\"}},{\"station\":\"s-b\",\"labels\":{\"team\":null}}]")) is Err(_), "a station named twice")
+  // the card says the rule, every station, and those not heard
+  let world = lst_world(profiles, ["s-d"])
+  let (affected, _) = lbl_affected(profiles, world.said, lst_set(world.said, "s-b", "{\"labels\":{\"工作区白名单\":\"true\"}}"))
+  let every = base_codec::json_obj([("station", base_codec::json_str("s-a")), ("profile", base_codec::json_str("p-all")), ("before", strs_json([])), ("after", strs_json(["s-b"])), ("every", base_codec::json_bool(true))])
+  affected.push(every)
+  let text = lbl_card_text(lst_words(), world, [], affected, unchecked=world.unreachable)
+  sched_must(text.contains("Rule: {\"matchLabels\":{\"工作区白名单\":\"true\"}}") && text.contains("Rule: every station, including ones added later") && text.contains("Not reached: s-d"), "card: " + text)
+}
+
+test "label share: a whitelist kept from before (allowAuto) lends to the stations on it besides its list" {
+  let said = lst_said()
+  sched_must(lst_s(strs_json(lbl_lent_to(lst_j("{\"allow\":null,\"allowAuto\":true}"), "s-a", said))) == "[\"s-c\"]", "allowAuto alone: the whitelist, never every station")
+  sched_must(lst_s(strs_json(lbl_lent_to(lst_j("{\"allow\":[\"s-b\"],\"allowAuto\":true}"), "s-a", said))) == "[\"s-b\",\"s-c\"]", "allowAuto with a list: both")
+}

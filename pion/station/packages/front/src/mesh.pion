@@ -51,6 +51,7 @@ let BIND_PHASE_CLOSE_OLD_AFTER : Int = 7
 let BIND_PHASE_SUBSCRIBE : Int = 8
 let BIND_PHASE_UNSUBSCRIBE_GONE : Int = 9
 let BIND_PHASE_CLOSE_FAILED_NEW : Int = 10
+let BIND_PHASE_SET_DHT : Int = 11
 
 // ── Pure helpers (matching `station/mb/src/front/mesh.mbt`) ──
 
@@ -70,6 +71,13 @@ fn mesh_is_null(v : base_codec::Json) -> Bool {
 
 pub fn mesh_stringify(j : base_codec::Json) -> String {
   base_codec::json_stringify(builders_core::normalize_json(j))
+}
+
+/// What a station is told when a stream on a connection could not be opened: a connection the shell
+/// let go of already (`conn.forget` ahead of the station hearing `conn.closed`) is a closed one, never
+/// the shell's own handle words, so the station drops it and dials again as for any closed connection.
+pub fn open_stream_err(msg : String) -> String {
+  if msg.starts_with("no handle ") { "the connection is closed" } else { msg }
 }
 
 pub fn listener_gone_msg(msg : String) -> Bool {
@@ -116,6 +124,8 @@ pub fn mesh_unhex(s : String) -> Bytes {
   out
 }
 
+/// What an endpoint is bound with for good: a bind that names another needs a new one. The rest (relays, congestion,
+/// protocols, the DHT) is changed on the endpoint there, its connections kept.
 pub fn identity_of_with(
   options : base_codec::Json,
   key : Bytes,
@@ -124,7 +134,6 @@ pub fn identity_of_with(
   let parts : Array[base_codec::Json] = [
     base_codec::json_str(base_codec::hex_encode(key)),
     mesh_field(options, "discovery"),
-    mesh_field(options, "dht"),
     mesh_field(options, "bindAddr"),
     mesh_field(options, "relayOnly"),
     mesh_field(options, "dscp"),
@@ -136,6 +145,18 @@ pub fn identity_of_with(
 
 pub fn identity_of(options : base_codec::Json, key : Bytes) -> String {
   identity_of_with(options, key, mesh_stringify)
+}
+
+/// Whether an endpoint bound so is found through the DHT: with `discovery`, unless `dht` is false.
+pub fn dht_of(options : base_codec::Json) -> Bool {
+  match mesh_field(options, "discovery") {
+    base_codec::Json::Bool(true) => ()
+    _ => return false
+  }
+  match mesh_field(options, "dht") {
+    base_codec::Json::Bool(false) => false
+    _ => true
+  }
 }
 
 pub fn bare_url(url : String) -> String {
@@ -424,8 +445,12 @@ pub struct MeshRunner {
   mut bound_relays : Array[String]
   mut bound_congestion : String
   mut bound_alpns : String
+  mut bound_dht : Bool
   mut said : base_codec::Json
-  mut waiting : Array[base_codec::Json]
+  // Connections come before any client bound, oldest first from `waiting_head`: a slot taken is emptied at once and
+  // the live ones moved back to the start once half are taken, so taking the oldest stays O(1).
+  waiting : Array[Option[base_codec::Json]]
+  mut waiting_head : Int
   clients : Map[Int, MeshClient]
   mut next_client_id : Int
   mut binds : Int
@@ -469,8 +494,10 @@ pub fn MeshRunner::new(
     bound_relays: [],
     bound_congestion: MESH_DEFAULT_CONGESTION,
     bound_alpns: "",
+    bound_dht: false,
     said: base_codec::json_null(),
     waiting: [],
+    waiting_head: 0,
     clients: Map::new(),
     next_client_id: 0,
     binds: 0,
@@ -509,7 +536,41 @@ pub fn MeshRunner::exit_code(self : MeshRunner) -> Int {
 }
 
 pub fn MeshRunner::waiting_len(self : MeshRunner) -> Int {
-  self.waiting.length()
+  self.waiting.length() - self.waiting_head
+}
+
+/// Take the oldest waiting connection.
+fn MeshRunner::waiting_pop(self : MeshRunner) -> Option[base_codec::Json] {
+  if self.waiting_head >= self.waiting.length() { return None }
+  let conn = self.waiting[self.waiting_head]
+  self.waiting[self.waiting_head] = None
+  self.waiting_head = self.waiting_head + 1
+  let n = self.waiting.length() - self.waiting_head
+  if n == 0 {
+    self.waiting.truncate(0)
+    self.waiting_head = 0
+  } else if self.waiting_head >= 16 && self.waiting_head * 2 >= self.waiting.length() {
+    for i in 0..<n {
+      self.waiting[i] = self.waiting[self.waiting_head + i]
+    }
+    self.waiting.truncate(n)
+    self.waiting_head = 0
+  }
+  conn
+}
+
+/// Take every waiting connection, oldest first, leaving none.
+fn MeshRunner::waiting_take_all(self : MeshRunner) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for i in self.waiting_head..<self.waiting.length() {
+    match self.waiting[i] {
+      Some(conn) => out.push(conn)
+      None => ()
+    }
+  }
+  self.waiting.truncate(0)
+  self.waiting_head = 0
+  out
 }
 
 pub fn MeshRunner::client_count(self : MeshRunner) -> Int {
@@ -837,19 +898,18 @@ fn MeshRunner::give(self : MeshRunner, conn : base_codec::Json) -> Unit {
       }
     }
     None => {
-      if self.waiting.length() >= MESH_WAITING_MOST {
-        let dropped = self.waiting[0]
-        let next : Array[base_codec::Json] = []
-        for i in 1..<self.waiting.length() {
-          next.push(self.waiting[i])
-        }
-        self.waiting = next
-        let drop_id = mesh_field(dropped, "conn")
-        if !mesh_is_null(drop_id) {
-          self.forget(drop_id, "station starting")
+      if self.waiting_len() >= MESH_WAITING_MOST {
+        match self.waiting_pop() {
+          Some(dropped) => {
+            let drop_id = mesh_field(dropped, "conn")
+            if !mesh_is_null(drop_id) {
+              self.forget(drop_id, "station starting")
+            }
+          }
+          None => ()
         }
       }
-      self.waiting.push(conn)
+      self.waiting.push(Some(conn))
     }
   }
 }
@@ -1238,6 +1298,25 @@ fn MeshRunner::advance_reconcile_congestion(self : MeshRunner, ep : base_codec::
     )
     return true
   }
+  self.advance_reconcile_dht(ep)
+}
+
+fn MeshRunner::advance_reconcile_dht(self : MeshRunner, ep : base_codec::Json) -> Bool {
+  let st = match self.active_bind {
+    Some(s) => s
+    None => return false
+  }
+  let dht = dht_of(st.options)
+  if dht != self.bound_dht {
+    st.phase = BIND_PHASE_SET_DHT
+    let _ = self.call_async(
+      builders_core::MuxToken::Tagged(0, TOK_BIND_STEP, 0.to_int64()),
+      "iroh.setDht",
+      base_codec::json_obj([("id", ep), ("on", base_codec::json_bool(dht))]),
+      None,
+    )
+    return true
+  }
   self.advance_reconcile_alpns(ep)
 }
 
@@ -1273,6 +1352,7 @@ fn MeshRunner::abort_failed_new_endpoint(
   self.bound_relays = []
   self.bound_congestion = MESH_DEFAULT_CONGESTION
   self.bound_alpns = ""
+  self.bound_dht = false
   self.said = base_codec::json_null()
   st.fail_msg = msg
   st.phase = BIND_PHASE_CLOSE_FAILED_NEW
@@ -1304,6 +1384,7 @@ fn MeshRunner::finish_new_endpoint_setup(self : MeshRunner, ep : base_codec::Jso
   self.bound_relays = st.target_relays
   self.bound_congestion = congestion_of(st.options)
   self.bound_alpns = (self.stringify)(mesh_field(st.options, "alpns"))
+  self.bound_dht = dht_of(st.options)
   self.said = base_codec::json_obj([("id", ep_id), ("sockets", sockets)])
   self.start_iroh_accept(ep)
   self.after_bind_ready()
@@ -1351,8 +1432,7 @@ fn MeshRunner::finalize_bind_success(self : MeshRunner) -> Unit {
       }
       self.binds = self.binds + 1
       client.bound = self.binds
-      let waited = self.waiting
-      self.waiting = []
+      let waited = self.waiting_take_all()
       for i in 0..<waited.length() {
         self.give(waited[i])
       }
@@ -1413,6 +1493,22 @@ fn MeshRunner::on_bind_step_done(self : MeshRunner, done : host_shim::ShellDone)
       Err(e) => (self.note)("mesh: congestion controller not changed: " + e.message)
     }
     self.bound_congestion = congestion_of(st.options)
+    match self.endpoint {
+      Some(ep) => {
+        if !self.advance_reconcile_dht(ep) {
+          self.release_bind_lock()
+        }
+      }
+      None => {
+        self.reply(st.client_id, st.ask_id, "bind", Err("no endpoint bound"))
+        self.release_bind_lock()
+      }
+    }
+  } else if st.phase == BIND_PHASE_SET_DHT {
+    match res {
+      Ok(_) => self.bound_dht = dht_of(st.options)
+      Err(e) => (self.note)("mesh: the DHT not changed: " + e.message)
+    }
     match self.endpoint {
       Some(ep) => {
         if !self.advance_reconcile_alpns(ep) {
@@ -2174,7 +2270,7 @@ fn MeshRunner::on_done(
           None => return
         }
         match builders_core::decode_shell_done(done) {
-          Err(e) => self.reply(req.client_id, req.ask_id, req.op, Err(e.message))
+          Err(e) => self.reply(req.client_id, req.ask_id, req.op, Err(open_stream_err(e.message)))
           Ok((j_opt, _)) => {
             let got = match j_opt {
               Some(j) => j

@@ -1,10 +1,12 @@
-// Parity tests for launcher rig selection, CI cache-key & static guards, POSIX bin/stillfail CLI/uninstall,
+// Parity tests for launcher rig selection, CI cache-key, POSIX bin/stillfail CLI/uninstall,
 // C station_uninstall_test.c verification, and Windows handoff installer script extraction.
+// The static guards of scripts/check.sh and scripts/mesh-base.ts are station/test/w10-0-station-pion-guards.test.ts's
+// alone (launcher-guards-and-harness runs it on every event; nothing plans station-host for those scripts).
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawnSync, type SpawnSyncReturns } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, it, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -54,7 +56,7 @@ function parseWorkflowPaths(workflowPath: string, event: "push" | "pull_request"
   return out;
 }
 
-function globMatch(pattern: string, filePath: string): boolean {
+function globPattern(pattern: string): RegExp {
   let rx = "^";
   for (let i = 0; i < pattern.length; i++) {
     const ch = pattern[i]!;
@@ -77,11 +79,11 @@ function globMatch(pattern: string, filePath: string): boolean {
     }
   }
   rx += "$";
-  return new RegExp(rx).test(filePath);
+  return new RegExp(rx);
 }
 
-function matchesAny(patterns: string[], filePath: string): boolean {
-  return patterns.some((p) => globMatch(p, filePath));
+function matchesAny(patterns: RegExp[], filePath: string): boolean {
+  return patterns.some((p) => p.test(filePath));
 }
 
 type NativeTree = ReturnType<typeof tree>;
@@ -129,31 +131,71 @@ function findLauncherBinary(): string | null {
     }).trim();
     if (cached) candidates.push(cached);
   } catch {
-    // Ignore when native cache is absent; fall back to local Cargo target paths.
+    // Ignore when native cache is absent.
   }
-  candidates.push(
-    join(ROOT, "station/native/launcher/target/debug/stillfail-station"),
-    join(ROOT, "station/native/launcher/target/release/stillfail-station"),
-  );
   for (const c of candidates) {
     if (existsSync(c)) return c;
   }
   return null;
 }
 
-describe("launcher-install-guards-parity", () => {
+function pionStationBin(): string {
+  let bin = process.env.STILLFAIL_MB_STATION_BIN;
+  if (!bin || !existsSync(bin)) {
+    try {
+      const target = `${process.platform}-${process.arch}`;
+      bin = execFileSync(process.execPath, [join(ROOT, "scripts/native.ts"), "file", "station-pion", target], {
+        cwd: ROOT,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+    } catch {
+      bin = "";
+    }
+  }
+  assert.ok(bin && existsSync(bin), "stillfail-station-pion binary must be set via STILLFAIL_MB_STATION_BIN or cached");
+  return bin;
+}
+
+function concWorktreeRepo(dir: string): { repo: string; gitEnv: NodeJS.ProcessEnv; head: string } {
+  const repo = join(dir, "repo");
+  mkdirSync(repo, { recursive: true });
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: "Test",
+    GIT_AUTHOR_EMAIL: "lin@example.com",
+    GIT_COMMITTER_NAME: "Test",
+    GIT_COMMITTER_EMAIL: "lin@example.com",
+    GIT_TERMINAL_PROMPT: "0",
+  };
+  execFileSync("git", ["init", "-b", "main"], { cwd: repo, env: gitEnv });
+  writeFileSync(join(repo, "file.txt"), "hello-conc\n", "utf8");
+  // 64 KiB file so btrfs/xfs always allocates an out-of-line extent (never inline) for per-worktree reflink proof.
+  writeFileSync(join(repo, "blob.bin"), Buffer.alloc(65536, 0x41));
+  execFileSync("git", ["add", "."], { cwd: repo, env: gitEnv });
+  execFileSync("git", ["commit", "-m", "c1"], { cwd: repo, env: gitEnv });
+  const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, env: gitEnv, encoding: "utf8" }).trim();
+  return { repo, gitEnv, head };
+}
+
+// Each subprocess check stages its files in a separate temporary repository or home.
+describe("launcher-install-guards-parity", { concurrency: 2 }, () => {
   test("cache-key isolation and pion-station-main.yml paths dispatch cover exhaustive native inputs", () => {
     // The key a single command reads by git, the default (two git processes a part), before the keys below are read
     // off one listing (some 30 of them, each recipe's shell part by git, took 50-90 s of a 4 vCPU runner).
     const byGit = key("station-pion", "linux-x64");
-    readInputsOffListing();
+    const baseTree = tree(ROOT);
+    readInputsOffListing(baseTree);
     assert.equal(key("station-pion", "linux-x64"), byGit, "one listing and git read station-pion's inputs alike");
-    const pushPaths = parseWorkflowPaths(join(ROOT, ".github/workflows/pion-station-main.yml"), "push");
+    const pushPaths = parseWorkflowPaths(join(ROOT, ".github/workflows/pion-station-main.yml"), "push").map(globPattern);
     const prPaths = parseWorkflowPaths(join(ROOT, ".github/workflows/pion-station-main.yml"), "pull_request");
     assert.ok(pushPaths.length > 0, "pion-station-main.yml must declare on.push.paths");
-    assert.deepEqual(prPaths, pushPaths, "pion-station-main.yml on.pull_request.paths must match on.push.paths");
+    assert.deepEqual(
+      prPaths,
+      [],
+      "pion-station-main.yml omits on.pull_request.paths so Ruleset pion-station-main-gate never deadlocks non-station PRs",
+    );
 
-    const baseTree = tree(ROOT);
     const target = "linux-x64" as const;
     const baseReader = keyWithMutatedTree(baseTree, "pion-reader", target);
     const baseStation = keyWithMutatedTree(baseTree, "station-pion", target);
@@ -209,6 +251,27 @@ describe("launcher-install-guards-parity", () => {
     const hostTest = "pion/station-host/host_upkeep/tests/integration.mjs";
     assert.ok(treeHasFile(baseTree, hostTest));
     assert.equal(keyWithMutatedTree(baseTree, "station-pion", target, [hostTest, "0ddba11000000000000000000000000000000000"]), baseStation);
+  });
+
+  test("no station-host:host test reads what the static guards read", () => {
+    // The planner opens no station-host job for the static guards' inputs on any event (GUARD_ONLY_EXACT), so a test
+    // of this suite reading one would go unrun on the pull request and the merge queue that changed it.
+    const planner = readFileSync(join(ROOT, "pion/station-main/scripts/ci_plan_pion_station_main.py"), "utf8");
+    const block = /^GUARD_ONLY_EXACT: tuple\[str, \.\.\.\] = \(\n([\s\S]*?)^\)/m.exec(planner)?.[1];
+    assert.ok(block, "ci_plan_pion_station_main.py must define GUARD_ONLY_EXACT");
+    const guards = [...block.matchAll(/"([^"]+)"/g)].map((m) => m[1]!);
+    assert.ok(guards.length >= 4, `GUARD_ONLY_EXACT names ${guards.join(" ")}`);
+    const suites = JSON.parse(readFileSync(join(ROOT, "pion/station-host/tests/ci-tap-suites.json"), "utf8")) as Record<string, { files: string[] }>;
+    const files = suites["station-host:host"]!.files;
+    assert.ok(files.includes("pion/station-host/tests/e2e/launcher-install-guards-parity.test.ts"));
+    for (const file of files) {
+      const text = readFileSync(join(ROOT, file), "utf8");
+      for (const guard of guards) {
+        for (const q of ['"', "'", "`"]) {
+          assert.ok(!text.includes(q + guard), `${file} reads ${guard}: its guards belong in station/test/w10-0-station-pion-guards.test.ts`);
+        }
+      }
+    }
   });
 
   test("Rust launcher data::is_rig and strict corrupt-config CLI agree 1:1 on shared on-disk fixtures", { skip: process.platform === "win32" }, (t) => {
@@ -305,193 +368,6 @@ exit 0
       }
       assert.equal(existsSync(nodeMarker), false);
     }
-  });
-
-  test("scripts/check.sh Pion static guards reject negative mutations and allow comments/prose/triggers", { skip: process.platform === "win32" }, (t) => {
-    const dir = mkdtempSync(join(tmpdir(), "pion-check-guards-"));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
-
-    const put = (rel: string, content: string) => {
-      const abs = join(dir, rel);
-      mkdirSync(dirname(abs), { recursive: true });
-      writeFileSync(abs, content);
-    };
-    const copy = (rel: string) => {
-      const abs = join(dir, rel);
-      mkdirSync(dirname(abs), { recursive: true });
-      copyFileSync(join(ROOT, rel), abs);
-    };
-
-    copy("scripts/check.sh");
-    copy("scripts/mesh-base.ts");
-    copy("scripts/i18n-words.ts");
-    put("scripts/pion-station-words.allow", "");
-    copy("pion/app/scripts/check-hygiene.sh");
-    put("scripts/agents-paths.ts", "process.exit(0);\n");
-    put("scripts/features-check.ts", "process.exit(0);\n");
-    put("scripts/front-generation.ts", "process.exit(0);\n");
-    put("scripts/pion-station-hygiene.mjs", "process.exit(0);\n");
-    put("pion/station-main/packages/station_cli/src/cli.pion", "pub fn ok() -> Int { 1 }\n");
-
-    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" });
-    git("init", "-q");
-    git("config", "user.email", "lin@example.com");
-    git("config", "user.name", "lin");
-    git("config", "commit.gpgsign", "false");
-    git("add", "-A");
-    git("commit", "-qm", "base");
-
-    const runCheckOn = (code: string) => {
-      put("pion/station-main/packages/station_cli/src/cli.pion", code);
-      git("add", "pion/station-main/packages/station_cli/src/cli.pion");
-      return spawnSync("sh", ["scripts/check.sh", "commit"], {
-        cwd: dir,
-        encoding: "utf8",
-        env: { ...process.env, STILLFAIL_CHECK_PART: "ts" },
-      });
-    };
-
-    const cleanCode = `
-// Mentioning "proc.run", shell_call_wait(), tcp_listen("0.0.0.0:80"), and BEGIN IMMEDIATE in comments is fine.
-/* Multi-line block comment with:
-   effect::sleep_k(rt, 1000, k)
-   "COMMIT"
-   cloudflared
-*/
-pub fn ok() -> Array[String] {
-  [
-    "could not commit: busy",
-    "after ROLLBACK: retry",
-    "BEGIN processing the input file",
-    "COMMIT failed: disk full",
-    "SELECT 'COMMIT' AS label",
-    "CREATE TRIGGER tr_a AFTER INSERT ON t BEGIN UPDATE t SET x = 1; END",
-  ]
-}
-pub fn local_only() -> Unit {
-  unix_listen("/tmp/station.sock")
-  tcp_listen_fd(3)
-  tcp_listen("127.0.0.1:4760")
-  tcp_listen(
-    "127.0.0.1:4760"
-  )
-  shell_call("tcp.listen", "{ \\"fd\\": 3 }")
-  shell_call(
-    "tcp.listen",
-    "{ \\"fd\\": 3 }"
-  )
-  shell_call(
-    "udp.bind",
-    "{ \\"addr\\": \\"127.0.0.1\\" }"
-  )
-  mux.call_async_raw(tok, "tcp.listen", base_codec::json_stringify(args), None)
-}
-`;
-    const clean = runCheckOn(cleanCode);
-    assert.equal(clean.status, 0, `${clean.stdout}\n${clean.stderr}`);
-
-    const badTimer = runCheckOn("pub fn poll() -> Unit {\n  effect::sleep_k(rt, 5000, k)\n}\n");
-    assert.notEqual(badTimer.status, 0);
-    assert.match(badTimer.stdout + badTimer.stderr, /no polling timers without timer:/);
-
-    const goodTimer = runCheckOn("pub fn poll() -> Unit {\n  // timer: heartbeat\n  effect::sleep_k(rt, 5000, k)\n}\n");
-    assert.equal(goodTimer.status, 0);
-
-    const badProcRun = runCheckOn('pub fn run_it() -> String { "proc.run" }\n');
-    assert.notEqual(badProcRun.status, 0);
-    assert.match(badProcRun.stdout + badProcRun.stderr, /no proc\.run on main loop/);
-
-    const badSync = runCheckOn('pub fn blocking() -> Unit { shell_call_wait("fs.meta", "{}") }\n');
-    assert.notEqual(badSync.status, 0);
-    assert.match(badSync.stdout + badSync.stderr, /no unmarked blocking shell sync calls/);
-
-    const goodSync = runCheckOn('pub fn blocking() -> Unit {\n  // sync: startup\n  shell_call_wait("fs.meta", "{}")\n}\n');
-    assert.equal(goodSync.status, 0);
-
-    for (const tx of ['"BEGIN IMMEDIATE"', '"begin immediate"', '"END"', '"END TRANSACTION"', '"SAVEPOINT sp1"']) {
-      const badSql = runCheckOn(`pub fn bad_tx() -> String { ${tx} }\n`);
-      assert.notEqual(badSql.status, 0);
-      assert.match(badSql.stdout + badSql.stderr, /no raw SQLite transaction SQL/);
-    }
-
-    for (const badListen of [
-      "pub fn serve() -> Unit { tcp_listen(cfg.host, cfg.port, opts.path) }\n",
-      'pub fn serve() -> Unit { tcp_listen(host_of("0.0.0.0", "127.0.0.1")) }\n',
-      'pub fn serve() -> Unit {\n  shell_call(\n    "tcp.listen",\n    "{ \\"host\\": \\"0.0.0.0\\" }"\n  )\n}\n',
-      "pub fn probe() -> Unit {\n  // listen: comments must NOT bypass local-only bind\n  udp_bind(cfg.addr, 0)\n}\n",
-    ]) {
-      const res = runCheckOn(badListen);
-      assert.notEqual(res.status, 0);
-      assert.match(res.stdout + res.stderr, /listeners on this machine only/);
-    }
-
-    const badTunnel = runCheckOn('pub fn tunnel() -> String { "cloudflared" }\n');
-    assert.notEqual(badTunnel.status, 0);
-    assert.match(badTunnel.stdout + badTunnel.stderr, /no tunnel into a station/);
-
-    put("pion/station-main/packages/station_cli/src/cli.pion", "pub fn ok() -> Int { 1 }\n");
-    git("add", "pion/station-main/packages/station_cli/src/cli.pion");
-    put("pion/bench/检验.pion", "// " + "__" + "mbt" + "_v_3\n");
-    git("add", "pion/bench/检验.pion");
-    const badRetired = spawnSync("sh", ["scripts/check.sh", "commit"], {
-      cwd: dir,
-      encoding: "utf8",
-      env: { ...process.env, STILLFAIL_CHECK_PART: "ts" },
-    });
-    assert.notEqual(badRetired.status, 0);
-    const retiredRe = new RegExp("no " + "mbt_" + "compat or " + "mbt2" + "pion names anywhere under pion/ \\S* ?FAILED");
-    assert.match(badRetired.stdout + badRetired.stderr, retiredRe);
-  });
-
-  test("scripts/mesh-base.ts enforces Pion mesh_{wire,door,accept} isolation when present", (t) => {
-    const dir = mkdtempSync(join(tmpdir(), "pion-mesh-base-"));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
-
-    const copy = (rel: string) => {
-      const abs = join(dir, rel);
-      mkdirSync(dirname(abs), { recursive: true });
-      copyFileSync(join(ROOT, rel), abs);
-    };
-    const put = (rel: string, content: string) => {
-      const abs = join(dir, rel);
-      mkdirSync(dirname(abs), { recursive: true });
-      writeFileSync(abs, content);
-    };
-
-    copy("scripts/mesh-base.ts");
-    for (const rel of [
-      "station/src/mesh/wire.ts",
-      "station/src/mesh/door.ts",
-      "station/src/mesh/accept.ts",
-      "station/src/mesh/reply-watch.ts",
-      "station/src/mesh/endpoint.ts",
-      "station/src/mesh/compress.ts",
-      "station/src/mesh/storms.ts",
-      "station/src/mesh/superseded.ts",
-      "station/src/mesh/lan.ts",
-      "station/src/mesh/settings.ts",
-      "station/src/api/event-log.ts",
-      "station/src/ops/log.ts",
-      "station/src/ops/fibers.ts",
-    ]) {
-      copy(rel);
-    }
-
-    const runMeshBase = () => spawnSync(process.execPath, [join(dir, "scripts/mesh-base.ts")], { cwd: dir, encoding: "utf8" });
-
-    put("pion/station-main/packages/mesh_wire/pion.toml", '[package]\nname = "mesh_wire"\n[dependencies]\nbase_codec = { workspace = true }\n');
-    put("pion/station-main/packages/mesh_wire/src/wire.pion", '// comment mentioning still.fail is allowed\nimport "base_codec"\npub fn ok() -> Int { 1 }\n');
-    assert.equal(runMeshBase().status, 0);
-
-    put("pion/station-main/packages/mesh_wire/src/wire.pion", 'import "station_cloud"\npub fn bad() -> Int { 1 }\n');
-    const badImport = runMeshBase();
-    assert.notEqual(badImport.status, 0);
-    assert.match(badImport.stdout, /imports station_cloud/);
-
-    put("pion/station-main/packages/mesh_wire/src/wire.pion", 'import "base_codec"\npub fn bad() -> String { "stillfail" }\n');
-    const badName = runMeshBase();
-    assert.notEqual(badName.status, 0);
-    assert.match(badName.stdout, /says still\.fail's name/);
   });
 
   it("bin/stillfail forwards --json for status, station status, station id, and heap", async () => {
@@ -601,7 +477,10 @@ pub fn local_only() -> Unit {
     assert.ok(why.includes("handoff-error") && why.includes("UTF8"), "HandoffWhy must read handoff-error as UTF-8");
     assert.ok(fail.includes("[Console]::Error.WriteLine") && fail.includes("exit 1"), "Fail must write to stderr and exit 1");
 
-    const pionSrc = readFileSync(join(ROOT, "pion/station-host/host_main/src/updates_station.pion"), "utf8");
+    const updates = readFileSync(join(ROOT, "pion/station-host/host_main/src/updates_station.pion"), "utf8");
+    assert.ok(updates.includes("host_upkeep::start_windows_installer("));
+    const pionSrc = readFileSync(join(ROOT, "pion/station-host/host_upkeep/src/windows_installer.pion"), "utf8");
+    assert.ok(pionSrc.includes("write_file_atomic(ps1, windows_update_script(run_dir, given, task)"));
     assert.ok(pionSrc.includes("[Console]::OutputEncoding = [Text.Encoding]::UTF8"));
     assert.ok(pionSrc.includes("-RedirectStandardOutput $log -RedirectStandardError $err -NoNewWindow -PassThru"));
     assert.ok(pionSrc.includes("Get-Content -LiteralPath $err -Raw -Encoding UTF8"));
@@ -609,39 +488,10 @@ pub fn local_only() -> Unit {
   });
 
   test("4-way concurrent Pion station worktree creation + promotion leaves zero .tmp-* leftovers", { skip: process.platform === "win32" }, async () => {
-    let bin = process.env.STILLFAIL_MB_STATION_BIN;
-    if (!bin || !existsSync(bin)) {
-      try {
-        const target = `${process.platform}-${process.arch}`;
-        bin = execFileSync(process.execPath, [join(ROOT, "scripts/native.ts"), "file", "station-pion", target], {
-          cwd: ROOT,
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "ignore"],
-        }).trim();
-      } catch {
-        bin = "";
-      }
-    }
-    assert.ok(bin && existsSync(bin), "stillfail-station-pion binary must be set via STILLFAIL_MB_STATION_BIN or cached");
+    const bin = pionStationBin();
     const dir = mkdtempSync(join(tmpdir(), "pion-wt-conc-"));
     try {
-      const repo = join(dir, "repo");
-      mkdirSync(repo, { recursive: true });
-      const gitEnv = {
-        ...process.env,
-        GIT_AUTHOR_NAME: "Test",
-        GIT_AUTHOR_EMAIL: "lin@example.com",
-        GIT_COMMITTER_NAME: "Test",
-        GIT_COMMITTER_EMAIL: "lin@example.com",
-        GIT_TERMINAL_PROMPT: "0",
-      };
-      execFileSync("git", ["init", "-b", "main"], { cwd: repo, env: gitEnv });
-      writeFileSync(join(repo, "file.txt"), "hello-conc\n", "utf8");
-      // 64 KiB file so btrfs/xfs always allocates an out-of-line extent (never inline) for per-worktree reflink proof.
-      writeFileSync(join(repo, "blob.bin"), Buffer.alloc(65536, 0x41));
-      execFileSync("git", ["add", "."], { cwd: repo, env: gitEnv });
-      execFileSync("git", ["commit", "-m", "c1"], { cwd: repo, env: gitEnv });
-      const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, env: gitEnv, encoding: "utf8" }).trim();
+      const { repo, gitEnv, head } = concWorktreeRepo(dir);
 
       const probeSrc = join(dir, "cow-probe-src");
       const probeDst = join(dir, "cow-probe-dst");
@@ -742,6 +592,32 @@ pub fn local_only() -> Unit {
           }
         }
       }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("4-way concurrent Pion station non-CoW passthrough worktree add holds the worktree lock", { skip: process.platform === "win32" }, async () => {
+    // STILLFAIL_WORKTREE_COW=0 forces native `git worktree add` on every volume, the path an ext4 /tmp takes on CI
+    // runners: without the lock one add reads another's half-written `.git/worktrees/<name>/commondir` and dies.
+    const bin = pionStationBin();
+    const dir = mkdtempSync(join(tmpdir(), "pion-wt-pass-"));
+    try {
+      const { repo, gitEnv, head } = concWorktreeRepo(dir);
+      const env = { ...gitEnv, STILLFAIL_WORKTREE_COW: "0" };
+      const results = await Promise.all(
+        [0, 1, 2, 3].map((i) => execFileAsync(bin, ["-C", repo, "worktree", "add", "--detach", join(dir, `pass-${i}`), head], { env })),
+      );
+      assert.equal(results.length, 4);
+      const listed = execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: repo, env: gitEnv, encoding: "utf8" });
+      for (const i of [0, 1, 2, 3]) {
+        assert.equal(readFileSync(join(dir, `pass-${i}`, "file.txt"), "utf8"), "hello-conc\n");
+        assert.ok(listed.includes(`worktree ${join(dir, `pass-${i}`)}\n`), `git worktree list must show pass-${i}`);
+      }
+      assert.equal(existsSync(join(repo, ".git", "cow")), false, "STILLFAIL_WORKTREE_COW=0 must not materialize .git/cow");
+      assert.equal(existsSync(join(repo, ".git", "stillfail-worktree-add.lock")), true, "passthrough add must take the worktree lock");
+      const tmps = execFileSync("ls", ["-A", dir], { encoding: "utf8" }).split("\n").filter((n) => n.startsWith(".tmp-"));
+      assert.deepEqual(tmps, [], "no leftover .tmp-* entries after 4-way concurrent passthrough adds");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

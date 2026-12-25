@@ -17,6 +17,8 @@ export const SEARCH_SHAPES: Record<string, Shape> = {
     ["groups", vec("SearchGroup"), { default: true, doc: "What else was found, by kind (files, services and tasks, stations, members), in that order; a kind with\nnone is left out." }],
     ["wait", "ListNote", { doc: "The stations not answered yet, and those that could not be searched." }],
     ["note", opt("String"), { said: true, doc: "What the list says under it: stations offline or too old to search." }],
+    ["localReading", opt("bool"), { skipNone: true, doc: "The device's own chat index or initial local message walk is still finishing: absent once the first local pass completes, even while remote stations still answer." }],
+    ["recentQueries", opt(vec("String")), { skipNone: true, doc: "Up to 8 recent search queries in this workspace on this device, newest first. Only present on empty-query searches when non-empty." }],
   ], { doc: "What a few words find in a workspace (the `search` topic): ⌘K and the phones' search list it. With\n`kind`, that kind alone, more of it.", keepNone: true }),
   SearchGroup: struct([
     ["kind", "String", { doc: "file | job | station | member" }],
@@ -83,6 +85,8 @@ export const SEARCH_SHAPES: Record<string, Shape> = {
     ["marks", vec("TextMark"), { doc: "Where the words are in `text` (UTF-16 ranges), in order." }],
     ["createdAt", opt("i64"), { client: opt("I54") }],
     ["time", opt(map("Stamp")), { doc: "Its times in words, by field (`createdAt`)." }],
+    ["moreInChat", opt("u32"), { skipNone: true, doc: "Additional matching messages in the same chat collapsed under this newest hit in the All view. Absent when 0 or uncollapsed." }],
+    ["moreInChatAtLeast", opt("bool"), { skipNone: true, doc: "True when the source was truncated before collapsing, so `moreInChat` is a lower bound. Absent otherwise." }],
   ], { doc: "A message a search's words found (`ChatSearchView.messages`): its chat opens at it (thread, seq)." }),
   ArchiveView: struct([
     ["days", vec("ArchiveDay")],
@@ -96,6 +100,7 @@ export const SEARCH_SHAPES: Record<string, Shape> = {
     ["tags", opt(vec("String")), { doc: "The top tags its archived chats have (at most ARCHIVE_FILTERS_SHOWN), the most chats first: the quick chips. Absent with none." }],
     ["moreFilters", opt("bool"), { doc: "More projects or tags exist past the top chips here: read on demand via `archive.filters`." }],
     ["filtersVersion", opt("String"), { doc: "Content version of the workspace's archived project/tag filter counts (matches `archive.filters` `version`). Absent when none exist." }],
+    ["subchatsHidden", opt("u32"), { doc: "How many archived sub-chats were hidden when the default top-level archive list is empty. Absent otherwise." }],
   ], { doc: "The archive of a scope's stations online (the `archive` topic): chats archived by hand or by their station once\nidle, newest first by the day they were archived; what could not be read of it; and what the page says in place\nof rows (reading, none), if anything. Restored (`chat.archive` with `archived` false) or deleted (`session.delete`),\na chat leaves it." }),
   ArchiveDay: struct([
     ["label", "String"],
@@ -138,5 +143,14 @@ export const SEARCH_SHAPES: Record<string, Shape> = {
     ["led", opt("bool"), { doc: "This chat's agent leads it (chat_create for me): a sub-chat, shown in the bar's sub-chats entry. Absent for a chat opened for a person." }],
     ["foundText", opt("String"), { said: true, doc: "Single-line excerpt of a matching message when matched by body text." }],
     ["foundMarks", opt(vec("TextMark")), { doc: "UTF-16 highlight ranges of matched words within `foundText`." }],
+    ["stationName", opt("String"), { said: true, doc: "Its station's name, as a chat list's row says it (ChatItem `stationName`), for its mark's tip. Absent where its workspace's stations are not known yet or places were not requested." }],
+    ["stationEmoji", opt("String"), { doc: "As ChatItem `stationEmoji`: its station's emoji, when its workspace gave it one and has more stations than it." }],
+    ["stationIcon", opt("String"), { doc: "As ChatItem `stationIcon`: its station's icon, when its workspace gave it one and has more stations than it." }],
+    ["agents", opt(vec("RowAgent")), { doc: "Its agents by their marks, as a chat list's row has them (ChatItem `agents`). Absent when archived without its record, and with none." }],
+    ["tone", opt("String"), { doc: "Its row's mark, as ChatItem `tone` says it for no viewer in particular (alert, wait, busy; never done: read by its leader). Absent for none." }],
+    ["stateLeadText", opt("String"), { doc: "As ChatItem `stateLeadText`: a card's line's lead word, drawn in bold before the rest of `stateText`. Absent otherwise." }],
+    ["stateRest", opt("String"), { said: true, doc: "As ChatItem `stateRest`: what follows the lead in `stateText`. Absent without `stateLead`." }],
+    ["last", opt("RowMessage"), { doc: "As ChatItem `last`: its last message's line, for its row's second line where it has no state to say. Absent when archived without its record, and with none." }],
+    ["since", opt("i64"), { client: opt("I54"), doc: "Since when its turn under way runs (ms): the earliest start of its agents' turns not ended, for its leader's\noverseeing. Absent while none is under way, and where its record is not read." }],
   ], { doc: "A sub-chat or opened chat matched by `chatSubchats`." }),
 };

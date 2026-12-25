@@ -1,6 +1,8 @@
 import "base_codec"
 import "effect"
 import "present"
+import "sqlite_shell"
+import "sql"
 
 fn ws_search_core(rt : effect::Runtime, remote : HeldStation) -> ClientCore {
   let core = mlc_core(rt, remote)
@@ -160,7 +162,18 @@ test "workspace search restores deferred message reads on reopen and keeps resul
     ss_must(kept.length() == 0 || (kept.contains("deploy studio") && !kept.contains("\"messages\":[]")), topic + " keeps what it found while it walks again: " + kept)
     ss_walk(core, rt)
     let changed = ws_search_pushed(core, 2)
-    ss_must(changed.contains("deploy studio") && changed.contains("deploy later"), topic + " updates the messages without an empty result: " + changed)
+    if topic == "chatSearch" {
+      ss_must(changed.contains("deploy studio") && changed.contains("deploy later"), topic + " updates the messages without an empty result: " + changed)
+    } else {
+      let view = swc_value(changed)
+      let hits = present::cj_arr(view, "messages")
+      ss_must(hits.length() == 1 && changed.contains("deploy later") && search_n(hits[0], "moreInChat") == 1.0 && present::cj_true(view, "messagesMore"), "latest message and count: " + changed)
+      let _ = dp_sub(core, 3, "search", params + ",\"kind\":\"message\"")
+      ss_walk(core, rt)
+      let expanded = ws_search_pushed(core, 3)
+      ss_must(expanded.contains("deploy studio") && expanded.contains("deploy later") && !expanded.contains("moreInChat"), "both messages: " + expanded)
+      ss_unsub(core, 3)
+    }
     ss_unsub(core, 2)
     let _ = db.said.pop()
   }
@@ -181,4 +194,279 @@ test "a chat a search finds says whether the viewer silenced it and kept it, as 
   let items = present::cj_arr(view, "items")
   ss_must(items.length() == 1 && present::cj_bool(items[0], "muted") == Some(true) && present::cj_bool(items[0], "kept") == Some(false), "silenced and kept as its record says: " + dp_s(view))
   core.stop()
+}
+
+test "workspace search filters projects and stations before limiting local chats and messages" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cfp_core_disjoint(rt, s, "acct-search-filter", 64)
+  mt_run(core.db, "UPDATE chat SET project = 'First', json = json_set(json, '$.project', 'First') WHERE thread IN (2, 3)")
+  mt_run(core.db, "INSERT INTO said(station, thread, seq, n, at, text) SELECT station, thread, 1, 1, thread, 'topic message ' || id FROM chat WHERE thread > 0")
+  let _ = cf_made(core)
+  let ask = fn(id : Int, extra : String) {
+    let first = cfp_wire(core, "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"search\",\"scope\":\"" + CF_WS + "\",\"query\":\"topic\",\"limit\":1" + extra + "}}")
+    ss_walk(core, rt)
+    let out = first + cfp_told(core, id).join("")
+    let _ = cfp_wire(core, cfp_drop(id))
+    out
+  }
+  let remote = [base_codec::json_int(2), base_codec::json_int(62), base_codec::json_int(666)]
+  let hits : Array[base_codec::Json] = []
+  for thread in remote { hits.push(base_codec::json_obj([("thread", thread)])) }
+  let maple = CF_WS + "/maple"
+  ss_must(dp_s(base_codec::json_arr(core.search_project_hits(maple, hits, "First"))) == "[{\"thread\":2}]", "known project only")
+  ss_must(dp_s(base_codec::json_arr(core.search_project_hits(maple, hits, ""))) == "[{\"thread\":62}]", "known unclassified only")
+  let specific = ask(910, ",\"station\":\"" + CF_WS + "/maple\",\"archived\":false,\"project\":\"First\"")
+  ss_must(specific.contains("alpha topic 2") && specific.contains("topic message c-2") && !specific.contains("beta topic") && !specific.contains("alpha topic 62"), specific)
+  let none = ask(911, ",\"project\":\"\"")
+  ss_must(none.contains("beta topic 63") && !none.contains("topic message c-2\""), none)
+  let absent = ask(912, ",\"station\":\"absent\"")
+  ss_must(!absent.contains("alpha topic") && !absent.contains("beta topic"), absent)
+  let normal = ask(913, "")
+  ss_must(normal.contains("beta topic 63"), normal)
+  mt_run(core.db, "DROP INDEX chat_thread")
+  ss_must(dp_s(base_codec::json_arr(core.search_project_hits(maple, hits, "First"))) == "[{\"thread\":2}]", "filter without chat_thread")
+  core.stop()
+}
+
+test "workspace search widens filtered requests and excludes archived and unknown project hits" {
+  let rt = effect::Runtime::new()
+  let station = HeldStation::new()
+  let core = ws_search_core(rt, station)
+  let ask = fn(id : Int, extra : String) {
+    dp_value(dp_sub(core, id, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"deploy\"" + extra))
+  }
+  let raw = "{\"id\":\"" + OPS_WS + "\",\"role\":\"member\",\"members\":[{\"name\":\"deploy member\",\"email\":\"deploy@example.com\"}],\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(OPS_WS), base_codec::json_str(raw), base_codec::json_int64(1000L)])
+  let _ = ask(21, ",\"archived\":false")
+  rt.advance(200)
+  ss_walk(core, rt)
+  station.answer(200, "{\"groups\":[{\"kind\":\"chat\",\"more\":true,\"hits\":[{\"chat\":\"old\",\"thread\":9,\"title\":\"deploy old\",\"archived\":true},{\"chat\":\"new\",\"thread\":10,\"title\":\"deploy new\"}]}]}")
+  let _ = rt.run_ready()
+  let active = dp_s(ask(22, ",\"archived\":false"))
+  ss_must(!active.contains("deploy old") && active.contains("deploy new"), active)
+  ss_must(active.contains("deploy@example.com"), active)
+  let scoped = dp_s(ask(25, ",\"station\":\"" + OPS_WS + "/st1\",\"archived\":false"))
+  ss_must(!scoped.contains("deploy@example.com") && scoped.contains("deploy new"), scoped)
+  for extra in [",\"project\":\"\"", ",\"project\":\"First\""] {
+    let filtered = dp_s(ask(if extra.length() > 14 { 23 } else { 24 }, extra))
+    ss_must(!filtered.contains("\"chatsMore\":true"), filtered)
+    ss_must(!filtered.contains("deploy old") && !filtered.contains("deploy new"), filtered)
+  }
+  ss_must(ss_gets(station).join("|") == "GET /search?q=deploy&limit=50", "one shared filtered request")
+  let _ = ask(26, "")
+  rt.advance(200)
+  ss_walk(core, rt)
+  ss_must(ss_gets(station).join("|") == "GET /search?q=deploy&limit=50|GET /search?q=deploy&limit=6", "default request")
+  core.stop()
+}
+
+test "workspace search finishes local messages while the station still reads" {
+  let rt = effect::Runtime::new()
+  let core = swc_core(rt, SimAccountDb::new(rt), HeldStation::new(), 2000)
+  let first = ws_search(core, 1, "deploy")
+  ss_must(present::cj_true(first, "localReading"), "message walk pending: " + dp_s(first))
+  rt.advance(150)
+  ss_walk(core, rt)
+  let done = swc_value(ws_search_pushed(core, 1))
+  ss_must(present::cj_arr(done, "messages").length() > 0 && !dp_s(done).contains("\"localReading\""), "walk finished: " + dp_s(done))
+  ss_must(present::cj_true(present::cj_at(done, "wait"), "reading"), "station pending: " + dp_s(done))
+  core.stop()
+}
+
+test "workspace search pinyin members and stations" {
+  let rt = effect::Runtime::new()
+  let core = ws_search_core(rt, HeldStation::new())
+  let raw = "{\"id\":\"" + OPS_WS + "\",\"role\":\"member\",\"members\":[{\"name\":\"周知远\",\"email\":\"lin@example.com\"}],\"stations\":[{\"id\":\"st1\",\"name\":\"北京\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(OPS_WS), base_codec::json_str(raw), base_codec::json_int64(1000L)])
+  ss_must(dp_s(ws_search(core, 51, "zzy")).contains("lin@example.com"), "member initials")
+  ss_must(dp_s(ws_search(core, 52, "bj")).contains("\"title\":\"北京\""), "station initials")
+  core.stop()
+}
+
+test "workspace search pinyin titles and split message text" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cfp_core_disjoint(rt, s, "acct-search-pinyin", 8)
+  mt_run(core.db, "UPDATE chat SET json = json_set(json, '$.title', CASE thread WHEN 1 THEN 'fbqd' WHEN 2 THEN '整理发布清单' ELSE '修复登录页的闪退问题' END) WHERE thread IN (1,2,3)")
+  mt_run(core.db, "INSERT INTO said(station, thread, seq, n, at, text) SELECT station, thread, 1, 1, thread, '修复登录页的闪退问题' FROM chat WHERE thread = 4")
+  let _ = cf_made(core)
+  let ask = fn(id : Int, q : String) {
+    let first = cfp_wire(core, "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"search\",\"scope\":\"" + CF_WS + "\",\"query\":\"" + q + "\",\"limit\":8}}")
+    ss_walk(core, rt)
+    let out = first + cfp_told(core, id).join("")
+    let _ = cfp_wire(core, cfp_drop(id))
+    out
+  }
+  let py = ask(920, "fbqd")
+  ss_must(py.contains("整理发布清单") && py.index_of("\"title\":\"fbqd\"") >= 0 && py.index_of("\"title\":\"fbqd\"") < py.index_of("整理发布清单"), py)
+  let split = ask(921, "登录闪退")
+  ss_must(split.contains("\"title\":\"修复登录页的闪退问题\"") && split.contains("\"text\":\"修复登录页的闪退问题\"") && split.contains("\"from\":6"), split)
+  core.stop()
+}
+
+test "workspace search keeps folded messages on recheck and restarts literal after stale split" {
+  let rt = effect::Runtime::new()
+  let db = sqlite_shell::SqliteShell::new(rt)
+  let core = cfp_core_disjoint(rt, db, "acct-search-recheck", 8)
+  mt_run(core.db, "INSERT INTO said(station, thread, seq, n, at, text) SELECT station, thread, 1, 1, thread, '登录闪退 ÉQUIPE' FROM chat WHERE thread = 4")
+  let _ = cf_made(core)
+  let _ = cfp_wire(core, "{\"id\":922,\"subscribe\":{\"topic\":\"search\",\"scope\":\"" + CF_WS + "\",\"query\":\"登录闪退 équipe\",\"limit\":8}}")
+  ss_walk(core, rt)
+  let state = core.station_searches
+  let key = state.local.keys()[0]
+  let held = match state.local.get(key) { Some(h) => h; None => panic("search state") }
+  ss_must(held.hits.unwrap_or([]).length() == 1, "literal hit")
+  state.chat_table_gen.gen += 1L
+  let _ = core.search_said_changed(key)
+  ss_must(held.chat_gen == state.chat_table_gen.gen && held.hits.unwrap_or([]).length() == 1, "folded recheck")
+  ss_must(core.search_said_turn() && held.exact.is_some(), "split phase")
+  let _ = core.search_said_changed(key)
+  ss_must(held.stale, "stale during split")
+  ss_must(core.search_said_turn() && held.walk.is_some() && held.exact.is_none(), "restart")
+  mt_run(core.db, "INSERT INTO said(station, thread, seq, n, at, text) SELECT station, thread, 1, 1, thread, '登录页面闪退 ÉQUIPE' FROM chat WHERE thread = 6")
+  ss_must(core.search_said_turn() && held.exact.unwrap_or([]).length() == 1, "literal before split")
+  ss_walk(core, rt)
+  ss_must(held.hits.unwrap_or([]).length() == 2 && held.walk.is_none(), "split finished")
+  core.stop()
+}
+
+test "workspace search skips recent titles on a full literal page and caches fallback" {
+  let rt = effect::Runtime::new()
+  let db = sqlite_shell::SqliteShell::new(rt)
+  let core = cfp_core_disjoint(rt, db, "acct-search-cache", 8)
+  let _ = cf_made(core)
+  let briefs = [cf_brief(CF_WS + "/maple", "Maple")]
+  let _ = core.search_chat_matches(CF_WS, briefs, ["topic"], 1)
+  for k in core.station_searches.find_kept.keys() { ss_must(!k.starts_with("title-fallback"), "full page") }
+  let _ = core.search_chat_matches(CF_WS, briefs, ["fbqd"], 1)
+  let mut cached = false
+  for k in core.station_searches.find_kept.keys() { if k.starts_with("title-fallback") { cached = true } }
+  ss_must(cached, "empty fallback cached")
+  mt_run(core.db, "UPDATE chat SET json = json_set(json, '$.title', '发布清单') WHERE thread = 2")
+  let _ = cf_made(core)
+  match core.search_chat_matches(CF_WS, briefs, ["fbqd"], 1) {
+    sql::SqlResult::Ok(rows) => ss_must(rows.length() == 1 && rows[0].id == "c-2", "cache invalidated")
+    _ => panic("chat search")
+  }
+  core.stop()
+}
+
+test "workspace search overflow preserves the exact title tier" {
+  let rt = effect::Runtime::new()
+  let db = sqlite_shell::SqliteShell::new(rt)
+  let core = cfp_core_disjoint(rt, db, "acct-search-tiers", 32)
+  let st = CF_WS + "/maple"
+  mt_run(core.db, "UPDATE chat SET json=json_set(json, '$.title', CASE thread WHEN 22 THEN 'deploy' WHEN 28 THEN 'my deploy plan' ELSE 'deploy notes' END)")
+  let _ = cf_made(core)
+  core.refs_opened(st, "c-30")
+  core.refs_opened(st, "c-28")
+  let hits = match core.search_chat_matches(CF_WS, [cf_brief(st, "Maple")], ["deploy"], 5) {
+    sql::SqlResult::Ok(rows) => rows
+    _ => panic("tier search")
+  }
+  ss_must(hits.length() == 5 && hits[0].id == "c-22" && hits[1].id == "c-30" && hits[4].id == "c-28", "exact before prefix before contains: " + cf_ids(hits))
+  core.stop()
+}
+
+test "workspace search overflow recovers a tenth session with one warm cache and filters" {
+  let rt = effect::Runtime::new()
+  let db = sqlite_shell::SqliteShell::new(rt)
+  let core = cfp_core_disjoint(rt, db, "acct-search-overflow", 60)
+  let st = CF_WS + "/maple"
+  mt_run(core.db, "UPDATE chat SET project = 'app', json=json_set(json, '$.project', 'app', '$.title', CASE WHEN thread BETWEEN 8 AND 24 THEN 'unrelated' ELSE 'deploy notes' END)")
+  mt_run(core.db, "UPDATE chat SET session='alias', json=json_set(json, '$.session', 'alias') WHERE thread=2")
+  mt_run(core.db, "UPDATE chat SET project='other', json=json_set(json, '$.project', 'other') WHERE thread=4")
+  mt_run(core.db, "UPDATE chat SET json=json_set(json, '$.pending', json('true')) WHERE thread=6")
+  let _ = cf_made(core)
+  // Nine twice-opened chats outrank the target. An older single open ranks below it.
+  core.set_choose_host(fn(_ : String) -> Bool { false }, fn() -> Int64 { 0L })
+  core.refs_opened(st, "c-0")
+  core.set_choose_host(fn(_ : String) -> Bool { false }, fn() -> Int64 { 15000000L + rt.now() })
+  core.refs_opened(st, "alias")
+  for n in 0..<2 {
+    rt.advance(61000)
+    for i in 4..<13 { core.refs_opened(st, "c-" + (i * 2).to_string()) }
+  }
+  let query = fn() {
+    match core.search_chat_matches(CF_WS, [cf_brief(st, "Maple")], ["deploy"], 5, project=Some("app")) {
+      sql::SqlResult::Ok(rows) => rows
+      _ => panic("overflow search")
+    }
+  }
+  ss_must(core.refs_frecency_in(CF_WS).length() == 11, "eleven open keys")
+  let hits = query()
+  let before = db.ran.length()
+  let warm = query()
+  let statements : Array[String] = []
+  for i in before..<db.ran.length() { statements.push(db.ran[i]) }
+  // chat_find_settle always probes for writes from other cores. Neither cache adds a read.
+  ss_must(statements == ["SELECT 1 FROM chat_find WHERE key < ?1 OR key > ?1 LIMIT 1"], "warm search reads " + statements.length().to_string() + ": " + statements.join(" | "))
+  ss_must(hits.length() == 5 && hits[0].id == "c-2" && cf_ids(warm) == cf_ids(hits), "tenth open by session: " + cf_ids(hits))
+  for k in ["c-4", "c-6"] { core.refs_opened(st, k) }
+  core.refs_opened(CF_WS + "/cedar", "c-3")
+  let filtered = query()
+  ss_must(filtered.length() == 5 && filtered[0].id == "c-2", "filtered overflow")
+  for row in filtered {
+    ss_must(row.station == st && row.id != "c-4" && row.id != "c-6", "scope: " + cf_ids(filtered))
+  }
+  core.refs_opened(st, "c-26")
+  let cold = db.ran.length()
+  let changed = query()
+  ss_must(changed[0].id == "c-26", "open invalidates the prior search")
+  // One existing index probe plus one key lookup and one hydration, regardless of the number of opens.
+  ss_must(db.ran.length() - cold == 3, "bounded overflow queries: " + (db.ran.length() - cold).to_string())
+  let page = dp_value(dp_sub(core, 3, "search", ",\"scope\":\"" + CF_WS + "\",\"station\":\"" + st + "\",\"query\":\"deploy\",\"project\":\"app\",\"kind\":\"chat\",\"limit\":4"))
+  let rows = present::cj_arr(page, "items")
+  ss_must(rows.length() == 4 && search_text(rows[0], "id") == "c-26" && search_text(rows[1], "id") == "c-2" && present::cj_true(page, "chatsMore"), "frequent chats survive projection: " + dp_s(page))
+  let other = dp_value(dp_sub(core, 4, "search", ",\"scope\":\"" + CF_WS + "\",\"query\":\"unrelated\",\"kind\":\"chat\",\"limit\":4"))
+  ss_must(!dp_s(other).contains("\"id\":\"c-2\""), "unmatched frequent chat stays out")
+  core.stop()
+}
+
+test "workspace search filters on the indexed time before projecting a ChatItem" {
+  let core = ws_search_core(effect::Runtime::new(),HeldStation::new())
+  ws_search_row(core,"local","deploy page")
+  let yes = ws_search(core,1,"deploy after:1970-01-01")
+  let no = ws_search(core,2,"deploy before:1970-01-01")
+  ss_must(present::cj_arr(yes,"items").length() == 1 && present::cj_arr(no,"items").is_empty(),"activity bounds " + dp_s(yes) + dp_s(no))
+  let only = ws_search(core,3,"in:deploy")
+  ss_must(present::cj_arr(only,"items").length() == 1 && present::cj_arr(only,"words").is_empty() && present::cj_get(only,"recentQueries").is_none(),"room only " + dp_s(only))
+  core.stop()
+}
+
+fn review_operator_hits(query : String, hits : String) -> Array[base_codec::Json] {
+  let rt = effect::Runtime::new()
+  let station = HeldStation::new()
+  let core = ws_search_core(rt, station)
+  core.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { 1797444000000L })
+  core.utc_offset_min = 480
+  let _ = ws_search(core,1,"deploy " + query)
+  ss_walk(core, rt)
+  rt.advance(SEARCH_SETTLE_MS)
+  rdc_answer(station,"GET /search?q=deploy&limit=200",0,200,"{\"groups\":[{\"kind\":\"message\",\"hits\":[" + hits + "]}]}")
+  let _ = rt.run_ready()
+  let merged = ws_search(core,2,"deploy " + query)
+  core.stop()
+  present::cj_arr(merged,"messages")
+}
+
+test "operator review: remote display name before grouping" {
+  let hits = review_operator_hits("from:Opus","{\"thread\":11,\"seq\":2,\"chat\":\"room\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"deploy plan\",\"at\":1201},{\"thread\":11,\"seq\":1,\"chat\":\"room\",\"authorKind\":\"agent\",\"author\":\"session-1\",\"agentIdentity\":{\"runtime\":\"claude\",\"model\":\"claude-opus-4-6\"},\"text\":\"deploy complete\",\"at\":1200}")
+  ss_must(hits.length() == 1 && search_text(hits[0],"by").contains("Opus") && search_n(hits[0],"seq") == 1.0 && present::cj_get(hits[0],"moreInChat").is_none(), "expected only Opus: " + dp_s(base_codec::json_arr(hits)))
+}
+
+test "operator review: UTC plus eight uses the viewer midnight" {
+  let rows = "{\"thread\":10,\"seq\":1,\"chat\":\"early\",\"text\":\"deploy early\",\"at\":1797436799999},{\"thread\":11,\"seq\":2,\"chat\":\"late\",\"text\":\"deploy late\",\"at\":1797436800000}"
+  let after = review_operator_hits("after:today",rows)
+  let before = review_operator_hits("before:2026-12-17",rows)
+  ss_must(after.length() == 1 && before.length() == 1 && search_n(after[0],"seq") == 2.0 && search_n(before[0],"seq") == 1.0, "after/before counts: " + after.length().to_string() + "/" + before.length().to_string())
+}
+
+test "operator review: Unicode room and exclusion compare folded text in both directions" {
+  let rows = "{\"thread\":10,\"seq\":1,\"chat\":\"yes\",\"chatTitle\":\"ÉQUIPE\",\"text\":\"deploy now\",\"at\":1100},{\"thread\":11,\"seq\":2,\"chat\":\"no\",\"chatTitle\":\"équipe\",\"text\":\"deploy ÜBER\",\"at\":1200}"
+  for query in ["in:Équipe -Über","in:équipe -über"] {
+    let hits = review_operator_hits(query,rows)
+    ss_must(hits.length() == 1 && search_n(hits[0],"seq") == 1.0, query + " " + dp_s(base_codec::json_arr(hits)))
+  }
 }

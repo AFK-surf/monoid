@@ -1,0 +1,402 @@
+import "base_codec"
+import "sql_db"
+import "station_sys"
+
+// A usage build of fewer stations or later days walks a kept scope holding its rows (`covering_scope`), passing over
+// rows by the ages read with them (`stats_age_candidates_sql`) and only the rows of its days
+// (`CachedScope::places_from`), and the builder keeps eight index databases: each build here is compared byte for byte with a twin written by
+// `RevIndex::oracle_write` reading every row (comma_index_write_cache_test.pion), with what it asked SQLite counted.
+
+let SX_FULL : String = "2026-11-19"
+let SX_SUB : String = "2026-12-16"
+
+// The day `d` days after 2026-11-01.
+fn sx_day(d : Int) -> String {
+  let pad = fn(n : Int) -> String { if n < 10 { "0" + n.to_string() } else { n.to_string() } }
+  if d < 30 { "2026-11-" + pad(d + 1) } else { "2026-12-" + pad(d - 29) }
+}
+
+fn sx_key(st : String, i : Int) -> String { "stillfail\u{0}usage\u{0}@" + st + "\u{0}" + i.to_string() }
+
+fn sx_body(st : String, i : Int, day : String, v : Int) -> String {
+  "{\"day\":\"" + day + "\",\"station\":\"" + st + "\",\"session\":\"s" + i.to_string() + "\",\"calls\":" + v.to_string() + "}"
+}
+
+// One usage row of the model: its station, number, day and value, and whether it is active.
+struct SxRow {
+  st : String
+  i : Int
+  mut day : String
+  mut v : Int
+  mut alive : Bool
+}
+
+fn sx_row(r : SxRow) -> (String, String, String) { (sx_key(r.st, r.i), "usage", sx_body(r.st, r.i, r.day, r.v)) }
+
+// `per_day` rows a day of each of `n` stations, from 2026-11-01 to 2026-12-17.
+fn sx_model(n : Int, per_day : Int) -> Array[SxRow] {
+  let out : Array[SxRow] = []
+  for s in 0..<n {
+    for d in 0..<47 {
+      for k in 0..<per_day { out.push(SxRow::{ st: "st-" + s.to_string(), i: d * per_day + k, day: sx_day(d), v: 0, alive: true }) }
+    }
+  }
+  out
+}
+
+// The model's active rows of `stations` (None: every one) from `from`.
+fn sx_given(m : Array[SxRow], from : String, stations : Option[Array[String]]) -> Array[(String, String, String)] {
+  let out : Array[(String, String, String)] = []
+  for r in m {
+    if !r.alive || r.day < from { continue }
+    match stations { Some(sts) => if !sts.contains(r.st) { continue }; None => () }
+    out.push(sx_row(r))
+  }
+  out
+}
+
+// Task rows kept in the stats index (no day): every `large_every`th past the age index's large size.
+fn sx_tasks(n : Int, large_every : Int, changed : Map[Int, Int]) -> Array[(String, String, String)] {
+  let pad = wc_many(1100)
+  let out : Array[(String, String, String)] = []
+  for i in 0..<n {
+    let big = large_every > 0 && i % large_every == 0
+    out.push(("stillfail\u{0}task\u{0}" + i.to_string(), "task", "{\"station\":\"st-" + (i % 8).to_string() + "\",\"task\":\"t" + i.to_string() + "\",\"v\":" + changed.get(i).unwrap_or(0).to_string() + (if big { ",\"pad\":\"" + pad + "\"" } else { "" }) + "}"))
+  }
+  out
+}
+
+fn sx_watch(db : sql_db::Db, counts : Map[String, Int]) -> Unit {
+  db.set_query_observer(Some(fn(sql : String, p : Array[base_codec::Json], _a : Int, _b : Int) -> Unit {
+    if sql.starts_with("WITH g(i, k, j)") { wc_count(counts, if sql.contains("JOIN task_index") { "diff:task" } else { "diff:stats" }) }
+    if sql.starts_with("SELECT s.rowid AS id") || sql.starts_with("SELECT rowid AS id, lower(hex(CAST(key AS BLOB))) AS k, json FROM stats_index") {
+      wc_count(counts, "cands")
+      if sql.contains("comma_stats_age_station") { wc_count(counts, "cands:scoped") }
+    }
+    if sql.starts_with("SELECT json FROM") { wc_count(counts, "point") }
+    if sql.starts_with("SELECT t.rowid, lower(hex(CAST(t.key AS BLOB))), t.json FROM json_each(?1) k CROSS JOIN") {
+      wc_count(counts, "batch")
+      if p.length() == 1 {
+        match p[0] {
+          Str(ids) => match base_codec::json_parse(ids) { Ok(Arr(xs)) => counts.set("batch:rows", counts.get("batch:rows").unwrap_or(0) + xs.length()); _ => () }
+          _ => ()
+        }
+      }
+    }
+  }))
+}
+
+fn sx_new(prefix : String, cache : IndexDbWriteCache) -> Wc {
+  let x = wc_new(prefix, cache)
+  sx_watch(x.db, x.counts)
+  x
+}
+
+fn sx_oracle(twin : sql_db::Db, from : String, stats_rows : Array[(String, String, String)], sc_of : Option[Array[String]], unread : Array[String]) -> Result[(Int, Int), String] {
+  let stats = RevIndex::open(twin, "stats_index")?
+  let tasks = RevIndex::open(twin, "task_index")?
+  twin.tx_err(fn(_t : sql_db::Db) -> Result[(Int, Int), String] {
+    let sc = stats.oracle_write(stats_rows, fn(_r : base_codec::Json) -> Bool { false }, drop_err=Some(fn(row : base_codec::Json) -> Result[Bool, String] {
+      let ge = stats_row_day_ge(row, from)?
+      Ok(ge && match sc_of { None => !unread.contains(field(row, "station")); Some(sc) => sc.contains(field(row, "station")) })
+    }))?
+    let tc = tasks.oracle_write([], fn(row : base_codec::Json) -> Bool { !unread.contains(field(row, "station")) })?
+    Ok((sc, tc))
+  }, index_db_err)
+}
+
+// A usage build of `from` beside the oracle's, both dumps compared; what it asked SQLite.
+fn sx_try(x : Wc, from : String, stats_rows : Array[(String, String, String)], sc_of : Option[Array[String]], unread : Array[String] = []) -> (Result[(Int, Int), String], Map[String, Int]) {
+  x.counts.clear()
+  let stats = match RevIndex::open(x.db, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
+  let tasks = match RevIndex::open(x.db, "task_index") { Ok(i) => i; Err(e) => panic(e) }
+  let got = match comma_prepare_and_apply_stats(x.db, stats, tasks, stats_rows, [], unread, from, true, fn() -> Bool { true }, fn() -> Unit { () }, fn(_ms : Int64) -> Unit { () }, usage_scope=sc_of, write_cache=Some(x.cache)) {
+    Ok(Some(v)) => Ok(v)
+    Ok(None) => panic("the build gave up")
+    Err(e) => Err(e)
+  }
+  let seen : Map[String, Int] = Map::new()
+  for k in x.counts.keys() { seen.set(k, x.counts[k]) }
+  let want = sx_oracle(x.twin, from, stats_rows, sc_of, unread)
+  match (got, want) {
+    (Ok(a), Ok(b)) => debug_assert(a.0 == b.0 && a.1 == b.1, "counts " + a.0.to_string() + "," + a.1.to_string() + " vs " + b.0.to_string() + "," + b.1.to_string())
+    (Err(a), Err(b)) => debug_assert(a == b, "errors " + a + " vs " + b)
+    (Ok(_), Err(e)) => debug_assert(false, "only the oracle failed: " + e)
+    (Err(e), Ok(_)) => debug_assert(false, "only the build failed: " + e)
+  }
+  let (a, b) = (wc_dump(x.db), wc_dump(x.twin))
+  debug_assert(a == b, "dumps differ\n" + a + "\n===\n" + b)
+  (got, seen)
+}
+
+fn sx_build(x : Wc, from : String, stats_rows : Array[(String, String, String)], sc_of : Option[Array[String]], unread : Array[String] = []) -> Map[String, Int] {
+  let (got, seen) = sx_try(x, from, stats_rows, sc_of, unread=unread)
+  match got { Ok(_) => (); Err(e) => panic(e) }
+  seen
+}
+
+fn sx_seed(x : Wc, m : Array[SxRow], extra : Array[(String, String, String)]) -> Unit {
+  let rows : Array[(String, String, String)] = []
+  for r in m { rows.push(sx_row(r)) }
+  for r in extra { rows.push(r) }
+  wc_seed(x, rows, [])
+}
+
+// The model's first active row of station `st` from `from`, made inactive.
+fn sx_drop_one(m : Array[SxRow], st : String, from : String, nth : Int) -> Unit {
+  let mut seen = 0
+  for r in m {
+    if r.alive && r.st == st && r.day >= from {
+      if seen == nth { r.alive = false; return }
+      seen = seen + 1
+    }
+  }
+  panic("no row of " + st + " to drop")
+}
+
+fn sx_full_key() -> String { index_scope_key(SX_FULL, None) }
+
+test "comma-stats-superset: builds of 2 days and any stations walk the kept scope of 31 days, reading none of their own (T1)" (w : World) {
+  station_sys::set_world(w)
+  let x = sx_new("sx-superset", IndexDbWriteCache::new())
+  let m = sx_model(8, 4)
+  sx_seed(x, m, [])
+  let c0 = sx_build(x, SX_FULL, sx_given(m, SX_FULL, None), None)
+  debug_assert(wc_n(c0, "cands") == 1 && wc_n(c0, "cands:scoped") == 0, "the full build reads its rows once: " + wc_said(c0))
+  let full = match x.cache.stats.scopes.get(sx_full_key()) { Some(s) => s; None => panic("the full scope kept") }
+  let full_rows = full.order.length()
+  let sets : Array[Array[String]] = [["st-2"], ["st-1", "st-5"], [], ["st-7", "st-0", "st-7"], ["st-3", "st-4", "st-6"], ["st-0", "st-1", "st-2", "st-3", "st-4", "st-5", "st-6", "st-7"]]
+  for round in 0..<2 {
+    for si in 0..<sets.length() {
+      let sc = sets[si]
+      // (one row of the first station tombstoned, two changed)
+      if sc.length() > 0 { sx_drop_one(m, sc[0], SX_SUB, round) }
+      let mut changed = 0
+      for r in m { if changed < 2 && r.alive && sc.contains(r.st) && r.day >= SX_SUB { r.v = r.v + 1 + round; changed = changed + 1 } }
+      let c = sx_build(x, SX_SUB, sx_given(m, SX_SUB, Some(sc)), Some(sc))
+      let what = "round " + round.to_string() + " set " + si.to_string() + ": " + wc_said(c)
+      debug_assert(wc_n(c, "cands") == 0 && wc_n(c, "cands:scoped") == 0, "no candidates read: " + what)
+      debug_assert(wc_n(c, "diff:stats") == 0 && wc_n(c, "point") == 0, "every row compared by its digest: " + what)
+      let want = if sc.length() > 0 { 1 } else { 0 }
+      debug_assert(wc_n(c, "batch") == want && wc_n(c, "batch:rows") == want, "only the row not given read: " + what)
+      debug_assert(x.cache.stats.scopes.length() == 1 && x.cache.stats.scopes.contains(sx_full_key()), "the full scope alone kept: " + what)
+    }
+  }
+  debug_assert(x.cache.stats.scopes[sx_full_key()].order.length() == full_rows - 10, "the ten tombstoned left the full scope")
+  // The full build again: its own scope, nothing read.
+  let c1 = sx_build(x, SX_FULL, sx_given(m, SX_FULL, None), None)
+  debug_assert(wc_n(c1, "cands") == 0 && wc_n(c1, "batch") == 0 && wc_n(c1, "diff:stats") == 0, "the full build warm: " + wc_said(c1))
+  wc_done(x)
+}
+
+test "comma-stats-superset: rows of no plain day, read apart or no JSON are never passed over, and a station no statement names reads all (T2)" (w : World) {
+  station_sys::set_world(w)
+  let x = sx_new("sx-other", IndexDbWriteCache::new())
+  let m = sx_model(4, 4)
+  sx_seed(x, m, [])
+  let _ = sx_build(x, SX_FULL, sx_given(m, SX_FULL, None), None)
+  let odd : Array[(String, String)] = [
+    // (STATS_AGE_OTHER: an array day of the scope's days, dropped as its string is)
+    ("arr", "{\"day\":[\"2026-12-17\"],\"station\":\"st-1\"}"),
+    // (a station no string: OTHER, kept)
+    ("num-st", "{\"day\":\"2026-12-17\",\"station\":5}"),
+    // (a day the two readers read apart: the last for the age index, the first maybe for the build)
+    ("dup", "{\"day\":\"2026-10-01\",\"station\":\"st-1\",\"day\":\"2026-12-17\"}"),
+    // (an old day of another station: passed over)
+    ("old", "{\"day\":\"2026-10-01\",\"station\":\"st-3\"}"),
+  ]
+  // Written by a build of st-0 at new rowids, each taken into the full scope.
+  let more = sx_given(m, SX_SUB, Some(["st-0"]))
+  for o in odd { more.push(("odd\u{0}" + o.0, "usage", o.1)) }
+  let _ = sx_build(x, SX_SUB, more, Some(["st-0"]))
+  debug_assert(x.cache.stats.scopes.length() == 1, "the full scope took them")
+  // The full scope read again with them in it: their ages are the age index's now (OTHER, none; a plain day, its own).
+  x.cache.clear()
+  let with_odd = sx_given(m, SX_FULL, None)
+  for o in odd { with_odd.push(("odd\u{0}" + o.0, "usage", o.1)) }
+  let cr = sx_build(x, SX_FULL, with_odd, None)
+  debug_assert(wc_n(cr, "cands") == 1, "read anew: " + wc_said(cr))
+  // st-1's build gives none of them: what the oracle drops is dropped, what it keeps kept.
+  let c = sx_build(x, SX_SUB, sx_given(m, SX_SUB, Some(["st-1"])), Some(["st-1"]))
+  debug_assert(wc_n(c, "cands") == 0 && wc_n(c, "batch:rows") >= 2, "the rows of no plain day read: " + wc_said(c))
+  // A station no statement can name: every station's rows of the days read, none dropped.
+  let c2 = sx_build(x, SX_SUB, sx_given(m, SX_SUB, Some(["st-2"])), Some(["bad\u{0}st"]))
+  debug_assert(wc_n(c2, "cands") == 0, "walked the full scope: " + wc_said(c2))
+  // A row whose day is an object with toString fails a build of any station as with none.
+  let bad = sx_given(m, SX_SUB, Some(["st-2"]))
+  bad.push(("odd\u{0}obj", "usage", "{\"day\":{\"toString\":1},\"station\":\"st-9\"}"))
+  let _ = sx_build(x, SX_SUB, bad, Some(["st-2"]))
+  let (failed, cf) = sx_try(x, SX_SUB, sx_given(m, SX_SUB, Some(["st-3"])), Some(["st-3"]))
+  debug_assert(failed is Err(_) && wc_n(cf, "cands") == 0, "the row it cannot read fails the walk: " + wc_said(cf))
+  // A body no JSON (put by another connection, so the cache is read anew): it fails the build as with none.
+  let _ = sx_build(x, SX_SUB, wc_cat(sx_given(m, SX_SUB, Some(["st-2"])), [("odd\u{0}obj", "usage", "{\"day\":\"2026-12-17\",\"station\":\"st-9\"}")]), Some(["st-2"]))
+  let _ = sx_build(x, SX_FULL, wc_cat(sx_given(m, SX_FULL, None), [("odd\u{0}obj", "usage", "{\"day\":\"2026-12-17\",\"station\":\"st-9\"}")]), None)
+  let kx = bytes_hex_lower(("odd\u{0}obj").to_bytes())
+  for p in [x.path, x.twin_path] { wc_ext(p, "UPDATE stats_index SET json = '{\"day\":\"2026-12-17\",' WHERE key = CAST(x'" + kx + "' AS TEXT)") }
+  let (f2, _) = sx_try(x, SX_SUB, sx_given(m, SX_SUB, Some(["st-1"])), Some(["st-1"]))
+  debug_assert(f2 is Err(_), "a body no JSON fails it")
+  // The age of each kind as kept.
+  debug_assert(stats_row_age_if_valid("{\"day\":\"2026-12-17\",\"station\":\"st-1\"}") == Some(("2026-12-17", "st-1")), "a plain row")
+  debug_assert(stats_row_age_if_valid("{\"day\":\"2026-12-17\"}") == Some(("2026-12-17", "")), "no station")
+  for body in ["{\"day\":[\"2026-12-17\"]}", "{\"day\":\"2026-12-17\",\"station\":5}", "{\"station\":\"st-1\"}", "{\"day\":\"2026-12-17\"", "null", "5", "{\"day\":\"2026-10-01\",\"station\":\"st-1\",\"day\":\"2026-12-17\"}"] {
+    if body.contains("\"day\":\"2026-10-01\"") {
+      // (kept only where both readers read the same day)
+      let j = match base_codec::json_parse(body) { Ok(v) => v; Err(e) => panic(e) }
+      match stats_row_age_if_valid(body) { Some((d, _)) => debug_assert(d == stats_age_day_key("2026-12-17") && field(j, "day") == "2026-12-17", "a duplicate day read alike"); None => () }
+    } else {
+      debug_assert(stats_row_age_if_valid(body) is None, "never passed over: " + body)
+    }
+  }
+  wc_done(x)
+}
+
+test "comma-stats-superset: a row changed in place, moved to another station or tombstoned keeps the walk true (T3)" (w : World) {
+  station_sys::set_world(w)
+  let x = sx_new("sx-wrote", IndexDbWriteCache::new())
+  let m = sx_model(4, 4)
+  sx_seed(x, m, [])
+  let _ = sx_build(x, SX_FULL, sx_given(m, SX_FULL, None), None)
+  // A row of st-1 from before the 2 days moved into them, given by a build of st-2: the next build of st-1 tombstones it.
+  let mut moved : Option[SxRow] = None
+  for r in m { if moved is None && r.st == "st-1" && r.day >= SX_FULL && r.day < SX_SUB { moved = Some(r) } }
+  let r1 = match moved { Some(r) => r; None => panic("a row") }
+  r1.day = "2026-12-17"
+  let _ = sx_build(x, SX_SUB, wc_cat(sx_given(m, SX_SUB, Some(["st-2"])), [sx_row(r1)]), Some(["st-2"]))
+  r1.alive = false
+  let c = sx_build(x, SX_SUB, sx_given(m, SX_SUB, Some(["st-1"])), Some(["st-1"]))
+  debug_assert(wc_n(c, "batch:rows") == 1, "the moved row read and dropped: " + wc_said(c))
+  // A row of st-3 in the 2 days given as st-0's: a build of st-0 tombstones it, one of st-3 not.
+  let mut other : Option[SxRow] = None
+  for r in m { if other is None && r.alive && r.st == "st-3" && r.day >= SX_SUB { other = Some(r) } }
+  let r2 = match other { Some(r) => r; None => panic("a row") }
+  let body = "{\"day\":\"2026-12-17\",\"station\":\"st-0\",\"moved\":1}"
+  let _ = sx_build(x, SX_SUB, wc_cat(sx_given(m, SX_SUB, Some(["st-2"])), [(sx_key(r2.st, r2.i), "usage", body)]), Some(["st-2"]))
+  r2.alive = false
+  let c3 = sx_build(x, SX_SUB, sx_given(m, SX_SUB, Some(["st-3"])), Some(["st-3"]))
+  debug_assert(wc_n(c3, "batch:rows") == 0, "no longer st-3's: " + wc_said(c3))
+  let c0 = sx_build(x, SX_SUB, sx_given(m, SX_SUB, Some(["st-0"])), Some(["st-0"]))
+  debug_assert(wc_n(c0, "batch:rows") == 1, "st-0's now, dropped: " + wc_said(c0))
+  // Tombstones of every station leave the scope's columns one for one.
+  for st in ["st-0", "st-1", "st-2", "st-3"] { sx_drop_one(m, st, SX_SUB, 0); sx_drop_one(m, st, SX_SUB, 3) }
+  let _ = sx_build(x, SX_SUB, sx_given(m, SX_SUB, Some(["st-0", "st-1", "st-2", "st-3"])), Some(["st-0", "st-1", "st-2", "st-3"]))
+  let s = x.cache.stats.scopes[sx_full_key()]
+  let ages = match s.row_ages { Some(a) => a; None => panic("ages kept") }
+  debug_assert(s.order.length() == s.rowids.length() && s.order.length() == ages.length(), "one for one")
+  for i in 0..<s.order.length() {
+    debug_assert(s.place(s.order[i]) == i, "each key's place")
+    if i > 0 { debug_assert(s.rowids[i - 1] < s.rowids[i], "rowid order") }
+  }
+  // Every station's build after all of it: the same as the oracle's.
+  for st in ["st-0", "st-1", "st-2", "st-3"] { let _ = sx_build(x, SX_SUB, sx_given(m, SX_SUB, Some([st])), Some([st])) }
+  let _ = sx_build(x, SX_FULL, sx_given(m, SX_FULL, None), None)
+  wc_done(x)
+}
+
+fn sx_plan(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> String {
+  let parts : Array[String] = []
+  match db.each_row("EXPLAIN QUERY PLAN " + sql, params, fn(cur : sql_db::RowCursor) -> Unit { parts.push(cur.str(3)) }) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  parts.join(" / ")
+}
+
+test "comma-stats-superset: the rows' ages are joined by rowid, and a build walks only the rows of its days and those written since (T4)" (w : World) {
+  station_sys::set_world(w)
+  let x = sx_new("sx-ages", IndexDbWriteCache::new())
+  let m = sx_model(4, 4)
+  sx_seed(x, m, sx_tasks(300, 5, Map::new()))
+  let _ = sx_build(x, SX_FULL, sx_given(m, SX_FULL, None), None)
+  // Each of the three statements, before and after ANALYZE: the age looked up by its rowid, no index scanned through.
+  for round in 0..<2 {
+    let asks : Array[(String, Array[base_codec::Json])] = [
+      (STATS_ALL_ACTIVE_WITH_AGE, []),
+      (STATS_AGE_CANDIDATES_WITH_AGE, [base_codec::json_str(SX_FULL)]),
+      (STATS_AGE_CANDIDATES_SCOPED_WITH_AGE, [base_codec::json_str(SX_SUB), base_codec::json_str("[\"st-1\"]")]),
+    ]
+    for a in asks {
+      let plan = sx_plan(x.db, a.0, a.1)
+      debug_assert(plan.contains("SEARCH a USING INTEGER PRIMARY KEY (rowid=?) LEFT-JOIN") && !plan.contains("ANY("), "plan " + round.to_string() + ": " + plan)
+    }
+    match x.db.exec("ANALYZE") { Ok(_) => (); Err(e) => panic(e.message) }
+    match x.twin.exec("ANALYZE") { Ok(_) => (); Err(e) => panic(e.message) }
+  }
+  // (ANALYZE was this connection's own write: read anew, every row of a plain day with its age)
+  let c0 = sx_build(x, SX_FULL, sx_given(m, SX_FULL, None), None)
+  debug_assert(wc_n(c0, "cands") == 1, "read anew: " + wc_said(c0))
+  let s = x.cache.stats.scopes[sx_full_key()]
+  let ra = match s.row_ages { Some(v) => v; None => panic("ages kept") }
+  for i in 0..<ra.length() { debug_assert(ra[i].day != NO_NAME, "a usage row's age: " + i.to_string()) }
+  // Builds of a few stations, rows changed and tombstoned between: the places walked are every row of the days, of no
+  // age or written since, in order.
+  for k in 0..<6 {
+    let sc = [["st-0"], ["st-1", "st-2"], ["st-3"]][k % 3]
+    let mut n = 0
+    for r in m { if n < 2 && r.alive && r.day >= SX_FULL && r.day < SX_SUB { r.day = "2026-12-17"; r.v = k + 1; n = n + 1 } }
+    if k == 3 { sx_drop_one(m, "st-3", SX_SUB, 0) }
+    let _ = sx_build(x, SX_SUB, sx_given(m, SX_SUB, None), Some(sc))
+    let sk = x.cache.stats.scopes[sx_full_key()]
+    let ages = match sk.row_ages { Some(v) => v; None => panic("ages kept") }
+    let dk = stats_age_day_key(SX_SUB)
+    let places = match sk.places_from(x.cache.stats.names, dk) { Some(p) => p; None => panic("places") }
+    let want : Array[Int] = []
+    for i in 0..<ages.length() { if ages[i].day == NO_NAME || x.cache.stats.names.names[ages[i].day] >= dk { want.push(i) } }
+    let got : Map[Int, Bool] = Map::new()
+    for j in 0..<places.length() {
+      got.set(places[j], true)
+      if j > 0 { debug_assert(places[j - 1] < places[j], "ascending") }
+    }
+    for i in want { debug_assert(got.contains(i), "a row of the days walked: " + i.to_string()) }
+    debug_assert(places.length() < ages.length(), "rows of other days not walked")
+  }
+  wc_done(x)
+}
+
+test "comma-stats-superset: an unread station's rows go unread in a build of every station (T5)" (w : World) {
+  station_sys::set_world(w)
+  let x = sx_new("sx-unread", IndexDbWriteCache::new())
+  let m = sx_model(4, 4)
+  let tasks = sx_tasks(400, 0, Map::new())
+  sx_seed(x, m, tasks)
+  let unread = ["st-3"]
+  let _ = sx_build(x, SX_FULL, wc_cat(sx_given(m, SX_FULL, None), tasks), None, unread=unread)
+  // Three rows of st-3 and two of st-1 not given: st-1's read and dropped, st-3's kept unread.
+  for _ in 0..<3 { sx_drop_one(m, "st-3", SX_FULL, 0) }
+  for _ in 0..<2 { sx_drop_one(m, "st-1", SX_FULL, 0) }
+  let given = wc_cat(sx_given(m, SX_FULL, None), tasks)
+  let c1 = sx_build(x, SX_FULL, given, None, unread=unread)
+  debug_assert(wc_n(c1, "batch") == 1 && wc_n(c1, "batch:rows") == 2 && wc_n(c1, "cands") == 0, "only st-1's read: " + wc_said(c1))
+  // Read anew after another connection's write: the same.
+  let k7 = bytes_hex_lower(("stillfail\u{0}task\u{0}7").to_bytes())
+  for p in [x.path, x.twin_path] { wc_ext(p, "UPDATE stats_index SET json = '{\"station\":\"st-7\",\"task\":\"x\"}' WHERE key = CAST(x'" + k7 + "' AS TEXT)") }
+  for _ in 0..<1 { sx_drop_one(m, "st-1", SX_FULL, 0) }
+  let c2 = sx_build(x, SX_FULL, wc_cat(sx_given(m, SX_FULL, None), tasks), None, unread=unread)
+  debug_assert(wc_n(c2, "cands") == 1 && wc_n(c2, "batch:rows") == 1, "read anew, st-1's alone: " + wc_said(c2))
+  wc_done(x)
+}
+
+test "comma-stats-superset: the builder keeps eight index databases, the ninth closing the one used longest ago (T6)" (w : World) {
+  station_sys::set_world(w)
+  let root = age_test_tmp("sx-conns")
+  let data = root + "/data"
+  let _ = station_sys::mkdir_p(data)
+  let conns = BuilderConns::new()
+  let touch = fn(i : Int) -> Bool {
+    let mut cached = false
+    let _ = comma_with_index_cached(Some(conns), data, "ws" + i.to_string(), 500, fn(_db : sql_db::Db, c : Option[IndexDbWriteCache]) -> Result[Int, String] { cached = c is Some(_); Ok(0) })
+    cached
+  }
+  // (each file made by its first open is used for that build alone)
+  for i in 0..<8 { let _ = touch(i) }
+  let o0 = conns.opened
+  for i in 0..<8 { debug_assert(touch(i), "kept with its cache: " + i.to_string()) }
+  debug_assert(conns.opened == o0 + 8 && conns.index.length() == 8, "eight opened and kept")
+  let r0 = conns.reused
+  for _round in 0..<2 { for i in 0..<8 { let _ = touch(i) } }
+  debug_assert(conns.reused == r0 + 16 && conns.opened == o0 + 8, "all eight taken again in turn")
+  let _ = touch(8)
+  let _ = touch(8)
+  debug_assert(conns.index.length() == 8 && !conns.index.contains(comma_index_path(data, "ws0")) && conns.index.contains(comma_index_path(data, "ws1")), "the ninth let the one used longest ago go")
+  conns.close()
+  age_test_rm(root)
+}

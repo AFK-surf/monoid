@@ -21,7 +21,7 @@ import "utf16"
 // nodes made, let go, laid out, words measured (Tester::tree_frames, a device's FrameDone counts) and why the frame was
 // built (Tester::built_why), then the most of them, the peak, as a row of the gate would be written
 // (`"<event>": (made, let_go, laid, measured),`). Its frames are a host's, `period` apart (Tester::set_frame_period):
-// each test walks them at 60 and at 120 a second itself, whatever MBUI_TEST_FPS says. Motion as a phone has it (not
+// each test walks them at 60 and at 120 a second itself, whatever INVAR_TEST_FPS says. Motion as a phone has it (not
 // reduced, as the sweep's are) unless said; how what moves goes is not judged here (it counts work, as the sweep does).
 // A place of the bar switched to and Home switched back to are held (2026-11-12, as places came to be kept): the first
 // visit of a place made as nodes makes it, Home come back to makes nothing and lays out only the stack's few (6), what
@@ -65,7 +65,7 @@ fn home_again_open(tag : String, period : Double, reduced? : Bool, checks? : Boo
       }
     }
   }
-  let t = ui::Tester::new(fn(x) { sfapp::view(x, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=sfapptest::test_window_corner(platform), corners_held=false, words_over_held=false, env=collections::arr_concat([("MBUI_LOCALE", "zh")], (if reduced { [("MBUI_REDUCE_MOTION", "1")] } else { [] })), loc="src/sfapp_realsize/home_again_test.mbt:56:11-66:4@stillfail")
+  let t = ui::Tester::new(fn(x) { sfapp::view(x, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=sfapptest::test_window_corner(platform), corners_held=false, words_over_held=true, env=collections::arr_concat([("STILLFAIL_LOCALE", "zh")], (if reduced { [("INVAR_REDUCE_MOTION", "1")] } else { [] })), loc="src/sfapp_realsize/home_again_test.mbt:56:11-66:4@stillfail")
   t.motion_unjudged(true)
   if !checks {
     t.check_looks(false)
@@ -73,7 +73,7 @@ fn home_again_open(tag : String, period : Double, reduced? : Bool, checks? : Boo
   t.run_for(sfapptest::squeeze_opening)
   t.frame()
   let (m, l, ms) = real_size_most()
-  halt::println(("home-again \{tag} opening's most frame: made \{m} laid \{l} measured \{ms}").to_string())
+  ui::log(("home-again \{tag} opening's most frame: made \{m} laid \{l} measured \{ms}").to_string())
   ui::on_message_said(home_again_channel, fn(_, _) {
     if home_again_due.length() > 0 {
       (collections::arr_remove(home_again_due, 0))()
@@ -119,14 +119,14 @@ fn home_again_measure(t : ui::Tester, name : String, act : () -> Unit, span? : D
   for i, f in frames {
     let (_, x, _) = f
     if x.made + x.let_go + x.laid + x.measured > 0 || f.2 != "" {
-      halt::println(("  \{name} +\{f.0.to_int()}ms made \{x.made} let_go \{x.let_go} laid \{x.laid} measured \{x.measured} why \{f.2}").to_string())
+      ui::log(("  \{name} +\{f.0.to_int()}ms made \{x.made} let_go \{x.let_go} laid \{x.laid} measured \{x.measured} why \{f.2}").to_string())
     }
     if peak < 0 || x.made + x.laid > frames[peak].1.made + frames[peak].1.laid {
       peak = i
     }
   }
   if peak < 0 {
-    halt::println(("PEAK \{name}: no frame drawn").to_string())
+    ui::log(("PEAK \{name}: no frame drawn").to_string())
     return
   }
   let (at, p, why) = frames[peak]
@@ -137,8 +137,8 @@ fn home_again_measure(t : ui::Tester, name : String, act : () -> Unit, span? : D
       after += 1
     }
   }
-  halt::println(("PEAK \{name}: made \{p.made} let_go \{p.let_go} laid \{p.laid} measured \{p.measured} at +\{at.to_int()}ms, of \{frames.length()} frames; \{after} after it laid out anything; why \{why}; at rest \{t.at_rest()} \{t.rest_why()}").to_string())
-  halt::println(("  \"\{name}\": (\{p.made}, \{p.let_go}, \{p.laid}, \{p.measured}),").to_string())
+  ui::log(("PEAK \{name}: made \{p.made} let_go \{p.let_go} laid \{p.laid} measured \{p.measured} at +\{at.to_int()}ms, of \{frames.length()} frames; \{after} after it laid out anything; why \{why}; at rest \{t.at_rest()} \{t.rest_why()}").to_string())
+  ui::log(("  \"\{name}\": (\{p.made}, \{p.let_go}, \{p.laid}, \{p.measured}),").to_string())
 }
 
 ///|
@@ -171,6 +171,14 @@ fn home_again_bar(win? : (String, Double, Double, Int, String)) -> (Array[Double
 }
 
 ///|
+/// `peak`, and what an icon of the bar costs the first time it acts (sf's moving_icon_node: what draws its act, one node
+/// for each of its two pictures, laid out with what holds it): once an icon, nothing again after, nothing where motion
+/// is reduced.
+fn home_again_first_act(peak : (Int, Int, Int)) -> (Int, Int, Int) {
+  (peak.0 + 2, peak.1, peak.2 + 15)
+}
+
+///|
 /// The rates the frames are walked at: a phone's 60 and 120 a second.
 // moved to 00_init_order_test.pion: home_again_periods
 
@@ -190,7 +198,7 @@ test "home again: a place of the bar tapped from Home at rest, and Home tapped a
         let (xs, y) = home_again_bar()
         let i = if place == "profiles" { 1 } else { 2 }
         home_again_measure(t, "\{tag} home→\{place}", fn() { t.tap(xs[i], y) })
-        halt::println(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked \{place})").to_string())
+        ui::log(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked \{place})").to_string())
         // (three-tier list replaces inline 多选 + 账号|概览 segment with 概览/批量管理 collection card -> made=546, laid=419;
         // PR-B4 fill_chip_node + quota_chips_node flattening lowers profiles further -> made=522, laid=395;
         // compact grouped Profiles & Connects rows fit more visible rows with equal-width fill_chip_node(small=true)
@@ -200,12 +208,16 @@ test "home again: a place of the bar tapped from Home at rest, and Home tapped a
         // splitting non-window credits/detail onto Line 3 drops empty inline pick boxes (-5 laid, +1 made for sub-foot anchor: 508→509 made, 358→353 laid))
         // a row's own state as a tag after its station's name: 509→515 made, 353 laid)
         // (the place come in made in a node of its own that puts it by as another comes to rest over it, sfapp covered_parked: +2 made, +1 laid)
-        if !(home_again_peak.v == (if place == "profiles" { (517, 0, 354) } else { (479, 0, 331) })) { panic("assert_eq failed at home_again_test.mbt:196: \{tag} home→\{place}") }
+        // (no station line on workspace rows, as the sidebar has none: shorter rows bring more of them in: 517→572 made,
+        // 354→407 laid)
+        // (its groups' plain headings taken again as its rows are, each in the list's slot of its kind: 572→570 made)
+        let acts = fn(peak : (Int, Int, Int)) { if variant.1 { peak } else { home_again_first_act(peak) } }
+        if !(home_again_peak.v == acts(if place == "profiles" { (570, 0, 407) } else { (479, 0, 331) })) { panic("assert_eq failed at home_again_test.mbt:196: \{tag} home→\{place}: \{home_again_peak.v.0} \{home_again_peak.v.1} \{home_again_peak.v.2}") }
         t.run_for(sfapptest::kept_switch_over_ms)
         home_again_measure(t, "\{tag} \{place}→home", fn() { t.tap(xs[0], y) })
-        halt::println(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked chats)").to_string())
+        ui::log(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked chats)").to_string())
         // (Home taken back: nothing made; the place put by, 额度 as 连接)
-        if !(home_again_peak.v == (0, 1, 6)) { panic("assert_eq failed at home_again_test.mbt:201: \{tag} \{place}→home") }
+        if !(home_again_peak.v == acts((0, 1, 6))) { panic("assert_eq failed at home_again_test.mbt:201: \{tag} \{place}→home") }
       }
     }
   }
@@ -218,16 +230,16 @@ test "home again: another workspace switched to from Home at rest, and back" {
     let (t, _, src) = home_again_open(tag, rate.1)
     let ws = fn() { signals::untracked(fn() { collections::opt_map(sfbase::workspace_in_view(src).0, fn(w) { w.id }) }) }
     let names = signals::untracked(fn() { collections::arr_map(sfbase::workspace_in_view(src).1, fn(w) { w.id }) })
-    halt::println(("home-again \{tag}: workspaces \{names.join(", ")}, in view \{match (ws()) { Some(v) => repr_some(utf16::debug_quote(v)), None => "None" }}").to_string())
+    ui::log(("home-again \{tag}: workspaces \{names.join(", ")}, in view \{match (ws()) { Some(v) => repr_some(utf16::debug_quote(v)), None => "None" }}").to_string())
     home_again_measure(t, "\{tag} ws1→ws2", fn() {
       collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfpages::switch_workspace(src, "ws2") })
     })
-    halt::println(("home-again \{tag}: in view \{match (ws()) { Some(v) => repr_some(utf16::debug_quote(v)), None => "None" }}").to_string())
+    ui::log(("home-again \{tag}: in view \{match (ws()) { Some(v) => repr_some(utf16::debug_quote(v)), None => "None" }}").to_string())
     t.run_for(sfapptest::kept_switch_over_ms)
     home_again_measure(t, "\{tag} ws2→ws1", fn() {
       collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfpages::switch_workspace(src, "ws1") })
     })
-    halt::println(("home-again \{tag}: in view \{match (ws()) { Some(v) => repr_some(utf16::debug_quote(v)), None => "None" }}").to_string())
+    ui::log(("home-again \{tag}: in view \{match (ws()) { Some(v) => repr_some(utf16::debug_quote(v)), None => "None" }}").to_string())
   }
 }
 
@@ -320,7 +332,7 @@ test "home again: a chat not first taken to the top by a message, as a chats del
     let (t, c, _) = home_again_open(tag, rate.1)
     let at = home_again_way(c, "chats", "ws1")
     let today = fn() { collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.0 == "今天" }), fn(w) { w.2.to_int() }) }
-    halt::println(("home-again \{tag}: 今天 drawn at \{repr_array(collections::arr_map(today(), fn(x) { (x).to_string() }))}").to_string())
+    ui::log(("home-again \{tag}: 今天 drawn at \{repr_array(collections::arr_map(today(), fn(x) { (x).to_string() }))}").to_string())
     // (today's eighth row to its top, the list at its top: the pinned day's 13 rows over both)
     home_again_measure(t, "\{tag} chats delta, today's 8th to its top (out of view)", fn() {
       home_again_post(t, c, at, home_again_moved("ws1/st3", "k-studio-1", ("ws1/st1", "k-maple-0")))
@@ -331,7 +343,7 @@ test "home again: a chat not first taken to the top by a message, as a chats del
     t.run_for(sfapptest::kept_glide_long_ms)
     t.drag(180.0, 600.0, 180.0, 300.0, steps=40)
     t.run_for(sfapptest::kept_glide_long_ms)
-    halt::println(("home-again \{tag}: 今天 drawn at \{repr_array(collections::arr_map(today(), fn(x) { (x).to_string() }))}").to_string())
+    ui::log(("home-again \{tag}: 今天 drawn at \{repr_array(collections::arr_map(today(), fn(x) { (x).to_string() }))}").to_string())
     home_again_measure(t, "\{tag} chats delta, today's 8th to its top (in view)", fn() {
       home_again_post(t, c, at, home_again_moved("ws1/st2", "k-willow-1", ("ws1/st3", "k-studio-1")))
     })
@@ -350,7 +362,7 @@ test "home again: Home come back to in a taller phone's window, and from a page 
       let (xs, y) = home_again_bar(win=tall)
       let i = if place == "profiles" { 1 } else if place == "connects" { 2 } else { 3 }
       home_again_measure(t, "\{tag} home→\{place}", fn() { t.tap(xs[i], y) })
-      halt::println(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked \{place})").to_string())
+      ui::log(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked \{place})").to_string())
       // (three-tier list replaces inline 多选 + 账号|概览 segment with 概览/批量管理 collection card -> made=686, laid=527;
       // PR-B4 fill_chip_node + quota_chips_node flattening lowers tall profiles further -> made=654, laid=495;
       // compact grouped Profiles & Connects rows fit more visible rows in tall viewport:
@@ -360,8 +372,10 @@ test "home again: Home come back to in a taller phone's window, and from a page 
       // tall home→connects (440→648 +47.3% made, 308→448 +45.5% laid))
       // (each place come in made in a node of its own that puts it by as another comes to rest over it, sfapp
       // covered_parked: +2 made, +1 laid; 用量, laid within its own frame too, +2)
+      // (no station line on workspace rows, as the sidebar has none: shorter rows bring more of them in, 746→762 made,
+      // 505→540 laid; its groups' plain headings taken again as its rows are: 762→760 made)
       let first = if place == "profiles" {
-        (746, 0, 505)
+        (760, 0, 540)
       } else if place == "connects" {
         // (-2 made/-1 laid: a page's room under its last block its list's end_room, no block of it;
         // compact grouped Connects rows with inline session counts & metadata slots: 440→648 +47.3% made, 308→448 +45.5% laid)
@@ -377,14 +391,15 @@ test "home again: Home come back to in a taller phone's window, and from a page 
         // the workload card into the tall phone (412×915) initial viewport ahead of rates;
         // +1 made/+0 laid (508→509): conditional show anchor for the auto-to-owner switch in usage_ranks_node;
         // +3 made/+2 laid (509→512, 423→425): Export CSV icon button in usage actions bar + conditional costSplit show anchor;
-        // tall phone home→usage drops to (393, 0, 309) once real-size usage view carries costSplit pills above the fold)
-        (395, 0, 311)
+        // tall phone home→usage drops to (393, 0, 309) once real-size usage view carries costSplit pills above the fold;
+        // invar 10e4bf33 lowers laid by 3: (395, 0, 311) -> (395, 0, 308))
+        (395, 0, 308)
       }
-      if !(home_again_peak.v == first) { panic("assert_eq failed at home_again_test.mbt:388: \{tag} home→\{place}") }
+      if !(home_again_peak.v == home_again_first_act(first)) { panic("assert_eq failed at home_again_test.mbt:388: \{tag} home→\{place}: \{home_again_peak.v.0} \{home_again_peak.v.1} \{home_again_peak.v.2}") }
       t.run_for(sfapptest::kept_switch_over_ms)
       home_again_measure(t, "\{tag} \{place}→home", fn() { t.tap(xs[0], y) })
-      halt::println(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked chats)").to_string())
-      if !(home_again_peak.v == (0, 1, 6)) { panic("assert_eq failed at home_again_test.mbt:392: \{tag} \{place}→home") }
+      ui::log(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked chats)").to_string())
+      if !(home_again_peak.v == home_again_first_act((0, 1, 6))) { panic("assert_eq failed at home_again_test.mbt:392: \{tag} \{place}→home") }
     }
     // (the phone's window: Home put back at the stack's root by the shell itself, no finger on the bar)
     for place in ["connects", "usage"] {
@@ -394,12 +409,12 @@ test "home again: Home come back to in a taller phone's window, and from a page 
       t.run_for(sfapptest::kept_switch_over_ms)
       let (xs, y) = home_again_bar()
       home_again_measure(t, "\{tag} home→\{place}", fn() { t.tap(xs[if place == "connects" { 2 } else { 3 }], y) })
-      halt::println(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked \{place})").to_string())
+      ui::log(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked \{place})").to_string())
       t.run_for(sfapptest::kept_switch_over_ms)
       home_again_measure(t, "\{tag} \{place}→home, no tap", fn() {
         collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfapp::go_place(t.time(), "chats", [], -1) })
       })
-      halt::println(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked chats)").to_string())
+      ui::log(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked chats)").to_string())
       if !(home_again_peak.v == (0, 1, 6)) { panic("assert_eq failed at home_again_test.mbt:408: \{tag} \{place}→home, no tap") }
     }
   }
@@ -417,7 +432,7 @@ test "home again: the bar's place already shown tapped again (no switch), on Hom
   home_again_measure(t, "\{tag} home→connects", fn() { t.tap(xs[2], y) })
   t.run_for(sfapptest::kept_switch_over_ms)
   home_again_measure(t, "\{tag} connects tapped on connects", fn() { t.tap(xs[2], y) })
-  halt::println(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked connects)").to_string())
+  ui::log(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked connects)").to_string())
   // (no finger, but from a side as the bar's tap goes: app.switch_way -1, the page coming in sliding as well as fading)
   t.run_for(sfapptest::kept_switch_over_ms)
   home_again_measure(t, "\{tag} connects→home, no tap, from a side", fn() {
@@ -425,7 +440,7 @@ test "home again: the bar's place already shown tapped again (no switch), on Hom
       sfapp::go_place(t.time(), "chats", [["chats", "profiles", "connects", "usage"]], 0)
     })
   })
-  halt::println(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked chats)").to_string())
+  ui::log(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked chats)").to_string())
   // (no finger, the press's asking ahead said first as a finger down on the tab says it (bar.mbt's Pressed), then the
   // switch: which of the two lays out the page that goes)
   t.run_for(sfapptest::kept_switch_over_ms)
@@ -458,6 +473,7 @@ test "home again: the bar's place already shown tapped again (no switch), on Hom
     t.run_for(sfapptest::tap_held_ms)
     t.release(xs[0], y)
   })
-  if !(home_again_peak.v == (0, 1, 6)) { panic("assert_eq failed at home_again_test.mbt:466: connects→home, down then up") }
-  halt::println(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked chats)").to_string())
+  // (Home chosen by a finger for the first time here: its icon's first act)
+  if !(home_again_peak.v == home_again_first_act((0, 1, 6))) { panic("assert_eq failed at home_again_test.mbt:466: connects→home, down then up") }
+  ui::log(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked chats)").to_string())
 }

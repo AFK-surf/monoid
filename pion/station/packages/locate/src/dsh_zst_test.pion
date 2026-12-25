@@ -1,0 +1,49 @@
+test "dsh_version and dsh_pick discover packed .jsonl.zst transcripts by logical .jsonl path" {
+  match dsh_version("session.v4.jsonl") {
+    Some((v, is_zst)) => expect_loc(v == 4.0 && !is_zst, "plain v4")
+    None => panic("expected plain v4")
+  }
+  match dsh_version("session.v4.jsonl.zst") {
+    Some((v, is_zst)) => expect_loc(v == 4.0 && is_zst, "packed v4")
+    None => panic("expected packed v4")
+  }
+  for bad in [
+    "session.vx.jsonl",
+    "session.vx.jsonl.zst",
+    "session.v.jsonl",
+    "session.v.jsonl.zst",
+    "session.v4.jsonl.zst.tmp",
+    "session.v4.jsonl.archive-lock",
+    "session.v4.jsonl.restoring",
+    "session.v4.evil.jsonl",
+    "session.lock",
+  ] {
+    expect_loc(dsh_version(bad).is_none(), "must reject " + bad)
+  }
+
+  // Packed transcript alone resolves to its logical `.jsonl` path so restore_transcript finds `.zst`.
+  expect_loc(
+    dsh_pick(["session.lock", "session.v4.jsonl.archive-lock", "session.v4.jsonl.zst"]) == Some("session.v4.jsonl"),
+    "packed v4 alone",
+  )
+  // Higher packed version wins over lower plain version.
+  expect_loc(
+    dsh_pick(["session.v3.jsonl", "session.v4.jsonl.zst"]) == Some("session.v4.jsonl"),
+    "packed v4 over plain v3",
+  )
+  // Multi-digit numeric ordering works across plain and packed entries.
+  expect_loc(
+    dsh_pick(["session.v9.jsonl", "session.v10.jsonl.zst"]) == Some("session.v10.jsonl"),
+    "packed v10 over plain v9",
+  )
+  // Plain entry wins ties against packed entry of the same numeric version.
+  expect_loc(
+    dsh_pick(["session.v10.jsonl.zst", "session.v010.jsonl"]) == Some("session.v010.jsonl"),
+    "plain wins same-version tie",
+  )
+  // Only non-transcript files returns None.
+  expect_loc(
+    dsh_pick(["session.lock", "session.v4.jsonl.archive-lock", "session.v4.jsonl.zst.tmp"]).is_none(),
+    "no valid dsh transcript",
+  )
+}

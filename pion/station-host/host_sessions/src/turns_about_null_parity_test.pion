@@ -1,0 +1,195 @@
+import "station_sys"
+// Parity tests for a turn's about when all_done or waiting leave it out: Node's chat_post records none
+// (`station/src/sessions/conversations.ts`: about is what was said, else for need_human the pending card; the actor's
+// `setAbout(null)` writes all three columns NULL), never the message the post itself made.
+
+import "base_codec"
+import "host_connects"
+import "host_http"
+import "host_runtime"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+
+fn tan_about_null(db : sql_db::Db, turn : String) -> Bool {
+  match db.first("SELECT about_thread, about_n, about_ts FROM turns WHERE id=?1", [base_codec::json_str(turn)]) {
+    Ok(Some(r)) =>
+    sql_db::row_val(r, "about_thread") is base_codec::Json::Null &&
+    sql_db::row_val(r, "about_n") is base_codec::Json::Null &&
+    sql_db::row_val(r, "about_ts") is base_codec::Json::Null
+    _ => panic("missing turn " + turn)
+  }
+}
+
+fn tan_about_is(db : sql_db::Db, turn : String, tid : Int64, n : Int64, ts : String) -> Bool {
+  match db.first("SELECT about_thread, about_n, about_ts FROM turns WHERE id=?1", [base_codec::json_str(turn)]) {
+    Ok(Some(r)) => int_column(r, "about_thread") == tid && int_column(r, "about_n") == n && text_column(r, "about_ts") == ts
+    _ => panic("missing turn " + turn)
+  }
+}
+
+test "parity(turns-about-null): internal chat_post and chat_state all_done or waiting without about leave about NULL" (w : World) {
+  station_sys::set_world(w)
+  // (post, kind)
+  let cases : Array[(Bool, String)] = [(true, "all_done"), (true, "waiting"), (false, "all_done"), (false, "waiting")]
+  for c in cases {
+    let (is_post, kind) = c
+    let (db, owner, tid, to) = sab_setup()
+    // A state given before (pointing at the person's message) is replaced, not kept.
+    debug_assert(db.run("UPDATE turns SET about_thread=?1, about_n=1, about_ts='10.000001' WHERE id='turn-1'", [sql_db::int64_to_json(tid)]).is_ok(), "stale about")
+    let fs : Array[(String, base_codec::Json)] = [("kind", base_codec::json_str(kind))]
+    if kind == "all_done" {
+      fs.push(("done", base_codec::json_str("Finished the requested work")))
+    } else {
+      fs.push(("for", base_codec::json_str("The requested work")))
+      fs.push(("seconds", base_codec::json_int(60)))
+    }
+    if is_post {
+      fs.push(("to", base_codec::json_str(to)))
+      fs.push(("text", base_codec::json_str("Here is the update")))
+    }
+    let res = base_codec::json_stringify(post_state_at(db, owner, "s1", base_codec::json_obj(fs), is_post, 20L))
+    debug_assert(!res.contains("\"isError\":true"), kind + " recorded: " + res)
+    if is_post {
+      let posted = match db.first("SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND author='s1'", [sql_db::int64_to_json(tid)]) {
+        Ok(Some(r)) => int_column(r, "c")
+        _ => 0L
+      }
+      debug_assert(posted == 1L, "the post was kept")
+    }
+    debug_assert(tan_about_null(db, "turn-1"), kind + " (post " + is_post.to_string() + ") leaves about NULL")
+    db.close()
+  }
+
+  // An about given still points at it, with or without a post.
+  for is_post in [true, false] {
+    let (db, owner, tid, to) = sab_setup()
+    let fs : Array[(String, base_codec::Json)] = [
+      ("kind", base_codec::json_str("all_done")),
+      ("done", base_codec::json_str("Finished")),
+      ("about", base_codec::json_str("10.000001")),
+    ]
+    if is_post {
+      fs.push(("to", base_codec::json_str(to)))
+      fs.push(("text", base_codec::json_str("Done here")))
+    }
+    let res = base_codec::json_stringify(post_state_at(db, owner, "s1", base_codec::json_obj(fs), is_post, 20L))
+    debug_assert(!res.contains("\"isError\":true"), "all_done with about recorded: " + res)
+    debug_assert(tan_about_is(db, "turn-1", tid, 1L, "10.000001"), "all_done with about points at it")
+    db.close()
+  }
+}
+
+test "parity(turns-about-null): connect chat_post all_done or waiting without about leave about NULL" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/turns-about-null-" + clock_monotonic_us().to_string()
+  let _ = (station_jobs::sys_fs().mkdir_p)(dir)
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let key = "worker-about-null"
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,ws) VALUES('" + key + "','slack:A','" + key + "','claude','cc','/w','tok',1,1000,1000,'ws1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(1,'slack:A','C777','1700.1','AboutNull',1000,'" + key + "');" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'" + key + "','slack:A',1000);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','1700.1','person','lin@example.com','go',1001);" +
+      "INSERT INTO turns(id,session_key,thread,kind,started_at,about_thread,about_n,about_ts) VALUES('turn-a', '" + key + "', 1, 'input', 1000, 1, 1, '1700.1');",
+    ).is_ok(),
+    "seed thread",
+  )
+  let req_box = wt_test_owner(dir).box
+  let dummy_ch : Channel[host_http::Reply] = Channel::new(1)
+  let empty_files : Array[String] = []
+  let make_job = fn(turn_id : String, kind : String, state : String, about : Option[String], card : Option[String]) -> ConnectPostJob {
+    ConnectPostJob::{
+      stop: host_runtime::CancelToken::new(),
+      plane: None,
+      stands: None,
+      drive_state: None,
+      data: dir,
+      box: req_box,
+      comma_bridge: host_connects::CommaBridge::new(),
+      group_bridge: host_connects::GroupBridge::new(),
+      session: key,
+      connect_id: "slack:A",
+      want_ws: "ws1",
+      home_ws: "ws1",
+      is_slack: true,
+      is_comma: false,
+      is_group: false,
+      is_weixin: false,
+      is_telegram: false,
+      is_plugin: false,
+      to: "C777/1700.1",
+      channel: "C777",
+      reply_ts_opt: Some("1700.1"),
+      existing_tid: 1L,
+      text: "An update",
+      kind: kind,
+      state: state,
+      why: "the reason",
+      about: about,
+      explicit_reply_to: None,
+      edit_ts_opt: None,
+      card_raw: card,
+      slack_card_raw: None,
+      files: empty_files.to_imm(),
+      identity: "{}",
+      session_workspace: "/w",
+      turn_id: turn_id,
+      held_id: "",
+      is_progress: false,
+      can_fold_opening: false,
+      args_str: "{\"kind\":\"" + kind + "\"}",
+      signin: None,
+      rid: "1",
+      done: host_http::Pending::waiting(dummy_ch),
+    }
+  }
+  let commit = fn(job : ConnectPostJob, posted_ts : String, now : Int64) -> ConnectPostCommitted {
+    let pre = match connect_post_check_about_off_actor(job) { Ok(b) => b; Err(e) => panic("pre-send check: " + e) }
+    match db.tx(fn(t : sql_db::Db) -> Result[ConnectPostCommitted, sql_db::SqlError] {
+      connect_post_commit_in_tx(t, job, base_codec::json_obj([]), posted_ts, None, now, require_pending_card=pre)
+    }) {
+      Ok(c) => c
+      Err(e) => panic("commit: " + e.message)
+    }
+  }
+  let next_turn = fn(prev : String, next : String, at : Int64) -> Unit {
+    debug_assert(
+      db.run("UPDATE turns SET ended_at=?1, outcome='completed' WHERE id=?2", [base_codec::json_int64(at), base_codec::json_str(prev)]).is_ok() &&
+      db.run("INSERT INTO turns(id,session_key,thread,kind,started_at,about_thread,about_n,about_ts) VALUES(?1,?2,1,'input',?3,1,1,'1700.1')", [base_codec::json_str(next), base_codec::json_str(key), base_codec::json_int64(at)]).is_ok(),
+      "next turn " + next,
+    )
+  }
+
+  // all_done with no about: none, not the post (n=2) nor what was there before.
+  let c1 = commit(make_job("turn-a", "all_done", "all_done", None, None), "1700.2", 1002L)
+  debug_assert(c1.state_recorded, "all_done recorded: " + c1.text)
+  debug_assert(tan_about_null(db, "turn-a"), "connect all_done without about leaves about NULL")
+
+  // waiting with no about: none.
+  next_turn("turn-a", "turn-w", 1003L)
+  let c2 = commit(make_job("turn-w", "waiting", "waiting", None, None), "1700.3", 1004L)
+  debug_assert(c2.state_recorded, "waiting recorded: " + c2.text)
+  debug_assert(tan_about_null(db, "turn-w"), "connect waiting without about leaves about NULL")
+
+  // all_done with an about: that message.
+  next_turn("turn-w", "turn-x", 1005L)
+  let c3 = commit(make_job("turn-x", "all_done", "all_done", Some("1700.1"), None), "1700.4", 1006L)
+  debug_assert(c3.state_recorded, "all_done with about recorded: " + c3.text)
+  debug_assert(tan_about_is(db, "turn-x", 1L, 1L, "1700.1"), "connect all_done with about points at it")
+
+  // need_human carrying a card: the post's own card (n=5).
+  next_turn("turn-x", "turn-h", 1007L)
+  // (the thread's card posts made, as the station's builder makes them in the background)
+  let prep_stop = host_runtime::CancelToken::new()
+  debug_assert(prepare_card_posts_off_actor(dir, 1L, prep_stop, prep_stop).is_ok(), "card posts made")
+  let card = "{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"}]}"
+  let c4 = commit(make_job("turn-h", "need_human", "need_help", None, Some(card)), "1700.5", 1008L)
+  debug_assert(c4.state_recorded, "need_human with card recorded: " + c4.text)
+  debug_assert(tan_about_is(db, "turn-h", 1L, 5L, "1700.5"), "connect need_human with a card points at its card")
+
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

@@ -1,0 +1,1505 @@
+// Adversarial tests for `readops_chats` `SearchCorpusCache` (`search_chats_cache.pion`):
+// 100% byte-for-byte JSON oracle parity against `set_search_chats_cache_off(true)` across
+// keystroke search, Unicode/multi-word queries, ws/project/archived/model/createdBy matrix,
+// single-thread `run_thread_entry` (incl. edits), ignored `turns`/`opened_chats` writes,
+// single-session `run_opened_view_session`, `threads.project`/`threads.home` rebuilds,
+// 15 s external-writer `PRAGMA data_version` detection, and bounds/ring-overflow/old-schema fallback.
+import "base_codec"
+import "builders_search"
+import "jscase"
+import "readops_chats"
+import "readops_core"
+import "sessions_actors"
+import "sessions_core"
+import "sql_db"
+import "sqlite_ffi"
+import "station_store"
+import "station_sys"
+
+let SCC_NOW : Int64 = 8000000L
+
+fn scc_ok(r : Result[Int, sql_db::SqlError], what : String) -> Unit {
+  match r {
+    Ok(_) => ()
+    Err(e) => panic(what + ": " + e.message)
+  }
+}
+
+fn scc_db(w : World, tag : String) -> (String, sql_db::Db) {
+  readops_chats::clear_search_chats_cache()
+  readops_chats::set_search_chats_cache_off(false)
+  let dir = lw_temp_dir(w, tag)
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) {
+    Ok(d) => d
+    Err(e) => panic("create " + tag + ": " + e.message)
+  }
+  debug_assert(station_store::init_schema(db).is_ok(), "schema")
+  let tx_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,title,model,created_by,archived_at) VALUES\n" +
+      "('s-1','chat','s-1','claude','cc','/w','tok-1',100,100,'ws-a','Alpha Planner İSTANBUL','claude-opus-5','lin@example.com',NULL),\n" +
+      "('s-2','chat','s-2','codex','cx','/w','tok-2',100,100,'ws-a','Beta Builder ΟΔΥΣΣΕΥΣ','gpt-6-sol','sam@example.com',NULL),\n" +
+      "('s-3','chat','s-3','claude','cc','/w','tok-3',100,100,'ws-b','Gamma Archived','claude-sonnet','lin@example.com',500),\n" +
+      "('s-4','chat','s-4','claude','cc','/w','tok-4',100,100,NULL,'Delta Fallback',NULL,'kai@example.com',NULL)",
+      [],
+    )?
+    // 101: active, ws-a, project 'deploy-p', two members (tie on joined_at, ordered by rowid)
+    let _ = t.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,auto_title,created_by,created_at,home,hidden_at,project) VALUES\n" +
+      "(101,'chat','CHAT','t-101','Deploy Pipeline','auto deploy','lin@example.com',1000,'s-1',NULL,'deploy-p'),\n" +
+      "(102,'chat','CHAT','t-102',NULL,NULL,'sam@example.com',1001,'s-2',NULL,''),\n" +
+      "(103,'chat','CHAT','t-103','Archived Home','auto arch','lin@example.com',1002,'s-3',NULL,'deploy-p'),\n" +
+      "(104,'chat','CHAT','t-104','Hidden Chat',NULL,'kai@example.com',1003,'s-1',2000,'ops'),\n" +
+      "(105,'chat','CHAT','t-105','Orphan HomeNull',NULL,'lin@example.com',1004,NULL,NULL,NULL),\n" +
+      "(106,'chat','CHAT','t-106','Member Scope',NULL,'sam@example.com',1005,NULL,NULL,'ops')",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES\n" +
+      "(101,'s-2','chat',10),(101,'s-1','chat',10),\n" +
+      "(102,'s-2','chat',20),\n" +
+      "(103,'s-3','chat',30),\n" +
+      "(104,'s-1','chat',40),\n" +
+      "(106,'s-4','chat',50),(106,'s-3','chat',10)",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES\n" +
+      "(101,1,'message','101.1','person','lin@example.com','deploy alpha step',1100),\n" +
+      "(101,2,'message','101.2','agent','s-1','deploy finished cleanly',1200),\n" +
+      "(102,1,'message','102.1','person','sam@example.com','untitled first deploy words',1300),\n" +
+      "(103,1,'message','103.1','person','lin@example.com','deploy in archived chat',1400),\n" +
+      "(104,1,'message','104.1','person','kai@example.com','deploy hidden secret',1500),\n" +
+      "(105,1,'message','105.1','person','lin@example.com','orphan deploy note',1600),\n" +
+      "(106,1,'message','106.1','person','sam@example.com','cross ws deploy',1700)",
+      [],
+    )?
+    Ok(())
+  })
+  debug_assert(tx_res.is_ok(), "seed")
+  (path, db)
+}
+
+fn scc_args(extra : Array[(String, base_codec::Json)]) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("ws", base_codec::json_null()),
+    ("home", base_codec::json_str("ws-home")),
+    ("limit", base_codec::json_int(20)),
+    ("offset", base_codec::json_int(0)),
+    ("query", base_codec::json_str("")),
+  ]
+  for kv in extra {
+    base_codec::json_obj_set(fields, kv.0, kv.1)
+  }
+  base_codec::json_obj(fields)
+}
+
+/// Runs `search_chat_list_at` with cache enabled (observing SQL scans) and compares byte-for-byte
+/// against `set_search_chats_cache_off(true)` oracle. Returns `(full_scans, refresh_scans, page_reads)`.
+fn scc_oracle_check(db : sql_db::Db, args : base_codec::Json, now_ms : Int64, label : String) -> (Int, Int, Int) {
+  readops_chats::set_search_chats_cache_off(true)
+  let want = match readops_chats::search_chat_list_at(db, args, now_ms) {
+    Ok(v) => sql_db::stringify_json(v)
+    Err(e) => panic(label + " oracle err: " + readops_core::read_error_message(e))
+  }
+  readops_chats::set_search_chats_cache_off(false)
+  let mut full_scans = 0
+  let mut refresh_scans = 0
+  let mut page_reads = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") {
+      full_scans += 1
+    } else if sql.contains("JOIN threads t ON t.id = CAST(j.value AS INTEGER)") && sql.contains("LEFT JOIN thread_state") {
+      refresh_scans += 1
+    } else if sql.contains("JOIN threads t ON t.id = CAST(j.value AS INTEGER)") && sql.contains("json_group_array") {
+      page_reads += 1
+    }
+  }))
+  let got = match readops_chats::search_chat_list_at(db, args, now_ms) {
+    Ok(v) => sql_db::stringify_json(v)
+    Err(e) => {
+      db.set_query_observer(None)
+      panic(label + " cached err: " + readops_core::read_error_message(e))
+    }
+  }
+  db.set_query_observer(None)
+  debug_assert(got == want, label + " mismatch:\ngot:  " + got + "\nwant: " + want)
+  (full_scans, refresh_scans, page_reads)
+}
+
+test "search_chats_cache: keystrokes, Unicode, cross-field multi-word, and full filter matrix match oracle with 0 repeat scans" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scc_db(w, "scc-matrix")
+  let (_, fills0, hits0) = readops_chats::search_chats_cache_counts()
+  // Cold fill on first keystroke "d".
+  let (f1, r1, p1) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("d"))]), SCC_NOW, "cold d")
+  debug_assert(f1 == 1 && r1 == 0 && p1 == 1, "cold d: f=" + f1.to_string() + " r=" + r1.to_string() + " p=" + p1.to_string())
+  // Subsequent keystrokes + Unicode (Turkish İ, Greek final Σ) + cross-field multi-word + all filters: 0 full scans!
+  let queries : Array[(String, Array[(String, base_codec::Json)])] = [
+    ("de", [("query", base_codec::json_str("de"))]),
+    ("dep", [("query", base_codec::json_str("dep"))]),
+    ("deploy", [("query", base_codec::json_str("deploy"))]),
+    ("istanbul", [("query", base_codec::json_str(jscase::lower("İSTANBUL")))]),
+    ("greek-sigma", [("query", base_codec::json_str(jscase::lower("ΟΔΥΣΣΕΥΣ")))]),
+    ("cross-field", [("query", base_codec::json_str("pipeline auto"))]),
+    ("cross-title-said", [("query", base_codec::json_str("istanbul deploy"))]),
+    ("cross-said-sess", [("query", base_codec::json_str("cleanly s-2"))]),
+    ("ws-a", [("query", base_codec::json_str("deploy")), ("ws", base_codec::json_str("ws-a"))]),
+    ("ws-b", [("query", base_codec::json_str("deploy")), ("ws", base_codec::json_str("ws-b"))]),
+    ("ws-home", [("query", base_codec::json_str("deploy")), ("ws", base_codec::json_str("ws-home"))]),
+    ("proj-named", [("query", base_codec::json_str("deploy")), ("project", base_codec::json_str("deploy-p"))]),
+    ("proj-empty", [("query", base_codec::json_str("deploy")), ("project", base_codec::json_str(""))]),
+    ("arch-false", [("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(false))]),
+    ("arch-true", [("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(true))]),
+    ("model-only", [("model", base_codec::json_str("OPUS"))]),
+    ("creator-only", [("createdBy", base_codec::json_str("SAM@"))]),
+    ("combo-all", [
+      ("query", base_codec::json_str("deploy")),
+      ("ws", base_codec::json_str("ws-a")),
+      ("project", base_codec::json_str("deploy-p")),
+      ("archived", base_codec::json_bool(false)),
+      ("model", base_codec::json_str("opus")),
+      ("createdBy", base_codec::json_str("lin@")),
+      ("limit", base_codec::json_int(2)),
+      ("offset", base_codec::json_int(0)),
+    ]),
+  ]
+  for q in queries {
+    let (fs, rs, _) = scc_oracle_check(db, scc_args(q.1), SCC_NOW + 10L, q.0)
+    debug_assert(fs == 0 && rs == 0, q.0 + " should hit cache with 0 scans, got f=" + fs.to_string() + " r=" + rs.to_string())
+  }
+  let (_, fills1, hits1) = readops_chats::search_chats_cache_counts()
+  debug_assert(fills1 == fills0 + 1, "exactly 1 cold fill")
+  debug_assert(hits1 == hits0 + queries.length(), "every follow-up hit cache")
+  db.close()
+}
+
+test "search_chats_cache: run_thread_entry refreshes single thread (incl. edits) with 0 full scans" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scc_db(w, "scc-entry")
+  let (f0, _, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW, "warm")
+  debug_assert(f0 == 1, "initial fill")
+  // 1) New message on thread 101 via run_thread_entry: new token searchable at 0ms, old said token gone, 0 full scans!
+  scc_ok(
+    db.run_thread_entry(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(101,3,'message','101.3','agent','s-1','quantum zebra launch',2100)",
+      [],
+      101L,
+    ),
+    "insert entry",
+  )
+  let (f1, r1, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("quantum"))]), SCC_NOW + 1L, "new entry searchable")
+  debug_assert(f1 == 0 && r1 == 1, "single-thread refresh: f=" + f1.to_string() + " r=" + r1.to_string())
+  let (f2, r2, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("cleanly"))]), SCC_NOW + 2L, "old said gone")
+  debug_assert(f2 == 0 && r2 == 0, "pure hit after refresh")
+  // 2) First edit on a WORDS_DIRECT store via run_thread_entry: edit text immediately searchable!
+  scc_ok(
+    db.run_thread_entry(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,target) VALUES(101,4,'edit','101.4','agent','s-1','edited phoenix launch',2200,3)",
+      [],
+      101L,
+    ),
+    "insert edit",
+  )
+  let (f3, r3, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("phoenix"))]), SCC_NOW + 3L, "edit searchable")
+  debug_assert(f3 == 0 && r3 == 1, "edit single-thread refresh: f=" + f3.to_string() + " r=" + r3.to_string())
+  let (f4, r4, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("quantum"))]), SCC_NOW + 4L, "pre-edit text replaced")
+  debug_assert(f4 == 0 && r4 == 0, "pure hit after edit")
+  db.close()
+}
+
+test "search_chats_cache: turns and opened_chats writes do 0 refresh and 0 full scan; session update refreshes single session" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scc_db(w, "scc-sess")
+  let (f0, _, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW, "warm")
+  debug_assert(f0 == 1, "initial fill")
+  // Ignored OutflowTouch::Session (turns write) -> 0 refresh, 0 full scan.
+  scc_ok(
+    db.run_outflow_session(
+      "INSERT INTO turns(id,session_key,kind,started_at) VALUES('turn-1','s-1','turn',3000)",
+      [],
+      "s-1",
+    ),
+    "insert turn",
+  )
+  let (f1, r1, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW + 1L, "after turn")
+  debug_assert(f1 == 0 && r1 == 0, "turns write ignored: f=" + f1.to_string() + " r=" + r1.to_string())
+  // Ignored OpenedViewTouch::Link / Child (opened_chats write) -> 0 refresh, 0 full scan.
+  scc_ok(
+    db.run_opened_view_link(
+      "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('','s-2','','s-1','s-2','Beta','running',3100,NULL,1)",
+      [],
+      "s-1",
+      "s-2",
+      true,
+    ),
+    "insert opened_chats",
+  )
+  scc_ok(
+    db.run_opened_view_child(
+      "UPDATE opened_chats SET state = 'all_done' WHERE child = 's-2'",
+      [],
+      "s-2",
+      true,
+    ),
+    "update opened_chats",
+  )
+  let (f2, r2, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW + 2L, "after opened_chats")
+  debug_assert(f2 == 0 && r2 == 0, "opened_chats write ignored: f=" + f2.to_string() + " r=" + r2.to_string())
+  // Single-session refresh via run_opened_view_session (title rename): 0 full scan, 0ms visible!
+  scc_ok(
+    db.run_opened_view_session(
+      "UPDATE sessions SET title = 'Supernova Renamed' WHERE key = 's-1'",
+      [],
+      "s-1",
+      false,
+    ),
+    "update session title",
+  )
+  let (f3, r3, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("supernova"))]), SCC_NOW + 3L, "renamed session searchable")
+  debug_assert(f3 == 0 && r3 == 0, "session title refresh does 0 thread scan: f=" + f3.to_string() + " r=" + r3.to_string())
+  // Archive via run_opened_view_session: single-session refresh, 0 full scans, 0ms visible in archived filter!
+  scc_ok(
+    db.run_opened_view_session(
+      "UPDATE sessions SET archived_at = 4000 WHERE key = 's-1'",
+      [],
+      "s-1",
+      true,
+    ),
+    "update session archived_at",
+  )
+  let (f4, r4, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(true))]), SCC_NOW + 4L, "archived filter sees s-1")
+  debug_assert(f4 == 0 && r4 == 0, "session archived_at refresh does 0 thread scan: f=" + f4.to_string() + " r=" + r4.to_string())
+  // Updating threads.tags does not advance thread_project_write_gen or outflow_chats_write_gen -> 0 full scans, 0 refreshes!
+  scc_ok(db.run("UPDATE threads SET tags = '[\"x\"]' WHERE id = 101", []), "update threads.tags")
+  let (f5, r5, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("supernova")), ("archived", base_codec::json_bool(true))]), SCC_NOW + 5L, "follow-up after tags update hits cache")
+  debug_assert(f5 == 0 && r5 == 0, "threads.tags update does 0 scan: f=" + f5.to_string() + " r=" + r5.to_string())
+  db.close()
+}
+
+test "search_chats_cache: UPDATE threads project and home trigger immediate safe rebuild" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scc_db(w, "scc-proj-home")
+  let (f0, _, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("deploy")), ("project", base_codec::json_str("deploy-p"))]), SCC_NOW, "warm")
+  debug_assert(f0 == 1, "initial fill")
+  let args = scc_args([("query", base_codec::json_str("deploy")), ("project", base_codec::json_str("classified"))])
+  scc_ok(db.run_projects_live_thread("UPDATE threads SET project='classified' WHERE id=101", [], 101L), "classify")
+  let (named, refresh, _) = scc_oracle_check(db, args, SCC_NOW, "named classification")
+  debug_assert(named == 0 && refresh == 1, "only classified thread refreshed")
+  let (again, stale, _) = scc_oracle_check(db, args, SCC_NOW, "after classification")
+  debug_assert(again == 0 && stale == 0, "project cursor advanced")
+  let start = match db.thread_project_cache_gens() { Some((_, seq)) => seq; None => panic("project cursor") }
+  let rolled = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run_projects_live_thread("UPDATE threads SET project=NULL WHERE id=101", [], 101L)?
+    debug_assert(sql_db::thread_project_touched_since(start) == Some((start, [])), "uncommitted ID hidden")
+    Err(sql_db::SqlError::{ code: 1, message: "roll back" })
+  })
+  debug_assert(rolled.is_err() && !sql_db::thread_project_committing() && sql_db::thread_project_touched_since(start).is_none(), "rollback invalidates")
+  let _ = scc_oracle_check(db, args, SCC_NOW, "after rollback")
+  let seq = match db.thread_project_cache_gens() { Some((_, ring)) => ring; None => panic("after rollback cursor") }
+  let rows = db.all_projects_live_threads("UPDATE threads SET project='classified' WHERE id=102 RETURNING id", [])
+  debug_assert(rows.is_ok() && sql_db::thread_project_touched_since(seq) == Some((seq + 1, [102L])), "returned ID alone after rollback")
+  let saved = db.thread_project_cache_gens()
+  debug_assert(db.all("SELECT abs(-9223372036854775808)", []).is_err(), "read fails while stepping")
+  debug_assert(db.thread_project_cache_gens() == saved, "failed read keeps project cursor")
+  // UPDATE threads SET project -> proj_gen moves -> immediate rebuild.
+  scc_ok(db.run("UPDATE threads SET project = 'deploy-p' WHERE id = 102", []), "update project")
+  let (f1, _, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("deploy")), ("project", base_codec::json_str("deploy-p"))]), SCC_NOW + 1L, "after project update")
+  debug_assert(f1 == 1, "project update rebuilds corpus")
+  let cap = match db.thread_project_cache_gens() { Some((_, cursor)) => cursor; None => panic("before bulk") }
+  let bulk = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<65 {
+      let _ = t.run_projects_live_thread("UPDATE threads SET project='bulk' WHERE id=?1", [base_codec::json_int(101 + i)], (101 + i).to_int64())?
+    }
+    Ok(())
+  })
+  debug_assert(bulk.is_ok() && sql_db::thread_project_touched_since(cap).is_none(), "65 distinct named writes invalidate all")
+  let _ = scc_oracle_check(db, args, SCC_NOW, "bulk result")
+  // UPDATE threads SET home -> outflow_chats_write_gen moves (All) -> immediate rebuild.
+  scc_ok(db.run("UPDATE threads SET home = 's-3' WHERE id = 101", []), "update home")
+  let (f2, _, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("deploy")), ("ws", base_codec::json_str("ws-b"))]), SCC_NOW + 2L, "after home update")
+  debug_assert(f2 == 1, "home update rebuilds corpus")
+  db.close()
+}
+
+test "search_chats_cache: 15s window detects external-process writes via PRAGMA data_version" (w : World) {
+  station_sys::set_world(w)
+  let (path, db) = scc_db(w, "scc-ext")
+  let (f0, _, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW, "warm")
+  debug_assert(f0 == 1, "initial fill")
+  // Simulate an external process writing directly via sqlite_ffi (bypasses process-wide atomic gens).
+  let ext = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) {
+    Ok(d) => d
+    Err(_) => panic("open ext")
+  }
+  let raw_res = ext.exec("UPDATE threads SET title = 'External Comet' WHERE id = 101;")
+  debug_assert(raw_res.is_ok(), "external raw write")
+  ext.close()
+  // Past 15s recheck window -> PRAGMA data_version detects change and rebuilds!
+  let (dv0, _, _) = readops_chats::search_chats_cache_counts()
+  let (f1, _, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("comet"))]), SCC_NOW + 15001L, "after 15s recheck")
+  let (dv1, _, _) = readops_chats::search_chats_cache_counts()
+  debug_assert(f1 == 1 && dv1 > dv0, "data_version detected external write: f=" + f1.to_string())
+  db.close()
+}
+
+test "search_chats_cache: ring overflow, old schema, and over-16MiB corpus degrade safely to oracle" (w : World) {
+  station_sys::set_world(w)
+  // 1) Ring overflow (>256 single-thread writes) -> safe rebuild.
+  let (_, db1) = scc_db(w, "scc-ring")
+  let _ = scc_oracle_check(db1, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW, "ring warm")
+  scc_ok(db1.run_outflow_session("INSERT INTO turns(id,session_key,kind,started_at) VALUES('t','s-1','turn',1)", [], "s-1"), "turn")
+  scc_ok(db1.run_opened_view_link("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,led) VALUES('','s-2','','s-1','s-2','Child','running',1,1)", [], "s-1", "s-2", true), "child")
+  for i in 10..<311 {
+    scc_ok(db1.run_outflow_session("UPDATE turns SET ended_at=?1 WHERE id='t'", [base_codec::json_int(i)], "s-1"), "turn churn")
+    scc_ok(db1.run_opened_view_child("UPDATE opened_chats SET state=?1 WHERE child='s-2' AND child_station=''", [base_codec::json_str(i.to_string())], "s-2", true), "child churn")
+    scc_ok(
+      db1.run_thread_entry(
+        "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(101,?1,'message',?2,'agent','s-1',?3,?4)",
+        [base_codec::json_int(i), base_codec::json_str("101." + i.to_string()), base_codec::json_str("ringmsg " + i.to_string()), base_codec::json_int(3000 + i)],
+        101L,
+      ),
+      "ring write",
+    )
+  }
+  let (f_ring, _, _) = scc_oracle_check(db1, scc_args([("query", base_codec::json_str("ringmsg 310"))]), SCC_NOW + 1L, "after ring overflow")
+  debug_assert(f_ring == 0, "repeated thread refreshes incrementally")
+  for n in [100, 260, 2050] {
+    for i in 0..<n {
+      let id = i + 101
+      scc_ok(db1.run_outflow_thread("UPDATE threads SET title=?1 WHERE id=?2",
+        [base_codec::json_str("search " + id.to_string()), base_codec::json_int(id)], id.to_int64()), "named title")
+    }
+    let (fills, _, _) = scc_oracle_check(db1, scc_args([("query", base_codec::json_str("search"))]), SCC_NOW + 2L, "dirty thread count")
+    debug_assert(fills == (if n <= 256 { 0 } else { 1 }), n.to_string())
+  }
+  db1.close()
+
+  // 2) Old schema (missing threads.project) -> safe fallback to uncached wide scan.
+  let (_, db2) = scc_db(w, "scc-old")
+  debug_assert(db2.exec("ALTER TABLE threads RENAME COLUMN project TO old_project;").is_ok(), "rename project")
+  let _ = scc_oracle_check(db2, scc_args([("query", base_codec::json_str("deploy")), ("project", base_codec::json_str(""))]), SCC_NOW, "old schema fallback")
+  db2.close()
+
+  // 3) Over 16 MiB corpus -> skips caching without OOM and matches oracle.
+  let (_, db3) = scc_db(w, "scc-big")
+  let sb = StringBuilder::new()
+  for _ in 0..<2048 {
+    sb.write_string("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef") // 64 bytes -> 128 KiB
+  }
+  let chunk128k = sb.to_string()
+  let big_tx = db3.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<140 {
+      let tid = 500 + i
+      let _ = t.run(
+        "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(?1,'chat','CHAT',?2,'big',?1)",
+        [base_codec::json_int(tid), base_codec::json_str("big-" + i.to_string())],
+      )?
+      let _ = t.run(
+        "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message',?2,'agent','s-1',?3,?1)",
+        [base_codec::json_int(tid), base_codec::json_str("b-" + i.to_string()), base_codec::json_str(chunk128k + " needlebig")],
+      )?
+    }
+    Ok(())
+  })
+  debug_assert(big_tx.is_ok(), "seed big")
+  readops_chats::clear_search_chats_cache()
+  let _ = scc_oracle_check(db3, scc_args([("query", base_codec::json_str("needlebig")), ("limit", base_codec::json_int(5))]), SCC_NOW, "big corpus fallback")
+  debug_assert(readops_chats::search_chats_kept_files() == 0, "over-16MiB corpus not cached")
+  db3.close()
+}
+
+test "search_chats_cache: actor deliveries refresh one chat and turns refresh none" (w : World) {
+  station_sys::set_world(w)
+  let dir = ot_dir("actor-writes")
+  let db = ot_store(dir)
+  for ddl in [
+    "CREATE INDEX IF NOT EXISTS closed_cards_thread_at ON closed_cards (thread, at)",
+    "CREATE INDEX IF NOT EXISTS entries_people_since ON entries(thread,at) WHERE author_kind='person' AND kind='message'",
+    "CREATE INDEX IF NOT EXISTS entries_edits ON entries (thread, target, n) WHERE target IS NOT NULL",
+  ] {
+    if db.exec(ddl).is_err() { panic(ddl) }
+  }
+  ot_run(db, "INSERT INTO deliveries(thread,n,session) VALUES(7,1,'s7')")
+  let host = sessions_core::SessionHost::for_test(sessions_core::MemHostTransport::new())
+  let gen = sessions_actors::ActorsGen::new_with_store(host, sessions_core::HubGen::new(host, 0), "/", sessions_actors::ActorRunHandlers::stub(), Some(sessions_actors::StoreDb::from_db(db)))
+  let ids = aw_ids(AW_THREADS)
+  readops_chats::clear_answers_cache()
+  readops_chats::clear_search_chats_cache()
+  let _ = aw_agrees(db, ids, AW_NOW, "cold")
+  let _ = ot_agrees(db, dir, ot_whole(), "cold")
+  let args = scc_args([("query", base_codec::json_str("chat"))])
+  let _ = scc_oracle_check(db, args, SCC_NOW, "cold")
+  let fills = readops_chats::search_chats_cache_counts().1
+  let handed = base_codec::json_arr([base_codec::json_obj([("thread", base_codec::json_int(7)), ("n", base_codec::json_int(1))])])
+  for op in ["markDelivered", "markUndelivered"] {
+    match gen.local_store(op, [base_codec::json_str("s7"), handed]) {
+      Ok(Some(_)) => ()
+      Err(e) => panic(op + ": " + e.message)
+      _ => panic(op)
+    }
+    let taken = db.first("SELECT 1 FROM deliveries WHERE thread=7 AND delivered_at IS NOT NULL", [])
+    ot_check((taken is Ok(Some(_))) == (op == "markDelivered"), op)
+    let (full, refresh, _) = scc_oracle_check(db, args, SCC_NOW, op)
+    ot_check(full == 0 && refresh == 1, op + ": single search refresh")
+    ot_check(aw_filled(db, ids, AW_NOW) == "[7]" && aw_agrees(db, ids, AW_NOW, op) == 0, op + ": only chat 7 answers")
+    let (hits, misses, lists, _) = ot_agrees(db, dir, ot_whole(), op)
+    // The fixture also has three chats which are never kept.
+    ot_check(misses == 4 && hits == ot_listed() - 4 && lists == [4], op + ": only chat 7 beyond uncached chats")
+  }
+  let turn = base_codec::json_str("t7")
+  for op in ["setWaitFor", "setAbout", "setNeed"] {
+    let value = if op == "setAbout" {
+      base_codec::json_arr([base_codec::json_int(7), base_codec::json_int(1), base_codec::json_str("7.1")])
+    } else { base_codec::json_str("next") }
+    match gen.local_store(op, [turn, value]) {
+      Ok(Some(_)) => ()
+      Err(e) => panic(op + ": " + e.message)
+      _ => panic(op)
+    }
+    let (full, refresh, _) = scc_oracle_check(db, args, SCC_NOW, op)
+    ot_check(full == 0 && refresh == 0, op + ": no search refresh")
+  }
+  ot_check(readops_chats::search_chats_cache_counts().1 == fills, "no refill")
+  db.close()
+  ot_rm(dir)
+}
+
+test "search_chats_cache: classification, conversation restore and related chat writes stay incremental" (w : World) {
+  station_sys::set_world(w)
+  let (path, db) = scc_db(w, "scc-scoped")
+  mk_sess(db, "a:C1:42", "a", 1000L)
+  mk_sess(db, "b:C1:42", "b", 2000L)
+  ot_run(db, "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home,hidden_at,hidden_by) VALUES(107,'slack','C1','42',1,NULL,NULL,NULL),(108,'chat','CHAT','t-108',2,'a:C1:42',5000,'auto')")
+  ot_run(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(107,'a:C1:42','a',1),(107,'b:C1:42','b',2)")
+  ot_run(db, "UPDATE threads SET title='Deploy Home' WHERE id=108")
+  let query = ("query", base_codec::json_str("deploy"))
+  let args = scc_args([query, ("archived", base_codec::json_bool(false))])
+  let (cold_full, _, _) = scc_oracle_check(db, args, SCC_NOW, "cold")
+  ot_check(cold_full == 1, "cold search fills the corpus")
+  let fills = readops_chats::search_chats_cache_counts().1
+  let check = fn(q : base_codec::Json, label : String) -> Unit {
+    let (full, refresh, _) = scc_oracle_check(db, q, SCC_NOW, label)
+    ot_check(full == 0 && refresh == 1 && readops_chats::search_chats_cache_counts().1 == fills, label + ": full=" + full.to_string() + " refresh=" + refresh.to_string() + " fills delta=" + (readops_chats::search_chats_cache_counts().1 - fills).to_string())
+  }
+  let dir = path.slice(0, path.length() - "/stillfail.db".length())
+  let events = mk_test_member_events(dir, db)
+  let reply = classify_thread(db, events, dir, "ws-a", "101", "{\"project\":null,\"tags\":[\"new\"]}", 1L)
+  ot_check(reply.status == 200, reply.body)
+  check(scc_args([query, ("project", base_codec::json_str("deploy-p"))]), "project removed")
+  settle_tid(db, 107L, 6000L)
+  ot_check(db.first("SELECT 1 FROM threads WHERE id=108 AND hidden_at IS NULL", []) is Ok(Some(_)), "home shown")
+  check(args, "conversation visible")
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    restore_session_conversation_in_tx(t, "s-1", "ws-a", "ws-home", 7000L)
+  }) { Ok(_) => (); Err(e) => panic(e.message) }
+  check(args, "restore by home")
+  for sql in [
+    "UPDATE thread_state SET said_other_n=1, said_other_known=1 WHERE thread=101 AND said_n=2",
+    "INSERT INTO comma_router_connects(thread,connect,at) VALUES(101,'c',1) ON CONFLICT(thread,connect) DO UPDATE SET at=excluded.at",
+    "INSERT INTO comma_task_participants(thread,connect,email,at) VALUES(101,'c','lin@example.com',1) ON CONFLICT(thread,connect,email) DO UPDATE SET at=excluded.at",
+  ] {
+    scc_ok(db.run_outflow_thread_json(sql, [], base_codec::json_int(101)), sql)
+    check(args, sql)
+  }
+  scc_ok(db.run_thread_entry("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) VALUES(101,2,'',3)", [], 101L), "close")
+  check(args, "closed card")
+  db.close()
+  lw_rm(dir)
+}
+
+test "outflow touches: all_outflow_sessions reports the written keys or discards all on missing keys and rollback" (w : World) {
+  let dir = lw_temp_dir(w, "return-sessions")
+  let db = match sql_db::Db::create(dir + "/turns.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  ot_check(db.exec("CREATE TABLE turns(id TEXT PRIMARY KEY, session_key, need TEXT); INSERT INTO turns VALUES('a','s1',NULL),('b','s2',NULL)").is_ok(), "turns")
+  let write = fn(sql : String) -> Int {
+    match db.all_outflow_sessions(sql, []) { Ok(rows) => rows.length(); Err(e) => panic(sql + ": " + e.message) }
+  }
+  let generation = fn() -> (Int, Int) {
+    match db.outflow_chats_cache_gen() { Some(g) => g; None => panic("no generation") }
+  }
+  let seq = generation().1
+  ot_check(write("UPDATE turns SET need='one' WHERE id='a' RETURNING session_key") == 1, "one row")
+  ot_check(sql_db::outflow_chats_touched_since(seq) == Some((seq + 1, [], ["s1"])), "one session")
+  let before = generation()
+  ot_check(write("UPDATE turns SET need='none' WHERE id='missing' RETURNING session_key") == 0 && generation() == before, "no matches")
+  for sql in [
+    "UPDATE turns SET need='missing' WHERE id='a'",
+    "UPDATE turns SET need='wrong' WHERE id='a' RETURNING id",
+    "UPDATE turns SET session_key='moved' WHERE id='a' RETURNING session_key",
+    "UPDATE turns SET id='c' WHERE id='b' RETURNING session_key",
+    "UPDATE turns SET rowid=10 WHERE id='c' RETURNING session_key",
+  ] {
+    let start = generation().1
+    let _ = write(sql)
+    ot_check(sql_db::outflow_chats_touched_since(start).is_none(), sql)
+  }
+  for key in ["NULL", "123", "''", "char(0)"] {
+    ot_check(db.run("UPDATE turns SET session_key=" + key + " WHERE id='a'", []).is_ok(), "set invalid key")
+    let start = generation().1
+    let _ = write("UPDATE turns SET need='x' WHERE id='a' RETURNING session_key")
+    ot_check(sql_db::outflow_chats_touched_since(start).is_none(), "invalid key " + key)
+  }
+  let start = generation().1
+  let rolled = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.all_outflow_sessions("UPDATE turns SET need='rollback' WHERE id='c' RETURNING session_key", [])?
+    Err(sql_db::sql_error(1, "abort"))
+  })
+  ot_check(rolled.is_err() && sql_db::outflow_chats_touched_since(start).is_none(), "rollback")
+  db.close()
+  lw_rm(dir)
+}
+
+fn scc_probe(db : sql_db::Db, now : Int64) -> (Int, Int, Int) {
+  let args = scc_args([("query", base_codec::json_str("deploy"))])
+  readops_chats::set_search_chats_cache_off(true)
+  let want = match readops_chats::search_chat_list_at(db, args, now) {
+    Ok(v) => sql_db::stringify_json(v)
+    Err(_) => panic("oracle")
+  }
+  readops_chats::set_search_chats_cache_off(false)
+  let mut rows = 0
+  let mut counts = 0
+  let mut scans = 0
+  db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], n : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM threads t") && sql.contains("typeof(t.project)") && sql.contains("LEFT JOIN thread_state") {
+      scans += 1
+      rows += n
+    }
+    if sql == "SELECT COUNT(*) AS n FROM threads" { counts += 1 }
+  }))
+  let got = readops_chats::search_chat_list_at(db, args, now)
+  db.set_query_observer(None)
+  debug_assert(match got { Ok(v) => sql_db::stringify_json(v) == want; Err(_) => false }, "overflow matches uncached bytes")
+  (scans, rows, counts)
+}
+
+test "search_chats_cache: thread overflow stops stepping, counts after writes and recovers at the exact cap" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scc_db(w, "scc-many")
+  scc_ok(db.run("WITH RECURSIVE x(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM x WHERE i<17000) INSERT INTO threads(surface,channel,thread_ts,title,created_at) SELECT 'ember','CHAT','more-'||i,'ordinary',i FROM x", []), "seed")
+  debug_assert(scc_probe(db, SCC_NOW) == (1, 16385, 0), "stopped after the first excess row")
+  debug_assert(readops_chats::search_chats_kept_files() == 0, "no corpus")
+  debug_assert(scc_probe(db, SCC_NOW) == (0, 0, 0), "no repeat fill")
+  scc_ok(db.run_opened_view_session("UPDATE sessions SET title='renamed' WHERE key='s-1'", [], "s-1", false), "session")
+  debug_assert(scc_probe(db, SCC_NOW) == (0, 0, 0), "session writes do not change the thread cap")
+  scc_ok(db.run_outflow_thread("UPDATE threads SET title='changed' WHERE id=101", [], 101L), "thread")
+  debug_assert(scc_probe(db, SCC_NOW) == (0, 0, 1), "only count")
+  scc_ok(db.run("DELETE FROM threads WHERE id>16484", []), "shrink")
+  debug_assert(scc_probe(db, SCC_NOW) == (1, 16384, 1), "exactly at cap")
+  debug_assert(readops_chats::search_chats_kept_files() == 1, "cache recovered")
+  db.close()
+}
+
+test "search_chats_cache: byte overflow skips the tail, expires after shrink and drops a growing refresh" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scc_db(w, "scc-long")
+  let grow = "UPDATE threads SET title=hex(zeroblob(8388609)) WHERE id=101"
+  scc_ok(db.run(grow, []), "grow")
+  debug_assert(scc_probe(db, SCC_NOW) == (1, 1, 0), "no tail")
+  debug_assert(scc_probe(db, SCC_NOW) == (0, 0, 0), "no repeat fill")
+  scc_ok(db.run_outflow_thread("UPDATE threads SET title='small' WHERE id=101", [], 101L), "shrink")
+  debug_assert(scc_probe(db, SCC_NOW) == (1, 6, 0), "refill")
+  let hits = readops_chats::search_chats_cache_counts().2
+  scc_ok(db.run_outflow_thread(grow, [], 101L), "grow again")
+  let _ = scc_probe(db, SCC_NOW)
+  debug_assert(readops_chats::search_chats_kept_files() == 0 && scc_probe(db, SCC_NOW) == (0, 0, 0), "no old corpus")
+  debug_assert(readops_chats::search_chats_cache_counts().2 == hits, "overflow refresh and reuse are not hits")
+  db.close()
+}
+
+test "search_chats_cache: eight cold readers share one fill and return the oracle bytes" (w : World) {
+  station_sys::set_world(w)
+  let (path, db) = scc_db(w, "scc-race")
+  readops_chats::set_search_chats_cache_off(true)
+  let want = match readops_chats::search_chat_list_at(db, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW) {
+    Ok(v) => sql_db::stringify_json(v)
+    Err(_) => panic("oracle")
+  }
+  readops_chats::set_search_chats_cache_off(false)
+  let ready : Channel[Bool] = Channel::new(8)
+  let start : Channel[Bool] = Channel::new(8)
+  let finished : Channel[Bool] = Channel::new(8)
+  let scans = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    for _ in 0..<8 {
+      spawn(s, fn() -> Unit {
+        let reader = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+        reader.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+          if sql.contains("FROM threads t") && sql.contains("typeof(t.project)") && sql.contains("LEFT JOIN thread_state") {
+            let _ = scans.fetch_add(1)
+          }
+        }))
+        let _ = ready.send(true)
+        debug_assert(start.recv_timeout(10000L) == Ok(Some(true)), "start")
+        let result = readops_chats::search_chat_list_at(reader, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW)
+        let _ = finished.send(match result { Ok(v) => sql_db::stringify_json(v) == want; Err(_) => false })
+        reader.close()
+      })
+    }
+    for _ in 0..<8 { debug_assert(ready.recv_timeout(10000L) == Ok(Some(true)), "ready") }
+    for _ in 0..<8 { let _ = start.send(true) }
+    for _ in 0..<8 { debug_assert(finished.recv_timeout(10000L) == Ok(Some(true)), "reader completed") }
+  })
+  debug_assert(scans.load() == 1, "one SQL fill")
+  db.close()
+}
+
+test "search_chats_cache: sparse edits shorten oversized text before direct fill and refresh" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scc_db(w, "scc-sparse")
+  scc_ok(db.run("UPDATE entries SET text=hex(zeroblob(8388609)) WHERE thread=102 AND n=1", []), "large original")
+  scc_ok(db.run_thread_entry(
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,target) VALUES(102,2,'edit','102.2','person','lin@example.com','shortened message',2100,1)",
+    [], 102L,
+  ), "short edit")
+  let args = scc_args([("query", base_codec::json_str("shortened"))])
+  for i in 0..<2 {
+    if i == 1 {
+      scc_ok(db.run_outflow_thread("UPDATE threads SET title='changed' WHERE id=102", [], 102L), "refresh")
+    }
+    readops_chats::set_search_chats_cache_off(true)
+    let want = match readops_chats::search_chat_list_at(db, args, SCC_NOW) {
+      Ok(v) => sql_db::stringify_json(v)
+      Err(_) => panic("oracle")
+    }
+    readops_chats::set_search_chats_cache_off(false)
+    let mut direct = 0
+    let mut merged = 0
+    let mut overlay = 0
+    db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _n : Int, _steps : Int) -> Unit {
+      if sql.contains("LEFT JOIN thread_state") && sql.contains("typeof(t.project)") {
+        if sql.contains("FROM merged") { merged += 1 } else { direct += 1 }
+      }
+      if sql.contains("AS first_text") && sql.contains("entries_edits") { overlay += 1 }
+    }))
+    let got = readops_chats::search_chat_list_at(db, args, SCC_NOW)
+    db.set_query_observer(None)
+    debug_assert(direct == 1 && merged == 0 && overlay == 1, "direct with sparse edits")
+    debug_assert(readops_chats::search_chats_kept_files() == 1, "edited text fits")
+    debug_assert(match got { Ok(v) => sql_db::stringify_json(v) == want; Err(_) => false }, "edited bytes")
+  }
+  db.close()
+}
+
+test "search_chats_cache: checkpointed fill, refresh and overflow read text before timestamps" (w : World) {
+  station_sys::set_world(w)
+  let (path, db) = scc_db(w, "scc-checkpoint")
+  debug_assert(db.set_journal_wal().is_ok(), "WAL")
+  scc_ok(db.run("UPDATE entries SET text=hex(zeroblob(17000)) || ' checkpointword' WHERE thread=101 AND n=2", []), "overflow pages")
+  scc_ok(db.run_thread_entry(
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,target) VALUES(102,2,'edit','102.2','person','sam@example.com','checkpointword edited',2100,1)",
+    [], 102L,
+  ), "sparse edit")
+  // No message joins for 107. Its stamp ties 101 at 1200, but its said is 0.
+  scc_ok(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(107,'chat','CHAT','t-107','checkpointword',1200,'s-1')", []), "empty chat")
+  let args = scc_args([("query", base_codec::json_str("checkpointword"))])
+  // A PRAGMA through sql_db invalidates the touch rings. Checkpoint on a separate
+  // connection so the named thread write still drives an incremental refresh.
+  let writer = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) {
+    Ok(d) => d
+    Err(_) => panic("open checkpoint connection")
+  }
+  debug_assert(writer.exec("PRAGMA schema_version").is_ok(), "open WAL")
+  for phase in 0..<3 {
+    if phase == 1 {
+      scc_ok(db.run_outflow_thread("UPDATE threads SET title='changed' WHERE id=101", [], 101L), "refresh")
+    }
+    if phase == 2 {
+      scc_ok(db.run_outflow_thread("UPDATE threads SET title=hex(zeroblob(8388609)) WHERE id=104", [], 104L), "overflow cache")
+    }
+    let checkpoint = writer.wal_checkpoint(sqlite_ffi::CKPT_TRUNCATE)
+    debug_assert(checkpoint.rc == 0 && checkpoint.log_frames == 0 && checkpoint.checkpointed_frames == 0, "checkpoint")
+    let mut observed = false
+    db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _n : Int, _steps : Int) -> Unit {
+      if sql.contains("LEFT JOIN thread_state") && sql.contains("AS first_text") && sql.contains("COALESCE(e.at") {
+        let text_at = sql.index_of("e.text")
+        debug_assert(text_at >= 0 && text_at < sql.index_of("COALESCE(e.at"), "read text before at: " + sql)
+        let corpus = sql.contains("typeof(t.project)")
+        let refresh = sql.contains("JOIN threads t ON t.id = CAST(j.value AS INTEGER)")
+        if phase == (if !corpus { 2 } else if refresh { 1 } else { 0 }) { observed = true }
+      }
+    }))
+    let got = readops_chats::search_chat_list_at(db, args, SCC_NOW)
+    db.set_query_observer(None)
+    debug_assert(observed, "direct scan phase " + phase.to_string())
+    let threads = match got {
+      Ok(v) => prop(v, "threads")
+      Err(e) => panic(readops_core::read_error_message(e))
+    }
+    debug_assert(cl_extract_ids(threads) == [102L, 101L, 107L], "stamp and said order")
+    let rows = values(threads)
+    debug_assert(field(rows[0], "firstText") == "checkpointword edited", "edited first")
+    debug_assert(field(prop(rows[0], "lastMessage"), "text") == "checkpointword edited", "edited last")
+    debug_assert(field(rows[1], "firstText") == "deploy alpha step", "distinct first")
+    debug_assert(field(prop(rows[1], "lastMessage"), "text").ends_with(" checkpointword"), "large last")
+    debug_assert(prop(rows[2], "lastMessage") is base_codec::Json::Null, "no last message")
+  }
+  writer.close()
+  db.close()
+}
+
+test "sqlite_ffi: borrowed column text and blob handle boundary cases" (w : World) {
+  station_sys::set_world(w)
+  let db = match sqlite_ffi::Db::open(":memory:", sqlite_ffi::default_rw_flags()) {
+    Ok(d) => d
+    Err(e) => panic("open memory db: " + e.message)
+  }
+  let sql = "SELECT NULL, '', X'', CAST(X'610062' AS TEXT), X'00010002', 'café😀İSTANBULΟΔΥΣΣΕΥΣ', X'FF00FE'"
+  let stmt = match db.prepare(sql) {
+    Ok(s) => s
+    Err(e) => panic("prepare: " + e.message)
+  }
+  debug_assert(stmt.step() == sqlite_ffi::SQLITE_ROW, "row")
+  let len_buf = sqlite_ffi::alloc_len_buf()
+
+  // Multi-byte UTF-8 and repeated reads first so len_buf holds non-zero before NULL/empty checks.
+  let utf8_want = "café😀İSTANBULΟΔΥΣΣΕΥΣ"
+  let utf8_bytes = utf8_want.to_bytes()
+  for _ in 0..<3 {
+    debug_assert(stmt.column_text(5) == utf8_want, "utf8 text repeat")
+    debug_assert(stmt.column_text_with(5, len_buf) == utf8_want, "utf8 text_with repeat")
+    debug_assert(stmt.column_text_bytes(5) == utf8_bytes, "utf8 text_bytes repeat")
+    debug_assert(stmt.column_text_bytes_with(5, len_buf) == utf8_bytes, "utf8 text_bytes_with repeat")
+  }
+  let raw_blob = Bytes::new(3)
+  raw_blob[0] = 0xFF as Byte
+  raw_blob[1] = 0x00 as Byte
+  raw_blob[2] = 0xFE as Byte
+  for _ in 0..<3 {
+    debug_assert(stmt.column_blob(6) == raw_blob, "raw blob repeat")
+    debug_assert(stmt.column_blob_with(6, len_buf) == raw_blob, "raw blob_with repeat")
+  }
+
+  // SQL NULL
+  debug_assert(stmt.column_text(0) == "", "null text")
+  debug_assert(stmt.column_text_with(0, len_buf) == "", "null text_with")
+  debug_assert(stmt.column_text_bytes(0) == Bytes::new(0), "null text_bytes")
+  debug_assert(stmt.column_text_bytes_with(0, len_buf) == Bytes::new(0), "null text_bytes_with")
+  debug_assert(stmt.column_blob(0) == Bytes::new(0), "null blob")
+  debug_assert(stmt.column_blob_with(0, len_buf) == Bytes::new(0), "null blob_with")
+
+  // Empty string and empty blob
+  debug_assert(stmt.column_text(1) == "", "empty text")
+  debug_assert(stmt.column_text_with(1, len_buf) == "", "empty text_with")
+  debug_assert(stmt.column_text_bytes(1) == Bytes::new(0), "empty text_bytes")
+  debug_assert(stmt.column_text_bytes_with(1, len_buf) == Bytes::new(0), "empty text_bytes_with")
+  debug_assert(stmt.column_blob(2) == Bytes::new(0), "empty blob")
+  debug_assert(stmt.column_blob_with(2, len_buf) == Bytes::new(0), "empty blob_with")
+
+  // Embedded NUL in text and blob
+  let nul_text = Bytes::new(3)
+  nul_text[0] = 0x61 as Byte
+  nul_text[1] = 0x00 as Byte
+  nul_text[2] = 0x62 as Byte
+  debug_assert(stmt.column_text_bytes(3) == nul_text, "nul text_bytes")
+  debug_assert(stmt.column_text_bytes_with(3, len_buf) == nul_text, "nul text_bytes_with")
+  debug_assert(stmt.column_text(3) == nul_text.to_string(), "nul text")
+  debug_assert(stmt.column_text_with(3, len_buf) == nul_text.to_string(), "nul text_with")
+
+  let nul_blob = Bytes::new(4)
+  nul_blob[0] = 0x00 as Byte
+  nul_blob[1] = 0x01 as Byte
+  nul_blob[2] = 0x00 as Byte
+  nul_blob[3] = 0x02 as Byte
+  debug_assert(stmt.column_blob(4) == nul_blob, "nul blob")
+  debug_assert(stmt.column_blob_with(4, len_buf) == nul_blob, "nul blob_with")
+
+  // Finalized/stale handle returns empty without freeing invalid memory
+  let _ = stmt.finalize()
+  debug_assert(stmt.column_text(5) == "", "stale text")
+  debug_assert(stmt.column_text_with(5, len_buf) == "", "stale text_with")
+  debug_assert(stmt.column_text_bytes(5) == Bytes::new(0), "stale text_bytes")
+  debug_assert(stmt.column_text_bytes_with(5, len_buf) == Bytes::new(0), "stale text_bytes_with")
+  debug_assert(stmt.column_blob(6) == Bytes::new(0), "stale blob")
+  debug_assert(stmt.column_blob_with(6, len_buf) == Bytes::new(0), "stale blob_with")
+
+  sqlite_ffi::free_ptr(len_buf)
+  let _ = db.close()
+}
+
+test "search_chats_cache: uncached fallback matches cache across every field, cross-field spaces, Unicode folding and large text" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scc_db(w, "scc-fallback-parity")
+  let tx_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,title,model,created_by,archived_at) VALUES\n" +
+      "('s-uniqsess','chat','s-uniqsess','claude','cc','/w','tok-u',100,100,'ws-a','MemberStart UniqMemberTok','claude-opus-5','lin@example.com',NULL),\n" +
+      "('s-nulltitle','chat','s-nulltitle','claude','cc','/w','tok-n',100,100,'ws-a',NULL,'claude-opus-5','lin@example.com',NULL)",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,auto_title,created_by,created_at,home,hidden_at,project) VALUES\n" +
+      "(201,'chat','CHAT','t-201','Head UniqTitleEnd','UniqAutoStart UniqAutoEnd','lin@example.com',3000,'s-uniqsess',NULL,'p'),\n" +
+      "(202,'chat','CHAT','t-202','NullSeamEnd',NULL,'lin@example.com',3001,'s-nulltitle',NULL,'p'),\n" +
+      "(203,'chat','CHAT','t-203','UniTitleEnd İSTANBUL','ΟΔΥΣΣΕΥΣ AutoTail','lin@example.com',3002,'s-uniqsess',NULL,'p')",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES\n" +
+      "(201,'s-uniqsess','chat',10),\n" +
+      "(202,'s-nulltitle','chat',20),\n" +
+      "(203,'s-uniqsess','chat',30)",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES\n" +
+      "(201,1,'message','201.1','person','lin@example.com','UniqFirstStart UniqFirstEnd',3100),\n" +
+      "(201,2,'message','201.2','agent','s-uniqsess','UniqSaidStart UniqSaidEnd',3200),\n" +
+      "(202,1,'message','202.1','person','lin@example.com','NullSeamStart',3300),\n" +
+      "(203,1,'message','203.1','person','lin@example.com','ΟΔΥΣΣΕΥΣ First',3400),\n" +
+      "(203,2,'message','203.2','agent','s-uniqsess','İSTANBUL SaidEnd',3500)",
+      [],
+    )?
+    Ok(())
+  })
+  debug_assert(tx_res.is_ok(), "seed parity rows")
+  let queries : Array[(String, String)] = [
+    ("title", "uniqtitleend"),
+    ("auto_title", "uniqautostart"),
+    ("first_text", "uniqfirststart"),
+    ("first_text_hit", "uniqfirstend"),
+    ("member_title", "uniqmembertok"),
+    ("said", "uniqsaidstart"),
+    ("session", "s-uniqsess"),
+    ("seam_title_auto", "uniqtitleend uniqautostart"),
+    ("seam_auto_first", "uniqautoend uniqfirststart"),
+    ("seam_first_member", "uniqfirstend memberstart"),
+    ("seam_member_said", "uniqmembertok uniqsaidstart"),
+    ("seam_said_session", "uniqsaidend s-uniqsess"),
+    ("seam_null_gap", "nullseamend nullseamstart"),
+    ("seam_double_space_miss", "nullseamend  nullseamstart"),
+    ("unicode_istanbul", jscase::lower("İSTANBUL")),
+    ("unicode_sigma", jscase::lower("ΟΔΥΣΣΕΥΣ")),
+    ("unicode_cross_seam", jscase::lower("İSTANBUL ΟΔΥΣΣΕΥΣ")),
+    ("single_miss", "nosuchtokenanywhere"),
+    ("multi_miss", "uniqtitleend nope"),
+  ]
+  // Check both cached and uncached paths (also covers filtered uncached batch_texts branch).
+  for q in queries {
+    let _ = scc_oracle_check(db, scc_args([("query", base_codec::json_str(q.1))]), SCC_NOW, q.0)
+    let _ = scc_oracle_check(db, scc_args([("query", base_codec::json_str(q.1)), ("project", base_codec::json_str("p"))]), SCC_NOW, q.0 + "+proj")
+  }
+  // Large-text boundary: title exceeds SEARCH_CORPUS_MAX_BYTES so cached path falls back to uncached.
+  scc_ok(db.run_outflow_thread("UPDATE threads SET title=hex(zeroblob(8388609)) || ' largetailtok' WHERE id=201", [], 201L), "grow 201")
+  let large_queries : Array[(String, String)] = [
+    ("large_hit_tail", "largetailtok"),
+    ("large_cross_seam", "largetailtok uniqautostart"),
+  ]
+  for q in large_queries {
+    let _ = scc_oracle_check(db, scc_args([("query", base_codec::json_str(q.1))]), SCC_NOW, q.0)
+  }
+  db.close()
+}
+
+test "search_chats_cache: concurrent gen bump during cold fill avoids waiter fallback scans" (w : World) {
+  station_sys::set_world(w)
+  // Run both interleavings:
+  // mode 0 (Race 1): waiters capture gen 31 before writer bumps to 32 while leader fills 31.
+  // mode 1 (Race 2): writer bumps to 32 first, then waiters capture gen 32 behind leader filling 31.
+  for mode in 0..<2 {
+    let tag = if mode == 0 { "scc-bump-r1" } else { "scc-bump-r2" }
+    let next_title = if mode == 0 { "deploy-32-r1" } else { "deploy-32-r2" }
+    let (path, db) = scc_db(w, tag)
+    let writer = match sql_db::Db::attach(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+    let entered : Channel[Bool] = Channel::new(1)
+    let release : Channel[Bool] = Channel::new(1)
+    let scans = AtomicInt::new(0)
+    let leader_ok = AtomicInt::new(0)
+    let waiters_ok = AtomicInt::new(0)
+    let leader_title = "Deploy Pipeline"
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        let reader = match sql_db::Db::attach(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+        let paused = AtomicInt::new(0)
+        reader.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+          if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") {
+            let _ = scans.fetch_add(1)
+            if sql.contains("typeof(t.project)") && paused.fetch_add(1) == 0 {
+              let _ = entered.send(true)
+              debug_assert(release.recv_timeout(10000L) == Ok(Some(true)), "release leader")
+            }
+          }
+        }))
+        match readops_chats::search_chat_list_at(reader, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW) {
+          Ok(v) => {
+            let body = sql_db::stringify_json(v)
+            if body.contains(leader_title) && !body.contains(next_title) { let _ = leader_ok.fetch_add(1) }
+          }
+          Err(e) => panic(readops_core::read_error_message(e))
+        }
+        reader.close()
+      })
+      debug_assert(entered.recv_timeout(10000L) == Ok(Some(true)), "leader entered fill")
+      if mode == 1 {
+        scc_ok(writer.run("UPDATE threads SET title = ?1 WHERE id = 101", [base_codec::json_str(next_title)]), "bump before waiters")
+      }
+      for _ in 0..<5 {
+        spawn(s, fn() -> Unit {
+          let reader = match sql_db::Db::attach(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+          reader.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+            if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") {
+              let _ = scans.fetch_add(1)
+            }
+          }))
+          match readops_chats::search_chat_list_at(reader, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW) {
+            Ok(v) => {
+              let body = sql_db::stringify_json(v)
+              if body.contains(next_title) && !body.contains(leader_title) { let _ = waiters_ok.fetch_add(1) }
+            }
+            Err(e) => panic(readops_core::read_error_message(e))
+          }
+          reader.close()
+        })
+      }
+      let mut spins = 0
+      while readops_chats::search_chats_waiter_count() < 5 && spins < 2000 {
+        sleep_ms(w, 1)
+        spins += 1
+      }
+      debug_assert(readops_chats::search_chats_waiter_count() == 5, tag + " waiters parked: " + readops_chats::search_chats_waiter_count().to_string())
+      if mode == 0 {
+        scc_ok(writer.run("UPDATE threads SET title = ?1 WHERE id = 101", [base_codec::json_str(next_title)]), "bump while waiters parked")
+      }
+      let _ = release.send(true)
+    })
+    debug_assert(leader_ok.load() == 1, tag + " leader saw snapshot")
+    debug_assert(scans.load() == 2, tag + " expected 2 fills (no fallback storm), got " + scans.load().to_string())
+    debug_assert(waiters_ok.load() == 5, tag + " waiters saw bumped row: " + waiters_ok.load().to_string())
+    writer.close()
+    db.close()
+  }
+}
+
+test "search_chats_cache: non-shared sidecar and usage_counter DDLs keep shared generations unchanged" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scc_db(w, "scc-non-shared-ddl")
+  // Install usage_counter in the four-column pre-timed_v shape so ALTER TABLE executes the real DDL.
+  match db.exec("CREATE TABLE IF NOT EXISTS usage_counter (id INTEGER PRIMARY KEY CHECK(id=1),since INTEGER NOT NULL,files INTEGER NOT NULL,bytes INTEGER NOT NULL)") {
+    Ok(_) => ()
+    Err(e) => panic("usage_counter create: " + e.message)
+  }
+  let og0 = sql_db::outflow_chats_write_gen()
+  let vg0 = sql_db::opened_view_write_gen()
+  let pg0 = sql_db::thread_project_write_gen()
+  match builders_search::ensure_sidecar_epoch_installed(db) {
+    Ok(_) => ()
+    Err(e) => panic("ensure_sidecar_epoch_installed: " + e)
+  }
+  debug_assert(sql_db::outflow_chats_write_gen() == og0, "sidecar epoch kept outflow_gen")
+  debug_assert(sql_db::opened_view_write_gen() == vg0, "sidecar epoch kept opened_gen")
+  debug_assert(sql_db::thread_project_write_gen() == pg0, "sidecar epoch kept proj_gen")
+  match db.exec("ALTER TABLE usage_counter ADD COLUMN timed_v INTEGER NOT NULL DEFAULT 0;") {
+    Ok(_) => ()
+    Err(e) => panic("usage_counter alter: " + e.message)
+  }
+  debug_assert(sql_db::outflow_chats_write_gen() == og0, "usage_counter timed_v kept outflow_gen")
+  debug_assert(sql_db::opened_view_write_gen() == vg0, "usage_counter timed_v kept opened_gen")
+  debug_assert(sql_db::thread_project_write_gen() == pg0, "usage_counter timed_v kept proj_gen")
+  // Unknown or altered DDLs must still bump all shared generations (fail-open).
+  let shared = [
+    "CREATE TABLE IF NOT EXISTS search_sidecar_epoch_extra (id INTEGER PRIMARY KEY)",
+    "ALTER TABLE usage_counter ADD COLUMN other INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE threads ADD COLUMN extra_col INTEGER",
+    "CREATE TRIGGER IF NOT EXISTS bad_t AFTER DELETE ON entries BEGIN DELETE FROM threads; END",
+  ]
+  for sql in shared {
+    let og = sql_db::outflow_chats_write_gen()
+    let vg = sql_db::opened_view_write_gen()
+    let pg = sql_db::thread_project_write_gen()
+    match db.exec(sql) {
+      Ok(_) => ()
+      Err(e) => panic("shared ddl " + sql + ": " + e.message)
+    }
+    debug_assert(sql_db::outflow_chats_write_gen() > og, "outflow_gen bumped: " + sql)
+    debug_assert(sql_db::opened_view_write_gen() > vg, "opened_gen bumped: " + sql)
+    debug_assert(sql_db::thread_project_write_gen() > pg, "proj_gen bumped: " + sql)
+  }
+  db.close()
+}
+
+test "search_chats_cache: hub inbox tx and writes to the 9 excluded tables preserve single-thread incremental refresh" (w : World) {
+  station_sys::set_world(w)
+  let (path, db) = scc_db(w, "scc-hub-inbox")
+  let dir = path.slice(0, path.length() - "/stillfail.db".length())
+  match station_store::hub_inbox_ensure(db) { Ok(_) => (); Err(e) => panic("hub_inbox_ensure: " + e.message) }
+  match ensure_enroll_schema(db) { Ok(_) => (); Err(e) => panic("ensure_enroll_schema: " + e) }
+  match ensure_folder_proposals_schema(db) { Ok(_) => (); Err(e) => panic("ensure_folder_proposals_schema: " + e) }
+  match db.exec("CREATE TABLE IF NOT EXISTS vault_card_repair(id INTEGER PRIMARY KEY CHECK(id=1), through_id INTEGER NOT NULL)") {
+    Ok(_) => ()
+    Err(e) => panic("vault_card_repair: " + e.message)
+  }
+  let args = scc_args([("query", base_codec::json_str("deploy"))])
+  let (cold_full, _, _) = scc_oracle_check(db, args, SCC_NOW, "hub cold")
+  ot_check(cold_full == 1, "cold fill")
+  let fills = readops_chats::search_chats_cache_counts().1
+  let g0 = sql_db::outflow_chats_write_gen()
+  for sql in [
+    "INSERT OR IGNORE INTO hub_inbox_receipts(hub_id,station_id,workspace_id,is_named,dedup_id,seq,outcome,detail,at) VALUES('hub-1','st-1','ws-a',1,'m-0',1,'applied','',100)",
+    "INSERT OR REPLACE INTO hub_inbox_pending(hub_id,station_id,workspace_id,seq,msg_id,reason,attempts,updated_at) VALUES('hub-1','st-1','ws-a',9,'m-9','retry',1,100)",
+    "DELETE FROM hub_inbox_pending WHERE seq = 9",
+    "INSERT OR REPLACE INTO hub_inbox_cursor(hub_id,station_id,epoch,last_inbox_seq,updated_at) VALUES('hub-1','st-1',1,10,100)",
+    "INSERT OR REPLACE INTO hub_relay_dedup(source_peer,workspace_id,method,target,relay_key,at) VALUES('p1','ws-a','m','', 'rk-1',100)",
+    "INSERT OR REPLACE INTO hub_inbox_actions(hub_id,station_id,workspace_id,is_named,dedup_id,seq_idx,action,session_key,about_thread,about_n,target_id,status,result_turn_id,fail_reason,created_at,updated_at) VALUES('hub-1','st-1','ws-a',1,'m-act',0,'retry','s-1',101,1,'','pending','','',100,100)",
+    "INSERT OR REPLACE INTO hub_handover_peers(session_key,peer_station,at) VALUES('s-1','st-2',100)",
+    "INSERT OR REPLACE INTO enroll_requests(id,ws,session,name,mode,reason,person,status,by,thread,card_ts,at,decided_at) VALUES('en_1','ws-a','s-1','box','full','r','','pending','',101,'101.1',100,NULL)",
+    "INSERT OR REPLACE INTO folder_organize_proposals(id,ws,session,person,reason,plan_json,status,by,thread,card_ts,at,decided_at) VALUES('fo_1','ws-a','s-1','lin@example.com','r','{}','pending','',101,'101.1',100,NULL)",
+    "INSERT OR REPLACE INTO vault_card_repair(id,through_id) VALUES(1,101)",
+  ] {
+    scc_ok(db.run(sql, []), sql)
+    ot_check(sql_db::outflow_chats_write_gen() == g0, "standalone write must not bump outflow gen: " + sql)
+  }
+  match station_store::hub_inbox_ensure(db) { Ok(_) => (); Err(e) => panic("repeat hub_inbox_ensure: " + e.message) }
+  ot_check(sql_db::outflow_chats_write_gen() == g0, "repeat hub_inbox_ensure must not bump outflow gen")
+
+  // Pre-seed pending row so hub_inbox_apply_tx inserts hub_inbox_receipts and deletes hub_inbox_pending in the same tx.
+  let key = station_store::HubInboxScope::{
+    hub_id: "hub-1",
+    station_id: "st-1",
+    workspace_id: "ws-a",
+    seq: 42L,
+    msg_id: "m-42",
+  }
+  scc_ok(
+    db.run(
+      "INSERT INTO hub_inbox_pending(hub_id,station_id,workspace_id,seq,msg_id,reason,attempts,updated_at) VALUES('hub-1','st-1','ws-a',42,'m-42','transient',1,100)",
+      [],
+    ),
+    "seed pending",
+  )
+  let (_, seq0) = match db.outflow_chats_cache_gen() { Some(g) => g; None => panic("no outflow gen") }
+  let res = station_store::hub_inbox_apply_tx(db, key, SCC_NOW, fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run_thread_entry(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(101,3,'message','101.3','person','lin@example.com','deploy hub inbox',1800)",
+      [],
+      101L,
+    )?
+    Ok(())
+  })
+  match res {
+    Ok(station_store::HubInboxTxResult::Applied) => ()
+    Ok(station_store::HubInboxTxResult::Duplicate(_)) => panic("unexpected duplicate")
+    Err(e) => panic("hub_inbox_apply_tx: " + e.message)
+  }
+  ot_check(db.first("SELECT 1 FROM hub_inbox_pending WHERE seq = 42", []) is Ok(None), "pending cleared")
+  ot_check(db.first("SELECT 1 FROM hub_inbox_receipts WHERE dedup_id = 'm-42'", []) is Ok(Some(_)), "receipt inserted")
+  match sql_db::outflow_chats_touched_since(seq0) {
+    Some((_, ts, ss)) => ot_check(ts.length() == 1 && ts[0] == 101L && ss.length() == 0, "expected single Thread(101L) touch")
+    None => panic("hub_inbox_apply_tx degraded to OutflowTouch::All")
+  }
+  let (full, refresh, _) = scc_oracle_check(db, args, SCC_NOW, "hub inbox tx")
+  ot_check(full == 0 && refresh == 1 && readops_chats::search_chats_cache_counts().1 == fills, "hub inbox tx incremental refresh: full=" + full.to_string() + " refresh=" + refresh.to_string())
+  db.close()
+  lw_rm(dir)
+}
+
+/// Starts a background writer blocked in SQLite after `begin_file_commit` so `FILE_STAMPS`
+/// deterministically observes `st.in_flight == 1` on `path`. Calls `body()` while `in_flight == 1`,
+/// then releases the lock and joins the writer.
+fn scc_with_in_flight_commit(w : World, path : String, job_tag : String, body : () -> Unit) -> Unit {
+  let locker = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) {
+    Ok(d) => d
+    Err(_) => panic(job_tag + " locker open")
+  }
+  debug_assert(locker.exec("BEGIN IMMEDIATE").is_ok(), job_tag + " locker begin")
+  let seq0 = sql_db::file_stamp_commit_seq()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let bw = match sql_db::Db::attach(path, wait_ms=5000) {
+        Ok(d) => d
+        Err(e) => panic(job_tag + " bw attach: " + e.message)
+      }
+      // Acquires SQLite write lock (waits on locker after begin_file_commit) with 0 row/page changes.
+      let _ = bw.run("UPDATE jobs SET name = 'x' WHERE id = ?1", [base_codec::json_str(job_tag)])
+      bw.close()
+    })
+    let dl = clock_monotonic_us() + 2000000L
+    while sql_db::file_stamp_commit_seq() == seq0 && clock_monotonic_us() < dl {
+      sleep_ms(w, 1)
+    }
+    debug_assert(sql_db::file_stamp_commit_seq() != seq0, job_tag + " blocked writer entered begin_file_commit")
+    body()
+    let _ = locker.exec("ROLLBACK")
+  })
+  let _ = locker.close()
+}
+
+// T1: Surgical concurrent writes during cold fill (Mode 0 & Mode 1) keep leader's corpus
+// and serve all 5 waiters via incremental refresh with scans == 1.
+test "search_chats_cache: T1 surgical concurrent write during cold fill scans once (mode 0 and 1)" (w : World) {
+  station_sys::set_world(w)
+  for kind in 0..<2 {
+    for mode in 0..<2 {
+      let tag = "scc-t1-k" + kind.to_string() + "-m" + mode.to_string()
+      let next_title = "deploy-t1-" + tag
+      let (path, db) = scc_db(w, tag)
+      let dir = path.slice(0, path.length() - "/stillfail.db".length())
+      let writer = match sql_db::Db::attach(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+      let entered : Channel[Bool] = Channel::new(1)
+      let release : Channel[Bool] = Channel::new(1)
+      let scans = AtomicInt::new(0)
+      let leader_ok = AtomicInt::new(0)
+      let waiters_ok = AtomicInt::new(0)
+      let leader_title = "Deploy Pipeline"
+      let fire_write = fn() -> Unit {
+        if kind == 0 {
+          scc_ok(
+            writer.run_outflow_thread("UPDATE threads SET title = ?1 WHERE id = 101", [base_codec::json_str(next_title)], 101L),
+            tag + " thread write",
+          )
+        } else {
+          scc_ok(
+            writer.run_outflow_session(
+              "INSERT INTO turns(id,session_key,kind,started_at) VALUES(?1,'s-1','input',99999)",
+              [base_codec::json_str("turn-" + tag)],
+              "s-1",
+            ),
+            tag + " session write",
+          )
+        }
+      }
+      scope(w, fn(s : Scope) -> Unit {
+        spawn(s, fn() -> Unit {
+          let reader = match sql_db::Db::attach(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+          let paused = AtomicInt::new(0)
+          reader.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+            if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") {
+              let _ = scans.fetch_add(1)
+              if sql.contains("typeof(t.project)") && paused.fetch_add(1) == 0 {
+                let _ = entered.send(true)
+                debug_assert(release.recv_timeout(10000L) == Ok(Some(true)), "release leader")
+              }
+            }
+          }))
+          match readops_chats::search_chat_list_at(reader, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW) {
+            Ok(v) => {
+              let body = sql_db::stringify_json(v)
+              if body.contains(leader_title) && !body.contains(next_title) { let _ = leader_ok.fetch_add(1) }
+            }
+            Err(e) => panic(readops_core::read_error_message(e))
+          }
+          reader.close()
+        })
+        debug_assert(entered.recv_timeout(10000L) == Ok(Some(true)), "leader entered fill")
+        if mode == 1 {
+          fire_write()
+        }
+        for _ in 0..<5 {
+          spawn(s, fn() -> Unit {
+            let reader = match sql_db::Db::attach(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+            reader.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+              if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") {
+                let _ = scans.fetch_add(1)
+              }
+            }))
+            match readops_chats::search_chat_list_at(reader, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW) {
+              Ok(v) => {
+                let body = sql_db::stringify_json(v)
+                let ok = if kind == 0 {
+                  body.contains(next_title) && !body.contains(leader_title)
+                } else {
+                  body.contains(leader_title)
+                }
+                if ok { let _ = waiters_ok.fetch_add(1) }
+              }
+              Err(e) => panic(readops_core::read_error_message(e))
+            }
+            reader.close()
+          })
+        }
+        let mut spins = 0
+        while readops_chats::search_chats_waiter_count() < 5 && spins < 2000 {
+          sleep_ms(w, 1)
+          spins += 1
+        }
+        debug_assert(readops_chats::search_chats_waiter_count() == 5, tag + " waiters parked")
+        if mode == 0 {
+          fire_write()
+        }
+        let _ = release.send(true)
+      })
+      debug_assert(leader_ok.load() == 1, tag + " leader saw snapshot")
+      debug_assert(scans.load() == 1, tag + " expected 1 full scan, got " + scans.load().to_string())
+      debug_assert(waiters_ok.load() == 5, tag + " waiters saw expected row: " + waiters_ok.load().to_string())
+      writer.close()
+      db.close()
+      lw_rm(dir)
+    }
+  }
+}
+
+// T2: Past-15s recheck survives in-process writes and InFlight stamps (without extending checked_at_ms),
+// still fails closed on real external writes, and upgrades ext_token == None for cross-connection reuse.
+test "search_chats_cache: T2 recheck immunity, InFlight handling, external fail-closed, and ext_token upgrade" (w : World) {
+  station_sys::set_world(w)
+  sql_db::clear_file_stamp_cache()
+  let (path, db) = scc_db(w, "scc-t2")
+  let dir = path.slice(0, path.length() - "/stillfail.db".length())
+  let writer = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let conn_b = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let args = scc_args([("query", base_codec::json_str("deploy"))])
+
+  // Warm cache with ext_token == Some((fk, eg)).
+  let (f0, _, _) = scc_oracle_check(db, args, SCC_NOW, "t2 warm")
+  debug_assert(f0 == 1, "t2 initial fill")
+
+  // (a1) Past-15s recheck with in-process surgical writes across all 3 rings -> 0 full scans.
+  scc_ok(writer.run_outflow_thread("UPDATE threads SET title = 'Deploy T2A' WHERE id = 101", [], 101L), "t2a thread")
+  scc_ok(writer.run_opened_view_session("UPDATE sessions SET title = 'Alpha T2A' WHERE key = 's-1'", [], "s-1", false), "t2a sess")
+  scc_ok(writer.run_projects_live_thread("UPDATE threads SET project = 'deploy-t2a' WHERE id = 101", [], 101L), "t2a proj")
+  let fills_a1 = readops_chats::search_chats_cache_counts().1
+  let (fa1, ra1, _) = scc_oracle_check(db, args, SCC_NOW + 20000L, "t2a in-proc")
+  debug_assert(fa1 == 0 && ra1 == 1 && readops_chats::search_chats_cache_counts().1 == fills_a1, "t2a 0 full scans")
+
+  // (a2) InFlight stamp check during !in_window: SAVEPOINT captured Some((fk, eg)), then an external write
+  // changes the live stamp while blocked_writer holds st.in_flight == 1. Recheck must stay warm (0 full scans)
+  // without extending checked_at_ms; the very next search at the same timestamp must catch Changed and rebuild.
+  let fills_a2 = readops_chats::search_chats_cache_counts().1
+  let a2_full = AtomicInt::new(0)
+  let a2_fired = AtomicInt::new(0)
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") {
+      let _ = a2_full.fetch_add(1)
+    }
+  }))
+  let a2_locker = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("a2 locker") }
+  let a2_ext = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("a2 ext") }
+  let a2_res = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    db.set_timing_hook(Some(fn(_op : String, sql : String, _ms : Int64, _rows : Int, _failed : Option[String]) -> Unit {
+      if sql == "SAVEPOINT search_chat_list_read" && a2_fired.fetch_add(1) == 0 {
+        debug_assert(a2_ext.exec("UPDATE threads SET title = 'Deploy InFlightExt' WHERE id = 101").is_ok(), "a2 ext write")
+        let seq0 = sql_db::file_stamp_commit_seq()
+        debug_assert(a2_locker.exec("BEGIN IMMEDIATE").is_ok(), "a2 locker begin")
+        spawn(s, fn() -> Unit {
+          let bw = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+          let _ = bw.run("UPDATE jobs SET name = 'x' WHERE id = 'no-such-t2-a2'", [])
+          bw.close()
+        })
+        let dl = clock_monotonic_us() + 2000000L
+        while sql_db::file_stamp_commit_seq() == seq0 && clock_monotonic_us() < dl {
+          sleep_ms(w, 1)
+        }
+        debug_assert(sql_db::file_stamp_commit_seq() != seq0, "a2 blocked writer in flight")
+      }
+    }))
+    match readops_chats::search_chat_list_at(db, scc_args([("query", base_codec::json_str("inflightext"))]), SCC_NOW + 40000L) {
+      Ok(v) => {
+        let body = sql_db::stringify_json(v)
+        if !body.contains("InFlightExt") { a2_res.store(1) }
+      }
+      Err(e) => panic(readops_core::read_error_message(e))
+    }
+    let _ = a2_locker.exec("ROLLBACK")
+  })
+  db.set_timing_hook(None)
+  db.set_query_observer(None)
+  let _ = a2_locker.close()
+  let _ = a2_ext.close()
+  debug_assert(a2_full.load() == 0 && readops_chats::search_chats_cache_counts().1 == fills_a2, "t2a2 InFlight kept hot cache with 0 full scans")
+  debug_assert(a2_res.load() == 1, "t2a2 returned warm snapshot during InFlight")
+  // Same timestamp SCC_NOW + 40000L: checked_at_ms was NOT extended, so external write is caught immediately!
+  let (fa2_after, _, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("inflightext"))]), SCC_NOW + 40000L, "t2a2 caught right after")
+  debug_assert(fa2_after == 1, "t2a2 caught external write immediately after InFlight without advancing clock")
+
+  // (b) Standalone external write (no in-flight writer) caught fail-closed on +20_000ms.
+  let ext = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("t2b ext") }
+  debug_assert(ext.exec("UPDATE threads SET title = 'Deploy ExtBravo' WHERE id = 101").is_ok(), "t2b write")
+  let _ = ext.close()
+  let (fb, _, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("extbravo"))]), SCC_NOW + 60000L, "t2b ext caught")
+  debug_assert(fb == 1, "t2b external write invalidated and rebuilt")
+
+  // (c) ext_token == None upgrades to Some((fk, eg)) on same-conn same-dv recheck, then conn_b reuses past +20_000ms.
+  readops_chats::clear_search_chats_cache()
+  sql_db::clear_file_stamp_cache()
+  let _ = db.external_write_token()
+  scc_with_in_flight_commit(w, path, "no-such-t2c", fn() -> Unit {
+    let (fc0, _, _) = scc_oracle_check(db, args, SCC_NOW + 80000L, "t2c fill none")
+    debug_assert(fc0 == 1, "t2c cold fill with ext_token None")
+  })
+  let fills_c = readops_chats::search_chats_cache_counts().1
+  // Same connection, same dv, past 15s -> upgrades ext_token to Some((fk, eg)) with 0 full scans.
+  let (fc1, _, _) = scc_oracle_check(db, args, SCC_NOW + 100000L, "t2c upgrade")
+  debug_assert(fc1 == 0 && readops_chats::search_chats_cache_counts().1 == fills_c, "t2c upgrade 0 full scans")
+  // Different connection conn_b past another 15s -> inherits upgraded token, 0 full scans!
+  let (fc2, _, _) = scc_oracle_check(conn_b, args, SCC_NOW + 120000L, "t2c conn_b reuse")
+  debug_assert(fc2 == 0 && readops_chats::search_chats_cache_counts().1 == fills_c, "t2c conn_b reused upgraded token with 0 full scans")
+
+  conn_b.close()
+  writer.close()
+  db.close()
+  lw_rm(dir)
+}
+
+// T3: Incremental refresh with cur > oring and cur > pring preserves exact r1 WAL snapshot
+// and applies r2 on the very next search without any full scan.
+test "search_chats_cache: T3 cur > oring and cur > pring incremental refresh preserves exact snapshot isolation" (w : World) {
+  station_sys::set_world(w)
+  let (path, db) = scc_db(w, "scc-t3")
+  let dir = path.slice(0, path.length() - "/stillfail.db".length())
+  let writer2 = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let args = scc_args([("query", base_codec::json_str("deploy"))])
+
+  // --- T3a: cur > oring ---
+  sql_db::clear_file_stamp_cache()
+  let _ = db.external_write_token()
+  scc_with_in_flight_commit(w, path, "no-such-t3a", fn() -> Unit {
+    let (f0, _, _) = scc_oracle_check(db, args, SCC_NOW, "t3a warm")
+    debug_assert(f0 == 1, "t3a warm fill")
+  })
+  // Thread A (101) written on db itself (r1 = oring) so db.data_version() stays equal to f.dv.
+  scc_ok(db.run_outflow_thread("UPDATE threads SET title = 'Deploy T3A_R1' WHERE id = 101", [], 101L), "t3a r1")
+  let fired_a = AtomicInt::new(0)
+  let full_a = AtomicInt::new(0)
+  let ref_a = AtomicInt::new(0)
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") { let _ = full_a.fetch_add(1) }
+    else if sql.contains("JOIN threads t ON t.id = CAST(j.value AS INTEGER)") && sql.contains("LEFT JOIN thread_state") { let _ = ref_a.fetch_add(1) }
+  }))
+  db.set_timing_hook(Some(fn(_op : String, sql : String, _ms : Int64, _rows : Int, _failed : Option[String]) -> Unit {
+    if sql == "PRAGMA data_version" && fired_a.fetch_add(1) == 0 {
+      // Thread B (105) written by writer2 after cache_snap (r1) was captured and snapshot pinned (r2 = cur > oring).
+      scc_ok(writer2.run_outflow_thread("UPDATE threads SET title = 'Deploy T3A_B_R2' WHERE id = 105", [], 105L), "t3a r2")
+    }
+  }))
+  let body_a1 = match readops_chats::search_chat_list_at(db, args, SCC_NOW + 20000L) {
+    Ok(v) => sql_db::stringify_json(v)
+    Err(e) => panic(readops_core::read_error_message(e))
+  }
+  db.set_timing_hook(None)
+  db.set_query_observer(None)
+  debug_assert(fired_a.load() == 1, "t3a hook fired")
+  debug_assert(full_a.load() == 0 && ref_a.load() == 1, "t3a incremental: full=" + full_a.load().to_string() + " ref=" + ref_a.load().to_string())
+  debug_assert(body_a1.contains("T3A_R1"), "t3a saw A new value")
+  debug_assert(body_a1.contains("Orphan HomeNull") && !body_a1.contains("T3A_B_R2"), "t3a strictly kept B old value at r1 snapshot")
+  // Follow-up query captures r2 and refreshes B incrementally (0 full scans, sees B new value).
+  let (fa2, ra2, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("t3a_b_r2"))]), SCC_NOW + 20001L, "t3a catchup")
+  debug_assert(fa2 == 0 && ra2 == 1, "t3a catchup incremental: full=" + fa2.to_string() + " ref=" + ra2.to_string())
+
+  // --- T3b: cur > pring ---
+  readops_chats::clear_search_chats_cache()
+  sql_db::clear_file_stamp_cache()
+  let _ = db.external_write_token()
+  scc_with_in_flight_commit(w, path, "no-such-t3b", fn() -> Unit {
+    let (f0, _, _) = scc_oracle_check(db, args, SCC_NOW + 30000L, "t3b warm")
+    debug_assert(f0 == 1, "t3b warm fill")
+  })
+  scc_ok(db.run_projects_live_thread("UPDATE threads SET project = 'proj-t3b' WHERE id = 101", [], 101L), "t3b r1")
+  let fired_b = AtomicInt::new(0)
+  let full_b = AtomicInt::new(0)
+  let ref_b = AtomicInt::new(0)
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") { let _ = full_b.fetch_add(1) }
+    else if sql.contains("JOIN threads t ON t.id = CAST(j.value AS INTEGER)") && sql.contains("LEFT JOIN thread_state") { let _ = ref_b.fetch_add(1) }
+  }))
+  db.set_timing_hook(Some(fn(_op : String, sql : String, _ms : Int64, _rows : Int, _failed : Option[String]) -> Unit {
+    if sql == "PRAGMA data_version" && fired_b.fetch_add(1) == 0 {
+      scc_ok(writer2.run_projects_live_thread("UPDATE threads SET project = 'proj-t3b' WHERE id = 105", [], 105L), "t3b r2")
+    }
+  }))
+  let proj_args = scc_args([("query", base_codec::json_str("deploy")), ("project", base_codec::json_str("proj-t3b"))])
+  let body_b1 = match readops_chats::search_chat_list_at(db, proj_args, SCC_NOW + 50000L) {
+    Ok(v) => sql_db::stringify_json(v)
+    Err(e) => panic(readops_core::read_error_message(e))
+  }
+  db.set_timing_hook(None)
+  db.set_query_observer(None)
+  debug_assert(fired_b.load() == 1, "t3b hook fired")
+  debug_assert(full_b.load() == 0 && ref_b.load() == 1, "t3b incremental: full=" + full_b.load().to_string() + " ref=" + ref_b.load().to_string())
+  debug_assert(body_b1.contains("T3A_R1") && !body_b1.contains("T3A_B_R2"), "t3b saw 101 in proj-t3b and excluded 105 at r1 snapshot")
+  let (fb2, rb2, _) = scc_oracle_check(db, proj_args, SCC_NOW + 50001L, "t3b catchup")
+  debug_assert(fb2 == 0 && rb2 == 1, "t3b catchup incremental: full=" + fb2.to_string() + " ref=" + rb2.to_string())
+
+  writer2.close()
+  db.close()
+  lw_rm(dir)
+}
+
+// T4: A slow cold rebuild on conn_B completing after conn_A incrementally upgraded the cache
+// must never overwrite the newer entry in SEARCH_CORPUS_KEPT.
+test "search_chats_cache: T4 slow older rebuild never overwrites newer kept corpus" (w : World) {
+  station_sys::set_world(w)
+  sql_db::clear_file_stamp_cache()
+  let (path, conn_a) = scc_db(w, "scc-t4")
+  let dir = path.slice(0, path.length() - "/stillfail.db".length())
+  let args = scc_args([("query", base_codec::json_str("deploy"))])
+  // Warm f0 on conn_a with ext_token == None so conn_b takes rebuild path while conn_a can still refresh.
+  let _ = conn_a.external_write_token()
+  scc_with_in_flight_commit(w, path, "no-such-t4", fn() -> Unit {
+    let (f0, _, _) = scc_oracle_check(conn_a, args, SCC_NOW, "t4 warm")
+    debug_assert(f0 == 1, "t4 warm fill")
+  })
+  let entered : Channel[Bool] = Channel::new(1)
+  let release : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let conn_b = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+      let paused = AtomicInt::new(0)
+      conn_b.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+        if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") && sql.contains("typeof(t.project)") && paused.fetch_add(1) == 0 {
+          let _ = entered.send(true)
+          debug_assert(release.recv_timeout(10000L) == Ok(Some(true)), "release conn_b")
+        }
+      }))
+      // conn_b != conn_a on ext_token == None at +20_000ms -> enters search_corpus_rebuild with older snapshot.
+      let r = readops_chats::search_chat_list_at(conn_b, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW + 20000L)
+      debug_assert(r.is_ok(), "conn_b rebuild ok")
+      conn_b.close()
+    })
+    debug_assert(entered.recv_timeout(10000L) == Ok(Some(true)), "conn_b entered rebuild")
+    // While conn_b is paused on the old snapshot, conn_a advances thread 101 and upgrades cache to Some((fk, eg)) at newer gen.
+    scc_ok(conn_a.run_outflow_thread("UPDATE threads SET title = 'Deploy T4_NEWER' WHERE id = 101", [], 101L), "t4 newer write")
+    let (fa, ra, _) = scc_oracle_check(conn_a, args, SCC_NOW + 20000L, "t4 conn_a upgrade")
+    debug_assert(fa == 0 && ra == 1, "t4 conn_a upgraded without full scan")
+    let _ = release.send(true)
+  })
+  // Follow-up query must hit conn_a's newer entry directly with 0 full scans and 0 refreshes.
+  let (ff, rf, _) = scc_oracle_check(conn_a, scc_args([("query", base_codec::json_str("t4_newer"))]), SCC_NOW + 20001L, "t4 kept newer")
+  debug_assert(ff == 0 && rf == 0, "t4 newer entry preserved: full=" + ff.to_string() + " ref=" + rf.to_string())
+  conn_a.close()
+  lw_rm(dir)
+}
+
+// T5: Real WAL SQLite verification of sql_db::Db::check_external_stamp (Unchanged, InFlight,
+// Changed on external write, inode replacement, missing -shm) and external_unchanged parity.
+test "search_chats_cache: T5 check_external_stamp covers Unchanged, InFlight, Changed, and parity" (w : World) {
+  station_sys::set_world(w)
+  sql_db::clear_file_stamp_cache()
+  let (path, db) = scc_db(w, "scc-t5")
+  let dir = path.slice(0, path.length() - "/stillfail.db".length())
+  let (fk, eg) = match db.external_write_token() { Some(t) => t; None => panic("t5 token") }
+  debug_assert(db.check_external_stamp(fk, eg) is sql_db::ExternalStampCheck::Unchanged, "t5 unchanged")
+  debug_assert(db.external_unchanged(fk, eg), "t5 external_unchanged true")
+
+  // Real external write while an in-process writer is in flight -> InFlight (and non-mutating across repeat calls).
+  let ext = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("t5 ext") }
+  debug_assert(ext.exec("UPDATE threads SET title = 'T5 ExtWrite' WHERE id = 101").is_ok(), "t5 ext write")
+  let _ = ext.close()
+  scc_with_in_flight_commit(w, path, "no-such-t5", fn() -> Unit {
+    debug_assert(db.check_external_stamp(fk, eg) is sql_db::ExternalStampCheck::InFlight, "t5 inflight 1")
+    debug_assert(db.check_external_stamp(fk, eg) is sql_db::ExternalStampCheck::InFlight, "t5 inflight 2")
+    debug_assert(!db.external_unchanged(fk, eg), "t5 external_unchanged false during inflight")
+  })
+  // Once in-flight writer ends, stamp mismatch resolves to Changed (and external_unchanged == false).
+  debug_assert(db.check_external_stamp(fk, eg) is sql_db::ExternalStampCheck::Changed, "t5 changed after inflight")
+  debug_assert(!db.external_unchanged(fk, eg), "t5 external_unchanged false after inflight")
+
+  // Re-capture token, then verify standalone external write -> Changed.
+  let (fk2, eg2) = match db.external_write_token() { Some(t) => t; None => panic("t5 token2") }
+  debug_assert(eg2 != eg, "t5 ext_gen bumped")
+  let ext2 = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("t5 ext2") }
+  debug_assert(ext2.exec("UPDATE threads SET title = 'T5 ExtWrite2' WHERE id = 101").is_ok(), "t5 ext write 2")
+  let _ = ext2.close()
+  debug_assert(db.check_external_stamp(fk2, eg2) is sql_db::ExternalStampCheck::Changed, "t5 ext2 changed")
+  debug_assert(!db.external_unchanged(fk2, eg2), "t5 ext2 external_unchanged false")
+
+  // Inode replacement via Db::create -> Changed.
+  let (fk3, eg3) = match db.external_write_token() { Some(t) => t; None => panic("t5 token3") }
+  let replaced = match sql_db::Db::create(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.check_external_stamp(fk3, eg3) is sql_db::ExternalStampCheck::Changed, "t5 inode replaced changed")
+  debug_assert(!db.external_unchanged(fk3, eg3), "t5 inode replaced external_unchanged false")
+  replaced.close()
+  db.close()
+  lw_rm(dir)
+}

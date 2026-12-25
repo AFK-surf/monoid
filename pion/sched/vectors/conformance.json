@@ -11238,7 +11238,7 @@
       ],
       "expect": {
         "ok": false,
-        "error": "unknown request kind 'teleport' (chat_placement, turn_account_route, compute_task)"
+        "error": "unknown request kind 'teleport' (chat_placement, turn_account_route, compute_task, session_handoff)"
       }
     },
     {
@@ -12712,11 +12712,15 @@
               },
               {
                 "name": "account_locality",
-                "weight": {"$__pion_num__": "NaN"}
+                "weight": {
+                  "$__pion_num__": "NaN"
+                }
               },
               {
                 "name": "sticky_station",
-                "weight": {"$__pion_num__": "Inf"}
+                "weight": {
+                  "$__pion_num__": "Inf"
+                }
               },
               {
                 "name": "cache_affinity",
@@ -12737,7 +12741,9 @@
         ],
         "accountResilience": {
           "hostDisconnectGraceMs": -1,
-          "stickyMinMs": {"$__pion_num__": "Inf"}
+          "stickyMinMs": {
+            "$__pion_num__": "Inf"
+          }
         },
         "fairShare": {
           "perRequesterMaxShare": 0
@@ -12907,7 +12913,7 @@
           {
             "path": "rules[1].match.kind",
             "code": "E_UNKNOWN_KIND",
-            "message": "unknown workload 'teleport' (chat_placement, turn_account_route, compute_task)"
+            "message": "unknown workload 'teleport' (chat_placement, turn_account_route, compute_task, session_handoff)"
           },
           {
             "path": "rules[1].match.colour",
@@ -13096,11 +13102,15 @@
                 },
                 {
                   "name": "account_locality",
-                  "weight": {"$__pion_num__": "NaN"}
+                  "weight": {
+                    "$__pion_num__": "NaN"
+                  }
                 },
                 {
                   "name": "sticky_station",
-                  "weight": {"$__pion_num__": "Inf"}
+                  "weight": {
+                    "$__pion_num__": "Inf"
+                  }
                 },
                 {
                   "name": "cache_affinity",
@@ -13121,7 +13131,9 @@
           ],
           "accountResilience": {
             "hostDisconnectGraceMs": -1,
-            "stickyMinMs": {"$__pion_num__": "Inf"}
+            "stickyMinMs": {
+              "$__pion_num__": "Inf"
+            }
           },
           "fairShare": {
             "perRequesterMaxShare": 0
@@ -13230,7 +13242,7 @@
           {
             "path": "rules[1].match.kind",
             "code": "E_UNKNOWN_KIND",
-            "message": "unknown workload 'teleport' (chat_placement, turn_account_route, compute_task)"
+            "message": "unknown workload 'teleport' (chat_placement, turn_account_route, compute_task, session_handoff)"
           },
           {
             "path": "rules[1].match.colour",
@@ -37061,7 +37073,7 @@
                   "weight": 80
                 },
                 {
-                  "name": "free_mem_ratio",
+                  "name": "least_mem_pressure",
                   "weight": 20
                 },
                 {
@@ -37106,7 +37118,7 @@
                   "weight": 80
                 },
                 {
-                  "name": "free_mem_ratio",
+                  "name": "least_mem_pressure",
                   "weight": 20
                 },
                 {
@@ -37461,13 +37473,13 @@
               "targetId": "edge-west-2",
               "accountId": null,
               "tier": "auto",
-              "score": 132.3077
+              "score": 137.7778
             },
             {
               "targetId": "edge-east-2",
               "accountId": null,
               "tier": "auto",
-              "score": 128.4211
+              "score": 131.4286
             },
             {
               "targetId": "edge-west-1",
@@ -37479,7 +37491,7 @@
               "targetId": "edge-east-1",
               "accountId": null,
               "tier": "auto",
-              "score": 32.3077
+              "score": 34.5455
             }
           ],
           "why": null
@@ -37500,10 +37512,10 @@
               "targetId": "edge-west-2",
               "accountId": null,
               "tier": "auto",
-              "totalScore": 132.3077,
+              "totalScore": 137.7778,
               "breakdown": {
                 "legacy_not_full": 100,
-                "legacy_busy_weight": 12.3077,
+                "legacy_busy_weight": 17.7778,
                 "avoid_recent_station": 20,
                 "station_order": 0
               }
@@ -37512,10 +37524,10 @@
               "targetId": "edge-east-2",
               "accountId": null,
               "tier": "auto",
-              "totalScore": 128.4211,
+              "totalScore": 131.4286,
               "breakdown": {
                 "legacy_not_full": 100,
-                "legacy_busy_weight": 8.4211,
+                "legacy_busy_weight": 11.4286,
                 "avoid_recent_station": 20,
                 "station_order": 0
               }
@@ -37536,10 +37548,10 @@
               "targetId": "edge-east-1",
               "accountId": null,
               "tier": "auto",
-              "totalScore": 32.3077,
+              "totalScore": 34.5455,
               "breakdown": {
                 "legacy_not_full": 0,
-                "legacy_busy_weight": 12.3077,
+                "legacy_busy_weight": 14.5455,
                 "avoid_recent_station": 20,
                 "station_order": 0
               }
@@ -37642,11 +37654,11 @@
         },
         {
           "path": "trace.scored.0.totalScore",
-          "eq": 120.016
+          "eq": 120.032
         },
         {
           "path": "trace.scored.1.totalScore",
-          "eq": 120.016
+          "eq": 120.032
         }
       ],
       "expect": {
@@ -37666,13 +37678,13 @@
               "targetId": "edge-east-2",
               "accountId": null,
               "tier": "auto",
-              "score": 120.016
+              "score": 120.032
             },
             {
               "targetId": "edge-east-1",
               "accountId": null,
               "tier": "auto",
-              "score": 120.016
+              "score": 120.032
             }
           ],
           "why": null
@@ -37693,10 +37705,10 @@
               "targetId": "edge-east-2",
               "accountId": null,
               "tier": "auto",
-              "totalScore": 120.016,
+              "totalScore": 120.032,
               "breakdown": {
                 "legacy_not_full": 100,
-                "legacy_busy_weight": 0.016,
+                "legacy_busy_weight": 0.032,
                 "avoid_recent_station": 20,
                 "station_order": 0
               }
@@ -37705,10 +37717,10 @@
               "targetId": "edge-east-1",
               "accountId": null,
               "tier": "auto",
-              "totalScore": 120.016,
+              "totalScore": 120.032,
               "breakdown": {
                 "legacy_not_full": 100,
-                "legacy_busy_weight": 0.016,
+                "legacy_busy_weight": 0.032,
                 "avoid_recent_station": 20,
                 "station_order": 0
               }
@@ -37861,19 +37873,19 @@
               "targetId": "edge-east-1",
               "accountId": null,
               "tier": "auto",
-              "score": 150
+              "score": 163.3333
             },
             {
               "targetId": "edge-west-1",
               "accountId": null,
               "tier": "auto",
-              "score": 152.8571
+              "score": 156.6667
             },
             {
               "targetId": "edge-east-2",
               "accountId": null,
               "tier": "auto",
-              "score": 129.5238
+              "score": 133.3334
             }
           ],
           "why": null
@@ -37894,10 +37906,10 @@
               "targetId": "edge-east-1",
               "accountId": null,
               "tier": "auto",
-              "totalScore": 150,
+              "totalScore": 163.3333,
               "breakdown": {
                 "legacy_not_full": 100,
-                "legacy_busy_weight": 26.6667,
+                "legacy_busy_weight": 40,
                 "avoid_recent_station": 20,
                 "station_order": 3.3333
               }
@@ -37906,10 +37918,10 @@
               "targetId": "edge-west-1",
               "accountId": null,
               "tier": "auto",
-              "totalScore": 152.8571,
+              "totalScore": 156.6667,
               "breakdown": {
                 "legacy_not_full": 100,
-                "legacy_busy_weight": 22.8571,
+                "legacy_busy_weight": 26.6667,
                 "avoid_recent_station": 20,
                 "station_order": 10
               }
@@ -37918,10 +37930,10 @@
               "targetId": "edge-east-2",
               "accountId": null,
               "tier": "auto",
-              "totalScore": 129.5238,
+              "totalScore": 133.3334,
               "breakdown": {
                 "legacy_not_full": 100,
-                "legacy_busy_weight": 22.8571,
+                "legacy_busy_weight": 26.6667,
                 "avoid_recent_station": 0,
                 "station_order": 6.6667
               }
@@ -38095,25 +38107,25 @@
               "targetId": "edge-west-2",
               "accountId": null,
               "tier": "explicit",
-              "score": 142.8571
+              "score": 146.6667
             },
             {
               "targetId": "edge-west-1",
               "accountId": null,
               "tier": "explicit",
-              "score": 135.3571
+              "score": 139.1667
             },
             {
               "targetId": "edge-east-2",
               "accountId": null,
               "tier": "explicit",
-              "score": 127.8571
+              "score": 131.6667
             },
             {
               "targetId": "edge-east-1",
               "accountId": null,
               "tier": "explicit",
-              "score": 130.3571
+              "score": 134.1667
             }
           ],
           "why": null
@@ -38134,10 +38146,10 @@
               "targetId": "edge-west-2",
               "accountId": null,
               "tier": "explicit",
-              "totalScore": 142.8571,
+              "totalScore": 146.6667,
               "breakdown": {
                 "legacy_not_full": 100,
-                "legacy_busy_weight": 22.8571,
+                "legacy_busy_weight": 26.6667,
                 "free_mem_ratio": 10,
                 "station_order": 10
               }
@@ -38146,10 +38158,10 @@
               "targetId": "edge-west-1",
               "accountId": null,
               "tier": "explicit",
-              "totalScore": 135.3571,
+              "totalScore": 139.1667,
               "breakdown": {
                 "legacy_not_full": 100,
-                "legacy_busy_weight": 22.8571,
+                "legacy_busy_weight": 26.6667,
                 "free_mem_ratio": 10,
                 "station_order": 2.5
               }
@@ -38158,10 +38170,10 @@
               "targetId": "edge-east-2",
               "accountId": null,
               "tier": "explicit",
-              "totalScore": 127.8571,
+              "totalScore": 131.6667,
               "breakdown": {
                 "legacy_not_full": 100,
-                "legacy_busy_weight": 22.8571,
+                "legacy_busy_weight": 26.6667,
                 "free_mem_ratio": 0,
                 "station_order": 5
               }
@@ -38170,10 +38182,10 @@
               "targetId": "edge-east-1",
               "accountId": null,
               "tier": "explicit",
-              "totalScore": 130.3571,
+              "totalScore": 134.1667,
               "breakdown": {
                 "legacy_not_full": 100,
-                "legacy_busy_weight": 22.8571,
+                "legacy_busy_weight": 26.6667,
                 "free_mem_ratio": 0,
                 "station_order": 7.5
               }
@@ -38290,6 +38302,1625 @@
             "penalty": 100
           },
           "accountPolicies": []
+        }
+      }
+    },
+    {
+      "name": "handoff-excludes-current",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1
+        },
+        "request": {
+          "kind": "session_handoff",
+          "runtime": "claude",
+          "model": "x",
+          "stationId": "edge-a",
+          "currentAccountId": "a",
+          "event": "turn",
+          "session": {
+            "id": "s"
+          }
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "edge-a",
+              "labels": {
+                "pool": "claude-pool"
+              },
+              "runtimes": [
+                "claude"
+              ]
+            },
+            {
+              "id": "edge-b",
+              "labels": {
+                "pool": "claude-pool"
+              },
+              "runtimes": [
+                "claude"
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "id": "a",
+              "runtime": "claude",
+              "hostStationId": "edge-a",
+              "models": [
+                "x"
+              ],
+              "health": {}
+            },
+            {
+              "id": "b",
+              "runtime": "claude",
+              "hostStationId": "edge-b",
+              "models": [
+                "x"
+              ]
+            }
+          ]
+        },
+        "nowMs": 1
+      },
+      "assert": [
+        {
+          "path": "decision.action",
+          "eq": "handoff"
+        },
+        {
+          "path": "decision.selected.targetId",
+          "eq": "edge-b"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "handoff",
+          "selected": {
+            "targetId": "edge-b",
+            "accountId": "b",
+            "tier": "default",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 0
+          },
+          "candidates": [
+            {
+              "targetId": "edge-b",
+              "accountId": "b",
+              "tier": "default",
+              "score": 235
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "builtin:session_handoff",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "default",
+              "outcome": "matched"
+            },
+            {
+              "name": "default-wake",
+              "outcome": "skipped"
+            }
+          ],
+          "filteredOut": [],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "edge-b",
+              "accountId": "b",
+              "tier": "default",
+              "totalScore": 235,
+              "breakdown": {
+                "account_locality": 100,
+                "prefer_prepaid_over_metered": 60,
+                "quota_urgency_pace": 40,
+                "prefer_hot_over_sleeping": 30,
+                "least_turns_per_core": 5
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "name": "handoff-excludes-previous",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1
+        },
+        "request": {
+          "kind": "session_handoff",
+          "runtime": "claude",
+          "model": "x",
+          "stationId": "edge-a",
+          "currentAccountId": "a",
+          "event": "turn",
+          "session": {
+            "id": "s"
+          },
+          "excludedTargets": [
+            "edge-b"
+          ]
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "edge-a",
+              "labels": {
+                "pool": "claude-pool"
+              },
+              "runtimes": [
+                "claude"
+              ]
+            },
+            {
+              "id": "edge-b",
+              "labels": {
+                "pool": "claude-pool"
+              },
+              "runtimes": [
+                "claude"
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "id": "a",
+              "runtime": "claude",
+              "hostStationId": "edge-a",
+              "models": [
+                "x"
+              ],
+              "health": {}
+            },
+            {
+              "id": "b",
+              "runtime": "claude",
+              "hostStationId": "edge-b",
+              "models": [
+                "x"
+              ]
+            }
+          ]
+        },
+        "nowMs": 1
+      },
+      "assert": [
+        {
+          "path": "decision.action",
+          "eq": "reject"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "reject",
+          "selected": null,
+          "candidates": [],
+          "why": "no_candidate"
+        },
+        "trace": {
+          "matchedRuleId": "builtin:session_handoff",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "default",
+              "outcome": "spilled",
+              "spilloverReason": "no_candidate"
+            },
+            {
+              "name": "default-wake",
+              "outcome": "spilled",
+              "spilloverReason": "no_candidate"
+            }
+          ],
+          "filteredOut": [],
+          "filteredOutTruncated": false,
+          "scored": [],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "name": "handoff-missing-fallback",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "defaultScheduler": "example.sched_model_router"
+        },
+        "request": {
+          "kind": "session_handoff",
+          "runtime": "claude",
+          "model": "x",
+          "stationId": "edge-a",
+          "currentAccountId": "a",
+          "event": "turn",
+          "session": {
+            "id": "s"
+          }
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "edge-a",
+              "labels": {
+                "pool": "claude-pool"
+              },
+              "runtimes": [
+                "claude"
+              ]
+            },
+            {
+              "id": "edge-b",
+              "labels": {
+                "pool": "claude-pool"
+              },
+              "runtimes": [
+                "claude"
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "id": "a",
+              "runtime": "claude",
+              "hostStationId": "edge-a",
+              "models": [
+                "x"
+              ],
+              "health": {}
+            },
+            {
+              "id": "b",
+              "runtime": "claude",
+              "hostStationId": "edge-b",
+              "models": [
+                "x"
+              ]
+            }
+          ]
+        },
+        "nowMs": 1
+      },
+      "assert": [
+        {
+          "path": "decision.action",
+          "eq": "handoff"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "handoff",
+          "selected": {
+            "targetId": "edge-b",
+            "accountId": "b",
+            "tier": "default",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 0
+          },
+          "candidates": [
+            {
+              "targetId": "edge-b",
+              "accountId": "b",
+              "tier": "default",
+              "score": 235
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "builtin:session_handoff",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "default",
+              "outcome": "matched"
+            },
+            {
+              "name": "default-wake",
+              "outcome": "skipped"
+            }
+          ],
+          "filteredOut": [],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "edge-b",
+              "accountId": "b",
+              "tier": "default",
+              "totalScore": 235,
+              "breakdown": {
+                "account_locality": 100,
+                "prefer_prepaid_over_metered": 60,
+                "quota_urgency_pace": 40,
+                "prefer_hot_over_sleeping": 30,
+                "least_turns_per_core": 5
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "name": "handoff-missing-reject",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "defaultScheduler": "example.sched_model_router",
+          "onSchedulerFault": "reject"
+        },
+        "request": {
+          "kind": "session_handoff",
+          "runtime": "claude",
+          "model": "x",
+          "stationId": "edge-a",
+          "currentAccountId": "a",
+          "event": "turn",
+          "session": {
+            "id": "s"
+          }
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "edge-a",
+              "labels": {
+                "pool": "claude-pool"
+              },
+              "runtimes": [
+                "claude"
+              ]
+            },
+            {
+              "id": "edge-b",
+              "labels": {
+                "pool": "claude-pool"
+              },
+              "runtimes": [
+                "claude"
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "id": "a",
+              "runtime": "claude",
+              "hostStationId": "edge-a",
+              "models": [
+                "x"
+              ],
+              "health": {}
+            },
+            {
+              "id": "b",
+              "runtime": "claude",
+              "hostStationId": "edge-b",
+              "models": [
+                "x"
+              ]
+            }
+          ]
+        },
+        "nowMs": 1
+      },
+      "assert": [
+        {
+          "path": "decision.action",
+          "eq": "reject"
+        },
+        {
+          "path": "decision.why",
+          "eq": "scheduler_fault"
+        },
+        {
+          "path": "trace.schedulerPlugin",
+          "eq": "example.sched_model_router"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "reject",
+          "selected": null,
+          "candidates": [],
+          "why": "scheduler_fault"
+        },
+        "trace": {
+          "matchedRuleId": "builtin:session_handoff",
+          "mode": "enforce",
+          "evaluatedTiers": [],
+          "filteredOut": [],
+          "filteredOutTruncated": false,
+          "scored": [],
+          "fairShare": null,
+          "schedulerPlugin": "example.sched_model_router"
+        }
+      }
+    },
+    {
+      "name": "handoff-rule-default",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "defaultScheduler": "example.sched_model_router",
+          "onSchedulerFault": "reject",
+          "rules": [
+            {
+              "id": "local",
+              "scheduler": "default",
+              "plugins": []
+            }
+          ]
+        },
+        "request": {
+          "kind": "session_handoff",
+          "runtime": "claude",
+          "model": "x",
+          "stationId": "edge-a",
+          "currentAccountId": "a",
+          "event": "turn",
+          "session": {
+            "id": "s"
+          }
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "edge-a",
+              "labels": {
+                "pool": "claude-pool"
+              },
+              "runtimes": [
+                "claude"
+              ]
+            },
+            {
+              "id": "edge-b",
+              "labels": {
+                "pool": "claude-pool"
+              },
+              "runtimes": [
+                "claude"
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "id": "a",
+              "runtime": "claude",
+              "hostStationId": "edge-a",
+              "models": [
+                "x"
+              ],
+              "health": {}
+            },
+            {
+              "id": "b",
+              "runtime": "claude",
+              "hostStationId": "edge-b",
+              "models": [
+                "x"
+              ]
+            }
+          ]
+        },
+        "nowMs": 1
+      },
+      "assert": [
+        {
+          "path": "decision.action",
+          "eq": "handoff"
+        },
+        {
+          "path": "trace.matchedRuleId",
+          "eq": "local"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "handoff",
+          "selected": {
+            "targetId": "edge-b",
+            "accountId": "b",
+            "tier": "default",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 0
+          },
+          "candidates": [
+            {
+              "targetId": "edge-b",
+              "accountId": "b",
+              "tier": "default",
+              "score": 235
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "local",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "default",
+              "outcome": "matched"
+            }
+          ],
+          "filteredOut": [],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "edge-b",
+              "accountId": "b",
+              "tier": "default",
+              "totalScore": 235,
+              "breakdown": {
+                "account_locality": 100,
+                "prefer_prepaid_over_metered": 60,
+                "quota_urgency_pace": 40,
+                "prefer_hot_over_sleeping": 30,
+                "least_turns_per_core": 5
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "name": "handoff-rule-override",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "defaultScheduler": "example.other",
+          "onSchedulerFault": "reject",
+          "rules": [
+            {
+              "id": "local",
+              "scheduler": "example.sched_model_router"
+            }
+          ]
+        },
+        "request": {
+          "kind": "session_handoff",
+          "runtime": "claude",
+          "model": "x",
+          "stationId": "edge-a",
+          "currentAccountId": "a",
+          "event": "turn",
+          "session": {
+            "id": "s"
+          }
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "edge-a",
+              "labels": {
+                "pool": "claude-pool"
+              },
+              "runtimes": [
+                "claude"
+              ]
+            },
+            {
+              "id": "edge-b",
+              "labels": {
+                "pool": "claude-pool"
+              },
+              "runtimes": [
+                "claude"
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "id": "a",
+              "runtime": "claude",
+              "hostStationId": "edge-a",
+              "models": [
+                "x"
+              ],
+              "health": {}
+            },
+            {
+              "id": "b",
+              "runtime": "claude",
+              "hostStationId": "edge-b",
+              "models": [
+                "x"
+              ]
+            }
+          ]
+        },
+        "nowMs": 1
+      },
+      "assert": [
+        {
+          "path": "decision.action",
+          "eq": "reject"
+        },
+        {
+          "path": "trace.schedulerPlugin",
+          "eq": "example.sched_model_router"
+        },
+        {
+          "path": "trace.matchedRuleId",
+          "eq": "local"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "reject",
+          "selected": null,
+          "candidates": [],
+          "why": "scheduler_fault"
+        },
+        "trace": {
+          "matchedRuleId": "local",
+          "mode": "enforce",
+          "evaluatedTiers": [],
+          "filteredOut": [],
+          "filteredOutTruncated": false,
+          "scored": [],
+          "fairShare": null,
+          "schedulerPlugin": "example.sched_model_router"
+        }
+      }
+    },
+    {
+      "name": "speed-before-health",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "rules": [
+            {
+              "id": "general",
+              "tiers": [
+                {
+                  "name": "any"
+                }
+              ]
+            }
+          ]
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "node-a",
+              "kind": "station",
+              "wakeState": "hot",
+              "runtimes": [
+                "codex",
+                "claude",
+                "agy"
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "id": "plain",
+              "runtime": "codex",
+              "hostStationId": "node-a"
+            },
+            {
+              "id": "full",
+              "runtime": "codex",
+              "hostStationId": "node-a",
+              "health": {
+                "globalActiveSessions": 1,
+                "maxConcurrentSessions": 1
+              }
+            },
+            {
+              "id": "open",
+              "runtime": "codex",
+              "hostStationId": "node-a",
+              "health": {
+                "circuit": "open"
+              }
+            },
+            {
+              "id": "quick",
+              "runtime": "codex",
+              "hostStationId": "node-a",
+              "ultrafastModels": [
+                "m"
+              ]
+            }
+          ]
+        },
+        "request": {
+          "kind": "chat_placement",
+          "speed": "ultrafast",
+          "runtime": "codex",
+          "model": "m"
+        },
+        "nowMs": 1796600000000
+      },
+      "assert": [
+        {
+          "path": "decision.selected.accountId",
+          "eq": "quick"
+        },
+        {
+          "path": "trace.filteredOut.*.code",
+          "has": "SPEED_UNSUPPORTED"
+        },
+        {
+          "path": "trace.filteredOut.*.code",
+          "lacks": "GLOBAL_CAP_REACHED"
+        },
+        {
+          "path": "trace.filteredOut.*.code",
+          "lacks": "CIRCUIT_OPEN"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "admit_now",
+          "selected": {
+            "targetId": "node-a",
+            "accountId": "quick",
+            "tier": "any",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 0
+          },
+          "candidates": [
+            {
+              "targetId": "node-a",
+              "accountId": "quick",
+              "tier": "any",
+              "score": 235
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "general",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "any",
+              "outcome": "matched"
+            }
+          ],
+          "filteredOut": [
+            {
+              "targetId": "*",
+              "accountId": "plain",
+              "tier": "any",
+              "code": "SPEED_UNSUPPORTED",
+              "detail": "plain does not support ultrafast for m"
+            },
+            {
+              "targetId": "*",
+              "accountId": "full",
+              "tier": "any",
+              "code": "SPEED_UNSUPPORTED",
+              "detail": "full does not support ultrafast for m"
+            },
+            {
+              "targetId": "*",
+              "accountId": "open",
+              "tier": "any",
+              "code": "SPEED_UNSUPPORTED",
+              "detail": "open does not support ultrafast for m"
+            }
+          ],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "node-a",
+              "accountId": "quick",
+              "tier": "any",
+              "totalScore": 235,
+              "breakdown": {
+                "account_locality": 100,
+                "prefer_prepaid_over_metered": 60,
+                "quota_urgency_pace": 40,
+                "prefer_hot_over_sleeping": 30,
+                "least_turns_per_core": 5
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "name": "speed-wrong-model",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "rules": [
+            {
+              "id": "general",
+              "tiers": [
+                {
+                  "name": "any"
+                }
+              ]
+            }
+          ]
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "node-a",
+              "kind": "station",
+              "wakeState": "hot",
+              "runtimes": [
+                "codex",
+                "claude",
+                "agy"
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "id": "quick",
+              "runtime": "codex",
+              "hostStationId": "node-a",
+              "ultrafastModels": [
+                "m"
+              ]
+            },
+            {
+              "id": "plain",
+              "runtime": "codex",
+              "hostStationId": "node-a"
+            }
+          ]
+        },
+        "request": {
+          "kind": "chat_placement",
+          "speed": "ultrafast",
+          "runtime": "codex",
+          "model": "missing"
+        },
+        "nowMs": 1796600000000
+      },
+      "assert": [
+        {
+          "path": "decision.action",
+          "eq": "reject"
+        },
+        {
+          "path": "decision.why",
+          "eq": "no_candidate"
+        },
+        {
+          "path": "trace.filteredOut.*.code",
+          "has": "SPEED_UNSUPPORTED"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "reject",
+          "selected": null,
+          "candidates": [],
+          "why": "no_candidate"
+        },
+        "trace": {
+          "matchedRuleId": "general",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "any",
+              "outcome": "spilled",
+              "spilloverReason": "no_candidate"
+            }
+          ],
+          "filteredOut": [
+            {
+              "targetId": "*",
+              "accountId": "quick",
+              "tier": "any",
+              "code": "SPEED_UNSUPPORTED",
+              "detail": "quick does not support ultrafast for missing"
+            },
+            {
+              "targetId": "*",
+              "accountId": "plain",
+              "tier": "any",
+              "code": "SPEED_UNSUPPORTED",
+              "detail": "plain does not support ultrafast for missing"
+            },
+            {
+              "targetId": "*",
+              "accountId": null,
+              "tier": "any",
+              "code": "NO_ACCOUNT",
+              "detail": "no usable account runs codex"
+            }
+          ],
+          "filteredOutTruncated": false,
+          "scored": [],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "name": "speed-default-model",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "rules": [
+            {
+              "id": "general",
+              "tiers": [
+                {
+                  "name": "any"
+                }
+              ]
+            }
+          ]
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "node-a",
+              "kind": "station",
+              "wakeState": "hot",
+              "runtimes": [
+                "codex",
+                "claude",
+                "agy"
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "id": "quick",
+              "runtime": "codex",
+              "hostStationId": "node-a",
+              "ultrafastModels": [
+                "m"
+              ]
+            },
+            {
+              "id": "empty",
+              "runtime": "codex",
+              "hostStationId": "node-a",
+              "ultrafastModels": []
+            }
+          ]
+        },
+        "request": {
+          "kind": "chat_placement",
+          "speed": "ultrafast",
+          "runtime": "codex"
+        },
+        "nowMs": 1796600000000
+      },
+      "assert": [
+        {
+          "path": "decision.selected.accountId",
+          "eq": "quick"
+        },
+        {
+          "path": "trace.filteredOut.*.code",
+          "has": "SPEED_UNSUPPORTED"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "admit_now",
+          "selected": {
+            "targetId": "node-a",
+            "accountId": "quick",
+            "tier": "any",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 0
+          },
+          "candidates": [
+            {
+              "targetId": "node-a",
+              "accountId": "quick",
+              "tier": "any",
+              "score": 235
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "general",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "any",
+              "outcome": "matched"
+            }
+          ],
+          "filteredOut": [
+            {
+              "targetId": "*",
+              "accountId": "empty",
+              "tier": "any",
+              "code": "SPEED_UNSUPPORTED",
+              "detail": "empty does not support ultrafast"
+            }
+          ],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "node-a",
+              "accountId": "quick",
+              "tier": "any",
+              "totalScore": 235,
+              "breakdown": {
+                "account_locality": 100,
+                "prefer_prepaid_over_metered": 60,
+                "quota_urgency_pace": 40,
+                "prefer_hot_over_sleeping": 30,
+                "least_turns_per_core": 5
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "name": "speed-fast-runtimes",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "rules": [
+            {
+              "id": "general",
+              "tiers": [
+                {
+                  "name": "any"
+                }
+              ]
+            }
+          ]
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "node-a",
+              "kind": "station",
+              "wakeState": "hot",
+              "runtimes": [
+                "codex",
+                "claude",
+                "agy"
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "id": "sub",
+              "runtime": "codex",
+              "hostStationId": "node-a"
+            },
+            {
+              "id": "other",
+              "runtime": "claude",
+              "hostStationId": "node-a"
+            },
+            {
+              "id": "unsupported",
+              "runtime": "agy",
+              "hostStationId": "node-a"
+            }
+          ]
+        },
+        "request": {
+          "kind": "chat_placement",
+          "speed": "fast",
+          "model": "m"
+        },
+        "nowMs": 1796600000000
+      },
+      "assert": [
+        {
+          "path": "trace.filteredOut.*.code",
+          "has": "SPEED_UNSUPPORTED"
+        },
+        {
+          "path": "decision.candidates.*.accountId",
+          "has": "sub"
+        },
+        {
+          "path": "decision.candidates.*.accountId",
+          "has": "other"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "admit_now",
+          "selected": {
+            "targetId": "node-a",
+            "accountId": "other",
+            "tier": "any",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 0
+          },
+          "candidates": [
+            {
+              "targetId": "node-a",
+              "accountId": "other",
+              "tier": "any",
+              "score": 235
+            },
+            {
+              "targetId": "node-a",
+              "accountId": "sub",
+              "tier": "any",
+              "score": 235
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "general",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "any",
+              "outcome": "matched"
+            }
+          ],
+          "filteredOut": [
+            {
+              "targetId": "*",
+              "accountId": "unsupported",
+              "tier": "any",
+              "code": "SPEED_UNSUPPORTED",
+              "detail": "unsupported (agy) does not support speed fast"
+            }
+          ],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "node-a",
+              "accountId": "other",
+              "tier": "any",
+              "totalScore": 235,
+              "breakdown": {
+                "account_locality": 100,
+                "prefer_prepaid_over_metered": 60,
+                "quota_urgency_pace": 40,
+                "prefer_hot_over_sleeping": 30,
+                "least_turns_per_core": 5
+              }
+            },
+            {
+              "targetId": "node-a",
+              "accountId": "sub",
+              "tier": "any",
+              "totalScore": 235,
+              "breakdown": {
+                "account_locality": 100,
+                "prefer_prepaid_over_metered": 60,
+                "quota_urgency_pace": 40,
+                "prefer_hot_over_sleeping": 30,
+                "least_turns_per_core": 5
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "name": "speed-unknown",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "rules": [
+            {
+              "id": "general",
+              "tiers": [
+                {
+                  "name": "any"
+                }
+              ]
+            }
+          ]
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "node-a",
+              "kind": "station",
+              "wakeState": "hot",
+              "runtimes": [
+                "codex",
+                "claude",
+                "agy"
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "id": "quick",
+              "runtime": "codex",
+              "hostStationId": "node-a",
+              "ultrafastModels": [
+                "m"
+              ]
+            }
+          ]
+        },
+        "request": {
+          "kind": "chat_placement",
+          "speed": "turbo",
+          "runtime": "codex",
+          "model": "m"
+        },
+        "nowMs": 1796600000000
+      },
+      "assert": [
+        {
+          "path": "decision.action",
+          "eq": "reject"
+        },
+        {
+          "path": "decision.why",
+          "eq": "no_candidate"
+        },
+        {
+          "path": "trace.filteredOut.*.code",
+          "has": "SPEED_UNSUPPORTED"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "reject",
+          "selected": null,
+          "candidates": [],
+          "why": "no_candidate"
+        },
+        "trace": {
+          "matchedRuleId": "general",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "any",
+              "outcome": "spilled",
+              "spilloverReason": "no_candidate"
+            }
+          ],
+          "filteredOut": [
+            {
+              "targetId": "*",
+              "accountId": "quick",
+              "tier": "any",
+              "code": "SPEED_UNSUPPORTED",
+              "detail": "quick does not support speed turbo"
+            },
+            {
+              "targetId": "*",
+              "accountId": null,
+              "tier": "any",
+              "code": "NO_ACCOUNT",
+              "detail": "no usable account runs codex"
+            }
+          ],
+          "filteredOutTruncated": false,
+          "scored": [],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "name": "speed-rule",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "rules": [
+            {
+              "id": "priority",
+              "match": {
+                "speed": [
+                  "ultrafast"
+                ]
+              },
+              "tiers": [
+                {
+                  "name": "priority",
+                  "pool": "dedicated"
+                }
+              ]
+            },
+            {
+              "id": "general",
+              "tiers": [
+                {
+                  "name": "any"
+                }
+              ]
+            }
+          ],
+          "pools": [
+            {
+              "name": "dedicated",
+              "members": [
+                "node-b"
+              ]
+            }
+          ]
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "node-a",
+              "kind": "station",
+              "wakeState": "hot",
+              "runtimes": [
+                "codex",
+                "claude",
+                "agy"
+              ]
+            },
+            {
+              "id": "node-b",
+              "kind": "station",
+              "wakeState": "hot",
+              "runtimes": [
+                "codex",
+                "claude",
+                "agy"
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "id": "quick",
+              "runtime": "codex",
+              "hostStationId": "node-a",
+              "ultrafastModels": [
+                "m"
+              ]
+            },
+            {
+              "id": "dedicated",
+              "runtime": "codex",
+              "hostStationId": "node-b",
+              "ultrafastModels": [
+                "m"
+              ]
+            }
+          ]
+        },
+        "request": {
+          "kind": "chat_placement",
+          "speed": "ultrafast",
+          "runtime": "codex",
+          "model": "m"
+        },
+        "nowMs": 1796600000000
+      },
+      "assert": [
+        {
+          "path": "decision.selected.accountId",
+          "eq": "dedicated"
+        },
+        {
+          "path": "decision.selected.targetId",
+          "eq": "node-b"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "admit_now",
+          "selected": {
+            "targetId": "node-b",
+            "accountId": "dedicated",
+            "tier": "priority",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 0
+          },
+          "candidates": [
+            {
+              "targetId": "node-b",
+              "accountId": "dedicated",
+              "tier": "priority",
+              "score": 235
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "priority",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "priority",
+              "outcome": "matched"
+            }
+          ],
+          "filteredOut": [],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "node-b",
+              "accountId": "dedicated",
+              "tier": "priority",
+              "totalScore": 235,
+              "breakdown": {
+                "account_locality": 100,
+                "prefer_prepaid_over_metered": 60,
+                "quota_urgency_pace": 40,
+                "prefer_hot_over_sleeping": 30,
+                "least_turns_per_core": 5
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "name": "turn-default-tie-breaks-by-active-sessions",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "node-a",
+              "kind": "station",
+              "wakeState": "hot",
+              "runtimes": [
+                "claude"
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "id": "pool-claude-a",
+              "runtime": "claude",
+              "billing": "prepaid",
+              "hostStationId": "node-a",
+              "health": {
+                "circuit": "closed",
+                "globalActiveSessions": 3,
+                "maxConcurrentSessions": 8,
+                "hostReachable": true,
+                "paceWeight": 0.7,
+                "shortWindowPercent": 20
+              }
+            },
+            {
+              "id": "pool-claude-b",
+              "runtime": "claude",
+              "billing": "prepaid",
+              "hostStationId": "node-a",
+              "health": {
+                "circuit": "closed",
+                "globalActiveSessions": 1,
+                "maxConcurrentSessions": 8,
+                "hostReachable": true,
+                "paceWeight": 0.7,
+                "shortWindowPercent": 20
+              }
+            }
+          ]
+        },
+        "request": {
+          "kind": "turn_account_route",
+          "stationId": "node-a",
+          "runtime": "claude",
+          "reason": "repick"
+        },
+        "nowMs": 1796600000000
+      },
+      "assert": [
+        {
+          "path": "decision.selected.accountId",
+          "eq": "pool-claude-b"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "admit_now",
+          "selected": {
+            "targetId": "node-a",
+            "accountId": "pool-claude-b",
+            "tier": "route",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 0
+          },
+          "candidates": [
+            {
+              "targetId": "node-a",
+              "accountId": "pool-claude-b",
+              "tier": "route",
+              "score": 178
+            },
+            {
+              "targetId": "node-a",
+              "accountId": "pool-claude-a",
+              "tier": "route",
+              "score": 178
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "builtin:turn_account_route",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "route",
+              "outcome": "matched"
+            }
+          ],
+          "filteredOut": [],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "node-a",
+              "accountId": "pool-claude-b",
+              "tier": "route",
+              "totalScore": 178,
+              "breakdown": {
+                "prefer_prepaid_over_metered": 100,
+                "account_locality": 50,
+                "quota_urgency_pace": 28,
+                "api_key_priority": 0
+              }
+            },
+            {
+              "targetId": "node-a",
+              "accountId": "pool-claude-a",
+              "tier": "route",
+              "totalScore": 178,
+              "breakdown": {
+                "prefer_prepaid_over_metered": 100,
+                "account_locality": 50,
+                "quota_urgency_pace": 28,
+                "api_key_priority": 0
+              }
+            }
+          ],
+          "fairShare": null
         }
       }
     }

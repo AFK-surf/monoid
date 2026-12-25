@@ -587,7 +587,10 @@ class FrontConnection implements Connection {
   }
 
   async #stream(op: "openBi" | "openUni"): Promise<FrontStream | null> {
-    const said = await this.#front.ask(op, { conn: this.#id });
+    // (a front from before says its shell's own words for a connection it let go of ahead of `conn.closed`: a closed one)
+    const said = await this.#front.ask(op, { conn: this.#id }).catch((error: unknown) => {
+      throw error instanceof Error && /^no handle \d+$/.test(error.message) ? new Error("the connection is closed") : error;
+    });
     if (said?.end) return null;
     const id = Number(said.stream);
     return new FrontStream(this.#front, id, await this.#front.socketOf(id, this.#id), op !== "openUni");

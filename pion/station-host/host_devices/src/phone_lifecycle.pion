@@ -94,7 +94,7 @@ fn end_session_phone_grants_on_archive(
           signed: None,
         }
         if store.settle_phone_request_atomic(denied, true, true, owner_lc, now_ms, None).is_ok() {
-          let _ = store.replay_card_outcomes(now_ms)
+          store.flush_card_outbox(event_subs, now_ms)
           emit_device_event(event_subs, DeviceEvent::{
             name: "adb-grant",
             data_json: phone_request_shown_json(store, denied),
@@ -112,7 +112,7 @@ fn end_session_phone_grants_on_archive(
           last_used_at: None,
         }
         if store.settle_phone_request_atomic(ended, false, true, owner_lc, now_ms, None).is_ok() {
-          let _ = store.replay_card_outcomes(now_ms)
+          store.flush_card_outbox(event_subs, now_ms)
           let _ = revoke_grant_teardown(phone_displays, grant_servers, doors, phones, ended.id, owner_lc, ws)
           emit_device_event(event_subs, DeviceEvent::{
             name: "adb-grant",
@@ -157,7 +157,7 @@ fn expire_owner_grants(
       }
       let ws = store.session_workspace(rec.session).unwrap_or(None).unwrap_or(store.home_workspace)
       if store.settle_phone_request_atomic(ended, false, true, owner_lc, now_ms, None).is_ok() {
-        let _ = store.replay_card_outcomes(now_ms)
+        store.flush_card_outbox(event_subs, now_ms)
         emit_device_event(event_subs, DeviceEvent::{
           name: "adb-grant",
           data_json: phone_request_shown_json(store, ended),
@@ -165,6 +165,7 @@ fn expire_owner_grants(
           email: owner_lc,
           key: "adb-grant\u{0}" + ended.id,
         })
+        emit_phone_notice(store, event_subs, ended)
       }
     }
   }
@@ -209,7 +210,7 @@ fn release_session_phone_grants(
           signed: None,
         }
         store.settle_phone_request_atomic(denied, true, true, owner_lc, now_ms, None)?
-        let _ = store.replay_card_outcomes(now_ms)
+        store.flush_card_outbox(event_subs, now_ms)
         emit_device_event(event_subs, DeviceEvent::{
           name: "adb-grant",
           data_json: phone_request_shown_json(store, denied),
@@ -227,7 +228,7 @@ fn release_session_phone_grants(
           last_used_at: None,
         }
         store.settle_phone_request_atomic(ended, false, true, owner_lc, now_ms, None)?
-        let _ = store.replay_card_outcomes(now_ms)
+        store.flush_card_outbox(event_subs, now_ms)
         match (doors, phones) {
           (Some(ds), Some(ps)) => { let _ = revoke_grant_teardown(phone_displays, grant_servers, ds, ps, ended.id, owner_lc, ws) }
           _ => ()
@@ -370,6 +371,7 @@ fn DevicesStore::reask_phone_request_with_card(
       if rc != sqlite_ffi::SQLITE_DONE {
         return Err("insert reask adb card failed: " + self.db.errmsg())
       }
+      give_card_to_others(self.db, tid, existing.session, next_n)
       updated = grant_proto::PhoneRequestRecord::{ ..existing, card_ts: Some(card_ts) }
       let up = match self.db.prepare("UPDATE adb_requests SET body = ?1 WHERE id = ?2 AND status = 'pending'") {
         Ok(s) => s

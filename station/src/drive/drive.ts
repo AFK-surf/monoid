@@ -5,7 +5,11 @@
 // reaches. Every path is asked relative to a root and stays in it: `..` is refused rather than worked out, and, for a
 // read-only member, the path as the file system has it (its links followed) must still be under the pinned root, so a
 // link pointing out is refused too. The station's own data (its key, its config, the profiles' homes, the machine's
-// runtime logins) is never reachable, as for the device tools: a listing leaves it out.
+// runtime logins) is never reachable, as for the device tools: a listing leaves it out. One part of its data directory
+// is reached all the same by a member who reaches every folder: each chat's working folder
+// (`<data>/sessions/<connect>/<session>/workspace` and what is in it), which the chat's agent works in and its people
+// open from the chat (`sessionWorkspaceDepth`); never the session's own folder around it, its archive or its locks,
+// never through a link out of it to the rest of the data, never removed or renamed itself, and never pinned as a root.
 //
 // On macOS the folders its privacy protection keeps from a station launchd runs (Documents, Desktop, Downloads, disks;
 // fs.ts `protectedTop`) are reached through still.fail Helper (helper/files.ts), which holds the grants: the same checks
@@ -22,6 +26,7 @@ import { platform } from "../platform/index.ts";
 import { wall } from "../ops/fibers.ts";
 import { unreadableDirAsync } from "../ops/files.ts";
 import { TooBig, zipFolder } from "./zip.ts";
+import { helperName } from "../helper/app.ts";
 import { type Lang, tr } from "../ops/i18n.ts";
 import { type NoticeCode, code as noticeCode, quote } from "../ops/notice-code.ts";
 import { type Fs, type Grant, type Protected, direct, protectedTopSoon, realOf } from "./fs.ts";
@@ -102,6 +107,34 @@ const STALE_MS = 24 * 3600 * 1000;
 
 const key = (path: string) => platform.paths.key(path);
 const within = (path: string, dir: string) => platform.paths.within(key(path), key(dir));
+
+/// How deep `path` is in a chat's working folder under the data directory `data`: 4 for
+/// `<data>/sessions/<connect>/<session>/workspace` itself, more for what is in it, -1 for anything else (the data
+/// directory and the sessions' own folders, archives and locks, or a path with a `.` or `..` part). Names compared as
+/// the platform compares them (on Windows case aside, either separator).
+export function sessionWorkspaceDepth(path: string, data: string, paths: typeof platform.paths = platform.paths): number {
+  // (before `relativeIn`, which on Windows works `..` out)
+  if (path.split(paths.separator).some((s) => s === "." || s === "..")) return -1;
+  const rel = paths.relativeIn(data, path);
+  if (rel === null) return -1;
+  // (by the platform's own separators alone: a `\` in a name on Unix is part of it)
+  const segs = rel.split(paths.separator);
+  if (segs.some((s) => s === "." || s === "..")) return -1;
+  const parts = segs.filter((s) => s !== "");
+  if (parts.length < 4) return -1;
+  if (paths.key(parts[0]!) !== paths.key("sessions") || paths.key(parts[3]!) !== paths.key("workspace")) return -1;
+  return parts.length;
+}
+
+/// What is protected, as named and as found (links followed): the data directory (`data`, in which a chat's working
+/// folder may be reached) apart from the rest (`other`, never reached), and both (`all`, what still.fail Helper is told).
+type Prot = { data: string[]; other: string[]; all: string[] };
+
+/// Whether `path` is (or is under) what is protected; in a chat's working folder under the data directory not, where
+/// that may be reached (`workspaces`).
+function protectedBy(path: string, prot: Prot, workspaces: boolean): boolean {
+  return prot.other.some((p) => within(path, p)) || prot.data.some((d) => within(path, d) && !(workspaces && sessionWorkspaceDepth(path, d) >= 4));
+}
 
 /// The roots config.json names (`drive.roots`): absolute paths, as written. Those of a workspace the station joined are
 /// `drive.workspaces[<id>]`; none named, its home workspace's.
@@ -200,7 +233,7 @@ function failed(e: unknown): DriveError {
     case "protected":
       return new DriveError("protected", "the station's own data is not part of its drive");
     case "grant": {
-      const d = new DriveError("permission", "macOS has not let still.fail Helper open that folder");
+      const d = new DriveError("permission", `macOS has not let ${helperName()} open that folder`);
       d.need = { grant: err.grant!, top: err.top ?? "", window: "none" };
       return d;
     }
@@ -262,6 +295,9 @@ export type DriveDeps = {
   config: () => any;
   /// What no request may reach, even under a root (asked anew each time: a profile may be added meanwhile).
   protect: () => string[];
+  /// The station's data directory, never reached either but for the chats' working folders in it, by who reaches every
+  /// folder (`sessionWorkspaceDepth`). None: what `protect` names is all there is.
+  data?: string;
   now?: () => number;
   /// still.fail Helper's way to the folders macOS keeps from the station (macOS with the helper; none elsewhere).
   files?: Protected | null;
@@ -273,7 +309,7 @@ export type DriveDeps = {
 /// roots, the station's own never reached (its data directory, config, and `more`: what its parts add, ops/own.ts), the
 /// folders macOS protects through still.fail Helper (`files`, where there is one).
 export const stationDrive = (config: ConfigFile, more: () => string[], files: Protected | null) =>
-  new Drive({ config: () => config.raw(), protect: () => [config.data, config.path, ...more()], files });
+  new Drive({ config: () => config.raw(), data: config.data, protect: () => [config.path, ...more()], files });
 
 export class Drive {
   private deps: DriveDeps;
@@ -349,7 +385,7 @@ export class Drive {
     // The narrower of the root and the protected folder.
     const scopes = places.map(({ top }, i) => (locked[i] !== null && !within(top, locked[i]!) ? locked[i]! : top));
     if (locked.every((l) => l === null)) return { fs: direct, scopes };
-    const protect = await this.protectedNow();
+    const protect = (await this.protectedNow()).all;
     return { fs: this.deps.files!.fs({ roots: [...new Set(scopes)], protect }), scopes };
   }
 
@@ -365,23 +401,37 @@ export class Drive {
     }
   }
 
-  /// The drive as a workspace the station joined has it: its own pinned folders.
+  /// The drive as a workspace the station joined has it: its own pinned folders, and the station's data directory
+  /// wholly refused (its chats' working folders are the home workspace's).
   scoped(workspace: string): Drive {
-    return new Drive({ ...this.deps, config: () => {
+    const { data, ...deps } = this.deps;
+    return new Drive({ ...deps, protect: () => [...(data === undefined ? [] : [data]), ...this.deps.protect()], config: () => {
       const raw = this.deps.config() ?? {};
       return { ...raw, drive: { ...(raw.drive ?? {}), roots: rootsOf(raw, workspace) } };
     } }, this.locks);
   }
 
   /// What is protected, as named and as found (links followed): asked once a request.
-  private async protectedNow(): Promise<string[]> {
+  private async protectedNow(): Promise<Prot> {
     const named = this.deps.protect();
-    return [...named, ...(await Promise.all(named.map((p) => real(p))))];
+    const data = this.deps.data === undefined ? [] : [this.deps.data];
+    const other = [...named, ...(await Promise.all(named.map((p) => real(p))))];
+    const dataAll = [...data, ...(await Promise.all(data.map((p) => real(p))))];
+    return { data: dataAll, other, all: [...dataAll, ...other] };
   }
 
-  /// Whether `path` is (or is under) what is protected, by its own name or through a link.
-  private async isProtected(asked: string, found: string, protect?: string[]): Promise<boolean> {
-    return (protect ?? (await this.protectedNow())).some((p) => within(asked, p) || within(found, p));
+  /// Whether `path` is (or is under) what is protected, by its own name or through a link. `workspaces`: the asker
+  /// reaches every folder, and so the chats' working folders in the data directory.
+  private async isProtected(asked: string, found: string, protect?: Prot, workspaces = false): Promise<boolean> {
+    const prot = protect ?? (await this.protectedNow());
+    return protectedBy(asked, prot, workspaces) || protectedBy(found, prot, workspaces);
+  }
+
+  /// Whether removing or renaming any of `paths` would take what is protected with it: it is protected, holds what is,
+  /// or is a chat's working folder itself.
+  private async isProtectedOrAncestor(paths: string[], workspaces: boolean): Promise<boolean> {
+    const prot = await this.protectedNow();
+    return paths.some((x) => protectedBy(x, prot, workspaces) || prot.all.some((p) => within(p, x)) || prot.data.some((d) => sessionWorkspaceDepth(x, d) === 4));
   }
 
   /// `path` under `root` as a request may use it, or why not. `anywhere`: the asker reaches every folder, `root` any
@@ -401,7 +451,7 @@ export class Drive {
     const asked = parts.length === 0 ? top : join(top, ...parts);
     const found = await this.#real(asked, fs);
     if (!anywhere && !within(found, top)) throw new DriveError("path_escape", "that path leads out of its root");
-    if (await this.isProtected(asked, found)) throw new DriveError("protected", "the station's own data is not part of its drive");
+    if (await this.isProtected(asked, found, undefined, anywhere)) throw new DriveError("protected", "the station's own data is not part of its drive");
     const entry = parts.length === 0 ? top : join(await this.#real(dirname(asked), fs), basename(asked));
     return { root: named, top, asked, found, entry, parts, fs, scope: scopes[0]! };
   }
@@ -427,7 +477,7 @@ export class Drive {
           if (PART.test(d.name)) continue;
           const asked = join(at.found, d.name);
           // A broken link, one gone meanwhile, one leading out of the root or into the station's own data: left out.
-          if (d.stat === null || (!anywhere && !within(d.real, at.top)) || (await this.isProtected(asked, d.real, protect))) continue;
+          if (d.stat === null || (!anywhere && !within(d.real, at.top)) || (await this.isProtected(asked, d.real, protect, anywhere))) continue;
           const dir = d.stat.dir;
           entries.push({ name: d.name, dir, size: dir ? 0 : d.stat.size, mtime: Math.round(d.stat.mtimeMs), type: dir ? "" : typeOf(d.name) });
         }
@@ -574,9 +624,10 @@ export class Drive {
       const a = await this.place(root, from, anywhere);
       const b = await this.place(root, to, anywhere);
       if (a.parts.length === 0 || b.parts.length === 0) throw new DriveError("invalid_request", "the root itself is not renamed");
+      if (await this.isProtectedOrAncestor([a.asked, a.found, a.entry, b.asked, b.found, b.entry], anywhere)) throw new DriveError("protected", "the station's own data is not part of its drive");
       if (within(b.entry, a.entry) && key(b.entry) !== key(a.entry)) throw new DriveError("invalid_request", "a folder cannot go into itself", undefined, noticeCode("station.refused.drive.intoItself"));
       // Both ends one way: through still.fail Helper, told both roots, when either is in a folder only it may open.
-      const fs = a.fs.helper || b.fs.helper ? this.deps.files!.fs({ roots: [...new Set([a.scope, b.scope])], protect: await this.protectedNow() }) : direct;
+      const fs = a.fs.helper || b.fs.helper ? this.deps.files!.fs({ roots: [...new Set([a.scope, b.scope])], protect: (await this.protectedNow()).all }) : direct;
       try {
         await this.#withPathLocks([a.entry, b.entry], async () => {
           await fs.lstat(a.entry);
@@ -610,7 +661,7 @@ export class Drive {
         if (s.dir && zip) {
           const to = await into(`${name}.zip`);
           const protect = await this.protectedNow();
-          const skip = async (p: string, n: string) => PART.test(n) || (await this.isProtected(p, await this.#real(p, fs), protect));
+          const skip = async (p: string, n: string) => PART.test(n) || (await this.isProtected(p, await this.#real(p, fs), protect, anywhere));
           try {
             return { name: to.safe, path: to.path, size: await zipFolder(at.found, to.path, most, skip, fs) };
           } catch (e) {
@@ -631,20 +682,47 @@ export class Drive {
 
   /// Put in the machine's trash (./trash.ts), as its own file browser does (through still.fail Helper, macOS's own, in
   /// a folder macOS protects): `no_trash` where none takes it, for the asker to say whether it goes for good.
-  /// `permanent`: removed, a folder with all it holds. The root itself is not.
-  remove(root: string, path: string, anywhere = false, permanent = false): Promise<void> {
+  /// `permanent`: removed, a folder with all it holds. The root itself is not. `begin`: told just before it goes, which it
+  /// does not where that throws.
+  remove(root: string, path: string, anywhere = false, permanent = false, begin?: () => void): Promise<void> {
     return this.#run(async () => {
       const at = await this.place(root, path, anywhere);
       if (at.parts.length === 0) throw new DriveError("invalid_request", "the root itself is not removed");
+      if (await this.isProtectedOrAncestor([at.asked, at.found, at.entry], anywhere)) throw new DriveError("protected", "the station's own data is not part of its drive");
       try {
         // A link is removed as a link, not what it points at.
         await at.fs.lstat(at.entry);
+        begin?.();
         if (!permanent) {
           if ((await at.fs.trash(at.entry, (this.deps.now ?? wallNow)(), this.deps.home)) === null) throw new DriveError("no_trash", "no trash takes it here");
           return;
         }
         await at.fs.remove(at.entry);
       } catch (e) {
+        throw failed(e);
+      }
+    });
+  }
+
+  /// Whether what a removal names is there: a link as a link, not what it points at. A root that is no folder now (a
+  /// disk taken out, a link to it left) is refused, never taken for its content gone.
+  stillThere(root: string, path: string, anywhere = false): Promise<boolean> {
+    return this.#run(async () => {
+      const at = await this.place(root, path, anywhere);
+      if (at.parts.length === 0) throw new DriveError("invalid_request", "the root itself is not removed");
+      try {
+        // (a root outside the protected folder what is asked is in: the Helper is asked within that folder alone)
+        const top = await (at.fs.helper && (await this.#locked(at.top)) === null ? direct : at.fs).stat(at.top);
+        if (!top.dir) throw new DriveError("not_a_directory", "that is not a folder");
+      } catch (e) {
+        throw failed(e);
+      }
+      try {
+        await at.fs.lstat(at.entry);
+        return true;
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code === "ENOENT" || code === "ENOTDIR") return false;
         throw failed(e);
       }
     });
@@ -664,7 +742,7 @@ export class Drive {
         if (!(await at.fs.stat(at.found)).dir) throw new DriveError("not_a_directory", "that is a file");
         await mkdir(dir, { recursive: true, mode: 0o700 });
         const protect = await this.protectedNow();
-        const skip = async (p: string, n: string) => PART.test(n) || (await this.isProtected(p, await this.#real(p, at.fs), protect));
+        const skip = async (p: string, n: string) => PART.test(n) || (await this.isProtected(p, await this.#real(p, at.fs), protect, anywhere));
         const size = await zipFolder(at.found, join(dir, name), most, skip, at.fs);
         return { root: dir, path: name, name, size };
       } catch (e) {
@@ -679,7 +757,7 @@ export class Drive {
   /// no window is put up for it: watching is nobody's asking).
   async folderToWatch(root: string, path: string, anywhere = false): Promise<string> {
     const at = await this.place(root, path, anywhere);
-    if (at.fs.helper) throw new DriveError("permission", "a folder reached through still.fail Helper is not watched");
+    if (at.fs.helper) throw new DriveError("permission", `a folder reached through ${helperName()} is not watched`);
     try {
       if (!(await stat(at.found)).isDirectory()) throw new DriveError("not_a_directory", "that is a file");
     } catch (e) {
@@ -745,7 +823,7 @@ export class Drive {
   }
 
   /// Where a folder to lend usually is: the home's own folders that are there, then the disks mounted.
-  private async places(home: string, lang: Lang, protect: string[]): Promise<Folder[]> {
+  private async places(home: string, lang: Lang, protect: Prot): Promise<Folder[]> {
     const found: Folder[] = [{ name: tr(lang, "station.drive.place.home"), path: home, unreadable: await this.#unreadable(home) }];
     for (const name of PLACES) {
       const path = join(home, name);

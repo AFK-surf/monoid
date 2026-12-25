@@ -1,0 +1,288 @@
+// A person's message on a Hub that does not answer (`hub_second_way.pion`): asked on the P2P link too after
+// `SECOND_WAY_MS`, under the same key, only of a station known to keep a message's answer; the first answer settles it
+// once, a failed way waits for the other, and the Hub's own deadline stands.
+import "base_codec"
+import "effect"
+
+struct SwRig {
+  h : FakeHub
+  station : Transport
+  /// Each request on the P2P link: its headers, and its answer to give.
+  p2p : Array[(Array[(String, String)], effect::Deferred[HttpReply])]
+  /// How many of them were let go of unanswered.
+  gone : Array[Int]
+  out : Array[effect::Exit[HttpReply]]
+  again : Array[String]
+}
+
+/// A wrapping whose Hub is up, its station having said it is of `build` ("": nothing said).
+fn SwRig::new(build : String, trust : Option[TrustPort] = None) -> SwRig {
+  let h = FakeHub::new()
+  let p2p : Array[(Array[(String, String)], effect::Deferred[HttpReply])] = []
+  let gone = [0]
+  let again : Array[String] = []
+  let mesh = StationTransport::{
+    request_k: fn(_method, _path, headers, _body, k) {
+      let answer : effect::Deferred[HttpReply] = effect::Deferred::new()
+      p2p.push((headers, answer))
+      answer.wait_k(fn(ex) {
+        if ex is effect::Exit::Interrupted { gone[0] += 1 }
+        k(ex)
+      })
+    },
+    stream_k: h.station.mesh_transport.stream_k,
+  }
+  let station = Transport::new(h.pool, "a", "station", fn() -> Bool { true }, fn(_fresh, k) { k(effect::Exit::Succeeded("credential")) },
+    mesh, h.station.mesh_streams, h.station.mesh_events, trust=trust, on_again=fn(_, why) { again.push(why) })
+  let r = SwRig::{ h, station, p2p, gone, out: [], again }
+  let warm : Array[effect::Exit[HttpReply]] = []
+  r.ask("GET", "/overview", [], warm)
+  h.welcome()
+  let said = if build == "" { "" } else { "[\"stillfail-build\",\"" + build + "\"]" }
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[" + said + "]}", Bytes::new(0)))
+  hub_must(hub_test_status(warm, 0) == 200 && p2p.length() == 0, "the Hub serves the station")
+  r
+}
+
+fn SwRig::ask(self : SwRig, method_name : String, path : String, headers : Array[(String, String)], out : Array[effect::Exit[HttpReply]]) -> effect::Fiber[Unit] {
+  let tr = self.station.transport()
+  let f = self.h.rt.fork_quiet_named("ask", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (tr.request_k)(method_name, path, headers, "{}".to_bytes(), fn(ex : effect::Exit[HttpReply]) -> Unit {
+      out.push(ex)
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  self.h.drain()
+  f
+}
+
+fn SwRig::send(self : SwRig) -> effect::Fiber[Unit] {
+  self.ask("POST", "/threads/7/messages", [("idempotency-key", "k-7")], self.out)
+}
+
+/// The clock moved on, the Hub answering each probe, so its socket stays healthy.
+fn SwRig::pass(self : SwRig, ms : Int) -> Unit {
+  let mut left = ms
+  while left > 0 {
+    let step = if left > 250 { 250 } else { left }
+    self.h.rt.advance(step)
+    self.h.drain()
+    let probes = self.h.text.length()
+    if probes > 0 && self.h.receive != 0L && j_str(self.h.text[probes - 1], "type") == "ping" {
+      self.h.control("{\"type\":\"pong\",\"id\":\"" + j_str(self.h.text[probes - 1], "id") + "\"}")
+    }
+    left -= step
+  }
+}
+
+/// The P2P link's `i`th request answered `status`, or failed as its link was (0).
+fn SwRig::p2p_said(self : SwRig, i : Int, status : Int) -> Unit {
+  let _ = if status == 0 {
+    self.p2p[i].1.fail(effect::EffectError::Custom("link lost"))
+  } else {
+    self.p2p[i].1.succeed(HttpReply::{ status, headers: [], body: "p2p".to_bytes() })
+  }
+  self.h.drain()
+}
+
+/// The Hub's last stream answered `status`.
+fn SwRig::hub_said(self : SwRig, status : Int) -> Unit {
+  let mut sid = 0L
+  for f in self.h.sent { if f.kind == HUB_OPEN { sid = f.sid } }
+  self.h.frame(hub_test_res(sid, HUB_FIN, "{\"status\":" + status.to_string() + ",\"headers\":[]}", "hub".to_bytes()))
+}
+
+fn SwRig::said(self : SwRig) -> String {
+  if self.out.length() != 1 { return "told " + self.out.length().to_string() + " times" }
+  match self.out[0] {
+    effect::Exit::Succeeded(r) => r.status.to_string() + " " + bytes_to_str(r.body)
+    effect::Exit::Failed(_) => "failed"
+    effect::Exit::Interrupted => "interrupted"
+  }
+}
+
+fn SwRig::resets(self : SwRig) -> Int {
+  let mut n = 0
+  for f in self.h.sent { if f.kind == HUB_RST { n += 1 } }
+  n
+}
+
+test "second way: a message the Hub does not answer is asked on the P2P link after 5 s, under its key, and told once" {
+  let r = SwRig::new("0.1.18397")
+  let _ = r.send()
+  r.pass(SECOND_WAY_MS - 250)
+  hub_must(r.p2p.length() == 0, "the Hub alone until then")
+  r.pass(250)
+  hub_must(r.p2p.length() == 1 && header_said(r.p2p[0].0, "idempotency-key") == Some("k-7"), "asked once on the P2P link, the same key")
+  hub_must(header_said(r.p2p[0].0, WAKE_HEADER).is_none() && r.again == ["hub_slow"] && r.resets() == 0, "the Hub's own still under way")
+  r.p2p_said(0, 200)
+  hub_must(r.said() == "200 p2p" && r.resets() == 1, "its answer told, the Hub's stream let go of: " + r.said())
+  r.pass(HUB_REQ_TIMEOUT_MS)
+  hub_must(r.said() == "200 p2p" && r.p2p.length() == 1, "nothing more asked or told")
+  r.h.stop()
+}
+
+test "second way: the Hub's answer, come later, settles it and lets go of the P2P link's" {
+  let r = SwRig::new("0.1.18397")
+  let _ = r.send()
+  r.pass(6000)
+  r.hub_said(200)
+  hub_must(r.said() == "200 hub" && r.gone[0] == 1, "told the Hub's: " + r.said())
+  r.p2p_said(0, 200)
+  hub_must(r.said() == "200 hub", "told once")
+  r.h.stop()
+}
+
+test "second way: one answered in time is asked on the Hub alone" {
+  let r = SwRig::new("0.1.18397")
+  let _ = r.send()
+  r.pass(4000)
+  r.hub_said(200)
+  r.pass(HUB_REQ_TIMEOUT_MS)
+  hub_must(r.said() == "200 hub" && r.p2p.length() == 0 && r.again.length() == 0, "the Hub alone: " + r.said())
+  r.h.stop()
+}
+
+test "second way: a station of another build, or of none that reads, is asked the P2P link only as the Hub's deadline passes" {
+  for build in ["", "0.1.18396", "0.1.0", "unknown", "0.1.18397-dev", "v0.1.18400"] {
+    let r = SwRig::new(build)
+    let _ = r.send()
+    r.pass(HUB_REQ_TIMEOUT_MS - 250)
+    hub_must(r.p2p.length() == 0 && r.out.length() == 0, "build '" + build + "': the Hub alone until its deadline")
+    r.pass(500)
+    hub_must(r.p2p.length() == 1 && r.again == [HUB_TIMEOUT], "build '" + build + "': then on the P2P link, as ever")
+    r.p2p_said(0, 200)
+    hub_must(r.said() == "200 p2p", "build '" + build + "': " + r.said())
+    r.h.stop()
+  }
+}
+
+test "second way: only a person's message under a key, never where the P2P link may not carry it" {
+  for ask in [("POST", "/threads/7/messages", ""), ("POST", "/threads/7/read", "k"), ("GET", "/threads/7/messages", "k"), ("POST", "/sessions", "k")] {
+    let (m, path, key) = ask
+    let r = SwRig::new("0.1.18397")
+    let _ = r.ask(m, path, if key == "" { [] } else { [("idempotency-key", key)] }, r.out)
+    r.pass(20000)
+    hub_must(r.p2p.length() == 0, m + " " + path + " key '" + key + "'")
+    r.h.stop()
+  }
+  let r = SwRig::new("0.1.18397", trust=Some(TrustPort::new("a", "station", fn() -> Bool { true }, mode=fn() -> TrustMode { TrustMode::EnterpriseHubOnly })))
+  let _ = r.send()
+  r.pass(20000)
+  hub_must(r.p2p.length() == 0, "an organization's Hub alone")
+  r.h.stop()
+}
+
+test "second way: a refusal settles it, a 5xx or a lost way waits for the other" {
+  let refused = SwRig::new("0.1.18397")
+  let _ = refused.send()
+  refused.pass(6000)
+  refused.p2p_said(0, 403)
+  hub_must(refused.said() == "403 p2p" && refused.resets() == 1, "a refusal is the station's answer: " + refused.said())
+  refused.h.stop()
+  for first in [503, 0] {
+    let r = SwRig::new("0.1.18397")
+    let _ = r.send()
+    r.pass(6000)
+    r.p2p_said(0, first)
+    hub_must(r.out.length() == 0 && r.resets() == 0, "the Hub's still waited for")
+    r.hub_said(200)
+    hub_must(r.said() == "200 hub", "then told: " + r.said())
+    r.h.stop()
+  }
+  let busy = SwRig::new("0.1.18397")
+  let _ = busy.send()
+  busy.pass(6000)
+  busy.hub_said(503)
+  hub_must(busy.out.length() == 0, "the P2P link's still waited for")
+  busy.p2p_said(0, 0)
+  hub_must(busy.said() == "503 hub", "the answer there was, not the loss: " + busy.said())
+  busy.h.stop()
+}
+
+test "second way: the Hub's deadline asks nothing more while the second is under way, and as ever once it failed" {
+  let r = SwRig::new("0.1.18397")
+  let _ = r.send()
+  r.pass(HUB_REQ_TIMEOUT_MS + 1000)
+  hub_must(r.p2p.length() == 1 && r.out.length() == 0, "one on the P2P link, still waited for")
+  r.p2p_said(0, 200)
+  hub_must(r.said() == "200 p2p", "its answer told: " + r.said())
+  r.h.stop()
+  let lost = SwRig::new("0.1.18397")
+  let _ = lost.send()
+  lost.pass(6000)
+  lost.p2p_said(0, 0)
+  lost.pass(HUB_REQ_TIMEOUT_MS)
+  hub_must(lost.p2p.length() == 2 && lost.again == ["hub_slow", HUB_TIMEOUT] && lost.out.length() == 0, "asked of the P2P link again as the Hub gives up")
+  lost.p2p_said(1, 0)
+  hub_must(lost.said() == "failed", "both lost, told once: " + lost.said())
+  lost.h.stop()
+}
+
+test "second way: let go of, it lets go of both and tells nothing after" {
+  let r = SwRig::new("0.1.18397")
+  let f = r.send()
+  r.pass(6000)
+  f.interrupt()
+  r.h.drain()
+  hub_must(r.gone[0] == 1 && r.resets() == 1, "both let go of")
+  r.pass(HUB_REQ_TIMEOUT_MS)
+  hub_must(r.p2p.length() == 1 && r.out.length() <= 1, "nothing more asked")
+  r.h.stop()
+}
+
+/// `r`'s message sent under a span of a core that reports: what its spans say as it ends.
+fn SwRig::traced(r : SwRig) -> ClientCore {
+  let core = ch_core(r.h.rt, ChStation::new())
+  core.client_reports.enabled = true
+  core.client_reports.on = Some(true)
+  let station = Transport::new(r.h.pool, "a", "station", fn() -> Bool { true }, fn(_fresh, k) { k(effect::Exit::Succeeded("credential")) },
+    r.station.mesh_transport, r.station.mesh_streams, r.station.mesh_events,
+    mesh_way=Some(fn() -> Option[(Option[String], Option[String])] { Some((Some("direct"), None)) }),
+    on_path=Some(fn(hs, path) { core.note_request_path(hs, path) }), on_again=fn(hs, why) { core.note_request_again(hs, why) }, said=r.station.said)
+  let traced = station.transport().with_client_trace("a/station", core.client_reports)
+  let _ = r.h.rt.fork_quiet_named("send", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (traced.request_k)("POST", "/threads/7/messages", [("idempotency-key", "k-7")], "{}".to_bytes(), fn(ex) { r.out.push(ex); k(effect::Exit::Succeeded(())) })
+  })
+  r.h.drain()
+  core
+}
+
+fn sw_spans(core : ClientCore) -> String {
+  let mut text = ""
+  for s in core.client_reports.spans { text = text + base_codec::json_stringify(s) }
+  text
+}
+
+test "second way: its span says how often it was asked, when first again and why, and the way that answered" {
+  let r = SwRig::new("0.1.18397")
+  let core = r.traced()
+  r.pass(6000)
+  r.p2p_said(0, 200)
+  let text = sw_spans(core)
+  for want in ["\"stillfail.asks\":2", "\"stillfail.again_ms\":5000", "\"stillfail.again_why\":\"hub_slow\"", "\"stillfail.path\":\"direct\""] {
+    hub_must(text.contains(want), want + " in " + text)
+  }
+  hub_must(core.client_reports.span_asks.length() == 0, "let go of with its span")
+  r.h.stop()
+}
+
+test "second way: its span names the Hub where the P2P link's 5xx was not the answer told, and the P2P link where it was" {
+  for hub in [200, 0] {
+    let r = SwRig::new("0.1.18397")
+    let core = r.traced()
+    r.pass(6000)
+    r.p2p_said(0, 503)
+    if hub == 200 { r.hub_said(200) } else {
+      // (the Hub's deadline: asked once more on the P2P link, as without a second way, and lost there)
+      r.pass(HUB_REQ_TIMEOUT_MS)
+      hub_must(r.p2p.length() == 2, "asked again as the Hub gives up")
+      r.p2p_said(1, 0)
+    }
+    let told = if hub == 200 { "200 hub" } else { "503 p2p" }
+    let way = if hub == 200 { "hub" } else { "direct" }
+    hub_must(r.said() == told, r.said())
+    hub_must(sw_spans(core).contains("\"stillfail.path\":\"" + way + "\""), way + " in " + sw_spans(core))
+    r.h.stop()
+  }
+}

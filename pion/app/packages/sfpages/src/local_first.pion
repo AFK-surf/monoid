@@ -1,0 +1,335 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// The new chat of this device's own space (sfbase's local_space.pion), the app's first screen with no account: the
+// composer, with what is under it said of this machine alone. Its agents ready, its terminal's latest sessions to go
+// on with; none, the ways to one: each agent the machine has, to sign in to (Claude Code or Codex where it has none,
+// put here by the same press), or an API key. What is written and sent before one is there is kept in the composer and
+// goes by itself once it is (new_on_tree's armed send).
+// Nothing here names a station, a Profile, a preset or a workspace: with one machine and one person there is nothing to choose.
+
+/// What the machine can do now for a new chat.
+
+#derive(Eq)
+enum LocalFirst {
+  /// Its station not up yet, or what it says not read.
+  Starting
+  /// Its station did not start (sfbase::local_space_failed's word).
+  Failed(String)
+  /// No agent on it.
+  NoAgent
+  /// An agent installed, signed in to nowhere (its runtime).
+  SignedOut(String)
+  /// An agent signed in to in the terminal, that nothing here runs on: its person took it off (its runtime).
+  Offered(String)
+  Ready
+}
+
+fn local_first_is(on : NewOn) -> Bool {
+  sfbase::local_space_is(on.w.id) && on.frame.stays is Option::None
+}
+
+fn local_logins(on : NewOn) -> Option[ImmArray[core_bus::TypedMachineLogin]] {
+  let at = on.address()
+  if at == "" { return Option::None }
+  sfbase::station_part_machine_logins_of(settings::station_part(on.frame.core, settings::here_of(on.frame.core, on.w.id, on.w.name), at, "machineLogins"))
+}
+
+fn local_first(on : NewOn) -> LocalFirst {
+  let v = (on.view)()
+  if (on.held)() || on.address() == "" || settings::flag(v, "waiting") || settings::flag(v, "down") {
+    let why = sfbase::local_space_failed()
+    return if why != "" { LocalFirst::Failed(why) } else if on.address() != "" && !(on.held)() && settings::text(v, "runtime") != "" { LocalFirst::Ready } else { LocalFirst::Starting }
+  }
+  if settings::text(v, "blocked") != "profile" {
+    return if settings::text(v, "runtime") == "" { LocalFirst::Starting } else { LocalFirst::Ready }
+  }
+  local_first_of(local_logins(on))
+}
+
+/// Of the machine's agents as its station reads them (none read yet: none), with no agent to run on.
+fn local_first_of(logins : Option[ImmArray[core_bus::TypedMachineLogin]]) -> LocalFirst {
+  let list = match logins { Some(l) if l.length() > 0 => l; _ => return LocalFirst::Starting }
+  // (the station takes a login up once, as it reads it: one still on no profile was taken off by its person, and is
+  // theirs to use again)
+  for l in list { if local_login_usable(l) { return LocalFirst::Offered(l.runtime) } }
+  for l in list { if l.installed.unwrap_or(false) { return LocalFirst::SignedOut(l.runtime) } }
+  LocalFirst::NoAgent
+}
+
+fn local_login_usable(l : core_bus::TypedMachineLogin) -> Bool {
+  l.logged_in.unwrap_or(false) && l.usable
+}
+
+fn local_machine_word() -> String {
+  sf::t(if settings::local_machine_pc() { "web-main.local.machine.pc" } else { "web-main.local.machine.mac" })
+}
+
+/// The page's second line.
+fn local_first_sub(on : NewOn) -> String {
+  let machine = ("machine", local_machine_word())
+  match local_first(on) {
+    LocalFirst::Starting => sf::t("web-main.local.sub.starting", args=[machine])
+    LocalFirst::Failed(_) => sf::t("web-main.local.failed", args=[machine])
+    LocalFirst::NoAgent | LocalFirst::SignedOut(_) => sf::t("web-main.local.sub.none", args=[machine])
+    LocalFirst::Offered(rt) => sf::t("web-main.local.sub.offered", args=[machine, ("agent", settings::runtime_label(rt))])
+    LocalFirst::Ready => {
+      let rt = settings::text((on.view)(), "runtime")
+      let logins = match local_logins(on) { Some(xs) => xs; Option::None => [].take_imm() }
+      let own : Array[core_bus::TypedMachineLogin] = []
+      for l in logins {
+        if l.runtime == rt && l.logged_in.unwrap_or(false) {
+          own.push(l)
+        }
+      }
+      let args = [machine, ("agent", settings::runtime_label(rt))]
+      if own.length() == 0 { sf::t("web-main.local.sub.plain", args=[machine]) } else if own[0].keyed.unwrap_or(false) { sf::t("web-main.local.sub.key", args~) } else { sf::t("web-main.local.sub.login", args~) }
+    }
+  }
+}
+
+/// What is under the composer (wide) or in the scene (narrow), `room` wide.
+fn local_first_node(w : view::View, on : NewOn, room : () -> Double) -> Unit {
+  settings::machine_sessions_ask(w, on.frame.core, fn() { on.address() })
+  let l = "src/sfpages/local_first.pion@stillfail"
+  w.lines_up(.Is(Some(.Middle)), loc=l) |> ignore
+  w.show(fn() { side_send_signal(new_frame_draft(on.frame, on.w)).get() is Some(_) }, fn(k) {
+    k.row(.Is(true), loc=l).gap(.Is(ui::Space::S2.px()), loc=l).lines_up(.Is(Some(.Middle)), loc=l) |> ignore
+    sf::words_node(k, fn() { sf::t("web-main.local.held") }, fn() { new_status }, loc=l) |> ignore
+    sf::button_node(k, fn() { sf::t("web-main.local.heldCancel") }, fn() { side_send_signal(new_frame_draft(on.frame, on.w)).set(Option::None) }, tone=.Ghost, compact=true, loc=l) |> ignore
+  }, loc=l)
+  w.pick(fn() { local_first(on) }, at_once=true, fn(p, now) {
+    p.width(.By(fn() { Some(room()) }), loc=l) |> ignore
+    match now {
+      LocalFirst::Starting => ()
+      LocalFirst::Failed(why) => local_first_failed_node(p, why)
+      LocalFirst::Ready => local_sessions_node(p, on)
+      LocalFirst::NoAgent => local_agents_node(p, on, "")
+      LocalFirst::SignedOut(rt) | LocalFirst::Offered(rt) => local_agents_node(p, on, rt)
+    }
+  }, loc=l)
+}
+
+/// Its station did not start: why, where that says what to do, tried again or its log looked at.
+fn local_first_failed_node(p : view::View, why : String) -> Unit {
+  let l = "src/sfpages/local_first.pion@stillfail"
+  p.lines_up(.Is(Some(.Middle)), loc=l).gap(.Is(ui::Space::S2.px()), loc=l) |> ignore
+  if why == "unpack" || why == "noStation" {
+    sf::words_node(p, fn() { sf::t("web-main.local.failed.unpack") }, fn() { new_status }, loc=l).words_centered(.Is(true), loc=l) |> ignore
+  }
+  p.box(fn(r) {
+    r.row(.Is(true), loc=l).gap(.Is(ui::Space::S2.px()), loc=l) |> ignore
+    sf::button_node(r, fn() { sf::t("common.retry") }, fn() { sfbase::local_space_retry() }, tone=.Primary, loc=l) |> ignore
+    sf::button_node(r, fn() { sf::t("web-main.local.log") }, fn() { sfbase::local_station_log() }, tone=.Ghost, loc=l) |> ignore
+  }, loc=l)
+  |> ignore
+}
+
+/// The three latest sessions of the machine's terminal, each looked at before it is gone on with, and all of them.
+fn local_sessions_node(p : view::View, on : NewOn) -> Unit {
+  let l = "src/sfpages/local_first.pion@stillfail"
+  let at = fn() { on.address() }
+  let all = fn() { collections::arr_filter(settings::machine_sessions_of(at()), fn(s) { !settings::flag(Some(s), "own") }) }
+  p.show(fn() { all().length() > 0 }, fn(c) {
+    c.width_share(.Is(1.0), loc=l).padding(.Is((0.0, ui::Space::S4.px(), 0.0, 0.0)), loc=l) |> ignore
+    sf::section_heading_node(c, fn() { sf::t("web-main.local.sessions") }, loc=l)
+    sf::group_node(c, fn(g) {
+      g.each(fn() { collections::arr_iter(all()).take(3).to_array() }, fn(s) { settings::text(Some(s), "id") }, fn(row, s) {
+        let sv = fn() { Some(s.get()) }
+        let words = fn() { settings::first_text(sv(), ["title", "first"], "") }
+        sf::row_box_node(row, words, press=fn() { settings::look_at_machine_session(on.frame.core, signals::untracked(at), signals::untracked(fn() { s.get() })) }, fn(r) {
+          local_lead(r, fn(m) { sf::maker_mark_node(m, "", signals::untracked(fn() { settings::text(sv(), "runtime") }), 16.0, loc=l) |> ignore })
+          r.title(cut=true)
+          r.note(fn() { settings::text(sv(), "where") }, cut=true)
+          r.value(fn() { settings::text(sv(), "when") })
+        }, loc=l)
+      }, loc=l)
+      g.show(fn() { all().length() > 3 }, fn(row) {
+        let words = fn() { sf::t("web-main.local.allSessions", args=[("n", all().length().to_string())]) }
+        sf::row_box_node(row, words, press=fn() { settings::open_machine_sessions(on.frame.core, signals::untracked(at), "") }, fn(r) {
+          r.icon("monitor")
+          r.title(cut=true)
+          r.chevron()
+        }, loc=l)
+      }, loc=l)
+    }, loc=l)
+  }, loc=l)
+}
+
+/// A row's mark in a lead as wide as an icon's, so every title of the card begins on one line.
+fn local_lead(r : sf::RowScope, make : (view::View) -> Unit) -> Unit {
+  let l = "src/sfpages/local_first.pion@stillfail"
+  r.lead(fn(m) {
+    m.box(fn(b) {
+      b.width(.Is(Some(22.0)), loc=l).row(.Is(true), loc=l).lines_up(.Is(Some(.Middle)), loc=l).lies_along(.Is(.Middle), loc=l) |> ignore
+      make(b)
+    }, loc=l) |> ignore
+  })
+}
+
+/// The agents the ways are of: those the machine has, the one to go on with first (`first`, "" none). Claude Code and
+/// Codex only where it has none: one its person never put here is no way of theirs to start.
+fn local_agents_shown(logins : Array[core_bus::TypedMachineLogin], first : String) -> Array[String] {
+  let out : Array[String] = if first == "" { [] } else { [first] }
+  for l in logins {
+    if l.runtime != "" && l.installed == Some(true) && !out.contains(l.runtime) { out.push(l.runtime) }
+  }
+  if out.length() == 0 { ["claude", "codex"] } else { out }
+}
+
+/// What runtime `rt` is signed in to with, as its button says it beside the row's whole name.
+fn local_sign_in_name(rt : String) -> String {
+  match rt { "claude" => "Claude"; "codex" => "ChatGPT"; "copilot" => "Copilot"; "grok" => "Grok"; "agy" => "Google"; _ => settings::runtime_label(rt) }
+}
+
+/// The ways to an agent: those `local_agents_shown` says (`signed_out` first, "" none), or a key.
+fn local_agents_node(p : view::View, on : NewOn, signed_out : String) -> Unit {
+  let l = "src/sfpages/local_first.pion@stillfail"
+  let logins_now = signals::computed(fn(_) { local_logins(on) }, same=sfbase::opt_machine_logins_same, loc=l)
+  let login_rows = fn() { match logins_now.get() { Some(xs) => xs.to_array(); Option::None => [] } }
+  let installed = fn(rt : String) {
+    collections::arr_iter(login_rows()).any(fn(x) { x.runtime == rt && x.installed == Some(true) })
+  }
+  let usable = fn(rt : String) {
+    collections::arr_iter(login_rows()).any(fn(x) { x.runtime == rt && local_login_usable(x) })
+  }
+  let use_login = fn(rt : String) {
+    let core = on.frame.core
+    (core.call)("profile.useMachineLogin", settings::obj([("station", settings::str(signals::untracked(fn() { on.address() }))), ("runtime", settings::str(rt))]), fn(r) {
+      match r { Ok(_) => (); Err(e) => (core.say)(settings::error_text(e)) }
+    })
+  }
+  // (its flow on the profiles' add page: the program put here first where there is none (`missing`, its runtime), asked
+  // for by this press alone, then signed in to; back here)
+  let begin = fn(provider : String, missing : String) {
+    let at = signals::untracked(fn() { on.address() })
+    guard at != "" && !signals::untracked(on.going) else { return }
+    if provider != "" { add_profile_start.set(at, [("provider", settings::str(provider)), ("method", settings::str("plan"))]) }
+    if missing != "" {
+      let core = on.frame.core
+      (core.call)("software.update", settings::obj([("station", settings::str(at)), ("id", settings::str(missing))]), fn(r) {
+        match r { Ok(_) => (); Err(e) => (core.say)(settings::error_text(e)) }
+      })
+    }
+    settings::profile_back_to_new_chat(at)
+    sfbase::open_page(.Setting(settings::Route::NewProfile(at)))
+  }
+  p.box(fn(c) {
+    c.width_share(.Is(1.0), loc=l).padding(.Is((0.0, ui::Space::S3.px(), 0.0, 0.0)), loc=l) |> ignore
+    sf::group_node(c, fn(g) {
+      g.each(fn() { local_agents_shown(login_rows(), signed_out) }, fn(rt) { rt }, fn(g, each) {
+        let rt = signals::untracked(fn() { each.get() })
+        let name = settings::runtime_label(rt)
+        sf::row_box_node(g, fn() { name }, fn(r) {
+          local_lead(r, fn(m) { sf::provider_logo_node(m, rt, "subscription", pl_logo, "", loc=l) |> ignore })
+          r.title(cut=true)
+          r.note(fn() {
+            if usable(rt) { sf::t("web-main.local.agent.signedIn") } else if installed(rt) { sf::t("web-main.local.agent.signedOut") } else if rt == "claude" { sf::t("web-main.local.agent.claude") } else { sf::t("web-main.local.agent.codex") }
+          }, cut=true)
+          r.control(fn(e) {
+            e.pick(fn() { (installed(rt), usable(rt)) }, at_once=true, fn(b, k) {
+              let (has, own) = k
+              if own {
+                sf::button_node(b, fn() { sf::t("android-settings.machine.use") }, fn() { use_login(rt) }, tone=if rt == signed_out { .Primary } else { .Plain }, busy=fn() { settings::is_doing(on.frame.core, ["profile.useMachineLogin"], [("station", on.address()), ("runtime", rt)]) }, compact=true, loc=l) |> ignore
+                return
+              }
+              sf::button_node(b, fn() {
+                sf::t("web-main.local.signIn", args=[("name", local_sign_in_name(rt))])
+              }, fn() { begin(settings::runtime_plan_provider(rt), if has { "" } else { rt }) }, tone=if rt == signed_out { .Primary } else { .Plain }, compact=true, loc=l) |> ignore
+            }, loc=l)
+          })
+        }, loc=l)
+      }, loc=l)
+      sf::row_box_node(g, fn() { sf::t("web-main.local.apiKey") }, press=fn() { begin("", "") }, fn(r) {
+        r.icon("key")
+        r.title(cut=true)
+        r.note(fn() { sf::t("web-main.local.apiKeyNote") }, cut=true)
+        r.chevron()
+      }, loc=l)
+    }, loc=l)
+  }, loc=l)
+  |> ignore
+}
+
+/// The folder the chat works in, as a control of the composer's row: the one worked in last at first, another of those
+/// lately worked in, any other of this machine, or none.
+fn local_folder_control_node(r : view::View, on : NewOn, floating : Bool) -> Unit {
+  let l = "src/sfpages/local_first.pion@stillfail"
+  let sessions = fn() { settings::machine_sessions_of(on.address()) }
+  let words = fn() {
+    let f = sfbase::local_folder(sessions())
+    if f == "" { sf::t("web-main.local.folder") } else { sfbase::local_folder_name(f) }
+  }
+  new_capsule_node(r, words, floating, fn() { false }, fn(from) {
+    guard !signals::untracked(on.going) else { return }
+    let (now, folders) = signals::untracked(fn() { (sfbase::local_folder(sessions()), sfbase::local_folders(sessions())) })
+    let choices : Array[sf::Choice] = []
+    for f in folders { choices.push(sf::choice(f, sfbase::local_folder_name(f), note=f, icon="folder")) }
+    choices.push(sf::choice("", sf::t("web-main.local.folder.none")))
+    choices.push(sf::choice("?", sf::t("web-main.local.folder.other")))
+    sf::pick(sf::t("web-main.local.folder"), choices, now, fn(k) { if k == "?" { sfbase::local_folder_ask() } else { sfbase::local_folder_pick(k) } }, from=.Node(from))
+  }, fn(b) {
+    sf::icon_node(b, "folder", new_mark, .By(fn() { sf::theme().p.text }), loc=l) |> ignore
+    sf::words_node(b, words, fn() { new_capsule_words }, loc=l) |> ignore
+    sf::icon_node(b, "chevron-down", new_chevron, .By(fn() { sf::theme().p.muted }), loc=l) |> ignore
+  })
+}
+
+/// Sent while nothing can run it yet: kept where it is written, to go by itself once something can.
+fn local_first_send(on : NewOn, d : sfbase::Writing) -> Bool {
+  if !local_first_is(on) || signals::untracked(fn() { local_first(on) }) == LocalFirst::Ready { return false }
+  side_send_signal(new_frame_draft(on.frame, on.w)).set(Some((sfbase::writing_local_seq(d), sfbase::refs_serialized(d.key, d.field))))
+  true
+}
+
+/// Signing in from this device's own space (the sidebar's foot): the browser's page, as the sign-in page's button does.
+pub fn local_sign_in(src : sfbase::Source) -> Unit {
+  landing.signed_in_here.set(true)
+  (src.sign_in)()
+}
+
+pub fn local_sign_in_words(src : sfbase::Source) -> String {
+  match (src.sign_in_step)() {
+    sfbase::SignInStep::Opening => sf::t("common.opening")
+    sfbase::SignInStep::Verifying => sf::t("android-settings.signIn.signingIn")
+    sfbase::SignInStep::InBrowser => sf::t("android-settings.signIn.reopen")
+    sfbase::SignInStep::Idle | sfbase::SignInStep::Failed(_) => sf::t("web-main.local.signInRow", args=[("app", sf::product())])
+  }
+}
+
+pub fn local_sign_in_tip(src : sfbase::Source) -> String {
+  match (src.sign_in_step)() {
+    sfbase::SignInStep::InBrowser => sf::t("android-settings.signIn.waiting")
+    sfbase::SignInStep::Failed("") => sf::t("core-logic.accounts.login.failed")
+    sfbase::SignInStep::Failed(why) => why
+    _ => sf::t("web-main.local.signInTip")
+  }
+}
+
+/// The account just signed in from here beside this device's own chats that has no workspace and none waiting for it:
+/// one of its own is made at once, as the landing makes it where there are no chats here (landing_node.pion).
+pub fn local_new_account(src : sfbase::Source) -> Option[codec::Json] {
+  if !landing.signed_in_here.get() { return Option::None }
+  let entries = match src.topic("workspaces", collections::ordered_map_new()).get().value { Some(codec::Json::Array(xs)) => xs; _ => return Option::None }
+  let mut own = false
+  let mut made : Option[codec::Json] = Option::None
+  for e in entries {
+    let account = settings::field(Some(e), "account")
+    if settings::text(account, "sub") == "local" { own = true; continue }
+    if !settings::flag(Some(e), "loaded") { return Option::None }
+    if settings::items(Some(e), "workspaces").length() == 0 && settings::items(Some(e), "invitations").length() == 0 { made = account }
+  }
+  if own { made } else { Option::None }
+}
+
+pub fn local_new_account_made(src : sfbase::Source, account : Option[codec::Json]) -> Unit {
+  guard account is Some(_) && !src.read_only else { return }
+  landing.signed_in_here.set(false)
+  create_workspace(src, account, "")
+}

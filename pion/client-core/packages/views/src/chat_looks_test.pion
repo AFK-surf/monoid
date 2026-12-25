@@ -73,6 +73,14 @@ test "chat looks: stationUpdate of an update under way, failed or offered" {
   let error = station_update(ov(local + ",\"state\":\"failed\",\"message\":\"disk full\"}"), chat, None, false, true, "S", "en")
   clt_must(clt_text(error).contains("\"detail\":\"disk full\"") && clt_text(error).contains("\"canUpdate\":false"), "no retry from chat")
   clt_must(station_update(ov("{\"id\":\"station\",\"newer\":true}"), chat, None, false, true, "S", "en").is_none(), "not updatable from here")
+  // (waiting on conditions of its own before it updates itself: no newer release offered, its progress and error still)
+  let waiting = "{\"id\":\"station\",\"newer\":true,\"updatable\":true,\"auto\":false,\"latest\":\"2\",\"channel\":\"beta\",\"autoWhen\":[\"until 2026-12-14T08:20:00Z\"]"
+  clt_must(station_update(ov(waiting + "}"), chat, None, false, true, "S", "en").is_none(), "waiting: no newer release")
+  clt_must(clt_text(station_update(ov(waiting + ",\"state\":\"updating\"}"), chat, None, false, true, "S", "en")).contains("\"tone\":\"busy\""), "waiting: progress")
+  let waiting_failed = station_update(ov(waiting + ",\"state\":\"failed\",\"message\":\"disk full\"}"), chat, None, false, true, "S", "en")
+  clt_must(clt_text(waiting_failed).contains("\"tone\":\"trouble\"") && clt_text(waiting_failed).contains("\"canUpdate\":true"), "waiting: error")
+  let none_waited = "{\"id\":\"station\",\"newer\":true,\"updatable\":true,\"latest\":\"2\",\"channel\":\"beta\",\"autoWhen\":[\"\"]}"
+  clt_must(clt_text(station_update(ov(none_waited), chat, None, false, true, "S", "en")).contains("\"tone\":\"notice\""), "blank autoWhen: offered")
   clt_must(station_update(clt_j("{}"), chat, None, false, true, "S", "en").is_none(), "none said")
 }
 
@@ -91,6 +99,44 @@ test "chat looks: the outbox while the station updates or is down" {
   clt_must(y.contains("\"state\":\"sending\"") && y.contains("\"held\":true") && y.contains("\"waits\""), "never sent: may be taken back: " + y)
 }
 
+test "chat looks: no code of the core's is said as why a message did not go" {
+  let kept = OutboxKept::{ raw_of: fn(id : String) -> Option[base_codec::Json] { if id == "said" { None } else { Some(clt_j("{\"unreached\":true}")) } } }
+  let entry = fn(id : String, error : String) -> String {
+    base_codec::json_stringify(outbox_worded([clt_j("{\"id\":\"" + id + "\",\"state\":\"failed\",\"error\":\"" + error + "\"}")], kept, "zh")[0])
+  }
+  for code in ["waiting_station", "station_unregistered"] {
+    let waits = entry("a", code)
+    clt_must(waits.contains("\"state\":\"sending\"") && waits.contains("\"held\":true") && waits.contains("\"waits\"") && !waits.contains(code), "goes by itself once reached: " + waits)
+  }
+  for code in ["network_error", "upload"] {
+    let cut = entry("a", code)
+    clt_must(cut.contains("\"state\":\"failed\"") && cut.contains("\"error\"") && !cut.contains(code), "in words: " + cut)
+  }
+  for code in ["sql_error", "invalid_params", "http_503", "storage: disk I/O error", "Could not reach station \\\"st1\\\"."] {
+    let bare = entry("a", code)
+    clt_must(bare.contains("\"state\":\"failed\"") && !bare.contains("error"), "no words for it: none said: " + bare)
+  }
+  let kept_out = entry("said", "storage: disk I/O error")
+  clt_must(!kept_out.contains("error"), "the database's own text is not said: " + kept_out)
+  for code in ["no_new_session", "bad_response", "network_error"] {
+    let worded = entry("said", code)
+    clt_must(worded.contains("\"error\"") && !worded.contains(code), "in words: " + worded)
+  }
+  let said = entry("said", "disk full")
+  clt_must(said.contains("\"error\":\"disk full\""), "the station's own words kept: " + said)
+}
+
+test "chat looks: a chat not made yet says why in words, never by a code" {
+  let shown = fn(why : String) -> String { base_codec::json_stringify(project_pending_chat([], Some(why), None, "a@b.c", 0L, lang="zh")) }
+  for code in ["station_unregistered", "storage: disk I/O error"] {
+    clt_must(!shown(code).contains("\"failed\""), "nothing to say: " + shown(code))
+  }
+  for code in ["network_error", "no_new_session"] {
+    clt_must(shown(code).contains("\"failed\"") && !shown(code).contains(code), "in words: " + shown(code))
+  }
+  clt_must(shown("disk full").contains("\"failed\":\"disk full\""), "the station's own words kept: " + shown("disk full"))
+}
+
 test "chat looks: a move under way, and the latest failed one not let be" {
   let named = fn(id : String) -> String { if id == "aaaaaaaaaaaaaaaa" { "Willow" } else { "" } }
   let moving = moving_of(clt_j("[{\"sessions\":[\"s2\"],\"to\":\"x\"},{\"sessions\":[\"s1\"],\"to\":\"bbbbbbbbbbbbbbbbbb\",\"held\":true}]"), ["s1"], named, "en")
@@ -103,6 +149,10 @@ test "chat looks: a move under way, and the latest failed one not let be" {
   clt_must(!clt_text(moving_of(clt_j(staged), ["s1"], named, "en", brief=true)).contains("progress"), "a list's row: never how far")
   let off = clt_text(moving_of(clt_j(staged), ["s1"], named, "en", offline=true))
   clt_must(off.contains("\"detail\":\"Can't reach its station: confirming how the move stands\"") && !off.contains("progress"), "not reached: confirming, nothing past: " + off)
+  let paused = clt_text(moving_of(clt_j("[{\"sessions\":[\"s1\"],\"stage\":\"put\",\"paused\":true,\"progress\":{\"done\":1,\"total\":2,\"unit\":\"files\"}}]"), ["s1"], named, "en"))
+  clt_must(paused.contains("File transfer paused") && paused.contains("progress") && paused.contains("canPause"), "paused: " + paused)
+  let queued = clt_text(moving_of(clt_j("[{\"sessions\":[\"s1\"],\"stage\":\"queued\"}]"), ["s1"], named, "en"))
+  clt_must(queued.contains("detail") && !queued.contains("canPause"), "waiting for its turn, nothing of it to pause: " + queued)
   let stopping = clt_text(moving_of(clt_j("[{\"sessions\":[\"s1\"],\"stage\":\"put\",\"stopping\":true,\"progress\":{\"done\":1,\"total\":2,\"unit\":\"files\"}}]"), ["s1"], named, "en"))
   clt_must(stopping.contains("\"detail\":\"Stopping the move\"") && !stopping.contains("progress"), "stopping: " + stopping)
   let later = clt_text(moving_of(clt_j("[{\"sessions\":[\"s1\"],\"stage\":\"later\",\"progress\":{\"done\":1,\"total\":2,\"unit\":\"files\"}}]"), ["s1"], named, "en"))
@@ -120,4 +170,22 @@ test "chat looks: a move under way, and the latest failed one not let be" {
   clt_must(clt_text(move_failed_of(failed, ["s1"], named, none_gone)) == "{\"to\":\"x\",\"toName\":\"Pine\",\"error\":\"later\",\"at\":3000}", "the latest with words")
   clt_must(move_failed_of(failed, ["s1"], named, fn(k : String) -> Double { if k == "s1" { 3000.0 } else { 0.0 } }).is_none(), "let be at it")
   clt_must(move_failed_of(failed, ["s9"], named, none_gone).is_none(), "another chat's")
+}
+
+test "chat looks: a station's update offered to a manager alone, a version let be never" {
+  let ov = clt_j("{\"updates\":[{\"id\":\"station\",\"installed\":true,\"version\":\"0.1.100\",\"latest\":\"0.1.120\",\"newer\":true,\"channel\":\"stable\",\"auto\":false,\"updatable\":true,\"state\":\"idle\"}]}")
+  let chat = clt_j("{}")
+  let field = fn(u : Option[base_codec::Json], k : String) -> Option[base_codec::Json] {
+    match u {
+      Some(v) => base_codec::json_get(v, k)
+      None => None
+    }
+  }
+  let manager = station_update(ov, chat, None, true, true, "alpha", "en")
+  clt_must(manager.is_some(), "a manager offered it")
+  clt_must(clt_text(field(manager, "to")) == "\"0.1.120\"" && clt_text(field(manager, "canUpdate")) == "true", "a manager offered it to update: " + clt_text(manager))
+  let member = station_update(ov, chat, None, true, false, "alpha", "en")
+  clt_must(member.is_some(), "a member told of it")
+  clt_must(clt_text(field(member, "canUpdate")) == "false" && clt_text(field(member, "detail")) == "\"Ask an admin to update\"", "a member cannot update it: " + clt_text(member))
+  clt_must(station_update(ov, chat, Some("stable:0.1.120"), true, true, "alpha", "en").is_none(), "the version let be")
 }

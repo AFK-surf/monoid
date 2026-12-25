@@ -1,3 +1,4 @@
+import "host_shim"
 import "base_codec"
 import "host_mesh"
 import "station_common"
@@ -12,6 +13,8 @@ import "host_runtime"
 
 let PEER_LEVEL_MIN_MS : Int64 = 15000L
 let PEER_LEVEL_COALESCE_BYTES : Int = 16384
+// While a head is large, a burst's next export waits this long after the last whole one (copies.ts EXPORT_BURST_MIN_MS).
+let EXPORT_BURST_MIN_MS : Int64 = PEER_LEVEL_MIN_MS
 
 fn estimated_peer_head_bytes(h : station_replica::Head) -> Int {
   if h.transcript_manifest is Some(_) { return PEER_LEVEL_COALESCE_BYTES }
@@ -28,7 +31,7 @@ fn Copies::keeping_of(self : Copies, key : String) -> Keeping {
   match self.keeping.get(key) {
     Some(k) => k
     None => {
-      let k = Keeping::{to:0L,error:None,reason:"",answers:false,tries:0,known:None,head:"",again_at:-1L,again_fresh:true,at:-1L,missing:0,busy:false,asked:false}
+      let k = Keeping::{to:0L,error:None,reason:"",answers:false,tries:0,known:None,head:"",again_at:-1L,again_fresh:true,at:-1L,missing:0,partial:false,lacking:0,busy:false,asked:false,manifests:ReadManifests::new()}
       self.keeping.set(key,k)
       k
     }
@@ -37,7 +40,7 @@ fn Copies::keeping_of(self : Copies, key : String) -> Keeping {
 
 // What the export knows of where a file is now (`sources`): only files the station's own copy names.
 fn Copies::sources(self : Copies, hashes : Array[String]) -> Result[Map[String,String],String] {
-  export_sources(self.exports, fn() -> Bool { self.stop.load() != 0 }, hashes)
+  copies_step("export", fn() { export_sources(self.exports, fn() -> Bool { self.stop.load() != 0 }, hashes) })
 }
 
 fn export_sources(exports : host_runtime::BoundedChan[ExportAsk], stopped : () -> Bool, hashes : Array[String], until_us : Int64 = 0L) -> Result[Map[String,String],String] {
@@ -65,8 +68,11 @@ fn Copies::level_newest_on(
   ask : (String, String, base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed],
   sources : (Array[String]) -> Result[Map[String, String], String],
   pass_export : () -> Option[Array[String]],
+  on_partial~ : (Int64, Int) -> Unit = fn(_to : Int64, _lacking : Int) -> Unit { () },
+  probe_lan~ : Bool = false,
 ) -> Result[(station_replica::Head,Levelled),Failed] {
-  let mut cur = match self.heads.get(ws) { Some(h) => h; None => return Err(Failed::{why:"no copy of this workspace's",unreached:false}) }
+  let mut cur = match self.heads.get(ws) { Some(h) => h; None => return Err(Failed::{refused: false, why:"no copy of this workspace's",unreached:false}) }
+  let manifests = match self.keeping.get(ws + "\n" + peer) { Some(k) => k.manifests; None => ReadManifests::new() }
   let mut known = initial
   let mut from_initial = initial is Some(_)
   let mut no_progress = 0
@@ -82,14 +88,22 @@ fn Copies::level_newest_on(
       sources,
       fn(k : Known, n : Int) -> Unit { seen = Some(k); sent = n },
       fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] { ask(ws, peer, r, b) },
-      fn(h : station_replica::Head) -> Result[Option[Map[String, Int64]], String] { own_transcripts(self.data, h) },
+      fn(h : station_replica::Head) -> Result[Option[Map[String, Int64]], String] { copies_step("manifest", fn() { own_transcripts(self.data, h, stopped=fn() -> Bool { self.stop.load() != 0 }) }) },
       station_replica::drop_files_page,
       peer_zstd=self.peer_zstd.get(peer).unwrap_or(false),
       on_zstd=fn(z : Bool) -> Unit { self.peer_zstd.set(peer, z) },
       peer_patch=self.peer_patch.get(peer).unwrap_or(false),
       on_patch=fn(p : Bool) -> Unit { self.peer_patch.set(peer, p) },
-      // (a keeper station holds the chats alone, copies.ts `#level`)
-      include_transcripts=false,
+      peer_light=self.peer_light.get(peer).unwrap_or(false),
+      on_light=fn(v) { self.peer_light.set(peer,v) },
+      peer_manifest=self.peer_manifest.get(peer).unwrap_or(false),
+      on_manifest=fn(m : Bool) -> Unit { self.peer_manifest.set(peer, m) },
+      chat=!probe_lan && self.chat_path(peer),
+      include_attachments=self.backup.include_attachments,
+      include_transcripts=(probe_lan || !self.chat_path(peer)) && self.backup.include_transcripts,
+      manifests=manifests,
+      on_partial=on_partial,
+      stopped=fn() -> Bool { self.stop.load() != 0 },
     ) {
       Ok(done) => return Ok((cur,done))
       Err(f) if f.why.starts_with("ENOENT") => {
@@ -106,27 +120,34 @@ fn Copies::level_newest_on(
       Err(f) => return Err(f)
     }
   }
-  Err(Failed::{why:"not levelled",unreached:false})
+  Err(Failed::{refused: false, why:"not levelled",unreached:false})
+}
+
+fn is_old_replica_refusal(why : String) -> Bool {
+  why.contains("no such replica request") || why.contains("is required") || why.contains("are required") || why.contains("unknown")
 }
 
 // Why a failure kept `peer` from being brought level, and whether it answers all the same (copies.ts `#failedWhy`):
-// only a station no link to which opens is not reached; any other failure asks it `replica.hello`, a few bytes its
-// process answers, and taken back, it is up and slow.
+// A refusal already proves the peer answered. Only ambiguous failures need a liveness probe.
 fn Copies::failed_why(self : Copies, w : World, ws : String, peer : String, f : Failed, was_away : Bool) -> (String,Bool) {
   if self.old.contains(peer) { return ("old",false) }
+  if f.refused {
+    if is_old_replica_refusal(f.why) { self.old.set(peer,true); return ("old",false) }
+    return ("error",false)
+  }
   if f.unreached || (was_away && !self.online.contains(peer)) {
     let _ = self.online.remove(peer)
     return ("offline",false)
   }
-  match ask_place(self.plane,self.stop,ws,peer,self.hello_request(w,ws),None) {
+  match copies_step("probe", fn() { ask_place(self.plane,self.stop,ws,peer,self.hello_request(w,ws,probe=true),None) }) {
     Ok(_) => { self.online.set(peer,true); ("error",true) }
-    Err(e) if !e.unreached => { self.old.set(peer,true); ("old",false) }
+    Err(e) if e.refused => { self.old.set(peer,true); ("old",false) }
     Err(_) => { let _ = self.online.remove(peer); ("offline",false) }
   }
 }
 
 // `now`: not waiting for a retry already set; `fresh`: what the place holds asked of it, not taken as known.
-fn Copies::level(self : Copies, w : World, ws : String, peer : String, now : Bool, fresh : Bool) -> Unit {
+fn Copies::level(self : Copies, w : World, ws : String, peer : String, now : Bool, fresh : Bool, probe_lan~ : Bool = false) -> Unit {
   self.level_on(
     ws,
     peer,
@@ -141,6 +162,11 @@ fn Copies::level(self : Copies, w : World, ws : String, peer : String, now : Boo
     fn(w2 : String, p2 : String) -> String { peer_name_in(w, self.data, w2, p2) },
     fn() -> Option[Array[String]] { self.pass_export(w) },
     fn(p2 : String, w2 : String, f : Failed, was_away : Bool) -> (String, Bool) { self.failed_why(w, w2, p2, f, was_away) },
+    on_trace=Some(copies_trace_to(self.handle.traces)),
+    probe_lan=probe_lan,
+    probe_ask=Some(fn(w2 : String, p2 : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+      self.ask_counted(w, "sync", w2, p2, r, b, probe_lan=true)
+    }),
   )
 }
 
@@ -157,10 +183,29 @@ fn Copies::level_on(
   peer_name : (String, String) -> String,
   pass_export : () -> Option[Array[String]],
   probe_peer : (String, String, Failed, Bool) -> (String, Bool),
+  on_trace~ : Option[(base_codec::Json) -> Unit] = None,
+  probe_lan~ : Bool = false,
+  probe_ask~ : Option[(String, String, base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed]] = None,
 ) -> Unit {
   if self.stop.load() != 0 { return }
   let key = ws + "\n" + peer
+  let newly = !self.keeping.contains(key)
   let k = self.keeping_of(key)
+  if newly {
+    // (a place failing before this station started again: its backoff goes on where it was, copies.ts `#level`)
+    let at = now_ms()
+    match self.handle.s3.retry_gate.get(ws + "\nstation:" + peer, "", at) {
+      Some((tries, next)) => {
+        k.tries = tries
+        if next > at && !now {
+          k.again_at = next
+          k.again_fresh = true
+          return
+        }
+      }
+      None => ()
+    }
+  }
   // (one level of a place at a time: asked again meanwhile, it goes again once this ends)
   if k.busy { k.asked = true; return }
   if k.again_at >= 0L && !now { return }
@@ -170,8 +215,8 @@ fn Copies::level_on(
   k.again_fresh = true
   let head = match self.heads.get(ws) { Some(h) if publishable_head(h) => h; _ => return }
   if fresh { k.known = None }
-  if k.known is Some(_) && k.head == head_said(head) && k.error is None { return }
-  if !now && !fresh && k.error is None && k.known is Some(_) && k.at >= 0L && estimated_peer_head_bytes(head) >= PEER_LEVEL_COALESCE_BYTES {
+  if !probe_lan && k.known is Some(_) && k.head == head_said(head) && k.error is None { return }
+  if !probe_lan && !now && !fresh && k.error is None && k.known is Some(_) && k.at >= 0L && estimated_peer_head_bytes(head) >= PEER_LEVEL_COALESCE_BYTES {
     let elapsed = now_ms() - k.at
     if elapsed >= 0L && elapsed < PEER_LEVEL_MIN_MS {
       k.again_at = k.at + PEER_LEVEL_MIN_MS
@@ -183,13 +228,13 @@ fn Copies::level_on(
   let was_reason = k.reason
   k.busy = true
   self.levelling += 1
-  self.level_once_on(ws, peer, k, was_error, was_reason, ask, sources, now_ms, log_err, peer_name, pass_export, probe_peer)
+  self.level_once_on(ws, peer, k, was_error, was_reason, ask, sources, now_ms, log_err, peer_name, pass_export, probe_peer, on_trace=on_trace, probe_lan=probe_lan, probe_ask=probe_ask)
   self.levelling -= 1
   k.busy = false
   if k.asked && self.stop.load() == 0 {
     k.asked = false
     if station_common::str_array_contains(self.targets(ws),peer) {
-      self.level_on(ws, peer, k.error is None, false, ask, sources, now_ms, log_err, peer_name, pass_export, probe_peer)
+      self.level_on(ws, peer, k.error is None, false, ask, sources, now_ms, log_err, peer_name, pass_export, probe_peer, on_trace=on_trace, probe_ask=probe_ask)
     }
   }
   // (what a pass asked for meanwhile, once no level is under way)
@@ -197,9 +242,12 @@ fn Copies::level_on(
     let wss = self.relevel.keys()
     self.relevel.clear()
     for x in wss {
-      for p in self.targets(x) {
-        self.level_on(x, p, false, false, ask, sources, now_ms, log_err, peer_name, pass_export, probe_peer)
-      }
+      self.level_all_on(x, fn(p : String) -> Unit {
+        self.level_on(x, p, false, false, ask, sources, now_ms, log_err, peer_name, pass_export, probe_peer, on_trace=on_trace, probe_ask=probe_ask)
+      })
+      self.probe_not_lan_peers_on(x, fn(p : String) -> Unit {
+        self.level_on(x, p, false, false, ask, sources, now_ms, log_err, peer_name, pass_export, probe_peer, on_trace=on_trace, probe_lan=true, probe_ask=probe_ask)
+      })
     }
   }
 }
@@ -218,24 +266,38 @@ fn Copies::level_once_on(
   peer_name : (String, String) -> String,
   pass_export : () -> Option[Array[String]],
   probe_peer : (String, String, Failed, Bool) -> (String, Bool),
+  on_trace~ : Option[(base_codec::Json) -> Unit] = None,
+  probe_lan~ : Bool = false,
+  probe_ask~ : Option[(String, String, base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed]] = None,
 ) -> Unit {
-  let mut result = self.level_newest_on(ws, peer, k.known, ask, sources, pass_export)
+  let start_ms = now_ms()
+  let prev_path = self.paths.get(peer)
+  let active_ask = if probe_lan { probe_ask.unwrap_or(ask) } else { ask }
+  let on_partial = fn(to : Int64, lacking : Int) -> Unit {
+    k.to = to
+    k.at = now_ms()
+    k.partial = true
+    k.lacking = lacking
+    self.publish_overview_snapshot()
+  }
+  let initial_known = if probe_lan { None } else { k.known }
+  let mut result = copies_step("level", fn() { self.level_newest_on(ws, peer, initial_known, active_ask, sources, pass_export, on_partial=on_partial, probe_lan=probe_lan) })
   match result {
     Ok((h,Behind)) => {
       // (this station's own copy is behind what that station keeps of it: a new generation, written there beside it)
-      let held = match place_held_with(fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] { ask(ws, peer, r, b) }, ws, h.origin, on_zstd=fn(z : Bool) -> Unit { self.peer_zstd.set(peer, z) }) { Ok(x) => x; Err(f) => { result = Err(f); station_replica::nothing_held() } }
+      let held = match place_held_with(fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] { active_ask(ws, peer, r, b) }, ws, h.origin, on_zstd=fn(z : Bool) -> Unit { self.peer_zstd.set(peer, z) }) { Ok(x) => x; Err(f) => { result = Err(f); station_replica::nothing_held() } }
       if result is Ok(_) {
         let mut after = 0L
         for g in held.gens { if gen_made(g.gen) > after { after = gen_made(g.gen) } }
         match self.export(base_codec::json_obj([("type",base_codec::json_str("newGenerations")),("after",base_codec::json_int64(after))])) {
           Ok(_) => {
             match pass_export() { Some(wss) => { for x in wss { self.relevel.set(x,true) } }; None => () }
-            result = match self.level_newest_on(ws, peer, None, ask, sources, pass_export) {
-              Ok((_,Behind)) => Err(Failed::{why:"that station keeps more of this station's than it has",unreached:false})
+            result = match copies_step("level", fn() { self.level_newest_on(ws, peer, None, active_ask, sources, pass_export, on_partial=on_partial, probe_lan=probe_lan) }) {
+              Ok((_,Behind)) => Err(Failed::{refused: false, why:"that station keeps more of this station's than it has",unreached:false})
               other => other
             }
           }
-          Err(e) => result = Err(Failed::{why:e,unreached:false})
+          Err(e) => result = Err(Failed::{refused: false, why:e,unreached:false})
         }
       }
     }
@@ -253,8 +315,13 @@ fn Copies::level_once_on(
       k.reason = ""
       k.answers = false
       k.tries = 0
+      k.partial = false
+      k.lacking = 0
+      copies_step("record", fn() { self.handle.s3.retry_gate.note_success(ws + "\nstation:" + peer, k.at) })
       self.prune_non_targets(ws)
-      if !self.handle.history.record(ws,now_ms(),"sync","station",peer,peer_name(ws,peer),true,(h.chats,h.messages,h.batches.length(),h.bytes),"",None) { log_err("copies: backup history not saved") }
+      if !copies_step("record", fn() { self.handle.history.record(ws,now_ms(),"sync","station",peer,peer_name(ws,peer),true,(h.chats,h.messages,h.batches.length(),h.bytes),"",None) }) { log_err("copies: backup history not saved") }
+      replica_level_station_ok(on_trace, start_ms, now_ms(), missing)
+      self.publish_overview_snapshot()
     }
     Ok((_,Behind)) => ()
     Err(f) => {
@@ -270,10 +337,14 @@ fn Copies::level_once_on(
         fn(was_away : Bool) -> (String, Bool) { probe_peer(peer, ws, f, was_away) },
         log_err,
         fn() -> Unit {
-          for p in self.targets(ws) {
-            self.level_on(ws, p, false, false, ask, sources, now_ms, log_err, peer_name, pass_export, probe_peer)
-          }
+          self.level_all_on(ws, fn(p : String) -> Unit {
+            self.level_on(ws, p, false, false, ask, sources, now_ms, log_err, peer_name, pass_export, probe_peer, on_trace=on_trace, probe_ask=probe_ask)
+          })
         },
+        start_ms=start_ms,
+        on_trace=on_trace,
+        probe_lan=probe_lan,
+        prev_path=prev_path,
       )
     }
   }
@@ -295,7 +366,42 @@ fn Copies::on_level_error(
   probe_peer : (Bool) -> (String, Bool),
   log_err : (String) -> Unit,
   on_relevel : () -> Unit,
+  start_ms~ : Int64 = -1L,
+  on_trace~ : Option[(base_codec::Json) -> Unit] = None,
+  probe_lan~ : Bool = false,
+  prev_path~ : Option[String] = None,
 ) -> Unit {
+  if f.why == RELAY_NO_LONGER_NEEDED {
+    k.known = None
+    k.error = None
+    k.reason = ""
+    k.answers = false
+    k.again_at = -1L
+    self.prune_non_targets(ws)
+    self.publish_overview_snapshot()
+    return
+  }
+  if f.why == RELAY_QUOTA {
+    k.known = None
+    k.error = Some(f.why)
+    k.reason = "quota"
+    k.answers = true
+    k.again_at = relay_retry(self.data,now_ms())
+    self.publish_overview_snapshot()
+    return
+  }
+  if (f.why == host_mesh::NOT_LAN_WHY || f.why == host_mesh::NOT_DIRECT_WHY) && self.chat_path(peer) {
+    if probe_lan && prev_path is Some(_) && prev_path == self.paths.get(peer) {
+      self.found_not_lan(peer, now_ms())
+      return
+    }
+    self.found_not_lan(peer, now_ms())
+    k.known = None
+    k.error = None
+    self.publish_overview_snapshot()
+    on_relevel()
+    return
+  }
   let not_lan = f.why == host_mesh::NOT_LAN_WHY
   if not_lan { self.found_not_lan(peer, now_ms()) }
   let refused_copies = !f.unreached && (f.why.contains("not accepting copies") || f.why.contains("disk is low"))
@@ -306,23 +412,44 @@ fn Copies::on_level_error(
   }
   let (reason, answers) = probe_peer(was_error is Some(_) && was_reason == "offline")
   let now_after = now_ms()
-  if reason != "old" && !not_lan && was_error is None { log_err("copies: a place not brought level (" + ws + ", " + peer + "): " + f.why) }
+  if self.stop.load() == 0 {
+    replica_level_station_failed(on_trace, if start_ms >= 0L { start_ms } else { now_after }, now_after, f.why, not_lan, reason, answers, refused_copies)
+  }
+  if reason != "old" && !not_lan && was_error is None {
+    log_err("copies: a place not brought level (" + ws + ", " + peer + "): " + f.why)
+    match host_shim::world() {
+      Some(w) => station_log_warn(w, "copies", "a place not brought level", [
+        ("ws", base_codec::json_str(ws)), ("place", base_codec::json_str(peer)), ("error", base_codec::json_str(f.why)),
+      ])
+      None => ()
+    }
+  }
   if (was_error is None || reason != was_reason) && !not_lan {
-    if !self.handle.history.record(ws, now_after, "sync", "station", peer, peer_name, false, (0, 0, 0, 0L), reason, Some(f.why)) { log_err("copies: backup history not saved") }
+    if !copies_step("record", fn() { self.handle.history.record(ws, now_after, "sync", "station", peer, peer_name, false, (0, 0, 0, 0L), reason, Some(f.why)) }) { log_err("copies: backup history not saved") }
   }
   k.error = Some(f.why)
   k.reason = reason
   k.answers = answers
   k.known = None
   if reason != "old" && station_common::str_array_contains(self.targets(ws), peer) {
-    let shift = if k.tries > 7 { 7 } else { k.tries }
-    let wait = RETRY_MS * (1L << shift)
-    k.tries += 1
-    k.again_at = now_after + (if wait > RETRY_MOST_MS { RETRY_MOST_MS } else { wait })
+    if not_lan || self.stop.load() != 0 {
+      // (one off the local network is let back in by `found_not_lan`'s own backoff; one failing as this station
+      // stops failed for that)
+      let shift = if k.tries > 7 { 7 } else { k.tries }
+      let wait = RETRY_MS * (1L << shift)
+      k.tries += 1
+      k.again_at = now_after + (if wait > RETRY_MOST_MS { RETRY_MOST_MS } else { wait })
+    } else {
+      // (the backoff kept across restarts: a station handed over again and again goes on waiting where it was)
+      let (tries, next) = copies_step("record", fn() { self.handle.s3.retry_gate.note_failure(ws + "\nstation:" + peer, "", now_after) })
+      k.tries = tries
+      k.again_at = next
+    }
     k.again_fresh = true
   }
   // (one not reached or refusing copies: the next station after those this one's copies fall to holds them)
   // (one found off the local network is out of the places now, answering or not: the next holds the copy)
+  self.publish_overview_snapshot()
   if (was_error is None && !answers) || (refused_copies && was_accepting) || not_lan { on_relevel() }
 }
 
@@ -349,6 +476,7 @@ fn Copies::fire_due_keeping(self : Copies, w : World) -> Unit {
     fn(w2 : String, p2 : String) -> String { peer_name_in(w, self.data, w2, p2) },
     fn() -> Option[Array[String]] { self.pass_export(w) },
     fn(p2 : String, w2 : String, f : Failed, was_away : Bool) -> (String, Bool) { self.failed_why(w, w2, p2, f, was_away) },
+    on_trace=Some(copies_trace_to(self.handle.traces)),
   )
 }
 
@@ -361,6 +489,7 @@ fn Copies::fire_due_keeping_on(
   peer_name : (String, String) -> String,
   pass_export : () -> Option[Array[String]],
   probe_peer : (String, String, Failed, Bool) -> (String, Bool),
+  on_trace~ : Option[(base_codec::Json) -> Unit] = None,
 ) -> Unit {
   for key in self.keeping.keys() {
     // (a level of one may let another go meanwhile)
@@ -371,7 +500,7 @@ fn Copies::fire_due_keeping_on(
       k.again_fresh = true
       let parts = key.split("\n")
       if station_common::str_array_contains(self.targets(parts[0]), parts[1]) {
-        self.level_on(parts[0], parts[1], true, fresh, ask, sources, now_ms, log_err, peer_name, pass_export, probe_peer)
+        self.level_on(parts[0], parts[1], true, fresh, ask, sources, now_ms, log_err, peer_name, pass_export, probe_peer, on_trace=on_trace)
       }
     }
   }

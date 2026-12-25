@@ -1,9 +1,11 @@
 // TypeScript sources in client/core-ts/src: views/views.ts and station/topics.ts.
 // Row commits refer to the requested station, not the destination of a
 // moved peek. Keep the selector raw until this frame's membership is known.
+import "base_codec"
 import "protocol"
+import "store"
 
-let ROW_TOPICS : Array[String] = ["chatRow", "chatWatch", "chatPeek", "chatJobs"]
+let ROW_TOPICS : Array[String] = ["chatRow", "chatWatch", "chatPeek", "chatJobs", "chatGpus"]
 
 struct RowReader {
   topic : protocol::Topic
@@ -11,15 +13,80 @@ struct RowReader {
   key : String
 }
 
+struct RowTarget {
+  station : String
+  thread : Int
+  epoch : Int64
+  auth : Int
+}
+
 struct RowReaders {
+  targets : store::DbKeyedCache[RowTarget]
   readers : Map[Int64, RowReader]
   // Session, then raw station. Empty and pending keys share the
   // wildcard bucket: a new:<clientKey> may have been made since opening.
   groups : Map[String, Map[String, protocol::SubOrder]]
+  // A reader whose chat moved: the station and chat it reads now, as its last read found them (`row_route`), by its
+  // id; and its id by that chat, then that station, beside `groups`. A route found by a read before its subscription is
+  // told (`on_sub_change`'s first read, an id asked again of another topic) waits in `pending` with the topic it is of,
+  // taken up only by a reader of that topic, a few at most.
+  routes : Map[Int64, (String, String)]
+  moved : Map[String, Map[String, protocol::SubOrder]]
+  pending : Map[Int64, (String, (String, String))]
 }
 
+let ROW_ROUTES_PENDING : Int = 64
+
 fn RowReaders::new() -> RowReaders {
-  RowReaders::{ readers: Map::new(), groups: Map::new() }
+  RowReaders::{ targets: store::DbKeyedCache::new(["chat", "chat_agent", "moved"], max_entries=512, require_trusted=false), readers: Map::new(), groups: Map::new(), routes: Map::new(), moved: Map::new(), pending: Map::new() }
+}
+
+/// Reader `id` of the topic keyed `of` (`row_target_key`) read its chat where `now` says (none: where it names it): kept
+/// as its route only where `id` is that topic's reader now, else held till it is.
+fn RowReaders::route(self : RowReaders, id : Int64, of : String, now : Option[(String, String)]) -> Unit {
+  match self.readers.get(id) {
+    Some(r) if row_target_key(r.topic) == of => ()
+    _ => {
+      match now {
+        Some(r) => {
+          if self.pending.length() >= ROW_ROUTES_PENDING { self.pending.clear() }
+          self.pending.set(id, (of, r))
+        }
+        None => self.pending.remove(id)
+      }
+      return
+    }
+  }
+  if self.routes.get(id) == now { return }
+  self.unroute(id)
+  match now {
+    Some((st, key)) => {
+      let group = match self.moved.get(key) {
+        Some(g) => g
+        None => {
+          let g : Map[String, protocol::SubOrder] = Map::new()
+          self.moved.set(key, g)
+          g
+        }
+      }
+      join_readers(group, st, id)
+      self.routes.set(id, (st, key))
+    }
+    None => ()
+  }
+}
+
+fn RowReaders::unroute(self : RowReaders, id : Int64) -> Unit {
+  match self.routes.get(id) {
+    Some((st, key)) => {
+      if self.moved.get(key) is Some(group) {
+        leave_readers(group, st, id)
+        if group.length() == 0 { self.moved.remove(key) }
+      }
+      self.routes.remove(id)
+    }
+    None => ()
+  }
 }
 
 fn row_bucket(key : String) -> String {
@@ -27,14 +94,22 @@ fn row_bucket(key : String) -> String {
 }
 
 fn RowReaders::change(self : RowReaders, id : Int64, was : Option[protocol::Topic], now : Option[protocol::Topic]) -> Unit {
+  // (the same selector asked again in place keeps where its read just found its chat; any other, or none, lets it go)
+  let kept = match (self.readers.get(id), now) {
+    (Some(r), Some(t)) if was.is_some() && row_target_key(r.topic) == row_target_key(t) => self.routes.get(id)
+    _ => None
+  }
   if was.is_some() && self.readers.get(id) is Some(r) {
+    self.targets.remove(row_target_key(r.topic))
     let bucket = row_bucket(r.key)
     if self.groups.get(bucket) is Some(group) {
       leave_readers(group, r.station, id)
       if group.length() == 0 { self.groups.remove(bucket) }
     }
+    self.unroute(id)
     self.readers.remove(id)
   }
+  if was.is_some() && now.is_none() { self.pending.remove(id) }
   if now is Some(t) && ROW_TOPICS.contains(t.name) {
     let session = topic_text(t, "session")
     let key = if session == "" { topic_text(t, "key") } else { session }
@@ -50,6 +125,39 @@ fn RowReaders::change(self : RowReaders, id : Int64, was : Option[protocol::Topi
     }
     join_readers(group, station, id)
     self.readers.set(id, RowReader::{ topic: t, station, key })
+    if kept is Some(r) { self.route(id, row_target_key(t), Some(r)) }
+    // (its first read came before it was told: what it found taken up now, where it was of this topic)
+    match self.pending.get(id) {
+      Some((of, r)) => {
+        self.pending.remove(id)
+        if of == row_target_key(t) { self.route(id, of, Some(r)) }
+      }
+      None => ()
+    }
+  }
+}
+
+/// Reader `id` of `topic` found its chat moved to `moved` (`resolve_chat_now`'s), or not moved (none): kept as its
+/// route, so a change of the chat where it is now is told to it. One never moved and holding none costs nothing.
+fn ClientCore::row_route(self : ClientCore, id : Int64, topic : protocol::Topic, moved : Option[store::ChatLocation]) -> Unit {
+  let rows = self.holders.rows
+  match moved {
+    Some(loc) => rows.route(id, row_target_key(topic), Some((self.row_station(loc.station), loc.session)))
+    None => if rows.routes.contains(id) || rows.pending.contains(id) { rows.route(id, row_target_key(topic), None) }
+  }
+}
+
+/// The readers whose chat moved to `st`, now chat `key` there (`RowReaders::route`); whether there were some.
+fn ClientCore::row_moved(self : ClientCore, out : Array[Int64], key : String, st : String) -> Bool {
+  match self.holders.rows.moved.get(key) {
+    Some(group) => match group.get(st) {
+      Some(ids) => {
+        for id in ids.ids() { out.push(id) }
+        ids.length() > 0
+      }
+      None => false
+    }
+    None => false
   }
 }
 
@@ -90,11 +198,15 @@ enum RowChanges {
 fn ClientCore::row_candidates(self : ClientCore, changed : RowChanges) -> Array[Int64] {
   let ids : Array[Int64] = []
   let total = self.holders.rows.readers.length()
+  let mut moved = false
   match changed {
     RowChanges::All => return self.router.ids_for_names(ROW_TOPICS)
     RowChanges::One(st, key) => {
       self.row_group(ids, "", st)
-      if row_bucket(key) != "" { self.row_group(ids, key, st) }
+      if row_bucket(key) != "" {
+        self.row_group(ids, key, st)
+        moved = self.row_moved(ids, key, st)
+      }
     }
     RowChanges::Many(index) => {
       for st in index.keys() {
@@ -102,17 +214,38 @@ fn ClientCore::row_candidates(self : ClientCore, changed : RowChanges) -> Array[
         if index.get(st) is Some(keys) {
           for key in keys.keys() {
             if ids.length() * 2 > total { return self.router.ids_for_names(ROW_TOPICS) }
-            if row_bucket(key) != "" { self.row_group(ids, key, st) }
+            if row_bucket(key) != "" {
+              self.row_group(ids, key, st)
+              if self.row_moved(ids, key, st) { moved = true }
+            }
           }
         }
       }
     }
   }
-  if ids.length() * 2 > total { return self.router.ids_for_names(ROW_TOPICS) }
-  self.router.in_sub_order(ids)
+  // (one read where it was and where it moved is in twice, which `in_sub_order` keeps: once each)
+  let once : Array[Int64] = if !moved { ids } else {
+    let out : Array[Int64] = []
+    let seen : Map[Int64, Bool] = Map::new()
+    for id in ids {
+      if !seen.contains(id) {
+        seen.set(id, true)
+        out.push(id)
+      }
+    }
+    out
+  }
+  if once.length() * 2 > total { return self.router.ids_for_names(ROW_TOPICS) }
+  self.router.in_sub_order(once)
 }
 
-fn ClientCore::row_matches(self : ClientCore, r : RowReader, changed : RowChanges) -> Bool {
+fn ClientCore::row_matches(self : ClientCore, id : Int64, r : RowReader, changed : RowChanges) -> Bool {
+  // (one whose chat moved: of the chat where it is now, too)
+  match (self.holders.rows.routes.get(id), changed) {
+    (Some((at, key)), RowChanges::One(st, k)) if at == st && key == k => return true
+    (Some((at, key)), RowChanges::Many(index)) if index.get(at) is Some(keys) && keys.contains(key) => return true
+    _ => ()
+  }
   let st = self.row_station(r.station)
   let mut alias : Option[String] = None
   let mut any = r.key == ""
@@ -181,9 +314,40 @@ fn ClientCore::refresh_indexed_chat_rows(
         }
       }
     }
-    if readers.get(id) is Some(now) && physical_equal(now, r) && (all_dirty || self.row_matches(r, changed)) {
+    if readers.get(id) is Some(now) && physical_equal(now, r) && (all_dirty || self.row_matches(id, r, changed)) {
       if self.router.refresh_sub(id) is Some(ev) { out.push((r.topic, ev)) }
     }
   }
   out
+}
+
+// Both projections read only these two selectors. Prefix the station length so that arbitrary
+// session strings cannot collide. In particular, do not serialize the topic on the refresh path.
+fn row_target_key(topic : protocol::Topic) -> String {
+  let st = topic_text(topic, "station")
+  topic.name + st.length().to_string() + ":" + st + topic_text(topic, "session")
+}
+
+/// Keep the destination the projection already read. A missing hint costs one ordinary refresh.
+/// Bound the hints even for a one-shot evaluation without a subscription.
+fn ClientCore::note_row_target(self : ClientCore, topic : protocol::Topic, station : String, row : base_codec::Json) -> Unit {
+  let targets = self.holders.rows.targets
+  if !targets.settle(self.db) { return }
+  let key = row_target_key(topic)
+  match proto_int(row, "thread") {
+    Some(th) if th > 0 => targets.put(key, RowTarget::{
+      station, thread: th, epoch: self.account_epoch, auth: self.auth.auth_gen_of(topic),
+    })
+    _ => targets.remove(key)
+  }
+}
+
+pub fn ClientCore::row_may_read_thread(self : ClientCore, topic : protocol::Topic, station : String, thread : Int) -> Bool {
+  let session = topic_text(topic, "session")
+  if session == "" || session.starts_with("new:") || !topic_text(topic, "station").contains("/") { return true }
+  match self.holders.rows.targets.hit(self.db, row_target_key(topic)) {
+    Some(t) if t.epoch == self.account_epoch && t.auth == self.auth.auth_gen_of(topic) =>
+    (t.station == station && t.thread == thread) || (t.station != station && topic_text(topic, "station") == station)
+    _ => true
+  }
 }

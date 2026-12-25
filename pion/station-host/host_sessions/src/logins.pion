@@ -15,6 +15,9 @@ import "station_common"
 
 // Event ids of the logins' processes.
 let LOGIN_EVENTS : Int64 = 133143986176L
+// The host queue outlives each Logins. Keep the full unsigned 32-bit offset
+// in an Int64 so we can stop at the next range without wrapping or reusing ids.
+let NEXT_LOGIN_EVENT : Mutex[Int64] = Mutex::new(LOGIN_EVENTS)
 // Output quiet this long: the command waits (on a prompt, or for the browser) (run.ts QUIET_MS).
 let LOGIN_QUIET_MS : Int64 = 500L
 // Silent this long once nothing is left for anyone (run.ts STALL_MS).
@@ -83,7 +86,6 @@ struct Logins {
   ended_sent : Map[String,LoginPeer]
   // One-shot callback relay gate shared with WaitPool worker (prevents double-relay while keeping 409/503 retryable).
   relayed_gate : Mutex[Map[String,Bool]]
-  mut next_event : Int64
   // What to tell agents, said by the actor once it may (`take_tells`).
   mut tells : Array[LoginTell]
   // What is still to be told other stations' agents, and when each station was last asked of the cards here waiting
@@ -110,10 +112,22 @@ fn open_logins(data : String, connects : Option[host_connects::ConnectsHandle] =
     }
     Err(_) => ()
   }
-  Logins::{data:data,connects,manager:station_devices::LoginsManager::new(None),procs:Map::new(),events:Map::new(),peers:Map::new(),waits:[],asking:Map::new(),history:history,sent:Map::new(),ended_sent:Map::new(),relayed_gate:Mutex::new(Map::new()),next_event:LOGIN_EVENTS,tells:[],owed:Map::new(),asked_at:Map::new(),told_seq:0L,now_fn:now_fn}
+  Logins::{data:data,connects,manager:station_devices::LoginsManager::new(),procs:Map::new(),events:Map::new(),peers:Map::new(),waits:[],asking:Map::new(),history:history,sent:Map::new(),ended_sent:Map::new(),relayed_gate:Mutex::new(Map::new()),tells:[],owed:Map::new(),asked_at:Map::new(),told_seq:0L,now_fn:now_fn}
 }
 
 fn login_now() -> Int64 { host_shim::wall_ms() }
+
+fn prepend_login_path_for(is_win : Bool, env_map : Map[String, String], shims : String) -> Unit {
+  let mut path = env_map.get("PATH").unwrap_or("")
+  if is_win {
+    for k in env_map.keys() {
+      if k == "PATH" || station_common::ascii_lower(k) != "path" { continue }
+      if path == "" { path = env_map[k] }
+      let _ = env_map.remove(k)
+    }
+  }
+  env_map.set("PATH", login_path_for(if is_win { "win32" } else { "posix" }, path, shims, None))
+}
 
 // A login's command started for `starter` (`peer`: an agent of another station), its process spawned.
 fn Logins::start(self : Logins, words : Array[String], by_code : Option[Array[String]], starter : station_devices::LoginStarter, peer : Option[LoginPeer], paste_on_open : Bool = false) -> Result[station_devices::LoginView,String] {
@@ -130,16 +144,15 @@ fn Logins::start(self : Logins, words : Array[String], by_code : Option[Array[St
   let opened = logins + "/" + view.id + ".opened"
   let env_map : Map[String, String] = Map::new()
   let mut home = ""
-  for entry in station_sys::env_all() {
-    let eq = entry.index_of("=")
-    if eq <= 0 { continue }
-    let k = entry.slice(0,eq)
-    let v = entry.slice(eq+1,entry.length())
-    if k == "HOME" { home = v }
-    // (what is the station's own, never the command's: an agent's runtime, the mesh, a terminal's size)
-    if k == "CLAUDECODE" || k == "CLAUDE_CODE_ENTRYPOINT" || k == "CLAUDE_CONFIG_DIR" || k == "CODEX_HOME" || k == "STILLFAIL_MESH_NATIVE" || k == "STILLFAIL_RUNNER" || k == "BROWSER" || k == "GH_BROWSER" || k == "STILLFAIL_LOGIN_OPENED" || k == "TERM" || k == "COLUMNS" || k == "LINES" || k.starts_with("SSH_") { continue }
-    env_map.set(k, v)
+  // (what is the station's own, never the command's: an agent's runtime, the mesh, a terminal's size)
+  let own = fn(k : String) -> Bool {
+    k == "CLAUDECODE" || k == "CLAUDE_CODE_ENTRYPOINT" || k == "CLAUDE_CONFIG_DIR" || k == "CODEX_HOME" || k == "STILLFAIL_MESH_NATIVE" || k == "STILLFAIL_RUNNER" || k == "BROWSER" || k == "GH_BROWSER" || k == "STILLFAIL_LOGIN_OPENED" || k == "TERM" || k == "COLUMNS" || k == "LINES" || k.starts_with("SSH_")
   }
+  for kv in sign_in_env(self.data, own) {
+    if kv.0 == "HOME" { home = kv.1 }
+    env_map.set(kv.0, kv.1)
+  }
+  if home == "" { home = station_sys::env_homedir() }
   let (leading_env, cmd_words) = station_devices::split_leading_env(view.command, home)
   if cmd_words.length() == 0 {
     let msg = login_i18n(self.data, "station.machineLogin.badCommand", [])
@@ -150,8 +163,7 @@ fn Logins::start(self : Logins, words : Array[String], by_code : Option[Array[St
     return Ok(ended)
   }
   for pair in leading_env { env_map.set(pair.0, pair.1) }
-  let cur_path = env_map.get("PATH").unwrap_or("")
-  env_map.set("PATH", if cur_path != "" { shims + ":" + cur_path } else { shims })
+  prepend_login_path_for(station_sys::os_name() == "win32", env_map, shims)
   for pair in [("TERM","xterm-256color"),("COLUMNS","1000"),("LINES","40"),("BROWSER",shims + "/browser"),("GH_BROWSER",shims + "/browser"),("STILLFAIL_LOGIN_OPENED",opened)] { env_map.set(pair.0, pair.1) }
   let env : Array[(String,String)] = []
   for k in env_map.keys() { env.push((k, env_map[k])) }
@@ -159,9 +171,15 @@ fn Logins::start(self : Logins, words : Array[String], by_code : Option[Array[St
   for pair in station_devices::keychain_out_of_git(env) { let (k,v) = pair; encoded.push(k + "=" + v) }
   let args : Array[String] = []
   for i in 1..<cmd_words.length() { args.push(cmd_words[i]) }
-  let event = self.next_event
-  self.next_event += 1L
-  match spawn_login_child(event, cmd_words[0], args, encoded, if home != "" { home } else { self.data }) {
+  let event = NEXT_LOGIN_EVENT.lock()
+  if event < LOGIN_EVENTS + 4294967296L { NEXT_LOGIN_EVENT.set(event + 1L) }
+  NEXT_LOGIN_EVENT.unlock()
+  let spawned = if event >= LOGIN_EVENTS + 4294967296L {
+    Err("login event ids exhausted")
+  } else {
+    spawn_login_child(event, cmd_words[0], args, encoded, if home != "" { home } else { self.data })
+  }
+  match spawned {
     Err(e) => {
       let msg = login_i18n(self.data, "station.machineLogin.cannotRun", [("error", e)])
       match self.manager.finish_failed(view.id, msg, now) { Some(v) => self.ended(v); None => () }
@@ -229,7 +247,7 @@ fn Logins::on_sys(self : Logins, event : Int64, bytes : Bytes) -> Bool {
     let _ = p.child.close()
     let _ = station_sys::unlink(p.opened)
     // (one cancelled or out of time ended already, as it was told so)
-    if run.active() { match self.manager.finish_exit(id,p.code,p.signal,(self.now_fn)()) { Some(v) => self.ended(v); None => () } }
+    if run.active() { match self.manager.finish_exit(id,p.code,p.signal,(self.now_fn)(),fn(code : String) -> String { login_i18n(self.data,"station.machineLogin.exited",[("code",code)]) }) { Some(v) => self.ended(v); None => () } }
     p.hold.release()
     let _ = self.procs.remove(id)
   }
@@ -261,7 +279,7 @@ fn Logins::tick(self : Logins, now : Int64) -> Unit {
     let run = match self.manager.get_run(id) { Some(r) => r; None => continue }
     if run.active() && now >= run.expires_at {
       let _ = p.child.kill(station_sys::SIG_KILL,true)
-      match self.manager.finish_timeout(id,now) { Some(v) => self.ended(v); None => () }
+      match self.manager.finish_timeout(id,login_i18n(self.data,"station.machineLogin.timedOut",[]),now) { Some(v) => self.ended(v); None => () }
       continue
     }
     if run.active() && p.stall_at >= 0L && now >= p.stall_at {
@@ -498,10 +516,10 @@ fn Logins::again(self : Logins, id : String, inws : station_devices::InWorkspace
         let has_ended = prop(h,"endedAt") is Num(_,_)
         (has_ended, field(h,"state") == "failed", optional(field(h,"again")), words, st)
       }
-      None => return Err((404,"no such login"))
+      None => return Err((404,login_i18n(self.data,"station.machineLogin.unknown",[])))
     }
   }
-  if !ended || !failed { return Err((409,"only a failed login can be started again")) }
+  if !ended || !failed { return Err((409,login_i18n(self.data,"station.machineLogin.notAgain",[]))) }
   match prior_again {
     Some(next_id) => match self.manager.get_for(next_id,Some(inws)) { Some(v) => return Ok(v); None => () }
     None => ()
@@ -521,13 +539,13 @@ fn Logins::again(self : Logins, id : String, inws : station_devices::InWorkspace
 }
 
 fn Logins::to_code(self : Logins, id : String, inws : station_devices::InWorkspace, by : station_devices::LoginPerson) -> Result[station_devices::LoginView,(Int,String)] {
-  let view = match self.manager.get_for(id,Some(inws)) { Some(v) => v; None => return Err((404,"no such login")) }
+  let view = match self.manager.get_for(id,Some(inws)) { Some(v) => v; None => return Err((404,login_i18n(self.data,"station.machineLogin.unknown",[]))) }
   match view.again {
     Some(next_id) => match self.manager.get_for(next_id,Some(inws)) { Some(v) => return Ok(v); None => () }
     None => ()
   }
-  let run = match self.manager.get_run(id) { Some(r) => r; None => return Err((404,"no such login")) }
-  if !run.active() { return Err((409,"this login has ended")) }
+  let run = match self.manager.get_run(id) { Some(r) => r; None => return Err((404,login_i18n(self.data,"station.machineLogin.unknown",[]))) }
+  if !run.active() { return Err((409,login_i18n(self.data,"station.machineLogin.ended",[]))) }
   let by_code = match self.manager.entry_by_code(id) {
     Some(w) if run.state != station_devices::LoginState::Verifying => w
     _ => return Err((409,"this login has no code-pasting login to switch to"))
@@ -604,35 +622,48 @@ fn is_station_id(id : String) -> Bool {
   true
 }
 
+// The login cards of `close_login_cards` (?1 the card's pattern, ?2 the author named or '', ?3 the home's workspace, ?4
+// the workspace, ?5 the station's pattern or '', ?6 the login): `legacy` through `login_card_keys` once it has been
+// scanned whole, else every card of `entries`. Each card's author is looked up by its key, never the workspace's
+// sessions listed whole under the write lock (`write_lock_exists_parity_test.pion`).
+fn login_cards_sql(legacy : Bool) -> String {
+  if legacy {
+    let filt = " AND e.kind='message' AND e.author_kind='agent' AND e.card LIKE '%\"login\"%' AND e.card LIKE ?1 AND (?2='' OR e.author=?2) AND EXISTS (SELECT 1 FROM sessions s WHERE s.key=e.author AND COALESCE(s.ws,?3)=?4) AND (CASE WHEN ?5='' THEN e.card NOT LIKE '%\"station\":%' ELSE e.card LIKE ?5 END) AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread=e.thread AND c.n=e.n)"
+    return "SELECT e.thread,e.n,e.author FROM login_card_meta m CROSS JOIN entries e WHERE m.id=1 AND m.scanned=0 AND e.card IS NOT NULL" + filt +
+    " UNION ALL SELECT e.thread,e.n,e.author FROM login_card_meta m CROSS JOIN login_card_keys k CROSS JOIN entries e ON e.thread=k.thread AND e.n=k.n WHERE m.id=1 AND m.scanned=1 AND k.login=?6" + filt
+  }
+  "SELECT thread,n,author FROM entries WHERE kind='message' AND author_kind='agent' AND card LIKE '%\"login\"%' AND card LIKE ?1 AND (?2='' OR author=?2) AND EXISTS (SELECT 1 FROM sessions s WHERE s.key=entries.author AND COALESCE(s.ws,?3)=?4) AND (CASE WHEN ?5='' THEN card NOT LIKE '%\"station\":%' ELSE card LIKE ?5 END) AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread=entries.thread AND c.n=entries.n)"
+}
+
 // Closes the login cards posted for `login` (store.ts `closeLoginCards`) by the sessions of workspace `ws` (`home`:
 // the station's, whose sessions may name none), `author`'s alone where it names one: the sessions that posted them.
 // `there`: the station the login ran on, which its cards name (a card naming none, or another, is not its);
 // none: one of this station's, whose cards name no station.
-fn close_login_cards(db : sql_db::Db, login : String, now : Int64, ws : String, home : String, author : String, there : Option[String]) -> Array[String] {
+fn close_login_cards(db : sql_db::Db, login : String, now : Int64, ws : String, home : String, author : String, there : Option[String], on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> Array[String] {
   let authors : Array[String] = []
   if !is_login_id(login) || ws == "" { return authors }
   let pattern = "%\"login\":\"" + login + "\"%"
   let station = match there { Some(st) if is_station_id(st) => "%\"station\":\"" + st + "\"%"; Some(_) => return authors; None => "" }
-  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+  let moved : Array[base_codec::Json] = []
+  let committed = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
     // login_card_keys only indexes login tokens up to 40 chars (builders_legacy::login_cards_step); longer IDs (41..64) fall back to scanning entries.
     let use_legacy = login.length() <= 40 && t.has_schema("table", "login_card_meta")? && t.has_schema("table", "login_card_keys")?
     let rows = if use_legacy {
-      let filt = " AND e.kind='message' AND e.author_kind='agent' AND e.card LIKE '%\"login\"%' AND e.card LIKE ?1 AND (?2='' OR e.author=?2) AND e.author IN (SELECT key FROM sessions WHERE COALESCE(ws,?3)=?4) AND (CASE WHEN ?5='' THEN e.card NOT LIKE '%\"station\":%' ELSE e.card LIKE ?5 END) AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread=e.thread AND c.n=e.n)"
-      t.all(
-        "SELECT e.thread,e.n,e.author FROM login_card_meta m CROSS JOIN entries e WHERE m.id=1 AND m.scanned=0 AND e.card IS NOT NULL" + filt +
-        " UNION ALL SELECT e.thread,e.n,e.author FROM login_card_meta m CROSS JOIN login_card_keys k CROSS JOIN entries e ON e.thread=k.thread AND e.n=k.n WHERE m.id=1 AND m.scanned=1 AND k.login=?6" + filt,
+      t.all(login_cards_sql(true),
         [base_codec::json_str(pattern),base_codec::json_str(author),base_codec::json_str(home),base_codec::json_str(ws),base_codec::json_str(station),base_codec::json_str(login)],
       )?
     } else {
-      t.all("SELECT thread,n,author FROM entries WHERE kind='message' AND author_kind='agent' AND card LIKE '%\"login\"%' AND card LIKE ?1 AND (?2='' OR author=?2) AND author IN (SELECT key FROM sessions WHERE COALESCE(ws,?3)=?4) AND (CASE WHEN ?5='' THEN card NOT LIKE '%\"station\":%' ELSE card LIKE ?5 END) AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread=entries.thread AND c.n=entries.n)",[base_codec::json_str(pattern),base_codec::json_str(author),base_codec::json_str(home),base_codec::json_str(ws),base_codec::json_str(station)])?
+      t.all(login_cards_sql(false),[base_codec::json_str(pattern),base_codec::json_str(author),base_codec::json_str(home),base_codec::json_str(ws),base_codec::json_str(station)])?
     }
     for r in rows {
-      let _ = t.run("INSERT OR IGNORE INTO closed_cards (thread,n,viewer,at) VALUES (?1,?2,?3,?4)",[sql_db::row_val(r,"thread"),sql_db::row_val(r,"n"),sql_db::row_val(r,"author"),sql_db::int64_to_json(now)])?
+      moved.push(comma_thread_row(sql_db::row_val(r, "thread")))
+      let _ = t.run_thread_entry_json("INSERT OR IGNORE INTO closed_cards (thread,n,viewer,at) VALUES (?1,?2,?3,?4)",[sql_db::row_val(r,"thread"),sql_db::row_val(r,"n"),sql_db::row_val(r,"author"),sql_db::int64_to_json(now)], sql_db::row_val(r, "thread"))?
       let a = text_column(r,"author")
       if a != "" && !authors.contains(a) { authors.push(a) }
     }
     Ok(())
   })
+  if committed.is_ok() && moved.length() > 0 { if let Some(tell) = on_rows { tell(moved) } }
   authors
 }
 

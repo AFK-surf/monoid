@@ -2,7 +2,9 @@
 // 30d bundle expiry, and process-file classification) and relaxed `relieveRepos` (3d idle, process-file
 // untracked tolerance, and pre-reclaim branch cleanup).
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
+const execFileAsync = promisify(execFile);
 import { randomBytes } from "node:crypto";
 import { cpSync, existsSync, lutimesSync, realpathSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,7 +32,7 @@ import {
   runRepoGit,
   storageEntry,
 } from "../src/ops/storage.ts";
-import { type RepoGcFailure, rollUpPacks } from "../src/ops/repo-branches.ts";
+import { type RepoGcFailure, parsePackIndexOids, rollUpPacks } from "../src/ops/repo-branches.ts";
 import { REPO_IDLE_MS, relieveRepos } from "../src/sessions/lifecycle.ts";
 import { Rig, testClock } from "./hub-fakes.ts";
 
@@ -48,21 +50,39 @@ after(() => {
   for (const d of tempDirs) rmSync(d, { recursive: true, force: true });
 });
 
+function gitEnvObj(extraEnv: Record<string, string> = {}) {
+  return {
+    ...process.env,
+    GIT_AUTHOR_NAME: "Test",
+    GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "Test",
+    GIT_COMMITTER_EMAIL: "test@example.com",
+    GIT_TERMINAL_PROMPT: "0",
+    ...extraEnv,
+  };
+}
+
 function git(cwd: string, args: string[], extraEnv: Record<string, string> = {}, input?: string | Buffer): string {
   return execFileSync("git", args, {
     cwd,
     encoding: "utf8",
     input,
-    env: {
-      ...process.env,
-      GIT_AUTHOR_NAME: "Test",
-      GIT_AUTHOR_EMAIL: "test@example.com",
-      GIT_COMMITTER_NAME: "Test",
-      GIT_COMMITTER_EMAIL: "test@example.com",
-      GIT_TERMINAL_PROMPT: "0",
-      ...extraEnv,
-    },
+    env: gitEnvObj(extraEnv),
   }).trim();
+}
+
+async function gitAsync(cwd: string, args: string[], extraEnv: Record<string, string> = {}, input?: string | Buffer): Promise<string> {
+  if (input !== undefined) {
+    return new Promise((resolve, reject) => {
+      const child = execFile("git", args, { cwd, encoding: "utf8", env: gitEnvObj(extraEnv) }, (err, stdout) => {
+        if (err) reject(err);
+        else resolve(stdout.trim());
+      });
+      child.stdin?.end(input);
+    });
+  }
+  const { stdout } = await execFileAsync("git", args, { cwd, encoding: "utf8", env: gitEnvObj(extraEnv) });
+  return stdout.trim();
 }
 
 function isoSec(ms: number): string {
@@ -97,43 +117,106 @@ function branchExists(repo: string, branch: string): boolean {
   }
 }
 
+const cloneTemplates = new Map<string, { bare: string; clone: string }>();
+
 function initCloneWithRemote(
   cloneDir: string,
   bareDir: string,
   baseTimeMs: number,
   remoteUrl = "https://github.com/example/demo.git",
 ): string {
-  mkdirSync(bareDir, { recursive: true });
-  git(bareDir, ["init", "--bare", "-b", "main"]);
-  mkdirSync(cloneDir, { recursive: true });
-  git(cloneDir, ["init", "-b", "main"]);
-  writeFileSync(join(cloneDir, "README.md"), "hello\n");
-  git(cloneDir, ["add", "README.md"]);
-  git(cloneDir, ["commit", "-m", "init"], {
-    GIT_AUTHOR_DATE: isoSec(baseTimeMs - 30 * DAY),
-    GIT_COMMITTER_DATE: isoSec(baseTimeMs - 30 * DAY),
-  });
-  git(cloneDir, ["remote", "add", "origin", bareDir]);
-  git(cloneDir, ["push", "-u", "origin", "main"]);
-  git(cloneDir, ["remote", "set-head", "origin", "main"]);
+  const commitDate = isoSec(baseTimeMs - 30 * DAY);
+  let tmpl = cloneTemplates.get(commitDate);
+  if (tmpl === undefined) {
+    const root = makeTemp("sf-repo-tmpl-");
+    const tBare = join(root, "bare.git");
+    const tClone = join(root, "clone");
+    mkdirSync(tBare, { recursive: true });
+    git(tBare, ["init", "--bare", "-b", "main"]);
+    mkdirSync(tClone, { recursive: true });
+    git(tClone, ["init", "-b", "main"]);
+    writeFileSync(join(tClone, "README.md"), "hello\n");
+    git(tClone, ["add", "README.md"]);
+    git(tClone, ["commit", "-m", "init"], {
+      GIT_AUTHOR_DATE: commitDate,
+      GIT_COMMITTER_DATE: commitDate,
+    });
+    git(tClone, ["remote", "add", "origin", tBare]);
+    git(tClone, ["push", "-u", "origin", "main"]);
+    git(tClone, ["remote", "set-head", "origin", "main"]);
+    tmpl = { bare: tBare, clone: tClone };
+    cloneTemplates.set(commitDate, tmpl);
+  }
+  mkdirSync(dirname(bareDir), { recursive: true });
+  mkdirSync(dirname(cloneDir), { recursive: true });
+  cpSync(tmpl.bare, bareDir, { recursive: true });
+  cpSync(tmpl.clone, cloneDir, { recursive: true });
+  const cfgPath = join(cloneDir, ".git", "config");
+  writeFileSync(cfgPath, readFileSync(cfgPath, "utf8").replaceAll(tmpl.bare, bareDir));
   if (remoteUrl !== bareDir) {
     // Keep bareDir pushable during setup; callers that need https URL set it after setup.
   }
   return cloneDir;
 }
 
-describe("shared clone packs", () => {
+/// Creates `count` distinct real packs in `repo` (one blob per pack) using 1 `hash-object` + `count` `pack-objects`
+/// + 1 `prune-packed`, optionally anchoring all blobs in a single commit on HEAD so `git gc` compacts rather than prunes them.
+async function createBlobPacks(repo: string, count: number, prefix: string, anchorOnHead: boolean): Promise<void> {
+  const staging = makeTemp("sf-blobs-");
+  const paths: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const p = join(staging, `${prefix}${i}.txt`);
+    writeFileSync(p, `${prefix}-${i}\n`);
+    paths.push(p);
+  }
+  const oids = (await gitAsync(repo, ["hash-object", "-w", "--stdin-paths"], {}, paths.join("\n") + "\n")).split("\n").filter(Boolean);
+  const pd = join(repo, ".git", "objects", "pack", "pack");
+  // Pack up to 4 blobs in parallel (each writes its own content-addressed pack-<hash>.pack).
+  for (let i = 0; i < oids.length; i += 4) {
+    await Promise.all(oids.slice(i, i + 4).map((oid) => gitAsync(repo, ["pack-objects", "-q", pd], {}, `${oid}\n`)));
+  }
+  await gitAsync(repo, ["prune-packed"]);
+  if (anchorOnHead) {
+    const baseTree = await gitAsync(repo, ["ls-tree", "HEAD"]);
+    const entries = [baseTree, ...oids.map((oid, i) => `100644 blob ${oid}\t${prefix}${i}.txt`)].filter(Boolean).join("\n") + "\n";
+    const tree = await gitAsync(repo, ["mktree"], {}, entries);
+    const commit = await gitAsync(repo, ["commit-tree", tree, "-p", "HEAD", "-m", `anchor ${count} packs`]);
+    await gitAsync(repo, ["update-ref", "HEAD", commit]);
+    await gitAsync(repo, ["reset", "-q", "--hard", "HEAD"]);
+  }
+}
+
+/// Appends `count` commits to `bareRepo` on refs `refs/heads/${prefix}0..${count - 1}` in a single `git fast-import`
+/// (each building on the previous commit from `parentRef`), avoiding `count` add+commit+push cycles.
+async function fastImportBranchChain(bareRepo: string, count: number, prefix: string, parentRef: string): Promise<void> {
+  const parent = await gitAsync(bareRepo, ["rev-parse", parentRef]);
+  const lines: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const content = `${prefix}-${i}\n`;
+    const mark = i + 1;
+    lines.push(
+      `commit refs/heads/${prefix}${i}`,
+      `mark :${mark}`,
+      `committer Test <test@example.com> ${1_700_000_000 + i} +0000`,
+      `data ${prefix.length + String(i).length}`,
+      `${prefix}${i}`,
+      `from ${i === 0 ? parent : `:${i}`}`,
+      `M 100644 inline ${prefix}${i}.txt`,
+      `data ${Buffer.byteLength(content)}`,
+      content.trimEnd(),
+      "",
+    );
+  }
+  await gitAsync(bareRepo, ["fast-import", "--quiet"], {}, lines.join("\n"));
+}
+
+describe("shared clone packs", { concurrency: 4 }, () => {
   test("turns off git's automatic maintenance in every worktree and compacts the packs itself", async () => {
     const now = Date.UTC(2026, 10, 26, 12, 0, 0);
     const data = makeTemp("sf-repo-packs-");
     const repo = initCloneWithRemote(join(data, "repos", "demo"), join(data, "remote.git"), now);
     // Past gc.autoPackLimit (50): every fetch leaves a pack like this one.
-    for (let i = 0; i < 55; i++) {
-      writeFileSync(join(repo, `f${i}.txt`), `${i}\n`);
-      git(repo, ["add", `f${i}.txt`]);
-      git(repo, ["-c", "gc.auto=0", "-c", "maintenance.auto=false", "commit", "-q", "-m", `c${i}`]);
-      git(repo, ["repack", "-q"]);
-    }
+    await createBlobPacks(repo, 55, "f", true);
     const packs = () => readdirSync(join(repo, ".git", "objects", "pack")).filter((f) => f.endsWith(".pack")).length;
     assert.ok(packs() > 50, `set up past the pack limit: ${packs()}`);
     const wt = join(data, "sessions", "chat", "c-1", "workspace", "wt");
@@ -327,12 +410,9 @@ describe("shared clone packs", () => {
     git(wt, ["commit", "-q", "-m", "local commit"]);
 
     // Create >50 promisor packs in the partial clone via upstream commits + fetches (with un-fetched blobs).
+    await fastImportBranchChain(upstreamBare, 52, "u", "refs/heads/main");
     for (let i = 0; i < 52; i++) {
-      writeFileSync(join(seed, `u${i}.txt`), `upstream-${i}\n`);
-      git(seed, ["add", `u${i}.txt`]);
-      git(seed, ["-c", "gc.auto=0", "-c", "maintenance.auto=false", "commit", "-q", "-m", `u${i}`]);
-      git(seed, ["push", "-q", "origin", "main"]);
-      git(repo, ["-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch", "-q", "origin", "main"]);
+      await gitAsync(repo, ["-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch", "-q", "origin", `refs/heads/u${i}:refs/remotes/origin/main`]);
     }
 
     const packDir = join(repo, ".git", "objects", "pack");
@@ -347,45 +427,8 @@ describe("shared clone packs", () => {
     assert.deepEqual(tempPacks(), [], `expected zero leaked temp pack files, got ${tempPacks().join(", ")}`);
   });
 
-  test("D120: gc failure warning includes sanitized error summary without leaking local paths", async () => {
-    const data = makeTemp("sf-repo-packs-log-");
-    const repo = initCloneWithRemote(join(data, "repos", "demo"), join(data, "remote.git"), Date.UTC(2026, 10, 26));
-    const lines: Line[] = [];
-    hearLines((l) => lines.push(l));
-    try {
-      const seenGcArgs: string[][] = [];
-      const fakeGit: typeof runRepoGit = async (dir, args, timeoutMs, background) => {
-        if (args.includes("gc") && args.includes("--auto")) {
-          seenGcArgs.push(args);
-          return {
-            ok: false,
-            stdout: "",
-            stderr:
-              "warning: Failed to write bitmap index. Packfile doesn't have full closure\n" +
-              "fatal: unable to create '/Users/secretuser/repos/demo/.git/gc.pid.lock': File exists\n" +
-              "fatal: failed to run repack at C:\\Users\\secretuser\\repos\\demo\\.git\\objects\\pack\\tmp_idx_abc\n",
-          };
-        }
-        return runRepoGit(dir, args, timeoutMs, background);
-      };
-      await keepAllSharedClonePacks(data, { daily: true, git: fakeGit });
-      assert.equal(seenGcArgs.length, 1);
-      assert.ok(seenGcArgs[0]!.includes("repack.writeBitmaps=false"), `expected -c repack.writeBitmaps=false in ${seenGcArgs[0]!.join(" ")}`);
-      const warn = lines.find((l) => l.level === "WARN" && l.message === "git gc --auto failed in shared clone");
-      assert.ok(warn, "expected WARN log on gc failure");
-      const errText = String(warn.fields.error ?? "");
-      assert.ok(errText.includes("fatal:"), `expected fatal summary in warn.fields.error, got: ${errText}`);
-      assert.ok(!errText.includes("secretuser"), `must not leak local user/path: ${errText}`);
-      assert.ok(!errText.includes("/Users/"), `must not leak unix path: ${errText}`);
-      assert.ok(!errText.includes("C:\\Users\\"), `must not leak windows path: ${errText}`);
-      assert.ok(errText.includes("<path>"), `expected redacted <path> placeholder: ${errText}`);
-    } finally {
-      hearLines(null);
-    }
-  });
-
   test("a partial clone missing a tree its own commit names is rolled up without a gc: packs bounded, no object lost, promisor objects still in promisor packs, no loose left", async () => {
-    const { repo, noLazy } = partialCloneFixture(makeTemp("sf-repo-packs-missing-"), { promisorPacks: 30, localPacks: 25 });
+    const { repo, noLazy } = await partialCloneFixture(makeTemp("sf-repo-packs-missing-"), { promisorPacks: 30, localPacks: 25 });
     const before = objectsByPack(repo);
     assert.ok(packNames(repo).length > 50, `set up past the pack limit: ${packNames(repo).length}`);
     assert.throws(() => git(repo, ["-c", "repack.writeBitmaps=false", "gc", "--quiet"], noLazy), /bad tree object|unable to read|missing/, "git's own gc fails on it");
@@ -402,7 +445,7 @@ describe("shared clone packs", () => {
   });
 
   test("a roll-up whose new pack cannot be marked a promisor pack removes none of the old ones", async () => {
-    const { repo } = partialCloneFixture(makeTemp("sf-repo-packs-promisor-"), { promisorPacks: 3, localPacks: 0 });
+    const { repo } = await partialCloneFixture(makeTemp("sf-repo-packs-promisor-"), { promisorPacks: 3, localPacks: 0 });
     const before = objectsByPack(repo);
     const promisorPacks = packNames(repo).filter((b) => existsSync(join(packDirOf(repo), `${b}.promisor`)));
     assert.ok(promisorPacks.length >= 2, `promisor packs: ${promisorPacks.length}`);
@@ -489,33 +532,141 @@ describe("shared clone packs", () => {
   test("a roll-up past the pack limit still, its packs in use, is a failure", async () => {
     const data = makeTemp("sf-repo-packs-stuck-");
     const repo = initCloneWithRemote(join(data, "repos", "demo"), join(data, "remote.git"), Date.UTC(2026, 10, 26));
-    for (let i = 0; i < 52; i++) {
-      writeFileSync(join(repo, `s${i}.txt`), `${i}\n`);
-      git(repo, ["add", "."]);
-      git(repo, ["-c", "gc.auto=0", "-c", "maintenance.auto=false", "commit", "-q", "-m", `s${i}`]);
-      packLoose(repo);
-    }
+    await createBlobPacks(repo, 52, "s", false);
     const done = await rollUpPacks(repo, runRepoGit, 60_000, async () => false, undefined, async () => false);
     assert.equal(done.ok, false);
     assert.match(done.stderr ?? "", /still \d+ packs/);
   });
 
-  test("a git whose pack-objects takes no --stdin-packs removes nothing and says the git needed", async () => {
+  async function oldGitFixture(kind: "partial" | "whole" | "loose") {
     const data = makeTemp("sf-repo-packs-oldgit-");
+    if (kind === "partial") {
+      const { repo } = await partialCloneFixture(data, { promisorPacks: 2, localPacks: 2 });
+      renameSync(join(data, "remote.git"), join(data, "offline"));
+      return repo;
+    }
     const repo = initCloneWithRemote(join(data, "repos", "demo"), join(data, "remote.git"), Date.UTC(2026, 10, 26));
-    for (let i = 0; i < 3; i++) {
-      writeFileSync(join(repo, `o${i}.txt`), `${i}\n`);
-      git(repo, ["add", "."]);
-      git(repo, ["-c", "gc.auto=0", "-c", "maintenance.auto=false", "commit", "-q", "-m", `o${i}`]);
+    if (kind === "whole") {
+      packLoose(repo);
+      git(repo, ["hash-object", "-w", "--stdin"], {}, "packed");
       packLoose(repo);
     }
-    const packs = packNames(repo);
-    const oldGit: typeof runRepoGit = async (dir, args, timeoutMs, background, input) =>
-      args.includes("--stdin-packs") ? { ok: false, stdout: "", stderr: "error: unknown option `stdin-packs'\nusage: git pack-objects [<options>] <base-name>" } : runRepoGit(dir, args, timeoutMs, background, input);
-    const done = await rollUpPacks(repo, oldGit, 60_000);
+    git(repo, ["hash-object", "-w", "--stdin"], {}, "loose");
+    return repo;
+  }
+
+  test("repo git uses C diagnostics and disables lazy fetch through the environment", async () => {
+    const repo = makeTemp("sf-repo-git-env-");
+    git(repo, ["init", "-q"]);
+    const done = await runRepoGit(repo, ["-c", 'alias.show-env=!echo "$LC_ALL/$GIT_NO_LAZY_FETCH"', "show-env"]);
+    assert.equal(done.ok, true, done.stderr);
+    assert.equal(done.stdout.trim(), "C/1");
+  });
+
+  test("a pack failure other than option rejection keeps the packs without retry", async () => {
+    const repo = await oldGitFixture("whole");
+    const before = packNames(repo);
+    const calls: string[][] = [];
+    const done = await rollUpPacks(repo, async (_dir, args) => {
+      calls.push(args);
+      return { ok: false, stdout: "", stderr: "fatal: out of memory" };
+    }, 60_000);
     assert.equal(done.ok, false);
-    assert.match(done.stderr ?? "", /git 2\.32 or newer/);
-    assert.deepEqual(packNames(repo), packs, "nothing removed");
+    assert.equal(done.stderr, "fatal: out of memory");
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0]!.includes("pack-objects") && calls[0]!.includes("--stdin-packs"));
+    assert.deepEqual(packNames(repo), before);
+    assert.ok(before.every((base) => existsSync(join(packDirOf(repo), base + ".idx"))));
+  });
+
+  function oldGit(failGroup = 0) {
+    let probes = 0;
+    let groups = 0;
+    const run: typeof runRepoGit = async (dir, args, timeoutMs, background, input) => {
+      if (args.includes("--stdin-packs")) {
+        probes++;
+        return { ok: false, stdout: "", stderr: "error: unknown option 'stdin-packs'" };
+      }
+      if (args.includes("pack-objects")) {
+        assert.ok(!args.includes("--unpacked"));
+        assert.match(input ?? "", /^(?:[0-9a-f]{40}\n)+$/);
+        if (++groups === failGroup) return { ok: false, stdout: "", stderr: "fatal: no space" };
+      }
+      return runRepoGit(dir, args, timeoutMs, background, input);
+    };
+    return { run, probes: () => probes };
+  }
+
+  for (const kind of ["partial", "whole", "loose"] as const) {
+    test(`old git packs a ${kind} clone by object ID`, async () => {
+      const repo = await oldGitFixture(kind);
+      const before = objectsByPack(repo);
+      assert.ok(looseOf(repo).length > 0);
+      if (kind === "loose") assert.equal(packNames(repo).length, 0);
+      const git = oldGit();
+      const done = await rollUpPacks(repo, git.run, 60_000);
+      assert.equal(done.ok, true, done.stderr);
+      assert.equal(git.probes(), 1);
+      assert.equal(packNames(repo).length, kind === "partial" ? 2 : 1);
+      assert.deepEqual(objectsByPack(repo), before);
+      assert.deepEqual(looseOf(repo), []);
+    });
+  }
+
+  for (const kind of ["whole", "partial"] as const) {
+    for (const corrupt of [true, false]) {
+      test(`old git keeps the failed group (${kind}, ${corrupt ? "bad index" : "pack failure"})`, async () => {
+        const repo = await oldGitFixture(kind);
+        const before = objectsByPack(repo);
+        const pd = packDirOf(repo);
+        const local = () => packNames(repo).filter((b) => !existsSync(join(pd, b + ".promisor")));
+        const packs = local();
+        assert.ok(packs.length >= 2);
+        const idx = join(pd, packs.at(-1) + ".idx");
+        const saved = readFileSync(idx);
+        if (corrupt) {
+          rmSync(idx);
+          writeFileSync(idx, saved.subarray(0, 12));
+        }
+        const done = await rollUpPacks(repo, oldGit(corrupt ? 0 : kind === "partial" ? 2 : 1).run, 60_000);
+        assert.equal(done.ok, false);
+        assert.match(done.stderr ?? "", corrupt ? /could not read pack index/ : /no space/);
+        assert.deepEqual(local(), packs);
+        assert.equal(packNames(repo).length, packs.length + Number(kind === "partial"));
+        if (corrupt) {
+          assert.deepEqual(readFileSync(idx), saved.subarray(0, 12));
+          writeFileSync(idx, saved);
+        }
+        assert.deepEqual(objectsByPack(repo), before);
+      });
+    }
+  }
+
+  test("pack indexes require a valid version, monotone fanout and exact length", () => {
+    for (const [v, width, large] of [[1, 20, 0], [2, 20, 0], [2, 32, 0], [2, 20, 8]] as const) {
+      const start = v === 1 ? 1028 : 1032;
+      const idx = Buffer.alloc(start + 3 * width + (v === 1 ? 0 : 8) + large);
+      if (v === 2) {
+        idx.writeUInt32BE(0xff744f63);
+        idx.writeUInt32BE(2, 4);
+        if (large) idx[start + width + 4] = 128;
+      }
+      idx.writeUInt32BE(1, v === 1 ? 1020 : 1028);
+      idx.fill(255, start, start + width);
+      assert.deepEqual(parsePackIndexOids(idx), ["ff".repeat(width)]);
+      assert.equal(parsePackIndexOids(idx.subarray(0, -1)), null);
+      assert.equal(parsePackIndexOids(Buffer.concat([idx, Buffer.alloc(1)])), null);
+      idx.writeUInt32BE(2, 100);
+      assert.equal(parsePackIndexOids(idx), null);
+      if (v === 2) {
+        idx.writeUInt32BE(0, 100);
+        idx[7] = 3;
+        assert.equal(parsePackIndexOids(idx), null);
+        idx[7] = 2;
+        idx[0] = 0;
+        assert.equal(parsePackIndexOids(idx), null);
+      }
+    }
   });
 
   test("P0: rollUpPacks preserves all output volumes when pack.packSizeLimit splits into multiple packs and marks every promisor volume", async () => {
@@ -698,10 +849,14 @@ describe("shared clone packs", () => {
     }
     let clk = 500;
     const subVerbs: string[] = [];
+    const seenTimeouts: (number | undefined)[] = [];
     const timedGit: typeof runRepoGit = async (dir, args, timeoutMs, background, input) => {
       if (args.includes("pack-objects")) {
         subVerbs.push("pack-objects");
-        const res = await runRepoGit(dir, args, timeoutMs, background, input);
+        seenTimeouts.push(timeoutMs);
+        // `timeoutMs` is the remaining budget on the fake clock `clk`, not wall time: the real git gets its
+        // default timeout, so a slow runner cannot kill it and turn "timed out" into "made no pack".
+        const res = await runRepoGit(dir, args, undefined, background, input);
         clk += 200; // exhaust 200ms budget before prune-packed
         return res;
       }
@@ -712,6 +867,7 @@ describe("shared clone packs", () => {
       return runRepoGit(dir, args, timeoutMs, background, input);
     };
     const res = await rollUpPacks(repo2, timedGit, 200, undefined, () => clk);
+    assert.deepEqual(seenTimeouts, [200], "pack-objects is given the whole fake-clock budget");
     assert.equal(res.ok, false, "must fail when deadline expires before prune-packed");
     assert.match(res.stderr ?? "", /timed out/);
     assert.deepEqual(subVerbs, ["pack-objects"], "prune-packed must not run once deadline is exhausted");
@@ -1009,6 +1165,46 @@ describe("shared clone packs", () => {
     await keepAllSharedClonePacks(data, { git: repoGit });
     assert.equal(gcs, 1, "loose objects past the limit: gc within the day");
   });
+});
+
+// Tests that attach the global `hearLines` listener stay sequential to avoid cross-test log interference.
+describe("shared clone packs (logging)", () => {
+  test("D120: gc failure warning includes sanitized error summary without leaking local paths", async () => {
+    const data = makeTemp("sf-repo-packs-log-");
+    const repo = initCloneWithRemote(join(data, "repos", "demo"), join(data, "remote.git"), Date.UTC(2026, 10, 26));
+    const lines: Line[] = [];
+    hearLines((l) => lines.push(l));
+    try {
+      const seenGcArgs: string[][] = [];
+      const fakeGit: typeof runRepoGit = async (dir, args, timeoutMs, background) => {
+        if (args.includes("gc") && args.includes("--auto")) {
+          seenGcArgs.push(args);
+          return {
+            ok: false,
+            stdout: "",
+            stderr:
+              "warning: Failed to write bitmap index. Packfile doesn't have full closure\n" +
+              "fatal: unable to create '/Users/secretuser/repos/demo/.git/gc.pid.lock': File exists\n" +
+              "fatal: failed to run repack at C:\\Users\\secretuser\\repos\\demo\\.git\\objects\\pack\\tmp_idx_abc\n",
+          };
+        }
+        return runRepoGit(dir, args, timeoutMs, background);
+      };
+      await keepAllSharedClonePacks(data, { daily: true, git: fakeGit });
+      assert.equal(seenGcArgs.length, 1);
+      assert.ok(seenGcArgs[0]!.includes("repack.writeBitmaps=false"), `expected -c repack.writeBitmaps=false in ${seenGcArgs[0]!.join(" ")}`);
+      const warn = lines.find((l) => l.level === "WARN" && l.message === "git gc --auto failed in shared clone");
+      assert.ok(warn, "expected WARN log on gc failure");
+      const errText = String(warn.fields.error ?? "");
+      assert.ok(errText.includes("fatal:"), `expected fatal summary in warn.fields.error, got: ${errText}`);
+      assert.ok(!errText.includes("secretuser"), `must not leak local user/path: ${errText}`);
+      assert.ok(!errText.includes("/Users/"), `must not leak unix path: ${errText}`);
+      assert.ok(!errText.includes("C:\\Users\\"), `must not leak windows path: ${errText}`);
+      assert.ok(errText.includes("<path>"), `expected redacted <path> placeholder: ${errText}`);
+    } finally {
+      hearLines(null);
+    }
+  });
 
   test("a failing clone is kept failing across restarts, told as an error on its third failure and then once a day", async () => {
     const data = makeTemp("sf-repo-packs-persist-");
@@ -1074,38 +1270,34 @@ describe("shared clone packs", () => {
 
 /// A partial clone of a remote (`promisorPacks` fetches kept as promisor packs) with `localPacks` packs of its own
 /// commits, a commit of its own whose new tree is gone (as one git's gc dropped), and a few loose objects.
-function partialCloneFixture(dir: string, o: { promisorPacks: number; localPacks: number }) {
+async function partialCloneFixture(dir: string, o: { promisorPacks: number; localPacks: number }) {
   const remote = join(dir, "remote.git");
   const seed = join(dir, "seed");
   mkdirSync(seed);
-  git(seed, ["init", "-q", "-b", "main"]);
+  await gitAsync(seed, ["init", "-q", "-b", "main"]);
   writeFileSync(join(seed, "a.txt"), "a\n");
-  git(seed, ["add", "."]);
-  git(seed, ["commit", "-q", "-m", "base"]);
-  git(dir, ["clone", "-q", "--bare", seed, remote]);
-  git(remote, ["config", "uploadpack.allowFilter", "true"]);
+  await gitAsync(seed, ["add", "."]);
+  await gitAsync(seed, ["commit", "-q", "-m", "base"]);
+  await gitAsync(dir, ["clone", "-q", "--bare", seed, remote]);
+  await gitAsync(remote, ["config", "uploadpack.allowFilter", "true"]);
   const repo = join(dir, "repos", "demo");
   // (git 2.54's auto maintenance repacks geometrically in the background: packs would change under the test)
   const noAuto = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"];
-  git(dir, [...noAuto, "clone", "-q", "--filter=blob:none", "--no-local", `file://${remote}`, repo]);
-  for (let i = 0; i < o.promisorPacks; i++) {
-    writeFileSync(join(seed, `r${i}.txt`), `${i}\n`);
-    git(seed, ["add", "."]);
-    git(seed, ["commit", "-q", "-m", `r${i}`]);
-    git(seed, ["push", "-q", remote, "main"]);
-    git(repo, [...noAuto, "-c", "fetch.unpackLimit=1", "fetch", "-q", "origin"]);
+  await gitAsync(dir, [...noAuto, "clone", "-q", "--filter=blob:none", "--no-local", `file://${remote}`, repo]);
+  if (o.promisorPacks > 0) {
+    await fastImportBranchChain(remote, o.promisorPacks, "r", "refs/heads/main");
+    for (let i = 0; i < o.promisorPacks; i++) {
+      await gitAsync(repo, [...noAuto, "-c", "fetch.unpackLimit=1", "fetch", "-q", "origin", `refs/heads/r${i}:refs/remotes/origin/main`]);
+    }
   }
-  for (let i = 0; i < o.localPacks; i++) {
-    writeFileSync(join(repo, `f${i}.txt`), `${i}\n`);
-    git(repo, ["add", `f${i}.txt`]);
-    git(repo, [...noAuto, "commit", "-q", "-m", `c${i}`]);
-    packLoose(repo);
+  if (o.localPacks > 0) {
+    await createBlobPacks(repo, o.localPacks, "f", false);
   }
   mkdirSync(join(repo, "lost"));
   writeFileSync(join(repo, "lost", "x.txt"), "x\n");
-  git(repo, ["add", "lost"]);
-  git(repo, [...noAuto, "commit", "-q", "-m", "lost"]);
-  const tree = git(repo, ["rev-parse", "HEAD:lost"]);
+  await gitAsync(repo, ["add", "lost"]);
+  await gitAsync(repo, [...noAuto, "commit", "-q", "-m", "lost"]);
+  const tree = await gitAsync(repo, ["rev-parse", "HEAD:lost"]);
   rmSync(join(repo, ".git", "objects", tree.slice(0, 2), tree.slice(2)));
   return { repo, noLazy: { GIT_NO_LAZY_FETCH: "1" } };
 }
@@ -1148,7 +1340,7 @@ function noAutoOf(repo: string): Record<string, string> {
 }
 const NO_AUTO = { "gc.auto": "0", "gc.autodetach": "false", "maintenance.auto": "false", "repack.writebitmaps": "false" };
 
-describe("PR B: shared clone local branch cleanup & repo-bundles", () => {
+describe("PR B: shared clone local branch cleanup & repo-bundles", { concurrency: 4 }, () => {
   test("a clone whose .git is broken never reaches the repository the data directory lies in", async () => {
     const outer = makeTemp("repo-outer-");
     git(outer, ["init", "-q", "-b", "main"]);

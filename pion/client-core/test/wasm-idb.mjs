@@ -1,8 +1,7 @@
 // Each caller runs in a fresh worker on a test-only origin. The seed and reader use the old host.
-import { run } from "../../../client/core-ts/test/run.ts";
 import { WebStorage } from "../../../web/src/core/web-idb.ts";
 import { SqlMeter } from "../../../web/src/core/sql-meter.ts";
-import { t } from "../../../client/core-ts/src/i18n.ts";
+import { idbWords } from "./wasm-old-host.mjs";
 import { CORE_LOCK } from "../../../web/src/core/sqlite.ts";
 import { pionDirectory } from "../../../web/src/core/pion-directory.ts";
 import { hasPionJSPI } from "../../../web/src/core/pion-host.ts";
@@ -29,22 +28,22 @@ export async function legacyStorage(host, seed) {
   if (seed) {
     const old = await open(1, db => db.createObjectStore("values").put(new Uint8Array([0,255]).buffer, "old"));
     old.close();
-    check(String(await run(host.storageGet("old"))) === "0,255", "v1 bytes lost");
+    check(String(await host.storageGet("old")) === "0,255", "v1 bytes lost");
     const db = await open(2);
     check(db.objectStoreNames.contains("records"), "missing records store");
     db.close();
-    await run(host.storageSet("device/choice", encode({probe:17})));
-    await run(host.storageSet("empty", new Uint8Array()));
-    await run(host.storageSet("stop-marker", new Uint8Array([1])));
+    await host.storageSet("device/choice", encode({probe:17}));
+    await host.storageSet("empty", new Uint8Array());
+    await host.storageSet("stop-marker", new Uint8Array([1]));
     return { upgraded:true, capability:await probe(), available:hasPionJSPI() };
   }
-  const choice = decode(await run(host.storageGet("device/choice")));
-  const adb = decode(await run(host.storageGet("adb-on")));
+  const choice = decode(await host.storageGet("device/choice"));
+  const adb = decode(await host.storageGet("adb-on"));
   check(choice.probe === 17 && adb === false, "lost device documents");
-  check((await run(host.storageGet("empty"))).length === 0, "lost empty bytes");
-  check(await run(host.storageGet("missing")) === null, "missing read");
-  check(String(await run(host.storageGet("old"))) === "0,255", "old field changed");
-  const { connSeq } = decode(await run(host.storageGet("device/conn_seq_floor")));
+  check((await host.storageGet("empty")).length === 0, "lost empty bytes");
+  check(await host.storageGet("missing") === null, "missing read");
+  check(String(await host.storageGet("old")) === "0,255", "old field changed");
+  const { connSeq } = decode(await host.storageGet("device/conn_seq_floor"));
   check(Number.isSafeInteger(connSeq), "lost connection floor");
   return { preserved:true, adb, connSeq };
 }
@@ -121,7 +120,7 @@ export async function persistent(file, legacy) {
   const meter = new SqlMeter();
   const make = memoryDatabase(await init(), meter);
   const module = await WebAssembly.compileStreaming(fetch(file));
-  const store = new WebStorage(t);
+  const store = new WebStorage(idbWords);
   const reports = [];
   const dir = "/stillfail-core";
   const owner = pionDirectory(dir, CORE_LOCK);
@@ -179,13 +178,13 @@ async function abortAfterRequest(operation, key, action) {
 
 export function verifyIDBErrors(host) {
   return navigator.locks.request(CORE_LOCK, async () => {
-    const store = new WebStorage(t);
+    const store = new WebStorage(idbWords);
     try {
       const choice = "device/choice", adb = "adb-on";
       const get = await abortAfterRequest("get", choice, () => store.get(choice));
       const put = await abortAfterRequest("put", choice, () => store.set(choice, encode({probe:18})));
       const del = await abortAfterRequest("delete", adb, () => store.delete(adb));
-      const oldGet = await abortAfterRequest("get", adb, () => run(host.storageGet(adb)));
+      const oldGet = await abortAfterRequest("get", adb, () => host.storageGet(adb));
       check(decode(await store.get(choice)).probe === 17 && decode(await store.get(adb)) === false, "aborted write persisted");
       check((await store.get("empty")).length === 0 && await store.get("missing") === undefined, "bad absence");
       await store.set("temp", new Uint8Array([9]));

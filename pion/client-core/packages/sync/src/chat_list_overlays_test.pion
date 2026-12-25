@@ -1,0 +1,359 @@
+// The chat list's side tables held by each one's generation, and moves read apart only where a listed row is left on
+// their origin (`views/src/chat_list_overlays.pion`), on real SQLite: every read is the same as a cold one that names
+// every move apart (`chat_session` taken as still to be made), and costs what each table's change asks, no more.
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "views"
+import "wire"
+
+/// The statements of one read, by what they read (`visible`: a window read station by station; `recent`: one
+/// statement for the window of every station).
+struct OvReads {
+  visible : Int
+  recent : Int
+  apart : Int
+  moved : Int
+  listed : Int
+  pending : Int
+  draft : Int
+  changing : Int
+}
+
+fn ov_reads(s : sqlite_shell::SqliteShell, at : Int) -> OvReads {
+  OvReads::{
+    visible: co_ran(s, at, "OR session IS NULL OR instr(?3"),
+    recent: co_ran(s, at, "INDEXED BY chat_recent WHERE") + co_ran(s, at, "INDEXED BY chat_mine WHERE") + co_ran(s, at, "FROM json_each(?1) k CROSS JOIN chat c INDEXED BY chat_visible"),
+    apart: co_ran(s, at, "SELECT CAST(c.rowid AS TEXT), c.station, c.project"),
+    moved: co_ran(s, at, "FROM moved WHERE station IN"),
+    listed: co_ran(s, at, "FROM moved AS m WHERE") + co_ran(s, at, "FROM moved_listed WHERE"),
+    pending: co_ran(s, at, "FROM pending WHERE"),
+    draft: co_ran(s, at, "FROM draft WHERE"),
+    changing: co_ran(s, at, "FROM changing WHERE"),
+  }
+}
+
+fn ov_say(r : OvReads) -> String {
+  "visible=" + r.visible.to_string() + " recent=" + r.recent.to_string() + " apart=" + r.apart.to_string() + " moved=" +
+  r.moved.to_string() + " listed=" + r.listed.to_string() + " pending=" + r.pending.to_string() + " draft=" +
+  r.draft.to_string() + " changing=" + r.changing.to_string()
+}
+
+fn ov_briefs(n : Int) -> Array[views::StationBrief] {
+  let out : Array[views::StationBrief] = []
+  for i in 0..<n { out.push(cf_brief("ws/s" + (if i < 10 { "0" } else { "" }) + i.to_string(), "Station " + i.to_string())) }
+  out
+}
+
+/// `per` chats shown on each station (`cf_doc`'s hidden and led ones left out).
+fn ov_fill(core : ClientCore, stations : Array[views::StationBrief], per : Int) -> Unit {
+  for st in stations {
+    let mut made = 0
+    let mut n = 0
+    while made < per {
+      if n % 17 != 3 && n % 19 != 4 { cf_put(core, st.address, n, n); made += 1 }
+      n += 1
+    }
+  }
+  // (each its own time, as a station's chats have)
+  mt_run(core.db, "UPDATE chat SET last_active = 100000 + rowid")
+}
+
+/// A move of `session` away from `station`, put as it is kept, whatever `chat` holds.
+fn ov_move(db : sql::Sql, station : String, session : String) -> Unit {
+  mt_run(db, "INSERT OR REPLACE INTO moved (station, session, there_station, thread, there, at, came) VALUES (?, ?, 'ws/elsewhere', NULL, NULL, 0, 0)",
+    params=[base_codec::json_str(station), base_codec::json_str(session)])
+}
+
+fn ov_project(db : sql::Sql, rt : effect::Runtime, core : ClientCore, stations : Array[views::StationBrief], memo : views::RowsMemo, mine : Bool, groups : Bool, limit : Int, keys : Option[Array[(String, String)]]) -> base_codec::Json {
+  let filter = views::ChatFilter::{ ..views::chat_filter_none(), group_by_project: groups }
+  match views::project_chats(db, "ws", stations, rt.now(), memo, core.viewer_marks, window_limit=limit, mine_only=mine, filter~, changed_keys=keys) {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(e) => panic("chat_list_overlays_test: " + e.message)
+  }
+}
+
+/// A read as before: every move named apart, nothing held.
+fn ov_cold(db : sql::Sql, rt : effect::Runtime, core : ClientCore, stations : Array[views::StationBrief], mine : Bool, groups : Bool, limit : Int) -> base_codec::Json {
+  db.indexes_later.set("chat_session", true)
+  let j = ov_project(db, rt, core, stations, views::RowsMemo::new(), mine, groups, limit, None)
+  db.indexes_later.remove("chat_session")
+  j
+}
+
+test "moves with no row left on their origin keep the list on its one-statement reads" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ts_core(rt, s, "overlays-moved")
+  let db = core.db
+  let stations = ov_briefs(12)
+  ov_fill(core, stations, 8)
+  for k in 0..<10 { ov_move(db, stations[k].address, "gone-" + k.to_string()) }
+  mt_run(db, "UPDATE chat SET mine = 1 WHERE id IN ('c-1', 'c-5')")
+  let step = fn(why : String, mine : Bool, groups : Bool, limit : Int, check : (OvReads) -> Bool) -> base_codec::Json {
+    let at = s.ran.length()
+    let got = ov_project(db, rt, core, stations, core.rows_memo, mine, groups, limit, None)
+    let r = ov_reads(s, at)
+    ts_must(check(r), why + " reads " + ov_say(r))
+    ts_must(base_codec::json_eq(got, ov_cold(db, rt, core, stations, mine, groups, limit)), why + " cold disagreement")
+    got
+  }
+  let touch = fn() -> Unit { mt_run(db, "UPDATE chat SET last_active = last_active + 1 WHERE station = 'ws/s05' AND id = 'c-2'") }
+  // (none of the ten moves leaves a row: one window statement, no counts apart, each side table read once)
+  let _ = step("cold", false, false, 50, fn(r : OvReads) -> Bool {
+    r.visible == 0 && r.recent == 1 && r.apart == 0 && r.moved == 1 && r.listed == 1 && r.pending == 1 && r.draft == 0 && r.changing == 1
+  })
+  let _ = step("mine", true, false, 50, fn(r : OvReads) -> Bool { r.visible == 0 && r.recent == 1 && r.apart == 0 && r.moved == 0 && r.pending == 0 })
+  let _ = step("groups", false, true, 50, fn(r : OvReads) -> Bool { r.apart == 0 && r.moved == 0 && r.listed == 0 })
+  // (`chat_session` still to be made: every move read apart, the list's one prefix leaving them out; made, with no
+  // table written, the lookup at once)
+  db.indexes_later.set("chat_session", true)
+  touch()
+  let _ = step("index later", false, false, 50, fn(r : OvReads) -> Bool { r.listed == 0 && r.recent == 1 && r.visible == 0 && r.apart > 0 })
+  db.indexes_later.remove("chat_session")
+  // (the list itself held whole, nothing it was made of moved: the person's own list reads its side tables)
+  let _ = step("index made", true, false, 50, fn(r : OvReads) -> Bool {
+    r.listed == 1 && r.recent == 1 && r.visible == 0 && r.apart == 0 && r.moved == 0 && r.pending == 0
+  })
+  touch()
+  // (`chat` moved alone: its moves' rows looked up again, no side table read)
+  let _ = step("chat write", false, false, 50, fn(r : OvReads) -> Bool {
+    r.visible == 0 && r.recent == 1 && r.moved == 0 && r.listed == 1 && r.pending == 0 && r.draft == 0 && r.changing == 0
+  })
+  // A row left behind on its origin (written around `sql_chat_upsert`): read apart, never listed twice (the whole
+  // selection in one statement leaving it out, as the counts say it fits the window).
+  cf_put(core, "ws/s03", 500, 3)
+  ov_move(db, "ws/s03", "c-500")
+  let left = step("row left", false, false, 200, fn(r : OvReads) -> Bool {
+    r.moved == 1 && r.listed == 1 && r.apart == 1 && r.recent == 1 && r.visible == 0
+  })
+  ts_must(!base_codec::json_stringify(left).contains("\"c-500\""), "a moved row listed")
+  let _ = step("row left, groups", false, true, 200, fn(r : OvReads) -> Bool { r.apart > 0 })
+  let _ = step("row left, mine", true, false, 200, fn(r : OvReads) -> Bool { r.apart > 0 })
+  // (one left with no session, named by its id: the projection still leaves it out, SQL never named it)
+  mt_run(db, "UPDATE chat SET session = NULL WHERE station = 'ws/s03' AND id = 'c-500'")
+  let bare = step("row left, no session", false, false, 200, fn(r : OvReads) -> Bool { r.listed == 1 && r.apart == 0 && r.recent == 1 })
+  ts_must(!base_codec::json_stringify(bare).contains("\"c-500\""), "a moved row listed by its id")
+  mt_run(db, "DELETE FROM chat WHERE station = 'ws/s03' AND id = 'c-500'")
+  let _ = step("row gone", false, false, 50, fn(r : OvReads) -> Bool { r.visible == 0 && r.recent == 1 && r.apart == 0 && r.listed == 1 && r.moved == 0 })
+  // A change shown here: read apart while it stands, still in the list's one prefix.
+  mt_run(db, "INSERT INTO changing (station, id, json) VALUES ('ws/s01', 1, '{\"kind\":\"rename\",\"thread\":1,\"title\":\"local\"}')")
+  let _ = step("changing", false, false, 50, fn(r : OvReads) -> Bool {
+    r.changing == 1 && r.moved == 0 && r.pending == 0 && r.draft == 0 && r.recent == 1 && r.visible == 0
+  })
+  let _ = step("changing, mine", true, false, 50, fn(r : OvReads) -> Bool { r.changing == 0 && r.apart > 0 })
+  mt_run(db, "DELETE FROM changing")
+  let _ = step("changing gone", false, false, 50, fn(r : OvReads) -> Bool { r.changing == 1 && r.recent == 1 && r.apart == 0 && r.moved == 0 })
+  // Each side table read again as it alone is written.
+  mt_run(db, "INSERT INTO pending (key, station, json) VALUES ('p-1', 'ws/s02', '{\"op\":\"chat.create\",\"params\":{\"text\":\"hi\"}}')")
+  let _ = step("pending", false, false, 50, fn(r : OvReads) -> Bool { r.pending == 1 && r.moved == 0 && r.draft == 0 && r.changing == 0 && r.listed == 0 })
+  mt_run(db, "INSERT INTO draft (station, chat, json) VALUES ('ws/s02', 'c-3', '{\"text\":\"later\"}')")
+  let _ = step("draft", false, false, 50, fn(r : OvReads) -> Bool { r.draft == 0 && r.moved == 0 && r.pending == 0 && r.changing == 0 && r.listed == 0 })
+  ov_move(db, "ws/s11", "gone-11")
+  let _ = step("moved", false, false, 50, fn(r : OvReads) -> Bool { r.moved == 1 && r.listed == 1 && r.pending == 0 && r.draft == 0 && r.changing == 0 })
+  mt_run(db, "DELETE FROM pending")
+  mt_run(db, "DELETE FROM draft")
+  let _ = step("overlays gone", false, false, 50, fn(r : OvReads) -> Bool { r.pending == 1 && r.draft == 0 && r.moved == 0 && r.visible == 0 && r.apart == 0 })
+  // A rolled back write lets go of all held.
+  let _ = db.flush_soon()
+  s.fail_commits = 1
+  let failed = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] { b.run("DELETE FROM moved") })
+  ts_must(failed is sql::SqlResult::Err(_), "failed commit")
+  let _ = step("rollback", false, false, 50, fn(r : OvReads) -> Bool { r.moved == 1 && r.listed == 1 && r.pending == 1 && r.draft == 0 && r.changing == 1 })
+  // Read-only: nothing held, every read reads.
+  db.set_read_only(true)
+  let _ = step("read-only", false, false, 50, fn(r : OvReads) -> Bool { r.moved == 1 && r.pending == 1 })
+  db.invalidate_caches()
+  let _ = step("read-only again", false, false, 50, fn(r : OvReads) -> Bool { r.moved == 1 && r.pending == 1 })
+  db.set_read_only(false)
+  // More sets of stations than are held: the first read again whole.
+  for i in 0..<9 {
+    let some = [stations[i], stations[i + 1]]
+    let at = s.ran.length()
+    let got = ov_project(db, rt, core, some, core.rows_memo, false, false, 20, None)
+    ts_must(ov_reads(s, at).moved == 1, "subset " + i.to_string())
+    ts_must(base_codec::json_eq(got, ov_cold(db, rt, core, some, false, false, 20)), "subset cold " + i.to_string())
+  }
+  touch()
+  let _ = step("evicted", false, false, 50, fn(r : OvReads) -> Bool { r.moved == 1 && r.pending == 1 })
+  touch()
+  let _ = step("held again", false, false, 50, fn(r : OvReads) -> Bool { r.moved == 0 && r.listed == 1 })
+  s.dispose()
+}
+
+test "another database through the same memo reads its own side tables" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let one = ts_core(rt, s, "overlays-one")
+  let two = ts_core(rt, s, "overlays-two")
+  let stations = ov_briefs(3)
+  ov_fill(one, stations, 4)
+  ov_fill(two, stations, 4)
+  ov_move(one.db, "ws/s01", "gone")
+  cf_put(two, "ws/s01", 300, 1)
+  ov_move(two.db, "ws/s01", "c-300")
+  let memo = views::RowsMemo::new()
+  for round in 0..<2 {
+    for core in [one, two] {
+      let got = ov_project(core.db, rt, core, stations, memo, false, false, 50, None)
+      ts_must(base_codec::json_eq(got, ov_cold(core.db, rt, core, stations, false, false, 50)), "switch " + round.to_string())
+      ts_must(!base_codec::json_stringify(got).contains("\"c-300\""), "moved row of the other database")
+    }
+  }
+  s.dispose()
+}
+
+test "a moved list's departing row refills its one slot" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ts_core(rt, s, "overlays-refill")
+  let st = cf_brief(TS_ST, "Maple")
+  let other = cf_brief("ws/b", "Willow")
+  let put = fn(id : String, n : Int) -> wire::Event {
+    wire::Event::{ name: "chat-shared", id: None, data: "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"lastActiveAt\":" + n.to_string() + "}" }
+  }
+  let apply = fn(batch : Array[wire::Event]) -> Unit { ts_must(core.events.apply_sse_batch(batch) is sql::SqlResult::Ok(_), "window commit") }
+  let check = fn(n : Int, slots : Int, why : String) -> Unit {
+    let at = s.ran.length()
+    let got = ov_project(core.db, rt, core, [other, st], core.rows_memo, false, false, n, Some([(TS_ST, "a")]))
+    let tails = co_ran(s, at, "LIMIT ?7 OFFSET ?8")
+    ts_must(base_codec::json_eq(got, ov_cold(core.db, rt, core, [other, st], false, false, n)), why + " projection")
+    ts_must(tails == slots, why + " slot reads " + tails.to_string())
+  }
+  core.db.indexes_later.set("chat_visible", true)
+  for k in 0..<10 { ov_move(core.db, if k % 2 == 0 { TS_ST } else { "ws/b" }, "gone-" + k.to_string()) }
+  apply([put("a", 100), put("b", 80), put("c", 60)])
+  check(2, 0, "cold")
+  apply([put("a", 70)])
+  check(2, 1, "one displaced")
+  apply([put("a", 50)])
+  check(2, 1, "displaced again")
+  s.dispose()
+}
+
+test "the moves' lookup reads chat by chat_session" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ts_core(rt, s, "overlays-plan")
+  let stations = ov_briefs(12)
+  ov_fill(core, stations, 8)
+  for k in 0..<10 { ov_move(core.db, stations[k].address, "gone-" + k.to_string()) }
+  let plan = mt_rows(core.db, "EXPLAIN QUERY PLAN " + views::MOVED_LISTED.replace("?1", "'[\"ws/s00\",\"ws/s01\"]'"))
+  let lines : Array[String] = []
+  for row in plan { lines.push(base_codec::json_stringify(row[row.length() - 1])) }
+  let text = lines.join("; ")
+  ts_must(text.contains("USING COVERING INDEX chat_session"), "plan " + text)
+  ts_must(!text.contains("SCAN c") && !text.contains("SCAN chat"), "plan scans chat: " + text)
+  s.dispose()
+}
+
+test "chat_list_overlays carries only proved listed sessions across committed chat writes" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "overlays-writes", 0)
+  let db = core.db
+  let stations = ov_briefs(18)
+  stations.push(cf_brief(CO_ST, "A"))
+  stations.push(cf_brief("ws/b", "B"))
+  let _ = onc_seed_station(core, rt, "ws/b", "other-", 2)
+  for i in 0..<10 { ov_move(db, stations[i % 2].address, "gone-" + i.to_string()) }
+  let check = fn(label : String, listed : Int) -> Unit {
+    let at = s.ran.length()
+    let got = ov_project(db, rt, core, stations, core.rows_memo, false, false, 30, None)
+    let r = ov_reads(s, at)
+    ts_must(r.listed == listed, label + " " + ov_say(r))
+    ts_must(base_codec::json_eq(got, ov_cold(db, rt, core, stations, false, false, 30)), label + " cold")
+  }
+  let put = fn(events : StationEvents, id : String, title : String) -> Unit {
+    let g = db.table_generation("chat")
+    let _ = dns_ok(events.apply_sse_batch([smf_chat_shared(oc_row(id, id, 700, title))]))
+    ts_must(db.table_generation("chat") > g, "shared write " + title)
+  }
+  let remove = fn(id : String) -> Unit {
+    let _ = dns_ok(core.events.apply_sse_batch([wire::Event::{ name: "chat-shared-removed", id: None, data: base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_str(id))])) }]))
+  }
+  let read = fn() -> Unit {
+    let g = db.table_generation("chat")
+    let _ = dns_ok(core.commit_thread_read(CO_ST, 7, 100, 0))
+    ts_must(db.table_generation("chat") > g, "unread wrote chat")
+  }
+  let archive = fn(id : String) -> Unit {
+    let g = db.table_generation("chat")
+    onc_archive_deliver(core, CO_ST, [oc_row(id, id, 901, "Archived")])
+    ts_must(db.table_generation("chat") > g, "archive wrote chat")
+  }
+  mt_run(db, "UPDATE chat SET unread=1 WHERE thread=7")
+  check("cold", 1)
+  put(core.events, "shared", "one")
+  check("insert", 0)
+  put(core.events, "shared", "two")
+  check("update", 0)
+  remove("shared")
+  check("delete", 0)
+  read()
+  check("read", 0)
+  archive("arch-one")
+  check("archive", 0)
+  let before_marks = db.table_generation("chat")
+  let marks = nr_json("{\"reads\":{},\"muted\":[7],\"pins\":{}}")
+  let _ = dns_ok(core.events.apply_marks_to_db(marks, true))
+  ts_must(db.table_generation("chat") > before_marks, "whole marks snapshot wrote chat")
+  check("untracked snapshot commit", 0)
+  ov_move(db, CO_ST, "moved-B")
+  check("new move", 1)
+  put(core.events, "row-A", "Residual")
+  mt_run(db, "UPDATE chat SET session='moved-B' WHERE station='ws/a' AND archived=0 AND id='row-A'")
+  mt_run(db, "UPDATE chat SET unread=1 WHERE thread=7")
+  check("external SQL changed physical session", 1)
+  read()
+  check("residual read", 0)
+  archive("arch-two")
+  check("residual archive", 0)
+  let other = match core.station_events("ws/b") { Some(ev) => ev; None => panic("missing station") }
+  put(other, "elsewhere", "Other")
+  check("residual other station", 0)
+  put(core.events, "same", "Same")
+  check("residual same station", 1)
+  remove("row-A")
+  check("different SQL and JSON sessions on delete", 1)
+  put(core.events, "same", "Again")
+  check("residual gone", 0)
+  mt_run(db, "DELETE FROM moved WHERE station='ws/a'")
+  check("removed move", 1)
+  let schedule = fn(_go : () -> Unit) -> () -> Unit { fn() -> Unit {} }
+  let _ = dns_ok(db.run_soon("UPDATE chat SET ord=ord+1 WHERE id='same'", [], schedule))
+  check("pending write", 1)
+  let before = db.table_generation("chat")
+  let losses = db.soon_rollback_count()
+  s.fail_commits = 1
+  ts_must(db.flush_soon() is sql::SqlResult::Err(_) && db.soon_rollback_count() > losses, "lost deferred write")
+  core.rows_memo.advance_overlays_over_chat_writes(db, CO_ST, before, db.table_generation("chat"))
+  check("rollback", 1)
+  s.dispose()
+}
+
+test "chat_list_overlays cold probe uses only stations that have moves" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ts_core(rt, s, "overlays-stations")
+  let stations = ov_briefs(20)
+  for i in 0..<20 { ov_move(core.db, stations[i % 2].address, "gone-" + i.to_string()) }
+  let at = s.ran.length()
+  let got = ov_project(core.db, rt, core, stations, core.rows_memo, false, false, 30, None)
+  let mut actual = -1L
+  for i in at..<s.ran.length() {
+    if s.ran[i] == views::MOVED_LISTED_TABLE { actual = s.ran_steps[i] }
+  }
+  let steps = fn(n : Int) -> Int64 {
+    let keys : Array[base_codec::Json] = []
+    for i in 0..<n { keys.push(base_codec::json_str(stations[i].address)) }
+    let pos = s.ran.length()
+    let rows = dns_ok(core.db.all(views::MOVED_LISTED_TABLE, params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(keys)))]))
+    ts_must(rows.length() == 0, "no residual row")
+    s.ran_steps[pos]
+  }
+  ts_must(actual == steps(2) && actual < steps(20), "cold moved lookup VM steps " + actual.to_string())
+  ts_must(base_codec::json_eq(got, ov_cold(core.db, rt, core, stations, false, false, 30)), "cold result")
+  s.dispose()
+}

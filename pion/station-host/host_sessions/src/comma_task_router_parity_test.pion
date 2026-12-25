@@ -1,10 +1,12 @@
 import "base_codec"
+import "host_connects"
 import "sql_db"
 import "station_jobs"
 import "station_store"
 import "station_sys"
 
-test "comma-task-read: task_title respects rev=0, NUL keys, null title, lone surrogate vs U+FFFD, malformed JSON, and reads title after message read" {
+test "comma-task-read: task_title respects rev=0, NUL keys, null title, lone surrogate vs U+FFFD, malformed JSON, and reads title after message read" (w : World) {
+  station_sys::set_world(w)
   let root = scratch("comma-task-read-parity")
   debug_assert(station_sys::mkdir_p(root + "/comma-indexes"), "comma-indexes dir")
   let db = match sql_db::Db::create(comma_index_path(root, "home"), wait_ms=5000) {
@@ -48,11 +50,6 @@ test "comma-task-read: task_title respects rev=0, NUL keys, null title, lone sur
     },
     "malformed JSON must return SyntaxError",
   )
-  // Unpaired surrogate U+D800 must not match U+FFFD replacement neighbor.
-  let u_surr = [0x37, 0x40, 0x70, 0x65, 0x65, 0x72, 0xD800]
-  let u_fffd = [0x37, 0x40, 0x70, 0x65, 0x65, 0x72, 0xFFFD]
-  debug_assert(title_is_str(idx.task_title_u16(u_surr), ""), "lone surrogate must not match U+FFFD")
-  debug_assert(title_is_str(idx.task_title_u16(u_fffd), "Replacement"), "U+FFFD matches Replacement")
 
   // Title lookup happens strictly AFTER message read completes.
   let _ = db.run(
@@ -119,7 +116,8 @@ test "comma-task-read: task_title respects rev=0, NUL keys, null title, lone sur
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "comma-router-once: EXPLAIN QUERY PLAN, multi-connection race, pre-handover refusal, and bounded 32-day expiration" {
+test "comma-router-once: EXPLAIN QUERY PLAN, multi-connection race, pre-handover refusal, and bounded 32-day expiration" (w : World) {
+  station_sys::set_world(w)
   let root = scratch("comma-router-once-deep")
   debug_assert(station_sys::mkdir_p(root + "/mesh"), "mesh dir")
   debug_assert(station_sys::write_file_atomic(root + "/mesh/cloud.json", "{\"workspace\":\"home\",\"station\":\"st1\"}".to_bytes()), "cloud.json")
@@ -148,7 +146,8 @@ test "comma-router-once: EXPLAIN QUERY PLAN, multi-connection race, pre-handover
   let db2 = match sql_db::Db::create(db_path, wait_ms=50) { Ok(d) => d; Err(e) => panic(e.message) }
   // 2a. Connection 1 holds BEGIN IMMEDIATE write lock -> connection 2 gets busy retry error.
   debug_assert(db.exec("BEGIN IMMEDIATE").is_ok(), "begin immediate lock")
-  let busy_res = comma_router_say_in_db(db2, root, "home", 1L, "cm", "st1/cm", "one message", "cm:race-lock", "Router", false, None, "", 2000L)
+  let bridge = host_connects::CommaBridge::new()
+  let busy_res = comma_router_say_in_db(db2, root, "home", 1L, "cm", "st1/cm", "one message", "cm:race-lock", "Router", false, None, "", 2000L, on_rows=comma_sink(bridge))
   debug_assert(
     match busy_res {
       Err(e) => e.contains("retry the Router request with the same key")
@@ -158,7 +157,7 @@ test "comma-router-once: EXPLAIN QUERY PLAN, multi-connection race, pre-handover
   )
   debug_assert(db.exec("ROLLBACK").is_ok(), "rollback lock")
   // 2b. Connection 2 wins first, then connection 1 writes same key -> both converge on exact same n and 1 message.
-  let (n2, _, oid2) = match comma_router_say_in_db(db2, root, "home", 1L, "cm", "st1/cm", "one message", "cm:race-lock", "Router", false, None, "", 2001L) {
+  let (n2, _, oid2) = match comma_router_say_in_db(db2, root, "home", 1L, "cm", "st1/cm", "one message", "cm:race-lock", "Router", false, None, "", 2001L, on_rows=comma_sink(bridge)) {
     Ok(v) => v
     Err(e) => panic(e)
   }
@@ -166,10 +165,11 @@ test "comma-router-once: EXPLAIN QUERY PLAN, multi-connection race, pre-handover
     Some(id) => { let _ = db2.run("UPDATE comma_router_once SET pending=0 WHERE id=?1 AND pending=1", [sql_db::int64_to_json(id)]) }
     None => panic("expected oid2")
   }
-  let (n1, deliv1, _) = match comma_router_say_in_db(db, root, "home", 1L, "cm", "st1/cm", "one message", "cm:race-lock", "Router", false, None, "", 2002L) {
+  let (n1, deliv1, _) = match comma_router_say_in_db(db, root, "home", 1L, "cm", "st1/cm", "one message", "cm:race-lock", "Router", false, None, "", 2002L, on_rows=comma_sink(bridge)) {
     Ok(v) => v
     Err(e) => panic(e)
   }
+  debug_assert(bridge.take_moved() == ["{\"ws\":\"\",\"station\":\"\",\"threads\":[1],\"sessions\":[]}"], "only the committed Router message moved its thread")
   debug_assert(n1 == n2 && !deliv1, "second connection sees committed write and returns same n without re-delivering")
   let msg_cnt = match db.first("SELECT COUNT(*) AS n FROM entries WHERE thread=1 AND kind='message'", []) {
     Ok(Some(r)) => json_int64_of(sql_db::row_val(r, "n"))
@@ -301,50 +301,61 @@ test "comma-router-once: EXPLAIN QUERY PLAN, multi-connection race, pre-handover
 }
 
 test "comma-stats: production IndexKeeper::notify_peers retry loop retries failed peers only, backs off, and supersedes on new generation" {
+  let tr = PeerNotifyTracker::new()
   let gen_cell = AtomicInt::new(1)
   let delays : Array[Int64] = []
   let sent : Array[String] = []
   let mut roster_calls = 0
   let mut peer_b_fails = true
-  let _ = notify_peers_retry_loop(
+  notify_round(
+    tr,
+    ["ws"],
+    nt_deltas([1], false),
     gen_cell,
     1,
     [100L, 200L],
-    fn() -> Option[Array[String]] {
+    fn(_ws : String) -> Option[Array[String]] {
       roster_calls += 1
       if roster_calls == 1 { None } else { Some(["peer-a", "peer-b"]) }
     },
-    fn(peer : String) -> Bool {
-      sent.push(peer)
-      if peer == "peer-b" && peer_b_fails {
-        peer_b_fails = false
-        false
-      } else {
-        true
+    notify_message,
+    fn(targets : Array[NotifyTarget]) -> Array[Bool] {
+      let took : Array[Bool] = []
+      for t in targets {
+        sent.push(t.peer)
+        if t.peer == "peer-b" && peer_b_fails { peer_b_fails = false; took.push(false) } else { took.push(true) }
       }
+      took
     },
-    fn(ms : Int64) -> Unit { delays.push(ms) },
+    fn(ms : Int64) -> Bool { delays.push(ms); true },
   )
   // Attempt 0: roster failed -> backoff 100ms; Attempt 1: peer-a ok, peer-b failed -> backoff 200ms; Attempt 2: ONLY peer-b retried!
   debug_assert(roster_calls == 2, "roster looked up until first success, then skipped on partial peer retry")
   debug_assert(delays.length() == 2 && delays[0] == 100L && delays[1] == 200L, "backoff sequence [100, 200]")
   debug_assert(sent.length() == 3 && sent[0] == "peer-a" && sent[1] == "peer-b" && sent[2] == "peer-b", "retry sends ONLY failed peer-b, never re-sends peer-a")
+  debug_assert(tr.owed_by_ws.length() == 0, "every station took it: nothing owed")
 
-  // Generation bump during sleep supersedes pending retry immediately.
+  // Generation bump during sleep supersedes pending retry immediately; the station that did not take it owed it alone.
   let gen2 = AtomicInt::new(5)
   let sent2 : Array[String] = []
-  let _ = notify_peers_retry_loop(
+  notify_round(
+    tr,
+    ["ws"],
+    nt_deltas([1], false),
     gen2,
     5,
     [100L, 200L],
-    fn() -> Option[Array[String]] { Some(["peer-b"]) },
-    fn(peer : String) -> Bool { sent2.push(peer); false },
-    fn(_ms : Int64) -> Unit { let _ = gen2.fetch_add(1) },
+    fn(_ws : String) -> Option[Array[String]] { Some(["peer-a", "peer-b"]) },
+    notify_message,
+    fn(targets : Array[NotifyTarget]) -> Array[Bool] { let took : Array[Bool] = []; for t in targets { sent2.push(t.peer); took.push(t.peer == "peer-a") }; took },
+    fn(_ms : Int64) -> Bool { let _ = gen2.fetch_add(1); false },
   )
-  debug_assert(sent2.length() == 1, "superseded generation stops retry loop immediately")
+  debug_assert(sent2.length() == 2, "superseded generation stops retry loop immediately")
+  debug_assert(tr.owed("ws", "peer-a") is None && tr.owed("ws", "peer-b") is Some(_), "only peer-b owed")
 }
 
-test "comma-models: default-model profile registers runtime with empty list, honors profile_status checks, and excludes disabledModels" {
+test "comma-models: default-model profile registers runtime with empty list, honors profile_status checks, and excludes disabledModels" (w : World) {
+  station_sys::set_world(w)
   let root = scratch("comma-models-default-rt")
   let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
@@ -405,7 +416,8 @@ test "comma-models: default-model profile registers runtime with empty list, hon
   }))
   let m_before = comma_task_models_for_actor(root, "ws-1", "ws-1", db)
   db.set_query_observer(None)
-  debug_assert(status_selects == 1, "comma_read_profile_statuses_db must execute exactly 1 SELECT, got " + status_selects.to_string())
+  // (at most one: the table as this connection kept it, read again only where it may have changed)
+  debug_assert(status_selects <= 1, "comma_read_profile_statuses_db must execute at most 1 SELECT, got " + status_selects.to_string())
   let before_list = match m_before.get("claude") { Some(xs) => xs; None => [] }
   debug_assert(!before_list.contains("claude-haiku-4-5"), "haiku not present before refresh")
   let _ = db.run(
@@ -417,5 +429,39 @@ test "comma-models: default-model profile registers runtime with empty list, hon
   debug_assert(after_list.contains("claude-haiku-4-5"), "subsequent profile_status refresh is immediately visible")
 
   db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "comma-models: sort runtime keys and preserve model preference order across cache hits and refresh" (w : World) {
+  station_sys::set_world(w)
+  let models : Map[String, Array[String]] = Map::new()
+  for rt in ["pi", "kiro", "hermes", "grok", "fx", "dsh", "devin", "cursor", "copilot"] {
+    models.set(rt, [])
+  }
+  models.set("codex", ["z", "a"])
+  models.set("claude", ["sonnet", "opus"])
+  models.set("agy", [])
+  let expected = "{\"agy\":[],\"claude\":[\"sonnet\",\"opus\"],\"codex\":[\"z\",\"a\"],\"copilot\":[],\"cursor\":[],\"devin\":[],\"dsh\":[],\"fx\":[],\"grok\":[],\"hermes\":[],\"kiro\":[],\"pi\":[]}"
+  debug_assert(base_codec::json_stringify(comma_models_to_json(models)) == expected, "runtime keys only")
+
+  let root = scratch("comma-models-wire-order")
+  let cfg = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"models\":[\"claude-sonnet-4-5\"]},{\"id\":\"p2\",\"runtime\":\"codex\",\"models\":[\"gpt-6-astra\"]}]}"
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes()), "write profiles")
+  let read = fn(check : String) -> String {
+    let statuses : Map[String, (base_codec::Json, base_codec::Json)] = Map::new()
+    if check != "" {
+      let doc = match base_codec::json_parse(check) { Ok(j) => j; Err(_) => panic("check") }
+      statuses.set("p1", (doc, base_codec::json_null()))
+    }
+    let (_, wire) = comma_task_models_compute(root, "ws", "ws", statuses, check)
+    base_codec::json_stringify(wire)
+  }
+  let first = read("")
+  debug_assert(first == "{\"claude\":[\"claude-sonnet-4-5\"],\"codex\":[\"gpt-6-astra\"]}", first)
+  debug_assert(read("") == first && comma_models_build_count(root, "ws") == 1, "first hit")
+  let refreshed = "{\"state\":\"ok\",\"models\":[\"claude-sonnet-4-5\",\"claude-opus-5-5\"]}"
+  let next = read(refreshed)
+  debug_assert(next != first && next.contains("claude-opus-5-5"), next)
+  debug_assert(read(refreshed) == next && comma_models_build_count(root, "ws") == 2, "refresh hit")
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }

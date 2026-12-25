@@ -75,6 +75,10 @@ pub fn state_dot_node(parent : view::View, state : () -> String, size? : Double,
 }
 
 ///|
+/// A mark's side leading a settings row (a workspace's, before its name).
+pub let settings_lead_mark : Double = 20.0
+
+///|
 /// status_dot's across (dot_size).
 // moved to 00_init_order.pion: dot_across
 
@@ -193,7 +197,8 @@ pub fn note_link_node(parent : view::View, words : () -> String, link : () -> St
 /// `title` and what it is for (`lead`), the ways to add it (`actions`) under them, all in the middle of the room, as wide
 /// as first_most at most.
 
-pub fn first_one_node(parent : view::View, title : () -> String, actions : (view::View) -> Unit, art? : (view::View) -> Unit, lead? : () -> String, loc~ : String = "") -> Unit {
+pub fn first_one_node(parent : view::View, title : () -> String, actions : (view::View) -> Unit, art? : (view::View) -> Unit, lead? : () -> String, balance_lead? : Bool, loc~ : String = "") -> Unit {
+  let lead_style = if balance_lead.unwrap_or(false) { first_lead_balanced } else { first_lead }
   let lead = match lead { Some(v) => v, None => fn() { "" } }
 
   parent.box(made_for=loc, fn(r) {
@@ -206,12 +211,12 @@ pub fn first_one_node(parent : view::View, title : () -> String, actions : (view
       }
       b.box(fn(t) {
         style_node(t, fn() { first_title_at() }, loc="src/controls/settings_rows_node.pion@ui")
-        words_node(t, title, fn() { first_title }, loc="src/controls/settings_rows_node.pion@ui") |> ignore
+        words_node(t, title, fn() { first_title }, loc="src/controls/settings_rows_node.pion@ui").words_centered(.Is(true), loc="src/controls/settings_rows_node.pion@ui") |> ignore
       }, loc="src/controls/settings_rows_node.pion@ui")
       |> ignore
       b.show(fn() { lead() != "" }, fn(l) {
         style_node(l, fn() { first_lead_box() }, loc="src/controls/settings_rows_node.pion@ui")
-        words_node(l, lead, fn() { first_lead }, loc="src/controls/settings_rows_node.pion@ui") |> ignore
+        words_node(l, lead, fn() { lead_style }, loc="src/controls/settings_rows_node.pion@ui").words_centered(.Is(true), loc="src/controls/settings_rows_node.pion@ui") |> ignore
       }, loc="src/controls/settings_rows_node.pion@ui")
       b.box(fn(a) {
         style_node(a, fn() { first_actions() }, loc="src/controls/settings_rows_node.pion@ui")

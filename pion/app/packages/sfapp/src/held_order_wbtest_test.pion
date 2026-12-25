@@ -98,7 +98,7 @@ test "sidebar hover: pinning the second chat updates it in place until the mouse
 
 ///|
 fn held_group(key : String, ids : Array[String]) -> sfbase::ChatDay {
-  sfbase::ChatDay::{ ..held_view(ids).days[0], key, label: key, group_kind: "project" }
+  sfbase::ChatDay::{ ..held_view(ids).days[0], key, label: key, group_kind: "folder" }
 }
 
 ///|
@@ -133,6 +133,7 @@ test "sidebar hover: remove missing chats and keep existing groups in place when
   fresh_app()
   let key = "held/removal"
   let first = held_group("one", ["a", "gone"])
+  let project = sfbase::acted_here_row("pin", acted_ref("b"), fn(x) { x.pin_folder == Some("two") })
   let second = held_group("two", ["b"])
   ignore(sfbase::held_order(key, [first, second], false))
   let next = [second, held_group("one", ["a", "new"])]
@@ -163,7 +164,7 @@ test "sidebar hover: undo restores only the archived chat at its old position" {
 fn acted_row(id : String, pinned~ : Bool = false, project~ : String = "", station~ : String = "s") -> codec::Json {
   let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("id", codec::Json::String(id)), ("session", codec::Json::String(id)), ("title", codec::Json::String(id)), ("pinned", if pinned { codec::Json::True } else { codec::Json::False })]
   if project != "" {
-    pairs.push(("project", codec::Json::String(project)))
+    pairs.push(("pinFolder", codec::Json::String(project)))
   }
   codec::Json::Object(collections::ordered_map_from_array(pairs))
 }
@@ -175,7 +176,7 @@ fn acted_list(days : Array[(String, Array[codec::Json])], groups~ : Bool = false
     let pairs : Array[(String, codec::Json)] = [("label", codec::Json::String(d.0)), ("items", codec::Json::Array(d.1))]
     if groups {
       pairs.push(("key", codec::Json::String("g/" + d.0)))
-      pairs.push(("kind", codec::Json::String("project")))
+      pairs.push(("kind", codec::Json::String("folder")))
     }
     codec::Json::Object(collections::ordered_map_from_array(pairs))
   })
@@ -266,7 +267,7 @@ test "sidebar hover: a project set here moves its row to its group at once, othe
   let key = "held/acted-project"
   let first = acted_list([("未分类", [acted_row("a"), acted_row("b")]), ("Monoid", [acted_row("m", project="Monoid")])], groups=true)
   ignore(sfbase::held_order(key, first, false))
-  let acted = sfbase::acted_here_row("project", acted_ref("a"), fn(x) { x.project.unwrap_or("") == "Pion" })
+  let acted = sfbase::acted_here_row("pin", acted_ref("a"), fn(x) { x.pin_folder.unwrap_or("") == "Pion" })
   // the answer comes first, the station's push after it
   sfbase::acted_here_done(acted, true)
   // a goes to a new group Pion (between Monoid and nothing), and from elsewhere n came first in Monoid
@@ -305,18 +306,18 @@ test "sidebar hover: a background lane cannot consume a change before the visibl
 }
 
 ///|
-test "sidebar hover: pin and project changes on one chat settle independently" {
+test "sidebar hover: a folder move follows a confirmed top-level pin" {
   fresh_app()
   let key = "held/parallel"
   ignore(sfbase::held_order(key, [held_group("one", ["a", "b", "c"])], false))
   let pin = sfbase::acted_here_row("pin", acted_ref("b"), fn(x) { x.pinned == Some(true) })
-  let project = sfbase::acted_here_row("project", acted_ref("b"), fn(x) { x.project == Some("two") })
   let first = held_group("one", ["b", "c", "a"])
   first.items[0] = sfbase::ChatItem::{ ..first.items[0], pinned: Some(true) }
-  if acted_hover(key, [first]) != [("one", ["b", "a", "c"])] { panic("the pending project change hid the pin") }
+  if acted_hover(key, [first]) != [("one", ["b", "a", "c"])] { panic("the top-level pin was not shown") }
   sfbase::acted_here_done(pin, true)
+  let project = sfbase::acted_here_row("pin", acted_ref("b"), fn(x) { x.pin_folder == Some("two") })
   let second = held_group("two", ["b"])
-  second.items[0] = sfbase::ChatItem::{ ..first.items[0], project: Some("two") }
+  second.items[0] = sfbase::ChatItem::{ ..first.items[0], pinned: Some(false), pin_folder: Some("two") }
   let next = [held_group("one", ["new", "c", "a"]), second]
   if acted_hover(key, next) != [("one", ["a", "c"]), ("two", ["b"])] { panic("the pin consumed the project change") }
   sfbase::acted_here_done(project, false)
@@ -365,31 +366,6 @@ test "sidebar hover: restore without a tray takes the new position and an undo t
 }
 
 ///|
-test "sidebar hover: a tag added here puts the chat into the filtered list" {
-  fresh_app()
-  let key = "held/tag-add"
-  ignore(sfbase::held_order(key, held_view(["b"]).days, false))
-  let add = sfbase::acted_here_tag(acted_ref("a"), "work", true)
-  let tagged = held_view(["new", "a", "b"]).days
-  tagged[0].items[1] = sfbase::ChatItem::{ ..tagged[0].items[1], tags: ["work"] }
-  if acted_hover(key, tagged) != [("今天", ["a", "b"])] { panic("the matching chat was held") }
-  sfbase::acted_here_done(add, true)
-}
-
-///|
-test "sidebar hover: a failed tag removal restores the matching row in a filtered list" {
-  fresh_app()
-  let key = "held/tag-back"
-  let tagged = held_view(["a", "b"]).days
-  tagged[0].items[0] = sfbase::ChatItem::{ ..tagged[0].items[0], tags: ["work"] }
-  ignore(sfbase::held_order(key, tagged, false))
-  let remove = sfbase::acted_here_tag(acted_ref("a"), "work", false)
-  if acted_hover(key, held_view(["b"]).days) != [("今天", ["b"])] { panic("the nonmatching row stayed") }
-  if acted_hover(key, tagged) != [("今天", ["a", "b"])] { panic("the tag rollback was held") }
-  sfbase::acted_here_done(remove, false)
-}
-
-///|
 test "sidebar hover: a failed move restores the original station without releasing other rows" {
   fresh_app()
   let key = "held/move-back"
@@ -414,4 +390,53 @@ test "touch hold: a local pin moves alone even when a remote pin arrives with it
   let shown = sfbase::held_order(key, next, !sfbase::viewer_moved(key, next))
   if acted_shown(shown) != [("已固定", ["c"]), ("今天", ["a", "b"])] { panic("the remote pin moved with the local pin") }
   sfbase::acted_here_done(action, true)
+}
+
+///|
+test "touch hold: new groups go before the first shown group that ranks after them, new rows at their place in theirs" {
+  fresh_app()
+  let key = "held/ranks"
+  ignore(sfbase::held_order(key, [held_group("g1", ["a", "b"]), held_group("g3", ["c"])], false))
+  // The days now: two new groups between and before the shown ones, one after them all, and a row come in g3.
+  let next = [
+    held_group("g0", ["x"]),
+    held_group("g3", ["c", "n3"]),
+    held_group("g2", ["y"]),
+    held_group("g1", ["b", "a"]),
+    held_group("g4", ["z"]),
+  ]
+  let held = sfbase::held_order(key, next, true)
+  if held_ids(held) != ["x", "y", "a", "b", "c", "n3", "z"] { panic("a new group or row went to the wrong place") }
+  let groups = collections::arr_map(held, fn(d) { d.key })
+  if groups != ["g0", "g2", "g1", "g3", "g4"] { panic("groups out of rank") }
+  // Under a hover new groups wait at the end, and a row of a shown group that is new waits too.
+  fresh_app()
+  ignore(sfbase::held_order(key, [held_group("g1", ["a"]), held_group("g3", ["c"])], false))
+  let hovered = sfbase::held_order(key, [held_group("g0", ["x"]), held_group("g3", ["c"]), held_group("g1", ["a"])], true, hover=true)
+  if held_ids(hovered) != ["a", "c"] { panic("a hover let new groups or rows in") }
+}
+
+///|
+test "sidebar hover: a tag added here puts the chat into the filtered list" {
+  fresh_app()
+  let key = "held/tag-add"
+  ignore(sfbase::held_order(key, held_view(["b"]).days, false))
+  let add = sfbase::acted_here_tag(acted_ref("a"), "work", true)
+  let tagged = held_view(["new", "a", "b"]).days
+  tagged[0].items[1] = sfbase::ChatItem::{ ..tagged[0].items[1], tags: ["work"] }
+  if acted_hover(key, tagged) != [("今天", ["a", "b"])] { panic("the matching chat was held") }
+  sfbase::acted_here_done(add, true)
+}
+
+///|
+test "sidebar hover: a failed tag removal restores the matching row in a filtered list" {
+  fresh_app()
+  let key = "held/tag-back"
+  let tagged = held_view(["a", "b"]).days
+  tagged[0].items[0] = sfbase::ChatItem::{ ..tagged[0].items[0], tags: ["work"] }
+  ignore(sfbase::held_order(key, tagged, false))
+  let remove = sfbase::acted_here_tag(acted_ref("a"), "work", false)
+  if acted_hover(key, held_view(["b"]).days) != [("今天", ["b"])] { panic("the nonmatching row stayed") }
+  if acted_hover(key, tagged) != [("今天", ["a", "b"])] { panic("the tag rollback was held") }
+  sfbase::acted_here_done(remove, false)
 }

@@ -6,9 +6,12 @@ import "base_codec"
 import "host_connects"
 import "host_native"
 import "host_runtime"
+import "host_shim"
+import "host_upkeep"
 import "sql_db"
 import "station_cloud"
 import "station_drivers"
+import "station_store"
 
 struct FullMembershipView {
   bound : Bool
@@ -63,7 +66,8 @@ fn full_membership_view(w : World, data : String) -> FullMembershipView {
 }
 
 // Compute pending `WorkspaceBack` / `WorkspaceLeft` deltas aligned with Node `agents.ts:1144-1155`:
-// - When station is unbound (either before or after), do not emit per-workspace `WorkspaceLeft`/`WorkspaceBack`.
+// - When station is unbound (either before or after), do not emit per-workspace `WorkspaceLeft`/`WorkspaceBack`:
+//   `WorkspaceBinding` tells of all of them at once (unbound.pion).
 // - When a previously joined workspace `W2` is promoted to the new home workspace (`curr.home == W2`),
 //   exclude `W2` from `left` so active turns in the new home are never suspended.
 fn reconcile_joined_workspace_queues(
@@ -134,6 +138,78 @@ fn flush_pending_workspace_left(
   }
 }
 
+fn parse_cloud_state_opt(cloud_raw : String) -> Option[station_cloud::CloudState] {
+  if cloud_raw == "" { return None }
+  match station_cloud::parse_cloud_state(cloud_raw) {
+    Ok(st) => Some(st)
+    Err(_) => None
+  }
+}
+
+fn cloud_home_and_move(state : Option[station_cloud::CloudState]) -> (String, String, String) {
+  match state {
+    Some(st) if st.removed_at.is_none() && st.workspace != "" => {
+      match st.home_move {
+        Some(hm) if hm.to == st.workspace && hm.from != "" => (st.workspace, hm.from, hm.kind)
+        _ => (st.workspace, "", "")
+      }
+    }
+    _ => ("", "", "")
+  }
+}
+
+fn map_reconcile_home_result(res : Result[Bool, sql_db::SqlError]) -> ReconcileHomeOutcome {
+  match res {
+    Ok(changed) => ReconcileHomeOutcome::Reconciled(changed)
+    Err(e) if sql_db::is_busy(e) => ReconcileHomeOutcome::Busy
+    Err(e) => ReconcileHomeOutcome::Failed(e.message)
+  }
+}
+
+fn request_reconcile_home_workspace(
+  curr_home : String,
+  move_from : String,
+  move_kind : String,
+  box : Option[host_runtime::Mailbox[Request]],
+) -> ReconcileHomeOutcome {
+  if curr_home == "" { return ReconcileHomeOutcome::Reconciled(false) }
+  match box {
+    None => ReconcileHomeOutcome::Failed("no sessions mailbox")
+    Some(b) => {
+      let reply : Channel[ReconcileHomeOutcome] = Channel::new(1)
+      if !b.send(Request::ReconcileHomeWorkspace(curr_home, move_from, move_kind, reply)) {
+        return ReconcileHomeOutcome::Failed("sessions actor stopped")
+      }
+      wake()
+      match reply.recv_timeout(15000L) {
+        Ok(Some(res)) => res
+        _ => ReconcileHomeOutcome::Failed("home workspace reconcile timed out")
+      }
+    }
+  }
+}
+
+fn publish_garden_chat_from_state(
+  data : String,
+  garden_chat : Option[host_upkeep::GardenChatSync],
+  state : Option[station_cloud::CloudState],
+) -> Unit {
+  match garden_chat {
+    None => ()
+    Some(gc) => {
+      let active = host_upkeep::active_garden_bindings(state)
+      let home_ws = match state { Some(st) => st.workspace; None => "" }
+      let now_secs = host_shim::wall_ms().to_double() / 1000.0
+      gc.sync_bindings(home_ws, active, page_base=fn(ws : String) -> String {
+        match pages_for_workspace(data, Some(ws), now_secs) {
+          Some((origin, _, station)) => session_page_link(origin, ws, station, "")
+          None => ""
+        }
+      })
+    }
+  }
+}
+
 // Collect deduplicated session keys that currently hold live actors, warm runners, left runners, or timers.
 fn collect_live_session_candidates(owner : TurnOwner) -> Array[String] {
   let seen : Map[String, Bool] = Map::new()
@@ -148,6 +224,7 @@ fn collect_live_session_candidates(owner : TurnOwner) -> Array[String] {
   for k in owner.warm.keys() { add(k) }
   for k in owner.waiting.keys() { add(k) }
   for id in owner.left.keys() { add(owner.left[id].key) }
+  for k in owner.failover.held_runners.keys() { add(k) }
   out
 }
 
@@ -191,10 +268,15 @@ fn suspend_workspace_actors_in_actor(
 ) -> Result[Array[String], String] {
   let candidates = collect_live_session_candidates(owner)
   let matched = filter_live_keys_in_workspaces(db, candidates, [ws], home_ws)?
+  suspend_sessions(owner, matched)
+  Ok(matched)
+}
+
+fn suspend_sessions(owner : TurnOwner, matched : Array[String]) -> Unit {
   let matched_set : Map[String, Bool] = Map::new()
   for key in matched { matched_set.set(key, true) }
   for key in matched {
-    cancel_waiting(owner, key)
+    abandon_waiting(owner, key)
     match owner.active.get(key) {
       Some(r) => {
         owner.suspending.set(key, r.turn)
@@ -203,19 +285,17 @@ fn suspend_workspace_actors_in_actor(
       None => ()
     }
     match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
+    // (a process held already is let be as one held from now on is, written_held.pion)
+    match owner.failover.held_runners.get(key) { Some(h) => h.away = true; None => () }
   }
   let left_ids : Array[String] = []
   for id in owner.left.keys() {
     if matched_set.contains(owner.left[id].key) { left_ids.push(id) }
   }
   for id in left_ids {
-    if owner.data == "" {
-      let _ = owner.left.remove(id)
-    } else if end_left_runner_hard(station_drivers::runners_dir(owner.data, "/"), id).is_ok() {
-      let _ = owner.left.remove(id)
-    }
+    // (one that does not end, or holds messages, is kept as it was: `trim_left_runners`)
+    if owner.data == "" { owner.left_drop(id) } else { let _ = owner.end_left_one(id) }
   }
-  Ok(matched)
 }
 
 // Handles `Ended` for a turn suspended by `WorkspaceLeft` (`hub.ts` `leftWorkspace` / `mb-actor.ts` `suspend`):
@@ -285,16 +365,12 @@ fn downgrade_disk_runner_keys(
   let parts : Array[String] = []
   let mut has_disk = false
   let names = read_runners_dir_strict(runners)?
-  for name in names {
-    if name.ends_with(".json") {
-      let id = name.slice(0, name.length() - 5)
-      if warm_kind_of_id(id).is_some() {
-        has_disk = true
-        match runner_key_part_of(id) {
-          Some(p) => parts.push(p)
-          None => ()
-        }
-      }
+  for id in host_upkeep::runner_ids(runners, names) {
+    if warm_kind_of_id(id).is_none() { continue }
+    has_disk = true
+    match runner_key_part_of(id) {
+      Some(p) if !parts.contains(p) => parts.push(p)
+      _ => ()
     }
   }
   for id in owner.left.keys() {

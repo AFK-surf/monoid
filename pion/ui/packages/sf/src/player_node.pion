@@ -1,4 +1,6 @@
 import "collections"
+import "comma_tokens"
+import "comma_ui"
 import "dmath"
 import "glass"
 import "headless"
@@ -565,7 +567,7 @@ fn PlayerNode::follow(self : PlayerNode, n : view::View, name : String) -> Unit 
   })
   // A chrome lock engaging or releasing calls off a tap waiting for its second (its hide or show what the lock did
   // in between, lock_epoch); released, the controls go back to what the last tap left them (awake), the hand moving
-  // over the stage waking them never: only a tap or click shows or hides them (zuozijian, 2026-11-25).
+  // over the stage waking them never: only a tap or click shows or hides them (2026-11-25).
   n.reacts(at_start=false, fn() { pn.chrome_locked() }, fn(_) { pn.lock_epoch = pn.lock_epoch + 1 })
   let wait_end : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   n.reacts(fn() {
@@ -627,7 +629,7 @@ fn PlayerNode::follow(self : PlayerNode, n : view::View, name : String) -> Unit 
 /// to close it. `named` (true unless said): its file's name in its bar; a chat's attachment's says none, its name a
 /// stored file's and seldom of use to who looks at it (a song's still in its middle). The node.
 
-pub fn player_node(parent : view::View, p : player::Media, file : ViewerFile, stage : () -> (Double, Double), back_label~ : () -> String, on_back~ : () -> Unit, still~ : () -> String, flying~ : () -> Bool, going~ : () -> Bool, move_beside~ : () -> Option[() -> Unit], list? : () -> Array[String], on_go? : (String) -> Unit, embedded? : Bool, margin? : Double, window? : () -> Option[() -> Unit], back_to_main? : Option[() -> Unit], copy_video? : () -> Unit, named? : Bool, loc~ : String = "") -> view::View {
+pub fn player_node(parent : view::View, p : player::Media, file : ViewerFile, stage : () -> (Double, Double), back_label~ : () -> String, on_back~ : () -> Unit, still~ : () -> String, flying~ : () -> Bool, going~ : () -> Bool, move_beside~ : () -> Option[() -> Unit], list? : () -> Array[String], on_go? : (String) -> Unit, embedded? : Bool, margin? : Double, window? : () -> Option[() -> Unit], back_to_main? : Option[() -> Unit], copy_video? : () -> Unit, share? : () -> Unit, named? : Bool, loc~ : String = "") -> view::View {
   let back_to_main = match back_to_main { Some(v2) => v2, None => Option::None }
   let title = match named { Some(false) => "", _ => file.name }
   // (in a window of its own beside the app's: no way back in it, 移回主窗口 at its bar's end)
@@ -686,7 +688,7 @@ pub fn player_node(parent : view::View, p : player::Media, file : ViewerFile, st
     n.pick(at_once=true, fn() { layout(stage().0) is Layout::Small }, fn(k, small) {
       k.over(.Is(true), loc="src/controls/player_node.pion@ui") |> ignore
       if small {
-        phone_player_node(k, pn, file, title, stage, on_back, still, flying, going, back_to_main, copy_video, loc="src/controls/player_node.pion@ui")
+        phone_player_node(k, pn, file, title, stage, on_back, still, flying, going, back_to_main, copy_video, share, loc="src/controls/player_node.pion@ui")
         play_list_sheet_node(k, pn, loc="src/controls/player_node.pion@ui")
       } else {
         desk_player_node(k, pn, file, title, stage, back_label, on_back, still, flying, going, move_beside, window, back_to_main, copy_video, loc="src/controls/player_node.pion@ui")
@@ -889,7 +891,7 @@ fn player_wait_pill_node(w : view::View, pn : PlayerNode, ink : () -> MediaInk, 
     .row(.Is(true), loc="src/controls/player_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui")
     .padding(.Is((10.0, player_pill_pad_y, 10.0, player_pill_pad_y)), loc="src/controls/player_node.pion@ui")
-    .radius(.Is(1.0e6), loc="src/controls/player_node.pion@ui")
+    .radius(.Is(word_key_corner(1.0e6)), loc="src/controls/player_node.pion@ui")
     |> ignore
     glass::liquid_capsule_decorate(inner, glass=fn(spot) { player_surface_glass(ink, spot) }, active=active, shadow=glass_control_shadow, solid_edge=fn() { player_solid_edge(ink) }, clips=true)
     |> ignore
@@ -909,7 +911,7 @@ fn player_is_picture_ink(k : MediaInk) -> Bool {
 /// Single-layer iOS 27 Liquid Glass recipe for floating player controls and status overlays:
 /// uses adaptive `@glass.liquid_viewer_dark_glass` over video pictures (`player_is_picture_ink(k)`)
 /// and `@glass.liquid_floating_glass` over audio stages, keeping `ink().ground` as the
-/// `MBUI_GLASS=solid` fallback.
+/// `INVAR_GLASS=solid` fallback.
 fn player_surface_glass(ink : () -> MediaInk, spot : Option[(Double, Double)]) -> paint::Glass {
   let k = ink()
   if player_is_picture_ink(k) {
@@ -921,7 +923,7 @@ fn player_surface_glass(ink : () -> MediaInk, spot : Option[(Double, Double)]) -
 }
 
 ///|
-/// 0.5pt hairline border used when `MBUI_GLASS=solid` degrades floating player surfaces to solid.
+/// 0.5pt hairline border used when `INVAR_GLASS=solid` degrades floating player surfaces to solid.
 fn player_solid_edge(ink : () -> MediaInk) -> (Double, Int64) {
   if player_is_picture_ink(ink()) {
     (control_edge_w, media_dark_edge)
@@ -1068,7 +1070,7 @@ fn night_card_node(parent : view::View, ink : () -> MediaInk, title : () -> Stri
     card
     .width_share(.Is(1.0), loc="src/controls/player_node.pion@ui")
     .max_width(.Is(Some(confirm_w)), loc="src/controls/player_node.pion@ui")
-    .padding(.Is((card_pad, card_pad, card_pad, card_pad)), loc="src/controls/player_node.pion@ui")
+    .padding(.Is((card_pad_now(), card_pad_now(), card_pad_now(), card_pad_now())), loc="src/controls/player_node.pion@ui")
     .gap(.Is(ask_card_gap), loc="src/controls/player_node.pion@ui")
     .radius(.Is(look_corner(card_corner)), loc="src/controls/player_node.pion@ui")
     |> ignore
@@ -1108,7 +1110,7 @@ fn night_card_node(parent : view::View, ink : () -> MediaInk, title : () -> Stri
     card.show(at_once=true, buttons, fn(f) {
       // (its buttons concentric with the card's foot corners: ask_buttons_across's foot_reach)
       let h = button_height()
-      let reach = card_foot_in(h) - card_pad
+      let reach = card_foot_in(h) - card_pad_now()
       // (each its share across it, going on to another line where it has not the room: ask_buttons_across's)
       f
       .row(.Is(true), loc="src/controls/player_node.pion@ui")
@@ -1133,7 +1135,7 @@ fn night_button_node(parent : view::View, label : () -> String, press : () -> Un
   // (on the night over a picture; a song's card on the page's own ground, the theme's buttons: player_ask's on_the_night)
   let night = fn() { ink().text == media_dark_text }
   headless::button(made_for=loc, parent, label, fn(_) { press() }, fn(v, b) {
-    let lit = fn() { b.focus_shown() || b.hovered() || b.pressed() }
+    let lit = fn() { b.focus_shown() || b.open() || b.hovered() || b.pressed() }
     let hand = motion::NodeWay::new(0.0)
     v.reacts(lit, fn(on) { hand.go_ms(v, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/player_node.pion@ui") })
     let h = button_height()
@@ -1146,7 +1148,7 @@ fn night_button_node(parent : view::View, label : () -> String, press : () -> Un
     .lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui")
     .height(.Is(Some(h)), loc="src/controls/player_node.pion@ui")
     .padding(.Is((button_padx, 0.0, button_padx, 0.0)), loc="src/controls/player_node.pion@ui")
-    .radius(.Is(h / 2.0), loc="src/controls/player_node.pion@ui")
+    .radius(.Is(word_key_corner(h)), loc="src/controls/player_node.pion@ui")
     .focus_ring_theme(loc="src/controls/player_node.pion@ui")
     .ground(.By(fn() {
       let p = theme().p
@@ -1190,8 +1192,10 @@ fn night_button_node(parent : view::View, label : () -> String, press : () -> Un
 /// it (a phone's). The node.
 
 fn media_key_node(parent : view::View, icon : () -> String, label : () -> String, on : () -> Bool, ink : () -> MediaInk, press : () -> Unit, side? : Double, icon_size? : Double, bright? : Bool, lit? : () -> Bool, faint? : Bool, ripples? : Bool, tips? : TipLayer, focus_pn? : PlayerNode, loc~ : String = "") -> view::View {
-  let side = match side { Some(x) => x, None => media_key_d }
-  let icon_size = match icon_size { Some(x) => x, None => viewer_back_icon }
+  let comma = comma_look_now()
+  let side = if comma { if side is Some(_) { 44.0 } else { bar_key_side() } } else { side.unwrap_or(media_key_d) }
+  let icon_size = if comma { if side >= 44.0 { 20.0 } else { 16.0 } } else { icon_size.unwrap_or(viewer_back_icon) }
+  let corner = if comma { comma_icon_key_corner } else { side / 2.0 }
   let bright = match bright { Some(x) => x, None => false }
   let lit = match lit { Some(x) => x, None => fn() { false } }
   let faint = match faint { Some(x) => x, None => true }
@@ -1209,26 +1213,32 @@ fn media_key_node(parent : view::View, icon : () -> String, label : () -> String
     Option::None
   }
   headless::toggle(made_for=loc, parent, .Button, label, lit, fn(_) { press() }, disabled=fn() { !on() }, hold=headless::Hold::new(ui::touch_slop(), ui::long_press_ms, fn() { false }, down?=down, tapped?=tapped), fn(v, b) {
-    let hot = fn() { on() && (b.hovered() || b.pressed() || b.focus_shown()) }
+    let hot = fn() { on() && (b.open() || b.hovered() || b.pressed() || b.focus_shown()) }
     let pad = (side - icon_size) / 2.0
     v
     .width(.Is(Some(side)), loc="src/controls/player_node.pion@ui")
     .height(.Is(Some(side)), loc="src/controls/player_node.pion@ui")
     .padding(.Is((pad, pad, pad, pad)), loc="src/controls/player_node.pion@ui")
-    .radius(.Is(side / 2.0), loc="src/controls/player_node.pion@ui")
+    .radius(.Is(corner), loc="src/controls/player_node.pion@ui")
     .alpha(.By(fn() { if faint && !on() { media_off } else { 1.0 } }), loc="src/controls/player_node.pion@ui")
-    .ground(.By(fn() {
-      let k = ink()
-      if lit() {
-        alpha(k.text, media_lit_share)
-      } else if hot() && !ripples {
-        alpha(k.text, media_hot_share)
-      } else {
-        no_ground
-      }
-    }), loc="src/controls/player_node.pion@ui")
     |> ignore
-    v.box(fn(i) {
+    let face = if comma && side == 44.0 {
+      comma_phone_key_face(v, ink, fn() { lit() || hot() })
+    } else {
+      v.ground(.By(fn() {
+        let k = ink()
+        if comma && (lit() || hot()) {
+          comma_player_hot(k)
+        } else if lit() {
+          alpha(k.text, media_lit_share)
+        } else if hot() && !ripples {
+          alpha(k.text, media_hot_share)
+        } else {
+          no_ground
+        }
+      }), loc="src/controls/player_node.pion@ui")
+    }
+    face.box(fn(i) {
       i
       .width(.Is(Some(icon_size)), loc="src/controls/player_node.pion@ui")
       .height(.Is(Some(icon_size)), loc="src/controls/player_node.pion@ui")
@@ -1236,7 +1246,9 @@ fn media_key_node(parent : view::View, icon : () -> String, label : () -> String
       .drawn_as(.By(fn() { "/icon/" + icon() + "/" }), loc="src/controls/player_node.pion@ui")
       .tint(.By(fn() {
         let k = ink()
-        if bright || hot() || lit() || ripples {
+        if comma {
+          comma_player_key(k, bright || hot() || lit())
+        } else if bright || hot() || lit() || ripples {
           k.text
         } else {
           k.muted
@@ -1246,7 +1258,7 @@ fn media_key_node(parent : view::View, icon : () -> String, label : () -> String
     }, loc="src/controls/player_node.pion@ui")
     |> ignore
     rippled.v = if ripples {
-      Some(press_look(v, .Is(side / 2.0), fn() { false }, loc="src/controls/player_node.pion@ui"))
+      Some(press_look(v, .Is(corner), fn() { false }, loc="src/controls/player_node.pion@ui"))
     } else {
       Option::None
     }
@@ -1264,10 +1276,7 @@ fn media_key_node(parent : view::View, icon : () -> String, label : () -> String
 ///|
 /// Icon `name` drawn `size` across in no colour of its own (the node's tint).
 fn tool_shapes_sized(name : String, size : Double) -> Array[paint::Shape] {
-  match icon_numbers(name) {
-    Some(d) => icon_shapes(d, size / 24.0, 0x000000FFL)
-    Option::None => []
-  }
+  icon_drawn(name, size, 0x000000FFL)
 }
 
 ///|
@@ -1281,6 +1290,7 @@ fn tool_shapes_sized(name : String, size : Double) -> Array[paint::Shape] {
 /// chosen as it closes. The node.
 
 fn speed_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, label : () -> String, phone~ : Bool, tips? : TipLayer, loc~ : String = "") -> view::View {
+  let comma = comma_look_now()
   let words = fn() {
     pn.said()
     speed_label(pn.p.speed())
@@ -1296,7 +1306,16 @@ fn speed_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, label 
     .lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui")
     .presses(.By(fn() { pn.on() }))
     |> ignore
-    if phone {
+    let hot = fn() { lit() || d.open() || d.hovered() || d.pressed() || d.focus_shown() }
+    if comma {
+      v
+      .min_width(.Is(Some(if phone { 44.0 } else { 36.0 })))
+      .min_height(.Is(Some(if phone { 44.0 } else { bar_key_side() })))
+      .padding(.Is((8.0, 2.0, 8.0, 2.0)))
+      .radius(.Is(comma_icon_key_corner))
+      .ground(.By(fn() { if !phone && hot() { comma_player_hot(ink()) } else { no_ground } }))
+      |> ignore
+    } else if phone {
       v
       .min_width(.Is(Some(phone_key_side)), loc="src/controls/player_node.pion@ui")
       .min_height(.Is(Some(phone_key_side)), loc="src/controls/player_node.pion@ui")
@@ -1310,24 +1329,27 @@ fn speed_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, label 
       .min_height(.Is(Some(media_rate_h)), loc="src/controls/player_node.pion@ui")
       .padding(.Is((ui::Space::S2.px(), 2.0, ui::Space::S2.px(), 2.0)), loc="src/controls/player_node.pion@ui")
       .margin(.Is((0.0, 0.0, paint::capsule_in(card_corner, media_rate_h) - media_bar_pad, 0.0)), loc="src/controls/player_node.pion@ui")
-      .radius(.Is(1.0e6), loc="src/controls/player_node.pion@ui")
+      // (a key of words: in Comma's look rounded-md)
+      .radius(.Is(word_key_corner(1.0e6)), loc="src/controls/player_node.pion@ui")
       .focus_ring_theme(loc="src/controls/player_node.pion@ui")
       .ground(.By(fn() { alpha(ink().text, media_rate_share) }), loc="src/controls/player_node.pion@ui")
       |> ignore
-      hover_ground_node(v, lit=Some(fn() { d.hovered() || d.pressed() || d.focus_shown() }), color=fn() { alpha(ink().text, media_hot_share) })
+      hover_ground_node(v, lit=Some(fn() { d.open() || d.hovered() || d.pressed() || d.focus_shown() }), color=fn() { alpha(ink().text, media_hot_share) })
     }
-    v.box(fn(g) { g.grow(.Is(1.0), loc="src/controls/player_node.pion@ui") |> ignore }, loc="src/controls/player_node.pion@ui") |> ignore
-    v.box(fn(w) {
+    let face = if comma && phone { comma_phone_key_face(v, ink, hot) } else { v }
+    face.box(fn(g) { g.grow(.Is(1.0), loc="src/controls/player_node.pion@ui") |> ignore }, loc="src/controls/player_node.pion@ui") |> ignore
+    face.box(fn(w) {
       w
-      .words_runs(.By(fn() { [text::span(words(), weight=media_strong, mono=true, color=ink().text)] }), loc="src/controls/player_node.pion@ui")
+      .words_runs(.By(fn() { if comma { [text::span(words(), weight=500, color=if player_is_picture_ink(ink()) { comma_player_key(ink(), hot()) } else { ink().text })] } else { [text::span(words(), weight=media_strong, mono=true, color=ink().text)] } }), loc="src/controls/player_node.pion@ui")
       .words_look(.By(fn() {
+        if comma { return comma_player_words(500) }
         let (px, line) = ui::tree_theme().text_size(.Meta)
         view::WordsLook::{ size: px, weight: 400, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
       }), loc="src/controls/player_node.pion@ui")
       |> ignore
     }, loc="src/controls/player_node.pion@ui")
     |> ignore
-    v.box(fn(g) { g.grow(.Is(1.0), loc="src/controls/player_node.pion@ui") |> ignore }, loc="src/controls/player_node.pion@ui") |> ignore
+    face.box(fn(g) { g.grow(.Is(1.0), loc="src/controls/player_node.pion@ui") |> ignore }, loc="src/controls/player_node.pion@ui") |> ignore
     match tips {
       Some(tl) => tip_node(tl, v, label, side=view::Side::Top) |> ignore
       Option::None => ()
@@ -1364,6 +1386,7 @@ fn speed_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, label 
 /// dragging), the time where it points over it (a desktop's). Read out a slider of where it is.
 
 fn timeline_node(parent : view::View, pn : PlayerNode, h : Double, ink : () -> MediaInk, pointed~ : Bool, loc~ : String = "") -> Unit {
+  let comma = comma_look_now()
   let dur = fn() { pn.status().duration }
   let part = fn(ms : Double) {
     let d = dur()
@@ -1392,7 +1415,7 @@ fn timeline_node(parent : view::View, pn : PlayerNode, h : Double, ink : () -> M
       // time where a frame starts), the frame let go on sent once let go (Media::scrub_done); let go before that where
       // it went down, a tap, there at once,
       // played or paused as it was (Media::seek_near: the nearest key frame)
-      let inset = player_track_inset
+      let inset = if comma { 0.0 } else { player_track_inset }
       let pending : signals::Ref[Option[(Double, Double)]] = signals::ref_new(Option::None)
       let dragging = signals::ref_new(false)
       let held_due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
@@ -1552,7 +1575,11 @@ fn timeline_node(parent : view::View, pn : PlayerNode, h : Double, ink : () -> M
           let look = glass::ScrubberLook::new(track_color=fn() { alpha(ink().text, media_track_share) }, fill_color=fn() { ink().text }, buffered=Some(fn() { part(pn.status().buffered) }), buffered_color=Some(fn() { alpha(ink().text, media_came_share) }), focus_shown=Some(fn() { sl.focus_shown() }), focus_color=Some(fn() { ui::tree_theme().focus }), disabled=fn() { sl.disabled() })
           v.box(fn(slot) {
             slot.height(.Is(Some(h)), loc="src/controls/player_node.pion@ui").fills_across(.Is(true), loc="src/controls/player_node.pion@ui") |> ignore
-            glass::fluid_scrubber_look(slot, fn(_) { shown() }, fn(n) { swell.shown(n) }, look, loc=loc)
+            if comma {
+              comma_player_track(slot, h, ink, shown, swell, fn() { sl.focus_shown() }, fn() { sl.disabled() }, buffered=fn() { part(pn.status().buffered) })
+            } else {
+              glass::fluid_scrubber_look(slot, fn(_) { shown() }, fn(n) { swell.shown(n) }, look, loc=loc)
+            }
           }, loc="src/controls/player_node.pion@ui")
           |> ignore
           // the time where the pointer is over it, over it
@@ -1625,6 +1652,7 @@ fn where_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, size :
       where_runs(pn.p, pn.frames(), s, pn.plays(), picture, ink())
     }), loc="src/controls/player_node.pion@ui")
     .words_look(.By(fn() {
+      if comma_look_now() { return comma_player_words(400) }
       let th = ui::tree_theme()
       let (px, own) = th.text_size(size)
       let line = match leading {
@@ -1766,6 +1794,7 @@ fn PlayerNode::keys(self : PlayerNode, n : view::View, on_back : () -> Unit, fly
 /// theirs); the controls over its foot; the pointer along the top or over the foot keeping them while it is there.
 
 fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, title : String, stage : () -> (Double, Double), back_label : () -> String, on_back : () -> Unit, still : () -> String, flying : () -> Bool, going : () -> Bool, move_beside : () -> Option[() -> Unit], window : () -> Option[() -> Unit], back_to_main : Option[() -> Unit], copy_video : Option[() -> Unit], loc~ : String = "") -> Unit {
+  let comma = comma_look_now()
   parent.box(made_for=loc, fn(n) {
     let z = pn.v.zoom
     let picture = fn() { !pn.audio(pn.status()) }
@@ -1883,9 +1912,11 @@ fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, tit
       let facts = fn() {
         let s = pn.status()
         let f = if picture() { film_facts(file.facts, s, pn.frames()) } else { "" }
-        joined([pn.pl.which(), file_size(file.size), f], " · ")
+        // non-ui: ideographic space layout spacer
+        if comma { joined([pn.pl.which(), f, file_size(file.size)], "　　") } else { joined([pn.pl.which(), file_size(file.size), f], " · ") }
       }
       viewer_bar_watch_back(b, fn(v) { pn.watch_focus(v) })
+      if comma { b.lends(player_bar_lent, true) |> ignore }
       viewer_bar_backdrop_lend(b, fn() { if picture() { .DarkScrim } else { .NoBackdrop } })
       viewer_bar_node(b, back_label, fn() { title }, facts, fn() { file.title }, fn() { away() || !pn.wanted() }, fn(_) { 1.0 }, fn() { viewer_room_of(b).0 }, fn() { stage().0 }, bar_ink, fn(row, corner) {
         // what a song waits on, once it has waited, beside its tools (player_wait_node; a film's under the bar)
@@ -1963,18 +1994,20 @@ fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, tit
       l.box(fn(g) { g.grow(.Is(1.0), loc="src/controls/player_node.pion@ui") |> ignore }, loc="src/controls/player_node.pion@ui") |> ignore
       l.box(fn(bar) {
         let narrow = fn() { desk_narrow(bar_w()) }
-        let bar_outer_w = fn() { dmin(media_bar_most, dmax(0.0, bar_w() - 2.0 * media_bar_in)) }
-        let bar_inner_w = fn() { dmax(0.0, bar_outer_w() - 2.0 * media_bar_pad) }
+        let bar_outer_w = fn() { dmin(if comma { 680.0 } else { media_bar_most }, dmax(0.0, bar_w() - 2.0 * media_bar_in)) }
+        let bar_inner_w = fn() { dmax(0.0, bar_outer_w() - 2.0 * (if comma { 14.0 } else { media_bar_pad })) }
         bar
         .width(.By(fn() { Some(bar_outer_w()) }), loc="src/controls/player_node.pion@ui")
-        .padding(.By(fn() { (media_bar_pad, if narrow() { desk_time_over } else { media_bar_top }, media_bar_pad, media_bar_foot()) }), loc="src/controls/player_node.pion@ui")
-        .radius(.By(fn() { ui::tree_theme().corner(.Xl3) }), loc="src/controls/player_node.pion@ui")
+        .padding(.By(fn() { if comma { (14.0, 10.0, 14.0, 10.0) } else { (media_bar_pad, if narrow() { desk_time_over } else { media_bar_top }, media_bar_pad, media_bar_foot()) } }), loc="src/controls/player_node.pion@ui")
+        .radius(.By(fn() { if comma { comma_float_corner } else { ui::tree_theme().corner(.Xl3) } }), loc="src/controls/player_node.pion@ui")
         .alpha(.By(fn() { if away() { 0.0 } else { pn.shown.shown(bar) } }), loc="src/controls/player_node.pion@ui")
         .hides(.By(fn() { away() || pn.faded.get() }), loc="src/controls/player_node.pion@ui")
         .presses(.By(fn() { pn.on() && !flying() && !away() }))
         |> ignore
         if embedded {
           bar.ground(.Is(no_ground), loc="src/controls/player_node.pion@ui") |> ignore
+        } else if comma {
+          comma_player_surface(bar, picture)
         } else {
           glass::liquid_capsule_decorate(bar, glass=fn(spot) { player_surface_glass(ink, spot) }, active=fn() { !away() && pn.shown.shown(bar) > 0.001 }, shadow=glass_control_shadow, solid_edge=fn() { player_solid_edge(ink) }, clips=false)
           |> ignore
@@ -2019,12 +2052,14 @@ fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, tit
 /// then volume slider, then paired prev/next, then paired frame-step into ⋯).
 
 fn desk_controls_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ink : () -> MediaInk, narrow : () -> Bool, bar_inner_w : () -> Double, tips : TipLayer, loc~ : String = "") -> Unit {
+  let comma = comma_look_now()
   parent.box(made_for=loc, fn(bar) {
+    let gap = if comma { comma_tokens::space_xs } else { keys_apart(size=media_key_d) }
     let on = fn() { pn.on() }
     let picture = fn() { !pn.audio(pn.status()) }
     let ready = fn() { pn.status().duration > 0.0 }
     bar.show(at_once=true, narrow, fn(line) {
-      line.min_height(.Is(Some(desk_time_h)), loc="src/controls/player_node.pion@ui").padding(.Is((ui::Space::S2_5.px(), 0.0, 0.0, 0.0)), loc="src/controls/player_node.pion@ui").lines_up(.Is(Option::None), loc="src/controls/player_node.pion@ui") |> ignore
+      line.min_height(.Is(Some(desk_time_h)), loc="src/controls/player_node.pion@ui").padding(.Is((if comma { 0.0 } else { ui::Space::S2_5.px() }, 0.0, 0.0, 0.0)), loc="src/controls/player_node.pion@ui").lines_up(.Is(Option::None), loc="src/controls/player_node.pion@ui") |> ignore
       line.box(fn(g) { g.grow(.Is(1.0), loc="src/controls/player_node.pion@ui") |> ignore }, loc="src/controls/player_node.pion@ui") |> ignore
       where_node(line, pn, ink, .Meta, leading=.L4, loc="src/controls/player_node.pion@ui") |> ignore
       line.box(fn(g) { g.grow(.Is(1.0), loc="src/controls/player_node.pion@ui") |> ignore }, loc="src/controls/player_node.pion@ui") |> ignore
@@ -2033,8 +2068,8 @@ fn desk_controls_node(parent : view::View, pn : PlayerNode, file : ViewerFile, i
     bar.box(fn(row) {
       row
       .row(.Is(true), loc="src/controls/player_node.pion@ui")
-      .min_height(.Is(Some(media_row_h())), loc="src/controls/player_node.pion@ui")
-      .gap(.Is(keys_apart(size=media_key_d)), loc="src/controls/player_node.pion@ui")
+      .min_height(.Is(Some(if comma { bar_key_side() } else { media_row_h() })), loc="src/controls/player_node.pion@ui")
+      .gap(.Is(gap), loc="src/controls/player_node.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui")
       .fits(.Is(true), loc="src/controls/player_node.pion@ui")
       |> ignore
@@ -2043,10 +2078,10 @@ fn desk_controls_node(parent : view::View, pn : PlayerNode, file : ViewerFile, i
       // so play stays centered and never overflows. Once a pair hides, `extras_fit` keeps lower-priority items off
       // the row (and in `⋯`) so they never pop back into the slack freed by the hidden pair.
       let full_on = fn() { picture() && !pn.embedded && (ui::platform() == 0 || native_on()) }
-      let key_unit = fn() { media_key_d + keys_apart(size=media_key_d) }
+      let key_unit = fn() { if comma { bar_key_side() + gap } else { media_key_d + gap } }
       let core_keys = fn() { 5.0 + (if full_on() { 1.0 } else { 0.0 }) }
-      let frames_fit = fn() { bar_inner_w() >= (core_keys() + 2.0) * key_unit() }
-      let steps_fit = fn() { bar_inner_w() >= (core_keys() + (if picture() { 4.0 } else { 2.0 })) * key_unit() }
+      let frames_fit = fn() { bar_inner_w() >= (if comma { 12.0 } else { 0.0 }) + (core_keys() + 2.0) * key_unit() }
+      let steps_fit = fn() { bar_inner_w() >= (if comma { 12.0 } else { 0.0 }) + (core_keys() + (if picture() { 4.0 } else { 2.0 })) * key_unit() }
       let extras_fit = fn() { (!pn.pl.many() || steps_fit()) && (!picture() || frames_fit()) }
       let step_to = fn(other : () -> Option[String]) {
         fn() {
@@ -2056,46 +2091,71 @@ fn desk_controls_node(parent : view::View, pn : PlayerNode, file : ViewerFile, i
           }
         }
       }
+      let play = fn() {
+        media_key_node(row, fn() { if pn.plays() { "pause" } else { "play" } }, // (its key said where Space plays it: not embedded, where what is typed is the page's)
+          fn() {
+            t(match (pn.plays(), pn.embedded) {
+              (true, false) => "web-main.video.pauseKey"
+              (false, false) => "web-main.video.playKey"
+              (true, true) => "android-chat.video.pause"
+              (false, true) => "android-chat.video.play"
+            })
+          }, on, ink, fn() { pn.play_pause() }, bright=true, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
+        |> ignore
+      }
+      let previous_frame = fn() {
+        row.show(at_once=true, fn() { picture() && frames_fit() }, fn(k) {
+          media_key_node(k, fn() { "chevron-left" }, fn() { t("android-chat.video.prev") }, fn() { on() && ready() }, ink, fn() {
+            pn.step(-1)
+          }, icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
+          |> ignore
+        }, loc="src/controls/player_node.pion@ui")
+      }
+      let next_frame = fn() {
+        row.show(at_once=true, fn() { picture() && frames_fit() }, fn(k) {
+          media_key_node(k, fn() { "chevron-right" }, fn() { t("android-chat.video.next") }, fn() { on() && ready() }, ink, fn() {
+            pn.step(1)
+          }, icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
+          |> ignore
+        }, loc="src/controls/player_node.pion@ui")
+      }
       row.show(at_once=true, fn() { pn.pl.many() && steps_fit() }, fn(k) {
         media_key_node(k, fn() { "skip-back" }, fn() { t("web-pages.drive.player.prev") }, fn() { on() && pn.pl.prev() is Some(_) }, ink, step_to(fn() { pn.pl.prev() }), icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
         |> ignore
       }, loc="src/controls/player_node.pion@ui")
+      let next_episode = fn() {
+        row.show(at_once=true, fn() { pn.pl.many() && steps_fit() }, fn(k) {
+          media_key_node(k, fn() { "skip-forward" }, fn() { t("web-pages.drive.player.next") }, fn() { on() && pn.pl.next() is Some(_) }, ink, step_to(fn() { pn.pl.next() }), icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
+          |> ignore
+        }, loc="src/controls/player_node.pion@ui")
+      }
+      if comma {
+        play()
+        next_episode()
+      }
       media_key_node(row, fn() { "back-15" }, fn() { t("web-pages.drive.player.back15") }, on, ink, fn() {
         pn.jump(-pn.p.nudge_ms())
       }, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
       |> ignore
-      row.show(at_once=true, fn() { picture() && frames_fit() }, fn(k) {
-        media_key_node(k, fn() { "chevron-left" }, fn() { t("android-chat.video.prev") }, fn() { on() && ready() }, ink, fn() {
-          pn.step(-1)
-        }, icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
-        |> ignore
-      }, loc="src/controls/player_node.pion@ui")
-      media_key_node(row, fn() { if pn.plays() { "pause" } else { "play" } }, // (its key said where Space plays it: not embedded, where what is typed is the page's)
-        fn() {
-          t(match (pn.plays(), pn.embedded) {
-            (true, false) => "web-main.video.pauseKey"
-            (false, false) => "web-main.video.playKey"
-            (true, true) => "android-chat.video.pause"
-            (false, true) => "android-chat.video.play"
-          })
-        }, on, ink, fn() { pn.play_pause() }, bright=true, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
-      |> ignore
-      row.show(at_once=true, fn() { picture() && frames_fit() }, fn(k) {
-        media_key_node(k, fn() { "chevron-right" }, fn() { t("android-chat.video.next") }, fn() { on() && ready() }, ink, fn() {
-          pn.step(1)
-        }, icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
-        |> ignore
-      }, loc="src/controls/player_node.pion@ui")
+      if !comma {
+        previous_frame()
+        play()
+        next_frame()
+      }
       media_key_node(row, fn() { "forward-15" }, fn() { t("web-pages.drive.player.forward15") }, on, ink, fn() {
         pn.jump(pn.p.nudge_ms())
       }, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
       |> ignore
-      row.show(at_once=true, fn() { pn.pl.many() && steps_fit() }, fn(k) {
-        media_key_node(k, fn() { "skip-forward" }, fn() { t("web-pages.drive.player.next") }, fn() { on() && pn.pl.next() is Some(_) }, ink, step_to(fn() { pn.pl.next() }), icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
-        |> ignore
-      }, loc="src/controls/player_node.pion@ui")
+      if !comma { next_episode() }
+      if comma {
+        row.show(at_once=true, fn() { picture() && frames_fit() }, fn(line) {
+          line.width(.Is(Some(comma_surface_edge_w))).height(.Is(Some(14.0))).margin(.Is((comma_tokens::space_xs, 0.0, comma_tokens::space_xs, 0.0))).ground(.By(fn() { if pn.embedded { theme().p.line } else { comma_ui::dark_stage_surface_edge } })) |> ignore
+        })
+        previous_frame()
+        next_frame()
+      }
       row.box(fn(m) {
-        let wide_gap = dmax(0.0, ui::Space::S3.px() - keys_apart(size=media_key_d))
+        let wide_gap = if comma { 10.0 - gap } else { dmax(0.0, ui::Space::S3.px() - gap) }
         // When `!narrow()`, keep the time readout at its full intrinsic width so `fits(true)` drops optional right-side
         // actions into `⋯` instead of truncating `0:00.000 / 0:10` on 641–700pt stages.
         m
@@ -2140,9 +2200,10 @@ fn desk_controls_node(parent : view::View, pn : PlayerNode, file : ViewerFile, i
       // 保存此帧: paused, the frame shown at its own size
       let grabs = fn() { on() && !pn.plays() && ready() && !pn.grabbing.get() }
       let save_slot : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-      row.show(at_once=true, fn() { picture() && extras_fit() }, fn(slot) {
+      row.show(at_once=true, fn() { picture() && extras_fit() && (!comma || !pn.plays()) }, fn(slot) {
         slot.drops(.Is(player_drop_grab), loc="src/controls/player_node.pion@ui") |> ignore
         save_slot.v = Some(slot)
+        if comma { slot.owns(fn() { save_slot.v = Option::None }) |> ignore }
         media_key_node(slot, fn() { "camera" }, fn() { t("android-chat.video.saveFrame") }, grabs, ink, fn() {
           pn.grab(slot)
         }, icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
@@ -2233,6 +2294,7 @@ fn more_node(slot : view::View, pn : PlayerNode, ink : () -> MediaInk, on : () -
 /// along (in twentieths), how loud on it in the words, a 10 head.
 
 fn volume_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, tips : TipLayer, show_slider~ : () -> Bool = fn() { true }, loc~ : String = "") -> Unit {
+  let comma = comma_look_now()
   let silent = fn() {
     pn.said()
     let (volume, muted) = pn.p.volume()
@@ -2335,9 +2397,13 @@ fn volume_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, tips 
             0.0
           }
         }, fn(target) { swell.go(v, target, motion::snappy_damped, loc="src/controls/player_node.pion@ui") })
-        v.width(.Is(Some(desk_volume_w)), loc="src/controls/player_node.pion@ui").height(.Is(Some(media_timeline_h())), loc="src/controls/player_node.pion@ui").lies_along(.Is(.Middle), loc="src/controls/player_node.pion@ui") |> ignore
+        v.width(.Is(Some(if comma { 52.0 } else { desk_volume_w })), loc="src/controls/player_node.pion@ui").height(.Is(Some(media_timeline_h())), loc="src/controls/player_node.pion@ui").lies_along(.Is(.Middle), loc="src/controls/player_node.pion@ui") |> ignore
         let look = glass::ScrubberLook::new(track_color=fn() { alpha(ink().text, media_track_share) }, fill_color=fn() { ink().text }, focus_shown=Some(fn() { sl.focus_shown() }), focus_color=Some(fn() { ui::tree_theme().focus }), disabled=fn() { sl.disabled() })
-        glass::fluid_scrubber_look(v, fn(_) { shown() }, fn(n) { swell.shown(n) }, look, loc=loc)
+        if comma {
+          comma_player_track(v, media_timeline_h(), ink, shown, swell, fn() { sl.focus_shown() }, fn() { sl.disabled() })
+        } else {
+          glass::fluid_scrubber_look(v, fn(_) { shown() }, fn(n) { swell.shown(n) }, look, loc=loc)
+        }
       }, loc="src/controls/player_node.pion@ui")
       |> ignore
     }, loc="src/controls/player_node.pion@ui")
@@ -2353,8 +2419,10 @@ fn volume_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, tips 
 /// at the top (back, its name, 下载: beside the system's bars, theirs); the controls at the foot. Its bar and controls
 /// away while a finger takes it down, once it was taken down, and as it goes.
 
-fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, title : String, stage : () -> (Double, Double), on_back : () -> Unit, still : () -> String, flying : () -> Bool, going : () -> Bool, back_to_main : Option[() -> Unit], copy_video : Option[() -> Unit], loc~ : String = "") -> Unit {
+fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, title : String, stage : () -> (Double, Double), on_back : () -> Unit, still : () -> String, flying : () -> Bool, going : () -> Bool, back_to_main : Option[() -> Unit], copy_video : Option[() -> Unit], on_share : Option[() -> Unit], loc~ : String = "") -> Unit {
+  let comma = comma_look_now()
   parent.box(made_for=loc, fn(n) {
+    let top_h = if comma { comma_tokens::space_6xl } else { phone_top_pill_h }
     let picture = fn() { !pn.audio(pn.status()) }
     let ink = fn() { media_ink(picture()) }
     let back = fn() {
@@ -2458,14 +2526,14 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
       top.box(fn(place) {
         place
         .padding(.By(fn() {
-          let (l, r) = sides_clear_of(ui::Space::S2.px())
+          let (l, r) = sides_clear_of(if comma { comma_tokens::space_lg } else { ui::Space::S2.px() })
           (l, ui::Space::S1_5.px(), r, ui::Space::S1_5.px())
         }), loc="src/controls/player_node.pion@ui")
         |> ignore
         place.box(fn(row) {
           row
           .row(.Is(true), loc="src/controls/player_node.pion@ui")
-          .min_height(.Is(Some(phone_top_pill_h)), loc="src/controls/player_node.pion@ui")
+          .min_height(.Is(Some(top_h)), loc="src/controls/player_node.pion@ui")
           .gap(.Is(ui::Space::S2.px()), loc="src/controls/player_node.pion@ui")
           .lines_up(.Is(Some(view::Along::Start)), loc="src/controls/player_node.pion@ui")
           .alpha(.By(fn() { shown(top) }), loc="src/controls/player_node.pion@ui")
@@ -2474,16 +2542,18 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
           let glass_pill = fn(pill : view::View) {
             pill
             .row(.Is(true), loc="src/controls/player_node.pion@ui")
-            .height(.Is(Some(phone_top_pill_h)), loc="src/controls/player_node.pion@ui")
+            .height(.Is(Some(top_h)), loc="src/controls/player_node.pion@ui")
             .padding(.Is((phone_top_pill_pad, phone_top_pill_pad, phone_top_pill_pad, phone_top_pill_pad)), loc="src/controls/player_node.pion@ui")
             .gap(.Is(phone_top_pill_gap), loc="src/controls/player_node.pion@ui")
-            .radius(.Is(phone_top_pill_h / 2.0), loc="src/controls/player_node.pion@ui")
+            .radius(.Is(if comma { comma_tokens::radius_md } else { top_h / 2.0 }), loc="src/controls/player_node.pion@ui")
             .lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui")
             .shrink(.Is(0.0), loc="src/controls/player_node.pion@ui")
             .presses(.By(live))
             |> ignore
-            glass::liquid_capsule_decorate(pill, glass=fn(spot) { player_surface_glass(ink, spot) }, active=fn() { !away() && shown(top) > 0.001 }, shadow=glass_control_shadow, solid_edge=fn() { player_solid_edge(ink) })
-            |> ignore
+            if comma { comma_player_surface(pill, picture) } else {
+              glass::liquid_capsule_decorate(pill, glass=fn(spot) { player_surface_glass(ink, spot) }, active=fn() { !away() && shown(top) > 0.001 }, shadow=glass_control_shadow, solid_edge=fn() { player_solid_edge(ink) })
+              |> ignore
+            }
           }
           // left: standalone circular liquid glass back button (or 移回主窗口 in a narrow detached window where the
           // app does not draw its own window keys; when `[移回主窗口 | − | □ | ×]` is already in window_keys_node and
@@ -2500,10 +2570,10 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
             .row(.Is(true), loc="src/controls/player_node.pion@ui")
             .lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui")
             .shrink(.Is(viewer_side_gives), loc="src/controls/player_node.pion@ui")
-            .min_width(.By(fn() { Some(if left_shown() { phone_top_pill_h } else { 0.0 }) }), loc="src/controls/player_node.pion@ui")
+            .min_width(.By(fn() { Some(if left_shown() { top_h } else { 0.0 }) }), loc="src/controls/player_node.pion@ui")
             |> ignore
             left.pick(at_once=true, left_shown, fn(slot, shown_key) {
-              slot.row(.Is(true), loc="src/controls/player_node.pion@ui").shrink(.Is(if shown_key { 0.0 } else { 1.0 }), loc="src/controls/player_node.pion@ui").min_width(.Is(Some(if shown_key { phone_top_pill_h } else { 0.0 })), loc="src/controls/player_node.pion@ui") |> ignore
+              slot.row(.Is(true), loc="src/controls/player_node.pion@ui").shrink(.Is(if shown_key { 0.0 } else { 1.0 }), loc="src/controls/player_node.pion@ui").min_width(.Is(Some(if shown_key { top_h } else { 0.0 })), loc="src/controls/player_node.pion@ui") |> ignore
               if shown_key {
                 slot.box(fn(pill) {
                   glass_pill(pill)
@@ -2526,13 +2596,19 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
                 |> ignore
               } else {
                 slot.box(fn(bal0) {
-                  bal0.width(.Is(Some(phone_top_pill_h)), loc="src/controls/player_node.pion@ui").shrink(.Is(1.0), loc="src/controls/player_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/player_node.pion@ui") |> ignore
+                  bal0.width(.Is(Some(top_h)), loc="src/controls/player_node.pion@ui").shrink(.Is(1.0), loc="src/controls/player_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/player_node.pion@ui") |> ignore
                 }, loc="src/controls/player_node.pion@ui")
                 |> ignore
               }
             }, loc="src/controls/player_node.pion@ui")
-            left.show(at_once=true, fn() { pn.pl.many() || (copy_video is Some(_) && picture()) }, fn(bal) {
-              bal.width(.Is(Some(phone_top_pill_extra)), loc="src/controls/player_node.pion@ui").shrink(.Is(1.0), loc="src/controls/player_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/player_node.pion@ui") |> ignore
+            let extra_keys = fn() -> Int {
+              (if pn.pl.many() { 1 } else { 0 }) +
+              (if copy_video is Some(_) && picture() { 1 } else { 0 }) +
+              (if on_share is Some(_) { 1 } else { 0 })
+            }
+            left.show(at_once=true, fn() { extra_keys() > 0 }, fn(bal) {
+              let step = if comma { 44.0 + phone_top_pill_gap } else { phone_top_pill_extra }
+              bal.width(.By(fn() { Some(step * extra_keys().to_double()) }), loc="src/controls/player_node.pion@ui").shrink(.Is(1.0), loc="src/controls/player_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/player_node.pion@ui") |> ignore
             }, loc="src/controls/player_node.pion@ui")
           }, loc="src/controls/player_node.pion@ui")
           |> ignore
@@ -2542,7 +2618,7 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
             .grow(.Is(1.0), loc="src/controls/player_node.pion@ui")
             .shrink(.Is(1.0), loc="src/controls/player_node.pion@ui")
             .min_width(.Is(Some(0.0)), loc="src/controls/player_node.pion@ui")
-            .min_height(.Is(Some(phone_top_pill_h)), loc="src/controls/player_node.pion@ui")
+            .min_height(.Is(Some(top_h)), loc="src/controls/player_node.pion@ui")
             .lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui")
             .lies_along(.Is(.Middle), loc="src/controls/player_node.pion@ui")
             |> ignore
@@ -2552,14 +2628,18 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
                 pill
                 .lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui")
                 .lies_along(.Is(.Middle), loc="src/controls/player_node.pion@ui")
-                .min_height(.Is(Some(phone_top_pill_h)), loc="src/controls/player_node.pion@ui")
+                .min_height(.Is(Some(top_h)), loc="src/controls/player_node.pion@ui")
                 .padding(.Is((16.0, player_pill_pad_y, 16.0, player_pill_pad_y)), loc="src/controls/player_node.pion@ui")
-                .radius(.Is(phone_top_pill_h / 2.0), loc="src/controls/player_node.pion@ui")
+                .radius(.Is(if comma { comma_tokens::radius_md } else { top_h / 2.0 }), loc="src/controls/player_node.pion@ui")
                 .min_width(.Is(Some(0.0)), loc="src/controls/player_node.pion@ui")
                 .max_width(.Is(Some(1.0e9)), within=true, loc="src/controls/player_node.pion@ui")
                 |> ignore
-                glass::liquid_capsule_decorate(pill, glass=fn(spot) { player_surface_glass(ink, spot) }, active=fn() { !away() && shown(top) > 0.001 }, shadow=glass_control_shadow, solid_edge=fn() { player_solid_edge(ink) }, clips=true)
-                |> ignore
+                if comma {
+                  if title != "" { comma_player_surface(pill, picture) }
+                } else {
+                  glass::liquid_capsule_decorate(pill, glass=fn(spot) { player_surface_glass(ink, spot) }, active=fn() { !away() && shown(top) > 0.001 }, shadow=glass_control_shadow, solid_edge=fn() { player_solid_edge(ink) }, clips=true)
+                  |> ignore
+                }
                 // (its name, where it has one to say)
                 if title != "" {
                   pill.box(fn(nm) {
@@ -2567,7 +2647,7 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
                     .words(.By(fn() { title }), loc="src/controls/player_node.pion@ui")
                     .words_look(.By(fn() {
                       let (px, line) = ui::tree_theme().text_size(.Ui)
-                      view::WordsLook::{ size: px, weight: 600, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+                      view::WordsLook::{ size: px, weight: if comma { 500 } else { 600 }, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
                     }), loc="src/controls/player_node.pion@ui")
                     .cuts(.Is(true), loc="src/controls/player_node.pion@ui")
                     .allow_ellipsis(.Is(true), loc="src/controls/player_node.pion@ui")
@@ -2587,7 +2667,13 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
                   .min_width(.Is(Some(0.0)), loc="src/controls/player_node.pion@ui")
                   .max_width(.Is(Some(1.0e9)), within=true, loc="src/controls/player_node.pion@ui")
                   |> ignore
-                  said_words_node(w, fn() { pn.pl.which() }, .Meta, fn() { ink().muted }, loc="src/controls/player_node.pion@ui") |> ignore
+                  if comma {
+                    w.box(fn(page) {
+                      page.words(.By(fn() { pn.pl.which() })).words_look(.By(fn() { comma_player_words(400) })).ink(.By(fn() { ink().muted })).says(.By(fn() { Some(view::said(.Text, label=pn.pl.which())) })) |> ignore
+                    }) |> ignore
+                  } else {
+                    said_words_node(w, fn() { pn.pl.which() }, .Meta, fn() { ink().muted }, loc="src/controls/player_node.pion@ui") |> ignore
+                  }
                 }, loc="src/controls/player_node.pion@ui")
               }, loc="src/controls/player_node.pion@ui")
               |> ignore
@@ -2606,6 +2692,10 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
               pill.show(at_once=true, picture, fn(k) {
                 media_key_node(k, fn() { "copy" }, fn() { t("web-main.preview.copyVideo") }, live, ink, copy, side=phone_key_side, faint=false, ripples=true, focus_pn=pn, loc="src/controls/player_node.pion@ui") |> ignore
               }, loc="src/controls/player_node.pion@ui")
+            }
+            if on_share is Some(f) {
+              media_key_node(pill, fn() { "share" }, fn() { t("android-misc.drive.share") }, live, ink, f, side=phone_key_side, faint=false, ripples=true, focus_pn=pn, loc="src/controls/player_node.pion@ui")
+              |> ignore
             }
             // 下载, as every file opened has it
             media_key_node(pill, fn() { "download" }, fn() { t("web-main.preview.download") }, live, ink, fn() { (file.save)() }, side=phone_key_side, faint=false, ripples=true, focus_pn=pn, loc="src/controls/player_node.pion@ui")
@@ -2633,7 +2723,7 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
             // (clear of the corners of what holds the stage, none of the window's bars beside it)
             (ui::Space::S2.px(), ui::Space::S2.px(), ui::Space::S2.px(), pane_corner)
           } else {
-            let (lp, rp) = sides_clear_of(ui::Space::S2.px())
+            let (lp, rp) = sides_clear_of(if comma { comma_tokens::space_lg } else { ui::Space::S2.px() })
             (lp, ui::Space::S2.px(), rp, ui::Space::S2.px())
           }
         }), loc="src/controls/player_node.pion@ui")
@@ -2646,14 +2736,16 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
           c
           .width_share(.Is(1.0), loc="src/controls/player_node.pion@ui")
           .max_width(.Is(Some(phone_controls_most)), loc="src/controls/player_node.pion@ui")
-          .padding(.Is((phone_keys_in, ui::Space::S2.px(), phone_keys_in, phone_controls_foot())), loc="src/controls/player_node.pion@ui")
-          .radius(.By(fn() { ui::tree_theme().corner(.Xl3) }), loc="src/controls/player_node.pion@ui")
+          .padding(.Is(if comma { if embedded { (14.0, 10.0, 14.0, 10.0) } else { (14.0, 4.0, 14.0, 4.0) } } else { (phone_keys_in, ui::Space::S2.px(), phone_keys_in, phone_controls_foot()) }), loc="src/controls/player_node.pion@ui")
+          .radius(.By(fn() { if comma { comma_float_corner } else { ui::tree_theme().corner(.Xl3) } }), loc="src/controls/player_node.pion@ui")
           .presses(.By(live))
           // (a finger down anywhere on them keeps them a while)
           .on_drag(fn(d) { if d.kind == view::DragIs::Down { pn.wake() } })
           |> ignore
           if embedded {
             c.ground(.Is(no_ground), loc="src/controls/player_node.pion@ui") |> ignore
+          } else if comma {
+            comma_player_surface(c, picture)
           } else {
             glass::liquid_capsule_decorate(c, glass=fn(spot) { player_surface_glass(ink, spot) }, active=fn() { !away() && shown(place) > 0.001 }, shadow=glass_control_shadow, solid_edge=fn() { player_solid_edge(ink) })
             |> ignore
@@ -2694,7 +2786,7 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
 ///|
 /// `more` in from either side, and past what the system has at the window's sides while the app has turned the device
 /// sideways (sides_clear's, as numbers).
-fn sides_clear_of(more : Double) -> (Double, Double) {
+pub fn sides_clear_of(more : Double) -> (Double, Double) {
   let b = if hostapi::turned_sideways() {
     ui::system_bars()
   } else {
@@ -2709,14 +2801,42 @@ fn sides_clear_of(more : Double) -> (Double, Double) {
 /// fill (sideways), sideways (a film's). Taking presses while `on()`.
 
 fn phone_controls_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, on : () -> Bool, loc~ : String = "") -> Unit {
+  let comma = comma_look_now()
   parent.box(made_for=loc, fn(c) {
     let picture = fn() { !pn.audio(pn.status()) }
     let inspect = fn() { picture() && !pn.plays() && pn.status().duration > 0.0 }
+    // Eight 44pt touch targets cannot share the 338pt available on a 390pt phone.
+    let split = comma && !pn.embedded
+    let key = fn(parent : view::View, icon : () -> String, label : () -> String, press : () -> Unit, lit : () -> Bool) {
+      media_key_node(parent, icon, label, on, ink, press, side=phone_key_side, faint=false, ripples=true, lit=lit, focus_pn=pn, loc="src/controls/player_node.pion@ui") |> ignore
+    }
+    let off = fn() { false }
+    let tools = fn(row : view::View) {
+      speed_node(row, pn, ink, fn() { t("android-misc.drive.player.speed") }, phone=true, loc="src/controls/player_node.pion@ui") |> ignore
+      // the subtitle, where there is one beside it: its words shown or not
+      row.show(at_once=true, fn() { pn.p.subtitle().0 }, fn(slot) {
+        key(slot, fn() { "captions" }, fn() {
+          t(if pn.p.subtitle().1 { "android-misc.drive.player.subtitlesOff" } else { "android-misc.drive.player.subtitlesOn" })
+        }, fn() {
+          pn.act(fn() { pn.p.toggle_subtitle() })
+          pn.wake()
+        }, fn() { pn.p.subtitle().1 })
+      }, loc="src/controls/player_node.pion@ui")
+      row.show(at_once=true, inspect, fn(slot) {
+        slot.drops(.Is(phone_drop_grab), loc="src/controls/player_node.pion@ui") |> ignore
+        media_key_node(slot, fn() { "camera" }, fn() { t("android-chat.video.saveFrame") }, fn() { on() && !pn.grabbing.get() }, ink, fn() { pn.grab(slot) }, side=phone_key_side, faint=false, ripples=true, focus_pn=pn, loc="src/controls/player_node.pion@ui")
+        |> ignore
+      }, loc="src/controls/player_node.pion@ui")
+    }
     // (embedded, a line as tall as a desktop's said over its timeline, so the room over them is known:
     // phone_embedded_foot)
     c.box(fn(w) {
-      w.padding(.Is((ui::Space::S2_5.px(), 0.0, 0.0, 0.0)), loc="src/controls/player_node.pion@ui").row(.Is(true), loc="src/controls/player_node.pion@ui") |> ignore
-      if pn.embedded {
+      w.padding(.Is((if comma { 0.0 } else { ui::Space::S2_5.px() }, 0.0, 0.0, 0.0)), loc="src/controls/player_node.pion@ui").row(.Is(true), loc="src/controls/player_node.pion@ui") |> ignore
+      if split {
+        w.lines_up(.Is(Some(.Middle))).fits(.Is(true)) |> ignore
+        where_node(w, pn, ink, .Meta, loc=loc).grow(.Is(1.0)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+        tools(w)
+      } else if pn.embedded {
         w.min_height(.Is(Some(desk_time_h)), loc="src/controls/player_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui") |> ignore
         where_node(w, pn, ink, .Meta, leading=.L4, loc="src/controls/player_node.pion@ui") |> ignore
       } else {
@@ -2724,13 +2844,9 @@ fn phone_controls_node(parent : view::View, pn : PlayerNode, ink : () -> MediaIn
       }
     }, loc="src/controls/player_node.pion@ui")
     |> ignore
-    timeline_node(c, pn, phone_timeline_h(), ink, pointed=false, loc="src/controls/player_node.pion@ui")
+    timeline_node(c, pn, if split { 20.0 } else { phone_timeline_h() }, ink, pointed=false, loc="src/controls/player_node.pion@ui")
     c.box(fn(row) {
-      row.row(.Is(true), loc="src/controls/player_node.pion@ui").min_height(.Is(Some(phone_row_h())), loc="src/controls/player_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui").gap(.Is(keys_apart(size=phone_key_side)), loc="src/controls/player_node.pion@ui").fits(.Is(true), loc="src/controls/player_node.pion@ui") |> ignore
-      let key = fn(parent : view::View, icon : () -> String, label : () -> String, press : () -> Unit, lit : () -> Bool) {
-        media_key_node(parent, icon, label, on, ink, press, side=phone_key_side, faint=false, ripples=true, lit=lit, focus_pn=pn, loc="src/controls/player_node.pion@ui") |> ignore
-      }
-      let off = fn() { false }
+      row.row(.Is(true), loc="src/controls/player_node.pion@ui").min_height(.Is(Some(phone_row_h())), loc="src/controls/player_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui").gap(.Is(if comma { 0.0 } else { keys_apart(size=phone_key_side) }), loc="src/controls/player_node.pion@ui").fits(.Is(true), loc="src/controls/player_node.pion@ui") |> ignore
       // (the one before and the one after, where the folder has others: the first to leave short of room)
       let step = fn(slot : view::View, icon : String, label : String, other : () -> Option[String]) {
         slot.drops(.Is(phone_drop_steps), loc="src/controls/player_node.pion@ui") |> ignore
@@ -2758,21 +2874,7 @@ fn phone_controls_node(parent : view::View, pn : PlayerNode, ink : () -> MediaIn
         step(slot, "skip-forward", "android-misc.drive.player.next", fn() { pn.pl.next() })
       }, loc="src/controls/player_node.pion@ui")
       row.box(fn(g) { g.grow(.Is(1.0), loc="src/controls/player_node.pion@ui") |> ignore }, loc="src/controls/player_node.pion@ui") |> ignore
-      speed_node(row, pn, ink, fn() { t("android-misc.drive.player.speed") }, phone=true, loc="src/controls/player_node.pion@ui") |> ignore
-      // the subtitle, where there is one beside it: its words shown or not
-      row.show(at_once=true, fn() { pn.p.subtitle().0 }, fn(slot) {
-        key(slot, fn() { "captions" }, fn() {
-          t(if pn.p.subtitle().1 { "android-misc.drive.player.subtitlesOff" } else { "android-misc.drive.player.subtitlesOn" })
-        }, fn() {
-          pn.act(fn() { pn.p.toggle_subtitle() })
-          pn.wake()
-        }, fn() { pn.p.subtitle().1 })
-      }, loc="src/controls/player_node.pion@ui")
-      row.show(at_once=true, inspect, fn(slot) {
-        slot.drops(.Is(phone_drop_grab), loc="src/controls/player_node.pion@ui") |> ignore
-        media_key_node(slot, fn() { "camera" }, fn() { t("android-chat.video.saveFrame") }, fn() { on() && !pn.grabbing.get() }, ink, fn() { pn.grab(slot) }, side=phone_key_side, faint=false, ripples=true, focus_pn=pn, loc="src/controls/player_node.pion@ui")
-        |> ignore
-      }, loc="src/controls/player_node.pion@ui")
+      if !split { tools(row) }
       // turned sideways the picture can fill the screen (cropped) or fit in it
       row.show(at_once=true, fn() { picture() && !pn.embedded && pn.p.is_sideways() }, fn(slot) {
         key(slot, fn() {

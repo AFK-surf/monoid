@@ -80,27 +80,40 @@ def plan(revision=''):
         base = sha
     if not re.search(rf'^version:\s*{version}\s*(?:#.*)?$', notes, re.M):
         raise SystemExit('The release notes do not say their own version.')
-    stable = subprocess.run(['git', 'rev-parse', '-q', '--verify', 'refs/tags/deployed/stable^{commit}'], text=True, capture_output=True)
-    if stable.returncode == 0:
-        before = stable.stdout.strip()
+    before = os.environ.get('DEPLOYED_STABLE_SHA', '').strip()
+    if before:
+        if not re.fullmatch('[0-9a-f]{40}', before) or subprocess.run(
+                ['git', 'cat-file', '-t', before], capture_output=True, text=True).stdout.strip() != 'commit':
+            raise SystemExit('DEPLOYED_STABLE_SHA must be a full commit SHA.')
+    else:
+        stable = subprocess.run(['git', 'rev-parse', '-q', '--verify', 'refs/tags/deployed/stable^{commit}'], text=True, capture_output=True)
+        before = stable.stdout.strip() if stable.returncode == 0 else ''
+    if before:
         # Not backwards on main (the last release's base, when it was a release branch's) and a higher number than it, or
         # stations and apps would not take it; the same release again is a retry.
         subprocess.run(['git', 'merge-base', '--is-ancestor', output('git', 'merge-base', before, 'origin/main'), base], check=True)
         if before != sha and count(before) >= version:
             raise SystemExit(f'0.1.{version} is not above the last stable release, 0.1.{count(before)}: nothing would update to it.')
     if branch:
-        if not runs(sha, branch):
+        ids = runs(sha, branch)
+        if not ids:
             raise SystemExit(f'No successful pipeline of {branch} at {sha}. Wait for it, or fix it on the branch.')
-        return {'sha': sha, 'version': str(version), 'web': 'build'}
+        return {'sha': sha, 'version': str(version), 'web': 'build', 'pipeline_run': str(ids[0])}
     ids = runs(sha, 'main')
     if not ids:
         raise SystemExit('No successful main pipeline for this release. Pick a base whose beta publication finished.')
     name = f'cloud-web-pion-{sha}'
-    for run in ids:
-        artifacts = json.loads(output('gh', 'api', f'repos/{REPO}/actions/runs/{run}/artifacts'))['artifacts']
-        if any(a['name'] == name and not a['expired'] for a in artifacts):
-            return {'sha': sha, 'version': str(version), 'web': 'artifact'}
-    return {'sha': sha, 'version': str(version), 'web': 'build'}
+    # By name: main's half-hourly runs that had nothing to release outnumber the one that built it.
+    artifacts = json.loads(output('gh', 'api', f'repos/{REPO}/actions/artifacts?name={name}&per_page=100'))['artifacts']
+    for artifact in artifacts:
+        if artifact['name'] != name or artifact['expired']:
+            continue
+        run = json.loads(output('gh', 'api', f"repos/{REPO}/actions/runs/{artifact['workflow_run']['id']}"))
+        if (run['path'] == '.github/workflows/pipeline.yml' and run['head_branch'] == 'main' and run['head_sha'] == sha
+                and run['head_repository']['full_name'] == REPO and run['conclusion'] == 'success'):
+            return {'sha': sha, 'version': str(version), 'web': 'artifact', 'pipeline_run': str(run['id'])}
+    # (the oldest: those after it found the commit released and built nothing)
+    return {'sha': sha, 'version': str(version), 'web': 'build', 'pipeline_run': str(ids[-1])}
 
 
 if __name__ == '__main__':

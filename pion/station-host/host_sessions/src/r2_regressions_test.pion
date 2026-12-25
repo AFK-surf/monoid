@@ -1,5 +1,7 @@
-test "r2 p1-1: sandbox job target persists in SQLite and fails closed when sandbox config is missing" {
-  let root = "/tmp/sf-r2-p1-1-" + station_sys::random_hex(6).unwrap_or("t")
+import "station_sys"
+test "r2 p1-1: sandbox job target persists in SQLite and fails closed when sandbox config is missing" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-r2-p1-1-" + station_sys::random_hex(6).unwrap_or("t")
   let _ = station_sys::mkdir_p(root)
   let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   match station_store::init_schema(db, 1) { Ok(_) => (); Err(e) => panic(e.message) }
@@ -71,8 +73,9 @@ test "r2 p1-1: sandbox job target persists in SQLite and fails closed when sandb
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "r2 p1-2: bring_back_target_path rejects symlinked station-back without creating dirs" {
-  let root = "/tmp/sf-r2-p1-2-" + station_sys::random_hex(6).unwrap_or("t")
+test "r2 p1-2: bring_back_target_path rejects symlinked station-back without creating dirs" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-r2-p1-2-" + station_sys::random_hex(6).unwrap_or("t")
   let work = root + "/ws"
   let outside = root + "/outside"
   let _ = station_sys::mkdir_p(work)
@@ -90,8 +93,9 @@ test "r2 p1-2: bring_back_target_path rejects symlinked station-back without cre
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "r2 p1-3: local ?live= streams: repeated keys, Node's {type,event,key}, the rest beside, a slow reader cut" {
-  let root = "/tmp/sf-r2-p1-3-" + station_sys::random_hex(6).unwrap_or("t")
+test "r2 p1-3: local ?live= streams: repeated keys, Node's {type,event,key}, the rest beside, a slow reader cut" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-r2-p1-3-" + station_sys::random_hex(6).unwrap_or("t")
   let _ = station_sys::mkdir_p(root)
   let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   match station_store::init_schema(db, 1) { Ok(_) => (); Err(e) => panic(e.message) }
@@ -143,8 +147,9 @@ test "r2 p1-3: local ?live= streams: repeated keys, Node's {type,event,key}, the
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "r2 p1-2: a local stream coming back from before the overview changed is told it again" {
-  let root = "/tmp/sf-r2-p1-2-" + station_sys::random_hex(6).unwrap_or("t")
+test "r2 p1-2: a local stream coming back from before the overview changed is told it again" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-r2-p1-2-" + station_sys::random_hex(6).unwrap_or("t")
   let _ = station_sys::mkdir_p(root)
   let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   match station_store::init_schema(db, 1) { Ok(_) => (); Err(e) => panic(e.message) }
@@ -209,9 +214,10 @@ test "r2 p1-2: a local stream coming back from before the overview changed is to
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "r2 p1-4 & p2-2: claude auth URL, claude_code_of, output cap, and 15m timeout expiry" {
+test "r2 p1-4 & p2-2: claude auth URL, claude_code_of, output cap, and 15m timeout expiry" (w : World) {
+  station_sys::set_world(w)
   let raw_out = "\x1b[32mOpen https://claude.ai/oauth/authorize?client_id=c1&state=st42\x1b[0m\nPaste code here if prompted > "
-  let clean = strip_ansi_csi(raw_out)
+  let clean = strip_ansi_full(raw_out)
   debug_assert(
     find_claude_auth_url(clean) == Some("https://claude.ai/oauth/authorize?client_id=c1&state=st42"),
     "extracts Claude OAuth authorize URL",
@@ -255,6 +261,8 @@ test "r2 p1-4 & p2-2: claude auth URL, claude_code_of, output cap, and 15m timeo
     url: Some("https://claude.ai/oauth/authorize?state=s1"),
     user_code: None,
     error: None,
+    callback_error: None,
+    cli_missing: false,
     started_at: 1000L,
     expires_at: 1000L + PROFILE_LOGIN_TIMEOUT_MS,
     created: None,
@@ -300,14 +308,15 @@ test "r2 p2-3: PUT thread title truncates at 80 Unicode code points (81 Chinese 
   debug_assert(eighty_one.starts_with(cut), "prefix matches")
 }
 
-test "r2 p1-7: a Claude sign-in on a Mac runs with the security stand-in first on its PATH" {
+test "r2 p1-7: a Claude sign-in on a Mac runs with the security stand-in first on its PATH" (w : World) {
+  station_sys::set_world(w)
   debug_assert(login_path("/usr/bin:/bin", "/d/run/login-shims", None) == "/d/run/login-shims:/usr/bin:/bin", "shims first")
   debug_assert(login_path("", "/d/run/login-shims", None) == "/d/run/login-shims", "no PATH: shims alone")
   debug_assert(
     login_path("/usr/bin", "/d/run/login-shims", Some("/d/run/no-keychain")) == "/d/run/no-keychain:/d/run/login-shims:/usr/bin",
     "the security stand-in before everything",
   )
-  let root = "/tmp/sf-r2-p1-7-" + station_sys::random_hex(6).unwrap_or("t")
+  let root = station_sys::tmpdir() + "/sf-r2-p1-7-" + station_sys::random_hex(6).unwrap_or("t")
   let _ = station_sys::mkdir_p(root)
   let dir = match no_keychain_dir(root) { Some(d) => d; None => panic("stand-in not written") }
   debug_assert(dir == root + "/run/no-keychain", "under the data directory")
@@ -329,11 +338,12 @@ test "r2 p1-7: a Claude sign-in on a Mac runs with the security stand-in first o
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "r2 p1-5: a file copied back keeps the other side's executable bit and time" {
+test "r2 p1-5: a file copied back keeps the other side's executable bit and time" (w : World) {
+  station_sys::set_world(w)
   debug_assert(sbx_exec_mode(420, true) == 493, "0644 + exec = 0755")
   debug_assert(sbx_exec_mode(384, true) == 448, "0600 + exec = 0700")
   debug_assert(sbx_exec_mode(493, false) == 420, "0755 - exec = 0644")
-  let root = "/tmp/sf-r2-p1-5-" + station_sys::random_hex(6).unwrap_or("t")
+  let root = station_sys::tmpdir() + "/sf-r2-p1-5-" + station_sys::random_hex(6).unwrap_or("t")
   let _ = station_sys::mkdir_p(root)
   let hdr = base_codec::json_obj([("path", base_codec::json_str("x")), ("mtime", base_codec::json_int64(1700000000000L)), ("exec", base_codec::json_bool(true))])
   match sbx_receive(root + "/sub/run.sh", hdr, "#!/bin/sh\n".to_bytes()) { Ok(_) => (); Err(e) => panic(e) }
@@ -366,8 +376,9 @@ test "r2 p1-5: a file copied back keeps the other side's executable bit and time
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "r3: a stream that comes to follow a session at work is told its steps in flight first, and only a session it sees" {
-  let root = "/tmp/sf-r3-live-" + station_sys::random_hex(6).unwrap_or("t")
+test "r3: a stream that comes to follow a session at work is told its steps in flight first, and only a session it sees" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-r3-live-" + station_sys::random_hex(6).unwrap_or("t")
   let _ = station_sys::mkdir_p(root + "/mesh")
   let _ = station_sys::write_file_atomic(root + "/mesh/cloud.json", "{\"workspace\":\"w1\"}".to_bytes())
   let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }

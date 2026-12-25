@@ -1,0 +1,647 @@
+// The list items and run settings shown at once (`cc_put_specs.pion`): a connect deleted, a Slack app made here
+// dropped, a Telegram user unbound, an MCP server turned on or off, shared or removed, a team skill deleted whole, and a
+// profile's and a connect's run settings; each shown in the turn asked, refused shown as before and said failed, let go
+// of only by the station's word. And a write that shows nothing, behind one of its thing on its way, is under way on
+// `doing` till its answer.
+
+import "base_codec"
+import "effect"
+import "present"
+
+/// Maple's overview with a Telegram connect (`c1`, users `u1`, `u2`), a Feishu one (`c2`), a Slack app made here
+/// (`A1`), an MCP server (`gh`), and profiles whose run settings its station says.
+fn pit_ov(users : String, apps : String, mcp : String, connects_more : String = "") -> String {
+  "{\"connects\":[{\"id\":\"c1\",\"kind\":\"telegram\",\"name\":\"Tg\",\"enabled\":true,\"telegram\":{\"username\":\"bot\",\"users\":[" + users + "]}}," +
+  "{\"id\":\"c2\",\"kind\":\"feishu\",\"name\":\"Fs\",\"enabled\":true,\"feishu\":{\"appId\":\"cli\",\"threads\":true,\"directThreads\":false}}" + connects_more + "]," +
+  "\"slackApps\":[" + apps + "],\"mcpServers\":[" + mcp + "]," +
+  "\"profiles\":[" +
+  "{\"id\":\"p1\",\"name\":\"Work\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"},\"enabled\":true,\"backgroundOnMessage\":true,\"claudeArtifacts\":true,\"contextDefault\":400000,\"maxConcurrentSessions\":2,\"newAccountProtection\":true,\"fast\":null}," +
+  "{\"id\":\"p2\",\"name\":\"Codex\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-astra\"],\"access\":{\"kind\":\"subscription\"},\"fast\":true,\"check\":{\"state\":\"ok\"},\"enabled\":true,\"backgroundOnMessage\":true}," +
+  "{\"id\":\"p4\",\"name\":\"Lent\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"},\"enabled\":true,\"backgroundOnMessage\":true,\"claudeArtifacts\":false,\"contextDefault\":0,\"sharedFrom\":\"st2\",\"share\":{\"role\":\"user\"}}]}"
+}
+
+fn pit_users() -> String {
+  "{\"id\":\"u1\",\"name\":\"Ann\"},{\"id\":\"u2\",\"name\":\"Bo\"}"
+}
+
+fn pit_app() -> String {
+  "{\"appId\":\"A1\",\"name\":\"Mine\",\"teamId\":\"T1\",\"installed\":false}"
+}
+
+fn pit_mcp(enabled : Bool, shared : Bool) -> String {
+  let b = fn(x : Bool) -> String { if x { "true" } else { "false" } }
+  "{\"name\":\"gh\",\"transport\":\"stdio\",\"enabled\":" + b(enabled) + ",\"shared\":" + b(shared) + ",\"command\":\"npx\",\"args\":[\"gh-mcp\"],\"env\":{\"TOKEN\":\"ghp_••••\"},\"status\":\"" + (if enabled { "ready" } else { "disabled" }) + "\",\"toolCount\":3,\"tools\":[\"a\",\"b\",\"c\"],\"error\":null}"
+}
+
+fn pit_ov0() -> String {
+  pit_ov(pit_users(), pit_app(), pit_mcp(true, false))
+}
+
+fn pit_core(rt : effect::Runtime, st1 : ChStation) -> ClientCore {
+  let core = ch_core(rt, st1)
+  ch_overview(core, "st1", pit_ov0())
+  core.invalidate_overview_cache(ch_st("st1"))
+  core
+}
+
+fn pit_call(core : ClientCore, id : Int, name : String, params : String) -> Option[base_codec::Json] {
+  let r = ch_call(core, id, name, "{\"station\":\"" + ch_st("st1") + "\"," + params + "}")
+  let _ = core.rt.run_ready()
+  r
+}
+
+fn pit_item(core : ClientCore, list : String, key : String, id : String) -> base_codec::Json {
+  match core.choose_overview(ch_st("st1")) {
+    Some(o) => {
+      for x in present::cj_arr(o, list) {
+        if present::cj_text(x, key) == Some(id) {
+          return x
+        }
+      }
+      base_codec::Json::Null
+    }
+    None => base_codec::Json::Null
+  }
+}
+
+fn pit_users_shown(core : ClientCore) -> String {
+  let mut out = ""
+  for u in present::cj_arr(present::cj_at(pit_item(core, "connects", "id", "c1"), "telegram"), "users") {
+    out = out + (if out.length() > 0 { "," } else { "" }) + present::cj_text(u, "id").unwrap_or("?")
+  }
+  out
+}
+
+fn pit_read(core : ClientCore, st1 : ChStation, ov : String) -> Unit {
+  st1.answer("GET", "/overview", 200, ov)
+  let _ = core.rt.run_ready()
+}
+
+fn pit_err(core : ClientCore, id : Int) -> Bool {
+  match sp_answers(core).get(id) {
+    Some(a) => present::cj_get(a, "error").is_some()
+    None => false
+  }
+}
+
+test "puts queued: a write that shows nothing behind one of its profile on its way is under way on doing till its answer" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pit_core(rt, st1)
+  let _ = pit_call(core, 1, "profile.put", "\"id\":\"p1\",\"input\":{\"name\":\"Work2\"}")
+  ch_must(core.doing.count() == 0, "the rename shown at once, not on doing")
+  // (its environment: nothing shown of it, behind the rename)
+  ch_must(pit_call(core, 2, "profile.put", "\"id\":\"p1\",\"input\":{\"env\":{\"A\":\"1\"}}").is_none(), "answered later")
+  ch_must(core.doing.count() == 1, "the one behind under way on doing at once: " + core.doing.count().to_string())
+  ch_must(st1.count("PUT", "/profiles/p1") == 1, "one on its way")
+  st1.answer("PUT", "/profiles/p1", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(st1.count("PUT", "/profiles/p1") == 2, "sent after the first")
+  ch_must(core.doing.count() == 1, "still under way")
+  st1.answer("PUT", "/profiles/p1", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(core.doing.count() == 0, "its answer ends its row")
+  // (refused: one failed row, said by its answer alone)
+  let _ = pit_call(core, 3, "profile.put", "\"id\":\"p1\",\"input\":{\"name\":\"Work3\"}")
+  let _ = pit_call(core, 4, "profile.put", "\"id\":\"p1\",\"input\":{\"env\":{\"A\":\"2\"}}")
+  st1.answer("PUT", "/profiles/p1", 200, "{}")
+  let _ = rt.run_ready()
+  st1.answer("PUT", "/profiles/p1", 400, "{\"error\":\"bad env\"}")
+  let _ = rt.run_ready()
+  ch_must(pit_err(core, 4), "the caller told")
+  ch_must(core.doing.count() == 1, "one row said failed, never two: " + core.doing.count().to_string())
+}
+
+test "puts connect.delete: gone at once from its station's connects, one write, refused shown again, let go of by its overview" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pit_core(rt, st1)
+  let _ = pit_call(core, 1, "connect.delete", "\"id\":\"c1\"")
+  ch_must(pit_item(core, "connects", "id", "c1") is base_codec::Json::Null, "gone at once")
+  ch_must(present::cj_is_obj(pit_item(core, "connects", "id", "c2")), "the other as it was")
+  ch_must(core.put_item_shown(ch_st("st1"), "connects", base_codec::json_obj([("id", base_codec::json_str("c1"))])) is base_codec::Json::Null, "none of it wherever its row is read")
+  ch_must(st1.count("DELETE", "/connects/c1") == 1 && core.doing.count() == 0, "one write, nothing on doing")
+  st1.answer("DELETE", "/connects/c1", 403, "{\"error\":\"no\"}")
+  let _ = rt.run_ready()
+  ch_must(present::cj_is_obj(pit_item(core, "connects", "id", "c1")) && !core.puts_shown(), "refused: shown again")
+  ch_must(core.doing.count() == 1 && pit_err(core, 1), "said failed, the caller told")
+  let _ = pit_call(core, 2, "connect.delete", "\"id\":\"c1\"")
+  st1.answer("DELETE", "/connects/c1", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(pit_item(core, "connects", "id", "c1") is base_codec::Json::Null && core.puts_shown(), "answered: held till its station says it")
+  pit_read(core, st1, pit_ov0().replace("{\"id\":\"c1\",\"kind\":\"telegram\",\"name\":\"Tg\",\"enabled\":true,\"telegram\":{\"username\":\"bot\",\"users\":[" + pit_users() + "]}},", ""))
+  ch_must(pit_item(core, "connects", "id", "c1") is base_codec::Json::Null && !core.puts_shown(), "said: let go of")
+  // (one not shown is its station's to refuse)
+  let _ = pit_call(core, 3, "connect.delete", "\"id\":\"c9\"")
+  ch_must(!core.puts_shown() && core.doing.count() == 2, "not shown: under way on doing as any write, beside the one failed")
+}
+
+test "puts slack.dropApp: a Slack app made here gone at once by its appId, let go of by its overview" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pit_core(rt, st1)
+  ch_must(present::cj_is_obj(pit_item(core, "slackApps", "appId", "A1")), "there before")
+  let _ = pit_call(core, 1, "slack.dropApp", "\"appId\":\"A1\"")
+  ch_must(pit_item(core, "slackApps", "appId", "A1") is base_codec::Json::Null, "gone at once")
+  ch_must(st1.count("DELETE", "/slack/apps/A1") == 1 && core.doing.count() == 0, "one write, nothing on doing")
+  st1.answer("DELETE", "/slack/apps/A1", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(core.puts_shown(), "held till the read after")
+  pit_read(core, st1, pit_ov(pit_users(), "", pit_mcp(true, false)))
+  ch_must(!core.puts_shown() && pit_item(core, "slackApps", "appId", "A1") is base_codec::Json::Null, "said: let go of")
+}
+
+test "puts telegram.unbind: each user taken off at once, two at once both; the second refused shown again" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pit_core(rt, st1)
+  ch_must(pit_users_shown(core) == "u1,u2", "both before")
+  let _ = pit_call(core, 1, "telegram.unbind", "\"id\":\"c1\",\"user\":\"u1\"")
+  ch_must(pit_users_shown(core) == "u2", "the first gone at once: " + pit_users_shown(core))
+  let _ = pit_call(core, 2, "telegram.unbind", "\"id\":\"c1\",\"user\":\"u2\"")
+  ch_must(pit_users_shown(core) == "", "both gone at once: " + pit_users_shown(core))
+  ch_must(st1.count("DELETE", "/telegram/connects/c1/users/u1") == 1 && st1.count("DELETE", "/telegram/connects/c1/users/u2") == 0, "one on its way at a time")
+  ch_must(core.doing.count() == 0, "nothing on doing")
+  st1.answer("DELETE", "/telegram/connects/c1/users/u1", 200, "{}")
+  let _ = rt.run_ready()
+  pit_read(core, st1, pit_ov("{\"id\":\"u2\",\"name\":\"Bo\"}", pit_app(), pit_mcp(true, false)))
+  ch_must(pit_users_shown(core) == "", "the first said, the second on its way: " + pit_users_shown(core))
+  st1.answer("DELETE", "/telegram/connects/c1/users/u2", 404, "{\"error\":\"unknown Telegram user u2\"}")
+  let _ = rt.run_ready()
+  ch_must(pit_users_shown(core) == "u2" && !core.puts_shown(), "refused: shown again: " + pit_users_shown(core))
+  ch_must(core.doing.count() == 1 && pit_err(core, 2), "said failed")
+  // (one not among its users is its station's to say)
+  let _ = pit_call(core, 3, "telegram.unbind", "\"id\":\"c1\",\"user\":\"u9\"")
+  ch_must(!core.puts_shown(), "not shown")
+}
+
+test "puts mcpServers.save: one server turned off, shared, removed shown at once; one whose command changes is its station's" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pit_core(rt, st1)
+  let gh = fn() -> base_codec::Json { pit_item(core, "mcpServers", "name", "gh") }
+  let entry = fn(extra : String) -> String { "\"servers\":{\"gh\":{\"command\":\"npx\",\"args\":[\"gh-mcp\"],\"env\":{\"TOKEN\":\"ghp_••••\"}" + extra + "}}" }
+  let _ = pit_call(core, 1, "mcpServers.save", entry(",\"enabled\":false"))
+  ch_must(present::cj_false(gh(), "enabled") && present::cj_text(gh(), "status") == Some("disabled"), "off at once: " + base_codec::json_stringify(gh()))
+  ch_must(st1.count("PUT", "/mcp-servers") == 1 && core.doing.count() == 0, "one write, nothing on doing")
+  let _ = pit_call(core, 2, "mcpServers.save", entry(",\"enabled\":false,\"shared\":true"))
+  ch_must(present::cj_true(gh(), "shared") && present::cj_false(gh(), "enabled"), "shared at once, still off")
+  st1.answer("PUT", "/mcp-servers", 200, "{\"servers\":[]}")
+  let _ = rt.run_ready()
+  st1.answer("PUT", "/mcp-servers", 200, "{\"servers\":[]}")
+  let _ = rt.run_ready()
+  // (every read begun after the answers, till the last, says it)
+  for _ in 0..<3 {
+    if st1.count("GET", "/overview") > 0 {
+      let mut open = false
+      for i in 0..<st1.asked.length() {
+        let (m, p, _, _) = st1.asked[i]
+        if !st1.answered[i] && m == "GET" && p == "/overview" { open = true }
+      }
+      if open { pit_read(core, st1, pit_ov(pit_users(), pit_app(), pit_mcp(false, true))) }
+    }
+  }
+  ch_must(!core.puts_shown() && present::cj_true(gh(), "shared") && present::cj_false(gh(), "enabled"), "said: let go of")
+  // (its command changed, or another server: as any write, under way on doing)
+  let _ = pit_call(core, 3, "mcpServers.save", "\"servers\":{\"gh\":{\"command\":\"node\",\"enabled\":false,\"shared\":true}}")
+  ch_must(!core.puts_shown() && core.doing.count() == 1, "a new command not shown")
+  st1.answer("PUT", "/mcp-servers", 200, "{\"servers\":[]}")
+  let _ = rt.run_ready()
+  let _ = pit_call(core, 4, "mcpServers.save", "\"servers\":{\"gh\":{\"command\":\"npx\",\"args\":[\"gh-mcp\"],\"enabled\":false,\"shared\":true}}")
+  ch_must(!core.puts_shown(), "its env left out (taken off by its station) not shown")
+  st1.answer("PUT", "/mcp-servers", 200, "{\"servers\":[]}")
+  let _ = rt.run_ready()
+  let _ = pit_call(core, 5, "mcpServers.save", "\"servers\":{\"gh\":null}")
+  ch_must(gh() is base_codec::Json::Null, "removed at once")
+  st1.answer("PUT", "/mcp-servers", 409, "{\"error\":\"busy\"}")
+  let _ = rt.run_ready()
+  ch_must(present::cj_is_obj(gh()) && !core.puts_shown(), "refused: shown again")
+}
+
+/// Maple's agents' memory held: a team skill `review`, a built-in `docs`, a borrowed `lent`.
+fn pit_memory(core : ClientCore, st1 : ChStation) -> Unit {
+  core.read_memory_doc(ch_st("st1"))
+  let _ = core.rt.run_ready()
+  st1.answer("GET", "/memory", 200, pit_skills(true))
+  let _ = core.rt.run_ready()
+}
+
+fn pit_skills(review : Bool) -> String {
+  "{\"skills\":[" + (if review { "{\"name\":\"review\",\"builtin\":false,\"share\":{\"id\":\"s1\",\"role\":\"host\",\"host\":\"st1\",\"allow\":[\"st2\"]}}," } else { "" }) +
+  "{\"name\":\"docs\",\"builtin\":true},{\"name\":\"lent\",\"share\":{\"id\":\"s2\",\"role\":\"user\",\"host\":\"st2\"}}]}"
+}
+
+fn pit_skill(core : ClientCore, name : String) -> base_codec::Json {
+  core.put_thing_shown(ch_st("st1"), PutAt::Skill(name))
+}
+
+test "puts memory.delete: a team skill deleted whole gone from the agents' memory at once, known by the read after its answer" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pit_core(rt, st1)
+  pit_memory(core, st1)
+  let _ = pit_call(core, 1, "memory.delete", "\"path\":\"skills/review\"")
+  ch_must(pit_skill(core, "review") is base_codec::Json::Null && present::cj_is_obj(pit_skill(core, "docs")), "gone at once, the others as they were")
+  ch_must(st1.count("DELETE", "/memory?path=skills%2Freview") == 1 && core.doing.count() == 0, "one write, nothing on doing")
+  st1.answer("DELETE", "/memory?path=skills%2Freview", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", "/memory") == 2, "the memory read once again after its answer")
+  ch_must(pit_skill(core, "review") is base_codec::Json::Null && core.puts_shown(), "held till that read")
+  st1.answer("GET", "/memory", 200, pit_skills(false))
+  let _ = rt.run_ready()
+  ch_must(pit_skill(core, "review") is base_codec::Json::Null && !core.puts_shown(), "said: let go of")
+}
+
+test "puts memory.delete refused, or behind its sharing on its way: shown again, one write of the skill at a time" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pit_core(rt, st1)
+  pit_memory(core, st1)
+  let _ = pit_call(core, 1, "skill.share", "\"name\":\"review\",\"on\":false")
+  let _ = pit_call(core, 2, "memory.delete", "\"path\":\"skills/review\"")
+  ch_must(pit_skill(core, "review") is base_codec::Json::Null, "gone at once")
+  ch_must(st1.count("DELETE", "/memory?path=skills%2Freview") == 0, "behind its sharing on its way")
+  st1.answer("POST", "/skills/review/share", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(st1.count("DELETE", "/memory?path=skills%2Freview") == 1, "sent after it")
+  st1.answer("DELETE", "/memory?path=skills%2Freview", 409, "{\"error\":\"still shared\"}")
+  let _ = rt.run_ready()
+  ch_must(present::cj_is_obj(pit_skill(core, "review")), "refused: shown again, as its sharing asked")
+  ch_must(core.doing.count() == 1 && pit_err(core, 2), "said failed")
+  // (a built-in, a borrowed one, a copy beside one, or one given its version: as any write)
+  let _ = pit_call(core, 3, "memory.delete", "\"path\":\"skills/docs\"")
+  let _ = pit_call(core, 4, "memory.delete", "\"path\":\"skills/lent\"")
+  let _ = pit_call(core, 5, "memory.delete", "\"path\":\"skills/review/SKILL.conflict-st2.md\"")
+  let _ = pit_call(core, 6, "memory.delete", "\"path\":\"skills/review\",\"baseHash\":\"h1\"")
+  ch_must(present::cj_is_obj(pit_skill(core, "docs")) && present::cj_is_obj(pit_skill(core, "lent")) && present::cj_is_obj(pit_skill(core, "review")), "none shown gone")
+}
+
+fn pit_profile(core : ClientCore, id : String) -> base_codec::Json {
+  pit_item(core, "profiles", "id", id)
+}
+
+test "puts profile.put of its run settings: each shown at once as its station says it, many at once together" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pit_core(rt, st1)
+  let _ = pit_call(core, 1, "profile.put", "\"id\":\"p1\",\"input\":{\"maxConcurrentSessions\":null,\"newAccountProtection\":false}")
+  let p1 = pit_profile(core, "p1")
+  ch_must(present::cj_get(p1, "maxConcurrentSessions").is_none() && present::cj_get(p1, "newAccountProtection").is_none(), "its protection off at once: " + base_codec::json_stringify(p1))
+  ch_must(core.doing.count() == 0, "nothing on doing")
+  let _ = pit_call(core, 2, "profile.put", "\"id\":\"p1\",\"input\":{\"contextDefault\":null,\"backgroundOnMessage\":false,\"claudeArtifacts\":false}")
+  let p1 = pit_profile(core, "p1")
+  ch_must(present::cj_text(p1, "contextDefault").is_none() && base_codec::json_stringify(present::cj_at(p1, "contextDefault")) == "0", "its context as its station says none: " + base_codec::json_stringify(p1))
+  ch_must(present::cj_false(p1, "backgroundOnMessage") && present::cj_false(p1, "claudeArtifacts"), "both off at once")
+  let _ = pit_call(core, 3, "profile.put", "\"id\":\"p2\",\"input\":{\"fast\":false}")
+  ch_must(present::cj_false(pit_profile(core, "p2"), "fast"), "not fast at once")
+  st1.answer("PUT", "/profiles/p1", 200, "{}")
+  let _ = rt.run_ready()
+  st1.answer("PUT", "/profiles/p1", 200, "{}")
+  let _ = rt.run_ready()
+  st1.answer("PUT", "/profiles/p2", 200, "{}")
+  let _ = rt.run_ready()
+  let said = pit_ov0().replace(",\"contextDefault\":400000,\"maxConcurrentSessions\":2,\"newAccountProtection\":true", ",\"contextDefault\":0").replace("\"backgroundOnMessage\":true,\"claudeArtifacts\":true", "\"backgroundOnMessage\":false,\"claudeArtifacts\":false").replace("\"fast\":true", "\"fast\":false")
+  for _ in 0..<4 {
+    let mut open = false
+    for i in 0..<st1.asked.length() {
+      let (m, p, _, _) = st1.asked[i]
+      if !st1.answered[i] && m == "GET" && p == "/overview" { open = true }
+    }
+    if open { pit_read(core, st1, said) }
+  }
+  ch_must(!core.puts_shown(), "said: let go of")
+}
+
+test "puts profile.put of run settings its station would say otherwise: as any write" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pit_core(rt, st1)
+  // (fast where its station offers none; a borrowed copy's artifacts; a count beside protection, which it takes off;
+  // a mix with its environment; a context of no whole number)
+  let _ = pit_call(core, 1, "profile.put", "\"id\":\"p1\",\"input\":{\"fast\":true}")
+  let _ = pit_call(core, 2, "profile.put", "\"id\":\"p4\",\"input\":{\"claudeArtifacts\":true}")
+  let _ = pit_call(core, 3, "profile.put", "\"id\":\"p1\",\"input\":{\"maxConcurrentSessions\":3,\"newAccountProtection\":true}")
+  let _ = pit_call(core, 4, "profile.put", "\"id\":\"p2\",\"input\":{\"backgroundOnMessage\":false,\"env\":{\"A\":\"1\"}}")
+  let _ = pit_call(core, 5, "profile.put", "\"id\":\"p1\",\"input\":{\"contextDefault\":1.5}")
+  ch_must(!core.puts_shown(), "none shown")
+  // (a borrowed copy's own context and count: shown, as its station keeps them for it)
+  let _ = pit_call(core, 6, "profile.put", "\"id\":\"p4\",\"input\":{\"contextDefault\":200000,\"maxConcurrentSessions\":1}")
+  let p4 = pit_profile(core, "p4")
+  ch_must(base_codec::json_stringify(present::cj_at(p4, "contextDefault")) == "200000" && base_codec::json_stringify(present::cj_at(p4, "maxConcurrentSessions")) == "1", "shown: " + base_codec::json_stringify(p4))
+  ch_must(present::cj_get(p4, "newAccountProtection").is_none(), "a copy's protection is not its own to take off")
+}
+
+test "puts profile.put of a count alone takes its new-account protection off, as its station does" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pit_core(rt, st1)
+  let _ = pit_call(core, 1, "profile.put", "\"id\":\"p1\",\"input\":{\"maxConcurrentSessions\":4}")
+  let p1 = pit_profile(core, "p1")
+  ch_must(base_codec::json_stringify(present::cj_at(p1, "maxConcurrentSessions")) == "4" && present::cj_get(p1, "newAccountProtection").is_none(), "shown: " + base_codec::json_stringify(p1))
+}
+
+test "puts connect.put of its conversations' showing and a Feishu connect's direct threads: shown at once" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pit_core(rt, st1)
+  let _ = pit_call(core, 1, "connect.put", "\"id\":\"c1\",\"input\":{\"defaultVisibility\":\"hide\"}")
+  ch_must(present::cj_text(pit_item(core, "connects", "id", "c1"), "defaultVisibility") == Some("hide"), "hidden at once")
+  let _ = pit_call(core, 2, "connect.put", "\"id\":\"c1\",\"input\":{\"defaultVisibility\":\"show\"}")
+  ch_must(present::cj_get(pit_item(core, "connects", "id", "c1"), "defaultVisibility").is_none(), "shown: none, as its station says it")
+  let _ = pit_call(core, 3, "connect.put", "\"id\":\"c2\",\"input\":{\"feishu\":{\"directThreads\":true}}")
+  let fs = present::cj_at(pit_item(core, "connects", "id", "c2"), "feishu")
+  ch_must(present::cj_true(fs, "directThreads") && present::cj_text(fs, "appId") == Some("cli"), "its direct threads on at once, the rest as it was: " + base_codec::json_stringify(fs))
+  ch_must(core.doing.count() == 0, "nothing on doing")
+  // (anything else of its Feishu part is the station's)
+  let _ = pit_call(core, 4, "connect.put", "\"id\":\"c2\",\"input\":{\"feishu\":{\"directThreads\":false,\"appSecret\":\"x\"}}")
+  ch_must(core.doing.count() == 1, "a secret beside it goes as any write")
+}
+
+test "puts many at once: eight profiles deleted all gone in the turn asked, six on their way, the rest each as one is answered" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let ps : Array[base_codec::Json] = []
+  for i in 0..<8 {
+    ps.push(pdl_profile("q" + i.to_string(), "Q" + i.to_string(), "q" + i.to_string() + "@example.com"))
+  }
+  ch_overview(core, "st1", pdl_station(ps))
+  core.invalidate_overview_cache(ch_st("st1"))
+  for i in 0..<8 {
+    let _ = pit_call(core, i + 1, "profile.delete", "\"id\":\"q" + i.to_string() + "\"")
+  }
+  for i in 0..<8 {
+    ch_must(pit_profile(core, "q" + i.to_string()) is base_codec::Json::Null, "q" + i.to_string() + " gone at once")
+  }
+  let sent = fn() -> Int {
+    let mut n = 0
+    for i in 0..<8 {
+      n += st1.count("DELETE", "/profiles/q" + i.to_string())
+    }
+    n
+  }
+  ch_must(sent() == PUT_STATION_INFLIGHT_MOST, "as many on their way as the station takes at once: " + sent().to_string())
+  ch_must(core.doing.count() == 0, "nothing on doing")
+  st1.answer("DELETE", "/profiles/q0", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(sent() == PUT_STATION_INFLIGHT_MOST + 1 && st1.count("DELETE", "/profiles/q6") == 1, "the next sent as one is answered")
+  st1.answer("DELETE", "/profiles/q1", 403, "{\"error\":\"no\"}")
+  let _ = rt.run_ready()
+  ch_must(sent() == 8, "the last sent as another is refused")
+  ch_must(present::cj_is_obj(pit_profile(core, "q1")) && pit_profile(core, "q7") is base_codec::Json::Null, "the refused one shown again, the rest gone")
+}
+
+test "puts parked: a write of a profile waiting for its station's place, then another of it showing nothing, goes after it" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let ps : Array[base_codec::Json] = []
+  for i in 0..<7 {
+    ps.push(pdl_profile("q" + i.to_string(), "Q" + i.to_string(), "q" + i.to_string() + "@example.com"))
+  }
+  ch_overview(core, "st1", pdl_station(ps))
+  core.invalidate_overview_cache(ch_st("st1"))
+  for i in 0..<7 {
+    let _ = pit_call(core, i + 1, "profile.delete", "\"id\":\"q" + i.to_string() + "\"")
+  }
+  ch_must(st1.count("DELETE", "/profiles/q6") == 0, "the seventh waits for a place")
+  let _ = pit_call(core, 8, "profile.put", "\"id\":\"q6\",\"input\":{\"env\":{\"A\":\"1\"}}")
+  ch_must(st1.count("PUT", "/profiles/q6") == 0, "never ahead of the delete waiting")
+  ch_must(core.doing.count() == 1, "under way on doing: " + core.doing.count().to_string())
+  st1.answer("DELETE", "/profiles/q0", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(st1.count("DELETE", "/profiles/q6") == 1 && st1.count("PUT", "/profiles/q6") == 0, "the delete first")
+  st1.answer("DELETE", "/profiles/q6", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(st1.count("PUT", "/profiles/q6") == 1, "then the write behind it")
+}
+
+test "puts mcpServers.save of one turned on: its station saying it ready, or failed, lets the connecting shown go" {
+  for said in ["ready", "failed"] {
+    let rt = effect::Runtime::new()
+    let st1 = ChStation::new()
+    let core = ch_core(rt, st1)
+    ch_overview(core, "st1", pit_ov(pit_users(), pit_app(), pit_mcp(false, false)))
+    core.invalidate_overview_cache(ch_st("st1"))
+    let gh = fn() -> base_codec::Json { pit_item(core, "mcpServers", "name", "gh") }
+    let _ = pit_call(core, 1, "mcpServers.save", "\"servers\":{\"gh\":{\"command\":\"npx\",\"args\":[\"gh-mcp\"],\"env\":{\"TOKEN\":\"ghp_••••\"}}}")
+    ch_must(present::cj_true(gh(), "enabled") && present::cj_text(gh(), "status") == Some("connecting"), "on and connecting at once: " + base_codec::json_stringify(gh()))
+    st1.answer("PUT", "/mcp-servers", 200, "{\"servers\":[]}")
+    let _ = rt.run_ready()
+    pit_read(core, st1, pit_ov(pit_users(), pit_app(), pit_mcp(true, false).replace("\"status\":\"ready\"", "\"status\":\"" + said + "\"")))
+    ch_must(!core.puts_shown() && present::cj_text(gh(), "status") == Some(said), "its station's word shown: " + base_codec::json_stringify(gh()))
+  }
+}
+
+/// A profile shared from Maple with Elm and Oak (`st2`, `st3`) and a station of another workspace (`zz`).
+fn pit_shared(id : String) -> base_codec::Json {
+  let p = pdl_profile(id, "S" + id, id + "@example.com")
+  present::cj_with(p, "share", base_codec::json_obj([
+    ("id", base_codec::json_str("sh-" + id)), ("role", base_codec::json_str("host")), ("host", base_codec::json_str("st1")),
+    ("allow", base_codec::json_arr([base_codec::json_str("st1"), base_codec::json_str("st2"), base_codec::json_str("st3"), base_codec::json_str("zz")])),
+  ]))
+}
+
+fn pit_allow(core : ClientCore, id : String) -> String {
+  let out : Array[String] = []
+  for x in present::cj_arr(present::cj_at(pit_profile(core, id), "share"), "allow") {
+    out.push(present::cj_text_of(x).unwrap_or("?"))
+  }
+  let mut s = ""
+  for x in out {
+    s = s + (if s.length() > 0 { "," } else { "" }) + x
+  }
+  s
+}
+
+test "puts profile.share chosen among stations, as a batch asks it: every account's stations shown at once, six on their way" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let ps : Array[base_codec::Json] = []
+  for i in 0..<8 {
+    ps.push(pit_shared("s" + i.to_string()))
+  }
+  ch_overview(core, "st1", pdl_station(ps))
+  core.invalidate_overview_cache(ch_st("st1"))
+  // (Elm taken off, as `pb_share_delta` asks it: among it alone, the host's own beside)
+  for i in 0..<8 {
+    let _ = pit_call(core, i + 1, "profile.share", "\"id\":\"s" + i.to_string() + "\",\"on\":true,\"among\":[\"st2\"],\"allow\":[\"st1\"]")
+  }
+  for i in 0..<8 {
+    ch_must(pit_allow(core, "s" + i.to_string()) == "st1,st3,zz", "s" + i.to_string() + " shown at once, the rest kept: " + pit_allow(core, "s" + i.to_string()))
+  }
+  let mut sent = 0
+  for i in 0..<8 {
+    sent += st1.count("POST", "/profiles/s" + i.to_string() + "/share")
+  }
+  ch_must(sent == PUT_STATION_INFLIGHT_MOST && core.doing.count() == 0, "six on their way, nothing on doing: " + sent.to_string())
+  // (Elm added back: among it, asked)
+  let _ = pit_call(core, 9, "profile.share", "\"id\":\"s0\",\"on\":true,\"among\":[\"st2\"],\"allow\":[\"st1\",\"st2\"]")
+  ch_must(pit_allow(core, "s0").contains("st2"), "added back at once: " + pit_allow(core, "s0"))
+}
+
+test "puts profile.share following the whitelist, or every station chosen among: the station's to say" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  ch_overview(core, "st1", pdl_station([pit_shared("s0")]))
+  core.invalidate_overview_cache(ch_st("st1"))
+  let _ = pit_call(core, 1, "profile.share", "\"id\":\"s0\",\"on\":true,\"allowAuto\":true")
+  let _ = pit_call(core, 2, "profile.share", "\"id\":\"s0\",\"on\":true,\"among\":[\"st2\"],\"allow\":null")
+  ch_must(!core.puts_shown(), "none shown")
+}
+
+test "puts profile.share by its stations' labels, or of one shared by them: the station's to say, its selector sent as asked" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let by_labels = present::cj_with(pit_shared("s1"), "share", present::cj_with(present::cj_at(pit_shared("s1"), "share"), "selector", base_codec::json_obj([("matchLabels", base_codec::json_obj([("gpu", base_codec::json_str("a100"))]))])))
+  ch_overview(core, "st1", pdl_station([pit_shared("s0"), by_labels]))
+  core.invalidate_overview_cache(ch_st("st1"))
+  // (a selector asked: sent whole, no list beside it; its conditions kept as they came)
+  let sel = "{\"matchLabels\":{\"工作区白名单\":\"true\"},\"matchExpressions\":[{\"key\":\"env\",\"operator\":\"NotIn\",\"values\":[\"dev\"]}],\"egressGroup\":\"hk\"}"
+  let _ = pit_call(core, 1, "profile.share", "\"id\":\"s0\",\"on\":true,\"selector\":" + sel)
+  ch_must(!core.puts_shown(), "by labels: none shown")
+  let body = st1.body_of("POST", "/profiles/s0/share")
+  ch_must(body.contains("\"selector\":" + sel) && body.contains("\"allow\":null") && !body.contains("allowAuto"), "selector sent: " + body)
+  // (one shared by labels picked by hand again: the selector let go of (null) and the list both sent, shown by its station)
+  let _ = pit_call(core, 2, "profile.share", "\"id\":\"s1\",\"on\":true,\"allow\":[\"st1\",\"st2\"],\"selector\":null")
+  ch_must(!core.puts_shown(), "of one by labels: none shown")
+  let body1 = st1.body_of("POST", "/profiles/s1/share")
+  ch_must(body1.contains("\"selector\":null") && body1.contains("\"allow\":[\"st1\",\"st2\"]"), "selector let go of: " + body1)
+}
+
+test "puts memory.delete answered, the read after it refused: the skill kept gone, let go of by a read that says it" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pit_core(rt, st1)
+  pit_memory(core, st1)
+  let _ = pit_call(core, 1, "memory.delete", "\"path\":\"skills/review\"")
+  st1.answer("DELETE", "/memory?path=skills%2Freview", 200, "{}")
+  let _ = rt.run_ready()
+  st1.answer("GET", "/memory", 503, "{\"error\":\"busy\"}")
+  let _ = rt.run_ready()
+  ch_must(pit_skill(core, "review") is base_codec::Json::Null && core.puts_shown(), "a refused read never brings it back")
+  core.read_memory_doc(ch_st("st1"))
+  let _ = rt.run_ready()
+  st1.answer("GET", "/memory", 200, pit_skills(false))
+  let _ = rt.run_ready()
+  ch_must(pit_skill(core, "review") is base_codec::Json::Null && !core.puts_shown(), "said: let go of")
+}
+
+test "puts mcpServers.save on then off, the first's read answered after the second: never shown on between" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  ch_overview(core, "st1", pit_ov(pit_users(), pit_app(), pit_mcp(false, false)))
+  core.invalidate_overview_cache(ch_st("st1"))
+  let gh = fn() -> base_codec::Json { pit_item(core, "mcpServers", "name", "gh") }
+  let entry = fn(extra : String) -> String { "\"servers\":{\"gh\":{\"command\":\"npx\",\"args\":[\"gh-mcp\"],\"env\":{\"TOKEN\":\"ghp_••••\"}" + extra + "}}" }
+  let _ = pit_call(core, 1, "mcpServers.save", entry(""))
+  let _ = pit_call(core, 2, "mcpServers.save", entry(",\"enabled\":false"))
+  st1.answer("PUT", "/mcp-servers", 200, "{\"servers\":[]}")
+  let _ = rt.run_ready()
+  st1.answer("PUT", "/mcp-servers", 200, "{\"servers\":[]}")
+  let _ = rt.run_ready()
+  ch_must(core.puts_shown() && present::cj_false(gh(), "enabled"), "off held, though what is held says off from before")
+  // (the first read, begun after the first answer, says it on)
+  pit_read(core, st1, pit_ov(pit_users(), pit_app(), pit_mcp(true, false)))
+  ch_must(present::cj_false(gh(), "enabled") && present::cj_text(gh(), "status") == Some("disabled"), "never on between: " + base_codec::json_stringify(gh()))
+  // (each read after, saying it off)
+  for _ in 0..<3 {
+    let mut open = false
+    for i in 0..<st1.asked.length() {
+      let (m, p, _, _) = st1.asked[i]
+      if !st1.answered[i] && m == "GET" && p == "/overview" { open = true }
+    }
+    if open { pit_read(core, st1, pit_ov(pit_users(), pit_app(), pit_mcp(false, false))) }
+  }
+  ch_must(!core.puts_shown() && present::cj_false(gh(), "enabled"), "said: let go of")
+}
+
+test "puts the station's own kinds alone: a context out of its range, an MCP entry of another kind, as any write" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pit_core(rt, st1)
+  let _ = pit_call(core, 1, "profile.put", "\"id\":\"p1\",\"input\":{\"contextDefault\":99999}")
+  let _ = pit_call(core, 2, "profile.put", "\"id\":\"p1\",\"input\":{\"contextDefault\":2147483648}")
+  let _ = pit_call(core, 3, "mcpServers.save", "\"servers\":{\"gh\":{\"command\":\"npx\",\"args\":[\"gh-mcp\"],\"env\":{\"TOKEN\":\"ghp_••••\"},\"enabled\":\"false\"}}")
+  let _ = pit_call(core, 4, "mcpServers.save", "\"servers\":{\"gh\":{\"command\":\"npx\",\"args\":[\"gh-mcp\"],\"env\":[]}}")
+  ch_must(!core.puts_shown(), "none shown")
+  let _ = pit_call(core, 5, "profile.put", "\"id\":\"p1\",\"input\":{\"contextDefault\":100000}")
+  ch_must(core.puts_shown(), "its least shown")
+  let _ = pit_call(core, 6, "profile.put", "\"id\":\"p1\",\"input\":{\"contextDefault\":10000001}")
+  ch_must(base_codec::json_stringify(present::cj_at(pit_profile(core, "p1"), "contextDefault")) == "10000001", "a limit above ten million shown immediately")
+}
+
+/// Eight accounts of Maple, each as `make` says, shared as `params` asks: six on their way, all on doing, the rest as
+/// two are answered.
+fn pit_share_batch(make : (String) -> base_codec::Json, params : String, what : String) -> Unit {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let ps : Array[base_codec::Json] = []
+  for i in 0..<8 {
+    ps.push(make("s" + i.to_string()))
+  }
+  ch_overview(core, "st1", pdl_station(ps))
+  core.invalidate_overview_cache(ch_st("st1"))
+  for i in 0..<8 {
+    let _ = pit_call(core, i + 1, "profile.share", "\"id\":\"s" + i.to_string() + "\"," + params)
+  }
+  let sent = fn() -> Int {
+    let mut n = 0
+    for i in 0..<8 {
+      n += st1.count("POST", "/profiles/s" + i.to_string() + "/share")
+    }
+    n
+  }
+  ch_must(!core.puts_shown(), what + ": nothing shown it cannot say")
+  ch_must(sent() == PUT_STATION_INFLIGHT_MOST, what + ": six on their way: " + sent().to_string())
+  ch_must(core.doing.count() == 8, what + ": each under way on doing: " + core.doing.count().to_string())
+  st1.answer("POST", "/profiles/s0/share", 200, "{}")
+  let _ = rt.run_ready()
+  st1.answer("POST", "/profiles/s1/share", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(sent() == 8 && core.doing.count() == 6, what + ": the rest sent as two are answered")
+}
+
+test "puts profile.share its station alone can say (a first share, one of every station, one following the whitelist): six of a station at once, each on doing" {
+  pit_share_batch(fn(id) { pdl_profile(id, "S" + id, id + "@example.com") }, "\"on\":true,\"allow\":[\"st1\",\"st2\"]", "a first share")
+  pit_share_batch(fn(id) { present::cj_with(pit_shared(id), "share", present::cj_without(present::cj_at(pit_shared(id), "share"), "allow")) }, "\"on\":true,\"among\":[\"st2\",\"st3\"],\"allow\":[\"st1\",\"st2\"]", "every station")
+  pit_share_batch(fn(id) { present::cj_with(pit_shared(id), "share", present::cj_with(present::cj_at(pit_shared(id), "share"), "allowAuto", base_codec::json_bool(true))) }, "\"on\":true,\"among\":[\"st2\"],\"allow\":[\"st1\"]", "following the whitelist")
+}
+
+test "puts on then off, its confirming reads failed for good: let go of, what the stream says after shown" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  ch_overview(core, "st1", pit_ov(pit_users(), pit_app(), pit_mcp(false, false)))
+  core.invalidate_overview_cache(ch_st("st1"))
+  let gh = fn() -> base_codec::Json { pit_item(core, "mcpServers", "name", "gh") }
+  let entry = fn(extra : String) -> String { "\"servers\":{\"gh\":{\"command\":\"npx\",\"args\":[\"gh-mcp\"],\"env\":{\"TOKEN\":\"ghp_••••\"}" + extra + "}}" }
+  let _ = pit_call(core, 1, "mcpServers.save", entry(""))
+  let _ = pit_call(core, 2, "mcpServers.save", entry(",\"enabled\":false"))
+  st1.answer("PUT", "/mcp-servers", 200, "{\"servers\":[]}")
+  let _ = rt.run_ready()
+  st1.answer("PUT", "/mcp-servers", 200, "{\"servers\":[]}")
+  let _ = rt.run_ready()
+  ch_must(core.puts_begun_needs_confirmation(ch_st("st1"), 1000000), "its read after asked of the stream, never given up with an older one")
+  // (the reads failed for good: let go of, never hiding what the station says after)
+  core.puts_overview_failed(ch_st("st1"), 1000000)
+  ch_must(!core.puts_shown(), "let go of")
+  pst_event(core, pit_ov(pit_users(), pit_app(), pit_mcp(true, false)))
+  ch_must(present::cj_true(gh(), "enabled"), "another device's on shown: " + base_codec::json_stringify(gh()))
+}
+
+test "profile context limits follow all runtimes and the signed integer range" {
+  let codex = base_codec::json_obj([("runtimes",base_codec::json_arr([base_codec::json_str("codex")]))])
+  let mixed = base_codec::json_obj([("runtimes",base_codec::json_arr([base_codec::json_str("codex"),base_codec::json_str("claude")]))])
+  ch_must(put_context(codex,base_codec::json_int(32000)) && !put_context(codex,base_codec::json_int(31999)), "Codex minimum")
+  ch_must(put_context(mixed,base_codec::json_int(100000)) && !put_context(mixed,base_codec::json_int(99999)), "Claude minimum")
+  for cur in [codex,mixed] {
+    ch_must(put_context(cur,base_codec::json_int(20000000)) && put_context(cur,base_codec::json_int(2147483647)), "large caps")
+    ch_must(!put_context(cur,base_codec::json_num(2147483648.0)) && !put_context(cur,base_codec::json_num(200000.5)), "whole Int")
+  }
+}

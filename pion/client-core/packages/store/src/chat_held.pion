@@ -10,6 +10,19 @@ pub fn sql_ensure_letters() -> String {
   "CREATE TABLE IF NOT EXISTS letter (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, thread, n)) WITHOUT ROWID"
 }
 
+/// Each row of `q` as its number and JSON text, in order.
+fn held_pairs(db : sql::Sql, q : String, params : Array[sql::SqlParam]) -> sql::SqlResult[Array[(Int, String)]] {
+  rows_typed(db, q, params, fn(r : sql::SqlRow) -> (Int, String) { (r.col_int(0), r.col_text(1)) })
+}
+
+/// Whether `q` reads any row (no row past its first read).
+fn held_any(db : sql::Sql, q : String, params : Array[sql::SqlParam] = []) -> sql::SqlResult[Bool] {
+  match row_typed(db, q, params, fn(_r : sql::SqlRow) -> Bool { true }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(r) => sql::SqlResult::Ok(r.is_some())
+  }
+}
+
 /// Makes the letters' log where it is missing.
 pub fn ensure_letters(db : sql::Sql) -> sql::SqlResult[Unit] {
   db.exec(sql_ensure_letters())
@@ -26,19 +39,10 @@ pub fn log_numbers() -> Array[(String, String)] {
   out
 }
 
-/// Makes the logs' numbers' indexes where they are missing (`ensureLogNumbers`).
-pub fn ensure_log_numbers(db : sql::Sql) -> sql::SqlResult[Unit] {
-  let made = log_numbers()
-  for i in 0..<made.length() {
-    match db.exec(made[i].1) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
-    }
-  }
-  sql::SqlResult::Ok(())
-}
-
 fn log_number_table_empty(db : sql::Sql, name : String) -> Bool {
+  if name == "letter_n" && letter_pending_count(db) > 0 {
+    return false
+  }
   let q = if name == "entry_n" {
     "SELECT 1 FROM entry WHERE station >= '' LIMIT 1"
   } else if name == "letter_n" {
@@ -46,8 +50,8 @@ fn log_number_table_empty(db : sql::Sql, name : String) -> Bool {
   } else {
     "SELECT 1 FROM transcript WHERE station >= '' LIMIT 1"
   }
-  match db.all(q) {
-    sql::SqlResult::Ok(rows) => rows.length() == 0
+  match held_any(db, q) {
+    sql::SqlResult::Ok(any) => !any
     sql::SqlResult::Err(_) => false
   }
 }
@@ -81,8 +85,8 @@ pub fn ensure_log_number_step(db : sql::Sql, from : Int) -> Option[Int] {
   while i < total {
     if i < made.length() {
       let (name, stmt) = made[i]
-      let exists = match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", params=[base_codec::json_str(name)]) {
-        sql::SqlResult::Ok(rows) => rows.length() > 0
+      let exists = match held_any(db, "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", params=[sql::SqlParam::Text(name)]) {
+        sql::SqlResult::Ok(any) => any
         sql::SqlResult::Err(_) => return None
       }
       if !exists {
@@ -92,13 +96,14 @@ pub fn ensure_log_number_step(db : sql::Sql, from : Int) -> Option[Int] {
         }
       }
     } else if i == made.length() {
-      let has_entry = match db.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entry'") {
-        sql::SqlResult::Ok(rows) => rows.length() > 0
+      let has_entry = match held_any(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entry'") {
+        sql::SqlResult::Ok(any) => any
         sql::SqlResult::Err(_) => false
       }
       let needs = if has_entry {
-        match db.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_edit'") {
-          sql::SqlResult::Ok(rows) => rows.length() == 0 || !sql_entry_edit_current(sql::col_text(rows[0], 0))
+        match row_typed(db, "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_edit'", [], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+          sql::SqlResult::Ok(None) => true
+          sql::SqlResult::Ok(Some(stmt)) => !sql_entry_edit_current(stmt)
           sql::SqlResult::Err(_) => false
         }
       } else {
@@ -110,13 +115,14 @@ pub fn ensure_log_number_step(db : sql::Sql, from : Int) -> Option[Int] {
         return Some(i + 1)
       }
     } else if i == made.length() + 1 {
-      let has_entry = match db.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entry'") {
-        sql::SqlResult::Ok(rows) => rows.length() > 0
+      let has_entry = match held_any(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entry'") {
+        sql::SqlResult::Ok(any) => any
         sql::SqlResult::Err(_) => false
       }
       let needs = if has_entry {
-        match db.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'") {
-          sql::SqlResult::Ok(rows) => rows.length() == 0 || !sql_entry_person_current(sql::col_text(rows[0], 0))
+        match row_typed(db, "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'", [], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+          sql::SqlResult::Ok(None) => true
+          sql::SqlResult::Ok(Some(stmt)) => !sql_entry_person_current(stmt)
           sql::SqlResult::Err(_) => false
         }
       } else {
@@ -127,8 +133,8 @@ pub fn ensure_log_number_step(db : sql::Sql, from : Int) -> Option[Int] {
         return Some(i + 1)
       }
     } else if i == made.length() + 2 {
-      let has_said = match db.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'said'") {
-        sql::SqlResult::Ok(rows) => rows.length() > 0
+      let has_said = match held_any(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'said'") {
+        sql::SqlResult::Ok(any) => any
         sql::SqlResult::Err(_) => false
       }
       if has_said && !ss_has_index(db, "said_station_at") {
@@ -136,8 +142,8 @@ pub fn ensure_log_number_step(db : sql::Sql, from : Int) -> Option[Int] {
         return Some(i + 1)
       }
     } else if i == made.length() + 3 {
-      let has_said = match db.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'said'") {
-        sql::SqlResult::Ok(rows) => rows.length() > 0
+      let has_said = match held_any(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'said'") {
+        sql::SqlResult::Ok(any) => any
         sql::SqlResult::Err(_) => false
       }
       if has_said && !ss_has_index(db, "said_at") {
@@ -155,23 +161,165 @@ pub fn ensure_log_number_step(db : sql::Sql, from : Int) -> Option[Int] {
   None
 }
 
-/// A log's items `from..to` held (`logRange`), in order: `table` is `entry` or `letter`.
-pub fn log_range(db : sql::Sql, table : String, station : String, thread : Int, from : Int, to : Int) -> sql::SqlResult[Array[(Int, String)]] {
+let LETTER_PENDING : String = "letter_pending"
+let LETTER_BEFORE_COMMIT : String = "soon_letters"
+pub let LETTER_PENDING_MAX : Int = 2048
+
+fn letter_pending_key(station : String, thread : Int, n : Int) -> String {
+  thread.to_string() + "\u{0}" + n.to_string() + "\u{0}" + station
+}
+
+fn letter_pending_parse(key : String) -> Option[(String, Int, Int)] {
+  let c1 = key.index_of("\u{0}")
+  if c1 < 0 { return None }
+  let rest = key.slice(c1 + 1, key.length())
+  let c2 = rest.index_of("\u{0}")
+  if c2 < 0 { return None }
+  let th = match base_codec::parse_int64_str(key.slice(0, c1)) {
+    Some(v) => v.to_int()
+    None => return None
+  }
+  let n = match base_codec::parse_int64_str(rest.slice(0, c2)) {
+    Some(v) => v.to_int()
+    None => return None
+  }
+  Some((rest.slice(c2 + 1, rest.length()), th, n))
+}
+
+fn letter_sort_pairs(items : Array[(Int, String)]) -> Unit {
+  let mut gap = items.length() / 2
+  while gap > 0 {
+    for i in gap..<items.length() {
+      let cur = items[i]
+      let mut j = i
+      while j >= gap && items[j - gap].0 > cur.0 {
+        items[j] = items[j - gap]
+        j -= gap
+      }
+      items[j] = cur
+    }
+    gap = gap / 2
+  }
+}
+
+fn letter_sort_groups(groups : Array[(String, Int, Array[(Int, String)])]) -> Unit {
+  for i in 1..<groups.length() {
+    let cur = groups[i]
+    let mut j = i - 1
+    while j >= 0 && (groups[j].0 > cur.0 || (groups[j].0 == cur.0 && groups[j].1 > cur.1)) {
+      groups[j + 1] = groups[j]
+      j -= 1
+    }
+    groups[j + 1] = cur
+  }
+}
+
+fn letter_pending_edit(
+  db : sql::Sql,
+  m : Map[String, (Option[Int64], String)],
+  key : String,
+  value : Option[(Option[Int64], String)],
+) -> Unit {
+  let prev = m.get(key)
+  if db.in_savepoint() {
+    db.on_savepoint_rollback(fn() -> Unit {
+      match prev { Some(v) => m.set(key, v); None => m.remove(key) }
+    })
+  }
+  match value { Some(v) => m.set(key, v); None => m.remove(key) }
+}
+
+fn letter_pending_clear_in(
+  db : sql::Sql,
+  m : Map[String, (Option[Int64], String)],
+  station : String,
+  thread : Int,
+  items : Array[(Int, String)],
+) -> Unit {
+  for it in items {
+    let k = letter_pending_key(station, thread, it.0)
+    if m.contains(k) {
+      letter_pending_edit(db, m, k, None)
+    }
+  }
+}
+
+fn letter_pending_clear_keys(
+  db : sql::Sql,
+  station : String,
+  thread : Int,
+  items : Array[(Int, String)],
+) -> Unit {
+  guard pending_map(db, LETTER_PENDING) is Some(m) else { return }
+  letter_pending_clear_in(db, m, station, thread, items)
+}
+
+pub fn letter_pending_count(db : sql::Sql) -> Int {
+  match pending_map(db, LETTER_PENDING) { Some(m) => m.length(); None => 0 }
+}
+
+pub fn letter_pending_has_station(db : sql::Sql, station : String) -> Bool {
+  guard pending_map(db, LETTER_PENDING) is Some(m) else { return false }
+  if m.length() == 0 { return false }
+  for k in m.keys() {
+    match letter_pending_parse(k) {
+      Some((st, _, _)) if st == station => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+fn log_range_disk(db : sql::Sql, table : String, station : String, thread : Int, from : Int, to : Int) -> sql::SqlResult[Array[(Int, String)]] {
   let q = if table == "letter" {
     "SELECT n, json FROM letter WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n"
   } else {
     "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n"
   }
-  match db.all(q, params=[base_codec::json_str(station), base_codec::json_int(thread), base_codec::json_int(from), base_codec::json_int(to)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      let out : Array[(Int, String)] = []
-      for r in rows {
-        out.push((sql::col_int(r, 0), sql::col_text(r, 1)))
+  held_pairs(db, q, [sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Int(from), sql::SqlParam::Int(to)])
+}
+
+/// A log's items `from..to` held (`logRange`), in order: `table` is `entry` or `letter`.
+pub fn log_range(db : sql::Sql, table : String, station : String, thread : Int, from : Int, to : Int) -> sql::SqlResult[Array[(Int, String)]] {
+  let disk = match log_range_disk(db, table, station, thread, from, to) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => rows
+  }
+  if table != "letter" { return sql::SqlResult::Ok(disk) }
+  guard pending_map(db, LETTER_PENDING) is Some(m) else { return sql::SqlResult::Ok(disk) }
+  if m.length() == 0 { return sql::SqlResult::Ok(disk) }
+  let overlay : Array[(Int, String)] = []
+  for k in m.keys() {
+    match letter_pending_parse(k) {
+      Some((st, th, n)) if st == station && th == thread && n >= from && n <= to => {
+        if let Some((_, raw)) = m.get(k) {
+          overlay.push((n, raw))
+        }
       }
-      sql::SqlResult::Ok(out)
+      _ => ()
     }
   }
+  if overlay.length() == 0 { return sql::SqlResult::Ok(disk) }
+  letter_sort_pairs(overlay)
+  let out : Array[(Int, String)] = []
+  let mut di = 0
+  let mut oi = 0
+  while di < disk.length() && oi < overlay.length() {
+    if disk[di].0 < overlay[oi].0 {
+      out.push(disk[di])
+      di += 1
+    } else if disk[di].0 > overlay[oi].0 {
+      out.push(overlay[oi])
+      oi += 1
+    } else {
+      out.push(overlay[oi])
+      di += 1
+      oi += 1
+    }
+  }
+  while di < disk.length() { out.push(disk[di]); di += 1 }
+  while oi < overlay.length() { out.push(overlay[oi]); oi += 1 }
+  sql::SqlResult::Ok(out)
 }
 
 /// Pass 1 of a chat's things read cold (`logThings`, `#thingsMade`): of entries `1..to`, only those that may say
@@ -180,16 +328,42 @@ pub fn log_range(db : sql::Sql, table : String, station : String, thread : Int, 
 pub fn entry_things_rows(db : sql::Sql, station : String, thread : Int, to : Int, low : Int = 1) -> sql::SqlResult[Array[(Int, String)]] {
   let idx = if db.verified_tables.contains(ENTRY_THINGS_SEEN) { " INDEXED BY entry_things" } else { "" }
   let q = if db.verified_tables.contains(ENTRY_THING_READY) { ENTRY_THING_ROWS } else { "SELECT n, json FROM entry" + idx + " WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? AND (" + ENTRY_THING_PRED + ") ORDER BY n" }
-  match db.all(q, params=[base_codec::json_str(station), base_codec::json_int(thread), base_codec::json_int(low), base_codec::json_int(to)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      let out : Array[(Int, String)] = []
-      for r in rows {
-        out.push((sql::col_int(r, 0), sql::col_text(r, 1)))
-      }
-      sql::SqlResult::Ok(out)
+  held_pairs(db, q, [sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Int(low), sql::SqlParam::Int(to)])
+}
+
+/// Read projections in key order. Both reads return increasing sequence
+/// numbers, so each missing projection can be replaced in its original slot.
+pub fn entry_media_rows(db : sql::Sql, station : String, thread : Int, to : Int, low : Int = 1, raw : Map[Int, Bool] = Map::new()) -> sql::SqlResult[Array[(Int, String)]] {
+  if !db.verified_tables.contains(ENTRY_MEDIA_READY) { return entry_things_rows(db, station, thread, to, low=low) }
+  let need_raw : Array[Int] = []
+  let params = [sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Int(low), sql::SqlParam::Int(to)]
+  let rows = match rows_typed(db, ENTRY_MEDIA_ROWS, params, fn(r : sql::SqlRow) -> (Int, String) {
+    let n = r.col_int(0)
+    if r.col_is_null(1) {
+      need_raw.push(n)
+      raw.set(n, true)
+      return (n, "")
+    }
+    (n, r.col_text(1))
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(xs) => xs
+  }
+  if need_raw.length() == 0 { return sql::SqlResult::Ok(rows) }
+  let originals = match entry_rows_at(db, station, thread, need_raw) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(xs) => xs
+  }
+  if need_raw.length() == rows.length() { return sql::SqlResult::Ok(originals) }
+  let mut at = 0
+  for i in 0..<rows.length() {
+    if at == originals.length() { break }
+    if rows[i].0 == originals[at].0 {
+      rows[i] = originals[at]
+      at += 1
     }
   }
+  sql::SqlResult::Ok(rows)
 }
 
 /// Pass 2 of a chat's things read cold (`logAt`): the entries numbered `ns` held (the messages edits of pass 1 change
@@ -202,30 +376,19 @@ pub fn entry_rows_at(db : sql::Sql, station : String, thread : Int, ns : Array[I
   for n in ns {
     ids.push(base_codec::json_int(n))
   }
-  let params = [base_codec::json_str(station), base_codec::json_int(thread), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids)))]
-  match db.all("SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n IN (SELECT CAST(value AS INTEGER) FROM json_each(?)) ORDER BY n", params=params) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      let out : Array[(Int, String)] = []
-      for r in rows {
-        out.push((sql::col_int(r, 0), sql::col_text(r, 1)))
-      }
-      sql::SqlResult::Ok(out)
-    }
-  }
+  let params = [sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ids)))]
+  held_pairs(db, "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n IN (SELECT CAST(value AS INTEGER) FROM json_each(?)) ORDER BY n", params)
 }
 
 /// Count the held entries once. Both endpoints are primary-key lookups in
 /// the same snapshot. Zero is a valid key, so only the count proves emptiness.
 pub fn entry_coverage(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[(Int, Int, Int)] {
-  let q = "SELECT count(*), (SELECT min(n) FROM entry WHERE station = ?1 AND thread = ?2), (SELECT max(n) FROM entry WHERE station = ?1 AND thread = ?2) FROM entry WHERE station = ?1 AND thread = ?2 HAVING count(*) > 0"
-  match db.all(q, params=[base_codec::json_str(station), base_codec::json_int(thread)]) {
+  // (`entry_span` whole: one key read, no count)
+  let q = if db.verified_tables.contains(ENTRY_SPAN_READY) { ENTRY_SPAN_COVERAGE } else { "SELECT count(*), (SELECT min(n) FROM entry WHERE station = ?1 AND thread = ?2), (SELECT max(n) FROM entry WHERE station = ?1 AND thread = ?2) FROM entry WHERE station = ?1 AND thread = ?2 HAVING count(*) > 0" }
+  match row_typed(db, q, [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)], fn(r : sql::SqlRow) -> (Int, Int, Int) { (r.col_int(0), r.col_int(1), r.col_int(2)) }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => if rows.length() == 0 || sql::col_int(rows[0], 0) == 0 {
-      sql::SqlResult::Ok((0, 0, 0))
-    } else {
-      sql::SqlResult::Ok((sql::col_int(rows[0], 0), sql::col_int(rows[0], 1), sql::col_int(rows[0], 2)))
-    }
+    sql::SqlResult::Ok(Some(c)) if c.0 != 0 => sql::SqlResult::Ok(c)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok((0, 0, 0))
   }
 }
 
@@ -236,14 +399,48 @@ pub fn log_span(db : sql::Sql, table : String, station : String, thread : Int) -
   } else {
     "SELECT count(*), coalesce(max(n), 0) FROM entry WHERE station = ? AND thread = ?"
   }
-  match db.all(q, params=[base_codec::json_str(station), base_codec::json_int(thread)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => if rows.length() == 0 {
-      sql::SqlResult::Ok((0, 0))
-    } else {
-      sql::SqlResult::Ok((sql::col_int(rows[0], 0), sql::col_int(rows[0], 1)))
+  let (disk_count, disk_max) = match row_typed(db, q, [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)], fn(r : sql::SqlRow) -> (Int, Int) { (r.col_int(0), r.col_int(1)) }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(r) => r.unwrap_or((0, 0))
+  }
+  if table != "letter" { return sql::SqlResult::Ok((disk_count, disk_max)) }
+  guard pending_map(db, LETTER_PENDING) is Some(m) else { return sql::SqlResult::Ok((disk_count, disk_max)) }
+  if m.length() == 0 { return sql::SqlResult::Ok((disk_count, disk_max)) }
+  let pending_ns : Array[Int] = []
+  let mut has_max = disk_count > 0
+  let mut pending_max = disk_max
+  for k in m.keys() {
+    match letter_pending_parse(k) {
+      Some((st, th, n)) if st == station && th == thread => {
+        pending_ns.push(n)
+        if !has_max || n > pending_max {
+          has_max = true
+          pending_max = n
+        }
+      }
+      _ => ()
     }
   }
+  if pending_ns.length() == 0 { return sql::SqlResult::Ok((disk_count, disk_max)) }
+  let mut existing_in_disk = 0
+  let chunk = 400
+  let mut i = 0
+  while i < pending_ns.length() {
+    let end = if i + chunk < pending_ns.length() { i + chunk } else { pending_ns.length() }
+    let ids : Array[String] = []
+    for j in i..<end { ids.push(pending_ns[j].to_string()) }
+    match row_typed(
+      db,
+      "SELECT count(*) FROM letter WHERE station = ? AND thread = ? AND n IN (SELECT CAST(value AS INTEGER) FROM json_each(?))",
+      [sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Text("[" + ids.join(",") + "]")],
+      fn(r : sql::SqlRow) -> Int { r.col_int(0) },
+    ) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(c) => existing_in_disk += c.unwrap_or(0)
+    }
+    i = end
+  }
+  sql::SqlResult::Ok((disk_count + (pending_ns.length() - existing_in_disk), pending_max))
 }
 
 /// Highest locally held sequence number for `(station, thread)` (`0` when empty), hitting the
@@ -254,30 +451,329 @@ pub fn log_max_n(db : sql::Sql, table : String, station : String, thread : Int) 
   } else {
     "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT 1"
   }
-  match db.all(q, params=[base_codec::json_str(station), base_codec::json_int(thread)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => if rows.length() == 0 {
-      sql::SqlResult::Ok(0)
-    } else {
-      sql::SqlResult::Ok(sql::col_int(rows[0], 0))
+  let (init_has, init_best) = match row_typed(db, q, [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)], fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some(n)) => (true, n)
+    sql::SqlResult::Ok(None) => (false, 0)
+  }
+  let mut has_best = init_has
+  let mut best = init_best
+  if table == "letter" {
+    if let Some(m) = pending_map(db, LETTER_PENDING) {
+      for k in m.keys() {
+        match letter_pending_parse(k) {
+          Some((st, th, n)) if st == station && th == thread => {
+            if !has_best || n > best {
+              has_best = true
+              best = n
+            }
+          }
+          _ => ()
+        }
+      }
     }
+  }
+  sql::SqlResult::Ok(best)
+}
+
+/// One item of a log (`entry` or `letter`) put: written anew (`INSERT OR REPLACE`, every trigger as ever) only where the
+/// row held under its number differs, so one said again as it is held changes nothing, writes no page and runs no
+/// trigger. Never `ON CONFLICT DO UPDATE`: `log_bytes_entry_was` is `BEFORE INSERT` and would take the kept row off the
+/// count with nothing put back.
+pub fn sql_log_put(table : String) -> String {
+  if table == "letter" {
+    "INSERT OR REPLACE INTO letter (station, thread, n, json) SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM letter WHERE station = ?1 AND thread = ?2 AND n = ?3 AND json IS ?4)"
+  } else {
+    "INSERT OR REPLACE INTO entry (station, thread, n, json) SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM entry WHERE station = ?1 AND thread = ?2 AND n = ?3 AND json IS ?4)"
   }
 }
 
-/// Puts a log's items (their own `n`), each as it came; one already held written anew.
-pub fn log_put(db : sql::Sql, table : String, station : String, thread : Int, items : Array[(Int, String)]) -> sql::SqlResult[Unit] {
-  let q = if table == "letter" {
-    "INSERT OR REPLACE INTO letter (station, thread, n, json) VALUES (?, ?, ?, ?)"
-  } else {
-    "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)"
+fn log_chunks(prefix : String) -> Array[(Int, String)] {
+  let out : Array[(Int, String)] = []
+  for size in [64, 16, 8, 4, 2, 1] {
+    let values = [prefix]
+    for _ in 1..<size { values.push("(?, ?, ?, ?)") }
+    out.push((size, values.join(", ")))
   }
-  for it in items {
-    let (n, json) = it
-    match db.run(q, params=[base_codec::json_str(station), base_codec::json_int(thread), base_codec::json_int(n), base_codec::json_str(json)]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
+  out
+}
+
+let ENTRY_CHUNKS : Array[(Int, String)] = log_chunks("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)")
+let LETTER_CHUNKS : Array[(Int, String)] = log_chunks("INSERT OR REPLACE INTO letter (station, thread, n, json) VALUES (?, ?, ?, ?)")
+
+pub fn sql_log_put_chunk(table : String, size : Int) -> String {
+  let chunks = if table == "letter" { LETTER_CHUNKS } else { ENTRY_CHUNKS }
+  for c in chunks { if c.0 == size { return c.1 } }
+  panic("unsupported log chunk size")
+}
+
+fn log_params(st : String, th : Int, n : Int, raw : String) -> Array[sql::SqlParam] {
+  [sql::SqlParam::Text(st), sql::SqlParam::Int(th), sql::SqlParam::Int(n), sql::SqlParam::Text(raw)]
+}
+
+fn log_put_rows_raw(b : sql::Burst, table : String, rows : Array[(String, Int, Int, String)], clear_pending : Bool) -> sql::SqlResult[Int] {
+  let chunks = if table == "letter" { LETTER_CHUNKS } else { ENTRY_CHUNKS }
+  let mut at = 0
+  let mut stmts = 0
+  for c in chunks {
+    while rows.length() - at >= c.0 {
+      let params : Array[sql::SqlParam] = []
+      for i in at..<(at + c.0) {
+        let (st, th, n, raw) = rows[i]
+        params.push(sql::SqlParam::Text(st))
+        params.push(sql::SqlParam::Int(th))
+        params.push(sql::SqlParam::Int(n))
+        params.push(sql::SqlParam::Text(raw))
+      }
+      if b.run_typed(c.1, params=params) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      at += c.0
+      stmts += 1
+    }
+    if at == rows.length() { break }
+  }
+  if clear_pending && table == "letter" {
+    if let Some(m) = pending_map(b.db, LETTER_PENDING) {
+      for r in rows {
+        let k = letter_pending_key(r.0, r.1, r.2)
+        if m.contains(k) { letter_pending_edit(b.db, m, k, None) }
+      }
     }
   }
+  sql::SqlResult::Ok(stmts)
+}
+
+/// The caller has compared these rows under the write lock. Each statement advances the table generation once.
+pub fn log_put_rows_in_burst(b : sql::Burst, table : String, rows : Array[(String, Int, Int, String)]) -> sql::SqlResult[Int] {
+  log_put_rows_raw(b, table, rows, true)
+}
+
+fn log_held_disk(b : sql::Burst, table : String, st : String, th : Int, ns : Array[Int]) -> sql::SqlResult[Map[Int, String]] {
+  let held : Map[Int, String] = Map::new()
+  if ns.length() == 0 { return sql::SqlResult::Ok(held) }
+  if b.begin() is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  let mut lo = ns[0]
+  let mut hi = lo
+  for n in ns {
+    if n < lo { lo = n }
+    if n > hi { hi = n }
+  }
+  let result = if hi.to_int64() - lo.to_int64() <= ns.length().to_int64() * 4L {
+    log_range_disk(b.db, table, st, th, lo, hi)
+  } else {
+    let q = if table == "letter" {
+      "SELECT n, json FROM letter WHERE station = ? AND thread = ? AND n IN (SELECT CAST(value AS INTEGER) FROM json_each(?))"
+    } else {
+      "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n IN (SELECT CAST(value AS INTEGER) FROM json_each(?))"
+    }
+    let ids : Array[String] = []
+    for n in ns { ids.push(n.to_string()) }
+    held_pairs(b.db, q, [sql::SqlParam::Text(st), sql::SqlParam::Int(th), sql::SqlParam::Text("[" + ids.join(",") + "]")])
+  }
+  match result {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => { for r in rows { held.set(r.0, r.1) } }
+  }
+  sql::SqlResult::Ok(held)
+}
+
+/// Read one bounded range for a page, or only the requested keys for a sparse batch.
+pub fn log_held(b : sql::Burst, table : String, st : String, th : Int, ns : Array[Int]) -> sql::SqlResult[Map[Int, String]] {
+  let held = match log_held_disk(b, table, st, th, ns) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(h) => h
+  }
+  if table == "letter" {
+    if let Some(m) = pending_map(b.db, LETTER_PENDING) {
+      for n in ns {
+        let k = letter_pending_key(st, th, n)
+        if let Some((_, raw)) = m.get(k) { held.set(n, raw) }
+      }
+    }
+  }
+  sql::SqlResult::Ok(held)
+}
+
+fn log_unique(items : Array[(Int, String)]) -> Array[(Int, String)] {
+  let mut sorted = true
+  for i in 1..<items.length() {
+    if items[i].0 <= items[i - 1].0 { sorted = false; break }
+  }
+  if sorted { return items }
+  let last : Map[Int, Int] = Map::new()
+  for i in 0..<items.length() { last.set(items[i].0, i) }
+  let out : Array[(Int, String)] = []
+  for i in 0..<items.length() { if last.get(items[i].0) == Some(i) { out.push(items[i]) } }
+  out
+}
+
+fn log_put_many_disk(b : sql::Burst, table : String, station : String, thread : Int, unique : Array[(Int, String)]) -> sql::SqlResult[Int] {
+  let ns : Array[Int] = []
+  for it in unique { ns.push(it.0) }
+  let held = match log_held_disk(b, table, station, thread, ns) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(h) => h
+  }
+  let pending : Array[(String, Int, Int, String)] = []
+  for it in unique {
+    if held.get(it.0) != Some(it.1) { pending.push((station, thread, it.0, it.1)) }
+  }
+  if pending.length() == 0 { return sql::SqlResult::Ok(0) }
+  log_put_rows_raw(b, table, pending, false)
+}
+
+fn log_put_many(b : sql::Burst, table : String, station : String, thread : Int, unique : Array[(Int, String)]) -> sql::SqlResult[Int] {
+  log_put_many_disk(b, table, station, thread, unique)
+}
+
+pub fn log_put_letters_soon(b : sql::Burst, station : String, thread : Int, items : Array[(Int, String)]) -> sql::SqlResult[Int] {
+  if items.length() == 0 { return sql::SqlResult::Ok(0) }
+  if !b.db.has_soon_open() || !row_cache_trusted(b.db) {
+    return log_put_in_burst(b, "letter", station, thread, items)
+  }
+  if b.begin() is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  let unique = log_unique(items)
+  let existing_map = pending_map(b.db, LETTER_PENDING)
+  let cur_len = match existing_map { Some(m) => m.length(); None => 0 }
+  let mut new_keys = 0
+  match existing_map {
+    Some(m) => {
+      for it in unique {
+        if !m.contains(letter_pending_key(station, thread, it.0)) { new_keys += 1 }
+      }
+    }
+    None => new_keys = unique.length()
+  }
+  if cur_len + new_keys > LETTER_PENDING_MAX {
+    if !b.db.in_savepoint() {
+      if cur_len > 0 {
+        match flush_letter_pending(b) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
+      if unique.length() > LETTER_PENDING_MAX {
+        return log_put_in_burst(b, "letter", station, thread, unique)
+      }
+    } else {
+      return log_put_in_burst(b, "letter", station, thread, unique)
+    }
+  }
+  let m = match pending_map(b.db, LETTER_PENDING) {
+    Some(held) => held
+    None => {
+      let fresh : Map[String, (Option[Int64], String)] = Map::new()
+      b.db.row_caches.set(LETTER_PENDING, (heard_batch_mark(b.db), fresh))
+      b.db.on_soon_before_commit(LETTER_BEFORE_COMMIT, flush_letter_pending)
+      fresh
+    }
+  }
+  for it in unique {
+    let k = letter_pending_key(station, thread, it.0)
+    letter_pending_edit(b.db, m, k, Some((Some(it.0.to_int64()), it.1)))
+  }
+  let _ = b.db.stage_write("letter")
+  sql::SqlResult::Ok(unique.length())
+}
+
+pub fn flush_letter_pending_in_burst(b : sql::Burst) -> sql::SqlResult[Unit] {
+  guard pending_map(b.db, LETTER_PENDING) is Some(m) else { return sql::SqlResult::Ok(()) }
+  if m.length() == 0 {
+    if !b.db.in_savepoint() {
+      b.db.row_caches.remove(LETTER_PENDING)
+    }
+    return sql::SqlResult::Ok(())
+  }
+  if b.begin() is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  let snap : Array[(String, (Option[Int64], String))] = []
+  let groups : Map[String, (String, Int, Array[(Int, String)])] = Map::new()
+  for k in m.keys() {
+    match (letter_pending_parse(k), m.get(k)) {
+      (Some((st, th, n)), Some(entry)) => {
+        snap.push((k, entry))
+        let gk = th.to_string() + "\u{0}" + st
+        match groups.get(gk) {
+          Some((_, _, arr)) => arr.push((n, entry.1))
+          None => groups.set(gk, (st, th, [(n, entry.1)]))
+        }
+      }
+      _ => ()
+    }
+  }
+  let ordered : Array[(String, Int, Array[(Int, String)])] = []
+  for gk in groups.keys() {
+    if let Some(g) = groups.get(gk) { ordered.push(g) }
+  }
+  letter_sort_groups(ordered)
+  for g in ordered {
+    let (st, th, items) = g
+    letter_sort_pairs(items)
+    if items.length() == 1 {
+      let (n, raw) = items[0]
+      if b.run_typed(sql_log_put("letter"), params=log_params(st, th, n, raw)) is sql::SqlResult::Err(e) {
+        return sql::SqlResult::Err(e)
+      }
+    } else if log_put_many_disk(b, "letter", st, th, items) is sql::SqlResult::Err(e) {
+      return sql::SqlResult::Err(e)
+    }
+  }
+  if b.db.in_savepoint() {
+    for pair in snap {
+      letter_pending_edit(b.db, m, pair.0, None)
+    }
+    b.db.on_soon_before_commit(LETTER_BEFORE_COMMIT, flush_letter_pending)
+  } else {
+    b.db.row_caches.remove(LETTER_PENDING)
+  }
+  sql::SqlResult::Ok(())
+}
+
+fn flush_letter_pending(b : sql::Burst) -> sql::SqlResult[Unit] {
+  flush_letter_pending_in_burst(b)
+}
+
+pub fn log_put_in_burst(b : sql::Burst, table : String, station : String, thread : Int, items : Array[(Int, String)]) -> sql::SqlResult[Int] {
+  if items.length() == 0 { return sql::SqlResult::Ok(0) }
+  let unique = log_unique(items)
+  let res = if unique.length() == 1 {
+    let (n, raw) = unique[0]
+    match b.run_typed(sql_log_put(table), params=log_params(station, thread, n, raw)) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => 1
+    }
+  } else {
+    match log_put_many(b, table, station, thread, unique) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(stmts) => stmts
+    }
+  }
+  if table == "letter" {
+    letter_pending_clear_keys(b.db, station, thread, unique)
+  }
+  sql::SqlResult::Ok(res)
+}
+
+pub fn log_put(db : sql::Sql, table : String, station : String, thread : Int, items : Array[(Int, String)]) -> sql::SqlResult[Unit] {
+  if items.length() == 0 { return sql::SqlResult::Ok(()) }
+  let unique = log_unique(items)
+  let result = if unique.length() == 1 {
+    let (n, raw) = unique[0]
+    match db.run_typed(sql_log_put(table), params=log_params(station, thread, n, raw)) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(v) => {
+        if table == "letter" { letter_pending_clear_keys(db, station, thread, unique) }
+        sql::SqlResult::Ok(v)
+      }
+    }
+  } else {
+    sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+      let r = log_put_many(b, table, station, thread, unique)
+      if r is sql::SqlResult::Ok(_) && table == "letter" {
+        letter_pending_clear_keys(b.db, station, thread, unique)
+      }
+      r
+    })
+  }
+  if result is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   sql::SqlResult::Ok(())
 }
 
@@ -288,10 +784,24 @@ pub fn people_outline(db : sql::Sql, station : String, thread : Int, up_to : Int
     return sql::SqlResult::Ok([])
   }
   let q = "SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot') FROM entry INDEXED BY entry_person WHERE station = ?1 AND thread = ?2 AND n BETWEEN ?4 AND ?3 AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n"
-  let q_params = [base_codec::json_str(station), base_codec::json_int(thread), base_codec::json_int(up_to), base_codec::json_int(low)]
-  let first = match db.all(q, params=q_params) {
+  let q_params = [sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Int(up_to), sql::SqlParam::Int(low)]
+  // (a bot's message left out: `fromBot` a number not 0, or `true` where the row is JSON; `at` kept only as a whole
+  // non-negative number)
+  let of = fn(r : sql::SqlRow) -> Option[(Int, Option[Double], String)] {
+    if r.col_bool(3) {
+      return None
+    }
+    let at = if r.col_opt_int64(1).is_some() {
+      let n = r.col_double(1)
+      if n >= 0.0 && n == n.floor() && n <= 9007199254740991.0 { Some(n) } else { None }
+    } else {
+      None
+    }
+    Some((r.col_int(0), at, r.col_text(2)))
+  }
+  let first = match rows_typed(db, q, q_params, of) {
     sql::SqlResult::Err(e) if e.message.contains("no such index") =>
-    db.all("SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot') FROM entry WHERE station = ?1 AND thread = ?2 AND n BETWEEN ?4 AND ?3 AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n", params=q_params)
+    rows_typed(db, "SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot') FROM entry WHERE station = ?1 AND thread = ?2 AND n BETWEEN ?4 AND ?3 AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n", q_params, of)
     other => other
   }
   match first {
@@ -299,29 +809,10 @@ pub fn people_outline(db : sql::Sql, station : String, thread : Int, up_to : Int
     sql::SqlResult::Ok(rows) => {
       let out : Array[(Int, Option[Double], String)] = []
       for r in rows {
-        if r.length() > 3 {
-          match r[3] {
-            base_codec::Json::Bool(true) => continue
-            base_codec::Json::Num(n, _) if n != 0.0 => continue
-            _ => ()
-          }
+        match r {
+          Some(row) => out.push(row)
+          None => ()
         }
-        let seq = sql::col_int(r, 0)
-        let at = if r.length() > 1 {
-          match r[1] {
-            base_codec::Json::Num(n, _) =>
-            if n >= 0.0 && n == n.floor() && n <= 9007199254740991.0 {
-              Some(n)
-            } else {
-              None
-            }
-            _ => None
-          }
-        } else {
-          None
-        }
-        let author = sql::col_text(r, 2)
-        out.push((seq, at, author))
       }
       sql::SqlResult::Ok(out)
     }
@@ -356,20 +847,19 @@ pub fn people_entries_of(db : sql::Sql, station : String, thread : Int, up_to : 
     for j in i..<end {
       arr.push(base_codec::json_int(unique[j]))
     }
-    match db.all(msg_q, params=[
-      base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(arr))),
-      base_codec::json_str(station),
-      base_codec::json_int(thread),
-      base_codec::json_int(up_to),
-    ]) {
+    match db.query_each(msg_q, [
+      sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(arr))),
+      sql::SqlParam::Text(station),
+      sql::SqlParam::Int(thread),
+      sql::SqlParam::Int(up_to),
+    ], fn(r : sql::SqlRow) -> Bool {
+      let n = r.col_int(0)
+      out.push((n, r.col_text(1)))
+      person_seqs.push(n)
+      true
+    }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rows) => {
-        for r in rows {
-          let n = sql::col_int(r, 0)
-          out.push((n, sql::col_text(r, 1)))
-          person_seqs.push(n)
-        }
-      }
+      sql::SqlResult::Ok(_) => ()
     }
     i = end
   }
@@ -386,22 +876,21 @@ pub fn people_entries_of(db : sql::Sql, station : String, thread : Int, up_to : 
     for j in k..<end {
       arr.push(base_codec::json_int(person_seqs[j]))
     }
-    match db.all(edit_q, params=[
-      base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(arr))),
-      base_codec::json_str(station),
-      base_codec::json_int(thread),
-      base_codec::json_int(up_to),
-    ]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rows) => {
-        for r in rows {
-          let n = sql::col_int(r, 0)
-          if seen_edit.get(n).is_none() {
-            seen_edit.set(n, true)
-            out.push((n, sql::col_text(r, 1)))
-          }
-        }
+    match db.query_each(edit_q, [
+      sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(arr))),
+      sql::SqlParam::Text(station),
+      sql::SqlParam::Int(thread),
+      sql::SqlParam::Int(up_to),
+    ], fn(r : sql::SqlRow) -> Bool {
+      let n = r.col_int(0)
+      if seen_edit.get(n).is_none() {
+        seen_edit.set(n, true)
+        out.push((n, r.col_text(1)))
       }
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
     }
     k = end
   }
@@ -539,7 +1028,7 @@ fn held_exact_ascii_runs(w : String) -> Array[String] {
 /// Appends SQL `WHERE` prefilter clauses for `terms` onto `sb` / `params`, returning true if `post_filter` is needed.
 fn held_append_term_filters(
   sb : StringBuilder,
-  params : Array[base_codec::Json],
+  params : Array[sql::SqlParam],
   terms : Array[String],
   has_post_filter : Bool,
   char_groups : Array[Array[String]],
@@ -550,21 +1039,21 @@ fn held_append_term_filters(
   for w in terms {
     if !has_post_filter {
       sb.write_string(" AND s.text LIKE ? ESCAPE '\\'")
-      params.push(base_codec::json_str(held_like(w)))
+      params.push(sql::SqlParam::Text(held_like(w)))
     } else {
       match held_term_kind(w) {
         HeldTermKind::ExactAscii => {
           sb.write_string(" AND s.text LIKE ? ESCAPE '\\'")
-          params.push(base_codec::json_str(held_like(w)))
+          params.push(sql::SqlParam::Text(held_like(w)))
         }
         HeldTermKind::CaseInvariant => {
           sb.write_string(" AND instr(s.text, ?) > 0")
-          params.push(base_codec::json_str(w))
+          params.push(sql::SqlParam::Text(w))
         }
         HeldTermKind::AsciiIK => {
           needs_post = true
           sb.write_string(" AND (s.text LIKE ? ESCAPE '\\'")
-          params.push(base_codec::json_str(held_like(w)))
+          params.push(sql::SqlParam::Text(held_like(w)))
           if held_has_ascii_char(w, 0x6B) {
             sb.write_string(" OR instr(s.text, char(8490)) > 0")
           }
@@ -576,7 +1065,7 @@ fn held_append_term_filters(
             if run.length() >= 2 && seen_runs.get(run).is_none() {
               seen_runs.set(run, true)
               sb.write_string(" AND s.text LIKE ? ESCAPE '\\'")
-              params.push(base_codec::json_str(held_like(run)))
+              params.push(sql::SqlParam::Text(held_like(run)))
             }
           }
         }
@@ -587,7 +1076,7 @@ fn held_append_term_filters(
             if seen_runs.get(run).is_none() {
               seen_runs.set(run, true)
               sb.write_string(" AND s.text LIKE ? ESCAPE '\\'")
-              params.push(base_codec::json_str(held_like(run)))
+              params.push(sql::SqlParam::Text(held_like(run)))
             }
           }
         }
@@ -601,7 +1090,7 @@ fn held_append_term_filters(
       for j in 0..<grp.length() {
         if j > 0 { sb.write_string(" OR ") }
         sb.write_string("instr(s.text, ?) > 0")
-        params.push(base_codec::json_str(grp[j]))
+        params.push(sql::SqlParam::Text(grp[j]))
       }
       sb.write_string(")")
     }
@@ -626,20 +1115,11 @@ pub fn find_in_thread(
   }
   let sb = StringBuilder::new()
   sb.write_string("SELECT s.seq, s.text FROM said s WHERE s.station = ? AND s.thread = ?")
-  let base_params : Array[base_codec::Json] = [base_codec::json_str(station), base_codec::json_int(thread)]
+  let base_params : Array[sql::SqlParam] = [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)]
   let needs_post = held_append_term_filters(sb, base_params, terms, post_filter.is_some(), char_groups)
   let base_sql = sb.to_string()
   if !needs_post {
-    return match db.all(base_sql + " ORDER BY s.seq", params=base_params) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rows) => {
-        let out : Array[(Int, String)] = []
-        for r in rows {
-          out.push((sql::col_int(r, 0), sql::col_text(r, 1)))
-        }
-        sql::SqlResult::Ok(out)
-      }
-    }
+    return held_pairs(db, base_sql + " ORDER BY s.seq", base_params)
   }
   let batch = 256
   let first_q = base_sql + " ORDER BY s.seq LIMIT ?"
@@ -647,38 +1127,41 @@ pub fn find_in_thread(
   let out : Array[(Int, String)] = []
   let mut cursor_seq : Option[Int] = None
   while true {
-    let params : Array[base_codec::Json] = []
+    let params : Array[sql::SqlParam] = []
     for bp in base_params { params.push(bp) }
     let q = match cursor_seq {
       Some(cs) => {
-        params.push(base_codec::json_int(cs))
-        params.push(base_codec::json_int(batch))
+        params.push(sql::SqlParam::Int(cs))
+        params.push(sql::SqlParam::Int(batch))
         next_q
       }
       None => {
-        params.push(base_codec::json_int(batch))
+        params.push(sql::SqlParam::Int(batch))
         first_q
       }
     }
-    match db.all(q, params=params) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rows) => {
-        for r in rows {
-          let text = sql::col_text(r, 1)
-          let ok = match post_filter {
-            Some(f) => f(text)
-            None => true
-          }
-          if ok {
-            out.push((sql::col_int(r, 0), text))
-          }
-        }
-        if rows.length() < batch {
-          break
-        }
-        cursor_seq = Some(sql::col_int(rows[rows.length() - 1], 0))
+    let mut read = 0
+    let mut last_seq = 0
+    match db.query_each(q, params, fn(r : sql::SqlRow) -> Bool {
+      read += 1
+      last_seq = r.col_int(0)
+      let text = r.col_text(1)
+      let ok = match post_filter {
+        Some(f) => f(text)
+        None => true
       }
+      if ok {
+        out.push((last_seq, text))
+      }
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
     }
+    if read < batch {
+      break
+    }
+    cursor_seq = Some(last_seq)
   }
   sql::SqlResult::Ok(out)
 }
@@ -699,7 +1182,7 @@ pub fn find_said_in_threads(
   }
   let base_sb = StringBuilder::new()
   base_sb.write_string("SELECT s.seq, s.at, s.text FROM said s WHERE s.station = ? AND s.thread = ?")
-  let term_params : Array[base_codec::Json] = []
+  let term_params : Array[sql::SqlParam] = []
   let needs_post = held_append_term_filters(base_sb, term_params, terms, post_filter.is_some(), char_groups)
   let base_sql = base_sb.to_string()
   if !needs_post {
@@ -710,15 +1193,12 @@ pub fn find_said_in_threads(
       if out.get(key).is_some() {
         continue
       }
-      let params : Array[base_codec::Json] = [base_codec::json_str(station), base_codec::json_int(thread)]
+      let params : Array[sql::SqlParam] = [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)]
       for tp in term_params {
         params.push(tp)
       }
-      match db.all(q, params=params) {
-        sql::SqlResult::Ok(rows) if rows.length() > 0 => {
-          let r = rows[0]
-          out.set(key, (sql::col_int(r, 0), sql::col_opt_int64(r, 1), sql::col_text(r, 2)))
-        }
+      match row_typed(db, q, params, fn(r : sql::SqlRow) -> (Int, Option[Int64], String) { (r.col_int(0), r.col_opt_int64(1), r.col_text(2)) }) {
+        sql::SqlResult::Ok(Some(found)) => out.set(key, found)
         _ => ()
       }
     }
@@ -735,40 +1215,45 @@ pub fn find_said_in_threads(
     let mut page_size = 16
     let mut cursor_seq : Option[Int] = None
     while true {
-      let params : Array[base_codec::Json] = [base_codec::json_str(station), base_codec::json_int(thread)]
+      let params : Array[sql::SqlParam] = [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)]
       for tp in term_params {
         params.push(tp)
       }
       let q = match cursor_seq {
         Some(cs) => {
-          params.push(base_codec::json_int(cs))
-          params.push(base_codec::json_int(page_size))
+          params.push(sql::SqlParam::Int(cs))
+          params.push(sql::SqlParam::Int(page_size))
           next_q
         }
         None => {
-          params.push(base_codec::json_int(page_size))
+          params.push(sql::SqlParam::Int(page_size))
           first_q
         }
       }
-      match db.all(q, params=params) {
-        sql::SqlResult::Ok(rows) => {
-          let mut matched = false
-          for r in rows {
-            let text = sql::col_text(r, 2)
-            let ok = match post_filter {
-              Some(f) => f(text)
-              None => true
-            }
-            if ok {
-              out.set(key, (sql::col_int(r, 0), sql::col_opt_int64(r, 1), text))
-              matched = true
-              break
-            }
-          }
-          if matched || rows.length() < page_size {
+      // (a page read up to its first match, as the rows it held were looked at in order)
+      let mut read = 0
+      let mut last_seq = 0
+      let mut matched = false
+      match db.query_each(q, params, fn(r : sql::SqlRow) -> Bool {
+        read += 1
+        last_seq = r.col_int(0)
+        let text = r.col_text(2)
+        let ok = match post_filter {
+          Some(f) => f(text)
+          None => true
+        }
+        if ok {
+          out.set(key, (last_seq, r.col_opt_int64(1), text))
+          matched = true
+          return false
+        }
+        true
+      }) {
+        sql::SqlResult::Ok(_) => {
+          if matched || read < page_size {
             break
           }
-          cursor_seq = Some(sql::col_int(rows[rows.length() - 1], 0))
+          cursor_seq = Some(last_seq)
           let next_page = page_size * 4
           page_size = if next_page > 256 { 256 } else { next_page }
         }
@@ -781,17 +1266,19 @@ pub fn find_said_in_threads(
 
 /// A thread's summary written anew as it is (its other columns as they were).
 pub fn put_thread_json(db : sql::Sql, station : String, thread : Int, json : String) -> sql::SqlResult[Int] {
+  thread_json_edit(db, station, thread, None)
+  if thread_settle_soon(db) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   let before = db.table_generation("thread")
-  let result = db.run("UPDATE thread SET json = ? WHERE station = ? AND id = ?", params=[base_codec::json_str(json), base_codec::json_str(station), base_codec::json_int(thread)])
+  let result = db.run_typed("UPDATE thread SET json = ? WHERE station = ? AND id = ?", params=[sql::SqlParam::Text(json), sql::SqlParam::Text(station), sql::SqlParam::Int(thread)])
   thread_written(db, station, thread, "row", before, result)
   result
 }
 
 /// The number of a held message whose timestamp a quote names (`logs.ts` `messageAt`).
 pub fn message_at(db : sql::Sql, station : String, thread : Int, ts : String) -> Option[Int] {
-  let params = [base_codec::json_str(station), base_codec::json_int(thread), base_codec::json_str(ts)]
-  match db.all("SELECT n FROM entry WHERE station = ? AND thread = ? AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.ts') = ? ORDER BY n LIMIT 1", params=params) {
-    sql::SqlResult::Ok(rows) if rows.length() > 0 => Some(sql::col_int(rows[0], 0))
+  let params = [sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Text(ts)]
+  match row_typed(db, "SELECT n FROM entry WHERE station = ? AND thread = ? AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.ts') = ? ORDER BY n LIMIT 1", params, fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
+    sql::SqlResult::Ok(found) => found
     _ => None
   }
 }

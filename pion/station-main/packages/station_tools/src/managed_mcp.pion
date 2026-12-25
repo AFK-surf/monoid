@@ -18,6 +18,8 @@ pub let MAX_RESULT_BYTES : Int = 262144
 pub let MAX_IMAGE_RESULT_BYTES : Int = 8388608
 pub let MOST_VALUE : Int = 4096
 pub let MAX_PENDING_ASKS : Int = 32
+pub let MAX_MCP_ASKS_BYTES : Int64 = 1048576L
+let MAX_ASK_THREAD_INT32 : Int = 2147483647
 
 /// Keep live and cached MCP tools in sync with normalizeToolSchema in managed-mcp-config.ts.
 /// Rewritten: the root (an object, its `properties` taking those of its `allOf`/`anyOf`/`oneOf` branches it lacks, the
@@ -1263,8 +1265,6 @@ pub fn local_tool_names(server : String, tools : Array[String]) -> Array[(String
   map_tool_names(server, tools, "", budget)
 }
 
-/// The fewest characters a tool's own part of `mcp__sf-<display>__<tool>` is left: a longer display is shortened.
-pub let MIN_LOCAL_TOOL_NAME_LEN : Int = 16
 /// The longest display name `sf-<display>` carries (38): `mcp__sf-` + display + `__` + 16 = 64.
 pub let MAX_MOUNT_DISPLAY_LEN : Int = 38
 
@@ -1360,7 +1360,6 @@ pub fn exported_tool_names(server : String, tools : Array[String]) -> Array[(Str
 
 fn is_image_content(item : ContentItem) -> Bool {
   match item {
-    ContentItem::Image(_, _) => true
     ContentItem::Raw(base_codec::Json::Obj(fields)) => {
       let is_img_type = match base_codec::json_obj_get(fields, "type") {
         Some(base_codec::Json::Str("image")) => true
@@ -1432,34 +1431,6 @@ pub fn truncate_content(
           out.push(ContentItem::Text(station_common::truncate_utf8(text, remaining) + notice))
         } else {
           out.push(ContentItem::Text(notice_trimmed))
-        }
-      }
-      ContentItem::Resource(res) => {
-        match base_codec::json_get(res, "text") {
-          Some(base_codec::Json::Str(rtext)) => {
-            let overhead = raw_size - rtext.to_bytes().length()
-            let text_budget = if remaining - overhead > 0 { remaining - overhead } else { 0 }
-            if text_budget > 0 {
-              match res {
-                base_codec::Json::Obj(fields) => {
-                  let next_fields : Array[(String, base_codec::Json)] = []
-                  for j in 0..<fields.length() {
-                    next_fields.push(fields[j])
-                  }
-                  base_codec::json_obj_set(
-                    next_fields,
-                    "text",
-                    base_codec::json_str(station_common::truncate_utf8(rtext, text_budget) + notice),
-                  )
-                  out.push(ContentItem::Resource(base_codec::json_obj(next_fields)))
-                }
-                _ => out.push(ContentItem::Text(notice_trimmed))
-              }
-            } else {
-              out.push(ContentItem::Text(notice_trimmed))
-            }
-          }
-          _ => out.push(ContentItem::Text(notice_trimmed))
         }
       }
       ContentItem::Raw(raw_json) => {
@@ -1546,13 +1517,19 @@ pub enum McpAskState {
   Declined
 }
 
+pub enum McpCardCheck {
+  Pending
+  Ended
+  Unknown
+}
+
 pub struct McpAsk {
   pub id : String
   pub session : String
   pub ws : String
   pub action : String
   pub name : Option[String]
-  pub patch : Option[base_codec::Json]
+  pub mut patch : Option[base_codec::Json]
   pub confirm_label : String
   pub mut state : McpAskState
   pub mut thread : Option[Int]
@@ -1566,6 +1543,17 @@ pub enum McpChoiceOutcome {
   ApprovedReload(String, Option[String], String)
   ApprovedPatch(String, Array[(String, ManagedServerConfig)], String)
   ApplyFailed(String, String)
+}
+
+pub struct PreparedMcpAsk {
+  pub ask : McpAsk
+  pub text : String
+  pub card : base_codec::Json
+}
+
+pub enum McpToolPlan {
+  Immediate(base_codec::Json)
+  PostCard(PreparedMcpAsk)
 }
 
 pub struct ManagedMcpAsks {
@@ -1745,110 +1733,119 @@ fn has_server(cfg : Array[(String, ManagedServerConfig)], name : String) -> Bool
   false
 }
 
-/// Handle `mcp_servers` tool call (`list`, `upsert`, `remove`, `reload`).
-/// Writes validate up front and post an owner/admin confirmation card instead of mutating directly.
-pub fn ManagedMcpAsks::tool(
-  self : ManagedMcpAsks,
-  session : String,
-  ws_opt : Option[String],
-  raw_args : base_codec::Json,
-  current_cfg : Array[(String, ManagedServerConfig)],
-  views : Array[base_codec::Json],
-  post_card : (String, String, base_codec::Json) -> Option[(Int, String)],
-) -> Result[base_codec::Json, String] {
-  let args = flatten_mcp_args(raw_args)
-  let action = match base_codec::json_get(args, "action") {
-    Some(base_codec::Json::Str(s)) => s.trim()
-    _ => ""
+fn valid_ask_thread(v : Option[base_codec::Json]) -> Option[Int] {
+  match v {
+    Some(base_codec::Json::Num(n, _)) => if n.is_finite() && n >= 1.0 && n <= MAX_ASK_THREAD_INT32.to_double() && n.to_int().to_double() == n {
+      Some(n.to_int())
+    } else {
+      None
+    }
+    _ => None
   }
-  if action == "list" {
-    return Ok(base_codec::json_obj([("servers", base_codec::json_arr(views))]))
-  }
-  let ws = match ws_opt {
-    Some(w) => w
-    None => return Err("this chat is of no workspace here")
-  }
-  let reason = match base_codec::json_get(args, "reason") {
-    Some(base_codec::Json::Str(r)) => station_common::truncate_utf16(r.trim(), 400)
-    _ => ""
-  }
-
-  if action == "upsert" {
-    let name = match base_codec::json_get(args, "name") {
-      Some(base_codec::Json::Str(s)) => s.trim()
-      _ => ""
-    }
-    if name.length() == 0 {
-      return Err("name is required for upsert")
-    }
-    let entry = build_mcp_entry(args)
-    let is_update = has_server(current_cfg, name)
-    let patch = base_codec::json_obj([(name, entry)])
-    // Validate up front so invalid configs fail immediately without posting an approval card.
-    match merge_managed_mcp_patch(current_cfg, patch) {
-      Err(e) => return Err(e)
-      Ok(_) => ()
-    }
-    let text = format_server_summary(name, entry, is_update, reason)
-    return Ok(self.post_ask(session, ws, "upsert", Some(name), Some(patch), text, post_card))
-  }
-
-  if action == "remove" {
-    let name = match base_codec::json_get(args, "name") {
-      Some(base_codec::Json::Str(s)) => s.trim()
-      _ => ""
-    }
-    if name.length() == 0 {
-      return Err("name is required for remove")
-    }
-    if !has_server(current_cfg, name) {
-      return Err("no managed MCP server named \"" + name + "\" on this station")
-    }
-    let patch = base_codec::json_obj([(name, base_codec::json_null())])
-    let text = mcp_card_text([mcp_say("remove", [("name", name)])], reason)
-    return Ok(self.post_ask(session, ws, "remove", Some(name), Some(patch), text, post_card))
-  }
-
-  if action == "reload" {
-    let name_opt = match base_codec::json_get(args, "name") {
-      Some(base_codec::Json::Str(s)) if s.trim().length() > 0 => Some(s.trim())
-      _ => None
-    }
-    match name_opt {
-      Some(name) => if !has_server(current_cfg, name) {
-        return Err("no managed MCP server named \"" + name + "\" on this station")
-      }
-      None => ()
-    }
-    let title = match name_opt {
-      Some(name) => mcp_say("reloadOne", [("name", name)])
-      None => mcp_say("reloadAll")
-    }
-    let text = mcp_card_text([title], reason)
-    return Ok(self.post_ask(session, ws, "reload", name_opt, None, text, post_card))
-  }
-
-  Err("action must be one of list, upsert, remove, reload")
 }
 
-fn ManagedMcpAsks::post_ask(
-  self : ManagedMcpAsks,
-  session : String,
-  ws : String,
+fn valid_ask_patch(
   action : String,
   name : Option[String],
-  patch : Option[base_codec::Json],
-  text : String,
-  post_card : (String, String, base_codec::Json) -> Option[(Int, String)],
-) -> base_codec::Json {
-  self.seq += 1
-  let ask_id = "mcp_" + (self.random_hex)(6)
-  let confirm_label = mcp_confirm_label()
+  raw_patch : Option[base_codec::Json],
+) -> Option[base_codec::Json] {
+  if action == "reload" {
+    return None
+  }
+  let n = match name {
+    Some(s) if s.length() > 0 => s
+    _ => return None
+  }
+  let fs = match raw_patch {
+    Some(base_codec::Json::Obj(entries)) => entries
+    _ => return None
+  }
+  if fs.length() != 1 || fs[0].0 != n {
+    return None
+  }
+  if action == "remove" {
+    match check_server_name(n) {
+      Ok(_) => ()
+      Err(_) => return None
+    }
+    match fs[0].1 {
+      base_codec::Json::Null => Some(base_codec::json_obj([(n, base_codec::json_null())]))
+      _ => None
+    }
+  } else {
+    match check_server_entry(n, fs[0].1) {
+      Ok(_) => Some(base_codec::json_obj([(n, fs[0].1)]))
+      Err(_) => None
+    }
+  }
+}
+
+fn asks_to_json(asks : Array[McpAsk]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<asks.length() {
+    let a = asks[i]
+    let fields : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str(a.id)),
+      ("session", base_codec::json_str(a.session)),
+      ("ws", base_codec::json_str(a.ws)),
+      ("action", base_codec::json_str(a.action)),
+      ("name", opt_str_json(a.name)),
+    ]
+    match a.patch {
+      Some(p) if a.state is McpAskState::Asked => fields.push(("patch", p))
+      _ => ()
+    }
+    fields.push(("confirmLabel", base_codec::json_str(a.confirm_label)))
+    fields.push(("state", base_codec::json_str(ask_state_str(a.state))))
+    fields.push(("thread", match a.thread { Some(th) => base_codec::json_int(th); None => base_codec::json_null() }))
+    fields.push(("ts", opt_str_json(a.ts)))
+    fields.push(("by", opt_str_json(a.by)))
+    out.push(base_codec::json_obj(fields))
+  }
+  base_codec::json_arr(out)
+}
+
+fn asks_utf8_bytes(asks : Array[McpAsk]) -> Int64 {
+  base_codec::json_stringify(asks_to_json(asks)).to_bytes().length().to_int64()
+}
+
+fn fit_asks_list(asks : Array[McpAsk], drop_asked_on_load : Bool) -> Option[Array[McpAsk]] {
+  let mut out : Array[McpAsk] = []
+  for i in 0..<asks.length() {
+    out.push(asks[i])
+  }
+  while out.length() > MAX_PENDING_ASKS || asks_utf8_bytes(out) > MAX_MCP_ASKS_BYTES {
+    let mut drop_idx = -1
+    for i in 0..<out.length() {
+      if !(out[i].state is McpAskState::Asked) {
+        drop_idx = i
+        break
+      }
+    }
+    if drop_idx < 0 {
+      if drop_asked_on_load && out.length() > 0 {
+        drop_idx = 0
+      } else {
+        return None
+      }
+    }
+    let next : Array[McpAsk] = []
+    for i in 0..<out.length() {
+      if i != drop_idx {
+        next.push(out[i])
+      }
+    }
+    out = next
+  }
+  Some(out)
+}
+
+fn build_mcp_card(ask_id : String, action : String, name : Option[String], confirm_label : String) -> base_codec::Json {
   let name_json = match name {
     Some(n) => base_codec::json_str(n)
     None => base_codec::json_null()
   }
-  let card = base_codec::json_obj(
+  base_codec::json_obj(
     [
       ("type", base_codec::json_str("options")),
       (
@@ -1887,39 +1884,9 @@ fn ManagedMcpAsks::post_ask(
       ),
     ],
   )
-  let posted = post_card(session, text, card)
-  let (thread_opt, ts_opt) = match posted {
-    Some((th, ts)) => (Some(th), Some(ts))
-    None => (None, None)
-  }
-  let ask = McpAsk::{
-    id: ask_id,
-    session: session,
-    ws: ws,
-    action: action,
-    name: name,
-    patch: patch,
-    confirm_label: confirm_label,
-    state: McpAskState::Asked,
-    thread: thread_opt,
-    ts: ts_opt,
-    by: None,
-  }
-  let kept : Array[McpAsk] = []
-  for i in 0..<self.asks.length() {
-    let x = self.asks[i]
-    let is_old_same = x.session == session && (x.state is McpAskState::Asked)
-    if !is_old_same {
-      kept.push(x)
-    }
-  }
-  kept.push(ask)
-  let trimmed : Array[McpAsk] = []
-  let start = if kept.length() > MAX_PENDING_ASKS { kept.length() - MAX_PENDING_ASKS } else { 0 }
-  for i in start..<kept.length() {
-    trimmed.push(kept[i])
-  }
-  self.asks = trimmed
+}
+
+fn mcp_posted_reply(ask_id : String, confirm_label : String) -> base_codec::Json {
   base_codec::json_obj(
     [
       ("ask", base_codec::json_str(ask_id)),
@@ -1932,6 +1899,269 @@ fn ManagedMcpAsks::post_ask(
       ),
     ],
   )
+}
+
+/// Validate and prepare an `mcp_servers` call without mutating `self.asks` or posting a card.
+pub fn ManagedMcpAsks::prepare_tool(
+  self : ManagedMcpAsks,
+  session : String,
+  ws_opt : Option[String],
+  raw_args : base_codec::Json,
+  current_cfg : Array[(String, ManagedServerConfig)],
+  views : Array[base_codec::Json],
+) -> Result[McpToolPlan, String] {
+  let args = flatten_mcp_args(raw_args)
+  let action = match base_codec::json_get(args, "action") {
+    Some(base_codec::Json::Str(s)) => s.trim()
+    _ => ""
+  }
+  if action == "list" {
+    return Ok(McpToolPlan::Immediate(base_codec::json_obj([("servers", base_codec::json_arr(views))])))
+  }
+  let ws = match ws_opt {
+    Some(w) => w
+    None => return Err("this chat is of no workspace here")
+  }
+  let reason = match base_codec::json_get(args, "reason") {
+    Some(base_codec::Json::Str(r)) => station_common::truncate_utf16(r.trim(), 400)
+    _ => ""
+  }
+  let (name_opt, patch_opt, text) = if action == "upsert" {
+    let name = match base_codec::json_get(args, "name") {
+      Some(base_codec::Json::Str(s)) => s.trim()
+      _ => ""
+    }
+    if name.length() == 0 {
+      return Err("name is required for upsert")
+    }
+    let entry = build_mcp_entry(args)
+    let is_update = has_server(current_cfg, name)
+    let patch = base_codec::json_obj([(name, entry)])
+    // Validate up front so invalid configs fail immediately without posting an approval card.
+    match merge_managed_mcp_patch(current_cfg, patch) {
+      Err(e) => return Err(e)
+      Ok(_) => ()
+    }
+    (Some(name), Some(patch), format_server_summary(name, entry, is_update, reason))
+  } else if action == "remove" {
+    let name = match base_codec::json_get(args, "name") {
+      Some(base_codec::Json::Str(s)) => s.trim()
+      _ => ""
+    }
+    if name.length() == 0 {
+      return Err("name is required for remove")
+    }
+    if !has_server(current_cfg, name) {
+      return Err("no managed MCP server named \"" + name + "\" on this station")
+    }
+    let patch = base_codec::json_obj([(name, base_codec::json_null())])
+    (Some(name), Some(patch), mcp_card_text([mcp_say("remove", [("name", name)])], reason))
+  } else if action == "reload" {
+    let name_opt = match base_codec::json_get(args, "name") {
+      Some(base_codec::Json::Str(s)) if s.trim().length() > 0 => Some(s.trim())
+      _ => None
+    }
+    match name_opt {
+      Some(name) => if !has_server(current_cfg, name) {
+        return Err("no managed MCP server named \"" + name + "\" on this station")
+      }
+      None => ()
+    }
+    let title = match name_opt {
+      Some(name) => mcp_say("reloadOne", [("name", name)])
+      None => mcp_say("reloadAll")
+    }
+    (name_opt, None, mcp_card_text([title], reason))
+  } else {
+    return Err("action must be one of list, upsert, remove, reload")
+  }
+  let ask_id = "mcp_" + (self.random_hex)(6)
+  let confirm_label = mcp_confirm_label()
+  let ask = McpAsk::{
+    id: ask_id,
+    session: session,
+    ws: ws,
+    action: action,
+    name: name_opt,
+    patch: patch_opt,
+    confirm_label: confirm_label,
+    state: McpAskState::Asked,
+    thread: None,
+    ts: None,
+    by: None,
+  }
+  let probe = McpAsk::{
+    ..ask,
+    thread: Some(MAX_ASK_THREAD_INT32),
+    ts: Some("9999999999999.999999"),
+  }
+  let kept : Array[McpAsk] = []
+  for i in 0..<self.asks.length() {
+    kept.push(self.asks[i])
+  }
+  kept.push(probe)
+  if fit_asks_list(kept, false).is_none() {
+    return Err("MCP confirmation card store is full; decide existing pending cards first")
+  }
+  let card = build_mcp_card(ask_id, action, name_opt, confirm_label)
+  Ok(McpToolPlan::PostCard(PreparedMcpAsk::{ ask: ask, text: text, card: card }))
+}
+
+/// Commit a posted card into `self.asks`, returning `(replaced, serialized_json, tool_result)`.
+pub fn ManagedMcpAsks::commit_posted(
+  self : ManagedMcpAsks,
+  prepared : PreparedMcpAsk,
+  thread : Int,
+  ts : String,
+) -> Result[(Array[McpAsk], String, base_codec::Json), String] {
+  if thread < 1 || thread > MAX_ASK_THREAD_INT32 || ts.length() == 0 {
+    return Err("cannot persist MCP confirmation card: invalid posted card location")
+  }
+  let ask = McpAsk::{
+    ..prepared.ask,
+    thread: Some(thread),
+    ts: Some(ts),
+  }
+  let replaced : Array[McpAsk] = []
+  let kept : Array[McpAsk] = []
+  for i in 0..<self.asks.length() {
+    let x = self.asks[i]
+    if x.session == ask.session && x.thread == Some(thread) && (x.state is McpAskState::Asked) {
+      replaced.push(x)
+    } else {
+      kept.push(x)
+    }
+  }
+  kept.push(ask)
+  let fitted = match fit_asks_list(kept, false) {
+    Some(xs) => xs
+    None => return Err("MCP confirmation card store is full; decide existing pending cards first")
+  }
+  self.asks = fitted
+  self.seq += 1
+  Ok((replaced, self.to_json_string(), mcp_posted_reply(ask.id, ask.confirm_label)))
+}
+
+/// Roll back a committed ask after persistence fails, restoring replaced pending asks on the same thread unless superseded.
+pub fn ManagedMcpAsks::rollback_posted(
+  self : ManagedMcpAsks,
+  ask_id : String,
+  session : String,
+  thread : Int,
+  replaced : Array[McpAsk],
+) -> Unit {
+  let still : Array[McpAsk] = []
+  let mut has_thread_asked = false
+  let seen : Map[String, Bool] = Map::new()
+  for i in 0..<self.asks.length() {
+    let x = self.asks[i]
+    if x.id == ask_id { continue }
+    still.push(x)
+    seen.set(x.id, true)
+    if x.session == session && x.thread == Some(thread) && (x.state is McpAskState::Asked) {
+      has_thread_asked = true
+    }
+  }
+  if !has_thread_asked {
+    for i in 0..<replaced.length() {
+      let old = replaced[i]
+      if !seen.contains(old.id) {
+        still.push(old)
+        seen.set(old.id, true)
+      }
+    }
+  }
+  self.asks = still
+}
+
+pub fn ManagedMcpAsks::has_pending_in_thread(self : ManagedMcpAsks, thread : Int) -> Bool {
+  for i in 0..<self.asks.length() {
+    let x = self.asks[i]
+    if (x.state is McpAskState::Asked) && x.thread == Some(thread) {
+      return true
+    }
+  }
+  false
+}
+
+pub fn ManagedMcpAsks::has_any_pending(self : ManagedMcpAsks) -> Bool {
+  for i in 0..<self.asks.length() {
+    if self.asks[i].state is McpAskState::Asked {
+      return true
+    }
+  }
+  false
+}
+
+/// Evict oldest decided asks when over count/byte bounds without dropping live `Asked` entries.
+/// Returns `false` if live `Asked` entries alone exceed count or byte limits.
+pub fn ManagedMcpAsks::refit_decided(self : ManagedMcpAsks) -> Bool {
+  match fit_asks_list(self.asks, false) {
+    Some(xs) => {
+      self.asks = xs
+      true
+    }
+    None => false
+  }
+}
+
+/// Mark confirmed-ended pending asks as declined and scrub their saved patches.
+/// Returns `(changed, had_unknown)`; `McpCardCheck::Unknown` preserves the ask and its patch.
+pub fn ManagedMcpAsks::prune_ended(
+  self : ManagedMcpAsks,
+  thread_opt : Option[Int],
+  check_pending : (Int, String, String) -> McpCardCheck,
+) -> (Bool, Bool) {
+  let mut changed = false
+  let mut had_unknown = false
+  for i in 0..<self.asks.length() {
+    let a = self.asks[i]
+    if !(a.state is McpAskState::Asked) { continue }
+    match thread_opt {
+      Some(want) if a.thread != Some(want) => continue
+      _ => ()
+    }
+    let check = match (a.thread, a.ts) {
+      (Some(th), Some(ts)) if th >= 1 && ts.length() > 0 => check_pending(th, ts, a.id)
+      _ => McpCardCheck::Ended
+    }
+    match check {
+      McpCardCheck::Pending => ()
+      McpCardCheck::Ended => {
+        a.state = McpAskState::Declined
+        a.patch = None
+        changed = true
+      }
+      McpCardCheck::Unknown => had_unknown = true
+    }
+  }
+  (changed, had_unknown)
+}
+
+/// Handle `mcp_servers` tool call (`list`, `upsert`, `remove`, `reload`).
+/// Writes validate up front and post an owner/admin confirmation card instead of mutating directly.
+pub fn ManagedMcpAsks::tool(
+  self : ManagedMcpAsks,
+  session : String,
+  ws_opt : Option[String],
+  raw_args : base_codec::Json,
+  current_cfg : Array[(String, ManagedServerConfig)],
+  views : Array[base_codec::Json],
+  post_card : (String, String, base_codec::Json) -> Option[(Int, String)],
+) -> Result[base_codec::Json, String] {
+  let prepared = match self.prepare_tool(session, ws_opt, raw_args, current_cfg, views) {
+    Ok(McpToolPlan::Immediate(res)) => return Ok(res)
+    Ok(McpToolPlan::PostCard(p)) => p
+    Err(e) => return Err(e)
+  }
+  let (thread, ts) = match post_card(session, prepared.text, prepared.card) {
+    Some(p) => p
+    None => return Err("cannot post confirmation card")
+  }
+  match self.commit_posted(prepared, thread, ts) {
+    Ok((_, _, res)) => Ok(res)
+    Err(e) => Err(e)
+  }
 }
 
 fn ManagedMcpAsks::find_ask_at(
@@ -2023,12 +2253,15 @@ pub fn ManagedMcpAsks::choose(
   }
   if !confirmed {
     ask.state = McpAskState::Declined
+    ask.patch = None
     return McpChoiceOutcome::Declined(
       ask.session,
       email + " declined the MCP server change (" + ask.action + name_part + "): nothing was changed.",
     )
   }
+  let saved_patch = ask.patch
   ask.state = McpAskState::Confirmed
+  ask.patch = None
   if ask.action == "reload" {
     let suffix = match ask.name {
       Some(n) => " \"" + n + "\""
@@ -2040,9 +2273,12 @@ pub fn ManagedMcpAsks::choose(
       email + " approved reloading MCP server" + suffix + ": reload triggered.",
     )
   }
-  let patch = match ask.patch {
+  let patch = match saved_patch {
     Some(p) => p
-    None => base_codec::json_obj([])
+    None => return McpChoiceOutcome::ApplyFailed(
+      ask.session,
+      email + " approved MCP server change (" + ask.action + quoted_name_part + "), but applying it failed: saved patch is missing",
+    )
   }
   match merge_managed_mcp_patch(current_cfg, patch) {
     Err(e) => McpChoiceOutcome::ApplyFailed(
@@ -2055,4 +2291,160 @@ pub fn ManagedMcpAsks::choose(
       email + " approved MCP server change (" + ask.action + quoted_name_part + "): applied.",
     )
   }
+}
+
+fn opt_str_json(v : Option[String]) -> base_codec::Json {
+  match v {
+    Some(s) => base_codec::json_str(s)
+    None => base_codec::json_null()
+  }
+}
+
+fn ask_state_str(s : McpAskState) -> String {
+  match s {
+    McpAskState::Asked => "asked"
+    McpAskState::Confirmed => "confirmed"
+    McpAskState::Declined => "declined"
+  }
+}
+
+fn parse_ask_state(s : String) -> Option[McpAskState] {
+  match s {
+    "asked" => Some(McpAskState::Asked)
+    "confirmed" => Some(McpAskState::Confirmed)
+    "declined" => Some(McpAskState::Declined)
+    _ => None
+  }
+}
+
+/// Encode `self.asks` using Node's exact `mcp-asks.json` format so Node and Pion handovers share pending cards.
+pub fn ManagedMcpAsks::to_json(self : ManagedMcpAsks) -> base_codec::Json {
+  asks_to_json(self.asks)
+}
+
+pub fn ManagedMcpAsks::to_json_string(self : ManagedMcpAsks) -> String {
+  base_codec::json_stringify(self.to_json())
+}
+
+/// Strictly replace `self.asks` from a parsed JSON array, failing without clobbering `self.asks` on non-array root
+/// or unrecoverable oversize. Returns `Ok(changed)` when any malformed/stale/duplicate/excess entry was dropped or scrubbed.
+pub fn ManagedMcpAsks::load_json_strict(self : ManagedMcpAsks, j : base_codec::Json) -> Result[Bool, String] {
+  let items = match j {
+    base_codec::Json::Arr(xs) => xs
+    _ => return Err("root must be an array")
+  }
+  let mut changed = false
+  let parsed : Array[McpAsk] = []
+  let by_id : Map[String, Int] = Map::new()
+  for i in 0..<items.length() {
+    let item = items[i]
+    match item {
+      base_codec::Json::Obj(_) => ()
+      _ => { changed = true; continue }
+    }
+    let id = match station_common::json_str_field(item, "id") {
+      Some(s) if s.length() > 0 => s
+      _ => { changed = true; continue }
+    }
+    let session = match station_common::json_str_field(item, "session") {
+      Some(s) if s.length() > 0 => s
+      _ => { changed = true; continue }
+    }
+    let ws = match station_common::json_str_field(item, "ws") {
+      Some(s) if s.length() > 0 => s
+      _ => { changed = true; continue }
+    }
+    let confirm_label = match station_common::json_str_field(item, "confirmLabel") {
+      Some(s) if s.length() > 0 => s
+      _ => { changed = true; continue }
+    }
+    let action = match station_common::json_str_field(item, "action") {
+      Some(s) if s == "upsert" || s == "remove" || s == "reload" => s
+      _ => { changed = true; continue }
+    }
+    let state = match station_common::json_str_field(item, "state") {
+      Some(s) => match parse_ask_state(s) {
+        Some(st) => st
+        None => { changed = true; continue }
+      }
+      None => { changed = true; continue }
+    }
+    let raw_name = base_codec::json_get(item, "name")
+    let name_opt = match raw_name {
+      None | Some(base_codec::Json::Null) => None
+      Some(base_codec::Json::Str(s)) => if s.length() == 0 { None } else { Some(s) }
+      _ => { changed = true; continue }
+    }
+    if action != "reload" && name_opt.is_none() {
+      changed = true
+      continue
+    }
+    let raw_thread = base_codec::json_get(item, "thread")
+    let thread_opt = valid_ask_thread(raw_thread)
+    match raw_thread {
+      None | Some(base_codec::Json::Null) => ()
+      Some(_) if thread_opt.is_none() => changed = true
+      _ => ()
+    }
+    let ts_opt = match station_common::json_str_field(item, "ts") {
+      Some(s) if s.length() > 0 => Some(s)
+      _ => None
+    }
+    let raw_patch = base_codec::json_get(item, "patch")
+    let patch_opt = if state is McpAskState::Asked {
+      if thread_opt.is_none() || ts_opt.is_none() {
+        changed = true
+        continue
+      }
+      if action == "reload" {
+        if raw_patch.is_some() { changed = true }
+        None
+      } else {
+        match valid_ask_patch(action, name_opt, raw_patch) {
+          Some(p) => Some(p)
+          None => { changed = true; continue }
+        }
+      }
+    } else {
+      if raw_patch.is_some() { changed = true }
+      None
+    }
+    match by_id.get(id) {
+      Some(prev_idx) => {
+        changed = true
+        let next : Array[McpAsk] = []
+        for k in 0..<parsed.length() {
+          if k != prev_idx { next.push(parsed[k]) }
+        }
+        parsed.clear()
+        for k in 0..<next.length() { parsed.push(next[k]) }
+        by_id.clear()
+        for k in 0..<parsed.length() { by_id.set(parsed[k].id, k) }
+      }
+      None => ()
+    }
+    by_id.set(id, parsed.length())
+    parsed.push(
+      McpAsk::{
+        id: id,
+        session: session,
+        ws: ws,
+        action: action,
+        name: name_opt,
+        patch: patch_opt,
+        confirm_label: confirm_label,
+        state: state,
+        thread: thread_opt,
+        ts: ts_opt,
+        by: station_common::json_str_field(item, "by"),
+      },
+    )
+  }
+  let fitted = match fit_asks_list(parsed, true) {
+    Some(xs) => xs
+    None => return Err("exceeded size limit")
+  }
+  if fitted.length() != parsed.length() { changed = true }
+  self.asks = fitted
+  Ok(changed)
 }

@@ -37,7 +37,7 @@ for (const version of [1, 2]) for (const scenario of ["retry", "in flight", "res
     t.after(() => r.close());
     const { store, hub } = r;
     const bucket = new Bucket();
-    const backup = () => readBackupConfig(targetConfig());
+    const backup = () => readBackupConfig(targetConfig(), "ws");
     const target = backup().s3[0]!;
     const ws = "ws", origin = ORIGIN;
     const client = bucket.s3Client(target);
@@ -166,8 +166,8 @@ for (const [external, cold, packed] of [
     const bucket = new Bucket();
     const origin = ORIGIN;
     const { store, hub } = r;
-    store.cloudDeleteRoutes = () => deleteRoutes(readBackupConfig(targetConfig()), origin, [], "ws");
-    const cloud = new CloudArchive({ store, config: () => r.config, backup: () => readBackupConfig(targetConfig()),
+    store.cloudDeleteRoutes = () => deleteRoutes(readBackupConfig(targetConfig(), "ws"), origin, [], "ws");
+    const cloud = new CloudArchive({ store, config: () => r.config, backup: () => readBackupConfig(targetConfig(), "ws"),
       home: () => "ws", origin: () => origin, now: () => 100, restoring: () => false, client: (target) => bucket.client(target) });
     // Drive upkeep explicitly after the final deletion.
     cloud.kick = () => {};
@@ -286,7 +286,7 @@ for (const [external, cold, packed] of [
         const oldHub = r.newHub({ chats: () => undefined });
         r.store = store;
         const jobs: (() => Promise<unknown>)[] = [];
-        const backup = () => readBackupConfig(targetConfig());
+        const backup = () => readBackupConfig(targetConfig(), "ws");
         const target = backup().s3[0]!;
         stale.cloudDeleteRoutes = store.cloudDeleteRoutes;
         stale.cloudReplay = sessionReplays(oldHub, { spawn(f) { jobs.push(f); } });
@@ -534,7 +534,7 @@ for (const external of [false, true]) {
       raw.connects.find((c: { id: string }) => c.id === "cl").workspace = "home";
       raw.connects.find((c: { id: string }) => c.id === "gpt").workspace = "other";
     });
-    store.cloudDeleteRoutes = () => deleteRoutes(readBackupConfig(targetConfig()), ORIGIN, [], "home");
+    store.cloudDeleteRoutes = () => deleteRoutes(readBackupConfig(targetConfig(), "home"), ORIGIN, [], "home");
     const channel = "C1", threadTs = "1700000000.000100";
     const a = sessionKey("cl", channel, threadTs), b = sessionKey("gpt", channel, threadTs);
     await r.accept(message({ channel, ts: threadTs, threadTs, addressed: true }), "cl");

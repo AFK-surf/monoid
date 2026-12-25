@@ -69,6 +69,26 @@ fn re_said(h : Harness) -> ReSaid {
       d.rows.set(k, row)
       return Some([base_codec::Json::Null])
     }
+    if stmt.starts_with("SELECT i, k, call, dest, failed, refused FROM slack_said") {
+      // `slack_out_index_read`: the session's `out = 1` rows by `(i, k)`.
+      let found : Array[Array[base_codec::Json]] = []
+      for r in of_session(param_text(p, 0), param_text(p, 1)) {
+        if sql::col_int(r, 2) == 1 {
+          let mut j = found.length()
+          found.push(r)
+          while j > 0 && (sql::col_int(found[j - 1], 0) > sql::col_int(r, 0) || (sql::col_int(found[j - 1], 0) == sql::col_int(r, 0) && sql::col_int(found[j - 1], 1) > sql::col_int(r, 1))) {
+            found[j] = found[j - 1]
+            j -= 1
+          }
+          found[j] = r
+        }
+      }
+      let rows : Array[base_codec::Json] = []
+      for r in found {
+        rows.push(base_codec::json_arr([r[0], r[1], r[3], r[7], r[9], r[10]]))
+      }
+      return Some(rows)
+    }
     if stmt.starts_with("SELECT i, dest, failed, refused FROM slack_said") {
       for r in of_session(param_text(p, 0), param_text(p, 1)) {
         let by_call = stmt.contains("call = ?")
@@ -405,45 +425,44 @@ test "runtime: Slack transcript changes refresh only the sessions and Slack name
   answer_workspace(h, IT_WS2, [IT_ST1])
   let first = IT_WS1 + "/" + IT_ST1
   let other = IT_WS2 + "/" + IT_ST1
-  let evaluated : Array[(String, String)] = []
-  h.extra_sql.push(fn(stmt : String, p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
-    if stmt == "SELECT detail FROM session WHERE station = ? AND key = ?" {
-      evaluated.push((param_text(p, 0), param_text(p, 1)))
-    }
-    None
-  })
   let readers = [(first, "used"), (first, "idle"), (other, "used")]
+  let drain_evaluated = fn() -> Array[(String, String)] {
+    let before : Array[Int64] = []
+    for pair in readers {
+      before.push(sess.core.history_used_at(pair.0, pair.1))
+    }
+    let _ = drain_and_emit(sess)
+    let out : Array[(String, String)] = []
+    for i in 0..<readers.length() {
+      if sess.core.history_used_at(readers[i].0, readers[i].1) > before[i] {
+        out.push(readers[i])
+      }
+    }
+    out
+  }
   for i in 0..<readers.length() {
     let pair = readers[i]
     send(h, sess, "{\"id\":" + (201 + i).to_string() + ",\"subscribe\":{\"topic\":\"history\",\"station\":\"" + pair.0 + "\",\"key\":\"" + pair.1 + "\"}}")
   }
   re_must(emitted("\"id\":201,") >= 1 && emitted("\"id\":202,") >= 1 && emitted("\"id\":203,") >= 1, "each public subscription gets its first value")
-  evaluated.clear()
   // The first speaker is a new station-wide name. Two history readers need it.
   re_heard(sess, first, "used", "hello")
-  evaluated.clear()
-  let _ = drain_and_emit(sess)
-  re_must(evaluated == [(first, "used"), (first, "idle")], "new Slack names refresh only the station's readers")
-  evaluated.clear()
+  let ev1 = drain_evaluated()
+  re_must(ev1 == [(first, "used"), (first, "idle")], "new Slack names refresh only the station's readers")
   re_heard(sess, first, "used", "edited")
-  evaluated.clear()
-  let _ = drain_and_emit(sess)
-  re_must(evaluated == [(first, "used")], "unchanged Slack names leave both unrelated readers at zero evaluations, reads=" + evaluated.length().to_string())
-  evaluated.clear()
+  let ev2 = drain_evaluated()
+  re_must(ev2 == [(first, "used")], "unchanged Slack names leave both unrelated readers at zero evaluations, reads=" + ev2.length().to_string())
   re_heard(sess, first, "unshown", "same speaker")
-  evaluated.clear()
-  let _ = drain_and_emit(sess)
-  re_must(evaluated.length() == 0, "an unobserved session with no sender changes causes no recomputations")
+  let ev3 = drain_evaluated()
+  re_must(ev3.length() == 0, "an unobserved session with no sender changes causes no recomputations")
   // Keep the same name in another watched transcript before releasing the first reader.
   re_heard(sess, first, "idle", "second reader")
-  evaluated.clear()
-  let _ = drain_and_emit(sess)
-  re_must(evaluated == [(first, "idle")], "the second reader receives only its own transcript change")
+  let ev4 = drain_evaluated()
+  re_must(ev4 == [(first, "idle")], "the second reader receives only its own transcript change")
   send(h, sess, "{\"id\":201,\"unsubscribe\":true}")
   re_heard(sess, first, "used", "edited again")
-  evaluated.clear()
-  let _ = drain_and_emit(sess)
-  re_must(evaluated.length() == 0, "an unsubscribed reader receives no further evaluations")
+  let ev5 = drain_evaluated()
+  re_must(ev5.length() == 0, "an unsubscribed reader receives no further evaluations")
 }
 
 test "runtime: slack_said_range_of caches exact and narrowed windows and invalidates on write and forget" {

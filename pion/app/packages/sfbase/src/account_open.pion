@@ -156,7 +156,7 @@ pub fn profile_carried_of(station : String, id : String) -> Option[codec::Json] 
 
 ///|
 /// What a press opening the settings' route `r` in workspace `w` asks before the page opens (open_answered), on `src`:
-/// route_asks, and where a card, a panel or a sheet waits for what it reads too (gates_opens, MBUI_OPEN_WHOLE) all its
+/// route_asks, and where a card, a panel or a sheet waits for what it reads too (gates_opens, STILLFAIL_OPEN_WHOLE) all its
 /// page reads as it is first drawn (page_reads.mbt route_reads, the same table the pane's and the stack's waits read),
 /// so none opens on its bones while the core reads what the device holds; one that waits on a station opens at once,
 /// showing that it waits.
@@ -293,14 +293,15 @@ pub fn show_answered(src : Source, d : DecisionOpen, at : String, show : () -> U
 
 ///|
 /// show_answered, what waits returned (press_wait's, done at once where nothing is to wait for): given up by the press's
-/// control where a press after it asks for another (a tab of a chat's panel pressed while another waits).
-pub fn show_answered_wait(src : Source, d : DecisionOpen, at : String, show : () -> Unit, then? : (((String, collections::OrderedMap[String, codec::Json])) -> Option[codec::Json]) -> Array[(String, collections::OrderedMap[String, codec::Json])]) -> PressWait {
+/// control where a press after it asks for another (a tab of a chat's panel pressed while another waits). `most`: as
+/// press_wait's (@sf.open_hold_ms for a panel's tab: a station that never answers never holds the press for ever).
+pub fn show_answered_wait(src : Source, d : DecisionOpen, at : String, show : () -> Unit, then? : (((String, collections::OrderedMap[String, codec::Json])) -> Option[codec::Json]) -> Array[(String, collections::OrderedMap[String, codec::Json])], most? : Double) -> PressWait {
   let asks = d.asks
   if asks.is_empty() || src.read_only {
     return press_wait(fn() { true }, show)
   }
   let (answered, leases) = asked_now(src, asks, then?=then)
-  press_wait(answered, fn() { hand_over_shown(at, leases, show) }, let_go=fn() { collections::arr_each(leases, fn(l) { l.cancel() }) })
+  press_wait(answered, fn() { hand_over_shown(at, leases, show) }, let_go=fn() { collections::arr_each(leases, fn(l) { l.cancel() }) }, most?=most)
 }
 
 ///|
@@ -339,7 +340,7 @@ pub fn switch_answered(src : Source, asks : Array[(String, collections::OrderedM
 
 ///|
 /// A panel or a sheet drawn by the old view (`@sf.panel`, whose body reads as frames build it, not as it is made: no
-/// OpenGate of its own) opened by a press: where what opens waits for what it shows (gates_opens, MBUI_OPEN_WHOLE),
+/// OpenGate of its own) opened by a press: where what opens waits for what it shows (gates_opens, STILLFAIL_OPEN_WHOLE),
 /// once `asks` (what its body reads as it is first drawn, said by the code it reads them by) are answered, the screen as
 /// it was meanwhile (press_wait, open_hold_ms at most); else, or asking nothing, at once. What was asked is held by
 /// what it opened, as long as that is drawn (presented_held): it puts nothing on the stack (app.nav), so open_answered's
@@ -362,27 +363,27 @@ pub fn open_old_whole(src : Source, asks : Array[(String, collections::OrderedMa
 /// after it came; at once where they are answered already. What was asked is held by the panel as long as it is drawn
 /// (presented_held), so its nodes take it over without asking anew. A replay of a run from before asks nothing ahead
 /// (switches_ahead), opened at once. What waits is returned: given up by the press's control where it is pressed again
-/// meanwhile.
-pub fn present_answered(src : Source, asks : Array[(String, collections::OrderedMap[String, codec::Json])], open : () -> Unit) -> PressWait {
+/// meanwhile. `most`: as press_wait's.
+pub fn present_answered(src : Source, asks : Array[(String, collections::OrderedMap[String, codec::Json])], open : () -> Unit, most? : Double) -> PressWait {
   if asks.is_empty() || src.read_only || !(src.switches_ahead)() {
     return press_wait(fn() { true }, open)
   }
   let (answered, leases) = asked_now(src, asks)
-  press_wait(answered, fn() { presented_held(leases, open) }, let_go=fn() { collections::arr_each(leases, fn(l) { l.cancel() }) })
+  press_wait(answered, fn() { presented_held(leases, open) }, let_go=fn() { collections::arr_each(leases, fn(l) { l.cancel() }) }, most?=most)
 }
 
 ///|
 /// show_answered_wait, waiting as well for `ready` (what the page shown reads that is no topic: a call's answer it keeps,
 /// an agent's history's transcript's place) before `show`; a replay of a run from before asks nothing ahead
-/// (switches_ahead), shown at once.
-pub fn show_answered_with(src : Source, asks : Array[(String, collections::OrderedMap[String, codec::Json])], ready : () -> Bool, at : String, show : () -> Unit) -> PressWait {
+/// (switches_ahead), shown at once. `most`: as press_wait's.
+pub fn show_answered_with(src : Source, asks : Array[(String, collections::OrderedMap[String, codec::Json])], ready : () -> Bool, at : String, show : () -> Unit, most? : Double) -> PressWait {
   if src.read_only || !(src.switches_ahead)() {
     return press_wait(fn() { true }, show)
   }
   let (answered, leases) = asked_now(src, asks)
   press_wait(fn() { answered() && ready() }, fn() { hand_over_shown(at, leases, show) }, let_go=fn() {
     collections::arr_each(leases, fn(l) { l.cancel() })
-  })
+  }, most?=most)
 }
 
 ///|

@@ -1,0 +1,67 @@
+import "base_codec"
+
+fn fs_ids(sort : String, manual : String, collapsed~ : String = "", memo~ : Option[PersonalArcMemo] = None) -> String {
+  let doc = parse_json_or_null("{\"folders\":{\"f\":{\"name\":\"F\"}},\"order\":{\"byFolder\":{\"f\":" + manual + "}}}")
+  let row = fn(id : String, created : Int, active : Int, more : String) -> String {
+    "{\"id\":\"" + id + "\",\"station\":\"s\",\"pinFolder\":\"f\",\"createdAt\":" + created.to_string() + ",\"lastActiveAt\":" + active.to_string() + more + "}"
+  }
+  let body = parse_json_or_null("{\"days\":[{\"label\":\"D\",\"items\":[" +
+    row("busy", 1, 50, ",\"tone\":\"busy\"") + "," + row("waiting", 2, 40, ",\"tone\":\"busy\",\"stateLead\":\"wait\"") + "," +
+    row("done", 3, 30, ",\"tone\":\"done\"") + "," + row("ask", 4, 20, ",\"tone\":\"wait\"") + "," +
+    row("ask2", 5, 60, ",\"tone\":\"wait\"") + "," + row("failed", 6, 10, ",\"tone\":\"alert\"") + "," + row("quiet", 7, 70, "") + "," +
+    row("ended", 8, 80, ",\"settled\":true,\"stateLead\":\"done\"") + "," + row("watched", 9, 5, ",\"stateLead\":\"watch\"") +
+    ",{\"id\":\"loose1\",\"station\":\"s\",\"lastActiveAt\":1,\"tone\":\"busy\"},{\"id\":\"loose2\",\"station\":\"s\",\"lastActiveAt\":9}]}]}")
+  let pg = group_paging_of(collapsed, None, Map::new(), folder_sort=sort)
+  let made = match memo {
+    Some(m) => personal_arc_kept(m, body, doc, pg, "en", false, 40, Map::new(), None)
+    None => personal_arc(body, doc, pg, "en", false, 40, Map::new())
+  }
+  let out : Array[String] = []
+  for g in j_arr(made, "groups") { for it in j_arr(g, "items") { out.push(j_str(it, "id")) } }
+  out.join(",")
+}
+
+test "a folder goes by the device's sort, the unclassified after it as they were" {
+  let by_hand = "[\"s/done\",\"s/busy\"]"
+  let loose = ",loose1,loose2"
+  for c in [
+    ("", "done,busy,watched,ended,quiet,failed,ask2,ask,waiting"),
+    ("created:asc", "busy,waiting,done,ask,ask2,failed,quiet,ended,watched"),
+    ("created:desc", "watched,ended,quiet,failed,ask2,ask,done,waiting,busy"),
+    ("updated:asc", "watched,failed,ask,done,waiting,busy,ask2,quiet,ended"),
+    ("updated:desc", "ended,quiet,ask2,busy,waiting,done,ask,failed,watched"),
+    ("status:wait,alert,done,busy,waiting,watch,idle,settled", "ask2,ask,failed,done,busy,waiting,watched,quiet,ended"),
+    // (an order from before the last two)
+    ("status:wait,alert,done,busy,waiting,idle", "ask2,ask,failed,done,busy,waiting,watched,quiet,ended"),
+    ("status:idle,waiting,busy,done,alert,wait", "quiet,ended,waiting,watched,busy,done,failed,ask2,ask"),
+    ("not one", "done,busy,watched,ended,quiet,failed,ask2,ask,waiting"),
+  ] {
+    assert_eq(fs_ids(c.0, by_hand), c.1 + loose)
+  }
+}
+
+test "a list kept is made again as its folders' sort changes" {
+  let memo = Some(PersonalArcMemo::new())
+  let up = fs_ids("created:asc", "[]", memo~)
+  let down = fs_ids("created:desc", "[]", memo~)
+  assert(up != down)
+  assert_eq(fs_ids("created:desc", "[]"), down)
+}
+
+test "a folder's sort goes by the times read beside its rows, one only just made here the newest" {
+  let body = parse_json_or_null("{\"days\":[{\"label\":\"D\",\"items\":[{\"id\":\"a\",\"station\":\"s\",\"pinFolder\":\"f\"},{\"id\":\"b\",\"station\":\"s\",\"pinFolder\":\"f\"},{\"id\":\"new\",\"station\":\"s\",\"pinFolder\":\"f\"}]}]}")
+  let doc = parse_json_or_null("{\"folders\":{\"f\":{\"name\":\"F\"}}}")
+  let created = Map::new()
+  created.set("s/a", 2L)
+  created.set("s/b", 1L)
+  let active = Map::new()
+  active.set("s/a", 1L)
+  active.set("s/b", 2L)
+  for c in [("updated:desc", "new,b,a"), ("updated:asc", "a,b,new"), ("created:desc", "new,a,b"), ("created:asc", "b,a,new"), ("status:busy", "new,b,a")] {
+    let pg = group_paging_of("", None, Map::new(), folder_sort=c.0)
+    let made = personal_arc(body, doc, pg, "en", false, 40, created, active~)
+    let ids : Array[String] = []
+    for it in j_arr(j_arr(made, "groups")[0], "items") { ids.push(j_str(it, "id")) }
+    assert_eq(ids.join(","), c.1)
+  }
+}

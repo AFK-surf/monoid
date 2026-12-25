@@ -45,7 +45,7 @@ fn gap_core(rt : effect::Runtime, remote : ChStation) -> (ClientCore, sqlite_she
         meter.lasts += 1
         if meter.fail_last { return shell::AskResult::Err(shell::ShellError::{ message: "database is locked" }) }
       }
-      if stmt.starts_with("SELECT count(*), ") && stmt.contains("FROM entry WHERE") { meter.coverage += 1 }
+      if (stmt.starts_with("SELECT count(*), ") && stmt.contains("FROM entry WHERE")) || stmt == store::ENTRY_SPAN_COVERAGE { meter.coverage += 1 }
       if op != "sql.all" || !stmt.contains("FROM entry WHERE") { return sh.answer(op, args) }
       let maximum = stmt == "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT 1"
       if maximum { meter.max_calls += 1 }
@@ -66,6 +66,7 @@ fn gap_core(rt : effect::Runtime, remote : ChStation) -> (ClientCore, sqlite_she
     },
     fn(n : Int) -> Bytes { Bytes::new(n) },
   )
+  seed_empty_account(sh, "gap")
   let db = match store::open_account_db(wrapped, "gap") {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(_) => panic("gap open")
@@ -344,6 +345,8 @@ test "entry gap SQL failure, rollback, deletion and access loss cannot advance a
   sh.fail_commits = 1
   let read = TRead::Range(999, 999, false)
   let _ = core.history_apply(st, HistoryRead::Entries(7, read), 200, dk_parse(nc_page(999, 999, 1000)))
+  // (the page waits in the account's deferred transaction: its commit, failing, rolls it back)
+  let _ = core.db.flush_soon()
   ch_must(!core.entry_progress(st, 7, read), "rolled back")
   gap_seed(core, 999, 999)
   ch_must(core.entry_progress(st, 7, read), "concurrent fill is real progress")
@@ -400,6 +403,7 @@ test "entry gap fixed inputs bound the cold walk and never rescan a confirmed su
     let peak = if size < HISTORY_HOLE_WINDOW { size } else { HISTORY_HOLE_WINDOW }
     ch_must(meter.lasts == 1 && meter.reads == count && meter.peak == peak && meter.rows == size + 1, "cold " + size.to_string() + " reads/peak/rows " + meter.reads.to_string() + "/" + meter.peak.to_string() + "/" + meter.rows.to_string())
     meter.clear()
+    let start = sh.ran.length()
     for page in 0..<4 {
       let end = 201 - page * 50
       let path = entries_path(7, TRead::Range(end - 49, end, false))
@@ -408,7 +412,9 @@ test "entry gap fixed inputs bound the cold walk and never rescan a confirmed su
       rt.tick()
     }
     ch_must(slot.backfill_req == 0L && pt_unanswered(remote) == "" && remote.asked.length() == 4, "four pages")
-    ch_must(meter.peak <= 1 && meter.rows <= 12 && meter.reads <= 12, "suffix scanned again " + size.to_string() + " reads/peak/rows " + meter.reads.to_string() + "/" + meter.peak.to_string() + "/" + meter.rows.to_string())
+    let comparisons = co_ran(sh, start, "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n")
+    ch_must(comparisons == 4, "one comparison per page")
+    ch_must(meter.peak <= 1 && meter.rows <= 12 && meter.reads - comparisons <= 12, "suffix scanned again " + size.to_string() + " reads/peak/rows " + meter.reads.to_string() + "/" + meter.peak.to_string() + "/" + meter.rows.to_string())
     ch_must(core.log_indices.total == 0, "no full keys retained")
     remote.asked.clear()
     remote.answered.clear()
@@ -614,9 +620,9 @@ test "entry gap foreground pages use the numbers hook while grouped and single h
     core.history_keep_suffix(entry_span_key(st, 7), suffix, false)
     let mut count = 0
     let previous = core.events.on_entry_numbers
-    core.events.on_entry_numbers = fn(before, after, numbers) -> Unit {
+    core.events.on_entry_numbers = fn(before, after, numbers, removed) -> Unit {
       count += numbers.length()
-      previous(before, after, numbers)
+      previous(before, after, numbers, removed)
     }
     let read = TRead::Range(152, 201, false)
     let body = dk_parse(nc_page(152, 201, 1000))
@@ -753,6 +759,7 @@ test "entry gap composer drops stale progress on deletion or a database switch" 
       ch_must(gap_said_step(core, meter, st, 3000, 3000, 3000, walk) is GapSuffix::More, "suffix in progress")
     }
     if swap {
+      sh.seed_empty_account("gap-new")
       let fresh = match store::open_account_db(sh.sh, "gap-new") {
         sql::SqlResult::Ok(h) => h.db
         sql::SqlResult::Err(_) => panic("new database")
@@ -857,7 +864,8 @@ test "entry gap only a continuous run of committed upserts preserves evicted key
   for mode in ["history", "unknown", "delete", "rollback", "clear"] {
     let (core, sh, _) = gap_core(effect::Runtime::new(), ChStation::new())
     let st = ch_st("st1")
-    gap_seed(core, 2, 3000)
+    // (holes at 1 and 2: the page of 1 leaves it broken, so its span never says it whole and the walk goes on)
+    gap_seed(core, 3, 3000)
     let walk = core.entry_walk(st)
     ch_must(core.entry_next(st, 7, 3000, ENTRIES_PAGE, walk) is EntryGap::More, "first window")
     let first = match walk.proof { Some(p) => p; None => panic("no proof") }
@@ -873,6 +881,7 @@ test "entry gap only a continuous run of committed upserts preserves evicted key
       if mode == "rollback" { sh.fail_commits = 1 }
       let read = TRead::Range(1, 1, false)
       let _ = core.history_apply(st, HistoryRead::Entries(7, read), 200, dk_parse(nc_page(1, 1, 3000)), window=[true])
+      let _ = core.db.flush_soon()
       ch_must(core.entry_present(st, 7, 1, 1) == Some(mode == "history"), "page commit")
     }
     core.history.suffixes.clear()

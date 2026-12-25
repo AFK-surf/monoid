@@ -1,8 +1,9 @@
 import "base_codec"
+import "session_state"
 
 fn tl_card_check(log : TimelineLog, stations : Array[(String, String)], lang : String,
   status : String, now : String) -> base_codec::Json {
-  let agent = base_codec::json_obj([("status", base_codec::json_str(status))])
+  let agent = CardAgent::{ status, session: session_state::raw_session(base_codec::json_obj([])), turns: [], jobs: [], attention: [] }
   let current = base_codec::json_obj([("text", base_codec::json_str(now))])
   let fields = base_codec::json_obj([
     ("first", base_codec::json_int(log.segment.from)),
@@ -10,7 +11,7 @@ fn tl_card_check(log : TimelineLog, stations : Array[(String, String)], lang : S
   ])
   let cached = log.card(agent, fields, stations, lang)
   let live = cj_with(fields, "timeline", base_codec::json_arr(log.snapshot()))
-  let fresh = agent_card(agent, live, stations, lang)
+  let fresh = agent_card(agent, live, stations, lang, 0.0)
   if !base_codec::json_eq(cached, fresh) { panic("different card at " + log.entries.length().to_string()) }
   if hw_arr(cached, "latest").length() > 3 { panic("too many lines") }
   cached

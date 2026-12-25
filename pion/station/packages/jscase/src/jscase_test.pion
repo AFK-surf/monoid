@@ -64,15 +64,11 @@ test "trim, trim_white, split_by, has_cases, and in_ranges boundaries" {
   // U+FEFF is JS \s but not Unicode White_Space; U+0085 is Unicode White_Space but not JS \s
   expect(trim(" \t\u{feff}abc \n\u{3000}") == "abc", "trim JS space")
   expect(trim_start(" \t\u{feff}abc \n") == "abc \n", "trim_start")
-  expect(trim_end(" \t\u{feff}abc \n\u{3000}") == " \t\u{feff}abc", "trim_end")
   expect(trim_start("\u{0085}abc") == "\u{0085}abc", "U+0085 not JS space")
   expect(trim_white("\u{0085} abc \n") == "abc", "trim_white")
   expect(trim_start_white("\u{0085} abc ") == "abc ", "trim_start_white")
-  expect(trim_end_white(" abc\u{0085}\n") == " abc", "trim_end_white")
   expect(trim_start_white("\u{feff}abc") == "\u{feff}abc", "U+FEFF not White_Space")
-  expect(trim_end_white("abc\u{feff}") == "abc\u{feff}", "U+FEFF end not White_Space")
   expect(trim_start("   ") == "", "all spaces start")
-  expect(trim_end("   ") == "", "all spaces end")
   expect(is_space(0x2028) && is_space(0x2029) && is_space(0xFEFF) && !is_space(0x85), "is_space")
   expect(is_white_space(0x85) && is_white_space(0x2028) && !is_white_space(0xFEFF), "is_white_space")
 
@@ -106,4 +102,21 @@ test "trim, trim_white, split_by, has_cases, and in_ranges boundaries" {
   expect(in_ranges([0x41, 0x5A, 0x61, 0x7A], 0x5A), "range upper bound")
   expect(!in_ranges([0x41, 0x5A, 0x61, 0x7A], 0x5B), "range gap")
   expect(!in_ranges([], 0x41), "empty range")
+}
+
+test "lower gives each malformed part one U+FFFD and trim keeps its bytes" {
+  let cases : Array[(String, String)] = [
+    ("A\xffB", "a\u{fffd}b"),
+    ("É\xe2\x82Z", "é\u{fffd}z"),
+    ("\xf0\x90\x80", "\u{fffd}"),
+    ("\xed\xa0\x80", "\u{fffd}\u{fffd}\u{fffd}"),
+    ("\xef\xbf", "\u{fffd}"),
+    ("\u{fffd}A", "\u{fffd}a"),
+    ("AΣ\xffB", "aς\u{fffd}b"),
+  ]
+  for c in cases {
+    expect(lower(c.0) == c.1, "lower of malformed bytes: " + c.1)
+  }
+  expect(trim(" \xff\u{3000}") == "\xff", "trim beside malformed bytes")
+  expect(trim("x\u{a0}\xa0") == "x\u{a0}\xa0", "a stray continuation byte is no space")
 }

@@ -17,6 +17,18 @@ import "view"
 // their words included); confirming a device, taking a station in and turning it off asked first (the presenters).
 // Turning it on is a page of its own (SecurityOpen).
 
+fn security_org_name(w : Option[codec::Json], ws : String) -> String {
+  if w is None { return sfbase::workspace_org_name(ws) }
+  settings::text(settings::field(w, "org"), "name")
+}
+
+fn security_org_node(b : view::View, org : () -> String) -> Unit {
+  sf::page_card_node(b, fn(k) {
+    sf::words_node(k, fn() { sfbase::fill("web-pages.rigs.orgManaged", [("org", org())]) }, fn() { sf::full_words }, loc="src/sfpages/security.pion@stillfail") |> ignore
+    sf::words_node(k, fn() { sf::t("web-pages.security.orgNote") }, fn() { sec_said }, loc="src/sfpages/security.pion@stillfail") |> ignore
+  }, loc="src/sfpages/security.pion@stillfail")
+}
+
 ///|
 /// 安全 (SecuritySettings, SecurityScreen), made once in node `v` as wide as `width` gives it, in the frame it is given:
 /// the workspace's lock as the core's `lock` says it (the person's own lock is no row of its own: to people there is one
@@ -51,11 +63,13 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
       }
     }
   }
+  let org = fn() { security_org_name(settings::workspace_view(core, here()).value, ws()) }
   sf::page_node(v, fn() { sf::t("web-pages.security.title") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.security.lead") }, fn() {
     lock_live(core, ws())
     let out : Array[String] = []
     let l = lock()
     match l {
+      _ if org() != "" && !settings::flag(l, "locked") && !settings::flag(l, "available") => out.push("org")
       None => out.push("waiting")
       Some(_) if !settings::flag(l, "available") => out.push("unavailable")
       Some(_) if settings::flag(l, "locked") => {
@@ -77,19 +91,16 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
         // page nobody can approve here says so in its place (`needsAppText`); made its person's only trusted device
         // while the workspace binds the lock of before, whom to ask, nothing to press (`reboundText`); its person's
         // own lock begun anew elsewhere, what happened and 是我做的，继续 (`forgetText`)
-        // (one stand, settings' LockStand, the waiting page's too: a card of it, never two that say different things)
+        // (its keys not read, `faultTitleText`: that first, with a button or without)
+        let key_fault = settings::text(me, "faultTitleText") != ""
+        if key_fault { out.push("confirm-signer") }
         match stand {
           .Rebound => out.push("rebound")
           .NeedsApp => out.push("needs-app")
-          // (its own card stands in the state's place, with what the lists under it are)
           .RootReset => ()
           .Replaced => out.push("replaced")
           .Asks =>
-          if settings::flag(me, "waiting") || settings::flag(me, "unsigned") || settings::flag(me, "ownLock") {
-            out.push("pair")
-          } else if settings::text(me, "confirmText") != "" {
-            out.push("confirm-signer")
-          }
+          if key_fault { () } else if settings::flag(me, "waiting") || settings::flag(me, "unsigned") || settings::flag(me, "ownLock") { out.push("pair") } else if settings::text(me, "confirmText") != "" { out.push("confirm-signer") }
         }
         // (what the upgrade of safe mode waits for, on the owner's device that is to finish it: first after the state,
         // where one looking for 安全模式 looks first)
@@ -100,9 +111,6 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
         pending_approval_keys(prompts(), out)
         // (what was just done and is not in effect: after the state and the upgrade)
         pending_keys(l, out)
-        if settings::flag(l, "mixedBrands") {
-          out.push("mixed-brands")
-        }
         mine_keys(l, out)
         others_keys(l, out)
         station_keys(l, out)
@@ -118,8 +126,12 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
         // (safe mode off, an app its person's own lock does not name: what joins it there first, as 密钥 offers it;
         // the core's `ownStep`, FB-99)
         return_keys(here(), l, out)
-        if settings::flag(settings::field(l, "me"), "ownStep") {
+        let me = settings::field(l, "me")
+        if settings::text(me, "confirmText") != "" || settings::text(me, "faultTitleText") != "" { out.push("confirm-signer") }
+        if settings::flag(me, "ownStep") {
           out.push("own-step")
+        } else if settings::text(vaults().value, "state") == "orphaned" || settings::text(vaults().value, "state") == "resetting" {
+          out.push("vault-after-restart")
         }
         let standing = settings::text(settings::field(l, "own"), "standing")
         if standing == "member" {
@@ -131,13 +143,18 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
         own_into(out)
         pending_approval_keys(prompts(), out)
         pending_keys(l, out)
-        out.push("off")
-        out.push("signing")
+        if org() != "" {
+          out.push("org")
+        } else {
+          out.push("off")
+          out.push("signing")
+        }
       }
     }
     out
   }, fn(b, key) {
     match key {
+      "org" => security_org_node(b, org)
       "waiting" =>
       // (read the first time: the page as it is while the lock is off, the commonest, in its bones)
       sf::waiting_node(b, fn(s) {
@@ -173,6 +190,20 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
         if web { uses + "\n" + risk } else { uses }
       }, loc="src/sfpages/security.pion@stillfail")
       "own-step" => own_step_node(b, core, here)
+      "vault-after-restart" =>
+      sf::page_card_node(b, footed=true, fn(k) {
+        sf::card_lines_node(k, fn() { sf::t("web-pages.vault.afterRestartVault") }, words=fn() { sf::t("web-pages.vault.afterRestartVaultNote") }, loc="src/sfpages/security.pion@stillfail")
+        sf::card_foot_node(k, fn(f) {
+          sf::button_node(f, fn() {
+            if settings::text(vaults().value, "state") == "resetting" {
+              sf::t("web-pages.vault.resetResume")
+            } else {
+              sf::t("web-pages.vault.openVaultPage")
+            }
+          }, fn() { (core.push)(.Vault) }, tone=.Primary, card_words=true, loc="src/sfpages/security.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/security.pion@stillfail")
+      }, loc="src/sfpages/security.pion@stillfail")
       "root-reset" => root_reset_node(b, core, ws)
       "tofu-confirm" => vault_tofu_confirm_node(b, core, here, vaults)
       "off" => lock_off_node(b, core, ws, lock)
@@ -184,6 +215,11 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
       "rebound" => rebound_node(b, core, ws, lock)
       "replaced" => replaced_node(b, core, ws, lock)
       "upgrade" => sf::section_heading_node(b, fn() { settings::text(settings::field(lock(), "upgrade"), "titleText") }, loc="src/sfpages/security.pion@stillfail")
+      "upgrade-ask" => upgrade_ask_node(b, core, ws, here, lock)
+      // (a return waiting for stations: one row, how many are left; pressed, their dialog: security_upgrade_wait.pion)
+      "upgrade-wait" => upgrade_wait_node(b, core, ws, lock)
+      // (why the upgrade is offered and what it brings, under what it waits for: the core's `noteText`)
+      "upgrade-note" => sf::page_section_note_node(b, fn() { settings::text(settings::field(lock(), "upgrade"), "noteText") }, loc="src/sfpages/security.pion@stillfail")
       k if k.starts_with(upgrade_key) =>
       upgrade_line_node(b, core, lock, match utf16::parse_int(({ let xs = k; utf16::slice(xs, utf16::len(upgrade_key), utf16::len(xs)) })) { Ok(x) => x, Err(_) => 0 })
       "pending" => sf::section_heading_node(b, fn() { settings::text(lock(), "pendingText") }, loc="src/sfpages/security.pion@stillfail")
@@ -197,7 +233,6 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
       sec_piece_node(b, waiting, utf16::substr(k, start=utf16::len(waiting_key), end=utf16::len(k)), fn(card, w, _) {
         sec_waiting_node(card, core, ws, w)
       })
-      "mixed-brands" => mixed_brands_node(b)
       "mine" => sf::section_heading_node(b, fn() { sf::t(if settings::flag(lock(), "locked") { "web-pages.security.myDevices" } else { "web-pages.security.myTrustedDevices" }) }, loc="src/sfpages/security.pion@stillfail")
       k if k.starts_with(mine_key) =>
       sec_piece_node(b, mine, utf16::substr(k, start=utf16::len(mine_key), end=utf16::len(k)), tail=fn() { may_add_device(lock()) }, fn(card, d, index) {
@@ -243,11 +278,19 @@ fn own_step_node(b : view::View, core : settings::Core, here : () -> settings::H
 }
 
 ///|
+/// Whether this device's key stands to be put right first (`me.faultTitleText`: not read; `me.confirmTitleText`: to be
+/// replaced), said in the card above the lock's.
+fn key_trouble(lock : Option[codec::Json]) -> Bool {
+  let me = settings::field(lock, "me")
+  settings::text(me, "faultTitleText") != "" || settings::text(me, "confirmTitleText") != ""
+}
+
+///|
 /// Off (Off): the lock's state, what changes when it is on and how new devices come in, a line each with its mark at
 /// its first line; the way to turn it on (where this device signs), or who may: an upgraded workspace turned off by one
 /// person alone, to another owner who and the way out (`rootText`), to that person the button that turns it on again as
 /// it was (`onAgainText`: `lock.open`, with nothing to choose, so no page of its own), at the card's foot, concentric
-/// with it.
+/// with it. Neither button while this device's key stands to be put right first (`key_trouble`): only what the card says.
 fn lock_off_node(parent : view::View, core : settings::Core, ws : () -> String, lock : () -> Option[codec::Json]) -> Unit {
   sf::page_card_node(parent, fn(k) {
     sf::status_banner_line_node(k, fn() { false }, fn() { sf::t("web-pages.security.off") }, loc="src/sfpages/security.pion@stillfail")
@@ -257,46 +300,49 @@ fn lock_off_node(parent : view::View, core : settings::Core, ws : () -> String, 
         sf::t("web-pages.security.newDevicesHow")
       }, loc="src/sfpages/security.pion@stillfail")
     }, loc="src/sfpages/security.pion@stillfail")
-    k.pick(fn() {
-      if !settings::flag(lock(), "owner") {
-        0
-      } else if settings::text(lock(), "rootText") != "" {
-        3
-      } else if !settings::flag(lock(), "canSign") {
-        2
-      } else if settings::text(lock(), "onAgainText") != "" {
-        4
-      } else {
-        1
-      }
-    }, fn(q, which) {
-      match which {
-        0 => sf::words_node(q, fn() { sf::t("web-pages.security.ownerOnly") }, fn() { sec_note }, loc="src/sfpages/security.pion@stillfail") |> ignore
-        1 =>
-        q.box(fn(a) {
-          // (last on the card, its button reaching into the card's foot corner, concentric with it, as 4's)
-          sf::style_node(a, fn() { sec_actions().then(sf::foot_reach(sf::button_height())) }, loc="src/sfpages/security.pion@stillfail")
-          a.wraps(.Is(Some(sec_actions_gap)), loc="src/sfpages/security.pion@stillfail") |> ignore
-          sf::button_node(a, fn() { sf::t("web-pages.security.turnOn") }, fn() { (core.push)(.SecurityOpen) }, tone=.Primary, loc="src/sfpages/security.pion@stillfail")
-          |> ignore
-          sf::words_node(a, fn() { sf::t("web-pages.security.signsHere") }, fn() { sec_note_line }, loc="src/sfpages/security.pion@stillfail") |> ignore
-        }, loc="src/sfpages/security.pion@stillfail")
-        |> ignore
-        3 => sf::words_node(q, fn() { settings::text(lock(), "rootText") }, fn() { sec_note }, loc="src/sfpages/security.pion@stillfail") |> ignore
-        4 => {
-          let label = fn() { settings::text(lock(), "onAgainText") }
+    // (nothing where the key is first: no foot kept for it either)
+    k.show(fn() { !settings::flag(lock(), "owner") || settings::text(lock(), "rootText") != "" || !key_trouble(lock()) }, fn(n) {
+      n.pick(fn() {
+        if !settings::flag(lock(), "owner") {
+          0
+        } else if settings::text(lock(), "rootText") != "" {
+          3
+        } else if !settings::flag(lock(), "canSign") {
+          2
+        } else if settings::text(lock(), "onAgainText") != "" {
+          4
+        } else {
+          1
+        }
+      }, fn(q, which) {
+        match which {
+          0 => sf::words_node(q, fn() { sf::t("web-pages.security.ownerOnly") }, fn() { sec_note }, loc="src/sfpages/security.pion@stillfail") |> ignore
+          1 =>
           q.box(fn(a) {
-            // (last on the card, reaching into its foot corner, concentric with it)
+            // (last on the card, its button reaching into the card's foot corner, concentric with it, as 4's)
             sf::style_node(a, fn() { sec_actions().then(sf::foot_reach(sf::button_height())) }, loc="src/sfpages/security.pion@stillfail")
-            sf::button_node(a, label, fn() {
-              settings::lock_call(core, signals::untracked(ws), "open", signals::untracked(label), [], done=sf::t("web-pages.security.turnedOn"))
-            }, tone=.Primary, busy=fn() { settings::is_doing(core, ["lock.open"], [("workspace", ws())]) }, card_words=true, loc="src/sfpages/security.pion@stillfail")
+            a.wraps(.Is(Some(sec_actions_gap)), loc="src/sfpages/security.pion@stillfail") |> ignore
+            sf::button_node(a, fn() { sf::t("web-pages.security.turnOn") }, fn() { (core.push)(.SecurityOpen) }, tone=.Primary, loc="src/sfpages/security.pion@stillfail")
             |> ignore
+            sf::words_node(a, fn() { sf::t("web-pages.security.signsHere") }, fn() { sec_note_line }, loc="src/sfpages/security.pion@stillfail") |> ignore
           }, loc="src/sfpages/security.pion@stillfail")
           |> ignore
+          3 => sf::words_node(q, fn() { settings::text(lock(), "rootText") }, fn() { sec_note }, loc="src/sfpages/security.pion@stillfail") |> ignore
+          4 => {
+            let label = fn() { settings::text(lock(), "onAgainText") }
+            q.box(fn(a) {
+              // (last on the card, reaching into its foot corner, concentric with it)
+              sf::style_node(a, fn() { sec_actions().then(sf::foot_reach(sf::button_height())) }, loc="src/sfpages/security.pion@stillfail")
+              sf::button_node(a, label, fn() {
+                settings::lock_call(core, signals::untracked(ws), "open", signals::untracked(label), [], done=sf::t("web-pages.security.turnedOn"))
+              }, tone=.Primary, busy=fn() { settings::is_doing(core, ["lock.open"], [("workspace", ws())]) }, card_words=true, loc="src/sfpages/security.pion@stillfail")
+              |> ignore
+            }, loc="src/sfpages/security.pion@stillfail")
+            |> ignore
+          }
+          _ => sf::words_node(q, fn() { sf::t("web-pages.security.webCannotSign") }, fn() { sec_note }, loc="src/sfpages/security.pion@stillfail") |> ignore
         }
-        _ => sf::words_node(q, fn() { sf::t("web-pages.security.webCannotSign") }, fn() { sec_note }, loc="src/sfpages/security.pion@stillfail") |> ignore
-      }
+      }, loc="src/sfpages/security.pion@stillfail")
     }, loc="src/sfpages/security.pion@stillfail")
   }, loc="src/sfpages/security.pion@stillfail")
 }
@@ -315,20 +361,25 @@ fn signing_node(parent : view::View) -> Unit {
 /// On (On): its state with how many sign and what it protects (a line of its own under it), what that means, and
 /// where this device does not sign, why.
 fn lock_on_node(parent : view::View, lock : () -> Option[codec::Json]) -> Unit {
-  sf::page_card_node(parent, fn(k) {
-    sf::status_banner_line_node(k, fn() { true }, fn() { sf::t("web-pages.security.on") }, loc="src/sfpages/security.pion@stillfail")
-    sf::words_node(k, fn() {
-      sf::t("web-pages.security.onMeta", args=[("signers", sfbase::count(lock(), "signers").to_string()), ("stations", sfbase::count(lock(), "protected").to_string())])
-    }, fn() { sec_state_meta }, loc="src/sfpages/security.pion@stillfail")
-    |> ignore
-    sf::words_node(k, fn() { sf::t("web-pages.security.onLead") }, fn() { sec_said }, loc="src/sfpages/security.pion@stillfail") |> ignore
+  // (what it means beside its mark on a wide page; a narrow one has not the room there: under it)
+  let narrow = sf::look_node(parent) is .Narrow
+  sf::group_node(parent, fn(g) {
+    sf::identity_head_node(g, fn(m) { sf::state_mark_node(m, "shield-check", sf::identity_head_mark) }, fn() { sf::t("web-pages.security.on") }, fn() {
+      sf::t("web-pages.security.onMeta", args=[("signers", sfbase::count(lock(), "signers").to_string()), ("stations", sfbase::count(lock(), "protected").to_string())]) + (if narrow { "" } else { "\n" + sf::t("web-pages.security.onLead") })
+    })
+    if narrow {
+      sf::block_node(g, fn(k) { sf::words_node(k, fn() { sf::t("web-pages.security.onLead") }, fn() { sec_said }, loc="src/sfpages/security.pion@stillfail") |> ignore }, loc="src/sfpages/security.pion@stillfail")
+    }
     let me = fn() { settings::field(lock(), "me") }
     // (nor where it is to be verified once: its own card says why, confirm_signer_node)
-    k.show(fn() { !settings::flag(lock(), "signs") && !settings::flag(me(), "waiting") && !settings::flag(me(), "unsigned") && settings::text(me(), "confirmText") == "" }, fn(n) {
-      sf::words_node(n, fn() {
-        sf::t(if settings::flag(lock(), "canSign") { "web-pages.security.notSignerApp" } else { "web-pages.security.notSignerWeb" })
-      }, fn() { sec_note }, loc="src/sfpages/security.pion@stillfail")
-      |> ignore
+    g.show(fn() { !settings::flag(lock(), "signs") && !settings::flag(me(), "waiting") && !settings::flag(me(), "unsigned") && settings::text(me(), "confirmText") == "" && settings::text(me(), "faultTitleText") == "" }, fn(n) {
+      sf::block_node(n, fn(k) {
+        sf::words_node(k, fn() {
+          let said = settings::text(me(), "stateText")
+          if said != "" { said } else { sf::t(if settings::flag(lock(), "canSign") { "web-pages.security.notSignerApp" } else { "web-pages.security.notSignerWeb" }) }
+        }, fn() { sec_note }, loc="src/sfpages/security.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/security.pion@stillfail")
     }, loc="src/sfpages/security.pion@stillfail")
   }, loc="src/sfpages/security.pion@stillfail")
 }
@@ -363,27 +414,33 @@ fn pair_node(parent : view::View, core : settings::Core, ws : () -> String, lock
 /// Let in by its person's own lock that does not say this device's signer (the core's `me.confirmText`): 将此设备设为
 /// 受信任设备, why in the core's words (`me.stateText`), and 验证 (`lock.confirmSigner`, the person asked once) last on
 /// the card, in its foot corner, concentric with it, a ring on it while that goes; no approval (none would help).
+/// Headed by the core's `me.confirmTitleText` where it changes the key of a device already trusted, and by
+/// `me.faultTitleText` where its keys are not read: no button there where nothing pressed here would help.
 fn confirm_signer_node(parent : view::View, core : settings::Core, ws : () -> String, lock : () -> Option[codec::Json]) -> Unit {
   let me = fn() { settings::field(lock(), "me") }
   let label = fn() { settings::text(me(), "confirmText") }
+  let title = fn() {
+    let fault = settings::text(me(), "faultTitleText")
+    let t = if fault != "" { fault } else { settings::text(me(), "confirmTitleText") }
+    if t != "" { t } else { sf::t("web-pages.security.upgradeTitle") }
+  }
   sf::page_card_node(parent, fn(k) {
-    sf::words_node(k, fn() { sf::t("web-pages.security.upgradeTitle") }, fn() { sec_state_lines }, loc="src/sfpages/security.pion@stillfail") |> ignore
+    sf::words_node(k, title, fn() { sec_state_lines }, loc="src/sfpages/security.pion@stillfail") |> ignore
     k.box(fn(v) {
       lock_steps_node(v, true)
       lock_note_node(v, fn() { settings::text(me(), "stateText") }, in_card=true)
-      v.box(fn(a) {
+      v.show(fn() { label() != "" }, fn(a) {
         sf::style_node(a, fn() { lock_actions().then(sf::foot_reach(sf::button_height())) }, loc="src/sfpages/security.pion@stillfail")
         sf::button_node(a, label, fn() { settings::lock_call(core, signals::untracked(ws), "confirmSigner", signals::untracked(label), []) }, tone=.Primary, busy=fn() { settings::is_doing(core, ["lock.confirmSigner"], [("workspace", ws())]) }, card_words=true, loc="src/sfpages/security.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/security.pion@stillfail")
-      |> ignore
     }, loc="src/sfpages/security.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/security.pion@stillfail")
 }
 
 ///|
-/// A web page left out that nobody can approve here (the core's `me.needsAppText`): in the pair's place, 请先安装客户端
+/// A web page left out that nobody can approve here (the core's `me.needsAppText`): in the pair's place, 需要一台已批准的客户端
 /// and the core's words, with no button that asks (nobody could answer it), then 下载客户端 and the machines the app
 /// runs on (what the words tell them to do, one press from here).
 fn needs_app_node(parent : view::View, core : settings::Core, ws : () -> String, lock : () -> Option[codec::Json]) -> Unit {
@@ -471,15 +528,72 @@ fn replaced_node(parent : view::View, core : settings::Core, ws : () -> String, 
 ///|
 /// 安全模式有一项升级尚未完成 (the core's `upgrade`, on the owner's device that is to finish it), as the page's list's
 /// blocks (`out`, after what is there): its title a heading, then each line it waits for a block of its own by where it
-/// stands (the core's lines have no ids: six at most and how many more), a row a piece of the section's card; none while
-/// there is none. (It finishes by itself, asking nobody: client/core-ts AGENTS.md, so no button of the person's ask.)
+/// stands (the core's lines have no ids: six at most and how many more), a row a piece of the section's card, and under
+/// them why it is offered and what it brings where the core says it (`noteText`: `upgrade-note`); none while there is
+/// none. (The handover finishes by itself, asking nobody: client/core-ts AGENTS.md, so no button of the
+/// person's ask.) Where nothing is waited for and the core offers its ask (`askText`: a moved workspace back on a chain
+/// of its own, `lock.returnToLinear`), its card (`upgrade-ask`); while such a return waits for stations (`waitedCount`),
+/// one row alone saying how many (`upgrade-wait`).
 fn upgrade_keys(l : Option[codec::Json], out : Array[String]) -> Unit {
   let u = settings::field(l, "upgrade")
   guard u is Some(codec::Json::Object(_)) else { return }
+  // (a return waiting for stations to update: one row saying how many, its dialog listing them, `upgrade-wait`)
+  if settings::number(u, "waitedCount") > 0.0 {
+    out.push("upgrade-wait")
+    return
+  }
   out.push("upgrade")
   for i, _ in settings::items(u, "lines") {
     out.push(upgrade_key + i.to_string())
   }
+  if settings::items(u, "lines").length() > 0 && settings::text(u, "noteText") != "" {
+    out.push("upgrade-note")
+  }
+  if settings::items(u, "lines").length() == 0 && settings::text(u, "askText") != "" {
+    out.push("upgrade-ask")
+  }
+}
+
+///|
+/// The upgrade's ask (`upgrade-ask`): what it upgrades, in a sentence; what it brings and what it keeps, a line each with
+/// its mark (as the card of safe mode off says what changes); and its button (the core's `askText`), which
+/// asks once more before it goes (`return_linear_dialog`), as switching to monoid does (workspace_page's
+/// `switch_monoid_node`).
+fn upgrade_ask_node(parent : view::View, core : settings::Core, ws : () -> String, here : () -> settings::Here, lock : () -> Option[codec::Json]) -> Unit {
+  let busy = fn() { settings::is_doing(core, ["lock.returnToLinear"], [("workspace", ws())]) }
+  let label = fn() { settings::text(settings::field(lock(), "upgrade"), "askText") }
+  sf::page_card_node(parent, fn(k) {
+    sf::words_node(k, fn() { sf::t("web-pages.security.returnLinearLead") }, fn() { sec_said }, loc="src/sfpages/security.pion@stillfail") |> ignore
+    sf::icon_points_node(k, fn(p) {
+      sf::icon_point_row_node(p, "shield-check", fn() { sf::t("web-pages.security.returnLinearBenefitNoForkTitle") }, rest=fn() {
+        sf::t("web-pages.security.returnLinearBenefitNoForkBody")
+      }, loc="src/sfpages/security.pion@stillfail")
+      sf::icon_point_row_node(p, "server", fn() { sf::t("web-pages.security.returnLinearBenefitSyncTitle") }, rest=fn() {
+        sf::t("web-pages.security.returnLinearBenefitSyncBody")
+      }, loc="src/sfpages/security.pion@stillfail")
+      sf::icon_point_row_node(p, "devices", fn() { sf::t("web-pages.security.returnLinearBenefitKeepTitle") }, rest=fn() {
+        sf::t("web-pages.security.returnLinearBenefitKeepBody")
+      }, loc="src/sfpages/security.pion@stillfail")
+    }, loc="src/sfpages/security.pion@stillfail")
+    k.box(fn(a) {
+      sf::style_node(a, fn() { sec_actions().then(sf::foot_reach(sf::button_height())) }, loc="src/sfpages/security.pion@stillfail")
+      sf::button_node(a, label, fn() {
+        let ws_id = signals::untracked(ws)
+        return_linear_dialog(core, ws_id, signals::untracked(here).name)
+      }, tone=.Primary, busy=busy, card_words=true, loc="src/sfpages/security.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/security.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/security.pion@stillfail")
+}
+
+///|
+/// Confirmation of the upgrade's ask (iOS 27: a fixed short title, what it does, the workspace in its facts card), then
+/// `lock.returnToLinear`.
+pub fn return_linear_dialog(core : settings::Core, ws : String, ws_name : String) -> Unit {
+  sf::confirm(sf::t("web-pages.security.returnLinearTitle"), sf::t("web-pages.security.returnLinearConfirmBody"), sf::t("web-pages.security.returnLinearAction"), facts=[(sf::t("common.confirmFact.workspace"), ws_name)], fn() {
+    settings::lock_call(core, ws, "returnToLinear", sf::t("web-pages.security.returnLinearAction"), [], done=sf::t("web-pages.security.returnLinearDone"))
+  })
 }
 
 ///|
@@ -572,7 +686,7 @@ fn upgrade_update(core : settings::Core, station : String, sending : signals::Si
 ///|
 /// 以下改动还没有生效, as the page's list's blocks (`out`, after what is there): its heading, then each change this
 /// device made that no station took yet (the core's `pending`, oldest first, of the workspace's lock and the person's
-/// own alike) a block of its own by its id, a row a piece of the section's card (a block is a row: apps/mbui/AGENTS.md),
+/// own alike) a block of its own by its id, a row a piece of the section's card (a block is a row: the MoonBit app's AGENTS.md),
 /// so one going leaves the others where they are; none while there are none.
 fn pending_keys(l : Option[codec::Json], out : Array[String]) -> Unit {
   let rows = settings::items(l, "pending")
@@ -709,30 +823,6 @@ fn sec_tap_do_node(parent : view::View, label : () -> String, press : () -> Unit
     } else {
       sf::tap_text_node(p, label, press, loc="src/sfpages/security.pion@stillfail")
     }
-  }, loc="src/sfpages/security.pion@stillfail")
-}
-
-///|
-/// Mixed-brand warning card over 我的设备 when the viewer's own devices in safe mode include both still.fail and
-/// monoid devices: warns against mixing, guides removal of old still.fail devices below, and on still.fail offers the
-/// migration guide dialog at the card's foot.
-fn mixed_brands_node(parent : view::View) -> Unit {
-  let legacy = [("legacy", "still.fail")]
-  sf::page_card_node(parent, fn(k) {
-    sf::words_node(k, fn() { sf::t("web-pages.security.mixedBrandsTitle", args=legacy) }, fn() { sec_state_lines }, loc="src/sfpages/security.pion@stillfail") |> ignore
-    sf::words_node(k, fn() {
-      let key = if sf::product() == "monoid" {
-        "web-pages.security.mixedBrandsBodyMonoid"
-      } else {
-        "web-pages.security.mixedBrandsBodyStillfail"
-      }
-      sf::t(key, args=legacy)
-    }, fn() { sec_said }, loc="src/sfpages/security.pion@stillfail")
-    |> ignore
-    k.show(at_once=true, fn() { sf::product() != "monoid" }, fn(a) {
-      sf::style_node(a, fn() { sec_actions().then(sf::foot_reach(sf::button_height())) }, loc="src/sfpages/security.pion@stillfail")
-      sf::button_node(a, fn() { sf::t("web-pages.security.mixedBrandsGuide") }, monoid_hint_dialog, tone=.Primary, loc="src/sfpages/security.pion@stillfail") |> ignore
-    }, loc="src/sfpages/security.pion@stillfail")
   }, loc="src/sfpages/security.pion@stillfail")
 }
 
@@ -1177,11 +1267,15 @@ pub fn security_open_node(v : view::View, core : settings::Core, here : () -> se
   let topic = fn() { (core.topic)("lockDraft", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get() }
   let draft = fn() { topic().value }
   let read = fn() { !(draft() is None || settings::flag(draft(), "loading")) }
-  sf::page_node(v, fn() { sf::t("web-pages.security.openTitle") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.security.openLead") }, fn() {
+  let org = fn() { security_org_name(settings::workspace_view(core, here()).value, ws()) }
+  sf::page_node(v, fn() { if org() != "" { sf::t("web-pages.security.title") } else { sf::t("web-pages.security.openTitle") } }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { if org() != "" { sf::t("web-pages.security.lead") } else { sf::t("web-pages.security.openLead") } }, fn() {
+    if org() != "" { return ["org"] }
     lock_live(core, ws())
     if read() { ["members", "devices", "stations", "foot"] } else { ["waiting"] }
   }, fn(b, key) {
-    if key == "waiting" {
+    if key == "org" {
+      security_org_node(b, org)
+    } else if key == "waiting" {
       sf::waiting_node(b, fn(s) {
         for k in ["members", "devices", "stations", "foot"] {
           open_block_node(s, core.quiet(), ws, fn() { Some(open_sample()) }, k)

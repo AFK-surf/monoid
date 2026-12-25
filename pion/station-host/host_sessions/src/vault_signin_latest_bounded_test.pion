@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests for `station/test/vault-signin-latest-bounded.test.ts` against production
 // `prepare_signin_latest_thread_on`, `signin_thread`, `site_signin_post_with`, and
 // `active_site_signin` in `site_signin.pion`.
@@ -40,6 +41,7 @@ fn vslb_owner() -> TurnOwner {
   let rq_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
   let req_box = match rq_r { Ok(b) => b; Err(e) => panic(e) }
   TurnOwner::{
+    runners_stop: host_runtime::CancelToken::new(),
     signin_values: Map::new(),
     memory: None,
     mcp: None,
@@ -49,14 +51,14 @@ fn vslb_owner() -> TurnOwner {
     tiers: TierWaits::new(),
     told: None,
     connect_bots: Map::new(), people: None,
-    projects_told: Map::new(),
-    failover: FailoverState::new(), chat_made: None, model_servers: ModelServersHub::new(),
+    tags_told: Map::new(),
+    failover: FailoverState::new(), chat_made: None, sayer: None, model_servers: ModelServersHub::new(), said_turns: Map::new(), device_tunnels: LocalDeviceTunnels::new(), link: LinkRooms::new(), retries: SessionRetries::new(),
     site_instructions: "",
     rooms: RoomUses::new(),
     inbox_changed: false,
     assets: "",
     notices: InboxNotices::new(),
-    failed_input: Map::new(),
+    status_procs: None, failed_input: Map::new(),
     quota_generation: Map::new(),
     warm: Map::new(),
     left: Map::new(),
@@ -73,7 +75,7 @@ fn vslb_owner() -> TurnOwner {
     progress_reminded: Map::new(),
     active_progress: Map::new(),
     interrupted: Map::new(),
-    read_back: Map::new(), long_chat_pending: Map::new(), hooks: None,
+    read_back: Map::new(), afresh_pending: Map::new(), long_chat_pending: Map::new(), hooks: None,
     waiting: Map::new(),
     archived: [],
     borrow: Borrowing::new(None),
@@ -325,7 +327,8 @@ test "parity(vault-signin-latest-bounded): single-thread fast path, concurrent d
   db.close()
 }
 
-test "parity(vault-signin-latest-bounded): site_signin_found_with two-ask interleaving dedups to one request and rejects removed session" {
+test "parity(vault-signin-latest-bounded): site_signin_found_with two-ask interleaving dedups to one request and rejects removed session" (w : World) {
+  station_sys::set_world(w)
   let db = vslb_init_db()
   let owner = vslb_owner()
   let words = vslb_words()

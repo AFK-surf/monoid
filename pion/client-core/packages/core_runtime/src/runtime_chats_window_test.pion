@@ -1,8 +1,9 @@
 // Core Wave 7G-4 through a whole `RuntimeSession` (`runtime_integration_test.pion`'s stood-in shell): a chat list the
-// runtime answers itself told its window (`chats.window`, as `apps/mbui/src/sfbase/rows.mbt` tells it) grows as keyed
+// runtime answers itself told its window (`chats.window`, as `sfbase/rows.mbt` tells it) grows as keyed
 // ops of the rows added, never whole; told less, nothing; let go of, it starts again untold.
 
 import "base_codec"
+import "views"
 import "protocol"
 import "store"
 import "sync"
@@ -175,6 +176,8 @@ struct R7wStep {
 }
 
 fn r7w_step(h : Harness, sess : RuntimeSession, reads : Array[(String, Int)], stmts : Array[String], call_id : Int, msg : String) -> R7wStep {
+  // (each call from a settled database: a prefs write joins the account's deferred batch, so one opening it asks more)
+  let _ = sess.core.db.flush_soon()
   reads.clear()
   stmts.clear()
   pion_rt_test_emitted_clear()
@@ -323,7 +326,7 @@ test "runtime: prefs archiveHint takes effect while the SQLite mirror fails and 
   send(h, sess, "{\"id\":30,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"},\"keyed\":true}")
   let _ = drain_and_emit(sess)
   r7w_must(r7w_frames(30)[0].contains("\"settled\":true"), "the finished chat can be archived")
-  h.fail_sql.push("INSERT OR REPLACE INTO account_doc")
+  h.fail_sql.push("INSERT INTO account_doc (")
   let changed = r7w_step(h, sess, reads, [], 50, "{\"id\":50,\"call\":\"prefs.set\",\"params\":{\"archiveHint\":\"off\"}}")
   h.fail_sql.clear()
   r7w_must(store::device_archive_hint(sess.db) == "done" && sess.core.current_archive_hint() == "off", "only the device write succeeded")
@@ -351,9 +354,11 @@ test "runtime: prefs badgeKinds, jobsSeen and failsGone update the bell and the 
   }
   let _ = events.apply_jobs(rh_json("[{\"id\":\"svc\",\"session\":\"own\",\"name\":\"svc\",\"state\":\"running\",\"port\":3000,\"startedAt\":1}]"))
   let failed = "{\"id\":\"f0\",\"session\":\"f0\",\"thread\":1,\"title\":\"Fail\",\"mine\":true,\"unread\":true,\"lastActiveAt\":100,\"agents\":[{\"key\":\"f0\",\"lastTurn\":{\"outcome\":\"failed\",\"endedAt\":100}}]}"
-  h.canned.set("SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)", [
+  let marked = [
     base_codec::json_arr([base_codec::json_str("f0"), base_codec::json_int(100), base_codec::json_str(failed), base_codec::json_int(1)]),
-  ])
+  ]
+  h.canned.set("SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)", marked)
+  h.canned.set(views::MARKS_ONE, marked)
   let reads : Array[(String, Int)] = []
   r7w_chats(h, station, 1, reads=reads)
   pion_rt_test_emitted_clear()
@@ -385,4 +390,35 @@ test "runtime: prefs badgeKinds, jobsSeen and failsGone update the bell and the 
   marks = emitted_view(40L, previous=marks)
   r7w_must(gone.reads.contains(("window", 1)) && gone.told.contains(40) && protocol::json_equal(r7w_field(ws_mark(marks), "alert"), base_codec::json_int(0)) &&
     !base_codec::json_stringify(ws_mark(marks)).contains(failure), "failure dismissed: " + emitted_text())
+}
+
+test "window growth: the runtime evaluates only the union of the grown lists and grouped workspaces" {
+  let h = Harness::new()
+  let sess = rtc_session(h, 90)
+  let params = ["", ",\"mine\":false", ",\"mine\":true", ",\"groupBy\":\"arc\"", ",\"unread\":true"]
+  for i in 0..<params.length() {
+    send(h, sess, "{\"id\":" + (30 + i).to_string() + ",\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"" + params[i] + "}}")
+  }
+  let _ = drain_and_emit(sess)
+  let sub = fn(i : Int) -> RuntimeSub {
+    match sess.runtime_subs.get(i.to_int64()) { Some(s) => s; None => panic("missing reader") }
+  }
+  // An evaluation must fill an empty last value, even when a normal refresh would send no delta.
+  let clear = fn() -> Unit { for i in 30..<35 { sub(i).last_val = None } }
+  let check = fn(want : Array[Int]) -> Unit {
+    let _ = drain_and_emit(sess)
+    for i in 30..<35 { r7w_must(sub(i).last_val.is_some() == want.contains(i), "reader " + i.to_string()) }
+  }
+  clear()
+  sess.core.set_chats_window(sub(30).topic, 55)
+  check([30, 31])
+  clear()
+  sess.core.set_chats_window(sub(30).topic, 60)
+  sess.core.set_chats_window(sub(32).topic, 65)
+  sess.core.touch_grouped_chats(IT_WS1)
+  check([30, 31, 32, 33])
+  clear()
+  sess.core.set_chats_window(sub(32).topic, 70)
+  sess.core.device_touch("chats")
+  check([30, 31, 32, 33, 34])
 }

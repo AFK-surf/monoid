@@ -1,5 +1,6 @@
 import "base_codec"
 import "connects_proto"
+import "host_runtime"
 
 // Slack `auth.test` failure classification, retry loop, and `overview_dirty` notification helper.
 // Kept in a small dedicated file so `live_connects.pion` stays concise and fatal auth
@@ -11,22 +12,24 @@ let SLACK_BOT_IDS : Mutex[Map[String, String]] = Mutex::new(Map::new())
 let SLACK_SEEN : Mutex[Map[String, (String, String)]] = Mutex::new(Map::new())
 
 pub fn slack_seen_of(connect_id : String) -> Option[(String, String)] {
-  let m = SLACK_SEEN.lock()
-  let v = m.get(connect_id)
-  SLACK_SEEN.unlock()
+  let v = SLACK_SEEN.with_lock(fn(m) {
+    let v = m.get(connect_id)
+    v
+  })
   v
 }
 
 fn slack_set_bot_id(connect_id : String, bot_id : String) -> Unit {
-  let m = SLACK_BOT_IDS.lock()
-  m.set(connect_id, bot_id)
-  SLACK_BOT_IDS.unlock()
+  SLACK_BOT_IDS.with_lock(fn(m) {
+    m.set(connect_id, bot_id)
+  })
 }
 
 fn slack_bot_id_of(connect_id : String) -> String {
-  let m = SLACK_BOT_IDS.lock()
-  let v = m.get(connect_id).unwrap_or("")
-  SLACK_BOT_IDS.unlock()
+  let v = SLACK_BOT_IDS.with_lock(fn(m) {
+    let v = m.get(connect_id).unwrap_or("")
+    v
+  })
   v
 }
 
@@ -48,11 +51,11 @@ fn slack_auth_test_failure_event(body : String) -> (SocketEvent, Bool) {
 fn slack_apply_auth_failure(
   apply : (SocketEvent) -> Bool,
   body : String,
-  on_change : Channel[Bool],
+  on_change : host_runtime::BoundedChan[Bool],
 ) -> Bool {
   let (ev, fatal) = slack_auth_test_failure_event(body)
   let _ = apply(ev)
-  let _ = on_change.send(true)
+  let _ = on_change.try_send(true)
   fatal
 }
 
@@ -62,7 +65,7 @@ fn slack_auth_test_loop(
   bot_token : String,
   initial_backoff : Int64,
   stop : host_runtime::CancelToken,
-  on_change : Channel[Bool],
+  on_change : host_runtime::BoundedChan[Bool],
   apply : (SocketEvent) -> Bool,
   http_post : (String, Array[(String, String)], String, Int) -> Result[(Int, String, String), String],
   now_ms : () -> Int64,
@@ -86,9 +89,7 @@ fn slack_auth_test_loop(
         match base_codec::json_parse(body) {
           Ok(j) if j_bool(j, "ok", false) => {
             slack_set_bot_id(connect_id, j_str(j, "bot_id"))
-            let seen = SLACK_SEEN.lock()
-            seen.set(connect_id, (j_str(j, "url"), j_str(j, "user_id")))
-            SLACK_SEEN.unlock()
+            SLACK_SEEN.with_lock(fn(seen) { seen.set(connect_id, (j_str(j, "url"), j_str(j, "user_id"))) })
             return Some((j_str(j, "team_id"), j_str(j, "team"), j_str(j, "user_id"), j_str(j, "user"), backoff))
           }
           _ => {

@@ -219,9 +219,9 @@ pub fn SseMcp::new(name : String, url : String, headers : Array[(String, String)
 }
 
 pub fn SseMcp::update_headers(self : SseMcp, headers : Array[(String, String)]) -> Unit {
-  let _ = self.headers.lock()
-  self.headers.set(headers)
-  self.headers.unlock()
+  self.headers.with_lock(fn(_) {
+    self.headers.set(headers)
+  })
 }
 
 pub fn SseMcp::is_closed(self : SseMcp) -> Bool {
@@ -229,15 +229,15 @@ pub fn SseMcp::is_closed(self : SseMcp) -> Bool {
 }
 
 fn SseMcp::fail_all(self : SseMcp, why : String) -> Unit {
-  let m = self.pending.lock()
-  for id in m.keys() {
-    match m.get(id) {
-      Some(ch) => { let _ = ch.send((false, false, why)) }
-      None => ()
+  self.pending.with_lock(fn(m) {
+    for id in m.keys() {
+      match m.get(id) {
+        Some(ch) => { let _ = ch.send((false, false, why)) }
+        None => ()
+      }
     }
-  }
-  m.clear()
-  self.pending.unlock()
+    m.clear()
+  })
 }
 
 pub fn SseMcp::close(self : SseMcp) -> Unit {
@@ -263,8 +263,7 @@ fn SseMcp::format_headers(self : SseMcp, base : Array[(String, String)]) -> Resu
   let sb = StringBuilder()
   let all : Array[(String, String)] = []
   for h in base { all.push(h) }
-  for h in self.headers.lock() { all.push(h) }
-  self.headers.unlock()
+  self.headers.with_lock(fn(headers) { for h in headers { all.push(h) } })
   for h in all {
     let (k, v) = h
     if k.contains("\n") || v.contains("\n") || k.contains("\r") || v.contains("\r") {
@@ -320,10 +319,11 @@ fn SseMcp::handle_event(
     Some(Num(d, _)) if d == d.floor() => d.to_int()
     _ => return None
   }
-  let m = self.pending.lock()
-  let ch_opt = m.get(id)
-  if ch_opt.is_some() { let _ = m.remove(id) }
-  self.pending.unlock()
+  let ch_opt = self.pending.with_lock(fn(m) {
+    let ch_opt = m.get(id)
+    if ch_opt.is_some() { let _ = m.remove(id) }
+    ch_opt
+  })
   match ch_opt {
     Some(ch) => {
       let reply = match base_codec::json_get(msg, "error") {
@@ -425,10 +425,11 @@ pub fn SseMcp::pump_stream(
   let wake = host_runtime::subscribe(self.stop)
   if wake < 0 {
     let err = "cannot watch MCP SSE cancellation"
+    hn_http_stream_close(stream_id)
+    // Deliver the endpoint outcome before publishing close/cancel so finish_connect cannot discard it.
+    let _ = endpoint_tx.send(Err(err))
     let was_open = self.closed.fetch_add(1) == 0 && !host_runtime::cancelled(self.stop)
     host_runtime::cancel(self.stop)
-    hn_http_stream_close(stream_id)
-    let _ = endpoint_tx.send(Err(err))
     self.fail_all(err)
     if was_open { on_exit(err) }
     return
@@ -486,13 +487,14 @@ pub fn SseMcp::pump_stream(
   ptr_free(len_ptr)
   ptr_free(err_ptr)
 
-  // Stream termination is terminal: mark closed and cancel stop so in-flight and future calls fail immediately.
-  let was_open = self.closed.fetch_add(1) == 0 && !host_runtime::cancelled(self.stop)
-  host_runtime::cancel(self.stop)
+  // Deliver the endpoint outcome before publishing close/cancel so finish_connect cannot discard it.
   if !got_endpoint.seen {
     got_endpoint.seen = true
     let _ = endpoint_tx.send(Err(drop_reason))
   }
+  // Stream termination is terminal: mark closed and cancel stop so in-flight and future calls fail immediately.
+  let was_open = self.closed.fetch_add(1) == 0 && !host_runtime::cancelled(self.stop)
+  host_runtime::cancel(self.stop)
   self.fail_all(drop_reason)
   if was_open {
     on_exit(drop_reason)
@@ -522,6 +524,14 @@ pub fn SseMcp::open_stream(self : SseMcp, w : World, timeout_ms : Int64 = MCP_HA
   Ok(stream_id)
 }
 
+fn drain_endpoint_tx(endpoint_tx : Channel[Result[String, String]]) -> Option[Result[Unit, String]] {
+  match endpoint_tx.try_recv() {
+    Ok(Some(Ok(_))) => Some(Ok(()))
+    Ok(Some(Err(e))) => Some(Err(e))
+    _ => None
+  }
+}
+
 pub fn SseMcp::finish_connect(
   self : SseMcp,
   w : World,
@@ -532,20 +542,37 @@ pub fn SseMcp::finish_connect(
   let mut ready = false
   while !ready {
     if self.closed.load() != 0 || host_runtime::cancelled(self.stop) {
-      self.close()
-      return Err("SSE connect aborted")
+      match drain_endpoint_tx(endpoint_tx) {
+        Some(Ok(())) => { ready = true; break }
+        Some(Err(e)) => { self.close(); return Err(e) }
+        None => { self.close(); return Err("SSE connect aborted") }
+      }
     }
     let left = deadline - clock_monotonic_us() / 1000L
     if left <= 0L {
-      self.close()
-      return Err("timed out after " + (handshake_ms / 1000L).to_string() + "s")
+      match drain_endpoint_tx(endpoint_tx) {
+        Some(Ok(())) => { ready = true; break }
+        Some(Err(e)) => { self.close(); return Err(e) }
+        None => {
+          self.close()
+          return Err("timed out after " + (handshake_ms / 1000L).to_string() + "s")
+        }
+      }
     }
     let slice = if left > SSE_WAIT_SLICE_MS { SSE_WAIT_SLICE_MS } else { left }
     match endpoint_tx.recv_timeout(slice) {
       Ok(Some(Ok(_))) => ready = true
       Ok(Some(Err(e))) => { self.close(); return Err(e) }
-      Ok(None) => { self.close(); return Err("SSE stream closed by server") }
-      Err(_) => ()
+      Ok(None) => match drain_endpoint_tx(endpoint_tx) {
+        Some(Ok(())) => { ready = true; break }
+        Some(Err(e)) => { self.close(); return Err(e) }
+        None => { self.close(); return Err("SSE stream closed by server") }
+      }
+      Err(_) => match drain_endpoint_tx(endpoint_tx) {
+        Some(Ok(())) => { ready = true; break }
+        Some(Err(e)) => { self.close(); return Err(e) }
+        None => ()
+      }
     }
   }
   match self.request(w, "initialize", initialize_params(), handshake_ms) {
@@ -611,14 +638,14 @@ fn SseMcp::request(
   if ep == "" { return Err("SSE server " + self.name + " has no endpoint") }
   let id = self.next.fetch_add(1)
   let reply_ch : Channel[(Bool, Bool, String)] = Channel::new(1)
-  let m = self.pending.lock()
-  m.set(id, reply_ch)
-  self.pending.unlock()
+  self.pending.with_lock(fn(m) {
+    m.set(id, reply_ch)
+  })
   let deadline = clock_monotonic_us() / 1000L + timeout_ms
   let remove_pending = fn() -> Unit {
-    let pm = self.pending.lock()
-    let _ = pm.remove(id)
-    self.pending.unlock()
+    self.pending.with_lock(fn(pm) {
+      let _ = pm.remove(id)
+    })
   }
   let status = match self.post(w, ep, rpc_line(id, method, params), timeout_ms) {
     Ok(st) => st
@@ -691,6 +718,7 @@ pub fn SseMcp::call(
   args : base_codec::Json,
   meta : Option[base_codec::Json] = None,
   timeout_ms : Int64 = MCP_CALL_MS,
+  max_bytes : Int = station_tools::MAX_RESULT_BYTES,
 ) -> Result[base_codec::Json, String] {
   let fields : Array[(String, base_codec::Json)] = [
     ("name", base_codec::json_str(tool)),
@@ -698,5 +726,5 @@ pub fn SseMcp::call(
   ]
   match meta { Some(m) => fields.push(("_meta", m)); None => () }
   let result = self.request(w, "tools/call", base_codec::json_obj(fields), timeout_ms)?
-  Ok(parse_call_result(result))
+  Ok(parse_call_result(result, max_bytes=max_bytes))
 }

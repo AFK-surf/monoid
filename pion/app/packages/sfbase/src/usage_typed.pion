@@ -1,0 +1,22 @@
+import "core_bus"
+
+pub fn opt_usage_same(a : Option[core_bus::TypedUsageView], b : Option[core_bus::TypedUsageView]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => physical_equal(x, y)
+    (Option::None, Option::None) => true
+    _ => false
+  }
+}
+
+pub fn usage_wait_failing(w : Option[core_bus::TypedUsageWait]) -> Array[String] {
+  match w {
+    Some(wait) => {
+      let out : Array[String] = Array::with_capacity(wait.failing.items.length())
+      for f in wait.failing.items {
+        out.push(f.text)
+      }
+      out
+    }
+    Option::None => []
+  }
+}

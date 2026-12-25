@@ -78,26 +78,36 @@ fn cfp_alone(core : ClientCore, id : Int, q : String) -> Int {
 /// candidates in `chat_find_gram` and walks in bounded parts.
 fn cfp_core_disjoint(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, n : Int, tied_la : Option[Int] = None) -> ClientCore {
   let core = cfp_core(rt, s, name, 0)
-  let _ = core.db.exec("BEGIN")
+  // The account has no chats or moves. Insert in input order with the same derived columns
+  // and triggers as sql_chat_upsert, without preparing the statement for every row.
+  let names : Array[String] = []
+  let exprs : Array[String] = []
+  for col in store::chat_columns("r.value") {
+    names.push(col.0)
+    exprs.push(col.1)
+  }
+  let insert = "INSERT INTO chat (station, id, archived, ord, thread, session, client_key, last_active, pinned_at, unread, mine, running, tone, asks, desk, json, state, watched, waiting, made, " +
+  names.join(", ") + ") SELECT CASE WHEN (?1 + r.key) % 2 = 0 THEN ?2 ELSE ?3 END, 'c-' || (?1 + r.key), 0, ?1 + r.key, ?1 + r.key, 'c-' || (?1 + r.key), " +
+  "NULL, json_extract(r.value, '$.lastActiveAt'), NULL, 0, 0, 0, NULL, 0, 0, r.value, NULL, 0, 0, 7, " +
+  exprs.join(", ") + " FROM json_each(?4) AS r ORDER BY r.key"
+  let docs : Array[String] = []
+  mt_run(core.db, "BEGIN")
   for i in 0..<n {
-    let st = if i % 2 == 0 { CF_WS + "/maple" } else { CF_WS + "/cedar" }
     let id = "c-" + i.to_string()
     let title = if i % 2 == 0 { "alpha topic " + i.to_string() } else { "beta topic " + i.to_string() }
     let tag = if i % 2 == 0 { "gamma" } else { "delta" }
     let la = match tied_la { Some(v) => v; None => 1000 + i }
     let doc = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + i.to_string() + ",\"title\":\"" + title + "\",\"agents\":[{\"key\":\"" + id + "\",\"runtime\":\"claude\"}],\"tags\":[\"" + tag + "\"],\"lastActiveAt\":" + la.to_string() + "}"
-    match core.db.run(sql_chat_upsert(), params=[
-      base_codec::json_str(st), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_int(i),
-      base_codec::json_int(i), base_codec::json_str(id), base_codec::json_null(), base_codec::json_int(la),
-      base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(),
-      base_codec::json_int(0), base_codec::json_int(0), base_codec::json_str(doc),
-      base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0),
-    ]) {
-      sql::SqlResult::Err(e) => panic("chat_find_parts_test: disjoint put: " + e.message)
-      _ => ()
+    docs.push(doc)
+    if docs.length() == 256 || i + 1 == n {
+      mt_run(core.db, insert, params=[
+        base_codec::json_int(i + 1 - docs.length()), base_codec::json_str(CF_WS + "/maple"), base_codec::json_str(CF_WS + "/cedar"),
+        base_codec::json_str("[" + docs.join(",") + "]"),
+      ])
+      docs.clear()
     }
   }
-  let _ = core.db.exec("COMMIT")
+  mt_run(core.db, "COMMIT")
   let _ = cf_made(core)
   core
 }
@@ -346,7 +356,7 @@ fn cfp_message(core : ClientCore, station : String, n : Int, ts : Int) -> Unit {
   let doc = cf_doc(n, id, n)
   let at = doc.index_of("\"lastActiveAt\":")
   let json = doc.slice(0, at) + "\"lastActiveAt\":" + ts.to_string() + "}"
-  match core.db.run(sql_chat_upsert(), params=[
+  match core.db.run(SIM_CHAT_UPSERT, params=[
     base_codec::json_str(station), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_int(n),
     base_codec::json_int(n), base_codec::json_str(id), base_codec::json_null(), base_codec::json_int(ts),
     base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(),

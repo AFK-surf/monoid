@@ -1,8 +1,10 @@
+import "station_sys"
 import "builders_core"
 import "host_native"
 import "host_shim"
 
-test "worker shell: reading packed data leaves the sessions wake in its queue" {
+test "worker shell: reading packed data leaves the sessions wake in its queue" (w : World) {
+  station_sys::set_world(w)
   let root = ds_tmp("worker-shell")
   debug_assert(host_native::acquire_shell(root + "/shell"), "acquire the shared shell")
   while host_shim::wait(0L).is_some() {}

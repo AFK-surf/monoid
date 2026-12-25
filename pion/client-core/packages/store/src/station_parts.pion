@@ -3,7 +3,28 @@ import "base_codec"
 import "sql"
 
 fn part_fields(cold : Bool) -> Array[String] {
-  if cold { ["profiles", "profiled"] } else { ["part", "row", "chat", "formerly", "software", "connects", "settings", "origin", "alerts"] }
+  if cold { ["profiles", "profiled"] } else { ["part", "row", "chat", "formerly", "software", "connects", "settings", "origin", "alerts", "brief"] }
+}
+
+/// The hot table's columns as a database without it makes them, at once: those it was first made of, then each field
+/// and its revision in the order `ensure_station_parts` adds them to one made before, so both read the same
+/// `PRAGMA table_info`. Each `ALTER TABLE … ADD COLUMN` parses the whole schema again: the 14 of a new account's
+/// database were half of its open.
+fn part_columns_whole() -> String {
+  let first = ["part", "row", "chat", "formerly"]
+  let cols = ["address TEXT PRIMARY KEY, part TEXT NOT NULL, row TEXT, chat TEXT, formerly TEXT, profiles TEXT"]
+  for col in part_fields(false) {
+    if !first.contains(col) { cols.push(col + " TEXT") }
+    cols.push(col + "_rev INTEGER")
+  }
+  cols.join(", ")
+}
+
+/// Whether a station's archive review was on (`brief`'s `completionReview`). The review is gone and nothing reads it,
+/// but it stays in the projection: the triggers kept in each account's database are made of this text, and a changed
+/// text would make them again on every open of a database made before.
+fn completion_review_sql(j : String) -> String {
+  "json_type(coalesce(" + j + " -> '$.automaticDecisions', " + j + " -> '$.overview.automaticDecisions'), '$.settings.completion.enabled') IS 'true'"
 }
 
 fn part_of(column : String, j : String) -> String {
@@ -31,12 +52,12 @@ fn part_of(column : String, j : String) -> String {
     "    ELSE json_array() END)"
     "row" =>
     "CASE WHEN json_type(" + j + ") = 'object'\n" +
-    "    THEN json((SELECT json_group_object(k.value, " + j + " -> ('$.' || k.value)) FROM json_each('[\"viewer\",\"counts\",\"disk\",\"drive\",\"autoChats\",\"features\"]') AS k\n" +
+    "    THEN json((SELECT json_group_object(k.value, " + j + " -> ('$.' || k.value)) FROM json_each('[\"viewer\",\"counts\",\"disk\",\"drive\",\"autoChats\",\"features\",\"profileMode\",\"consoleManaged\",\"scheduling\"]') AS k\n" +
     "      WHERE json_type(" + j + ", '$.' || k.value) IS NOT NULL AND (k.value IN ('viewer', 'counts') OR json_type(" + j + ", '$.' || k.value) <> 'null')))\n" +
     "    END"
     "chat" =>
     "CASE WHEN json_type(" + j + ") = 'object'\n" +
-    "    THEN json((SELECT json_group_object(k.value, " + j + " -> ('$.' || k.value)) FROM json_each('[\"connects\",\"disk\",\"slackUsers\",\"updates\",\"feedback\",\"context\",\"features\",\"move\",\"continueFailed\"]') AS k\n" +
+    "    THEN json((SELECT json_group_object(k.value, " + j + " -> ('$.' || k.value)) FROM json_each('[\"connects\",\"disk\",\"slackUsers\",\"updates\",\"feedback\",\"context\",\"features\",\"move\",\"continueFailed\",\"cancelRefill\"]') AS k\n" +
     "      WHERE json_type(" + j + ", '$.' || k.value) IS NOT NULL))\n" +
     "    END"
     "profiles" =>
@@ -51,14 +72,16 @@ fn part_of(column : String, j : String) -> String {
     "profiled" =>
     "CASE WHEN json_type(" + j + ") = 'object'\n" +
     "    THEN json((SELECT json_group_object(o.key, " + j + " -> o.fullkey) FROM json_each(" + j + ") AS o\n" +
-    "      WHERE o.key IN ('profiles', 'sharing', 'shareAllowAuto', 'autoChats', 'mesh', 'machineLogins')))\n" +
+    "      WHERE o.key IN ('profiles', 'sharing', 'shareAllowAuto', 'autoChats', 'mesh', 'machineLogins', 'profileMode')))\n" +
     "    END"
     "software" =>
     "(SELECT json_object('version', u.value -> '$.version', 'latest', u.value -> '$.latest',\n" +
     "      'newer', u.value -> '$.newer', 'channel', u.value -> '$.channel', 'auto', u.value -> '$.auto', 'updatable', u.value -> '$.updatable', 'state', u.value -> '$.state',\n" +
-    "      'percent', u.value -> '$.percent', 'progress', u.value -> '$.progress', 'message', u.value -> '$.message', 'overridden', u.value -> '$.overridden', 'builtAt', " + j + " -> '$.builtAt')\n" +
+    "      'percent', u.value -> '$.percent', 'progress', u.value -> '$.progress', 'message', u.value -> '$.message', 'overridden', u.value -> '$.overridden', 'autoWhen', u.value -> '$.autoWhen', 'builtAt', " + j + " -> '$.builtAt')\n" +
     "    FROM json_each(CASE json_type(" + j + ", '$.updates') WHEN 'array' THEN " + j + " ELSE '{\"updates\":[]}' END, '$.updates') AS u\n" +
     "    WHERE u.type = 'object' AND json_type(u.value, '$.id') = 'text' AND json_extract(u.value, '$.id') = 'station' LIMIT 1)"
+    // (`connectRuntimeChange` is read by none since every station says it, kept as `completionReview` is: its triggers'
+    // text, compared as an account opens, unchanged so none is made again)
     "connects" =>
     "CASE WHEN json_type(" + j + ") = 'object'\n" +
     "    THEN json_object(\n" +
@@ -67,18 +90,21 @@ fn part_of(column : String, j : String) -> String {
     "      'profiled', json(CASE WHEN json_type(" + j + ", '$.profiles') = 'array' AND json_type(" + j + ", '$.profiles[0]') IS NOT NULL THEN 'true' ELSE 'false' END),\n" +
     "      'connectRuntimeChange', json(CASE json_type(" + j + ", '$.connectRuntimeChange') WHEN 'true' THEN 'true' ELSE 'false' END),\n" +
     "      'directory', json(CASE json_type(" + j + ", '$.connectDirectory') WHEN 'array' THEN " + j + " -> '$.connectDirectory' ELSE '[]' END),\n" +
+    "      'telegramPairings', json(CASE json_type(" + j + ", '$.telegramPairings') WHEN 'array' THEN " + j + " -> '$.telegramPairings' ELSE '[]' END),\n" +
     "      'platforms', json('[\"slack\"' ||\n" +
     "        CASE json_type(" + j + ", '$.feishuRegistrations') WHEN 'array' THEN ',\"feishu\"' ELSE '' END ||\n" +
     "        CASE WHEN json_type(" + j + ", '$.weixin') = 'true' OR json_type(" + j + ", '$.weixinRegistrations') = 'array' THEN ',\"weixin\"' ELSE '' END ||\n" +
     "        CASE json_type(" + j + ", '$.telegram') WHEN 'true' THEN ',\"telegram\"' ELSE '' END ||\n" +
     "        CASE json_type(" + j + ", '$.comma') WHEN 'true' THEN ',\"comma\"' ELSE '' END ||\n" +
     "        CASE json_type(" + j + ", '$.group') WHEN 'true' THEN ',\"group\"' ELSE '' END || ']'))\n" +
-    "    ELSE json_object('connects', json('[]'), 'slackApps', json('[]'), 'profiled', json('true'), 'connectRuntimeChange', json('false'), 'directory', json('[]'), 'platforms', json('[\"slack\"]')) END"
+    "    ELSE json_object('connects', json('[]'), 'slackApps', json('[]'), 'profiled', json('true'), 'connectRuntimeChange', json('false'), 'directory', json('[]'), 'telegramPairings', json('[]'), 'platforms', json('[\"slack\"]')) END"
     "settings" =>
     "CASE WHEN json_type(" + j + ") = 'object'\n" +
     "    THEN json((SELECT json_group_object(k.value, " + j + " -> ('$.' || k.value)) FROM json_each('[\"automaticDecisions\",\"archiving\"]') AS k\n" +
     "      WHERE json_type(" + j + ", '$.' || k.value) IS NOT NULL))\n" +
     "    END"
+    // (nothing reads it any more. It stays for the triggers' text, which an open compares: without it every account's
+    // table would be made again.)
     "origin" =>
     "CASE WHEN json_type(" + j + ", '$.mesh.origin') = 'text' AND coalesce(" + j + " ->> '$.mesh.state', '') <> 'removed'\n" +
     "    THEN " + j + " -> '$.mesh.origin'\n" +
@@ -123,9 +149,21 @@ fn part_of(column : String, j : String) -> String {
     "              OR json_type(p.value, '$.reauthAt') IN ('integer', 'real'))))\n" +
     "        ELSE json_array() END)\n" +
     "    ELSE json_object('connects', json_array(), 'profiles', json_array()) END"
+    // (what a workspace's pages read of every station, `station_page_documents`: its `json_object` beside whether it
+    // schedules and reviews completions, read without parsing the overview; a field it lacks null, as `->` reads it)
+    "brief" => {
+      let fields : Array[String] = []
+      for k in BRIEF_KEYS { fields.push("'" + k + "', " + j + " -> '$." + k + "'") }
+      "json_object(" + fields.join(", ") + ",\n" +
+      "    'completionReview', json(CASE WHEN " + completion_review_sql(j) + " THEN 'true' ELSE 'false' END), " +
+      "    'schedulingEnforced', json(CASE json_type(" + j + ", '$.schedulingEnforced') WHEN 'true' THEN 'true' ELSE 'false' END))"
+    }
     _ => "NULL"
   }
 }
+
+/// The fields a workspace page's station brief says, in order (`station_page_documents`, `station_page_json_of`).
+let BRIEF_KEYS : Array[String] = ["id", "name", "online", "running", "updating", "emoji", "icon", "offlineText", "reconnectingText"]
 
 fn parts_table(cold : Bool) -> String {
   if cold { "station_part_profiles" } else { "station_part" }
@@ -140,7 +178,9 @@ fn part_put(cold : Bool, j : String, address : String, source : String, key : St
   let zero : Array[String] = []
   for col in fields {
     let rev = col + "_rev"
-    let differs = table + "." + col + " IS NOT excluded." + col
+    // The current row is implicit in an UPSERT. Keep the hot triggers small on
+    // every schema read. Leave the profiles triggers unchanged on upgrade.
+    let differs = (if cold { table + "." } else { "" }) + col + " IS NOT excluded." + col
     values.push(part_of(col, j))
     sets.push(col + " = excluded." + col + ", " + rev + " = coalesce(" + table + "." + rev + ", 0) + (" + differs + ")")
     changed.push(differs)
@@ -156,7 +196,7 @@ fn part_trigger_put(cold : Bool, compare : Bool = false) -> String {
   let source = if compare {
     // JSON null and missing, or true and 1, extract to equal SQL values. Compare their types too.
     let changed = ["json_type(s.oj) IS NOT 'object'", "json_type(s.nj) IS NOT 'object'"]
-    for field in ["profiles", "sharing", "shareAllowAuto", "autoChats", "mesh", "machineLogins"] {
+    for field in ["profiles", "sharing", "shareAllowAuto", "autoChats", "mesh", "machineLogins", "profileMode"] {
       let path = "'$." + field + "'"
       changed.push("json_type(s.oj, " + path + ") IS NOT json_type(s.nj, " + path + ")")
       changed.push("jsonb_extract(s.oj, " + path + ") IS NOT jsonb_extract(s.nj, " + path + ")")
@@ -198,7 +238,7 @@ fn part_trigger_cold(name : String) -> Bool {
 
 /// The overviews whose part in the hot (`cold` false) or profiles' table is missing.
 fn part_missing(cold : Bool) -> String {
-  " FROM station AS s WHERE s.kind = 'overview' AND NOT EXISTS (SELECT 1 FROM " + parts_table(cold) + " p WHERE p.address = s.address AND p." + (if cold { "profiles_rev" } else { "part_rev" }) + " IS NOT NULL) AND json_valid(s.json)"
+  " FROM station AS s WHERE s.kind = 'overview' AND NOT EXISTS (SELECT 1 FROM " + parts_table(cold) + " p WHERE p.address = s.address AND p." + (if cold { "profiles_rev" } else { "part_rev" }) + " IS NOT NULL) AND EXISTS (SELECT 1 FROM station AS s2 WHERE s2.address = s.address AND s2.kind = 'overview' AND json_valid(s2.json))"
 }
 
 fn ensure_station_parts(db : sql::Sql, names : Map[String, Bool], had : Map[String, String]) -> sql::SqlResult[Unit] {
@@ -217,11 +257,12 @@ fn ensure_station_parts(db : sql::Sql, names : Map[String, Bool], had : Map[Stri
     let cold = part_trigger_cold(d.0)
     if names.contains(parts_table(cold)) { remade[if cold { 1 } else { 0 }] = true }
   }
-  let missing = " FROM station AS s WHERE s.kind = 'overview' AND (NOT EXISTS (SELECT 1 FROM station_part p WHERE p.address = s.address AND p.part_rev IS NOT NULL) OR NOT EXISTS (SELECT 1 FROM station_part_profiles p WHERE p.address = s.address AND p.profiles_rev IS NOT NULL)) AND json_valid(s.json)"
+  let missing = " FROM station AS s WHERE s.kind = 'overview' AND (NOT EXISTS (SELECT 1 FROM station_part p WHERE p.address = s.address AND p.part_rev IS NOT NULL) OR NOT EXISTS (SELECT 1 FROM station_part_profiles p WHERE p.address = s.address AND p.profiles_rev IS NOT NULL)) AND EXISTS (SELECT 1 FROM station AS s2 WHERE s2.address = s.address AND s2.kind = 'overview' AND json_valid(s2.json))"
   if fix.length() == 0 {
-    match db.all("SELECT 1" + missing + " LIMIT 1") {
-      sql::SqlResult::Ok(rows) if rows.length() == 0 => {
+    match row_typed(db, "SELECT 1" + missing + " LIMIT 1", [], fn(_r : sql::SqlRow) -> Bool { true }) {
+      sql::SqlResult::Ok(None) => {
         db.verified_tables.set("station_part_made", true)
+        station_part_profiles_clean_all(db)
         return sql::SqlResult::Ok(())
       }
       _ => ()
@@ -246,7 +287,7 @@ fn ensure_station_parts(db : sql::Sql, names : Map[String, Bool], had : Map[Stri
     }
     for cold in [false, true] {
       let table = parts_table(cold)
-      let initial = if cold { "address TEXT PRIMARY KEY, profiles TEXT, profiles_rev INTEGER, profiled TEXT, profiled_rev INTEGER" } else { "address TEXT PRIMARY KEY, part TEXT NOT NULL, row TEXT, chat TEXT, formerly TEXT, profiles TEXT" }
+      let initial = if cold { "address TEXT PRIMARY KEY, profiles TEXT, profiles_rev INTEGER, profiled TEXT, profiled_rev INTEGER" } else { part_columns_whole() }
       match tx.exec("CREATE TABLE IF NOT EXISTS " + table + " (" + initial + ")") {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
@@ -287,7 +328,7 @@ fn ensure_station_parts(db : sql::Sql, names : Map[String, Bool], had : Map[Stri
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(rr) => rr
       }
-      let (put, count) = part_put(cold, "s.j", "s.address", "FROM (SELECT address, jsonb(json) AS j FROM station WHERE address = ? AND kind = 'overview' AND json_valid(json) LIMIT 1 OFFSET 0) AS s WHERE true", "?")
+      let (put, count) = part_put(cold, "s.j", "s.address", "FROM (SELECT s.address, " + overview_source(db, binary=true) + " AS j FROM station s WHERE s.address = ? AND s.kind = 'overview' AND json_valid(s.json) LIMIT 1 OFFSET 0) AS s WHERE true", "?")
       for row in rows {
         for stmt in [put, count] {
           match tx.run(stmt, params=row) {
@@ -302,35 +343,11 @@ fn ensure_station_parts(db : sql::Sql, names : Map[String, Bool], had : Map[Stri
   match migrated {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(verified) => {
-      if verified { db.verified_tables.set("station_part_made", true) }
+      if verified {
+        db.verified_tables.set("station_part_made", true)
+        station_part_profiles_clean_all(db)
+      }
       sql::SqlResult::Ok(())
-    }
-  }
-}
-
-fn profile_part_path(id : String) -> base_codec::Json {
-  base_codec::json_str("$." + base_codec::json_stringify(base_codec::json_str(id)))
-}
-
-/// The model fields committed with the overview, before the account index is rebuilt.
-pub fn station_profile_models_part(db : sql::Sql, address : String, id : String) -> Option[String] {
-  let stmt = "WITH profile AS (SELECT profiles -> ? AS raw FROM station_part_profiles WHERE address = ?) " +
-  "SELECT json_object('model', raw -> '$.model', 'models', raw -> '$.models', 'disabledModels', raw -> '$.disabledModels', 'named', raw -> '$.named') FROM profile WHERE raw IS NOT NULL"
-  match db.all(stmt, params=[profile_part_path(id), base_codec::json_str(address)]) {
-    sql::SqlResult::Ok(rows) if rows.length() > 0 => sql::col_opt_text(rows[0], 0)
-    _ => None
-  }
-}
-
-/// One profile and its station's model capabilities from the live overview projections. The profiles column's
-/// trigger writes in the overview transaction, so the model panel can switch from a write overlay to committed state.
-pub fn station_profile_models_source(db : sql::Sql, address : String, id : String) -> sql::SqlResult[Option[(Option[String], Bool, Bool, Option[String], Bool)]] {
-  let stmt = "SELECT p.profiles -> ?, json_extract(s.json, '$.profileModelDelta') = 1, json_extract(s.json, '$.profileDisabledModels') = 1, s.json -> '$.modelMakers', json_extract(s.json, '$.profileModelPolicy') = 1 FROM station_part_profiles p JOIN station s ON s.address = p.address AND s.kind = 'overview' WHERE p.address = ?"
-  match db.all(stmt, params=[profile_part_path(id), base_codec::json_str(address)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => if rows.length() == 0 { sql::SqlResult::Ok(None) } else {
-      let row = rows[0]
-      sql::SqlResult::Ok(Some((sql::col_opt_text(row, 0), sql::col_int64(row, 1) == 1L, sql::col_int64(row, 2) == 1L, sql::col_opt_text(row, 3), sql::col_int64(row, 4) == 1L)))
     }
   }
 }
@@ -348,20 +365,26 @@ pub fn station_part_revisions(b : sql::Burst, station : String) -> (Map[String, 
   }
   let out : Map[String, Int64] = Map::new()
   let stmt = "SELECT " + columns.join(", ") + ", json_remove(h.part, '$.connects') FROM station_part h JOIN station_part_profiles c ON c.address = h.address WHERE h.address = ?"
-  let mut chats = None
-  match b.all(stmt, params=[base_codec::json_str(station)]) {
-    sql::SqlResult::Ok(rows) if rows.length() == 1 && rows[0].length() == names.length() + 1 => {
-      chats = sql::col_opt_text(rows[0], names.length())
-      for i in 0..<names.length() {
-        match rows[0][i] {
-          base_codec::Json::Num(_, _) => out.set(names[i], sql::col_int64(rows[0], i))
-          _ => ()
-        }
+  // (only where exactly one row of every column is read: a second row read leaves what the first said unused)
+  let read : Array[(Map[String, Int64], Option[String])] = []
+  let mut rows = 0
+  match b.query_each(stmt, [sql::SqlParam::Text(station)], fn(r : sql::SqlRow) -> Bool {
+    rows += 1
+    if rows > 1 { return false }
+    if r.col_count() != names.length() + 1 { return true }
+    let revs : Map[String, Int64] = Map::new()
+    for i in 0..<names.length() {
+      match r.col_opt_int64(i) {
+        Some(n) => revs.set(names[i], n)
+        None => ()
       }
     }
-    _ => ()
+    read.push((revs, r.col_opt_text(names.length())))
+    true
+  }) {
+    sql::SqlResult::Ok(_) if rows == 1 && read.length() == 1 => read[0]
+    _ => (out, None)
   }
-  (out, chats)
 }
 
 pub fn station_parts_changed(before : Map[String, Int64], after : Map[String, Int64]) -> Array[String] {
@@ -404,29 +427,260 @@ pub fn station_view_part_text_result(db : sql::Sql, station : String, column : S
 pub fn station_part_source(db : sql::Sql, station : String, column : String, profile : Option[String] = None) -> sql::SqlResult[(Option[String], Bool)] {
   let cold = part_fields(true).contains(column)
   if !cold && !part_fields(false).contains(column) { return sql::SqlResult::Ok((None, false)) }
-  let params = [base_codec::json_str(station)]
+  let params = [sql::SqlParam::Text(station)]
   let extract = match profile {
     Some(id) => {
-      params.push(base_codec::json_str("$." + base_codec::json_stringify(base_codec::json_str(id))))
+      params.push(sql::SqlParam::Text("$." + base_codec::json_stringify(base_codec::json_str(id))))
       " -> ?2"
     }
     None => ""
   }
   // An absent origin is a complete projection when this writer has set its revision.
   let ready_column = if column == "origin" { "origin_rev" } else { column }
-  let kept = "SELECT " + ready_column + " IS NOT NULL, " + column + extract + " FROM " + parts_table(cold) + " WHERE address = ?1"
-  match db.all(kept, params=params) {
-    sql::SqlResult::Ok(rows) if rows.length() > 0 && sql::col_int(rows[0], 0) == 1 => {
-      if column == "origin" { return sql::SqlResult::Ok((sql::col_opt_text(rows[0], 1), true)) }
-      return sql::SqlResult::Ok((Some(sql::col_text(rows[0], 1)), true))
+  // A kept part is held per handle under what the overview's triggers may have written of this station
+  // (`station_part_trig_gen_sync`) and its own column's (or profile's) generation (any write that may move it, by this
+  // core, an older core's triggers, a raw statement or a rollback, moves one of them; a write of another column, of
+  // another profile or of an overview this core projects itself moves neither); a missing part, its overview fallback
+  // or a failed read is never held, so each is asked again.
+  // (a part kept slim (`profiled` naming its profiles' count, `profiles` none) read of `station_profile` beside it,
+  // where that is known made: `SimAccountDb` knows neither)
+  let slim = cold && db.verified_tables.contains("station_profile")
+  // (a profile of a part kept slim: `slim_profile_part_sql`, each of its steps asked once)
+  let slim_one = slim && column == "profiles" && profile.is_some()
+  let kept = if slim_one { slim_profile_part_sql() } else { "SELECT " + ready_column + " IS NOT NULL, " + column + extract +
+    (if slim { match (column, profile) {
+      ("profiles", None) => ", CASE WHEN profiles IS NULL AND profiles_rev IS NOT NULL THEN " + cold_slim_profiles("station_part_profiles", false) + " END"
+      ("profiled", None) => ", " + cold_slim_profiles("station_part_profiles", true)
+      _ => ""
+    } } else { "" }) + " FROM " + parts_table(cold) + " WHERE address = ?1" }
+  let held = if !db.is_read_only() && row_cache_trusted(db) {
+    let trig_gen = station_part_trig_gen_sync(db, station)
+    let part_gen = match profile {
+      Some(id) if column == "profiles" => station_part_profile_gen_sync(db, station, id)
+      _ => station_part_col_gen_sync(db, station, column)
+    }
+    let cache_key = part_val_key(station, column, profile)
+    let stamp = trig_gen.to_string() + "\u{0}"
+    match db.row_caches.get(station_part_val_cache(cold)) {
+      Some((_, map)) =>
+      match map.get(cache_key) {
+        Some((Some(g), v)) if g == part_gen && v.starts_with(stamp) => {
+          let encoded = v.slice(stamp.length(), v.length())
+          if encoded.starts_with("1") { return sql::SqlResult::Ok((Some(encoded.slice(1, encoded.length())), true)) }
+          return sql::SqlResult::Ok((None, true))
+        }
+        _ => ()
+      }
+      None => ()
+    }
+    Some((cache_key, part_gen, stamp))
+  } else {
+    None
+  }
+  // (a part read kept slim, its slots standing, since nothing that could move that moved: its slot alone)
+  match (held, profile) {
+    (Some((cache_key, part_gen, stamp)), Some(id)) if slim_one && part_slim_known(db, station).is_some() =>
+    match slim_profile_one(db, station, id) {
+      Some(t) => {
+        station_part_val_put(db, cold, cache_key, (Some(part_gen), stamp + "1" + t))
+        return sql::SqlResult::Ok((Some(t), true))
+      }
+      None => ()
     }
     _ => ()
   }
-  let q = "SELECT (" + part_of(column, "st.json") + ")" + extract + " FROM station AS st WHERE st.address = ?1 AND st.kind = 'overview' AND json_valid(st.json)"
-  match db.all(q, params=params) {
-    sql::SqlResult::Ok(rows) if rows.length() > 0 => sql::SqlResult::Ok((Some(sql::col_text(rows[0], 0)), false))
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok((None, false))
+  let kept_params = match profile {
+    Some(id) if slim && column == "profiles" => [params[0], params[1], sql::SqlParam::Text(id)]
+    _ => params
+  }
+  match row_typed(db, kept, kept_params, fn(r : sql::SqlRow) -> (Bool, Option[String]) {
+    if !slim { return (r.col_int(0) == 1, if column == "origin" { r.col_opt_text(1) } else { Some(r.col_text(1)) }) }
+    match (column, profile) {
+      // (a profile of a part kept slim: its slot, none where it has none)
+      ("profiles", Some(_)) => if r.col_int(0) == 1 { (true, Some(r.col_text(1))) } else {
+        let ok = r.col_opt_int64(2) == Some(1L)
+        // (held kept slim where this handle holds what it reads: its next profile read of its slot alone)
+        match (ok, held, r.col_opt_int64(4)) { (true, Some(_), Some(n)) => part_slim_keep(db, station, n); _ => () }
+        (ok, Some(r.col_text(3)))
+      }
+      ("profiles", None) => match r.col_opt_text(2) { Some(map) => (true, Some(map)); None => (r.col_int(0) == 1, Some(r.col_text(1))) }
+      ("profiled", None) => match (r.col_int(0) == 1, r.col_opt_text(1)) {
+        (true, Some(text)) => match slim_profiled_whole(text, r.col_opt_text(2)) { Some(t) => (true, Some(t)); None => (false, None) }
+        _ => (r.col_int(0) == 1, Some(r.col_text(1)))
+      }
+      _ => (r.col_int(0) == 1, Some(r.col_text(1)))
+    }
+  }) {
+    sql::SqlResult::Ok(Some((true, text))) => {
+      match held {
+        Some((cache_key, part_gen, stamp)) => {
+          let encoded = match text {
+            Some(t) => "1" + t
+            None => "0"
+          }
+          station_part_val_put(db, cold, cache_key, (Some(part_gen), stamp + encoded))
+        }
+        None => ()
+      }
+      return sql::SqlResult::Ok((text, true))
+    }
+    _ => ()
+  }
+  let q = "SELECT (" + part_of(column, "st.json") + ")" + extract + " FROM (SELECT " + overview_source(db) + " AS json FROM station s WHERE s.address = ?1 AND s.kind = 'overview' AND json_valid(s.json) LIMIT 1 OFFSET 0) AS st"
+  match row_typed(db, q, params, fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+    sql::SqlResult::Ok(text) => sql::SqlResult::Ok((text, false))
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// Where a station's part is held in `station_part_val_cache`: by its station's length, so no address and column (or
+/// profile) read as another's, and a whole column (`n:`) apart from one profile of it (`i:`).
+fn part_val_key(station : String, column : String, profile : Option[String]) -> String {
+  let head = station.length().to_string() + ":" + station + ":" + column
+  match profile {
+    Some(id) => "i:" + head + ":" + id
+    None => "n:" + head
+  }
+}
+
+/// Take cached values and remember both generations for the parts that still need a read.
+fn station_part_missing(db : sql::Sql, stations : Array[String], column : String, cold : Bool, out : Map[String, (String, Bool)]) -> (Array[String], Map[String, (Int64, String)]) {
+  let seen : Map[String, Bool] = Map::new()
+  let missing : Array[String] = []
+  // (each station's generations taken before it is read, as `station_part_source` takes them)
+  let held : Map[String, (Int64, String)] = Map::new()
+  let trusted = !db.is_read_only() && row_cache_trusted(db)
+  let cached = if trusted {
+    match db.row_caches.get(station_part_val_cache(cold)) { Some((_, map)) => Some(map); None => None }
+  } else {
+    None
+  }
+  for st in stations {
+    if seen.contains(st) { continue }
+    seen.set(st, true)
+    if trusted {
+      let part_gen = station_part_col_gen_sync(db, st, column)
+      let stamp = station_part_trig_gen_sync(db, st).to_string() + "\u{0}"
+      match cached {
+        Some(map) =>
+        match map.get(part_val_key(st, column, None)) {
+          Some((Some(g), v)) if g == part_gen && v.starts_with(stamp) => {
+            let encoded = v.slice(stamp.length(), v.length())
+            if encoded.starts_with("1") { out.set(st, (encoded.slice(1, encoded.length()), true)) }
+            continue
+          }
+          _ => ()
+        }
+        None => ()
+      }
+      held.set(st, (part_gen, stamp))
+    }
+    missing.push(st)
+  }
+  (missing, held)
+}
+
+/// Fill both hot columns only where neither is held. A missing column still takes its own overview fallback.
+pub fn preload_station_row_parts(db : sql::Sql, stations : Array[String]) -> Unit {
+  if stations.length() < 2 || !row_cache_trusted(db) || !db.verified_tables.contains("station_part") { return }
+  let (missing, held) = station_part_missing(db, stations, "row", false, Map::new())
+  if missing.length() < 2 { return }
+  let addresses : Array[base_codec::Json] = []
+  let cache = db.row_caches.get(station_part_val_cache(false))
+  // (`software`'s own generation, each taken before the read as `row`'s is: never `row`'s held for it)
+  let sw_gens : Map[String, Int64] = Map::new()
+  for st in missing {
+    if held.get(st) is Some((_, stamp)) {
+      let sw_gen = station_part_col_gen_sync(db, st, "software")
+      sw_gens.set(st, sw_gen)
+      match cache {
+        Some((_, map)) => match map.get(part_val_key(st, "software", None)) {
+          Some((Some(g), v)) if g == sw_gen && v.starts_with(stamp) => continue
+          _ => ()
+        }
+        None => ()
+      }
+    }
+    addresses.push(base_codec::json_str(st))
+  }
+  if addresses.length() < 2 { return }
+  let read = match rows_typed(db,
+    "SELECT p.address, p.row, p.software FROM json_each(?1) CROSS JOIN station_part AS p ON p.address = json_each.value",
+    [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(addresses)))],
+    fn(r : sql::SqlRow) -> (String, Option[String], Option[String]) { (r.col_text(0), r.col_opt_text(1), r.col_opt_text(2)) }) {
+    sql::SqlResult::Err(_) => return
+    sql::SqlResult::Ok(rows) => rows
+  }
+  for item in read {
+    let (st, row, software) = item
+    if held.get(st) is Some((row_gen, stamp)) {
+      if row is Some(t) { station_part_val_put(db, false, part_val_key(st, "row", None), (Some(row_gen), stamp + "1" + t)) }
+      match (software, sw_gens.get(st)) {
+        (Some(t), Some(sw_gen)) => station_part_val_put(db, false, part_val_key(st, "software", None), (Some(sw_gen), stamp + "1" + t))
+        _ => ()
+      }
+    }
+  }
+}
+
+/// Read the move targets' chat parts. A SQL null is a present row without an object.
+/// Only a missing row needs the original overview (including databases awaiting backfill).
+pub fn station_part_chat_for_ws(db : sql::Sql, ws : String, stations : Array[String]) -> sql::SqlResult[Map[String, String]] {
+  let out : Map[String, String] = Map::new()
+  let hits : Map[String, (String, Bool)] = Map::new()
+  let (missing, held) = station_part_missing(db, stations, "chat", false, hits)
+  for st in hits.keys() {
+    match hits.get(st) { Some((text, _)) => out.set(st, text); None => () }
+  }
+  let cold : Map[String, Bool] = Map::new()
+  for st in missing { cold.set(st, true) }
+  if cold.length() == 0 { return sql::SqlResult::Ok(out) }
+  if db.verified_tables.contains("station_part") {
+    let params = [sql::SqlParam::Text(ws + "/"), sql::SqlParam::Text(ws + "0")]
+    let q = "SELECT address, chat FROM station_part WHERE address >= ?1 AND address < ?2"
+    match db.query_each(q, params, fn(r : sql::SqlRow) -> Bool {
+      let st = r.col_text(0)
+      if cold.contains(st) {
+        cold.remove(st)
+        let text = r.col_opt_text(1)
+        out.set(st, text.unwrap_or("null"))
+        match (held.get(st), text) {
+          (Some((gen, stamp)), Some(t)) => station_part_val_put(db, false, part_val_key(st, "chat", None), (Some(gen), stamp + "1" + t))
+          _ => ()
+        }
+      }
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  if cold.length() > 0 {
+    match list_workspace_station_docs(db, ws) {
+      sql::SqlResult::Ok(rows) => {
+        for row in rows {
+          if cold.contains(row.address) { out.set(row.address, row.json) }
+        }
+      }
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  }
+  sql::SqlResult::Ok(out)
+}
+
+fn station_part_val_cache(cold : Bool) -> String {
+  if cold { "station_part_cold_val" } else { "station_part_hot_val" }
+}
+
+fn station_part_val_put(db : sql::Sql, cold : Bool, key : String, value : (Option[Int64], String)) -> Unit {
+  let name = station_part_val_cache(cold)
+  match db.row_caches.get(name) {
+    Some((_, map)) => row_cache_bounded_set(map, key, value)
+    None => {
+      let map : Map[String, (Option[Int64], String)] = Map::new()
+      map.set(key, value)
+      db.row_caches.set(name, (0L, map))
+    }
   }
 }
 
@@ -439,37 +693,33 @@ pub fn station_part_alerts_for_ws(db : sql::Sql, ws : String) -> sql::SqlResult[
   }
   let lo = ws + "/"
   let hi = ws + "0"
-  let params = [base_codec::json_str(lo), base_codec::json_str(hi)]
+  let params = [sql::SqlParam::Text(lo), sql::SqlParam::Text(hi)]
+  let read_alerts = fn(stmt : String) -> sql::SqlResult[Map[String, String]] {
+    let out : Map[String, String] = Map::new()
+    match db.query_each(stmt, params, fn(row : sql::SqlRow) -> Bool {
+      out.set(row.col_text(0), row.col_text(1))
+      true
+    }) {
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+  }
   if db.verified_tables.contains("station_part") {
-    let q = "SELECT p.address, p.alerts FROM station_part p WHERE p.address >= ?1 AND p.address < ?2 AND p.alerts IS NOT NULL" +
-    " UNION ALL " +
-    "SELECT s.address, (" + part_of("alerts", "s.json") + ") FROM station s" +
+    // Materialize only missing keys before json_valid can read an already projected overview's overflow pages.
+    let q = "WITH miss AS MATERIALIZED (SELECT s.address FROM station s" +
     " WHERE s.kind = 'overview' AND s.address >= ?1 AND s.address < ?2" +
-    " AND NOT EXISTS (SELECT 1 FROM station_part p WHERE p.address = s.address AND p.alerts IS NOT NULL)" +
-    " AND json_valid(s.json)"
-    match db.all(q, params=params) {
-      sql::SqlResult::Ok(rows) => {
-        let out : Map[String, String] = Map::new()
-        for row in rows {
-          out.set(sql::col_text(row, 0), sql::col_text(row, 1))
-        }
-        return sql::SqlResult::Ok(out)
-      }
+    " AND NOT EXISTS (SELECT 1 FROM station_part p WHERE p.address = s.address AND p.alerts IS NOT NULL)) " +
+    "SELECT p.address, p.alerts FROM station_part p WHERE p.address >= ?1 AND p.address < ?2 AND p.alerts IS NOT NULL" +
+    " UNION ALL SELECT s.address, (" + part_of("alerts", overview_source(db)) + ") FROM miss" +
+    " JOIN station s ON s.address = miss.address AND s.kind = 'overview' WHERE json_valid(s.json)"
+    match read_alerts(q) {
+      sql::SqlResult::Ok(out) => return sql::SqlResult::Ok(out)
       sql::SqlResult::Err(_) => ()
     }
   }
-  let fallback = "SELECT s.address, (" + part_of("alerts", "s.json") + ") FROM station s" +
+  let fallback = "SELECT s.address, (" + part_of("alerts", overview_source(db)) + ") FROM station s" +
   " WHERE s.kind = 'overview' AND s.address >= ?1 AND s.address < ?2 AND json_valid(s.json)"
-  match db.all(fallback, params=params) {
-    sql::SqlResult::Ok(rows) => {
-      let out : Map[String, String] = Map::new()
-      for row in rows {
-        out.set(sql::col_text(row, 0), sql::col_text(row, 1))
-      }
-      sql::SqlResult::Ok(out)
-    }
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-  }
+  read_alerts(fallback)
 }
 
 /// What `station_view_part` reads, as its text, before it is parsed (none where none is kept or read).
@@ -483,10 +733,11 @@ pub fn station_view_part_text(db : sql::Sql, station : String, column : String, 
 /// The overview fields `fm_ultra_entries` reads (`updates[].id` as `{ id }`, and `ultraRuntimes`), read alone in one
 /// query: as much whatever else the overview holds.
 pub fn station_ultra_overview(db : sql::Sql, station : String) -> base_codec::Json {
-  let q = "SELECT json_object('updates', CASE WHEN json_type(st.json, '$.updates') = 'array' THEN json((SELECT json_group_array(json_object('id', u.value -> '$.id')) FROM json_each(st.json, '$.updates') AS u WHERE u.type = 'object' AND json_type(u.value, '$.id') = 'text')) ELSE json_array() END, 'ultraRuntimes', CASE WHEN json_type(st.json, '$.ultraRuntimes') = 'array' THEN json((SELECT json_group_array(r.value) FROM json_each(st.json, '$.ultraRuntimes') AS r WHERE r.type = 'text')) ELSE json_array() END) FROM station AS st WHERE st.address = ?1 AND st.kind = 'overview' AND json_valid(st.json)"
-  match db.all(q, params=[base_codec::json_str(station)]) {
-    sql::SqlResult::Ok(rows) if rows.length() > 0 =>
-    match base_codec::json_parse(sql::col_text(rows[0], 0)) {
+  let source = if has_overview_fields(db) { field_row("st", ["updates"], "?1 AND s.kind='overview'") } else { "station AS st" }
+  let q = "SELECT json_object('updates', CASE WHEN json_type(st.json, '$.updates') = 'array' THEN json((SELECT json_group_array(json_object('id', u.value -> '$.id')) FROM json_each(st.json, '$.updates') AS u WHERE u.type = 'object' AND json_type(u.value, '$.id') = 'text')) ELSE json_array() END, 'ultraRuntimes', CASE WHEN json_type(st.json, '$.ultraRuntimes') = 'array' THEN json((SELECT json_group_array(r.value) FROM json_each(st.json, '$.ultraRuntimes') AS r WHERE r.type = 'text')) ELSE json_array() END) FROM " + source + " WHERE st.address = ?1 AND st.kind = 'overview' AND json_valid(st.json)"
+  match row_typed(db, q, [sql::SqlParam::Text(station)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+    sql::SqlResult::Ok(Some(text)) =>
+    match base_codec::json_parse(text) {
       base_codec::JsonParseResult::Ok(v) => v
       _ => base_codec::json_obj([])
     }
@@ -530,7 +781,7 @@ fn station_update_of(value : base_codec::Json) -> base_codec::Json {
         match base_codec::json_get(u, "id") {
           Some(base_codec::Json::Str("station")) => {
             let out : Array[(String, base_codec::Json)] = []
-            for k in ["version", "latest", "newer", "channel", "auto", "updatable", "state", "percent", "progress", "message", "overridden"] {
+            for k in ["version", "latest", "newer", "channel", "auto", "updatable", "state", "percent", "progress", "message", "overridden", "autoWhen"] {
               out.push((k, base_codec::json_get(u, k).unwrap_or(base_codec::Json::Null)))
             }
             out.push(("builtAt", base_codec::json_get(value, "builtAt").unwrap_or(base_codec::Json::Null)))
@@ -592,52 +843,81 @@ fn station_page_json_of(value : base_codec::Json, cache : String) -> String {
 /// Advance the per-connection `station_usage_gen` guard after a station write that does not modify
 /// any uncached `kind='usage'` row, preserving `ClientCore`'s in-memory station usage cache.
 pub fn station_usage_cache_preserved(db : sql::Sql, before_gen : Int64) -> Unit {
-  if db.is_read_only() {
-    return
-  }
-  match db.row_caches.get("station_usage_gen") {
-    Some((cached_gen, map)) if cached_gen == before_gen => {
-      db.row_caches.set("station_usage_gen", (db.table_generation("station"), map))
-    }
-    _ => ()
-  }
+  keyed_gen_preserve(db, "station_usage_gen", before_gen, db.table_generation("station"), exact_step=false)
 }
 
-let PAGE_CACHES : Array[String] = ["station_brief", "station_software", "station_formerly", "station_origin", "station_enforcing"]
+let PAGE_CACHES : Array[String] = ["station_brief", "station_software", "station_formerly", "station_enforcing", "station_accepts_auto"]
 
 // A new chat needs only this bit from stations it will not run on. Keep just the addresses
 // that said true, alongside the brief rows, without making it part of the public station row.
 let ENFORCING_COLUMN : String = "json_type(s.json,'$.schedulingEnforced')='true'"
 
+/// `ENFORCING_COLUMN` of the brief kept (`station_part.brief`).
+let BRIEF_ENFORCING : String = "json_type(p.brief,'$.schedulingEnforced')='true'"
+
+let AUTO_CHATS_COLUMN : String = "json_type(s.json,'$.autoChats.enabled')='true'"
+let ROW_AUTO_CHATS : String = "json_type(p.row,'$.autoChats.enabled')='true'"
+
+fn accepts_auto(value : base_codec::Json) -> Bool {
+  match base_codec::json_get(value, "autoChats") {
+    Some(a) => base_codec::json_get(a, "enabled") is Some(base_codec::Json::Bool(true))
+    None => false
+  }
+}
+
+let PART_JOIN : String = " FROM station s LEFT JOIN station_part p ON p.address=s.address WHERE s.kind='overview'"
+let MISSING_STATIONS : String = " FROM json_each(?1) AS a CROSS JOIN station s ON s.address=a.value AND s.kind='overview'"
+
+// Keep station.json out of the first statement so SQLite can read just the index.
+// Build the full expression only when a projection is missing. Publish neither pass on error.
+fn read_station_parts(db : sql::Sql, stmt : String, ready : Int, fill : () -> String, take : (sql::SqlRow) -> Unit) -> Bool {
+  let missing : Array[base_codec::Json] = []
+  if db.query_each(stmt, [], fn(r : sql::SqlRow) -> Bool {
+    if r.col_int(ready) == 0 { missing.push(base_codec::json_str(r.col_text(0))) } else { take(r) }
+    true
+  }) is sql::SqlResult::Err(_) { return false }
+  if missing.length() == 0 { return true }
+  let keys = base_codec::json_stringify(base_codec::json_arr(missing))
+  db.query_each(fill(), [sql::SqlParam::Text(keys)], fn(r : sql::SqlRow) -> Bool { take(r); true }) is sql::SqlResult::Ok(_)
+}
+
+pub fn station_accepts_auto(db : sql::Sql, address : String) -> Bool {
+  station_overview_flag(db, address, "station_accepts_auto", "p.row_rev", ROW_AUTO_CHATS, AUTO_CHATS_COLUMN, accepts_auto)
+}
+
 pub fn station_scheduling_enforced(db : sql::Sql, address : String) -> Bool {
+  station_overview_flag(db, address, "station_enforcing", "p.brief_rev", BRIEF_ENFORCING, ENFORCING_COLUMN, fn(value : base_codec::Json) -> Bool {
+    base_codec::json_get(value, "schedulingEnforced") is Some(base_codec::Json::Bool(true))
+  })
+}
+
+fn station_overview_flag(db : sql::Sql, address : String, cache_key : String, rev : String, flag : String, full : String, fallback : (base_codec::Json) -> Bool) -> Bool {
+  // Each flag covers every workspace. Use a cached absence only after both
+  // the projection scan and any reads of missing overviews succeeded.
   if !db.is_read_only() && db.verified_tables.contains("station_part") {
     let gen = db.table_generation("station")
-    match db.row_caches.get("station_enforcing") {
+    match db.row_caches.get(cache_key) {
       Some((cached_gen, map)) if cached_gen == gen => return map.contains(address)
       _ => ()
     }
-    let stmt = "SELECT s.address FROM station s WHERE s.kind='overview' AND json_valid(s.json) AND " + ENFORCING_COLUMN
-    match db.all(stmt) {
-      sql::SqlResult::Ok(rs) => {
-        let rows : Map[String, (Option[Int64], String)] = Map::new()
-        for r in rs { rows.set(sql::col_text(r, 0), (None, "")) }
-        db.row_caches.set("station_enforcing", (gen, rows))
-        return rows.contains(address)
-      }
-      _ => ()
+    let rows : Map[String, (Option[Int64], String)] = Map::new()
+    // Use the stored revision even when the projected value itself is null.
+    let ready = rev + " IS NOT NULL"
+    let stmt = "SELECT s.address,CASE WHEN " + ready + " THEN " + flag + " ELSE 0 END," + ready + PART_JOIN
+    if read_station_parts(db, stmt, 2, fn() -> String {
+      "SELECT s.address,1" + MISSING_STATIONS + " WHERE json_valid(s.json) AND " + full
+    }, fn(r : sql::SqlRow) -> Unit {
+      if r.col_int(1) != 0 { rows.set(r.col_text(0), (None, "")) }
+    }) {
+      db.row_caches.set(cache_key, (gen, rows))
+      return rows.contains(address)
     }
   }
   // An older or read-only database, or a failed scan, cannot establish a complete cache.
   match get_station_doc(db, address) {
-    sql::SqlResult::Ok(Some(row)) => base_codec::json_get(station_part_parsed(row.json), "schedulingEnforced") is Some(base_codec::Json::Bool(true))
+    sql::SqlResult::Ok(Some(row)) => fallback(station_part_parsed(row.json))
     _ => false
   }
-}
-
-// Only the missing or unfinished projection of an older writer needs the overview.
-fn origin_column() -> String {
-  "CASE WHEN p.origin_rev IS NOT NULL THEN json_extract(p.origin,'$') WHEN json_valid(s.json) THEN json_extract((" +
-  part_of("origin", "s.json") + "),'$') END"
 }
 
 fn mesh_origin(value : base_codec::Json) -> Option[String] {
@@ -647,41 +927,6 @@ fn mesh_origin(value : base_codec::Json) -> Option[String] {
     Some(base_codec::Json::Str(o)) => Some(o)
     _ => None
   }
-}
-
-fn keep_origin(rows : Map[String, (Option[Int64], String)], address : String, origin : Option[String]) -> Unit {
-  match origin {
-    Some(o) => rows.set(address, (None, o))
-    None => rows.remove(address)
-  }
-}
-
-/// Origins by address. Only stations with an origin need an entry. Treat the shared rows as read-only.
-pub fn station_origins(db : sql::Sql) -> Map[String, (Option[Int64], String)] {
-  let rows : Map[String, (Option[Int64], String)] = Map::new()
-  if !db.is_read_only() && db.verified_tables.contains("station_part") {
-    let gen = db.table_generation("station")
-    match db.row_caches.get("station_origin") {
-      Some((cached_gen, map)) if cached_gen == gen => return map
-      _ => ()
-    }
-    let stmt = "SELECT s.address," + origin_column() + " FROM station s LEFT JOIN station_part p ON p.address=s.address WHERE s.kind='overview'"
-    match db.all(stmt) {
-      sql::SqlResult::Ok(rs) => {
-        for r in rs { keep_origin(rows, sql::col_text(r, 0), sql::col_opt_text(r, 1)) }
-        db.row_caches.set("station_origin", (gen, rows))
-        return rows
-      }
-      _ => ()
-    }
-  }
-  match list_stations(db, kind="overview") {
-    sql::SqlResult::Ok(rs) => {
-      for r in rs { keep_origin(rows, r.address, mesh_origin(station_part_parsed(r.json))) }
-    }
-    _ => ()
-  }
-  rows
 }
 
 /// Advance the page and overview generation guards after a station write with `kind != "overview"`.
@@ -696,71 +941,27 @@ pub fn station_brief_cache_preserved(db : sql::Sql, before_gen : Int64) -> Unit 
       _ => ()
     }
   }
-  match db.row_caches.get("station_ov_gen") {
-    Some((cached_gen, map)) if cached_gen == before_gen => {
-      db.row_caches.set("station_ov_gen", (after_gen, map))
-    }
-    _ => ()
-  }
+  let prof_gen = db.table_generation("station_profile") + overview_fields_gen(db)
+  keyed_gen_preserve(db, "station_ov_gen", before_gen + prof_gen, after_gen + prof_gen, exact_step=false)
 }
 
 /// Logical generation of `station(kind='overview')` rows on `db`.
 /// Preserved across known non-overview station writes (`usage`, `memory\nlastSeen`, etc.) and fails open
-/// (jumps to `db.table_generation("station")`) on any overview write, raw SQLite write, rollback, or read-only toggle.
+/// (tracks all three tables) on any overview write, raw SQLite write, rollback, or read-only toggle.
 pub fn station_overview_gen_sync(db : sql::Sql) -> Int64 {
-  let cur_gen = db.table_generation("station")
-  if db.is_read_only() {
-    return cur_gen
-  }
-  match db.row_caches.get("station_ov_gen") {
-    Some((cached_gen, map)) if cached_gen == cur_gen => {
-      match map.get("v") {
-        Some((Some(logical_gen), _)) => return logical_gen
-        _ => ()
-      }
-    }
-    _ => ()
-  }
-  let map : Map[String, (Option[Int64], String)] = Map::new()
-  map.set("v", (Some(cur_gen), ""))
-  db.row_caches.set("station_ov_gen", (cur_gen, map))
-  cur_gen
+  keyed_gen_sync(db, "station_ov_gen", db.table_generation("station") + db.table_generation("station_profile") + overview_fields_gen(db), "v")
 }
 
 /// Advance the per-connection `station_last_seen_gen` guard after a station write with `kind != "memory\nlastSeen"`.
 pub fn station_last_seen_cache_preserved(db : sql::Sql, before_gen : Int64) -> Unit {
-  if db.is_read_only() {
-    return
-  }
-  match db.row_caches.get("station_last_seen_gen") {
-    Some((cached_gen, map)) if cached_gen == before_gen => {
-      db.row_caches.set("station_last_seen_gen", (db.table_generation("station"), map))
-    }
-    _ => ()
-  }
+  keyed_gen_preserve(db, "station_last_seen_gen", before_gen, db.table_generation("station"), exact_step=false)
 }
 
 /// Logical generation of `station(kind='memory\nlastSeen')` rows on `db`.
 /// Preserved across known non-lastSeen station writes (`overview`, `usage`, etc.) and fails open
 /// (jumps to `db.table_generation("station")`) on any `memory\nlastSeen` write, raw SQLite write, rollback, or read-only toggle.
 pub fn station_last_seen_gen_sync(db : sql::Sql) -> Int64 {
-  let cur_gen = db.table_generation("station")
-  if db.is_read_only() {
-    return cur_gen
-  }
-  match db.row_caches.get("station_last_seen_gen") {
-    Some((cached_gen, map)) if cached_gen == cur_gen => {
-      match map.get("v") {
-        Some((Some(logical_gen), _)) => return logical_gen
-        _ => ()
-      }
-    }
-    _ => ()
-  }
-  let map : Map[String, (Option[Int64], String)] = Map::new()
-  map.set("v", (Some(cur_gen), ""))
-  db.row_caches.set("station_last_seen_gen", (cur_gen, map))
-  cur_gen
+  keyed_gen_sync(db, "station_last_seen_gen", db.table_generation("station"), "v")
 }
 
 /// Logical per-station generation of `station(kind='overview')` rows on `db`.
@@ -768,53 +969,168 @@ pub fn station_last_seen_gen_sync(db : sql::Sql) -> Int64 {
 /// does not evict each station's `rd.kept`, and fails closed (rebuilds map at `cur_gen`) on
 /// any untracked `station` write, rollback, DDL, or read-only toggle.
 pub fn station_overview_row_gen_sync(db : sql::Sql, address : String) -> Int64 {
-  let cur_gen = db.table_generation("station")
-  if db.is_read_only() {
-    return cur_gen
+  keyed_gen_sync(db, OVERVIEW_ROW_GEN, overview_row_gen_now(db), address)
+}
+
+/// Where `station_overview_row_gen_sync` is kept, guarded by the primary and both companion generations summed.
+let OVERVIEW_ROW_GEN : String = "station_overview_row_gen"
+
+fn overview_row_gen_now(db : sql::Sql) -> Int64 {
+  db.table_generation("station") + db.table_generation("station_profile") + overview_fields_gen(db)
+}
+
+/// Advance the per-connection `station_overview_row_gen` guard after writing `address`'s `overview` row,
+/// invalidating only `address` while keeping all other stations' cached generations intact.
+pub fn station_overview_row_written(db : sql::Sql, address : String, before_gen : Int64, profiles_before : Option[Int64] = None, fields_before : Option[Int64] = None, has_valid : Option[Bool] = None) -> Unit {
+  let before = before_gen + profiles_before.unwrap_or(db.table_generation("station_profile")) + fields_before.unwrap_or(overview_fields_gen(db))
+  keyed_gen_write(db, OVERVIEW_ROW_GEN, before, overview_row_gen_now(db), address, exact_step=false)
+  // (its triggers may have written `address`'s parts: those read again, every other station's kept, where that one
+  // statement alone wrote `station` since)
+  let after_st = db.table_generation("station")
+  keyed_gen_write(db, PART_TRIG_GEN, before_gen, after_st, address)
+  station_has_overview_on_write(db, before_gen, after_st, address, has_valid~)
+  // (an overview row alone written: what a memory document holds stands, as `station_overview_row_preserved` cannot say)
+  station_doc_val_preserved(db, before_gen)
+}
+
+/// Advance the per-connection `station_overview_row_gen` guard after a station write that does not modify
+/// any `overview` row (`kind != "overview"` or 0-row no-op), preserving every station's cached generation.
+pub fn station_overview_row_preserved(db : sql::Sql, before_gen : Int64, profiles_before : Option[Int64] = None, fields_before : Option[Int64] = None) -> Unit {
+  let before = before_gen + profiles_before.unwrap_or(db.table_generation("station_profile")) + fields_before.unwrap_or(overview_fields_gen(db))
+  keyed_gen_preserve(db, OVERVIEW_ROW_GEN, before, overview_row_gen_now(db), exact_step=false)
+  keyed_gen_preserve_table(db, CACHE_STATION_HAS_OVERVIEW, "station", before_gen, exact_step=false)
+  station_part_trig_preserved(db, before_gen, exact_step=false)
+}
+
+/// Where `station_part_trig_gen_sync` is kept, guarded by the `station` table's generation.
+let PART_TRIG_GEN : String = "station_part_trig_gen"
+
+/// Logical per-station generation of what an overview write's triggers may have written of `address`'s parts (both
+/// tables): moved for `address` alone by `station_overview_row_written`, kept by `station_overview_row_preserved` and
+/// by an overview `upsert_overview_with_parts` wrote with its triggers standing aside (`station_part_trig_preserved`);
+/// any other `station` write, a rollback, DDL or a read-only toggle makes every station's again (fails closed).
+pub fn station_part_trig_gen_sync(db : sql::Sql, address : String) -> Int64 {
+  keyed_gen_sync(db, PART_TRIG_GEN, db.table_generation("station"), address)
+}
+
+/// A made overview must be the only statement. Known non-overview writes can span a batch.
+fn station_part_trig_preserved(db : sql::Sql, before_gen : Int64, exact_step~ : Bool = true) -> Unit {
+  keyed_gen_preserve(db, PART_TRIG_GEN, before_gen, db.table_generation("station"), exact_step~)
+}
+
+fn part_col_gen_cache(cold : Bool) -> String {
+  if cold { "station_part_cold_col_gen" } else { "station_part_hot_col_gen" }
+}
+
+fn part_col_gen_key(address : String, column : String) -> String {
+  "c:" + address.length().to_string() + ":" + address + ":" + column
+}
+
+/// Logical generation of `address`'s `column` in its table (`station_part`, or `station_part_profiles`), guarded by
+/// that table's generation: moved by `write_parts` for the columns it set of that station alone
+/// (`station_part_cols_written`), kept across its statements that changed no row; any other write to the table, a
+/// rollback, DDL or a read-only toggle makes every one again (fails closed). What the overview's triggers write of it is
+/// `station_part_trig_gen_sync`'s.
+pub fn station_part_col_gen_sync(db : sql::Sql, address : String, column : String) -> Int64 {
+  let cold = part_fields(true).contains(column)
+  keyed_gen_sync(db, part_col_gen_cache(cold), parts_gen(db, cold), part_col_gen_key(address, column))
+}
+
+/// Where `station_part_profile_gen_sync` is kept, guarded by `station_part_profiles`' generation: `p:` a profile's
+/// own, else `s:` its station's (every profile of it let go of at once).
+let PART_PROFILE_GEN : String = "station_part_profile_gen"
+
+fn part_profile_gen_prefix(address : String) -> String {
+  "p:" + address.length().to_string() + ":" + address + ":"
+}
+
+/// Logical generation of profile `id` of `address`'s `profiles` part: its own where one was moved for it, else its
+/// station's, else the table's generation now (kept as the station's). Each moved only to the table's generation after
+/// a write, and a key let go of comes back as the generation now, so none is ever below one handed out for what it
+/// held before (at worst a profile read again).
+pub fn station_part_profile_gen_sync(db : sql::Sql, address : String, id : String) -> Int64 {
+  let cur_gen = parts_gen(db, true)
+  if !db.is_closed() && !db.is_read_only() && db.row_caches.get(PART_PROFILE_GEN) is Some((cached_gen, map)) && cached_gen == cur_gen {
+    if map.get(part_profile_gen_prefix(address) + id) is Some((Some(g), _)) { return g }
   }
-  match db.row_caches.get("station_overview_row_gen") {
-    Some((cached_gen, map)) if cached_gen == cur_gen => {
-      match map.get(address) {
-        Some((Some(row_gen), _)) => return row_gen
-        _ => {
-          map.set(address, (Some(cur_gen), ""))
-          return cur_gen
-        }
+  keyed_gen_sync(db, PART_PROFILE_GEN, cur_gen, "s:" + address)
+}
+
+fn station_part_row_gen_key(cold : Bool) -> String {
+  if cold { "station_part_profiles_row_gen" } else { "station_part_row_gen" }
+}
+
+/// Logical per-station generation of `address`'s `station_part` (or, `cold`, `station_part_profiles`) row on `db`.
+/// Preserved across `write_parts` of other stations and its writes that change no row, so N-station SSE traffic keeps
+/// each station's part reads and revisions, and fails closed (rebuilds map at `cur_gen`) on any untracked write to the
+/// table, rollback, DDL, or read-only toggle.
+pub fn station_part_row_gen_sync(db : sql::Sql, address : String, cold : Bool) -> Int64 {
+  keyed_gen_sync(db, station_part_row_gen_key(cold), parts_gen(db, cold), address)
+}
+
+/// Advance the `station_part_row_gen_sync` guard after `write_parts` changed `address`'s row, invalidating only
+/// `address` while keeping every other station's generation.
+pub fn station_part_row_written(db : sql::Sql, address : String, cold : Bool, before_gen : Int64) -> Unit {
+  keyed_gen_write(db, station_part_row_gen_key(cold), before_gen, parts_gen(db, cold), address, exact_step=false)
+}
+
+/// Advance the `station_part_row_gen_sync` guard after a `write_parts` statement that changed no row, preserving
+/// every station's generation.
+pub fn station_part_row_preserved(db : sql::Sql, cold : Bool, before_gen : Int64) -> Unit {
+  let cur_gen = parts_gen(db, cold)
+  keyed_gen_preserve(db, station_part_row_gen_key(cold), before_gen, cur_gen, exact_step=false)
+  // (and every column's and profile's, `station_part_col_gen_sync`'s and `station_part_profile_gen_sync`'s)
+  keyed_gen_preserve(db, part_col_gen_cache(cold), before_gen, cur_gen)
+  if cold {
+    keyed_gen_preserve(db, PART_PROFILE_GEN, before_gen, cur_gen)
+    keyed_gen_preserve(db, PART_PROFILES_CLEAN, before_gen, cur_gen)
+  }
+}
+
+/// Logical generation of what `station_part_alerts_for_ws` reads on `db`: its overview rows
+/// (`station_overview_gen_sync`) and `station_part`. It moves whenever either moves, except across an overview
+/// write `upsert_overview_with_parts` knows left every station's `alerts` as they were (`station_alerts_preserved`),
+/// so a station's counts, readings or quota moving keeps every workspace's alerts read; any other write to either,
+/// a rollback, DDL or a read-only toggle moves it (fails closed). Both inputs only grow, so their sum is never one
+/// handed out before.
+pub fn station_alerts_gen_sync(db : sql::Sql) -> Int64 {
+  let ov = station_overview_gen_sync(db)
+  let sp = db.table_generation("station_part")
+  if db.is_read_only() {
+    return ov + sp
+  }
+  match db.row_caches.get("station_alerts_gen") {
+    Some((cached_sp, map)) if cached_sp == sp => {
+      match (map.get("ov"), map.get("v")) {
+        (Some((Some(cached_ov), _)), Some((Some(logical), _))) if cached_ov == ov => return logical
+        _ => ()
       }
     }
     _ => ()
   }
   let map : Map[String, (Option[Int64], String)] = Map::new()
-  map.set(address, (Some(cur_gen), ""))
-  db.row_caches.set("station_overview_row_gen", (cur_gen, map))
-  cur_gen
+  map.set("ov", (Some(ov), ""))
+  map.set("v", (Some(ov + sp), ""))
+  db.row_caches.set("station_alerts_gen", (sp, map))
+  ov + sp
 }
 
-/// Advance the per-connection `station_overview_row_gen` guard after writing `address`'s `overview` row,
-/// invalidating only `address` while keeping all other stations' cached generations intact.
-pub fn station_overview_row_written(db : sql::Sql, address : String, before_gen : Int64) -> Unit {
+/// Keep `station_alerts_gen_sync` across an overview write (and its `station_part` write) known to have left the
+/// station's `alerts` as they were, given both generations read before it. Where anything else moved either since
+/// they were read, nothing is kept.
+pub fn station_alerts_preserved(db : sql::Sql, before_ov_gen : Int64, before_sp_gen : Int64) -> Unit {
   if db.is_read_only() {
     return
   }
-  match db.row_caches.get("station_overview_row_gen") {
-    Some((cached_gen, map)) if cached_gen == before_gen => {
-      let cur_gen = db.table_generation("station")
-      map.set(address, (Some(cur_gen), ""))
-      db.row_caches.set("station_overview_row_gen", (cur_gen, map))
-    }
-    _ => ()
-  }
-}
-
-/// Advance the per-connection `station_overview_row_gen` guard after a station write that does not modify
-/// any `overview` row (`kind != "overview"` or 0-row no-op), preserving every station's cached generation.
-pub fn station_overview_row_preserved(db : sql::Sql, before_gen : Int64) -> Unit {
-  if db.is_read_only() {
-    return
-  }
-  match db.row_caches.get("station_overview_row_gen") {
-    Some((cached_gen, map)) if cached_gen == before_gen => {
-      db.row_caches.set("station_overview_row_gen", (db.table_generation("station"), map))
+  match db.row_caches.get("station_alerts_gen") {
+    Some((cached_sp, map)) if cached_sp == before_sp_gen => {
+      match map.get("ov") {
+        Some((Some(cached_ov), _)) if cached_ov == before_ov_gen => {
+          map.set("ov", (Some(station_overview_gen_sync(db)), ""))
+          db.row_caches.set("station_alerts_gen", (db.table_generation("station_part"), map))
+        }
+        _ => ()
+      }
     }
     _ => ()
   }
@@ -837,8 +1153,9 @@ pub fn station_usage_cache_sync(db : sql::Sql) -> Bool {
 }
 
 /// Update the warm page caches in place after a known overview upsert so
-/// subsequent `workspaceMarks`/`chats` evaluations avoid re-parsing every station's full overview JSON.
-pub fn station_brief_committed(db : sql::Sql, address : String, value : base_codec::Json, before_gen : Int64) -> Unit {
+/// subsequent `workspaceMarks`/`chats` evaluations avoid re-parsing every station's full overview JSON. `confirmed`: what
+/// the write set its `confirmed` to, `None` where it kept the one it had.
+pub fn station_brief_committed(db : sql::Sql, address : String, value : base_codec::Json, before_gen : Int64, confirmed : Option[Int64] = None) -> Unit {
   if db.is_read_only() {
     return
   }
@@ -851,8 +1168,8 @@ pub fn station_brief_committed(db : sql::Sql, address : String, value : base_cod
   for key in PAGE_CACHES {
     match db.row_caches.get(key) {
       Some((cached_gen, map)) if cached_gen == before_gen => {
-        if key == "station_origin" {
-          keep_origin(map, address, mesh_origin(value))
+        if key == "station_accepts_auto" {
+          if accepts_auto(value) { map.set(address, (None, "")) } else { map.remove(address) }
         } else if key == "station_enforcing" {
           if base_codec::json_get(value, "schedulingEnforced") is Some(base_codec::Json::Bool(true)) {
             map.set(address, (None, ""))
@@ -860,11 +1177,14 @@ pub fn station_brief_committed(db : sql::Sql, address : String, value : base_cod
             map.remove(address)
           }
         } else {
-          let confirmed = match map.get(address) {
-            Some((c, _)) => c
-            None => None
+          let was = match confirmed {
+            Some(_) => confirmed
+            None => match map.get(address) {
+              Some((c, _)) => c
+              None => None
+            }
           }
-          map.set(address, (confirmed, station_page_json_of(value, key)))
+          map.set(address, (was, station_page_json_of(value, key)))
         }
         db.row_caches.set(key, (db.table_generation("station"), map))
       }
@@ -879,7 +1199,7 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
   if !db.verified_tables.contains("station_fit") { return list_stations(db, kind="overview") }
   let cache = if db.is_read_only() { "" } else {
     match page {
-      "settings" | "profiles" => ""
+      "profiles" => ""
       "software" | "formerly" => "station_" + page
       _ => "station_brief"
     }
@@ -892,43 +1212,57 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
     }
   }
   let common = "'id',s.json->'$.id','name',s.json->'$.name','online',s.json->'$.online'"
+  let split = page == "profiles" && has_overview_profiles(db)
+  let profiles = if split { "json(coalesce(" + overview_profiles_sql(db) + ",s.json->'$.profiles'))" } else { "s.json->'$.profiles'" }
   let cols = match page {
-    "settings" => common + ",'automaticDecisions',coalesce(p.settings->'$.automaticDecisions',s.json->'$.overview.automaticDecisions',s.json->'$.automaticDecisions')"
     "software" => common + ",'software',coalesce(s.json->'$.software',s.json->'$.overview.software',json(p.software)),'dismissedUpdate',coalesce(s.json->'$.dismissedUpdate',s.json->'$.overview.dismissedUpdate')"
-    "profiles" => common + ",'profiles',s.json->'$.profiles','sharing',s.json->'$.sharing','shareAllowAuto',s.json->'$.shareAllowAuto','autoChats',s.json->'$.autoChats','mesh',s.json->'$.mesh','overview',CASE WHEN json_type(s.json,'$.overview')='object' THEN json_object('profiles',s.json->'$.overview.profiles','sharing',s.json->'$.overview.sharing') END"
+    "profiles" => common + ",'profiles'," + profiles + ",'sharing',s.json->'$.sharing','shareAllowAuto',s.json->'$.shareAllowAuto','autoChats',s.json->'$.autoChats','mesh'," + overview_field_json_sql(db, "s", "mesh") + ",'profileMode',s.json->'$.profileMode','overview',CASE WHEN json_type(s.json,'$.overview')='object' THEN json_object('profiles',s.json->'$.overview.profiles','sharing',s.json->'$.overview.sharing') END"
     "formerly" => "'copies',json_object('formerly',coalesce(s.json->'$.overview.copies.formerly',json(p.formerly),s.json->'$.copies.formerly'))"
     _ => common + ",'running',s.json->'$.running','updating',s.json->'$.updating','emoji',s.json->'$.emoji','icon',s.json->'$.icon','offlineText',s.json->'$.offlineText','reconnectingText',s.json->'$.reconnectingText'"
   }
-  let query_ws = if cache != "" { "" } else { workspace }
-  // Collect mesh origins and scheduling policy in the same pass as the briefs.
   let extras = cache == "station_brief" && db.verified_tables.contains("station_part")
-  let extra = if extras { "," + origin_column() + "," + ENFORCING_COLUMN } else { "" }
-  let stmt = "SELECT s.address,s.confirmed,json_object(" + cols + ")" + extra + " FROM station s LEFT JOIN station_part p ON p.address=s.address WHERE s.kind='overview' AND json_valid(s.json) AND (?1='' OR substr(s.address,1,length(?1)+1)=?1||'/' OR s.address=?1) ORDER BY s.address"
-  match db.all(stmt,params=[base_codec::json_str(query_ws)]) {
+  let query_ws = if cache != "" { "" } else { workspace }
+  let read = fn(r : sql::SqlRow) -> (String, Option[Int64], String, Bool) {
+    (r.col_text(0), r.col_opt_int64(1), r.col_text(2), extras && r.col_text(3) == "true")
+  }
+  let rs = if extras {
+    // A brief without its revision falls back to the overview.
+    let ready = "p.brief IS NOT NULL AND p.brief_rev IS NOT NULL"
+    let when_ready = "CASE WHEN " + ready + " THEN "
+    let stmt = "SELECT s.address,s.confirmed," + when_ready + "json_remove(p.brief,'$.schedulingEnforced','$.completionReview') END," +
+    when_ready + "json_type(p.brief,'$.schedulingEnforced') END," +
+    ready + PART_JOIN + " ORDER BY s.address,s.confirmed"
+    let parts : Array[(String, Option[Int64], String, Bool)] = []
+    if !read_station_parts(db, stmt, 4, fn() -> String {
+      "SELECT s.address,s.confirmed,json_object(" + cols + "),json_type(s.json,'$.schedulingEnforced')" +
+      MISSING_STATIONS + " WHERE json_valid(s.json)"
+    }, fn(r : sql::SqlRow) -> Unit {
+      parts.push(read(r))
+    }) { return list_stations(db, kind="overview") }
+    sql::SqlResult::Ok(parts)
+  } else {
+    let stmt = "SELECT s.address,s.confirmed,json_object(" + cols + ") FROM station s LEFT JOIN station_part p ON p.address=s.address WHERE s.kind='overview' AND json_valid(s.json) AND (?1='' OR substr(s.address,1,length(?1)+1)=?1||'/' OR s.address=?1) ORDER BY s.address"
+    rows_typed(db, stmt, [sql::SqlParam::Text(query_ws)], read)
+  }
+  match rs {
     sql::SqlResult::Err(_) => list_stations(db, kind="overview")
     sql::SqlResult::Ok(rs) => {
       if cache != "" {
         let map : Map[String, (Option[Int64], String)] = Map::new()
-        let clouds : Map[String, (Option[Int64], String)] = Map::new()
         let enforcing : Map[String, (Option[Int64], String)] = Map::new()
         for r in rs {
-          let address = sql::col_text(r, 0)
-          map.set(address, (sql::col_opt_int64(r, 1), sql::col_text(r, 2)))
-          if extras {
-            keep_origin(clouds, address, sql::col_opt_text(r, 3))
-            if sql::col_int(r, 4) == 1 { enforcing.set(address, (None, "")) }
-          }
+          let (address, confirmed, json, enforced) = r
+          map.set(address, (confirmed, json))
+          if enforced { enforcing.set(address, (None, "")) }
         }
         if extras {
-          let gen = db.table_generation("station")
-          db.row_caches.set("station_origin", (gen, clouds))
-          db.row_caches.set("station_enforcing", (gen, enforcing))
+          db.row_caches.set("station_enforcing", (db.table_generation("station"), enforcing))
         }
         db.row_caches.set(cache, (db.table_generation("station"), map))
         return sql::SqlResult::Ok(station_brief_rows_for(map, workspace))
       }
       let rows : Array[StationDocRow] = []
-      for r in rs { rows.push(StationDocRow::{ address:sql::col_text(r,0),kind:"overview",json:sql::col_text(r,2),confirmed:sql::col_opt_int64(r,1) }) }
+      for r in rs { rows.push(StationDocRow::{ address:r.0,kind:"overview",json:r.2,confirmed:r.1 }) }
       sql::SqlResult::Ok(rows)
     }
   }

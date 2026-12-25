@@ -2,6 +2,7 @@ import "base_codec"
 import "crypto"
 import "host_http"
 import "host_mesh"
+import "host_runtime"
 import "host_shim"
 import "station_sys"
 
@@ -17,7 +18,7 @@ let SPC_HOST_A : String = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 let SPC_HOST_B : String = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 fn spc_setup(tag : String) -> (String, String, Sharing) {
-  let root = "/tmp/stillfail-spc-" + tag + "-" + clock_monotonic_us().to_string()
+  let root = station_sys::tmpdir() + "/stillfail-spc-" + tag + "-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::mkdir_p(root + "/mesh"), "mkdir")
   debug_assert(station_sys::write_file_atomic(root + "/config.json", "{\"profiles\":[]}".to_bytes()), "config")
   debug_assert(station_sys::write_file_atomic(root + "/mesh/secret.key", SPC_SEED.to_bytes()), "secret.key")
@@ -38,11 +39,14 @@ fn spc_peer_req(peer : String, ws : String, body : String) -> (host_mesh::PeerRe
     peer: peer,
     workspace: ws,
     outside: true,
+    inbound_controller: false,
     request: body,
     raw: None,
     spool: None,
     allow_rig: false,
     bootstrap_peer: false,
+    hub_inbox_scope: None,
+    hub_inbox_required: false,
     inbox: ans,
     cancelled: AtomicInt::new(0),
   }
@@ -56,7 +60,8 @@ fn spc_take_ans(ans : host_mesh::PlaneInbox) -> Option[Result[host_mesh::PeerAns
   }
 }
 
-test "pool consumer: GET/PUT/DELETE /pool/hosts validates inputs, enforces local managed 409, signs member records, and handles write failure" {
+test "pool consumer: GET/PUT/DELETE /pool/hosts validates inputs, enforces local managed 409, signs member records, and handles write failure" (w : World) {
+  station_sys::set_world(w)
   let (root, me, sharing) = spc_setup("hosts")
   // Local agent trusts SPC_HOST_A in cust-ws.
   let cfg_put = sharing.put_pool_config(None, sp_config("{\"revision\":1,\"role\":\"consumer\",\"trusted_hosts\":[{\"station\":\"" + SPC_HOST_A + "\",\"workspace\":\"pool-ws-a\",\"name\":\"Agent Pool\"}]}"))
@@ -91,7 +96,7 @@ test "pool consumer: GET/PUT/DELETE /pool/hosts validates inputs, enforces local
   debug_assert(sharing.pool_untold.contains("st-mate\ncust-ws"), "queued poolHosts tell to peer")
 
   // Unwritable pool.json: PUT fails 500 without trusting; DELETE fails 500 while removing trust immediately.
-  let _ = remove_tree_under_root("/tmp", root + "/share/pool.json")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root + "/share/pool.json")
   debug_assert(station_sys::mkdir_p(root + "/share/pool.json"), "block pool.json")
   let p_500 = sharing.put_pool_host(None, "cust-ws", "{\"station\":\"" + SP_C + "\",\"workspace\":\"pool-ws-c\",\"name\":\"Fail\"}")
   debug_assert(p_500.status == 500 && jstr(share_json(p_500.body), "error") == POOL_NOT_KEPT, "PUT write failure 500")
@@ -102,14 +107,15 @@ test "pool consumer: GET/PUT/DELETE /pool/hosts validates inputs, enforces local
   debug_assert(sharing.pool_host_of(SPC_HOST_B, as_ws="cust-ws").is_none(), "unwritten DELETE still removes trust immediately")
 
   // Restore writable pool.json and verify clean DELETE 200.
-  let _ = remove_tree_under_root("/tmp", root + "/share/pool.json")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root + "/share/pool.json")
   debug_assert(sharing.put_pool_host(None, "cust-ws", "{\"station\":\"" + SPC_HOST_B + "\",\"workspace\":\"pool-ws-b\"}").status == 200, "re-add B")
   let d_ok = sharing.delete_pool_host(None, "cust-ws", SPC_HOST_B)
   debug_assert(d_ok.status == 200 && pool_array(share_json(d_ok.body), "hosts").length() == 1, "DELETE member host 200")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "pool consumer: heard_from_pool validates notices, parks until share.get places pool-<id>, narrows multi-ws, and purges on gone" {
+test "pool consumer: heard_from_pool validates notices, parks until share.get places pool-<id>, narrows multi-ws, and purges on gone" (w : World) {
+  station_sys::set_world(w)
   let (root, _, sharing) = spc_setup("heard")
   // Pre-seed a conflicting local profile id `pool-sh-aaaaaaaaaaaa` to verify `-2` collision avoidance,
   // plus an own profile with share id `sh-own000000001` to verify own-share collision refusal.
@@ -149,9 +155,12 @@ test "pool consumer: heard_from_pool validates notices, parks until share.get pl
 
   // Simulate share.get answer -> places `pool-sh-aaaaaaaaaaaa-2` with origin:"pool", env:{}, workspaces:["cust-ws"].
   let get_body = share_json("{\"version\":1,\"profile\":{\"id\":\"p1\",\"name\":\"Claude Pool #1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"env\":{\"SECRET\":\"nope\"}},\"email\":\"lin@example.com\",\"allow\":null,\"workspaces\":[\"cust-ws\"],\"quotaRevision\":1,\"otherActive\":0,\"hostCap\":2,\"slotEpoch\":\"ep-1\"}")
+  let placements : host_runtime::BoundedChan[PlacedStatus] = host_runtime::BoundedChan::new(4)
+  sharing.statuses = Some(placements)
   let asked = sharing.asks[pg_tok]
   let _ = sharing.asks.remove(pg_tok)
   sharing.answered(None, asked, Ok(host_mesh::PeerAnswer::of(get_body, None)), false)
+  debug_assert(match placements.try_recv() { Ok(Some(item)) => item.id == "pool-sh-aaaaaaaaaaaa-2" && item.status == "" && item.written.load() == 1; _ => false }, "old host requests a refresh for the local id")
   match spc_take_ans(c_ok) {
     Some(Ok(ans)) => debug_assert(jtrue(ans.json(), "heard"), "waiter answered heard:true after placement")
     _ => panic("expected waiter heard:true")
@@ -187,8 +196,8 @@ test "pool consumer: heard_from_pool validates notices, parks until share.get pl
   match spc_take_ans(c_w2) { Some(Ok(a)) => debug_assert(jtrue(a.json(), "heard"), "widened"); _ => panic("expected widened heard") }
 
   // Hold two slots (one as cust-ws, one as cust-ws-2) and place lent auth.json.
-  sharing.slots.borrowed_held.set("sess-w1", HeldSlot::{ host: SPC_HOST_A, as_ws: "cust-ws", share_id: "sh-aaaaaaaaaaaa", profile_id: "pool-sh-aaaaaaaaaaaa-2" })
-  sharing.slots.borrowed_held.set("sess-w2", HeldSlot::{ host: SPC_HOST_A, as_ws: "cust-ws-2", share_id: "sh-aaaaaaaaaaaa", profile_id: "pool-sh-aaaaaaaaaaaa-2" })
+  sharing.slots.borrowed_held.set("sess-w1", HeldSlot::{ host: SPC_HOST_A, as_ws: "cust-ws", share_id: "sh-aaaaaaaaaaaa", profile_id: "pool-sh-aaaaaaaaaaaa-2", kept_until: 0L })
+  sharing.slots.borrowed_held.set("sess-w2", HeldSlot::{ host: SPC_HOST_A, as_ws: "cust-ws-2", share_id: "sh-aaaaaaaaaaaa", profile_id: "pool-sh-aaaaaaaaaaaa-2", kept_until: 0L })
   let copy_home = root + "/homes/pool-sh-aaaaaaaaaaaa-2"
   debug_assert(station_sys::mkdir_p(copy_home) && station_sys::write_file_atomic(copy_home + "/auth.json", "{}".to_bytes()), "lent auth")
 
@@ -209,10 +218,11 @@ test "pool consumer: heard_from_pool validates notices, parks until share.get pl
   debug_assert(!sharing.state.borrowed.contains("sh-aaaaaaaaaaaa"), "borrowed state removed")
   debug_assert(station_sys::read_file_strict(copy_home + "/auth.json").is_err(), "lent auth.json purged")
   debug_assert(sharing.slots.borrowed_held.length() == 0, "all slots cleared")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "pool consumer: share.list adopts listed shares, drops unlisted, backs off on unreached, and copilot pool_gen blocks late cache" {
+test "pool consumer: share.list adopts listed shares, drops unlisted, backs off on unreached, and copilot pool_gen blocks late cache" (w : World) {
+  station_sys::set_world(w)
   let (root, _, sharing) = spc_setup("list")
   debug_assert(sharing.put_pool_config(None, sp_config("{\"revision\":1,\"role\":\"consumer\",\"trusted_hosts\":[{\"station\":\"" + SPC_HOST_A + "\",\"workspace\":\"pool-ws-a\",\"name\":\"Pool A\"}]}")).is_ok(), "trust A")
   // Verify pool_proof_fields includes unexpired membership token.
@@ -269,10 +279,11 @@ test "pool consumer: share.list adopts listed shares, drops unlisted, backs off 
     Ok(Some(Err(_))) => debug_assert(sharing.borrowed_copilot.cached("sh-bbbbbbbbbbbb", now, "").is_none(), "revoked lease never cached")
     _ => panic("expected late copilot lease refusal after revocation")
   }
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "pool consumer: legacyHosts migrate into signed member record at time 0 once station identity is known" {
+test "pool consumer: legacyHosts migrate into signed member record at time 0 once station identity is known" (w : World) {
+  station_sys::set_world(w)
   let (root, me, sharing) = spc_setup("legacy")
   let raw_pool = "{\"revision\":2,\"role\":\"none\",\"leases\":[],\"hosts\":[{\"station\":\"" + SPC_HOST_B + "\",\"workspace\":\"pool-ws-b\",\"name\":\"Old Pool\",\"source\":\"member\",\"consumerWorkspace\":\"cust-ws\"}],\"told\":{},\"owed\":{}}"
   debug_assert(station_sys::write_file_atomic(root + "/share/pool.json", raw_pool.to_bytes()), "legacy pool.json")
@@ -283,7 +294,7 @@ test "pool consumer: legacyHosts migrate into signed member record at time 0 onc
   let mrec = jget(jget(jget(sharing.pool, "records"), "cust-ws"), "member")
   debug_assert(jstr(mrec, "station") == me && pool_record_at(mrec) == 0.0 && pool_record_signed("cust-ws", "member", "", mrec), "signed at time 0")
   debug_assert(sharing.pool_host_of(SPC_HOST_B, workspace="pool-ws-b", as_ws="cust-ws").is_some(), "still trusted via migrated record")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
 fn spc_drain_asks(sharing : Sharing) -> Array[(Option[String], String, base_codec::Json)] {
@@ -298,7 +309,8 @@ fn spc_drain_asks(sharing : Sharing) -> Array[(Option[String], String, base_code
   out
 }
 
-test "pool consumer: cross-workspace slot claim/adopt/renew preserves per-workspace as and survives gone(W1)" {
+test "pool consumer: cross-workspace slot claim/adopt/renew preserves per-workspace as and survives gone(W1)" (w : World) {
+  station_sys::set_world(w)
   let (root, _, sharing) = spc_setup("slots-multi-ws")
   debug_assert(sharing.put_pool_host(None, "cust-ws", "{\"station\":\"" + SPC_HOST_A + "\",\"workspace\":\"pool-ws-a\",\"name\":\"Pool A\"}").status == 200, "trust cust-ws")
   debug_assert(sharing.put_pool_host(None, "cust-ws-2", "{\"station\":\"" + SPC_HOST_A + "\",\"workspace\":\"pool-ws-a\",\"name\":\"Pool A\"}").status == 200, "trust cust-ws-2")
@@ -351,10 +363,10 @@ test "pool consumer: cross-workspace slot claim/adopt/renew preserves per-worksp
   debug_assert(spc_drain_asks(sharing).length() == 0, "unauthorized ws-other must send no RPC")
   debug_assert(ch_c.try_recv().unwrap_or(None) is Some(Err(_)), "unauthorized ws-other must be refused")
 
-  // 4) adopt_borrowed_slot ignores unauthorized ws-other and records exact cust-ws-2 for sess-b2.
-  sharing.adopt_borrowed_slot(1004L, "pool-multi", "sess-c-adopt", ws="ws-other")
+  // 4) adopt_borrowed_slots ignores unauthorized ws-other and records exact cust-ws-2 for sess-b2.
+  sharing.adopt_borrowed_slots(1004L, [("pool-multi", "sess-c-adopt", "ws-other", false)].to_imm())
   debug_assert(!sharing.slots.borrowed_held.contains("sess-c-adopt"), "unauthorized adopt must be ignored")
-  sharing.adopt_borrowed_slot(1005L, "pool-multi", "sess-b2", ws="cust-ws-2")
+  sharing.adopt_borrowed_slots(1005L, [("pool-multi", "sess-b2", "cust-ws-2", false)].to_imm())
   match sharing.slots.borrowed_held.get("sess-b2") {
     Some(h) => debug_assert(h.as_ws == "cust-ws-2", "adopted sess-b2 must record as_ws=cust-ws-2")
     None => debug_assert(false, "sess-b2 must be adopted")
@@ -375,16 +387,25 @@ test "pool consumer: cross-workspace slot claim/adopt/renew preserves per-worksp
   let active_items = match jget(renews[0].2, "active") { Arr(xs) => xs; _ => [] }
   debug_assert(active_items.length() == 2, "renewal must include both cust-ws-2 sessions and exclude cust-ws")
 
+  // A pool host started again hears of the workspace holding none too: a slot of it may have been let go of meanwhile.
+  sharing.note_host_slot_epoch(SPC_HOST_A, "ep-1")
+  sharing.note_host_slot_epoch(SPC_HOST_A, "ep-2")
+  sharing.slots_due(1006L)
+  let said : Map[String, Int] = Map::new()
+  for r in spc_drain_asks(sharing) { said.set(jstr(r.2, "as"), match jget(r.2, "active") { Arr(xs) => xs.length(); _ => -1 }) }
+  debug_assert(said.get("cust-ws") == Some(0) && said.get("cust-ws-2") == Some(2), "each workspace says what it holds, none too")
+
   // 6) Once cust-ws-2 is also gone, renew_borrowed_slots_for_host sends zero RPCs (never falls back to ungrouped ws=None).
   debug_assert(sharing.pool_gone(None, SPC_HOST_A, "sh-multi", "cust-ws-2").is_ok(), "pool_gone(cust-ws-2) ok")
   let _ = spc_drain_asks(sharing)
   sharing.renew_borrowed_slots_for_host(SPC_HOST_A)
   debug_assert(spc_drain_asks(sharing).length() == 0, "empty pool host must emit zero renewals")
 
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "pool consumer: share.list rejects entries colliding with own hosted share or local non-pool profile" {
+test "pool consumer: share.list rejects entries colliding with own hosted share or local non-pool profile" (w : World) {
+  station_sys::set_world(w)
   let (root, _, sharing) = spc_setup("list-own-conflict")
   debug_assert(sharing.put_pool_host(None, "cust-ws", "{\"station\":\"" + SPC_HOST_A + "\",\"workspace\":\"pool-ws-a\",\"name\":\"Pool A\"}").status == 200, "trust cust-ws")
   let _ = spc_drain_asks(sharing)
@@ -400,5 +421,5 @@ test "pool consumer: share.list rejects entries colliding with own hosted share 
   debug_assert(!sharing.state.borrowed.contains("own-prof-2"), "share.list must not insert id owned by non-pool local profile")
   debug_assert(spc_drain_asks(sharing).length() == 0, "conflicting share.list entries must trigger zero share.get requests")
 
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }

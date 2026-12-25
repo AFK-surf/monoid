@@ -17,17 +17,50 @@ struct SlackModelChoice {
   model : Option[String]
 }
 
-// Production hook registered by `host_sessions::run` so `host_connects` resolves connect models
-// (`connect_models_for` / `connect_models_first`) without blocking the sessions actor.
-let SLACK_MODELS_HOOK : Mutex[Array[(World, String, String, String, Bool) -> Array[(String, Option[String])]]] = Mutex::new([])
+/// A Slack worker's ask of the models a connect offers (`connect_models_for` / `connect_models_first`, its user's
+/// first only), answered once on `reply` by whoever took it (host_sessions, on a pool's thread: never its actor).
+pub struct SlackModelsAsk {
+  pub data : String
+  pub connect_id : String
+  pub user : String
+  pub first_only : Bool
+  pub reply : Channel[ImmArray[(String, Option[String])]]
+}
 
-pub fn register_slack_models_hook(
-  cb : (World, String, String, String, Bool) -> Array[(String, Option[String])],
-) -> Unit {
-  let slot = SLACK_MODELS_HOOK.lock()
-  slot.clear()
-  slot.push(cb)
-  SLACK_MODELS_HOOK.unlock()
+/// A Slack worker's ask to upgrade a connect's app manifest (`agents.sessions.setStatus` not authorized, or a reconcile),
+/// answered once on `reply`: whether it changed, or why not.
+pub struct SlackUpgradeAsk {
+  pub data : String
+  pub connect_id : String
+  pub stop : host_runtime::CancelToken
+  pub reply : Channel[Result[Bool, String]]
+}
+
+/// Where host_sessions takes those asks (registered by `host_sessions::run`): their queues, and the host event that
+/// wakes it once one is queued (0: none, a test's own thread takes them).
+pub struct SlackHooksTo {
+  pub models : host_runtime::BoundedChan[SlackModelsAsk]
+  pub upgrades : host_runtime::BoundedChan[SlackUpgradeAsk]
+  pub wake : Int64
+}
+
+let SLACK_HOOKS : Mutex[Array[SlackHooksTo]] = Mutex::new([])
+
+pub fn register_slack_hooks(to : Option[SlackHooksTo]) -> Unit {
+  SLACK_HOOKS.with_lock(fn(slot) {
+    slot.clear()
+    match to { Some(t) => slot.push(t); None => () }
+  })
+}
+
+fn slack_hooks() -> Option[SlackHooksTo] {
+  let mut out : Option[SlackHooksTo] = None
+  SLACK_HOOKS.with_lock(fn(slot) { if slot.length() > 0 { out = Some(slot[0]) } })
+  out
+}
+
+fn slack_hooks_wake(to : SlackHooksTo) -> Unit {
+  if to.wake != 0L { sth_push_sys(to.wake, ptr_null(), 0L) }
 }
 
 fn slack_query_models(
@@ -37,13 +70,16 @@ fn slack_query_models(
   user : String,
   first_only : Bool,
 ) -> Array[SlackModelChoice] {
-  let slot = SLACK_MODELS_HOOK.lock()
-  let cb_opt = if slot.length() > 0 { Some(slot[0]) } else { None }
-  SLACK_MODELS_HOOK.unlock()
+  let _ = w
   let out : Array[SlackModelChoice] = []
-  match cb_opt {
-    Some(cb) => {
-      for pair in cb(w, data, connect_id, user, first_only) {
+  let to = match slack_hooks() { Some(t) => t; None => return out }
+  let reply : Channel[ImmArray[(String, Option[String])]] = Channel::new(1)
+  if !to.models.try_send(SlackModelsAsk::{ data, connect_id, user, first_only, reply }) { return out }
+  slack_hooks_wake(to)
+  // (answered once whatever comes of it: taken, refused, or the station stopping)
+  match reply.recv() {
+    Some(pairs) => {
+      for pair in pairs {
         if pair.0 != "" { out.push(SlackModelChoice::{ runtime: pair.0, model: pair.1 }) }
       }
     }
@@ -435,6 +471,8 @@ fn slack_handle_view_submission(
     files_json: "",
     quoted: "",
     from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
   let _ = inbound.send(move ev_item)
 }
@@ -493,6 +531,8 @@ fn slack_handle_interactive(
       files_json: "",
       quoted: "",
       from_bot: false,
+      open_thread_id: "",
+      message_position: "",
     }
     let _ = inbound.send(move ev_item)
   }

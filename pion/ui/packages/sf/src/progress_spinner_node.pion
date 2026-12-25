@@ -1,7 +1,6 @@
 import "collections"
 import "headless"
 import "motion"
-import "paint"
 import "signals"
 import "ui"
 import "view"
@@ -36,7 +35,6 @@ fn progress_spinner_by(parent : view::View, coming : () -> Option[Double], size?
   let stroke = match stroke { Some(x) => x, None => spin_stroke }
   let label = match label { Some(x) => x, None => fn() { "" } }
 
-  // (its points worked out once, SpinRing's: only the part come and the colours change as it lives)
   let ring = SpinRing::new(size, stroke)
   // Reserve one stroke for the round caps and half a stroke for a visible gap until confirmation.
   let sweep = if upload && ring.r > 0.0 { dmax(0.0, 1.0 - 1.5 * stroke / (2.0 * spin_pi * ring.r)) } else { 1.0 }
@@ -45,8 +43,6 @@ fn progress_spinner_by(parent : view::View, coming : () -> Option[Double], size?
   } else {
     None
   }
-  let round = ring.round()
-  let quarter = ring.turning(0.25)
   // (how far it has come, drawn: the first part told there at once, each after from where it is drawn)
   let first = signals::untracked(coming)
   let at = motion::NodeWay::new(collections::opt_map(first, spin_part).unwrap_or(0.0))
@@ -58,8 +54,8 @@ fn progress_spinner_by(parent : view::View, coming : () -> Option[Double], size?
     .lines(.By(fn() {
       let p = theme().p
       match coming() {
-        Option::None => [paint::line(round, width=stroke, color=p.line_strong), paint::line(quarter, width=stroke, color=p.accent)]
-        Some(_) => ring.come_lines(round, at.shown(v) * sweep, p)
+        Option::None => [ring.round(p.line_strong), ring.turning(0.25, p.accent)]
+        Some(_) => ring.come_lines(at.shown(v) * sweep, p)
       }
     }), loc="src/controls/progress_spinner_node.pion@ui")
     // (turning only while not known, about the middle of its ring, as spinner_node's)

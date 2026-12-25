@@ -535,14 +535,14 @@ fn fleet_date_clock_fuv(ms : Int64, utc_offset_min : Int, lang : String) -> Stri
   i18n::tr(lang, "core-logic.format.date_time", [("date", format_month_day(month, day, lang)), ("time", two(h) + ":" + two(m))])
 }
 
-/// Indexed `chat` query for running chats on `station` (`chat-reads.ts` `atWork` running arm; `chat_listed` covering index, zero row limit).
+/// Indexed `chat` query for running chats on `station` (`chat-reads.ts` `atWork` running arm; `chat_at_work`, whose predicate `state = 'run'` alone matches, zero row limit).
 pub fn sql_fleet_running() -> String {
-  "SELECT c.id, c.session FROM chat AS c INDEXED BY chat_listed WHERE c.station = ?1 AND c.archived = 0 AND c.state IS 'run'"
+  "SELECT c.id, c.session FROM chat AS c INDEXED BY chat_at_work WHERE c.station = ?1 AND c.archived = 0 AND c.state = 'run'"
 }
 
-/// Indexed `chat` existence probe for whether any chat on `station` was active in `[from, to)` (`chat-reads.ts` `atWork` today arm; `chat_listed` covering index).
+/// Indexed `chat` existence probe for whether any chat on `station` was active in `[from, to)` (`chat-reads.ts` `atWork` today arm; `chat_station_active` when ready).
 pub fn sql_fleet_active_today() -> String {
-  "SELECT 1 FROM chat AS c INDEXED BY chat_listed WHERE c.station = ?1 AND c.archived = 0 AND c.last_active >= ?2 AND c.last_active < ?3 LIMIT 1"
+  "SELECT 1 FROM chat AS c WHERE c.station = ?1 AND c.archived = 0 AND c.last_active IS NOT NULL AND c.last_active >= ?2 AND c.last_active < ?3 LIMIT 1"
 }
 
 /// Indexed `chat` day-grouped count of archived chats on `station` since `from` (`chat-reads.ts` `archivedCount` day arm).
@@ -798,6 +798,74 @@ fn job_is_service_fuv(job : base_codec::Json) -> Bool {
   j_opt_int(job, "port").is_some() || j_bool(job, "service")
 }
 
+fn chat_job_document(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[(String, Option[String], Array[String])]] {
+  match store::get_chat_by_thread(db, station, thread) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
+    sql::SqlResult::Ok(Some(rec)) => {
+      let doc = parse_json_or_null(rec.json)
+      let keys : Array[String] = []
+      for agent in j_arr(doc, "agents") {
+        let key = j_str(agent, "key")
+        if key != "" { keys.push(key) }
+      }
+      sql::SqlResult::Ok(Some((rec.id, j_opt_str(doc, "session"), keys)))
+    }
+  }
+}
+
+fn resolve_chat_job_target(
+  db : sql::Sql,
+  station : String,
+  thread : Int,
+  session : Option[String],
+  summary : Bool,
+  preloaded_target : Option[(String, Option[String], Array[String])],
+) -> sql::SqlResult[(Bool, String, Array[String])] {
+  let mut target_session = session.unwrap_or("")
+  let trusted = store::row_cache_trusted(db) && !db.is_closed()
+  let mut indexed = false
+  let target = if trusted {
+    let selected = match preloaded_target {
+      Some(t) => sql::SqlResult::Ok(Some(t))
+      None => store::chat_jobs_target_by_thread(db, station, thread)
+    }
+    match selected {
+      sql::SqlResult::Ok(Some(row)) if summary || row.2.length() <= 1 => {
+        indexed = true
+        sql::SqlResult::Ok(Some(row))
+      }
+      sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
+      _ => chat_job_document(db, station, thread)
+    }
+  } else {
+    chat_job_document(db, station, thread)
+  }
+  let keys = match target {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some((id, sess, agents))) => {
+      if target_session == "" {
+        target_session = match sess { Some(s) if s != "" => s; _ => id }
+      }
+      agents
+    }
+    sql::SqlResult::Ok(None) => if target_session == "" { [] } else { [target_session] }
+  }
+  sql::SqlResult::Ok((indexed, target_session, keys))
+}
+
+fn open_job_matches_chat(job : base_codec::Json, target_session : String, thread : Int, th_s : String) -> Bool {
+  let jsess = j_str(job, "session")
+  let jchat = j_str(job, "chat")
+  let jth = j_opt_int(job, "thread")
+  let sess_match = target_session.length() > 0 && jsess.length() > 0 && jsess == target_session
+  let th_match = match jth {
+    Some(t) => t == thread
+    None => jchat == th_s || jchat == "thread:" + th_s
+  }
+  sess_match || th_match
+}
+
 /// Collect the raw jobs of a single chat for the shared job presenter: its agents' held details' `jobs` (`views.ts` an
 /// agent's `jobs`, `get(detail, "jobs") ?? []`, never a row's inline `agents[].jobs`), unless `authoritative_jobs`,
 /// and those of `open_jobs` matching it by `session` (with `thread`/`chat` fallback).
@@ -808,44 +876,47 @@ pub fn collect_chat_jobs(
   open_jobs : Array[base_codec::Json],
   session : Option[String] = None,
   authoritative_jobs : Bool = false,
+  summary : Bool = false,
+  preloaded_target : Option[(String, Option[String], Array[String])] = None,
+  agents_out : Array[String] = [],
 ) -> sql::SqlResult[Array[base_codec::Json]] {
   let collected : Array[base_codec::Json] = []
-  let seen_ids : Map[String, Bool] = Map::new()
-  let mut target_session = match session {
-    Some(s) => s
-    None => ""
-  }
-
-  // 1. Look up chat metadata to resolve `session`, and its agents' details' jobs.
-  match store::get_chat_by_thread(db, station, thread) {
+  let seen_ids : Map[String, String] = Map::new()
+  let (indexed, target_session, keys) = match resolve_chat_job_target(db, station, thread, session, summary, preloaded_target) {
+    sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(Some(rec)) => {
-      let doc = parse_json_or_null(rec.json)
-      if target_session.length() == 0 {
-        let doc_sess = j_str(doc, "session")
-        target_session = if doc_sess.length() > 0 { doc_sess } else { rec.id }
-      }
-      if !authoritative_jobs {
-        for a in j_arr(doc, "agents") {
-          let key = j_str(a, "key")
-          let jobs = if key.length() > 0 { store::session_jobs(db, station, key) } else { None }
-          // (its detail's, none where no detail is held: `views.ts` an agent's `jobs`, `get(detail, "jobs") ?? []`)
-          for job in jobs.unwrap_or([]) {
-            let job_id = j_str(job, "id")
-            if job_id.length() > 0 && seen_ids.get(job_id).is_none() {
-              seen_ids.set(job_id, true)
+  }
+  for key in keys { agents_out.push(key) }
+  if !authoritative_jobs && !keys.is_empty() {
+    let jobs_by_key = store::session_jobs_many(db, station, keys)
+    let append = fn(agents : Array[String], check_order : Bool) -> Bool {
+      for key in agents {
+        let jobs = match jobs_by_key.get(key) {
+          Some(js) => js
+          None => store::session_jobs(db, station, key)
+        }
+        for job in jobs.unwrap_or([]) {
+          let id = j_str(job, "id")
+          if id == "" { continue }
+          match seen_ids.get(id) {
+            Some(first) => if check_order && first != key { return false }
+            None => {
+              seen_ids.set(id, key)
               collected.push(job)
             }
           }
         }
       }
+      true
     }
-    sql::SqlResult::Ok(None) => if !authoritative_jobs && target_session.length() > 0 {
-      for job in store::session_jobs(db, station, target_session).unwrap_or([]) {
-        let job_id = j_str(job, "id")
-        if job_id.length() > 0 && seen_ids.get(job_id).is_none() {
-          seen_ids.set(job_id, true)
-          collected.push(job)
+    // A summary ignores order, but the first agent wins if two hold the same job.
+    if !append(keys, indexed && keys.length() > 1) {
+      match chat_job_document(db, station, thread) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(row) => {
+          collected.clear()
+          seen_ids.clear()
+          if row is Some(doc) { let _ = append(doc.2, false) }
         }
       }
     }
@@ -857,21 +928,198 @@ pub fn collect_chat_jobs(
   for i in 0..<open_jobs.length() {
     let job = open_jobs[i]
     let jid = j_str(job, "id")
-    let jsess = j_str(job, "session")
-    let jchat = j_str(job, "chat")
-    let jth = j_opt_int(job, "thread")
-    let sess_match = target_session.length() > 0 && jsess.length() > 0 && jsess == target_session
-    let th_match = match jth {
-      Some(t) => t == thread
-      None => jchat == th_s || jchat == "thread:" + th_s
-    }
-    let matches = sess_match || th_match
-    if matches && jid.length() > 0 && seen_ids.get(jid).is_none() {
-      seen_ids.set(jid, true)
+    if open_job_matches_chat(job, target_session, thread, th_s) && jid.length() > 0 && seen_ids.get(jid).is_none() {
+      seen_ids.set(jid, "")
       collected.push(job)
     }
   }
 
+  sql::SqlResult::Ok(collected)
+}
+
+/// Summary-mode counterpart of `collect_chat_jobs` backed by `store::session_jobs_summary_many`
+/// so normalized `session_job` rows avoid loading or parsing `json` overflow pages.
+/// When multiple agents or matching `open_jobs` can collide with stopped jobs omitted by the
+/// partial covering index, probes `session_job_jid` via `store::session_job_owners_many` to
+/// preserve legacy first-agent-wins deduplication and `check_order` fallback.
+pub fn collect_chat_jobs_summary(
+  db : sql::Sql,
+  station : String,
+  thread : Int,
+  open_jobs : Array[base_codec::Json],
+  session : Option[String] = None,
+  authoritative_jobs : Bool = false,
+  preloaded_target : Option[(String, Option[String], Array[String])] = None,
+  agents_out : Array[String] = [],
+  split_agents_out : Array[String] = [],
+) -> sql::SqlResult[Array[store::SessionJobSummaryItem]] {
+  let collected : Array[store::SessionJobSummaryItem] = []
+  let seen_ids : Map[String, String] = Map::new()
+  let (indexed, target_session, keys) = match resolve_chat_job_target(db, station, thread, session, true, preloaded_target) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  for key in keys { agents_out.push(key) }
+  let th_s = thread.to_string()
+  let matching_open : Array[base_codec::Json] = []
+  for i in 0..<open_jobs.length() {
+    let job = open_jobs[i]
+    if open_job_matches_chat(job, target_session, thread, th_s) && j_str(job, "id").length() > 0 {
+      matching_open.push(job)
+    }
+  }
+  let first_owner : Map[String, String] = Map::new()
+  if !authoritative_jobs && !keys.is_empty() {
+    let split_keys : Array[String] = []
+    let jobs_by_key = store::session_jobs_summary_many(db, station, keys, split_out=split_keys)
+    let items_by_key : Map[String, Array[store::SessionJobSummaryItem]] = Map::new()
+    let returned_ids : Map[String, Bool] = Map::new()
+    let candidate_ids : Array[String] = []
+    let cand_seen : Map[String, Bool] = Map::new()
+    let add_cand = fn(id : String) -> Unit {
+      if id != "" && !cand_seen.contains(id) {
+        cand_seen.set(id, true)
+        candidate_ids.push(id)
+      }
+    }
+    let multi = keys.length() > 1
+    let mut loaded_count = 0
+    for key in keys {
+      if items_by_key.contains(key) { continue }
+      let items = match jobs_by_key.get(key) {
+        Some(js) => js
+        None => store::session_jobs_summary_many(db, station, [key], split_out=split_keys).get(key).unwrap_or(None)
+      }
+      let xs = items.unwrap_or([])
+      items_by_key.set(key, xs)
+      loaded_count += 1
+      for item in xs {
+        let id = match item {
+          store::SessionJobSummaryItem::Native(jid, _, _, _) => jid
+          store::SessionJobSummaryItem::Legacy(job) => j_str(job, "id")
+        }
+        if id == "" { continue }
+        returned_ids.set(id, true)
+        if multi {
+          match item {
+            store::SessionJobSummaryItem::Native(jid, _, _, _) => add_cand(jid)
+            store::SessionJobSummaryItem::Legacy(job) => {
+              let (svc, tone, _) = store::session_job_cols(job)
+              if svc < 0 || (tone != "off" && (svc == 1 || tone == "live")) {
+                add_cand(id)
+              }
+            }
+          }
+        }
+      }
+    }
+    for key in split_keys { split_agents_out.push(key) }
+    for job in matching_open {
+      let jid = j_str(job, "id")
+      if !returned_ids.contains(jid) { add_cand(jid) }
+    }
+    let owners = if !split_keys.is_empty() && !candidate_ids.is_empty() && store::session_job_meta_ready(db) {
+      match store::session_job_owners_many(db, station, split_keys, candidate_ids) {
+        sql::SqlResult::Ok(m) => m
+        sql::SqlResult::Err(_) => {
+          agents_out.clear()
+          split_agents_out.clear()
+          return match collect_chat_jobs(db, station, thread, open_jobs, session=session, authoritative_jobs=authoritative_jobs, summary=true, preloaded_target=preloaded_target, agents_out=agents_out) {
+            sql::SqlResult::Ok(jobs) => {
+              let wrapped : Array[store::SessionJobSummaryItem] = []
+              for job in jobs { wrapped.push(store::SessionJobSummaryItem::Legacy(job)) }
+              sql::SqlResult::Ok(wrapped)
+            }
+            sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+          }
+        }
+      }
+    } else {
+      Map::new()
+    }
+    let compute_owners = fn(agents : Array[String]) -> Bool {
+      first_owner.clear()
+      let mut conflict = false
+      for key in agents {
+        for item in items_by_key.get(key).unwrap_or([]) {
+          let id = match item {
+            store::SessionJobSummaryItem::Native(jid, _, _, _) => jid
+            store::SessionJobSummaryItem::Legacy(job) => j_str(job, "id")
+          }
+          if id == "" { continue }
+          match first_owner.get(id) {
+            Some(owner) => if owner != key { conflict = true }
+            None => first_owner.set(id, key)
+          }
+        }
+        for cid in candidate_ids {
+          match owners.get(cid) {
+            Some(ms) if ms.contains(key) => match first_owner.get(cid) {
+              Some(owner) => if owner != key { conflict = true }
+              None => first_owner.set(cid, key)
+            }
+            _ => ()
+          }
+        }
+      }
+      conflict
+    }
+    let mut final_agents = keys
+    let conflict = compute_owners(keys)
+    if indexed && multi && conflict {
+      match chat_job_document(db, station, thread) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(Some(doc)) => {
+          let mut missing = doc.2.length() != loaded_count
+          if !missing {
+            for k in doc.2 {
+              if !items_by_key.contains(k) { missing = true; break }
+            }
+          }
+          if missing {
+            agents_out.clear()
+            split_agents_out.clear()
+            return match collect_chat_jobs(db, station, thread, open_jobs, session=session, authoritative_jobs=authoritative_jobs, summary=true, preloaded_target=preloaded_target, agents_out=agents_out) {
+              sql::SqlResult::Ok(jobs) => {
+                let wrapped : Array[store::SessionJobSummaryItem] = []
+                for job in jobs { wrapped.push(store::SessionJobSummaryItem::Legacy(job)) }
+                sql::SqlResult::Ok(wrapped)
+              }
+              sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+            }
+          }
+          final_agents = doc.2
+          let _ = compute_owners(final_agents)
+        }
+        sql::SqlResult::Ok(None) => {
+          final_agents = []
+          first_owner.clear()
+        }
+      }
+    }
+    for key in final_agents {
+      for item in items_by_key.get(key).unwrap_or([]) {
+        let id = match item {
+          store::SessionJobSummaryItem::Native(jid, _, _, _) => jid
+          store::SessionJobSummaryItem::Legacy(job) => j_str(job, "id")
+        }
+        if id == "" || seen_ids.contains(id) { continue }
+        match first_owner.get(id) {
+          Some(owner) if owner != key => continue
+          _ => ()
+        }
+        seen_ids.set(id, key)
+        collected.push(item)
+      }
+    }
+  }
+  for job in matching_open {
+    let jid = j_str(job, "id")
+    if seen_ids.get(jid).is_none() && first_owner.get(jid).is_none() {
+      seen_ids.set(jid, "")
+      collected.push(store::SessionJobSummaryItem::Legacy(job))
+    }
+  }
   sql::SqlResult::Ok(collected)
 }
 

@@ -1,0 +1,249 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "utf16"
+import "view"
+import "words"
+
+#derive(Eq)
+struct MemberRef {
+  name : String
+  email : String
+  picture : String
+}
+
+#derive(Eq)
+enum RefOffer {
+  MemberRefRow(MemberRef)
+  ChatRefRow(sfbase::FoundChat)
+  StationRefRow(sfbase::Station)
+}
+
+fn ref_offer_key(x : RefOffer) -> String {
+  match x {
+    MemberRefRow(m) => "member/" + m.email
+    ChatRefRow(row) => "chat/" + row.item.station + "\t" + row.item.id
+    StationRefRow(s) => "station/" + s.address
+  }
+}
+
+fn ref_offer_title(x : RefOffer) -> String {
+  match x {
+    MemberRefRow(m) => m.name
+    ChatRefRow(row) => row.item.title
+    StationRefRow(s) => s.name
+  }
+}
+
+fn member_email_prefix(email : String) -> String {
+  match utf16::find(email, "@") {
+    Some(at) if at > 0 => utf16::exact_view(email, start=0, end=at)
+    _ => email
+  }
+}
+
+let member_ref_empty_cap : Int = 5
+
+let member_ref_query_cap : Int = 8
+
+// Whether the chat's station advertises `"memberMentions"` in its overview `features` (graduated capability).
+fn station_supports_member_mentions(rows : sfbase::TopicState, station_addr : String) -> Bool {
+  if station_addr == "" || rows.kept() || rows.error is Some(_) {
+    return false
+  }
+  match rows.value {
+    Some(codec::Json::Array(xs)) => {
+      for row in xs {
+        if settings::text(Some(row), "station") == station_addr {
+          return settings::station_capability(Some(row), "memberMentions")
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+// Returns the owning account's email for `ws_id` from the `workspaces` topic using explicit ownership
+// (`ownedWorkspaces` / `sfbase::workspace_explicit_owner_of`, independent of account order).
+// Returns `""` when ownership is undetermined. Only falls back to a listing account when the legacy
+// snapshot has no `ownedWorkspaces` field AND exactly one account lists `ws_id`.
+fn workspace_me_email(src : sfbase::Source, ws_id : String) -> String {
+  if ws_id == "" {
+    return ""
+  }
+  match src.topic("workspaces", collections::ordered_map_new()).get().value {
+    Some(codec::Json::Array(accounts)) => {
+      let mut has_owned_field = false
+      for a in accounts {
+        if settings::field(Some(a), "ownedWorkspaces") is Some(codec::Json::Array(_)) {
+          has_owned_field = true
+          break
+        }
+      }
+      if has_owned_field {
+        for a in accounts {
+          for ow in settings::items(Some(a), "ownedWorkspaces") {
+            match ow {
+              codec::Json::String(id) if id == ws_id => return settings::text(settings::field(Some(a), "account"), "email")
+              _ => ()
+            }
+          }
+        }
+        return ""
+      }
+      // Also honor explicit owner tracked by `sfbase::workspace_explicit_owner_of` if present.
+      match sfbase::workspace_explicit_owner_of(ws_id) {
+        Some(owner) => {
+          for a in accounts {
+            let acc = settings::field(Some(a), "account")
+            let sub = settings::text(acc, "sub")
+            let email = settings::text(acc, "email")
+            if (sub != "" && sub == owner) || (email != "" && email == owner) {
+              return email
+            }
+          }
+        }
+        Option::None => ()
+      }
+      // Legacy fallback: only when no `ownedWorkspaces` exists and exactly one account lists `ws_id`.
+      let mut matched_email = ""
+      let mut match_count = 0
+      for a in accounts {
+        for w in settings::items(Some(a), "workspaces") {
+          if settings::text(Some(w), "id") == ws_id {
+            matched_email = settings::text(settings::field(Some(a), "account"), "email")
+            match_count += 1
+            break
+          }
+        }
+      }
+      if match_count == 1 { matched_email } else { "" }
+    }
+    _ => ""
+  }
+}
+
+// Workspace members from the `workspace` topic, excluding the current viewer, matched by name or email prefix.
+// Capped at `member_ref_empty_cap` (5) when query is empty and `member_ref_query_cap` (8) when filtering.
+// Waits until `me_email` is known (so self never appears during loading) and filters with `words::is_valid_member_email`
+// so every offered member is guaranteed to round-trip through mention parsing and notifications.
+fn member_ref_offers(ws_state : sfbase::TopicState, me_email : String, query : String) -> Array[RefOffer] {
+  let offers : Array[RefOffer] = []
+  let me_lower = utf16::to_lower(me_email.trim())
+  if me_lower == "" {
+    return offers
+  }
+  let cap = if query == "" { member_ref_empty_cap } else { member_ref_query_cap }
+  if !ws_state.kept() && ws_state.error is None {
+    let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+    for m in settings::items(ws_state.value, "members") {
+      if offers.length() >= cap { break }
+      let email = settings::text(Some(m), "email")
+      if !words::is_valid_member_email(email) { continue }
+      let email_lower = utf16::to_lower(email)
+      if email_lower == me_lower || collections::ordered_map_contains_mapkey(seen, email_lower) {
+        continue
+      }
+      let raw_name = settings::text(Some(m), "name")
+      let prefix = member_email_prefix(email)
+      let name = if raw_name != "" { raw_name } else { prefix }
+      if query == "" || utf16::to_lower(name).contains(query) || utf16::to_lower(prefix).contains(query) {
+        seen.set(email_lower, true)
+        offers.push(MemberRefRow(MemberRef::{ name, email, picture: settings::text(Some(m), "picture") }))
+      }
+    }
+  }
+  offers
+}
+
+fn member_ref_row(row : view::View, member : () -> Option[MemberRef], stacked : () -> Bool) -> Unit {
+  row.box(fn(logo) {
+    sf::style_node(logo, fn() { ref_logo() }, loc="src/sfpages/station_refs.pion@stillfail")
+    sf::avatar_node(logo, fn() { collections::opt_map(member(), fn(m) { m.email }).unwrap_or("") }, fn() { collections::opt_map(member(), fn(m) { m.name }).unwrap_or("") }, fn() { collections::opt_map(member(), fn(m) { m.picture }).unwrap_or("") }, ref_logo_size, loc="src/sfpages/station_refs.pion@stillfail")
+  }, loc="src/sfpages/station_refs.pion@stillfail")
+  |> ignore
+  row.box(fn(cell) {
+    sf::style_node(cell, fn() { if stacked() { ref_title_stacked() } else { ref_title_cell() } }, loc="src/sfpages/station_refs.pion@stillfail")
+    cell.grow(.Is(1.0), loc="src/sfpages/station_refs.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_refs.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_refs.pion@stillfail").gap(.By(fn() { if stacked() { 0.0 } else { 8.0 } }), loc="src/sfpages/station_refs.pion@stillfail") |> ignore
+    sf::words_node(cell, fn() { collections::opt_map(member(), fn(m) { m.name }).unwrap_or("") }, fn() { ref_title }, loc="src/sfpages/station_refs.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_refs.pion@stillfail") |> ignore
+    sf::words_node(cell, fn() { collections::opt_map(member(), fn(m) { m.email }).unwrap_or("") }, fn() { ref_time }, loc="src/sfpages/station_refs.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_refs.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_refs.pion@stillfail") |> ignore
+  }, loc="src/sfpages/station_refs.pion@stillfail")
+  |> ignore
+}
+
+// Only current rows in the composer's workspace can appear in its station section.
+fn station_ref_offers(rows : sfbase::TopicState, ws : String, query : String) -> Array[RefOffer] {
+  let offers : Array[RefOffer] = []
+  if ws == "" { return offers }
+  if !rows.kept() && rows.error is None {
+    for s in sfbase::stations_of(rows.value) {
+      if settings::workspace_of(s.address) == ws && s.name != "" && (query == "" || utf16::to_lower(s.name).contains(query)) {
+        offers.push(StationRefRow(s))
+      }
+    }
+  }
+  offers
+}
+
+// Read the whole row for mayMove and match the core's local target ID to the full station address.
+// A retained answer can name a station but never authorize a move.
+fn station_ref_move(src : sfbase::Source, r : sfbase::ChatRef, address : String) -> Option[(sfbase::ChatItem, String, String)] {
+  guard !src.read_only && r.session != "" && !r.session.starts_with("new:") && address != r.station && !sfbase::chat_move_asked(r.station, r.session) else { return None }
+  let row = src.topic("chatRow", sfbase::whole_params(r.station, r.session)).get()
+  guard !row.kept() && row.error is None && row.value is Some(x) else { return None }
+  let item = sfbase::chat_item(x)
+  guard item.may_move && item.station == r.station && item.session == r.session && item.offline is None && item.moving is None else { return None }
+  let targets = src.topic("stationMove", chat_move_params(r.station)).get()
+  guard !targets.kept() && targets.error is None else { return None }
+  guard sfbase::station_move_of(targets.value) is Some(shown) else { return None }
+  let ws = settings::workspace_of(r.station)
+  for target in shown.targets.items {
+    let id = target.station
+    if id != "" && ws + "/" + id == address {
+      // (one press moves a chat light alone: from a station too old for that, why instead)
+      let why = if target.why == "" && shown.full_only { sf::t("web-pages.stations.move.fullOnly") } else { target.why }
+      return Some((item, id, why))
+    }
+  }
+  None
+}
+
+// `station_at`: the station the composer is on now (a new chat's as another is picked), the one said current.
+fn station_ref_row(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, station_at : () -> String, w : sfbase::Writing, station : () -> Option[sfbase::Station]) -> Unit {
+  let address = fn() { collections::opt_map(station(), fn(s) { s.address }).unwrap_or("") }
+  sfbase::station_mark_at_node(row, address, fn() { collections::opt_map(station(), fn(s) { s.emoji }).unwrap_or("") }, fn() { collections::opt_map(station(), fn(s) { s.icon }).unwrap_or("") }, sfbase::StationMarkAt::Row, loc="src/sfpages/station_refs.pion@stillfail")
+  sf::words_node(row, fn() { collections::opt_map(station(), fn(s) { s.name }).unwrap_or("") }, fn() { ref_title }, loc="src/sfpages/station_refs.pion@stillfail")
+  .grow(.Is(1.0), loc="src/sfpages/station_refs.pion@stillfail")
+  .shrink(.Is(1.0), loc="src/sfpages/station_refs.pion@stillfail")
+  .min_width(.Is(Some(0.0)), loc="src/sfpages/station_refs.pion@stillfail")
+  |> ignore
+  row.pick(fn() {
+    if address() == "" { return None }
+    if address() == station_at() {
+      return Some(sf::t("web-main.chatRef.stationCurrent"))
+    }
+    collections::opt_map(station_ref_move(src, r, address()), fn(m) { m.2 })
+  }, at_once=true, fn(cell, action) {
+    match action {
+      Some("") => {
+        sf::panel_link_button_node(cell, fn() { sf::t("web-main.chatRef.stationMove") }, fn() {
+          signals::untracked(fn() {
+            guard station() is Some(s) && station_ref_move(src, r, s.address) is Some((item, id, "")) else { return }
+            sfbase::refs_close(w.key)
+            chat_move_to(src, item, id, s.name)
+          })
+        }, loc="src/sfpages/station_refs.pion@stillfail")
+        |> ignore
+      }
+      Some(why) => {
+        cell.shrink(.Is(1.0), loc="src/sfpages/station_refs.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_refs.pion@stillfail") |> ignore
+        sf::words_node(cell, fn() { why }, fn() { ref_time }, loc="src/sfpages/station_refs.pion@stillfail") |> ignore
+      }
+      None => ()
+    }
+  }, loc="src/sfpages/station_refs.pion@stillfail")
+}

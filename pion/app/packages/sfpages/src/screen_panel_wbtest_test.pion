@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "halt"
 import "motion"
@@ -330,11 +331,17 @@ test "4:4:4 色彩 switch shows for Apple H.265 -> macOS host, toggles chroma444
   if !(collections::arr_filter(r.t.all(.Switch, checked=.Off), fn(s) { s.label == sw }).length() == 1) { panic("assert_eq failed at screen_panel_wbtest.mbt:342") }
   r.tap_label(sw)
   r.t.run_for(ui::move_most_ms)
+  let set_on = collections::arr_filter(r.told("prefs.set"), fn(p) { settings::field(Some(p), "screenChroma444") is Some(_) })
+  if !(set_on.length() == 1) { panic("expected 1 prefs.set for screenChroma444 on") }
+  if !(settings::field(Some(set_on[0]), "screenChroma444") == Some(codec::Json::String("on"))) { panic("expected screenChroma444 prefs.set to be \"on\"") }
   if !(r.chroma444.untracked() == true) { panic("assert_eq failed at screen_panel_wbtest.mbt:345") }
   if !(collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length() == 1) { panic("assert_eq failed at screen_panel_wbtest.mbt:346") }
   if !(settings::field(collections::arr_last(r.told("screen.bounds")), "chroma444") == Some(codec::Json::True)) { panic("assert_eq failed at screen_panel_wbtest.mbt:347") }
   r.tap_label(sw)
   r.t.run_for(ui::move_most_ms)
+  let set_all = collections::arr_filter(r.told("prefs.set"), fn(p) { settings::field(Some(p), "screenChroma444") is Some(_) })
+  if !(set_all.length() == 2) { panic("expected 2 prefs.set for screenChroma444") }
+  if !(settings::field(Some(set_all[1]), "screenChroma444") == Some(codec::Json::Null)) { panic("expected screenChroma444 prefs.set to be null") }
   if !(r.chroma444.untracked() == false) { panic("assert_eq failed at screen_panel_wbtest.mbt:350") }
   if !(settings::field(collections::arr_last(r.told("screen.bounds")), "chroma444") is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:351: expected true") }
   shut(r)
@@ -365,11 +372,24 @@ test "手柄 sub-panel shows host driver status and toggles live gamepadMode mou
   if !(collections::arr_filter(r.t.all(.Switch, checked=.Off), fn(s) { s.label == sw }).length() == 1) { panic("assert_eq failed at screen_panel_wbtest.mbt:377") }
   r.tap_label(sw)
   r.t.run_for(ui::move_most_ms)
+  let set_on = collections::arr_filter(r.told("prefs.set"), fn(p) { settings::field(Some(p), "screenGamepadMouse") is Some(_) })
+  if !(set_on.length() == 1) { panic("expected 1 prefs.set for screenGamepadMouse on") }
+  if !(settings::field(Some(set_on[0]), "screenGamepadMouse") == Some(codec::Json::String("on"))) { panic("expected screenGamepadMouse prefs.set to be \"on\"") }
   if !(collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length() == 1) { panic("assert_eq failed at screen_panel_wbtest.mbt:380") }
   if !(r.gamepad_mouse.untracked() == true) { panic("assert_eq failed at screen_panel_wbtest.mbt:381") }
   let ins = collections::arr_filter(r.inputs(), fn(j) { settings::text(Some(j), "t") == "gamepadMode" })
   if !(ins.length() == 1) { panic("assert_eq failed at screen_panel_wbtest.mbt:383") }
   if !(settings::field(Some(ins[0]), "mouse") == Some(codec::Json::True)) { panic("assert_eq failed at screen_panel_wbtest.mbt:384") }
+  r.tap_label(sw)
+  r.t.run_for(ui::move_most_ms)
+  let set_all = collections::arr_filter(r.told("prefs.set"), fn(p) { settings::field(Some(p), "screenGamepadMouse") is Some(_) })
+  if !(set_all.length() == 2) { panic("expected 2 prefs.set for screenGamepadMouse") }
+  if !(settings::field(Some(set_all[1]), "screenGamepadMouse") == Some(codec::Json::Null)) { panic("expected screenGamepadMouse prefs.set to be null") }
+  if !(collections::arr_filter(r.t.all(.Switch, checked=.Off), fn(s) { s.label == sw }).length() == 1) { panic("expected gamepadMouse switch back to off") }
+  if !(r.gamepad_mouse.untracked() == false) { panic("expected gamepad_mouse pref back to false") }
+  let ins2 = collections::arr_filter(r.inputs(), fn(j) { settings::text(Some(j), "t") == "gamepadMode" })
+  if !(ins2.length() == 2) { panic("expected 2 gamepadMode inputs") }
+  if !(settings::field(Some(ins2[1]), "mouse") == Some(codec::Json::False)) { panic("expected second gamepadMode input mouse to be false") }
   shut(r)
   screen_done(r.t)
 }
@@ -525,7 +545,7 @@ test "控制中心 says how long it has been seen; its 连接 row pressed, the v
 }
 
 ///|
-/// A live view on a link of 57 ms through 北京中继, as pengxiao's (2026-11-17: 「明明丢包很严重，结果显示数据都正常」): its
+/// A live view on a link of 57 ms through 北京中继, as a person's (2026-11-17: 「明明丢包很严重，结果显示数据都正常」): its
 /// station saying it lost `loss` of what went to this device (None: a station before it says none), this device's own
 /// count of its connection `net_loss` (stationNet's, as the core words it); a phone's, or with keyboard and mouse.
 fn lossy_rig(loss : Option[Double], net_loss? : codec::Json, mouse? : Bool) -> ScreenRig {
@@ -661,15 +681,19 @@ test "丢包率's words: to a tenth, its level by the share; the most of the sta
   if !(loss_pct_of_words("丢包 12.5%") == Some(12.5)) { panic("assert_eq failed at screen_panel_wbtest.mbt:691") }
   if !(loss_pct_of_words("12.5% loss") == Some(12.5)) { panic("assert_eq failed at screen_panel_wbtest.mbt:692") }
   if !(loss_pct_of_words("丢包") == Option::None) { panic("assert_eq failed at screen_panel_wbtest.mbt:693") }
-  let net : Option[codec::Json] = Some(codec::Json::Object(collections::ordered_map_from_array([("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("57 ms")), ("level", codec::Json::String("ok"))]))), ("loss", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("丢包 2.0%")), ("level", codec::Json::String("amber"))])))])))
+  let figure = fn(text : String, level : String) { Some(core_bus::TypedNetFigure::{ text, level }) }
+  let link = fn(rtt : Option[core_bus::TypedNetFigure], loss : Option[core_bus::TypedNetFigure]) {
+    Some(core_bus::TypedNetP2p::{ standby: Option::None, path: "", via: Option::None, rtt, loss })
+  }
+  let net = link(figure("57 ms", "ok"), figure("丢包 2.0%", "amber"))
   if !(screen_loss(Some(codec::Json::Object(collections::ordered_map_from_array([("loss", codec::Json::Number(Double::from_bits(0x403C99999999999AUL.reinterpret_as_int64()), Option::None))]))), net) == ("28.6%", "red")) { panic("assert_eq failed at screen_panel_wbtest.mbt:695") }
   if !(screen_loss(Some(codec::Json::Object(collections::ordered_map_from_array([("loss", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), net) == ("2.0%", "amber")) { panic("assert_eq failed at screen_panel_wbtest.mbt:696") }
-  if !(screen_loss(Option::None, Some(codec::Json::Object(collections::ordered_map_from_array([("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("57 ms")), ("level", codec::Json::String("ok"))])))])))) == ("0%", "")) { panic("assert_eq failed at screen_panel_wbtest.mbt:697") }
+  if !(screen_loss(Option::None, link(figure("57 ms", "ok"), Option::None)) == ("0%", "")) { panic("assert_eq failed at screen_panel_wbtest.mbt:697") }
   if !(screen_loss(Option::None, Option::None) == ("—", "")) { panic("assert_eq failed at screen_panel_wbtest.mbt:698") }
   // what was lost only makes it worse: before the round trip is known, none
   if !(screen_link_level(Some(codec::Json::Object(collections::ordered_map_from_array([("loss", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), Option::None) == "") { panic("assert_eq failed at screen_panel_wbtest.mbt:700") }
   if !(screen_link_level(Some(codec::Json::Object(collections::ordered_map_from_array([("loss", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), net) == "amber") { panic("assert_eq failed at screen_panel_wbtest.mbt:701") }
-  if !(screen_link_level(Some(codec::Json::Object(collections::ordered_map_from_array([("loss", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), Some(codec::Json::Object(collections::ordered_map_from_array([("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("400 ms")), ("level", codec::Json::String("red"))])))])))) == "red") { panic("assert_eq failed at screen_panel_wbtest.mbt:702") }
+  if !(screen_link_level(Some(codec::Json::Object(collections::ordered_map_from_array([("loss", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), link(figure("400 ms", "red"), Option::None)) == "red") { panic("assert_eq failed at screen_panel_wbtest.mbt:702") }
 }
 
 ///|
@@ -1080,7 +1104,7 @@ test "a device taller than wide: as large as the window's height leaves it, what
   // right by the device's body, a button's width away
   // (where the picture's right edge is in the window: the stage has its own place in it)
   let (edge, _) = r.at(1.0, 0.5)
-  if !(rx > edge && rx - edge < sim_bezel + debug_rail_gap + debug_rail_w) { panic("assertion failed at screen_panel_wbtest.mbt:1045: \{dmath::format_double_shortest(rx)} \{dmath::format_double_shortest(edge)}") }
+  if !(rx > edge && rx - edge < debug_rail_gap + debug_rail_w) { panic("assertion failed at screen_panel_wbtest.mbt:1045: \{dmath::format_double_shortest(rx)} \{dmath::format_double_shortest(edge)}") }
   r.t.run_for(sf::toast_ms)
   screen_done(r.t)
 }
@@ -1105,16 +1129,45 @@ test "an Android device: its back and its volume by it, nothing it has not" {
 }
 
 ///|
+test "an Android device with touch: this device's keyboard among its keys (its unlock page's picture is black), what is typed sent to it; every key within a small phone" {
+  for w in [390.0, 320.0] {
+    let r = screen_rig(w=w, h=if w < 390.0 { 568.0 } else { 844.0 }, screen="android:R5CT0001")
+    r.state("live", others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("simulator"))]))
+    r.config()
+    r.frame(1.0)
+    r.t.draw()
+    let names = ["web-pages.screen.device.back", "web-pages.screen.device.home", "web-pages.screen.device.appSwitcher", "web-pages.screen.device.lock", "android-misc.screen.keyboard", "web-pages.screen.device.rotate", "web-pages.screen.debug.volume"]
+    let mut before = 0.0
+    for name in names {
+      let keys = collections::arr_filter(r.t.all(.Button), fn(b) { b.label == tr(name) && !b.hidden })
+      if keys.length() != 1 { panic("\{w}: \{name} once, not \{keys.length()}") }
+      let (x, _, kw, _) = keys[0].rect
+      if x < before || x + kw > w { panic("\{w}: \{name} at \{x}, \{kw} wide, after \{before}") }
+      before = x + kw
+    }
+    r.tap_label(tr("android-misc.screen.keyboard"))
+    if !r.t.key_catching() { panic("the keyboard here") }
+    r.t.type_text("1234")
+    r.t.draw()
+    let typed = collections::arr_filter(r.inputs(), fn(i) { settings::text(Some(i), "t") == "text" })
+    let mut words = ""
+    for i in typed { words = words + settings::text(Some(i), "text") }
+    if words != "1234" { panic("typed into the device: " + words) }
+    screen_done(r.t)
+  }
+}
+
+///|
 test "wide desktop simulator: unified top bar with model metadata, glass tool pill above pure stage, and collapsible 调试 drawer" {
   let r = screen_rig(w=1280.0, h=800.0, platform=0)
-  r.state("live", others=[], more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("simulator")), ("title", codec::Json::String("ios-mbui-sf · iOS 27.2")), ("model", codec::Json::String("iPhone 11 Pro")), ("debug", codec::Json::True), ("poses", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
+  r.state("live", others=[], more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("simulator")), ("title", codec::Json::String("ios-stillfail-sf · iOS 27.2")), ("model", codec::Json::String("iPhone 11 Pro")), ("debug", codec::Json::True), ("poses", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
   r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(Double::from_bits(0x4091940000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x40A3080000000000UL.reinterpret_as_int64()), Option::None))])))])))
   r.say(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes="\xFF\xD8\xFF\xE0jpeg".to_bytes())
   r.t.stream_shows(collections::opt_unwrap(r.sess().stream).id(), 1.0, 1125, 2436)
   r.t.draw()
   r.t.draw()
   // title, status pill, and non-duplicated model · runtime · size meta in top bar
-  if !(r.t.find("ios-mbui-sf") is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:1085: expected true") }
+  if !(r.t.find("ios-stillfail-sf") is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:1085: expected true") }
   if !(r.t.find("iPhone 11 Pro · iOS 27.2 · 1125×2436") is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:1086: " + collections::arr_map(r.t.words(), fn(w) { w.0 }).join(" | ")) }
   // all device, pose, and quick-debug actions sit in the top bar above the pure stage
   let shown = r.ui().shown(r.t.ctx())
@@ -1462,13 +1515,24 @@ test "driving a browser page follows a child OAuth popup and returns when the po
 }
 
 ///|
-test "a desktop's windows as its tabs: the whole screen and each window; pressed, that window shown alone, looking or driving" {
+fn open_desktop_picker(r : ScreenRig, label : String) -> Unit {
+  r.tap_label(label)
+  r.t.run_for(sf::later_ms)
+  to_sheet_rest(r.t)
+  if r.t.corner_faults() != [] { panic("picker corners " + r.t.corner_faults().join(", ")) }
+  let requests = collections::arr_filter(r.inputs(), fn(i) { settings::text(Some(i), "t") == "previews" && settings::number(Some(i), "request") > 0.0 })
+  if requests.is_empty() { panic("missing picker request") }
+}
+
+test "a desktop without display ids keeps the whole screen and each window in one picker" {
   let windows : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x4059400000000000UL.reinterpret_as_int64()), Option::None)), ("app", codec::Json::String("访达")), ("title", codec::Json::String("下载"))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x406AC00000000000UL.reinterpret_as_int64()), Option::None)), ("app", codec::Json::String("Google Chrome")), ("title", codec::Json::String("发布清单"))]))])
-  // with keyboard and mouse: in the bar's middle
+  // A wide desktop keeps the windows out of the bar.
   let r = screen_rig(w=1280.0, h=800.0, platform=0, screen="desktop")
   r.state("live", control=false, more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop")), ("windows", windows)]; collections::ordered_map_from_array(pairs) }))
   r.config()
   r.frame(1000.0)
+  if r.labelled("Google Chrome – 发布清单") is Some(_) { panic("window in toolbar") }
+  open_desktop_picker(r, tr("web-pages.screen.windows"))
   if !(r.labelled(tr("web-pages.screen.wholeScreen")) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:1572: expected true") }
   if !(r.labelled("Google Chrome – 发布清单") is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:1573: expected true") }
   if !(r.t.audit() == []) { panic("assert_eq failed at screen_panel_wbtest.mbt:1574") }
@@ -1477,21 +1541,26 @@ test "a desktop's windows as its tabs: the whole screen and each window; pressed
   let picks = collections::arr_filter(r.inputs(), fn(i) { settings::text(Some(i), "t") == "window" })
   if !(picks.length() == 1) { panic("assert_eq failed at screen_panel_wbtest.mbt:1578") }
   if !(settings::number(Some(picks[0]), "id") == 214.0) { panic("assert_eq failed at screen_panel_wbtest.mbt:1579") }
-  // shown alone: its tab pressed; the whole screen again
+  to_sheet_rest(r.t)
+  // Show the whole screen again.
   r.state("live", control=false, more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop")), ("windows", windows), ("window", codec::Json::Number(214.0, Option::None))]; collections::ordered_map_from_array(pairs) }))
+  open_desktop_picker(r, tr("web-pages.screen.windows"))
   r.tap_label(tr("web-pages.screen.wholeScreen"))
   r.t.draw()
   let again = collections::arr_filter(r.inputs(), fn(i) { settings::text(Some(i), "t") == "window" })
   if !(again.length() == 2) { panic("assert_eq failed at screen_panel_wbtest.mbt:1585") }
   if !(settings::field(Some(again[1]), "id") is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:1586: expected true") }
   screen_done(r.t)
-  // upright: folded into the button counting them
+  // The same picker on a phone.
   let p = screen_rig(screen="desktop")
   p.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop")), ("windows", windows)]; collections::ordered_map_from_array(pairs) }))
   p.config()
   p.frame(1000.0)
-  if !(p.labelled(tr("web-pages.screen.windows") + " 3") is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:1593: expected true") }
+  open_desktop_picker(p, tr("web-pages.screen.windows"))
+  if p.labelled("Google Chrome – 发布清单") is Option::None { panic("window missing on phone") }
   if !(p.t.audit() == []) { panic("assert_eq failed at screen_panel_wbtest.mbt:1594") }
+  shut(p)
+  if p.sess().previews is Some(_) { panic("dismissed picker kept its batch") }
   screen_done(p.t)
 }
 
@@ -1515,10 +1584,148 @@ test "a Mac that decodes H.265 asks for 4:4:4 only when screenChroma444 is enabl
 }
 
 ///|
+test "screen.view reads gamepad pref \"on\" on cold start and 手柄 sub-panel follows host mouse" {
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, os="Windows 11 Pro")
+  let s = collections::opt_unwrap(collections::ordered_map_get_mapkey(screens_open, screen_key("ws-1/st-1", "browser:tab-1")))
+  s.pause(s.src)
+  s.open(s.src)
+  let asked = collections::opt_unwrap(collections::arr_last(r.told("screen.view")))
+  if !(settings::field(Some(asked), "gamepadMouse") is Option::None) { panic("expected screen.view without gamepadMouse when pref unset") }
+  r.gamepad_mouse.set(true)
+  s.pause(s.src)
+  s.open(s.src)
+  let asked2 = collections::opt_unwrap(collections::arr_last(r.told("screen.view")))
+  if !(settings::field(Some(asked2), "gamepadMouse") == Some(codec::Json::True)) { panic("expected screen.view gamepadMouse=true when pref is \"on\"") }
+  r.live()
+  if !(s.gamepad() is Option::None) { panic("expected no host gamepad state before host reports one") }
+  if !(gamepad_mouse_now(s, s.src) == true) { panic("expected gamepad_mouse_now to fall back to pref when host gamepad state is absent") }
+  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::True)])))]; collections::ordered_map_from_array(pairs) }))
+  open_center(r)
+  let row = tr("web-pages.screen.gamepad") + " " + tr("web-pages.screen.gamepadStatus.mouse")
+  if !(r.labelled(row) is Some(_)) { panic("expected gamepad row to show mouse status from host") }
+  r.tap_label(row)
+  r.t.run_for(ui::move_most_ms)
+  to_sheet_rest(r.t)
+  let sw = tr("web-pages.screen.gamepadMouse")
+  if !(collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length() == 1) { panic("expected gamepadMouse switch initially on from host") }
+  shut(r)
+  screen_done(r.t)
+}
+
+///|
+test "手柄 status follows host gamepad.mouse when device pref changes on another screen" {
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, os="Windows 11 Pro")
+  r.live()
+  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::False)])))]; collections::ordered_map_from_array(pairs) }))
+  r.gamepad_mouse.set(true)
+  r.t.draw()
+  open_center(r)
+  let row_missing = tr("web-pages.screen.gamepad") + " " + tr("web-pages.screen.gamepadStatus.missing")
+  let row_mouse = tr("web-pages.screen.gamepad") + " " + tr("web-pages.screen.gamepadStatus.mouse")
+  if !(r.labelled(row_missing) is Some(_)) { panic("expected gamepad row to stay missing when host mouse is false") }
+  if !(r.labelled(row_mouse) is Option::None) { panic("expected gamepad row not to show mouse when host mouse is false") }
+  r.tap_label(row_missing)
+  r.t.run_for(ui::move_most_ms)
+  to_sheet_rest(r.t)
+  let sw = tr("web-pages.screen.gamepadMouse")
+  if !(collections::arr_filter(r.t.all(.Switch, checked=.Off), fn(s) { s.label == sw }).length() == 1) { panic("expected gamepadMouse switch to stay off when host mouse is false") }
+  shut(r)
+  screen_done(r.t)
+}
+
+///|
+test "pause and reopen clears stale gamepad_mouse_set so reopened screen.view and host mouse win" {
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, os="Windows 11 Pro")
+  let s = collections::opt_unwrap(collections::ordered_map_get_mapkey(screens_open, screen_key("ws-1/st-1", "browser:tab-1")))
+  r.live()
+  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::False)])))]; collections::ordered_map_from_array(pairs) }))
+  open_center(r)
+  let row_missing = tr("web-pages.screen.gamepad") + " " + tr("web-pages.screen.gamepadStatus.missing")
+  let row_mouse = tr("web-pages.screen.gamepad") + " " + tr("web-pages.screen.gamepadStatus.mouse")
+  r.tap_label(row_missing)
+  r.t.run_for(ui::move_most_ms)
+  to_sheet_rest(r.t)
+  let sw = tr("web-pages.screen.gamepadMouse")
+  r.tap_label(sw)
+  r.t.run_for(ui::move_most_ms)
+  r.tap_label(sw)
+  r.t.run_for(ui::move_most_ms)
+  if !(s.gamepad_mouse_set.untracked() == Some(false)) { panic("expected stale local toggle Some(false) after toggling on then off") }
+  shut(r)
+  r.gamepad_mouse.set(true)
+  s.pause(s.src)
+  s.open(s.src)
+  if !(s.gamepad_mouse_set.untracked() is Option::None) { panic("expected ScreenSess::open to clear gamepad_mouse_set") }
+  let asked = collections::opt_unwrap(collections::arr_last(r.told("screen.view")))
+  if !(settings::field(Some(asked), "gamepadMouse") == Some(codec::Json::True)) { panic("expected reopened screen.view gamepadMouse=true when pref is \"on\"") }
+  r.state("live", others=["李雷"], more=({ let pairs : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::True)])))]; collections::ordered_map_from_array(pairs) }))
+  r.config()
+  r.frame(1000.0)
+  open_center(r)
+  if !(r.labelled(row_mouse) is Some(_)) { panic("expected gamepad row to show mouse after reopen") }
+  r.tap_label(row_mouse)
+  r.t.run_for(ui::move_most_ms)
+  to_sheet_rest(r.t)
+  if !(collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length() == 1) { panic("expected gamepadMouse switch on after reopen") }
+  shut(r)
+  screen_done(r.t)
+}
+
+///|
+test "手柄 optimistic gamepad_mouse_set reconciles with host state and clears on losing control" {
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, os="Windows 11 Pro")
+  let s = collections::opt_unwrap(collections::ordered_map_get_mapkey(screens_open, screen_key("ws-1/st-1", "browser:tab-1")))
+  r.live()
+  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::False)])))]; collections::ordered_map_from_array(pairs) }))
+  open_center(r)
+  let row_missing = tr("web-pages.screen.gamepad") + " " + tr("web-pages.screen.gamepadStatus.missing")
+  r.tap_label(row_missing)
+  r.t.run_for(ui::move_most_ms)
+  to_sheet_rest(r.t)
+  let sw = tr("web-pages.screen.gamepadMouse")
+  r.tap_label(sw)
+  r.t.run_for(ui::move_most_ms)
+  if !(s.gamepad_mouse_set.untracked() == Some(true)) { panic("expected optimistic gamepad_mouse_set Some(true) after toggle on") }
+  if !(collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length() == 1) { panic("expected gamepadMouse switch on after toggle on") }
+  // In-flight stale host state must not clear optimistic toggle or flicker the switch off.
+  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::False)])))]; collections::ordered_map_from_array(pairs) }))
+  if !(s.gamepad_mouse_set.untracked() == Some(true)) { panic("expected stale host mouse=false to keep optimistic Some(true)") }
+  if !(collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length() == 1) { panic("expected gamepadMouse switch to stay on during stale host state") }
+  // Matching host confirmation clears optimistic override.
+  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::True)])))]; collections::ordered_map_from_array(pairs) }))
+  if !(s.gamepad_mouse_set.untracked() is Option::None) { panic("expected confirming host mouse=true to clear gamepad_mouse_set") }
+  if !(collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length() == 1) { panic("expected gamepadMouse switch to stay on after host confirmation") }
+  // Subsequent host-initiated change to mouse=false must update both switch and control center row.
+  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::False)])))]; collections::ordered_map_from_array(pairs) }))
+  if !(collections::arr_filter(r.t.all(.Switch, checked=.Off), fn(s) { s.label == sw }).length() == 1) { panic("expected gamepadMouse switch to follow host mouse=false") }
+  shut(r)
+  open_center(r)
+  if !(r.labelled(row_missing) is Some(_)) { panic("expected gamepad row to follow host mouse=false") }
+  r.tap_label(row_missing)
+  r.t.run_for(ui::move_most_ms)
+  to_sheet_rest(r.t)
+  // Losing control (gamepad state becomes None) clears any pending optimistic override.
+  r.tap_label(sw)
+  r.t.run_for(ui::move_most_ms)
+  if !(s.gamepad_mouse_set.untracked() == Some(true)) { panic("expected optimistic gamepad_mouse_set Some(true) before losing control") }
+  r.state("live", control=false)
+  if !(s.gamepad() is Option::None) { panic("expected gamepad() to be None when control is lost") }
+  if !(s.gamepad_mouse_set.untracked() is Option::None) { panic("expected losing control to clear gamepad_mouse_set") }
+  // Reconnecting after device goes away calls forget_device() and must clear any residual gamepad_mouse_set.
+  r.state("away")
+  s.gamepad_mouse_set.set(Some(true))
+  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::False)])))]; collections::ordered_map_from_array(pairs) }))
+  if !(s.gamepad_mouse_set.untracked() is Option::None) { panic("expected forget_device to clear gamepad_mouse_set") }
+  if !(gamepad_mouse_now(s, s.src) == false) { panic("expected gamepad_mouse_now to follow host mouse=false after forget_device") }
+  shut(r)
+  screen_done(r.t)
+}
+
+///|
 fn switch_terminals(open : Bool, cwd? : String) -> codec::Json {
   let cwd = match cwd { Some(v) => v, None => "~/still.fail/station" }
 
-  codec::Json::Object(collections::ordered_map_from_array([("open", (if open { codec::Json::True } else { codec::Json::False })), ("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("terminals", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("term-1")), ("by", codec::Json::String("左子健")), ("at", codec::Json::Number(Double::from_bits(0x427A1D979CA80000UL.reinterpret_as_int64()), Option::None)), ("cwd", codec::Json::String(cwd)), ("looking", codec::Json::Array([]))]))]))]))
+  codec::Json::Object(collections::ordered_map_from_array([("open", (if open { codec::Json::True } else { codec::Json::False })), ("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("terminals", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("term-1")), ("by", codec::Json::String("周知远")), ("at", codec::Json::Number(Double::from_bits(0x427A1D979CA80000UL.reinterpret_as_int64()), Option::None)), ("cwd", codec::Json::String(cwd)), ("looking", codec::Json::Array([]))]))]))]))
 }
 
 ///|
@@ -1734,7 +1941,13 @@ test "terminal 控制中心: 切换远程会话 shows 新建 submenu with 新建
 /// A tab of the station's browser (GitHub, between Proton Mail and the agent's) on a Mac, given key `code` with `mods`:
 /// the screen shown after it and what was asked of the station to go back or on.
 fn browser_key_rig(code : String, mods : Int) -> (String, Int, Int) {
-  let r = screen_rig(w=1280.0, h=800.0, platform=0, screen="browser:u_gh", screens=browser_screens())
+  let result = browser_shortcut_rig(code, mods, 0)
+  (result.0, result.1, result.2)
+}
+
+///|
+fn browser_shortcut_rig(code : String, mods : Int, platform : Int) -> (String, Int, Int, Int) {
+  let r = screen_rig(w=1280.0, h=800.0, platform=platform, screen="browser:u_gh", screens=browser_screens())
   r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("browser")), ("openUrl", codec::Json::True), ("userTab", codec::Json::True), ("title", codec::Json::String("GitHub"))]; collections::ordered_map_from_array(pairs) }))
   r.config()
   r.frame(1000.0)
@@ -1745,9 +1958,19 @@ fn browser_key_rig(code : String, mods : Int) -> (String, Int, Int) {
     sfbase::Page::Screen(at) => at.screen
     _ => ""
   }
-  let out = (shown, r.told("screen.back").length(), r.told("screen.forward").length())
+  let out = (shown, r.told("screen.back").length(), r.told("screen.forward").length(), r.told("screen.reload").length())
   screen_done(r.t)
   out
+}
+
+///|
+test "surface shortcuts: RemoteBrowser F5 and Alt arrows" {
+  for platform in [0, 3, 5] {
+    let expected = if platform == 0 { 0 } else { 1 }
+    if browser_shortcut_rig("F5", 0, platform).3 != expected { panic("remote F5") }
+    if browser_shortcut_rig("ArrowLeft", mod_alt, platform).1 != expected { panic("remote back") }
+    if browser_shortcut_rig("ArrowRight", mod_alt, platform).2 != expected { panic("remote forward") }
+  }
 }
 
 ///|
@@ -1795,4 +2018,76 @@ test "a browser's address bar written in (as ⌘L and a new tab give it the keys
   if !(browser_field_key_rig(ui::key_tab, ui::mod_ctrl) == ("browser:tab-1", true)) { panic("⌃Tab: the tab after") }
   if !(browser_field_key_rig(ui::key_tab, ui::mod_ctrl | ui::mod_shift_key) == ("browser:u_mail", true)) { panic("⌃⇧Tab: the tab before") }
   if !(browser_field_key_rig(ui::key_of_char('['), ui::mod_shift_key) == ("browser:u_gh", true)) { panic("⇧[ alone: the field's") }
+}
+
+test "the desktop picker shows whole displays even without windows or control" {
+  let displays = codec::Json::Array(collections::arr_map([1.0, 2.0], fn(id) {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("id", codec::Json::Number(id, Option::None)),
+      ("name", codec::Json::String(if id == 1.0 { "Built-in" } else { "External" })),
+    ]))
+  }))
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, screen="desktop")
+  let say = fn(id : Double) {
+    r.state("live", control=false, more=collections::ordered_map_from_array([
+      ("kind", codec::Json::String("desktop")), ("displays", displays), ("displayId", codec::Json::Number(id, Option::None)),
+    ]))
+  }
+  say(1.0)
+  r.config()
+  r.frame(1000.0)
+  if r.labelled(tr("web-pages.screen.wholeScreen")) is Some(_) { panic("whole screen is ambiguous") }
+  if r.inputs().length() != 0 || r.sess().previews is Some(_) { panic("previews before opening") }
+  open_desktop_picker(r, tr("web-pages.screen.section") + " · " + tr("web-pages.screen.windows"))
+  guard r.sess().previews is Some(batch) else { panic("no batch") }
+  let send = fn(request : Int, jpeg : Bytes) {
+    let preview = codec::Json::Object(collections::ordered_map_from_array([
+      ("request", codec::Json::Number(request.to_double(), Option::None)), ("id", codec::Json::Number(2.0, Option::None)),
+    ]))
+    r.say(codec::Json::Object(collections::ordered_map_from_array([("preview", preview)])), bytes=jpeg)
+  }
+  let jpeg = "\xFF\xD8\xFF\xD9".to_bytes()
+  send(batch.request + 1, jpeg)
+  send(batch.request, collections::bytes_make(24577, 0.to_byte()))
+  if batch.pictures.length() != 0 { panic("accepted stale or oversized image") }
+  send(batch.request, jpeg)
+  if batch.pictures.length() != 1 { panic("missing image") }
+  let whole = collections::arr_filter(r.t.semantics(), fn(x) { !x.hidden && x.label == tr("web-pages.screen.wholeScreen") })
+  if whole.length() != 2 { panic("missing display") }
+  if r.t.audit() != [] { panic("inaccessible desktop picker") }
+  let (x, y, w, h) = whole[1].rect
+  r.t.tap(x + w / 2.0, y + h / 2.0)
+  r.t.draw()
+  let picks = collections::arr_filter(r.inputs(), fn(i) { settings::text(Some(i), "t") == "display" })
+  if picks.length() != 1 || settings::number(Some(picks[0]), "id") != 2.0 { panic("wrong display") }
+  to_sheet_rest(r.t)
+  if r.sess().previews is Some(_) || batch.pictures.length() != 0 { panic("picker retained images") }
+  send(batch.request, jpeg)
+  if batch.pictures.length() != 0 { panic("late preview after close") }
+  say(2.0)
+  r.t.draw()
+  let tabs = desktop_groups(r.sess().state)
+  if tabs.length() != 2 || tabs[0].current || !tabs[1].current { panic("wrong display selection") }
+  if r.t.audit() != [] { panic("inaccessible display picker") }
+  screen_done(r.t)
+}
+
+test "the desktop picker groups windows once and keeps unassigned windows on the main display" {
+  let display = fn(id : Double, name : String) {
+    codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(id, Option::None)), ("name", codec::Json::String(name))]))
+  }
+  let window = fn(id : Double, display : Double) {
+    let fields = collections::ordered_map_from_array([("id", codec::Json::Number(id, Option::None)), ("app", codec::Json::String("App"))])
+    if display > 0.0 { fields.set("displayId", codec::Json::Number(display, Option::None)) }
+    codec::Json::Object(fields)
+  }
+  let groups = desktop_groups(Some(codec::Json::Object(collections::ordered_map_from_array([
+    ("displays", codec::Json::Array([display(8.0, "Main"), display(3.0, "Left")])),
+    ("displayId", codec::Json::Number(8.0, Option::None)),
+    ("windows", codec::Json::Array([window(1.0, 0.0), window(2.0, 3.0), window(3.0, 8.0), window(4.0, 999.0)])),
+    ("window", codec::Json::Number(2.0, Option::None)),
+  ]))))
+  if groups.length() != 2 || groups[0].name != "Main" || groups[1].name != "Left" { panic("display order") }
+  if collections::arr_map(groups[0].windows, fn(w) { w.id }) != [1.0, 3.0, 4.0] { panic("missing fallback windows") }
+  if groups[0].current || groups[1].current || groups[1].windows.length() != 1 || !groups[1].windows[0].current { panic("window selection") }
 }

@@ -12,7 +12,7 @@ import "view"
 // ⌘K: a panel high on the window over a scrim, the
 // search on top (搜索全部内容和操作), under it what a few words find in the workspace (the core's `search`,
 // its chats, the messages that have them, what every station finds besides, each kind under its heading, a few of each;
-// 查看更多 that kind alone, 全部结果 or Esc back to all) and what can be done here by its name (the core's
+// 查看更多 that kind alone, the 全部 tab or Esc back to all) and what can be done here by its name (the core's
 // `commands.find` of what the frame offers now). With nothing typed, the latest chats, then what can be done. ↑ / ↓
 // choose, Enter or a press opens; Esc (in one kind's list: back to all of them) or a press outside closes it.
 
@@ -24,13 +24,13 @@ import "view"
 
 ///|
 fn switcher_reset() -> Unit {
-  switching.set(false)
+  view::transition(fn() { switching.set(false) })
 }
 
 ///|
 /// What one opening of it leaves behind, put back as it closes.
 fn switcher_closed() -> Unit {
-  sfpages::finder_cleared()
+  sfpages::finder_release()
 }
 
 ///|
@@ -46,17 +46,20 @@ pub fn switcher_toggle(blur : () -> Unit) -> Unit {
   let was = switching.untracked()
   if was {
     blur()
+    view::transition(fn() { switching.set(false) })
+    switcher_closed()
+  } else {
+    switcher_summoned()
   }
-  switching.set(!was)
-  switcher_closed()
 }
 
 ///|
 /// The search's field over the lists pressed where the window has ⌘K's panel: open, empty (open already, as it is).
 fn switcher_summoned() -> Unit {
   if !switching.untracked() {
+    sfpages::search_close_immediate()
+    sfpages::finder_cleared()
     switching.set(true)
-    switcher_closed()
   }
 }
 
@@ -68,7 +71,7 @@ pub fn switcher_escape(blur : () -> Unit) -> Bool {
     return false
   }
   if !sfpages::finder_escape() {
-    switching.set(false)
+    view::transition(fn() { switching.set(false) })
     switcher_closed()
     blur()
   }
@@ -78,12 +81,13 @@ pub fn switcher_escape(blur : () -> Unit) -> Bool {
 ///|
 /// Opened with `words` typed (a made-up run's start).
 pub fn switcher_open_with(words : String) -> Unit {
+  sfpages::search_close_immediate()
   switching.set(true)
   sfpages::finder_start(words)
 }
 
 ///|
-/// How ⌘K's panel comes (140 ms on the ease-out), grown out of 97% and faded in, its ground first.
+/// How ⌘K's panel comes (140 ms on the ease-out), faded in, its ground first.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: switcher_in
 
@@ -95,17 +99,20 @@ pub fn switcher_open_with(words : String) -> Unit {
 /// ⌘K over the page (ChatSwitcher), as nodes of the window's tree over a shell's (narrow_shell's, the wide frames'), in
 /// `v`: while open, a modal layer over a scrim (@sf.over_panel_node: Escape, back or a press outside close it, Escape
 /// in one kind's list back to all of them first and words typed cleared before that, finder_escape), the panel 14% down
-/// the window in its middle, 560 wide at most (32 short of the window), 480 high at most (72% of the window); its
+/// the window in its middle, 560 wide at most (32 short of the window), 504 high at most (72% of the window); its
 /// search (the keys in it as it opens), then sfpages' list of what is found and what can be done (finder_list_node), the
-/// latest chats with nothing typed. Its scrim faded in over 120 ms, the panel grown out of 97% and faded in over 140 ms;
-/// it goes at once.
+/// latest chats with nothing typed. Its scrim faded in over 120 ms, the panel faded in over 140 ms;
+/// it fades away over 100 ms, no longer taking input.
 pub fn switcher_node(v : view::View, src : sfbase::Source) -> Unit {
   let workspace = fn() { sfbase::workspace_in_view(src).0 }
   let close = fn() {
-    switching.set(false)
+    if !switching.untracked() { return }
+    view::transition(fn() { switching.set(false) })
     switcher_closed()
   }
-  sf::over_panel_node(v, fn() { switching.get() && workspace() is Some(_) }, close, within=fn() { sfpages::finder_escape() }, back_within=fn() { false }, top_share=switcher_top_share, come=switcher_in, come_ms=motion::pop_ms, ground_ms=switcher_ground_ms, go_ms=0.0, fn(across, layer, look) {
+  sfpages::search_before_open(close)
+  let switcher_out = motion::trans(fade=0.0, spec=motion::tween(100.0, ease=.Out))
+  sf::over_panel_node(v, fn() { switching.get() && workspace() is Some(_) }, close, within=fn() { sfpages::finder_escape() }, back_within=sfpages::finder_back, top_share=switcher_top_share, come=switcher_in, come_ms=motion::pop_ms, ground_ms=switcher_ground_ms, go=switcher_out, go_ms=100.0, fn(across, layer, look) {
     let field : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
     // (32 short of the room the system's bars leave across the window at most (a column of the app's tabs down a
     // side, an iPhone Duo's on its side: over_room, as confirm_panel's): room round it however narrow the frame is)
@@ -120,6 +127,7 @@ pub fn switcher_node(v : view::View, src : sfbase::Source) -> Unit {
       |> ignore
       // (↑ ↓ choose a line with the cursor in its field)
       sfpages::finder_keys_node(p)
+      p.on_action("chat.switch", fn(_) { p.focus_let_go(); close(); true }) |> ignore
       // (what it holds as far in as its look says, past its own ground, edge and shadow: Look's `words`, its ground
       // first)
       let words_in = fn() { look().words }
@@ -130,6 +138,10 @@ pub fn switcher_node(v : view::View, src : sfbase::Source) -> Unit {
         b.alpha(.By(words_in), loc="src/sfdesk/switcher.pion@stillfail") |> ignore
         combo.v = Some(sfpages::finder_combobox_node(b, fn() { sf::t("web-main.switcher.search") }, close))
         // (round its words the field's to a press too: a tap its caret and its menu to paste, a long press its 粘贴)
+        b.box(fn(mark) {
+          sf::style_node(mark, fn() { ui::style(w=.S5, h=.S5, align=.ACenter, justify=.JCenter) }, in_row=true, loc="src/sfdesk/switcher.pion@stillfail")
+          sf::icon_node(mark, "search", 16.0, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/switcher.pion@stillfail") |> ignore
+        }, loc="src/sfdesk/switcher.pion@stillfail") |> ignore
         ui::field_backdrop(b, sfpages::finder_field())
         let f = ui::field(b, sfpages::finder_field(), placeholder=sf::t("web-main.switcher.search"), font_size=switcher_search_size, line=switcher_search_line, max_lines=1, enter_sends=true, colors_by=fn() {
           let t = sf::theme().p
@@ -140,12 +152,18 @@ pub fn switcher_node(v : view::View, src : sfbase::Source) -> Unit {
         })
         f.grow(.Is(1.0), loc="src/sfdesk/switcher.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/switcher.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/switcher.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/switcher.pion@stillfail") |> ignore
         field.v = Some(f)
+        b.show(at_once=true, fn() { sfpages::finder_field().text() != "" }, fn(slot) {
+          sf::icon_button_node(slot, "close", fn() { sf::t("common.clearSearch") }, fn() {
+            sfpages::finder_field().set("")
+            sfpages::finder_typed("")
+            f.ask_focus() |> ignore
+          }, size=28.0, icon_size=16.0, loc="src/sfdesk/switcher.pion@stillfail") |> ignore
+        }, loc="src/sfdesk/switcher.pion@stillfail")
+        switcher_rule(b, false)
       }, loc="src/sfdesk/switcher.pion@stillfail")
       |> ignore
-      // The list reaches into the panel's foot padding, so the panel cuts what scrolls past to its own curve; at its
-      // end the list gives that room back under its last row.
       p.box(fn(l) {
-        sf::style_node(l, fn() { ui::style(w=.Full).then(sf::outset_bottom(switcher_edge)) }, loc="src/sfdesk/switcher.pion@stillfail")
+        sf::style_node(l, fn() { ui::style(w=.Full) }, loc="src/sfdesk/switcher.pion@stillfail")
         l.alpha(.By(words_in), loc="src/sfdesk/switcher.pion@stillfail") |> ignore
         sfpages::finder_list_node(l, collections::opt_unwrap(combo.v), src, workspace, fn() {
           match workspace() {
@@ -153,10 +171,15 @@ pub fn switcher_node(v : view::View, src : sfbase::Source) -> Unit {
             Option::None => []
           }
         }, fn() { sfpages::found_stacked(room() - 2.0 * switcher_edge) }, idle_chats=true, most=fn() {
-          Some(sf::dmin(switcher_most_h, layer.window_h() * switcher_most_share) - switcher_panel_rest + switcher_edge)
-        }, foot_in=switcher_edge)
+          let rest = switcher_panel_rest + sfpages::finder_filters_height() + (if sf::theme().chat_list.keys { 32.0 } else { 0.0 })
+          Some(sf::dmax(0.0, sf::dmin(switcher_most_h, layer.window_h() * switcher_most_share) - rest))
+        }, foot_in=8.0, refocus=fn() { collections::opt_unwrap(field.v).ask_focus() |> ignore })
       }, loc="src/sfdesk/switcher.pion@stillfail")
       |> ignore
+      p.show(at_once=true, fn() { sf::theme().chat_list.keys }, fn(foot) {
+        foot.alpha(.By(words_in), loc="src/sfdesk/switcher.pion@stillfail") |> ignore
+        switcher_footer(foot, room)
+      }, loc="src/sfdesk/switcher.pion@stillfail")
     }, loc="src/sfdesk/switcher.pion@stillfail")
     |> ignore
     collections::opt_unwrap(field.v)
@@ -164,10 +187,10 @@ pub fn switcher_node(v : view::View, src : sfbase::Source) -> Unit {
 }
 
 ///|
-/// The panel: 14% down the window, 560 wide at most and 32 short of the window, 480 high at
+/// The panel: 14% down the window, 560 wide at most and 32 short of the window, 504 high at
 /// most and 72% of the window; 12 in (EDGE), its corner a row's (18) and that (30: concentric with its rows where
 /// its list is scrolled to its end, not a pill's 19 the rows are not round by), a small panel's
-/// ground and line, a deep shadow (0 24px 64px); what its search takes of it (76).
+/// ground and line, a deep shadow (0 24px 64px); what its search takes of it (52).
 // moved to 00_init_order.pion: switcher_top_share
 
 ///|
@@ -195,7 +218,7 @@ pub fn switcher_node(v : view::View, src : sfbase::Source) -> Unit {
 // moved to 00_init_order.pion: switcher_side
 
 ///|
-/// What the panel holds besides its list: its search's 48, its 12 in at its top and foot, 4 over the list.
+/// What the panel holds besides its list: the 48pt field and 4pt inset. Filters and keyboard hints vary.
 // moved to 00_init_order.pion: switcher_panel_rest
 
 ///|
@@ -225,7 +248,7 @@ fn action_offered(id : String, icon : String, version? : String, station? : Stri
 /// relayed, its station updated: as its keys and its bar's offer them now), the app's newer build or looking for one, the app's (a new
 /// chat, the sidebar, settings, the shortcuts), settings' pages (only found by typing). The core names the keys'
 /// actions and finds what was typed among them (sfdesk/switcher.mbt).
-fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame : Bool) -> Array[sfpages::Offered] {
+pub fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame : Bool) -> Array[sfpages::Offered] {
   // an action's first keys as shown (as kept on this device: settings' 快捷键)
   let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
   let keys = fn(action : String) { settings::key_label(prefs, action) }
@@ -247,19 +270,24 @@ fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame : Bo
           _ => ()
         }
       } } else { () }, _ => () }
-      offer(action_offered("chat.jobs", "boxes", fn() {
-        if sfbase::chat_jobs_has_services(src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get().value) {
-          open_jobs_pop()
-        } else {
-          side_tab_open(src, r, "jobs")
-        }
-      }))
+      // (its jobs none where the workspace's org hid 后台任务 from the person)
+      if sfbase::jobs_allowed_at(r.station) {
+        offer(action_offered("chat.jobs", "boxes", fn() {
+          if sfbase::chat_jobs_has_services(src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get().value) {
+            open_jobs_pop()
+          } else {
+            side_tab_open(src, r, "jobs")
+          }
+        }))
+      }
+      // (远程's screens, terminals and browsers none where the workspace's org hid 远程 from the person)
+      let remote_ok = sfbase::workspace_feature_allowed(settings::workspace_of(r.station), "remote")
       match view {
         Some(v) => {
-          if sfbase::chat_has_remote(v) {
+          if sfbase::chat_has_remote(v) && remote_ok {
             offer(action_offered("chat.screen", "monitor", fn() { sfbase::chat_remote_first(r, v.screens, v.can_terminal(), src=Some(src)) }))
           }
-          if v.can_terminal() && sfpages::terminals_here() && (src.asks_terminals)() {
+          if v.can_terminal() && sfpages::terminals_here() && (src.asks_terminals)() && remote_ok {
             all.push(sfpages::Offered::{
               id: "chat.terminal",
               group: "chat",
@@ -273,7 +301,7 @@ fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame : Bo
               run: fn() { sfbase::chat_remote_first(r, [], true, src=Some(src)) },
             })
           }
-          if v.can_browser() {
+          if v.can_browser() && remote_ok {
             all.push(sfpages::Offered::{
               id: "chat.browser",
               group: "chat",
@@ -364,11 +392,12 @@ fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame : Bo
   offer(action_offered("chat.new", "compose", fn() { new_chat() }))
   // (the wide frame's alone; not in the settings, whose list never folds: side_stays)
   if wide_frame && !side_stays() {
-    offer(action_offered("sidebar.toggle", "panel-open", fn() { sidebar_toggle() }))
+    offer(action_offered("sidebar.toggle", "sidebar", fn() { sidebar_toggle() }))
   }
   offer(action_offered("settings", "settings", fn() { open_settings() }))
   offer(action_offered("shortcuts", "keyboard", fn() { wide.keys_open.set(true) }))
-  all.push(sfpages::Offered::{
+  let remote_ok = sfbase::workspace_feature_allowed(w.id, "remote")
+  if remote_ok { all.push(sfpages::Offered::{
     id: "place.remote",
     group: "global",
     label: sf::t("web-main.rail.remote"),
@@ -379,7 +408,12 @@ fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame : Bo
     version: "",
     station: "",
     run: fn() { sfbase::go_place("remote", kept=true) |> ignore },
-  })
+  }) }
+  // what is open now (远程's 已打开), each by its name: remote_live_offered
+  // (the new 远程's alone: 实验性功能's remoteWorkspace; none where the workspace's org hid 远程)
+  for o in if sfbase::remote_workspace_on(src) && remote_ok { remote_live_offered() } else { [] } {
+    all.push(o)
+  }
   // every workspace of the person's but the one in view, by its name: switched to (the rail's and the list's switch)
   let (_, spaces, _, _) = sfbase::workspace_in_view(src)
   for x in spaces {
@@ -415,7 +449,7 @@ fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame : Bo
         signals::computed(fn(_) { settings::Read::{ value: None, error: None, version: 0 } }, loc="src/sfdesk/switcher.pion@stillfail")
       }
     } }
-    // (项目与标签 where the workspace's chats say a station of it keeps projects: `chats`, held already)
+    // (Tags where the workspace's chats say a station of it keeps projects: `chats`, held already)
     sfpages::settings_everywhere(core, settings::here_of(core, w.id, w.name), projects_on=sfbase::workspace_projects_on(src, w.id))
   }) {
     let route = row.route
@@ -438,4 +472,82 @@ fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame : Bo
     })
   }
   all
+}
+
+///|
+/// What ⌘K offers of what is open now (远程's tabs, its windows of their own showing a station's screen or a
+/// terminal), each by its name, there before anything is typed (after the latest chats) and found by 远程, 正在打开 or
+/// how it stands: its window to the front, its tab shown, the page in view left as it is otherwise; none while nothing
+/// is.
+pub fn remote_live_offered() -> Array[sfpages::Offered] {
+  let out : Array[sfpages::Offered] = []
+  let live_words = sf::t("web-main.rail.remote") + " " + sf::t("web-pages.remote.live.heading")
+  for x in sfbase::open_remote_windows() {
+    let (wid, page) = x
+    let state = if page is sfbase::Page::Screen(at) && at.until_gone { sf::t("web-pages.remote.live.signIn") } else { sf::t("web-pages.remote.live.window") }
+    out.push(sfpages::Offered::{
+      id: "remote.window.\{wid}",
+      group: "global",
+      label: sfbase::remote_page_title(page),
+      words: live_words + " " + state,
+      icon: sfbase::remote_page_icon(page),
+      keys: "",
+      typed: false,
+      version: "",
+      station: "",
+      run: fn() { sfbase::focus_standalone_window(wid) |> ignore },
+    })
+  }
+  // (远程's tabs: shown where 远程 shows them, sfbase's open_page)
+  for i, x in sfbase::remote_space_all() {
+    let page = x.1.page
+    out.push(sfpages::Offered::{
+      id: "remote.tab.\{i}",
+      group: "global",
+      label: sfbase::remote_page_title(page),
+      words: live_words + " " + sf::t("web-pages.remote.arc.tab"),
+      icon: sfbase::remote_page_icon(page),
+      keys: "",
+      typed: false,
+      version: "",
+      station: "",
+      run: fn() { sfbase::open_page(page) },
+    })
+  }
+  out
+}
+
+fn switcher_rule(parent : view::View, top : Bool) -> Unit {
+  let x = Some(-switcher_edge)
+  parent.box(fn(rule) {
+    rule.over(.Is(true), edges=(x, if top { Some(0.0) } else { None }, x, if top { None } else { Some(0.0) }), loc="src/sfdesk/switcher.pion@stillfail")
+    .points(.Is(false)).height(.Is(Some(sf::rule_w)), loc="src/sfdesk/switcher.pion@stillfail").ground(.By(fn() { sf::theme().p.line }), loc="src/sfdesk/switcher.pion@stillfail") |> ignore
+  }, loc="src/sfdesk/switcher.pion@stillfail") |> ignore
+}
+
+fn switcher_footer(foot : view::View, room : () -> Double) -> Unit {
+  // The panel contributes the first 12pt of the shared 24pt content inset.
+  sf::style_node(foot, fn() { ui::style(row=true, w=.Full, h=.S8, px=.S3, align=.ACenter, justify=.JBetween) }, loc="src/sfdesk/switcher.pion@stillfail")
+  foot.shrink(.Is(0.0), loc="src/sfdesk/switcher.pion@stillfail") |> ignore
+  switcher_rule(foot, true)
+  let hint = fn(parent : view::View, keys : Array[String], name : () -> String) {
+    parent.box(fn(group) {
+      sf::style_node(group, fn() { ui::style(row=true, gap=.S1_5, align=.ACenter) }, in_row=true, loc="src/sfdesk/switcher.pion@stillfail")
+      group.box(fn(caps) {
+        sf::style_node(caps, fn() { ui::style(row=true, gap=.S1) }, in_row=true, loc="src/sfdesk/switcher.pion@stillfail")
+        for key in keys { sfpages::finder_cap(caps, fn() { key }, true) }
+      }, loc="src/sfdesk/switcher.pion@stillfail") |> ignore
+      group.show(at_once=true, fn() { room() >= 448.0 }, fn(label) {
+        label.words(.By(name), look=view::WordsLook::of(12.0, weight=400, line=16.0, wrap=false), loc="src/sfdesk/switcher.pion@stillfail")
+        .ink(.By(fn() { sf::theme().p.subtle }), loc="src/sfdesk/switcher.pion@stillfail") |> ignore
+      }, loc="src/sfdesk/switcher.pion@stillfail")
+    }, loc="src/sfdesk/switcher.pion@stillfail") |> ignore
+  }
+  foot.box(fn(left) {
+    sf::style_node(left, fn() { ui::style(row=true, gap=.S4, align=.ACenter) }, in_row=true, loc="src/sfdesk/switcher.pion@stillfail")
+    hint(left, ["↑", "↓"], fn() { sf::t("web-main.switcher.hintMove") })
+    hint(left, ["↵"], fn() { sf::t("web-main.switcher.hintOpen") })
+    hint(left, ["Tab"], fn() { sf::t("web-main.switcher.hintScope") })
+  }, loc="src/sfdesk/switcher.pion@stillfail") |> ignore
+  hint(foot, ["Esc"], sfpages::finder_escape_hint)
 }

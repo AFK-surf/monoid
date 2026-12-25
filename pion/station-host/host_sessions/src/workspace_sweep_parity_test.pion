@@ -1,6 +1,7 @@
 // Parity tests for `station/test/workspace-sweep-bounded.test.ts` and
 // `station/test/workspace-working-bounded.test.ts`:
-// bounded sweep selection (`SESSIONS_AT_WORK_SQL` + pre-upgrade fallback + `MEASURED_MOST`),
+// bounded sweep selection (`SESSIONS_AT_WORK_CANDIDATES_SQL` where `SESSIONS_AT_WORK_FAST_READY_SQL` allows, else
+// `SESSIONS_AT_WORK_SQL` + pre-upgrade fallback; `MEASURED_MOST`),
 // single-workspace recheck (`workspace_working` + `RUNNING_JOBS_AT_LEAST_SQL`), and `measure_working` isolation.
 
 import "base_codec"
@@ -16,6 +17,8 @@ import "station_sys"
 fn ws_open_mem() -> sql_db::Db {
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   match station_store::init_schema(db) { Ok(_) => (); Err(e) => panic(e.message) }
+  // As the station's store opens (store.ts installRecoverWaits): both waits' lookups, filled while no session is kept.
+  match station_store::install_recover_waits(db) { Ok(_) => (); Err(e) => panic(e.message) }
   db
 }
 
@@ -173,13 +176,147 @@ test "workspace-sweep-bounded parity: follows changing sessions and jobs across 
   db.close()
 }
 
+/// The sweep's statements as they ran (the observer's SQL), each `fast` (`SESSIONS_AT_WORK_CANDIDATES_SQL`), `slow`
+/// (`SESSIONS_AT_WORK_SQL`) or `ready` (`SESSIONS_AT_WORK_FAST_READY_SQL`).
+fn ws_sweep_ran(db : sql_db::Db, processes : Array[String], most : Int) -> (Array[String], Array[String]) {
+  let ran : Array[String] = []
+  db.set_query_observer(
+    Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+      if sql == station_store::SESSIONS_AT_WORK_CANDIDATES_SQL {
+        ran.push("fast")
+      } else if sql == station_store::SESSIONS_AT_WORK_SQL {
+        ran.push("slow")
+      } else if sql == station_store::SESSIONS_AT_WORK_FAST_READY_SQL {
+        ran.push("ready")
+      }
+    }),
+  )
+  let got = match station_store::workspace_sessions_to_measure(db, processes, most=most) { Ok(v) => ws_keys(v); Err(e) => panic(e.message) }
+  db.set_query_observer(None)
+  (got, ran)
+}
+
 test "workspace-sweep-bounded parity: MEASURED_MOST caps latest-active live sessions and skips archived" {
   let db = ws_open_mem()
   for i in 0..<30 { ws_add_session(db, "old-" + i.to_string(), "/w/old-" + i.to_string(), last_active_at=1L) }
   debug_assert(db.exec("UPDATE sessions SET archived_at = 2, running = 1").is_ok(), "archive old")
   for i in 0..<6 { ws_add_session(db, "s" + i.to_string(), "/w/" + i.to_string(), last_active_at=(10 + i).to_int64()) }
-  let got = match station_store::workspace_sessions_to_measure(db, ["s1", "s4"], most=4) { Ok(v) => ws_keys(v); Err(e) => panic(e.message) }
+  let (got, ran) = ws_sweep_ran(db, ["s1", "s4"], 4)
   debug_assert(got == ["s4"], "latest 4 live sessions includes s4 but not s1: " + got.join(","))
+  debug_assert(ran == ["ready", "fast"], "read by the candidates alone: " + ran.join(","))
+  for meta in ["session_recover_wait_meta", "session_awake_wait_meta"] {
+    debug_assert(db.exec("UPDATE " + meta + " SET complete = 0").is_ok(), "unfill " + meta)
+    let (got2, ran2) = ws_sweep_ran(db, ["s1", "s4"], 4)
+    debug_assert(got2 == ["s4"], meta + " not complete: " + got2.join(","))
+    debug_assert(ran2 == ["ready", "slow"], meta + " not complete reads the latest shown: " + ran2.join(","))
+    debug_assert(db.exec("UPDATE " + meta + " SET complete = 1").is_ok(), "fill " + meta)
+  }
+  let (none, ran0) = ws_sweep_ran(db, ["s5"], 0)
+  debug_assert(none.length() == 0 && ran0.length() == 0, "none at most none, nothing read")
+  db.close()
+}
+
+test "workspace-sweep-bounded parity: waits come from their lookups, open turns only when latest, rate limits never" {
+  let db = ws_open_mem()
+  let keys = ["open-latest", "open-earlier", "rate-limited", "ended-waiting", "idle"]
+  for i in 0..<keys.length() { ws_add_session(db, keys[i], "/w/" + keys[i], last_active_at=(10 + i).to_int64()) }
+  debug_assert(
+    db.exec(
+      "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail,declared) VALUES" +
+      " ('a1','open-latest','user',1,2,'completed',NULL,'final'), ('a2','open-latest','user',3,NULL,NULL,NULL,'waiting')," +
+      " ('b1','open-earlier','user',1,NULL,NULL,NULL,'waiting'), ('b2','open-earlier','user',3,4,'completed',NULL,'final')," +
+      " ('c1','rate-limited','user',1,2,'failed','rate_limit: try later',NULL), ('d1','ended-waiting','user',1,2,'completed',NULL,'waiting')," +
+      " ('e1','idle','user',1,2,'completed',NULL,'final')",
+    ).is_ok(),
+    "turns",
+  )
+  let (got, ran) = ws_sweep_ran(db, [], station_store::MEASURED_MOST)
+  debug_assert(got == ["ended-waiting", "open-latest"], "waits: " + got.join(","))
+  debug_assert(ran == ["ready", "fast"], "read by the candidates: " + ran.join(","))
+  db.close()
+}
+
+test "workspace-sweep-bounded parity: candidates answer as the sessions shown through changing turns, jobs and sessions" {
+  let db = ws_open_mem()
+  for i in 0..<10 { ws_add_session(db, "s" + i.to_string(), "/w/" + i.to_string()) }
+  let mut seed : Int64 = 0x2b1d7L
+  let next = fn(n : Int) -> Int {
+    seed = (seed * 1664525L + 1013904223L) & 0xffffffffL
+    (seed % n.to_int64()).to_int()
+  }
+  let declared = [base_codec::json_str("waiting"), base_codec::json_str("final"), base_codec::json_null()]
+  for step in 0..<300 {
+    let jid = "job-" + next(12).to_string()
+    ws_add_job(db, jid, "s" + next(10).to_string(), if next(3) == 0 { "exited" } else { "running" }, None, next(2) == 1)
+    let ended = if next(3) == 0 { base_codec::json_null() } else { base_codec::json_int(next(50)) }
+    let outcome = match ended {
+      base_codec::Json::Null => base_codec::json_null()
+      _ => base_codec::json_str(if next(2) == 1 { "completed" } else { "failed" })
+    }
+    debug_assert(
+      db.run(
+        "INSERT OR REPLACE INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail,declared) VALUES (?1,?2,'user',?3,?4,?5,?6,?7)",
+        [
+          base_codec::json_str("t-" + next(20).to_string()),
+          base_codec::json_str("s" + next(10).to_string()),
+          base_codec::json_int(next(30)),
+          ended,
+          outcome,
+          if next(3) == 0 { base_codec::json_str("rate_limit: x") } else { base_codec::json_null() },
+          declared[next(3)],
+        ],
+      ).is_ok(),
+      "turn",
+    )
+    debug_assert(
+      db.run(
+        "UPDATE sessions SET running = ?1, archived_at = ?2, last_active_at = ?3 WHERE key = ?4",
+        [
+          base_codec::json_int(if next(4) == 0 { 1 } else { 0 }),
+          if next(6) == 0 { base_codec::json_int(1) } else { base_codec::json_null() },
+          base_codec::json_int(next(5)),
+          base_codec::json_str("s" + next(10).to_string()),
+        ],
+      ).is_ok(),
+      "session",
+    )
+    let processes = ["s" + next(10).to_string()]
+    for most in [station_store::MEASURED_MOST, 3, 1] {
+      let (got, ran) = ws_sweep_ran(db, processes, most)
+      debug_assert(ran == ["ready", "fast"], "read by the candidates at step " + step.to_string())
+      let want_rows = match db.all(
+        station_store::SESSIONS_AT_WORK_SQL,
+        [base_codec::json_str("[\"" + processes[0] + "\"]"), base_codec::json_int(most)],
+      ) {
+        Ok(rs) => rs
+        Err(e) => panic(e.message)
+      }
+      let want : Array[String] = []
+      for r in want_rows { want.push(text_column(r, "key")) }
+      debug_assert(got == want, "step " + step.to_string() + " most " + most.to_string() + ": " + got.join(",") + " vs " + want.join(","))
+    }
+  }
+  db.close()
+}
+
+test "workspace-sweep-bounded parity: the candidates and their readiness are read by index alone" {
+  let db = ws_open_mem()
+  ws_add_session(db, "s", "/w/s")
+  let ready = ws_explain(db, station_store::SESSIONS_AT_WORK_FAST_READY_SQL, [])
+  debug_assert(ready.contains("active_watch_jobs_session"), "watch jobs by index: " + ready)
+  debug_assert(ready.contains("COVERING INDEX sessions_running"), "running by index: " + ready)
+  debug_assert(ready.contains("COVERING INDEX turns_ended"), "open turns by index: " + ready)
+  let plan = ws_explain(db, station_store::SESSIONS_AT_WORK_CANDIDATES_SQL, [base_codec::json_str("[]"), base_codec::json_int(station_store::MEASURED_MOST - 1)])
+  for want in ["COVERING INDEX sessions_running", "turns_ended", "turns_by_session", "sqlite_autoindex_sessions_1", "sessions_live", "active_watch_jobs_session", "active_other_jobs USING PRIMARY KEY (session=?)"] {
+    debug_assert(plan.contains(want), "uses " + want + ": " + plan)
+  }
+  debug_assert(!plan.contains("AUTOMATIC"), "no automatic index: " + plan)
+  for part in (ready + " | " + plan).split(" | ") {
+    let words = part.split(" ")
+    if words.length() >= 2 && words[0] == "SCAN" && ["sessions", "turns", "jobs", "s", "t", "t2"].contains(words[1]) {
+      debug_assert(part.contains(" INDEX "), "never reads " + words[1] + " whole: " + part)
+    }
+  }
   db.close()
 }
 
@@ -246,7 +383,8 @@ fn ws_write_small_limit(data : String, session : String, bytes : Int64) -> Unit 
   debug_assert(station_sys::write_file_atomic(file, body.to_bytes()), "write limit for " + session)
 }
 
-test "measure_working production entry continues past failing workspace, warns over-limit own-room chats, honors live in-memory processes, and skips external rooms" {
+test "measure_working production entry continues past failing workspace, warns over-limit own-room chats, honors live in-memory processes, and skips external rooms" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/host-sessions-mw-" + host_shim::pid().to_string()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   let ok_ws = dir + "/sessions/chat/s-ok/workspace"
@@ -298,7 +436,7 @@ test "measure_working production entry continues past failing workspace, warns o
     per_key_calls[0] = per_key_calls[0] + 1
     live_mem[0] && k == "s-mem"
   }
-  debug_assert(measure_working_with(dir, db, box, limits, 1000L, stop, running_in_mem, is_running_in_mem).is_ok(), "measure_working_with 1")
+  debug_assert(measure_working_with(dir, db, box, limits, fn() -> Int64 { 1000L }, stop, running_in_mem, is_running_in_mem).is_ok(), "measure_working_with 1")
   debug_assert(snapshot_calls[0] == 1, "snapshot called once per sweep, got " + snapshot_calls[0].to_string())
   debug_assert(per_key_calls[0] > 0, "per-key callback used for recheck")
   let warned : Array[String] = []
@@ -316,12 +454,12 @@ test "measure_working production entry continues past failing workspace, warns o
   debug_assert(warned == ["s-mem", "s-ok"], "expected s-mem and s-ok warned (not s-ext or s-personal): " + warned.join(","))
 
   // 2. Within 1h reminder window, persisted over-limit state suppresses duplicate notices.
-  debug_assert(measure_working_with(dir, db, box, limits, 2000L, stop, running_in_mem, is_running_in_mem).is_ok(), "measure_working_with 2")
+  debug_assert(measure_working_with(dir, db, box, limits, fn() -> Int64 { 2000L }, stop, running_in_mem, is_running_in_mem).is_ok(), "measure_working_with 2")
   debug_assert(box.receive() is None, "reminder window suppresses repeat notice")
 
   // 3. After >1h, once s-mem exits memory (live_mem=false), only s-ok is reminded; s-mem is NOT warned.
   live_mem[0] = false
-  debug_assert(measure_working_with(dir, db, box, limits, 4000000L, stop, running_in_mem, is_running_in_mem).is_ok(), "measure_working_with 3")
+  debug_assert(measure_working_with(dir, db, box, limits, fn() -> Int64 { 4000000L }, stop, running_in_mem, is_running_in_mem).is_ok(), "measure_working_with 3")
   let warned2 : Array[String] = []
   while true {
     match box.receive() {

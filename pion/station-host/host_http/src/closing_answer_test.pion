@@ -1,0 +1,71 @@
+import "host_runtime"
+
+// A door whose grace runs has an answer of its own for the requests that `when_closing` takes, their body read whole;
+// the rest are refused as they were, and a request it already had is still answered.
+test "when_closing: a draining door answers what it is told to, refuses the rest and still ends what it had" (w : World) {
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, listener)
+  let token = host_runtime::CancelToken::new()
+  let inbox_res : Result[host_runtime::Mailbox[Publication], String] = host_runtime::Mailbox::new(4)
+  let inbox = match inbox_res { Ok(b) => b; Err(e) => panic(e) }
+  let ready : Channel[Bool] = Channel::new(1)
+  let arrived : Channel[Pending] = Channel::new(8)
+  let deadlines : Mutex[(Int64, Int64)] = Mutex::new((0L, 0L))
+  let read_all = fn(cli : Int) -> String {
+    let out = StringBuilder()
+    while true { let part = tcp_read(w, cli, 4096); if part == "" { break }; out.write_string(part) }
+    tcp_close(w, cli)
+    out.to_string()
+  }
+  // A request of `path` whose head is not whole, and then the rest of it.
+  let open = fn(path : String) -> Int {
+    let cli = tcp_connect(w, "127.0.0.1", port)
+    debug_assert(tcp_write(w, cli, "POST " + path + " HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\n") > 0, "begun")
+    cli
+  }
+  let rest = fn(cli : Int, body : String) -> Unit {
+    debug_assert(tcp_write(w, cli, "Content-Length: " + body.length().to_string() + "\r\n\r\n" + body) > 0, "asked")
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let routes = Routes::new()
+      routes.add("POST", "/mcp", Route::HandleJson(fn(_req : Request) -> Handler {
+        Handler::LaterText(fn(_body : String, done : Pending) -> Unit { let _ = arrived.send(done) })
+      }))
+      routes.when_closing(fn(req : Request) -> Option[Handler] {
+        if req.path != "/mcp" { return None }
+        Some(Handler::LaterText(fn(body : String, done : Pending) -> Unit { let _ = done.send(Reply::{ status: 200, body: "closing:" + body }) }))
+      })
+      let _ = serve_routes(w, None, token, listener, Door::Agents, inbox, fn() -> String { "" }, ready, routes, drain_deadlines=Some(deadlines))
+    })
+    debug_assert(ready.recv() == Some(true), "the door is ready")
+    // (all taken by the door before it is told to stop: the one asked whole comes last)
+    let idle = tcp_connect(w, "127.0.0.1", port)
+    let ours = open("/mcp")
+    let other = open("/other")
+    let had = open("/mcp")
+    rest(had, "")
+    let pending = match arrived.recv() { Some(d) => d; None => panic("not held") }
+    let far = clock_monotonic_us() + 3600000000L
+    let _ = deadlines.lock()
+    deadlines.set((far, far))
+    deadlines.unlock()
+    host_runtime::cancel(token)
+    // (a connection with nothing asked is closed as the door begins to end)
+    debug_assert(tcp_read(w, idle, 16) == "", "the idle one is closed")
+    tcp_close(w, idle)
+    rest(ours, "abcdef")
+    rest(other, "abcdef")
+    let said = read_all(ours)
+    debug_assert(said.starts_with("HTTP/1.1 200") && said.contains("closing:abcdef"), said)
+    let refused = read_all(other)
+    debug_assert(refused.starts_with("HTTP/1.1 503") && refused.contains(CLOSING_SAID), refused)
+    debug_assert(arrived.try_recv().is_err(), "nothing more is taken")
+    let _ = pending.send(Reply::{ status: 200, body: "had" })
+    let kept = read_all(had)
+    debug_assert(kept.starts_with("HTTP/1.1 200") && kept.contains("had"), kept)
+  })
+  tcp_close(w, listener)
+  inbox.stop()
+  inbox.release(w)
+}

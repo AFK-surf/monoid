@@ -1,0 +1,164 @@
+import "base_codec"
+import "station_sys"
+import "station_tools"
+
+fn cat_json(raw : String) -> base_codec::Json { match base_codec::json_parse(raw) { Ok(v) => v; Err(e) => panic(e) } }
+
+fn cat_tmp(tag : String) -> String {
+  let tmp = station_sys::tmpdir() + "/stillfail-mcp-" + tag + "-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  debug_assert(station_sys::mkdir_p(tmp), "mkdir tmp")
+  tmp
+}
+
+fn cat_file(dir : String) -> Option[String] {
+  match station_sys::read_under_nofollow(dir, MCP_CATALOG_FILE, 0L, 16L * 1024L * 1024L) {
+    Some((bytes, _)) => Some(bytes.to_string())
+    None => None
+  }
+}
+
+fn cat_done(dir : String) -> Unit {
+  let _ = station_sys::unlink(dir + "/" + MCP_CATALOG_FILE)
+  let _ = station_sys::rmdir(dir)
+}
+
+fn cat_tool(name : String, schema : String) -> McpTool {
+  match mcp_tool_of(cat_json("{\"name\":\"" + name + "\",\"description\":\"" + name + " it\",\"inputSchema\":" + schema + "}")) {
+    Some(t) => t
+    None => panic("tool")
+  }
+}
+
+fn decls_text(ds : Array[station_tools::ToolDecl]) -> String {
+  let out : Array[base_codec::Json] = []
+  for d in ds { out.push(base_codec::json_obj([("name", base_codec::json_str(d.name)), ("description", base_codec::json_str(d.description)), ("inputSchema", d.input_schema)])) }
+  base_codec::json_stringify(base_codec::json_arr(out))
+}
+
+let UNION_SCHEMA : String = "{\"$schema\":\"x\",\"anyOf\":[{\"properties\":{\"a\":{\"type\":\"string\"}},\"required\":[\"a\"]},{\"properties\":{\"b\":{\"oneOf\":[{\"type\":\"number\"},{\"type\":\"null\"}]}}}],\"properties\":{\"c\":{\"type\":\"boolean\"}},\"required\":[\"c\"]}"
+
+test "a peer's kept schema is normalized once and reads as normalizing it again would" {
+  let once = station_tools::normalize_tool_schema(Some(cat_json(UNION_SCHEMA)))
+  let twice = station_tools::normalize_tool_schema(Some(cat_json(base_codec::json_stringify(once))))
+  debug_assert(base_codec::json_stringify(once) == base_codec::json_stringify(twice), "idempotent: " + base_codec::json_stringify(once))
+  let m = snap_manager("")
+  let t = cat_tool("look", UNION_SCHEMA)
+  m.upsert_peer_server("ws-1", "peer-a", "Tokyo", "srv", "", [t])
+  let ds = m.exposed_for_with_peers("ws-1", false, Map::new())
+  debug_assert(ds.length() == 1 && base_codec::json_stringify(ds[0].input_schema) == base_codec::json_stringify(once), "the merged view gives the normalized schema")
+  let mounted = m.exposed_server_tools_with_peers("ws-1", "srv", false, Map::new())
+  debug_assert(mounted.length() == 1 && base_codec::json_stringify(mounted[0].input_schema) == base_codec::json_stringify(once), "and so does a mount")
+}
+
+test "a reachable peer, an unchanged digest and the catalog's reads change and write nothing" (w : World) {
+  station_sys::set_world(w)
+  let tmp = cat_tmp("quiet")
+  let m = snap_manager(tmp)
+  let ta = cat_tool("ping", "{\"type\":\"object\",\"properties\":{}}")
+  let tb = cat_tool("query", UNION_SCHEMA)
+  let ha = tools_catalog_hash([ta])
+  let hb = tools_catalog_hash([tb])
+  m.upsert_peer_server("ws-1", "aaaa1111", "Tokyo", "srv-a", ha, [ta])
+  m.upsert_peer_server("ws-1", "aaaa1111", "Tokyo", "srv-b", hb, [tb])
+  m.upsert_peer_server("ws-1", "bbbb2222", "Osaka", "srv-b", hb, [tb])
+  debug_assert(cat_file(tmp).is_some(), "seeded and written")
+  let _ = station_sys::unlink(tmp + "/" + MCP_CATALOG_FILE)
+
+  let peers : Map[String, String] = Map::new()
+  peers.set("aaaa1111", "Tokyo")
+  peers.set("bbbb2222", "Osaka")
+  let view0 = decls_text(m.exposed_for_with_peers("ws-1", true, peers))
+  let call0 = m.resolve_remote_call_with_peers("ws-1", "srv-a__ping", true, peers)
+  let edit = CatalogEdit::{ dirty: false }
+  let digest : Map[String, String] = Map::new()
+  digest.set("srv-a", ha)
+  digest.set("srv-b", hb)
+  for _ in 0..<3 {
+    m.mark_peer_reachable("ws-1", "aaaa1111", edit=Some(edit))
+    m.mark_peer_reachable("ws-1", "nobody", edit=Some(edit))
+    debug_assert(m.reconcile_peer_digest("ws-1", "aaaa1111", "Tokyo", digest, edit=Some(edit)).length() == 0, "an unchanged digest fetches nothing")
+    m.mark_peer_reachable("ws-1", "aaaa1111")
+    debug_assert(m.reconcile_peer_digest("ws-1", "aaaa1111", "Tokyo", digest).length() == 0, "nor without an edit")
+    debug_assert(decls_text(m.exposed_for_with_peers("ws-1", true, peers)) == view0, "the merged view reads the same")
+    debug_assert(m.resolve_remote_call_with_peers("ws-1", "srv-a__ping", true, peers) == call0, "a call resolves the same")
+    debug_assert(m.resolve_remote_call_with_peers("ws-1", "srv-b__query", true, peers) is None, "a tagged pair's bare name never resolves")
+  }
+  debug_assert(call0 == Some(("aaaa1111", "Tokyo", "srv-a", "ping")), "srv-a's ping is Tokyo's")
+  debug_assert(view0.contains("aaaa11_srv-b__query") && view0.contains("bbbb22_srv-b__query") && view0.contains("srv-a__ping"), "tagged where two hold it: " + view0)
+  debug_assert(!edit.dirty, "nothing changed in the edit")
+  debug_assert(cat_file(tmp).is_none(), "and nothing was written")
+
+  // Unreachable once is a change, unreachable again is none.
+  let edit2 = CatalogEdit::{ dirty: false }
+  m.mark_peer_unreachable("ws-1", "aaaa1111", 1000L, edit=Some(edit2))
+  debug_assert(edit2.dirty, "marked unreachable")
+  let edit3 = CatalogEdit::{ dirty: false }
+  m.mark_peer_unreachable("ws-1", "aaaa1111", 2000L, edit=Some(edit3))
+  m.mark_peer_unreachable("ws-1", "nobody", 2000L, edit=Some(edit3))
+  debug_assert(!edit3.dirty && cat_file(tmp).is_none(), "already unreachable: nothing changed or written")
+  let mut unreach = -1L
+  for e in m.peer_entries("ws-1") { if e.id == "aaaa1111" { unreach = e.unreach } }
+  debug_assert(unreach == 1000L, "its first failure kept")
+
+  // A renamed peer or a removed server is a change, written at once without an edit.
+  let digest2 : Map[String, String] = Map::new()
+  digest2.set("srv-b", hb)
+  debug_assert(m.reconcile_peer_digest("ws-1", "aaaa1111", "Tokyo", digest2).length() == 0, "removal fetches nothing")
+  debug_assert(match cat_file(tmp) { Some(raw) => !raw.contains("\"srv-a\"") && raw.contains("\"unreachableSince\":1000"); None => false }, "removal written")
+  cat_done(tmp)
+}
+
+test "mcp-catalog.json is the bytes json_stringify gives its document, and a reload writes them again" (w : World) {
+  station_sys::set_world(w)
+  let tmp = cat_tmp("bytes")
+  let m1 = snap_manager(tmp)
+  let ta = cat_tool("ping", "{\"type\":\"object\",\"properties\":{\"q\":{\"type\":\"string\",\"description\":\"a \\\"quoted\\\" \\u0001 line\\n\"}}}")
+  let tb = cat_tool("query", UNION_SCHEMA)
+  m1.save_local_snapshot("local-srv", tools_json([ta]), false)
+  m1.upsert_peer_server("ws-2", "bbbb2222", "Ōsaka \"west\"", "srv-z", "", [tb], tools_truncated=true)
+  m1.upsert_peer_server("ws-1", "aaaa1111", "Tokyo", "srv-b", "", [tb])
+  m1.upsert_peer_server("ws-1", "aaaa1111", "Tokyo", "srv-a", "", [ta, tb])
+  m1.mark_peer_unreachable("ws-1", "aaaa1111", 1700000000123L)
+  let raw1 = cat_file(tmp).unwrap_or("")
+  debug_assert(raw1 == base_codec::json_stringify(cat_json(raw1)), "as json_stringify writes it: " + raw1)
+  match base_codec::json_get(cat_json(raw1), "peers") {
+    Some(Obj(wss)) => debug_assert(wss.length() == 2 && wss[0].0 == "ws-1" && wss[1].0 == "ws-2", "workspaces in order")
+    _ => panic("peers")
+  }
+  debug_assert(raw1.contains("\"toolsTruncated\":true") && raw1.contains("\"unreachableSince\":1700000000123"), "flags kept")
+
+  let m2 = snap_manager(tmp)
+  m2.load_catalog()
+  let _ = station_sys::unlink(tmp + "/" + MCP_CATALOG_FILE)
+  m2.persist_catalog()
+  debug_assert(cat_file(tmp).unwrap_or("") == raw1, "reloaded and written again byte for byte")
+  debug_assert(decls_text(m2.exposed_for_with_peers("ws-1", false, Map::new())) == decls_text(m1.exposed_for_with_peers("ws-1", false, Map::new())), "and read the same")
+  cat_done(tmp)
+}
+
+test "a digest dropping a peer's last server forgets the peer, fetches what it names and writes no empty entry" (w : World) {
+  station_sys::set_world(w)
+  let ta = cat_tool("ping", "{\"type\":\"object\",\"properties\":{}}")
+  let ha = tools_catalog_hash([ta])
+  for h in ["", "h2"] {
+    let tmp = cat_tmp("drop-last-" + h.length().to_string())
+    let m = snap_manager(tmp)
+    m.upsert_peer_server("ws-1", "aaaa1111", "Tokyo", "srv-a", ha, [ta])
+    m.mark_peer_unreachable("ws-1", "aaaa1111", 1000L)
+    let digest : Map[String, String] = Map::new()
+    digest.set("srv-b", h)
+    let to_fetch = m.reconcile_peer_digest("ws-1", "aaaa1111", "Tokyo", digest)
+    if h == "" {
+      debug_assert(to_fetch.length() == 0, "a server not yet loaded is not fetched")
+    } else {
+      debug_assert(to_fetch.length() == 1 && to_fetch[0] == ("srv-b", "h2"), "the new server is fetched")
+    }
+    debug_assert(m.peer_entries("ws-1").length() == 0, "no peer left without servers")
+    let raw = cat_file(tmp).unwrap_or("")
+    debug_assert(!raw.contains("\"ws-1\"") && !raw.contains("aaaa1111") && raw.contains("\"peers\":{}"), "no empty entry written: " + raw)
+    let edit = CatalogEdit::{ dirty: false }
+    m.mark_peer_unreachable("ws-1", "aaaa1111", 2000L, edit=Some(edit))
+    debug_assert(!edit.dirty, "a forgotten peer's failure changes nothing")
+    cat_done(tmp)
+  }
+}

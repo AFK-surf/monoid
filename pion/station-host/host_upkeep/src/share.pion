@@ -1,7 +1,11 @@
 import "base_codec"
 import "host_http"
 import "host_mesh"
+import "host_runtime"
+import "host_native"
+import "station_cloud"
 import "station_common"
+import "station_sys"
 
 // Profiles shared between the stations of a workspace (station/src/share/index.ts `Sharing`, station/mb/src/share_sync):
 // a host tells each station that may use one (`share.changed`), which fetches a copy (`share.version`, `share.get`) into
@@ -26,9 +30,8 @@ pub enum ShareMsg {
   // A login renewed here, a Codex one by the Codex running on it, an Antigravity CLI one by `agy` ("": done; else why
   // not).
   Renewed(String,String)
-  // Where the sessions actor takes renewals of Codex logins it runs, and word of profile homes made here (their
-  // transcripts linked): the queues and the system event that wakes it.
-  Sessions(Channel[String],Channel[Bool],Int64)
+  // Where the sessions actor takes renewals of Codex logins it runs: the queue and the system event that wakes it.
+  Sessions(Channel[String],Int64)
   // A login lent to a station for a move (`share_move.pion`): the profile, the station, the chat's workspace, where
   // what it changed is told.
   LendTo(String,String,String,Channel[Result[LentShare,String]])
@@ -41,20 +44,26 @@ pub enum ShareMsg {
   Changed
   // A copy's check and allowance asked of its host (`share.status`, share_status.pion): profile, recheck, restricted, reply.
   Status(String,Bool,String,Channel[Result[String,String]])
+  // Copy `profile`'s Gemini Team account tried now by its host, as a person asks (share_team_limits.pion).
+  TeamTry(String,Channel[Result[String,String]])
   // A profile of this station's own whose copies are to ask again what its host knows of its account.
   StatusUpdated(String)
-  // Where the sessions actor takes the copies placed anew (each copy's id), woken as `Sessions` says.
-  Statuses(Channel[String])
+  // Where the sessions actor takes the copies placed anew (local id and host status), woken as `Sessions` says.
+  Statuses(host_runtime::BoundedChan[PlacedStatus])
   // Where the sessions actor takes async share events (not_lent, host recovery, incoming host share.status).
   Events(ShareEventQueue)
   // Borrowed Copilot API credential lease (`share.copilotLease`): profile id, rejected token, reply.
   CopilotLease(String,String,Channel[Result[CopilotLease,String]])
   // Cross-station concurrency slot claim (`share.slotClaim`): profile id, session key, force, reply (JSON text).
-  SlotClaim(String,String,String,Bool,Channel[Result[String,String]])
+  // (the last: the model group it is for, where this station knows of a Team account's limit, share_team_limits.pion)
+  SlotClaim(String,String,String,Bool,Channel[Result[String,String]],String)
+  Team(TeamLimits)
   // Cross-station concurrency slot release (`share.slotRelease`): session key.
   SlotRelease(String)
-  // Adopted/reconnected running turn re-registers its borrowed slot (`adoptBorrowedSlot`): profile id, session key.
-  SlotAdopt(String,String,String)
+  // The slots of what a starting station took up from the process before, registered again together: each a profile id,
+  // session key and workspace, and whether it is only a place kept for a turn not begun, whose own claim is still to
+  // come: the host keeps such a slot if it still has it, and grants none.
+  SlotsAdopt(ImmArray[(String,String,String,Bool)])
   // Quota reset notification (`share.quotaReset`): profile id, idempotency key.
   QuotaReset(String,String)
   // A hosted non-Codex profile signed in anew: bumps share version so copies re-fetch.
@@ -75,6 +84,7 @@ pub enum ShareMsg {
   // config as `parse_pool_config` normalized it).
   PoolState(host_http::Pending)
   PoolConfig(String,host_http::Pending)
+  PoolProfileOpsApplied(String)
   // Manager routes for workspace trusted pool hosts (`GET/PUT/DELETE /pool/hosts`).
   PoolHostsList(String,host_http::Pending)
   PoolHostsPut(String,String,host_http::Pending)
@@ -87,6 +97,8 @@ pub struct ShareHandle {
   answers : host_mesh::ReplyQueue
   roster_latch : host_mesh::RosterLatch
   roster_pending : AtomicInt
+  local_active_latch : host_mesh::RosterLatch
+  local_active_pending : AtomicInt
   seen : Mutex[Map[String,String]]
   agy : AgyRenewer
   copilot_exchanger : CopilotExchanger
@@ -101,6 +113,7 @@ pub struct ShareHandle {
 struct Rosters {
   known : Bool
   station : String
+  station_name : String
   home : String
   home_name : String
   removed : Bool
@@ -162,6 +175,8 @@ enum Asked {
   PoolGet(String,String,Int)
   // Asking a trusted pool what may be borrowed (`share.list`, share_pool_consumer.pion): station, host_ws, as_ws.
   PoolList(String,String,String)
+  // Outgoing pool account move (`share.poolTake`, share_pool_move.pion).
+  PoolMoveAsked(PoolMoveOp)
 }
 
 // What waits for the stations asked again: a lend asked now (its request, the profile's share id, what it refused
@@ -177,6 +192,7 @@ struct Sharing {
   answers : host_mesh::ReplyQueue
   state : ShareState
   mut rosters : Rosters
+  mut rosters_unreadable : Bool
   asks : Map[Int64,Asked]
   mut next : Int64
   mut passing : Bool
@@ -188,10 +204,11 @@ struct Sharing {
   // Copies asked of their host once this run and found as they are.
   checked : Map[String,Bool]
   // Each copy's generation, raised whenever its host says something of it: an answer asked before is not placed.
+  // A lend's is `lending.gens`, raised only where a login lent before may no longer be used.
   gens : Map[String,Int]
   lending : Lending
   agy : AgyRenewer
-  mut sessions : Option[(Channel[String],Channel[Bool],Int64)]
+  mut sessions : Option[(Channel[String],Int64)]
   // What this station said of itself last (`share.autoChats`), the stations yet to be told it, and those told.
   mut auto_said : String
   auto_untold : Map[String,Bool]
@@ -201,7 +218,7 @@ struct Sharing {
   auto_peers_gen : Map[String,Int64]
   auto_describing : Map[String,Array[host_mesh::PeerRequest]]
   seen : Mutex[Map[String,String]]
-  mut statuses : Option[Channel[String]]
+  mut statuses : Option[host_runtime::BoundedChan[PlacedStatus]]
   copilot_leases : CopilotLeases
   copilot_exchanger : CopilotExchanger
   borrowed_copilot : BorrowedCopilotLeases
@@ -216,6 +233,9 @@ struct Sharing {
   sel : ShareSelectors
   // The account pool across workspaces as kept (`<data>/share/pool.json`, share_pool.pion).
   mut pool : base_codec::Json
+  // Non-None when `<data>/share/pool.json` existed on disk at startup but could not be read or parsed;
+  // keeps pool egress fail-closed and blocks non-config disk writes until a valid pool config is written.
+  mut pool_read_error : Option[String]
   // A workspace's records of its pool hosts still to be told each station (`station\nworkspace`, share_pool_hosts.pion).
   pool_untold : Map[String,Bool]
   // How soon those records are told again after a failure, doubling to SHARE_RETRY_MAX_MS, its own whatever the pass's.
@@ -224,34 +244,99 @@ struct Sharing {
   mut pool_retry_at : Int64
   // Account pool consumer state (share_pool_consumer.pion).
   pool_c : PoolConsumer
+  // Lazy single-actor read-only handle to `<data>/stillfail.db` for `profile_status` reads (share_status.pion).
+  mut status_db : Option[StatusDb]
+  // In-flight and backoff-scheduled pool account moves (share_pool_move.pion).
+  pool_moves_inflight : Map[String,Bool]
+  pool_move_retries : Map[String,(Int64,Int64)]
 }
 
-fn no_rosters() -> Rosters { Rosters::{known:false,station:"",home:"",home_name:"",removed:false,rig:false,of:Map::new(),workspaces:[],origin:"",grant_keys:base_codec::json_null(),membership_token:"",membership_expires_at:0L} }
+fn no_rosters() -> Rosters { Rosters::{known:false,station:"",station_name:"",home:"",home_name:"",removed:false,rig:false,of:Map::new(),workspaces:[],origin:"",grant_keys:base_codec::json_null(),membership_token:"",membership_expires_at:0L} }
 
-fn said_lang(w : Option[World], data : String, zh : String, en : String) -> String {
-  match sh_read_json(w,data + "/config.json") { Ok(cfg) => if jstr(cfg,"language").starts_with("en") { en } else { zh }; Err(_) => zh }
+// Seed this station's own place from `<data>/mesh/cloud.json` via `host_native::cloud_snapshot` before the plane
+// answers its first `rosters` (Node `station/src/share/index.ts` reads `cloud.state` synchronously), keeping
+// `known: false` and empty peer tables so peer admission still waits for the plane. Returns `(rosters, unreadable)`
+// where `unreadable` is true when the cloud state exists on disk but could not be read or parsed.
+fn initial_rosters(data : String) -> (Rosters, Bool) {
+  if data == "" { return (no_rosters(), false) }
+  match host_native::cloud_snapshot(data) {
+    Ok(snap) => match station_cloud::parse_cloud_state(snap.raw) {
+      Ok(st) => {
+        let removed = st.removed_at.is_some()
+        let home = if removed { "" } else { st.workspace }
+        let rig = st.access == "oneway" || st.rig.is_some()
+        (Rosters::{ ..no_rosters(), station: st.station, station_name: st.name, home: home, home_name: st.workspace_name, removed: removed, rig: rig, origin: st.origin }, false)
+      }
+      Err(_) => (no_rosters(), true)
+    }
+    Err(station_sys::StrictReadErr::NotFound) => (no_rosters(), false)
+    Err(_) => (no_rosters(), true)
+  }
+}
+
+fn Sharing::seed_initial_rosters(self : Sharing) -> Unit {
+  let (init_rosters, init_unreadable) = initial_rosters(self.data)
+  self.rosters = init_rosters
+  self.rosters_unreadable = init_unreadable
+}
+
+// The language the station says its own words in (`config.json`'s, read where they are said).
+fn said_lang(w : Option[World], data : String) -> station_ops::Lang {
+  match sh_read_json(w,data + "/config.json") { Ok(cfg) => station_ops::lang_of(Some(jstr(cfg,"language"))); Err(_) => station_ops::lang_of(None) }
 }
 
 pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox) -> ShareHandle {
   let input : Channel[ShareMsg] = Channel::new(256)
   let made : Result[host_runtime::Mailbox[SkillWatch],String] = host_runtime::Mailbox::new(64)
   let watch = match made { Ok(m) => Some(m); Err(_) => None }
-  let h = ShareHandle::{skill_watch:watch,input:input,peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_pending:AtomicInt::new(0),seen:Mutex::new(Map::new()),agy:AgyRenewer::start(w,s,input),copilot_exchanger:CopilotExchanger::start(w,s,input),local_active:Mutex::new(Map::new()),slots_view:Mutex::new(Map::new()),slot_freed:AtomicInt::new(0)}
-  let sharing = Sharing::{data:data,plane:plane,answers:h.answers,state:load_state(Some(w),data),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:SHARE_RETRY_MS,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:h.agy,sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),auto_peers_checked:Map::new(),auto_peers_gen:Map::new(),auto_describing:Map::new(),seen:h.seen,statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:h.copilot_exchanger,borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:h.local_active,slots_view:h.slots_view,slot_freed:h.slot_freed,skill_watch:watch,watched:Map::new(),sel:ShareSelectors::new(),pool:load_pool(Some(w),data),pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,pool_c:PoolConsumer::new()}
-  sharing.pool_reach()
-  spawn(s,fn() -> Unit { while true { match h.peers.recv() { Some(r) => if r.is_cancelled() { r.discard_spool() } else if !h.input.send(Peer(r)) { break }; None => break } } })
-  spawn(s,fn() -> Unit { while true { match h.answers.recv() { Some(r) => { if !h.input.send(Heard(r)) { break } }; None => break } } })
-  spawn(s,fn() -> Unit {
+  let h = ShareHandle::{skill_watch:watch,input:input,peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_pending:AtomicInt::new(0), local_active_latch: host_mesh::RosterLatch::new(), local_active_pending: AtomicInt::new(0),seen:Mutex::new(Map::new()),agy:AgyRenewer::start(w,s,input,data),copilot_exchanger:CopilotExchanger::start(w,s,data,input),local_active:Mutex::new(Map::new()),slots_view:Mutex::new(Map::new()),slot_freed:AtomicInt::new(0)}
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("share_peers", fn() -> Unit { while true { match h.peers.recv() { Some(r) => if r.is_cancelled() { r.discard_spool() } else if !h.input.send(Peer(r)) { break }; None => break } } }) })
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("share_answers", fn() -> Unit { while true { match h.answers.recv() { Some(r) => { if !h.input.send(Heard(r)) { break } }; None => break } } }) })
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("share_rosters", fn() -> Unit {
     while h.roster_latch.wait() {
       if h.roster_pending.fetch_add(1) == 0 {
         if !h.input.send(ShareMsg::Changed) { break }
       }
     }
-  })
-  spawn(s,fn() -> Unit { (move sharing).run(Some(w),h) })
-  let _ = plane.serve(["share."],base_codec::json_obj([("shares",base_codec::json_int(1))]),h.peers,0L)
+  }) })
+  h.forward_local_active(s)
+  let ready : Channel[Bool] = Channel::new(1)
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("share", fn() -> Unit {
+    let (loaded_pool, pool_err) = load_pool_checked(Some(w),data)
+    let sharing = Sharing::{data:data,plane:plane,answers:h.answers,state:load_state(Some(w),data),rosters:no_rosters(),rosters_unreadable:false,asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:SHARE_RETRY_MS,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:h.agy,sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),auto_peers_checked:Map::new(),auto_peers_gen:Map::new(),auto_describing:Map::new(),seen:h.seen,statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:h.copilot_exchanger,borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:h.local_active,slots_view:h.slots_view,slot_freed:h.slot_freed,skill_watch:watch,watched:Map::new(),sel:ShareSelectors::new(),pool:loaded_pool,pool_read_error:pool_err,pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,pool_c:PoolConsumer::new(),status_db:None,pool_moves_inflight:Map::new(),pool_move_retries:Map::new()}
+    match sharing.pool_read_error {
+      Some(reason) => sh_log(Some(w), "share: pool.json is corrupted; failing closed on pool egress until valid pool config is pushed: " + reason)
+      None => ()
+    }
+    sharing.publish_pool_egress()
+    sharing.seed_initial_rosters()
+    sharing.pool_reach()
+    sharing.pool_said_role()
+    // (before any claim or this station's own turns: what the process before had granted counts from the start)
+    sharing.load_slots(sh_now(Some(w)))
+    sharing.load_lent_active(sh_now(Some(w)))
+    let _ = ready.send(true)
+    sharing.settle_skills(Some(w))
+    sharing.run(Some(w),h)
+  }) })
+  let _ = ready.recv()
+  // (`shareSelector`: it reads share selectors, and is on the workspace whitelist by its label alone: share_serve.pion
+  // `auto_describe_answered`)
+  let _ = plane.serve(["share."],base_codec::json_obj([("shares",base_codec::json_int(1)),("shareSelector",base_codec::json_bool(true))]),h.peers,0L)
   let _ = plane.watch_rosters_latch(h.roster_latch)
   h
+}
+
+// Only this forwarder waits for space in the mailbox. The sessions actor publishes the latest counts.
+fn ShareHandle::forward_local_active(self : ShareHandle, s : Scope) -> Unit {
+  let h = self
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("share_local_active", fn() -> Unit {
+    while h.local_active_latch.wait() {
+      if h.local_active_pending.fetch_add(1) == 0 {
+        if !h.input.send(ShareMsg::LocalActiveChanged) { break }
+      }
+    }
+  }) })
 }
 
 /// config.json changed where the share actor reads it (`acceptAutoChats`): what this station says of itself told again,
@@ -263,6 +348,7 @@ pub fn ShareHandle::stop(self : ShareHandle) -> Unit {
   self.copilot_exchanger.stop()
   match self.skill_watch { Some(m) => m.stop(); None => () }
   self.roster_latch.close()
+  self.local_active_latch.close()
   self.peers.close()
   self.answers.close()
   self.input.close()
@@ -279,48 +365,72 @@ fn take_peer_if_live(req : host_mesh::PeerRequest) -> Option[host_mesh::PeerRequ
 
 pub fn ShareHandle::send(self : ShareHandle, msg : ShareMsg) -> Bool { self.input.send(move msg) }
 
+pub fn ShareHandle::pool_profile_ops_applied(self : ShareHandle, ids : Array[String]) -> Unit {
+  if ids.length() > 0 { let _ = self.send(ShareMsg::PoolProfileOpsApplied(ids.join("\n"))) }
+}
+
+fn Sharing::login_updated(self : Sharing, w : Option[World], profile : String) -> Unit {
+  let _ = self.lending.keep_refused.remove(profile)
+  self.pre_renew_login_updated(w,profile)
+  match profile_by_id_disk(self.data,profile) {
+    Some(p) if jstr(p,"runtime") != "codex" && !borrowed_profile(p) => {
+      let sid = self.share_id_of(p)
+      if sid != "" {
+        self.copilot_leases.forget(profile)
+        if jstr(p,"runtime") == "copilot" { self.notify_copilot_invalidate(sid) }
+        self.status_updated(w,profile)
+      }
+    }
+    _ => self.pass(w)
+  }
+}
+
 fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
+  self.migrate_whitelist_label(w)
   self.pass(w)
+  if self.slots.hosted.length() > 0 { self.local_active_changed(sh_now(w)) }
   while true {
     let wait = self.delay(sh_now(w))
-    let got = if wait < 0L { match h.input.recv() { Some(m) => Ok(Some(m)); None => Ok(None) } } else { h.input.recv_timeout(wait) }
+    let got = host_runtime::recv_rest_idle(
+      wait,
+      fn() -> Option[ShareMsg] { h.input.recv() },
+      fn(ms : Int64) -> Result[Option[ShareMsg], Unit] { h.input.recv_timeout(ms) },
+      fn() -> Unit { match self.status_db { Some(s) => s.db.rest(); None => () } },
+    )
     match got {
       Ok(None) => break
       Err(_) => ()
       Ok(Some(Peer(req))) => match take_peer_if_live(req) { Some(r) => self.serve(w, r); None => () }
       Ok(Some(Heard(r))) if r.token == 0L => self.pass(w)
-      Ok(Some(Heard(r))) => match self.asks.get(r.token) { Some(a) => { let _ = self.asks.remove(r.token); self.answered(w,a,r.result,r.unreached) }; None => () }
+      Ok(Some(Heard(r))) => self.handle_heard(w, r)
       Ok(Some(Profile(id,body,by,done))) => { let _ = done.send(self.share_profile(w,id,body,by)) }
       Ok(Some(MarCodex(id,to))) => self.mar_codex(w,id,to)
       Ok(Some(Lend(id,ws,rejected,to))) => self.borrow_lend(w,id,ws,rejected,to)
       Ok(Some(Renewed(id,why))) => self.renewed(w,id,why)
-      Ok(Some(Sessions(queue,homes,wake))) => self.sessions = Some((queue,homes,wake))
+      Ok(Some(Sessions(queue,wake))) => {
+        self.sessions = Some((queue,wake))
+        // (a Claude or Codex login kept ahead waited for the sessions actor to renew it)
+        if !self.lending.lent_active.is_empty() { self.pre_renew_keep(w,sh_now(w)) }
+      }
       Ok(Some(LendTo(profile,to,ws,reply))) => self.lend_to(w,profile,to,ws,reply)
       Ok(Some(Unlend(share,to,made,widened,done))) => { let _ = done.send(self.unlend(w,share,to,made,widened)) }
       Ok(Some(MoveHost(profile,to,ws,reply,restore_id))) => self.move_host(w,profile,to,ws,reply,restore_id)
       Ok(Some(Changed)) => { h.roster_pending.store(0); self.pass(w) }
       Ok(Some(Status(profile,recheck,restricted,reply))) => self.status_asked(w,profile,reply,recheck=recheck,restricted=restricted)
-      Ok(Some(StatusUpdated(profile))) => self.status_updated(w,profile)
+      Ok(Some(StatusUpdated(profile))) => {
+        let _ = self.lending.keep_refused.remove(profile)
+        self.status_updated(w,profile)
+      }
       Ok(Some(Statuses(queue))) => self.statuses = Some(queue)
       Ok(Some(Events(queue))) => { self.lending.events = Some(queue); self.pool_said_role() }
       Ok(Some(CopilotLease(profile,rejected,reply))) => self.borrow_copilot_lease(w,profile,rejected,reply)
-      Ok(Some(SlotClaim(profile,session,ws,force,reply))) => self.claim_borrowed_slot(sh_now(w),profile,session,force,reply,ws=ws)
+      Ok(Some(SlotClaim(profile,session,ws,force,reply,group))) => self.claim_borrowed_slot(sh_now(w),profile,session,force,reply,ws=ws,group=group)
+      Ok(Some(TeamTry(profile,reply))) => self.team_try_asked(w,profile,reply)
+      Ok(Some(Team(team))) => self.slots.team = team
       Ok(Some(SlotRelease(session))) => self.release_borrowed_slot(session)
-      Ok(Some(SlotAdopt(profile,session,ws))) => self.adopt_borrowed_slot(sh_now(w),profile,session,ws=ws)
+      Ok(Some(SlotsAdopt(all))) => self.adopt_borrowed_slots(sh_now(w),all)
       Ok(Some(QuotaReset(profile,key))) => self.record_quota_reset(w,profile,key)
-      Ok(Some(LoginUpdated(profile))) => {
-        match profile_by_id_disk(self.data,profile) {
-          Some(p) if jstr(p,"runtime") != "codex" && !borrowed_profile(p) => {
-            let sid = jstr(jget(p,"share"),"id")
-            if sid != "" {
-              self.copilot_leases.forget(profile)
-              if jstr(p,"runtime") == "copilot" { self.notify_copilot_invalidate(sid) }
-              self.status_updated(w,profile)
-            }
-          }
-          _ => self.pass(w)
-        }
-      }
+      Ok(Some(LoginUpdated(profile))) => self.login_updated(w,profile)
       Ok(Some(StateJson(reply))) => { let _ = reply.send(base_codec::json_stringify(self.state.to_json())) }
       Ok(Some(StatusDirect(peer,ws,id,reply))) => {
         let res = match self.lendable(w,id,peer,ws) {
@@ -330,7 +440,9 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
         let _ = reply.send(res)
       }
       Ok(Some(LocalActiveChanged)) => {
+        h.local_active_pending.store(0)
         let now = sh_now(w)
+        self.team_say()
         self.local_active_changed(now)
         if self.lending.mar_due < 0L || self.lending.mar_due > now+60000L { self.lending.mar_due = now+60000L }
       }
@@ -339,17 +451,22 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       Ok(Some(SkillChanged(key))) => self.skill_changed(w,key)
       Ok(Some(PoolState(done))) => self.pool_asked(w,None,done)
       Ok(Some(PoolConfig(text,done))) => self.pool_asked(w,Some(text),done)
+      Ok(Some(PoolProfileOpsApplied(joined))) => self.record_applied_profile_ops(w,joined.split("\n"))
       Ok(Some(PoolHostsList(as_ws,done))) => { let _ = done.send(self.pool_hosts_get_reply(as_ws)) }
       Ok(Some(PoolHostsPut(as_ws,body,done))) => { let _ = done.send(self.put_pool_host(w,as_ws,body)) }
       Ok(Some(PoolHostsDelete(as_ws,st,done))) => { let _ = done.send(self.delete_pool_host(w,as_ws,st)) }
     }
     let now = sh_now(w)
     self.lends_due(w,now)
+    self.save_lent_active(w,lag=LENT_KEPT_LAG_MS)
     self.pool_keep_due(w,now)
     self.pool_list_due(w,now)
+    self.pool_moves_drive(w,now)
     self.slots_due(now)
     if self.retry_at >= 0L && self.retry_at <= now { self.retry_at = -1L; self.pass(w) }
   }
+  match self.save_slots(w,sh_now(w)) { Ok(_) => (); Err(why) => sh_log(w,"share: the slots granted not kept: " + why) }
+  self.save_lent_active(w)
   for pending in self.lending.mar { pending.reply.tell(Err("station stopping")) }
   for pl in self.lending.waiting { pl.req.answer(Err("station stopping")) }
   for bl in self.lending.borrow_waiting { bl.to.tell(Err("station stopping")) }
@@ -368,7 +485,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       Fresh(Asked(req,_,_)) => req.answer(Err("station stopping"))
       Fresh(Waited(pl)) => pl.req.answer(Err("station stopping"))
       Borrow(_,_,_,_,_,reply) | BorrowPolicy(_,_,_,_,_,_,reply,_) => { let _ = reply.send(Err("station stopping")) }
-      TakeAsked(m) => { let _ = m.reply.send(Err("station stopping")) }
+      TakeAsked(m) => { let _ = m.reply.send(Err("station stopping")); for req in m.said { req.answer(Err("station stopping")) } }
       TakePolicyDescribed(_,_,_,reply,_) => { let _ = reply.send(Err("station stopping")) }
       Status(_,reply) => { let _ = reply.send(Err("station stopping")) }
       CopilotLeaseAsked(_,_,_,reply) => { let _ = reply.send(Err("station stopping")) }
@@ -376,6 +493,8 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       _ => ()
     }
   }
+  self.slots.ask_reach_seq.clear()
+  self.close_status_db()
 }
 
 fn Sharing::delay(self : Sharing, now : Int64) -> Int64 {
@@ -386,6 +505,8 @@ fn Sharing::delay(self : Sharing, now : Int64) -> Int64 {
   if kd >= 0L && (best < 0L || kd < best) { best = kd }
   let ld = self.pool_c.delay(now)
   if ld >= 0L && (best < 0L || ld < best) { best = ld }
+  let md = self.pool_move_delay(now)
+  if md >= 0L && (best < 0L || md < best) { best = md }
   if self.retry_at >= 0L {
     let left = if self.retry_at > now { self.retry_at - now } else { 0L }
     if best < 0L || left < best { best = left }
@@ -396,6 +517,7 @@ fn Sharing::delay(self : Sharing, now : Int64) -> Int64 {
 fn Sharing::ask(self : Sharing, peer : String, ws : Option[String], request : base_codec::Json, what : Asked) -> Unit {
   self.next += 1L
   self.asks.set(self.next,what)
+  self.slots.ask_reach_seq.set(self.next,(peer,self.slots.host_reach_seq))
   let _ = self.plane.ask_to(ws,peer,request,None,host_mesh::Reply::{queue:self.answers,token:self.next,wake:0L})
 }
 
@@ -416,7 +538,7 @@ fn parse_rosters(j : base_codec::Json) -> Rosters {
   let mt_j = jget(j,"membership_token")
   let mt = jstr(mt_j,"token")
   let me = match jget(mt_j,"expires_at") { Num(n,_) => n.to_int64(); _ => 0L }
-  let r = Rosters::{known:jtrue(j,"current"),station:jstr(j,"station"),home:jstr(j,"home"),home_name:jstr(j,"home_name"),removed:jtrue(j,"removed"),rig:jtrue(j,"rig"),of:Map::new(),workspaces:[],origin:jstr(j,"origin"),grant_keys:jget(j,"grant_keys"),membership_token:mt,membership_expires_at:me}
+  let r = Rosters::{known:jtrue(j,"current"),station:jstr(j,"station"),station_name:jstr(j,"station_name"),home:jstr(j,"home"),home_name:jstr(j,"home_name"),removed:jtrue(j,"removed"),rig:jtrue(j,"rig"),of:Map::new(),workspaces:[],origin:jstr(j,"origin"),grant_keys:jget(j,"grant_keys"),membership_token:mt,membership_expires_at:me}
   match jget(j,"workspaces") {
     Arr(items) => {
       for m in items {
@@ -480,6 +602,7 @@ fn Sharing::shared_in(self : Sharing, p : base_codec::Json) -> Array[String] {
 // What this station shares now, by share id: its profile.
 fn Sharing::shares(self : Sharing, w : Option[World]) -> Map[String,base_codec::Json] {
   let out : Map[String,base_codec::Json] = Map::new()
+  if self.pool_console_only() { return out }
   for p in config_profiles_disk(self.data) {
     let s = jget(p,"share")
     if jstr(s,"id") != "" && !jtrue(s,"borrowed") { out.set(jstr(s,"id"),p) }
@@ -503,6 +626,12 @@ fn told_of(h : Array[(String,base_codec::Json)]) -> Array[(String,base_codec::Js
 // no longer may reach marked to be told so (index.ts `syncHosted`). Written before anyone is told.
 fn Sharing::sync_hosted(self : Sharing, w : Option[World]) -> Map[String,base_codec::Json] {
   let own = self.shares(w)
+  let profiles : Array[String] = []
+  for id in own.keys() {
+    let pid = jstr(own[id], "id")
+    if pid != "" && !profiles.contains(pid) { profiles.push(pid) }
+  }
+  let model_hashes = self.hosted_models_hashes(profiles)
   let mut dirty = false
   // (what it was, put back where what it is now is not written: nothing unwritten is told nor taken as written)
   let was : Map[String,String] = Map::new()
@@ -520,11 +649,15 @@ fn Sharing::sync_hosted(self : Sharing, w : Option[World]) -> Map[String,base_co
         h
       }
     }
-    let hash = profile_hash(w,self.data,p,self.shared_in(p))
-    if jstr(base_codec::json_obj(hosted),"hash") != hash || jstr(base_codec::json_obj(hosted),"name") != name {
+    // (a selector changed is a new version too, so each copy's record says it as its host has it; none: as before)
+    let hash = profile_hash(w,self.data,p,self.shared_in(p)) + (if has_selector(p) { ":" + base_codec::json_stringify(jget(jget(p,"share"),"selector")) } else { "" })
+    let model_hash = model_hashes.get(jstr(p, "id")).unwrap_or("")
+    let models_changed = model_hash != "" && model_hash != jstr(base_codec::json_obj(hosted), "modelsHash")
+    if jstr(base_codec::json_obj(hosted),"hash") != hash || jstr(base_codec::json_obj(hosted),"name") != name || models_changed {
       let v = match version_of(hosted) { Num(n,_) => n; _ => 0.0 }
       base_codec::json_obj_set(hosted,"version",base_codec::json_int((v + 1.0).to_int()))
       base_codec::json_obj_set(hosted,"hash",base_codec::json_str(hash))
+      if model_hash != "" { base_codec::json_obj_set(hosted, "modelsHash", base_codec::json_str(model_hash)) }
       base_codec::json_obj_set(hosted,"name",base_codec::json_str(name))
       dirty = true
     }
@@ -553,7 +686,20 @@ fn Sharing::sync_hosted(self : Sharing, w : Option[World]) -> Map[String,base_co
 }
 
 fn Sharing::rosters_heard(self : Sharing, w : Option[World], result : Result[host_mesh::PeerAnswer,String]) -> Unit {
-  self.rosters = match result { Ok(a) => parse_rosters(a.json()); Err(_) => no_rosters() }
+  self.rosters = match result {
+    Ok(a) => {
+      let next = parse_rosters(a.json())
+      if self.rosters_unreadable {
+        let has_place = next.known || next.station != "" || next.home != "" || next.removed
+        let cloud_absent = self.data == "" || (match host_native::cloud_snapshot(self.data) { Err(station_sys::StrictReadErr::NotFound) => true; _ => false })
+        if has_place || cloud_absent {
+          self.rosters_unreadable = false
+        }
+      }
+      next
+    }
+    Err(_) => Rosters::{ ..no_rosters(), station: self.rosters.station, station_name: self.rosters.station_name, home: self.rosters.home, home_name: self.rosters.home_name, removed: self.rosters.removed, rig: self.rosters.rig, origin: self.rosters.origin }
+  }
   self.keep_seen()
   if !self.rosters.known || self.rosters.station == "" || self.rosters.removed { self.pending = true; return }
   if self.lending.borrow_waiting.length() > 0 {
@@ -578,6 +724,7 @@ fn Sharing::rosters_heard(self : Sharing, w : Option[World], result : Result[hos
       self.pool_untold.set(mk, true)
     }
   }
+  if self.pool_console_only() { let _ = self.drop_peer_borrowed_profiles(w) }
   let _ = self.drop_untrusted_pool(w)
   self.pool_reach()
   if self.rosters.membership_token != "" && self.rosters.membership_token != self.pool_c.mem_token {
@@ -628,6 +775,7 @@ fn Sharing::rosters_heard(self : Sharing, w : Option[World], result : Result[hos
           let name = jstr(base_codec::json_obj(hosted),"name")
           let req_fields : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("share.changed")),("id",base_codec::json_str(id)),("kind",base_codec::json_str("profile")),("name",base_codec::json_str(name)),("version",version),("allow",allow)]
           if auto { req_fields.push(("allowAuto",base_codec::json_bool(true))) }
+          said_selector(req_fields,p)
           self.outstanding += 1
           self.ask(peer,Some(ws),base_codec::json_obj(req_fields),Tell(id,peer,version))
         }
@@ -711,7 +859,12 @@ fn Sharing::ask_in(self : Sharing, w : Option[World], id : String) -> Option[Str
   None
 }
 
-fn Sharing::bump(self : Sharing, id : String) -> Unit { self.gens.set(id,self.gens.get(id).unwrap_or(0) + 1) }
+// Copy `id` changed so that neither a fetch nor a lend asked before stands (`refresh`: only a fetch's answer).
+fn Sharing::bump(self : Sharing, id : String) -> Unit { self.refresh(id); self.bump_lend(id) }
+
+// Its host told of copy `id` again as it is (a version, a lease for one more workspace): a fetch asked before is
+// not placed, a lend asked of that same host still stands.
+fn Sharing::refresh(self : Sharing, id : String) -> Unit { self.gens.set(id,self.gens.get(id).unwrap_or(0) + 1) }
 
 fn gone_request(id : String) -> base_codec::Json {
   base_codec::json_obj([("method",base_codec::json_str("share.changed")),("id",base_codec::json_str(id)),("gone",base_codec::json_bool(true))])
@@ -725,7 +878,14 @@ fn profile_policy_copy(data : String, share_id : String) -> Bool {
 }
 
 fn share_request(method : String, id : String) -> base_codec::Json {
-  base_codec::json_obj([("method",base_codec::json_str(method)),("id",base_codec::json_str(id)),("caps", MODEL_POLICY_CAPS)])
+  base_codec::json_obj([("method",base_codec::json_str(method)),("id",base_codec::json_str(id)),("caps", model_policy_caps())])
+}
+
+fn direct_peer_replied(result : Result[host_mesh::PeerAnswer, String], refused : Bool) -> Bool {
+  refused || match result {
+    Ok(a) => !jtrue(a.json(), "queued")
+    Err(_) => false
+  }
 }
 
 fn Sharing::auto_told_answered(self : Sharing, peer : String, result : Result[host_mesh::PeerAnswer, String]) -> Unit {
@@ -737,9 +897,34 @@ fn Sharing::auto_told_answered(self : Sharing, peer : String, result : Result[ho
   }
 }
 
-fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : Result[host_mesh::PeerAnswer,String], unreached : Bool) -> Unit {
+fn Sharing::handle_heard(self : Sharing, w : Option[World], r : host_mesh::PeerReply) -> Unit {
+  match self.asks.get(r.token) {
+    Some(a) => {
+      let _ = self.asks.remove(r.token)
+      let (asked_peer, started_seq) = match self.slots.ask_reach_seq.get(r.token) {
+        Some(pair) => { let _ = self.slots.ask_reach_seq.remove(r.token); pair }
+        None => ("", self.slots.host_reach_seq)
+      }
+      let reached = asked_peer != "" && direct_peer_replied(r.result, r.refused)
+      if reached {
+        self.note_host_reachability_seq(asked_peer, false, started_seq)
+      }
+      self.answered(w, a, r.result, r.unreached, refused=r.refused, started_seq=Some(started_seq), asked_peer=asked_peer, already_reached=reached)
+    }
+    None => ()
+  }
+}
+
+fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : Result[host_mesh::PeerAnswer,String], unreached : Bool, refused~ : Bool = false, started_seq~ : Option[Int64] = None, asked_peer~ : String = "", already_reached~ : Bool = false) -> Unit {
+  let _ = asked_peer
+  let reach_seq = started_seq.unwrap_or(self.slots.host_reach_seq)
   match asked {
-    LendUp(id,host,share,gen,rejected,to) => { self.note_host_reachability(host, unreached && result.is_err()); self.lent_here(w,id,host,share,gen,rejected,to,result,unreached); return }
+    LendUp(id,host,share,gen,rejected,to) => {
+      let stale_or_busy = self.note_host_reply_seq(host, result, unreached, refused, reach_seq, already_reached=already_reached)
+      let local_cancel = result.is_err() && !unreached && !refused
+      self.lent_here(w,id,host,share,gen,rejected,to,result,unreached,suppress_mark=stale_or_busy || local_cancel)
+      return
+    }
     Fresh(what) => { self.fresh(w,what,result); return }
     Borrow(id,to,version,made,widened,reply) => { self.borrow_answered(w,id,to,version,made,widened,reply,result); return }
     BorrowPolicy(id,to,ws,version,made,widened,reply,legacy) => {
@@ -751,7 +936,11 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
       }
       return
     }
-    TakeAsked(m) => { self.took(w,m,result,unreached); return }
+    TakeAsked(m) => {
+      self.took(w,m,result,unreached)
+      for req in m.said { match take_peer_if_live(req) { Some(r) => self.serve(w,r); None => () } }
+      return
+    }
     TakePolicyDescribed(profile,to,ws,reply,restore_id) => {
       match result {
         Ok(answer) if policy_capable(answer.json()) => self.move_host(w,profile,to,ws,reply,restore_id,policy_checked=true)
@@ -760,8 +949,8 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
       }
       return
     }
-    Status(host,reply) => { if result.is_ok() { self.note_host_reachability(host, false) }; status_told(reply,result); return }
-    CopilotLeaseAsked(share_id,_,pgen,reply) => { self.copilot_lease_answered(w,share_id,pgen,result,unreached,reply); return }
+    Status(host,reply) => { if !already_reached && direct_peer_replied(result, refused) { let _ = self.note_host_reply_seq(host, result, false, refused, reach_seq) }; status_told(reply,result); return }
+    CopilotLeaseAsked(share_id,host,pgen,reply) => { if !already_reached && direct_peer_replied(result, refused) { let _ = self.note_host_reply_seq(host, result, false, refused, reach_seq) }; self.copilot_lease_answered(w,share_id,pgen,result,unreached,reply); return }
     CopilotInvalidated => return
     SlotReleased => return
     SlotPushed(tkey,sig) => {
@@ -769,7 +958,7 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
       return
     }
     SlotRenewed(host) => {
-      self.note_host_reachability(host, unreached && result.is_err())
+      let _ = self.note_host_reply_seq(host, result, unreached, refused, reach_seq, already_reached=already_reached)
       match result {
         Ok(a) => {
           let got = a.json()
@@ -792,7 +981,7 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
       }
       return
     }
-    SlotClaimed(tok) => { self.slot_claim_answered(w,tok,result,unreached); return }
+    SlotClaimed(tok) => { self.slot_claim_answered(w,tok,result,unreached,refused=refused); return }
     QuotaResetSent(id,key) => self.quota_reset_sent(w,id,key,result)
     SkillTold(id,peer,version) => self.skill_told(w,id,peer,version,result,unreached)
     SkillPut(id,host,gen,hash) => self.skill_put(w,id,host,gen,hash,result)
@@ -806,7 +995,7 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
     PoolTold(id,key,version) => self.pool_told(w,id,key,version,result,unreached)
     PoolHostsTold(peer,ws,sent) => { self.pool_hosts_told(w,peer,ws,sent,result); return }
     PoolGet(id,host,gen) => {
-      self.note_host_reachability(host, unreached && result.is_err())
+      let _ = self.note_host_reply_seq(host, result, unreached, refused, reach_seq, already_reached=already_reached)
       match result {
         Ok(a) => if self.current(id,host,gen) { self.place(w,id,host,a.json()) }
         Err(e) => if self.current(id,host,gen) { self.fetch_failed(w,id,host,e) }
@@ -815,6 +1004,7 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
       return
     }
     PoolList(st,host_ws,as_ws) => { self.pool_listed_one(w,st,host_ws,as_ws,result,unreached); return }
+    PoolMoveAsked(op) => { self.pool_move_answered(w,op,result,unreached); return }
     Tell(id,peer,version) => match result {
       Ok(_) => match self.state.hosted.get(id) {
         Some(h) => { let told = told_of(h); match version { Null => remove_key(told,peer); v => base_codec::json_obj_set(told,peer,v) } }
@@ -823,7 +1013,7 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
       Err(e) => { self.pending = true; sh_log(w,"share: a station could not be told of a share: " + id + " " + peer + ": " + e) }
     }
     Version(id,host,gen) => {
-      self.note_host_reachability(host, unreached && result.is_err())
+      let _ = self.note_host_reply_seq(host, result, unreached, refused, reach_seq, already_reached=already_reached)
       match result {
         Ok(a) if self.current(id,host,gen) => {
           let now = a.json()
@@ -860,7 +1050,7 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
       }
     }
     Get(id,host,gen) => {
-      self.note_host_reachability(host, unreached && result.is_err())
+      let _ = self.note_host_reply_seq(host, result, unreached, refused, reach_seq, already_reached=already_reached)
       match result {
         Ok(a) => if self.current(id,host,gen) { if jstr(base_codec::json_obj(self.state.borrowed[id]),"kind") == "skill" { self.place_skill(w,id,host,a.json()) } else { self.place(w,id,host,a.json()) } }
         Err(e) => if self.current(id,host,gen) { self.fetch_failed(w,id,host,e) }
@@ -916,19 +1106,59 @@ fn Sharing::place(self : Sharing, w : Option[World], id : String, host : String,
   let had = match self.state.borrowed.get(id) { Some(h) => h; None => return }
   let given = match jget(got,"profile") { Obj(f) => base_codec::json_obj(f); _ => { self.fetch_failed(w,id,host,"the host sent no profile"); return } }
   let had_obj = base_codec::json_obj(had)
+  let prev_ver = match base_codec::json_obj_get(had, "version") { Some(Num(n, _)) => n.to_int(); _ => -1 }
+  let prev_qrev = match base_codec::json_obj_get(had, "quotaRevision") { Some(Num(n, _)) => n.to_int(); _ => 0 }
+  let next_qrev = match num_or0(jget(got, "quotaRevision")) { Num(n, _) => n.to_int(); _ => 0 }
+  let quota_reset = prev_ver >= 0 && next_qrev > prev_qrev
   let homes : Array[String] = []
+  let placed : Array[base_codec::Json] = []
+  let common = self.rosters.of.get(host).unwrap_or([])
+  let pool_had = if jtrue(had_obj,"pool") { Some(had_obj) } else { None }
+  // Its transcripts linked before config.json names it, for a turn may start on it from then on; each time, as another
+  // access runs other runtimes.
+  match copy_into(config_profiles_disk(self.data),id,host,given,got,common,data=self.data,pool_had=pool_had) {
+    Ok((list,_)) => { for p in list { if jstr(jget(p,"share"),"id") == id && borrowed_profile(p) { self.link_home(w,p) } } }
+    Err(_) => ()
+  }
+  let written = AtomicInt::new(0)
+  let mut full = false
   let result = update_profiles(w,self.data,fn(list : Array[base_codec::Json]) -> Result[Array[base_codec::Json],String] {
-    let (out,home) = copy_into(list,id,host,given,got,self.rosters.of.get(host).unwrap_or([]),data=self.data,pool_had=if jtrue(had_obj,"pool") { Some(had_obj) } else { None })?
+    let (out,home) = copy_into(list,id,host,given,got,common,data=self.data,pool_had=pool_had)?
+    // Reserve a place before the rename. Never wait for sessions with the config lock held.
+    match self.statuses {
+      Some(queue) => {
+        let status = match jget(got,"status") { Obj(f) => base_codec::json_stringify(base_codec::json_obj(f)); _ => "" }
+        for p in out {
+          if jstr(jget(p,"share"),"id") == id && borrowed_profile(p) {
+            let item = PlacedStatus::{ id: jstr(p,"id"), status, fresh: out.length() > list.length(), quota_reset, written }
+            if !queue.try_send(item) { full = true; return Err("the profile status queue is full") }
+            break
+          }
+        }
+      }
+      None => ()
+    }
     homes.push(home)
+    for p in out { if jstr(jget(p,"share"),"id") == id && borrowed_profile(p) { placed.push(p) } }
     Ok(out)
   })
-  match result { Err(e) => { self.fetch_failed(w,id,host,e); return }; Ok(_) => () }
-  for home in homes { let _ = sh_mkdir_p(w,if home.starts_with("/") { home } else { self.data + "/" + home }) }
-  // (its home's transcripts linked to the shared place by the sessions actor)
-  if homes.length() > 0 { self.homes_made(w) }
+  match result {
+    Err(e) => {
+      written.store(-1)
+      // Wake the consumer of the earlier placements. The share pass retries this copy.
+      if full { self.wake_sessions() }
+      self.fetch_failed(w,id,host,e)
+      return
+    }
+    Ok(_) => written.store(1)
+  }
+  for home in homes { let _ = sh_mkdir_p(w,station_sys::resolve_under(self.data, home)) }
+  // (as it was written, where config.json changed meanwhile: linked already, a few reads)
+  for p in placed { self.link_home(w,p) }
   base_codec::json_obj_set(had,"version",num_or0(jget(got,"version")))
   base_codec::json_obj_set(had,"allow",allow_of(jget(got,"allow")))
   if jtrue(got,"allowAuto") { base_codec::json_obj_set(had,"allowAuto",base_codec::json_bool(true)) } else { remove_key(had,"allowAuto") }
+  keep_said_selector(had,got)
   base_codec::json_obj_set(had,"quotaRevision",num_or0(jget(got,"quotaRevision")))
   base_codec::json_obj_set(had,"stale",base_codec::json_bool(false))
   let epoch = jstr(got,"slotEpoch")
@@ -937,7 +1167,7 @@ fn Sharing::place(self : Sharing, w : Option[World], id : String, host : String,
   self.sync_borrowed_view(id)
   if opened { self.wake_slot_freed() }
   self.checked.set(id,true)
-  self.copy_placed(w,id)
+  self.wake_sessions()
 }
 
 // A copy taken away (index.ts `drop`): its profile out of config.json and its lent login out of its home, then

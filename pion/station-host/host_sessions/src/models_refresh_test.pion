@@ -1,0 +1,399 @@
+import "base_codec"
+import "host_mesh"
+import "station_sys"
+
+// An own subscription's models asked again once an hour (accounts/index.ts `refreshDueModels`, `lentHealth`): by
+// the round, followed or not, and as a borrower asks; never a borrowed copy's, never twice within the hour.
+
+fn mr_profile(id : String, borrowed : Bool) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(id)),
+    ("name", base_codec::json_str(id)),
+    ("runtime", base_codec::json_str("codex")),
+    ("home", base_codec::json_str("homes/" + id)),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+  ]
+  if borrowed { fs.push(("share", base_codec::json_obj([("id", base_codec::json_str("sh-" + id)), ("borrowed", base_codec::json_bool(true)), ("host", base_codec::json_str("H"))]))) }
+  base_codec::json_obj(fs)
+}
+
+fn mr_checks_asked(pool : WaitPool) -> Array[String] {
+  let out : Array[String] = []
+  for pj in ajq_drain_pool_jobs(pool) {
+    match pj.work { CheckAny(id, _, recheck, _, _, _, _) => { debug_assert(!recheck, "never by its login"); out.push(id) }; _ => () }
+  }
+  out
+}
+
+fn mr_ok(models : Array[String]) -> base_codec::Json {
+  let ms : Array[base_codec::Json] = []
+  for m in models { ms.push(base_codec::json_str(m)) }
+  base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("detail", base_codec::json_str("ok")),
+    ("models", base_codec::json_arr(ms)),
+  ])
+}
+
+test "models_refresh: an own subscription's models are asked again each hour, once, followed or not; a borrowed copy's never" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("models-refresh")
+  let (door, pool) = br_make_door(dir)
+  let db = sched_db()
+  let owner = wt_test_owner(dir)
+  let cfg = base_codec::json_obj([("profiles", base_codec::json_arr([mr_profile("cx", false), mr_profile("bx", true), mr_profile("nx", false)]))])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "config")
+  let start = 1800000000000L
+  keep_checked_at(db, "cx", mr_ok(["gemini-4-neon"]), "", false, start)
+  keep_checked_at(db, "bx", mr_ok(["gemini-4-neon"]), "", true, start - 2L * MODELS_EVERY_MS)
+  // ("nx" never checked: the check that makes it reads its models)
+  let mut now = start + 60000L
+  let _ = door.round(w, db, owner, now, false)
+  debug_assert(mr_checks_asked(pool).length() == 0, "read a minute ago")
+  for _ in 0..<11 {
+    now += QUOTA_EVERY_MS
+    let _ = door.round(w, db, owner, now, false)
+    debug_assert(mr_checks_asked(pool).length() == 0, "within the hour")
+  }
+  now += QUOTA_EVERY_MS
+  let _ = door.round(w, db, owner, now, false)
+  let asked = mr_checks_asked(pool)
+  debug_assert(asked.length() == 1 && asked[0] == "cx", "the hour past: cx alone, got " + asked.length().to_string())
+  now += QUOTA_EVERY_MS
+  let _ = door.round(w, db, owner, now, true)
+  debug_assert(mr_checks_asked(pool).length() == 0, "asked: not again within the hour")
+  // The fake pool did not run the job. Finish it before the next hourly request.
+  door.tokens.undo_check("cx", None)
+  // A borrower asking past the next hour has it read behind the answer, once.
+  now += MODELS_EVERY_MS
+  debug_assert(door.refresh_models_if_due(None, db, "cx", now), "lent health asks it")
+  debug_assert(!door.refresh_models_if_due(None, db, "cx", now + 1000L), "not twice")
+  debug_assert(!door.refresh_models_if_due(None, db, "bx", now), "a copy's host reads its own")
+  let lent = mr_checks_asked(pool)
+  debug_assert(lent.length() == 1 && lent[0] == "cx", "one check from lent health")
+  // A signed-out one is not asked.
+  keep_checked_at(db, "cx", base_codec::json_obj([("state", base_codec::json_str("login")), ("detail", base_codec::json_str("out"))]), "", false, now)
+  debug_assert(!door.refresh_models_if_due(None, db, "cx", now + 2L * MODELS_EVERY_MS), "signed out: paused")
+}
+
+test "models_refresh: a round asks at most its share of the hour, oldest first" (w : World) {
+  debug_assert(models_per_round(0L) == 1L && models_per_round(12L) == 1L && models_per_round(13L) == 2L && models_per_round(101L) == 9L, "spread")
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("models-refresh-spread")
+  let (door, pool) = br_make_door(dir)
+  let db = sched_db()
+  let ps : Array[base_codec::Json] = []
+  for i in 0..<13 { ps.push(mr_profile("p" + i.to_string(), false)) }
+  let start = 1800000000000L
+  for i in 0..<13 { keep_checked_at(db, "p" + i.to_string(), mr_ok(["m"]), "", false, start - i.to_int64() * 1000L) }
+  let now = start + MODELS_EVERY_MS + 13000L
+  debug_assert(!door.refresh_due_models(db, ps, now), "first call arms next_models_round without firing at t=0")
+  debug_assert(mr_checks_asked(pool).length() == 0, "no checks on initial arm")
+  let now1 = now + QUOTA_EVERY_MS
+  debug_assert(door.refresh_due_models(db, ps, now1), "asked after QUOTA_EVERY_MS")
+  let asked = mr_checks_asked(pool)
+  debug_assert(asked.length() == 2 && asked[0] == "p12" && asked[1] == "p11", "the two oldest")
+  debug_assert(!door.refresh_due_models(db, ps, now1 + 1000L), "one round a QUOTA_EVERY_MS")
+}
+
+test "models_refresh: an account used with a key is asked once a run, a borrowed one too, then each day" (w : World) {
+  station_sys::set_world(w)
+  let (door, pool) = br_make_door(rl_temp_dir("models-refresh-api"))
+  let db = sched_db()
+  let api = fn(id : String, borrowed : Bool, enabled : Bool) -> base_codec::Json {
+    base_codec::json_obj([
+      ("id", base_codec::json_str(id)),
+      ("enabled", base_codec::json_bool(enabled)),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("featherless"))])),
+      ("share", base_codec::json_obj([("borrowed", base_codec::json_bool(borrowed))])),
+    ])
+  }
+  let start = 1800000000000L
+  let ps = [api("own", false, true), api("lent", true, true), api("off", false, false)]
+  // Checked a moment ago, by a station that kept no limits.
+  keep_checked_at(db, "own", mr_ok(["m"]), "", false, start)
+  keep_checked_at(db, "lent", mr_ok(["m"]), "", true, start + 1L)
+  debug_assert(!door.refresh_due_models(db, ps, start), "the first call only arms")
+  let mut now = start
+  for id in ["own", "lent"] {
+    now += QUOTA_EVERY_MS
+    debug_assert(door.refresh_due_models(db, ps, now), "asks " + id)
+    let asked = mr_checks_asked(pool)
+    debug_assert(asked.length() == 1 && asked[0] == id, "one a round: " + id)
+    door.tokens.undo_check(id, None)
+  }
+  now += MODELS_EVERY_MS
+  debug_assert(!door.refresh_due_models(db, ps, now), "not each hour")
+  now = start + QUOTA_EVERY_MS + API_MODELS_EVERY_MS
+  debug_assert(door.refresh_due_models(db, ps, now), "a day later")
+  let again = mr_checks_asked(pool)
+  debug_assert(again.length() == 1 && again[0] == "own", "the oldest")
+}
+
+fn mr_agy_profile(id : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("name", base_codec::json_str(id)),
+    ("runtime", base_codec::json_str("agy")),
+    ("home", base_codec::json_str("homes/" + id)),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+  ])
+}
+
+test "models_refresh: own agy subscription with null models or missing modelEfforts.agy is immediately due once" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("models-refresh-agy-incomplete")
+  let (door, pool) = br_make_door(dir)
+  let db = sched_db()
+  let ag1 = mr_agy_profile("ag1")
+  let ag2 = mr_agy_profile("ag2")
+  let start = 1800000000000L
+  // ag1: models is null (old Pion state), checked 1 minute ago
+  keep_checked_at(db, "ag1", base_codec::json_obj([("state", base_codec::json_str("ok")), ("detail", base_codec::json_str("ok")), ("models", base_codec::json_null())]), "", false, start)
+  // ag2: models present, but modelEfforts.agy missing, checked 1 minute ago
+  keep_checked_at(db, "ag2", mr_ok(["gemini-4-neon"]), "", false, start)
+  let now = start + 60000L
+  debug_assert(door.models_due(db, ag1, now), "ag1 null models immediately due")
+  debug_assert(door.models_due(db, ag2, now), "ag2 missing modelEfforts.agy immediately due")
+  // First call at t=0 arms next_models_round without firing (aligned with Node background.every(QUOTA_EVERY_MS)).
+  debug_assert(!door.refresh_due_models(db, [ag1, ag2], now), "initial call only arms")
+  debug_assert(mr_checks_asked(pool).length() == 0, "no check on initial arm")
+  // refresh_due_models throttles by models_per_round(2) == 1 and stamps models_asked_at so a failure does not retry immediately.
+  let now1 = now + QUOTA_EVERY_MS
+  debug_assert(door.refresh_due_models(db, [ag1, ag2], now1), "first active round picks one")
+  let asked1 = mr_checks_asked(pool)
+  debug_assert(asked1.length() == 1 && asked1[0] == "ag1", "throttled to 1: ag1")
+  // Release ag1's agy lane so the next round's ag2 check can be dispatched immediately.
+  door.release_agy(db, 1L, now1, None, read=false)
+  let now2 = now1 + QUOTA_EVERY_MS
+  debug_assert(!door.models_due(db, ag1, now2), "ag1 already asked this run, not retried immediately")
+  debug_assert(door.models_due(db, ag2, now2), "ag2 still due on next round")
+  debug_assert(door.refresh_due_models(db, [ag1, ag2], now2), "second active round picks ag2")
+  let asked2 = mr_checks_asked(pool)
+  debug_assert(asked2.length() == 1 && asked2[0] == "ag2", "picked ag2")
+  debug_assert(!door.models_due(db, ag2, now2 + QUOTA_EVERY_MS), "ag2 stamped, not retried immediately")
+  rl_rm_tree(dir)
+}
+
+test "models_refresh: status_moved fires on models: null -> list and on modelEfforts/defaults change, not on brand-new first check" (w : World) {
+  station_sys::set_world(w)
+  let c_null = base_codec::json_obj([("state", base_codec::json_str("ok")), ("detail", base_codec::json_str("ok")), ("models", base_codec::json_null())])
+  let c_list = mr_ok(["gemini-helium"])
+  let c_efforts = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("detail", base_codec::json_str("ok")),
+    ("models", base_codec::json_arr([base_codec::json_str("gemini-helium")])),
+    ("modelEfforts", base_codec::json_obj([("agy", base_codec::json_obj([("gemini-helium", base_codec::json_arr([base_codec::json_str("low"), base_codec::json_str("high")]))]))])),
+  ])
+  let c_defaults = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("detail", base_codec::json_str("ok")),
+    ("models", base_codec::json_arr([base_codec::json_str("gemini-helium")])),
+    ("modelEfforts", base_codec::json_obj([("agy", base_codec::json_obj([("gemini-helium", base_codec::json_arr([base_codec::json_str("low"), base_codec::json_str("high")]))]))])),
+    ("modelEffortDefaults", base_codec::json_obj([("agy", base_codec::json_obj([("gemini-helium", base_codec::json_str("high"))]))])),
+  ])
+  // 1. Brand-new profile (prev_check is None) does NOT notify.
+  debug_assert(!check_models_or_efforts_moved(None, c_null), "first check null does not notify")
+  debug_assert(!check_models_or_efforts_moved(None, c_list), "first check list does not notify")
+  // 2. prev_check with models: null -> ["gemini-helium"] notifies.
+  debug_assert(check_models_or_efforts_moved(Some(c_null), c_list), "null -> list notifies")
+  // 3. Same models, no effort/default change does not notify.
+  debug_assert(!check_models_or_efforts_moved(Some(c_list), c_list), "unchanged list does not notify")
+  // 4. Same models, modelEfforts added notifies; modelEffortDefaults added notifies.
+  debug_assert(check_models_or_efforts_moved(Some(c_list), c_efforts), "efforts change notifies")
+  debug_assert(check_models_or_efforts_moved(Some(c_efforts), c_defaults), "defaults change notifies")
+  // Also verify ProfileDoor::done persists the full transition cleanly through Checked.
+  let dir = rl_temp_dir("models-status-moved")
+  let (door, _) = br_make_door(dir)
+  let db = sched_db()
+  let owner = wt_test_owner(dir)
+  let cfg = base_codec::json_obj([("profiles", base_codec::json_arr([mr_agy_profile("ag1")]))])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "config")
+  let overview = fn(_v : Option[host_mesh::Viewer]) -> OverviewBuild { OverviewBuild::Ready(base_codec::json_obj([])) }
+  let (t1, _) = door.tokens.begin_check("ag1")
+  let _ = door.done(w, db, owner, Checked(1L, "ag1", base_codec::json_stringify(c_null), false, t1, "", ""), overview)
+  let (t2, _) = door.tokens.begin_check("ag1")
+  let _ = door.done(w, db, owner, Checked(2L, "ag1", base_codec::json_stringify(c_defaults), false, t2, "", ""), overview)
+  match status_of(db, "ag1").0 {
+    Some(saved) => {
+      debug_assert(string_items(prop(saved, "models")) == ["gemini-helium"], "saved models")
+      debug_assert(field(prop(prop(saved, "modelEffortDefaults"), "agy"), "gemini-helium") == "high", "saved defaults")
+    }
+    None => panic("expected saved check")
+  }
+  rl_rm_tree(dir)
+}
+
+test "models_refresh: startup round at t=0 arms without checking incomplete agy with null checked_at column" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("models-refresh-startup-arm")
+  let (door, pool) = br_make_door(dir)
+  let db = sched_db()
+  let owner = wt_test_owner(dir)
+  let cfg = base_codec::json_obj([("profiles", base_codec::json_arr([mr_agy_profile("ag1")]))])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "config")
+  let start = 1800000000000L
+  // Mirror blackbox-http-selection-intent: checked_at column NULL, check_json carries checkedAt and models without modelEfforts.
+  let chk_json = base_codec::json_stringify(base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("detail", base_codec::json_str("")),
+    ("models", base_codec::json_arr([base_codec::json_str("gemini-4-neon")])),
+    ("checkedAt", base_codec::json_num(start.to_double())),
+  ]))
+  let _ = db.run("INSERT OR REPLACE INTO profile_status(profile, check_json, quota_json) VALUES(?1, ?2, ?3)", [
+    base_codec::json_str("ag1"),
+    base_codec::json_str(chk_json),
+    base_codec::json_str("{\"state\":\"ok\"}"),
+  ])
+  debug_assert(door.models_asked_at(db, "ag1") == Some(start), "checkedAt JSON fallback when checked_at column is NULL")
+  door.next_round = start + QUOTA_EVERY_MS
+  debug_assert(door.round_delay(start, followed=false) == QUOTA_EVERY_MS, "unarmed next_models_round does not wake at t=0")
+  let _ = door.round(w, db, owner, start, false)
+  debug_assert(mr_checks_asked(pool).length() == 0, "t=0 startup round does not trigger agy check")
+  let _ = door.round(w, db, owner, start + QUOTA_EVERY_MS, false)
+  let asked = mr_checks_asked(pool)
+  debug_assert(asked.length() == 1 && asked[0] == "ag1", "triggered after QUOTA_EVERY_MS")
+  rl_rm_tree(dir)
+}
+
+test "models_refresh: retry transient and legacy failures on an unfollowed station after restart" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("models-retry")
+  let (door, pool) = br_make_door(dir)
+  let db = sched_db()
+  let owner = wt_test_owner(dir)
+  let start = 1800000000000L
+  let profiles : Array[base_codec::Json] = []
+  for id in ["auth", "config", "blocked", "legacy", "transient", "copy", "disabled", "busy", "paused"] {
+    let p = mr_profile(id, id == "copy")
+    profiles.push(if id == "disabled" { with_key(p, "enabled", base_codec::json_bool(false)) } else { p })
+    let reason = if ["copy", "disabled", "busy", "paused"].contains(id) { "transient" } else { id }
+    let failed = base_codec::json_obj([("state", base_codec::json_str("failed")), ("checkedAt", base_codec::json_int64(start))])
+    let check = if id == "legacy" { failed } else { with_key(failed, "reason", base_codec::json_str(reason)) }
+    keep_checked_at(db, id, if id == "paused" { with_key(check, "codexRevoked", base_codec::json_bool(true)) } else { check }, "", false, start)
+  }
+  let _ = door.tokens.begin_check("busy")
+  let cfg = base_codec::json_obj([("profiles", base_codec::json_arr(profiles))])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "config")
+  let _ = door.round(w, db, owner, start, false)
+  debug_assert(mr_checks_asked(pool).is_empty(), "too early")
+  let _ = door.round(w, db, owner, start + QUOTA_EVERY_MS, false)
+  debug_assert(mr_checks_asked(pool) == ["legacy", "transient"], "retry unclassified checks after upgrade")
+  let overview = fn(_v : Option[host_mesh::Viewer]) -> OverviewBuild { OverviewBuild::Ready(base_codec::json_obj([])) }
+  let failed = check_result_at(start, "failed", "same", None, None)
+  let old = base_codec::json_obj([("state", base_codec::json_str("failed"))])
+  door.tokens.note_check_result("legacy", old, start)
+  debug_assert(door.tokens.check_retry_backoff["legacy"].1 == start + QUOTA_EVERY_MS, "unclassified failures back off")
+  let auth = check_result_at(start, "failed", "401", None, None, "auth")
+  let _ = door.done(w, db, owner, Checked(0L, "legacy", base_codec::json_stringify(auth), false, door.tokens.checks["legacy"], "", ""), overview)
+  debug_assert(!door.tokens.check_retry_backoff.contains("legacy") && !door.retry_due_transient_checks(db, profiles, start + QUOTA_EVERY_MS * 2L, Map::new()), "stop retrying rejected credentials")
+  let ticket = door.tokens.checks["transient"]
+  let _ = door.done(w, db, owner, Checked(1L, "transient", base_codec::json_stringify(failed), false, ticket, "", ""), overview)
+  debug_assert(!door.tokens.checks.contains("transient") && door.tokens.check_retry_backoff["transient"].0 == 1, "completion schedules the next retry")
+  let (again, _) = door.tokens.begin_check("transient")
+  let _ = door.done(w, db, owner, Checked(2L, "transient", base_codec::json_stringify(failed), false, again, "", ""), overview)
+  debug_assert(door.tokens.check_retry_backoff["transient"].0 == 2, "identical failure advances the ladder")
+  door.after_sign_in_for("transient", Some(mr_profile("transient", false)))
+  debug_assert(!door.tokens.check_retry_backoff.contains("transient"), "sign-in resets the ladder")
+  rl_rm_tree(dir)
+}
+
+test "models_refresh: check reasons survive model retention, changes notify and repeated failures back off" {
+  let tokens = TokenQuotas::new()
+  let start = 1800000000000L
+  let ok = check_result_at(start, "ok", "same", Some(["m"]), None)
+  debug_assert(prop(ok, "reason") is Null, "no reason on success")
+  let failed = preserve_prior_models(Some(ok), check_result_at(start, "failed", "same", None, None))
+  debug_assert(field(failed, "reason") == "transient" && string_items(prop(failed, "models")) == ["m"], "retain models and new reason")
+  debug_assert(!check_status_moved(None, failed) && check_status_moved(Some(ok), failed), "first check silent, failure visible")
+  let again = with_key(failed, "checkedAt", base_codec::json_int64(start + QUOTA_EVERY_MS))
+  debug_assert(same_background_check(Some(failed), again, None) && checked_is_background_rollover(Some(failed), again), "timestamps alone stay quiet")
+  debug_assert(!check_status_moved(Some(failed), again), "no duplicate notification")
+  for minutes in [5L, 15L, 30L, 60L, 60L] {
+    tokens.note_check_result("p", failed, start)
+    debug_assert(tokens.check_retry_backoff["p"].1 == start + minutes * 60000L, "retry ladder")
+  }
+  for reason in ["auth", "config", "blocked"] {
+    let other = check_result_at(start, "failed", "same", Some(["m"]), None, reason)
+    debug_assert(field(other, "reason") == reason && check_status_moved(Some(failed), other), "reason movement")
+    debug_assert(!same_background_check(Some(failed), other, None) && !checked_is_background_rollover(Some(failed), other), "urgent reason change")
+    tokens.note_check_result("p", other, start)
+    debug_assert(!tokens.check_retry_backoff.contains("p"), "clear on terminal failure")
+  }
+  tokens.note_check_result("p", failed, start)
+  tokens.note_check_result("p", ok, start)
+  debug_assert(!tokens.check_retry_backoff.contains("p"), "recovery")
+  tokens.note_check_result("p", failed, start)
+  let _ = tokens.bump_login_generation("p")
+  debug_assert(!tokens.check_retry_backoff.contains("p"), "new login")
+}
+
+test "models_refresh: retry delay starts at dispatch" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("models-delay")
+  let (door, _) = br_make_door(dir)
+  let db = sched_db()
+  let p = mr_profile("p", false)
+  let cfg = base_codec::json_obj([("profiles", base_codec::json_arr([p]))])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "config")
+  let start = clock_now_ms(w) - 2000L
+  debug_assert(door.refresh_models_of(db, p, start), "dispatch")
+  let overview = fn(_v : Option[host_mesh::Viewer]) -> OverviewBuild { OverviewBuild::Ready(base_codec::json_obj([])) }
+  let failed = check_result_at(start + 2000L, "failed", "outage", None, None)
+  let _ = door.done(w, db, wt_test_owner(dir), Checked(0L, "p", base_codec::json_stringify(failed), false, door.tokens.checks["p"], "", ""), overview)
+  debug_assert(door.tokens.check_retry_backoff["p"].1 == start + QUOTA_EVERY_MS, "probe duration does not postpone retry")
+  rl_rm_tree(dir)
+}
+
+test "models_refresh: retry the oldest four due checks first" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("models-cap")
+  let (door, pool) = br_make_door(dir)
+  let db = sched_db()
+  let ps : Array[base_codec::Json] = []
+  for id in ["f", "e", "d", "c", "b", "a"] {
+    ps.push(mr_profile(id, false))
+    let at = if id == "f" { 1L } else { 2L }
+    keep_checked_at(db, id, check_result_at(at, "failed", "outage", None, None), "", false, at)
+  }
+  let _ = door.retry_due_transient_checks(db, ps, QUOTA_EVERY_MS + 2L, Map::new())
+  debug_assert(mr_checks_asked(pool) == ["f", "a", "b", "c"], "oldest then id")
+  let _ = door.retry_due_transient_checks(db, ps, QUOTA_EVERY_MS * 2L + 2L, Map::new())
+  debug_assert(mr_checks_asked(pool) == ["d", "e"], "remaining checks")
+  rl_rm_tree(dir)
+}
+
+test "models_refresh: a round reads the kept statuses as often for a hundred accounts as for one, and asks the same" (w : World) {
+  station_sys::set_world(w)
+  let reads : Array[Int] = []
+  for count in [1, 100] {
+    let dir = rl_temp_dir("models-refresh-reads-" + count.to_string())
+    let (door, pool) = br_make_door(dir)
+    let db = sched_db()
+    let start = 1800000000000L
+    let ps : Array[base_codec::Json] = []
+    for i in 0..<count {
+      let id = "p" + i.to_string()
+      // (due ones, one signed out, and failed checks to be tried again)
+      ps.push(if i % 3 == 1 { mr_agy_profile(id) } else { mr_profile(id, false) })
+      let check = if i == 1 { base_codec::json_obj([("state", base_codec::json_str("login")), ("detail", base_codec::json_str("out"))]) }
+      else if i % 10 == 9 { base_codec::json_obj([("state", base_codec::json_str("failed")), ("reason", base_codec::json_str("transient")), ("detail", base_codec::json_str("outage"))]) }
+      else { mr_ok(["m"]) }
+      keep_checked_at(db, id, check, "", false, start - i.to_int64() * 1000L)
+    }
+    let now = start + MODELS_EVERY_MS
+    let _ = door.refresh_due_models(db, ps, now)
+    let mut ran = 0
+    db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit { if sql.contains("profile_status") { ran += 1 } }))
+    if !door.refresh_due_models(db, ps, now + QUOTA_EVERY_MS) { panic("none asked of " + count.to_string()) }
+    db.set_query_observer(None)
+    let asked = mr_checks_asked(pool)
+    if count == 100 {
+      // (the oldest of the hour's share first, then the failed ones tried again, the oldest four)
+      if asked.contains("p1") || asked[0] != "p99" || asked[1] != "p98" { panic("asked: " + asked.join(",")) }
+    }
+    reads.push(ran)
+    rl_rm_tree(dir)
+  }
+  if reads[0] < 1 || reads[0] > 2 || reads[1] != reads[0] { panic("reads for one and for a hundred: " + reads[0].to_string() + ", " + reads[1].to_string()) }
+}

@@ -4,9 +4,10 @@ import "host_upkeep"
 import "sql_db"
 
 // What a Telegram connect's chats are shown beyond what the agents post (station/src/telegram/surface.ts `working`,
-// `cardEnded`; card-ends.ts `showEnded`): "typing" once as an agent starts working, and the buttons of a question that
-// stopped waiting other than by its buttons taken away, with why said under its words. Both are best effort, and run on
-// `connect_pool` (never the sessions actor, which never calls the Bot API).
+// `cardEnded`; card-ends.ts `showEnded`): "typing" as an agent works, a 👀 on the message it works on until it stops
+// (`host_connects` telegram_react.pion), and the buttons of a question that stopped waiting other than by its buttons taken
+// away, with why said under its words. All are best effort, and run on `connect_pool` (never the sessions actor, which never
+// calls the Bot API); the 👀's wanted state is set on the actor before its job is queued.
 
 struct TelegramShowJob {
   data : String
@@ -15,6 +16,8 @@ struct TelegramShowJob {
   thread_ts : String
   // The status words of a "typing" ("" for a card's end).
   status : String
+  // A 👀 run was begun for this thread (`telegram_react_want` said so): the job runs it, or releases it when refused.
+  react : Bool
   // A card that stopped waiting: its message's id, words and card, why it ended (card-ends.ts `CardEnd.why`), and who
   // wrote the message that ended it.
   ts : String
@@ -24,10 +27,18 @@ struct TelegramShowJob {
   by : String
 }
 
-fn TelegramShowJob::run(self : TelegramShowJob, w : World) -> Unit {
-  let cfg = match telegram_config_of(self.data, self.connect_id) { Some(c) => c; None => return }
+fn TelegramShowJob::run(self : TelegramShowJob, w : World, stop0 : host_runtime::CancelToken) -> Unit {
+  let stop = telegram_call_stop(self.data, self.connect_id, stop0)
+  let cfg = match telegram_config_of(self.data, self.connect_id) {
+    Some(c) => c
+    None => {
+      self.refuse()
+      return
+    }
+  }
   if self.ended == "" {
-    host_connects::telegram_working(cfg.telegram_bot_token, self.channel, self.thread_ts, self.status)
+    host_connects::telegram_working(w, stop, cfg.telegram_bot_token, self.channel, self.thread_ts, self.status)
+    if self.react { host_connects::telegram_react_run(w, stop, cfg.telegram_bot_token, self.connect_id, self.channel, self.thread_ts) }
     return
   }
   let card = match base_codec::json_parse(self.card) { Ok(c) => c; Err(_) => return }
@@ -36,13 +47,24 @@ fn TelegramShowJob::run(self : TelegramShowJob, w : World) -> Unit {
     match host_connects::telegram_known_person(self.data, self.connect_id, self.by) { Some(n) => n; None => "" }
   } else { "" }
   let ended = slack_ended_words(sfield(card, "type"), self.ended, name, words)
-  host_connects::telegram_card_ended(words, self.data, self.connect_id, cfg.telegram_bot_token, self.channel, self.thread_ts, self.ts, self.text, card, ended)
+  host_connects::telegram_card_ended(w, stop, words, self.data, self.connect_id, cfg.telegram_bot_token, self.channel, self.thread_ts, self.ts, self.text, card, ended)
 }
 
-/// "typing" in a Telegram thread (best effort, nothing repeated), off the sessions actor.
-fn telegram_working_submit(pool : WaitPool, waits : WaitPool, data : String, connect_id : String, channel : String, thread_ts : String, status : String) -> Unit {
-  let job = TelegramShowJob::{ data: data, connect_id: connect_id, channel: channel, thread_ts: thread_ts, status: status, ts: "", text: "", card: "", ended: "", by: "" }
-  let _ = submit_routed_forward(pool, waits, Job::TelegramShow(job))
+/// A job that will not run (the pool refused it, or its connect is gone): the thread's 👀 may be asked for again.
+fn TelegramShowJob::refuse(self : TelegramShowJob) -> Unit {
+  if self.react { host_connects::telegram_react_release(self.connect_id, self.channel, self.thread_ts) }
+}
+
+/// "typing" in a Telegram thread (best effort), and its 👀 on `mts` (the message it works on) until the work ends, off the
+/// sessions actor. The 👀's wanted state changes here, in the order the calls come; a clear that wants nothing queues nothing.
+fn telegram_working_submit(pool : WaitPool, waits : WaitPool, data : String, connect_id : String, channel : String, thread_ts : String, status : String, mts : Option[String]) -> Unit {
+  let react = host_connects::telegram_react_want(connect_id, channel, thread_ts, mts.unwrap_or(""), status)
+  if status.trim() == "" && !react { return }
+  let job = TelegramShowJob::{ data: data, connect_id: connect_id, channel: channel, thread_ts: thread_ts, status: status, react: react, ts: "", text: "", card: "", ended: "", by: "" }
+  match submit_routed_forward(pool, waits, Job::TelegramShow(job)) {
+    Handled => ()
+    _ => if react { host_connects::telegram_react_release(connect_id, channel, thread_ts) }
+  }
 }
 
 // The Telegram cards that stopped waiting since the sessions actor last looked (card-ends.ts `showEnded`), followed as
@@ -54,8 +76,10 @@ struct TelegramCardsShown {
   mut seen_total_changes : Int64
   mut seen_transport_seq : Int64
   mut seen_data_version : Int64
+  mut seen_cards_gen : Int
   mut last_dv_check_ms : Int64
   mut dv_deferred : Bool
+  mut retry_pending : Bool
   mut has_more : Bool
   open : Map[Int64, (Int64, Int64)]
 }
@@ -67,20 +91,26 @@ fn TelegramCardsShown::new() -> TelegramCardsShown {
     seen_total_changes: 0L,
     seen_transport_seq: -1L,
     seen_data_version: -1L,
+    seen_cards_gen: -1,
     last_dv_check_ms: -1L,
     dv_deferred: false,
+    retry_pending: false,
     has_more: false,
     open: Map::new(),
   }
 }
 
 fn TelegramCardsShown::delay(self : TelegramCardsShown, now_ms : Int64) -> Int64 {
-  if self.dv_deferred {
+  if self.has_more { return 0L }
+  if self.retry_pending {
     if self.last_dv_check_ms < 0L || now_ms < 0L { return 0L }
     let elapsed = now_ms - self.last_dv_check_ms
     return if elapsed < 0L || elapsed >= SLACK_DV_POLL_MS { 0L } else { SLACK_DV_POLL_MS - elapsed }
   }
-  if self.has_more { 0L } else { -1L }
+  if !self.dv_deferred { return -1L }
+  if self.last_dv_check_ms < 0L || now_ms < 0L { return 0L }
+  let elapsed = now_ms - self.last_dv_check_ms
+  if elapsed < 0L || elapsed >= CARDS_EXT_DV_POLL_MS { 0L } else { CARDS_EXT_DV_POLL_MS - elapsed }
 }
 
 fn TelegramCardsShown::look(
@@ -91,9 +121,13 @@ fn TelegramCardsShown::look(
   waits : WaitPool,
   transport_seq~ : Int64 = -1L,
   now_ms~ : Int64 = -1L,
+  tick~ : Option[CardShownTick] = None,
 ) -> Unit {
-  self.look_with_limit(db, data, pool, waits, transport_seq=transport_seq, now_ms=now_ms, limit=500)
+  self.look_with_limit(db, data, pool, waits, transport_seq=transport_seq, now_ms=now_ms, tick=tick, limit=500)
 }
+
+let TELEGRAM_PENDING_INIT_SQL : String = "SELECT e.rowid AS id, p.thread AS thread, p.n AS n FROM pending_cards p CROSS JOIN threads t ON t.id=p.thread CROSS JOIN entries e ON e.thread=p.thread AND e.n=p.n WHERE t.surface LIKE 'telegram:%'"
+let TELEGRAM_CARD_PAGE_SQL : String = "SELECT e.rowid AS id, e.thread AS thread, e.n AS n FROM entries e JOIN threads t ON t.id = e.thread WHERE e.rowid > ?1 AND e.rowid <= ?2 AND e.kind = 'message' AND e.author_kind = 'agent' AND e.card IS NOT NULL AND t.surface LIKE 'telegram:%' ORDER BY e.rowid"
 
 fn TelegramCardsShown::look_with_limit(
   self : TelegramCardsShown,
@@ -103,32 +137,37 @@ fn TelegramCardsShown::look_with_limit(
   waits : WaitPool,
   transport_seq~ : Int64 = -1L,
   now_ms~ : Int64 = -1L,
+  tick~ : Option[CardShownTick] = None,
   limit~ : Int = 500,
 ) -> Unit {
   if !self.looked {
+    let committing0 = sql_db::pending_cards_committing()
+    let gen0 = sql_db::pending_cards_write_gen()
     let tc = db.total_changes()
-    let dv = match slack_data_version(db) {
+    let dv = match tick_data_version(db, tick) {
       Ok(v) => v
       Err(_) => {
         self.last_dv_check_ms = now_ms
         self.dv_deferred = true
+        self.retry_pending = true
         return
       }
     }
-    let tip = match db.first("SELECT COALESCE(MAX(rowid), 0) AS m FROM entries", []) {
-      Ok(Some(r)) => slack_int(r, "m")
-      Ok(None) => 0L
+    let tip = match tick_entries_tip(db, tick) {
+      Ok(v) => v
       Err(_) => {
         self.last_dv_check_ms = now_ms
         self.dv_deferred = true
+        self.retry_pending = true
         return
       }
     }
-    let rows = match db.all("SELECT e.rowid AS id, p.thread AS thread, p.n AS n FROM pending_cards p JOIN threads t ON t.id=p.thread JOIN entries e ON e.thread=p.thread AND e.n=p.n WHERE t.surface LIKE 'telegram:%'", []) {
+    let rows = match db.all(TELEGRAM_PENDING_INIT_SQL, []) {
       Ok(rows) => rows
       Err(_) => {
         self.last_dv_check_ms = now_ms
         self.dv_deferred = true
+        self.retry_pending = true
         return
       }
     }
@@ -138,24 +177,34 @@ fn TelegramCardsShown::look_with_limit(
     self.seen_total_changes = tc
     self.seen_transport_seq = transport_seq
     self.seen_data_version = dv
+    self.seen_cards_gen = if !committing0 && !sql_db::pending_cards_committing() && sql_db::pending_cards_write_gen() == gen0 { gen0 } else { -1 }
     self.last_dv_check_ms = now_ms
     self.dv_deferred = false
+    self.retry_pending = false
     self.has_more = false
     return
   }
   let tc = db.total_changes()
+  let committing = sql_db::pending_cards_committing()
+  let cur_gen = sql_db::pending_cards_write_gen()
+  let transport_changed = transport_seq >= 0L && transport_seq != self.seen_transport_seq
+  let need_scan_local = self.has_more || self.retry_pending || committing || self.seen_cards_gen < 0 || cur_gen != self.seen_cards_gen || transport_changed || transport_seq < 0L
   let mut dv_snapshot : Option[Int64] = None
-  if !self.has_more && transport_seq >= 0L && tc == self.seen_total_changes && transport_seq == self.seen_transport_seq {
-    let within_throttle = now_ms >= 0L && self.last_dv_check_ms >= 0L && now_ms >= self.last_dv_check_ms && now_ms - self.last_dv_check_ms < SLACK_DV_POLL_MS
-    if within_throttle {
-      self.dv_deferred = true
+  if !need_scan_local {
+    let within_ext = now_ms >= 0L && self.last_dv_check_ms >= 0L && now_ms >= self.last_dv_check_ms && now_ms - self.last_dv_check_ms < CARDS_EXT_DV_POLL_MS
+    if within_ext && !tick_has_version(tick) {
+      self.dv_deferred = self.open.length() > 0
+      self.seen_total_changes = tc
       return
     }
-    match slack_data_version(db) {
+    match tick_data_version(db, tick) {
       Ok(dv) => {
         self.last_dv_check_ms = now_ms
+        self.dv_deferred = false
+        self.retry_pending = false
         if dv == self.seen_data_version {
-          self.dv_deferred = false
+          self.seen_total_changes = tc
+          self.seen_transport_seq = transport_seq
           return
         }
         dv_snapshot = Some(dv)
@@ -163,47 +212,88 @@ fn TelegramCardsShown::look_with_limit(
       Err(_) => {
         self.last_dv_check_ms = now_ms
         self.dv_deferred = true
+        self.retry_pending = true
         return
       }
     }
   }
-  let dv_before = match dv_snapshot {
-    Some(v) => v
-    None => match slack_data_version(db) {
-      Ok(v) => v
-      Err(_) => {
-        self.last_dv_check_ms = now_ms
-        self.dv_deferred = true
-        return
+  let ext_due = now_ms < 0L || self.last_dv_check_ms < 0L || now_ms < self.last_dv_check_ms || now_ms - self.last_dv_check_ms >= CARDS_EXT_DV_POLL_MS
+  let need_dv = dv_snapshot is Some(_) || transport_changed || self.retry_pending || ext_due || tick_has_version(tick)
+  let dv_before : Option[Int64] = if need_dv {
+    match dv_snapshot {
+      Some(v) => Some(v)
+      None => match tick_data_version(db, tick) {
+        Ok(v) => Some(v)
+        Err(_) => {
+          self.seen_cards_gen = -1
+          self.last_dv_check_ms = now_ms
+          self.dv_deferred = true
+          self.retry_pending = true
+          return
+        }
       }
     }
+  } else {
+    None
   }
-  let page_limit = if limit > 0 { limit } else { 500 }
-  // A page of the entries written since, whatever their platform: the cursor moves to the last one read, so what is not
-  // a Telegram card is never read again.
-  let rows = match db.all(
-    "SELECT e.rowid AS id, e.thread AS thread, e.n AS n, e.kind AS kind, e.author_kind AS author_kind, e.card IS NOT NULL AS c, t.surface AS surface FROM entries e JOIN threads t ON t.id=e.thread WHERE e.rowid>?1 ORDER BY e.rowid LIMIT ?2",
-    [sql_db::int64_to_json(self.after), sql_db::int64_to_json(page_limit.to_int64())],
-  ) {
-    Ok(rows) => rows
+  let tip = match tick_entries_tip(db, tick) {
+    Ok(v) => v
     Err(_) => {
+      self.seen_cards_gen = -1
       self.last_dv_check_ms = now_ms
       self.dv_deferred = true
+      self.retry_pending = true
       return
     }
   }
-  for r in rows {
-    if text_column(r, "kind") == "message" && text_column(r, "author_kind") == "agent" && slack_int(r, "c") == 1L && text_column(r, "surface").starts_with("telegram:") {
-      self.open.set(slack_int(r, "id"), (slack_int(r, "thread"), slack_int(r, "n")))
+  // Bound the number of entries before filtering. For a long range, seek past any gap at its start.
+  let width = if limit > 0 { limit.to_int64() } else { 500L }
+  let mut hi = tip
+  if tip - self.after > width {
+    match db.first("SELECT rowid AS m FROM entries WHERE rowid > ?1 ORDER BY rowid LIMIT 1", [sql_db::int64_to_json(self.after)]) {
+      Ok(Some(r)) => {
+        let first = slack_int(r, "m")
+        // Check the distance before adding so a row near the largest rowid cannot overflow.
+        if tip - first >= width { hi = first - 1L + width }
+      }
+      Ok(None) => self.after = tip
+      Err(_) => {
+        self.seen_cards_gen = -1
+        self.last_dv_check_ms = now_ms
+        self.dv_deferred = true
+        self.retry_pending = true
+        return
+      }
     }
   }
-  if rows.length() > 0 { self.after = slack_int(rows[rows.length() - 1], "id") }
-  self.has_more = rows.length() >= page_limit
+  // A card can stop waiting without a new entry. Skip only the page, then check the open cards below.
+  if hi > self.after {
+    let rows = match db.all(TELEGRAM_CARD_PAGE_SQL, [sql_db::int64_to_json(self.after), sql_db::int64_to_json(hi)]) {
+      Ok(rows) => rows
+      Err(_) => {
+        self.seen_cards_gen = -1
+        self.last_dv_check_ms = now_ms
+        self.dv_deferred = true
+        self.retry_pending = true
+        return
+      }
+    }
+    for r in rows { self.open.set(slack_int(r, "id"), (slack_int(r, "thread"), slack_int(r, "n"))) }
+    self.after = hi
+  }
+  self.has_more = hi < tip
   let mut pending_ok = true
   if self.open.length() > 0 {
-    // (which of the open cards still wait, in one read)
+    // (which of the open cards still wait, in one read of their threads, each thread named once)
     let threads : Array[base_codec::Json] = []
-    for id in self.open.keys() { threads.push(sql_db::int64_to_json(self.open[id].0)) }
+    let seen_threads : Map[Int64, Bool] = Map::new()
+    for id in self.open.keys() {
+      let thread = self.open[id].0
+      if !seen_threads.contains(thread) {
+        seen_threads.set(thread, true)
+        threads.push(sql_db::int64_to_json(thread))
+      }
+    }
     let waiting : Map[String, Bool] = Map::new()
     pending_ok = match db.all("SELECT thread, n FROM pending_cards WHERE thread IN (SELECT value FROM json_each(?1))", [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(threads)))]) {
       Ok(prows) => { for r in prows { waiting.set(slack_int(r, "thread").to_string() + ":" + slack_int(r, "n").to_string(), true) }; true }
@@ -227,13 +317,24 @@ fn TelegramCardsShown::look_with_limit(
   if pending_ok {
     self.seen_total_changes = tc
     self.seen_transport_seq = transport_seq
-    self.seen_data_version = dv_before
-    self.last_dv_check_ms = now_ms
-    self.dv_deferred = false
+    self.seen_cards_gen = if !committing && !sql_db::pending_cards_committing() && sql_db::pending_cards_write_gen() == cur_gen { cur_gen } else { -1 }
+    self.retry_pending = false
+    match dv_before {
+      Some(v) => {
+        self.seen_data_version = v
+        self.last_dv_check_ms = now_ms
+        self.dv_deferred = false
+      }
+      None => {
+        self.dv_deferred = self.open.length() > 0
+      }
+    }
   } else {
+    self.seen_cards_gen = -1
     self.seen_transport_seq = -1L
     self.last_dv_check_ms = now_ms
     self.dv_deferred = true
+    self.retry_pending = true
   }
 }
 
@@ -257,5 +358,5 @@ fn build_telegram_card_ended_job(db : sql_db::Db, data : String, thread : Int64,
       _ => ()
     }
   }
-  Some(TelegramShowJob::{ data: data, connect_id: text_column(row, "connect"), channel: text_column(row, "channel"), thread_ts: text_column(row, "thread_ts"), status: "", ts: ts, text: text_column(row, "text"), card: card_text, ended: why, by: by })
+  Some(TelegramShowJob::{ data: data, connect_id: text_column(row, "connect"), channel: text_column(row, "channel"), thread_ts: text_column(row, "thread_ts"), status: "", react: false, ts: ts, text: text_column(row, "text"), card: card_text, ended: why, by: by })
 }

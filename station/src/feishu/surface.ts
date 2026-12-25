@@ -11,12 +11,12 @@ import type { NameBook } from "../connects/names.ts";
 import { ConnectedSurface, MEMBERS_MS } from "../connects/surface.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
-import type { Attachment } from "../store/store.ts";
-import { type ChatEvent, type ChatMessage, type Handler, type InboundFile, type Member, type Person, type Place, type ThreadRef, isNotice, matchesProposalNotice } from "../sessions/chat.ts";
+import type { Attachment, ThreadLinks } from "../store/rows.ts";
+import { type ChatEvent, type ChatMessage, type Handler, type InboundFile, type Member, type Person, type Place, type ThreadRef, isCapActionStale, isNotice, matchesProposalNotice } from "../sessions/chat.ts";
 import { type CardEnd, endedWords } from "../connects/card-ends.ts";
-import { type Answer, answeredCard, endedCard, inline, questionCard, textPosts } from "./cards.ts";
+import { type Answer, type CapActionValue, type UploadedFeishuFile, answeredCard, capActedCard, capChoiceCard, endedCard, inline, questionCard, resolveFeishuImages, textPosts } from "./cards.ts";
 import { CONTROL, DATA, type Frame, Parts, decode, encode, header } from "./frame.ts";
-import { type FeishuMessage, cardAnswerOf, isBotSender, listedAsEvent, messageOf, resourceOf } from "./parse.ts";
+import { type FeishuMessage, cardAnswerOf, feishuMessagePosition, isBotSender, listedAsEvent, messageOf, resourceOf } from "./parse.ts";
 import { FeishuStatus } from "./status.ts";
 import type { FeishuThreads } from "./threads.ts";
 import { type Domain, FeishuClient } from "./web.ts";
@@ -360,6 +360,7 @@ export class FeishuSurface extends ConnectedSurface {
     const kept = this.threads.taking(this.connect, m.chat, m.id, m.at);
     let threadTs: string;
     const topics = m.topic !== null && !m.p2p && (await this.chatInfo(m.chat)).topics;
+    const isTopicSession = topics || (m.p2p ? this.directThreads : this.threadMode);
     if (topics) {
       threadTs = m.topic!;
       this.threads.heardTopic(this.connect, m.topic!, m.root ?? m.id);
@@ -387,6 +388,8 @@ export class FeishuSurface extends ConnectedSurface {
         ...(m.files.length > 0 ? { files: m.files } : {}),
         ...(m.parent !== null ? { quoted: m.parent } : {}),
         ...(m.fromBot ? { fromBot: true } : {}),
+        ...(isTopicSession && m.topic !== null ? { openThreadId: m.topic } : {}),
+        ...(isTopicSession && m.messagePosition !== null ? { messagePosition: m.messagePosition } : {}),
       },
     };
     await handler(event);
@@ -396,8 +399,10 @@ export class FeishuSurface extends ConnectedSurface {
   /// A card's button pressed or its field sent: said in its thread as the person's message, and the card shows the answer.
   private async answered(event: Json, eventId: string, handler: Handler): Promise<Json> {
     const a = cardAnswerOf(event, eventId);
-    const value = (a?.value ?? null) as Answer | null;
-    if (a === null || value?.sf !== "answer") return null;
+    const value = (a?.value ?? null) as Answer | CapActionValue | null;
+    if (a === null) return null;
+    if (value?.sf === "cap_action") return this.capActed(a, value, handler);
+    if (value?.sf !== "answer") return null;
     const asked = this.asked.get(a.message);
     // (a button pressed before its card was changed to name its thread, a conversation's first message: the thread kept)
     const thread = typeof value.t === "string" && value.t !== "" ? value.t : (asked?.thread ?? "");
@@ -405,6 +410,7 @@ export class FeishuSurface extends ConnectedSurface {
     const lang = stationLang();
     const said = typeof value.l === "string" ? value.l : text(a.form?.answer).trim();
     if (said === "") return { toast: { type: "warning", content: tr(lang, "station.feishu.answerEmpty") } };
+    if (this.threads.superseded(this.connect, a.chat, thread)) return { toast: { type: "info", content: tr(lang, "station.card.endedClosed") } };
     if (asked?.answered) return { toast: { type: "info", content: tr(lang, "station.feishu.answeredBefore") } };
     this.wasCalled(`card-${a.event}`);
     await handler({ type: "message", message: { channel: a.chat, threadTs: thread, ts: `card-${a.event}`, user: a.user, text: said, addressed: true } });
@@ -418,35 +424,91 @@ export class FeishuSurface extends ConnectedSurface {
     return answer;
   }
 
+  /// A cap-queue card's action button pressed: routes `capAction` to the owning station without recording a chat message.
+  private async capActed(a: NonNullable<ReturnType<typeof cardAnswerOf>>, value: CapActionValue, handler: Handler): Promise<Json> {
+    const action = value.a === "retry" || value.a === "reassign" ? value.a : null;
+    const asked = this.asked.get(a.message);
+    const thread = typeof value.t === "string" && value.t !== "" ? value.t : (asked?.thread ?? "");
+    const session = typeof value.k === "string" ? value.k : "";
+    const turn = typeof value.tid === "string" ? value.tid : "";
+    if (action === null || thread === "" || session === "") return null;
+    const lang = stationLang();
+    const staleReply = () => {
+      const stale = tr(lang, "station.cap.stale");
+      return {
+        toast: { type: "info", content: stale },
+        card: { type: "raw", data: endedCard(asked?.text ?? "", stale, "grey") },
+      };
+    };
+    if (this.threads.superseded(this.connect, a.chat, thread)) return { toast: { type: "info", content: tr(lang, "station.card.endedClosed") } };
+    if (asked?.answered) return staleReply();
+    try {
+      await handler({ type: "capAction", channel: a.chat, threadTs: thread, ts: a.message || `card-${a.event}`, user: a.user, action, session, turn });
+    } catch (error) {
+      if (isCapActionStale(error)) {
+        if (asked) asked.answered = true;
+        else if (a.message !== "") this.ask(a.message, "", null, thread, true);
+        return staleReply();
+      }
+      return { toast: { type: "error", content: tr(lang, "station.slack.answerUnconfirmed") } };
+    }
+    if (asked) asked.answered = true;
+    else if (a.message !== "") this.ask(a.message, "", null, thread, true);
+    const who = this.names.get(a.user)?.name || this.knownPerson(a.user)?.name || "";
+    const actionLabel = tr(lang, action === "reassign" ? "station.cap.switchAccount" : "station.cap.retry");
+    return {
+      toast: { type: "success", content: actionLabel },
+      card: { type: "raw", data: capActedCard(asked?.text ?? "", who, actionLabel, lang) },
+    };
+  }
+
+  private checkBinding(thread: ThreadRef) {
+    if (this.threads.superseded(this.connect, thread.channel, thread.threadTs)) throw new Error("Feishu chat is no longer bound to this conversation");
+  }
+
   /// Posts a message where the thread is: under the message the agent answers (`replyTo`) in its thread, a topic's or a
-  /// thread's reply in it, else in the chat. Its message id.
-  private async send(thread: ThreadRef, msgType: string, content: string): Promise<string> {
+  /// thread's reply in it, else in the chat. Its message id and optional Feishu topic links.
+  private async sendWithMeta(thread: ThreadRef, msgType: string, content: string): Promise<{ ts: string; links?: ThreadLinks }> {
+    this.checkBinding(thread);
     const root = thread.replyTo ?? this.threads.topicRoot(this.connect, thread.threadTs);
     const answer =
       root !== null
         ? await this.client.api("POST", `/open-apis/im/v1/messages/${encodeURIComponent(root)}/reply`, { msg_type: msgType, content, reply_in_thread: true })
         : await this.client.api("POST", "/open-apis/im/v1/messages", { receive_id: thread.channel, msg_type: msgType, content }, { receive_id_type: "chat_id" });
-    const id = answer?.data?.message_id;
+    const d = answer?.data;
+    const id = d?.message_id;
     if (typeof id !== "string" || id === "") throw new Error("feishu gave no message_id");
-    return id;
+    const isTopicSession = this.threads.topicRoot(this.connect, thread.threadTs) !== null || thread.threadTs.startsWith("omt_");
+    if (!isTopicSession) return { ts: id };
+    const openThreadId = text(d?.thread_id).trim();
+    const messagePosition = feishuMessagePosition(d?.message_position);
+    const links: ThreadLinks = {
+      ...(openThreadId !== "" ? { openThreadId } : {}),
+      ...(messagePosition !== null ? { messagePosition } : {}),
+    };
+    return { ts: id, ...(links.openThreadId !== undefined || links.messagePosition !== undefined ? { links } : {}) };
   }
 
   /// Each file uploaded, as the message that sends it: an image as one (larger ones as files), any other file as the
   /// message type its file type takes. All of them before anything is sent (FB-41).
-  private async upload(files: Attachment[]): Promise<[string, string][]> {
-    const uploaded: [string, string][] = [];
+  private async upload(files: Attachment[]): Promise<UploadedFeishuFile[]> {
+    const uploaded: UploadedFeishuFile[] = [];
     for (const file of files) {
       const bytes = await readFile(file.path);
       if (IMAGE.test(file.name) && bytes.length <= MAX_IMAGE) {
         const up = await this.client.api("POST", "/open-apis/im/v1/images", { image_type: "message" }, undefined, [{ field: "image", bytes, name: file.name, mime: "application/octet-stream" }]);
-        uploaded.push(["image", JSON.stringify({ image_key: up?.data?.image_key })]);
+        uploaded.push({ path: file.path, name: file.name, msgType: "image", keyField: "image_key", key: text(up?.data?.image_key) });
       } else {
         const kind = fileType(file.name);
         const up = await this.client.api("POST", "/open-apis/im/v1/files", { file_type: kind, file_name: file.name }, undefined, [{ field: "file", bytes, name: file.name, mime: "application/octet-stream" }]);
-        uploaded.push([fileMsgType(kind), JSON.stringify({ file_key: up?.data?.file_key })]);
+        uploaded.push({ path: file.path, name: file.name, msgType: fileMsgType(kind), keyField: "file_key", key: text(up?.data?.file_key) });
       }
     }
     return uploaded;
+  }
+
+  private attachmentPayload(item: UploadedFeishuFile): [string, string] {
+    return [item.msgType, JSON.stringify({ [item.keyField]: item.key })];
   }
 
   /// A question posted as message `id`, kept until it is answered.
@@ -456,27 +518,45 @@ export class FeishuSurface extends ConnectedSurface {
     if (this.asked.size > 500) this.asked.delete(this.asked.keys().next().value!);
   }
 
-  /// The agent's words as rich text (a question's as a card, its buttons or field with them), then each file as a message
-  /// of its own. Every file is uploaded before anything is sent, so a file that fails leaves no words posted alone. The
-  /// first message's id stands for the whole.
+  /// The agent's words as rich text (a question's as a card, its buttons or field with them), with uploaded images
+  /// embedded inline or merged into the message, then any remaining non-image files (or standalone images when text
+  /// is empty without a card) as messages of their own. Every file is uploaded before anything is sent, so a file that
+  /// fails leaves no words posted alone. The first message's id stands for the whole.
   async post(thread: ThreadRef, message: string, files: Attachment[], card?: Json | null): Promise<string> {
+    return (await this.postWithMeta(thread, message, files, card)).ts;
+  }
+
+  async postWithMeta(thread: ThreadRef, message: string, files: Attachment[], card?: Json | null): Promise<{ ts: string; links?: ThreadLinks }> {
+    this.checkBinding(thread);
     const lang = stationLang();
-    const question = card && (card.type === "options" || card.type === "text") ? card : null;
-    const sends: [string, string][] = question ? [["interactive", inline(questionCard(message, question, thread.threadTs, lang))]] : textPosts(message).map((p) => ["post", p]);
-    if (sends.length === 0 && files.length === 0) throw new Error("nothing to post");
+    const question = card && (card.type === "options" || card.type === "text" || card.type === "capChoice") ? card : null;
+    if (question === null && message.trim() === "" && files.length === 0) throw new Error("nothing to post");
     const uploaded = await this.upload(files);
+    const { text: resolvedMessage, remaining } = resolveFeishuImages(message, uploaded, question !== null);
+    const cardJson = question ? (question.type === "capChoice" ? capChoiceCard(resolvedMessage, question, thread.threadTs, lang) : questionCard(resolvedMessage, question, thread.threadTs, lang)) : null;
+    const sends: [string, string][] = cardJson ? [["interactive", inline(cardJson)]] : textPosts(resolvedMessage).map((p) => ["post", p]);
+    if (sends.length === 0 && remaining.length === 0) throw new Error("nothing to post");
     let first: string | null = null;
+    const links: ThreadLinks = {};
+    const recordLinks = (meta: ThreadLinks | undefined) => {
+      if (links.openThreadId === undefined && meta?.openThreadId) links.openThreadId = meta.openThreadId;
+      if (links.messagePosition === undefined && meta?.messagePosition) links.messagePosition = meta.messagePosition;
+    };
     for (const [msgType, content] of sends) {
-      const id = await this.send(thread, msgType, content);
-      first ??= id;
-      if (question) this.ask(id, message, question, thread.threadTs);
+      const sent = await this.sendWithMeta(thread, msgType, content);
+      first ??= sent.ts;
+      recordLinks(sent.links);
+      if (question) this.ask(sent.ts, resolvedMessage, question, thread.threadTs);
     }
-    for (const [msgType, content] of uploaded) {
-      const id = await this.send(thread, msgType, content);
-      first ??= id;
+    for (const item of remaining) {
+      const [msgType, content] = this.attachmentPayload(item);
+      const sent = await this.sendWithMeta(thread, msgType, content);
+      first ??= sent.ts;
+      recordLinks(sent.links);
     }
     if (first === null) throw new Error("nothing to post");
-    return first;
+    const hasLinks = links.openThreadId !== undefined || links.messagePosition !== undefined;
+    return { ts: first, ...(hasLinks ? { links } : {}) };
   }
 
   /// The groups the bot is in (`GET /im/v1/chats`), each a topic group or not as Feishu says of it.
@@ -550,12 +630,12 @@ export class FeishuSurface extends ConnectedSurface {
   /// direct chat with `directThreads` on, a thread of its own (`joined: true`); in a flat direct chat (`directThreads`
   /// off), inserted without clobbering any active conversation (`joined: false`, handled as a cross-session note). Every
   /// file is uploaded before anything is sent, as `post`'s.
-  begin(chat: string, message: string, title?: string, files: Attachment[] = [], card?: Json | null): Promise<{ thread: ThreadRef; ts: string; joined?: boolean }> {
+  begin(chat: string, message: string, title?: string, files: Attachment[] = [], card?: Json | null): Promise<{ thread: ThreadRef; ts: string; joined?: boolean; links?: ThreadLinks }> {
     if (this.stopped) return Promise.reject(new Error("this Feishu connect has stopped: it may be moving to another station, try again"));
     return this.tracked(this.beginning(chat, message, title, files, card));
   }
 
-  private async beginning(chat: string, message: string, _title?: string, files: Attachment[] = [], card?: Json | null): Promise<{ thread: ThreadRef; ts: string; joined?: boolean }> {
+  private async beginning(chat: string, message: string, _title?: string, files: Attachment[] = [], card?: Json | null): Promise<{ thread: ThreadRef; ts: string; joined?: boolean; links?: ThreadLinks }> {
     const lang = stationLang();
     const question = card && (card.type === "options" || card.type === "text") ? card : null;
     const direct = !/^oc_[A-Za-z0-9]+$/.test(chat);
@@ -563,42 +643,72 @@ export class FeishuSurface extends ConnectedSurface {
       throw new Error("cannot attach an interactive card when messaging a Feishu user by open_id/email while directThreads is off (their reply goes to their own DM session); ask in plain text or turn on directThreads");
     }
     const openId = direct ? await this.resolveDirectOpenId(chat) : null;
-    // (a question's buttons name the thread they answer in, known once its message is: changed to it then)
-    const sends: [string, string][] = question ? [["interactive", inline(questionCard(message, question, "", lang))]] : textPosts(message).map((p) => ["post", p]);
-    if (sends.length === 0 && files.length === 0) throw new Error("nothing to post");
+    if (question === null && message.trim() === "" && files.length === 0) throw new Error("nothing to post");
     const uploaded = await this.upload(files);
-    const all = [...sends, ...uploaded];
+    const { text: resolvedMessage, remaining } = resolveFeishuImages(message, uploaded, question !== null);
+    // (a question's buttons name the thread they answer in, known once its message is: changed to it then)
+    const sends: [string, string][] = question ? [["interactive", inline(questionCard(resolvedMessage, question, "", lang))]] : textPosts(resolvedMessage).map((p) => ["post", p]);
+    const all = [...sends, ...remaining.map((item) => this.attachmentPayload(item))];
+    if (all.length === 0) throw new Error("nothing to post");
     if (direct) {
       const first = (await this.client.api("POST", "/open-apis/im/v1/messages", { receive_id: openId!, msg_type: all[0]![0], content: all[0]![1] }, { receive_id_type: "open_id" }))?.data ?? {};
       const id = text(first.message_id);
       if (id === "") throw new Error("feishu gave no message_id");
+      let openThreadId = text(first.thread_id).trim();
+      let messagePosition = feishuMessagePosition(first.message_position);
       let chatId = text(first.chat_id);
-      if (chatId === "") chatId = text((await this.client.api("GET", `/open-apis/im/v1/messages/${encodeURIComponent(id)}`))?.data?.items?.[0]?.chat_id);
+      if (chatId === "") {
+        const looked = (await this.client.api("GET", `/open-apis/im/v1/messages/${encodeURIComponent(id)}`))?.data?.items?.[0];
+        chatId = text(looked?.chat_id);
+        if (openThreadId === "") openThreadId = text(looked?.thread_id).trim();
+        if (messagePosition === null) messagePosition = feishuMessagePosition(looked?.message_position);
+      }
       if (chatId === "") throw new Error("feishu gave no chat_id");
       this.chats.set(chatId, { name: null, topics: false, p2p: true });
       if (this.directThreads) {
         this.threads.heardTopic(this.connect, id, id);
         const thread: ThreadRef = { channel: chatId, threadTs: id };
         if (question) {
-          this.ask(id, message, question, thread.threadTs);
-          if (question.type === "options") await this.client.api("PATCH", `/open-apis/im/v1/messages/${encodeURIComponent(id)}`, { content: inline(questionCard(message, question, thread.threadTs, lang)) });
+          this.ask(id, resolvedMessage, question, thread.threadTs);
+          if (question.type === "options") await this.client.api("PATCH", `/open-apis/im/v1/messages/${encodeURIComponent(id)}`, { content: inline(questionCard(resolvedMessage, question, thread.threadTs, lang)) });
         }
-        for (const [msgType, content] of all.slice(1)) await this.send(thread, msgType, content);
-        return { thread, ts: id, joined: true };
+        for (const [msgType, content] of all.slice(1)) {
+          const sent = await this.sendWithMeta(thread, msgType, content);
+          if (openThreadId === "" && sent.links?.openThreadId) {
+            openThreadId = sent.links.openThreadId;
+            messagePosition = sent.links.messagePosition ?? null;
+          } else if (messagePosition === null && sent.links?.messagePosition) {
+            messagePosition = sent.links.messagePosition;
+          }
+        }
+        const beginLinks: ThreadLinks = {
+          ...(openThreadId !== "" ? { openThreadId } : {}),
+          ...(messagePosition !== null ? { messagePosition } : {}),
+        };
+        const withLinks = beginLinks.openThreadId !== undefined || beginLinks.messagePosition !== undefined ? { links: beginLinks } : {};
+        return { thread, ts: id, joined: true, ...withLinks };
       }
       const current = this.threads.current(this.connect, chatId);
       if (current === null) this.threads.begin(this.connect, chatId, id);
       const thread: ThreadRef = { channel: chatId, threadTs: current ?? id };
-      for (const [msgType, content] of all.slice(1)) await this.send(thread, msgType, content);
+      for (const [msgType, content] of all.slice(1)) await this.sendWithMeta(thread, msgType, content);
       return { thread, ts: id, joined: false };
     }
     const { topics, p2p } = await this.chatInfo(chat);
     const first = (await this.client.api("POST", "/open-apis/im/v1/messages", { receive_id: chat, msg_type: all[0]![0], content: all[0]![1] }, { receive_id_type: "chat_id" }))?.data ?? {};
     const id = text(first.message_id);
     if (id === "") throw new Error("feishu gave no message_id");
-    let topic = topics ? text(first.thread_id) : "";
+    let openThreadId = text(first.thread_id).trim();
+    let messagePosition = feishuMessagePosition(first.message_position);
+    let topic = topics ? openThreadId : "";
     // A topic group's message is a topic, whose id Feishu may leave out of the answer: read the message back.
-    if (topics && topic === "") topic = text((await this.client.api("GET", `/open-apis/im/v1/messages/${encodeURIComponent(id)}`))?.data?.items?.[0]?.thread_id);
+    if (topics && topic === "") {
+      const looked = (await this.client.api("GET", `/open-apis/im/v1/messages/${encodeURIComponent(id)}`))?.data?.items?.[0];
+      topic = text(looked?.thread_id).trim();
+      if (openThreadId === "") openThreadId = topic;
+      if (messagePosition === null) messagePosition = feishuMessagePosition(looked?.message_position);
+    }
+    const isTopicSession = topic !== "" || (p2p ? this.directThreads : this.threadMode);
     let thread: ThreadRef;
     if (topic !== "") {
       this.threads.heardTopic(this.connect, topic, id);
@@ -609,12 +719,29 @@ export class FeishuSurface extends ConnectedSurface {
       thread = { channel: chat, threadTs: id };
     }
     if (question) {
-      this.ask(id, message, question, thread.threadTs);
+      this.ask(id, resolvedMessage, question, thread.threadTs);
       // (only an options card's buttons name the thread: a text card's field does not)
-      if (question.type === "options") await this.client.api("PATCH", `/open-apis/im/v1/messages/${encodeURIComponent(id)}`, { content: inline(questionCard(message, question, thread.threadTs, lang)) });
+      if (question.type === "options") await this.client.api("PATCH", `/open-apis/im/v1/messages/${encodeURIComponent(id)}`, { content: inline(questionCard(resolvedMessage, question, thread.threadTs, lang)) });
     }
-    for (const [msgType, content] of all.slice(1)) await this.send(thread, msgType, content);
-    return { thread, ts: id };
+    for (const [msgType, content] of all.slice(1)) {
+      const sent = await this.sendWithMeta(thread, msgType, content);
+      if (isTopicSession) {
+        if (openThreadId === "" && sent.links?.openThreadId) {
+          openThreadId = sent.links.openThreadId;
+          messagePosition = sent.links.messagePosition ?? null;
+        } else if (messagePosition === null && sent.links?.messagePosition) {
+          messagePosition = sent.links.messagePosition;
+        }
+      }
+    }
+    const beginLinks: ThreadLinks = isTopicSession
+      ? {
+          ...(openThreadId !== "" ? { openThreadId } : {}),
+          ...(messagePosition !== null ? { messagePosition } : {}),
+        }
+      : {};
+    const withLinks = beginLinks.openThreadId !== undefined || beginLinks.messagePosition !== undefined ? { links: beginLinks } : {};
+    return { thread, ts: id, ...withLinks };
   }
 
   /// A question that stopped waiting other than by its buttons (connects/card-ends.ts): its card changed to say why,
@@ -834,6 +961,6 @@ export class FeishuSurface extends ConnectedSurface {
   }
 
   protected statusLine(thread: ThreadRef) {
-    return new FeishuStatus({ api: (method, path, body) => this.client.api(method, path, body), send: (type, content) => this.send(thread, type, content), called: (ts) => this.called.has(ts), heard: (ts) => this.said.has(ts) }, this.run);
+    return new FeishuStatus({ superseded: () => this.threads.superseded(this.connect, thread.channel, thread.threadTs), api: (method, path, body) => this.client.api(method, path, body), send: async (type, content) => (await this.sendWithMeta(thread, type, content)).ts, called: (ts) => this.called.has(ts), heard: (ts) => this.said.has(ts) }, this.run);
   }
 }

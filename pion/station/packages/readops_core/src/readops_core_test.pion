@@ -177,6 +177,34 @@ test "readops_core: common helpers is_mine, said_before, ending_of, parsed_threa
   assert(is_mine("bob@example.com", ["U999"], p_slack))
   assert(!is_mine("bob@example.com", ["U888"], p_slack))
 
+  let p_feishu = base_codec::json_obj([
+    ("id", base_codec::json_str("slack:fs1:ou_test_alice")),
+    ("via", base_codec::json_str("feishu")),
+  ])
+  assert(is_mine("alice@example.com", ["ou_test_alice"], p_feishu))
+  assert(!is_mine("alice@example.com", ["ou_test_bob"], p_feishu))
+
+  let p_feishu_hub = base_codec::json_obj([
+    ("id", base_codec::json_str("slack:fs1@hub:ou_test_alice")),
+    ("via", base_codec::json_str("feishu")),
+  ])
+  assert(is_mine("alice@example.com", ["ou_test_alice"], p_feishu_hub))
+
+  let p_legacy_bare = base_codec::json_obj([
+    ("id", base_codec::json_str("ou_test_alice")),
+    ("email", base_codec::json_str("ou_test_alice")),
+    ("via", base_codec::json_str("cloud")),
+  ])
+  assert(is_mine("alice@example.com", ["ou_test_alice"], p_legacy_bare))
+  assert(!is_mine("alice@example.com", ["ou_test_bob"], p_legacy_bare))
+
+  let p_other_email = base_codec::json_obj([
+    ("id", base_codec::json_str("bob@example.com")),
+    ("email", base_codec::json_str("bob@example.com")),
+    ("via", base_codec::json_str("cloud")),
+  ])
+  assert(!is_mine("alice@example.com", ["bob@example.com"], p_other_email))
+
   match parsed_thread_links(base_codec::json_str("{\"web\":\"https://a\",\"extra\":1}")) {
     Some(l) => assert(base_codec::json_stringify(l) == "{\"web\":\"https://a\"}")
     None => panic("expected parsed links")
@@ -184,55 +212,6 @@ test "readops_core: common helpers is_mine, said_before, ending_of, parsed_threa
   assert(parsed_thread_links(base_codec::json_str("{}")) is None)
 }
 
-test "readops_core: background tally preserves distinct raw UTF-16 keys through lossless JSON roundtrip" {
-  let d_lone = js_json::jval_try_parse("{\"result\":{\"selected\":\"\\uD800\"},\"accepted\":true}")
-  let d_fffd = js_json::jval_try_parse("{\"result\":{\"selected\":\"\\uFFFD\"},\"accepted\":false}")
-  let d_lone2 = js_json::jval_try_parse("{\"result\":{\"selected\":\"\\uD800\"},\"accepted\":false}")
-  let wire = tally_background_selected_json_str_with(
-    3,
-    [
-      ("s1", base_codec::json_int(1), d_lone),
-      ("s2", base_codec::json_int(2), d_fffd),
-      ("s3", base_codec::json_int(3), d_lone2),
-    ],
-    base_codec::json_stringify,
-  )
-  let reparsed = match js_json::parse(wire) {
-    Ok(v) => v
-    Err(e) => panic("roundtrip parse failed: " + e)
-  }
-  match js_json::jval_num_of(js_json::jval_at(Some(reparsed), "failed")) {
-    Some(f) => assert(f == 0.0)
-    None => panic("expected failed 0")
-  }
-  match js_json::jval_at(Some(reparsed), "options") {
-    Some(js_json::JValue::Obj(entries)) => {
-      assert(entries.length() == 2)
-      let (k0, v0) = entries[0]
-      let (k1, v1) = entries[1]
-      // Key 0 is raw lone high surrogate 0xD800 (count=2, sessions s1 & s3)
-      assert(k0.length() == 1 && k0[0] == 0xD800)
-      match js_json::jval_num_of(js_json::jval_at(Some(v0), "count")) {
-        Some(c) => assert(c == 2.0)
-        None => panic("expected count 2")
-      }
-      let chats0 = js_json::jval_arr(js_json::jval_at(Some(v0), "chats"))
-      assert(chats0.length() == 2)
-      assert(host_shim::opt_str_eq(str_of(js_json::jval_at(Some(chats0[0]), "session")), Some("s1")))
-      assert(host_shim::opt_str_eq(str_of(js_json::jval_at(Some(chats0[1]), "session")), Some("s3")))
-      // Key 1 is literal U+FFFD (count=1, session s2)
-      assert(k1.length() == 1 && k1[0] == 0xFFFD)
-      match js_json::jval_num_of(js_json::jval_at(Some(v1), "count")) {
-        Some(c) => assert(c == 1.0)
-        None => panic("expected count 1")
-      }
-      let chats1 = js_json::jval_arr(js_json::jval_at(Some(v1), "chats"))
-      assert(chats1.length() == 1)
-      assert(host_shim::opt_str_eq(str_of(js_json::jval_at(Some(chats1[0]), "session")), Some("s2")))
-    }
-    _ => panic("expected JValue::Obj")
-  }
-}
 test "readops_core: places_from_jvals keeps remote lone-surrogate keys distinct from U+FFFD while preserving local config sanitization" {
   let remote_both = match js_json::parse(
     "{\"\\ufffd\":{\"described\":{\"kind\":\"feishu\"}},\"\\ud800\":{\"described\":{\"kind\":\"slack\",\"team\":\"T2\"}}}",
@@ -306,11 +285,10 @@ test "readops_core: join_path Windows drive check uses UTF-16 code unit position
   assert(join_path("\\", "C:\\base", "😀:/x") == "C:\\base\\😀:/x")
 }
 
-test "readops_core: row_to_json and row_to_json_cols have deterministic column order" {
+test "readops_core: row_to_json_cols keeps the column order asked for" {
   let row : Map[String, base_codec::Json] = Map::new()
   row.set("signature", base_codec::json_str("sig"))
   row.set("body", base_codec::json_str("b"))
-  assert(base_codec::json_stringify(row_to_json(row)) == "{\"body\":\"b\",\"signature\":\"sig\"}")
   assert(
     base_codec::json_stringify(row_to_json_cols(row, ["signature", "body"])) ==
     "{\"signature\":\"sig\",\"body\":\"b\"}",
@@ -327,30 +305,6 @@ test "readops_core: thread_json includes project, projectLocked, and tags" {
   let got = base_codec::json_stringify(thread_json(row))
   assert(
     got == "{\"id\":1,\"surface\":\"chat\",\"project\":\"monoid\",\"projectLocked\":true,\"tags\":[\"ui\",\"ops\"]}",
-  )
-}
-
-test "readops_core: tally_background_selected_json_str preserves numeric key order, lone surrogate keys, and >2^53 at repr" {
-  let d10 = js_json::jval_try_parse("{\"result\":{\"selected\":\"10\"},\"accepted\":true}")
-  let d2 = js_json::jval_try_parse("{\"result\":{\"selected\":\"2\"},\"accepted\":false}")
-  let d1 = js_json::jval_try_parse("{\"result\":{\"selected\":\"1\"},\"accepted\":true}")
-  let dlone = js_json::jval_try_parse("{\"result\":{\"selected\":\"\\ud800\"},\"accepted\":false}")
-  let dfffd = js_json::jval_try_parse("{\"result\":{\"selected\":\"\\ufffd\"},\"accepted\":true}")
-  let big_at = base_codec::Json::Num(9007199254740993.0, "9007199254740993")
-  let wire = tally_background_selected_json_str_with(
-    5,
-    [
-      ("s10", big_at, d10),
-      ("s2", base_codec::json_int(2), d2),
-      ("s1", base_codec::json_int(1), d1),
-      ("sl", base_codec::json_int(3), dlone),
-      ("sf", base_codec::json_int(4), dfffd),
-    ],
-    base_codec::json_stringify,
-  )
-  assert(
-    wire ==
-    "{\"checked\":5,\"failed\":0,\"options\":{\"10\":{\"count\":1,\"chats\":[{\"session\":\"s10\",\"at\":9007199254740993,\"recommended\":true}]},\"2\":{\"count\":1,\"chats\":[{\"session\":\"s2\",\"at\":2,\"recommended\":false}]},\"1\":{\"count\":1,\"chats\":[{\"session\":\"s1\",\"at\":1,\"recommended\":true}]},\"\\ud800\":{\"count\":1,\"chats\":[{\"session\":\"sl\",\"at\":3,\"recommended\":false}]},\"\u{FFFD}\":{\"count\":1,\"chats\":[{\"session\":\"sf\",\"at\":4,\"recommended\":true}]}}}",
   )
 }
 
@@ -529,41 +483,6 @@ test "readops_core: streaming digest_with matches canonical_with + cyrb53 across
   assert(key_text_with(base_codec::json_num(-0.0), test_fmt_num) == "0")
   assert(key_text_with(base_codec::json_num(9007199254740991.0), test_fmt_num) == "9007199254740991")
   assert(key_text_with(base_codec::json_num(1.5), test_fmt_num) == "1.5")
-}
-
-test "readops_core: to_message_row matches to_message" {
-  let m : Map[String, base_codec::Json] = Map::new()
-  m.set("thread", base_codec::json_int(7))
-  m.set("n", base_codec::json_int(42))
-  m.set("ts", base_codec::json_null())
-  m.set("author_kind", base_codec::json_str("agent"))
-  m.set("author", base_codec::json_str("chat:c-1"))
-  m.set("text", base_codec::json_str("hello"))
-  m.set("attachments", base_codec::json_null())
-  m.set("quotes", base_codec::json_null())
-  m.set("declared", base_codec::json_str("all_done"))
-  m.set("client", base_codec::json_str("cli-1"))
-  m.set("agent_identity", base_codec::json_str("{\"runtime\":\"claude\"}"))
-  m.set("created_at", base_codec::json_int(1000))
-  m.set("edited_at", base_codec::json_null())
-  m.set("letter", base_codec::json_null())
-  let row : Array[base_codec::Json] = [
-    base_codec::json_int(7),
-    base_codec::json_int(42),
-    base_codec::json_null(),
-    base_codec::json_str("agent"),
-    base_codec::json_str("chat:c-1"),
-    base_codec::json_str("hello"),
-    base_codec::json_null(),
-    base_codec::json_null(),
-    base_codec::json_str("all_done"),
-    base_codec::json_str("cli-1"),
-    base_codec::json_str("{\"runtime\":\"claude\"}"),
-    base_codec::json_int(1000),
-    base_codec::json_null(),
-    base_codec::json_null(),
-  ]
-  assert(base_codec::json_stringify(to_message_row(row)) == base_codec::json_stringify(to_message(m)))
 }
 
 test "readops_core: parse_gitdir_file, is_hex_oid, and loose_origin_up_to_date invariants" {

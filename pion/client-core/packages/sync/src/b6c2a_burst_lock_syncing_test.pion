@@ -317,6 +317,7 @@ test "b6c2a syncing [1], [2], [3]: reports syncing through tally and remaining c
   let rt = effect::Runtime::new()
   // These threads are recent but read. Exercise the priority query separately from unread paging.
   let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("b6c2a-syncing")
   let db = match store::open_account_db(sh.sh, "b6c2a-syncing") {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(_) => panic("sql open failed")
@@ -335,7 +336,7 @@ test "b6c2a syncing [1], [2], [3]: reports syncing through tally and remaining c
         k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route POST\"}".to_bytes() }))
         return
       }
-      if path == "/threads" {
+      if path == "/threads?archived=0&page=" {
         release_threads[0] = Some(fn() -> Unit {
           let t7 = b6c2a_cor_thread_summary_json(7, 5, 5, 0)
           let t8 = b6c2a_cor_thread_summary_json(8, 5, 5, 0)

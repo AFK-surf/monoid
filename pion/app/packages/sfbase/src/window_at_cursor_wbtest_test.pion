@@ -1,0 +1,39 @@
+import "codec"
+import "collections"
+
+///|
+/// A window asked to open on the display under the pointer says so (`atCursor`); every other one says nothing of it,
+/// so what it is started with stays as it was.
+test "window_text: atCursor only where asked" {
+  let r = ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let at = collections::opt_unwrap(window_text(.Chat(r), notice=true, at_cursor=true))
+  guard codec::parse_json(at) is Ok(codec::Json::Object(m)) else { panic(at) }
+  if !(m.get("atCursor") is Some(codec::Json::True)) { panic("no atCursor: " + at) }
+  for text in [window_text(.Chat(r)), window_text(.Chat(r), notice=true), window_text(.Chat(r), at_cursor=false)] {
+    let t = collections::opt_unwrap(text)
+    if t.contains("atCursor") { panic("atCursor where not asked: " + t) }
+  }
+  // (apart from it, the same window)
+  let plain = collections::opt_unwrap(window_text(.Chat(r), notice=true))
+  m.remove("atCursor") |> ignore
+  if codec::Json::Object(m).stringify() != plain { panic("more changed than atCursor: " + at + " | " + plain) }
+}
+
+///|
+/// A window asked from another of this run says which (`fromWindow`), the first's (0) too; none asked, or one not of
+/// this run (below 0), says nothing of it.
+test "window_text: fromWindow only where asked" {
+  let r = ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  for case in [(2, Some(2.0)), (0, Some(0.0)), (-1, Option::None)] {
+    let (wid, said) = case
+    let text = collections::opt_unwrap(window_text(.Chat(r), from_window=wid))
+    guard codec::parse_json(text) is Ok(codec::Json::Object(m)) else { panic(text) }
+    let got = match m.get("fromWindow") {
+      Some(codec::Json::Number(n, _)) => Some(n)
+      Some(_) => panic("fromWindow not a number: " + text)
+      None => Option::None
+    }
+    if got != said { panic("from \{wid}: " + text) }
+  }
+  if collections::opt_unwrap(window_text(.Chat(r))).contains("fromWindow") { panic("fromWindow where not asked") }
+}

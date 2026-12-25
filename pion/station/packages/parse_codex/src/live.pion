@@ -11,7 +11,7 @@ fn text_u16(v : Option[js_json::JValue]) -> Array[Int] {
   }
 }
 
-fn str_in(list : Array[String], item : String) -> Bool {
+fn str_in(list : ImmArray[String], item : String) -> Bool {
   for i in 0..<list.length() {
     if list[i] == item {
       return true
@@ -21,16 +21,17 @@ fn str_in(list : Array[String], item : String) -> Bool {
 }
 
 /// The items a turn works on (live.ts `TOOL_ITEMS`).
-let tool_items : Array[String] = [
+let tool_items : ImmArray[String] = [
   "commandExecution",
   "fileChange",
   "mcpToolCall",
   "dynamicToolCall",
   "webSearch",
+  "sleep",
 ]
 
 /// The methods of a step's deltas (what it writes as it goes).
-pub let delta_methods : Array[String] = [
+pub let delta_methods : ImmArray[String] = [
   "item/agentMessage/delta",
   "item/reasoning/textDelta",
   "item/reasoning/summaryTextDelta",
@@ -201,6 +202,16 @@ pub fn Live::feed_with(
         Some(("tool", Some(tl), Some(js_json::utf16_units(args_s))))
       }
       "webSearch" => Some(("tool", Some(js_json::utf16_units("web_search")), Some(text_u16(live_wire::field(item, "query")))))
+      "sleep" => {
+        let input : Option[Array[Int]] = match live_wire::field(item, "durationMs") {
+          Some(js_json::JValue::Num(d)) => {
+            Some(js_json::utf16_units(js_json::stringify_with_num(js_json::JValue::Num(d), fmt_num) + "ms"))
+          }
+          Some(js_json::JValue::Str(s)) if s.length() > 0 => Some(s)
+          _ => None
+        }
+        Some(("tool", Some(js_json::utf16_units("sleep")), input))
+      }
       _ => None
     }
     if id.length() > 0 {

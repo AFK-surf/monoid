@@ -6,6 +6,7 @@
 import "base_codec"
 import "effect"
 import "mesh"
+import "present"
 
 fn ds_must(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -45,6 +46,7 @@ test "d240 trace: the first opening is station.connect, each after one that fail
   let first = ds_roots(core)
   ds_must(first.length() == 1 && j_str(first[0], "name") == "station.connect", "the first opening: station.connect")
   ds_must(base_codec::json_get(span_attrs(first[0]), "stillfail.previous.end").is_none(), "the first says no stream before it")
+  ds_must(j_str(span_attrs(first[0]), "stillfail.reason") == "started", "and why it was opened")
   for i in 1..<3 {
     ds_next_stream(rt, st, i)
     (st.streams[i].k)(effect::Exit::Failed(effect::EffectError::Custom(CHURN_PRIVATE)))
@@ -53,6 +55,7 @@ test "d240 trace: the first opening is station.connect, each after one that fail
     ds_must(again.length() == 1, "one opening said")
     ds_must(j_str(again[0], "name") == "station.reconnect", "opening " + (i + 1).to_string() + " after one that failed: station.reconnect, not " + j_str(again[0], "name"))
     ds_must(j_str(span_attrs(again[0]), "stillfail.previous.end") == "open_failed", "says the one before failed to open")
+    ds_must(j_str(span_attrs(again[0]), "stillfail.reason") == "open_failed", "and that is why it was opened")
   }
   // (one that opens after them is a reconnect too)
   ds_next_stream(rt, st, 3)
@@ -61,6 +64,29 @@ test "d240 trace: the first opening is station.connect, each after one that fail
   let opened = ds_roots(core)
   ds_must(opened.length() == 1 && j_str(opened[0], "name") == "station.reconnect", "opened after failures: station.reconnect")
   core.stop()
+}
+
+test "d240 trace: one opened to take over says handover, one opened anew for what a quiet stream does not ask for says wants" {
+  for quiet in [false, true] {
+    let rt = effect::Runtime::new()
+    let (core, st, _) = churn_open(rt, "acct-d240-why-" + quiet.to_string())
+    core.client_reports.enabled = true
+    // (past `STREAM_QUIET_MS`, not yet `STREAM_IDLE_MS`: too quiet to be taken over from)
+    if quiet { rt.advance(31000) }
+    let _ = rt.run_ready()
+    let _ = ds_roots(core)
+    core.events.set_wants_open(rt, Some(["k1"]))
+    let _ = rt.run_ready()
+    ds_must(st.streams.length() == 2, "one more asked for: " + st.streams.length().to_string())
+    (st.streams[1].on_headers)([("content-type", "text/event-stream"), ("stillfail-resumed", "1")])
+    (st.streams[1].on_chunk)(": ok\n\n".to_bytes())
+    let _ = rt.run_ready()
+    let roots = ds_roots(core)
+    ds_must(roots.length() == 1, "one opening said: " + roots.length().to_string())
+    let want = if quiet { "wants" } else { "handover" }
+    ds_must(j_str(span_attrs(roots[0]), "stillfail.reason") == want, "opened for " + want + ": " + base_codec::json_stringify(roots[0]))
+    core.stop()
+  }
 }
 
 test "d240 trace: an opening failed with one of the codes a span may say says it, any other cause stream_open_failed" {
@@ -118,6 +144,101 @@ test "d240 trace: a station request's span says why it failed only in one of the
   core.stop()
 }
 
+/// The opening's span and its `GET /admin/api/events` beneath it, of what was said once.
+fn ds_open_and_get(core : ClientCore) -> (base_codec::Json, base_codec::Json) {
+  let roots : Array[base_codec::Json] = []
+  let gets : Array[base_codec::Json] = []
+  for span in core.take_client_spans() {
+    let name = j_str(span, "name")
+    if name == "station.connect" || name == "station.reconnect" { roots.push(span) }
+    if j_str(span_attrs(span), "url.path") == "/admin/api/events" { gets.push(span) }
+  }
+  ds_must(roots.length() == 1, "one opening said, not " + roots.length().to_string())
+  ds_must(gets.length() == 1, "one GET /admin/api/events said, not " + gets.length().to_string())
+  (roots[0], gets[0])
+}
+
+test "d240 trace: an events stream answered with a status says it on its GET, and why in one of the allowed codes alone" {
+  // (what failed it, the status its GET says (0: none), the GET's error.type ("": none), the opening's error.type)
+  let cases : Array[(effect::EffectError, Int, String, String)] = [
+    (effect::EffectError::Custom("events stream status 401"), 401, "unauthorized", "unauthorized"),
+    (effect::EffectError::Custom("events stream status 403: " + CHURN_PRIVATE), 403, "forbidden", "forbidden"),
+    (effect::EffectError::Custom("events stream status 429"), 429, "rate_limited", "rate_limited"),
+    (effect::EffectError::Custom("events stream status 503: " + CHURN_PRIVATE), 503, "server_error", "server_error"),
+    (effect::EffectError::BothFailed(effect::EffectError::Custom("events stream status 500"), effect::EffectError::Custom(CHURN_PRIVATE)), 500, "server_error", "server_error"),
+    // (a station or an app too old, and a station not knowing the path: by their status alone)
+    (effect::EffectError::Custom("events stream status 426: station_too_old"), 426, "", "station_too_old"),
+    (effect::EffectError::Custom("events stream status 426: " + CHURN_PRIVATE), 426, "", "stream_open_failed"),
+    (effect::EffectError::Custom("events stream status 404"), 404, "", "stream_open_failed"),
+    (effect::EffectError::Custom("events stream status 418: " + CHURN_PRIVATE), 418, "", "stream_open_failed"),
+    // (refused by its station or its lock, its transport gone: never answered)
+    (mesh::MeshError::new("credential_refused", CHURN_PRIVATE).to_effect_error(), 0, "credential_refused", "credential_refused"),
+    (effect::EffectError::Custom("lock_unconfirmed:" + CHURN_PRIVATE), 0, "lock_unconfirmed", "lock_unconfirmed"),
+    (lock_link_unconfirmed(CHURN_PRIVATE, CHURN_PRIVATE, true), 0, "lock_unconfirmed", "lock_unconfirmed"),
+    (lock_link_other(CHURN_PRIVATE, CHURN_PRIVATE), 0, "lock_other", "lock_other"),
+    (effect::EffectError::Custom("lock_station:" + CHURN_PRIVATE), 0, "lock_station", "lock_station"),
+    (effect::EffectError::Custom("not_connected"), 0, "mesh", "mesh"),
+    (effect::EffectError::Custom("mesh transport closed"), 0, "mesh", "mesh"),
+    (effect::EffectError::Custom("mesh_not_started"), 0, "mesh", "mesh"),
+    // (any other words: never said, nor a status they seem to say)
+    (effect::EffectError::Custom("station_sleeping: " + CHURN_PRIVATE), 0, "", "stream_open_failed"),
+    (effect::EffectError::Custom("events stream status 5030"), 0, "", "stream_open_failed"),
+    (effect::EffectError::Custom("events stream status " + CHURN_PRIVATE), 0, "", "stream_open_failed"),
+  ]
+  for i in 0..<cases.length() {
+    let (e, status, get_type, open_type) = cases[i]
+    let rt = effect::Runtime::new()
+    let st = ResumedStation::new()
+    let core = rs_core(rt, rs_open_db(rt, "acct-d240-status-" + i.to_string()), st)
+    core.client_reports.enabled = true
+    core.start()
+    let _ = rt.run_ready()
+    (st.streams[0].k)(effect::Exit::Failed(e))
+    let _ = rt.run_ready()
+    let (root, get) = ds_open_and_get(core)
+    let what = "case " + i.to_string() + ": " + base_codec::json_stringify(get)
+    let attrs = span_attrs(get)
+    let said = present::hw_num(attrs, "http.response.status_code")
+    ds_must(if status == 0 { said.is_none() } else { said == Some(status.to_double()) }, "status " + status.to_string() + ", " + what)
+    let typed = base_codec::json_get(attrs, "error.type")
+    ds_must(if get_type == "" { typed.is_none() } else { j_str(attrs, "error.type") == get_type }, "GET error.type " + get_type + ", " + what)
+    ds_must(present::hw_num(get, "status_code") == Some(2.0), "the GET failed, " + what)
+    ds_must(j_str(span_attrs(root), "error.type", fallback="-") == open_type, "opening error.type " + open_type + ": " + base_codec::json_stringify(root))
+    for span in [root, get] {
+      let text = base_codec::json_stringify(span)
+      ds_must(!text.contains(CHURN_PRIVATE) && !text.contains("events stream status"), "what the transport said is never told: " + text)
+    }
+    core.stop()
+  }
+}
+
+test "d240 trace: a station request failed by a lock, a refused credential or its transport gone says it in an allowed code" {
+  let rt = effect::Runtime::new()
+  let st = ResumedStation::new()
+  let core = rs_core(rt, rs_open_db(rt, "acct-d240-http-coded"), st)
+  let r = core.client_reports
+  r.enabled = true
+  let cases : Array[(effect::EffectError, String)] = [
+    (mesh::MeshError::new("credential_refused", CHURN_PRIVATE).to_effect_error(), "credential_refused"),
+    (effect::EffectError::Custom("lock_station:" + CHURN_PRIVATE), "lock_station"),
+    (effect::EffectError::Custom("not_connected"), "mesh"),
+    (effect::EffectError::BothFailed(effect::EffectError::Custom("hub_rst:4"), effect::EffectError::Custom(CHURN_PRIVATE)), "workspace_locked"),
+    (effect::EffectError::BothFailed(effect::EffectError::Custom(CHURN_PRIVATE), effect::EffectError::Custom("not_connected")), ""),
+  ]
+  for c in cases {
+    let (e, want) = c
+    let span = r.http_span("GET", "/admin/api/threads")
+    r.end_http_span(span, 0, -1, failed=true, error_type=client_error_type_of(e))
+    let spans = core.take_client_spans()
+    ds_must(spans.length() == 1, "one span")
+    let attrs = span_attrs(spans[0])
+    let said = base_codec::json_get(attrs, "error.type")
+    ds_must(if want == "" { said.is_none() } else { j_str(attrs, "error.type") == want }, "error.type " + want + ": " + base_codec::json_stringify(spans[0]))
+    ds_must(!base_codec::json_stringify(spans[0]).contains(CHURN_PRIVATE), "what the error said is never told")
+  }
+  core.stop()
+}
+
 /// A station whose `/events` streams may be watched by a Hub (`open_live_k`'s `on_live`).
 struct DsHubOpen {
   on_headers : (Array[(String, String)]) -> Unit
@@ -142,14 +263,14 @@ fn ds_rig(name : String) -> DsRig {
   let resets : Array[Int] = []
   let watches : Array[effect::Deferred[Unit]] = []
   let live = fn(_p : String, _h : Array[(String, String)], on_headers : (Array[(String, String)]) -> Unit, on_chunk : (Bytes) -> Unit,
-    on_live : () -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    on_live : () -> Unit, _on_fallback : () -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
     opens.push(DsHubOpen::{ on_headers, on_chunk, on_live, k })
   }
   let stream = StationEventStream::{
     open_live_k: Some(live),
     open_k: fn(p : String, h : Array[(String, String)], on_headers : (Array[(String, String)]) -> Unit, on_chunk : (Bytes) -> Unit,
       k : (effect::Exit[Unit]) -> Unit) -> Unit {
-      live(p, h, on_headers, on_chunk, fn() -> Unit {}, k)
+      live(p, h, on_headers, on_chunk, fn() -> Unit {}, fn() -> Unit {}, k)
     },
   }
   core.attach_station_transport(

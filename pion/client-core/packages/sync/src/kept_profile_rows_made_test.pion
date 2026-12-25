@@ -1,0 +1,24 @@
+// The accounts' rows of one station made again as the list makes them as it reads (`views::profile_station_parts`, its
+// rows kept where none is): what a run's first read of the list leaves kept.
+
+import "base_codec"
+import "sql"
+import "views"
+
+/// `address`'s accounts' rows under `key` let go of and made again as the list reads its workspace; how many are kept.
+fn kept_profile_rows_made(db : sql::Sql, address : String, key : String, lang : String, served : (String) -> Bool, decorate : (base_codec::Json) -> base_codec::Json) -> sql::SqlResult[Int] {
+  if key != "pion/1/" + lang + "/accounts-v8" { return sql::SqlResult::Ok(0) }
+  match db.run("DELETE FROM profile_row WHERE address = ?", params=[base_codec::json_str(address)]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
+  let ws = match address.index_of("/") { at if at > 0 => address.slice(0, at); _ => "" }
+  match views::profile_station_parts(db, ws, fn(s : String) -> Bool { served(s) }, lang=lang, decorate=Some(decorate), keep_rows=true) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) =>
+    match db.all("SELECT 1 FROM profile_row WHERE address = ? AND key = ?", params=[base_codec::json_str(address), base_codec::json_str(key)]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) => sql::SqlResult::Ok(rs.length())
+    }
+  }
+}

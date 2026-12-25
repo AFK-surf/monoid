@@ -1,9 +1,11 @@
+import "codec"
 import "collections"
 import "sf"
 import "sfbase"
 import "sfdesk"
 import "sffixture"
 import "sfpages"
+import "settings"
 import "signals"
 import "ui"
 
@@ -18,11 +20,19 @@ struct DetachedChat {
 }
 
 ///|
-fn detached_chat(mode : String, width~ : Double = 1440.0, height~ : Double = 900.0, wait_for~ : String = "", replies~ : Array[() -> Unit] = []) -> DetachedChat {
+fn detached_chat(mode : String, width~ : Double = 1440.0, height~ : Double = 900.0, wait_for~ : String = "", replies~ : Array[() -> Unit] = [], prefs_held~ : signals::Signal[Bool] = signals::signal(false)) -> DetachedChat {
   new_run()
   let base = sffixture::fixture(mode)
   let src = sfbase::shell_answers(sfbase::shell_answers(sfbase::Source::{
     ..base,
+    // (the device's prefs not said while held, as in a cold start's first moments)
+    topic_read: fn(name, params) {
+      if name == "prefs" && prefs_held.get() {
+        sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
     call: fn(name, params, done) {
       if name == wait_for {
         replies.push(fn() { (base.call)(name, params, done) })
@@ -124,7 +134,7 @@ fn detached_picture(pick : Bool) -> Unit {
     t.in_window(wid, fn() { open_share(t) })
     pair.settle()
   }
-  t.in_window(wid, fn() { t.tap_text(if pick { "多选" } else { "分享图片" }) })
+  t.in_window(wid, fn() { t.tap_text(if pick { "多选" } else { "生成长图" }) })
   pair.settle()
   if !pick {
     if replies.length() != 1 { panic("missing picture request") }
@@ -149,7 +159,7 @@ fn detached_picture(pick : Bool) -> Unit {
 
 ///|
 fn detached_viz(which : String, width : Double) -> Unit {
-  let pair = detached_chat(match which { "link" => "chat-file-links", "mbui" => "chat-mbui", _ => "chat-viz" }, width=width)
+  let pair = detached_chat(match which { "link" => "chat-file-links", "widget" => "chat-widget", _ => "chat-viz" }, width=width)
   let t = pair.t
   if which == "link" {
     t.in_window(pair.wid, fn() { t.tap_run("发布节奏") })
@@ -175,7 +185,7 @@ fn detached_viz(which : String, width : Double) -> Unit {
   }
   pair.settle()
   t.in_window(pair.wid, fn() {
-    if which == "mbui" {
+    if which == "widget" {
       if !sfbase::preview_open() || t.find("首帧布局耗时") is None { panic("widget missing") }
     } else if !sfbase::viz_full_open() || t.find("release.html") is None ||
     !collections::arr_any(t.holes(), fn(h) { h.3 > 400.0 }) { panic("full HTML page missing") }
@@ -188,8 +198,8 @@ test "detached chat keeps full screen HTML local beside a wide window" { detache
 test "detached chat keeps full screen HTML local beside a narrow window" { detached_viz("full", 430.0) }
 test "detached chat follows its HTML link locally beside a narrow window" { detached_viz("link", 430.0) }
 test "detached chat follows its HTML link locally" { detached_viz("link", 1440.0) }
-test "detached chat opens the widget full screen beside a wide window" { detached_viz("mbui", 1440.0) }
-test "detached chat opens the widget full screen beside a narrow window" { detached_viz("mbui", 430.0) }
+test "detached chat opens the widget full screen beside a wide window" { detached_viz("widget", 1440.0) }
+test "detached chat opens the widget full screen beside a narrow window" { detached_viz("widget", 430.0) }
 
 ///|
 test "detached chat Escape leaves a menu open in the first window" {
@@ -344,4 +354,229 @@ test "detached chat resolves a relative history link in the chat that tapped it 
   reply()
   if sfbase::app.nav.top() != .History(cw_chat, "s-c1", Some(12)) { panic("wrong history target") }
   if !t.opened().is_empty() { panic("relative link left the app") }
+}
+
+///|
+/// A link opened in the app's browser from a chat's window of its own goes to a window on that window's display, said
+/// by it (`fromWindow`): opened as it was tapped, or tapped before the device's prefs came and opened as they come, from
+/// the first window's frame (web_links_flush), never on the first window's display for that.
+test "detached chat opens its browser window from its own window, also when the link waits for the device's prefs" {
+  let from_of = fn(t : ui::Tester, page_url : String) -> Double {
+    guard sfbase::web_page_held_at(page_url, owner="acct-a") is Some(at) else { panic("no browser page for " + page_url) }
+    guard sfbase::window_showing(.WebPage(at)) is Some(web) else { panic("no browser window for " + page_url) }
+    let beside = collections::arr_filter(t.windows_beside(), fn(w) { w.0 == web })
+    if beside.is_empty() { panic("browser window not beside") }
+    guard codec::parse_json(beside[0].1) is Ok(spec) else { panic(beside[0].1) }
+    match settings::field(Some(spec), "fromWindow") {
+      Some(codec::Json::Number(n, _)) => n
+      _ => panic("no fromWindow: " + beside[0].1)
+    }
+  }
+  // (as tapped, in the chat's window)
+  let pair = detached_chat("chat-info")
+  let t = pair.t
+  t.in_window(pair.wid, fn() { sfbase::open_link_in_app("https://example.com/docs") })
+  pair.settle()
+  if from_of(t, "https://example.com/docs") != pair.wid.to_double() { panic("opened from another window") }
+  // (tapped in the chat's window before the device's prefs came: nothing opened; opened as they come, from the first
+  // window's frame)
+  let held = signals::signal(false)
+  let later = detached_chat("chat-info", prefs_held=held)
+  let t2 = later.t
+  held.set(true)
+  later.settle()
+  t2.in_window(later.wid, fn() { sfbase::open_link_in_app("https://example.com/later") })
+  later.settle()
+  if t2.windows_beside().length() != 1 || sfbase::web_sessions_held() != 0 || !t2.opened().is_empty() { panic("opened before the prefs came") }
+  held.set(false)
+  later.settle()
+  later.settle()
+  if t2.windows_beside().length() != 2 { panic("not one browser window as the prefs came: \{t2.windows_beside().length()}") }
+  if from_of(t2, "https://example.com/later") != later.wid.to_double() { panic("the page waiting not said to be from the chat's window") }
+}
+
+///|
+/// What the core says of the pick comes in the first window, the panel's own bindings read again there: the panel in the
+/// chat's window follows what is picked in it all the same, each time.
+test "detached chat's model panel follows what is picked in it, told by the core outside its window" {
+  let replies : Array[() -> Unit] = []
+  let pair = detached_chat("chat", wait_for="pick.set", replies=replies)
+  let t = pair.t
+  let say = fn() {
+    let waiting = replies.copy()
+    replies.clear()
+    for reply in waiting { reply() }
+    pair.settle()
+  }
+  let can_confirm = fn() {
+    let out = signals::ref_new(false)
+    t.in_window(pair.wid, fn() { out.v = !t.get(.Button, label="确认").disabled })
+    out.v
+  }
+  t.in_window(pair.wid, fn() { sfpages::open_triple_panel(pair.src, "ws1/st1", "session:s-1", .At(300.0, 200.0, 80.0, 40.0)) })
+  say()
+  if can_confirm() { panic("nothing is picked yet") }
+  for model in ["Sonnet 5", "GPT-6"] {
+    t.in_window(pair.wid, fn() { t.click(.Button, label=model) })
+    say()
+    if !can_confirm() { panic(model + " picked: the panel still shows what the chat runs on") }
+  }
+  t.in_window(pair.wid, fn() { t.click(.Button, label="Opus 5.5") })
+  say()
+  if can_confirm() { panic("what the chat runs on picked again: nothing to confirm") }
+}
+
+///|
+/// The chat open in two windows, the model's panel up in the first: the chat's window opens its own, each closing alone.
+test "the model's panel opens in the chat's window while the first window shows one of the same chat" {
+  let pair = detached_chat("chat")
+  let t = pair.t
+  let open = fn() { sfpages::open_triple_panel(pair.src, "ws1/st1", "session:s-1", .At(300.0, 200.0, 80.0, 40.0)) }
+  let up = fn(wid : Int) {
+    let out = signals::ref_new(false)
+    t.in_window(wid, fn() { out.v = t.query(.Button, label="确认") is Some(_) })
+    out.v
+  }
+  let must = fn(first : Bool, chat : Bool, what : String) {
+    t.run_for(ui::move_most_ms)
+    if up(0) != first || up(pair.wid) != chat { panic("\{what}: first \{up(0)}, chat's \{up(pair.wid)}") }
+  }
+  t.in_window(0, open)
+  must(true, false, "opened in the first")
+  t.in_window(pair.wid, open)
+  must(true, true, "opened in the chat's too")
+  t.in_window(pair.wid, fn() { t.click(.Button, label="Sonnet 5") })
+  t.in_window(0, open)
+  must(false, true, "pressed again in the first, that one closes")
+  let kept = signals::ref_new(false)
+  t.in_window(pair.wid, fn() { kept.v = !t.get(.Button, label="确认").disabled })
+  if !kept.v { panic("what is picked in the chat's window stays as the first's closes") }
+  t.in_window(pair.wid, open)
+  must(false, false, "pressed again in the chat's")
+  t.in_window(pair.wid, open)
+  must(false, true, "opened again")
+}
+
+///|
+/// The chat's window closed whole with its panel open: that panel is let go of with it, once.
+test "the model's panel open in the chat's window goes with the window" {
+  let pair = detached_chat("chat")
+  let t = pair.t
+  let drops = signals::ref_new(0)
+  let src = sfbase::Source::{ ..pair.src, call: fn(name, params, done) {
+    if name == "pick.set" && settings::field(Some(params), "open") == Some(codec::Json::False) { drops.v += 1 }
+    (pair.src.call)(name, params, done)
+  } }
+  let gone = signals::ref_new(0)
+  t.in_window(pair.wid, fn() { sfpages::open_triple_panel(src, "ws1/st1", "session:s-1", .At(300.0, 200.0, 80.0, 40.0), gone=fn() { gone.v += 1 }) })
+  t.run_for(ui::move_most_ms)
+  t.close_window_beside(pair.wid)
+  t.run_for(ui::move_most_ms)
+  if gone.v != 1 || drops.v != 1 { panic("let go of once: gone \{gone.v}, dropped \{drops.v}") }
+}
+
+///|
+/// Asked to borrow in both windows: what is picked stays till the last ask ends, by 取消 or with its window.
+test "the model's panel asking to borrow in two windows: let go of with the last ask, its window closed whole too" {
+  let pair = detached_chat("chat")
+  let t = pair.t
+  let drops = signals::ref_new(0)
+  let src = sfbase::Source::{ ..pair.src, call: fn(name, params, done) {
+    if name == "pick.set" && settings::field(Some(params), "open") == Some(codec::Json::False) { drops.v += 1 }
+    (pair.src.call)(name, params, done)
+  } }
+  let gone = signals::ref_new(0)
+  let settle = fn() { t.run_for(ui::move_most_ms) }
+  let ask = fn() { sfpages::borrow_ask(src, "ws1/st1", "session:s-1", Some(settings::obj([("title", settings::str("借用")), ("action", settings::str("借用并使用")), ("allowed", codec::Json::True)])), gone=fn() { gone.v += 1 }) }
+  t.in_window(pair.wid, ask)
+  settle()
+  t.in_window(0, ask)
+  settle()
+  t.in_window(0, fn() { t.click(.Button, label="取消") })
+  settle()
+  if gone.v != 1 || drops.v != 0 { panic("asked still in the chat's window: gone \{gone.v}, dropped \{drops.v}") }
+  t.close_window_beside(pair.wid)
+  settle()
+  if gone.v != 2 || drops.v != 1 { panic("let go of with its window: gone \{gone.v}, dropped \{drops.v}") }
+}
+
+///|
+/// 选完立即生效, the chat in two windows: one draft, saved in turn whichever window it was picked in.
+test "a model picked at once in two windows: a save refused leaves the other's pick, closing both saves what is on its way" {
+  for refused in [true, false] {
+    let pair = detached_chat("chat")
+    let t = pair.t
+    let edits : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let saves : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let drops = signals::ref_new(0)
+    let src = sfbase::Source::{ ..pair.src, call: fn(name, params, done) {
+      let open = settings::field(Some(params), "open")
+      if name == "pick.set" && open == Some(codec::Json::False) { drops.v += 1 }
+      if name == "pick.save" {
+        saves.push(done)
+      } else if name == "pick.set" && open is None {
+        edits.push(done)
+      } else {
+        (pair.src.call)(name, params, done)
+      }
+    } }
+    let settle = fn() { t.run_for(ui::move_most_ms) }
+    (src.call)("prefs.set", settings::obj([("classic", settings::obj([("modelInstant", codec::Json::True)]))]), fn(_) { })
+    settle()
+    let can = settings::obj([("canSave", codec::Json::True)])
+    let open = fn() { sfpages::open_triple_panel(src, "ws1/st1", "session:s-1", .At(300.0, 200.0, 80.0, 40.0)) }
+    t.in_window(0, open)
+    settle()
+    t.in_window(pair.wid, open)
+    settle()
+    t.in_window(pair.wid, fn() { t.click(.Button, label="Sonnet 5") })
+    settle()
+    if edits.length() != 1 { panic("picked in the chat's window: \{edits.length()}") }
+    if refused {
+      edits[0](Ok(can))
+      if saves.length() != 1 { panic("saved") }
+      t.in_window(0, fn() { t.click(.Button, label="GPT-6") })
+      settle()
+      if edits.length() != 2 { panic("picked in the first window") }
+      saves[0](Err(codec::Json::String("offline")))
+      if drops.v != 0 { panic("the first window's pick is let go of") }
+      edits[1](Ok(can))
+      if saves.length() != 2 || drops.v != 0 { panic("the first window's pick is saved") }
+    } else {
+      t.in_window(pair.wid, open)
+      settle()
+      t.in_window(0, open)
+      settle()
+      if drops.v != 0 { panic("let go of before it is saved") }
+      edits[0](Ok(can))
+      if saves.length() != 1 || drops.v != 0 { panic("saved after both closed") }
+      saves[0](Ok(codec::Json::Null))
+      if drops.v != 1 { panic("then let go of") }
+      // (its borrowing asked in the first window: what is picked stays till that is answered)
+      t.in_window(pair.wid, open)
+      settle()
+      let before = drops.v
+      let ask = fn() { sfpages::borrow_ask(src, "ws1/st1", "session:s-1", Some(settings::obj([("title", settings::str("借用")), ("action", settings::str("借用并使用")), ("allowed", codec::Json::True)]))) }
+      t.in_window(0, ask)
+      settle()
+      t.in_window(pair.wid, open)
+      settle()
+      if drops.v != before { panic("let go of while its borrowing is asked") }
+      t.in_window(0, fn() { t.click(.Button, label="取消") })
+      settle()
+      if drops.v != before + 1 { panic("let go of as it is cancelled") }
+      // (cancelled with the panel open in the other window: let go of as that closes)
+      t.in_window(pair.wid, open)
+      settle()
+      t.in_window(0, ask)
+      settle()
+      t.in_window(0, fn() { t.click(.Button, label="取消") })
+      settle()
+      if drops.v != before + 1 { panic("the other window's pick is let go of") }
+      t.in_window(pair.wid, open)
+      settle()
+      if drops.v != before + 2 { panic("let go of as the last closes") }
+    }
+    settle()
+  }
 }

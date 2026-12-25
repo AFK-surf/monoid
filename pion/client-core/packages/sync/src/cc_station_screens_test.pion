@@ -11,6 +11,13 @@ fn sc_sub(core : ClientCore, id : Int, topic : String) -> String {
   }
 }
 
+fn sc_json(txt : String) -> base_codec::Json {
+  match base_codec::json_parse(txt) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => panic("not JSON: " + txt)
+  }
+}
+
 fn sc_value(txt : String) -> base_codec::Json {
   match base_codec::json_parse(txt) {
     base_codec::JsonParseResult::Ok(j) =>
@@ -86,10 +93,9 @@ test "screens: read as shown, desktop first, each said as its row shows it, told
   sc_must(sc_field(b, "line") == "\"浏览器标签页 · 1280×800 · 由「Build fix」打开 · Lin、Bob 等 1 人 正在查看\"", "its line: " + sc_field(b, "line"))
   sc_must(sc_field(b, "link") == "\"/w/" + OPS_WS + "/s/st1/screen/browser%3A1\"", "its page: " + sc_field(b, "link"))
   let views = sc_list(b, "views")
-  // (`mine` is the view's own, which `ScreenPresence` does not declare: dropped by the shape as `conform.ts` drops it)
-  sc_must(views.length() == 2 && sc_field(views[0], "mine") == "absent" && sc_field(views[0], "device") == "\"设备 abcdef12\"" && sc_field(views[0], "may") == "true", "a view of the viewer's: " + base_codec::json_stringify(views[0]))
+  sc_must(views.length() == 2 && sc_field(views[0], "mine") == "true" && sc_field(views[0], "device") == "\"设备 abcdef12\"" && sc_field(views[0], "may") == "true", "a view of the viewer's: " + base_codec::json_stringify(views[0]))
   sc_must(sc_field(views[0], "here") == "false" && sc_field(views[0], "agent") == "false", "a view's defaults: " + base_codec::json_stringify(views[0]))
-  sc_must(sc_field(views[1], "name") == "\"Agent\"" && sc_field(views[1], "agent") == "true" && sc_field(views[1], "may") == "false", "an agent's: " + base_codec::json_stringify(views[1]))
+  sc_must(sc_field(views[1], "name") == "\"Agent\"" && sc_field(views[1], "agent") == "true" && sc_field(views[1], "mine") == "absent" && sc_field(views[1], "may") == "false", "an agent's: " + base_codec::json_stringify(views[1]))
   // what `ScreenItem` defaults goes out as its default where the station said none, as the TypeScript core's shape
   // fills it in (`output.ts` `conformTy`)
   let d = xs[0]
@@ -111,6 +117,70 @@ test "screens: read as shown, desktop first, each said as its row shows it, told
   let _ = rt.run_ready()
   sc_must(st.seen.length() == seen, "not read again while refused")
   sc_must(core.local_outbox.total_outbox_count() == 0, "never through the outbox")
+}
+
+test "screens: a phone that waits is said with them as the station says it, and goes as it says none; what an older station answers has none" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  let station = OPS_WS + "/st1"
+  let _ = sc_sub(core, 1, "screens")
+  let _ = rt.run_ready()
+  st.answer(200, "{\"screens\":[],\"phones\":[{\"state\":\"unauthorized\"},{\"state\":\"offline\",\"model\":\"Pixel 8\"}]}")
+  let _ = rt.run_ready()
+  let first = sc_value(sc_sub(core, 2, "screens"))
+  let phones = sc_list(first, "phones")
+  sc_must(sc_list(first, "screens").length() == 0 && phones.length() == 2, "said beside the screens: " + base_codec::json_stringify(first))
+  sc_must(sc_field(phones[0], "state") == "\"unauthorized\"" && sc_field(phones[1], "name") == "\"Pixel 8\"", "each as it waits: " + base_codec::json_stringify(first))
+  // told as it changes: one allowed since is a screen, no phone that waits
+  core.station_memory_told(station, "screens", sc_json("{\"screens\":[],\"phones\":[{\"state\":\"offline\"}]}"))
+  let one = sc_value(sc_sub(core, 3, "screens"))
+  sc_must(sc_list(one, "phones").length() == 1, "told: one left")
+  // (a station from before, and one with none that waits, say no `phones`: a page that shows some is told the value whole,
+  // without them, and one asked again under what it kept is told to take them off it)
+  let _ = rt.run_ready()
+  let _ = ops_frames(core)
+  core.station_memory_told(station, "screens", sc_json("{\"screens\":[]}"))
+  let _ = rt.run_ready()
+  let frame = match frame_of(ops_frames(core), 3) { Some(f) => base_codec::json_stringify(f); None => panic("the page is told") }
+  let none = sc_value(frame)
+  sc_must(sc_field(none, "phones") == "absent", "the value whole, without them: " + frame)
+  let ops = protocol::diff(one, none)
+  sc_must(base_codec::json_stringify(base_codec::json_arr(ops)) == "[{\"path\":[\"phones\"],\"remove\":true}]", "a change takes them off")
+  sc_must(sc_field(protocol::apply(one, ops), "phones") == "absent", "none stays of what was kept")
+  sc_must(sc_field(sc_value(sc_sub(core, 4, "screens")), "phones") == "absent", "none told: none said")
+}
+
+test "screens: held ones shown again a while after are asked for again, so a station looks for a phone plugged in since" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  let _ = sc_sub(core, 1, "screens")
+  let _ = rt.run_ready()
+  st.answer(200, "{\"screens\":[{\"id\":\"desktop\",\"title\":\"\",\"width\":2880,\"height\":1800}]}")
+  let _ = rt.run_ready()
+  sc_must(st.seen.length() == 1, "read as first shown: " + st.seen.join(" | "))
+  // shown again at once: what is held stands, nothing is asked
+  let _ = sc_sub(core, 2, "screens")
+  let _ = rt.run_ready()
+  sc_must(st.seen.length() == 1, "not asked again so soon: " + st.seen.join(" | "))
+  // a while after, the station has let its adb go: shown again it is asked, what is held shown meanwhile
+  rt.advance(SCREENS_ASK_AGAIN_MS.to_int())
+  let again = sc_value(sc_sub(core, 3, "screens"))
+  let _ = rt.run_ready()
+  sc_must(sc_list(again, "screens").length() == 1 && sc_field(again, "known") == "true", "what is held is shown at once: " + base_codec::json_stringify(again))
+  sc_must(st.seen.length() == 2 && st.seen[1] == "GET /screens", "asked again: " + st.seen.join(" | "))
+  st.answer(200, "{\"screens\":[{\"id\":\"desktop\",\"title\":\"\",\"width\":2880,\"height\":1800},{\"id\":\"android:R5CT1\",\"kind\":\"simulator\",\"title\":\"Pixel · Android 16\"}]}")
+  let _ = rt.run_ready()
+  let now = sc_value(sc_sub(core, 4, "screens"))
+  sc_must(sc_list(now, "screens").length() == 2, "the phone is listed: " + base_codec::json_stringify(now))
+  // one listed: the station follows its adb for good, and tells what changes
+  rt.advance(SCREENS_ASK_AGAIN_MS.to_int())
+  let _ = sc_sub(core, 5, "screens")
+  let _ = rt.run_ready()
+  sc_must(st.seen.length() == 2, "not asked again with a device listed: " + st.seen.join(" | "))
 }
 
 test "terminals: read as shown, a station from before outdated, an older read landing after a newer word dropped" {
@@ -174,15 +244,17 @@ test "screens: the chat a screen names is the session's own, else the first list
   sc_put_chat(core, station, "c-lead", 1.0, "s-lead", "{\"id\":\"c-lead\",\"session\":\"s-lead\",\"title\":\"Lead chat\",\"agents\":[{\"key\":\"s-lead\"},{\"key\":\"s-second\"},{\"key\":\"s-own\"}]}")
   sc_put_chat(core, station, "c-own", 2.0, "s-own", "{\"id\":\"c-own\",\"session\":\"s-own\",\"title\":\"Own chat\",\"agents\":[{\"key\":\"s-own\"}]}")
   sc_put_chat(core, station, "c-bare", 3.0, "s-bare", "{\"id\":\"c-bare\",\"session\":\"s-bare\",\"agents\":[{\"key\":\"s-third\"}]}")
+  // (a station's shared row no one named, kept titled "" as `views::normalize_station_chat_row` words it)
+  sc_put_chat(core, station, "c-unnamed", 4.0, "s-unnamed", "{\"id\":\"c-unnamed\",\"session\":\"s-unnamed\",\"title\":\"\",\"agents\":[{\"key\":\"s-unnamed\"}]}")
   let _ = sc_sub(core, 1, "screens")
   let _ = rt.run_ready()
   st.answer(
     200,
-    "{\"screens\":[{\"id\":\"browser:1\",\"kind\":\"browser\",\"title\":\"A\",\"openedBy\":\"s-second\"},{\"id\":\"browser:2\",\"kind\":\"browser\",\"title\":\"B\",\"openedBy\":\"s-own\"},{\"id\":\"browser:3\",\"kind\":\"browser\",\"title\":\"C\",\"openedBy\":\"s-third\"},{\"id\":\"browser:4\",\"kind\":\"browser\",\"title\":\"D\",\"openedBy\":\"s-nobody\"}],\"browser\":true}",
+    "{\"screens\":[{\"id\":\"browser:1\",\"kind\":\"browser\",\"title\":\"A\",\"openedBy\":\"s-second\"},{\"id\":\"browser:2\",\"kind\":\"browser\",\"title\":\"B\",\"openedBy\":\"s-own\"},{\"id\":\"browser:3\",\"kind\":\"browser\",\"title\":\"C\",\"openedBy\":\"s-third\"},{\"id\":\"browser:4\",\"kind\":\"browser\",\"title\":\"D\",\"openedBy\":\"s-nobody\"},{\"id\":\"browser:5\",\"kind\":\"browser\",\"title\":\"E\",\"openedBy\":\"s-unnamed\"}],\"browser\":true}",
   )
   let _ = rt.run_ready()
   let xs = sc_list(sc_value(sc_sub(core, 2, "screens")), "screens")
-  sc_must(xs.length() == 4, "four tabs")
+  sc_must(xs.length() == 5, "five tabs")
   let chat_of = fn(id : String) -> String {
     for i in 0..<xs.length() {
       if sc_field(xs[i], "id") == "\"" + id + "\"" {
@@ -195,4 +267,5 @@ test "screens: the chat a screen names is the session's own, else the first list
   sc_must(chat_of("browser:2").contains("Own chat") && chat_of("browser:2").contains("/chats/c-own"), "its own chat over one listed before it: " + chat_of("browser:2"))
   sc_must(chat_of("browser:3").contains("/chats/c-bare") && chat_of("browser:3").contains("\"title\":\"一个对话\""), "one with no title: " + chat_of("browser:3"))
   sc_must(chat_of("browser:4") == "absent", "none: " + chat_of("browser:4"))
+  sc_must(chat_of("browser:5").contains("/chats/c-unnamed") && chat_of("browser:5").contains("\"title\":\"一个对话\"") && !chat_of("browser:5").contains("新对话"), "a shared chat no one named: " + chat_of("browser:5"))
 }

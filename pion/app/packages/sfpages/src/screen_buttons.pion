@@ -9,7 +9,7 @@ import "view"
 // secondary and middle buttons held as long as they are, beside the primary (a view aimed with the right button held
 // while the left fires: `buttons` 3); the pointer held by the window while an app there holds the screen's (its moves
 // sent as how far the mouse went, `relative`, the system's pointer hidden and kept in place); controllers read and sent
-// as they change. A browser's page does the last two itself (web/src/mbui/screen-peripherals.ts): here they are a
+// as they change. A browser's page does the last two itself (web/src/app/screen-peripherals.ts): here they are a
 // native window's alone (screen_held_here).
 
 ///|
@@ -22,9 +22,14 @@ fn screen_held_here() -> Bool {
 
 ///|
 /// The pointer is to be held for the screen: an app there holds the screen's (its state's `pointerLock`), the view
-/// driven by this device's window.
-fn screen_lock_wanted(s : ScreenSess) -> Bool {
-  screen_held_here() && s.driving() && settings::flag(s.state, "pointerLock")
+/// driven by this device's window, unobstructed and in front.
+fn screen_lock_wanted(s : ScreenSess, u : ScreenUi) -> Bool {
+  screen_held_here() &&
+  s.driving() &&
+  !u.covered.get() &&
+  ui::this_window_visible() &&
+  ui::this_window_focused() &&
+  settings::flag(s.state, "pointerLock")
 }
 
 ///|
@@ -40,8 +45,9 @@ fn MouseDrive::locked_now(self : MouseDrive) -> Bool {
 ///|
 /// A button going down on the picture while an app there holds the screen's pointer: the window holds this device's
 /// (a person's press, as a browser's page takes it on one), what it moved before let go of.
-fn screen_lock_take(s : ScreenSess, m : MouseDrive) -> Unit {
-  if m.locked_now() || !screen_lock_wanted(s) {
+fn screen_lock_take(s : ScreenSess, u : ScreenUi) -> Unit {
+  let m = u.mouse
+  if m.locked_now() || !screen_lock_wanted(s, u) {
     return
   }
   hostapi::set_pointer_lock(true)
@@ -138,7 +144,7 @@ fn screen_mouse_buttons(_stage : view::View, pg : ScreenPage, b : view::Buttons)
         m.mods = screen_remap_mods(s, raw)
         mods_round(send, m.mods, "down")
       }
-      screen_lock_take(s, m)
+      screen_lock_take(s, u)
       if !m.locked_now() {
         m.at = Some(at)
       }

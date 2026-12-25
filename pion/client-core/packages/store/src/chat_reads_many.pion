@@ -1,0 +1,165 @@
+// Many chats found at once, each as its one-row read finds it (`get_chat_by_key`, `get_chat_by_thread`,
+// `get_chat_by_session`, and a hooks scope's row by id): one statement over `json_each` of the keys, each key by the
+// primary key, `chat_thread` or `chat_session`, never a walk of `chat`. Where one key finds several rows, the one its
+// one-row read's `ORDER BY ord, id LIMIT 1` takes wins, ids compared as SQLite's BINARY collation does (UTF-8 bytes).
+
+import "base_codec"
+import "sql"
+
+/// `get_chats_by_keys`' statement, `?1` the keys `[[station, archived, id], …]` as JSON.
+pub fn sql_chats_by_keys() -> String {
+  "SELECT c.station, c.archived, c.id, c.json, c.unread FROM json_each(?1) AS k CROSS JOIN chat AS c " +
+  "WHERE c.station = json_extract(k.value, '$[0]') AND c.archived = json_extract(k.value, '$[1]') AND c.id = json_extract(k.value, '$[2]')"
+}
+
+/// `get_chats_by_threads`' statement, `?1` the pairs `[[station, thread], …]` as JSON.
+pub fn sql_chats_by_threads() -> String {
+  "SELECT c.station, c.archived, c.id, c.json, c.unread, c.thread, c.ord FROM json_each(?1) AS k CROSS JOIN chat AS c INDEXED BY chat_thread " +
+  "WHERE c.station = json_extract(k.value, '$[0]') AND c.archived = 0 AND c.thread = json_extract(k.value, '$[1]')"
+}
+
+/// `get_chats_by_sessions`' statement, `?1` the pairs `[[station, session], …]` as JSON.
+pub fn sql_chats_by_sessions() -> String {
+  "SELECT c.station, c.archived, c.id, c.json, c.unread, c.session, c.ord FROM json_each(?1) AS k CROSS JOIN chat AS c INDEXED BY chat_session " +
+  "WHERE c.station = json_extract(k.value, '$[0]') AND c.session = json_extract(k.value, '$[1]') AND c.archived = 0"
+}
+
+/// `get_chat_scope_rows_many`' statement, `?1` the ids `[id, …]` as JSON, `?2` the station.
+pub fn sql_chat_scope_rows_many() -> String {
+  "SELECT c.archived, c.id, c.thread, c.json FROM json_each(?1) AS k CROSS JOIN chat AS c " +
+  "WHERE c.station = ?2 AND c.archived IN (0, 1) AND c.id = k.value"
+}
+
+/// Whether `a` sorts before `b` as SQLite's BINARY collation sorts text (`memcmp` of their UTF-8 bytes).
+fn chat_many_id_before(a : String, b : String) -> Bool {
+  let x = a.to_bytes()
+  let y = b.to_bytes()
+  let n = if x.length() < y.length() { x.length() } else { y.length() }
+  for i in 0..<n {
+    let p = x[i].to_int()
+    let q = y[i].to_int()
+    if p != q { return p < q }
+  }
+  x.length() < y.length()
+}
+
+/// Whether the row `(ord, id)` comes before `(was_ord, was_id)` in `ORDER BY ord, id`.
+pub fn chat_many_before(ord : Double, id : String, was_ord : Double, was_id : String) -> Bool {
+  if ord != was_ord { return ord < was_ord }
+  chat_many_id_before(id, was_id)
+}
+
+/// The listed chats of keys `(station, archived, id)` (`get_chat_by_key` each), by `station \u{1} archived \u{1} id`;
+/// one statement, none for no key.
+pub fn get_chats_by_keys(db : sql::Sql, keys : Array[(String, Int, String)]) -> sql::SqlResult[Map[String, ChatRecord]] {
+  let out : Map[String, ChatRecord] = Map::new()
+  let asked : Map[String, Bool] = Map::new()
+  let arr : Array[base_codec::Json] = []
+  for k in keys {
+    let key = k.0 + "\u{1}" + k.1.to_string() + "\u{1}" + k.2
+    if asked.contains(key) { continue }
+    asked.set(key, true)
+    arr.push(base_codec::json_arr([base_codec::json_str(k.0), base_codec::json_int(k.1), base_codec::json_str(k.2)]))
+  }
+  if arr.length() == 0 { return sql::SqlResult::Ok(out) }
+  match db.query_each(sql_chats_by_keys(), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(arr)))], fn(r : sql::SqlRow) -> Bool {
+    let rec = chat_record_of(r)
+    out.set(rec.station + "\u{1}" + rec.archived.to_string() + "\u{1}" + rec.id, rec)
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+  }
+}
+
+/// The listed chat of each `(station, thread)` (`get_chat_by_thread` each: the first by `ord, id`), by
+/// `station \u{1} thread`; one statement, none for no pair.
+pub fn get_chats_by_threads(db : sql::Sql, pairs : Array[(String, Int)]) -> sql::SqlResult[Map[String, ChatRecord]] {
+  let out : Map[String, ChatRecord] = Map::new()
+  let asked : Map[String, Bool] = Map::new()
+  let arr : Array[base_codec::Json] = []
+  for p in pairs {
+    let key = p.0 + "\u{1}" + p.1.to_string()
+    if asked.contains(key) { continue }
+    asked.set(key, true)
+    arr.push(base_codec::json_arr([base_codec::json_str(p.0), base_codec::json_int(p.1)]))
+  }
+  if arr.length() == 0 { return sql::SqlResult::Ok(out) }
+  let ords : Map[String, Double] = Map::new()
+  match db.query_each(sql_chats_by_threads(), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(arr)))], fn(r : sql::SqlRow) -> Bool {
+    let rec = chat_record_of(r)
+    let key = rec.station + "\u{1}" + r.col_int64(5).to_string()
+    let ord = r.col_double(6)
+    match (out.get(key), ords.get(key)) {
+      (Some(was), Some(was_ord)) => if !chat_many_before(ord, rec.id, was_ord, was.id) { return true }
+      _ => ()
+    }
+    out.set(key, rec)
+    ords.set(key, ord)
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+  }
+}
+
+/// The listed chat of each `(station, session)` (`get_chat_by_session` each: the first by `ord, id`), by
+/// `station \u{1} session`; one statement, none for no pair.
+pub fn get_chats_by_sessions(db : sql::Sql, pairs : Array[(String, String)]) -> sql::SqlResult[Map[String, ChatRecord]] {
+  let out : Map[String, ChatRecord] = Map::new()
+  let asked : Map[String, Bool] = Map::new()
+  let arr : Array[base_codec::Json] = []
+  for p in pairs {
+    let key = p.0 + "\u{1}" + p.1
+    if asked.contains(key) { continue }
+    asked.set(key, true)
+    arr.push(base_codec::json_arr([base_codec::json_str(p.0), base_codec::json_str(p.1)]))
+  }
+  if arr.length() == 0 { return sql::SqlResult::Ok(out) }
+  let ords : Map[String, Double] = Map::new()
+  match db.query_each(sql_chats_by_sessions(), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(arr)))], fn(r : sql::SqlRow) -> Bool {
+    let rec = chat_record_of(r)
+    let key = rec.station + "\u{1}" + r.col_text(5)
+    let ord = r.col_double(6)
+    match (out.get(key), ords.get(key)) {
+      (Some(was), Some(was_ord)) => if !chat_many_before(ord, rec.id, was_ord, was.id) { return true }
+      _ => ()
+    }
+    out.set(key, rec)
+    ords.set(key, ord)
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+  }
+}
+
+/// Each of `ids`' row on `station` as a hooks scope reads it (`search_chat_target`, else the archived row by key): its
+/// `thread` column where listed (none where archived) and its record, the listed row over the archived; by id. One
+/// statement, none for no id.
+pub fn get_chat_scope_rows_many(db : sql::Sql, station : String, ids : Array[String]) -> sql::SqlResult[Map[String, (Option[Int], String)]] {
+  let out : Map[String, (Option[Int], String)] = Map::new()
+  let asked : Map[String, Bool] = Map::new()
+  let arr : Array[base_codec::Json] = []
+  for id in ids {
+    if asked.contains(id) { continue }
+    asked.set(id, true)
+    arr.push(base_codec::json_str(id))
+  }
+  if arr.length() == 0 { return sql::SqlResult::Ok(out) }
+  let listed : Map[String, Bool] = Map::new()
+  match db.query_each(sql_chat_scope_rows_many(), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(arr))), sql::SqlParam::Text(station)], fn(r : sql::SqlRow) -> Bool {
+    let id = r.col_text(1)
+    if r.col_int(0) == 0 {
+      let th = match r.col_opt_int64(2) { Some(v) => Some(v.to_int()); None => None }
+      out.set(id, (th, r.col_text(3)))
+      listed.set(id, true)
+    } else if !listed.contains(id) {
+      out.set(id, (None, r.col_text(3)))
+    }
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+  }
+}

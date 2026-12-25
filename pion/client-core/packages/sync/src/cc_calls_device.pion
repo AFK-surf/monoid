@@ -52,7 +52,27 @@ fn ClientCore::prefs_workspace_ownership(self : ClientCore, ws : String) -> Pref
 /// Persist `next_prefs` to host `device/prefs` FIRST (fail-closed before mutating SQLite or in-memory override),
 /// then mirror into SQLite only when ownership and prior account workspace are readable (never clobbering or
 /// polluting SQLite on transient read errors, while keeping `prefs_override` authoritative in memory).
-fn ClientCore::commit_prefs_doc(self : ClientCore, next_prefs : base_codec::Json, ws_explicit : Bool = false) -> Result[base_codec::Json, String] {
+/// `existing_db_prefs`: what the caller read of SQLite's prefs this turn (`store::get_device_prefs`, no override
+/// held) and the `account_doc` generation it read at, taken for SQLite's prefs as nothing has written the table since.
+fn ClientCore::commit_prefs_doc(
+  self : ClientCore,
+  next_prefs : base_codec::Json,
+  ws_explicit : Bool = false,
+  defer_commit : Bool = false,
+  existing_db_prefs : Option[(base_codec::Json, Int64)] = None,
+) -> Result[base_codec::Json, String] {
+  // (before anything is written, the device's record first of all)
+  let read_db = fn() -> sql::SqlResult[base_codec::Json] {
+    match existing_db_prefs {
+      Some((j, read_gen)) if read_gen == self.db.table_generation("account_doc") => sql::SqlResult::Ok(j)
+      _ => store::get_device_prefs(self.db)
+    }
+  }
+  let unsettled = if self.reports_unsettled() { Some(read_db()) } else { None }
+  let next_prefs = match unsettled {
+    Some(own) => match self.keep_unsettled_off(next_prefs, own) { Ok(kept) => kept; Err(msg) => return Err(msg) }
+    None => next_prefs
+  }
   let mut applied_lang : Option[String] = None
   let next_prefs = match self.pending_device_meta {
     Some((told_obj, _)) => {
@@ -89,7 +109,7 @@ fn ClientCore::commit_prefs_doc(self : ClientCore, next_prefs : base_codec::Json
     self.prefs_override = Some(next_prefs)
     return Ok(next_prefs)
   }
-  let cur_db = store::get_device_prefs(self.db)
+  let cur_db = match unsettled { Some(own) => own; None => read_db() }
   let existing_ws = match cur_db {
     sql::SqlResult::Ok(cur) => match base_codec::json_get(cur, "workspace") {
       Some(base_codec::Json::Str(s)) => s
@@ -120,7 +140,7 @@ fn ClientCore::commit_prefs_doc(self : ClientCore, next_prefs : base_codec::Json
         if existing_ws.length() > 0 {
           sqlite_pairs.push(("workspace", base_codec::json_str(existing_ws)))
         }
-        let _ = store::put_account_doc(self.db, "prefs", base_codec::json_stringify(base_codec::json_obj(sqlite_pairs)))
+        let _ = self.prefs_doc_put(base_codec::json_obj(sqlite_pairs), defer_commit)
       }
       self.prefs_override = Some(next_prefs)
       Ok(next_prefs)
@@ -140,7 +160,7 @@ fn ClientCore::commit_prefs_doc(self : ClientCore, next_prefs : base_codec::Json
             } else {
               next_prefs
             }
-            match store::put_account_doc(self.db, "prefs", base_codec::json_stringify(sqlite_doc)) {
+            match self.prefs_doc_put(sqlite_doc, defer_commit) {
               sql::SqlResult::Ok(_) => { self.prefs_override = None }
               sql::SqlResult::Err(_) => { self.prefs_override = Some(sqlite_doc) }
             }
@@ -148,7 +168,7 @@ fn ClientCore::commit_prefs_doc(self : ClientCore, next_prefs : base_codec::Json
           }
         }
       } else {
-        match store::put_account_doc(self.db, "prefs", base_codec::json_stringify(next_prefs)) {
+        match self.prefs_doc_put(next_prefs, defer_commit) {
           sql::SqlResult::Ok(_) => { self.prefs_override = None }
           sql::SqlResult::Err(_) => { self.prefs_override = Some(next_prefs) }
         }
@@ -158,6 +178,23 @@ fn ClientCore::commit_prefs_doc(self : ClientCore, next_prefs : base_codec::Json
   }
 }
 
+/// The prefs' row written: at once, or (`defer_commit`: what a person sets, `prefs.set`, `keys.set` and the patches of
+/// where a page is, its tabs and drafts, the device's own record already written first by `on_prefs_saved`) in a
+/// savepoint of the account's deferred transaction, committed with it (`flush_soon` as the app hides, stops or
+/// `HISTORY_FLUSH_MS` passes). One refused rolls back its own savepoint alone. What it wrote is kept as read
+/// (`store::put_device_prefs_doc`): the `prefs` topic said of it, and the next change, read no statement and parse nothing.
+fn ClientCore::prefs_doc_put(self : ClientCore, doc : base_codec::Json, defer_commit : Bool) -> sql::SqlResult[Unit] {
+  if !defer_commit {
+    return store::put_device_prefs_doc(self.db, doc)
+  }
+  self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { store::put_device_prefs_doc_in_burst(b, doc) })
+}
+
+/// Write `doc` to `account_doc("prefs")` in a savepoint of the deferred transaction (`soon_tx`).
+pub fn ClientCore::put_prefs_doc_soon(self : ClientCore, doc : base_codec::Json) -> sql::SqlResult[Unit] {
+  self.prefs_doc_put(doc, true)
+}
+
 /// Single authoritative read-modify-write path for partial prefs patches across `sync`:
 /// reads `self.current_prefs_doc()`, applies `store::apply_prefs_patch`, and persists via `self.commit_prefs_doc`.
 fn ClientCore::patch_prefs_doc(
@@ -165,8 +202,9 @@ fn ClientCore::patch_prefs_doc(
   patch : base_codec::Json,
   fill : Bool,
 ) -> Result[base_codec::Json, (String, String)] {
-  let cur = match self.current_prefs_doc() {
-    sql::SqlResult::Ok(j) => j
+  let read = self.prefs_read_now()
+  let cur = match read {
+    sql::SqlResult::Ok((j, _)) => j
     sql::SqlResult::Err(e) => return Err(("sql_error", "sql_error:" + e.to_string()))
   }
   let next = match store::apply_prefs_patch(cur, patch, fill, self.rt.now()) {
@@ -176,15 +214,34 @@ fn ClientCore::patch_prefs_doc(
       return Err((code, msg))
     }
   }
-  match self.commit_prefs_doc(next, ws_explicit=base_codec::json_get(patch, "workspace").is_some()) {
+  match self.commit_prefs_doc(next, ws_explicit=base_codec::json_get(patch, "workspace").is_some(), defer_commit=true, existing_db_prefs=prefs_read_of_db(read)) {
     Ok(committed) => Ok(committed)
     Err(msg) => Err(("storage_error", msg))
   }
 }
 
+/// `current_prefs_doc`, and where SQLite was read for it (no override held), the `account_doc` generation it was read at.
+fn ClientCore::prefs_read_now(self : ClientCore) -> sql::SqlResult[(base_codec::Json, Option[Int64])] {
+  let from_db = self.prefs_override.is_none()
+  match self.current_prefs_doc() {
+    sql::SqlResult::Ok(j) => sql::SqlResult::Ok((j, if from_db { Some(self.db.table_generation("account_doc")) } else { None }))
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// What `prefs_read_now` read of SQLite, for `commit_prefs_doc`'s `existing_db_prefs`.
+fn prefs_read_of_db(read : sql::SqlResult[(base_codec::Json, Option[Int64])]) -> Option[(base_codec::Json, Int64)] {
+  match read {
+    sql::SqlResult::Ok((j, Some(g))) => Some((j, g))
+    _ => None
+  }
+}
+
 /// `prefs.set`.
-fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id : Int64, params : base_codec::Json, defer_prefs_push : Bool = false) -> Option[protocol::CoreEvent] {
   let mut fill_flag = false
+  let mut classic_raw : Option[base_codec::Json] = None
+  let mut account_raw : Option[base_codec::Json] = None
   let patch_pairs : Array[(String, base_codec::Json)] = []
   match params {
     base_codec::Json::Obj(pairs) => {
@@ -195,6 +252,10 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
             base_codec::Json::Bool(b) => { fill_flag = b }
             _ => ()
           }
+        } else if k == "classic" {
+          classic_raw = Some(v)
+        } else if k == "account" {
+          account_raw = Some(v)
         } else {
           patch_pairs.push((k, v))
         }
@@ -202,20 +263,50 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
     }
     _ => ()
   }
-  let cur_prefs = match self.current_prefs_doc() {
-    sql::SqlResult::Ok(j) => j
-    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: "sql_error:" + e.to_string() }))
+  match account_raw {
+    Some(base_codec::Json::Str(a)) =>
+    if a.length() > 0 {
+      if patch_pairs.length() > 0 || classic_raw.is_none() {
+        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: "invalid:account" }))
+      }
+      if self.membership.effective_sub() != a {
+        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "unauthenticated", message: "account_not_signed_in" }))
+      }
+    }
+    Some(_) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: "invalid:account" }))
+    None => ()
   }
-  let previous_archive_hint = if base_codec::json_get(params, "archiveHint").is_some() {
-    Some(store::archive_hint_of(cur_prefs))
-  } else {
-    None
+  let mut classic_patch : Option[Array[(String, Bool)]] = None
+  let mut classic_clear = false
+  match classic_raw {
+    Some(raw) =>
+    match store::validate_classic_patch(raw) {
+      Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: msg }))
+      Ok(entries) => {
+        classic_patch = Some(entries)
+        classic_clear = match raw { base_codec::Json::Null => true; _ => false }
+      }
+    }
+    None => ()
   }
-  // (the failures let go as they were, the rows' stage reads them: looked at again only where they are written)
-  let previous_fails_gone = if base_codec::json_get(params, "failsGone").is_some() {
-    Some(base_codec::json_get(cur_prefs, "failsGone").unwrap_or(base_codec::Json::Null))
-  } else {
-    None
+  let read = self.prefs_read_now()
+  let cur_prefs = match read {
+    sql::SqlResult::Ok((j, _)) => j
+    sql::SqlResult::Err(e) => {
+      self.reports_off_refused(params, fill_flag)
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: "sql_error:" + e.to_string() }))
+    }
+  }
+  if patch_pairs.length() == 0 && classic_patch.is_some() {
+    match classic_patch {
+      Some(entries) => self.apply_local_classic_patch(entries, fill_flag, classic_clear)
+      None => ()
+    }
+    self.device_touch("prefs")
+    if !defer_prefs_push {
+      self.push_topic_changes("prefs")
+    }
+    return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
   }
   match store::apply_prefs_patch(cur_prefs, base_codec::json_obj(patch_pairs), fill_flag, self.rt.now()) {
     Err(msg) => {
@@ -223,12 +314,28 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
       return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: err_code, message: msg }))
     }
     Ok(next_prefs) => {
-      let committed = match self.commit_prefs_doc(next_prefs, ws_explicit=base_codec::json_get(params, "workspace").is_some()) {
-        Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: msg }))
+      // (a choice of reports is written as one, never still undecided)
+      let consent = self.reports_consent()
+      let undecided = consent.undecided
+      if base_codec::json_get(params, "reports").is_some() { consent.undecided = false }
+      let committed = match self.commit_prefs_doc(next_prefs, ws_explicit=base_codec::json_get(params, "workspace").is_some(), defer_commit=true, existing_db_prefs=prefs_read_of_db(read)) {
+        Err(msg) => {
+          consent.undecided = undecided
+          self.reports_off_refused(params, fill_flag)
+          return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: msg }))
+        }
         Ok(doc) => doc
       }
-      if base_codec::json_get(params, "reports") is Some(base_codec::Json::Str("off")) {
-        self.stop_client_reporting()
+      match classic_patch {
+        Some(entries) => self.apply_local_classic_patch(entries, fill_flag, classic_clear)
+        None => ()
+      }
+      match base_codec::json_get(params, "experimental") {
+        Some(exp_raw) => self.apply_local_experimental_patch(exp_raw, fill_flag)
+        None => ()
+      }
+      if base_codec::json_get(params, "reports").is_some() {
+        self.reports_choice_kept(prefs_reports_off(committed))
       }
       // (what is brought after everything else goes by these two: looked at again only as they change)
       match (base_codec::json_get(params, "fillOff"), base_codec::json_get(params, "fillMax")) {
@@ -239,8 +346,9 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
         Some(base_codec::Json::Str(s)) => { self.set_row_language(i18n::normalize_lang(s)) }
         _ => ()
       }
+      // (the workspace in view, known to the authorization already: `switch_workspace` would do nothing, whoever owns it)
       match base_codec::json_get(committed, "workspace") {
-        Some(base_codec::Json::Str(ws)) => if ws.length() > 0 {
+        Some(base_codec::Json::Str(ws)) => if ws.length() > 0 && !(ws == self.workspace && self.auth.knows_workspace(ws)) {
           match self.prefs_workspace_ownership(ws) {
             PrefsWorkspaceOwnership::Owned => self.switch_workspace(ws)
             _ => ()
@@ -253,33 +361,30 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
         self.history_focus_moved()
       }
       self.device_touch("prefs")
-      self.push_topic_changes("prefs")
-      if base_codec::json_get(params, "groupCollapsed").is_some() {
-        for ws in collapsed_moved(cur_prefs, committed) { self.chats_grouped_said_again(ws) }
+      if !defer_prefs_push {
+        self.push_topic_changes("prefs")
       }
-      let hint_moved = match previous_archive_hint {
-        Some(previous) => previous != store::archive_hint_of(committed)
-        None => false
-      }
-      let gone_moved = match previous_fails_gone {
-        Some(previous) => !protocol::json_equal(previous, base_codec::json_get(committed, "failsGone").unwrap_or(base_codec::Json::Null))
-        None => false
-      }
-      if hint_moved || gone_moved {
-        for name in ["chats", "chatRow"] {
-          self.device_touch(name)
-          self.push_topic_changes(name)
+      self.refresh_chat_prefs(cur_prefs, committed, patch=Some(params), defer_push=defer_prefs_push)
+      if base_codec::json_get(params, "badgeKinds").is_some() || base_codec::json_get(params, "badge").is_some() || base_codec::json_get(params, "experimental").is_some() {
+        if defer_prefs_push {
+          self.device_touch("workspaceMarks")
+        } else {
+          self.push_topic_changes("workspaceMarks")
         }
       }
-      if base_codec::json_get(params, "badgeKinds").is_some() || base_codec::json_get(params, "badge").is_some() ||
-      base_codec::json_get(params, "failsGone").is_some() {
-        self.push_topic_changes("workspaceMarks")
-      }
       if base_codec::json_get(params, "jobsSeen").is_some() || base_codec::json_get(params, "badgeKinds").is_some() {
-        self.push_topic_changes("longJobs")
+        if defer_prefs_push {
+          self.device_touch("longJobs")
+        } else {
+          self.push_topic_changes("longJobs")
+        }
       }
       if base_codec::json_get(params, "stationUpdatesDismissed").is_some() {
-        self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "stationUpdates" })
+        if defer_prefs_push {
+          self.device_touch("stationUpdates")
+        } else {
+          self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "stationUpdates" })
+        }
       }
       return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
     }
@@ -288,7 +393,7 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
 
 /// `keys.set {action?, keys?}` (`keymap.ts` `change`): an action's keys (none: its own again), each taken from any other
 /// action that had it, said so; no action, every action's own again. Answers `{moved, said}`.
-fn ClientCore::call_keys_set(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+fn ClientCore::call_keys_set(self : ClientCore, id : Int64, params : base_codec::Json, defer_prefs_push : Bool = false) -> Option[protocol::CoreEvent] {
   let invalid = fn(error : String) -> Option[protocol::CoreEvent] {
     Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.invalid", [("error", error)]))))
   }
@@ -330,13 +435,15 @@ fn ClientCore::call_keys_set(self : ClientCore, id : Int64, params : base_codec:
   let (patch, moved, words) = views::keymap_change(prefs, action, keys, self.lang)
   match store::apply_prefs_patch(prefs, base_codec::json_obj([("keys", patch)]), false, self.rt.now()) {
     Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: msg }))
-    Ok(next_prefs) => match self.commit_prefs_doc(next_prefs) {
+    Ok(next_prefs) => match self.commit_prefs_doc(next_prefs, defer_commit=true) {
       Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: msg }))
       Ok(_) => ()
     }
   }
   self.device_touch("prefs")
-  self.push_topic_changes("prefs")
+  if !defer_prefs_push {
+    self.push_topic_changes("prefs")
+  }
   let moved_j : Array[base_codec::Json] = []
   for m in moved {
     moved_j.push(base_codec::json_str(m))
@@ -372,10 +479,10 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
   let agent = trim_str("userAgent")
   let model = trim_str("model")
   let machine_raw = trim_str("machine")
-  let machine = if machine_raw.length() > 60 { machine_raw.slice(0, 60) } else { machine_raw }
+  let machine = cap_utf8_bytes(machine_raw, 60)
   let locale = trim_str("locale")
   let client_raw = trim_str("client")
-  let client_name = if client_raw.length() > 40 { client_raw.slice(0, 40) } else { client_raw }
+  let client_name = cap_utf8_bytes(client_raw, 40)
   let agent_lc = {
     let bs = agent.to_bytes()
     let sb = StringBuilder::new()
@@ -433,6 +540,7 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
     }
   }
   self.adb_sync()
+  if app_changed { self.adb_read_deferred() }
   self.device_build = build
   self.build_said.build = build
   self.moved_by_self_soon("")
@@ -469,7 +577,8 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
       self.lang
     }
   }
-  self.set_row_language(eff_lang)
+  // (what the device says as it starts: its rows worded after the first views, never at once)
+  self.set_row_language(eff_lang, reword=false)
   let product = i18n::product_of(self.cloud_origin)
   let brand = match client_name {
     "" => brand_name(product, cloud_channel_is_beta(), true)
@@ -528,8 +637,7 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
   if app_changed {
     self.device_touch("chats")
     for pair in self.refresh_chats_headers() {
-      let (json, bytes) = self.encode_sub_event(pair.0, pair.1)
-      self.emit_wire_out(json, bytes=bytes)
+      self.emit_sub_out(pair.0, pair.1)
     }
   }
   self.device_touch("prefs")
@@ -586,6 +694,13 @@ fn ClientCore::call_notify_set(self : ClientCore, req : protocol::CoreRequest, i
   match base_codec::json_get(params, "inFront") {
     Some(base_codec::Json::Bool(b)) => { self.notify_in_front = b }
     _ => ()
+  }
+  // (`dndUntil`, at or below 0 clearing it; `suppressWhenActive`: `attend.ts` `set`)
+  let rest_given = self.notify_rest_read(params)
+  if rest_given {
+    self.notify_rest_arm()
+    // (whether this device says its person is here may have changed: said, or taken back, at once)
+    self.presence_moved()
   }
   // Support both `workspaces: { wsId: boolean }` patch (`true` = heard/unmuted, `false` = muted)
   // and explicit `muted: [wsId]` array.
@@ -668,14 +783,20 @@ fn ClientCore::call_notify_set(self : ClientCore, req : protocol::CoreRequest, i
     ("message", base_codec::json_bool(self.notify_kinds.message)),
     ("billed", base_codec::json_bool(self.notify_kinds.billed)),
   ])
-  let persist_j = base_codec::json_obj([
+  let persist_fields : Array[(String, base_codec::Json)] = [
     ("on", base_codec::json_bool(self.notify_on)),
     ("asked", base_codec::json_bool(self.notify_asked)),
     ("kinds", kinds_j),
     ("preview", base_codec::json_bool(self.notify_preview)),
     ("muted", base_codec::json_arr(muted_j)),
-  ])
-  let _ = store::put_account_doc(self.db, "notify", base_codec::json_stringify(persist_j))
+  ]
+  for f in self.notify_rest_fields() {
+    persist_fields.push(f)
+  }
+  let persist_j = base_codec::json_obj(persist_fields)
+  // (in the account's deferred batch, a savepoint of its own: `prefs_doc_put`)
+  let notify_raw = base_codec::json_stringify(persist_j)
+  let _ = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { store::put_account_doc_in_burst(b, "notify", notify_raw) })
   match self.save_device_notify {
     Some(save) => {
       self.device_notify = Some(persist_j)
@@ -688,6 +809,10 @@ fn ClientCore::call_notify_set(self : ClientCore, req : protocol::CoreRequest, i
   }
   // (`attend.ts` `set`: turned off, nothing shown; else nothing shown of a workspace not heard of now)
   self.notify_set_shown()
+  // (a rest set or ended said to every page of `notify` at once: its key and its 设置 page)
+  if rest_given {
+    self.push_topic_changes("notify")
+  }
   self.push_topic_changes("chatWatch")
   // (a workspace turned off or on again: its mark says so and the badge counts it or not, `marks.ts` `marks` reading
   // `views.heard`)
@@ -705,7 +830,7 @@ fn ClientCore::call_notify_set(self : ClientCore, req : protocol::CoreRequest, i
     self.push_unregister_k(fn() -> Unit { self.reply_later(self.notify_set_answer(id)) })
     return None
   }
-  let mut shows_moved = false
+  let mut shows_moved = rest_given
   for f in ["kinds", "preview", "workspaces"] {
     match base_codec::json_get(params, f) {
       Some(base_codec::Json::Null) | None => ()
@@ -749,5 +874,34 @@ pub fn ClientCore::flush_pending_device_meta(self : ClientCore) -> Unit {
       Err(_) => ()
     }
     sql::SqlResult::Err(_) => ()
+  }
+}
+
+/// A secondary slot can commit a device change before the primary receives the call.
+/// Refresh both the router and the runtime where the primary first sees that change.
+pub fn ClientCore::refresh_chat_prefs(self : ClientCore, before : base_codec::Json, after : base_codec::Json, patch~ : Option[base_codec::Json] = None, defer_push : Bool = false) -> Unit {
+  // A secondary slot supplies complete documents. Deleted keys no longer appear in the new one.
+  let changed = fn(key : String) { match patch { Some(p) => base_codec::json_get(p, key).is_some(); None => true } }
+  if changed("groupCollapsed") {
+    for ws in collapsed_moved(before, after) { self.chats_grouped_said_again(ws) }
+  }
+  // (every workspace's folders go by it: "" names them all, `grouped_lists`)
+  if (changed("folderSort") || changed("folderStatusOrder")) && store::folder_sort_text(before) != store::folder_sort_text(after) { self.chats_grouped_said_again("") }
+  let hint_moved = changed("archiveHint") && store::archive_hint_of(before) != store::archive_hint_of(after)
+  let gone_moved = changed("failsGone") &&
+  !protocol::json_equal(base_codec::json_get(before, "failsGone").unwrap_or(base_codec::Json::Null), base_codec::json_get(after, "failsGone").unwrap_or(base_codec::Json::Null))
+  if hint_moved || gone_moved {
+    for name in ["chats", "chatRow"] {
+      self.device_touch(name)
+      if !defer_push {
+        self.push_topic_changes(name)
+      }
+    }
+  }
+  if gone_moved {
+    self.device_touch("workspaceMarks")
+    if !defer_push {
+      self.push_topic_changes("workspaceMarks")
+    }
   }
 }

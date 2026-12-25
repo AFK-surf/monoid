@@ -1,0 +1,180 @@
+import "base_codec"
+import "host_runtime"
+import "station_common"
+
+// This machine's own person, through the app here, with no account and no workspace: the requests of the app beside the
+// station (host_main's local_door.pion) go the way a member's do, as the owner of a workspace of this machine alone.
+//
+// That workspace has an id of its own, `LOCAL_WORKSPACE`, never none: what has none is the home workspace's, and would
+// be read by every member of whichever workspace this station joins later. No credential is taken for it
+// (`credential_member`) and no station is enrolled in it, so nothing reaches it over the mesh.
+
+// (a workspace id's shape, so whatever reads one takes it; the zero ULID, which no cloud makes)
+pub let LOCAL_WORKSPACE : String = "00000000000000000000000000"
+pub let LOCAL_PERSON : String = "local"
+
+pub fn local_viewer() -> Viewer {
+  Viewer::{
+    managed_by_org: false, org_mode: "", sub: LOCAL_PERSON, email: LOCAL_PERSON, name: "", role: "owner",
+    workspace: LOCAL_WORKSPACE, device: "", home: false, lock_base: None, lock_proof: None,
+  }
+}
+
+// An answer on its way to the app: its status and headers (JSON; `whole`: one part, then the end), its parts, its end.
+pub enum LocalNote {
+  Head(Int, String, Bool)
+  Part(String)
+  End
+}
+
+// Where one request's answer goes: read by the door's thread for it. `behind`: bytes told and not yet written.
+pub struct LocalReply {
+  pub notes : Channel[LocalNote]
+  behind : AtomicInt
+  // Set as the app closed its connection, so the next part ends the stream.
+  shut : AtomicInt
+}
+
+pub fn LocalReply::new() -> LocalReply {
+  LocalReply::{ notes: Channel::new(0), behind: AtomicInt::new(0), shut: AtomicInt::new(0) }
+}
+
+/// `n` bytes of a part were written to the app.
+pub fn LocalReply::wrote(self : LocalReply, n : Int) -> Unit { let _ = self.behind.fetch_add(0 - n) }
+
+/// The app closed its connection.
+pub fn LocalReply::close(self : LocalReply) -> Unit { self.shut.store(1) }
+
+fn LocalReply::part(self : LocalReply, text : String) -> Bool {
+  if self.shut.load() != 0 { return false }
+  let n = text.length()
+  if n == 0 { return true }
+  if self.behind.fetch_add(n) + n > STREAM_BEHIND { return false }
+  self.notes.send(LocalNote::Part(text))
+}
+
+struct LocalAsked {
+  reply : LocalReply
+  cancel : host_runtime::CancelToken
+  gone : AtomicInt
+  deadline : Int64
+  mut streaming : Bool
+}
+
+/// The app's request, answered on `reply`; false where the plane is stopping (nothing is told then).
+pub fn PlaneInbox::local_ask(self : PlaneInbox, method : String, path : String, headers : String, body : String, reply : LocalReply) -> Bool {
+  self.input.send(PlaneMessage::LocalAsk(method, path, headers, body, reply))
+}
+
+// The routes the plane answers a member itself. A lock is a workspace's among several stations and people: none here.
+fn Plane::local_plane_route(self : Plane, viewer : Viewer, method : String, path : String, body : String, now : Int64, secs : Int64) -> Option[(Int, String)] {
+  let bare = match path.index_of("?") { i if i >= 0 => path.slice(0, i); _ => path }
+  if bare == "/ways" { return Some(self.ways_route(viewer, method, body, now, secs, clock_now_ms_host())) }
+  if is_records_route(path) { return Some(self.ws_records_route(viewer, method, path, body)) }
+  if bare == "/station-marks" || bare == "/station-mark" { return Some(self.hub_marks_route(viewer, method, bare, body)) }
+  if bare == "/lock" || bare.starts_with("/lock/") || bare == "/workspaces" || bare.starts_with("/workspaces/") || bare.starts_with("/mesh/") {
+    return Some((404, "{\"error\":\"not found\"}"))
+  }
+  None
+}
+
+fn Plane::local_asked(self : Plane, method : String, path : String, headers : String, body : String, reply : LocalReply, now : Int64, secs : Int64) -> Unit {
+  let viewer = local_viewer()
+  if let Some((status, text)) = self.local_plane_route(viewer, method, path, body, now, secs) {
+    let (s, kind, out) = apply_s1a_get_tag(viewer, method, path, headers, status, "application/json", text)
+    local_whole(reply, s, kind, out, version=self.version)
+    return
+  }
+  let came = MemberCame::now("local")
+  let (queue, wake) = match self.members.sink {
+    Some(s) => s
+    None => { self.message_refused(method, path, headers, came, "starting"); local_whole(reply, 503, "application/json", "{\"error\":\"the station is starting; try again shortly\",\"errorCode\":{\"key\":\"station.refused.station.starting\"}}"); return }
+  }
+  if queue.full() { self.message_refused(method, path, headers, came, "busy"); self.warn_member_busy("local", path, queue); local_whole(reply, 503, "application/json", "{\"error\":\"the station is busy; try again shortly\"}"); return }
+  self.serial -= 1L
+  let token = self.serial
+  let cancel = host_runtime::CancelToken::new()
+  let gone = AtomicInt::new(0)
+  self.members.local.set(token, LocalAsked::{ reply, cancel, gone, deadline: now + ASKED_MS, streaming: false })
+  let ask = MemberAsk::{ viewer, method, path, headers, body, token, inbox: self.inbox, completion: None, once: None, cancel, gone, came }
+  if queue.put(MemberNote::Asked(ask)) {
+    if wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
+  } else {
+    let _ = self.members.local.remove(token)
+    self.message_refused(method, path, headers, came, "stopping")
+    local_whole(reply, 503, "application/json", "{\"error\":\"the station is stopping\"}")
+  }
+}
+
+// The answer whole; `version`: this station's build, which the app reads of every answer ("" where the plane is gone).
+fn local_whole(reply : LocalReply, status : Int, kind : String, body : String, version~ : String = "") -> Unit {
+  let headers = told_headers(kind)
+  if version != "" {
+    base_codec::json_obj_set(headers, "stillfail-idempotent", base_codec::json_str("1"))
+    base_codec::json_obj_set(headers, "stillfail-build", base_codec::json_str(version))
+  }
+  let _ = reply.notes.send(LocalNote::Head(status, base_codec::json_stringify(base_codec::json_obj(headers)), true))
+  if body.length() > 0 { let _ = reply.notes.send(LocalNote::Part(body)) }
+  let _ = reply.notes.send(LocalNote::End)
+}
+
+// An answer told whole (`member_told`): whether `token` was one of the app's.
+fn Plane::local_told(self : Plane, token : Int64, status : Int, kind : String, body : String) -> Bool {
+  let a = match self.members.local.get(token) { Some(a) => a; None => return false }
+  let _ = self.members.local.remove(token)
+  local_whole(a.reply, status, kind, body, version=self.version)
+  true
+}
+
+// An answer told as it goes (`stream_open`).
+fn Plane::local_stream_open(self : Plane, token : Int64, status : Int, headers : String, first : String) -> Bool {
+  let a = match self.members.local.get(token) { Some(a) => a; None => return false }
+  a.streaming = true
+  let _ = a.reply.notes.send(LocalNote::Head(status, headers, false))
+  if !a.reply.part(first) { self.local_cut(token, a) }
+  true
+}
+
+fn Plane::local_stream_more(self : Plane, token : Int64, text : String, end : Bool) -> Bool {
+  let a = match self.members.local.get(token) { Some(a) => a; None => return false }
+  if !a.reply.part(text) { self.local_cut(token, a); return true }
+  if end {
+    let _ = self.members.local.remove(token)
+    let _ = a.reply.notes.send(LocalNote::End)
+    self.stream_gone(token)
+  }
+  true
+}
+
+// The app went or fell too far behind: its connection ended, the part that serves it told. Its next stream goes on
+// from the last id it heard.
+fn Plane::local_cut(self : Plane, token : Int64, a : LocalAsked) -> Unit {
+  let _ = self.members.local.remove(token)
+  host_runtime::cancel(a.cancel)
+  let _ = a.reply.notes.send(LocalNote::End)
+  self.emit_ask_gone(token, a.gone)
+}
+
+// Requests never answered, and those whose app went before they were.
+fn Plane::local_tick(self : Plane, now : Int64) -> Unit {
+  for token in self.members.local.keys() {
+    let a = match self.members.local.get(token) { Some(a) => a; None => continue }
+    if a.reply.shut.load() != 0 { self.local_cut(token, a); continue }
+    if !a.streaming && a.deadline <= now {
+      host_runtime::cancel(a.cancel)
+      let _ = self.local_told(token, 504, "application/json", "{\"error\":\"the station did not answer in time; try again\"}")
+      self.emit_ask_gone(token, a.gone)
+    }
+  }
+}
+
+fn Plane::local_stop(self : Plane) -> Unit {
+  for token in self.members.local.keys() {
+    if let Some(a) = self.members.local.get(token) {
+      host_runtime::cancel(a.cancel)
+      if a.streaming { let _ = a.reply.notes.send(LocalNote::End) }
+      else { local_whole(a.reply, 503, "application/json", "{\"error\":\"station stopping\"}") }
+    }
+  }
+  self.members.local.clear()
+}

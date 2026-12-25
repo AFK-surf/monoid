@@ -6,7 +6,7 @@ import "sf"
 // deleting or stopping it), signing its subscription in (SignIn, LoginSteps), its sharing with the workspace's other
 // stations (ShareSection) and the workspaces it serves (WorkspacesSection), how it runs (default Fast, commands put
 // to the background), its key or its variables changed, what to do when it is in trouble (ProfileRecovery); which of the
-// machines' own logins are offered as profiles (profiles_offers); and where something is added, a station picked.
+// machines' own logins are offered as profiles; and where something is added, a station picked.
 
 ///|
 /// A machine login's runtime by name (RUNTIME_LABEL).
@@ -24,10 +24,29 @@ pub fn runtime_label(rt : String) -> String {
     "copilot" => "GitHub Copilot"
     "kiro" => "Kiro"
     "fx" => "fx"
+    "vibe" => "Mistral Vibe"
     "acp" => "ACP"
     "mar" => "Monoid Agent Runtime"
     _ => rt
   }
+}
+
+///|
+/// The provider whose plan runtime `rt` is signed in to with, as the add page names it.
+pub fn runtime_plan_provider(rt : String) -> String {
+  match rt {
+    "claude" => "anthropic"
+    "codex" => "openai"
+    "grok" => "xai"
+    "agy" => "google"
+    _ => rt
+  }
+}
+
+///|
+/// Every runtime, in the order they are offered (`format.ts` `RUNTIMES`).
+pub fn runtime_kinds() -> Array[String] {
+  ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "vibe", "acp", "mar"]
 }
 
 ///|
@@ -46,6 +65,7 @@ pub fn runtime_short(rt : String) -> String {
     "copilot" => "Copilot"
     "kiro" => "Kiro"
     "fx" => "fx"
+    "vibe" => "Vibe"
     "acp" => "ACP"
     "mar" => "MAR"
     _ => rt
@@ -62,28 +82,6 @@ fn online_stations(core : Core, here : Here, only? : String) -> Array[codec::Jso
     collections::arr_filter(a, fn(s) { flag(Some(s), "online") && (only == "" || text(Some(s), "station") == only) })
     _ => []
   }
-}
-
-///|
-/// The machine logins offered on the workspace's stations, as its `profiles` says them (`machineLogins`: each station
-/// up whose overview is read and offers one, in the stations' order, with its name and those logins), the list the
-/// Profile place opens on: nothing asked of each station for them.
-pub fn profiles_offers(profiles : Option[codec::Json]) -> Array[(codec::Json, Array[codec::Json])] {
-  collections::arr_map(items(profiles, "machineLogins"), fn(e) {
-    let e = Some(e)
-    (obj([("station", str(text(e, "station"))), ("name", str(text(e, "stationName")))]), items(e, "logins"))
-  })
-}
-
-///|
-/// The machine logins station `station` offers, as the workspace's `profiles` says them (profiles_offers).
-pub fn profiles_offers_of(profiles : Option[codec::Json], station : String) -> Array[codec::Json] {
-  for o in profiles_offers(profiles) {
-    if text(Some(o.0), "station") == station {
-      return o.1
-    }
-  }
-  []
 }
 
 ///|

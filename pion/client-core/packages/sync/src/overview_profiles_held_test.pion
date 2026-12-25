@@ -1,0 +1,383 @@
+// A `profilesPatch` beside a station's readings held in memory (`overview_write_fast.pion` `profiles_patch_held`), on
+// real SQLite (`sqlite_shell`): its profiles' slots written, the `station` row asked nothing (its readings stay held,
+// never written into it), the overview shown saying both; a disk across its step writes its field. A change to
+// the full row (a profile added or gone, a copy's `formerly`, another key, a rollback, a row written by another) writes the row whole as before, with
+// the readings held.
+
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+fn oph_profile(i : Int, used : Int, state : String) -> base_codec::Json {
+  let p = sab_profile(i, used, state)
+  let c = present::cj_with(present::cj_at(p, "check"), "detail", base_codec::json_str("slot-" + used.to_string()))
+  present::cj_with(p, "check", c)
+}
+
+fn oph_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("overview profiles held: " + msg)
+  }
+}
+
+/// A station of 80 profiles, its readings and a catalogue of `notes` beside them, written whole, then a profile
+/// patched (what proves its row as written here split).
+fn oph_station(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String, notes : Int, told : Array[String]) -> (ClientCore, Array[base_codec::Json]) {
+  let core = or_core(rt, sh, name)
+  core.events.rd.on_changed = fn(st : String, counts : Bool, running : Bool, connects : Bool, updates : Bool) -> Unit {
+    told.push(st)
+    core.overview_readings_changed(st, counts_moved=counts, running_moved=running, connects_moved=connects, updates_moved=updates)
+  }
+  let ps : Array[base_codec::Json] = []
+  for i in 0..<80 {
+    ps.push(sab_profile(i, i, "ok"))
+  }
+  let fields : Array[(String, base_codec::Json)] = []
+  for f in sab_fields(ps) {
+    if f.0 != "processes" { fields.push(f) }
+  }
+  for r in or_readings(1, 500, 1, []) {
+    fields.push(r)
+  }
+  let ns : Array[base_codec::Json] = []
+  for i in 0..<notes {
+    ns.push(base_codec::json_str("note " + i.to_string() + " of what a station says of itself, long enough to weigh"))
+  }
+  fields.push(("notes", base_codec::json_arr(ns)))
+  owf_whole(core, fields)
+  ps[0] = sab_profile(0, 100, "ok")
+  owf_event(core, "overview-patch", sab_profiles_patch(ps[0]))
+  (core, ps)
+}
+
+/// `profilesPatch` setting `p`, and the fields `set` beside it, in one event.
+fn oph_patch(core : ClientCore, p : Option[base_codec::Json], set : Array[(String, base_codec::Json)]) -> Unit {
+  let fs : Array[(String, base_codec::Json)] = []
+  if set.length() > 0 { fs.push(("set", base_codec::json_obj(set))) }
+  match p {
+    Some(x) => fs.push(("profilesPatch", base_codec::json_obj([("set", base_codec::json_arr([x]))])))
+    None => ()
+  }
+  owf_event(core, "overview-patch", base_codec::json_stringify(base_codec::json_obj(fs)))
+}
+
+/// Match only overview upserts (`sql_station_overview_upsert`); `chat-changed`
+/// writes `memory\nattachmentPending/*` via `sql_station_doc_put` without `made`.
+fn oph_station_writes(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
+  pcs_asked(sh, from, sh.ran.length(), "INSERT INTO station (address, kind, json, confirmed, made)")
+}
+
+/// The `station` row's own text, as written (split: its profiles' count alone).
+fn oph_row(core : ClientCore) -> String {
+  match core.db.all("SELECT json FROM station WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(OR_ST)]) {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_text(rs[0], 0)
+    _ => ""
+  }
+}
+
+fn oph_text(v : Option[base_codec::Json]) -> String {
+  base_codec::json_stringify(v.unwrap_or(base_codec::Json::Null))
+}
+
+/// The profile `id` as the overview shown says it.
+fn oph_shown_profile(core : ClientCore, i : Int) -> String {
+  match or_shown(core, "profiles") {
+    base_codec::Json::Arr(ps) => base_codec::json_stringify(ps[i])
+    _ => panic("overview profiles held: no profiles shown")
+  }
+}
+
+/// The profile at `i` as `station_profile` keeps it.
+fn oph_slot(core : ClientCore, i : Int) -> String {
+  match core.db.all("SELECT json FROM station_profile WHERE address = ? AND ord = ?", params=[base_codec::json_str(OR_ST), base_codec::json_int(i)]) {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_text(rs[0], 0)
+    _ => ""
+  }
+}
+
+test "overview profiles held: a profile patched over held readings asks nothing of the station row" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let told : Array[String] = []
+  let (core, ps) = oph_station(rt, sh, "oph-held", 200, told)
+  oph_must(oph_slot(core, 0) == base_codec::json_stringify(ps[0]), "slots kept: " + oph_slot(core, 0))
+  or_patch(core, or_readings(2, 501, 2, []))
+  oph_must(core.overview_readings.of(core.db.id, OR_ST).length() == 4, "the readings held")
+  let at = sh.ran.length()
+  let st_gen = core.db.table_generation("station")
+  ps[5] = oph_profile(5, 77, "ok")
+  oph_patch(core, Some(ps[5]), [])
+  oph_must(oph_station_writes(sh, at) == 0, "no station statement")
+  oph_must(core.db.table_generation("station") == st_gen, "the station table as it was")
+  oph_must(oph_slot(core, 5) == base_codec::json_stringify(ps[5]), "the slot written")
+  oph_must(oph_text(base_codec::json_get(or_kept(core), "machine")) == "{\"cpu\":1,\"memory\":3}", "kept: the readings of its last write")
+  oph_must(oph_text(Some(or_shown(core, "machine"))) == "{\"cpu\":2,\"memory\":6}", "shown: the readings held")
+  oph_must(oph_shown_profile(core, 5) == base_codec::json_stringify(ps[5]), "shown: the profile")
+  oph_must(core.overview_readings.of(core.db.id, OR_ST).length() == 4, "still held")
+  // (anything else moving: written whole, the readings held in it)
+  let at2 = sh.ran.length()
+  owf_running(core, 9)
+  oph_must(oph_station_writes(sh, at2) == 1, "counts write the row")
+  oph_must(oph_text(base_codec::json_get(or_kept(core), "machine")) == "{\"cpu\":2,\"memory\":6}", "kept: the readings held, written")
+  oph_must(core.overview_readings.of(core.db.id, OR_ST).length() == 0, "none held after")
+  oph_must(oph_slot(core, 5) == base_codec::json_stringify(ps[5]), "the slot as patched")
+  sab_same_as_reference(core, "held")
+  sh.dispose()
+}
+
+test "overview profiles held: a profile and readings in one patch hold the readings, told as they move" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let told : Array[String] = []
+  let (core, ps) = oph_station(rt, sh, "oph-both", 50, told)
+  let at = sh.ran.length()
+  let told_before = told.length()
+  ps[7] = oph_profile(7, 70, "ok")
+  // (a disk within its step, machine and processes beside a profile written: the readings told though a slot was)
+  let moved = or_readings(3, 502, 3, [])
+  oph_patch(core, Some(ps[7]), [moved[0], moved[1], moved[2]])
+  oph_must(oph_station_writes(sh, at) == 0, "no station statement")
+  oph_must(pcs_asked(sh, at, sh.ran.length(), "UPDATE station_profile ") == 1, "the slot written")
+  oph_must(told.length() == told_before + 1, "told of its readings beside the slot written: " + (told.length() - told_before).to_string())
+  let agent = core.choose_agent_overview_or_null(OR_ST)
+  oph_must(oph_text(base_codec::json_get(agent, "disk")) == oph_text(Some(moved[1].1)), "the agents' card says the disk held: " + oph_text(base_codec::json_get(agent, "disk")))
+  oph_must(oph_slot(core, 7) == base_codec::json_stringify(ps[7]), "the slot written")
+  oph_must(oph_text(Some(or_shown(core, "machine"))) == "{\"cpu\":3,\"memory\":9}", "shown: machine")
+  oph_must(oph_text(Some(or_shown(core, "processes"))) == oph_text(Some(moved[2].1)), "shown: processes")
+  oph_must(oph_shown_profile(core, 7) == base_codec::json_stringify(ps[7]), "shown: the profile")
+  oph_must(oph_text(base_codec::json_get(or_kept(core), "machine")) == "{\"cpu\":1,\"memory\":3}", "kept: machine as written")
+  // (the profile told again as it is, with a reading moved: nothing written, the readings told)
+  let n = told.length()
+  let at2 = sh.ran.length()
+  let again = or_readings(4, 502, 3, [])
+  oph_patch(core, Some(ps[7]), [again[0]])
+  oph_must(oph_station_writes(sh, at2) == 0 && pcs_asked(sh, at2, sh.ran.length(), "UPDATE station_profile ") == 0, "nothing written")
+  oph_must(told.length() == n + 1, "told of its readings: " + (told.length() - n).to_string())
+  oph_must(oph_text(Some(or_shown(core, "machine"))) == "{\"cpu\":4,\"memory\":12}", "shown: the latest")
+  sh.dispose()
+}
+
+test "overview profiles held: profile count and copy history write the row, a disk step writes its field" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let told : Array[String] = []
+  let (core, ps) = oph_station(rt, sh, "oph-whole", 50, told)
+  or_patch(core, or_readings(2, 501, 2, []))
+  // (a profile added: its count moves, the row written with the readings held)
+  let at = sh.ran.length()
+  let more = ps.copy()
+  more.push(sab_profile(80, 1, "ok"))
+  let data = base_codec::json_obj([("set", base_codec::json_obj([("profiles", base_codec::json_arr(more))]))])
+  owf_event(core, "overview-patch", base_codec::json_stringify(data))
+  oph_must(oph_station_writes(sh, at) == 1, "an added profile writes the row")
+  oph_must(oph_row(core).contains("\"profiles\":81"), "kept: its count")
+  oph_must(oph_text(base_codec::json_get(or_kept(core), "machine")) == "{\"cpu\":2,\"memory\":6}", "kept: the readings held")
+  oph_must(core.overview_readings.of(core.db.id, OR_ST).length() == 0, "none held after")
+  // (a disk across its step beside a profile)
+  let at2 = sh.ran.length()
+  more[3] = oph_profile(3, 33, "ok")
+  let disk = or_readings(2, 50, 2, [])
+  oph_patch(core, Some(more[3]), [disk[1]])
+  oph_must(oph_station_writes(sh, at2) == 0 && pcs_asked(sh, at2, sh.ran.length(), "INSERT INTO station_overview_field") == 1, "disk step writes its field")
+  oph_must(oph_text(base_codec::json_get(or_kept(core), "disk")) == base_codec::json_stringify(disk[1].1), "durable disk")
+  oph_must(oph_slot(core, 3) == base_codec::json_stringify(more[3]), "the slot written")
+  // (a copy's formerly beside a profile)
+  let at3 = sh.ran.length()
+  more[4] = oph_profile(4, 44, "ok")
+  let copies = or_readings(2, 50, 2, ["ws/old"])
+  oph_patch(core, Some(more[4]), [copies[3]])
+  oph_must(oph_station_writes(sh, at3) == 1, "a copy's formerly writes the row")
+  oph_must(oph_text(base_codec::json_get(base_codec::json_get(or_kept(core), "copies").unwrap_or(base_codec::Json::Null), "formerly")) == "[\"ws/old\"]", "kept: formerly")
+  // (a profile gone)
+  let at4 = sh.ran.length()
+  let fewer = more.copy()
+  let _ = fewer.pop()
+  let _ = fewer.pop()
+  owf_event(core, "overview-patch", base_codec::json_stringify(base_codec::json_obj([("set", base_codec::json_obj([("profiles", base_codec::json_arr(fewer))]))])))
+  oph_must(oph_station_writes(sh, at4) == 1 && oph_row(core).contains("\"profiles\":79"), "a profile gone writes its count")
+  sab_same_as_reference(core, "whole")
+  sh.dispose()
+}
+
+test "overview profiles held: a rollback or a row written by another writes the row whole again" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let told : Array[String] = []
+  let (core, ps) = oph_station(rt, sh, "oph-roll", 50, told)
+  or_patch(core, or_readings(2, 501, 2, []))
+  match core.db.exec("CREATE TEMP TRIGGER oph_boom BEFORE UPDATE OF json ON station WHEN new.json LIKE '%\"name\":\"boom\"%' BEGIN SELECT RAISE(ABORT, 'boom'); END") {
+    sql::SqlResult::Err(e) => panic("overview profiles held: trigger: " + e.message)
+    _ => ()
+  }
+  ps[9] = oph_profile(9, 99, "ok")
+  let held_patch = base_codec::json_obj([
+    ("set", base_codec::json_obj([or_readings(5, 501, 2, [])[0]])),
+    ("profilesPatch", base_codec::json_obj([("set", base_codec::json_arr([ps[9]]))])),
+  ])
+  let boom = base_codec::json_obj([("set", base_codec::json_obj([("name", base_codec::json_str("boom"))]))])
+  let r = core.events.apply_sse_batch([
+    wire::Event::{ id: None, name: "overview-patch", data: base_codec::json_stringify(held_patch) },
+    wire::Event::{ id: None, name: "overview-patch", data: base_codec::json_stringify(boom) },
+  ])
+  oph_must(r is sql::SqlResult::Err(_), "the batch rolled back")
+  oph_must(!core.events.rd.profiles_split_proven && core.events.rd.kept_json.is_none(), "its proofs let go of")
+  oph_must(oph_text(Some(or_shown(core, "machine"))) == "{\"cpu\":2,\"memory\":6}", "shown: the readings held before it")
+  oph_must(oph_slot(core, 9) == base_codec::json_stringify(sab_profile(9, 9, "ok")), "the slot as before")
+  // (after a rollback, the committed split row is re-proved on cold reload: only the patched slot is written)
+  let at = sh.ran.length()
+  oph_patch(core, Some(ps[9]), [])
+  oph_fit_writes(sh, at, 1, 1)
+  oph_must(oph_station_writes(sh, at) == 0, "after a rollback the committed split row is re-proved")
+  oph_must(oph_slot(core, 9) == base_codec::json_stringify(ps[9]), "the slot written after rollback")
+  ps[10] = oph_profile(10, 11, "ok")
+  let at2 = sh.ran.length()
+  oph_patch(core, Some(ps[10]), [])
+  oph_must(oph_station_writes(sh, at2) == 0, "proved again")
+  // (another writer's row: written whole)
+  // (as an older writer writes it: whole, its profiles in it)
+  mt_run(core.db, "UPDATE station SET json = json_set(?, '$.name', 'Outside') WHERE address = 'ws/a' AND kind = 'overview'", params=[base_codec::json_str(owf_kept_text(core))])
+  ps[11] = oph_profile(11, 12, "ok")
+  let at3 = sh.ran.length()
+  oph_patch(core, Some(ps[11]), [])
+  oph_must(oph_station_writes(sh, at3) == 1, "a row written by another is written whole")
+  oph_must(oph_slot(core, 11) == base_codec::json_stringify(ps[11]), "the slot written")
+  sh.dispose()
+}
+
+test "overview profiles held: readings moved earlier in a batch are told though a later profile patch writes its slot" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let told : Array[String] = []
+  let (core, ps) = oph_station(rt, sh, "oph-batch", 50, told)
+  let at = sh.ran.length()
+  let n = told.length()
+  let moved = or_readings(3, 502, 1, [])
+  ps[12] = oph_profile(12, 21, "ok")
+  let readings = base_codec::json_obj([("set", base_codec::json_obj([moved[0], moved[1]]))])
+  // (each told apart, as a slice already coalesced is)
+  let r = core.events.apply_sse_batch([
+    wire::Event::{ id: None, name: "overview-patch", data: base_codec::json_stringify(readings) },
+    wire::Event::{ id: None, name: "chat-changed", data: "{\"thread\":7}" },
+    wire::Event::{ id: None, name: "overview-patch", data: sab_profiles_patch(ps[12]) },
+  ], already_coalesced=true)
+  oph_must(r is sql::SqlResult::Ok(_), "the batch")
+  oph_must(oph_station_writes(sh, at) == 0, "no station statement")
+  oph_must(pcs_asked(sh, at, sh.ran.length(), "UPDATE station_profile ") == 1, "the slot written")
+  oph_must(told.length() == n + 1, "told of its readings once: " + (told.length() - n).to_string())
+  let agent = core.choose_agent_overview_or_null(OR_ST)
+  oph_must(oph_text(base_codec::json_get(agent, "disk")) == oph_text(Some(moved[1].1)), "the agents' card says the disk held")
+  sh.dispose()
+}
+
+test "overview profiles held: readings moved after a profile patch in a batch are told, a profile alone tells none" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let told : Array[String] = []
+  let (core, ps) = oph_station(rt, sh, "oph-batch-after", 50, told)
+  // (a profile alone: its slot written, no readings told)
+  let n0 = told.length()
+  ps[13] = oph_profile(13, 31, "ok")
+  oph_patch(core, Some(ps[13]), [])
+  oph_must(told.length() == n0, "a profile alone tells no readings")
+  let at = sh.ran.length()
+  let n = told.length()
+  let moved = or_readings(3, 502, 1, [])
+  ps[14] = oph_profile(14, 41, "ok")
+  let readings = base_codec::json_obj([("set", base_codec::json_obj([moved[0], moved[1]]))])
+  // (each told apart, as a slice already coalesced is)
+  let r = core.events.apply_sse_batch([
+    wire::Event::{ id: None, name: "overview-patch", data: sab_profiles_patch(ps[14]) },
+    wire::Event::{ id: None, name: "chat-changed", data: "{\"thread\":7}" },
+    wire::Event::{ id: None, name: "overview-patch", data: base_codec::json_stringify(readings) },
+  ], already_coalesced=true)
+  oph_must(r is sql::SqlResult::Ok(_), "the batch")
+  oph_must(oph_station_writes(sh, at) == 0, "no station statement")
+  oph_must(pcs_asked(sh, at, sh.ran.length(), "UPDATE station_profile ") == 1, "the slot written")
+  oph_must(told.length() == n + 1, "told of its readings once: " + (told.length() - n).to_string())
+  let agent = core.choose_agent_overview_or_null(OR_ST)
+  oph_must(oph_text(base_codec::json_get(agent, "disk")) == oph_text(Some(moved[1].1)), "the agents' card says the disk held")
+  sh.dispose()
+}
+
+fn oph_fit_writes(sh : sqlite_shell::SqliteShell, at : Int, deletes : Int, puts : Int) -> Unit {
+  let end = sh.ran.length()
+  oph_must(pcs_asked(sh, at, end, "DELETE FROM station_fit ") == deletes, "other shapes removed " + deletes.to_string() + " times")
+  oph_must(pcs_asked(sh, at, end, "INSERT OR REPLACE INTO station_fit") == puts, "fit written " + puts.to_string() + " times")
+}
+
+fn oph_fit_patch(core : ClientCore, sh : sqlite_shell::SqliteShell, p : base_codec::Json, deletes : Int, puts : Int, readable : Bool = true) -> Unit {
+  let at = sh.ran.length()
+  oph_patch(core, Some(p), [])
+  oph_must(oph_station_writes(sh, at) == 0, "companion only")
+  oph_must(ocs_profile_updates(sh, at) == 1 && pcs_asked(sh, at, sh.ran.length(), "UPDATE station_profile SET json = ? WHERE address = ? AND ord = ?") == 1, "only the slot JSON")
+  oph_fit_writes(sh, at, deletes, puts)
+  oph_must(pcs_int(core, "SELECT count(*) FROM station_fit WHERE address='ws/a'") == 1, "one shape")
+  oph_must(read_overview_fit_db(core.db, OR_ST) == Some(readable) && core.events.fit_row_kept(core.db) == Some(readable), "stored and remembered fit")
+}
+
+test "overview profiles held: only a proved fit survives a companion write" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (warm, _) = sab_station(rt, sh, "oph-fit")
+  oph_fit_patch(warm, sh, oph_profile(3, 31, "ok"), 0, 0)
+  let core = ocs_reopen(rt, sh, "oph-fit", warm)
+  oph_fit_patch(core, sh, oph_profile(3, 32, "ok"), 1, 1)
+  oph_fit_patch(core, sh, oph_profile(3, 33, "ok"), 0, 0)
+  mt_run(core.db, "INSERT INTO station_fit(address,shapes,readable) VALUES ('ws/a','old',0)")
+  oph_fit_patch(core, sh, oph_profile(3, 34, "ok"), 1, 1)
+  mt_run(core.db, "DELETE FROM station_fit WHERE address='ws/a'")
+  oph_fit_patch(core, sh, oph_profile(3, 35, "ok"), 1, 1)
+  mt_run(core.db, "UPDATE station_fit SET readable=0 WHERE address='ws/a'")
+  oph_fit_patch(core, sh, oph_profile(3, 36, "ok"), 1, 1)
+  let field_at = sh.ran.length()
+  or_patch(core, [("builtAt", base_codec::json_int(42))])
+  oph_must(oph_station_writes(sh, field_at) == 0, "builtAt kept beside the primary")
+  let at = sh.ran.length()
+  or_patch(core, [("name", base_codec::json_str("Station B"))])
+  oph_must(oph_station_writes(sh, at) == 1, "primary update")
+  oph_fit_writes(sh, at, 0, 1)
+  oph_must(sab_fits(core), "trigger removed the previous fit")
+  sh.dispose()
+}
+
+test "overview profiles held: a profile can break and restore readability" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, _) = sab_station(rt, sh, "oph-flip")
+  let good = sab_profile(4, 42, "ok")
+  let bad = present::cj_with(good, "homeExists", base_codec::json_str("invalid"))
+  for readable in [false, true] {
+    let _ = core.take_station_overview_delta(OR_ST)
+    oph_fit_patch(core, sh, if readable { good } else { bad }, 0, 1, readable~)
+    match core.take_station_overview_delta(OR_ST) {
+      Some(d) => oph_must(d.fit_changed, "readability changed")
+      None => panic("missing profile delta")
+    }
+  }
+  sh.dispose()
+}
+
+test "overview profiles held: another station keeps the proof and a lost commit drops it" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, ps) = sab_station(rt, sh, "oph-other-fit")
+  let other = StationEvents::new("ws", "ws/b", core.db, core.outbox, SimStation::new(rt).transport())
+  let data = base_codec::json_stringify(base_codec::json_obj(sab_fields(ps)))
+  let _ = pcb_ok(other.apply_sse_batch([wire::Event::{ id: None, name: "overview", data }]))
+  oph_must(pcs_int(core, "SELECT count(*) FROM station_profile WHERE address='ws/b'") == ps.length() && read_overview_fit_db(core.db, "ws/b") == Some(true), "other station written")
+  oph_fit_patch(core, sh, oph_profile(5, 55, "ok"), 0, 0)
+  let _ = pcb_ok(core.db.flush_soon())
+  core.events.set_mirror_commit_timer(mirror_commit_timer(rt))
+  let before = oph_slot(core, 5)
+  oph_fit_patch(core, sh, oph_profile(5, 56, "ok"), 0, 0)
+  sh.fail_commits = 1
+  oph_must(core.db.flush_soon() is sql::SqlResult::Err(_), "deferred commit lost")
+  oph_must(oph_slot(core, 5) == before && core.events.fit_row_kept(core.db).is_none(), "rolled back slot and proof")
+  oph_fit_patch(core, sh, oph_profile(5, 57, "ok"), 1, 1)
+  let _ = pcb_ok(core.db.flush_soon())
+  sh.dispose()
+}

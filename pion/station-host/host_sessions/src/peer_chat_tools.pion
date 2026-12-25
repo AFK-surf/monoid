@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_mesh"
+import "host_runtime"
 import "readops_core"
 import "sql_db"
 import "station_common"
@@ -40,7 +41,7 @@ fn moved_read(db : sql_db::Db, caller : String, workspace : Option[String], clou
   handed_to(db,caller,home,key).is_some()
 }
 
-fn peer_read_tool(w : World, call : StationTool, cloud : base_codec::Json, ws : String, args : base_codec::Json) -> Result[String,String] {
+fn peer_read_tool(w : World, call : StationTool, cloud : base_codec::Json, ws : String, args : base_codec::Json, reads~ : Option[IndexStop] = None) -> Result[ToolStep,String] {
   let chat = field(args,"chat").trim()
   let own = field(cloud,"station")
   let remote = remote_chat_reference(chat,own)
@@ -48,18 +49,21 @@ fn peer_read_tool(w : World, call : StationTool, cloud : base_codec::Json, ws : 
     Some((there,station)) if there==ws => (station,chat)
     // (a chat of another workspace shared with this one: read the shared way, xshare_pages.pion `send_to`)
     Some((_,station)) if call.xshare.is_some() && call.name=="chat_read" => (station,chat)
+    Some((_,_)) if call.name=="session_history" => return Err("execution history is not shared with other workspaces; read the chat itself with chat_read")
     Some(_) => return Err("that chat is not shared with your workspace")
     None => {
-      let db = match sql_db::Db::attach(call.data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
+      let db = stopped_store_open(call.data,500,reads)?
       let key = moved_read_key(chat,own,ws)
       let moved = handed_to(db,call.session,field(cloud,"workspace"),key)
+      if index_stop_said(reads) { db.close(); return Err(READ_STOPPED) }
       match moved {
         Some((station,there)) if there==ws => { db.close(); (station,key) }
         _ => {
           if call.name != "session_history" { db.close(); return Err("the chat has not moved") }
-          let result = peer_execution_history(db,call.data,cloud,ws,chat,args)
+          let result = peer_execution_history(db,call.data,cloud,ws,chat,args,reads~)
           db.close()
-          return match result { Ok(v) => Ok(field(v,"text")); Err(e) => Err(e.message) }
+          if index_stop_said(reads) { return Err(READ_STOPPED) }
+          return match result { Ok(v) => Ok(ToolSaid(Ok(field(v,"text")))); Err(e) => Err(e.message) }
         }
       }
     }
@@ -73,16 +77,18 @@ fn peer_read_tool(w : World, call : StationTool, cloud : base_codec::Json, ws : 
     ("method",base_codec::json_str("session.read")),("session",base_codec::json_str(call.session)),
     ("tool",base_codec::json_str(call.name)),("args",base_codec::json_obj(read)),
   ])
-  let answer = peer_ask(plane,call.xshare,ws,station,request)?
-  if call.name=="chat_read" { read_peer_attachments(call,plane,cloud,ws,station,reference,args,answer) }
-  else { text_from_peer(answer) }
+  // (as `peer_ask` asks it: a read is no message, so no grant goes with it)
+  let (asked,where) = match call.xshare { Some(x) => x.address_from(ws,station,request,stop=call.stop); None => (request,ws) }
+  if host_runtime::cancelled(call.stop) { return Err(READ_STOPPED) }
+  let told = if call.name=="chat_read" { AnswerRead(base_codec::json_stringify(cloud),ws,station,reference,base_codec::json_stringify(args)) } else { AnswerText }
+  Ok(ToolAsked(ToolAsk::{call:call,plane:plane,ws:Some(where),station:station,request:base_codec::json_stringify(asked),answer:told}))
 }
 
 fn text_from_peer(answer : host_mesh::PeerAnswer) -> Result[String,String] {
   match prop(answer.json(),"text") { Str(t) => Ok(t); _ => Err("the station did not return text") }
 }
 
-fn peer_tool(w : World, call : StationTool, home : Option[String], args : base_codec::Json) -> Result[String,String] {
+fn peer_tool(w : World, call : StationTool, home : Option[String], args : base_codec::Json, reads~ : Option[IndexStop] = None) -> Result[ToolStep,String] {
   let ws = call.workspace.unwrap_or(home.unwrap_or(""))
   let cloud = match disk_json(w,call.data+"/mesh/cloud.json") {
     Ok(value) => value
@@ -90,11 +96,11 @@ fn peer_tool(w : World, call : StationTool, home : Option[String], args : base_c
     Err(e) => return Err(e)
   }
   if call.name=="session_history" && ws!="*" && remote_chat_reference(field(args,"chat"),field(cloud,"station")).is_none() {
-    return peer_read_tool(w,call,cloud,ws,args)
+    return peer_read_tool(w,call,cloud,ws,args,reads~)
   }
   if ws == "" || ws=="*" { return Err("workspace required") }
-  if call.name == "chat_list" { return list_peer_chats(call,cloud,ws,args) }
-  if call.name=="chat_read" || call.name=="session_history" { return peer_read_tool(w,call,cloud,ws,args) }
+  if call.name == "chat_list" { return list_peer_chats(call,cloud,ws,args,reads~) }
+  if call.name=="chat_read" || call.name=="session_history" { return peer_read_tool(w,call,cloud,ws,args,reads~) }
   if call.name=="search" { return peer_search(call,cloud,home,ws,args) }
   let plane = match call.plane { Some(p) => p; None => return Err("station directory unavailable") }
   let request_ws = Some(ws)
@@ -114,9 +120,10 @@ fn peer_tool(w : World, call : StationTool, home : Option[String], args : base_c
     }
   }
   if call.name=="chat_configure" && has_classification(args) {
-    if has_chat_settings(args) { return Err("project/tags cannot be combined with runtime, model, preset, repick or for changes; call chat_configure separately") }
-    let classified = plane.ask_cancel(call.stop,request_ws,station,classified_request(call.session,chat,args),None)?
-    return Ok(classified.result)
+    if base_codec::json_get(args,"title").is_some() { return Err("title cannot be combined with other changes; call chat_configure separately") }
+    if has_chat_settings(args) { return Err("tags cannot be combined with runtime, model, preset, repick or for changes; call chat_configure separately") }
+    let request = classified_request(call.session,chat,args,tags_only=true)
+    return Ok(ToolAsked(ToolAsk::{call:call,plane:plane,ws:request_ws,station:station,request:base_codec::json_stringify(request),answer:AnswerTags}))
   }
   let method = if call.name=="chat_archive" { "session.archive" } else { "session.configure" }
   let fields : Array[(String,base_codec::Json)] = [
@@ -148,78 +155,65 @@ fn peer_tool(w : World, call : StationTool, home : Option[String], args : base_c
       fields.push(("lead",base_codec::json_obj([("mode",prop(args,"for")),("parent",base_codec::json_str(call.session)),("parentTitle",base_codec::json_str(title)),("parentAncestors",base_codec::json_arr(parents))])))
     }
   }
-  let answer = match plane.ask_cancel(call.stop,request_ws,station,base_codec::json_obj(fields),None) {
-    Ok(a) => a
-    Err(e) if method == "session.archive" => return Err("archive request to station " + station + " failed: " + e + ". It may already be archived; call chat_archive again with the same chat")
-    Err(e) => return Err(e)
-  }
-  if method=="session.configure" && field(args,"for")!="" {
-    remember_peer_leader(call,station,field(args,"for"),answer.json())?
-  }
-  text_from_peer(answer)
+  let told = if method == "session.archive" { AnswerArchive(station) } else if field(args,"for") != "" { AnswerLeader(field(args,"for")) } else { AnswerText }
+  Ok(ToolAsked(ToolAsk::{call:call,plane:plane,ws:request_ws,station:station,request:base_codec::json_stringify(base_codec::json_obj(fields)),answer:told}))
 }
 
-fn list_peer_chats(call : StationTool, cloud : base_codec::Json, ws : String, args : base_codec::Json) -> Result[String,String] {
+fn list_peer_chats(call : StationTool, cloud : base_codec::Json, ws : String, args : base_codec::Json, reads~ : Option[IndexStop] = None) -> Result[ToolStep,String] {
   let named = field(args,"station").trim()
   let ws_opt = Some(ws)
-  if named == "" { return Ok(own_chat_listing(call.data,cloud,ws,args)? + shared_listing(call.xshare,ws,args)) }
+  if named == "" { return Ok(ToolSaid(Ok(own_chat_listing(call.data,cloud,ws,args,reads~)? + shared_listing(call.xshare,ws,args)))) }
   let plane = match call.plane { Some(p) => p; None => return Err("station directory unavailable") }
   let request = base_codec::json_obj([
     ("method",base_codec::json_str("session.list")),("session",base_codec::json_str(call.session)),("args",args),
   ])
   if station_common::ascii_lower(named) != "all" {
-    let id = workspace_station(call.plane,ws_opt,named)?
-    if id == "" { return own_chat_listing(call.data,cloud,ws,args) }
-    return remote_chat_list_text(plane.ask_cancel(call.stop,ws_opt,id,request,None)?,args)
+    let id = workspace_station(call.plane,ws_opt,named,stop=call.stop)?
+    if id == "" { return Ok(ToolSaid(own_chat_listing(call.data,cloud,ws,args,reads~))) }
+    return Ok(ToolAsked(ToolAsk::{call:call,plane:plane,ws:ws_opt,station:id,request:base_codec::json_stringify(request),answer:AnswerList(base_codec::json_stringify(args))}))
   }
-  let directory = match base_codec::json_parse(plane.list(ws_opt,"")?) { Ok(v) => v; Err(e) => return Err(e) }
+  let directory = match base_codec::json_parse(plane.list(ws_opt,"",stop=call.stop)?) { Ok(v) => v; Err(e) => return Err(e) }
   let own = field(cloud,"station")
-  let requests = host_mesh::ReplyQueue::new(0)
   let stations : Array[String] = []
   let lines : Array[String] = []
-  let mut pending = 0
+  let ids : Array[String] = []
+  let fills : Array[Int] = []
+  let until = gather_now()+20000L
   for station in values(prop(directory,"stations")) {
     let id = field(station,"id")
     if id == "" || id.starts_with("sandbox:") || ["tasks","rig"].contains(field(station,"mode")) { continue }
-    let name = optional(field(station,"name")).unwrap_or(id)
-    let token = stations.length().to_int64()
-    stations.push(name)
-    let to = host_mesh::Reply::{queue:requests,token:token,wake:0L}
+    stations.push(optional(field(station,"name")).unwrap_or(id))
     if id == own {
-      match own_chat_listing(call.data,cloud,ws,args) { Ok(v) => lines.push(v); Err(e) => lines.push("Not listed: "+e) }
+      match own_chat_listing(call.data,cloud,ws,args,reads~) { Ok(v) => lines.push(v); Err(e) => lines.push("Not listed: "+e) }
     } else {
+      ids.push(id)
+      fills.push(lines.length())
       lines.push("Not listed: station did not answer")
-      let _ = plane.ask_to(ws_opt,id,request,None,to)
-      pending += 1
     }
   }
-  let deadline = clock_monotonic_us()/1000L+20000L
-  for _ in 0..<pending {
-    let left = deadline-clock_monotonic_us()/1000L
-    if left <= 0L { break }
-    match requests.recv_timeout(left) {
-      Ok(Some(rep)) => {
-        let result = match rep.result { Ok(v) => remote_chat_list_text(v,args); Err(e) => Err(e) }
-        lines[rep.token.to_int()] = match result { Ok(v) => v; Err(e) => "Not listed: "+e }
-      }
-      _ => break
-    }
-  }
-  let sections : Array[String] = []
-  for i in 0..<stations.length() { sections.push("## "+stations[i]+"\n"+lines[i]) }
-  Ok(sections.join("\n\n"))
+  // (what a stop left out is not a station that did not answer)
+  if host_runtime::cancelled(call.stop) || index_stop_said(reads) { return Err(READ_STOPPED) }
+  if ids.length() == 0 { return Ok(ToolSaid(Ok(chat_list_sections(stations,lines)))) }
+  Ok(ToolGathers(ToolGather::{call:call,plane:plane,ws:ws,from:GatherPeers(ids.to_imm()),request:base_codec::json_stringify(request),until:until,then:GatherList(stations.to_imm(),lines.to_imm(),fills.to_imm(),base_codec::json_stringify(args))}))
 }
 
-fn own_chat_listing(data : String, cloud : base_codec::Json, ws : String, args : base_codec::Json) -> Result[String,String] {
-  let db = match sql_db::Db::attach(data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
+fn chat_list_sections(names : Array[String], lines : Array[String]) -> String {
+  let sections : Array[String] = []
+  for i in 0..<names.length() { sections.push("## "+names[i]+"\n"+lines[i]) }
+  sections.join("\n\n")
+}
+
+fn own_chat_listing(data : String, cloud : base_codec::Json, ws : String, args : base_codec::Json, reads~ : Option[IndexStop] = None) -> Result[String,String] {
+  let db = stopped_store_open(data,500,reads)?
   let result = peer_chat_list(db,cloud,ws,args)
   db.close()
+  if index_stop_said(reads) { return Err(READ_STOPPED) }
   Ok(field(result?,"text"))
 }
 
 fn remote_chat_list_text(response : host_mesh::PeerAnswer, args : base_codec::Json) -> Result[String,String] {
-  let filtered = prop(args,"compact") is Bool(true) || prop(args,"project") is Str(_) || number_arg(args,"offset",0,2147483647,0)>0
-  if filtered && !(prop(response.json(),"filtered") is Bool(true)) { return Err("station does not support project, offset and compact filters") }
+  let filtered = prop(args,"compact") is Bool(true) || number_arg(args,"offset",0,2147483647,0)>0
+  if filtered && !(prop(response.json(),"filtered") is Bool(true)) { return Err("station does not support offset and compact filters") }
   text_from_peer(response)
 }
 
@@ -227,7 +221,7 @@ fn remote_chat_list_text(response : host_mesh::PeerAnswer, args : base_codec::Js
 // with session_send where allowed. Not for a filtered or compact list.
 fn shared_listing(xshare : Option[XshareHandle], ws : String, args : base_codec::Json) -> String {
   let x = match xshare { Some(x) => x; None => return "" }
-  let filtered = prop(args,"compact") is Bool(true) || field(args,"model") != "" || field(args,"created_by") != "" || prop(args,"archived") is Bool(_) || prop(args,"project") is Str(_) || number_arg(args,"offset",0,2147483647,0) > 0
+  let filtered = prop(args,"compact") is Bool(true) || field(args,"model") != "" || field(args,"created_by") != "" || prop(args,"archived") is Bool(_) || number_arg(args,"offset",0,2147483647,0) > 0
   if filtered { return "" }
   let query = station_common::ascii_lower(field(args,"query").trim())
   let limit = number_arg(args,"limit",1,100,20)

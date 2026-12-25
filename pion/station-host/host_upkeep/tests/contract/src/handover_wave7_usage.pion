@@ -40,11 +40,12 @@ fn w7u_seed_chat(w : World, data : String, key : String, ts : String, call_count
       "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message',?2,'person','ada','hi',100)",
       [sql_db::int64_to_json(tid), base_codec::json_str(ts)],
     )?
-    for i in 0..<call_count {
-      let cid = prefix + "-" + i.to_string()
+    if call_count > 0 {
       let _ = t.run(
-        "INSERT INTO usage(id,session,thread,runtime,profile,model,input,output,cache_read,cache_write,cache_write_long,calls,context,at) VALUES(?1,?2,?3,'claude','cc','claude-sonnet-4-5',10,2,0,0,0,1,100,?4)",
-        [base_codec::json_str(cid), base_codec::json_str(key), sql_db::int64_to_json(tid), base_codec::json_int(1000 + i)],
+        "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i < ?4) "
+        + "INSERT INTO usage(id,session,thread,runtime,profile,model,input,output,cache_read,cache_write,cache_write_long,calls,context,at) "
+        + "SELECT ?1 || '-' || i, ?2, ?3, 'claude', 'cc', 'claude-sonnet-4-5', 10, 2, 0, 0, 0, 1, 100, 1000 + i FROM seq",
+        [base_codec::json_str(prefix), base_codec::json_str(key), sql_db::int64_to_json(tid), base_codec::json_int(call_count - 1)],
       )?
     }
     let _ = t.run(
@@ -123,21 +124,28 @@ fn w7u_run_handover(
       }
       Ok(ans)
     },
-    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       ins.answer_from(w, from_id, "w1", base_codec::json_stringify(req), None, spool=spooled(to_dir, f), flushing=Some(contract_noop_flush))
-    },
+    }),
   )
   ins.release_all_update_holds()
   r
 }
 
+// The two halves share no station directory, so the suite runs each as its own process, side by side.
 fn w7_handover_usage_case(w : World, root : String) -> Result[Unit, String] {
+  w7_handover_usage_sync_case(w, root)?
+  w7_handover_usage_regressions_case(w, root)
+}
+
+fn w7_handover_usage_sync_pair14(w : World, root : String) -> Result[Unit, String] {
   let a = root + "/usage-a"
   let b = root + "/usage-b"
   let c = root + "/usage-c"
   station_dir(w, a, false)?
   station_dir(w, b, false)?
   station_dir(w, c, false)?
+  let held1 = hold_stores([a, b, c])?
 
   // 1) Inline usage transfer: chat:u1 goes to B with usage=true -> sync_handed_usage sends 0 requests.
   let _ = w7u_seed_chat(w, a, "chat:u1", "10.1", 3, "u1")?
@@ -154,11 +162,41 @@ fn w7_handover_usage_case(w : World, root : String) -> Result[Unit, String] {
   })
   debug_assert(inline_reqs == 0, "inline-sent chat must not trigger handover.usage RPCs: " + inline_reqs.to_string())
 
+  // 4) Three-station forwarding A -> B -> C.
+  let _ = w7u_seed_chat(w, a, "chat:f1", "14.1", 2, "f1")?
+  w7u_run_handover(w, a, "A", b, "B", "beta", "h-f1-ab", "chat:f1", true)?
+  w7u_run_handover(w, b, "B", c, "C", "gamma", "h-f1-bc", "chat:f1", false)?
+  let lang_b1 = host_upkeep::config_lang(w, b)
+  let lang_c = host_upkeep::config_lang(w, c)
+  let hops : Array[String] = []
+  host_upkeep::sync_handed_usage(w, a, "A", "w1", "B", fn(to : String, ws : String) -> ((base_codec::Json) -> Result[base_codec::Json, String]) {
+    fn(req : base_codec::Json) -> Result[base_codec::Json, String] {
+      hops.push(to)
+      let (ans, _) = if to == "B" {
+        host_upkeep::handover_usage(w, b, "w1", "A", ws, req, lang_b1)?
+      } else {
+        host_upkeep::handover_usage(w, c, "w1", "A", ws, req, lang_c)?
+      }
+      Ok(ans)
+    }
+  })
+  debug_assert(hops.length() >= 2 && hops[hops.length() - 2] == "B" && hops[hops.length() - 1] == "C", "forwarded B -> C")
+  let (c_f1_c, c_f1_inp) = w7u_usage_count_and_input(c, "chat:f1")?
+  let (b_f1_c, _) = w7u_usage_count_and_input(b, "chat:f1")?
+  debug_assert(c_f1_c == 2 && c_f1_inp == 20, "C received forwarded chat:f1 calls")
+  debug_assert(b_f1_c == 0, "B did not store calls for chat already moved to C")
+
+  let_go(held1)
+  Ok(())
+}
+
+fn w7_handover_usage_sync_pair23(w : World, root : String) -> Result[Unit, String] {
   // 2) Legacy peer on fresh pair: hand chat:u2 (3 calls) and chat:u3 (1003 calls) with usage stripped from handover.begin.
   let a2 = root + "/usage-a2"
   let b2 = root + "/usage-b2"
   station_dir(w, a2, false)?
   station_dir(w, b2, false)?
+  let held2 = hold_stores([a2, b2])?
   let _ = w7u_seed_chat(w, a2, "chat:u2", "11.1", 3, "u2")?
   let _ = w7u_seed_chat(w, a2, "chat:u3", "12.1", 1003, "u3")?
   w7u_run_handover(w, a2, "A", b2, "B", "beta", "h-u2", "chat:u2", true)?
@@ -231,35 +269,22 @@ fn w7_handover_usage_case(w : World, root : String) -> Result[Unit, String] {
   let (b_a0_c, b_a0_inp) = w7u_usage_count_and_input(b2, "chat:a0")?
   debug_assert(b_a0_c == 2 && b_a0_inp == 20, "chat:a0 delivered after watermark reset")
 
-  // 4) Three-station forwarding A -> B -> C.
-  let _ = w7u_seed_chat(w, a, "chat:f1", "14.1", 2, "f1")?
-  w7u_run_handover(w, a, "A", b, "B", "beta", "h-f1-ab", "chat:f1", true)?
-  w7u_run_handover(w, b, "B", c, "C", "gamma", "h-f1-bc", "chat:f1", false)?
-  let lang_b1 = host_upkeep::config_lang(w, b)
-  let lang_c = host_upkeep::config_lang(w, c)
-  let hops : Array[String] = []
-  host_upkeep::sync_handed_usage(w, a, "A", "w1", "B", fn(to : String, ws : String) -> ((base_codec::Json) -> Result[base_codec::Json, String]) {
-    fn(req : base_codec::Json) -> Result[base_codec::Json, String] {
-      hops.push(to)
-      let (ans, _) = if to == "B" {
-        host_upkeep::handover_usage(w, b, "w1", "A", ws, req, lang_b1)?
-      } else {
-        host_upkeep::handover_usage(w, c, "w1", "A", ws, req, lang_c)?
-      }
-      Ok(ans)
-    }
-  })
-  debug_assert(hops.length() >= 2 && hops[hops.length() - 2] == "B" && hops[hops.length() - 1] == "C", "forwarded B -> C")
-  let (c_f1_c, c_f1_inp) = w7u_usage_count_and_input(c, "chat:f1")?
-  let (b_f1_c, _) = w7u_usage_count_and_input(b, "chat:f1")?
-  debug_assert(c_f1_c == 2 && c_f1_inp == 20, "C received forwarded chat:f1 calls")
-  debug_assert(b_f1_c == 0, "B did not store calls for chat already moved to C")
+  let_go(held2)
+  Ok(())
+}
 
+fn w7_handover_usage_sync_case(w : World, root : String) -> Result[Unit, String] {
+  w7_handover_usage_sync_pair14(w, root)?
+  w7_handover_usage_sync_pair23(w, root)
+}
+
+fn w7_handover_usage_reg_pair3(w : World, root : String) -> Result[Unit, String] {
   // 5) P1-1 regression: chat with ONLY session_usage and zero usage rows is still synced.
   let a3 = root + "/usage-a3"
   let b3 = root + "/usage-b3"
   station_dir(w, a3, false)?
   station_dir(w, b3, false)?
+  let held3 = hold_stores([a3, b3])?
   let _ = w7u_seed_chat(w, a3, "chat:s0", "15.1", 0, "s0")?
   w7u_run_handover(w, a3, "A", b3, "B", "beta", "h-s0", "chat:s0", true)?
   let lang_b3 = host_upkeep::config_lang(w, b3)
@@ -278,7 +303,7 @@ fn w7_handover_usage_case(w : World, root : String) -> Result[Unit, String] {
       db.close()
       debug_assert(has_su, "B received session_usage for chat:s0 with 0 usage rows")
     }
-    Err(e) => return Err(e.message)
+    Err(e) => { let_go(held3); return Err(e.message) }
   }
 
   // 6) P1-2 regression: lost final show(done:true) reply + settle_outs still resets watermark and delivers calls.
@@ -310,9 +335,9 @@ fn w7_handover_usage_case(w : World, root : String) -> Result[Unit, String] {
       }
       Ok(ans)
     },
-    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       ins_p1.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b3, f), flushing=Some(contract_noop_flush))
-    },
+    }),
   )
   ins_p1.release_all_update_holds()
   debug_assert(r_p1.is_err(), "hand_over must fail at show(done) when reply is dropped")
@@ -331,12 +356,17 @@ fn w7_handover_usage_case(w : World, root : String) -> Result[Unit, String] {
   })
   let (b3_p1_c, b3_p1_inp) = w7u_usage_count_and_input(b3, "chat:p1")?
   debug_assert(b3_p1_c == 2 && b3_p1_inp == 20, "P1-2: chat:p1 calls delivered after dropped show(done) + settle_outs: " + b3_p1_c.to_string())
+  let_go(held3)
+  Ok(())
+}
 
+fn w7_handover_usage_reg_pair4(w : World, root : String) -> Result[Unit, String] {
   // 7) P1-3 regression: mid-sync handover without inline usage bumps reset generation so stale cursor is never written over it.
   let a4 = root + "/usage-a4"
   let b4 = root + "/usage-b4"
   station_dir(w, a4, false)?
   station_dir(w, b4, false)?
+  let held4 = hold_stores([a4, b4])?
   let _ = w7u_seed_chat(w, a4, "chat:m0", "17.1", 2, "m0")?
   let _ = w7u_seed_chat(w, a4, "chat:m2", "18.1", 2, "m2")?
   w7u_run_handover(w, a4, "A", b4, "B", "beta", "h-m2", "chat:m2", true)?
@@ -355,12 +385,17 @@ fn w7_handover_usage_case(w : World, root : String) -> Result[Unit, String] {
   let (b4_m0_c, _) = w7u_usage_count_and_input(b4, "chat:m0")?
   let (b4_m2_c, _) = w7u_usage_count_and_input(b4, "chat:m2")?
   debug_assert(b4_m0_c == 2 && b4_m2_c == 2, "P1-3: mid-sync reset delivers earlier chat:m0 without being clobbered by chat:m2: " + b4_m0_c.to_string() + "/" + b4_m2_c.to_string())
+  let_go(held4)
+  Ok(())
+}
 
+fn w7_handover_usage_reg_pair5(w : World, root : String) -> Result[Unit, String] {
   // 8) chat-handover-usage:152-168: mid-handover counts-stage failure rollback restoring prior usage_files and session_usage while reverting only newly added call a-4.
   let a5 = root + "/usage-a5"
   let b5 = root + "/usage-b5"
   station_dir(w, a5, false)?
   station_dir(w, b5, false)?
+  let held5 = hold_stores([a5, b5])?
   let rb_key = "chat:rb1"
   let tid_a5 = w7u_seed_chat(w, a5, rb_key, "19.1", 3, "a")?
   w7u_run_handover(w, a5, "A", b5, "B", "beta", "h-rb-1", rb_key, false)?
@@ -382,7 +417,7 @@ fn w7_handover_usage_case(w : World, root : String) -> Result[Unit, String] {
       )
       db.close()
     }
-    Err(e) => return Err(e.message)
+    Err(e) => { let_go(held5); return Err(e.message) }
   }
   w7u_run_handover(w, b5, "B", a5, "A", "alpha", "h-rb-2", rb_key, false)?
   // Record a-4 + updated usage_files offset (1200) + updated session_usage on A.
@@ -399,7 +434,7 @@ fn w7_handover_usage_case(w : World, root : String) -> Result[Unit, String] {
       )
       db.close()
     }
-    Err(e) => return Err(e.message)
+    Err(e) => { let_go(held5); return Err(e.message) }
   }
   let snap = fn(dir : String) -> Result[(String, String, String), String] {
     let db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
@@ -447,9 +482,9 @@ fn w7_handover_usage_case(w : World, root : String) -> Result[Unit, String] {
       }
       ins_rb.answer_from(w, "A", "w1", base_codec::json_stringify(req), bytes, flushing=Some(contract_noop_flush))
     },
-    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       ins_rb.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b5, f), flushing=Some(contract_noop_flush))
-    },
+    }),
   )
   ins_rb.release_all_update_holds()
   debug_assert(r_rb.is_err(), "counts-stage failure must fail handover")
@@ -466,7 +501,14 @@ fn w7_handover_usage_case(w : World, root : String) -> Result[Unit, String] {
       db.close()
       debug_assert(handed.is_none(), "A remains unhanded after counts-stage rollback")
     }
-    Err(e) => return Err(e.message)
+    Err(e) => { let_go(held5); return Err(e.message) }
   }
+  let_go(held5)
   Ok(())
+}
+
+fn w7_handover_usage_regressions_case(w : World, root : String) -> Result[Unit, String] {
+  w7_handover_usage_reg_pair3(w, root)?
+  w7_handover_usage_reg_pair4(w, root)?
+  w7_handover_usage_reg_pair5(w, root)
 }

@@ -1,0 +1,233 @@
+// The viewer's email changed while a station's stream goes on from where it was (`stillfail-resumed: 1`): what the
+// station said for the email before (marks, whose each chat is, what the overview shows them, their archive) is read
+// again for the one of now, once, and nothing is read again where the email is the same.
+
+import "effect"
+import "sql"
+
+fn ecr_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("email change reads: " + msg) }
+}
+
+/// A device whose station answers, its stream opened (or gone on, `stillfail-resumed: 1`) by hand.
+struct EcrDevice {
+  rt : effect::Runtime
+  st : ResumedStation
+  core : ClientCore
+  mut told : Int
+  mut seen : Int
+}
+
+fn EcrDevice::new(rt : effect::Runtime, db : sql::Sql, email : String) -> EcrDevice {
+  let st = ResumedStation::new()
+  let core = rs_core(rt, db, st)
+  core.set_viewer(email, sub="u-res")
+  core.start()
+  let _ = rt.run_ready()
+  EcrDevice::{ rt, st, core, told: 0, seen: 0 }
+}
+
+fn EcrDevice::settle(self : EcrDevice) -> Unit {
+  let _ = self.rt.run_ready()
+  self.rt.advance(3000)
+  let _ = self.rt.run_ready()
+}
+
+fn EcrDevice::event(self : EcrDevice, name : String) -> Unit {
+  self.told += 1
+  let s = self.st.streams[self.st.streams.length() - 1]
+  (s.on_chunk)(("id: abcdef." + self.told.to_string() + "\nevent: " + name + "\ndata: {}\n\n").to_bytes())
+  self.settle()
+}
+
+/// The stream asked last opened: from the start, or from where the one before was.
+fn EcrDevice::opens(self : EcrDevice, resumed : Bool) -> Unit {
+  let s = self.st.streams[self.st.streams.length() - 1]
+  ecr_must(s.path.contains("since=") == resumed, "goes on from where it was: " + s.path)
+  (s.on_headers)([if resumed { ("stillfail-resumed", "1") } else { ("content-type", "text/event-stream") }])
+  self.event("overview")
+}
+
+/// The stream dropped and gone on.
+fn EcrDevice::resumes(self : EcrDevice) -> Unit {
+  let n = self.st.streams.length()
+  (self.st.streams[n - 1].k)(effect::Exit::Succeeded(()))
+  for _ in 0..<20 {
+    if self.st.streams.length() > n { break }
+    self.settle()
+  }
+  ecr_must(self.st.streams.length() == n + 1, "one stream opened again")
+  self.opens(true)
+}
+
+/// The viewer hears of `email`; `renewed`: the credential naming it is in use from here on.
+fn EcrDevice::goes_by(self : EcrDevice, email : String, renewed~ : Bool) -> Unit {
+  self.core.set_viewer(email, sub="u-res")
+  if renewed { let _ = self.core.membership.bump_cred_epoch(OPS_WS) }
+}
+
+/// What was read since the last look: the marks, the shared list, the overview.
+fn EcrDevice::read(self : EcrDevice) -> (Int, Int, Int) {
+  let mut marks = 0
+  let mut shared = 0
+  let mut overview = 0
+  for i in self.seen..<self.st.seen.length() {
+    let asked = self.st.seen[i]
+    if asked.starts_with("GET /chats?marks=1") { marks += 1 }
+    if asked.starts_with("GET /chats?shared=1") { shared += 1 }
+    if asked.starts_with("GET /overview") { overview += 1 }
+  }
+  self.seen = self.st.seen.length()
+  (marks, shared, overview)
+}
+
+fn EcrDevice::reads(self : EcrDevice, times : Int, why : String) -> Unit {
+  let got = self.read()
+  ecr_must(got.0 == times && got.1 == times && got.2 == times,
+    why + ": marks " + got.0.to_string() + ", shared list " + got.1.to_string() + ", overview " + got.2.to_string() + ", each due " + times.to_string())
+}
+
+fn EcrDevice::kept_as(self : EcrDevice) -> String {
+  match shared_viewer_row(self.core.db, "SELECT me, selves FROM shared_meta WHERE station = ?", self.core.events.station) {
+    sql::SqlResult::Ok(Some(row)) => row.me
+    _ => "(none)"
+  }
+}
+
+/// A device that read its station whole as `res@example.com`.
+fn ecr_device(rt : effect::Runtime, db : sql::Sql) -> EcrDevice {
+  let d = EcrDevice::new(rt, db, "res@example.com")
+  d.opens(false)
+  let got = d.read()
+  ecr_must(got.0 >= 1 && got.1 >= 1 && got.2 >= 1, "all read as it first opened: " + d.st.seen.join(" | "))
+  ecr_must(d.kept_as() == "res@example.com", "kept as said to " + d.kept_as())
+  d
+}
+
+test "email change reads: a stream resumed as the same email reads nothing again" {
+  let rt = effect::Runtime::new()
+  let d = ecr_device(rt, rs_open_db(rt, "ecr-same"))
+  d.goes_by("res@example.com", renewed=true)
+  d.resumes()
+  d.reads(0, "the same email")
+  d.core.stop()
+}
+
+test "email change reads: a stream resumed as another email reads the marks, the shared list and the overview again, once" {
+  let rt = effect::Runtime::new()
+  let d = ecr_device(rt, rs_open_db(rt, "ecr-other"))
+  d.goes_by("res.new@example.com", renewed=true)
+  d.resumes()
+  d.reads(1, "another email")
+  ecr_must(d.kept_as() == "res.new@example.com", "kept as said to " + d.kept_as())
+  d.resumes()
+  d.reads(0, "read once")
+  d.core.stop()
+}
+
+test "email change reads: an email of other letters' case alone reads nothing again" {
+  let rt = effect::Runtime::new()
+  let d = ecr_device(rt, rs_open_db(rt, "ecr-case"))
+  d.goes_by("Res@Example.com", renewed=true)
+  ecr_must(!d.core.membership.email_moved, "no credential is owed")
+  d.resumes()
+  d.reads(0, "other letters' case")
+  d.core.stop()
+}
+
+test "email change reads: what a station says to the credential of the email before is kept as said to it, and is owed still" {
+  let rt = effect::Runtime::new()
+  let d = ecr_device(rt, rs_open_db(rt, "ecr-late"))
+  d.goes_by("res.new@example.com", renewed=false)
+  // (read whole again on the stream open, and on one gone on with the credential from before)
+  d.event("missed")
+  let _ = d.read()
+  ecr_must(d.kept_as() == "res@example.com", "read on the old stream, kept as said to " + d.kept_as())
+  d.resumes()
+  d.reads(0, "the credential from before")
+  ecr_must(d.kept_as() == "res@example.com", "read with the old credential, kept as said to " + d.kept_as())
+  let _ = d.core.membership.bump_cred_epoch(OPS_WS)
+  // (the credential given, the stream open is still the one from before)
+  d.event("missed")
+  let _ = d.read()
+  ecr_must(d.kept_as() == "res@example.com", "read before the stream was opened anew, kept as said to " + d.kept_as())
+  d.resumes()
+  d.reads(1, "the new credential")
+  ecr_must(d.kept_as() == "res.new@example.com", "kept as said to " + d.kept_as())
+  d.core.stop()
+}
+
+test "email change reads: an app stopped before its station was read again reads it as it starts, once" {
+  let rt = effect::Runtime::new()
+  let db = rs_open_db(rt, "ecr-restart")
+  let before = ecr_device(rt, db)
+  before.goes_by("res.new@example.com", renewed=false)
+  before.event("missed")
+  before.core.stop()
+  let _ = rt.run_ready()
+  let d = EcrDevice::new(rt, db, "res.new@example.com")
+  d.told = before.told
+  d.opens(true)
+  d.reads(1, "started again")
+  ecr_must(d.kept_as() == "res.new@example.com", "kept as said to " + d.kept_as())
+  d.resumes()
+  d.reads(0, "read once")
+  d.core.stop()
+}
+
+/// All the station is asked answered: how many pages of its archive were read.
+fn ecr_serve(core : ClientCore, rt : effect::Runtime, st : ChStation, all : Bool) -> Int {
+  let mut asked = 0
+  for _ in 0..<4 {
+    asked += aid_serve(core, rt, st, "\"U0LIN\"", all)
+    for i in 0..<st.asked.length() {
+      let (method, path, _, _) = st.asked[i]
+      if st.answered[i] || path.starts_with("/chats?archived=1") || path.starts_with("/chats?marks=1") { continue }
+      st.answer(method, path, 200, if path.starts_with("/chats?shared=1") || path.starts_with("/threads?") || path == "/sessions" { "[]" } else { "{}" })
+    }
+  }
+  asked
+}
+
+test "email change reads: the archive of one's own is read again as the viewer's email changed" {
+  let rt = effect::Runtime::new()
+  let (core, _) = amr_core(rt, "email-change-archive", true)
+  core.set_viewer("lin@example.com")
+  let st = ChStation::new()
+  let live = ResumedStation::new()
+  core.attach_station_transport(amr_station(0), st.transport(), workspace=AMR_WS, event_stream=Some(live.event_stream()))
+  core.start()
+  let _ = rt.run_ready()
+  let opens = fn(id : Int) -> Unit {
+    let s = live.streams[live.streams.length() - 1]
+    (s.on_headers)([if id > 1 { ("stillfail-resumed", "1") } else { ("content-type", "text/event-stream") }])
+    (s.on_chunk)(("id: abcdef." + id.to_string() + "\nevent: overview\ndata: {}\n\n").to_bytes())
+  }
+  opens(1)
+  let _ = ecr_serve(core, rt, st, false)
+  aid_shows(core, 250, "as before")
+  ecr_must(core.events.shared_viewer.is_some(), "the station's marks and list kept")
+  let again = fn(id : Int, all : Bool) -> Int {
+    let n = live.streams.length()
+    (live.streams[n - 1].k)(effect::Exit::Succeeded(()))
+    let mut asked = 0
+    for _ in 0..<20 {
+      if live.streams.length() > n { break }
+      rt.advance(3000)
+      asked += ecr_serve(core, rt, st, all)
+    }
+    opens(id)
+    asked + ecr_serve(core, rt, st, all)
+  }
+  let _ = again(2, false)
+  let same = again(3, false)
+  ecr_must(same == 0, "the same email reads nothing again: " + same.to_string())
+  core.set_viewer("lin.new@example.com")
+  let early = again(4, false)
+  ecr_must(early == 0, "read before the new credential is in use: " + early.to_string())
+  let _ = core.membership.bump_cred_epoch(AMR_WS)
+  let asked = again(5, true)
+  ecr_must(asked == AID_SWEEP, "pages of the archive read: " + asked.to_string() + ", kept as theirs " + aid_mine(core).to_string() + " of 500")
+  aid_shows(core, 500, "the email changed")
+  core.stop()
+}

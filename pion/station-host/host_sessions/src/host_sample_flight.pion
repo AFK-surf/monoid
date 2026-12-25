@@ -66,19 +66,20 @@ pub fn fetch_dom0_mem_json_from(
 fn sample_elastic_mem_total(w : World, raw_total : Int64, stop : host_runtime::CancelToken) -> Int64 {
   if station_sys::os_name() != "linux" || raw_total <= 0L { return raw_total }
   let is_vm = {
-    let reader = HOST_ELASTIC_MEM.lock()
-    let v = reader.check_vm(fn() -> String {
-      match station_sys::read_file_strict("/proc/cmdline") { Ok(b) => b.to_string(); Err(_) => "" }
+    let v = HOST_ELASTIC_MEM.with_lock(fn(reader) {
+      let v = reader.check_vm(fn() -> String {
+        match station_sys::read_file_strict("/proc/cmdline") { Ok(b) => b.to_string(); Err(_) => "" }
+      })
+      v
     })
-    HOST_ELASTIC_MEM.unlock()
     v
   }
   if !is_vm { return raw_total }
   // Network I/O runs completely outside HOST_ELASTIC_MEM lock with a single 500 ms total deadline.
   let fetched = fetch_dom0_mem_json_from(w, "10.77.0.2", 7070, stop, budget_ms=500L)
-  let reader = HOST_ELASTIC_MEM.lock()
-  let ans = reader.finish_fetch(fetched, clock_now_ms(w))
-  HOST_ELASTIC_MEM.unlock()
+  let ans = HOST_ELASTIC_MEM.with_lock(fn(reader) {
+    reader.finish_fetch(fetched, clock_now_ms(w))
+  })
   station_ops::elastic_memory_total(raw_total, true, ans)
 }
 
@@ -226,7 +227,7 @@ fn member_host_gpus(
     now_ms,
     fn(run_sync : () -> Unit) -> Unit {
       match bg {
-        Some(s) => spawn(s, fn() -> Unit { refresh_member_gpus_bg(w, stop) })
+        Some(s) => spawn(s, fn() -> Unit { host_upkeep::sessions_thread("member_gpus", fn() -> Unit { refresh_member_gpus_bg(w, stop) }) })
         None => run_sync()
       }
     },
@@ -351,6 +352,10 @@ fn host_json_of(r : HostRead) -> base_codec::Json {
     _ => 0L
   }
   let mem_total = if r.mem_total >= mem_used { r.mem_total } else { mem_used }
+  let swap_used_json = match base_codec::json_get(r.stats, "swapused") {
+    Some(Num(d, _)) if d >= 0.0 => sql_db::int64_to_json(d.to_int64())
+    _ => base_codec::json_null()
+  }
   let uptime = whole("uptime")
   let (disk_free, disk_total) = r.disk
   base_codec::json_obj([
@@ -366,7 +371,7 @@ fn host_json_of(r : HostRead) -> base_codec::Json {
     ("memory", base_codec::json_obj([
       ("totalBytes", sql_db::int64_to_json(mem_total)),
       ("usedBytes", sql_db::int64_to_json(mem_used)),
-      ("swapUsedBytes", base_codec::json_null()),
+      ("swapUsedBytes", swap_used_json),
     ])),
     ("disk", base_codec::json_obj([
       ("path", base_codec::json_str(r.data)),
@@ -375,7 +380,7 @@ fn host_json_of(r : HostRead) -> base_codec::Json {
     ])),
     ("memTotalBytes", sql_db::int64_to_json(mem_total)),
     ("memUsedBytes", sql_db::int64_to_json(mem_used)),
-    ("swapUsedBytes", base_codec::json_null()),
+    ("swapUsedBytes", swap_used_json),
     ("diskPath", base_codec::json_str(r.data)),
     ("diskTotalBytes", sql_db::int64_to_json(disk_total)),
     ("diskFreeBytes", sql_db::int64_to_json(disk_free)),
@@ -422,18 +427,19 @@ let HOST_INFO_KEPT_MS : Int64 = 10000L
 fn member_host_json(w : World, stop : host_runtime::CancelToken, data : String, plane : Option[host_mesh::PlaneInbox] = None, bg : Option[Scope] = None) -> base_codec::Json {
   let now = clock_now_ms(w)
   if env_get(w, "STILLFAIL_TEST_HOST") == Some("1") { return host_recording_json(now) }
-  let kept = HOST_INFO_KEPT.lock()
-  let fresh = if kept.info != "" && now >= kept.at && now - kept.at < HOST_INFO_KEPT_MS { Some(kept.info) } else { None }
-  HOST_INFO_KEPT.unlock()
+  let fresh = HOST_INFO_KEPT.with_lock(fn(kept) {
+    let fresh = if kept.info != "" && now >= kept.at && now - kept.at < HOST_INFO_KEPT_MS { Some(kept.info) } else { None }
+    fresh
+  })
   let kept_info = match fresh { Some(t) => match base_codec::json_parse(t) { Ok(v) => Some(v); Err(_) => None }; None => None }
   let info = match kept_info {
     Some(v) => v
     None => {
       let read = member_host_info(w, stop, data, plane=plane)
-      let k = HOST_INFO_KEPT.lock()
-      k.at = now
-      k.info = base_codec::json_stringify(read)
-      HOST_INFO_KEPT.unlock()
+      HOST_INFO_KEPT.with_lock(fn(k) {
+        k.at = now
+        k.info = base_codec::json_stringify(read)
+      })
       read
     }
   }
@@ -501,24 +507,25 @@ fn HostSampleFlight::new() -> HostSampleFlight {
 }
 
 fn HostSampleFlight::begin(self : HostSampleFlight) -> HostFlightStep {
-  let st = self.state.lock()
-  if st.inflight {
-    let ch : Channel[String] = Channel::new(1)
-    st.waiters.push(ch)
-    self.state.unlock()
-    return HostFlightStep::Wait(ch)
-  }
-  st.inflight = true
-  self.state.unlock()
-  HostFlightStep::Run
+  self.state.with_lock(fn(st) {
+    if st.inflight {
+      let ch : Channel[String] = Channel::new(1)
+      st.waiters.push(ch)
+      HostFlightStep::Wait(ch)
+    } else {
+      st.inflight = true
+      HostFlightStep::Run
+    }
+  })
 }
 
 fn HostSampleFlight::finish(self : HostSampleFlight, result : String) -> Unit {
-  let st = self.state.lock()
-  st.inflight = false
-  let ws = st.waiters
-  st.waiters = []
-  self.state.unlock()
+  let ws : Array[Channel[String]] = []
+  self.state.with_lock(fn(st) {
+    st.inflight = false
+    for item in st.waiters { ws.push(item) }
+    st.waiters.clear()
+  })
   for ch in ws {
     let _ = ch.send(result)
   }

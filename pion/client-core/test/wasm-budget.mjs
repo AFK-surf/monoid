@@ -1,5 +1,5 @@
 // Exercise the bytes crossing bsh_ask with the same allocator as the core, including on OPFS.
-export function shellAsk(mem, sh) {
+export function shellAsk(mem, sh, raw = false) {
   const encoder = new TextEncoder();
   const decoder = new TextDecoder("utf-8", { fatal: true });
   return (name, args) => {
@@ -15,7 +15,7 @@ export function shellAsk(mem, sh) {
       try {
         const view = mem.view(length, 8n);
         const n = new DataView(view.buffer, view.byteOffset, 8).getBigInt64(0, true);
-        return JSON.parse(decoder.decode(mem.view(reply, n)));
+        return raw ? mem.view(reply, n).slice() : JSON.parse(decoder.decode(mem.view(reply, n)));
       } finally { sh.bsh_free(reply) }
     }
     let pending = false;
@@ -31,6 +31,9 @@ export function shellAsk(mem, sh) {
     }
   };
 }
+
+// The answer's bytes as they are (a `sql.all.bin` frame).
+export const shellAskRaw = (mem, sh) => shellAsk(mem, sh, true);
 
 // Finite even if the handler is missing. Long enough for several progress callbacks.
 export const heavyRead = "WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<5000) SELECT sum(x) FROM n";

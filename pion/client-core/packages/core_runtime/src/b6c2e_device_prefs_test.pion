@@ -5,7 +5,12 @@ test "B6c-2e device preferences persist, merge per workspace and reject malforme
   let h = Harness::new()
   let sess = signed_in_session(h)
   wire_places_and_prefs(sess.core, h.sh, sess.prefs, sess.device_writes, StorageRead::Absent)
+  let what = "{\"service\":{\"station\":\"w2/s\",\"job\":\"job\"}}"
+  let lone = base_codec::json_obj([("workspace", base_codec::json_str("w2")), ("owner", base_codec::json_str("a")), ("what", base_codec::json_str(what))])
+  let too_many : Array[base_codec::Json] = []
+  for _ in 0..<17 { too_many.push(lone) }
   let patches = [
+    base_codec::json_stringify(base_codec::json_obj([("loneWindows", base_codec::json_arr([lone]))])),
     "{\"driveFavoritesHidden\":{\"w1\":\"[]\",\"w2\":\"[]\"},\"previewSizes\":{\"a\":\"390x844\",\"b\":\"1280\"},\"sidebars\":{\"a\":\"closed\"}}",
     "{\"driveFavoritesHidden\":{\"w2\":null},\"previewSizes\":{\"b\":null},\"jobsSeen\":{\"w1\":[\"w1/s/job\"]},\"badgeKinds\":{\"services\":false}}",
     "{\"failsGone\":{\"w1\":[\"w1/s/a@1\"]},\"workspaceOrder\":[\"w2\",\"w1\"],\"workspacePinned\":[\"w1\"],\"workspaceWindows\":[\"w2\"],\"appearance\":\"dark\"}",
@@ -14,6 +19,7 @@ test "B6c-2e device preferences persist, merge per workspace and reject malforme
     "{\"screenQuality\":\"qhd\"}",
     "{\"screenQuality\":\"uhd\"}",
     "{\"noticeWindow\":\"off\"}",
+    "{\"noticeWindow\":\"on\"}",
     "{\"noticeWindowOnTop\":\"off\"}",
   ]
   for i in 0..<patches.length() {
@@ -22,6 +28,10 @@ test "B6c-2e device preferences persist, merge per workspace and reject malforme
     rat_must(emitted("\"id\":" + id + ",\"ok\"") == 1, "valid patch: " + patches[i] + " " + emitted_text())
   }
   let refused = [
+    base_codec::json_stringify(base_codec::json_obj([("loneWindows", base_codec::json_arr(too_many))])),
+    "{\"loneWindows\":\"w1\"}",
+    "{\"loneWindows\":[{\"workspace\":\"w1\",\"owner\":\"a\",\"what\":false}]}",
+    "{\"loneWindows\":[{\"workspace\":\"w1\",\"what\":\"{}\"}]}",
     "{\"jobsSeen\":{\"w1\":[1]}}",
     "{\"failsGone\":{\"w1\":[1]}}",
     "{\"previewSizes\":{\"a\":\"wide\"}}",
@@ -64,13 +74,19 @@ test "B6c-2e device preferences persist, merge per workspace and reject malforme
   pion_rt_test_emitted_clear()
   send(h2, next, "{\"id\":95,\"subscribe\":{\"topic\":\"prefs\"}}")
   let fresh = emitted_view(95L)
+  match base_codec::json_get(fresh, "loneWindows") {
+    Some(base_codec::Json::Arr(items)) =>
+    rat_must(items.length() == 1 && opt_str_param(items[0], "workspace") == Some("w2") &&
+      opt_str_param(items[0], "owner") == Some("a") && opt_str_param(items[0], "what") == Some(what), "fresh prefs restore the standalone service")
+    _ => panic("fresh prefs subscription is missing loneWindows")
+  }
   let windows = base_codec::json_get(fresh, "workspaceWindows")
   match windows {
     Some(base_codec::Json::Arr(items)) =>
     rat_must(items.length() == 1 && items[0] is base_codec::Json::Str("w2"), "fresh prefs subscription restores workspaceWindows")
     _ => panic("fresh prefs subscription is missing the workspaceWindows array")
   }
-  rat_must(opt_str_param(fresh, "noticeWindow") == Some("off") &&
+  rat_must(opt_str_param(fresh, "noticeWindow") == Some("on") &&
     opt_str_param(fresh, "noticeWindowOnTop") == Some("off"), "both preferences survived invalid patches and restart")
   let restored = emitted_text()
   for fragment in [
@@ -425,6 +441,7 @@ test "b6c2e r3 P1-4: unread prefs rejects prefs.set BEFORE mutating SQLite, and 
     personal: None,
     notify_late: None,
     prefs_late: None,
+    handover_late: None,
     device_docs: Map::new(),
   }
   wire_core_storage(sess.core, h.sh, pm, sess.device_writes, boot, prefs_unread=unread_flag)

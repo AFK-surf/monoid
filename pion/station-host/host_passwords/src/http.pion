@@ -6,6 +6,7 @@ import "host_native"
 import "sql_db"
 import "station_cloud"
 import "station_ops"
+import "station_rules_bridge"
 
 fn PasswordsService::record_use_err(
   self : PasswordsService,
@@ -18,6 +19,7 @@ fn PasswordsService::record_use_err(
     Ok(d) => d
     Err(e) => return Err("audit db attach failed for " + id + ": " + e.message)
   }
+  let _ = db.set_writer_wal_pragmas()
   let res = append_use_entry_in_db(db, id, command, host, now_ms)
   db.close()
   match res {
@@ -55,9 +57,8 @@ fn config_lang(w : World, data : String) -> station_ops::Lang {
   }
 }
 
-fn home_workspace_of(w : World, data : String) -> Option[String] {
-  let store = station_cloud::CloudStore::open(data, host_native::cloud_files(w))
-  store.home()
+fn home_workspace_of(_w : World, data : String) -> Option[String] {
+  host_native::cloud_home_workspace(data)
 }
 
 fn trim_end_ws(s : String) -> String {
@@ -85,12 +86,16 @@ pub fn PasswordsService::member_http(
   method : String,
   path : String,
   body_raw : String,
+  device : String = "",
+  lock_base : Option[String] = None,
+  lock_proof : Option[String] = None,
+  admit_caller : Bool = false,
 ) -> (Int, String) {
   let now_ms = clock_now_ms(w)
   let lock_fn = fn() -> Option[lock::LockState] {
     resolve_password_lock(w, self.db_path, self.data, self.station_id, viewer_ws, viewer_sub, viewer_email, viewer_role)
   }
-  self.member_http_with(viewer_ws, viewer_sub, viewer_email, method, path, body_raw, now_ms, lock_fn)
+  self.member_http_with(viewer_ws, viewer_sub, viewer_email, method, path, body_raw, now_ms, lock_fn, device=device, lock_base=lock_base, lock_proof=lock_proof, admit_caller=admit_caller)
 }
 
 pub fn PasswordsService::member_http_with(
@@ -104,7 +109,18 @@ pub fn PasswordsService::member_http_with(
   now_ms : Int64,
   lock_fn : () -> Option[lock::LockState],
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+  device : String = "",
+  lock_base : Option[String] = None,
+  lock_proof : Option[String] = None,
+  admit_caller : Bool = false,
 ) -> (Int, String) {
+  let caller_dev_of = fn(l : lock::LockState) -> Option[String] {
+    if !admit_caller { return None }
+    match lock::admit(l, viewer_sub, device, lock_base, lock_proof, (now_ms / 1000L).to_double(), station_rules_bridge::lock_crypto()) {
+      Ok((d, _)) => Some(d.id)
+      Err(_) => Some("")
+    }
+  }
   let refuse = fn(status : Int, code : String, err : String) -> (Int, String) {
     (status, password_refusal_body(code, err))
   }
@@ -126,7 +142,7 @@ pub fn PasswordsService::member_http_with(
         Ok(Obj(fs)) => base_codec::json_obj(fs)
         _ => return refuse(400, "password_invalid", "a decision, as JSON")
       }
-      match self.grant_with_lock(l, viewer_ws, viewer_sub, viewer_email, obj, now_ms, verify_fn=verify_fn) {
+      match self.grant_with_lock(l, viewer_ws, viewer_sub, viewer_email, obj, now_ms, verify_fn=verify_fn, caller_device=caller_dev_of(l)) {
         None => (200, "{\"ok\":true}")
         Some(why) => refuse(409, "password_refused", why)
       }
@@ -140,7 +156,7 @@ pub fn PasswordsService::member_http_with(
         Ok(Obj(fs)) => base_codec::json_obj(fs)
         _ => return refuse(400, "password_invalid", "a decision, as JSON")
       }
-      match self.deny_with_lock(l, viewer_ws, viewer_sub, viewer_email, obj, now_ms, verify_fn=verify_fn) {
+      match self.deny_with_lock(l, viewer_ws, viewer_sub, viewer_email, obj, now_ms, verify_fn=verify_fn, caller_device=caller_dev_of(l)) {
         None => (200, "{\"ok\":true}")
         Some(why) => refuse(409, "password_refused", why)
       }

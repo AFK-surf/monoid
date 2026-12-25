@@ -3,9 +3,9 @@
 import { createHash, createHmac } from "node:crypto";
 import { CMFT_READY } from "../store/cmft-retention.ts";
 import { yieldLoop } from "../ops/walk.ts";
-import { type CatalogPending, saveCatalogUpkeep, markRetireOldGensInTx, type CloudDeleteItem, type CloudReceipt, type DeleteRoutes } from "../store/cloud-archive.ts";
+import { type CatalogPending, saveCatalogUpkeep, markRetireOldGensInTx, type CloudDeleteItem, type CloudReceipt, type DeleteRoutes, type OwnedTarget } from "../store/cloud-archive.ts";
 import type { Store } from "../store/store.ts";
-import type { NormalizedBackupConfig, NormalizedS3Target } from "./backup-config.ts";
+import { type NormalizedBackupConfig, type NormalizedS3Target, type S3Connection, readsWs } from "./backup-config.ts";
 import { parseEncryptionKey } from "./crypto.ts";
 import { HASH, STATION, WORKSPACE } from "./format.ts";
 import { S3Client } from "./s3.ts";
@@ -15,7 +15,7 @@ export type CatalogAccess = {
   owner: string;
   formerly: boolean;
   pin: FencePin | null;
-  replay(target: NormalizedS3Target, ws: string, origin: string): {
+  replay(target: S3Connection, ws: string, origin: string): {
     observe(events: S3Tombstone[]): Promise<void>;
     submit(): void;
   };
@@ -26,15 +26,66 @@ export type CatalogAccess = {
 
 const digest = (...parts: string[]) => createHash("sha256").update(parts.join("\n")).digest("hex");
 
-export function deleteTargetScope(t: NormalizedS3Target): string {
+export function deleteTargetScope(t: S3Connection): string {
   return digest(t.endpoint, t.bucket, t.prefix, t.encryptionKey);
 }
 
-export function deleteRoutes(backup: NormalizedBackupConfig, owner: string, formerly: readonly string[], home: string | null): DeleteRoutes {
-  return { owner, home: home ?? "", origins: [...new Set([owner, ...formerly])], targets: backup.s3.map(t => [t.id, deleteTargetScope(t)]) };
+// One writer at a time per physical fence in this process. A commit deletes the root and leaves the
+// previous revision named, so a second writer opened before it would read a deleted page (404) or lose the CAS (412).
+// FIFO; a writer that would wait while its signal is aborted (a stop) leaves the queue at once, so no stop or handover
+// waits on another's upload. One that finds the fence free goes on, as a deletion drained while stopping does.
+export const CATALOG_BUSY = "Backup catalog busy";
+const catalogWriters = new Map<string, Array<() => void>>();
+
+export async function withCatalogWriteLock<T>(target: S3Connection, ws: string, origin: string,
+    fn: () => Promise<T>, signal?: AbortSignal, opts?: { tryOnly?: boolean }): Promise<T> {
+  const key = deleteTargetScope(target) + "\n" + ws + "\n" + origin;
+  const queue = catalogWriters.get(key);
+  if (!queue) catalogWriters.set(key, []);
+  else {
+    if (opts?.tryOnly === true) throw new Error(CATALOG_BUSY);
+    if (signal?.aborted) throw new Error("Backup catalog wait cancelled");
+    await new Promise<void>((resolve, reject) => {
+      const abort = () => {
+        const at = queue.indexOf(go);
+        if (at >= 0) queue.splice(at, 1);
+        reject(new Error("Backup catalog wait cancelled"));
+      };
+      const go = () => { signal?.removeEventListener("abort", abort); resolve(); };
+      queue.push(go);
+      signal?.addEventListener("abort", abort, { once: true });
+    });
+  }
+  try {
+    return await fn();
+  } finally {
+    const waiting = catalogWriters.get(key)!;
+    const next = waiting.shift();
+    if (next) next();
+    else catalogWriters.delete(key);
+  }
 }
 
-function assertTarget(item: Pick<CloudReceipt, "targetId" | "ws" | "origin" | "archiveId" | "manifestKey">, scope: string, target: NormalizedS3Target): void {
+/// Keys of fences a writer holds or waits for (tests: none is left behind).
+export function catalogWriteLocksHeld(): number {
+  return catalogWriters.size;
+}
+
+export function deleteRoutes(backup: NormalizedBackupConfig, owner: string, formerly: readonly string[], home: string | null): DeleteRoutes {
+  return { owner, home: home ?? "", origins: [...new Set([owner, ...formerly])], targets: ownedTargets(backup.s3) };
+}
+
+/// Each target with the workspace whose it is (one not known yet has none, and nothing goes there).
+export function ownedTargets(targets: readonly NormalizedS3Target[]): OwnedTarget[] {
+  return targets.flatMap((t): OwnedTarget[] => (t.ws === null ? [] : [[t.id, deleteTargetScope(t), t.ws]]));
+}
+
+/// The workspaces with a target of their own at `scope`.
+export function takersAt(targets: readonly NormalizedS3Target[], scope: string): string[] {
+  return targets.flatMap((t) => (t.ws !== null && deleteTargetScope(t) === scope ? [t.ws] : []));
+}
+
+function assertTarget(item: Pick<CloudReceipt, "targetId" | "ws" | "origin" | "archiveId" | "manifestKey">, scope: string, target: S3Connection): void {
   if (!STATION.test(item.origin) || !WORKSPACE.test(item.ws)
     || (scope ? scope !== deleteTargetScope(target) : item.targetId !== target.id)) {
     throw new Error("The backup target changed. Restore its settings before cleanup.");
@@ -48,7 +99,7 @@ function assertTarget(item: Pick<CloudReceipt, "targetId" | "ws" | "origin" | "a
   throw new Error("Cannot verify the original backup target. Keep the archive.");
 }
 
-export function assertDeleteTarget(item: CloudDeleteItem, target: NormalizedS3Target): void {
+export function assertDeleteTarget(item: CloudDeleteItem, target: S3Connection): void {
   assertTarget(item, item.targetScope, target);
 }
 
@@ -60,7 +111,7 @@ export function receiptTargetScope(store: Store, receipt: CloudReceipt): string 
   return row.target_scope;
 }
 
-export function assertReceiptTarget(store: Store, receipt: CloudReceipt, target: NormalizedS3Target, callerOrigin = ""): void {
+export function assertReceiptTarget(store: Store, receipt: CloudReceipt, target: S3Connection, callerOrigin = ""): void {
   const scope = receiptTargetScope(store, receipt);
   // Older stations used short names. Only an exact legacy manifest can be read.
   const sealer = receipt.origin || callerOrigin;
@@ -74,7 +125,7 @@ export function assertReceiptTarget(store: Store, receipt: CloudReceipt, target:
   assertTarget(receipt, scope, target);
 }
 
-export function cloudCatalogScopes(store: Store, target: NormalizedS3Target): Array<[string, string]> {
+export function cloudCatalogScopes(store: Store, target: S3Connection): Array<[string, string]> {
   return store.db.prepare("SELECT ws,origin FROM cloud_fence_pins WHERE target_scope=? ORDER BY ws,origin")
     .all(deleteTargetScope(target)).map(r => [String(r.ws), String(r.origin)]);
 }
@@ -99,7 +150,7 @@ function samePin(a: FencePin | null, b: FencePin | null) {
     a?.epoch === b?.epoch && a?.revision === b?.revision;
 }
 
-function pinReader(store: Store, target: NormalizedS3Target, ws: string, origin: string, fence: S3Fence) {
+function pinReader(store: Store, target: S3Connection, ws: string, origin: string, fence: S3Fence) {
   const { db } = store;
   const scope = digest(target.bucket, fence.base);
   const binding = deleteTargetScope(target);
@@ -137,7 +188,7 @@ async function sessionTags(store: Store, ws: string, fence: S3Fence, check: () =
 
 // A read observes only the suffix after the writer's pin. It cannot own the
 // fence, acknowledge a deletion, or start replay while restoring a conversation.
-export function catalogRead(store: Store, target: NormalizedS3Target, ws: string, origin: string, live = false) {
+export function catalogRead(store: Store, target: S3Connection, ws: string, origin: string, live = false) {
   const fence = new S3Fence(new S3Client(target), ws, origin);
   const read = pinReader(store, target, ws, origin, fence);
   const pin = read();
@@ -172,7 +223,7 @@ export function catalogRead(store: Store, target: NormalizedS3Target, ws: string
 
 export type CatalogRead = ReturnType<typeof catalogRead>;
 
-export function catalogAccess(store: Store, target: NormalizedS3Target, ws: string, origin: string, owner: string,
+export function catalogAccess(store: Store, target: S3Connection, ws: string, origin: string, owner: string,
   formerly: readonly string[], backup: () => NormalizedBackupConfig): CatalogAccess {
   const { db } = store;
   const fence = new S3Fence(new S3Client(target), ws, origin);
@@ -184,7 +235,7 @@ export function catalogAccess(store: Store, target: NormalizedS3Target, ws: stri
   let expected = initial;
   let failed = false;
   const check = () => {
-    if (failed || (origin !== owner && !prior) || !backup().s3.some(t => t.id === target.id && deleteTargetScope(t) === deleteTargetScope(target))) {
+    if (failed || (origin !== owner && !prior) || !backup().s3.some(t => t.id === target.id && readsWs(t, ws) && deleteTargetScope(t) === deleteTargetScope(target))) {
       throw new Error("The backup configuration or replay changed. Open the catalog again.");
     }
   };

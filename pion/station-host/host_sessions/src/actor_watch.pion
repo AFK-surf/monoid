@@ -1,7 +1,9 @@
 import "base_codec"
 import "host_runtime"
 import "host_shim"
+import "host_upkeep"
 import "proc"
+import "sql_db"
 import "station_ops"
 import "station_sys"
 
@@ -14,6 +16,15 @@ struct ActorWatch {
   rounds : AtomicInt
   // The step it is on (`STEP_*`): `STEP_WAITING` while it waits for its next event, which is no stall.
   step : AtomicInt
+  // On `STEP_REQUEST`: which request it took (`request_name`), "" until it is known; cleared as each step begins.
+  req_kind : Mutex[String]
+  sub_step : AtomicInt
+  // What it does within that step or request (`PHASE_*`), 0 for nothing said.
+  phase : AtomicInt
+  // What the member overviews it is making cost so far (overview_made.pion).
+  made : OverviewMade
+  // The processor time a long step took (step_cost.pion).
+  cost : StepCost
   quit : Channel[Bool]
 }
 
@@ -26,12 +37,122 @@ let STEP_SHELL : Int = 5
 let STEP_STOPPING : Int = 6
 let STEP_STARTING : Int = 7
 
+let SUB_STORE_DRAIN : Int = 1
+let SUB_REMOTING_FIRE : Int = 2
+let SUB_LOGINS_OVERVIEW : Int = 3
+let SUB_SYSTEM_CARDS : Int = 4
+let SUB_DELIVER_PENDING : Int = 5
+let SUB_CMFT : Int = 6
+let SUB_CARDS_SHOWN : Int = 7
+let SUB_PROFILES : Int = 8
+let SUB_AWAKE_PROCS : Int = 9
+let SUB_ARCHIVE : Int = 10
+let SUB_AUX_TERMINALS : Int = 11
+let SUB_TIMERS : Int = 12
+let SUB_PROFILES_HANDOFF : Int = 13
+let SUB_PROFILES_LEASES : Int = 14
+let SUB_PROFILES_LENGTHS : Int = 15
+let SUB_PROFILES_COUNTS : Int = 16
+let SUB_PROFILES_STATUS_FLUSH : Int = 17
+let SUB_PROFILES_PROCS : Int = 18
+let SUB_PROFILES_ROUND : Int = 19
+let SUB_REMOTING_DRAIN : Int = 20
+let SUB_DRAIN_ARCHIVED : Int = 21
+let SUB_BORROW_WAKE : Int = 22
+let SUB_MEMBERS_IN : Int = 23
+let SUB_PROFILES_PUBLISH : Int = 24
+let SUB_PROFILES_KIMI : Int = 25
+let SUB_STOP_SETTLE : Int = 30
+let SUB_STOP_LENGTHS_FLUSH : Int = 31
+let SUB_STOP_HANDOVER : Int = 32
+let SUB_STOP_POOLS : Int = 33
+let SUB_STOP_PROFILES_FLUSH : Int = 34
+let SUB_STOP_ACTIVE_LEASES : Int = 35
+let SUB_STOP_TAR_WAITERS : Int = 36
+let SUB_STOP_FINISH_ACTIVE : Int = 37
+let SUB_STOP_SCOPE_JOIN : Int = 38
+let SUB_STOP_HANDOVER_ONCE : Int = 39
+let SUB_STOP_HANDOVER_LEASES : Int = 40
+let SUB_STOP_HANDOVER_RUNNERS : Int = 41
+let SUB_STOP_HANDOVER_SESSIONS : Int = 42
+let SUB_STOP_HANDOVER_WRITE : Int = 43
+let SUB_STOP_HANDOVER_MODELS : Int = 44
+let SUB_STOP_POOLS_LOGINS : Int = 45
+let SUB_STOP_POOLS_REMOTING : Int = 46
+let SUB_STOP_POOLS_EVENTS_DRAIN : Int = 47
+let SUB_STOP_POOLS_EVENTS_WRITE : Int = 48
+let SUB_STOP_POOLS_WORKERS : Int = 49
+let SUB_STOP_POOLS_JOBS_TRACES : Int = 50
+let SUB_AUX_PASSWORDS : Int = 51
+let SUB_AUX_VAULT : Int = 52
+let SUB_AUX_PLUGINS : Int = 53
+let SUB_AUX_DEVICES : Int = 54
+let SUB_AUX_RIGS : Int = 55
+let SUB_AUX_SCREENS : Int = 56
+let SUB_AUX_SUMMARY : Int = 57
+let SUB_START_OPEN : Int = 60
+let SUB_START_RECOVER : Int = 61
+let SUB_START_RUNNERS : Int = 62
+let SUB_START_MCP : Int = 63
+let SUB_START_TRANSCRIPTS : Int = 64
+let SUB_START_ACCOUNTS : Int = 65
+let SUB_START_MODELS : Int = 66
+let SUB_START_TURNS : Int = 67
+let SUB_START_WAITS : Int = 68
+let SUB_START_INBOX : Int = 69
+let SUB_START_WORKERS : Int = 70
+
+// The parts of a long call made from several steps (an overview told, the accounts' round, what the share actor sent, the accounts' summary, the
+// round's timers).
+let PHASE_PUBLISH_FLUSH : Int = 1
+let PHASE_PUBLISH_FILES : Int = 2
+let PHASE_PUBLISH_STORE : Int = 3
+let PHASE_PUBLISH_BUILD : Int = 4
+let PHASE_PUBLISH_MEMBERS : Int = 5
+let PHASE_ROUND_CLOUD : Int = 6
+let PHASE_ROUND_FILES : Int = 7
+let PHASE_ROUND_STORE : Int = 8
+let PHASE_ROUND_MODELS : Int = 9
+let PHASE_ROUND_LENT : Int = 10
+let PHASE_ROUND_QUOTAS : Int = 11
+let PHASE_BORROW_RENEW : Int = 12
+let PHASE_BORROW_STATUSES : Int = 13
+let PHASE_BORROW_EVENTS : Int = 14
+let PHASE_BORROW_DRAIN : Int = 15
+let PHASE_BORROW_REPLAY : Int = 16
+let PHASE_SUMMARY_CONFIG : Int = 17
+let PHASE_SUMMARY_ACCOUNTS : Int = 18
+let PHASE_SUMMARY_WORKSPACES : Int = 19
+let PHASE_TIMERS_BACKGROUND : Int = 20
+let PHASE_TIMERS_WARM : Int = 21
+let PHASE_TIMERS_REMOTE : Int = 22
+let PHASE_TIMERS_JOBS : Int = 23
+let PHASE_TIMERS_SCHEDULES : Int = 24
+let PHASE_TIMERS_AUTO : Int = 25
+let PHASE_TIMERS_SIGNINS : Int = 26
+let PHASE_TIMERS_CARDS : Int = 27
+let PHASE_TIMERS_PROFILES : Int = 28
+let PHASE_TIMERS_OWED : Int = 29
+let PHASE_TIMERS_IDLE : Int = 30
+let PHASE_TIMERS_WAITS : Int = 31
+let PHASE_TIMERS_ONCE : Int = 32
+let PHASE_TIMERS_CALLS : Int = 33
+let PHASE_TIMERS_LIVE : Int = 34
+let PHASE_TIMERS_MOVES : Int = 35
+let PHASE_TIMERS_BORROWED : Int = 36
+let PHASE_TIMERS_LINKS : Int = 37
+let PHASE_TIMERS_DEADLINES : Int = 38
+let PHASE_TIMERS_HUB : Int = 39
+let PHASE_TIMERS_HANDOFF : Int = 40
+
 let STALL_MS : Int64 = 10000L
 // Once the station is ready, an actor still on one step this long ends the process, the launcher starting the next
-// station (and counting it a failure, `is_abnormal_exit_how`) as it does a Node silent for its heartbeat's 90 s
-// (station/native/launcher/src/lifecycle.rs): every chat waits on the actor, so a station whose actor stalled is up for
-// nothing.
+// station as it does for a Node silent for its heartbeat's 90 s: every chat waits on the actor, so a station whose
+// actor stalled is up for nothing.
 let STALL_END_MS : Int64 = 90000L
+// What it exits with then (EX_TEMPFAIL), for that alone: the launcher counts it apart from crashes
+// (pion/launcher/launcher/src/stall.pion). A stop that ran out of time still exits 1: it was asked for.
+let STALL_EXIT : Int = 75
 let WATCH_LOOK_MS : Int64 = 1000L
 // A look that came back with the wall clock this far ahead of the monotonic one, or this far past what it asked to
 // wait, slept or was frozen (the machine asleep, a VM paused, the process stopped): the launcher's `WAKE_JUMP`
@@ -45,6 +166,8 @@ let STOP_BEGIN_MS : Int64 = 8000L
 let STOP_MOST_MS : Int64 = 20000L
 // How many stacks sampled of stalls are kept in `<data>/run/` (the newest).
 let SAMPLES_KEPT : Int = 5
+// What the workers' join waits for with none of the named threads left: one started with no name (`sessions_thread`).
+let SESSIONS_UNNAMED : String = "unnamed_thread"
 
 fn step_name(step : Int) -> String {
   if step == STEP_STARTING { "starting (taking up runners, linking transcripts)" }
@@ -57,13 +180,178 @@ fn step_name(step : Int) -> String {
   else { "waiting" }
 }
 
+fn sub_step_name(step : Int, sub : Int) -> String {
+  if step == STEP_ROUND {
+    if sub == SUB_STORE_DRAIN { return "store_drain" }
+    if sub == SUB_REMOTING_FIRE { return "remoting_fire" }
+    if sub == SUB_LOGINS_OVERVIEW { return "logins_overview" }
+    if sub == SUB_SYSTEM_CARDS { return "system_cards" }
+    if sub == SUB_DELIVER_PENDING { return "deliver_pending" }
+    if sub == SUB_CMFT { return "cmft" }
+    if sub == SUB_CARDS_SHOWN { return "cards_shown" }
+    if sub == SUB_PROFILES { return "profiles" }
+    if sub == SUB_PROFILES_HANDOFF { return "profiles:handoff" }
+    if sub == SUB_PROFILES_LEASES { return "profiles:leases" }
+    if sub == SUB_PROFILES_LENGTHS { return "profiles:lengths" }
+    if sub == SUB_PROFILES_COUNTS { return "profiles:counts" }
+    if sub == SUB_PROFILES_STATUS_FLUSH { return "profiles:status_flush" }
+    if sub == SUB_PROFILES_PROCS { return "profiles:procs" }
+    if sub == SUB_PROFILES_ROUND { return "profiles:round" }
+    if sub == SUB_PROFILES_PUBLISH { return "profiles:publish" }
+    if sub == SUB_PROFILES_KIMI { return "profiles:kimi_renew" }
+    if sub == SUB_AWAKE_PROCS { return "awake_procs" }
+    if sub == SUB_ARCHIVE { return "archive" }
+    if sub == SUB_AUX_TERMINALS { return "aux_events:terminals" }
+    if sub == SUB_AUX_PASSWORDS { return "aux_events:passwords" }
+    if sub == SUB_AUX_VAULT { return "aux_events:vault" }
+    if sub == SUB_AUX_PLUGINS { return "aux_events:plugins" }
+    if sub == SUB_AUX_DEVICES { return "aux_events:devices" }
+    if sub == SUB_AUX_RIGS { return "aux_events:rigs" }
+    if sub == SUB_AUX_SCREENS { return "aux_events:screens" }
+    if sub == SUB_AUX_SUMMARY { return "aux_events:account_summary" }
+    if sub == SUB_TIMERS { return "timers" }
+  } else if step == STEP_MESH {
+    if sub == SUB_REMOTING_DRAIN { return "remoting_drain" }
+    if sub == SUB_DRAIN_ARCHIVED { return "drain_archived" }
+    if sub == SUB_BORROW_WAKE { return "borrow_wake" }
+    if sub == SUB_MEMBERS_IN { return "members_in" }
+  } else if step == STEP_STOPPING {
+    if sub == SUB_STOP_SETTLE { return "settle" }
+    if sub == SUB_STOP_LENGTHS_FLUSH { return "lengths_flush" }
+    if sub == SUB_STOP_HANDOVER { return "hand_over" }
+    if sub == SUB_STOP_HANDOVER_ONCE { return "hand_over:once" }
+    if sub == SUB_STOP_HANDOVER_LEASES { return "hand_over:leases" }
+    if sub == SUB_STOP_HANDOVER_RUNNERS { return "hand_over:runners" }
+    if sub == SUB_STOP_HANDOVER_SESSIONS { return "hand_over:sessions" }
+    if sub == SUB_STOP_HANDOVER_WRITE { return "hand_over:write" }
+    if sub == SUB_STOP_HANDOVER_MODELS { return "hand_over:models" }
+    if sub == SUB_STOP_POOLS { return "pools_stop" }
+    if sub == SUB_STOP_POOLS_LOGINS { return "pools_stop:logins" }
+    if sub == SUB_STOP_POOLS_REMOTING { return "pools_stop:remoting" }
+    if sub == SUB_STOP_POOLS_EVENTS_DRAIN { return "pools_stop:events_drain" }
+    if sub == SUB_STOP_POOLS_EVENTS_WRITE { return "pools_stop:events_write" }
+    if sub == SUB_STOP_POOLS_WORKERS { return "pools_stop:workers" }
+    if sub == SUB_STOP_POOLS_JOBS_TRACES { return "pools_stop:jobs_traces" }
+    if sub == SUB_STOP_PROFILES_FLUSH { return "profiles_flush" }
+    if sub == SUB_STOP_ACTIVE_LEASES { return "active_leases" }
+    if sub == SUB_STOP_TAR_WAITERS { return "tar_waiters" }
+    if sub == SUB_STOP_FINISH_ACTIVE { return "finish_active" }
+    if sub == SUB_STOP_SCOPE_JOIN { return "scope_join" }
+  } else if step == STEP_STARTING {
+    if sub == SUB_START_OPEN { return "open" }
+    if sub == SUB_START_RECOVER { return "recover" }
+    if sub == SUB_START_RUNNERS { return "runners" }
+    if sub == SUB_START_MCP { return "managed_mcp" }
+    if sub == SUB_START_TRANSCRIPTS { return "transcripts" }
+    if sub == SUB_START_ACCOUNTS { return "accounts" }
+    if sub == SUB_START_MODELS { return "model_servers" }
+    if sub == SUB_START_TURNS { return "turns" }
+    if sub == SUB_START_WAITS { return "waits" }
+    if sub == SUB_START_INBOX { return "inbox" }
+    if sub == SUB_START_WORKERS { return "workers" }
+  }
+  ""
+}
+
+fn phase_name(phase : Int) -> String {
+  if phase == PHASE_PUBLISH_FLUSH { "overview_flush" }
+  else if phase == PHASE_PUBLISH_FILES { "overview_files" }
+  else if phase == PHASE_PUBLISH_STORE { "overview_store" }
+  else if phase == PHASE_PUBLISH_BUILD { "overview_build" }
+  else if phase == PHASE_PUBLISH_MEMBERS { "overview_members" }
+  else if phase == PHASE_ROUND_CLOUD { "cloud_notify" }
+  else if phase == PHASE_ROUND_FILES { "files" }
+  else if phase == PHASE_ROUND_STORE { "store" }
+  else if phase == PHASE_ROUND_MODELS { "models" }
+  else if phase == PHASE_ROUND_LENT { "lent_health" }
+  else if phase == PHASE_ROUND_QUOTAS { "quotas" }
+  else if phase == PHASE_BORROW_RENEW { "renew" }
+  else if phase == PHASE_BORROW_STATUSES { "statuses" }
+  else if phase == PHASE_BORROW_EVENTS { "events" }
+  else if phase == PHASE_BORROW_DRAIN { "drain" }
+  else if phase == PHASE_BORROW_REPLAY { "replay" }
+  else if phase == PHASE_SUMMARY_CONFIG { "config" }
+  else if phase == PHASE_SUMMARY_ACCOUNTS { "accounts" }
+  else if phase == PHASE_SUMMARY_WORKSPACES { "workspaces" }
+  else if phase == PHASE_TIMERS_BACKGROUND { "background" }
+  else if phase == PHASE_TIMERS_WARM { "warm" }
+  else if phase == PHASE_TIMERS_REMOTE { "remote" }
+  else if phase == PHASE_TIMERS_JOBS { "jobs" }
+  else if phase == PHASE_TIMERS_SCHEDULES { "schedules" }
+  else if phase == PHASE_TIMERS_AUTO { "auto" }
+  else if phase == PHASE_TIMERS_SIGNINS { "signins" }
+  else if phase == PHASE_TIMERS_CARDS { "cards" }
+  else if phase == PHASE_TIMERS_PROFILES { "profiles" }
+  else if phase == PHASE_TIMERS_OWED { "owed" }
+  else if phase == PHASE_TIMERS_IDLE { "idle_servers" }
+  else if phase == PHASE_TIMERS_WAITS { "waits" }
+  else if phase == PHASE_TIMERS_ONCE { "kept_sends" }
+  else if phase == PHASE_TIMERS_CALLS { "held_calls" }
+  else if phase == PHASE_TIMERS_LIVE { "live" }
+  else if phase == PHASE_TIMERS_MOVES { "moves" }
+  else if phase == PHASE_TIMERS_BORROWED { "borrowed" }
+  else if phase == PHASE_TIMERS_LINKS { "links" }
+  else if phase == PHASE_TIMERS_DEADLINES { "deadlines" }
+  else if phase == PHASE_TIMERS_HUB { "hub_actions" }
+  else if phase == PHASE_TIMERS_HANDOFF { "handoff" }
+  else { "" }
+}
+
+// Which part of the step it is on, the phase after it ("" where neither is known).
+fn detail_name(step : Int, req_kind : String, sub_step : Int, phase : Int) -> String {
+  let part = if step == STEP_REQUEST && req_kind != "" { req_kind } else { sub_step_name(step, sub_step) }
+  let within = if step == STEP_WAITING || step == STEP_STARTING { "" } else { phase_name(phase) }
+  if part == "" || within == "" { part + within } else { part + ":" + within }
+}
+
+fn step_label(step : Int, req_kind : String, sub_step : Int = 0, phase : Int = 0) -> String {
+  let detail = detail_name(step, req_kind, sub_step, phase)
+  if detail == "" { step_name(step) } else { step_name(step) + " (" + detail + ")" }
+}
+
 fn ActorWatch::new() -> ActorWatch {
-  ActorWatch::{ rounds: AtomicInt::new(0), step: AtomicInt::new(STEP_STARTING), quit: Channel::new(1) }
+  let rounds = AtomicInt::new(0)
+  ActorWatch::{ rounds, made: OverviewMade::new(rounds), cost: StepCost::new(), step: AtomicInt::new(STEP_STARTING), req_kind: Mutex::new(""), sub_step: AtomicInt::new(0), phase: AtomicInt::new(0), quit: Channel::new(1) }
+}
+
+fn ActorWatch::request(self : ActorWatch) -> String {
+  let kind = self.req_kind.lock()
+  self.req_kind.unlock()
+  kind
 }
 
 fn ActorWatch::at(self : ActorWatch, step : Int) -> Unit {
+  self.cost.next(self.rounds.load(), self.step.load(), clock_monotonic_us() / 1000L, sql_db::thread_cpu_ns() / 1000000L)
   let _ = self.rounds.fetch_add(1)
+  self.at_request("")
+  self.sub_step.store(0)
+  self.phase.store(0)
   self.step.store(step)
+}
+
+// A sub-step identifies the work without restarting the stall clock.
+fn ActorWatch::at_sub(self : ActorWatch, sub : Int) -> Unit {
+  self.sub_step.store(sub)
+  self.phase.store(0)
+}
+
+// The part of a long call it is on (`PHASE_*`; 0: past it), within whatever step or request made the call.
+fn ActorWatch::at_phase(self : ActorWatch, phase : Int) -> Unit {
+  self.phase.store(phase)
+}
+
+// What the actor is on, as a stall there is named: who began a publication of the overview (overview_sources.pion).
+fn ActorWatch::source(self : ActorWatch) -> String {
+  let step = self.step.load()
+  let part = detail_name(step, self.request(), self.sub_step.load(), 0)
+  if part == "" { step_name(step) } else { part }
+}
+
+// The request the actor took on this `STEP_REQUEST` (`request_name`), said with the step should it stall on it.
+fn ActorWatch::at_request(self : ActorWatch, kind : String) -> Unit {
+  let _ = self.req_kind.lock()
+  self.req_kind.set(kind)
+  self.req_kind.unlock()
 }
 
 fn test_env_ms(w : World, name : String) -> Int64 {
@@ -76,6 +364,10 @@ fn test_env_ms(w : World, name : String) -> Int64 {
 // Test-only: how long the actor stands still on its first round (`STILLFAIL_TEST_SESSIONS_STALL_MS`, 0: not at all), a
 // stall made where a test can see the mesh and the watch go on without it.
 fn test_stall_ms(w : World) -> Int64 { test_env_ms(w, "STILLFAIL_TEST_SESSIONS_STALL_MS") }
+
+// Test-only: how long the actor stands still before it takes in its first connect message
+// (`STILLFAIL_TEST_SESSIONS_INBOUND_STALL_MS`), while that message's reader waits for its word.
+fn test_inbound_stall_ms(w : World) -> Int64 { test_env_ms(w, "STILLFAIL_TEST_SESSIONS_INBOUND_STALL_MS") }
 
 // Test-only: a file whose appearing has the actor stand still on the round that finds it, until the process ends
 // (`STILLFAIL_TEST_SESSIONS_STALL_ON`, "": never), a stall made once the station is ready and has work under way.
@@ -117,10 +409,34 @@ fn woke(before_wall : Int64, before_mono : Int64, asked_ms : Int64, after_wall :
 }
 
 // Where a stall is counted from after a look (`since`, and whether a wake renewed it since the actor last went round):
-// a wake counts it from now, once until the actor goes round again, as the launcher's `note_wake` renews a Node's
-// heartbeat window once until its next heartbeat; so a stall the sleep made is not ended, and a real one still is.
-fn after_look(since : Int64, renewed : Bool, woke : Bool, now : Int64) -> (Int64, Bool) {
-  if woke && !renewed { (now, true) } else { (since, renewed) }
+// a wake counts it from now, once until the actor goes round again; a later one only leaves out the time asleep
+// (`slept`: what the wait overshot by, none where the clock stands still in sleep, as Linux's does). So no sleep ends a
+// station, however often the lid is closed on one step, and a real stall still does after 90 s awake.
+fn after_look(since : Int64, renewed : Bool, woke : Bool, now : Int64, slept : Int64) -> (Int64, Bool) {
+  if !woke { (since, renewed) } else if renewed { (since + slept, true) } else { (now, true) }
+}
+
+fn overshot(before_mono : Int64, asked_ms : Int64, after_mono : Int64) -> Int64 {
+  if after_mono - before_mono > asked_ms { after_mono - before_mono - asked_ms } else { 0L }
+}
+
+// Whether Linux PSI shows extreme host IO starvation across `elapsed_ms`: at least 75% `io_some` wait and 50% `io_full`
+// stall. Logic deadlocks and platforms/kernels without PSI never match.
+fn io_starved(delta : Option[station_ops::PressureDelta], elapsed_ms : Int64) -> Bool {
+  if elapsed_ms <= 0L { return false }
+  match delta {
+    Some(d) => match (d.window_io_wait_ms, d.window_io_stall_ms) {
+      (Some(wait), Some(stall)) => wait * 4L >= elapsed_ms * 3L && stall * 2L >= elapsed_ms
+      _ => false
+    }
+    None => false
+  }
+}
+
+// Grants at most one stall-window renewal under host IO starvation, sharing `renewed` with sleep-wake renewals so a
+// stuck round is capped at 2 * STALL_END_MS. Shutdown (`stop_overdue`) never uses this grace.
+fn io_grace(since : Int64, renewed : Bool, delta : Option[station_ops::PressureDelta], now : Int64) -> (Int64, Bool, Bool) {
+  if !renewed && io_starved(delta, now - since) { (now, true, true) } else { (since, renewed, false) }
 }
 
 // Shutdown started `shutdown_ms` ago (`shutdown_started` or `stop`, whichever came first) and `stop` itself was
@@ -213,17 +529,136 @@ fn end_sample(w : World, sampling : Option[(proc::Child, String)]) -> Unit {
   }
 }
 
+// Said for a machine that counts no waits (macOS, Windows, an old Linux), so that its stall is not read as one of an idle machine.
+let NO_PRESSURE : String = "not available on this system"
+
+fn watch_fields(step : Int, req_kind : String, elapsed_ms : Int64, pressure : String, sub_step : Int = 0, phase : Int = 0, still : Array[String] = []) -> Array[(String, base_codec::Json)] {
+  let fields = [
+    ("elapsedSec", base_codec::json_int64(elapsed_ms / 1000L)),
+    ("step", base_codec::json_str(step_label(step, req_kind, sub_step=sub_step, phase=phase))),
+    ("stepCode", base_codec::json_int(step)),
+    ("reqKind", base_codec::json_str(if step == STEP_REQUEST { req_kind } else { "" })),
+  ]
+  let within = phase_name(phase)
+  let sub_name = if step == STEP_REQUEST { if within == "" { "" } else { detail_name(step, req_kind, sub_step, phase) } } else { detail_name(step, req_kind, sub_step, phase) }
+  if sub_name != "" { fields.push(("subStep", base_codec::json_str(sub_name))) }
+  if still.length() > 0 { fields.push(("stillRunning", host_upkeep::names_json(still))) }
+  fields.push(("pressure", base_codec::json_str(if pressure == "" { NO_PRESSURE } else { pressure })))
+  fields
+}
+
+fn with_made(fields : Array[(String, base_codec::Json)], made : OverviewMade, round : Int) -> Array[(String, base_codec::Json)] {
+  for f in made.fields(round) { fields.push(f) }
+  fields
+}
+
+// What the actor waits for as it joins its workers: the threads `running` still, by name; one no name is known of said so.
+// None on any other step, where those threads run as they should.
+fn joining(step : Int, sub_step : Int, running : Array[String]) -> Array[String] {
+  if step != STEP_STOPPING || sub_step != SUB_STOP_SCOPE_JOIN { return [] }
+  if running.length() == 0 { [SESSIONS_UNNAMED] } else { running }
+}
+
+// `label` with the threads waited for, in the words the next process says again (`node-crash.json`'s `error`).
+fn joining_label(label : String, still : Array[String]) -> String {
+  if still.length() == 0 { label } else { label + ", stillRunning=[" + still.join(", ") + "]" }
+}
+
+fn watch_pressure(before : Option[station_ops::Pressure]) -> String {
+  match station_ops::pressure_since(before, station_ops::pressure_now()) {
+    Some(d) => station_ops::pressure_delta_summary(d)
+    None => ""
+  }
+}
+
+fn watch_failure_message(reason : String, label : String, takeover : String, pressure : String) -> String {
+  "sessions actor: " + reason + ", on " + label + "; the process ends without it, " + takeover + pressure
+}
+
+// Says why, and ends the process with `code`: nothing here waits for the disk past `end_with_log_kept`'s time, for a disk
+// that does not answer is what a station stands still on.
+fn end_failed(w : World, data : String, version : String, msg : String, fields : Array[(String, base_codec::Json)], code~ : Int, still~ : Array[String] = [], step~ : String = "") -> Unit {
+  io_eprintln(w, msg)
+  host_upkeep::station_log_error(w, "sessions", msg, fields)
+  // The exporter may not flush before exit. The next station reads this file once.
+  host_upkeep::end_with_log_kept(w, fn() -> Unit { host_shim::exit_process(code) }, crash=Some((data, host_upkeep::NodeCrash::{
+    origin: "actorWatch", error: msg, version: version, pid: None, at: None, still_running: still, step: step,
+  })))
+}
+
+// A stall said, kept until the actor goes on: where it was as it was said (what the stall's own line names, so the two
+// are counted as one), and since when. A wake moves that as it moves the watch's own count (`after_look`): the first
+// counts it anew, a later one leaves out the time asleep. More time for a starved disk (`io_grace`) moves the watch's alone.
+struct StallSaid {
+  // The step counted (`ActorWatch.rounds`).
+  round : Int
+  from : Int64
+  step : Int
+  req_kind : String
+  sub_step : Int
+  phase : Int
+  // What the machine's waits stood at before it: a wait for more time (`io_grace`) counts them anew, the stall does not.
+  pressure : Option[station_ops::Pressure]
+}
+
+fn StallSaid::moved(self : StallSaid, by : Int64) -> StallSaid {
+  StallSaid::{ ..self, from: self.from + by }
+}
+
+fn StallSaid::label(self : StallSaid) -> String { step_label(self.step, self.req_kind, sub_step=self.sub_step, phase=self.phase) }
+
+// What the line says as it went on: how long it stood, seen at the watch's next look (WATCH_LOOK_MS), what the machine
+// waited for meanwhile, and the processor time the actor had: little of it in a long stall is a wait, not work.
+fn StallSaid::ended(self : StallSaid, now : Int64, pressure : String, made : OverviewMade, cost : StepCost) -> Array[(String, base_codec::Json)] {
+  let fields = with_made(watch_fields(self.step, self.req_kind, now - self.from, pressure, sub_step=self.sub_step, phase=self.phase), made, self.round)
+  for f in cost.fields(self.round) { fields.push(f) }
+  fields
+}
+
+// The stacks asked for through `asks`, one at a time, on a thread of its own: the run directory, the sample's file and
+// its child all wait on the disk, which the watch never does. A sample under way as `asks` closes is ended.
+fn run_samples(w : World, data : String, asks : host_runtime::BoundedChan[Int]) -> Unit {
+  while asks.recv().is_some() {
+    match start_sample(w, data, host_shim::pid()) {
+      Some((child, file)) => {
+        let mut taking = true
+        while taking {
+          match proc::child_try_wait(w, child) {
+            Ok(None) => {
+              // timer: a child's exit has nothing to wait on here but the watch's own look
+              if asks.recv_timeout(WATCH_LOOK_MS) is Ok(None) { taking = false }
+            }
+            _ => taking = false
+          }
+        }
+        end_sample(w, Some((child, file)))
+      }
+      None => ()
+    }
+  }
+}
+
 // The watch's thread: until stopped, the actor looked at each second; a stall said once, again only after it went on,
 // and once the station is ready one going on for `STALL_END_MS` ends the process. Once `shutdown_started` or `stop` is
 // told, an actor that does not begin stopping, or does not end it, has the process end without it.
-fn ActorWatch::run(self : ActorWatch, w : World, data : String, stop : host_runtime::CancelToken, shutdown_started : Option[host_runtime::CancelToken] = None) -> Unit {
+// It never waits for the disk: its lines go to the log's writer, its stacks to `run_samples`.
+fn ActorWatch::run(self : ActorWatch, w : World, data : String, version : String, stop : host_runtime::CancelToken, shutdown_started : Option[host_runtime::CancelToken] = None) -> Unit {
+  host_runtime::name_thread("actor-watch")
+  let samples : host_runtime::BoundedChan[Int] = host_runtime::BoundedChan::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { run_samples(w, data, samples) })
+    self.look(w, data, version, stop, shutdown_started, samples)
+    samples.close()
+  })
+}
+
+fn ActorWatch::look(self : ActorWatch, w : World, data : String, version : String, stop : host_runtime::CancelToken, shutdown_started : Option[host_runtime::CancelToken], samples : host_runtime::BoundedChan[Int]) -> Unit {
   let mut seen = self.rounds.load()
   let mut since = clock_monotonic_us() / 1000L
   let mut since_pressure = station_ops::pressure_now()
-  let mut said = false
+  let mut said : Option[StallSaid] = None
   let mut shutdown_at = -1L
   let mut enter_at = -1L
-  let mut sampling : Option[(proc::Child, String)] = None
   // (ready once the actor has left its startup: its first round comes after the station said it is ready)
   let mut ready = false
   // (a wake counted the stall from then, not again until the actor goes round)
@@ -237,31 +672,12 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, stop : host_runt
       _ => ()
     }
     let now = clock_monotonic_us() / 1000L
-    let (from, renewing) = after_look(since, renewed, woke(before_wall, before_mono, WATCH_LOOK_MS, clock_now_ms(w), now), now)
+    let (from, renewing) = after_look(since, renewed, woke(before_wall, before_mono, WATCH_LOOK_MS, clock_now_ms(w), now), now, overshot(before_mono, WATCH_LOOK_MS, now))
+    if from != since { match said { Some(s) => said = Some(s.moved(from - since)); None => () } }
     since = from
     renewed = renewing
-    match sampling {
-      Some((child, file)) => match proc::child_try_wait(w, child) {
-        Ok(Some(st)) => {
-          proc::child_close(w, child)
-          let ok = match st { proc::ExitStatus::Exited(0) => true; _ => false }
-          if settle_sample_file(file, ok) {
-            io_eprintln(w, "sessions actor: every thread's stack in " + file)
-          }
-          sampling = None
-        }
-        Err(_) => {
-          let _ = proc::child_kill_tree(w, child)
-          let _ = proc::child_wait(w, child)
-          proc::child_close(w, child)
-          let _ = station_sys::unlink(file)
-          sampling = None
-        }
-        Ok(None) => ()
-      }
-      None => ()
-    }
     let step = self.step.load()
+    let req_kind = self.request()
     if step != STEP_STARTING { ready = true }
     let stop_cancelled = host_runtime::cancelled(stop)
     let shutdown_triggered = stop_cancelled || match shutdown_started { Some(t) => host_runtime::cancelled(t); None => false }
@@ -272,37 +688,68 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, stop : host_runt
       let enter_ms = if enter_at >= 0L { now - enter_at } else { -1L }
       match stop_overdue(step, shutdown_ms, enter_ms) {
         Some(why) => {
-          io_eprintln(w, "sessions actor: " + why + ", on " + step_name(step) + "; the process ends without it, the next station taking over")
-          end_sample(w, sampling)
-          host_shim::exit_process(1)
+          let sub_step = self.sub_step.load()
+          let phase = self.phase.load()
+          let pressure_suffix = watch_pressure(since_pressure)
+          let still = joining(step, sub_step, host_upkeep::sessions_threads().still_running())
+          let msg = watch_failure_message(why, joining_label(step_label(step, req_kind, sub_step=sub_step, phase=phase), still), "the next station taking over", pressure_suffix)
+          samples.close()
+          end_failed(w, data, version, msg, watch_fields(step, req_kind, shutdown_ms, pressure_suffix, sub_step=sub_step, phase=phase, still=still), code=1, still=still)
         }
         None => ()
       }
     }
     let rounds = self.rounds.load()
     if rounds != seen {
-      if said { io_eprintln(w, "sessions actor: went on after a stall") }
+      match said {
+        Some(s) => {
+          let pressure = watch_pressure(s.pressure)
+          io_eprintln(w, "sessions actor: went on after a stall of " + ((now - s.from) / 1000L).to_string() + " s, on " + s.label() + pressure)
+          host_upkeep::station_log_warn(w, "sessions", "sessions actor went on after a stall", s.ended(now, pressure, self.made, self.cost))
+        }
+        None => ()
+      }
       seen = rounds
       since = now
       renewed = false
       since_pressure = station_ops::pressure_now()
-      said = false
+      said = None
       continue
     }
     if stall_ends(step, now - since, ready, shutdown_at >= 0L, end_ms=end_ms) {
-      io_eprintln(w, "sessions actor: no round for " + ((now - since) / 1000L).to_string() + " s, on " + step_name(step) + "; the process ends without it, the launcher starting the next station")
-      end_sample(w, sampling)
-      host_shim::exit_process(1)
+      let elapsed_ms = now - since
+      let now_pressure = station_ops::pressure_now()
+      let delta = station_ops::pressure_since(since_pressure, now_pressure)
+      let pressure_suffix = match delta {
+        Some(d) => station_ops::pressure_delta_summary(d)
+        None => ""
+      }
+      let sub_step = self.sub_step.load()
+      let phase = self.phase.load()
+      let (next_since, next_renewed, granted) = io_grace(since, renewed, delta, now)
+      if granted {
+        if said is None { said = Some(StallSaid::{ round: seen, from: since, step, req_kind, sub_step, phase, pressure: since_pressure }) }
+        since = next_since
+        renewed = next_renewed
+        since_pressure = now_pressure
+        io_eprintln(w, "sessions actor: no round for " + (elapsed_ms / 1000L).to_string() + " s, on " + step_label(step, req_kind, sub_step=sub_step, phase=phase) + "; extending grace once under host IO starvation" + pressure_suffix)
+        host_upkeep::station_log_warn(w, "sessions", "sessions actor stall grace extended under host IO starvation", watch_fields(step, req_kind, elapsed_ms, pressure_suffix, sub_step=sub_step, phase=phase))
+        continue
+      }
+      let msg = watch_failure_message("no round for " + (elapsed_ms / 1000L).to_string() + " s", step_label(step, req_kind, sub_step=sub_step, phase=phase), "the launcher starting the next station", pressure_suffix)
+      samples.close()
+      end_failed(w, data, version, msg, watch_fields(step, req_kind, elapsed_ms, pressure_suffix, sub_step=sub_step, phase=phase), code=STALL_EXIT, step=step_label(step, req_kind, sub_step=sub_step, phase=phase))
     }
-    if said || !stalled(step, now - since) { continue }
-    said = true
-    let pressure_suffix = match station_ops::pressure_since(since_pressure, station_ops::pressure_now()) {
-      Some(d) => station_ops::pressure_delta_summary(d)
-      None => ""
-    }
+    if said.is_some() || !stalled(step, now - since) { continue }
+    let sub_step = self.sub_step.load()
+    let phase = self.phase.load()
+    said = Some(StallSaid::{ round: seen, from: since, step, req_kind, sub_step, phase, pressure: since_pressure })
+    let pressure_suffix = watch_pressure(since_pressure)
+    let still = joining(step, sub_step, host_upkeep::sessions_threads().still_running())
     // (said first: a sample takes seconds, and may not be had at all)
-    io_eprintln(w, "sessions actor: no round for " + ((now - since) / 1000L).to_string() + " s, on " + step_name(step) + pressure_suffix)
-    if sampling is None { sampling = start_sample(w, data, host_shim::pid()) }
+    io_eprintln(w, "sessions actor: no round for " + ((now - since) / 1000L).to_string() + " s, on " + joining_label(step_label(step, req_kind, sub_step=sub_step, phase=phase), still) + pressure_suffix)
+    host_upkeep::station_log_warn(w, "sessions", "sessions actor stalled", with_made(watch_fields(step, req_kind, now - since, pressure_suffix, sub_step=sub_step, phase=phase, still=still), self.made, seen))
+    // (one at a time: none asked while one is taken)
+    let _ = samples.try_send(0)
   }
-  end_sample(w, sampling)
 }

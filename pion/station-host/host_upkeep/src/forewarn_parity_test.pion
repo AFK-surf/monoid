@@ -75,10 +75,6 @@ test "parity(forewarn): large WAL and many descriptors are said with companion f
   fw_assert(r.length() == 2, "wal + fds warnings")
   fw_assert(r[0].at == "store" && r[0].message == "database WAL file is large" && r[0].fields.get("walMb") == Some(300.0), "wal warning")
   fw_assert(r[1].at == "station" && r[1].message == "high open file descriptor count" && r[1].fields.get("openFds") == Some(2048.0) && r[1].fields.get("rssMb") == Some(300.0), "fds warning with rssMb")
-  let fmt0 = forewarn_format_warning(r[0])
-  fw_assert(fmt0.contains("store: database WAL file is large") && fmt0.contains("walMb=300"), "formatted WAL preserves fields: " + fmt0)
-  let fmt1 = forewarn_format_warning(r[1])
-  fw_assert(fmt1.contains("openFds=2048") && fmt1.contains("rssMb=300"), "formatted FDs preserves fields: " + fmt1)
 
   let f2 = Forewarn::new()
   let mut no_rss = fw_fine()
@@ -106,7 +102,8 @@ test "parity(forewarn): relay conflict is said once per episode" {
   fw_assert(r1.length() == 1 && r1[0].message == "relay reports another endpoint with this station key", "said again in new episode")
 }
 
-test "parity(forewarn): forewarn_look_at samples data directory disk, WAL, RSS, and open FDs" {
+test "parity(forewarn): forewarn_look_at samples data directory disk, WAL, RSS, and open FDs" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/forewarn-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   fw_assert(station_sys::mkdir_p(dir), "mkdir tmp")
 

@@ -1,0 +1,13 @@
+test "member_screen_verb_route dispatches agent close and keeps reload/open-url off login actions" {
+  debug_assert(member_screen_verb_route(true, "chat:c1", "POST", 4, "close") == "close-agent", "agent close")
+  debug_assert(member_screen_verb_route(false, "chat:c1", "POST", 4, "close") == "", "non-closable agent close")
+  debug_assert(member_screen_verb_route(true, "", "POST", 4, "close") == "close-login", "login close")
+  debug_assert(member_screen_verb_route(true, "chat:c1", "POST", 4, "reload") == "", "agent reload falls through to 405")
+  debug_assert(member_screen_verb_route(true, "chat:c1", "POST", 4, "open-url") == "", "agent open-url falls through to 405")
+  debug_assert(member_screen_verb_route(true, "chat:c1", "POST", 4, "back") == "", "agent back falls through to 405")
+  debug_assert(member_screen_verb_route(true, "chat:c1", "POST", 4, "forward") == "", "agent forward falls through to 405")
+  debug_assert(member_screen_verb_route(true, "", "POST", 4, "reload") == "login-action", "login reload")
+  debug_assert(member_screen_verb_route(true, "", "POST", 4, "open-url") == "login-action", "login open-url")
+  debug_assert(member_screen_verb_route(true, "chat:c1", "GET", 4, "close") == "", "GET ignored")
+  debug_assert(member_screen_verb_route(true, "chat:c1", "POST", 5, "close") == "", "extra path part ignored")
+}

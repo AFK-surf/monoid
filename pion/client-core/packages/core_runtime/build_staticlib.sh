@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # Build a single self-contained static archive (`libpion_core.a`) combining:
-# - Pion `packages/core_runtime` (`libpion_core_runtime.a`)
+# - Pion `packages/core_runtime_direct` (`libpion_core_runtime.a`)
 # - `pion_rt.o` (Pion C runtime)
 # - `shell_pion.o` (`pion/base/packages/shell/native/shell_pion.c`)
 # - `core_pion.o` (`packages/core_abi/native/core_pion.c`, 6-function `core_api.h` C ABI)
@@ -25,14 +25,20 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 
 mkdir -p "$(dirname "$OUT_LIB")"
 
+OS_NAME="$(uname -s)"
+if [ "$OS_NAME" = Darwin ]; then
+  export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
+  export ZERO_AR_DATE=1
+fi
+
 if [ -n "$TARGET" ]; then
   pionc build --no-main --target "$TARGET" \
     --emit-staticlib "$WORK_DIR/libpion_core_runtime.a" \
-    "$ROOT/pion/client-core/packages/core_runtime"
+    "$ROOT/pion/client-core/packages/core_runtime_direct"
 else
   pionc build --no-main \
     --emit-staticlib "$WORK_DIR/libpion_core_runtime.a" \
-    "$ROOT/pion/client-core/packages/core_runtime"
+    "$ROOT/pion/client-core/packages/core_runtime_direct"
 fi
 
 CC_BIN="${CC:-cc}"
@@ -40,7 +46,7 @@ CFLAGS_COMMON="-O2"
 
 "$CC_BIN" $CFLAGS_COMMON -c \
   -I"$PION_RT_DIR" \
-  "$PION_RT_DIR/pion_rt.c" \
+  -DPION_RT_WITH_MATH "$PION_RT_DIR/pion_rt.c" \
   -o "$WORK_DIR/pion_rt.o"
 
 "$CC_BIN" $CFLAGS_COMMON -Wall -Wextra -Werror -c \
@@ -48,21 +54,20 @@ CFLAGS_COMMON="-O2"
   -o "$WORK_DIR/shell_pion.o"
 
 "$CC_BIN" $CFLAGS_COMMON -Wall -Wextra -Werror \
-  -I"$ROOT/client/hermes-host" -I"$ROOT/pion/app/native" \
+  -I"$ROOT/pion/client-core/packages/core_abi/native" -I"$ROOT/pion/app/native" \
   -I"$PION_RT_DIR" \
   -c "$ROOT/pion/client-core/packages/core_abi/native/core_pion.c" \
   -o "$WORK_DIR/core_pion.o"
 
 "$CC_BIN" $CFLAGS_COMMON -Wall -Wextra -Werror \
-  -I"$ROOT/client/hermes-host" -I"$ROOT/pion/app/native" \
+  -I"$ROOT/pion/client-core/packages/core_abi/native" -I"$ROOT/pion/app/native" \
   -c "$ROOT/pion/client-core/packages/core_runtime/native/core_runtime_bridge.c" \
   -o "$WORK_DIR/core_runtime_bridge.o"
 
 # secure.* (native/core_secure.h): the Keychain on macOS (link Security and LocalAuthentication), files elsewhere
-OS_NAME="$(uname -s)"
 if [ "$OS_NAME" = "Darwin" ]; then
   "$CC_BIN" $CFLAGS_COMMON -Wall -Wextra -Werror -fobjc-arc \
-    -I"$ROOT/client/hermes-host" -I"$ROOT/pion/app/native" \
+    -I"$ROOT/pion/client-core/packages/core_abi/native" -I"$ROOT/pion/app/native" \
     -c "$ROOT/pion/client-core/packages/core_runtime/native/core_secure_apple.m" \
     -o "$WORK_DIR/core_secure.o"
 else
@@ -72,7 +77,7 @@ else
 fi
 
 if [ "$OS_NAME" = "Darwin" ]; then
-  libtool -static -o "$OUT_LIB" \
+  libtool -static -D -o "$OUT_LIB" \
     "$WORK_DIR/libpion_core_runtime.a" \
     "$WORK_DIR/pion_rt.o" \
     "$WORK_DIR/shell_pion.o" \
@@ -93,8 +98,8 @@ ADDMOD $WORK_DIR/core_secure.o
 SAVE
 END
 EOF
-  ar -M < "$WORK_DIR/merge.mri"
-  ranlib "$OUT_LIB"
+  ar -DM < "$WORK_DIR/merge.mri"
+  ranlib -D "$OUT_LIB"
 fi
 
 echo "Built self-contained staticlib: $OUT_LIB ($(wc -c < "$OUT_LIB" | tr -d ' ') bytes)"

@@ -37,43 +37,44 @@ fn pace_kept_sig(data : String, db_sig : String, from_hour : Int64) -> String {
 }
 
 fn pace_kept_get(key : String, sig : String, from_hour : Int64) -> Option[(String, String)] {
-  let book = PACE_KEPT.lock()
-  let out = match book.kept.get(key) {
-    Some(k) if k.sig == sig && k.from_hour == from_hour => Some((own_str(k.etag), own_str(k.logical_json)))
-    _ => None
-  }
-  PACE_KEPT.unlock()
+  let out = PACE_KEPT.with_lock(fn(book) {
+    let out = match book.kept.get(key) {
+      Some(k) if k.sig == sig && k.from_hour == from_hour => Some((own_str(k.etag), own_str(k.logical_json)))
+      _ => None
+    }
+    out
+  })
   out
 }
 
 fn pace_kept_put(key : String, sig : String, from_hour : Int64, etag : String, logical_json : String) -> Unit {
-  let book = PACE_KEPT.lock()
-  if !book.kept.contains(key) && book.kept.length() >= PACE_KEPT_MOST {
-    let mut oldest : Option[(String, Int64)] = None
-    for k in book.kept.keys() {
-      match book.kept.get(k) {
-        Some(e) => match oldest {
-          Some((_, at)) if at <= e.at => ()
-          _ => oldest = Some((k, e.at))
+  PACE_KEPT.with_lock(fn(book) {
+    if !book.kept.contains(key) && book.kept.length() >= PACE_KEPT_MOST {
+      let mut oldest : Option[(String, Int64)] = None
+      for k in book.kept.keys() {
+        match book.kept.get(k) {
+          Some(e) => match oldest {
+            Some((_, at)) if at <= e.at => ()
+            _ => oldest = Some((k, e.at))
+          }
+          None => ()
         }
-        None => ()
       }
+      match oldest { Some((k, _)) => book.kept.remove(k); None => () }
     }
-    match oldest { Some((k, _)) => book.kept.remove(k); None => () }
-  }
-  book.next += 1L
-  book.kept.set(
-    own_str(key),
-    PaceKept::{ etag: own_str(etag), sig: own_str(sig), from_hour: from_hour, logical_json: own_str(logical_json), at: book.next },
-  )
-  PACE_KEPT.unlock()
+    book.next += 1L
+    book.kept.set(
+      own_str(key),
+      PaceKept::{ etag: own_str(etag), sig: own_str(sig), from_hour: from_hour, logical_json: own_str(logical_json), at: book.next },
+    )
+  })
 }
 
 fn pace_kept_clear() -> Unit {
-  let book = PACE_KEPT.lock()
-  book.kept.clear()
-  book.next = 0L
-  PACE_KEPT.unlock()
+  PACE_KEPT.with_lock(fn(book) {
+    book.kept.clear()
+    book.next = 0L
+  })
 }
 
 fn pace_round6(n : Double) -> Double {
@@ -138,13 +139,6 @@ fn pace_json_f64(j : base_codec::Json) -> Double {
   match j {
     base_codec::Json::Num(d, _) => d
     _ => 0.0
-  }
-}
-
-fn pace_json_str(j : base_codec::Json) -> String {
-  match j {
-    base_codec::Json::Str(s) => s
-    _ => ""
   }
 }
 

@@ -12,34 +12,42 @@
 //   launcher with no window (stillfail-station-w.exe) and starts it again should it end;
 // - an update (no token, a station already in a workspace) hands the running station over to the new release as
 //   install.sh does (the launcher stays, or, where the release's launcher is another, that one takes its place and
-//   stillfail-station-w follows it: station/native/launcher/src/run_windows.rs `renew`; it starts the new station beside the old
+//   stillfail-station-w follows it: pion/launcher/launcher/src/renew_win.pion `renew`; it starts the new station beside the old
 //   one); the release before is put back
 //   when the new one does not take over. Else (a new task, no handover to be had) it is drained, stopped and started
 //   again. One already on this release is left as it is.
 // The script uses no backtick and no "${" (it is a template here): PowerShell's escapes are not needed in it.
 
-import { tr, type Lang } from "./i18n.ts";
+import { type Lang } from "./i18n.ts";
+import { installWords } from "./install.ts";
 import { PRODUCTS } from "../../client/i18n/brand.ts";
 
-/** A message as a PowerShell expression: its words, its {arguments} the PowerShell variables named in `args`. */
+/** A message as a PowerShell expression: its words, its {arguments} the PowerShell variables named in `args`, the
+ * product's name and command those of the station it runs for (install.ts `installWords`). */
 function say(lang: Lang, key: string, args: Record<string, string> = {}): string {
   const names = Object.keys(args);
-  const marks = Object.fromEntries(names.map((n, i) => [n, `\u0000${i}\u0000`]));
-  const text = tr(lang, key, marks)
+  const values = [...names.map((n) => args[n]!), "$cloudName", "$product"];
+  const mark = (i: number) => `\u0000${i}\u0000`;
+  const used: number[] = [];
+  const text = installWords(lang, key, Object.fromEntries(names.map((n, i) => [n, mark(i)])), mark(names.length), mark(names.length + 1))
     .replaceAll("'", "''")
     .replaceAll("{", "{{")
     .replaceAll("}", "}}")
-    .replace(/\u0000(\d+)\u0000/g, (_, i) => `{${i}}`);
-  return names.length === 0 ? `'${text}'` : `('${text}' -f ${names.map((n) => args[n]).join(", ")})`;
+    .replace(/\u0000(\d+)\u0000/g, (_, i) => {
+      if (!used.includes(Number(i))) used.push(Number(i));
+      return `{${used.indexOf(Number(i))}}`;
+    });
+  return used.length === 0 ? `'${text.replaceAll("{{", "{").replaceAll("}}", "}")}'` : `('${text}' -f ${used.map((i) => values[i]).join(", ")})`;
 }
 
 /** The installer for a still.fail cloud at `origin`, getting `channel`'s release unless STILLFAIL_CHANNEL says. */
-export function windowsInstallScript(origin: string, channel: "stable" | "beta" = "stable", lang: Lang = "zh"): string {
+export function windowsInstallScript(origin: string, channel: "stable" | "beta" = "stable", lang: Lang = "zh", pairing = false): string {
   const s = (key: string, args?: Record<string, string>) => say(lang, key, args);
   return SCRIPT.replaceAll("__ORIGIN__", origin.replaceAll("'", "''"))
     .replace("__PRODUCTS__", () => productCases())
     .replaceAll("__CHANNEL__", channel)
     .replaceAll("__LANG__", lang)
+    .replaceAll("__PAIRING__", pairing ? "yes" : "")
     .replace(/__SAY\(([a-zA-Z.]+)(?:, ([^)]*))?\)/g, (_, key: string, args?: string) =>
       s(key, args ? Object.fromEntries(args.split(";").map((a) => a.split("=").map((x) => x.trim()) as [string, string])) : undefined),
     );
@@ -67,7 +75,7 @@ function productCases(): string {
 }
 
 // __SAY(key, name=$variable; …) is a message (say above).
-const SCRIPT = `# still.fail station installer for Windows (cloud/src/install-windows.ts).
+const SCRIPT = `# The station's installer for Windows (cloud/src/install-windows.ts).
 param([string]$Token = '', [string]$Lock = '', [string]$Rig = '', [switch]$Admin)
 if ($Lock -like 'rig:*') { $Rig = $Lock; $Lock = '' }
 $ErrorActionPreference = 'Stop'
@@ -77,6 +85,8 @@ $origin = '__ORIGIN__'
 # of its own beside still.fail's on the same machine (monoid's: ~\\.monoid, monoid.cmd, 「monoid station」).
 $product = 'stillfail'; $productName = 'still.fail'
 __PRODUCTS__
+# (its cloud's name, as it is said: $productName becomes that of the product whose station this is, below)
+$cloudName = $productName
 if (-not $Token -and $env:STILLFAIL_TOKEN) { $Token = $env:STILLFAIL_TOKEN }
 function Say([string]$text) { Write-Host $text }
 function Fail([string]$text) { [Console]::Error.WriteLine($text); exit 1 }
@@ -91,6 +101,98 @@ function Test-GitBash {
     if ($root -and (Test-Path -LiteralPath (Join-Path $root 'Git\\bin\\sh.exe') -PathType Leaf)) { return $true }
   }
   return $false
+}
+# Fast .NET ZipFile helpers compatible with PowerShell 5.1 (.NET Framework 4.x) and PowerShell 7+.
+# Avoids Expand-Archive's slow cmdlet loop and avoids .NET Core-only overloads (3-arg ExtractToDirectory, char EndsWith/Join).
+function Extract-ZipMember([string]$ZipPath, [string]$EntryPath, [string]$DestFile) {
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $want = $EntryPath.Replace('\\', '/').TrimStart('/')
+  $arc = [IO.Compression.ZipFile]::OpenRead($ZipPath)
+  try {
+    # Use explicit CLR getters so PowerShell 5.1 does not swallow getter exceptions into $null.
+    $entries = $arc.get_Entries()
+    if ($null -eq $entries) { throw 'failed to read zip entries' }
+    foreach ($entry in $entries) {
+      $rawName = $entry.get_FullName()
+      if ($null -eq $rawName) { throw 'failed to read zip entry name' }
+      $name = $rawName.Replace('\\', '/')
+      if (-not $name -or $name.EndsWith('/')) { continue }
+      if ([string]::Equals($name, $want, [StringComparison]::OrdinalIgnoreCase)) {
+        $parent = Split-Path -Parent $DestFile
+        if ($parent -and -not (Test-Path -LiteralPath $parent)) { [IO.Directory]::CreateDirectory($parent) | Out-Null }
+        $inStream = $entry.Open()
+        try {
+          $outStream = [IO.File]::Create($DestFile)
+          try {
+            $buf = New-Object byte[] 131072
+            while (($n = $inStream.Read($buf, 0, $buf.Length)) -gt 0) {
+              $outStream.Write($buf, 0, $n)
+            }
+          } finally { $outStream.Dispose() }
+        } finally { $inStream.Dispose() }
+        return $true
+      }
+    }
+    return $false
+  } finally { $arc.Dispose() }
+}
+function Expand-ZipFast([string]$ZipPath, [string]$DestDir) {
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $sep = [string][IO.Path]::DirectorySeparatorChar
+  $altSep = [string][IO.Path]::AltDirectorySeparatorChar
+  $destFull = [IO.Path]::GetFullPath($DestDir)
+  $destRoot = $destFull.TrimEnd([char[]]@([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar))
+  if (-not $destRoot) { $destRoot = $destFull }
+  $destRootWithSep = if ($destRoot.EndsWith($sep) -or $destRoot.EndsWith($altSep)) { $destRoot } else { $destRoot + $sep }
+  [IO.Directory]::CreateDirectory($destRoot) | Out-Null
+  $buf = New-Object byte[] 131072
+  $arc = [IO.Compression.ZipFile]::OpenRead($ZipPath)
+  try {
+    # Use explicit CLR getters so PowerShell 5.1 does not swallow getter exceptions into $null.
+    $entries = $arc.get_Entries()
+    if ($null -eq $entries) { throw 'failed to read zip entries' }
+    foreach ($entry in $entries) {
+      $raw = $entry.get_FullName()
+      if ($null -eq $raw) { throw 'failed to read zip entry name' }
+      if ($raw.IndexOf([char]0) -ge 0) { throw ('refusing zip entry with NUL byte: ' + $raw) }
+      $norm = $raw.Replace('\\', '/')
+      if ($norm.StartsWith('/')) { throw ('refusing absolute zip entry: ' + $raw) }
+      if ($norm.Contains(':')) { throw ('refusing zip entry with drive or stream separator: ' + $raw) }
+      $isDir = (-not $norm) -or $norm.EndsWith('/')
+      $cleanParts = New-Object 'System.Collections.Generic.List[string]'
+      foreach ($part in $norm.Split('/')) {
+        if ($part -eq '..') { throw ('refusing zip entry with parent traversal: ' + $raw) }
+        if ($part -and $part -ne '.') { $cleanParts.Add($part) }
+      }
+      $rel = $cleanParts -join $sep
+      if (-not $rel) {
+        if ($isDir) { continue }
+        throw ('refusing zip entry outside destination: ' + $raw)
+      }
+      $target = [IO.Path]::GetFullPath([IO.Path]::Combine($destRootWithSep, $rel))
+      if ($isDir) {
+        if (-not $target.Equals($destRoot, [StringComparison]::OrdinalIgnoreCase) -and -not $target.StartsWith($destRootWithSep, [StringComparison]::OrdinalIgnoreCase)) {
+          throw ('refusing zip directory outside destination: ' + $raw)
+        }
+        [IO.Directory]::CreateDirectory($target) | Out-Null
+        continue
+      }
+      if (-not $target.StartsWith($destRootWithSep, [StringComparison]::OrdinalIgnoreCase)) {
+        throw ('refusing zip entry outside destination: ' + $raw)
+      }
+      $parent = [IO.Path]::GetDirectoryName($target)
+      if ($parent) { [IO.Directory]::CreateDirectory($parent) | Out-Null }
+      $inStream = $entry.Open()
+      try {
+        $outStream = [IO.File]::Create($target)
+        try {
+          while (($n = $inStream.Read($buf, 0, $buf.Length)) -gt 0) {
+            $outStream.Write($buf, 0, $n)
+          }
+        } finally { $outStream.Dispose() }
+      } finally { $inStream.Dispose() }
+    }
+  } finally { $arc.Dispose() }
 }
 # Downloads $url to $file (none: its answer returned). For files on servers supporting HTTP byte ranges with a strong
 # ETag (app.still.fail's /releases/), files >= STILLFAIL_DOWNLOAD_MIN_PARALLEL (default 4 MiB) are fetched across
@@ -149,6 +251,7 @@ function Download([string]$url, [string]$file) {
                   $n = $rt.GetAwaiter().GetResult()
                   if ($n -le 0) { break }
                   $fs.Write($buf, 0, $n)
+                  if ($beat) { & $beat }
                 }
               } finally { $fs.Dispose() }
               $doneWhole = $true
@@ -276,7 +379,14 @@ function Download([string]$url, [string]$file) {
             }
             $etagChanged = $false
             $firstErr = $null
+            $most = 0L
             foreach ($t in $tasks) {
+              while ($beat -and -not $t.Handle.AsyncWaitHandle.WaitOne($beatMs)) {
+                # (by handle: a directory says an open file's length late)
+                $got = 0L
+                foreach ($o in $tasks) { try { $ofs = [IO.File]::Open($o.Part, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite); try { $got += $ofs.Length } finally { $ofs.Dispose() } } catch {} }
+                if ($got -gt $most) { $most = $got; & $beat }
+              }
               $res = $t.Ps.EndInvoke($t.Handle)
               $t.Ps.Dispose()
               $val = if ($res -and $res.Count -gt 0) { [string]$res[$res.Count - 1] } else { 'ERR:empty' }
@@ -344,6 +454,7 @@ function Download([string]$url, [string]$file) {
                 $sn = $srt.GetAwaiter().GetResult()
                 if ($sn -le 0) { break }
                 $sfs.Write($sbuf, 0, $sn)
+                if ($beat) { & $beat }
               }
             } finally { $sfs.Dispose() }
             if ($null -ne $total -and (Get-Item -LiteralPath $file).Length -ne $total) {
@@ -362,6 +473,7 @@ function Download([string]$url, [string]$file) {
                 $sn = $srt.GetAwaiter().GetResult()
                 if ($sn -le 0) { break }
                 $sfs.Write($sbuf, 0, $sn)
+                if ($beat) { & $beat }
               }
             } finally { $sfs.Dispose() }
             $haveNow = (Get-Item -LiteralPath $file).Length
@@ -406,7 +518,38 @@ function Download([string]$url, [string]$file) {
   }
 }
 
-$data = if ($env:STILLFAIL_DATA) { $env:STILLFAIL_DATA } else { Join-Path $env:USERPROFILE ('.' + $product) }
+# Whether a product's own home is, or was, a station's: what the desktop app looks for (local_dir_has_station).
+function HasStation([string]$dir, [string]$name) {
+  $there = Get-Item -LiteralPath $dir -Force -ErrorAction SilentlyContinue
+  if ($there -and ($there.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $true }
+  foreach ($at in 'mesh\\cloud.json', 'app', 'uninstalled', 'bundled') { if (Test-Path -LiteralPath (Join-Path $dir $at)) { return $true } }
+  # (its logon task, by the name windows.json keeps, where it runs from this directory)
+  $its = "$name station"
+  try { $kept = (Get-Content -Raw -LiteralPath (Join-Path $dir 'windows.json') -ErrorAction Stop | ConvertFrom-Json).task; if ($kept) { $its = [string]$kept } } catch {}
+  $runs = @()
+  try { $runs = @((Get-ScheduledTask -TaskPath '\\' -TaskName $its -ErrorAction Stop).Actions) } catch {}
+  # (either slash is the other: a path may be written with both)
+  $from = '(^|["\\s=])' + [regex]::Escape($dir.Replace('/', '\\').TrimEnd('\\')) + '($|["\\s\\\\])'
+  foreach ($run in $runs) { foreach ($said in $run.WorkingDirectory, $run.Execute, $run.Arguments) { if (([string]$said).Replace('/', '\\') -match $from) { return $true } } }
+  return $false
+}
+# Whether the station in a directory only runs tasks (its cloud.json's own \`rig\`).
+function OnlyTasks([string]$dir) {
+  try { return [bool](Get-Content -Raw -LiteralPath (Join-Path $dir 'mesh\\cloud.json') -ErrorAction Stop | ConvertFrom-Json).rig } catch { return $false }
+}
+# The data: $env:STILLFAIL_DATA, else the product's own home, or the still.fail station already here where the product
+# has none yet (install.sh's rule: someone come from still.fail keeps their station). A machine that only runs tasks is
+# one apart.
+function StationHome([string]$userHome) {
+  $own = Join-Path $userHome ('.' + $product)
+  $before = Join-Path $userHome '.stillfail'
+  if ($product -ne 'stillfail' -and -not $Rig -and -not (HasStation $own $productName) -and (HasStation $before 'still.fail') -and -not (OnlyTasks $before)) {
+    Say (__SAY(cloud.install.goesOn, dir=$before; own=$own))
+    return $before
+  }
+  return $own
+}
+$data = if ($env:STILLFAIL_DATA) { $env:STILLFAIL_DATA } else { StationHome $env:USERPROFILE }
 # Each product's own home (~\\.stillfail, ~\\.monoid) keeps its own task, rescue task and CLI command
 # even when updated from another product's cloud (matching cloud/src/install.ts's svc_owner rule).
 $fullData = try { [IO.Path]::GetFullPath($data).TrimEnd('\\', '/') } catch { '' }
@@ -418,13 +561,74 @@ if ($fullData -and $fullHome -and (Split-Path -Parent $fullData) -eq $fullHome) 
 }
 $run = Join-Path $data 'run'
 # Where the update is, for the station to show on its pages: download, restart.
-function Step([string]$what) { if (Test-Path $run) { Set-Content -Path (Join-Path $run 'update.step') -Value $what -ErrorAction SilentlyContinue } }
-if (-not $Token -and -not (Test-Path (Join-Path $data 'mesh\\cloud.json'))) {
+function Step([string]$what) { if (-not (AnotherUpdate) -and (Test-Path $run)) { Set-Content -Path (Join-Path $run 'update.step') -Value $what -ErrorAction SilentlyContinue } }
+# Which of the station's own updates this is, and whether another took its place: install.sh's rule.
+$runId = [string]$env:STILLFAIL_UPDATE_RUN
+$runBase = [string]$env:STILLFAIL_UPDATE_BASE
+foreach ($name in 'STILLFAIL_UPDATE_RUN', 'STILLFAIL_UPDATE_BASE') { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue }
+if ($runId -notmatch '\\A[0-9]+\\z') { $runId = '' }
+function AppNow {
+  $at = [string](Get-Item -LiteralPath $app -Force -ErrorAction SilentlyContinue).CreationTimeUtc.Ticks
+  $words = foreach ($name in 'VERSION', 'BUILD', 'OVERRIDE') { try { [IO.File]::ReadAllText((Join-Path $app $name)).Trim() } catch { '' } }
+  return (($at + '|' + ($words -join '|')) -replace '\\s+', ' ')
+}
+function AnotherUpdate {
+  if (-not $runId) { return $false }
+  try { $began = [IO.File]::ReadAllText((Join-Path $run 'update.started')) } catch { return $false }
+  return ([bool]$began -and -not $began.Contains('"run":"' + $runId + '"'))
+}
+function StandDown {
+  if (-not $runId -or (-not (AnotherUpdate) -and (AppNow) -eq $runBase)) { return }
+  Say 'Another update took the place of this one while it was downloading: nothing changed.'
+  Step 'superseded'
+  exit 0
+}
+# A download that goes on says so to the station that follows it: its step written again, now and then (curl's bar in
+# update.log is install.sh's way).
+$beatMs = 15000
+$beatAt = @{ At = [DateTime]::UtcNow }
+$beat = { if ($runId -and ([DateTime]::UtcNow - $beatAt.At).TotalMilliseconds -ge $beatMs) { $beatAt.At = [DateTime]::UtcNow; Step "download" } }
+# A pairing code (the six characters 「添加 station」 shows) asked of the person at this console: '' where nobody is.
+function AskCode {
+  while ($true) {
+    try { $typed = ([string](Read-Host (__SAY(cloud.install.code.ask)))).Trim() } catch { return '' }
+    # (one mistyped is asked again here; a token pasted is taken)
+    if (-not $typed -or (IsCode $typed) -or $typed.Length -ge 40) { return $typed }
+    [Console]::Error.WriteLine(__SAY(cloud.install.code.wrong))
+  }
+}
+# Whether it is a code (six characters, with or without a dash), not a token (43 and more).
+function IsCode([string]$text) { return (($text -replace '[ -]', '').Length -eq 6) }
+# (/ps, index.ts, is this script run by irm … | iex, which takes no arguments, its code in $c; none given, asked for
+# on a machine whose station is in another workspace too)
+if (-not $Token -and '__PAIRING__') {
+  $told = [string](Get-Variable -Name c -ValueOnly -ErrorAction SilentlyContinue)
+  if (IsCode $told) { $Token = $told }
+}
+$asks = '__PAIRING__' -or -not (Test-Path (Join-Path $data 'mesh\\cloud.json'))
+if (-not $Token -and $asks) { $Token = AskCode }
+if (-not $Token -and $asks) {
   [Console]::Error.WriteLine(__SAY(cloud.install.win.usage, origin=$origin))
   [Console]::Error.WriteLine(__SAY(cloud.install.updateNoToken))
   exit 2
 }
+# The app that shows the code is told the machine is here before the download, as install.sh does.
+while (IsCode $Token) {
+  $heard = 0
+  try {
+    $slot = ($Token -replace '[ -]', '').Substring(0, 2).ToUpperInvariant()
+    $here = @{ slot = $slot; host = [string]$env:COMPUTERNAME; os = 'Windows' } | ConvertTo-Json -Compress
+    Invoke-RestMethod -UseBasicParsing -TimeoutSec 10 -Method Post -ContentType 'application/json' -Body $here "$origin/v1/pair/arrived" | Out-Null
+  } catch {
+    try { $heard = [int]$_.Exception.Response.StatusCode } catch {}
+  }
+  if ($heard -ne 400 -and $heard -ne 404) { break }
+  [Console]::Error.WriteLine(__SAY(cloud.install.code.wrong))
+  $Token = AskCode
+  if (-not $Token) { exit 3 }
+}
 $app = Join-Path $data 'app'
+if ($runId -and -not $runBase) { $runBase = AppNow }
 # The machine's own architecture, as the system keeps it: PowerShell run as x64 on ARM64 (its emulation) says AMD64 in
 # PROCESSOR_ARCHITECTURE and sets no PROCESSOR_ARCHITEW6432 (that is x86's on 64-bit Windows), the registry ARM64.
 # STILLFAIL_ARCH says it instead (a test's).
@@ -487,10 +691,24 @@ Step 'download'
 $zip = Join-Path $tmp 'stillfail.zip'
 # Handed a release already downloaded (by the installer of the release before, below, or by the station, which made it
 # from a delta: station/src/updates/release.ts): taken, its directory removed. What a station made is the zip with every
-# entry stored, which Expand-Archive reads as it reads the deflated one, and STILLFAIL_RELEASE_SHA256 then its hash.
+# entry stored, which Expand-ZipFast reads as it reads the deflated one, and STILLFAIL_RELEASE_SHA256 then its hash.
 if ($env:STILLFAIL_ARCHIVE -and $env:STILLFAIL_ARCHIVE -match '[\\\\/]stillfail-handed-[0-9a-f]+[\\\\/]stillfail\\.zip$') {
   Move-Item -LiteralPath $env:STILLFAIL_ARCHIVE $zip
   Remove-Item -Recurse -Force (Split-Path -Parent $env:STILLFAIL_ARCHIVE) -ErrorAction SilentlyContinue
+} elseif ($env:STILLFAIL_RELEASE_BUILD -match '\\A[0-9]+\\z' -and $env:STILLFAIL_RELEASE_SHA256 -match '\\A[0-9a-fA-F]{64}\\z') {
+  # A station updating itself names its build too: that build's own archive, kept under a name no later release takes
+  # (station/archive/…, scripts/release-deltas.ts), not the channel's name, which a release put out meanwhile holds by
+  # then. Not kept (404: pruned, a cloud from before): the channel's name, as before. (\\z, not $: $ also matches
+  # before a final newline, which would end up in the path.)
+  $own = "station/archive/$channel/$($env:STILLFAIL_RELEASE_BUILD)-$($env:STILLFAIL_RELEASE_SHA256.ToLowerInvariant())-$platform.zip"
+  try {
+    Download "$origin/releases/$own" $zip
+  } catch {
+    $status = $null
+    try { $status = [int]$_.Exception.Response.StatusCode } catch {}
+    if ($status -ne 404) { throw }
+    Download "$origin/releases/$release" $zip
+  }
 } else {
   try {
     Download "$origin/releases/$release" $zip
@@ -508,25 +726,31 @@ if ($env:STILLFAIL_ARCHIVE -and $env:STILLFAIL_ARCHIVE -match '[\\\\/]stillfail-
 # A station updating itself says what the release must hash to, as its signed words say (station/src/updates/signed.ts):
 # anything else is not installed.
 if ($env:STILLFAIL_RELEASE_SHA256 -and (Get-FileHash -Algorithm SHA256 $zip).Hash -ne $env:STILLFAIL_RELEASE_SHA256) { Fail (__SAY(cloud.install.release.mismatch)) }
-Expand-Archive -Path $zip -DestinationPath $tmp -Force
 $new = Join-Path $tmp 'stillfail'
 # The release checked so is installed by its own installer (bin\\install.<lang>.ps1 in it, scripts/installers.ts): what
 # it does from here (its task, its handover) is the new release's, as the cloud's newest installer did it before.
+# Extract only that installer file before handing off so pass 1 never unpacks the full archive twice.
 $lang = if ($env:STILLFAIL_INSTALL_LANG) { $env:STILLFAIL_INSTALL_LANG } else { '__LANG__' }
-$itsOwn = Join-Path $new "bin\\install.$lang.ps1"
-if ($env:STILLFAIL_RELEASE_SHA256 -and -not $env:STILLFAIL_INSTALLER_HANDED -and (Test-Path -LiteralPath $itsOwn)) {
-  $keep = Join-Path ([IO.Path]::GetTempPath()) ('stillfail-handed-' + [guid]::NewGuid().ToString('N'))
-  New-Item -ItemType Directory -Force $keep | Out-Null
-  Move-Item -LiteralPath $zip (Join-Path $keep 'stillfail.zip')
-  Copy-Item -LiteralPath $itsOwn (Join-Path $keep 'install.ps1')
-  $env:STILLFAIL_ARCHIVE = Join-Path $keep 'stillfail.zip'
-  $env:STILLFAIL_INSTALLER_HANDED = '1'
-  if ($adminRun) { $env:STILLFAIL_ADMIN = '1' }
-  & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $keep 'install.ps1') @(if ($Token) { $Token })
-  $code = $LASTEXITCODE
-  Remove-Item -Recurse -Force $keep -ErrorAction SilentlyContinue
-  exit $code
+if ($env:STILLFAIL_RELEASE_SHA256 -and -not $env:STILLFAIL_INSTALLER_HANDED -and $lang -match '\\A[A-Za-z0-9_-]+\\z') {
+  $itsOwn = Join-Path $tmp 'install-handed.ps1'
+  if (Extract-ZipMember $zip "stillfail/bin/install.$lang.ps1" $itsOwn) {
+    # (here too: the installer handed on to may be one from before it looked)
+    StandDown
+    $keep = Join-Path ([IO.Path]::GetTempPath()) ('stillfail-handed-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force $keep | Out-Null
+    Move-Item -LiteralPath $zip (Join-Path $keep 'stillfail.zip')
+    Move-Item -LiteralPath $itsOwn (Join-Path $keep 'install.ps1')
+    $env:STILLFAIL_ARCHIVE = Join-Path $keep 'stillfail.zip'
+    $env:STILLFAIL_INSTALLER_HANDED = '1'
+    if ($runId -and (Select-String -LiteralPath (Join-Path $keep 'install.ps1') -Pattern 'STILLFAIL_UPDATE_RUN' -SimpleMatch -Quiet)) { $env:STILLFAIL_UPDATE_RUN = $runId; $env:STILLFAIL_UPDATE_BASE = $runBase }
+    if ($adminRun) { $env:STILLFAIL_ADMIN = '1' }
+    & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $keep 'install.ps1') @(if ($Token) { $Token })
+    $code = $LASTEXITCODE
+    Remove-Item -Recurse -Force $keep -ErrorAction SilentlyContinue
+    exit $code
+  }
 }
+Expand-ZipFast $zip $tmp
 Set-Content -Path (Join-Path $new 'CHANNEL') -Value $channel
 
 # Cross-installer mutual exclusion on this data directory: acquired BEFORE writing shared node cache (\`nodeDir.part\`)
@@ -553,6 +777,7 @@ while (-not $installLock) {
     Start-Sleep 1
   }
 }
+StandDown
 
 # The Node a release from before runs on (its NODE_VERSION): kept in node\\v<version> beside the data, once per version,
 # and copied to <app>\\node. A release with none (the MoonBit station: scripts/station-bundle.sh) needs no Node, as
@@ -584,7 +809,7 @@ if (Test-Path -LiteralPath (Join-Path $new 'NODE_VERSION')) {
         $got = (Get-FileHash -Algorithm SHA256 (Join-Path $tmp $nodeFile)).Hash
         if (-not $want -or $want -ne $got) { Fail (__SAY(cloud.install.node.mismatch, version=$nodeVersion)) }
       }
-      Expand-Archive -Path (Join-Path $tmp $nodeFile) -DestinationPath (Join-Path $tmp 'node') -Force
+      Expand-ZipFast (Join-Path $tmp $nodeFile) (Join-Path $tmp 'node')
       Copy-Item (Join-Path $tmp "node\\node-v$nodeVersion-win-$nodeArch\\node.exe") (Join-Path $part 'node.exe')
       # Signed: node.exe itself (nodejs.org's zip, as the release was signed with it).
       if ($signedNode -and (Get-FileHash -Algorithm SHA256 (Join-Path $part 'node.exe')).Hash -ne $signedNode) { Fail (__SAY(cloud.install.node.mismatch, version=$nodeVersion)) }
@@ -610,6 +835,8 @@ $runLevel = if ($adminRun) { 'Highest' } else { 'Limited' }
 $station = $null
 $said = $null
 try { $said = Get-Content (Join-Path $run 'station.json') -Raw | ConvertFrom-Json } catch {}
+# Positive startedAt means a child station is serving (0 is the launcher's idle self-heal receipt).
+function StartedReady($s) { [bool]($s -and ($s.startedAt -as [int64]) -gt 0) }
 if ($said -and $said.pid) {
   $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + [int]$said.pid) -ErrorAction SilentlyContinue
   if ($p -and $p.Name -like 'stillfail-station*') { $station = $p }
@@ -703,11 +930,50 @@ function EnsureRescue {
   }
 }
 
+# Joins the workspace the token or the code is for, by the station's own command in the release at $release; its exit code.
+function JoinStation([string]$release) {
+  Say (__SAY(cloud.install.join))
+  $pin = if ($Lock) { @('--lock', $Lock) } else { @() }
+  if ($Rig) { $pin += @('--rig', $Rig.Substring(4)) }
+  if (-not $env:STILLFAIL_LANG) { $env:STILLFAIL_LANG = '__LANG__' }
+  $asked = $Token
+  while ($true) {
+    # What the app shows of this machine as it asks to be let in, said by the station under the code's proof.
+    if (IsCode $asked) {
+      try {
+        $hereSystem = Get-CimInstance Win32_ComputerSystem
+        $env:STILLFAIL_HERE_OS = ((Get-CimInstance Win32_OperatingSystem).Caption -replace '^Microsoft ', '').Trim()
+        $env:STILLFAIL_HERE_ABOUT = '{0}, {1} GB' -f ([string](Get-CimInstance Win32_Processor | Select-Object -First 1).Name).Trim(), [Math]::Ceiling($hereSystem.TotalPhysicalMemory / 1GB)
+      } catch {}
+      $env:STILLFAIL_HERE_USER = $env:USERNAME
+    }
+    & (Join-Path $release 'mesh\\target\\release\\stillfail-station.exe') enroll $origin $asked --stay --data $data @pin | Out-Host
+    $code = $LASTEXITCODE
+    # (a code the app did not know, 3: it said so; another one may be given)
+    if ($code -ne 3 -or -not (IsCode $asked)) { return $code }
+    $again = AskCode
+    if (-not $again) { return $code }
+    $asked = $again
+  }
+}
+# One running in a workspace already joins this one beside it as it runs, as install.sh does: refused, it is left as it
+# was; joined, the rest is an update as any other. (Taken out of its workspace, it enrolls anew: stopped for it, below.)
+$joining = [bool]$Token
+if ($joining -and $station) {
+  $kept = $null
+  try { $kept = Get-Content (Join-Path $data 'mesh\\cloud.json') -Raw | ConvertFrom-Json } catch {}
+  if ($kept -and $null -eq $kept.removed_at) {
+    $enrollCode = JoinStation $new
+    if ($enrollCode -ne 0) { exit $enrollCode }
+    $joining = $false
+  }
+}
+
 $haveTask = [bool](Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue)
 # Already on this release, and running as its task runs it: nothing to do (unless locally replaced).
 $version = Join-Path $app 'VERSION'
 # (and for this machine: an x64 station on ARM64 of the same release, installed again, becomes ARM64's)
-if (-not $Token -and $station -and $haveTask -and -not (Test-Path (Join-Path $app 'OVERRIDE')) -and (Test-Path $version) -and ((Get-Content $version -Raw).Trim() -eq (Get-Content (Join-Path $new 'VERSION') -Raw).Trim()) -and (PeMachine (Join-Path $app 'mesh\\target\\release\\stillfail-station.exe')) -eq $wantMachine) {
+if (-not $joining -and $station -and (StartedReady $said) -and $haveTask -and -not (Test-Path (Join-Path $app 'OVERRIDE')) -and (Test-Path $version) -and ((Get-Content $version -Raw).Trim() -eq (Get-Content (Join-Path $new 'VERSION') -Raw).Trim()) -and (PeMachine (Join-Path $app 'mesh\\target\\release\\stillfail-station.exe')) -eq $wantMachine) {
   EnsureRescue
   Copy-Item (Join-Path $new 'CHANNEL') (Join-Path $app 'CHANNEL') -ErrorAction SilentlyContinue
   $short = (Get-Content $version -Raw).Trim().Substring(0, 7)
@@ -780,8 +1046,11 @@ if ($haveTask) {
 # Handed over without stopping (as install.sh does): the new release goes where the old one was, and the launcher,
 # which stays, starts it beside the one serving; that one hands its sessions over once the new one is up, and the
 # station's ports stay the launcher's throughout. Said done when station.json says a new start of the same launcher.
+# As in install.sh, only a launcher that becomes the release's own as it hands over (\`renew\`) is handed over to: one
+# from before that goes on under the new release, starting what it knows, a release's main.js, which a release without
+# Node does not have. That one is stopped and started once, by the restart below, which goes back if it fails.
 $handed = ''
-if (-not $Token -and $station -and $sameTask -and $said.handoff -eq 1) {
+if (-not $joining -and $station -and $sameTask -and $said.handoff -eq 1 -and $said.renew -eq 1) {
   $started = $said.startedAt
   Remove-Item (Join-Path $run 'handoff-failed') -ErrorAction SilentlyContinue
   Remove-Item (Join-Path $run 'handoff-error') -ErrorAction SilentlyContinue
@@ -790,12 +1059,13 @@ if (-not $Token -and $station -and $sameTask -and $said.handoff -eq 1) {
   Swap
   if (Ask 'handover') {
     # The new one's 60 s to be ready and 90 s to take over (launcher/src/lifecycle.rs Times), and some.
-    $deadline = (Get-Date).AddSeconds(180)
+    $handoffWaitSec = if ($env:STILLFAIL_HANDOFF_WAIT_SEC) { [int]$env:STILLFAIL_HANDOFF_WAIT_SEC } else { 180 }
+    $deadline = (Get-Date).AddSeconds($handoffWaitSec)
     while ((Get-Date) -lt $deadline) {
-      Start-Sleep 1
+      Start-Sleep -Milliseconds 200
       $now = Said
-      if ($now -and $now.startedAt -ne $started) {
-        # The same launcher, or the release's that took its place (renewedFrom: station/native/launcher/src/run_windows.rs):
+      if ((StartedReady $now) -and $now.startedAt -ne $started -and $now.pid -and (Get-Process -Id $now.pid -ErrorAction SilentlyContinue)) {
+        # The same launcher, or the release's that took its place (renewedFrom: pion/launcher/launcher/src/renew_win.pion):
         # handed over. Another: it went down mid-way and its task started the new release.
         $handed = if ($now.pid -eq $said.pid -or $now.renewedFrom -eq $said.pid) { 'yes' } else { 'restarted' }
         break
@@ -838,12 +1108,9 @@ $stoppedPrev = $false
 function CleanupOld {
   & $old
   Remove-Item -LiteralPath (Join-Path $data 'app.before-replace') -Recurse -Force -ErrorAction SilentlyContinue
-  # The Nodes no release here runs on any more: all of them once it runs on none.
-if ($nodeDir) {
-  Get-ChildItem (Join-Path $data 'node') -Directory -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $nodeDir } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-} else {
-  Remove-Item -LiteralPath (Join-Path $data 'node') -Recurse -Force -ErrorAction SilentlyContinue
-}
+  # Legacy station runtime Nodes (v<ver>) no release runs on any more; preserve station-owned node-v* and global.
+  $keepNode = if ($nodeDir) { Split-Path -Leaf $nodeDir } else { $null }
+  Get-ChildItem -LiteralPath (Join-Path $data 'node') -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -cmatch '^v[0-9]' -and (-not $keepNode -or $_.Name -ne $keepNode) } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 function RollbackRestart([string]$why) {
@@ -977,12 +1244,54 @@ function WriteCmd([string]$file, [string]$target) {
   if ($oem.GetString($oem.GetBytes($said)) -cne $said) { throw (__SAY(cloud.install.win.cmdPath, path=$target)) }
   [IO.File]::WriteAllText($file, $said + [char]13 + [char]10, $oem)
 }
+# Native CLI binary (~\\.local\\bin\\stillfail.exe, or monoid.exe): copied from <app>\\station\\stillfail-cli.exe so
+# running the command never goes through cmd.exe (avoiding enterprise Windows Defender ASR rule C1DB55AB blocks on
+# cmd.exe launching unsigned binaries, and never holding a handle inside <app>). Replaced by rename-aside so an active
+# stillfail update can replace its own binary. A UTF-8 sidecar <product>.app is written only for custom -Data paths.
+function InstallCli([string]$dest, [string]$src) {
+  $dir = Split-Path -Parent $dest
+  $base = Split-Path -Leaf $dest
+  $stem = [IO.Path]::GetFileNameWithoutExtension($base)
+  Get-ChildItem -LiteralPath $dir -Filter ($base + '.old*') -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+  $tmpExe = $dest + '.tmp-' + $PID
+  $aside = $dest + '.old-' + $PID
+  Copy-Item -LiteralPath $src -Destination $tmpExe -Force
+  $moved = $false
+  try {
+    if (Test-Path -LiteralPath $dest) {
+      Move-Item -LiteralPath $dest -Destination $aside -Force
+      $moved = $true
+    }
+    Move-Item -LiteralPath $tmpExe -Destination $dest -Force
+  } catch {
+    Remove-Item -LiteralPath $tmpExe -Force -ErrorAction SilentlyContinue
+    if ($moved -and -not (Test-Path -LiteralPath $dest) -and (Test-Path -LiteralPath $aside)) {
+      Move-Item -LiteralPath $aside -Destination $dest -Force -ErrorAction SilentlyContinue
+    }
+    throw
+  }
+  if ($moved) { Remove-Item -LiteralPath $aside -Force -ErrorAction SilentlyContinue }
+  $sidecar = Join-Path $dir ($stem + '.app')
+  $defaultData = try { [IO.Path]::GetFullPath((Join-Path $env:USERPROFILE ('.' + $product))).TrimEnd('\\', '/') } catch { '' }
+  $curData = try { [IO.Path]::GetFullPath($data).TrimEnd('\\', '/') } catch { '' }
+  if ($defaultData -and $curData -and $curData.Equals($defaultData, [StringComparison]::OrdinalIgnoreCase)) {
+    Remove-Item -LiteralPath $sidecar -Force -ErrorAction SilentlyContinue
+  } else {
+    [IO.File]::WriteAllText($sidecar, $app, (New-Object Text.UTF8Encoding($false)))
+  }
+  Remove-Item -LiteralPath (Join-Path $dir ($stem + '.cmd')) -Force -ErrorAction SilentlyContinue
+}
 
-# The command: ~\\.local\\bin\\stillfail.cmd, that directory on the user's PATH.
+# The command: ~\\.local\\bin\\stillfail.exe (or legacy .cmd if a release has no stillfail-cli.exe), on the user's PATH.
 $bin = if ($binApart) { $binApart } else { Join-Path $env:USERPROFILE '.local\\bin' }
 try {
   New-Item -ItemType Directory -Force $bin | Out-Null
-  WriteCmd (Join-Path $bin "$product.cmd") (Join-Path $app 'bin\\stillfail.cmd')
+  $cliSrc = Join-Path $app 'station\\stillfail-cli.exe'
+  if (Test-Path -LiteralPath $cliSrc -PathType Leaf) {
+    InstallCli (Join-Path $bin "$product.exe") $cliSrc
+  } else {
+    WriteCmd (Join-Path $bin "$product.cmd") (Join-Path $app 'bin\\stillfail.cmd')
+  }
   $kept = @{}
   if ($task -ne "$productName station") { $kept.task = $task }
   if ($binApart) { $kept.bin = $binApart }
@@ -1001,14 +1310,8 @@ try {
   Fail $_.Exception.Message
 }
 
-if ($Token) {
-  Say (__SAY(cloud.install.join))
-  $pin = if ($Lock) { @('--lock', $Lock) } else { @() }
-  if ($Rig) { $pin += @('--rig', $Rig.Substring(4)) }
-  try {
-    & (Join-Path $app 'mesh\\target\\release\\stillfail-station.exe') enroll $origin $Token --stay --data $data @pin
-    $enrollCode = $LASTEXITCODE
-  } catch {
+if ($joining) {
+  try { $enrollCode = JoinStation $app } catch {
     if ($swap.aside -and (Test-Path -LiteralPath $swap.aside)) { RollbackRestart ('enroll failed: ' + $_.Exception.Message) }
     throw
   }
@@ -1050,7 +1353,7 @@ if (-not $handed) {
     $healthy = $false
     while ((Get-Date) -lt $deadline) {
       $now = Said
-      if ($now -and $now.startedAt -and ($now.startedAt -ne $prevStarted) -and $now.pid -and (Get-Process -Id $now.pid -ErrorAction SilentlyContinue)) {
+      if ((StartedReady $now) -and ($now.startedAt -ne $prevStarted) -and $now.pid -and (Get-Process -Id $now.pid -ErrorAction SilentlyContinue)) {
         $healthy = $true
         break
       }

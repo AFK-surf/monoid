@@ -2,7 +2,8 @@
 // endpoint and takes the new set on it (`iroh.setAlpns`), never an endpoint of its own beside it: 2026-11-18, as
 // 0.1.10002 (Node, six protocols) took over Office-Host-2 from 0.1.9996 (the MoonBit station, five), the front bound a
 // second endpoint of the same key and the first, closing, refused every station that dialed it ("the server refused to
-// accept a new connection") until the front was started again.
+// accept a new connection") until the front was started again. The DHT is changed in place too (`iroh.setDht`): it is on
+// by default once a workspace has another station, so it changed between a station's start and its next one.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -12,9 +13,10 @@ import { after, test } from "node:test";
 import { withFront } from "../src/mesh/front.ts";
 import type { Mesh } from "../src/mesh/native.ts";
 import { pionBinary } from "../src/read/mb-reader.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
-const skip = binary === null ? "the station's reader is not built here" : false;
+const skip = readerSkip(binary, "the station's reader is not built here");
 
 const dirs: string[] = [];
 const children: ChildProcess[] = [];
@@ -66,4 +68,31 @@ test("a Node that binds the front with another set of protocols is given the end
   conn.close(0, "");
   await dialer.close();
   await next.close();
+});
+
+test("a Node that binds the front with the DHT put on or off is given the endpoint there, its connections kept", { skip, timeout: 60_000 }, async () => {
+  const here = await front("dht");
+  const there = await front("dht-there");
+  const options = { secretKey: Buffer.alloc(32, 7), relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0", alpns: [station] };
+  const off = await withFront({} as Mesh, here).bind({ ...options, dht: false });
+  const dialer = await withFront({} as Mesh, there).bind({ secretKey: Buffer.alloc(32, 8), relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0", alpns: [] });
+  const accepted = off.accept();
+  const kept = await dialer.connect({ id: off.id(), ips: off.sockets() }, station);
+  assert.ok((await accepted) !== null);
+  let ended = false;
+  void kept.closed().then(() => (ended = true));
+  // Off to on and back, a Node at each handover; dialed at the address it had first, each takes it.
+  for (const dht of [true, false]) {
+    const next = await withFront({} as Mesh, here).bind({ ...options, dht });
+    assert.deepEqual(next.sockets(), off.sockets(), "the same endpoint, not one bound beside it");
+    const taking = next.accept();
+    const conn = await dialer.connect({ id: off.id(), ips: off.sockets() }, station);
+    const taken = await taking;
+    assert.ok(taken !== null);
+    assert.equal(taken.remoteId(), dialer.id());
+    conn.close(0, "");
+  }
+  assert.equal(ended, false, "the connection from before is kept");
+  kept.close(0, "");
+  await dialer.close();
 });

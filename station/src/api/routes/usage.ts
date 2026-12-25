@@ -2,7 +2,8 @@
 // (admin/mod.rs: GET /usage, /machine-sessions, /machine-sessions/:runtime/:id, /memory, /host), and what
 // still.fail uses of the machine (GET /resources, POST /resources/processes/:pid/end).
 import { createHash } from "node:crypto";
-import { stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, open } from "node:fs/promises";
 import { join } from "node:path";
 import { agyMachineRoot } from "../../read/machine.ts";
 import { catalog } from "../../accounts/catalog.ts";
@@ -42,7 +43,7 @@ function cursorInteger(r: Request, name: string): bigint | null {
 
 /// A path segment (admin/mod.rs segment_decode): `+` stays itself there.
 
-const MEMORY_KEYS = new Set(["changed", "tooLarge", "linkedSkill", "privateFile", "exists", "sharedSkill"].map((k) => `station.refused.memory.${k}`));
+const MEMORY_KEYS = new Set(["changed", "tooLarge", "linkedSkill", "privateFile", "exists", "sharedSkill", "skillGone", "fileGone", "badName"].map((k) => `station.refused.memory.${k}`));
 
 /// A page's write of the memory (share/memory.ts `edit`, `create`, `remove`) answered: a Refused with its code only for
 /// this route's own (MEMORY_KEYS), the rest, as `input`'s, text alone.
@@ -160,12 +161,64 @@ function keepRecent<V>(cache: Map<string, V>, key: string, value: V, cap: number
   cache.set(key, value);
 }
 
-async function fileSig(path: string): Promise<string> {
+const FILE_SIG_HASH_CAP = 256 * 1024;
+const FILE_SIG_RACY_WINDOW_NS = 50_000_000n;
+
+export type FileSig =
+  | { kind: "missing" }
+  | { kind: "aged"; meta: string }
+  | { kind: "fresh"; meta: string; ino: bigint; size: bigint; hash: string };
+
+export type AuxSig = {
+  base: string;
+  files: FileSig[];
+};
+
+const metaOf = (s: { ino: bigint; mtimeNs: bigint; ctimeNs: bigint; size: bigint }): string =>
+  `${s.ino}:${s.mtimeNs}:${s.ctimeNs}:${s.size}`;
+
+async function readRegularFileHash(path: string, expectedSize: bigint, expectedMeta: string): Promise<string | null> {
+  if (expectedSize < 0n || expectedSize > BigInt(FILE_SIG_HASH_CAP)) return null;
+  let fh: Awaited<ReturnType<typeof open>> | null = null;
   try {
-    const s = await stat(path);
-    return `${s.ino}:${s.mtimeMs}:${s.ctimeMs}:${s.size}`;
+    fh = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    const before = await fh.stat({ bigint: true });
+    if (!before.isFile() || metaOf(before) !== expectedMeta || before.size !== expectedSize) return null;
+    const limit = FILE_SIG_HASH_CAP + 1;
+    const buf = Buffer.allocUnsafe(limit);
+    let offset = 0;
+    while (offset < limit) {
+      const { bytesRead } = await fh.read(buf, offset, limit - offset, offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    if (BigInt(offset) !== expectedSize) return null;
+    const after = await fh.stat({ bigint: true });
+    if (!after.isFile() || metaOf(after) !== expectedMeta) return null;
+    return createHash("sha256").update(buf.subarray(0, offset)).digest("hex").slice(0, 16); // cap: 64-bit hex prefix of the SHA-256 content digest
+  } catch {
+    return null;
+  } finally {
+    await fh?.close().catch(() => {});
+  }
+}
+
+async function fileSig(path: string): Promise<FileSig | null> {
+  try {
+    const nowNs = BigInt(wall.now()) * 1_000_000n;
+    const s = await lstat(path, { bigint: true });
+    if (!s.isFile()) return null;
+    const meta = metaOf(s);
+    const secondGranular = s.ctimeNs === 0n || (s.mtimeNs % 1_000_000_000n === 0n && s.ctimeNs % 1_000_000_000n === 0n);
+    const fresh = secondGranular || s.mtimeNs >= nowNs - FILE_SIG_RACY_WINDOW_NS || s.ctimeNs >= nowNs - FILE_SIG_RACY_WINDOW_NS;
+    if (!fresh) return { kind: "aged", meta };
+    if (s.size <= BigInt(FILE_SIG_HASH_CAP)) {
+      const hash = await readRegularFileHash(path, s.size, meta);
+      return hash === null ? null : { kind: "fresh", meta, ino: s.ino, size: s.size, hash };
+    }
+    return null;
   } catch (e) {
-    return (e as NodeJS.ErrnoException)?.code === "ENOENT" ? "-" : "?";
+    return (e as NodeJS.ErrnoException)?.code === "ENOENT" ? { kind: "missing" } : null;
   }
 }
 
@@ -177,7 +230,7 @@ function namesSigOf(names: ReadonlyMap<string, string> | undefined): string {
   return createHash("sha256").update(pairs.join("\0")).digest("hex").slice(0, 12);
 }
 
-const USAGE_AUX_FILES = [
+export const USAGE_AUX_FILES = [
   ["config.json"],
   ["model-catalog.json"],
   ["move", "accounts-known.json"],
@@ -190,11 +243,42 @@ const USAGE_AUX_FILES = [
   ["telegram-names.json"],
 ] as const;
 
-async function usageAuxSig(dataDir: string | undefined, names: ReadonlyMap<string, string> | undefined, isReading: boolean): Promise<string | null> {
+async function usageAuxSig(dataDir: string | undefined, names: ReadonlyMap<string, string> | undefined, isReading: boolean): Promise<AuxSig | null> {
   if (!dataDir) return null;
-  const sigs = await Promise.all(USAGE_AUX_FILES.map((parts) => fileSig(join(dataDir, ...parts))));
-  if (sigs.some((s) => s === "?")) return null;
-  return `${isReading ? "1" : "0"}\0${sigs.join("\0")}\0${namesSigOf(names)}\0${catalog().version}`;
+  const files = await Promise.all(USAGE_AUX_FILES.map((parts) => fileSig(join(dataDir, ...parts))));
+  if (files.some((f) => f === null)) return null;
+  return {
+    base: `${isReading ? "1" : "0"}\0${namesSigOf(names)}\0${catalog().version}`,
+    files: files as FileSig[],
+  };
+}
+
+/// Compare an earlier `AuxSig` with a newly observed one, promoting slots that aged past the
+/// racy window only after re-hashing once to verify their bytes did not change in the same tick.
+export async function matchAuxSig(dataDir: string, prev: AuxSig, next: AuxSig): Promise<AuxSig | null> {
+  if (prev.base !== next.base || prev.files.length !== next.files.length) return null;
+  const promoted: FileSig[] = new Array(next.files.length);
+  for (let i = 0; i < next.files.length; i++) {
+    const a = prev.files[i]!;
+    const b = next.files[i]!;
+    if (a.kind === "missing" && b.kind === "missing") {
+      promoted[i] = b;
+    } else if (a.kind === "aged" && b.kind === "aged") {
+      if (a.meta !== b.meta) return null;
+      promoted[i] = b;
+    } else if (a.kind === "fresh" && b.kind === "fresh") {
+      if (a.ino !== b.ino || a.size !== b.size || a.hash !== b.hash) return null;
+      promoted[i] = b;
+    } else if (a.kind === "fresh" && b.kind === "aged") {
+      if (a.meta !== b.meta) return null;
+      const hash = await readRegularFileHash(join(dataDir, ...USAGE_AUX_FILES[i]!), a.size, b.meta);
+      if (hash !== a.hash) return null;
+      promoted[i] = b;
+    } else {
+      return null;
+    }
+  }
+  return { base: next.base, files: promoted };
 }
 
 // Daily reads name at most 16 pages. Only an index for a full 60-day
@@ -212,7 +296,7 @@ function validParts(parts: string): boolean {
 
 /// GET /usage and /usage/workload, the usage part's (usage/module.ts): `reading`, whether the counter is still reading what was spent.
 export const usageRoutes = ({ read, host, store, data, names }: Tools, reading: () => boolean): Route[] => {
-  const etagCache = new Map<string, { etag: string; dbSig: string; auxSig: string }>();
+  const etagCache = new Map<string, { etag: string; dbSig: string; aux: AuxSig }>();
   const workloadCache = new Map<string, { etag: string; dbSig: string; asOf: string; body: Buffer }>();
   return [
   // A bounded page of one session's original calls; aggregates remain a separate, statistics-only read.
@@ -274,35 +358,98 @@ export const usageRoutes = ({ read, host, store, data, names }: Tools, reading: 
 
       // Pre-check 304 without calling reader when DB + aux file/names/catalog signatures are provably unchanged.
       const beforeDbSig = store ? store.usageDbSig() : null;
-      const beforeAuxSig = beforeDbSig !== null ? await usageAuxSig(data, names, isReading) : null;
-      if (beforeDbSig !== null && beforeAuxSig !== null) {
+      const beforeAux = beforeDbSig !== null ? await usageAuxSig(data, names, isReading) : null;
+      if (beforeDbSig !== null && beforeAux !== null && data && store) {
         const cached = etagCache.get(cacheKey);
         if (
           cached !== undefined &&
           cached.dbSig === beforeDbSig &&
-          cached.auxSig === beforeAuxSig &&
           matchesIfNoneMatch(r.headers, cached.etag)
         ) {
-          return { status: 304, headers: { etag: cached.etag }, body: Buffer.alloc(0) };
+          const promoted = await matchAuxSig(data, cached.aux, beforeAux);
+          if (promoted !== null && store.usageDbSig() === beforeDbSig && etagCache.get(cacheKey) === cached) {
+            cached.aux = promoted;
+            return { status: 304, headers: { etag: cached.etag }, body: Buffer.alloc(0) };
+          }
         }
       }
 
+      const prevCached = etagCache.get(cacheKey);
       const ans = await run(r);
       if (ans.status === 200 && Buffer.isBuffer(ans.body)) {
         // The reader puts the logical index digest first. Keep the exact i64s
         // and profile strings on the wire without parsing the whole index.
         const digest = daily === "index" ? /^\{"indexSha":"([a-f0-9]{64})"/.exec(ans.body.toString("ascii", 0, 78))?.[1] : undefined;
         const tag = s1aTag("usage", r.viewer, extra, digest ?? ans.body);
-        if (beforeDbSig !== null && beforeAuxSig !== null && store) {
+        if (beforeDbSig !== null && beforeAux !== null && store && data) {
           const afterDbSig = store.usageDbSig();
-          const afterAuxSig = afterDbSig === beforeDbSig ? await usageAuxSig(data, names, reading()) : null;
-          if (afterDbSig === beforeDbSig && afterAuxSig === beforeAuxSig) {
-            if (etagCache.has(cacheKey)) etagCache.delete(cacheKey);
-            else if (etagCache.size >= USAGE_ETAG_CACHE_CAP) {
-              const oldest = etagCache.keys().next().value;
-              if (oldest !== undefined) etagCache.delete(oldest);
-            }
-            etagCache.set(cacheKey, { etag: tag, dbSig: afterDbSig, auxSig: afterAuxSig });
+          const afterAux = afterDbSig === beforeDbSig ? await usageAuxSig(data, names, reading()) : null;
+          const promoted = afterAux !== null ? await matchAuxSig(data, beforeAux, afterAux) : null;
+          if (
+            afterDbSig === beforeDbSig &&
+            promoted !== null &&
+            store.usageDbSig() === afterDbSig &&
+            etagCache.get(cacheKey) === prevCached
+          ) {
+            keepRecent(etagCache, cacheKey, { etag: tag, dbSig: afterDbSig, aux: promoted }, USAGE_ETAG_CACHE_CAP);
+          }
+        }
+        if (matchesIfNoneMatch(r.headers, tag)) return { status: 304, headers: { etag: tag }, body: Buffer.alloc(0) };
+        return { ...ans, headers: { ...ans.headers, etag: tag } };
+      }
+      return ans;
+    },
+  },
+  {
+    method: "GET",
+    pattern: /^\/usage\/recap\/?$/,
+    handle: async (r: Request): Promise<Answer> => {
+      const year = cursorInteger(r, "year");
+      if (year === null || year < 2000n || year > 2100n) throw new Refused(400, "invalid recap year");
+      const tz = number(r, "tz") ?? 0n;
+      const clamped = tz < -1440n ? -1440n : tz > 1440n ? 1440n : tz;
+      const isReading = reading();
+      const extra = `recap\0${r.lang}\0${String(year)}\0${String(clamped)}\0${isReading ? "1" : "0"}`;
+      const cacheKey = `${viewerScopeOf(r.viewer)}\0${extra}`;
+
+      const beforeDbSig = store ? store.usageDbSig() : null;
+      const beforeAux = beforeDbSig !== null ? await usageAuxSig(data, names, isReading) : null;
+      if (beforeDbSig !== null && beforeAux !== null && data && store) {
+        const cached = etagCache.get(cacheKey);
+        if (
+          cached !== undefined &&
+          cached.dbSig === beforeDbSig &&
+          matchesIfNoneMatch(r.headers, cached.etag)
+        ) {
+          const promoted = await matchAuxSig(data, cached.aux, beforeAux);
+          if (promoted !== null && store.usageDbSig() === beforeDbSig && etagCache.get(cacheKey) === cached) {
+            cached.aux = promoted;
+            return { status: 304, headers: { etag: cached.etag }, body: Buffer.alloc(0) };
+          }
+        }
+      }
+
+      const prevCached = etagCache.get(cacheKey);
+      const ans = await read(r, "usageRecap", {
+        lang: r.lang,
+        year: String(year),
+        tz: String(clamped),
+        reading: isReading,
+        viewer: r.viewer,
+      });
+      if (ans.status === 200 && Buffer.isBuffer(ans.body)) {
+        const tag = s1aTag("usage", r.viewer, extra, ans.body);
+        if (beforeDbSig !== null && beforeAux !== null && store && data) {
+          const afterDbSig = store.usageDbSig();
+          const afterAux = afterDbSig === beforeDbSig ? await usageAuxSig(data, names, reading()) : null;
+          const promoted = afterAux !== null ? await matchAuxSig(data, beforeAux, afterAux) : null;
+          if (
+            afterDbSig === beforeDbSig &&
+            promoted !== null &&
+            store.usageDbSig() === afterDbSig &&
+            etagCache.get(cacheKey) === prevCached
+          ) {
+            keepRecent(etagCache, cacheKey, { etag: tag, dbSig: afterDbSig, aux: promoted }, USAGE_ETAG_CACHE_CAP);
           }
         }
         if (matchesIfNoneMatch(r.headers, tag)) return { status: 304, headers: { etag: tag }, body: Buffer.alloc(0) };

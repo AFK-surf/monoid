@@ -1,0 +1,95 @@
+// A workspace's stations read by the key's range on real SQLite: the pace of `profilesOverview`'s stations asked of
+// their addresses alone (`store::list_workspace_station_addresses`: no overview, fit or `json_each` read), and the
+// accounts' rows (`kept_stations_for_profiles`) and the fits made again (`keep_missing_overview_fits`) read no other
+// workspace's rows.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn wsr_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("station ranges: " + what) }
+}
+
+/// The statement of `ran` since `from` that says `mark`.
+fn wsr_ran(ran : Array[String], from : Int, mark : String) -> String {
+  for k in from..<ran.length() {
+    if ran[k].contains(mark) { return ran[k] }
+  }
+  panic("station ranges: no statement says " + mark)
+}
+
+/// `stmt`'s plan with `n` parameters: the stations searched by the kind and the key's range, never scanned, and no
+/// temporary B-tree.
+fn wsr_ranged_plan(core : ClientCore, stmt : String, n : Int, covering : Bool = false) -> String {
+  let params : Array[base_codec::Json] = []
+  for i in 0..<n {
+    params.push(base_codec::json_str(if i == 1 { OPS_WS + "/" } else if i == 2 { OPS_WS + "0" } else { "p" }))
+  }
+  let rows = match core.db.all("EXPLAIN QUERY PLAN " + stmt, params=params) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic("station ranges: explain: " + e.message)
+  }
+  let details : Array[String] = []
+  for r in rows { details.push(sql::col_text(r, 3)) }
+  let joined = details.join(" | ")
+  let index = if covering { "COVERING INDEX" } else { "INDEX" }
+  wsr_must(joined.contains("SEARCH s USING " + index + " station_kind_addr_confirmed (kind=? AND address>? AND address<?)"), "ranged: " + joined)
+  wsr_must(!joined.contains("SCAN s ") && !joined.ends_with("SCAN s") && !joined.contains("TEMP B-TREE"), "no scan, no temporary B-tree: " + joined)
+  joined
+}
+
+test "profilesOverview's pace asks the stations' addresses alone, and its rows and fits read the workspace's range" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, _) = pow_open_on(rt, s, 6, 1)
+  // (another workspace's overview, beside this one's in the key's order)
+  match core.db.run("INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', '{\"id\":\"x\"}', 1)", params=[base_codec::json_str(OPS_WS + "0/x")]) {
+    sql::SqlResult::Err(e) => panic("station ranges: neighbour: " + e.message)
+    _ => ()
+  }
+  // (the pace shown: the roster's addresses, no station row read)
+  let addresses = match store::list_workspace_station_addresses(core.db, OPS_WS) { sql::SqlResult::Ok(a) => a; sql::SqlResult::Err(e) => panic(e.message) }
+  let merged = match store::list_workspace_stations_merged(core.db, OPS_WS) { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(e) => panic(e.message) }
+  wsr_must(addresses.length() == 6 && addresses.length() == merged.length(), "six stations: " + addresses.join(","))
+  for i in 0..<merged.length() { wsr_must(merged[i].address == addresses[i], "as merged: " + addresses.join(",")) }
+  let from = s.ran.length()
+  core.profile_pace_shown(pow_topic())
+  for k in from..<s.ran.length() {
+    let q = s.ran[k]
+    wsr_must(!q.contains("station_fit") && !q.contains("json_each(s.json)") && !q.contains("FROM station s"), "the pace shown read " + q)
+  }
+  // (the accounts' rows, lean and memoized: by the range)
+  let from_rows = s.ran.length()
+  let _ = ppc_value(core, ppc_topic("profilesOverview"))
+  let _ = ppc_value(core, ppc_topic("profiles"))
+  let mut seen = 0
+  for k in from_rows..<s.ran.length() {
+    let q = s.ran[k]
+    if q.contains("LEFT JOIN profile_row r") {
+      wsr_must(q.contains("s.address >= ?2 AND s.address < ?3") && !q.contains("substr(s.address"), "ranged: " + q)
+      let _ = wsr_ranged_plan(core, q, if q.contains("?4") { 4 } else { 3 }, covering=true)
+      seen += 1
+    }
+  }
+  wsr_must(seen > 0, "the accounts' rows read")
+  // (the fits made again: by the range, the neighbour's left as it is)
+  match core.db.run("DELETE FROM station_fit") {
+    sql::SqlResult::Err(e) => panic("station ranges: fits: " + e.message)
+    _ => ()
+  }
+  let from_fits = s.ran.length()
+  wsr_must(core.keep_missing_overview_fits(OPS_WS), "fits kept")
+  let q = wsr_ran(s.ran, from_fits, "NOT EXISTS (SELECT 1 FROM station_fit")
+  let _ = wsr_ranged_plan(core, q, 3, covering=true)
+  let fits = match core.db.all("SELECT address FROM station_fit ORDER BY address") { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(e) => panic(e.message) }
+  wsr_must(fits.length() == 6, "this workspace's six fits made again: " + fits.length().to_string())
+  for r in fits { wsr_must(sql::col_text(r, 0).starts_with(OPS_WS + "/"), "a neighbour's fit made: " + sql::col_text(r, 0)) }
+  // (all workspaces: the neighbour's too)
+  wsr_must(core.keep_missing_overview_fits(""), "all fits kept")
+  let all_fits = match core.db.all("SELECT address FROM station_fit") { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(e) => panic(e.message) }
+  wsr_must(all_fits.length() == 7, "every fit: " + all_fits.length().to_string())
+  core.stop()
+}

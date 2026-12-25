@@ -14,16 +14,21 @@ import "station_sys"
 // station/src/usage/module.ts `repriceUsage`, station/src/accounts/index.ts `newModels`).
 
 fn reprice_unpriced_sessions(data : String) -> Array[String] {
-  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+  let db = match sql_db::Db::attach_brief(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => d
     Err(_) => return []
   }
-  let sess_rows = match db.all("SELECT session FROM session_usage WHERE json_extract(usage, '$.unpricedCalls') > 0", []) {
+  let repriced = reprice_unpriced_sessions_in(db, data)
+  db.close()
+  repriced
+}
+
+fn reprice_unpriced_sessions_in(db : sql_db::Db, data : String) -> Array[String] {
+  let sess_rows = match db.all("SELECT session FROM session_usage WHERE json_valid(usage) AND json_extract(usage, '$.unpricedCalls') > 0", []) {
     Ok(rs) => rs
-    Err(_) => { db.close(); return [] }
+    Err(_) => return []
   }
   if sess_rows.length() == 0 {
-    db.close()
     return []
   }
   let state = readops_core::ReaderState::new(builders_core::ShellClient::new(), "/")
@@ -36,7 +41,6 @@ fn reprice_unpriced_sessions(data : String) -> Array[String] {
     }).is_ok()
     if ok { repriced.push(key) }
   }
-  db.close()
   repriced
 }
 

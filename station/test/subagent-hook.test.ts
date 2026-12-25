@@ -9,7 +9,6 @@ import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { SILENT_SUBAGENTS, SUBAGENT_HOOK } from "../src/agents/claude.ts";
 import { chatTools } from "../src/tools/chat.ts";
-import { projectTools } from "../src/tools/projects.ts";
 import { SLACK_SPOKEN, SPEAKS, isSlackWrite, speaksInSlack } from "../src/tools/mcp.ts";
 
 const COMMAND = SILENT_SUBAGENTS.PreToolUse[0]!.hooks[0]!.command;
@@ -56,7 +55,7 @@ test("a subagent's call is refused, of whatever kind it is, and told to hand its
       // The tool by the name the station gives it, that nothing was done, and what to do instead.
       assert.match(answer.permissionDecisionReason, new RegExp(`^Refused: you are a subagent, and ${tool} is only for the agent that started you\\.`));
       assert.match(answer.permissionDecisionReason, /Nothing was sent or changed\./);
-      assert.match(answer.permissionDecisionReason, /give what you did or found as your final answer/);
+      assert.match(answer.permissionDecisionReason, /return what you did or found to the agent that started you/);
     }
   }
   // Without a type too: the id alone says a subagent.
@@ -85,7 +84,7 @@ test("of slack_api a subagent's writes are refused and its reads let through; th
   // The method refused, that reading is fine, that nothing was done, and what to do instead.
   assert.match(answer.permissionDecisionReason, /^Refused: you are a subagent, and writing to Slack \(chat\.postMessage\) is only for the agent that started you\. Reading Slack with slack_api is fine \(conversations\.history, /);
   assert.match(answer.permissionDecisionReason, /Nothing was sent or changed\./);
-  assert.match(answer.permissionDecisionReason, /give what you did or found as your final answer/);
+  assert.match(answer.permissionDecisionReason, /return what you did or found to the agent that started you/);
 });
 
 test("what the hook takes for a Slack write is what the station's threads rule takes for one", () => {
@@ -122,7 +121,7 @@ test("a command line from before it was told Slack's writes still refuses what i
 });
 
 test("the tools a session speaks by are tools the station has", () => {
-  const names = [...chatTools({} as any), ...projectTools({} as any)].map((t) => t.name);
+  const names = [...chatTools({} as any)].map((t) => t.name);
   for (const tool of SPEAKS) assert.ok(names.includes(tool), tool);
-  assert.deepEqual(SPEAKS, ["chat_post", "chat_state", "session_send", "chat_create", "chat_leave", "chat_archive", "chat_configure", "project_manage"]);
+  assert.deepEqual(SPEAKS, ["chat_post", "chat_state", "session_send", "chat_create", "chat_leave", "chat_archive", "chat_configure"]);
 });

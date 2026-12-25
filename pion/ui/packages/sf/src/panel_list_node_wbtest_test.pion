@@ -166,7 +166,8 @@ fn lists_rects_of(t : ui::Tester, side : String) -> Array[String] {
   let out = []
   let r2 = fn(v : Double) { dmath::format_double_shortest((dmath::round_half_up((v * 100.0)) / 100.0)) }
   for r in t.drawn_rects() {
-    if r.0 >= x0 - 0.5 && r.0 < x0 + 180.0 + 0.5 {
+    // (none wholly clear: invar's NodeLook keeps a list's scrollbar thumb drawn at alpha 0 while it rests)
+    if r.0 >= x0 - 0.5 && r.0 < x0 + 180.0 + 0.5 && (r.4 & 0xFFL) != 0L {
       // (its ink less its alpha, which a fade's moment may round one way or the other: lists_alphas)
       out.push(r2(r.0 - x0) + "," + r2(r.1) + " " + r2(r.2) + "x" + r2(r.3) + " " + (r.4 >> 8).to_string())
     }
@@ -181,7 +182,7 @@ fn lists_alphas(t : ui::Tester, side : String) -> Array[Int] {
   let x0 = if side == "old" { 10.0 } else { 10.0 + lists_apart }
   let out : Array[(Double, Double, Int)] = []
   for r in t.drawn_rects() {
-    if r.0 >= x0 - 0.5 && r.0 < x0 + 180.0 + 0.5 {
+    if r.0 >= x0 - 0.5 && r.0 < x0 + 180.0 + 0.5 && (r.4 & 0xFFL) != 0L {
       out.push((r.0 - x0, r.1, (r.4 & 0xFFL).to_int()))
     }
   }

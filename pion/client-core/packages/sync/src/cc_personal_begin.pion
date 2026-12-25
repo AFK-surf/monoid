@@ -472,6 +472,11 @@ fn ClientCore::personal_begin_here_k(
   still : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   let fence = if fence.forgets is None { self.personal_begin_fence(fence) } else { fence }
+  // (whatever way a lock is begun ends here: none is while the one this device was let in to is not noted yet)
+  if self.handover_sync_blocked {
+    k(Err(personal_err("personal_unknown", i18n::tr(self.lang, "core-misc.personal.unknown"))))
+    return
+  }
   let st = self.lock_writes.personal
   self.in_personal_turn(fn(done : () -> Unit) -> Unit {
     // (its turn come after the account or asking try was let go of: nothing begun for it)
@@ -1210,29 +1215,83 @@ fn ClientCore::personal_confirm_signer_k(self : ClientCore, fence : PersonalFenc
             return
           }
         }
-        // (said meanwhile, as the person was asked, or as what lost its place was signed again)
-        let now_said = match self.personal_last_said().get(my) {
-          Some(m) => m.2
-          None => mine.2
-        }
-        if now_said == sk {
-          finish(Ok(()))
+        let k2_status = self.next_signer_status()
+        let k1_is_sk = match self.device_sign_key { Some(k1) => k1 == sk; None => false }
+        let retired = self.personal_from_retired(sk, mine.2)
+        if k1_is_sk && !retired && mine.2.length() > 0 && mine.2 != sk && is_personal_sign_key(mine.2) && (k2_status == "unloaded" || k2_status == "failed") {
+          finish(Err(protocol::CoreError::{ code: "lock_key", message: i18n::tr(self.lang, "core-misc.lock.secure.nextKeyUnread") }))
           return
         }
-        let (id, label, _) = mine
-        let body = form::Json::Obj([("key", form::Json::Str(my)), ("id", form::Json::Str(id)), ("label", form::Json::Str(label)), ("sign_key", form::Json::Str(sk))])
-        self.in_personal_turn(fn(done : () -> Unit) -> Unit {
-          // (sign_here looks at the account first, its turn come)
-          self.personal_sign_here_k(fence, handle, "device", body, false, 0, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
-            done()
-            finish(r)
+        let rotate_old = self.personal_rotate_from(sk, mine.2)
+        let submit_key = fn(target_sk : String, promote_old : Option[String]) -> Unit {
+          // (said meanwhile, as the person was asked, or as what lost its place was signed again)
+          let now_said = match self.personal_last_said().get(my) {
+            Some(m) => m.2
+            None => mine.2
+          }
+          if promote_old.is_none() && now_said == target_sk {
+            finish(Ok(()))
+            return
+          }
+          let (id, label, _) = mine
+          let body = form::Json::Obj([("key", form::Json::Str(my)), ("id", form::Json::Str(id)), ("label", form::Json::Str(label)), ("sign_key", form::Json::Str(target_sk))])
+          let post_personal = fn() -> Unit {
+            self.in_personal_turn(fn(done : () -> Unit) -> Unit {
+              // (sign_here looks at the account first, its turn come)
+              self.personal_sign_here_k(fence, handle, "device", body, false, 0, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+                done()
+                match (r, promote_old) {
+                  (Ok(_), Some(old_sk)) => self.self_heal_after_personal_commit_k(old_sk, target_sk, self.workspaces_needing_box_reissue(target_sk), fn(pr : Result[Unit, String]) -> Unit {
+                    match pr {
+                      Ok(_) => finish(Ok(()))
+                      Err(e) => finish(Err(protocol::CoreError::{ code: "lock_key", message: e }))
+                    }
+                  }, only_needed=true)
+                  (Ok(_), None) if retired => self.self_heal_reissue_pending_boxes_k(fn() -> Unit { finish(r) })
+                  _ => finish(r)
+                }
+              })
+            })
+          }
+          match (if promote_old.is_none() && retired { Some("") } else { promote_old }) {
+            Some(old_sk) => self.self_heal_mark_bound_boxes_k(old_sk, target_sk, fn(all_marked : Bool) -> Unit {
+              if !all_marked {
+                finish(Err(protocol::CoreError::{ code: "lock_key", message: "vault_box_reissue_pref_failed" }))
+                return
+              }
+              post_personal()
+            })
+            None => post_personal()
+          }
+        }
+        // (the next key only once the device's store said it keeps it; not said, the lock stays as it is)
+        let unread = fn() -> Unit { finish(Err(protocol::CoreError::{ code: "lock_key", message: i18n::tr(self.lang, "core-misc.lock.secure.nextKeyUnread") })) }
+        match (rotate_old, self.lock_writes.ensure_next_signer) {
+          (Some(old_sk), Some(ensure_next)) => ensure_next(fn(nr : Result[String, String]) -> Unit {
+            match nr {
+              Ok(next_sk) if next_sk.length() > 0 && next_sk != old_sk => submit_key(next_sk, Some(old_sk))
+              Ok(_) => unread()
+              Err(e) => {
+                (self.vault.warn_refusal)("the next key not confirmed kept: " + e)
+                unread()
+              }
+            }
           })
-        })
+          (Some(_), None) => unread()
+          (None, _) => submit_key(sk, None)
+        }
       }
-      if self.personal_sign_key().is_none() {
-        self.lock_signer_made_k(fn(_ : Result[String, protocol::CoreError]) -> Unit { with_signer() })
-      } else {
-        with_signer()
+      let sign = fn() -> Unit {
+        if self.personal_fence_broken(fence).is_none() && self.personal_sign_key().is_none() {
+          self.lock_signer_made_k(fn(_ : Result[String, protocol::CoreError]) -> Unit { with_signer() })
+        } else {
+          with_signer()
+        }
+      }
+      // (the new key not read yet, or not read last time: read once more on this press before it is said unread)
+      match (self.next_signer_status(), self.lock_writes.reread_next_signer) {
+        ("unloaded", Some(reread)) | ("failed", Some(reread)) => reread(sign)
+        _ => sign()
       }
     })
   })
@@ -1263,6 +1322,20 @@ fn ClientCore::call_personal_lock(self : ClientCore, id : Int64, name : String, 
         self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
       }
       Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+    }
+  }
+  if name == "lock.confirmSigner" && self.secure_fault.is_some() {
+    match self.lock_writes.retry_secure_bootstrap {
+      Some(retry_fn) => {
+        retry_fn(fn(r : Result[Unit, String]) -> Unit {
+          match r {
+            Ok(_) => answer(Ok(()))
+            Err(code) => answer(Err(protocol::CoreError::{ code: code, message: views::secure_fault_text(self.lang, code, self.secure_data_dir) }))
+          }
+        })
+        return None
+      }
+      None => ()
     }
   }
   self.personal_loaded_k(fence, fn() -> Unit {

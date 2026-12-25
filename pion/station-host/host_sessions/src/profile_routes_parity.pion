@@ -18,6 +18,15 @@ fn tier_of_plan(plan : String) -> String {
   station_common::ascii_lower(plan.trim())
 }
 
+fn has_plan_filtered_models(p : base_codec::Json) -> Bool {
+  let acc = prop(p, "access")
+  let kind = field(acc, "kind")
+  if kind == "subscription" || kind == "opencode-go" { return true }
+  if kind != "api-provider" { return false }
+  let provider = field(acc, "provider")
+  provider == "command-code" || provider == "opencode-go"
+}
+
 // Whether subscription `prev_check`'s models were read under a different plan tier than `quota_plan`
 // (`station/src/accounts/index.ts` `tierStale`).
 fn tier_stale(prev_check : Option[base_codec::Json], quota_plan : String) -> Bool {
@@ -43,16 +52,24 @@ fn stamp_check_models_plan(
   prof_opt~ : Option[base_codec::Json] = None,
   fresh_models~ : Bool = true,
 ) -> base_codec::Json {
-  match prof_opt {
-    Some(p) if field(prop(p, "access"), "kind") != "subscription" => return check
-    _ => ()
+  let is_sub = match prof_opt {
+    Some(p) => {
+      if !has_plan_filtered_models(p) { return check }
+      field(prop(p, "access"), "kind") == "subscription"
+    }
+    None => true
   }
   let fs : Array[(String, base_codec::Json)] = match check { Obj(xs) => xs.copy(); _ => return check }
   let state = field(check, "state")
   let models = string_items(prop(check, "models"))
   let plan = {
     let qp = match stored_quota { Some(q) => tier_of_plan(field(q, "plan")); None => "" }
-    if qp != "" { qp } else { tier_of_plan(field(check, "plan")) }
+    let cp = tier_of_plan(field(check, "plan"))
+    if is_sub {
+      if qp != "" { qp } else { cp }
+    } else {
+      if cp != "" { cp } else { qp }
+    }
   }
   if state == "ok" && fresh_models && models.length() > 0 && plan != "" {
     base_codec::json_obj_set(fs, "modelsPlan", base_codec::json_str(plan))
@@ -96,7 +113,7 @@ fn put_profile_should_recheck(
   let has_dec = profile_has_decision_capability(data, profile, prev_check)
   let mut only_scope_or_priority = true
   for k in body_keys {
-    let skippable = k == "priority" || k == "withheld" || k == "workspaces" || k == "contextDefault"
+    let skippable = k == "labels" || k == "priority" || k == "withheld" || k == "workspaces" || k == "contextDefault"
     || (["disabledModels", "enableModels", "disableModels", "modelPolicy", "allowedModels", "expectedPolicy"].contains(k) && !has_dec)
     if !skippable {
       only_scope_or_priority = false
@@ -127,7 +144,7 @@ fn ProfileDoor::on_quota_checked_followups(
   let q_plan = field(clean_quota, "plan")
   let prev_state = match prev_check { Some(c) => field(c, "state"); None => "" }
   let codex_revoked = match prev_check { Some(c) => prop(c, "codexRevoked") is Bool(true); None => false }
-  let plan_changed = is_sub && q_state == "ok" && tier_stale(prev_check, q_plan)
+  let plan_changed = has_plan_filtered_models(prof) && q_state == "ok" && tier_stale(prev_check, q_plan)
   let want_check = if rt == "codex" && is_sub {
     !signed_out && q_state == "ok" && (plan_changed || codex_revoked)
   } else {
@@ -144,10 +161,10 @@ fn ProfileDoor::on_quota_checked_followups(
 
 // Ticks pending logins (including Agy staged-token completion), settling newly signed-in profiles and
 // advancing logical login generations on `self.tokens`.
-fn ProfileDoor::tick_logins(self : ProfileDoor, w : World, logins : ProfileLogins, now : Int64) -> Bool {
+fn ProfileDoor::tick_logins(self : ProfileDoor, w : World, logins : ProfileLogins, now : Int64, db~ : Option[sql_db::Db] = None, owner~ : Option[TurnOwner] = None) -> Bool {
   let done : Array[ProfileLogin] = []
-  let changed = self.tick_logins_with(logins, fn(p : ProfileLogin) -> Unit { done.push(p); logins.settle_done(w, p) }, now)
-  for p in done { self.signed_in_here(w, p) }
+  let changed = self.tick_logins_with(logins, fn(p : ProfileLogin) -> Unit { done.push(p); logins.settle_done(w, p, console_only=self.is_console_only()) }, now)
+  for p in done { self.signed_in_here(w, p, db~, owner~) }
   changed
 }
 
@@ -196,9 +213,8 @@ fn attach_decision_to_check_with(
   rediscover : Bool,
   discover_fn : (base_codec::Json, base_codec::Json) -> base_codec::Json,
 ) -> base_codec::Json {
+  if field(prop(prof, "access"), "kind") == "service" || field(prof, "runtime") == "acp" { return check }
   let state = field(check, "state")
-  if state != "ok" { return check }
-  if decision_connection_fs(data, prof).is_none() { return check }
   let kept_opt : Option[base_codec::Json] = match prev_check {
     Some(prev) => match prop(prev, "decision") {
       Obj(fs) => Some(base_codec::json_obj(fs))
@@ -224,6 +240,7 @@ fn attach_decision_to_check_with(
       }
       let keep =
       !rediscover &&
+      state != "login" && state != "failed" &&
       kept_state != "" &&
       kept_reason != "" &&
       kept_reason != "signed_out" &&
@@ -342,7 +359,7 @@ fn project_profile_models(p : base_codec::Json, check : base_codec::Json) -> (Ar
 }
 
 let PROFILE_MODEL_MOST : Int = 4096
-let PROFILE_MODEL_FIELDS : Array[String] = ["models", "disabledModels", "allowedModels", "addModel", "addModels", "removeModels", "enableModels", "disableModels"]
+let PROFILE_MODEL_FIELDS : ImmArray[String] = ["models", "disabledModels", "allowedModels", "addModel", "addModels", "removeModels", "enableModels", "disableModels"]
 
 fn parse_profile_model_name(v : base_codec::Json, field_name : String) -> Result[String, String] {
   match v {
@@ -510,8 +527,27 @@ fn apply_profile_model_patch(fields : Array[(String, base_codec::Json)], profile
 // check of it at once share the one under way (accounts/index.ts `askedCheck`), told its answer as it comes
 // (`check_followers`); one asked after it was answered is checked again.
 fn ProfileDoor::ask_check(self : ProfileDoor, db : sql_db::Db, id : String, p : base_codec::Json, body : base_codec::Json, ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
-  let asked_key = id + "\u{0}" + base_codec::json_stringify(p) + "\u{0}" + base_codec::json_stringify(body)
-  match self.tokens.check_asked.get(asked_key) {
+  let (prev_check, _) = status_of(db, id)
+  // A manager can retry a failed probe by hand. A member's check must never absorb that request.
+  let by_person = prop(body,"byPerson") is Bool(true)
+  let recheck = prop(body,"recheck") is Bool(true)
+  let rediscover_decision = by_person && ask.viewer.manages() && match prev_check {
+    Some(c) => field(prop(c,"decision"),"state") != "ready"
+    None => true
+  }
+  let base_key = id + "\u{0}" + self.tokens.login_generation_of(id).to_string() + "\u{0}" + base_codec::json_stringify(p)
+  let rediscover_key = "1\u{0}" + base_key
+  let asked_key = if rediscover_decision {
+    rediscover_key
+  } else {
+    "0\u{0}" + base_key + "\u{0}" + (if by_person { "1" } else { "0" }) + (if recheck { "1" } else { "0" })
+  }
+  // Everyone joins an in-flight retry of this login, even when the second request asks for a recheck.
+  let existing = match self.tokens.check_asked.get(rediscover_key) {
+    Some(t) if self.asks.contains(t) => Some(t)
+    _ => if rediscover_decision { None } else { self.tokens.check_asked.get(asked_key) }
+  }
+  match existing {
     Some(t) if self.asks.contains(t) => {
       let ws = self.tokens.check_waiters.get(t).unwrap_or([])
       ws.push(ask)
@@ -521,7 +557,13 @@ fn ProfileDoor::ask_check(self : ProfileDoor, db : sql_db::Db, id : String, p : 
     _ => ()
   }
   let (ticket,before) = self.tokens.begin_check(id)
-  if self.submit(profile_check_work_from_body(id,p,body,ticket,prev_check_json=prev_check_json_of(db,id)),Some(ask)) {
+  let prev_check_json = prev_check_opt_json(prev_check)
+  let work = if claude_subscription(p) && !(prop(p,"machine") is Bool(true)) {
+    Check(id,home_of_profile(self.data,p),false,ticket,self.check_generation(id),prev_check_json,rediscover_decision,false)
+  } else {
+    profile_check_work_from_body(id,p,body,ticket,prev_check_json=prev_check_json,rediscover_decision=rediscover_decision)
+  }
+  if self.submit(work,Some(ask)) {
     self.tokens.check_asked.set(asked_key,self.next)
     return None
   }

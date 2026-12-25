@@ -1,0 +1,56 @@
+// Regression test for B7 F-20 in `host_main`:
+// `/admin-api/host` (`host_sample_json` / `host_sample_body`) uses cross-platform `station_sys`
+// sampling and emits nested `memory` & `disk` structures matching the Node contract.
+
+import "base_codec"
+import "station_sys"
+
+fn ahf_check(ok : Bool, why : String) -> Unit {
+  if !ok { panic(why) }
+}
+
+fn ahf_prop(j : base_codec::Json, k : String) -> base_codec::Json {
+  base_codec::json_get(j, k).unwrap_or(base_codec::json_null())
+}
+
+fn ahf_whole(j : base_codec::Json, what : String) -> Double {
+  match j {
+    Num(n, _) if n == n.floor() && n >= 0.0 => n
+    _ => panic(what + " must be non-negative integer: " + base_codec::json_stringify(j))
+  }
+}
+
+test "B7 F-20: admin host_sample_json uses cross-platform sampling and includes nested memory and disk" (w : World) {
+  station_sys::set_world(w)
+  let j = host_sample_json(w, station_sys::tmpdir(), base_codec::json_arr([]))
+  let said = base_codec::json_stringify(j)
+  ahf_check(match ahf_prop(j, "hostname") { Str(s) => s != ""; _ => false }, "hostname: " + said)
+  ahf_check(match ahf_prop(j, "os") { Str(s) => s == station_sys::os_name(); _ => false }, "os: " + said)
+  ahf_check(match ahf_prop(j, "arch") { Str(s) => s == station_sys::arch_name(); _ => false }, "arch: " + said)
+  ahf_check(ahf_whole(ahf_prop(j, "cpus"), "cpus") >= 1.0, "cpus: " + said)
+  ahf_check(match ahf_prop(j, "load") { Num(_, _) => true; _ => false }, "load: " + said)
+  let _ = ahf_whole(ahf_prop(j, "uptimeSec"), "uptimeSec")
+
+  let mem = ahf_prop(j, "memory")
+  let total = ahf_whole(ahf_prop(mem, "totalBytes"), "memory.totalBytes")
+  let used = ahf_whole(ahf_prop(mem, "usedBytes"), "memory.usedBytes")
+  let swap = ahf_whole(ahf_prop(mem, "swapUsedBytes"), "memory.swapUsedBytes")
+  ahf_check(total > 0.0 && used <= total, "memory bounds: " + said)
+  ahf_check(ahf_whole(ahf_prop(j, "memTotalBytes"), "memTotalBytes") == total, "flat memTotalBytes parity")
+  ahf_check(ahf_whole(ahf_prop(j, "memUsedBytes"), "memUsedBytes") == used, "flat memUsedBytes parity")
+  ahf_check(ahf_whole(ahf_prop(j, "swapUsedBytes"), "swapUsedBytes") == swap, "flat swapUsedBytes parity")
+
+  let disk = ahf_prop(j, "disk")
+  ahf_check(match ahf_prop(disk, "path") { Str(s) => s == station_sys::tmpdir(); _ => false }, "disk.path: " + said)
+  let dtotal = ahf_whole(ahf_prop(disk, "totalBytes"), "disk.totalBytes")
+  let dfree = ahf_whole(ahf_prop(disk, "freeBytes"), "disk.freeBytes")
+  ahf_check(dtotal > 0.0 && dfree <= dtotal, "disk bounds: " + said)
+  ahf_check(ahf_whole(ahf_prop(j, "diskTotalBytes"), "diskTotalBytes") == dtotal, "flat diskTotalBytes parity")
+  ahf_check(ahf_whole(ahf_prop(j, "diskFreeBytes"), "diskFreeBytes") == dfree, "flat diskFreeBytes parity")
+
+  // Trailing `.local` suffix is stripped (aligning Node `station/src/api/host.ts:28`).
+  ahf_check(strip_local_hostname("mac-mini.local") == "mac-mini", "strips trailing .local")
+  ahf_check(strip_local_hostname("box.local.example") == "box.local.example", "preserves non-trailing .local")
+  ahf_check(strip_local_hostname(".local") == "localhost", "empty after stripping falls back to localhost")
+  ahf_check(strip_local_hostname("") == "localhost", "empty hostname falls back to localhost")
+}

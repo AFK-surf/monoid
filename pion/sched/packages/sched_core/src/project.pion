@@ -409,6 +409,10 @@ pub fn project_summary_account(station : String, index : Int, b : form::Json) ->
   if disabled.length() > 0 {
     fields.push(("disabledModels", str_list_json(disabled)))
   }
+  let ultrafast = sorted_once(jstrs(b, "ultrafastModels"))
+  if ultrafast.length() > 0 {
+    fields.push(("ultrafastModels", str_list_json(ultrafast)))
+  }
   match jget(b, "labels") {
     Some(form::Json::Obj(e)) => fields.push(("labels", form::Json::Obj(e)))
     _ => ()

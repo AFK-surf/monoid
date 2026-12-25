@@ -1,0 +1,334 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "ui"
+
+// The accounts' list on a phone or a narrow window (profiles_list_node), the workspace's and one station's: those
+// turned off by hand (`state.kind` `manual`) at its foot under a heading folding them away by default; those their
+// host or pool (`host`, amber) or their provider (`provider`, red) turned off stay in their groups. A copy turned off
+// where it is lent from says so on its page, and where it is turned on again.
+
+///|
+fn pmf_json(raw : String) -> codec::Json {
+  match codec::parse_json(raw) {
+    Ok(v) => v
+    Err(_) => panic("invalid fixture")
+  }
+}
+
+///|
+fn pmf_with(v : codec::Json, fields : Array[(String, codec::Json)]) -> codec::Json {
+  match v {
+    codec::Json::Object(m) => {
+      let changed = m.copy()
+      for f in fields {
+        changed.set(f.0, f.1)
+      }
+      codec::Json::Object(changed)
+    }
+    _ => panic("expected an object")
+  }
+}
+
+///|
+/// A row of the workspace's list in state `state` (text, tone, kind), usable or not.
+fn pmf_row(base : codec::Json, usable : Bool, state : (String, String, String)) -> codec::Json {
+  pmf_with(base, [
+    ("usable", if usable { codec::Json::True } else { codec::Json::False }),
+    ("state", settings::obj([("text", settings::str(state.0)), ("tone", settings::str(state.1)), ("kind", settings::str(state.2))])),
+    ("look", if state.1 == "red" { codec::Json::True } else { codec::Json::False }),
+  ])
+}
+
+///|
+/// The workspace's accounts: in use, refused by its provider, turned off by its host, turned off by hand (two Claude
+/// subscriptions, ChatGPT's only one), and an API key in use.
+fn pmf_items() -> Array[codec::Json] {
+  [
+    pl_test_quota_account("c1", "claude", "Claude 订阅", "ann@example.com", "Max", 82.0, 65.0),
+    pmf_row(pl_test_quota_account("c2", "claude", "Claude 订阅", "bob@example.com", "Max", 50.0, 50.0), true, ("被服务商停用", "red", "provider")),
+    pmf_row(pl_test_quota_account("c3", "claude", "Claude 订阅", "cat@example.com", "Pro", 50.0, 50.0), false, ("已被 office 停用", "amber", "host")),
+    pmf_row(pl_test_quota_account("c4", "claude", "Claude 订阅", "dan@example.com", "Pro", 50.0, 50.0), false, ("手动停用", "neutral", "manual")),
+    pmf_row(pl_test_quota_account("c5", "claude", "Claude 订阅", "fay@example.com", "Pro", 50.0, 50.0), false, ("对此 workspace 停用", "neutral", "manual")),
+    pmf_row(pl_test_quota_account("o1", "chatgpt", "ChatGPT 订阅", "eve@example.com", "Plus", 50.0, 50.0), false, ("手动停用", "neutral", "manual")),
+    pl_test_key_account("k1", "Anthropic Key"),
+  ]
+}
+
+///|
+fn pmf_shown(t : ui::Tester, words : Array[String], label : String) -> Unit {
+  for w in words {
+    if t.find(w) is Option::None {
+      panic(label + ": " + w + " wanted")
+    }
+  }
+}
+
+///|
+fn pmf_hidden(t : ui::Tester, words : Array[String], label : String) -> Unit {
+  for w in words {
+    if t.find(w) is Some(_) {
+      panic(label + ": " + w + " not wanted")
+    }
+  }
+}
+
+///|
+fn pmf_clean(t : ui::Tester, label : String) -> Unit {
+  let audit = t.audit()
+  if !(audit == []) { panic(label + ": audit " + audit.join("; ")) }
+  let corners = t.corner_faults()
+  if !(corners == []) { panic(label + ": corners " + corners.join("; ")) }
+}
+
+///|
+test "manual_fold: the workspace's list folds those turned off by hand away at its foot, at every size" {
+  for size in [(320.0, 568.0, 2), (390.0, 844.0, 2), (768.0, 1024.0, 2), (1280.0, 800.0, 0)] {
+    let (w, h, platform) = size
+    let label = w.to_string() + "x" + h.to_string()
+    let t = pl_open_tester(pmf_items(), w=w, h=h, platform=platform)
+    pmf_shown(t, ["ann@example.com"], label + ", folded")
+    pmf_clean(t, label + ", folded")
+    // (the heading at the list's foot, under the accounts in use; none of those turned off by hand made)
+    t.scroll_all_to_end() |> ignore
+    t.run_for(ui::move_most_ms)
+    pmf_shown(t, ["被服务商停用", "已被 office 停用", "手动停用"], label + ", folded, at its foot")
+    pmf_hidden(t, ["dan@example.com", "fay@example.com", "eve@example.com", "对此 workspace 停用", "ChatGPT 订阅"], label + ", folded")
+    pmf_clean(t, label + ", folded, at its foot")
+    t.click(.Button, label="手动停用，3 个账号")
+    t.run_for(ui::move_most_ms)
+    // (opened at the foot: scrolled to, read whole, the group of those turned off by hand alone keeping no heading)
+    t.scroll_all_to_end() |> ignore
+    t.run_for(ui::move_most_ms)
+    pmf_shown(t, ["eve@example.com"], label + ", open")
+    pmf_hidden(t, ["ChatGPT 订阅"], label + ", open")
+    pmf_clean(t, label + ", open")
+    t.click(.Button, label="手动停用，3 个账号")
+    t.run_for(ui::move_most_ms)
+    pmf_hidden(t, ["dan@example.com", "fay@example.com", "eve@example.com"], label + ", folded again")
+    pmf_clean(t, label + ", folded again")
+  }
+}
+
+///|
+test "manual_fold: a press on the heading's words opens those turned off by hand, its press as tall as a finger" {
+  let t = pl_open_tester(pmf_items(), w=390.0, h=1400.0, platform=2)
+  let b = t.get(.Button, label="手动停用，3 个账号")
+  if b.rect.3 < 44.0 { panic("the heading's press " + b.rect.3.to_string() + " tall, under 44") }
+  t.tap_text("手动停用")
+  t.run_for(ui::move_most_ms)
+  pmf_shown(t, ["dan@example.com", "eve@example.com"], "pressed on its words")
+  pmf_clean(t, "pressed on its words")
+  let over = t.words_over_faults()
+  if !(over == []) { panic("words over " + over.join("; ")) }
+}
+
+///|
+test "manual_fold: every account turned off by hand still lists, folded, never as none" {
+  let all_off = [
+    pmf_row(pl_test_quota_account("c4", "claude", "Claude 订阅", "dan@example.com", "Pro", 50.0, 50.0), false, ("手动停用", "neutral", "manual")),
+  ]
+  let t = pl_open_tester(all_off, w=390.0, h=844.0, platform=2)
+  pmf_hidden(t, ["还没有 Profile", "dan@example.com"], "all off")
+  pmf_shown(t, ["概览", "手动停用"], "all off")
+  t.click(.Button, label="手动停用，1 个账号")
+  t.run_for(ui::move_most_ms)
+  pmf_shown(t, ["dan@example.com"], "all off, open")
+  pmf_clean(t, "all off")
+}
+
+///|
+/// One station's list (`only`), its profiles `list` in the states the station's page says of them (`states`).
+fn pmf_station_tester(list : Array[codec::Json], states : Array[(String, codec::Json)], w : Double) -> ui::Tester {
+  pmf_station_said(Some(codec::Json::Array(list)), states, w)
+}
+
+///|
+/// The same, its profiles' part as the core says it (`part`): None not come yet, null none to say.
+fn pmf_station_said(part : Option[codec::Json], states : Array[(String, codec::Json)], w : Double) -> ui::Tester {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::presenters_reset()
+  sf::set_language(Some("zh"))
+  sf::set_words(sfbase::fill)
+  let st = pmf_json("{\"station\":\"ws-pmf/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"joined\":true,\"overview\":{\"sharing\":true}}")
+  let office = pmf_json("{\"station\":\"ws-pmf/st2\",\"id\":\"st2\",\"name\":\"office\",\"online\":true,\"joined\":true}")
+  let station_view = pmf_with(st, [("profileStates", settings::obj(states))])
+  let ws : sfbase::Workspace = sfbase::Workspace::{ id: "ws-pmf", name: "W", emoji: "", icon: "", email: "" }
+  let src = sfbase::made_source(topic=fn(name, params) {
+    match name {
+      "stations" => Some(codec::Json::Array([st, office]))
+      "station" => Some(station_view)
+      "stationPart" if settings::text(Some(codec::Json::Object(params)), "part") == "profiles" => part
+      _ => Option::None
+    }
+  })
+  let core = sfbase::settings_core(src, ws)
+  let here = fn() { settings::here_of(core, ws.id, ws.name) }
+  let frame = fn() -> sf::PageFrame { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }
+  let t = ui::Tester::new(fn(ctx) { sf::begin(ctx) |> ignore }, w=w, h=1200.0, platform=2, loc="src/sfpages/profiles_manual_fold_wbtest_test.pion:station@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(p) {
+      p.width(.Is(Some(w)), loc="src/sfpages/profiles_manual_fold_wbtest_test.pion:station@stillfail").height(.Is(Some(1200.0)), loc="src/sfpages/profiles_manual_fold_wbtest_test.pion:station@stillfail") |> ignore
+      profiles_list_node(p, core, here, "ws-pmf/st1", on_back=fn() { }, frame=frame, width=fn() { w })
+    }, loc="src/sfpages/profiles_manual_fold_wbtest_test.pion:station@stillfail")
+    |> ignore
+  })
+  t.draw()
+  t
+}
+
+///|
+test "manual_fold: a station's own list folds those turned off by hand away, its host's and provider's in place" {
+  let sub = fn(id : String, name : String, more : String) {
+    pmf_json("{\"id\":\"" + id + "\",\"name\":\"" + name + "\",\"group\":\"claude\",\"groupTitle\":\"Claude 订阅\",\"runtime\":\"claude\",\"workspaces\":[\"ws-pmf\"],\"access\":{\"kind\":\"subscription\"}" + more + "}")
+  }
+  let list = [
+    sub("p-on", "ann@example.com", ",\"enabled\":true,\"checkText\":\"可用\",\"checkTone\":\"green\""),
+    sub("p-red", "bob@example.com", ",\"enabled\":true,\"checkText\":\"被服务商停用\",\"checkTone\":\"red\",\"quota\":{\"state\":\"blocked\"}"),
+    sub("p-host", "cat@example.com", ",\"enabled\":false,\"checkText\":\"已被源站停用\",\"checkTone\":\"amber\",\"share\":{\"id\":\"sh1\",\"role\":\"user\",\"host\":\"st2\",\"reachable\":true,\"hostOff\":true}"),
+    sub("p-off", "dan@example.com", ",\"enabled\":false,\"checkText\":\"手动停用\",\"checkTone\":\"neutral\""),
+  ]
+  let states = [
+    ("p-red", pmf_json("{\"text\":\"被服务商停用\",\"tone\":\"red\",\"kind\":\"provider\"}")),
+    ("p-host", pmf_json("{\"text\":\"已被 office 停用\",\"tone\":\"amber\",\"kind\":\"host\"}")),
+    ("p-off", pmf_json("{\"text\":\"手动停用\",\"tone\":\"neutral\",\"kind\":\"manual\"}")),
+  ]
+  for w in [320.0, 390.0] {
+    let label = "station " + w.to_string()
+    let t = pmf_station_tester(list, states, w)
+    pmf_shown(t, ["ann@example.com", "bob@example.com", "cat@example.com", "被服务商停用", "已被 office 停用"], label + ", folded")
+    pmf_hidden(t, ["dan@example.com"], label + ", folded")
+    pmf_clean(t, label + ", folded")
+    t.click(.Button, label="手动停用，1 个账号")
+    t.run_for(ui::move_most_ms)
+    pmf_shown(t, ["dan@example.com"], label + ", open")
+    pmf_clean(t, label + ", open")
+  }
+}
+
+///|
+test "a station's own list: its profiles not come yet are being read, come as null or empty there are none" {
+  for c in [("not come", Option::None, true), ("null", Some(codec::Json::Null), false), ("empty", Some(codec::Json::Array([])), false)] {
+    let (label, part, reading) = c
+    let t = pmf_station_said(part, [], 390.0)
+    if (t.find("正在读取") is Some(_)) != reading { panic(label + ": reading said otherwise") }
+    if (t.find("此机器暂无 Profile") is Some(_)) == reading { panic(label + ": none said otherwise") }
+    // (the wait's words come up a moment after, nothing to read yet)
+    if !reading { pmf_clean(t, label) }
+  }
+}
+
+///|
+/// A copy's page (its station `Willow`, its host `Maple`), turned off and lent as `share` says.
+fn pmf_detail(share : codec::Json) -> ui::Tester {
+  let profile = pmf_with(pmf_json("{\"id\":\"cc\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"name\":\"lin@example.com\",\"access\":{\"kind\":\"subscription\"},\"enabled\":false,\"serves\":true,\"checkText\":\"已被源站停用\",\"checkTone\":\"amber\",\"check\":{\"time\":{\"checkedAt\":{\"ago\":\"5 分钟前\"}}}}"), [("share", share)])
+  let station = pmf_json("{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"overview\":{\"sharing\":true}}")
+  let account = pmf_json("{\"key\":\"share:sh1\",\"several\":false,\"items\":[{\"station\":\"ws1/st2\",\"stationId\":\"st2\",\"profileId\":\"host-cc\",\"role\":\"host\"}]}")
+  let places = pmf_json("{\"items\":[{\"station\":\"ws1/st2\",\"id\":\"st2\",\"name\":\"Maple\",\"online\":true}]}")
+  let detail = settings::obj([("state", settings::str("fresh")), ("station", station), ("profile", profile), ("account", account)])
+  setting_tester(.Profile("ws1/st1", "cc"), 390.0, platform=2, h=1100.0, over_pages=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let r = (s.topic_read)(name, params)
+      match name {
+        "profileDetail" => sfbase::Topic::{ ..r, value: Some(detail) }
+        "profilePlaces" => sfbase::Topic::{ ..r, value: Some(places) }
+        _ => r
+      }
+    } }
+  })
+}
+
+///|
+test "manual_fold: a copy turned off where it is lent from says so on its page, and where to turn it on" {
+  let t = pmf_detail(pmf_json("{\"id\":\"sh1\",\"role\":\"user\",\"host\":\"st2\",\"reachable\":true,\"hostOff\":true}"))
+  pmf_shown(t, ["此账号已在源 station 停用，请在 Maple 重新启用"], "host off")
+  pmf_clean(t, "host off")
+  // (a station from before: off, and not said to be paused here)
+  let t = pmf_detail(pmf_json("{\"id\":\"sh1\",\"role\":\"user\",\"host\":\"st2\",\"reachable\":true}"))
+  pmf_shown(t, ["此账号已在源 station 停用，请在 Maple 重新启用"], "host off, older station")
+  let t = pmf_detail(pmf_json("{\"id\":\"sh1\",\"role\":\"user\",\"origin\":\"pool\",\"host\":\"remote\",\"poolName\":\"Team pool\",\"reachable\":true,\"hostOff\":true}"))
+  pmf_shown(t, ["此账号已被 Team pool 停用。号池恢复后，请检查本机启用开关。"], "pool off")
+  pmf_clean(t, "pool off")
+  // (paused here: its switch, no word of its host)
+  let t = pmf_detail(pmf_json("{\"id\":\"sh1\",\"role\":\"user\",\"host\":\"st2\",\"reachable\":true,\"pausable\":true}"))
+  pmf_hidden(t, ["此账号已在源 station 停用，请在 Maple 重新启用"], "paused here")
+}
+
+///|
+test "manual_fold: an account its provider refused and then turned off by hand keeps its allowance's block" {
+  sfbase::reset()
+  let ws : sfbase::Workspace = sfbase::Workspace::{ id: "ws-pmf", name: "W", emoji: "", icon: "", email: "" }
+  let core = sfbase::settings_core(sfbase::made_source(), ws)
+  let here = fn() { settings::here_of(core, ws.id, ws.name) }
+  let p = pmf_json("{\"id\":\"p\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"enabled\":false,\"quota\":{\"state\":\"blocked\",\"detail\":\"suspended\"}}")
+  let keys = profile_keys(core, here, "ws-pmf/st", fn() { Option::None }, fn() { Some(p) }, fn() { Option::None })
+  if !keys.contains("quota") { panic("its allowance's block wanted: " + keys.join(",")) }
+}
+
+///|
+test "manual_fold: before a station's page comes, its own words say which were turned off by hand, withheld ones too" {
+  let off = pmf_json("{\"id\":\"a\",\"enabled\":false,\"checkTone\":\"neutral\",\"checkText\":\"手动停用\"}")
+  let withheld = pmf_json("{\"id\":\"b\",\"enabled\":true,\"serves\":false,\"checkTone\":\"green\"}")
+  if !row_test_manual(off, None) { panic("turned off by hand") }
+  if !row_test_manual(withheld, None) { panic("withheld here") }
+  // (a copy turned off where it is lent from, by a station saying hostOff or by one from before saying no pausable)
+  let copy_new = pmf_json("{\"id\":\"d\",\"enabled\":false,\"checkTone\":\"amber\",\"share\":{\"id\":\"sh1\",\"role\":\"user\",\"host\":\"st2\",\"hostOff\":true}}")
+  let copy_old = pmf_json("{\"id\":\"e\",\"enabled\":false,\"checkTone\":\"neutral\",\"checkText\":\"已停用\",\"share\":{\"id\":\"sh1\",\"role\":\"user\",\"host\":\"st2\"}}")
+  let paused = pmf_json("{\"id\":\"f\",\"enabled\":false,\"checkTone\":\"neutral\",\"share\":{\"id\":\"sh1\",\"role\":\"user\",\"host\":\"st2\",\"pausable\":true}}")
+  if row_test_manual(copy_new, None) { panic("a copy its host turned off (hostOff) folded") }
+  if row_test_manual(copy_old, None) { panic("a copy its host turned off (no pausable) folded") }
+  if !row_test_manual(paused, None) { panic("a copy paused here") }
+  // (the station's page's kind stands; one saying none is read of the profile)
+  let manual_state = pmf_json("{\"text\":\"手动停用\",\"tone\":\"neutral\",\"kind\":\"manual\"}")
+  let bare_state = pmf_json("{\"text\":\"已停用\",\"tone\":\"neutral\"}")
+  if !row_test_manual(off, Some(manual_state)) { panic("its kind said manual") }
+  if row_test_manual(copy_old, Some(bare_state)) { panic("no kind: a copy from before folded") }
+}
+
+///|
+test "manual_fold: a workspace's list from a core saying no kind folds nothing away" {
+  let bare = fn(e : codec::Json) -> codec::Json {
+    match settings::field(Some(e), "state") {
+      Some(codec::Json::Object(st)) => {
+        let m = st.copy()
+        m.remove("kind")
+        pmf_with(e, [("state", codec::Json::Object(m))])
+      }
+      _ => e
+    }
+  }
+  let t = pl_open_tester(collections::arr_map(pmf_items(), bare), w=390.0, h=1600.0, platform=2)
+  pmf_shown(t, ["dan@example.com", "eve@example.com", "fay@example.com", "ChatGPT 订阅"], "no kind")
+  if !t.all(.Button, label="手动停用，3 个账号").is_empty() { panic("no kind: no heading wanted") }
+  pmf_clean(t, "no kind")
+}
+
+///|
+test "manual_fold: a pool's copy its pool turned off stays in its group, its origin and state on one line" {
+  let pooled = pmf_row(pl_test_quota_account("pool:sh-pool1", "claude", "Claude 订阅", "pam@example.com", "Max", 50.0, 50.0), false, ("已被 AFK Pool 停用", "amber", "host"))
+  let items = [pl_test_quota_account("c1", "claude", "Claude 订阅", "ann@example.com", "Max", 82.0, 65.0), pooled]
+  for size in [(320.0, 568.0), (390.0, 844.0)] {
+    let (w, h) = size
+    let label = "pool off " + w.to_string()
+    let t = pl_open_tester(items, w=w, h=h, platform=2)
+    t.scroll_all_to_end() |> ignore
+    t.run_for(ui::move_most_ms)
+    pmf_shown(t, ["pam@example.com", "Monoid 下发", "已被 AFK Pool 停用"], label)
+    if !t.all(.Button, label="手动停用，1 个账号").is_empty() { panic(label + ": folded with those turned off by hand") }
+    match (t.rect_of("Monoid 下发"), t.rect_of("已被 AFK Pool 停用")) {
+      (Some(a), Some(b)) => {
+        if (a.1 + a.3 / 2.0 - (b.1 + b.3 / 2.0)).abs() > 2.0 { panic(label + ": its origin and state on two lines") }
+        if b.0 + b.2 > w { panic(label + ": its state past the row") }
+      }
+      _ => panic(label + ": its origin and state wanted")
+    }
+    pmf_clean(t, label)
+    let over = t.words_over_faults()
+    if !(over == []) { panic(label + ": words over " + over.join("; ")) }
+  }
+}

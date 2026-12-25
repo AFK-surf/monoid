@@ -1,3 +1,5 @@
+import "host_http"
+import "station_sys"
 import "base_codec"
 import "host_runtime"
 import "host_upkeep"
@@ -129,7 +131,8 @@ test "move: a turn's end lets go of its own asked chat alone, before the turn is
   debug_assert(field(shown_one(s, "w1"), "stage") == "begin", "the next turn's chat said beginning")
 }
 
-test "move: only managers see a refusal, the whole chat is moving on retry, other workspaces see neither" {
+test "move: only managers see a refusal, the whole chat is moving on retry, other workspaces see neither" (w : World) {
+  station_sys::set_world(w)
   let data = w7b_tmp_dir("move-overview")
   let db = move_db()
   let h = MoveHandle::new_inert(data)
@@ -150,7 +153,8 @@ test "move: only managers see a refusal, the whole chat is moving on retry, othe
   w7b_rm_dir(data)
 }
 
-test "move: only a failed show stays visible, even if the store is gone or settlement finishes first" {
+test "move: only a failed show stays visible, even if the store is gone or settlement finishes first" (w : World) {
+  station_sys::set_world(w)
   for outcome in ["early", "show", "settled", "success"] {
     let dir = w7b_tmp_dir("move-end")
     let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -160,7 +164,7 @@ test "move: only a failed show stays visible, even if the store is gone or settl
     let mut id = ""
     let result = h.hand_with(
       dir, "st-a", "w1", parity_words(), "st-b", "Office", "w1", "chat:a",
-      fn(_k : String) -> Array[String] { [] },
+      fn(_k : String) -> Result[Array[String], (String, Array[String])] { Ok([]) },
       fn(_jobs : Array[String]) -> Unit { () },
       fn(o : host_upkeep::HandOut, _hubs : Array[base_codec::Json]) -> Result[Unit,String] {
         id = o.id
@@ -219,9 +223,7 @@ test "move_shown: progress reaches the actor even when the next file stalls" {
 
 test "move_shown: the actor skips the lock when idle and publishes with a full mailbox" {
   let (s, box) = shown_box()
-  let _ = s.chats.lock()
-  shown_delay(s,0L,-1L,false)
-  s.chats.unlock()
+  s.chats.with_lock(fn(_) { shown_delay(s,0L,-1L,false) })
   s.begin("a","w","b","Office",["k"])
   s.stage_at("a","put",0L,10L,0L)
   s.stage_at("a","put",1L,10L,300L)
@@ -270,4 +272,115 @@ test "move_shown: one publication covers all due chats and leaves the next deadl
   debug_assert(s.pending.load() == 1, "only the later chat remains")
   shown_delay(s,1100L,-1L,true)
   shown_delay(s,1100L,-1L,false)
+}
+
+test "move_shown: a coalesced end releases the chat immediately and replays show only to its workspace" {
+  let (s, box) = shown_box()
+  s.begin("h","w","d","Office",["k"])
+  s.stage("h","turn",0L,0L)
+  s.held("h")
+  s.stage("h","show",0L,0L)
+  s.end("h")
+  shown_take(s,box,"one change")
+  debug_assert(!s.includes_session("k") && !s.sessions_in("w").contains("k"), "released")
+  debug_assert(s.chats_json("w",false).length() == 0, "live state is empty")
+  let xs = s.take_missed_shows()
+  debug_assert(xs.length() == 1 && xs[0].id == "h", "one missed show")
+  s.set_replay_shows(xs)
+  debug_assert(s.chats_json("other",false).length() == 0, "private to w")
+  let j = s.chats_json("w",true)[0]
+  debug_assert(field(j,"stage") == "show" && prop(j,"held") is Bool(true) && base_codec::json_get(j,"stopping") is None, "held and past stopping")
+  s.clear_replay_shows()
+  debug_assert(s.chats_json("w",false).length() == 0, "release follows")
+  s.begin("next","w","d","Office",["k"])
+  s.set_replay_shows(xs)
+  debug_assert(field(shown_one(s,"w"),"stage") == "begin", "a new hand-over wins")
+  s.clear_replay_shows()
+}
+
+test "move_shown: a published show needs no replay" {
+  let s = MovingOut::new()
+  s.begin("h","w","d","Office",["k"])
+  s.stage("h","show",0L,0L)
+  s.begin_publish()
+  let _ = shown_one(s,"w")
+  s.commit_publish()
+  s.end("h")
+  debug_assert(s.take_missed_shows().length() == 0, "sent once")
+}
+
+test "move_shown: end on either side of the actor read is covered by the same publication" {
+  for before in [true,false] {
+    let s = MovingOut::new()
+    s.unshown("h","w","d","Office",["k"])
+    s.begin_publish()
+    if before { s.end("h") }
+    debug_assert(field(shown_one(s,"w"),"stage") == "show", "show before release")
+    if !before { s.end("h") }
+    s.commit_publish()
+    debug_assert(s.take_missed_shows().length() == 0, "no duplicate")
+  }
+}
+
+test "move_shown: failed publications retain the latest 64 hand-overs and restore newer entries last" {
+  let s = MovingOut::new()
+  s.unshown("0","w","d","Office",["k"])
+  s.begin_publish()
+  let _ = shown_one(s,"w")
+  s.abort_publish()
+  s.end("0")
+  let xs = s.take_missed_shows()
+  debug_assert(xs.length() == 1, "aborted")
+  s.restore_missed_shows(xs)
+  for i in 1..<66 {
+    let id = i.to_string()
+    s.unshown(id,"w","d","Office",[id])
+    s.end(id)
+  }
+  let old = s.take_missed_shows()
+  debug_assert(old.length() == 64 && old[0].id == "2", "oldest dropped")
+  s.unshown("2","w","new","Office",["2"])
+  s.end("2")
+  s.restore_missed_shows(old)
+  let all = s.take_missed_shows()
+  debug_assert(all.length() == 64 && all[0].id == "3" && all[63].to == "new", "latest wins")
+}
+
+test "move_shown: publish_overview sends show before the released snapshot" (w : World) {
+  let data = lw_temp_dir(w,"move-shown")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db).is_ok(), "schema")
+  debug_assert(session_counts_worker_step(db) is Ok(true), "empty index")
+  let moves = idle_mover()
+  let owner = TurnOwner::{ ..wt_test_owner(data), moves:Some(moves) }
+  let created : Result[host_runtime::Mailbox[host_http::Publication],String] = host_runtime::Mailbox::new(4)
+  let events = match created { Ok(b) => b; Err(e) => panic(e) }
+  moves.shown.unshown("h","","d","Office",["k"])
+  moves.shown.end("h")
+  publish_overview(w,db,data,None,owner,events,events)
+  let next = fn() -> String {
+    let p = match events.receive() { Some(p) => p; None => panic("missing overview") }
+    let j = match base_codec::json_parse(p.data) { Ok(j) => j; Err(e) => panic("overview") }
+    base_codec::json_stringify(prop(prop(j,"move"),"chats"))
+  }
+  debug_assert(next().contains("\"stage\":\"show\""), "show first")
+  debug_assert(next() == "[]" && events.receive() is None, "then release")
+  events.stop()
+  db.close()
+  lw_rm(data)
+}
+
+test "move_shown: every viewer sees a second chat that ended while the first replay was built" {
+  let s = MovingOut::new()
+  s.unshown("a","w","d","Office",["k"])
+  s.end("a")
+  s.set_replay_shows(s.take_missed_shows())
+  s.begin_publish()
+  s.unshown("b","w","d","Office",["other"])
+  s.end("b")
+  debug_assert(s.chats_json("w",false).length() == 2, "admin sees both")
+  debug_assert(s.chats_json("w",false).length() == 2, "member sees both")
+  s.commit_publish()
+  s.clear_replay_shows()
+  debug_assert(s.chats_json("w",false).length() == 0 && s.take_missed_shows().length() == 0, "both released")
 }

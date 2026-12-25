@@ -13,10 +13,11 @@ fn letter_store() -> sql_db::Db {
   db
 }
 
-test "a letter's files are copied whole into the uploads, named as Node names them, or none at all" {
+test "a letter's files are copied whole into the uploads, named as Node names them, or none at all" (w : World) {
+  station_sys::set_world(w)
   let room = scratch("letter-room")
   let uploads = scratch("letter-uploads")
-  debug_assert(station_sys::write_file_atomic(room + "/report.txt","hello".to_bytes()),"a file")
+  debug_assert(station_sys::write_file_mode(room + "/report.txt", "hello".to_bytes(), 420, false),"a file")
   debug_assert(station_sys::mkdir_p(room + "/dir"),"a folder")
   let now = 1796446381000L
   let plain_places = host_connects::Places::new(false, "")
@@ -33,7 +34,7 @@ test "a letter's files are copied whole into the uploads, named as Node names th
   let fake_home = scratch("letter-mac-home")
   let desk_file = fake_home + "/Desktop/secret.txt"
   debug_assert(station_sys::mkdir_p(fake_home + "/Desktop"), "mkdir Desktop")
-  debug_assert(station_sys::write_file_atomic(desk_file, "secret".to_bytes()), "write Desktop/secret.txt")
+  debug_assert(station_sys::write_file_mode(desk_file, "secret".to_bytes(), 420, false), "write Desktop/secret.txt")
   let deny_helper = host_connects::PlaceHelperPort::{
     stat: fn(_p : String, _t : String) -> Result[Bool, host_connects::HelperRefusal] { Err(host_connects::helper_refusal("outside", "refused")) },
     ask: fn(_g : String, _t : String) -> String { "none" },
@@ -65,6 +66,21 @@ test "a letter's files are copied whole into the uploads, named as Node names th
     }
     None => panic("ok_uploads")
   }
+  // One staged for a connect is kept from that copy, under its own name: the Helper is asked of it once.
+  let asked = AtomicInt::new(0)
+  let counting = host_connects::PlaceHelperPort::{ ..ok_helper, stat_and_copy: fn(_s : String, _t : String, dst : String, _m : Int64) -> Result[Unit, host_connects::HelperRefusal] {
+    let _ = asked.fetch_add(1)
+    let _ = station_sys::write_file_mode(dst, "staged-body".to_bytes(), mode=420)
+    Ok(())
+  } }
+  let places_counting = host_connects::Places::new(true, fake_home, helper=Some(counting))
+  let once_uploads = scratch("letter-once-uploads")
+  let (once_staged, once_cleanup) = match stage_connect_files_with(room, once_uploads, [desk_file], places_counting) { Ok(v) => v; Err(e) => panic(e) }
+  let once_made = match copy_attachments(room, once_uploads, [desk_file], now + 4500L, places_counting, staged_at=once_staged) { Ok(m) => m; Err(e) => panic(e) }
+  cleanup_connect_staged(once_cleanup)
+  debug_assert(asked.load() == 1, "copied by the Helper " + asked.load().to_string() + " times")
+  debug_assert(once_made.length() == 1 && desk_file.ends_with("/" + field(once_made[0], "name")), "by its own name")
+  debug_assert(station_sys::lstat_raw(field(once_made[0], "path")).is_some(), "kept once the staged one is gone")
   // Unified connector pre-staging (`stage_connect_files_with`, used before Feishu/Weixin/Group/Comma):
   // Helper refusal rejects before any connector reads/uploads and leaves 0 staged dirs behind.
   let conn_stage_dir = scratch("conn-stage-deny")
@@ -78,7 +94,7 @@ test "a letter's files are copied whole into the uploads, named as Node names th
   let locked_desk = fake_home + "/Desktop/locked-sub"
   let locked_file = locked_desk + "/report.txt"
   debug_assert(station_sys::mkdir_p(locked_desk), "mkdir locked-sub")
-  debug_assert(station_sys::write_file_atomic(locked_file, "secret".to_bytes()), "write locked file")
+  debug_assert(station_sys::write_file_mode(locked_file, "secret".to_bytes(), 420, false), "write locked file")
   let _ = station_sys::chmod(locked_desk, 0)
   let helper_only_uploads = scratch("letter-helper-only-uploads")
   let (pre_staged_paths, pre_cleanup) = match stage_connect_files_with(room, helper_only_uploads, [locked_file], mac_places_ok) {
@@ -108,12 +124,13 @@ test "a letter's files are copied whole into the uploads, named as Node names th
   match letter_paths(base_codec::json_obj([("files",base_codec::json_arr([base_codec::json_int(1)]))])) { Err(_) => (); Ok(_) => panic("a number for a path") }
 }
 
-test "a letter with files is kept with them for its chat and the sender's, in its workspace alone" {
+test "a letter with files is kept with them for its chat and the sender's, in its workspace alone" (w : World) {
+  station_sys::set_world(w)
   let db = letter_store()
   let files = "[{\"name\":\"report.txt\",\"path\":\"/rooms/b/uploads/x-report.txt\",\"size\":5}]"
   match letter_here(db,"a","b","  see the report  ",10L,base_codec::json_str(files)) { Ok(said) => debug_assert(said == "Sent to b.",said); Err(e) => panic(e.message) }
   debug_assert(db.first("SELECT 1 FROM letters l JOIN letter_deliveries d ON d.thread=l.thread AND d.n=l.n AND d.session='b' WHERE l.thread=2 AND l.attachments=?1",[base_codec::json_str(files)]) is Ok(Some(_)),"in its chat, for its agent, with the files")
-  debug_assert(db.first("SELECT 1 FROM letters WHERE thread=1 AND text='see the report' AND attachments=?1",[base_codec::json_str(files)]) is Ok(Some(_)),"kept as sent")
+  debug_assert(db.first("SELECT 1 FROM letters WHERE thread=1 AND text LIKE '%\n\nsee the report' AND attachments=?1",[base_codec::json_str(files)]) is Ok(Some(_)),"kept as sent")
   debug_assert(db.first("SELECT 1 FROM entries",[]) is Ok(None),"nothing posted beside it")
   match letter_here(db,"a","c","hi",10L,base_codec::json_null()) { Err(e) => debug_assert(e.message == "unknown chat",e.message); Ok(_) => panic("another workspace's chat") }
   match letter_here(db,"a","a","hi",10L,base_codec::json_null()) { Err(_) => (); Ok(_) => panic("its own chat") }
@@ -123,7 +140,8 @@ test "a letter with files is kept with them for its chat and the sender's, in it
   db.close()
 }
 
-test "parity(post-files): protected Markdown-only link, NoActiveTurn isolation, and deferred uploads for plain text" {
+test "parity(post-files): protected Markdown-only link, NoActiveTurn isolation, and deferred uploads for plain text" (w : World) {
+  station_sys::set_world(w)
   let root = scratch("post-files-r7")
   let data = root + "/data"
   let ws_dir = data + "/sessions/chat/a/workspace"
@@ -133,9 +151,9 @@ test "parity(post-files): protected Markdown-only link, NoActiveTurn isolation, 
   let locked_colon = locked_desk + "/note.txt:12"
   let locked_bak = locked_desk + "/note.txt.bak"
   debug_assert(station_sys::mkdir_p(ws_dir) && station_sys::mkdir_p(locked_desk), "mkdir dirs")
-  debug_assert(station_sys::write_file_atomic(locked_file, "secret-md".to_bytes()), "write locked_file")
-  debug_assert(station_sys::write_file_atomic(locked_colon, "colon-md".to_bytes()), "write locked_colon")
-  debug_assert(station_sys::write_file_atomic(locked_bak, "backup-md".to_bytes()), "write locked_bak")
+  debug_assert(station_sys::write_file_mode(locked_file, "secret-md".to_bytes(), 420, false), "write locked_file")
+  debug_assert(station_sys::write_file_mode(locked_colon, "colon-md".to_bytes(), 420, false), "write locked_colon")
+  debug_assert(station_sys::write_file_mode(locked_bak, "backup-md".to_bytes(), 420, false), "write locked_bak")
   // Helper can read locked files by opening after temporarily unlocking inside the fake helper callback,
   // while Station itself cannot stat/realpath them because locked_desk is chmod 000.
   let helper_ok = host_connects::PlaceHelperPort::{
@@ -149,7 +167,7 @@ test "parity(post-files): protected Markdown-only link, NoActiveTurn isolation, 
       let bytes = station_sys::read_file_strict(p)
       let _ = station_sys::chmod(locked_desk, 0)
       match bytes {
-        Ok(b) => if station_sys::write_file_atomic(to, b) { Ok(()) } else { Err(host_connects::helper_refusal("EIO", "write")) }
+        Ok(b) => if station_sys::write_file_mode(to, b, 420, false) { Ok(()) } else { Err(host_connects::helper_refusal("EIO", "write")) }
         Err(_) => Err(host_connects::helper_refusal("ENOENT", "missing"))
       }
     },
@@ -212,7 +230,7 @@ test "parity(post-files): protected Markdown-only link, NoActiveTurn isolation, 
   // 2) Plain text with `1 < 2` and `https://` link MUST succeed even when `uploads` is unwritable (regular file):
   let ws_ro = data + "/sessions/chat/ro/workspace"
   debug_assert(station_sys::mkdir_p(ws_ro), "mkdir ws_ro")
-  debug_assert(station_sys::write_file_atomic(ws_ro + "/uploads", "blocker".to_bytes()), "block uploads with regular file")
+  debug_assert(station_sys::write_file_mode(ws_ro + "/uploads", "blocker".to_bytes(), 420, false), "block uploads with regular file")
   let plain_text = "check 1 < 2 and [docs](https://example.com/a)"
   match prepare_post_payload_with(data, ws_ro, [], plain_text, mac_places) {
     Ok((t, a)) => debug_assert(t == plain_text && a == "", "plain text deferred uploads: " + t + " | " + a)
@@ -227,6 +245,7 @@ test "parity(post-files): protected Markdown-only link, NoActiveTurn isolation, 
   let run_in_res : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(2)
   let run_in = match run_in_res { Ok(m) => m; Err(e) => panic(e) }
   let run_new = Running::{
+    queue: steer_queue(),
     progress_post: false,
     progress_seq: 0L,
     pending: None,
@@ -245,10 +264,11 @@ test "parity(post-files): protected Markdown-only link, NoActiveTurn isolation, 
     trigger_ts: "",
     opening: false,
     direct_ack: 0,
+    compact: false,
   }
   owner.active.set("a", run_new)
   let dummy_staged = ws_dir + "/uploads/no-turn-staged.txt"
-  debug_assert(station_sys::write_file_atomic(dummy_staged, "tmp".to_bytes()), "write dummy staged")
+  debug_assert(station_sys::write_file_mode(dummy_staged, "tmp".to_bytes(), 420, false), "write dummy staged")
   let dummy_json = base_codec::json_stringify(base_codec::json_arr([base_codec::json_obj([("name", base_codec::json_str("no-turn-staged.txt")), ("path", base_codec::json_str(dummy_staged)), ("size", base_codec::json_int(3))])]))
   let done1 : Channel[host_http::Reply] = Channel::new(1)
   let pf_state = PostFiled::{
@@ -271,7 +291,7 @@ test "parity(post-files): protected Markdown-only link, NoActiveTurn isolation, 
 
   // Pure no-turn message (kind == "") when a new turn started meanwhile MUST also be rejected (never bypass new unread):
   let dummy_staged2 = ws_dir + "/uploads/no-turn-staged-2.txt"
-  debug_assert(station_sys::write_file_atomic(dummy_staged2, "tmp2".to_bytes()), "write dummy staged 2")
+  debug_assert(station_sys::write_file_mode(dummy_staged2, "tmp2".to_bytes(), 420, false), "write dummy staged 2")
   let dummy_json2 = base_codec::json_stringify(base_codec::json_arr([base_codec::json_obj([("name", base_codec::json_str("no-turn-staged-2.txt")), ("path", base_codec::json_str(dummy_staged2)), ("size", base_codec::json_int(4))])]))
   let done2 : Channel[host_http::Reply] = Channel::new(1)
   let pf_pure = PostFiled::{
@@ -316,7 +336,8 @@ test "parity(post-files): protected Markdown-only link, NoActiveTurn isolation, 
   db.close()
 }
 
-test "uploads_of and stage_connect_files handle symlinked data root (macOS /tmp -> /private/tmp) when ws == data" {
+test "uploads_of and stage_connect_files handle symlinked data root (macOS /tmp -> /private/tmp) when ws == data" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let base = station_sys::tmpdir() + "/sf-uploads-sym-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   let real_data = base + "/real-data"
@@ -326,7 +347,7 @@ test "uploads_of and stage_connect_files handle symlinked data root (macOS /tmp 
   // Before <data>/uploads exists, uploads_of(sym_data, sym_data) must return None (not Some followed by None after mkdir).
   debug_assert(uploads_of(sym_data, sym_data).is_none(), "uploads_of(sym_data, sym_data) must be None even via symlinked root")
   let apk = sym_data + "/app.apk"
-  debug_assert(station_sys::write_file_atomic(apk, "apk-bytes".to_bytes()), "write apk")
+  debug_assert(station_sys::write_file_mode(apk, "apk-bytes".to_bytes(), 420, false), "write apk")
   let fallback_root = station_sys::tmpdir() + "/sf-connect-stage"
   let places = host_connects::Places::new(false, "", own=sym_data)
   match stage_connect_files_with(sym_data, fallback_root, [apk], places) {
@@ -340,7 +361,7 @@ test "uploads_of and stage_connect_files handle symlinked data root (macOS /tmp 
   let ext_root = base + "/ext-mount"
   let ext_file = ext_root + "/secret.bin"
   debug_assert(station_sys::mkdir_p(ext_root), "mkdir ext_root")
-  debug_assert(station_sys::write_file_atomic(ext_file, "secret".to_bytes()), "write ext_file")
+  debug_assert(station_sys::write_file_mode(ext_file, "secret".to_bytes(), 420, false), "write ext_file")
   let mac_places = host_connects::Places::new(true, base + "/fake-home", own=sym_data, mounts=[ext_root])
   match stage_connect_files_with(sym_data, fallback_root, [ext_file], mac_places) {
     Ok((paths, staged)) => {

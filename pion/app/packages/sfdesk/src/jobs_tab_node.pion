@@ -23,7 +23,7 @@ import "view"
 
 #derive(Eq)
 enum JobsTabRow {
-  JobsHead(Bool)
+  JobsHead(String)
   JobsService(String)
   JobsJob(String)
 }
@@ -60,12 +60,14 @@ fn jobs_tab_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips
   let view = fn() { src.topic("chatJobs", sfbase::chat_params(r)).get().value }
   let jobs = fn() { settings::items(view(), "jobs") }
   let job_of = fn(id : String) { collections::arr_iter(jobs()).find_first(fn(j) { settings::text(Some(j), "id") == id }) }
-  let of_kind = fn(services : Bool) {
-    collections::arr_map(collections::arr_filter(jobs(), fn(j) { settings::flag(Some(j), "service") == services }), fn(j) { settings::text(Some(j), "id") })
+  let of_kind = fn(group : String) {
+    collections::arr_map(collections::arr_filter(jobs(), fn(j) { sfpages::job_group(Some(j)) == group }), fn(j) { settings::text(Some(j), "id") })
   }
   // (the job picked: the one this window's own says where it is one of the jobs, else the first)
+  // (one job alone, no service: its card the whole tab)
+  let alone = fn() { jobs().length() == 1 && of_kind("services").length() == 0 }
   let picked = signals::computed(fn(_) {
-    let plain = of_kind(false)
+    let plain = collections::arr_concat(of_kind("watches"), of_kind("jobs"))
     let p = own.picked.get()
     if plain.contains(p) {
       p
@@ -75,22 +77,23 @@ fn jobs_tab_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips
   }, same=fn(a, b) { a == b }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
   v.grow(.Is(1.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
   v.pick(fn() { jobs().length() == 0 }, fn(p, none) {
-    p.grow(.Is(1.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
+    // (from none, as every box down to the job's notices: as tall as the tab, never as all they are)
+    p.grow(.Is(1.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
     if none {
       sf::empty_node(p, fn(e) { sf::words_node(e, fn() { sf::t("web-main.jobs.noneInChat") }, fn() { jobs_empty_words }, loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
       return
     }
     p.box(fn(tab) {
       sf::style_node(tab, fn() { jobs_tab_box() }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
-      tab.height(.Is(Option::None), loc="src/sfdesk/jobs_tab_node.pion@stillfail").grow(.Is(1.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
+      tab.height(.Is(Option::None), loc="src/sfdesk/jobs_tab_node.pion@stillfail").grow(.Is(1.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
       let keys = fn() {
         let out : Array[JobsTabRow] = []
-        for services in [true, false] {
-          let ids = of_kind(services)
+        for group in ["services", "watches", "jobs"] {
+          let ids = of_kind(group)
           if ids.length() > 0 {
-            out.push(.JobsHead(services))
+            out.push(.JobsHead(group))
             for id in ids {
-              out.push(if services { .JobsService(id) } else { .JobsJob(id) })
+              out.push(if group == "services" { .JobsService(id) } else { .JobsJob(id) })
             }
           }
         }
@@ -103,18 +106,18 @@ fn jobs_tab_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips
         let heads = collections::arr_filter(ks, fn(k) { k is .JobsHead(_) }).length()
         (ks.length() - heads).to_double() * job_row_h + heads.to_double() * jobs_head_h + jobs_list_room
       }
-      tab.box(fn(room) {
+      // (one job alone, no service: its card the whole tab, not a list of it over it)
+      tab.show(fn() { !alone() }, fn(room) {
         sf::style_node(room, fn() { jobs_tab_list_room() }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
         room.height(.By(fn() { Some(tall()) }), loc="src/sfdesk/jobs_tab_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
         // (a row's block taken by the next of its kind (a group's head, a service, a job) to show as it no more does,
         // its key that one's)
         room.scrolls_reused(view::Scroll::list(), keys, shape=jobs_tab_row_shape, fn(row, k) {
-          // (its sides the list's, 8 in (jobs_tab_list); 4 under what is over it in its group, its head 6 under the
+          // (its sides the list's, 8 in (jobs_tab_list); 2 under what is over it in its group (lit_apart), its head 6 under the
           // group over it (jobs_group, jobs_group_after))
           let over = fn() {
             match k() {
-              .JobsHead(false) => if of_kind(true).length() > 0 { jobs_group_gap } else { 0.0 }
-              .JobsHead(true) => 0.0
+              .JobsHead(group) => if group != "services" && (of_kind("services").length() > 0 || (group == "jobs" && of_kind("watches").length() > 0)) { jobs_group_gap } else { 0.0 }
               _ => jobs_row_gap
             }
           }
@@ -131,7 +134,7 @@ fn jobs_tab_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips
             .JobsHead(_) =>
             row.box(fn(h) {
               sf::style_node(h, fn() { jobs_head_box() }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
-              sf::words_node(h, fn() { sf::t(if k() is .JobsHead(true) { "web-main.jobs.services" } else { "web-main.jobs.jobs" }) }, fn() {
+              sf::words_node(h, fn() { match k() { .JobsHead(group) => sfpages::job_group_title(group); _ => "" } }, fn() {
                 jobs_head_words
               }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
               |> ignore
@@ -155,10 +158,12 @@ fn jobs_tab_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips
         }, est=job_row_h, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), head=fn(h) { h.height(.Is(Some(jobs_list_over)), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore }, foot=fn(f) { f.height(.Is(Some(jobs_list_under)), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore })
         |> ignore
       }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
-      |> ignore
       // the job picked, a card of its own each (what it shows scrolled from its top)
       tab.pick(fn() { picked.get() }, fn(d, id) {
-        d.grow(.Is(1.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail").min_height_share(.Is(Some(1.0 - jobs_list_most)), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
+        // (from none, never as tall as all it holds: a long notice or output never pushes the list over it away)
+        d.grow(.Is(1.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail").min_height_share(.Is(Some(1.0 - jobs_list_most)), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
+        // (under the list, a hairline across between them; alone, the tab's own under its bar)
+        d.show(fn() { !alone() }, fn(l) { sf::style_node(l, fn() { sf::rule_line }, loc="src/sfdesk/jobs_tab_node.pion@stillfail") }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
         if id != "" {
           job_detail_node(d, src, r, id, fn() { job_of(id) }, tips, foot_card, own)
         }
@@ -221,100 +226,160 @@ fn jobs_tab_row(row : view::View, job : () -> Option[codec::Json], end : () -> S
 }
 
 ///|
-/// A job picked in the 任务 tab (job_detail's) in `v`, job `id` of `station` as `job` says it now: on the paper across
-/// the tab's foot (in its corners), its dot, name and state, the choice of what it said and its output, its stop while it
-/// runs (round, in its corner, concentric with it); its command under them, whole in its tip; then what it said with the
-/// time of day and its last output, or its output as it grows.
+/// A job picked in the 任务 tab (job_detail's) in `v`, job `id` of `station` as `job` says it now, laid out by what it
+/// is (sfpages' job_kind_of): on the paper across the tab's foot (in its corners), its head: its dot and name, its stop
+/// while it runs (round, in its corner, concentric with it, on red); what it is for (its summary), the line under its
+/// name, its pulse; then the choice of its two views where it has two, over what it chooses between. A watch's (a schedule's) first view is its runs (a timeline,
+/// pressed to where each said it: job_runs_list_node), or what it said from a station from before, its last output
+/// under them; its second its command and output. A task's first is its output, its command over it; its second, where
+/// it said anything, its progress. A service has its output alone. A hairline under the head.
 fn job_detail_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id : String, job : () -> Option[codec::Json], tips : sf::TipLayer, foot_card : () -> ui::Style, own : JobsOwn) -> Unit {
-  let station = r.station
+  let station = fn() { if job() is Some(_) { sfpages::job_exec_station(job(), r.station) } else { "" } }
   let running = fn() { settings::text(job(), "state") == "running" }
+  // (a job on its own schedule, and one of those paused)
+  let scheduled = fn() { settings::text(job(), "kind") == "schedule" }
+  let paused = fn() { settings::text(job(), "state") == "paused" }
+  let open : signals::Signal[Array[String]] = signals::signal([])
+  let folds : signals::Signal[Array[String]] = signals::signal([])
+  let kind = fn() { sfpages::job_kind_of(job()) }
+  let runs_first = fn() { sfpages::job_runs_first(kind()) }
+  let has_runs = fn() { settings::items(job(), "runs").length() > 0 }
+  let said_any = fn() { has_runs() || settings::items(job(), "notices").length() > 0 }
+  // (its two views' names, none where it has one; the second chosen kept across jobs of its kind: `own.config` a
+  // watch's, `own.output` a task's)
+  let choices = fn() -> Array[String] {
+    if runs_first() {
+      [sf::t("web-main.jobs.runs"), sf::t("web-main.jobs.config")]
+    } else if kind() != "service" && said_any() {
+      [sf::t("web-main.jobs.output"), sf::t("web-main.jobs.progress")]
+    } else {
+      []
+    }
+  }
+  let second = fn() { if runs_first() { own.config } else { own.output } }
+  let said_shown = fn() { if runs_first() { !own.config.get() } else { choices().length() > 0 && own.output.get() } }
+  let to_output = fn() { second().set(runs_first()) }
+  let chat = fn() { sfbase::job_chat(job()).unwrap_or(r) }
+  // (where a run said it: its post in the chat, else its turn in its agent's history beside the chat)
+  let go = fn(run : codec::Json) {
+    match settings::field(Some(run), "messageSeq") {
+      Some(codec::Json::Number(n, _)) if n > 0.0 => sfbase::go_to(signals::untracked(chat), n)
+      _ => side_front_pressed(src, signals::untracked(chat), settings::text(signals::untracked(job), "session"))
+    }
+  }
   v.box(fn(card) {
-    sf::style_node(card, fn() { job_detail_box().then(foot_card()).then(job_detail_at(running())) }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
-    card.height(.Is(Option::None), loc="src/sfdesk/jobs_tab_node.pion@stillfail").grow(.Is(1.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
-    card.box(fn(h) {
-      sf::style_node(h, fn() { job_detail_head() }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
-      h.box(fn(d) {
-        sf::state_dot_node(d, size=sfpages::job_dot_across, breathes=true, fn() { sfpages::job_dot_tone(settings::text(job(), "tone")) }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
-      }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
-      |> ignore
-      sf::words_node(h, fn() { settings::text(job(), "name") }, fn() { job_detail_name }, loc="src/sfdesk/jobs_tab_node.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
-      sf::words_node(h, fn() { settings::text(job(), "detail") }, fn() { job_detail_state }, loc="src/sfdesk/jobs_tab_node.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
-      h.box(fn(g) { sf::style_node(g, fn() { job_detail_grow() }, in_row=true, loc="src/sfdesk/jobs_tab_node.pion@stillfail") }, loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
-      // (as wide as its options where the head has the room, the name and the state cut short first; where even then it
-      // has not, it gives way too, its options fitted to what is left: seg_node's)
-      h.box(fn(choice) {
-        sf::style_node(choice, fn() { job_detail_choice() }, in_row=true, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
-        choice.min_width(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
-        choice.box(fn(slot) {
-          // (the web's Segmented, as wide as its options, whatever the panel's width: as the old view's)
-          sf::seg_node(slot, fn() { [sf::t("web-main.jobs.notices"), sf::t("web-main.jobs.output")] }, fn() { if own.output.get() { 1 } else { 0 } }, fn(i) { own.output.set(i == 1) }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+    ignore(foot_card)
+    sf::style_node(card, fn() { job_detail_box() }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+    card.height(.Is(Option::None), loc="src/sfdesk/jobs_tab_node.pion@stillfail").grow(.Is(1.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
+    card.box(fn(top) {
+      sf::style_node(top, fn() { job_detail_top() }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+      top.box(fn(h) {
+        sf::style_node(h, fn() { job_detail_head() }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+        // (its dot on its name's line, as its stop is)
+        sf::first_line_node(h, .Ui, fn(d) {
+          sf::state_dot_node(d, size=sfpages::job_dot_across, breathes=true, fn() { sfpages::job_dot_tone(settings::text(job(), "tone")) }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+        }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+        |> ignore
+        // (its name what the choice and the stop leave, cut short at its end)
+        sf::words_node(h, fn() { settings::text(job(), "name") }, fn() { job_detail_name }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+        .grow(.Is(1.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+        .basis(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+        .allow_ellipsis(.Is(true), loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+        |> ignore
+        // (a schedule's own keys before its stop: run it now, pause or resume it; each a quiet round key, its doing mark
+        // in its place while asked)
+        h.show(fn() { scheduled() && (running() || paused()) }, fn(keys) {
+          sf::style_node(keys, fn() { job_detail_keys() }, in_row=true, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+          sfpages::job_schedule_keys_node(keys, src, job, fn() { Some(sfbase::job_chat(job()).unwrap_or(r)) }, tips, job_detail_key, fallback=r.station)
+        }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+        h.show(fn() { running() || (scheduled() && paused()) }, fn(s) {
+          s.shrink(.Is(0.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
+          let doing = fn() { job_stopping(src, station(), job()) }
+          let owner = fn() { Some(sfbase::job_chat(job()).unwrap_or(r)) }
+          // (on red, its mark red: never the window's own grey square at the corner over it)
+          sf::action_box_node(s, fn() { sf::t("web-main.jobs.stop") }, disabled=fn() { sfpages::job_chat_moving(src, owner()) }, fn(_) {
+            if !signals::untracked(doing).0 {
+              job_stop(src, signals::untracked(station), signals::untracked(job), signals::untracked(owner))
+            }
+          }, fn(b) {
+            sf::style_node(b, fn() { job_detail_stop() }, in_row=true, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+            sf::tip_node(tips, b, fn() { sf::t("web-main.jobs.stop") }) |> ignore
+            b.pick(fn() { doing().0 || doing().1 is Some(_) }, fn(k, busy) {
+              if busy {
+                sfpages::doing_mark_node(k, fn() { doing().0 }, fn() { doing().1 }, tips=tips, size=job_stop_mark)
+              } else {
+                sf::icon_node(k, "stop", job_stop_icon, .By(fn() { sf::theme().p.red }), loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+                |> ignore
+              }
+            }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+          }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
           |> ignore
         }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
-        |> ignore
       }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
       |> ignore
-      h.show(running, fn(s) {
-        s.shrink(.Is(0.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
-        let doing = fn() { job_stopping(src, station, job()) }
-        let owner = fn() { Some(sfbase::job_chat(job()).unwrap_or(r)) }
-        sf::action_box_node(s, fn() { sf::t("web-main.jobs.stop") }, disabled=fn() { job_chat_moving(src, owner()) }, fn(_) {
-          if !signals::untracked(doing).0 {
-            job_stop(src, station, signals::untracked(job), signals::untracked(owner))
-          }
-        }, fn(b) {
-          sf::style_node(b, fn() { job_detail_stop() }, in_row=true, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
-          sf::hover_ground_node(b)
-          sf::tip_node(tips, b, fn() { sf::t("web-main.jobs.stop") }) |> ignore
-          b.pick(fn() { doing().0 || doing().1 is Some(_) }, fn(k, busy) {
-            if busy {
-              sfpages::doing_mark_node(k, fn() { doing().0 }, fn() { doing().1 }, tips=tips, size=job_stop_mark)
-            } else {
-              sf::icon_node(k, "stop", 16.0, .By(fn() { if sf::lit_node(b) { sf::theme().p.text } else { sf::theme().p.muted } }), loc="src/sfdesk/jobs_tab_node.pion@stillfail")
-              |> ignore
-            }
-          }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+      sfpages::job_summary_node(top, job, at=fn() { job_detail_summary_at() })
+      top.box(fn(m) { sfpages::job_meta_line_node(m, job, at=fn() { job_detail_meta() }) }, loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
+      sfpages::job_pulse_node(top, job, tips=tips, at=fn() { job_detail_pulse_at() })
+      // (the choice of its two views under all it says of itself, on the line of what it chooses between)
+      top.show(fn() { choices().length() > 0 }, fn(line) {
+        sf::style_node(line, fn() { job_detail_choice() }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+        line.box(fn(slot) {
+          sf::segmented_node(slot, choices, fn() { if second().get() { 1 } else { 0 } }, fn(i) { signals::untracked(second).set(i == 1) }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
         }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
         |> ignore
+      }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+      // (a task's or service's command over its output; a watch's in its second view)
+      top.show(fn() { !runs_first() && settings::text(job(), "command") != "" }, fn(c) {
+        sfpages::job_command_node(c, fn() { settings::text(job(), "command") }, tips=tips, at=fn() { job_detail_command() })
       }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
     }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
     |> ignore
-    card.show(fn() { settings::text(job(), "command") != "" }, fn(c) {
-      sf::style_node(c, fn() { job_detail_command() }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
-      // (its words in the room its padding leaves, 4 under the head: what is drawn apart from the choice over it)
-      c.box(fn(w) {
-        w
-        .words_runs(.By(fn() { [text::span(settings::text(job(), "command"), mono=true)] }), loc="src/sfdesk/jobs_tab_node.pion@stillfail")
-        .words_look(.By(fn() { ui::style_words(job_command_words) }), loc="src/sfdesk/jobs_tab_node.pion@stillfail")
-        .ink(.By(fn() { ui::style_ink(job_command_words) }), loc="src/sfdesk/jobs_tab_node.pion@stillfail")
-        .allow_ellipsis(.Is(true), loc="src/sfdesk/jobs_tab_node.pion@stillfail")
-        |> ignore
-      }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
-      |> ignore
-      sf::tip_node(tips, c, fn() { settings::text(job(), "command") }, within=true, repeats=true) |> ignore
-    }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
-    card.pick(fn() { own.output.get() }, fn(p, output) {
-      p.grow(.Is(1.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
-      if output {
-        job_output_node(p, src, station, id)
+    card.box(fn(l) { sf::style_node(l, fn() { sf::rule_line }, loc="src/sfdesk/jobs_tab_node.pion@stillfail") }, loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
+    // The same id can acquire its executor after the tab opens. Rebind both log views together.
+    card.pick(fn() { (said_shown(), station()) }, fn(p, route) {
+      let (said, station) = route
+      if station == "" { return }
+      p.grow(.Is(1.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
+      if !said {
+        // (a schedule's rule, zone and way, what it is woken with or runs; another's command)
+        p.show(scheduled, fn(c) {
+          sfpages::job_schedule_config_node(c, src, station, id, job, tips=tips, at=fn() { job_detail_config() })
+        }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+        p.show(fn() { !scheduled() && runs_first() && settings::text(job(), "command") != "" }, fn(c) {
+          sfpages::job_command_node(c, fn() { settings::text(job(), "command") }, tips=tips, at=fn() { job_detail_config() })
+        }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+        // (a schedule that wakes its agent runs no command: no output to show)
+        p.show(fn() { !(scheduled() && settings::text(settings::field(job(), "scheduleView"), "mode") != "command") }, fn(o) {
+          o.grow(.Is(1.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
+          job_output_node(o, src, station, id)
+        }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
       } else {
         p.box(fn(n) {
           sf::style_node(n, fn() { job_detail_notices() }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
           n.height(.Is(Option::None), loc="src/sfdesk/jobs_tab_node.pion@stillfail").grow(.Is(1.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
-          sfpages::job_notices_list_node(n, job)
+          // (its runs; from a station from before, what it said)
+          n.pick(has_runs, fn(q, runs) {
+            q.grow(.Is(1.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
+            if runs { sfpages::job_runs_list_node(q, job, folds, go) } else { sfpages::job_notices_list_node(q, job, running, open) }
+          }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
         }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
         |> ignore
-        p.box(fn(l) {
+        // (what it wrote last: none for a schedule that wakes its agent, which runs no command)
+        p.show(fn() { !(scheduled() && settings::text(settings::field(job(), "scheduleView"), "mode") != "command") }, fn(l) {
           sf::style_node(l, fn() { job_detail_last() }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
           l.shrink(.Is(0.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
-          jobs_pop_last(l, src, station, job)
+          let log = fn() {
+            sfbase::hold(src, sfbase::jobs_scope(station), "jobLog", collections::ordered_map_from_array([("station", codec::Json::String(station)), ("job", codec::Json::String(id)), ("lines", codec::Json::Number(1.0, Option::None))])).get().value
+          }
+          let said = fn() { if log() is Some(codec::Json::Object(_)) { settings::text(log(), "said") } else { settings::text(job(), "outputSaid") } }
+          sfpages::job_last_bar_node(l, said, fn() { settings::text(log(), "last") }, to_output, across=true)
         }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
-        |> ignore
       }
     }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
   }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
   |> ignore
 }
-
 ///|
 /// A job's output (Output: its last 400 lines, the core's `jobLog`) in `v`, in a terminal's colours as the core says
 /// them, a block a line by its number, following its end while it is scrolled there; words saying it wrote nothing

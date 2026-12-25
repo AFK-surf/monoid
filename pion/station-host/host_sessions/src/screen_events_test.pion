@@ -1,0 +1,121 @@
+import "base_codec"
+import "host_connects"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_sys"
+
+extern "C" fn setenv(name : Ptr, value : Ptr, overwrite : Int) -> Int
+extern "C" fn unsetenv(name : Ptr) -> Int
+
+// An adb with one phone on it, that writes down each time its devices begin to be followed.
+let SCREEN_EVENTS_ADB : String = "#!/bin/sh\ndir=\"$(dirname \"$0\")\"\nif [ \"$1\" = track-devices ]; then\n  echo followed >> \"$dir/log\"\n  row=\"$(printf 'USB\\tdevice usb:1')\"\n  printf '%04x%s\\n' $((${#row}+1)) \"$row\"\n  exec cat \"$dir/never\"\nfi\ncase \"$4\" in getprop*) printf '1\\nSER\\nPixel\\n16\\nnull\\nPhysical size: 1080x2400\\n' ;; esac\nexit 0\n"
+
+// The ids of the screens the first event of a station tells a member who has asked for nothing.
+fn screen_events_first(w : World, adb : String, runs : Int) -> Array[String] {
+  let _ = setenv("STILLFAIL_ADB".as_cstr(),adb.as_cstr(),1)
+  let dir = station_sys::tmpdir()+"/screen-events-"+clock_monotonic_us().to_string()
+  let _ = fs_mkdir_p(w,dir)
+  match sql_db::Db::create(dir+"/stillfail.db") { Ok(db) => db.close(); Err(e) => panic(e.message) }
+  let ids : Array[String] = []
+  let stop = host_runtime::CancelToken::new()
+  let ran = host_connects::with_connects(w,dir,"",fn(connects : host_connects::ConnectsHandle) -> Unit {
+    let result : Mutex[Option[ImmArray[ScreenProjection]]] = Mutex::new(None)
+    for _ in 0..<runs {
+      ScreenSnapshot::{connects,data:dir,viewers:[ScreenAudience::{viewer:fb197_readonly_viewer(),lang:"en"}],result,simulators:false}.run(w,stop)
+      ids.clear()
+      let told = result.lock()
+      result.unlock()
+      for row in told.unwrap_or([]) {
+        let doc = match base_codec::json_parse(row.payload) { Ok(doc) => doc; Err(e) => panic(e) }
+        if let Some(Arr(screens)) = base_codec::json_get(doc,"screens") {
+          for screen in screens {
+            if let Some(Str(id)) = base_codec::json_get(screen,"id") { if id.starts_with("android:") { ids.push(id) } }
+          }
+        }
+      }
+    }
+    host_runtime::cancel(stop)
+  },stop=stop)
+  debug_assert(ran.is_ok(),"with_connects should run cleanly")
+  let _ = unsetenv("STILLFAIL_ADB".as_cstr())
+  let _ = host_upkeep::command(w,host_runtime::CancelToken::new(),["rm","-rf","--",dir],5000)
+  ids
+}
+
+// A directory of its own with that adb in it.
+fn screen_events_adb(w : World) -> String {
+  let dir = station_sys::tmpdir()+"/screen-events-adb-"+clock_monotonic_us().to_string()
+  let _ = fs_mkdir_p(w,dir)
+  debug_assert(fs_write(w,dir+"/adb",SCREEN_EVENTS_ADB).is_ok(),"write the script")
+  let _ = host_upkeep::command(w,host_runtime::CancelToken::new(),["chmod","755",dir+"/adb"],60000)
+  let _ = host_upkeep::command(w,host_runtime::CancelToken::new(),["mkfifo",dir+"/never"],60000)
+  dir
+}
+
+test "screens event: the first one told, before anyone asked for the screens, has the device adb has" (w : World) {
+  station_sys::set_world(w)
+  let dir = screen_events_adb(w)
+  debug_assert(screen_events_first(w,dir+"/adb",2) == ["android:SER"],"told with it")
+  debug_assert(fs_read(w,dir+"/log").unwrap_or("") == "followed\n","followed once, not once an event")
+  let _ = host_upkeep::command(w,host_runtime::CancelToken::new(),["rm","-rf","--",dir],5000)
+}
+
+// The snapshot `publish` asked its pool for; none where it asked for none.
+fn screen_events_asked(pool : WaitPool) -> Option[ScreenSnapshot] {
+  match pool.queue.try_recv() {
+    Ok(Some(ScreenSnapshot(job))) => Some(job)
+    _ => None
+  }
+}
+
+test "screens event: a stream resumed beside others of its workspace begins the devices' following, and is told no list anew" (w : World) {
+  station_sys::set_world(w)
+  let dir = screen_events_adb(w)
+  // (no adb yet: nothing is followed as the first stream is told the screens)
+  let _ = setenv("STILLFAIL_ADB".as_cstr(),"/nonexistent/adb".as_cstr(),1)
+  let ev = lr_events("screens-resumed")
+  match sql_db::Db::create(ev.data+"/stillfail.db") { Ok(db) => db.close(); Err(e) => panic(e.message) }
+  let stop = host_runtime::CancelToken::new()
+  let pool = WaitPool::new(1,4)
+  let ran = host_connects::with_connects(w,ev.data,"",fn(connects : host_connects::ConnectsHandle) -> Unit {
+    let updates = ScreenUpdates::new(Some(connects),simulators=false)
+    let publish = fn() -> Unit { updates.publish(ev.data,ev,pool) }
+    let _ = ev.open_local("noping=1",None,follower_box(16))
+    publish()
+    match screen_events_asked(pool) { Some(job) => { debug_assert(job.viewers.length() == 1,"the list for it"); job.run(w,stop) }; None => panic("told") }
+    let unsaid = ev.log.at()
+    publish()
+    let head = ev.log.at()
+    debug_assert(head != unsaid && screen_events_asked(pool) is None,"told, and nothing new")
+    // One that opens afresh reads the list itself.
+    let _ = ev.open_local("noping=1",None,follower_box(16))
+    publish()
+    debug_assert(screen_events_asked(pool) is None,"nothing to do for it")
+    let _ = setenv("STILLFAIL_ADB".as_cstr(),(dir+"/adb").as_cstr(),1)
+    let _ = ev.open_local("noping=1&since="+head,None,follower_box(16))
+    publish()
+    match screen_events_asked(pool) {
+      Some(job) => {
+        debug_assert(job.viewers.length() == 0,"no list is made for it")
+        publish()
+        debug_assert(screen_events_asked(pool) is None,"asked once")
+        job.run(w,stop)
+      }
+      None => panic("a stream resumed is looked after")
+    }
+    debug_assert(fs_read(w,dir+"/log").unwrap_or("") == "followed\n","followed from then on")
+    debug_assert(ev.log.at() == head,"and nothing told of it")
+    // The device it found is a change as any.
+    publish()
+    match screen_events_asked(pool) { Some(job) => { debug_assert(job.viewers.length() == 1,"told"); job.run(w,stop) }; None => panic("told") }
+    publish()
+    debug_assert(ev.log.at() != head && screen_events_asked(pool) is None,"the list with it")
+    host_runtime::cancel(stop)
+  },stop=stop)
+  debug_assert(ran.is_ok(),"with_connects should run cleanly")
+  let _ = unsetenv("STILLFAIL_ADB".as_cstr())
+  ev.db.close()
+  let _ = host_upkeep::command(w,host_runtime::CancelToken::new(),["rm","-rf","--",dir],5000)
+}

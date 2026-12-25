@@ -12,7 +12,7 @@ fn cst_j(s : String) -> base_codec::Json {
 }
 
 fn cst_in(address : String, name : String, online : Bool, link : String, read : Bool) -> StationTroubleIn {
-  StationTroubleIn::{ address, name, online, link: cst_j(link), read }
+  StationTroubleIn::{ address, name, online, link: cst_j(link), read, unprotected: false }
 }
 
 fn cst_text(j : Option[base_codec::Json]) -> String {
@@ -69,6 +69,12 @@ test "chats looks: the list's trouble, one alone with its station, several the w
   clt_must(cst_text(net) == "{\"text\":\"本机网络不可用\",\"state\":\"offline\",\"retry\":false}", "the network once: " + cst_text(net))
   let lock = chats_trouble([cst_in("w/a", "A", false, "{\"state\":\"offline\",\"cause\":\"lock\"}", true)], "en")
   clt_must(cst_text(lock).contains("\"state\":\"offline\"") && cst_text(lock).contains("\"station\":\"w/a\"") && cst_text(lock).contains("A"), "a lock's refusal: " + cst_text(lock))
+  let up = cst_in("w/a", "A", true, "{\"state\":\"online\"}", true)
+  let bare = chats_trouble([StationTroubleIn::{ ..up, unprotected: true }], "zh")
+  clt_must(cst_text(bare) == "{\"text\":\"A 未加入安全模式\",\"state\":\"unprotected\",\"retry\":false,\"station\":\"w/a\"}", "safe mode not naming it: " + cst_text(bare))
+  let down = cst_in("w/b", "B", false, "{\"state\":\"offline\"}", true)
+  let both = chats_trouble([StationTroubleIn::{ ..up, unprotected: true }, StationTroubleIn::{ ..down, unprotected: true }], "zh")
+  clt_must(cst_text(both) == "{\"text\":\"2 台 station 异常\",\"state\":\"offline\",\"retry\":false}", "down said before unprotected: " + cst_text(both))
 }
 
 test "chats looks: identical old client refusals share their app or page wording" {
@@ -89,7 +95,7 @@ test "chats looks: identical old client refusals share their app or page wording
 
 test "chats looks: filtered empty list with a read station stays empty even when peer stations fail or connect" {
   let brief = fn(address : String, name : String, online : Bool) -> StationBrief {
-    StationBrief::{ address, id: name, name, online, emoji: None, icon: None, offline_text: None, updating: false, reconnecting_text: None, running: 0 }
+    StationBrief::{ address, id: name, name, online, emoji: None, icon: None, offline_text: None, updating: false, late: false, reconnecting_text: None, running: 0 }
   }
   let sts = [
     cst_in("w/a", "down-1", true, "{\"state\":\"error\"}", false),
@@ -111,4 +117,37 @@ test "chats looks: filtered empty list with a read station stays empty even when
   let (_, cold_load) = chats_header_status([sts[2]], [briefs[2]], [], false, "zh", filtered=true)
   let cl = base_codec::json_stringify(cold_load)
   clt_must(cl.contains("\"reading\":true") && cl.contains("\"empty\":false"), "cold filtered load: " + cl)
+}
+
+test "chats looks: a read station's first dial is connecting, never counted up, and no reconnecting trouble" {
+  let brief = fn(address : String, name : String, online : Bool) -> StationBrief {
+    StationBrief::{ address, id: name, name, online, emoji: None, icon: None, offline_text: None, updating: false, late: false, reconnecting_text: None, running: 0 }
+  }
+  let first = cst_in("w/c", "C", true, "{\"state\":\"connecting\"}", true)
+  clt_must(first.list_state() == "connecting", "first dial, rows read: connecting: " + first.list_state())
+  let sts = [cst_in("w/a", "A", true, "{\"state\":\"online\"}", true), cst_in("w/b", "B", true, "{\"state\":\"online\"}", true), first]
+  let (glyph, _) = chats_header_status(sts, [brief("w/a", "A", true), brief("w/b", "B", true), brief("w/c", "C", true)], [], true, "zh")
+  let g = base_codec::json_stringify(glyph)
+  clt_must(g.contains("\"online\":2,") && g.contains("\"connecting\":1,") && g.contains("\"dim\":1,"), "two up, one being opened: " + g)
+  clt_must(chats_trouble(sts, "zh").is_none(), "a first dial says no trouble: " + cst_text(chats_trouble(sts, "zh")))
+  let back = cst_in("w/c", "C", true, "{\"state\":\"reconnecting\"}", true)
+  clt_must(cst_text(chats_trouble([back], "zh")).contains("正在重新连接 C"), "one coming back still says so: " + cst_text(chats_trouble([back], "zh")))
+}
+
+test "chats looks: a station not back since its update, the same words wherever it is said, with what to look at" {
+  let link = cst_j("{\"state\":\"offline\",\"cause\":\"update_late\",\"late\":3}")
+  let row = row_words(false, "Maple", link, "zh")
+  clt_must(row.offline == Some("更新后还没连上，已经 3 分钟") && row.late && !row.updating, "its rows")
+  let shown = cst_text(link_shown(link, "Maple", "zh"))
+  clt_must(shown == "{\"tone\":\"trouble\",\"text\":\"「Maple」更新后还没连上，已经 3 分钟。看看那台机器是否开着、能不能上网\"}", "its link: " + shown)
+  for cached in [true, false] {
+    let note = offline_note(link, "Maple", "zh", cached~)
+    clt_must(note == "「Maple」更新后还没连上，已经 3 分钟。看看那台机器是否开着、能不能上网", "a chat's note: " + note)
+  }
+  clt_must(cst_text(chats_trouble([cst_in("w/a", "Maple", false, base_codec::json_stringify(link), true)], "zh")).contains("Maple 更新后还没连上，已经 3 分钟"), "the list's trouble")
+  let brief = StationBrief::{ address: "w/a", id: "a", name: "Maple", emoji: None, icon: None, online: false, updating: false, late: true, offline_text: row.offline, reconnecting_text: None, running: 0 }
+  let said = base_codec::json_stringify(row_station_on(cst_j("{\"id\":\"c-1\",\"stateText\":\"working\",\"stateLead\":\"run\"}"), brief))
+  clt_must(said == "{\"id\":\"c-1\",\"offline\":\"更新后还没连上，已经 3 分钟\",\"stateText\":\"更新后还没连上，已经 3 分钟\"}", "a row's second line, not marked as updating: " + said)
+  let need = base_codec::json_stringify(row_station_on(cst_j("{\"id\":\"c-1\",\"stateText\":\"pick one\",\"stateLead\":\"need\"}"), brief))
+  clt_must(need.contains("\"stateText\":\"pick one\""), "one that needs the viewer keeps its line: " + need)
 }

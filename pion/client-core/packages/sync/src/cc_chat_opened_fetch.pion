@@ -1,0 +1,407 @@
+// A shared list carries counts and a digest. Fetch children only while a page needs them.
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "store"
+import "views"
+
+fn OpenedKeptState::clear(self : OpenedKeptState) -> Unit {
+  self.pending_checks.clear()
+  self.fetches.clear()
+  self.clear_parsed()
+  self.summaries.clear()
+  self.summary_order.clear()
+  self.entries.clear()
+  self.order.clear()
+}
+
+fn OpenedKeptState::clear_parsed(self : OpenedKeptState) -> Unit {
+  self.raw_base.clear()
+  self.raw_rows.clear()
+  self.raw_digests.clear()
+  self.raw_db_id = 0
+  self.raw_opened_gen = -1L
+  self.raw_chat_gen = -1L
+  self.raw_rollback = -1L
+  self.parsed_slim.clear()
+  self.parsed_order.clear()
+  self.parsed_head = 0
+}
+
+let OPENED_FETCH_COOLDOWN_MS : Int64 = 30000L
+
+enum OpenedKeep {
+  Skip
+  Matched
+  Updated
+  Stale
+  Cleared
+}
+
+struct OpenedFetch {
+  st : String
+  id : String
+  key : String
+  session : String
+  th : Option[Int]
+  path : String
+  expected : String
+  fence : String
+  stream : Int
+  gen : Int
+  auto_healed : Bool
+  mut settled_target : Bool
+  mut retry_after_ms : Int64
+}
+
+fn opened_fetch_retryable(got : StationGot) -> Bool {
+  match got {
+    StationGot::NotAnswered(_) => true
+    StationGot::Answered(code, _) => code == 408 || code == 429 || (code >= 500 && code < 600)
+  }
+}
+
+fn row_with_opened_fields(row : base_codec::Json, summary : Option[base_codec::Json], digest : Option[String]) -> base_codec::Json {
+  let fs = match row { base_codec::Json::Obj(xs) => xs; _ => return row }
+  let out : Array[(String, base_codec::Json)] = []
+  let mut wrote_sum = false
+  let mut wrote_dig = false
+  for pair in fs {
+    if pair.0 == "~opened" {
+      if summary is Some(s) { out.push(("~opened", s)); wrote_sum = true }
+    } else if pair.0 == "~openedDigest" {
+      if digest is Some(d) { out.push(("~openedDigest", base_codec::json_str(d))); wrote_dig = true }
+    } else {
+      out.push(pair)
+    }
+  }
+  if !wrote_sum {
+    if summary is Some(s) { out.push(("~opened", s)) }
+  }
+  if !wrote_dig {
+    if digest is Some(d) { out.push(("~openedDigest", base_codec::json_str(d))) }
+  }
+  base_codec::Json::Obj(out)
+}
+
+fn ClientCore::chat_opened_needs_fetch(self : ClientCore, station : String, row : base_codec::Json) -> Option[String] {
+  let expected = j_str(row, "~openedDigest")
+  if expected == "" || j_has(row, "opened") || views::opened_counts(row).0 <= 0 { return None }
+  let raw = self.chat_opened_raw(station, row)
+  if raw.length() == 0 { return Some(expected) }
+  let key = opened_raw_cache_key(station, row)
+  let k = self.opened_kept
+  let actual = match k.raw_digests.get(key) {
+    Some((dxs, d)) if physical_equal(dxs, raw) => d
+    _ => {
+      let d = protocol::digest(base_codec::json_arr(raw))
+      if k.raw_digests.length() >= 64 { k.raw_digests.clear() }
+      k.raw_digests.set(key, (raw, d))
+      d
+    }
+  }
+  if actual == expected { None } else { Some(expected) }
+}
+
+fn ClientCore::opened_sub_matches(self : ClientCore, topic : protocol::Topic, station : String, id : String, parent : String, thread : Option[Int]) -> Bool {
+  if topic.name != "chat" && topic.name != "chatSubchats" { return false }
+  match self.subchats_parent(topic) {
+    Some((st, th, session)) if st == station => match th {
+      Some(n) => thread == Some(n)
+      None => session == Some(parent) || session == Some(id)
+    }
+    _ => false
+  }
+}
+
+fn ClientCore::opened_fetch_active(self : ClientCore, station : String, id : String, parent : String, thread : Option[Int]) -> Bool {
+  for name in ["chat", "chatSubchats"] {
+    for pair in self.router.active_subs_named(name) {
+      if self.opened_sub_matches(pair.1, station, id, parent, thread) { return true }
+    }
+  }
+  for k in self.runtime_holders.keys() {
+    if self.runtime_holders.get(k) is Some(t) && self.opened_sub_matches(t, station, id, parent, thread) { return true }
+  }
+  self.extra_held(fn(t) { self.opened_sub_matches(t, station, id, parent, thread) })
+}
+
+fn ClientCore::schedule_chat_opened_check(self : ClientCore, st : String, row : base_codec::Json) -> Unit {
+  if !j_has(row, "~openedDigest") || chat_archive_key(row) != 0 || j_has(row, "opened") || views::opened_counts(row).0 <= 0 { return }
+  let id = j_str(row, "id")
+  let session = j_opt_str(row, "session").unwrap_or(id)
+  if id == "" || session == "" || !self.station_read_open(st) || self.station_down(st) || !self.local_outbox.online { return }
+  let key = opened_raw_cache_key(st, row)
+  let k = self.opened_kept
+  let expected = j_str(row, "~openedDigest")
+  if expected == "" || k.pending_checks.get(key) == Some(expected) { return }
+  if store::row_cache_trusted(self.db) && k.raw_db_id == self.db.id && k.raw_opened_gen == opened_table_gen(self.db) &&
+  k.raw_rollback == self.db.soon_rollback_count() && k.raw_rows.get(key) is Some(xs) &&
+  k.raw_digests.get(key) is Some((dxs, d)) && physical_equal(xs, dxs) && d == expected {
+    k.fetches.remove(key); return
+  }
+  k.pending_checks.set(key, expected)
+  let (run, account) = (self.run_epoch, self.account_epoch)
+  let th = match j_int(row, "thread") { n if n > 0 => Some(n); _ => None }
+  let _ = self.rt.fork_quiet_named("opened-check:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    if self.account_epoch == account && self.run_epoch == run && k.pending_checks.get(key) == Some(expected) {
+      k.pending_checks.remove(key)
+      if self.opened_fetch_active(st, id, session, th) { let _ = self.ensure_chat_opened(st, row) }
+    }
+    fk(effect::Exit::Succeeded(()))
+  })
+}
+
+fn ClientCore::ensure_chat_opened(self : ClientCore, st : String, row : base_codec::Json, auto_healed~ : Bool = false) -> Bool {
+  if !j_has(row, "~openedDigest") || chat_archive_key(row) != 0 { return false }
+  let id = j_str(row, "id")
+  let session = j_opt_str(row, "session").unwrap_or(id)
+  if id == "" || session == "" || !self.station_read_open(st) || self.station_down(st) || !self.local_outbox.online { return false }
+  let key = opened_raw_cache_key(st, row)
+  let reads = self.opened_kept.fetches
+  let expected = match self.chat_opened_needs_fetch(st, row) {
+    Some(d) => d
+    None => { reads.remove(key); return false }
+  }
+  let sync = match self.station_sync(st) { Some(s) => s; None => return false }
+  let gen = self.station_gen(st)
+  let stream = self.station_stream_no(st)
+  let fence = sync.shared_read_fence()
+  let th = match j_int(row, "thread") { n if n > 0 => Some(n); _ => None }
+  if reads.get(key) is Some(old) && old.expected == expected && old.gen == gen &&
+  old.stream == stream && old.fence == fence && old.session == session && old.th == th {
+    if !old.settled_target { return true }
+    if old.retry_after_ms == 0L || self.rt.now() < old.retry_after_ms { return false }
+  }
+  let path = "/chats?shared=1&session=" + encode_uri_component(session) + (match th { Some(n) => "&thread=" + n.to_string(); None => "" })
+  let read = OpenedFetch::{ st, id, key, session, th, path, expected, fence, stream, gen, auto_healed, settled_target: false, retry_after_ms: 0L }
+  reads.set(key, read)
+  let run = self.run_epoch
+  let account = self.account_epoch
+  // Recheck subscription ownership before the GET and before committing its reply.
+  let current = fn() -> Bool {
+    reads.get(key) is Some(r) && physical_equal(read, r) &&
+    self.account_epoch == account && self.run_epoch == run && self.station_gen(st) == gen &&
+    self.station_read_open(st) && !self.station_down(st) && self.local_outbox.online &&
+    self.station_sync(st) is Some(now) && physical_equal(now, sync) &&
+    sync.shared_read_fence() == fence && self.station_stream_no(st) == stream &&
+    self.local_outbox.archived_changing_state(st, th, Some(session), id) != Some(true) &&
+    self.opened_fetch_active(st, id, session, th)
+  }
+  self.fetch_opened(read, current, 0)
+}
+
+fn ClientCore::recheck_active_opened(self : ClientCore, st : String) -> Unit {
+  if !self.station_read_open(st) || self.station_down(st) || !self.local_outbox.online { return }
+  let seen_key : Map[String, Bool] = Map::new()
+  let seen_id : Map[String, Bool] = Map::new()
+  let check = fn(topic : protocol::Topic) -> Unit {
+    if topic.name != "chat" && topic.name != "chatSubchats" { return }
+    match self.subchats_parent(topic) {
+      Some((pst, th, sess)) if pst == st => {
+        let sk = match th { Some(n) => "t:" + n.to_string(); None => "s:" + sess.unwrap_or("") }
+        if seen_key.contains(sk) { return }
+        seen_key.set(sk, true)
+        match self.chat_opened_record(st, th, sess) {
+          Some(rec) if rec.archived == 0 && !seen_id.contains(rec.id) => {
+            seen_id.set(rec.id, true)
+            self.schedule_chat_opened_check(st, parse_lineage_json(rec.json))
+          }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  for name in ["chat", "chatSubchats"] {
+    for pair in self.router.active_subs_named(name) { check(pair.1) }
+  }
+  for k in self.runtime_holders.keys() {
+    if self.runtime_holders.get(k) is Some(t) { check(t) }
+  }
+  if !self.extra_indexed && self.extra_subs_provider is Some(extra) {
+    for t in extra() { check(t) }
+  }
+}
+
+fn ClientCore::fetch_opened(self : ClientCore, read : OpenedFetch, current : () -> Bool, attempt : Int) -> Bool {
+  let reads = self.opened_kept.fetches
+  let discard = fn() -> Unit {
+    if reads.get(read.key) is Some(r) && physical_equal(read, r) { reads.remove(read.key) }
+  }
+  let sent = self.station_get_k(read.st, read.path, "chat children", fn(got : StationGot) -> Unit {
+    if !current() { discard(); return }
+    let retryable = opened_fetch_retryable(got)
+    if retryable && attempt < 2 {
+      // timer: two bounded retries for transient station or transport errors.
+      self.rt.after(250 << attempt, fn() -> Unit {
+        if current() { let _ = self.fetch_opened(read, current, attempt + 1) } else { discard() }
+      })
+      return
+    }
+    read.settled_target = true
+    let mut cooldown = retryable
+    if got is StationGot::Answered(200, body) {
+      let mut matched = false
+      for fresh in present::cj_arr(body, "rows") {
+        if j_str(fresh, "id") != read.id || j_opt_str(fresh, "session").unwrap_or(read.id) != read.session ||
+        chat_archive_key(fresh) != 0 || (read.th is Some(n) && j_int(fresh, "thread") != n) { continue }
+        matched = true
+        match base_codec::json_get(fresh, "opened") {
+          Some(base_codec::Json::Arr(xs)) => {
+            let actual = if xs.length() > 0 { protocol::digest(base_codec::json_arr(xs)) } else { "" }
+            if !self.keep_opened_reply(read, xs, actual) { cooldown = true }
+          }
+          Some(_) => cooldown = true
+          None => if j_has(fresh, "openedCounts") {
+            cooldown = true
+          } else {
+            if !self.keep_opened_reply(read, [], "") { cooldown = true }
+          }
+        }
+        break
+      }
+      if !matched { cooldown = true }
+    }
+    read.retry_after_ms = if cooldown { self.rt.now() + OPENED_FETCH_COOLDOWN_MS } else { 0L }
+    if cooldown && !read.auto_healed {
+      // timer: single bounded post-cooldown recheck for an active chat whose opened fetch failed transiently.
+      self.rt.after(OPENED_FETCH_COOLDOWN_MS.to_int(), fn() -> Unit {
+        if !current() { discard(); return }
+        let row = match self.chat_opened_record(read.st, read.th, Some(read.session)) {
+          Some(rec) if rec.archived == 0 && rec.id == read.id => parse_lineage_json(rec.json)
+          _ => { discard(); return }
+        }
+        discard()
+        let _ = self.ensure_chat_opened(read.st, row, auto_healed=true)
+      })
+    }
+    self.push_subs_where(fn(t : protocol::Topic) -> Bool { self.opened_sub_matches(t, read.st, read.id, read.session, read.th) }, Some(["chat", "chatSubchats"]))
+  }, may=current, on_drop=discard, require_json=true)
+  if !sent { discard() }
+  sent
+}
+
+// The snapshot may predate a new last message. Only the children (and on digest drift, ~opened/~openedDigest) belong to this read.
+fn ClientCore::keep_opened_reply(self : ClientCore, read : OpenedFetch, xs : Array[base_codec::Json], actual : String) -> Bool {
+  let raw = if xs.length() > 0 { base_codec::json_stringify(base_codec::json_arr(xs)) } else { "" }
+  self.ensure_search_chat_observer()
+  let obs_before = self.chat_gen_now()
+  let cg_before = opened_chat_gen(self.db)
+  let og_before = opened_table_gen(self.db)
+  let result = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[OpenedKeep] {
+    let row = match store::get_chat_by_key(b.db, read.st, 0, read.id) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(Some(r)) => parse_lineage_json(r.json)
+      _ => return sql::SqlResult::Ok(OpenedKeep::Skip)
+    }
+    if j_opt_str(row, "session").unwrap_or(read.id) != read.session ||
+    (read.th is Some(n) && j_int(row, "thread") != n) || j_has(row, "opened") {
+      return sql::SqlResult::Ok(OpenedKeep::Skip)
+    }
+    let cur_digest = j_str(row, "~openedDigest")
+    if xs.length() == 0 {
+      if cur_digest != read.expected { return sql::SqlResult::Ok(OpenedKeep::Stale) }
+      match write_opened(b, read.st, read.id, 0, Some("")) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      let next_json = base_codec::json_stringify(row_with_opened_fields(row, None, None))
+      // Only ~opened/~openedDigest change (outside OPENED_META_KEYS and CHAT_FIND_JSON_KEYS), so flipping made past guards is safe.
+      match b.run_typed("UPDATE chat SET json = ?1, made = CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END WHERE station = ?2 AND archived = 0 AND id = ?3", params=[
+        sql::SqlParam::Text(next_json), sql::SqlParam::Text(read.st), sql::SqlParam::Text(read.id),
+      ]) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(OpenedKeep::Cleared)
+      }
+    } else if actual == read.expected {
+      if cur_digest != read.expected { return sql::SqlResult::Ok(OpenedKeep::Stale) }
+      match write_opened(b, read.st, read.id, 0, Some(raw)) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(OpenedKeep::Matched)
+      }
+    } else if cur_digest == actual {
+      match write_opened(b, read.st, read.id, 0, Some(raw)) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(OpenedKeep::Matched)
+      }
+    } else if cur_digest == read.expected {
+      match write_opened(b, read.st, read.id, 0, Some(raw)) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      let next_json = base_codec::json_stringify(row_with_opened_fields(row, Some(opened_summary(xs)), Some(actual)))
+      // Only ~opened/~openedDigest change (outside OPENED_META_KEYS and CHAT_FIND_JSON_KEYS), so flipping made past guards is safe.
+      match b.run_typed("UPDATE chat SET json = ?1, made = CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END WHERE station = ?2 AND archived = 0 AND id = ?3", params=[
+        sql::SqlParam::Text(next_json), sql::SqlParam::Text(read.st), sql::SqlParam::Text(read.id),
+      ]) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(OpenedKeep::Updated)
+      }
+    } else {
+      sql::SqlResult::Ok(OpenedKeep::Stale)
+    }
+  })
+  let outcome = match result {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(_) => return false
+  }
+  match outcome {
+    OpenedKeep::Skip => return true
+    _ => ()
+  }
+  let og_after = opened_table_gen(self.db)
+  let cg_after = opened_chat_gen(self.db)
+  let obs_after = self.chat_gen_now()
+  if og_after > og_before {
+    self.advance_opened_table(read.st, [read.key], og_before, og_after)
+  }
+  if cg_after > cg_before {
+    let touched : Map[String, Bool] = Map::new()
+    touched.set(read.id, true)
+    touched.set(read.session, true)
+    let deleted : Map[String, Bool] = Map::new()
+    deleted.set(read.key, true)
+    self.archive_rows_written(read.st, cg_before, cg_after, touched=false)
+    self.rows_memo.advance_overlays_over_chat_writes(self.db, read.st, cg_before, cg_after, preserve_listed_sessions=true)
+    self.carry_opened_texts("", true, cg_before, cg_after)
+    let agent = chat_agent_gen(self.db)
+    self.job_chats_memo.advance_over_chat_writes(self.db, read.st, touched, cg_before, cg_after, agent, agent, drop_station_all=false)
+    self.opened_meta.advance_over_chat_writes(self.db, read.st, touched, cg_before, cg_after, drop_station_all=false)
+    self.opened_pack.advance_over_chat_writes(self.db, read.st, touched, cg_before, cg_after, drop_station_all=false)
+    self.workspace_marks.advance_over_chat_writes(self.db, read.st, touched, cg_before, cg_after, drop_station_all=false, marks_noop=true)
+    if (outcome is OpenedKeep::Updated || outcome is OpenedKeep::Cleared) && cg_after - cg_before == 1L {
+      self.inbox_memo.advance_kept_over_chat_writes(self.db, read.st, [], ArchivedTold::{ touched: false, keys: [], all: false }, cg_before, cg_after)
+    }
+    self.advance_opened_lists(read.st, touched, false, (cg_before, cg_after), (obs_before, obs_after), cg_after - cg_before, deleted~, drop_raw_station=false)
+  }
+  let k = self.opened_kept
+  match outcome {
+    OpenedKeep::Matched | OpenedKeep::Updated => {
+      if k.raw_base.length() >= 32 { k.raw_base.clear() }
+      k.raw_base.set(read.key, (raw, xs))
+      if k.raw_digests.length() >= 64 { k.raw_digests.clear() }
+      k.raw_digests.set(read.key, (xs, actual))
+      let target = match read.th { Some(th) => "thread:" + th.to_string(); None => "" }
+      self.outbox.tell(CoreEvent::OverlayApplied(read.st, target, "chat_window"))
+      for pair in self.router.active_subs_named("chatSubchats") {
+        if self.opened_sub_matches(pair.1, read.st, read.id, read.session, read.th) { self.archive_topics_moved(pair.1) }
+      }
+    }
+    OpenedKeep::Cleared => {
+      k.raw_base.remove(read.key)
+      k.raw_digests.remove(read.key)
+      k.raw_rows.remove(read.key)
+      let target = match read.th { Some(th) => "thread:" + th.to_string(); None => "" }
+      self.outbox.tell(CoreEvent::OverlayApplied(read.st, target, "chat_window"))
+      for pair in self.router.active_subs_named("chatSubchats") {
+        if self.opened_sub_matches(pair.1, read.st, read.id, read.session, read.th) { self.archive_topics_moved(pair.1) }
+      }
+    }
+    _ => ()
+  }
+  if k.fetches.get(read.key) is Some(r) && physical_equal(read, r) { k.fetches.remove(read.key) }
+  true
+}

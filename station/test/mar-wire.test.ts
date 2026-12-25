@@ -7,7 +7,7 @@ import { MarDriver, MarSession, marRenewalDelay } from "../src/agents/mar.ts";
 import type { OpenOptions, RuntimeEvent } from "../src/agents/runtime.ts";
 import { readAgentEnvFrom } from "../src/ops/agent-env.ts";
 import { writeMarCodexAccess } from "../src/share/index.ts";
-import { MAR_WIRE } from "./runtime-cases.ts";
+import { MAR_WIRE } from "./mar-wire.ts";
 
 test("MAR renews an hour before expiry and backs off after a short grant or failure", () => {
   assert.equal(marRenewalDelay(1000, 3_601_025), 25);

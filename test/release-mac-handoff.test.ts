@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,8 +27,8 @@ test("desktop signs still.fail's and monoid's beta Mac apps on one macos-26 Mac 
   assert.ok(desktop, "desktop job is present");
   assert.ok(monoidDesktopPut, "monoid-desktop-put job is present");
   assert.equal(/^  monoid-desktop:\n/m.test(workflow), false, "no second hosted Mac job queued for monoid's Mac app");
-  assert.equal(workflow.match(/^\s+runs-on: macos-26\n[\s\S]*?release-desktop/gm)?.length ?? 0, 1,
-    "one macos-26 job signs the beta Mac apps");
+  const signers = workflow.split(/^(?=  [\w-]+:\n)/m).filter((job) => /^ {4}runs-on: macos-26$/m.test(job) && job.includes("release-desktop"));
+  assert.deepEqual(signers.map((job) => /[\w-]+/.exec(job)![0]), ["desktop"], "one macos-26 job signs the beta Mac apps");
   assert.equal(/needs\.monoid-desktop\b(?!-)/.test(workflow), false, "nothing waits on a monoid-desktop job");
   // The run's timing is measured after it ends, of every job it ran, monoid-desktop-put's too (pipeline-after.yml).
   assert.equal(/^  timing:\n/m.test(workflow), false, "timing is not a job of the pipeline");
@@ -37,10 +37,34 @@ test("desktop signs still.fail's and monoid's beta Mac apps on one macos-26 Mac 
   // desktop depends on desktop-build alone, on macos-26, and consumes mac-unsigned-<sha>.
   assert.match(desktop, /needs: \[plan, desktop-build\]/);
   assert.match(desktop, /runs-on: macos-26\n/);
+  assert.match(desktop, /timeout-minutes: 5\n/);
+  assert.ok(desktop.includes('echo "JOB_END=$(( now + 5 * 60 - 5 ))" >> "$GITHUB_ENV"'));
+  assert.ok(desktop.includes('echo "STILLFAIL_NOTARY_UNTIL=$(( now + 5 * 60 - 5 - 45 ))" >> "$GITHUB_ENV"'));
   assert.match(desktop, /name: mac-unsigned-\$\{\{ github\.sha \}\}/);
   assert.match(desktop, /\/\.github\/release-desktop-both\.sh\n/, "desktop's sparse checkout has the pair's script");
-  assert.match(desktop, /outputs:\n\s+hand: \$\{\{ steps\.hand\.outputs\.key \}\}\n\s+monoid_hand: \$\{\{ steps\.monoid-hand\.outputs\.key \}\}/);
+  // Every file of the repository mac-app.sh signs with: one the sparse checkout lacks fails only on main.
+  const signing = /\nsign\(\) \{\n([\s\S]*?)\n\}\n/.exec(readFileSync(join(root, "pion/app/scripts/mac-app.sh"), "utf8"))?.[1] ?? "";
+  const signedWith = [...signing.matchAll(/"\$SF_SRC(\/[^"]+)"/g)].map((m) => m[1]!);
+  const had = [...desktop.matchAll(/^ {12}(\/\S+)$/gm)].map((m) => m[1]!);
+  assert.ok(signedWith.includes("/station/native/helper/entitlements.plist"), "the Helper is signed with its entitlements");
+  for (const file of signedWith) {
+    assert.ok(had.some((h) => h === file || (h.endsWith("/") && file.startsWith(h))), `desktop's sparse checkout has ${file}`);
+  }
+  assert.match(desktop, /outputs:\n\s+hand: \$\{\{ steps\.hand\.outputs\.key \}\}\n\s+monoid_hand: \$\{\{ steps\.hand\.outputs\.monoid_key \}\}/);
   assert.equal(desktop.includes("name: mac-beta-${{ github.sha }}"), false, "desktop no longer uploads redundant signed mac-beta artifact");
+
+  assert.ok(desktop.includes('echo "SF_MAC_DMG_BG_CACHE_DIR=$RUNNER_TEMP/dmg-bg-cache" >> "$GITHUB_ENV"'));
+  const restore = stepOf(desktop, /- uses: actions\/cache\/restore@v6/);
+  const save = stepOf(desktop, /- uses: actions\/cache\/save@v6/);
+  for (const step of [restore, save]) {
+    assert.ok(step.includes("path: ${{ runner.temp }}/dmg-bg-cache"));
+    assert.ok(step.includes("key: app-mac-dmg-bg-v1-${{ hashFiles('pion/app/scripts/mac-dmg-bg.swift') }}"));
+  }
+  assert.match(restore, /id: dmg-bg/);
+  assert.ok(save.includes("continue-on-error: true"));
+  assert.ok(save.includes("if: github.ref == 'refs/heads/main' && steps.dmg-bg.outputs.cache-hit != 'true'"));
+  assert.ok(desktop.lastIndexOf("actions/checkout@") < desktop.indexOf(restore));
+  assert.ok(desktop.indexOf(restore) < desktop.indexOf("mac_signing.py run") && desktop.indexOf(save) > desktop.indexOf("sh scripts/release.sh --beta desktop"));
 
   // One keychain opened once around both, with the signing secrets alone: no Cloudflare token.
   const sign = stepOf(desktop, /- name: Sign and notarize the beta Mac app \(and monoid's beside it\)/);
@@ -54,28 +78,160 @@ test("desktop signs still.fail's and monoid's beta Mac apps on one macos-26 Mac 
   }
   assert.equal(/CLOUDFLARE/.test(sign), false, "no Cloudflare token reaches signing");
 
-  // still.fail's put and hand: still.fail's bucket token alone; monoid's: monoid's alone, never failing the job.
+  // Parallel tail put+hand: signing above stays token-free; here each brand's subshell clears the other bucket's token
+  // before invoking release-put.sh, runs --files before --hand, and monoid's errors never fail desktop.
   const secretsOf = (step: string) => [...step.matchAll(/secrets\.(\w+)/g)].map((m) => m[1]);
-  const put = stepOf(desktop, /- name: Put its files/);
   const hand = stepOf(desktop, /- id: hand\n/);
-  const monoidPut = stepOf(desktop, /- name: Put monoid's files/);
-  const monoidHand = stepOf(desktop, /- id: monoid-hand\n/);
-  assert.ok(put && hand && monoidPut && monoidHand, "still.fail's and monoid's put and hand steps present");
-  assert.deepEqual(secretsOf(put), ["CLOUDFLARE_API_TOKEN"]);
-  assert.deepEqual(secretsOf(hand), ["CLOUDFLARE_API_TOKEN"]);
-  assert.match(put, /STILLFAIL_RELEASE_CACHE_SOURCE="\$GITHUB_WORKSPACE\/pion\/app\/out\/mac\/stillfail-beta-\$build-arm64-mac\.zip"/,
+  assert.ok(hand, "combined parallel put and hand step present");
+  assert.equal(stepOf(desktop, /- id: monoid-hand\n/), "", "separate serial monoid-hand step removed");
+  assert.deepEqual(secretsOf(hand), ["CLOUDFLARE_API_TOKEN", "MONOID_CLOUDFLARE_API_TOKEN"]);
+  assert.match(hand, /MONOID_CLOUDFLARE_API_TOKEN: \$\{\{ vars\.MONOID_CI == 'on' && secrets\.MONOID_CLOUDFLARE_API_TOKEN \|\| '' \}\}/);
+  assert.match(hand, /unset MONOID_CLOUDFLARE_API_TOKEN\n\s+build=\$STILLFAIL_BUILD/);
+  assert.match(hand, /CLOUDFLARE_API_TOKEN="\$\{MONOID_CLOUDFLARE_API_TOKEN:-\}"\n\s+export CLOUDFLARE_API_TOKEN\n\s+unset MONOID_CLOUDFLARE_API_TOKEN/);
+  assert.match(hand, /if \[ "\$RUNNER_ENVIRONMENT" = "self-hosted" \]; then\n +export STILLFAIL_RELEASE_CACHE_KEY="desktop\/stillfail-beta-0\.1\.\$build-arm64-mac\.zip"\n +export STILLFAIL_RELEASE_CACHE_SOURCE=.*\n +fi\n +sh scripts\/release-put\.sh --files/);
+  assert.equal(hand.match(/STILLFAIL_RELEASE_CACHE_/g)?.length, 2);
+  assert.match(hand, /STILLFAIL_RELEASE_CACHE_SOURCE="\$GITHUB_WORKSPACE\/pion\/app\/out\/mac\/stillfail-beta-\$build-arm64-mac\.zip"/,
     "still.fail's archive stays at the default out/mac");
-  for (const [name, step] of [["monoid's put", monoidPut], ["monoid's hand", monoidHand]] as const) {
-    assert.deepEqual(secretsOf(step), ["MONOID_CLOUDFLARE_API_TOKEN"], `${name}: monoid's token alone`);
-    assert.match(step, /CLOUDFLARE_API_TOKEN: \$\{\{ secrets\.MONOID_CLOUDFLARE_API_TOKEN \}\}/);
-    assert.match(step, /if: github\.ref == 'refs\/heads\/main' && vars\.MONOID_CI == 'on'\n/, `${name} on main with MONOID_CI`);
-    assert.match(step, /continue-on-error: true/, `${name} never fails desktop`);
-    assert.match(step, /\[ -f "\$RUNNER_TEMP\/monoid\/mac\/beta\/latest\.json" \] \|\| \{[^}]*exit 0; \}/, `${name} only when monoid's app was made`);
-  }
-  assert.match(monoidPut, /sh scripts\/release-put\.sh --files "\$RUNNER_TEMP\/monoid" && exit 0\n[\s\S]*::warning::[\s\S]*rm -rf "\$RUNNER_TEMP\/monoid"/);
-  assert.match(monoidHand, /if sh scripts\/release-put\.sh --hand "\$RUNNER_TEMP\/monoid"[\s\S]*echo "key=[\s\S]*else[\s\S]*::warning::/);
-  const order = [put, hand, monoidPut, monoidHand].map((step) => desktop.indexOf(step));
-  assert.deepEqual([...order].sort((a, b) => a - b), order, "still.fail's put and hand first, then monoid's --files before --hand");
+  assert.match(hand, /\[ -f "\$RUNNER_TEMP\/monoid\/mac\/beta\/latest\.json" \] \|\| \{[^}]*exit 0; \}/);
+  assert.match(hand, /if ! sh scripts\/release-put\.sh --files "\$RUNNER_TEMP\/monoid"; then[\s\S]*::warning::[\s\S]*rm -rf "\$RUNNER_TEMP\/monoid"/);
+  assert.match(hand, /if ! sh scripts\/release-put\.sh --hand "\$RUNNER_TEMP\/monoid"[\s\S]*::warning::[\s\S]*exit 0\n\s+fi\n\s+cat "\$RUNNER_TEMP\/monoid-hand\.out"\n\s+tail -1 "\$RUNNER_TEMP\/monoid-hand\.out" > "\$RUNNER_TEMP\/monoid-hand\.key"/);
+  assert.ok(hand.indexOf("mac_signing.py") < 0, "signing stays in its own step");
+
+  // Run the actual desktop hand step script over a stub release-put.sh: proves parallel overlap, strict per-subshell
+  // token isolation, monoid failure isolation (incl. failed --hand after stdout), still.fail failure propagation, and
+  // MONOID_CI != on skip behavior.
+  const handScript = hand.match(/run: \|\n([\s\S]*)$/)?.[1]?.replace(/^          /gm, "");
+  assert.ok(handScript, "extracted desktop hand run script");
+  const runHand = (opts: {
+    monoidCi: string;
+    runnerEnv?: string;
+    withMonoidFeed?: boolean;
+    failSfFiles?: boolean;
+    failMonoidFiles?: boolean;
+    failMonoidHand?: boolean;
+    emptyMonoidHand?: boolean;
+    syncBarrier?: boolean;
+  }) => {
+    const d = mkdtempSync(join(tmpdir(), "desktop-hand-test-"));
+    t.after(() => rmSync(d, { recursive: true, force: true }));
+    const runnerTemp = join(d, "temp");
+    const scripts = join(d, "scripts");
+    const ghOut = join(d, "github_output");
+    const calls = join(d, "calls.log");
+    const sfReady = join(d, "sf.fifo");
+    const monoidReady = join(d, "monoid.fifo");
+    mkdirSync(join(runnerTemp, "release", "mac", "beta"), { recursive: true });
+    mkdirSync(join(runnerTemp, "monoid", "mac", "beta"), { recursive: true });
+    mkdirSync(scripts, { recursive: true });
+    writeFileSync(join(runnerTemp, "release", "mac", "beta", "latest.json"), '{"v":1}\n');
+    if (opts.withMonoidFeed !== false) {
+      writeFileSync(join(runnerTemp, "monoid", "mac", "beta", "latest.json"), '{"v":1}\n');
+    }
+    writeFileSync(ghOut, "");
+    if (opts.syncBarrier) {
+      spawnSync("mkfifo", [sfReady, monoidReady]);
+    }
+    writeFileSync(join(scripts, "release-put.sh"), `#!/bin/sh
+set -eu
+mode="$1"
+dir="$2"
+brand=sf
+case "$dir" in */monoid) brand=monoid ;; esac
+echo "$brand $mode cf=\${CLOUDFLARE_API_TOKEN:-EMPTY} monoid_var=\${MONOID_CLOUDFLARE_API_TOKEN:-UNSET} cache=\${STILLFAIL_RELEASE_CACHE_KEY:-NONE}" >> "$CALLS_LOG"
+if [ "$mode" = "--files" ] && [ "\${SYNC_BARRIER:-0}" = "1" ]; then
+  exec 3<>"$SF_FIFO"
+  exec 4<>"$MONOID_FIFO"
+  if [ "$brand" = "sf" ]; then
+    printf 'go\\n' >&3
+    IFS= read -r _ <&4
+  else
+    printf 'go\\n' >&4
+    IFS= read -r _ <&3
+  fi
+fi
+if [ "$brand" = "sf" ] && [ "$mode" = "--files" ] && [ "\${FAIL_SF_FILES:-0}" = "1" ]; then exit 7; fi
+if [ "$brand" = "monoid" ] && [ "$mode" = "--files" ] && [ "\${FAIL_MONOID_FILES:-0}" = "1" ]; then exit 8; fi
+if [ "$brand" = "monoid" ] && [ "$mode" = "--hand" ] && [ "\${FAIL_MONOID_HAND:-0}" = "1" ]; then
+  echo "handoff/bogus-monoid-key"
+  exit 9
+fi
+if [ "$brand" = "monoid" ] && [ "$mode" = "--hand" ] && [ "\${EMPTY_MONOID_HAND:-0}" = "1" ]; then
+  printf '\\n'
+  exit 0
+fi
+if [ "$mode" = "--hand" ]; then
+  echo "handoff/$brand-key"
+fi
+`);
+    chmodSync(join(scripts, "release-put.sh"), 0o755);
+    const res = spawnSync("sh", ["-c", handScript], {
+      cwd: d,
+      encoding: "utf8",
+      timeout: 5000,
+      env: {
+        ...process.env,
+        RUNNER_TEMP: runnerTemp,
+        GITHUB_OUTPUT: ghOut,
+        GITHUB_WORKSPACE: join(d, "ws"),
+        STILLFAIL_BUILD: "42",
+        RUNNER_ENVIRONMENT: opts.runnerEnv ?? "github-hosted",
+        MONOID_CI: opts.monoidCi,
+        CLOUDFLARE_API_TOKEN: "sf-tok",
+        MONOID_CLOUDFLARE_API_TOKEN: opts.monoidCi === "on" ? "monoid-tok" : "",
+        CALLS_LOG: calls,
+        SF_FIFO: sfReady,
+        MONOID_FIFO: monoidReady,
+        SYNC_BARRIER: opts.syncBarrier ? "1" : "0",
+        FAIL_SF_FILES: opts.failSfFiles ? "1" : "0",
+        FAIL_MONOID_FILES: opts.failMonoidFiles ? "1" : "0",
+        FAIL_MONOID_HAND: opts.failMonoidHand ? "1" : "0",
+        EMPTY_MONOID_HAND: opts.emptyMonoidHand ? "1" : "0",
+      },
+    });
+    return {
+      status: res.status,
+      stdout: res.stdout,
+      stderr: res.stderr,
+      output: readFileSync(ghOut, "utf8"),
+      calls: existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n") : [],
+      monoidDirExists: existsSync(join(runnerTemp, "monoid")),
+    };
+  };
+
+  const parallel = runHand({ monoidCi: "on", runnerEnv: "self-hosted", syncBarrier: true });
+  assert.equal(parallel.status, 0, parallel.stdout + parallel.stderr);
+  assert.equal(parallel.output, "key=handoff/sf-key\nmonoid_key=handoff/monoid-key\n");
+  assert.ok(parallel.calls.includes("sf --files cf=sf-tok monoid_var=UNSET cache=desktop/stillfail-beta-0.1.42-arm64-mac.zip"));
+  assert.ok(parallel.calls.includes("sf --hand cf=sf-tok monoid_var=UNSET cache=desktop/stillfail-beta-0.1.42-arm64-mac.zip"));
+  assert.ok(parallel.calls.includes("monoid --files cf=monoid-tok monoid_var=UNSET cache=NONE"));
+  assert.ok(parallel.calls.includes("monoid --hand cf=monoid-tok monoid_var=UNSET cache=NONE"));
+  assert.ok(parallel.calls.findIndex((l) => l.startsWith("sf --files")) < parallel.calls.findIndex((l) => l.startsWith("sf --hand")));
+  assert.ok(parallel.calls.findIndex((l) => l.startsWith("monoid --files")) < parallel.calls.findIndex((l) => l.startsWith("monoid --hand")));
+
+  const monoidPutFail = runHand({ monoidCi: "on", failMonoidFiles: true });
+  assert.equal(monoidPutFail.status, 0, monoidPutFail.stdout + monoidPutFail.stderr);
+  assert.equal(monoidPutFail.output, "key=handoff/sf-key\n");
+  assert.equal(monoidPutFail.monoidDirExists, false);
+  assert.match(monoidPutFail.stdout, /::warning::monoid's beta Mac app's files were not put/);
+
+  const monoidHandFail = runHand({ monoidCi: "on", failMonoidHand: true });
+  assert.equal(monoidHandFail.status, 0, monoidHandFail.stdout + monoidHandFail.stderr);
+  assert.equal(monoidHandFail.output, "key=handoff/sf-key\n");
+  assert.match(monoidHandFail.stdout, /::warning::monoid's beta Mac app's feed was not handed over/);
+
+  const monoidHandBlank = runHand({ monoidCi: "on", emptyMonoidHand: true });
+  assert.equal(monoidHandBlank.status, 0, monoidHandBlank.stdout + monoidHandBlank.stderr);
+  assert.equal(monoidHandBlank.output, "key=handoff/sf-key\n");
+
+  const sfFail = runHand({ monoidCi: "on", failSfFiles: true });
+  assert.equal(sfFail.status, 7);
+  assert.equal(sfFail.output, "");
+  assert.ok(sfFail.calls.some((l) => l.startsWith("monoid --hand")), "waits for monoid subshell before exiting");
+
+  const monoidOff = runHand({ monoidCi: "off" });
+  assert.equal(monoidOff.status, 0, monoidOff.stdout + monoidOff.stderr);
+  assert.equal(monoidOff.output, "key=handoff/sf-key\n");
+  assert.equal(monoidOff.calls.some((l) => l.startsWith("monoid ")), false);
 
   // monoid-desktop-put takes desktop's monoid_hand and runs deltas on ubuntu-24.04.
   assert.match(monoidDesktopPut, /runs-on: ubuntu-24\.04/);
@@ -93,12 +249,21 @@ test("desktop signs still.fail's and monoid's beta Mac apps on one macos-26 Mac 
   mkdirSync(join(release, "desktop"), { recursive: true });
   mkdirSync(join(release, "mac", "beta"), { recursive: true });
   writeFileSync(join(bin, "curl"), `#!/bin/sh
-upload=
+set -e
+out= upload= status=
 while [ "$#" -gt 0 ]; do
-  case "$1" in -T) shift; upload=$1 ;; esac
+  case "$1" in -o) shift; out=$1 ;; -T) shift; upload=$1 ;; -w) shift; status=$1 ;; esac
   shift
 done
-[ -n "$upload" ] && cp "$upload" "$FAKE_OBJECT"
+if [ -n "$upload" ]; then
+  cp "$upload" "$FAKE_OBJECT"
+elif [ -f "$FAKE_OBJECT" ]; then
+  cp "$FAKE_OBJECT" "$out"
+else
+  printf 404
+  exit 0
+fi
+[ -z "$status" ] || printf 200
 `);
   chmodSync(join(bin, "curl"), 0o755);
   const archive = join(release, "desktop", "monoid-beta-0.1.123-arm64-mac.zip");
@@ -116,15 +281,22 @@ done
 });
 
 // The pair run for real (.github/release-desktop-both.sh and .github/release-desktop.sh) over a stand-in release.sh:
-// both made at once inside one keychain (no nested mac_signing.py), monoid's in its own MBUI_MAC_OUT/MBUI_CACHE,
+// both made at once inside one keychain (no nested mac_signing.py), monoid's in its own STILLFAIL_MAC_OUT/STILLFAIL_CACHE,
 // monoid's failure never changing still.fail's exit, still.fail's failure still waiting for
 // monoid's (the keychain goes as the pair returns). Ordered by a FIFO, not by time.
-test("release-desktop-both.sh signs both in one keychain, isolates monoid's files and never lets monoid fail or outlast still.fail", { timeout: 90_000 }, (t) => {
+test("release-desktop-both.sh signs both in one keychain, isolates monoid's files and never lets monoid fail or outlast still.fail", { timeout: 90_000 }, async (t) => {
   const source = fileURLToPath(new URL("..", import.meta.url));
   const dir = mkdtempSync(join(tmpdir(), "release-desktop-both-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const name of [".github", "scripts", "bin"]) mkdirSync(join(dir, name));
   for (const name of [".github/release-desktop.sh", ".github/release-desktop-both.sh"]) copyFileSync(join(source, name), join(dir, name));
+  mkdirSync(join(dir, "pion/app/scripts"), { recursive: true });
+  writeFileSync(join(dir, "pion/app/scripts/mac-dmg.sh"), `set -eu
+[ "$1" = --render-bg ] && [ "$2" = "$SF_MAC_DMG_BG_CACHE_DIR" ] || exit 2
+mkdir "$2"
+echo ready > "$2/background"
+`);
+  for (const name of ["swift", "tiffutil"]) writeFileSync(join(dir, "bin", name), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   // (a nested mac_signing.py run would wait on the lock the outer one holds: never called inside it)
   writeFileSync(join(dir, "bin/python3"), "#!/bin/sh\necho \"python3 $*\" >> \"$CALLS\"\nexit 97\n");
   writeFileSync(join(dir, "bin/pnpm"), "#!/bin/sh\nexit 42\n");
@@ -139,15 +311,22 @@ if [ "$1" = --product ]; then product=$2; shift 2; fi
 [ "$1" = --beta ] && [ "$2" = desktop ]
 seen="$SEEN/$product"
 mkdir -p "$seen"
-printf '%s' "\${MBUI_MAC_OUT:-unset}" > "$seen/mac_out"
-printf '%s' "\${MBUI_CACHE:-unset}" > "$seen/cache"
-# (the bundle, entitlements and DMG background mac-app.sh writes, where it would write them)
-mac=\${MBUI_MAC_OUT:-$FAKE_DEFAULT_MAC}
+printf '%s' "\${STILLFAIL_MAC_OUT:-unset}" > "$seen/mac_out"
+printf '%s' "\${STILLFAIL_CACHE:-unset}" > "$seen/cache"
+printf '%s' "\${SF_MAC_DMG_NOTIFY_FIFO:-unset}" > "$seen/notify_fifo"
+printf '%s' "\${SF_MAC_DMG_WAIT_FIFO:-unset}" > "$seen/wait_fifo"
+[ "$(cat "$SF_MAC_DMG_BG_CACHE_DIR/background")" = ready ]
+# (the bundle and entitlements mac-app.sh writes, where it would write them)
+mac=\${STILLFAIL_MAC_OUT:-$FAKE_DEFAULT_MAC}
 mkdir -p "$mac"
 [ ! -e "$mac/entitlements.plist" ] || { echo "release.sh: $mac/entitlements.plist written by another" >&2; exit 9; }
 printf '%s' "$product" > "$mac/entitlements.plist"
 if [ "$product" = monoid ]; then
   [ -z "\${ORDER:-}" ] || cat "$ORDER" > /dev/null
+  if [ "\${WAIT_GATE_AFTER_ORDER:-}" = 1 ]; then
+    IFS= read -r gate_msg < "$SF_MAC_DMG_WAIT_FIFO"
+    printf '%s' "$gate_msg" > "$seen/gate_msg"
+  fi
   [ "\${FAIL_MONOID:-}" != 1 ] || { echo "monoid: notarytool said Invalid" >&2; exit 4; }
   # (Apple's notary never answering monoid's: a child of its own, as notarytool is, waited on)
   if [ "\${HANG_MONOID:-}" = 1 ]; then echo "monoid: waiting on notarytool"; sleep 600 & echo $! > "$SEEN/hung.pid"; wait; fi
@@ -162,7 +341,7 @@ printf "$product-feed" > "$RELEASE_DIR/mac/beta/latest.json"
 [ "$product" != stillfail ] || printf legacy > "$RELEASE_DIR/desktop/stillfail-beta-mac.yml"
 `);
   let n = 0;
-  const run = (extra: Record<string, string>, monoidCi = "on") => {
+  const run = async (extra: Record<string, string>, monoidCi = "on") => {
     const at = join(dir, `run-${++n}`);
     const temp = join(at, "temp");
     mkdirSync(temp, { recursive: true });
@@ -170,19 +349,36 @@ printf "$product-feed" > "$RELEASE_DIR/mac/beta/latest.json"
       ...process.env as Record<string, string>, PATH: `${join(dir, "bin")}:${process.env.PATH}`, RUNNER_TEMP: temp,
       MAC_SIGN_IDENTITY: "Developer ID Application: test", STILLFAIL_SIGNING_KEYCHAIN: join(at, "signing.keychain-db"),
       FAKE_KEYCHAIN: join(at, "signing.keychain-db"), STILLFAIL_NOTARY_PROFILE: "notary",
-      MBUI_CACHE: join(at, "ci-release"), MBUI_MAC_CACHE: join(at, "ci-mac-cache"),
+      STILLFAIL_CACHE: join(at, "ci-release"), STILLFAIL_MAC_CACHE: join(at, "ci-mac-cache"),
       FAKE_DEFAULT_MAC: join(at, "pion-app-out-mac"), SEEN: join(at, "seen"), CALLS: join(at, "calls"),
       MONOID_CI: monoidCi, CLOUDFLARE_API_TOKEN: "", ...extra,
     };
-    for (const name of ["MBUI_MAC_OUT", "UNSIGNED"]) delete env[name];
-    const result = spawnSync("sh", [".github/release-desktop-both.sh", join(temp, "release"), join(temp, "monoid")],
-      { cwd: dir, encoding: "utf8", env, timeout: 30_000 });
+    for (const name of ["STILLFAIL_MAC_OUT", "UNSIGNED", "SF_MAC_DMG_BG_CACHE_DIR", "STILLFAIL_SKIP_DMG", "SF_MAC_DMG_NOTIFY_FIFO", "SF_MAC_DMG_WAIT_FIFO"]) delete env[name];
+    const result = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
+      execFile("sh", [".github/release-desktop-both.sh", join(temp, "release"), join(temp, "monoid")],
+        { cwd: dir, encoding: "utf8", env, timeout: 30_000 },
+        (err, stdout, stderr) => {
+          const code = err && typeof (err as { code?: unknown }).code === "number" ? (err as { code: number }).code : err ? 1 : 0;
+          resolve({ status: code, stdout, stderr });
+        });
+    });
     const seen = (product: string, what: string) => readFileSync(join(at, "seen", product, what), "utf8");
     return { at, temp, result, seen, out: (path: string) => join(temp, path) };
   };
 
+  const fifo = join(dir, "order");
+  assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
+  const t0 = Date.now();
+  const [both, monoidFailed, stillfailFailed, hung, alone] = await Promise.all([
+    run({}),
+    run({ FAIL_MONOID: "1" }),
+    run({ FAIL_STILLFAIL: "1", ORDER: fifo, WAIT_GATE_AFTER_ORDER: "1" }),
+    run({ HANG_MONOID: "1", MONOID_BUDGET_S: "2", MONOID_GRACE_S: "2" }),
+    run({}, "off"),
+  ]);
+  const hungMs = Date.now() - t0;
+
   // Both made, each its own files.
-  const both = run({});
   assert.equal(both.result.status, 0, both.result.stdout + both.result.stderr);
   assert.equal(existsSync(join(both.at, "calls")), false, "mac_signing.py is not run again inside the open keychain");
   assert.equal(readFileSync(both.out("release/desktop/stillfail-beta-0.1.7232-arm64-mac.zip"), "utf8"), "stillfail-signed");
@@ -194,14 +390,19 @@ printf "$product-feed" > "$RELEASE_DIR/mac/beta/latest.json"
   assert.equal(both.seen("stillfail", "mac_out"), "unset", "still.fail's app at the default out/mac");
   assert.equal(both.seen("stillfail", "cache"), join(both.at, "ci-release"));
   assert.equal(both.seen("monoid", "mac_out"), both.out("mac-monoid"));
-  assert.equal(both.seen("monoid", "cache"), both.out("mbui-cache-monoid"));
+  assert.equal(both.seen("monoid", "cache"), both.out("app-cache-monoid"));
+  const bothGate = both.seen("stillfail", "notify_fifo");
+  assert.equal(bothGate, both.out("stillfail-dmg-done.fifo"));
+  assert.equal(both.seen("stillfail", "wait_fifo"), "unset");
+  assert.equal(both.seen("monoid", "wait_fifo"), bothGate);
+  assert.equal(both.seen("monoid", "notify_fifo"), "unset");
+  assert.equal(existsSync(bothGate), false, "gate FIFO is cleaned up after monoid finishes");
   assert.equal(readFileSync(join(both.at, "pion-app-out-mac/entitlements.plist"), "utf8"), "stillfail");
   assert.equal(readFileSync(both.out("mac-monoid/entitlements.plist"), "utf8"), "monoid");
   assert.match(both.result.stdout, /::group::monoid's beta Mac app/);
   assert.deepEqual(readdirSync(both.temp).filter((f) => f.startsWith("stillfail-release.")), [], "each release-desktop.sh cleans its own");
 
   // monoid's failure: still.fail's made and exits 0, monoid's out removed, its log printed, a warning.
-  const monoidFailed = run({ FAIL_MONOID: "1" });
   assert.equal(monoidFailed.result.status, 0, monoidFailed.result.stdout + monoidFailed.result.stderr);
   assert.equal(readFileSync(monoidFailed.out("release/mac/beta/latest.json"), "utf8"), "stillfail-feed");
   assert.equal(existsSync(monoidFailed.out("monoid")), false, "a failed monoid hands nothing on");
@@ -210,20 +411,17 @@ printf "$product-feed" > "$RELEASE_DIR/mac/beta/latest.json"
   assert.equal(readFileSync(monoidFailed.out("monoid-desktop.log"), "utf8").includes("notarytool said Invalid"), true);
 
   // still.fail's failure fails the pair, after monoid's (which waits on still.fail's start through the FIFO) is done.
-  const fifo = join(dir, "order");
-  assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
-  const stillfailFailed = run({ FAIL_STILLFAIL: "1", ORDER: fifo });
   assert.notEqual(stillfailFailed.result.status, 0, "still.fail's failure fails the job");
   assert.match(stillfailFailed.result.stdout, /::error::still\.fail's beta Mac app was not signed and notarized/);
   assert.equal(existsSync(stillfailFailed.out("release")), false, "a failed still.fail hands nothing on");
   assert.equal(readFileSync(stillfailFailed.out("monoid/mac/beta/latest.json"), "utf8"), "monoid-feed",
     "monoid's run finished inside the keychain before the pair returned");
+  assert.equal(stillfailFailed.seen("monoid", "gate_msg"), "go",
+    "still.fail failing early releases the gate FIFO so monoid cannot deadlock");
 
   // monoid's never ending: stopped within its budget, every process of it gone, still.fail's exit 0 and files whole.
-  const t0 = Date.now();
-  const hung = run({ HANG_MONOID: "1", MONOID_BUDGET_S: "1", MONOID_GRACE_S: "1" });
   assert.equal(hung.result.status, 0, hung.result.stdout + hung.result.stderr);
-  assert.ok(Date.now() - t0 < 20_000, `stopped within its budget, not waited for (${Date.now() - t0} ms)`);
+  assert.ok(hungMs < 20_000, `stopped within its budget, not waited for (${hungMs} ms)`);
   assert.equal(readFileSync(hung.out("release/mac/beta/latest.json"), "utf8"), "stillfail-feed");
   assert.equal(existsSync(hung.out("monoid")), false, "a stopped monoid hands nothing on");
   assert.match(hung.result.stdout, /monoid: waiting on notarytool/);
@@ -233,24 +431,38 @@ printf "$product-feed" > "$RELEASE_DIR/mac/beta/latest.json"
   assert.equal(existsSync(hung.out("monoid-desktop.status")), false);
 
   // MONOID_CI off: still.fail's alone, nothing of monoid's.
-  const alone = run({}, "off");
   assert.equal(alone.result.status, 0, alone.result.stderr);
+  assert.equal(alone.seen("stillfail", "notify_fifo"), "unset");
+  assert.equal(alone.seen("stillfail", "wait_fifo"), "unset");
   assert.equal(existsSync(join(alone.at, "seen", "monoid")), false);
   assert.equal(existsSync(alone.out("monoid")), false);
   assert.equal(existsSync(alone.out("monoid-desktop.log")), false);
 });
 
-// mac-app.sh, beta.sh and release.sh keep out/mac unless MBUI_MAC_OUT says another directory; mac-dmg.sh verifies with
+// mac-app.sh, beta.sh and release.sh keep out/mac unless STILLFAIL_MAC_OUT says another directory; mac-dmg.sh verifies with
 // retries and writes its background under a name of its own until whole.
-test("MBUI_MAC_OUT moves the Mac app's directory and nothing else, and mac-dmg.sh shares no temporary file", () => {
+test("STILLFAIL_MAC_OUT moves the Mac app's directory and nothing else, and mac-dmg.sh shares no temporary file", () => {
   const root = fileURLToPath(new URL("..", import.meta.url));
   const macApp = readFileSync(join(root, "pion/app/scripts/mac-app.sh"), "utf8");
   const beta = readFileSync(join(root, "pion/app/scripts/beta.sh"), "utf8");
   const release = readFileSync(join(root, "scripts/release.sh"), "utf8");
   const dmg = readFileSync(join(root, "pion/app/scripts/mac-dmg.sh"), "utf8");
-  const outLines = macApp.match(/^OUT=\$\{MBUI_MAC_OUT:-\$A\/out\/mac\}\nOUT=\$\{OUT%\/\}\n/m)?.[0];
-  const betaLines = beta.match(/^  local macout=\$\{MBUI_MAC_OUT:-\$WORK\/out\/mac\}\n.*\n/m)?.[0];
-  assert.ok(outLines && betaLines, "mac-app.sh's OUT and beta.sh's macout read MBUI_MAC_OUT");
+  const both = readFileSync(join(root, ".github/release-desktop-both.sh"), "utf8");
+  assert.match(both, /export SF_MAC_DMG_BG_CACHE_DIR=.*\$tmp\/dmg-bg-cache[\s\S]*--render-bg "\$SF_MAC_DMG_BG_CACHE_DIR"[\s\S]*exec nice -n 10 sh \.github\/release-desktop\.sh --product monoid/);
+  assert.match(both, /MONOID_BUDGET_S:-235/);
+  assert.equal(release.match(/SF_MAC_DMG_SKIP_PRE_VERIFY=/g)?.length, 1);
+  assert.match(release, /\[ -n "\$\{STILLFAIL_SKIP_DMG:-\}" \] \|\| skip_pre_verify=1\n +SF_MAC_DMG_SKIP_PRE_VERIFY=\$skip_pre_verify .*\n +bash .*beta\.sh" mac/);
+  assert.ok(release.includes('[ -n "${STILLFAIL_SKIP_DMG:-}" ] || [ -f "$app_dmg" ] ||'));
+  assert.match(release, /hdiutil verify "\$app_dmg"[\s\S]*codesign --verify --verbose=2 "\$app_dmg"[\s\S]*TeamIdentifier[\s\S]*spctl --assess --type open/);
+  assert.match(macApp, /mkfifo "\$zip_gate"[^]*exec 7<>"\$zip_gate"[^]*IFS= read -r _ <&7[^]*exec 7<&-[^]*ditto -c /);
+  assert.match(macApp, /SF_MAC_DMG_COMPRESS_DONE_FIFO="\$zip_gate" .*mac-dmg\.sh".*\n +printf 'go\\n' >&7/);
+  assert.match(dmg, /cleanup\(\) \{\n +signal_compress_done/);
+  assert.match(dmg, /codesign --verify --verbose=2 "\$DMG_OUT".*\nsignal_compress_done[^]*mac_signing\.py" notarize/);
+  assert.doesNotMatch(dmg, /^\s*sync\s*$/m);
+  assert.match(macApp, /ditto -c .*\n +\) &\n +zip_pid=\$![\s\S]*mac-dmg\.sh" .*\|\| dmg_status=\$\?[\s\S]*--no-staple \|\| dmg_status=\$\?[\s\S]*wait "\$zip_pid" \|\| zip_status=\$\?/);
+  const outLines = macApp.match(/^OUT=\$\{STILLFAIL_MAC_OUT:-\$A\/out\/mac\}\nOUT=\$\{OUT%\/\}\n/m)?.[0];
+  const betaLines = beta.match(/^  local macout=\$\{STILLFAIL_MAC_OUT:-\$WORK\/out\/mac\}\n.*\n/m)?.[0];
+  assert.ok(outLines && betaLines, "mac-app.sh's OUT and beta.sh's macout read STILLFAIL_MAC_OUT");
   const said = (script: string, env: Record<string, string>) => {
     const r = spawnSync("sh", ["-c", script], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", ...env } });
     assert.equal(r.status, 0, r.stderr);
@@ -259,23 +471,78 @@ test("MBUI_MAC_OUT moves the Mac app's directory and nothing else, and mac-dmg.s
   // (one core, the Pion one's: its app in out/mac, no directory of its own beside it)
   for (const [core, suffix] of [["pion", ""]] as const) {
     assert.equal(said(`${outLines}echo "$OUT"`, { A: "/a", STILLFAIL_CORE: core }), `/a/out/mac${suffix}`);
-    assert.equal(said(`${outLines}echo "$OUT"`, { A: "/a", STILLFAIL_CORE: core, MBUI_MAC_OUT: "/t/mac-monoid/" }), `/t/mac-monoid${suffix}`);
+    assert.equal(said(`${outLines}echo "$OUT"`, { A: "/a", STILLFAIL_CORE: core, STILLFAIL_MAC_OUT: "/t/mac-monoid/" }), `/t/mac-monoid${suffix}`);
     const shell: string = `f() {\n${betaLines}echo "$macout"\n}\nf`;
     assert.equal(said(shell, { WORK: "/a", CORE: core }), `/a/out/mac${suffix}`);
-    assert.equal(said(shell, { WORK: "/a", CORE: core, MBUI_MAC_OUT: "/t/mac-monoid" }), `/t/mac-monoid${suffix}`);
+    assert.equal(said(shell, { WORK: "/a", CORE: core, STILLFAIL_MAC_OUT: "/t/mac-monoid" }), `/t/mac-monoid${suffix}`);
   }
-  assert.match(release, /macout=\$\{MBUI_MAC_OUT:-\$root\/pion\/app\/out\/mac\}/);
-  assert.match(release, /for attempt in 1 2 3; do\n\s+if hdiutil verify "\$app_dmg" >\/dev\/null; then verified=1; break; fi\n\s+\[ "\$attempt" = 3 \] \|\| \{[^}]*sleep 2; \}/,
-    "release.sh verifies the DMG with mac-dmg.sh's three tries");
+  assert.match(release, /macout=\$\{STILLFAIL_MAC_OUT:-\$root\/pion\/app\/out\/mac\}/);
+  assert.match(release, /for wait in \$\{SF_MAC_DMG_RETRY_SLEEPS:-2 4 6 8 10\} ""; do\n\s+if hdiutil verify "\$app_dmg" >\/dev\/null; then verified=1; break; fi\n/,
+    "release.sh verifies the DMG over mac-dmg.sh's waits");
+  assert.match(dmg, /^RETRY_SLEEPS="\$\{SF_MAC_DMG_RETRY_SLEEPS:-2 4 6 8 10\}"$/m, "mac-dmg.sh's waits are release.sh's");
+  assert.doesNotMatch(release, /SF_MAC_DMG_LOCK|sf-mac-dmg-hdiutil\.lock|dmg_lock/);
+  assert.match(release, /\[ -n "\$verified" \] \|\| .*failed hdiutil verify: not released.*exit 1/);
+  assert.match(dmg, /\$\{SF_MAC_DMG_LOCK:-\$\{RUNNER_TEMP:-\$\{TMPDIR:-\/tmp\}\}\/sf-mac-dmg-hdiutil\.lock\}/);
+  assert.doesNotMatch(dmg, /-srcfolder/);
+  assert.match(dmg, /^retry_hdiutil create .* -type UDIF "\$RW_DMG"$/m);
+  assert.match(dmg, /hdiutil attach -readwrite[^]*^: > "\$MOUNT_POINT\/\.metadata_never_index"[^]*^ditto "\$APP_PATH" "\$MOUNT_POINT\/\$APP_BASENAME"[^]*^python3 "\$D\/mac-dmg-layout\.py"/m);
+  assert.match(dmg, /^lock_hdiutil$[\s\S]*^detach_image \|\| .*exit 1; \}$[\s\S]*^unlock_hdiutil$[\s\S]*^retry_hdiutil convert "\$RW_DMG" -format ULMO/m);
   assert.equal(/^\s*hdiutil verify "\$app_dmg" >\/dev\/null \|\|/m.test(release), false, "no bare one-try hdiutil verify");
-  // (out/.macos-min, shared by every variant, written only by a build of the app, never by `sign` or MBUI_MAC_FROM's renaming)
-  assert.match(macApp, /^if \[ "\$\{1:-build\}" != sign \] && \[ -z "\$\{MBUI_MAC_FROM:-\}" \] && \[ "\$\(cat out\/\.macos-min/m);
+  // (out/.macos-min, shared by every variant, written only by a build of the app, never by `sign` or STILLFAIL_MAC_FROM's renaming)
+  assert.match(macApp, /^if \[ "\$\{1:-build\}" != sign \] && \[ -z "\$\{STILLFAIL_MAC_FROM:-\}" \] && \[ "\$\(cat out\/\.macos-min/m);
   assert.equal(macApp.match(/out\/\.macos-min/g)?.length, 2, "out/.macos-min read and written in that one place");
   assert.match(dmg, /retry_hdiutil verify "\$DMG_OUT"/);
   assert.equal(/^\s*hdiutil verify/m.test(dmg), false, "no bare hdiutil verify");
   assert.match(dmg, /-out "\$BG_CACHE\.tmp\.\$\$"/);
   assert.match(dmg, /mv -f "\$BG_CACHE\.tmp\.\$\$" "\$BG_CACHE"/);
   assert.match(dmg, /WORK="\$\(mktemp -d /);
+});
+
+test("sign waits for ditto on either notarization path and discards a failed ZIP", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "mac-zip-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = readFileSync(new URL("../pion/app/scripts/mac-app.sh", import.meta.url), "utf8");
+  const sign = script.match(/^sign\(\) \{[\s\S]*?^\}$/m)?.[0];
+  assert.ok(sign);
+  // The ZIP worker reports reaching read, then finishing ditto. Hold the helper until both events.
+  writeFileSync(join(dir, "mac-dmg.sh"), `set -e
+if [ "$SIGNAL" = yes ]; then
+  [ -p "$SF_MAC_DMG_COMPRESS_DONE_FIFO" ]
+  read -r -t 5 event <&8
+  [ "$event" = waiting ] && [ ! -e App.zip ] || exit 21
+  echo go > "$SF_MAC_DMG_COMPRESS_DONE_FIFO"
+  read -r -t 5 event <&8
+  [ "$event" = zipped ] && [ -s App.zip ] || exit 22
+fi
+exit "$NOTARY"`);
+  for (const [skip, notary, zip, signal] of [["", 0, 0, "yes"], ["", 0, 0], ["", 13, 0], ["1", 14, 0], ["", 0, 15], ["1", 14, 15]] as const) {
+    const result: SpawnSyncReturns<string> = spawnSync("bash", ["-ec", `
+      D=$PWD OUT=$PWD SF_SRC=$PWD NAME=App APPDIR=App.app ZIP=$PWD/App.zip DMG=$PWD/App.dmg
+      now() { echo 0; }
+      secs() { echo 0; }
+      core_of_bundle() { :; }
+      skydive_entitlements() { :; }
+      codesign() { echo Identifier=App; }
+      spctl() { :; }
+      python3() { [ "$1" = -c ] || return "$NOTARY"; }
+      if [ "$SIGNAL" = yes ]; then
+        mkfifo events
+        exec 8<>events
+        read() { echo waiting >&8; builtin read "$@"; }
+      fi
+      ditto() {
+        echo data > "$ZIP"
+        if [ "$SIGNAL" = yes ]; then echo zipped >&8; fi
+        return "$ZIP_STATUS"
+      }
+      ${sign}
+      sign
+    `], { cwd: dir, timeout: 10_000, encoding: "utf8", env: { PATH: process.env.PATH, STILLFAIL_SKIP_DMG: skip, SIGNAL: signal ?? "no",
+      MAC_SIGN_IDENTITY: "Developer ID Application: test", NOTARY: String(notary), ZIP_STATUS: String(zip) } });
+    assert.deepEqual(readdirSync(dir).filter((name) => name.startsWith(".zip-go.")), []);
+    assert.equal(result.status, zip || notary, result.stderr);
+    assert.equal(existsSync(join(dir, "App.zip")), zip === 0);
+  }
 });
 
 test("desktop-build routes main to Mini1 with R2 --hand and desktop supports --unhand or artifact fallback", (t) => {
@@ -287,9 +554,21 @@ test("desktop-build routes main to Mini1 with R2 --hand and desktop supports --u
   const putSteps = workflow.match(/^    steps: &put-steps\n([\s\S]*?)(?=^  [\w-]+:\n)/m)?.[1];
   assert.ok(desktopBuild && desktop && put && putSteps, "desktop-build, desktop, put-mac jobs and put-steps present");
 
+  assert.match(desktopBuild, /rm -f "\$RUNNER_TEMP\/mac-unsigned\/bundle\.zip"\n +\(cd pion\/app\/out\/mac && zip -1 -q -r -y "\$RUNNER_TEMP\/mac-unsigned\/bundle\.zip" youdid\.wtf\.app\) &\n +zip_pid=\$!/);
   assert.match(desktopBuild, /runs-on: \$\{\{ github\.ref == 'refs\/heads\/main' && vars\.MINI1 != 'off' && fromJSON\('\["self-hosted","macos-ci"\]'\) \|\| 'macos-26' \}\}/);
   assert.match(desktopBuild, /outputs:\n\s+hand: \$\{\{ steps\.hand\.outputs\.key \}\}\n\s+hand_sha256: \$\{\{ steps\.hand\.outputs\.sha256 \}\}/);
-  assert.match(desktopBuild, /fetch-depth: \$\{\{ runner\.environment == 'self-hosted' && '0' \|\| '1' \}\}/);
+  assert.match(desktopBuild, /if: runner\.environment == 'self-hosted'\n\s+uses: actions\/checkout@v7\n\s+with:\n\s+fetch-depth: '0'/);
+  assert.match(desktopBuild, /if: runner\.environment != 'self-hosted'\n\s+id: checkout\n\s+uses: actions\/checkout@v7\n\s+with:\n\s+sparse-checkout: &pipeline-desktop-build-reuse-paths \|/);
+  assert.match(desktopBuild, /sparse-checkout: \*pipeline-desktop-build-reuse-paths/);
+  const expand = stepOf(desktopBuild, /- name: Expand sparse checkout for Mac build/);
+  assert.match(expand, /if: runner\.environment != 'self-hosted' && steps\.mac-reuse\.outputs\.hit != 'true'\n +timeout-minutes: 1/);
+  assert.match(expand, /SPARSE_PATHS: &pipeline-desktop-build-paths \|/);
+  assert.match(expand, /bash scripts\/git-sparse-expand\.sh set --no-cone "\$\{patterns\[@\]\}"/);
+  assert.ok(desktopBuild.indexOf("id: mac-reuse") < desktopBuild.indexOf(expand));
+  assert.ok(desktopBuild.indexOf(expand) < desktopBuild.indexOf("uses: ./.github/actions/node"));
+  const bundle = stepOf(desktopBuild, /- name: Bundle the beta Mac app for signing/);
+  assert.match(bundle, /STILLFAIL_SIGN_AFTER_BUILD=1 STILLFAIL_SKIP_BUILD_HERMES_CHECK=1 .*\\\n +bash .*mac-app\.sh build/);
+  assert.match(bundle, /nm "\$exe"[\s\S]*_pion_rc_inc[\s\S]*moonbitlang\$core/);
   assert.match(desktopBuild, /uses: \.\/\.github\/actions\/setup-mac/);
   assert.match(desktopBuild, /STILLFAIL_HAND_SHA256_OUT="\$RUNNER_TEMP\/hand\.sha256" sh scripts\/release-put\.sh --hand "\$RUNNER_TEMP\/mac-unsigned"/);
 
@@ -303,12 +582,12 @@ test("desktop-build routes main to Mini1 with R2 --hand and desktop supports --u
   }
 
   // Hosted branch release_smoke stays warm after main updates updater/toolchain: pion-updater.yml macos publishes the
-  // exact same mbui-mac-updater-v2-* key (minos=12.0) on refs/heads/main when pipeline.yml skips desktop-updater-mac.
+  // exact same app-mac-updater-v2-* key (minos=12.0) on refs/heads/main when pipeline.yml skips desktop-updater-mac.
   const pionUpdater = readFileSync(join(root, ".github/workflows/pion-updater.yml"), "utf8");
-  const updaterKeyInPipeline = desktopBuild.match(/key: (mbui-mac-updater-v2-\$\{\{ hashFiles\([^)]+\) \}\})/)?.[1];
-  const updaterKeyInPionUpdater = pionUpdater.match(/key: (mbui-mac-updater-v2-\$\{\{ hashFiles\([^)]+\) \}\})/)?.[1];
-  assert.ok(updaterKeyInPipeline && updaterKeyInPionUpdater, "mbui-mac-updater-v2 cache key present in both workflows");
-  assert.equal(updaterKeyInPionUpdater, updaterKeyInPipeline, "pion-updater.yml saves the exact mbui-mac-updater-v2 key restored by hosted desktop-build");
+  const updaterKeyInPipeline = desktopBuild.match(/key: (app-mac-updater-v2-\$\{\{ hashFiles\([^)]+\) \}\})/)?.[1];
+  const updaterKeyInPionUpdater = pionUpdater.match(/key: (app-mac-updater-v2-\$\{\{ hashFiles\([^)]+\) \}\})/)?.[1];
+  assert.ok(updaterKeyInPipeline && updaterKeyInPionUpdater, "app-mac-updater-v2 cache key present in both workflows");
+  assert.equal(updaterKeyInPionUpdater, updaterKeyInPipeline, "pion-updater.yml saves the exact app-mac-updater-v2 key restored by hosted desktop-build");
   assert.match(pionUpdater, /MACOSX_DEPLOYMENT_TARGET=12\.0 bash pion\/updater\/scripts\/build\.sh darwin-arm64/);
   assert.match(pionUpdater, /\[ "\$minos" = "12\.0" \]/);
   assert.match(pionUpdater, /pion\/app\/out\/mac\/stillfail-updater-darwin-arm64/);

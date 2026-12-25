@@ -48,8 +48,8 @@ fn cold_public_roundtrip(w : World, root : String) -> Result[Unit, String] {
 
   // 4) Public `restore_workspace` mid-unpack cancel regression (P1-1):
   //    Pack 1,500 1-KiB files, cancel `mid_tok` as soon as `workspace.restoring` begins receiving files,
-  //    verify restore returns Err while waiting for the in-process Rust writer to finish, cleans `workspace.restoring`
-  //    with 0 late writes after return, retains `workspace.tar.zst`, and immediate retry restores all 1,500 files cleanly.
+  //    verify restore returns Err once the in-process Rust writer ended, leaves what it made under that name alone with
+  //    0 late writes after return, retains `workspace.tar.zst`, and immediate retry restores all 1,500 files cleanly.
   let mid_room = data + "/sessions/chat/c-mid-cancel"
   let mid_ws = mid_room + "/workspace"
   if !station_sys::mkdir_p(mid_ws) { return Err("mkdir mid_ws") }
@@ -81,28 +81,35 @@ fn cold_public_roundtrip(w : World, root : String) -> Result[Unit, String] {
     })
     let r = host_upkeep::restore_workspace(w, mid_tok, data, mid_room, [mid_room])
     mid_done.store(1)
-    let slot = mid_res_slot.lock()
-    slot[0] = Some(r)
-    mid_res_slot.unlock()
+    mid_res_slot.with_lock(fn(slot) { slot[0] = Some(r) })
   })
-  let slot = mid_res_slot.lock()
-  let got_mid_err = match slot[0] { Some(Err(_)) => true; _ => false }
-  mid_res_slot.unlock()
+  let got_mid_err = mid_res_slot.with_lock(fn(slot) { match slot[0] { Some(Err(_)) => true; _ => false } })
   if saw_mid_write.load() != 1 { return Err("expected watcher to observe mid-unpack writes before cancelling") }
   if !got_mid_err { return Err("mid-unpack cancelled restore_workspace must return Err") }
   if station_sys::stat_raw_err(mid_room + "/workspace.tar.zst").is_err() { return Err("mid-unpack cancel must preserve source archive") }
-  if station_sys::stat_raw_err(mid_stage).is_ok() { return Err("mid-unpack cancel must clean workspace.restoring before returning") }
-  // Wait 200ms after return and verify zero late writes recreate or populate `workspace.restoring`!
+  if !host_upkeep::room_cold(mid_room) { return Err("a room whose restore was cut short must still say it is cold") }
+  if station_sys::read_dir(mid_ws).unwrap_or([]).length() != 0 { return Err("a restore cut short must put nothing at the workspace's path") }
+  let made = fn() -> String {
+    let out : Array[String] = []
+    let names = station_sys::read_dir(mid_stage).unwrap_or([])
+    names.sort()
+    for n in names { out.push(n + " " + station_sys::stat_raw_err(mid_stage + "/" + n).unwrap_or("")) }
+    out.join("\n")
+  }
+  let at_return = made()
+  if at_return == "" { return Err("mid-unpack cancel leaves what it made for the next restore to remove") }
+  // Wait 200ms after return and verify nothing is written into `workspace.restoring` any more!
   let wait_tok = host_runtime::CancelToken::new()
   let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, wait_tok)
   match opened {
     Ok(rc) => { let _ = rc.wait(w, 200); rc.close(w) }
     Err(e) => return Err(e)
   }
-  if station_sys::stat_raw_err(mid_stage).is_ok() { return Err("late background writes recreated workspace.restoring after cancel returned") }
+  if made() != at_return { return Err("late background writes into workspace.restoring after cancel returned") }
   // Immediate retry must succeed cleanly and restore all 1,500 files!
   host_upkeep::restore_workspace(w, host_runtime::CancelToken::new(), data, mid_room, [mid_room])?
   if station_sys::stat_raw_err(mid_room + "/workspace.tar.zst").is_ok() { return Err("retry restore should remove source archive") }
+  if station_sys::stat_raw_err(mid_stage).is_ok() { return Err("retry restore should leave no workspace.restoring") }
   match station_sys::read_dir(mid_ws) {
     Some(entries) if entries.length() == 1500 => ()
     Some(entries) => return Err("retry restore expected 1500 files, got " + entries.length().to_string())

@@ -61,22 +61,33 @@ pub fn chat_window_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRe
   p.ground(.By(fn() { sf::theme().p.bg })) |> ignore
   context_node(p)
   sfbase::feel_needed_node(p, own, r)
-  p.box(fn(col) {
-    col.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore
-    chat_body_nodes(col, own, r, tips, fn() { 0 }, fn(n) {
-      n
-      .box(fn(at) {
-        sfpages::chat_composer_node(at, own, r, shows=shows, tips=tips, apart=fn() { false }, over_it=fn(o) { wide_composer_bar_node(o, own, r, tips, fn() { 0 }) }, over_tall=fn() { 36.0 })
-      })
-      |> ignore
-    }, shows)
+  // (the chat's column, its bar over it, then the window's own panel: beside it in a wide window, over it from its
+  // end in a narrow one, window_side.pion)
+  p.row(.Is(true)) |> ignore
+  p.box(fn(chat_col) {
+    chat_col.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))).min_height(.Is(Some(0.0))) |> ignore
+    chat_col.box(fn(col) {
+      col.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore
+      chat_body_nodes(col, own, r, tips, fn() { 0 }, fn(n) {
+        n
+        .box(fn(at) {
+          sfpages::chat_composer_node(at, own, r, shows=shows, tips=tips, apart=fn() { false }, over_it=fn(o) {
+            // (none in a window too short for it beside what is read: which station and agents, 对话信息 in "…" says)
+            o.show(fn() { !sfbase::chat_window_short(o) }, at_once=true, fn(b) { wide_composer_bar_node(b, own, r, tips, fn() { 0 }) }) |> ignore
+          }, over_tall=fn() { if sfbase::chat_window_short(at) { 0.0 } else { 36.0 } })
+        })
+        |> ignore
+      }, shows)
+    })
+    |> ignore
+    chat_col.box(fn(o) {
+      o.over(.Is(true)) |> ignore
+      chat_bar_wide_node(o, own, fn() { Some(sfbase::Page::Chat(r)) }, chat_window_bar_ends(), tips, fn() { 0 })
+    })
+    |> ignore
   })
   |> ignore
-  p.box(fn(o) {
-    o.over(.Is(true)) |> ignore
-    chat_bar_wide_node(o, own, fn() { Some(sfbase::Page::Chat(r)) }, chat_window_bar_ends(), tips, fn() { 0 })
-  })
-  |> ignore
+  window_side_node(p, own, r, wid, tips)
   // (its title the chat's, as it is named anew)
   p.reacts(fn() {
     match sfbase::chat_view_now(own, r) {

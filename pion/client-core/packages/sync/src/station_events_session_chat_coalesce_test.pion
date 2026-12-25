@@ -1,0 +1,183 @@
+import "base_codec"
+import "crypto"
+import "effect"
+import "sql"
+import "store"
+import "wire"
+
+// Include the schema and every column, including blobs the shell would otherwise return as null.
+fn burst_disk_digest(db : sql::Sql) -> String {
+  let out : Array[String] = []
+  for row in mt_rows(db, "SELECT * FROM sqlite_master ORDER BY type, name") {
+    out.push(base_codec::json_stringify(base_codec::json_arr(row)))
+    if sql::col_text(row, 0) != "table" { continue }
+    let table = "\"" + sql::col_text(row, 1).replace("\"", "\"\"") + "\""
+    let cols : Array[String] = []
+    for info in mt_rows(db, "PRAGMA table_info(" + table + ")") {
+      let k = "\"" + sql::col_text(info, 1).replace("\"", "\"\"") + "\""
+      // chat_made_set distinguishes successive writes by flipping the same derived version.
+      let value = if sql::col_text(row, 1) == "chat" && sql::col_text(info, 1) == "made" {
+        "CASE WHEN made IN (8,-8) THEN 8 ELSE made END"
+      } else { k }
+      cols.push("typeof(" + k + "),hex(" + value + ")")
+    }
+    let rows : Array[String] = []
+    for r in mt_rows(db, "SELECT " + cols.join(",") + " FROM " + table) {
+      rows.push(base_codec::json_stringify(base_codec::json_arr(r)))
+    }
+    rows.sort()
+    out.push(rows.join("\n"))
+  }
+  crypto::sha256_hex(out.join("\n\n").to_bytes())
+}
+
+fn burst_slots(events : Array[wire::Event], expected : Array[Int], head : Option[String] = None) -> Unit {
+  let told : Array[Option[ParsedSseEvent]] = []
+  for ev in events { told.push(Some(ParsedSseEvent::{ ev, payload: Some(dk_parse(ev.data)) })) }
+  let _ = coalesce_burst_sessions_and_shared(told, head)
+  let slots : Array[Int] = []
+  for i in 0..<told.length() { if told[i].is_some() { slots.push(i) } }
+  ch_must(slots.length() == expected.length(), "slots for " + events[0].data + " got " + slots.length().to_string())
+  for i in 0..<slots.length() { ch_must(slots[i] == expected[i], "surviving slot") }
+}
+
+fn burst_disk_pair(
+  events : Array[wire::Event], slots : Array[Int], sliced : Bool = false, hold : Bool = false,
+  initial : Option[wire::Event] = None, callbacks : Int = -1, check : String = "", sidecars : Int = -1,
+) -> Unit {
+  burst_slots(events, slots)
+  let (a, sa) = burst_fixture()
+  let (b, sb) = burst_fixture()
+  let calls : Array[String] = []
+  let came : Array[String] = []
+  let missed = [0]
+  for core in [a, b] {
+    store::sessions_put(core.db, DL_ST, [rank_summary("seed")])
+    if let Some(row) = initial {
+      let _ = burst_apply(core, [row])
+      mt_run(core.db, "INSERT INTO sync_tag(station,kind,etag,scope) VALUES ('" + DL_ST + "','shared','v1','scope')")
+    }
+    // Keep the same viewer throughout both deliveries. The normal missed hook starts
+    // a marks fetch after commit, which would hold only the separately delivered tail.
+    core.events.set_missed_hook(fn() { missed[0] += 1 })
+    core.events.marks_pending = hold
+    core.events.on_chat_client_key = fn(_tx, id, key) {
+      calls.push(id + "/" + key)
+      sql::SqlResult::Ok(())
+    }
+    core.events.set_on_memory_event(fn(name, data) {
+      if name == "session-came" { came.push(j_str(data, "from")) }
+    })
+  }
+  for ev in events { let _ = burst_apply(a, [ev]) }
+  let before = calls.join(",")
+  calls.clear()
+  sb.ran.clear()
+  if sliced {
+    let chunk = b.events.prepare_sse_chunk_parsed(events, defer_non_coalesced=true)
+    match b.events.apply_sse_batch_parsed(chunk, already_coalesced=true) {
+      sql::SqlResult::Err(e) => panic(e.message)
+      _ => ()
+    }
+  } else {
+    let _ = burst_apply(b, events)
+  }
+  if sidecars >= 0 {
+    let mut n = 0
+    for q in sb.ran { if q.starts_with("INSERT INTO shared_sidecar") { n += 1 } }
+    ch_must(n == sidecars, "sidecar statements " + n.to_string())
+  }
+  if events[1].name == "missed" { ch_must(missed[0] == 2, "both deliveries resync") }
+  if callbacks >= 0 { ch_must(calls.length() == callbacks && calls.join(",") == before, "client key reconciliation") }
+  if hold {
+    for core in [a, b] {
+      guard core.events.shared_events.get("c1") is Some(Some(row)) else { panic("missing deferred row") }
+      ch_must(j_str(row, "summary") == "two", "latest deferred payload")
+    }
+  }
+  if came.length() > 0 || events[0].data.contains("\"from\"") { ch_must(came.join(",") == "old,old", "session-came") }
+  for core in [a, b] {
+    ch_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "flush")
+    if check != "" { ch_must(shs_int(core.db, check) == 1L, check) }
+  }
+  let left = burst_disk_digest(a.db)
+  let right = burst_disk_digest(b.db)
+  ch_must(left == right, events[0].data + " / " + events[1].name + " " + events[1].data + " " + left + " vs " + right)
+  ch_must(a.events.cursor.since() == b.events.cursor.since(), "cursor")
+  sa.dispose()
+  sb.dispose()
+}
+
+test "burst summaries keep cold insertion order with and without a pending count" {
+  let a = ssh_session("a", 1, "running")
+  let b = ssh_session("b", 2, "running")
+  let next = ssh_session("a", 3, "running")
+  let pending = ssh_pending("a", 1)
+  let order = "SELECT a.ord > b.ord FROM session a, session b WHERE a.key='a' AND b.key='b'"
+  burst_disk_pair([a, b, next], [0, 1], check=order)
+  burst_disk_pair([pending, b, next], [1, 2], check=order.replace(">", "<"))
+  burst_disk_pair([a, pending, b, next], [0, 2], check=order, sliced=true)
+}
+
+test "burst summaries preserve running, pending, arrival and archive transitions" {
+  let idle = ssh_session("a", 1, "idle")
+  let run = ssh_session("a", 2, "running")
+  let pending = ssh_pending("a", 2)
+  burst_disk_pair([idle, ssh_session("a", 3, "idle")], [0])
+  burst_disk_pair([idle, run], [0])
+  burst_disk_pair([run, idle, idle], [0, 1])
+  burst_disk_pair([idle, pending, pending], [0, 2])
+  burst_disk_pair([idle, pending, ssh_pending("a", 1)], [0, 1, 2], check="SELECT process='running' FROM session WHERE key='a'")
+  burst_disk_pair([ssh_session("a", 1, "idle", more=",\"from\":\"old\""), run], [0, 1])
+  burst_disk_pair([idle, ssh_session("a", 2, "idle", more=",\"archivedAt\":10")], [0, 1], check="SELECT a.listed=0 AND a.ord=s.ord-1 FROM session a, session s WHERE a.key='a' AND s.key='seed'")
+  burst_disk_pair([idle, ssh_removed("a"), run], [0, 1, 2])
+  burst_disk_pair([idle, csh_ev("missed", "{}"), run], [0, 1, 2])
+}
+
+test "burst summaries retain the live send signal before idle and ignore a replay replacement" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let st = ch_st("st1")
+  core.attach_station_transport(st, station.transport())
+  let ev = core.station_events(st).unwrap_or(core.events)
+  send_trace_call(core, st, 1, 10, "a")
+  station.answer("POST", "/threads/10/messages", 200, "{\"n\":4}")
+  let live = wire::Event::{ id: Some("ab.2"), name: "session", data: ssh_summary("a", 1, "running") }
+  let replay = wire::Event::{ id: Some("ab.1"), name: "session", data: live.data }
+  ev.woke.told_head = Some("ab.1")
+  burst_slots([live, replay], [0, 1], head=ev.woke.told_head)
+  match ev.apply_sse_batch([live, ssh_session("a", 2, "idle")]) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  let spans = traced_sends(core)
+  ch_must(spans.length() == 1 && j_str(span_attrs(spans[0]), "stillfail.outcome") == "live", "send-session")
+  core.stop()
+}
+
+test "burst shared rows retain barriers, inherited fields and keyed side effects" {
+  let one = csh_shared(csh_row(1, 1, "one", "running"))
+  let two = csh_shared(csh_row(1, 2, "two", "running"))
+  burst_disk_pair([one, two], [1], sidecars=1)
+  burst_disk_pair([one, two], [1], sliced=true, sidecars=1)
+  burst_disk_pair([one, two], [1], hold=true, sidecars=0)
+  for name in ["missed", "chat-shared-removed", "pin", "dismiss", "read", "mentioned", "hidden", "muted", "kept", "thread-removed", "chat-moved"] {
+    burst_disk_pair([one, csh_ev(name, "{\"id\":\"c1\",\"thread\":101,\"n\":1}"), two], [0, 1, 2])
+  }
+  for extra in [",\"clientKey\":\"old\"", ",\"named\":{}", ",\"desk\":true", ",\"readSeq\":2", ",\"mentionedSeq\":3", ",\"last\":{\"quotedOnly\":true}", ",\"last\":{\"authorName\":null,\"authorKind\":\"person\",\"author\":\"local\"}"] {
+    let prev = csh_shared(csh_row(1, 1, "one", "running", more=extra))
+    burst_disk_pair([prev, csh_shared(csh_row(1, 2, "two", "running", more=",\"named\":null"))], [0, 1])
+  }
+  burst_disk_pair([one, csh_shared(csh_row(1, 2, "two", "running", more=",\"archived\":true"))], [0, 1], check="SELECT count(*)=2 FROM chat WHERE id='c1'")
+  burst_disk_pair([one, csh_shared("{\"id\":\"c1\",\"title\":\"legacy\"}"), two], [0, 1, 2])
+}
+
+test "burst shared rows invalidate a validator on a round trip but keep it for identical rows" {
+  let a = csh_shared(csh_row(1, 1, "one", "running", more=",\"clientKey\":\"same\""))
+  let b = csh_shared(csh_row(1, 2, "two", "running", more=",\"clientKey\":\"same\""))
+  let tag = "SELECT count(*) FROM sync_tag WHERE kind='shared'"
+  burst_disk_pair([b, a], [1], initial=Some(a), callbacks=2, check=tag.replace("count(*)", "count(*)=0"))
+  // `initial=Some(a)` warms the 5-tuple shared_sidecar cache, so repeating `a` skips INSERT INTO shared_sidecar.
+  burst_disk_pair([a, a], [1], initial=Some(a), callbacks=0, check=tag, sidecars=0)
+}

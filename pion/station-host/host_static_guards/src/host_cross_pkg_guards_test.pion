@@ -1,0 +1,189 @@
+// Cross-package static source invariants moved from host_sessions so they run without compiling host_sessions.
+
+// Every write of a session's account or runtime is station_store's (session_switch.pion), and every record of a runtime
+// session it ran in (`ran_in`): no source of the host writes them another way.
+test "no host source writes a session's account or runtime, or a runtime session, but through station_store" (w : World) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let host = root + "/pion/station-host"
+  let found : Array[String] = []
+  let mut read = 0
+  for pkg in match guard_read_dir(w, host) { Some(ns) => ns; None => panic("read_dir") } {
+    if !pkg.starts_with("host_") { continue }
+    let src = host + "/" + pkg + "/src"
+    let names = match guard_read_dir(w, src) { Some(ns) => ns; None => continue }
+    for name in names {
+      if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
+      read += 1
+      let text = match guard_read_text(w, src + "/" + name) { Ok(s) => s; Err(_) => panic("read " + name) }
+      let lines = text.split("\n")
+      for i in 0..<lines.length() {
+        let line = lines[i]
+        let at = pkg + "/" + name + ":" + (i + 1).to_string()
+        if line.contains("INTO runtime_sessions") { found.push(at + " runtime_sessions") }
+        if !line.contains("UPDATE sessions SET") { continue }
+        let set = line.slice(line.index_of("UPDATE sessions SET") + 19, line.length())
+        let cols = if set.index_of(" WHERE ") >= 0 { set.slice(0, set.index_of(" WHERE ")) } else { set }
+        for part in cols.split(",") {
+          let name = (if part.index_of("=") >= 0 { part.slice(0, part.index_of("=")) } else { part }).trim()
+          if name == "profile" || name == "runtime" { found.push(at + " " + name) }
+        }
+      }
+    }
+  }
+  debug_assert(read > 100, "the host's sources read: " + read.to_string())
+  debug_assert(found.length() == 0, "written another way at: " + found.join(", "))
+}
+
+// (where the header is still named, and why that is not a member's request read in its own way)
+let CORE_LANG_KEPT : Array[(String, String)] = [
+  // the local admin's HTTP door: the config's language where it says none
+  ("/pion/station-host/host_sessions/src/routes.pion", "local admin"),
+  ("/pion/station-host/host_main/src/admin_drive.pion", "local admin"),
+  // a page's preview: the header is one a page's request does not carry on
+  ("/pion/station-host/host_sessions/src/member_preview.pion", "a hop header, not read"),
+  ("/pion/station-host/host_main/src/preview.pion", "a hop header, not read"),
+  // a preview's WebSocket: as jobs/preview.ts, the header else the browser's Accept-Language
+  ("/pion/station-host/host_main/src/preview_ws.pion", "jobs/preview.ts"),
+]
+
+fn cl_readers(w : World, root : String, dir : String, out : Array[String]) -> Unit {
+  let names = match guard_read_dir(w, root + dir) { Some(ns) => ns; None => return }
+  for name in names {
+    if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
+    let text = match guard_read_text(w, root + dir + "/" + name) { Ok(s) => s; Err(_) => panic("read " + dir + "/" + name) }
+    for line in text.split("\n") {
+      if line.trim().starts_with("//") { continue }
+      if line.contains("\"stillfail-lang\"") { out.push(dir + "/" + name); break }
+    }
+  }
+}
+
+test "no route reads stillfail-lang itself: every member's request goes through core_lang" (w : World) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let out : Array[String] = []
+  let host = "/pion/station-host"
+  for name in guard_read_dir(w, root + host).unwrap_or([]) {
+    if name.starts_with("host_") { cl_readers(w, root, host + "/" + name + "/src", out) }
+  }
+  let stray : Array[String] = []
+  for f in out {
+    let mut kept = false
+    for k in CORE_LANG_KEPT { if k.0 == f { kept = true } }
+    if !kept { stray.push(f) }
+  }
+  debug_assert(stray.length() == 0, "reading stillfail-lang themselves: " + stray.join(", "))
+}
+
+/// Every `.pion` file of a package's sources under `dir` (not a `*_test.pion` one, nor a test program's under a
+/// `tests` directory) that names `word`, as `root`-relative paths.
+fn fsp_naming(w : World, root : String, dir : String, word : String, out : Array[String]) -> Unit {
+  let names = match guard_read_dir(w, root + "/" + dir) {
+    Some(ns) => ns
+    None => return
+  }
+  for name in names {
+    if name.starts_with(".") || name == "tests" {
+      continue
+    }
+    let rel = dir + "/" + name
+    if !name.ends_with(".pion") {
+      fsp_naming(w, root, rel, word, out)
+      continue
+    }
+    if name.ends_with("_test.pion") {
+      continue
+    }
+    match guard_read_text(w, root + "/" + rel) {
+      Ok(s) => {
+        if s.contains(word) {
+          out.push(rel)
+        }
+      }
+      Err(_) => panic("read " + rel)
+    }
+  }
+}
+
+test "fresh schema: nothing but tests turn the kept schemas on" (w : World) {
+  let root = match guard_repo_root(w) {
+    Some(r) => r
+    None => panic("the repository's root")
+  }
+  let found : Array[String] = []
+  for dir in ["pion/station", "pion/station-main", "pion/station-host", "pion/station-test-harness"] {
+    fsp_naming(w, root, dir, "keep_fresh_schemas_in_tests", found)
+  }
+  debug_assert(
+    found.length() == 1 && found[0] == "pion/station-main/packages/station_store/src/fresh_schema.pion",
+    "keep_fresh_schemas_in_tests is named by a package source outside *_test.pion: " + found.join(", "),
+  )
+}
+
+// The lines (from 1) of `text`, a source, that write a sessions row (`… INTO sessions(`, any case), but in a `test` block.
+fn sr_inserts_in(text : String) -> Array[Int] {
+  let out : Array[Int] = []
+  let mut in_test = false
+  let lines = text.split("\n")
+  for i in 0..<lines.length() {
+    let line = lines[i]
+    // (a top-level item begins at the line's start: a `test` block's lines are the test's until the next one)
+    if line.starts_with("test \"") { in_test = true } else if line.starts_with("fn ") || line.starts_with("pub fn ") || line.starts_with("let ") || line.starts_with("pub let ") || line.starts_with("struct ") || line.starts_with("pub struct ") || line.starts_with("enum ") || line.starts_with("pub enum ") { in_test = false }
+    let lower = guard_ascii_lower(line)
+    if !in_test && (lower.contains("into sessions(") || lower.contains("into sessions (")) { out.push(i + 1) }
+  }
+  out
+}
+
+// Every sessions row the host's own sources (not their tests) write, as `<package>/src/<file>:<line>`, and how many
+// sources were read.
+fn sr_session_inserts(w : World) -> (Array[String], Int) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let host = root + "/pion/station-host"
+  let packages = match guard_read_dir(w, host) { Some(ns) => ns; None => panic("read_dir " + host) }
+  let out : Array[String] = []
+  let mut read = 0
+  for pkg in packages {
+    if !pkg.starts_with("host_") { continue }
+    let src = host + "/" + pkg + "/src"
+    let names = match guard_read_dir(w, src) { Some(ns) => ns; None => continue }
+    for name in names {
+      if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
+      let text = match guard_read_text(w, src + "/" + name) { Ok(s) => s; Err(_) => panic("read " + name) }
+      read = read + 1
+      for n in sr_inserts_in(text) { out.push(pkg + "/src/" + name + ":" + n.to_string()) }
+    }
+  }
+  (out, read)
+}
+
+test "a session's row is made only by station_store's insert_session_in" (w : World) {
+  let sample = "fn a() {\n  t.run(\"insert into Sessions (key) VALUES (?1)\", [])\n}\ntest \"t\" {\n  db.run(\"INSERT INTO sessions(key) VALUES(1)\", [])\n}\n"
+  debug_assert(sr_inserts_in(sample) == [2], "a function's write is found, a test's is not")
+  let (found, read) = sr_session_inserts(w)
+  debug_assert(read > 500, "the host's sources read: " + read.to_string())
+  debug_assert(found.length() == 0, "rows of sessions made apart from insert_session_in: " + found.join(", "))
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let store = match guard_read_text(w, root + "/pion/station-main/packages/station_store/src/store.pion") { Ok(s) => s; Err(_) => panic("read store.pion") }
+  debug_assert(store.split("INSERT INTO sessions (").length() - 1 == 1, "store.pion holds the one statement")
+}
+
+fn tw_writers(w : World, root : String, dir : String, out : Array[String]) -> Unit {
+  let names = match guard_read_dir(w, root + dir) { Some(ns) => ns; None => return }
+  for name in names {
+    if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
+    let text = match guard_read_text(w, root + dir + "/" + name) { Ok(s) => s; Err(_) => panic("read " + dir + "/" + name) }
+    if text.replace(" ", "").contains("INTOthreads(") { out.push(dir + "/" + name) }
+  }
+}
+
+test "no thread is made but through station_store's open_thread and open_thread_of" (w : World) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let out : Array[String] = []
+  let host = "/pion/station-host"
+  for name in guard_read_dir(w, root + host).unwrap_or([]) {
+    if name.starts_with("host_") { tw_writers(w, root, host + "/" + name + "/src", out) }
+  }
+  let main = "/pion/station-main/packages"
+  for name in guard_read_dir(w, root + main).unwrap_or([]) { tw_writers(w, root, main + "/" + name + "/src", out) }
+  debug_assert(out.length() == 1 && out[0] == main + "/station_store/src/open_thread.pion", "threads made elsewhere: " + out.join(", "))
+}

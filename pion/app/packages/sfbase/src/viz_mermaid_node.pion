@@ -1,10 +1,10 @@
 import "collections"
+import "crypto"
 import "sf"
 import "signals"
 import "ui"
 import "utf16"
 import "view"
-import "zip"
 
 // The core makes a Mermaid chart as SVG in the theme's colours. Press the picture or the button below it to open
 // the viewer. While the core makes the chart, show a placeholder. If it refuses, show the code.
@@ -128,8 +128,10 @@ fn mermaid_ways_node(v : view::View, open : () -> Unit, subtle : () -> Int64, ti
   v.box(fn(ways) {
     sf::style_node(ways, fn() { viz_ways }, loc="src/sfbase/viz_mermaid_node.pion@stillfail")
     ways.box(fn(k) {
-      sf::style_node(k, fn() { viz_way }, in_row=true, loc="src/sfbase/viz_mermaid_node.pion@stillfail")
-      sf::rippled_node(k, open, 6.0, label, loc="src/sfbase/viz_mermaid_node.pion@stillfail")
+      // (a key of an icon: round, in Comma's look rounded-sm; its press cut by the same corner there, still.fail's own
+      // 6 in its look, viz_way_press_corner)
+      sf::style_node(k, fn() { viz_way.then(ui::style(radius=sf::icon_key_radius())) }, in_row=true, loc="src/sfbase/viz_mermaid_node.pion@stillfail")
+      sf::rippled_node(k, open, sf::icon_key_corner(viz_way_press_corner), label, loc="src/sfbase/viz_mermaid_node.pion@stillfail")
       sf::icon_node(k, "expand", 14.0, .By(subtle), loc="src/sfbase/viz_mermaid_node.pion@stillfail") |> ignore
       sf::tip_node(tips, k, label) |> ignore
     }, loc="src/sfbase/viz_mermaid_node.pion@stillfail")
@@ -144,7 +146,7 @@ fn mermaid_ways_node(v : view::View, open : () -> Unit, subtle : () -> Int64, ti
 fn mermaid_full(station : String, svg : Bytes, w : Double, h : Double) -> Unit {
   let a : Attachment = Attachment::{
     name: MERMAID_FILE,
-    path: "draft:mermaid/" + utf16::exact_view(zip::sha256(svg), end=16),
+    path: "draft:mermaid/" + utf16::exact_view(crypto::sha256_hex(svg), end=16),
     size: svg.length().to_double(),
     width: w,
     height: h,

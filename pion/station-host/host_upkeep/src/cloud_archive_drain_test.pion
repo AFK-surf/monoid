@@ -1,0 +1,312 @@
+// A backlog of archived conversations drained (`station/test/cloud-archive.test.ts`, cloud-archive.ts `kick`,
+// `#sealGroups`, `#scanStatus`): every conversation of a round sealed, a batch past 8 MiB committed once its step is over, none due
+// passed over for the round's bound, those done passed over uncounted after a restart, rounds run while each moves
+// something, an Antigravity conversation in the home of a profile removed since sealed and let go (never through a link
+// in it), and a conversation let go or brought back told the copies, its chats quiet.
+
+import "base_codec"
+import "station_drivers"
+import "station_sys"
+
+/// `n` bytes that do not compress (xorshift), the same each run.
+fn drain_incompressible(n : Int) -> Bytes {
+  let out = Bytes::new(n)
+  let mut state = 11L
+  let mut i = 0
+  let limit = n - 7
+  while i < limit {
+    state = state ^ (state << 13L)
+    state = state ^ ((state >> 7L) & 0x01FFFFFFFFFFFFFFL)
+    state = state ^ (state << 17L)
+    out[i] = (state & 0xFFL).to_int().to_byte()
+    out[i + 1] = ((state >> 8L) & 0xFFL).to_int().to_byte()
+    out[i + 2] = ((state >> 16L) & 0xFFL).to_int().to_byte()
+    out[i + 3] = ((state >> 24L) & 0xFFL).to_int().to_byte()
+    out[i + 4] = ((state >> 32L) & 0xFFL).to_int().to_byte()
+    out[i + 5] = ((state >> 40L) & 0xFFL).to_int().to_byte()
+    out[i + 6] = ((state >> 48L) & 0xFFL).to_int().to_byte()
+    out[i + 7] = ((state >> 56L) & 0xFFL).to_int().to_byte()
+    i = i + 8
+  }
+  while i < n {
+    state = state ^ (state << 13L)
+    state = state ^ ((state >> 7L) & 0x01FFFFFFFFFFFFFFL)
+    state = state ^ (state << 17L)
+    out[i] = (state & 0xFFL).to_int().to_byte()
+    i = i + 1
+  }
+  out
+}
+
+fn drain_json(v : Option[base_codec::Json]) -> String {
+  match v { Some(j) => base_codec::json_stringify(j); None => "" }
+}
+
+fn drain_evicted(rig : CaRig, tid : Int64) -> Bool {
+  cb_count(rig.db, "SELECT COUNT(*) AS c FROM threads WHERE id = " + tid.to_string() + " AND cloud_evicted_at IS NOT NULL") == 1
+}
+
+test "drain: one round seals every conversation it looked at, a batch past 8 MiB committed once its step is over and the next begun, never leaving the rest for a pass of the cursor" (w : World) {
+  station_sys::set_world(w)
+  // (the step over at once: a commit at 8 MiB; not over: all three go in one, which costs what a small one does)
+  for step in [(0L, 2), (3600000L, 1)] {
+    let rig = CaRig::new()
+    let cloud = rig.cloud(seal_step_ms=step.0)
+    // (one sealed first by the same archive: the fence there and its target probed, each commit after one conditional
+    // write of the fence)
+    let _ = rig.add_archived("s0", 9L, 1000L, "rt-big-0")
+    rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+    let primed = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+    debug_assert(primed.sealed == 1, "primed")
+    for i in 1..<4 {
+      let rt = "rt-big-" + i.to_string()
+      let _ = rig.add_archived("s" + i.to_string(), i.to_int64(), 1000L + i.to_int64(), rt)
+      // (a subagent's transcript beside its own, 5 MiB: two of them past a batch's 8 MiB)
+      let sub = rig.home_dir + "/projects/x/" + rt + "/subagents"
+      debug_assert(station_sys::mkdir_p(sub), "mkdir subagents")
+      debug_assert(station_sys::write_file_atomic(sub + "/agent-a.jsonl", drain_incompressible(5242880)), "write subagent")
+    }
+    rig.now_ref[0] = 1003L + 2L * CLOUD_DAY_MS
+    let before = rig.bucket.conditional_puts
+    let r = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+    debug_assert(r.sealed == 3, "all sealed in the round, a batch past 8 MiB committed and the next begun: " + r.sealed.to_string())
+    debug_assert(cb_count(rig.db, "SELECT COUNT(*) AS c FROM cloud_archives") == 4, "four receipts")
+    let commits = rig.bucket.conditional_puts - before
+    debug_assert(commits == step.1, "commits, " + step.1.to_string() + " due: " + commits.to_string())
+    rig.db.close()
+    ca_cleanup(rig.root)
+  }
+}
+
+test "drain: small files, sent only as a batch commits, end it long before its step is over" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let cloud = rig.cloud(seal_step_ms=3600000L)
+  let _ = rig.add_archived("s0", 9L, 1000L, "rt-small-0")
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+  let primed = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(primed.sealed == 1, "primed")
+  for i in 1..<4 { let _ = rig.add_archived("s" + i.to_string(), i.to_int64(), 1000L + i.to_int64(), "rt-small-" + i.to_string()) }
+  // (each under what goes in a bundle, together past `LIVE_STEP_STAGED`: s1's alone fill a batch)
+  let sub = rig.home_dir + "/projects/x/rt-small-1/subagents"
+  debug_assert(station_sys::mkdir_p(sub), "mkdir subagents")
+  let body = drain_incompressible(409600)
+  for k in 0..<42 {
+    body[0] = k.to_byte()
+    debug_assert(station_sys::write_file_atomic(sub + "/agent-" + k.to_string() + ".jsonl", body), "write subagent")
+  }
+  rig.now_ref[0] = 1003L + 2L * CLOUD_DAY_MS
+  let before = rig.bucket.conditional_puts
+  let r = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  let commits = rig.bucket.conditional_puts - before
+  debug_assert(r.sealed == 3 && commits == 2, "all sealed, in two commits: " + r.sealed.to_string() + " in " + commits.to_string())
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "drain: a round that let go all it may leaves the next due conversation for the next round, not passed over" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  for i in 1..<4 { let _ = rig.add_archived("s" + i.to_string(), i.to_int64(), 1000L + i.to_int64(), "rt-ev-" + i.to_string()) }
+  rig.now_ref[0] = 1003L + 2L * CLOUD_DAY_MS
+  let sealed = match rig.cloud().upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(sealed.sealed == 3 && sealed.evicted == 0, "sealed, none due yet")
+  let cloud = rig.cloud(check_most=2, evict_most=1, evict_every_ms=0L)
+  rig.now_ref[0] = 1003L + 16L * CLOUD_DAY_MS
+  for round in 1..<4 {
+    let rr = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+    debug_assert(rr.evicted == 1, "round " + round.to_string() + " let go 1")
+    for i in 1..<4 {
+      debug_assert(drain_evicted(rig, i.to_int64()) == (i <= round), "in order: round " + round.to_string() + ", s" + i.to_string())
+    }
+  }
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "drain: a station started again goes past conversations whose archive is done and seals the next in its first round" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let _ = rig.add_archived("s1", 1L, 1000L, "rt-rs-1")
+  let _ = rig.add_archived("s2", 2L, 1001L, "rt-rs-2")
+  let _ = rig.add_archived("s3", 3L, 1002L, "rt-rs-3")
+  rig.now_ref[0] = 1002L + 16L * CLOUD_DAY_MS
+  let first = match rig.cloud().upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(first.sealed == 3 && first.evicted == 3, "sealed and let go")
+  // (s3's chat read back: sealed, on the disk again for its day of reading)
+  let targets = ca_backup_cfg(true, true, 15, "kept").s3
+  debug_assert(cloud_bring_back(rig.root, CA_ORIGIN, rig.db, targets, rig.bucket.send("kept"), rig.now_ref[0], "s3", true, true).is_ok(), "s3 back")
+  let _ = rig.add_archived("s4", 4L, 1003L, "rt-rs-4")
+  // A new process: no cursor, one conversation a round to look at.
+  let restarted = rig.cloud(check_most=1)
+  let r = match restarted.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(r.sealed == 1, "the conversation to seal, not one done already: " + r.sealed.to_string())
+  debug_assert(cb_count(rig.db, "SELECT COUNT(*) AS c FROM cloud_archives WHERE conversation_key = 's4'") == 1, "s4 sealed")
+  debug_assert(!drain_evicted(rig, 3L), "the one read back stays its day")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "drain: rounds go on while each moves something, and stop at the first that moves nothing" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  for i in 1..<4 { let _ = rig.add_archived("s" + i.to_string(), i.to_int64(), 1000L + i.to_int64(), "rt-dr-" + i.to_string()) }
+  let cloud = rig.cloud(seal_most=1)
+  rig.now_ref[0] = 1003L + 2L * CLOUD_DAY_MS
+  let between : Array[Int] = [0]
+  let count = fn() -> Unit { between[0] = between[0] + 1 }
+  match cloud.drain(rig.db, rig.now_ref[0], count) { Ok(_) => (); Err(e) => panic(e) }
+  debug_assert(cb_count(rig.db, "SELECT COUNT(*) AS c FROM cloud_archives") == 3, "all sealed by one drain")
+  debug_assert(between[0] == 3, "three rounds that sealed, one that found nothing: " + between[0].to_string())
+  between[0] = 0
+  match cloud.drain(rig.db, rig.now_ref[0], count) { Ok(_) => (); Err(e) => panic(e) }
+  debug_assert(between[0] == 0, "nothing left: one round")
+  let _ = rig.add_archived("s4", 4L, 1004L, "rt-dr-4")
+  rig.bucket.fail_puts = true
+  rig.now_ref[0] = 1004L + 2L * CLOUD_DAY_MS
+  match cloud.drain(rig.db, rig.now_ref[0], count) { Ok(_) => (); Err(e) => panic(e) }
+  debug_assert(between[0] == 0, "a target that refuses: no round after round")
+  debug_assert(cb_count(rig.db, "SELECT COUNT(*) AS c FROM cloud_archives WHERE conversation_key = 's4'") == 0, "s4 not sealed")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "drain: an Antigravity conversation kept in the home of a profile removed since is sealed, let go and brought back" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let _ = rig.add_archived("s1", 1L, 1000L, "rt-gone")
+  let agy_id = "bbbbbbbb-0000-4000-8000-000000000009"
+  cb_run(rig.db, "INSERT INTO runtime_sessions (session_key, id, profile, at, runtime) VALUES ('s1', '" + agy_id + "', 'gone', 0, 'agy')")
+  let home = rig.root + "/homes/gone"
+  let k = match station_drivers::agy_kept(home, agy_id, "/") { Some(k) => k; None => panic("kept") }
+  debug_assert(station_sys::mkdir_p(k.brain), "mkdir brain")
+  let conv_db = k.db[0]
+  debug_assert(station_sys::mkdir_p(station_drivers::agy_cli(home, "/") + "/conversations"), "mkdir conversations")
+  debug_assert(station_sys::write_file_atomic(conv_db, "the conversation".to_bytes()), "write conversation")
+  debug_assert(station_sys::write_file_atomic(k.brain + "/plan.md", "its plan".to_bytes()), "write plan")
+  let cloud = rig.cloud()
+  rig.now_ref[0] = 1000L + 16L * CLOUD_DAY_MS
+  let r = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(r.sealed == 1 && r.evicted == 1, "sealed and let go")
+  debug_assert(station_sys::lstat_raw(conv_db).is_none(), "its conversation left the disk with the rest")
+  debug_assert(station_sys::lstat_raw(k.brain + "/plan.md").is_none(), "its plan too")
+  let targets = ca_backup_cfg(true, true, 15, "kept").s3
+  debug_assert(cloud_bring_back(rig.root, CA_ORIGIN, rig.db, targets, rig.bucket.send("kept"), rig.now_ref[0], "s1", true, true).is_ok(), "back")
+  match station_sys::read_file_strict(conv_db) {
+    Ok(b) => debug_assert(b.to_string() == "the conversation", "conversation brought back")
+    Err(_) => panic("conversation not brought back")
+  }
+  match station_sys::read_file_strict(k.brain + "/plan.md") {
+    Ok(b) => debug_assert(b.to_string() == "its plan", "plan brought back")
+    Err(_) => panic("plan not brought back")
+  }
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "drain: a conversation let go is told quietly: its chat changed for no device" {
+  let told = match base_codec::json_parse(cloud_evicted_changes_json([10L], ["s1"])) { Ok(v) => v; Err(_) => panic("json") }
+  let rows = match told { Arr(xs) => xs; _ => panic("rows") }
+  debug_assert(rows.length() == 2, "its thread and its session")
+  debug_assert(drain_json(base_codec::json_get(rows[0], "type")) == "\"thread\"", "thread first")
+  debug_assert(drain_json(base_codec::json_get(rows[0], "quiet")) == "true", "its chat quiet: no device told to read it again")
+  debug_assert(drain_json(base_codec::json_get(rows[1], "type")) == "\"session\"", "then its session")
+}
+
+test "drain: what is brought back is told the copies at once: its chat, its files, a chat whose files then fail, and one brought back whole to be sealed again" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (tr, _, _) = rig.add_archived("s1", 1L, 1000L, "rt-back-1")
+  let told : Array[String] = []
+  let on_back = fn(ts : Array[Int64], ss : Array[String]) -> Unit { told.push(cloud_evicted_changes_json(ts, ss)) }
+  let cloud = rig.cloud(on_evicted=on_back)
+  rig.now_ref[0] = 1000L + 16L * CLOUD_DAY_MS
+  let r = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(r.evicted == 1, "let go")
+  let thread_row = "[{\"type\":\"thread\",\"id\":1,\"quiet\":true}]"
+  let session_row = "[{\"type\":\"session\",\"key\":\"s1\"}]"
+  let targets = ca_backup_cfg(true, true, 15, "kept").s3
+  // Its chat alone.
+  told.clear()
+  debug_assert(cloud_bring_back(rig.root, CA_ORIGIN, rig.db, targets, rig.bucket.send("kept"), rig.now_ref[0], "s1", true, false, on_back=on_back).is_ok(), "chat back")
+  debug_assert(told == [thread_row], "chat back told: " + told.length().to_string())
+  // Its files alone.
+  told.clear()
+  debug_assert(cloud_bring_back(rig.root, CA_ORIGIN, rig.db, targets, rig.bucket.send("kept"), rig.now_ref[0], "s1", false, true, on_back=on_back).is_ok(), "files back")
+  debug_assert(told == [session_row], "files back told")
+  // Let go again, then its chat back and its files failing (where they go is a file): the chat told all the same.
+  rig.now_ref[0] = rig.now_ref[0] + 2L * CLOUD_DAY_MS
+  match cloud.evict_now(rig.db, "s1") { Ok(v) => debug_assert(v, "let go again"); Err(e) => panic(e) }
+  debug_assert(station_sys::lstat_raw(tr).is_none(), "its transcript went")
+  let dir = rig.home_dir + "/projects/x"
+  let _ = ca_rm_tree_under(dir, station_sys::realpath(rig.root).unwrap_or(rig.root))
+  debug_assert(station_sys::write_file_atomic(dir, "in the way".to_bytes()), "a file where its directory was")
+  told.clear()
+  debug_assert(cloud_bring_back(rig.root, CA_ORIGIN, rig.db, targets, rig.bucket.send("kept"), rig.now_ref[0], "s1", true, true, on_back=on_back).is_err(), "its files fail")
+  debug_assert(told == [thread_row], "its chat back told though its files failed")
+  let _ = station_sys::unlink(dir)
+  debug_assert(station_sys::mkdir_p(dir), "its directory again")
+  debug_assert(cloud_bring_back(rig.root, CA_ORIGIN, rig.db, targets, rig.bucket.send("kept"), rig.now_ref[0], "s1", false, true, on_back=on_back).is_ok(), "files back")
+  // Let go again, then gone on with: brought back whole to be sealed again, told.
+  rig.now_ref[0] = rig.now_ref[0] + 2L * CLOUD_DAY_MS
+  match cloud.evict_now(rig.db, "s1") { Ok(v) => debug_assert(v, "let go a third time"); Err(e) => panic(e) }
+  cb_run(rig.db, "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (1, 3, 'message', 'm3', 'person', 'lin@example.com', 'while away', 3)")
+  told.clear()
+  let again = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(again.sealed >= 1, "sealed again")
+  debug_assert(told.length() >= 2 && told[0] == thread_row && told[1] == session_row, "brought back whole, told: " + told.length().to_string())
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "drain: an Antigravity conversation's files reached through a link in a home are neither sealed nor let go: what the link leads to stays" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let _ = rig.add_archived("s1", 1L, 1000L, "rt-link")
+  let agy_id = "bbbbbbbb-0000-4000-8000-00000000000a"
+  cb_run(rig.db, "INSERT INTO runtime_sessions (session_key, id, profile, at, runtime) VALUES ('s1', '" + agy_id + "', 'gone', 0, 'agy')")
+  // (somewhere else of the station's, no home: what a link in a removed profile's home leads to)
+  let elsewhere = rig.root + "/elsewhere"
+  debug_assert(station_sys::mkdir_p(elsewhere + "/conversations") && station_sys::mkdir_p(elsewhere + "/brain/" + agy_id), "mkdir elsewhere")
+  debug_assert(station_sys::write_file_atomic(elsewhere + "/conversations/" + agy_id + ".db", "not its own".to_bytes()), "write db")
+  debug_assert(station_sys::write_file_atomic(elsewhere + "/brain/" + agy_id + "/plan.md", "not its own either".to_bytes()), "write plan")
+  let cli = station_drivers::agy_cli(rig.root + "/homes/gone", "/")
+  debug_assert(station_sys::mkdir_p(cli), "mkdir cli")
+  debug_assert(station_sys::symlink(elsewhere + "/conversations", cli + "/conversations"), "link conversations")
+  debug_assert(station_sys::symlink(elsewhere + "/brain", cli + "/brain"), "link brain")
+  let cloud = rig.cloud()
+  rig.now_ref[0] = 1000L + 16L * CLOUD_DAY_MS
+  let r = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(r.sealed == 1 && r.evicted == 1, "sealed and let go")
+  match station_sys::read_file_strict(elsewhere + "/conversations/" + agy_id + ".db") {
+    Ok(b) => debug_assert(b.to_string() == "not its own", "what the link leads to stays")
+    Err(_) => panic("what the link leads to was let go")
+  }
+  match station_sys::read_file_strict(elsewhere + "/brain/" + agy_id + "/plan.md") {
+    Ok(b) => debug_assert(b.to_string() == "not its own either", "its brain's link too")
+    Err(_) => panic("what the brain link leads to was let go")
+  }
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "drain: while no round may let any go, those due are passed over and the next to seal is sealed" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let _ = rig.add_archived("s1", 1L, 1000L, "rt-held-1")
+  let _ = rig.add_archived("s2", 2L, 1001L, "rt-held-2")
+  rig.now_ref[0] = 1001L + 2L * CLOUD_DAY_MS
+  let sealed = match rig.cloud().upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(sealed.sealed == 2 && sealed.evicted == 0, "both sealed, none due")
+  let _ = rig.add_archived("s3", 3L, 1002L, "rt-held-3")
+  let cloud = rig.cloud(check_most=1)
+  rig.now_ref[0] = 1002L + 16L * CLOUD_DAY_MS
+  let first = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(first.sealed == 0 && first.evicted == 1, "s1 let go: none may go for a while")
+  let second = match cloud.upkeep(rig.db, rig.now_ref[0] + 60000L) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(second.sealed == 1 && second.evicted == 0, "s2 due, passed over uncounted; s3 sealed")
+  debug_assert(cb_count(rig.db, "SELECT COUNT(*) AS c FROM cloud_archives WHERE conversation_key = 's3'") == 1, "s3 sealed")
+  debug_assert(!drain_evicted(rig, 2L), "s2 waits")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}

@@ -14,6 +14,21 @@ pub let JOB_ENDED_BY_TIME_FROM_SQL : String = " FROM job_ended_by_time e CROSS J
 pub let JOB_ENDED_BY_TIME_WHERE_SQL : String = " WHERE e.ended_at > ?1 AND j.started_at < ?2"
 pub let JOB_WORKLOAD_ENDED_FROM_SQL : String = " FROM job_workload_ended w"
 pub let TURN_WORKLOAD_ENDED_FROM_SQL : String = " FROM turn_workload_ended w"
+/// The ended turns of a window from the covering lookup alone: whose they are is looked up once a session
+/// (`SESSIONS_WS_OF_SQL`), never joined to `sessions` once a turn.
+pub let TURN_WORKLOAD_ENDED_SQL : String = "SELECT w.session_key, w.started_at, w.ended_at" + TURN_WORKLOAD_ENDED_FROM_SQL + " WHERE w.ended_at > ?1 AND w.started_at < ?2"
+/// The same from `turns` while `turn_workload_ended` is still being built.
+pub let TURNS_ENDED_SQL : String = "SELECT t.session_key, t.started_at, t.ended_at FROM turns t INDEXED BY turns_ended WHERE t.ended_at > ?1 AND t.started_at < ?2 AND t.id IS NOT NULL AND COALESCE(t.kind, '') != 'title' AND t.ended_at > t.started_at"
+/// The ended jobs of a window from the covering lookup alone (sessions and `remote_runs` looked up once after).
+pub let JOB_WORKLOAD_ENDED_SQL : String = "SELECT w.is_remote, w.scope, w.id, w.rr_session, w.exited_or_code, w.started_at, w.ended_at, w.restarts, w.ran_at" + JOB_WORKLOAD_ENDED_FROM_SQL + " WHERE w.ended_at > ?1 AND w.started_at < ?2"
+/// Each listed session's workspace, from the `sessions_ws` covering index alone (a listed key with no row: none).
+pub let SESSIONS_WS_OF_SQL : String = "SELECT s.key, s.ws FROM json_each(?1) k CROSS JOIN sessions s INDEXED BY sessions_ws ON s.key = k.value"
+/// The same on a store from before `sessions_ws`.
+pub let SESSIONS_WS_OF_FALLBACK_SQL : String = "SELECT s.key, s.ws FROM json_each(?1) k CROSS JOIN sessions s ON s.key = k.value"
+/// When each listed job began running here as another station's task (`remote_runs` by its primary key).
+pub let REMOTE_RUNS_OF_SQL : String = "SELECT rr.job, rr.session, rr.at FROM json_each(?1) k CROSS JOIN remote_runs rr ON rr.job = k.value"
+/// The most keys one lookup above is given.
+let WL_KEYS_CHUNK : Int = 1000
 
 struct Span64 {
   start_ms : Int64
@@ -56,11 +71,11 @@ fn wl_find_byte(s : String, target : Int, from_idx : Int) -> Int {
   -1
 }
 
-fn wl_add_span(by_session : Map[Int64, Int], slots : Array[Array[Span64]], s_id : Int64, start_ms : Int64, end_ms : Int64) -> Unit {
-  match by_session.get(s_id) {
+fn wl_add_span(by_session : Map[String, Int], slots : Array[Array[Span64]], sk : String, start_ms : Int64, end_ms : Int64) -> Unit {
+  match by_session.get(sk) {
     Some(slot) => slots[slot].push(Span64::{ start_ms: start_ms, end_ms: end_ms })
     None => {
-      by_session.set(s_id, slots.length())
+      by_session.set(sk, slots.length())
       slots.push([Span64::{ start_ms: start_ms, end_ms: end_ms }])
     }
   }
@@ -212,33 +227,207 @@ fn wl_bind_job_vis(
   "(CASE WHEN substr(j.session_key, 1, 7) = 'remote:' THEN " + remote_vis + " ELSE " + local_vis + " END)"
 }
 
-/// Build a SQLite boolean expression for `job_visible` against covering `job_workload_ended` (`w.is_remote`, `w.scope`).
-fn wl_bind_workload_vis(
-  params : Array[base_codec::Json],
+/// `sees_ws(viewer, ws)` of a session's workspace, as `wl_sess_ws_sql` says it in SQL.
+pub fn wl_sees_ws(ws_opt : Option[String], viewer_ws_opt : Option[String], allow_null_ws : Bool) -> Bool {
+  match ws_opt {
+    Some(ws) => match viewer_ws_opt {
+      Some(v) => ws == v
+      None => false
+    }
+    None => allow_null_ws
+  }
+}
+
+/// Whether a local job's session is the viewer's (as `wl_bind_job_vis` says it of a local job): one with no row in `sessions`
+/// (`exists` false) counts as the home workspace's.
+pub fn wl_sess_visible_local(
+  exists : Bool,
+  ws_opt : Option[String],
+  viewer_ws_opt : Option[String],
+  allow_null_ws : Bool,
+  viewer_home : Bool,
+) -> Bool {
+  if exists { wl_sees_ws(ws_opt, viewer_ws_opt, allow_null_ws) } else { viewer_home }
+}
+
+/// Whether a turn's session is the viewer's: only a session with a row (a turn's was joined to `sessions`).
+fn wl_turn_visible(ws_of : Map[String, Option[String]], sk : String, viewer_ws_opt : Option[String], allow_null_ws : Bool) -> Bool {
+  match ws_of.get(sk) {
+    Some(ws_opt) => wl_sees_ws(ws_opt, viewer_ws_opt, allow_null_ws)
+    None => false
+  }
+}
+
+/// Looks up the workspace of each of `keys` not looked up yet, once a session, by `WL_KEYS_CHUNK` at a time: a key
+/// with a row lands in `ws_of` (its `ws`), one without stays out of it; both are marked in `checked`.
+fn wl_load_sessions_ws(
+  db : sql_db::Db,
+  indexed : Bool,
+  keys : Array[String],
+  checked : Map[String, Bool],
+  ws_of : Map[String, Option[String]],
+) -> Result[Unit, sql_db::SqlError] {
+  let want : Array[String] = []
+  for k in keys {
+    if !checked.contains(k) {
+      checked.set(k, true)
+      want.push(k)
+    }
+  }
+  let sql = if indexed { SESSIONS_WS_OF_SQL } else { SESSIONS_WS_OF_FALLBACK_SQL }
+  let mut i = 0
+  while i < want.length() {
+    let end = if i + WL_KEYS_CHUNK < want.length() { i + WL_KEYS_CHUNK } else { want.length() }
+    let chunk : Array[String] = []
+    for j in i..<end {
+      chunk.push(want[j])
+    }
+    match db.each_row(sql, [readops_core::key_set_json(chunk)], fn(cur : sql_db::RowCursor) -> Unit {
+      ws_of.set(cur.str(0), cur.opt_str(1))
+    }) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    i = end
+  }
+  Ok(())
+}
+
+/// A local ended job's span, kept until its session's workspace is looked up.
+struct WlLocalSpan {
+  sess_key : String
+  span : Span64
+}
+
+/// Another station's ended task, kept until `remote_runs` says when it began running here.
+struct WlRemoteRun {
+  id : String
+  rr_session : String
+  started_at : Int64
+  ended_at : Int64
+}
+
+/// The window's ended jobs from `job_workload_ended` alone (`JOB_WORKLOAD_ENDED_SQL`), as the joins of `sessions` and
+/// `remote_runs` there were said: each local job's session looked up once (`wl_load_sessions_ws`, sharing what the
+/// turns looked up), and `remote_runs` only for the viewer's tasks that need it, at once by their ids.
+fn wl_ended_jobs(
+  db : sql_db::Db,
+  from_ms : Int64,
+  eff_as_of : Int64,
   viewer_ws_opt : Option[String],
   allow_null_ws : Bool,
   viewer_home : Bool,
   remote_pfx_valid : Bool,
-) -> String {
-  let ws_param_idx = match viewer_ws_opt {
-    Some(w) => {
-      params.push(base_codec::json_str(w))
-      params.length()
+  has_remote_runs : Bool,
+  has_sessions_ws : Bool,
+  sess_checked : Map[String, Bool],
+  sess_ws : Map[String, Option[String]],
+  job_spans : Array[Span64],
+  task_spans : Array[Span64],
+) -> Result[Unit, sql_db::SqlError] {
+  let local : Array[WlLocalSpan] = []
+  let local_keys : Array[String] = []
+  let remote : Array[WlRemoteRun] = []
+  match db.each_row(
+    JOB_WORKLOAD_ENDED_SQL,
+    [sql_db::int64_to_json(from_ms), sql_db::int64_to_json(eff_as_of)],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      let is_remote = cur.raw_i64(0) != 0L
+      let sess_key = cur.str(1)
+      if is_remote && !(remote_pfx_valid && viewer_ws_opt == Some(sess_key)) {
+        return
+      }
+      let started_at = cur.raw_i64(5)
+      let ended_at = cur.raw_i64(6)
+      let raw_start : Option[Int64] = match cur.opt_i64(8) {
+        Some(ra) => if ended_at > ra { Some(ra) } else { None }
+        None => {
+          if cur.raw_i64(7) != 0L {
+            None
+          } else if is_remote {
+            match cur.opt_str(3) {
+              Some(rr_session) if has_remote_runs => {
+                remote.push(WlRemoteRun::{ id: cur.str(2), rr_session: rr_session, started_at: started_at, ended_at: ended_at })
+              }
+              _ => ()
+            }
+            None
+          } else if ended_at > started_at && cur.raw_i64(4) != 0L {
+            Some(started_at)
+          } else {
+            None
+          }
+        }
+      }
+      match raw_start {
+        Some(rs) => {
+          let cs = wl_max64(from_ms, rs)
+          let ce = wl_min64(eff_as_of, ended_at)
+          if ce > cs {
+            if is_remote {
+              task_spans.push(Span64::{ start_ms: cs, end_ms: ce })
+            } else {
+              local.push(WlLocalSpan::{ sess_key: sess_key, span: Span64::{ start_ms: cs, end_ms: ce } })
+              local_keys.push(sess_key)
+            }
+          }
+        }
+        None => ()
+      }
+    },
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  if local.length() > 0 {
+    match wl_load_sessions_ws(db, has_sessions_ws, local_keys, sess_checked, sess_ws) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
     }
-    None => 0
+    for i in 0..<local.length() {
+      let l = local[i]
+      let visible = match sess_ws.get(l.sess_key) {
+        Some(ws_opt) => wl_sess_visible_local(true, ws_opt, viewer_ws_opt, allow_null_ws, viewer_home)
+        None => wl_sess_visible_local(false, None, viewer_ws_opt, allow_null_ws, viewer_home)
+      }
+      if visible {
+        job_spans.push(l.span)
+      }
+    }
   }
-  let local_sess = wl_sess_ws_sql(ws_param_idx, viewer_ws_opt, allow_null_ws)
-  let local_vis = if viewer_home {
-    "(s.key IS NULL OR " + local_sess + ")"
-  } else {
-    "(s.key IS NOT NULL AND " + local_sess + ")"
+  let mut i = 0
+  while i < remote.length() {
+    let end = if i + WL_KEYS_CHUNK < remote.length() { i + WL_KEYS_CHUNK } else { remote.length() }
+    let ids : Array[String] = []
+    for j in i..<end {
+      ids.push(remote[j].id)
+    }
+    let ran : Map[String, (String, Int64)] = Map::new()
+    match db.each_row(REMOTE_RUNS_OF_SQL, [readops_core::key_set_json(ids)], fn(cur : sql_db::RowCursor) -> Unit {
+      ran.set(cur.str(0), (cur.str(1), cur.raw_i64(2)))
+    }) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    for j in i..<end {
+      let r = remote[j]
+      match ran.get(r.id) {
+        Some((session, at)) if session == r.rr_session => {
+          let st = wl_max64(r.started_at, at)
+          if r.ended_at > st {
+            let cs = wl_max64(from_ms, st)
+            let ce = wl_min64(eff_as_of, r.ended_at)
+            if ce > cs {
+              task_spans.push(Span64::{ start_ms: cs, end_ms: ce })
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    i = end
   }
-  let remote_vis = if remote_pfx_valid {
-    "(w.scope = ?" + ws_param_idx.to_string() + ")"
-  } else {
-    "(0)"
-  }
-  "(CASE WHEN w.is_remote = 1 THEN " + remote_vis + " ELSE " + local_vis + " END)"
+  Ok(())
 }
 
 pub fn usage_workload(
@@ -299,16 +488,21 @@ pub fn usage_workload(
     None => (false, "")
   }
 
-  let by_session : Map[Int64, Int] = Map::new()
+  let by_session : Map[String, Int] = Map::new()
   let session_slots : Array[Array[Span64]] = []
+  // Each session's workspace, looked up once a read for its turns and jobs alike (`wl_load_sessions_ws`).
+  let has_sessions_ws = match db.has_schema("index", "sessions_ws") {
+    Ok(b) => b
+    Err(e) => return Err(readops_core::map_sql_err(e))
+  }
+  let sess_checked : Map[String, Bool] = Map::new()
+  let sess_ws : Map[String, Option[String]] = Map::new()
+  // (a viewer seeing no workspace at all sees no session's turns)
+  let sees_any_session = viewer_ws_opt is Some(_) || allow_null_ws
 
-  if eff_as_of > from_ms {
-    let has_tw_meta = match db.has_schema("table", "turn_workload_meta") {
-      Ok(b) => b
-      Err(e) => return Err(readops_core::map_sql_err(e))
-    }
-    let has_tw_ended = match db.has_schema("table", "turn_workload_ended") {
-      Ok(b) => b
+  if eff_as_of > from_ms && sees_any_session {
+    let (has_tw_meta, has_tw_ended) = match db.has_schemas([("table", "turn_workload_meta"), ("table", "turn_workload_ended")]) {
+      Ok(got) => (got[0], got[1])
       Err(e) => return Err(readops_core::map_sql_err(e))
     }
     let mut tw_ready = false
@@ -323,23 +517,13 @@ pub fn usage_workload(
         Err(e) => return Err(readops_core::map_sql_err(e))
       }
     }
-    let turns_ws_sql = wl_sess_ws_sql(3, viewer_ws_opt, allow_null_ws)
-    let turns_params : Array[base_codec::Json] = match viewer_ws_opt {
-      Some(w) => [sql_db::int64_to_json(from_ms), sql_db::int64_to_json(eff_as_of), base_codec::json_str(w)]
-      None => [sql_db::int64_to_json(from_ms), sql_db::int64_to_json(eff_as_of)]
-    }
-    let ended_turns_sql = if tw_ready {
-      "SELECT s.rowid, w.started_at, w.ended_at" +
-      TURN_WORKLOAD_ENDED_FROM_SQL +
-      " JOIN sessions s ON s.key = w.session_key WHERE w.ended_at > ?1 AND w.started_at < ?2 AND " +
-      turns_ws_sql
-    } else {
-      "SELECT s.rowid, t.started_at, t.ended_at FROM turns t INDEXED BY turns_ended JOIN sessions s ON s.key = t.session_key WHERE t.ended_at > ?1 AND t.started_at < ?2 AND t.id IS NOT NULL AND COALESCE(t.kind, '') != 'title' AND t.ended_at > t.started_at AND " +
-      turns_ws_sql
-    }
+    // The window's ended turns by session first, then each session's workspace once.
+    let ended_keys : Array[String] = []
+    let ended_slot : Map[String, Int] = Map::new()
+    let ended_slots : Array[Array[Span64]] = []
     match db.each_row(
-      ended_turns_sql,
-      turns_params,
+      if tw_ready { TURN_WORKLOAD_ENDED_SQL } else { TURNS_ENDED_SQL },
+      [sql_db::int64_to_json(from_ms), sql_db::int64_to_json(eff_as_of)],
       fn(cur : sql_db::RowCursor) -> Unit {
         let s0 = cur.raw_i64(1)
         let e0 = cur.raw_i64(2)
@@ -349,32 +533,51 @@ pub fn usage_workload(
         let cs = wl_max64(from_ms, s0)
         let ce = wl_min64(eff_as_of, e0)
         if ce > cs {
-          wl_add_span(by_session, session_slots, cur.raw_i64(0), cs, ce)
+          let sk = cur.str(0)
+          match ended_slot.get(sk) {
+            Some(slot) => ended_slots[slot].push(Span64::{ start_ms: cs, end_ms: ce })
+            None => {
+              ended_slot.set(sk, ended_slots.length())
+              ended_keys.push(sk)
+              ended_slots.push([Span64::{ start_ms: cs, end_ms: ce }])
+            }
+          }
         }
       },
     ) {
       Ok(_) => ()
       Err(e) => return Err(readops_core::map_sql_err(e))
     }
+    match wl_load_sessions_ws(db, has_sessions_ws, ended_keys, sess_checked, sess_ws) {
+      Ok(_) => ()
+      Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+    for i in 0..<ended_keys.length() {
+      let sk = ended_keys[i]
+      if wl_turn_visible(sess_ws, sk, viewer_ws_opt, allow_null_ws) {
+        by_session.set(sk, session_slots.length())
+        session_slots.push(ended_slots[i])
+      }
+    }
 
-    let running_sessions : Array[(Int64, String)] = []
+    let running_sessions : Array[String] = []
     let run_ws_sql = wl_sess_ws_sql(1, viewer_ws_opt, allow_null_ws)
     let run_params : Array[base_codec::Json] = match viewer_ws_opt {
       Some(w) => [base_codec::json_str(w)]
       None => []
     }
     match db.each_row(
-      "SELECT s.rowid, s.key FROM sessions s INDEXED BY sessions_running WHERE s.running = 1 AND " + run_ws_sql,
+      "SELECT s.key FROM sessions s INDEXED BY sessions_running WHERE s.running = 1 AND " + run_ws_sql,
       run_params,
       fn(cur : sql_db::RowCursor) -> Unit {
-        running_sessions.push((cur.raw_i64(0), cur.str(1)))
+        running_sessions.push(cur.str(0))
       },
     ) {
       Ok(_) => ()
       Err(e) => return Err(readops_core::map_sql_err(e))
     }
     for i in 0..<running_sessions.length() {
-      let (s_id, sk) = running_sessions[i]
+      let sk = running_sessions[i]
       match db.each_row(
         "SELECT kind, started_at, ended_at FROM turns INDEXED BY turns_by_session WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",
         [base_codec::json_str(sk)],
@@ -384,7 +587,7 @@ pub fn usage_workload(
             if s0 < eff_as_of {
               let cs = wl_max64(from_ms, s0)
               if eff_as_of > cs {
-                wl_add_span(by_session, session_slots, s_id, cs, eff_as_of)
+                wl_add_span(by_session, session_slots, sk, cs, eff_as_of)
               }
             }
           }
@@ -512,12 +715,8 @@ pub fn usage_workload(
   }
 
   if eff_as_of > from_ms {
-    let has_wl_meta = match db.has_schema("table", "job_workload_meta") {
-      Ok(b) => b
-      Err(e) => return Err(readops_core::map_sql_err(e))
-    }
-    let has_wl_ended = match db.has_schema("table", "job_workload_ended") {
-      Ok(b) => b
+    let (has_wl_meta, has_wl_ended) = match db.has_schemas([("table", "job_workload_meta"), ("table", "job_workload_ended")]) {
+      Ok(got) => (got[0], got[1])
       Err(e) => return Err(readops_core::map_sql_err(e))
     }
     let mut wl_ready = false
@@ -534,28 +733,28 @@ pub fn usage_workload(
     }
     let ended_params : Array[base_codec::Json] = [sql_db::int64_to_json(from_ms), sql_db::int64_to_json(eff_as_of)]
 
-    let ended_sql : String = if wl_ready {
-      let wl_vis = wl_bind_workload_vis(ended_params, viewer_ws_opt, allow_null_ws, viewer_home, remote_pfx_valid)
-      let wl_sess_join = " LEFT JOIN sessions s ON s.key = CASE WHEN w.is_remote = 0 THEN w.scope END"
-      let wl_rr_join = if has_remote_runs {
-        " LEFT JOIN remote_runs rr ON rr.job = CASE WHEN w.ran_at IS NULL AND w.restarts = 0 AND w.is_remote = 1 THEN w.id END AND rr.session = w.rr_session"
-      } else {
-        ""
-      }
-      "SELECT w.is_remote, w.exited_or_code, w.started_at, w.ended_at, w.restarts, w.ran_at, " +
-      rr_cols +
-      JOB_WORKLOAD_ENDED_FROM_SQL +
-      wl_sess_join +
-      wl_rr_join +
-      " WHERE w.ended_at > ?1 AND w.started_at < ?2 AND " +
-      wl_vis
-    } else {
-      let has_meta = match db.has_schema("table", "job_ended_time_meta") {
-        Ok(b) => b
+    if wl_ready {
+      match wl_ended_jobs(
+        db,
+        from_ms,
+        eff_as_of,
+        viewer_ws_opt,
+        allow_null_ws,
+        viewer_home,
+        remote_pfx_valid,
+        has_remote_runs,
+        has_sessions_ws,
+        sess_checked,
+        sess_ws,
+        job_spans,
+        task_spans,
+      ) {
+        Ok(_) => ()
         Err(e) => return Err(readops_core::map_sql_err(e))
       }
-      let has_by_time = match db.has_schema("table", "job_ended_by_time") {
-        Ok(b) => b
+    } else {
+      let (has_meta, has_by_time) = match db.has_schemas([("table", "job_ended_time_meta"), ("table", "job_ended_by_time")]) {
+        Ok(got) => (got[0], got[1])
         Err(e) => return Err(readops_core::map_sql_err(e))
       }
       let job_vis_2 = wl_bind_job_vis(ended_params, viewer_ws_opt, allow_null_ws, viewer_home, remote_pfx_valid, remote_pfx)
@@ -563,7 +762,7 @@ pub fn usage_workload(
       ran_at_col +
       ", " +
       rr_cols
-      if has_meta && has_by_time {
+      let ended_sql : String = if has_meta && has_by_time {
         let mut complete_val : Option[Int64] = None
         match db.each_row("SELECT complete FROM job_ended_time_meta WHERE id = 1", [], fn(cur) {
           complete_val = cur.opt_i64(0)
@@ -599,57 +798,57 @@ pub fn usage_workload(
         job_vis_2 +
         " LIMIT 64"
       }
-    }
 
-    match db.each_row(ended_sql, ended_params, fn(cur : sql_db::RowCursor) -> Unit {
-      let ended_at = match cur.opt_i64(3) {
-        Some(v) => v
-        None => return
-      }
-      let is_remote = cur.raw_i64(0) != 0L
-      let started_at = cur.i64(2, 0L)
-      let raw_start : Option[Int64] = match cur.opt_i64(5) {
-        Some(ra) => if ended_at > ra { Some(ra) } else { None }
-        None => {
-          if cur.raw_i64(4) != 0L {
-            None
-          } else if is_remote {
-            if !has_remote_runs || cur.raw_i64(6) == 0L {
+      match db.each_row(ended_sql, ended_params, fn(cur : sql_db::RowCursor) -> Unit {
+        let ended_at = match cur.opt_i64(3) {
+          Some(v) => v
+          None => return
+        }
+        let is_remote = cur.raw_i64(0) != 0L
+        let started_at = cur.i64(2, 0L)
+        let raw_start : Option[Int64] = match cur.opt_i64(5) {
+          Some(ra) => if ended_at > ra { Some(ra) } else { None }
+          None => {
+            if cur.raw_i64(4) != 0L {
               None
-            } else {
-              let st = match cur.opt_i64(7) {
-                Some(ra) => wl_max64(started_at, ra)
-                None => started_at
+            } else if is_remote {
+              if !has_remote_runs || cur.raw_i64(6) == 0L {
+                None
+              } else {
+                let st = match cur.opt_i64(7) {
+                  Some(ra) => wl_max64(started_at, ra)
+                  None => started_at
+                }
+                if ended_at > st { Some(st) } else { None }
               }
-              if ended_at > st { Some(st) } else { None }
-            }
-          } else {
-            let exited_or_code = cur.raw_i64(1) != 0L
-            if ended_at > started_at && exited_or_code {
-              Some(started_at)
             } else {
-              None
+              let exited_or_code = cur.raw_i64(1) != 0L
+              if ended_at > started_at && exited_or_code {
+                Some(started_at)
+              } else {
+                None
+              }
             }
           }
         }
-      }
-      match raw_start {
-        Some(rs) => {
-          let cs = wl_max64(from_ms, rs)
-          let ce = wl_min64(eff_as_of, ended_at)
-          if ce > cs {
-            if is_remote {
-              task_spans.push(Span64::{ start_ms: cs, end_ms: ce })
-            } else {
-              job_spans.push(Span64::{ start_ms: cs, end_ms: ce })
+        match raw_start {
+          Some(rs) => {
+            let cs = wl_max64(from_ms, rs)
+            let ce = wl_min64(eff_as_of, ended_at)
+            if ce > cs {
+              if is_remote {
+                task_spans.push(Span64::{ start_ms: cs, end_ms: ce })
+              } else {
+                job_spans.push(Span64::{ start_ms: cs, end_ms: ce })
+              }
             }
           }
+          None => ()
         }
-        None => ()
+      }) {
+        Ok(_) => ()
+        Err(e) => return Err(readops_core::map_sql_err(e))
       }
-    }) {
-      Ok(_) => ()
-      Err(e) => return Err(readops_core::map_sql_err(e))
     }
   }
 

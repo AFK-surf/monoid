@@ -76,7 +76,8 @@ fn pbs_setup_session(data : String, key : String) -> String {
   ws_dir
 }
 
-test "peer-bytes-source parity: unheld send_files_inner skips truncated, rewritten-larger, and deleted files while held pass resends rewritten content and fails on mid-flight mutation" {
+test "peer-bytes-source parity: unheld send_files_inner skips truncated, rewritten-larger, and deleted files while held pass resends rewritten content and fails on mid-flight mutation" (w : World) {
+  host_shim::set_world(w)
   let data = pbs_tmpdir("unheld-held")
   let key = "chat:c1"
   let ws_dir = pbs_setup_session(data, key)
@@ -128,7 +129,7 @@ test "peer-bytes-source parity: unheld send_files_inner skips truncated, rewritt
       }
       Ok(base_codec::json_obj([]))
     },
-    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       let want = jstr(req, "name")
       attempted.push(want)
       let got_bytes = pbs_read_all_ro(f)
@@ -139,7 +140,7 @@ test "peer-bytes-source parity: unheld send_files_inner skips truncated, rewritt
       }
       took.set(want, true)
       Ok(base_codec::json_obj([]))
-    },
+    }),
     told=Some(HandoverTold::{
       stage: fn(_stage : String, done : Int64, total : Int64) -> Unit { credited = done; measured = total },
       held: fn() -> Unit {},
@@ -173,13 +174,13 @@ test "peer-bytes-source parity: unheld send_files_inner skips truncated, rewritt
       }
       Ok(base_codec::json_obj([]))
     },
-    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       let want = jstr(req, "name")
       let actual = crypto::sha256_hex(pbs_read_all_ro(f))
       let _ = f.close()
       if actual != want { return Err("changed: hash mismatch") }
       Ok(base_codec::json_obj([]))
-    },
+    }),
   )
   match held_fail {
     Err(e) => debug_assert(e == CHANGED, "held pass fails with CHANGED on mid-flight rewrite, got: " + e)
@@ -200,14 +201,14 @@ test "peer-bytes-source parity: unheld send_files_inner skips truncated, rewritt
       }
       Ok(base_codec::json_obj([]))
     },
-    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       let want = jstr(req, "name")
       let actual = crypto::sha256_hex(pbs_read_all_ro(f))
       let _ = f.close()
       if actual != want { return Err("changed: hash mismatch") }
       took.set(want, true)
       Ok(base_codec::json_obj([]))
-    },
+    }),
   )
   match held_ok {
     Ok(h) => debug_assert(h.length() == 64, "held pass succeeds")

@@ -1,0 +1,217 @@
+// The rounds over the working sessions' workspaces go on in the same five minutes over a restart (workspace_rounds.pion).
+
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+let WR_MIN : Int64 = 60000L
+
+/// One process from `start` to `until`: when each of its rounds began. A round takes `takes` ms and is cut short where
+/// `cut` says, and `fails` makes every one fail.
+fn wr_process(data : String, start : Int64, until : Int64, takes : Int64 = 0L, cut : Bool = false, fails : Bool = false) -> Array[Int64] {
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let stop = host_runtime::CancelToken::new()
+  let clock = [start]
+  let rounds : Array[Int64] = []
+  let before : Array[Int64] = []
+  let ran = patrol_sessions_loop(
+    stop,
+    db,
+    fn(_d : sql_db::Db, now : Int64) -> Result[Unit, String] {
+      rounds.push(now)
+      clock[0] = clock[0] + takes
+      if cut { host_runtime::cancel(stop) }
+      if fails { Err("no answer") } else { Ok(()) }
+    },
+    fn(_now : Int64) -> Unit { () },
+    fn(_e : String) -> Unit { () },
+    fn(ms : Int) -> Result[Unit, String] {
+      if clock[0] + ms.to_int64() > until { host_runtime::cancel(stop) } else { clock[0] = clock[0] + ms.to_int64() }
+      Ok(())
+    },
+    fn() -> Int64 { clock[0] },
+    last_round=workspaces_measured_at(data),
+    on_round=fn(at : Int64) -> Result[Unit, String] { keep_workspaces_measured(data, at) },
+    before_measure=fn(now : Int64) -> Unit {
+      debug_assert(before.length() == rounds.length(), "told before its round measures")
+      before.push(now)
+    },
+  )
+  debug_assert(ran.is_ok(), "the patrol ended well")
+  debug_assert(before == rounds, "each round is told of, one cut short too")
+  db.close()
+  rounds
+}
+
+fn wr_clean(data : String) -> Unit {
+  let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), data.as_cstr(), -1, 30000)
+}
+
+test "workspace rounds: a restart keeps the five minutes, each round when it would be with no restart" (w : World) {
+  station_sys::set_world(w)
+  let t0 = 1000000000L
+  let whole = ws_size_dir("rounds-whole")
+  let unbroken = wr_process(whole, t0, t0 + 14L * WR_MIN, takes=20000L)
+  debug_assert(unbroken.length() == 3 && unbroken[0] == t0 + WR_MIN, "the first a minute after the start, then every five")
+  let data = ws_size_dir("rounds-restart")
+  let first = wr_process(data, t0, t0 + 2L * WR_MIN, takes=20000L)
+  debug_assert(first.length() == 1 && first[0] == unbroken[0], "one round before the restart")
+  // two restarts, neither on a minute of the first process
+  let second = wr_process(data, t0 + 2L * WR_MIN + 7000L, t0 + 3L * WR_MIN, takes=20000L)
+  debug_assert(second.length() == 0, "none again a minute after the start")
+  let third = wr_process(data, t0 + 3L * WR_MIN + 11000L, t0 + 14L * WR_MIN, takes=20000L)
+  debug_assert(third.length() == 2 && third[0] == unbroken[1] && third[1] == unbroken[2], "each when it was due")
+  wr_clean(whole)
+  wr_clean(data)
+}
+
+test "workspace rounds: one due while the station was down is a minute after the start, as with nothing kept" (w : World) {
+  station_sys::set_world(w)
+  let data = ws_size_dir("rounds-down")
+  let t0 = 1000000000L
+  debug_assert(keep_workspaces_measured(data, t0).is_ok(), "kept")
+  let late = wr_process(data, t0 + 30L * WR_MIN, t0 + 32L * WR_MIN)
+  debug_assert(late.length() == 1 && late[0] == t0 + 31L * WR_MIN, "a minute after the start")
+  // due 30 s after the start: never sooner than a start's first minute
+  debug_assert(first_workspace_round(t0 + 270000L, WR_MIN, Some(t0)) == t0 + 330000L, "the first minute stands")
+  wr_clean(data)
+}
+
+test "workspace rounds: a time missing, broken or later than now is none" (w : World) {
+  station_sys::set_world(w)
+  let data = ws_size_dir("rounds-broken")
+  let t0 = 1000000000L
+  debug_assert(workspaces_measured_at(data).is_none(), "none kept yet")
+  for text in ["", "12x", "-5", "{}", "99999999999999999999999", (t0 + 1L).to_string()] {
+    debug_assert(station_sys::mkdir_p(data + "/run"), "run")
+    debug_assert(station_sys::write_file_atomic(workspaces_measured_file(data), text.to_bytes(), 384), "write")
+    debug_assert(first_workspace_round(t0, WR_MIN, workspaces_measured_at(data)) == t0 + WR_MIN, "as with none: " + text)
+  }
+  wr_clean(data)
+}
+
+test "workspace rounds: one cut short or failed is not kept, the next process measures a minute after its start" (w : World) {
+  station_sys::set_world(w)
+  let t0 = 1000000000L
+  let data = ws_size_dir("rounds-cut")
+  debug_assert(wr_process(data, t0, t0 + 3L * WR_MIN, cut=true).length() == 1, "cut short")
+  debug_assert(workspaces_measured_at(data).is_none(), "cut short: not kept")
+  debug_assert(wr_process(data, t0, t0 + 3L * WR_MIN, fails=true).length() == 1, "failed")
+  debug_assert(workspaces_measured_at(data).is_none(), "failed: not kept")
+  let next = wr_process(data, t0 + 3L * WR_MIN, t0 + 5L * WR_MIN)
+  debug_assert(next.length() == 1 && next[0] == t0 + 4L * WR_MIN, "a minute after the start")
+  wr_clean(data)
+}
+
+/// One process from `start` to `until` over `/a`, `/b` and `/c`, a minute's walk each, `size` bytes
+/// large: what it walked and whom it told, each with when. It is told to stop in its walk number `cut`.
+fn wr_walks(data : String, start : Int64, until : Int64, cut : Int = 0, size : Int64 = 1L) -> Array[String] {
+  let clock = [start]
+  let seen : Array[String] = []
+  let watch = WorkspaceWatch::new(data)
+  watch.resume_round(start)
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let stop = host_runtime::CancelToken::new()
+  let minute = fn(at : Int64) -> String { ((at - 1000000000L) / WR_MIN).to_string() }
+  let walked = [0]
+  let ran = patrol_sessions_loop(
+    stop,
+    db,
+    fn(_d : sql_db::Db, _now : Int64) -> Result[Unit, String] {
+      for ws in ["/a", "/b", "/c"] {
+        if host_runtime::cancelled(stop) { break }
+        let _ = watch.consider_disk_with(
+          ws,
+          ws,
+          clock[0],
+          fn(_s : String) -> Bool { true },
+          fn(s : String, _p : String, _sz : Int64, _lim : Int64, _c : Bool) -> Result[Unit, String] { seen.push("told " + s + "@" + minute(clock[0])); Ok(()) },
+          fn(path : String, _most : Int64) -> Result[(Int64, Bool), String] {
+            walked[0] += 1
+            if walked[0] == cut { host_runtime::cancel(stop); return Err("stopped") }
+            seen.push(path + "@" + minute(clock[0]))
+            clock[0] = clock[0] + WR_MIN
+            Ok((size, true))
+          },
+        )
+      }
+      Ok(())
+    },
+    fn(_now : Int64) -> Unit { () },
+    fn(e : String) -> Unit { panic(e) },
+    fn(ms : Int) -> Result[Unit, String] {
+      if clock[0] + ms.to_int64() > until { host_runtime::cancel(stop) } else { clock[0] = clock[0] + ms.to_int64() }
+      Ok(())
+    },
+    fn() -> Int64 { clock[0] },
+    last_round=workspaces_measured_at(data),
+    on_round=fn(at : Int64) -> Result[Unit, String] { keep_workspaces_measured(data, at) },
+  )
+  debug_assert(ran.is_ok(), "the patrol ended well")
+  db.close()
+  seen
+}
+
+test "workspace rounds: one cut short goes on in the next process, and the round after it walks every workspace" (w : World) {
+  station_sys::set_world(w)
+  let t0 = 1000000000L
+  let data = ws_size_dir("rounds-on")
+  debug_assert(station_sys::mkdir_p(data + "/run"), "run")
+  debug_assert(wr_walks(data, t0, t0 + 20L * WR_MIN, cut=2) == ["/a@1"], "cut short in the second walk")
+  // a broken line, and the last by half as a process killed while it writes leaves it
+  debug_assert(station_sys::write_file_mode(workspace_readings_file(data), ("not a line\n" + (t0 + WR_MIN).to_string() + "\t1").to_bytes(), append=true), "half a line")
+  // cut short again in the last walk: `/a` is still taken from the first process, `/b` from this one
+  debug_assert(wr_walks(data, t0 + 2L * WR_MIN, t0 + 20L * WR_MIN, cut=2) == ["/b@3"], "the second goes on")
+  let third = wr_walks(data, t0 + 4L * WR_MIN, t0 + 12L * WR_MIN)
+  debug_assert(third == ["/c@5", "/a@11", "/b@12", "/c@13"], "the third ends the round, the next is five minutes later: " + third.join(" "))
+  debug_assert(station_sys::lstat_raw(workspace_readings_file(data)).is_none(), "nothing is left of a whole round")
+  wr_clean(data)
+}
+
+test "workspace rounds: a reading five minutes old or later than now is walked again" (w : World) {
+  station_sys::set_world(w)
+  let t0 = 1000000000L
+  let data = ws_size_dir("rounds-old")
+  debug_assert(station_sys::mkdir_p(data + "/run"), "run")
+  debug_assert(wr_walks(data, t0, t0 + 20L * WR_MIN, cut=3) == ["/a@1", "/b@2"], "cut short in the third walk")
+  // it measures at 6: `/a` was measured at 1, `/b` at 2
+  let next = wr_walks(data, t0 + 5L * WR_MIN, t0 + 8L * WR_MIN)
+  debug_assert(next == ["/a@6", "/b@7", "/c@8"], "walked again: " + next.join(" "))
+  keep_reading(data, KeptReading::{ path: "/a", bytes: 1L, complete: true, at: t0 + 100L * WR_MIN })
+  let back = WorkspaceWatch::new(data)
+  back.resume_round(t0)
+  debug_assert(back.reader.kept() == 0 && match station_sys::read_file_strict(workspace_readings_file(data)) { Ok(b) => b.length() == 0; Err(_) => false }, "one later than now")
+  wr_clean(data)
+}
+
+test "workspace rounds: a reading taken up is walked again once the clock is set back" (w : World) {
+  station_sys::set_world(w)
+  let t0 = 1000000000L
+  let data = ws_size_dir("rounds-clock")
+  debug_assert(station_sys::mkdir_p(data + "/run"), "run")
+  keep_reading(data, KeptReading::{ path: "/a", bytes: 1L, complete: true, at: t0 })
+  let watch = WorkspaceWatch::new(data)
+  watch.resume_round(t0 + 1000L)
+  debug_assert(watch.reader.size("/a", 2L, t0 + 1000L).is_some(), "taken up")
+  debug_assert(watch.reader.size("/a", 2L, t0 - 10L * WR_MIN).is_none(), "from later than now")
+  wr_clean(data)
+}
+
+test "workspace rounds: a broken line is no reading" {
+  debug_assert(kept_reading("5\t7\t1\t/a").is_some(), "a whole one")
+  for line in ["", "5\t7\t1", "5\t7\t1\t", "5\t7\t2\t/a", "5\t-7\t1\t/a", "0\t7\t1\t/a", "x\t7\t1\t/a", "5\t7\t1\t/a\tb"] {
+    debug_assert(kept_reading(line).is_none(), "taken: " + line)
+  }
+}
+
+test "workspace rounds: a reading taken up is judged as one made here" (w : World) {
+  station_sys::set_world(w)
+  let t0 = 1000000000L
+  let data = ws_size_dir("rounds-told")
+  debug_assert(station_sys::mkdir_p(data + "/run"), "run")
+  // measured, and the process killed before its chat was told
+  keep_reading(data, KeptReading::{ path: "/a", bytes: 11L * WS_TEST_GIB, complete: true, at: t0 })
+  let seen = wr_walks(data, t0 + WR_MIN, t0 + 3L * WR_MIN)
+  debug_assert(seen == ["told /a@2", "/b@2", "/c@3"], "told, not walked again: " + seen.join(" "))
+  wr_clean(data)
+}

@@ -30,6 +30,7 @@ fn ClientCore::chat_shown_out(self : ClientCore, v : base_codec::Json, station :
   // (a message's card: who decides it, in words, `views.ts` `shownMessage`'s `decisions.ts` `labelAssignee`)
   let creator = base_codec::json_get(present::cj_at(v, "thread"), "creator").unwrap_or(base_codec::Json::Null)
   let deciders = present::PagePeople::{ viewer: present::cj_at(v, "me"), slack_users: [], members: members, bots: [], creator: creator }
+  let next_cards : Map[Int, (base_codec::Json, base_codec::Json, base_codec::Json)] = Map::new()
   match base_codec::json_get(v, "messages") {
     Some(base_codec::Json::Arr(messages)) => {
       let mut labelled : Option[Array[base_codec::Json]] = None
@@ -44,7 +45,19 @@ fn ClientCore::chat_shown_out(self : ClientCore, v : base_codec::Json, station :
                 a
               }
             }
-            arr[i] = present::cj_with(messages[i], "card", present::label_assignee(base_codec::Json::Obj(fs), deciders, host.lang))
+            let m = messages[i]
+            let card = present::label_assignee(base_codec::Json::Obj(fs), deciders, host.lang)
+            match (page, draw_seq(m)) {
+              (Some((pg, _, _)), Some(seq)) if !next_cards.contains(seq) => {
+                let item = match pg.draw.msg_cards.get(seq) {
+                  Some((raw, prior, shown)) if physical_equal(raw, m) && protocol::json_equal(prior, card) => shown
+                  _ => present::cj_with(m, "card", card)
+                }
+                next_cards.set(seq, (m, card, item))
+                arr[i] = item
+              }
+              _ => arr[i] = present::cj_with(m, "card", card)
+            }
           }
           _ => ()
         }
@@ -56,6 +69,7 @@ fn ClientCore::chat_shown_out(self : ClientCore, v : base_codec::Json, station :
     }
     _ => ()
   }
+  if page is Some(p) { p.0.draw.msg_cards = next_cards }
   match base_codec::json_get(v, "people") {
     Some(base_codec::Json::Arr(people)) => {
       let shown : Array[base_codec::Json] = []
@@ -64,9 +78,22 @@ fn ClientCore::chat_shown_out(self : ClientCore, v : base_codec::Json, station :
     }
     _ => ()
   }
+  let mut thread_created_at : Option[Int64] = None
+  let mut thread_last_msg_at : Option[Int64] = None
   match base_codec::json_get(v, "thread") {
     Some(base_codec::Json::Obj(_)) => {
       let thread = base_codec::json_get(v, "thread").unwrap_or(base_codec::Json::Null)
+      thread_created_at = match base_codec::json_get(thread, "createdAt") {
+        Some(base_codec::Json::Num(n, _)) if n >= 0.0 => Some(n.to_int64())
+        _ => None
+      }
+      thread_last_msg_at = match base_codec::json_get(thread, "lastMessage") {
+        Some(lm) => match base_codec::json_get(lm, "createdAt") {
+          Some(base_codec::Json::Num(n, _)) if n >= 0.0 => Some(n.to_int64())
+          _ => None
+        }
+        None => None
+      }
       let with_creator = match base_codec::json_get(thread, "creator") {
         Some(creator) => present::cj_with(thread, "creator", person(creator))
         None => thread
@@ -102,13 +129,31 @@ fn ClientCore::chat_shown_out(self : ClientCore, v : base_codec::Json, station :
     _ => ()
   }
   out = chat_placed(out, page, self.db)
-  match present::as_shaped("ChatView", out, tolerant=true) { base_codec::Json::Null => out; x => x }
+  match topic {
+    Some(t) => {
+      let tk = protocol::topic_key(t)
+      let shaped = match self.device_pages.chat_shaped.get(tk) {
+        Some((prev_raw, prev_shaped, _, _)) => present::as_shaped_struct_reuse("ChatView", out, prev_raw, prev_shaped, tolerant=true)
+        None => present::as_shaped("ChatView", out, tolerant=true)
+      }
+      match shaped {
+        base_codec::Json::Null => out
+        x => {
+          self.device_pages.put_chat_shaped(tk, out, x, thread_created_at, thread_last_msg_at)
+          x
+        }
+      }
+    }
+    None => match present::as_shaped("ChatView", out, tolerant=true) { base_codec::Json::Null => out; x => x }
+  }
 }
 
 // Only the chat subscription carries its resolved page through to chat_shown_out. A read for another
 // topic still places the files, without pulling their sources into that topic.
 struct ChatProjection {
   for_sub : Bool
+  // (going to the app typed: its agents' trees as their kept JSON, `views::project_chat`'s `raw_md_bus`)
+  raw_md_bus : Bool
   mut page : Option[(ChatPage, String, Int)]
 }
 
@@ -224,8 +269,24 @@ fn ChatPreviews::read(self : ChatPreviews, db : sql::Sql, page : ChatPage, stati
   out
 }
 
+struct PlacedMsgCache {
+  raw : base_codec::Json
+  names : Array[String]
+  versions : Array[(Int, String)]
+  item : base_codec::Json
+}
+
+fn PlacedMsgCache::same_versions(self : PlacedMsgCache, versions : Array[(Int, String)]) -> Bool {
+  if self.versions.length() != versions.length() { return false }
+  for i in 0..<versions.length() {
+    if self.versions[i].0 != versions[i].0 || self.versions[i].1 != versions[i].1 { return false }
+  }
+  true
+}
+
 fn chat_placed(view : base_codec::Json, page : Option[(ChatPage, String, Int)], db : sql::Sql) -> base_codec::Json {
   let mut out = view
+  let next_placed : Map[Int, PlacedMsgCache] = Map::new()
   // (an agent's message: which of its files its words place, `views.ts` `drawn`, `placed.ts` `placeFiles`)
   match base_codec::json_get(out, "messages") {
     Some(base_codec::Json::Arr(messages)) => {
@@ -247,12 +308,28 @@ fn chat_placed(view : base_codec::Json, page : Option[(ChatPage, String, Int)], 
         if present::hw_str(m, "authorKind") != Some("agent") || base_codec::json_get(m, "notice") is Some(base_codec::Json::Obj(_)) { continue }
         let files = present::hw_arr(m, "attachments")
         if files.length() == 0 { continue }
-        let placed = present::placed_names(present::hw_str(m, "text").unwrap_or(""), files)
-        if placed.length() == 0 { continue }
-        let names : Array[base_codec::Json] = []
+        let key = match (page, draw_seq(m)) {
+          (Some((pg, _, _)), Some(seq)) if !next_placed.contains(seq) => Some((pg, seq))
+          _ => None
+        }
+        let prior = match key {
+          Some((pg, seq)) => match pg.draw.msg_placed.get(seq) {
+            Some(prev) if physical_equal(prev.raw, m) => Some(prev)
+            _ => None
+          }
+          None => None
+        }
+        let placed = match prior {
+          Some(prev) => prev.names
+          None => present::placed_names(present::hw_str(m, "text").unwrap_or(""), files)
+        }
         let versions : Array[(Int, String)] = []
+        if placed.length() == 0 {
+          if key is Some(k) { next_placed.set(k.1, PlacedMsgCache::{ raw: m, names: placed, versions, item: m }) }
+          continue
+        }
+        // Even a hit must spend this draw's preview budget in traversal order.
         for n in placed {
-          names.push(base_codec::json_str(n))
           let memo = match page { Some(p) => p.0.messages; None => continue }
           if !preview_name(n) { continue }
           let p = match previews {
@@ -273,6 +350,16 @@ fn chat_placed(view : base_codec::Json, page : Option[(ChatPage, String, Int)], 
             a
           }
         }
+        match (key, prior) {
+          (Some((_, seq)), Some(prev)) if prev.same_versions(versions) => {
+            next_placed.set(seq, prev)
+            arr[i] = prev.item
+            continue
+          }
+          _ => ()
+        }
+        let names : Array[base_codec::Json] = []
+        for n in placed { names.push(base_codec::json_str(n)) }
         guard m is base_codec::Json::Obj(fields) else { continue }
         let shown = fields.copy()
         base_codec::json_obj_set(shown, "placed", base_codec::json_arr(names))
@@ -285,6 +372,7 @@ fn chat_placed(view : base_codec::Json, page : Option[(ChatPage, String, Int)], 
           base_codec::json_obj_set(shown, "attachments", base_codec::json_arr(marked))
         }
         arr[i] = base_codec::json_obj(shown)
+        if key is Some(k) { next_placed.set(k.1, PlacedMsgCache::{ raw: m, names: placed, versions, item: arr[i] }) }
       }
       match (previews, page) {
         (Some(p), Some((pg, station, thread))) if p.items.length() > 0 => {
@@ -300,5 +388,6 @@ fn chat_placed(view : base_codec::Json, page : Option[(ChatPage, String, Int)], 
     }
     _ => ()
   }
+  if page is Some(p) { p.0.draw.msg_placed = next_placed }
   out
 }

@@ -1,0 +1,353 @@
+import "codec"
+import "collections"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+import "view"
+
+///|
+fn clo_append_message(cv : sfbase::ChatView, seq : Double, ts : String, text : String) -> sfbase::ChatView {
+  let m = sfbase::Message::{
+    ..sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+      ("seq", codec::Json::Number(seq, Option::None)),
+      ("ts", codec::Json::String(ts)),
+      ("said", codec::Json::True),
+      ("authorKind", codec::Json::String("person")),
+      ("author", codec::Json::String("林")),
+      ("by", sffixture::by_person("林")),
+      ("createdAt", codec::Json::Number(seq, Option::None)),
+      ("time", sffixture::ago("1 分钟前", "2026-11-11 21:07")),
+      ("text", codec::Json::String(text)),
+      ("md", codec::Json::Array([body_para(text)])),
+    ]))),
+  }
+  let ms = cv.messages.copy()
+  ms.push(m)
+  sfbase::ChatView::{ ..cv, messages: ms }
+}
+
+///|
+fn clo_apply_and_probe_transition(t : ui::Tester, view_sig : signals::Signal[sfbase::ChatView], entries_sig : signals::Signal[Array[sfbase::Entry]], next : sfbase::ChatView) -> Bool {
+  let saw = signals::ref_new(false)
+  let checked = signals::ref_new(false)
+  signals::start_batch()
+  view_sig.set(next)
+  entries_sig.set(sfbase::entries_of(next))
+  signals::after_flush(fn() {
+    if !checked.v {
+      checked.v = true
+      saw.v = view::transition_now()
+    }
+  })
+  signals::end_batch()
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  saw.v
+}
+
+///|
+test "chat_live_causes skips view::transition when scrolled up and new message appends below sight" {
+  sfbase::reset()
+  reset()
+  let base_cv = sfbase::chat_view_made(scale_chat(40))
+  let view_sig = signals::signal(base_cv)
+  let entries_sig = signals::signal(sfbase::entries_of(base_cv))
+  let place : view::ListPlace[String] = view::ListPlace::new()
+  let src = sffixture::fixture("chat")
+  let t = body_new(src, 390.0, 600.0, 2, view_sig, entries_sig, place=place)
+  t.draw()
+  t.run_for(sight_step_ms)
+
+  // Scroll well above the bottom so later messages sit strictly below viewport.
+  place.bring("m:t5", glide=false)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let s_up = collections::opt_unwrap(place.sight_now())
+  if s_up.last == "m:t40" {
+    panic("expected chat list to be scrolled off foot before appending offscreen message")
+  }
+
+  let next_cv = clo_append_message(base_cv, 41.0, "t41", "离屏新消息 41")
+  let saw_offscreen = clo_apply_and_probe_transition(t, view_sig, entries_sig, next_cv)
+  if saw_offscreen {
+    panic("chat_live_causes must skip view::transition for offscreen tail append while scrolled up")
+  }
+}
+
+///|
+test "chat_live_causes keeps view::transition at foot and on visible removal while scrolled up" {
+  sfbase::reset()
+  reset()
+  let base_cv = sfbase::chat_view_made(scale_chat(40))
+  let view_sig = signals::signal(base_cv)
+  let entries_sig = signals::signal(sfbase::entries_of(base_cv))
+  let place : view::ListPlace[String] = view::ListPlace::new()
+  let src = sffixture::fixture("chat")
+  let t = body_new(src, 390.0, 600.0, 2, view_sig, entries_sig, place=place)
+  t.draw()
+  t.run_for(sight_step_ms)
+
+  // Positive regression 1: appending at foot must keep view::transition.
+  let at_foot_cv = clo_append_message(base_cv, 41.0, "t41", "底端新消息 41")
+  let saw_at_foot = clo_apply_and_probe_transition(t, view_sig, entries_sig, at_foot_cv)
+  if !saw_at_foot {
+    panic("chat_live_causes must keep view::transition when appending at foot")
+  }
+
+  // Positive regression 2: scrolled up, removing a visible message must keep view::transition.
+  place.bring("m:t5", glide=false)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let s_up = collections::opt_unwrap(place.sight_now())
+  if s_up.last == "m:t41" {
+    panic("expected chat list to be scrolled off foot before visible delete")
+  }
+  let ms_del = at_foot_cv.messages.copy()
+  let mut removed = false
+  for i in 0..<ms_del.length() {
+    if "m:" + ms_del[i].ts == s_up.first {
+      collections::arr_remove(ms_del, i) |> ignore
+      removed = true
+      break
+    }
+  }
+  if !removed {
+    panic("expected s_up.first to be removable from messages")
+  }
+  let del_cv = sfbase::ChatView::{ ..at_foot_cv, messages: ms_del }
+  let saw_del = clo_apply_and_probe_transition(t, view_sig, entries_sig, del_cv)
+  if !saw_del {
+    panic("chat_live_causes must keep view::transition when a visible row is deleted while scrolled up")
+  }
+}
+
+///|
+test "chat_live_causes keeps view::transition when same batch edits visible row and appends offscreen" {
+  sfbase::reset()
+  reset()
+  let base_cv = sfbase::chat_view_made(scale_chat(40))
+  let view_sig = signals::signal(base_cv)
+  let entries_sig = signals::signal(sfbase::entries_of(base_cv))
+  let place : view::ListPlace[String] = view::ListPlace::new()
+  let src = sffixture::fixture("chat")
+  let t = body_new(src, 390.0, 600.0, 2, view_sig, entries_sig, place=place)
+  t.draw()
+  t.run_for(sight_step_ms)
+
+  place.bring("m:t5", glide=false)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let s_up = collections::opt_unwrap(place.sight_now())
+  if s_up.last == "m:t40" {
+    panic("expected chat list to be scrolled off foot before combined visible edit + offscreen append")
+  }
+  let first_idx = collections::opt_unwrap(collections::arr_search_by(base_cv.messages, fn(m) { "m:" + m.ts == s_up.first }))
+  let last_idx = collections::opt_unwrap(collections::arr_search_by(base_cv.messages, fn(m) { "m:" + m.ts == s_up.last }))
+  let mut target_idx = -1
+  for i in first_idx..<(last_idx + 1) {
+    if base_cv.messages[i].author_kind == "agent" {
+      target_idx = i
+      break
+    }
+  }
+  if target_idx < 0 {
+    panic("expected a visible agent message in viewport")
+  }
+  let target_key = "m:" + base_cv.messages[target_idx].ts
+  let made_before = chat_body_rows(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, base_cv, sfbase::entries_of(base_cv), [])
+  let slices_before = collections::opt_unwrap(collections::ordered_map_get_mapkey(made_before.rows, target_key)).slices()
+  let ms_edit = base_cv.messages.copy()
+  let old = ms_edit[target_idx]
+  let multi_md = codec::Json::Array([body_para("第一段"), body_para("第二段"), body_para("第三段")])
+  ms_edit[target_idx] = sfbase::Message::{ ..old, text: "第一段\n\n第二段\n\n第三段", md: Some(multi_md) }
+  let edited_cv = sfbase::ChatView::{ ..base_cv, messages: ms_edit }
+  let made_after = chat_body_rows(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, edited_cv, sfbase::entries_of(edited_cv), [])
+  let slices_after = collections::opt_unwrap(collections::ordered_map_get_mapkey(made_after.rows, target_key)).slices()
+  if !(slices_before == 1 && slices_after >= 3) {
+    panic("expected visible agent message slices to grow from 1 to >=3, got \{slices_before} -> \{slices_after}")
+  }
+  let combined_cv = clo_append_message(edited_cv, 41.0, "t41", "离屏新消息 41")
+  let saw_combined = clo_apply_and_probe_transition(t, view_sig, entries_sig, combined_cv)
+  if !saw_combined {
+    panic("chat_live_causes must keep view::transition when same batch edits a visible agent row slices and appends offscreen")
+  }
+}
+
+///|
+test "chat_live_causes refreshes whole-branch sight snapshot after in-place edit and scroll" {
+  sfbase::reset()
+  reset()
+  let base_cv = sfbase::chat_view_made(scale_chat(40))
+  let view_sig = signals::signal(base_cv)
+  let entries_sig = signals::signal(sfbase::entries_of(base_cv))
+  let place : view::ListPlace[String] = view::ListPlace::new()
+  let src = sffixture::fixture("chat")
+  // `body_new` omits `msgs`, exercising the `whole` branch `(0, made_whole.v)`.
+  let t = body_new(src, 390.0, 600.0, 2, view_sig, entries_sig, place=place)
+  t.draw()
+  t.run_for(sight_step_ms)
+
+  place.bring("m:t5", glide=false)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  // Step away from the row's top edge so 5 subsequent upward pixel scrolls keep the same endpoints.
+  t.wheel(195.0, 300.0, -20.0)
+  t.draw()
+  let s_up = collections::opt_unwrap(place.sight_now())
+  if s_up.last == "m:t40" {
+    panic("expected chat list to be scrolled off foot")
+  }
+  // Repeated small scrolls keep the same viewport endpoints and must hit the O(1) short-circuit with 0 rebuilds.
+  let rebuilds_before_scroll = chat_sight_snap_rebuilds.v
+  for _ in 0..<5 {
+    t.wheel(195.0, 300.0, -2.0)
+    t.draw()
+  }
+  let s_after_scroll = collections::opt_unwrap(place.sight_now())
+  if s_after_scroll.first != s_up.first || s_after_scroll.last != s_up.last {
+    panic("expected small scrolls to preserve viewport endpoints, got \{s_up.first}..\{s_up.last} -> \{s_after_scroll.first}..\{s_after_scroll.last}")
+  }
+  if chat_sight_snap_rebuilds.v != rebuilds_before_scroll {
+    panic("expected 0 sight_rows_snap rebuilds during same-range whole-branch scrolling, got \{chat_sight_snap_rebuilds.v - rebuilds_before_scroll}")
+  }
+
+  // Step 1: in-place edit of a visible agent message (no key change) advances `made_whole.v`.
+  let first_idx = collections::opt_unwrap(collections::arr_search_by(base_cv.messages, fn(m) { "m:" + m.ts == s_up.first }))
+  let last_idx = collections::opt_unwrap(collections::arr_search_by(base_cv.messages, fn(m) { "m:" + m.ts == s_up.last }))
+  let mut target_idx = -1
+  for i in first_idx..<(last_idx + 1) {
+    if base_cv.messages[i].author_kind == "agent" {
+      target_idx = i
+      break
+    }
+  }
+  if target_idx < 0 {
+    panic("expected a visible agent message in viewport")
+  }
+  let ms_edit = base_cv.messages.copy()
+  let old = ms_edit[target_idx]
+  ms_edit[target_idx] = sfbase::Message::{ ..old, text: "原地修订正文", md: Some(codec::Json::Array([body_para("原地修订正文")])) }
+  let edited_cv = sfbase::ChatView::{ ..base_cv, messages: ms_edit }
+  clo_apply_and_probe_transition(t, view_sig, entries_sig, edited_cv) |> ignore
+
+  // Step 2: first offscreen tail append `t41` after the edit fails open (`saw == true`) and refreshes the snapshot.
+  let rebuilds_before_t41 = chat_sight_snap_rebuilds.v
+  let append_cv = clo_append_message(edited_cv, 41.0, "t41", "编辑后首次离屏追加 41")
+  let saw_t41 = clo_apply_and_probe_transition(t, view_sig, entries_sig, append_cv)
+  if !saw_t41 {
+    panic("chat_live_causes must fail open on first offscreen append after whole-branch in-place edit")
+  }
+  if chat_sight_snap_rebuilds.v <= rebuilds_before_t41 {
+    panic("expected chat_live_causes to rebuild sight_rows_snap after below-sight fail-open transition")
+  }
+
+  // Step 3: second pure offscreen tail append `t42` skips `view::transition` against the refreshed snapshot.
+  let append2_cv = clo_append_message(append_cv, 42.0, "t42", "刷新后离屏追加 42")
+  let saw_t42 = clo_apply_and_probe_transition(t, view_sig, entries_sig, append2_cv)
+  if saw_t42 {
+    panic("chat_live_causes must skip view::transition for offscreen append after snapshot refresh")
+  }
+
+  // Step 4: same-batch edit of that visible row (multi-slice) + offscreen append `t43` keeps `view::transition`.
+  let ms_edit2 = append2_cv.messages.copy()
+  let old2 = ms_edit2[target_idx]
+  let multi_md = codec::Json::Array([body_para("甲"), body_para("乙"), body_para("丙")])
+  ms_edit2[target_idx] = sfbase::Message::{ ..old2, text: "甲\n\n乙\n\n丙", md: Some(multi_md) }
+  let combined_cv = clo_append_message(sfbase::ChatView::{ ..append2_cv, messages: ms_edit2 }, 43.0, "t43", "组合离屏追加 43")
+  let saw_t43 = clo_apply_and_probe_transition(t, view_sig, entries_sig, combined_cv)
+  if !saw_t43 {
+    panic("chat_live_causes must keep view::transition on combined visible edit + offscreen append in whole branch")
+  }
+
+  // Step 5: in-place edit followed by viewport move lets `on_sight` rebuild the snapshot after `made_whole.v` advances.
+  let ms_edit3 = combined_cv.messages.copy()
+  let old3 = ms_edit3[target_idx]
+  ms_edit3[target_idx] = sfbase::Message::{ ..old3, text: "甲2\n\n乙2\n\n丙2", md: Some(codec::Json::Array([body_para("甲2"), body_para("乙2"), body_para("丙2")])) }
+  let edited3_cv = sfbase::ChatView::{ ..combined_cv, messages: ms_edit3 }
+  clo_apply_and_probe_transition(t, view_sig, entries_sig, edited3_cv) |> ignore
+  let rebuilds_before_onsight = chat_sight_snap_rebuilds.v
+  place.bring("m:t8", glide=false)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let s_moved = collections::opt_unwrap(place.sight_now())
+  if s_moved.last == "m:t43" {
+    panic("expected chat list to remain scrolled off foot after moving to m:t8")
+  }
+  if chat_sight_snap_rebuilds.v <= rebuilds_before_onsight {
+    panic("expected on_sight to rebuild sight_rows_snap after made_whole.v changed and viewport moved")
+  }
+  let append4_cv = clo_append_message(edited3_cv, 44.0, "t44", "on_sight 重建后离屏追加 44")
+  let saw_t44 = clo_apply_and_probe_transition(t, view_sig, entries_sig, append4_cv)
+  if saw_t44 {
+    panic("chat_live_causes must skip view::transition for offscreen append after on_sight rebuilt snapshot")
+  }
+}
+
+///|
+test "chat_live_visible_rows_unchanged fails open when slices_of changes on physical_equal row" {
+  sfbase::reset()
+  reset()
+  let cv = sfbase::chat_view_made(scale_chat(2))
+  let made = chat_body_rows(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, cv, sfbase::entries_of(cv), [])
+  let row = collections::opt_unwrap(collections::ordered_map_get_mapkey(made.rows, "m:t1"))
+  let snap = Some([("m:t1", row, 1)])
+  if !chat_live_visible_rows_unchanged(snap, fn(_) { Some(row) }, fn(_) { 1 }) {
+    panic("expected true when row is physical_equal and slice count matches")
+  }
+  if chat_live_visible_rows_unchanged(snap, fn(_) { Some(row) }, fn(_) { 2 }) {
+    panic("expected false when slice count changes on physical_equal row")
+  }
+  if chat_live_visible_rows_unchanged(Option::None, fn(_) { Some(row) }, fn(_) { 1 }) {
+    panic("expected false when snapshot is None")
+  }
+  if chat_live_visible_rows_unchanged(snap, fn(_) { Option::None }, fn(_) { 1 }) {
+    panic("expected false when visible row disappears")
+  }
+}
+
+///|
+test "chat_live_change_below_sight checks common prefix coverage and fails open" {
+  let prev = ["m:1", "m:2", "m:3", "m:4", "m:5"]
+  // Strictly below sight_last ("m:3")
+  if !chat_live_change_below_sight(Some(prev), ["m:1", "m:2", "m:3", "m:4", "m:5", "m:6"], Some("m:3")) {
+    panic("append below sight_last must return true")
+  }
+  if !chat_live_change_below_sight(Some(prev), ["m:1", "m:2", "m:3", "m:x", "m:4"], Some("m:3")) {
+    panic("insert right after sight_last must return true")
+  }
+  if !chat_live_change_below_sight(Some(prev), ["m:1", "m:2", "m:3", "m:4"], Some("m:3")) {
+    panic("delete below sight_last must return true")
+  }
+  // Fail-open cases
+  if chat_live_change_below_sight(Option::None, prev, Some("m:3")) {
+    panic("missing previous must fail open")
+  }
+  if chat_live_change_below_sight(Some(prev), prev, Option::None) {
+    panic("missing sight_last must fail open")
+  }
+  if chat_live_change_below_sight(Some(prev), ["m:1", "m:2", "m:3", "m:4", "m:5", "m:6"], Some("m:missing")) {
+    panic("sight_last absent from previous must fail open")
+  }
+  // At or above sight_last
+  if chat_live_change_below_sight(Some(prev), ["m:1", "m:2", "m:4", "m:5"], Some("m:3")) {
+    panic("deleting sight_last itself must fail open")
+  }
+  if chat_live_change_below_sight(Some(prev), ["m:1", "m:new", "m:2", "m:3", "m:4", "m:5"], Some("m:3")) {
+    panic("insert before sight_last must fail open")
+  }
+  if chat_live_change_below_sight(Some(prev), ["m:1", "m:2"], Some("m:3")) {
+    panic("shrinking past sight_last must fail open")
+  }
+  if chat_live_change_below_sight(Some(prev), ["m:1", "m:2", "m:3", "m:4", "m:5", "m:6"], Some("m:5")) {
+    panic("sight_last equal to prev's final element must fail open")
+  }
+  // Duplicate keys: uses the last occurrence of sight_last
+  let dup = ["m:1", "m:dup", "m:2", "m:dup", "m:3"]
+  if chat_live_change_below_sight(Some(dup), ["m:1", "m:dup", "m:2", "m:x", "m:3"], Some("m:dup")) {
+    panic("duplicate sight_last changed at last occurrence must fail open")
+  }
+  if !chat_live_change_below_sight(Some(dup), ["m:1", "m:dup", "m:2", "m:dup", "m:3", "m:4"], Some("m:dup")) {
+    panic("append after last duplicate sight_last must return true")
+  }
+}

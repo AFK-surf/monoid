@@ -1,0 +1,169 @@
+// With `MD_OLDER_BENCH=1`: what `MdStore::preload` of 40 keys costs on real SQLite with the older readings known
+// (`older_readings_present`) against every older reading asked, as before (the same store with `md_kept` not seen
+// made, so the scan never runs), 5 rounds each order alternating: µs a preload, its statements, its `md_kept` reads
+// and the keys it asks. Without it the test returns at once.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+extern "C" fn mob_getenv(name : Ptr) -> Ptr = "getenv"
+extern "C" fn mob_puts(line : Ptr) -> Int = "puts"
+
+fn mob_say(line : String) -> Unit {
+  let held = line + "\u{0}"
+  let _ = mob_puts(str_data_ptr(held))
+}
+
+fn mob_on() -> Bool {
+  let p = mob_getenv(str_data_ptr("MD_OLDER_BENCH\u{0}"))
+  !ptr_is_null(p) && cstr_to_str(p) == "1"
+}
+
+struct MobRun {
+  us : Double
+  stmts : Double
+  reads : Double
+  keys : Double
+}
+
+/// Each batch preloaded by a store warmed first, `known` its older readings known or not: per preload, the mean.
+fn mob_run(s : SqliteShell, db : sql::Sql, known : Bool, warm : Array[String], batches : Array[Array[String]]) -> MobRun {
+  if known { db.verified_tables.set("md_kept", true) } else { db.verified_tables.remove("md_kept") }
+  let ms = store::MdStore::new(db, "st")
+  ms.preload(warm)
+  let mut us = 0L
+  let mut stmts = 0
+  let mut reads = 0
+  let mut keys = 0
+  for b in batches {
+    s.ran.clear()
+    let t0 = store::md_now_us()
+    ms.preload(b)
+    us = us + (store::md_now_us() - t0)
+    stmts += s.ran.length()
+    for i in 0..<s.ran.length() {
+      if s.ran[i] == store::sql_md_many() {
+        reads += 1
+        match base_codec::json_parse(sql::col_text(s.ran_params[i], 0)) {
+          base_codec::JsonParseResult::Ok(base_codec::Json::Arr(arr)) => keys += arr.length()
+          _ => ()
+        }
+      }
+    }
+  }
+  db.verified_tables.set("md_kept", true)
+  let n = batches.length().to_double()
+  MobRun::{ us: us.to_double() / n, stmts: stmts.to_double() / n, reads: reads.to_double() / n, keys: keys.to_double() / n }
+}
+
+fn mob_fixed(v : Double) -> String {
+  let r = (v * 10.0).round().to_int64()
+  (r / 10L).to_string() + "." + (r % 10L).abs().to_string()
+}
+
+fn mob_mid(xs : Array[Double]) -> Double {
+  let a = xs.copy()
+  for i in 1..<a.length() {
+    let mut j = i
+    while j > 0 && a[j - 1] > a[j] {
+      let t = a[j]
+      a[j] = a[j - 1]
+      a[j - 1] = t
+      j -= 1
+    }
+  }
+  a[a.length() / 2]
+}
+
+fn mob_mean(xs : Array[Double]) -> Double {
+  let mut t = 0.0
+  for x in xs { t = t + x }
+  t / xs.length().to_double()
+}
+
+fn mob_scene(s : SqliteShell, db : sql::Sql, name : String, warm : Array[String], make : (Int, Bool) -> Array[Array[String]]) -> Unit {
+  let before : Array[Double] = []
+  let after : Array[Double] = []
+  for round in 0..<5 {
+    let order = if round % 2 == 0 { [false, true] } else { [true, false] }
+    for known in order {
+      let r = mob_run(s, db, known, warm, make(round, known))
+      if known { after.push(r.us) } else { before.push(r.us) }
+      mob_say(
+        "MDOLDER " + name + " round=" + round.to_string() + " " + (if known { "probe" } else { "base " }) + " us/preload=" + mob_fixed(r.us) +
+        " sql=" + mob_fixed(r.stmts) + " md_kept_reads=" + mob_fixed(r.reads) + " keys_asked=" + mob_fixed(r.keys),
+      )
+    }
+  }
+  mob_say(
+    "MDOLDER " + name + " summary base median=" + mob_fixed(mob_mid(before)) + " mean=" + mob_fixed(mob_mean(before)) + " | probe median=" +
+    mob_fixed(mob_mid(after)) + " mean=" + mob_fixed(mob_mean(after)) + " | probe/base median=" + mob_fixed(100.0 * mob_mid(after) / mob_mid(before)) + "%",
+  )
+}
+
+test "md older readings bench (MD_OLDER_BENCH=1): 40 keys preloaded, steady, upgrade and all kept" {
+  if !mob_on() {
+    return
+  }
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("mob")
+  let db = match store::open_account_db(s.sh, "mob") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let _ = store::ensure_md_kept(db)
+  let kept : Array[String] = []
+  let _ = db.exec("BEGIN")
+  for i in 0..<2000 {
+    let k = store::md_key("kept " + i.to_string())
+    kept.push(k)
+    let _ = db.run_typed("INSERT INTO md_kept (station, key, of, size, used, json) VALUES ('st', ?, 't:1', 64, 1, ?)", params=[sql::SqlParam::Text(k), sql::SqlParam::Text("[{\"t\":\"p\",\"c\":\"kept " + i.to_string() + "\"}]")])
+  }
+  let _ = db.exec("COMMIT")
+  let warm = [store::md_key("warm")]
+  // 1: a chat of 40 messages none kept, 2,000 trees of the current reading kept.
+  mob_scene(s, db, "steady", warm, fn(round : Int, known : Bool) -> Array[Array[String]] {
+    let out : Array[Array[String]] = []
+    for b in 0..<200 {
+      let batch : Array[String] = []
+      for j in 0..<40 {
+        batch.push(store::md_key("miss " + round.to_string() + " " + known.to_string() + " " + b.to_string() + " " + j.to_string()))
+      }
+      out.push(batch)
+    }
+    out
+  })
+  // 3: 40 messages all kept (50 batches of the 2,000).
+  mob_scene(s, db, "all-kept", warm, fn(_round : Int, _known : Bool) -> Array[Array[String]] {
+    let out : Array[Array[String]] = []
+    for b in 0..<50 {
+      let batch : Array[String] = []
+      for i in b * 40..<b * 40 + 40 { batch.push(kept[i]) }
+      out.push(batch)
+    }
+    out
+  })
+  // 2: an upgrade, 200 trees of 16 kept too: each batch 10 found at 16 and 30 kept at none.
+  let old : Array[String] = []
+  let _ = db.exec("BEGIN")
+  for i in 0..<200 {
+    let k = store::md_key("old " + i.to_string())
+    old.push(k)
+    let _ = db.run_typed("INSERT INTO md_kept (station, key, of, size, used, json) VALUES ('st', ?, 't:1', 64, 1, '[]')", params=[sql::SqlParam::Text("16" + k.slice(k.index_of("."), k.length()))])
+  }
+  let _ = db.exec("COMMIT")
+  mob_scene(s, db, "upgrade", warm, fn(round : Int, known : Bool) -> Array[Array[String]] {
+    let out : Array[Array[String]] = []
+    for b in 0..<20 {
+      let batch : Array[String] = []
+      for i in b * 10..<b * 10 + 10 { batch.push(old[i]) }
+      for j in 0..<30 {
+        batch.push(store::md_key("gone " + round.to_string() + " " + known.to_string() + " " + b.to_string() + " " + j.to_string()))
+      }
+      out.push(batch)
+    }
+    out
+  })
+}

@@ -28,8 +28,8 @@ struct DirJob {
   mut phase : Int
   mut stage : Int
   mut theirs : base_codec::Json
-  mut pages : Array[Array[String]]
-  mut gives : Array[Array[SignedRecord]]
+  pages : station_common::FifoQueue[Array[String]]
+  gives : station_common::FifoQueue[Array[SignedRecord]]
   mut asked : Array[String]
   // Which run of it an answer is of: one of a job let go and made again is not this run's.
   mut run : Int
@@ -50,7 +50,7 @@ fn MeshDir::jobs_for_rosters(self : MeshDir) -> Unit {
       if !self.jobs.contains(key) {
         self.jobs.set(key, DirJob::{
           key, sid, workspace: s.workspace, peer, done: None, running: false, wait: 0L, due: 0L, word: "",
-          phase: 0, stage: 0, theirs: base_codec::json_null(), pages: [], gives: [], asked: [], run: 0, hub_gen: 0, run_hub_gen: 0, busy_streak: 0,
+          phase: 0, stage: 0, theirs: base_codec::json_null(), pages: station_common::FifoQueue::new(), gives: station_common::FifoQueue::new(), asked: [], run: 0, hub_gen: 0, run_hub_gen: 0, busy_streak: 0,
         })
       }
     } else {
@@ -61,7 +61,7 @@ fn MeshDir::jobs_for_rosters(self : MeshDir) -> Unit {
         if !self.jobs.contains(key) {
           self.jobs.set(key, DirJob::{
             key, sid, workspace: s.workspace, peer, done: None, running: false, wait: 0L, due: 0L, word: "",
-            phase: 0, stage: 0, theirs: base_codec::json_null(), pages: [], gives: [], asked: [], run: 0, hub_gen: 0, run_hub_gen: 0, busy_streak: 0,
+            phase: 0, stage: 0, theirs: base_codec::json_null(), pages: station_common::FifoQueue::new(), gives: station_common::FifoQueue::new(), asked: [], run: 0, hub_gen: 0, run_hub_gen: 0, busy_streak: 0,
           })
         }
       }
@@ -157,7 +157,7 @@ fn MeshDir::exchange_heard(self : MeshDir, key : String, run : Int, r : PeerRepl
         Obj(fs) => { for f in fs { if (j.phase == 0 || nodes.contains(f.0)) && mine.get(f.0).unwrap_or(0L) < version_in(versions, f.0) { want.push(f.0) } } }
         _ => ()
       }
-      j.pages = []
+      j.pages.clear()
       let mut i = 0
       while i < want.length() {
         let page : Array[String] = []
@@ -185,19 +185,20 @@ fn MeshDir::exchange_heard(self : MeshDir, key : String, run : Int, r : PeerRepl
 
 // The next page wanted, then each page given, then the next exchange, then the job done.
 fn MeshDir::exchange_next(self : MeshDir, j : DirJob, now : Int64) -> Unit {
-  if j.pages.length() > 0 {
-    let page = j.pages[0]
-    j.pages = rest_of(j.pages)
-    j.asked = page
-    let want : Array[base_codec::Json] = []
-    for n in page { want.push(base_codec::json_str(n)) }
-    self.exchange_send(j, base_codec::json_obj([("want", base_codec::json_arr(want))]), 1)
-    return
+  match j.pages.pop() {
+    Some(page) => {
+      j.asked = page
+      let want : Array[base_codec::Json] = []
+      for n in page { want.push(base_codec::json_str(n)) }
+      self.exchange_send(j, base_codec::json_obj([("want", base_codec::json_arr(want))]), 1)
+      return
+    }
+    None => ()
   }
   if j.stage < 2 {
     let give : Array[SignedRecord] = []
     for o in self.ours(j) { if version_in(j.theirs, o.node()) < o.number(field_of(j.phase)) { give.push(o) } }
-    j.gives = []
+    j.gives.clear()
     let mut i = 0
     while i < give.length() {
       let page : Array[SignedRecord] = []
@@ -206,13 +207,14 @@ fn MeshDir::exchange_next(self : MeshDir, j : DirJob, now : Int64) -> Unit {
       i += PAGE
     }
   }
-  if j.gives.length() > 0 {
-    let page = j.gives[0]
-    j.gives = rest_of(j.gives)
-    let given : Array[base_codec::Json] = []
-    for r in page { given.push(r.to_json()) }
-    self.exchange_send(j, base_codec::json_obj([("give", base_codec::json_arr(given))]), 2)
-    return
+  match j.gives.pop() {
+    Some(page) => {
+      let given : Array[base_codec::Json] = []
+      for r in page { given.push(r.to_json()) }
+      self.exchange_send(j, base_codec::json_obj([("give", base_codec::json_arr(given))]), 2)
+      return
+    }
+    None => ()
   }
   if j.phase == 0 {
     j.phase = 1
@@ -241,7 +243,7 @@ fn MeshDir::exchange_failed(self : MeshDir, j : DirJob, why : String, peer_faile
   j.running = false
   self.active -= 1
   let lower = station_common::ascii_lower(why)
-  if peer_failed && (lower.contains("unknown") && lower.contains("method") || lower.contains("no such method") || lower.contains("unsupported peer method") || lower.contains("session and task key")) {
+  if peer_failed && peer_sync_unavailable(why) {
     j.done = Some(j.word)
     j.wait = 0L
     j.busy_streak = 0
@@ -272,10 +274,4 @@ fn MeshDir::exchange_failed(self : MeshDir, j : DirJob, why : String, peer_faile
   }
   // timer: retry after failed directory exchange, with backoff
   j.due = now + j.wait
-}
-
-fn[T] rest_of(xs : Array[T]) -> Array[T] {
-  let out : Array[T] = []
-  for i in 1..<xs.length() { out.push(xs[i]) }
-  out
 }

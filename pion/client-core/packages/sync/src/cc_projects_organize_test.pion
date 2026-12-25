@@ -1,0 +1,350 @@
+// The one-step tidy's calls (cc_calls_organize.pion), 1:1 with `client/core-ts/test/projects-organize.test.ts`.
+
+import "base_codec"
+import "effect"
+import "i18n"
+import "store"
+
+fn og_chat(thread : Int, title : String, project : String, locked : Bool) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str("c-" + thread.to_string())),
+    ("session", base_codec::json_str("c-" + thread.to_string())),
+    ("thread", base_codec::json_int(thread)),
+    ("title", base_codec::json_str(title)),
+    ("lastActiveAt", base_codec::json_int64(2000L + thread.to_int64())),
+  ]
+  if project != "" { fs.push(("project", base_codec::json_str(project))) }
+  if locked { fs.push(("projectLocked", base_codec::json_bool(true))) }
+  base_codec::json_obj(fs)
+}
+
+fn og_core(rt : effect::Runtime, st1 : ChStation, st2 : ChStation) -> ClientCore {
+  let core = ch_core(rt, st1)
+  core.attach_station_transport(ch_st("st2"), st2.transport(), workspace=CH_WS)
+  tg_set_stations(core, "[{\"id\":\"st1\",\"name\":\"S1\"},{\"id\":\"st2\",\"name\":\"S2\"}]")
+  ch_overview(core, "st1", "{\"features\":[\"projects\"],\"profiles\":[]}")
+  ch_overview(core, "st2", "{\"features\":[\"projects\"],\"profiles\":[]}")
+  let _ = core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([og_chat(1, "Fix deploy", "", false), og_chat(2, "API guide", "Docs", true), og_chat(3, "Billing", "Ops", false)]))]))
+  let _ = store::put_workspace_pref(core.db, CH_WS, "choice:projectsInfo", "{\"Docs\":{\"note\":\"Write plainly.\"},\"Ops\":{}}")
+  core
+}
+
+test "projects.organizePlan asks a station with the chats in no folder and the folders kept here; its moves by address" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = og_core(rt, st1, st2)
+  ch_must(ch_call(core, 1, "projects.organizePlan", "{\"scope\":\"" + CH_WS + "\"}").is_none(), "answered later")
+  let _ = rt.run_ready()
+  let asked = tg_answer_last(st1, "POST", "/projects/organize-plan", 200, "{\"newFolders\":[{\"name\":\"Deploys\",\"note\":\"Ship.\"}],\"moves\":[{\"station\":\"st1\",\"thread\":1,\"project\":\"Deploys\"}]}")
+  ch_must(asked.contains("\"folders\":[{\"name\":\"Docs\",\"note\":\"Write plainly.\"},{\"name\":\"Ops\"}]"), "folders: " + asked)
+  ch_must(asked.contains("\"thread\":1") && !asked.contains("\"thread\":2") && !asked.contains("\"thread\":3"), "only the chats in no folder: " + asked)
+  let _ = rt.run_ready()
+  let plan = ch_s(ch_later(core, 1), "ok")
+  ch_must(plan == "{\"newFolders\":[{\"name\":\"Deploys\",\"note\":\"Ship.\"}],\"moves\":[{\"station\":\"" + ch_st("st1") + "\",\"thread\":1,\"project\":\"Deploys\",\"title\":\"Fix deploy\"}]}", "plan: " + plan)
+  ch_must(ch_call(core, 2, "projects.organizePlan", "{\"scope\":\"" + CH_WS + "\",\"includeClassified\":true}").is_none(), "answered later")
+  let _ = rt.run_ready()
+  let again = tg_answer_last(st1, "POST", "/projects/organize-plan", 200, "{\"newFolders\":[],\"moves\":[]}")
+  ch_must(again.contains("\"thread\":1") && again.contains("\"thread\":3") && !again.contains("\"thread\":2"), "a folder no member put a chat in, asked again; a locked one never: " + again)
+}
+
+test "projects.organizeApply: folders first, a station's moves in one batch, none on a station from before, the refused put back" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = og_core(rt, st1, st2)
+  let p = "{\"scope\":\"" + CH_WS + "\",\"newFolders\":[{\"name\":\"Billing\",\"note\":\"Money.\"},{\"name\":\"Bad\"}],\"moves\":[{\"station\":\"" + ch_st("st1") + "\",\"thread\":1,\"project\":\"Billing\"},{\"station\":\"" + ch_st("st1") + "\",\"thread\":3,\"project\":\"Billing\"},{\"station\":\"" + ch_st("st2") + "\",\"thread\":7,\"project\":\"Billing\"}]}"
+  ch_must(ch_call(core, 1, "projects.organizeApply", p).is_none(), "answered later")
+  let shown = match store::get_workspace_pref(core.db, CH_WS, "choice:projectsInfo") { sql::SqlResult::Ok(Some(t)) => t; _ => "" }
+  ch_must(shown.contains("\"Billing\":{\"note\":\"Money.\"}") && shown.contains("\"Bad\""), "the folders shown at once: " + shown)
+  let _ = rt.run_ready()
+  let made = tg_answer_last(st1, "POST", "/projects/info", 200, "{\"ok\":true,\"created\":true,\"updatedAt\":1234,\"projects\":{}}")
+  ch_must(made == "{\"name\":\"Billing\",\"note\":\"Money.\"}", "made only where there is none: " + made)
+  let _ = rt.run_ready()
+  let _ = tg_answer_last(st1, "POST", "/projects/info", 400, "{\"error\":\"nope\"}")
+  let _ = rt.run_ready()
+  let batch = tg_answer_last(st1, "POST", "/threads/batch-classify", 200, "{\"results\":[{\"thread\":1,\"ok\":true,\"changed\":true},{\"thread\":3,\"ok\":false,\"error\":\"unknown thread 3\"}],\"appliedItems\":[{\"thread\":1,\"project\":\"Billing\",\"locked\":true,\"prevProject\":\"Was\",\"prevLocked\":true}]}")
+  ch_must(batch == "{\"items\":[{\"thread\":1,\"project\":\"Billing\",\"locked\":true},{\"thread\":3,\"project\":\"Billing\",\"locked\":true}]}", "batch: " + batch)
+  let _ = rt.run_ready()
+  let _ = tg_answer_last(st2, "POST", "/threads/batch-classify", 404, "{\"error\":\"no route POST /threads/batch-classify\"}")
+  let _ = rt.run_ready()
+  ch_must(st2.count("PUT", "/threads/7/classification") == 0, "nothing asked one at a time")
+  let out = ch_s(ch_later(core, 1), "ok")
+  ch_must(out == "{\"applied\":1,\"failed\":2,\"appliedMoves\":[{\"station\":\"" + ch_st("st1") + "\",\"thread\":1,\"project\":\"Billing\",\"locked\":true,\"prevProject\":\"Was\",\"prevLocked\":true}],\"createdFolders\":[\"Billing\"],\"createdFolderVersions\":{\"Billing\":1234},\"failedFolders\":[\"Bad\"],\"errors\":[\"nope\",\"unknown thread 3\",\"" + i18n::tr(core.lang, "core-misc.projects.oldStation") + "\"]}", "answered: " + out)
+  let kept = match store::get_workspace_pref(core.db, CH_WS, "choice:projectsInfo") { sql::SqlResult::Ok(Some(t)) => t; _ => "" }
+  ch_must(kept.contains("\"Billing\"") && !kept.contains("\"Bad\""), "the folder no station made taken back out: " + kept)
+}
+
+test "project.delete puts its chats back in none, then takes it out of PROJECTS.jsonl and what is kept here" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = og_core(rt, st1, st2)
+  ch_must(ch_call(core, 1, "project.delete", "{\"scope\":\"" + CH_WS + "\",\"name\":\"Ops\"}").is_none(), "answered later")
+  let _ = rt.run_ready()
+  let merged = tg_answer_last(st1, "POST", "/projects/merge", 200, "{\"peers\":[]}")
+  ch_must(merged == "{\"from\":\"Ops\",\"to\":\"\"}", "merged into none: " + merged)
+  let _ = rt.run_ready()
+  let gone = tg_answer_last(st1, "PUT", "/projects/info", 200, "{\"projects\":{}}")
+  ch_must(gone == "{\"name\":\"Ops\",\"delete\":true}", "taken out: " + gone)
+  let _ = rt.run_ready()
+  let kept = match store::get_workspace_pref(core.db, CH_WS, "choice:projectsInfo") { sql::SqlResult::Ok(Some(t)) => t; _ => "" }
+  ch_must(!kept.contains("\"Ops\""), "kept here no more: " + kept)
+  ch_must(ch_call(core, 2, "project.delete", "{\"scope\":\"" + CH_WS + "\"}").is_some(), "a name needed")
+}
+
+test "projects.organizePlan names a chat as its station named its thread and says what it last said" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = og_core(rt, st1, st2)
+  let row = base_codec::json_obj([
+    ("id", base_codec::json_str("c-9")), ("session", base_codec::json_str("c-9")), ("thread", base_codec::json_int(9)),
+    ("title", base_codec::json_str("")), ("lastActiveAt", base_codec::json_int64(5000L)),
+    ("named", base_codec::json_obj([("thread", base_codec::json_obj([("title", base_codec::json_str("Fix deploy"))])), ("firstText", base_codec::json_str("deploy is red"))])),
+    ("last", base_codec::json_obj([("text", base_codec::json_str("  CI is green now  "))])),
+  ])
+  let _ = core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([row]))]))
+  ch_must(ch_call(core, 1, "projects.organizePlan", "{\"scope\":\"" + CH_WS + "\"}").is_none(), "answered later")
+  let _ = rt.run_ready()
+  let asked = tg_answer_last(st1, "POST", "/projects/organize-plan", 200, "{\"newFolders\":[],\"moves\":[]}")
+  ch_must(asked.contains("{\"station\":\"st1\",\"thread\":9,\"title\":\"Fix deploy\",\"snippet\":\"CI is green now\"}"), "named: " + asked)
+}
+
+test "projects.organizeApply: a folder there already keeps its prompt and takes its chats; one no station made, or made by none that says so, takes none" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = og_core(rt, st1, st2)
+  let at1 = ch_st("st1")
+  let at2 = ch_st("st2")
+  let p = "{\"scope\":\"" + CH_WS + "\",\"newFolders\":[{\"name\":\"Ops\",\"note\":\"something else\"},{\"name\":\"Bad\",\"note\":\"x\"},{\"name\":\"Old\",\"note\":\"y\"}],\"moves\":[" +
+  "{\"station\":\"" + at1 + "\",\"thread\":1,\"project\":\"Ops\",\"locked\":false,\"expectProject\":\"Moved\"}," +
+  "{\"station\":\"" + at1 + "\",\"thread\":3,\"project\":\"Bad\"}," +
+  "{\"station\":\"" + at1 + "\",\"thread\":2,\"project\":\"Old\"}," +
+  "{\"station\":\"" + at2 + "\",\"thread\":7,\"project\":\"\",\"expectProject\":\"Ops\"}]}"
+  ch_must(ch_call(core, 1, "projects.organizeApply", p).is_none(), "answered later")
+  let _ = rt.run_ready()
+  let _ = tg_answer_last(st1, "POST", "/projects/info", 409, "{\"error\":\"project Ops already exists\",\"code\":\"project_already_exists\",\"alreadyExists\":true}")
+  let _ = rt.run_ready()
+  let _ = tg_answer_last(st1, "POST", "/projects/info", 500, "{\"error\":\"disk full\"}")
+  let _ = rt.run_ready()
+  // (a station from before has no such route: refused, never asked by PUT instead)
+  let _ = tg_answer_last(st1, "POST", "/projects/info", 404, "{\"error\":\"no route POST /projects/info\"}")
+  let _ = rt.run_ready()
+  let _ = tg_answer_last(st2, "POST", "/projects/info", 404, "{\"error\":\"no route POST /projects/info\"}")
+  let _ = rt.run_ready()
+  let batch = tg_answer_last(st1, "POST", "/threads/batch-classify", 200, "{\"results\":[{\"thread\":1,\"ok\":false,\"error\":\"thread 1 is in another project now\",\"skipped\":true}],\"appliedItems\":[]}")
+  ch_must(batch == "{\"items\":[{\"thread\":1,\"project\":\"Ops\",\"locked\":false,\"expectProject\":\"Moved\"}]}", "the moves to folders no station made held back: " + batch)
+  let _ = rt.run_ready()
+  let other = tg_answer_last(st2, "POST", "/threads/batch-classify", 200, "{\"results\":[{\"thread\":7,\"ok\":true,\"changed\":true}],\"appliedItems\":[{\"thread\":7,\"project\":\"\",\"locked\":false,\"prevProject\":\"Ops\",\"prevLocked\":false}]}")
+  ch_must(other == "{\"items\":[{\"thread\":7,\"project\":\"\",\"locked\":false,\"expectProject\":\"Ops\"}]}", "put back in none unlocked, only where it still is: " + other)
+  let _ = rt.run_ready()
+  let out = ch_s(ch_later(core, 1), "ok")
+  ch_must(out.starts_with("{\"applied\":1,\"failed\":3,\"appliedMoves\":[{\"station\":\"" + at2 + "\",\"thread\":7,\"project\":\"\",\"locked\":false,\"prevProject\":\"Ops\",\"prevLocked\":false}],\"createdFolders\":[],\"createdFolderVersions\":{},\"failedFolders\":[\"Bad\",\"Old\"],\"errors\":[\"disk full\","), "answered: " + out)
+  ch_must(out.contains("thread 1 is in another project now"), "the move taken by another said: " + out)
+  ch_must(st1.count("PUT", "/projects/info") == 0 && st2.count("PUT", "/projects/info") == 0, "never asked by PUT")
+  let kept = match store::get_workspace_pref(core.db, CH_WS, "choice:projectsInfo") { sql::SqlResult::Ok(Some(t)) => t; _ => "" }
+  ch_must(kept.contains("\"Ops\":{}") && !kept.contains("\"Bad\"") && !kept.contains("\"Old\""), "a folder there already not written over here either: " + kept)
+}
+
+test "projects.organizeApply on a station from before (no batch): none of its moves made, nor asked one at a time" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = og_core(rt, st1, st2)
+  let at1 = ch_st("st1")
+  let p = "{\"scope\":\"" + CH_WS + "\",\"moves\":[{\"station\":\"" + at1 + "\",\"thread\":1,\"project\":\"Ops\"},{\"station\":\"" + at1 + "\",\"thread\":2,\"project\":\"\",\"locked\":false}]}"
+  ch_must(ch_call(core, 1, "projects.organizeApply", p).is_none(), "answered later")
+  let _ = rt.run_ready()
+  let _ = tg_answer_last(st1, "POST", "/threads/batch-classify", 404, "{\"error\":\"no route POST /threads/batch-classify\"}")
+  let _ = rt.run_ready()
+  let out = ch_s(ch_later(core, 1), "ok")
+  ch_must(out.starts_with("{\"applied\":0,\"failed\":2,\"appliedMoves\":[]"), "answered: " + out)
+  ch_must(out.contains(i18n::tr(core.lang, "core-misc.projects.oldStation")), "said: " + out)
+  ch_must(st1.count("PUT", "/threads/1/classification") == 0 && st1.count("PUT", "/threads/2/classification") == 0, "nothing asked one at a time")
+}
+
+// One station of the workspace alone (`og_core`'s two less the second).
+fn og_core_alone(rt : effect::Runtime, st1 : ChStation) -> ClientCore {
+  let core = ch_core(rt, st1)
+  tg_set_stations(core, "[{\"id\":\"st1\",\"name\":\"S1\"}]")
+  ch_overview(core, "st1", "{\"features\":[\"projects\"],\"profiles\":[]}")
+  let _ = core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([og_chat(1, "Fix deploy", "", false), og_chat(3, "Billing", "Ops", false)]))]))
+  let _ = store::put_workspace_pref(core.db, CH_WS, "choice:projectsInfo", "{\"Ops\":{}}")
+  core
+}
+
+test "project.delete `onlyIfEmpty`, one station: kept where a chat here is in it; else its station's to say, as it was made" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = og_core_alone(rt, st1)
+  let call = fn(id : Int, args : String) -> Option[base_codec::Json] { ch_call(core, id, "project.delete", "{\"scope\":\"" + CH_WS + "\"," + args + ",\"onlyIfEmpty\":true}") }
+  // (Ops: a listed chat here is in it: kept at once, nothing asked)
+  match call(1, "\"name\":\"Ops\"") {
+    Some(v) => ch_must(ch_s(v, "ok") == "{\"ok\":false,\"notEmpty\":true}", "kept: " + base_codec::json_stringify(v))
+    None => ch_must(false, "answered at once")
+  }
+  // (Far: none here, the station says one there is)
+  ch_must(call(2, "\"name\":\"Far\"").is_none(), "asked")
+  let _ = rt.run_ready()
+  let _ = tg_answer_last(st1, "DELETE", "/projects/Far?onlyIfEmpty=true", 409, "{\"error\":\"project Far still has chats\",\"code\":\"project_not_empty\",\"notEmpty\":true}")
+  let _ = rt.run_ready()
+  ch_must(ch_s(ch_later(core, 2), "ok") == "{\"ok\":false,\"notEmpty\":true}", "the station's word")
+  // (Edited: edited since it was made, as by another device: kept)
+  ch_must(call(3, "\"name\":\"Edited\",\"ifUpdatedAt\":1234").is_none(), "asked")
+  let _ = rt.run_ready()
+  let _ = tg_answer_last(st1, "DELETE", "/projects/Edited?onlyIfEmpty=true&ifUpdatedAt=1234", 409, "{\"error\":\"project Edited was modified\",\"code\":\"project_modified\",\"modified\":true}")
+  let _ = rt.run_ready()
+  ch_must(ch_s(ch_later(core, 3), "ok") == "{\"ok\":false,\"notEmpty\":false,\"modified\":true}", "modified")
+  let _ = store::put_workspace_pref(core.db, CH_WS, "choice:projectsInfo", "{\"Docs A\":{}}")
+  ch_must(call(4, "\"name\":\"Docs A\",\"ifUpdatedAt\":1234").is_none(), "asked")
+  let _ = rt.run_ready()
+  let _ = tg_answer_last(st1, "DELETE", "/projects/Docs%20A?onlyIfEmpty=true&ifUpdatedAt=1234", 200, "{\"projects\":{}}")
+  let _ = rt.run_ready()
+  let gone = match store::get_workspace_pref(core.db, CH_WS, "choice:projectsInfo") { sql::SqlResult::Ok(Some(t)) => t; _ => "" }
+  ch_must(!gone.contains("Docs A"), "taken out: " + gone)
+  ch_must(st1.count("POST", "/projects/merge") == 0, "its chats never moved")
+}
+
+test "project.delete `onlyIfEmpty` keeps the folder of a workspace of more than one station, reached or not" {
+  for gone in [false, true] {
+    let rt = effect::Runtime::new()
+    let st1 = ChStation::new()
+    let st2 = ChStation::new()
+    let core = og_core(rt, st1, st2)
+    if gone { core.detach_station_transport(ch_st("st2")) }
+    match ch_call(core, 1, "project.delete", "{\"scope\":\"" + CH_WS + "\",\"name\":\"Docs A\",\"onlyIfEmpty\":true}") {
+      Some(v) => ch_must(ch_s(v, "ok") == "{\"ok\":false,\"notEmpty\":true}", "kept: " + base_codec::json_stringify(v))
+      None => ch_must(false, "answered at once")
+    }
+    ch_must(st1.count("DELETE", "/projects/Docs%20A") == 0 && st2.count("DELETE", "/projects/Docs%20A") == 0, "nothing asked")
+  }
+}
+
+test "organize_fitted: at most 200 folders and their room, then the last chats let go of" {
+  let long = StringBuilder::new()
+  for _ in 0..<300 { long.write_string("t") }
+  let note = StringBuilder::new()
+  for _ in 0..<200 { note.write_string("n") }
+  let chats : Array[base_codec::Json] = []
+  for i in 0..<80 { chats.push(base_codec::json_obj([("station", base_codec::json_str("s1")), ("thread", base_codec::json_int(i + 1)), ("title", base_codec::json_str(long.to_string()))])) }
+  let many : Array[base_codec::Json] = []
+  for i in 0..<201 { many.push(base_codec::json_obj([("name", base_codec::json_str("F" + i.to_string())), ("note", base_codec::json_str(note.to_string()))])) }
+  let fitted = organize_fitted(many, chats)
+  let folders = match base_codec::json_get(fitted, "folders") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+  let kept = match base_codec::json_get(fitted, "chats") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+  ch_must(folders.length() < 200 && organize_bytes(base_codec::json_arr(folders)) <= ORGANIZE_FOLDERS_BYTES, "folders held to their room")
+  let size = base_codec::json_stringify(fitted).to_bytes().length()
+  ch_must(size <= ORGANIZE_BODY_MOST && size > ORGANIZE_BODY_MOST - 320, "fits closely: " + size.to_string())
+  ch_must(kept.length() > 0 && kept.length() < 80, "room kept for chats")
+  let plain : Array[base_codec::Json] = []
+  for i in 0..<201 { plain.push(base_codec::json_obj([("name", base_codec::json_str("G" + i.to_string()))])) }
+  match base_codec::json_get(organize_fitted(plain, []), "folders") { Some(base_codec::Json::Arr(xs)) => ch_must(xs.length() == 200, "at most 200"); _ => ch_must(false, "folders") }
+}
+
+test "projects.organizePlan with 201 folders and one chat to sort asks with the chat" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = og_core(rt, st1, st2)
+  let fs = StringBuilder::new()
+  let x = StringBuilder::new()
+  for _ in 0..<300 { x.write_string("x") }
+  for i in 0..<201 { if i > 0 { fs.write_string(",") }; fs.write_string("\"Folder " + i.to_string() + "\":{\"note\":\"" + x.to_string() + "\"}") }
+  let _ = store::put_workspace_pref(core.db, CH_WS, "choice:projectsInfo", "{" + fs.to_string() + "}")
+  ch_must(ch_call(core, 1, "projects.organizePlan", "{\"scope\":\"" + CH_WS + "\"}").is_none(), "asked")
+  let _ = rt.run_ready()
+  let asked = tg_answer_last(st1, "POST", "/projects/organize-plan", 200, "{\"newFolders\":[],\"moves\":[]}")
+  ch_must(asked.contains("\"chats\":[{\"station\":\"st1\",\"thread\":1,"), "the chat kept: " + asked.slice(asked.length() - 200, asked.length()))
+}
+
+test "project.updateInfo `createOnly` is asked by its own route (POST), never by PUT" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = og_core(rt, st1, st2)
+  ch_must(ch_call(core, 1, "project.updateInfo", "{\"scope\":\"" + CH_WS + "\",\"name\":\"New\",\"createOnly\":true}").is_none(), "answered later")
+  let _ = rt.run_ready()
+  let sent = tg_answer_last(st1, "POST", "/projects/info", 200, "{\"ok\":true,\"created\":true,\"projects\":{\"New\":{}}}")
+  ch_must(sent == "{\"name\":\"New\"}", "sent: " + sent)
+  ch_must(st1.count("PUT", "/projects/info") == 0, "never PUT")
+}
+
+test "the default station reached over a transport of its own (a station on this machine) is reached for its folders, not once let go of" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  ch_overview(core, "st1", "{\"features\":[\"projects\"],\"profiles\":[]}")
+  let at = core.station
+  // (its events on a transport the outbox's own is not, as core_runtime's loopback wiring had it: not reached)
+  let own = ChStation::new()
+  core.events.set_transport(own.transport())
+  ch_must(!core.projects_reached(at), "events on one transport, writes on another: not its link")
+  core.use_default_transport(own.transport(), None, streams_over(own.transport()))
+  ch_must(core.projects_reached(at), "its events, sync and writes on its own transport: reached")
+  core.detach_station_transport(at)
+  ch_must(!core.projects_reached(at), "let go of: the outbox's fallback transport is not its link")
+}
+
+test "projects.organizeApply: each folder made as it was made, by any name (`__proto__` too); one made with no time of its own none" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = og_core(rt, st1, st2)
+  ch_must(ch_call(core, 1, "projects.organizeApply", "{\"scope\":\"" + CH_WS + "\",\"newFolders\":[{\"name\":\"__proto__\"},{\"name\":\"NoTime\"}],\"moves\":[]}").is_none(), "answered later")
+  let _ = rt.run_ready()
+  let _ = tg_answer_last(st1, "POST", "/projects/info", 200, "{\"ok\":true,\"created\":true,\"updatedAt\":5,\"projects\":{}}")
+  let _ = rt.run_ready()
+  let _ = tg_answer_last(st1, "POST", "/projects/info", 200, "{\"ok\":true,\"created\":true,\"projects\":{}}")
+  let _ = rt.run_ready()
+  let out = ch_s(ch_later(core, 1), "ok")
+  ch_must(out.contains("\"createdFolders\":[\"__proto__\",\"NoTime\"],\"createdFolderVersions\":{\"__proto__\":5}"), "answered: " + out)
+}
+
+fn og_rev(j : base_codec::Json, rev : Int) -> base_codec::Json {
+  match j {
+    base_codec::Json::Obj(fs) => {
+      let o : Array[(String, base_codec::Json)] = []
+      for f in fs { o.push(f) }
+      o.push(("projectRev", base_codec::json_int(rev)))
+      base_codec::json_obj(o)
+    }
+    _ => j
+  }
+}
+
+// Twin of folder-reorder.test.ts' "a tidy and its undo, each taken with its projectRev".
+test "a tidy and its undo, each taken with its projectRev, let go of together by its station's last rows, the chat put back where it was" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = og_core(rt, st1, st2)
+  let _ = core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([og_chat(1, "Fix deploy", "A", false), og_chat(4, "Notes", "A", false)]))]))
+  let k = fn(id : String) -> String { ch_st("st1") + "/" + id }
+  let _ = store::put_workspace_pref(core.db, CH_WS, "choice:folderOrder", "{\"A\":[\"" + k("c-1") + "\",\"" + k("c-4") + "\"]}")
+  let tidy = fn(id : Int, project : String, expect : String, restore : String) -> base_codec::Json {
+    let p = "{\"scope\":\"" + CH_WS + "\",\"moves\":[{\"station\":\"" + ch_st("st1") + "\",\"thread\":1,\"project\":\"" + project + "\",\"expectProject\":\"" + expect + "\"" + restore + "}]}"
+    ch_must(ch_call(core, id, "projects.organizeApply", p).is_none(), "answered later")
+    let _ = rt.run_ready()
+    let rev = if project == "B" { 1 } else { 2 }
+    let _ = tg_answer_last(st1, "POST", "/threads/batch-classify", 200, "{\"results\":[{\"thread\":1,\"ok\":true,\"changed\":true,\"projectRev\":" + rev.to_string() + "}],\"appliedItems\":[{\"thread\":1,\"project\":\"" + project + "\",\"locked\":true,\"prevProject\":\"" + expect + "\",\"prevLocked\":false}]}")
+    let _ = rt.run_ready()
+    match base_codec::json_parse(ch_s(ch_later(core, id), "ok")) { Ok(j) => j; Err(_) => panic("answer") }
+  }
+  let out = tidy(1, "B", "A", "")
+  let prev = match base_codec::json_get(out, "appliedMoves") {
+    Some(base_codec::Json::Arr(ms)) => match base_codec::json_get(ms[0], "prevOrder") { Some(p) => base_codec::json_stringify(p); None => panic("no prevOrder") }
+    _ => panic("no appliedMoves")
+  }
+  let _ = tidy(2, "A", "B", ",\"restoreOrder\":" + prev)
+  let changing = fn() -> Int { match store::list_changing_for_thread(core.db, ch_st("st1"), 1) { sql::SqlResult::Ok(rs) => rs.length(); sql::SqlResult::Err(e) => panic(e.to_string()) } }
+  ch_must(changing() == 2, "both kept till its rows come: " + changing().to_string())
+  // (its rows of the tidy never said: only the last)
+  let last = og_rev(og_chat(1, "Fix deploy", "A", true), 2)
+  let _ = core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([last, og_chat(4, "Notes", "A", false)]))]))
+  let _ = rt.run_ready()
+  ch_must(changing() == 0, "both let go of: " + changing().to_string())
+  let orders = match store::get_workspace_pref(core.db, CH_WS, "choice:folderOrder") { sql::SqlResult::Ok(Some(t)) => t; _ => "" }
+  ch_must(orders.contains("\"A\":[\"" + k("c-1") + "\",\"" + k("c-4") + "\"]"), "put back where it was: " + orders)
+}

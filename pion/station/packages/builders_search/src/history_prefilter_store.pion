@@ -1,0 +1,421 @@
+// Standalone persistent side-store for history 3-gram Bloom prefilters:
+// `<data>/search-index/history-bloom-v1.db`.
+//
+// Invariants:
+// - Completely decoupled from `stillfail.db` (zero DDL/table/trigger coupling) and from message
+//   sidecar generations (`v1-<gen>.db` / `current`), so sidecar rebuilds never drop history blooms.
+// - Always uses `sql_db::Db::attach_isolated` / `Db::create_isolated` so shared write-gen counters
+//   are never invalidated.
+// - Every row stores a salted IEEE CRC32 over `(format_version=1, path, is_zst, size, ino,
+//   mtime_ms, mtime_nsec, ctime_ms, ctime_nsec, bits)` reusing `search_sidecar.pion`'s helpers.
+// - Hydration fails closed: missing file is a 0-IO no-op; corrupt DB or version mismatch removes
+//   the DB (`-wal`/`-shm`) safely without blocking startup; any row with invalid `bits` length,
+//   stamp mismatch, or CRC32 mismatch is strictly skipped (zero false negatives).
+// - Connections close immediately after each hydrate or batch persist (zero idle handles).
+
+import "sql_db"
+
+pub let HIST_BLOOM_DB_FILE : String = "history-bloom-v1.db"
+
+pub let HIST_BLOOM_FORMAT_VERSION : Int64 = 1L
+
+pub struct HydrateStats {
+  pub loaded : Int
+  pub skipped : Int
+  pub bytes : Int
+  pub dropped_db : Bool
+  pub ms : Int64
+}
+
+pub fn HydrateStats::empty() -> HydrateStats {
+  HydrateStats::{ loaded: 0, skipped: 0, bytes: 0, dropped_db: false, ms: 0L }
+}
+
+pub fn history_bloom_db_path(dir : String) -> String {
+  dir + "/" + HIST_BLOOM_DB_FILE
+}
+
+pub fn history_bloom_dir_for_db(db_path : String) -> String {
+  sidecar_dir_for_db(db_path)
+}
+
+pub fn history_bloom_salted_crc32(
+  format_version : Int64,
+  path : String,
+  stamp : HistFileStamp,
+  bits : Bytes,
+) -> Int64 {
+  let mut c = 0xFFFFFFFFL
+  c = crc32_update_i64_le(c, format_version)
+  c = crc32_update_len_str(c, path)
+  c = crc32_update_byte(c, if stamp.is_zst { 1L } else { 0L })
+  c = crc32_update_i64_le(c, stamp.size)
+  c = crc32_update_i64_le(c, stamp.ino)
+  c = crc32_update_i64_le(c, stamp.mtime_ms)
+  c = crc32_update_u32_le(c, stamp.mtime_nsec.to_int64())
+  c = crc32_update_i64_le(c, stamp.ctime_ms)
+  c = crc32_update_u32_le(c, stamp.ctime_nsec.to_int64())
+  c = crc32_update_u32_le(c, bits.length().to_int64())
+  for i in 0..<bits.length() {
+    c = crc32_update_byte(c, (bits[i].to_int() & 0xFF).to_int64())
+  }
+  (c ^ 0xFFFFFFFFL) & 0xFFFFFFFFL
+}
+
+fn remove_history_bloom_db_files(db_path : String) -> Unit {
+  let _ = sql_db::unlink_file(db_path)
+  let _ = sql_db::unlink_file(db_path + "-wal")
+  let _ = sql_db::unlink_file(db_path + "-shm")
+}
+
+fn is_bloom_corruption_msg(msg : String) -> Bool {
+  msg.contains("SQLITE_CORRUPT") ||
+  msg.contains("SQLITE_NOTADB") ||
+  msg.contains("malformed") ||
+  msg.contains("not a database") ||
+  msg.contains("corrupt")
+}
+
+fn elapsed_ms_from_us(t0 : Int64) -> Int64 {
+  let dt = clock_monotonic_us() - t0
+  if dt > 0L { dt / 1000L } else { 0L }
+}
+
+fn is_valid_nsec(v : Int64) -> Bool {
+  v >= 0L && v < 1000000000L
+}
+
+/// Hydrates the in-memory `HISTORY_PREFILTER` LRU cache from `<dir>/history-bloom-v1.db`.
+/// Performs zero creates/writes when the file does not exist; drops corrupt or wrong-version
+/// databases fail-closed (never fails startup).
+pub fn hydrate_history_prefilter_from_disk(dir : String) -> HydrateStats {
+  let t0 = clock_monotonic_us()
+  if dir == "" {
+    return HydrateStats::empty()
+  }
+  let db_path = history_bloom_db_path(dir)
+  if sql_db::file_id_of(db_path).is_none() {
+    return HydrateStats::empty()
+  }
+  let db = match sql_db::Db::attach_isolated(db_path, wait_ms=500) {
+    Ok(d) => d
+    Err(e) => {
+      if sql_db::is_busy(e) {
+        return HydrateStats::{ loaded: 0, skipped: 0, bytes: 0, dropped_db: false, ms: elapsed_ms_from_us(t0) }
+      }
+      remove_history_bloom_db_files(db_path)
+      return HydrateStats::{ loaded: 0, skipped: 0, bytes: 0, dropped_db: true, ms: elapsed_ms_from_us(t0) }
+    }
+  }
+  match db.set_busy_timeout_ms(500) {
+    Ok(_) => ()
+    Err(e) => {
+      db.close()
+      if !sql_db::is_busy(e) {
+        remove_history_bloom_db_files(db_path)
+        return HydrateStats::{ loaded: 0, skipped: 0, bytes: 0, dropped_db: true, ms: elapsed_ms_from_us(t0) }
+      }
+      return HydrateStats::{ loaded: 0, skipped: 0, bytes: 0, dropped_db: false, ms: elapsed_ms_from_us(t0) }
+    }
+  }
+  match db.set_query_only(true) {
+    Ok(_) => ()
+    Err(e) => {
+      db.close()
+      if !sql_db::is_busy(e) {
+        remove_history_bloom_db_files(db_path)
+        return HydrateStats::{ loaded: 0, skipped: 0, bytes: 0, dropped_db: true, ms: elapsed_ms_from_us(t0) }
+      }
+      return HydrateStats::{ loaded: 0, skipped: 0, bytes: 0, dropped_db: false, ms: elapsed_ms_from_us(t0) }
+    }
+  }
+  match db.has_schemas([("table", "bloom_meta"), ("table", "bloom_entries")]) {
+    Ok(xs) if xs.length() == 2 && xs[0] && xs[1] => ()
+    Ok(_) => {
+      db.close()
+      remove_history_bloom_db_files(db_path)
+      return HydrateStats::{ loaded: 0, skipped: 0, bytes: 0, dropped_db: true, ms: elapsed_ms_from_us(t0) }
+    }
+    Err(e) => {
+      db.close()
+      if sql_db::is_busy(e) {
+        return HydrateStats::{ loaded: 0, skipped: 0, bytes: 0, dropped_db: false, ms: elapsed_ms_from_us(t0) }
+      }
+      remove_history_bloom_db_files(db_path)
+      return HydrateStats::{ loaded: 0, skipped: 0, bytes: 0, dropped_db: true, ms: elapsed_ms_from_us(t0) }
+    }
+  }
+  let mut meta_rows = 0
+  let mut meta_ver : Option[Int64] = None
+  let meta_res = db.each_row_args(
+    "SELECT format_version FROM bloom_meta WHERE id = 1",
+    [],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      meta_rows = meta_rows + 1
+      meta_ver = cur.strict_i64(0)
+    },
+  )
+  match meta_res {
+    Err(e) if sql_db::is_busy(e) => {
+      db.close()
+      return HydrateStats::{ loaded: 0, skipped: 0, bytes: 0, dropped_db: false, ms: elapsed_ms_from_us(t0) }
+    }
+    Err(_) => {
+      db.close()
+      remove_history_bloom_db_files(db_path)
+      return HydrateStats::{ loaded: 0, skipped: 0, bytes: 0, dropped_db: true, ms: elapsed_ms_from_us(t0) }
+    }
+    Ok(_) => {
+      if meta_rows != 1 || meta_ver != Some(HIST_BLOOM_FORMAT_VERSION) {
+        db.close()
+        remove_history_bloom_db_files(db_path)
+        return HydrateStats::{ loaded: 0, skipped: 0, bytes: 0, dropped_db: true, ms: elapsed_ms_from_us(t0) }
+      }
+    }
+  }
+  let accepted : Array[HistPrefilterSnapshot] = []
+  let mut accepted_bytes = 0
+  let mut skipped = 0
+  let scan_res = db.each_row_args(
+    "SELECT path, is_zst, size, ino, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec, bits, crc32 FROM bloom_entries ORDER BY updated_at DESC, path ASC",
+    [],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      let path = match cur.opt_str(0) {
+        Some(s) if s != "" => s
+        _ => {
+          skipped = skipped + 1
+          return
+        }
+      }
+      let is_zst = match cur.strict_i64(1) {
+        Some(0L) => false
+        Some(1L) => true
+        _ => {
+          skipped = skipped + 1
+          return
+        }
+      }
+      let size = match cur.strict_i64(2) {
+        Some(v) => v
+        None => { skipped = skipped + 1; return }
+      }
+      let ino = match cur.strict_i64(3) {
+        Some(v) => v
+        None => { skipped = skipped + 1; return }
+      }
+      let mtime_ms = match cur.strict_i64(4) {
+        Some(v) => v
+        None => { skipped = skipped + 1; return }
+      }
+      let mtime_nsec_i64 = match cur.strict_i64(5) {
+        Some(v) if is_valid_nsec(v) => v
+        _ => { skipped = skipped + 1; return }
+      }
+      let ctime_ms = match cur.strict_i64(6) {
+        Some(v) => v
+        None => { skipped = skipped + 1; return }
+      }
+      let ctime_nsec_i64 = match cur.strict_i64(7) {
+        Some(v) if is_valid_nsec(v) => v
+        _ => { skipped = skipped + 1; return }
+      }
+      let stored_crc = match cur.strict_i64(9) {
+        Some(v) if v >= 0L && v <= 0xFFFFFFFFL => v
+        _ => { skipped = skipped + 1; return }
+      }
+      let bits = cur.blob(8)
+      let blen = bits.length()
+      let stamp = HistFileStamp::{
+        is_zst,
+        size,
+        ino,
+        mtime_ms,
+        mtime_nsec: mtime_nsec_i64.to_int(),
+        ctime_ms,
+        ctime_nsec: ctime_nsec_i64.to_int(),
+      }
+      if !is_valid_bloom_byte_len(blen) ||
+      !is_valid_hist_stamp(stamp) ||
+      blen != bloom_byte_len_for_stamp(stamp) {
+        skipped = skipped + 1
+        return
+      }
+      let want_crc = history_bloom_salted_crc32(HIST_BLOOM_FORMAT_VERSION, path, stamp, bits)
+      if want_crc != stored_crc {
+        skipped = skipped + 1
+        return
+      }
+      if accepted.length() >= PREFILTER_MAX_ENTRIES || accepted_bytes + blen > PREFILTER_MAX_BYTES {
+        skipped = skipped + 1
+        return
+      }
+      accepted.push(HistPrefilterSnapshot::{ path, stamp, bits })
+      accepted_bytes = accepted_bytes + blen
+    },
+  )
+  db.close()
+  match scan_res {
+    Err(e) if sql_db::is_busy(e) => {
+      return HydrateStats::{ loaded: 0, skipped: 0, bytes: 0, dropped_db: false, ms: elapsed_ms_from_us(t0) }
+    }
+    Err(_) => {
+      remove_history_bloom_db_files(db_path)
+      return HydrateStats::{ loaded: 0, skipped: 0, bytes: 0, dropped_db: true, ms: elapsed_ms_from_us(t0) }
+    }
+    Ok(_) => ()
+  }
+  // Insert oldest-first so the newest (`updated_at DESC` index 0) ends up at MRU head.
+  let mut loaded = 0
+  let mut loaded_bytes = 0
+  let mut i = accepted.length() - 1
+  while i >= 0 {
+    let snap = accepted[i]
+    if hist_prefilter_import_entry(snap.path, snap.stamp, snap.bits) {
+      loaded = loaded + 1
+      loaded_bytes = loaded_bytes + snap.bits.length()
+    } else {
+      skipped = skipped + 1
+    }
+    i = i - 1
+  }
+  HydrateStats::{ loaded, skipped, bytes: loaded_bytes, dropped_db: false, ms: elapsed_ms_from_us(t0) }
+}
+
+fn write_bloom_batch_once(
+  db_path : String,
+  batch : Array[HistPrefilterSnapshot],
+  now_ms : Int64,
+) -> Result[Int, sql_db::SqlError] {
+  let db = sql_db::Db::create_isolated(db_path, wait_ms=1000)?
+  match db.set_journal_wal() {
+    Ok(_) => ()
+    Err(e) => { db.close(); return Err(e) }
+  }
+  match db.set_synchronous_normal() {
+    Ok(_) => ()
+    Err(e) => { db.close(); return Err(e) }
+  }
+  match db.set_busy_timeout_ms(1000) {
+    Ok(_) => ()
+    Err(e) => { db.close(); return Err(e) }
+  }
+  let res = db.tx(fn(tx : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+    tx.exec(
+      "CREATE TABLE IF NOT EXISTS bloom_meta (id INTEGER PRIMARY KEY CHECK(id=1), format_version INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+    )?;
+    tx.exec(
+      "CREATE TABLE IF NOT EXISTS bloom_entries (path TEXT PRIMARY KEY, is_zst INTEGER NOT NULL, size INTEGER NOT NULL, ino INTEGER NOT NULL, mtime_ms INTEGER NOT NULL, mtime_nsec INTEGER NOT NULL, ctime_ms INTEGER NOT NULL, ctime_nsec INTEGER NOT NULL, bits BLOB NOT NULL, crc32 INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+    )?;
+    tx.exec(
+      "CREATE INDEX IF NOT EXISTS idx_bloom_entries_updated_at ON bloom_entries(updated_at DESC)",
+    )?;
+    let mut existing_ver : Option[Int64] = None
+    let mut has_meta = false
+    tx.each_row_args(
+      "SELECT format_version FROM bloom_meta WHERE id = 1",
+      [],
+      fn(cur : sql_db::RowCursor) -> Unit {
+        has_meta = true
+        existing_ver = cur.strict_i64(0)
+      },
+    )?;
+    if has_meta && existing_ver != Some(HIST_BLOOM_FORMAT_VERSION) {
+      tx.exec("DELETE FROM bloom_entries")?;
+    }
+    let _ = tx.run_args(
+      "INSERT OR REPLACE INTO bloom_meta(id, format_version, updated_at) VALUES(1, ?1, ?2)",
+      [sql_db::SqlArg::I64(HIST_BLOOM_FORMAT_VERSION), sql_db::SqlArg::I64(now_ms)],
+    )?;
+    let mut written = 0
+    for i in 0..<batch.length() {
+      let snap = batch[i]
+      let crc = history_bloom_salted_crc32(HIST_BLOOM_FORMAT_VERSION, snap.path, snap.stamp, snap.bits)
+      let _ = tx.run_args(
+        "INSERT OR REPLACE INTO bloom_entries(path, is_zst, size, ino, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec, bits, crc32, updated_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        [
+          sql_db::SqlArg::Str(snap.path),
+          sql_db::SqlArg::I64(if snap.stamp.is_zst { 1L } else { 0L }),
+          sql_db::SqlArg::I64(snap.stamp.size),
+          sql_db::SqlArg::I64(snap.stamp.ino),
+          sql_db::SqlArg::I64(snap.stamp.mtime_ms),
+          sql_db::SqlArg::I64(snap.stamp.mtime_nsec.to_int64()),
+          sql_db::SqlArg::I64(snap.stamp.ctime_ms),
+          sql_db::SqlArg::I64(snap.stamp.ctime_nsec.to_int64()),
+          sql_db::SqlArg::Blob(snap.bits),
+          sql_db::SqlArg::I64(crc),
+          sql_db::SqlArg::I64(now_ms),
+        ],
+      )?;
+      written = written + 1
+    }
+    let mut kept_count = 0
+    let mut kept_bytes : Int64 = 0L
+    let drop_paths : Array[String] = []
+    tx.each_row_args(
+      "SELECT path, length(bits) FROM bloom_entries ORDER BY updated_at DESC, path ASC",
+      [],
+      fn(cur : sql_db::RowCursor) -> Unit {
+        let p = cur.str(0)
+        let blen = cur.i64(1, 0L)
+        if blen <= 0L ||
+        blen > PREFILTER_MAX_BYTES.to_int64() ||
+        kept_count >= PREFILTER_MAX_ENTRIES ||
+        kept_bytes + blen > PREFILTER_MAX_BYTES.to_int64() {
+          drop_paths.push(p)
+        } else {
+          kept_count = kept_count + 1
+          kept_bytes = kept_bytes + blen
+        }
+      },
+    )?;
+    for dp in drop_paths {
+      let _ = tx.run_args("DELETE FROM bloom_entries WHERE path = ?1", [sql_db::SqlArg::Str(dp)])?
+    }
+    Ok(written)
+  })
+  db.close()
+  res
+}
+
+/// Persists a batch of warmed Bloom snapshots into `<dir>/history-bloom-v1.db` inside a single
+/// transaction, pruning oldest rows to stay within `PREFILTER_MAX_ENTRIES` and `PREFILTER_MAX_BYTES`.
+/// Never creates a DB when `batch` has no valid entries. Closes the connection before returning.
+/// Callers must ensure `dir` exists (e.g. via `station_sys::mkdir_p(dir)`).
+pub fn persist_history_prefilter_batch(
+  dir : String,
+  batch : Array[HistPrefilterSnapshot],
+  now_ms : Int64,
+) -> Result[Int, String] {
+  if dir == "" || batch.length() == 0 {
+    return Ok(0)
+  }
+  let valid : Array[HistPrefilterSnapshot] = []
+  for i in 0..<batch.length() {
+    let snap = batch[i]
+    let blen = snap.bits.length()
+    if snap.path != "" &&
+    is_valid_bloom_byte_len(blen) &&
+    is_valid_hist_stamp(snap.stamp) &&
+    blen == bloom_byte_len_for_stamp(snap.stamp) {
+      valid.push(snap)
+    }
+  }
+  if valid.length() == 0 {
+    return Ok(0)
+  }
+  let db_path = history_bloom_db_path(dir)
+  match write_bloom_batch_once(db_path, valid, now_ms) {
+    Ok(n) => Ok(n)
+    Err(e) => {
+      if is_bloom_corruption_msg(e.message) {
+        remove_history_bloom_db_files(db_path)
+        match write_bloom_batch_once(db_path, valid, now_ms) {
+          Ok(n) => Ok(n)
+          Err(e2) => Err(e2.message)
+        }
+      } else {
+        Err(e.message)
+      }
+    }
+  }
+}

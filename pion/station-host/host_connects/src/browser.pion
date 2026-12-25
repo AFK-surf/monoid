@@ -4,9 +4,6 @@ import "host_runtime"
 import "signin_proto"
 import "station_sys"
 
-pub let BROWSER_TOOL_NAME : String = "browser"
-pub let SIGN_IN_TOOL_NAME : String = "sign_in"
-
 // Matches Node `station/src/browser/farview.ts`: sha256(session).slice(0, 24).
 pub fn browser_chat_dir_name(session : String) -> String {
   let hex = crypto::sha256_hex(session.to_bytes())
@@ -48,6 +45,7 @@ pub struct FarviewTabProc {
 pub struct BrowserManager {
   pub data_dir : String
   pub farview_bin : String
+  pub app : String
   pub card_sink : Option[SignInCardSink]
   stop : host_runtime::CancelToken
   notices : Option[host_runtime::Mailbox[BrowserCmd]]
@@ -60,15 +58,16 @@ pub struct BrowserManager {
   mut next_card_seq : Int
 }
 
-pub fn BrowserManager::new(data_dir : String, farview_bin : String, card_sink : Option[SignInCardSink], users : Option[UserBrowserScreens] = None, stop : host_runtime::CancelToken = host_runtime::CancelToken::new(), notices : Option[host_runtime::Mailbox[BrowserCmd]] = None, views : ScreenViews = ScreenViews::new(), vault : Option[host_vault::VaultDoor] = None) -> BrowserManager {
+pub fn BrowserManager::new(data_dir : String, farview_bin : String, card_sink : Option[SignInCardSink], users : Option[UserBrowserScreens] = None, stop : host_runtime::CancelToken = host_runtime::CancelToken::new(), notices : Option[host_runtime::Mailbox[BrowserCmd]] = None, views : ScreenViews = ScreenViews::new(), vault : Option[host_vault::VaultDoor] = None, app : String = "") -> BrowserManager {
   let book = match users { Some(book) => book; None => UserBrowserScreens::load(data_dir,false) }
   BrowserManager::{
     data_dir: data_dir,
     farview_bin: farview_bin,
+    app: app,
     card_sink: card_sink,
     stop,
     notices,views,
-    chrome: ChromeHost::new(data_dir,book,stop),
+    chrome: ChromeHost::new(data_dir,book,stop,views=views,app=app),
     tabs: Map::new(),
     sign_ins: Map::new(),
     vault_sign_ins: Map::new(),vault,
@@ -86,18 +85,21 @@ fn BrowserManager::stop_session(self : BrowserManager, session : String) -> Resu
   let list = self.tabs.get(session).unwrap_or([])
   for tab in list { host_runtime::cancel(tab.token) }
   for tab in list { tab.wait_ended()? }
+  for tab in list { self.views.forget_screen("browser:"+tab.id) }
   let _ = self.tabs.remove(session)
   Ok(())
 }
 
 fn BrowserManager::stop_all_for(self : BrowserManager, handover : Bool, _os_name : String) -> Unit {
   self.chrome.release_process(handover)
+  self.chrome.end_accounts_now()
   for k in self.tabs.keys() {
     match self.tabs.get(k) {
       Some(list) => {
         for t in list {
           if handover { t.retain.store(1) }
           host_runtime::cancel(t.token)
+          self.views.forget_screen("browser:"+t.id)
         }
       }
       None => ()

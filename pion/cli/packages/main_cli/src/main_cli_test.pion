@@ -1,7 +1,7 @@
 // What Unix' answers are is also held to the sh they were, call by call (scripts/parity-stillfail.sh); Windows' are
 // here, its machine a list of files and variables, and run for real in test/stillfail-cmd-windows.test.ts.
 
-fn machine(windows : Bool, vars : Array[(String, String)], files : Array[String]) -> Machine {
+fn machine_with_contents(windows : Bool, vars : Array[(String, String)], files : Array[String], contents : Array[(String, String)]) -> Machine {
   let there = fn(p : String) -> Bool { files.contains(p) }
   Machine::{
     windows: windows,
@@ -15,8 +15,20 @@ fn machine(windows : Bool, vars : Array[(String, String)], files : Array[String]
     },
     is_file: there,
     may_run: there,
+    read_file: fn(p : String) -> String {
+      for kv in contents {
+        if kv.0 == p {
+          return kv.1
+        }
+      }
+      ""
+    },
     cwd: "/work",
   }
+}
+
+fn machine(windows : Bool, vars : Array[(String, String)], files : Array[String]) -> Machine {
+  machine_with_contents(windows, vars, files, [])
 }
 
 /// A plan in one line: `KEY=value …: program|argument|…`, or `2: words`.
@@ -118,6 +130,7 @@ test "Windows: the launcher's commands, their words in any case" {
   expect(win(["station", "id"], [], []), ": " + station + "|id|" + data)
   expect(win(["station", "enroll", "https://x", "t"], [], []), ": " + station + "|enroll|https://x|t|" + data)
   expect(win(["lock", "reset", "--workspace", "w"], [], []), ": " + station + "|lock|reset|--workspace|w|" + data)
+  expect(win(["engine"], [], []), ": " + station + "|engine|" + data)
   expect(win(["heap"], [("STILLFAIL_STATION_BIN", "D:\\s.exe"), ("STILLFAIL_DATA", "D:\\d")], []), ": D:\\s.exe|heap|--data|D:\\d")
 }
 
@@ -141,17 +154,21 @@ test "Windows: worktree by the Pion station, else Node" {
   expect(win(["-C", "r", "status"], [], all), "2: " + USAGE_WINDOWS)
 }
 
-test "Windows: admin, named after the product" {
+test "Windows: admin by the Pion station, else Node, named after the product" {
+  let pion = APP + "\\station\\stillfail-station-pion.exe"
   let node = APP + "\\node\\node.exe"
   let built = APP + "\\station\\admin-cli.js"
   let src = APP + "\\bin\\admin-cli.ts"
   let told = "STILLFAIL_CMD=monoid STILLFAIL_DATA=C:\\Users\\lin\\.monoid : "
+  expect(win(["admin", "", "a b"], [], [pion, node, built, src]), told + pion + "|admin||a b")
+  expect(win(["admin", "whoami"], [("STILLFAIL_STATION_ENGINE", "node")], [pion, node, built]), told + pion + "|admin|whoami")
+  expect(win(["admin"], [("STILLFAIL_STATION_PION", "D:\\p.exe")], ["D:\\p.exe", pion, node, built]), told + "D:\\p.exe|admin")
   expect(win(["admin", "", "a b"], [], [node, built, src]), told + node + "|" + built + "||a b")
   expect(win(["admin"], [("STILLFAIL_NODE", "D:\\n.exe")], ["D:\\n.exe", node, src]), told + "D:\\n.exe|" + src)
   expect(win(["admin"], [("STILLFAIL_NODE", "D:\\n.exe")], [node, src]), told + node + "|" + src)
   expect(
     win(["admin"], [("STILLFAIL_CMD", "acme")], [node]),
-    "1: stillfail admin: no Node with admin-cli in " + APP + "\\station or " + APP + "\\bin; update (acme update) or reinstall still.fail",
+    "1: stillfail admin: neither " + pion + " nor Node with admin-cli in " + APP + "\\station or " + APP + "\\bin is available; update (acme update) or reinstall still.fail",
   )
 }
 
@@ -163,12 +180,87 @@ test "Windows: the screen service, and the command its scripts keep" {
   expect(win(["screen-service", "status"], [], []), "1: stillfail screen-service: stillfail-screen-svc.exe not found in " + APP)
   expect(win(["screen-service"], [], [own]), "2: usage: stillfail screen-service install|uninstall|status")
   let ps = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe|-NoLogo|-NoProfile|-NonInteractive|-ExecutionPolicy|Bypass|-Command|"
-  expect(win(["screen-service", "Install"], [], [own]), "STILLFAIL_SVC_BIN=" + own + " STILLFAIL_SVC_DO=install : " + ps + ELEVATED)
-  expect(win(["screen-service", "uninstall"], [], [installed]), "STILLFAIL_SVC_BIN=" + installed + " STILLFAIL_SVC_DO=uninstall : " + ps + ELEVATED)
+  expect(win(["screen-service", "Install"], [], [own]), "STILLFAIL_SVC_BIN=" + own + " STILLFAIL_SVC_DO=install STILLFAIL_SVC_PRODUCT=monoid : " + ps + ELEVATED)
+  expect(win(["screen-service", "uninstall"], [], [installed]), "STILLFAIL_SVC_BIN=" + installed + " STILLFAIL_SVC_DO=uninstall STILLFAIL_SVC_PRODUCT=monoid : " + ps + ELEVATED)
   // (what PowerShell is given to read holds no path, and no double quote CommandLineToArgvW would take for its own)
   expect(if ELEVATED.contains("\"") || ELEVATED.contains("C:") { "in it" } else { "none" }, "none")
   expect(win(["screen-service", "install"], [], []), "1: stillfail screen-service: stillfail-screen-svc.exe not found in " + APP)
   expect(win(["uninstall"], [], []), "2: stillfail uninstall: run it as " + APP + "\\bin\\stillfail.cmd uninstall")
   expect(win([], [], []), "2: " + USAGE_WINDOWS)
   expect(win(["move", "x"], [], []), "2: " + USAGE_WINDOWS)
+}
+
+test "Windows: the screen service is shown under the name of the cloud its station is in, one of two words" {
+  let monoid = "{\"garden\":{\"origin\":\"https://app.still.fail\"},\"name\":\"a \\\"origin\\\"\",\"origin\" : \"https://App.monoid.build\"}"
+  expect(product_shown(monoid, "stillfail"), "monoid")
+  expect(product_shown("{\"origin\":\"https://monoid.zone:8443/x\"}", "stillfail"), "monoid")
+  expect(product_shown("{\"origin\":\"https://app.still.fail\"}", "monoid"), "still.fail")
+  expect(product_shown("{\"origin\":\"https://notmonoid.build\"}", "monoid"), "still.fail")
+  // (in no cloud, or one that cannot be read: the command's)
+  for none in ["", "{", "{\"origin\":null,\"garden\":{\"origin\":\"https://app.still.fail\"}}", "[\"origin\",\"x\"]"] {
+    expect(product_shown(none, "monoid"), "monoid")
+    expect(product_shown(none, "stillfail"), "still.fail")
+    expect(product_shown(none, "my data --dir C:\\x"), "still.fail")
+  }
+  let user = "C:\\Users\\lin"
+  let app = user + "\\.stillfail\\app"
+  let svc = app + "\\station\\stillfail-screen-svc.exe"
+  let m = machine_with_contents(true, [("USERPROFILE", user)], [svc], [(user + "\\.stillfail\\mesh\\cloud.json", monoid)])
+  let told = said(plan(m, app, user + "\\.local\\bin\\stillfail.exe", ["screen-service", "install"]))
+  expect(if told.contains(" STILLFAIL_SVC_PRODUCT=monoid : ") { "monoid" } else { told }, "monoid")
+}
+
+test "Windows standalone ~/.local/bin/<product>.exe resolves release, custom sidecar, and direct PowerShell uninstall" {
+  let user = "C:\\Users\\lin"
+  let bin = user + "\\.local\\bin"
+  let sf_exe = bin + "\\stillfail.exe"
+  let mn_exe = bin + "\\monoid.exe"
+  let sf_app = user + "\\.stillfail\\app"
+  let mn_app = user + "\\.monoid\\app"
+  let custom_app = "D:\\custom\\app"
+  let m_default = machine_with_contents(true, [("USERPROFILE", user)], [sf_app + "\\bin\\stillfail.ps1"], [])
+  // Default standalone binaries resolve %USERPROFILE%\.<product>\app without sidecar.
+  expect(resolve_app(m_default, sf_exe), sf_app)
+  expect(resolve_app(m_default, mn_exe), mn_app)
+  // Release-local binary under station\ keeps <app>\station\stillfail-cli.exe resolution.
+  expect(resolve_app(m_default, APP + "\\station\\stillfail-cli.exe"), APP)
+  // Explicit STILLFAIL_CLI_APP overrides standalone lookup.
+  let m_override = machine_with_contents(true, [("USERPROFILE", user), ("STILLFAIL_CLI_APP", "C:\\src\\repo")], [], [])
+  expect(resolve_app(m_override, sf_exe), "C:\\src\\repo")
+  // Custom -Data install writes UTF-8 sidecar <product>.app; own_data follows it and STILLFAIL_DATA still overrides.
+  let m_sidecar = machine_with_contents(
+    true,
+    [("USERPROFILE", user)],
+    [custom_app + "\\bin\\stillfail.ps1", custom_app + "\\node\\node.exe", custom_app + "\\station\\admin-cli.js"],
+    [(bin + "\\stillfail.app", "  " + custom_app + "\r\n")],
+  )
+  let resolved = resolve_app(m_sidecar, sf_exe)
+  expect(resolved, custom_app)
+  expect(own_data(m_sidecar, resolved, sf_exe), "D:\\custom")
+  expect(
+    said(plan(m_sidecar, resolved, sf_exe, ["status"])),
+    ": " + custom_app + "\\mesh\\target\\release\\stillfail-station.exe|status|--data|D:\\custom",
+  )
+  expect(
+    said(plan(m_sidecar, resolved, sf_exe, ["admin", "doctor"])),
+    "STILLFAIL_CMD=stillfail STILLFAIL_DATA=D:\\custom : " + custom_app + "\\node\\node.exe|" + custom_app + "\\station\\admin-cli.js|doctor",
+  )
+  let m_data_env = machine_with_contents(true, [("USERPROFILE", user), ("STILLFAIL_DATA", "E:\\override")], [], [(bin + "\\stillfail.app", custom_app)])
+  expect(
+    said(plan(m_data_env, resolve_app(m_data_env, sf_exe), sf_exe, ["status"])),
+    ": " + custom_app + "\\mesh\\target\\release\\stillfail-station.exe|status|--data|E:\\override",
+  )
+  // Standalone exe runs uninstall directly via Windows PowerShell (no cmd.exe).
+  let ps = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe|-NoLogo|-NoProfile|-NonInteractive|-ExecutionPolicy|Bypass|-File|"
+  expect(
+    said(plan(m_default, sf_app, sf_exe, ["uninstall"])),
+    "STILLFAIL_DATA=" + user + "\\.stillfail : " + ps + sf_app + "\\bin\\stillfail.ps1|uninstall",
+  )
+  expect(
+    said(plan(m_sidecar, custom_app, sf_exe, ["UNINSTALL", "--PURGE"])),
+    "STILLFAIL_DATA=D:\\custom : " + ps + custom_app + "\\bin\\stillfail.ps1|uninstall|--purge",
+  )
+  expect(said(plan(m_default, sf_app, sf_exe, ["uninstall", "--bad"])), "2: usage: stillfail uninstall [--purge]")
+  let m_missing = machine_with_contents(true, [("USERPROFILE", user)], [], [])
+  expect(said(plan(m_missing, sf_app, sf_exe, ["uninstall"])), "1: stillfail uninstall: " + sf_app + "\\bin\\stillfail.ps1 not found")
 }

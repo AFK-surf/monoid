@@ -1,0 +1,172 @@
+// When the `archive` page is made again: only as something it shows moved. What it is made of, beside the words its
+// station searches find (told as they answer: `cc_archive_hits.pion`), the day it is (the minute's clock) and the
+// language (every page said again as it changes), is read in one place (`archive_inputs`): its stations as it names them, whether each one's archive may be read, was read or
+// failed, what is on its way out of the archive here and the tags being changed. A write of its rows makes it again as it
+// is told (`archive_rows_written`), one nobody tells moves `views::ArchiveKept`'s `epoch`. Whatever else may have moved
+// it asks `archive_moved`, which reads all of that again and says whether it differs from what the page was last made
+// of, so a link tried again, a live chat's row or a read of the archive that brought nothing makes no page of it.
+
+import "protocol"
+import "views"
+
+pub struct ArchiveShown {
+  /// What is kept of the viewer's own rows, and whether the database still stands by it.
+  kept : views::ArchiveKept
+  /// By topic key, what the page was last made of.
+  made_of : Map[String, String]
+}
+
+pub fn ArchiveShown::new() -> ArchiveShown {
+  ArchiveShown::{ kept: views::ArchiveKept::new(), made_of: Map::new() }
+}
+
+/// How many pages' inputs are held before those no longer shown are let go of.
+let ARCHIVE_SHOWN_MOST : Int = 16
+
+struct ArchiveInputs {
+  briefs : Array[views::StationBrief]
+  tag_changes : Array[views::TagChange]
+  mine_only : Bool
+  said : String
+}
+
+fn archive_said(out : StringBuilder, s : String) -> Unit {
+  out.write_string(s.length().to_string())
+  out.write_string(":")
+  out.write_string(s)
+}
+
+fn archive_said_opt(out : StringBuilder, s : Option[String]) -> Unit {
+  match s {
+    Some(v) => archive_said(out, v)
+    None => out.write_string("-")
+  }
+}
+
+fn archive_said_bool(out : StringBuilder, b : Bool) -> Unit {
+  out.write_string(if b { "1" } else { "0" })
+}
+
+/// What `archive` page `topic` is made of now.
+fn ClientCore::archive_inputs(self : ClientCore, topic : protocol::Topic) -> ArchiveInputs {
+  let ws = match topic_text(topic, "scope") { "" => self.workspace; s => s }
+  let briefs = self.confirmed_station_briefs(ws, is_online=self.choose.online)
+  self.prefetch_list_marks("archived", brief_addresses(briefs))
+  self.archive_settle()
+  // (a workspace whose lists are the viewer's own alone: its archive too, read apart from what is kept of every chat's)
+  let mine_only = self.membership.chats_mine_only(ws)
+  let tag_changes = self.tag_changes(ws)
+  // (only what is looked for may be in what is still being read)
+  let sought = topic_text(topic, "q").length() > 0 || topic.param("project").is_some() || topic.param("tag").is_some()
+  let out = StringBuilder::new()
+  archive_said(out, ws)
+  archive_said_bool(out, mine_only)
+  archive_said(out, self.archive_shown.kept.epoch.to_string())
+  for c in tag_changes {
+    archive_said(out, c.station)
+    archive_said(out, c.from)
+    archive_said_opt(out, c.to)
+  }
+  for b in briefs {
+    let st = b.address
+    out.write_string("\n")
+    archive_said(out, st)
+    archive_said(out, b.name)
+    archive_said_opt(out, b.emoji)
+    archive_said_opt(out, b.icon)
+    archive_said_bool(out, b.online)
+    archive_said_bool(out, views::station_on(b))
+    archive_said_bool(out, self.archive_listed(st))
+    archive_said_bool(out, self.archive_rows_confirmed(st))
+    let slot = self.archives.get(st)
+    archive_said_opt(out, match slot { Some(s) => s.failure; None => None })
+    if sought { archive_said_bool(out, match slot { Some(s) => s.reading; None => false }) }
+    let (threads, sessions) = self.local_outbox.restoring_keys(st)
+    for th in threads { archive_said(out, th.to_string()) }
+    out.write_string(";")
+    for s in sessions { archive_said(out, s) }
+  }
+  ArchiveInputs::{ briefs, tag_changes, mine_only, said: out.to_string() }
+}
+
+/// What is kept of the archive's counts and rows that the database no longer stands by let go of.
+fn ClientCore::archive_settle(self : ClientCore) -> Unit {
+  let _ = self.archive_shown.kept.settle(self.db)
+  if !self.archive_shown.kept.all_stands(self.db) {
+    self.rows_memo.archive_counts.clear()
+    self.rows_memo.archive_search.clear()
+    self.rows_memo.archive_filters.clear()
+  }
+}
+
+/// Whether `archive` page `topic` is made of something else than it was when it was last made.
+pub fn ClientCore::archive_moved(self : ClientCore, topic : protocol::Topic) -> Bool {
+  let key = protocol::topic_key(topic)
+  // (one that waits to be made is made as it stands at its turn)
+  if self.view_refresh.pending.contains(key) || self.view_refresh.waits.contains(key) { return true }
+  match self.archive_shown.made_of.get(key) {
+    Some(was) => was != self.archive_inputs(topic).said
+    None => true
+  }
+}
+
+/// `archive_moved` for one pass over the pages shown, which may make each as it finds it: every page is looked at as the
+/// pass begins, so one made of a key shown twice never leaves the other as it was.
+fn ClientCore::archives_moved(self : ClientCore) -> (protocol::Topic) -> Bool {
+  let moved : Map[String, Bool] = Map::new()
+  let begun = [false]
+  fn(t : protocol::Topic) -> Bool {
+    if t.name != "archive" { return false }
+    if !begun[0] {
+      begun[0] = true
+      for sub in self.router.active_subs_named("archive") {
+        let key = protocol::topic_key(sub.1)
+        if !moved.contains(key) { moved.set(key, self.archive_moved(sub.1)) }
+      }
+    }
+    // (one the router does not hold: asked of alone)
+    match moved.get(protocol::topic_key(t)) { Some(m) => m; None => self.archive_moved(t) }
+  }
+}
+
+/// `archive` page `topic` was made of `said`, for subscription `id`.
+fn ClientCore::archive_made(self : ClientCore, id : Int64, topic : protocol::Topic, said : String) -> Unit {
+  let key = protocol::topic_key(topic)
+  let made_of = self.archive_shown.made_of
+  let was = made_of.get(key)
+  if was.is_none() && made_of.length() >= ARCHIVE_SHOWN_MOST {
+    for k in made_of.keys() {
+      if !self.router.has_active_key(k) { made_of.remove(k) }
+    }
+  }
+  made_of.set(key, said)
+  // (read for one holding no value, of what moved since the others showing it were told: they are told too)
+  if was.is_some() && was != Some(said) && self.router.active_sub_view(id).is_none() && self.archive_held_beside(id, key) {
+    self.queue_view_refresh(fn(_t) { true }, topic_key=Some(key))
+  }
+}
+
+/// Whether a subscription to `key` other than `id` holds a value of it.
+fn ClientCore::archive_held_beside(self : ClientCore, id : Int64, key : String) -> Bool {
+  for sub in self.router.active_subs_named("archive") {
+    if sub.0 != id && protocol::topic_key(sub.1) == key && self.router.active_sub_view(sub.0).is_some() { return true }
+  }
+  false
+}
+
+/// The `archive` pages made of something else now, made again.
+fn ClientCore::archive_look(self : ClientCore) -> Unit {
+  self.queue_view_refresh(fn(t) { self.archive_moved(t) }, name=Some("archive"))
+}
+
+/// The writes that moved `chat` from `first` to `last` are all accounted for: `touched` where one was of an archived row
+/// of `st` (its pages made again, but the one of key `unchanged`, which shows none of it), else none was of any.
+fn ClientCore::archive_rows_written(self : ClientCore, st : String, first : Int64, last : Int64, touched~ : Bool, unchanged~ : Option[String] = None) -> Unit {
+  self.archive_shown.kept.carry(self.db, first, last)
+  if touched {
+    self.archive_shown.kept.told(st)
+    self.queue_view_refresh(fn(t) { self.archive_names_station(t, st) && (unchanged.is_none() || unchanged != Some(protocol::topic_key(t))) }, name=Some("archive"))
+  } else {
+    self.rows_memo.archive_filters.carry(self.db, first, last)
+  }
+}

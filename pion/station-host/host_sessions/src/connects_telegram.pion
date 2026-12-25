@@ -41,12 +41,12 @@ struct TgLooked {
 
 /// Who a token's bot is, and its webhook's address ("" for none); what a person is told where Telegram refuses it.
 fn telegram_looked(asker : Asker, token : String) -> Result[TgLooked, Refusal] {
-  if !tg_token_shape(token) { return Err(refusal(400, asker.tr("station.telegram.badToken", []))) }
-  let me = match host_connects::tg_api(token, "getMe", base_codec::json_obj([])) {
+  if !tg_token_shape(token) { return Err(refusal_coded(400, asker.tr("station.telegram.badToken", []), "station.telegram.badToken")) }
+  let me = match host_connects::tg_api(token, "getMe", base_codec::json_obj([]), report=false) {
     Ok(m) => m
-    Err(e) => return Err(if e.status == 401 || e.status == 404 { refusal(400, asker.tr("station.telegram.badToken", [])) } else { refusal(502, e.text()) })
+    Err(e) => return Err(if e.status == 401 || e.status == 404 { refusal_coded(400, asker.tr("station.telegram.badToken", []), "station.telegram.badToken") } else { refusal(502, e.text()) })
   }
-  let info = match host_connects::tg_api(token, "getWebhookInfo", base_codec::json_obj([])) {
+  let info = match host_connects::tg_api(token, "getWebhookInfo", base_codec::json_obj([]), report=false) {
     Ok(i) => i
     Err(e) => return Err(refusal(502, e.text()))
   }
@@ -100,7 +100,7 @@ fn tg_busy(w : World, data : String, id : String) -> Result[Unit, Refusal] {
 fn tg_bot_in_use(asker : Asker, cfg : base_codec::Json, bot_id : String) -> Result[Unit, Refusal] {
   for c in connects_of(cfg) {
     if field(c, "kind") == "telegram" && field(prop(c, "telegram"), "botId") == bot_id && !asker.sees(c) {
-      return Err(refusal(409, asker.tr("station.telegram.botInUse", [])))
+      return Err(refusal_coded(409, asker.tr("station.telegram.botInUse", []), "station.telegram.botInUse"))
     }
   }
   Ok(())
@@ -130,7 +130,7 @@ fn tg_create_guard(asker : Asker, cfg : base_codec::Json, bot_id : String, reuse
 // paired, and one with all its people takes no more).
 fn tg_reuse(w : World, data : String, asker : Asker, c : base_codec::Json) -> Result[Answered, Refusal] {
   tg_busy(w, data, field(c, "id"))?
-  if tg_connect_full(c) { return Err(refusal(400, asker.tr("station.telegram.tooManyUsers", []))) }
+  if tg_connect_full(c) { return Err(refusal_coded(400, asker.tr("station.telegram.tooManyUsers", []), "station.telegram.tooManyUsers")) }
   let p = telegram_pairing_start(w, data, field(c, "id"), asker)?
   Ok(Answered::{ body: base_codec::json_obj([("id", base_codec::json_str(field(c, "id"))), ("pairing", p)]), overview: "overview", changed: false, reconnect: "", clear_binding: "" })
 }
@@ -158,10 +158,10 @@ fn telegram_create(w : World, job : MemberConnects, asker : Asker, call : Connec
   }
   tg_bot_in_use(asker, cfg, bot_id)?
   let held = held_by(job.plane, ws, "telegram", base_codec::json_obj([("botId", base_codec::json_str(bot_id))]))
-  if held != "" { return Err(refusal(409, asker.tr("station.connect.heldElsewhere", [("station", held)]))) }
+  if held != "" { return Err(refusal_coded(409, asker.tr("station.connect.heldElsewhere", [("station", held)]), "station.connect.heldElsewhere", args=[("station", base_codec::json_str(held))])) }
   if l.webhook != "" {
-    if !(prop(given, "takeOverWebhook") is Bool(true)) { return Err(refusal(409, asker.tr("station.telegram.webhookSet", [("url", l.webhook)]))) }
-    match host_connects::tg_api(token, "deleteWebhook", base_codec::json_obj([("drop_pending_updates", base_codec::json_bool(false))])) {
+    if !(prop(given, "takeOverWebhook") is Bool(true)) { return Err(refusal_coded(409, asker.tr("station.telegram.webhookSet", [("url", l.webhook)]), "station.telegram.webhookSet", args=[("url", base_codec::json_str(l.webhook))])) }
+    match host_connects::tg_api(token, "deleteWebhook", base_codec::json_obj([("drop_pending_updates", base_codec::json_bool(false))]), report=false) {
       Ok(_) => ()
       Err(e) => return Err(refusal(502, e.text()))
     }
@@ -206,7 +206,7 @@ fn telegram_pair(w : World, job : MemberConnects, asker : Asker, call : Connects
   let _ = asker.mine(connects_of(cfg), id)?
   tg_busy(w, job.data, id)?
   let c = tg_existing(asker, cfg, id)?
-  if tg_connect_full(c) { return Err(refusal(400, asker.tr("station.telegram.tooManyUsers", []))) }
+  if tg_connect_full(c) { return Err(refusal_coded(400, asker.tr("station.telegram.tooManyUsers", []), "station.telegram.tooManyUsers")) }
   Ok(tg_pair_answer(telegram_pairing_start(w, job.data, id, asker)?))
 }
 
@@ -221,7 +221,7 @@ fn telegram_unpair(w : World, job : MemberConnects, asker : Asker, call : Connec
     if p.connect == id && p.by == asker.id() { mine_there = true }
   }
   if !mine_there || !host_connects::telegram_remove_pairings(job.data, id, Some(asker.id()), None) {
-    return Err(refusal(404, asker.tr("station.telegram.pairingNotFound", [])))
+    return Err(refusal_coded(404, asker.tr("station.telegram.pairingNotFound", []), "station.telegram.pairingNotFound"))
   }
   Ok(route_answer(base_codec::json_null(), "*", false))
 }
@@ -258,7 +258,7 @@ fn telegram_unbind(w : World, job : MemberConnects, asker : Asker, call : Connec
 fn tg_token_target(asker : Asker, cfg : base_codec::Json, id : String, bot_id : String, username : String) -> Result[Unit, Refusal] {
   let c = tg_existing(asker, cfg, id)?
   if bot_id != field(prop(c, "telegram"), "botId") {
-    return Err(refusal(400, asker.tr("station.telegram.otherBot", [("username", username)])))
+    return Err(refusal_coded(400, asker.tr("station.telegram.otherBot", [("username", username)]), "station.telegram.otherBot", args=[("username", base_codec::json_str(username))]))
   }
   Ok(())
 }
@@ -273,7 +273,7 @@ fn telegram_set_token(w : World, job : MemberConnects, asker : Asker, call : Con
   let token = trimmed(input, "botToken")
   let l = telegram_looked(asker, token)?
   if tg_scalar(l.me, "id") != field(prop(had, "telegram"), "botId") {
-    return Err(refusal(400, asker.tr("station.telegram.otherBot", [("username", field(l.me, "username"))])))
+    return Err(refusal_coded(400, asker.tr("station.telegram.otherBot", [("username", field(l.me, "username"))]), "station.telegram.otherBot", args=[("username", base_codec::json_str(field(l.me, "username")))]))
   }
   let me = l.me
   edit_config(w, job.data, fn(doc : Array[(String, base_codec::Json)]) -> Result[Bool, Refusal] {
@@ -350,4 +350,31 @@ fn telegram_edit_refused(cfg : Array[(String, base_codec::Json)], id : String, i
     }
   }
   None
+}
+
+/// The message a Telegram reply quotes, as the worker read it from the reply's update (the Bot API has no way to fetch it):
+/// taken once, so a reply read again is kept again by the worker. None for any other event.
+fn telegram_quoted_snap(ev : host_connects::ConnectInboundEvent) -> QuotedSnap {
+  if ev.kind != "telegram" || ev.quoted == "" { return QuotedSnap::none() }
+  match host_connects::telegram_take_replied(ev.connect_id, ev.channel, ev.message_ts) {
+    Some((text, files_json)) => QuotedSnap::{ parent: ev.quoted, text: text, files_json: files_json }
+    None => QuotedSnap::none()
+  }
+}
+
+/// A Telegram reply kept for chats on their way, read again as they arrive: what it quoted (its event's `quotedText` and
+/// `quotedFiles`) goes back to the worker's table, so the actor takes it as it takes the reply.
+fn telegram_requote(ev : host_connects::ConnectInboundEvent, line : String) -> Unit {
+  if ev.kind != "telegram" || ev.quoted == "" { return }
+  match base_codec::json_parse(line) {
+    Ok(event) => {
+      let m = prop(event, "message")
+      let files = match prop(m, "quotedFiles") {
+        Arr(fs) if fs.length() > 0 => base_codec::json_stringify(base_codec::json_arr(fs))
+        _ => ""
+      }
+      host_connects::telegram_record_replied(ev.connect_id, ev.channel, ev.message_ts, field(m, "quotedText"), files)
+    }
+    Err(_) => ()
+  }
 }

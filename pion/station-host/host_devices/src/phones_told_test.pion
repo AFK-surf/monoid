@@ -1,0 +1,124 @@
+// The lists of phones the devices actor tells with their event (`PhonesTold`): each workspace's own, as it changes, so
+// that who shows them asks the actor nothing.
+
+import "base_codec"
+import "station_sys"
+
+struct PtRig {
+  store : DevicesStore
+  path : String
+  phones : Map[String, ActivePhone]
+  told : PhonesTold
+  out : DeviceEventsQueue
+  subs : Array[DeviceEventsQueue]
+}
+
+let PT_NOW : Int64 = 1800000000000L
+
+// Lin's phones `a` lent to `ws-a` and `b` to `ws-b`, each with a chat, and one part hearing what is told.
+fn pt_rig(w : World, tag : String) -> PtRig {
+  station_sys::set_world(w)
+  let (store, path) = pnt_setup_store(tag)
+  pnt_seed_session(store, "s-a", "ws-a", 1L, "Fix the login page")
+  pnt_seed_session(store, "s-b", "ws-b", 2L, "Try the new build")
+  let phones : Map[String, ActivePhone] = Map::new()
+  phones.set("a", ActivePhone::{ ..pnt_active_phone("a", "lin@example.com", "ws-a", "connected"), offer_id: 7L })
+  phones.set("b", ActivePhone::{ ..pnt_active_phone("b", "lin@example.com", "ws-b", "connected"), offer_id: 8L })
+  let told = PhonesTold::new()
+  let out = DeviceEventsQueue::new()
+  PtRig::{ store, path, phones, told, out, subs: [told.queue, out] }
+}
+
+// What the actor tells after a step at `now`: each workspace told and its list.
+fn PtRig::step(self : PtRig, now : Int64) -> Map[String, base_codec::Json] {
+  self.told.tell(self.store, self.phones, self.subs, now)
+  pt_heard(self.out)
+}
+
+fn pt_heard(q : DeviceEventsQueue) -> Map[String, base_codec::Json] {
+  let lists : Map[String, base_codec::Json] = Map::new()
+  for ev in q.drain() {
+    if ev.name != "phones" { continue }
+    debug_assert(!lists.contains(ev.workspace), "one event a workspace")
+    lists.set(ev.workspace, match base_codec::json_parse(ev.data_json) { Ok(j) => j; Err(e) => panic(e) })
+  }
+  lists
+}
+
+fn PtRig::end(self : PtRig) -> Unit {
+  self.store.close()
+  let _ = station_sys::unlink(self.path)
+}
+
+// Whether the first phone of `list` is free, and how many chats of its workspace hold it.
+fn pt_held(list : Option[base_codec::Json]) -> (Bool, Int) {
+  match list {
+    Some(Arr(ps)) if ps.length() > 0 => (base_codec::json_get(ps[0], "open") is Some(Bool(true)), match base_codec::json_get(ps[0], "grants") { Some(Arr(gs)) => gs.length(); _ => -1 })
+    _ => panic("no phone told")
+  }
+}
+
+test "phones told: each workspace its own list, once, and one that hears later everything" (w : World) {
+  let r = pt_rig(w, "told-each")
+  let first = r.step(PT_NOW)
+  debug_assert(first.length() == 2 && first.contains("ws-a") && first.contains("ws-b"), "both, neither in place of the other")
+  debug_assert(pt_held(first.get("ws-a")) == (true, 0) && pt_held(first.get("ws-b")) == (true, 0), "free")
+  debug_assert(r.step(PT_NOW + 1000L).length() == 0, "nothing changed: nothing told")
+  let late = DeviceEventsQueue::new()
+  r.subs.push(late)
+  let _ = r.step(PT_NOW + 2000L)
+  debug_assert(pt_heard(late).length() == 2, "one that hears since is told all")
+  r.phones["a"].state = adb_proto::AdbStateEvent::{ ..r.phones["a"].state, adb: "unauthorized" }
+  let changed = r.step(PT_NOW + 3000L)
+  debug_assert(changed.length() == 1 && changed.contains("ws-a"), "its link changed: its workspace alone")
+  let _ = r.phones.remove("a")
+  let gone = r.step(PT_NOW + 4000L)
+  debug_assert(gone.length() == 1 && (match gone.get("ws-a") { Some(Arr(ps)) => ps.length() == 0; _ => false }), "taken back: told as none")
+  debug_assert(r.step(PT_NOW + 5000L).length() == 0, "once")
+  r.end()
+}
+
+test "phones told: a grant given, ended, or over by its time, to every workspace the person lent to" (w : World) {
+  let r = pt_rig(w, "told-grant")
+  let _ = r.step(PT_NOW)
+  let ask = fn(id : String, at : Int64) -> Unit {
+    pnt_create_card(r.store, pnt_make_req(id, "s-b", "lin@example.com", at / 1000L), at)
+    debug_assert(pnt_control_decide(r.store, r.subs, id, "lin@example.com", "ws-b", "\"hour\"", at).status == 200, "lent to the chat")
+  }
+  ask("p-1", PT_NOW + 1000L)
+  let held = r.step(PT_NOW + 1000L)
+  debug_assert(pt_held(held.get("ws-b")) == (false, 1), "held by its chat")
+  debug_assert(pt_held(held.get("ws-a")) == (false, 0), "not free elsewhere, and no word of whose chat")
+  debug_assert(pnt_control_revoke(r.store, r.subs, "p-1", "lin@example.com", "ws-b", PT_NOW + 2000L).status == 200, "taken back")
+  let free = r.step(PT_NOW + 2000L)
+  debug_assert(pt_held(free.get("ws-a")) == (true, 0) && pt_held(free.get("ws-b")) == (true, 0), "free again")
+  ask("p-2", PT_NOW + 3000L)
+  let _ = r.step(PT_NOW + 3000L)
+  debug_assert(r.step(PT_NOW + 3000000L).length() == 0, "still held")
+  // (nothing written, no event: time alone)
+  let over = r.step(PT_NOW + 3000L + 3602000L)
+  debug_assert(pt_held(over.get("ws-a")) == (true, 0) && pt_held(over.get("ws-b")) == (true, 0), "over by its time")
+  r.end()
+}
+
+test "phones told: a list that cannot be read is told once it can, never as none" (w : World) {
+  let r = pt_rig(w, "told-unread")
+  let _ = r.step(PT_NOW)
+  debug_assert(r.store.db.exec("ALTER TABLE adb_requests RENAME TO adb_requests_away").is_ok(), "the store is unreadable")
+  r.phones["a"].state = adb_proto::AdbStateEvent::{ ..r.phones["a"].state, adb: "unauthorized" }
+  debug_assert(r.step(PT_NOW + 1000L).length() == 0, "nothing told")
+  debug_assert(r.store.db.exec("ALTER TABLE adb_requests_away RENAME TO adb_requests").is_ok(), "readable again")
+  let told = r.step(PT_NOW + 2000L)
+  debug_assert(told.length() == 1 && told.contains("ws-a"), "told now")
+  r.end()
+}
+
+test "phones told: a list waiting to be heard is not dropped for newer events" (w : World) {
+  let r = pt_rig(w, "told-full")
+  r.told.tell(r.store, r.phones, r.subs, PT_NOW)
+  for i in 0..<300 {
+    r.out.push(DeviceEvent::{ name: "adb-grant", data_json: "{}", workspace: "ws-a", email: "", key: "adb-grant\u{0}" + i.to_string() })
+  }
+  debug_assert(pt_heard(r.out).length() == 2, "both lists are still there")
+  r.end()
+}

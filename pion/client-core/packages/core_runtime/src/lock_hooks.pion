@@ -14,7 +14,7 @@ fn wire_lock_signer_recovery(
   changed : () -> Unit,
 ) -> Unit {
   core.set_lock_signer_recovery(fn(id : String, may : () -> Bool, replied : (Bool) -> Unit) -> Unit {
-    identity.recover_signer_k(id, may, past, fn(settled : Bool, wrote : Bool) -> Unit {
+    identity.recover_signer_k(id, may, past, fn(key : String) -> Bool { core.lock_key_unused(key) }, fn(settled : Bool, wrote : Bool) -> Unit {
       if wrote {
         changed()
       }
@@ -23,7 +23,7 @@ fn wire_lock_signer_recovery(
   })
 }
 
-/// An event of account `sub`'s `/v1/events` socket, for the core (a lock that moved on at the cloud).
+/// An event of account `sub`'s `/v1/events` socket, for the core (a lock that moved on at the cloud, a sign-in made or ended).
 fn runtime_cloud_event(sess : RuntimeSession, sub : String, ev : sync::CloudEvent) -> Unit {
   if sess.stopped {
     return
@@ -31,6 +31,8 @@ fn runtime_cloud_event(sess : RuntimeSession, sub : String, ev : sync::CloudEven
   sess.core.on_cloud_event(sub, ev)
   match ev {
     sync::CloudEvent::Release => runtime_release_out(sess)
+    // (a device signed in or out elsewhere: `login_sessions.pion`)
+    sync::CloudEvent::Other("login_sessions", _) => read_login_sessions_k(sess, sub, fn() -> Unit { () })
     _ => ()
   }
   let _ = drain_and_emit(sess)
@@ -59,9 +61,13 @@ fn runtime_cloud_opened(sess : RuntimeSession) -> Unit {
   // (the team's replies on the workspaces' bug reports: what changed while it was closed, `cloudSync.onOpen`)
   sess.ws_detail_fetched.clear()
   sess.core.feedback_cloud_opened()
+  sess.core.classic_cloud_opened()
+  sess.core.experimental_cloud_opened()
+  sess.core.station_pair_opened()
   // (re-confirm any workspace whose PendingAuthConfirm fetch failed while the cloud was unreachable)
   requeue_pending_cloud_confirmations(sess)
   runtime_release_out(sess)
+  handover_give_up_old(sess)
   let _ = drain_and_emit(sess)
 }
 
@@ -77,6 +83,7 @@ fn keep_person_lock(sess : RuntimeSession, sub : String, entries : Array[base_co
   emit_topic_refresh(sess, "lock")
   emit_topic_refresh(sess, "vaults")
   emit_topic_refresh(sess, "rigs")
+  emit_topic_refresh(slot_dev(sess), "handover")
   let key = sync::person_lock_storage_key(sub)
   if entries.length() == 0 {
     storage_put_json_k(sess.sh, key, None, fn(r : Result[Unit, String]) -> Unit {
@@ -128,6 +135,28 @@ fn storage_put_json_k(sh : shell::Shell, key : String, v : Option[base_codec::Js
   match v {
     Some(doc) => storage_set_k(sh, key, base_codec::json_stringify(doc).to_bytes(), k)
     None => storage_delete_k(sh, key, k)
+  }
+}
+
+/// The core's host for a handover (`sync::HandoverHost`): the person really asked, or the key not given.
+fn runtime_handover_host(sess : RuntimeSession, identity : DeviceIdentity) -> sync::HandoverHost {
+  sync::HandoverHost::{
+    strict_can: fn(k : (Result[Unit, String]) -> Unit) -> Unit {
+      secure_strict_can_k(fn(r : Result[Unit, String]) -> Unit {
+        k(r)
+        let _ = drain_and_emit(sess)
+      })
+    },
+    unseal_strict: fn(prereg : Option[(String, String)], reason : String, extra : Array[String], k : (Result[(Int, Array[Option[Bytes]]), String]) -> Unit) -> Unit {
+      let given = fn(r : Result[(Int, Array[Option[Bytes]]), String]) -> Unit {
+        k(r)
+        let _ = drain_and_emit(sess)
+      }
+      match prereg {
+        Some((sub, key)) => identity.unseal_prereg_k(sub, key, reason, extra, given, strict=true)
+        None => identity.unseal_personal_with_k(reason, extra, given, strict=true)
+      }
+    },
   }
 }
 

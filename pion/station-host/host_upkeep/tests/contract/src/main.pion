@@ -2,6 +2,24 @@ import "host_upkeep"
 import "host_runtime"
 import "sql_db"
 import "base_codec"
+import "host_shim"
+import "station_store"
+import "station_sys"
+
+let CONTRACT_TEMPLATE_DB : Mutex[Array[String]] = Mutex::new([])
+
+fn clone_template_db(dst : String) -> Bool {
+  let tpl = CONTRACT_TEMPLATE_DB.with_lock(fn(arr) { if arr.length() > 0 { arr[0] } else { "" } })
+  if tpl.length() == 0 { return false }
+  if station_sys::lstat_raw(dst).is_some() { return false }
+  match station_sys::clone_file(tpl, dst, false) {
+    Ok(true) => true
+    _ => match station_sys::read_file_strict(tpl) {
+      Ok(bytes) => station_sys::write_file_mode(dst, bytes, 420)
+      Err(_) => false
+    }
+  }
+}
 
 fn journal(w : World, root : String) -> Result[Unit,String] {
   let path = root + "/stillfail.db"
@@ -60,15 +78,20 @@ fn watches(w : World, root : String) -> Result[Unit,String] {
 }
 
 pub fn main(w : World) -> Int {
+  host_shim::set_world(w)
   let args = world_args(w)
+  if !(args.length() >= 2 && args[1] == "copies-heap-bounded") {
+    let _ = station_store::keep_fresh_schemas_in_tests()
+  }
+  match env_get(w, "STILLFAIL_CONTRACT_TEMPLATE_DB") {
+    Some(p) if p.length() > 0 => CONTRACT_TEMPLATE_DB.with_lock(fn(arr) { arr.clear(); arr.push(p) })
+    _ => ()
+  }
   if args.length() == 4 && args[1] == "move-usage" {
     match move_usage(w,args[2],args[3]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
   }
   if args.length() == 4 && (args[1] == "round" || args[1] == "orphans") {
     match maintenance(w,args[2],base_codec::parse_int64_str(args[3]).unwrap_or(0L),args[1] == "orphans") { Ok(n) => { io_println(w,n.to_string()); return 0 }; Err(e) => { io_eprintln(w,e); return 1 } }
-  }
-  if args.length() == 4 && args[1] == "login" {
-    match test_login(w,args[2],args[3]) { Ok(text) => { io_println(w,text); return 0 }; Err(e) => { io_eprintln(w,e); return 1 } }
   }
   if args.length() == 3 && args[1] == "init" {
     match setup_store(args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
@@ -86,6 +109,9 @@ pub fn main(w : World) -> Int {
   }
   if args.length() == 3 && args[1] == "copies-live" {
     match copies_live_all(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
+  if args.length() == 3 && (args[1] == "copies-live-close-delete" || args[1] == "copies-live-close-reuse") {
+    match copies_live_close_handover(w,args[2],args[1] == "copies-live-close-reuse") { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
   }
   if args.length() == 3 && args[1] == "copies-heap-bounded" {
     match copies_heap_bounded_only(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
@@ -124,6 +150,13 @@ pub fn main(w : World) -> Int {
   }
   if args.length() == 3 && args[1] == "move-items" {
     match move_items(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
+  if args.length() == 3 && args[1] == "shell-flight" {
+    shell_flight(w, args[2])
+    return 0
+  }
+  if args.length() == 4 && args[1] == "patrol-start" {
+    match patrol_start(w, args[2], args[3]) { Ok(_) => return 0; Err(e) => { io_eprintln(w, e); return 1 } }
   }
   if args.length() == 3 && args[1] == "actors" {
     match actors(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
@@ -210,6 +243,34 @@ pub fn main(w : World) -> Int {
   }
   if args.length() == 3 && args[1] == "w7-handover-usage" {
     match w7_handover_usage_case(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
+  if args.length() == 3 && args[1] == "w7-handover-usage-sync" {
+    match w7_handover_usage_sync_case(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
+  if args.length() == 3 && args[1] == "w7-handover-usage-sync-14" {
+    match w7_handover_usage_sync_pair14(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
+  if args.length() == 3 && args[1] == "w7-handover-usage-sync-23" {
+    match w7_handover_usage_sync_pair23(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
+  if args.length() == 3 && args[1] == "w7-handover-usage-regressions" {
+    match w7_handover_usage_regressions_case(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
+  if args.length() == 3 && args[1] == "w7-handover-usage-reg-3" {
+    match w7_handover_usage_reg_pair3(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
+  if args.length() == 3 && args[1] == "w7-handover-usage-reg-4" {
+    match w7_handover_usage_reg_pair4(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
+  if args.length() == 3 && args[1] == "w7-handover-usage-reg-5" {
+    match w7_handover_usage_reg_pair5(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
+  if args.length() == 3 && (args[1] == "w7-handover-bounded-30" || args[1] == "w7-handover-bounded-300") {
+    let n = if args[1] == "w7-handover-bounded-30" { 30 } else { 300 }
+    match w7b_sample(w, args[2], n) {
+      Ok(stats) => { io_println(w, stats); return 0 }
+      Err(e) => { io_eprintln(w, e); return 1 }
+    }
   }
   if args.length() == 3 && args[1] == "w7-handover-bounded" {
     match w7_handover_bounded_case(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }

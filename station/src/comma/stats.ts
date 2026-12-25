@@ -341,6 +341,11 @@ export function taskRowsOf(given: StationRows): Map<string, { kind: string; json
   return rows;
 }
 
+const hasSchema = (db: DatabaseSync, type: string, name: string) =>
+  db.prepare("SELECT 1 FROM sqlite_master WHERE type = ? AND name = ?").get(type, name) !== undefined;
+const removedRevSql = (name: string) =>
+  `CREATE INDEX IF NOT EXISTS ${name}_removed_rev ON ${name} (rev) WHERE removed = 1`;
+
 /// An index Comma keeps a copy of: rows numbered by `rev` within an `epoch`, a row gone leaving a tombstone until
 /// every connection's Comma holds it.
 export class RevIndex {
@@ -366,10 +371,12 @@ export class RevIndex {
     this.#db = db;
     this.#name = name;
     this.ready = ready;
+    if (hasSchema(db, "table", name) && hasSchema(db, "index", name + "_rev")) return;
     db.exec(`
       CREATE TABLE IF NOT EXISTS ${name} (key TEXT PRIMARY KEY, source TEXT NOT NULL, kind TEXT NOT NULL, rev INTEGER NOT NULL,
         json TEXT NOT NULL, removed INTEGER NOT NULL DEFAULT 0);
-      CREATE INDEX IF NOT EXISTS ${name}_rev ON ${name} (rev);`);
+      CREATE INDEX IF NOT EXISTS ${name}_rev ON ${name} (rev);
+      ${removedRevSql(name)};`);
   }
 
   invalidateCache(): void {
@@ -401,12 +408,35 @@ export class RevIndex {
   #guardPrunes(): void {
     if (this.#guarded) return;
     const name = this.#name;
-    this.#db.exec(`CREATE TRIGGER IF NOT EXISTS ${name}_pruned AFTER DELETE ON ${name}
-      WHEN OLD.removed = 1 AND OLD.rev > COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = '${name}.pruned'), 0)
-      BEGIN
-        INSERT INTO meta (key, value) VALUES ('${name}.pruned', CAST(OLD.rev AS TEXT))
-          ON CONFLICT (key) DO UPDATE SET value = excluded.value;
-      END;`);
+    const db = this.#db;
+    if (hasSchema(db, "trigger", name + "_pruned") && hasSchema(db, "index", name + "_removed_rev")) {
+      this.#guarded = true;
+      return;
+    }
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      // Both indexes share the schema version. Neither DDL changes rowids, but an earlier VACUUM may have.
+      const before = readSchemaVersion(db);
+      const saved = hasSchema(db, "table", "comma_stats_age_progress")
+        ? db.prepare("SELECT schema_version FROM comma_stats_age_progress WHERE id = 1").get()?.schema_version
+        : undefined;
+      db.exec(`CREATE TRIGGER IF NOT EXISTS ${name}_pruned AFTER DELETE ON ${name}
+        WHEN OLD.removed = 1 AND OLD.rev > COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = '${name}.pruned'), 0)
+        BEGIN
+          INSERT INTO meta (key, value) VALUES ('${name}.pruned', CAST(OLD.rev AS TEXT))
+            ON CONFLICT (key) DO UPDATE SET value = excluded.value;
+        END;`);
+      db.exec(removedRevSql(name));
+      const after = readSchemaVersion(db);
+      if (after !== before && saved === before) {
+        noteOwnWrite(db, () => db.prepare("UPDATE comma_stats_age_progress SET schema_version = ? WHERE id = 1").run(after));
+      }
+      db.exec("COMMIT");
+      if (this.#cacheSchemaVersion === before) this.#cacheSchemaVersion = after;
+    } catch (error) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw error;
+    }
     this.#guarded = true;
   }
 
@@ -737,6 +767,7 @@ export class CommaStats {
   #building: Promise<void> | null = null;
   #again = false;
   #againUsage = false;
+  #againRetryUsage = false;
   #stops: (() => void)[] | null = null;
   #nudge: ((moved?: MovedSaid) => void) | null = null;
   #closed = false;
@@ -744,7 +775,11 @@ export class CommaStats {
   #stopUnreadRetry: (() => void) | null = null;
   #unreadRetryAttempts = 0;
   #hasUnread = false;
-  #unreadNeedsUsage = false;
+  /// What a build of every station's usage left unread, for the retries to read again: every station (`#unreadUsageAll`,
+  /// that build failed or said no list), else these stations alone (`#unreadUsage`), each its usage from `buildFrom` and
+  /// all its chats. Kept apart from `#moved`, so a second's chats-only build is not held up by a station not answering.
+  #unreadUsageAll = false;
+  #unreadUsage = new Set<string>();
   readonly #retryMs: number;
   readonly #retryMaxMs: number;
   readonly #retryMaxAttempts: number;
@@ -827,7 +862,7 @@ export class CommaStats {
         if (chatsSettle !== null) return;
         chatsSettle = this.#after(FAST_SETTLE_MS, () => { // timer: burst debouncing
           chatsSettle = null;
-          if (!this.#unreadNeedsUsage) this.#unreadRetryAttempts = 0;
+          if (!this.#hasUnreadUsage()) this.#unreadRetryAttempts = 0;
           this.build(false);
         });
         return;
@@ -838,7 +873,7 @@ export class CommaStats {
         chatsSettle?.();
         chatsSettle = null;
         // (a whole build's retries, spent on a station not answering, are not begun again by this one's spending)
-        if (!this.#unreadNeedsUsage) this.#unreadRetryAttempts = 0;
+        if (!this.#hasUnreadUsage()) this.#unreadRetryAttempts = 0;
         this.#spent.add("");
         this.build(false);
       });
@@ -894,13 +929,26 @@ export class CommaStats {
     }
   }
 
+  /// Whether a build of every station's usage left some unread, still to be read again.
+  #hasUnreadUsage(): boolean {
+    return this.#unreadUsageAll || this.#unreadUsage.size > 0;
+  }
+
+  /// A build of what the last left unread: every station when a build of all their usage failed, else the stations it
+  /// did not read (their usage from `buildFrom`, all their chats), else what moved.
+  #buildUnread(): void {
+    if (this.#unreadUsageAll) this.build(true);
+    else if (this.#unreadUsage.size > 0) this.build(false, true);
+    else this.build(false);
+  }
+
   /// Rebuilds immediately when the previous build left peers unread or failed (for example on Comma reconnect).
   rebuildIfUnread(): void {
     if (this.#closed || !this.#hasUnread) return;
     this.#unreadRetryAttempts = 0;
     this.#stopUnreadRetry?.();
     this.#stopUnreadRetry = null;
-    this.build(this.#unreadNeedsUsage);
+    this.#buildUnread();
   }
 
   close(): void {
@@ -917,15 +965,19 @@ export class CommaStats {
 
   /// A build, after the one under way when there is one. `includeUsage`: false for 1-second chat/read refreshes and
   /// a station's spending, which read only the chats that moved and the usage of the stations whose spending changed,
-  /// keeping every other usage row untouched.
-  build(includeUsage = true): void {
+  /// keeping every other usage row untouched. `retryUsage` (not `includeUsage`): the stations a build of every station's
+  /// usage left unread are read too, each its usage from `buildFrom` and all its chats, and no other station for them.
+  build(includeUsage = true, retryUsage = false): void {
     if (this.#closed) return;
     if (this.#building !== null) {
       this.#again = true;
       if (includeUsage) this.#againUsage = true;
+      if (retryUsage) this.#againRetryUsage = true;
       return;
     }
-    if (includeUsage || !this.#unreadNeedsUsage) {
+    // (a retry of some stations' usage after one of every station's failed whole is that whole build again)
+    if (retryUsage && this.#unreadUsageAll) includeUsage = true;
+    if (includeUsage || retryUsage || !this.#hasUnreadUsage()) {
       this.#stopUnreadRetry?.();
       this.#stopUnreadRetry = null;
     }
@@ -933,16 +985,24 @@ export class CommaStats {
     const from = buildFrom(now);
     // Unknown changes and full usage builds cover all stations. Otherwise each station has its own key limit.
     const taken = this.#takeMoved();
+    // (what a build of every station's usage left unread is taken by the next such build or by a retry of it)
+    const retried = includeUsage || !retryUsage ? new Set<string>() : this.#unreadUsage;
+    if (includeUsage || retryUsage) {
+      this.#unreadUsageAll = false;
+      this.#unreadUsage = new Set();
+    }
     let moved: Map<string, Moved> | undefined;
-    const usageOf = includeUsage || taken.spent.size === 0 ? undefined : taken.spent;
+    const usageOf = includeUsage || (taken.spent.size === 0 && retried.size === 0) ? undefined : new Set([...taken.spent, ...retried]);
     if (!includeUsage && !taken.all && (taken.by.size > 0 || usageOf !== undefined)) {
       // A station said to have moved nothing (keys, none of them) is not read for its chats; nothing left to read,
       // nothing is built. One never noted (a retry, `rebuildIfUnread`) is read whole.
       const by = new Map([...taken.by].filter(([, m]) => m.whole || m.threads.size + m.sessions.size > 0));
+      for (const at of retried) by.set(at, { threads: new Set(), sessions: new Set(), whole: true });
       if (by.size === 0 && usageOf === undefined) return;
       moved = by;
     }
-    const usageFrom = !includeUsage && usageOf !== undefined ? recentUsageFrom(now) : from;
+    // (a station's spending, its last two days; with a station a build of every station's usage left unread, every day)
+    const usageFrom = !includeUsage && usageOf !== undefined && retried.size === 0 ? recentUsageFrom(now) : from;
     this.#building = this.#read(from, now, {
       usage: includeUsage,
       ...(moved === undefined ? {} : { moved }),
@@ -951,21 +1011,23 @@ export class CommaStats {
       .then(async ({ stations, unread, valid }) => {
         await this.#applyBuild(stations, unread, usageFrom, valid, includeUsage, moved);
         if (this.#closed || (valid !== undefined && !valid())) return;
-        // A station not read this time is read again: what moved of it, or all of it after a build of every station's
-        // chats; its spending, when that was what was read of it.
+        // A station not read this time is read again: after a build of every station's usage, or a retry of it, by the
+        // retries alone (its usage and all its chats); else what moved of it, or all of it after a build of every
+        // station's chats, and its spending when that was what was read of it. One the retries read whole anyway is not
+        // kept for the next chats-only build.
         for (const at of unread) {
+          if (includeUsage || retried.has(at)) {
+            this.#unreadUsage.add(at);
+            continue;
+          }
+          if (this.#unreadUsage.has(at)) continue;
           const m = moved === undefined ? { threads: new Set<number>(), sessions: new Set<string>(), whole: true } : moved.get(at);
           this.#keepMoved(false, m === undefined ? new Map() : new Map([[at, m]]), usageOf?.has(at) === true ? [at] : []);
         }
         if (unread.length > 0) {
           this.#hasUnread = true;
-          if (includeUsage) this.#unreadNeedsUsage = true;
           this.#scheduleUnreadRetry(unread.length);
-        } else if (includeUsage) {
-          this.#hasUnread = false;
-          this.#unreadNeedsUsage = false;
-          this.#unreadRetryAttempts = 0;
-        } else if (!this.#unreadNeedsUsage) {
+        } else if (!this.#hasUnreadUsage()) {
           this.#hasUnread = false;
           this.#unreadRetryAttempts = 0;
         } else if (this.#stopUnreadRetry === null) {
@@ -975,9 +1037,13 @@ export class CommaStats {
       .catch((e) => {
         log.info("comma", "the statistics were not read this time", { error: (e as Error).message });
         if (!this.#closed) {
-          this.#keepMoved(taken.all, taken.by, usageOf ?? []);
+          // (a failed build of every station's usage is begun whole again; a failed retry, of the same stations alone,
+          // what moved of them theirs to read)
+          const by = new Map([...taken.by].filter(([at]) => !retried.has(at)));
+          this.#keepMoved(taken.all, by, includeUsage ? [] : [...taken.spent].filter((at) => !retried.has(at)));
+          if (includeUsage) this.#unreadUsageAll = true;
+          for (const at of retried) this.#unreadUsage.add(at);
           this.#hasUnread = true;
-          if (includeUsage) this.#unreadNeedsUsage = true;
           this.#scheduleUnreadRetry();
         }
       })
@@ -985,9 +1051,11 @@ export class CommaStats {
         this.#building = null;
         if (this.#again && !this.#closed) {
           const nextUsage = this.#againUsage;
+          const nextRetry = this.#againRetryUsage;
           this.#again = false;
           this.#againUsage = false;
-          this.build(nextUsage);
+          this.#againRetryUsage = false;
+          this.build(nextUsage, nextRetry);
         }
       });
   }
@@ -1003,7 +1071,7 @@ export class CommaStats {
     this.#stopUnreadRetry?.();
     this.#stopUnreadRetry = this.#after(delay, () => { // timer: retry unread peer read with backoff
       this.#stopUnreadRetry = null;
-      this.build(this.#unreadNeedsUsage);
+      this.#buildUnread();
     });
   }
 
@@ -1149,7 +1217,7 @@ export class CommaStats {
       changed = {
         stats: includeUsage
           ? this.stats.write(stats, (row) => row.day !== undefined && row.day >= fromDay && usageRead(row),
-              indexed ? () => statsAgeCandidates(this.#db, fromDay) : undefined)
+              indexed ? () => statsAgeCandidates(this.#db, fromDay, spentBy) : undefined)
           : this.stats.write(stats, () => false, () => []),
         tasks: gone === undefined ? this.tasks.write(tasks, read) : this.tasks.write(tasks, gone.drop, gone.candidates),
       };
@@ -1368,6 +1436,23 @@ export class IndexSync {
 
   close(): void { this.#index.gone(this.#token); }
 }
+
+/// What Comma's answer `held` to the page `page` says of its copy. A probe (`probePage`) only asks. Any other page must
+/// leave Comma holding at least its `through` in its epoch (`advanced`): a reset is applied whole, so a reset not taken is
+/// `stuck`, as is a page Comma answers by holding exactly where it began; sending either again changes nothing (a peer
+/// answering every page `{}` would be sent the first page for ever). Holding less, or another epoch, is `behind`: Comma
+/// may rebuild its copy once, after which the page from what it holds goes.
+type PageProgress = "probe" | "advanced" | "behind" | "stuck";
+
+export function indexPageAdvanced(page: Page, held: Held): PageProgress {
+  if (!page.reset && page.through <= page.since) return "probe";
+  if (held.epoch === page.epoch && held.through >= page.through) return "advanced";
+  if (page.reset || (held.epoch === page.epoch && held.through === page.since)) return "stuck";
+  return "behind";
+}
+
+/// Pages in a row Comma may answer `behind` before the sending ends, until one advances or Comma holds all.
+export const INDEX_BEHIND_MOST = 2;
 
 /// Comma's answer to a page, or null when it is not one.
 export function heldFrom(result: unknown): Held | null {

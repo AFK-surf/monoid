@@ -1,27 +1,46 @@
 // The active chats that fleet counts. Unlike a list, this includes hidden,
-// unlisted and other people's chats. Only state IS 'run' contributes.
+// unlisted and other people's chats. Only state IS 'run' contributes to running.
 import "base_codec"
 import "sql"
+import "store"
 
 let fleet_max_stations : Int = 256
 let fleet_max_ids : Int = 4096
 
+struct Running {
+  mut count : Int
+  members : Map[String, Bool]
+}
+
 struct FleetRuns {
-  mut db_id : Int
+  guard_ : store::DbGuard
   mut auth : Int
-  mut gen : Int64
   mut size : Int
-  by_station : Map[String, Map[String, Bool]]
+  mut active_from : Int64
+  mut today_to : Int64
+  mut off_ms : Int64
+  mut arch_from : Int64
+  active_today : Map[String, Bool]
+  archived_days : Map[String, Array[(Int64, Int)]]
+  by_station : Map[String, Running]
 }
 
 fn FleetRuns::new() -> FleetRuns {
-  FleetRuns::{ db_id: -1, auth: -1, gen: -1L, size: 0, by_station: Map::new() }
+  FleetRuns::{ guard_: store::DbGuard::new(["chat"]), auth: -1, size: 0,
+    active_from: 0L, today_to: 0L, off_ms: 0L, arch_from: 0L,
+    active_today: Map::new(), archived_days: Map::new(), by_station: Map::new() }
 }
 
 fn FleetRuns::drop(self : FleetRuns, station : String) -> Unit {
+  self.active_today.remove(station)
+  self.archived_days.remove(station)
+  self.drop_running(station)
+}
+
+fn FleetRuns::drop_running(self : FleetRuns, station : String) -> Unit {
   match self.by_station.get(station) {
     Some(ids) => {
-      self.size -= ids.length()
+      self.size -= ids.members.length()
       self.by_station.remove(station)
     }
     None => ()
@@ -29,9 +48,15 @@ fn FleetRuns::drop(self : FleetRuns, station : String) -> Unit {
 }
 
 fn FleetRuns::clear(self : FleetRuns) -> Unit {
+  self.guard_.clear()
+  self.drop_entries()
+}
+
+fn FleetRuns::drop_entries(self : FleetRuns) -> Unit {
+  self.active_today.clear()
+  self.archived_days.clear()
   self.by_station.clear()
   self.size = 0
-  self.gen = -1L
 }
 
 pub fn RowsMemo::forget_fleet(self : RowsMemo) -> Unit {
@@ -40,77 +65,199 @@ pub fn RowsMemo::forget_fleet(self : RowsMemo) -> Unit {
 
 fn FleetRuns::commit(self : FleetRuns, span : Option[(Int64, Int64)]) -> Unit {
   match span {
-    Some((first, last)) if first == self.gen && last >= first => self.gen = last
+    Some((first, last)) if self.guard_.expect_span(first, last) => ()
     _ => self.clear()
   }
 }
 
+fn fleet_unarchived(row : Option[base_codec::Json]) -> Bool {
+  match row {
+    Some(doc) if doc is base_codec::Json::Obj(_) => match base_codec::json_get(doc, "archived") {
+      None | Some(base_codec::Json::Null) | Some(base_codec::Json::Bool(false)) => true
+      Some(base_codec::Json::Num(n, _)) => n == 0.0
+      _ => false
+    }
+    _ => false
+  }
+}
+
+// The flags-only write path has no old timestamp in ListCountRow. Use the
+// same two fields as the writer, and retry if the old record is missing.
+fn FleetRuns::today(self : FleetRuns, row : Option[base_codec::Json]) -> Bool {
+  let doc = match row { Some(d) => d; None => return false }
+  let at = match j_opt_int64(doc, "lastActiveAt") {
+    Some(ms) => ms
+    None => j_opt_int64(doc, "lastActive").unwrap_or(0L)
+  }
+  at >= self.active_from && at < self.today_to
+}
+
 fn FleetRuns::told(self : FleetRuns, station : String, id : String, before : Option[base_codec::Json], after : Option[base_codec::Json], counts : Option[ListCountDelta]) -> Unit {
+  let has_today = self.active_today.contains(station)
+  if has_today || self.archived_days.contains(station) {
+    let next_live = fleet_unarchived(after)
+    let both_live = next_live && fleet_unarchived(before)
+    if !both_live { self.archived_days.remove(station) }
+    if has_today {
+      if next_live && self.today(after) {
+        self.active_today.set(station, true)
+      } else if !both_live || self.today(before) {
+        self.active_today.remove(station)
+      }
+    }
+  }
   if id == "" { return }
   let ids = match self.by_station.get(station) { Some(m) => m; None => return }
   let delta = match counts {
     Some(d) if d.old.is_some() == before.is_some() && d.next.is_some() == after.is_some() => d
-    _ => { self.drop(station); return }
+    _ => { self.drop_running(station); return }
   }
   let old = count_run(delta.old)
   let next = count_run(delta.next)
-  if ids.contains(id) != (old == 1) { self.drop(station); return }
-  if old == next { return }
-  if next == 1 {
-    if self.size >= fleet_max_ids { self.drop(station); return }
-    ids.set(id, true)
-    self.size += 1
-  } else {
-    ids.remove(id)
-    self.size -= 1
-  }
-}
-
-/// Only the last fleet's authorized, online stations can keep their sets.
-pub fn RowsMemo::begin_fleet(self : RowsMemo, db : sql::Sql, allowed : Map[String, Bool], auth : Int) -> Unit {
-  let cache = self.fleet
-  let gen = db.table_generation("chat")
-  if !db.verified_tables.contains("station_fit") || db.is_read_only() {
-    cache.clear()
+  if ids.count < old || ids.members.get(id).unwrap_or(old == 1) != (old == 1) {
+    self.drop_running(station)
     return
   }
-  if cache.db_id != db.id || cache.auth != auth || cache.gen != gen {
-    cache.clear()
-    cache.db_id = db.id
+  ids.count += next - old
+  if ids.members.contains(id) { ids.members.set(id, next == 1) }
+}
+
+/// Running needs an online station. The day counts also include offline
+/// stations, but no result may survive the loss of read access.
+pub fn RowsMemo::begin_fleet(self : RowsMemo, db : sql::Sql, allowed : Map[String, Bool], auth : Int) -> Unit {
+  let cache = self.fleet
+  if !(cache.guard_.settle(db) is store::DbSettle::Kept) || cache.auth != auth {
+    cache.drop_entries()
     cache.auth = auth
-    cache.gen = gen
   } else {
     let gone : Array[String] = []
     for st in cache.by_station.keys() {
       if allowed.get(st) != Some(true) { gone.push(st) }
     }
+    for st in gone { cache.drop_running(st) }
+    gone.clear()
+    for st in cache.active_today.keys() {
+      if !allowed.contains(st) { gone.push(st) }
+    }
+    for st in cache.archived_days.keys() {
+      if !allowed.contains(st) { gone.push(st) }
+    }
     for st in gone { cache.drop(st) }
   }
 }
 
-/// Borrowed for the current projection only. A fleet alone never requests
-/// extra columns on writes. An incomplete notification loses the station.
-pub fn RowsMemo::fleet_running(self : RowsMemo, db : sql::Sql, station : String) -> Map[String, Bool] {
+pub fn sql_fleet_count() -> String {
+  "SELECT n FROM chat_running_counts WHERE station = ?1"
+}
+
+pub fn sql_fleet_member() -> String {
+  "SELECT 1 FROM chat WHERE station = ?1 AND archived = 0 AND id = ?2 AND state IS 'run'"
+}
+
+pub fn RowsMemo::fleet_running(self : RowsMemo, db : sql::Sql, station : String) -> Int {
   let cache = self.fleet
-  let gen = db.table_generation("chat")
-  let trusted = cache.db_id == db.id && cache.gen == gen && db.verified_tables.contains("station_fit") && !db.is_read_only()
+  let trusted = cache.guard_.is_current(db)
   if trusted {
-    match cache.by_station.get(station) { Some(ids) => return ids; None => () }
+    match cache.by_station.get(station) { Some(hit) => return hit.count; None => () }
   }
-  let ids : Map[String, Bool] = Map::new()
-  match db.all(sql_fleet_running(), params=[base_codec::json_str(station)]) {
-    sql::SqlResult::Err(_) => return ids
-    sql::SqlResult::Ok(rows) => {
-      for row in rows {
-        let id = sql::col_text(row, 0)
-        if id != "" { ids.set(id, true) }
-      }
+  let key = [sql::SqlParam::Text(station)]
+  let mut count = 0
+  if db.verified_tables.contains("chat_running_counts") {
+    match store::rows_typed(db, sql_fleet_count(), key, fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
+      sql::SqlResult::Err(_) => return 0
+      sql::SqlResult::Ok(rows) => if rows.length() > 0 { count = rows[0] }
+    }
+  } else {
+    match store::rows_typed(db, sql_fleet_running(), key, fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+      sql::SqlResult::Err(_) => return 0
+      sql::SqlResult::Ok(rows) => { for id in rows { if id != "" { count += 1 } } }
     }
   }
-  if trusted && db.table_generation("chat") == gen && cache.by_station.length() < fleet_max_stations &&
-  ids.length() <= fleet_max_ids - cache.size {
-    cache.by_station.set(station, ids)
-    cache.size += ids.length()
+  if trusted && cache.guard_.is_current(db) && cache.by_station.length() < fleet_max_stations {
+    cache.by_station.set(station, Running::{ count, members: Map::new() })
   }
-  ids
+  count
+}
+
+// Only remote jobs need membership. Remember both hits and misses under
+// the same generation as the count, bounded independently of chat volume.
+pub fn RowsMemo::fleet_member(self : RowsMemo, db : sql::Sql, station : String, id : String) -> Bool {
+  if id == "" { return false }
+  let cache = self.fleet
+  let kept = if cache.guard_.is_current(db) { cache.by_station.get(station) } else { None }
+  match kept {
+    Some(run) => match run.members.get(id) { Some(hit) => return hit; None => () }
+    None => ()
+  }
+  let hit = match db.all(sql_fleet_member(), params=[base_codec::json_str(station), base_codec::json_str(id)]) {
+    sql::SqlResult::Err(_) => return false
+    sql::SqlResult::Ok(rows) => rows.length() > 0
+  }
+  match kept {
+    Some(run) if cache.guard_.is_current(db) && cache.size < fleet_max_ids => {
+      run.members.set(id, hit)
+      cache.size += 1
+    }
+    _ => ()
+  }
+  hit
+}
+
+pub fn RowsMemo::fleet_active_today(self : RowsMemo, db : sql::Sql, station : String, active_from : Int64, today_to : Int64) -> Bool {
+  let cache = self.fleet
+  if cache.active_from != active_from || cache.today_to != today_to {
+    cache.active_today.clear()
+    cache.active_from = active_from
+    cache.today_to = today_to
+  }
+  let trusted = cache.guard_.is_current(db)
+  if trusted {
+    match cache.active_today.get(station) { Some(hit) => return hit; None => () }
+  }
+  let hit = match db.all(sql_fleet_active_today(), params=[base_codec::json_str(station), base_codec::json_int64(active_from), base_codec::json_int64(today_to)]) {
+    sql::SqlResult::Err(_) => return false
+    sql::SqlResult::Ok(rows) => rows.length() > 0
+  }
+  if trusted && cache.guard_.is_current(db) && cache.active_today.length() < fleet_max_stations {
+    cache.active_today.set(station, hit)
+  }
+  hit
+}
+
+pub fn RowsMemo::forget_fleet_archive(self : RowsMemo, station : String) -> Unit {
+  self.fleet.archived_days.remove(station)
+}
+
+/// Keep day numbers. Synthetic clocks map them to the current time at
+/// projection time, which may change even within the same window.
+pub fn RowsMemo::fleet_archived_days(self : RowsMemo, db : sql::Sql, station : String, off_ms : Int64, arch_from : Int64) -> Array[(Int64, Int)] {
+  let cache = self.fleet
+  if cache.off_ms != off_ms || cache.arch_from != arch_from {
+    cache.archived_days.clear()
+    cache.off_ms = off_ms
+    cache.arch_from = arch_from
+  }
+  let trusted = cache.guard_.is_current(db)
+  if trusted {
+    match cache.archived_days.get(station) { Some(days) => return days; None => () }
+  }
+  let days : Array[(Int64, Int)] = []
+  match db.all(sql_fleet_archived_days(), params=[base_codec::json_str(station), base_codec::json_int64(off_ms), base_codec::json_int64(86400000L), base_codec::json_int64(arch_from)]) {
+    sql::SqlResult::Err(_) => return []
+    sql::SqlResult::Ok(rows) => { for row in rows {
+      match sql::col_opt_int64(row, 0) {
+        Some(day) => {
+          let count = sql::col_int(row, 1)
+          if count > 0 { days.push((day, count)) }
+        }
+        None => ()
+      }
+    } }
+  }
+  // The usual range is today and eight prior days. Return longer ranges
+  // (synthetic clocks or future dates) in full without retaining them.
+  if trusted && cache.guard_.is_current(db) && cache.archived_days.length() < fleet_max_stations && days.length() <= 9 {
+    cache.archived_days.set(station, days)
+  }
+  days
 }

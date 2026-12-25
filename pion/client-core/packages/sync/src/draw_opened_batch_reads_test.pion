@@ -1,0 +1,596 @@
+// What a chat's cold open reads for its opened list and its links, held for every page on real SQLite
+// (`sqlite_shell`), each answer checked against the same read made cold (no cache):
+//
+// - `chat_opened_named` read for an opened list takes no archived one's record (`opened_records_param`), the links with
+//   their records every one's, and what is held never loses a record so left unread;
+// - `moved` held whole of a station of few moves (`MovedStationsCache`): none moved, hops, cycles, a walk into a
+//   station of more (65 rows: asked by key), a link by its thread, and every way `moved` changes under it (a raw
+//   statement, `BEGIN`/`SAVEPOINT`/`ROLLBACK`, a deferred commit lost), never on a handle whose rows are not kept;
+// - `chat_linked_meta` held whole of a station keeping few targets (`LinkedMetaKept`), by key of one keeping more;
+// - whether a file's picture is kept (`FileKeptCache`): one `FILE_KEPT_HAS_MANY` for a first page, none for the next,
+//   nothing held of a read that found no table.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn dob_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("draw opened batch reads: " + what)
+  }
+}
+
+fn dob_run(db : sql::Sql, q : String) -> Unit {
+  match db.run(q) {
+    sql::SqlResult::Err(e) => panic("draw opened batch reads: " + q + ": " + e.message)
+    _ => ()
+  }
+}
+
+fn dob_ran(s : sqlite_shell::SqliteShell, from : Int) -> String {
+  let out : Array[String] = []
+  for i in from..<s.ran.length() { out.push(s.ran[i].slice(0, if s.ran[i].length() > 90 { 90 } else { s.ran[i].length() })) }
+  out.join(" | ")
+}
+
+fn dob_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+  let core = co_open(rt, s, name, 0)
+  dob_must(store::row_cache_trusted(core.db), "a handle whose rows are kept")
+  core
+}
+
+/// What `moved_stations_cached` answers of `keys`, as text, in their order.
+fn dob_moved_text(m : Map[String, String], keys : Array[(String, String)]) -> String {
+  let out : Array[String] = []
+  for pair in keys {
+    let k = pair.0 + "\u{1}" + pair.1
+    out.push(k + "=" + m.get(k).unwrap_or("-"))
+  }
+  out.join(",")
+}
+
+/// `moved_stations_for` of `keys` made cold.
+fn dob_moved_truth(core : ClientCore, keys : Array[(String, String)]) -> String {
+  match store::moved_stations_for(core.db, keys) {
+    sql::SqlResult::Ok(m) => dob_moved_text(m, keys)
+    sql::SqlResult::Err(e) => panic("draw opened batch reads: truth: " + e.message)
+  }
+}
+
+fn dob_moved(core : ClientCore, keys : Array[(String, String)]) -> String {
+  let failed = [false]
+  let got = core.moved_stations_cached(keys, failed=Some(failed))
+  dob_must(!failed[0], "moved read")
+  dob_moved_text(got, keys)
+}
+
+fn dob_put_moved(core : ClientCore, station : String, session : String, there : String, thread : Option[Int] = None, there_thread : Option[Int] = None) -> Unit {
+  match store::put_moved(core.db, station, session, Some(store::MovedTo::{ station: there, thread, there: there_thread, at: Some(2L), came: false })) {
+    sql::SqlResult::Err(e) => panic("draw opened batch reads: move: " + e.message)
+    _ => ()
+  }
+}
+
+/// `n` moves of station `st` to `ws/z`, each its own session.
+fn dob_moves(core : ClientCore, st : String, n : Int) -> Unit {
+  match core.db.run(
+    "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < ?2) INSERT INTO moved (station, session, there_station, at, came) SELECT ?1, 'many-' || i, 'ws/z', 1, 0 FROM n",
+    params=[base_codec::json_str(st), base_codec::json_int(n)],
+  ) {
+    sql::SqlResult::Err(e) => panic("draw opened batch reads: moves: " + e.message)
+    _ => ()
+  }
+}
+
+// A scan of a coroutine reads only its output. Require the same parent and
+// subquery number, and exactly one child that seeks this station's slots.
+fn dob_profile_scan(rows : Array[Array[base_codec::Json]], scan : Array[base_codec::Json]) -> Bool {
+  let detail = sql::col_text(scan, 3)
+  if !detail.starts_with("SCAN (subquery-") { return false }
+  let source = "CO-ROUTINE " + detail.slice(5, detail.length())
+  for row in rows {
+    if sql::col_int(row, 1) != sql::col_int(scan, 1) || sql::col_text(row, 3) != source { continue }
+    let mut found = false
+    for child in rows {
+      if sql::col_int(child, 1) != sql::col_int(row, 0) { continue }
+      if found || sql::col_text(child, 3) != "SEARCH sp USING PRIMARY KEY (address=?)" { return false }
+      found = true
+    }
+    return found
+  }
+  false
+}
+
+// A scan of `sql_chat_linked_meta_bounded`'s materialized `st` CTE reads only the per-station probe output;
+// verify its `MATERIALIZE st` node exists and its direct children are only `json_each` (`SCAN k VIRTUAL TABLE`)
+// and `CORRELATED SCALAR SUBQUERY` seeking the covering index (no real-table scan).
+fn dob_bounded_meta_scan(rows : Array[Array[base_codec::Json]], stmt : String, detail : String) -> Bool {
+  if stmt != store::sql_chat_linked_meta_bounded() || detail != "SCAN st" { return false }
+  let mut mat_id = -1
+  for row in rows {
+    if sql::col_text(row, 3) == "MATERIALIZE st" {
+      if mat_id != -1 { return false }
+      mat_id = sql::col_int(row, 0)
+    }
+  }
+  if mat_id == -1 { return false }
+  let mut saw_k = false
+  let mut saw_sub = false
+  for row in rows {
+    if sql::col_int(row, 1) != mat_id { continue }
+    let child = sql::col_text(row, 3)
+    if child.starts_with("SCAN k VIRTUAL TABLE") {
+      saw_k = true
+    } else if child.starts_with("CORRELATED SCALAR SUBQUERY") {
+      saw_sub = true
+      let sub_id = sql::col_int(row, 0)
+      let mut found = false
+      for sub in rows {
+        if sql::col_int(sub, 1) != sub_id { continue }
+        if found || sql::col_text(sub, 3) != "SEARCH s USING COVERING INDEX chat_linked_meta_id (station=?)" { return false }
+        found = true
+      }
+      if !found { return false }
+    } else {
+      return false
+    }
+  }
+  saw_k && saw_sub
+}
+
+fn dob_plan_ok(db : sql::Sql, stmt : String, params : Array[base_codec::Json]) -> String {
+  let lines : Array[String] = []
+  match db.all("EXPLAIN QUERY PLAN " + stmt, params=params) {
+    sql::SqlResult::Ok(rows) => {
+      for row in rows {
+        let detail = sql::col_text(row, 3)
+        lines.push(detail)
+        dob_must(!detail.contains("TEMP B-TREE") && !detail.contains("AUTOMATIC"), "no sort: " + detail)
+        dob_must(!detail.starts_with("SCAN ") || detail.starts_with("SCAN k VIRTUAL TABLE") || ((stmt == store::sql_chat_named_many() || stmt == store::sql_chat_opened_named_many()) && detail.starts_with("SCAN s VIRTUAL TABLE")) || dob_profile_scan(rows, row) || dob_bounded_meta_scan(rows, stmt, detail), "no table read whole: " + detail)
+      }
+    }
+    sql::SqlResult::Err(e) => panic("draw opened batch reads: plan: " + e.message)
+  }
+  lines.join("; ")
+}
+
+test "draw opened batch reads: every statement new or changed searches its primary key, sorts nothing" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = dob_core(rt, s, "acct-dob-plans")
+  co_keep_one(core)
+  let db = core.db
+  let snap = dob_plan_ok(db, store::sql_moved_station_snapshots(), [base_codec::json_str("[\"ws/a\",\"ws/b\"]")])
+  dob_must(snap.contains("SEARCH m USING PRIMARY KEY (station=? AND session<?)") && snap.contains("SEARCH s USING PRIMARY KEY (station=?)"), "moved by station: " + snap)
+  let linked = dob_plan_ok(db, store::sql_chat_linked_meta_bounded(), [base_codec::json_str("[\"ws/a\"]"), base_codec::json_str("[[\"ws/a\",\"x\"]]")])
+  dob_must(linked.contains("SEARCH s USING COVERING INDEX chat_linked_meta_id (station=?)") && linked.contains("SEARCH m USING PRIMARY KEY (station=?)") && linked.contains("SEARCH m USING PRIMARY KEY (station=? AND req_id=?)"), "linked meta by station and key: " + linked)
+  let one = dob_plan_ok(db, store::sql_chat_opened_named_station(), [base_codec::json_str("ws/a"), base_codec::json_str("[\"sub-0\"]"), base_codec::json_int(0)])
+  let many = dob_plan_ok(db, store::sql_chat_opened_named_many(), [base_codec::json_str("{\"ws/a\":[\"sub-0\"]}"), base_codec::json_int(1)])
+  dob_must(one.contains("SEARCH m USING PRIMARY KEY (station=? AND req_id=?)") && many.contains("SEARCH m USING PRIMARY KEY (station=? AND req_id=?)"), "opened named by key: " + one + " | " + many)
+  let named = dob_plan_ok(db, store::sql_chat_named_many(), [base_codec::json_str("{\"ws/a\":[\"sub-0\"]}")])
+  dob_must(named.contains("SEARCH c USING COVERING INDEX chat_named_id") && named.contains("SEARCH c USING COVERING INDEX chat_session"), "named by id and session: " + named)
+  let files = dob_plan_ok(db, FILE_KEPT_HAS_MANY, [base_codec::json_str("[[\"parent-0\",\"a.png\"]]"), base_codec::json_str(CO_ST)])
+  dob_must(files.contains("SEARCH f USING ") || files.contains("SEARCH f EXISTS USING COVERING INDEX sqlite_autoindex_file_kept_1"), "files by key: " + files)
+  s.dispose()
+}
+
+// ── chat_opened_named: an archived one's record read only where it is taken ──
+
+fn dob_named(core : ClientCore, keys : Array[(String, String)], draw : Bool, p : Option[store::OpenedMetaPending]) -> String {
+  let got = match store::chat_named_many(core.db, keys, draw, opened_meta=p, archived_agents=draw) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(e) => panic("draw opened batch reads: named: " + e.message)
+  }
+  let out : Array[String] = []
+  for pair in keys {
+    match got.get(pair.0 + "\u{1}" + pair.1) {
+      Some(n) => out.push(pair.1 + "=" + n.id + "|" + (if n.archived { "a" } else { "l" }) + "|" + n.title.unwrap_or("") + "|" + n.json.unwrap_or("-"))
+      None => out.push(pair.1 + "=none")
+    }
+  }
+  out.join("\n")
+}
+
+fn dob_flush(core : ClientCore, p : store::OpenedMetaPending) -> Unit {
+  match p.flush(core.db) {
+    sql::SqlResult::Err(e) => panic("draw opened batch reads: flush: " + e.message)
+    _ => ()
+  }
+}
+
+test "draw opened batch reads: chat_opened_named takes an archived one's record only for the links with records, and what is held never loses it" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = dob_core(rt, s, "acct-dob-named")
+  let db = core.db
+  dob_run(db, "UPDATE chat SET archived = 1 WHERE station = 'ws/a' AND id IN ('sub-1', 'sub-2', 'sub-3')")
+  let keys : Array[(String, String)] = []
+  for i in 0..<6 { keys.push(("ws/a", "sub-" + i.to_string())) }
+  keys.push(("ws/a", "absent"))
+  // (what each read gives made cold, of `chat`: nothing kept of it yet)
+  let cold_draw = dob_named(core, keys, true, Some(store::OpenedMetaPending::new()))
+  let cold_open = dob_named(core, keys, false, Some(store::OpenedMetaPending::new()))
+  // (the links with their records first: every record kept, the archived ones' too)
+  let first = store::OpenedMetaPending::new()
+  dob_must(dob_named(core, keys, true, Some(first)) == cold_draw, "links as made cold")
+  dob_flush(core, first)
+  // (what each read of it takes: a listed one's record always, an archived one's only where asked)
+  let records = fn(all : Int) -> Array[Bool] {
+    let out : Array[Bool] = []
+    match db.all(store::sql_chat_opened_named_station(), params=[base_codec::json_str("ws/a"), base_codec::json_str("[\"sub-0\",\"sub-1\"]"), base_codec::json_int(all)]) {
+      sql::SqlResult::Ok(rows) => { for r in rows { out.push(sql::col_opt_text(r, 9).is_some()) } }
+      sql::SqlResult::Err(e) => panic("draw opened batch reads: records: " + e.message)
+    }
+    out
+  }
+  let none = records(0)
+  let all = records(1)
+  dob_must(none.length() == 2 && none.contains(true) && none.contains(false), "the opened list: the listed one's record alone")
+  dob_must(all.length() == 2 && !all.contains(false), "the links: every record")
+  // (the opened list of a new hold: one statement of it, no `chat`, as made cold)
+  let p = store::OpenedMetaPending::new()
+  let from = s.ran.length()
+  dob_must(dob_named(core, keys, false, Some(p)) == cold_open, "opened list as made cold")
+  dob_must(co_ran(s, from, "CROSS JOIN chat_opened_named AS m") == 1 && co_ran(s, from, "CROSS JOIN chat AS c") == 0, "opened list: what is kept alone")
+  // (the links after it: their archived records read again of what is kept, never of `chat`)
+  let from2 = s.ran.length()
+  dob_must(dob_named(core, keys, true, Some(p)) == cold_draw, "links after the list as made cold")
+  dob_must(co_ran(s, from2, "CROSS JOIN chat_opened_named AS m") == 1 && co_ran(s, from2, "CROSS JOIN chat AS c") == 0, "links: archived records of what is kept")
+  // (the list and the links again, in turn: nothing read, no record lost)
+  let from3 = s.ran.length()
+  dob_must(dob_named(core, keys, false, Some(p)) == cold_open && dob_named(core, keys, true, Some(p)) == cold_draw, "held: as made cold")
+  dob_must(dob_named(core, keys, false, Some(p)) == cold_open && dob_named(core, keys, true, Some(p)) == cold_draw, "held again: as made cold")
+  dob_must(s.ran.length() == from3, "held: nothing read")
+  // (the links' columns alone, then the list: the listed records still held)
+  let q = store::OpenedMetaPending::new()
+  let cols = match store::chat_named_many(db, keys, false, columns_only=true, opened_meta=Some(q)) { sql::SqlResult::Ok(m) => m; sql::SqlResult::Err(e) => panic(e.message) }
+  for k in cols.keys() { dob_must(match cols.get(k) { Some(n) => n.json.is_none(); None => false }, "columns alone") }
+  let from4 = s.ran.length()
+  dob_must(dob_named(core, keys, false, Some(q)) == cold_open && s.ran.length() == from4, "the list after the links' columns: held")
+  s.dispose()
+}
+
+// ── moved: a station of few moves held whole ──
+
+test "draw opened batch reads: moved held whole of a station of none, hops and cycles walked in memory, as made cold" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = dob_core(rt, s, "acct-dob-moved")
+  // (a thousand chats of a station of no move: one statement, none walked by key)
+  let keys : Array[(String, String)] = []
+  for i in 0..<1000 { keys.push(("ws/a", "child-" + i.to_string())) }
+  let from = s.ran.length()
+  let none = dob_moved(core, keys)
+  dob_must(s.ran.length() - from == 1 && co_ran(s, from, store::sql_moved_station_snapshots()) == 1, "one statement read the station: " + dob_ran(s, from))
+  dob_must(none == dob_moved_truth(core, keys), "none moved")
+  let from2 = s.ran.length()
+  let _ = dob_moved(core, [("ws/a", "child-new")])
+  dob_must(s.ran.length() == from2, "another chat of it: nothing asked")
+  // (five moves: hops across three stations, a cycle of two and one of three)
+  dob_put_moved(core, "ws/a", "hop", "ws/b")
+  dob_put_moved(core, "ws/b", "hop", "ws/c")
+  dob_put_moved(core, "ws/a", "two", "ws/b")
+  dob_put_moved(core, "ws/b", "two", "ws/a")
+  dob_put_moved(core, "ws/a", "three", "ws/b")
+  dob_put_moved(core, "ws/b", "three", "ws/c")
+  dob_put_moved(core, "ws/c", "three", "ws/a")
+  dob_put_moved(core, "ws/c", "self", "ws/c")
+  let asked = [("ws/a", "hop"), ("ws/b", "hop"), ("ws/a", "two"), ("ws/b", "two"), ("ws/a", "three"), ("ws/c", "three"), ("ws/c", "self"), ("ws/a", "child-1"), ("ws/c", "never")]
+  let from3 = s.ran.length()
+  let got = dob_moved(core, asked)
+  dob_must(co_ran(s, from3, store::sql_moved_station_snapshots()) == 1 && co_ran(s, from3, "WITH RECURSIVE opened_path(") == 0, "the three stations read whole together, nothing walked by key: " + dob_ran(s, from3))
+  dob_must(got == dob_moved_truth(core, asked), "hops and cycles: " + got)
+  dob_must(got.contains("ws/a\u{1}hop=ws/c") && got.contains("ws/a\u{1}two=-") && got.contains("ws/a\u{1}three=-") && got.contains("ws/c\u{1}self=-"), "hops end where they end, cycles nowhere")
+  // (a walk into a station not held: that chat alone asked by key)
+  dob_put_moved(core, "ws/a", "out", "ws/far")
+  dob_put_moved(core, "ws/far", "out", "ws/farther")
+  let from4 = s.ran.length()
+  let out = dob_moved(core, [("ws/a", "out"), ("ws/a", "child-2")])
+  dob_must(co_ran(s, from4, "WITH RECURSIVE opened_path(") == 1, "that one walked by key: " + dob_ran(s, from4))
+  dob_must(out == dob_moved_truth(core, [("ws/a", "out"), ("ws/a", "child-2")]) && out.contains("ws/a\u{1}out=ws/farther"), "into a station not held: " + out)
+  s.dispose()
+}
+
+test "draw opened batch reads: moved of a station of more than 64 asked by key, one of 64 held whole" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = dob_core(rt, s, "acct-dob-moved-cap")
+  dob_moves(core, "ws/big", 65)
+  dob_moves(core, "ws/full", 64)
+  dob_put_moved(core, "ws/a", "into-big", "ws/big")
+  dob_put_moved(core, "ws/big", "into-big", "ws/end")
+  let keys = [("ws/big", "many-3"), ("ws/big", "never"), ("ws/full", "many-63"), ("ws/full", "never"), ("ws/a", "into-big")]
+  let from = s.ran.length()
+  let got = dob_moved(core, keys)
+  dob_must(co_ran(s, from, store::sql_moved_station_snapshots()) == 1 && co_ran(s, from, "WITH RECURSIVE opened_path(") == 1, "those of more, and the walk into it, by key: " + dob_ran(s, from))
+  dob_must(got == dob_moved_truth(core, keys), "as made cold: " + got)
+  dob_must(match core.moved_cache.stations.get("ws/big") { Some(None) => true; _ => false }, "65 rows: not held whole")
+  dob_must(match core.moved_cache.stations.get("ws/full") { Some(Some(of)) => of.length() == 64; _ => false }, "64 rows: held whole")
+  // (asked again of the station of more: by key, never read whole again)
+  let from2 = s.ran.length()
+  let again = dob_moved(core, [("ws/big", "many-9"), ("ws/full", "many-1")])
+  dob_must(co_ran(s, from2, store::sql_moved_station_snapshots()) == 0 && co_ran(s, from2, "WITH RECURSIVE opened_path(") == 1, "again: the one of more by key alone")
+  dob_must(again == dob_moved_truth(core, [("ws/big", "many-9"), ("ws/full", "many-1")]), "again as made cold")
+  s.dispose()
+}
+
+test "draw opened batch reads: what is held of moved never outlives a raw write, a rollback or a deferred commit lost" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = dob_core(rt, s, "acct-dob-moved-writes")
+  let db = core.db
+  let keys = [("ws/a", "sub-1"), ("ws/a", "sub-2"), ("ws/b", "sub-1")]
+  dob_must(dob_moved(core, keys) == dob_moved_truth(core, keys), "first")
+  // (a raw statement)
+  dob_run(db, "INSERT INTO moved (station, session, there_station, at, came) VALUES ('ws/a', 'sub-1', 'ws/b', 1, 0)")
+  let raw = dob_moved(core, keys)
+  dob_must(raw == dob_moved_truth(core, keys) && raw.contains("ws/a\u{1}sub-1=ws/b"), "raw write: " + raw)
+  // (written in a transaction and rolled back)
+  match db.exec("BEGIN") { sql::SqlResult::Err(e) => panic(e.message); _ => () }
+  dob_run(db, "INSERT INTO moved (station, session, there_station, at, came) VALUES ('ws/a', 'sub-2', 'ws/c', 1, 0)")
+  dob_must(dob_moved(core, keys).contains("ws/a\u{1}sub-2=ws/c"), "seen in its transaction")
+  match db.exec("ROLLBACK") { sql::SqlResult::Err(e) => panic(e.message); _ => () }
+  let back = dob_moved(core, keys)
+  dob_must(back == dob_moved_truth(core, keys) && !back.contains("sub-2=ws/c"), "rolled back: " + back)
+  // (a savepoint rolled back)
+  match db.exec("BEGIN") { sql::SqlResult::Err(e) => panic(e.message); _ => () }
+  match db.exec("SAVEPOINT dob") { sql::SqlResult::Err(e) => panic(e.message); _ => () }
+  dob_run(db, "DELETE FROM moved WHERE station = 'ws/a' AND session = 'sub-1'")
+  dob_must(!dob_moved(core, keys).contains("sub-1=ws/b"), "deleted in its savepoint")
+  match db.exec("ROLLBACK TO dob") { sql::SqlResult::Err(e) => panic(e.message); _ => () }
+  match db.exec("RELEASE dob") { sql::SqlResult::Err(e) => panic(e.message); _ => () }
+  match db.exec("COMMIT") { sql::SqlResult::Err(e) => panic(e.message); _ => () }
+  let kept = dob_moved(core, keys)
+  dob_must(kept == dob_moved_truth(core, keys) && kept.contains("ws/a\u{1}sub-1=ws/b"), "savepoint rolled back: " + kept)
+  // (a deferred commit lost: what it wrote gone)
+  let schedule = fn(_due : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  match db.run_soon("INSERT INTO moved (station, session, there_station, at, came) VALUES ('ws/b', 'sub-1', 'ws/c', 1, 0)", [], schedule) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  dob_must(dob_moved(core, keys).contains("ws/b\u{1}sub-1=ws/c"), "seen in the deferred batch")
+  let losses = db.soon_rollback_count()
+  match db.run("INSERT INTO no_such_table_here VALUES (1)") {
+    sql::SqlResult::Err(_) => ()
+    sql::SqlResult::Ok(_) => panic("draw opened batch reads: a failing write")
+  }
+  dob_must(db.soon_rollback_count() == losses + 1L, "the deferred batch lost")
+  let lost = dob_moved(core, keys)
+  dob_must(lost == dob_moved_truth(core, keys) && !lost.contains("ws/b\u{1}sub-1=ws/c"), "deferred commit lost: " + lost)
+  s.dispose()
+}
+
+test "draw opened batch reads: moved on a handle held read-only, or whose rows are not kept, never held whole" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = dob_core(rt, s, "acct-dob-moved-untrusted")
+  dob_put_moved(core, "ws/a", "sub-1", "ws/b")
+  let keys = [("ws/a", "sub-1"), ("ws/a", "sub-2")]
+  // (rows not kept: walked by key, held by chat alone)
+  core.db.verified_tables.remove("station_fit")
+  let from = s.ran.length()
+  let got = dob_moved(core, keys)
+  dob_must(co_ran(s, from, store::sql_moved_station_snapshots()) == 0 && co_ran(s, from, "WITH RECURSIVE opened_path(") == 1 && core.moved_cache.stations.length() == 0, "untrusted: by key alone: " + dob_ran(s, from))
+  dob_must(got == dob_moved_truth(core, keys), "untrusted as made cold")
+  core.db.verified_tables.set("station_fit", true)
+  // (read-only: asked each time)
+  core.db.set_read_only(true)
+  let from2 = s.ran.length()
+  let _ = dob_moved(core, keys)
+  let _ = dob_moved(core, keys)
+  dob_must(co_ran(s, from2, "WITH RECURSIVE opened_path(") == 2 && co_ran(s, from2, store::sql_moved_station_snapshots()) == 0, "read-only: asked each time")
+  core.db.set_read_only(false)
+  s.dispose()
+}
+
+test "draw opened batch reads: a link by its thread of a station held whole asks nothing where no move names it" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = dob_core(rt, s, "acct-dob-threads")
+  dob_put_moved(core, "ws/a", "moved-sub", "ws/b", thread=Some(5), there_thread=Some(42))
+  let links = [("/chats/t:5", "ws/a", "t:5"), ("/chats/t:6", "ws/a", "t:6")]
+  // (the station held as the links' stations are read)
+  let _ = dob_moved(core, [("ws/a", "t:5"), ("ws/a", "t:6")])
+  let from = s.ran.length()
+  let now = core.linked_threads_now(links)
+  dob_must(now.get("ws/a\u{1}t:5") == Some(("ws/b", "t:42")) && now.get("ws/a\u{1}t:6").is_none(), "moved and not: as resolved")
+  dob_must(co_ran(s, from, store::sql_moved_threads_many()) == 1, "the moved one asked")
+  // (only links whose thread no move names: nothing asked)
+  let from2 = s.ran.length()
+  let none = core.linked_threads_now([("/chats/t:6", "ws/a", "t:6"), ("/chats/t:7", "ws/a", "t:7")])
+  dob_must(none.length() == 0 && s.ran.length() == from2, "never moved: nothing asked")
+  // (as made cold: what resolve_chats_now says)
+  let cold = match store::resolve_chats_now(core.db, [store::ChatLocation::{ station: "ws/a", session: "", thread: Some(6) }]) { sql::SqlResult::Ok(v) => v; sql::SqlResult::Err(e) => panic(e.message) }
+  dob_must(cold.length() == 1 && cold[0].is_none(), "cold: t:6 never moved")
+  // (a station not held: asked as before)
+  let from3 = s.ran.length()
+  let _ = core.linked_threads_now([("/chats/t:6", "ws/b", "t:6")])
+  dob_must(s.ran.length() > from3, "a station not held: asked")
+  s.dispose()
+}
+
+// ── chat_linked_meta: a station keeping few targets held whole ──
+
+fn dob_meta_put(db : sql::Sql, st : String, req : String, found : Bool, at : Int64) -> Unit {
+  match db.run(
+    "INSERT OR REPLACE INTO chat_linked_meta (station, req_id, found, archived, id, title, thread, archived_mark, json, fetched_at, provisional) VALUES (?1, ?2, ?3, 1, ?2, 'T ' || ?2, NULL, 1, '{}', ?4, 0)",
+    params=[base_codec::json_str(st), base_codec::json_str(req), base_codec::json_int(if found { 1 } else { 0 }), base_codec::json_int64(at)],
+  ) {
+    sql::SqlResult::Err(e) => panic("draw opened batch reads: meta: " + e.message)
+    _ => ()
+  }
+}
+
+fn dob_meta_text(m : Map[String, Option[store::ChatLinkedMeta]], ask : Array[(String, String)]) -> String {
+  let out : Array[String] = []
+  for p in ask {
+    match m.get(p.0 + "\u{1}" + p.1) {
+      Some(Some(v)) => out.push(p.0 + "/" + p.1 + "=" + v.id + "|" + v.found.to_string() + "|" + v.title.unwrap_or("") + "|" + v.fetched_at.to_string())
+      _ => out.push(p.0 + "/" + p.1 + "=none")
+    }
+  }
+  out.join(",")
+}
+
+fn dob_meta(core : ClientCore, ask : Array[(String, String)]) -> String {
+  match core.linked_meta_kept_read(ask) {
+    Some(m) => dob_meta_text(m, ask)
+    None => panic("draw opened batch reads: meta read failed")
+  }
+}
+
+fn dob_meta_truth(core : ClientCore, ask : Array[(String, String)]) -> String {
+  match store::read_linked_meta_many(core.db, ask) {
+    sql::SqlResult::Ok(m) => {
+      let out : Map[String, Option[store::ChatLinkedMeta]] = Map::new()
+      for p in ask { out.set(p.0 + "\u{1}" + p.1, m.get(p.0 + "\u{1}" + p.1)) }
+      dob_meta_text(out, ask)
+    }
+    sql::SqlResult::Err(e) => panic("draw opened batch reads: meta truth: " + e.message)
+  }
+}
+
+test "draw opened batch reads: chat_linked_meta held whole of stations keeping none or few, by key of one keeping more" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = dob_core(rt, s, "acct-dob-meta")
+  let db = core.db
+  for i in 0..<10 { dob_meta_put(db, "ws/b", "few-" + i.to_string(), true, 1000L) }
+  for i in 0..<65 { dob_meta_put(db, "ws/c", "many-" + i.to_string(), i % 2 == 0, 1000L) }
+  // (a station keeping none, one keeping ten and one keeping 65, read together)
+  let ask = [("ws/a", "x"), ("ws/b", "few-3"), ("ws/b", "few-missing"), ("ws/c", "many-4"), ("ws/c", "many-5"), ("ws/c", "nope")]
+  let from = s.ran.length()
+  let first = dob_meta(core, ask)
+  dob_must(co_ran(s, from, store::sql_chat_linked_meta_bounded()) == 1 && s.ran.length() - from == 1, "one statement: " + dob_ran(s, from))
+  dob_must(first == dob_meta_truth(core, ask), "as made cold")
+  dob_must(match core.linked_meta_asks.kept.stations.get("ws/c") { Some(None) => true; _ => false }, "65: not held whole")
+  // (others of the stations held whole: nothing read; of the one keeping more, by key)
+  let from2 = s.ran.length()
+  let other = [("ws/a", "y"), ("ws/b", "few-9"), ("ws/b", "other"), ("ws/c", "many-4")]
+  let held = dob_meta(core, other)
+  dob_must(s.ran.length() == from2 && held == dob_meta_truth(core, other), "held: nothing read")
+  let from3 = s.ran.length()
+  let more = [("ws/c", "many-60"), ("ws/b", "few-1")]
+  let keyed = dob_meta(core, more)
+  dob_must(s.ran.length() - from3 == 1 && keyed == dob_meta_truth(core, more), "the one keeping more: by key")
+  // (stations apart: a key of one is never another's)
+  dob_meta_put(db, "ws/d", "x", true, 5L)
+  let apart = [("ws/a", "x"), ("ws/d", "x")]
+  let got = dob_meta(core, apart)
+  dob_must(got == dob_meta_truth(core, apart) && got.contains("ws/a/x=none") && got.contains("ws/d/x=x|true"), "stations apart: " + got)
+  // (a raw write, a rollback)
+  dob_meta_put(db, "ws/a", "x", true, 7L)
+  dob_must(dob_meta(core, apart) == dob_meta_truth(core, apart) && dob_meta(core, apart).contains("ws/a/x=x|true"), "raw write seen")
+  match db.exec("BEGIN") { sql::SqlResult::Err(e) => panic(e.message); _ => () }
+  dob_run(db, "DELETE FROM chat_linked_meta WHERE station = 'ws/b'")
+  dob_must(dob_meta(core, [("ws/b", "few-3")]).contains("=none"), "deleted in its transaction")
+  match db.exec("ROLLBACK") { sql::SqlResult::Err(e) => panic(e.message); _ => () }
+  dob_must(dob_meta(core, [("ws/b", "few-3")]) == dob_meta_truth(core, [("ws/b", "few-3")]) && !dob_meta(core, [("ws/b", "few-3")]).contains("=none"), "rolled back")
+  // (a handle whose rows are not kept: read by key each time)
+  db.verified_tables.remove("station_fit")
+  let from4 = s.ran.length()
+  let untrusted = dob_meta(core, [("ws/b", "few-3")])
+  dob_must(untrusted == dob_meta_truth(core, [("ws/b", "few-3")]), "untrusted as made cold")
+  dob_must(co_ran(s, from4, store::sql_chat_linked_meta_bounded()) == 0 && core.linked_meta_asks.kept.stations.length() == 0, "untrusted: nothing held")
+  db.verified_tables.set("station_fit", true)
+  s.dispose()
+}
+
+test "draw opened batch reads: a target held for every page and read long ago is still asked of its station" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = dob_core(rt, s, "acct-dob-meta-due")
+  let now = core.rt.now()
+  dob_meta_put(core.db, CO_ST, "old", true, now - store::LINKED_META_REFRESH_MS - 1L)
+  dob_meta_put(core.db, CO_ST, "fresh", true, now)
+  // (held as one page draws them)
+  let _ = dob_meta(core, [(CO_ST, "old"), (CO_ST, "fresh")])
+  let memo = DrawReads::new()
+  let found : Map[String, store::ChatNamed] = Map::new()
+  let from = s.ran.length()
+  core.linked_meta_draw(memo, [(CO_ST, "old"), (CO_ST, "fresh")], found)
+  dob_must(co_ran(s, from, "chat_linked_meta") == 0, "another page: nothing read")
+  dob_must(found.contains(CO_ST + "\u{1}old") && found.contains(CO_ST + "\u{1}fresh"), "both shown")
+  dob_must(core.linked_meta_asks.inflight.contains(CO_ST + "\u{1}old") && !core.linked_meta_asks.inflight.contains(CO_ST + "\u{1}fresh"), "the one read long ago asked again")
+  s.dispose()
+}
+
+// ── file_kept: held for every page ──
+
+fn dob_view(files : Int, base : Int = 0) -> base_codec::Json {
+  let atts : Array[base_codec::Json] = []
+  for j in 0..<files {
+    atts.push(base_codec::json_obj([("path", base_codec::json_str("/data/out/shot-" + (base + j).to_string() + ".png"))]))
+  }
+  base_codec::json_obj([
+    ("messages", base_codec::json_arr([base_codec::json_obj([("authorKind", base_codec::json_str("agent")), ("author", base_codec::json_str("parent-0")), ("attachments", base_codec::json_arr(atts))])])),
+  ])
+}
+
+fn dob_files(core : ClientCore, view : base_codec::Json) -> String {
+  let got = core.draw_files_kept(view, CO_ST, DrawReads::new(), fn(_p : Option[String], a : Option[String]) -> Option[String] { a })
+  let out : Array[String] = []
+  for k in got.keys() {
+    if got.get(k) == Some(true) { out.push(k) }
+  }
+  out.length().to_string() + "/" + got.length().to_string()
+}
+
+fn dob_keep(core : ClientCore, name : String) -> Unit {
+  dob_run(core.db, "INSERT OR REPLACE INTO file_kept (station, session, name, kind, type, size, used, bytes) VALUES ('" + CO_ST + "', 'parent-0', '" + name + "', 'thumb', 'image/png', 1, 1, '')")
+}
+
+test "draw opened batch reads: whether a file's picture is kept asked once for the first page, none for the next, as file_kept stands" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = dob_core(rt, s, "acct-dob-files")
+  let view = dob_view(5)
+  // (no file_kept yet: none, and nothing held)
+  let from0 = s.ran.length()
+  dob_must(dob_files(core, view) == "0/5" && co_ran(s, from0, FILE_KEPT_HAS_MANY) == 1, "no table: none")
+  dob_must(core.file_kept_cache.entries.length() == 0, "no table: nothing held")
+  co_keep_one(core)
+  dob_keep(core, "shot-1.png")
+  // (a first page: one statement; the next pages: none)
+  let from = s.ran.length()
+  dob_must(dob_files(core, view) == "1/5" && co_ran(s, from, FILE_KEPT_HAS_MANY) == 1 && s.ran.length() - from == 1, "first page: one statement")
+  let from2 = s.ran.length()
+  dob_must(dob_files(core, view) == "1/5" && dob_files(core, view) == "1/5" && s.ran.length() == from2, "next pages: none")
+  // (a raw write and delete)
+  dob_keep(core, "shot-2.png")
+  dob_must(dob_files(core, view) == "2/5", "kept by a raw write")
+  dob_run(core.db, "DELETE FROM file_kept WHERE name = 'shot-1.png'")
+  dob_must(dob_files(core, view) == "1/5", "let go of by a raw delete")
+  // (written in a transaction rolled back)
+  match core.db.exec("BEGIN") { sql::SqlResult::Err(e) => panic(e.message); _ => () }
+  dob_keep(core, "shot-3.png")
+  dob_must(dob_files(core, view) == "2/5", "seen in its transaction")
+  match core.db.exec("ROLLBACK") { sql::SqlResult::Err(e) => panic(e.message); _ => () }
+  dob_must(dob_files(core, view) == "1/5", "rolled back")
+  // (a deferred commit lost)
+  let schedule = fn(_due : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  match core.db.run_soon("INSERT OR REPLACE INTO file_kept (station, session, name, kind, type, size, used, bytes) VALUES ('" + CO_ST + "', 'parent-0', 'shot-4.png', 'thumb', 'image/png', 1, 1, '')", [], schedule) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  dob_must(dob_files(core, view) == "2/5", "seen in the deferred batch")
+  match core.db.run("INSERT INTO no_such_table_here VALUES (1)") { sql::SqlResult::Err(_) => (); sql::SqlResult::Ok(_) => panic("a failing write") }
+  dob_must(dob_files(core, view) == "1/5", "deferred commit lost")
+  // (the table gone: none, and what was held let go of)
+  dob_run(core.db, "DROP TABLE file_kept")
+  dob_must(dob_files(core, view) == "0/5" && core.file_kept_cache.entries.length() == 0, "table gone: none held")
+  // (at most 1,024 held)
+  co_keep_one(core)
+  let _ = dob_files(core, dob_view(1100, base=100))
+  dob_must(core.file_kept_cache.entries.length() <= 1024, "at most 1024 held: " + core.file_kept_cache.entries.length().to_string())
+  // (a handle whose rows are not kept: asked each time)
+  core.db.verified_tables.remove("station_fit")
+  let from3 = s.ran.length()
+  let _ = dob_files(core, view)
+  let _ = dob_files(core, view)
+  dob_must(co_ran(s, from3, FILE_KEPT_HAS_MANY) == 2, "untrusted: asked each time")
+  core.db.verified_tables.set("station_fit", true)
+  s.dispose()
+}

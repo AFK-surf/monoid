@@ -157,12 +157,13 @@ function world(profiles: Json[], o: { third?: boolean; slack?: boolean; cUp?: bo
         ask: (s, r) => (st.failAccounts && r?.method === "move.accounts" ? ((st.failAccounts = false), Promise.reject(new Error("the station was not reached"))) : st.bus.ask(s, r)),
         hub: { holdChat: (k, w, n) => hub.holdChat(k, w, n), releaseChat: (k) => hub.releaseChat(k), wakeChat: (k) => hub.wakeChat(k), busy: (k) => hub.busy(k), turnEnded: (k) => hub.turnEnded(k), drained: (c, ch, ts) => hub.drained(c, ch, ts), wsOf: (k) => hub.wsOf(k) },
         connects: null,
-        jobs: { up: () => [], stop: async () => {}, start: () => {}, stopNamed: async () => {} },
+        jobs: { up: () => [], stop: async () => {}, start: () => {}, stopNamed: async () => ({}) },
         profiles: () => rig.raw.profiles,
         // (as move/live.ts gives them)
         moveProfile: (pid, to) => st.sharing.moveProfile(pid, to),
         shareMoves: {
           move: (pid, to, made) => st.sharing.moveProfile(pid, to, undefined, made), unshare: (share, stations) => st.sharing.unshareMoved(share, stations),
+          canLendTo: (pid, to) => st.sharing.canLendTo(pid, to),
           lend: (pid, to) => st.sharing.lendTo(pid, to), unlend: (share, to, made, widened) => st.sharing.unlend(share, to, made, widened),
         },
         // (sized at once, as a move would gather them: no thread of its own in a test)
@@ -304,13 +305,45 @@ const lentShares = (st: Station): Record<string, Json> => {
 /// (a list in order; what is no list as it is, for the assertion to say)
 const sorted = (xs: unknown) => (Array.isArray(xs) ? [...xs].sort() : xs);
 
-test("an own Claude login of three chats, one chat moved with its needs: the login lent, not moved: hosted here still, borrowed there, shared with the two stations alone; the other two chats go on, none stopped; the chat back alone, it is this station's own again", async () => {
+async function shareWithoutTelling(a: Station, quiet: () => Promise<void>, pid: string, allow: string[]): Promise<string> {
+  const prev = a.failChanged;
+  a.failChanged = true;
+  try {
+    await a.sharing.shareProfile(pid, true, allow);
+    await quiet();
+  } finally {
+    a.failChanged = prev;
+  }
+  return shareOf(a, pid).id as string;
+}
+
+function seedLegacyShared(st: Station, shares: string[]) {
+  const dir = join(st.rig.dir, "move");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "accounts-shared.json"), JSON.stringify(shares));
+}
+
+test("an unshared Claude login refuses withNeeds without auto-sharing; once explicitly shared with both stations, moving one chat lends it without moving it and leaves sharing intact on return", async () => {
   const { a, b, quiet } = world([MAX]);
   signIn(a, "max", CLAUDE_LOGIN);
   const one = await chatOn(a, "max");
   const two = await chatOn(a, "max");
   const three = await chatOn(a, "max");
-  const account = `own:max@${A}`;
+  const ownAccount = `own:max@${A}`;
+  const refused = await a.moves.scheduler.move(WS, B, { module: "chats", item: one.key, withNeeds: true });
+  await quiet();
+  assert.equal(refused.failed, null, JSON.stringify(refused));
+  assert.deepEqual(refused.done, []);
+  assert.match(refused.refused.find((r) => r.item.id === one.key)?.why ?? "", /not shared with that station|未共享给目标/);
+  assert.equal(present(a, "max").share, undefined, "never auto-shared by a move");
+  assert.equal(b.rig.raw.profiles.some((p: Json) => p.id === "max"), false, "never moved");
+  assert.equal(a.rig.store.handedTo(one.key), null, "chat stayed here");
+  assert.deepEqual(keptShares(a), []);
+  assert.deepEqual(lentShares(a), {});
+
+  // Explicitly shared by a person with [A, B], before B has received its copy yet.
+  const share = await shareWithoutTelling(a, quiet, "max", [A, B]);
+  const account = `share:${share}`;
   const plan = await a.moves.scheduler.plan(WS, B);
   const item = plan.items.find((x) => x.id === account)!;
   assert.ok(item, JSON.stringify(plan.items.map((x) => x.id)));
@@ -333,7 +366,6 @@ test("an own Claude login of three chats, one chat moved with its needs: the log
   assert.equal(a.rig.store.handedTo(one.key)?.station, B, "the chat went");
   // hosted here still, shared with the two stations alone; borrowed there
   const here = present(a, "max");
-  const share = here.share.id as string;
   assert.equal(here.share.borrowed, undefined, "hosted here");
   assert.deepEqual(sorted(here.share.allow), sorted([A, B]), "the two stations alone, never every station");
   assert.equal(JSON.parse(readFileSync(join(a.rig.dir, "homes", "max", ".credentials.json"), "utf8")).claudeAiOauth.refreshToken, "r", "its login here, nothing of it left this station");
@@ -342,36 +374,37 @@ test("an own Claude login of three chats, one chat moved with its needs: the log
   assert.equal(existsSync(join(b.rig.dir, "homes", "max", ".credentials.json")), false, "no login there");
   assert.deepEqual(keptShares(a), [], "no host moved, nothing of that kind kept");
   assert.deepEqual(Object.keys(lentShares(a)), [share], "kept as lent for the chat");
+  assert.ok(ownAccount.startsWith("own:"));
   // the chats here go on, nothing said in them
   await takesTurn(a, two.key, two.thread, "and now?", "a turn as ever");
   assert.ok(!a.rig.store.entriesAfter(three.thread, 0).some((e) => /moved|stopped/i.test(e.text ?? "")), "nothing said");
   // the plan and the page: here, usable on B
   const after = await a.moves.scheduler.plan(WS, B);
-  const lentItem = after.items.find((x) => x.id === `share:${share}`)!;
+  const lentItem = after.items.find((x) => x.id === account)!;
   assert.deepEqual([lentItem.state, lentItem.lentTo], ["here", B], "here, usable on B");
   const view = moveView(after, a.moves.modules.map((m) => m.id), a.moves.scheduler.stopped(), { limit: 50 }, null, false, (id) => id.slice(0, 1).toUpperCase());
   const accounts = view.modules.find((m: Json) => m.id === "accounts");
-  assert.equal(accounts.items.find((x: Json) => x.id === `share:${share}`)?.lentTo, "B");
+  assert.equal(accounts.items.find((x: Json) => x.id === account)?.lentTo, "B");
   assert.ok(accounts.done < accounts.total, "a login hosted here counts as left here");
-  // the chat back alone, the last it was lent for: the lending undone, the login this station's own again
+  // the chat back alone: lent log cleared, person's explicit share remains intact
   const back = await a.moves.scheduler.back(WS, B, { module: "chats", item: one.key });
   await quiet();
   assert.equal(back.failed, null, JSON.stringify(back));
   if (flushesOnce) assert.equal(a.flushes, 2, "A flushed the first and held copies");
-  assert.equal(present(a, "max").share, undefined, "not shared any more");
-  assert.equal(b.rig.raw.profiles.some((p: Json) => p.share?.id === share), false, "B keeps no copy");
+  assert.deepEqual(shareOf(a, "max"), { id: share, allow: [A, B] }, "explicit share kept as the person set it");
+  assert.equal(ofShare(b, share)?.share.borrowed, true, "B keeps its allowed borrowed copy");
   assert.deepEqual(lentShares(a), {}, "nothing kept lent");
 });
 
-test("a login lent stays lent while anything on the other station runs on it: a chat moved by a later turn is kept as one it is lent for, a chat begun there on it keeps it; taken back once nothing there runs on it", async () => {
+test("a login lent stays lent while anything on the other station runs on it: a chat moved by a later turn is kept as one it is lent for, a chat begun there on it keeps it; lent log clears once nothing there runs on it", async () => {
   const { a, b, quiet } = world([MAX]);
   signIn(a, "max", CLAUDE_LOGIN);
   const one = await chatOn(a, "max");
   const two = await chatOn(a, "max");
+  const share = await shareWithoutTelling(a, quiet, "max", [A, B]);
   const out = await a.moves.scheduler.move(WS, B, { module: "chats", item: one.key, withNeeds: true });
   await quiet();
   assert.equal(out.failed, null, JSON.stringify(out));
-  const share = present(a, "max").share.id as string;
   // A later turn: the second chat alone, the login usable there as it is lent: kept as lent for it too.
   const later = await a.moves.scheduler.move(WS, B, { module: "chats", item: two.key });
   await quiet();
@@ -392,24 +425,22 @@ test("a login lent stays lent while anything on the other station runs on it: a 
   say(b.rig.hub, mineThread.id, "p@x", "hello on the lent login");
   await quiet();
   assert.ok(b.rig.claude.sessions.some((x) => x.prompts.some((p) => p.includes("hello on the lent login"))), "B's chat takes its turn on it");
-  // B's chat archived: at the next turn's end, whatever it moved (here nothing: an item not there), nothing there runs
-  // on it, and it is taken back.
+  // B's chat archived: at the next turn's end, lent record clears while explicit share stays intact.
   b.rig.store.setArchived(mine, true, "p@x");
   await a.moves.scheduler.move(WS, B, { module: "chats", item: "chat:c-none" }).catch(() => {});
   await quiet();
-  assert.equal(b.rig.raw.profiles.some((p: Json) => p.share?.id === share), false, "B keeps no copy");
-  assert.equal(present(a, "max").share, undefined, "not shared any more");
+  assert.deepEqual(shareOf(a, "max"), { id: share, allow: [A, B] }, "explicit share kept");
   assert.deepEqual(lentShares(a), {}, "nothing kept lent");
 });
 
-test("a lent login is taken back as its last use on the station it is lent to ends by that station's doing: its chat handed to the lender by its own turn, archived there, or moved to another login there; one told while the lender is down is told as it is heard from", async () => {
+test("a lent login clears its lent record as its last use on the station it is lent to ends by that station's doing: handed home, archived, another login, or lender down", async () => {
   for (const how of ["handed home", "archived", "another login", "lender down"] as const) {
     const { a, b, quiet } = world([MAX]);
     signIn(a, "max", CLAUDE_LOGIN);
     const one = await chatOn(a, "max");
+    const share = await shareWithoutTelling(a, quiet, "max", [A, B]);
     assert.equal((await a.moves.scheduler.move(WS, B, { module: "chats", item: one.key, withNeeds: true })).failed, null);
     await quiet();
-    const share = present(a, "max").share.id as string;
     // (a chat B begins on the login it borrows; the one it was lent for back: lent still, for B's)
     const [mine] = await newSession(b.rig.hub, { runtime: "claude", profile: ofShare(b, share).id, createdBy: "p@x" });
     await quiet();
@@ -425,14 +456,13 @@ test("a lent login is taken back as its last use on the station it is lent to en
     }
     await quiet();
     if (how === "lender down") {
-      assert.equal(ofShare(b, share)?.share.borrowed, true, "not told yet: the lender down");
+      assert.deepEqual(Object.keys(lentShares(a)), [share], "not cleared yet: the lender down");
       a.dead = false;
       // (A heard from again: it asks B something, as a plan does)
       await a.moves.scheduler.plan(WS, B);
       await quiet();
     }
-    assert.equal(b.rig.raw.profiles.some((p: Json) => p.share?.id === share), false, `${how}: B keeps no copy`);
-    assert.equal(present(a, "max").share, undefined, `${how}: not shared any more`);
+    assert.deepEqual(shareOf(a, "max"), { id: share, allow: [A, B] }, `${how}: explicit share kept`);
     assert.deepEqual(lentShares(a), {}, `${how}: nothing kept lent`);
   }
 });
@@ -442,11 +472,11 @@ test("what a station kept lent before it kept later turns' chats is mended as it
   signIn(a, "max", CLAUDE_LOGIN);
   const one = await chatOn(a, "max");
   const two = await chatOn(a, "max");
+  const share = await shareWithoutTelling(a, quiet, "max", [A, B]);
   await a.moves.scheduler.move(WS, B, { module: "chats", item: one.key, withNeeds: true });
   await quiet();
   await a.moves.scheduler.move(WS, B, { module: "chats", item: two.key });
   await quiet();
-  const share = present(a, "max").share.id as string;
   // (as the code before kept it: the second chat's line missing)
   const log = join(a.rig.dir, "move", "accounts-lent.log");
   writeFileSync(log, readFileSync(log, "utf8").split("\n").filter((l) => !l.includes(two.key)).join("\n"));
@@ -459,45 +489,52 @@ test("what a station kept lent before it kept later turns' chats is mended as it
   assert.deepEqual(sorted(lentShares(a)[share]?.for), sorted([`chats ${one.key}`, `chats ${two.key}`]), "mended");
 });
 
-test("moved back: the login is this station's own again, not shared, the other keeps no profile of it, nothing kept; started again between, the same", async () => {
+test("an unshared login moved by name moves via moveOwn without auto-sharing; moved back, it returns unshared, across a restart too", async () => {
   for (const restart of [false, true]) {
     const { a, b, quiet } = world([MAX]);
     signIn(a, "max", CLAUDE_LOGIN);
     const one = await chatOn(a, "max");
     await chatOn(a, "max");
-    // (the login asked for by name: its host moves, shared as it moves; then the chat)
-    await a.moves.scheduler.move(WS, B, { module: "accounts", item: `own:max@${A}` });
+    const account = `own:max@${A}`;
+    const out = await a.moves.scheduler.move(WS, B, { module: "accounts", item: account });
+    assert.equal(out.failed, null, JSON.stringify(out));
+    assert.equal(profile(a, "max"), undefined, `gone from here (restart ${restart})`);
+    assert.equal(present(b, "max").share, undefined, `never auto-shared on B (restart ${restart})`);
+    assert.deepEqual(keptShares(a), [], `nothing kept in accounts-shared.json (restart ${restart})`);
     await a.moves.scheduler.move(WS, B, { module: "chats", item: one.key });
     await quiet();
-    const share = shareOf(a, "max").id as string;
     if (restart) {
       // (a new accounts module over the same files)
       await a.moves.close();
       a.moves = a.make();
       await a.moves.start();
     }
-    const back = await a.moves.scheduler.back(WS, B, { module: "accounts", item: `share:${share}`, withNeeds: true });
+    const back = await a.moves.scheduler.back(WS, B, { module: "accounts", item: account, withNeeds: true });
     await quiet();
     assert.equal(back.failed, null, JSON.stringify(back));
-    assert.deepEqual(back.done, [{ module: "chats", id: one.key }, { module: "accounts", id: `share:${share}` }], `restart ${restart}`);
+    assert.deepEqual(back.done, [{ module: "chats", id: one.key }, { module: "accounts", id: account }], `restart ${restart}`);
     const home = present(a, "max");
     assert.equal(home.share, undefined, `not shared (restart ${restart})`);
     assert.equal(JSON.parse(readFileSync(join(a.rig.dir, "homes", "max", ".credentials.json"), "utf8")).claudeAiOauth.refreshToken, "r", "its login here");
-    assert.equal(b.rig.raw.profiles.some((p: Json) => p.id === "max" || p.share?.id === share), false, `the other keeps no copy (restart ${restart})`);
+    assert.equal(b.rig.raw.profiles.some((p: Json) => p.id === "max"), false, `the other keeps no copy (restart ${restart})`);
     assert.deepEqual(keptShares(a), []);
     const plan = await a.moves.scheduler.plan(WS, B);
-    assert.equal(plan.items.find((x) => x.id === `own:max@${A}`)?.state, "here", "its own again, by the id it had");
+    assert.equal(plan.items.find((x) => x.id === account)?.state, "here", "its own again, by the id it had");
   }
 });
 
-test("moved back after a person opened it to a third station: it stays shared, as they gave it", async () => {
+test("legacy accounts-shared.json record moved back after a person opened it to a third station: it stays shared, as they gave it", async () => {
   const { a, b, quiet } = world([MAX], { third: true });
   signIn(a, "max", CLAUDE_LOGIN);
   const one = await chatOn(a, "max");
-  await a.moves.scheduler.move(WS, B, { module: "accounts", item: `own:max@${A}` });
+  const share = await shareWithoutTelling(a, quiet, "max", [A, B]);
+  seedLegacyShared(a, [share]);
+  await a.moves.close();
+  a.moves = a.make();
+  await a.moves.start();
+  await a.moves.scheduler.move(WS, B, { module: "accounts", item: `share:${share}` });
   await a.moves.scheduler.move(WS, B, { module: "chats", item: one.key });
   await quiet();
-  const share = shareOf(a, "max").id as string;
   assert.deepEqual(sorted(ofShare(b, share)?.share.allow), sorted([A, B]), "no third station gains it from the move");
   assert.ok(ofShare(b, share) !== undefined, "B hosts it");
   await b.sharing.shareProfile(ofShare(b, share)!.id, true, [A, B, C], null, "a person");
@@ -513,16 +550,20 @@ test("moved back after a person opened it to a third station: it stays shared, a
   assert.deepEqual(keptShares(a), [], "no longer this move's to undo");
 });
 
-test("home again by the other's own move (its scheduler, or a person moving it on the accounts page): the share this station's trip made is undone, the login its own again, nothing kept", async () => {
+test("legacy accounts-shared.json record home again by the other's own move (its scheduler, or a person moving it on the accounts page): the share is undone, nothing kept", async () => {
   for (const route of ["scheduler", "accounts page"]) {
     const { a, b, quiet } = world([MAX]);
     signIn(a, "max", CLAUDE_LOGIN);
     const one = await chatOn(a, "max");
-    await a.moves.scheduler.move(WS, B, { module: "accounts", item: `own:max@${A}` });
+    const share = await shareWithoutTelling(a, quiet, "max", [A, B]);
+    seedLegacyShared(a, [share]);
+    await a.moves.close();
+    a.moves = a.make();
+    await a.moves.start();
+    await a.moves.scheduler.move(WS, B, { module: "accounts", item: `share:${share}` });
     await a.moves.scheduler.move(WS, B, { module: "chats", item: one.key });
     await quiet();
-    const share = shareOf(a, "max").id as string;
-    assert.deepEqual(keptShares(a), [share], "made by the trip");
+    assert.deepEqual(keptShares(a), [share], "seeded legacy record");
     const there = ofShare(b, share)!;
     if (route === "scheduler") {
       const out = await b.moves.scheduler.move(WS, A, { module: "accounts", item: `share:${share}` });
@@ -543,7 +584,9 @@ test("the other station not answering what logins it has as the plan asks: the c
   const { a, b, quiet } = world([MAX]);
   signIn(a, "max", CLAUDE_LOGIN);
   const one = await chatOn(a, "max");
-  const account = `own:max@${A}`;
+  const share = await shareWithoutTelling(a, quiet, "max", [A, B]);
+  const account = `share:${share}`;
+  a.failChanged = true;
   a.failAccounts = true;
   const out = await a.moves.scheduler.move(WS, B, { module: "chats", item: one.key, withNeeds: true });
   await quiet();
@@ -551,13 +594,13 @@ test("the other station not answering what logins it has as the plan asks: the c
   assert.deepEqual(out.done, []);
   assert.deepEqual(out.refused.map((r) => r.item.id), [one.key], "the chat, nothing else tried");
   assert.match(out.refused[0]!.why, /^(it needs account “[^”]+” there, which cannot go: the other station did not answer whether it has it: ask again|它需要账号「[^」]+」在那边，而那一项迁不了：另一台 station 没有回答它那边有没有这一项：再试一次)$/);
-  assert.equal(present(a, "max").share, undefined, "not shared");
   assert.equal(JSON.parse(readFileSync(join(a.rig.dir, "homes", "max", ".credentials.json"), "utf8")).claudeAiOauth.refreshToken, "r", "its login here");
   assert.equal(b.rig.raw.profiles.some((p: Json) => p.id === "max"), false, "nothing of it there");
   assert.equal(a.rig.store.handedTo(one.key), null, "the chat here");
   assert.equal(a.rig.hub.chatHeld(one.key), null, "not stopped");
   assert.deepEqual(keptShares(a), []);
   const again = await a.moves.scheduler.move(WS, B, { module: "chats", item: one.key, withNeeds: true });
+  a.failChanged = false;
   await quiet();
   assert.equal(again.failed, null, JSON.stringify(again));
   assert.deepEqual(again.done, [{ module: "chats", id: one.key }]);
@@ -568,18 +611,25 @@ test("the other station not answering what logins it has as the plan asks: the c
 test("a login not shared handed to and fro three times: what each station keeps of a hand-over taken (share/state.json `taken`) goes once its profile is gone from there, never more than the one it holds", async () => {
   const { a, b, quiet } = world([KIMI]);
   signIn(a, "kimi", {});
-  const taken = (st: Station) => JSON.parse(readFileSync(join(st.rig.dir, "share", "state.json"), "utf8")).taken ?? {};
+  const taken = (st: Station): Record<string, string> => JSON.parse(readFileSync(join(st.rig.dir, "share", "state.json"), "utf8")).taken ?? {};
+  // (one entry, by the station and id it came from and what it brought: share/index.ts `handedPrint`)
+  const one = (st: Station, from: string) => {
+    const kept = Object.entries(taken(st));
+    assert.equal(kept.length, 1, JSON.stringify(kept));
+    assert.match(kept[0]![0], new RegExp(`^${from}/kimi#[0-9a-f]{16}$`));
+    assert.equal(kept[0]![1], "kimi");
+  };
   await a.sharing.moveProfile("kimi", B);
   await quiet();
-  assert.deepEqual(taken(b), { [`${A}/kimi`]: "kimi" }, "B took it");
+  one(b, A);
   await b.sharing.moveProfile("kimi", A);
   await quiet();
   assert.deepEqual(taken(b), {}, "B's goes with its profile");
-  assert.deepEqual(taken(a), { [`${B}/kimi`]: "kimi" }, "A took it");
+  one(a, B);
   await a.sharing.moveProfile("kimi", B);
   await quiet();
   assert.deepEqual(taken(a), {}, "A's goes with its profile");
-  assert.deepEqual(taken(b), { [`${A}/kimi`]: "kimi" }, "B took it again: one entry");
+  one(b, A);
   assert.equal(present(b, "kimi").id, "kimi");
 });
 
@@ -812,7 +862,7 @@ test("moveProfile asked to share first a login that cannot be shared: moved as i
   assert.equal(present(b, "kimi").share, undefined, "the other's own, not shared");
 });
 
-test("one shared before with stations the other is not among, its chat moved with what it needs: lent by adding the other, this station its host; the chat back, the other taken off again, the share as a person had it", async () => {
+test("one shared before with stations the other is not among, its chat moved with what it needs: refused without widening allow, nothing lent or moved", async () => {
   const { a, b, quiet } = world([MAX], { third: true });
   signIn(a, "max", CLAUDE_LOGIN);
   await a.sharing.shareProfile("max", true, [A, C]);
@@ -822,29 +872,27 @@ test("one shared before with stations the other is not among, its chat moved wit
   const out = await a.moves.scheduler.move(WS, B, { module: "chats", item: one.key, withNeeds: true });
   await quiet();
   assert.equal(out.failed, null, JSON.stringify(out));
-  assert.deepEqual(out.done, [{ module: "chats", id: one.key }]);
-  assert.deepEqual(out.lent, [{ module: "accounts", id: `share:${share}` }]);
+  assert.deepEqual(out.done, []);
+  assert.match(out.refused.find((r) => r.item.id === one.key)?.why ?? "", /not shared with that station|未共享给目标/);
+  assert.deepEqual(out.lent, undefined);
   assert.equal(shareOf(a, "max").borrowed, undefined, "hosted here");
-  assert.deepEqual(sorted(shareOf(a, "max").allow), sorted([A, B, C]), "the other added, those a person gave it to kept");
-  assert.equal(ofShare(b, share)?.share.borrowed, true, "B borrows it");
-  const back = await a.moves.scheduler.back(WS, B, { module: "chats", item: one.key });
-  await quiet();
-  assert.equal(back.failed, null, JSON.stringify(back));
-  assert.deepEqual(shareOf(a, "max"), { id: share, allow: [A, C] }, "as a person had it");
-  assert.equal(ofShare(b, share), undefined, "the other, taken off, keeps no copy");
+  assert.deepEqual(sorted(shareOf(a, "max").allow), sorted([A, C]), "allow list never widened by a move");
+  assert.equal(ofShare(b, share), undefined, "B receives no copy");
+  assert.equal(a.rig.store.handedTo(one.key), null, "chat stays on A");
   assert.deepEqual(lentShares(a), {});
 });
 
-test("a chat moved to C with its login that can be shared, and back alone; or still there; then C taken out of the workspace: the login is this station's own, here and usable, C's leaving takes nothing of it", async () => {
+test("a chat moved to C with its login explicitly shared with both, and back alone; or still there; then C taken out of the workspace: the login stays hosted here and usable", async () => {
   for (const back of [true, false]) {
     const { a, c, quiet, leave } = world([MAX], { third: true, cUp: true });
     signIn(a, "max", CLAUDE_LOGIN);
     const one = await chatOn(a, "max");
     const two = await chatOn(a, "max");
+    const share = await shareWithoutTelling(a, quiet, "max", [A, C]);
     const out = await a.moves.scheduler.move(WS, C, { module: "chats", item: one.key, withNeeds: true });
     await quiet();
     assert.equal(out.failed, null, JSON.stringify(out));
-    assert.deepEqual(out.lent, [{ module: "accounts", id: `own:max@${A}` }], "lent, not moved");
+    assert.deepEqual(out.lent, [{ module: "accounts", id: `share:${share}` }], "lent, not moved");
     if (back) {
       assert.equal((await a.moves.scheduler.back(WS, C, { module: "chats", item: one.key })).failed, null);
       await quiet();
@@ -853,7 +901,6 @@ test("a chat moved to C with its login that can be shared, and back alone; or st
     await leave(C);
     const home = present(a, "max");
     assert.equal(home.share?.borrowed, undefined, `hosted here (back ${back})`);
-    if (back) assert.equal(home.share, undefined, "the lending undone as the chat came back");
     assert.equal(JSON.parse(readFileSync(join(a.rig.dir, "homes", "max", ".credentials.json"), "utf8")).claudeAiOauth.refreshToken, "r", `its login here (back ${back})`);
     await takesTurn(a, two.key, two.thread, "still here?", `it works (back ${back})`);
   }
@@ -951,40 +998,38 @@ test("a login a third station hosts and shares with this one but not the other: 
   await takesTurn(b, one.key, b.rig.store.homeChat(one.key)!.id, "there now?", "it works there");
 });
 
-test("the other station killed in the first pass of a chat moved with its login that can be shared: the turn ends at once, the login hosted and usable here, nothing owed but telling it; started again, it keeps no copy", async () => {
+test("the other station killed in the first pass of a chat moved with its explicitly shared login: the turn ends at once, the login hosted and usable here, lent record cleared", async () => {
   const { a, b, quiet } = world([MAX]);
   signIn(a, "max", CLAUDE_LOGIN);
   const one = await chatOn(a, "max");
   const two = await chatOn(a, "max");
+  const share = await shareWithoutTelling(a, quiet, "max", [A, B]);
   b.killAt = "handover.place";
   const out = await a.moves.scheduler.move(WS, B, { module: "chats", item: one.key, withNeeds: true });
   await quiet();
   assert.deepEqual((out.failures ?? []).map((f) => f.item.id), [one.key], JSON.stringify(out));
   assert.equal(out.lent, undefined, "nothing said lent: the lending was taken back in the same turn");
-  assert.equal(present(a, "max").share, undefined, "the lending undone: this station's own, as it was");
+  assert.deepEqual(shareOf(a, "max"), { id: share, allow: [A, B] }, "explicit share kept as it was");
   assert.equal(JSON.parse(readFileSync(join(a.rig.dir, "homes", "max", ".credentials.json"), "utf8")).claudeAiOauth.refreshToken, "r", "its login here");
   assert.deepEqual(lentShares(a), {}, "nothing kept lent");
   assert.equal(a.rig.store.handedTo(one.key), null, "the chat here");
   await takesTurn(a, two.key, two.thread, "still here?", "it works");
-  // started again: told, it keeps no copy
-  b.dead = false;
-  b.killAt = undefined;
-  await quiet();
-  assert.equal(b.rig.raw.profiles.some((p: Json) => p.share?.host === A), false, "B keeps no copy");
 });
 
-test("share.borrow failing after the share was made: the share undone, the login here as it was and working, nothing kept, nothing stopped, the other told nothing", async () => {
+test("share.borrow failing on an explicitly shared login: the login stays shared and working here, nothing kept lent, nothing stopped, the other told nothing; retried, it goes", async () => {
   const { a, b, quiet } = world([MAX]);
   signIn(a, "max", CLAUDE_LOGIN);
   const one = await chatOn(a, "max");
   const two = await chatOn(a, "max");
+  const share = await shareWithoutTelling(a, quiet, "max", [A, B]);
+  a.failChanged = true;
   a.failBorrow = true;
   const out = await a.moves.scheduler.move(WS, B, { module: "chats", item: one.key, withNeeds: true });
   await quiet();
-  assert.equal(out.failed?.item.id, `own:max@${A}`);
+  assert.equal(out.failed?.item.id, `share:${share}`);
   // (the transport's error as it came: logged, said in the station's words)
   assert.equal(out.failed!.error, tr(stationLang(), "station.move.why.failedHere"));
-  assert.deepEqual(present(a, "max"), MAX, "not shared, as it was");
+  assert.deepEqual(shareOf(a, "max"), { id: share, allow: [A, B] }, "explicit share kept as it was");
   assert.equal(JSON.parse(readFileSync(join(a.rig.dir, "homes", "max", ".credentials.json"), "utf8")).claudeAiOauth.refreshToken, "r", "its login here");
   assert.deepEqual(keptShares(a), []);
   assert.deepEqual(lentShares(a), {}, "nothing kept lent");
@@ -997,29 +1042,33 @@ test("share.borrow failing after the share was made: the share undone, the login
   // and lent once it can be: as the first test has it
   a.failBorrow = false;
   const again = await a.moves.scheduler.move(WS, B, { module: "chats", item: one.key, withNeeds: true });
+  a.failChanged = false;
   await quiet();
   assert.equal(again.failed, null, JSON.stringify(again));
   assert.equal(shareOf(a, "max").borrowed, undefined, "hosted here");
   assert.equal(a.rig.store.handedTo(one.key)?.station, B);
 });
 
-test("a login asked for by name, share.take failing after the share made for its move: the share undone, the login here as it was, nothing kept, the other told nothing; asked again, its host moves", async () => {
+test("an explicitly shared login asked for by name, share.take failing: the login stays hosted here as it was, nothing kept, the other told nothing; asked again, its host moves", async () => {
   const { a, b, quiet } = world([MAX]);
   signIn(a, "max", CLAUDE_LOGIN);
   const one = await chatOn(a, "max");
-  const account = `own:max@${A}`;
+  const share = await shareWithoutTelling(a, quiet, "max", [A, B]);
+  const account = `share:${share}`;
+  a.failChanged = true;
   a.failTake = true;
   const out = await a.moves.scheduler.move(WS, B, { module: "accounts", item: account });
   await quiet();
   assert.equal(out.failed?.item.id, account, JSON.stringify(out));
   assert.equal(out.failed!.error, tr(stationLang(), "station.move.why.failedHere"));
-  assert.deepEqual(present(a, "max"), MAX, "not shared, as it was");
+  assert.deepEqual(shareOf(a, "max"), { id: share, allow: [A, B] }, "explicit share kept as it was");
   assert.equal(JSON.parse(readFileSync(join(a.rig.dir, "homes", "max", ".credentials.json"), "utf8")).claudeAiOauth.refreshToken, "r", "its login here");
   assert.deepEqual(keptShares(a), [], "no share kept as made by a move");
   assert.deepEqual(b.rig.raw.profiles.map((p: Json) => p.id), ["bx"], "the other has nothing of it");
   assert.equal(a.rig.hub.chatHeld(one.key), null, "its chat goes on");
   a.failTake = false;
   const again = await a.moves.scheduler.move(WS, B, { module: "accounts", item: account });
+  a.failChanged = false;
   await quiet();
   assert.equal(again.failed, null, JSON.stringify(again));
   assert.equal(shareOf(a, "max").borrowed, true, "its host moved: borrowed here");
@@ -1116,8 +1165,13 @@ test("a chat stopped by a move says so once, as a person speaks in it, never by 
   assert.ok(now.includes("are you there?") && now.includes("and now?"), `both handed once it goes on: ${now}`);
   assert.equal(stationSaid(a, one.thread).length, said0 + 1, "not said again");
   await endTurn(a, one.key);
-  // There with its login, then back alone, its login staying there: it arrives stopped, and says so as it is spoken to.
-  assert.equal((await a.moves.scheduler.move(WS, B, { module: "chats", item: one.key, withNeeds: true })).failed, null);
+  // There with its login (withNeeds refuses non-shareable logins; move explicitly), then back alone: it arrives stopped.
+  const denied = await a.moves.scheduler.move(WS, B, { module: "chats", item: one.key, withNeeds: true });
+  assert.equal(denied.failed, null);
+  assert.deepEqual(denied.done, []);
+  assert.match(denied.refused.find((r) => r.item.id === one.key)?.why ?? "", /card|卡片/);
+  assert.equal((await a.moves.scheduler.move(WS, B, { module: "accounts", item: account })).failed, null);
+  assert.equal((await a.moves.scheduler.move(WS, B, { module: "chats", item: one.key })).failed, null);
   await quiet();
   const back = await a.moves.scheduler.back(WS, B, { module: "chats", item: one.key });
   await quiet();
@@ -1220,9 +1274,10 @@ test("a chat moved with its login that cannot be shared in one turn, then brough
   signIn(a, "kimi", {});
   const one = await chatOn(a, "kimi");
   const account = `own:kimi@${A}`;
-  const out = await a.moves.scheduler.move(WS, B, { module: "chats", item: one.key, withNeeds: true });
+  assert.equal((await a.moves.scheduler.move(WS, B, { module: "accounts", item: account })).failed, null);
+  const out = await a.moves.scheduler.move(WS, B, { module: "chats", item: one.key });
   await quiet();
-  assert.deepEqual(out.done, [{ module: "accounts", id: account }, { module: "chats", id: one.key }], JSON.stringify(out));
+  assert.deepEqual(out.done, [{ module: "chats", id: one.key }], JSON.stringify(out));
   assert.equal(a.rig.store.handedTo(one.key)?.station, B, "handed to B");
   const row = async () => {
     const view = moveView(await a.moves.scheduler.plan(WS, B), a.moves.modules.map((m) => m.id), a.moves.scheduler.stopped(), { limit: 50 }, null, false, (id) => id.slice(0, 1).toUpperCase());
@@ -1296,11 +1351,16 @@ test("two chats on one login that cannot be shared, moved with what they need, o
   const account = `own:kimi@${A}`;
   const handle = b.bus.handle.bind(b.bus);
   b.bus.handle = ((ws: string, peer: string, request: Json) => request?.method === "handover.begin" && Array.isArray(request.keys) && request.keys.includes(two.key) ? Promise.reject(new Error("not taken there")) : handle(ws, peer, request)) as typeof b.bus.handle;
-  const out = await a.moves.scheduler.move(WS, B, { module: "chats", withNeeds: true });
+  const denied = await a.moves.scheduler.move(WS, B, { module: "chats", withNeeds: true });
+  assert.equal(denied.failed, null);
+  assert.deepEqual(denied.done, []);
+  assert.deepEqual(sorted(denied.refused.map((r) => r.item.id)), sorted([one.key, two.key]));
+  assert.equal((await a.moves.scheduler.move(WS, B, { module: "accounts", item: account })).failed, null);
+  const out = await a.moves.scheduler.move(WS, B, { module: "chats" });
   await quiet();
   assert.deepEqual((out.failures ?? []).map((f) => f.item.id), [two.key], "the failed one named");
   assert.deepEqual(out.returned ?? [], [], "nothing brought back: the one that went needs it");
-  assert.ok(out.done.some((d) => d.id === one.key) && out.done.some((d) => d.id === account), JSON.stringify(out.done));
+  assert.ok(out.done.some((d) => d.id === one.key), JSON.stringify(out.done));
   assert.ok(b.rig.raw.profiles.some((p: Json) => p.id === "kimi") && !a.rig.raw.profiles.some((p: Json) => p.id === "kimi"), "the login there");
   assert.equal(b.rig.store.getSession(one.key)?.ws, null, "the one that went is there");
   assert.equal(b.rig.hub.chatHeld(one.key), null, "and works there");
@@ -1325,10 +1385,10 @@ async function tripWith(n: number, kind: "lent" | "stopped"): Promise<Cost & { s
   const log = join(a.rig.dir, "move", kind === "lent" ? "accounts-lent.log" : "stopped.log");
   mkdirSync(join(a.rig.dir, "move"), { recursive: true });
   if (kind === "lent") {
-    // (its login lent for a chat moved with what it needs, then for `n` other chats there: the lines kept so)
+    // (its login explicitly shared with [A, B], then lent for a chat moved with what it needs, then for `n` other chats there)
+    const share = await shareWithoutTelling(a, quiet, pid, [A, B]);
     assert.equal((await a.moves.scheduler.move(WS, B, { module: "chats", item: one!.key, withNeeds: true })).failed, null);
     await quiet();
-    const share = shareOf(a, pid).id as string;
     appendFileSync(log, Array.from({ length: n }, (_, i) => `${JSON.stringify({ k: `f:${share}\nchats other-${i}`, v: share })}\n`).join(""));
   } else {
     // (n other chats stopped here, waiting for another login at B, as the chats of one login moved away wait)
@@ -1347,8 +1407,9 @@ async function tripWith(n: number, kind: "lent" | "stopped"): Promise<Cost & { s
     assert.equal(back.failed, null, JSON.stringify(back));
     void two;
   } else {
-    // A chat there with its login, back alone: it arrives stopped, waiting for its login there; the login back: it goes on.
-    const out = await a.moves.scheduler.move(WS, B, { module: "chats", item: two.key, withNeeds: true });
+    // A chat there with its login moved explicitly, back alone: it arrives stopped, waiting for its login there; the login back: it goes on.
+    assert.equal((await a.moves.scheduler.move(WS, B, { module: "accounts", item: account })).failed, null);
+    const out = await a.moves.scheduler.move(WS, B, { module: "chats", item: two.key });
     await quiet();
     assert.deepEqual([out.failed, out.refused], [null, []], JSON.stringify(out));
     const back = await a.moves.scheduler.back(WS, B, { module: "chats", item: two.key });
@@ -1375,9 +1436,9 @@ test("borrowed-login liveness tracks a witness key via O(1) PK lookup instead of
   const { a, b, quiet } = world([MAX]);
   signIn(a, "max", CLAUDE_LOGIN);
   const one = await chatOn(a, "max");
+  const share = await shareWithoutTelling(a, quiet, "max", [A, B]);
   assert.equal((await a.moves.scheduler.move(WS, B, { module: "chats", item: one.key, withNeeds: true })).failed, null);
   await quiet();
-  const share = present(a, "max").share.id as string;
   const borrowedId = ofShare(b, share).id as string;
 
   // Create two chats on B using the borrowed login, then return A's original chat.
@@ -1413,20 +1474,20 @@ test("borrowed-login liveness tracks a witness key via O(1) PK lookup instead of
   await quiet();
   assert.equal(ofShare(b, share)?.share.borrowed, true, "login stays lent while second chat is still live");
 
-  // Archiving the last borrowed chat triggers move.unused and returns the lent login.
+  // Archiving the last borrowed chat triggers move.unused and clears the lent record while keeping the explicit share.
   b.rig.store.setArchived(secondToArchive, true, "p@x");
   await quiet();
-  assert.equal(b.rig.raw.profiles.some((p: Json) => p.share?.id === share), false, "borrowed login returned once last live chat archived");
-  assert.equal(present(a, "max").share, undefined);
+  assert.deepEqual(lentShares(a), {}, "lent record cleared once last live chat archived");
+  assert.deepEqual(shareOf(a, "max"), { id: share, allow: [A, B] }, "explicit share kept");
 });
 
 test("borrowed-login witness self-heals when the witness session is archived directly without emitting a store event", async () => {
   const { a, b, quiet } = world([MAX]);
   signIn(a, "max", CLAUDE_LOGIN);
   const one = await chatOn(a, "max");
+  const share = await shareWithoutTelling(a, quiet, "max", [A, B]);
   assert.equal((await a.moves.scheduler.move(WS, B, { module: "chats", item: one.key, withNeeds: true })).failed, null);
   await quiet();
-  const share = present(a, "max").share.id as string;
   const borrowedId = ofShare(b, share).id as string;
 
   const [mine] = await newSession(b.rig.hub, { runtime: "claude", profile: borrowedId, createdBy: "p@x" });
@@ -1438,9 +1499,9 @@ test("borrowed-login witness self-heals when the witness session is archived dir
 
   // Archive the witness session via raw SQL without firing store.subscribe.
   b.rig.store.db.prepare("UPDATE sessions SET archived_at = ?, archived_by = ? WHERE key = ?").run(Date.now(), "raw-sql", mine);
-  // Any subsequent unrelated session event re-validates the witness via O(1) PK seek and returns the borrowed login.
+  // Any subsequent unrelated session event re-validates the witness via O(1) PK seek and clears the lent record.
   b.rig.store.setTitle(other, "trigger-self-heal");
   await quiet();
-  assert.equal(b.rig.raw.profiles.some((p: Json) => p.share?.id === share), false, "borrowed login self-healed and returned");
-  assert.equal(present(a, "max").share, undefined);
+  assert.deepEqual(lentShares(a), {}, "borrowed-login lent record self-healed");
+  assert.deepEqual(shareOf(a, "max"), { id: share, allow: [A, B] }, "explicit share kept");
 });

@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "signals"
@@ -7,7 +8,7 @@ import "ui"
 import "utf16"
 import "view"
 
-// Where the app's pages read and write: the still.fail core (src/stillfail, over mbui/core) or a fixture of made-up
+// Where the app's pages read and write: the still.fail core (src/stillfail, over the core package) or a fixture of made-up
 // chats (fixture.mbt: no core, the same views' shapes), for screenshots that are the same on every run.
 
 ///|
@@ -86,13 +87,16 @@ pub enum TopicLeave {
 }
 
 ///|
-/// How a source read is owned. A lease may explicitly move to another view after it is created.
+/// How a source read is owned. A lease may explicitly move to another view after it is created. One made ahead of its
+/// page (Source::lease_ahead) is kept apart from every other down to the core's client, which so tells whether anything
+/// else reads the topic.
 
 #derive(Eq)
 pub enum TopicReadMode {
   Raw
   Graph
   Lease
+  Ahead
 }
 
 ///|
@@ -133,6 +137,8 @@ pub struct Source {
   pub topic_scope : Option[(TopicReadMode, () -> TopicState) -> TopicState]
   pub topic_alive : () -> Bool
   pub topic_lease_own : Option[(() -> Unit) -> () -> Unit]
+  /// Runs a read made ahead of its page (Source::lease_ahead).
+  pub topic_ahead : (() -> Unit) -> Unit
   pub waits : (String, collections::OrderedMap[String, codec::Json]) -> Bool
   pub generation : (String, collections::OrderedMap[String, codec::Json]) -> (Int, Bool)
   pub call : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit
@@ -302,7 +308,7 @@ fn read_topic_state(src : Source, name : String, params : collections::OrderedMa
   if name == "accounts" && src.topic_scope is Option::None && topic.value is Some(now) {
     if last_accounts.v != Some(now) {
       last_accounts.v = Some(now)
-      last_said.v = collections::arr_filter(last_said.v, fn(l) { !physical_equal(l.source, src) })
+      last_said_set(collections::arr_filter(last_said.v, fn(l) { !physical_equal(l.source, src) }))
     }
   }
   // (a view's own source reads through the one it is of, which keeps them: topic_scope none)
@@ -325,22 +331,22 @@ fn read_topic_state(src : Source, name : String, params : collections::OrderedMa
 }
 
 ///|
-/// Whether `MBUI_TOPIC_POLICY` (PR-B2b extended read-only/delta retention) is enabled for this run.
-/// Production (`stillfail`) keeps it `true`; `sfreplay` wires it to `@sfcore.trace_switch("MBUI_TOPIC_POLICY")`.
+/// Whether `STILLFAIL_TOPIC_POLICY` (PR-B2b extended read-only/delta retention) is enabled for this run.
+/// Production (`stillfail`) keeps it `true`; `sfreplay` wires it to `@sfcore.trace_switch("STILLFAIL_TOPIC_POLICY")`.
 /// Never gates the unconditional `sensitive` security ceiling.
 // kept across runs: wired once by host/replay init
 // moved to 00_init_order.pion: topic_policy_enabled
 
 ///|
-/// Whether `MBUI_USAGE_WORKLOAD` (synchronized concurrency & machine resource charts on Usage) is enabled for this run.
-/// Production (`stillfail`) keeps it `true`; `sfreplay` wires it to `@sfcore.trace_switch("MBUI_USAGE_WORKLOAD")`.
+/// Whether `STILLFAIL_USAGE_WORKLOAD` (synchronized concurrency & machine resource charts on Usage) is enabled for this run.
+/// Production (`stillfail`) keeps it `true`; `sfreplay` wires it to `@sfcore.trace_switch("STILLFAIL_USAGE_WORKLOAD")`.
 // kept across runs: wired once by host/replay init
 // moved to 00_init_order.pion: usage_workload_enabled
 
 ///|
-/// Whether `MBUI_PASSWORDS_PLUGIN` (subscribing to `passwords` topic on Vault page for built-in password plugins)
+/// Whether `STILLFAIL_PASSWORDS_PLUGIN` (subscribing to `passwords` topic on Vault page for built-in password plugins)
 /// is enabled for this run. Production (`stillfail`) keeps it `true`; `sfreplay` wires it to
-/// `@sfcore.trace_switch("MBUI_PASSWORDS_PLUGIN")` so pre-plugin traces do not ask for `passwords`.
+/// `@sfcore.trace_switch("STILLFAIL_PASSWORDS_PLUGIN")` so pre-plugin traces do not ask for `passwords`.
 // kept across runs: wired once by host/replay init
 // moved to 00_init_order.pion: passwords_plugin_enabled
 
@@ -349,7 +355,7 @@ fn read_topic_state(src : Source, name : String, params : collections::OrderedMa
 // moved to 00_init_order.pion: empty_topic_params
 
 ///|
-/// Whether topic `name` is one of Home's own `lasting` lists (`MBUI_HOME_SAME`), delegated to
+/// Whether topic `name` is one of Home's own `lasting` lists (`STILLFAIL_HOME_SAME`), delegated to
 /// `topic_policy_gen.mbt` (generated from `client/core-ts/src/topic-policy.ts`).
 pub fn home_lasting_of(name : String) -> Bool {
   topic_policy_home_lasting(name, empty_topic_params)
@@ -364,7 +370,7 @@ pub fn topic_kept(name : String, params : codec::Json) -> Int {
 }
 
 ///|
-/// topic_kept, with the views' own (`views_kept`, a chat's last 8) where `views` (MBUI_SWR_VIEWS): a replay of a run
+/// topic_kept, with the views' own (`views_kept`, a chat's last 8) where `views` (STILLFAIL_SWR_VIEWS): a replay of a run
 /// from before it keeps what that run's app did.
 pub fn topic_kept_by(name : String, params : codec::Json, views : Bool) -> Int {
   topic_policy_keep_by(name, params, views, (topic_policy_enabled.v)())
@@ -534,7 +540,7 @@ pub fn sanitize_kept_json(name : String, value : codec::Json) -> codec::Json {
 
 ///|
 /// How many values the core's client keeps of every name together (@core.Client::keep's `most`): as many as the core
-/// remembers for it (client/core-ts topic-policy.ts KEPT_PER_CLIENT) where `views` (MBUI_SWR_VIEWS), its 64 of before else.
+/// remembers for it (client/core-ts topic-policy.ts KEPT_PER_CLIENT) where `views` (STILLFAIL_SWR_VIEWS), its 64 of before else.
 pub fn kept_most_by(views : Bool) -> Int {
   if views { topic_policy_kept_per_client } else { topic_policy_kept_most_before }
 }
@@ -549,6 +555,8 @@ struct LastSaid {
   key : String
   value : codec::Json
   version : Int
+  /// The typed view `value` came with (`chats`, `chat`, `jobLog`, `archive`, a view made whole), held while it is.
+  typed : Option[core_bus::TypedView]
 }
 
 ///|
@@ -611,8 +619,28 @@ fn last_put(src : Source, name : String, params : collections::OrderedMap[String
   }
   last_count.v += 1
   let kept = collections::arr_filter(last_said.v, fn(l) { !(physical_equal(l.source, src) && l.key == key) })
-  kept.push(LastSaid::{ source: src, name: name, params: params.copy(), key: key, value: clean, version: -2 - last_count.v })
-  { let r = last_said; r.v = (if kept.length() > last_most { ({ let xs = kept; collections::array_slice_clamp(xs, kept.length() - last_most, xs.length()) }) } else { kept }) }
+  kept.push(LastSaid::{ source: src, name: name, params: params.copy(), key: key, value: clean, version: -2 - last_count.v, typed: if name == "chats" || name == "chat" || name == "jobLog" || core_bus::is_view_topic(name) { (chats_typed_lookup.v)(clean) } else { Option::None } })
+  last_said_set(if kept.length() > last_most { ({ let xs = kept; collections::array_slice_clamp(xs, kept.length() - last_most, xs.length()) }) } else { kept })
+}
+
+///|
+/// `last_said` as `next` says it: a typed view an entry let go of held (a `chats` list's rows) let go of on the core's
+/// thread (`core_bus::release_view`), never node by node on the UI's.
+fn last_said_set(next : Array[LastSaid]) -> Unit {
+  for l in last_said.v {
+    guard l.typed is Some(view) else { continue }
+    let mut kept = false
+    for n in next {
+      if physical_equal(n, l) {
+        kept = true
+        break
+      }
+    }
+    if !kept {
+      core_bus::release_view(view)
+    }
+  }
+  last_said.v = next
 }
 
 ///|
@@ -640,9 +668,9 @@ fn last_put(src : Source, name : String, params : collections::OrderedMap[String
 /// All invalidation flows through `invalidate_live_or_dispose` + `flush_epoch_bumps` so live watched computeds are
 /// never disposed, keeping downstream reactive graphs (`app_tree` / `app_is` / `root.pick`) intact across boundaries.
 pub fn invalidate_auth_scope(src : Source, matches : (String, collections::OrderedMap[String, codec::Json]) -> Bool) -> Unit {
-  last_said.v = collections::arr_filter(last_said.v, fn(l) {
+  last_said_set(collections::arr_filter(last_said.v, fn(l) {
     !(physical_equal(l.source, src) && matches(l.name, l.params))
-  })
+  }))
   // (the workspace's size said by its list last read may be another account's now: stillfail's reports)
   chats_scale_seen.v = (0, 0)
   // (what the bar's places were told ahead may be what was just forgotten: asked ahead again, bars.pion's
@@ -1129,6 +1157,7 @@ pub fn workspace_owners_sync_json(v : Option[codec::Json]) -> Unit {
     }
   }, None => break } } }
   workspace_owners_version.set(workspace_owners_version.untracked() + 1)
+  workspace_owners_sync_seq.set(workspace_owners_sync_seq.untracked() + 1)
 }
 
 ///|
@@ -1214,13 +1243,14 @@ pub fn on_workspace_owner_change(f : (String, String, String) -> Unit) -> Unit {
 
 ///|
 fn last_reset() -> Unit {
-  last_said.v = []
+  last_said_set([])
   // (a run begun anew: what any page kept is from before it)
   flush_epoch_bumps(collections::ordered_map_values_iter(auth_epochs).to_array())
   last_accounts.v = Option::None
   workspace_owners.clear()
   workspace_owners_seen_snapshot.v = false
   workspace_owners_version.set(0)
+  workspace_owners_sync_seq.set(0)
   workspace_revoked.clear()
   workspace_pending_ws.clear()
   workspace_pending_explicit_loss.clear()
@@ -1234,12 +1264,11 @@ fn last_reset() -> Unit {
 
 ///|
 /// A page scope already has a graph reader and must not also acquire an untracked frame hold.
-fn scoped_topic(src : Source, name : String, params : collections::OrderedMap[String, codec::Json], independent? : Bool) -> signals::Computed[TopicState] {
-  let independent = match independent { Some(v) => v, None => false }
-
+fn scoped_topic(src : Source, name : String, params : collections::OrderedMap[String, codec::Json], mode? : TopicReadMode) -> signals::Computed[TopicState] {
+  let mode = mode.unwrap_or(.Graph)
   let key = params.copy()
   let said = topic_key(name, key)
-  signals::computed_scoped(fn(_) { followed_topic(src, name, key, said=said, independent=independent).get() }, loc="src/sfbase/source.pion@stillfail")
+  signals::computed_scoped(fn(_) { followed_topic(src, name, key, said=said, mode=mode).get() }, loc="src/sfbase/source.pion@stillfail")
 }
 
 ///|
@@ -1249,7 +1278,7 @@ struct FollowedTopic {
   key : String
   name : String
   params : collections::OrderedMap[String, codec::Json]
-  independent : Bool
+  mode : TopicReadMode
   holder : signals::Computed[TopicState]
   lifetime : signals::Signal[Int]
   token : signals::Ref[Bool]
@@ -1270,12 +1299,12 @@ fn topic_key(name : String, params : collections::OrderedMap[String, codec::Json
 // moved to 00_init_order.pion: followed_topics
 
 ///|
-/// Where `followed_topics` holds `src`'s topic of key `key` followed as `independent` says.
-fn followed_at(src : Source, key : String, independent : Bool) -> Option[Int] {
+/// Where `followed_topics` holds `src`'s topic of key `key` followed as `mode` says.
+fn followed_at(src : Source, key : String, mode : TopicReadMode) -> Option[Int] {
   let ts = followed_topics.v
   for i in 0..<ts.length() {
     let t = ts[i]
-    if physical_equal(t.source, src) && t.key == key && t.independent == independent {
+    if physical_equal(t.source, src) && t.key == key && t.mode == mode {
       return Some(i)
     }
   }
@@ -1299,12 +1328,12 @@ fn followed_token_at(token : signals::Ref[Bool]) -> Option[Int] {
 /// none of them holds on to what it reads through (the source it was made of); what that one reads let go of by its own
 /// last watcher as ever, never released here.
 fn followed_forget_source(src : Source) -> Unit {
-  let gone = collections::arr_filter(followed_topics.v, fn(t) { physical_equal(t.source, src) && !t.independent })
+  let gone = collections::arr_filter(followed_topics.v, fn(t) { physical_equal(t.source, src) && t.mode is .Graph })
   if gone.is_empty() {
     return
   }
   // (taken out first: what letting each go tells finds none of them)
-  followed_topics.v = collections::arr_filter(followed_topics.v, fn(t) { !(physical_equal(t.source, src) && !t.independent) })
+  followed_topics.v = collections::arr_filter(followed_topics.v, fn(t) { !(physical_equal(t.source, src) && t.mode is .Graph) })
   for t in gone {
     topic_readers_drop(src, t.key)
     t.holder.dispose()
@@ -1312,13 +1341,13 @@ fn followed_forget_source(src : Source) -> Unit {
 }
 
 ///|
-/// Whether a reader holds topic `name` with `params` now (a page's, a graph's: followed and watched). It asks nothing
-/// of the core and acquires nothing.
+/// Whether a reader holds topic `name` with `params` now (a page's, a graph's: followed and watched; not one ahead of
+/// its page). It asks nothing of the core and acquires nothing.
 fn topic_held(name : String, params : collections::OrderedMap[String, codec::Json]) -> Bool {
   let key = topic_key(name, params)
   let ts = followed_topics.v
   for i in 0..<ts.length() {
-    if ts[i].key == key && ts[i].holder.watched() {
+    if ts[i].key == key && !(ts[i].mode is .Ahead) && ts[i].holder.watched() {
       return true
     }
   }
@@ -1332,7 +1361,7 @@ fn topics_held() -> Array[(Source, String, collections::OrderedMap[String, codec
   let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   let out : Array[(Source, String, collections::OrderedMap[String, codec::Json])] = []
   for t in followed_topics.v {
-    if !collections::ordered_map_contains_mapkey(seen, t.key) && t.holder.watched() {
+    if !(t.mode is .Ahead) && !collections::ordered_map_contains_mapkey(seen, t.key) && t.holder.watched() {
       seen.set(t.key, true)
       out.push((t.source, t.name, t.params))
     }
@@ -1389,7 +1418,7 @@ pub fn declared_let_go() -> Unit {
 fn let_go_unread(declared : Array[(Source, String, collections::OrderedMap[String, codec::Json], String)]) -> Unit {
   for d in declared {
     let (src, name, params, key) = d
-    match followed_at(src, key, false) {
+    match followed_at(src, key, .Graph) {
       Some(i) => {
         let holder = followed_topics.v[i].holder
         // Detach + drop + release BEFORE `holder.dispose()` so synchronous re-entrant `on_unwatched`
@@ -1399,7 +1428,7 @@ fn let_go_unread(declared : Array[(Source, String, collections::OrderedMap[Strin
         // 2026-11-12, every switch of workspace left what was declared and never read subscribed:
         // src/sfapp/declared_let_go_wbtest.mbt)
         retire_if_unwatched(holder, fn() {
-          followed_topics.v = collections::arr_filter(followed_topics.v, fn(t) { !(physical_equal(t.source, src) && t.key == key && !t.independent) })
+          followed_topics.v = collections::arr_filter(followed_topics.v, fn(t) { !(physical_equal(t.source, src) && t.key == key && t.mode is .Graph) })
           topic_readers_drop(src, key)
           (src.release)(name, params)
         })
@@ -1493,18 +1522,17 @@ fn existing_followed_topic(src : Source, name : String, params : collections::Or
     Some(k) => k
     Option::None => topic_key(name, params)
   }
-  collections::opt_map(followed_at(src, key, false), fn(i) { followed_topics.v[i].holder })
+  collections::opt_map(followed_at(src, key, .Graph), fn(i) { followed_topics.v[i].holder })
 }
 
 ///|
-fn followed_topic(src : Source, name : String, params : collections::OrderedMap[String, codec::Json], said? : String, independent? : Bool) -> signals::Computed[TopicState] {
-  let independent = match independent { Some(x) => x, None => false }
-
+fn followed_topic(src : Source, name : String, params : collections::OrderedMap[String, codec::Json], said? : String, mode? : TopicReadMode) -> signals::Computed[TopicState] {
+  let mode = mode.unwrap_or(.Graph)
   let key = match said {
     Some(k) => k
     Option::None => topic_key(name, params)
   }
-  match followed_at(src, key, independent) {
+  match followed_at(src, key, mode) {
     Some(i) => followed_topics.v[i].holder
     Option::None => {
       // Read first and on every evaluation, so the lifetime ends only when the holder loses its last reader.
@@ -1523,7 +1551,7 @@ fn followed_topic(src : Source, name : String, params : collections::OrderedMap[
                 retire_if_unwatched(holder, fn() {
                   // A removed Array slot keeps its old value alive; replace the array before releasing.
                   followed_topics.v = collections::arr_filter(followed_topics.v, fn(t) { !physical_equal(t.token, token) })
-                  if !independent {
+                  if mode is .Graph {
                     topic_readers_drop(src, key)
                   }
                 }, after_dispose=fn() { (src.release)(name, params) })
@@ -1534,7 +1562,7 @@ fn followed_topic(src : Source, name : String, params : collections::OrderedMap[
           })
         })
       })
-      let is_parked = if independent { Option::None } else { source_parked_reader(src) }
+      let is_parked = if mode is .Graph { source_parked_reader(src) } else { Option::None }
       let holder = signals::computed(fn(was) {
         lifetime.get() |> ignore
         match is_parked {
@@ -1542,11 +1570,17 @@ fn followed_topic(src : Source, name : String, params : collections::OrderedMap[
           _ => ()
         }
         match src.topic_scope {
-          Some(scope_) => scope_(if independent { TopicReadMode::Lease } else { TopicReadMode::Graph }, fn() { read_topic_state(src, name, params) })
+          Some(scope_) => scope_(mode, fn() { read_topic_state(src, name, params) })
+          // (each time it is read, not the first alone: read again as it changes, it is ahead of its page still)
+          Option::None if mode is .Ahead => {
+            let read : Array[TopicState] = []
+            (src.topic_ahead)(fn() { read.push(read_topic_state(src, name, params)) })
+            read[0]
+          }
           Option::None => read_topic_state(src, name, params)
         }
       }, loc="src/sfbase/source.pion@stillfail")
-      followed_topics.v.push(FollowedTopic::{ source: src, key: key, name: name, params: params.copy(), independent: independent, holder: holder, lifetime: lifetime, token: token })
+      followed_topics.v.push(FollowedTopic::{ source: src, key: key, name: name, params: params.copy(), mode: mode, holder: holder, lifetime: lifetime, token: token })
       holder
     }
   }
@@ -1561,6 +1595,7 @@ pub fn core_topic_params(name : String, params : collections::OrderedMap[String,
   }
   let out = params.copy()
   out.set("compact", codec::Json::True)
+  if name == "chat" { out.set("openedSummary", codec::Json::True) }
   out
 }
 
@@ -1627,6 +1662,7 @@ pub fn made_source(topic? : (String, collections::OrderedMap[String, codec::Json
     topic_scope: Option::None,
     topic_alive: fn() { true },
     topic_lease_own: Option::None,
+    topic_ahead: fn(read) { read() },
     waits: fn(_, _) { false },
     generation: fn(_, _) { (0, true) },
     call: call,
@@ -1709,7 +1745,7 @@ fn followed_invalidate_matching(src : Source, matches : (String, collections::Or
   if !dropped.is_empty() {
     followed_topics.v = kept
     for t in dropped {
-      if !t.independent {
+      if t.mode is .Graph {
         topic_readers_drop(src, t.key)
       }
       dispose_if_unwatched(t.holder) |> ignore

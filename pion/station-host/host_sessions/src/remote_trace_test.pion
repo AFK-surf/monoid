@@ -2,6 +2,7 @@ import "base_codec"
 import "host_mesh"
 import "host_native"
 import "host_runtime"
+import "host_shim"
 
 fn task_trace_json(raw : String) -> base_codec::Json {
   match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => panic("invalid trace fixture or OTLP") }
@@ -59,7 +60,8 @@ test "station.task export carries the station version even for other spans" {
   ds_must(spans.length() == 1 && field(spans[0], "name") == "mcp.tool", "the other span is unchanged")
 }
 
-test "station.task export keeps fast and failed tasks once and respects opt-out" {
+test "station.task export keeps fast and failed tasks once and respects opt-out" (w : World) {
+  host_shim::set_world(w)
   let tmp = ds_tmp("trace-shell")
   ds_must(host_native::acquire_shell(tmp), "acquire shell")
   let h = DsHarness::open("trace")
@@ -107,7 +109,8 @@ test "station.task export keeps fast and failed tasks once and respects opt-out"
   ds_rm_rf(tmp)
 }
 
-test "station.task export rejects unexpected names and does not forward arbitrary attributes" {
+test "station.task export rejects unexpected names and does not forward arbitrary attributes" (w : World) {
+  host_shim::set_world(w)
   let root = ds_tmp("trace-privacy")
   let st = ds_open_station("source", root + "/data", [1700000000000L], 0L, 1L)
   let remote = match st.remoting.hosts { Some(h) => h.remote; None => panic("missing remote host") }
@@ -130,7 +133,8 @@ test "station.task export rejects unexpected names and does not forward arbitrar
   ds_rm_rf(root)
 }
 
-test "station.task.sync export from a rejected directory sync before any task starts" {
+test "station.task.sync export from a rejected directory sync before any task starts" (w : World) {
+  host_shim::set_world(w)
   let tmp = ds_tmp("trace-sync-shell")
   ds_must(host_native::acquire_shell(tmp), "acquire shell")
   let h = DsHarness::open("trace-sync")
@@ -175,7 +179,8 @@ test "station.task.sync export from a rejected directory sync before any task st
   ds_rm_rf(tmp)
 }
 
-test "station.task.sync export isolates fields and uses the configured tail threshold" {
+test "station.task.sync export isolates fields and uses the configured tail threshold" (w : World) {
+  host_shim::set_world(w)
   let root = ds_tmp("sync-fields")
   let st = ds_open_station("source", root + "/data", [1700000000000L], 0L, 1L)
   let remote = match st.remoting.hosts { Some(h) => h.remote; None => panic("missing remote host") }

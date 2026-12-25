@@ -1,0 +1,264 @@
+// A preset that binds its model and leaves its station to automatic assignment starts where an account can run it now:
+// on the page, as it is sent, and in what the page says once no station of the pool can. Made-up stations and people.
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "store"
+
+let BS_OPUS : String = "\"model\":\"claude-opus-5-6\",\"runtime\":\"claude\""
+let BS_HOUR : Int = 3600000
+let BS_OLD_WORDS : String = "新消息需等额度恢复后才会回复"
+
+/// A week's allowance used up, back `hours` from the test's clock (0: no one knows when).
+fn bs_spent(hours : Int) -> String {
+  let back = if hours > 0 { ",\"resetsAt\":" + (1000000 + hours * BS_HOUR).to_string() } else { "" }
+  ",\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"week\",\"usedPercent\":100" + back + "}]}"
+}
+
+let BS_OK : String = ",\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"week\",\"usedPercent\":20,\"resetsAt\":900000000}]}"
+let BS_AWAY : String = ",\"share\":{\"id\":\"sh1\",\"role\":\"user\",\"host\":\"st9\",\"reachable\":false}"
+
+/// An account `id` that runs `model` on `runtime`, `more` of it said.
+fn bs_account(id : String, more : String, runtime : String = "claude", model : String = "claude-opus-5-6") -> String {
+  "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtimes\":[\"" + runtime + "\"],\"models\":[\"" + model + "\"],\"access\":{\"kind\":\"subscription\"}" + more + "}"
+}
+
+/// A station on the allowlist with `busy` agents running and `accounts`.
+fn bs_station(busy : Int, accounts : Array[String]) -> String {
+  "{\"autoChats\":{\"enabled\":true},\"accountSubsets\":true,\"claudeTui\":true,\"modelSpeeds\":true,\"counts\":{\"sessions\":5,\"running\":" + busy.to_string() + ",\"warm\":0},\"profiles\":[" + present::mn_join(accounts, ",") + "]}"
+}
+
+/// Maple (`st1`) idle and Elm (`st2`) busy on the allowlist, Oak (`st3`) off it, a preset binding `model` picked.
+fn bs_core(rt : effect::Runtime, st1 : ChStation, first : String, second : String, model : String = BS_OPUS, more : String = ",\"autoStation\":true") -> ClientCore {
+  let (core, _, _) = cp_core(rt, st1)
+  ch_overview(core, "st1", first)
+  ch_overview(core, "st2", second)
+  ch_overview(core, "st3", "{\"profiles\":[]}")
+  let records = "{\"records\":{\"pa\":{\"id\":\"pa\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Small\",\"instructions\":\"\",\"dirs\":[],\"model\":{" + model + "}" + more + "}},\"before\":[]}"
+  let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", records)
+  let _ = ch_ok(core, 900, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pa\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  core
+}
+
+/// The station the page starts on and what it says of its allowance ("" where nothing).
+fn bs_page(core : ClientCore, id : Int) -> (String, String) {
+  let page = ch_new_chat(core, id)
+  (ch_text(page, ["station", "id"]), present::cj_text(page, "spent").unwrap_or(""))
+}
+
+/// The station picked for `pm` of Maple idle and Elm busy.
+fn bs_best(core : ClientCore, pm : String) -> String {
+  let row = fn(id : String, busy : Int) -> base_codec::Json {
+    cp_j("{\"id\":\"" + id + "\",\"station\":\"" + ch_st(id) + "\",\"overview\":{\"counts\":{\"running\":" + busy.to_string() + "}}}")
+  }
+  let best = core.choose_pick_best([row("st1", 0), row("st2", 6)], CH_WS, Some(cp_j("{" + pm + "}")), remember=false, sticky=false)
+  ch_s(best.unwrap_or(base_codec::Json::Null), "id")
+}
+
+test "bound preset spent: the page starts on the busy station with allowance, not the idle one used up" {
+  let core = bs_core(effect::Runtime::new(), ChStation::new(), bs_station(0, [bs_account("a", bs_spent(29))]), bs_station(6, [bs_account("b", BS_OK)]))
+  let (at, spent) = bs_page(core, 1)
+  ch_must(at == "st2" && spent == "", "on " + at + ", said: " + spent)
+}
+
+test "bound preset spent: sent with the policy off, a chat shown on the station used up goes to the other" {
+  for case in [("", ""), (",\"profile\":\"b\"", "b"), (",\"profiles\":[\"b\",\"c\"]", "[\"b\",\"c\"]")] {
+    let rt = effect::Runtime::new()
+    let st1 = ChStation::new()
+    let first = bs_station(0, [bs_account("b", bs_spent(29)), bs_account("c", bs_spent(29)), bs_account("d", bs_spent(29))])
+    let second = bs_station(6, [bs_account("b", BS_OK), bs_account("c", BS_OK), bs_account("d", BS_OK)])
+    let core = bs_core(rt, st1, first, second, model=BS_OPUS + case.0)
+    let placed = cp_place(rt, core, st1, 1, "st1", "new:k1", 200, CP_OFF)
+    ch_must(cp_at(placed) == ch_st("st2"), "placed: " + base_codec::json_stringify(placed))
+    let made = ch_ok(core, 2, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:k1\"}")
+    ch_must(ch_s(made, "station") == ch_st("st2") && ch_s(made, "model") == "claude-opus-5-6" && ch_s(made, "runtime") == "claude", "made: " + base_codec::json_stringify(made))
+    match core.choose_placed_taken("new:k1", ch_st("st2"), cp_gen(core)) {
+      Some(_) => panic("a placement is taken once")
+      None => ()
+    }
+    let again = cp_place(rt, core, st1, 3, "st1", "new:k2", 200, CP_OFF)
+    ch_must(cp_at(again) == ch_st("st2"), "placed again")
+    let carry = match core.choose_placed_taken("new:k2", ch_st("st2"), cp_gen(core)) { Some(p) => p.carry; None => None }
+    match core.choose_create(ch_st("st2"), "new", carry) {
+      Ok(ask) => {
+        let held = if case.0.contains("profiles") { ch_s(ask, "profiles") } else { present::cj_text(ask, "profile").unwrap_or("") }
+        ch_must(held == case.1, "the preset's accounts" + case.0 + ": " + base_codec::json_stringify(ask))
+      }
+      Err(e) => panic(e.message)
+    }
+  }
+}
+
+test "bound preset spent: a station that can run it keeps the chat, and so does one where none can" {
+  for pair in [(BS_OK, bs_spent(3)), (bs_spent(29), bs_spent(3))] {
+    let rt = effect::Runtime::new()
+    let st1 = ChStation::new()
+    let core = bs_core(rt, st1, bs_station(0, [bs_account("a", pair.0)]), bs_station(6, [bs_account("b", pair.1)]))
+    ch_must(cp_at(cp_place(rt, core, st1, 1, "st1", "new:k1", 200, CP_OFF)) == ch_st("st1"), "kept on Maple")
+  }
+}
+
+test "bound preset spent: the whole pool used up says so, back with its first account" {
+  let words = fn(first : String, second : String) -> String {
+    let core = bs_core(effect::Runtime::new(), ChStation::new(), bs_station(0, [bs_account("a", first)]), bs_station(6, [bs_account("b", second)]))
+    let spent = bs_page(core, 1).1
+    ch_must(spent.contains("自动分配") && spent.contains("手动选择其他 station") && !spent.contains(BS_OLD_WORDS), "the pool's words: " + spent)
+    spent
+  }
+  let both = words(bs_spent(29), bs_spent(3))
+  ch_must(both.contains("3 小时后恢复") && !both.contains("29 小时"), "the first one back: " + both)
+  let one = words(bs_spent(0), bs_spent(3))
+  ch_must(one.contains("3 小时后恢复"), "the one known: " + one)
+  let none = words(bs_spent(0), bs_spent(0))
+  ch_must(!none.contains("恢复"), "no time known: " + none)
+}
+
+test "bound preset spent: with no preset the pool used up says so too, back with its first account" {
+  let (core, _, _) = cp_core(effect::Runtime::new(), ChStation::new())
+  ch_overview(core, "st2", bs_station(0, [bs_account("a", bs_spent(29))]))
+  ch_overview(core, "st3", bs_station(6, [bs_account("b", bs_spent(3))]))
+  let spent = bs_page(core, 1).1
+  ch_must(spent.contains("自动分配") && spent.contains("3 小时后恢复") && !spent.contains("29 小时"), spent)
+}
+
+test "bound preset spent: a station picked by hand speaks of itself" {
+  for more in [bs_spent(29), bs_spent(0)] {
+    let core = bs_core(effect::Runtime::new(), ChStation::new(), bs_station(0, [bs_account("a", more)]), bs_station(6, [bs_account("b", BS_OK)]), more="")
+    core.choose_keep_station(CH_WS, "st1")
+    let (at, spent) = bs_page(core, 1)
+    ch_must(at == "st1" && spent.contains("当前 station") && spent.contains("其他 station 或模型"), at + ": " + spent)
+    ch_must(!spent.contains(BS_OLD_WORDS) && !spent.contains("自动分配") && spent.contains("29 小时后恢复") == (more == bs_spent(29)), spent)
+  }
+}
+
+test "bound preset spent: refused accounts are used up, credits are allowance, those out of reach come after" {
+  let quota = "\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"week\",\"usedPercent\":20,\"resetsAt\":900000000}]}"
+  let refused = "," + quota + ",\"teamLimit\":{\"nextTryAt\":90000000,\"groups\":{\"3p\":90000000}}"
+  let credits = ",\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"week\",\"usedPercent\":100,\"resetsAt\":90000000}],\"credits\":{\"hasCredits\":true,\"unlimited\":true}}"
+  for case in [("refused", refused, BS_OK, "st2"), ("credits", credits, BS_OK, "st1"), ("away", BS_OK + BS_AWAY, BS_OK, "st2"), ("used up, credits there", bs_spent(29), credits, "st2"), ("both away", BS_OK + BS_AWAY, BS_OK + BS_AWAY, "st1")] {
+    let core = bs_core(effect::Runtime::new(), ChStation::new(), bs_station(0, [bs_account("a", case.1)]), bs_station(6, [bs_account("b", case.2)]))
+    let at = bs_best(core, BS_OPUS)
+    ch_must(at == case.3, case.0 + ": " + at)
+  }
+}
+
+test "bound preset spent: an account with allowance that does not match the preset makes no station ready" {
+  let astra = "\"model\":\"gpt-6-astra\",\"runtime\":\"codex\""
+  let fast = ",\"fast\":true,\"check\":{\"state\":\"ok\",\"codexUltrafastModels\":[\"gpt-6-astra\"]}"
+  // (an account that reported no list at all is taken to have it: `ultrafast_model`)
+  let none = ",\"check\":{\"state\":\"ok\",\"codexUltrafastModels\":[]}"
+  let cases = [
+    ("runtime", BS_OPUS, bs_account("x", bs_spent(29)), bs_account("y", BS_OK, runtime="agy"), bs_account("x", BS_OK)),
+    ("terminal", "\"model\":\"claude-opus-5-6\",\"tui\":true", bs_account("x", bs_spent(29)), bs_account("y", BS_OK, runtime="agy"), bs_account("x", BS_OK)),
+    ("speed", astra + ",\"speed\":\"ultrafast\"", bs_account("x", fast + bs_spent(29), runtime="codex", model="gpt-6-astra"), bs_account("y", none + BS_OK, runtime="codex", model="gpt-6-astra"), bs_account("x", fast + BS_OK, runtime="codex", model="gpt-6-astra")),
+    ("account", BS_OPUS + ",\"profile\":\"x\"", bs_account("x", bs_spent(29)), bs_account("y", BS_OK), bs_account("x", BS_OK)),
+    ("accounts", BS_OPUS + ",\"profiles\":[\"x\",\"z\"]", bs_account("x", bs_spent(29)), bs_account("y", BS_OK), bs_account("z", BS_OK)),
+    ("model", BS_OPUS, bs_account("x", bs_spent(29)), bs_account("y", BS_OK, model="claude-sonnet-5-5"), bs_account("x", BS_OK)),
+    ("switched off", BS_OPUS, bs_account("x", bs_spent(29)), bs_account("y", BS_OK + ",\"enabled\":false"), bs_account("x", BS_OK)),
+  ]
+  for case in cases {
+    let core = bs_core(effect::Runtime::new(), ChStation::new(), bs_station(0, [case.2, case.3]), bs_station(6, [case.4]), model=case.1)
+    let at = bs_best(core, case.1)
+    ch_must(at == "st2", case.0 + ": " + at)
+  }
+}
+
+test "bound preset spent: used up, back and past its reset, a station is judged anew each time" {
+  let mut now = 1000000L
+  let core = bs_core(effect::Runtime::new(), ChStation::new(), bs_station(0, [bs_account("a", BS_OK)]), bs_station(6, [bs_account("b", BS_OK)]))
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { now })
+  for step in [(BS_OK, "st1"), (bs_spent(29), "st2"), (BS_OK, "st1"), (bs_spent(29), "st2")] {
+    ch_overview(core, "st1", bs_station(0, [bs_account("a", step.0)]))
+    core.invalidate_overview_cache(ch_st("st1"))
+    ch_must(core.choose_runs_bound(ch_st("st1"), cp_j("{" + BS_OPUS + "}")), "it runs the model all along")
+    let at = bs_best(core, BS_OPUS)
+    ch_must(at == step.1, "expected " + step.1 + ", was " + at)
+  }
+  // The overview as it was, the clock alone moved past the reset.
+  now = 1000000L + 30L * 3600000L
+  ch_must(bs_best(core, BS_OPUS) == "st1", "its time to refill came")
+}
+
+test "bound preset spent: a page kept is not shown again once an allowance ran out" {
+  let core = bs_core(effect::Runtime::new(), ChStation::new(), bs_station(0, [bs_account("a", BS_OK)]), bs_station(6, [bs_account("b", BS_OK)]))
+  let topic = protocol::Topic::{ name: "newChat", params: [("scope", base_codec::json_str(CH_WS))] }
+  let page = ch_new_chat(core, 1)
+  ch_must(ch_text(page, ["station", "id"]) == "st1", "idle")
+  let stamp = core.new_chat_stamp(topic, page).unwrap_or("")
+  ch_must(stamp != "" && core.new_chat_retained_answer(topic, page, stamp).is_some(), "kept")
+  ch_overview(core, "st1", bs_station(0, [bs_account("a", bs_spent(29))]))
+  core.invalidate_overview_cache(ch_st("st1"))
+  ch_must(core.new_chat_retained_answer(topic, page, stamp).is_none(), "made again")
+}
+
+test "bound preset spent: with no preset the pool goes by the runtime and speed shown, not by the model alone" {
+  let opus = "{\"model\":\"claude-opus-5-6\",\"runtime\":\"claude\"}"
+  let astra = "{\"model\":\"gpt-6-astra\",\"runtime\":\"codex\",\"speed\":\"ultrafast\"}"
+  let codex = fn(id : String, models : String, more : String) -> String {
+    bs_account(id, ",\"fast\":true,\"check\":{\"state\":\"ok\",\"codexUltrafastModels\":[" + models + "]}" + more, runtime="codex", model="gpt-6-astra")
+  }
+  let cases = [
+    ("agy back first", opus, bs_account("a", bs_spent(29)), bs_account("b", bs_spent(3), runtime="agy")),
+    ("agy with allowance", opus, bs_account("a", bs_spent(29)), bs_account("b", BS_OK, runtime="agy")),
+    ("no ultrafast, back first", astra, codex("a", "\"gpt-6-astra\"", bs_spent(29)), codex("b", "", bs_spent(3))),
+  ]
+  for case in cases {
+    let (core, _, _) = cp_core(effect::Runtime::new(), ChStation::new())
+    ch_overview(core, "st2", bs_station(0, [case.2]))
+    ch_overview(core, "st3", bs_station(6, [case.3]))
+    core.choose_put(choose_auto_choice_key(CH_WS), Some(cp_j(case.1)))
+    let page = ch_new_chat(core, 1)
+    let spent = present::cj_text(page, "spent").unwrap_or("")
+    ch_must(ch_s(page, "runtime") == ch_s(cp_j(case.1), "runtime"), case.0 + ", on " + ch_s(page, "runtime"))
+    ch_must(spent.contains("自动分配") && spent.contains("29 小时后恢复"), case.0 + ": " + spent)
+  }
+}
+
+test "bound preset spent: a preset picked while the scheduler is asked changes nothing of the chat placed" {
+  let gpt = "\"model\":\"gpt-6-astra\",\"runtime\":\"codex\""
+  // (what one station has: `ids` for the first preset's model, `g` and `h` for the second's)
+  let accounts = fn(ids : Array[String], more : String, runtime : String) -> Array[String] {
+    let out = [bs_account("g", more, runtime="codex", model="gpt-6-astra"), bs_account("h", more, runtime="codex", model="gpt-6-astra")]
+    for id in ids { out.push(bs_account(id, more, runtime=runtime)) }
+    out
+  }
+  // (the first preset's model, the second's accounts, the runtime of Elm's accounts, the accounts the chat is kept to)
+  let cases = [
+    (BS_OPUS, ",\"profile\":\"g\"", "claude", "absent", "absent"),
+    (BS_OPUS, ",\"profiles\":[\"g\",\"h\"]", "claude", "absent", "absent"),
+    (BS_OPUS + ",\"profile\":\"b\"", ",\"profiles\":[\"g\",\"h\"]", "claude", "b", "absent"),
+    (BS_OPUS + ",\"profiles\":[\"b\",\"c\"]", ",\"profile\":\"g\"", "claude", "absent", "[\"b\",\"c\"]"),
+    ("\"model\":\"claude-opus-5-6\"", ",\"profile\":\"g\"", "agy", "absent", "absent"),
+  ]
+  for case in cases {
+    let rt = effect::Runtime::new()
+    let maple = ChStation::new()
+    let (core, elm, _) = cp_core(rt, maple)
+    ch_overview(core, "st1", bs_station(0, accounts(["b", "c"], bs_spent(29), "claude")))
+    ch_overview(core, "st2", bs_station(6, accounts(["b", "c", "d"], BS_OK, case.2)))
+    ch_overview(core, "st3", "{\"profiles\":[]}")
+    let record = fn(id : String, model : String) -> String {
+      "\"" + id + "\":{\"id\":\"" + id + "\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"" + id + "\",\"instructions\":\"\",\"dirs\":[],\"model\":{" + model + "},\"autoStation\":true}"
+    }
+    let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", "{\"records\":{" + record("p1", case.0) + "," + record("p2", gpt + case.1) + "},\"before\":[]}")
+    let pick = fn(id : Int, preset : String) -> Unit {
+      let _ = ch_ok(core, id, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"" + preset + "\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+    }
+    pick(900, "p1")
+    ch_must(ch_call(core, 1, "newChat.place", "{\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st1") + "\",\"key\":\"new:k1\"}").is_none(), "asked")
+    let _ = rt.run_ready()
+    pick(901, "p2")
+    maple.answer("POST", "/scheduling/place", 200, CP_OFF)
+    let _ = rt.run_ready()
+    let placed = ch_later(core, 1)
+    ch_must(cp_at(placed) == ch_st("st2"), "placed: " + base_codec::json_stringify(placed))
+    let _ = ch_ok(core, 2, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:k1\"}")
+    let _ = rt.run_ready()
+    let ask = cp_j(elm.body_of("POST", "/sessions"))
+    let said = case.0 + " then " + case.1 + ": " + base_codec::json_stringify(ask)
+    ch_must(ch_s(ask, "model") == "claude-opus-5-6" && ch_s(ask, "runtime") == case.2, said)
+    ch_must(ch_text(ask, ["presetCopy", "id"]) == "p1", said)
+    ch_must(ch_s(ask, "profile") == case.3 && ch_s(ask, "profiles") == case.4, said)
+  }
+}

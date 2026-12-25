@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "core"
 import "dmath"
-import "halt"
 import "sf"
 import "sfapp"
 import "sfapptest"
@@ -15,7 +15,7 @@ import "utf16"
 import "view"
 
 // A place of the bottom bar on 小屏 switched away from is kept (its nodes put by at rest: sfbase's nav_root_kept,
-// mbui's View::each `keeps`) and taken back as it is switched to again. Held here: it comes back as it was left, its
+// Invar's View::each `keeps`) and taken back as it is switched to again. Held here: it comes back as it was left, its
 // list scrolled where it was (the owner, 2026-11-12: 「三样都记得」; 连接's 我的: bar_places_today); one left at its top with
 // nothing chosen draws what a page made anew draws at the same moment, with the same data (go_place_by not `kept`: the
 // page let go and made again, as every switch was till 2026-11-12), also where what it shows changed as it rested, and
@@ -99,7 +99,7 @@ test "bar places kept: a place taken back after what it shows changed as it rest
     let (place, topic) = pt
     let (k_early, k_late, k_told) = kept_walk(place, true, topic, 60.0)
     let (n_early, n_late, n_told) = kept_walk(place, false, topic, 60.0)
-    halt::println(("bar-kept \{place}: changed as it rested: \{k_told} (made anew: \{n_told})").to_string())
+    ui::log(("bar-kept \{place}: changed as it rested: \{k_told} (made anew: \{n_told})").to_string())
     if !(k_told == n_told) { panic("assert_eq failed at bar_places_kept_test.mbt:98") }
     if !(k_early == n_early) { panic("assert_eq failed at bar_places_kept_test.mbt:99: \{place} changed: 60 ms into its way in") }
     if !(k_late == n_late) { panic("assert_eq failed at bar_places_kept_test.mbt:100: \{place} changed: at rest") }
@@ -142,7 +142,7 @@ fn kept_within(kept : Bool, away : Double, back : Double, then : Double) -> (Arr
 
 ///|
 test "bar places kept: Home switched away from and back within its way in shows that way where the clock has it, at every rate of frames" {
-  // (the rate the run's frames are drawn at is MBUI_TEST_FPS's: the same at 60, 120, 24 and 7 a second)
+  // (the rate the run's frames are drawn at is INVAR_TEST_FPS's: the same at 60, 120, 24 and 7 a second)
   let kept = kept_within(true, 50.0, 40.0, 70.0)
   let anew = kept_within(false, 50.0, 40.0, 70.0)
   if !(kept == anew) { panic("assert_eq failed at bar_places_kept_test.mbt:148") }
@@ -241,7 +241,7 @@ test "bar places kept: on 大屏 explicit kept=false replaces without parking on
   collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::go_place("chats", kept=false) |> ignore })
   t.run_for(sfapptest::kept_switch_over_ms)
   // (Home made anew in its place: another entry, none on the shelf)
-  halt::println(("bar-kept wide unkept: \{repr_array(collections::arr_map(collections::arr_map(sfbase::app.nav.pages(), sfapp::place_of), fn(x) { match (x) { Some(v) => repr_some(utf16::debug_quote(v)), None => "None" } }))}").to_string())
+  ui::log(("bar-kept wide unkept: \{repr_array(collections::arr_map(collections::arr_map(sfbase::app.nav.pages(), sfapp::place_of), fn(x) { match (x) { Some(v) => repr_some(utf16::debug_quote(v)), None => "None" } }))}").to_string())
   if !(sfbase::app.nav.pages()[0] == .Home) { panic("assertion failed at bar_places_kept_test.mbt:245: expected true") }
   if !(sfbase::app.nav.top_stay().0 != first) { panic("assertion failed at bar_places_kept_test.mbt:246: expected true") }
   if !(sfbase::app.nav.shelved(.Home) == Option::None) { panic("assert_eq failed at bar_places_kept_test.mbt:247") }
@@ -265,7 +265,7 @@ test "bar places kept: on 大屏 rail switch parks Place(profiles) with zero reb
       }
     }
   }
-  let t = ui::Tester::new(fn(x) { sfapp::view(x, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=sfapptest::test_window_corner(platform), corners_held=false, words_over_held=false, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_realsize/bar_places_kept_test.mbt:268:11-278:4@stillfail")
+  let t = ui::Tester::new(fn(x) { sfapp::view(x, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=sfapptest::test_window_corner(platform), corners_held=false, words_over_held=true, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_realsize/bar_places_kept_test.mbt:268:11-278:4@stillfail")
   t.motion_unjudged(true)
   t.set_a11y(true)
   t.run_for(sfapptest::squeeze_opening)
@@ -322,7 +322,7 @@ test "bar places kept: on 大屏 rail switch parks Place(profiles) with zero reb
   t.run_for(sfapptest::kept_switch_over_ms)
   let second_made = collections::arr_fold(t.tree_frames(), 0, fn(n, f) { n + f.made })
   let second_let_go = collections::arr_fold(t.tree_frames(), 0, fn(n, f) { n + f.let_go })
-  halt::println(("bar-kept wide profiles: first=(made \{first_made}, let_go \{first_let_go}), back_chat=(made \{back_chat_made}, let_go \{back_chat_let_go}), second=(made \{second_made}, let_go \{second_let_go})").to_string())
+  ui::log(("bar-kept wide profiles: first=(made \{first_made}, let_go \{first_let_go}), back_chat=(made \{back_chat_made}, let_go \{back_chat_let_go}), second=(made \{second_made}, let_go \{second_let_go})").to_string())
   if !(sfbase::app.nav.top() == .Place("profiles")) { panic("assertion failed at bar_places_kept_test.mbt:338: expected true") }
   if !(sfbase::app.nav.top_stay().0 == profiles_serial) { panic("assert_eq failed at bar_places_kept_test.mbt:339: second switch reuses same profiles entry serial") }
   if !((second_made, second_let_go) == (0, 0)) { panic("assert_eq failed at bar_places_kept_test.mbt:340: second switch to parked profiles builds/drops zero nodes") }
@@ -371,7 +371,7 @@ fn kept_remember(place : String, choose : (ui::Tester) -> Unit) -> ((String, Arr
   kept_go(t, place, true)
   t.run_for(sfapptest::kept_switch_over_ms)
   let back = kept_mark_at(t, left.0)
-  halt::println(("bar-kept remember \{place}: at its top \{repr_tuple([utf16::debug_quote(top.0), repr_array(collections::arr_map(top.1, fn(x) { dmath::format_double_shortest(x) }))])}, left \{repr_tuple([utf16::debug_quote(left.0), repr_array(collections::arr_map(left.1, fn(x) { dmath::format_double_shortest(x) }))])} (the top's words then at \{repr_array(collections::arr_map(top_now, fn(e) { dmath::format_double_shortest(e) }))}), come back \{repr_array(collections::arr_map(back, fn(e) { dmath::format_double_shortest(e) }))}").to_string())
+  ui::log(("bar-kept remember \{place}: at its top \{repr_tuple([utf16::debug_quote(top.0), repr_array(collections::arr_map(top.1, fn(x) { dmath::format_double_shortest(x) }))])}, left \{repr_tuple([utf16::debug_quote(left.0), repr_array(collections::arr_map(left.1, fn(x) { dmath::format_double_shortest(x) }))])} (the top's words then at \{repr_array(collections::arr_map(top_now, fn(e) { dmath::format_double_shortest(e) }))}), come back \{repr_array(collections::arr_map(back, fn(e) { dmath::format_double_shortest(e) }))}").to_string())
   (top, left, top_now, back)
 }
 
@@ -390,6 +390,26 @@ test "bar places kept: 用量 comes back scrolled where it was left" {
   let (top, left, top_now, back) = kept_remember("usage", fn(_) { })
   if !(kept_scrolled(top, left, top_now)) { panic("assertion failed at bar_places_kept_test.mbt:403: 用量 scrolled before it was left") }
   if !(back == left.1) { panic("assert_eq failed at bar_places_kept_test.mbt:404: 用量 scrolled where it was left") }
+}
+
+///|
+/// The first chat of the first folder of Home's list (the Arc sidebar's) gone from it, as an archive tells the list;
+/// whether that list was held.
+fn kept_arc_dropped(c : sfrealsize::RealSizeChanging) -> Bool {
+  for i, way in c.ways() {
+    guard sfrealsize::real_size_way(way.0, way.1) == "chats groupBy=arc" else { continue }
+    guard sfrealsize::real_size_value(way.0, way.1) is Some(codec::Json::Object(v)) &&
+    v.get("groups") is Some(codec::Json::Array(groups)) &&
+    collections::arr_get(groups, 0) is Some(codec::Json::Object(g)) &&
+    g.get("key") is Some(gkey) &&
+    g.get("items") is Some(codec::Json::Array(items)) &&
+    collections::arr_get(items, 0) is Some(codec::Json::Object(item)) &&
+    item.get("station") is Some(station) && item.get("id") is Some(id) else { continue }
+    let drop = codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("items")])), ("key", codec::Json::Array([codec::Json::String("station"), codec::Json::String("id")])), ("drop", codec::Json::Array([station, id]))]))
+    c.put(i, codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("groups")])), ("key", codec::Json::Array([codec::Json::String("key")])), ("patch", gkey), ("ops", codec::Json::Array([drop]))]))]))
+    return true
+  }
+  false
 }
 
 ///|
@@ -433,6 +453,9 @@ test "bar places kept: Home's rows changed as it rested are there at once as it 
     // (changed again while it is the page shown: its rows make their way as ever)
     t.run_for(sfapptest::kept_switch_over_ms)
     if !(kept_chats_changed(c, true)) { panic("assertion failed at bar_places_kept_test.mbt:447: expected true") }
+    // (the Arc list's changes of the real workspace keep each chat where it stands in its folder: one archived there
+    // moves the rows under it)
+    if !(kept_arc_dropped(c)) { panic("no Arc list held on Home") }
     t.run_for(ui::frame_period_default)
     if !(sfpages::rows_rest() > t.time()) { panic("assertion failed at bar_places_kept_test.mbt:449: kept \{kept}: rows moving as the list changes in view") }
   }
@@ -462,7 +485,7 @@ test "bar places kept: Home taken back over a core that answers late shows what 
       }
     }
   }
-  let t = ui::Tester::new(fn(x) { sfapp::view(x, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=home_again_window.1, h=home_again_window.2, platform=home_again_window.3, window_corner=sfapptest::test_window_corner(home_again_window.3), corners_held=false, words_over_held=false, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_realsize/bar_places_kept_test.mbt:477:11-487:4@stillfail")
+  let t = ui::Tester::new(fn(x) { sfapp::view(x, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=home_again_window.1, h=home_again_window.2, platform=home_again_window.3, window_corner=sfapptest::test_window_corner(home_again_window.3), corners_held=false, words_over_held=true, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_realsize/bar_places_kept_test.mbt:477:11-487:4@stillfail")
   // (the core's client keeping what the places open on as it lets it go, as src/stillfail's main has it)
   core::client.keep(sfbase::topic_kept)
   t.motion_unjudged(true)
@@ -493,7 +516,7 @@ test "bar places kept: Home taken back over a core that answers late shows what 
   }
   let seen = collections::arr_filter(t.words(), fn(w) { w.2 > 120.0 && w.2 < home_again_window.2 - 120.0 && w.5 > 0.99 }).length()
   core::client.keep(fn(_, _) { 0 })
-  halt::println(("bar-kept late core: back to Home made \{made_all}, let go \{let_go_all} (额度 made \{away_made}), rows moving \{moving}; words \{rows_before} then \{seen}").to_string())
+  ui::log(("bar-kept late core: back to Home made \{made_all}, let go \{let_go_all} (额度 made \{away_made}), rows moving \{moving}; words \{rows_before} then \{seen}").to_string())
   if !(seen == rows_before) { panic("assert_eq failed at bar_places_kept_test.mbt:519: Home as it was left") }
   if moving { panic("assertion failed at bar_places_kept_test.mbt:520: no row coming in as Home is taken back") }
   // (but a node of Home's made while it was away, let go as it is back: bar_places_today's)

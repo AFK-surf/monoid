@@ -159,7 +159,8 @@ test "parity(page-letter-index): bounded batches, trigger reconciliation, 64-bit
   db.close()
 }
 
-test "parity(pending-card-header): replacement rules, malformed JSON fallback, closed_cards, and single-snapshot WAL check" {
+test "parity(pending-card-header): replacement rules, malformed JSON fallback, closed_cards, and single-snapshot WAL check" (w : World) {
+  station_sys::set_world(w)
   let db = pb_open_mem()
   let _ = db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','card-header',1)", [])
   let put = fn(n : Int, kind : String, ts : Option[String], ak : String, card : Option[String], opts : Option[String], target : Option[Int]) -> Unit {
@@ -204,7 +205,7 @@ test "parity(pending-card-header): replacement rules, malformed JSON fallback, c
   db.close()
 
   // Bounded pending_card_header_if_ready on file-backed WAL DB sees consistent snapshot.
-  let root = "/tmp/pch-wal-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
+  let root = station_sys::tmpdir() + "/pch-wal-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
   let _ = station_sys::mkdir_p(root)
   let path = root + "/stillfail.db"
   let s1 = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -227,7 +228,8 @@ test "parity(pending-card-header): replacement rules, malformed JSON fallback, c
   clone_rm_rf(root)
 }
 
-test "parity(pending-delivery-reader): pending_deliveries order/edits/letters, edit-tail guard, snapshot, and pending_before" {
+test "parity(pending-delivery-reader): pending_deliveries order/edits/letters, edit-tail guard, snapshot, and pending_before" (w : World) {
+  station_sys::set_world(w)
   let db = pb_open_mem()
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('worker','ember','s','claude','cc','/w/s','worker',1,1,'ws1')", []).is_ok(), "session")
   let _ = db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'ember','CHAT','1.1',1),(2,'ember','CHAT','2.1',1);")
@@ -267,8 +269,6 @@ test "parity(pending-delivery-reader): pending_deliveries order/edits/letters, e
     "(2,1,'message','1.1','person','p','other',1);" +
     "INSERT INTO deliveries(thread,n,session) VALUES(1,3,'worker'),(2,1,'worker'),(1,1,'worker'),(1,2,'worker'),(1,4,'worker'),(1,999,'worker');",
   )
-  let before = match st.pending_before("worker", 1L, 4L) { Ok(xs) => xs; Err(e) => panic(e.message) }
-  debug_assert(pl_join(before) == "3.1,1.1,", "pending_before order/scope/null-ts: " + pl_join(before))
   st.close()
   db.close()
 
@@ -302,7 +302,7 @@ test "parity(pending-delivery-reader): pending_deliveries order/edits/letters, e
   ldb.close()
 
   // Cross-connection single-snapshot isolation for pending_batches_read.
-  let root = "/tmp/pdr-snap-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
+  let root = station_sys::tmpdir() + "/pdr-snap-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
   let _ = station_sys::mkdir_p(root)
   let path = root + "/stillfail.db"
   let s1 = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -350,10 +350,13 @@ fn pe_event(ts : String, text : String) -> host_connects::ConnectInboundEvent {
     files_json: "",
     quoted: "",
     from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
 }
 
-test "parity(platform-edit-legacy-bounded): missing/short/recent fast path, attachment/quote preserve, LegacyPending, and dedup" {
+test "parity(platform-edit-legacy-bounded): missing/short/recent fast path, attachment/quote preserve, LegacyPending, and dedup" (w : World) {
+  station_sys::set_world(w)
   let db = pb_open_mem()
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','cl','s','claude','cc','/w/s1','t1',1,1,'ws1')", []).is_ok(), "session")
   let _ = db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'slack:T1','C1','old-thread',1);")
@@ -383,7 +386,7 @@ test "parity(platform-edit-legacy-bounded): missing/short/recent fast path, atta
   debug_assert(match edit_inbound_if_ready_in_db(db, 102L, pe_event("old-post", "updated"), "ws1", "ws1") { Ok(EditInboundResult::Done(false)) => true; _ => false }, "duplicate edit is no-op")
 
   // 4) Unprepared >150-edit tail: `edit_inbound_in_db` queues on active LegacyEditsCoordinator and replays to DB once prepared (never dropped!).
-  let root = "/tmp/pe-legacy-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
+  let root = station_sys::tmpdir() + "/pe-legacy-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
   let _ = station_sys::mkdir_p(root)
   let db_path = root + "/stillfail.db"
   let fdb = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }

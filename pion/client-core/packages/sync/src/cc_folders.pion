@@ -1,0 +1,240 @@
+import "base_codec" as b
+import "present"
+import "protocol"
+import "sql"
+import "store"
+import "views"
+import "ws_records"
+
+/// How many workspaces' folders' records `folder_doc` keeps parsed.
+let FOLDER_DOCS_KEPT : Int = 16
+
+fn ClientCore::folders_changed(self : ClientCore, ws : String) -> Unit {
+  self.choose_record_changed("ws:" + ws + ":folders")
+  self.chats_grouped_said_again(ws)
+  self.push_subs_where(fn(t : protocol::Topic) { (t.name == "folder" || t.name == "folders") && (topic_text(t,"scope") == ws || topic_text(t,"scope") == "") })
+}
+
+/// A later successful batch cannot restore an earlier failed write. Remove all
+/// affected entries before notifying subscribers, which can read folders again.
+pub fn ClientCore::folders_sync_soon_losses(self : ClientCore) -> Unit {
+  let pending = self.chats_windows.folder_soon_ws
+  if pending.is_empty() { return }
+  let losses = self.db.soon_rollback_count()
+  let commits = self.db.soon_commit_count()
+  let lost : Array[String] = []
+  for ws in pending.keys() {
+    guard pending.get(ws) is Some(mark) else { continue }
+    if losses != mark.0 {
+      pending.remove(ws)
+      self.chats_windows.folder_docs.remove("ws:" + ws + ":folders")
+      lost.push(ws)
+    } else if commits != mark.1 { pending.remove(ws) }
+  }
+  for ws in lost { self.folders_changed(ws) }
+}
+
+/// Workspace `ws`'s folders' record (`choose_record`'s), parsed only as its kept text moves: the very value parsed of
+/// the same text before (`ChatsWindows.folder_docs`), so what is made of it is told the same by reference.
+fn ClientCore::folder_doc(self : ClientCore,ws : String) -> b::Json {
+  self.folders_sync_soon_losses()
+  let key = "ws:" + ws + ":folders"
+  self.observe_choice_record(key)
+  let (owner,name) = match choose_record_at(key) { Some(at) => at; None => return ws_records::empty_folders() }
+  if owner.length() == 0 || !self.can_read_workspace(owner) { return ws_records::empty_folders() }
+  guard store::get_workspace_pref(self.db,owner,name) is sql::SqlResult::Ok(Some(raw)) else { return ws_records::empty_folders() }
+  let docs = self.chats_windows.folder_docs
+  match docs.get(key) { Some((was,doc)) if physical_equal(was,raw) || was == raw => return doc; _ => () }
+  guard b::json_parse(raw) is b::JsonParseResult::Ok(doc) else { return ws_records::empty_folders() }
+  // (a few workspaces' at most: past them, those held let go of)
+  if docs.length() >= FOLDER_DOCS_KEPT && !docs.contains(key) { docs.clear() }
+  docs.set(key,(raw,doc))
+  doc
+}
+
+/// A chat's key in an order, `<workspace>/<station>/<session>`, as its station's address and its session; `None` for
+/// what names no chat (`folder:<id>`).
+fn folder_order_chat(key : String) -> Option[(String,String)] {
+  if key.starts_with("folder:") { return None }
+  let parts = key.split("/")
+  if parts.length() < 3 { return None }
+  let station = parts[0] + "/" + parts[1]
+  let session = key.slice(station.length()+1,key.length())
+  if session == "" { None } else { Some((station,session)) }
+}
+
+fn folder_order_lists(order : b::Json) -> Array[Array[b::Json]] {
+  let out = [present::cj_arr(order,"top")]
+  if shared_field(order,"byFolder") is Obj(rows) { for pair in rows { out.push(present::cj_arr_of(pair.1)) } }
+  out
+}
+
+/// Whether `named` holds the chat at a station it went to after `station`: it was put there by hand since, so what is
+/// kept of it at `station` is older.
+fn ClientCore::folder_order_put_since(self : ClientCore,named : Map[String,Bool],station : String,session : String) -> Bool {
+  let seen : Map[String,Bool] = Map::new()
+  let mut at = station
+  while !seen.contains(at) {
+    seen.set(at,true)
+    guard store::get_moved(self.db,at,session) is sql::SqlResult::Ok(Some(to)) else { return false }
+    at = to.station
+    if at != station && named.contains(at + "/" + session) { return true }
+  }
+  false
+}
+
+/// `ws`'s folders' record (`folder_doc`) with each chat its order names at the station it is on now (`moved`), in the
+/// place it was put: what lists show and a drag starts from. The kept record stays as it was written, and is what is
+/// merged with the stations'. The very `folder_doc` where nothing named in it moved, and the same value while neither
+/// the record nor `moved` changed, so what is made of it is told the same by reference.
+fn ClientCore::folder_doc_now(self : ClientCore,ws : String) -> b::Json {
+  let doc = self.folder_doc(ws)
+  let kept = self.chats_windows.folder_docs_now
+  let holds = kept.settle(self.db)
+  if holds { if kept.get(ws) is Some((of,made)) { if physical_equal(of,doc) { return made } } }
+  let failed = [false]
+  let made = self.folder_doc_at_now(doc,failed)
+  if holds && !failed[0] && kept.is_current(self.db) { kept.put(ws,(doc,made)) }
+  made
+}
+
+fn ClientCore::folder_doc_at_now(self : ClientCore,doc : b::Json,failed : Array[Bool]) -> b::Json {
+  let order = shared_field(doc,"order")
+  let named : Map[String,Bool] = Map::new()
+  let origins : Array[(String,String)] = []
+  // (how many stations each session is named at: only one named at several may have been put again since)
+  let places : Map[String,Int] = Map::new()
+  for list in folder_order_lists(order) {
+    for item in list {
+      if item is Str(k) {
+        if named.contains(k) { continue }
+        named.set(k,true)
+        if folder_order_chat(k) is Some(pair) {
+          origins.push(pair)
+          places.set(pair.1,places.get(pair.1).unwrap_or(0) + 1)
+        }
+      }
+    }
+  }
+  let moved = self.moved_stations_cached(origins,failed=Some(failed))
+  if failed[0] || moved.is_empty() { return doc }
+  let placed = fn(list : Array[b::Json]) -> b::Json {
+    let out : Array[b::Json] = []
+    let put : Map[String,Bool] = Map::new()
+    for item in list {
+      guard item is Str(k) else { out.push(item); continue }
+      let mut key = k
+      if folder_order_chat(k) is Some((station,session)) {
+        if moved.get(station + "\u{1}" + session) is Some(at) {
+          if places.get(session).unwrap_or(0) > 1 && self.folder_order_put_since(named,station,session) { continue }
+          key = at + "/" + session
+        }
+      }
+      if put.contains(key) { continue }
+      put.set(key,true)
+      out.push(if key == k { item } else { b::json_str(key) })
+    }
+    b::json_arr(out)
+  }
+  let mut now = order
+  if j_has(order,"top") { now = j_set_field(now,"top",placed(present::cj_arr(order,"top"))) }
+  if shared_field(order,"byFolder") is Obj(rows) {
+    let groups : Array[(String,b::Json)] = []
+    for pair in rows { groups.push((pair.0,if pair.1 is Arr(list) { placed(list) } else { pair.1 })) }
+    now = j_set_field(now,"byFolder",b::json_obj(groups))
+  }
+  j_set_field(doc,"order",now)
+}
+
+fn ClientCore::folder_take(self : ClientCore,ws : String,remote : b::Json, defer_commit : Bool = false) -> Option[b::Json] {
+  if !self.choose_ws_held(ws) { return None }
+  let old = self.folder_doc(ws)
+  guard ws_records::merge_folders(old,remote,views::newer_record_json) is Ok(next) else { return None }
+  if !present::cj_eq(old,next) {
+    let raw = b::json_stringify(next)
+    let saved = if defer_commit { self.put_workspace_pref_soon_staged(ws, "choice:folders", raw) } else { store::put_workspace_pref(self.db, ws, "choice:folders", raw) }
+    guard saved is sql::SqlResult::Ok(_) else { return None }
+    if defer_commit && self.db.has_soon_open() {
+      self.chats_windows.folder_soon_ws.set(ws, (self.db.soon_rollback_count(), self.db.soon_commit_count()))
+    } else {
+      self.chats_windows.folder_soon_ws.remove(ws)
+    }
+    self.folders_changed(ws)
+  }
+  Some(next)
+}
+
+fn ClientCore::folders_enabled(self : ClientCore,st : String) -> Bool {
+  self.choose_overview(st) is Some(ov) && store::station_has_capability(ov,"folders")
+}
+
+fn ClientCore::activate_folders(self : ClientCore,ws : String) -> Unit {
+  if !self.choose_ws_held(ws) || self.folder_scopes.contains(ws) { return }
+  self.folder_scopes.set(ws,true)
+  for st in self.sidebar_lanes.keys() {
+    if choose_scope_of(st) == ws { self.folders_opened(st) }
+  }
+}
+
+fn ClientCore::folders_opened(self : ClientCore,st : String) -> Unit {
+  if !self.folder_scopes.contains(choose_scope_of(st)) || !self.folders_enabled(st) { return }
+  self.folder_lanes.set(st,SidebarLane::{busy:false,again:false,settled:false,auth:self.station_gen(st),sub:self.membership.effective_sub()})
+  self.folders_carry(st)
+}
+
+fn ClientCore::folders_carry_all(self : ClientCore,ws : String,besides : Option[String]) -> Unit {
+  for st in self.folder_lanes.keys() {
+    if Some(st) != besides && choose_scope_of(st) == ws { self.folders_carry(st) }
+  }
+}
+
+fn ClientCore::folders_carry(self : ClientCore,st : String) -> Unit {
+  let ws = choose_scope_of(st)
+  guard self.folder_lanes.get(st) is Some(lane) && self.folders_enabled(st) && self.choose_workspace(ws).is_some() else { return }
+  guard self.progress_who(ws) is Some(sub) && self.db_account_sub == Some(sub) && self.stars_reached(st) else { return }
+  if lane.busy { lane.again = true; return }
+  lane.busy = true
+  let epoch = self.local_outbox.station_epoch(st)
+  let current = fn() -> Bool { self.folder_lanes.get(st) is Some(active) && physical_equal(active,lane) }
+  let stands = fn() -> Bool {
+    current() && self.local_outbox.station_epoch(st) == epoch && lane.auth == self.station_gen(st) && lane.sub == sub &&
+    self.db_account_sub == Some(sub) && self.progress_who(ws) == Some(sub) && self.stars_reached(st) && self.folders_enabled(st)
+  }
+  let finish = fn() {
+    lane.busy = false
+    if current() && lane.again { lane.again = false; self.folders_carry(st) }
+  }
+  let after = fn(doc : b::Json) {
+    if !stands() { finish(); return }
+    let sid = st.slice(ws.length()+1,st.length())
+    if !j_has(shared_field(doc,"migratedStations"),sid) {
+      self.migrate_station_folders(ws,st,stands,finish)
+    } else { lane.settled = true; finish() }
+  }
+  let sent = self.station_get_k(st,"/folders","folders",fn(got) {
+    guard stands() && got is StationGot::Answered(200,remote) else { finish(); return }
+    let old = self.folder_doc(ws)
+    guard self.folder_take(ws,remote, defer_commit=true) is Some(merged) else { finish(); return }
+    self.migrate_collapsed(ws)
+    let mut local = merged
+    if !j_has(merged,"migratedFromProjects") || !j_has(shared_field(merged,"migratedStations"),st.slice(ws.length()+1,st.length())) {
+      let info = self.projects_info_of(ws)
+      if !info.loaded.contains(st) { self.projects_info_station_back(st); finish(); return }
+      guard self.folder_upgrade(ws,merged) is Some(upgraded) else { finish(); return }
+      local = upgraded
+    }
+    self.migrate_presets(ws,shared_field(local,"folders"))
+    if !present::cj_eq(old,local) { self.folders_carry_all(ws,Some(st)) }
+    if present::cj_eq(remote,local) { after(local); return }
+    let put = self.station_send_k(st,"PUT","/folders",local,"folders-put",fn(reply) {
+      guard stands() && reply is StationGot::Answered(200,back) else { finish(); return }
+      let before = self.folder_doc(ws)
+      guard self.folder_take(ws,back, defer_commit=true) is Some(next) else { finish(); return }
+      if !present::cj_eq(before,next) { self.folders_carry_all(ws,Some(st)) }
+      if !present::cj_eq(next,back) { lane.again = true }
+      after(next)
+    },may=stands,on_drop=finish,reads=true,require_json=true)
+    if !put { finish() }
+  },may=stands,on_drop=finish,require_json=true)
+  if !sent { finish() }
+}

@@ -1,0 +1,343 @@
+// `station_kind_addr_confirmed` on real SQLite: what the stations' pages read of `station` beside its key (its kind,
+// address and `confirmed`) of the index alone, so the accounts' rows (`views::profile_station_parts`) and the
+// workspace's briefs (`store::station_page_documents`) of stations whose parts are kept read none of an overview's JSON,
+// which `confirmed` follows in the row. An open makes the index of an empty `station`, else leaves it to a task after
+// the first views, asking nothing once it stands; the accounts' rows read of the brief kept say what the overview said,
+// value for value, and as before where no brief is kept.
+
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_ffi"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn sci_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("station confirmed index: " + what) }
+}
+
+fn sci_open(s : sqlite_shell::SqliteShell, name : String) -> sql::Sql {
+  match store::open_account_db(s.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("station confirmed index: open " + name + ": " + e.message)
+  }
+}
+
+fn sci_run(db : sql::Sql, q : String, params : Array[base_codec::Json] = []) -> Unit {
+  match db.run(q, params=params) {
+    sql::SqlResult::Err(e) => panic("station confirmed index: " + q + ": " + e.message)
+    _ => ()
+  }
+}
+
+fn sci_count(db : sql::Sql, q : String) -> Int {
+  match db.all(q) {
+    sql::SqlResult::Ok(rows) => sql::col_int(rows[0], 0)
+    sql::SqlResult::Err(e) => panic("station confirmed index: " + q + ": " + e.message)
+  }
+}
+
+fn sci_indexed(db : sql::Sql) -> Bool {
+  sci_count(db, "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'station_kind_addr_confirmed'") == 1
+}
+
+/// The statements of `s` since `from` that say `mark`.
+fn sci_ran(s : sqlite_shell::SqliteShell, from : Int, mark : String) -> Array[String] {
+  let out : Array[String] = []
+  for k in from..<s.ran.length() {
+    if s.ran[k].contains(mark) { out.push(s.ran[k]) }
+  }
+  out
+}
+
+fn sci_plan(db : sql::Sql, stmt : String, params : Array[base_codec::Json]) -> String {
+  let rows = match db.all("EXPLAIN QUERY PLAN " + stmt, params=params) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic("station confirmed index: explain: " + e.message)
+  }
+  let lines : Array[String] = []
+  for r in rows { lines.push(sql::col_text(r, 3)) }
+  lines.join(" | ")
+}
+
+/// An overview of station `i` of `ws` with two accounts, `fields` its own fields as JSON text (`"id":…,` or none), and
+/// `pad` bytes said beside them (an overview's machine, processes and copies run to megabytes).
+fn sci_overview(ws : String, i : Int, fields : String, pad : Int) -> String {
+  let filler = StringBuilder::new()
+  for _ in 0..<pad { filler.write_char('x') }
+  let profiles : Array[String] = []
+  for k in 0..<2 {
+    let id = "p" + i.to_string() + "-" + k.to_string()
+    profiles.push("{\"id\":\"" + id + "\",\"name\":\"Account " + id + "\",\"runtime\":\"claude\",\"email\":\"" + id + "@example.com\",\"enabled\":true,\"serves\":true,\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\",\"checkedAt\":1000}}")
+  }
+  "{" + fields + "\"workspaces\":[\"" + ws + "\"],\"profiles\":[" + profiles.join(",") + "],\"sharing\":{\"on\":true},\"pad\":\"" + filler.to_string() + "\"}"
+}
+
+fn sci_station(db : sql::Sql, address : String, json : String, confirmed : Int) -> Unit {
+  sci_run(db, "INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, ?)", params=[
+    base_codec::json_str(address), base_codec::json_str(json), base_codec::json_int(confirmed),
+  ])
+}
+
+/// The accounts' rows of `ws` as a page reads them, kept as they are made: each station's address, part and rows.
+fn sci_parts(db : sql::Sql, ws : String) -> String {
+  let decorate = fn(p : base_codec::Json) -> base_codec::Json { present::profile_kept(p, "en") }
+  match views::profile_station_parts(db, ws, present::fm_served, lang="en", decorate=Some(decorate), keep_rows=true) {
+    sql::SqlResult::Ok(parts) => {
+      let out : Array[String] = []
+      for p in parts {
+        let rows : Array[String] = []
+        for r in p.2 { rows.push(base_codec::json_stringify(r)) }
+        out.push(p.0 + "\u{1}" + base_codec::json_stringify(p.1) + "\u{1}" + rows.join("\u{2}"))
+      }
+      out.join("\n")
+    }
+    sql::SqlResult::Err(e) => panic("station confirmed index: parts: " + e.message)
+  }
+}
+
+/// The overview each station of `ws` is read as for the accounts' rows (`kept_stations_for_profiles`), by address, as
+/// the core reads its JSON.
+fn sci_part_json(db : sql::Sql, s : sqlite_shell::SqliteShell, ws : String) -> String {
+  let from = s.ran.length()
+  let _ = sci_parts(db, ws)
+  let stmts = sci_ran(s, from, "LEFT JOIN profile_row r")
+  sci_must(stmts.length() == 1, "one read of the accounts' rows: " + stmts.length().to_string())
+  let params = [base_codec::json_str(sci_key(db))]
+  if ws != "" {
+    params.push(base_codec::json_str(ws + "/"))
+    params.push(base_codec::json_str(ws + "0"))
+  }
+  match db.all(stmts[0], params=params) {
+    sql::SqlResult::Ok(rows) => {
+      let out : Array[String] = []
+      for r in rows {
+        // (a station whose part is read of its brief and the meta kept beside its rows: made of them as the read makes it)
+        let part = match (sql::col_opt_text(r, 7), sql::col_opt_text(r, 8)) {
+          (Some(brief), Some(meta)) => views::profile_part_of_kept(brief, meta)
+          _ => sql::col_text(r, 2)
+        }
+        let read = match base_codec::json_parse(part) {
+          base_codec::JsonParseResult::Ok(j) => base_codec::json_stringify(j)
+          base_codec::JsonParseResult::Err(e) => panic("station confirmed index: part: " + e)
+        }
+        out.push(sql::col_text(r, 0) + " " + read)
+      }
+      out.join("\n")
+    }
+    sql::SqlResult::Err(e) => panic("station confirmed index: rows: " + e.message)
+  }
+}
+
+/// The key the accounts' rows are kept under.
+fn sci_key(db : sql::Sql) -> String {
+  match db.all("SELECT key FROM profile_row LIMIT 1") {
+    sql::SqlResult::Ok(rows) if rows.length() == 1 => sql::col_text(rows[0], 0)
+    _ => panic("station confirmed index: no accounts' row kept")
+  }
+}
+
+test "a new account makes station_kind_addr_confirmed at once, and the stations' pages read by it" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = sci_open(s, "sci-fresh")
+  sci_must(sci_indexed(db), "made with the table")
+  for i in 0..<3 { sci_station(db, "w1/s" + i.to_string(), sci_overview("w1", i, "\"id\":\"s" + i.to_string() + "\",\"name\":\"S\",\"online\":true,", 0), 1000 + i) }
+  sci_station(db, "w2/s0", sci_overview("w2", 0, "\"id\":\"t\",", 0), 1)
+  for ws in ["w1", ""] {
+    let from = s.ran.length()
+    let _ = sci_parts(db, ws)
+    let stmts = sci_ran(s, from, "LEFT JOIN profile_row r")
+    sci_must(stmts.length() == 1 && stmts[0].contains("LEFT JOIN station_part b ON b.address=s.address"), ws + ": the brief joined: " + stmts.join(" ; "))
+    let params = [base_codec::json_str("k")]
+    if ws != "" {
+      params.push(base_codec::json_str(ws + "/"))
+      params.push(base_codec::json_str(ws + "0"))
+    }
+    let plan = sci_plan(db, stmts[0], params)
+    let want = if ws == "" { "SEARCH s USING COVERING INDEX station_kind_addr_confirmed (kind=?)" } else { "SEARCH s USING COVERING INDEX station_kind_addr_confirmed (kind=? AND address>? AND address<?)" }
+    sci_must(plan.contains(want) && !plan.contains("SCAN") && !plan.contains("TEMP B-TREE"), ws + ": plan " + plan)
+  }
+  // (the workspace's briefs: of the same index, the brief and origin kept)
+  let from = s.ran.length()
+  match store::station_page_documents(db, "w1", "") {
+    sql::SqlResult::Ok(rows) => sci_must(rows.length() == 3, "three briefs: " + rows.length().to_string())
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let briefs = sci_ran(s, from, "json_remove(p.brief")
+  sci_must(briefs.length() == 1, "one read of the briefs: " + briefs.length().to_string())
+  let plan = sci_plan(db, briefs[0], [])
+  sci_must(plan.contains("SEARCH s USING COVERING INDEX station_kind_addr_confirmed (kind=?)") && !plan.contains("SCAN"), "briefs' plan " + plan)
+  db.close()
+  s.dispose()
+}
+
+test "an account whose stations hold rows makes station_kind_addr_confirmed after the first views, and asks nothing once made" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = sci_open(s, "sci-older")
+  sci_station(db, "w1/s0", sci_overview("w1", 0, "\"id\":\"s\",", 0), 1)
+  sci_run(db, "DROP INDEX station_kind_addr_confirmed")
+  db.close()
+  // (an open of it as an older core left it: not made on the open, a task of the register's)
+  let at = s.ran.length()
+  let older = sci_open(s, "sci-older")
+  sci_must(!sci_indexed(older), "not made on the open of a table holding rows")
+  sci_must(sci_ran(s, at, "SELECT 1 FROM station WHERE kind >= '' LIMIT 1").length() == 1, "one look at the table")
+  sci_must(sci_ran(s, at, "station_kind_addr_confirmed ON").length() == 0, "nothing made")
+  sci_must(store::maint_log_indexes_left(older).contains("station_kind_addr_confirmed"), "left to the register")
+  let before = sci_parts(older, "w1")
+  let _ = store::maint_log_index(older, None, "station_kind_addr_confirmed")
+  sci_must(sci_indexed(older), "made by its task")
+  sci_must(!store::maint_log_indexes_left(older).contains("station_kind_addr_confirmed"), "none left")
+  sci_must(sci_parts(older, "w1") == before, "the same rows read by it")
+  older.close()
+  // (made: an open asks nothing of it)
+  let again_at = s.ran.length()
+  let again = sci_open(s, "sci-older")
+  sci_must(sci_ran(s, again_at, "SELECT 1 FROM station WHERE kind >= '' LIMIT 1").length() == 0 && sci_ran(s, again_at, "station_kind_addr_confirmed").length() == 0, "nothing asked")
+  again.close()
+  // (of an empty table: made at once)
+  let empty = sci_open(s, "sci-empty")
+  sci_run(empty, "DROP INDEX station_kind_addr_confirmed")
+  empty.close()
+  let empty_again = sci_open(s, "sci-empty")
+  sci_must(sci_indexed(empty_again), "made of an empty table at once")
+  empty_again.close()
+  s.dispose()
+}
+
+test "the accounts' rows read of the brief kept say what the overview says, value for value, and as before without it" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("sci-same")
+  let db = sci_open(s, "sci-same")
+  // (each a station's own fields as its overview says them: as usual, absent, null, empty, not a boolean, a number,
+  // escaped, made of objects and arrays; and one of no accounts, read whole)
+  let fields = [
+    "\"id\":\"s0\",\"name\":\"Mac mini\",\"online\":true,",
+    "",
+    "\"id\":null,\"name\":null,\"online\":null,",
+    "\"id\":\"\",\"name\":\"\",\"online\":false,",
+    "\"id\":\"s4\",\"name\":\"S\",\"online\":\"yes\",",
+    "\"id\":12345678901234567890,\"name\":1.50,\"online\":1,",
+    "\"id\":\"s\\u00e96\\\"\",\"name\":\"\\ud83d\\ude00 \\n é\",\"online\":-0.0,",
+    "\"id\":[1, 2.0e3],\"name\":{ \"x\" : [ ] },\"online\":{},",
+  ]
+  for i in 0..<fields.length() { sci_station(db, "w1/s" + i.to_string(), sci_overview("w1", i, fields[i], 0), 1000 + i) }
+  sci_station(db, "w1/z", "{\"id\":\"z\",\"name\":\"Z\",\"online\":true,\"workspaces\":[\"w1\"],\"profiles\":[]}", 7)
+  sci_must(sci_count(db, "SELECT count(*) FROM station_part WHERE brief_rev IS NOT NULL") == fields.length() + 1, "every brief kept")
+  let briefed = sci_parts(db, "w1")
+  let briefed_json = sci_part_json(db, s, "w1")
+  sci_must(briefed_json.contains("\"id\":null,\"name\":null,\"online\":null") && briefed_json.contains("\"online\":-0.0") && briefed_json.contains("\"id\":12345678901234567890"), "as said: " + briefed_json)
+  // (no brief kept for any: each read of its overview)
+  sci_run(db, "UPDATE station_part SET brief_rev = NULL")
+  sci_must(sci_parts(db, "w1") == briefed, "the rows read of the overviews")
+  sci_must(sci_part_json(db, s, "w1") == briefed_json, "the parts read of the overviews:\n" + sci_part_json(db, s, "w1") + "\nnot\n" + briefed_json)
+  // (a database with no station parts known, as a read-only one: the overviews, as before)
+  db.verified_tables.remove("station_part")
+  let from = s.ran.length()
+  sci_must(sci_parts(db, "w1") == briefed, "the rows read with no part known")
+  let plain = sci_ran(s, from, "LEFT JOIN profile_row r")
+  sci_must(plain.length() == 1 && !plain[0].contains("station_part b"), "no brief joined: " + plain.join(" ; "))
+  db.close()
+  s.dispose()
+}
+
+test "a newer core's database without station_kind_addr_confirmed is read as it is, nothing made" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = sci_open(s, "sci-newer")
+  for i in 0..<2 { sci_station(db, "w1/s" + i.to_string(), sci_overview("w1", i, "\"id\":\"s" + i.to_string() + "\",\"name\":\"S\",\"online\":true,", 0), 1) }
+  let made = sci_parts(db, "w1")
+  sci_run(db, "DROP INDEX station_kind_addr_confirmed")
+  sci_run(db, "PRAGMA user_version = 999")
+  db.close()
+  let at = s.ran.length()
+  let newer = match store::open_account_db(s.sh, "sci-newer") {
+    sql::SqlResult::Ok(h) => {
+      sci_must(h.read_only, "read-only")
+      h.db
+    }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  sci_must(!sci_indexed(newer) && sci_ran(s, at, "CREATE INDEX").length() == 0, "nothing made")
+  match views::profile_station_parts(newer, "w1", present::fm_served, lang="en") {
+    sql::SqlResult::Ok(parts) => sci_must(parts.length() == 2 && made.length() > 0, "both stations read: " + parts.length().to_string())
+    sql::SqlResult::Err(e) => panic("read-only parts: " + e.message)
+  }
+  newer.close()
+  s.dispose()
+}
+
+// ---- What SQLite reads of its file: the pages a fresh connection reads in (`SQLITE_DBSTATUS_CACHE_MISS`), on a
+// copy of the account's database in SQLite's memory file system (`memdb`), whose connections each read its pages in.
+
+/// A copy of `name`'s database as a file of SQLite's memory file system, its keeper (closed last).
+fn sci_copy(s : sqlite_shell::SqliteShell, name : String, as_name : String) -> sqlite_ffi::Db {
+  let src = match s.open_beside(name) { Ok(d) => d; Err(e) => panic("station confirmed index: beside: " + e) }
+  let dst = sci_memdb(as_name)
+  match dst.backup_from(src) {
+    Ok(_) => ()
+    Err(e) => panic("station confirmed index: backup: " + e.message)
+  }
+  let _ = src.close()
+  dst
+}
+
+fn sci_memdb(as_name : String) -> sqlite_ffi::Db {
+  let flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE | sqlite_ffi::OPEN_URI | sqlite_ffi::OPEN_NO_MUTEX
+  match sqlite_ffi::Db::open("file:/" + as_name + "?vfs=memdb", flags, busy_timeout_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("station confirmed index: memdb: " + e.message)
+  }
+}
+
+/// The pages a fresh connection to `as_name` reads in for `stmt` (`params` its texts), and the rows it answers.
+fn sci_misses(as_name : String, stmt : String, params : Array[String]) -> (Int64, Int) {
+  let conn = sci_memdb(as_name)
+  // (the schema read in first, apart)
+  match conn.exec("SELECT count(*) FROM sqlite_master") { Ok(_) => (); Err(e) => panic(e.message) }
+  let st = match conn.prepare(stmt) { Ok(st) => st; Err(e) => panic("station confirmed index: prepare: " + e.message) }
+  for i in 0..<params.length() { let _ = st.bind_text(i + 1, params[i]) }
+  let before = conn.cache_misses()
+  let mut rows = 0
+  while st.step() == sqlite_ffi::SQLITE_ROW { rows += 1 }
+  let misses = conn.cache_misses() - before
+  let _ = st.finalize()
+  let _ = conn.close()
+  (misses, rows)
+}
+
+test "the accounts' rows and the briefs of stations whose parts are kept read none of their overviews' pages" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("sci-pages")
+  let db = sci_open(s, "sci-pages")
+  let n = 40
+  for i in 0..<n { sci_station(db, "w1/s" + i.to_string(), sci_overview("w1", i, "\"id\":\"s" + i.to_string() + "\",\"name\":\"S\",\"online\":true,", 200000), 1000 + i) }
+  // (the accounts' rows kept as a page shows them, then the statements each read asks)
+  let _ = sci_parts(db, "w1")
+  let from = s.ran.length()
+  let _ = sci_parts(db, "w1")
+  let rows_stmt = sci_ran(s, from, "LEFT JOIN profile_row r")
+  match store::station_page_documents(db, "", "") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
+  let brief_stmt = sci_ran(s, from, "json_remove(p.brief")
+  sci_must(rows_stmt.length() == 1 && brief_stmt.length() == 1, "one statement each")
+  let key = sci_key(db)
+  db.close()
+  let page = sci_count(sci_open(s, "sci-pages"), "PRAGMA page_size")
+  let overflow = n * (200000 / page)
+  let with_index = sci_copy(s, "sci-pages", "sci-pages-new")
+  let (rows_new, rows_n) = sci_misses("sci-pages-new", rows_stmt[0], [key, "w1/", "w10"])
+  let (brief_new, brief_n) = sci_misses("sci-pages-new", brief_stmt[0], [])
+  sci_must(rows_n == n && brief_n == n, "every station: " + rows_n.to_string() + ", " + brief_n.to_string())
+  // (without the index: every overview's pages read to its `confirmed`)
+  let without = sci_copy(s, "sci-pages", "sci-pages-old")
+  match without.exec("DROP INDEX station_kind_addr_confirmed") { Ok(_) => (); Err(e) => panic(e.message) }
+  let (rows_old, _) = sci_misses("sci-pages-old", rows_stmt[0], [key, "w1/", "w10"])
+  let (brief_old, _) = sci_misses("sci-pages-old", brief_stmt[0], [])
+  let said = "pages read: rows " + rows_new.to_string() + " (" + rows_old.to_string() + " without), briefs " + brief_new.to_string() + " (" + brief_old.to_string() + " without), overflow " + overflow.to_string()
+  sci_must(rows_old.to_int() >= overflow && brief_old.to_int() >= overflow, "without the index, every overview read: " + said)
+  sci_must(rows_new.to_int() * 20 < overflow && brief_new.to_int() * 20 < overflow, "with it, none: " + said)
+  let _ = without.close()
+  let _ = with_index.close()
+  s.dispose()
+}

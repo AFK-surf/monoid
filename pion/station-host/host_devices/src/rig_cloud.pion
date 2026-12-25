@@ -3,7 +3,7 @@
 import "host_native"
 import "base_codec"
 import "form"
-import "host_runtime"
+import "station_rig"
 import "rig_proto"
 import "rig_signed_proto"
 
@@ -299,8 +299,9 @@ fn apply_rig_grants_json_for_rig(
     Some(form::Json::Null) | None => ()
     Some(_) => return Err("corrupt rig/grants.json field devices: expected JSON object")
   }
-  // 3. Rig-wide signed settings (default `open: false`)
+  // 3. Rig-wide signed settings (default `open: false`, `offline: false`)
   rebuilt.open = false
+  rebuilt.offline = false
   match form::json_obj_get(root, "settings") {
     Some(sv) => {
       let maybe_s : Option[form::Json] = match sv {
@@ -326,8 +327,9 @@ fn apply_rig_grants_json_for_rig(
             }
           } else {
             match verify_signed_rig_settings(s_entry, rebuilt.workspace, rebuilt.rig_id, rebuilt.owner, None, auth_keys) {
-              Ok((open, seq)) => {
+              Ok((open, offline, seq)) => {
                 rebuilt.open = open
+                rebuilt.offline = offline
                 rebuilt.settings_seq = seq
               }
               Err(e) => if !is_skippable_reload_grant_err(e) { return Err(e) }
@@ -365,7 +367,7 @@ fn apply_rig_grants_json_for_rig(
               return Err("cannot verify signed device settings without verified personal lock chain")
             }
             match verify_signed_rig_settings(dsv, rebuilt.workspace, rebuilt.rig_id, rebuilt.owner, Some(dev_id), auth_keys) {
-              Ok((open, seq)) => rebuilt.devices.set(dev_id, rig_proto::RigDeviceSpec::{ ..cur, open: open, settings: seq })
+              Ok((open, _, seq)) => rebuilt.devices.set(dev_id, rig_proto::RigDeviceSpec::{ ..cur, open: open, settings: seq })
               Err(e) => if !is_skippable_reload_grant_err(e) { return Err(e) }
             }
           }
@@ -463,40 +465,6 @@ fn handle_probe_rig_tunnel(
     Err(e) => { let _ = reply.send(Err(e)) }
     Ok(_) => { let _ = reply.send(Ok(())) }
   }
-}
-
-fn handle_clear_rig_workspace(
-  rigs : Map[String, RigState],
-  rig_tunnels : Map[Int64, ActiveRigTunnel],
-  workspace : String,
-  reply : Channel[Result[Int, String]],
-) -> Unit {
-  let rm_rigs : Array[String] = []
-  for k in rigs.keys() {
-    match rigs.get(k) {
-      Some(r) if r.workspace == workspace => rm_rigs.push(k)
-      _ => ()
-    }
-  }
-  for k in rm_rigs { let _ = rigs.remove(k) }
-  let cut_ids : Array[Int64] = []
-  let dead_ids : Array[Int64] = []
-  for tid in rig_tunnels.keys() {
-    match rig_tunnels.get(tid) {
-      Some(t) => {
-        if is_rig_tunnel_dead(t) {
-          dead_ids.push(tid)
-        } else if t.workspace == workspace {
-          host_runtime::cancel(t.token)
-          cut_ids.push(tid)
-        }
-      }
-      None => ()
-    }
-  }
-  for tid in dead_ids { let _ = rig_tunnels.remove(tid) }
-  for tid in cut_ids { let _ = rig_tunnels.remove(tid) }
-  let _ = reply.send(Ok(cut_ids.length()))
 }
 
 fn handle_sync_rigs_from_cloud(
@@ -689,7 +657,9 @@ fn persist_rig_grant_used_at_json(
     _ => ()
   }
   if !changed { return }
-  let _ = fs_write_atomic_bytes(path, form::json_stringify(form::Json::Obj(root)).to_bytes())
+  if fs_write_atomic_bytes(path, form::json_stringify(form::Json::Obj(root)).to_bytes()).is_ok() {
+    host_native::cloud_changed(path)
+  }
 }
 
 pub fn DevicesService::probe_rig_tunnel(
@@ -737,4 +707,29 @@ pub fn DevicesService::set_rig_held_ws(self : DevicesService, workspace : String
   let reply : Channel[Result[Unit, String]] = Channel::new(1)
   if !self.mailbox.send(DeviceCommand::SetRigHeld(Some(workspace), rig_id, held, reply)) { return Err("devices actor stopped") }
   reply.recv().unwrap_or(Err("devices actor stopped"))
+}
+
+fn execute_reload_rig_grants(
+  cfg : DevicesConfig,
+  store : DevicesStore,
+  rigs : Map[String, RigState],
+  rig_tunnels : Map[Int64, ActiveRigTunnel],
+  rig_mod : station_rig::Rig,
+  event_subs : Array[DeviceEventsQueue],
+  now_ms : Int64,
+  now_secs : Int64,
+  ws_opt : Option[String],
+  rig_id : String,
+  reply : Channel[Result[Unit, String]],
+) -> Option[String] {
+  rig_mod.grants.reload()
+  let sub_reply : Channel[Result[Unit, String]] = Channel::new(1)
+  handle_reload_rig_grants(cfg, store, rigs, rig_tunnels, now_secs, ws_opt, rig_id, sub_reply, event_subs=Some(event_subs), now_ms=now_ms)
+  sync_all_rig_person_chains_to_grants(cfg, store, rigs, rig_mod)
+  let rec_err = match recover_undelivered_local_rig_grants(cfg, store, rigs, rig_mod, event_subs, now_ms, now_secs) {
+    Ok(_) => None
+    Err(e) => Some(e)
+  }
+  let _ = reply.send(sub_reply.recv().unwrap_or(Err("reload_rig_grants failed")))
+  rec_err
 }

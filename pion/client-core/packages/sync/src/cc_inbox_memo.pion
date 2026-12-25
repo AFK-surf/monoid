@@ -1,0 +1,610 @@
+// What the inbox's overlay on `workspaceMarks` (`cc_inbox_marks.pion`) made last, held in memory alone and changing
+// no output (`client/core-ts` keeps none of it):
+//
+// - each workspace's record as kept (`records`, cc_inbox_rows.pion), by the account's handle, the generation of its
+//   table and the former document where one stands: a write here carries the others over, any other write or a
+//   `ROLLBACK` reads them again, and a read-only handle (another program writes it) holds none.
+// - each workspace's `inbox_state_shown`, held by the record's state it was made of, who the device is there
+//   (`progress_who`) and the prefs (those held over SQLite by reference, else the `account_doc` table's generation);
+//   made again of the same state and `failsGone[ws]`, it is the object it was before.
+// - each workspace's overlaid mark, held by the mark it was given (by reference), its `inbox_state_shown` (by
+//   reference), the badge's kinds, the language and the system items: the same object handed back while none of
+//   them (nor the chats kept read, as they are listed) moved, the clock went no back and passed no snooze's end it counted as running (`next_until`).
+//   A change to the counts of other workspaces alone keeps the full list and replaces only the fields passed through.
+// - each workspace's chats kept read as listed (`inbox_kept_items`), held by its `inbox_state_shown` (by reference),
+//   the account's handle, the language, the generations of `chat`, `moved` and `changing` (all it reads) and its
+//   stations' names as its marks were last made: the same array handed back, no statement asked, while none of them
+//   moved; a read-only handle holds none. Where only the state moved, the keys whose entry is as it was take the item
+//   read before and only the rest are read, the chats one apiece made again of them all (`inbox_kept_won`).
+// - the whole overlaid view, handed back as it went while each workspace's mark, the badge and the rest of it are
+//   as they were, so a page's change walk (`delta.pion`) stops at its root.
+
+import "base_codec"
+import "sql"
+import "store"
+
+struct InboxShownHeld {
+  db_id : Int
+  sub : Option[String]
+  /// The record's state it was made of.
+  mut base : Option[InboxState]
+  mut doc_gen : Int64
+  mut over : Option[base_codec::Json]
+  gone : Option[base_codec::Json]
+  state : InboxState
+}
+
+struct InboxMarkHeld {
+  in_mark : base_codec::Json
+  state : InboxState
+  bk : Option[base_codec::Json]
+  lang : String
+  sys : Array[base_codec::Json]
+  /// The chats kept read as they were listed (`inbox_kept_items`): one archived, silenced, renamed or let go of since
+  /// makes the mark again.
+  kept_items : Array[base_codec::Json]
+  /// The system items kept handled as they were listed (`inbox_handled_items`).
+  handled : Array[base_codec::Json]
+  made_at : Int64
+  next_until : Option[Int64]
+  out : base_codec::Json
+  badge : Int
+  muted : Bool
+  /// The items of the full list given `dismissKey` as made (`inbox_item_with_dismiss_key`), in order: those they were
+  /// made of and those made, each taken again while the input and effective time agree (none for a summary).
+  keyed_in : Array[base_codec::Json]
+  keyed_at : Array[Int64]
+  keyed_out : Array[base_codec::Json]
+}
+
+/// A chat kept read as it was listed by its key (`item`, none where it lists nothing), for the entry it was read for.
+struct InboxKeptOne {
+  at : Int64
+  seq : Option[Int64]
+  assigned : Bool
+  item : Option[base_codec::Json]
+  archive_dep : Option[(String, String, String, Option[Int])]
+  moved_dep : Option[(String, String, Option[Int])]
+}
+
+struct InboxKeptDeps {
+  dep_ids : Map[String, Array[String]]
+  dep_sessions : Map[String, Array[String]]
+  dep_threads : Map[String, Array[String]]
+  dep_all_by_station : Map[String, Array[String]]
+}
+
+struct InboxKeptHeld {
+  db_id : Int
+  state : InboxState
+  lang : String
+  viewer_sub : String
+  viewer_email : String
+  mut chat_gen : Int64
+  dirty_keys : Map[String, Bool]
+  mut deps : Option[InboxKeptDeps]
+  moved_gen : Int64
+  mut changing_gen : Int64
+  mut archive_targets : Map[String, (Map[String, Bool], Map[Int, Bool])]
+  station_names : Option[Map[String, String]]
+  items : Array[base_codec::Json]
+  /// Each key's item as read, so a state that keeps or lets go of a few chats reads only those again.
+  per_key : Map[String, InboxKeptOne]
+}
+
+struct InboxRootHeld {
+  marks : Array[(String, base_codec::Json)]
+  badge : Int
+  rest : Array[(String, base_codec::Json)]
+  out : base_codec::Json
+}
+
+struct InboxMemo {
+  mut defer_marks_push : Bool
+  records : store::DbKeyedCache[InboxRecordHeld]
+  shown : Map[String, InboxShownHeld]
+  marks : Map[String, InboxMarkHeld]
+  roots : Map[String, InboxRootHeld]
+  kept : Map[String, InboxKeptHeld]
+  /// Each workspace's system items as the overlay listed them last, by the account's handle (`inbox_sys_note`).
+  sys_seen : Map[String, (Int, Array[base_codec::Json])]
+  /// Each workspace's system items kept handled, as read (`inbox_handled_entries`).
+  handled : Map[String, InboxHandledHeld]
+  /// The handled system items taken out here, by workspace and key, for their 撤销 (`inbox_handled_restore`).
+  handled_gone : Map[String, base_codec::Json]
+  /// Each workspace's system items handled and not written yet, listed meanwhile (`inbox_handled_flush`).
+  handled_pending : Map[String, Array[base_codec::Json]]
+  /// When each system item listed runs out of its time, by its key (none where it says none): gone then, not handled.
+  sys_until : Map[String, Int64]
+  /// The workspaces the overlay listed last, and which of them took the items of none (`inbox_sys_prime`).
+  mut sys_joined : Array[String]
+  mut sys_primary : String
+  /// The system items a call is answering, by their identity, with their workspace (`inbox_sys_settle`).
+  sys_settling : Map[String, (String, base_codec::Json)]
+  /// The account's handle what is handled, taken out, seen and answering here is of (`inbox_handled_bind`).
+  mut handled_db : Int
+  /// Assigned `!mine` kept keys removed locally, remembered in memory for undo (`inbox.keep { remove: false, undo: true }`).
+  removed_assigned : Map[String, Bool]
+  /// No item: shared, never written.
+  no_ats : Array[Int64]
+  no_items : Array[base_codec::Json]
+}
+
+fn InboxMemo::new() -> InboxMemo {
+  InboxMemo::{
+    defer_marks_push: false,
+    records: store::DbKeyedCache::new([store::INBOX_ITEM_TABLE], max_entries=128, require_trusted=false), shown: Map::new(), marks: Map::new(), roots: Map::new(), kept: Map::new(), sys_seen: Map::new(), handled: Map::new(),
+    handled_gone: Map::new(), handled_pending: Map::new(), sys_until: Map::new(), sys_joined: [], sys_primary: "",
+    sys_settling: Map::new(), handled_db: -1,
+    removed_assigned: Map::new(),
+    no_ats: [],
+    no_items: [],
+  }
+}
+
+/// The runtime drains device touches after dispatch. Nested calls inherit that
+/// responsibility. A standalone request still tells its router immediately.
+pub fn ClientCore::with_deferred_marks_push[T](self : ClientCore, enabled : Bool, f : () -> T) -> T {
+  let prev = self.inbox_memo.defer_marks_push
+  self.inbox_memo.defer_marks_push = prev || enabled
+  let out = f()
+  self.inbox_memo.defer_marks_push = prev
+  out
+}
+
+fn inbox_opt_json_eq(a : Option[base_codec::Json], b : Option[base_codec::Json]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => physical_equal(x, y) || base_codec::json_eq(x, y)
+    _ => false
+  }
+}
+
+/// Whether a workspace's stations' names are those held: the same map, or one made again of the same names.
+fn inbox_opt_map_same(a : Option[Map[String, String]], b : Option[Map[String, String]]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => {
+      if physical_equal(x, y) { return true }
+      if x.length() != y.length() { return false }
+      for k in x.keys() {
+        match (x.get(k), y.get(k)) {
+          (Some(p), Some(q)) => if p != q { return false }
+          _ => return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+fn inbox_jsons_eq(a : Array[base_codec::Json], b : Array[base_codec::Json]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if !physical_equal(a[i], b[i]) && !base_codec::json_eq(a[i], b[i]) { return false }
+  }
+  true
+}
+
+fn inbox_prefs_same(h : InboxShownHeld, over : Option[base_codec::Json], doc_gen : Int64) -> Bool {
+  match (h.over, over) {
+    (Some(a), Some(b)) => physical_equal(a, b)
+    (None, None) => h.doc_gen == doc_gen
+    _ => false
+  }
+}
+
+fn inbox_opt_state_same(a : Option[InboxState], b : Option[InboxState]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => physical_equal(x, y) || inbox_state_equal(x, y)
+    _ => false
+  }
+}
+
+/// `inbox_state_shown` as `InboxMemo` holds it.
+fn ClientCore::inbox_shown_held(self : ClientCore, ws : String) -> InboxState {
+  let db = self.db
+  let who = self.progress_who(ws)
+  let mut keep = !db.is_read_only()
+  let doc_gen = db.table_generation("account_doc")
+  let over = self.prefs_override
+  let base = match who {
+    Some(sub) => match self.inbox_record(ws, sub) {
+      Ok(h) => h.state
+      Err(_) => {
+        keep = false
+        None
+      }
+    }
+    None => None
+  }
+  let held = match self.inbox_memo.shown.get(ws) {
+    Some(h) if keep && h.db_id == db.id && h.sub == who && inbox_opt_state_same(h.base, base) => Some(h)
+    _ => None
+  }
+  if held is Some(h) {
+    h.base = base
+    if inbox_prefs_same(h, over, doc_gen) { return h.state }
+  }
+  let gone : Option[base_codec::Json] = match self.current_prefs_doc() {
+    sql::SqlResult::Ok(p) => match base_codec::json_get(p, "failsGone") {
+      Some(fg) => base_codec::json_get(fg, ws)
+      None => None
+    }
+    sql::SqlResult::Err(_) => {
+      keep = false
+      None
+    }
+  }
+  if keep && held is Some(h) && inbox_opt_json_eq(h.gone, gone) {
+    h.doc_gen = doc_gen
+    h.over = over
+    return h.state
+  }
+  // (what `failsGone` adds goes in a state of its own, never in the record's)
+  let state = inbox_state_made(Some(inbox_state_copy(base)), gone)
+  if keep {
+    self.inbox_memo.shown.set(ws, InboxShownHeld::{ db_id: db.id, sub: who, base, doc_gen, over, gone, state })
+  } else {
+    // (what could not be read is shown as none, as ever, and held by nothing: read again the next time)
+    self.inbox_memo.shown.remove(ws)
+  }
+  state
+}
+
+fn inbox_state_nonempty(st : InboxState) -> Bool {
+  st.dismissed.length() > 0 || st.snoozed.length() > 0
+}
+
+/// The overlaid view held for `mode` where each of `marks`, the badge and the rest of `view_json` are as they went
+/// last; else `made`, held for the next.
+fn ClientCore::inbox_root_held(
+  self : ClientCore,
+  mode : String,
+  view_json : base_codec::Json,
+  marks : Array[(String, base_codec::Json)],
+  badge : Int,
+  made : () -> base_codec::Json,
+) -> base_codec::Json {
+  let rest : Array[(String, base_codec::Json)] = []
+  match view_json {
+    base_codec::Json::Obj(fs) => {
+      for f in fs {
+        if f.0 != "workspaces" && f.0 != "badge" { rest.push(f) }
+      }
+    }
+    _ => return view_json
+  }
+  match self.inbox_memo.roots.get(mode) {
+    Some(h) if h.badge == badge && inbox_marks_same(h.marks, marks) && inbox_fields_eq(h.rest, rest) => return h.out
+    _ => ()
+  }
+  let out = made()
+  self.inbox_memo.roots.set(mode, InboxRootHeld::{ marks, badge, rest, out })
+  out
+}
+
+fn inbox_marks_same(a : Array[(String, base_codec::Json)], b : Array[(String, base_codec::Json)]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if a[i].0 != b[i].0 || !physical_equal(a[i].1, b[i].1) { return false }
+  }
+  true
+}
+
+fn inbox_fields_eq(a : Array[(String, base_codec::Json)], b : Array[(String, base_codec::Json)]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if a[i].0 != b[i].0 { return false }
+    if !physical_equal(a[i].1, b[i].1) && !base_codec::json_eq(a[i].1, b[i].1) { return false }
+  }
+  true
+}
+
+/// The overlay writes these fields after the fields it copies from the mark.
+fn inbox_overlay_field(k : String) -> Bool {
+  k == "alert" || k == "wait" || k == "unread" || k == "items" || k == "badge" || k == "tone" || k == "label" || k == "itemCount" || k == "itemTone" || k == "actionCount" || k == "snoozedCount" || k == "snoozedItems"
+}
+
+fn inbox_other_field(k : String) -> Bool {
+  k == "others" || k == "othersLabel"
+}
+
+/// A sibling workspace changed its counts. Keep the lists only if this workspace still has the same inputs.
+/// Compare the items by reference alone. Their contents can span every station in the workspace.
+fn inbox_update_others(before : base_codec::Json, mark : base_codec::Json, out : base_codec::Json) -> Option[base_codec::Json] {
+  let old = match before { base_codec::Json::Obj(fs) => fs; _ => return None }
+  let next = match mark { base_codec::Json::Obj(fs) => fs; _ => return None }
+  let held = match out { base_codec::Json::Obj(fs) => fs; _ => return None }
+  let mut i = 0
+  for f in next {
+    if inbox_other_field(f.0) { continue }
+    while i < old.length() && inbox_other_field(old[i].0) { i += 1 }
+    if i == old.length() || old[i].0 != f.0 { return None }
+    if !physical_equal(old[i].1, f.1) && (f.0 == "items" || !base_codec::json_eq(old[i].1, f.1)) { return None }
+    i += 1
+  }
+  while i < old.length() && inbox_other_field(old[i].0) { i += 1 }
+  if i != old.length() { return None }
+  let fields : Array[(String, base_codec::Json)] = []
+  for f in next {
+    if !inbox_overlay_field(f.0) { fields.push(f) }
+  }
+  for f in held {
+    if inbox_overlay_field(f.0) { fields.push(f) }
+  }
+  Some(base_codec::json_obj(fields))
+}
+
+/// Whether a carry to station `key` (`ws/id`) asked last has not settled yet (`inbox_carry`).
+fn ClientCore::inbox_carry_out(self : ClientCore, key : String) -> Bool {
+  self.inbox_carry_wanted.get(key).unwrap_or(0L) > self.inbox_carry_settled.get(key).unwrap_or(0L)
+}
+
+/// Station `address`'s inbox owed in memory till a carry asked after this settles (`inbox_owed_to`).
+fn ClientCore::inbox_mark_needed(self : ClientCore, address : String) -> Unit {
+  let ws = choose_scope_of(address)
+  if self.progress_who(ws) is Some(_) {
+    self.inbox_carry_seq += 1L
+    self.inbox_carry_wanted.set(ws + "/" + present::choose_station_id(address), self.inbox_carry_seq)
+  }
+}
+
+/// Carry `gen` to station `id` settled: no longer owed, where it is the one asked last; `met` kept as it says either way.
+fn ClientCore::inbox_carry_settle(self : ClientCore, ws : String, sub : String, id : String, key : String, gen : Int64, met? : Bool) -> Unit {
+  if self.inbox_carry_wanted.get(key).unwrap_or(0L) == gen {
+    self.inbox_carry_settled.set(key, gen)
+    self.inbox_mark_flags(ws, sub, id, owed=false, met?=met)
+  } else {
+    match met {
+      Some(on) => self.inbox_mark_flags(ws, sub, id, met=on)
+      None => ()
+    }
+  }
+}
+
+/// Carry `gen` to station `id` failed: owed, where it is the one asked last (a later one decides otherwise).
+fn ClientCore::inbox_carry_fail(self : ClientCore, ws : String, sub : String, id : String, key : String, gen : Int64) -> Unit {
+  if self.inbox_carry_wanted.get(key).unwrap_or(0L) == gen {
+    self.inbox_mark(ws, sub, true, id, true)
+  }
+}
+
+/// Match the key grammar in marks_kept_read_items, including leading zeroes and malformed thread names.
+fn inbox_kept_ask(ws : String, key : String) -> Option[(String, String, Option[Int])] {
+  let head = "chat:" + ws + "/"
+  if !key.starts_with(head) { return None }
+  let rest = key.slice(head.length(), key.length())
+  let slash = rest.index_of("/")
+  if slash <= 0 || slash == rest.length() - 1 { return None }
+  let st = ws + "/" + rest.slice(0, slash)
+  let named = rest.slice(slash + 1, rest.length())
+  if named.starts_with("thread:") && named.length() > 7 {
+    for i in 7..<named.length() {
+      let c = named.code_unit_at(i)
+      if c < 48 || c > 57 { return Some((st, named, None)) }
+    }
+    match base_codec::parse_int64_str(named.slice(7, named.length())) {
+      Some(n) if n <= 2147483647L => return Some((st, named, Some(n.to_int())))
+      _ => ()
+    }
+  }
+  Some((st, named, None))
+}
+
+fn inbox_dep_add(index : Map[String, Array[String]], name : String, key : String) -> Unit {
+  match index.get(name) {
+    // All dependencies for one key are added together.
+    Some(a) => if a[a.length() - 1] != key { a.push(key) }
+    None => index.set(name, [key])
+  }
+}
+
+fn InboxKeptDeps::depend(self : InboxKeptDeps, key : String, st : String, name : String, thread : Option[Int]) -> Unit {
+  inbox_dep_add(self.dep_all_by_station, st, key)
+  let prefix = st + "\u{1}"
+  if name != "" {
+    inbox_dep_add(self.dep_ids, prefix + name, key)
+    inbox_dep_add(self.dep_sessions, prefix + name, key)
+  }
+  match thread {
+    Some(n) => inbox_dep_add(self.dep_threads, prefix + n.to_string(), key)
+    None => ()
+  }
+}
+
+/// A move can lead to a missing or hidden chat. Keep the target lookup even when the view has no item.
+/// Check for moves once, and only if a new lookup could have followed one.
+fn InboxKeptHeld::remember_moves(self : InboxKeptHeld, db : sql::Sql, ws : String, entries : Array[(String, Int64, Option[Int64])],
+  any : Option[Bool], resolved : Map[String, Option[(String, String, Option[Int])]]) -> Bool {
+  if any == Some(false) { return true }
+  let keys : Array[String] = []
+  let locs : Array[store::ChatLocation] = []
+  for e in entries {
+    let key = e.0
+    guard self.per_key.get(key) is Some(one) else { continue }
+    match one.item {
+      Some(item) if present::cj_string(item, "dismissKey").unwrap_or("") == key => continue
+      _ => ()
+    }
+    if resolved.get(key) is Some(dest) {
+      self.per_key.set(key, InboxKeptOne::{ ..one, moved_dep: dest })
+      continue
+    }
+    guard inbox_kept_ask(ws, key) is Some(ask) else { continue }
+    keys.push(key)
+    locs.push(store::ChatLocation::{ station: ask.0, session: ask.1, thread: ask.2 })
+  }
+  if keys.length() == 0 { return true }
+  if any is None {
+    match store::moved_has_any(db) {
+      sql::SqlResult::Err(_) => return false
+      sql::SqlResult::Ok(false) => return true
+      sql::SqlResult::Ok(true) => ()
+    }
+  }
+  let destinations = match store::resolve_chats_now(db, locs) {
+    sql::SqlResult::Err(_) => return false
+    sql::SqlResult::Ok(ds) => ds
+  }
+  for i, dest in destinations {
+    guard dest is Some(d) else { continue }
+    guard self.per_key.get(keys[i]) is Some(one) else { continue }
+    self.per_key.set(keys[i], InboxKeptOne::{ ..one, moved_dep: Some((d.station, d.session, d.thread)) })
+  }
+  true
+}
+
+// Visit removals and replacements from the old snapshot, additions from the new one.
+fn InboxKeptHeld::archive_changes(self : InboxKeptHeld, ws : String, next : Map[String, (Map[String, Bool], Map[Int, Bool])]) -> Unit {
+  for adding in [false, true] {
+    let from = if adding { next } else { self.archive_targets }
+    let to = if adding { self.archive_targets } else { next }
+    for st in from.keys() {
+      guard from.get(st) is Some(a) else { continue }
+      let b = to.get(st).unwrap_or((Map::new(), Map::new()))
+      let prefix = st + "\u{1}"
+      for id in a.0.keys() {
+        if a.0.get(id) == b.0.get(id) || (adding && b.0.contains(id)) { continue }
+        self.dirty(self.dependencies(ws).dep_ids.get(prefix + id))
+      }
+      for th in a.1.keys() {
+        if a.1.get(th) == b.1.get(th) || (adding && b.1.contains(th)) { continue }
+        let deps = self.dependencies(ws)
+        self.dirty(deps.dep_threads.get(prefix + th.to_string()))
+        self.dirty(deps.dep_threads.get(prefix))
+      }
+    }
+  }
+  self.archive_targets = next
+}
+
+/// Only the first tracked write after a read needs to index the saved lookups.
+fn InboxKeptHeld::dependencies(self : InboxKeptHeld, ws : String) -> InboxKeptDeps {
+  match self.deps {
+    Some(d) => return d
+    None => ()
+  }
+  let deps = InboxKeptDeps::{ dep_ids: Map::new(), dep_sessions: Map::new(), dep_threads: Map::new(), dep_all_by_station: Map::new() }
+  for key in self.per_key.keys() {
+    guard self.per_key.get(key) is Some(one) else { continue }
+    guard inbox_kept_ask(ws, key) is Some(ask) else { continue }
+    deps.depend(key, ask.0, if ask.2 is None { ask.1 } else { "" }, ask.2)
+    match one.item {
+      Some(item) => {
+        let st = present::cj_string(item, "station").unwrap_or("")
+        let thread = cm_opt_int(item, "thread")
+        deps.depend(key, st, present::cj_string(item, "session").unwrap_or(""), thread)
+        // Older JSON can omit the thread that the unread update selects by column.
+        if thread is None { inbox_dep_add(deps.dep_threads, st + "\u{1}", key) }
+      }
+      None => ()
+    }
+    if one.archive_dep is Some(d) {
+      deps.depend(key, d.0, d.1, d.3)
+      if d.2 != "" && d.2 != d.1 { deps.depend(key, d.0, d.2, None) }
+    }
+    match one.moved_dep {
+      Some(d) => deps.depend(key, d.0, d.1, d.2)
+      None => ()
+    }
+  }
+  self.deps = Some(deps)
+  deps
+}
+
+fn InboxKeptHeld::dirty(self : InboxKeptHeld, keys : Option[Array[String]]) -> Unit {
+  match keys {
+    Some(a) => { for k in a { self.dirty_keys.set(k, true) } }
+    None => ()
+  }
+}
+
+fn InboxMemo::advance_kept_over_chat_writes(self : InboxMemo, db : sql::Sql, st : String, rows : Array[RowTold], archived : ArchivedTold, before : Int64, after : Int64, unread : Option[Map[Int, Bool]] = None) -> Unit {
+  if after <= before || db.table_generation("chat") != after { return }
+  for ws in self.kept.keys() {
+    guard self.kept.get(ws) is Some(h) else { continue }
+    if h.db_id != db.id || h.chat_gen != before { continue }
+    h.chat_gen = after
+    if rows.length() == 0 && !archived.touched && unread is None { continue }
+    let deps = h.dependencies(ws)
+    if !deps.dep_all_by_station.contains(st) { continue }
+    if archived.touched && archived.all {
+      h.dirty(deps.dep_all_by_station.get(st))
+      continue
+    }
+    let prefix = st + "\u{1}"
+    if unread is Some(threads) {
+      h.dirty(deps.dep_threads.get(prefix))
+      for thread in threads.keys() { h.dirty(deps.dep_threads.get(prefix + thread.to_string())) }
+    }
+    if archived.touched {
+      for k in archived.keys {
+        h.dirty(deps.dep_ids.get(prefix + k))
+        h.dirty(deps.dep_sessions.get(prefix + k))
+      }
+    }
+    for r in rows {
+      if r.before is None && r.after is None {
+        h.dirty(deps.dep_all_by_station.get(st))
+        break
+      }
+      h.dirty(deps.dep_ids.get(prefix + r.id))
+      for doc in [r.before, r.after] {
+        guard doc is Some(j) else { continue }
+        h.dirty(deps.dep_sessions.get(prefix + present::cj_string(j, "session").unwrap_or("")))
+        match cm_opt_int(j, "thread") {
+          Some(n) => h.dirty(deps.dep_threads.get(prefix + n.to_string()))
+          None => ()
+        }
+      }
+    }
+  }
+}
+
+fn InboxMemo::advance_kept_over_unread(self : InboxMemo, db : sql::Sql, st : String, thread : Option[Int], c : store::ChatUnreadCleared) -> Unit {
+  // Multi-station undo is handled separately with the restored row ids.
+  if st == "" || c.writes <= 0L || c.gen_after - c.gen_before != c.writes || db.table_generation("chat") != c.gen_after { return }
+  for ws in self.kept.keys() {
+    guard self.kept.get(ws) is Some(h) else { continue }
+    if h.db_id != db.id || h.chat_gen != c.gen_before { continue }
+    if c.changed > 0 || c.legacy > 0 {
+      let deps = h.dependencies(ws)
+      match thread {
+        Some(n) => {
+          h.dirty(deps.dep_threads.get(st + "\u{1}"))
+          h.dirty(deps.dep_threads.get(st + "\u{1}" + n.to_string()))
+        }
+        None => h.dirty(deps.dep_all_by_station.get(st))
+      }
+    }
+    h.chat_gen = c.gen_after
+  }
+}
+
+fn ClientCore::advance_kept_over_untracked(self : ClientCore, st : String, span : (Int64, Int64), unread : Option[UnreadTold], kept : Option[UnreadTold]) -> Option[Array[RowTold]] {
+  let told = match unread { Some(_) => unread; None => kept }
+  match told {
+    Some(u) if !u.archived.all => self.inbox_memo.advance_kept_over_chat_writes(self.db, st, u.rows, u.archived, span.0, span.1, unread=u.threads)
+    _ => self.inbox_memo.advance_kept_over_chat_writes(self.db, st, [], ArchivedTold::{ touched: true, keys: [], all: true }, span.0, span.1)
+  }
+  match unread { Some(u) if !u.archived.touched => Some(u.rows); _ => None }
+}
+
+fn InboxMemo::advance_kept_over_undo(self : InboxMemo, db : sql::Sql, rows : Array[(String, String, Int)], before : Int64, after : Int64) -> Unit {
+  if after <= before || after - before != rows.length().to_int64() || opened_chat_gen(db) != after { return }
+  for ws in self.kept.keys() {
+    guard self.kept.get(ws) is Some(h) else { continue }
+    if h.db_id != db.id || h.chat_gen != before { continue }
+    let deps = h.dependencies(ws)
+    for row in rows {
+      let prefix = row.0 + "\u{1}"
+      h.dirty(deps.dep_ids.get(prefix + row.1))
+      h.dirty(deps.dep_threads.get(prefix))
+      h.dirty(deps.dep_threads.get(prefix + row.2.to_string()))
+    }
+    h.chat_gen = after
+  }
+}

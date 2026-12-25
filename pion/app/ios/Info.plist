@@ -39,20 +39,26 @@
     <string>UIInterfaceOrientationLandscapeRight</string>
   </array>
   <key>UIViewControllerBasedStatusBarAppearance</key><true/>
-  <key>MBUIEdge</key><true/>
-  <key>MBUIGround</key><string>#F6F4F0,#16181D</string>
-  <key>MBUIShellThread</key><string>stillfail-shell</string>
+  <key>InvarEdge</key><true/>
+  <key>InvarGround</key><string>#F6F4F0,#16181D</string>
+  <key>InvarShellThread</key><string>stillfail-shell</string>
   <key>NSPhotoLibraryAddUsageDescription</key><string>把你要保存的图片和视频存进相册。</string>
   <key>NSPhotoLibraryUsageDescription</key><string>在＋里列出最近的照片，选来发进对话。</string>
   <key>NSCameraUsageDescription</key><string>拍照发进对话。</string>
-  <key>NSMicrophoneUsageDescription</key><string>把你的麦克风共享给你正在控制的远程屏幕，仅在对方应用录音且你打开时启用。</string>
+  <key>NSMicrophoneUsageDescription</key><string>在你按住麦克风时听写你在输入框里说的话；在你打开时，把麦克风共享给你正在控制的远程屏幕。</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>在你按住麦克风时，把你说的话在本机转成输入框里的文字。</string>
   <key>NSFaceIDUsageDescription</key><string>查看密钥库里的密钥、批准 agent 使用前确认是你本人。</string>
+  <key>NSLocalNetworkUsageDescription</key><string>在同一局域网时直接连接你的 Station。</string>
+  <key>NSBonjourServices</key><array>
+    <string>_stillfail._udp</string>
+  </array>
   <key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key><true/>
   <key>ITSAppUsesNonExemptEncryption</key><false/>
   <key>LSApplicationQueriesSchemes</key><array>
     <string>comma</string>
     <string>comma-staging</string>
     <string>comma-dev</string>
+    <string>itms-beta</string>
     <string>slack</string>
   </array>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>

@@ -1,0 +1,147 @@
+// What chat_create refuses, answers its agent, and says in the opener's chat for people (sessions/opened.ts `keyOf`,
+// `opened`, `sayOpened`), for a chat opened here and one opened on another station.
+
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+import "station_common"
+import "station_ops"
+import "station_store"
+
+let CHAT_TEXT_MAX : Int = 200000
+
+fn chars_over(s : String, most : Int) -> Bool {
+  // (no more characters than bytes)
+  let bytes = s.to_bytes()
+  if bytes.length() <= most { return false }
+  let mut n = 0
+  for i in 0..<bytes.length() { if (bytes[i].to_int() & 192) != 128 { n += 1 } }
+  n > most
+}
+
+// Why a chat is not opened with these arguments, before anything of it is made (`keyOf`, `chatCreateNow`).
+fn chat_create_refusal(args : base_codec::Json) -> Option[String] {
+  let key = field(args, "key").trim()
+  if key == "" { return Some("key is required: a name of your choosing for this chat (e.g. build-android); calling again with it gives the chat made then rather than another") }
+  if chars_over(key, 120) { return Some("key is too long (at most 120 characters)") }
+  let text = field(args, "text").trim()
+  if text == "" { return Some("text is required: the first message, what the new chat's agent is to do, standing on its own") }
+  if chars_over(text, CHAT_TEXT_MAX) { return Some("text is too long (at most " + CHAT_TEXT_MAX.to_string() + " characters): put the rest in a file and attach it") }
+  if chars_over(field(args, "title").trim(), 120) { return Some("title is too long (at most 120 characters)") }
+  None
+}
+
+// A chat an agent opened, as it is told of it: its link (its key where it has none), its address and its station ("":
+// this one).
+struct OpenedChat {
+  session : String
+  link : String
+  thread : String
+  station : String
+  led : Bool
+  warning : Option[String]
+}
+
+// What the agent is told of a chat it opened (`opened`): `again`, its key had opened it before.
+fn opened_answer(made : OpenedChat, again~ : Bool = false) -> String {
+  let station = if made.station == "" { "this station" } else { "station " + made.station }
+  let where = optional(made.link).unwrap_or(made.session) + " (" + made.thread + " on " + station + ")"
+  let first = if again {
+    "This key already opened " + where + "; nothing new was opened or sent."
+  } else {
+    "Opened " + where + "; its agent is " + made.session + "."
+  }
+  let next = if made.led {
+    " You lead it: put it in your goal ledger (the direction it is of, what counts as done, the evidence it is to bring: skill stillfail-leading). Each time a turn there ends all_done or need_human (or fails), you are told here: wait for it by ending your turn waiting. What it asks is yours to decide, or to take to your person yourself. Write to its agent with session_send to its link; read it with chat_read."
+  } else {
+    " It is your person's chat now: they work with it there, what it asks goes to them and you are told nothing of it. Say where it is in your chat and do not take up or pass on its work."
+  }
+  first + next + warning_line(made.warning)
+}
+
+// What an earlier chat_create with the same `(session, key)` already recorded here.
+enum OpenedRecord {
+  OpenedNone
+  OpenedLocal(String)
+  OpenedRemote(String)
+}
+
+fn opened_local_answer(db : sql_db::Db, cloud : base_codec::Json, child : String, led : Bool) -> Result[String, sql_db::SqlError] {
+  let made = match db.first("SELECT COALESCE(s.ws,'') AS ws,t.channel,t.thread_ts FROM sessions s LEFT JOIN threads t ON t.home=s.key WHERE s.key=?1 ORDER BY t.id DESC LIMIT 1", [base_codec::json_str(child)])? {
+    Some(r) => r
+    None => Map::new()
+  }
+  let ws = optional(text_column(made, "ws")).unwrap_or(field(cloud, "workspace"))
+  let channel = text_column(made, "channel")
+  Ok(opened_answer(OpenedChat::{
+    session: child,
+    link: peer_chat_link(cloud, ws, child),
+    thread: if channel == "" { child } else { channel + "/" + text_column(made, "thread_ts") },
+    station: "",
+    led: led,
+    warning: None,
+  }, again=true))
+}
+
+// The existing record for `(session, key)` opened from this station, local or cross-station.
+// Checked before auto-placement so a retry never opens a second chat on another station.
+fn opened_record(db : sql_db::Db, cloud : base_codec::Json, session : String, key : String) -> Result[OpenedRecord, sql_db::SqlError] {
+  if key == "" { return Ok(OpenedNone) }
+  let row = match db.first(
+    "SELECT child_station,child,led FROM opened_chats WHERE parent_station='' AND parent=?1 AND key=?2 ORDER BY CASE WHEN child_station='' THEN 0 ELSE 1 END, created_at ASC LIMIT 1",
+    [base_codec::json_str(session), base_codec::json_str(key)],
+  )? {
+    Some(r) => r
+    None => return Ok(OpenedNone)
+  }
+  let child_station = text_column(row, "child_station").trim()
+  let child = text_column(row, "child")
+  let led = match sql_db::row_val(row, "led") { Num(n, _) => n != 0.0; _ => false }
+  if child_station == "" {
+    Ok(OpenedLocal(opened_local_answer(db, cloud, child, led)?))
+  } else {
+    Ok(OpenedRemote(child_station))
+  }
+}
+
+// The answer for a chat this key opened here before; None where it opened none.
+fn opened_before(db : sql_db::Db, cloud : base_codec::Json, session : String, key : String) -> Result[Option[String], sql_db::SqlError] {
+  if key == "" { return Ok(None) }
+  let row = match db.first("SELECT child,led FROM opened_chats WHERE parent_station='' AND parent=?1 AND key=?2 AND child_station='' LIMIT 1", [base_codec::json_str(session), base_codec::json_str(key)])? {
+    Some(r) => r
+    None => return Ok(None)
+  }
+  let child = text_column(row, "child")
+  let led = match sql_db::row_val(row, "led") { Num(n, _) => n != 0.0; _ => false }
+  Ok(Some(opened_local_answer(db, cloud, child, led)?))
+}
+
+// Says in the opener's chat, for people, that it opened a chat (`sayOpened`): kept in the store and said in the platform
+// thread it is in, once, as the chat is recorded. The entry written, where the opener has a thread.
+fn say_opened_in_tx(t : sql_db::Db, lang : host_upkeep::Words, session : String, args : base_codec::Json, link : String, now : Int64) -> Result[Option[(Int64, Int64)], sql_db::SqlError] {
+  let tid = match resolve_latest_thread_bounded(t, session) { Ok(Some(id)) => id; _ => return Ok(None) }
+  let surface = match t.first("SELECT surface FROM threads WHERE id=?1", [sql_db::int64_to_json(tid)])? { Some(r) => text_column(r, "surface"); None => return Ok(None) }
+  let title = optional(field(args, "title").trim()).unwrap_or(station_common::truncate_utf16(field(args, "text").trim().split("\n")[0], 60))
+  let chat = chat_named(surface, title, optional(link))
+  let word = if field(args, "for") == "me" { "station.session.opened" } else { "station.session.openedForPerson" }
+  let code = station_ops::notice_code(word, args=[("chat", base_codec::json_str(chat))])
+  let (n, _) = station_says_in_tx(t, session, tid, lang.tr(word, [("chat", chat)]), now, notice=Some(station_store::EntryNotice::coded(code)))?
+  Ok(Some((tid, n)))
+}
+
+// The account the person a chat is opened for is known by here ("": none known, or several): the opener's own where it is
+// opened for who started that, else theirs by their email, else a preset's maker's where they are that person.
+fn opened_for_sub(db : sql_db::Db, session : String, person : String, starter : String, preset : base_codec::Json) -> Result[String, sql_db::SqlError] {
+  if person == starter {
+    match db.first("SELECT sub FROM session_creators WHERE session_key=?1", [base_codec::json_str(session)])? {
+      Some(r) if text_column(r, "sub") != "" => return Ok(text_column(r, "sub"))
+      _ => if preset is Null { return Ok("") }
+    }
+  }
+  let email = station_common::ascii_lower(person.trim())
+  if email == "" { return Ok("") }
+  let known = db.all("SELECT DISTINCT sub FROM session_creators WHERE email_lower=?1 AND sub!='' LIMIT 2", [base_codec::json_str(email)])?
+  if known.length() == 1 { return Ok(text_column(known[0], "sub").trim()) }
+  if known.length() == 0 && station_common::ascii_lower(field(preset, "createdBy").trim()) == email { return Ok(field(preset, "owner").trim()) }
+  Ok("")
+}

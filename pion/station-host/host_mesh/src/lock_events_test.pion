@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "crypto"
 import "form"
@@ -233,7 +234,8 @@ test "lock-events parity: workspace lock pin/extend/reset, moved force_word chan
   debug_assert(le_is_null_field(dj_r, "head"), "reset lock event carries head: null")
 }
 
-test "GET /lock and GET /lock/person serves 1:1 parity with Node (including rootout, told, unconditional builds) and Plane MemberQueue push" {
+test "GET /lock and GET /lock/person serves 1:1 parity with Node (including rootout, told, unconditional builds) and Plane MemberQueue push" (w : World) {
+  station_sys::set_world(w)
   let st_seed = lp_seed(1131)
   let st_id = lp_pub_hex(st_seed)
   let (_, store) = le_store_two_ws(st_seed, st_id)
@@ -250,7 +252,7 @@ test "GET /lock and GET /lock/person serves 1:1 parity with Node (including root
   let (st_unpinned, body_unpinned) = plane.lock_route(v_home, "GET", "", "", secs * 1000L, secs)
   debug_assert(st_unpinned == 200, "unpinned GET /lock == 200")
   let s_unpinned = le_serves_list(body_unpinned)
-  let expected_lock = ["person", "devices", "device-keys", "told", "forks", "bodies", "logs", "builds", "carried", "bind", "rootout", "heads", "person-retire"]
+  let expected_lock = ["person", "devices", "device-keys", "told", "forks", "bodies", "logs", "builds", "carried", "bind", "rootout", "heads", "person-retire", "moved-return", "vault-reset"]
   debug_assert(s_unpinned == expected_lock, "unpinned GET /lock serves exact 1:1 with Node")
   let ju = match base_codec::json_parse(body_unpinned) { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(base_codec::json_get(ju, "builds").is_some(), "unpinned GET /lock includes unconditional builds")
@@ -309,7 +311,8 @@ test "GET /lock and GET /lock/person serves 1:1 parity with Node (including root
   debug_assert(pevs[0].3 == "person\u{0}" + pgen, "person event key")
 }
 
-test "R2 regressions: joined CLI reset reload, POST /lock/person partial-write event, join_completed baseline, moved email force_word" {
+test "R2 regressions: joined CLI reset reload, POST /lock/person partial-write event, join_completed baseline, moved email force_word" (w : World) {
+  station_sys::set_world(w)
   let st_seed = lp_seed(1141)
   let st_id = lp_pub_hex(st_seed)
   let (fs, store) = le_store_two_ws(st_seed, st_id)
@@ -716,4 +719,32 @@ test "R3 P1: reload_lock_if_changed 3-state fail-closed EIO -> broken lock denie
   fs.files.set(home_path, valid_home_raw)
   debug_assert(store.reload_lock_if_changed(secs.to_double()), "home R5: recovery from corrupt JSON returns true")
   debug_assert(check_admit(None), "home R5: admission restored")
+}
+
+test "organization ownership survives a signed owner POST /lock and the next state frame" {
+  let seed = lp_seed(1131)
+  let id = lp_pub_hex(seed)
+  let (fs, store) = le_store_two_ws(seed, id)
+  let plane = lrp_plane(store, seed, id)
+  let secs = 1700000200L
+  let alice = lp_seed(1132)
+  let device = lp_pub_hex(alice)
+  let owner = lrp_viewer("ws-home", "alice", "owner", device, home=true)
+  let genesis = lrp_genesis("ws-home", [lrp_member_j("alice", "owner")],
+    [lrp_device_j(device, "alice", "ed25519:" + device)], [id], alice)
+  let post = base_codec::json_stringify(base_codec::json_obj([("entries", base_codec::json_arr([station_rules_bridge::form_to_base(genesis)]))]))
+  let (_, local) = le_store_two_ws(seed, id)
+  let control = lrp_plane(local, seed, id)
+  debug_assert(control.lock_route(owner, "POST", "", post, secs * 1000L, secs).0 == 200, "valid signed genesis")
+  let raw = "{\"type\":\"state\",\"workspace\":\"ws-home\",\"peers\":[],\"org\":{\"id\":\"team\",\"managed\":true,\"workspaces\":[\"ws-home\"]},\"workspaces\":[]}"
+  let frame = match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }
+  let _ = station_cloud::apply_frame(store, frame, secs)
+  for viewer in [owner, Viewer::{ ..owner, managed_by_org: true }] {
+    let (status, body) = plane.lock_route(viewer, "POST", "", post, secs * 1000L, secs)
+    debug_assert(status == 403 && body.contains("station.refused.org.managedStation"), body)
+  }
+  debug_assert(persist_rig_pending_lock_in_store(store, "ws-home", station_cloud::hash_of_entry(genesis)) is Err(_), "no pending lock")
+  debug_assert(!fs.files.contains(station_cloud::lock_path("/data")) && !fs.files.contains(station_cloud::pending_lock_path("/data")), "no disk writes")
+  let _ = station_cloud::apply_frame(store, frame, secs + 1L)
+  debug_assert(store.chain(ws=None).is_none() && store.managed_by_org(), "managed after state refresh")
 }

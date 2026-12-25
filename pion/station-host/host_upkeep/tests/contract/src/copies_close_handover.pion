@@ -99,11 +99,15 @@ fn close_station(
   w : World, data : String, target : String, handover : Bool,
   ready : (host_upkeep::CopiesHandle) -> Unit,
 ) -> Unit {
+  if !handover {
+    debug_assert(station_sys::write_file_atomic(data + "/config.json", "{\"backup\":{\"stations\":\"auto\"}}".to_bytes()), "enable peer backup")
+  }
   let here = if handover { CL_P1 } else { CL_ORIGIN }
   let peer = if handover { CL_P2 } else { CL_P1 }
   let plane = host_mesh::PlaneInbox::new()
   let exports : host_runtime::BoundedChan[host_upkeep::ExportAsk] = host_runtime::BoundedChan::new(16)
   let started : Channel[Bool] = Channel::new(1)
+  let look_done : Channel[Bool] = Channel::new(1)
   let interrupted : Channel[Bool] = Channel::new(1)
   let delivered : Channel[Bool] = Channel::new(1)
   let offline = AtomicInt::new(0)
@@ -113,6 +117,7 @@ fn close_station(
       let mut hellos = 0
       let mut failed = false
       let verified : Map[String,Bool] = Map::new()
+      let looked : Map[String,Bool] = Map::new()
       while let Some(m) = cl_asked(plane.input.recv()) {
         match m {
           host_mesh::PlaneMessage::Rosters(reply) => {
@@ -125,11 +130,24 @@ fn close_station(
             debug_assert(to == peer, "only the current peer is reachable")
             let _ = asks.fetch_add(1)
             if offline.load() != 0 { reply.tell_unreached("offline"); continue }
-            // Copies sends hello after the initial synchronous levels. Leave the replies pending
-            // so they cannot trigger another level while the origin closes.
+            // Copies sends hello (with `encodings`) after the initial synchronous levels; leave
+            // those replies pending so they cannot trigger another level while closing.
+            // Background restorable discovery sends replica.hello without `encodings`; reply
+            // unreached immediately so ask_place_once neither waits 250ms nor sends replica.list.
             if method == "replica.hello" {
-              hellos += 1
-              if hellos == 2 { let _ = started.send(true) }
+              match base_codec::json_get(req, "encodings") {
+                Some(Arr(_)) => {
+                  hellos += 1
+                  if hellos == 2 { let _ = started.send(true) }
+                }
+                _ => {
+                  reply.tell_unreached("offline")
+                  if !looked.contains(ws) {
+                    looked.set(ws, true)
+                    if looked.length() == 2 { let _ = look_done.send(true) }
+                  }
+                }
+              }
               continue
             }
             if handover && ws == CL_HOME && !failed && method == "replica.put" && jstr(req,"kind") == "head" {
@@ -171,6 +189,7 @@ fn close_station(
       let _ = close_held(host_upkeep::kept_root(data), CL_HOME)
       h.advance_clock_ms(5000L)
       debug_assert(delivered.recv_timeout(6000L) is Ok(Some(true)), "resume both workspaces without the origin")
+      debug_assert(look_done.recv_timeout(6000L) is Ok(Some(true)), "initial restorable look finished")
     }
     offline.store(1)
     let before = asks.load()

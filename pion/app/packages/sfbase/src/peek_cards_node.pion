@@ -744,6 +744,9 @@ pub fn peek_note_node(parent : view::View, words : () -> String, loc~ : String =
 pub fn link_card_node(v : view::View, mark : () -> Option[String], title : () -> String, line : () -> String, gone : () -> Bool, press : () -> Unit, loc~ : String = "") -> Unit {
   v.box(made_for=loc, fn(b) {
     sf::style_node(b, fn() { link_card_box() }, loc="src/sfbase/peek_cards_node.pion@stillfail")
+    if sf::comma_look_now() {
+      b.radius(.Is(sf::comma_float_corner), loc="src/sfbase/peek_cards_node.pion@stillfail").edge(.By(fn() { sf::surface_outline() }), loc="src/sfbase/peek_cards_node.pion@stillfail") |> ignore
+    }
     sf::presses_node(b, press)
     b.says(.By(fn() { Some(view::said(.Link, label=title())) }), loc="src/sfbase/peek_cards_node.pion@stillfail") |> ignore
     link_mark_node(b, mark, loc="src/sfbase/peek_cards_node.pion@stillfail")

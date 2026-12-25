@@ -1,0 +1,364 @@
+// Batch first-page fetch and apart-aware keyset seek helpers for `merge_visible`.
+// Avoids K SQLite round trips on multi-station first frames (`prefix == []`) and
+// keeps unpinned refills on the `chat_visible` covering index via keyset seek.
+
+import "base_codec"
+import "shell"
+import "sql"
+
+fn visible_batch_leg(pred : String, mine_val : String) -> String {
+  "SELECT id, pinned_at, last_active, ord FROM chat INDEXED BY chat_visible " +
+  "WHERE station = j.value AND archived = 0 AND coalesce(led, 0) = 0 AND coalesce(hidden, 0) = 0 " +
+  pred + "AND (mine = 1) = " + mine_val + " "
+}
+
+let visible_station_plain : String = visible_at + "AND (mine = 1) = "
+
+let visible_after_apart : String = visible_at +
+"AND pinned_at IS NULL AND last_active <= ?2 AND (last_active < ?2 OR ord > ?3 OR (ord = ?3 AND id > ?4)) " +
+"AND (?5 = '' OR thread IS NULL OR instr(?5, char(1) || station || char(2) || thread || char(1)) = 0) " +
+"AND (?6 = '' OR session IS NULL OR instr(?6, char(1) || station || char(2) || session || char(1)) = 0) " +
+"AND (mine = 1) = "
+
+// `CAST(... AS TEXT)` preserves full 64-bit Int64 (including > 2^53 and negative values);
+// `printf('%!.17g', ord)` preserves IEEE-754 Double round-trip precision across SQLite versions
+// (SQLite's JSON real formatter prints only 15 digits, which breaks exact `ord = ?3` seeks).
+fn merge_visible_batch_sql(mine : Bool, apart : Bool) -> String {
+  let pred = if apart { "AND " + visible_apart + " " } else { "" }
+  let inner = if mine {
+    visible_batch_leg(pred, "1")
+  } else {
+    "SELECT id, pinned_at, last_active, ord FROM (" +
+    visible_batch_leg(pred, "0") +
+    "UNION ALL " +
+    visible_batch_leg(pred, "1") + ") "
+  }
+  "SELECT j.value, (SELECT json_group_array(json_array(id, CAST(pinned_at AS TEXT), CAST(last_active AS TEXT), printf('%!.17g', ord))) FROM (" +
+  inner + "ORDER BY pinned_at DESC, last_active DESC, ord, id LIMIT ?2)) FROM json_each(?1) j"
+}
+
+fn visible_seek_batch_leg(pred : String, mine_val : String) -> String {
+  "SELECT id, pinned_at, last_active, ord FROM chat INDEXED BY chat_visible " +
+  "WHERE station = json_extract(j.value, '$[0]') AND archived = 0 AND coalesce(led, 0) = 0 AND coalesce(hidden, 0) = 0 " +
+  "AND pinned_at IS NULL AND last_active <= CAST(json_extract(j.value, '$[1]') AS INTEGER) " +
+  "AND (last_active < CAST(json_extract(j.value, '$[1]') AS INTEGER) OR ord > CAST(json_extract(j.value, '$[2]') AS REAL) OR (ord = CAST(json_extract(j.value, '$[2]') AS REAL) AND id > json_extract(j.value, '$[3]'))) " +
+  pred + "AND (mine = 1) = " + mine_val + " "
+}
+
+fn merge_visible_seek_batch_sql(mine : Bool, apart : Bool) -> String {
+  let pred = if apart { "AND " + visible_apart + " " } else { "" }
+  let inner = if mine {
+    visible_seek_batch_leg(pred, "1")
+  } else {
+    "SELECT id, pinned_at, last_active, ord FROM (" +
+    visible_seek_batch_leg(pred, "0") +
+    "UNION ALL " +
+    visible_seek_batch_leg(pred, "1") + ") "
+  }
+  "SELECT json_extract(j.value, '$[0]'), (SELECT json_group_array(json_array(id, CAST(pinned_at AS TEXT), CAST(last_active AS TEXT), printf('%!.17g', ord))) FROM (" +
+  inner + "ORDER BY pinned_at DESC, last_active DESC, ord, id LIMIT ?2)) FROM json_each(?1) j"
+}
+
+fn seek_batch_eligible(station : String, r : ChatWindowRow) -> Bool {
+  r.pinned_at.is_none() &&
+  !station.contains("\u{0}") &&
+  !r.id.contains("\u{0}") &&
+  r.ord == r.ord &&
+  (r.ord - r.ord) == 0.0 &&
+  r.ord >= -9007199254740991.0 &&
+  r.ord <= 9007199254740991.0 &&
+  r.ord.to_int64().to_double() == r.ord
+}
+
+fn merge_visible_seek_sql(mine : Bool, apart : Bool) -> String {
+  let leg = if apart { visible_after_apart } else { visible_after }
+  let lim = if apart { "?7" } else { "?5" }
+  (if mine { "" } else { leg + "0 UNION ALL " }) +
+  leg + "1 ORDER BY pinned_at DESC, last_active DESC, ord, id LIMIT " + lim
+}
+
+fn merge_visible_stmt_sql(mine : Bool, apart : Bool) -> String {
+  let leg = if apart { visible_station } else { visible_station_plain }
+  let lim = if apart { "?4 OFFSET ?5" } else { "?2 OFFSET ?3" }
+  (if mine { "" } else { leg + "0 UNION ALL " }) +
+  leg + "1 ORDER BY pinned_at DESC, last_active DESC, ord, id LIMIT " + lim
+}
+
+fn batch_int64(j : base_codec::Json) -> Option[Int64] {
+  match j {
+    base_codec::Json::Str(s) => match base_codec::parse_int64_str(s) {
+      Some(v) => Some(v)
+      None => match s.to_double() {
+        Some(d) => Some(d.to_int64())
+        None => None
+      }
+    }
+    base_codec::Json::Num(d, repr) => if repr.length() > 0 {
+      match base_codec::parse_int64_str(repr) {
+        Some(v) => Some(v)
+        None => Some(d.to_int64())
+      }
+    } else {
+      Some(d.to_int64())
+    }
+    _ => None
+  }
+}
+
+fn batch_opt_int64(j : base_codec::Json) -> Option[Option[Int64]] {
+  match j {
+    base_codec::Json::Null => Some(None)
+    _ => match batch_int64(j) {
+      Some(v) => Some(Some(v))
+      None => None
+    }
+  }
+}
+
+fn batch_double(j : base_codec::Json) -> Option[Double] {
+  match j {
+    base_codec::Json::Str(s) => if s == "Inf" || s == "+Inf" || s == "Infinity" || s == "+Infinity" {
+      Some(1.0 / 0.0)
+    } else if s == "-Inf" || s == "-Infinity" {
+      Some(-1.0 / 0.0)
+    } else {
+      s.to_double()
+    }
+    base_codec::Json::Num(d, _) => Some(d)
+    _ => None
+  }
+}
+
+fn batch_window_row(station : String, j : base_codec::Json) -> Option[ChatWindowRow] {
+  let c = match j {
+    base_codec::Json::Arr(c) if c.length() == 4 => c
+    _ => return None
+  }
+  let id = match c[0] {
+    base_codec::Json::Str(s) => s
+    _ => return None
+  }
+  let pinned_at = match batch_opt_int64(c[1]) {
+    Some(v) => v
+    None => return None
+  }
+  let last_active = match batch_int64(c[2]) {
+    Some(v) => v
+    None => return None
+  }
+  let ord = match batch_double(c[3]) {
+    Some(d) => d
+    None => return None
+  }
+  Some(ChatWindowRow::{ station, archived: 0, id, pinned_at, last_active, ord })
+}
+
+fn read_visible_batch(
+  db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String, (Int, Int)]],
+  batch_stations : Array[String], n : Int, size : Int, more : Int,
+  apart : Bool, kt : sql::SqlParam, ks : sql::SqlParam, heap : Array[WindowPage],
+) -> sql::SqlResult[Unit] {
+  let stmt = merge_visible_batch_sql(q.mine, apart)
+  let args = [json_array_param(batch_stations), sql::SqlParam::Int(size)]
+  if apart { args.push(kt); args.push(ks) }
+  let bad : Array[Bool] = [false]
+  match db.query_each(stmt, args, fn(r : sql::SqlRow) -> Bool {
+    let station = r.col_text(0)
+    let rows : Array[ChatWindowRow] = []
+    if !r.col_is_null(1) {
+      let text = r.col_text(1)
+      if text.length() > 0 && text != "[]" {
+        match base_codec::json_parse(text) {
+          base_codec::JsonParseResult::Ok(base_codec::Json::Arr(items)) => {
+            for item in items {
+              match batch_window_row(station, item) {
+                Some(row) => rows.push(row)
+                None => { bad[0] = true; return false }
+              }
+            }
+          }
+          _ => { bad[0] = true; return false }
+        }
+      }
+    }
+    if rows.length() > 0 {
+      let end = rows.length()
+      let count = match counts { Some(ns) => ns.get(station).unwrap_or((n, 0)).0; None => n }
+      let next = if end == size && end < more && end < count { end } else { 0 }
+      heap.push(WindowPage::{ rows, at: 0, next })
+    }
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  if bad[0] {
+    return sql::SqlResult::Err(shell::ShellError::{ message: "visible batch: malformed row" })
+  }
+  sql::SqlResult::Ok(())
+}
+
+fn merge_visible_page(
+  db : sql::Sql, counts : Option[Map[String, (Int, Int)]], cursors : Map[String, (Int, ChatWindowRow)],
+  n : Int, more : Int, first : Int, apart : Bool, seek : String, stmt : String,
+  kt : sql::SqlParam, ks : sql::SqlParam, station : String, offset : Int, last : Option[ChatWindowRow],
+) -> sql::SqlResult[WindowPage] {
+  let start = match cursors.get(station) { Some((i, _)) => i; None => 0 }
+  let read = offset - start
+  let want = if read == 0 { first } else { read }
+  let size = if want < more - read { want } else { more - read }
+  let rows : Array[ChatWindowRow] = []
+  let got = match last {
+    Some(r) if r.pinned_at.is_none() => {
+      let args = [sql::SqlParam::Text(station), sql::SqlParam::Int64(r.last_active),
+        sql::SqlParam::Double(r.ord), sql::SqlParam::Text(r.id)]
+      if apart { args.push(kt); args.push(ks) }
+      args.push(sql::SqlParam::Int(size))
+      read_window(db, seek, args, rows)
+    }
+    _ => {
+      let args = if apart {
+        [sql::SqlParam::Text(station), kt, ks, sql::SqlParam::Int(size), sql::SqlParam::Int(offset)]
+      } else {
+        [sql::SqlParam::Text(station), sql::SqlParam::Int(size), sql::SqlParam::Int(offset)]
+      }
+      read_window(db, stmt, args, rows)
+    }
+  }
+  match got {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
+  let end = offset + rows.length()
+  let count = match counts { Some(ns) => ns.get(station).unwrap_or((n, 0)).0; None => n }
+  let next = if rows.length() == size && end - start < more && end < count { end } else { 0 }
+  sql::SqlResult::Ok(WindowPage::{ rows: rows, at: 0, next: next })
+}
+
+fn read_visible_seek_batch(
+  db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String, (Int, Int)]],
+  cursors : Map[String, (Int, ChatWindowRow)],
+  seek_entries : Array[(String, Int, ChatWindowRow)], n : Int, size : Int, more : Int,
+  apart : Bool, kt : sql::SqlParam, ks : sql::SqlParam, heap : Array[WindowPage],
+) -> sql::SqlResult[Unit] {
+  let stmt = merge_visible_seek_batch_sql(q.mine, apart)
+  let items : Array[base_codec::Json] = []
+  let offsets : Map[String, Int] = Map::new()
+  for entry in seek_entries {
+    let (station, offset, row) = entry
+    offsets.set(station, offset)
+    items.push(base_codec::json_arr([
+      base_codec::json_str(station),
+      base_codec::json_str(row.last_active.to_string()),
+      base_codec::json_str(row.ord.to_int64().to_string()),
+      base_codec::json_str(row.id),
+    ]))
+  }
+  let args = [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(items))), sql::SqlParam::Int(size)]
+  if apart { args.push(kt); args.push(ks) }
+  let bad : Array[Bool] = [false]
+  match db.query_each(stmt, args, fn(r : sql::SqlRow) -> Bool {
+    let station = r.col_text(0)
+    let rows : Array[ChatWindowRow] = []
+    if !r.col_is_null(1) {
+      let text = r.col_text(1)
+      if text.length() > 0 && text != "[]" {
+        match base_codec::json_parse(text) {
+          base_codec::JsonParseResult::Ok(base_codec::Json::Arr(arr)) => {
+            for item in arr {
+              match batch_window_row(station, item) {
+                Some(row) => rows.push(row)
+                None => { bad[0] = true; return false }
+              }
+            }
+          }
+          _ => { bad[0] = true; return false }
+        }
+      }
+    }
+    if rows.length() > 0 {
+      let offset = offsets.get(station).unwrap_or(0)
+      let start = match cursors.get(station) { Some((i, _)) => i; None => 0 }
+      let end = offset + rows.length()
+      let count = match counts { Some(ns) => ns.get(station).unwrap_or((n, 0)).0; None => n }
+      let next = if rows.length() == size && end - start < more && end < count { end } else { 0 }
+      heap.push(WindowPage::{ rows, at: 0, next })
+    }
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  if bad[0] {
+    return sql::SqlResult::Err(shell::ShellError::{ message: "visible seek batch: malformed row" })
+  }
+  sql::SqlResult::Ok(())
+}
+
+fn fill_visible_heap(
+  db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String, (Int, Int)]],
+  stations : Array[String], prefix_len : Int, cursors : Map[String, (Int, ChatWindowRow)],
+  n : Int, more : Int, first : Int, apart : Bool, seek : String, stmt : String,
+  kt : sql::SqlParam, ks : sql::SqlParam, heap : Array[WindowPage],
+) -> sql::SqlResult[Unit] {
+  let size = if first < more { first } else { more }
+  if prefix_len == 0 {
+    let batch_stations : Array[String] = []
+    for station in stations {
+      if counts is Some(ns) && ns.get(station) is Some((count, _)) && count <= 0 { continue }
+      batch_stations.push(station)
+    }
+    if batch_stations.length() > 1 {
+      return read_visible_batch(db, q, counts, batch_stations, n, size, more, apart, kt, ks, heap)
+    }
+  } else {
+    let zero_stations : Array[String] = []
+    let seek_entries : Array[(String, Int, ChatWindowRow)] = []
+    let fallback_entries : Array[(String, Int, Option[ChatWindowRow])] = []
+    for station in stations {
+      let cursor = cursors.get(station)
+      let (offset, last) = match cursor { Some((i, row)) => (i, Some(row)); None => (0, None) }
+      if counts is Some(ns) && ns.get(station) is Some((count, _)) && offset >= count { continue }
+      match last {
+        None => zero_stations.push(station)
+        Some(r) if seek_batch_eligible(station, r) => seek_entries.push((station, offset, r))
+        _ => fallback_entries.push((station, offset, last))
+      }
+    }
+    if zero_stations.length() >= 2 {
+      match read_visible_batch(db, q, counts, zero_stations, n, size, more, apart, kt, ks, heap) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    } else if zero_stations.length() == 1 {
+      fallback_entries.push((zero_stations[0], 0, None))
+    }
+    if seek_entries.length() >= 2 {
+      match read_visible_seek_batch(db, q, counts, cursors, seek_entries, n, size, more, apart, kt, ks, heap) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    } else if seek_entries.length() == 1 {
+      let (st, off, row) = seek_entries[0]
+      fallback_entries.push((st, off, Some(row)))
+    }
+    for entry in fallback_entries {
+      let (station, offset, last) = entry
+      match merge_visible_page(db, counts, cursors, n, more, first, apart, seek, stmt, kt, ks, station, offset, last) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(p) => if p.rows.length() > 0 { heap.push(p) }
+      }
+    }
+    return sql::SqlResult::Ok(())
+  }
+  for station in stations {
+    let cursor = cursors.get(station)
+    let (offset, last) = match cursor { Some((i, row)) => (i, Some(row)); None => (0, None) }
+    if counts is Some(ns) && ns.get(station) is Some((count, _)) && offset >= count { continue }
+    match merge_visible_page(db, counts, cursors, n, more, first, apart, seek, stmt, kt, ks, station, offset, last) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(p) => if p.rows.length() > 0 { heap.push(p) }
+    }
+  }
+  sql::SqlResult::Ok(())
+}

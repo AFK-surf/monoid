@@ -1,0 +1,739 @@
+import "codec"
+import "collections"
+import "glass"
+import "paint"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// 经典模式 (ClassicPage): account-synced switches to give monoid traditional AI harness interactions.
+
+///|
+/// Whether chat `r`'s composer currently holds focus with an active IME composition.
+pub fn chat_composing(r : sfbase::ChatRef) -> Bool {
+  collections::ordered_map_get_mapkey(sfbase::writings, r.station + ":" + r.session) is Some(w) &&
+  w.field.focused() &&
+  w.field.composing()
+}
+
+///|
+/// Whether any open composer currently holds focus with an active IME composition.
+pub fn any_composer_composing() -> Bool {
+  collections::ordered_map_values_iter(sfbase::writings).any(fn(w) { w.field.focused() && w.field.composing() })
+}
+
+///|
+/// Handle Esc in an open chat when `classic.escStop` is on: stop running or queued agents (not idle watches).
+/// Returns true when Esc was consumed.
+pub fn chat_esc_stop(src : sfbase::Source, r : sfbase::ChatRef) -> Bool {
+  guard sfbase::classic_on_station_now(r.station, "escStop") && !src.read_only && !sfbase::chat_moving(src, r) else { return false }
+  if collections::ordered_map_get_mapkey(sfbase::writings, r.station + ":" + r.session) is Some(w) && ((w.field.focused() && w.field.composing()) || recall_on(w.key)) {
+    return false
+  }
+  let agents = match settings::field(sfbase::chat_head_json(src, r), "agents") {
+    Some(codec::Json::Array(xs)) => xs
+    _ => []
+  }
+  let keys : Array[String] = []
+  for a in agents {
+    let ag = sfbase::agent_of(a)
+    if ag.key != "" && (ag.status == "running" || ag.status == "queued") {
+      keys.push(ag.key)
+    }
+  }
+  guard !keys.is_empty() else { return false }
+  for key in keys {
+    agent_stop(src, r, key)
+  }
+  true
+}
+
+///|
+fn classic_title_key(id : String) -> String {
+  match id {
+    "stopOnEmpty" => "web-pages.classic.stopOnEmpty.title"
+    "escStop" => "web-pages.classic.escStop.title"
+    "composerOpen" => "web-pages.classic.composerOpen.title"
+    "autoScroll" => "web-pages.classic.autoScroll.title"
+    "workingStop" => "web-pages.classic.workingStop.title"
+    "instantReply" => "web-pages.classic.instantReply.title"
+    "modelInstant" => "web-pages.classic.modelInstant.title"
+    _ => "web-pages.classic.all.title"
+  }
+}
+
+///|
+fn classic_desc_key(id : String) -> String {
+  match id {
+    "stopOnEmpty" => "web-pages.classic.stopOnEmpty.description"
+    "escStop" => "web-pages.classic.escStop.description"
+    "composerOpen" => "web-pages.classic.composerOpen.description"
+    "autoScroll" => "web-pages.classic.autoScroll.description"
+    "workingStop" => "web-pages.classic.workingStop.description"
+    "instantReply" => "web-pages.classic.instantReply.description"
+    "modelInstant" => "web-pages.classic.modelInstant.description"
+    _ => "web-pages.classic.all.description"
+  }
+}
+
+///|
+fn classic_account_sub(here : settings::Here) -> String {
+  sfbase::workspace_owners_version.get() |> ignore
+  if here.workspace != "" {
+    let owner = sfbase::workspace_owner_of(here.workspace)
+    if owner != "" {
+      return owner
+    }
+  }
+  here.sub
+}
+
+///|
+pub fn classic_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
+  let sub = fn() { classic_account_sub(here()) }
+  let wide = fn() { sf::width_is_wide(width) }
+  let blocks = fn() {
+    if wide() {
+      ["all", "row:0", "row:1", "row:2", "row:3"]
+    } else {
+      ["all", "card:stopOnEmpty", "card:escStop", "card:workingStop", "card:composerOpen", "card:autoScroll", "card:instantReply", "card:modelInstant"]
+    }
+  }
+  sf::page_node(
+    v,
+    fn() { sf::t("web-pages.classic.title") },
+    on_back=on_back,
+    frame=frame,
+    said?=said,
+    width?=width,
+    lead=fn() { sf::t("web-pages.classic.lead") },
+    blocks,
+    fn(b, key) {
+      if key == "all" {
+        classic_all_card_node(b, core, sub, wide)
+      } else if key.starts_with("row:") {
+        classic_pair_row_node(b, core, sub, key)
+      } else {
+        let id = key.replace("card:", "")
+        let is_last = id == "modelInstant"
+        b.box(fn(wrap) {
+          wrap.padding(.Is((0.0, 0.0, 0.0, if is_last { 0.0 } else { 12.0 })), loc="src/sfpages/classic.pion@stillfail") |> ignore
+          classic_feature_card_node(wrap, core, sub, id)
+        }, loc="src/sfpages/classic.pion@stillfail")
+        |> ignore
+      }
+    },
+  )
+}
+
+///|
+fn classic_words(parent : view::View, text : () -> String, style : ui::TextStyle, ink : () -> Int64) -> view::View {
+  parent.box(fn(w) {
+    w
+    .words(.By(text), loc="src/sfpages/classic.pion@stillfail")
+    .words_look(.By(fn() { ui::style_words(style) }), loc="src/sfpages/classic.pion@stillfail")
+    .ink(.By(ink), loc="src/sfpages/classic.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/classic.pion@stillfail")
+}
+
+///|
+/// A card's note's lines balanced, no word or two left on the last one (a switch row's note is).
+let classic_note_even : ui::TextStyle = ui::text_style(balance=true)
+
+///|
+fn classic_count_pill_node(parent : view::View, count : () -> Int) -> Unit {
+  parent.show(at_once=true, fn() { count() > 0 }, fn(slot) {
+    slot.box(fn(pill) {
+      pill
+      .padding(.Is((9.0, 3.0, 9.0, 3.0)), loc="src/sfpages/classic.pion@stillfail")
+      .radius(.Is(10.0), loc="src/sfpages/classic.pion@stillfail")
+      .ground(.By(fn() { sf::theme().p.accent_bg }), loc="src/sfpages/classic.pion@stillfail")
+      .shrink(.Is(0.0), loc="src/sfpages/classic.pion@stillfail")
+      |> ignore
+      sf::words_node(pill, fn() { sf::t("web-pages.classic.enabledCount", args=[("n", count().to_string())]) }, fn() { classic_count_words }, loc="src/sfpages/classic.pion@stillfail") |> ignore
+    }, loc="src/sfpages/classic.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/classic.pion@stillfail")
+}
+
+///|
+fn classic_all_card_node(parent : view::View, core : settings::Core, sub : () -> String, wide : () -> Bool) -> Unit {
+  let prefs = fn() { (core.topic)("prefs", collections::ordered_map_new()).get().value }
+  let count = fn() { settings::classic_count_from(prefs(), sub=sub()) }
+  let all_title = fn() { sf::t("web-pages.classic.all.title") }
+  let all_note = fn() { sf::t("web-pages.classic.all.description") }
+  let all_on = fn() { settings::classic_all_on(core, sub=sub()) }
+  let locked = fn() { sub().starts_with("\u{3}") }
+  let set_all = fn(on : Bool) {
+    let target_sub = signals::untracked(sub)
+    settings::set_classic_all(core, on, sub=target_sub)
+  }
+  parent.box(fn(wrap) {
+    wrap.padding(.By(fn() { (0.0, 0.0, 0.0, if wide() { 16.0 } else { 12.0 }) }), loc="src/sfpages/classic.pion@stillfail") |> ignore
+    wrap.box(fn(card) {
+      sf::settings_card_shell_node(card)
+      card.padding(.By(fn() { if wide() { (16.0, 10.0, 16.0, 10.0) } else { (16.0, 16.0, 16.0, 16.0) } }), loc="src/sfpages/classic.pion@stillfail") |> ignore
+      sf::control_row_node(card, all_title, fn(end) {
+        classic_count_pill_node(end, count)
+        sf::switch_node(end, all_on, set_all, all_title, disabled=locked, loc="src/sfpages/classic.pion@stillfail")
+      }, note=all_note, in_words=true, loc="src/sfpages/classic.pion@stillfail")
+    }, loc="src/sfpages/classic.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/classic.pion@stillfail")
+  |> ignore
+}
+
+///|
+fn classic_pair_row_node(parent : view::View, core : settings::Core, sub : () -> String, row_key : String) -> Unit {
+  let (left_id, right_id) = match row_key {
+    "row:0" => ("stopOnEmpty", "escStop")
+    "row:1" => ("workingStop", "composerOpen")
+    "row:2" => ("autoScroll", "instantReply")
+    _ => ("modelInstant", "")
+  }
+  let foot = if row_key == "row:3" { 0.0 } else { 12.0 }
+  parent.box(fn(wrap) {
+    wrap.padding(.Is((0.0, 0.0, 0.0, foot)), loc="src/sfpages/classic.pion@stillfail") |> ignore
+    wrap.box(fn(r) {
+      r.row(.Is(true), loc="src/sfpages/classic.pion@stillfail").gap(.Is(12.0), loc="src/sfpages/classic.pion@stillfail").lines_up(.Is(Option::None), loc="src/sfpages/classic.pion@stillfail") |> ignore
+      for id in [left_id, right_id] {
+        r.box(fn(slot) {
+          slot.grow(.Is(1.0), loc="src/sfpages/classic.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/classic.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/classic.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/classic.pion@stillfail") |> ignore
+          if id != "" { classic_feature_card_node(slot, core, sub, id) }
+        }, loc="src/sfpages/classic.pion@stillfail")
+        |> ignore
+      }
+    }, loc="src/sfpages/classic.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/classic.pion@stillfail")
+  |> ignore
+}
+
+///|
+fn classic_feature_card_node(parent : view::View, core : settings::Core, sub : () -> String, id : String) -> Unit {
+  let on = fn() { settings::classic_on(core, id, sub=sub()) }
+  let locked = fn() { sub().starts_with("\u{3}") }
+  let title = fn() { sf::t(classic_title_key(id)) }
+  let note = fn() { sf::t(classic_desc_key(id)) }
+  parent.box(fn(card) {
+    sf::settings_card_shell_node(card)
+    card.padding(.Is((sf::picture_card_in, sf::picture_card_in, sf::picture_card_in, 16.0)), loc="src/sfpages/classic.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/classic.pion@stillfail") |> ignore
+    classic_stage_node(card, id, on)
+    card.box(fn(body) {
+      body.padding(.Is((16.0 - sf::picture_card_in, 12.0, 16.0 - sf::picture_card_in, 0.0)), loc="src/sfpages/classic.pion@stillfail") |> ignore
+      // (as every setting's row: its switch in the middle of its title's line, on a line of its own where the two do
+      // not fit, its note 2 under it)
+      body.box(fn(hdr) {
+        hdr.row(.Is(true), loc="src/sfpages/classic.pion@stillfail").wraps(.Is(Some(6.0)), loc="src/sfpages/classic.pion@stillfail").gap(.Is(12.0), loc="src/sfpages/classic.pion@stillfail").lies_along(.Is(view::Lies::End), loc="src/sfpages/classic.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail") |> ignore
+        let name = sf::words_node(hdr, title, fn() { sf::theme().rows.title }, loc="src/sfpages/classic.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/classic.pion@stillfail")
+        // (wide there is always room for both: measured once, in what the switch leaves it)
+        if sf::look_node(hdr) is .Wide {
+          name.basis(.Is(Some(0.0)), loc="src/sfpages/classic.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/classic.pion@stillfail") |> ignore
+        }
+        hdr.box(fn(s) {
+          // (as high as its track alone: its room for the hand reaches past the line)
+          s.row(.Is(true), loc="src/sfpages/classic.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/classic.pion@stillfail").height(.Is(Some(sf::switch_size(sf::look_node(s)).1)), loc="src/sfpages/classic.pion@stillfail") |> ignore
+          sf::switch_node(s, on, fn(next) {
+            let target_sub = signals::untracked(sub)
+            settings::set_classic(core, id, next, sub=target_sub)
+          }, title, disabled=locked, loc="src/sfpages/classic.pion@stillfail")
+        }, loc="src/sfpages/classic.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/classic.pion@stillfail")
+      |> ignore
+      sf::words_node(body, note, fn() { sf::theme().rows.note.then(classic_note_even) }, loc="src/sfpages/classic.pion@stillfail").margin(.Is((0.0, 2.0, 0.0, 0.0)), loc="src/sfpages/classic.pion@stillfail") |> ignore
+    }, loc="src/sfpages/classic.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/classic.pion@stillfail")
+  |> ignore
+}
+
+///|
+fn classic_stage_corner() -> Double {
+  sf::picture_card_corner()
+}
+
+///|
+fn classic_stage_inner_corner(inset : Double) -> Double {
+  let least = match ui::tree_corner_roots_now().fit {
+    Some(f) => f.least
+    Option::None => 6.0
+  }
+  collections::cmp_maximum(least, paint::concentric(classic_stage_corner(), inset))
+}
+
+///|
+fn classic_stage_node(parent : view::View, id : String, on : () -> Bool) -> Unit {
+  parent.box(fn(stage) {
+    stage
+    .height(.Is(Some(96.0)), loc="src/sfpages/classic.pion@stillfail")
+    .clips(.Is(true), loc="src/sfpages/classic.pion@stillfail")
+    .points(.Is(false))
+    .says(.Is(Option::None), loc="src/sfpages/classic.pion@stillfail")
+    .radius(.By(classic_stage_corner), loc="src/sfpages/classic.pion@stillfail")
+    .ground(.By(fn() { if sf::comma_look() { sf::theme().p.sidebar } else { sf::theme().p.bg } }), loc="src/sfpages/classic.pion@stillfail")
+    .edge(.By(fn() { if sf::comma_look() { (0.0, 0L) } else { (sf::surface_edge_w(), sf::theme().p.line) } }), loc="src/sfpages/classic.pion@stillfail")
+    |> ignore
+    match id {
+      "stopOnEmpty" => classic_stage_stop_on_empty(stage, on)
+      "escStop" => classic_stage_esc_stop(stage, on)
+      "workingStop" => classic_stage_working_stop(stage, on)
+      "composerOpen" => classic_stage_composer_open(stage, on)
+      "autoScroll" => classic_stage_auto_scroll(stage, on)
+      "modelInstant" => classic_stage_model_instant(stage, on)
+      _ => classic_stage_instant_reply(stage, on)
+    }
+  }, loc="src/sfpages/classic.pion@stillfail")
+  |> ignore
+}
+
+///|
+fn classic_bar_node(parent : view::View, h : Double, right_pad : Double, color : () -> Int64) -> Unit {
+  parent.box(fn(slot) {
+    slot.padding(.Is((0.0, 0.0, right_pad, 0.0)), loc="src/sfpages/classic.pion@stillfail") |> ignore
+    slot.box(fn(bar) {
+      bar
+      .height(.Is(Some(h)), loc="src/sfpages/classic.pion@stillfail")
+      .radius(.Is(h / 2.0), loc="src/sfpages/classic.pion@stillfail")
+      .ground(.By(color), loc="src/sfpages/classic.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/classic.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/classic.pion@stillfail")
+  |> ignore
+}
+
+///|
+fn classic_send_circle_node(parent : view::View, side : Double, icon_name : String, icon_size : Double, bg : () -> Int64, ink : () -> Int64) -> Unit {
+  parent.box(fn(c) {
+    c
+    .row(.Is(true), loc="src/sfpages/classic.pion@stillfail")
+    .width(.Is(Some(side)), loc="src/sfpages/classic.pion@stillfail")
+    .height(.Is(Some(side)), loc="src/sfpages/classic.pion@stillfail")
+    .shrink(.Is(0.0), loc="src/sfpages/classic.pion@stillfail")
+    .radius(.Is(side / 2.0), loc="src/sfpages/classic.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail")
+    .lies_along(.Is(.Middle), loc="src/sfpages/classic.pion@stillfail")
+    .ground(.By(bg), loc="src/sfpages/classic.pion@stillfail")
+    |> ignore
+    sf::icon_node(c, icon_name, icon_size, .By(ink), loc="src/sfpages/classic.pion@stillfail") |> ignore
+  }, loc="src/sfpages/classic.pion@stillfail")
+  |> ignore
+}
+
+///|
+fn classic_stage_stop_on_empty(stage : view::View, on : () -> Bool) -> Unit {
+  stage.padding(.Is((16.0, 10.0, 16.0, 10.0)), loc="src/sfpages/classic.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/classic.pion@stillfail").lies_along(.Is(.End), loc="src/sfpages/classic.pion@stillfail") |> ignore
+  stage.box(fn(hint) {
+    hint.row(.Is(true), loc="src/sfpages/classic.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/classic.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail") |> ignore
+    hint.box(fn(av) {
+      av
+      .row(.Is(true), loc="src/sfpages/classic.pion@stillfail")
+      .width(.Is(Some(18.0)), loc="src/sfpages/classic.pion@stillfail")
+      .height(.Is(Some(18.0)), loc="src/sfpages/classic.pion@stillfail")
+      .shrink(.Is(0.0), loc="src/sfpages/classic.pion@stillfail")
+      .radius(.Is(9.0), loc="src/sfpages/classic.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail")
+      .lies_along(.Is(.Middle), loc="src/sfpages/classic.pion@stillfail")
+      .ground(.By(fn() { sf::theme().p.raised }), loc="src/sfpages/classic.pion@stillfail")
+      .edge(.By(fn() { (sf::surface_edge_w(), sf::theme().p.line) }), loc="src/sfpages/classic.pion@stillfail")
+      |> ignore
+      sf::maker_mark_node(av, "", "claude", 11.0, loc="src/sfpages/classic.pion@stillfail") |> ignore
+    }, loc="src/sfpages/classic.pion@stillfail")
+    |> ignore
+    sf::words_node(hint, fn() { sf::t("web-main.activity.busy") + " 12s" }, fn() { classic_stage_caption }, loc="src/sfpages/classic.pion@stillfail") |> ignore
+  }, loc="src/sfpages/classic.pion@stillfail")
+  |> ignore
+  stage.box(fn(pill) {
+    pill
+    .row(.Is(true), loc="src/sfpages/classic.pion@stillfail")
+    .height(.Is(Some(38.0)), loc="src/sfpages/classic.pion@stillfail")
+    .radius(.Is(19.0), loc="src/sfpages/classic.pion@stillfail")
+    .padding(.Is((10.0, 0.0, 5.0, 0.0)), loc="src/sfpages/classic.pion@stillfail")
+    .gap(.Is(8.0), loc="src/sfpages/classic.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail")
+    .ground(.By(fn() { sf::theme().p.raised }), loc="src/sfpages/classic.pion@stillfail")
+    .edge(.By(fn() { (sf::surface_edge_w(), sf::theme().p.line) }), loc="src/sfpages/classic.pion@stillfail")
+    |> ignore
+    sf::icon_node(pill, "plus", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/classic.pion@stillfail") |> ignore
+    pill.box(fn(ph) {
+      ph.grow(.Is(1.0), loc="src/sfpages/classic.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/classic.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/classic.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/classic.pion@stillfail") |> ignore
+      sf::words_node(ph, fn() { sf::t("web-main.composer.placeholder") }, fn() { classic_stage_meta_subtle }, loc="src/sfpages/classic.pion@stillfail") |> ignore
+    }, loc="src/sfpages/classic.pion@stillfail")
+    |> ignore
+    pill.pick(on, fn(slot, active) {
+      if active {
+        classic_send_circle_node(slot, 28.0, "stop", 11.0, fn() { sf::theme().p.text }, fn() { sf::theme().p.bg })
+      } else {
+        classic_send_circle_node(slot, 28.0, "arrow-up", 13.0, fn() { sf::alpha(sf::theme().p.text, 0.10) }, fn() { sf::theme().p.muted })
+      }
+    }, loc="src/sfpages/classic.pion@stillfail")
+  }, loc="src/sfpages/classic.pion@stillfail")
+  |> ignore
+}
+
+///|
+fn classic_stage_esc_stop(stage : view::View, on : () -> Bool) -> Unit {
+  stage.row(.Is(true), loc="src/sfpages/classic.pion@stillfail").padding(.Is((12.0, 0.0, 12.0, 0.0)), loc="src/sfpages/classic.pion@stillfail").gap(.Is(10.0), loc="src/sfpages/classic.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/classic.pion@stillfail") |> ignore
+  // Tactile Esc keycap
+  stage.box(fn(base) {
+    base
+    .radius(.Is(10.0), loc="src/sfpages/classic.pion@stillfail")
+    .padding(.Is((0.0, 0.0, 0.0, 2.0)), loc="src/sfpages/classic.pion@stillfail")
+    .shrink(.Is(0.0), loc="src/sfpages/classic.pion@stillfail")
+    .ground(.By(fn() { sf::theme().p.line }), loc="src/sfpages/classic.pion@stillfail")
+    |> ignore
+    base.box(fn(face) {
+      face
+      .row(.Is(true), loc="src/sfpages/classic.pion@stillfail")
+      .min_width(.Is(Some(48.0)), loc="src/sfpages/classic.pion@stillfail")
+      .height(.Is(Some(32.0)), loc="src/sfpages/classic.pion@stillfail")
+      .padding(.Is((12.0, 0.0, 12.0, 0.0)), loc="src/sfpages/classic.pion@stillfail")
+      .radius(.Is(10.0), loc="src/sfpages/classic.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail")
+      .lies_along(.Is(.Middle), loc="src/sfpages/classic.pion@stillfail")
+      .ground(.By(fn() { sf::theme().p.raised }), loc="src/sfpages/classic.pion@stillfail")
+      .edge(.By(fn() { (1.0, if on() { sf::theme().p.line_strong } else { sf::theme().p.line }) }), loc="src/sfpages/classic.pion@stillfail")
+      |> ignore
+      classic_words(face, fn() { "Esc" }, classic_key_words, fn() { if on() { sf::theme().p.text } else { sf::theme().p.muted } }) |> ignore
+    }, loc="src/sfpages/classic.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/classic.pion@stillfail")
+  |> ignore
+  sf::icon_node(stage, "arrow-right", 14.0, .By(fn() { if on() { sf::theme().p.accent_text } else { sf::theme().p.muted } }), loc="src/sfpages/classic.pion@stillfail") |> ignore
+  // Target status pill
+  stage.pick(on, fn(slot, active) {
+    slot.box(fn(pill) {
+      pill
+      .row(.Is(true), loc="src/sfpages/classic.pion@stillfail")
+      .height(.Is(Some(34.0)), loc="src/sfpages/classic.pion@stillfail")
+      .padding(.Is((10.0, 0.0, 10.0, 0.0)), loc="src/sfpages/classic.pion@stillfail")
+      .gap(.Is(6.0), loc="src/sfpages/classic.pion@stillfail")
+      .radius(.Is(10.0), loc="src/sfpages/classic.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail")
+      .shrink(.Is(0.0), loc="src/sfpages/classic.pion@stillfail")
+      .ground(.By(fn() { sf::theme().p.raised }), loc="src/sfpages/classic.pion@stillfail")
+      .edge(.By(fn() {
+        if active {
+          (1.0, sf::alpha(sf::theme().p.accent_text, 0.45))
+        } else {
+          (sf::surface_edge_w(), sf::theme().p.line)
+        }
+      }), loc="src/sfpages/classic.pion@stillfail")
+      |> ignore
+      if active {
+        classic_send_circle_node(pill, 18.0, "stop", 9.0, fn() { sf::theme().p.text }, fn() { sf::theme().p.bg })
+        sf::words_node(pill, fn() { sf::t("web-pages.chat.stopTurn") }, fn() { classic_stage_meta_on }, loc="src/sfpages/classic.pion@stillfail") |> ignore
+      } else {
+        sf::maker_mark_node(pill, "", "claude", 13.0, loc="src/sfpages/classic.pion@stillfail") |> ignore
+        sf::words_node(pill, fn() { sf::t("web-main.activity.busy") + " 12s" }, fn() { classic_stage_meta }, loc="src/sfpages/classic.pion@stillfail") |> ignore
+      }
+    }, loc="src/sfpages/classic.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/classic.pion@stillfail")
+}
+
+///|
+fn classic_working_mini_row(parent : view::View, runtime : String, label : () -> String, subtle : Bool, on : () -> Bool) -> Unit {
+  parent.box(fn(row) {
+    row
+    .row(.Is(true), loc="src/sfpages/classic.pion@stillfail")
+    .height(.Is(Some(32.0)), loc="src/sfpages/classic.pion@stillfail")
+    .padding(.Is((10.0, 0.0, 6.0, 0.0)), loc="src/sfpages/classic.pion@stillfail")
+    .gap(.Is(7.0), loc="src/sfpages/classic.pion@stillfail")
+    .radius(.By(fn() { classic_stage_inner_corner(12.0) }), loc="src/sfpages/classic.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail")
+    .ground(.By(fn() { sf::theme().p.raised }), loc="src/sfpages/classic.pion@stillfail")
+    .edge(.By(fn() { (sf::surface_edge_w(), sf::theme().p.line) }), loc="src/sfpages/classic.pion@stillfail")
+    |> ignore
+    sf::maker_mark_node(row, "", runtime, 13.0, loc="src/sfpages/classic.pion@stillfail") |> ignore
+    row.box(fn(t) {
+      t.grow(.Is(1.0), loc="src/sfpages/classic.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/classic.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/classic.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/classic.pion@stillfail") |> ignore
+      sf::words_node(t, label, fn() { if subtle { classic_stage_meta_subtle } else { classic_stage_meta } }, loc="src/sfpages/classic.pion@stillfail") |> ignore
+    }, loc="src/sfpages/classic.pion@stillfail")
+    |> ignore
+    row.show(at_once=true, on, fn(slot) {
+      slot.box(fn(btn) {
+        btn
+        .row(.Is(true), loc="src/sfpages/classic.pion@stillfail")
+        .width(.Is(Some(20.0)), loc="src/sfpages/classic.pion@stillfail")
+        .height(.Is(Some(20.0)), loc="src/sfpages/classic.pion@stillfail")
+        .shrink(.Is(0.0), loc="src/sfpages/classic.pion@stillfail")
+        .radius(.Is(10.0), loc="src/sfpages/classic.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail")
+        .lies_along(.Is(.Middle), loc="src/sfpages/classic.pion@stillfail")
+        .ground(.By(fn() { sf::alpha(sf::theme().p.text, 0.08) }), loc="src/sfpages/classic.pion@stillfail")
+        |> ignore
+        sf::icon_node(btn, "stop", 9.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/classic.pion@stillfail") |> ignore
+      }, loc="src/sfpages/classic.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/classic.pion@stillfail")
+  }, loc="src/sfpages/classic.pion@stillfail")
+  |> ignore
+}
+
+///|
+fn classic_stage_working_stop(stage : view::View, on : () -> Bool) -> Unit {
+  stage.padding(.Is((12.0, 12.0, 12.0, 12.0)), loc="src/sfpages/classic.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/classic.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/classic.pion@stillfail") |> ignore
+  classic_working_mini_row(stage, "claude", fn() { sf::t("web-main.activity.busy") + " 12s" }, false, on)
+  classic_working_mini_row(stage, "codex", fn() { sf::t("web-main.jobs.queued") }, true, on)
+}
+
+///|
+fn classic_stage_composer_open(stage : view::View, on : () -> Bool) -> Unit {
+  stage.padding(.Is((10.0, 10.0, 10.0, 10.0)), loc="src/sfpages/classic.pion@stillfail").lies_along(.Is(.End), loc="src/sfpages/classic.pion@stillfail") |> ignore
+  stage.pick(on, fn(slot, expanded) {
+    if expanded {
+      slot.box(fn(box) {
+        box
+        .height(.Is(Some(76.0)), loc="src/sfpages/classic.pion@stillfail")
+        .radius(.By(fn() { classic_stage_inner_corner(10.0) }), loc="src/sfpages/classic.pion@stillfail")
+        .padding(.Is((12.0, 9.0, 8.0, 7.0)), loc="src/sfpages/classic.pion@stillfail")
+        .ground(.By(fn() { sf::theme().p.raised }), loc="src/sfpages/classic.pion@stillfail")
+        .edge(.By(fn() { (1.0, sf::theme().p.line_strong) }), loc="src/sfpages/classic.pion@stillfail")
+        |> ignore
+        box.box(fn(top) {
+          top.grow(.Is(1.0), loc="src/sfpages/classic.pion@stillfail").row(.Is(true), loc="src/sfpages/classic.pion@stillfail").gap(.Is(3.0), loc="src/sfpages/classic.pion@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/classic.pion@stillfail") |> ignore
+          top.box(fn(caret) {
+            caret
+            .width(.Is(Some(1.5)), loc="src/sfpages/classic.pion@stillfail")
+            .height(.Is(Some(14.0)), loc="src/sfpages/classic.pion@stillfail")
+            .margin(.Is((0.0, 1.5, 0.0, 0.0)), loc="src/sfpages/classic.pion@stillfail")
+            .radius(.Is(0.75), loc="src/sfpages/classic.pion@stillfail")
+            .ground(.By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/classic.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/classic.pion@stillfail")
+          |> ignore
+          sf::words_node(top, fn() { sf::t("web-main.composer.placeholder") }, fn() { classic_stage_meta_subtle }, loc="src/sfpages/classic.pion@stillfail") |> ignore
+        }, loc="src/sfpages/classic.pion@stillfail")
+        |> ignore
+        box.box(fn(foot) {
+          foot.row(.Is(true), loc="src/sfpages/classic.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail") |> ignore
+          sf::icon_node(foot, "plus", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/classic.pion@stillfail") |> ignore
+          foot.box(fn(sp) { sp.grow(.Is(1.0), loc="src/sfpages/classic.pion@stillfail") |> ignore }, loc="src/sfpages/classic.pion@stillfail") |> ignore
+          classic_send_circle_node(foot, 26.0, "arrow-up", 12.0, fn() { sf::alpha(sf::theme().p.text, 0.10) }, fn() { sf::theme().p.muted })
+        }, loc="src/sfpages/classic.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/classic.pion@stillfail")
+      |> ignore
+    } else {
+      slot.box(fn(pill) {
+        pill
+        .row(.Is(true), loc="src/sfpages/classic.pion@stillfail")
+        .margin(.Is((6.0, 0.0, 6.0, 0.0)), loc="src/sfpages/classic.pion@stillfail")
+        .height(.Is(Some(36.0)), loc="src/sfpages/classic.pion@stillfail")
+        .radius(.Is(18.0), loc="src/sfpages/classic.pion@stillfail")
+        .padding(.Is((10.0, 0.0, 5.0, 0.0)), loc="src/sfpages/classic.pion@stillfail")
+        .gap(.Is(8.0), loc="src/sfpages/classic.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail")
+        .ground(.By(fn() { sf::theme().p.raised }), loc="src/sfpages/classic.pion@stillfail")
+        .edge(.By(fn() { (sf::surface_edge_w(), sf::theme().p.line) }), loc="src/sfpages/classic.pion@stillfail")
+        |> ignore
+        sf::icon_node(pill, "plus", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/classic.pion@stillfail") |> ignore
+        pill.box(fn(ph) {
+          ph.grow(.Is(1.0), loc="src/sfpages/classic.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/classic.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/classic.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/classic.pion@stillfail") |> ignore
+          sf::words_node(ph, fn() { sf::t("web-main.composer.placeholder") }, fn() { classic_stage_meta_subtle }, loc="src/sfpages/classic.pion@stillfail") |> ignore
+        }, loc="src/sfpages/classic.pion@stillfail")
+        |> ignore
+        classic_send_circle_node(pill, 26.0, "arrow-up", 12.0, fn() { sf::alpha(sf::theme().p.text, 0.10) }, fn() { sf::theme().p.muted })
+      }, loc="src/sfpages/classic.pion@stillfail")
+      |> ignore
+    }
+  }, loc="src/sfpages/classic.pion@stillfail")
+}
+
+///|
+fn classic_stage_auto_scroll(stage : view::View, on : () -> Bool) -> Unit {
+  stage.box(fn(viewport) {
+    viewport.grow(.Is(1.0), loc="src/sfpages/classic.pion@stillfail").padding(.Is((16.0, 8.0, 16.0, 8.0)), loc="src/sfpages/classic.pion@stillfail") |> ignore
+    viewport.box(fn(col) {
+      col
+      .gap(.Is(7.0), loc="src/sfpages/classic.pion@stillfail")
+      .margin(.By(fn() { (0.0, if on() { -20.0 } else { 0.0 }, 0.0, 0.0) }), loc="src/sfpages/classic.pion@stillfail")
+      |> ignore
+      col.box(fn(who) {
+        who.row(.Is(true), loc="src/sfpages/classic.pion@stillfail").gap(.Is(5.0), loc="src/sfpages/classic.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail") |> ignore
+        sf::maker_mark_node(who, "", "claude", 12.0, loc="src/sfpages/classic.pion@stillfail") |> ignore
+        sf::words_node(who, fn() { "Claude" }, fn() { classic_stage_name }, loc="src/sfpages/classic.pion@stillfail") |> ignore
+        sf::words_node(who, fn() { sf::t("web-main.attention.ago.now") }, fn() { classic_stage_caption }, loc="src/sfpages/classic.pion@stillfail") |> ignore
+      }, loc="src/sfpages/classic.pion@stillfail")
+      |> ignore
+      classic_bar_node(col, 5.5, 22.0, fn() { sf::alpha(sf::theme().p.text, 0.16) })
+      classic_bar_node(col, 5.5, 54.0, fn() { sf::alpha(sf::theme().p.text, 0.16) })
+      classic_bar_node(col, 5.5, 34.0, fn() { sf::alpha(sf::theme().p.text, 0.16) })
+      col.box(fn(newest) {
+        newest.row(.Is(true), loc="src/sfpages/classic.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/classic.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail") |> ignore
+        newest.show(at_once=true, on, fn(bar_slot) {
+          bar_slot.box(fn(bar) {
+            bar
+            .width(.Is(Some(2.5)), loc="src/sfpages/classic.pion@stillfail")
+            .height(.Is(Some(15.0)), loc="src/sfpages/classic.pion@stillfail")
+            .radius(.Is(1.25), loc="src/sfpages/classic.pion@stillfail")
+            .ground(.By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/classic.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/classic.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/classic.pion@stillfail")
+        newest.box(fn(lines) {
+          lines.grow(.Is(1.0), loc="src/sfpages/classic.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/classic.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/classic.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/classic.pion@stillfail").gap(.Is(4.0), loc="src/sfpages/classic.pion@stillfail") |> ignore
+          classic_bar_node(lines, 5.5, 12.0, fn() { sf::alpha(sf::theme().p.text, if on() { 0.34 } else { 0.16 }) })
+          classic_bar_node(lines, 5.5, 68.0, fn() { sf::alpha(sf::theme().p.text, if on() { 0.34 } else { 0.16 }) })
+        }, loc="src/sfpages/classic.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/classic.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/classic.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/classic.pion@stillfail")
+  |> ignore
+  stage.show(at_once=true, fn() { !on() }, fn(fade_slot) {
+    fade_slot.over(.Is(true), edges=(Some(0.0), Option::None, Some(0.0), Some(0.0)), loc="src/sfpages/classic.pion@stillfail").height(.Is(Some(26.0)), loc="src/sfpages/classic.pion@stillfail").gradient(.By(fn() {
+      let bg = sf::theme().p.bg
+      Some(paint::linear_gradient(from=sf::alpha(bg, 0.0), to=bg))
+    }), loc="src/sfpages/classic.pion@stillfail") |> ignore
+  }, loc="src/sfpages/classic.pion@stillfail")
+  stage.show(at_once=true, fn() { !on() }, fn(pill_slot) {
+    pill_slot.over(.Is(true), edges=(Option::None, Option::None, Some(classic_stage_corner()), Some(8.0)), loc="src/sfpages/classic.pion@stillfail") |> ignore
+    pill_slot.box(fn(pill) {
+      pill
+      .row(.Is(true), loc="src/sfpages/classic.pion@stillfail")
+      .height(.Is(Some(24.0)), loc="src/sfpages/classic.pion@stillfail")
+      .radius(.Is(12.0), loc="src/sfpages/classic.pion@stillfail")
+      .padding(.Is((8.0, 0.0, 8.0, 0.0)), loc="src/sfpages/classic.pion@stillfail")
+      .gap(.Is(4.0), loc="src/sfpages/classic.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail")
+      .ground(.By(fn() { sf::theme().p.raised }), loc="src/sfpages/classic.pion@stillfail")
+      .edge(.By(fn() { (sf::surface_edge_w(), sf::theme().p.line) }), loc="src/sfpages/classic.pion@stillfail")
+      |> ignore
+      sf::icon_node(pill, "arrow-down", 11.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/classic.pion@stillfail") |> ignore
+      sf::words_node(pill, fn() { sf::t("web-main.chat.toLatest") }, fn() { classic_stage_pill_words }, loc="src/sfpages/classic.pion@stillfail") |> ignore
+    }, loc="src/sfpages/classic.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/classic.pion@stillfail")
+}
+
+///|
+fn classic_scatter_dot(parent : view::View, size : Double, top : Double, share : Double) -> Unit {
+  parent.box(fn(d) {
+    d
+    .width(.Is(Some(size)), loc="src/sfpages/classic.pion@stillfail")
+    .height(.Is(Some(size)), loc="src/sfpages/classic.pion@stillfail")
+    .margin(.Is((0.0, top, 0.0, 0.0)), loc="src/sfpages/classic.pion@stillfail")
+    .radius(.Is(size / 2.0), loc="src/sfpages/classic.pion@stillfail")
+    .ground(.By(fn() { sf::alpha(sf::theme().p.text, share) }), loc="src/sfpages/classic.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/classic.pion@stillfail")
+  |> ignore
+}
+
+///|
+fn classic_stage_instant_reply(stage : view::View, on : () -> Bool) -> Unit {
+  stage.padding(.Is((16.0, 10.0, 16.0, 10.0)), loc="src/sfpages/classic.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/classic.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/classic.pion@stillfail") |> ignore
+  // Outgoing bubble
+  stage.box(fn(mine) {
+    mine.row(.Is(true), loc="src/sfpages/classic.pion@stillfail").lies_along(.Is(.End), loc="src/sfpages/classic.pion@stillfail") |> ignore
+    mine.box(fn(b) {
+      b
+      .padding(.Is((9.0, 4.0, 9.0, 4.0)), loc="src/sfpages/classic.pion@stillfail")
+      .alpha(.By(fn() { if on() { 1.0 } else { 0.65 } }), loc="src/sfpages/classic.pion@stillfail")
+      |> ignore
+      glass::neutral_bubble_decorate(b, outgoing=true, fn() { true }) |> ignore
+      sf::words_node(b, fn() { sf::t("web-pages.appearance.fonts.sampleAfter") }, fn() { classic_stage_bubble_words }, loc="src/sfpages/classic.pion@stillfail") |> ignore
+    }, loc="src/sfpages/classic.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/classic.pion@stillfail")
+  |> ignore
+  // Scatter dots cue only when animation is still enabled
+  stage.show(at_once=true, fn() { !on() }, fn(dots_slot) {
+    dots_slot.box(fn(dots) {
+      dots.row(.Is(true), loc="src/sfpages/classic.pion@stillfail").lies_along(.Is(.End), loc="src/sfpages/classic.pion@stillfail").padding(.Is((0.0, 0.0, 12.0, 0.0)), loc="src/sfpages/classic.pion@stillfail").gap(.Is(5.0), loc="src/sfpages/classic.pion@stillfail") |> ignore
+      classic_scatter_dot(dots, 3.0, 0.0, 0.30)
+      classic_scatter_dot(dots, 2.5, 2.0, 0.24)
+      classic_scatter_dot(dots, 2.5, 0.5, 0.19)
+      classic_scatter_dot(dots, 2.0, 2.5, 0.14)
+      classic_scatter_dot(dots, 2.0, 1.0, 0.10)
+    }, loc="src/sfpages/classic.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/classic.pion@stillfail")
+  // Incoming Claude reply
+  stage.box(fn(reply) {
+    reply.row(.Is(true), loc="src/sfpages/classic.pion@stillfail").gap(.Is(7.0), loc="src/sfpages/classic.pion@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/classic.pion@stillfail") |> ignore
+    reply.box(fn(av) {
+      av.margin(.Is((0.0, 1.0, 0.0, 0.0)), loc="src/sfpages/classic.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/classic.pion@stillfail") |> ignore
+      sf::maker_mark_node(av, "", "claude", 13.0, loc="src/sfpages/classic.pion@stillfail") |> ignore
+    }, loc="src/sfpages/classic.pion@stillfail")
+    |> ignore
+    reply.pick(on, fn(slot, instant) {
+      slot.grow(.Is(1.0), loc="src/sfpages/classic.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/classic.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/classic.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/classic.pion@stillfail").gap(.Is(5.0), loc="src/sfpages/classic.pion@stillfail") |> ignore
+      if instant {
+        slot.box(fn(r1) {
+          r1.row(.Is(true), loc="src/sfpages/classic.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/classic.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail") |> ignore
+          r1.box(fn(bw) {
+            bw.grow(.Is(1.0), loc="src/sfpages/classic.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/classic.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/classic.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/classic.pion@stillfail") |> ignore
+            classic_bar_node(bw, 5.5, 10.0, fn() { sf::alpha(sf::theme().p.text, 0.32) })
+          }, loc="src/sfpages/classic.pion@stillfail")
+          |> ignore
+          sf::icon_node(r1, "check", 12.0, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/classic.pion@stillfail") |> ignore
+        }, loc="src/sfpages/classic.pion@stillfail")
+        |> ignore
+        classic_bar_node(slot, 5.5, 72.0, fn() { sf::alpha(sf::theme().p.text, 0.32) })
+      } else {
+        slot.box(fn(r1) {
+          r1.row(.Is(true), loc="src/sfpages/classic.pion@stillfail").gap(.Is(4.0), loc="src/sfpages/classic.pion@stillfail") |> ignore
+          for seg in [(3.0, 0.38), (2.0, 0.22), (1.5, 0.09)] {
+            r1.box(fn(piece) {
+              piece
+              .grow(.Is(seg.0), loc="src/sfpages/classic.pion@stillfail")
+              .shrink(.Is(1.0), loc="src/sfpages/classic.pion@stillfail")
+              .basis(.Is(Some(0.0)), loc="src/sfpages/classic.pion@stillfail")
+              .height(.Is(Some(5.5)), loc="src/sfpages/classic.pion@stillfail")
+              .radius(.Is(2.75), loc="src/sfpages/classic.pion@stillfail")
+              .ground(.By(fn() { sf::alpha(sf::theme().p.text, seg.1) }), loc="src/sfpages/classic.pion@stillfail")
+              |> ignore
+            }, loc="src/sfpages/classic.pion@stillfail")
+            |> ignore
+          }
+          r1.box(fn(sp) { sp.grow(.Is(1.5), loc="src/sfpages/classic.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/classic.pion@stillfail") |> ignore }, loc="src/sfpages/classic.pion@stillfail") |> ignore
+        }, loc="src/sfpages/classic.pion@stillfail")
+        |> ignore
+        classic_bar_node(slot, 5.5, 90.0, fn() { sf::alpha(sf::theme().p.text, 0.12) })
+      }
+    }, loc="src/sfpages/classic.pion@stillfail")
+  }, loc="src/sfpages/classic.pion@stillfail")
+  |> ignore
+}
+
+fn classic_stage_model_instant(stage : view::View, on : () -> Bool) -> Unit {
+  stage.padding(.Is((12.0, 10.0, 12.0, 10.0)), loc="src/sfpages/classic.pion@stillfail")
+  .gap(.Is(8.0), loc="src/sfpages/classic.pion@stillfail")
+  .lies_along(.Is(.Middle), loc="src/sfpages/classic.pion@stillfail") |> ignore
+  stage.box(fn(row) {
+    row.row(.Is(true), loc="src/sfpages/classic.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail")
+    .padding(.Is((10.0, 6.0, 10.0, 6.0)), loc="src/sfpages/classic.pion@stillfail")
+    .gap(.Is(7.0), loc="src/sfpages/classic.pion@stillfail")
+    .radius(.By(fn() { classic_stage_inner_corner(12.0) }), loc="src/sfpages/classic.pion@stillfail")
+    .ground(.By(fn() { if on() { sf::theme().p.accent_bg } else { sf::theme().p.neutral_bg } }), loc="src/sfpages/classic.pion@stillfail") |> ignore
+    sf::maker_mark_node(row, "", "codex", 14.0, loc="src/sfpages/classic.pion@stillfail") |> ignore
+    classic_words(row, fn() { "GPT-6" }, classic_stage_meta_on, fn() { sf::theme().p.text }).grow(.Is(1.0), loc="src/sfpages/classic.pion@stillfail") |> ignore
+    row.show(at_once=true, on, fn(slot) {
+      sf::icon_node(slot, "check", 14.0, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/classic.pion@stillfail") |> ignore
+    }, loc="src/sfpages/classic.pion@stillfail")
+  }, loc="src/sfpages/classic.pion@stillfail") |> ignore
+  stage.box(fn(row) {
+    row.row(.Is(true), loc="src/sfpages/classic.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail") |> ignore
+    let chip = fn(slot : view::View, primary : Bool) {
+      slot.padding(.Is((10.0, 4.0, 10.0, 4.0)), loc="src/sfpages/classic.pion@stillfail")
+      .radius(.Is(16.0), loc="src/sfpages/classic.pion@stillfail")
+      .ground(.By(fn() { if primary { sf::theme().p.primary } else { sf::theme().p.neutral_bg } }), loc="src/sfpages/classic.pion@stillfail") |> ignore
+      classic_words(slot, fn() { if primary { sf::t("web-main.model.confirm") } else { sf::t("web-main.model.effortLevel.high") } }, classic_stage_meta_on, fn() { if primary { sf::theme().p.on_primary } else { sf::theme().p.text } }) |> ignore
+    }
+    row.box(fn(slot) { chip(slot, false) }, loc="src/sfpages/classic.pion@stillfail") |> ignore
+    row.box(fn(space) { space.grow(.Is(1.0), loc="src/sfpages/classic.pion@stillfail") |> ignore }, loc="src/sfpages/classic.pion@stillfail") |> ignore
+    row.show(at_once=true, fn() { !on() }, fn(slot) { chip(slot, true) }, loc="src/sfpages/classic.pion@stillfail")
+  }, loc="src/sfpages/classic.pion@stillfail") |> ignore
+}

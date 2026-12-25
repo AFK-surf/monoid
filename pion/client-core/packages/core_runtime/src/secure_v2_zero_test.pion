@@ -1,0 +1,281 @@
+// What `secure/v2` opens is wiped wherever it is not handed over: a key looked for, a read ended early, refused or left
+// waiting as the store closes, a start given up. What the caller is given, or gave, stays whole.
+
+import "vault_core"
+
+fn zt_must(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("secure_v2_zero_test: " + msg)
+  }
+}
+
+fn zt_wiped(b : Bytes) -> Bool {
+  for i in 0..<b.length() {
+    if b[i] != 0 as Byte {
+      return false
+    }
+  }
+  b.length() > 0
+}
+
+/// Every buffer the store opened, in order (`opened`: an envelope's plaintext, or a value given to seal; `read`: a plain
+/// file's bytes), and what the test makes of the person's yes and of the old names.
+struct ZtWorld {
+  m : Fb246Mem
+  sv : SecureV2State
+  opened : Array[Bytes]
+  read : Array[(String, Bytes)]
+  asks : Array[(Result[Unit, String]) -> Unit]
+  mut hold_ask : Bool
+  olds : Array[(Result[Array[Option[Bytes]], String]) -> Unit]
+}
+
+fn zt_world(dir : String, old : Bool = false) -> ZtWorld {
+  let m = Fb246Mem::new("files")
+  if old {
+    m.fs.set(dir + "/device", fb246_seed(240))
+  }
+  let w = ZtWorld::{ m, sv: SecureV2State::new(), opened: [], read: [], asks: [], hold_ask: false, olds: [] }
+  let host = fb246_host(m)
+  let out = bootstrap_secure_v2(w.sv, dir, SecureV2Host::{
+    ..host,
+    read: fn(path : String) -> V2FsRead {
+      let r = (host.read)(path)
+      match r { V2FsRead::Found(b) => w.read.push((path, b)); _ => () }
+      r
+    },
+    pub_key_of: fn(key : String, plain : Bytes) -> Result[Option[String], String] {
+      w.opened.push(plain)
+      (host.pub_key_of)(key, plain)
+    },
+    ask_k: fn(_reason : String, k : (Result[Unit, String]) -> Unit) -> Unit { if w.hold_ask { w.asks.push(k) } else { k(Ok(())) } },
+    legacy_get_many_k: fn(_keys : Array[String], _user : Bool, k : (Result[Array[Option[Bytes]], String]) -> Unit) -> Unit { w.olds.push(k) },
+  })
+  zt_must(out.fault.is_none() && out.device_seed.is_some(), "begun: " + out.fault.unwrap_or(""))
+  w
+}
+
+/// `seed` kept under `key`, what that opened forgotten.
+fn ZtWorld::put(self : ZtWorld, key : String, user : Bool, seed : Bytes) -> Unit {
+  let ok = [false]
+  v2_set_k(self.sv, key, user, seed, fn(r : Result[Unit, String]) -> Unit { ok[0] = r.is_ok() })
+  zt_must(ok[0], "kept " + key)
+  self.opened.clear()
+}
+
+fn ZtWorld::get(self : ZtWorld, keys : Array[String], user : Bool) -> Array[Result[Array[Option[Bytes]], String]] {
+  let out : Array[Result[Array[Option[Bytes]], String]] = []
+  v2_get_many_k(self.sv, keys, user, "", fn(r : Result[Array[Option[Bytes]], String]) -> Unit { out.push(r) })
+  out
+}
+
+fn zt_has(r : Result[Array[Option[Bytes]], String], seeds : Array[Bytes]) -> Bool {
+  match r {
+    Ok(vs) => {
+      if vs.length() != seeds.length() {
+        return false
+      }
+      for i in 0..<vs.length() {
+        match vs[i] {
+          Some(b) if b == seeds[i] => ()
+          _ => return false
+        }
+      }
+      true
+    }
+    Err(_) => false
+  }
+}
+
+fn zt_err(r : Result[Array[Option[Bytes]], String], with : String) -> Bool {
+  match r {
+    Ok(_) => false
+    Err(e) => e.contains(with)
+  }
+}
+
+test "secure/v2 wiping: a plain key only looked for is wiped, the seed the app starts with is whole" {
+  let m = Fb246Mem::new("files")
+  let host = fb246_host(m)
+  let seed = fb246_seed(241)
+  m.fs.set("/zt-look/device", seed.slice(0, 32))
+  let read : Array[Bytes] = []
+  let out = bootstrap_secure_v2(SecureV2State::new(), "/zt-look", SecureV2Host::{
+    ..host,
+    read: fn(path : String) -> V2FsRead {
+      let r = (host.read)(path)
+      match r { V2FsRead::Found(b) if path == "/zt-look/device" => read.push(b); _ => () }
+      r
+    },
+  })
+  zt_must(read.length() == 2 && zt_wiped(read[0]), "looked for, wiped")
+  zt_must(out.device_seed == Some(seed), "read to be used, whole")
+}
+
+test "secure/v2 wiping: a value kept is the caller's still, its read-back wiped; peeked at, wiped; read, whole" {
+  let w = zt_world("/zt-set")
+  let seed = fb246_seed(242)
+  let given = seed.slice(0, 32)
+  v2_set_k(w.sv, SIGNER_KEY, false, given, fn(r : Result[Unit, String]) -> Unit { zt_must(r.is_ok(), "kept") })
+  zt_must(given == seed, "the caller's own, whole")
+  zt_must(w.opened.length() == 2 && zt_wiped(w.opened[1]), "read back, wiped")
+  w.opened.clear()
+  zt_must(v2_peek_pub_key(w.sv, SIGNER_KEY, false) == Ok(Some(pub_id(seed))), "its public key")
+  zt_must(w.opened.length() == 1 && zt_wiped(w.opened[0]), "peeked at, wiped")
+  w.opened.clear()
+  let got = w.get([SIGNER_KEY], false)
+  zt_must(got.length() == 1 && zt_has(got[0], [seed]) && w.opened[0] == seed, "read, whole")
+  w.sv.drop_held()
+  zt_must(w.opened[0] == seed, "handed over: no longer the store's to wipe")
+}
+
+test "secure/v2 wiping: a read of several that ends early wipes those it had" {
+  let (a, b) = (fb246_seed(243), fb246_seed(244))
+  // The second slot damaged.
+  let w = zt_world("/zt-many")
+  w.put(SIGNER_KEY, false, a)
+  w.put(SIGNER_NEXT_KEY, false, b)
+  let bad = w.m.fs.get(v2_slot_path("/zt-many", SIGNER_NEXT_KEY, false, ".v2")).unwrap_or(Bytes::new(0))
+  bad[bad.length() - 1] = (bad[bad.length() - 1].to_int() ^ 1).to_byte()
+  let got = w.get([SIGNER_KEY, SIGNER_NEXT_KEY], false)
+  zt_must(got.length() == 1 && zt_err(got[0], SECURE_FAULT_SLOT_CORRUPT), "refused")
+  zt_must(w.opened.length() == 1 && zt_wiped(w.opened[0]), "the first wiped")
+  // The person says no.
+  let w = zt_world("/zt-no")
+  w.put(PERSONAL_KEY, true, a)
+  w.hold_ask = true
+  let got = w.get([PERSONAL_KEY], true)
+  zt_must(got.length() == 0 && w.opened.length() == 1 && w.opened[0] == a, "waits, whole")
+  (w.asks[0])(Err("canceled"))
+  zt_must(got.length() == 1 && zt_err(got[0], "canceled") && zt_wiped(w.opened[0]), "refused, wiped")
+}
+
+test "secure/v2 wiping: the old names' values, moved over or not" {
+  let (a, b) = (fb246_seed(245), fb246_seed(246))
+  for case in ["moved", "unanswered", "short", "unwritten"] {
+    let dir = "/zt-old-" + case
+    let w = zt_world(dir, old=true)
+    let keys = if case == "unanswered" { [SIGNER_KEY, SIGNER_NEXT_KEY] } else { [SIGNER_NEXT_KEY, SIGNER_PREV_KEY] }
+    if case == "unanswered" {
+      w.put(SIGNER_KEY, false, a)
+    }
+    let got = w.get(keys, false)
+    zt_must(w.olds.length() == 1 && got.length() == 0, case + ": the old names asked")
+    let (la, lb) = (a.slice(0, 32), b.slice(0, 32))
+    match case {
+      "moved" => {
+        (w.olds[0])(Ok([Some(la), Some(lb)]))
+        zt_must(zt_has(got[0], [a, b]), "handed over whole")
+        // (each sealed, read back)
+        zt_must(w.opened.length() == 4 && zt_wiped(w.opened[1]) && zt_wiped(w.opened[3]), "what was read back wiped")
+      }
+      "unanswered" => {
+        (w.olds[0])(Err("busy"))
+        zt_must(zt_err(got[0], "busy") && zt_wiped(w.opened[0]), "the one already open wiped")
+      }
+      "short" => {
+        (w.olds[0])(Ok([Some(la)]))
+        zt_must(zt_err(got[0], "size mismatch") && zt_wiped(la), "wiped")
+      }
+      _ => {
+        w.m.write_fail_path = Some(v2_slot_path(dir, SIGNER_NEXT_KEY, false, ".v2"))
+        (w.olds[0])(Ok([Some(la), Some(lb)]))
+        zt_must(zt_err(got[0], "EIO") && zt_wiped(la) && zt_wiped(lb), "both wiped, the one not come to too")
+        let again = zt_world(dir + "-2", old=true)
+        let got = again.get(keys, false)
+        let (la, lb) = (a.slice(0, 32), b.slice(0, 32))
+        again.m.write_fail_path = Some(v2_slot_path(dir + "-2", SIGNER_PREV_KEY, false, ".v2"))
+        (again.olds[0])(Ok([Some(la), Some(lb)]))
+        zt_must(zt_err(got[0], "EIO") && zt_wiped(la) && zt_wiped(lb), "the one moved before it too")
+      }
+    }
+  }
+}
+
+test "secure/v2 wiping: the store closed under a read that waits wipes it, its answer nothing; a bootstrap run again leaves it whole" {
+  let (a, b) = (fb246_seed(247), fb246_seed(248))
+  for closed in [true, false] {
+    let w = zt_world("/zt-wait-" + closed.to_string(), old=true)
+    w.put(PERSONAL_KEY, true, a)
+    w.put(SIGNER_KEY, false, a)
+    w.hold_ask = true
+    let asked = w.get([PERSONAL_KEY], true)
+    let old = w.get([SIGNER_KEY, SIGNER_NEXT_KEY], false)
+    zt_must(w.asks.length() == 1 && w.olds.length() == 1 && w.opened.length() == 2, "both wait")
+    let (p, s) = (w.opened[0], w.opened[1])
+    let lb = b.slice(0, 32)
+    if closed {
+      w.sv.drop_held()
+      zt_must(zt_wiped(p) && zt_wiped(s), "wiped as it closes")
+      (w.asks[0])(Ok(()))
+      (w.olds[0])(Ok([Some(lb)]))
+      zt_must(zt_err(asked[0], "closed") && zt_err(old[0], "closed") && zt_wiped(lb), "late answers give nothing")
+    } else {
+      zt_must(retry_secure_bootstrap(w.sv).fault.is_none(), "run again")
+      (w.asks[0])(Ok(()))
+      (w.olds[0])(Ok([Some(lb)]))
+      zt_must(zt_has(asked[0], [a]) && zt_has(old[0], [a, b]), "handed over whole")
+    }
+  }
+}
+
+test "secure/v2 wiping: the store closed while the old names' values wait their turn to be kept: nothing handed over, asked of the person or not" {
+  let (a, b) = (fb246_seed(251), fb246_seed(252))
+  for user in [false, true] {
+    let w = zt_world("/zt-turn-" + user.to_string(), old=true)
+    let keys = if user { [PERSONAL_KEY, "vault-box"] } else { [SIGNER_KEY, SIGNER_NEXT_KEY] }
+    w.put(keys[0], user, a)
+    let got = w.get(keys, user)
+    let turn : Array[() -> Unit] = []
+    w.sv.run_serialized(fn(done : () -> Unit) -> Unit { turn.push(done) })
+    let lb = b.slice(0, 32)
+    (w.olds[0])(Ok([Some(lb)]))
+    zt_must(got.length() == 0 && turn.length() == 1, "waits its turn")
+    w.sv.drop_held()
+    turn[0]()
+    zt_must(got.length() == 1 && zt_err(got[0], "closed"), "closed, nothing given")
+    zt_must(zt_wiped(w.opened[0]) && zt_wiped(lb), "what came after wiped too")
+  }
+}
+
+test "secure/v2 wiping: a start given up after its bootstrap wipes the device's seed and the KEK; each close and open what still waits" {
+  let was = pub_save()
+  pion_rt_test_secure_v2(1)
+  let n = [0]
+  let begin = fn(dir : String) -> V2BootstrapOutcome {
+    bootstrap_runtime_secure(dir, fn(len : Int) -> Bytes { n[0] += 1; fb246_seed(249 + n[0]).slice(0, len) }, fn() -> Int64 { 1798000000000L })
+  }
+  let sv = ensure_worker_root().secure_v2
+  let out = begin("/zt-start")
+  let (seed, kek) = match (out.device_seed, sv.kek) { (Some(s), Some(k)) => (s, k); _ => panic("not begun") }
+  zt_must(!zt_wiped(seed) && !zt_wiped(kek), "in hand")
+  drop_runtime_secure(Some(out))
+  zt_must(zt_wiped(seed) && zt_wiped(kek) && sv.kek.is_none(), "wiped")
+  for close in [true, false] {
+    let left = fb246_seed(247)
+    let _ = sv.hold([Some(left), None])
+    if close { secure_close() } else { let _ = begin("/zt-start-2") }
+    zt_must(zt_wiped(left), "what still waited wiped")
+  }
+  secure_close()
+  pion_rt_test_secure_v2(0)
+  was.restore()
+}
+
+test "secure/v2 wiping: the personal key made quietly, the app stopped while its id is written: every copy of its seed wiped" {
+  let d = DpKeep::new()
+  let id = dp_identity(FakeKeep::new(), d)
+  d.hold_plain = true
+  id.make_personal_k(None, fn(_ : Result[(String, Option[Int]), String]) -> Unit { () }, quietly=true)
+  let seed = match d.sealed.get(PERSONAL_KEY) { Some(b) => b; None => panic("not sealed") }
+  let mut copies = 0
+  let held = id.inflight.copy()
+  for b in held {
+    if b == seed { copies += 1 }
+  }
+  zt_must(d.held.length() == 1 && copies == 2, "the seed and the copy kept beside it, both in sight: " + copies.to_string())
+  id.forget()
+  for b in held {
+    zt_must(zt_wiped(b), "wiped")
+  }
+}

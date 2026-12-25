@@ -1,0 +1,39 @@
+import "base_codec"
+import "host_shim"
+import "station_sys"
+
+let CRASH_ERROR_MAX : Int = 4000
+
+pub struct NodeCrash {
+  pub origin : String
+  pub error : String
+  pub version : String
+  pub pid : Option[Int]
+  pub at : Option[Int64]
+  // The threads a stop that ran out of time was waiting for (none: not such an end).
+  pub still_running : Array[String]
+  // The step the sessions actor stood still on ("": not such an end), which the launcher keeps (stall.pion).
+  pub step : String
+}
+
+/// Writes `<data>/run/node-crash.json` (0600, error capped at 4000 chars) on fatal exit.
+pub fn record_node_crash(data : String, crash : NodeCrash) -> Unit {
+  let run = data + "/run"
+  let _ = station_sys::mkdir_p(run)
+  let err_text = if crash.error.length() > CRASH_ERROR_MAX {
+    crash.error.slice(0, CRASH_ERROR_MAX)
+  } else {
+    crash.error
+  }
+  let fields = [
+    ("at", base_codec::json_int64(crash.at.unwrap_or(host_shim::wall_ms()))),
+    ("pid", base_codec::json_int(crash.pid.unwrap_or(host_shim::pid()))),
+    ("version", base_codec::json_str(crash.version)),
+    ("origin", base_codec::json_str(crash.origin)),
+    ("error", base_codec::json_str(err_text)),
+  ]
+  if crash.still_running.length() > 0 { fields.push(("stillRunning", names_json(crash.still_running))) }
+  if crash.step != "" { fields.push(("step", base_codec::json_str(crash.step))) }
+  let body = base_codec::json_stringify(base_codec::json_obj(fields)) + "\n"
+  let _ = station_sys::write_file_atomic(run + "/node-crash.json", body.to_bytes(), mode=384)
+}

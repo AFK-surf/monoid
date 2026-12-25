@@ -1,0 +1,178 @@
+// What a chat's opening costs on real SQLite (`sqlite_shell`) as a phone opens it with its station's stream up
+// (`prepare_chat_open_sync` read): each opened by a core holding nothing of it, its agents' sessions with their jobs
+// kept. Three openings: from the list with its session named beside its thread (`session`), at an unread place
+// (`unread`), and three chats one after another (`switch`). Each one's µs, statements, SQLite steps and the sha of
+// the page made, and the statements of each table read again. Runs only with `CHAT_OPEN_SQL_BENCH=1`, printing one
+// `COSB` line.
+
+import "base_codec"
+import "crypto"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+extern "C" fn cosb_getenv(name : Ptr) -> Ptr = "getenv"
+extern "C" fn cosb_puts(line : Ptr) -> Int = "puts"
+
+fn cosb_on() -> Bool {
+  !ptr_is_null(cosb_getenv(str_data_ptr("CHAT_OPEN_SQL_BENCH\u{0}")))
+}
+
+fn cosb_say(line : String) -> Unit {
+  let held = line + "\u{0}"
+  let _ = cosb_puts(str_data_ptr(held))
+}
+
+fn cosb_key(th : Int) -> String {
+  "s-" + th.to_string()
+}
+
+fn cosb_row(th : Int) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str(cosb_key(th))),
+    ("session", base_codec::json_str(cosb_key(th))),
+    ("thread", base_codec::json_int(th)),
+    ("title", base_codec::json_str("会话 " + th.to_string())),
+    ("agents", base_codec::json_arr([co_agent(cosb_key(th)), co_agent(cosb_key(th) + "-b")])),
+    ("mine", base_codec::json_bool(true)),
+    ("lastActiveAt", base_codec::json_int64(1_790_000_000_000L - th.to_int64())),
+  ])
+}
+
+fn cosb_thread(core : ClientCore, th : Int, last : Int, read : Option[Int]) -> Unit {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_int(th)),
+    ("surface", base_codec::json_str("ember")),
+    ("channel", base_codec::json_str("EMBER")),
+    ("threadTs", base_codec::json_str(th.to_string() + ".0")),
+    ("title", base_codec::json_str("会话 " + th.to_string())),
+    ("home", base_codec::json_str(cosb_key(th))),
+    ("createdAt", base_codec::json_int64(1_789_000_000_000L)),
+    ("last", base_codec::json_int(last)),
+    ("sessions", base_codec::json_arr([
+      base_codec::json_obj([("session", base_codec::json_str(cosb_key(th)))]),
+      base_codec::json_obj([("session", base_codec::json_str(cosb_key(th) + "-b"))]),
+    ])),
+    ("people", base_codec::json_arr([base_codec::json_obj([("email", base_codec::json_str("alice@example.com"))])])),
+  ]
+  match read {
+    Some(r) => {
+      fields.push(("read", base_codec::json_int(r)))
+      fields.push(("unread", base_codec::json_int(last - r)))
+    }
+    None => ()
+  }
+  let t = base_codec::json_obj(fields)
+  let _ = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { put_thread_in_burst(b, CO_ST, t, None) })
+}
+
+fn cosb_jobs(key : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("key", base_codec::json_str(key)),
+    ("jobs", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("job-" + key)), ("state", base_codec::json_str("running"))])])),
+  ])
+}
+
+/// The account's database made once: chats 17, 18 and 19 of 30 entries each, two agents each with their jobs kept,
+/// 19 read to 20.
+fn cosb_made(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> Unit {
+  let core = co_open(rt, s, name, 1)
+  match core.events.apply_snapshot(base_codec::json_arr([cosb_row(17), cosb_row(18), cosb_row(19)])) {
+    sql::SqlResult::Err(e) => panic("cosb rows: " + e.to_string())
+    _ => ()
+  }
+  for th in [17, 18, 19] {
+    cosb_thread(core, th, 30, if th == 19 { Some(20) } else { None })
+    let entries : Array[base_codec::Json] = []
+    for k in 1..<31 { entries.push(co_entry(k, 1, thread=th)) }
+    let _ = core.events.apply_thread_entries(th, base_codec::json_obj([("last", base_codec::json_int(30)), ("entries", base_codec::json_arr(entries))]))
+    for key in [cosb_key(th), cosb_key(th) + "-b"] {
+      let _ = store::session_detail_put(core.db, CO_ST, key, cosb_jobs(key))
+    }
+  }
+  // (opened once before, as an app run before kept what it read of its messages)
+  let warm = cosb_core(rt, s, name)
+  for th in [17, 18, 19] { let _ = cosb_open(warm, [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(th))]) }
+  warm.flush_all_md_stores()
+  let _ = warm.db.flush_soon()
+}
+
+/// A core on the made database, its station's stream up as far as an opening asks (`has_live_chat_sync`).
+fn cosb_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+  let h = match store::open_account_db(s.sh, name) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("cosb open: " + e.message)
+  }
+  let core = ClientCore::new(CO_WS, CO_ST, rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core.membership.set_unauthenticated(false)
+  let _ = core.membership.bind_station(CO_WS, CO_ST)
+  let _ = core.membership.bind_station(CO_WS, "ws/b")
+  core.live = true
+  core.events.woke.sql_replay_wait_ms = 1000
+  core
+}
+
+fn cosb_open(core : ClientCore, params : Array[(String, base_codec::Json)]) -> String {
+  let topic = protocol::Topic::{ name: "chat", params }
+  match core.answer_chat_topic(1L, topic, core.own_topic_host()) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+    Some(protocol::CoreEvent::Waiting(_)) => "waiting"
+    _ => "none"
+  }
+}
+
+/// One measured opening: its µs, statements, SQLite steps, the page's text and where its statements begin and end.
+fn cosb_measure(s : sqlite_shell::SqliteShell, run : () -> String) -> (Int64, Int, Int64, String, Int, Int) {
+  let from = s.ran.length()
+  let steps_from = s.ran_steps.length()
+  let t0 = clock_monotonic_us()
+  let text = run()
+  let us = clock_monotonic_us() - t0
+  let mut steps = 0L
+  for i in steps_from..<s.ran_steps.length() { steps += s.ran_steps[i] }
+  (us, s.ran.length() - from, steps, text, from, s.ran.length())
+}
+
+fn cosb_count(s : sqlite_shell::SqliteShell, from : Int, to : Int, needle : String) -> Int {
+  let mut n = 0
+  for i in from..<to {
+    if s.ran[i].contains(needle) { n += 1 }
+  }
+  n
+}
+
+fn cosb_part(s : sqlite_shell::SqliteShell, tag : String, r : (Int64, Int, Int64, String, Int, Int)) -> String {
+  let tables = [("thread", "FROM thread WHERE"), ("outbox", "FROM outbox"), ("changing", "FROM changing"), ("moved", "FROM moved"), ("jobs", "'$.jobs'"), ("chat", "FROM chat"), ("entry_n", "SELECT n FROM entry")]
+  let mut counts = ""
+  for t in tables { counts += " " + tag + "_q_" + t.0 + "=" + cosb_count(s, r.4, r.5, t.1).to_string() }
+  " " + tag + "_us=" + r.0.to_string() + " " + tag + "_stmts=" + r.1.to_string() + " " + tag + "_steps=" + r.2.to_string() +
+  " " + tag + "_bytes=" + r.3.length().to_string() + " " + tag + "_sha=" + crypto::sha256_hex(r.3.to_bytes()).slice(0, 16) + counts
+}
+
+test "chat open sql bench: from the list with its session, at an unread place, three in a row" {
+  if !cosb_on() { return }
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "acct-chat-open-sql-bench"
+  cosb_made(rt, s, name)
+  let st = base_codec::json_str(CO_ST)
+  let c1 = cosb_core(rt, s, name)
+  let session = cosb_measure(s, fn() -> String { cosb_open(c1, [("station", st), ("thread", base_codec::json_int(17)), ("session", base_codec::json_str(cosb_key(17)))]) })
+  let c2 = cosb_core(rt, s, name)
+  let unread = cosb_measure(s, fn() -> String { cosb_open(c2, [("station", st), ("thread", base_codec::json_int(19))]) })
+  let c3 = cosb_core(rt, s, name)
+  let switch = cosb_measure(s, fn() -> String {
+    let mut all = ""
+    for th in [17, 18, 19] { all += cosb_open(c3, [("station", st), ("thread", base_codec::json_int(th))]) + "\n" }
+    all
+  })
+  if !ptr_is_null(cosb_getenv(str_data_ptr("CHAT_OPEN_SQL_BENCH_SQL\u{0}"))) {
+    for r in [("session", session), ("unread", unread), ("switch", switch)] {
+      for i in r.1.4..<r.1.5 { cosb_say("COSB_SQL " + r.0 + " " + s.ran[i]) }
+    }
+  }
+  cosb_say("COSB" + cosb_part(s, "session", session) + cosb_part(s, "unread", unread) + cosb_part(s, "switch", switch))
+  s.dispose()
+}

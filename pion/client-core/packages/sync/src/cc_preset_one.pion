@@ -6,11 +6,11 @@
 // or the workspace's view change (`refresh_topics.pion`).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "present"
 import "protocol"
 import "sql"
-import "store"
 
 /// `ownRecord`: the device's live record of `id`.
 fn ClientCore::preset_own_record(self : ClientCore, ws : String, id : String) -> Option[base_codec::Json] {
@@ -22,12 +22,8 @@ fn ClientCore::preset_own_record(self : ClientCore, ws : String, id : String) ->
 
 /// The members of `ws` as its view lists them (`whoseOf`'s).
 fn ClientCore::preset_members(self : ClientCore, ws : String) -> Array[base_codec::Json] {
-  match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) => present::cj_arr(j, "members")
-      base_codec::JsonParseResult::Err(_) => []
-    }
+  match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(j)) => present::cj_arr(j, "members")
     _ => []
   }
 }
@@ -83,6 +79,9 @@ fn ClientCore::evaluate_preset_topic(self : ClientCore, id : Int64, topic : prot
     }
   }
   let whose = present::preset_whose(self.preset_members(ws), r)
-  let project = self.choose_preset_project(ws, pid)
-  Some(protocol::CoreEvent::Value(id, present::preset_one_view(r, ws, own.is_some(), whose, names, project, self.lang), None))
+  let binding = self.choose_preset_binding(ws, pid).unwrap_or(base_codec::json_null())
+  let folder = present::cj_string(binding, "folder")
+  let home = present::cj_text(r, "home").unwrap_or("")
+  let title = self.preset_model_title(choose_address(ws, home), r)
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::Preset(present::preset_one_view(r, whose, names, self.lang, folder, title~))))
 }

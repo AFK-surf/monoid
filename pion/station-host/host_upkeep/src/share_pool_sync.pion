@@ -139,6 +139,22 @@ fn Sharing::pool_gone(self : Sharing, w : Option[World], peer : String, id : Str
   }
 }
 
+// Drops all non-pool (peer) borrowed profiles when entering `console_only` mode (index.ts `dropPeerBorrowedProfiles`).
+fn Sharing::drop_peer_borrowed_profiles(self : Sharing, w : Option[World]) -> Bool {
+  let mut dropped = false
+  for id in self.state.borrowed.keys() {
+    let h = match self.state.borrowed.get(id) { Some(x) => x; None => continue }
+    let had = base_codec::json_obj(h)
+    if jtrue(had, "pool") || jstr(had, "kind") == "skill" { continue }
+    sh_log(w, "share: dropping peer-borrowed profile in console_only mode: " + id)
+    match self.forget_copy(w, id) {
+      Ok(_) => dropped = true
+      Err(e) => { self.pending = true; sh_log(w, "share: " + e) }
+    }
+  }
+  dropped
+}
+
 // Takes away or narrows any pool copy whose pool host is no longer trusted for some or all of its workspaces
 // (index.ts `dropUntrustedPool`).
 fn Sharing::drop_untrusted_pool(self : Sharing, w : Option[World]) -> Bool {
@@ -256,7 +272,8 @@ fn Sharing::heard_from_pool_change(
   let pname = jstr(host, "name")
   if pname != "" { base_codec::json_obj_set(made, "poolName", base_codec::json_str(pname)) } else { remove_key(made, "poolName") }
   self.state.borrowed.set(id, made)
-  self.bump(id)
+  // (a lease told again or for one more workspace: a lend asked of its host before still stands)
+  self.refresh(id)
   let gen = self.gens.get(id).unwrap_or(0)
   match self.state.save(w, self.data) {
     Err(e) => {
@@ -311,7 +328,7 @@ fn Sharing::heard_from_pool(
     if had.is_none() {
       answer_json(req, base_codec::json_obj([("heard", base_codec::json_bool(false))]))
     } else {
-      answer_json(req, self.heard_slots(req.peer, id, request))
+      answer_json(req, self.heard_slots(sh_now(w), req.peer, id, request))
     }
     return
   }

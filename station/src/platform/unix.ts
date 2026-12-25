@@ -9,6 +9,7 @@ import { access, chmod, copyFile, lstat, mkdtemp, readFile, readdir, readlink, r
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { wall } from "../ops/fibers.ts";
+import { productName } from "../ops/i18n.ts";
 import type { Env, Found, Host, HostSample, Platform, ProcessIdentity, ProcessInfo } from "./index.ts";
 import { unixPaths } from "./paths.ts";
 import { holder, installJobCli, jobCliFound, osCpuTicks } from "./processes.ts";
@@ -164,20 +165,23 @@ async function processIdentitySoon(pid: number): Promise<ProcessIdentity | null>
 }
 
 /// macOS's memory (host.memory) from what sysctl and vm_stat said; `swap` asked only when the rest is known.
-function macMemoryOf(totalText: string | null, vm: string | null, swap: () => string | null): HostSample["memory"] {
+export function macMemoryOf(totalText: string | null, vm: string | null, swap: () => string | null): HostSample["memory"] {
   const total = parseU64(totalText ?? "") ?? 0;
   if (vm !== null) {
     const after = vm.split("page size of ")[1];
     const page = after !== undefined ? parseU64(firstWord(after)) : null;
-    const anonymous = fieldOrNull(vm, "Anonymous pages");
+    // `vm_stat`'s "Pages free" already excludes "Pages speculative", while "File-backed pages"
+    // (`external_page_count`) includes speculative pages. Summing the disjoint reclaimable pools directly avoids
+    // double-counting Apple Silicon Metal/MLX wired shared buffers, which XNU counts in both "Anonymous pages"
+    // and "Pages wired down".
+    const free = fieldOrNull(vm, "Pages free");
+    const external = fieldOrNull(vm, "File-backed pages");
     const purgeable = fieldOrNull(vm, "Pages purgeable");
-    const wired = fieldOrNull(vm, "Pages wired down");
-    const compressed = fieldOrNull(vm, "Pages occupied by compressor");
-    if (total > 0 && page !== null && page > 0 && anonymous !== null && purgeable !== null && wired !== null && compressed !== null) {
-      const used = Math.max(anonymous - purgeable + wired + compressed, 0) * page;
+    if (total > 0 && page !== null && page > 0 && free !== null && external !== null && purgeable !== null) {
+      const avail = Math.min((free + external + purgeable) * page, total);
       const usedText = swap()?.split("used = ")[1]?.split("M")[0];
       const swapMb = usedText === undefined ? null : parseF64(usedText);
-      return { totalBytes: total, usedBytes: Math.min(used, total), swapUsedBytes: swapMb === null ? null : Math.round(swapMb * 1024 * 1024) };
+      return { totalBytes: total, usedBytes: total - avail, swapUsedBytes: swapMb === null ? null : Math.round(swapMb * 1024 * 1024) };
     }
   }
   return { totalBytes: total, usedBytes: 0, swapUsedBytes: null, known: false };
@@ -664,7 +668,7 @@ export const unix: Platform = {
     });
     return new Promise((resolve, reject) => {
       server.once("error", reject);
-      server.listen(path, () => {
+      server.listen(path, () => { // local-listen: a Unix socket at the path the caller gives
         server.off("error", reject);
         resolve({
           close() {
@@ -842,15 +846,23 @@ export const unix: Platform = {
   installerExt: "sh",
   async startInstaller(script, runDir, env) {
     // A copy: the installer replaces the release it is in. Off the station's thread so file I/O does not hold it up.
+    // Put in place whole, never written over: an update given up on may still read its own.
     const copy = join(runDir, "install.sh");
     try {
-      await copyFile(script, copy);
+      await copyFile(script, `${copy}.writing`);
+      await rename(`${copy}.writing`, copy);
     } catch {
       return false;
     }
-    const shell = `( sh "$1"; s=$?; printf '%s\\n' "$s" > "$2/update.exit.writing.$$" && mv -f -- "$2/update.exit.writing.$$" "$2/update.exit" ) > "$2/update.log" 2>&1 < /dev/null &`;
+    // What updates before it left goes first, their log taken away rather than emptied: one whose installer still runs
+    // goes on writing to its own. Its exit is said in update.exit unless another update began since (update.started names
+    // it), then, where it has a name, in update.exit.<name>, last, as its follower takes it for ended then.
+    const shell = `rm -f -- "$2/update.log" "$2"/update.exit.[0-9]*
+( sh "$1"; s=$?; w="$2/update.exit.writing.$$"
+case "$3:$(cat "$2/update.started" 2>/dev/null)" in :*|*:|*"\\"run\\":\\"$3\\""*) printf '%s\\n' "$s" > "$w" && mv -f -- "$w" "$2/update.exit" ;; esac
+[ -z "$3" ] || { printf '%s\\n' "$s" > "$w" && mv -f -- "$w" "$2/update.exit.$3"; } ) > "$2/update.log" 2>&1 < /dev/null &`;
     return new Promise<boolean>((resolve) => {
-      const child = spawn("/bin/sh", ["-c", shell, "sh", copy, runDir], { env, stdio: "ignore", detached: true });
+      const child = spawn("/bin/sh", ["-c", shell, "sh", copy, runDir, env.STILLFAIL_UPDATE_RUN ?? ""], { env, stdio: "ignore", detached: true });
       child.on("error", () => resolve(false));
       child.on("exit", (code) => resolve(code === 0));
       child.unref();
@@ -878,7 +890,7 @@ export const unix: Platform = {
   holdAwake(why) {
     if (MACOS) return holder(spawn("caffeinate", ["-i", "-w", String(process.pid)], { stdio: "ignore" }));
     if (unix.findCommand("systemd-inhibit", process.env) === null) return null;
-    return holder(spawn("systemd-inhibit", ["--what=idle:sleep", "--who=still.fail", `--why=${why}`, "--mode=block", "cat"], { stdio: ["pipe", "ignore", "ignore"] }));
+    return holder(spawn("systemd-inhibit", ["--what=idle:sleep", `--who=${productName()}`, `--why=${why}`, "--mode=block", "cat"], { stdio: ["pipe", "ignore", "ignore"] }));
   },
 
   browsers(env) {
@@ -953,10 +965,12 @@ export const unix: Platform = {
         readFile("/proc/meminfo", "utf8"),
         readFile("/proc/pressure/memory", "utf8").catch(() => null),
       ]);
-      // Every field in kB, as /proc/meminfo writes them: compared as they are.
-      const available = fieldOrNull(info, "MemAvailable");
-      const total = fieldOrNull(info, "MemTotal");
-      const swapless = pressureOfSwaplessAnon(fieldOrNull(info, "AnonPages"), fieldOrNull(info, "Shmem"), fieldOrNull(info, "SwapTotal"), total);
+      // `/proc/meminfo` fields are in KiB; convert available/total to bytes for `pressureOfAvailable`'s byte caps.
+      const availableKib = fieldOrNull(info, "MemAvailable");
+      const totalKib = fieldOrNull(info, "MemTotal");
+      const available = availableKib === null ? null : availableKib * 1024;
+      const total = totalKib === null ? null : totalKib * 1024;
+      const swapless = pressureOfSwaplessAnon(fieldOrNull(info, "AnonPages"), fieldOrNull(info, "Shmem"), fieldOrNull(info, "SwapTotal"), totalKib);
       return worsePressure(worsePressure(pressureOfAvailable(available, total), pressureOfMemoryPsi(psi, available, total)), swapless);
     } catch {
       return null;
@@ -1050,4 +1064,5 @@ export const unix: Platform = {
   hasSpotlight: MACOS,
   hasUnixSockets: true,
   desktopScreen: MACOS ? "helper" : process.platform === "linux" ? "x11" : null,
+  readFileCommand: (path) => ({ command: "cat", args: [path] }),
 };

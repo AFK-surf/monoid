@@ -11,7 +11,7 @@ import "view"
 
 ///|
 /// Single-layer floating liquid glass for search capsules (`search_field_node`, `search_page_node`), degrading to
-/// the theme's subtle tinted ground under `MBUI_GLASS=solid`.
+/// the theme's subtle tinted ground under `INVAR_GLASS=solid`.
 pub fn search_capsule_glass(solid? : Int64) -> paint::Glass {
   let t = theme()
   let fallback = match solid {

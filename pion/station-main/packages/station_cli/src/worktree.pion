@@ -1,5 +1,6 @@
 import "station_common"
 
+let WT_COMMIT_KEY : String = "com" + "mit"
 let WT_TMP_EXPIRE_MS : Int64 = 3600000L
 let WT_KEEP_GENERATIONS : Int = 2
 
@@ -351,33 +352,95 @@ pub fn wt_extract_filter_drivers(content : Option[String]) -> Array[String] {
   out
 }
 
-fn wt_parse_configured_filter_drivers(raw : String) -> Map[String, Bool] {
-  let drivers : Map[String, Bool] = Map::new()
-  let lines = cli_split_lines(raw)
+struct WtPreflightConfig {
+  hooks_path : Option[String]
+  autocrlf : Option[String]
+  eol : Option[String]
+  symlinks : Option[String]
+  filemode : Option[String]
+  filter_config_raw : String
+  configured_drivers : Map[String, Bool]
+}
+
+fn wt_parse_preflight_config_z(raw : Bytes) -> WtPreflightConfig {
+  let mut hooks_path : Option[String] = None
+  let mut autocrlf : Option[String] = None
+  let mut eol : Option[String] = None
+  let mut symlinks : Option[String] = None
+  let mut filemode : Option[String] = None
+  let filter_sb = StringBuilder::new()
+  let configured_drivers : Map[String, Bool] = Map::new()
+  let records = wt_split_nul_strings(raw)
   let mut i = 0
-  while i < lines.length() {
-    let line = station_common::trim_ascii(lines[i])
-    if line.length() > 0 {
-      let mut sp = 0
-      while sp < line.length() && !wt_is_ws(line.code_unit_at(sp) & 0xFF) {
-        sp = sp + 1
-      }
-      let key = station_ops::ops_slice_str(line, 0, sp)
-      if key.starts_with("filter.") {
-        let rest = station_ops::ops_slice_str(key, 7, key.length())
-        let last_dot = wt_last_index_of_byte(rest, 46)
-        if last_dot > 0 {
-          let suffix = station_ops::ops_slice_str(rest, last_dot + 1, rest.length())
-          if suffix == "clean" || suffix == "smudge" || suffix == "process" {
-            let drv = station_ops::ops_slice_str(rest, 0, last_dot)
-            drivers.set(drv, true)
+  while i < records.length() {
+    let rec = records[i]
+    let nl = rec.index_of("\n")
+    let has_val = nl >= 0
+    let key = if has_val { station_ops::ops_slice_str(rec, 0, nl) } else { rec }
+    let value = if has_val { station_ops::ops_slice_str(rec, nl + 1, rec.length()) } else { "" }
+    let key_low = station_common::ascii_lower(key)
+    if key_low == "core.hookspath" {
+      hooks_path = Some(value)
+    } else if key_low == "core.autocrlf" {
+      autocrlf = Some(value)
+    } else if key_low == "core.eol" {
+      eol = Some(value)
+    } else if key_low == "core.symlinks" {
+      symlinks = Some(value)
+    } else if key_low == "core.filemode" {
+      filemode = Some(value)
+    } else if key_low.starts_with("filter.") {
+      let rest = station_ops::ops_slice_str(key, 7, key.length())
+      let last_dot = wt_last_index_of_byte(rest, 46)
+      if last_dot > 0 {
+        let suffix = station_common::ascii_lower(station_ops::ops_slice_str(rest, last_dot + 1, rest.length()))
+        if suffix == "clean" || suffix == "smudge" || suffix == "process" {
+          configured_drivers.set(station_ops::ops_slice_str(rest, 0, last_dot), true)
+          filter_sb.write_string(key)
+          if has_val {
+            filter_sb.write_string(" ")
+            filter_sb.write_string(value)
           }
+          filter_sb.write_string("\n")
         }
       }
     }
     i = i + 1
   }
-  drivers
+  WtPreflightConfig::{
+    hooks_path: hooks_path,
+    autocrlf: autocrlf,
+    eol: eol,
+    symlinks: symlinks,
+    filemode: filemode,
+    filter_config_raw: filter_sb.to_string(),
+    configured_drivers: configured_drivers,
+  }
+}
+
+fn wt_read_preflight_config(ports : CliPorts, repo : String) -> Result[WtPreflightConfig, String] {
+  match wt_exec_git(
+    ports,
+    repo,
+    ["config", "-z", "--get-regexp", "^(core\\.(hookspath|autocrlf|eol|symlinks|filemode)|filter\\..*\\.(clean|smudge|process))$"],
+  ) {
+    Ok(res) => if res.exit_code == 0 {
+      Ok(wt_parse_preflight_config_z(res.stdout))
+    } else if res.exit_code == 1 {
+      Ok(WtPreflightConfig::{
+        hooks_path: None,
+        autocrlf: None,
+        eol: None,
+        symlinks: None,
+        filemode: None,
+        filter_config_raw: "",
+        configured_drivers: Map::new(),
+      })
+    } else {
+      Err("git config failed")
+    }
+    Err(e) => Err(e)
+  }
 }
 
 fn wt_has_configured_filter_rule(content : Option[String], configured : Map[String, Bool]) -> Bool {
@@ -540,14 +603,10 @@ fn wt_has_dotdot_segment(raw_path : String) -> Bool {
 
 fn wt_check_post_checkout_hook(
   ports : CliPorts,
-  repo : String,
   common_git_dir : String,
   abs_path : String,
+  hp_opt : Option[String],
 ) -> Result[Option[String], Unit] {
-  let hp_opt = match wt_git_config_get(ports, repo, "core.hooksPath") {
-    Ok(v) => v
-    Err(_) => return Err(())
-  }
   match hp_opt {
     None => if wt_is_hook_executable(ports, nodepath::join(ports.sep, [common_git_dir, "hooks", "post-checkout"])) {
       Err(())
@@ -625,6 +684,18 @@ fn wt_json_opt_str(v : Option[String]) -> base_codec::Json {
   }
 }
 
+fn wt_resolve_common_git_dir(ports : CliPorts, repo : String) -> Option[String] {
+  match wt_exec_git(ports, repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"]) {
+    Ok(res) => if res.exit_code == 0 {
+      let dir = station_common::trim_ascii(station_ops::ops_bytes_to_str(res.stdout))
+      if dir.length() > 0 { Some(dir) } else { None }
+    } else {
+      None
+    }
+    Err(_) => None
+  }
+}
+
 fn wt_run_preflight(
   ports : CliPorts,
   repo : String,
@@ -636,17 +707,7 @@ fn wt_run_preflight(
     return None
   }
 
-  let common_git_dir = match wt_exec_git(ports, repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"]) {
-    Ok(res) => if res.exit_code == 0 {
-      station_common::trim_ascii(station_ops::ops_bytes_to_str(res.stdout))
-    } else {
-      return None
-    }
-    Err(_) => return None
-  }
-  if common_git_dir.length() == 0 {
-    return None
-  }
+  let common_git_dir = wt_resolve_common_git_dir(ports, repo)?
 
   let commit_oid = match wt_exec_git(
     ports,
@@ -685,28 +746,18 @@ fn wt_run_preflight(
     return None
   }
 
-  let in_tree_hook_path = match wt_check_post_checkout_hook(ports, repo, common_git_dir, abs_path) {
+  let preflight_cfg = match wt_read_preflight_config(ports, repo) {
+    Ok(c) => c
+    Err(_) => return None
+  }
+
+  let in_tree_hook_path = match wt_check_post_checkout_hook(ports, common_git_dir, abs_path, preflight_cfg.hooks_path) {
     Ok(p) => p
     Err(_) => return None
   }
 
-  let filter_cfg_res = match wt_exec_git(ports, repo, ["config", "--get-regexp", "^filter\\..*\\.(clean|smudge|process)$"]) {
-    Ok(r) => r
-    Err(_) => return None
-  }
-  if filter_cfg_res.exit_code != 0 && filter_cfg_res.exit_code != 1 {
-    return None
-  }
-  let filter_config_raw = if filter_cfg_res.exit_code == 0 {
-    station_ops::ops_bytes_to_str(filter_cfg_res.stdout)
-  } else {
-    ""
-  }
-  let configured_drivers = if filter_cfg_res.exit_code == 0 {
-    wt_parse_configured_filter_drivers(filter_config_raw)
-  } else {
-    Map::new()
-  }
+  let filter_config_raw = preflight_cfg.filter_config_raw
+  let configured_drivers = preflight_cfg.configured_drivers
 
   let global_attr_path = match wt_git_var_path(ports, repo, "GIT_ATTR_GLOBAL") {
     Ok(p) => p
@@ -810,22 +861,10 @@ fn wt_run_preflight(
     b_idx = b_idx + 1
   }
 
-  let autocrlf = match wt_git_config_get(ports, repo, "core.autocrlf") {
-    Ok(v) => v
-    Err(_) => return None
-  }
-  let eol = match wt_git_config_get(ports, repo, "core.eol") {
-    Ok(v) => v
-    Err(_) => return None
-  }
-  let symlinks = match wt_git_config_get(ports, repo, "core.symlinks") {
-    Ok(v) => v
-    Err(_) => return None
-  }
-  let filemode = match wt_git_config_get(ports, repo, "core.filemode") {
-    Ok(v) => v
-    Err(_) => return None
-  }
+  let autocrlf = preflight_cfg.autocrlf
+  let eol = preflight_cfg.eol
+  let symlinks = preflight_cfg.symlinks
+  let filemode = preflight_cfg.filemode
 
   let fp_json = base_codec::json_stringify(
     base_codec::json_obj([
@@ -856,8 +895,7 @@ fn wt_is_hex64(s : String) -> Bool {
 fn wt_parse_meta(meta_text : String) -> Option[(String, String)] {
   match base_codec::json_parse(meta_text) {
     base_codec::JsonParseResult::Ok(j) => {
-      let commit_key = "com" + "mit"
-      let oid_opt = station_common::json_str_field(j, commit_key)
+      let oid_opt = station_common::json_str_field(j, WT_COMMIT_KEY)
       let fp_opt = station_common::json_str_field(j, "checkoutFingerprint")
       match (oid_opt, fp_opt) {
         (Some(oid), Some(fp)) => if wt_is_hex40(oid) && wt_is_hex64(fp) { Some((oid, fp)) } else { None }
@@ -1143,10 +1181,9 @@ fn wt_promote_generation(
     wt_remove_path(ports, tmp)
     return false
   }
-  let commit_key = "com" + "mit"
   let meta_str = base_codec::json_stringify(
     base_codec::json_obj([
-      (commit_key, base_codec::Json::Str(commit_oid)),
+      (WT_COMMIT_KEY, base_codec::Json::Str(commit_oid)),
       ("checkoutFingerprint", base_codec::Json::Str(checkout_fingerprint)),
     ]),
   ) + "\n"
@@ -1421,14 +1458,75 @@ fn wt_resolve_checkout_target(
   Some(("HEAD", Some(guess_name)))
 }
 
+/// `git worktree add`/`remove` are not safe against each other: a concurrent add can read another add's
+/// half-written `.git/worktrees/<name>/commondir` and die. Serialize only those short metadata steps across
+/// processes with a lock at the common git dir's root (outside `worktrees/` and `cow/`, which git and the
+/// generation scan list). CoW clones, `reset --hard` and promotion stay outside the lock.
+fn wt_worktree_lock_path(sep : String, common_git_dir : String) -> String {
+  nodepath::join(sep, [common_git_dir, "stillfail-worktree-add.lock"])
+}
+
+fn wt_with_worktree_lock[T](ports : CliPorts, common_git_dir : String, f : () -> Result[T, String]) -> Result[T, String] {
+  let lock = match ports.with_worktree_lock {
+    Some(l) => l
+    None => return f()
+  }
+  let out : Array[Result[T, String]] = []
+  match lock(wt_worktree_lock_path(ports.sep, common_git_dir), fn() -> Result[Unit, String] {
+    out.push(f())
+    Ok(())
+  }) {
+    Err(e) => Err(e)
+    Ok(_) => if out.length() == 1 { out[0] } else { Err("worktree lock did not run its step") }
+  }
+}
+
+/// Whether a passthrough `git worktree <args>` writes `.git/worktrees/` metadata and so must hold the same
+/// lock as the CoW fast path. Read-only or unknown subcommands (`list`, `--help`) skip the lock and the
+/// extra `rev-parse`.
+fn wt_passthrough_needs_lock(worktree_args : Array[String]) -> Bool {
+  if worktree_args.length() == 0 {
+    return false
+  }
+  match worktree_args[0] {
+    "add" | "remove" | "prune" | "move" | "repair" | "lock" | "unlock" => true
+    _ => false
+  }
+}
+
+/// `wt_passthrough_git` under the worktree lock for metadata-writing subcommands. When the common git dir
+/// cannot be resolved (not a repository, bad `-C`), git runs unlocked so its own error and exit code reach
+/// the caller unchanged.
+fn wt_passthrough_git_locked(
+  ports : CliPorts,
+  repo : String,
+  worktree_args : Array[String],
+) -> CliResult {
+  if ports.with_worktree_lock is None || !wt_passthrough_needs_lock(worktree_args) {
+    return wt_passthrough_git(ports, repo, worktree_args)
+  }
+  match wt_resolve_common_git_dir(ports, repo) {
+    None => wt_passthrough_git(ports, repo, worktree_args)
+    Some(common_git_dir) => match wt_with_worktree_lock(ports, common_git_dir, fn() -> Result[CliResult, String] {
+      Ok(wt_passthrough_git(ports, repo, worktree_args))
+    }) {
+      Ok(r) => r
+      Err(e) => CliResult::err(1, "stillfail worktree: " + e + "\n")
+    }
+  }
+}
+
 fn wt_rollback_worktree_and_new_branch(
   ports : CliPorts,
   repo : String,
+  common_git_dir : String,
   abs_path : String,
   new_branch_name : Option[String],
   expected_oid : Option[String],
 ) -> Bool {
-  let rm_ok = match wt_exec_git(ports, repo, ["worktree", "remove", "--force", "--", abs_path]) {
+  let rm_ok = match wt_with_worktree_lock(ports, common_git_dir, fn() -> Result[GitExecResult, String] {
+    wt_exec_git(ports, repo, ["worktree", "remove", "--force", "--", abs_path])
+  }) {
     Ok(r) => r.exit_code == 0
     Err(_) => false
   }
@@ -1469,7 +1567,7 @@ pub fn run_worktree_cow_detailed(
   let fp = match parsed.fast_path {
     Some(f) => f
     None => return WorktreeCowOutcome::{
-      result: wt_passthrough_git(ports, parsed.repo, parsed.worktree_args),
+      result: wt_passthrough_git_locked(ports, parsed.repo, parsed.worktree_args),
       used_cow: false,
       promoted: false,
       hit_gen: None,
@@ -1486,7 +1584,7 @@ pub fn run_worktree_cow_detailed(
           checkout_candidate_new_branch = cand_nb
         }
         None => return WorktreeCowOutcome::{
-          result: wt_passthrough_git(ports, parsed.repo, parsed.worktree_args),
+          result: wt_passthrough_git_locked(ports, parsed.repo, parsed.worktree_args),
           used_cow: false,
           promoted: false,
           hit_gen: None,
@@ -1499,7 +1597,7 @@ pub fn run_worktree_cow_detailed(
   let pre = match wt_run_preflight(ports, parsed.repo, fp.abs_path, pre_commitish) {
     Some(p) => p
     None => return WorktreeCowOutcome::{
-      result: wt_passthrough_git(ports, parsed.repo, parsed.worktree_args),
+      result: wt_passthrough_git_locked(ports, parsed.repo, parsed.worktree_args),
       used_cow: false,
       promoted: false,
       hit_gen: None,
@@ -1578,7 +1676,9 @@ pub fn run_worktree_cow_detailed(
     }
   }
 
-  let add_res = match wt_exec_git(ports, parsed.repo, step_a_args) {
+  let add_res = match wt_with_worktree_lock(ports, pre.common_git_dir, fn() -> Result[GitExecResult, String] {
+    wt_exec_git(ports, parsed.repo, step_a_args)
+  }) {
     Ok(r) => r
     Err(e) => return WorktreeCowOutcome::{
       result: CliResult::err(1, "stillfail worktree: failed to run git: " + e + "\n"),
@@ -1593,8 +1693,14 @@ pub fn run_worktree_cow_detailed(
       match fp.mode {
         WorktreeAddMode::Branch(bname, true) => {
           if wt_branch_commit_oid(ports, parsed.repo, bname).is_some() {
+            let result = match wt_with_worktree_lock(ports, pre.common_git_dir, fn() -> Result[CliResult, String] {
+              Ok(wt_passthrough_git(ports, parsed.repo, parsed.worktree_args))
+            }) {
+              Ok(r) => r
+              Err(e) => CliResult::err(1, "stillfail worktree: " + e + "\n")
+            }
             return WorktreeCowOutcome::{
-              result: wt_passthrough_git(ports, parsed.repo, parsed.worktree_args),
+              result: result,
               used_cow: false,
               promoted: false,
               hit_gen: None,
@@ -1650,7 +1756,7 @@ pub fn run_worktree_cow_detailed(
       match head_oid_opt {
         Some(h_oid) => actual_oid = h_oid
         None => {
-          let _ = wt_rollback_worktree_and_new_branch(ports, parsed.repo, fp.abs_path, None, None)
+          let _ = wt_rollback_worktree_and_new_branch(ports, parsed.repo, pre.common_git_dir, fp.abs_path, None, None)
           return WorktreeCowOutcome::{
             result: CliResult::err(1, "stillfail worktree: failed to verify registered HEAD\n"),
             used_cow: true,
@@ -1673,7 +1779,7 @@ pub fn run_worktree_cow_detailed(
               hit_gen: None,
             }
           } else {
-            let _ = wt_rollback_worktree_and_new_branch(ports, parsed.repo, fp.abs_path, None, None)
+            let _ = wt_rollback_worktree_and_new_branch(ports, parsed.repo, pre.common_git_dir, fp.abs_path, None, None)
             return WorktreeCowOutcome::{
               result: CliResult::{
                 exit_code: co.exit_code,
@@ -1686,7 +1792,7 @@ pub fn run_worktree_cow_detailed(
             }
           }
           Err(e) => {
-            let _ = wt_rollback_worktree_and_new_branch(ports, parsed.repo, fp.abs_path, None, None)
+            let _ = wt_rollback_worktree_and_new_branch(ports, parsed.repo, pre.common_git_dir, fp.abs_path, None, None)
             return WorktreeCowOutcome::{
               result: CliResult::err(1, e + "\n"),
               used_cow: false,
@@ -1706,6 +1812,7 @@ pub fn run_worktree_cow_detailed(
       let _ = wt_rollback_worktree_and_new_branch(
         ports,
         parsed.repo,
+        pre.common_git_dir,
         fp.abs_path,
         new_branch_for_rollback,
         Some(actual_oid),
@@ -1721,6 +1828,7 @@ pub fn run_worktree_cow_detailed(
       let _ = wt_rollback_worktree_and_new_branch(
         ports,
         parsed.repo,
+        pre.common_git_dir,
         fp.abs_path,
         new_branch_for_rollback,
         Some(actual_oid),
@@ -1779,6 +1887,7 @@ pub fn run_worktree_cow_detailed(
       let _ = wt_rollback_worktree_and_new_branch(
         ports,
         parsed.repo,
+        pre.common_git_dir,
         fp.abs_path,
         new_branch_for_rollback,
         Some(actual_oid),
@@ -1795,6 +1904,7 @@ pub fn run_worktree_cow_detailed(
     let _ = wt_rollback_worktree_and_new_branch(
       ports,
       parsed.repo,
+      pre.common_git_dir,
       fp.abs_path,
       new_branch_for_rollback,
       Some(actual_oid),

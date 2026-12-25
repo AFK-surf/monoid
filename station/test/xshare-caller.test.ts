@@ -544,3 +544,40 @@ test("a grant the station before wrote after it was waited for long enough, whil
   assert.equal(p.inbox.length, 1);
   await Promise.all([x.xshare.close(), p.xshare.close()]);
 });
+
+test("dual-workspace host: address() routes session.read/session.file for shared workspace outside without hijacking same-ws or bare keys", async () => {
+  const net = network();
+  // H is in W2 (home) and W1; A is in W1 (so H is in A's W1 peers).
+  const w1 = roster(W1, "One", A, H);
+  const w2 = roster(W2, "Two", H);
+  const a = net.make(A, [w1]);
+  const h = net.make(H, [w2, w1]);
+  await a.xshare.trust(W2, "Two", H, "host", W1);
+
+  const linkW2 = `https://app.still.fail/o/${W2}/${H}/c_w2`;
+  const linkW1 = `https://app.still.fail/o/${W1}/${H}/c_w1`;
+  const linkW3 = `https://app.still.fail/o/${W3}/${H}/c_w3`;
+
+  const readW2 = a.xshare.address(H, { method: "session.read", workspace: W1, tool: "chat_read", args: { chat: linkW2 } } as any);
+  assert.equal(readW2.workspace, W2);
+  assert.equal(readW2.as, W1);
+
+  const fileW2 = a.xshare.address(H, { method: "session.file", workspace: W1, chat: linkW2, path: "a.txt" } as any);
+  assert.equal(fileW2.workspace, W2);
+  assert.equal(fileW2.as, W1);
+
+  // Same-workspace link and bare key stay inside (workspace: W1, no `as`).
+  for (const req of [
+    { method: "session.read", workspace: W1, tool: "chat_read", args: { chat: linkW1 } },
+    { method: "session.file", workspace: W1, chat: linkW1, path: "a.txt" },
+    { method: "session.read", workspace: W1, tool: "chat_read", args: { chat: "c_w1" } },
+    { method: "session.file", workspace: W1, chat: "c_w1", path: "a.txt" },
+    // Untrusted W3 link stays inside.
+    { method: "session.read", workspace: W1, tool: "chat_read", args: { chat: linkW3 } },
+  ]) {
+    const addressed = a.xshare.address(H, req as any);
+    assert.equal(addressed.workspace, W1);
+    assert.equal(addressed.as, undefined);
+  }
+  await Promise.all([a.xshare.close(), h.xshare.close()]);
+});

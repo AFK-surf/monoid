@@ -1,0 +1,14 @@
+import "collections"
+import "sfapptest"
+
+///|
+test "phone notification rows keep the Bell summary readable at large text sizes" {
+  for scale in [1.0, 1.6] {
+    let t = sfapptest::screen_in("settings-notify-denied", ("phone", 360.0, 2200.0, 2, ""), "en", font_scale=scale, loc="src/sfapp_pages_test/notify_summary_phone_test.pion@stillfail")
+    if t.find("Bell") is Option::None { panic("The Bell delivery method must be present") }
+    let audit_faults = collections::arr_filter(t.audit(), fn(f) { f.contains("Bell") || f.contains("Banner") || f.contains("notify_node.pion") })
+    if !audit_faults.is_empty() { panic("notify summary audit failed: " + audit_faults.join(" | ")) }
+    let squeeze_faults = collections::arr_filter(t.squeeze_faults(), fn(f) { f.contains("Bell") || f.contains("Banner") || f.contains("notify_node.pion") })
+    if !squeeze_faults.is_empty() { panic("notify summary squeeze failed: " + squeeze_faults.join(" | ")) }
+  }
+}

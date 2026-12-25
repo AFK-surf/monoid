@@ -108,7 +108,8 @@ fn sle_assert_pending_503[T](res : Result[T, readops_core::ReadError], label : S
   }
 }
 
-test "parity(sidebar-legacy-edits-bounded): 80/800 pending, 64/65 boundary, 64-bit edit, null edit, and two-conn snapshot" {
+test "parity(sidebar-legacy-edits-bounded): 80/800 pending, 64/65 boundary, 64-bit edit, null edit, and two-conn snapshot" (w : World) {
+  station_sys::set_world(w)
   let sdir = lrm_tmp_dir("sidebar-le-shell")
   let _ = station_sys::write_file_atomic(sdir + "/config.json", "{\"connects\":[]}".to_bytes())
   debug_assert(host_native::acquire_shell(sdir), "acquire_shell")
@@ -207,7 +208,8 @@ test "parity(sidebar-legacy-edits-bounded): 80/800 pending, 64/65 boundary, 64-b
   lrm_rm_dir(sdir)
 }
 
-test "parity(sidebar-search-legacy-edits): 80/800 pending, 64/65 boundary, 64-bit short search, match-only full load, and snapshot" {
+test "parity(sidebar-search-legacy-edits): 80/800 pending, 64/65 boundary, 64-bit short search, match-only full load, and snapshot" (w : World) {
+  station_sys::set_world(w)
   // 1) prepared=false & prepared=true across sizes 80 and 800: 503 for absent & needle, exact after drain.
   for prepared in [false, true] {
     for size in [80, 800] {

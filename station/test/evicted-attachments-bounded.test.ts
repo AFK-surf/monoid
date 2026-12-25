@@ -134,7 +134,12 @@ test("eviction retains only distinct paths across pages until chat restore or th
     assert.throws(() => store.cloudEvict(evict), /rollback/);
     assert.equal(paths().length, 0);
     db.exec("DROP TRIGGER abort_evict");
+    const told: unknown[] = [];
+    const off = store.subscribe((c) => told.push(c));
     assert.ok(store.cloudEvict(evict));
+    off();
+    // Its chat says what it said: told quiet, so no device is told to read it back (events.ts `thread`).
+    assert.deepEqual(told, [{ type: "thread", id: thread, entries: [], quiet: true }, { type: "session", key: "a" }]);
     assert.deepEqual(paths().map((row) => row.path).sort(), ["/one", "/two", ...Array.from({ length: 502 }, (_, i) => "/p" + (i + 3))].sort());
     assert.deepEqual(Object.keys(paths()[0]!), ["thread", "path"]);
     store.cloudRestoreRows([thread], []);

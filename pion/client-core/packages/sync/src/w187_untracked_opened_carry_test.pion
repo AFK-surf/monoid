@@ -1,0 +1,458 @@
+// W187 regression tests: preserve `OpenedSummaryHeld`, `OpenedKeptEntry`, and `raw_rows` across
+// level-1 `set_read_in_burst` clears and level-2 `note_untracked_chat_row` single-row updates,
+// while staying fail-closed on deletes, named/unbounded archives, legacy clears, and unknown writes.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+fn w187_child(id : String, thread : Int, title : String, led : Bool = true, with_card : Bool = false) -> base_codec::Json {
+  let fields = [
+    ("id", base_codec::json_str(id)),
+    ("session", base_codec::json_str(id)),
+    ("thread", base_codec::json_int(thread)),
+    ("title", base_codec::json_str(title)),
+    ("agents", base_codec::json_arr([])),
+    ("mine", base_codec::json_bool(true)),
+    ("lastActiveAt", base_codec::json_int64(1_790_000_000_000L - thread.to_int64())),
+  ]
+  if with_card {
+    fields.push(("card", b6a_q("{'seq':1,'card':{},'message':{'text':'go'}}")))
+  }
+  if led {
+    fields.push(("led", base_codec::json_bool(true)))
+  }
+  base_codec::json_obj(fields)
+}
+
+fn w187_ref(station_short : String, session : String, led : Bool = true) -> base_codec::Json {
+  base_codec::json_obj([
+    ("station", base_codec::json_str(station_short)),
+    ("session", base_codec::json_str(session)),
+    ("title", base_codec::json_str("Child " + session)),
+    ("led", base_codec::json_bool(led)),
+  ])
+}
+
+fn w187_parent_doc(id : String, thread : Int, count : Int, digest : String = "") -> base_codec::Json {
+  let fields = [
+    ("id", base_codec::json_str(id)),
+    ("session", base_codec::json_str(id)),
+    ("thread", base_codec::json_int(thread)),
+    ("title", base_codec::json_str("Parent " + id)),
+    ("agents", base_codec::json_arr([])),
+    ("mine", base_codec::json_bool(true)),
+    ("lastActiveAt", base_codec::json_int64(1_790_000_000_000L)),
+    ("~opened", b6a_q("[" + count.to_string() + "," + count.to_string() + ",0]")),
+  ]
+  if digest != "" {
+    fields.push(("~openedDigest", base_codec::json_str(digest)))
+  }
+  base_codec::json_obj(fields)
+}
+
+fn w187_read_summary(c : ClientCore, st : String, row : base_codec::Json, for_sub : Bool = true) -> base_codec::Json {
+  let th = match base_codec::json_get(row, "thread") {
+    Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+    _ => None
+  }
+  let held = match th {
+    Some(t) => Some(views::ThreadChatRead::{ station: st, thread: t, gen: opened_chat_gen(c.db), row })
+    None => None
+  }
+  let v = c.with_opened(base_codec::json_obj([]), st, th, j_opt_str(row, "session"), c.lang, held~, summary=true, for_sub=for_sub)
+  base_codec::json_get(v, "openedSummary").unwrap_or(base_codec::Json::Null)
+}
+
+fn w187_cold_summary(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String, st : String, row : base_codec::Json) -> String {
+  let cold = om_core_again(rt, sh, name)
+  let s = b6a_json(w187_read_summary(cold, st, row, for_sub=false))
+  cold.db.close()
+  s
+}
+
+fn w187_seed_two_stations(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String, with_card : Bool = false) -> (ClientCore, base_codec::Json, base_codec::Json, base_codec::Json, Array[base_codec::Json]) {
+  let c = co_open(rt, sh, name, 0)
+  c.attach_station_transport("ws/b", SimStation::new(rt).transport(), workspace=CO_WS)
+  let refs_a : Array[base_codec::Json] = []
+  let rows_a : Array[base_codec::Json] = []
+  for i in 0..<60 {
+    let sid = "wsub-" + i.to_string()
+    refs_a.push(w187_ref("a", sid, led=true))
+    rows_a.push(w187_child(sid, 100 + i, "Sub " + i.to_string(), led=true, with_card=with_card && i == 5))
+  }
+  rows_a.push(w187_child("other-a", 900, "Other A", led=false))
+  rows_a.push(co_parent("parent-p", 70, refs_a))
+  rows_a.push(co_parent("parent-p2", 71, refs_a))
+  let _ = pcb_ok(c.events.apply_snapshot(base_codec::json_arr(rows_a)))
+  let ev_b = match c.station_events("ws/b") {
+    Some(e) => e
+    None => panic("w187: missing ws/b events")
+  }
+  let _ = pcb_ok(ev_b.apply_snapshot(base_codec::json_arr([co_parent("parent-q", 80, refs_a)])))
+  let _ = pcb_ok(c.db.flush_soon())
+  om_must(om_int(c.db, "SELECT count(*) FROM chat_opened WHERE station='ws/a' AND id='parent-p'") == 1, "parent-p split")
+  om_must(om_int(c.db, "SELECT count(*) FROM chat_opened WHERE station='ws/a' AND id='parent-p2'") == 1, "parent-p2 split")
+  om_must(om_int(c.db, "SELECT count(*) FROM chat_opened WHERE station='ws/b' AND id='parent-q'") == 1, "parent-q split")
+  let digest = protocol::digest(base_codec::json_arr(refs_a))
+  let p = w187_parent_doc("parent-p", 70, 60, digest=digest)
+  let p2 = w187_parent_doc("parent-p2", 71, 60, digest=digest)
+  let q = w187_parent_doc("parent-q", 80, 60, digest=digest)
+  (c, p, p2, q, refs_a)
+}
+
+fn w187_run_level1_read(c : ClientCore, thread : Int, n : Int) -> Unit {
+  let ev = c.events
+  ev.rows_told_clear()
+  let burst = sql::Burst::new(c.db)
+  let _ = pcb_ok(burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[(Int, Int)]] {
+    ev.set_read_in_burst(b, CO_ST, thread, n)
+  }))
+  ev.take_rows_told(false)
+  om_must(ev.untracked_archived_keys.length() == 0, "level1 untracked_archived_keys cleared")
+}
+
+fn w187_run_level2_row_edit(c : ClientCore, id : String, session : String, thread : Int, tag : String) -> Unit {
+  let ev = c.events
+  ev.rows_told_clear()
+  let burst = sql::Burst::new(c.db)
+  let _ = pcb_ok(burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match b.run_typed("UPDATE chat SET json = json_set(json, '$.mentionedSeq', ?) WHERE station = ? AND archived = 0 AND id = ?", params=[
+      sql::SqlParam::Text(tag),
+      sql::SqlParam::Text(CO_ST),
+      sql::SqlParam::Text(id),
+    ]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => {
+        ev.note_untracked_chat_row(1L, id, session=session, thread=Some(thread))
+        sql::SqlResult::Ok(())
+      }
+    }
+  }))
+  ev.take_rows_told(false)
+  om_must(ev.untracked_archived_keys.length() == 0, "level2 untracked_archived_keys cleared")
+}
+
+test "w187 T1: level-1 set_read_in_burst preserves summaries, raw_rows, entries, and check fast-path" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let name = "w187-t1"
+  let (c, p, _, _, _) = w187_seed_two_stations(rt, sh, name)
+  c.local_outbox.online = true
+  om_must(c.station_read_open(CO_ST) && !c.station_down(CO_ST) && c.local_outbox.online, "online guard active")
+  let p_sum_key = c.opened_parent_keys(CO_ST, p, c.lang).3
+  let p_raw_key = opened_raw_cache_key(CO_ST, p)
+  // Mark other-a unread=1 so first read clears 1 row (changed=1, writes=2L); second read clears 0 rows (changed=0, writes=2L).
+  om_run(c.db, "UPDATE chat SET unread = 1 WHERE station = 'ws/a' AND id = 'other-a'")
+  let _ = pcb_ok(c.db.flush_soon())
+  let expected = b6a_json(w187_read_summary(c, CO_ST, p, for_sub=false))
+  let (warm_items, _) = c.chat_opened_cached(CO_ST, p, c.lang)
+  let k = c.opened_kept
+  let raw_before = match k.raw_rows.get(p_raw_key) { Some(xs) => xs; None => panic("w187 T1: missing raw_rows") }
+  let digest = j_str(p, "~openedDigest")
+  k.raw_digests.set(p_raw_key, (raw_before, digest))
+  om_must(k.pending_checks.length() == 0, "T1 initial pending_checks empty")
+  for round in 0..<2 {
+    let label = if round == 0 { "changed=1" } else { "changed=0" }
+    w187_run_level1_read(c, 900, 10 + round)
+    om_must(k.summaries.contains(p_sum_key), "T1 " + label + " summary kept")
+    let raw_after = match k.raw_rows.get(p_raw_key) { Some(xs) => xs; None => panic("T1 " + label + " raw_rows dropped") }
+    om_must(physical_equal(raw_after, raw_before), "T1 " + label + " raw_rows physical_equal")
+    let s0 = sh.ran.length()
+    let got = b6a_json(w187_read_summary(c, CO_ST, p, for_sub=true))
+    om_must(sh.ran.length() == s0, "T1 " + label + " summary 0 SQL, got " + (sh.ran.length() - s0).to_string())
+    om_must(got == expected && got == w187_cold_summary(rt, sh, name, CO_ST, p), "T1 " + label + " summary bytes")
+    om_must(k.pending_checks.length() == 0, "T1 " + label + " pending_checks empty")
+    let s1 = sh.ran.length()
+    let (next_items, _) = c.chat_opened_cached(CO_ST, p, c.lang)
+    om_must(sh.ran.length() == s1 && physical_equal(next_items, warm_items), "T1 " + label + " entry 0 SQL")
+  }
+  // Sanity: dropping raw_rows causes schedule_chat_opened_check to queue a check (fast-path was genuinely armed).
+  k.raw_rows.remove(p_raw_key)
+  c.schedule_chat_opened_check(CO_ST, p)
+  om_must(k.pending_checks.contains(p_raw_key), "T1 check fast-path was armed")
+  sh.dispose()
+}
+
+test "w187 T2: level-2 note_untracked_chat_row preserves cross-station and self, and patches dismissed child in 1 SQL" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let name = "w187-t2"
+  let (c, p, _, q, _) = w187_seed_two_stations(rt, sh, name, with_card=true)
+  let p_sum_key = c.opened_parent_keys(CO_ST, p, c.lang).3
+  let q_sum_key = c.opened_parent_keys("ws/b", q, c.lang).3
+  let p_raw_key = opened_raw_cache_key(CO_ST, p)
+  let q_raw_key = opened_raw_cache_key("ws/b", q)
+  let p_init = w187_read_summary(c, CO_ST, p, for_sub=true)
+  let q_init = w187_read_summary(c, "ws/b", q, for_sub=true)
+  om_must(j_str(p_init, "tone") == "need" && j_str(q_init, "tone") == "need", "T2 initial need tone: " + b6a_json(p_init))
+  let k = c.opened_kept
+  let raw_p_before = match k.raw_rows.get(p_raw_key) { Some(xs) => xs; None => panic("T2 missing raw_p") }
+  let raw_q_before = match k.raw_rows.get(q_raw_key) { Some(xs) => xs; None => panic("T2 missing raw_q") }
+  // 1) Unrelated row on ws/a updated via note_untracked_chat_row -> P and Q both 0 SQL, raw_rows physical_equal.
+  w187_run_level2_row_edit(c, "other-a", "other-a", 900, "11")
+  for pair in [(CO_ST, p, p_sum_key, p_raw_key, raw_p_before, "other->P"), ("ws/b", q, q_sum_key, q_raw_key, raw_q_before, "other->Q")] {
+    let s0 = sh.ran.length()
+    let got = w187_read_summary(c, pair.0, pair.1, for_sub=true)
+    om_must(sh.ran.length() == s0, "T2 " + pair.5 + " 0 SQL, got " + (sh.ran.length() - s0).to_string())
+    om_must(j_str(got, "tone") == "need", "T2 " + pair.5 + " tone")
+    om_must(k.summaries.contains(pair.2), "T2 " + pair.5 + " summary kept")
+    match k.raw_rows.get(pair.3) { Some(xs) => om_must(physical_equal(xs, pair.4), "T2 " + pair.5 + " raw_equal"); None => panic("T2 " + pair.5 + " raw gone") }
+  }
+  // 2) Parent P itself updated via note_untracked_chat_row -> P stays 0 SQL and raw_p stays physical_equal.
+  w187_run_level2_row_edit(c, "parent-p", "parent-p", 70, "22")
+  let sp0 = sh.ran.length()
+  let p_self = w187_read_summary(c, CO_ST, p, for_sub=true)
+  om_must(sh.ran.length() == sp0 && j_str(p_self, "tone") == "need", "T2 self->P 0 SQL")
+  om_must(k.summaries.contains(p_sum_key), "T2 self->P summary kept")
+  match k.raw_rows.get(p_raw_key) { Some(xs) => om_must(physical_equal(xs, raw_p_before), "T2 self->P raw_equal"); None => panic("T2 self->P raw gone") }
+  // 3) Led child wsub-5 (thread 105) card dismissed via real SSE `dismiss` -> P and Q each do 1-SQL patch_summary.
+  let _ = pcb_ok(c.events.apply_sse_batch([wire::Event::{ id: None, name: "dismiss", data: "{\"thread\":105,\"n\":1}" }]))
+  om_must(c.events.untracked_archived_keys.length() == 0, "T2 dismiss untracked_archived_keys cleared")
+  let _ = pcb_ok(c.db.flush_soon())
+  for pair in [(CO_ST, p, p_raw_key, raw_p_before, "dismiss->P"), ("ws/b", q, q_raw_key, raw_q_before, "dismiss->Q")] {
+    let s0 = sh.ran.length()
+    let got = w187_read_summary(c, pair.0, pair.1, for_sub=true)
+    let ran = sh.ran.length() - s0
+    om_must(ran == 1, "T2 " + pair.4 + " expected 1 SQL patch_summary, got " + ran.to_string())
+    om_must(co_ran(sh, s0, "chat_opened") == 0 && co_ran(sh, s0, "INDEXED BY chat_listed_id") == 0, "T2 " + pair.4 + " no chat_opened/chat_listed scan")
+    om_must(j_str(got, "tone") == "", "T2 " + pair.4 + " tone cleared: " + b6a_json(got))
+    om_must(b6a_json(got) == w187_cold_summary(rt, sh, name, pair.0, pair.1), "T2 " + pair.4 + " cold bytes")
+    match k.raw_rows.get(pair.2) { Some(xs) => om_must(physical_equal(xs, pair.3), "T2 " + pair.4 + " raw_equal"); None => panic("T2 " + pair.4 + " raw gone") }
+  }
+  sh.dispose()
+}
+
+fn w187_warm_all(c : ClientCore, p : base_codec::Json, p2 : base_codec::Json, q : base_codec::Json) -> (String, String, String, String, String) {
+  let _ = w187_read_summary(c, CO_ST, p, for_sub=true)
+  let _ = w187_read_summary(c, CO_ST, p2, for_sub=true)
+  let _ = w187_read_summary(c, "ws/b", q, for_sub=true)
+  (
+    c.opened_parent_keys(CO_ST, p, c.lang).3,
+    c.opened_parent_keys(CO_ST, p2, c.lang).3,
+    c.opened_parent_keys("ws/b", q, c.lang).3,
+    opened_raw_cache_key(CO_ST, p),
+    opened_raw_cache_key(CO_ST, p2),
+  )
+}
+
+fn w187_check_cold_all(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String, c : ClientCore, p : base_codec::Json, p2 : base_codec::Json, q : base_codec::Json, label : String) -> Unit {
+  om_must(b6a_json(w187_read_summary(c, CO_ST, p, for_sub=true)) == w187_cold_summary(rt, sh, name, CO_ST, p), label + " P cold")
+  om_must(b6a_json(w187_read_summary(c, CO_ST, p2, for_sub=true)) == w187_cold_summary(rt, sh, name, CO_ST, p2), label + " P2 cold")
+  om_must(b6a_json(w187_read_summary(c, "ws/b", q, for_sub=true)) == w187_cold_summary(rt, sh, name, "ws/b", q), label + " Q cold")
+}
+
+fn w187_seed_arch_parent(c : ClientCore, refs : Array[base_codec::Json]) -> base_codec::Json {
+  let arch_row = present::cj_with(co_parent("arch-p", 72, refs), "archived", base_codec::json_bool(true))
+  c.events.rows_told_clear()
+  let _ = pcb_ok(sql::Burst::new(c.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let put = pcb_ok(upsert_chat_change_in_burst(b, CO_ST, arch_row, c.station_searches, replace=true))
+    c.events.note_chat_put(put)
+    sql::SqlResult::Ok(())
+  }))
+  c.events.take_rows_told(false)
+  let _ = pcb_ok(c.db.flush_soon())
+  om_must(om_int(c.db, "SELECT count(*) FROM chat WHERE station='ws/a' AND archived=1 AND id='arch-p'") == 1, "arch-p chat row")
+  om_must(om_int(c.db, "SELECT count(*) FROM chat_opened WHERE station='ws/a' AND archived=1 AND id='arch-p'") == 1, "arch-p split")
+  let digest = protocol::digest(base_codec::json_arr(refs))
+  present::cj_with(w187_parent_doc("arch-p", 72, 60, digest=digest), "archived", base_codec::json_bool(true))
+}
+
+test "w187 T3: fail-closed matrix evicts exact or whole station and matches cold bytes" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let name = "w187-t3"
+  let (c, p, p2, q, refs) = w187_seed_two_stations(rt, sh, name)
+  let k = c.opened_kept
+  let ev = c.events
+  let qrk = opened_raw_cache_key("ws/b", q)
+  // 1) level-1 set_read_in_burst + DELETE parent-p (tell_row after=None) -> P evicted, P2 stays 0 SQL.
+  let (pk, p2k, qk, prk, p2rk) = w187_warm_all(c, p, p2, q)
+  let p_raw_before = match k.raw_rows.get(p2rk) { Some(xs) => xs; None => panic("T3 missing p2 raw") }
+  ev.rows_told_clear()
+  let _ = pcb_ok(sql::Burst::new(c.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = pcb_ok(ev.set_read_in_burst(b, CO_ST, 900, 1))
+    let _ = pcb_ok(b.run_typed("DELETE FROM chat WHERE station = ? AND archived = 0 AND id = 'parent-p'", params=[sql::SqlParam::Text(CO_ST)]))
+    ev.rows_told_chat_writes += 1L
+    ev.tell_row("parent-p", Some(co_parent("parent-p", 70, refs)), None, None)
+    sql::SqlResult::Ok(())
+  }))
+  ev.take_rows_told(false)
+  om_must(ev.untracked_archived_keys.length() == 0, "T3.1 arch keys cleared")
+  om_must(!k.raw_rows.contains(prk) && !k.summaries.contains(pk), "T3.1 P evicted")
+  om_must(k.raw_rows.contains(p2rk) && k.summaries.contains(p2k), "T3.1 P2 kept")
+  let s1 = sh.ran.length()
+  let _ = w187_read_summary(c, CO_ST, p2, for_sub=true)
+  om_must(sh.ran.length() == s1 && physical_equal(k.raw_rows.get(p2rk).unwrap_or([]), p_raw_before), "T3.1 P2 0 SQL")
+  w187_check_cold_all(rt, sh, name, c, p, p2, q, "T3.1")
+  // Restore parent-p and seed archived arch-p (no chat_opened writes during session-removed).
+  let _ = pcb_ok(ev.apply_snapshot(base_codec::json_arr([co_parent("parent-p", 70, refs)])))
+  let arch_p = w187_seed_arch_parent(c, refs)
+  let arch_pk = c.opened_parent_keys(CO_ST, arch_p, c.lang).3
+  let arch_rk = opened_raw_cache_key(CO_ST, arch_p)
+  // 2) level-1 set_read_in_burst + real apply_sse_session_removed of archived arch-p -> arch-p evicted, P2/Q stay 0 SQL.
+  let _ = w187_warm_all(c, arch_p, p2, q)
+  om_must(k.raw_rows.contains(arch_rk) && k.summaries.contains(arch_pk), "T3.2 arch-p warmed")
+  let arch_warm_2 = w187_read_summary(c, CO_ST, arch_p, for_sub=true)
+  om_must(j_int(arch_warm_2, "count") == 60, "T3.2 arch-p summary non-empty: " + b6a_json(arch_warm_2))
+  let p2_raw_2 = k.raw_rows.get(p2rk).unwrap_or([])
+  let q_raw_2 = k.raw_rows.get(qrk).unwrap_or([])
+  let og_before_2 = c.db.table_generation("chat_opened")
+  ev.rows_told_clear()
+  let _ = pcb_ok(sql::Burst::new(c.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = pcb_ok(ev.set_read_in_burst(b, CO_ST, 900, 2))
+    let _ = pcb_ok(ev.apply_sse_session_removed(b, base_codec::json_obj([("key", base_codec::json_str("arch-p"))]), []))
+    sql::SqlResult::Ok(())
+  }))
+  om_must(c.db.table_generation("chat_opened") == og_before_2, "T3.2 chat_opened generation unchanged")
+  om_must(ev.rows_told_archived.touched && !ev.rows_told_archived.all && ev.rows_told_archived.keys.length() > 0, "T3.2 archived keys non-empty before take")
+  ev.take_rows_told(false)
+  om_must(ev.untracked_archived_keys.length() == 0, "T3.2 arch keys cleared")
+  om_must(!k.raw_rows.contains(arch_rk) && !k.summaries.contains(arch_pk), "T3.2 arch-p evicted")
+  om_must(k.raw_rows.contains(p2rk) && k.summaries.contains(p2k), "T3.2 P2 kept")
+  om_must(k.raw_rows.contains(qrk) && k.summaries.contains(qk), "T3.2 Q kept")
+  let s2 = sh.ran.length()
+  let _ = w187_read_summary(c, CO_ST, p2, for_sub=true)
+  let _ = w187_read_summary(c, "ws/b", q, for_sub=true)
+  om_must(sh.ran.length() == s2 && physical_equal(k.raw_rows.get(p2rk).unwrap_or([]), p2_raw_2) && physical_equal(k.raw_rows.get(qrk).unwrap_or([]), q_raw_2), "T3.2 P2/Q 0 SQL")
+  w187_check_cold_all(rt, sh, name, c, arch_p, p2, q, "T3.2")
+  // Restore archived arch-p for T3.3.
+  let _ = w187_seed_arch_parent(c, refs)
+  // 3) level-2 note_untracked_chat_row + real apply_sse_session_removed of archived arch-p -> arch-p evicted, P2/Q stay 0 SQL.
+  let _ = w187_warm_all(c, arch_p, p2, q)
+  om_must(k.raw_rows.contains(arch_rk) && k.summaries.contains(arch_pk), "T3.3 arch-p warmed")
+  let arch_warm_3 = w187_read_summary(c, CO_ST, arch_p, for_sub=true)
+  om_must(j_int(arch_warm_3, "count") == 60, "T3.3 arch-p summary non-empty: " + b6a_json(arch_warm_3))
+  let p2_raw_3 = k.raw_rows.get(p2rk).unwrap_or([])
+  let q_raw_3 = k.raw_rows.get(qrk).unwrap_or([])
+  let og_before_3 = c.db.table_generation("chat_opened")
+  ev.rows_told_clear()
+  let _ = pcb_ok(sql::Burst::new(c.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = pcb_ok(b.run_typed("UPDATE chat SET json = json_set(json, '$.mentionedSeq', 5) WHERE station = ? AND archived = 0 AND id = 'other-a'", params=[sql::SqlParam::Text(CO_ST)]))
+    ev.note_untracked_chat_row(1L, "other-a", session="other-a", thread=Some(900))
+    let _ = pcb_ok(ev.apply_sse_session_removed(b, base_codec::json_obj([("key", base_codec::json_str("arch-p"))]), []))
+    sql::SqlResult::Ok(())
+  }))
+  om_must(c.db.table_generation("chat_opened") == og_before_3, "T3.3 chat_opened generation unchanged")
+  om_must(ev.rows_told_archived.touched && !ev.rows_told_archived.all && ev.rows_told_archived.keys.length() > 0, "T3.3 archived keys non-empty before take")
+  ev.take_rows_told(false)
+  om_must(ev.untracked_archived_keys.length() == 0, "T3.3 arch keys cleared")
+  om_must(!k.raw_rows.contains(arch_rk) && !k.summaries.contains(arch_pk), "T3.3 arch-p evicted")
+  om_must(k.raw_rows.contains(p2rk) && k.summaries.contains(p2k), "T3.3 P2 kept")
+  om_must(k.raw_rows.contains(qrk) && k.summaries.contains(qk), "T3.3 Q kept")
+  let s3 = sh.ran.length()
+  let _ = w187_read_summary(c, CO_ST, p2, for_sub=true)
+  let _ = w187_read_summary(c, "ws/b", q, for_sub=true)
+  om_must(sh.ran.length() == s3 && physical_equal(k.raw_rows.get(p2rk).unwrap_or([]), p2_raw_3) && physical_equal(k.raw_rows.get(qrk).unwrap_or([]), q_raw_3), "T3.3 P2/Q 0 SQL")
+  w187_check_cold_all(rt, sh, name, c, arch_p, p2, q, "T3.3")
+  // Restore parent-p for whole-station fail-closed cases.
+  let _ = pcb_ok(ev.apply_snapshot(base_codec::json_arr([co_parent("parent-p", 70, refs)])))
+  // 4) legacy > 0 unread clear -> whole station fail-closed evicted.
+  om_run(c.db, "UPDATE chat SET unread = 1, json = json_set(json, '$.unread', json('true')) WHERE station = 'ws/a' AND id = 'other-a'")
+  let _ = w187_warm_all(c, p, p2, q)
+  w187_run_level1_read(c, 900, 99)
+  om_must(!k.raw_rows.contains(prk) && !k.raw_rows.contains(p2rk) && !k.summaries.contains(pk) && !k.summaries.contains(p2k), "T3.4 legacy evicted station")
+  w187_check_cold_all(rt, sh, name, c, p, p2, q, "T3.4")
+  // 5) unknown write (note_untracked_chat_write) -> whole station AND cross-station Q evicted.
+  let _ = w187_warm_all(c, p, p2, q)
+  ev.rows_told_clear()
+  let _ = pcb_ok(sql::Burst::new(c.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = pcb_ok(b.run_typed("UPDATE chat SET json = json_set(json, '$.mentionedSeq', 6) WHERE station = ? AND archived = 0 AND id = 'other-a'", params=[sql::SqlParam::Text(CO_ST)]))
+    ev.note_untracked_chat_write(1L)
+    sql::SqlResult::Ok(())
+  }))
+  ev.take_rows_told(false)
+  om_must(ev.untracked_archived_keys.length() == 0, "T3.5 arch keys cleared")
+  om_must(!k.raw_rows.contains(prk) && !k.raw_rows.contains(p2rk) && !k.summaries.contains(pk) && !k.summaries.contains(p2k) && !k.summaries.contains(qk), "T3.5 unknown evicted all incl Q")
+  w187_check_cold_all(rt, sh, name, c, p, p2, q, "T3.5")
+  // 6) archived.all=true and archived.touched=true with empty keys (both level-1 and level-2).
+  for level in [1, 2] {
+    for mode in ["all", "empty"] {
+      let _ = w187_warm_all(c, p, p2, q)
+      ev.rows_told_clear()
+      let _ = pcb_ok(sql::Burst::new(c.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+        if level == 1 {
+          let _ = pcb_ok(ev.set_read_in_burst(b, CO_ST, 900, 100 + level * 10))
+        } else {
+          let _ = pcb_ok(b.run_typed("UPDATE chat SET json = json_set(json, '$.mentionedSeq', 7) WHERE station = ? AND archived = 0 AND id = 'other-a'", params=[sql::SqlParam::Text(CO_ST)]))
+          ev.note_untracked_chat_row(1L, "other-a", session="other-a", thread=Some(900))
+        }
+        ev.rows_told_archived.touched = true
+        ev.rows_told_archived.all = mode == "all"
+        sql::SqlResult::Ok(())
+      }))
+      ev.take_rows_told(false)
+      let tag = "T3.6 l" + level.to_string() + " " + mode
+      om_must(ev.untracked_archived_keys.length() == 0, tag + " arch keys cleared")
+      om_must(!k.raw_rows.contains(prk) && !k.raw_rows.contains(p2rk) && !k.summaries.contains(pk) && !k.summaries.contains(p2k) && !k.summaries.contains(qk), tag + " evicted all incl Q")
+      w187_check_cold_all(rt, sh, name, c, p, p2, q, tag)
+    }
+  }
+  sh.dispose()
+}
+
+test "w187 T4: real SSE read and level-2 id!=session alias" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let name = "w187-t4"
+  let (c, p, p2, _, refs) = w187_seed_two_stations(rt, sh, name)
+  let k = c.opened_kept
+  let ev = c.events
+  // 1) Real SSE `read` event clears unread from 1 -> 0 (changed=1) while unrelated P/P2 stay 0 SQL + physical_equal.
+  om_run(c.db, "UPDATE chat SET unread = 1 WHERE station = 'ws/a' AND id = 'other-a'")
+  co_thread(c, 900, "other-a", 10)
+  let _ = pcb_ok(c.db.flush_soon())
+  om_must(om_int(c.db, "SELECT unread FROM chat WHERE station = 'ws/a' AND id = 'other-a'") == 1, "T4 unread seeded to 1")
+  let p_sum_key = c.opened_parent_keys(CO_ST, p, c.lang).3
+  let p2_sum_key = c.opened_parent_keys(CO_ST, p2, c.lang).3
+  let p_raw_key = opened_raw_cache_key(CO_ST, p)
+  let p2_raw_key = opened_raw_cache_key(CO_ST, p2)
+  let p_expected = b6a_json(w187_read_summary(c, CO_ST, p, for_sub=true))
+  let p2_expected = b6a_json(w187_read_summary(c, CO_ST, p2, for_sub=true))
+  let p_raw_before = match k.raw_rows.get(p_raw_key) { Some(xs) => xs; None => panic("T4 missing p raw") }
+  let p2_raw_before = match k.raw_rows.get(p2_raw_key) { Some(xs) => xs; None => panic("T4 missing p2 raw") }
+  let _ = pcb_ok(ev.apply_sse_batch([wire::Event::{ id: None, name: "read", data: "{\"viewer\":\"lin@example.com\",\"thread\":900,\"n\":10}" }]))
+  let _ = pcb_ok(c.db.flush_soon())
+  om_must(ev.untracked_archived_keys.length() == 0, "T4 read arch keys cleared")
+  om_must(om_int(c.db, "SELECT unread FROM chat WHERE station = 'ws/a' AND id = 'other-a'") == 0, "T4 SSE read cleared unread to 0")
+  for pair in [(p, p_sum_key, p_raw_key, p_raw_before, p_expected, "P"), (p2, p2_sum_key, p2_raw_key, p2_raw_before, p2_expected, "P2")] {
+    let s0 = sh.ran.length()
+    let got = b6a_json(w187_read_summary(c, CO_ST, pair.0, for_sub=true))
+    om_must(sh.ran.length() == s0, "T4 read " + pair.5 + " 0 SQL, got " + (sh.ran.length() - s0).to_string())
+    om_must(got == pair.4 && got == w187_cold_summary(rt, sh, name, CO_ST, pair.0), "T4 read " + pair.5 + " cold bytes")
+    om_must(k.summaries.contains(pair.1), "T4 read " + pair.5 + " summary kept")
+    match k.raw_rows.get(pair.2) { Some(xs) => om_must(physical_equal(xs, pair.3), "T4 read " + pair.5 + " raw_equal"); None => panic("T4 read " + pair.5 + " raw gone") }
+  }
+  // 2) Child with id != session referenced by session alias; level-2 edit updates alias parent while unrelated P2 stays 0 SQL.
+  let alias_child = present::cj_with(w187_child("c-alias-1", 250, "Alias Child", led=true, with_card=true), "session", base_codec::json_str("chat:c-alias-1"))
+  let alias_refs : Array[base_codec::Json] = [w187_ref("a", "chat:c-alias-1", led=true)]
+  for r in refs { alias_refs.push(r) }
+  let _ = pcb_ok(ev.apply_snapshot(base_codec::json_arr([alias_child, co_parent("parent-alias", 73, alias_refs)])))
+  let _ = pcb_ok(c.db.flush_soon())
+  let p_alias = w187_parent_doc("parent-alias", 73, alias_refs.length(), digest=protocol::digest(base_codec::json_arr(alias_refs)))
+  let pa_init = w187_read_summary(c, CO_ST, p_alias, for_sub=true)
+  om_must(j_str(pa_init, "tone") == "need", "T4 alias initial tone need: " + b6a_json(pa_init))
+  let _ = w187_read_summary(c, CO_ST, p2, for_sub=true)
+  let p2_raw_alias = match k.raw_rows.get(p2_raw_key) { Some(xs) => xs; None => panic("T4 missing p2 raw before alias") }
+  ev.rows_told_clear()
+  let _ = pcb_ok(sql::Burst::new(c.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = pcb_ok(b.run_typed("UPDATE chat SET asks = 0, json = json_set(json, '$.card.dismissed', json('true')) WHERE station = ? AND archived = 0 AND id = 'c-alias-1'", params=[sql::SqlParam::Text(CO_ST)]))
+    ev.note_untracked_chat_row(1L, "c-alias-1", session="chat:c-alias-1", thread=Some(250))
+    sql::SqlResult::Ok(())
+  }))
+  ev.take_rows_told(false)
+  om_must(ev.untracked_archived_keys.length() == 0, "T4 alias arch keys cleared")
+  let pa_got = w187_read_summary(c, CO_ST, p_alias, for_sub=true)
+  om_must(j_str(pa_got, "tone") == "", "T4 alias tone cleared after level-2 edit: " + b6a_json(pa_got))
+  om_must(b6a_json(pa_got) == w187_cold_summary(rt, sh, name, CO_ST, p_alias), "T4 alias cold bytes")
+  let sp2 = sh.ran.length()
+  let p2_got = b6a_json(w187_read_summary(c, CO_ST, p2, for_sub=true))
+  om_must(sh.ran.length() == sp2, "T4 alias P2 0 SQL, got " + (sh.ran.length() - sp2).to_string())
+  om_must(p2_got == p2_expected && p2_got == w187_cold_summary(rt, sh, name, CO_ST, p2), "T4 alias P2 cold bytes")
+  match k.raw_rows.get(p2_raw_key) { Some(xs) => om_must(physical_equal(xs, p2_raw_alias), "T4 alias P2 raw_equal"); None => panic("T4 alias P2 raw gone") }
+  sh.dispose()
+}

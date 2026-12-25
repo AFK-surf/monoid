@@ -1,0 +1,217 @@
+import "base_codec"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "sync"
+import "wire"
+
+let HRO_KINDS : Array[String] = [
+  "stillfail.overview.write_top", "stillfail.overview.write_builds", "stillfail.overview.profile_diff",
+  "stillfail.pref.write_top", "stillfail.session.summary_diff", "stillfail.chat.json_diff",
+  "stillfail.vault.write_fields",
+]
+
+fn hro_db(h : Harness, sub : String) -> sql::Sql {
+  match store::open_account_db(h.sh, sub) {
+    sql::SqlResult::Ok(opened) => opened.db
+    sql::SqlResult::Err(e) => panic("open: " + e.message)
+  }
+}
+
+/// A write of each of the kinds on `core` (its stations' `events`), the `n`th.
+fn hro_write(core : sync::ClientCore, events : sync::StationEvents, n : Int) -> Unit {
+  let tell = fn(name : String, data : String) -> Unit {
+    let _ = events.apply_sse_batch([wire::Event::{ id: None, name, data }])
+  }
+  let profile = fn(used : Int) -> String {
+    "{\"id\":\"p1\",\"name\":\"Claude " + n.to_string() + "\",\"share\":{\"role\":\"user\",\"host\":\"host-1\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":" + used.to_string() + "}]}}"
+  }
+  let chat = fn(summary : String) -> String {
+    "{\"id\":\"c1\",\"mineOf\":[],\"digest\":\"" + summary + "\",\"thread\":101,\"session\":\"c1\",\"title\":\"Chat 1\",\"lastActiveAt\":1797200000000,\"summary\":\"" + summary + "\",\"agents\":[{\"key\":\"a\",\"process\":\"running\"}]}"
+  }
+  tell("overview", "{\"id\":\"st1\",\"name\":\"Station " + n.to_string() + "\",\"profiles\":[" + profile(10) + "]}")
+  tell("overview-patch", "{\"profilesPatch\":{\"set\":[" + profile(100) + "]}}")
+  tell("chat-shared", chat("s" + n.to_string()))
+  tell("chat-shared", chat("t" + n.to_string()))
+  tell("chat-shared", chat("u" + n.to_string()))
+  store::note_pref_write(core.db, "w1", "inboxState", "{}")
+  store::note_session_summary_diff(core.db, "title", 120L)
+  core.station_memory_told("w1/st1", "vault-plain", rh_json("{\"id\":\"item-1\",\"name\":\"Item " + n.to_string() + "\",\"updatedAt\":" + n.to_string() + "}"))
+  let kept = match store::get_workspace_pref(core.db, "w1", "vault") { sql::SqlResult::Ok(Some(x)) => x; _ => "" }
+  // (signed out, nothing of a vault is written)
+  held_must(!core.can_read_workspace("w1") || kept.contains("\"Item " + n.to_string() + "\""), "vault record not written: " + kept)
+}
+
+/// A turn that held the core 150 ms, a minute after the last one told: what `core.held` and `core.fg` say of it.
+fn hro_turn(h : Harness, dev : RuntimeSession) -> (String, String) {
+  h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  pion_rt_test_set_mono_us(1000000L)
+  held_begin(dev)
+  pion_rt_test_set_mono_us(1150000L)
+  held_turn(dev, Some(rh_json("{\"id\":9,\"call\":\"chat.place\"}")), 1000000L)
+  pion_rt_test_set_mono_us(0L)
+  let mut held = ""
+  let mut fg = ""
+  for sp in dev.core.take_client_spans() {
+    let text = base_codec::json_stringify(sp)
+    if text.contains("\"core.held\"") { held = text }
+    if text.contains("\"core.fg\"") { fg = text }
+  }
+  (held, fg)
+}
+
+fn hro_none(said : String, at : String) -> Unit {
+  held_must(said.contains("\"core.held\""), at + ": no core.held")
+  for k in HRO_KINDS { held_must(!said.contains(k), at + ": says " + k + ": " + said) }
+}
+
+fn hro_all(said : String, at : String) -> Unit {
+  for k in HRO_KINDS { held_must(said.contains(k), at + ": no " + k + ": " + said) }
+}
+
+test "what is written while reporting is off is never told, of any account slot or station, nor the turns it was off for" {
+  let base = Harness::new()
+  let sqlite = sqlite_shell::SqliteShell::new(base.rt)
+  let h = Harness::{ ..base, sh: sqlite.sh }
+  sqlite.seed_empty_account("account-u-a")
+  sqlite.seed_empty_account("account-u-b")
+  let dev = signed_in_db(h, hro_db(h, "account-u-a"), false)
+  let db2 = hro_db(h, "account-u-b")
+  let core2 = sync::ClientCore::new("", "", h.rt, db2, offline_transport(), fn() -> Unit {}, conn_seq=Some(2L))
+  dev.slots.others.push(new_slot_runtime_session(dev, db2, core2))
+  let extra = sync::StationEvents::new("w1", "st-extra", core2.db, core2.outbox, core2.events.transport)
+  core2.extra_events.set("st-extra", extra)
+  for c in [dev.core, core2] { c.client_reports.enabled = true }
+  let set = fn(on : Bool) -> Unit {
+    for c in [dev.core, core2] {
+      let _ = c.handle_wire("{\"id\":88,\"call\":\"client.reports\",\"params\":{\"on\":" + on.to_string() + "}}")
+      held_must(c.client_reporting() == Some(on), "toggle")
+    }
+  }
+  let write = fn(n : Int) -> Unit {
+    hro_write(dev.core, dev.core.events, n)
+    hro_write(core2, core2.events, n)
+    hro_write(core2, extra, n)
+  }
+  set(true)
+  write(1)
+  let _ = hro_turn(h, dev)
+  write(2)
+  hro_all(hro_turn(h, dev).0, "on")
+  // Counted while on and not told yet: let go of as it stops.
+  write(3)
+  set(false)
+  write(4)
+  let (off, off_fg) = hro_turn(h, dev)
+  held_must(off == "" && off_fg == "", "told while off")
+  held_must(sync::take_chat_json_diffs_all([dev.core, core2]) == "", "counted while off")
+  held_must(sync::take_vault_field_writes_all([dev.core, core2]) == "", "vault counted while off")
+  held_must(core2.take_overview_writes() == "" && core2.take_overview_write_builds() == "" && core2.take_overview_profile_diffs() == "", "overview counted while off")
+  held_must(db2.pref_writes.length() == 0 && db2.session_summary_diffs.length() == 0, "db counted while off")
+  let _ = db2.run("CREATE TABLE hro_while_off (a)")
+  set(true)
+  let (on, on_fg) = hro_turn(h, dev)
+  hro_none(on, "on again")
+  // (the window begun as the first turn with reporting on is: the time it was off is not of it)
+  held_must(on.contains("\"stillfail.window_ms\":0,"), "time while off counted: " + on)
+  held_must(on.contains("\"stillfail.rounds\":1,"), "turns while off counted: " + on)
+  held_must(!on.contains("hro_while_off"), "statements run while off told: " + on)
+  held_must(on_fg.contains("\"stillfail.call_n\":1,"), "calls while off counted: " + on_fg)
+  // And it counts again from here.
+  write(5)
+  let after = hro_turn(h, dev).0
+  hro_all(after, "after")
+  held_must(after.contains("\"stillfail.window_ms\":60000,"), "the window after: " + after)
+  sqlite.dispose()
+}
+
+test "what an account wrote is never told once the core left it, nor counted by the next one while reporting is off" {
+  let base = Harness::new()
+  let sqlite = sqlite_shell::SqliteShell::new(base.rt)
+  let h = Harness::{ ..base, sh: sqlite.sh }
+  sqlite.seed_empty_account("account-u-a")
+  sqlite.seed_empty_account("account-u-b")
+  let db1 = hro_db(h, "account-u-a")
+  let dev = signed_in_db(h, db1, false)
+  let core = dev.core
+  core.client_reports.enabled = true
+  let set = fn(on : Bool) -> Unit {
+    let _ = core.handle_wire("{\"id\":88,\"call\":\"client.reports\",\"params\":{\"on\":" + on.to_string() + "}}")
+  }
+  set(true)
+  hro_write(core, core.events, 1)
+  let _ = hro_turn(h, dev)
+  hro_write(core, core.events, 2)
+  hro_all(hro_turn(h, dev).0, "account a")
+  hro_write(core, core.events, 3)
+  core.switch_to_unauthenticated_db(match store::open_account_db(h.sh, ":memory:") { sql::SqlResult::Ok(o) => o.db; sql::SqlResult::Err(e) => panic(e.message) })
+  held_must(db1.pref_writes.length() == 0 && db1.session_summary_diffs.length() == 0, "left with the account")
+  held_must(sync::take_vault_field_writes_all([core]) == "", "vault writes left with the account")
+  hro_none(hro_turn(h, dev).0, "signed out")
+  hro_write(core, core.events, 4)
+  let db2 = hro_db(h, "account-u-b")
+  held_must(core.switch_account_db(db2, "u-b") is Ok(_), "switch")
+  hro_none(hro_turn(h, dev).0, "account b")
+  // The switch goes with the core to the next database.
+  set(false)
+  held_must(!core.db.write_stats, "off on this database")
+  core.switch_to_unauthenticated_db(match store::open_account_db(h.sh, ":memory:") { sql::SqlResult::Ok(o) => o.db; sql::SqlResult::Err(e) => panic(e.message) })
+  hro_write(core, core.events, 5)
+  held_must(!core.db.write_stats && core.db.pref_writes.length() == 0 && sync::take_chat_json_diffs_all([core]) == "", "off on the next one")
+  held_must(sync::take_vault_field_writes_all([core]) == "", "vault off on the next one")
+  sqlite.dispose()
+}
+
+test "statements run with reporting off since the start are never told, though the first turn turns it on" {
+  let base = Harness::new()
+  let sqlite = sqlite_shell::SqliteShell::new(base.rt)
+  let h = Harness::{ ..base, sh: sqlite.sh }
+  sqlite.seed_empty_account("account-u-a")
+  let dev = signed_in_db(h, hro_db(h, "account-u-a"), false)
+  dev.core.init_client_reporting(rh_json("{\"reports\":\"off\"}"))
+  held_must(!dev.db.write_stats, "off from the start")
+  let _ = sql::meter(h.sh, take=true)
+  let _ = dev.db.run("CREATE TABLE hro_before_on (a)")
+  ct_reports(h, dev, true)
+  held_must(dev.core.client_reporting() == Some(false), "the app's word turns on nothing kept off")
+  send(h, dev, "{\"id\":12,\"call\":\"prefs.set\",\"params\":{\"reports\":null}}")
+  held_must(dev.core.client_reporting() == Some(true), "the person's does")
+  let _ = dev.db.run("CREATE TABLE hro_after_on (a)")
+  let on = hro_turn(h, dev).0
+  held_must(on.contains("core.held"), "told once on")
+  held_must(!on.contains("hro_before_on"), "statements run while off told: " + on)
+  sqlite.dispose()
+}
+
+test "what is written while it is not known whether to report is told only once it is on, and let go of where it is off" {
+  for off in [true, false] {
+    let base = Harness::new()
+    let sqlite = sqlite_shell::SqliteShell::new(base.rt)
+    let h = Harness::{ ..base, sh: sqlite.sh }
+    sqlite.seed_empty_account("account-u-a")
+    let dev = signed_in_db(h, hro_db(h, "account-u-a"), false)
+    let unread = [true]
+    dev.core.init_client_reporting(base_codec::json_obj([]), unread=Some(unread))
+    ct_reports(h, dev, true)
+    held_must(dev.core.client_reporting().is_none() && dev.db.write_stats, "not known: counted here")
+    hro_write(dev.core, dev.core.events, 1)
+    let _ = hro_turn(h, dev)
+    hro_write(dev.core, dev.core.events, 2)
+    unread[0] = false
+    dev.core.reports_consent().keep(off)
+    dev.core.settle_client_reporting()
+    if off {
+      held_must(!dev.db.write_stats && dev.db.pref_writes.length() == 0 && dev.db.session_summary_diffs.length() == 0, "let go of")
+      held_must(sync::take_vault_field_writes_all([dev.core]) == "", "vault let go of")
+      let (held, fg) = hro_turn(h, dev)
+      held_must(held == "" && fg == "", "told while off")
+      dev.core.reports_consent().keep(false)
+      dev.core.settle_client_reporting()
+      hro_none(hro_turn(h, dev).0, "on again")
+    } else {
+      hro_all(hro_turn(h, dev).0, "written before it was known")
+    }
+    sqlite.dispose()
+  }
+}

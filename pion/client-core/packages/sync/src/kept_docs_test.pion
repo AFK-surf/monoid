@@ -9,6 +9,13 @@ import "protocol"
 import "sqlite_shell"
 import "store"
 
+fn kd_single_chat_reads(s : sqlite_shell::SqliteShell, from : Int) -> Int {
+  co_ran(s, from, "WHERE c.station=? AND c.archived=? AND c.id=?") +
+  co_ran(s, from, "WHERE c.station=? AND c.archived=0 AND c.id=?") +
+  co_ran(s, from, "WHERE station = ? AND archived = ? AND id = ?") +
+  co_ran(s, from, "WHERE station = ? AND archived = 0 AND id = ?")
+}
+
 fn kd_workspace(members : Int, renamed : String) -> String {
   let ms : Array[base_codec::Json] = []
   for i in 0..<members {
@@ -128,7 +135,7 @@ fn kd_rows(n : Int, at : Int64) -> Array[base_codec::Json] {
   rows
 }
 
-test "a chat list answer of any number of rows reads its workspace's record and the rows it writes over once" {
+test "a chat list answer of any number of rows reads its workspace's record once and batches the rows it writes over" {
   let counted : Array[Array[Int]] = []
   for n in [50, 500] {
     let rt = effect::Runtime::new()
@@ -148,15 +155,14 @@ test "a chat list answer of any number of rows reads its workspace's record and 
       let parsed = core.station_searches.workspace_parses
       let _ = core.events.apply_snapshot(base_codec::json_arr(kd_rows(n, 1_790_000_200_000L + round.to_int64())))
       let ws_reads = co_ran(s, from, store::sql_workspace_one())
-      let one_by_one = co_ran(s, from, "WHERE c.station=? AND c.archived=? AND c.id=?") + co_ran(s, from, "WHERE station = ? AND archived = ? AND id = ?")
+      let one_by_one = kd_single_chat_reads(s, from)
       let at_once = co_ran(s, from, "id IN (SELECT value FROM json_each(?2))")
       let parses = (core.station_searches.workspace_parses - parsed).to_int()
-      co_must(one_by_one == 0 && at_once == 1, n.to_string() + " rows, answer " + round.to_string() + ": the rows written over read at once: " + one_by_one.to_string() + " one by one, " + at_once.to_string())
+      co_must(one_by_one == 0 && at_once == (n + 199) / 200, n.to_string() + " rows, answer " + round.to_string() + ": the rows written over read in batches: " + one_by_one.to_string() + " one by one, " + at_once.to_string())
       co_must(ws_reads <= 1 && parses <= 1, n.to_string() + " rows, answer " + round.to_string() + ": the record read and parsed once at most: " + ws_reads.to_string() + ", " + parses.to_string())
       if round == 1 { co_must(ws_reads == 0 && parses == 0, n.to_string() + " rows: the next answer, its record not written: none: " + ws_reads.to_string() + ", " + parses.to_string()) }
       row.push(ws_reads)
       row.push(parses)
-      row.push(at_once)
     }
     counted.push(row)
   }
@@ -280,7 +286,7 @@ test "every way shared rows come reads the workspace's record and the rows they 
       let parsed = core.station_searches.workspace_parses
       run()
       let ws_reads = co_ran(s, from, store::sql_workspace_one())
-      let one_by_one = co_ran(s, from, "WHERE c.station=? AND c.archived=? AND c.id=?") + co_ran(s, from, "WHERE station = ? AND archived = ? AND id = ?")
+      let one_by_one = kd_single_chat_reads(s, from)
       let parses = (core.station_searches.workspace_parses - parsed).to_int()
       co_must(ws_reads == 0 && parses == 0, n.to_string() + " rows, " + name + ": the record not read again, not written: " + ws_reads.to_string() + ", " + parses.to_string())
       line = line + name + ":" + one_by_one.to_string() + " "
@@ -299,7 +305,7 @@ test "every way shared rows come reads the workspace's record and the rows they 
     })
     // (one told on the stream, `chat-shared`)
     way("one", fn() {
-      let _ = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[ChatPut] { ev.upsert_chat_shared_in_burst(b, kd_shared(0, "四"), viewer=Some(viewer)) })
+      let _ = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[ChatPut] { ev.upsert_chat_shared_in_burst(b, kd_shared(0, "四"), ChatWriteSource::Listed, viewer=Some(viewer)) })
     })
     co_must(core.workspace_members(CO_WS).keyed == keyed && keyed <= 1, n.to_string() + " rows: the members' key made once: " + core.workspace_members(CO_WS).keyed.to_string())
     counted.push(line)

@@ -13,6 +13,7 @@ import "readops_core"
 import "sql_db"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn sbc_exec(db : sql_db::Db, sql : String) -> Unit {
   match db.exec(sql) {
@@ -91,7 +92,8 @@ fn sbc_rm_dir(path : String) -> Unit {
   debug_assert(station_sys::lstat_raw(path).is_none(), "cleanup failed: " + path)
 }
 
-test "parity(sidebar-said-bounded): 5001-entry shared_chats visits 0 old entries when maintained and <= 64 rows on 503 pending" {
+test "parity(sidebar-said-bounded): 5001-entry shared_chats visits 0 old entries when maintained and <= 64 rows on 503 pending" (w : World) {
+  host_shim::set_world(w)
   let sdir = sbc_tmp_dir("bounded")
   debug_assert(station_sys::write_file_atomic(sdir + "/config.json", "{\"connects\":[]}".to_bytes()), "write config.json failed")
   debug_assert(host_native::acquire_shell(sdir), "acquire_shell")
@@ -112,12 +114,11 @@ test "parity(sidebar-said-bounded): 5001-entry shared_chats visits 0 old entries
       "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES (?1, 1, 'message', 'agent', 's', 'hello', 1)",
       [sql_db::int64_to_json(tid)],
     )?
-    for n in 2..<5002 {
-      let _ = t.run(
-        "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES (?1, ?2, 'message', 'person', 'me', 'hello', ?2)",
-        [sql_db::int64_to_json(tid), sql_db::int64_to_json(n.to_int64())],
-      )?
-    }
+    let _ = t.run(
+      "WITH RECURSIVE seq(n) AS (SELECT 2 UNION ALL SELECT n + 1 FROM seq WHERE n < 5001) " +
+      "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) SELECT ?1, n, 'message', 'person', 'me', 'hello', n FROM seq",
+      [sql_db::int64_to_json(tid)],
+    )?
     Ok(())
   })
 

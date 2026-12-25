@@ -15,9 +15,9 @@ import "view"
 /// Here, on a phone: its switch (2026-10-30: off at first, on until turned off, `adb.on`), lent to no chat while off;
 /// while a chat's grant is live and the phone lacks something for it, that step, as the chat's card says it; the grants
 /// from before signatures, one tap from lending again; then the chats it is granted to now, each taken back with 收回.
-/// Off a phone, only those chats. (2026-11-11, 左子健: each thing asked "when does a person need this?".) The one page of
+/// Off a phone, only those chats. (2026-11-11: each thing asked "when does a person need this?".) The one page of
 /// 共享调试: a station's (its link in a chat, the desk's tab) is this one, `focus` the lent station whose step is said
-/// first. (2026-11-06, 左子健: 如果这个共享调试之后必须用个人锁，那就整个页面只显示个人锁，开了才有后面的; 用专门的 UI) Off the
+/// first. (2026-11-06: 如果这个共享调试之后必须用个人锁，那就整个页面只显示个人锁，开了才有后面的; 用专门的 UI) Off the
 /// person's own lock nothing else here does anything: the page is the step alone while this device is to be approved,
 /// or the lock was set up again elsewhere; with no lock yet there is no step (allowing a request begins it).
 pub fn adb_node(v : view::View, core : Core, focus : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, sub? : () -> String) -> Unit {
@@ -120,7 +120,7 @@ fn adb_block(b : view::View, core : Core, view : () -> Option[codec::Json], phon
     "lock" => personal_lock_node(b, core, fn() { personal_lock_step(view(), sub()) })
     "switch" =>
     sf::group_node(b, fn(g) {
-      // (the library's switch row, as every setting's; 2026-11-06 左子健: 共享调试的标题为啥没有加粗)
+      // (the library's switch row, as every setting's; 2026-11-06: 共享调试的标题为啥没有加粗)
       sf::switch_row_node(g, fn() { tr("android-misc.adb.title") }, fn() { flag(view(), "on") }, fn(on) { adb_turn(core, on) }, note=fn() {
         tr("android-misc.adb.on.note")
       }, loc="src/sfapp/settings/adb_node.pion@stillfail")
@@ -260,7 +260,7 @@ fn adb_live_node(b : view::View, core : Core, view : () -> Option[codec::Json], 
         }
       }
       let busy = fn() { is_doing(core, ["adb.revoke"], [("request", request)]) }
-      // (收回 by its title alone, the line under it as wide as the row: 2026-11-06 左子健: 不要 title 和 description
+      // (收回 by its title alone, the line under it as wide as the row: 2026-11-06: 不要 title 和 description
       // 都被右边操作给挤压)
       sf::link_row_node(row, fn() {
         match text(gv(), "chatTitle") {
@@ -302,12 +302,19 @@ pub fn personal_lock_node(b : view::View, core : Core, p : () -> Option[codec::J
     match standing {
       "outside" => {
         let state = fn() { text(field(p(), "pair"), "state") }
+        let app_hint = fn() { text(p(), "restartAppHintText") }
+        let dialog_lead = fn() { text(p(), "restartAppDialogLeadText") }
         let approvers = fn() { items(p(), "approvers") }
         // (an approval asked for on this page, however it ended: a refusal that began no try, the core's
         // `personal_unheld`, leaves no state, and what it tells the person to choose must be there to choose)
         let asked : signals::Signal[Bool] = signals::signal(false)
         sf::waiting_page_node(w, "shield-check", fn() { tr("android-misc.adb.lock.join") }, outside_note, fn(col) {
-          col.show(fn() { state() != "" && state() != "done" }, fn(j) { personal_join_node(j, core, p) }, loc="src/sfapp/settings/adb_node.pion@stillfail")
+          col.show(fn() { state() != "" && state() != "done" && !(state() == "none" && app_hint() != "") }, fn(j) { personal_join_node(j, core, p) }, loc="src/sfapp/settings/adb_node.pion@stillfail")
+          col.show(fn() { state() == "none" && app_hint() != "" }, fn(h) {
+            sf::words_node(h, app_hint, fn() { personal_note_centred.then(ui::text_style(color=.WarnInk, weight=.Medium)) }, loc="src/sfapp/settings/adb_node.pion@stillfail")
+            .words_centered(.Is(true), loc="src/sfapp/settings/adb_node.pion@stillfail")
+            |> ignore
+          }, loc="src/sfapp/settings/adb_node.pion@stillfail")
           col.show(fn() { state() == "" || state() == "none" || state() == "failed" || state() == "done" }, fn(s) {
             sf::button_node(s, fn() { tr("web-pages.security.request") }, fn() {
               asked.set(true)
@@ -322,12 +329,14 @@ pub fn personal_lock_node(b : view::View, core : Core, p : () -> Option[codec::J
             sf::button_node(s, fn() { tr("android-misc.personal.restart") }, fn() {
               restart_own_dialog(fn() { act(core, tr("android-misc.personal.restart"), "adb.personalRestart", signals::untracked(said)) }, fn() {
                 act(core, tr("web-pages.security.request"), "adb.personalJoin", signals::untracked(said))
-              })
-            }, tone=.Ghost, disabled=doing, loc="src/sfapp/settings/adb_node.pion@stillfail")
+              }, app_hint=signals::untracked(app_hint), dialog_lead=signals::untracked(dialog_lead))
+            }, tone=.Ghost, busy=fn() { is_doing(core, ["adb.personalRestart"], []) }, disabled=doing, loc="src/sfapp/settings/adb_node.pion@stillfail")
             |> ignore
-            sf::words_node(s, restart_note, fn() { personal_note_centred }, loc="src/sfapp/settings/adb_node.pion@stillfail")
-            .words_centered(.Is(true), loc="src/sfapp/settings/adb_node.pion@stillfail")
-            |> ignore
+            s.show(fn() { app_hint() == "" }, fn(n) {
+              sf::words_node(n, restart_note, fn() { personal_note_centred }, loc="src/sfapp/settings/adb_node.pion@stillfail")
+              .words_centered(.Is(true), loc="src/sfapp/settings/adb_node.pion@stillfail")
+              |> ignore
+            }, loc="src/sfapp/settings/adb_node.pion@stillfail")
           }, loc="src/sfapp/settings/adb_node.pion@stillfail")
           col.show(fn() { !((match state() { "code" | "wrong" | "checking" => true, _ => false })) && approvers().length() > 0 }, fn(room) {
             personal_approvers_node(room, approvers)
@@ -378,7 +387,7 @@ pub fn personal_join_node(j : view::View, core : Core, p : () -> Option[codec::J
             if names.is_empty() {
               tr("android-misc.personal.code")
             } else {
-              fill("android-misc.personal.codeOn", [("device", names.join("、"))])
+              fill("android-misc.personal.codeOn", [("device", names.join(tr("web-main.list.separator")))])
             }
           }
         })

@@ -9,7 +9,7 @@ import "view"
 // A new connect where the workspace has more than one place it may run (stations online, Monoid Hub): one dialog
 // that goes in steps, the platform first (any a station online or the Hub offers), then where it runs (the Hub, or a
 // station that offers that platform; passed over where there is one place alone), then that place's own steps: the
-// Hub's (hub_new_parts, its platform as chosen) or the station's wizard opened on the platform's own first step
+// Hub's (hub_new_open, its platform as chosen) or the station's wizard opened on the platform's own first step
 // (`connect.flow.open`'s `platform`: the platform is never asked again). Back from a place's first step goes back to
 // where it was chosen; the station's wizard is let go of as it is left or the dialog closes.
 
@@ -25,15 +25,17 @@ fn connect_add_press(src : sfbase::Source, core : settings::Core, here : setting
 }
 
 ///|
-/// The platforms each station online offers a new connect on (the connects' `stationPlatforms`), by its address: one a
+/// The platforms each station online offers a new connect on (the connects' `offered`), by its address: one a
 /// core from before says nothing of offers Slack and Feishu, as its wizard would say.
 fn cw_platforms_of(core : settings::Core, here : settings::Here) -> (String) -> Array[String] {
-  let by = settings::field(connects_topic_value(core, here), "stationPlatforms")
+  let view = connects_view_now(core, here)
   fn(station : String) {
-    match settings::field(by, station) {
-      Some(codec::Json::Array(_)) => settings::strings(by, station)
-      _ => ["slack", "feishu"]
+    if view is Some(v) {
+      for e in v.offered.items {
+        if e.station == station { return e.platforms.items.to_array() }
+      }
     }
+    ["slack", "feishu"]
   }
 }
 
@@ -88,12 +90,22 @@ fn connect_wizard_dialog(src : sfbase::Source, core : settings::Core, here : set
   let platform : signals::Signal[String] = signals::signal("slack")
   // (the station's wizard open now, let go of as it is left or the dialog closes)
   let flow : signals::Ref[Option[NcFlow]] = signals::ref_new(None)
+  // (the Hub's steps open now: a scan it waits on let go of as the dialog closes)
+  let hub_draft : signals::Ref[Option[HubDraft]] = signals::ref_new(None)
   let drop = fn() {
     match flow.v {
       Some(f) => nc_drop(core, f)
       None => ()
     }
     flow.v = None
+  }
+  let gone = fn() {
+    drop()
+    match hub_draft.v {
+      Some(d) => hub_draft_close(d)
+      None => ()
+    }
+    hub_draft.v = None
   }
   let name_of = fn(station : String) {
     match collections::arr_iter(targets).find_first(fn(s) { settings::text(Some(s), "station") == station }) {
@@ -104,8 +116,7 @@ fn connect_wizard_dialog(src : sfbase::Source, core : settings::Core, here : set
   // (where it runs chosen: the Hub's steps, or the station's wizard on the platform's own first step)
   let enter = fn(place : String, p : String) {
     if place == "hub" {
-      let (body, foot) = hub_new_parts(core, here, p)
-      sf::panel_go_nodes(sf::t("web-pages.connect.hub.hosted"), body, foot=foot, live=fn() { (sf::t("web-pages.connect.hub.hosted"), "", sf::t("web-pages.connects.wizard.hubNote")) })
+      hub_draft.v = Some(hub_new_open(src, core, here, p))
     } else {
       drop()
       let f = nc_flow_new(place, "")
@@ -159,7 +170,7 @@ fn connect_wizard_dialog(src : sfbase::Source, core : settings::Core, here : set
     }, loc="src/sfpages/connect_wizard.pion@stillfail")
   }, fn(v, shut) {
     cw_foot_node(v, shut, fn() { cw_places(platform.get(), targets, offers, hub).length() == 0 }, on_from_platform)
-  }, on_gone=drop)
+  }, on_gone=gone)
 }
 
 ///|

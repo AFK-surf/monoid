@@ -6,7 +6,7 @@ import "host_mesh"
 import "host_runtime"
 import "readops_core"
 import "sql_db"
-import "station_cloud"
+import "host_native"
 
 // Off-actor WaitPool preparation & retry for inbound peer `outflow.read` (`op == "outflowMessages"`)
 // when a legacy ordinary-message or page-letter index is still pending handover preparation
@@ -36,7 +36,7 @@ fn parse_pending_thread_ids(refused : String, prefix : String) -> Array[Int64] {
 }
 
 fn outflow_snapshot_unchanged(data : String, initial_home : String, initial_gen : Int64) -> Bool {
-  home_ws_from_disk(data) == initial_home && station_cloud::home_workspace_gen(data) == initial_gen
+  home_ws_from_disk(data) == initial_home && host_native::home_workspace_gen(data) == initial_gen
 }
 
 fn prepare_outflow_messages_pending(
@@ -123,7 +123,7 @@ pub fn peer_outflow_read_with_prepare(
   req_cancelled : () -> Bool = fn() -> Bool { false },
 ) -> Result[String, String] {
   let snap_home = if initial_gen >= 0L { initial_home } else { home_ws_from_disk(data) }
-  let snap_gen = if initial_gen >= 0L { initial_gen } else { station_cloud::home_workspace_gen(data) }
+  let snap_gen = if initial_gen >= 0L { initial_gen } else { host_native::home_workspace_gen(data) }
   if !outflow_snapshot_unchanged(data, snap_home, snap_gen) {
     return Err("workspace changed")
   }
@@ -141,7 +141,7 @@ pub fn peer_outflow_read_with_prepare(
       peer,
       workspace,
       fn() -> String { home_ws_from_disk(data) },
-      fn() -> Int64 { station_cloud::home_workspace_gen(data) },
+      fn() -> Int64 { host_native::home_workspace_gen(data) },
       fn(_p : String, ws : String) -> Result[Unit, String] { if ws.trim() == "" { Err("which workspace is not known") } else { Ok(()) } },
       fn() -> Result[String, String] {
         match handle_peer_outflow_read(db, data, workspace, request) {
@@ -173,7 +173,7 @@ struct PeerOutflowReadJob {
   data : String
   peer : String
   workspace : String
-  request : base_codec::Json
+  request_json : String
   stop : host_runtime::CancelToken
   initial_home : String
   initial_gen : Int64
@@ -187,7 +187,7 @@ fn PeerOutflowReadJob::run(self : PeerOutflowReadJob, w : World) -> Unit {
     self.data,
     self.peer,
     self.workspace,
-    self.request,
+    match base_codec::json_parse(self.request_json) { Ok(j) => j; Err(_) => { r.answer(Err("invalid outflow request")); return } },
     self.stop,
     initial_home=self.initial_home,
     initial_gen=self.initial_gen,

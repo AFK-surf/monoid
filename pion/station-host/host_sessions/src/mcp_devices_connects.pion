@@ -8,6 +8,69 @@ import "host_runtime"
 import "sql_db"
 import "station_common"
 
+struct DeviceListJob {
+  stop : host_runtime::CancelToken
+  db_path : String
+  data_dir : String
+  ws : String
+  svc : host_devices::DevicesService
+  plane : host_mesh::PlaneInbox
+  rid : String
+  done : host_http::Pending
+}
+
+fn DeviceListJob::run(self : DeviceListJob, w : World) -> Unit {
+  let body = if host_runtime::cancelled(self.stop) {
+    text_result("station stopping", true)
+  } else {
+    match sql_db::Db::attach(self.db_path, wait_ms=5000) {
+      Ok(wdb) => {
+        let phones = self.svc.list_phones_for_workspace_json(self.ws)
+        let rigs = active_workspace_rigs_json(Some(self.plane), self.svc, self.ws)
+        let rig_ids = rig_ids_from_json(rigs)
+        let local_is_rig = match host_devices::sqlite_workspace_is_rig(self.data_dir + "/stillfail.db", self.ws) {
+          Ok(true) => true
+          _ => false
+        }
+        let (self_id, self_name) = local_station_info(w, self.data_dir)
+        let all_rows : Array[base_codec::Json] = []
+        let res = match registered_devices(wdb, self.ws) {
+          Ok(local_rows) => {
+            if !local_is_rig && !rig_ids.contains(self_id) {
+              for row in local_rows { all_rows.push(device_row_at(row, self_id, self_name)) }
+            }
+            for item in peer_whole_station_devices(self.plane, self.ws, self_id, rig_ids) {
+              all_rows.push(device_row_at(item.2, item.0, item.1))
+            }
+            let attached = base_codec::json_stringify(base_codec::json_arr(all_rows))
+            let note = if attached == "[]" && phones == "[]" && rigs == "{\"rigs\":[]}" {
+              // non-ui: tool text an agent reads (the app's setting name)
+              ",\"note\":\"No device is attached and no phone is currently connected. An Android phone with 共享调试 enabled connects only after approval and does not appear here beforehand: call device_use {reason} (or {device: \\\"<owner-email>\\\", reason}) to send an approval card.\""
+            } else {
+              ""
+            }
+            text_result("{\"devices\":" + attached + ",\"phones\":" + phones + ",\"rigs\":" + rigs + note + "}", false)
+          }
+          Err(e) => text_result(e, true)
+        }
+        wdb.close()
+        res
+      }
+      Err(e) => text_result(e.message, true)
+    }
+  }
+  let rpc = RpcResult::{
+    jsonrpc: "2.0",
+    id: match base_codec::json_parse(self.rid) { Ok(v) => v; Err(_) => base_codec::json_null() },
+    result: body,
+  }
+  let _ = self.done.send(reply(200, rpc.to_json()))
+}
+
+fn DeviceListJob::refuse(self : DeviceListJob) -> Unit {
+  answer(self.rid, Err("station stopping"), self.done)
+}
+
 fn is_devices_tool(name : String) -> Bool {
   name == "device_list" || name == "device_use" || name == "device_control" || name == "phone_send" || name == "station_use"
 }
@@ -60,6 +123,20 @@ fn handed_back_words(released : String) -> String {
   let gone = released_of(released)
   if gone.length() == 0 { return "This chat holds no grant of a tasks-only station and asks for none." }
   "Handed back: " + gone.join(", ") + ". What this chat ran there is stopped."
+}
+
+fn org_station_use(roster : base_codec::Json, target : String, device : Option[String], done : Bool) -> Option[base_codec::Json] {
+  let id = match resolve_station_use_from_roster(roster, target) { Ok(Some((id, _, _, _))) => id; _ => return None }
+  for r in values(prop(roster, "rigs")) {
+    if field(r, "id") != id || field(r, "managed") != "org" { continue }
+    if done { return Some(text_result("Organization access needs no personal release.", false)) }
+    // A compute node of a pool this workspace is bound to serves its tasks, files, devices and forwards one way.
+    if device.is_some() {
+      return Some(text_result("Your organization has authorized access to this station's devices. Use the device directly. No approval card is needed.", false))
+    }
+    return Some(text_result("Your organization has authorized one-way tasks on this station. Use station_task or station_file directly. No approval card is needed.", false))
+  }
+  None
 }
 
 fn resolve_station_use_from_roster(
@@ -117,14 +194,14 @@ fn resolve_station_use_from_roster(
 
 // What station_use answers its agent, once the notice its request left for the chat's external thread was posted there
 // as the chat's own (rigs/requests.ts `#post`'s `postCard`), by the post every chat_post to a connect takes: waited for
-// off the actor (on this thread), as Node awaits it; on the actor (`db` given) only handed to its pool. A notice not
-// posted is the answer, as Node's `ask` throws what `postCard` threw (the request stays asked, its card where it went),
-// and is logged.
+// off the actor (on this thread), as Node awaits it; on the actor (`db` given) only handed to its pool. When the notice
+// cannot be posted, the request is already created so `asked.said` (including its `rq_...` id) is preserved with the
+// notice failure appended, `isError` stays `true`, and the failure is logged.
 fn said_with_rig_notice(w : World, stop : host_runtime::CancelToken, pool : Option[WaitPool], poster : ConnectPoster, db : Option[sql_db::Db], plane : Option[host_mesh::PlaneInbox], session : String, ws : String, asked : host_devices::StationUseSaid) -> base_codec::Json {
   let (to, text) = match asked.notice { Some(n) => n; None => return text_result(asked.said, false) }
   let failed = fn(why : String) -> base_codec::Json {
     io_eprintln(w, "rigs: the notice of " + session + "'s request was not posted to " + to + ": " + why)
-    text_result(why, true)
+    text_result(asked.said + "\n\nNotice could not be posted to " + to + ": " + why, true)
   }
   let read = match db { Some(d) => d; None => match sql_db::Db::attach(poster.data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return failed(e.message) } }
   let answer : Channel[host_http::Reply] = Channel::new(1)
@@ -179,33 +256,11 @@ fn call_devices_or_connects_tool(
     if ws == "" || ws == "*" {
       return Some(Some(text_result("workspace required", true)))
     }
-    if name == "phone_use" || name == "device_use" {
-      let is_done = match base_codec::json_get(args, "done") { Some(Bool(true)) => true; _ => false }
-      let reask = match base_codec::json_get(args, "reask") { Some(Bool(true)) => true; _ => false }
-      if !is_done && !reask && !session_latest_thread_ready(db, session) {
-        let db_path = data + "/stillfail.db"
-        match active_read_index_builder_for(db_path) {
-          Some(b) => {
-            let assignee = session_created_by(db, session)
-            let raw_args = base_codec::json_stringify(args)
-            let now = clock_now_ms(w)
-            let rid = base_codec::json_stringify(id)
-            let svc_async = svc.clone()
-            spawn(workers, fn() -> Unit {
-              let body = phone_ask_after_latest_prep(db_path, b, move svc_async, session, ws, assignee, raw_args, now, stop)
-              let rpc = RpcResult::{
-                jsonrpc: "2.0",
-                id: match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },
-                result: body,
-              }
-              let _ = done.send(reply(200, rpc.to_json()))
-            })
-            return Some(None)
-          }
-          None => ()
-        }
-      }
-      return Some(Some(handle_phone_use_mcp(w, db, svc, session, ws, args, box=Some(owner.box))))
+    if name == "phone_use" {
+      return Some(route_phone_use_mcp(w, stop, connect_pool, db, owner, svc, session, ws, id, args, done))
+    }
+    if name == "device_use" {
+      return Some(handle_device_use_mcp(w, workers, stop, connect_pool, db, owner, svc, plane, session, ws, id, args, done))
     }
     if name == "adb_devices" {
       return Some(Some(text_result(svc.list_phones_for_workspace_json(ws), false)))
@@ -227,7 +282,7 @@ fn call_devices_or_connects_tool(
       }
       let rid = base_codec::json_stringify(id)
       let svc_async = svc.clone()
-      spawn(workers, fn() -> Unit {
+      spawn(workers, fn() -> Unit { host_upkeep::sessions_thread("phone_send", fn() -> Unit {
         let body = if host_runtime::cancelled(stop) {
           text_result("station stopping", true)
         } else {
@@ -254,20 +309,51 @@ fn call_devices_or_connects_tool(
           result: body,
         }
         let _ = done.send(reply(200, rpc.to_json()))
-      })
+      }) })
       return Some(None)
     }
     return Some(Some(match name {
       "device_list" => {
-        let phones = svc.list_phones_for_workspace_json(ws)
-        let rigs = svc.get_rigs(ws).unwrap_or("{\"rigs\":[]}")
-        let attached = match registered_devices(db,ws) { Ok(rows) => base_codec::json_stringify(base_codec::json_arr(rows)); Err(e) => return Some(Some(text_result(e,true))) }
-        let note = if attached == "[]" && phones == "[]" && rigs == "{\"rigs\":[]}" {
-          ",\"note\":\"No device is attached and no phone is currently connected. An Android phone with 共享调试 enabled connects only after approval and does not appear here beforehand: call device_use {reason} (or {device: \\\"<owner-email>\\\", reason}) to send an approval card.\""
-        } else {
-          ""
+        match plane {
+          Some(p) => {
+            let job = DeviceListJob::{
+              stop: stop,
+              db_path: owner.data + "/stillfail.db",
+              data_dir: owner.data,
+              ws: ws,
+              svc: svc.clone(),
+              plane: p,
+              rid: base_codec::json_stringify(id),
+              done: done,
+            }
+            if connect_pool.submit(Job::DeviceList(job)) {
+              return Some(None)
+            }
+            text_result("the station is busy; ask again shortly", true)
+          }
+          None => {
+            let phones = svc.list_phones_for_workspace_json(ws)
+            let rigs = active_workspace_rigs_json(None, svc, ws)
+            let rig_ids = rig_ids_from_json(rigs)
+            let (self_id, _) = local_station_info(w, owner.data)
+            let local_is_rig = match host_devices::sqlite_workspace_is_rig(owner.data + "/stillfail.db", ws) {
+              Ok(true) => true
+              _ => false
+            }
+            let attached = if local_is_rig || rig_ids.contains(self_id) {
+              "[]"
+            } else {
+              match registered_devices(db, ws) { Ok(rows) => base_codec::json_stringify(base_codec::json_arr(rows)); Err(e) => return Some(Some(text_result(e, true))) }
+            }
+            let note = if attached == "[]" && phones == "[]" && rigs == "{\"rigs\":[]}" {
+              // non-ui: tool text an agent reads (the app's setting name)
+              ",\"note\":\"No device is attached and no phone is currently connected. An Android phone with 共享调试 enabled connects only after approval and does not appear here beforehand: call device_use {reason} (or {device: \\\"<owner-email>\\\", reason}) to send an approval card.\""
+            } else {
+              ""
+            }
+            text_result("{\"devices\":" + attached + ",\"phones\":" + phones + ",\"rigs\":" + rigs + note + "}", false)
+          }
         }
-        text_result("{\"devices\":" + attached + ",\"phones\":" + phones + ",\"rigs\":" + rigs + note + "}", false)
       }
       "station_use" => {
         let target = field(args, "station").trim()
@@ -277,7 +363,7 @@ fn call_devices_or_connects_tool(
         let for_chat = field(args, "chat").trim()
         // (tool.ts: a station named, unless one is handed back)
         if !is_done && target == "" { return Some(Some(text_result("station is required (its name from station_list)", true))) }
-        let delegated_child : Option[(String, String, String, String, Array[(String, String, String)])] = if for_chat != "" {
+        let delegated_child : Option[(String, String, String, String, ImmArray[(String, String, String)])] = if for_chat != "" {
           if !is_done && is_session_led_by_opener(db, session) {
             return Some(Some(text_result("this chat is led by another chat, so approval cards here are not shown in people's pending list: ask your leader chat to request this station instead", true)))
           }
@@ -285,7 +371,7 @@ fn call_devices_or_connects_tool(
             Err(e) => return Some(Some(text_result(e, true)))
             Ok(ch) => {
               let open_rows = if is_done && ch.child_station != "" { query_open_delegated_rig_rows(db, ch.child, ch.child_station) } else { [] }
-              Some((ch.child_station, ch.child, ch.title, ch.child_ws, open_rows))
+              Some((ch.child_station, ch.child, ch.title, ch.child_ws, open_rows.to_imm()))
             }
           }
         } else {
@@ -297,7 +383,7 @@ fn call_devices_or_connects_tool(
             let rid = base_codec::json_stringify(id)
             let svc_async = svc.clone()
             let poster = owner.poster()
-            spawn(workers, fn() -> Unit {
+            spawn(workers, fn() -> Unit { host_upkeep::sessions_thread("station_use", fn() -> Unit {
               let said = fn(asked : host_devices::StationUseSaid) -> base_codec::Json { said_with_rig_notice(w, stop, None, poster, None, Some(p), session, ws, asked) }
               let body = if host_runtime::cancelled(stop) {
                 text_result("station stopping", true)
@@ -308,8 +394,9 @@ fn call_devices_or_connects_tool(
                   Ok(Some(r)) => match r.result { Ok(a) => a.json(); Err(_) => base_codec::json_null() }
                   _ => base_codec::json_null()
                 }
-                match move delegated_child {
-                  Some((cs, ch, ctitle, cws, open_rows)) => run_delegated_station_use_worker(p, move svc_async, said, roster_j, ws, session, target, is_done, dev_opt, raw_args, cs, ch, ctitle, cws, open_rows)
+                let org_reply = org_station_use(roster_j, target, dev_opt, is_done)
+                if org_reply is Some(out) { out } else { match move delegated_child {
+                  Some((cs, ch, ctitle, cws, open_rows)) => run_delegated_station_use_worker(p, move svc_async, stop, said, roster_j, ws, session, target, is_done, dev_opt, raw_args, cs, ch, ctitle, cws, open_rows.to_array())
                   None => if is_done {
                     let rig_opt : Result[Option[String], String] = if target == "" {
                       Ok(None)
@@ -331,9 +418,12 @@ fn call_devices_or_connects_tool(
                     match resolve_station_use_from_roster(roster_j, target) {
                       Err(e) => text_result(e, true)
                       Ok(Some((rig_id, rig_name, rig_owner, rig_email))) => {
-                        match (move svc_async).ask_station_use_resolved_mcp_json(session, ws, raw_args, rig_id, rig_name, rig_owner, rig_email) {
-                          Ok(v) => said(v)
-                          Err(e) => text_result(e, true)
+                        match if dev_opt.is_none() { open_rig_words(p, svc_async, stop, ws, session, rig_id, rig_name) } else { None } {
+                          Some(words) => text_result(words, false)
+                          None => match (move svc_async).ask_station_use_resolved_mcp_json(session, ws, raw_args, rig_id, rig_name, rig_owner, rig_email) {
+                            Ok(v) => said(v)
+                            Err(e) => text_result(e, true)
+                          }
                         }
                       }
                       Ok(None) => match (move svc_async).ask_station_use_mcp_json(session, ws, raw_args) {
@@ -342,7 +432,7 @@ fn call_devices_or_connects_tool(
                       }
                     }
                   }
-                }
+                } }
               }
               let rpc = RpcResult::{
                 jsonrpc: "2.0",
@@ -350,7 +440,7 @@ fn call_devices_or_connects_tool(
                 result: body,
               }
               let _ = done.send(reply(200, rpc.to_json()))
-            })
+            }) })
             return Some(None)
           }
           None => {
@@ -405,48 +495,22 @@ fn call_devices_or_connects_tool(
         }
         let home_ws = home_workspace(w, data).unwrap_or("")
         let want_ws = workspace.unwrap_or(home_ws)
-        let explicit_id = field(args, "connect").trim()
-        let bot_arg = field(args, "bot").trim()
         let save_files = match base_codec::json_get(args, "save_files") { Some(Bool(true)) => true; _ => false }
         let is_slack = name == "slack_api"
-        let to_arg = if is_slack { field(args, "to").trim() } else { "" }
-        let to_connect = if is_slack && to_arg != "" {
-          match db.first("SELECT m.connect FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND t.channel||'/'||t.thread_ts=?2 AND t.surface LIKE 'slack:%' LIMIT 1", [base_codec::json_str(session), base_codec::json_str(to_arg)]) {
-            Ok(Some(r)) => text_column(r, "connect")
-            _ => ""
-          }
-        } else { "" }
-        // P2-3: explicit `to` with no matching Slack conversation fails explicitly instead of silently using default bot.
-        if is_slack && to_arg != "" && to_connect == "" {
-          return Some(Some(text_result("unknown Slack conversation: " + to_arg, true)))
+        if !is_slack {
+          match feishu_api_refusal(field(args, "method")) { Some(e) => return Some(Some(text_result(e, true))); None => () }
         }
-        let selected = if to_connect != "" { to_connect } else if explicit_id != "" { explicit_id } else { session_connect }
-        let hub = match remote_connect_of(data,selected) {
-          Some((station,desc)) if station == "hub" && (explicit_id != "" || to_connect != "" || bot_arg == "") => {
-            if field(desc,"workspace") != want_ws || field(desc,"kind") != (if is_slack { "slack" } else { "feishu" }) {
-              return Some(Some(text_result("The Hub connector does not match this workspace or provider",true)))
-            }
-            match plane { Some(p) => Some(p); None => return Some(Some(text_result("The workspace Hub is unavailable",true))) }
-          }
-          _ => None
+        let target = match resolve_api_connect(db, plane, data, session, args, is_slack, session_connect, session_runtime, want_ws, home_ws) {
+          Ok(t) => t
+          Err(e) => return Some(Some(text_result(e, true)))
         }
-        let resolved_id = if hub.is_some() { selected } else if is_slack {
-          let eff_explicit = if to_connect != "" { to_connect } else { explicit_id }
-          match host_connects::find_slack_connect_cfg(data, eff_explicit, bot_arg, session_connect, session_runtime, want_ws, home_ws) {
-            Ok(c) => c.id
-            Err(e) => return Some(Some(text_result(e, true)))
-          }
-        } else {
-          let wanted_id = if explicit_id != "" { explicit_id } else if session_connect != "" && session_connect != "chat" { session_connect } else { "" }
-          match host_connects::find_connect_cfg(w, data, "feishu", wanted_id, want_ws, home_ws) {
-            Ok(c) => c.id
-            Err(e) => return Some(Some(text_result(e, true)))
-          }
-        }
+        let resolved_id = target.id
         let method_arg = field(args, "method").trim()
         let params_obj = base_codec::json_get(args, "params").unwrap_or(base_codec::json_obj([]))
         let (slack_ch, slack_tts) = if is_slack {
-          match check_slack_write_owner(db, session, resolved_id, method_arg, params_obj) {
+          let bots = workspace_slack_bots(data, want_ws, home_ws)
+          let same = fn(c : String) -> Bool { host_connects::slack_connects_same(bots, resolved_id, c) }
+          match check_slack_write_owner(db, session, resolved_id, method_arg, params_obj, same=same) {
             Ok(pair) => pair
             Err(e) => return Some(Some(text_result(e, true)))
           }
@@ -455,7 +519,9 @@ fn call_devices_or_connects_tool(
         }
         let job = ConnectApiJob::{
           stop: stop,
-          hub: hub,
+          box: Some(owner.box),
+          plane: target.plane,
+          remote_station: target.station,
           data: data,
           session: session,
           workspace_dir: session_workspace_dir(db, session),
@@ -466,6 +532,10 @@ fn call_devices_or_connects_tool(
           save_files: save_files,
           method_arg: method_arg,
           params_raw: base_codec::json_stringify(params_obj),
+          file_path: if is_slack { "" } else { field(args, "file_path").trim() },
+          file_field: if is_slack { "" } else { field(args, "file_field") },
+          file_name: if is_slack { "" } else { field(args, "file_name") },
+          mime: if is_slack { "" } else { field(args, "mime") },
           slack_channel: slack_ch,
           slack_thread_ts: slack_tts,
           identity: identity,
@@ -513,22 +583,40 @@ fn write_unique_upload_excl(dir : String, name : String, bytes : Bytes) -> Resul
   Err("too many files with the same name")
 }
 
-fn close_session_adb_cards(db : sql_db::Db, session : String, now : Int64) -> Int {
+fn open_session_adb_card_threads(db : sql_db::Db, session : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  match db.all(
+    "SELECT DISTINCT thread FROM entries WHERE kind='message' AND author_kind='agent' AND author=?1 AND card LIKE '%\"adb\":%' AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread=entries.thread AND c.n=entries.n)",
+    [base_codec::json_str(session)],
+  ) {
+    Ok(rows) => {
+      for r in rows {
+        out.push(comma_thread_row(sql_db::row_val(r, "thread")))
+      }
+    }
+    Err(_) => ()
+  }
+  out
+}
+
+fn close_session_adb_cards(db : sql_db::Db, session : String, now : Int64, on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> Int {
   let mut closed = 0
-  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let moved : Array[base_codec::Json] = []
+  let committed = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let rows = t.all(
       "SELECT thread, n FROM entries WHERE kind='message' AND author_kind='agent' AND author=?1 AND card LIKE '%\"adb\":%' AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread=entries.thread AND c.n=entries.n)",
       [base_codec::json_str(session)],
     )?
     for r in rows {
-      let _ = t.run(
+      moved.push(comma_thread_row(sql_db::row_val(r, "thread")))
+      let _ = t.run_thread_entry_json(
         "INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)",
-        [sql_db::row_val(r, "thread"), sql_db::row_val(r, "n"), base_codec::json_str(session), sql_db::int64_to_json(now)],
-      )?
+        [sql_db::row_val(r, "thread"), sql_db::row_val(r, "n"), base_codec::json_str(session), sql_db::int64_to_json(now)], sql_db::row_val(r, "thread"))?
       closed = closed + 1
     }
     Ok(())
   })
+  if committed.is_ok() && moved.length() > 0 { if let Some(tell) = on_rows { tell(moved) } }
   closed
 }
 
@@ -594,7 +682,7 @@ fn phone_ask_after_latest_prep(
 
 // P1-5 R3: Reuse host_devices' single `adb.request` card format (never post a second card on fresh ask)
 // and NEVER swallow `release_phone_grants` failures on `done`.
-fn handle_phone_use_mcp(w : World, db : sql_db::Db, svc : host_devices::DevicesService, session : String, ws : String, args : base_codec::Json, box~ : Option[host_runtime::Mailbox[Request]] = None) -> base_codec::Json {
+fn handle_phone_use_mcp(w : World, db : sql_db::Db, svc : host_devices::DevicesService, session : String, ws : String, args : base_codec::Json, box~ : Option[host_runtime::Mailbox[Request]] = None, on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> base_codec::Json {
   let is_done = match base_codec::json_get(args, "done") { Some(Bool(true)) => true; _ => false }
   let reask = match base_codec::json_get(args, "reask") { Some(Bool(true)) => true; _ => false }
   let now = clock_now_ms(w)
@@ -634,11 +722,15 @@ fn handle_phone_use_mcp(w : World, db : sql_db::Db, svc : host_devices::DevicesS
     } else {
       None
     }
+    let open_adb_rows = open_session_adb_card_threads(db, session)
     let released = match svc.release_phone_grants(session, owner_filter, now) {
       Ok(n) => n
       Err(e) => return text_result("failed to release phone grants: " + e, true)
     }
-    let closed = if owner_filter.is_none() { close_session_adb_cards(db, session, now) } else { 0 }
+    let closed = if owner_filter.is_none() { close_session_adb_cards(db, session, now, on_rows~) } else { 0 }
+    if closed == 0 && released > 0 && open_adb_rows.length() > 0 {
+      if let Some(tell) = on_rows { tell(open_adb_rows) }
+    }
     if released == 0 && closed == 0 {
       return text_result("This chat holds no phone grant or request: nothing to hand back.", false)
     }
@@ -660,7 +752,7 @@ fn handle_phone_use_mcp(w : World, db : sql_db::Db, svc : host_devices::DevicesS
     }
     return match svc.reask_phone_grant(session, reask_owner, reason, now) {
       Ok(rec) => {
-        say_phone_card_in_platform(db, box, session, now)
+        say_phone_card_in_platform(db, box, session, now, on_rows=on_rows)
         text_result("{\"ts\":" + base_codec::json_stringify(base_codec::json_str(rec.card_ts.unwrap_or(""))) + ",\"request\":" + base_codec::json_stringify(base_codec::json_str(rec.id)) + ",\"status\":\"pending\",\"reask\":true}", false)
       }
       Err(e) => text_result(e, true)
@@ -668,12 +760,25 @@ fn handle_phone_use_mcp(w : World, db : sql_db::Db, svc : host_devices::DevicesS
   }
   // Fresh ask: host_devices atomically persists adb_requests AND posts the canonical `adb.request` card.
   match svc.ask_phone_grant_mcp_json(session, ws, assignee, base_codec::json_stringify(args), now) {
-    Ok(v) => { say_phone_card_in_platform(db, box, session, now); text_result(v, false) }
+    Ok(v) => { say_phone_card_in_platform(db, box, session, now, on_rows=on_rows); text_result(v, false) }
     Err(e) => text_result(e, true)
   }
 }
 
 fn save_slack_api_files(w : World, job : ConnectApiJob, resp : String) -> String {
+  save_slack_api_files_with(job.data, job.session, job.workspace_dir, resp, fn(f : base_codec::Json, name : String, url : String) -> Result[String, String] {
+    connect_api_download(w, job, f, name, url)
+  })
+}
+
+/// slack/tool.ts `save_files`: the files a Slack answer names kept in the chat's uploads, each fetched by `download`.
+fn save_slack_api_files_with(
+  data : String,
+  session : String,
+  workspace_dir : String,
+  resp : String,
+  download : (base_codec::Json, String, String) -> Result[String, String],
+) -> String {
   let parsed = match base_codec::json_parse(resp) { Ok(Obj(fs)) => fs; _ => return resp }
   let files_raw : Array[base_codec::Json] = []
   let root = base_codec::json_obj(parsed)
@@ -689,8 +794,8 @@ fn save_slack_api_files(w : World, job : ConnectApiJob, resp : String) -> String
   }
   let saved : Array[base_codec::Json] = []
   let not_saved : Array[String] = []
-  let ws_base = if job.workspace_dir != "" { job.workspace_dir } else { job.data + "/sessions/" + job.session + "/workspace" }
-  let dir = match uploads_of_session(job.data, job.session, ws_base) {
+  let ws_base = if workspace_dir != "" { workspace_dir } else { data + "/sessions/" + session + "/workspace" }
+  let dir = match uploads_of_session(data, session, ws_base) {
     Some(u) => u
     None => {
       if files_raw.length() == 0 { return resp }
@@ -714,16 +819,7 @@ fn save_slack_api_files(w : World, job : ConnectApiJob, resp : String) -> String
       not_saved.push(name + ": " + why)
       continue
     }
-    let bytes = match job.hub {
-      Some(p) => {
-        let params = base_codec::json_arr([base_codec::json_obj([("url",base_codec::json_str(url)),("name",base_codec::json_str(name)),("id",prop(f,"id"))])])
-        match p.connector_stream(job.stop,job.want_ws,remote_hub_wire_id(job.data,job.connect_id),"download",params,None) {
-          Ok(r) => Ok(r.raw.unwrap_or(""))
-          Err(e) => Err(e)
-        }
-      }
-      None => host_connects::slack_download_private(w, job.data, job.connect_id, job.want_ws, job.home_ws, url)
-    }
+    let bytes = download(f, name, url)
     match bytes {
       Ok(data_str) => {
         let bytes = data_str.to_bytes()
@@ -746,8 +842,7 @@ fn save_slack_api_files(w : World, job : ConnectApiJob, resp : String) -> String
 // A phone request asked just now (`at`: not one already waiting, asked again) in a platform thread: its words (whose phone, why, where to approve it) said there as the
 // session's, as adb/grants.ts `#post` posts them; its card is for a still.fail chat alone (host_devices
 // `adb_request_words`).
-fn say_phone_card_in_platform(db : sql_db::Db, box : Option[host_runtime::Mailbox[Request]], session : String, at : Int64) -> Unit {
-  let b = match box { Some(b) => b; None => return }
+fn say_phone_card_in_platform(db : sql_db::Db, box : Option[host_runtime::Mailbox[Request]], session : String, at : Int64, on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> Unit {
   let found = match db.first(
     "SELECT e.thread, e.text FROM adb_requests r JOIN entries e ON e.thread = json_extract(r.body, '$.thread') AND e.ts = json_extract(r.body, '$.cardTs') WHERE r.session = ?1 AND r.status = 'pending' AND e.at = ?2 ORDER BY r.rowid DESC LIMIT 1",
     [base_codec::json_str(session), sql_db::int64_to_json(at)],
@@ -755,6 +850,10 @@ fn say_phone_card_in_platform(db : sql_db::Db, box : Option[host_runtime::Mailbo
     Ok(Some(r)) => r
     _ => return
   }
+  if let Some(tell) = on_rows {
+    tell([comma_thread_row(sql_db::row_val(found, "thread"))])
+  }
+  let b = match box { Some(b) => b; None => return }
   match thread_post_place(db, int_column(found, "thread"), session) {
     Some(p) if p.surface.contains(":") => {
       let text = text_column(found, "text")

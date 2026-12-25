@@ -11,9 +11,6 @@ import "upkeep_release_wire"
 // signed feed, then a line for each runtime. Read off every actor (host_main's admin pool), so a feed that takes its
 // 15 s or a runtime's `--version` that hangs holds back no handover step.
 
-// How long a runtime's `--version` may take (updates.ts `readRuntime`).
-let RUNTIME_VERSION_MS : Int = 20000
-
 // A verified release feed supplies both the offer and earlier versions.
 fn station_version(w : World,data : String,app : String,source : ReleaseSource,installed_channel : String,feed : base_codec::Json) -> Result[upkeep_release_wire::StationVersion,String] {
   let latest = station_cli::verify_feed(feed,source.trusted,verify_fn=Some(host_mesh::verify_release_signature))?
@@ -30,7 +27,7 @@ fn station_version(w : World,data : String,app : String,source : ReleaseSource,i
   let failed = match fs_read(w,dir + "/update.exit") { Ok(raw) => raw.trim() != "0"; Err(_) => false }
   let newer = build.is_some() && latest.build > build.unwrap_or(0L)
   let down = source.channel == "stable" && installed_channel == "beta" && latest.build < build.unwrap_or(0L)
-  Ok(upkeep_release_wire::StationVersion::{id:"station",name:"Station",installed:current.is_some(),version:current,latest:latest.version,newer:newer,downgrade:down,earlier:earlier,channel:source.channel,auto:auto,auto_after:if auto { None } else { station_common::json_str_field(config,"autoUpdateAfter") },overridden:if override { Some(true) } else { None },updatable:!override && fs_exists(w,app + "/bin/install.en.sh"),uninstallable:false,state:if running { "updating" } else if failed { "failed" } else { "idle" },checked_at:clock_now_ms(w)})
+  Ok(upkeep_release_wire::StationVersion::{id:"station",name:"Station",installed:current.is_some(),version:current,latest:latest.version,newer:newer,downgrade:down,earlier:earlier,channel:source.channel,auto:auto,auto_after:if auto { None } else { station_common::json_str_field(config,"autoUpdateAfter") },overridden:if override { Some(true) } else { None },updatable:!override && fs_exists(w,bundled_installer_path(app, "en", source.platform)),uninstallable:false,state:if running { "updating" } else if failed { "failed" } else { "idle" },checked_at:clock_now_ms(w)})
 }
 
 fn read_config(w : World, data : String) -> base_codec::Json {
@@ -97,16 +94,7 @@ pub fn version_in(text : String) -> Option[String] {
 
 // Where a command is on PATH (an executable file), as the shell finds it.
 fn on_path(w : World, command : String) -> Option[String] {
-  let path = env_get(w, "PATH").unwrap_or("")
-  for dir in path.split(":") {
-    if dir.length() == 0 { continue }
-    let candidate = dir + "/" + command
-    match station_sys::stat_raw_err(candidate) {
-      Ok(raw) if raw.starts_with("file|") && station_sys::is_executable(candidate) => return Some(candidate)
-      _ => ()
-    }
-  }
-  None
+  resolve_program_on_path_for_os(env_of(w, "PATH").unwrap_or(""), command, station_sys::os_name())
 }
 
 // The version an SDK npm keeps in the station's own prefix says of itself (cursor.ts / copilot.ts `sdkVersionSoon`).

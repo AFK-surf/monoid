@@ -5,6 +5,7 @@ import "host_native"
 import "rig_proto"
 import "rig_use_proto"
 import "station_rig"
+import "station_sys"
 
 test "R16 P1-3: rig_snapshot_order_accept drops stale rev and retired boot" {
   let ob = RigOutboxState::new()
@@ -333,7 +334,7 @@ fn sign_test_rig_grant(
     ("exp", base_codec::json_int64(exp)),
   ])
   let msg = match rig_signed_bytes("grant", body) { Ok(b) => b; Err(e) => panic("rig_signed_bytes: " + e) }
-  let sig = match crypto::ed25519_sign(seed, msg) { Ok(b) => bytes_to_hex(b); Err(_) => panic("ed25519_sign failed") }
+  let sig = match crypto::ed25519_sign(seed, msg) { Ok(b) => crypto::bytes_to_hex(b); Err(_) => panic("ed25519_sign failed") }
   let sg = base_codec::json_obj([
     ("body", body),
     ("sig", base_codec::json_obj([("key", base_codec::json_str(key_id)), ("sig", base_codec::json_str(sig))])),
@@ -391,6 +392,8 @@ fn make_r4_test_rig_mod(
     on_pending_lock: fn(_ws : String, _h : String) -> Result[Unit, String] { Ok(()) },
     on_full_pending: fn(_ws : String, _at : Int64) -> Result[Unit, String] { Ok(()) },
     on_join: fn(_t : String, _p : String, _l : Option[String], _ws : String) -> Result[station_rig::JoinResult, String] { Err("unused") },
+    on_software: station_rig::default_on_software,
+    on_network: station_rig::default_on_network,
     reach_device: fn(_d : station_rig::Device) -> Result[() -> Unit, String] { Err("unused") },
     stop_session: fn(_ws : String, _st : String, _sess : String) -> Unit { () },
     running: fn() -> Array[station_rig::RunningChat] { [] },
@@ -679,7 +682,7 @@ test "R5 P1-2: corrupt grants.json reload failure refuses delivery confirmation 
   let peer_st = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let now_secs = 1700000350L
   let now_ms = now_secs * 1000L
-  let tmp_dir = "/tmp/r5_p1_2_" + os_self_pid().to_string()
+  let tmp_dir = station_sys::tmpdir() + "/r5_p1_2_" + os_self_pid().to_string()
   let rig_dir = tmp_dir + "/rig"
   let grants_path = rig_dir + "/grants.json"
   debug_assert(hd_mkdir_p(rig_dir.as_cstr()) == 0, "mkdir tmp rig dir")
@@ -725,6 +728,8 @@ test "R5 P1-2: corrupt grants.json reload failure refuses delivery confirmation 
     on_pending_lock: fn(_ws : String, _h : String) -> Result[Unit, String] { Ok(()) },
     on_full_pending: fn(_ws : String, _at : Int64) -> Result[Unit, String] { Ok(()) },
     on_join: fn(_t : String, _p : String, _l : Option[String], _ws : String) -> Result[station_rig::JoinResult, String] { Err("unused") },
+    on_software: station_rig::default_on_software,
+    on_network: station_rig::default_on_network,
     reach_device: fn(_d : station_rig::Device) -> Result[() -> Unit, String] { Err("unused") },
     stop_session: fn(_ws : String, _st : String, _sess : String) -> Unit { () }, running: fn() -> Array[station_rig::RunningChat] { [] },
   }
@@ -838,7 +843,7 @@ test "SessionArchived, RigHeard, and carry tick dispatch rig_outbox via unified 
 
   // 1. Real SessionArchived handler transitions expired-but-unsettled Granted -> Ended,
   //    persists release row to SQLite, returns without blocking on dead_bridge, and dispatches 1 async worker batch.
-  handle_session_archived_with(store, state, "s-arch", capture_dispatch)
+  handle_session_archived_with(store, state, "s-arch", t0, capture_dispatch)
   match state.reqs.get("rq_arch_1") {
     Some(r) if r.status is station_rig::RequestStatus::Ended => ()
     _ => panic("rq_arch_1 must transition to Ended immediately")
@@ -861,14 +866,19 @@ test "SessionArchived, RigHeard, and carry tick dispatch rig_outbox via unified 
   handle_rig_outbox_async_done_with(store, state, "ws-arch", "rig-slow", [].to_imm(), [].to_imm(), true, t0 + 1500L, capture_dispatch)
   debug_assert(dispatched.length() == 2, "transient done with RigHeard rescan triggers async batch #2")
 
-  // 4. Batch #2 also ends with transient failure (no RigHeard rescan) -> arms carry backoff;
-  //    carry tick after backoff dispatches batch #3 asynchronously without blocking actor.
+  // 4. The rescan fails before the original release retry. Keep its deadline.
   handle_rig_outbox_async_done_with(store, state, "ws-arch", "rig-slow", [].to_imm(), [].to_imm(), true, t0 + 2000L, capture_dispatch)
   debug_assert(dispatched.length() == 2, "no immediate dispatch without rescan")
-  handle_rig_carry_tick_with(store, state, t0 + 100000L, capture_dispatch)
+  handle_rig_carry_tick_with(store, state, t0 + 5000L, capture_dispatch)
   debug_assert(dispatched.length() == 3, "carry retry tick dispatches batch #3 asynchronously")
 
-  // 5. Batch #3 succeeds -> deletes SQLite rig_outbox row and clears carry.
+  // 5. A row without a grant still needs a new timer when the retry fails.
+  handle_rig_outbox_async_done_with(store, state, "ws-arch", "rig-slow", [].to_imm(), [].to_imm(), true, t0 + 6000L, capture_dispatch)
+  handle_rig_carry_tick_with(store, state, t0 + 15999L, capture_dispatch)
+  debug_assert(dispatched.length() == 3, "no early release retry")
+  handle_rig_carry_tick_with(store, state, t0 + 16000L, capture_dispatch)
+  debug_assert(dispatched.length() == 4, "retry the release after ten seconds")
+
   handle_rig_outbox_async_done_with(store, state, "ws-arch", "rig-slow", [row_id].to_imm(), [].to_imm(), false, t0 + 101000L, capture_dispatch)
   debug_assert(rig_outbox_rows(store.db, "ws-arch", "rig-slow").length() == 0, "rig_outbox row deleted on async success")
   debug_assert(state.outbox.carry.length() == 0, "carry cleared on async success")
@@ -883,12 +893,13 @@ test "carry tick and RigHeard asynchronously deliver undelivered Granted request
   let bridge : Channel[RigHostOp] = Channel::new(4)
   store.rig_host_bridge = Some(bridge)
   let t0 = 1700000000000L
-  let state = build_host_rig_requests(store, fn() -> Int64 { t0 }, [0L])
+  let now = [t0]
+  let state = build_host_rig_requests(store, fn() -> Int64 { now[0] }, [0L])
   let signed_sample = match form::parse_json("{\"body\":{\"v\":1,\"request\":\"rq_u1\"},\"sig\":{\"key\":\"k\",\"sig\":\"s\"}}") {
     Ok(v) => v
     Err(e) => panic("parse signed_sample: " + e)
   }
-  let mk_undel = fn(id : String, sess : String) -> station_rig::RigRequest {
+  let mk_undel = fn(id : String, sess : String, target : Option[String]) -> station_rig::RigRequest {
     station_rig::RigRequest::{
       id: id,
       ws: "ws-grant",
@@ -914,7 +925,7 @@ test "carry tick and RigHeard asynchronously deliver undelivered Granted request
       device: None,
       device_name: None,
       card_session: None,
-      target_station: None,
+      target_station: target,
     }
   }
 
@@ -930,7 +941,7 @@ test "carry tick and RigHeard asynchronously deliver undelivered Granted request
   }
 
   // Case A: empty SQLite rig_outbox + 1 undelivered Granted request -> handle_rig_carry_tick_with dispatches rig.grant.
-  state.reqs.restore(mk_undel("rq_u1", "s1"))
+  state.reqs.restore(mk_undel("rq_u1", "s1", None))
   rig_carry_schedule_later(state.outbox, "ws-grant", "rig-offline", t0)
   debug_assert(rig_outbox_rows(store.db, "ws-grant", "rig-offline").length() == 0, "SQLite rig_outbox starts empty")
   debug_assert(state.reqs.undelivered("ws-grant", "rig-offline").length() == 1, "1 undelivered grant pending")
@@ -951,7 +962,7 @@ test "carry tick and RigHeard asynchronously deliver undelivered Granted request
   debug_assert(state.outbox.carry.length() == 0, "carry cleared after carry delivery")
 
   // Case B: empty SQLite rig_outbox + 1 undelivered Granted request -> handle_rig_heard_async_with dispatches rig.grant.
-  state.reqs.restore(mk_undel("rq_u2", "s2"))
+  state.reqs.restore(mk_undel("rq_u2", "s2", None))
   debug_assert(state.reqs.undelivered("ws-grant", "rig-offline").length() == 1, "rq_u2 undelivered before RigHeard")
   handle_rig_heard_async_with(store, state, "ws-grant", "rig-offline", "", t0 + 200000L, capture_dispatch)
   debug_assert(dispatched.length() == 2, "RigHeard must dispatch async worker for undelivered grant even with empty SQLite outbox")
@@ -964,5 +975,51 @@ test "carry tick and RigHeard asynchronously deliver undelivered Granted request
     None => panic("missing rq_u2")
   }
   debug_assert(state.reqs.undelivered("ws-grant", "rig-offline").length() == 0, "undelivered empty after RigHeard delivery")
+
+  // The child took the grant but could not reach the rig. Both the grant and the batch report the failure.
+  state.reqs.restore(mk_undel("rq_u3", "s3", Some("child")))
+  now[0] = t0 + 300000L
+  let start = now[0]
+  let fail_batch = fn() -> Unit {
+    let failed = [RigGrantDeliveryOutcome::GrantUnavailable("rq_u3", "rig offline")]
+    handle_rig_outbox_async_done_with(store, state, "ws-grant", "rig-offline", [].to_imm(), failed.to_imm(), true, now[0], capture_dispatch)
+  }
+  rig_carry_schedule_later(state.outbox, "ws-grant", "rig-offline", start)
+  for delay in [5000L, 10000L, 20000L, 40000L, 60000L, 60000L] {
+    let before = dispatched.length()
+    let scheduled = state.outbox.carry[rig_pair_key("ws-grant", "rig-offline")].due_ms - now[0]
+    now[0] = now[0] + delay
+    handle_rig_carry_tick_with(store, state, now[0] - 1L, capture_dispatch)
+    debug_assert(dispatched.length() == before, "no early retry")
+    handle_rig_carry_tick_with(store, state, now[0], capture_dispatch)
+    debug_assert(dispatched.length() == before + 1, "expected retry after " + delay.to_string() + " ms, scheduled after " + scheduled.to_string() + " ms")
+    debug_assert(dispatched[before].3[0].delegated, "retry through the child station")
+    fail_batch()
+  }
+
+  // Hearing the rig can start a batch early. A second notice during that batch requests one rescan.
+  let before = dispatched.length()
+  let due = now[0] + 60000L
+  now[0] = now[0] + 1000L
+  for _ in 0..<2 {
+    handle_rig_heard_async_with(store, state, "ws-grant", "rig-offline", "", now[0], capture_dispatch)
+  }
+  debug_assert(dispatched.length() == before + 1, "one early batch")
+  fail_batch()
+  debug_assert(dispatched.length() == before + 2, "one rescan")
+  fail_batch()
+  now[0] = due
+  handle_rig_carry_tick_with(store, state, now[0], capture_dispatch)
+  debug_assert(dispatched.length() == before + 3, "early failures keep the original deadline")
+  now[0] = start + CARRY_FOR_MS
+  fail_batch()
+  now[0] = now[0] + 60000L
+  handle_rig_carry_tick_with(store, state, now[0], capture_dispatch)
+  debug_assert(dispatched.length() == before + 3, "stop timed retries after an hour")
+  handle_rig_heard_async_with(store, state, "ws-grant", "rig-offline", "", now[0], capture_dispatch)
+  debug_assert(dispatched.length() == before + 4, "hearing the rig resumes delivery")
+  let delivered = [RigGrantDeliveryOutcome::GrantDelivered("rq_u3", 1700009900L, "{}")]
+  handle_rig_outbox_async_done_with(store, state, "ws-grant", "rig-offline", [].to_imm(), delivered.to_imm(), false, now[0], capture_dispatch)
+  debug_assert(state.outbox.carry.length() == 0 && state.outbox.in_flight.length() == 0, "delivery clears retry state")
   store.close()
 }

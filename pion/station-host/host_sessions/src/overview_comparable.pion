@@ -122,7 +122,11 @@ fn copies_comparable(c : base_codec::Json) -> base_codec::Json {
 // A top-level value as compared (`prev`: the value told before under the same key, for the disk's hysteresis).
 fn overview_value_comparable(key : String, v : base_codec::Json, prev : Option[base_codec::Json]) -> String {
   if key == "machine" { return "" }
-  let norm = if key == "disk" {
+  base_codec::json_stringify(overview_comparable_value(key, v, prev))
+}
+
+fn overview_comparable_value(key : String, v : base_codec::Json, prev : Option[base_codec::Json]) -> base_codec::Json {
+  if key == "disk" {
     disk_comparable(v, prev)
   } else if key == "processes" {
     match v {
@@ -138,5 +142,27 @@ fn overview_value_comparable(key : String, v : base_codec::Json, prev : Option[b
   } else {
     v
   }
-  base_codec::json_stringify(norm)
+}
+
+// GET and stream admission compare projected snapshots without a previous disk bucket.
+// Keep the exact telemetry in the response and in the stream's patch baseline.
+fn overview_comparable_json(raw : String) -> String {
+  let fs = match base_codec::json_parse(raw) { Ok(Obj(fields)) => fields; _ => return raw }
+  let out : Array[(String, base_codec::Json)] = []
+  for kv in fs {
+    if kv.0 == "machine" { continue }
+    if kv.0 == "profiles" {
+      match kv.1 {
+        Arr(ps) => {
+          let rows : Array[base_codec::Json] = []
+          for p in ps { rows.push(normalize_profile_comparable(p)) }
+          out.push((kv.0, base_codec::json_arr(rows)))
+        }
+        _ => out.push(kv)
+      }
+    } else {
+      out.push((kv.0, overview_comparable_value(kv.0, kv.1, None)))
+    }
+  }
+  base_codec::json_stringify(base_codec::json_obj(out))
 }

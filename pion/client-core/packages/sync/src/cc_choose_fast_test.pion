@@ -1,0 +1,432 @@
+// A model control's panel (`pick`) and a new chat's page (`newChat`) at a large workspace's size, and what makes them
+// fast held to what they said before: Ultrafast as each account offers it (`ChooseUfIndex`, against `present`'s
+// `offers_ultrafast`), the lent models kept while their profile holds (`choose_lent_models`), and whole views of
+// small workspaces. With `CHOOSE_FAST_BENCH=1` the panel, the page and the lent models are timed on thirty stations of
+// eighty accounts and forty models each, forty runs of history (the wall clock moves between runs, so nothing is held
+// to it); without it the bench returns at once.
+
+import "base_codec"
+import "crypto"
+import "effect"
+import "present"
+import "protocol"
+import "sqlite_shell"
+
+extern "C" fn cf_getenv(name : Ptr) -> Ptr = "getenv"
+
+fn cf_bench_on() -> Bool {
+  let p = cf_getenv(str_data_ptr("CHOOSE_FAST_BENCH\u{0}"))
+  !ptr_is_null(p) && cstr_to_str(p) == "1"
+}
+
+fn cfa_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("choose fast: " + what)
+  }
+}
+
+/// Station `st`'s model `j` of forty: a window of fifty, moved by the station, so each has models the others lend.
+fn cf_model(st : Int, j : Int) -> String {
+  NS_MODELS[(st + j) % NS_MODELS.length()]
+}
+
+/// Station `st`'s account `i` of eighty: forty Codex subscriptions (half with Ultrafast reported, half from before),
+/// then forty Claude and Antigravity accounts; each runs the station's forty models.
+fn cf_profile(st : Int, i : Int) -> base_codec::Json {
+  let rt = if i < 40 { "codex" } else if i % 2 == 0 { "claude" } else { "agy" }
+  let ms : Array[base_codec::Json] = []
+  for j in 0..<40 {
+    ms.push(base_codec::json_str(cf_model(st, j)))
+  }
+  let check : Array[(String, base_codec::Json)] = [("state", base_codec::json_str("ok")), ("detail", base_codec::json_str("")), ("checkedAt", base_codec::json_int64(990000L))]
+  if rt == "codex" && i % 2 == 0 {
+    check.push(("codexUltrafastModels", base_codec::json_arr([base_codec::json_str(cf_model(st, i % 40)), base_codec::json_str("gpt-6-sol")])))
+  }
+  base_codec::json_obj([
+    ("id", base_codec::json_str("p" + i.to_string())), ("name", base_codec::json_str("Account " + i.to_string())),
+    ("email", base_codec::json_str("a" + i.to_string() + "@example.com")), ("runtime", base_codec::json_str(rt)),
+    ("runtimes", base_codec::json_arr([base_codec::json_str(rt)])), ("models", base_codec::json_arr(ms)),
+    ("efforts", base_codec::json_arr([base_codec::json_str("low"), base_codec::json_str("medium"), base_codec::json_str("high")])),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("key", base_codec::json_str(""))])),
+    ("fast", base_codec::json_bool(i % 3 == 0)), ("priority", base_codec::json_int(i % 3)), ("serves", base_codec::json_bool(true)),
+    ("shares", base_codec::json_bool(true)), ("home", base_codec::json_str("/h/p" + i.to_string())), ("homeExists", base_codec::json_bool(true)),
+    ("env", base_codec::json_arr([])), ("usedBy", base_codec::json_arr([])), ("loginCommand", base_codec::json_str(rt)),
+    ("check", base_codec::json_obj(check)),
+  ])
+}
+
+fn cf_overview(st : Int) -> String {
+  let ps : Array[base_codec::Json] = []
+  for i in 0..<80 {
+    ps.push(cf_profile(st, i))
+  }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("viewer", base_codec::json_obj([("via", base_codec::json_str("local"))])),
+    ("counts", base_codec::json_obj([("sessions", base_codec::json_int(st)), ("running", base_codec::json_int(st % 3)), ("warm", base_codec::json_int(0))])),
+    ("schedulingEnforced", base_codec::json_bool(true)), ("claudeTui", base_codec::json_bool(true)), ("modelSpeeds", base_codec::json_bool(true)),
+    ("accountSubsets", base_codec::json_bool(true)), ("sessionRuntimeChange", base_codec::json_bool(true)), ("sharing", base_codec::json_bool(true)),
+    ("profiles", base_codec::json_arr(ps)), ("connects", base_codec::json_arr([])), ("logins", base_codec::json_arr([])),
+    ("slackTeams", base_codec::json_arr([])), ("slackUsers", base_codec::json_arr([])), ("processes", base_codec::json_arr([])),
+  ]))
+}
+
+/// Forty runs of history: each of the first station's models on Codex at Ultrafast, Claude or Antigravity.
+fn cf_history(core : ClientCore) -> Unit {
+  let key = "ws:" + OPS_WS + ":frequent"
+  let mut history : Array[base_codec::Json] = []
+  for j in 0..<40 {
+    let rt = if j % 3 == 0 { "claude" } else if j % 3 == 1 { "codex" } else { "agy" }
+    let fields : Array[(String, base_codec::Json)] = [
+      ("model", base_codec::json_str(cf_model(1, j))), ("runtime", base_codec::json_str(rt)), ("effort", base_codec::json_str("high")),
+    ]
+    if rt == "codex" {
+      fields.push(("speed", base_codec::json_str("ultrafast")))
+    }
+    history = present::cj_arr_of(present::record_combo(history, base_codec::json_obj(fields), 1000L + j.to_int64()))
+  }
+  core.choose_put(key, Some(base_codec::json_arr(history)))
+}
+
+fn cf_open(n : Int) -> (ClientCore, sqlite_shell::SqliteShell) {
+  let (core, dbs) = pool_open(n)
+  for i in 1..<(n + 1) {
+    ce_send(core, pcs_address(i), "overview", cf_overview(i))
+  }
+  let _ = ce_refreshes(core, protocol::Topic::{ name: "newChat", params: [("scope", base_codec::json_str(OPS_WS))] })
+  cf_history(core)
+  (core, dbs)
+}
+
+fn cf_us(xs : Array[Int64], q : Int) -> String {
+  let s = xs.copy()
+  s.sort()
+  s[(s.length() - 1) * q / 100].to_string()
+}
+
+fn cf_say(name : String, times : Array[Int64], what : String) -> Unit {
+  cw_say("choose-fast-bench " + name + " rounds=" + times.length().to_string() + " median_us=" + cf_us(times, 50) + " p95_us=" + cf_us(times, 95) + " " + what)
+}
+
+/// The panel as its topic makes it: every station's overview read once for it (`with_overview_read_scope`).
+fn cf_panel(core : ClientCore, addr : String) -> base_codec::Json {
+  match core.with_overview_read_scope(fn() -> Result[Option[base_codec::Json], protocol::CoreError] { core.choose_pick_view(addr, "new") }) {
+    Ok(Some(v)) => v
+    _ => panic("choose fast: no panel")
+  }
+}
+
+/// The page as its topic makes it: the workspace's record parsed once and every station's overview read once.
+fn cf_page(core : ClientCore) -> base_codec::Json {
+  core.with_overview_read_scope(fn() -> base_codec::Json { core.workspace_docs_while(fn() -> base_codec::Json { core.choose_new_chat(OPS_WS) }) })
+}
+
+test "choose fast bench: thirty stations of eighty accounts and forty models, forty runs of history" {
+  if !cf_bench_on() {
+    return
+  }
+  let (core, dbs) = cf_open(30)
+  let addr = pcs_address(1)
+  let rounds = 15
+  // 1) the panel of the station's own models
+  let _ = ch_ok(core, 2, "pick.set", "{\"station\":\"" + addr + "\",\"of\":\"new\",\"model\":\"" + cf_model(1, 1) + "\",\"runtime\":\"codex\"}")
+  let own : Array[Int64] = []
+  let mut own_n = 0
+  for _r in 0..<rounds {
+    let t = clock_monotonic_us()
+    let v = cf_panel(core, addr)
+    own.push(clock_monotonic_us() - t)
+    own_n = present::cj_arr(v, "options").length()
+  }
+  cf_say("pick-own", own, "options=" + own_n.to_string())
+  // 2) with the workspace's other stations' models to borrow
+  core.choose.other_stations.set(choose_pick_key(addr, "new"), true)
+  let other : Array[Int64] = []
+  let mut other_n = 0
+  for _r in 0..<rounds {
+    let t = clock_monotonic_us()
+    let v = cf_panel(core, addr)
+    other.push(clock_monotonic_us() - t)
+    other_n = present::cj_arr(v, "options").length()
+  }
+  let probe = cf_panel(core, addr)
+  cf_say("pick-other-stations", other, "options=" + other_n.to_string() + " otherStations=" + base_codec::json_stringify(present::cj_at(probe, "otherStations")) + " metas=" + core.choose_station_metas(OPS_WS).length().to_string() + " borrow2=" + base_codec::json_stringify(present::cj_at(core.choose_borrow_overview(pcs_address(2)), "sharing")) + " read2=" + core.can_read_station_key(pcs_address(2), "chats:" + pcs_address(2)).to_string() + " fit2=" + (match core.borrow_fit_after_sync(pcs_address(2)) { Some(b) => b.to_string(); None => "none" }))
+  core.choose.other_stations.remove(choose_pick_key(addr, "new"))
+  // 3) a new chat's page, every station up and the scheduling policy in force
+  let page : Array[Int64] = []
+  let mut auto = false
+  for _r in 0..<rounds {
+    let t = clock_monotonic_us()
+    let v = cf_page(core)
+    page.push(clock_monotonic_us() - t)
+    auto = present::cj_true(v, "autoStation")
+  }
+  cf_say("new-chat", page, "auto=" + auto.to_string())
+  // 4) the lent models of one profile asked again with the same object, two hundred times
+  let ov = core.choose_model_overview_or_null(pcs_address(2))
+  let p = present::cj_arr(ov, "profiles")[0]
+  let fresh : Array[String] = []
+  for j in 0..<40 {
+    fresh.push(cf_model(2, j))
+  }
+  let _ = core.choose_lent_models(pcs_address(2), ov, p, fresh)
+  let lent : Array[Int64] = []
+  for _r in 0..<rounds {
+    let t = clock_monotonic_us()
+    for _k in 0..<200 {
+      let _ = core.choose_lent_models(pcs_address(2), ov, p, fresh)
+    }
+    lent.push(clock_monotonic_us() - t)
+  }
+  cf_say("lent-x200", lent, "runs=" + core.choose.models_runs.to_string())
+  dbs.dispose()
+}
+
+// ── small workspaces, whole views ──
+
+/// Maple's Codex accounts: `c1` reports Ultrafast for `GPT-6-Astra` (another spelling), `c2` reports nothing (the
+/// default list), `c3` reports an empty list, `c4` a key (never Ultrafast), `c5` two profiles of one id (the first
+/// with nothing to report Ultrafast for, the second for Luna), `k1` a Claude Code account.
+fn cf_small_ov(speeds : Bool) -> String {
+  let codex = fn(id : String, check : String, fast : Bool, kind : String) -> String {
+    "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-astra\",\"gpt-6.1-sol\",\"gpt-6-luna\"]," +
+    "\"efforts\":[\"low\",\"high\"],\"access\":{\"kind\":\"" + kind + "\"},\"fast\":" + (if fast { "true" } else { "false" }) + ",\"check\":" + check + "}"
+  }
+  "{\"accountSubsets\":true,\"claudeTui\":true,\"modelSpeeds\":" + (if speeds { "true" } else { "false" }) +
+  ",\"sessionRuntimeChange\":true,\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0},\"profiles\":[" +
+  codex("c1", "{\"state\":\"ok\",\"codexUltrafastModels\":[\"GPT-6-Astra\"]}", true, "subscription") + "," +
+  codex("c2", "{\"state\":\"ok\",\"codexUltrafastModels\":null}", false, "subscription") + "," +
+  codex("c3", "{\"state\":\"ok\",\"codexUltrafastModels\":[]}", true, "subscription") + "," +
+  codex("c4", "{\"state\":\"ok\",\"codexUltrafastModels\":[\"gpt-6-astra\"]}", false, "api") + "," +
+  codex("c5", "{\"state\":\"ok\",\"codexUltrafastModels\":[]}", false, "subscription") + "," +
+  codex("c5", "{\"state\":\"ok\",\"codexUltrafastModels\":[\"gpt-6-luna\"]}", true, "subscription") + "," +
+  "{\"id\":\"k1\",\"name\":\"Work\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\",\"gpt-6-astra\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}]}"
+}
+
+fn cf_small(speeds : Bool) -> ClientCore {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  ch_overview(core, "st1", cf_small_ov(speeds))
+  let key = "ws:" + CH_WS + ":frequent"
+  let mut history : Array[base_codec::Json] = []
+  let runs = [
+    ("gpt-6-astra", "codex", "ultrafast"), ("gpt-6.1-sol", "codex", "ultrafast"), ("gpt-6-luna", "codex", "fast"),
+    ("claude-opus-5-5", "claude", ""), ("gpt-6-astra", "claude", ""),
+  ]
+  for j in 0..<runs.length() {
+    let (m, r, sp) = runs[j]
+    let fields : Array[(String, base_codec::Json)] = [("model", base_codec::json_str(m)), ("runtime", base_codec::json_str(r)), ("effort", base_codec::json_str("high"))]
+    if sp.length() > 0 {
+      fields.push(("speed", base_codec::json_str(sp)))
+    }
+    history = present::cj_arr_of(present::record_combo(history, base_codec::json_obj(fields), 1000L + j.to_int64()))
+  }
+  core.choose_put(key, Some(base_codec::json_arr(history)))
+  core
+}
+
+/// Each panel and page of the small workspace, as it is set: said whole (`CHOOSE_FAST_DUMP=1`) and checked by its fields.
+fn cf_small_views(speeds : Bool, set : String) -> (base_codec::Json, base_codec::Json) {
+  let core = cf_small(speeds)
+  let addr = ch_st("st1")
+  if set.length() > 0 {
+    let _ = ch_ok(core, 2, "pick.set", "{\"station\":\"" + addr + "\",\"of\":\"new\"," + set + "}")
+  }
+  let panel = cf_panel(core, addr)
+  let page = core.with_overview_read_scope(fn() -> base_codec::Json { core.workspace_docs_while(fn() -> base_codec::Json { core.choose_new_chat(CH_WS) }) })
+  if cf_dump_on() {
+    cw_say("choose-fast-dump speeds=" + speeds.to_string() + " set=" + set + " panel=" + crypto::sha256_hex(base_codec::json_stringify(panel).to_bytes()).slice(0, 16) +
+      " page=" + crypto::sha256_hex(base_codec::json_stringify(page).to_bytes()).slice(0, 16))
+  }
+  (panel, page)
+}
+
+fn cf_dump_on() -> Bool {
+  let p = cf_getenv(str_data_ptr("CHOOSE_FAST_DUMP\u{0}"))
+  !ptr_is_null(p) && cstr_to_str(p) == "1"
+}
+
+fn cf_option(panel : base_codec::Json, model : String) -> base_codec::Json {
+  let os = present::cj_arr(panel, "options")
+  for i in 0..<os.length() {
+    if cj_string(os[i], "model") == Some(model) {
+      return os[i]
+    }
+  }
+  panic("choose fast: no option " + model)
+}
+
+fn cf_most(panel : base_codec::Json, model : String) -> String {
+  match cj_string(cf_option(panel, model), "usualMost") { Some(s) => s; None => "" }
+}
+
+test "choose fast: the panel's Ultrafast and fast as each account offers them" {
+  // (every account: Ultrafast offered by c1 and c2, and fallen back from on the others)
+  let (all, _) = cf_small_views(true, "\"model\":\"gpt-6-astra\",\"runtime\":\"codex\"")
+  cfa_must(present::cj_true(all, "fastAvailable") && present::cj_true(all, "ultrafastAvailable"), "all accounts: " + base_codec::json_stringify(all))
+  cfa_must(cf_most(all, "gpt-6-astra").contains("Ultrafast"), "astra's widest words say Ultrafast: " + cf_most(all, "gpt-6-astra"))
+  // (c3 alone reports an empty list: no Ultrafast; it runs fast)
+  let (c3, _) = cf_small_views(true, "\"model\":\"gpt-6-astra\",\"runtime\":\"codex\",\"profile\":\"c3\"")
+  cfa_must(present::cj_true(c3, "fastAvailable") && !present::cj_true(c3, "ultrafastAvailable"), "c3 alone: " + base_codec::json_stringify(c3))
+  cfa_must(present::cj_true(c3, "fastPlan"), "c3's plan runs fast")
+  // (c2 alone: the default list has Astra; c2 says it does not run fast)
+  let (c2, _) = cf_small_views(true, "\"model\":\"gpt-6-astra\",\"runtime\":\"codex\",\"profile\":\"c2\"")
+  cfa_must(present::cj_true(c2, "ultrafastAvailable") && !present::cj_true(c2, "fastPlan"), "c2 alone: " + base_codec::json_stringify(c2))
+  // (c5's second profile of the id reports Luna, its first none: Luna offered, Astra not; its plan runs fast by the second)
+  let (luna, _) = cf_small_views(true, "\"model\":\"gpt-6-luna\",\"runtime\":\"codex\",\"profile\":\"c5\"")
+  cfa_must(present::cj_true(luna, "ultrafastAvailable") && present::cj_true(luna, "fastPlan"), "c5 on Luna: " + base_codec::json_stringify(luna))
+  let (astra5, _) = cf_small_views(true, "\"model\":\"gpt-6-astra\",\"runtime\":\"codex\",\"profile\":\"c5\"")
+  cfa_must(!present::cj_true(astra5, "ultrafastAvailable"), "c5 on Astra")
+  // (a subset of c3 and c4: neither offers it)
+  let (sub, _) = cf_small_views(true, "\"model\":\"gpt-6-astra\",\"runtime\":\"codex\",\"profiles\":[\"c3\",\"c4\"]")
+  cfa_must(!present::cj_true(sub, "ultrafastAvailable"), "c3 and c4: " + base_codec::json_stringify(sub))
+  // (the views not set, and on Claude Code)
+  let _ = cf_small_views(true, "")
+  let _ = cf_small_views(true, "\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\"")
+  let _ = cf_small_views(true, "\"model\":\"gpt-6.1-sol\",\"runtime\":\"codex\",\"profiles\":[\"c1\",\"c3\"]")
+}
+
+test "choose fast: lent models kept by the same object, the same words, and made again as they move" {
+  let core = cf_small(true)
+  let ov = core.choose_model_overview_or_null(ch_st("st1"))
+  let p = present::cj_arr(ov, "profiles")[0]
+  let fresh = ["gpt-6-astra", "gpt-6-luna"]
+  let runs0 = core.choose.models_runs
+  let made = core.choose_lent_models("st1", ov, p, fresh)
+  cfa_must(core.choose.models_runs == runs0 + 1 && made.length() > 0, "made once")
+  let again = core.choose_lent_models("st1", ov, p, fresh)
+  cfa_must(core.choose.models_runs == runs0 + 1 && physical_equal(again, made), "the same object: kept")
+  let copy = dk_parse(base_codec::json_stringify(p))
+  cfa_must(!physical_equal(copy, p), "another object")
+  let by_words = core.choose_lent_models("st1", ov, copy, fresh)
+  cfa_must(core.choose.models_runs == runs0 + 1 && physical_equal(by_words, made), "the same words: kept")
+  let _ = core.choose_lent_models("st1", ov, copy, fresh)
+  cfa_must(core.choose.models_runs == runs0 + 1, "kept by the copy now")
+  let moved = present::cj_with(p, "name", base_codec::json_str("Moved"))
+  let _ = core.choose_lent_models("st1", ov, moved, fresh)
+  cfa_must(core.choose.models_runs == runs0 + 2, "moved: made again")
+  core.lang = if core.lang == "zh" { "en" } else { "zh" }
+  let _ = core.choose_lent_models("st1", ov, moved, fresh)
+  cfa_must(core.choose.models_runs == runs0 + 3, "another language: made again")
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1000000L + 60000L })
+  let _ = core.choose_lent_models("st1", ov, moved, fresh)
+  cfa_must(core.choose.models_runs == runs0 + 4, "another minute: made again")
+  let _ = core.choose_lent_models("st1", ov, moved, fresh)
+  cfa_must(core.choose.models_runs == runs0 + 4, "then kept")
+}
+
+test "choose fast: each station's profiled overview read once across panels, again only as it moves" {
+  let (core, dbs) = cf_open(3)
+  core.choose_keep_station(OPS_WS, "st1")
+  let addr = pcs_address(1)
+  let profiled = "SELECT profiled IS NOT NULL, profiled"
+  let reads = fn(f : () -> Unit) -> Int {
+    let from = dbs.ran.length()
+    f()
+    pcs_asked(dbs, from, dbs.ran.length(), profiled)
+  }
+  let first = cf_panel(core, addr)
+  let again = reads(fn() -> Unit { let _ = cf_panel(core, addr) })
+  cfa_must(again == 0, "asked again: no station's profiles read again, read " + again.to_string())
+  // The panel reads st2 as a lender on first use and after it changes.
+  // The page is the first reader of the fixed station's full profiles.
+  let page = reads(fn() -> Unit { let _ = cf_page(core) })
+  cfa_must(page == 1, "one station needs full profiles, read " + page.to_string())
+  let page_again = reads(fn() -> Unit { let _ = cf_page(core) })
+  cfa_must(page_again == 0, "second page reuses all profiles, read " + page_again.to_string())
+  ce_send(core, pcs_address(2), "overview", cf_overview(5))
+  let moved = reads(fn() -> Unit { let _ = cf_panel(core, addr) })
+  cfa_must(moved == 1, "one station's overview moved: its profiles read again alone, read " + moved.to_string())
+  let after = cf_panel(core, addr)
+  cfa_must(base_codec::json_stringify(present::cj_at(after, "liked")) != "" && present::cj_arr(after, "options").length() == present::cj_arr(first, "options").length(), "the same panel")
+  dbs.dispose()
+}
+
+test "choose fast: starred defaults kept per workspace, let go of with their workspace and the account" {
+  let core = cf_small(true)
+  let first = core.choose_liked_first(CH_WS, Some(ch_st("st1")))
+  cfa_must(first.length() > 0 && core.choose.liked_made.length() == 1, "made and kept")
+  let again = core.choose_liked_first(CH_WS, Some(ch_st("st1")))
+  cfa_must(present::mn_join(again, ",") == present::mn_join(first, ","), "kept: the same")
+  let other = "01OTHERWS00000000000000000"
+  core.choose.liked_made.set(other + "\u{1}" + other + "/st9", ChooseLikedMade::{ overviews: [], keys: ["x"] })
+  core.choose.liked_made.set("\u{1}" + ch_st("st2"), ChooseLikedMade::{ overviews: [], keys: ["y"] })
+  core.choose.drop_workspace(CH_WS, [])
+  cfa_must(core.choose.liked_made.length() == 1 && core.choose.liked_made.contains(other + "\u{1}" + other + "/st9"), "only the workspace's let go of")
+  core.choose.clear()
+  cfa_must(core.choose.liked_made.length() == 0, "all let go of with the account")
+}
+
+// ── the index, against `present::offers_ultrafast` ──
+
+fn cf_acct(id : Option[String]) -> base_codec::Json {
+  match id {
+    Some(x) => base_codec::json_obj([("id", base_codec::json_str(x))])
+    None => base_codec::json_obj([("name", base_codec::json_str("none"))])
+  }
+}
+
+/// `#pick`'s three marks as they were read of the overview each time.
+fn cf_old_codex(ov : base_codec::Json, codex : Array[base_codec::Json], id : String, asked : Array[String], multi : Bool) -> (Bool, Bool, Bool) {
+  let offered_for = fn(candidates : Array[base_codec::Json]) -> Bool {
+    if candidates.length() == 0 {
+      return false
+    }
+    let (sp, sps, _) = present::resolve_accounts(candidates, asked, multi)
+    let allowed = match sps {
+      Some(x) => Some(x)
+      None => match sp { Some(p) => Some([p]); None => None }
+    }
+    present::offers_ultrafast(ov, Some(id), candidates, allowed=allowed)
+  }
+  let opt = codex.length() > 0 && offered_for(codex)
+  let can = opt || (codex.length() > 0 && present::offers_ultrafast(ov, Some(id), codex))
+  let mut fallback = !opt
+  for a in 0..<codex.length() {
+    let aid = match cj_string(codex[a], "id") { Some(x) => x; None => "" }
+    if !present::offers_ultrafast(ov, Some(id), codex, allowed=Some([aid])) {
+      fallback = true
+    }
+  }
+  (opt, can, fallback)
+}
+
+test "choose fast: the Ultrafast index answers as present::offers_ultrafast" {
+  let ids : Array[Option[String]] = [Some("c1"), Some("c2"), Some("c3"), Some("c4"), Some("c5"), Some("k1"), Some(""), None, Some("gone")]
+  let sets : Array[Array[Int]] = [[], [0], [1], [2], [3], [4], [0, 1], [2, 3], [2, 4], [0, 2, 3, 4], [6, 7], [7, 2], [0, 1, 2, 3, 4, 5, 6, 7, 8]]
+  let asks : Array[(Array[String], Bool)] = [
+    ([], false), (["c1"], false), (["c3"], false), (["c1", "c3"], true), (["c2", "c4"], true), (["gone"], false), (["c1", "c2", "c3", "c4", "c5"], true),
+  ]
+  let models : Array[Option[String]] = [Some("gpt-6-astra"), Some("GPT-6-ASTRA"), Some("openai/gpt-6.1-sol"), Some("gpt-6-luna"), Some(""), Some("claude-opus-5-5"), None]
+  let mut checked = 0
+  for speeds in [true, false] {
+    let ov = dk_parse(cf_small_ov(speeds))
+    let ix = choose_ov_index(ov)
+    for s in 0..<sets.length() {
+      let accts : Array[base_codec::Json] = []
+      for k in sets[s] {
+        accts.push(cf_acct(ids[k]))
+      }
+      for m in models {
+        let alloweds : Array[Option[Array[String]]] = [None, Some([]), Some(["c1"]), Some(["c3", "c4"]), Some([""]), Some(["c2", "c5", "gone"])]
+        for al in alloweds {
+          cfa_must(ix.uf_offers(m, accts, allowed=al) == present::offers_ultrafast(ov, m, accts, allowed=al), "offers: set " + s.to_string())
+          checked += 1
+        }
+        let id = match m { Some(x) => x; None => continue }
+        for ak in asks {
+          let (asked, multi) = ak
+          let got = ix.uf_codex(accts, id, asked, multi)
+          let want = cf_old_codex(ov, accts, id, asked, multi)
+          cfa_must(got.0 == want.0 && got.1 == want.1 && got.2 == want.2, "marks: set " + s.to_string() + " model " + id + " asked " + present::mn_join(asked, ","))
+          cfa_must(ix.uf_offered_for(accts, id, asked, multi) == want.0, "offered for: set " + s.to_string())
+          checked += 1
+        }
+      }
+    }
+    // (the profiles by id, the first of each, and those that run fast)
+    cfa_must(cj_string(ix.profile("c5"), "check") == None && present::cj_false(ix.profile("c5"), "fast"), "the first c5")
+    cfa_must(ix.profile("gone") is base_codec::Json::Null, "none")
+    cfa_must(ix.fast_on.contains("c5") && ix.fast_on.contains("c1") && !ix.fast_on.contains("c2") && ix.fast_said.contains("c2") && !ix.fast_said.contains("k1"), "fast")
+  }
+  cfa_must(checked > 1000, "every case: " + checked.to_string())
+}

@@ -1,0 +1,122 @@
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+let COUNT_ROWS : String = "SELECT station, connect_id, n FROM session_connect_running ORDER BY station, connect_id"
+
+fn count_ddl(db : sql::Sql, suffix : String) -> String {
+  sql::col_text(mt_rows(db, "SELECT sql FROM sqlite_master WHERE name='session_connect_" + suffix + "'")[0], 0)
+}
+
+// Reconstruct the previous update trigger from the unchanged insert and delete predicates.
+fn count_prior(db : sql::Sql) -> String {
+  let current = count_ddl(db, "set")
+  let was = count_ddl(db, "drop").split(" BEGIN ")[0].split(" ON session WHEN ")[1]
+  let now = count_ddl(db, "put").split(" BEGIN ")[0].split(" ON session WHEN ")[1]
+  let prior = current.split(" WHEN ")[0] + " WHEN (" + was + ") OR (" + now + ") BEGIN " + current.split(" BEGIN ")[1]
+  mt_exec(db, "DROP TRIGGER session_connect_set; " + prior)
+  prior
+}
+
+test "connect count transitions match the prior trigger and skip unrelated edits" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = css_real_db(s, "counts")
+  let old = css_real_db(s, "prior")
+  let _ = count_prior(old)
+  let seed = "INSERT INTO session(station,key,listed,process,summary) VALUES ('s','anchor',1,'running',json_object('connect','a')),('s','item',1,NULL,NULL)"
+  for d in [old, db] { mt_exec(d, seed) }
+  let states = [
+    "'s',1,NULL,'{'", "'s',1,'running','{'", "'s',1,NULL,NULL",
+    "'s',1,NULL,json_object('connect','a')", "'s',1,'running',json_object('connect','a')",
+    "'s',1,NULL,json_object('connect','a','process',NULL)", "'s',1,NULL,json_object('connect','a','process','running')",
+    "'s',1,'idle',json_object('connect','a','process','running')",
+    "'t',1,'running',json_object('connect','a')", "'s',0,'running',json_object('connect','a')",
+    "'s',1,'running',json_object('connect',1)", "'s',1,'running',json_object('connect','1')",
+    "'s',1,'running',json_object('connect','')", "'s',1,'running',json_object('connect',NULL)",
+  ]
+  for value in ["NULL", "'x'", "json_array()", "json_array('a')", "json_array('a',1)", "json_array('a','a')", "json_array('b','a')", "json_array('a','b')"] {
+    states.push("'s',1,'running',json_object('boundTo'," + value + ")")
+  }
+  let update = "UPDATE session SET (station,listed,process,summary)=("
+  for a in states {
+    for b in states {
+      let pair = update + a + ") WHERE key='item'; " + update + b + ") WHERE key='item'"
+      for d in [old, db] { mt_exec(d, pair) }
+      mt_must(mt_text(old, COUNT_ROWS) == mt_text(db, COUNT_ROWS), pair)
+    }
+  }
+  for op in ["INSERT", "UPDATE", "DELETE"] {
+    mt_exec(db, "CREATE TEMP TRIGGER no_" + op + " BEFORE " + op + " ON session_connect_running BEGIN SELECT RAISE(ABORT,'count write'); END")
+  }
+  mt_exec(db, "UPDATE session SET summary=json_set(summary,'$.turns',5,'$.title','new','$.lastActiveAt',10) WHERE key='item'")
+  mt_must(mt_text(old, COUNT_ROWS) == mt_text(db, COUNT_ROWS), "unchanged membership")
+  old.close()
+  db.close()
+  s.dispose()
+}
+
+test "connect count upgrade swaps only the prior trigger and retries after rollback" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "count-upgrade"
+  let first = css_real_db(s, name)
+  let current = count_ddl(first, "set")
+  let prior = count_prior(first)
+  mt_exec(first, "INSERT INTO session(station,key,listed,process,summary) SELECT 's',value,1,'running',json_object('connect','a','boundTo',json_array(value)) FROM json_each(json_array('a','b','c'))")
+  let rows = mt_text(first, COUNT_ROWS)
+  mt_must(mt_rows(first, COUNT_ROWS).length() == 3, "seed counts")
+  first.close()
+  let open = fn(read_only : Bool) -> sql::Sql {
+    let sh = shell::Shell::stood_in(rt,
+      fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+      fn(op : String, args : base_codec::Json) -> shell::AskResult {
+        if op == "sql.exec" && j_str(args, "sql").starts_with("CREATE TRIGGER IF NOT EXISTS session_connect_set ") {
+          return shell::AskResult::Err(shell::ShellError::{ message: "failed create" })
+        }
+        let result = s.sh.ask(op, args)
+        if read_only && op == "sql.open" && result is shell::AskResult::Ok(v) {
+          let q = base_codec::json_obj([("id",base_codec::json_int(j_int(v,"id"))),("sql",base_codec::json_str("PRAGMA query_only=ON"))])
+          mt_must(s.sh.ask("sql.exec", q) is shell::AskResult::Ok(_), "query only")
+        }
+        result
+      },
+      fn(n : Int) -> Bytes { s.sh.random(n) },
+    )
+    match store::open_account_db(sh, name) {
+      sql::SqlResult::Ok(h) => h.db
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  let failed = open(false)
+  mt_must(!failed.verified_tables.contains("session_connect_running") && count_ddl(failed, "set") == prior && mt_text(failed, COUNT_ROWS) == rows, "rollback")
+  mt_exec(failed, "PRAGMA user_version=1000")
+  failed.close()
+  let ro = open(true)
+  mt_must(ro.read_only && ro.verified_tables.contains("session_connect_running") && count_ddl(ro, "set") == prior && mt_text(ro, COUNT_ROWS) == rows, "read prior")
+  ro.close()
+  let bare = match sql::Sql::open(s.sh, name) { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.message) }
+  mt_exec(bare, "PRAGMA user_version=" + store::schema_version().to_string())
+  bare.close()
+  let upgraded = css_real_db(s, name)
+  mt_must(upgraded.verified_tables.contains("session_connect_running") && count_ddl(upgraded, "set") == current && mt_text(upgraded, COUNT_ROWS) == rows, "immediate upgrade")
+  mt_must(mt_rows(upgraded, "SELECT name FROM sqlite_master WHERE name GLOB 'session_connect_running_fill*'").length() == 0, "no fill")
+  upgraded.close()
+  let start = s.ran.length()
+  let next = css_real_db(s, name)
+  mt_must(om_writes(s, start).length() == 0 && mt_text(next, COUNT_ROWS) == rows, "steady open")
+  mt_exec(next, "DROP TRIGGER session_connect_set; CREATE TRIGGER session_connect_set AFTER UPDATE ON session BEGIN SELECT 1; END")
+  next.close()
+  let fill = css_real_db(s, name)
+  mt_must(fill.verified_tables.contains("session_connect_running_fill") && store::maint_connect_running(fill, None, 1) is store::MaintStepped::More(true), "rebuild drift")
+  let prefix = mt_text(fill, COUNT_ROWS)
+  fill.close()
+  let resume = css_real_db(s, name)
+  mt_must(prefix != "" && mt_text(resume, COUNT_ROWS) == prefix, "resume prefix")
+  mt_must(store::maint_connect_running(resume, None, 8) is store::MaintStepped::More(false), "finish")
+  mt_must(count_ddl(resume, "set") == current && mt_text(resume, COUNT_ROWS) == rows, "new steady trigger")
+  resume.close()
+  s.dispose()
+}

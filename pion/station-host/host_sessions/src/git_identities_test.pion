@@ -12,14 +12,15 @@ fn git_store() -> sql_db::Db {
 }
 
 fn member(email : String, role : String) -> host_mesh::Viewer {
-  host_mesh::Viewer::{sub:email,email:email,name:"",role:role,workspace:"ws1",device:"d",home:false,lock_base:None,lock_proof:None}
+  host_mesh::Viewer::{ managed_by_org: false, org_mode: "",sub:email,email:email,name:"",role:role,workspace:"ws1",device:"d",home:false,lock_base:None,lock_proof:None}
 }
 
 fn tool(data : String, db : sql_db::Db, key : String, args : String) -> Result[String,String] {
   git_identity_tool(data,db,Some("home-ws"),key,match base_codec::json_parse(args) { Ok(v) => v; Err(e) => panic(e) },1000L)
 }
 
-test "git_identity keeps a member's commit identity in Node's v2 file, by workspace, and jobs carry it" {
+test "git_identity keeps a member's commit identity in Node's v2 file, by workspace, and jobs carry it" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("git-identity")
   let db = git_store()
   match tool(data,db,"mine","{}") {
@@ -39,9 +40,10 @@ test "git_identity keeps a member's commit identity in Node's v2 file, by worksp
   match tool(data,db,"mine","{\"all\":true}") { Ok(t) => debug_assert(t.contains("lin@example.com") && !t.contains("ann@example.com"),"its workspace's alone: " + t); Err(e) => panic(e) }
   // A job of the member's chat carries it; one of a chat of nobody's email does not.
   let env = job_git_env(data,db,Some("home-ws"),"mine",["PATH=/bin","GIT_AUTHOR_NAME=someone","GIT_CONFIG_COUNT=1","GIT_CONFIG_KEY_0=core.pager","GIT_CONFIG_VALUE_0=cat"])
-  debug_assert(env.contains("STILLFAIL_GIT_MEMBER=lin@example.com") && env.contains("GIT_CONFIG_COUNT=3") && env.contains("GIT_CONFIG_KEY_1=user.name") && env.contains("GIT_CONFIG_VALUE_2=lin@users.example.com"),env.join(";"))
+  debug_assert(env.contains("STILLFAIL_GIT_MEMBER=lin@example.com") && env.contains("GIT_CONFIG_COUNT=4") && env.contains("GIT_CONFIG_KEY_1=user.name") && env.contains("GIT_CONFIG_VALUE_2=lin@users.example.com") && env.contains("GIT_CONFIG_KEY_3=include.path"),env.join(";"))
   debug_assert(!env.contains("GIT_AUTHOR_NAME=someone") && env.contains("GIT_CONFIG_KEY_0=core.pager"),"its own config kept, the author's let go")
-  debug_assert(job_git_env(data,db,Some("home-ws"),"bot",["PATH=/bin"]).length() == 1,"nobody's")
+  let bot_env = job_git_env(data,db,Some("home-ws"),"bot",["PATH=/bin"])
+  debug_assert(!bot_env.contains("STILLFAIL_GIT_MEMBER=") && bot_env.contains("GIT_CONFIG_KEY_0=include.path"),"bot gets garden include.path only, no member identity")
   debug_assert(job_git_env(data,db,Some("home-ws"),"remote:mine",["PATH=/bin"]).length() == 1,"another station's task: none (jobs.ts)")
   // (what a session's process is started with: launch.pion `session_git_identity`)
   match db.first("SELECT * FROM sessions WHERE key='mine'",[]) {
@@ -56,7 +58,8 @@ test "git_identity keeps a member's commit identity in Node's v2 file, by worksp
   db.close()
 }
 
-test "/git-identities: a member's own, a manager's of others, nothing for one who reads only" {
+test "/git-identities: a member's own, a manager's of others, nothing for one who reads only" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("git-identity-routes")
   let lin = member("lin@example.com","member")
   let put = fn(viewer : Option[host_mesh::Viewer], body : String) -> Int {
@@ -103,10 +106,11 @@ fn gi_run_git(eid : Int64, args : Array[String], cwd : String, env : Array[Strin
   let mut exited = false
   let mut out_eof = false
   let mut err_eof = false
-  let mut tries = 0
-  while !(exited && out_eof && err_eof) && tries < 600 {
-    tries += 1
-    match host_shim::wait(50L) {
+  let deadline = host_shim::now_ms() + 30000L
+  while !(exited && out_eof && err_eof) && host_shim::now_ms() < deadline {
+    let left = deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 50L { left } else { 50L }) {
       Some(host_shim::HostEvent::Sys(id, payload)) if id == eid => {
         match station_sys::decode_sys_event(payload) {
           Some(station_sys::SysEvent::ProcStdout(b)) => out.write_string(b.to_string())
@@ -124,7 +128,8 @@ fn gi_run_git(eid : Int64, args : Array[String], cwd : String, env : Array[Strin
   (code, out.to_string())
 }
 
-test "parity(git-identity): two members commit in one repo via job_git_env without modifying ~/.gitconfig" {
+test "parity(git-identity): two members commit in one repo via job_git_env without modifying ~/.gitconfig" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("git-identity-real-commit")
   let home = data + "/home"
   let repo = data + "/repo"

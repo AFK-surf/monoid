@@ -287,3 +287,58 @@ pub fn ClientCore::personal_press_read_k(self : ClientCore, ws : String, k : () 
   }
   self.personal_verify_hint_k(k)
 }
+
+/// Remember an open station whose per-station personal lock read ran before `/v1/me` or its workspace roster
+/// listed it in `personal_stations()`. Retried once a cloud `/v1/me` or workspace commit adds it.
+fn ClientCore::personal_note_awaiting_roster(self : ClientCore, addr : String, join : Bool) -> Unit {
+  if self.push_only || self.lock_writes.personal_host.is_none() || self.membership.effective_sub().length() == 0 || self.membership.is_unauthenticated() {
+    return
+  }
+  if self.station_transport_of(addr).is_none() {
+    return
+  }
+  let stream = self.station_stream_no(addr)
+  let awaiting = self.lock_writes.personal.read.awaiting_roster
+  let next_join = match awaiting.get(addr) {
+    Some((prev_stream, prev_join)) if prev_stream == stream => prev_join && join
+    _ => join
+  }
+  awaiting.set(addr, (stream, next_join))
+}
+
+/// Retry deferred per-station personal lock reads for attached stations now present in `personal_stations()`.
+fn ClientCore::personal_retry_awaiting_roster(self : ClientCore) -> Unit {
+  let awaiting = self.lock_writes.personal.read.awaiting_roster
+  if awaiting.length() == 0 {
+    return
+  }
+  if self.push_only || self.lock_writes.personal_host.is_none() || self.membership.effective_sub().length() == 0 || self.membership.is_unauthenticated() {
+    return
+  }
+  let known : Map[String, Bool] = Map::new()
+  for st in self.personal_stations() {
+    known.set(st.0 + "/" + st.1, true)
+  }
+  let ready : Array[(String, Bool)] = []
+  let drop : Array[String] = []
+  for addr in awaiting.keys() {
+    match awaiting.get(addr) {
+      Some((stream, join)) =>
+      if self.station_transport_of(addr).is_none() || self.station_stream_no(addr) != stream || (join && self.personal_read_since(addr)) {
+        drop.push(addr)
+      } else if known.contains(addr) {
+        drop.push(addr)
+        if !self.vault.opening_read.contains(addr) && !self.reconnect_bg_queued.contains(addr) && self.adb_owner_at(addr).is_some() {
+          ready.push((addr, join))
+        }
+      }
+      None => drop.push(addr)
+    }
+  }
+  for i in 0..<drop.length() {
+    awaiting.remove(drop[i])
+  }
+  for i in 0..<ready.length() {
+    self.personal_read_soon(Some(ready[i].0), join=ready[i].1)
+  }
+}

@@ -429,7 +429,8 @@ export function sharedOf(station: Store, sessions: string[] | null, threads: num
 /// GET /chats?marks=1: what a device that makes the viewer's sidebar itself (client/core-ts/src/station/rows-made.ts)
 /// cannot make of it from the sessions' and threads' summaries it holds, as written beside them: the cards and needs
 /// waiting (`card`, `need` by thread, as `chats` gives them), the cards the viewer answered lately (`answered`), the
-/// review's marks (`suggested`, `verdicts`, `reviews`), what the viewer pinned and kept (`pins`, `kept`), the chats
+/// archive review's marks as none (`suggested`, `verdicts`, `reviews`: the review is gone, and devices from before read
+/// them), what the viewer pinned and kept (`pins`, `kept`), the chats
 /// opened from each and its opener (`opened`, `openers`), who each is shared with (`shares`), client keys, the Slack
 /// teams' names by connect (`teams`) and the Slack users the viewer is (`selves`). Of the shown sessions' chats, or of
 /// those `threads` and `sessions` alone.
@@ -474,6 +475,7 @@ export function chatMarks(station: Store, viewer: Viewer, scope: { sessions: str
   const ids = own.map((t) => t.thread.id);
   const dismissed = store.dismissed(s, viewer.email, ids);
   const kept = [...store.keptChats(s, viewer.email, ids)];
+  const folderMap = new Map<string,{folder:string;at:number}>();
   const pinMap = new Map<string, number>();
   const pinScope = scope === null ? null : (() => {
     const out = new Set(keys);
@@ -484,21 +486,28 @@ export function chatMarks(station: Store, viewer: Viewer, scope: { sessions: str
     }
     return [...out];
   })();
-  for (const [k, at] of store.pins(s, viewer.email, pinScope)) {
+  for (const [k, at, folder] of store.pinRows(s, viewer.email, pinScope)) {
     const row = store.getSession(s, k);
     const anchor = typeof row?.conv === "string" && row.conv !== "" ? row.conv : k;
     if (!seesPin(k, anchor)) continue;
     const prev = pinMap.get(anchor);
-    if (prev === undefined || at < prev) pinMap.set(anchor, at);
+    if (prev === undefined || at < prev) {
+      pinMap.set(anchor, at);
+      if (folder) folderMap.set(anchor, {folder,at});
+      else folderMap.delete(anchor);
+    }
   }
+  for (const key of folderMap.keys()) pinMap.delete(key);
   const pins = Object.fromEntries(pinMap);
+  const extra = folderMap.size ? { pinFolders: Object.fromEntries(folderMap) } : {};
   const selves = store.slackIdentities(s, viewer.email);
   // What is the viewer's own of the chat list (client/core-ts/src/chat-row.ts): the cards they let go, where they read.
   const reads = Object.fromEntries(store.readsOf(s, viewer.email, ids));
   const hidden = [...store.hiddenChats(s, viewer.email, hideIds)];
   const muted = [...store.mutedChats(s, viewer.email, ids)];
+  const mentioned = Object.fromEntries(store.mentionedOf(s, viewer.email, ids));
   if (ownOnly) {
-    return { kept, hidden, muted, pins, selves, dismissed: [...dismissed], reads };
+    return { kept, hidden, muted, mentioned, pins, selves, dismissed: [...dismissed], reads, ...extra };
   }
   const listed = new Set(keys);
   const listedOne = (key: string) => {
@@ -514,10 +523,6 @@ export function chatMarks(station: Store, viewer: Viewer, scope: { sessions: str
   const mine = isMine(api, viewer);
   const card: Json = {};
   const need: Json = {};
-  const suggested: number[] = [];
-  const verdicts: Json = {};
-  // The review's marks of these chats, by its two small tables: a chat's last entry read only where one has any.
-  const reviewed = ids.length === 0 ? new Set<number>() : new Set<number>(store.reviewedThreads(s, ids));
   // The cards they wait on as kept; a chat with a card from before they were kept, worked out as it was.
   const cards = store.pendingCards(s, ids);
   // Prepare legacy cards together: otherwise each old chat would cause the entire marks read to be retried.
@@ -537,12 +542,6 @@ export function chatMarks(station: Store, viewer: Viewer, scope: { sessions: str
       const n = needView(api, id, agents, dismissed, names);
       if (n !== null) need[id] = n;
     }
-    if (!reviewed.has(id)) continue;
-    if (store.archiveSuggested(s, id)) suggested.push(id);
-    if (api.reviews) {
-      const v = store.archiveVerdict(s, id);
-      if (v !== null) verdicts[id] = v;
-    }
   }
   stage("waiting");
   const answered: Json = {};
@@ -554,7 +553,7 @@ export function chatMarks(station: Store, viewer: Viewer, scope: { sessions: str
     (answered[a.question.thread] ??= []).push(answeredView(a));
   }
   stage("answered");
-  const named = (o: { station: string | null; session: string; title: string | null; led?: true; active?: true }) => ({ ...(o.station !== null ? { station: o.station } : {}), session: o.session, ...(o.title !== null ? { title: o.title } : {}), ...(o.led === true ? { led: true } : {}), ...(o.active === true ? { active: true } : {}) });
+  const named = (o: { station: string | null; session: string; title: string | null; led?: true; active?: true; archived?: true }) => ({ ...(o.station !== null ? { station: o.station } : {}), session: o.session, ...(o.title !== null ? { title: o.title } : {}), ...(o.led === true ? { led: true } : {}), ...(o.active === true ? { active: true } : {}), ...(o.archived === true ? { archived: true } : {}) });
   const openers = Object.fromEntries([...store.openers(s, keys)].map(([k, o]) => [k, named(o)]));
   const opened = Object.fromEntries([...store.openedChats(s, keys)].map(([k, list]) => [k, list.map(named)]));
   const shares = Object.fromEntries([...store.rowChatShares(s, keys)].map(([k, v]) => [k, { to: v.to.map((t) => t.workspace), write: v.write }]));
@@ -566,7 +565,7 @@ export function chatMarks(station: Store, viewer: Viewer, scope: { sessions: str
   stage("rest");
   const ms = Math.round(performance.now() - started);
   if (ms >= 1_000) log.warn("readers", "a chat marks read's stages", { ms, chats: own.length, scoped: scope !== null, ...(scope !== null ? { sessions: scope.sessions.length, threads: scope.threads.length } : {}), ...stages });
-  return { card, need, answered, suggested, verdicts, reviews: api.reviews, kept, hidden, muted, pins, openers, opened, shares, clientKeys, teams, selves, dismissed: [...dismissed], reads };
+  return { card, need, answered, suggested: [], verdicts: {}, reviews: false, kept, hidden, muted, mentioned, pins, openers, opened, shares, clientKeys, teams, selves, dismissed: [...dismissed], reads, ...extra };
 }
 
 /// The viewer's sidebar: one kind of item, an agent (a shown session) merged with its internal chat. An agent in an
@@ -604,23 +603,38 @@ export function chats(station: Store, viewer: Viewer, archived: boolean, scope: 
     kept: store.keptChats(s, viewer.email, scope?.threads ?? null),
     hidden: store.hiddenChats(s, viewer.email, hideThreads),
     muted: store.mutedChats(s, viewer.email, threads),
+    mentioned: store.mentionedOf(s, viewer.email, threads),
     // When the viewer pinned each to the top of their list.
     pins: (() => {
       const m = new Map<string, number>();
+      const filed = new Set<string>();
       const pinScope = scope === null ? null : [...new Set([
         ...keys,
         ...rows.flatMap((row) => (Array.isArray(row.agents) ? row.agents.flatMap((a: any) => (typeof a?.key === "string" ? [a.key as string] : [])) : [])),
       ])];
-      for (const [k, at] of store.pins(s, viewer.email, pinScope)) {
+      for (const [k, at, folder] of store.pinRows(s, viewer.email, pinScope)) {
         const row = store.getSession(s, k);
         const anchor = typeof row?.conv === "string" && row.conv !== "" ? row.conv : k;
         const prev = m.get(anchor);
-        if (prev === undefined || at < prev) m.set(anchor, at);
+        if (prev === undefined || at < prev) {
+          m.set(anchor, at);
+          if (folder) filed.add(anchor);
+          else filed.delete(anchor);
+        }
       }
+      for (const k of filed) m.delete(k);
       return m;
     })(),
   };
   return rows.map((row) => chatRow.rowFor(row, own));
+}
+
+/// An agent of a row that asks nothing: while its process runs, its open turn says no state yet (devices show it at work
+/// whatever it declared). It is said once the turn ended or the process no longer runs.
+function quietWhileRunning(a: Json): Json {
+  if (a.process !== "running" || a.lastTurn === null || a.lastTurn.endedAt !== null) return a;
+  const { ending: _e, need: _n, about: _a, waitSeconds: _s, waitFor: _f, waitWatch: _w, ...turn } = a.lastTurn;
+  return { ...a, lastTurn: { ...turn, declared: null } };
 }
 
 /// The chat list as the station makes it once for everyone who sees it (`chats` without a viewer): each row with its
@@ -648,6 +662,10 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
     if (a !== x.key) groupedAnchors.add(a);
   }
   const shown = new Map(sessions.filter((x) => (x.archivedAt !== null) === archived).map((x) => [x.key, x]));
+  const soleSession = (key: string) => {
+    const x = all.get(key);
+    return !archived && x !== undefined && !groupedAnchors.has(key) && convOf(x) === key;
+  };
   if (scope !== null) {
     for (const x of sessions) {
       if (scope.rows.has(x.key)) scope.rows.add(convOf(x));
@@ -674,6 +692,8 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
       key, runtime: x.runtime, model: x.model, effort: x.effort, process: s.processes.get(x.key) ?? "cold",
       pending: stat?.pending ?? 0, lastTurn: stat?.lastTurn ? turnSummary(stat.lastTurn) : null,
     };
+    // (how many wait is said only once its process no longer runs)
+    if (v.process === "running") v.pending = 0;
     if (v.process === "coldFailed" || v.process === "warmFailed") {
       v.startFailed = true;
       v.process = v.process === "warmFailed" ? "warm" : "cold";
@@ -790,6 +810,7 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
       last,
       unread: false,
       mine: false,
+      createdAt: t.thread.createdAt > 0 ? t.thread.createdAt : null,
       lastActiveAt: Math.max(t.thread.createdAt, t.lastAt),
       connect: from === null ? null : slackConnectOf(from),
       origin: origin_,
@@ -798,6 +819,7 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
       people: people_,
     };
     row.ws = (all.get(key) ?? all.get(agents[0].key))?.ws ?? null;
+    if (t.thread.home === key && t.sessions.length === 1 && t.sessions[0].session === key && soleSession(key)) row.ownsSession = true;
     const project = t.thread.project !== undefined ? t.thread.project : from?.thread.project;
     if (project !== undefined) row.project = project;
     const tags = t.thread.tags !== undefined && t.thread.tags.length > 0 ? t.thread.tags : from?.thread.tags;
@@ -840,15 +862,6 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
     row.mineOf = [...baseMineOf, ...personalCommaOwners(commaConnects, baseMineOf)];
     row.said = said;
     row.archiveReminderDismissed = false;
-    // The decision looked at it (after its agent said all done) and found nothing left to do; with the review on, only
-    // such a chat is shown as one to archive (`archiveReviewed`), not every one whose agents are done.
-    row.archiveRecommended = !archived && !titlesOnly && store.archiveSuggested(s, t.thread.id);
-    if (api.reviews && !titlesOnly) {
-      row.archiveReviewed = true;
-      // What the review made of it as it stands: the option picked (and whether that recommends it), or its failure.
-      const verdict = archived ? null : store.archiveVerdict(s, t.thread.id);
-      if (verdict !== null) row.archiveCheck = verdict;
-    }
     // The client key it was made with, while the hub remembers it.
     const clientKey = s.clientKeys.get(String(key));
     if (clientKey !== undefined) row.clientKey = clientKey;
@@ -865,6 +878,7 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
       // With no card waiting: what an agent needs a person for all the same, the message that asks.
       const need = needView(api, t.thread.id, agents, dismissed, names);
       if (need !== null) row.need = need;
+      else row.agents = agents.map(quietWhileRunning);
     }
     const list = answered.get(t.thread.id);
     if (list !== undefined) {
@@ -953,6 +967,7 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
       last: null,
       unread: false,
       mine: false,
+      createdAt: x.createdAt > 0 ? x.createdAt : null,
       lastActiveAt: sourceAt ?? sessionAt,
       connect: x.connect === STILLFAIL_CONNECT ? null : x.connect,
       origin: origin_,
@@ -965,6 +980,7 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
     row.named = named;
     row.mineOf = mineOf.filter((p) => p !== null);
     if (archived) row.archived = archivedOf(x);
+    else if (ms.length === 1 && ms[0] === anchor && soleSession(anchor)) row.ownsSession = true;
     external.push(row);
   }
   external.sort((a, b) => b.lastActiveAt - a.lastActiveAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -999,7 +1015,7 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
   const openers = store.openers(s, ids);
   // and the chats it opened, the first first, for its own list of them
   const opened = store.openedChats(s, ids);
-  const named = (o: { station: string | null; session: string; title: string | null; led?: true; active?: true }) => ({ ...(o.station !== null ? { station: o.station } : {}), session: o.session, ...(o.title !== null ? { title: o.title } : {}), ...(o.led === true ? { led: true } : {}), ...(o.active === true ? { active: true } : {}) });
+  const named = (o: { station: string | null; session: string; title: string | null; led?: true; active?: true; archived?: true }) => ({ ...(o.station !== null ? { station: o.station } : {}), session: o.session, ...(o.title !== null ? { title: o.title } : {}), ...(o.led === true ? { led: true } : {}), ...(o.active === true ? { active: true } : {}), ...(o.archived === true ? { archived: true } : {}) });
   for (const row of rows) {
     if (typeof row.id !== "string") continue;
     const mkeys = rowKeys(row);

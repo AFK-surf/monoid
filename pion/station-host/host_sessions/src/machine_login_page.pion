@@ -43,8 +43,8 @@ fn ProfileDoor::machine_login_page(self : ProfileDoor, w : World, id : String, a
   let viewer = ask.viewer
   if viewer.read_only() { return Some(said(403,"read-only")) }
   let inws = station_devices::InWorkspace::{workspace:viewer.workspace,home:viewer.home}
-  let view = match self.machine.manager.get_for(id,Some(inws)) { Some(v) => v; None => return Some(said(404,"no such login")) }
   let words = profile_login_words(host_upkeep::config_lang(w,self.data),ask)
+  let view = match self.machine.manager.get_for(id,Some(inws)) { Some(v) => v; None => return Some(said(404,words.tr("station.machineLogin.unknown",[]))) }
   let ended = words.tr("station.machineLogin.ended",[])
   let p = match self.machine.procs.get(id) {
     Some(p) if view.ended_at.is_none() => p
@@ -62,7 +62,7 @@ fn ProfileDoor::machine_login_page(self : ProfileDoor, w : World, id : String, a
     }
     return Some(said(409,words.tr("station.loginPage.nothing",[])))
   }
-  let page = host_connects::LoginPageAsk::{id:"machine:"+id,generation:p.event,workspace:viewer.workspace,home:"",url,life:p.page,pool:false,pool_port:None}
+  let page = host_connects::LoginPageAsk::{id:"machine:"+id,generation:p.event,workspace:viewer.workspace,home:"",url,life:p.page,pool:false,pool_port:None,own:false,egress_source_ip:None,egress_dns:None,egress_proxy_url:None,egress_timezone:None,egress_lang:None,egress_expected_ip:None,egress_strict:false}
   self.later(OpenLoginPage(connects,page,words.tr("station.loginPage.failed",[("error","{error}")]),ended),ask)
 }
 

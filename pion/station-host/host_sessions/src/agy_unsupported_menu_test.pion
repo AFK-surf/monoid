@@ -7,7 +7,7 @@ import "host_connects"
 fn agy_menu_login(id : String, state : String, steps : AgyLoginSteps) -> ProfileLogin {
   ProfileLogin::{
     id: id, runtime: "agy", service: "", home: "/tmp/nonexistent-agy-menu/" + id, fresh: false, workspace: "ws-1",
-    state: state, url: None, user_code: None, error: None, started_at: 0L, expires_at: 60000L,
+    state: state, url: None, user_code: None, error: None, callback_error: None, cli_missing: false, started_at: 0L, expires_at: 60000L,
     created: None, create_error: None, child: None, event_id: PROFILE_LOGIN_EVENTS + 20L,
     out_eof: false, err_eof: false, exited: false, exit_code: None, raw_output: "", output: "",
     opened: "", page: host_connects::LoginPageLife::new(), browser: false, screen: None,
@@ -94,8 +94,11 @@ test "parity(accounts-profiles): login commands as profiles.ts loginCommand says
   debug_assert(cmd("copilot", "linux") == "", "copilot")
   debug_assert(cmd("dsh", "linux") == "", "dsh")
   debug_assert(cmd("", "linux") == "", "no runtime")
-  // On the machine's own login: Claude Code's and Codex's alone, without the profile's home.
-  for pair in [("claude", "claude auth login"), ("codex", "codex login"), ("agy", ""), ("kiro", "")] {
+  // On the machine's own login: as a terminal signs in, without the profile's home.
+  for pair in [
+    ("claude", "claude auth login"), ("codex", "codex login"), ("grok", "grok login"), ("devin", "devin auth login"),
+    ("kiro", "kiro-cli login"), ("agy", "agy"), ("dsh", ""),
+  ] {
     let (runtime, want) = pair
     debug_assert(profile_login_command(runtime, "subscription", "", d, true, os_name="linux") == want, "machine " + runtime)
   }

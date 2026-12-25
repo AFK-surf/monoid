@@ -150,6 +150,11 @@ fn failure_rest(text : String, lower : String) -> String {
   if any_contains(lower, context) {
     return "context"
   }
+  let trimmed = lower.trim()
+  if trimmed == "⚠ there was a network issue connecting to the server, please try again." ||
+  trimmed == "⚠\u{fe0f} there was a network issue connecting to the server, please try again." {
+    return "network"
+  }
   let folded = jscase::ascii_lower(text)
   let network : Array[String] = [
     "stream disconnected",
@@ -264,6 +269,11 @@ fn has_word_ident(lower : String, w : String) -> Bool {
   jscase::has_word_by(lower, w, fn(c : Int) -> Bool { c == 0x5F || jscase::is_word_point(c) })
 }
 
+/// Whether identifier-bounded word `w` (lowercase) occurs in `text` (matching `failure_of`'s word check).
+pub fn has_failure_word(text : String, w : String) -> Bool {
+  has_word_ident(jscase::lower(text), w)
+}
+
 fn any_word_ident(lower : String, words : Array[String]) -> Bool {
   for i in 0..<words.length() {
     if has_word_ident(lower, words[i]) {
@@ -300,6 +310,7 @@ pub fn failure_of(
     "can't receive replies",
     "cannot receive replies",
     "verification portal",
+    "disabled in this account for violation of terms of service",
   ]
   let refused_words : Array[String] = [
     "request not allowed",

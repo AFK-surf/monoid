@@ -5,7 +5,7 @@ run-name: after pipeline run ${{ github.event.workflow_run.id }} (${{ github.eve
 # release-prune and then timing (each queued for a runner) kept the run going after `put` and `done`, and the next main
 # run waited on them: of 33 runs (2026-12-09/10) the run went on after `put` for 206 s at the median (612 s p90, 908 s
 # at most), 106 s of it (546 s p90, 857 s at most) these two. Neither bears on what was released: `put-*` releases, and
-# `done`/`done-station` (the tags `deployed/beta` and `deployed/beta-station`) and `planned-out`/`planned-out-station`
+# `done`/`done-station` (the deployments `deployed/beta` and `deployed/beta-station`) and `planned-out`/`planned-out-station`
 # (the check that every planned part went out) stay in their workflows. Red here is not a failed release: timing could
 # not read the run, or the releases bucket was not pruned this time (the next release prunes).
 # A run of this workflow belongs to the default branch's head when it was triggered, not to the pipeline run's commit:
@@ -30,38 +30,15 @@ env:
   RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
 
 jobs:
-  # How long the run took against its budget (scripts/ci-time.ts), in this run's summary: a warning when over, red only
-  # when the run could not be read. A station's watch reads the same of every run and has an agent find why one went
-  # over. Any main run, cancelled or not, as timing ran with always().
+  # How long the run took against its budget (scripts/ci-time.ts), and whether the run put a release out (a part's
+  # put-* or tui-put succeeded), outside the production environment: a run that released nothing never enters it.
+  # Any main run, cancelled or not, is timed; a cancelled run skips the released read so it prunes nothing. A failed
+  # read leaves outputs.released empty and fails the job so release-prune never runs on an unreadable run; a timing
+  # summary error after a 'true' read still lets release-prune run.
   timing:
     if: >-
       github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository
-      && contains(fromJSON('["push","workflow_dispatch"]'), github.event.workflow_run.event)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v7
-        with: { sparse-checkout: "scripts/ci-time.ts\n.node-version\n.github/actions/node", sparse-checkout-cone-mode: false }
-      - uses: ./.github/actions/node
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          rc=0
-          node scripts/ci-time.ts "$RUN_ID" "$RUN_ATTEMPT" > "$RUNNER_TEMP/timing.txt" || rc=$?
-          cat "$RUNNER_TEMP/timing.txt"
-          { echo '```'; cat "$RUNNER_TEMP/timing.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          if [ $rc = 3 ]; then echo "::warning::$(head -1 "$RUNNER_TEMP/timing.txt")"; elif [ $rc != 0 ]; then exit $rc; fi
-
-  # Whether the run put a release out (a part's put-* or tui-put succeeded), outside the production environment: a run that
-  # released nothing never enters it. One REST call (the attempt's jobs, 100 a page); a failed read fails this job,
-  # which skips the prune rather than pass for a run with nothing to prune. A cancelled run prunes nothing, as
-  # release-prune's `!cancelled()` held inside the pipeline; one where another job failed but a put succeeded does.
-  released:
-    if: >-
-      github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository
-      && contains(fromJSON('["push","workflow_dispatch"]'), github.event.workflow_run.event)
-      && github.event.workflow_run.conclusion != 'cancelled'
+      && contains(fromJSON('["schedule","workflow_dispatch"]'), github.event.workflow_run.event)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -72,19 +49,29 @@ jobs:
         with: { sparse-checkout: "scripts/ci-time.ts\n.node-version\n.github/actions/node", sparse-checkout-cone-mode: false }
       - uses: ./.github/actions/node
       - id: read
+        if: github.event.workflow_run.conclusion != 'cancelled'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           released=$(node scripts/ci-time.ts "$RUN_ID" "$RUN_ATTEMPT" --released)
           case "$released" in true|false) ;; *) echo "::error::ci-time.ts --released said '$released'"; exit 1 ;; esac
           echo "released=$released" >> "$GITHUB_OUTPUT"
+      - if: always() && !cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rc=0
+          node scripts/ci-time.ts "$RUN_ID" "$RUN_ATTEMPT" > "$RUNNER_TEMP/timing.txt" || rc=$?
+          cat "$RUNNER_TEMP/timing.txt"
+          { echo '```'; cat "$RUNNER_TEMP/timing.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [ $rc = 3 ]; then echo "::warning::$(head -1 "$RUNNER_TEMP/timing.txt")"; elif [ $rc != 0 ]; then exit $rc; fi
 
   # Old installers, beta blockmaps and TUI archives (scripts/release-prune.ts), after a run that put a release out: the
   # release is put and told by then, and an old file Cloudflare's API would not list or delete (a 5xx, a 429, a reset)
   # stays for the next prune, holding nothing back.
   release-prune:
-    needs: released
-    if: needs.released.outputs.released == 'true'
+    needs: timing
+    if: always() && !cancelled() && needs.timing.outputs.released == 'true'
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5

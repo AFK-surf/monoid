@@ -179,9 +179,23 @@ test("Feishu, Telegram, and Group handle multiple: true options cards", () => {
   assert.ok(mdText.includes("Multiple choices allowed"));
 
   const tg = formatCard("Pick any", card, "en");
-  assert.equal(tg.keyboard, null);
-  assert.ok(tg.text.includes("1. Alpha (recommended) — First detail\n2. Beta"));
-  assert.ok(tg.text.includes("Multiple choices allowed"));
+  assert.deepEqual(tg.keyboard, {
+    inline_keyboard: [
+      [{ text: "☐ Alpha ⭐", callback_data: "sf:r:0:0" }],
+      [{ text: "☐ Beta", callback_data: "sf:m:1:0" }],
+      [{ text: "Submit", callback_data: "sf:ok" }],
+    ],
+  });
+  assert.ok(tg.text.includes("1. Alpha ⭐ — First detail"));
+  assert.equal(tg.text.includes("Multiple choices allowed"), false);
+  const tgMany = formatCard("Pick any", {
+    type: "options",
+    multiple: true,
+    options: Array.from({ length: 7 }, (_, i) => ({ label: `Opt ${i + 1}`, ...(i === 0 ? { recommended: true } : {}) })),
+  }, "en");
+  assert.equal(tgMany.keyboard, null);
+  assert.ok(tgMany.text.includes("1. Opt 1 ⭐\n2. Opt 2"));
+  assert.ok(tgMany.text.includes("Multiple choices allowed"));
 
   const wx = formatWeixinCard("Pick any", card, "en");
   assert.ok(wx.includes("1. Alpha (recommended) — First detail"));

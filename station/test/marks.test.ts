@@ -1,13 +1,20 @@
+import { legacyFolderId, mergeUserFolders, userFoldersOf } from "../../shared/folder-records.ts";
 // What a viewer marks, as admin/mod.rs answers it: read positions, names, pins, keeping, dismissing, closing a card,
 // widget states.
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { Admin, readOnlyMay } from "../src/api/admin.ts";
 import type { Request } from "../src/api/request.ts";
+import { ConfigFile } from "../src/ops/config.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { StationParts } from "../src/parts.ts";
 import { CodedRefusal, code } from "../src/ops/notice-code.ts";
 import { choiceConfirms, matchCloseCardOption } from "../src/store/card-choice.ts";
+import { ManagedMcp } from "../src/tools/managed-mcp.ts";
+import { ManagedMcpAsks } from "../src/tools/managed-mcp-tool.ts";
 
 const viewer = { sub: "u", email: "a@x", name: "A", role: "member", workspace: "w", device: "d" };
 const readers: any = { names: new Map(), read: async (op: string, a: any) => JSON.stringify({ op, id: a.id }) };
@@ -75,7 +82,7 @@ test("sessions' names, pins and widget states", async () => {
   assert.deepEqual(await ask("POST", "/sessions/s1/title", { title: "x".repeat(100) }), [200, { ok: true }]);
   assert.equal(store.getSession("s1")!.title, "x".repeat(80));
   assert.deepEqual(await ask("POST", "/sessions/nope/title", {}), [404, { error: "unknown session nope", errorCode: { key: "station.refused.chat.gone" } }]);
-  assert.deepEqual(await ask("PUT", "/sessions/s1/pin"), [200, { session: "s1", pinned: true }]);
+  assert.deepEqual(await ask("PUT", "/sessions/s1/pin"), [200, { session: "s1", pinned: true, folder: null }]);
   assert.deepEqual(await ask("DELETE", "/sessions/s1/pin"), [200, { session: "s1", pinned: false }]);
   assert.deepEqual(await ask("PUT", "/sessions/s1/widget-state", { state: {} }), [400, { error: "path is required" }]);
   assert.deepEqual(await ask("PUT", "/sessions/s1/widget-state", { path: "w.html", state: { modelContent: { a: 1 } } }), [200, { ok: true }]);
@@ -165,4 +172,264 @@ test("a card whose only id is on a non-closing option is still chosen by label",
   const ids = { type: "options", options: [{ label: "Yes", id: "yes", action: "close" }] };
   assert.equal(matchCloseCardOption(ids, "Yes", "nope"), null);
   assert.deepEqual(matchCloseCardOption(ids, "x", "yes"), { label: "Yes", id: "yes" });
+});
+
+test("pin moves preserve time, conditional undo respects later changes, deletions heal on replay", async () => {
+  const { store, ask } = rig();
+  const pin = "/sessions/s1/pin";
+  assert.equal((await ask("PUT", pin, { folder: "a!" }))[0], 400);
+  await ask("PUT", pin);
+  const at = store.pins(viewer.email).get("s1");
+  assert.deepEqual(await ask("PUT", pin, { folder: "a" }), [200, { session: "s1", pinned: true, folder: "a" }]);
+  assert.equal(store.pins(viewer.email).get("s1"), at);
+  const move = (expectPinned?: boolean) => ask("POST", "/sessions/batch-pin", {
+    items: [{ session: "s1", pinned: true, folder: "b", expectPinned, expectFolder: null }],
+  });
+  assert.equal((await move())[1].skipped, 1, "an explicit null only matches a chat outside folders");
+  assert.equal((await move(false))[1].skipped, 1, "a plan cannot overwrite a concurrent drag");
+  const undo = (expectFolder: string) => ask("POST", "/sessions/batch-pin", { items: [{ session: "s1", pinned: false, expectFolder, expectPinned: true }] });
+  assert.equal((await undo("b"))[1].skipped, 1);
+  assert.equal((await undo("a"))[1].applied, 1);
+  assert.equal(store.pins(viewer.email).size, 0);
+  store.insertSession({ key:"foreign", connect:"ds", runtime:"claude", profile:"cc", workspace:"/w/foreign", token:"tf", createdAt:1,lastActiveAt:1, ws:"other" });
+  store.setPin(viewer.email, "foreign", true, "a");
+  const gone = { folders: { a: { id: "a", gone: true, rev: 2, updatedAt: 10 } } };
+  assert.deepEqual(await ask("PUT", "/folders", gone), [200, gone]);
+  await ask("PUT", pin, { folder: "a" });
+  store.setPin("bob@example.com", "s1", true, "a");
+  assert.deepEqual(await ask("PUT", "/folders", gone), [200, gone]);
+  assert.deepEqual([...store.pins(viewer.email).keys()], ["foreign"]);
+  assert.equal(store.db.prepare("SELECT folder FROM pins WHERE session='foreign'").get()?.folder, "a");
+  assert.equal(store.pins("bob@example.com").size, 1);
+  assert.deepEqual(await ask("GET", "/folders"), [200, gone]);
+  store.close();
+});
+
+test("migration selects personal participation, upgrades top pins and never repeats an undone move", async () => {
+  for (const singleMember of [false,true]) {
+    const { store, chat, ask } = rig();
+    store.joinThread(chat.id, "s1", "ds");
+    store.db.prepare("UPDATE threads SET project='A' WHERE id=?").run(chat.id);
+    store.setPin(viewer.email,"s1",true);
+    const at = store.pins(viewer.email).get("s1");
+    for (const key of ["other", "own", "manual", "pinned", "hidden", "slack", "foreign", "invalid", "alias"]) {
+      store.insertSession({ key, connect: "ds", runtime: "claude", profile: "cc", workspace: "/w/"+key, token: key, createdAt: 1, lastActiveAt: 1 });
+      const t = store.openThread("ember","CHAT",key,null,key === "own" ? "A@X" : "other@example.com");
+      store.joinThread(t.id,key,"ds");
+      store.db.prepare("UPDATE threads SET project='A', hidden_at=? WHERE id=?").run(key === "hidden" ? 1 : null,t.id);
+      if (key === "foreign") store.db.prepare("UPDATE sessions SET ws='other' WHERE key=?").run(key);
+      if (key === "alias") store.db.prepare("UPDATE sessions SET conv='foreign' WHERE key=?").run(key);
+      if (["foreign","alias","invalid"].includes(key)) store.db.prepare("UPDATE threads SET project=? WHERE id=?").run(key === "invalid" ? "bad\u0080" : "Private",t.id);
+      if (key === "pinned") store.setPin(viewer.email,key,true,"mine");
+      if (key === "slack") {
+        store.db.prepare("INSERT INTO identities(viewer,slack_user,at) VALUES(?,?,?)").run(viewer.email,"U1",1);
+        store.insertMessage(newMessage(t.id, "2.4", "person", "U1", "hi"));
+      }
+    }
+    const migrate = () => ask("POST","/folders/migrate-from-projects",{singleMember, extraSessions:["manual","foreign","invalid","alias"]});
+    assert.equal((await ask("POST","/sessions/batch-pin",{items:[{session:"foreign",pinned:true}]}))[0],404);
+    const result = await migrate();
+    assert.deepEqual(result,[200,{migratedCount: singleMember ? 5 : 4, discoveredFolders:[{id:"p_559aead08264",name:"A"}]}]);
+    assert.equal(store.pins(viewer.email).get("s1"),at);
+    assert.equal(store.db.prepare("SELECT folder FROM pins WHERE session='pinned'").get()?.folder,"mine");
+    store.setPin(viewer.email,"s1",false);
+    assert.equal((await migrate())[1].migratedCount,0);
+    assert.equal(store.pins(viewer.email).has("s1"),false);
+    store.close();
+  }
+});
+
+test("offline migrations converge by UTF-8 project name, including after deletion", () => {
+  const id = legacyFolderId("设计📚");
+  assert.equal(id, "p_c5265a7230ed");
+  const migrated = (at: number) => userFoldersOf({
+    folders: { [id]: { id, name: "设计📚", rev: 1, updatedAt: at } },
+    order: { top: ["folder:" + id], rev: 1, updatedAt: at },
+    migratedFromProjects: { rev: 1, at }, migratedStations: { s: at },
+  });
+  const a = migrated(12);
+  const b = migrated(31);
+  assert.deepEqual(mergeUserFolders(a,b), b);
+  assert.deepEqual(mergeUserFolders(b,a), b);
+  const removed = userFoldersOf({ folders: { [id]: { id, gone: true, rev: 1, updatedAt: 1 } } });
+  assert.deepEqual(mergeUserFolders(removed,b).folders, removed.folders);
+  assert.deepEqual(mergeUserFolders(b,removed).folders, removed.folders);
+});
+
+test("folder limits hold on input and on union without silently dropping a record", () => {
+  const folder = (id: string) => ({ id, name: "A", rev: 1, updatedAt: 0 });
+  for (const change of [{ name: "a,b" }, { refs: Array(51).fill("x") }, { rev: 0 }, { icon: "glyph:!" }, { prompt: "x".repeat(4001) }]) {
+    assert.throws(() => userFoldersOf({ folders: { a: { ...folder("a"), ...change } } }));
+  }
+  const full = userFoldersOf({ folders: Object.fromEntries(Array.from({ length: 200 }, (_, i) => [String(i), folder(String(i))])) });
+  assert.equal(Object.keys(mergeUserFolders(full, { folders: { a: folder("a") } }).folders).length, 201);
+  const large = (start: number) => userFoldersOf({ folders: Object.fromEntries(Array.from({length: 100}, (_,i) => {
+    const id = String(start+i);
+    return [id,{ ...folder(id), prompt: "界".repeat(2000) }];
+  })) });
+  assert.throws(() => mergeUserFolders(large(0),large(100)), RangeError);
+});
+
+test("closing an MCP card distinguishes closed/already/rejected, ignores stale double-close, and preserves fresh approval with subscribe pruning", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "stillfail-marks-mcp-"));
+  const store = Store.open(":memory:", null);
+  const config = new ConfigFile(join(dir, "config.json"));
+  const mgr = new ManagedMcp({ config });
+  try {
+    store.insertSession({ key: "s1", connect: "ds", runtime: "claude", profile: "cc", workspace: "/w/s1", token: "t", createdAt: 1, lastActiveAt: 1 });
+    const chat = store.openThread("ember", "CHAT", "1.1", null, "owner@example.com");
+    const owner = { sub: "u", email: "owner@example.com", name: "O", role: "owner", workspace: "w", device: "d" };
+    const staleCard = {
+      type: "options",
+      options: [
+        { id: "confirm", label: "Approve and apply", action: "close", recommended: true },
+        { id: "decline", label: "Refuse", action: "close" },
+      ],
+      mcpServer: { ask: "mcp_stale1", action: "upsert", name: "docs" },
+    };
+    const [staleN] = store.insertMessage({ ...newMessage(chat.id, "1.2", "agent", "s1", "Add docs?"), card: staleCard });
+
+    // 1. closeCardWithResult distinguishes closed, already, and rejected.
+    assert.equal(store.closeCardWithResult("owner@example.com", chat.id, 999, "Refuse", "en", "decline"), "rejected");
+    assert.equal(store.closeCardWithResult("owner@example.com", chat.id, staleN, "Nope", "en", "bogus"), "rejected");
+    assert.equal(store.closeCardWithResult("owner@example.com", chat.id, staleN, "Refuse", "en", "decline"), "closed");
+    assert.equal(store.closeCardWithResult("owner@example.com", chat.id, staleN, "Approve and apply", "en", "confirm"), "already");
+
+    // A scheduling policy's card is the Pion station's: closing it here would say confirmed with no policy written.
+    const [policyN] = store.insertMessage({ ...newMessage(chat.id, "1.3", "agent", "s1", "Use this policy?"), card: { type: "options", schedulingPolicy: { ask: "sp1" }, options: [{ label: "Use it", id: "confirm", action: "close" }, { label: "Keep", id: "decline", action: "close" }] } });
+    assert.equal(store.closeCardWithResult("owner@example.com", chat.id, policyN, "Use it", "en", "confirm"), "rejected");
+    assert.equal(store.closeCardWithResult("owner@example.com", chat.id, policyN, "Keep", "en", "decline"), "rejected");
+
+    // 2. Route-level stale restore: mcp-asks.json still says "asked" while SQLite already closed the card.
+    const asksFile = join(dir, "mcp-asks.json");
+    writeFileSync(asksFile, JSON.stringify([{
+      id: "mcp_stale1",
+      session: "s1",
+      ws: "w",
+      action: "upsert",
+      name: "docs",
+      patch: { docs: { type: "http", url: "https://docs.example.com/mcp", headers: { Authorization: "Bearer stale-secret" } } },
+      confirmLabel: "Approve and apply",
+      state: "asked",
+      thread: chat.id,
+      ts: "1.2",
+      by: null,
+    }]));
+    const notices: string[] = [];
+    const noticeWaiters: (() => void)[] = [];
+    const waitNotice = (count: number) =>
+      new Promise<void>((resolve) => {
+        const check = () => (notices.length >= count ? resolve() : void noticeWaiters.push(check));
+        check();
+      });
+    const mcpAsks = new ManagedMcpAsks({
+      managedMcp: mgr,
+      config,
+      data: dir,
+      wsOf: (s) => (s === "s1" ? "w" : null),
+      cards: {
+        post: async (session, text, card) => {
+          const ts = `1.${Date.now()}${Math.floor(Math.random() * 1000)}`;
+          store.insertMessage({ ...newMessage(chat.id, ts, "agent", session, text), card: card as Record<string, unknown> });
+          return { thread: chat.id, ts };
+        },
+        isPending: (thread, ts, askId) => store.isPendingMcpCard(thread, ts, askId),
+        withdraw: (session, thread, ts) => { store.withdrawCard(session, thread, ts); },
+      },
+      notify: (_session, text) => {
+        notices.push(text);
+        for (const w of noticeWaiters.splice(0)) w();
+      },
+    });
+    let chosenCalls = 0;
+    const parts = new StationParts();
+    parts.cardChoice("mcpServer", {
+      may: (v, c, at) => mcpAsks.may(v, c, at),
+      chosen: (v, c, option, at, optionId) => {
+        chosenCalls += 1;
+        mcpAsks.chosen(v, c, option, at, optionId);
+      },
+    });
+    // Wire a fresh stale instance WITHOUT isPending reconciliation so `may` still passes, matching the stale-restore race.
+    // Load `staleOnly` before `mcpAsks` so `mcpAsks.load()` has not yet scrubbed `mcp_stale1` on disk.
+    const staleOnly = new ManagedMcpAsks({
+      managedMcp: mgr,
+      config,
+      data: dir,
+      wsOf: (s) => (s === "s1" ? "w" : null),
+      cards: {
+        post: async () => null,
+      },
+      notify: (_session, text) => void notices.push(text),
+    });
+    await staleOnly.load();
+    const staleParts = new StationParts();
+    staleParts.cardChoice("mcpServer", {
+      may: (v, c, at) => staleOnly.may(v, c, at),
+      chosen: (v, c, option, at, optionId) => {
+        chosenCalls += 1;
+        staleOnly.chosen(v, c, option, at, optionId);
+      },
+    });
+    const staleAdmin = new Admin(readers, { store, parts: staleParts });
+    const staleRes = await staleAdmin.handle({
+      method: "PUT",
+      path: `/threads/${chat.id}/closed-card`,
+      query: [],
+      headers: {},
+      body: Buffer.from(JSON.stringify({ n: staleN, option: "Approve and apply", optionId: "confirm" })),
+      viewer: owner,
+      lang: "en",
+    });
+    assert.equal(staleRes.status, 200);
+    assert.equal(chosenCalls, 0, "already-closed card must not call chosen()");
+    assert.equal(config.raw().mcpServers, undefined, "stale double-close must not write config.json");
+    assert.equal(notices.length, 0);
+
+    await mcpAsks.load();
+    // 3. Fresh approval with agents.ts store.subscribe queueMicrotask defer still applies chosen() cleanly.
+    const stopSub = store.subscribe((change) => {
+      if (change.type !== "thread") return;
+      if (change.entries.length > 0 || change.answered !== undefined) {
+        mcpAsks.pruneEnded(change.id);
+      } else if (change.closed !== undefined) {
+        const threadId = change.id;
+        queueMicrotask(() => mcpAsks.pruneEnded(threadId));
+      }
+    });
+    try {
+      const posted = await mcpAsks.tool("s1", {
+        action: "upsert",
+        args: { name: "fresh", type: "http", url: "https://fresh.example.com/mcp", headers: { Authorization: "Bearer fresh-secret" } },
+      }) as { ask: string };
+      const freshEntry = store.db.prepare("SELECT n, card FROM entries WHERE thread = ? ORDER BY n DESC LIMIT 1").get(chat.id) as { n: number; card: string };
+      assert.equal(JSON.parse(freshEntry.card).mcpServer.ask, posted.ask);
+      const admin = new Admin(readers, { store, parts });
+      const approveRes = await admin.handle({
+        method: "PUT",
+        path: `/threads/${chat.id}/closed-card`,
+        query: [],
+        headers: {},
+        body: Buffer.from(JSON.stringify({ n: freshEntry.n, option: "Approve and apply", optionId: "confirm" })),
+        viewer: owner,
+        lang: "en",
+      });
+      assert.equal(approveRes.status, 200);
+      assert.equal(chosenCalls, 1, "fresh close must invoke chosen() before microtask prune");
+      await Promise.resolve();
+      await mcpAsks.written();
+      await waitNotice(1);
+      const cfgServers = config.raw().mcpServers as Record<string, { headers?: Record<string, string> }> | undefined;
+      assert.equal(cfgServers?.fresh?.headers?.Authorization, "Bearer fresh-secret");
+      const persisted = readFileSync(asksFile, "utf8");
+      assert.ok(persisted.includes("\"confirmed\""));
+      assert.ok(!persisted.includes("fresh-secret"));
+    } finally {
+      stopSub();
+    }
+  } finally {
+    await mgr.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

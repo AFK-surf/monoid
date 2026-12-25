@@ -82,6 +82,8 @@ test "a new chat made as nodes: its station picked in the sheet, its model in th
   run_to_sheet_rest(t)
   let (gx, gy) = collections::opt_unwrap(t.find_last("GPT-6"))
   t.tap(gx, gy)
+  t.draw()
+  t.click(.Button, label="确认")
   t.run_for(ui::move_most_ms)
   if !(!sf::presented_open_of(sf::last_presented())) { panic("assertion failed at newchat_nodes_wbtest.mbt:73: expected true") }
   if !(node_words_at(t, "GPT-6") is Some(_)) { panic("assertion failed at newchat_nodes_wbtest.mbt:74: " + runs(t)) }

@@ -1,7 +1,7 @@
 // This machine's station on Linux for pure-Pion `stillfail_host`: the app's own native call (`local_station`,
 // `local_station_act`), handed to `invar/packages/host` as pure UTF-8 (`station_calls_utf8.h`). A 1:1 port of
-// `apps/mbui/src/host/linux_station.c` (same states, files, systemctl acts and installer), answering through the
-// UTF-8 reply sink instead of MoonBit's UTF-16 strings. Change both together until `apps/mbui` is deleted.
+// `host/linux_station.c` (same states, files, systemctl acts and installer), answering through the
+// UTF-8 reply sink instead of MoonBit's UTF-16 strings. Both changed together until the MoonBit app was deleted.
 //
 // Its data (~/.stillfail), whether it runs (run/station.json's pid alive) and by what (the systemd user service the
 // installer made, stillfail-station.service: cloud/src/install.ts; or a process started by hand), its release, whether
@@ -20,7 +20,7 @@
 #include <unistd.h>
 #include <glib/gstdio.h>
 #include <gtk/gtk.h>
-// (mbui's mini_json.h by names of this file's own: the core's file, in the same unit before it, has a jget and a jnum
+// (Invar's mini_json.h by names of this file's own: the core's file, in the same unit before it, has a jget and a jnum
 // of its own)
 #define jv_free station_jv_free
 #define jws station_jws
@@ -35,6 +35,8 @@
 #include "station_home.h"        // monoid fallback to legacy ~/.stillfail
 #include "station_install.h"     // what the installer is handed
 #include "station_calls_utf8.h"  // the UTF-8 calls handed to the host
+#include "station_own.h"         // the station the app runs itself
+#include "station_snap.h"        // what was last looked at, kept: looked at on a thread of its own
 
 // What it says changed (a step of the installer, an act done): a message posted on the app's channel for it, which
 // builds the next frame whole (@ui.on_message's), as a frame asked for did when this was the host's.
@@ -50,7 +52,7 @@ static void json_put(GString *out, const char *s) {
   }
 }
 
-// (another product's app, its station's own: MBUI_STATION_ID's directory and service, cloud/src/install.ts's names;
+// (another product's app, its station's own: STILLFAIL_STATION_ID's directory and service, cloud/src/install.ts's names;
 // when a monoid app has no ~/.monoid station yet but legacy ~/.stillfail is present, fall back to managing ~/.stillfail
 // together with stillfail-station.service and the stillfail CLI link.)
 static char *local_data_of(const char *id) {
@@ -82,11 +84,15 @@ static int local_dir_has_station(const char *data, const char *unit_name) {
   int has_gone = g_file_test(gone, G_FILE_TEST_EXISTS);
   g_free(gone);
   if (has_gone) return 1;
+  char *own = g_build_filename(data, "bundled", NULL);
+  int has_own = g_file_test(own, G_FILE_TEST_IS_DIR);
+  g_free(own);
+  if (has_own) return 1;
   return local_service_of(unit_name);
 }
 
 static station_target local_target(void) {
-  const char *cid = getenv("MBUI_STATION_ID");
+  const char *cid = getenv("STILLFAIL_STATION_ID");
   if (cid && strcmp(cid, "monoid") == 0) {
     char *own_dir = local_data_of("monoid");
     int own_present = local_dir_has_station(own_dir, "monoid-station.service");
@@ -157,23 +163,25 @@ static int local_moves(const char *data) {
   return moves;
 }
 
-static void sf_station_said_utf8(invar_utf8_sink_fn reply, void *reply_ctx) {
-  if (getenv("MBUI_ISOLATED_STATION")) return;
+// Where the station's release the app carries is: beside its program (station.tar* and station.build: beta.sh).
+static char *local_carried(void) {
+  const char *given = getenv("STILLFAIL_CARRIED_STATION");
+  if (given && *given) return g_strdup(given);
+  char *exe = g_file_read_link("/proc/self/exe", NULL), *dir = exe ? g_path_get_dirname(exe) : NULL;
+  g_free(exe);
+  return dir;
+}
+
+// One look at this machine's station (station_snap.h: on a thread of its own, or an act's as it ends): its data, its
+// service, its run/station.json, release and workspace; what is being done to it is the host's own, said as it is asked
+// (sf_station_said_utf8).
+static void local_probe(station_probe *out) {
   station_target t = local_target();
   char *data = local_data_of(t.id);
   // where its data is when it was moved (bin/stillfail's move: ~/.stillfail a link to it), NULL where not a link; its
   // link there while what it names is not (a disk not connected)
   char *moved = g_file_test(data, G_FILE_TEST_IS_SYMLINK) ? g_file_read_link(data, NULL) : NULL;
   int there = g_file_test(data, G_FILE_TEST_IS_DIR) || moved, service = local_service_of(t.linux_unit);
-  g_mutex_lock(&local_lock);
-  int busy = local_doing[0] || local_failed;
-  g_mutex_unlock(&local_lock);
-  // none here, and nothing being done or gone wrong about it: ""; one being installed is said before it is there
-  if (!there && !service && !busy) {
-    g_free(data);
-    g_free(moved);
-    return;
-  }
   GString *o = g_string_new("{");
   jv run = local_json(data, "run/station.json");
   int alive = local_alive(jnum(&run, "pid", -1));
@@ -204,6 +212,19 @@ static void sf_station_said_utf8(invar_utf8_sink_fn reply, void *reply_ctx) {
   char *gone = g_build_filename(data, "uninstalled", NULL);
   if (g_file_test(gone, G_FILE_TEST_EXISTS)) g_string_append(o, ",\"uninstalled\":true");
   g_free(gone);
+  // run by the app itself, its own release (station_own.h): no login service is made of it unasked
+  char *own = g_build_filename(data, "bundled", NULL);
+  if (g_file_test(own, G_FILE_TEST_IS_DIR)) g_string_append(o, ",\"bundled\":true");
+  g_free(own);
+  // its local door: told anew by this as it changes, handed to the core by `local_door` alone
+  char *door = alive ? station_own_door(data) : NULL, *carried = local_carried();
+  if (door) g_string_append_printf(o, ",\"door\":\"%08x\"", station_own_door_mark(door));
+  if (!door && (alive || service || station_own_can(data, carried))) door = strdup("{\"can\":true}");
+  g_free(carried);
+  if (door) {
+    out->extra = door;
+    out->extra_len = strlen(door);
+  }
   if (service) g_string_append_printf(o, ",\"service\":{\"kind\":\"systemd\",\"name\":\"%s\"}", t.linux_unit);
   jv cloud = local_json(data, "mesh/cloud.json");
   const char *ws = jtext(&cloud, "workspace");
@@ -221,7 +242,36 @@ static void sf_station_said_utf8(invar_utf8_sink_fn reply, void *reply_ctx) {
     g_string_append(o, rig && rig->kind == 'o' ? ",\"rig\":true}" : "}");
   }
   jv_free(&cloud);
+  g_free(data);
+  // (malloc'd, as station_snap.h frees it)
+  out->body = (char *)malloc(o->len + 1);
+  if (out->body) {
+    memcpy(out->body, o->str, o->len + 1);
+    out->len = o->len;
+  }
+  out->present = there || service;
+  g_string_free(o, TRUE);
+}
+
+// `local_station`, on the window's thread: what the last look found (station_snap.h: never looked at here, at most a
+// look begun on its own thread) and what is being done to it now.
+static void sf_station_said_utf8(invar_utf8_sink_fn reply, void *reply_ctx) {
+  if (getenv("STILLFAIL_ISOLATED_STATION")) return;
+  char *body = NULL;
+  size_t len = 0;
+  int present = 0;
+  int kept = station_snap_read(&body, &len, &present, NULL, 0);
   g_mutex_lock(&local_lock);
+  int busy = local_doing[0] || local_failed;
+  // none here, and nothing being done or gone wrong about it: ""; one being installed is said before it is there
+  if (!present && !busy) {
+    g_mutex_unlock(&local_lock);
+    free(body);
+    return;
+  }
+  // (no look ended yet: what is being done said alone)
+  GString *o = kept ? g_string_new_len(body, (gssize)len) : g_string_new("{\"runner\":\"none\"");
+  free(body);
   if (local_doing[0]) {
     g_string_append_printf(o, ",\"doing\":\"%s\"", local_doing);
     if (local_said) local_field(o, "said", local_said);
@@ -232,7 +282,18 @@ static void sf_station_said_utf8(invar_utf8_sink_fn reply, void *reply_ctx) {
   g_string_append_c(o, '}');
   if (reply) reply(reply_ctx, o->str, o->len);
   g_string_free(o, TRUE);
-  g_free(data);
+}
+
+// `local_door`, on the window's thread, as the last look found it.
+static void sf_station_door_utf8(invar_utf8_sink_fn reply, void *reply_ctx) {
+  if (getenv("STILLFAIL_ISOLATED_STATION")) return;
+  char door[4097], *body = NULL;
+  size_t len = 0;
+  int present = 0;
+  station_snap_read(&body, &len, &present, door, sizeof door - 1);
+  door[sizeof door - 1] = 0;
+  free(body);
+  if (reply && door[0]) reply(reply_ctx, door, strlen(door));
 }
 
 typedef struct {
@@ -241,6 +302,8 @@ typedef struct {
   char *data;     // resolved STILLFAIL_DATA for this job
   int move;       // bin/stillfail's move: its "NN%" lines how far (local_percent), its other lines not shown, how it
                   // ended its exit ("move.<n>", 2 to 8: bin/stillfail says each; else "move:" and its last line)
+  char *join;     // `join {…}`: its ask (station_install.h), NULL otherwise
+  int open;       // `open`: this machine's station made to run (local_open), argv its service's start or NULL
   pid_t wait_pid; // a process argv stops (kill): waited for to end before the job is done, 0 none
 } local_job;
 
@@ -312,9 +375,47 @@ static char *local_run(local_job *j) {
   return last ? last : g_strdup_printf("exit %d", code);
 }
 
+// The one the app ran ended, or its door changed (station_own.h): looked at at once, and the app told.
+static void local_own_changed(void) {
+  station_snap_refresh();
+  station_changed();
+}
+
+// `open`: this machine's station made to run, whichever there is: up, let be; stopped, its service started (`argv`);
+// none, the app's own (station_own.h). NULL when it runs, else why not (g_free it).
+static char *local_open(local_job *j) {
+  station_own_watch(j->data, local_own_changed);
+  jv run = local_json(j->data, "run/station.json");
+  double pid = jnum(&run, "pid", -1);
+  jv_free(&run);
+  if (local_alive(pid) && station_own_door_or_end(j->data, 5000, (pid_t)pid) >= 0) return NULL;
+  if (j->argv) {
+    char *failed = local_run(j);
+    if (!failed) station_own_door_wait(j->data, 60000, 0);
+    return failed;
+  }
+  char *carried = local_carried();
+  const char *why = station_own_open(j->data, carried, local_own_changed);
+  g_free(carried);
+  return g_strdup(why);
+}
+
+// `join {…}`: station_own_enroll. NULL when it did.
+static char *local_join(local_job *j) {
+  station_ask ask;
+  if (!station_ask_read(j->join, &ask)) return g_strdup("origin");
+  char *carried = local_carried();
+  int code = station_own_enroll(j->data, carried, ask.origin, ask.token, ask.lock);
+  g_free(carried);
+  station_ask_free(&ask);
+  return code == 0 ? NULL : g_strdup("join");
+}
+
 static gpointer local_thread(gpointer arg) {
   local_job *j = arg;
-  char *failed = local_run(j);
+  char *failed = j->join ? local_join(j) : j->open ? local_open(j) : local_run(j);
+  // what it did looked at at once, on this thread, before it is said done (station_snap.h)
+  station_snap_refresh();
   g_mutex_lock(&local_lock);
   local_doing[0] = 0;
   local_set(&local_failed, failed);
@@ -325,13 +426,14 @@ static gpointer local_thread(gpointer arg) {
   g_strfreev(j->argv);
   g_free(j->channel);
   g_free(j->data);
+  g_free(j->join);
   g_free(j);
   station_changed();
   return NULL;
 }
 
 // `verb` begun with `argv` (taken) on a thread of its own, unless something is being done already ("busy")
-static void local_begin_job(const char *verb, char **argv, const char *channel, const char *data, int move, pid_t wait_pid) {
+static void local_begin_job(const char *verb, char **argv, const char *channel, const char *data, int move, int open, pid_t wait_pid, const char *join) {
   g_mutex_lock(&local_lock);
   if (local_doing[0]) {
     local_set(&local_failed, "busy");
@@ -349,12 +451,14 @@ static void local_begin_job(const char *verb, char **argv, const char *channel, 
   j->channel = g_strdup(channel);
   j->data = g_strdup(data);
   j->move = move;
+  j->open = open;
+  j->join = g_strdup(join);
   j->wait_pid = wait_pid;
   g_thread_unref(g_thread_new("station", local_thread, j));
   station_changed();
 }
 
-static void local_begin(const char *verb, char **argv, const char *channel, const char *data) { local_begin_job(verb, argv, channel, data, 0, 0); }
+static void local_begin(const char *verb, char **argv, const char *channel, const char *data) { local_begin_job(verb, argv, channel, data, 0, 0, 0, NULL); }
 
 // 更改存储位置's folder chosen (the system's dialog): its data moved there by its release's own command
 static void local_move_picked(GObject *dialog, GAsyncResult *r, gpointer data) {
@@ -364,11 +468,22 @@ static void local_move_picked(GObject *dialog, GAsyncResult *r, gpointer data) {
     char **argv = g_new0(char *, 5);
     argv[0] = g_strdup("sh"), argv[1] = g_build_filename(data, "app", "bin", "stillfail", NULL);
     argv[2] = g_strdup("move"), argv[3] = folder;
-    local_begin_job("move", argv, NULL, data, 1, 0);
+    local_begin_job("move", argv, NULL, data, 1, 0, 0, NULL);
   }
   if (f) g_object_unref(f);
   g_object_unref(dialog);
   g_free(data);
+}
+
+// `pick_folder`'s
+static void local_folder_picked(GObject *dialog, GAsyncResult *r, gpointer data) {
+  (void)data;
+  GFile *f = gtk_file_dialog_select_folder_finish(GTK_FILE_DIALOG(dialog), r, NULL);
+  char *folder = f ? g_file_get_path(f) : NULL;
+  if (folder) mb_post("local_folder", folder, strlen(folder), NULL, 0);
+  g_free(folder);
+  if (f) g_object_unref(f);
+  g_object_unref(dialog);
 }
 
 static void local_fail(const char *why) {
@@ -396,11 +511,11 @@ static const char *local_uninstall_sh =
     "  for _ in 1 2 3 4 5; do case \"$(ps -o stat= -p \"$pid\" 2>/dev/null | tr -d ' ')\" in \"\"|Z*) break ;; esac; sleep 1; done\n"
     "done\n"
     "if [ -L \"$4\" ]; then case \"$(readlink \"$4\")\" in \"$1/app/\"*) rm -f \"$4\" ;; esac; fi\n"
-    "rm -rf \"$1/app\" \"$1/app.old\" \"$1/app.failed\" \"$1/app.before-replace\" \"$1/node\" \"$1/helper\" \"$1/run\" \"$1/stillfail.pid\" || exit 1\n"
+    "rm -rf \"$1/app\" \"$1/app.old\" \"$1/app.failed\" \"$1/app.before-replace\" \"$1/bundled\" \"$1/node\" \"$1/helper\" \"$1/run\" \"$1/stillfail.pid\" || exit 1\n"
     "[ ! -d \"$1\" ] || : > \"$1/uninstalled\"\n";
 
 static void sf_station_act_utf8(const char *arg, size_t arg_len) {
-  if (getenv("MBUI_ISOLATED_STATION")) return;
+  if (getenv("STILLFAIL_ISOLATED_STATION")) return;
   station_target t = local_target();
   // (borrowed and not NUL-terminated: copied by its length into a string of this file's own)
   char *a = g_strndup(arg ? arg : "", arg ? arg_len : 0), *data = local_data_of(t.id);
@@ -420,6 +535,8 @@ static void sf_station_act_utf8(const char *arg, size_t arg_len) {
     } else {
       local_fail("origin");
     }
+  } else if (g_str_has_prefix(a, "join ")) {
+    local_begin_job("join", NULL, NULL, data, 0, 0, 0, a + 5);
   } else if (!strcmp(a, "log") || !strcmp(a, "folder")) {
     // (the desktop's own app for it: its text editor, its file manager)
     char *path = !strcmp(a, "log") ? g_build_filename(data, "stillfail.log", NULL) : g_strdup(data);
@@ -429,6 +546,10 @@ static void sf_station_act_utf8(const char *arg, size_t arg_len) {
     g_object_unref(l);
     g_object_unref(f);
     g_free(path);
+  } else if (!strcmp(a, "pick_folder")) {
+    GtkFileDialog *d = gtk_file_dialog_new();
+    gtk_file_dialog_set_modal(d, FALSE);
+    gtk_file_dialog_select_folder(d, NULL, NULL, local_folder_picked, NULL);
   } else if (!strcmp(a, "move")) {
     // 更改存储位置 (asked first on its page): a folder chosen, then its data moved there (local_move_picked)
     GtkFileDialog *d = gtk_file_dialog_new();
@@ -444,6 +565,14 @@ static void sf_station_act_utf8(const char *arg, size_t arg_len) {
     argv[4] = g_strdup(data), argv[5] = g_strdup(t.linux_unit), argv[6] = unit, argv[7] = link;
     argv[8] = g_strdup(t.id);
     local_begin(a, argv, NULL, data);
+  } else if (!strcmp(a, "open")) {
+    char **argv = NULL;
+    if (local_service_of(t.linux_unit)) {
+      argv = g_new0(char *, 6);
+      argv[0] = g_strdup("systemctl"), argv[1] = g_strdup("--user"), argv[2] = g_strdup("enable");
+      argv[3] = g_strdup("--now"), argv[4] = g_strdup(t.linux_unit);
+    }
+    local_begin_job(a, argv, NULL, data, 0, 1, 0, NULL);
   } else if (!strcmp(a, "start") || !strcmp(a, "stop") || !strcmp(a, "restart")) {
     if (local_service_of(t.linux_unit)) {
       // for good: stopped, it is disabled (no start at the next login); started, enabled again and no longer said
@@ -468,7 +597,7 @@ static void sf_station_act_utf8(const char *arg, size_t arg_len) {
       if (!strcmp(a, "stop") && local_alive(pid)) {
         char **argv = g_new0(char *, 3);
         argv[0] = g_strdup("kill"), argv[1] = g_strdup_printf("%d", (int)pid);
-        local_begin_job(a, argv, NULL, data, 0, (pid_t)pid);
+        local_begin_job(a, argv, NULL, data, 0, 0, (pid_t)pid, NULL);
       } else {
         local_fail(local_alive(pid) ? "byHand" : "noService");
       }
@@ -478,4 +607,9 @@ static void sf_station_act_utf8(const char *arg, size_t arg_len) {
   g_free(a);
 }
 
-void stillfail_host_station_linux_init(void) { sf_app_calls_use(); }
+void stillfail_host_station_linux_init(void) {
+  sf_app_calls_use();
+  // (looked at once on a thread of its own as the app starts: kept before its first frame asks)
+  station_snap_use(local_probe, station_changed);
+  if (!getenv("STILLFAIL_ISOLATED_STATION")) station_snap_kick();
+}

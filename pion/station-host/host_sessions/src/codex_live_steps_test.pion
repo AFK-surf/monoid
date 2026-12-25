@@ -1,0 +1,386 @@
+import "base_codec"
+import "builders_core"
+import "host_http"
+import "host_mesh"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "readops_core"
+import "readops_local"
+import "station_store"
+import "station_sys"
+
+fn cls_parse(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+}
+
+fn cls_make_input(
+  sessions : host_runtime::Mailbox[Request],
+  events : host_runtime::Mailbox[host_http::Publication],
+  key : String,
+  turn : String,
+  resume : String,
+  credential~ : String = "",
+) -> RunnerInput {
+  let inbox_res : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
+  let inbox = match inbox_res { Ok(m) => m; Err(e) => panic(e) }
+  RunnerInput::{
+    compact: false,
+    data: "", mid_turn_waits: None,
+    profile_home: "",
+    mcp_url: "",
+    credential: credential,
+    model: "gpt-6.2-sol",
+    effort: "medium",
+    instructions: "",
+    skills_dir: None,
+    ws: "",
+    share: None,
+    resume: resume,
+    sessions: sessions,
+    inbox: inbox,
+    events: events,
+    key: key,
+    turn: turn,
+    stop: host_runtime::CancelToken::new(),
+  }
+}
+
+fn cls_drain_live(sessions : host_runtime::Mailbox[Request]) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  while true {
+    match sessions.try_recv() {
+      Ok(Some(Request::LiveEvent(k, payload))) => out.push((k, payload))
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  out
+}
+
+test "codex live steps: codex_frame emits metadata-only live events for chat_post -> reasoning -> sleep, redacts secrets, and updates LiveNow" {
+  let sessions_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
+  let sessions = match sessions_res { Ok(m) => m; Err(e) => panic(e) }
+  let events_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(64)
+  let events = match events_res { Ok(m) => m; Err(e) => panic(e) }
+  let secret = "tok-secret-redaction-999"
+  let input = cls_make_input(sessions, events, "chat:c-live-1", "turn-1", "thr-1", credential=secret)
+  let req = CodexTurn::{ input: input, options: "{}", prompt: user_line("hi"), stop: input.stop, service_tier: "" }
+  let state = CodexState::{
+    profile: "p-codex",
+    sessions: sessions,
+    pending: Map::new(),
+    turns: Map::new(),
+    loaded: Map::new(),
+    refused: Map::new(),
+    next_id: 2,
+    ready: true, waits: CodexWaits::new(),
+  }
+  let run = CodexRun::none()
+  codex_follow(state, run, req, "rt-1")
+
+  let writes : Array[String] = []
+  let write = fn(s : String) -> Result[Unit, String] { writes.push(s); Ok(()) }
+  let live_now = live_now_new()
+  let mut refresh_hits = 0
+  let mut saw_redacted_agent_delta = false
+  let mut saw_responding_phase = false
+
+  let feed_frame = fn(raw : String, at_ms : Int64) -> Unit {
+    match codex_frame(write, state, cls_parse(raw)) {
+      Ok(_) => ()
+      Err(e) => panic(e)
+    }
+    for pair in cls_drain_live(sessions) {
+      let (k, payload) = pair
+      debug_assert(k == "chat:c-live-1", "live event key mismatch: " + k)
+      debug_assert(!payload.contains(secret), "credential leaked in live payload: " + payload)
+      debug_assert(!payload.contains("HUGE_COMPLETED_BLOB"), "completed payload leaked: " + payload)
+      debug_assert(!payload.contains("PRIVATE_POST_BODY"), "sensitive chat_post text leaked: " + payload)
+      debug_assert(!payload.contains("PRIVATE_CMD_ARG"), "command leaked: " + payload)
+      debug_assert(!payload.contains("PRIVATE_FILE_PATH"), "file path leaked: " + payload)
+      debug_assert(!payload.contains("PRIVATE_QUERY_TEXT"), "webSearch query leaked: " + payload)
+      debug_assert(!payload.contains("PRIVATE_REASONING_TEXT"), "reasoning text leaked: " + payload)
+      if payload.contains("public reply [redacted]") { saw_redacted_agent_delta = true }
+      if payload.contains("\"phase\":\"responding\"") { saw_responding_phase = true }
+      if is_live_step_refresh_payload(payload) { refresh_hits = refresh_hits + 1 }
+      let ev = prop(cls_parse(payload), "event")
+      let _ = live_now.take(ev, at_ms)
+    }
+  }
+
+  feed_frame("{\"method\":\"turn/started\",\"params\":{\"threadId\":\"thr-1\",\"turn\":{\"id\":\"rt-1\"}}}", 1797499390000L)
+  feed_frame("{\"method\":\"item/started\",\"params\":{\"threadId\":\"thr-1\",\"turnId\":\"rt-1\",\"item\":{\"type\":\"mcpToolCall\",\"id\":\"call-post\",\"server\":\"stillfail\",\"tool\":\"chat_post\",\"arguments\":{\"to\":\"CHAT/1\",\"text\":\"PRIVATE_POST_BODY " + secret + "\",\"secret\":\"" + secret + "\"}}}}", 1797499391000L)
+  feed_frame("{\"method\":\"item/completed\",\"params\":{\"threadId\":\"thr-1\",\"turnId\":\"rt-1\",\"item\":{\"type\":\"mcpToolCall\",\"id\":\"call-post\",\"server\":\"stillfail\",\"tool\":\"chat_post\",\"result\":{\"blob\":\"HUGE_COMPLETED_BLOB\"}}}}", 1797499392000L)
+  feed_frame("{\"method\":\"item/started\",\"params\":{\"threadId\":\"thr-1\",\"turnId\":\"rt-1\",\"item\":{\"type\":\"commandExecution\",\"id\":\"cmd-1\",\"command\":\"echo PRIVATE_CMD_ARG " + secret + "\"}}}", 1797499392100L)
+  feed_frame("{\"method\":\"item/completed\",\"params\":{\"threadId\":\"thr-1\",\"turnId\":\"rt-1\",\"item\":{\"type\":\"commandExecution\",\"id\":\"cmd-1\",\"output\":\"HUGE_COMPLETED_BLOB\"}}}", 1797499392200L)
+  feed_frame("{\"method\":\"item/started\",\"params\":{\"threadId\":\"thr-1\",\"turnId\":\"rt-1\",\"item\":{\"type\":\"fileChange\",\"id\":\"fc-1\",\"changes\":[{\"path\":\"PRIVATE_FILE_PATH\"}]}}}", 1797499392300L)
+  feed_frame("{\"method\":\"item/completed\",\"params\":{\"threadId\":\"thr-1\",\"turnId\":\"rt-1\",\"item\":{\"type\":\"fileChange\",\"id\":\"fc-1\"}}}", 1797499392400L)
+  feed_frame("{\"method\":\"item/started\",\"params\":{\"threadId\":\"thr-1\",\"turnId\":\"rt-1\",\"item\":{\"type\":\"webSearch\",\"id\":\"ws-1\",\"query\":\"PRIVATE_QUERY_TEXT\"}}}", 1797499392500L)
+  feed_frame("{\"method\":\"item/completed\",\"params\":{\"threadId\":\"thr-1\",\"turnId\":\"rt-1\",\"item\":{\"type\":\"webSearch\",\"id\":\"ws-1\"}}}", 1797499392600L)
+  feed_frame("{\"method\":\"item/started\",\"params\":{\"threadId\":\"thr-1\",\"turnId\":\"rt-1\",\"item\":{\"type\":\"agentMessage\",\"id\":\"am-1\"}}}", 1797499392700L)
+  feed_frame("{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"thr-1\",\"turnId\":\"rt-1\",\"itemId\":\"am-1\",\"delta\":\"public reply " + secret + "\"}}", 1797499392800L)
+  feed_frame("{\"method\":\"item/completed\",\"params\":{\"threadId\":\"thr-1\",\"turnId\":\"rt-1\",\"item\":{\"type\":\"agentMessage\",\"id\":\"am-1\",\"text\":\"HUGE_COMPLETED_BLOB\"}}}", 1797499392900L)
+  feed_frame("{\"method\":\"item/started\",\"params\":{\"threadId\":\"thr-1\",\"turnId\":\"rt-1\",\"item\":{\"type\":\"reasoning\",\"id\":\"rs-1\"}}}", 1797499393000L)
+  feed_frame("{\"method\":\"item/reasoning/summaryTextDelta\",\"params\":{\"threadId\":\"thr-1\",\"turnId\":\"rt-1\",\"itemId\":\"rs-1\",\"delta\":\"PRIVATE_REASONING_TEXT " + secret + "\"}}", 1797499394000L)
+  feed_frame("{\"method\":\"item/completed\",\"params\":{\"threadId\":\"thr-1\",\"turnId\":\"rt-1\",\"item\":{\"type\":\"reasoning\",\"id\":\"rs-1\",\"summary\":[\"HUGE_COMPLETED_BLOB\"]}}}", 1797499395000L)
+  feed_frame("{\"method\":\"item/started\",\"params\":{\"threadId\":\"thr-1\",\"turnId\":\"rt-1\",\"item\":{\"type\":\"sleep\",\"id\":\"slp-1\",\"durationMs\":194000,\"startedAtMs\":1797499399658,\"completedAtMs\":null}}}", 1797499399658L)
+
+  debug_assert(saw_redacted_agent_delta, "expected public agentMessage delta with credential redacted")
+  debug_assert(saw_responding_phase, "expected reasoning/agent delta to drive responding phase")
+  debug_assert(refresh_hits >= 13, "expected step start/end events to trigger transcript length refresh, got " + refresh_hits.to_string())
+  let snap_raw = live_now.message("chat:c-live-1", 1797499460000L)
+  let snap = cls_parse(snap_raw)
+  debug_assert(field(snap, "type") == "steps", "expected steps snapshot")
+  debug_assert(field(prop(snap, "phase"), "phase") == "working", "expected working phase during sleep, got " + snap_raw)
+  match prop(snap, "steps") {
+    Arr(steps) => {
+      debug_assert(steps.length() == 1, "expected 1 active step (sleep), got " + snap_raw)
+      debug_assert(field(steps[0], "id") == "slp-1", "expected sleep id")
+      debug_assert(field(steps[0], "step") == "tool", "expected tool step")
+      debug_assert(field(steps[0], "tool") == "sleep", "expected sleep tool")
+      debug_assert(field(steps[0], "input") == "194000ms", "expected 194000ms input, got " + field(steps[0], "input"))
+    }
+    _ => panic("expected steps array: " + snap_raw)
+  }
+
+  feed_frame("{\"method\":\"item/completed\",\"params\":{\"threadId\":\"thr-1\",\"turnId\":\"rt-1\",\"item\":{\"type\":\"sleep\",\"id\":\"slp-1\",\"durationMs\":194000,\"startedAtMs\":1797499399658,\"completedAtMs\":1797499593658}}}", 1797499593658L)
+  let after_sleep = cls_parse(live_now.message("chat:c-live-1", 1797499594000L))
+  match prop(after_sleep, "steps") {
+    Arr(steps) => debug_assert(steps.length() == 0, "expected sleep step cleared after completion")
+    _ => panic("expected steps array")
+  }
+  debug_assert(field(prop(after_sleep, "phase"), "phase") == "requesting", "expected requesting phase after sleep completed")
+  sessions.stop()
+  events.stop()
+}
+
+test "codex live steps: isolates parallel sessions, stale turnId, unknown threadId, and server requests" {
+  let sessions_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
+  let sessions = match sessions_res { Ok(m) => m; Err(e) => panic(e) }
+  let events1_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(32)
+  let events1 = match events1_res { Ok(m) => m; Err(e) => panic(e) }
+  let events2_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(32)
+  let events2 = match events2_res { Ok(m) => m; Err(e) => panic(e) }
+  let in1 = cls_make_input(sessions, events1, "chat:c-iso-1", "t-1", "thr-a")
+  let in2 = cls_make_input(sessions, events2, "chat:c-iso-2", "t-2", "thr-b")
+  let state = CodexState::{
+    profile: "p-codex",
+    sessions: sessions,
+    pending: Map::new(),
+    turns: Map::new(),
+    loaded: Map::new(),
+    refused: Map::new(),
+    next_id: 2,
+    ready: true, waits: CodexWaits::new(),
+  }
+  let run = CodexRun::none()
+  codex_follow(state, run, CodexTurn::{ input: in1, options: "{}", prompt: "", stop: in1.stop, service_tier: "" }, "rt-a")
+  codex_follow(state, run, CodexTurn::{ input: in2, options: "{}", prompt: "", stop: in2.stop, service_tier: "" }, "rt-b")
+
+  let writes : Array[String] = []
+  let write = fn(s : String) -> Result[Unit, String] { writes.push(s); Ok(()) }
+
+  // Unknown threadId, stale turnId, and server request frame must emit 0 LiveEvents.
+  let _ = codex_frame(write, state, cls_parse("{\"method\":\"item/started\",\"params\":{\"threadId\":\"thr-unknown\",\"turnId\":\"rt-a\",\"item\":{\"type\":\"sleep\",\"id\":\"s0\",\"durationMs\":1000}}}"))
+  let _ = codex_frame(write, state, cls_parse("{\"method\":\"item/started\",\"params\":{\"threadId\":\"thr-a\",\"turnId\":\"rt-stale\",\"item\":{\"type\":\"sleep\",\"id\":\"s1\",\"durationMs\":1000}}}"))
+  let _ = codex_frame(write, state, cls_parse("{\"id\":77,\"method\":\"item/started\",\"params\":{\"threadId\":\"thr-a\",\"turnId\":\"rt-a\",\"item\":{\"type\":\"sleep\",\"id\":\"s2\",\"durationMs\":1000}}}"))
+  debug_assert(writes.length() == 1 && writes[0].contains("-32601"), "server request frame answered with unsupported_rpc")
+  debug_assert(cls_drain_live(sessions).length() == 0, "unknown/stale/request frames must not emit live events")
+
+  // Parallel sessions route strictly to their own key and own Live state.
+  let _ = codex_frame(write, state, cls_parse("{\"method\":\"item/started\",\"params\":{\"threadId\":\"thr-b\",\"turnId\":\"rt-b\",\"item\":{\"type\":\"sleep\",\"id\":\"sb-1\",\"durationMs\":5000}}}"))
+  let evs_b = cls_drain_live(sessions)
+  debug_assert(evs_b.length() == 2, "expected 2 live events for thr-b, got " + evs_b.length().to_string())
+  for pair in evs_b { debug_assert(pair.0 == "chat:c-iso-2", "thr-b routed strictly to chat:c-iso-2") }
+
+  let _ = codex_frame(write, state, cls_parse("{\"method\":\"item/started\",\"params\":{\"threadId\":\"thr-a\",\"turnId\":\"rt-a\",\"item\":{\"type\":\"commandExecution\",\"id\":\"ca-1\",\"command\":\"echo ok\"}}}"))
+  let evs_a = cls_drain_live(sessions)
+  debug_assert(evs_a.length() == 2, "expected 2 live events for thr-a, got " + evs_a.length().to_string())
+  for pair in evs_a { debug_assert(pair.0 == "chat:c-iso-1", "thr-a routed strictly to chat:c-iso-1") }
+
+  // Fresh turn before turn/started must ignore stale items; legacy followed turn (options == "") learns remote turnId.
+  let events3_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(32)
+  let events3 = match events3_res { Ok(m) => m; Err(e) => panic(e) }
+  let in3 = cls_make_input(sessions, events3, "chat:c-fresh", "t-3", "thr-c")
+  state.turns.set("chat:c-fresh", ThreadTurn::{
+    request: CodexTurn::{ input: in3, options: "{}", prompt: user_line("hi"), stop: in3.stop, service_tier: "" },
+    turn_id: "", cancel_at: -1L, interrupt_sent: false, thread_id: "thr-c", restarting: false, fresh: false,
+    started_ms: 0L, first_output_ms: -1L, last_event_ms: 0L, retry_count: 0, last_retry_error: "", overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "", live: codex_live_new(), wait: CodexWait::new(),
+  })
+  let _ = codex_frame(write, state, cls_parse("{\"method\":\"item/started\",\"params\":{\"threadId\":\"thr-c\",\"turnId\":\"rt-old\",\"item\":{\"type\":\"sleep\",\"id\":\"sf-0\",\"durationMs\":1000}}}"))
+  debug_assert(cls_drain_live(sessions).length() == 0, "fresh turn without turn/started must ignore stale item")
+  debug_assert(state.turns["chat:c-fresh"].turn_id == "", "fresh turn must not learn turn_id from stale item")
+
+  let events4_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(32)
+  let events4 = match events4_res { Ok(m) => m; Err(e) => panic(e) }
+  let in4 = cls_make_input(sessions, events4, "chat:c-legacy", "t-4", "thr-d")
+  codex_follow(state, run, CodexTurn::{ input: in4, options: "", prompt: "", stop: in4.stop, service_tier: "" }, "")
+  let _ = codex_frame(write, state, cls_parse("{\"method\":\"item/started\",\"params\":{\"threadId\":\"thr-d\",\"turnId\":\"rt-d\",\"item\":{\"type\":\"sleep\",\"id\":\"sd-1\",\"durationMs\":2000}}}"))
+  let evs_d = cls_drain_live(sessions)
+  debug_assert(state.turns["chat:c-legacy"].turn_id == "rt-d", "legacy followed turn learns turn_id from item")
+  debug_assert(evs_d.length() == 2, "legacy followed turn emits live events after learning turn_id, got " + evs_d.length().to_string())
+
+  sessions.stop()
+  events1.stop()
+  events2.stop()
+  events3.stop()
+  events4.stop()
+}
+
+fn cls_codex_msg_line(seq : Int) -> String {
+  "{\"type\":\"response_item\",\"timestamp\":\"2026-12-17T08:50:54.000Z\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"step-" + seq.to_string() + "\"}]}}\n"
+}
+
+fn cls_codex_chat_post_line(seq : Int) -> String {
+  "{\"type\":\"response_item\",\"timestamp\":\"2026-12-17T09:23:15.000Z\",\"payload\":{\"type\":\"function_call\",\"name\":\"mcp__stillfail__chat_post\",\"arguments\":\"{\\\"to\\\":\\\"CHAT/1\\\"}\",\"call_id\":\"call-post-" + seq.to_string() + "\"}}\n"
+}
+
+fn cls_codex_sleep_line() -> String {
+  "{\"type\":\"response_item\",\"timestamp\":\"2026-12-17T09:23:19.658Z\",\"payload\":{\"type\":\"function_call\",\"name\":\"sleep\",\"arguments\":\"{\\\"duration_ms\\\":194000}\",\"call_id\":\"call-sleep\"}}\n"
+}
+
+fn cls_run_unfinished_rollout_notify(w : World, initial_n : Int, target_n : Int) -> String {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = scratch("codex-live-length-notify-" + target_n.to_string())
+  let ws = dir + "/sessions/chat/c-live-1/workspace"
+  let codex_dir = dir + "/transcripts/codex/2026/12/17"
+  debug_assert(station_sys::mkdir_p(ws) && station_sys::mkdir_p(codex_dir), "mkdir codex rollout dir")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  let rid = "rollout-2026-12-17-thr-1"
+  let rollout_path = codex_dir + "/" + rid + ".jsonl"
+  let mut rollout = ""
+  for i in 0..<initial_n {
+    rollout = rollout + cls_codex_msg_line(i)
+  }
+  debug_assert(station_sys::write_file_atomic(rollout_path, rollout.to_bytes()), "write initial codex rollout")
+
+  debug_assert(db.run(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,runtime_session_id,running,created_at,last_active_at,ws) VALUES('chat:c-live-1','chat','c1','codex','cx',?1,'t1',?2,1,1797497454000,1797497454000,'w2')",
+    [base_codec::json_str(ws), base_codec::json_str(rid)],
+  ).is_ok(), "seed running codex session")
+  debug_assert(db.run(
+    "INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('chat:c-live-1',?1,'cx',1797497454000,'codex')",
+    [base_codec::json_str(rid)],
+  ).is_ok(), "seed codex runtime_sessions")
+  debug_assert(db.run(
+    "INSERT INTO turns(id,session_key,kind,started_at) VALUES('turn-1','chat:c-live-1','input',1797497454000)",
+    [],
+  ).is_ok(), "seed open turn")
+  debug_assert(db.run("INSERT INTO transcript_lengths(session,n) VALUES('chat:c-live-1',?1)", [sql_db::int64_to_json(initial_n.to_int64())]).is_ok(), "seed initial length")
+  debug_assert(read_indexes(db).is_ok(), "read indexes")
+
+  let ev = open_member_events(dir, db, None)
+  let (pool, box) = test_events_pool_box()
+  attach_test_lane(ev, pool, box)
+  let inbox = host_mesh::PlaneInbox::new()
+  debug_assert(follower_open(ev, inbox, 1L, "running=1&spare=1&open=chat%3Ac-live-1"), "ordinary subscriber without live= opens")
+  // Drain opening frames.
+  while inbox.input.try_recv() is Ok(Some(_)) {}
+
+  // Shared production wiring: `MemberEvents::transcript_lengths()`.
+  let lengths = ev.transcript_lengths()
+  // Establish initial persisted baseline in memory (DB already has initial_n -> 0 notifications).
+  lengths.note(db, "chat:c-live-1", initial_n.to_int64(), 1000L)
+  debug_assert(!ev.shared.sessions.reading && !(lane_take(ev) is Some(_)), "same initial length must not notify")
+
+  let events_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(32)
+  let events = match events_res { Ok(m) => m; Err(e) => panic(e) }
+  let input = cls_make_input(box, events, "chat:c-live-1", "turn-1", rid)
+  let state = CodexState::{
+    profile: "cx",
+    sessions: box,
+    pending: Map::new(),
+    turns: Map::new(),
+    loaded: Map::new(),
+    refused: Map::new(),
+    next_id: 2,
+    ready: true, waits: CodexWaits::new(),
+  }
+  let run = CodexRun::none()
+  codex_follow(state, run, CodexTurn::{ input: input, options: "{}", prompt: "", stop: input.stop, service_tier: "" }, "rt-1")
+  let write = fn(_ : String) -> Result[Unit, String] { Ok(()) }
+
+  // Append real Codex response_item entries on disk ending with function_call sleep (duration_ms=194000).
+  let extra = target_n - initial_n
+  debug_assert(extra >= 2, "target_n must exceed initial_n by at least 2")
+  for i in initial_n..<(target_n - 2) {
+    rollout = rollout + cls_codex_msg_line(i)
+  }
+  rollout = rollout + cls_codex_chat_post_line(target_n - 2)
+  rollout = rollout + cls_codex_sleep_line()
+  debug_assert(station_sys::write_file_atomic(rollout_path, rollout.to_bytes()), "write grown codex rollout")
+
+  // Drive chat_post started -> chat_post completed -> sleep started while turn is still unfinished.
+  let _ = codex_frame(write, state, cls_parse("{\"method\":\"turn/started\",\"params\":{\"threadId\":\"" + rid + "\",\"turn\":{\"id\":\"rt-1\"}}}"))
+  let _ = codex_frame(write, state, cls_parse("{\"method\":\"item/started\",\"params\":{\"threadId\":\"" + rid + "\",\"turnId\":\"rt-1\",\"item\":{\"type\":\"mcpToolCall\",\"id\":\"cp-1\",\"server\":\"stillfail\",\"tool\":\"chat_post\"}}}"))
+  let _ = codex_frame(write, state, cls_parse("{\"method\":\"item/completed\",\"params\":{\"threadId\":\"" + rid + "\",\"turnId\":\"rt-1\",\"item\":{\"type\":\"mcpToolCall\",\"id\":\"cp-1\",\"server\":\"stillfail\",\"tool\":\"chat_post\"}}}"))
+  let _ = codex_frame(write, state, cls_parse("{\"method\":\"item/started\",\"params\":{\"threadId\":\"" + rid + "\",\"turnId\":\"rt-1\",\"item\":{\"type\":\"sleep\",\"id\":\"slp-1\",\"durationMs\":194000,\"startedAtMs\":1797499399658,\"completedAtMs\":null}}}"))
+  let mut requested = 0
+  for pair in cls_drain_live(box) {
+    if is_live_step_refresh_payload(pair.1) {
+      let _ = lengths.request_refresh(pair.0)
+      requested = requested + 1
+    }
+  }
+  debug_assert(requested >= 3, "codex_frame start/completed/sleep steps requested length refresh")
+
+  // Drain off-actor reader queue and read real on-disk length via production `readops_local::session_transcript_length`.
+  let drained = lengths.reader.drain_pending(clear_wake=true)
+  debug_assert(drained.length() == 1 && drained[0].0 == "chat:c-live-1", "coalesced refresh for chat:c-live-1")
+  let client = builders_core::ShellClient::new()
+  let rstate = readops_core::ReaderState::new(client, transcript_path_sep())
+  let disk_len = match readops_local::session_transcript_length(db, rstate, dir, drained[0].0) {
+    Some(n) => n
+    None => panic("expected real on-disk codex rollout length")
+  }
+  debug_assert(disk_len == target_n.to_int64(), "real on-disk codex rollout length mismatch: expected " + target_n.to_string() + ", got " + disk_len.to_string())
+
+  // Apply disk-read length (coalesced under 30s window) and advance virtual clock to flush.
+  debug_assert(lengths.apply_read(db, drained[0].0, drained[0].1, disk_len, 2000L), "apply_read disk_len")
+  debug_assert(lengths.delay(2000L) == Some(LENGTHS_GATHER_MS), "subsequent update coalesces under LENGTHS_GATHER_MS")
+  lengths.tick(db, 2000L + LENGTHS_GATHER_MS)
+  debug_assert(ev.shared.sessions.reading, "transcript length growth triggered tell_sessions")
+  let job = session_job(ev)
+  job.execute(ReadConn::of(db), events_now())
+  session_done(ev, box)
+
+  let mut session_frame = ""
+  while true {
+    match inbox.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::More(tok, text, false))) if tok == 1L => {
+        if text.contains("event: session\n") && text.contains("\"key\":\"chat:c-live-1\"") {
+          session_frame = text
+        }
+      }
+      _ => break
+    }
+  }
+  let want_len = "\"transcriptLength\":" + target_n.to_string()
+  debug_assert(session_frame != "", "ordinary running/spare/open subscriber must receive session event while turn is still running")
+  debug_assert(session_frame.contains(want_len), "expected " + want_len + " in: " + session_frame)
+  debug_assert(session_frame.contains("\"running\":true"), "expected running=true in: " + session_frame)
+  debug_assert(session_frame.contains("\"runtimeSessionId\":\"" + rid + "\""), "expected runtimeSessionId in: " + session_frame)
+  debug_assert(session_frame.contains("\"turns\":1"), "expected turns=1 in: " + session_frame)
+
+  // Unchanged length (including after restart with empty in-memory written_value) must NOT trigger tell_sessions.
+  let lengths_restarted = ev.transcript_lengths()
+  lengths_restarted.note(db, "chat:c-live-1", disk_len, 2000L + LENGTHS_GATHER_MS + 100L)
+  debug_assert(!ev.shared.sessions.reading && !(lane_take(ev) is Some(_)), "unchanged length after restart must not notify tell_sessions")
+
+  ev.gone(1L)
+  events.stop()
+  host_native::release_shell()
+  db.close()
+  session_frame
+}
+
+test "codex live steps: unfinished turn disk rollout growth notifies ordinary running/spare/open subscriber with new transcriptLength" (w : World) {
+  let _ = cls_run_unfinished_rollout_notify(w, 6, 417)
+}

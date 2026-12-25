@@ -1,6 +1,14 @@
 import "base_codec"
 import "crypto"
 import "sql_db"
+import "station_drivers"
+
+let CLAUDE_RATE_LIMIT_WINDOWS : Array[(String, String, Int, String, String)] = [
+  ("five_hour", "5 小时", 300, "rolling", ""),
+  ("seven_day", "每周", 10080, "weekly", ""),
+  ("seven_day_opus", "每周 · Opus", 10080, "weekly", "Opus"),
+  ("seven_day_sonnet", "每周 · Sonnet", 10080, "weekly", "Sonnet"),
+]
 
 // The allowance `info` tells at `at`, over what was told of the same login before: seen in a chat (a turn's) or read
 // now (a probe's, accounts/index.ts `#keepTold`).
@@ -8,8 +16,9 @@ fn usage_reading(info : RateLimitInfo, before : Option[ProfileReading], at : Int
   let windows : Array[QuotaWindow] = []
   let mut changed = false
   let unified = info.unified_windows.unwrap_or(base_codec::json_null())
-  for choice in [("five_hour","5 小时",300),("seven_day","每周",10080),("seven_day_opus","每周 · Opus",10080),("seven_day_sonnet","每周 · Sonnet",10080)] {
-    let (name,label,minutes) = choice
+  for choice in CLAUDE_RATE_LIMIT_WINDOWS {
+    let (name, label, minutes, kind, models) = choice
+    let group = if models == "" { None } else { Some(models) }
     let mut sample = match UsageWindow::from_json_value(prop(unified,name)) { Ok(v) => Some(v); Err(_) => None }
     if sample.is_none() && info.rate_limit_type == Some(name) {
       sample = Some(UsageWindow::{utilization:info.utilization,resets_at:info.resets_at,status:info.status})
@@ -21,7 +30,7 @@ fn usage_reading(info : RateLimitInfo, before : Option[ProfileReading], at : Int
         if rejected || v.utilization.is_some() {
           let pct = v.utilization.unwrap_or(0.0)*100.0
           let reset = match v.resets_at { Some(n) if n>=0.0 && n<9.0e18 => Some(if n>1.0e12 { n.to_int64() } else { (n*1000.0).to_int64() }); _ => None }
-          windows.push(QuotaWindow::{label:label,minutes:minutes,resets_at:reset,used_percent:if rejected || pct>=100.0 { 100 } else if pct<=0.0 { 0 } else { (pct+0.5).to_int() }})
+          windows.push(QuotaWindow::{label:label,kind:Some(kind),group:group,minutes:minutes,resets_at:reset,used_percent:if rejected || pct>=100.0 { 100 } else if pct<=0.0 { 0 } else { (pct+0.5).to_int() }})
           changed = true
           added = true
         }
@@ -29,7 +38,7 @@ fn usage_reading(info : RateLimitInfo, before : Option[ProfileReading], at : Int
       None => ()
     }
     if !added {
-      match before { Some(previous) => { for old in previous.windows { if old.label==label { windows.push(old); break } } }; None => () }
+      match before { Some(previous) => { for old in previous.windows { if old.label==label { windows.push(QuotaWindow::{..old,kind:Some(kind),group:group}); break } } }; None => () }
     }
   }
   if !changed { return None }
@@ -39,50 +48,368 @@ fn usage_reading(info : RateLimitInfo, before : Option[ProfileReading], at : Int
   Some(ProfileReading::{state:"ok",detail:None,windows:windows,checked_at:at,seen_at:if seen { Some(at) } else { None },extra_usage:extra})
 }
 
-// What a turn's `rate_limit_event` told of its token login's allowance, kept as seen in a chat now: the profile it is
-// of and whether its copies on other stations go by it otherwise now (None: nothing kept).
-fn keep_usage(w : World, db : sql_db::Db, owner : TurnOwner, tokens : TokenQuotas, key : String, turn : String, generation : String, raw : String) -> Result[Option[(String,Bool)],sql_db::SqlError] {
-  keep_usage_at(db, owner, tokens, key, turn, generation, raw, clock_now_ms(w), fn(id : String) -> Option[String] {
-    let profile = match profile_config(w,owner.data,id,"claude") { Ok(p) if !p.machine => p; _ => return None }
-    match claude_token(w,profile) { Ok(Some(token)) => Some(token); _ => None }
-  })
+// Losslessly merges a passive `rate_limit_event` (`info`) over a local OAuth Claude subscription's stored quota JSON
+// (`stored`): replaces only the standard windows reported by `info`, preserves all non-standard / model-scoped
+// windows (`scoped`), `resets`, `resetCount`, `resetExpiries`, and `plan`, updates `extraUsage` only when explicitly
+// signaled, and NEVER writes `seenAt` (reserved for `setup-token` logins).
+fn merge_oauth_usage_json(info : RateLimitInfo, stored : Option[base_codec::Json], at : Int64) -> Option[(base_codec::Json, String)] {
+  let prev_ok = match stored {
+    Some(j) if field(j, "state") == "ok" => Some(j)
+    _ => None
+  }
+  let prev_windows : Array[base_codec::Json] = match prev_ok {
+    Some(j) => match prop(j, "windows") { Arr(ws) => ws; _ => [] }
+    None => []
+  }
+  let windows : Array[base_codec::Json] = []
+  let mut changed = false
+  let unified = info.unified_windows.unwrap_or(base_codec::json_null())
+  for choice in CLAUDE_RATE_LIMIT_WINDOWS {
+    let (name, label, minutes, kind, group) = choice
+    let mut sample = match UsageWindow::from_json_value(prop(unified, name)) { Ok(v) => Some(v); Err(_) => None }
+    if sample.is_none() && info.rate_limit_type == Some(name) {
+      sample = Some(UsageWindow::{ utilization: info.utilization, resets_at: info.resets_at, status: info.status })
+    }
+    let mut added = false
+    match sample {
+      Some(v) => {
+        let rejected = v.status == Some("rejected") || (info.rate_limit_type == Some(name) && info.status == Some("rejected"))
+        if rejected || v.utilization.is_some() {
+          let pct = v.utilization.unwrap_or(0.0) * 100.0
+          let mut reset = match v.resets_at { Some(n) if n >= 0.0 && n < 9.0e18 => Some(if n > 1.0e12 { n.to_int64() } else { (n * 1000.0).to_int64() }); _ => None }
+          if reset.is_none() {
+            for old in prev_windows {
+              if field(old, "label") == label {
+                match prop(old, "resetsAt") {
+                  Num(n, _) if n.to_int64() > at => reset = Some(n.to_int64())
+                  _ => ()
+                }
+                break
+              }
+            }
+          }
+          let used = if rejected || pct >= 100.0 { 100 } else if pct <= 0.0 { 0 } else { (pct + 0.5).to_int() }
+          windows.push(make_window(label, kind, group, used, reset, Some(minutes), ""))
+          changed = true
+          added = true
+        }
+      }
+      None => ()
+    }
+    if !added {
+      for old in prev_windows {
+        if field(old, "label") == label {
+          windows.push(old)
+          break
+        }
+      }
+    }
+  }
+  if !changed { return None }
+  // Preserve any non-standard windows (e.g. model-scoped entries stored inside `windows`).
+  for old in prev_windows {
+    let ol = field(old, "label")
+    let mut is_std = false
+    for c in CLAUDE_RATE_LIMIT_WINDOWS { if c.1 == ol { is_std = true; break } }
+    if !is_std { windows.push(old) }
+  }
+  let prev_extra : Option[Bool] = match prev_ok {
+    Some(j) => match prop(j, "extraUsage") { Bool(b) => Some(b); _ => None }
+    None => None
+  }
+  let extra = if info.is_using_overage == Some(true) || info.overage_status == Some("allowed") || info.overage_status == Some("allowed_warning") {
+    Some(true)
+  } else if info.overage_disabled_reason.unwrap_or("") != "" {
+    Some(false)
+  } else {
+    prev_extra
+  }
+  let wins_arr = base_codec::json_arr(windows)
+  let hour_windows : Array[base_codec::Json] = []
+  for w in windows { hour_windows.push(w) }
+  let fs : Array[(String, base_codec::Json)] = [
+    ("state", base_codec::json_str("ok")),
+    ("windows", wins_arr),
+    ("detail", base_codec::json_null()),
+    ("checkedAt", sql_db::int64_to_json(at)),
+  ]
+  match extra { Some(b) => fs.push(("extraUsage", base_codec::json_bool(b))); None => () }
+  match prev_ok {
+    Some(j) => {
+      match prop(j, "scoped") {
+        Arr(sc) => { for w in sc { hour_windows.push(w) } }
+        _ => ()
+      }
+      for k in ["scoped", "resets", "resetCount", "resetExpiries", "plan"] {
+        let v = prop(j, k)
+        if !(v is Null) { fs.push((k, v)) }
+      }
+    }
+    None => ()
+  }
+  Some((base_codec::json_obj(fs), base_codec::json_stringify(base_codec::json_arr(hour_windows))))
 }
 
-fn keep_usage_at(db : sql_db::Db, owner : TurnOwner, tokens : TokenQuotas, key : String, turn : String, generation : String, raw : String, at : Int64, token_of : (String) -> Option[String]) -> Result[Option[(String,Bool)],sql_db::SqlError] {
+fn usage_info_rejected(info : RateLimitInfo) -> Bool {
+  if info.status == Some("rejected") { return true }
+  match info.unified_windows {
+    Some(Obj(fs)) => {
+      for kv in fs {
+        if field(kv.1, "status") == "rejected" { return true }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+fn quota_json_window_full(j : Option[base_codec::Json]) -> Bool {
+  match j {
+    Some(v) if field(v, "state") == "ok" => match prop(v, "windows") {
+      Arr(ws) => {
+        for w in ws {
+          match prop(w, "usedPercent") {
+            Num(n, _) if n >= 100.0 => return true
+            _ => ()
+          }
+        }
+        false
+      }
+      _ => false
+    }
+    _ => false
+  }
+}
+
+fn same_passive_claude_windows(a : base_codec::Json, b : base_codec::Json, at : Int64) -> Bool {
+  let na = normalize_quota_windows_comparable(a, Some(at))
+  let nb = normalize_quota_windows_comparable(b, Some(at))
+  match (na, nb) {
+    (Arr(wa), Arr(wb)) => {
+      if wa.length() != wb.length() { return false }
+      for i in 0..<wa.length() {
+        let x = wa[i]
+        let y = wb[i]
+        if field(x, "label") != field(y, "label") { return false }
+        if field(x, "scope") != field(y, "scope") { return false }
+        if base_codec::json_stringify(prop(x, "usedPercent")) != base_codec::json_stringify(prop(y, "usedPercent")) { return false }
+        if base_codec::json_stringify(prop(x, "resetsAt")) != base_codec::json_stringify(prop(y, "resetsAt")) { return false }
+      }
+      true
+    }
+    (Null, Null) => true
+    _ => false
+  }
+}
+
+fn same_passive_claude_quota(a : Option[base_codec::Json], b : base_codec::Json, at : Int64) -> Bool {
+  let prev = match a { Some(j) if field(j, "state") == "ok" => j; _ => return false }
+  if field(b, "state") != "ok" { return false }
+  if base_codec::json_stringify(prop(prev, "extraUsage")) != base_codec::json_stringify(prop(b, "extraUsage")) { return false }
+  if (prop(prev, "restricted") is Bool(true)) != (prop(b, "restricted") is Bool(true)) { return false }
+  if !same_passive_claude_windows(prop(prev, "windows"), prop(b, "windows"), at) { return false }
+  same_passive_claude_windows(prop(prev, "scoped"), prop(b, "scoped"), at)
+}
+
+fn oauth_passive_should_write(info : RateLimitInfo, stored : Option[base_codec::Json], merged : base_codec::Json, at : Int64) -> Bool {
+  let prev_ok = match stored { Some(j) if field(j, "state") == "ok" => true; _ => false }
+  let same = same_passive_claude_quota(stored, merged, at)
+  let prev_full = quota_json_window_full(stored)
+  let next_full = quota_json_window_full(Some(merged))
+  let full_changed = prev_full != next_full || (usage_info_rejected(info) && !prev_full)
+  let last_at = quota_checked_at_ms(stored)
+  let elapsed = at - last_at
+  !prev_ok || !same || full_changed || last_at <= 0L || elapsed < 0L || elapsed >= CLAUDE_PASSIVE_WRITE_THROTTLE_MS
+}
+
+fn quota_checked_at_ms(j : Option[base_codec::Json]) -> Int64 {
+  match j {
+    Some(v) => match prop(v, "checkedAt") { Num(n, _) => n.to_int64(); _ => 0L }
+    None => 0L
+  }
+}
+
+fn write_usage_json(t : sql_db::Db, id : String, quota_json : String, wins_json : String, at : Int64) -> Result[Unit, sql_db::SqlError] {
+  let pid = base_codec::json_str(id)
+  let ts = sql_db::int64_to_json(at)
+  let _ = t.run_profile_status_profile(
+    "INSERT INTO profile_status(profile,quota_json,quota_at) VALUES(?,?,?) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json,quota_at=excluded.quota_at",
+    [pid, base_codec::json_str(quota_json), ts],
+    id,
+  )?
+  write_usage_hour(t, id, at / 3600000L, wins_json, at)
+}
+
+fn is_setup_token_oauth_json(login : base_codec::Json) -> Bool {
+  if field(login, "refreshToken") != "" { return false }
+  match prop(login, "scopes") {
+    Arr(items) => {
+      for item in items {
+        if item is Str(s) && s == "user:profile" { return false }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+fn usage_token_kind(w : World, owner : TurnOwner, id : String) -> Option[(String, Bool)] {
+  let profile = match profile_config(w, owner.data, id, "claude") {
+    Ok(p) if !p.machine && !p.borrowed && station_drivers::access_kind_eq(p.access_kind, station_drivers::AccessKind::Subscription) => p
+    _ => return None
+  }
+  let doc = match disk_json(w, profile.home + "/.credentials.json") {
+    Ok(c) => c
+    Err(_) => return None
+  }
+  let login = prop(doc, "claudeAiOauth")
+  if is_setup_token_oauth_json(login) {
+    return match setup_access(w, login) {
+      Ok(Some(token)) => Some((token, true))
+      _ => None
+    }
+  }
+  let tok = field(login, "accessToken")
+  if tok != "" { Some((tok, false)) } else { None }
+}
+
+fn usage_source_kind(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, generation : String, raw : String, token_kind_of : (String) -> Option[(String, Bool)]) -> Result[Option[(RateLimitInfo, String, Bool)], sql_db::SqlError] {
   let info = match RateLimitInfo::from_json(raw) { Ok(info) => info; Err(e) => return Err(reject(e)) }
   let run_profile = match owner.active.get(key) { Some(r) if r.turn==turn => r.profile; _ => return Ok(None) }
   let row = match db.first("SELECT profile FROM sessions WHERE key=? AND archived_at IS NULL",[base_codec::json_str(key)])? { Some(r) => r; None => return Ok(None) }
   let id = if run_profile != "" { run_profile } else { text_column(row,"profile") }
-  match token_of(id) { Some(token) if crypto::sha256_hex(token.to_bytes()) == generation => (); _ => return Ok(None) }
+  let is_setup = match token_kind_of(id) { Some((token, s)) if crypto::sha256_hex(token.to_bytes()) == generation => s; _ => return Ok(None) }
+  Ok(Some((info, id, is_setup)))
+}
+
+fn usage_prev_quota(db : sql_db::Db, owner : TurnOwner, profiles : ProfileDoor, key : String, turn : String) -> Option[base_codec::Json] {
+  let run_profile = match owner.active.get(key) { Some(r) if r.turn == turn => r.profile; _ => return None }
+  let id = if run_profile != "" {
+    run_profile
+  } else {
+    match db.first("SELECT profile FROM sessions WHERE key=? AND archived_at IS NULL", [base_codec::json_str(key)]) {
+      Ok(Some(row)) => text_column(row, "profile")
+      _ => return None
+    }
+  }
+  if id == "" { return None }
+  profiles.status_of_with_pending(db, id).1
+}
+
+fn write_usage(t : sql_db::Db, id : String, q : ProfileReading, at : Int64) -> Result[String,sql_db::SqlError] {
   let pid = base_codec::json_str(id)
-  // (what the transaction kept: whether its copies go by it otherwise now)
-  let moved : Array[Bool] = []
-  db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-    let mut stored : Option[base_codec::Json] = None
-    let previous = match t.first("SELECT quota_json FROM profile_status WHERE profile=?",[pid])? {
-      Some(r) => match base_codec::json_parse(text_column(r,"quota_json")) {
-        Ok(j) => {
-          if prop(j,"restricted") is Bool(true) { return Ok(()) }
-          stored = Some(j)
-          match ProfileReading::from_json_value(j) { Ok(q) if owner.quota_generation.get(id)==Some(generation) && q.state=="ok" => Some(q); _ => None }
-        }
-        _ => None
-      }
+  let ts = sql_db::int64_to_json(at)
+  let _ = t.run_profile_status_profile("INSERT INTO profile_status(profile,quota_json,quota_at) VALUES(?,?,?) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json,quota_at=excluded.quota_at",[pid,base_codec::json_str(q.to_json()),ts], id)?
+  let wins_json = usage_windows(q)
+  write_usage_hour(t,id,at/3600000L,wins_json,at)?
+  Ok(wins_json)
+}
+
+fn usage_windows(q : ProfileReading) -> String {
+  let wins : Array[base_codec::Json] = []
+  for window in q.windows { wins.push(window.to_json_value()) }
+  let wins_json = base_codec::json_stringify(base_codec::json_arr(wins))
+  wins_json
+}
+
+fn write_usage_hour(t : sql_db::Db, id : String, hour : Int64, wins_json : String, at : Int64) -> Result[Unit,sql_db::SqlError] {
+  let pid = base_codec::json_str(id)
+  let hh = sql_db::int64_to_json(hour)
+  let ts = sql_db::int64_to_json(at)
+  let _ = t.run("INSERT INTO profile_quota_hours(profile,hour,windows_json,at) VALUES(?,?,?,?) ON CONFLICT(profile,hour) DO UPDATE SET windows_json=excluded.windows_json,at=excluded.at",[pid,hh,base_codec::json_str(wins_json),ts])?
+  let _ = t.run("DELETE FROM profile_quota_hours WHERE profile=? AND hour<?-192",[pid,hh])?
+  Ok(())
+}
+
+// What a turn's `rate_limit_event` told of its local non-borrowed Claude subscription's allowance:
+// `setup-token` keeps its existing `seenAt` / `quota_generation` contract; normal OAuth losslessly merges standard
+// windows while preserving `/api/oauth/usage`-only fields, throttles identical writes to 60s, and defers active
+// fallback polling to 6h ± 1h (accounts/index.ts `claudeRateLimit`).
+fn keep_usage_actor(w : World, db : sql_db::Db, owner : TurnOwner, profiles : ProfileDoor, key : String, turn : String, generation : String, raw : String, now_mono : Int64) -> Result[Option[(String,Bool,Bool,Bool)],sql_db::SqlError] {
+  keep_usage_actor_classified(
+    db, owner, profiles, key, turn, generation, raw, now_mono, clock_now_ms(w),
+    fn(_ : String) -> Option[String] { None },
+    token_kind_of=Some(fn(id : String) -> Option[(String, Bool)] { usage_token_kind(w, owner, id) }),
+  )
+}
+
+fn keep_usage_actor_at(db : sql_db::Db, owner : TurnOwner, profiles : ProfileDoor, key : String, turn : String, generation : String, raw : String, now_mono : Int64, at : Int64, token_of : (String) -> Option[String]) -> Result[Option[(String,Bool,Bool)],sql_db::SqlError] {
+  match keep_usage_actor_classified(db,owner,profiles,key,turn,generation,raw,now_mono,at,token_of)? {
+    Some((id,moved,changed,_)) => Ok(Some((id,moved,changed)))
+    None => Ok(None)
+  }
+}
+
+fn keep_usage_actor_classified(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  profiles : ProfileDoor,
+  key : String,
+  turn : String,
+  generation : String,
+  raw : String,
+  now_mono : Int64,
+  at : Int64,
+  token_of : (String) -> Option[String],
+  is_setup_token~ : (String) -> Bool = fn(_ : String) -> Bool { true },
+  token_kind_of~ : Option[(String) -> Option[(String, Bool)]] = None,
+  random~ : () -> Double = fn() -> Double { crypto_rand_unit() },
+) -> Result[Option[(String,Bool,Bool,Bool)],sql_db::SqlError] {
+  let resolve_kind = match token_kind_of {
+    Some(f) => f
+    None => fn(id : String) -> Option[(String, Bool)] { match token_of(id) { Some(t) => Some((t, is_setup_token(id))); None => None } }
+  }
+  let (info, id, setup) = match usage_source_kind(db, owner, key, turn, generation, raw, resolve_kind)? { Some(v) => v; None => return Ok(None) }
+  if profiles.tokens.borrowed.auth_revoked.contains(id) { return Ok(None) }
+  let (check,stored) = profiles.read_pending_status(db,id)?
+  match check { Some(c) if field(c,"state") == "login" => return Ok(None); _ => () }
+  match stored { Some(j) if prop(j,"restricted") is Bool(true) => return Ok(None); _ => () }
+  if setup {
+    let previous = match profiles.reading(owner,id,generation,stored) {
+      Some(j) => match ProfileReading::from_json_value(j) { Ok(q) => Some(q); _ => None }
       None => None
     }
-    let q = match usage_reading(info,previous,at,true) { Some(r) => r; None => return Ok(()) }
-    moved.push(quota_moved(stored,q.to_json_value()))
+    let q = match usage_reading(info,previous,at,true) { Some(r) => r; None => return Ok(None) }
+    let value = q.to_json_value()
+    let moved = quota_moved(stored,value)
+    let changed = moved || !same_profile_quota(stored,value,check,at)
+    let urgent = moved || quota_urgent_transition(stored,Some(value))
+    let batch = profiles.tokens.status_writes
+    let hour = at/3600000L
+    // Preserve a previous hour even if the wall clock moved backwards.
+    let crossed = match batch.rows.get(id) { Some(row) => match row.quota_hour { Some(h) => h.0 != hour; None => false }; None => false }
+    if (changed || crossed) && batch.rows.contains(id) { let _ = profiles.flush_status_writes(db,now_mono,only=Some(id))? }
     account_summary_due()
-    let ts = sql_db::int64_to_json(at)
-    let hh = sql_db::int64_to_json(at/3600000L)
-    let _ = t.run("INSERT INTO profile_status(profile,quota_json,quota_at) VALUES(?,?,?) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json,quota_at=excluded.quota_at",[pid,base_codec::json_str(q.to_json()),ts])?
-    let wins : Array[base_codec::Json] = []
-    for window in q.windows { wins.push(window.to_json_value()) }
-    let _ = t.run("INSERT INTO profile_quota_hours(profile,hour,windows_json,at) VALUES(?,?,?,?) ON CONFLICT(profile,hour) DO UPDATE SET windows_json=excluded.windows_json,at=excluded.at",[pid,hh,base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(wins))),ts])?
-    let _ = t.run("DELETE FROM profile_quota_hours WHERE profile=? AND hour<?-192",[pid,hh])?
-    Ok(())
-  })?
-  if moved.length() == 0 { return Ok(None) }
-  tokens.told_now(owner,id,generation)
-  Ok(Some((id,moved[0])))
+    if changed {
+      let wins = db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] { write_usage(t,id,q,at) })?
+      pace_read_note_quota_upsert(owner.data,id,hour,at,wins)
+    } else {
+      batch.queue(id,None,Some((q.to_json(),Some(at))),now_mono,quota_hour=Some((hour,usage_windows(q),at)))
+    }
+    profiles.tokens.told_now(owner,id,generation)
+    return Ok(Some((id,moved,changed,urgent)))
+  }
+  // Normal OAuth subscription: lossless merge + 60s same-value throttle + 6h ± 1h fallback deferral.
+  let (merged, wins_json) = match merge_oauth_usage_json(info, stored, at) { Some(v) => v; None => return Ok(None) }
+  if !oauth_passive_should_write(info, stored, merged, at) {
+    if !profiles.quota_polling_paused(db, id) {
+      profiles.tokens.defer_claude_passive_due(id, at, random=random)
+    }
+    return Ok(Some((id, false, false, false)))
+  }
+  let was_blocked = match stored { Some(j) if field(j, "state") == "blocked" => true; _ => false }
+  let moved = quota_moved(stored, merged)
+  let urgent = moved || quota_urgent_transition(stored, Some(merged))
+  let batch = profiles.tokens.status_writes
+  let hour = at / 3600000L
+  if batch.rows.contains(id) { let _ = profiles.flush_status_writes(db, now_mono, only=Some(id))? }
+  account_summary_due()
+  let merged_str = base_codec::json_stringify(merged)
+  db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { write_usage_json(t, id, merged_str, wins_json, at) })?
+  if was_blocked { profiles.login_cooldown.clear(id) }
+  pace_read_note_quota_upsert(owner.data, id, hour, at, wins_json)
+  if !profiles.quota_polling_paused(db, id) {
+    profiles.tokens.defer_claude_passive_due(id, at, random=random)
+  }
+  Ok(Some((id, moved, true, urgent)))
 }

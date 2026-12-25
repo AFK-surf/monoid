@@ -28,7 +28,7 @@ fn sched_scratch(name : String) -> String {
 fn sched_j(s : String) -> base_codec::Json { match base_codec::json_parse(s) { Ok(j) => j; Err(e) => panic(e) } }
 
 fn sched_db() -> sql_db::Db {
-  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   sched_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "install station_store schema")
   db
 }
@@ -52,6 +52,9 @@ fn sched_pad(n : Int) -> String {
   for _ in 0..<n { parts.push("x") }
   parts.join("")
 }
+
+// SCHED_T_POLICY turned off, its rules kept.
+let SCHED_T_OFF : String = SCHED_T_POLICY.replace("\"mode\":\"enforce\"", "\"mode\":\"off\"")
 
 let SCHED_T_SHADOW : String = "{\"version\":1,\"mode\":\"shadow\",\"pools\":[],\"rules\":[]}"
 
@@ -110,14 +113,15 @@ test "a policy is kept as sched_core normalizes it; which stands is decided with
   sched_must(x.same(y) && y.same(z), "associative and commutative")
 }
 
-test "the policy API: members read, owners and admins write the next epoch, a stale write refused, the store's own table" {
+test "the policy API: members read, owners and admins write the next epoch, a stale write refused, the store's own table" (w : World) {
+  station_sys::set_world(w)
   let dir = sched_scratch("sched-policy")
   let db = sched_db()
   let ev = open_member_events(dir, db, None)
   let member = viewer_of("w1", true, "member")
   let admin = viewer_of("w1", true, "admin")
   let none = sched_of(sched_policy_get(db, sched_ask(member, "GET", ""), SchedShadow::new()))
-  sched_must(base_codec::json_stringify(none) == "{\"ok\":true,\"epoch\":0,\"policyHash\":\"\",\"policy\":null,\"shadowStats\":{\"evaluated\":0,\"diverged\":0,\"lastDivergences\":[]}}", "none yet: " + base_codec::json_stringify(none))
+  sched_must(base_codec::json_stringify(none) == "{\"ok\":true,\"epoch\":0,\"policyHash\":\"\",\"policy\":null,\"canEdit\":false,\"shadowStats\":{\"evaluated\":0,\"diverged\":0,\"lastDivergences\":[]}}", "none yet: " + base_codec::json_stringify(none))
   sched_must(sched_policy_get(db, sched_ask(host_mesh::Viewer::{ ..member, sub: "" }, "GET", ""), SchedShadow::new()).status == 403, "no person, none")
   sched_must(sched_policy_get(db, sched_ask(host_mesh::Viewer::{ ..member, workspace: "" }, "GET", ""), SchedShadow::new()).status == 403, "no workspace, none")
   let (m, mc) = sched_policy_put(db, ev, sched_ask(member, "PUT", sched_put_body(SCHED_T_POLICY, "")))
@@ -223,6 +227,11 @@ test "explain and simulate: the policy given, kept or the default, over the worl
   sched_must(sched_policy_merge(db, "w1", sched_kept(SCHED_T_SHADOW)) is Ok(_), "kept")
   match sched_eval_policy(db, "w1", base_codec::json_obj([])) { Ok((p, d)) => sched_must(!d && field(p, "mode") == "shadow", "the kept one"); Err(e) => panic(e) }
   match sched_eval_policy(db, "w1", base_codec::json_obj([("policy", policy)])) { Ok((p, d)) => sched_must(!d && field(p, "mode") == "enforce", "the one given"); Err(e) => panic(e) }
+  // (the one kept turned off: the default, as with none kept; a policy or a world given means what it meant)
+  sched_must(sched_policy_merge(db, "w1", SchedPolicy::{ ..sched_kept(SCHED_T_OFF), epoch: 2L }) is Ok(_), "off kept")
+  match sched_eval_policy(db, "w1", base_codec::json_obj([])) { Ok((p, d)) => sched_must(d && base_codec::json_stringify(p) == base_codec::json_stringify(default_policy()), "off: the default"); Err(e) => panic(e) }
+  match sched_eval_policy(db, "w1", base_codec::json_obj([("policy", policy)])) { Ok((p, d)) => sched_must(!d && field(p, "mode") == "enforce", "off kept: the one given"); Err(e) => panic(e) }
+  match sched_eval_policy(db, "w1", base_codec::json_obj([("world", world)])) { Ok((p, d)) => sched_must(!d && field(p, "mode") == "off", "over a world given: the one kept"); Err(e) => panic(e) }
   // (the stations as they say they are now: this one, a peer with its scheduling, one that did not answer)
   let dir_rows = [
     sched_j("{\"id\":\"node-a\",\"here\":true,\"os\":\"linux\",\"arch\":\"x64\",\"load\":{\"cpus\":8,\"loadAvg\":[1,2,3],\"memory\":{\"totalBytes\":17179869184},\"disk\":{\"freeBytes\":1073741824},\"running\":{\"turns\":2}},\"scheduling\":{\"labels\":{\"pool\":\"general\"},\"taints\":[],\"taskCpuSlots\":4}}"),
@@ -299,7 +308,8 @@ test "a profile's share selector is read the one way by a decision and by the sh
   sched_must(host_upkeep::share_selector_lends(absent, base_codec::json_null()) && !host_upkeep::share_selector_lends(absent, sched_j(east)), "DoesNotExist: the station with no labels, not the one with the label")
 }
 
-test "PUT /scheduling/station: config.json's scheduling written through the one writer, the rest kept, null clears" {
+test "PUT /scheduling/station: config.json's scheduling written through the one writer, the rest kept, null clears" (w : World) {
+  station_sys::set_world(w)
   let dir = sched_scratch("sched-station")
   sched_must(station_sys::write_file_atomic(dir + "/config.json", "{\"acceptAutoChats\":true,\"profiles\":[]}".to_bytes()), "config written")
   let update = fn(f : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] { ac_update_config_file(dir, f) }
@@ -307,8 +317,9 @@ test "PUT /scheduling/station: config.json's scheduling written through the one 
   let changed = fn() -> Unit { told.push(1) }
   let admin = viewer_of("w1", true, "admin")
   sched_must(sched_station_put(update, None, sched_ask(viewer_of("w1", true, "member"), "PUT", "{\"scheduling\":null}"), changed).status == 403, "a member changes nothing")
-  sched_must(sched_station_put(update, None, sched_ask(viewer_of("w2", false, "admin"), "PUT", "{\"scheduling\":{\"taskCpuSlots\":1}}"), changed).status == 403, "a joined workspace's admin changes nothing station-wide")
-  sched_must(sched_station_editor(admin) && !sched_station_editor(viewer_of("w2", false, "owner")), "the home workspace's managers alone")
+  sched_must(sched_station_put(update, None, sched_ask(viewer_of("w2", false, "member"), "PUT", "{\"scheduling\":{\"taskCpuSlots\":1}}"), changed).status == 403, "a joined workspace's member changes nothing")
+  sched_must(sched_manager(admin) && sched_manager(viewer_of("w2", false, "owner")) && !sched_manager(viewer_of("w2", false, "viewer")), "the managers of every workspace, no one else")
+  let joined_admin = viewer_of("w2", false, "admin")
   sched_must(sched_station_put(update, None, sched_ask(admin, "PUT", "{\"scheduling\":{\"labels\":{\"p\":\"" + sched_pad(65536) + "\"}}}"), changed).status == 413, "over 64 KiB")
   let bad = sched_station_put(update, None, sched_ask(admin, "PUT", "{\"scheduling\":{\"taskCpuSlots\":2000}}"), changed)
   sched_must(bad.status == 400 && prop(sched_of(bad), "errors") is Arr(_), "checked")
@@ -319,8 +330,26 @@ test "PUT /scheduling/station: config.json's scheduling written through the one 
   let cfg = base_codec::json_obj(read_config_fields_local(dir))
   sched_must(prop(cfg, "acceptAutoChats") is Bool(true) && base_codec::json_stringify(prop(cfg, "scheduling")) == "{\"labels\":{\"pool\":\"edge\"},\"taskCpuSlots\":8}", "kept beside the rest: " + base_codec::json_stringify(cfg))
   sched_must(base_codec::json_stringify(host_upkeep::station_scheduling_of(cfg)) == "{\"labels\":{\"pool\":\"edge\"},\"taskCpuSlots\":8}", "read back as the host description says it")
-  let cleared = sched_station_put(update, Some(plane), sched_ask(admin, "PUT", "{\"scheduling\":null}"), changed)
-  sched_must(cleared.status == 200 && told.length() == 2 && prop(base_codec::json_obj(read_config_fields_local(dir)), "scheduling") is Null, "null clears it")
+  let joined = sched_of(sched_station_get(dir, joined_admin))
+  sched_must(prop(joined, "ok") is Bool(true) && prop(joined, "canEdit") is Bool(true), "joined managers can edit")
+  let said_fields = match joined { Obj(f) => f.length(); _ => 0 }
+  sched_must(said_fields == 3, "ok, scheduling and canEdit alone: nothing of the home workspace's")
+  sched_must(prop(sched_of(sched_station_get(dir, admin)), "canEdit") is Bool(true), "home admin can edit")
+  sched_must(sched_station_get(dir, viewer_of("", false, "member")).status == 403, "workspace required")
+  let read = prop(joined, "scheduling")
+  sched_must(base_codec::json_stringify(read) == base_codec::json_stringify(prop(cfg, "scheduling")), "read the whole scheduling object")
+  let row = base_codec::json_obj([("id", base_codec::json_str("node-a")), ("here", base_codec::json_bool(true)), ("scheduling", read)])
+  let world = sched_world_of([row], cfg, "node-a", "w1", Some("w1"))
+  sched_must(field(prop(values(prop(world, "targets"))[0], "labels"), "pool") == "edge", "station labels projected")
+  let policy = sched_j("{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\"name\":\"pool-a\",\"labels\":{\"pool\":\"edge\"}}],\"rules\":[{\"id\":\"tasks\",\"match\":{\"kind\":\"compute_task\"},\"tiers\":[{\"name\":\"first\",\"pool\":\"pool-a\"}]}]}")
+  for pool in ["edge", "other"] {
+    let request = sched_j("{\"request\":{\"kind\":\"compute_task\",\"require\":{\"labels\":{\"pool\":\"" + pool + "\"}}}}")
+    let answer = sched_of(sched_answer(false, policy, world, request, base_codec::json_int64(1796600000000L)))
+    sched_must((field(prop(prop(answer, "decision"), "selected"), "targetId") == "node-a") == (pool == "edge"), base_codec::json_stringify(answer))
+  }
+  let cleared = sched_station_put(update, Some(plane), sched_ask(joined_admin, "PUT", "{\"scheduling\":null}"), changed)
+  sched_must(base_codec::json_get(sched_of(sched_station_get(dir, admin)), "scheduling") is Some(Null), "cleared scheduling")
+  sched_must(cleared.status == 200 && told.length() == 2 && prop(base_codec::json_obj(read_config_fields_local(dir)), "scheduling") is Null, "a joined workspace's admin clears it")
 }
 
 test "a profile's scheduling fields are kept whole by an edit and by a pause of a copy" {
@@ -330,7 +359,8 @@ test "a profile's scheduling fields are kept whole by an edit and by a pause of 
   sched_must(base_codec::json_stringify(prop(prop(paused, "share"), "selector")) == "{\"all\":true}", "its share's selector kept")
 }
 
-test "PUT /profiles/:id keeps a profile's labels, taints, egress group and share selector it does not name" {
+test "PUT /profiles/:id keeps a profile's labels, taints, egress group and share selector it does not name" (w : World) {
+  station_sys::set_world(w)
   let dir = sched_scratch("sched-profile-edit")
   let prof = sched_j("{\"id\":\"pool-claude-a\",\"name\":\"Claude A\",\"runtime\":\"claude\",\"access\":{\"kind\":\"api_key\",\"apiKey\":\"sk-test\"},\"labels\":{\"tier\":\"gold\"},\"taints\":[{\"key\":\"dedicated\",\"value\":\"formal-proofs\",\"effect\":\"NoSchedule\"}],\"egressGroup\":\"egress-east\",\"share\":{\"selector\":{\"stations\":[\"node-a\"]}}}")
   sched_must(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(base_codec::json_obj([("profiles", base_codec::json_arr([prof]))])).to_bytes()), "config written")
@@ -367,7 +397,8 @@ fn sched_exchange(db_a : sql_db::Db, db_b : sql_db::Db, sync : SchedSync, sent :
   match sched_take_answer(db_a, sync, "w1", key, sent, base_codec::json_obj(at_b.fields()), 0L) { Ok(r) => r; Err(e) => panic(e) }
 }
 
-test "sched.policy: a write while an exchange is under way is told again, never taken as shown, until both keep it" {
+test "sched.policy: a write while an exchange is under way is told again, never taken as shown, until both keep it" (w : World) {
+  station_sys::set_world(w)
   let db_a = sched_db()
   let db_b = sched_db()
   let sync = SchedSync::new()
@@ -399,7 +430,8 @@ test "sched.policy: a write while an exchange is under way is told again, never 
   db_b.close()
 }
 
-test "sched.policy: a failed exchange is asked again after a backoff that doubles, and a success lets it go" {
+test "sched.policy: a failed exchange is asked again after a backoff that doubles, and a success lets it go" (w : World) {
+  station_sys::set_world(w)
   let sync = SchedSync::new()
   let key = sched_key("w1", "node-b")
   let one = sched_kept(SCHED_T_POLICY)
@@ -423,7 +455,8 @@ test "sched.policy: a failed exchange is asked again after a backoff that double
   db.close()
 }
 
-test "the policy API: a write over a policy of the same epoch but another hash refused; key order and size" {
+test "the policy API: a write over a policy of the same epoch but another hash refused; key order and size" (w : World) {
+  station_sys::set_world(w)
   let dir = sched_scratch("sched-policy-hash")
   let db = sched_db()
   let ev = open_member_events(dir, db, None)
@@ -485,7 +518,8 @@ test "the live world: a task-only station or rig takes tasks, never a chat; prof
   sched_must(field(prop(prop(task, "decision"), "selected"), "targetId") == "prover-box-1", "a task runs there: " + base_codec::json_stringify(task))
 }
 
-test "sched.policy: a station from before is let be, with no backoff, until it asks itself" {
+test "sched.policy: a station from before is let be, with no backoff, until it asks itself" (w : World) {
+  station_sys::set_world(w)
   let sync = SchedSync::new()
   let key = sched_key("w1", "node-b")
   let one = sched_kept(SCHED_T_POLICY)
@@ -502,6 +536,17 @@ test "sched.policy: a station from before is let be, with no backoff, until it a
   sync.sent(key)
   sync.failed(key, 1000L, why="peer transport busy")
   sched_must(sync.delay(1000L) == 1000L, "a passing failure waits out the backoff")
+}
+
+test "the live world: a station reading share selectors is on the whitelist by its label alone, one from before by acceptAutoChats" {
+  let rows = [
+    sched_j("{\"id\":\"node-a\",\"acceptAutoChats\":true,\"shareSelector\":true}"),
+    sched_j("{\"id\":\"node-b\",\"acceptAutoChats\":false,\"shareSelector\":true,\"scheduling\":{\"labels\":{\"工作区白名单\":\"true\"}}}"),
+    sched_j("{\"id\":\"node-c\",\"acceptAutoChats\":true}"),
+  ]
+  let cfg = sched_j("{\"profiles\":[{\"id\":\"lent-out\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"s1\",\"allowAuto\":true}}]}")
+  let a = values(prop(sched_world_of(rows, cfg, "node-h", "w1", Some("w1")), "accounts"))
+  sched_must(base_codec::json_stringify(prop(a[0], "shareScope")) == "{\"stations\":[\"node-b\",\"node-c\"]}", "by label, or acceptAutoChats from before: " + base_codec::json_stringify(prop(a[0], "shareScope")))
 }
 
 test "the live world: the whitelist said by name; the sampler's memory pressure first" {
@@ -551,13 +596,17 @@ test "with no policy kept, GET /scheduling/policy says the one the stations comp
   sched_must(base_codec::json_stringify(sched_default_policy_of(rows, cfg, [sched_j("{\"id\":\"manual\"}")])) == base_codec::json_stringify(default_policy()), "a manual connect with no station")
   // GET's answer: the default beside what is kept (none), never in its place; none once one is kept.
   let stats = sched_j("{\"evaluated\":0,\"diverged\":0,\"lastDivergences\":[]}")
-  let none = base_codec::json_obj(sched_policy_fields(SchedPolicy::none(), stats, Some(p)))
+  let none = base_codec::json_obj(sched_policy_fields(SchedPolicy::none(), stats, Some(p), true))
   sched_must(field(none, "policyHash") == "" && sched_epoch(none) == 0L && prop(none, "policy") is Null && base_codec::json_stringify(prop(none, "defaultPolicy")) == base_codec::json_stringify(p), "none kept: " + base_codec::json_stringify(none))
   let keys : Array[String] = []
   match none { Obj(fs) => { for kv in fs { keys.push(kv.0) } }; _ => () }
-  sched_must(keys.join(",") == "ok,epoch,policyHash,policy,defaultPolicy,shadowStats", "in order: " + keys.join(","))
-  let kept = base_codec::json_obj(sched_policy_fields(sched_kept(SCHED_T_SHADOW), stats, Some(p)))
+  sched_must(keys.join(",") == "ok,epoch,policyHash,policy,defaultPolicy,canEdit,shadowStats", "in order: " + keys.join(","))
+  let kept = base_codec::json_obj(sched_policy_fields(sched_kept(SCHED_T_SHADOW), stats, Some(p), false))
   sched_must(base_codec::json_get(kept, "defaultPolicy").is_none() && sched_epoch(kept) == 1L, "one kept: no default")
+  let turned_off = sched_kept(SCHED_T_OFF)
+  let off = base_codec::json_obj(sched_policy_fields(turned_off, stats, Some(p), false))
+  sched_must(sched_epoch(off) == 1L && field(off, "policyHash") == turned_off.hash && field(prop(off, "policy"), "mode") == "off" && values(prop(prop(off, "policy"), "rules")).length() > 0, "off: what is kept said as it is: " + base_codec::json_stringify(off))
+  sched_must(base_codec::json_stringify(prop(off, "defaultPolicy")) == base_codec::json_stringify(p), "off: the default beside it")
   // (the directory unread: this station alone, by its own config.json)
   let alone = sched_default_policy_of([sched_here_row("node-a", cfg)], cfg, [])
   sched_must(base_codec::json_stringify(prop(values(prop(alone, "pools"))[0], "members")) == "[\"node-a\"]", "this station alone")
@@ -609,4 +658,73 @@ test "the default's stations: one saying it runs no sessions and this station by
   let alone = sched_default_policy_of([here], cfg, [])
   sched_must(base_codec::json_stringify(prop(values(prop(alone, "pools"))[0], "members")) == "[]", "a station running tasks alone is in no chat's pool: " + base_codec::json_stringify(prop(alone, "pools")))
   sched_must(field(sched_here_row("node-a", sched_j("{}")), "mode") == "", "none said: none")
+}
+
+test "profile labels reach the overview, account summary and scheduler" (w : World) {
+  station_sys::set_world(w)
+  let dir = sched_scratch("profile-labels")
+  let db = sched_db()
+  let owner = wt_test_owner(dir)
+  let door = nac_door(dir)
+  let admin = viewer_of("w1", true, "admin")
+  let overview = fn() -> OverviewBuild { OverviewBuild::NotReady }
+  let ask = fn(method : String, path : String, body : String) -> host_mesh::MemberAsk {
+    host_mesh::MemberAsk::new(admin, method, path, "{}", body, 1L, host_mesh::PlaneInbox::new())
+  }
+  for path in ["/profiles", "/profiles/machine"] {
+    let post = ask("POST", path, "{\"runtime\":\"claude\",\"labels\":{\"vip\":true}}")
+    match door.crud_route(w, db, owner, post, path, "", overview, fn() -> Unit { () }, None, None) {
+      Some(Some(r)) => sched_must(r.status == 400 && r.body.contains("labels.vip"), r.body)
+      _ => panic("invalid labels reached a worker")
+    }
+    sched_must(station_sys::lstat_raw_err(dir + "/homes").is_err(), "no trial home")
+  }
+  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_mode(dir + "/mesh/cloud.json", "{\"station\":\"node-a\",\"workspace\":\"w1\"}".to_bytes(), 384), "workspace")
+  sched_must(station_sys::write_file_atomic(dir + "/config.json", "{\"profiles\":[{\"id\":\"acct-a\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}},{\"id\":\"machine-claude\",\"runtime\":\"claude\",\"machine\":true},{\"id\":\"copy\",\"share\":{\"borrowed\":true}}]}".to_bytes()), "profiles")
+  let edit = fn(id : String, labels : String) -> Int {
+    let put = ask("PUT", "/profiles/" + id, "{\"labels\":" + labels + "}")
+    match door.edit_profile_with(Some(ac_find_profile(dir, id)), fn(f) { ac_update_config_file(dir, f) }, id, put, overview) {
+      Some(r) => r.status
+      None => 200
+    }
+  }
+  let view = fn(p : base_codec::Json) -> base_codec::Json {
+    let n = base_codec::json_null()
+    profile_view(w, dir, p, n, n, n, [], None, None)
+  }
+  for empty in ["{}", "{\"labels\":{}}"] { sched_must(base_codec::json_get(view(sched_j(empty)), "labels").is_none(), "omit empty labels") }
+  let vip = "{\"vip\":\"true\"}"
+  sched_must(edit("copy", vip) == 409, "borrowed copy")
+  sched_must(edit("machine-claude", vip) == 200 && field(prop(ac_find_profile(dir, "machine-claude"), "labels"), "vip") == "true", "machine login")
+  sched_must(edit("machine-claude", "null") == 200, "clear machine labels")
+  sched_must(edit("acct-a", "{\"old\":\"one\"}") == 200, "set labels")
+  ACCOUNT_SUMMARY_DUE.store(0)
+  sched_must(edit("acct-a", vip) == 200 && ACCOUNT_SUMMARY_DUE.load() == 1, "replace labels and refresh")
+  for bad in ["[]", "{\"vip\":false}"] { sched_must(edit("acct-a", bad) == 400, "invalid labels") }
+  let p = ac_find_profile(dir, "acct-a")
+  sched_must(!put_profile_should_recheck(["labels"], dir, p, None), "no login probe")
+  sched_must(base_codec::json_stringify(prop(view(p), "labels")) == vip, "overview shows only the replacement")
+  let summary = match account_summaries_text(None, db, owner, 1800000000000L) { Some(t) => sched_j(t); None => panic("account summary") }
+  let buckets = prop(prop(summary, "summaries"), "w1")
+  sched_must(base_codec::json_stringify(buckets).contains(vip), base_codec::json_stringify(summary))
+  let world = sched_world_of([sched_j("{\"id\":\"node-a\",\"here\":true}")], base_codec::json_obj(read_config_fields_local(dir)), "node-a", "w1", Some("w1"))
+  let policy = sched_j("{\"version\":1,\"mode\":\"enforce\",\"rules\":[{\"id\":\"chat\",\"match\":{\"kind\":\"chat_placement\"},\"tiers\":[{\"name\":\"first\",\"constraints\":[\"account.labels[\\\"vip\\\"] == \\\"true\\\"\"]}]}]}")
+  let answer = sched_of(sched_answer(false, policy, world, sched_j("{\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"claude\"}}"), base_codec::json_int64(1796600000000L)))
+  sched_must(field(prop(prop(answer, "decision"), "selected"), "accountId") == "acct-a", base_codec::json_stringify(answer))
+  for clear in ["null", "{}"] {
+    sched_must(edit("acct-a", vip) == 200 && edit("acct-a", clear) == 200, "clear labels")
+    sched_must(base_codec::json_get(ac_find_profile(dir, "acct-a"), "labels").is_none(), "no empty key")
+  }
+  let create = ask("POST", "/profiles", "{\"runtime\":\"claude\",\"name\":\"pool-a\",\"access\":{\"kind\":\"env\"},\"labels\":" + vip + "}")
+  match door.crud_route(w, db, owner, create, "/profiles", "", overview, fn() -> Unit { () }, None, None) {
+    Some(None) => ()
+    Some(Some(r)) => panic(r.body)
+    _ => panic("create route not found")
+  }
+  match door.pool.queue.try_recv() {
+    Ok(Some(Job::ProfileCreate(job))) => job.run(w)
+    _ => panic("create job missing")
+  }
+  sched_must(field(prop(ac_find_profile(dir, "pool-a"), "labels"), "vip") == "true", "new account labels")
+  db.close()
 }

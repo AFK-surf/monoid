@@ -1,0 +1,86 @@
+import "base_codec"
+import "effect"
+import "protocol"
+
+test "shared slim fetches opened and notifies runtime-held chat subscriptions" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let c = ac_core(rt, remote, db)
+  let st = ch_st("st1")
+  ac_put(c, slim_parent(9, "child", false))
+  ac_thread(c, "chat", 9, [oe_said(9, "claude", "ok")])
+  ac_settle(c)
+  let topic = protocol::Topic::{
+    name: "chat",
+    params: [
+      ("station", base_codec::json_str(st)),
+      ("session", base_codec::json_str("k1")),
+      ("compact", base_codec::json_bool(true)),
+      ("openedSummary", base_codec::json_bool(true)),
+    ],
+  }
+  // Register only in runtime_holders (as core_runtime does), never in c.router.
+  c.runtime_chat_held(41L, Some(topic))
+  let _ = c.answer_chat_topic(41L, topic, c.own_topic_host())
+  ac_settle(c)
+  ch_must(remote.count("GET", CARD_READ) == 1, "runtime-held chat triggers opened fetch")
+  let _ = c.outbox.take()
+  card_mend_reply(remote, slim_parent(9, "child", true))
+  let _ = rt.run_ready()
+  ch_must(om_int(db, "SELECT count(*) FROM chat_opened") == 1, "children written")
+  let mut notified = false
+  for ev in c.outbox.take() {
+    match ev {
+      CoreEvent::OverlayApplied(at, target, "chat_window") if at == st && target == "thread:7" => notified = true
+      _ => ()
+    }
+  }
+  ch_must(notified, "runtime-held chat notified via chat_window overlay")
+  // Re-evaluate after children arrive: openedSummary must now be present.
+  let after = match c.answer_chat_topic(41L, topic, c.own_topic_host()) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+    _ => ""
+  }
+  ch_must(after.contains("\"openedSummary\""), "openedSummary populated after fetch: " + after)
+  // Unsubscribing from runtime_holders drops subsequent checks.
+  c.runtime_chat_held(41L, None)
+  ac_put(c, slim_parent(10, "child-2", false))
+  c.recheck_active_opened(st)
+  ac_settle(c)
+  ch_must(remote.count("GET", CARD_READ) == 1, "unsubscribed runtime-held chat skipped on recheck")
+  // Re-registering in runtime_holders and rechecking triggers fetch for the new digest.
+  c.runtime_chat_held(42L, Some(topic))
+  c.recheck_active_opened(st)
+  ac_settle(c)
+  ch_must(remote.count("GET", CARD_READ) == 2, "runtime-held chat rechecked on reconnect/304")
+  c.stop()
+  let _ = rt.run_ready()
+  sh.dispose()
+}
+
+test "shared slim recognizes legacy extra_subs_provider chat subscriptions" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let c = ac_core(rt, remote, db)
+  let st = ch_st("st1")
+  ac_put(c, slim_parent(9, "child", false))
+  ac_thread(c, "chat", 9, [oe_said(9, "claude", "ok")])
+  ac_settle(c)
+  let topic = protocol::Topic::{
+    name: "chat",
+    params: [
+      ("station", base_codec::json_str(st)),
+      ("session", base_codec::json_str("k1")),
+      ("openedSummary", base_codec::json_bool(true)),
+    ],
+  }
+  c.set_extra_subs_provider(fn() -> Array[protocol::Topic] { [topic] })
+  c.recheck_active_opened(st)
+  ac_settle(c)
+  ch_must(remote.count("GET", CARD_READ) == 1, "extra_subs_provider chat triggers opened fetch")
+  c.stop()
+  let _ = rt.run_ready()
+  sh.dispose()
+}

@@ -143,7 +143,11 @@ fn ClientCore::moving_now(self : ClientCore, station : String, part : base_codec
   let ws = moving_ws_of(station)
   let named = fn(id : String) -> String { self.chat_station_name(ws + "/" + id) }
   match views::moving_of(present::cj_get(part, "chats").unwrap_or(base_codec::Json::Null), keys, named, lang, offline=check == "offline", checking=check == "checking", brief=brief) {
-    Some(m) => return Some(m)
+    Some(m) => {
+      if brief || check != "" { return Some(m) }
+      let role = self.choose_role(ws)
+      return Some(present::cj_with(m, "canMove", base_codec::json_bool(role == "owner" || role == "admin")))
+    }
     None => ()
   }
   match self.move_asked_of(station, keys) {
@@ -164,7 +168,7 @@ fn ClientCore::moving_asked_shown(self : ClientCore, station : String, part : ba
     None => ()
   }
   let listed = named(asked.to)
-  let to = if listed != "" && listed != asked.to { listed } else if asked.to.length() > 12 { asked.to.slice(0, 12) } else { asked.to }
+  let to = if listed != "" && listed != asked.to { listed } else { present::unlisted_station_told(asked.to, lang) }
   Some(views::moving_asked(to, check == "offline", lang, checking=check == "checking"))
 }
 
@@ -180,7 +184,7 @@ fn ClientCore::move_members(self : ClientCore, station : String, item : String) 
     }
   }
   let add = fn(s : String) -> Unit { if s != "" && !out.contains(s) { out.push(s) } }
-  match self.db.all("SELECT session FROM thread_member WHERE station = ? AND thread = ? ORDER BY session", params=[base_codec::json_str(station), base_codec::json_int(th)]) {
+  match self.db.all(store::THREAD_MEMBERS, params=[base_codec::json_str(station), base_codec::json_int(th)]) {
     sql::SqlResult::Ok(rows) => { for row in rows { add(sql::col_text(row, 0)) } }
     _ => ()
   }
@@ -219,7 +223,7 @@ fn ClientCore::moving_sessions_named(self : ClientCore, name : String, params : 
       add(self.lookup_session_for_thread(station, th))
       if out.length() == 0 {
         // A thread can be open before the list arrives, or after its row has been archived.
-        match self.db.all("SELECT session FROM thread_member WHERE station = ? AND thread = ? ORDER BY session", params=[base_codec::json_str(station), base_codec::json_int(th)]) {
+        match self.db.all(store::THREAD_MEMBERS, params=[base_codec::json_str(station), base_codec::json_int(th)]) {
           sql::SqlResult::Ok(rows) => { for row in rows { add(Some(sql::col_text(row, 0))) } }
           _ => ()
         }
@@ -231,7 +235,7 @@ fn ClientCore::moving_sessions_named(self : ClientCore, name : String, params : 
   add(cj_string(params, "session"))
   add(cj_string(params, "chat"))
   match name {
-    "session.stop" | "session.cancelRetry" | "session.retry" | "session.reassign" |
+    "session.stop" | "session.cancelRetry" | "session.retry" | "session.reassign" | "session.handoff" |
     "session.warm" | "session.evict" | "session.compact" | "session.clear" |
     "session.delete" | "session.deletePreview" | "session.settings" | "widget.setState" => add(cj_string(params, "key"))
     _ => ()
@@ -242,7 +246,7 @@ fn ClientCore::moving_sessions_named(self : ClientCore, name : String, params : 
   out
 }
 
-/// job.stop names only the runner and job id. Only this call needs the chat column kept apart by the list.
+/// job.stop (and a schedule's job.pause, job.resume, job.trigger) names only the runner and job id. Only this call needs the chat column kept apart by the list.
 fn ClientCore::moving_job_owner(self : ClientCore, runner : String, id : String) -> Option[(String, Array[String])] {
   if id == "" { return None }
   let row = match self.db.all("SELECT ord, json, chat, open FROM job WHERE station = ? AND id = ?", params=[base_codec::json_str(runner), base_codec::json_str(id)]) {
@@ -274,6 +278,7 @@ fn ClientCore::moving_job_owner(self : ClientCore, runner : String, id : String)
 /// The gate (`movingRefusal`): call `name` with `params` (aimed where its chat is now) refused, its chat going to another
 /// station now and the call a write; none where it goes on.
 fn ClientCore::moving_gate(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  if name == "move.pause" || name == "move.resume" || name == "move.stop" { return None }
   if call_doing_written(name).is_none() {
     return None
   }
@@ -281,7 +286,7 @@ fn ClientCore::moving_gate(self : ClientCore, id : Int64, name : String, params 
     Some(s) if s != "" => s
     _ => return None
   }
-  if name == "job.stop" {
+  if name == "job.stop" || name == "job.pause" || name == "job.resume" || name == "job.trigger" {
     let (source, keys) = match self.moving_job_owner(station, cj_string(params, "id").unwrap_or("")) {
       Some(pair) => pair
       None => return None
@@ -305,6 +310,40 @@ fn ClientCore::moving_gate(self : ClientCore, id : Int64, name : String, params 
   match self.moving_refusal(station, keys) {
     Some(e) => Some(protocol::CoreEvent::Err(id, e))
     None => None
+  }
+}
+
+/// A light move (`files`: "without") asked of a station that does not say it knows one (`lightMove`): refused, saying how
+/// to go on, never sent, since that station would move the chat's files all the same.
+fn ClientCore::light_move_gate(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  if name != "move.start" || cj_string(params, "files") != Some("without") { return None }
+  match self.choose_overview(cj_string(params, "station").unwrap_or("")) {
+    Some(ov) if store::station_has_capability(ov, "lightMove") => None
+    // (never read, so its version is not known: it was never reached, which is what is said)
+    None => {
+      let st = cj_string(params, "station").unwrap_or("")
+      Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "offline", message: i18n::tr(self.lang, "core-views.station.offline", [("name", self.station_name_of(st, self.own_topic_host()))]) }))
+    }
+    _ => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "light_move_unknown", message: i18n::tr(self.lang, "core-logic.looks.moving.lightUnknown", []) }))
+  }
+}
+
+/// A whole-station move carrying non-empty `skipModules` asked of a station that does not say `moveSkipModules`: refused
+/// and never sent, because an older station ignores unknown body fields and would move skipped accounts anyway.
+fn ClientCore::skip_modules_gate(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  if name != "move.start" { return None }
+  let has_skip = match base_codec::json_get(params, "skipModules") {
+    Some(base_codec::Json::Arr(xs)) => xs.length() > 0
+    _ => false
+  }
+  if !has_skip { return None }
+  match self.choose_overview(cj_string(params, "station").unwrap_or("")) {
+    Some(ov) if store::station_has_capability(ov, "moveSkipModules") => None
+    None => {
+      let st = cj_string(params, "station").unwrap_or("")
+      Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "offline", message: i18n::tr(self.lang, "core-views.station.offline", [("name", self.station_name_of(st, self.own_topic_host()))]) }))
+    }
+    _ => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "skip_modules_unknown", message: i18n::tr(self.lang, "core-logic.looks.moving.skipUnknown", []) }))
   }
 }
 
@@ -417,7 +456,7 @@ fn ClientCore::check_moves_on_return(self : ClientCore, station : String) -> Uni
   let after = ev.overview_reads_begun + 1
   ev.move_read_after = Some(after)
   // A previous read on this same stream cannot answer for this connection, even after a push confirms it.
-  ev.overview_fetch = None
+  ev.clear_overview_fetch()
   self.moves_wait_for(station, after)
   let account = self.account_epoch
   let epoch = ev.stream_epoch

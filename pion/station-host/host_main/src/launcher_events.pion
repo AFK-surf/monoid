@@ -1,24 +1,29 @@
 // Launcher recovery events and fatal crash reporting (`station/src/ops/launcher-events.ts`):
-// consumes `<data>/run/launcher-events.jsonl` and `<data>/run/node-crash.json` once via
-// atomic rename + unlink, whitelisting only safe diagnostic fields.
+// says what `<data>/run/launcher-events.jsonl` and `<data>/run/node-crash.json` hold, whitelisting only safe diagnostic
+// fields. A file is taken by a rename (`<stem>.<pid><ext>`), as the launcher may write the next meanwhile, and goes only
+// once what it says is kept for the cloud (`LogExportHandle::say_kept`). One taken by a process that ended before that
+// is said by the next. Each line carries `event`, a hash of its own text, the same however often it is said.
 
 import "base_codec"
+import "crypto"
 import "host_shim"
+import "host_upkeep"
+import "station_common"
 import "station_sys"
 
-let LAUNCHER_EVENT_FIELDS : Array[String] = [
-  "kind", "at", "pid", "version", "how", "uptimeMs", "taken", "failures",
+let LAUNCHER_EVENT_FIELDS : ImmArray[String] = [
+  "kind", "at", "pid", "version", "how", "uptimeMs", "startMs", "taken", "failures",
   "heartbeatTimeoutMs", "misses", "probeMs", "retries", "reason", "exitTimeoutMs",
   "healthAgeMs", "rssBytes", "openFds", "heldMaxMs", "front", "presenceOnline",
   "relayConflict", "procState", "wchan", "pcpu", "threads", "kernelStack", "mainStack",
+  "engine", "delayMs", "pionVersion", "fallbackEngine", "fallbackPionVersion", "stalls", "step",
 ]
 
-let LAUNCHER_ERROR_KINDS : Array[String] = [
+let LAUNCHER_ERROR_KINDS : ImmArray[String] = [
   "node_hung_killed", "node_crashed", "front_hung_killed", "mesh_unready_recover",
 ]
 
-let CRASH_FIELDS : Array[String] = ["at", "pid", "version", "origin", "error"]
-let CRASH_ERROR_MAX : Int = 4000
+let CRASH_FIELDS : ImmArray[String] = ["at", "pid", "version", "origin", "error", "stillRunning"]
 
 pub struct LauncherEvent {
   pub level : String
@@ -61,65 +66,61 @@ pub fn launcher_event_of(line : String) -> Option[LauncherEvent] {
   Some(LauncherEvent::{ level: level, kind: kind, fields: base_codec::json_obj(out) })
 }
 
-/// Claims `<data>/run/launcher-events.jsonl`, emits each valid event once, and unlinks it.
-pub fn report_launcher_events(
-  data : String,
-  emit : (String, String, base_codec::Json) -> Unit,
-) -> Int {
+// `fields`, and `event`: what says two lines are of the same event.
+fn with_event_id(fields : base_codec::Json, text : String) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  match fields { base_codec::Json::Obj(kvs) => { for kv in kvs { out.push(kv) } }; _ => () }
+  out.push(("event", base_codec::json_str(crypto::sha256_hex(text.trim().to_bytes()).slice(0, 16))))
+  base_codec::json_obj(out)
+}
+
+// Whether `name` is `<stem>.<pid><ext>`: a file taken by a process, this one or one before it.
+fn is_taken(name : String, stem : String, ext : String) -> Bool {
+  if !name.starts_with(stem + ".") || !name.ends_with(ext) { return false }
+  let from = stem.length() + 1
+  let to = name.length() - ext.length()
+  if to <= from { return false }
+  for i in from..<to { if name.code_unit_at(i) < 48 || name.code_unit_at(i) > 57 { return false } }
+  true
+}
+
+// Gives `say` the text of each `<stem><ext>` in run/, one taken before first. What it answers true to is removed.
+fn each_left(data : String, stem : String, ext : String, say : (String) -> Bool) -> Unit {
   let run = data + "/run"
-  let src = run + "/launcher-events.jsonl"
-  let claimed = run + "/launcher-events." + host_shim::pid().to_string() + ".jsonl"
-  if !station_sys::rename(src, claimed) {
-    return 0
-  }
-  let mut count = 0
-  match station_sys::read_file_strict(claimed) {
-    Ok(bytes) => {
-      let text = bytes.to_string()
-      for raw_line in text.split("\n") {
-        let line = raw_line.trim()
-        if line == "" { continue }
-        match launcher_event_of(line) {
-          Some(ev) => {
-            emit(ev.level, ev.kind, ev.fields)
-            count += 1
-          }
-          None => ()
-        }
+  let tell = fn(path : String) -> Bool {
+    match station_sys::read_file_strict(path) {
+      Ok(bytes) if say(bytes.to_string()) => {
+        let _ = station_sys::unlink(path)
+        true
       }
+      _ => false
     }
-    Err(_) => ()
   }
-  let _ = station_sys::unlink(claimed)
+  let taken = stem + "." + host_shim::pid().to_string() + ext
+  let mut held = false
+  for name in station_sys::read_dir(run).unwrap_or([]) {
+    // (whether its process still runs is not asked: said twice at worst, and written to the same file)
+    if is_taken(name, stem, ext) && !tell(run + "/" + name) && name == taken { held = true }
+  }
+  // (never over one this process's number holds already)
+  if held || !station_sys::rename(run + "/" + stem + ext, run + "/" + taken) { return }
+  // (kept nowhere: put back where nothing new is, so no start leaves one more)
+  if !tell(run + "/" + taken) { let _ = station_sys::rename_excl(run + "/" + taken, run + "/" + stem + ext) }
+}
+
+/// Gives `say` the valid events of each file the launcher left, with the file's text: true once they are kept.
+/// Answers how many.
+pub fn report_launcher_events(data : String, say : (Array[LauncherEvent], String) -> Bool) -> Int {
+  let mut count = 0
+  each_left(data, "launcher-events", ".jsonl", fn(text : String) -> Bool {
+    let events : Array[LauncherEvent] = []
+    for line in text.split("\n") {
+      match launcher_event_of(line) { Some(ev) => events.push(LauncherEvent::{ ..ev, fields: with_event_id(ev.fields, line) }); None => () }
+    }
+    count += events.length()
+    events.length() == 0 || say(events, text)
+  })
   count
-}
-
-pub struct NodeCrash {
-  pub origin : String
-  pub error : String
-  pub version : String
-  pub pid : Option[Int]
-  pub at : Option[Int64]
-}
-
-/// Writes `<data>/run/node-crash.json` (0600, error capped at 4000 chars) on fatal exit.
-pub fn record_node_crash(data : String, crash : NodeCrash) -> Unit {
-  let run = data + "/run"
-  let _ = station_sys::mkdir_p(run)
-  let err_text = if crash.error.length() > CRASH_ERROR_MAX {
-    crash.error.slice(0, CRASH_ERROR_MAX)
-  } else {
-    crash.error
-  }
-  let payload = base_codec::json_obj([
-    ("at", base_codec::json_int64(crash.at.unwrap_or(host_shim::wall_ms()))),
-    ("pid", base_codec::json_int(crash.pid.unwrap_or(host_shim::pid()))),
-    ("version", base_codec::json_str(crash.version)),
-    ("origin", base_codec::json_str(crash.origin)),
-    ("error", base_codec::json_str(err_text)),
-  ])
-  let body = base_codec::json_stringify(payload) + "\n"
-  let _ = station_sys::write_file_atomic(run + "/node-crash.json", body.to_bytes(), mode=384)
 }
 
 /// Parses `<data>/run/node-crash.json`, whitelisting only crash fields.
@@ -150,30 +151,35 @@ pub fn node_crash_of(text : String) -> Option[base_codec::Json] {
   Some(base_codec::json_obj(out))
 }
 
-/// Claims `<data>/run/node-crash.json`, emits the crash once if valid, and unlinks it.
-pub fn report_node_crash(
-  data : String,
-  emit : (base_codec::Json) -> Unit,
-) -> Bool {
-  let run = data + "/run"
-  let src = run + "/node-crash.json"
-  let claimed = run + "/node-crash." + host_shim::pid().to_string() + ".json"
-  if !station_sys::rename(src, claimed) {
-    return false
-  }
+/// Gives `say` each crash left, with the file's text: true once it is kept. Answers whether there was one.
+pub fn report_node_crash(data : String, say : (base_codec::Json, String) -> Bool) -> Bool {
   let mut reported = false
-  match station_sys::read_file_strict(claimed) {
-    Ok(bytes) => {
-      match node_crash_of(bytes.to_string()) {
-        Some(fields) => {
-          emit(fields)
-          reported = true
-        }
-        None => ()
+  each_left(data, "node-crash", ".json", fn(text : String) -> Bool {
+    match node_crash_of(text) {
+      Some(fields) => {
+        reported = true
+        say(with_event_id(fields, text), text)
       }
+      None => true
     }
-    Err(_) => ()
-  }
-  let _ = station_sys::unlink(claimed)
+  })
   reported
+}
+
+fn event_line(now : Int64, level : host_upkeep::LogLevel, at : String, message : String, fields : base_codec::Json) -> host_upkeep::LogLine {
+  host_upkeep::LogLine::{ ms: now, level, at, message, fields: match fields { base_codec::Json::Obj(kvs) => kvs; _ => [] } }
+}
+
+fn event_at(fields : base_codec::Json) -> Int64 { station_common::json_int64_field(fields, "at").unwrap_or(0L) }
+
+/// As a station starts: what the launcher did while none was up, and what ended the process before.
+pub fn say_what_was_left(log : host_upkeep::LogExportHandle, data : String, now : Int64) -> Unit {
+  let _ = report_launcher_events(data, fn(events : Array[LauncherEvent], raw : String) -> Bool {
+    let lines : Array[host_upkeep::LogLine] = []
+    for ev in events { lines.push(event_line(now, host_upkeep::log_level_from_str(ev.level), "launcher", ev.kind, ev.fields)) }
+    log.say_kept(lines, raw, event_at(events[0].fields))
+  })
+  let _ = report_node_crash(data, fn(fields : base_codec::Json, raw : String) -> Bool {
+    log.say_kept([event_line(now, host_upkeep::LogLevel::Error, "station", "previous process ended with fatal error", fields)], raw, event_at(fields))
+  })
 }

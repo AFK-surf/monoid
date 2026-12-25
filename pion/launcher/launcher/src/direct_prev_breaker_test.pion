@@ -1,0 +1,208 @@
+test "direct pion-prev crash-loop records installed BUILD version and stamp and trips to none" (w : World) {
+  let base = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/pion-launcher-direct-prev-" + pid().to_string()
+  let app = base + "/app"
+  let data = base + "/data"
+  let run = data + "/run/"
+  let installed = app + "/station/" + pion_file
+  debug_assert(fs_mkdir_p(w, app + "/station") && fs_mkdir_p(w, run), "mkdir")
+  debug_assert(put(app + "/BUILD", "16399\n") && put(installed, "broken-pion\n"), "write app")
+  debug_assert(put(app + "/station/main.js", "main"), "a Node station in the release is no fallback")
+  let expected_stamp = stamp(installed).split("/")[0]
+  debug_assert(expected_stamp != "", "installed stamp")
+
+  let s = fixture()
+  let cfg = Config::{
+    app : app,
+    data : data,
+    run : run,
+    raw : [],
+    cache : [],
+    latch : "",
+    durable : false
+  }
+  let state = initial(cfg, s.ports, s.times, "", never)
+  let prev = Engine::{
+    program : run + "pion-last-good/station/" + pion_file,
+    kind : "pion-prev",
+    version : "0.1.16351",
+    key : "prev-stamp-1"
+  }
+  let a = child(101, -1, prev, 0L, never)
+  let slow = initial(cfg, s.ports, s.times, "", never)
+  debug_assert(!crash(w, slow, a, 1000L, 1), "slow crash 1")
+  debug_assert(!crash(w, slow, a, 501000L, 1), "slow crash 2")
+  debug_assert(!crash(w, slow, a, 1001000L, 1), "three crashes 500 seconds apart do not trip")
+
+  debug_assert(!crash(w, state, a, 1000L, 1), "crash 1")
+  debug_assert(!crash(w, state, a, 181000L, 1), "crash 2")
+  debug_assert(crash(w, state, a, 361000L, 1), "three crashes 180 seconds apart trip")
+
+  let disk = read(w, run + "engine-circuit-breaker.json")
+  let rec = breaker(disk)
+  debug_assert(str(rec, "reason") == "three crashes within 900 seconds", "window in reason")
+  debug_assert(str(rec, "fallbackEngine") == "none", "nothing else to run")
+  debug_assert(str(rec, "pionVersion") == "0.1.16399", "installed BUILD version")
+  debug_assert(str(rec, "pionStamp") == expected_stamp, "installed stamp recorded")
+
+  let same_installed = Engine::{
+    program : installed,
+    kind : "pion",
+    version : "0.1.16399",
+    key : expected_stamp
+  }
+  debug_assert(holds(rec, same_installed), "holds when broken installed version recovers probe")
+
+  let upgraded = Engine::{
+    program : installed,
+    kind : "pion",
+    version : "0.1.16400",
+    key : "stamp-16400"
+  }
+  debug_assert(!holds(rec, upgraded), "clears on upgrade to 0.1.16400")
+
+  // Without BUILD or installed binary, falls back to non-empty e.version / e.key, never empty strings.
+  forget(app + "/BUILD")
+  forget(installed)
+  let state2 = initial(
+    Config::{
+      app : app,
+      data : data,
+      run : run,
+      raw : [],
+      cache : [],
+      latch : "",
+      durable : false
+    },
+    s.ports,
+    s.times,
+    "",
+    never
+  )
+  debug_assert(!crash(w, state2, a, 1000L, 1), "fallback crash 1")
+  debug_assert(!crash(w, state2, a, 2000L, 1), "fallback crash 2")
+  debug_assert(crash(w, state2, a, 3000L, 1), "fallback crash 3")
+  let rec2 = breaker(read(w, run + "engine-circuit-breaker.json"))
+  debug_assert(str(rec2, "fallbackEngine") == "none", "nothing else to run either")
+  debug_assert(str(rec2, "pionVersion") == "0.1.16351", "fallback2 e.version")
+  debug_assert(str(rec2, "pionStamp") == "prev-stamp-1", "fallback2 e.key")
+
+  forget(app + "/station/main.js")
+  forget(run + "engine-circuit-breaker.json")
+  forget(run + "launcher-events.jsonl")
+}
+
+test "three late crashes of a stable update select the previous stable release" (w : World) {
+  check_rotation(w, "late")
+}
+
+test "a file blocking the previous slot leaves the stable release available" (w : World) {
+  check_rotation(w, "blocked-slot")
+}
+
+test "a directory blocking previous metadata leaves the stable release available" (w : World) {
+  check_rotation(w, "blocked-meta")
+}
+
+extern "C" fn rotation_rmdir(path : Ptr) -> Int = "rmdir"
+
+fn check_rotation(w : World, scenario : String) -> Unit {
+  let base = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/pion-launcher-" + scenario + "-" + pid().to_string()
+  let app = base + "/app"
+  let run = base + "/run/"
+  let path = app + "/station/" + pion_file
+  let main = run + "pion-last-good/"
+  let prev = run + "pion-last-good-prev/"
+  debug_assert(fs_mkdir_p(w, app + "/station") && fs_mkdir_p(w, run), "mkdir")
+  debug_assert(put(base + "/config.json", "{\"engine\":\"pion\"}"), "config")
+  let cfg = Config::{
+    app : app,
+    data : base,
+    run : run,
+    raw : [],
+    cache : [],
+    latch : "",
+    durable : false
+  }
+  debug_assert(put(app + "/BUILD", "16351\n") && put(path, "v1"), "install v1")
+  let v1 = Engine::{
+    program : path,
+    kind : "pion",
+    version : "0.1.16351",
+    key : stamp(path).split("/")[0]
+  }
+  save_good(w, cfg, v1)
+  let raw = read(w, main + "meta.json")
+  save_good(w, cfg, v1)
+  debug_assert(raw != "" && !fs_exists(w, prev + "meta.json"), "one stable release")
+  forget(path)
+  debug_assert(put(app + "/BUILD", "16354\n") && put(path, "version two"), "install v2")
+  let v2 = Engine::{
+    program : path,
+    kind : "pion",
+    version : "0.1.16354",
+    key : stamp(path).split("/")[0]
+  }
+  let slot = run + "pion-last-good-prev"
+  if scenario == "blocked-slot" {
+    debug_assert(put(slot, "blocked"), "block previous slot")
+  }
+  if scenario == "blocked-meta" {
+    debug_assert(fs_mkdir_p(w, prev + "meta.json"), "block previous metadata")
+  }
+  save_good(w, cfg, v2)
+  let fallback = if scenario == "late" {
+    debug_assert(read(w, prev + "meta.json") == raw && read(w, prev + "BUILD") == "16351\n", "v1 rotated")
+    save_good(w, cfg, v2)
+    debug_assert(read(w, main + "BUILD") == "16354\n" && read(w, kept_binary(main)) == "version two", "v2 kept")
+    debug_assert(read(w, prev + "meta.json") == raw && read(w, kept_binary(prev)) == "v1", "v1 still kept")
+    prev
+  } else {
+    debug_assert(read(w, main + "meta.json") == raw, "v1 metadata unchanged")
+    debug_assert(read(w, main + "BUILD") == "16351\n", "v1 BUILD unchanged")
+    debug_assert(read(w, kept_binary(main)) == "v1", "v1 binary unchanged")
+    main
+  }
+
+  // Supply the probe outputs for the fixture files. The black-box test runs executable probes.
+  for file in [path, kept_binary(main), kept_binary(prev)] {
+    if !fs_exists(w, file) { continue }
+    let version = release_version(w, file)
+    cfg.cache.push(Probe::{
+      path : file,
+      metadata : stamp(file),
+      until : never,
+      words : words("stillfail-station-pion " + version + " roles:whole commands:")
+    })
+  }
+  debug_assert(previous(w, cfg, "", v1.version, v1.key, "whole").program == kept_binary(fallback), "pinned v1")
+  let s = fixture()
+  let state = initial(cfg, s.ports, s.times, "", never)
+  let a = child(101, -1, v2, 0L, never)
+  debug_assert(!crash(w, state, a, 7200000L, 1), "late crash")
+  debug_assert(!crash(w, state, a, 7380000L, 1), "second crash")
+  debug_assert(crash(w, state, a, 7560000L, 1), "third crash")
+  let rec = breaker(read(w, run + "engine-circuit-breaker.json"))
+  debug_assert(str(rec, "fallbackEngine") == "pion-prev" && str(rec, "fallbackPionStamp") == v1.key, "trip to v1")
+  let chosen = station(w, cfg, "run")
+  debug_assert(chosen.kind == "pion-prev" && chosen.program == kept_binary(fallback) && chosen.version == v1.version, "v1 serves")
+  for dir in [main, prev] {
+    forget(dir + "meta.json")
+    forget(dir + "BUILD")
+    forget(kept_binary(dir))
+  }
+  forget(path)
+  forget(app + "/BUILD")
+  forget(base + "/config.json")
+  forget(run + "engine-circuit-breaker.json")
+  forget(run + "launcher-events.jsonl")
+  if scenario == "blocked-slot" {
+    forget(slot)
+  } else {
+    if scenario == "blocked-meta" { let _ = rotation_rmdir((prev + "meta.json").as_cstr()) }
+    let _ = rotation_rmdir((prev + "station").as_cstr())
+    let _ = rotation_rmdir(slot.as_cstr())
+  }
+  for dir in [main + "station", run + "pion-last-good", base + "/run", app + "/station", app, base] {
+    let _ = rotation_rmdir(dir.as_cstr())
+  }
+}

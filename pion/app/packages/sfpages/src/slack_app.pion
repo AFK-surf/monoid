@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "pixels"
 import "settings"
 import "sf"
@@ -39,23 +40,15 @@ struct SaDraft {
 
 ///|
 /// The groups `settings` (a Slack app's, as the core has them) turns on.
-fn sa_groups(settings : Option[codec::Json]) -> collections::OrderedMap[String, Bool] {
-  let groups : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  match settings::field(settings, "groups") {
-    Some(codec::Json::Object(m)) =>
-    { { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((g, v)) => {
-      groups.set(g, v == codec::Json::True)
-    }, None => break } } } }
-    _ => ()
-  }
-  groups
+fn sa_groups(settings : core_bus::TypedSlackAppSettings) -> collections::OrderedMap[String, Bool] {
+  collections::ordered_map_from_array(settings.groups.items.to_array())
 }
 
 ///|
 /// A draft of `settings` (a Slack app's, as the core has them), its fields filled with them.
-fn sa_draft(settings : Option[codec::Json]) -> SaDraft {
+fn sa_draft(settings : core_bus::TypedSlackAppSettings) -> SaDraft {
   SaDraft::{
-    color: signals::signal(settings::text(settings, "backgroundColor")),
+    color: signals::signal(settings.background_color),
     groups: sf::LiveMap::from(sa_groups(settings)),
     icon: signals::signal(""),
     icon_error: signals::signal(""),
@@ -67,19 +60,19 @@ fn sa_draft(settings : Option[codec::Json]) -> SaDraft {
     reading: signals::signal(("", 0, "")),
     asking: false,
     perms: signals::signal(false),
-    name_field: ui::Field::new(text=settings::text(settings, "name")),
-    desc_field: ui::Field::new(text=settings::text(settings, "description")),
-    hex_field: ui::Field::new(text=settings::text(settings, "backgroundColor")),
+    name_field: ui::Field::new(text=settings.name),
+    desc_field: ui::Field::new(text=settings.description),
+    hex_field: ui::Field::new(text=settings.background_color),
   }
 }
 
 ///|
 /// The draft `d` started again from `settings`, as it was first made of them (还原; Slack's settings changed).
-fn sa_draft_reset(d : SaDraft, settings : Option[codec::Json]) -> Unit {
+fn sa_draft_reset(d : SaDraft, settings : core_bus::TypedSlackAppSettings) -> Unit {
   let prev_shown = d.shown.untracked()
   let prev_upload = d.upload.untracked()
   signals::start_batch()
-  d.color.set(settings::text(settings, "backgroundColor"))
+  d.color.set(settings.background_color)
   d.groups.clear(loc="src/sfpages/slack_app.pion@stillfail")
   { let it = collections::ordered_map_iter_lazy(sa_groups(settings)); while true { match (it.next)() { Some((g, v)) => {
     d.groups.put(g, v)
@@ -94,9 +87,9 @@ fn sa_draft_reset(d : SaDraft, settings : Option[codec::Json]) -> Unit {
   d.reading.set(("", 0, ""))
   d.asking = false
   d.perms.set(false)
-  d.name_field.set(settings::text(settings, "name"))
-  d.desc_field.set(settings::text(settings, "description"))
-  d.hex_field.set(settings::text(settings, "backgroundColor"))
+  d.name_field.set(settings.name)
+  d.desc_field.set(settings.description)
+  d.hex_field.set(settings.background_color)
   signals::end_batch()
   if prev_shown != "" {
     ui::forget_image(prev_shown)
@@ -107,19 +100,11 @@ fn sa_draft_reset(d : SaDraft, settings : Option[codec::Json]) -> Unit {
 }
 
 ///|
-/// What an app's look and permissions say of it, as the core takes its settings (the name in messages its name too).
-fn sa_settings_of(name : String, description : String, color : String, groups : collections::OrderedMap[String, Bool], settings : Option[codec::Json]) -> codec::Json {
-  let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  { let it = collections::ordered_map_iter_lazy(groups); while true { match (it.next)() { Some((g, v)) => {
-    out.set(g, (if v { codec::Json::True } else { codec::Json::False }))
-  }, None => break } } }
-  settings::obj([("name", settings::str(name)), ("displayName", settings::str(name)), ("description", settings::str(description)), ("longDescription", settings::str(settings::text(settings, "longDescription"))), ("backgroundColor", settings::str(color)), ("groups", codec::Json::Object(out))])
-}
-
-///|
-/// What the draft says of the app, as the core takes its settings.
-fn sa_settings(d : SaDraft, settings : Option[codec::Json]) -> codec::Json {
-  sa_settings_of(d.name_field.text(), d.desc_field.text(), d.color.get(), d.groups.copy(), settings)
+/// What the draft says of the app, as the core takes its settings (the name in messages its name too).
+fn sa_settings(d : SaDraft, settings : core_bus::TypedSlackAppSettings) -> core_bus::TypedSlackAppSettings {
+  let name = d.name_field.text()
+  let groups = core_bus::TypedSlackGroups::{ items: collections::ordered_map_iter_lazy(d.groups.copy()).to_array().take_imm() }
+  { ..settings, name, display_name: name, description: d.desc_field.text(), background_color: d.color.get(), groups }
 }
 
 ///|
@@ -174,7 +159,7 @@ fn slack_app_node(b : view::View, core : settings::Core, station : String, id : 
         }, note=fn() { sf::t("web-pages.slackApp.foldNote") }, value=fn() { if now { sf::t("web-pages.profiles.collapse") } else { "" } }, chevron=!now, loc="src/sfpages/slack_app.pion@stillfail")
       }, loc="src/sfpages/slack_app.pion@stillfail")
     }, loc="src/sfpages/slack_app.pion@stillfail")
-    a.show(fn() { open.get() }, fn(i) { slack_app_open_node(i, core, station, id, page_w, tips) }, loc="src/sfpages/slack_app.pion@stillfail")
+    sf::fold_part_node(a, fn() { open.get() }, fn(i) { slack_app_open_node(i, core, station, id, page_w, tips) }, loc="src/sfpages/slack_app.pion@stillfail")
   }, loc="src/sfpages/slack_app.pion@stillfail")
   |> ignore
 }
@@ -186,6 +171,14 @@ fn slack_app_open_node(i : view::View, core : settings::Core, station : String, 
   let topic = fn() { (core.topic)("slackApp", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(station)), ("connect", settings::str(id))]; collections::ordered_map_from_array(pairs) })).get() }
   let view = fn() { topic().value }
   let links = fn() { settings::field(view(), "links") }
+  let sections = fn() {
+    let out : Array[core_bus::TypedSlackSection] = []
+    for s in settings::items(view(), "sections") {
+      let one : Option[core_bus::TypedSlackSection] = sfbase::part_of(Some(s))
+      if one is Some(x) { out.push(x) }
+    }
+    core_bus::Rows::of(out)
+  }
   let error = fn() {
     match topic().error {
       Some(e) => settings::error_text(e)
@@ -220,7 +213,7 @@ fn slack_app_open_node(i : view::View, core : settings::Core, station : String, 
       sa_token_card_node(p, core, station, fn() { sf::t("web-pages.slackApp.needsToken") }, fn() { sf::t("web-pages.slackApp.needsTokenNote") }, fn() { sf::t("web-pages.slackApp.addToken") }, false)
       "error" =>
       sa_token_card_node(p, core, station, fn() { sf::t("web-pages.slackApp.readFailed", args=[("error", settings::text(view(), "error"))]) }, fn() { "" }, fn() { sf::t("web-pages.slackApp.replaceToken") }, true)
-      _ => sa_form_node(p, core, station, id, fn() { settings::field(view(), "settings") }, links, fn() { settings::items(view(), "sections") }, page_w, tips)
+      _ => sa_form_node(p, core, station, id, fn() { settings::field(view(), "settings") }, links, sections, page_w, tips)
     }
   }, loc="src/sfpages/slack_app.pion@stillfail")
   let settings_url = fn() { settings::opt_text(links(), "settings").unwrap_or("") }
@@ -260,18 +253,18 @@ fn config_token_dialog(core : settings::Core, station : String) -> Unit {
 /// first; the token pasted in the third, added from the button beside it). `flow`: the connect wizard's (its view as
 /// it is now, how it is told to add it, how each change is told), which keeps the token and says whether it is ready
 /// and what is wrong with it; else the station checks it as it is added, `saved` once it took it.
-fn config_token_form_node(v : view::View, core : settings::Core, station : String, key : String, saved : () -> Unit, flow? : (() -> Option[codec::Json], () -> Unit, (String) -> Unit)) -> Unit {
+fn config_token_form_node(v : view::View, core : settings::Core, station : String, key : String, saved : () -> Unit, flow? : (() -> core_bus::TypedConnectFlow, () -> Unit, (String) -> Unit)) -> Unit {
   let tf = ui::Field::new()
   let token = fn() { utf16::trim(tf.text(), chars=" \t\n") }
   let ready = fn() {
     match flow {
-      Some((view, _, _)) => settings::flag(view(), "configReady")
+      Some((view, _, _)) => view().config_ready
       Option::None => token() != ""
     }
   }
   let wrong = fn() {
     match flow {
-      Some((view, _, _)) => settings::opt_text(view(), "configError").unwrap_or("")
+      Some((view, _, _)) => view().config_error.unwrap_or("")
       Option::None => sa_token_errors.get(key).unwrap_or("")
     }
   }
@@ -353,7 +346,7 @@ fn sa_guide_step_node(g : view::View, n : Int, title : String, note : () -> Stri
 /// The app's form (AppForm, a card) as nodes in `p`: Slack asking for changed permissions to be approved (its page
 /// opened from it); its look and permissions; why its icon could not be made; 还原 while changed, 应用 writing what
 /// changed (the core compares it with what the form started from). Started again when Slack's settings change.
-fn sa_form_node(p : view::View, core : settings::Core, station : String, id : String, settings : () -> Option[codec::Json], links : () -> Option[codec::Json], sections : () -> Array[codec::Json], page_w : () -> Double, tips : sf::TipLayer) -> Unit {
+fn sa_form_node(p : view::View, core : settings::Core, station : String, id : String, settings : () -> Option[codec::Json], links : () -> Option[codec::Json], sections : () -> core_bus::Rows[core_bus::TypedSlackSection], page_w : () -> Double, tips : sf::TipLayer) -> Unit {
   let me = station + "/" + id
   let key = "slack-app/" + me
   let start = fn() {
@@ -363,10 +356,14 @@ fn sa_form_node(p : view::View, core : settings::Core, station : String, id : St
     }
   }
   let started = signals::untracked(start)
+  let read = fn() {
+    let said : Option[core_bus::TypedSlackAppSettings] = sfbase::part_of(settings())
+    said.unwrap_or(core_bus::TypedSlackAppSettings::of(""))
+  }
   let d = match collections::ordered_map_get_mapkey(sa_drafts, key) {
     Some(d) if collections::ordered_map_get_mapkey(sa_started, key) == Some(started) => d
     _ => {
-      let d = sa_draft(signals::untracked(settings))
+      let d = sa_draft(signals::untracked(read))
       sa_drafts.set(key, d)
       sa_started.set(key, started)
       d
@@ -376,15 +373,14 @@ fn sa_form_node(p : view::View, core : settings::Core, station : String, id : St
   p.reacts(start, fn(now) {
     if collections::ordered_map_get_mapkey(sa_started, key) != Some(now) {
       sa_started.set(key, now)
-      sa_draft_reset(d, signals::untracked(settings))
+      sa_draft_reset(d, signals::untracked(read))
     }
   })
   let busy = fn() { settings::is_doing(core, ["connect.putSlackApp"], [("station", station), ("connect", id)]) }
-  let now = fn() { sa_settings(d, settings()) }
+  let now = fn() { sa_settings(d, read()) }
   let dirty = fn() {
-    let s = settings()
-    now() != sa_settings_of(settings::text(s, "name"), settings::text(s, "description"), settings::text(s, "backgroundColor"), sa_groups(s), s) ||
-    d.icon.get() != ""
+    let s = read()
+    now() != { ..s, display_name: s.name } || d.icon.get() != ""
   }
   sf::page_card_node(p, footed=true, fn(k) {
     k.show(fn() { sa_approve.get(me) is Option::Some(_) }, fn(b) {
@@ -407,21 +403,15 @@ fn sa_form_node(p : view::View, core : settings::Core, station : String, id : St
     k.show(fn() { d.icon_error.get() != "" }, fn(e) { sf::card_lines_node(e, fn() { "" }, bad=fn() { d.icon_error.get() }, loc="src/sfpages/slack_app.pion@stillfail") }, loc="src/sfpages/slack_app.pion@stillfail")
     sf::card_foot_node(k, at_end=true, fn(f) {
       f.show(dirty, fn(r) {
-        sf::button_node(r, fn() { sf::t("web-pages.slackApp.revert") }, fn() { sa_draft_reset(d, signals::untracked(settings)) }, tone=.Ghost, loc="src/sfpages/slack_app.pion@stillfail")
+        sf::button_node(r, fn() { sf::t("web-pages.slackApp.revert") }, fn() { sa_draft_reset(d, signals::untracked(read)) }, tone=.Ghost, loc="src/sfpages/slack_app.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/slack_app.pion@stillfail")
       sf::button_node(f, fn() { sf::t("web-pages.slackApp.apply") }, fn() {
         let (input0, from, links_now) = signals::untracked(fn() { (now(), settings(), links()) })
-        let input = match input0 {
-          codec::Json::Object(m) => {
-            let m2 = collections::ordered_map_from_iter(collections::ordered_map_iter_lazy(m))
-            let icon = d.icon.untracked()
-            if icon != "" {
-              m2.set("icon", settings::str(icon))
-            }
-            codec::Json::Object(m2)
-          }
-          other => other
+        let input = sfbase::part_json(input0)
+        let icon = d.icon.untracked()
+        if icon != "" && input is codec::Json::Object(m) {
+          m.set("icon", settings::str(icon))
         }
         (core.call)(
           "connect.putSlackApp",
@@ -457,7 +447,7 @@ fn sa_form_node(p : view::View, core : settings::Core, station : String, id : St
 /// the avatars to start from (still.fail's buddies, the model makers); the permissions folded. `width`: how wide it is
 /// drawn now; its tips in `tips`. `fresh`: a new app's (the new connect's), which starts as the general helper (else
 /// the first avatar), on its colour, once the avatars are read; its own picture's choice then says 上传, not 保留.
-fn app_fields_node(k : view::View, core : settings::Core, d : SaDraft, sections : () -> Array[codec::Json], width : () -> Double, tips : sf::TipLayer, fresh? : Bool) -> Unit {
+fn app_fields_node(k : view::View, core : settings::Core, d : SaDraft, sections : () -> core_bus::Rows[core_bus::TypedSlackSection], width : () -> Double, tips : sf::TipLayer, fresh? : Bool) -> Unit {
   let fresh = match fresh { Some(x) => x, None => false }
 
   sfbase::app_buddies_ask(fn(done) { (core.call)("buddies", settings::obj([]), done) })
@@ -640,16 +630,12 @@ fn app_fields_node(k : view::View, core : settings::Core, d : SaDraft, sections 
 ///|
 /// The permissions, folded (sa_permissions', as nodes: @sf.check_groups_node) in `k`: the core's sections (`sections`, as
 /// they are now) as the library's, each group on as the draft says it, ticked into it; open as the draft keeps it.
-fn sa_permissions_node(k : view::View, d : SaDraft, sections : () -> Array[codec::Json], tips : sf::TipLayer) -> Unit {
+fn sa_permissions_node(k : view::View, d : SaDraft, sections : () -> core_bus::Rows[core_bus::TypedSlackSection], tips : sf::TipLayer) -> Unit {
   sf::check_groups_node(k, fn() {
-    collections::arr_map(sections(), fn(s) {
-      let sv = Some(s)
+    collections::arr_map(sections().items.to_array(), fn(s) {
       sf::CheckSection::{
-        title: settings::text(sv, "title"),
-        groups: collections::arr_map(settings::items(sv, "groups"), fn(g) {
-          let gv = Some(g)
-          sf::CheckGroup::{ id: settings::text(gv, "id"), label: settings::text(gv, "label"), tip: settings::text(gv, "tip"), fixed: settings::flag(gv, "fixed"), admin: settings::opt_text(gv, "admin") is Some(_) }
-        }),
+        title: s.title,
+        groups: collections::arr_map(s.groups.items.to_array(), fn(g) { sf::CheckGroup::{ id: g.id, label: g.label, tip: g.tip, fixed: g.fixed, admin: g.admin is Some(_) } }),
       }
     })
   }, fn(id) { d.groups.get(id).unwrap_or(false) }, fn(id, on) { d.groups.put(id, on) }, fn() { d.perms.get() }, fn() { d.perms.set(!d.perms.untracked()) }, sf::CheckGroupsSaid::{

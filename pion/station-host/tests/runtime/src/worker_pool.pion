@@ -8,16 +8,18 @@ fn worker_pool_contract(w : World) -> Unit {
   let finished = AtomicInt::new(0)
   let made = AtomicInt::new(0)
   host_runtime::with_worker_pool(w, 2, 3,
-    fn(i : Int) -> (Int, host_runtime::CancelToken) -> Unit {
+    fn(scope_ : Scope, i : Int, worker : host_runtime::WorkerPool[Int]) -> Unit {
       let _ = made.fetch_add(1)
-      fn(job : Int, stop : host_runtime::CancelToken) -> Unit {
-        if job != 3 {
-          let _ = started.send(i)
-          let _ = release.recv()
-        }
-        debug_assert(host_runtime::cancelled(stop), "active and queued jobs see cancellation")
-        let _ = finished.fetch_add(job)
-      }
+      spawn(scope_, fn() -> Unit {
+        worker.run_worker(fn(job : Int, stop : host_runtime::CancelToken) -> Unit {
+          if job != 3 {
+            let _ = started.send(i)
+            let _ = release.recv()
+          }
+          debug_assert(host_runtime::cancelled(stop), "active and queued jobs see cancellation")
+          let _ = finished.fetch_add(job)
+        })
+      })
     },
     fn(pool : host_runtime::WorkerPool[Int]) -> Unit {
       debug_assert(pool.submit(1) is Accepted && pool.submit(2) is Accepted, "two workers")

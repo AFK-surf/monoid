@@ -32,7 +32,7 @@ test "a station's terminals are rows among its screens, 打开终端 after them;
 test "a terminal typed into by someone else: who, and 接管, on a wide window's bar and on a phone's" {
   for win in terminal_windows {
     let t = sfapptest::screen_in("terminal-taken", win, "zh", loc="src/sfapp_pages_test/terminal_test.mbt:29:13-29:51@stillfail")
-    if !(t.find("左子健 正在控制") is Some(_)) { panic("assertion failed at terminal_test.mbt:30: \{win.0}: who types not said") }
+    if !(t.find("周知远 正在控制") is Some(_)) { panic("assertion failed at terminal_test.mbt:30: \{win.0}: who types not said") }
     t.get(.Button, label=sfbase::tr("android-misc.screen.takeOver")) |> ignore
     // (its screen: what the station gave, drawn)
     if !(t.find("import { Effect }") is Some(_)) { panic("assertion failed at terminal_test.mbt:33: \{win.0}: the screen not drawn") }
@@ -117,5 +117,24 @@ test "小屏: a terminal's 控制中心, running (结束终端 its last) and end
     { let f = t.audit(); if !(f == []) { panic(mode + " audit: " + f.join("; ")) } }
     { let f = t.corner_faults(); if !(f == []) { panic(mode + " corners: " + f.join("; ")) } }
     { let f = t.lit_all_faults(); if !(f == []) { panic(mode + " lit: " + f.join("; ")) } }
+  }
+}
+
+///|
+test "wide fullscreen terminal clears status bar top inset on tablets without shifting desktop" {
+  let top = 59.0
+  let t = sfapptest::screen_in("terminal", ("tablet", 768.0, 1024.0, 1, "regular"), "zh", loc="src/sfapp_pages_test/terminal_test.pion:tablet-top")
+  ui::set_system_bars(top, 20.0, 0.0, 0.0)
+  t.run_for(ui::move_most_ms)
+  let panel_btn = t.get(.Button, label=sfbase::tr("web-pages.screen.panel"))
+  if !(panel_btn.rect.1 >= top) {
+    ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+    panic("tablet terminal header overlapped status bar: panel button y=\{panel_btn.rect.1}, expected >= \{top}")
+  }
+  ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+  t.run_for(ui::move_most_ms)
+  let panel_after = t.get(.Button, label=sfbase::tr("web-pages.screen.panel"))
+  if !(panel_after.rect.1 < 24.0) {
+    panic("desktop-like zero top bar inset shifted terminal header: panel button y=\{panel_after.rect.1}")
   }
 }

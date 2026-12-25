@@ -43,8 +43,8 @@ export const pageUrl = (cfg, loc) => cfg.origin + loc.prefix;
 export const SITES = {
   "monoid.build": { name: "monoid", app: "https://app.monoid.build", cloud: "https://app.monoid.build", beta: false, style: "monoid" },
   "monoid.zone": { name: "monoid", app: "https://app.monoid.zone", cloud: "https://app.monoid.build", beta: true, style: "monoid" },
-  "still.fail": { name: "still.fail", app: "https://app.still.fail", cloud: "https://app.still.fail", beta: false, style: "classic", head: "still", tail: ".fail" },
-  "youdid.wtf": { name: "youdid.wtf", app: "https://app.youdid.wtf", cloud: "https://app.still.fail", beta: true, style: "classic", head: "youdid", tail: ".wtf" },
+  "still.fail": { name: "still.fail", app: "https://app.still.fail", cloud: "https://app.still.fail", beta: false, next: "monoid.build", style: "classic", head: "still", tail: ".fail" },
+  "youdid.wtf": { name: "youdid.wtf", app: "https://app.youdid.wtf", cloud: "https://app.still.fail", beta: true, next: "monoid.zone", style: "classic", head: "youdid", tail: ".wtf" },
 };
 export const TEMPLATE_SITE = "monoid.build";
 
@@ -62,6 +62,16 @@ export function rebrand(html, site) {
     .replaceAll("/assets/android-qr.svg", `/assets/android-qr-${site}.svg`)
     .replace(/(?<![\w.-])monoid\.build(?![\w-])/g, site)
     .replace(/(?<![\w./-])monoid(?![\w-]|\.\w)/g, name);
+}
+
+/** A test channel's page with "Beta" beside the name in its bar, for the page is otherwise the stable site's: the one word
+ *  in every language, as the apps' channel. The stable sites' pages as they are. */
+export function withBeta(html, site) {
+  const { name, beta } = SITES[site];
+  if (!beta) return html;
+  const brand = `aria-label="${name}"><img src="/assets/mark.svg" alt="" width="24" height="24"><span class="wordmark">${name}</span>`;
+  if (!html.includes(brand)) throw new Error("index.html: the bar's brand not found");
+  return html.replace(brand, () => `${brand.replace(`"${name}"`, `"${name} Beta"`)}<span class="beta">Beta</span>`);
 }
 
 /** Who runs monoid, as its legal pages say it where still.fail's say its operator (web/public's `data-operator`):
@@ -189,12 +199,12 @@ export function markupOf(html) {
 
 // ---------- Glyphs ----------
 
-/** Suisse Intl's unicode-range (css/00-base.css); everything else must be CJK, kana, Hangul or full-width, which the
+/** Inter's unicode-range (css/00-base.css); everything else must be CJK, kana, Hangul or full-width, which the
  *  system's fonts draw. */
-function suisseRanges() {
+function latinRanges() {
   const css = readFileSync(here("css/00-base.css"), "utf8");
-  const face = /@font-face\s*{[^}]*"Suisse Intl"[^}]*unicode-range:\s*([^;}]+)/.exec(css);
-  if (!face) throw new Error("css/00-base.css: no Suisse Intl unicode-range");
+  const face = /@font-face\s*{[^}]*"Inter"[^}]*unicode-range:\s*([^;}]+)/.exec(css);
+  if (!face) throw new Error("css/00-base.css: no Inter unicode-range");
   return face[1].split(",").map((r) => r.trim().replace(/^U\+/i, "").split("-").map((h) => parseInt(h, 16))).map(([a, b]) => [a, b ?? a]);
 }
 const CJK = [[0x1100, 0x11FF], [0x2E80, 0x2FDF], [0x3000, 0x303F], [0x3040, 0x30FF], [0x3100, 0x312F], [0x3130, 0x318F],
@@ -203,7 +213,7 @@ const CJK = [[0x1100, 0x11FF], [0x2E80, 0x2FDF], [0x3000, 0x303F], [0x3040, 0x30
 /** Drawn by the system's monospace font, in the terminal pictures. */
 const MONO = new Set(["\u2713"]);
 export function glyphProblems(dict) {
-  const ok = [...suisseRanges(), ...CJK], bad = {};
+  const ok = [...latinRanges(), ...CJK], bad = {};
   for (const [k, v] of Object.entries(dict)) for (const ch of textOf(v)) {
     const c = ch.codePointAt(0);
     if (c === 0x0A || MONO.has(ch) || ok.some(([a, b]) => c >= a && c <= b)) continue;
@@ -351,7 +361,7 @@ export function latestRelease(root = here("..")) {
 
 /** A locale's page with the release in its changelog: the version on the cover, the date in the locale's own words, how
  *  many of each kind (the bars and the headline's numbers), and its first three new things: in Chinese, which the notes
- *  are written in, each up to its first "；"; in another language its highlights for that language, else the English
+ *  are written in, its highlights or else the notes' lines, each up to its first "；"; in another language its highlights for that language, else the English
  *  ones (latestRelease), else none (the list is left out rather than shown in a language the page is not in). */
 export function withRelease(html, loc, release) {
   if (!release) return html;
@@ -359,13 +369,13 @@ export function withRelease(html, loc, release) {
   const [y, m, d] = release.date.split("-").map(Number);
   const date = new Intl.DateTimeFormat(loc.htmlLang, { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" }).format(Date.UTC(y, m - 1, d));
   const said = release.highlights?.[loc.code] ?? release.highlights?.en ?? [];
-  const shown = (loc.code === "zh-CN" ? [...release.lines.new, ...release.lines.improved].map((l) => l.split("；")[0]) : said).slice(0, 3).map(esc);
+  const shown = (loc.code === "zh-CN" && !release.highlights?.["zh-CN"] ? [...release.lines.new, ...release.lines.improved].map((l) => l.split("；")[0]) : said).slice(0, 3).map(esc);
   return html
-    .replace(/(<text data-release="version"[^>]*>)[^<]*/, `$1${"0.1." + release.version}`)
+    .replace(/(<(?:text|b)\b[^>]*data-release="version"[^>]*>)[^<]*/, `$1${"0.1." + release.version}`)
     .replace(/(data-release="date">)[^<]*/, `$1${date}`)
     .replace(/(<span data-n="(\w+)">)\d+/g, (_, open, kind) => open + count(kind))
     .replace(/(style="--n:)\d+([^"]*" data-n="(\w+)")/g, (_, a, b, kind) => a + count(kind) + b)
-    .replace(/(<span class="val" data-n="(\w+)">)\d+/g, (_, open, kind) => open + count(kind))
+    .replace(/(<(?:span class="val"|dd class="tnum") data-n="(\w+)">)\d+/g, (_, open, kind) => open + count(kind))
     .replace(/(<ul class="changes" data-release="lines">)[\s\S]*?(<\/ul>)/, (_, open, close) => shown.length
       ? open + shown.map((l) => `<li><svg class="ico"><use href="#i-plus"/></svg><span>${l}</span></li>`).join("") + close
       : "");
@@ -393,13 +403,31 @@ function sheetAndScript() {
     .split("\n").map((l) => l.trim()).filter(Boolean).join("\n")
     .replace(/\s*([{};,>])\s*/g, "$1")
     .replace(/;}/g, "}");
-  /** The script without whole-line comments and indentation (it has no template literals spanning lines); its lazy
-   *  GSAP path made absolute. */
+  /** The script without whole-line comments and indentation (it has no template literals spanning lines). */
   const js = readFileSync(here("main.js"), "utf8")
     .split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("//")).join("\n");
-  if (!js.includes('"assets/vendor/')) throw new Error("main.js: the GSAP path was not found");
-  return { css, js: js.replaceAll('"assets/vendor/', '"/assets/vendor/') };
+  return { css, js };
 }
+
+/** How many stars the repository has, asked of GitHub as the site is built, so a reader's browser asks nobody. None where
+ *  GitHub does not answer (the bar's button then says GitHub alone), and none in a test, which asks nothing of the network. */
+function readStars() {
+  if (process.env.NODE_TEST_CONTEXT) return undefined;
+  const ask = `const t = process.env.GITHUB_TOKEN;
+    const r = await fetch("https://api.github.com/repos/AFK-surf/monoid", { signal: AbortSignal.timeout(5000), headers: { accept: "application/vnd.github+json", ...(t && { authorization: "Bearer " + t }) } });
+    if (r.ok) console.log((await r.json()).stargazers_count);`;
+  try {
+    const n = execFileSync(process.execPath, ["--input-type=module", "-e", ask], { encoding: "utf8", timeout: 8000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return /^[1-9]\d*$/.test(n) ? +n : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The page with the repository's stars on the bar's GitHub button. */
+export const withStars = (html, loc, stars) => (stars === undefined ? html : html
+  .replace('data-stars=""', `data-stars="${stars}"`)
+  .replace('<span class="gh-n"></span>', `<span class="gh-n">${stars.toLocaleString(loc.htmlLang)}</span>`));
 
 function finish(html, css, js, cfg) {
   html = html
@@ -449,6 +477,20 @@ export function check(tpl, cfg, only = []) {
 const glyphLines = (g) => Object.entries(g).map(([ch, ks]) =>
   `U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")} "${ch}" in ${ks.slice(0, 3).join(", ")}${ks.length > 3 ? ` …+${ks.length - 3}` : ""}`);
 
+/** What every page and file of the site says besides its own (_headers' "/*"): no sniffing, HSTS without subdomains
+ * (the zone's other hosts are not the site's to pin), no framing, no plugins, no <base>, forms only to itself. */
+const SECURITY_HEADERS = [
+  "  X-Content-Type-Options: nosniff",
+  "  Strict-Transport-Security: max-age=31536000",
+  "  X-Frame-Options: DENY",
+  "  Referrer-Policy: strict-origin-when-cross-origin",
+  "  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+  "  Content-Security-Policy: object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+];
+/** … and a test channel's, that no search engine lists it: it is the stable site's page again and would compete with it.
+ * robots.txt still lets crawlers in, or they would never read this. */
+const siteHeaders = (site) => [...SECURITY_HEADERS, ...(SITES[site].beta ? ["  X-Robots-Tag: noindex"] : [])];
+
 function buildClassic(site, outDir, out) {
   const s = SITES[site];
   const kb = (n) => (n / 1024).toFixed(1) + " KB", bytes = (v) => Buffer.byteLength(v);
@@ -468,6 +510,12 @@ function buildClassic(site, outDir, out) {
     "{{MAC_URL}}": `${s.cloud}/releases/latest/mac${suf}`,
     "{{WIN_URL}}": `${s.cloud}/releases/latest/win${suf}`,
     "{{ANDROID_URL}}": `${s.cloud}/releases/latest/android${suf}`,
+    // (where someone new goes instead, stillfail/main.js: monoid's site of the same channel)
+    "{{NEXT_SITE}}": `https://${s.next}/`,
+    "{{NEXT_APP}}": SITES[s.next].app,
+    "{{NEXT_MAC}}": `${SITES[s.next].cloud}/releases/latest/mac${suf}`,
+    "{{NEXT_WIN}}": `${SITES[s.next].cloud}/releases/latest/win${suf}`,
+    "{{NEXT_ANDROID}}": `${SITES[s.next].cloud}/releases/latest/android${suf}`,
     "{{ANDROID_QR}}": `/assets/android-qr-${site}.svg`,
     "{{OG_IMAGE}}": `https://${site}/assets/og/${site}/og.png`,
     "{{CANONICAL}}": `https://${site}/`,
@@ -534,7 +582,7 @@ function buildClassic(site, outDir, out) {
     "/assets/fonts/*", "  Cache-Control: public, max-age=31536000, immutable",
     "/assets/shots/*", "  Cache-Control: public, max-age=86400",
     ...["/assets/*.svg", "/assets/*.png"].flatMap((p) => [p, "  Cache-Control: public, max-age=86400"]),
-    "/*", "  X-Content-Type-Options: nosniff", "",
+    "/*", ...siteHeaders(site), "",
   ].join("\n"));
 }
 
@@ -579,33 +627,33 @@ function main(argv) {
     const list = (title, xs) => { if (!xs.length) return; bad += xs.length; console.log(`  ${title} (${xs.length}):`); for (const x of xs) console.log(`    ${x}`); };
     console.log("index.html (en)");
     list("stale or without a key", r.stale);
-    list("characters outside Suisse Intl and CJK", glyphLines(r.glyphs));
+    list("characters outside Inter and CJK", glyphLines(r.glyphs));
     if (!r.stale.length && !Object.keys(r.glyphs).length) console.log("  ok");
     for (const [code, x] of Object.entries(r.locales)) {
       console.log(code);
       list("missing", x.missing);
       list("extra (no such key in index.html)", x.extra);
       list("markup differs from the English", x.markup);
-      list("characters outside Suisse Intl and CJK", glyphLines(x.glyphs));
+      list("characters outside Inter and CJK", glyphLines(x.glyphs));
       if (!x.missing.length && !x.extra.length && !x.markup.length && !Object.keys(x.glyphs).length) console.log("  ok");
     }
     process.exitCode = bad ? 1 : 0;
     return;
   }
 
-  // The page's own faces, which it preloads and its sheet names: Suisse Intl's three subsets and Newsreader's.
-  const faces = ["suisse-intl-medium", "suisse-intl-regular", "suisse-intl-book", "newsreader-400"];
+  // The page's own face, which it preloads and its sheet names.
+  const faces = ["inter-var"];
   const missingFonts = faces.filter((f) => !existsSync(here(`assets/fonts/${f}.woff2`)));
   if (missingFonts.length) throw new Error(`website/assets/fonts: missing ${missingFonts.join(", ")}`);
 
   const r = check(tpl, cfg);
   if (r.stale.length) console.warn(`! index.html: ${r.stale.length} piece(s) of English without a current key; their translations are not used (run --rekey)`);
-  if (Object.keys(r.glyphs).length) console.warn(`! index.html: characters outside Suisse Intl and CJK: ${Object.keys(r.glyphs).join(" ")}`);
+  if (Object.keys(r.glyphs).length) console.warn(`! index.html: characters outside Inter and CJK: ${Object.keys(r.glyphs).join(" ")}`);
   let fail = false;
   for (const [code, x] of Object.entries(r.locales)) {
     if (x.markup.length) { fail = true; console.error(`✗ ${code}: the markup differs from the English in ${x.markup.length} key(s):\n  ${x.markup.join("\n  ")}`); }
     if (x.extra.length) console.warn(`! ${code}: ${x.extra.length} key(s) no longer in index.html: ${x.extra.slice(0, 5).join(", ")}${x.extra.length > 5 ? " …" : ""}`);
-    if (Object.keys(x.glyphs).length) console.warn(`! ${code}: characters outside Suisse Intl and CJK:\n  ${glyphLines(x.glyphs).join("\n  ")}`);
+    if (Object.keys(x.glyphs).length) console.warn(`! ${code}: characters outside Inter and CJK:\n  ${glyphLines(x.glyphs).join("\n  ")}`);
   }
   if (fail) throw new Error("a translation changes the markup (see above; node website/build.mjs --check)");
 
@@ -626,8 +674,10 @@ function main(argv) {
   const kb = (n) => (n / 1024).toFixed(1) + " KB", bytes = (s) => Buffer.byteLength(s);
   const release = latestRelease();
   console.log(release ? `release 0.1.${release.version} (${release.date}) in the changelog` : "! no release notes: the changelog as the template has it");
+  const stars = readStars();
+  console.log(stars === undefined ? "! no star count: the GitHub button has its name alone" : `${stars} stars on the GitHub button`);
   for (const loc of cfg.locales) {
-    const rendered = render(tpl, cfg, loc, loadDict(loc.code)), html = withInstallLang(withRelease(rendered.html, loc, release), loc), { missing } = rendered;
+    const rendered = render(tpl, cfg, loc, loadDict(loc.code)), html = withStars(withInstallLang(withRelease(rendered.html, loc, release), loc), loc, stars), { missing } = rendered;
     if (missing.length) {
       const msg = `${loc.code}: ${missing.length} key(s) not translated, shown in English: ${missing.slice(0, 4).join(", ")}${missing.length > 4 ? " … (--check lists them all)" : ""}`;
       if (has("--strict")) throw new Error(msg);
@@ -635,7 +685,7 @@ function main(argv) {
     }
     const dir = out + loc.prefix.slice(1);
     mkdirSync(dir, { recursive: true });
-    const page = rebrand(finish(html, css, js, cfg), site);
+    const page = withBeta(rebrand(finish(html, css, js, cfg), site), site);
     writeFileSync(dir + "index.html", page);
     console.log(`${outDir}${loc.prefix}index.html`.padEnd(36) + `${kb(bytes(page))}  (gzip ${kb(gzipSync(page).length)})`);
   }
@@ -671,8 +721,8 @@ function main(argv) {
   // Cache-Control for the same path ("*" spans slashes: /assets/*.png covers the og images too).
   writeFileSync(out + "_headers", [
     "/assets/fonts/*", "  Cache-Control: public, max-age=31536000, immutable",
-    ...["/assets/*.svg", "/assets/*.png", "/assets/vendor/*"].flatMap((p) => [p, "  Cache-Control: public, max-age=86400"]),
-    "/*", "  X-Content-Type-Options: nosniff", "",
+    ...["/assets/*.svg", "/assets/*.png"].flatMap((p) => [p, "  Cache-Control: public, max-age=86400"]),
+    "/*", ...siteHeaders(site), "",
   ].join("\n"));
   for (const f of faces) console.log(`${f.padEnd(36)}${kb(statSync(out + `assets/fonts/${f}.woff2`).size)}`);
 }

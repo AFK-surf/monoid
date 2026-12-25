@@ -1,0 +1,268 @@
+import "base_codec"
+import "crypto"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "sqlite_ffi"
+import "station_sys"
+
+fn patch_raw(file : String) -> sqlite_ffi::Db {
+  match sqlite_ffi::Db::open(file, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=5000) {
+    Ok(d) => d
+    Err(_) => panic("raw connection")
+  }
+}
+
+fn patch_seed(db : sql_db::Db) -> Unit {
+  fst_ok(db.set_journal_wal(), "wal")
+  fst_ok(db.exec("CREATE TABLE unrelated(i INTEGER PRIMARY KEY,v INTEGER)"), "create")
+  fst_ok(db.run("INSERT INTO unrelated VALUES(1,0),(2,0)", []), "seed")
+}
+
+// Hold the SQLite writer lock until every worker has entered begin_file_commit.
+// The raw connection then either releases it unchanged or commits an external edit.
+fn patch_overlap(w : World, path : String, writes : Array[String], external : String, during : () -> Unit) -> Unit {
+  let raw = patch_raw(path)
+  sched_must(raw.exec("BEGIN IMMEDIATE").is_ok(), "lock")
+  let seq = sql_db::file_stamp_commit_seq()
+  scope(w, fn(s : Scope) -> Unit {
+    for sql in writes {
+      spawn(s, fn() -> Unit {
+        let db = pspc_attach(path)
+        let result = db.run(sql, [])
+        sched_must(result.is_ok() == !sql.starts_with("INSERT"), "worker " + sql)
+        db.close()
+      })
+    }
+    let end = clock_monotonic_us() + 5000000L
+    while sql_db::file_stamp_commit_seq() < seq + writes.length() && clock_monotonic_us() < end { () }
+    sched_must(sql_db::file_stamp_commit_seq() == seq + writes.length(), "all writes in flight")
+    during()
+    if external != "" { sched_must(raw.exec(external).is_ok(), "external write") }
+    sched_must(raw.exec("COMMIT").is_ok(), "unlock")
+  })
+  let _ = raw.close()
+}
+
+let PATCH_WRITE : String = "UPDATE unrelated SET v=v+1 WHERE i=1"
+let PATCH_SAME : String = "UPDATE unrelated SET v=v WHERE i=2"
+
+test "file_stamp patch T1 overlapping writers preserve shared reads" (w : World) {
+  station_sys::set_world(w)
+  let dir = ot_dir("patch-overlap")
+  let db = ot_store(dir)
+  fst_ok(db.run("INSERT INTO profile_quota_hours(profile,hour,windows_json,at) VALUES('p0',1,'[]',1)", []), "hour")
+  patch_seed(db)
+  let reader = pspc_attach(db.path())
+  let rows = pspc_rows(reader)
+  let _ = owned_live_project_and_tag_counts_at(reader, "", "w1", 100000L)
+  let _ = ot_cached(reader, dir, ot_whole(), "aux", OT_NOW)
+  let tok = fst_token(reader, "warm")
+  let write = "UPDATE profile_quota_hours SET at=at+1 WHERE profile='p0'"
+  patch_overlap(w, db.path(), [write, write, write], "", fn() { () })
+  sched_must(reader.external_unchanged(tok.0, tok.1), "overlap retained token")
+  let mark = reader.meter_mark()
+  sched_must(pspc_rows(reader) == rows, "unchanged")
+  let _ = owned_live_project_and_tag_counts_at(reader, "", "w1", 120000L)
+  sched_must(occ_ran(reader, mark, "SELECT") == 0, "no profile or project reads")
+  let (hits, misses, _) = ot_counted(reader, fn() { let _ = ot_cached(reader, dir, ot_whole(), "aux", OT_NOW + 20000L) })
+  sched_must(hits == ot_listed() - 3 && misses == 3 && occ_data_versions(reader, mark) == 0, "outflow hits and misses " + hits.to_string() + " " + misses.to_string())
+  reader.close()
+  db.close()
+  ot_rm(dir)
+}
+
+test "file_stamp patch T2 in-flight unchanged stamp" (w : World) {
+  station_sys::set_world(w)
+  let (db, path) = pspc_store("in-flight", 2)
+  patch_seed(db)
+  let rows = pspc_rows(db)
+  let tok = fst_token(db, "warm")
+  patch_overlap(w, path, [PATCH_WRITE], "", fn() {
+    sched_must(db.external_write_token() is None, "no cold fill")
+    let mark = db.meter_mark()
+    sched_must(db.external_unchanged(tok.0, tok.1), "in-flight retained token")
+    sched_must(pspc_rows(db) == rows && db.ran_since(mark).0.length() == 0, "zero SQL in flight")
+  })
+  patch_overlap(w, path, ["UPDATE profile_status SET quota_json=NULL WHERE profile='p0'"], "", fn() {
+    let mark = db.meter_mark()
+    sched_must(db.profile_status_cache_gens() is None, "commit barrier")
+    sched_must(pspc_rows(db) == rows && pspc_reads(db, mark) == 1, "read during profile commit")
+  })
+  db.close()
+}
+
+test "file_stamp patch T3 external write and uncertain commits" (w : World) {
+  station_sys::set_world(w)
+  let (db, path) = pspc_store("external", 3)
+  patch_seed(db)
+  let mut n = 0
+  for writes in [[PATCH_WRITE, PATCH_WRITE], [PATCH_SAME], [PATCH_SAME, PATCH_WRITE], ["UPDATE unrelated SET v=4 WHERE i=9"]] {
+    n += 1
+    let _ = pspc_rows(db)
+    let tok = fst_token(db, "before external")
+    let value = "external" + n.to_string()
+    patch_overlap(w, path, writes, "UPDATE profile_status SET check_json='" + value + "' WHERE profile='p2'", fn() { () })
+    sched_must(!db.external_unchanged(tok.0, tok.1), "external delta " + value)
+    sched_must(pspc_rows(db).contains(value), "immediate external visibility")
+  }
+  let tok = fst_token(db, "before failure")
+  patch_overlap(w, path, [PATCH_WRITE, "INSERT INTO unrelated VALUES(1,1)"], "", fn() { () })
+  sched_must(!db.external_unchanged(tok.0, tok.1), "failed commit")
+  let next = fst_token(db, "before untracked")
+  fst_ok(db.exec("UPDATE unrelated SET v=3; UPDATE unrelated SET v=4"), "multi")
+  sched_must(!db.external_unchanged(next.0, next.1), "untracked")
+  db.close()
+}
+
+fn patch_write(db : sql_db::Db, id : String, sql : String) -> Unit {
+  fst_ok(db.run_profile_status_profile(sql, [base_codec::json_str(id)], id), "profile edit")
+}
+
+let PATCH_EDIT : String = "UPDATE profile_status SET check_json='new' WHERE profile=?1"
+
+fn patch_oracle(db : sql_db::Db, oracle : sql_db::Db, points : Int, scans : Int) -> Unit {
+  let mark = db.meter_mark()
+  let rows = match profile_status_load_rows(db) { Ok(x) => x; Err(e) => panic(e.message) }
+  let fresh = match profile_status_read_rows(oracle) { Ok(x) => x; Err(e) => panic(e.message) }
+  sched_must(rows == fresh, "row values and rowid order")
+  let pk = occ_ran(db, mark, "FROM profile_status WHERE")
+  sched_must(pk == points && pspc_reads(db, mark) == scans + points, "expected point and scan counts " + pk.to_string() + "/" + pspc_reads(db, mark).to_string())
+}
+
+test "profile_status patch T4 point refresh, insert, replace and delete" (w : World) {
+  station_sys::set_world(w)
+  let (db, path) = pspc_store("point", 20)
+  let oracle = pspc_attach(path)
+  for i in 0..<2 {
+    if i == 1 { fst_ok(db.exec("ANALYZE"), "analyze") }
+    let plan = d2_eqp_text(db, "SELECT rowid, check_json, quota_json FROM profile_status WHERE profile=?1", [base_codec::json_str("p3")])
+    sched_must(plan.contains("SEARCH profile_status USING INDEX") && !plan.contains("SCAN"), plan)
+  }
+  let _ = pspc_rows(db)
+  for change in [("p3", PATCH_EDIT), ("p_mid", "INSERT INTO profile_status(profile) VALUES(?1)"), ("p1", "REPLACE INTO profile_status(profile) VALUES(?1)"), ("p3", "DELETE FROM profile_status WHERE profile=?1")] {
+    patch_write(db, change.0, change.1)
+    let mark = db.meter_mark()
+    sched_must(pspc_one(db, "p7") != "none" && db.ran_since(mark).0.length() == 0, "untouched point")
+    patch_oracle(db, oracle, 1, 0)
+  }
+  patch_write(db, "p7", PATCH_EDIT)
+  sched_must(pspc_one(db, "p7").starts_with("new|"), "touched point")
+  patch_oracle(db, oracle, 0, 0)
+  oracle.close()
+  db.close()
+}
+
+test "profile_status patch T5 production usage and quota writes and rollback" (w : World) {
+  station_sys::set_world(w)
+  let (db, path) = pspc_store("production", 2)
+  let oracle = pspc_attach(path)
+  let data = lrm_tmp_dir("d2-pqh")
+  let (door, aux) = ar_make_door(data)
+  let owner = wt_test_owner(data)
+  let tok_cc = "test-profile"
+  let gen_cc = crypto::sha256_hex(tok_cc.to_bytes())
+  sched_must(
+    db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at) VALUES('chat:pqh','ember','chat:pqh','claude','cc','m','/tmp','tok',1,1000,1000)", []).is_ok(),
+    "insert session",
+  )
+  let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(2)
+  let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
+  owner.active.set("chat:pqh", Running::{
+    queue: steer_queue(),
+    progress_post: false, progress_seq: 0L,
+    pending: None,
+    tried: ["cc"],
+    profile: "cc",
+    prompt: "",
+    steerable: true,
+    input: steer,
+    unread: false, unread_threads: Map::new(),
+    held: Map::new(),
+    next_held: 0,
+    stop: host_runtime::CancelToken::new(),
+    turn: "t-pqh",
+    thread_id: 1L,
+    trigger_ts: "", opening: false,
+    direct_ack: 0,
+    compact: false,
+  })
+  let tok_fn = fn(id : String) -> Option[String] { if id == "cc" { Some(tok_cc) } else { None } }
+
+  let start_ms = 1800000000000L
+  let _ = pspc_rows(db)
+  let raw_20 = "{\"rateLimitType\":\"five_hour\",\"utilization\":0.20,\"status\":\"allowed\"}"
+  sched_must(match keep_usage_actor_at(db, owner, door, "chat:pqh", "t-pqh", gen_cc, raw_20, start_ms + 60000L, start_ms + 60000L, tok_fn) { Ok(Some(("cc", _, _))) => true; _ => false }, "first reading kept")
+  patch_oracle(db, oracle, 1, 0)
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let (ticket, _) = door.tokens.begin_quota("cc")
+  let q = "{\"state\":\"ok\",\"windows\":[],\"checkedAt\":2}"
+  let _ = door.apply_quota_checked(db, "cc", q, start_ms, ticket, 1L, None, None, words, stands=false)
+  patch_oracle(db, oracle, 1, 0)
+  let before = pspc_rows(db)
+  let aborted = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    patch_write(t, "p0", PATCH_EDIT)
+    sched_must(t.profile_status_cache_gens() is None, "no transactional hit")
+    sched_must(pspc_rows(oracle) == before, "no dirty read")
+    Err(sql_db::sql_error(1, "abort"))
+  })
+  sched_must(aborted is Err(_) && pspc_rows(db) == before, "rollback")
+  patch_oracle(db, oracle, 0, 0)
+  aux.close()
+  oracle.close()
+  db.close()
+  fst_rm(data)
+}
+
+test "profile_status patch T6 external write supersedes precise touch" (w : World) {
+  station_sys::set_world(w)
+  let (db, path) = pspc_store("override", 3)
+  let oracle = pspc_attach(path)
+  let _ = pspc_rows(db)
+  patch_write(db, "p1", PATCH_EDIT)
+  let raw = patch_raw(path)
+  sched_must(raw.exec("UPDATE profile_status SET quota_json='external' WHERE profile='p2'").is_ok(), "external")
+  let _ = raw.close()
+  patch_oracle(db, oracle, 0, 1)
+  sched_must(pspc_one(db, "p1").starts_with("new|") && pspc_one(db, "p2").ends_with("|external"), "both edits visible")
+  oracle.close()
+  db.close()
+}
+
+test "profile_status patch T7 ring overflow and multiple point reads" (w : World) {
+  station_sys::set_world(w)
+  let (db, path) = pspc_store("overflow", 20)
+  let oracle = pspc_attach(path)
+  let _ = pspc_rows(db)
+  for _ in 0..<65 { patch_write(db, "p0", PATCH_EDIT) }
+  patch_oracle(db, oracle, 1, 0)
+  for i in 0..<513 { patch_write(db, "p" + i.to_string(), PATCH_EDIT) }
+  patch_oracle(db, oracle, 0, 1)
+  for id in ["p1", "p2", "p1", "p3"] { patch_write(db, id, PATCH_EDIT) }
+  patch_oracle(db, oracle, 3, 0)
+  // Commit a change to the first key after reading it but before the second.
+  // The failed final check must discard both reads, including the stale first one.
+  for id in ["p1", "p2"] { patch_write(db, id, PATCH_EDIT) }
+  let raw = patch_raw(path)
+  let mut changed = false
+  db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+    if !changed && sql.contains("FROM profile_status WHERE") {
+      changed = true
+      sched_must(raw.exec("UPDATE profile_status SET check_json='concurrent' WHERE profile='p1'").is_ok(), "between reads")
+    }
+  }))
+  patch_oracle(db, oracle, 2, 1)
+  db.set_query_observer(None)
+  sched_must(changed, "external edit ran")
+  let _ = raw.close()
+  for i in 0..<9 { patch_write(db, "p" + i.to_string(), PATCH_EDIT) }
+  let mark = db.meter_mark()
+  patch_oracle(db, oracle, 0, 0)
+  sched_must(occ_ran(db, mark, "CROSS JOIN profile_status") == 1, "one batch")
+  for i in 0..<11 { patch_write(db, "p" + i.to_string(), PATCH_EDIT) }
+  sched_must(profile_status_rows_hit(db, path) is None, "over half skips patch")
+  sched_must(profile_status_one_hit(db, path, "p19") is Some((_, (false, false), _)), "point still valid")
+  patch_oracle(db, oracle, 0, 1)
+  oracle.close()
+  db.close()
+}

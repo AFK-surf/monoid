@@ -2,6 +2,7 @@
 
 import "base_codec"
 import "effect"
+import "i18n"
 import "protocol"
 import "store"
 
@@ -177,7 +178,11 @@ test "chat move: an online handover or fast reopen replaces only the lost confir
     ev.set_transport(StationTransport::{ request_k: st.transport().request_k, stream_k: stream.transport().stream_k })
     ev.start(rt)
     rt.advance(10)
-    ch_must(ev.link.state == "online" && st.count("GET", "/overview") == 0, "no move at first open")
+    // (its overview read once as its stream first opens, `sync.ts` `#first`: it says no move, so nothing is confirmed)
+    ch_must(ev.link.state == "online" && st.count("GET", "/overview") == 1, "the overview read as the stream first opens")
+    st.answer("GET", "/overview", 200, "{}")
+    let _ = rt.run_ready()
+    ch_must(st.count("GET", "/overview") == 1, "no move at first open")
     if handover {
       accept_chat_move(core, st)
     } else {
@@ -188,23 +193,23 @@ test "chat move: an online handover or fast reopen replaces only the lost confir
       ch_must(core.move_unconfirmed(addr) == "checking", "progress awaits the new connection")
       ev.heard_at = -1L
     }
-    ch_must(st.count("GET", "/overview") == 1, "one confirmation pending")
+    ch_must(st.count("GET", "/overview") == 2, "one confirmation pending")
     let epoch = ev.stream_epoch
     ev.set_wants_host(rt, true)
     rt.advance(10)
     ch_must(ev.stream_epoch > epoch && hst_paths(stream).length() == 2 && ev.link.state == "online", "new stream, still online")
-    ch_must(st.count("GET", "/overview") == 2, "one replacement read")
-    ev.resume_move_read()
+    ch_must(st.count("GET", "/overview") == 3, "one replacement read")
+    ev.resume_overview_confirmation()
     st.answer("GET", "/overview", 200, "{}")
     let _ = rt.run_ready()
-    ch_must(core.any_moving(addr) && st.count("GET", "/overview") == 2, "old empty answer cannot unlock or repeat the read")
+    ch_must(core.any_moving(addr) && st.count("GET", "/overview") == 3, "old empty answer cannot unlock or repeat the read")
     if !handover { ch_must(core.move_unconfirmed(addr) == "checking", "old answer cannot confirm progress") }
     st.answer("GET", "/overview", 200, "{\"move\":{\"chats\":[]}}")
     let _ = rt.run_ready()
     ch_must(!core.any_moving(addr) && core.move_unconfirmed(addr) == "", "current answer releases the chat")
     ev.set_wants_host(rt, false)
     rt.advance(10)
-    ch_must(hst_paths(stream).length() == 3 && st.count("GET", "/overview") == 2, "no more reads once settled")
+    ch_must(hst_paths(stream).length() == 3 && st.count("GET", "/overview") == 3, "no more reads once settled")
     ev.stop()
   }
 }
@@ -336,4 +341,59 @@ test "chat move: job.stop checks the origin even when the task is running on a d
     let args = base_codec::json_obj([("station", base_codec::json_str(pair.0)), ("id", base_codec::json_str(pair.1))])
     ch_must(core.moving_gate(3L, "job.stop", args).is_none(), pair.1)
   }
+}
+
+fn lmg_params(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) { base_codec::JsonParseResult::Ok(j) => j; _ => panic(s) }
+}
+
+test "chat move: a light one goes only to a station that says it knows one, and is refused with what to do elsewhere" {
+  let rt = effect::Runtime::new()
+  let st = ChStation::new()
+  let core = ch_core(rt, st)
+  let addr = ch_st("st1")
+  let light = b6b_params(addr, fields=",\"to\":\"st2\",\"module\":\"chats\",\"item\":\"c1\",\"files\":\"without\"")
+  let full = b6b_params(addr, fields=",\"to\":\"st2\",\"module\":\"chats\",\"item\":\"c1\",\"files\":\"with\"")
+  // (Elm: listed, its overview never read)
+  let unread = b6b_params(ch_st("st2"), fields=",\"to\":\"st1\",\"module\":\"chats\",\"item\":\"c1\",\"files\":\"without\"")
+  match core.light_move_gate(1L, "move.start", lmg_params(unread)) {
+    Some(protocol::CoreEvent::Err(_, e)) => ch_must(e.code == "offline", "a station never read is not called old: " + e.code)
+    _ => panic("not read: held back")
+  }
+  ch_overview(core, "st1", "{\"features\":[\"stationMove\"],\"move\":{\"offered\":true}}")
+  let _ = rt.run_ready()
+  let (code, words) = ch_refused(core, 1, "move.start", light)
+  ch_must(code == "light_move_unknown" && words == i18n::tr(core.lang, "core-logic.looks.moving.lightUnknown", []), "an older station: " + code + " " + words)
+  ch_must(core.light_move_gate(2L, "move.start", lmg_params(full)).is_none(), "a full move goes on")
+  ch_overview(core, "st1", "{\"features\":[\"stationMove\",\"lightMove\"],\"move\":{\"offered\":true}}")
+  let _ = rt.run_ready()
+  ch_must(core.light_move_gate(3L, "move.start", lmg_params(light)).is_none(), "one that knows it")
+  match ops_request("move.start", lmg_params(light)) {
+    OpResult::Ok(op) => ch_must(base_codec::json_stringify(op.body.unwrap_or(base_codec::Json::Null)).contains("\"files\":\"without\""), "files goes to the station")
+    _ => panic("move.start is a station write")
+  }
+}
+
+test "whole-station move: skipModules goes only to a station that says moveSkipModules, and is refused elsewhere" {
+  let rt = effect::Runtime::new()
+  let st = ChStation::new()
+  let core = ch_core(rt, st)
+  let addr = ch_st("st1")
+  let skip = b6b_params(addr, fields=",\"to\":\"st2\",\"all\":true,\"skipModules\":[\"accounts\"]")
+  let empty_skip = b6b_params(addr, fields=",\"to\":\"st2\",\"all\":true,\"skipModules\":[]")
+  let no_skip = b6b_params(addr, fields=",\"to\":\"st2\",\"all\":true")
+  let unread = b6b_params(ch_st("st2"), fields=",\"to\":\"st1\",\"all\":true,\"skipModules\":[\"accounts\"]")
+  match core.skip_modules_gate(1L, "move.start", lmg_params(unread)) {
+    Some(protocol::CoreEvent::Err(_, e)) => ch_must(e.code == "offline", "unread station is offline: " + e.code)
+    _ => panic("unread station: expected offline")
+  }
+  ch_overview(core, "st1", "{\"features\":[\"stationMove\"],\"move\":{\"offered\":true}}")
+  let _ = rt.run_ready()
+  let (code, words) = ch_refused(core, 1, "move.start", skip)
+  ch_must(code == "skip_modules_unknown" && words == i18n::tr(core.lang, "core-logic.looks.moving.skipUnknown", []), "old station refused: " + code + " " + words)
+  ch_must(core.skip_modules_gate(2L, "move.start", lmg_params(empty_skip)).is_none(), "empty skipModules allowed")
+  ch_must(core.skip_modules_gate(3L, "move.start", lmg_params(no_skip)).is_none(), "omitted skipModules allowed")
+  ch_overview(core, "st1", "{\"features\":[\"stationMove\",\"moveSkipModules\"],\"move\":{\"offered\":true}}")
+  let _ = rt.run_ready()
+  ch_must(core.skip_modules_gate(4L, "move.start", lmg_params(skip)).is_none(), "moveSkipModules station allowed")
 }

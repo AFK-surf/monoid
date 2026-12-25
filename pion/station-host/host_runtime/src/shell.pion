@@ -1,25 +1,255 @@
+import "jscase"
+
 // The POSIX shell a command is run by (`sh -c`: a grant's command, a device tool's), as Node's platform.posixShell
 // finds it: /bin/sh, and on Windows Git's sh, which its installer leaves off PATH (station/src/platform/windows.ts
 // `shellCandidates`). None found is the command's failure, saying how to get one.
 let NO_SHELL : String = "jobs and commands on Windows run under Git Bash: install Git for Windows (git-scm.com), or set CLAUDE_CODE_GIT_BASH_PATH"
 
+let SAVED_PATH_KEEP_MS : Int64 = 30000L
+
+extern "C" fn host_win_reg_env_read(which : Int, out_len : Ptr) -> Ptr
+extern "C" fn host_win_proc_env_read(out_len : Ptr) -> Ptr
+
+struct SavedPathEntry {
+  mut gen : Int
+  mut has : Bool
+  mut at_ms : Int64
+  mut dirs : Option[ImmArray[String]]
+}
+
+pub struct SavedPathCache {
+  entry : Mutex[SavedPathEntry]
+}
+
+pub fn SavedPathCache::new() -> SavedPathCache {
+  SavedPathCache::{ entry: Mutex::new(SavedPathEntry::{ gen: 0, has: false, at_ms: 0L, dirs: None }) }
+}
+
+pub fn SavedPathCache::forget(self : SavedPathCache) -> Unit {
+  self.entry.with_lock(fn(e) {
+    e.gen = e.gen + 1
+    e.has = false
+    e.at_ms = 0L
+    e.dirs = None
+  })
+}
+
+pub fn SavedPathCache::get(
+  self : SavedPathCache,
+  now_ms : Int64,
+  reader : () -> Option[Array[String]],
+) -> Option[Array[String]] {
+  let (hit, snap_gen) = self.entry.with_lock(fn(e) {
+    if e.has && now_ms >= e.at_ms && now_ms - e.at_ms < SAVED_PATH_KEEP_MS {
+      let cached : Option[Array[String]] = match e.dirs { Some(ds) => Some(ds.to_array()); None => None }
+      (Some(cached), e.gen)
+    } else {
+      (None, e.gen)
+    }
+  })
+  if let Some(cached) = hit { return cached }
+  let fresh = reader()
+  let kept : Option[ImmArray[String]] = match fresh { Some(ds) => Some(ds.to_imm()); None => None }
+  self.entry.with_lock(fn(e) {
+    if e.gen == snap_gen {
+      e.has = true
+      e.at_ms = now_ms
+      e.dirs = kept
+    }
+  })
+  fresh
+}
+
+let WINDOWS_SAVED_PATH_CACHE : SavedPathCache = SavedPathCache::new()
+
+pub fn forget_windows_saved_path() -> Unit {
+  WINDOWS_SAVED_PATH_CACHE.forget()
+}
+
+pub fn windows_saved_path_with(now_ms : Int64, reader : () -> Option[Array[String]]) -> Option[Array[String]] {
+  WINDOWS_SAVED_PATH_CACHE.get(now_ms, reader)
+}
+
+fn read_u32_le(bs : Bytes, off : Int) -> Int {
+  (bs[off].to_int() & 0xFF)
+  | ((bs[off + 1].to_int() & 0xFF) << 8)
+  | ((bs[off + 2].to_int() & 0xFF) << 16)
+  | ((bs[off + 3].to_int() & 0xFF) << 24)
+}
+
+/// Decodes `[u32_le count][u32_le nlen, name, u32_le vlen, val]...` emitted by `native/win_env.c`.
+pub fn parse_win_env_pairs(bs : Bytes) -> Option[Map[String, String]] {
+  let total = bs.length()
+  if total < 4 { return None }
+  let count = read_u32_le(bs, 0)
+  if count < 0 || count > 4096 || count > (total - 4) / 8 { return None }
+  let out : Map[String, String] = Map::new()
+  let mut pos = 4
+  for _ in 0..<count {
+    if total - pos < 4 { return None }
+    let nlen = read_u32_le(bs, pos)
+    pos = pos + 4
+    if nlen < 0 || nlen > total - pos { return None }
+    let name = bs.slice(pos, pos + nlen).to_string()
+    pos = pos + nlen
+    if total - pos < 4 { return None }
+    let vlen = read_u32_le(bs, pos)
+    pos = pos + 4
+    if vlen < 0 || vlen > total - pos { return None }
+    let entry_val = bs.slice(pos, pos + vlen).to_string()
+    pos = pos + vlen
+    out.set(name, entry_val)
+  }
+  if pos != total { return None }
+  Some(out)
+}
+
+fn read_win_env_buf(call : (Ptr) -> Ptr) -> Option[Map[String, String]] {
+  let n_ptr = ptr_alloc(4L)
+  let p = call(n_ptr)
+  if ptr_is_null(p) {
+    ptr_free(n_ptr)
+    return None
+  }
+  let n = ptr_read_i32(n_ptr, 0L)
+  ptr_free(n_ptr)
+  if n < 4 {
+    ptr_free(p)
+    return None
+  }
+  let bs = bytes_from_ptr(p, n)
+  ptr_free(p)
+  parse_win_env_pairs(bs)
+}
+
+/// Reads Windows registry `PATH` (HKLM then HKCU) expanded against the current process environment.
+pub fn windows_saved_path_raw() -> Option[Array[String]] {
+  let env = match read_win_env_buf(host_win_proc_env_read) { Some(m) => m; None => return None }
+  let machine = match read_win_env_buf(fn(n : Ptr) -> Ptr { host_win_reg_env_read(0, n) }) { Some(m) => m; None => return None }
+  let user = match read_win_env_buf(fn(n : Ptr) -> Ptr { host_win_reg_env_read(1, n) }) { Some(m) => m; None => return None }
+  Some(windows_saved_path_of(machine, user, env))
+}
+
+fn expand_win_vars(s : String, vars : Map[String, String]) -> String {
+  let b = StringBuilder::new()
+  let n = s.length()
+  let mut i = 0
+  let mut run_start = 0
+  while i < n {
+    if s.code_unit_at(i) == 37 {
+      if i > run_start { b.write_string(s.slice(run_start, i)) }
+      let mut j = i + 1
+      while j < n && s.code_unit_at(j) != 37 { j = j + 1 }
+      if j > i + 1 && j < n {
+        let name = s.slice(i + 1, j)
+        match vars.get(jscase::lower(name)) {
+          Some(v) => b.write_string(v)
+          None => b.write_string(s.slice(i, j + 1))
+        }
+        i = j + 1
+      } else {
+        b.write_byte(37 as Byte)
+        i = i + 1
+      }
+      run_start = i
+    } else {
+      i = i + 1
+    }
+  }
+  if run_start < n { b.write_string(s.slice(run_start, n)) }
+  b.to_string()
+}
+
+fn is_ascii_alpha(c : Int) -> Bool {
+  (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+/// Matches Node's `win32.isAbsolute(d) && !/^[\\/](?![\\/])/.test(d)`: drive-rooted or UNC paths only.
+fn is_win_abs_dir(d : String) -> Bool {
+  let n = d.length()
+  if n >= 3 && is_ascii_alpha(d.code_unit_at(0)) && d.code_unit_at(1) == 58 && is_separator(d.code_unit_at(2)) {
+    return true
+  }
+  n >= 2 && is_separator(d.code_unit_at(0)) && is_separator(d.code_unit_at(1))
+}
+
+/// PATH as Windows composes it for a new process (`station/src/platform/windows.ts` `savedPathOf`):
+/// machine then user, `%NAME%` expanded case-insensitively against process -> machine -> user vars,
+/// keeping only absolute non-single-slash directories, deduplicated case-insensitively.
+pub fn windows_saved_path_of(
+  machine : Map[String, String],
+  user : Map[String, String],
+  env : Map[String, String],
+) -> Array[String] {
+  let vars : Map[String, String] = Map::new()
+  for k in env.keys() {
+    if let Some(v) = env.get(k) { vars.set(jscase::lower(k), v) }
+  }
+  let parts : Array[String] = []
+  for saved in [machine, user] {
+    let mut raw_path = ""
+    let mut found_path = false
+    for k in saved.keys() {
+      let v = saved.get(k).unwrap_or("")
+      let uk = jscase::lower(k)
+      if uk == "path" {
+        if !found_path {
+          raw_path = v
+          found_path = true
+        }
+      } else {
+        vars.set(uk, expand_win_vars(v, vars))
+      }
+    }
+    for part in expand_win_vars(raw_path, vars).split(";") {
+      parts.push(part)
+    }
+  }
+  let seen : Map[String, Bool] = Map::new()
+  let out : Array[String] = []
+  for part in parts {
+    let d = part.trim()
+    if !is_win_abs_dir(d) { continue }
+    let key = jscase::lower(d)
+    if seen.contains(key) { continue }
+    seen.set(key, true)
+    out.push(d)
+  }
+  out
+}
+
 let POSIX_SHELL_CACHE : PosixShellCache = PosixShellCache::new()
 
-// `env`: the command's environment, looked in first (names as Windows takes them, case aside), then the station's.
-pub fn posix_shell(w : World, env : Map[String, String], windows : Bool) -> Result[String, String] {
+pub fn posix_shell_with(
+  env : Map[String, String],
+  windows : Bool,
+  get_env : (String) -> Option[String],
+  is_file : (String) -> Bool,
+  read_saved? : () -> Option[Array[String]],
+) -> Result[String, String] {
   if !windows { return Ok("/bin/sh") }
   let value = fn(name : String) -> String {
+    let want = jscase::lower(name)
     for k in env.keys() {
-      if upper(k) == upper(name) { return env.get(k).unwrap_or("") }
+      if jscase::lower(k) == want { return env.get(k).unwrap_or("") }
     }
-    env_get(w, name).unwrap_or("")
+    get_env(name).unwrap_or("")
+  }
+  let saved = match read_saved {
+    Some(f) => f
+    None => fn() -> Option[Array[String]] {
+      windows_saved_path_with(clock_monotonic_us() / 1000L, windows_saved_path_raw)
+    }
   }
   // A file alone (windows.ts `isFile`): a directory of that name never hides a shell further on.
-  POSIX_SHELL_CACHE.resolve(
-    value,
-    fn() -> Option[Array[String]] { None },
-    fn(path : String) -> Bool { fs_exists(w, path) && !fs_is_dir(w, path) },
-  )
+  POSIX_SHELL_CACHE.resolve(value, saved, is_file)
+}
+
+fn clean_path_dir(raw : String) -> String {
+  let dir = raw.trim()
+  if dir.length() >= 2 && dir.starts_with("\"") && dir.ends_with("\"") {
+    dir.slice(1, dir.length() - 1).trim()
+  } else { dir }
 }
 
 // Where Git's sh may be, the first file there (`there`): CLAUDE_CODE_GIT_BASH_PATH (Claude Code's own setting), else Git's sh beside a
@@ -28,14 +258,7 @@ pub fn posix_shell(w : World, env : Map[String, String], windows : Bool) -> Resu
 pub fn git_shell(value : (String) -> String, there : (String) -> Bool) -> Option[String] {
   let named = value("CLAUDE_CODE_GIT_BASH_PATH")
   if named != "" && there(named) { return Some(named) }
-  for dir in value("PATH").split(";") {
-    if dir == "" || is_system32(dir) { continue }
-    let git = join(dir, "git.exe")
-    let beside = join(join(parent(dir), "bin"), "sh.exe")
-    if there(git) && there(beside) { return Some(beside) }
-    let sh = join(dir, "sh.exe")
-    if there(sh) { return Some(sh) }
-  }
+  if let Some(sh) = git_shell_in(value("PATH").split(";"), there) { return Some(sh) }
   let programs = value("LOCALAPPDATA")
   for root in [value("ProgramFiles"), value("ProgramFiles(x86)"), if programs == "" { "" } else { join(programs, "Programs") }] {
     if root == "" { continue }
@@ -54,7 +277,12 @@ pub fn git_shell_with_saved(
 ) -> Option[String] {
   if let Some(sh) = git_shell(value, there) { return Some(sh) }
   let saved = match read_saved() { Some(dirs) => dirs; None => return None }
-  for dir in saved {
+  git_shell_in(saved, there)
+}
+
+fn git_shell_in(dirs : Array[String], there : (String) -> Bool) -> Option[String] {
+  for raw in dirs {
+    let dir = clean_path_dir(raw)
     if dir == "" || is_system32(dir) { continue }
     let git = join(dir, "git.exe")
     let beside = join(join(parent(dir), "bin"), "sh.exe")
@@ -81,31 +309,28 @@ pub fn PosixShellCache::resolve(
   there : (String) -> Bool,
 ) -> Result[String, String] {
   let key = value("CLAUDE_CODE_GIT_BASH_PATH") + "\x00" + value("PATH") + "\x00" + value("ProgramFiles") + "\x00" + value("ProgramFiles(x86)") + "\x00" + value("LOCALAPPDATA")
-  let m = self.kept.lock()
-  let cached = m.get(key)
-  self.kept.unlock()
-  if let Some(sh) = cached { return Ok(sh) }
+  let cached = self.kept.with_lock(fn(m) {
+    let cached = m.get(key)
+    cached
+  })
+  if let Some(sh) = cached {
+    if there(sh) { return Ok(sh) }
+    self.kept.with_lock(fn(m_drop) {
+      if m_drop.get(key) == Some(sh) { m_drop.remove(key) }
+    })
+  }
   match git_shell_with_saved(value, read_saved, there) {
     Some(sh) => {
-      let m2 = self.kept.lock()
-      if m2.length() >= 32 {
-        for k in m2.keys() { m2.remove(k); break }
-      }
-      m2.set(key, sh)
-      self.kept.unlock()
+      self.kept.with_lock(fn(m2) {
+        if m2.length() >= 32 {
+          for k in m2.keys() { m2.remove(k); break }
+        }
+        m2.set(key, sh)
+      })
       Ok(sh)
     }
     None => Err(NO_SHELL)
   }
-}
-
-fn upper(s : String) -> String {
-  let b = StringBuilder::new()
-  for i in 0..<s.length() {
-    let c = s.code_unit_at(i)
-    if c >= 97 && c <= 122 { b.write_byte((c - 32) as Byte) } else { b.write_byte(c as Byte) }
-  }
-  b.to_string()
 }
 
 fn is_separator(c : Int) -> Bool { c == 92 || c == 47 }
@@ -116,7 +341,10 @@ fn trimmed(dir : String) -> String {
   dir.slice(0, end)
 }
 
-fn is_system32(dir : String) -> Bool { upper(trimmed(dir)).ends_with("\\SYSTEM32") }
+fn is_system32(dir : String) -> Bool {
+  let path = jscase::lower(trimmed(dir))
+  path.ends_with("\\system32") || path.ends_with("/system32")
+}
 
 // win32.dirname: the directory a path is in (a drive's root its own).
 fn parent(dir : String) -> String {

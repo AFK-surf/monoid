@@ -46,10 +46,6 @@ fn bytes_to_string_raw(b : Bytes) -> String {
   b.to_string()
 }
 
-pub fn sha256_bytes(data : Bytes) -> Bytes {
-  crypto::sha256(data)
-}
-
 pub fn sha256_hex_str(s : String) -> String {
   crypto::sha256_hex(s.to_bytes())
 }
@@ -77,12 +73,37 @@ pub fn decode_base64url_flex(s : String) -> Result[Bytes, String] {
   }
 }
 
-let mldsa87_default_verifier : Array[Option[(Bytes, Bytes, Bytes) -> Bool]] = [None]
+// Shell access belongs to the host. Independent users of the lock rules
+// need no native shell symbols, and fail closed without a verifier.
+pub struct MlDsa87VerifyReq {
+  pub key : ImmArray[Byte]
+  pub signature : ImmArray[Byte]
+  pub message : ImmArray[Byte]
+  pub reply : Channel[Bool]
+}
 
-/// Registers the process-wide FIPS 204 ML-DSA-87 verifier (called once at station startup in `host_main`).
-/// Used only when a caller invokes `signature_ok_with` with `verify_fn = None`; fails closed when unset.
-pub fn set_mldsa87_verifier(vf : Option[(Bytes, Bytes, Bytes) -> Bool]) -> Unit {
-  mldsa87_default_verifier[0] = vf
+let mldsa87_default_verifier : Mutex[Option[Channel[MlDsa87VerifyReq]]] = Mutex::new(None)
+
+pub fn set_mldsa87_verifier(verifier : Option[Channel[MlDsa87VerifyReq]]) -> Unit {
+  mldsa87_default_verifier.update(fn(_) { verifier })
+}
+
+fn verify_bytes(value : Bytes) -> ImmArray[Byte] {
+  let bytes : Array[Byte] = Array::with_capacity(value.length())
+  for i in 0..<value.length() { bytes.push(value[i]) }
+  bytes.to_imm()
+}
+
+fn verify_mldsa87(key : Bytes, signature : Bytes, message : Bytes) -> Bool {
+  let reply : Channel[Bool] = Channel::new(1)
+  if !submit_mldsa87(key, signature, message, reply) { return false }
+  reply.recv().unwrap_or(false)
+}
+
+fn submit_mldsa87(key : Bytes, signature : Bytes, message : Bytes, reply : Channel[Bool]) -> Bool {
+  let current = mldsa87_default_verifier.with_lock(fn(slot) { slot })
+  let ch = match current { Some(ch) => ch; None => return false }
+  ch.send(MlDsa87VerifyReq::{ key: verify_bytes(key), signature: verify_bytes(signature), message: verify_bytes(message), reply })
 }
 
 enum ParsedKey {
@@ -240,10 +261,7 @@ pub fn signature_ok_with(
       }
       match verify_fn {
         Some(vf) => vf("ML-DSA-87", pk, signature, message)
-        None => match mldsa87_default_verifier[0] {
-          Some(vf) => vf(pk, signature, message)
-          None => false
-        }
+        None => verify_mldsa87(pk, signature, message)
       }
     }
     None => false
@@ -535,11 +553,63 @@ pub fn vault_crypto_with(
   }
 }
 
-// ── High-level lock & form wrappers (1:1 with `shared/lock.ts` and `lock-form.ts`) ──
-
-pub fn canonical(v : form::Json) -> Result[String, String] {
-  form::canonical(v)
+pub fn vault_reset_hash(raw : form::Json) -> Result[String, String] {
+  let text = vault::vault_reset_text(raw)?
+  Ok(sha256_hex_str(text))
 }
+
+pub fn vault_reset_ok(
+  to_lock : vault::LockView,
+  raw : form::Json,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+) -> Option[String] {
+  vault::vault_reset_ok(to_lock, raw, vault_crypto_with(verify_fn))
+}
+
+/// Shared Rule 0 historical verification: verifies `chain` via `lock::fold_person` and checks that
+/// `(record.device, record.sig.key)` appeared as a device `sign_key` anywhere in `chain`'s history
+/// (NOT `signed_log_keys`), regardless of whether that device was later removed or the chain retired.
+pub fn vault_reset_history_ok(
+  ws : String,
+  sub : String,
+  chain : Array[form::Json],
+  raw : form::Json,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+) -> Option[String] {
+  let lc = lock_crypto_with(verify_fn)
+  let p = match lock::fold_person(chain, sub, lc) {
+    Ok(res) => res
+    Err(e) => return Some(lock::error_msg(e))
+  }
+  let signers = lock::person_signer_history(chain, lc)
+  vault::vault_reset_history_ok(ws, sub, p.genesis, signers, raw, vault_crypto_with(verify_fn))
+}
+
+/// Validate a `vault.reset` record against a single-person `lock::LockState`.
+pub fn vault_reset_ok_for_lock(
+  to_lock : lock::LockState,
+  raw : form::Json,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+) -> Option[String] {
+  let members : form::OrderedMap[Bool] = form::OrderedMap::new()
+  for kv in to_lock.members.entries() { members.set(kv.0, true) }
+  let roles : form::OrderedMap[String] = form::OrderedMap::new()
+  for kv in to_lock.members.entries() { roles.set(kv.0, kv.1.role) }
+  let devices : form::OrderedMap[vault::Device] = form::OrderedMap::new()
+  for kv in to_lock.devices.entries() {
+    let d = kv.1
+    devices.set(kv.0, vault::Device::{ sub: d.sub, kind: d.kind, sign_key: d.sign_key, own: d.own })
+  }
+  let extra : Array[(String, vault::Device, Array[String])] = []
+  for row in to_lock.extra_devices {
+    let d = row.0
+    extra.push((d.id, vault::Device::{ sub: d.sub, kind: d.kind, sign_key: d.sign_key, own: d.own }, row.1))
+  }
+  let lv = vault::LockView::{ ws: to_lock.ws, members, roles, devices, sign_keys: to_lock.sign_keys, extra_devices: extra }
+  vault_reset_ok(lv, raw, verify_fn=verify_fn)
+}
+
+// ── High-level lock & form wrappers (1:1 with `shared/lock.ts` and `lock-form.ts`) ──
 
 pub fn entry_hash(e : form::Json) -> Result[String, lock::LockError] {
   lock::entry_hash(e, lock_crypto())
@@ -742,6 +812,19 @@ pub fn state4_carried(
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
 ) -> lock::State4 {
   lock::state4_carried(ws, m, chains, bodies, now, lock_crypto_with(verify_fn))
+}
+
+/// The linear chain `new_chain` follows the moved chain `old_chain` as an owner said (`lock::moved_return_ok`).
+pub fn moved_return_ok(
+  ws : String,
+  old_chain : Array[form::Json],
+  new_chain : Array[form::Json],
+  chains : Array[Array[form::Json]],
+  bodies : Array[form::Json],
+  now : Double,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+) -> Result[lock::LockState, lock::LockError] {
+  lock::moved_return_ok(ws, old_chain, new_chain, chains, bodies, now, lock_crypto_with(verify_fn))
 }
 
 /// A chain that did not move read with its members' own logs (`lock::resolve_linear_persons`).

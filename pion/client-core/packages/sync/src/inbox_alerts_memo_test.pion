@@ -1,6 +1,7 @@
 // Deterministic unit & regression tests for batched, generation-memoized `station_part.alerts` reads.
 import "base_codec"
 import "effect"
+import "present"
 import "sql"
 import "sqlite_shell"
 import "store"
@@ -112,7 +113,7 @@ test "station_part_alerts_for_ws matches station_part_source across projected, f
   s.dispose()
 }
 
-test "inbox_system_items batches 40 stations into 1 SQL and hits 0 SQL on steady-state refreshes" {
+test "inbox_system_items reads no station alerts of 40 stations and lists none of them, workspace_station_alerts batches them into 1 SQL" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = cf_core(rt, s, "alerts-40")
@@ -140,19 +141,21 @@ test "inbox_system_items batches 40 stations into 1 SQL and hits 0 SQL on steady
 
   let start1 = s.ran.length()
   let items1 = core.inbox_system_items(ws, now, joined, false)
-  let sql1 = ia_count_station_sql(s.ran, start1)
-  let per_st1 = ia_count_per_station_alerts_sql(s.ran, start1)
-  ts_must(items1.length() == 3, "expected 3 alert/wait items, got " + items1.length().to_string())
-  ts_must(per_st1 == 0, "must issue 0 per-station station_part queries, got " + per_st1.to_string())
-  ts_must(sql1 == 1, "first refresh must issue exactly 1 batch SQL, got " + sql1.to_string())
+  ts_must(items1.length() == 0, "no account, connect or station down is an inbox item, got " + items1.length().to_string())
+  ts_must(ia_count_station_sql(s.ran, start1) == 0, "the inbox reads no station/station_part rows")
+
+  let start2 = s.ran.length()
+  let alerts1 = core.workspace_station_alerts(ws)
+  ts_must(ia_count_per_station_alerts_sql(s.ran, start2) == 0, "0 per-station station_part queries")
+  ts_must(ia_count_station_sql(s.ran, start2) == 1, "first read issues exactly 1 batch SQL, got " + ia_count_station_sql(s.ran, start2).to_string())
+  ts_must(alerts1.length() == 3, "3 stations with alerts, got " + alerts1.length().to_string())
 
   let start_warm = s.ran.length()
   for _ in 0..<9 {
-    let items = core.inbox_system_items(ws, now, joined, false)
-    ts_must(items.length() == 3, "warm refresh preserves all 3 items")
+    ts_must(core.workspace_station_alerts(ws).length() == 3, "warm read keeps all 3")
   }
   let sql_warm = ia_count_station_sql(s.ran, start_warm)
-  ts_must(sql_warm == 0, "steady-state 9 refreshes must issue 0 station/station_part SQL, got " + sql_warm.to_string())
+  ts_must(sql_warm == 0, "steady-state 9 reads issue 0 station/station_part SQL, got " + sql_warm.to_string())
 
   s.dispose()
 }
@@ -164,33 +167,28 @@ test "workspace_station_alerts invalidates on overview write, direct station_par
   let ws = CF_WS
   let st = ws + "/st-0"
   ia_seed_workspace_stations(core, ws, 1)
-  let joined : Map[String, Bool] = Map::new()
-  joined.set(ws, true)
-  let now = 8000L
 
   // Initial empty alerts
   ts_must(store::upsert_station_doc(core.db, st, "overview", "{\"connects\":[],\"profiles\":[]}", confirmed=Some(1L)) is sql::SqlResult::Ok(_), "seed empty")
-  ts_must(core.inbox_system_items(ws, now, joined, false).length() == 0, "initially 0 alerts")
+  ts_must(ia_alerts_of(core, ws, st) == "", "initially 0 alerts")
 
   // Non-overview station write preserves cache (0 SQL)
   ts_must(store::upsert_station_doc(core.db, st, "usage", "{\"tokens\":1}", confirmed=Some(1L)) is sql::SqlResult::Ok(_), "write usage")
   let before_usage_read = s.ran.length()
-  ts_must(core.inbox_system_items(ws, now, joined, false).length() == 0, "still 0 after usage write")
+  ts_must(ia_alerts_of(core, ws, st) == "", "still 0 after usage write")
   ts_must(ia_count_station_sql(s.ran, before_usage_read) == 0, "usage write keeps alerts memo warm")
 
   // 1. Overview update triggers station_part update -> immediately visible
   ts_must(store::upsert_station_doc(core.db, st, "overview", "{\"connects\":[{\"id\":\"c1\",\"name\":\"Slack\",\"kind\":\"slack\",\"enabled\":true,\"connection\":{\"state\":\"error\",\"error\":\"revoked\"}}],\"profiles\":[]}", confirmed=Some(1L)) is sql::SqlResult::Ok(_), "write connect alert")
-  let after_ov = core.inbox_system_items(ws, now, joined, false)
-  ts_must(after_ov.length() == 1 && base_codec::json_stringify(after_ov[0]).contains("revoked"), "overview update invalidates cache")
+  ts_must(ia_alerts_of(core, ws, st).contains("revoked"), "overview update invalidates cache")
 
   // 2. Direct station_part write -> table_generation("station_part") invalidates cache
   mt_run(core.db, "UPDATE station_part SET alerts = '{\"connects\":[],\"profiles\":[{\"id\":\"p9\",\"name\":\"Direct\",\"runtime\":\"claude\",\"state\":\"login\",\"at\":4000}]}' WHERE address = ?", params=[base_codec::json_str(st)])
-  let after_direct = core.inbox_system_items(ws, now, joined, false)
-  ts_must(after_direct.length() == 1 && base_codec::json_stringify(after_direct[0]).contains("Direct"), "direct station_part write invalidates cache")
+  ts_must(ia_alerts_of(core, ws, st).contains("Direct"), "direct station_part write invalidates cache")
 
   // 3. Clearing alert removes item
   ts_must(store::upsert_station_doc(core.db, st, "overview", "{\"connects\":[],\"profiles\":[]}", confirmed=Some(1L)) is sql::SqlResult::Ok(_), "clear alert")
-  ts_must(core.inbox_system_items(ws, now, joined, false).length() == 0, "cleared alert disappears")
+  ts_must(ia_alerts_of(core, ws, st) == "", "cleared alert disappears")
 
   // 4. SQL error does not poison cache
   ts_must(store::upsert_station_doc(core.db, st, "overview", "{\"connects\":[{\"id\":\"c2\",\"name\":\"Slack\",\"kind\":\"slack\",\"enabled\":true,\"connection\":{\"state\":\"error\",\"error\":\"retry_me\"}}],\"profiles\":[]}", confirmed=Some(1L)) is sql::SqlResult::Ok(_), "seed retry alert")
@@ -213,4 +211,15 @@ test "workspace_station_alerts invalidates on overview write, direct station_par
   ts_must(core.workspace_station_alerts(ws).length() == 0, "new db does not reuse old cached alerts")
 
   s.dispose()
+}
+
+/// What `workspace_station_alerts` holds of `st` that would ask something (a connect or an account), as text: "" when
+/// it holds nothing or only empty lists.
+fn ia_alerts_of(core : ClientCore, ws : String, st : String) -> String {
+  match core.workspace_station_alerts(ws).get(st) {
+    Some(a) => {
+      if present::cj_arr(a, "connects").length() == 0 && present::cj_arr(a, "profiles").length() == 0 { "" } else { base_codec::json_stringify(a) }
+    }
+    None => ""
+  }
 }

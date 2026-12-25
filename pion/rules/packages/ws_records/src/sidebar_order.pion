@@ -1,0 +1,130 @@
+// Only groups edited since the upgrade have a version. Never infer one from the legacy projections.
+import "base_codec"
+import "form"
+
+pub struct SidebarOrder {
+  pub keys : Array[String]
+  pub rev : Int64
+  pub at : Int64
+}
+
+pub fn sidebar_wins(a : SidebarOrder, b : SidebarOrder) -> Bool {
+  if a.rev != b.rev { return a.rev > b.rev }
+  if a.at != b.at { return a.at > b.at }
+  if a.keys.length() == 0 || b.keys.length() == 0 { return b.keys.length() > 0 }
+  for i in 0..<a.keys.length() {
+    if i == b.keys.length() { return true }
+    let d = form::utf16_cmp(a.keys[i], b.keys[i])
+    if d != 0 { return d > 0 }
+  }
+  false
+}
+
+fn sidebar_number(v : base_codec::Json, field : String) -> Int64 {
+  match base_codec::json_get(v, field) {
+    Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 && n == n.floor() => n.to_int64()
+    _ => -1L
+  }
+}
+
+pub fn sidebar_valid(group : String, keys : Array[String]) -> Bool {
+  if group == "top" {
+    if keys.length() > 400 { return false }
+  } else if !group.starts_with("folder:") || group.length() == 7 || units(group) > 87 || keys.length() > 200 {
+    return false
+  }
+  let seen : Map[String, Bool] = Map::new()
+  for k in keys {
+    if k.length() == 0 || units(k) > 200 || seen.contains(k) { return false }
+    if group == "top" && !(k.starts_with("project:") && k.length() > 8 || k.starts_with("pin:") && k.length() > 4) { return false }
+    seen.set(k, true)
+  }
+  true
+}
+
+pub fn sidebar_document(orders : Map[String, SidebarOrder]) -> base_codec::Json {
+  let pairs : Array[(String, base_codec::Json)] = []
+  let groups = orders.keys()
+  form::sort_strings_utf16(groups)
+  for group in groups {
+    if let Some(v) = orders.get(group) {
+      let keys : Array[base_codec::Json] = []
+      for k in v.keys { keys.push(base_codec::json_str(k)) }
+      pairs.push((group, base_codec::json_obj([("keys", base_codec::json_arr(keys)), ("rev", base_codec::json_int64(v.rev)), ("at", base_codec::json_int64(v.at))])))
+    }
+  }
+  base_codec::json_obj([("orders", base_codec::json_obj(pairs))])
+}
+
+// Count live entries in the exact representation used by the two list projections.
+pub fn sidebar_fits(orders : Map[String, SidebarOrder]) -> Bool {
+  let folders : Array[(String, base_codec::Json)] = []
+  let mut gone = 0
+  for group in orders.keys() {
+    if let Some(v) = orders.get(group) {
+      let keys : Array[base_codec::Json] = []
+      for k in v.keys { keys.push(base_codec::json_str(k)) }
+      let list = base_codec::json_arr(keys)
+      if group == "top" {
+        if base_codec::json_stringify(list).to_bytes().length() > 65536 { return false }
+      } else if v.keys.length() == 0 {
+        gone += 1
+      } else {
+        folders.push((group.slice(7, group.length()), list))
+      }
+    }
+  }
+  gone <= 200 && folders.length() <= 200 && base_codec::json_stringify(base_codec::json_obj(folders)).to_bytes().length() <= 65536
+}
+
+pub fn sidebar_parse(doc : base_codec::Json) -> Option[Map[String, SidebarOrder]] {
+  guard doc is base_codec::Json::Obj(root) && root.length() == 1 else { return None }
+  guard base_codec::json_get(doc, "orders") is Some(base_codec::Json::Obj(fields)) && fields.length() <= 401 else { return None }
+  let out : Map[String, SidebarOrder] = Map::new()
+  for field in fields {
+    let (group, raw) = field
+    guard raw is base_codec::Json::Obj(parts) && parts.length() == 3 && !out.contains(group) else { return None }
+    let rev = sidebar_number(raw, "rev")
+    let at = sidebar_number(raw, "at")
+    if rev < 1L || at < 0L { return None }
+    guard base_codec::json_get(raw, "keys") is Some(base_codec::Json::Arr(xs)) && xs.length() <= 400 else { return None }
+    let keys : Array[String] = []
+    for x in xs {
+      guard x is base_codec::Json::Str(k) else { return None }
+      keys.push(k)
+    }
+    if !sidebar_valid(group, keys) { return None }
+    out.set(group, SidebarOrder::{ keys, rev, at })
+  }
+  if sidebar_fits(out) { Some(out) } else { None }
+}
+
+pub fn sidebar_trim(orders : Map[String, SidebarOrder]) -> Unit {
+  let gone : Array[String] = []
+  for g in orders.keys() {
+    if g != "top" && orders[g].keys.length() == 0 { gone.push(g) }
+  }
+  if gone.length() <= 200 { return }
+  form::sort_strings_by(gone, fn(x, y) {
+    let a = orders[x]
+    let b = orders[y]
+    if a.at != b.at { return if a.at < b.at { -1 } else { 1 } }
+    if a.rev != b.rev { return if a.rev < b.rev { -1 } else { 1 } }
+    form::utf16_cmp(x, y)
+  })
+  for i in 0..<(gone.length() - 200) { orders.remove(gone[i]) }
+}
+
+pub fn sidebar_merge(left : Map[String, SidebarOrder], right : Map[String, SidebarOrder]) -> Map[String, SidebarOrder] {
+  let out : Map[String, SidebarOrder] = Map::new()
+  for side in [left, right] {
+    for g in side.keys() {
+      if let Some(v) = side.get(g) {
+        if out.get(g) is Some(old) && !sidebar_wins(v, old) { continue }
+        out.set(g, v)
+      }
+    }
+  }
+  sidebar_trim(out)
+  out
+}

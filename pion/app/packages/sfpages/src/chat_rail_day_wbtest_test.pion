@@ -31,3 +31,18 @@ test "chat rail: a day's gap names its day and is told apart from the ticks" {
   if !(collections::arr_iter(map).all(fn(t) { !t.day && t.name == "" })) { panic("assertion failed at chat_rail_day_wbtest.mbt:38: expected true") }
   if !(chat_rail_day_at(map, gap_mid) == -1) { panic("assert_eq failed at chat_rail_day_wbtest.mbt:39") }
 }
+
+///|
+test "chat rail: the hover wave is symmetric, falls off and stops after three neighbors" {
+  if !rail_wave(None).is_empty() { panic("no wave at rest") }
+  let wave = rail_wave(Some(5))
+  if wave.length() != 7 || wave[3] != (5, 1.0) { panic("expected one peak and six neighbors") }
+  for i in 0..<3 {
+    if wave[i].0 != 2 + i || wave[6 - i].0 != 8 - i || wave[i].1 != wave[6 - i].1 {
+      panic("asymmetric wave")
+    }
+    if wave[i].1 <= 0.0 || wave[i].1 >= wave[i + 1].1 { panic("weights must rise toward the peak") }
+  }
+  if rail_wave(Some(0)) != [(0, 1.0), (1, 0.62), (2, 0.26), (3, 0.08)] { panic("no negative tick indices") }
+  if tick_peak >= rail_press_w - rail_pad.px() || rail_day_tip_gap <= tick_peak + rail_pad.px() { panic("peak needs room") }
+}

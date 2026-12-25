@@ -8,7 +8,7 @@ fn pool_test_json(raw : String) -> form::Json {
 }
 
 fn pool_test_ctx(pools : Array[Pool], targets : Array[Target]) -> Ctx {
-  let pol = Policy::{
+  let pol = Policy::{ default_scheduler: "", on_scheduler_fault: "fallback",
     mode: "enforce",
     pools: pools,
     account_policies: [],
@@ -21,6 +21,7 @@ fn pool_test_ctx(pools : Array[Pool], targets : Array[Target]) -> Ctx {
       circuit_open_after_failures: 3.0,
       circuit_half_open_after_ms: 60000.0,
       circuit_close_after_successes: 1.0,
+      max_calls_per_hour: None,
     },
     fair_share: FairShare::{ max_share: 1.0, action: "penalize", penalty: 0.0 },
   }
@@ -35,6 +36,7 @@ fn pool_test_ctx(pools : Array[Pool], targets : Array[Target]) -> Ctx {
     accounts: [],
     swarm: form::Json::Null,
     hooks: no_hooks(),
+    allowed_plugins: None,
     filtered: [],
     truncated: false,
     spill_any: false,

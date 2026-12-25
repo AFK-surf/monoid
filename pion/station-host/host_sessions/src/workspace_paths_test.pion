@@ -1,0 +1,56 @@
+import "base_codec"
+import "host_native"
+import "station_jobs"
+import "station_sys"
+
+test "station workspace paths preserve components when matching separators" {
+  debug_assert(local_slashes("C:\\data/sessions\\chat", sep="\\") == "C:/data/sessions/chat", "mixed")
+  debug_assert(local_slashes("\\\\server\\share\\dir", sep="\\") == "//server/share/dir", "UNC")
+  debug_assert(local_slashes("a\\\\b\\..\\c", sep="\\") == "a//b/../c", "empty and parent components")
+  debug_assert(local_slashes("/tmp/a\\b", sep="/") == "/tmp/a\\b", "POSIX name")
+}
+
+test "station workspace paths survive realpath, upload, and a second quote" (w : World) {
+  station_sys::set_world(w)
+  let tmp = scratch("workspace-paths")
+  let data = station_sys::realpath(tmp).unwrap_or(tmp)
+  let ws = data + "/sessions/chat/room/workspace"
+  let native = ws.replace("/", peer_path_sep())
+  let up = ws + "/uploads"
+  let staged = staged_dir(data)
+  debug_assert(station_sys::mkdir_p(up) && station_sys::mkdir_p(staged), "upload directories")
+  debug_assert(station_sys::write_file_atomic(staged + "/a.txt", "hello".to_bytes()), "file")
+  // Check the direct publish. The small-file fallback can hide a broken rename.
+  debug_assert(publish_into(staged, "a.txt", up, "a.txt") == Ok(true), "publish")
+  let db = notices_store()
+  debug_assert(db.run("UPDATE sessions SET workspace = ?1", [base_codec::json_str(native)]).is_ok(), "workspace")
+  let path = (up + "/a.txt").replace("/", peer_path_sep())
+  debug_assert(shared_dir(data, "live", native) == up, "shared upload directory")
+  let given = base_codec::json_arr([base_codec::json_obj([("path", base_codec::json_str(path))])])
+  let first = match message_attachments(db, data, 1L, given) {
+    Ok(Some(s)) => s
+    _ => panic("first quote")
+  }
+  let again = match base_codec::json_parse(first) { Ok(v) => v; _ => panic("quote JSON") }
+  debug_assert(match message_attachments(db, data, 1L, again) { Ok(Some(s)) => s == first; _ => false }, "second quote")
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", "{}".to_bytes()), "config")
+  debug_assert(host_native::acquire_shell(data), "shell")
+  for file in [path, up + "/a.txt", "uploads/a.txt"] {
+    let args = [("key", base_codec::json_str("live")), ("path", base_codec::json_str(file)), ("lang", base_codec::json_str("en"))]
+    let reply = answer_read(w, pool_read_conn(db), data, Map::new(), "en", "sessionPlace", args)
+    debug_assert(reply.status == 200 && reply.body.contains("a.txt"), file)
+  }
+  host_native::release_shell()
+  let row : Map[String,base_codec::Json] = Map::new()
+  row.set("cwd", base_codec::json_str(native))
+  debug_assert(resolve_session_cwd(db, data, row, None) == Ok(ws), "explicit cwd")
+  debug_assert(local_slashes(preset_expand(native, data)) == ws, "absolute preset directory")
+  debug_assert(relative_under(ws, path) == Ok("uploads/a.txt"), "relative transcript path")
+  debug_assert(station_sys::write_file_atomic(data + "/sessions/chat/room/workspace.tar.zst", "marker".to_bytes()), "archive")
+  let archived = (up + "/b.txt").replace("/", peer_path_sep())
+  let body = base_codec::json_obj([("attachments", base_codec::json_arr([base_codec::json_obj([("path", base_codec::json_str(archived))])]))])
+  let hits = find_archived_message_attachments(db, data, "1", base_codec::json_stringify(body))
+  debug_assert(hits.length() == 1 && hits[0].target == up + "/b.txt", "archived attachment")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(tmp)
+}

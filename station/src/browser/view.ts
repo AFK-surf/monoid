@@ -396,7 +396,37 @@ export const passkeyHook = (owner: string, device = true): string => `(() => {
   const uvpaWaiting = new Map();
   const attached = new WeakSet();
   let next = 0;
-  const said = (v) => { try { window[${JSON.stringify(PASSKEY_BINDING)} + "_" + active.replaceAll("-", "")](JSON.stringify({ ...v, owner: active })); return true; } catch { return false; } };
+  let everBound = false;
+  const bindingName = () => active === null ? "" : ${JSON.stringify(PASSKEY_BINDING)} + "_" + active.replaceAll("-", "");
+  const hasBinding = () => {
+    if (active === null) return false;
+    const ok = typeof window[bindingName()] === "function";
+    if (ok) everBound = true;
+    return ok;
+  };
+  const clearGrace = (entry) => {
+    if (entry && entry.timer !== undefined && entry.timer !== null) {
+      const cancel = window.clearTimeout;
+      if (typeof cancel === "function") cancel.call(window, entry.timer);
+      entry.timer = null;
+    }
+  };
+  const startGrace = (entry, onExpire) => {
+    // timer: browser-side grace fallback if passkey binding does not arrive after navigation
+    const schedule = window.setTimeout;
+    if (typeof schedule === "function") {
+      entry.timer = schedule.call(window, () => {
+        entry.timer = null;
+        onExpire();
+      }, 1500);
+    } else {
+      onExpire();
+    }
+  };
+  const said = (v) => {
+    if (!hasBinding()) return false;
+    try { window[bindingName()](JSON.stringify({ ...v, owner: active })); return true; } catch { return false; }
+  };
   const attach = (w) => {
     if (!w || attached.has(w) || !sameAncestors(w)) return;
     let creds;
@@ -416,13 +446,25 @@ export const passkeyHook = (owner: string, device = true): string => `(() => {
       return new P((yes, no) => {
         const signal = options.signal;
         if (signal && signal.aborted) return no(signal.reason !== undefined ? signal.reason : domErr(w, "The operation was aborted.", "AbortError"));
-        waiting.set(id, { yes, no, options, ask, get, win: w });
+        const entry = { yes, no, options, ask, get, win: w, sent: false, timer: null };
+        waiting.set(id, entry);
         if (signal) signal.addEventListener("abort", () => {
           if (!waiting.delete(id)) return;
-          said({ id, gone: true });
+          clearGrace(entry);
+          if (entry.sent) said({ id, gone: true });
           no(signal.reason !== undefined ? signal.reason : domErr(w, "The operation was aborted.", "AbortError"));
         });
-        if (!said(ask)) { waiting.delete(id); get(options).then(yes, no); }
+        if (said(ask)) {
+          entry.sent = true;
+        } else if (!everBound) {
+          startGrace(entry, () => {
+            if (entry.sent || !waiting.delete(id)) return;
+            get(options).then(yes, no);
+          });
+        } else {
+          waiting.delete(id);
+          get(options).then(yes, no);
+        }
       });
     };
     // (a frame left takes what it asked with it)
@@ -430,11 +472,15 @@ export const passkeyHook = (owner: string, device = true): string => `(() => {
       for (const [id, entry] of [...waiting.entries()]) {
         if (w === window || entry.win === w) {
           waiting.delete(id);
-          said({ id, gone: true });
+          clearGrace(entry);
+          if (entry.sent) said({ id, gone: true });
         }
       }
       for (const [id, entry] of [...uvpaWaiting.entries()]) {
-        if (w === window || entry.win === w) uvpaWaiting.delete(id);
+        if (w === window || entry.win === w) {
+          clearGrace(entry);
+          uvpaWaiting.delete(id);
+        }
       }
     });
     if (w.PublicKeyCredential) {
@@ -446,8 +492,19 @@ export const passkeyHook = (owner: string, device = true): string => `(() => {
         const id = "u" + (++next);
         const host = String((w.location && w.location.hostname) || (window.location && window.location.hostname) || "");
         return new P((res) => {
-          uvpaWaiting.set(id, { host, res, win: w });
-          if (!said({ id, uvpa: host })) { uvpaWaiting.delete(id); res(false); }
+          const entry = { host, res, win: w, sent: false, timer: null };
+          uvpaWaiting.set(id, entry);
+          if (said({ id, uvpa: host })) {
+            entry.sent = true;
+          } else if (!everBound) {
+            startGrace(entry, () => {
+              if (entry.sent || !uvpaWaiting.delete(id)) return;
+              res(false);
+            });
+          } else {
+            uvpaWaiting.delete(id);
+            res(false);
+          }
         });
       };
       PK.isConditionalMediationAvailable = () => P.resolve(false);
@@ -479,28 +536,83 @@ export const passkeyHook = (owner: string, device = true): string => `(() => {
     const nextOwner = last ? last[0] : null;
     const nextDevice = last ? last[1] : false;
     if (nextOwner === active && nextDevice === activeDevice) return;
-    if (active !== null && activeDevice) { for (const wid of waiting.keys()) said({ id: wid, gone: true }); }
+    if (active !== null && activeDevice) { for (const [wid, w] of waiting.entries()) { if (w.sent) said({ id: wid, gone: true }); } }
     active = nextOwner;
     activeDevice = nextDevice;
-    if (active !== null && activeDevice) { for (const w of waiting.values()) said(w.ask); }
-    else {
-      for (const w of waiting.values()) w.no(domErr(w.win, "The operation either timed out or was not allowed.", "NotAllowedError"));
+    everBound = false;
+    hasBinding();
+    if (active !== null && activeDevice) {
+      for (const [wid, w] of [...waiting.entries()]) {
+        clearGrace(w);
+        w.sent = false;
+        if (said(w.ask)) {
+          w.sent = true;
+        } else if (!everBound) {
+          startGrace(w, () => {
+            if (w.sent || !waiting.delete(wid)) return;
+            w.get(w.options).then(w.yes, w.no);
+          });
+        } else {
+          waiting.delete(wid);
+          w.get(w.options).then(w.yes, w.no);
+        }
+      }
+    } else {
+      for (const w of waiting.values()) { clearGrace(w); w.no(domErr(w.win, "The operation either timed out or was not allowed.", "NotAllowedError")); }
       waiting.clear();
     }
     if (active === null || activeDevice) {
-      for (const u of uvpaWaiting.values()) u.res(Boolean(activeDevice));
+      for (const u of uvpaWaiting.values()) { clearGrace(u); u.res(Boolean(activeDevice)); }
       uvpaWaiting.clear();
     } else {
-      for (const [uid, u] of uvpaWaiting) { if (!said({ id: uid, uvpa: u.host })) { uvpaWaiting.delete(uid); u.res(false); } }
+      for (const [uid, u] of [...uvpaWaiting.entries()]) {
+        clearGrace(u);
+        u.sent = false;
+        if (said({ id: uid, uvpa: u.host })) {
+          u.sent = true;
+        } else if (!everBound) {
+          startGrace(u, () => {
+            if (u.sent || !uvpaWaiting.delete(uid)) return;
+            u.res(false);
+          });
+        } else {
+          uvpaWaiting.delete(uid);
+          u.res(false);
+        }
+      }
+    }
+  } });
+  Object.defineProperty(window, "__stillfailPasskeyFlush", { value: (id) => {
+    if (id !== active || !hasBinding()) return;
+    for (const [wid, w] of [...waiting.entries()]) {
+      if (w.sent) continue;
+      clearGrace(w);
+      if (said(w.ask)) {
+        w.sent = true;
+      } else {
+        waiting.delete(wid);
+        w.get(w.options).then(w.yes, w.no);
+      }
+    }
+    for (const [uid, u] of [...uvpaWaiting.entries()]) {
+      if (u.sent) continue;
+      clearGrace(u);
+      if (said({ id: uid, uvpa: u.host })) {
+        u.sent = true;
+      } else {
+        uvpaWaiting.delete(uid);
+        u.res(false);
+      }
     }
   } });
   window.__stillfailPasskeyWatch(owner, true, device);
   Object.defineProperty(window, "__stillfailPasskeyReply", { value: (owner, id, a) => {
     if (owner !== active) return;
     const u = uvpaWaiting.get(id);
-    if (u) { uvpaWaiting.delete(id); return u.res(a.available === true); }
+    if (u) { clearGrace(u); uvpaWaiting.delete(id); return u.res(a.available === true); }
     const w = waiting.get(id);
     if (!w) return;
+    clearGrace(w);
     waiting.delete(id);
     // (one of the vault's: the browser signs it, with the tab's own authenticator)
     if (a.browser) return w.get(w.options).then(w.yes, w.no);
@@ -590,12 +702,18 @@ export class TabView implements ScreenView {
   #received: Cast[] = [];
   #waiter: ((frame: Frame | null) => void) | null = null;
   #ended = false;
+  #cleaned = false;
+  #why: string | undefined = undefined;
+  #resolveEnded!: () => void;
+  readonly ended: Promise<void>;
   /// The passkey sign-in a page asked last and not yet answered: its id, the origin it was asked on, the client data
   /// made of it, and the execution context that issued the binding call.
   #asked: { id: string; origin: string; clientData: string; contextId?: number } | null = null;
   /// Timestamp (`this.#p.now()`) of the last human pointer down/up, key down, or text input on this view; cleared on
   /// top-frame navigation and close so unprompted pages cannot write to the viewer's clipboard.
   #lastHumanActionAt: number | null = null;
+  /// Token of the currently active `watchClipboard` subscription so a stale watcher never removes a newer one's binding.
+  #clipboardOwner: symbol | null = null;
   /// Whether `watchLogin` is currently active on this view, and the origin locked when it last reported a login field;
   /// `#loginOrigin` is cleared on blur, navigation, or close so `fill()` refuses stale replies after navigation or on a
   /// different scheme/port of the same hostname.
@@ -623,6 +741,7 @@ export class TabView implements ScreenView {
   #peek = false;
   /// Laid out for the viewer's phone (ViewOptions.fit) until it ends.
   #fitted = false;
+  #fitScale = 1;
   #fitToken = 0;
   /// Whether the driving viewer's host signs arbitrary-site passkeys (`ViewOptions.passkeys !== false`).
   #devicePasskeys = true;
@@ -641,6 +760,11 @@ export class TabView implements ScreenView {
   #jpegMinIntervalMs = 0;
   #lastJpegDeliveredAt = -Infinity;
   #jpegThrottleTimer: (() => void) | null = null;
+  #firstFrameTimer: (() => void) | null = null;
+  #firstFrameInFlight = false;
+  #firstFrameGen = 0;
+  #lastDpr: number | null = null;
+  #observedDpr: number | null = null;
   /// The tab's virtual microphone (mic.ts) while its driver watches it.
   #mic: BrowserMicController | null = null;
 
@@ -655,14 +779,23 @@ export class TabView implements ScreenView {
 
   constructor(p: ViewParts) {
     this.#p = p;
+    this.ended = new Promise<void>((resolve) => {
+      this.#resolveEnded = resolve;
+    });
     this.#unlisten = p.cdp.on((e) => this.#heard(e));
-    void p.cdp.closed.then(() => this.#end());
+    void p.cdp.closed.then(() => this.#end("the browser's DevTools connection closed"));
+  }
+
+  why(): string | undefined {
+    return this.#why;
   }
 
   /// Starts casting; `viewport`: the page's size before the first frame says it. Laid out for the viewer's phone
   /// (`fit`): its size and scale, and a phone's ways (Chrome's device emulation on the view's own session, which goes
   /// with it), and cast as large as that.
   async start(options: ViewOptions, viewport?: { width: number; height: number }, cast?: { mobile: boolean; quality: number }) {
+    this.#lastDpr = null;
+    this.#observedDpr = null;
     if (viewport) this.#viewport = viewport;
     this.#peek = options.peek === true;
     this.#quality = options.quality;
@@ -673,10 +806,12 @@ export class TabView implements ScreenView {
     if (fit) {
       const scale = Math.min(fit.scale, FIT_SCALE_MOST);
       this.#fitToken = this.#p.fitSlot ? this.#p.fitSlot.claim() : 1;
-      await cdp.send("Emulation.setDeviceMetricsOverride", { width: fit.width, height: fit.height, deviceScaleFactor: scale, mobile: cast?.mobile ?? true }, session);
+      await cdp.send("Emulation.setDeviceMetricsOverride", { width: fit.width, height: fit.height, deviceScaleFactor: scale, mobile: cast?.mobile ?? false }, session);
       this.#viewport = { width: fit.width, height: fit.height };
       this.#fitted = true;
+      this.#fitScale = scale;
     } else {
+      this.#fitScale = 1;
       const clearedFit = !this.#peek && options.control === true && (this.#p.fitSlot?.clearActive() ?? false);
       if (clearedFit) {
         await cdp.send("Emulation.clearDeviceMetricsOverride", {}, session).catch(() => {});
@@ -720,6 +855,7 @@ export class TabView implements ScreenView {
     );
     this.#started = true;
     this.#lastRecast = -Infinity;
+    this.#lastDpr = null;
   }
 
   rate(bps: number) {
@@ -768,9 +904,18 @@ export class TabView implements ScreenView {
 
   async next(): Promise<Frame | null> {
     if (this.#ended) return null;
+    if (this.#started && this.#received.length === 0 && this.#last === null && this.#firstFrameTimer === null && !this.#firstFrameInFlight) {
+      this.#scheduleFirstFrameFallback(150);
+    }
     if (this.#encoder !== null) {
       const frame = await this.#encoder.next();
-      if (frame !== null || this.#ended || !this.#allowJpeg) return frame;
+      if (frame !== null || this.#ended || !this.#allowJpeg) {
+        if (frame === null && !this.#ended && !this.#allowJpeg) {
+          this.#end("the browser video encoder ended");
+          this.#teardown(true);
+        }
+        return frame;
+      }
       // Encoder died unexpectedly mid-stream while CDP screencast is still alive: fall back to JPEG seamlessly.
       this.#encoder = null;
       this.#config = null;
@@ -814,6 +959,10 @@ export class TabView implements ScreenView {
     }
   }
 
+  isEnded(): boolean {
+    return this.#ended;
+  }
+
   async input(event: ScreenInput) {
     if (this.#ended) return;
     if (event.t !== "pointer" || event.kind !== "move") this.#p.used?.();
@@ -831,10 +980,11 @@ export class TabView implements ScreenView {
         if (event.kind === "down") {
           if (this.#at === null || this.#at.x !== at.x || this.#at.y !== at.y) {
             await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at, button: buttonOf(before), buttons: before }, session);
+            if (this.#ended) throw new Error("TabView has ended");
           }
           this.#at = at;
           this.#buttons = event.buttons;
-          const button = buttonOf(event.buttons & ~before) === "none" ? "left" : buttonOf(event.buttons & ~before);
+          const button = event.button ?? (buttonOf(event.buttons & ~before) === "none" ? "left" : buttonOf(event.buttons & ~before));
           const now = this.#p.now();
           this.#lastHumanActionAt = now;
           const c = this.#click;
@@ -847,8 +997,10 @@ export class TabView implements ScreenView {
         this.#lastHumanActionAt = this.#p.now();
         const releasedMask = before & ~event.buttons;
         const released = buttonOf(releasedMask);
-        const button = released === "none" ? this.#click.button : released;
-        const clearBit = releasedMask !== 0 ? releasedMask : button === "left" ? 1 : button === "right" ? 2 : button === "middle" ? 4 : 0;
+        const button = event.button ?? (released === "none" ? this.#click.button : released);
+        const clearBit = event.button !== undefined
+          ? (event.button === "left" ? 1 : event.button === "right" ? 2 : 4)
+          : (releasedMask !== 0 ? releasedMask : button === "left" ? 1 : button === "right" ? 2 : button === "middle" ? 4 : 0);
         this.#buttons = event.buttons & ~clearBit;
         await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...at, button, buttons: this.#buttons, clickCount: Math.max(1, this.#click.count) }, session);
         return;
@@ -919,13 +1071,40 @@ export class TabView implements ScreenView {
 
   watchClipboard(heard: (clip: Clip) => void): () => void {
     const { cdp, session } = this.#p;
+    const owner = Symbol("clipboard-watch");
+    this.#clipboardOwner = owner;
     let on = true;
+    let bindingAdded = false;
     let script: string | null = null;
+    const undo = () => {
+      if (this.#ended) return;
+      if (bindingAdded && (this.#clipboardOwner === owner || this.#clipboardOwner === null)) {
+        bindingAdded = false;
+        if (this.#clipboardOwner === owner) this.#clipboardOwner = null;
+        void cdp.send("Runtime.removeBinding", { name: COPY_BINDING }, session).catch(() => {});
+      } else if (this.#clipboardOwner === owner) {
+        this.#clipboardOwner = null;
+      }
+      if (script !== null) {
+        const id = script;
+        script = null;
+        void cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: id }, session).catch(() => {});
+      }
+    };
+    const addBinding = async () => {
+      await cdp.send("Runtime.addBinding", { name: COPY_BINDING }, session);
+      bindingAdded = true;
+      if (!on) undo();
+    };
     const unlisten = cdp.on((e) => {
+      if (!on || e.sessionId !== session) return;
+      if (e.method === "Page.frameNavigated" && e.params?.frame?.parentId === undefined) {
+        // Re-install the binding on top-frame navigation so copies keep working without Runtime.enable.
+        void addBinding().catch(() => {});
+        return;
+      }
       if (
-        on &&
         e.method === "Runtime.bindingCalled" &&
-        e.sessionId === session &&
         e.params?.name === COPY_BINDING &&
         typeof e.params.payload === "string" &&
         e.params.payload !== "" &&
@@ -936,26 +1115,32 @@ export class TabView implements ScreenView {
         if (age >= 0 && age <= HUMAN_COPY_WINDOW_MS) heard({ type: "text", text: e.params.payload });
       }
     });
-    const undo = () => {
-      if (this.#ended) return;
-      void cdp.send("Runtime.removeBinding", { name: COPY_BINDING }, session).catch(() => {});
-      if (script !== null) void cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script }, session).catch(() => {});
-    };
-    void (async () => {
-      try {
-        // The binding needs no Runtime.enable (which a page could tell).
-        await cdp.send("Runtime.addBinding", { name: COPY_BINDING }, session);
-        script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: COPY_HOOK }, session))?.identifier ?? null;
-        await cdp.send("Runtime.evaluate", { expression: COPY_HOOK }, session);
-        if (!on) undo();
-      } catch {}
-    })();
-    return () => {
+    const stop = () => {
       if (!on) return;
       on = false;
       unlisten();
       undo();
     };
+    void (async () => {
+      try {
+        // Ensure Page.frameNavigated is active even if watchClipboard is attached before/without start().
+        await cdp.send("Page.enable", {}, session);
+        if (!on) { undo(); return; }
+        // The binding needs no Runtime.enable (which a page could tell).
+        await addBinding();
+        if (!on) return;
+        script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: COPY_HOOK }, session))?.identifier ?? null;
+        if (!on) { undo(); return; }
+      } catch {
+        stop();
+        return;
+      }
+      try {
+        await cdp.send("Runtime.evaluate", { expression: COPY_HOOK }, session);
+      } catch {}
+      if (!on) undo();
+    })();
+    return stop;
   }
 
   /// The login field in focus, as the page's hook says it in its own isolated world, with the tab's host as the browser
@@ -963,19 +1148,59 @@ export class TabView implements ScreenView {
   watchLogin(heard: (login: LoginField | null) => void): () => void {
     const { cdp, session, targetId } = this.#p;
     let on = true;
-    let script: string | null = null;
+    let bindingAdded = false;
+    let loginContextId: number | null = null;
     let gen = 0;
+    let navGen = 0;
     this.#loginWatching = true;
     this.#loginOrigin = null;
+    const undo = () => {
+      this.#loginWatching = false;
+      this.#loginOrigin = null;
+      loginContextId = null;
+      if (this.#ended) return;
+      if (bindingAdded) {
+        bindingAdded = false;
+        void cdp.send("Runtime.removeBinding", { name: LOGIN_BINDING }, session).catch(() => {});
+      }
+    };
+    const installLoginWorld = async (frameId?: string) => {
+      const myNavGen = navGen;
+      if (!on) return;
+      let fid = frameId;
+      if (typeof fid !== "string" || fid === "") {
+        const { frameTree } = await cdp.send("Page.getFrameTree", {}, session);
+        fid = frameTree?.frame?.id;
+      }
+      if (!on || navGen !== myNavGen || typeof fid !== "string" || fid === "") return;
+      const { executionContextId } = await cdp.send("Page.createIsolatedWorld", { frameId: fid, worldName: LOGIN_WORLD }, session);
+      if (!on || navGen !== myNavGen || typeof executionContextId !== "number" || executionContextId <= 0) return;
+      // Bind directly to the isolated world's executionContextId without enabling the CDP Runtime domain.
+      await cdp.send("Runtime.addBinding", { name: LOGIN_BINDING, executionContextId }, session);
+      bindingAdded = true;
+      if (!on) {
+        undo();
+        return;
+      }
+      if (navGen !== myNavGen) return;
+      loginContextId = executionContextId;
+      await cdp.send("Runtime.evaluate", { expression: LOGIN_HOOK, contextId: executionContextId }, session);
+      if (!on) undo();
+    };
     const unlisten = cdp.on((e) => {
       if (!on || e.sessionId !== session) return;
       if (e.method === "Page.frameNavigated" && e.params?.frame?.parentId === undefined) {
         this.#loginOrigin = null;
+        loginContextId = null;
         gen++;
+        navGen++;
         heard(null);
+        const frameId = typeof e.params?.frame?.id === "string" && e.params.frame.id !== "" ? e.params.frame.id : undefined;
+        void installLoginWorld(frameId).catch(() => {});
         return;
       }
       if (e.method !== "Runtime.bindingCalled" || e.params?.name !== LOGIN_BINDING) return;
+      if (loginContextId === null || e.params?.executionContextId !== loginContextId) return;
       const callGen = ++gen;
       let said: any = null;
       try {
@@ -1004,26 +1229,14 @@ export class TabView implements ScreenView {
         heard({ host, field, ...(filled ? { filled: true } : {}) });
       });
     });
-    const undo = () => {
-      this.#loginWatching = false;
-      this.#loginOrigin = null;
-      if (this.#ended) return;
-      void cdp.send("Runtime.removeBinding", { name: LOGIN_BINDING }, session).catch(() => {});
-      if (script !== null) void cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script }, session).catch(() => {});
-    };
     void (async () => {
       try {
-        await cdp.send("Runtime.addBinding", { name: LOGIN_BINDING, executionContextName: LOGIN_WORLD }, session);
-        // Chromium only injects executionContextName bindings into isolated worlds once Runtime is enabled on the session.
-        await cdp.send("Runtime.enable", {}, session);
-        script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: LOGIN_HOOK, worldName: LOGIN_WORLD }, session))?.identifier ?? null;
-        const { frameTree } = await cdp.send("Page.getFrameTree", {}, session);
-        const frameId = frameTree?.frame?.id;
-        if (typeof frameId === "string" && frameId !== "") {
-          const { executionContextId } = await cdp.send("Page.createIsolatedWorld", { frameId, worldName: LOGIN_WORLD }, session);
-          await cdp.send("Runtime.evaluate", { expression: LOGIN_HOOK, contextId: executionContextId }, session);
+        await cdp.send("Page.enable", {}, session);
+        if (!on) {
+          undo();
+          return;
         }
-        if (!on) undo();
+        await installLoginWorld();
       } catch {}
     })();
     return () => {
@@ -1062,12 +1275,50 @@ export class TabView implements ScreenView {
     const hook = passkeyHook(owner, this.#devicePasskeys);
     this.#passkeyOwner = owner;
     let on = true;
+    let bindingAdded = false;
+    let hookInstalled = false;
     let script: string | null = null;
     this.#passkeyHeard = heard;
     const pending = new Map<string, object>();
     const uvpaTimes: number[] = [];
+    const undo = () => {
+      if (this.#passkeyHeard === heard) this.#passkeyHeard = null;
+      if (this.#ended) return;
+      this.#asked = null;
+      // The page transfers pending requests to another viewer, or refuses them if nobody is left.
+      if (hookInstalled) {
+        hookInstalled = false;
+        void cdp.send("Runtime.evaluate", { expression: `window.__stillfailPasskeyWatch && window.__stillfailPasskeyWatch(${JSON.stringify(owner)}, false)` }, session).catch(() => {});
+      }
+      if (bindingAdded) {
+        bindingAdded = false;
+        void cdp.send("Runtime.removeBinding", { name: binding }, session).catch(() => {});
+      }
+      if (script !== null) {
+        const id = script;
+        script = null;
+        void cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: id }, session).catch(() => {});
+      }
+    };
+    const addBinding = async (flush = false) => {
+      await cdp.send("Runtime.addBinding", { name: binding }, session);
+      bindingAdded = true;
+      if (!on) {
+        undo();
+        return;
+      }
+      if (flush) {
+        void cdp.send("Runtime.evaluate", { expression: `window.__stillfailPasskeyFlush && window.__stillfailPasskeyFlush(${JSON.stringify(owner)})` }, session).catch(() => {});
+      }
+    };
     const unlisten = cdp.on((e) => {
-      if (!on || e.method !== "Runtime.bindingCalled" || e.sessionId !== session || e.params?.name !== binding) return;
+      if (!on || e.sessionId !== session) return;
+      if (e.method === "Page.frameNavigated" && e.params?.frame?.parentId === undefined) {
+        // Re-install the binding on top-frame navigation without enabling the CDP Runtime domain.
+        void addBinding(true).catch(() => {});
+        return;
+      }
+      if (e.method !== "Runtime.bindingCalled" || e.params?.name !== binding) return;
       const contextId = typeof e.params?.executionContextId === "number" ? e.params.executionContextId : undefined;
       let said: any = null;
       try {
@@ -1161,32 +1412,34 @@ export class TabView implements ScreenView {
         heard({ id, host, rpId, clientData, allow: allow as string[], userVerification });
       });
     });
-    const undo = () => {
-      if (this.#passkeyHeard === heard) this.#passkeyHeard = null;
-      if (this.#ended) return;
-      this.#asked = null;
-      // The page transfers pending requests to another viewer, or refuses them if nobody is left.
-      void cdp.send("Runtime.evaluate", { expression: `window.__stillfailPasskeyWatch && window.__stillfailPasskeyWatch(${JSON.stringify(owner)}, false)` }, session).catch(() => {});
-      void cdp.send("Runtime.removeBinding", { name: binding }, session).catch(() => {});
-      if (script !== null) void cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script }, session).catch(() => {});
-    };
-    void (async () => {
-      try {
-        await cdp.send("Runtime.addBinding", { name: binding }, session);
-        // With Runtime disabled Chrome installs the binding in the current document but not the next one.
-        // Keep it enabled on this view's session so the new-document hook can reach the binding after navigation.
-        await cdp.send("Runtime.enable", {}, session);
-        script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: hook }, session))?.identifier ?? null;
-        await cdp.send("Runtime.evaluate", { expression: hook }, session);
-        if (!on) undo();
-      } catch {}
-    })();
-    return () => {
+    const stop = () => {
       if (!on) return;
       on = false;
       unlisten();
       undo();
     };
+    void (async () => {
+      try {
+        // Ensure Page.frameNavigated is active even if watchPasskey is attached before/without start().
+        await cdp.send("Page.enable", {}, session);
+        if (!on) { undo(); return; }
+        // Avoid Runtime.enable; re-add the binding on Page.frameNavigated instead.
+        await addBinding();
+        if (!on) return;
+        script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: hook }, session))?.identifier ?? null;
+        if (script !== null) hookInstalled = true;
+        if (!on) { undo(); return; }
+      } catch {
+        stop();
+        return;
+      }
+      try {
+        await cdp.send("Runtime.evaluate", { expression: hook }, session);
+        hookInstalled = true;
+      } catch {}
+      if (!on) undo();
+    })();
+    return stop;
   }
 
   /// Answers the page's passkey sign-in with what the person's app signed, only the one asked last, while the tab is
@@ -1265,11 +1518,18 @@ export class TabView implements ScreenView {
     mic?.close();
   }
 
-  close() {
-    if (this.#ended) return;
+  #teardown(detach: boolean) {
+    if (this.#cleaned) return;
+    this.#cleaned = true;
     const { cdp, session } = this.#p;
     // (its page's virtual tracks ended and its hook taken out, before its session goes)
     this.#micOff();
+    if (!detach) {
+      if (this.#fitted) this.#p.fitSlot?.releaseIfOwner(this.#fitToken);
+      this.#padSlots.clear();
+      cdp.close();
+      return;
+    }
     void cdp.send("Page.stopScreencast", {}, session).catch(() => {});
     // As it was laid out before (only if no newer fitted view has taken over this tab's override).
     if (this.#fitted && (!this.#p.fitSlot || this.#p.fitSlot.releaseIfOwner(this.#fitToken))) {
@@ -1282,7 +1542,11 @@ export class TabView implements ScreenView {
     }
     this.#padSlots.clear();
     void cdp.send("Target.detachFromTarget", { sessionId: session }).catch(() => {}).finally(() => cdp.close());
+  }
+
+  close() {
     this.#end();
+    this.#teardown(true);
   }
 
   /// The tab's viewport as last cast (CSS pixels).
@@ -1294,42 +1558,143 @@ export class TabView implements ScreenView {
     const { session } = this.#p;
     if (e.method === "Page.screencastFrame" && e.sessionId === session) {
       if (this.#ended) return;
+      this.#clearFirstFrameTimer();
       const ack = e.params.sessionId;
       // Pipeline CDP ack immediately on receipt so Chrome can capture the next frame without waiting 1 RTT.
       this.#ack(ack);
       const data = Buffer.from(String(e.params.data ?? ""), "base64");
       const meta = e.params.metadata ?? {};
-      if (meta.deviceWidth > 0 && meta.deviceHeight > 0 && (meta.deviceWidth !== this.#viewport.width || meta.deviceHeight !== this.#viewport.height)) {
-        this.#viewport = { width: meta.deviceWidth, height: meta.deviceHeight };
-        this.#p.sized?.(this.#viewport);
-      }
-      if (this.#encoder !== null) {
-        const stamp = typeof meta.timestamp === "number" ? Math.round(meta.timestamp * 1e6) : this.#p.now() * 1000;
-        this.#ts = Math.max(this.#ts + 1, stamp);
-        const size = jpegSize(data) ?? this.#viewport;
-        this.#last = { data, config: { codec: "jpeg", width: Math.max(1, size.width), height: Math.max(1, size.height) } };
-        this.#encoder.pushJpeg(data, this.#ts);
-        return;
-      }
-      this.#received.push({ ack, data, meta });
-      while (this.#received.length > HELD) this.#received.shift();
-      if (this.#waiter) {
-        const now = this.#p.now();
-        const elapsed = now - this.#lastJpegDeliveredAt;
-        if (this.#jpegMinIntervalMs <= 0 || elapsed >= this.#jpegMinIntervalMs) {
-          this.#clearThrottleTimer();
-          const w = this.#waiter;
-          this.#waiter = null;
-          w(this.#take());
-        } else {
-          this.#scheduleThrottleFlush(this.#jpegMinIntervalMs - elapsed);
-        }
-      }
+      this.#deliverFrame(data, meta, ack);
     } else if (e.method === "Page.frameNavigated" && e.sessionId === session && e.params?.frame?.parentId === undefined) {
       this.#lastHumanActionAt = null;
-    } else if ((e.method === "Target.detachedFromTarget" && e.params.sessionId === session) || (e.method === "Inspector.detached" && e.sessionId === session)) {
-      this.#end();
+    } else if (e.method === "Target.detachedFromTarget" && e.params.sessionId === session) {
+      this.#end("Chrome detached the tab");
+      this.#teardown(false);
+    } else if (e.method === "Inspector.detached" && e.sessionId === session) {
+      this.#end(typeof e.params?.reason === "string" && e.params.reason ? e.params.reason : "Chrome detached the tab");
+      this.#teardown(false);
     }
+  }
+
+  #deliverFrame(data: Uint8Array, meta: any, ack = 0) {
+    if (this.#ended) return;
+    this.#clearFirstFrameTimer();
+    if (meta.deviceWidth > 0 && meta.deviceHeight > 0 && (meta.deviceWidth !== this.#viewport.width || meta.deviceHeight !== this.#viewport.height)) {
+      this.#viewport = { width: meta.deviceWidth, height: meta.deviceHeight };
+      this.#p.sized?.(this.#viewport);
+    }
+    if (this.#encoder !== null) {
+      const stamp = typeof meta.timestamp === "number" ? Math.round(meta.timestamp * 1e6) : this.#p.now() * 1000;
+      this.#ts = Math.max(this.#ts + 1, stamp);
+      const size = jpegSize(data) ?? this.#viewport;
+      this.#last = { data, config: { codec: "jpeg", width: Math.max(1, size.width), height: Math.max(1, size.height) } };
+      this.#encoder.pushJpeg(data, this.#ts);
+      return;
+    }
+    this.#received.push({ ack, data, meta });
+    while (this.#received.length > HELD) this.#received.shift();
+    if (this.#waiter) {
+      const now = this.#p.now();
+      const elapsed = now - this.#lastJpegDeliveredAt;
+      if (this.#jpegMinIntervalMs <= 0 || elapsed >= this.#jpegMinIntervalMs) {
+        this.#clearThrottleTimer();
+        const w = this.#waiter;
+        this.#waiter = null;
+        w(this.#take());
+      } else {
+        this.#scheduleThrottleFlush(this.#jpegMinIntervalMs - elapsed);
+      }
+    }
+  }
+
+  #clearFirstFrameTimer() {
+    this.#firstFrameGen++;
+    this.#firstFrameTimer?.();
+    this.#firstFrameTimer = null;
+  }
+
+  #scheduleFirstFrameFallback(delayMs: number, attempt = 0) {
+    const FIRST_FRAME_FALLBACK_MAX_ATTEMPTS = 3;
+    if (this.#ended || this.#firstFrameTimer !== null || this.#firstFrameInFlight) return;
+    const { cdp, session } = this.#p;
+    const gen = this.#firstFrameGen;
+    // timer: fallback screenshot timeout with bounded backoff when a static tab emits no initial Page.screencastFrame
+    this.#firstFrameTimer = (this.#p.later ?? wall.after)(delayMs, () => {
+      this.#firstFrameTimer = null;
+      if (this.#ended || gen !== this.#firstFrameGen || this.#received.length > 0 || this.#last !== null) return;
+      this.#firstFrameInFlight = true;
+      void (async () => {
+        try {
+          const metrics = await cdp.send("Page.getLayoutMetrics", {}, session).catch(() => null);
+          if (this.#ended || gen !== this.#firstFrameGen || this.#received.length > 0 || this.#last !== null) return;
+          let reportedDpr = this.#fitted && this.#fitScale > 0 ? this.#fitScale : (this.#lastDpr ?? 2);
+          if (!this.#fitted) {
+            const evalRes = await cdp.send("Runtime.evaluate", { expression: "window.devicePixelRatio", returnByValue: true }, session).catch(() => null);
+            if (this.#ended || gen !== this.#firstFrameGen || this.#received.length > 0 || this.#last !== null) return;
+            const rawDpr = evalRes?.result?.value;
+            if (typeof rawDpr === "number" && Number.isFinite(rawDpr) && rawDpr > 0) {
+              reportedDpr = rawDpr;
+              this.#lastDpr = rawDpr;
+            }
+          }
+          const dpr = this.#observedDpr !== null ? Math.max(reportedDpr, this.#observedDpr) : reportedDpr;
+          const cssVp = metrics?.cssVisualViewport;
+          const hasCssVp = cssVp && (typeof cssVp.clientWidth === "number" || typeof cssVp.pageX === "number" || typeof cssVp.pageY === "number");
+          const vp = hasCssVp ? cssVp : metrics?.visualViewport;
+          const vpDiv = hasCssVp ? 1 : dpr;
+          const x = typeof vp?.pageX === "number" && Number.isFinite(vp.pageX) ? vp.pageX : 0;
+          const y = typeof vp?.pageY === "number" && Number.isFinite(vp.pageY) ? vp.pageY : 0;
+          const vw = this.#fitted
+            ? this.#viewport.width
+            : typeof vp?.clientWidth === "number" && vp.clientWidth > 0
+              ? vp.clientWidth / vpDiv
+              : this.#viewport.width;
+          const vh = this.#fitted
+            ? this.#viewport.height
+            : typeof vp?.clientHeight === "number" && vp.clientHeight > 0
+              ? vp.clientHeight / vpDiv
+              : this.#viewport.height;
+          const params: Record<string, unknown> = {
+            format: "jpeg",
+            quality: this.#baseQuality,
+            captureBeyondViewport: false,
+          };
+          let usedScale = 1;
+          if (vw > 0 && vh > 0) {
+            const rawScale = Math.min(1, this.#baseBounds.maxWidth / (vw * dpr), this.#baseBounds.maxHeight / (vh * dpr));
+            usedScale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1;
+            params.clip = { x, y, width: vw, height: vh, scale: usedScale };
+          }
+          const res = await cdp.send("Page.captureScreenshot", params, session);
+          if (this.#ended || gen !== this.#firstFrameGen || this.#received.length > 0 || this.#last !== null) return;
+          const raw = typeof res?.data === "string" ? res.data : "";
+          const data = raw === "" ? null : Buffer.from(raw, "base64");
+          if (data !== null && data.byteLength > 0) {
+            const size = jpegSize(data);
+            if (size !== null) {
+              const maxW = Math.max(1, Math.round(this.#baseBounds.maxWidth));
+              const maxH = Math.max(1, Math.round(this.#baseBounds.maxHeight));
+              if (size.width > maxW || size.height > maxH) {
+                if (vw > 0 && vh > 0 && usedScale > 0) {
+                  const actualDpr = Math.max(size.width / (vw * usedScale), size.height / (vh * usedScale));
+                  if (Number.isFinite(actualDpr) && actualDpr > 0) {
+                    this.#observedDpr = this.#observedDpr !== null ? Math.max(this.#observedDpr, actualDpr) : actualDpr;
+                  }
+                }
+              } else {
+                this.#deliverFrame(data, {});
+                return;
+              }
+            }
+          }
+        } catch {} finally {
+          this.#firstFrameInFlight = false;
+        }
+        if (!this.#ended && gen === this.#firstFrameGen && this.#received.length === 0 && this.#last === null && attempt + 1 < FIRST_FRAME_FALLBACK_MAX_ATTEMPTS) {
+          this.#scheduleFirstFrameFallback(delayMs < 500 ? 500 : 1000, attempt + 1);
+        }
+      })();
+    });
   }
 
   #clearThrottleTimer() {
@@ -1381,12 +1746,14 @@ export class TabView implements ScreenView {
     void cdp.send("Page.screencastFrameAck", { sessionId: ack }, session).catch(() => {});
   }
 
-  #end() {
+  #end(why?: string) {
     if (this.#ended) return;
     this.#ended = true;
+    this.#why = why;
     this.#lastHumanActionAt = null;
     this.#loginWatching = false;
     this.#loginOrigin = null;
+    this.#clearFirstFrameTimer();
     this.#clearThrottleTimer();
     this.#micOff();
     this.#unlisten();
@@ -1395,6 +1762,7 @@ export class TabView implements ScreenView {
     const w = this.#waiter;
     this.#waiter = null;
     w?.(null);
+    this.#resolveEnded();
     this.#p.ended?.();
   }
 }

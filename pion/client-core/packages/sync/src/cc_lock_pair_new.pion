@@ -165,6 +165,11 @@ struct PairTry {
   bound_personal : Option[PairPersonalScope]
   // a try of a workspace root's confirmation (`lock.adoptNewRoot`, `cc_lock_adopt.pion`)
   mut adopt : Option[PairAdopt]
+  // per-attempt stage-and-retry guard on `duplicate_sign_key`
+  mut dup_key_retried : Bool
+  mut dup_key_retry_fn : Option[(String) -> Unit]
+  // the signing key it says is this device's, once picked (`cc_lock_pair_key.pion`)
+  mut sign_key : Option[String]
 }
 
 fn PairTry::met_list(self : PairTry) -> Array[PairMet] {
@@ -413,6 +418,15 @@ fn ClientCore::pair_seek_done(self : ClientCore, y : PairTry) -> Unit {
   } else if y.met.length() > 0 {
     y.state = "code"
   } else if y.last_ends.length() > 0 {
+    let mut dup = false
+    for i in 0..<y.last_ends.length() {
+      if y.last_ends[i].code == "duplicate_sign_key" {
+        dup = true
+      }
+    }
+    if dup && self.pair_maybe_retry_dup_key(y) {
+      return
+    }
     y.state = "failed"
     y.error = Some(pair_ended_text(self.lang, y.last_ends))
   } else {
@@ -582,6 +596,17 @@ fn ClientCore::pair_dial_answered(
       line.close()
       k(false)
       return
+    }
+    if t == Some("no") && error == Some("duplicate_sign_key") && self.pair_looking(y) {
+      let mut said = false
+      for i in 0..<y.last_ends.length() {
+        if y.last_ends[i].code == "duplicate_sign_key" {
+          said = true
+        }
+      }
+      if !said {
+        y.last_ends.push(protocol::CoreError::{ code: "duplicate_sign_key", message: "duplicate_sign_key" })
+      }
     }
     if t == Some("no") && error == Some("off") && self.pair_looking(y) {
       let mut said = false
@@ -834,6 +859,7 @@ fn ClientCore::pair_prove_k(self : ClientCore, typed : String, k : (Result[base_
   y.asking = false
   self.pair_changed()
   let checked = y.met_list()
+  let answering = y.answering.keys()
   let prove_until = self.rt.now() + PAIR_PROVE_MS.to_int64()
   let on_asking = fn() -> Unit {
     if self.pair_current(y) && y.state == "checking" && !y.asking {
@@ -842,65 +868,8 @@ fn ClientCore::pair_prove_k(self : ClientCore, typed : String, k : (Result[base_
     }
   }
   self.pair_try_all_k(y, checked, code, prove_until, on_asking, fn(results : Array[(PairMet, PairTried)]) -> Unit {
-    let approved_now = fn(rs : Array[(PairMet, PairTried)]) -> Bool {
-      let mut any = false
-      for i in 0..<rs.length() {
-        match rs[i].1 {
-          PairTried::Approved(_) => any = true
-          _ => ()
-        }
-      }
-      any
-    }
-    let conclude = fn(all : Array[(PairMet, PairTried)], all_checked : Array[PairMet]) -> Unit {
-      self.pair_conclude_k(y, all, all_checked, k)
-    }
-    // None took it, and a device reached is still to answer with its code: those it answers with are tried with the
-    // same code, PAIR_LATE_CODE_MS at most.
-    if !approved_now(results) && y.answering.length() > 0 && self.pair_current(y) {
-      let waited = [false]
-      let late = fn() -> Unit {
-        if waited[0] {
-          return
-        }
-        waited[0] = true
-        if !self.pair_current(y) {
-          conclude(results, checked)
-          return
-        }
-        let more : Array[PairMet] = []
-        let ms = y.met_list()
-        for i in 0..<ms.length() {
-          let mut was = false
-          for j in 0..<checked.length() {
-            if checked[j].uid == ms[i].uid {
-              was = true
-            }
-          }
-          if !was {
-            more.push(ms[i])
-          }
-        }
-        let all_checked : Array[PairMet] = []
-        for i in 0..<checked.length() {
-          all_checked.push(checked[i])
-        }
-        for i in 0..<more.length() {
-          all_checked.push(more[i])
-        }
-        self.pair_try_all_k(y, more, code, prove_until, on_asking, fn(r2 : Array[(PairMet, PairTried)]) -> Unit {
-          for i in 0..<r2.length() {
-            results.push(r2[i])
-          }
-          conclude(results, all_checked)
-        })
-      }
-      y.answered.push(late)
-      let left = (prove_until - self.rt.now()).to_int()
-      self.pair_after(if left < PAIR_LATE_CODE_MS { left } else { PAIR_LATE_CODE_MS }, "pair late code", late)
-      return
-    }
-    conclude(results, checked)
+    let wait_until = self.rt.now() + PAIR_LATE_CODE_MS.to_int64()
+    self.pair_code_continue_k(y, PairCodeCheck::{ code, prove_until, wait_until, checked, answering, results, on_asking, done: k })
   })
 }
 
@@ -1046,7 +1015,7 @@ fn ClientCore::pair_try_one_k(
           }
           let sent_confirm = [false]
           m.line.send_checked(base_codec::json_obj(confirm), fn() -> Bool {
-            let ok = self.pair_confirm_peer_current(y, m)
+            let ok = self.pair_confirm_peer_current(y, m) && self.pair_key_stands(y)
             if ok {
               sent_confirm[0] = true
             }
@@ -1199,6 +1168,21 @@ fn ClientCore::pair_conclude_k(
       return
     }
     match found {
+      None => {
+        let mut dup = false
+        for i in 0..<ends.length() {
+          if ends[i].code == "duplicate_sign_key" || (ends[i].code == "pair_unsigned" && ends[i].message.contains("duplicate_sign_key")) {
+            dup = true
+          }
+        }
+        if dup && self.pair_maybe_retry_dup_key(y) {
+          k(Ok(base_codec::json_obj([("retrying", base_codec::json_bool(true))])))
+          return
+        }
+      }
+      Some(_) => ()
+    }
+    match found {
       Some(a) => {
         let met = if kept { None } else { approved_met }
         let met_wss = match met { Some(m) => Some(m.workspaces); None => None }
@@ -1272,7 +1256,7 @@ fn ClientCore::pair_conclude_k(
                 }
               }
               for ws in affected {
-                if self.moved_held(ws).is_some() {
+                if self.lock_uses_person_approval(ws) {
                   if self.pair_current(y) {
                     self.lock_read_part(ws).approved_root = self.held_genesis_of(ws)
                   }
@@ -1466,7 +1450,7 @@ fn ClientCore::pair_signed_anyway_k(
       let unread : Array[String] = []
       for ws in places {
         if !inn.contains(ws) {
-          if unheard && !answered[0] && self.pair_current(y) && self.can_read_workspace(ws) && self.moved_held(ws).is_some() {
+          if unheard && !answered[0] && self.pair_current(y) && self.can_read_workspace(ws) && self.lock_uses_person_approval(ws) {
             match self.held_genesis_of(ws) {
               Some(root) if woken_roots.get(ws) != Some(root) => {
                 woken_roots.set(ws, root)

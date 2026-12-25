@@ -1,6 +1,6 @@
 // Every part speaks every language its people do (client/i18n/catalog): the words a person reads come from the
 // catalog, not from a Chinese string in the code. For each target (TARGETS: the station, the client core, shared, the
-// web, and the Pion client core and station) this reads each source file of its directory (but tests) and finds the string
+// web, and the Pion client core, station, station host, app and UI library, the org console, and the TUI) this reads each source file of its directory (but tests) and finds the string
 // literals (each CJK-bearing line of a template literal, regular expressions too, in .tsx/.jsx files the text between
 // JSX tags, and in .pion files `"…"` strings and `#|` raw lines) that contain a Chinese, Japanese or Korean character
 // (including Unicode escapes), comments left out. Each must either be marked with a real
@@ -26,23 +26,95 @@ export const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CJK =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}\u3000-\u3003\u3008-\u3011\u3014-\u301f\u30fb-\u30fc\u3200-\u33ff\ufe10-\ufe6f\uff01-\uff60\uff65-\uff9f]/u;
 
+/** What a literal is looked at for, and the comment that lets one be. */
+export interface Rule {
+  /** Whether a literal's line (its Unicode escapes read) is one to hold. */
+  hit: (text: string) => boolean;
+  /** The comment that exempts it, `// <mark>: <reason>`. */
+  mark: string;
+}
+/** Words a person reads, written in the code: a Chinese, Japanese or Korean character. */
+export const CJK_RULE: Rule = { hit: (text) => CJK.test(text), mark: "non-ui" };
+const NAME_ALONE = /(?<![\w./@:-])still\.fail(?![\w/@-]|:\d|\.\w)/i;
+/** The product's name written out, where the same code is another product too (client/i18n/brand.ts): still.fail alone,
+ *  not in a host, a path, an address, an id or a file's name; or its first word a literal of its own, as a picture that
+ *  colours the dot draws it. */
+export const BRAND_RULE: Rule = { hit: (text) => NAME_ALONE.test(text) || /^\s*still\s*$/i.test(text), mark: "brand" };
+/** The same where no name is drawn in pieces, and `still` is a word like another (a picture's kind). */
+const BRAND_WHOLE_RULE: Rule = { hit: (text) => NAME_ALONE.test(text), mark: "brand" };
+
 /** A directory whose literals are held to a list: the files read, the list, and what a failure tells to do instead. */
 export interface Target {
   /** The directory read, from the repository's root. */
   dir: string;
   /** Its allowlist, from the repository's root. */
   list: string;
+  /** What its literals are looked at for (CJK_RULE where none is given). */
+  rule?: Rule;
+  /** Read these targets' files instead of `dir`'s, by their names, and `files` with them. */
+  parts?: string[];
+  /** Files read beside the `parts`': a directory, and which of its files by their path under it; by a rule
+   *  of their own where they have one. */
+  files?: { dir: string; reads: (path: string) => boolean; rule?: Rule }[];
   /** The endings of the files read (never a test, `.test.*` or `_test.pion`, nor a declaration, `.d.ts`). */
   exts: string[];
   /** Directories under `dir` not read: code built elsewhere. */
   excludeDirs: string[];
   /** Whether a file is read, by its path under `dir` (`/`-separated): where not every file of `dir` ships. */
   reads?: (path: string) => boolean;
+  /** The source as checked: what a generator writes in it blanked line for line (line numbers kept, so a standalone
+   *  `// non-ui:` still marks the line after it), by its path under `dir`. */
+  generated?: (path: string, source: string) => string;
   /** Said under each literal not so: where a person's words go instead. */
   message: string;
   /** The list's first lines. */
   header: string;
 }
+
+/** The files `pion/app/scripts/gen-carried.mjs` writes tables and web blocks into (its PACKAGES), by path under the app's packages. */
+export const CARRIED_TABLE_FILES = ["sfbase/src/00_init_order.pion", "settings/src/00_init_order.pion"];
+/** The packed word tables it writes (its LANGS). */
+export const CARRIED_PACKED = ["zh", "zh_tw", "en", "ja", "ko"].map((l) => `${l}_packed`);
+/** The web blocks it writes in sfbase (its WEB, and the icons). */
+export const CARRIED_WEB = ["viz_css", "viz_bridge", "viz_components", "page_js", "viz_icons"];
+
+/// The source with what `gen-carried.mjs` wrote blanked, line for line. Only a shape it writes is skipped (a packed table
+/// up to its closing `""`, a web block of `#|` lines): any other shape is read, so a broken one fails in plain sight.
+export function carriedBlank(path: string, source: string): string {
+  if (!CARRIED_TABLE_FILES.includes(path)) return source;
+  const lines = source.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const packed = /^let (\w+) : String =$/.exec(lines[i]!);
+    if (packed !== null && CARRIED_PACKED.includes(packed[1]!)) {
+      let j = i + 1;
+      while (j < lines.length && lines[j]!.endsWith('\\u{1e}" +')) j++;
+      if (lines[j] === '""') {
+        for (let k = i; k <= j; k++) lines[k] = '""';
+        i = j;
+      }
+      continue;
+    }
+    const web = /^pub let (\w+) : String =$/.exec(lines[i]!);
+    if (path === CARRIED_TABLE_FILES[0] && web !== null && CARRIED_WEB.includes(web[1]!)) {
+      let j = i;
+      while (j + 1 < lines.length && lines[j + 1]!.startsWith("#|")) j++;
+      for (let k = i; k <= j; k++) lines[k] = '""';
+      i = j;
+    }
+  }
+  return lines.join("\n");
+}
+
+/// Directories of the app's packages that no shipped build links (not in the `[dependencies]` closure of stillfail_host and
+/// stillfail_web: test-pinned).
+const APP_UNSHIPPED = [
+  "app_state", "sf_smoke", "sfapp_pages_test", "sfapp_realsize", "sfapptest", "sfbench", "sffilm", "sffixture",
+  "sfgraphic", "sfkept", "sfplugin_fixture", "sfrealsize", "sfreplay", "sfreplay_flows", "sfscreens", "sfstorybook",
+  "stillfail_host_rerecord",
+];
+
+/// C, Objective-C and Java sources that ship: not a test (`…_test.c`), an e2e's host, nor a build's output.
+const nativeSource = (path: string) => /\.(c|h|m|java)$/.test(path) && !/(_test|_e2e)\.\w+$|(^|\/)(tests?|e2e|build|target|\.pion)\//.test(path);
 
 export const TARGETS: Record<string, Target> = {
   station: {
@@ -56,19 +128,6 @@ export const TARGETS: Record<string, Target> = {
 # falls: \`node scripts/station-words.ts --update\` takes out what the code no longer says. A person's words go through
 # tr(lang, "station.…") and client/i18n/catalog/<lang>/station.json, never in here. For new non-user-facing literals
 # (agent instructions, tool schemas, input regexes), mark the line with \`// non-ui: <reason>\` instead of adding here.
-`,
-  },
-  core: {
-    dir: "client/core-ts/src",
-    list: "scripts/core-words.allow",
-    exts: [".ts"],
-    excludeDirs: [],
-    message: `a person's words go through t("…") or tr(lang, "…") and the catalog (client/i18n/catalog/{zh,zh-TW,en,ja,ko}/core-*.json, same keys in all five), never as a literal. If these words are never shown to a person (agent instructions, input matcher, data kept), mark the line with "// non-ui: <reason>" instead of adding to scripts/core-words.allow.`,
-    header: `# Chinese (or Japanese, Korean) string literal lines of client/core-ts/src that are not a person's words, or not yet
-# the catalog's (scripts/i18n-words.ts --target core): what an agent is told, what is matched on input, data kept. This
-# list only falls: \`node scripts/i18n-words.ts --target core --update\` takes out what the code no longer says. A
-# person's words go through t()/tr() and client/i18n/catalog/<lang>/core-*.json, never in here. For new non-user-facing
-# literals, mark the line with \`// non-ui: <reason>\` instead of adding here.
 `,
   },
   shared: {
@@ -89,7 +148,7 @@ export const TARGETS: Record<string, Target> = {
     list: "scripts/web-words.allow",
     exts: [".ts", ".tsx", ".js", ".jsx"],
     excludeDirs: ["core/iroh-pkg"],
-    message: `a person's words go through t("web-….") and the catalog (client/i18n/catalog/{zh,zh-TW,en,ja,ko}/web-*.json, same keys in all five; mbui's load and WebGL 2 guide through bootText and web-boot.json), never as a literal. If these words are never shown to a person (input matcher, data kept), mark the line with "// non-ui: <reason>" (in JSX, {/* non-ui: <reason> */}) instead of adding to scripts/web-words.allow.`,
+    message: `a person's words go through t("web-….") and the catalog (client/i18n/catalog/{zh,zh-TW,en,ja,ko}/web-*.json, same keys in all five; the app's load and WebGL 2 guide through bootText and web-boot.json), never as a literal. If these words are never shown to a person (input matcher, data kept), mark the line with "// non-ui: <reason>" (in JSX, {/* non-ui: <reason> */}) instead of adding to scripts/web-words.allow.`,
     header: `# Chinese (or Japanese, Korean) string literal lines and JSX text of web/src that are not a person's words
 # (scripts/i18n-words.ts --target web). This list only falls: \`node scripts/i18n-words.ts --target web --update\` takes
 # out what the code no longer says. A person's words go through t() and client/i18n/catalog/<lang>/web-*.json, never in
@@ -101,8 +160,8 @@ export const TARGETS: Record<string, Target> = {
     dir: "pion/client-core/packages",
     list: "scripts/pion-core-words.allow",
     exts: [".pion"],
-    // (the parity harness ships in no app)
-    excludeDirs: ["parity_cli"],
+    // (the gate driver ships in no app)
+    excludeDirs: ["core_gate"],
     // As scripts/gen-pion-i18n.mjs reads them: the packages' `src`, not the one catalog it writes.
     reads: (path) => path.split("/").includes("src") && !/^i18n\/src\/catalog_gen(_[0-9]+)?\.pion$/.test(path),
     message: `a person's words go through i18n::tr(lang, "…") (or tr_branded) with the key the TypeScript core says, and the catalog (client/i18n/catalog/{zh,zh-TW,en,ja,ko}/*.json, same keys in all five; node scripts/gen-pion-i18n.mjs --client-core), never as a literal. If these words are never shown to a person (agent instructions, input matcher, data kept), mark the line with "// non-ui: <reason>" instead of adding to scripts/pion-core-words.allow (a run of #| raw lines takes it standalone on the line before the run: after #| it is the string's words).`,
@@ -129,6 +188,100 @@ export const TARGETS: Record<string, Target> = {
 # \`// non-ui: <reason>\` instead of adding here.
 `,
   },
+  "pion-station-host": {
+    dir: "pion/station-host",
+    list: "scripts/pion-station-host-words.allow",
+    exts: [".pion"],
+    excludeDirs: ["tests", "e2e"],
+    // (what ships: not a package's tests or integration harness, nor a build cache)
+    reads: (path) => !path.split("/").some((s) => s === "tests" || s === "e2e" || s === "integration" || s === ".pion-cache"),
+    message: `a person's words go through host_upkeep::Words (config_lang, words_for, in_lang) or station_ops::tr_with_product with the key the Node station says, and the catalog (client/i18n/catalog/{zh,zh-TW,en,ja,ko}/station.json, same keys in all five; node pion/station-main/scripts/gen-i18n.mjs), never as a literal. If these words are never shown to a person (agent instructions, tool schema, input matcher, wire data), mark the line with "// non-ui: <reason>" instead of adding to scripts/pion-station-host-words.allow (a run of #| raw lines takes it standalone on the line before the run: after #| it is the string's words).`,
+    header: `# Chinese (or Japanese, Korean) string literal lines of pion/station-host that are not a person's words, or not yet
+# the catalog's (scripts/i18n-words.ts --target pion-station-host): what an agent is told or reads, what is matched on
+# input, labels older cores show. This list only falls: \`node scripts/i18n-words.ts --target pion-station-host --update\`
+# takes out what the code no longer says. A person's words go through Words::tr and
+# client/i18n/catalog/<lang>/station.json, never in here. For new non-user-facing literals, mark the line with
+# \`// non-ui: <reason>\` instead of adding here.
+`,
+  },
+  "pion-app": {
+    dir: "pion/app/packages",
+    list: "scripts/pion-app-words.allow",
+    exts: [".pion"],
+    // (no shipped build links these: not in the [dependencies] closure of stillfail_host and stillfail_web; test-pinned)
+    excludeDirs: APP_UNSHIPPED,
+    // (a package's src, not a fixture mode's made-up data: fixture*.pion, *_fixture.pion, usage_real.pion)
+    reads: (path) => path.split("/")[1] === "src" && !/(^|\/)(fixture[^/]*|[^/]*_fixture|usage_real)\.pion$/.test(path),
+    generated: carriedBlank,
+    message: `a person's words go through sf::t("…") (in packages/settings its own tr/fill) with a key of client/i18n/catalog/{zh,zh-TW,en,ja,ko}/*.json listed in sfbase's or settings' words_keys (node pion/app/scripts/gen-carried.mjs), never as a literal. If these words are never shown to a person (input matcher, search words, fixture data), mark the line with "// non-ui: <reason>" instead of adding to scripts/pion-app-words.allow (a run of #| raw lines takes it standalone on the line before the run).`,
+    header: `# Chinese (or Japanese, Korean) string literal lines of pion/app/packages that are not a person's words, or not yet the
+# catalog's (scripts/i18n-words.ts --target pion-app): what is matched on input, search words, type samples, what core
+# says. What gen-carried.mjs writes (word tables, web blocks) is not read. This list only falls: \`node
+# scripts/i18n-words.ts --target pion-app --update\` takes out what the code no longer says. A person's words go through
+# sf::t() and client/i18n/catalog, never in here. For new non-user-facing literals, mark the line with
+# \`// non-ui: <reason>\` instead of adding here.
+`,
+  },
+  "pion-ui": {
+    dir: "pion/ui/packages",
+    list: "scripts/pion-ui-words.allow",
+    exts: [".pion"],
+    excludeDirs: [],
+    // (not default_words.pion: sf's own zh/en words when no app told it its own)
+    reads: (path) => path.split("/")[1] === "src" && path !== "sf/src/default_words.pion",
+    message: `sf's words go through t("…") with a key of client/i18n/catalog (its zh and en also in sf/src/default_words.pion, the key in pion/app's sfbase words_keys: node pion/app/scripts/gen-carried.mjs), never as a literal. If never shown to a person, mark the line with "// non-ui: <reason>" instead of adding to scripts/pion-ui-words.allow.`,
+    header: `# Chinese (or Japanese, Korean) string literal lines of pion/ui/packages that are not a person's words
+# (scripts/i18n-words.ts --target pion-ui): what is matched on input, type-setting marks. This list only falls: \`node
+# scripts/i18n-words.ts --target pion-ui --update\` takes out what the code no longer says. A person's words go through
+# t() and client/i18n/catalog, never in here. For new non-user-facing literals, mark the line with
+# \`// non-ui: <reason>\` instead of adding here.
+`,
+  },
+  "pion-tui": {
+    dir: "pion/tui/packages",
+    list: "scripts/pion-tui-words.allow",
+    exts: [".pion"],
+    // (the engine demo does not ship: its CJK samples are width-test fixtures)
+    excludeDirs: ["demo"],
+    // (each package's src, not the generated words_gen.pion nor the demo fixtures)
+    reads: (path) =>
+      path.split("/")[1] === "src" &&
+      !/^(tui_words\/src\/words_gen|workbench\/src\/demo_data|app_core\/src\/demo)\.pion$/.test(path),
+    message: `the TUI's words go through tui_words::tr("tui.ui.…") with a key of client/i18n/catalog/{zh,zh-TW,en,ja,ko}/tui.json (node pion/tui/scripts/gen-words.mjs), never as a literal. If never shown to a person (input matcher, glyph, fixture), mark the line with "// non-ui: <reason>" instead of adding to scripts/pion-tui-words.allow.`,
+    header: `# Chinese (or Japanese, Korean) string literal lines of pion/tui/packages that are not a person's words
+# (scripts/i18n-words.ts --target pion-tui). This list only falls: \`node scripts/i18n-words.ts --target pion-tui
+# --update\` takes out what the code no longer says. A person's words go through tui_words::tr() and
+# client/i18n/catalog/<lang>/tui.json, never in here. For new non-user-facing literals, mark the line with
+# \`// non-ui: <reason>\` instead of adding here.
+`,
+  },
+  brand: {
+    dir: "",
+    list: "scripts/brand-words.allow",
+    rule: BRAND_RULE,
+    // (web/src is not read: its pages' names are the build's or the deploy's, cloud/deploy.py rebrand_static)
+    parts: ["pion-app", "pion-ui", "pion-core", "pion-station-host", "pion-station", "station"],
+    // (the native halves of the app and the Pion station, the Windows installer, and the stations' installers the cloud
+    // serves; the rest of cloud/src says its words by the catalog, branded as they are said; what a Mac and Windows show
+    // of the station's own: the Helper, whose Product.swift holds the one fallback, and the screen service)
+    files: [
+      { dir: "pion/app", reads: nativeSource },
+      { dir: "pion/station-host", reads: nativeSource },
+      { dir: "pion/station-main/packages", reads: nativeSource },
+      { dir: "cloud/src", reads: (path) => path === "install.ts" || path === "install-windows.ts" },
+      { dir: "station/native/helper/Sources", reads: (path) => path.endsWith(".swift") && path !== "StillfailHelper/Product.swift", rule: BRAND_WHOLE_RULE },
+      { dir: "station/native/screen/src", reads: (path) => path.endsWith(".rs"), rule: BRAND_WHOLE_RULE },
+    ],
+    exts: [],
+    excludeDirs: [],
+    message: `the same code is monoid's too: a person reads the product's own name, never still.fail's written out. The app says sf::product() (or sf::branded(…)), the client core i18n::product_of(self.cloud_origin).name (or tr_branded), the Pion station Words' product.name (host_upkeep::config_lang) or station_ops::product_of, the Node station productName(). If no one reads it as this product's name (agent instructions, a log, a wire value, the other product meant), mark the line with "// brand: <reason>" instead of adding to scripts/brand-words.allow.`,
+    header: `# String literal lines that write still.fail's name out (scripts/i18n-words.ts --target brand), in the app, its UI library,
+# the client core and both stations: agents' instructions, logs, errors, wire values, words branded where they are
+# said. The same code is monoid's too, so a name a person reads is the product's own, never in here. This list only
+# falls: \`node scripts/i18n-words.ts --target brand --update\` takes out what the code no longer says. For a new one no
+# person reads as this product's name, mark the line with \`// brand: <reason>\` instead of adding here.
+`,
+  },
 };
 
 const REGEX_KEYWORDS = new Set([
@@ -151,10 +304,10 @@ const REGEX_KEYWORDS = new Set([
 
 const STMT_PAREN_KEYWORDS = new Set(["if", "while", "for", "for-await", "with"]);
 
-// Real `// non-ui: <reason>` comment token (non-empty reason) exempting a non-user-facing CJK literal.
-const NON_UI_COMMENT = /^\/\/[^\r\n]*\bnon-ui:\s*\S/;
+// Real `// non-ui: <reason>` comment token (non-empty reason; the rule's mark) exempting a non-user-facing literal.
+const markComment = (rule: Rule) => new RegExp(String.raw`^//[^\r\n]*\b${rule.mark}:\s*\S`);
 // The same in a block comment (JSX's `{/* non-ui: <reason> */}`), read in .tsx/.jsx files.
-const NON_UI_BLOCK = /^\/\*[\s\S]*?\bnon-ui:\s*\S[\s\S]*\*\/$/;
+const markBlock = (rule: Rule) => new RegExp(String.raw`^/\*[\s\S]*?\b${rule.mark}:\s*\S[\s\S]*\*/$`);
 
 type ScannedLiteral = {
   startLine: number;
@@ -230,7 +383,7 @@ function lineIndexAt(starts: number[], offset: number): number {
 
 /// Each raw line of `source` from `startOffset` to `endOffset` that has a CJK character (or an escape for one), with
 /// its line.
-function splitLiteralEntries(source: string, lineStarts: number[], startOffset: number, endOffset: number): { text: string; line: number }[] {
+function splitLiteralEntries(rule: Rule, source: string, lineStarts: number[], startOffset: number, endOffset: number): { text: string; line: number }[] {
   const entries: { text: string; line: number }[] = [];
   let segStart = startOffset;
   let i = startOffset;
@@ -238,7 +391,7 @@ function splitLiteralEntries(source: string, lineStarts: number[], startOffset: 
     const c = source[i];
     if (c === "\r" || c === "\n") {
       const lineText = source.slice(segStart, i);
-      if (CJK.test(decodeUnicodeEscapes(lineText))) entries.push({ text: lineText, line: lineIndexAt(lineStarts, segStart) });
+      if (rule.hit(decodeUnicodeEscapes(lineText))) entries.push({ text: lineText, line: lineIndexAt(lineStarts, segStart) });
       i += c === "\r" && source[i + 1] === "\n" ? 2 : 1;
       segStart = i;
     } else {
@@ -246,7 +399,7 @@ function splitLiteralEntries(source: string, lineStarts: number[], startOffset: 
     }
   }
   const tail = source.slice(segStart, endOffset);
-  if (CJK.test(decodeUnicodeEscapes(tail))) entries.push({ text: tail, line: lineIndexAt(lineStarts, segStart) });
+  if (rule.hit(decodeUnicodeEscapes(tail))) entries.push({ text: tail, line: lineIndexAt(lineStarts, segStart) });
   return entries;
 }
 
@@ -289,7 +442,8 @@ function unexempted(literals: ScannedLiteral[], nonUiComments: NonUiComment[]): 
 /// line, or trailing on the literal's closing line where it exempts only the immediately preceding literal).
 /// Multiline template literals are split by line using real source offsets so unrelated English edits or
 /// multiline `${…}` interpolations never drift line mapping. For .ts/.js/.mjs: JSX is literalsOfTsx's.
-export function literalsOf(source: string): string[] {
+export function literalsOf(source: string, rule: Rule = CJK_RULE): string[] {
+  const marked = markComment(rule);
   const literals: ScannedLiteral[] = [];
   const nonUiComments: NonUiComment[] = [];
   const n = source.length;
@@ -310,7 +464,7 @@ export function literalsOf(source: string): string[] {
         let end = at + 2;
         while (end < n && source[end] !== "\n" && source[end] !== "\r") end++;
         const commentText = source.slice(at, end);
-        if (NON_UI_COMMENT.test(commentText)) {
+        if (marked.test(commentText)) {
           const line = lineIndexAt(lineStarts, at);
           const standalone = source.slice(lineStarts[line]!, at).trim() === "";
           nonUiComments.push({ line, startOffset: at, standalone });
@@ -333,7 +487,7 @@ export function literalsOf(source: string): string[] {
           startLine: lineIndexAt(lineStarts, at),
           endLine: lineIndexAt(lineStarts, closePos),
           endOffset: end < n ? end + 1 : n,
-          entries: splitLiteralEntries(source, lineStarts, at + 1, end),
+          entries: splitLiteralEntries(rule, source, lineStarts, at + 1, end),
         });
         at = end < n ? end + 1 : n;
         lastToken = "lit";
@@ -352,7 +506,7 @@ export function literalsOf(source: string): string[] {
         if (source[end] === "/") {
           const raw = source.slice(at, end + 1);
           const line = lineIndexAt(lineStarts, at);
-          const entries = CJK.test(decodeUnicodeEscapes(raw.slice(1, -1))) ? [{ text: raw, line }] : [];
+          const entries = rule.hit(decodeUnicodeEscapes(raw.slice(1, -1))) ? [{ text: raw, line }] : [];
           literals.push({ startLine: line, endLine: line, endOffset: end + 1, entries });
           at = end + 1;
           lastToken = "lit";
@@ -410,7 +564,7 @@ export function literalsOf(source: string): string[] {
     let cur = "";
     let curLine = lineIndexAt(lineStarts, openAt);
     const flush = () => {
-      if (CJK.test(decodeUnicodeEscapes(cur))) entries.push({ text: cur, line: curLine });
+      if (rule.hit(decodeUnicodeEscapes(cur))) entries.push({ text: cur, line: curLine });
       cur = "";
     };
     while (at < n && source[at] !== "`") {
@@ -460,7 +614,8 @@ export function literalsOf(source: string): string[] {
 /// on its line is the string's, a `//` too) and char literals (`'中'`), comments (`//`, `///`; Pion has no block
 /// comments) left out. `// non-ui: <reason>` marks as in .ts: standalone, the literal starting on the next line (a raw
 /// run whole); trailing, the one just before it on its line.
-export function literalsOfPion(source: string): string[] {
+export function literalsOfPion(source: string, rule: Rule = CJK_RULE): string[] {
+  const marked = markComment(rule);
   const literals: ScannedLiteral[] = [];
   const nonUiComments: NonUiComment[] = [];
   const n = source.length;
@@ -476,7 +631,7 @@ export function literalsOfPion(source: string): string[] {
       if (two === "//") {
         let end = at + 2;
         while (end < n && !isEol(source[end])) end++;
-        if (NON_UI_COMMENT.test(source.slice(at, end))) {
+        if (marked.test(source.slice(at, end))) {
           const line = lineIndexAt(lineStarts, at);
           nonUiComments.push({ line, startOffset: at, standalone: source.slice(lineStarts[line]!, at).trim() === "" });
         }
@@ -491,7 +646,7 @@ export function literalsOfPion(source: string): string[] {
         if (m) {
           const line = lineIndexAt(lineStarts, at);
           const text = m[0].slice(1, -1);
-          literals.push({ startLine: line, endLine: line, endOffset: at + m[0].length, entries: CJK.test(decodeUnicodeEscapes(text)) ? [{ text, line }] : [] });
+          literals.push({ startLine: line, endLine: line, endOffset: at + m[0].length, entries: rule.hit(decodeUnicodeEscapes(text)) ? [{ text, line }] : [] });
         }
         at += m ? m[0].length : 1;
       } else if (c === "{") {
@@ -517,7 +672,7 @@ export function literalsOfPion(source: string): string[] {
     for (;;) {
       end = at + 2;
       while (end < n && !isEol(source[end])) end++;
-      entries.push(...splitLiteralEntries(source, lineStarts, at + 2, end));
+      entries.push(...splitLiteralEntries(rule, source, lineStarts, at + 2, end));
       let next = end;
       if (source[next] === "\r" && source[next + 1] === "\n") next += 2;
       else if (isEol(source[next])) next += 1;
@@ -547,7 +702,7 @@ export function literalsOfPion(source: string): string[] {
     }
     const line = lineIndexAt(lineStarts, open);
     const end = at < n && source[at] === '"' ? at + 1 : at;
-    literals.push({ startLine: line, endLine: lineIndexAt(lineStarts, Math.max(open, end - 1)), endOffset: end, entries: CJK.test(decodeUnicodeEscapes(text)) ? [{ text, line }] : [] });
+    literals.push({ startLine: line, endLine: lineIndexAt(lineStarts, Math.max(open, end - 1)), endOffset: end, entries: rule.hit(decodeUnicodeEscapes(text)) ? [{ text, line }] : [] });
     return end;
   };
 
@@ -565,7 +720,8 @@ const typescript = (): Ts => (tsLoaded ??= createRequire(import.meta.url)("types
 /// whitespace about it). A comment is one only where the parser says the code has one: what looks like a comment in a
 /// string or in JSX text is that string's or that text's, never a `non-ui:` mark. `{/* non-ui: <reason> */}` marks as
 /// `// non-ui: <reason>` does: standalone on its line (but the braces), or trailing.
-export function literalsOfTsx(source: string): string[] {
+export function literalsOfTsx(source: string, rule: Rule = CJK_RULE): string[] {
+  const marked = markComment(rule);
   const ts = typescript();
   const sf = ts.createSourceFile("file.tsx", source, ts.ScriptTarget.Latest, false, ts.ScriptKind.TSX);
   const lineStarts = buildLineStarts(source);
@@ -591,7 +747,7 @@ export function literalsOfTsx(source: string): string[] {
     let cur = "";
     let curLine = lineOf(openAt);
     const flush = () => {
-      if (CJK.test(decodeUnicodeEscapes(cur))) entries.push({ text: cur, line: curLine });
+      if (rule.hit(decodeUnicodeEscapes(cur))) entries.push({ text: cur, line: curLine });
       cur = "";
     };
     spans.forEach(([from, to], i) => {
@@ -629,7 +785,7 @@ export function literalsOfTsx(source: string): string[] {
     trivia(node.end);
     if (ts.isStringLiteral(node)) {
       const start = node.getStart(sf);
-      literals.push({ startLine: lineOf(start), endLine: lineOf(node.end - 1), endOffset: node.end, entries: splitLiteralEntries(source, lineStarts, start + 1, node.end - 1) });
+      literals.push({ startLine: lineOf(start), endLine: lineOf(node.end - 1), endOffset: node.end, entries: splitLiteralEntries(rule, source, lineStarts, start + 1, node.end - 1) });
     } else if (ts.isNoSubstitutionTemplateLiteral(node)) {
       const start = node.getStart(sf);
       literals.push({ startLine: lineOf(start), endLine: lineOf(node.end - 1), endOffset: node.end, entries: templateEntries([[start + 1, node.end - 1]], start) });
@@ -643,7 +799,7 @@ export function literalsOfTsx(source: string): string[] {
       const raw = source.slice(start, node.end);
       const body = raw.slice(0, raw.lastIndexOf("/") + 1);
       const line = lineOf(start);
-      literals.push({ startLine: line, endLine: line, endOffset: node.end, entries: CJK.test(decodeUnicodeEscapes(body.slice(1, -1))) ? [{ text: body, line }] : [] });
+      literals.push({ startLine: line, endLine: line, endOffset: node.end, entries: rule.hit(decodeUnicodeEscapes(body.slice(1, -1))) ? [{ text: body, line }] : [] });
     } else if (ts.isJsxText(node)) {
       jsxTexts.push([node.pos, node.end]);
       const raw = source.slice(node.pos, node.end);
@@ -651,9 +807,9 @@ export function literalsOfTsx(source: string): string[] {
       const last = node.end - (raw.length - raw.trimEnd().length);
       if (first < last) {
         // (JSX text is not unescaped: `中` in it is those six characters)
-        const entries = splitLiteralEntries(source, lineStarts, first, last)
+        const entries = splitLiteralEntries(rule, source, lineStarts, first, last)
           .map((e) => ({ text: e.text.trim(), line: e.line }))
-          .filter((e) => CJK.test(e.text));
+          .filter((e) => rule.hit(e.text));
         literals.push({ startLine: lineOf(first), endLine: lineOf(last - 1), endOffset: last, entries });
       }
     } else if (ts.isJsxExpression(node) && !node.expression) {
@@ -664,12 +820,13 @@ export function literalsOfTsx(source: string): string[] {
   };
   visit(sf);
 
+  const markedBlock = markBlock(rule);
   const nonUiComments: NonUiComment[] = [];
   for (const r of comments.values()) {
     if (jsxTexts.some(([from, to]) => r.pos >= from && r.pos < to)) continue;
     const text = source.slice(r.pos, r.end);
     const single = r.kind === ts.SyntaxKind.SingleLineCommentTrivia;
-    if (!(single ? NON_UI_COMMENT : NON_UI_BLOCK).test(text)) continue;
+    if (!(single ? marked : markedBlock).test(text)) continue;
     const startLine = lineOf(r.pos);
     const endLine = lineOf(r.end - 1);
     const before = source.slice(lineStarts[startLine]!, r.pos);
@@ -680,18 +837,75 @@ export function literalsOfTsx(source: string): string[] {
   return unexempted(literals, nonUiComments);
 }
 
+const C_TOKENS = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])+'/g;
+// (a string within a string's `\(…)` is part of it)
+const SWIFT_TOKENS = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|(#*)"""[\s\S]*?"""\1|"(?:\\\((?:"(?:\\.|[^"\\\r\n])*"|\([^()\r\n]*\)|[^()"\r\n])*\)|\\[\s\S]|[^"\\\r\n])*"/g;
+// (a character is one, so a lifetime opens none; a string goes on over lines, a raw one ends at its own quote)
+const RUST_TOKENS = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|\br(#*)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[^'\r\n]+|\\'|[^'\\\r\n])'/g;
+
+/// The same of a C, Objective-C or Java source: its string literals (`L"…"`, `@"…"` too), each on one line. A Swift or
+/// a Rust one by its own tokens, a Rust one's test modules left out.
+export function literalsOfC(source: string, rule: Rule = CJK_RULE, tokens: RegExp = C_TOKENS): string[] {
+  const marked = markComment(rule);
+  const markedBlock = markBlock(rule);
+  const literals: ScannedLiteral[] = [];
+  const comments: NonUiComment[] = [];
+  const lineStarts = buildLineStarts(source);
+  // (a comment, a string, a character: whichever opens first hides the others within it)
+  for (const m of source.matchAll(tokens)) {
+    const at = m.index;
+    const end = at + m[0].length;
+    const line = lineIndexAt(lineStarts, at);
+    if (m[0][0] === "/") {
+      if ((m[0][1] === "/" ? marked : markedBlock).test(m[0])) {
+        const standalone = source.slice(lineStarts[line]!, at).trim() === "";
+        comments.push({ line: standalone ? lineIndexAt(lineStarts, end - 1) : line, startOffset: at, standalone });
+      }
+    } else if (m[0][0] !== "'") {
+      const text = m[0].replace(/^r?#*(?:"""|")|(?:"""|")#*$/g, "");
+      literals.push({ startLine: line, endLine: lineIndexAt(lineStarts, end - 1), endOffset: end, entries: splitLiteralEntries(rule, source, lineStarts, at + m[0].indexOf(text), at + m[0].indexOf(text) + text.length) });
+    }
+  }
+  return unexempted(literals, comments);
+}
+
+export const literalsOfSwift = (source: string, rule: Rule = CJK_RULE): string[] => literalsOfC(source, rule, SWIFT_TOKENS);
+
+export function literalsOfRust(source: string, rule: Rule = CJK_RULE): string[] {
+  // (the braces of the code alone: a string's and a comment's blanked, each in its place)
+  const code = source.replace(RUST_TOKENS, (token) => token.replace(/[^\r\n]/g, " "));
+  let kept = "";
+  let from = 0;
+  for (const m of code.matchAll(/#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{/g)) {
+    if (m.index < from) continue;
+    let to = m.index + m[0].length;
+    for (let depth = 1; depth > 0 && to < code.length; to++) depth += code[to] === "{" ? 1 : code[to] === "}" ? -1 : 0;
+    kept += source.slice(from, m.index);
+    from = to;
+  }
+  return literalsOfC(kept + source.slice(from), rule, RUST_TOKENS);
+}
+
 /// Each line of the list: `<file>: <JSON of the literal line>`, sorted, a literal said twice listed twice.
 export function listOf(text: string): string[] {
   return text.split(/\r?\n/).filter((l) => l !== "" && !l.startsWith("#"));
 }
 
-function tree(repoRoot: string, target: Target): string[] {
+function tree(repoRoot: string, target: Target, rule: Rule = target.rule ?? CJK_RULE, inParts = false): string[] {
+  if (target.parts !== undefined) {
+    const { list, message, header } = target;
+    const more = (target.files ?? []).map(({ dir, reads, rule: own }): Target => ({ dir, ...(own ? { rule: own } : {}), list, exts: [""], excludeDirs: [], reads, message, header }));
+    return [...target.parts.map((name) => TARGETS[name]!), ...more].flatMap((part) => tree(repoRoot, part, part.rule ?? rule, true)).sort();
+  }
   const out: string[] = [];
   const top = join(repoRoot, target.dir);
+  // (a tree without one of a list's directories has nothing there to read; what the list says of it is then stale)
+  if (inParts && !existsSync(top)) return out;
   for (const file of walk(top, target, top, []).sort()) {
     const path = relative(repoRoot, file).split(sep).join("/");
-    const source = readFileSync(file, "utf8");
-    const found = file.endsWith(".pion") ? literalsOfPion(source) : /\.[jt]sx$/.test(file) ? literalsOfTsx(source) : literalsOf(source);
+    const read = readFileSync(file, "utf8");
+    const source = file.endsWith(".pion") ? (target.generated?.(relative(top, file).split(sep).join("/"), read) ?? read) : read;
+    const found = file.endsWith(".pion") ? literalsOfPion(source, rule) : /\.(c|h|m|java)$/.test(file) ? literalsOfC(source, rule) : file.endsWith(".swift") ? literalsOfSwift(source, rule) : file.endsWith(".rs") ? literalsOfRust(source, rule) : /\.[jt]sx$/.test(file) ? literalsOfTsx(source, rule) : literalsOf(source, rule);
     for (const lit of found) out.push(`${path}: ${JSON.stringify(lit)}`);
   }
   return out.sort();

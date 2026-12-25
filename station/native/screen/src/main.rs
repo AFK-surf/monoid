@@ -86,6 +86,8 @@ mod display;
 mod encode;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod hdr;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod ime_guard;
 #[cfg(windows)]
 mod image;
 #[cfg(windows)]

@@ -14,10 +14,9 @@
 // asker's that are newer, as they were brought, answering `{records, refused}`: what is kept now of each id asked, and
 // what was not taken with why. A station from before answers GET /presets/kept 404 `no route …`, which is how a core
 // knows it (its PUT /presets/kept would be taken for PUT /presets/:id and answered 404 `no preset kept`: ask GET first).
-import { type Answer, type Request, error, json } from "../request.ts";
+import { type Answer, type Request, error, json, saidError } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { log } from "../../ops/log.ts";
-import { tr } from "../../ops/i18n.ts";
 import { readOnly } from "../../mesh/credential.ts";
 import { type Asker, NoPreset, type Presets, type RepoIndex, candidates } from "../../sessions/presets.ts";
 import { type Clones, NoCloneUrl } from "../../sessions/clones.ts";
@@ -91,12 +90,12 @@ export const routes = ({ presets, reposDir, index, clones, changed }: PresetDeps
           method: "POST",
           pattern: /^\/presets\/clone$/,
           handle: async (r: Request): Promise<Answer> => {
-            if (readOnly(r.viewer)) return json(403, JSON.stringify({ error: tr(r.lang, "station.presets.clone.readOnly") }));
+            if (readOnly(r.viewer)) return saidError(r.lang, 403, "station.presets.clone.readOnly");
             try {
               const given = (body(r) as { url?: unknown } | null)?.url;
               return json(200, JSON.stringify(await clones.start(wsOf(r), given, r.viewer.email, () => changed?.())));
             } catch (e) {
-              return e instanceof NoCloneUrl ? json(400, JSON.stringify({ error: tr(r.lang, "station.presets.clone.invalid") })) : failed(e);
+              return e instanceof NoCloneUrl ? saidError(r.lang, 400, "station.presets.clone.invalid") : failed(e);
             }
           },
         } as Route,
@@ -104,7 +103,7 @@ export const routes = ({ presets, reposDir, index, clones, changed }: PresetDeps
           method: "DELETE",
           pattern: /^\/presets\/clones\/([A-Za-z0-9_-]+)$/,
           handle: async (r: Request, [id]: string[]): Promise<Answer> => {
-            if (readOnly(r.viewer)) return json(403, JSON.stringify({ error: tr(r.lang, "station.presets.clone.readOnly") }));
+            if (readOnly(r.viewer)) return saidError(r.lang, 403, "station.presets.clone.readOnly");
             if (!clones.drop(wsOf(r), id!)) return error(404, `no clone ${id}`);
             return json(200, JSON.stringify({ ok: true }));
           },

@@ -3,9 +3,10 @@
 // 2. `SafeModeView` `lock_corrupt` non-degrading locked state & recovery actions (zero 「个人锁」 leakage)
 // 3. `LoginFlowMachine::complete_oauth_query` (`?` stripping, `%XX`/`+`, error_description, CSRF state, no verifier leak)
 // 4. `project_chat_by_params` (`{station, session, compact}` + multi-hop `moved` + cycle detection)
-// 5. `project_status`, `project_lock_prompts`, `project_notices`, `project_notify`, `project_doing`
+// 5. `project_status`, `project_lock_prompts`, `project_notices`, `project_notify`
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "shell"
 import "sql"
@@ -316,7 +317,7 @@ test "w28a: notice body UTF-8 multibyte truncation preserves 50 CJK chars and cl
   }
   let want139 = sb139.to_string() + "…"
 
-  let notices = project_notices([
+  let notices = notices_in_order([
     NoticeItemInput::{
       id: "n50",
       kind: "message",
@@ -352,11 +353,11 @@ test "w28a: notice body UTF-8 multibyte truncation preserves 50 CJK chars and cl
       target: None,
     },
   ])
-  let items = j_arr(notices, "items")
+  let items = notices.items.items
   w28a_must(items.length() == 2, "2 CJK notices")
-  w28a_must(j_str(items[0], "body") == s50, "50 CJK chars (150 bytes) MUST NOT be truncated")
-  w28a_must(j_str(items[1], "body") == want139, "150 CJK chars MUST truncate cleanly to 139 CJK chars + ellipsis")
-  let roundtrip = base_codec::json_stringify(notices)
+  w28a_must(items[0].body == s50, "50 CJK chars (150 bytes) MUST NOT be truncated")
+  w28a_must(items[1].body == want139, "150 CJK chars MUST truncate cleanly to 139 CJK chars + ellipsis")
+  let roundtrip = core_bus::view_text(core_bus::TypedView::Notices(notices)).1
   match base_codec::json_parse(roundtrip) {
     base_codec::JsonParseResult::Ok(parsed) => {
       let p_items = j_arr(parsed, "items")

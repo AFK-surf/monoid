@@ -1,0 +1,30 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "station_sys"
+
+// What the stop of the station a move goes to cuts short there: it is not told as an end, so the station that asked
+// does not take the move as failed, and asks the next process.
+
+fn mis_items() -> MoveItems {
+  MoveItems::{ peers: host_mesh::PeerQueue::new(), steps: Mutex::new(Map::new()), ended: Mutex::new([]), clones: Mutex::new(Map::new()), quit: Channel::new(1), stop_token: host_runtime::CancelToken::new(), loose: None }
+}
+
+fn mis_told(plane : host_mesh::PlaneInbox) -> Bool { !(plane.input.try_recv() is Err(_)) }
+
+test "move items: a step the stop cuts short has no end, told or kept" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir() + "/move-items-stop-" + host_upkeep::random_hex(6)
+  let _ = station_sys::mkdir_p(data)
+  let items = mis_items()
+  let plane = host_mesh::PlaneInbox::new()
+  items.stop()
+  scope(w, fn(s : Scope) -> Unit {
+    let (answer, started) = items.run_step(w, s, data, w18s_en_words(), plane, "b", "ws", "k", StepWork::Drop("https://example.com/one.git"))
+    debug_assert(started && match answer { Ok(a) => base_codec::json_get(a, "under") is Some(Bool(true)); Err(_) => false }, "taken up")
+  })
+  debug_assert(!mis_told(plane), "nothing told")
+  debug_assert(items.ended.with_lock(fn(e) { e.length() }) == 0, "no end kept")
+  let _ = station_sys::rmdir(data)
+}

@@ -1,0 +1,486 @@
+import "base_codec"
+import "builders_core"
+import "host_shim"
+import "js_json"
+import "jscase"
+import "readops_core"
+import "sql_db"
+
+// ── Marks & Write Transactions (`serve.mbt:1122-1373`) ──
+
+fn ServeRunner::emit_changes(
+  self : ServeRunner,
+  changes : Array[base_codec::Json],
+  titled : Option[Array[base_codec::Json]] = None,
+) -> Unit {
+  let fields : Array[(String, base_codec::Json)] = [("changes", base_codec::json_arr(changes))]
+  match titled {
+    Some(ts) => {
+      if ts.length() > 0 {
+        fields.push(("titled", base_codec::json_arr(ts)))
+      }
+    }
+    None => ()
+  }
+  self.say(base_codec::json_obj(fields))
+}
+
+fn ServeRunner::mark(
+  self : ServeRunner,
+  who : Member,
+  method : String,
+  path : String,
+  body : Bytes,
+  words : base_codec::Json,
+  lang : String,
+) -> Result[Done, String] {
+  let (route, _) = split_query(path)
+  let parts = split_ascii(route, 47)
+  if parts.length() < 4 || parts[1] != "admin" || parts[2] != "api" {
+    return Ok(Done::Give)
+  }
+  let n = parts.length()
+  let what = if method == "PUT" && n == 6 && parts[3] == "threads" &&
+  (parts[5] == "read" || parts[5] == "hidden" || parts[5] == "muted" || parts[5] == "keep" || parts[5] == "title" || parts[5] == "dismissed") {
+    parts[5]
+  } else if method == "DELETE" && n == 6 && parts[3] == "threads" && parts[5] == "keep" {
+    "unkeep"
+  } else if (method == "PUT" || method == "DELETE") && n == 6 && parts[3] == "sessions" && parts[5] == "pin" {
+    "pin"
+  } else if method == "POST" && n == 6 && parts[3] == "sessions" && parts[5] == "title" {
+    "named"
+  } else {
+    return Ok(Done::Give)
+  }
+  let viewer = who.viewer
+  let own = what == "read" || what == "hidden" || what == "muted" || what == "dismissed"
+  if opt_is_json_str(builders_core::json_get_last(viewer, "role"), "viewer") && !own {
+    return Ok(Done::Text(403, error_coded_json("read-only members cannot change this station", readops_core::refusal_code("station.refused.readOnly"))))
+  }
+  match self.unseen(route, viewer, true, words) {
+    Ok(Some((status, said))) => return Ok(Done::Text(status, said))
+    Ok(None) => ()
+    Err(e) => return Err(e)
+  }
+  let email = match builders_core::json_get_last(viewer, "email") {
+    Some(base_codec::Json::Str(e)) => e
+    _ => return Ok(Done::Give)
+  }
+  let input = if body.length() == 0 {
+    base_codec::json_obj([])
+  } else {
+    match parse_json_strict(host_shim::decode_utf8_lossy_bytes(body)) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(m)) => base_codec::Json::Obj(m)
+      base_codec::JsonParseResult::Ok(_) => base_codec::json_obj([])
+      base_codec::JsonParseResult::Err(_) => return Ok(Done::Text(400, generic_json(400, "invalid JSON")))
+    }
+  }
+  let db = match self.reader.db_now() {
+    Ok(d) => d
+    Err(e) => return Err(readops_core::read_error_message(e))
+  }
+  let now = sql_db::int64_to_json(self.now())
+  let id = segment(parts[4])
+  let word = fn(w : String) -> String {
+    match builders_core::json_get_last(words, w) {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+  }
+  // 1. POST /sessions/:key/title
+  if what == "named" {
+    let exists = match db.all("SELECT 1 AS x FROM sessions WHERE key = ?", [base_codec::json_str(id)]) {
+      Ok(rs) => rs.length() > 0
+      Err(e) => return Err(e.message)
+    }
+    if !exists {
+      return Ok(Done::Text(404, gone_json("unknown session " + id)))
+    }
+    let anchor = match sql_db::conversation_of(db, id) {
+      Ok(a) => a
+      Err(e) => return Err(e.message)
+    }
+    let name = title_of(input)
+    let home = match db.tx_err(
+      fn(tx : sql_db::Db) -> Result[base_codec::Json, String] {
+        match tx.run_opened_view_session("UPDATE sessions SET title = ?1 WHERE key = ?2", [name, base_codec::json_str(anchor)], anchor, false) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+        match tx.all("SELECT id FROM threads WHERE home = ? ORDER BY id LIMIT 1", [base_codec::json_str(anchor)]) {
+          Ok(rs) => {
+            if rs.length() > 0 {
+              let home_id = sql_db::row_val(rs[0], "id")
+              match tx.run_outflow_thread_json("UPDATE threads SET title = ?1 WHERE id = ?2", [name, home_id], home_id) {
+                Ok(_) => Ok(home_id)
+                Err(e) => Err(e.message)
+              }
+            } else {
+              Ok(base_codec::json_null())
+            }
+          }
+          Err(e) => Err(e.message)
+        }
+      },
+      fn(e : sql_db::SqlError) -> String { e.message },
+    ) {
+      Ok(h) => h
+      Err(e) => return Err(e)
+    }
+    let changes : Array[base_codec::Json] = [
+      base_codec::json_obj([
+        ("type", base_codec::json_str("session")),
+        ("key", base_codec::json_str(anchor)),
+      ]),
+    ]
+    match db.first("SELECT parent FROM opened_chats WHERE child_station = '' AND child = ?1 AND parent_station = '' AND NULLIF(title, '') IS NULL", [base_codec::json_str(anchor)]) {
+      Ok(Some(r)) => {
+        match sql_db::row_val(r, "parent") {
+          Str(parent) if parent != "" && parent != anchor => {
+            changes.push(
+              base_codec::json_obj([
+                ("type", base_codec::json_str("session")),
+                ("key", base_codec::json_str(parent)),
+              ]),
+            )
+          }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+    if sql_db::is_json_null(home) {
+      self.emit_changes(changes)
+    } else {
+      changes.push(
+        base_codec::json_obj([
+          ("type", base_codec::json_str("thread")),
+          ("id", home),
+          ("entries", base_codec::json_arr([])),
+        ]),
+      )
+      self.emit_changes(changes, titled=Some([home]))
+    }
+    return Ok(Done::Text(200, sql_db::stringify_json(base_codec::json_obj([("ok", base_codec::json_bool(true))]))))
+  }
+  // 2. PUT|DELETE /sessions/:key/pin
+  if what == "pin" {
+    let exists = match db.all("SELECT 1 AS x FROM sessions WHERE key = ?", [base_codec::json_str(id)]) {
+      Ok(rs) => rs.length() > 0
+      Err(e) => return Err(e.message)
+    }
+    if !exists {
+      return Ok(Done::Text(404, gone_json("unknown session " + id)))
+    }
+    let pinned = method == "PUT"
+    let folder = match sql_db::pin_folder(if pinned { match builders_core::json_get_last(input, "folder") { Some(x) => x; None => base_codec::json_null() } } else { base_codec::json_null() }) {
+      Some(v) => v
+      None => return Ok(Done::Text(400, generic_json(400, "invalid folder")))
+    }
+    let anchor = match sql_db::conversation_of(db, id) {
+      Ok(a) => a
+      Err(e) => return Err(e.message)
+    }
+    let key = base_codec::json_str(anchor)
+    let email_j = base_codec::json_str(email)
+    let at = match db.tx_err(
+      fn(tx : sql_db::Db) -> Result[base_codec::Json, String] {
+        if pinned {
+          match tx.run(sql_db::PUT_PIN, [email_j, key, now, folder]) {
+            Ok(_) => ()
+            Err(e) => return Err(e.message)
+          }
+          match tx.all("SELECT at FROM pins WHERE viewer = ? AND session = ?", [email_j, key]) {
+            Ok(rs) => Ok(if rs.length() > 0 { sql_db::row_val(rs[0], "at") } else { base_codec::json_null() })
+            Err(e) => Err(e.message)
+          }
+        } else {
+          let targets : Array[String] = [anchor]
+          if id != anchor {
+            targets.push(id)
+          }
+          let mems = match sql_db::members_of(tx, anchor) {
+            Ok(ms) => ms
+            Err(e) => return Err(e.message)
+          }
+          for i in 0..<mems.length() {
+            let m = mems[i]
+            let mut seen = false
+            for j in 0..<targets.length() {
+              if targets[j] == m {
+                seen = true
+                break
+              }
+            }
+            if !seen {
+              targets.push(m)
+            }
+          }
+          for i in 0..<targets.length() {
+            match tx.run("DELETE FROM pins WHERE viewer = ? AND session = ?", [email_j, base_codec::json_str(targets[i])]) {
+              Ok(_) => ()
+              Err(e) => return Err(e.message)
+            }
+          }
+          Ok(base_codec::json_null())
+        }
+      },
+      fn(e : sql_db::SqlError) -> String { e.message },
+    ) {
+      Ok(a) => a
+      Err(e) => return Err(e)
+    }
+    self.emit_changes([
+      base_codec::json_obj([
+        ("type", base_codec::json_str("pins")),
+        ("viewer", email_j),
+        ("session", key),
+        ("at", at),
+        ("folder", folder),
+      ]),
+    ])
+    return Ok(
+      Done::Text(
+        200,
+        sql_db::stringify_json(
+          sql_db::pin_answer(key, pinned, folder),
+        ),
+      ),
+    )
+  }
+  // 3. Thread marks
+  if !signed_digits(id) || host_shim::abs_double(signed_number(id)) > SAFE_INT_MAX {
+    return Ok(Done::Text(404, gone_json("unknown thread " + id)))
+  }
+  let thread = sql_db::double_to_json(signed_number(id))
+  let found_rows = match db.all("SELECT surface FROM threads WHERE id = ?", [thread]) {
+    Ok(rs) => rs
+    Err(e) => return Err(e.message)
+  }
+  if found_rows.length() == 0 {
+    return Ok(Done::Text(404, gone_json("unknown thread " + id)))
+  }
+  let found = found_rows[0]
+  let v = base_codec::json_str(email)
+  if what == "title" {
+    if !is_json_str(sql_db::row_val(found, "surface"), "chat") {
+      return Ok(Done::Text(400, worded_json(word("renameOnlyStillfail"), "station.admin.renameOnlyStillfail")))
+    }
+    let name = title_of(input)
+    match db.tx_err(
+      fn(tx : sql_db::Db) -> Result[Unit, String] {
+        match tx.run_outflow_thread_json("UPDATE threads SET title = ?1 WHERE id = ?2", [name, thread], thread) {
+          Ok(_) => Ok(())
+          Err(e) => Err(e.message)
+        }
+      },
+      fn(e : sql_db::SqlError) -> String { e.message },
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    self.emit_changes(
+      [
+        base_codec::json_obj([
+          ("type", base_codec::json_str("thread")),
+          ("id", thread),
+          ("entries", base_codec::json_arr([])),
+        ]),
+      ],
+      titled=Some([thread]),
+    )
+    return self.read_path(
+      who,
+      lang,
+      words,
+      "/admin/api/threads/" + sql_db::stringify_json(thread),
+      None,
+      allow_get_etag=false,
+    )
+  }
+  if what == "dismissed" {
+    let n_val = match builders_core::json_get_last(input, "n") {
+      Some(base_codec::Json::Num(num, _)) => {
+        if num >= 1.0 && js_json::is_integer(num) {
+          sql_db::double_to_json(num)
+        } else {
+          return Ok(Done::Text(400, worded_json(word("badN"), "station.admin.badN")))
+        }
+      }
+      _ => return Ok(Done::Text(400, worded_json(word("badN"), "station.admin.badN")))
+    }
+    let asked = match db.all(
+      "SELECT card, options, author_kind FROM entries WHERE thread = ? AND n >= ? AND n <= ? ORDER BY n",
+      [thread, n_val, n_val],
+    ) {
+      Ok(rs) => rs
+      Err(e) => return Err(e.message)
+    }
+    let waiting = if asked.length() > 0 {
+      let e = asked[0]
+      let is_agent = is_json_str(sql_db::row_val(e, "author_kind"), "agent")
+      let has_card = match parsed_column(e.get("card")) {
+        Some(base_codec::Json::Null) => false
+        None => false
+        Some(_) => true
+      }
+      let has_opts = match parsed_column(e.get("options")) {
+        Some(_) => true
+        None => false
+      }
+      is_agent || has_card || has_opts
+    } else {
+      false
+    }
+    if !waiting {
+      return Ok(Done::Text(404, worded_json(word("nothingWaiting"), "station.admin.nothingWaiting")))
+    }
+    match db.tx_err(
+      fn(tx : sql_db::Db) -> Result[Unit, String] {
+        match tx.run("INSERT OR IGNORE INTO dismissed (viewer, thread, n, at) VALUES (?, ?, ?, ?)", [v, thread, n_val, now]) {
+          Ok(_) => Ok(())
+          Err(e) => Err(e.message)
+        }
+      },
+      fn(e : sql_db::SqlError) -> String { e.message },
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    let card_obj = base_codec::json_obj([("thread", thread), ("n", n_val)])
+    self.emit_changes([
+      base_codec::json_obj([
+        ("type", base_codec::json_str("dismissed")),
+        ("viewer", v),
+        ("card", card_obj),
+      ]),
+    ])
+    return Ok(Done::Text(200, sql_db::stringify_json(base_codec::json_obj([("dismissed", card_obj)]))))
+  }
+  if what == "read" {
+    let n_val = match builders_core::json_get_last(input, "n") {
+      Some(base_codec::Json::Num(num, _)) => {
+        if num >= 0.0 && js_json::is_integer(num) {
+          sql_db::double_to_json(num)
+        } else {
+          return Ok(Done::Text(400, worded_json(word("badN"), "station.admin.badN")))
+        }
+      }
+      _ => return Ok(Done::Text(400, worded_json(word("badN"), "station.admin.badN")))
+    }
+    let at = match db.tx_err(
+      fn(tx : sql_db::Db) -> Result[base_codec::Json, String] {
+        match tx.run_outflow_thread_json(
+          "INSERT INTO reads (viewer, thread, n, at) VALUES (?, ?, ?, ?) ON CONFLICT (viewer, thread) DO UPDATE SET n = MAX(n, excluded.n), at = excluded.at",
+          [v, thread, n_val, now],
+          thread,
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+        match tx.all("SELECT n FROM reads WHERE viewer = ? AND thread = ?", [v, thread]) {
+          Ok(rs) => Ok(if rs.length() > 0 { sql_db::row_val(rs[0], "n") } else { base_codec::json_int(0) })
+          Err(e) => Err(e.message)
+        }
+      },
+      fn(e : sql_db::SqlError) -> String { e.message },
+    ) {
+      Ok(a) => a
+      Err(e) => return Err(e)
+    }
+    self.emit_changes([
+      base_codec::json_obj([
+        ("type", base_codec::json_str("read")),
+        ("viewer", v),
+        ("thread", thread),
+        ("n", at),
+      ]),
+    ])
+    return Ok(
+      Done::Text(
+        200,
+        sql_db::stringify_json(
+          base_codec::json_obj([
+            ("viewer", v),
+            ("thread", thread),
+            ("n", at),
+          ]),
+        ),
+      ),
+    )
+  }
+  if what == "hidden" || what == "muted" {
+    let on = match builders_core::json_get_last(input, what) {
+      Some(base_codec::Json::Bool(b)) => b
+      _ => return Ok(Done::Text(400, generic_json(400, what + " must be a boolean")))
+    }
+    let table = if what == "hidden" { "hidden_chats" } else { "muted_chats" }
+    let as_kept = if what == "muted" { base_codec::json_str(jscase::lower(email)) } else { v }
+    match db.tx_err(
+      fn(tx : sql_db::Db) -> Result[Unit, String] {
+        let sql = if on {
+          "INSERT OR IGNORE INTO " + table + " (viewer, thread) VALUES (?, ?)"
+        } else {
+          "DELETE FROM " + table + " WHERE viewer = ? AND thread = ?"
+        }
+        match tx.run(sql, [as_kept, thread]) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+        if what != "hidden" {
+          return Ok(())
+        }
+        // (a chat its connect hid by default kept shown for this viewer alone, or no longer: store.ts setChatHidden)
+        let shown = if on {
+          "DELETE FROM shown_chats WHERE viewer = ?1 AND thread = ?2"
+        } else {
+          "INSERT OR IGNORE INTO shown_chats (viewer, thread) SELECT ?1, id FROM threads WHERE id = ?2 AND default_hidden = 1"
+        }
+        match tx.run(shown, [as_kept, thread]) {
+          Ok(_) => Ok(())
+          Err(e) => Err(e.message)
+        }
+      },
+      fn(e : sql_db::SqlError) -> String { e.message },
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    self.emit_changes([
+      base_codec::json_obj([
+        ("type", base_codec::json_str(what)),
+        ("viewer", v),
+        ("thread", thread),
+        (what, base_codec::json_bool(on)),
+      ]),
+    ])
+    return Ok(Done::Text(200, sql_db::stringify_json(base_codec::json_obj([(what, base_codec::json_bool(on))]))))
+  }
+  // keep / unkeep
+  let kept = what == "keep"
+  match db.tx_err(
+    fn(tx : sql_db::Db) -> Result[Unit, String] {
+      let sql = if kept {
+        "INSERT OR IGNORE INTO kept_chats (viewer, thread) VALUES (?, ?)"
+      } else {
+        "DELETE FROM kept_chats WHERE viewer = ? AND thread = ?"
+      }
+      match tx.run(sql, [v, thread]) {
+        Ok(_) => Ok(())
+        Err(e) => Err(e.message)
+      }
+    },
+    fn(e : sql_db::SqlError) -> String { e.message },
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  self.emit_changes([
+    base_codec::json_obj([
+      ("type", base_codec::json_str("dismissed")),
+      ("viewer", v),
+      ("kept", base_codec::json_obj([("thread", thread), ("kept", base_codec::json_bool(kept))])),
+    ]),
+  ])
+  Ok(Done::Text(200, sql_db::stringify_json(base_codec::json_obj([("kept", base_codec::json_bool(kept))]))))
+}

@@ -145,52 +145,53 @@ fn w15_start_sub_fake_slack(w : World, s : Scope, st_mu : Mutex[W15SubState], st
               let req_line = head.split("\r\n")[0]
               let parts = req_line.split(" ")
               let path = if parts.length() >= 2 { parts[1] } else { "/" }
-              let st = st_mu.lock()
-              let mut notify_export = -1
-              let resp_body = if path == "/auth.test" {
-                "{\"ok\":true,\"team\":\"Acme\",\"team_id\":\"T1\",\"user_id\":\"UBOT\",\"bot_id\":\"B1\"}"
-              } else if path == "/bots.info" {
-                "{\"ok\":true,\"bot\":{\"app_id\":\"A1\"}}"
-              } else if path == "/apps.connections.open" {
-                st.ws_opens += 1
-                "{\"ok\":true,\"url\":\"ws://127.0.0.1:" + st.ws_port.to_string() + "/socket\"}"
-              } else if path == "/apps.manifest.export" {
-                st.exports += 1
-                notify_export = st.exports
-                if st.exports == 1 {
-                  "{\"ok\":false,\"error\":\"temporarily_unavailable\"}"
-                } else {
-                  "{\"ok\":true,\"manifest\":" + st.manifest_json + "}"
-                }
-              } else if path == "/apps.manifest.validate" {
-                "{\"ok\":true}"
-              } else if path == "/apps.manifest.update" {
-                let m = w7_form_param(body, "manifest")
-                if m != "" { st.manifest_json = m }
-                st.updates += 1
-                "{\"ok\":true}"
-              } else if path == "/agents.sessions.setStatus" {
-                st.set_status_calls += 1
-                let sv = match base_codec::json_parse(body) {
-                  Ok(j) => w7_json_str(j, "status")
-                  Err(_) => w7_form_param(body, "status")
-                }
-                st.status_values.push(sv)
-                if st.manifest_json.contains("\"agent_view\"") {
-                  st.statuses_set += 1
+              let (notify_export, resp_body, export_ev) = st_mu.with_lock(fn(st) {
+                let mut notify_export = -1
+                let resp_body = if path == "/auth.test" {
+                  "{\"ok\":true,\"team\":\"Acme\",\"team_id\":\"T1\",\"user_id\":\"UBOT\",\"bot_id\":\"B1\"}"
+                } else if path == "/bots.info" {
+                  "{\"ok\":true,\"bot\":{\"app_id\":\"A1\"}}"
+                } else if path == "/apps.connections.open" {
+                  st.ws_opens += 1
+                  "{\"ok\":true,\"url\":\"ws://127.0.0.1:" + st.ws_port.to_string() + "/socket\"}"
+                } else if path == "/apps.manifest.export" {
+                  st.exports += 1
+                  notify_export = st.exports
+                  if st.exports == 1 {
+                    "{\"ok\":false,\"error\":\"temporarily_unavailable\"}"
+                  } else {
+                    "{\"ok\":true,\"manifest\":" + st.manifest_json + "}"
+                  }
+                } else if path == "/apps.manifest.validate" {
+                  "{\"ok\":true}"
+                } else if path == "/apps.manifest.update" {
+                  let m = w7_form_param(body, "manifest")
+                  if m != "" { st.manifest_json = m }
+                  st.updates += 1
+                  "{\"ok\":true}"
+                } else if path == "/agents.sessions.setStatus" {
+                  st.set_status_calls += 1
+                  let sv = match base_codec::json_parse(body) {
+                    Ok(j) => w7_json_str(j, "status")
+                    Err(_) => w7_form_param(body, "status")
+                  }
+                  st.status_values.push(sv)
+                  if st.manifest_json.contains("\"agent_view\"") {
+                    st.statuses_set += 1
+                    "{\"ok\":true}"
+                  } else {
+                    "{\"ok\":false,\"error\":\"not_authorized\"}"
+                  }
+                } else if path == "/chat.update" {
+                  st.chat_update_texts.push(w7_form_param(body, "text"))
+                  st.chat_update_blocks.push(w7_form_param(body, "blocks"))
                   "{\"ok\":true}"
                 } else {
-                  "{\"ok\":false,\"error\":\"not_authorized\"}"
+                  "{\"ok\":true}"
                 }
-              } else if path == "/chat.update" {
-                st.chat_update_texts.push(w7_form_param(body, "text"))
-                st.chat_update_blocks.push(w7_form_param(body, "blocks"))
-                "{\"ok\":true}"
-              } else {
-                "{\"ok\":true}"
-              }
-              let export_ev = st.export_ev
-              st_mu.unlock()
+                let export_ev = st.export_ev
+                (notify_export, resp_body, export_ev)
+              })
               let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + resp_body.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + resp_body
               let _ = tcp_write(w, fd, resp)
               tcp_close(w, fd)
@@ -290,7 +291,7 @@ fn test_wave15_slack_subscription_reconcile_e2e(w : World, base : String) -> Res
 
   let now_ms = clock_now_ms(w)
   let cfg_no_tok = "{\"connects\":[{\"id\":\"cl-w15\",\"kind\":\"slack\",\"createdBy\":{\"id\":\"owner@example.com\",\"name\":\"Owner\"},\"slack\":{\"appToken\":\"xapp-test\",\"botToken\":\"xoxb-test\",\"appId\":\"A1\",\"team\":{\"id\":\"T1\",\"name\":\"Acme\"}}}]}"
-  let _ = station_sys::write_file_atomic(dir + "/config.json", cfg_no_tok.to_bytes())
+  if !station_sys::write_file_atomic(dir + "/config.json", cfg_no_tok.to_bytes()) { return Err("write initial config") }
 
   let export_ev : Channel[Int] = Channel::new(0)
   let connected_ev : Channel[Bool] = Channel::new(0)
@@ -308,44 +309,53 @@ fn test_wave15_slack_subscription_reconcile_e2e(w : World, base : String) -> Res
     export_ev,
   })
   let stop = host_runtime::CancelToken::new()
+  // Close the wake descriptors only after the scope joins all mailbox users.
+  let mut release_boxes : () -> Unit = fn() -> Unit {}
   let mut err_opt : Option[String] = None
 
   scope(w, fn(s : Scope) -> Unit {
     let ws_port = match w15_start_hello_ws(w, s, connected_ev, stop) { Ok(p) => p; Err(e) => { err_opt = Some(e); return } }
-    let st0 = st_mu.lock()
-    st0.ws_port = ws_port
-    st_mu.unlock()
-    let slack_port = match w15_start_sub_fake_slack(w, s, st_mu, stop) { Ok(p) => p; Err(e) => { err_opt = Some(e); return } }
+    st_mu.with_lock(fn(st0) { st0.ws_port = ws_port })
+    let cleanup = fn() -> Unit {
+      host_runtime::cancel(stop)
+      host_sessions::wake()
+    }
+    let slack_port = match w15_start_sub_fake_slack(w, s, st_mu, stop) { Ok(p) => p; Err(e) => { err_opt = Some(e); cleanup(); return } }
     let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), ("http://127.0.0.1:" + slack_port.to_string()).as_cstr(), 1)
 
     let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
-    let admin_box = match admin_res { Ok(b) => b; Err(e) => { err_opt = Some(e); return } }
+    let admin_box = match admin_res { Ok(b) => b; Err(e) => { err_opt = Some(e); cleanup(); return } }
     let events_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
-    let events_box = match events_res { Ok(b) => b; Err(e) => { err_opt = Some(e); admin_box.release(w); return } }
+    let events_box = match events_res { Ok(b) => b; Err(e) => { err_opt = Some(e); admin_box.release(w); cleanup(); return } }
     let sess_res : Result[host_runtime::Mailbox[host_sessions::Request], String] = host_runtime::Mailbox::new(64)
-    let sess_box = match sess_res { Ok(b) => b; Err(e) => { err_opt = Some(e); admin_box.release(w); events_box.release(w); return } }
+    let sess_box = match sess_res { Ok(b) => b; Err(e) => { err_opt = Some(e); admin_box.release(w); events_box.release(w); cleanup(); return } }
+    release_boxes = fn() -> Unit {
+      sess_box.release(w)
+      events_box.release(w)
+      admin_box.release(w)
+    }
     let sess_ready : Channel[Bool] = Channel::new(1)
     spawn(s, fn() -> Unit {
       let _ = host_sessions::run(w, dir, "", 0, admin_box, events_box, sess_box, sess_ready, stop)
     })
-    let _ = sess_ready.recv_timeout(5000L)
+    if let Err(e) = await_slack_hooks(sess_ready, sess_box) { err_opt = Some(e); cleanup(); return }
 
-    let _ = host_connects::with_connects(w, dir, "", fn(h : host_connects::ConnectsHandle) -> Unit {
+    let result = host_connects::with_connects(w, dir, "", fn(h : host_connects::ConnectsHandle) -> Unit {
       let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(32)
-      let on_change : Channel[Bool] = Channel::new(32)
-      let ctl : Channel[host_connects::ConnectsCtl] = Channel::new(16)
-      host_connects::start_live_connects(w, s, dir, h, inbound, on_change, stop, ctl)
-
-      let do_reconcile = fn() -> Unit {
-        let done : Channel[Bool] = Channel::new(1)
-        let _ = ctl.send(host_connects::ConnectsCtl::ReloadSync(done))
-        let _ = done.recv_timeout(5000L)
-      }
+      let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(32)
+      let ctl = host_connects::ConnectsCtlQueue::new()
+      host_connects::start_live_connects(w, s, dir, h, taken_by_actor(s, inbound, stop), on_change, stop, ctl)
 
       let fail_sub = fn(msg : String) -> Unit {
         err_opt = Some(msg)
-        host_runtime::cancel(stop)
+        cleanup()
         ctl.close()
+      }
+      let do_reconcile = fn(phase : String) -> Bool {
+        let done : Channel[Bool] = Channel::new(1)
+        if !ctl.send(host_connects::ConnectsCtl::ReloadSync(done)) { fail_sub(phase + " reload rejected"); return false }
+        if done.recv_timeout(5000L) != Ok(Some(true)) { fail_sub(phase + " reload failed"); return false }
+        true
       }
 
       // Wait until the Slack Socket Mode worker has connected and registered connected state.
@@ -365,57 +375,50 @@ fn test_wave15_slack_subscription_reconcile_e2e(w : World, base : String) -> Res
       if !is_conn { fail_sub("Slack connect overview did not become connected: " + h.overviews_json()); return }
 
       // Phase 1: no config token -> reconcile does zero exports.
-      do_reconcile()
-      let st1 = st_mu.lock()
-      let e1 = st1.exports
-      st_mu.unlock()
+      if !do_reconcile("phase 1") { return }
+      let e1 = st_mu.with_lock(fn(st1) { st1.exports })
       if e1 != 0 { fail_sub("phase 1 expected 0 exports without token, got " + e1.to_string()); return }
 
       // Phase 2: other user's token -> reconcile ignores it (zero exports).
       let cfg_other = "{\"connects\":[{\"id\":\"cl-w15\",\"kind\":\"slack\",\"createdBy\":{\"id\":\"owner@example.com\",\"name\":\"Owner\"},\"slack\":{\"appToken\":\"xapp-test\",\"botToken\":\"xoxb-test\",\"appId\":\"A1\",\"team\":{\"id\":\"T1\",\"name\":\"Acme\"}}}],\"slackConfigTokens\":[{\"by\":\"other@example.com\",\"teamId\":\"T1\",\"accessToken\":\"tok-other\",\"refreshToken\":\"ref-other\",\"expiresAt\":" + (now_ms + 3600000L).to_string() + "}]}"
-      let _ = station_sys::write_file_atomic(dir + "/config.json", cfg_other.to_bytes())
-      do_reconcile()
-      let st2 = st_mu.lock()
-      let e2 = st2.exports
-      st_mu.unlock()
+      if !station_sys::write_file_atomic(dir + "/config.json", cfg_other.to_bytes()) { fail_sub("write other config"); return }
+      if !do_reconcile("phase 2") { return }
+      let e2 = st_mu.with_lock(fn(st2) { st2.exports })
       if e2 != 0 { fail_sub("phase 2 expected 0 exports for other user's token, got " + e2.to_string()); return }
 
       // Phase 3: owner's token added -> reconcile triggers attempt 1 (transient failure -> exports == 1, updates == 0).
       let cfg_owner = "{\"connects\":[{\"id\":\"cl-w15\",\"kind\":\"slack\",\"createdBy\":{\"id\":\"owner@example.com\",\"name\":\"Owner\"},\"slack\":{\"appToken\":\"xapp-test\",\"botToken\":\"xoxb-test\",\"appId\":\"A1\",\"team\":{\"id\":\"T1\",\"name\":\"Acme\"}}}],\"slackConfigTokens\":[{\"by\":\"other@example.com\",\"teamId\":\"T1\",\"accessToken\":\"tok-other\",\"refreshToken\":\"ref-other\",\"expiresAt\":" + (now_ms + 3600000L).to_string() + "},{\"by\":\"owner@example.com\",\"teamId\":\"T1\",\"accessToken\":\"tok-owner\",\"refreshToken\":\"ref-owner\",\"expiresAt\":" + (now_ms + 3600000L).to_string() + "}]}"
-      let _ = station_sys::write_file_atomic(dir + "/config.json", cfg_owner.to_bytes())
-      do_reconcile()
+      if !station_sys::write_file_atomic(dir + "/config.json", cfg_owner.to_bytes()) { fail_sub("write owner config"); return }
+      if !do_reconcile("phase 3") { return }
       if export_ev.recv_timeout(5000L) != Ok(Some(1)) {
         fail_sub("phase 3 expected export_ev=1 after owner token reconcile")
         return
       }
-      let st3 = st_mu.lock()
-      let (e3, u3) = (st3.exports, st3.updates)
-      st_mu.unlock()
+      let (e3, u3) = st_mu.with_lock(fn(st3) { (st3.exports, st3.updates) })
       if e3 != 1 || u3 != 0 { fail_sub("phase 3 expected exports=1 updates=0, got " + e3.to_string() + "/" + u3.to_string()); return }
 
       // Phase 4: next real turn calls slack_call_working -> not_authorized triggers retry export (exports=2),
       // updates manifest (updates=1), and retries agents.sessions.setStatus to success (statuses_set=1).
       let _ = host_connects::slack_call_working(w, dir, "cl-w15", "ws", "ws", "C1", "1.1", Some("1.1"), "working", "")
-      let st4 = st_mu.lock()
-      let (e4, u4, ss4, sc4, m4) = (st4.exports, st4.updates, st4.statuses_set, st4.set_status_calls, st4.manifest_json)
-      st_mu.unlock()
+      let (e4, u4, ss4, sc4, m4) = st_mu.with_lock(fn(st4) {
+        (st4.exports, st4.updates, st4.statuses_set, st4.set_status_calls, st4.manifest_json)
+      })
       if e4 != 2 || u4 != 1 || ss4 != 1 || sc4 != 2 || !m4.contains("agent_session_stopped") || !m4.contains("agent_view") {
         fail_sub("phase 4 mismatch: e=" + e4.to_string() + " u=" + u4.to_string() + " ss=" + ss4.to_string() + " sc=" + sc4.to_string())
         return
       }
 
       // Phase 5: reconciling again must NOT export or write manifest again (exports stays 2, updates stays 1).
-      do_reconcile()
-      let st5 = st_mu.lock()
-      let (e5, u5) = (st5.exports, st5.updates)
-      st_mu.unlock()
+      if !do_reconcile("phase 5") { return }
+      let (e5, u5) = st_mu.with_lock(fn(st5) { (st5.exports, st5.updates) })
       if e5 != 2 || u5 != 1 { err_opt = Some("phase 5 expected exports=2 updates=1 after reconcile, got " + e5.to_string() + "/" + u5.to_string()) }
-      host_runtime::cancel(stop)
+      cleanup()
       ctl.close()
     })
-    host_runtime::cancel(stop)
-    let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr())
+    if let Err(e) = result { err_opt = Some(e); cleanup() }
   })
+  release_boxes()
+  let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr())
   match err_opt { Some(e) => Err(e); None => Ok(()) }
 }
 
@@ -566,9 +569,9 @@ fn test_wave15_slack_socket_mode_e2e(w : World, base : String) -> Result[Unit, S
 
     let _ = host_connects::with_connects(w, dir, "", fn(h : host_connects::ConnectsHandle) -> Unit {
       let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(32)
-      let on_change : Channel[Bool] = Channel::new(32)
-      let ctl : Channel[host_connects::ConnectsCtl] = Channel::new(16)
-      host_connects::start_live_connects(w, s, dir, h, inbound, on_change, stop, ctl)
+      let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(32)
+      let ctl = host_connects::ConnectsCtlQueue::new()
+      host_connects::start_live_connects(w, s, dir, h, taken_by_actor(s, inbound, stop), on_change, stop, ctl)
 
       let fail_ws = fn(msg : String) -> Unit {
         err_opt = Some(msg)
@@ -615,13 +618,14 @@ fn test_wave15_slack_socket_mode_e2e(w : World, base : String) -> Result[Unit, S
         Ok(false) => { fail_ws("slack_edit_message returned false"); return }
         Err(e) => { fail_ws("slack_edit_message failed: " + e); return }
       }
-      let st_chk = st_mu.lock()
-      let sc = st_chk.set_status_calls
-      let ss = st_chk.statuses_set
-      let n_upd = st_chk.chat_update_texts.length()
-      let upd_txt = if n_upd > 0 { st_chk.chat_update_texts[0] } else { "" }
-      let upd_blk = if st_chk.chat_update_blocks.length() > 0 { st_chk.chat_update_blocks[0] } else { "" }
-      st_mu.unlock()
+      let (sc, ss, n_upd, upd_txt, upd_blk) = st_mu.with_lock(fn(st_chk) {
+        let sc = st_chk.set_status_calls
+        let ss = st_chk.statuses_set
+        let n_upd = st_chk.chat_update_texts.length()
+        let upd_txt = if n_upd > 0 { st_chk.chat_update_texts[0] } else { "" }
+        let upd_blk = if st_chk.chat_update_blocks.length() > 0 { st_chk.chat_update_blocks[0] } else { "" }
+        (sc, ss, n_upd, upd_txt, upd_blk)
+      })
       if sc != 2 || ss != 2 {
         fail_ws("expected 2 agents.sessions.setStatus calls (set + clear), got " + sc.to_string() + "/" + ss.to_string())
         return
@@ -664,9 +668,7 @@ fn test_wave15_slack_socket_mode_e2e(w : World, base : String) -> Result[Unit, S
       if sock_ev.recv_timeout(5000L) != Ok(Some(2)) {
         err_opt = Some("expected Socket Mode reconnect (socket #2) after disconnect")
       }
-      let st_end = st_mu.lock()
-      let opens = st_end.ws_opens
-      st_mu.unlock()
+      let opens = st_mu.with_lock(fn(st_end) { st_end.ws_opens })
       if opens < 2 { err_opt = Some("expected ws_opens >= 2 after reconnect, got " + opens.to_string()) }
       host_runtime::cancel(stop)
       ctl.close()
@@ -688,6 +690,8 @@ fn test_wave15_slack_e2e_all(w : World, base : String) -> Result[Unit, String] {
   io_println(w, "PASS: slack_connect_auto_zip_e2e")
   test_slack_sf_modal_typeahead_e2e(w, base)?
   io_println(w, "PASS: slack_sf_modal_typeahead_e2e")
+  test_slack_upgrade_saturated_pool_e2e(w, base)?
+  io_println(w, "PASS: slack_upgrade_saturated_pool_e2e")
   test_slack_real_runner_mcp_e2e(w, base)?
   io_println(w, "PASS: slack_real_runner_mcp_e2e")
   test_slack_post_async_inbound_all(w, base)?

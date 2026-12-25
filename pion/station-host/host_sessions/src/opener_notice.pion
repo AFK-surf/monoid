@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_mesh"
+import "host_native"
 import "host_upkeep"
 import "sql_db"
 import "station_ops"
@@ -19,16 +20,76 @@ struct OpenerNotice {
   led : Bool
 }
 
-fn opener_state(declared : String, error : Option[String], need : String) -> Option[(String,String)] {
+fn opener_state(declared : String, error : Option[String], need : String, kind~ : String = "message") -> Option[(String,String)] {
   match error {
     Some("agent stopped") => Some(("stopped",""))
     Some(e) => Some(("failed",e))
     None => match declared {
+      "" if kind != "title" && kind != "compact" => Some(("failed","The agent ended its turn without declaring a state"))
       "all_done" | "final" => Some(("all_done",need))
       "need_help" | "block" => Some(("need_human",need))
       _ => None
     }
   }
+}
+
+// Who tells the opener of the turn ending now in `key`: one given up in the words its chat was told, one that asks as
+// before nothing, told already (actor_run_turn.pion `give_up_k`, `settled` with a `kept_wait`).
+fn opener_of_end(owner : TurnOwner, key : String, turn : String, asked_before : Bool) -> Option[(String,String,String,String) -> Unit] {
+  if asked_before { return None }
+  match (owner.opener,gave_up_words(owner,key,turn)) {
+    (Some(tell),Some(said)) => Some(fn(t : String, k : String, state : String, _words : String) -> Unit { tell(t,k,state,said) })
+    (opener,_) => opener
+  }
+}
+
+// What the opener of a chat is told of a turn stopped in it: the state it had said, else that it was stopped
+// (actor_run_turn.pion `ended`).
+fn stopped_opener_state(db : sql_db::Db, key : String, turn : String) -> (String,String) {
+  match db.first("SELECT declared,need FROM turns WHERE id=?1 AND session_key=?2",[base_codec::json_str(turn),base_codec::json_str(key)]) {
+    Ok(Some(r)) => match opener_state(text_column(r,"declared"),None,text_column(r,"need")) {
+      Some((state,words)) if state != "failed" => (state,words)
+      _ => ("stopped","")
+    }
+    _ => ("stopped","")
+  }
+}
+
+// What the leader of a chat is told where its context could not be compacted (`compact_failed_told`): no end of a turn, so
+// its record of the chat keeps the state it had. A station from before refuses it, so keeps nothing false of the chat, and
+// the chat says its opener was not told.
+let OPENER_COMPACT_FAILED : String = "compact_failed"
+
+// A compaction ends no turn, and what goes wrong in a chat an agent leads is pushed to no person (readops_chats
+// `said_notices`): one that failed is told its leader alone (`tell_opener_flow`), who may have started it (chat_configure's `context`).
+fn compact_failed_told(owner : TurnOwner, key : String, run : String, error : String) -> Unit {
+  match owner.opener { Some(tell) => tell(run,key,OPENER_COMPACT_FAILED,error); None => () }
+}
+
+fn session_archived(db : sql_db::Db, key : String) -> Bool {
+  db.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NOT NULL",[base_codec::json_str(key)]) is Ok(Some(_))
+}
+
+// The turn under way in session `key`, archived just now, ends as stopped, never as failed (`actor_handle_ended_with`).
+// Its opener is told here, where who archived it is known: what the turn had asked for, else that it was stopped, but
+// not of one an agent archived, stopped by no person, unless a person had stopped it already. One that had said it was
+// done is told as it ends (`archived_after_done`).
+fn stop_turn_as_archived(db : sql_db::Db, owner : TurnOwner, key : String, by_person~ : Bool) -> Unit {
+  let run = match owner.active.get(key) { Some(r) => r; None => return }
+  if run.turn == "" { return }
+  let stopped = owner.stopping.get(key) == Some(run.turn) && !owner.switching.contains(key) && !owner.clearing.contains(key)
+  let _ = owner.switching.remove(key)
+  owner.stopping.set(key,run.turn)
+  if run.compact { return }
+  match (owner.opener,stopped_opener_state(db,key,run.turn)) {
+    (Some(tell),(state,words)) if state != "all_done" && (state != "stopped" || by_person || stopped) => tell(run.turn,key,state,words)
+    _ => ()
+  }
+}
+
+// Whether a turn stopped as its chat was archived had said it was done: it ends as it said.
+fn archived_after_done(db : sql_db::Db, key : String, turn : String) -> Bool {
+  session_archived(db,key) && stopped_opener_state(db,key,turn).0 == "all_done"
 }
 
 fn opener_notice_text(title : String, link : String, state : String, words : String, led : Bool) -> String {
@@ -38,6 +99,7 @@ fn opener_notice_text(title : String, link : String, state : String, words : Str
     "need_human" => if led { "asks you"+said+". It is yours to decide (session_send it your answer), or to take to your person in your own chat, with what you checked; no person was asked" } else { "needs a person"+said+". They are asked there; help if you can, or wait" }
     "failed" => "stopped with an error"+said
     "stopped" => "was stopped by a person"
+    "compact_failed" => "goes on as it was, but its context could not be compacted"+said
     _ => "ended its turn all_done"+said
   }
   let subject = if led { "The chat you lead, " } else { "The chat you opened, " }
@@ -72,7 +134,10 @@ fn tell_opener_flow(
   }
   let ws = text_column(row,"ws")
   let parent = text_column(row,"parent")
-  let notice = OpenerNotice::{child:child,parent:parent,workspace:ws,own:own,title:text_column(row,"title"),link:link,state:state,words:words,led:sql_db::row_val(row,"led") is Num(n,_) && n==1.0}
+  let led = sql_db::row_val(row,"led") is Num(n,_) && n == 1.0
+  // (a person is pushed what goes wrong in a chat no agent leads)
+  if state == OPENER_COMPACT_FAILED && !led { return }
+  let notice = OpenerNotice::{child:child,parent:parent,workspace:ws,own:own,title:text_column(row,"title"),link:link,state:state,words:words,led:led}
   let station = text_column(row,"parent_station")
   if station != "" {
     on_remote(notice,station,0)
@@ -91,6 +156,7 @@ fn deliver_local_opener(
   home : String,
   on_notify : (String, String) -> Unit,
   on_not_told : (String) -> Unit,
+  on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None,
 ) -> Unit {
   let args = [base_codec::json_str(note.parent),base_codec::json_str(home),base_codec::json_str(note.workspace)]
   match db.first("SELECT 1 FROM sessions s WHERE s.key=?1 AND COALESCE(s.ws,?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key)",args) {
@@ -98,7 +164,13 @@ fn deliver_local_opener(
     Ok(None) => { on_not_told("the opener is no longer in this workspace"); return }
     Err(e) => { on_not_told(e.message); return }
   }
-  let _ = db.run("UPDATE opened_chats SET state=?1 WHERE child_station='' AND child=?2",[base_codec::json_str(note.state),base_codec::json_str(note.child)])
+  // (its opener's row says whether a chat it leads is still at work: store.ts `setOpenedState` tells the opener)
+  if note.state != OPENER_COMPACT_FAILED {
+    match db.run_opened_view_child("UPDATE opened_chats SET state=?1 WHERE child_station='' AND child=?2",[base_codec::json_str(note.state),base_codec::json_str(note.child)],note.child,true) {
+      Ok(n) if n > 0 => match on_rows { Some(tell) => tell([comma_session_row(note.parent)]); None => () }
+      _ => ()
+    }
+  }
   on_notify(note.parent,opener_notice_text(note.title,note.link,note.state,note.words,note.led))
 }
 
@@ -115,15 +187,36 @@ fn step_follow_opener(
 ) -> Unit {
   let here = moved == note.own
   // A slow answer cannot overwrite a newer change of leader.
-  let changed = match db.run("UPDATE opened_chats SET parent_station=?1 WHERE child_station='' AND child=?2 AND parent=?3 AND parent_station=?4 AND (led IS NULL OR led!=0)",[
+  let changed = match db.run_opened_view_link("UPDATE opened_chats SET parent_station=?1 WHERE child_station='' AND child=?2 AND parent=?3 AND parent_station=?4 AND (led IS NULL OR led!=0)",[
     base_codec::json_str(if here { "" } else { moved }),base_codec::json_str(note.child),base_codec::json_str(note.parent),base_codec::json_str(was),
-  ]) {
+  ],note.parent,note.child,true) {
     Ok(n) => n
     Err(e) => { on_not_told(e.message); return }
   }
   if changed == 0 { return }
   if here { on_local(note,home) }
   else { on_remote(note,moved,hops) }
+}
+
+/// The stations chat `child` was on before this one (`here`): those its handoffs' chains name, the one it began on and the
+/// one it came from (a chain's file may be gone, a move keeps none). Its opener's station, whose row of it may name any
+/// of them (it was told of none of its handoffs), takes the chat as on this station by them (`peer_notice`'s
+/// `cameFrom`; store.ts `cameFrom`).
+fn opener_came_from(db : sql_db::Db, data : String, here : String, child : String) -> Array[String] {
+  let out : Array[String] = []
+  let add = fn(st : String) -> Unit { if st != "" && st != here && !out.contains(st) { out.push(st) } }
+  match handoff_read_json(handoff_in_path(data, child)) {
+    Some(m) if field(m, "session") == child => { for hop in values(prop(m, "chain")) { add(field(hop, "station")) } }
+    _ => ()
+  }
+  match db.first("SELECT began_on, came_from FROM sessions WHERE key=?1", [base_codec::json_str(child)]) {
+    Ok(Some(r)) => {
+      add(text_column(r, "began_on"))
+      add(text_column(r, "came_from"))
+    }
+    _ => ()
+  }
+  out
 }
 
 fn opener_remote_check(note : OpenerNotice, hops : Int) -> Option[String] {
@@ -161,6 +254,7 @@ fn Remoting::tell_local_opener(self : Remoting, turn : String, note : OpenerNoti
     home,
     fn(parent : String, text : String) -> Unit { self.notify(parent,text) },
     fn(err : String) -> Unit { self.opener_not_told(turn,note.child,err) },
+    on_rows=events_rows_sink(self.events),
   )
 }
 
@@ -170,9 +264,13 @@ fn Remoting::tell_opener_on(self : Remoting, turn : String, note : OpenerNotice,
     None => ()
   }
   let plane = match self.plane { Some(p) => p; None => { self.opener_not_told(turn,note.child,"this station is not on the mesh"); return } }
+  let came_from : Array[base_codec::Json] = []
+  for st in opener_came_from(self.db,self.data,note.own,note.child) { came_from.push(base_codec::json_str(st)) }
   let request = base_codec::json_obj([
     ("method",base_codec::json_str("session.notice")),("session",base_codec::json_str(note.child)),("to",base_codec::json_str(note.parent)),
     ("state",base_codec::json_str(note.state)),("words",nullable_text(note.words)),("title",base_codec::json_str(note.title)),
+    ("link",nullable_text(note.link)),
+    ("cameFrom",base_codec::json_arr(came_from)),
   ])
   let reply = self.pending(fn(result : Result[host_mesh::PeerAnswer,String]) -> Unit {
     match result {
@@ -183,7 +281,7 @@ fn Remoting::tell_opener_on(self : Remoting, turn : String, note : OpenerNotice,
       Err(e) => self.opener_not_told(turn,note.child,e)
     }
   })
-  let _ = plane.ask_to(Some(note.workspace),station,request,None,reply)
+  let _ = plane.try_enqueue_ask_to(Some(note.workspace),station,request,None,reply)
 }
 
 fn Remoting::follow_opener(self : Remoting, turn : String, note : OpenerNotice, was : String, moved : String, hops : Int) -> Unit {
@@ -194,8 +292,8 @@ fn Remoting::follow_opener(self : Remoting, turn : String, note : OpenerNotice, 
     was,
     moved,
     hops,
-    fn(n : OpenerNotice, h : String) -> Unit { self.tell_local_opener(turn,n,h) },
-    fn(n : OpenerNotice, st : String, hs : Int) -> Unit { self.tell_opener_on(turn,n,st,hs) },
+    fn(n : OpenerNotice, h : String) -> Unit { self.events.changed([comma_session_row(n.child)]); self.tell_local_opener(turn,n,h) },
+    fn(n : OpenerNotice, st : String, hs : Int) -> Unit { self.events.changed([comma_session_row(n.child)]); self.tell_opener_on(turn,n,st,hs) },
     fn(err : String) -> Unit { self.opener_not_told(turn,note.child,err) },
   )
 }
@@ -206,10 +304,18 @@ fn opener_not_told_payload(words : host_upkeep::Words, error : String) -> (Strin
   (text, station_store::EntryNotice::coded(code))
 }
 
+// Said in the thread of `turn`, or of what people spoke in last where none was kept (a compaction's: `finish_compaction`).
+fn opener_not_told_at(db : sql_db::Db, words : host_upkeep::Words, child : String, turn : String, error : String, at : Int64) -> Result[Unit,sql_db::SqlError] {
+  let (text, notice) = opener_not_told_payload(words, error)
+  match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2",[base_codec::json_str(turn),base_codec::json_str(child)])? {
+    Some(_) => turn_notice_at(db,child,turn,text,at,bind_retry=false,notice=Some(notice))
+    None => session_notice_at(db,child,text,at,notice)
+  }
+}
+
 fn Remoting::opener_not_told(self : Remoting, turn : String, child : String, error : String) -> Unit {
   io_eprintln(self.world(),"the opener of "+child+" was not told: "+error)
-  let (text, notice) = opener_not_told_payload(host_upkeep::config_lang(self.world(),self.data), error)
-  let _ = turn_notice(self.world(),self.db,child,turn,text,bind_retry=false,notice=Some(notice))
+  let _ = opener_not_told_at(self.db,host_upkeep::config_lang(self.world(),self.data),child,turn,error,hooks_wall_ms(self.world(),None))
 }
 
 fn chat_named(surface : String, title : String, link : Option[String]) -> String {
@@ -229,6 +335,72 @@ fn opening_chat_name(title : String, link : String, surface : String = "chat") -
 
 fn opening_named(lang : host_upkeep::Words, title : String, link : String, surface : String = "chat") -> String {
   lang.tr("station.session.from",[("from",opening_chat_name(title,link,surface=surface))])
+}
+
+// What heads a letter kept here (messages.ts `header`, `keptOut`): the station's words, and where its chats are linked.
+struct LetterHeads {
+  words : host_upkeep::Words
+  cloud : base_codec::Json
+  home : String
+}
+
+fn letter_heads(data : String, home~ : String = "") -> LetterHeads {
+  let cloud = match host_native::cloud_snapshot(data) { Ok(b) => match base_codec::json_parse(b.raw) { Ok(j) => j; Err(_) => base_codec::json_null() }; Err(_) => base_codec::json_null() }
+  LetterHeads::{ words: host_upkeep::words_at(data), cloud: cloud, home: if home != "" { home } else { field(cloud, "workspace") } }
+}
+
+// The link of session `key`'s chat, "" while the station is in no workspace (`Hub.link`).
+fn LetterHeads::link(self : LetterHeads, db : sql_db::Db, key : String) -> Result[String, sql_db::SqlError] {
+  let ws = match db.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(key)])? { Some(r) => text_column(r, "ws"); None => return Ok("") }
+  let ws = if ws == "" { self.home } else { ws }
+  Ok(if ws == "" { "" } else { peer_chat_link(self.cloud, ws, key) })
+}
+
+fn LetterHeads::came(self : LetterHeads, surface : String, title : String, link : String, text : String) -> String {
+  opening_named(self.words, title, link, surface~) + "\n\n" + text
+}
+
+fn LetterHeads::went(self : LetterHeads, surface : String, title : String, link : String, text : String) -> String {
+  self.words.tr("station.session.to", [("to", chat_named(surface, title, optional(link)))]) + "\n\n" + text
+}
+
+// What a session here wrote a chat of another station, kept in its own chat as a letter going out (messages.ts
+// `keptOut`): apart from what is said there, delivered to no one. A session without a chat keeps none.
+fn keep_letter_out(db : sql_db::Db, heads : LetterHeads, sent : base_codec::Json, now : Int64) -> Result[Array[base_codec::Json], sql_db::SqlError] {
+  let key = field(sent, "session")
+  db.tx(fn(t : sql_db::Db) -> Result[Array[base_codec::Json], sql_db::SqlError] {
+    let told : Array[base_codec::Json] = []
+    match t.first("SELECT id,surface FROM threads WHERE home=?1 ORDER BY id DESC LIMIT 1", [base_codec::json_str(key)])? {
+      Some(own) => {
+        let (title, link) = (field(sent, "title"), field(sent, "link"))
+        let n = append_letter(t, sql_db::row_val(own, "id"), key, heads.went(text_column(own, "surface"), title, link, field(sent, "text")), "out", title, now, link=link)?
+        letter_change_in_tx(t, sql_db::row_val(own, "id"), n, told)?
+      }
+      None => ()
+    }
+    Ok(told)
+  })
+}
+
+fn letter_went(db : sql_db::Db, owner : TurnOwner, data : String, raw : String, now : Int64) -> Unit {
+  let sent = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return }
+  match (keep_letter_out(db, letter_heads(data), sent, now), owner_rows_sink(owner)) {
+    (Ok(told), Some(tell)) if told.length() > 0 => tell(told)
+    _ => ()
+  }
+}
+
+// How a message of session `key`, titled `title`, is headed in a chat of workspace `to_ws` (messages.ts `headedAs`):
+// in another workspace than its own by the one chat shared with that workspace, else by its key alone.
+fn headed_as(db : sql_db::Db, key : String, title : String, own_ws : String, to_ws : String, now : Int64) -> Result[String, sql_db::SqlError] {
+  if own_ws == "" || to_ws == "" || own_ws == to_ws { return Ok(title) }
+  match station_store::chat_share(db, key, now)? {
+    Some(share) if share.with(to_ws) => match db.first("SELECT th.title FROM chat_shares c JOIN threads th ON th.id=c.thread WHERE c.session=?1", [base_codec::json_str(key)])? {
+      Some(r) if text_column(r, "title") != "" => Ok(text_column(r, "title"))
+      _ => Ok(key)
+    }
+    _ => Ok(key)
+  }
 }
 
 fn opening_from(lang : host_upkeep::Words, title : String, link : String, led : base_codec::Json, surface : String = "chat") -> String {

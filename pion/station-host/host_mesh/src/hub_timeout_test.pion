@@ -1,0 +1,133 @@
+// A Hub ask the hub waited out (`ask.err` `timeout`) is told as a direct ask timed out after it was written
+// (peer_stream.pion: unreached and stopped), never asked again by iroh or the mailbox; and the station's own deadline
+// for a Hub ask outlasts the hub's, as hub-client.ts `ask` waits `timeoutMs + 5_000`.
+
+import "base_codec"
+import "station_sys"
+
+fn ht_frames_of(p : Plane, kind : String) -> Int {
+  let mut n = 0
+  for f in hp_drain_outbox(p) {
+    if hub_text(f, "type") == kind { n += 1 }
+  }
+  n
+}
+
+fn ht_ask_id(p : Plane, ws : String, peer : String, req : base_codec::Json, rq : ReplyQueue, now : Int64) -> String {
+  hp_must(p.hub_ask(Some(ws), peer, req, None, Reply::{ queue: rq, token: 7L, wake: 0L }, now, now / 1000L), "Hub took the ask")
+  let frames = hp_drain_outbox(p)
+  hp_must(frames.length() == 1 && hub_text(frames[0], "type") == "ask", "one Hub ask frame")
+  hub_text(frames[0], "id")
+}
+
+fn ht_timed_out(p : Plane, id : String, now : Int64) -> Unit {
+  p.hub_peer_frame(base_codec::json_obj([
+    ("type", base_codec::json_str("ask.err")),
+    ("id", base_codec::json_str(id)),
+    ("code", base_codec::json_str("timeout")),
+    ("error", base_codec::json_str("ask timed out")),
+  ]), now, now / 1000L)
+}
+
+test "hub: an ask the hub timed out is unreached and stopped, asked again neither by iroh nor the mailbox" (w : World) {
+  station_sys::set_world(w)
+  let ws = "01HZZZZZZZZZZZZZZZZZZZZZZT"
+  let id_a = hss_hex_id(41)
+  let id_b = hss_hex_id(42)
+  let peers_json = "[{\"id\":\"" + id_a + "\",\"name\":\"a\"},{\"id\":\"" + id_b + "\",\"name\":\"b\"}]"
+  for fallback in [true, false] {
+    for method in ["share.lend", "session.message"] {
+      let a = hp_make_plane(id_a, ws, peers_json, MemFs::{ files: Map::new() }, "/hub-to-a", "resident", fallback, true)
+      a.net.endpoint = 1L
+      let rq = ReplyQueue::new(4)
+      let req = base_codec::json_obj([("method", base_codec::json_str(method)), ("workspace", base_codec::json_str(ws))])
+      let id = ht_ask_id(a, ws, id_b, req, rq, 100L)
+      ht_timed_out(a, id, 200L)
+      let case = method + (if fallback { " with fallback" } else { " without fallback" })
+      let r = match hp_reply_pop(rq) { Some(r) => r; None => panic("no answer: " + case) }
+      hp_must(match r.result { Err(why) => why == "ask timed out"; Ok(_) => false }, "told the hub's words: " + case)
+      hp_must(r.unreached && r.stopped && !r.refused, "unreached and stopped: " + case)
+      hp_must(a.net.active.length() == 0 && a.net.waiting.length() == 0, "not asked again by iroh: " + case)
+      hp_must(ht_frames_of(a, "tell") == 0 && a.hub.asks.length() == 0, "not told through the mailbox: " + case)
+    }
+  }
+}
+
+test "hub: the station waits HUB_ANSWER_MORE_MS past the hub's own deadline before giving up an ask" (w : World) {
+  station_sys::set_world(w)
+  let ws = "01HZZZZZZZZZZZZZZZZZZZZZZU"
+  let id_a = hss_hex_id(43)
+  let id_b = hss_hex_id(44)
+  let peers_json = "[{\"id\":\"" + id_a + "\",\"name\":\"a\"},{\"id\":\"" + id_b + "\",\"name\":\"b\"}]"
+  let a = hp_make_plane(id_a, ws, peers_json, MemFs::{ files: Map::new() }, "/hub-dl-a", "resident", true, true)
+  a.net.endpoint = 1L
+  let rq = ReplyQueue::new(4)
+  let req = base_codec::json_obj([("method", base_codec::json_str("share.lend")), ("workspace", base_codec::json_str(ws))])
+  hp_must(a.hub_ask(Some(ws), id_b, req, None, Reply::{ queue: rq, token: 8L, wake: 0L }, 1000L, 1L), "Hub took the ask")
+  let frames = hp_drain_outbox(a)
+  hp_must(frames.length() == 1, "one Hub ask frame")
+  let id = hub_text(frames[0], "id")
+  hp_must(hub_number(frames[0], "timeoutMs") == 30000L, "the hub is asked to wait 30 s")
+  let ask = match a.hub.asks.get(id) { Some(x) => x; None => panic("ask not kept") }
+  hp_must(ask.deadline == 1000L + 30000L + HUB_ANSWER_MORE_MS, "local deadline outlasts the hub's")
+  // At the hub's own deadline the station still waits for its `ask.err`: no fallback by iroh races the hub.
+  a.hub_peer_tick(1000L + 30000L, 31L)
+  hp_must(a.hub.asks.contains(id) && a.net.active.length() == 0 && hp_reply_pop(rq).is_none(), "still waiting on the hub")
+  ht_timed_out(a, id, 1000L + 30001L)
+  let r = match hp_reply_pop(rq) { Some(r) => r; None => panic("no answer") }
+  hp_must(r.unreached && r.stopped && a.net.active.length() == 0, "the hub's timeout told, not asked again")
+}
+
+test "hub: an ask the hub refused sets refused without unreached, stopped, or fallback" (w : World) {
+  station_sys::set_world(w)
+  let ws = "01HZZZZZZZZZZZZZZZZZZZZZZV"
+  let id_a = hss_hex_id(45)
+  let id_b = hss_hex_id(46)
+  let peers_json = "[{\"id\":\"" + id_a + "\",\"name\":\"a\"},{\"id\":\"" + id_b + "\",\"name\":\"b\"}]"
+  for fallback in [true, false] {
+    for method in ["share.lend", "session.message"] {
+      let a = hp_make_plane(id_a, ws, peers_json, MemFs::{ files: Map::new() }, "/hub-ref-a", "resident", fallback, true)
+      a.net.endpoint = 1L
+      let rq = ReplyQueue::new(4)
+      let req = base_codec::json_obj([("method", base_codec::json_str(method)), ("workspace", base_codec::json_str(ws))])
+      let id = ht_ask_id(a, ws, id_b, req, rq, 100L)
+      a.hub_peer_frame(base_codec::json_obj([
+        ("type", base_codec::json_str("ask.err")),
+        ("id", base_codec::json_str(id)),
+        ("code", base_codec::json_str("refused")),
+        ("error", base_codec::json_str("not allowed")),
+      ]), 200L, 0L)
+      let case = method + (if fallback { " with fallback" } else { " without fallback" })
+      let r = match hp_reply_pop(rq) { Some(r) => r; None => panic("no answer: " + case) }
+      hp_must(match r.result { Err(why) => why == "not allowed"; Ok(_) => false }, "told the peer's words: " + case)
+      hp_must(r.refused && !r.unreached && !r.stopped, "refused without unreached or stopped: " + case)
+      hp_must(a.net.active.length() == 0 && a.net.waiting.length() == 0, "not asked again by iroh: " + case)
+      hp_must(ht_frames_of(a, "tell") == 0 && a.hub.asks.length() == 0, "not told through the mailbox: " + case)
+    }
+  }
+}
+
+test "hub: an oversized ask fails locally as a local unsent peer error without fallback" (w : World) {
+  station_sys::set_world(w)
+  let ws = "01HZZZZZZZZZZZZZZZZZZZZZZW"
+  let id_a = hss_hex_id(47)
+  let id_b = hss_hex_id(48)
+  let peers_json = "[{\"id\":\"" + id_a + "\",\"name\":\"a\"},{\"id\":\"" + id_b + "\",\"name\":\"b\"}]"
+  let a = hp_make_plane(id_a, ws, peers_json, MemFs::{ files: Map::new() }, "/hub-big-a", "resident", false, true)
+  a.net.endpoint = 1L
+  let rq = ReplyQueue::new(4)
+  let mut big = "xxxxxxxxxxxxxxxx"
+  for _ in 0..<15 { big = big + big }
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str("share.lend")),
+    ("workspace", base_codec::json_str(ws)),
+    ("pad", base_codec::json_str(big)),
+  ])
+  hp_must(a.hub_ask(Some(ws), id_b, req, None, Reply::{ queue: rq, token: 9L, wake: 0L }, 1000L, 1L), "Hub handled oversized ask locally")
+  let r = match hp_reply_pop(rq) { Some(r) => r; None => panic("no local error reply") }
+  hp_must(match r.result { Err(why) => why == "request is too large for the Hub" && is_local_unsent_peer_error(why); Ok(_) => false }, "oversized error is classified as local unsent")
+  hp_must(r.unreached && !r.refused && !r.stopped, "oversized ask sets unreached without refused or stopped")
+  hp_must(ht_frames_of(a, "ask") == 0 && a.hub.asks.length() == 0 && a.net.active.length() == 0, "oversized ask never sent")
+  hp_must(is_local_unsent_peer_error("peer transport unavailable: the station is not on the mesh yet"), "mesh-not-ready error is classified as local unsent")
+  hp_must(!is_local_unsent_peer_error("ask timed out") && !is_local_unsent_peer_error("dial timeout"), "network errors are not classified as local unsent")
+}

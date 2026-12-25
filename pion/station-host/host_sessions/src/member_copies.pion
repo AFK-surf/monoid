@@ -100,6 +100,7 @@ fn copies_refused(reason : host_upkeep::BackupRefusal) -> host_http::Reply {
   match reason {
     Invalid(why) => copies_said(400,why)
     Conflict(why) => copies_said(409,why)
+    HeldOthers(why,n,code) => coded(409,why,code,args=[("n",base_codec::json_int(n))])
     ArchiveHeld(why,n) => copies_archive_held(why,n)
     CleanupPending(why,p,token) => {
       let code = station_ops::notice_code("station.refused.copies.cleanupPending",args=[
@@ -112,9 +113,6 @@ fn copies_refused(reason : host_upkeep::BackupRefusal) -> host_http::Reply {
   }
 }
 
-// Backup settings in config.json are station-wide (all workspaces), so only the home workspace's owners/admins may mutate or test them.
-fn manages_backup(viewer : host_mesh::Viewer) -> Bool { viewer.home && viewer.manages() }
-
 fn MemberCopies::run(self : MemberCopies, w : World) -> Unit {
   let viewer = self.ask.viewer
   let ws = viewer.workspace
@@ -126,11 +124,11 @@ fn MemberCopies::run(self : MemberCopies, w : World) -> Unit {
       reply(200,base_codec::json_stringify(base_codec::json_obj([("records",self.copies.history_json(w,self.data,ws,limit))])))
     }
     ("PUT","/copies/settings") => {
-      if !manages_backup(viewer) { coded(403,"only the workspace's owners and admins manage backup settings","station.refused.copies.settingsManagersOnly") }
+      if !viewer.manages() { coded(403,"only the workspace's owners and admins manage backup settings","station.refused.copies.settingsManagersOnly") }
       else {
-        match self.copies.put_settings(w,self.data,ws,self.ask_json()) {
+        match self.copies.put_settings(w,self.data,ws,self.ask_json(),stop=self.stop) {
           Ok(v) => {
-            if self.box.send(Request::PublishOverview) { wake() }
+            if self.box.send(Request::PersonChangedOverview) { wake() }
             reply(200,base_codec::json_stringify(v))
           }
           Err(reason) => copies_refused(reason)
@@ -140,9 +138,9 @@ fn MemberCopies::run(self : MemberCopies, w : World) -> Unit {
     ("POST","/copies/compact") => compact_reply(viewer.manages(), ws, self.ask.body,
       fn(space : String) -> Result[Unit, (Int, String)] { host_upkeep::request_compaction(self.data, space) })
     ("POST","/copies/s3/test") => {
-      if !manages_backup(viewer) { coded(403,"only the workspace's owners and admins test backup targets","station.refused.copies.testManagersOnly") }
+      if !viewer.manages() { coded(403,"only the workspace's owners and admins test backup targets","station.refused.copies.testManagersOnly") }
       else {
-        match host_upkeep::copies_s3_test(w,self.data,self.ask_json(),self.stop) {
+        match host_upkeep::copies_s3_test(w,self.data,ws,self.ask_json(),self.stop) {
           Ok(v) => reply(200,base_codec::json_stringify(v))
           Err((status,why)) => copies_said(status,why)
         }
@@ -186,14 +184,14 @@ fn MemberCopies::restore(self : MemberCopies, w : World) -> Unit {
   // (from a station, else an S3 target: copies.ts `RestoreFrom`)
   let from = if from_station != "" { from_station } else { "s3:" + from_s3 }
   let plane = match self.plane { Some(p) => p; None => { answer(said(409,"this station is not connected to the other stations of the workspace")); return } }
-  match self.copies.restore_begins(self.data,ws,origin,g) {
+  match self.copies.restore_begins(self.data,ws,origin,g,from=from) {
     Err(e) => { answer(copies_said(409,e)); return }
-    Ok(_) => ()
+    Ok(_) => if self.box.send(Request::PersonChangedOverview) { wake() }
   }
   answer(reply(202,"{\"restoring\":true}"))
   let (here,_) = here_of(plane)
-  let from_name = if from_station != "" { host_upkeep::peer_name_in(w,self.data,ws,from_station) } else { host_upkeep::s3_target_name(w,self.data,from_s3) }
-  self.copies.restore_bring(w,self.data,plane,here,ws,origin,g,from,from_name,fn() -> Bool { self.copies.restarts.send(true) })
+  let from_name = if from_station != "" { host_upkeep::peer_name_in(w,self.data,ws,from_station) } else { host_upkeep::s3_target_name(w,self.data,ws,from_s3) }
+  self.copies.restore_bring(w,self.data,plane,here,ws,origin,g,from,from_name,fn() -> Bool { self.copies.request_restart() })
 }
 
 fn compact_reply(manage : Bool, workspace : String, raw : String,

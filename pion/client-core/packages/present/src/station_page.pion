@@ -18,6 +18,8 @@ pub struct StationPageIn {
   link_state : String
   link_last : Option[String]
   link_cause : Option[String]
+  /// Of `update_late`: the minutes it has not been reached for.
+  link_late : Int
   /// Why, in words, as its stream said it last (a refusal's for a security mode among them: `blocked`).
   link_message : Option[String]
   legacy_lock_wait : Bool
@@ -43,7 +45,7 @@ pub struct StationPageIn {
 
 /// `views.ts` `down`: whether a link is taken for down.
 pub fn link_down(state : String, last : Option[String], cause : Option[String]) -> Bool {
-  if state != "online" && cause == Some("updating") {
+  if state != "online" && (cause == Some("updating") || cause == Some("update_late")) {
     return true
   }
   state == "offline" || (state == "connecting" && last == Some("offline"))
@@ -67,22 +69,37 @@ fn sp_link(input : StationPageIn) -> base_codec::Json {
 }
 
 /// `#stationsOf`'s `page` item for one station; its overview decorated for `overview_clock` where given (the clock it
-/// was first decorated for in this minute, `views.ts` `#stationShownOf`'s `full` through `present.ts` `made`).
-pub fn station_page_view(input : StationPageIn, c : PresentClock, overview_clock : Option[PresentClock] = None) -> base_codec::Json {
+/// was first decorated for in this minute, `views.ts` `#stationShownOf`'s `full` through `present.ts` `made`), or
+/// `decorated` where the caller holds what that makes (`overview_shown` of the same overview and clock), and
+/// `station_overview` where it holds that put through the page's shape too (`station_overview_from_overview` of `decorated`),
+/// and `profile_summary` its `station_profile_summary` for this page's stations and language.
+pub fn station_page_view(
+  input : StationPageIn,
+  c : PresentClock,
+  overview_clock : Option[PresentClock] = None,
+  decorated : Option[base_codec::Json] = None,
+  station_overview : Option[Option[base_codec::Json]] = None,
+  profile_summary : Option[(base_codec::Json, base_codec::Json)] = None,
+) -> base_codec::Json {
   let s = input.station
   let lang = c.lang
   let last_seen = s.last_seen
   let read = input.overview
   let shown = match read {
-    Some(o) => overview_shown(o, overview_clock.unwrap_or(c), s.address)
+    Some(o) =>
+    match decorated {
+      Some(d) => d
+      None => overview_shown(o, overview_clock.unwrap_or(c), s.address)
+    }
     None => base_codec::Json::Null
   }
   let unreadable = (read.is_some() && cj_none(shown)) || input.host_unreadable
   let overview : Option[base_codec::Json] = if read.is_some() && cj_none(shown) { None } else { read }
   let cause = input.link_cause
+  let late = input.link_late
   let lock_blocked = !s.online && (cause == Some("lock") || input.legacy_lock_wait)
   let summary = if !s.online {
-    station_down_summary(if lock_blocked { Some("lock") } else { cause }, last_seen, c)
+    station_down_summary(if lock_blocked { Some("lock") } else { cause }, last_seen, c, late=late)
   } else if unreadable {
     i18n::tr(lang, "core-views.station.incompatible_short")
   } else if !cj_none(input.host) {
@@ -119,7 +136,7 @@ pub fn station_page_view(input : StationPageIn, c : PresentClock, overview_clock
     Some(o) => match pt_u64(cj_get(cj_at(o, "counts"), "running")) { Some(n) => n; None => 0.0 }
     None => 0.0
   }
-  let (state_text, state_busy) = station_state(s.online, blocked.is_some() || cause == Some("updating"), summary, last_seen, read.is_some(), running, c)
+  let (state_text, state_busy) = station_state(s.online, blocked.is_some() || cause == Some("updating") || cause == Some("update_late"), summary, last_seen, read.is_some(), running, c)
   let silent = (input.silent)(unreadable)
   let problems = station_problems(s.online, silent, blocked, last_seen.is_some(), cause == Some("updating"), unreadable, cause, c)
   let out : Array[(String, base_codec::Json)] = [
@@ -185,7 +202,10 @@ pub fn station_page_view(input : StationPageIn, c : PresentClock, overview_clock
   }
   out.push(("runtimes", station_runtimes(serving)))
   out.push(("overview", shown))
-  let (groups, states) = station_profile_summary(shown, s, input.stations, lang)
+  let (groups, states) = match profile_summary {
+    Some(made) if read.is_some() && decorated.is_some() => made
+    _ => station_profile_summary(shown, s, input.stations, lang)
+  }
   out.push(("profileGroups", groups))
   out.push(("profileStates", states))
   out.push(("betaOffered", base_codec::json_bool(match overview { Some(o) => beta_offered(o, input.in_beta); None => false })))
@@ -199,23 +219,73 @@ pub fn station_page_view(input : StationPageIn, c : PresentClock, overview_clock
   if match overview { Some(o) => cj_true(cj_at(o, "autoChats"), "enabled"); None => false } {
     out.push(("acceptAutoChats", base_codec::json_bool(true)))
   }
+  if match overview { Some(o) => cj_string(o, "profileMode") == Some("console_only"); None => false } {
+    out.push(("profileMode", base_codec::json_str("console_only")))
+  }
+  if match overview { Some(o) => cj_true(o, "consoleManaged"); None => false } {
+    out.push(("consoleManaged", base_codec::json_bool(true)))
+  }
   match sp_legacy_origin(overview, s.joined) {
     Some(origin) => out.push(("legacyOrigin", base_codec::json_str(origin)))
     None => ()
   }
   // (the item's times in words, its overview's already in it: `decorate` of the `station` topic, `times` past what
-  // was shaped)
-  let item = base_codec::json_obj(out)
-  let timed = present_times(cj_without(item, "overview"), c)
-  match conform_ty(SchTy::Opt(SchTy::Named("StationView")), cj_with(timed, "overview", shown)) {
-    Some(v) => v
-    None => base_codec::Json::Null
+  // was shaped. Its overview is put through its field's shape apart, once for what it was decorated as where the
+  // caller keeps it, and put back in its field's place: a field walks alone, so the same as the item walked whole)
+  let timed = present_times(cj_without(base_codec::json_obj(out), "overview"), c)
+  let shaped = match station_overview {
+    Some(o) if read.is_some() && decorated.is_some() => o
+    _ => station_overview_from_overview(shown)
+  }
+  match (shaped, conform_ty(SchTy::Opt(SchTy::Named("StationView")), timed)) {
+    (Some(base_codec::Json::Null), Some(v)) => v
+    (Some(o), Some(v)) =>
+    match sp_put_overview(v, o) {
+      Some(page) => page
+      None => conform_ty(SchTy::Opt(SchTy::Named("StationView")), cj_with(timed, "overview", shown)).unwrap_or(base_codec::Json::Null)
+    }
+    _ => base_codec::Json::Null
   }
 }
 
+/// A station's decorated overview (`overview_shown`) through the `overview` field of its page's shape
+/// (`StationView`'s `StationOverview`): `None` where it does not fit, which leaves the page none.
+pub fn station_overview_shaped(shown : base_codec::Json) -> Option[base_codec::Json] {
+  conform_ty(SchTy::Opt(SchTy::Named("StationOverview")), shown)
+}
+
+/// `station_overview_shaped` of what `overview_shown` answered (`Overview`'s shape, or none): what the two shapes have
+/// of the same type is kept as it is, only the rest walked (`project_shaped`).
+pub fn station_overview_from_overview(shown : base_codec::Json) -> Option[base_codec::Json] {
+  match shown {
+    base_codec::Json::Obj(_) => project_shaped("Overview", "StationOverview", shown)
+    _ => station_overview_shaped(shown)
+  }
+}
+
+/// A shaped page with its `overview` in its shape's place, after `runtimes` (a field every shaped page has; none
+/// where it is not there, and the page is walked whole).
+fn sp_put_overview(page : base_codec::Json, overview : base_codec::Json) -> Option[base_codec::Json] {
+  let fs = match page {
+    base_codec::Json::Obj(fs) => fs
+    _ => return None
+  }
+  let out : Array[(String, base_codec::Json)] = Array::with_capacity(fs.length() + 1)
+  let mut put = false
+  for f in fs {
+    out.push(f)
+    if f.0 == "runtimes" && !put {
+      out.push(("overview", overview))
+      put = true
+    }
+  }
+  if put { Some(base_codec::json_obj(out)) } else { None }
+}
+
 /// A disconnected station's summary, from the held cause or the last time it was reached.
-pub fn station_down_summary(cause : Option[String], last_seen : Option[Double], c : PresentClock) -> String {
+pub fn station_down_summary(cause : Option[String], last_seen : Option[Double], c : PresentClock, late~ : Int = 0) -> String {
   match cause {
+    Some("update_late") => i18n::tr(c.lang, "core-views.station.update_late_short", args=[("n", late.to_string())])
     Some("updating") => i18n::tr(c.lang, "core-views.station.updating_short")
     Some("network") => i18n::tr(c.lang, "core-views.station.network")
     Some("lock") => i18n::tr(c.lang, "core-views.station.lock_short")
@@ -301,13 +371,14 @@ pub fn station_row_view(input : StationRowIn, c : PresentClock) -> base_codec::J
   let unreadable = (read.is_some() && cj_none(shown)) || p.host_unreadable
   let overview : Option[base_codec::Json] = if read.is_some() && cj_none(shown) { None } else { read }
   let cause = p.link_cause
+  let late = p.link_late
   let lock_blocked = !s.online && (cause == Some("lock") || p.legacy_lock_wait)
   let running = match overview {
     Some(o) => match pt_u64(cj_get(cj_at(o, "counts"), "running")) { Some(n) => n; None => 0.0 }
     None => 0.0
   }
   let summary = if !s.online {
-    station_down_summary(if lock_blocked { Some("lock") } else { cause }, last_seen, c)
+    station_down_summary(if lock_blocked { Some("lock") } else { cause }, last_seen, c, late=late)
   } else if unreadable {
     i18n::tr(lang, "core-views.station.incompatible_short")
   } else if !cj_none(p.host) {
@@ -334,7 +405,7 @@ pub fn station_row_view(input : StationRowIn, c : PresentClock) -> base_codec::J
   } else {
     None
   }
-  let (state_text, state_busy) = station_state(s.online, blocked.is_some() || cause == Some("updating"), summary, last_seen, read.is_some(), running, c)
+  let (state_text, state_busy) = station_state(s.online, blocked.is_some() || cause == Some("updating") || cause == Some("update_late"), summary, last_seen, read.is_some(), running, c)
   let silent = (p.silent)(unreadable)
   let problems = station_problems(s.online, silent, blocked, last_seen.is_some(), cause == Some("updating"), unreadable, cause, c)
   let out : Array[(String, base_codec::Json)] = [
@@ -403,6 +474,27 @@ pub fn station_row_view(input : StationRowIn, c : PresentClock) -> base_codec::J
   out.push(("mine", base_codec::json_bool(p.mine)))
   if !input.overview_unreadable && match input.row { Some(o) => cj_true(cj_at(o, "autoChats"), "enabled"); None => false } {
     out.push(("acceptAutoChats", base_codec::json_bool(true)))
+  }
+  // (the labels and egress group a share's selector is matched against, only where it says them: a list's row stays as
+  // small as it was for a station with none)
+  match input.row {
+    Some(o) if !input.overview_unreadable => {
+      match station_labels_of(o) {
+        base_codec::Json::Obj(fs) if fs.length() > 0 => out.push(("labels", base_codec::Json::Obj(fs)))
+        _ => ()
+      }
+      let egress = station_egress_of(o)
+      if egress != "" {
+        out.push(("egressGroup", base_codec::json_str(egress)))
+      }
+    }
+    _ => ()
+  }
+  if !input.overview_unreadable && match input.row { Some(o) => cj_string(o, "profileMode") == Some("console_only"); None => false } {
+    out.push(("profileMode", base_codec::json_str("console_only")))
+  }
+  if !input.overview_unreadable && match input.row { Some(o) => cj_true(o, "consoleManaged"); None => false } {
+    out.push(("consoleManaged", base_codec::json_bool(true)))
   }
   match conform_ty(SchTy::Named("StationRow"), base_codec::json_obj(out)) {
     Some(v) => v

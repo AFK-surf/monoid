@@ -1,0 +1,220 @@
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+import "host_shim"
+import "sqlite_ffi"
+
+// The index keeper's answers to other stations (comma_chats_cache.pion, comma_usage_cache.pion) bounded by their bytes
+// as well as their count, what no ask can be answered by again let go at once, and what they keep told to
+// `stillfail heap` as it changes.
+
+fn ccb_text(n : Int) -> String {
+  let sb = StringBuilder::new()
+  let mut chunk = "x"
+  let mut left = n
+  while left > 0 {
+    if left % 2 == 1 { sb.write_string(chunk) }
+    left = left / 2
+    if left > 0 { chunk = chunk + chunk }
+  }
+  sb.to_string()
+}
+
+fn ccb_chats(key : String, size : Int) -> ChatsKept {
+  ChatsKept::{ path: "", conn_id: 0L, chat_gen: 0, at_ms: 0L, key, version: 0L, ext_token: None, aux: "", answer: "a", size }
+}
+
+// `sql` written by another process (a connection of no `sql_db::Db`: as a handover's other station or a tool writes).
+fn ccb_external(dir : String, sql : String) -> Unit {
+  let raw = match sqlite_ffi::Db::open(dir + "/stillfail.db", sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=5000) { Ok(d) => d; Err(_) => panic("raw open") }
+  debug_assert(raw.exec(sql).is_ok(), sql)
+  let _ = raw.close()
+}
+
+// How many times `db` looked at its `PRAGMA data_version` since `mark`.
+fn ccb_data_versions(db : sql_db::Db, mark : sql_db::MeterMark) -> Int {
+  let (ran, whole) = db.ran_since(mark)
+  debug_assert(whole, "the meter told all of it")
+  let mut n = 0
+  for r in ran { if r.text.contains("data_version") { n += r.calls } }
+  n
+}
+
+fn ccb_keys_chats(c : ChatsCache) -> Array[String] {
+  let out : Array[String] = []
+  for k in c.kept { out.push(k.key) }
+  out
+}
+
+fn ccb_usage(key : String, tail : String) -> UsageKept {
+  UsageKept::{ key, path: "", conn_id: 0L, version: 0L, aux: "", to: 0L, max_at: None, tail, sig: None }
+}
+
+fn ccb_keys_usage(c : UsageCache) -> Array[String] {
+  let out : Array[String] = []
+  for k in c.kept { out.push(k.key) }
+  out
+}
+
+test "comma-cache-bounds: chats past their bytes let the least used go, one past them alone is never kept" {
+  let c = ChatsCache::new()
+  let third = OUTFLOW_CHATS_CACHE_MAX_BYTES / 3 + 1
+  c.keep("a", Some(ccb_chats("a", third)))
+  c.keep("b", Some(ccb_chats("b", third)))
+  debug_assert(ccb_keys_chats(c) == ["a", "b"] && c.bytes == 2 * third, "both under the bytes")
+  c.keep("a", Some(ccb_chats("a", third)))
+  debug_assert(ccb_keys_chats(c) == ["b", "a"], "a used last")
+  c.keep("c", Some(ccb_chats("c", third)))
+  debug_assert(ccb_keys_chats(c) == ["a", "c"] && c.bytes == 2 * third, "b, the least used, let go for the bytes")
+  c.keep("d", Some(ccb_chats("d", OUTFLOW_CHATS_CACHE_MAX_BYTES + 1)))
+  debug_assert(ccb_keys_chats(c) == ["a", "c"] && c.bytes == 2 * third, "one past the bytes alone not kept, nothing let go for it")
+  c.keep("a", Some(ccb_chats("a", OUTFLOW_CHATS_CACHE_MAX_BYTES + 1)))
+  debug_assert(ccb_keys_chats(c) == ["c"] && c.bytes == third, "and what was kept under its key let go")
+  c.keep("e", Some(ccb_chats("e", OUTFLOW_CHATS_CACHE_MAX_BYTES)))
+  debug_assert(ccb_keys_chats(c) == ["e"] && c.bytes == OUTFLOW_CHATS_CACHE_MAX_BYTES, "one at the bytes exactly kept alone")
+  for i in 0..<(OUTFLOW_CHATS_CACHE_CAP + 3) { c.keep("n" + i.to_string(), Some(ccb_chats("n" + i.to_string(), 1))) }
+  debug_assert(c.kept.length() == OUTFLOW_CHATS_CACHE_CAP && c.bytes == OUTFLOW_CHATS_CACHE_CAP, "the count still bounds")
+}
+
+test "comma-cache-bounds: chats no ask can be answered by again let go as the next is asked" (w : World) {
+  host_shim::set_world(w)
+  let dir = occ_dir("bounds-dead")
+  let writer = occ_store(dir)
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let c = ChatsCache::new()
+  let fill = fn() -> Result[(String, Bool), String] { Ok(("answer", false)) }
+  // (a chat written: what was kept before it is never answered again)
+  let _ = c.answer(reads, dir, "k0", OCC_NOW, fill)
+  occ_run(writer, "UPDATE threads SET title='Moved' WHERE id=1")
+  let _ = c.answer(reads, dir, "k1", OCC_NOW, fill)
+  debug_assert(ccb_keys_chats(c) == ["k1"], "kept before a chat was written let go: " + ccb_keys_chats(c).length().to_string())
+  // (the people files changed)
+  debug_assert(station_sys::write_file_atomic(dir + "/slack-names.json", "{}".to_bytes()), "slack-names.json")
+  let _ = c.answer(reads, dir, "k2", OCC_NOW, fill)
+  debug_assert(ccb_keys_chats(c) == ["k2"], "kept with other people files let go")
+  // (this process's commit to a table no answer reads, within the window and past it: nothing let go, nothing looked at
+  // but the file's stamp)
+  occ_run(writer, "INSERT INTO usage(id,at,session,runtime,input,cache_read,cache_write,cache_write_long,output) VALUES('u1',1,'s1','claude',1,0,0,0,1)")
+  let mark = reads.meter_mark()
+  let _ = c.answer(reads, dir, "k3", OCC_NOW + 14999L, fill)
+  debug_assert(ccb_keys_chats(c) == ["k2", "k3"], "an unrelated commit within the window: kept")
+  let _ = c.answer(reads, dir, "k4", OCC_NOW + 15000L, fill)
+  debug_assert(ccb_keys_chats(c) == ["k2", "k3", "k4"], "an unrelated commit past the window: kept")
+  let _ = c.answer(reads, dir, "k2", OCC_NOW + 600000L, fill)
+  debug_assert(ccb_keys_chats(c) == ["k3", "k4", "k2"], "past the window, the file unchanged: answered and used last")
+  debug_assert(ccb_data_versions(reads, mark) == 0, "no data_version looked at")
+  // (another process's commit: what was kept as of the stamp before it is let go as one of it is asked)
+  ccb_external(dir, "INSERT INTO usage(id,at,session,runtime,input,cache_read,cache_write,cache_write_long,output) VALUES('ux',1,'s1','claude',1,0,0,0,1)")
+  let n = OccFills::{ n: 0 }
+  let _ = c.answer(reads, dir, "k3", OCC_NOW + 700000L, fn() -> Result[(String, Bool), String] { n.n = n.n + 1; Ok(("answer", false)) })
+  debug_assert(n.n == 1 && ccb_keys_chats(c) == ["k3"], "another process wrote: read again, the others of the old stamp let go")
+  let _ = c.answer(reads, dir, "k5", OCC_NOW + 700000L, fill)
+  debug_assert(ccb_keys_chats(c) == ["k3", "k5"], "then kept")
+  debug_assert(c.bytes == 2 * "answer".length(), "bytes follow")
+  reads.close()
+  writer.close()
+  occ_rm(dir)
+}
+
+test "comma-cache-bounds: chats pruned as the keeper lets memory go, never one that could still be answered" (w : World) {
+  host_shim::set_world(w)
+  let dir = occ_dir("bounds-prune")
+  let writer = occ_store(dir)
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let c = ChatsCache::new()
+  let fill = fn() -> Result[(String, Bool), String] { Ok(("answer", false)) }
+  let _ = c.answer(reads, dir, "old", OCC_NOW, fill)
+  let mark = reads.meter_mark()
+  c.prune_stale(OCC_NOW + 3600000L, Some(reads))
+  debug_assert(ccb_keys_chats(c) == ["old"], "the file and chats unchanged: kept however old")
+  c.prune_stale(OCC_NOW + 3600000L, None)
+  debug_assert(ccb_keys_chats(c) == ["old"], "with no connection: only the chats looked at")
+  occ_run(writer, "INSERT INTO usage(id,at,session,runtime,input,cache_read,cache_write,cache_write_long,output) VALUES('u2',1,'s1','claude',1,0,0,0,1)")
+  c.prune_stale(OCC_NOW + 1000L, Some(reads))
+  debug_assert(ccb_keys_chats(c) == ["old"], "an unrelated commit of this process within the window: kept")
+  c.prune_stale(OCC_NOW + 15000L, Some(reads))
+  debug_assert(ccb_keys_chats(c) == ["old"], "an unrelated commit of this process past the window: kept")
+  debug_assert(ccb_data_versions(reads, mark) == 0, "no data_version looked at")
+  ccb_external(dir, "INSERT INTO usage(id,at,session,runtime,input,cache_read,cache_write,cache_write_long,output) VALUES('u3',1,'s1','claude',1,0,0,0,1)")
+  c.prune_stale(OCC_NOW + 1000L, Some(reads))
+  debug_assert(ccb_keys_chats(c) == ["old"], "another process's commit within the window: kept")
+  c.prune_stale(OCC_NOW + 3600000L, None)
+  debug_assert(ccb_keys_chats(c) == ["old"], "another process's commit, no connection to say it: kept")
+  c.prune_stale(OCC_NOW + 15000L, Some(reads))
+  debug_assert(c.kept.length() == 0 && c.bytes == 0, "another process's commit past the window: let go")
+  let _ = c.answer(reads, dir, "again", OCC_NOW, fill)
+  occ_run(writer, "UPDATE threads SET title='Again' WHERE id=2")
+  c.prune_stale(OCC_NOW, None)
+  debug_assert(c.kept.length() == 0, "a chat written: let go")
+  reads.close()
+  writer.close()
+  occ_rm(dir)
+}
+
+test "comma-cache-bounds: the chats and usage the keeper keeps told to stillfail heap, all taken back as cleared" {
+  let e0 = host_runtime::live_count(host_runtime::Live::ChatsCacheEntries)
+  let b0 = host_runtime::live_count(host_runtime::Live::ChatsCacheBytes)
+  let c = ChatsCache::new_live()
+  c.keep("a", Some(ccb_chats("a", 10)))
+  c.keep("b", Some(ccb_chats("b", 20)))
+  debug_assert(host_runtime::live_count(host_runtime::Live::ChatsCacheEntries) == e0 + 2, "entries told")
+  debug_assert(host_runtime::live_count(host_runtime::Live::ChatsCacheBytes) == b0 + 30, "bytes told")
+  c.keep("a", None)
+  debug_assert(host_runtime::live_count(host_runtime::Live::ChatsCacheEntries) == e0 + 1 && host_runtime::live_count(host_runtime::Live::ChatsCacheBytes) == b0 + 20, "one let go")
+  c.clear()
+  debug_assert(host_runtime::live_count(host_runtime::Live::ChatsCacheEntries) == e0 && host_runtime::live_count(host_runtime::Live::ChatsCacheBytes) == b0, "all taken back")
+  // (a test's own cache tells nothing)
+  let quiet = ChatsCache::new()
+  quiet.keep("q", Some(ccb_chats("q", 5)))
+  debug_assert(host_runtime::live_count(host_runtime::Live::ChatsCacheEntries) == e0, "a cache of its own tells nothing")
+
+  let ue0 = host_runtime::live_count(host_runtime::Live::UsageCacheEntries)
+  let ub0 = host_runtime::live_count(host_runtime::Live::UsageCacheBytes)
+  let u = UsageCache::new_live()
+  u.keep("a", Some(ccb_usage("a", "abc")))
+  u.keep("b", Some(ccb_usage("b", "defgh")))
+  debug_assert(host_runtime::live_count(host_runtime::Live::UsageCacheEntries) == ue0 + 2 && host_runtime::live_count(host_runtime::Live::UsageCacheBytes) == ub0 + 8, "usage told")
+  u.keep("b", None)
+  debug_assert(host_runtime::live_count(host_runtime::Live::UsageCacheEntries) == ue0 + 1 && host_runtime::live_count(host_runtime::Live::UsageCacheBytes) == ub0 + 3, "usage let go")
+  u.clear()
+  debug_assert(host_runtime::live_count(host_runtime::Live::UsageCacheEntries) == ue0 && host_runtime::live_count(host_runtime::Live::UsageCacheBytes) == ub0, "usage taken back")
+}
+
+test "comma-cache-bounds: usage past its bytes lets the least used go, one past them alone is never kept" {
+  let c = UsageCache::new()
+  let third = ccb_text(OUTFLOW_USAGE_CACHE_MAX_BYTES / 3 + 1)
+  c.keep("a", Some(ccb_usage("a", third)))
+  c.keep("b", Some(ccb_usage("b", third)))
+  debug_assert(ccb_keys_usage(c) == ["a", "b"] && c.bytes == 2 * third.length(), "both under the bytes")
+  c.keep("c", Some(ccb_usage("c", third)))
+  debug_assert(ccb_keys_usage(c) == ["b", "c"] && c.bytes == 2 * third.length(), "a, the least used, let go for the bytes")
+  let over = ccb_text(OUTFLOW_USAGE_CACHE_MAX_BYTES + 1)
+  c.keep("d", Some(ccb_usage("d", over)))
+  debug_assert(ccb_keys_usage(c) == ["b", "c"], "one past the bytes alone not kept")
+  c.keep("b", Some(ccb_usage("b", over)))
+  debug_assert(ccb_keys_usage(c) == ["c"] && c.bytes == third.length(), "and what was kept under its key let go")
+  for i in 0..<(OUTFLOW_USAGE_CACHE_CAP + 2) { c.keep("n" + i.to_string(), Some(ccb_usage("n" + i.to_string(), "t"))) }
+  debug_assert(c.kept.length() == OUTFLOW_USAGE_CACHE_CAP && c.bytes == OUTFLOW_USAGE_CACHE_CAP, "the count still bounds")
+}
+
+test "comma-cache-bounds: usage read with other people files or config let go as the next is asked" (w : World) {
+  host_shim::set_world(w)
+  let dir = oc_dir("bounds-aux")
+  let writer = oc_store(dir, true)
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let c = UsageCache::new()
+  let fills = OcFills::{ n: 0 }
+  let a = oc_args(OC_T0, OC_T0 + 5L * OC_HOUR)
+  let b = oc_args(OC_T0 + 1L, OC_T0 + 5L * OC_HOUR)
+  let _ = oc_answer(c, reads, dir, fills, a)
+  let _ = oc_answer(c, reads, dir, fills, b)
+  debug_assert(c.kept.length() == 2 && fills.n == 2, "both kept")
+  debug_assert(station_sys::write_file_atomic(dir + "/feishu-names.json", "{}".to_bytes()), "feishu-names.json")
+  let got = oc_answer(c, reads, dir, fills, a)
+  debug_assert(got == oc_direct(reads, dir, a) && fills.n == 3, "read again")
+  debug_assert(c.kept.length() == 1, "the other, read with the old files, let go at once: " + c.kept.length().to_string())
+  reads.close()
+  writer.close()
+  oc_rm(dir)
+}

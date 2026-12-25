@@ -1,0 +1,1403 @@
+import "base_codec"
+import "crypto"
+import "host_mesh"
+import "host_runtime"
+import "sql_db"
+import "station_replica"
+import "station_sys"
+
+fn cof_init_empty_db(data : String) -> Unit {
+  let db = match sql_db::Db::create(data + "/stillfail.db") {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  match db.exec("CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY)") {
+    Ok(_) => ()
+    Err(e) => {
+      db.close()
+      panic("create sessions: " + e.message)
+    }
+  }
+  db.close()
+}
+
+fn cof_make_copies(data : String, plane : host_mesh::PlaneInbox, handle : CopiesHandle, exports : host_runtime::BoundedChan[ExportAsk], real~ : String = "") -> Copies {
+  let real_dir = if real == "" { data } else { real }
+  Copies::{
+    data: data,
+    real: real_dir,
+    plane: plane,
+    handle: handle,
+    stop: handle.stop,
+    exports: exports,
+    here: "",
+    home: "",
+    known_rosters: false, settled: "",
+    of: Map::new(),
+    workspaces: [],
+    placed: "",
+    said: "",
+    places_due: true,
+    places_at: -1L,
+    places_tries: 0,
+    disk_at: -1L,
+    backup: station_replica::read_backup_config(base_codec::json_obj([("backup", base_codec::json_obj([("stations", base_codec::json_str("auto")), ("acceptOthers", base_codec::json_bool(true))]))])),
+    told_sessions: [],
+    told_threads: [],
+    removed_sessions: [],
+    removed_threads: [],
+    marks: [],
+    want_transcripts: false,
+    transcript_sessions: [],
+    transcript_session_set: Map::new(),
+    transcript_sessions_due: false,
+    full_transcripts_at: -1L,
+    exported: false,
+    has_full_transcripts_at: false,
+    sweeping: false,
+    gather_at: -1L,
+    last_pass_at: -1L,
+    last_transcript_pass_at: -1L,
+    transcript_passing: false,
+    transcripts_at: -1L,
+    retry_at: -1L,
+    export_tries: 0,
+    heads: Map::new(),
+    keeping: Map::new(),
+    levelling: 0,
+    relevel: Map::new(),
+    accepts: Map::new(),
+    old: Map::new(),
+    online: Map::new(),
+    hellos: Map::new(),
+    refused_at: Map::new(),
+    next: 0L,
+    hand_at: -1L,
+    hand_tries: 0,
+    hand_backoff: Map::new(),
+    hand_backoff_sets: Map::new(),
+    peer_zstd: Map::new(),
+    peer_patch: Map::new(),
+    paths: Map::new(),
+    peer_light: Map::new(),
+    peer_manifest: Map::new(),
+    removal_more: false,
+    removal_bases: Map::new(),
+    peer_deletions: Map::new(),
+    clock_ms: None,
+    sent: SentMinutes::new(),
+    not_lan: Map::new(),
+    not_lan_tries: Map::new(),
+    not_lan_probing: Map::new(),
+  }
+}
+
+fn cof_jint(j : base_codec::Json, k : String) -> Int {
+  match base_codec::json_get(j, k) {
+    Some(Num(n, _)) => n.to_int()
+    _ => -1
+  }
+}
+
+test "b2(F-13): restoring_for_overview schema, end-to-end restart failure, change notifications, and multi-data isolation" (w : World) {
+  station_sys::set_world(w)
+  let (parent, root) = rw3_tmp("cof-restore")
+  let data_a = root + "/data-a"
+  let data_b = root + "/data-b"
+  debug_assert(station_sys::mkdir_p(data_a) && station_sys::mkdir_p(data_b), "mkdir data_a/data_b")
+  cof_init_empty_db(data_a)
+  cof_init_empty_db(data_b)
+
+  let ws = "ws1"
+  let origin_a = "1111111111111111111111111111111111111111111111111111111111111111"
+  let origin_b = "2222222222222222222222222222222222222222222222222222222222222222"
+  let here_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let here_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let gen_a = "mx6n7cai-11223344"
+  let gen_b = "mx6n7cai-55667788"
+
+  // Seed a valid local kept copy in data_a (1 batch + 1 file + head.json) so restore_bring stages it.
+  let batch_bytes = "restore-batch-payload".to_bytes()
+  let batch_sha = crypto::sha256_hex(batch_bytes)
+  let batch_name = "0000000001-0000000002-" + batch_sha.slice(0, 8) + ".ndjson.zst"
+  let file_bytes = "restore-file-payload".to_bytes()
+  let file_hash = crypto::sha256_hex(file_bytes)
+  let files_map : Map[String, Int64] = Map::new()
+  files_map.set(file_hash, file_bytes.length().to_int64())
+  let head_a = station_replica::Head::{
+    v: 1,
+    origin: origin_a,
+    workspace: ws,
+    gen: gen_a,
+    name: "alpha-origin",
+    data_dir: "/old",
+    made: 100L,
+    to: 2L,
+    batches: [batch_name],
+    files: files_map,
+    light_files: None,
+    transcript_files: None,
+    transcript_manifest: None,
+    partial: false,
+    chats: 1,
+    messages: 2,
+    bytes: 64L,
+    runs: [],
+  }
+  let kept_a = kept_root(real_data(data_a)) + "/" + ws + "/" + origin_a
+  debug_assert(station_sys::mkdir_p(kept_a + "/" + gen_a + "/log"), "mkdir kept log")
+  debug_assert(station_sys::mkdir_p(kept_a + "/files"), "mkdir kept files")
+  debug_assert(station_sys::write_file_atomic(kept_a + "/" + gen_a + "/log/" + batch_name, batch_bytes), "write batch")
+  debug_assert(station_sys::write_file_atomic(kept_a + "/files/" + file_hash, file_bytes), "write file")
+  debug_assert(station_sys::write_file_atomic(kept_a + "/" + gen_a + "/head.json", station_replica::head_to_bytes(head_a)), "write head")
+
+  let h_a = rw3_make_handle(data_a)
+  let h_b = rw3_make_handle(data_b)
+  let plane = host_mesh::PlaneInbox::new()
+
+  // Reserve data_a -> notifies change bus, blocks duplicate on data_a, while data_b succeeds (multi-data isolation).
+  debug_assert(h_a.restore_begins(data_a, ws, origin_a, gen_a, from=here_a).is_ok(), "reserve data_a ok")
+  debug_assert(h_a.next_change(), "restore_begins notifies change bus")
+  debug_assert(h_a.restore_begins(data_a, ws, origin_a, gen_a, from=here_a).is_err(), "duplicate reserve data_a blocked")
+  debug_assert(h_b.restore_begins(data_b, ws, origin_b, gen_b, from="s3:missing").is_ok(), "reserve data_b isolated from data_a")
+  debug_assert(h_b.next_change(), "reserve data_b notifies its own change bus")
+
+  // Run restore_bring on data_a via real `request_restart()` channel round-trip where the consumer
+  // simulates `request_launcher_handover` returning false (e.g. Windows / no launcher).
+  let restarts_a = h_a.restarts
+  let restart_seen = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      match restarts_a.recv() {
+        Some(ask) => {
+          restart_seen.store(1)
+          let _ = ask.reply.send(false)
+        }
+        None => ()
+      }
+    })
+    h_a.restore_bring(w, data_a, plane, here_a, ws, origin_a, gen_a, here_a, "self", fn() -> Bool { h_a.request_restart() })
+  })
+  debug_assert(restart_seen.load() == 1, "restarts consumer received CopiesRestartAsk")
+  debug_assert(h_a.next_change(), "restore_bring terminal state notifies change bus")
+
+  let ov_a = h_a.overview_json(w, data_a, ws, true)
+  let ra = match base_codec::json_get(ov_a, "restoring") {
+    Some(v) => v
+    None => panic("missing restoring in overview_a")
+  }
+  debug_assert(base_codec::json_get(ra, "station").is_none(), "restoring must use origin, not station")
+  debug_assert(jstr(ra, "origin") == origin_a, "restoring.origin")
+  debug_assert(jstr(ra, "name") == "alpha-origin", "restoring.name")
+  debug_assert(jstr(ra, "workspace") == ws, "restoring.workspace")
+  debug_assert(jstr(ra, "gen") == gen_a, "restoring.gen")
+  debug_assert(jstr(ra, "from") == here_a, "restoring.from")
+  debug_assert(cof_jint(ra, "done") == 2, "restoring.done == 2 (1 batch + 1 file)")
+  debug_assert(cof_jint(ra, "total") == 2, "restoring.total == 2")
+  debug_assert(match base_codec::json_get(ra, "error") { Some(Null) => true; _ => false }, "restoring.error is null on success")
+  debug_assert(match base_codec::json_get(ra, "reason") { Some(Null) => true; _ => false }, "restoring.reason is null on success")
+  debug_assert(jtrue(ra, "restart"), "restoring.restart == true when launcher handover returns false")
+
+  // data_b is still intact after data_a finished.
+  let rb_before = restoring_for_overview(data_b, ws)
+  debug_assert(jstr(rb_before, "origin") == origin_b && jstr(rb_before, "from") == "s3:missing", "data_b unaffected by data_a")
+
+  // Run restore_bring on data_b with unconfigured S3 target -> records error & reason only on data_b and notifies change bus.
+  h_b.restore_bring(w, data_b, plane, here_b, ws, origin_b, gen_b, "s3:missing", "S3", fn() -> Bool { h_b.request_restart() })
+  debug_assert(h_b.next_change(), "restore_bring error notifies change bus")
+  let rb_after = restoring_for_overview(data_b, ws)
+  debug_assert(jstr(rb_after, "origin") == origin_b, "data_b origin preserved")
+  debug_assert(jstr(rb_after, "reason") == "gone", "data_b reason == gone")
+  debug_assert(jstr(rb_after, "error").contains("not configured"), "data_b error recorded")
+  debug_assert(!jtrue(rb_after, "restart"), "data_b restart == false")
+
+  // data_a is still unaffected after data_b failed.
+  let ra_after = restoring_for_overview(data_a, ws)
+  debug_assert(jstr(ra_after, "origin") == origin_a && jtrue(ra_after, "restart"), "data_a unaffected by data_b failure")
+
+  // Retry on data_b is allowed once error is recorded.
+  debug_assert(h_b.restore_begins(data_b, ws, origin_b, gen_b, from="s3:retry").is_ok(), "retry allowed on data_b after error")
+
+  RESTORING.with_lock(fn(m) {
+    let _ = m.remove(data_a)
+    let _ = m.remove(data_b)
+  })
+  h_a.stop()
+  h_b.stop()
+  let _ = remove_tree_under_root(parent, root)
+}
+
+test "b2(F-13): stopping old CopiesHandle does not clear new CopiesHandle overview state on same data" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("cof-handle-iso")
+  let ws = "ws1"
+  let k_old = "3333333333333333333333333333333333333333333333333333333333333333"
+  let k_new = "4444444444444444444444444444444444444444444444444444444444444444"
+
+  let h_old = rw3_make_handle(data)
+  let h_new = rw3_make_handle(data)
+  let empty_peers : ImmArray[CopiesPeerSnap] = []
+
+  h_old.overview_state.state.with_lock(fn(st) {
+    let ks : Array[CopiesKeeperSnap] = [
+      CopiesKeeperSnap::{ station: k_old, path: "lan", tier: "full", to: 10L, at: Some(100L), error: None, reason: None, partial: false, lacking: 0 },
+    ]
+    st.workspaces.set(ws, CopiesWorkspaceSnap::{ to: 10L, chats: 1, keepers: ks.to_imm(), peers: empty_peers })
+    st.empty = false
+  })
+  h_new.overview_state.state.with_lock(fn(st) {
+    let ks : Array[CopiesKeeperSnap] = [
+      CopiesKeeperSnap::{ station: k_new, path: "lan", tier: "full", to: 42L, at: Some(200L), error: None, reason: None, partial: false, lacking: 0 },
+    ]
+    st.workspaces.set(ws, CopiesWorkspaceSnap::{ to: 42L, chats: 7, keepers: ks.to_imm(), peers: empty_peers })
+    st.empty = true
+  })
+
+  // Stopping h_old on the same `data` must NOT wipe h_new's overview state.
+  h_old.stop()
+
+  let ov_new = h_new.overview_json(w, data, ws, true)
+  debug_assert(cof_jint(ov_new, "to") == 42, "h_new.to preserved after h_old.stop()")
+  debug_assert(cof_jint(ov_new, "chats") == 7, "h_new.chats preserved after h_old.stop()")
+  debug_assert(jtrue(ov_new, "empty"), "h_new.empty preserved after h_old.stop()")
+  match base_codec::json_get(ov_new, "keepers") {
+    Some(Arr(ks)) => {
+      debug_assert(ks.length() == 1, "h_new.keepers length == 1")
+      debug_assert(jstr(ks[0], "station") == k_new, "h_new.keepers[0].station == k_new")
+      debug_assert(cof_jint(ks[0], "to") == 42, "h_new.keepers[0].to == 42")
+    }
+    _ => panic("expected keepers array on h_new")
+  }
+
+  h_new.stop()
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "b2(F-13): keepers, backup.peers, and target-refusal updates publish immediately before sync" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("cof-rosters")
+  let ws = "ws1"
+  let here = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let p1 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let p2 = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+
+  let handle = rw3_make_handle(data)
+  let plane = host_mesh::PlaneInbox::new()
+  // Closed exports channel ensures places_changed cannot finish export/sync — keepers must already be published.
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(1)
+  exports.close()
+  let c = cof_make_copies(data, plane, handle, exports)
+
+  let input = plane.input
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let roster_json = base_codec::json_obj([
+        ("current", base_codec::json_bool(true)),
+        ("station", base_codec::json_str(here)),
+        ("home", base_codec::json_str(ws)),
+        ("workspaces", base_codec::json_arr([
+          base_codec::json_obj([
+            ("workspace", base_codec::json_str(ws)),
+            ("stations", base_codec::json_arr([
+              base_codec::json_str(here),
+              base_codec::json_str(p1),
+              base_codec::json_str(p2),
+            ])),
+          ]),
+        ])),
+      ])
+      match input.recv() {
+        Some(host_mesh::PlaneMessage::Rosters(reply)) => {
+          reply.tell(Ok(host_mesh::PeerAnswer::of(roster_json, None)))
+        }
+        _ => ()
+      }
+    })
+    c.rosters()
+  })
+
+  // Immediately after rosters() (before any places_changed or sync), keepers and backup.peers contain p1 and p2.
+  let ov1 = handle.overview_json(w, data, ws, true)
+  match base_codec::json_get(ov1, "keepers") {
+    Some(Arr(ks)) => {
+      debug_assert(ks.length() == 2, "rosters() immediately populates 2 keepers")
+      let mut saw_p1 = false
+      let mut saw_p2 = false
+      for k in ks {
+        if jstr(k, "station") == p1 { saw_p1 = true }
+        if jstr(k, "station") == p2 { saw_p2 = true }
+      }
+      debug_assert(saw_p1 && saw_p2, "rosters() keepers include p1 and p2")
+    }
+    _ => panic("expected keepers array after rosters()")
+  }
+  // P1-4: backup.peers lists workspace peers excluding self with acceptOthers/online flags.
+  match base_codec::json_get(jget(ov1, "backup"), "peers") {
+    Some(Arr(ps)) => {
+      debug_assert(ps.length() == 2, "backup.peers has 2 peers excluding here")
+      let mut saw_p1 = false
+      let mut saw_p2 = false
+      for p in ps {
+        if jstr(p, "station") == p1 {
+          saw_p1 = true
+          debug_assert(jtrue(p, "acceptOthers") && !jtrue(p, "online"), "p1 initially accepts=true online=false")
+        }
+        if jstr(p, "station") == p2 { saw_p2 = true }
+      }
+      debug_assert(saw_p1 && saw_p2, "backup.peers includes p1 and p2")
+    }
+    _ => panic("expected backup.peers array")
+  }
+
+  // P2-3: peer p1 refuses copies even on a probe (which returns early without running level) ->
+  // keepers must immediately drop p1 in auto mode and backup.peers must show acceptOthers=false, online=true.
+  c.heard_on(
+    p1,
+    ws,
+    false,
+    fn(_w2 : String, _p2 : String, _r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+      Err(Failed::{ refused: false, why: "unused", unreached: true })
+    },
+    fn(_hs : Array[String]) -> Result[Map[String, String], String] { Ok(Map::new()) },
+    fn() -> Int64 { 1000L },
+    fn(_msg : String) -> Unit { () },
+    fn(_w2 : String, _p2 : String) -> String { "p1" },
+    fn() -> Option[Array[String]] { None },
+    fn(_p2 : String, _w2 : String, _f : Failed, _was_away : Bool) -> (String, Bool) { ("error", false) },
+    probe=true,
+  )
+  let ov_refused = handle.overview_json(w, data, ws, true)
+  match base_codec::json_get(ov_refused, "keepers") {
+    Some(Arr(ks)) => {
+      debug_assert(ks.length() == 1 && jstr(ks[0], "station") == p2, "refusing peer p1 dropped from keepers immediately")
+    }
+    _ => panic("expected keepers array after refusal")
+  }
+  match base_codec::json_get(jget(ov_refused, "backup"), "peers") {
+    Some(Arr(ps)) => {
+      for p in ps {
+        if jstr(p, "station") == p1 {
+          debug_assert(!jtrue(p, "acceptOthers") && jtrue(p, "online"), "p1 acceptOthers=false online=true after heard_on")
+        }
+      }
+    }
+    _ => panic("expected backup.peers after refusal")
+  }
+
+  // Configure backup.stations = [p2] and call places_changed(w).
+  // Even though exports is closed (so export("places") fails and pass() never runs),
+  // places_changed must publish updated keepers immediately after read_backup(w).
+  let cfg = "{\"backup\":{\"stations\":[\"" + p2 + "\"]}}"
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", cfg.to_bytes()), "write config.json")
+  c.places_changed(w)
+
+  let ov2 = handle.overview_json(w, data, ws, true)
+  match base_codec::json_get(ov2, "keepers") {
+    Some(Arr(ks)) => {
+      debug_assert(ks.length() == 1, "places_changed() immediately updates keepers to configured [p2]")
+      debug_assert(jstr(ks[0], "station") == p2, "places_changed() keeper is p2")
+    }
+    _ => panic("expected keepers array after places_changed()")
+  }
+
+  handle.stop()
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "b2(F-13): empty station discovers restorable copies from local kept and live peers via real serve_replica" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("cof-restorable")
+  let (peer_parent, peer_data) = rw3_tmp("cof-restorable-peer")
+  let ws = "ws1"
+  let here = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let live_peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let lost_local = "1111111111111111111111111111111111111111111111111111111111111111"
+  let lost_remote = "2222222222222222222222222222222222222222222222222222222222222222"
+  let empty_remote = "3333333333333333333333333333333333333333333333333333333333333333"
+  let gen_l = "mx6n7cai-11111111"
+  let gen_r = "mx6n7cai-22222222"
+  let gen_e = "mx6n7cai-33333333"
+
+  // Seed a local kept copy of lost_local with a real batch.
+  let head_local = station_replica::Head::{
+    v: 1, origin: lost_local, workspace: ws, gen: gen_l, name: "Lost Local", data_dir: "/d",
+    made: 100L, to: 10L, batches: ["0000000001-0000000010-11111111.ndjson.zst"], files: Map::new(), light_files: None, transcript_files: None, transcript_manifest: None,
+    partial: false, chats: 3, messages: 12, bytes: 1024L, runs: [],
+  }
+  let kept_dir = kept_root(real_data(data)) + "/" + ws + "/" + lost_local + "/" + gen_l
+  debug_assert(station_sys::mkdir_p(kept_dir), "mkdir local kept")
+  debug_assert(station_sys::write_file_atomic(kept_dir + "/head.json", station_replica::head_to_bytes(head_local)), "write local head")
+
+  // Seed real kept copies on peer_data: lost_remote (with batches) and empty_remote (empty batches, must be filtered).
+  let head_remote = station_replica::Head::{
+    v: 1, origin: lost_remote, workspace: ws, gen: gen_r, name: "Lost Remote", data_dir: "/r",
+    made: 200L, to: 25L, batches: ["0000000001-0000000025-22222222.ndjson.zst"], files: Map::new(), light_files: None, transcript_files: None, transcript_manifest: None,
+    partial: false, chats: 5, messages: 30, bytes: 2048L, runs: [],
+  }
+  let peer_kept = kept_root(real_data(peer_data))
+  let peer_dir_r = peer_kept + "/" + ws + "/" + lost_remote + "/" + gen_r
+  debug_assert(station_sys::mkdir_p(peer_dir_r), "mkdir peer kept remote")
+  debug_assert(station_sys::write_file_atomic(peer_dir_r + "/head.json", station_replica::head_to_bytes(head_remote)), "write peer head remote")
+  let head_empty = station_replica::Head::{
+    v: 1, origin: empty_remote, workspace: ws, gen: gen_e, name: "Empty Remote", data_dir: "/e",
+    made: 210L, to: 0L, batches: [], files: Map::new(), light_files: None, transcript_files: None, transcript_manifest: None,
+    partial: false, chats: 0, messages: 0, bytes: 0L, runs: [],
+  }
+  let peer_dir_e = peer_kept + "/" + ws + "/" + empty_remote + "/" + gen_e
+  debug_assert(station_sys::mkdir_p(peer_dir_e), "mkdir peer kept empty")
+  debug_assert(station_sys::write_file_atomic(peer_dir_e + "/head.json", station_replica::head_to_bytes(head_empty)), "write peer head empty")
+
+  let handle = rw3_make_handle(data)
+  let peer_handle = rw3_make_handle(peer_data)
+  handle.overview_state.state.with_lock(fn(st) { st.empty = true })
+  let plane = host_mesh::PlaneInbox::new()
+  let input = plane.input
+  let peers : Array[String] = [here, live_peer]
+  let gen = handle.overview_state.enqueue_look(ws, here, peers.to_imm())
+  let _ = handle.overview_state.take_look()
+  let saw_list_whole = AtomicInt::new(0)
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      for _ in 0..<2 {
+        match input.recv() {
+          Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, reply)) => {
+            if let Ok(j) = base_codec::json_parse(raw) {
+              if jstr(j, "method") == "replica.list" && jtrue(j, "whole") {
+                saw_list_whole.store(1)
+              }
+            }
+            let peer_inbox = host_mesh::PlaneInbox::new()
+            let preq = host_mesh::PeerRequest::local(ws, here, raw, peer_inbox)
+            serve_replica(peer_data, peer_kept, preq, peer_handle, fn() -> Int64 { 1000L })
+            reply.tell(rw3_recv_answer(peer_inbox))
+          }
+          _ => break
+        }
+      }
+    })
+    handle.run_look(w, data, plane, ws, gen, here, peers.to_imm())
+  })
+
+  debug_assert(saw_list_whole.load() == 1, "discover_restorable requests replica.list with whole:true")
+  debug_assert(handle.next_change(), "run_look notifies change bus")
+  let ov = handle.overview_json(w, data, ws, true)
+  let restorable = jget(ov, "restorable")
+  debug_assert(!jtrue(restorable, "looking"), "restorable.looking == false after look completes")
+  match base_codec::json_get(restorable, "copies") {
+    Some(Arr(cs)) => {
+      debug_assert(cs.length() == 2, "discovered 2 non-empty restorable lost stations (excluding empty_remote)")
+      debug_assert(jstr(cs[0], "station") == lost_local && jstr(cs[0], "name") == "Lost Local" && cof_jint(cs[0], "chats") == 3, "lost_local entry")
+      debug_assert(jstr(cs[1], "station") == lost_remote && jstr(cs[1], "name") == "Lost Remote" && cof_jint(cs[1], "chats") == 5, "lost_remote entry")
+    }
+    _ => panic("expected restorable.copies array")
+  }
+
+  peer_handle.stop()
+  handle.stop()
+  let _ = remove_tree_under_root(peer_parent, peer_data)
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "b2(F-13): live_origins_s3 discovers legacy and catalog heads under prefix/wsTag/originTag and filters retired and empty batches" (w : World) {
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("cof-s3-origins")
+  let ws = RW3_HOME
+  let origin_legacy = "1111111111111111111111111111111111111111111111111111111111111111"
+  let origin_cat = "2222222222222222222222222222222222222222222222222222222222222222"
+  let gen_legacy = "mx6n7cai-11111111"
+  let gen_retired = "mx6n7cai-22222222"
+  let gen_live = "mx6n7cai-33333333"
+  let gen_empty = "mx6n7cai-44444444"
+
+  let base_target = test_s3_target()
+  let target = station_replica::NormalizedS3Target::{ ..base_target, prefix: "team/pfx" }
+  let key = base_codec::hex_decode(target.encryption_key).unwrap_or(Bytes::new(0))
+  let objects : Map[String, Bytes] = Map::new()
+  let url_prefix = target.endpoint + "/" + target.bucket + "/"
+  let now_fn = fn() -> Int64 { 1700000000000L }
+  let send_fn = fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let tag = fn(b : Bytes) -> String { "\"" + crypto::sha256_hex(b) + "\"" }
+    let reply = fn(status : Int, b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      let h : Map[String, String] = Map::new()
+      h.set("etag", tag(b))
+      h.set("content-length", b.length().to_string())
+      Ok(station_replica::S3HttpResponse::{ status: status, headers: h, body: b })
+    }
+    let empty = Bytes::new(0)
+    if url.contains("list-type=2") {
+      // Extract `prefix=` query param (URL-decoded `%2F` -> `/`).
+      let mut list_prefix = ""
+      let idx = url.index_of("prefix=")
+      if idx >= 0 {
+        let rest = url.slice(idx + 7, url.length())
+        let amp = rest.index_of("&")
+        let enc_p = if amp >= 0 { rest.slice(0, amp) } else { rest }
+        let segs = enc_p.split("%2F")
+        let psb = StringBuilder::new()
+        for i in 0..<segs.length() {
+          if i > 0 { psb.write_string("/") }
+          psb.write_string(segs[i])
+        }
+        list_prefix = psb.to_string()
+      }
+      let sb = StringBuilder::new()
+      sb.write_string("<ListBucketResult><IsTruncated>false</IsTruncated>")
+      for k in station_replica::sort_strings(objects.keys()) {
+        if k.starts_with(list_prefix) {
+          sb.write_string("<Contents><Key>")
+          sb.write_string(k)
+          sb.write_string("</Key></Contents>")
+        }
+      }
+      sb.write_string("</ListBucketResult>")
+      return reply(200, sb.to_bytes())
+    }
+    let path = url.slice(url_prefix.length(), url.length())
+    let old = objects.get(path)
+    if method == "GET" || method == "HEAD" {
+      return match old { Some(b) => reply(200, b); None => reply(404, empty) }
+    }
+    if method == "DELETE" {
+      let _ = objects.remove(path)
+      return reply(204, empty)
+    }
+    if method == "POST" {
+      let req_xml = body.to_string()
+      let dsb = StringBuilder::new()
+      dsb.write_string("<DeleteResult>")
+      let parts = req_xml.split("<Key>")
+      for i in 1..<parts.length() {
+        let end = parts[i].index_of("</Key>")
+        if end >= 0 {
+          let k = parts[i].slice(0, end)
+          dsb.write_string("<Deleted><Key>")
+          dsb.write_string(k)
+          dsb.write_string("</Key></Deleted>")
+        }
+      }
+      dsb.write_string("</DeleteResult>")
+      return reply(200, dsb.to_bytes())
+    }
+    if method != "PUT" { return reply(405, empty) }
+    if headers.contains("if-none-match") && old.is_some() { return reply(412, empty) }
+    if headers.contains("if-match") && (old.is_none() || headers["if-match"] != tag(old.unwrap_or(empty))) { return reply(412, empty) }
+    objects.set(path, body)
+    let written : Map[String, String] = Map::new()
+    written.set("etag", tag(body))
+    written.set("content-length", "0")
+    Ok(station_replica::S3HttpResponse::{ status: 200, headers: written, body: empty })
+  }
+  let client = station_replica::S3Client::new(target, now_fn, send_fn)
+  let sink = live_ok(station_replica::sink_for_target(target, client, now_fn, send_fn))
+
+  // 1. Seed a legacy v1 origin: `<prefix>/<wsTag>/<originTag>/head/<gen_legacy>.enc` (+ an empty-batch head that must be filtered).
+  let legacy_base = station_replica::s3_known_base(target.prefix, key, ws, origin_legacy)
+  let legacy_tag = station_replica::s3_origin_tag(key, origin_legacy)
+  let h_legacy = station_replica::Head::{
+    v: 1, origin: origin_legacy, workspace: ws, gen: gen_legacy, name: "Legacy S3", data_dir: "/l",
+    made: 100L, to: 10L, batches: ["0000000001-0000000010-11111111.ndjson.zst"], files: Map::new(), light_files: None, transcript_files: None, transcript_manifest: None,
+    partial: false, chats: 2, messages: 8, bytes: 512L, runs: [],
+  }
+  let sealed_legacy = live_ok(station_replica::sfb1_seal(
+    key,
+    station_replica::Sfb1Context::{ ws: ws, origin: legacy_tag, logical_path: "head/" + gen_legacy },
+    station_replica::head_to_bytes(h_legacy),
+    live_ok(ca_nonce()),
+  ))
+  objects.set(legacy_base + "head/" + gen_legacy + ".enc", sealed_legacy)
+
+  let h_empty = station_replica::Head::{
+    v: 1, origin: origin_legacy, workspace: ws, gen: gen_empty, name: "Empty S3", data_dir: "/l",
+    made: 110L, to: 0L, batches: [], files: Map::new(), light_files: None, transcript_files: None, transcript_manifest: None,
+    partial: false, chats: 0, messages: 0, bytes: 0L, runs: [],
+  }
+  let sealed_empty = live_ok(station_replica::sfb1_seal(
+    key,
+    station_replica::Sfb1Context::{ ws: ws, origin: legacy_tag, logical_path: "head/" + gen_empty },
+    station_replica::head_to_bytes(h_empty),
+    live_ok(ca_nonce()),
+  ))
+  objects.set(legacy_base + "head/" + gen_empty + ".enc", sealed_empty)
+
+  // 2. Seed a catalog v2 origin with a retired legacy head (`h:<gen_retired> = "-"`) and a live catalog head (`origin.enc` + `h:<gen_live>`).
+  let cat_base = station_replica::s3_known_base(target.prefix, key, ws, origin_cat)
+  let cat_tag = station_replica::s3_origin_tag(key, origin_cat)
+  let h_retired = station_replica::Head::{
+    v: 1, origin: origin_cat, workspace: ws, gen: gen_retired, name: "Retired S3", data_dir: "/c",
+    made: 150L, to: 5L, batches: ["0000000001-0000000005-55555555.ndjson.zst"], files: Map::new(), light_files: None, transcript_files: None, transcript_manifest: None,
+    partial: false, chats: 1, messages: 2, bytes: 128L, runs: [],
+  }
+  let sealed_retired = live_ok(station_replica::sfb1_seal(
+    key,
+    station_replica::Sfb1Context::{ ws: ws, origin: cat_tag, logical_path: "head/" + gen_retired },
+    station_replica::head_to_bytes(h_retired),
+    live_ok(ca_nonce()),
+  ))
+  objects.set(cat_base + "head/" + gen_retired + ".enc", sealed_retired)
+
+  let mut pin : Option[station_replica::FencePin] = None
+  let access = CatalogAccess::{
+    owner: origin_cat, formerly: false, pin: pin, check: fn() { Ok(()) },
+    save: fn(p : station_replica::FencePin, _ : Bool) -> Result[Unit, String] { pin = Some(p); Ok(()) },
+    replay: empty_catalog_replay,
+  }
+  let cat = live_ok(Catalog::open(client, ws, origin_cat, Some(access), sink=Some(sink)))
+  let view = live_ok(LiveView::new(client, ws, origin_cat, cat))
+  let h_live = station_replica::Head::{
+    v: 1, origin: origin_cat, workspace: ws, gen: gen_live, name: "Live Catalog S3", data_dir: "/c",
+    made: 200L, to: 20L, batches: ["0000000001-0000000020-33333333.ndjson.zst"], files: Map::new(), light_files: None, transcript_files: None, transcript_manifest: None,
+    partial: false, chats: 4, messages: 16, bytes: 1024L, runs: [],
+  }
+  let log_key = cat.allocate("log")
+  live_ok(view.put(log_key, "log/" + gen_live + "/0000000001-0000000020-33333333.ndjson.zst", "batch-data".to_bytes()))
+  let logs : Map[String, String] = Map::new()
+  logs.set("0000000001-0000000020-33333333.ndjson.zst", log_key)
+  let prior_heads : Map[String, LiveHead] = Map::new()
+  prior_heads.set(gen_retired, live_ok(view.read_head(gen_retired, cat_base + "head/" + gen_retired + ".enc")))
+  live_ok(view.publish(prior_heads, h_live, Map::new(), true, logs=logs))
+
+  // Run live_origins_s3 (pass data="" so Catalog::open uses read-only mode without local fence DB).
+  let stop = AtomicInt::new(0)
+  let discovered = live_ok(live_origins_s3(client, sink, target, ws, "", stop))
+  debug_assert(discovered.length() == 2, "expected 2 heads (legacy + live catalog), got " + discovered.length().to_string())
+  let mut saw_legacy = false
+  let mut saw_live = false
+  for h in discovered {
+    if h.origin == origin_legacy && h.gen == gen_legacy { saw_legacy = true }
+    if h.origin == origin_cat && h.gen == gen_live { saw_live = true }
+    debug_assert(h.gen != gen_retired, "retired head must be filtered")
+    debug_assert(h.gen != gen_empty, "empty-batch head must be filtered")
+  }
+  debug_assert(saw_legacy && saw_live, "both legacy and catalog heads discovered")
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "b2(F-13): discover_restorable respects low-disk acceptCopies and persisted heard_formerly when successor offline" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("cof-lowdisk-formerly")
+  let ws = "ws1"
+  let here = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let replaced = "5555555555555555555555555555555555555555555555555555555555555555"
+  let gen_rep = "mx6n7cai-55555555"
+
+  // Seed local kept copy of `replaced`.
+  let head_rep = station_replica::Head::{
+    v: 1, origin: replaced, workspace: ws, gen: gen_rep, name: "Replaced", data_dir: "/rep",
+    made: 100L, to: 10L, batches: ["0000000001-0000000010-11111111.ndjson.zst"], files: Map::new(), light_files: None, transcript_files: None, transcript_manifest: None,
+    partial: false, chats: 2, messages: 5, bytes: 512L, runs: [],
+  }
+  let kept_dir = kept_root(real_data(data)) + "/" + ws + "/" + replaced + "/" + gen_rep
+  debug_assert(station_sys::mkdir_p(kept_dir), "mkdir kept replaced")
+  debug_assert(station_sys::write_file_atomic(kept_dir + "/head.json", station_replica::head_to_bytes(head_rep)), "write head replaced")
+
+  let handle = rw3_make_handle(data)
+  // 1. Low-disk station sends acceptCopies:false in discover_restorable hello (using unreadable path so disk_space returns None and preserves paused state, matching replica_w3_lowdisk_manifest_test).
+  handle.disk_low.store(1)
+  handle.overview_state.state.with_lock(fn(st) { st.empty = true })
+  let plane_low = host_mesh::PlaneInbox::new()
+  let input_low = plane_low.input
+  let peers : Array[String] = [here, peer]
+  let gen_low = handle.overview_state.enqueue_look(ws, here, peers.to_imm())
+  let _ = handle.overview_state.take_look()
+  let saw_accept_false = AtomicInt::new(0)
+  let missing_data = data + "/missing-disk"
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      match input_low.recv() {
+        Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, reply)) => {
+          if let Ok(j) = base_codec::json_parse(raw) {
+            if jstr(j, "method") == "replica.hello" {
+              match base_codec::json_get(j, "acceptCopies") {
+                Some(Bool(false)) => saw_accept_false.store(1)
+                _ => ()
+              }
+            }
+          }
+          reply.tell(Err("offline"))
+        }
+        _ => ()
+      }
+    })
+    handle.run_look(w, missing_data, plane_low, ws, gen_low, here, peers.to_imm())
+  })
+  debug_assert(saw_accept_false.load() == 1, "low-disk station sends acceptCopies:false in discover_restorable hello")
+
+  // 2. Persisted heard_formerly filters out `replaced` even when successor peer is offline.
+  debug_assert(handle.overview_state.record_formerly([replaced]), "record_formerly returns true on newly heard station")
+  debug_assert(!handle.overview_state.record_formerly([replaced]), "record_formerly returns false on duplicate station")
+  let plane = host_mesh::PlaneInbox::new()
+  let input = plane.input
+  let gen = handle.overview_state.enqueue_look(ws, here, peers.to_imm())
+  let _ = handle.overview_state.take_look()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      match input.recv() {
+        Some(host_mesh::PlaneMessage::Ask(_, _, _, _, _, reply)) => reply.tell(Err("offline"))
+        _ => ()
+      }
+    })
+    handle.run_look(w, data, plane, ws, gen, here, peers.to_imm())
+  })
+
+  let ov = handle.overview_json(w, data, ws, true)
+  match base_codec::json_get(jget(ov, "restorable"), "copies") {
+    Some(Arr(cs)) => debug_assert(cs.length() == 0, "replaced station stays filtered via persisted heard_formerly even when successor is offline")
+    _ => panic("expected restorable.copies array")
+  }
+  handle.stop()
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "b2(F-13): enqueue_look coalesces >16 requests and stale run_look cannot overwrite newer generation" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("cof-look-coalesce")
+  let ws = "ws1"
+  let here = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let handle = rw3_make_handle(data)
+  handle.overview_state.state.with_lock(fn(st) { st.empty = true })
+
+  // Enqueue 24 requests across 20 workspaces without draining: none dropped, ws1 coalesced to latest.
+  for i in 0..<20 {
+    let _ = handle.overview_state.enqueue_look("ws" + i.to_string(), here, [here].to_imm())
+  }
+  let g_old = handle.overview_state.enqueue_look(ws, here, [here].to_imm())
+  let g_new = handle.overview_state.enqueue_look(ws, here, [here].to_imm())
+  let mut drained = 0
+  let mut saw_ws1_new = false
+  while true {
+    match handle.overview_state.take_look() {
+      Some((w_id, g, _, _)) => {
+        drained += 1
+        if w_id == ws {
+          debug_assert(g == g_new, "ws1 coalesced to latest gen")
+          saw_ws1_new = true
+        }
+      }
+      None => break
+    }
+  }
+  debug_assert(drained == 20 && saw_ws1_new, "all 20 distinct workspaces drained without dropping past 16")
+
+  // Run newer gen first, then seed a local kept copy and run stale gen: stale gen must not overwrite newer result.
+  let plane = host_mesh::PlaneInbox::new()
+  handle.run_look(w, data, plane, ws, g_new, here, [here].to_imm())
+  let lost = "6666666666666666666666666666666666666666666666666666666666666666"
+  let gen_l = "mx6n7cai-66666666"
+  let head_l = station_replica::Head::{
+    v: 1, origin: lost, workspace: ws, gen: gen_l, name: "Stale Visible", data_dir: "/s",
+    made: 100L, to: 10L, batches: ["0000000001-0000000010-11111111.ndjson.zst"], files: Map::new(), light_files: None, transcript_files: None, transcript_manifest: None,
+    partial: false, chats: 1, messages: 1, bytes: 64L, runs: [],
+  }
+  let kept_dir = kept_root(real_data(data)) + "/" + ws + "/" + lost + "/" + gen_l
+  debug_assert(station_sys::mkdir_p(kept_dir), "mkdir stale kept")
+  debug_assert(station_sys::write_file_atomic(kept_dir + "/head.json", station_replica::head_to_bytes(head_l)), "write stale head")
+  handle.run_look(w, data, plane, ws, g_old, here, [here].to_imm())
+
+  let ov = handle.overview_json(w, data, ws, true)
+  match base_codec::json_get(jget(ov, "restorable"), "copies") {
+    Some(Arr(cs)) => debug_assert(cs.length() == 0, "stale run_look did not overwrite newer generation")
+    _ => panic("expected restorable.copies array")
+  }
+  handle.stop()
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "b2(F-13): hand_out_of refusal and lan_went/not_lan_over refresh overview snapshot without publishable head" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("cof-target-refresh")
+  let ws = "ws1"
+  let here = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let other_origin = "7777777777777777777777777777777777777777777777777777777777777777"
+  let gen_o = "mx6n7cai-77777777"
+
+  // Seed a kept copy of other_origin so hand_out_of has something to hand over.
+  let head_o = station_replica::Head::{
+    v: 1, origin: other_origin, workspace: ws, gen: gen_o, name: "Other", data_dir: "/o",
+    made: 100L, to: 10L, batches: ["0000000001-0000000010-11111111.ndjson.zst"], files: Map::new(), light_files: None, transcript_files: None, transcript_manifest: None,
+    partial: false, chats: 1, messages: 1, bytes: 64L, runs: [],
+  }
+  let kept_dir = kept_root(real_data(data)) + "/" + ws + "/" + other_origin + "/" + gen_o
+  debug_assert(station_sys::mkdir_p(kept_dir), "mkdir kept other")
+  debug_assert(station_sys::write_file_atomic(kept_dir + "/head.json", station_replica::head_to_bytes(head_o)), "write head other")
+
+  let handle = rw3_make_handle(data)
+  let plane = host_mesh::PlaneInbox::new()
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(1)
+  let c = cof_make_copies(data, plane, handle, exports)
+  c.here = here
+  c.home = ws
+  c.workspaces = [ws]
+  c.of.set(ws, [here, peer])
+  // Note: c.heads has NO publishable head for ws.
+  c.publish_overview_snapshot()
+  match base_codec::json_get(handle.overview_json(w, data, ws, true), "keepers") {
+    Some(Arr(ks)) => debug_assert(ks.length() == 1 && jstr(ks[0], "station") == peer, "peer initially in keepers")
+    _ => panic("expected initial keepers")
+  }
+
+  // 1. hand_out_of refusal sets accepts[peer] = false and refreshes overview snapshot immediately.
+  let _ = c.hand_out_of([here, peer], peer, Failed::{ refused: true, why: "not accepting copies", unreached: false })
+  match base_codec::json_get(handle.overview_json(w, data, ws, true), "keepers") {
+    Some(Arr(ks)) => debug_assert(ks.length() == 0, "refusing peer removed from keepers immediately")
+    _ => panic("expected keepers after refusal")
+  }
+
+  // Restore accepts[peer] = true, then mark peer as not_lan and verify lan_went and not_lan_over refresh overview.
+  c.accepts.set(peer, true)
+  c.not_lan.set(peer, 5000L)
+  c.publish_overview_snapshot()
+  match base_codec::json_get(handle.overview_json(w, data, ws, true), "keepers") {
+    Some(Arr(ks)) => debug_assert(ks.length() == 0, "not_lan peer excluded from keepers")
+    _ => panic("expected keepers when not_lan")
+  }
+  c.lan_went(peer)
+  match base_codec::json_get(handle.overview_json(w, data, ws, true), "keepers") {
+    Some(Arr(ks)) => debug_assert(ks.length() == 1 && jstr(ks[0], "station") == peer, "lan_went restores peer in keepers")
+    _ => panic("expected keepers after lan_went")
+  }
+
+  c.not_lan.set(peer, 2000L)
+  c.publish_overview_snapshot()
+  match base_codec::json_get(handle.overview_json(w, data, ws, true), "keepers") {
+    Some(Arr(ks)) => debug_assert(ks.length() == 0, "not_lan peer excluded before expiry")
+    _ => panic("expected keepers before not_lan_over")
+  }
+  c.not_lan_over(3000L)
+  match base_codec::json_get(handle.overview_json(w, data, ws, true), "keepers") {
+    Some(Arr(ks)) => debug_assert(ks.length() == 0, "not_lan_over does not speculatively promote peer into keepers")
+    _ => panic("expected keepers after not_lan_over")
+  }
+  c.lan_went(peer)
+  match base_codec::json_get(handle.overview_json(w, data, ws, true), "keepers") {
+    Some(Arr(ks)) => debug_assert(ks.length() == 1 && jstr(ks[0], "station") == peer, "lan_went restores peer in keepers after probe")
+    _ => panic("expected keepers after lan_went")
+  }
+
+  handle.stop()
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "b2(F-13): empty station backup_changed triggers fresh look on S3 target add and remove with unchanged roster" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("cof-backup-look")
+  let ws = "ws1"
+  let here = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let handle = rw3_make_handle(data)
+  let plane = host_mesh::PlaneInbox::new()
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(1)
+  let c = cof_make_copies(data, plane, handle, exports)
+  c.here = here
+  c.home = ws
+  c.workspaces = [ws]
+  c.of.set(ws, [here])
+
+  // Initial empty state enqueues generation g0.
+  c.publish_overview_snapshot(empty=Some(true))
+  let g0 = match handle.overview_state.take_look() {
+    Some((w_id, g, _, _)) => { debug_assert(w_id == ws, "initial look ws"); g }
+    None => panic("expected initial look on empty station")
+  }
+
+  // 1. Add an S3 target with unchanged roster -> backup_changed enqueues fresh generation g1 > g0.
+  let cfg_with_s3 = "{\"backup\":{\"s3\":[{\"id\":\"r2\",\"name\":\"R2\",\"endpoint\":\"https://s3.example\",\"bucket\":\"b\",\"region\":\"auto\",\"accessKeyId\":\"ak\",\"secretAccessKey\":\"sk\",\"encryptionKey\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}]}}"
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", cfg_with_s3.to_bytes()), "write config with s3")
+  c.read_backup(w)
+  c.backup_changed(1000L)
+  let g1 = match handle.overview_state.take_look() {
+    Some((w_id, g, _, _)) => { debug_assert(w_id == ws && g > g0, "adding S3 target triggers fresh look gen"); g }
+    None => panic("expected fresh look after adding S3 target")
+  }
+  // Seed a prior S3 copy in restorable to prove removing the S3 target refreshes and clears it.
+  handle.overview_state.state.with_lock(fn(st) {
+    st.restorable.set(ws, "{\"copies\":[{\"station\":\"9999999999999999999999999999999999999999999999999999999999999999\",\"name\":\"Old S3\",\"gen\":\"mx6n7cai-99999999\",\"made\":1,\"to\":1,\"chats\":1,\"messages\":1,\"bytes\":10,\"from\":[{\"s3\":\"r2\",\"name\":\"R2\"}]}],\"at\":1000,\"looking\":false}")
+  })
+
+  // 2. Remove the S3 target with unchanged roster -> backup_changed enqueues fresh generation g2 > g1 and running look clears old S3 copy.
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", "{\"backup\":{\"s3\":[]}}".to_bytes()), "write config without s3")
+  c.read_backup(w)
+  c.backup_changed(2000L)
+  let g2 = match handle.overview_state.take_look() {
+    Some((w_id, g, _, _)) => { debug_assert(w_id == ws && g > g1, "removing S3 target triggers fresh look gen"); g }
+    None => panic("expected fresh look after removing S3 target")
+  }
+  handle.run_look(w, data, plane, ws, g2, here, [here].to_imm())
+  match base_codec::json_get(jget(handle.overview_json(w, data, ws, true), "restorable"), "copies") {
+    Some(Arr(cs)) => debug_assert(cs.length() == 0, "removed S3 target cleared from restorable.copies")
+    _ => panic("expected restorable.copies array after S3 removal")
+  }
+
+  handle.stop()
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "b2(F-13): record_formerly arriving mid-scan notifies change and filters restorable projection immediately" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("cof-midscan-formerly")
+  let ws = "ws1"
+  let here = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let replaced_mid = "8888888888888888888888888888888888888888888888888888888888888888"
+  let gen_m = "mx6n7cai-88888888"
+
+  // Seed local kept copy of `replaced_mid` (found during discover_restorable after peer probe).
+  let head_m = station_replica::Head::{
+    v: 1, origin: replaced_mid, workspace: ws, gen: gen_m, name: "MidScan Replaced", data_dir: "/m",
+    made: 100L, to: 10L, batches: ["0000000001-0000000010-88888888.ndjson.zst"], files: Map::new(), light_files: None, transcript_files: None, transcript_manifest: None,
+    partial: false, chats: 2, messages: 5, bytes: 512L, runs: [],
+  }
+  let kept_dir = kept_root(real_data(data)) + "/" + ws + "/" + replaced_mid + "/" + gen_m
+  debug_assert(station_sys::mkdir_p(kept_dir), "mkdir kept midscan")
+  debug_assert(station_sys::write_file_atomic(kept_dir + "/head.json", station_replica::head_to_bytes(head_m)), "write head midscan")
+
+  let handle = rw3_make_handle(data)
+  handle.overview_state.state.with_lock(fn(st) { st.empty = true })
+  let plane = host_mesh::PlaneInbox::new()
+  let input = plane.input
+  let peers : ImmArray[String] = [here, peer].to_imm()
+  let g = handle.overview_state.enqueue_look(ws, here, peers)
+  let _ = handle.overview_state.take_look()
+  let in_scan : Channel[Bool] = Channel::new(1)
+  let release_scan : Channel[Bool] = Channel::new(1)
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      // Peer ask blocks until test injects record_formerly mid-scan.
+      match input.recv() {
+        Some(host_mesh::PlaneMessage::Ask(_, _, _, _, _, reply)) => {
+          let _ = in_scan.send(true)
+          let _ = release_scan.recv()
+          reply.tell(Err("offline"))
+        }
+        _ => ()
+      }
+    })
+    spawn(s, fn() -> Unit {
+      handle.run_look(w, data, plane, ws, g, here, peers)
+    })
+
+    // Wait until discover_restorable has already read known_formerly and is mid-scan.
+    debug_assert(in_scan.recv() == Some(true), "entered mid-scan barrier")
+    // Drain the initial looking=true notification so we can observe record_formerly's own notification.
+    debug_assert(handle.next_change(), "drain looking=true change")
+    debug_assert(handle.overview_state.record_formerly([replaced_mid]), "record_formerly returns true for newly heard station")
+    debug_assert(handle.next_change(), "record_formerly notifies change bus")
+    let _ = release_scan.send(true)
+  })
+
+  // Even though discover_restorable snapshotted known_formerly before replaced_mid arrived, overview_json filters it live.
+  match base_codec::json_get(jget(handle.overview_json(w, data, ws, true), "restorable"), "copies") {
+    Some(Arr(cs)) => debug_assert(cs.length() == 0, "overview_json filters mid-scan heard_formerly live")
+    _ => panic("expected restorable.copies array")
+  }
+  handle.stop()
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "b2(F-13): single-lock look commit rejects stale generation and removed workspace deterministically" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("cof-singlelock-race")
+  let ws = "ws1"
+  let here = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let lost = "9999999999999999999999999999999999999999999999999999999999999999"
+  let gen_l = "mx6n7cai-99999999"
+
+  let head_l = station_replica::Head::{
+    v: 1, origin: lost, workspace: ws, gen: gen_l, name: "Race Lost", data_dir: "/r",
+    made: 100L, to: 10L, batches: ["0000000001-0000000010-99999999.ndjson.zst"], files: Map::new(), light_files: None, transcript_files: None, transcript_manifest: None,
+    partial: false, chats: 1, messages: 1, bytes: 64L, runs: [],
+  }
+  let kept_dir = kept_root(real_data(data)) + "/" + ws + "/" + lost + "/" + gen_l
+  debug_assert(station_sys::mkdir_p(kept_dir), "mkdir kept race")
+  debug_assert(station_sys::write_file_atomic(kept_dir + "/head.json", station_replica::head_to_bytes(head_l)), "write head race")
+
+  let handle = rw3_make_handle(data)
+  let plane = host_mesh::PlaneInbox::new()
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(1)
+  let c = cof_make_copies(data, plane, handle, exports)
+  c.here = here
+  c.home = ws
+  c.workspaces = [ws]
+  c.of.set(ws, [here, peer])
+  c.publish_overview_snapshot(empty=Some(true))
+  let g1 = match handle.overview_state.take_look() {
+    Some((_, g, _, _)) => g
+    None => panic("expected g1")
+  }
+
+  // Case A: g1 pauses mid-scan; g2 is enqueued while g1 is in-flight; releasing g1 must NOT commit over g2.
+  let entered_a : Channel[Bool] = Channel::new(1)
+  let release_a : Channel[Bool] = Channel::new(1)
+  let input = plane.input
+  let peers : ImmArray[String] = [here, peer].to_imm()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      match input.recv() {
+        Some(host_mesh::PlaneMessage::Ask(_, _, _, _, _, reply)) => {
+          let _ = entered_a.send(true)
+          let _ = release_a.recv()
+          reply.tell(Err("offline"))
+        }
+        _ => ()
+      }
+    })
+    spawn(s, fn() -> Unit {
+      handle.run_look(w, data, plane, ws, g1, here, peers)
+    })
+    debug_assert(entered_a.recv() == Some(true), "g1 entered barrier")
+    let g2 = handle.overview_state.enqueue_look(ws, here, peers)
+    debug_assert(g2 > g1, "g2 supersedes g1")
+    let _ = release_a.send(true)
+  })
+  // Because g1 was superseded before commit, restorable.looking must still be true and copies still empty.
+  let rest_a = jget(handle.overview_json(w, data, ws, true), "restorable")
+  debug_assert(jtrue(rest_a, "looking"), "superseded g1 did not commit looking=false")
+  match base_codec::json_get(rest_a, "copies") {
+    Some(Arr(cs)) => debug_assert(cs.length() == 0, "superseded g1 did not commit stale copies")
+    _ => panic("expected restorable.copies array after g1")
+  }
+
+  // Case B: g2 pauses mid-scan; workspace ws is removed via publish_overview_snapshot (atomically clearing look_pending/look_latest_gen/restorable); releasing g2 must NOT resurrect restorable.
+  let g2 = match handle.overview_state.take_look() {
+    Some((_, g, _, _)) => g
+    None => panic("expected g2 in pending")
+  }
+  let entered_b : Channel[Bool] = Channel::new(1)
+  let release_b : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      match input.recv() {
+        Some(host_mesh::PlaneMessage::Ask(_, _, _, _, _, reply)) => {
+          let _ = entered_b.send(true)
+          let _ = release_b.recv()
+          reply.tell(Err("offline"))
+        }
+        _ => ()
+      }
+    })
+    spawn(s, fn() -> Unit {
+      handle.run_look(w, data, plane, ws, g2, here, peers)
+    })
+    debug_assert(entered_b.recv() == Some(true), "g2 entered barrier")
+    c.workspaces = []
+    c.publish_overview_snapshot()
+    let _ = release_b.send(true)
+  })
+  debug_assert(jget(handle.overview_json(w, data, ws, true), "restorable") is Null, "removed workspace restorable stays null after in-flight g2 finishes")
+
+  handle.stop()
+  let _ = remove_tree_under_root(parent, data)
+}
+
+// Snapshot-projection test for retiring/taking (from disk) and partial/lacking (from Keeping).
+test "b2(F-13): overview.copies projects retiring/taking from disk and partial/lacking from Keeping" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("cof-retire-partial")
+  let ws = "ws1"
+  let here = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let orig_taking = "3333333333333333333333333333333333333333333333333333333333333333"
+  let orig_took = "4444444444444444444444444444444444444444444444444444444444444444"
+
+  // P2-1: write retiring.json and taking/*.json on disk.
+  debug_assert(station_sys::mkdir_p(data + "/replica/taking"), "mkdir taking")
+  let retiring_raw = "{\"workspace\":\"ws1\",\"to\":\"" + peer + "\",\"toName\":\"Peer B\",\"by\":\"u1\",\"at\":1234,\"step\":\"sending\",\"done\":2,\"total\":5,\"error\":\"timeout\",\"reason\":\"offline\",\"accountsLeft\":1}"
+  debug_assert(station_sys::write_file_atomic(data + "/replica/retiring.json", retiring_raw.to_bytes()), "write retiring.json")
+  let taking_active = "{\"origin\":\"" + orig_taking + "\",\"workspace\":\"ws1\",\"name\":\"Old A\",\"step\":\"staging\",\"error\":null}"
+  let taking_done = "{\"origin\":\"" + orig_took + "\",\"workspace\":\"ws1\",\"name\":\"Old B\",\"step\":\"took\",\"error\":null}"
+  debug_assert(station_sys::write_file_atomic(data + "/replica/taking/" + orig_taking + ".json", taking_active.to_bytes()), "write taking active")
+  debug_assert(station_sys::write_file_atomic(data + "/replica/taking/" + orig_took + ".json", taking_done.to_bytes()), "write taking took")
+
+  let handle = rw3_make_handle(data)
+  let plane = host_mesh::PlaneInbox::new()
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(1)
+  let c = cof_make_copies(data, plane, handle, exports)
+  c.here = here
+  c.home = ws
+  c.workspaces = [ws]
+  c.of.set(ws, [here, peer])
+
+  // P2-2: simulate partial head written during level (partial=true, lacking=3) then full completion (partial=false, lacking=0).
+  let k = c.keeping_of(ws + "\n" + peer)
+  k.to = 15L
+  k.at = 500L
+  k.partial = true
+  k.lacking = 3
+  c.publish_overview_snapshot()
+
+  let ov1 = handle.overview_json(w, data, ws, true)
+  let ret = jget(ov1, "retiring")
+  debug_assert(jstr(ret, "workspace") == ws && jstr(ret, "step") == "sending", "retiring projected")
+  debug_assert(jtrue(ret, "cancellable") && jtrue(ret, "retriable") && jtrue(ret, "home"), "retiring flags projected")
+  match base_codec::json_get(ov1, "taking") {
+    Some(Arr(ts)) => {
+      debug_assert(ts.length() == 1 && jstr(ts[0], "origin") == orig_taking && jstr(ts[0], "step") == "staging", "taking excludes step=took")
+    }
+    _ => panic("expected taking array")
+  }
+  match base_codec::json_get(ov1, "keepers") {
+    Some(Arr(ks)) => {
+      debug_assert(ks.length() == 1 && jtrue(ks[0], "partial") && cof_jint(ks[0], "lacking") == 3, "partial=true lacking=3 projected")
+    }
+    _ => panic("expected keepers array")
+  }
+
+  // Full completion clears partial and lacking.
+  k.partial = false
+  k.lacking = 0
+  c.publish_overview_snapshot()
+  let ov2 = handle.overview_json(w, data, ws, true)
+  match base_codec::json_get(ov2, "keepers") {
+    Some(Arr(ks)) => {
+      debug_assert(ks.length() == 1 && !jtrue(ks[0], "partial") && cof_jint(ks[0], "lacking") == 0, "partial=false lacking=0 after completion")
+    }
+    _ => panic("expected keepers array after completion")
+  }
+
+  handle.stop()
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "L3(Rank 1): places_changed and backup_changed skip export on empty idle station and run for every positive trigger" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("cof-rank1-lazy")
+  let ws = "ws1"
+  let here = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let handle = rw3_make_handle(data)
+  let plane = host_mesh::PlaneInbox::new()
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(4)
+  let c = cof_make_copies(data, plane, handle, exports)
+  c.here = here
+  c.home = ws
+  c.known_rosters = true
+  c.workspaces = [ws]
+  c.of.set(ws, [here])
+  c.said = "{\"current\":true}"
+
+  // 1. Empty idle station (no S3, no peer keepers, no pending removals/told, no replica/ dir):
+  //    places_changed sends `places` alone and skips `pass`, leaving `exported == false`.
+  //    Startup backup_changed (from watch_backup_config_fd) also skips scheduling `gather_at`.
+  let seen_empty : Mutex[Array[String]] = Mutex::new([])
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while true {
+        match exports.recv() {
+          Some(ask) => {
+            let kind = match base_codec::json_parse(ask.line) { Ok(j) => jstr(j, "type"); Err(_) => "bad" }
+            seen_empty.with_lock(fn(xs) { xs.push(kind) })
+            let reply = if kind == "pass" { "{\"heads\":{},\"more\":false,\"empty\":true}" } else { "{}" }
+            let _ = ask.reply.send(Ok(reply))
+          }
+          None => break
+        }
+      }
+    })
+    c.places_changed(w)
+    // Empty `replica/` or unrelated sibling state like `replica/handover/` still skips `pass` and `gather_at`.
+    debug_assert(station_sys::mkdir_p(data + "/replica/handover"), "mkdir replica/handover dir")
+    debug_assert(!c.has_replica_work(), "replica/handover alone still skips pass")
+    c.places_changed(w)
+    c.backup_changed(1000L)
+    debug_assert(c.gather_at == -1L, "empty idle backup_changed with replica/handover does not schedule gather_at")
+    exports.close()
+  })
+  seen_empty.with_lock(fn(xs) {
+    debug_assert(xs.length() == 2 && xs[0] == "places" && xs[1] == "places", "empty station sent only places, never pass")
+  })
+  debug_assert(!c.exported && c.placed == c.said, "places recorded without running export pass")
+
+  // 2. Unit coverage of every positive trigger in has_replica_work() and backup_changed().
+  c.exported = true
+  debug_assert(c.has_replica_work(), "exported == true triggers pass")
+  c.exported = false
+
+  c.retry_at = 100L
+  debug_assert(c.has_replica_work(), "retry_at >= 0 triggers pass")
+  c.retry_at = -1L
+
+  c.backup.s3.push(test_s3_target())
+  debug_assert(c.has_replica_work(), "enabled S3 target triggers pass")
+  c.backup_changed(1000L)
+  debug_assert(c.gather_at == 1000L + GATHER_MS, "backup_changed schedules gather_at when S3 target enabled")
+  c.gather_at = -1L
+  c.backup.s3.clear()
+
+  c.of.set(ws, [here, peer])
+  // Default config disables peer backup, so a peer in the roster alone does not schedule replica work.
+  c.backup = station_replica::read_backup_config(base_codec::json_null())
+  debug_assert(!c.has_replica_work(), "default off backup with peer in roster has no replica work")
+  c.backup = station_replica::read_backup_config(base_codec::json_obj([("backup", base_codec::json_obj([("stations", base_codec::json_str("auto")), ("acceptOthers", base_codec::json_bool(true))]))]))
+  debug_assert(c.has_replica_work(), "non-empty targets(ws) triggers pass")
+  c.backup_changed(2000L)
+  debug_assert(c.gather_at == 2000L + GATHER_MS, "backup_changed schedules gather_at when peer keeper exists")
+  c.gather_at = -1L
+  c.of.set(ws, [here])
+
+  c.removal_more = true
+  debug_assert(c.has_replica_work(), "removal_more triggers pass")
+  c.removal_more = false
+
+  c.removed_sessions.push(base_codec::json_obj([("key", base_codec::json_str("chat:r"))]))
+  debug_assert(c.has_replica_work(), "removed_sessions triggers pass")
+  c.removed_sessions.clear()
+
+  c.removed_threads.push(base_codec::json_obj([("id", base_codec::json_int64(1L))]))
+  debug_assert(c.has_replica_work(), "removed_threads triggers pass")
+  c.removed_threads.clear()
+
+  c.removal_bases.set(ws, None)
+  debug_assert(c.has_replica_work(), "removal_bases triggers pass")
+  c.removal_bases.clear()
+
+  c.told_sessions.push("chat:s")
+  debug_assert(c.has_replica_work(), "told_sessions triggers pass")
+  c.told_sessions.clear()
+
+  c.told_threads.push(42L)
+  debug_assert(c.has_replica_work(), "told_threads triggers pass")
+  c.told_threads.clear()
+
+  c.marks.push(base_codec::json_obj([("table", base_codec::json_str("pins"))]))
+  debug_assert(c.has_replica_work(), "marks triggers pass")
+  c.marks.clear()
+
+  c.want_transcripts = true
+  debug_assert(c.has_replica_work(), "want_transcripts triggers pass")
+  c.want_transcripts = false
+
+  c.transcript_sessions.push("chat:t")
+  debug_assert(c.has_replica_work(), "transcript_sessions triggers pass")
+  c.transcript_sessions.clear()
+
+  // includeTranscripts=true with mode=auto sets want_transcripts in backup_changed and schedules gather_at.
+  c.backup = station_replica::read_backup_config(base_codec::json_obj([("backup", base_codec::json_obj([("stations", base_codec::json_str("auto")), ("includeTranscripts", base_codec::json_bool(true))]))]))
+  c.backup_changed(3000L)
+  debug_assert(c.want_transcripts && c.gather_at == 3000L + GATHER_MS, "backup_changed schedules gather_at when wants_transcripts is true")
+  c.want_transcripts = false
+  c.gather_at = -1L
+  c.backup = station_replica::read_backup_config(base_codec::json_null())
+
+  debug_assert(!c.has_replica_work(), "baseline returns false again after clearing triggers")
+
+  // 3. Existing on-disk state in data/replica triggers pass (and symlinked real/replica also triggers pass).
+  debug_assert(station_sys::write_file_atomic(data + "/replica/export.db", "state".to_bytes()), "seed export.db")
+  debug_assert(c.has_replica_work(), "non-empty data/replica triggers pass")
+  let exports_disk : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(4)
+  let c_disk = cof_make_copies(data, plane, handle, exports_disk)
+  c_disk.here = here
+  c_disk.home = ws
+  c_disk.known_rosters = true
+  c_disk.workspaces = [ws]
+  c_disk.of.set(ws, [here])
+  c_disk.said = "{\"current\":true}"
+  let seen_disk : Mutex[Array[String]] = Mutex::new([])
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while true {
+        match exports_disk.recv() {
+          Some(ask) => {
+            let kind = match base_codec::json_parse(ask.line) { Ok(j) => jstr(j, "type"); Err(_) => "bad" }
+            seen_disk.with_lock(fn(xs) { xs.push(kind) })
+            let reply = if kind == "pass" { "{\"heads\":{},\"more\":false,\"empty\":true}" } else { "{}" }
+            let _ = ask.reply.send(Ok(reply))
+          }
+          None => break
+        }
+      }
+    })
+    c_disk.places_changed(w)
+    exports_disk.close()
+  })
+  seen_disk.with_lock(fn(xs) {
+    debug_assert(xs.length() == 2 && xs[0] == "places" && xs[1] == "pass", "existing replica/ state runs places then pass")
+  })
+  debug_assert(c_disk.exported, "exported becomes true when pass runs")
+
+  // Symlinked `real` distinct from `data`.
+  let (sym_parent, sym_real) = rw3_tmp("cof-rank1-real")
+  let sym_link = sym_parent + "/link-data"
+  debug_assert(station_sys::mkdir_p(sym_real + "/replica"), "mkdir real replica")
+  debug_assert(station_sys::write_file_atomic(sym_real + "/replica/export.db", "state".to_bytes()), "seed real export.db")
+  debug_assert(station_sys::symlink(sym_real, sym_link), "symlink data -> real")
+  let c_sym = cof_make_copies(sym_link, plane, handle, host_runtime::BoundedChan::new(1), real=sym_real)
+  c_sym.here = here
+  c_sym.home = ws
+  c_sym.workspaces = [ws]
+  c_sym.of.set(ws, [here])
+  debug_assert(c_sym.has_replica_work(), "non-empty real/replica export.db triggers pass when real != data")
+  debug_assert(is_replica_export_entry("own") && is_replica_export_entry("chunks") && is_replica_export_entry("manifests"), "export subdirs match")
+  debug_assert(is_replica_export_entry("export.db-wal") && is_replica_export_entry("fold.db") && is_replica_export_entry(".pass-spool-1-0.ndjson"), "sidecars and spools match")
+  debug_assert(!is_replica_export_entry("handover") && !is_replica_export_entry("awaiting") && !is_replica_export_entry("history.json"), "sibling dirs ignored")
+
+  handle.stop()
+  let _ = remove_tree_under_root(sym_parent, sym_real)
+  let _ = remove_tree_under_root(sym_parent, sym_link)
+  let _ = remove_tree_under_root(parent, data)
+}
+
+// The rosters as the plane says them: `home` and each of `ins` with `peer` in it. Whatever else the plane was asked (a
+// hello of the turn before) is let go of unanswered; `Stop` is this turn's end, sent once `rosters_changed` came back.
+fn cof_told(w : World, c : Copies, plane : host_mesh::PlaneInbox, here : String, home : String, ins : Array[String], peer : String) -> Unit {
+  let list : Array[base_codec::Json] = []
+  for ws in ins { list.push(base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("stations", base_codec::json_arr([base_codec::json_str(peer)]))])) }
+  let said = base_codec::json_stringify(base_codec::json_obj([
+    ("current", base_codec::json_bool(true)), ("station", base_codec::json_str(here)), ("home", base_codec::json_str(home)), ("workspaces", base_codec::json_arr(list)),
+  ]))
+  let input = plane.input
+  let answered = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while true {
+        match input.recv() {
+          Some(host_mesh::PlaneMessage::Rosters(reply)) => match base_codec::json_parse(said) {
+            Ok(j) => { reply.tell(Ok(host_mesh::PeerAnswer::of(j, None))); let _ = answered.fetch_add(1) }
+            Err(e) => panic("the rosters said do not read: " + e)
+          }
+          Some(host_mesh::PlaneMessage::Stop(_)) | None => break
+          _ => ()
+        }
+      }
+    })
+    c.rosters_changed(w)
+    let _ = input.send(host_mesh::PlaneMessage::Stop(Channel::new(1)))
+  })
+  debug_assert(answered.load() > 0, "the rosters were read anew")
+}
+
+test "the copies kept of a workspace this station takes no members of now stay, and go once it left" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("cof-left-out")
+  let here = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let handle = rw3_make_handle(data)
+  let plane = host_mesh::PlaneInbox::new()
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(1)
+  let c = cof_make_copies(data, plane, handle, exports)
+  let kept = kept_root(data) + "/ws2/" + peer + "/mx6n7cai-11223344"
+  debug_assert(station_sys::mkdir_p(kept) && station_sys::mkdir_p(data + "/mesh"), "mkdir")
+  debug_assert(station_sys::write_file_atomic(kept + "/head.json", "{}".to_bytes()), "head")
+  let joined = "{\"workspace\":\"ws2\",\"workspace_name\":\"ws2\",\"name\":\"s\",\"peers\":[],\"revocations\":[],\"locked\":true}"
+  scope(w, fn(s : Scope) -> Unit {
+    // (the export, which answers all it is asked)
+    spawn(s, fn() -> Unit { while let Some(ask) = exports.recv() { let _ = ask.reply.send(Ok("{}")) } })
+    let cloud = fn(joined : String) -> String { "{\"station\":\"" + here + "\",\"workspace\":\"ws1\",\"joined\":[" + joined + "]}" }
+    let removed = "{\"station\":\"" + here + "\",\"workspace\":\"ws2\",\"joined\":[],\"removed_at\":1}"
+    // (then what it is in cannot be told: no file, one that does not read, one that names none. Left, or removed: gone)
+    for step in [(cloud(joined), true), ("", true), ("{", true), ("{}", true), (cloud(""), false), (removed, false)] {
+      debug_assert(station_sys::mkdir_p(kept) && station_sys::write_file_atomic(kept + "/head.json", "{}".to_bytes()), "a copy")
+      let _ = station_sys::unlink(data + "/mesh/cloud.json")
+      debug_assert(step.0 == "" || station_sys::write_file_atomic(data + "/mesh/cloud.json", step.0.to_bytes()), "cloud")
+      c.places_due = true
+      cof_told(w, c, plane, here, "ws1", ["ws1"], peer)
+      debug_assert(station_sys::lstat_raw(kept + "/head.json").is_some() == step.1, "kept: " + step.1.to_string() + " for " + step.0)
+    }
+    exports.close()
+  })
+  handle.stop()
+  let _ = remove_tree_under_root(parent, data)
+}

@@ -1,0 +1,131 @@
+import "base_codec"
+import "station_sys"
+
+fn login_test_capture(screen : String, address : String, owner : String, farview : Bool) -> ScreenCapture {
+  let base = ScreenCapture::from_backend(screen, "Sign in", fn(_, _) { Ok(None) }, fn(_, _, _) { Ok(()) })
+  ScreenCapture::{ ..base, address, owner, farview }
+}
+
+fn packet_json(pkt : String) -> base_codec::Json {
+  // screen_packet(3, body) prefixes 5 header bytes (1 kind + 4 big-endian length).
+  let body = pkt.slice(5, pkt.length())
+  match base_codec::json_parse(body) {
+    Ok(doc) => doc
+    Err(e) => panic("invalid screen_state JSON: " + e + " raw=" + body)
+  }
+}
+
+fn json_is_true(doc : base_codec::Json, key : String) -> Bool {
+  match base_codec::json_get(doc, key) {
+    Some(Bool(true)) => true
+    _ => false
+  }
+}
+
+test "screen_state omits userTab for isolated login tabs and keeps openUrl for non-farview tabs" {
+  let views = ScreenViews::new()
+
+  // 1. Isolated login tab (`browser:<32hex>`, owner == "", farview == false): openUrl=true, NO userTab.
+  let login_doc = packet_json(screen_state(views, login_test_capture("browser:11111111111111111111111111111111", "https://login.example.com/auth", "", false), None))
+  debug_assert(base_codec::json_get(login_doc, "userTab").is_none(), "login tab must not advertise userTab: true")
+  debug_assert(json_is_true(login_doc, "openUrl"), "login tab must advertise openUrl: true")
+
+  // 2. Normal user tab (`browser:u_0123456789ab`, owner == "", farview == false): BOTH userTab=true and openUrl=true.
+  let user_doc = packet_json(screen_state(views, login_test_capture("browser:u_0123456789ab", "https://docs.example.com/", "", false), None))
+  debug_assert(json_is_true(user_doc, "userTab"), "user tab must advertise userTab: true")
+  debug_assert(json_is_true(user_doc, "openUrl"), "user tab must advertise openUrl: true")
+
+  // 3. Farview tab (owner == "", farview == true): no openUrl.
+  let fv_doc = packet_json(screen_state(views, login_test_capture("browser:22222222222222222222222222222222", "https://login.example.com/", "", true), None))
+  debug_assert(base_codec::json_get(fv_doc, "openUrl").is_none(), "farview tab must not advertise openUrl: true")
+  debug_assert(base_codec::json_get(fv_doc, "userTab").is_none(), "farview login tab must not advertise userTab: true")
+
+  // 4. Agent-owned tab (owner != ""): neither userTab nor openUrl.
+  let agent_doc = packet_json(screen_state(views, login_test_capture("browser:33333333333333333333333333333333", "https://docs.example.com/", "chat:c1", false), None))
+  debug_assert(base_codec::json_get(agent_doc, "userTab").is_none(), "agent tab must not advertise userTab")
+  debug_assert(base_codec::json_get(agent_doc, "openUrl").is_none(), "agent tab must not advertise openUrl")
+}
+
+test "BrowserScreenInfo::shape includes openUrl iff not farview" {
+  let views = ScreenViews::new()
+  let chrome_info = BrowserScreenInfo::{
+    id: "browser:11111111111111111111111111111111",
+    owner: "",
+    title: "Sign in",
+    url: "https://login.example.com/",
+    farview: false,
+    closable: true,
+  }
+  let chrome_shape = chrome_info.shape(views)
+  debug_assert(json_is_true(chrome_shape, "openUrl"), "non-farview BrowserScreenInfo must emit openUrl: true")
+  debug_assert(base_codec::json_get(chrome_shape, "userTab").is_none(), "login BrowserScreenInfo must not emit userTab")
+
+  let fv_info = BrowserScreenInfo::{ ..chrome_info, farview: true }
+  let fv_shape = fv_info.shape(views)
+  debug_assert(base_codec::json_get(fv_shape, "openUrl").is_none(), "farview BrowserScreenInfo must omit openUrl")
+
+  let agent_info = BrowserScreenInfo::{ ..chrome_info, owner: "chat:c1", closable: true }
+  let agent_shape = agent_info.shape(views)
+  debug_assert(json_is_true(agent_shape, "closable"), "agent BrowserScreenInfo must emit closable: true")
+  debug_assert(base_codec::json_get(agent_shape, "openUrl").is_none(), "agent BrowserScreenInfo must omit openUrl")
+}
+
+test "browser shutdown rejects pending LoginScreenAction and OpenLoginSibling commands" {
+  let act_reply : Channel[Result[Unit, (Int, String)]] = Channel::new(1)
+  let sib_reply : Channel[Result[String, (Int, String)]] = Channel::new(1)
+  reject_browser_cmd(BrowserCmd::LoginScreenAction("11111111111111111111111111111111", "ws1", "reload", "", act_reply))
+  reject_browser_cmd(BrowserCmd::OpenLoginSibling("11111111111111111111111111111111", "ws1", "", sib_reply))
+  debug_assert(act_reply.try_recv() is Ok(Some(Err((503, "connects actor stopped")))), "LoginScreenAction rejected on stop")
+  debug_assert(sib_reply.try_recv() is Ok(Some(Err((503, "connects actor stopped")))), "OpenLoginSibling rejected on stop")
+}
+
+test "browser shutdown rejects pending CloseAgentScreen command" {
+  let close_reply : Channel[Result[Unit, (Int, String)]] = Channel::new(1)
+  reject_browser_cmd(BrowserCmd::CloseAgentScreen("browser:11111111111111111111111111111111", "chat:c1", close_reply))
+  debug_assert(close_reply.try_recv() is Ok(Some(Err((503, "connects actor stopped")))), "CloseAgentScreen rejected on stop")
+}
+
+test "close_agent_screen rejects invalid target, stopped Chrome, and missing owner context with 404" (w : World) {
+  station_sys::set_world(w)
+  let host = ChromeHost::new(make_temp_dir("close-agent-404"), UserBrowserScreens::load("", false), host_runtime::CancelToken::new())
+  debug_assert(host.close_agent_screen(w, "browser:not-hex", "chat:c1") is Err((404, _)), "invalid target returns 404")
+  debug_assert(host.close_agent_screen(w, "browser:11111111111111111111111111111111", "chat:c1") is Err((404, _)), "stopped Chrome returns 404")
+  let data = make_temp_dir("agent-route-405")
+  let box_res : Result[host_runtime::Mailbox[ConnectsCmd], String] = host_runtime::Mailbox::new(4)
+  let box = match box_res { Ok(m) => m; Err(e) => panic(e) }
+  let browser_res : Result[host_runtime::Mailbox[BrowserCmd], String] = host_runtime::Mailbox::new(4)
+  let browser = match browser_res { Ok(m) => m; Err(e) => panic(e) }
+  let screen_views = ScreenViews::new()
+  let simulator_types : Mutex[Map[String,SimDeviceType]] = Mutex::new(Map::new())
+  let handle = ConnectsHandle::{
+    box,
+    browser,
+    browser_archives: Mutex::new(Map::new()),
+    running_browsers: Mutex::new([]),
+    data_dir: data,
+    hub_cmds: Channel::new(4),
+    drive: DriveHttpState::open(data, 0L),
+    screen_views,
+    simulator_debug: None,
+    simulator_types,
+    simulator_chrome_cache: Mutex::new(Map::new()),
+    simulators: SimulatorScreens::new(screen_views, None, simulator_types),
+    android_screens: None,
+    user_screens: UserBrowserScreens::load(data, false),
+    open_terminals: AtomicInt::new(0),
+    screen_service: None,
+    desktop_clipboard: false,
+    permission_watch: Mutex::new(None),
+    watches: None,
+    stops: Mutex::new(None),
+    people: PeopleNames::new(),
+  }
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let agent_id = "browser:11111111111111111111111111111111"
+  let reload_rep = match handle.desktop_screen_route(words, "POST", "/screens/" + agent_id + "/reload", false, "alice", agent_screen=agent_id) { Some(r) => r; None => panic("agent reload 405") }
+  let open_rep = match handle.desktop_screen_route(words, "POST", "/screens/" + agent_id + "/open-url", false, "alice", agent_screen=agent_id) { Some(r) => r; None => panic("agent open-url 405") }
+  debug_assert(reload_rep.status == 405, "agent reload returns 405")
+  debug_assert(open_rep.status == 405, "agent open-url returns 405")
+  box.stop()
+  browser.stop()
+}

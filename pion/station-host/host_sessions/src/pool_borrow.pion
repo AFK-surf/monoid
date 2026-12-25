@@ -54,15 +54,19 @@ fn workspace_runtime_candidates(
   runtime : String,
   ws : Option[String],
   home : Option[String],
+  snap~ : Option[ProfileStatusSnapshot] = None,
+  console_only~ : Bool = false,
 ) -> Array[station_drivers::Profile] {
   let out : Array[station_drivers::Profile] = []
   let raw = match prop(cfg, "profiles") { Arr(v) => v; _ => return out }
+  let positions = Some(first_profile_positions(raw))
+  let snap = ProfileStatusSnapshot::given_or_load(snap, db)
   for entry in raw {
     let id = field(entry, "id")
     if id == "" { continue }
-    let prof = match failover_profile_config(w, cfg, data, id, runtime) { Ok(p) => p; Err(_) => continue }
-    if !profile_allowed_in(entry, prof, ws, home) || !failover_borrowed_serves(w, cfg, data, id, ws, home) { continue }
-    out.push(live_catalog(db, prof))
+    let prof = match failover_profile_config(w, cfg, data, id, runtime, positions~) { Ok(p) => p; Err(_) => continue }
+    if !profile_allowed_in(entry, prof, ws, home, console_only~) || !failover_borrowed_serves(w, cfg, data, id, ws, home, positions~) { continue }
+    out.push(snap.live_catalog(prof))
   }
   out
 }
@@ -80,8 +84,10 @@ fn resolve_pool_scope(
   listed : Array[String],
   ws : Option[String],
   home : Option[String],
+  snap~ : Option[ProfileStatusSnapshot] = None,
+  console_only~ : Bool = false,
 ) -> (Array[String], Bool) {
-  let candidates = workspace_runtime_candidates(w, db, cfg, data, runtime, ws, home)
+  let candidates = workspace_runtime_candidates(w, db, cfg, data, runtime, ws, home, snap~, console_only~)
   let strict = any_candidate_serves_model(candidates, model)
   if listed.length() == 0 { return ([], strict) }
   for p in candidates {
@@ -139,18 +145,25 @@ fn maybe_return_to_pool(
   model : Option[String],
   listed : Array[String],
   ws : Option[String],
+  snap~ : Option[ProfileStatusSnapshot] = None,
 ) -> Option[String] {
-  if listed.length() == 0 || has_name(listed, prof_id) { return None }
-  let (eff_listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, rt, model, listed, ws, home)
-  if eff_listed.length() == 0 { return None }
+  if int_column(row, "profile_pinned") != 0L { return None }
   let cur_billed = match failover_profile_config(w_opt, cfg, owner.data, prof_id, rt) {
     Ok(p) => station_drivers::billed_per_use(p)
     Err(_) => false
   }
+  let in_own_or_any = listed.length() == 0 || has_name(listed, prof_id)
+  if !cur_billed && in_own_or_any { return None }
+  let metered_only_upgrade = cur_billed && in_own_or_any
+  let snap = Some(ProfileStatusSnapshot::given_or_load(snap, db))
+  let (eff_listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, rt, model, listed, ws, home, snap~, console_only=is_console_only_mode(owner.borrow.share))
+  if listed.length() > 0 && eff_listed.length() == 0 { return None }
   let has_existing_ctx = text_column(row, "runtime_session_id") != ""
-  match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [], strict) {
+  match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [], strict, returning=cur_billed, exclude_key=key, moving=metered_only_upgrade, snap~, speed=text_column(row, "speed")) {
     Ok(back) if back.id != prof_id => {
-      let upgrading_to_paid = cur_billed && !station_drivers::billed_per_use(back)
+      let back_billed = station_drivers::billed_per_use(back)
+      if metered_only_upgrade && back_billed { return None }
+      let upgrading_to_paid = cur_billed && !back_billed
       if has_existing_ctx && !upgrading_to_paid && !session_cheap_to_leave(db, key, now_ms) {
         return None
       }
@@ -158,7 +171,7 @@ fn maybe_return_to_pool(
         Ok(1) => {
           row_switched(db, key, row, rt, back.id)
           match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
-          owner.borrow.release_slot(key)
+          owner.release_slot(key)
           told_session(owner, key)
           Some(back.id)
         }
@@ -167,4 +180,49 @@ fn maybe_return_to_pool(
     }
     _ => None
   }
+}
+
+// A session on a key billed per use, no subscription of its runtime able to take it, goes back to another runtime's
+// that runs its model (accounts.ts `runOn`'s `elsewhere` before a turn): only one left to the station, kept to no
+// accounts of its own. The runtime and account taken; none where it stays.
+fn maybe_return_across(
+  w_opt : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  cfg : base_codec::Json,
+  home : Option[String],
+  now_ms : Int64,
+  row : Map[String, base_codec::Json],
+  key : String,
+  rt : String,
+  prof_id : String,
+  model : Option[String],
+  listed : Array[String],
+  ws : Option[String],
+  snap~ : Option[ProfileStatusSnapshot] = None,
+) -> Option[(String, String)] {
+  if int_column(row, "profile_pinned") != 0L || listed.length() > 0 || rt == "acp" || model.is_none() { return None }
+  match failover_profile_config(w_opt, cfg, owner.data, prof_id, rt) {
+    Ok(p) if station_drivers::billed_per_use(p) => ()
+    _ => return None
+  }
+  let speed = text_column(row, "speed")
+  for other in other_runtimes(cfg, rt) {
+    if !speed_allows_runtime(other, speed.trim(), false) { continue }
+    let back = match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, other, model, ws, [], [prof_id], true, only_paid=true, returning=true, exclude_key=key, moving=true, snap~, speed~) {
+      Ok(p) => p
+      Err(_) => continue
+    }
+    match switch_session_runtime(db, cfg, key, row, other, back.id, now_ms, from=Some(prof_id)) {
+      Ok(1) => {
+        row_switched(db, key, row, other, back.id)
+        match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
+        owner.release_slot(key)
+        told_session(owner, key)
+        return Some((other, back.id))
+      }
+      _ => return None
+    }
+  }
+  None
 }

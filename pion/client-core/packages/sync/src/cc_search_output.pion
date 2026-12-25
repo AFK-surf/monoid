@@ -111,8 +111,7 @@ fn ClientCore::refresh_search_times(self : ClientCore) -> Unit {
     }
     match event {
       Some(ev) => {
-        let (json, bytes) = self.encode_sub_event(topic, ev)
-        self.emit_wire_out(json, bytes=bytes)
+        self.emit_sub_out(topic, ev)
       }
       None => ()
     }
@@ -274,17 +273,34 @@ fn ClientCore::search_out(self : ClientCore, id : Int64, value : base_codec::Jso
     _ => ()
   }
   self.search_stamps.last.set(id, (now / 60000L, said, out))
-  // (a message's chat's last moment, where its row was not read for the page: its words go on with the minute too)
+  // Most messages carry their chat's time from the original read. Resolve only the remaining threads.
+  let missing : Array[(String, Int)] = []
+  let positions : Map[String, Int] = Map::new()
+  let targets : Array[(String, Int)] = []
   for m in present::cj_arr(out, "messages") {
     let chat = present::cj_at(m, "chat")
     let key = search_chat_key(chat)
-    if active.get(key).is_some() || present::cj_get(present::cj_at(chat, "time"), "lastActiveAt").is_none() { continue }
+    if active.contains(key) || present::cj_get(present::cj_at(chat, "time"), "lastActiveAt").is_none() { continue }
     match (present::cj_string(m, "station"), present::cj_num(m, "thread")) {
-      (Some(st), Some(th)) => match store::search_chat_thread(self.db, st, th.to_int()) {
-        Some(row) => if row.last_active > 0L { active.set(key, row.last_active) }
-        None => ()
+      (Some(st), Some(th)) => {
+        let thread = chat_thread_key(st, th.to_int())
+        let pos = positions.get(thread).unwrap_or(missing.length())
+        if pos == missing.length() {
+          positions.set(thread, pos)
+          missing.push((st, th.to_int()))
+        }
+        targets.push((key, pos))
       }
       _ => ()
+    }
+  }
+  if missing.length() > 0 {
+    let times = store::search_chat_threads_last_active(self.db, missing)
+    for target in targets {
+      match times.get(target.1) {
+        Some(at) if !active.contains(target.0) => active.set(target.0, at)
+        _ => ()
+      }
     }
   }
   self.search_track_times(id, out, active)
@@ -337,11 +353,223 @@ fn ClientCore::search_track_times(self : ClientCore, id : Int64, value : base_co
   self.search_stamps.items.set(id, lists)
 }
 
+/// What one evaluation of a search (`search`, `chatSearch`, the chats of another workspace they take, their messages'
+/// chats) reads once for the rows it shows (`search_listed_whole`), not once a row: each station's overview part,
+/// viewer marks, failures let go of and `changing` overlays, each workspace's stations and members, and the drafts and
+/// unread marks of the chats it shows, read together by their keys (`search_chat_prepare`). Made as the evaluation begins and let go
+/// of as it ends, on this core's thread with nothing written between: never kept across turns, so what it holds is as
+/// the database is (a mark, draft or rename written after is read by the next evaluation).
+struct SearchWholeCtx {
+  hint : String
+  now_ms : Int64
+  /// Every account's workspaces (`xshare_places`), read once for the whole: each row's `places` made of it by its own
+  /// workspace (xshare_roles_for).
+  places : Array[XsharePlace]
+  briefs_of : Map[String, Array[views::StationBrief]]
+  members_of : Map[String, views::Members]
+  part_of : Map[String, base_codec::Json]
+  marks_of : Map[String, views::ViewerMarks]
+  fails_gone_of : Map[String, Array[String]]
+  changing_of : Map[String, (Map[String, views::ChatChangeOverlay], Map[Int, views::ChatChangeOverlay])]
+  /// Whether each chat read (`station \u{1} chat`) has a draft with words.
+  has_draft_of : Map[String, Bool]
+  /// The unread marks read together, by `store::chat_unread_key` (none: read, and not set).
+  unread_ready : Map[String, Option[Int]]
+}
+
+fn ClientCore::search_whole_ctx(self : ClientCore) -> SearchWholeCtx {
+  SearchWholeCtx::{
+    hint: self.current_archive_hint(),
+    now_ms: self.choose_now(),
+    places: self.xshare_places(),
+    briefs_of: Map::new(),
+    members_of: Map::new(),
+    part_of: Map::new(),
+    marks_of: Map::new(),
+    fails_gone_of: Map::new(),
+    changing_of: Map::new(),
+    has_draft_of: Map::new(),
+    unread_ready: Map::new(),
+  }
+}
+
+/// The stations of workspace `ws` as a search's rows read them (`station_briefs_for_scope`), read once.
+fn ClientCore::search_ctx_briefs(self : ClientCore, ctx : SearchWholeCtx, ws : String) -> Array[views::StationBrief] {
+  match ctx.briefs_of.get(ws) {
+    Some(b) => b
+    None => {
+      let b = self.station_briefs_for_scope(ws)
+      ctx.briefs_of.set(ws, b)
+      b
+    }
+  }
+}
+
+/// `station`'s overview part (`overview_part`), read once.
+fn ClientCore::search_ctx_part(self : ClientCore, ctx : SearchWholeCtx, station : String) -> base_codec::Json {
+  match ctx.part_of.get(station) {
+    Some(p) => p
+    None => {
+      let p = self.overview_part(station, "part").unwrap_or(base_codec::Json::Null)
+      ctx.part_of.set(station, p)
+      p
+    }
+  }
+}
+
+/// The viewer's marks as `station`'s rows read them (its part's Slack people, its workspace's members), made once.
+fn ClientCore::search_ctx_marks(self : ClientCore, ctx : SearchWholeCtx, station : String, part : base_codec::Json) -> views::ViewerMarks {
+  match ctx.marks_of.get(station) {
+    Some(m) => m
+    None => {
+      let ws = self.resolve_station_workspace(station)
+      let members = match ctx.members_of.get(ws) {
+        Some(m) => m
+        None => {
+          let m = self.live_members_index(ws)
+          ctx.members_of.set(ws, m)
+          m
+        }
+      }
+      let m = self.viewer_marks.with_station_slack_users([(station, part)]).with_member_index(members)
+      ctx.marks_of.set(station, m)
+      m
+    }
+  }
+}
+
+/// The failures of `station`'s chats the viewer let go (`current_fails_gone_for_station`), read once.
+fn ClientCore::search_ctx_fails_gone(self : ClientCore, ctx : SearchWholeCtx, station : String) -> Array[String] {
+  match ctx.fails_gone_of.get(station) {
+    Some(xs) => xs
+    None => {
+      let xs = self.current_fails_gone_for_station(station)
+      ctx.fails_gone_of.set(station, xs)
+      xs
+    }
+  }
+}
+
+/// `station`'s `changing` overlays, read once; none where they could not be read (the row then reads them itself, and
+/// says why it could not).
+fn ClientCore::search_ctx_changing(self : ClientCore, ctx : SearchWholeCtx, station : String) -> Option[(Map[String, views::ChatChangeOverlay], Map[Int, views::ChatChangeOverlay])] {
+  match ctx.changing_of.get(station) {
+    Some(pair) => Some(pair)
+    None => match store::changing_for_chat_row(self.db, station) {
+      sql::SqlResult::Ok(rows) => {
+        let pair = views::collect_changing_overlays(rows)
+        ctx.changing_of.set(station, pair)
+        Some(pair)
+      }
+      sql::SqlResult::Err(_) => None
+    }
+  }
+}
+
+/// The drafts of chats `keys` (`(station, chat)`) not read yet, read in one statement by their keys.
+fn ClientCore::search_ctx_drafts(self : ClientCore, ctx : SearchWholeCtx, keys : Array[(String, String)]) -> Unit {
+  let missing : Array[(String, String)] = []
+  let asked : Map[String, Bool] = Map::new()
+  for k in keys {
+    let key = k.0 + "\u{1}" + k.1
+    if ctx.has_draft_of.get(key).is_none() && asked.get(key).is_none() {
+      asked.set(key, true)
+      missing.push(k)
+    }
+  }
+  if missing.length() == 0 { return }
+  match store::get_drafts(self.db, missing) {
+    sql::SqlResult::Ok(found) => {
+      for k in missing {
+        let key = k.0 + "\u{1}" + k.1
+        ctx.has_draft_of.set(key, found.get(key).unwrap_or(false))
+      }
+    }
+    // (none noted: each row reads its own, as it would)
+    sql::SqlResult::Err(_) => ()
+  }
+}
+
+/// Whether chat `session` of `station` has a draft with words, read once (with the others shown, or alone); none where
+/// it could not be read.
+fn ClientCore::search_ctx_has_draft(self : ClientCore, ctx : SearchWholeCtx, station : String, session : String) -> Option[Bool] {
+  let key = station + "\u{1}" + session
+  match ctx.has_draft_of.get(key) {
+    Some(b) => return Some(b)
+    None => ()
+  }
+  match store::get_draft(self.db, station, session) {
+    sql::SqlResult::Ok(d) => {
+      let b = match d { Some(row) => row.json.length() > 2; None => false }
+      ctx.has_draft_of.set(key, b)
+      Some(b)
+    }
+    sql::SqlResult::Err(_) => None
+  }
+}
+
+/// What the rows of `shown` (station, archived, id, unread as the hit says it, its record parsed) will read, read together:
+/// their drafts by key (one statement), their stations' `changing` overlays (one, none where each is kept as having
+/// none), the unread marks the hits do not say (one) and whether what they ask was answered (one: `views::answered_ahead`).
+fn ClientCore::search_ctx_prepare(self : ClientCore, ctx : SearchWholeCtx, shown : Array[(String, Int, String, Option[Int], base_codec::Json)]) -> Unit {
+  let stations : Array[String] = []
+  let drafts : Array[(String, String)] = []
+  let keys : Array[(String, Int, String)] = []
+  let asked : Map[String, Bool] = Map::new()
+  let cards : Array[(String, Int, Int)] = []
+  for h in shown {
+    // (as `search_chat_output` shows them: an archived or pending hit's row is the station's, none of this read)
+    if h.1 != 0 || present::cj_true(h.4, "pending") { continue }
+    match (proto_int(h.4, "thread"), views::answerable_seq(h.4)) {
+      (Some(th), Some(seq)) => cards.push((h.0, th, seq))
+      _ => ()
+    }
+    if !stations.contains(h.0) { stations.push(h.0) }
+    // (its draft as its row asks it: of its session, else its id)
+    drafts.push((h.0, present::cj_text(h.4, "session").unwrap_or(h.2)))
+    let key = store::chat_unread_key(h.0, h.1, h.2)
+    if h.3.is_none() && ctx.unread_ready.get(key).is_none() && asked.get(key).is_none() {
+      asked.set(key, true)
+      keys.push((h.0, h.1, h.2))
+    }
+  }
+  self.search_ctx_drafts(ctx, drafts)
+  let changing : Array[String] = []
+  for st in stations {
+    if ctx.changing_of.get(st).is_none() { changing.push(st) }
+  }
+  if changing.length() > 0 {
+    match store::changing_for_chat_rows(self.db, changing) {
+      sql::SqlResult::Ok(by) => {
+        for st in changing {
+          ctx.changing_of.set(st, views::collect_changing_overlays(by.get(st).unwrap_or([])))
+        }
+      }
+      // (none noted: each station's are read as its first row is made)
+      sql::SqlResult::Err(_) => ()
+    }
+  }
+  views::answered_ahead(self.db, self.workspace_marks, cards)
+  if keys.length() == 0 { return }
+  match store::get_chat_unreads(self.db, keys) {
+    sql::SqlResult::Ok(found) => {
+      for k in keys {
+        let key = store::chat_unread_key(k.0, k.1, k.2)
+        ctx.unread_ready.set(key, found.get(key))
+      }
+    }
+    // (none noted: each row reads its own, as it would)
+    sql::SqlResult::Err(_) => ()
+  }
+}
+
 /// A chat the list has, as a search and the `@` menu list it (`views.ts` `chatSearch`, `#foundMessages`): its list's
 /// row (`#listRow`) as its station's state makes it (`stationOn`), with what its whole row says besides (`wholeFor`)
-/// and its last activity, whose time its shape says in words. `None` where its station is not one of `briefs`.
+/// and its last activity, whose time its shape says in words. `None` where its station is not one of `briefs`. What it
+/// reads of its station and of the chat beside its record is `ctx`'s, read once for the whole search.
 fn ClientCore::search_listed_whole(
   self : ClientCore,
+  ctx : SearchWholeCtx,
   briefs : Array[views::StationBrief],
   station : String,
   archived : Int,
@@ -350,30 +578,37 @@ fn ClientCore::search_listed_whole(
   pinned_at : Option[Int64],
   last_active : Int64,
   unread : Option[Int],
-  hint : String,
 ) -> Option[base_codec::Json] {
   let mut brief : Option[views::StationBrief] = None
   for b in briefs {
     if b.address == station { brief = Some(b) }
   }
   let b = match brief { Some(b) => b; None => return None }
-  let ws = self.resolve_station_workspace(station)
-  let part = self.overview_part(station, "part").unwrap_or(base_codec::Json::Null)
-  let marks = self.viewer_marks.with_station_slack_users([(station, part)]).with_member_index(self.live_members_index(ws))
+  // (what it asks as the station settles it, answered from anywhere, for its row and its whole alike: `answered_here.pion`)
+  let raw = views::row_answered_by(raw, station, self.answered_fn())
+  let part = self.search_ctx_part(ctx, station)
+  let marks = self.search_ctx_marks(ctx, station, part)
   // (what the viewer read of it is kept beside its record: read where the hit did not say it)
   let read = match unread {
     Some(n) => Some(n)
-    None => match store::get_chat_unread(self.db, station, archived, id) {
-      sql::SqlResult::Ok(n) => n
-      _ => None
+    None => match ctx.unread_ready.get(store::chat_unread_key(station, archived, id)) {
+      Some(n) => n
+      None => match store::get_chat_unread(self.db, station, archived, id) {
+        sql::SqlResult::Ok(n) => n
+        _ => None
+      }
     }
   }
-  let fails_gone = self.current_fails_gone_for_station(station)
-  let row = views::row_record_taken(views::row_station_on(views::listed_chat_row(b, briefs.length() > 1, id, raw, pinned_at, last_active, marks, read, hint, self.lang, fails_gone~), b), raw)
+  let fails_gone = self.search_ctx_fails_gone(ctx, station)
+  let row = views::row_record_taken(views::row_station_on(views::listed_chat_row(b, briefs.length() > 1, id, raw, pinned_at, last_active, marks, read, ctx.hint, self.lang, fails_gone~), b), raw)
   let session = present::cj_string(row, "session").unwrap_or(id)
   // (made of the record in hand, as `views.ts` `#wholeOf` makes a listed row's whole of what the list holds: none read
   // again)
-  let whole = match views::project_chat_row_of_record(self.db, station, session, id, read, raw, briefs, marks, self.choose_now(), self.lang, true, archive_hint=Some(hint), fails_gone~, places=self.xshare_place_roles()) {
+  let whole = match views::project_chat_row_of_record(
+    self.db, station, session, id, read, raw, briefs, marks, ctx.now_ms, self.lang, true, archive_hint=Some(ctx.hint),
+    fails_gone~, places=xshare_roles_for(ctx.places, xshare_ws_of(station)), changing=self.search_ctx_changing(ctx, station),
+    has_draft=self.search_ctx_has_draft(ctx, station, session),
+  ) {
     sql::SqlResult::Ok((w, raw_whole)) => with_row_origin_links(w, raw_whole, part)
     sql::SqlResult::Err(_) => base_codec::Json::Null
   }
@@ -385,11 +620,21 @@ fn ClientCore::search_listed_whole(
   Some(present::cj_with(views::row_with_whole(held, whole), "lastActiveAt", base_codec::json_int64(last_active)))
 }
 
-fn ClientCore::search_chat_output(self : ClientCore, active : Map[String, Int64]) -> (store::SearchChatHit, base_codec::Json, base_codec::Json) -> base_codec::Json {
+/// What a search's chats shown are read together for, before any is shown (`views::project_search`'s `prepare_chats`).
+fn ClientCore::search_chat_prepare(self : ClientCore, ctx : SearchWholeCtx) -> (Array[(store::SearchChatHit, base_codec::Json)]) -> Unit {
+  fn(hits : Array[(store::SearchChatHit, base_codec::Json)]) -> Unit {
+    let shown : Array[(String, Int, String, Option[Int], base_codec::Json)] = []
+    for pair in hits {
+      let (h, doc) = pair
+      shown.push((h.station, h.archived, h.id, h.unread, doc))
+    }
+    self.search_ctx_prepare(ctx, shown)
+  }
+}
+
+fn ClientCore::search_chat_output(self : ClientCore, active : Map[String, Int64], ctx : SearchWholeCtx) -> (store::SearchChatHit, base_codec::Json, base_codec::Json) -> base_codec::Json {
   let c = self.station_clock()
   self.search_stamps.note_clock(c)
-  let hint = self.current_archive_hint()
-  let briefs_of : Map[String, Array[views::StationBrief]] = Map::new()
   fn(hit : store::SearchChatHit, raw : base_codec::Json, item : base_codec::Json) -> base_codec::Json {
     let stamped = fn(v : base_codec::Json) -> base_codec::Json {
       if hit.last_active > 0L {
@@ -400,16 +645,8 @@ fn ClientCore::search_chat_output(self : ClientCore, active : Map[String, Int64]
     if hit.archived != 0 || present::cj_true(raw, "pending") {
       return present::as_shaped("ChatItem", stamped(item), tolerant=true)
     }
-    let ws = self.resolve_station_workspace(hit.station)
-    let briefs = match briefs_of.get(ws) {
-      Some(b) => b
-      None => {
-        let b = self.station_briefs_for_scope(ws)
-        briefs_of.set(ws, b)
-        b
-      }
-    }
-    let shown = self.search_listed_whole(briefs, hit.station, hit.archived, hit.id, raw, hit.pinned_at, hit.last_active, hit.unread, hint).unwrap_or(item)
+    let briefs = self.search_ctx_briefs(ctx, self.resolve_station_workspace(hit.station))
+    let shown = self.search_listed_whole(ctx, briefs, hit.station, hit.archived, hit.id, raw, hit.pinned_at, hit.last_active, hit.unread).unwrap_or(item)
     present::as_shaped("ChatItem", stamped(shown), tolerant=true)
   }
 }

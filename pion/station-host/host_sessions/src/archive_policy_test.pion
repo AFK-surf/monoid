@@ -3,7 +3,8 @@ import "host_mesh"
 import "host_upkeep"
 import "station_sys"
 
-test "archived_workspace policy changed while both leases are held" {
+test "archived_workspace policy changed while both leases are held" (w : World) {
+  station_sys::set_world(w)
   let base = cs_scratch("archive-policy")
   let data = station_sys::realpath(base).unwrap_or(base)
   let db = wt_setup_db(data)
@@ -33,7 +34,8 @@ test "archived_workspace policy changed while both leases are held" {
     debug_assert(station_sys::write_file_atomic(path, standard.to_bytes()), "initial policy")
     let mut changed = false
     db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
-      if sql.contains("SELECT key,workspace,cwd FROM sessions") && !changed {
+      // lease_archive also checks the row before taking the leases. Wait for the locked check.
+      if sql == ARCHIVE_MATCH_SQL && !changed && owner.rooms.held("first") {
         debug_assert(owner.rooms.held("first") && owner.rooms.held(room), "key and path")
         changed = true
         if value == "" {
@@ -51,7 +53,7 @@ test "archived_workspace policy changed while both leases are held" {
       fn(_k : String, r : String) -> Bool { host_upkeep::holds_more(r) },
       fn(_k : String, _r : String, _ws : String) -> Unit { attempts.push(label) })
     db.set_query_observer(None)
-    debug_assert(changed && !owner.rooms.has_active_leases(), "reached scan and released " + label)
+    debug_assert(changed && !owner.rooms.has_active_leases(), "reached locked check and released " + label)
   }
   run("ordinary-off", false, "{\"archivedWorkspaceDays\":0}")
   run("low-off", true, "{\"archivedWorkspaceDays\":0}")
@@ -69,7 +71,8 @@ test "archived_workspace policy changed while both leases are held" {
   debug_assert(got == "ordinary,low,default", "attempts: " + got)
 }
 
-test "archived_workspace waits for an admitted member write to settle" {
+test "archived_workspace waits for an admitted member write to settle" (w : World) {
+  station_sys::set_world(w)
   let base = cs_scratch("archive-writing")
   let data = station_sys::realpath(base).unwrap_or(base)
   let db = wt_setup_db(data)
@@ -83,7 +86,7 @@ test "archived_workspace waits for an admitted member write to settle" {
     [base_codec::json_str(ws)],
   ).is_ok(), "session")
   let box = host_mesh::PlaneInbox::new()
-  let ask = match admit_member_write(db, owner, move_ask(box, 1L, "/sessions/first/archive")) {
+  let ask = match admit_member_write(w, db, owner, move_ask(box, 1L, "/sessions/first/archive")) {
     Some(a) => a
     None => panic("write must be admitted")
   }

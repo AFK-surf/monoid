@@ -1,0 +1,115 @@
+// Regression test for #15620 sub-issue #1:
+// Deleting an unarchived session in Pion `start_delete_local_session_at` calls `rem.archived(key, db=Some(db))`
+// so pending `vault_requests` expire, surviving cards close (`closed_cards` + `card_outbox`), active grants
+// are revoked, and `vault_cross_listings` are cleared.
+import "base_codec"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "host_vault"
+import "sql_db"
+import "station_store"
+
+test "#15620: deleting an unarchived session expires pending vault requests, closes cards in card_outbox, revokes grants, and clears cross listings" (w : World) {
+  host_shim::set_world(w)
+  let root = ds_tmp("del-sess-vault")
+  ds_must(host_native::acquire_shell(root), "acquire shell")
+  let clock = [2000000L]
+  let st = ds_open_station("station-A", root + "/a", clock, 0L, 1L)
+  let owner = wt_test_owner(st.data)
+  match station_store::install_card_outbox(st.db) { Ok(_) => (); Err(e) => panic("install_card_outbox: " + e.message) }
+
+  let _ = dt_insert_session(st.db, st.data, "s_del", ws=Some("ws1"))
+  let _ = dt_insert_session(st.db, st.data, "s_keep", ws=Some("ws1"))
+  // Share thread 1 between s_del and s_keep so the thread and its card entry survive s_del deletion.
+  debug_assert(st.db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','1.0',1000)", []).is_ok(), "thread")
+  debug_assert(st.db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s_del','ember',1000),(1,'s_keep','ember',1000)", []).is_ok(), "thread_sessions")
+  debug_assert(
+    st.db.run(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,7,'message','7.0','agent','s_del','Use secret',1000,'{\"type\":\"options\",\"vault\":{\"request\":\"r_del\"}}')",
+      [],
+    ).is_ok(),
+    "card entry",
+  )
+
+  let ran = host_vault::with_vault(w, st.data + "/stillfail.db", fn(actor) {
+    let door = host_vault::VaultDoor::{ actor, station: "station-A", data: st.data, stop: st.remoting.stop_tok }
+    let grants = WaitPool::new(1, 2)
+    let runs = VaultRuns::{
+      door,
+      plane: Some(st.plane),
+      box: st.requests,
+      rooms: RoomUses::new(),
+      away: Mutex::new(Map::new()),
+      sent: Mutex::new(Map::new()),
+      stops: VaultStopBook::new(),
+      stopped: AtomicInt::new(0),
+    }
+    st.remoting.vault = Some((runs, grants))
+
+    // Seed pending request (with card), active plain grant, cross listing for s_del, and unrelated request for s_keep.
+    debug_assert(
+      st.db.run(
+        "INSERT INTO vault_requests(ws,id,session,status,body,thread,card_ts) VALUES('ws1','r_del','s_del','pending','{\"id\":\"r_del\",\"ws\":\"ws1\",\"vault\":\"plain\",\"owner\":\"alice@x.com\",\"session\":\"s_del\",\"status\":\"pending\",\"at\":1000}',1,'7.0')",
+        [],
+      ).is_ok(),
+      "seed r_del",
+    )
+    debug_assert(
+      st.db.run(
+        "INSERT INTO vault_requests(ws,id,session,status,body) VALUES('ws1','r_keep','s_keep','pending','{\"id\":\"r_keep\",\"ws\":\"ws1\",\"vault\":\"plain\",\"owner\":\"alice@x.com\",\"session\":\"s_keep\",\"status\":\"pending\",\"at\":1000}')",
+        [],
+      ).is_ok(),
+      "seed r_keep",
+    )
+    debug_assert(
+      st.db.run(
+        "INSERT INTO vault_grants(ws,id,session,body) VALUES('ws1','g_del','s_del','{\"grant\":{\"mode\":\"env\"}}')",
+        [],
+      ).is_ok(),
+      "seed g_del",
+    )
+    debug_assert(
+      st.db.run(
+        "INSERT INTO vault_cross_listings(ws,session,item,body,at) VALUES('ws1','s_del','i_cross','{\"item\":\"i_cross\"}',1000)",
+        [],
+      ).is_ok(),
+      "seed cross listing",
+    )
+
+    let rep = finish_delete_local_session_at(Some(w), 2000L, st.db, st.remoting.jobs, owner, "s_del", None, None, None, remoting=Some(st.remoting))
+    debug_assert(rep.status == 200, "delete unarchived session succeeds: " + rep.status.to_string())
+
+    let r_del = match st.db.first("SELECT status, json_extract(body,'$.status') AS bstatus FROM vault_requests WHERE ws='ws1' AND id='r_del'", []) {
+      Ok(Some(row)) => (text_column(row, "status"), text_column(row, "bstatus"))
+      _ => panic("missing r_del")
+    }
+    debug_assert(r_del.0 == "expired" && r_del.1 == "expired", "r_del must be expired, got " + r_del.0 + "/" + r_del.1)
+
+    let r_keep = match st.db.first("SELECT status FROM vault_requests WHERE ws='ws1' AND id='r_keep'", []) {
+      Ok(Some(row)) => text_column(row, "status")
+      _ => panic("missing r_keep")
+    }
+    debug_assert(r_keep == "pending", "s_keep pending request must remain untouched")
+
+    let closed = st.db.all("SELECT thread, n FROM closed_cards WHERE thread=1 AND n=7", []).unwrap_or([])
+    debug_assert(closed.length() == 1, "surviving card must be closed in closed_cards")
+
+    let heads = match station_store::card_outcome_heads(st.db, "0", 10) { Ok(h) => h; Err(e) => panic(e.message) }
+    debug_assert(heads.length() == 1, "must enqueue 1 card_outbox row, got " + heads.length().to_string())
+    let h = heads[0]
+    debug_assert(h.thread == 1L && h.ts == "7.0" && h.agent == "s_del" && h.field == "vault" && h.close, "card_outbox fields match")
+    debug_assert(h.outcome_json.contains("\"status\":\"expired\""), "card_outbox outcome must be expired, got " + h.outcome_json)
+    debug_assert(actor.take_card_outbox_dirty(), "card_outbox_dirty must be marked")
+
+    debug_assert(st.db.all("SELECT id FROM vault_grants WHERE session='s_del'", []).unwrap_or([]).length() == 0, "vault_grants must be revoked")
+    debug_assert(st.db.all("SELECT item FROM vault_cross_listings WHERE session='s_del'", []).unwrap_or([]).length() == 0, "vault_cross_listings must be cleared")
+
+    st.remoting.vault = None
+    grants.stop()
+  })
+  ds_must(ran.is_ok(), "with_vault ok")
+  st.close()
+  host_native::release_shell()
+  ds_rm_rf(root)
+}

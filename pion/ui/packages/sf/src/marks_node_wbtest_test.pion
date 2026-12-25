@@ -1,4 +1,5 @@
 import "collections"
+import "comma_ui"
 import "dmath"
 import "pixels"
 import "ui"
@@ -7,7 +8,7 @@ import "view"
 ///|
 test "spokes as nodes: turning step by step, each step woken for; held at the first while motion is reduced, nothing woken for them" {
   for reduced in [false, true] {
-    let env = if reduced { [("MBUI_REDUCE_MOTION", "1")] } else { [] }
+    let env = if reduced { [("INVAR_REDUCE_MOTION", "1")] } else { [] }
     let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=200.0, h=200.0, platform=2, env=env, loc="src/controls/marks_node_wbtest.mbt:5:13-5:94@ui")
     ui::set_view_app(fn(root) { spokes_node(root, 16.0, fn() { 0xF5B800FFL }, loc="src/controls/marks_node_wbtest.mbt:6:33-6:78@ui") |> ignore })
     t.frame()
@@ -152,7 +153,7 @@ test "reduced motion preserves the held and continuously moving chat decorations
     },
   ]
   for i in 0..<make.length() {
-    let t = ui::Tester::tree(make[i], w=160.0, h=160.0, time=0.0, env=[("MBUI_REDUCE_MOTION", "1")])
+    let t = ui::Tester::tree(make[i], w=160.0, h=160.0, time=0.0, env=[("INVAR_REDUCE_MOTION", "1")])
     t.frame_at(500.0)
     let before = t.drawn_instances()
     let held = i == 0 || i == 1 || i == 6 || i == 7 || i == 8 || i == 9
@@ -183,4 +184,247 @@ test "a skeleton and a breathing placeholder sleep outside the clip and resume i
     t.run_for(100.0)
     if t.wanted_after() == dmath::inf() { panic("a visible placeholder stopped (skeleton \{skeleton})") }
   }
+}
+
+///|
+test "comma task status busy icon stays static at zero wakeups and follows light and dark ink" {
+  let ch = fn(v : Double) { dmath::round_half_up(v * 255.0).to_int64() }
+  // (the shapes in the last frame: an icon's own, one for each plate it is drawn of)
+  let inks = fn(t : ui::Tester) { collections::arr_map(t.drawn_shapes(), fn(s) { s.5 }) }
+  for reduced in [false, true] {
+    let env = if reduced { [("INVAR_REDUCE_MOTION", "1")] } else { [] }
+    let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=80.0, h=80.0, platform=0, env=env)
+    ui::set_view_app(fn(root) { comma_task_status_node(root, "busy", 14.0) })
+    t.frame_at(0.0)
+    t.finish_all()
+    t.frame_at(0.0)
+    let pics0 = inks(t)
+    if pics0.is_empty() { panic("no busy icon drawn (reduced=\{reduced})") }
+    if t.wanted_after() != dmath::inf() { panic("busy icon asked for a frame (reduced=\{reduced}): \{t.wanted_why()}") }
+    let before = t.drawn_instances()
+    for ts in [200.0, 1000.0] {
+      t.frame_at(ts)
+      if t.wanted_after() != dmath::inf() { panic("busy icon asked for a frame at \{ts} (reduced=\{reduced}): \{t.wanted_why()}") }
+      if t.drawn_instances() != before { panic("busy icon moved at \{ts} (reduced=\{reduced})") }
+    }
+    t.dispose()
+  }
+  set_dark(Some(false))
+  let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=80.0, h=80.0, platform=0)
+  ui::set_view_app(fn(root) { comma_task_status_node(root, "busy", 14.0) })
+  t.draw()
+  t.finish_all()
+  t.draw()
+  let light_want = comma_ui::colors().bg_brand_solid
+  let light_pics = inks(t)
+  if light_pics.is_empty() || light_pics[0] != light_want {
+    let got = if light_pics.is_empty() { 0L } else { light_pics[0] }
+    set_dark(Option::None)
+    t.dispose()
+    panic("light busy icon ink mismatch: got \{got}, want \{light_want}")
+  }
+  set_dark(Some(true))
+  t.draw()
+  let dark_want = comma_ui::colors().bg_brand_solid
+  let dark_pics = inks(t)
+  if dark_want == light_want || dark_pics.is_empty() || dark_pics[0] != dark_want {
+    let got = if dark_pics.is_empty() { 0L } else { dark_pics[0] }
+    set_dark(Option::None)
+    t.dispose()
+    panic("dark busy icon ink mismatch: got \{got}, want \{dark_want}, light \{light_want}")
+  }
+  set_dark(Option::None)
+  t.dispose()
+  for kind in ["busy", "waiting", "wait", "done", "alert", "watch", "offline"] {
+    let tk = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=80.0, h=80.0, platform=0)
+    ui::set_view_app(fn(root) { comma_task_status_node(root, kind, 14.0) })
+    tk.frame_at(0.0)
+    tk.finish_all()
+    tk.frame_at(0.0)
+    if inks(tk).is_empty() { panic("no icon drawn for kind=\{kind}") }
+    if tk.wanted_after() != dmath::inf() { panic("kind=\{kind} asked for a frame: \{tk.wanted_why()}") }
+    tk.dispose()
+  }
+  for reduced in [false, true] {
+    let env = if reduced { [("INVAR_REDUCE_MOTION", "1")] } else { [] }
+    let tw = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=80.0, h=80.0, platform=0, env=env)
+    ui::set_view_app(fn(root) { comma_task_status_node(root, "waiting", 14.0) })
+    tw.frame_at(0.0)
+    tw.finish_all()
+    tw.frame_at(0.0)
+    if inks(tw).is_empty() { panic("no waiting icon drawn (reduced=\{reduced})") }
+    if tw.wanted_after() != dmath::inf() { panic("waiting icon asked for a frame (reduced=\{reduced}): \{tw.wanted_why()}") }
+    let before = tw.drawn_instances()
+    for ts in [200.0, 1000.0] {
+      tw.frame_at(ts)
+      if tw.wanted_after() != dmath::inf() { panic("waiting icon asked for a frame at \{ts} (reduced=\{reduced}): \{tw.wanted_why()}") }
+      if tw.drawn_instances() != before { panic("waiting icon moved at \{ts} (reduced=\{reduced})") }
+    }
+    tw.dispose()
+  }
+  set_dark(Some(false))
+  let twl = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=80.0, h=80.0, platform=0)
+  ui::set_view_app(fn(root) { comma_task_status_node(root, "waiting", 14.0) })
+  twl.draw()
+  twl.finish_all()
+  twl.draw()
+  let wl_want = comma_ui::colors().markdown_icon_primary
+  let wl_pics = inks(twl)
+  if wl_pics.is_empty() || wl_pics[0] != wl_want {
+    let got = if wl_pics.is_empty() { 0L } else { wl_pics[0] }
+    set_dark(Option::None)
+    twl.dispose()
+    panic("light waiting icon ink mismatch: got \{got}, want \{wl_want}")
+  }
+  set_dark(Some(true))
+  twl.draw()
+  let wd_want = comma_ui::colors().markdown_icon_primary
+  let wd_pics = inks(twl)
+  if wd_want == wl_want || wd_pics.is_empty() || wd_pics[0] != wd_want {
+    let got = if wd_pics.is_empty() { 0L } else { wd_pics[0] }
+    set_dark(Option::None)
+    twl.dispose()
+    panic("dark waiting icon ink mismatch: got \{got}, want \{wd_want}, light \{wl_want}")
+  }
+  set_dark(Option::None)
+  twl.dispose()
+  let tu = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=80.0, h=80.0, platform=0)
+  ui::set_view_app(fn(root) { comma_task_status_node(root, "unknown", 14.0) })
+  tu.frame_at(0.0)
+  tu.finish_all()
+  tu.frame_at(0.0)
+  if !tu.drawn_instances().is_empty() { panic("unknown kind drew unexpected instances") }
+  tu.dispose()
+}
+
+///|
+test "the Comma look draws every state of a chat with an icon of its own, and the default look as before" {
+  let seen : Array[Array[Double]] = []
+  for kind in ["busy", "waiting", "wait", "done", "alert", "watch", "offline", "archive", "need", "check"] {
+    match icon_numbers("state-" + kind) {
+      Some(d) => {
+        if seen.contains(d) { panic("two states drawn alike: \{kind}") }
+        let mut i = 0
+        while i + 2 < d.length() {
+          let n = d[i + 2].to_int()
+          for p in (i + 3)..<(i + 3 + 2 * n) {
+            if d[p] < 0.0 || d[p] > 24.0 { panic("\{kind} is drawn out of its box") }
+          }
+          i = i + 3 + 2 * n
+        }
+        seen.push(d)
+      }
+      None => panic("no icon for \{kind}")
+    }
+  }
+  let saved = comma_look_now()
+  set_comma_look(false)
+  let plain = state_icon_name("need", "bell")
+  set_comma_look(true)
+  let comma = state_icon_name("need", "bell")
+  set_comma_look(saved)
+  if plain != "bell" || comma != "state-need" { panic("need drawn as \{plain} and \{comma}") }
+}
+
+///|
+test "the states that ask nothing of the viewer share one ink in the Comma look, and keep their own in the default one" {
+  let saved = comma_look_now()
+  set_comma_look(false)
+  let plain = quiet_state_ink(0x123456FFL)
+  set_comma_look(true)
+  let quiet = quiet_state_ink(0x123456FFL)
+  let bad : Array[String] = []
+  for kind in ["waiting", "watch", "offline"] {
+    let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=80.0, h=80.0, platform=0)
+    ui::set_view_app(fn(root) { comma_task_status_node(root, kind, 14.0) })
+    t.draw()
+    t.finish_all()
+    t.draw()
+    let shapes = t.drawn_shapes()
+    if shapes.is_empty() { bad.push(kind) }
+    for s in shapes { if s.5 != quiet { bad.push(kind) } }
+    t.dispose()
+  }
+  let tb = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=80.0, h=80.0, platform=0)
+  ui::set_view_app(fn(root) { comma_task_status_node(root, "busy", 14.0) })
+  tb.draw()
+  tb.finish_all()
+  tb.draw()
+  let busy_want = comma_ui::colors().bg_brand_solid
+  let busy_shapes = tb.drawn_shapes()
+  if busy_shapes.is_empty() { bad.push("busy") }
+  for s in busy_shapes { if s.5 != busy_want || s.5 == quiet { bad.push("busy") } }
+  tb.dispose()
+  set_comma_look(saved)
+  if plain != 0x123456FFL { panic("the default look lost its own ink: \{plain}") }
+  if quiet == 0x123456FFL { panic("the Comma look has no quiet ink of its own") }
+  if !bad.is_empty() { panic("not in the quiet ink: \{bad.length()}, the first \{bad[0]}") }
+}
+
+///|
+test "the mark of a station updating stands in the Comma look as its other marks do, and keeps its size in both" {
+  let saved = comma_look_now()
+  let widths : Array[Double] = []
+  for comma in [false, true] {
+    let t = ui::Tester::tree(fn(root) {
+      set_comma_look(comma)
+      updating_mark_node(root, 24.0, fn() { 0x333333FFL })
+    }, w=80.0, h=80.0, env=[("INVAR_REDUCE_MOTION", "1")])
+    t.frame_at(0.0)
+    let lines = t.drawn_lines()
+    if lines.is_empty() { panic("nothing drawn (comma=\{comma})") }
+    widths.push(lines[0].4)
+    t.dispose()
+  }
+  set_comma_look(saved)
+  if widths != [icon_stroke, 2.25] { panic("the lines' widths: \{widths[0]}, \{widths[1]}") }
+}
+
+///|
+test "maker_of returns empty for unknown makers and maker_mark_node draws the chip icon instead of anthropic" {
+  if maker_of("", "claude") != "anthropic" { panic("claude runtime should map to anthropic") }
+  if maker_of("", "") != "" { panic("empty maker and runtime should return empty") }
+  if maker_of("unknown-lab", "") != "" { panic("unknown maker without runtime should return empty") }
+  if maker_of("", "unknown-rt") != "" { panic("unknown runtime without maker should return empty") }
+  if maker_of("", "dsh", lend=false) != "" { panic("a maker with no mark should not borrow its runtime's when lend is false") }
+  let prev = drawables.v
+  register_drawables(({ let pairs : Array[(String, pixels::Vector)] = [("maker_anthropic", pixels::Vector::{
+    w: 24.0,
+    h: 24.0,
+    layers: [pixels::VectorPath::{
+      d: "M 0 0 H 24 V 24 H 0 Z",
+      fill: 0x000000FFL,
+      stroke: 0x00000000L,
+      width: 0.0,
+      even_odd: false,
+      sx: 1.0,
+      sy: 1.0,
+      tx: 0.0,
+      ty: 0.0,
+    }],
+  })]; collections::ordered_map_from_array(pairs) }))
+  let t_other = ui::Tester::tree(w=64.0, h=64.0, theme=fn() { ui_theme() }, fn(root) {
+    maker_mark_node(root, "", "", 14.0) |> ignore
+  })
+  t_other.draw()
+  let other_names = match ui::view_tree() {
+    Some(tree) => collections::arr_map(tree.drawn(), fn(d) { tree.drawn_name(d.id) })
+    Option::None => []
+  }
+  if !other_names.contains("/icon/cpu/") {
+    let got = other_names.join(",")
+    panic("expected unknown maker to draw /icon/cpu/, got \{got}")
+  }
+  let t_anth = ui::Tester::tree(w=64.0, h=64.0, theme=fn() { ui_theme() }, fn(root) {
+    maker_mark_node(root, "anthropic", "", 14.0) |> ignore
+  })
+  t_anth.draw()
+  let anth_names = match ui::view_tree() {
+    Some(tree) => collections::arr_map(tree.drawn(), fn(d) { tree.drawn_name(d.id) })
+    Option::None => []
+  }
+  if anth_names.contains("/icon/cpu/") {
+    panic("anthropic maker should not draw /icon/cpu/")
+  }
+  drawables.v = prev
 }

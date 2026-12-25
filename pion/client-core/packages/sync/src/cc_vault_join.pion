@@ -51,12 +51,15 @@ fn ClientCore::vault_fan_end(self : ClientCore, f : VaultFan) -> Unit {
 }
 
 /// `one` asked of each of `stations` at once; `k` once with what came: as soon as one took it, `LOCK_OTHERS_MS` after
-/// the first refusal, as all came, or `LOCK_TAKEN_MS` at most.
+/// the first refusal, as all came, or `LOCK_TAKEN_MS` at most. With `refusal_deadline` false a refusal starts no
+/// `LOCK_OTHERS_MS`: for a lookup only one station can answer, where every other refuses at once (one without what is
+/// looked for), so a slower one holding it is still heard within `LOCK_TAKEN_MS`.
 fn ClientCore::vault_fan_k(
   self : ClientCore,
   stations : Array[String],
   one : (String, (VaultSaid) -> Unit) -> Unit,
   k : (Array[VaultSaid]) -> Unit,
+  refusal_deadline : Bool = true,
 ) -> Unit {
   let f = VaultFan::{ said: [], left: stations.length(), over: false, later: false, k: k }
   if stations.length() == 0 {
@@ -79,7 +82,7 @@ fn ClientCore::vault_fan_k(
         VaultSaid::Refused(_, _, _) =>
         if f.left == 0 {
           self.vault_fan_end(f)
-        } else if !f.later {
+        } else if refusal_deadline && !f.later {
           f.later = true
           // timer: a deadline (`OTHERS_MS` after a refusal, as `tookOrRefused` waits for the others)
           self.rt.after_with(LOCK_OTHERS_MS, fn() -> Unit { self.vault_fan_end(f) }, true, "vault:fan-others")
@@ -142,10 +145,9 @@ fn vault_trust_refusal(e : protocol::CoreError) -> Bool {
 }
 
 /// Why none of the stations took it (`#publishJoin`'s and `#publishAsk`'s refusal): stale, from before, refused by
-/// the lock, forbidden, else none reached (`unsent`, said by `none_key`).
-/// `ask` (a key ask's, `#publishAsk`): whether it names one approver, so that a station from before refuses its shape
-/// (`400 vault_invalid` naming the shape without `to`), its target refused and a different ask kept said as such.
-fn ClientCore::vault_none_took(self : ClientCore, errs : Array[(Int, protocol::CoreError)], old_key : String, refused_key : String, none_key : String, join : Bool, ask : Option[Bool] = None) -> protocol::CoreError {
+/// the lock, forbidden, too old for this core, else none reached (`unsent`, said by `none_key`).
+/// `ask` (a key ask's, `#publishAsk`): its target refused and a different ask kept are said as such.
+fn ClientCore::vault_none_took(self : ClientCore, errs : Array[(Int, protocol::CoreError)], old_key : String, refused_key : String, none_key : String, join : Bool, ask : Bool = false) -> protocol::CoreError {
   for e in errs {
     if e.1.code == "auth_stale" {
       return e.1
@@ -162,10 +164,7 @@ fn ClientCore::vault_none_took(self : ClientCore, errs : Array[(Int, protocol::C
     }
     true
   }
-  let old_shape = fn(e : (Int, protocol::CoreError)) -> Bool {
-    ask == Some(true) && e.0 == 400 && e.1.code == "vault_invalid" && e.1.message.contains("{v: 1, ws, vault, device, box, at, sig}")
-  }
-  if all(fn(e : (Int, protocol::CoreError)) -> Bool { (e.0 == 404 && e.1.code != "vault_unknown") || old_shape(e) }) {
+  if all(fn(e : (Int, protocol::CoreError)) -> Bool { e.0 == 404 && e.1.code != "vault_unknown" }) {
     return vault_err("vault_station_old", i18n::tr(self.lang, old_key, []))
   }
   if join && all(fn(e : (Int, protocol::CoreError)) -> Bool { e.1.code == "vault_box_missing" }) {
@@ -180,7 +179,7 @@ fn ClientCore::vault_none_took(self : ClientCore, errs : Array[(Int, protocol::C
     }
   }
   for e in errs {
-    if ask.is_some() && e.1.code == "vault_ask_target_invalid" {
+    if ask && e.1.code == "vault_ask_target_invalid" {
       return vault_err("vault_ask_target_invalid", i18n::tr(self.lang, "core-misc.vault.askTargetInvalid", []))
     }
   }
@@ -190,8 +189,14 @@ fn ClientCore::vault_none_took(self : ClientCore, errs : Array[(Int, protocol::C
     }
   }
   for e in errs {
-    if ask.is_some() && e.1.code == "vault_ask_unconfirmed" {
+    if ask && e.1.code == "vault_ask_unconfirmed" {
       return vault_err("vault_ask_unconfirmed", i18n::tr(self.lang, "core-misc.vault.askUnconfirmed", []))
+    }
+  }
+  // (reached, but below `OLDEST_STATION`: to be updated, never said to be offline)
+  for e in errs {
+    if e.1.code == "station_too_old" {
+      return e.1
     }
   }
   vault_err("vault_ask_unsent", i18n::tr(self.lang, none_key, []))
@@ -674,7 +679,7 @@ fn ClientCore::vault_read_joins(self : ClientCore, address : String, done : () -
         take([])
         return
       }
-      self.vault_take_chains(ws, self.membership.effective_sub(), bx)
+      let _ = self.vault_take_chains(ws, self.membership.effective_sub(), bx)
       take(vj_arr(base_codec::json_get(bx, "boxes")))
     }, on_drop=fn() -> Unit { take([]) }, may=ok)
     if !sent {

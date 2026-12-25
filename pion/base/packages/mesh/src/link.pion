@@ -321,6 +321,7 @@ pub struct Link {
   pub uid : Int
   pub peer : String
   pub link_scope : String
+  device_id : String
   sh : shell::Shell
   conn : base_codec::Json
   control : Control
@@ -363,6 +364,8 @@ pub struct Link {
   pub endpoint : base_codec::Json
   // Its mesh owns the stream leases. Closing the mesh clears this shared cell.
   mut streams : Int
+  // those of them still being opened (`open_watch.pion`)
+  openings : Openings
   owner : Array[Option[Mesh]]
 }
 
@@ -438,6 +441,16 @@ pub fn Reply::header(self : Reply, name : String) -> Option[String] {
   None
 }
 
+fn Reply::finish_piece(self : Reply) -> Unit {
+  match self.on_piece {
+    Some(f) => {
+      self.on_piece = None
+      f(None)
+    }
+    None => ()
+  }
+}
+
 fn Reply::let_go(self : Reply, broke : Bool) -> Unit {
   self.write_done[0] = true
   self.done = true
@@ -447,6 +460,7 @@ fn Reply::let_go(self : Reply, broke : Bool) -> Unit {
   self.carry = None
   let _ = self.went.succeed(broke)
   self.stream.reset()
+  self.finish_piece()
 }
 
 pub fn Reply::cancel(self : Reply) -> Unit {
@@ -500,9 +514,13 @@ pub fn Reply::take_k(self : Reply, k : (effect::Exit[Option[Bytes]]) -> Unit) ->
   self.taken_k(fn(ex : effect::Exit[Option[Bytes]]) -> Unit {
     match ex {
       effect::Exit::Succeeded(chunk) => {
-        match self.on_piece {
-          Some(f) => f(chunk)
-          None => ()
+        match chunk {
+          Some(_) =>
+          match self.on_piece {
+            Some(f) => f(chunk)
+            None => ()
+          }
+          None => self.finish_piece()
         }
         k(effect::Exit::Succeeded(chunk))
       }
@@ -1025,7 +1043,7 @@ fn Link::sent_k(
     None => ()
   }
   let ended = self.stream_began()
-  open_on_k(self.sh, self.conn, self.fibers, self.gone, fn(sex : effect::Exit[Stream]) -> Unit {
+  self.open_watched_k(head, fn(sex : effect::Exit[Stream]) -> Unit {
     match sex {
       effect::Exit::Interrupted => {
         ended()
@@ -1167,6 +1185,7 @@ fn Link::stream_began(self : Link) -> () -> Unit {
   fn() -> Unit {
     if !ended[0] {
       ended[0] = true
+      self.openings_own_ends()
       self.streams -= 1
       self.tell_streams()
     }
@@ -1492,6 +1511,10 @@ fn Link::brought(self : Link) -> Bool {
   more
 }
 
+pub fn Link::is_released_idle(self : Link) -> Bool {
+  self.released_idle
+}
+
 pub fn Link::pings(self : Link) -> Pings {
   Pings::{
     samples: self.samples,
@@ -1512,4 +1535,16 @@ fn Link::note(self : Link, ms : Int) -> Unit {
     self.srtt = 0.875 * self.srtt + 0.125 * d
   }
   self.samples += 1
+}
+
+/// RTT-adaptive ping timeout based solely on real replies (`answered_ms`), so missed pings
+/// (`link.note(timeout_ms)` updating `srtt`) never self-amplify the timeout on a fast dead link.
+fn Link::effective_ping_timeout_ms(self : Link) -> Int {
+  match self.answered_ms {
+    None => ping_timeout_ms
+    Some(ms) => {
+      let bound = ms * 3
+      if bound < ping_timeout_ms { ping_timeout_ms } else if bound > 12000 { 12000 } else { bound }
+    }
+  }
 }

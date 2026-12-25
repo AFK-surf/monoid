@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "signals"
 
 // A new profile's draft on a station, as the core's add flow has it (`profileFlow`; its page sfpages new_profile.mbt):
@@ -10,7 +11,9 @@ import "signals"
 pub struct NewProfile {
   pub form : String
   pub mut dropped : Bool
+  pub mut gen : Int
   pub login : signals::Signal[String]
+  pub active_key : signals::Signal[String]
   pub mut asked : Bool
   pub error : signals::Signal[String]
 }
@@ -33,9 +36,11 @@ pub fn new_profile_opened(core : Core, station : String, start : Option[Array[(S
     _ => {
       profile_forms.v += 1
       let n = NewProfile::{
-        form: "mbui-profile-" + profile_forms.v.to_string(),
+        form: "profile-form-" + profile_forms.v.to_string(),
         dropped: false,
+        gen: 0,
         login: signals::signal(""),
+        active_key: signals::signal(""),
         asked: false,
         error: signals::signal(""),
       }
@@ -68,9 +73,10 @@ fn new_profile_left(core : Core, station : String) -> Unit {
 ///|
 /// The sign-in a new profile's page started let go, unless it made its profile.
 pub fn drop_login(core : Core, station : String, n : NewProfile) -> Unit {
+  n.gen += 1
   if n.login.get() != "" {
     let made = match pending_login(core, station, n.login.get()) {
-      Some(l) => has(Some(l), "created")
+      Some(l) => l.created is Some(_)
       Option::None => false
     }
     if !made {
@@ -78,22 +84,25 @@ pub fn drop_login(core : Core, station : String, n : NewProfile) -> Unit {
     }
     n.login.set("")
   }
+  n.active_key.set("")
   n.asked = false
 }
 
 ///|
+/// Whether `station`'s open new-profile draft currently has a plan sign-in under way.
+pub fn new_profile_signing_in(station : String) -> Bool {
+  match collections::ordered_map_get_mapkey(new_profiles, station) {
+    Some(n) if !n.dropped => n.active_key.get() != "" || n.login.get() != ""
+    _ => false
+  }
+}
+
+///|
 /// A sign-in under way on a station, by its id (its overview's `logins`, that part alone).
-pub fn pending_login(core : Core, station : String, id : String) -> Option[codec::Json] {
-  match station_part_in(core, workspace_of(station), station, "logins") {
-    Some(codec::Json::Array(a)) => {
-      for l in a {
-        if text(Some(l), "id") == id {
-          return Some(l)
-        }
-      }
-      Option::None
-    }
-    _ => Option::None
+pub fn pending_login(core : Core, station : String, id : String) -> Option[core_bus::TypedPendingLogin] {
+  match (pending_logins_read.v)(station_part_in(core, workspace_of(station), station, "logins")) {
+    Some(ls) => collections::arr_iter(ls.to_array()).find_first(fn(l) { l.id == id })
+    Option::None => Option::None
   }
 }
 
@@ -104,6 +113,8 @@ pub fn start_login(core : Core, station : String, n : NewProfile, runtime : Stri
   let service = match service { Some(x) => x, None => "" }
   let plan = match plan { Some(x) => x, None => "" }
 
+  n.gen += 1
+  let my_gen = n.gen
   n.asked = true
   n.error.set("")
   let p = [("station", str(station))]
@@ -119,6 +130,21 @@ pub fn start_login(core : Core, station : String, n : NewProfile, runtime : Stri
     p.push(("plan", str(plan)))
   }
   (core.call)("login.new", obj(p), fn(r) {
+    if n.dropped || n.gen != my_gen {
+      match r {
+        Ok(v) => {
+          let orphan = match v {
+            String(id) => id
+            _ => text(Some(v), "id")
+          }
+          if orphan != "" {
+            (core.call)("login.drop", obj([("station", str(station)), ("id", str(orphan))]), answer_unread)
+          }
+        }
+        Err(_) => ()
+      }
+      return
+    }
     match r {
       Ok(v) =>
       n.login.set(match v {

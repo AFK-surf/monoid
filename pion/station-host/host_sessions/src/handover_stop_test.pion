@@ -6,7 +6,8 @@ import "sql_db"
 import "station_drivers"
 import "station_sys"
 
-test "handover stop: settle_for_handover_at finishes stopping warm runner aborted and preserves switching turn for successor auto-resume" {
+test "handover stop: settle_for_handover_at finishes stopping warm runner aborted and preserves switching turn for successor auto-resume" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("handover-stop-settle")
   let db = hr_open_db(dir)
   let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
@@ -35,7 +36,7 @@ test "handover stop: settle_for_handover_at finishes stopping warm runner aborte
     leave: host_runtime::CancelToken::new(),
     joined: Channel::new(1),
     told: Channel::new(1),
-    idle_at: -1L,
+    idle_at: -1L, holding_background: false,
     no_local_tools: false,
     lease: None,
   }
@@ -54,7 +55,7 @@ test "handover stop: settle_for_handover_at finishes stopping warm runner aborte
     leave: host_runtime::CancelToken::new(),
     joined: Channel::new(1),
     told: Channel::new(1),
-    idle_at: -1L,
+    idle_at: -1L, holding_background: false,
     no_local_tools: false,
     lease: None,
   }
@@ -111,7 +112,8 @@ test "handover stop: settle_for_handover_at finishes stopping warm runner aborte
   db.close()
 }
 
-test "handover stop: settle_for_handover_at and finish_remaining_active_stopping execute clear_after_stopped" {
+test "handover stop: settle_for_handover_at and finish_remaining_active_stopping execute clear_after_stopped" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("handover-stop-clear")
   let db = hr_open_db(dir)
   let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
@@ -121,53 +123,67 @@ test "handover stop: settle_for_handover_at and finish_remaining_active_stopping
   let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
   let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
 
-  debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','1',1000),(2,'chat','CHAT','2',1000)").is_ok(), "threads")
+  debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','1',1000),(2,'chat','CHAT','2',1000),(3,'chat','CHAT','3',1000)").is_ok(), "threads")
   debug_assert(
-    db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,runtime_session_id,running,created_at,last_active_at) VALUES('s-clr1','chat','CHAT/1','claude','cc','m','/tmp','t1','old-rsid-1',1,1000,1000),('s-clr2','chat','CHAT/2','claude','cc','m','/tmp','t2','old-rsid-2',1,1000,1000)").is_ok(),
+    db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,runtime_session_id,running,created_at,last_active_at) VALUES('s-clr1','chat','CHAT/1','claude','cc','m','/tmp','t1','old-rsid-1',1,1000,1000),('s-clr2','chat','CHAT/2','claude','cc','m','/tmp','t2','old-rsid-2',1,1000,1000),('s-clr3','chat','CHAT/3','claude','cc','m','/tmp','t3','old-rsid-3',1,1000,1000)").is_ok(),
     "sessions",
   )
-  debug_assert(db.exec("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-clr1','chat',1000),(2,'s-clr2','chat',1000)").is_ok(), "thread_sessions")
-  debug_assert(db.exec("INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('t-clr1','s-clr1',1,'message',1000),('t-clr2','s-clr2',2,'message',1000)").is_ok(), "turns")
+  debug_assert(db.exec("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-clr1','chat',1000),(2,'s-clr2','chat',1000),(3,'s-clr3','chat',1000)").is_ok(), "thread_sessions")
+  debug_assert(db.exec("INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('t-clr1','s-clr1',1,'message',1000),('t-clr2','s-clr2',2,'message',1000),('t-clr3','s-clr3',3,'message',1000)").is_ok(), "turns")
+  let notices_of = fn(thread : Int) -> String {
+    let rows = match db.all("SELECT notice FROM entries WHERE thread=?1 AND notice IS NOT NULL", [base_codec::json_int(thread)]) { Ok(rows) => rows; _ => [] }
+    let out : Array[String] = []
+    for row in rows { out.push(text_column(row, "notice")) }
+    out.join(" | ")
+  }
+  let session_of = fn(key : String) -> (String, Int64, Int64) {
+    match db.first("SELECT s.runtime_session_id, (SELECT 1 FROM session_read_back b WHERE b.session=s.key) AS read_back, s.running FROM sessions s WHERE s.key=?1", [base_codec::json_str(key)]) {
+      Ok(Some(r)) => (text_column(r, "runtime_session_id"), int_column(r, "read_back"), int_column(r, "running"))
+      _ => ("missing", -2L, -2L)
+    }
+  }
+  let turn_of = fn(id : String) -> (String, String) {
+    match db.first("SELECT outcome, detail FROM turns WHERE id=?1", [base_codec::json_str(id)]) { Ok(Some(r)) => (text_column(r, "outcome"), text_column(r, "detail")); _ => panic(id + " row") }
+  }
 
-  // 1) settle_for_handover_at path
+  // 1) settle_for_handover_at path: a clear asked while it waited (stopped, cleared), and a person's afresh (never a
+  // stop: rotated now, its turn left to be taken up again in the new conversation)
   owner.active.set("s-clr1", hr_mk_running("t-clr1", 1L, None, opening=false))
   owner.stopping.set("s-clr1", "t-clr1")
-  owner.clearing.set("s-clr1", ("t-clr1", true))
+  owner.clearing.set("s-clr1", ("t-clr1", false))
+  owner.active.set("s-clr3", hr_mk_running("t-clr3", 3L, None, opening=false))
+  owner.stopping.set("s-clr3", "t-clr3")
+  owner.clearing.set("s-clr3", ("t-clr3", true))
 
   let (_handed, _told) = settle_for_handover_at(None, engine, db, owner, box, fn() -> Int64 { 2000L }, wait_ms=20L)
 
-  let r1 = match db.first("SELECT outcome, detail FROM turns WHERE id='t-clr1'", []) { Ok(Some(r)) => r; _ => panic("t-clr1 row") }
-  debug_assert(text_column(r1, "outcome") == "aborted" && text_column(r1, "detail") == "other: stopped", "t-clr1 aborted stopped")
-  let rsid1 = match db.first("SELECT runtime_session_id FROM sessions WHERE key='s-clr1'", []) { Ok(Some(r)) => text_column(r, "runtime_session_id"); _ => "missing" }
-  debug_assert(rsid1 == "", "s-clr1 runtime_session_id cleared")
+  debug_assert(turn_of("t-clr1") == ("aborted", "other: stopped"), "t-clr1 aborted stopped")
+  debug_assert(session_of("s-clr1").0 == "", "s-clr1 runtime_session_id cleared")
   debug_assert(!owner.clearing.contains("s-clr1"), "s-clr1 clearing removed")
-  let n1 = match db.all("SELECT notice FROM entries WHERE thread=1 AND notice IS NOT NULL", []) { Ok(rows) => rows; _ => [] }
-  let mut has_afresh1 = false
-  for row in n1 { if text_column(row, "notice").contains("station.notice.afresh") { has_afresh1 = true } }
-  debug_assert(has_afresh1, "s-clr1 posted station.notice.afresh")
+  debug_assert(notices_of(1).contains("station.notice.cleared"), "s-clr1 posted station.notice.cleared: " + notices_of(1))
+  debug_assert(turn_of("t-clr3").0 == "", "t-clr3 left under way, never stopped")
+  debug_assert(session_of("s-clr3") == ("", 1L, 1L), "s-clr3 rotated with read_back, left running")
+  debug_assert(!owner.clearing.contains("s-clr3") && !owner.active.contains("s-clr3"), "s-clr3 clearing removed")
+  debug_assert(notices_of(3).contains("station.notice.afreshContinuing") && !notices_of(3).contains("station.notice.stopped"), "s-clr3 said going on: " + notices_of(3))
 
-  // 2) finish_remaining_active_stopping_at path
+  // 2) finish_remaining_active_stopping_at path: a person's afresh
   owner.active.set("s-clr2", hr_mk_running("t-clr2", 2L, None, opening=false))
   owner.stopping.set("s-clr2", "t-clr2")
   owner.clearing.set("s-clr2", ("t-clr2", true))
 
   finish_remaining_active_stopping_at(None, engine, db, owner, Map::new(), 2500L)
 
-  let r2 = match db.first("SELECT outcome, detail FROM turns WHERE id='t-clr2'", []) { Ok(Some(r)) => r; _ => panic("t-clr2 row") }
-  debug_assert(text_column(r2, "outcome") == "aborted" && text_column(r2, "detail") == "other: stopped", "t-clr2 aborted stopped")
-  let rsid2 = match db.first("SELECT runtime_session_id FROM sessions WHERE key='s-clr2'", []) { Ok(Some(r)) => text_column(r, "runtime_session_id"); _ => "missing" }
-  debug_assert(rsid2 == "", "s-clr2 runtime_session_id cleared")
+  debug_assert(turn_of("t-clr2").0 == "", "t-clr2 left under way, never stopped")
+  debug_assert(session_of("s-clr2") == ("", 1L, 1L), "s-clr2 rotated with read_back, left running")
   debug_assert(!owner.clearing.contains("s-clr2"), "s-clr2 clearing removed")
-  let n2 = match db.all("SELECT notice FROM entries WHERE thread=2 AND notice IS NOT NULL", []) { Ok(rows) => rows; _ => [] }
-  let mut has_afresh2 = false
-  for row in n2 { if text_column(row, "notice").contains("station.notice.afresh") { has_afresh2 = true } }
-  debug_assert(has_afresh2, "s-clr2 posted station.notice.afresh")
+  debug_assert(notices_of(2).contains("station.notice.afreshContinuing") && !notices_of(2).contains("station.notice.stopped"), "s-clr2 said going on: " + notices_of(2))
 
   engine.close()
   db.close()
 }
 
-test "handover stop: stop-requested shared Codex runner that exits before enumeration still preserves stopRequested and avoids auto-resume" {
+test "handover stop: stop-requested shared Codex runner that exits before enumeration still preserves stopRequested and avoids auto-resume" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("handover-stop-dead-codex")
   let run = dir + "/run"
   debug_assert(station_sys::mkdir_p(run), "mkdir run")
@@ -224,7 +240,8 @@ test "handover stop: stop-requested shared Codex runner that exits before enumer
   db.close()
 }
 
-test "handover stop: shared Codex host follows switching A and running B across updates, only a lost A resumes cold" {
+test "handover stop: shared Codex host follows switching A and running B across updates, only a lost A resumes cold" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("handover-codex-shared-switch")
   let run = dir + "/run"
   let runners_dir = station_drivers::runners_dir(dir, "/")
@@ -378,7 +395,8 @@ test "handover stop: shared Codex host follows switching A and running B across 
   db.close()
 }
 
-test "handover stop: claim_handover_file parses stopRequested flag" {
+test "handover stop: claim_handover_file parses stopRequested flag" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("handover-stop-claim")
   let run = dir + "/run"
   debug_assert(station_sys::mkdir_p(run), "mkdir run")
@@ -395,7 +413,8 @@ test "handover stop: claim_handover_file parses stopRequested flag" {
   claimed.settle()
 }
 
-test "handover stop: a Codex turn Node hands over as the one a switch is stopping is taken up stopping for the switch, that turn alone" {
+test "handover stop: a Codex turn Node hands over as the one a switch is stopping is taken up stopping for the switch, that turn alone" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("handover-stop-switch-after")
   let run = dir + "/run"
   debug_assert(station_sys::mkdir_p(run), "mkdir run")
@@ -436,7 +455,8 @@ test "handover stop: a Codex turn Node hands over as the one a switch is stoppin
   claimed.settle()
 }
 
-test "handover stop: replaying stale stopRequested snapshot for ended T1 does not stop newer open T2" {
+test "handover stop: replaying stale stopRequested snapshot for ended T1 does not stop newer open T2" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("handover-stop-stale-t1")
   let run = dir + "/run"
   debug_assert(station_sys::mkdir_p(run), "mkdir run")
@@ -499,7 +519,8 @@ test "handover stop: replaying stale stopRequested snapshot for ended T1 does no
   db.close()
 }
 
-test "handover stop: replaying stale T1 snapshot with live ACP runner on T2 drops untrusted snapshot so AcpProcess::take matches T2 prompt id cleanly" {
+test "handover stop: replaying stale T1 snapshot with live ACP runner on T2 drops untrusted snapshot so AcpProcess::take matches T2 prompt id cleanly" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("handover-stop-stale-live-acp")
   let run = dir + "/run"
   let runners_dir = station_drivers::runners_dir(dir, "/")
@@ -559,7 +580,7 @@ test "handover stop: replaying stale T1 snapshot with live ACP runner on T2 drop
   let inp = RunnerInput::{ ..warm_input("sess-t2"), key: "s-acp-stale", turn: "t-2" }
   let proc = AcpProcess::new(script.io(), direct_spec, inp, AgyState::unwatched())
   let empty_snap = match base_codec::json_parse(owner.left[rid].agent) { Ok(j) => j; Err(_) => base_codec::json_null() }
-  proc.take(empty_snap, "sess-t2", "http://127.0.0.1:1/mcp", true, runner_proxied=Some(false))
+  proc.take(empty_snap, "sess-t2", "http://127.0.0.1:1/mcp", true)
   debug_assert(proc.owner == "", "AcpProcess::take cleared stale T1 owner")
   debug_assert(proc.session == "sess-t2", "AcpProcess::take fell back to DB resume sess-t2")
   debug_assert(!proc.warm.aborting, "AcpProcess::take restored aborting=false")
@@ -577,7 +598,8 @@ test "handover stop: replaying stale T1 snapshot with live ACP runner on T2 drop
   db.close()
 }
 
-test "handover stop: reconcile_claimed_handover rebinds stale Codex T1 profile-old snapshot to DB profile-new T2 so take_up_left_from keeps codex-new alive" {
+test "handover stop: reconcile_claimed_handover rebinds stale Codex T1 profile-old snapshot to DB profile-new T2 so take_up_left_from keeps codex-new alive" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("handover-stop-stale-codex-profile")
   let run = dir + "/run"
   let runners_dir = station_drivers::runners_dir(dir, "/")
@@ -642,7 +664,8 @@ test "handover stop: reconcile_claimed_handover rebinds stale Codex T1 profile-o
   db.close()
 }
 
-test "handover stop: reconcile_claimed_handover rebinds stale idle warm snapshot (agent != null, turn == null) to DB open T2 while keeping model-switch (agent == null, turn == null) excluded" {
+test "handover stop: reconcile_claimed_handover rebinds stale idle warm snapshot (agent != null, turn == null) to DB open T2 while keeping model-switch (agent == null, turn == null) excluded" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("handover-stop-stale-idle-warm")
   let run = dir + "/run"
   let runners_dir = station_drivers::runners_dir(dir, "/")
@@ -714,7 +737,7 @@ test "handover stop: a cancelled prompted turn is interrupted before detach, or 
     let b = RunnerInput::{ ..warm_input("thread-b"), key: "chat:b", turn: "t-2" }
     let state = arh_codex_state(a)
     let run = CodexRun::none()
-    let turn = ThreadTurn::{ request: handover_codex_request(a), turn_id: if mode == "pending" { "" } else { "rt-a" }, cancel_at: -1L, interrupt_sent: mode == "sent", thread_id: a.resume, restarting: false, fresh: false }
+    let turn = ThreadTurn::{ request: handover_codex_request(a), turn_id: if mode == "pending" { "" } else { "rt-a" }, cancel_at: -1L, interrupt_sent: mode == "sent", thread_id: a.resume, restarting: false, fresh: false, started_ms: 0L, first_output_ms: -1L, last_event_ms: 0L, retry_count: 0, last_retry_error: "", overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "", live: codex_live_new(), wait: CodexWait::new() }
     state.turns.set(a.key, turn)
     state.pending.set(3, Answer::Started(turn))
     codex_follow(state, run, handover_codex_request(b), "")

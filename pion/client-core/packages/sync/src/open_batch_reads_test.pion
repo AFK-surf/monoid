@@ -1,0 +1,183 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn batch_plan(db : sql::Sql, stmt : String, params : Array[base_codec::Json], index : String) -> Unit {
+  let rows = batch_ok(db.all("EXPLAIN QUERY PLAN " + stmt, params~))
+  let mut plan = ""
+  for row in rows { plan = plan + sql::col_text(row, 3) + "\n" }
+  ts_must(plan.contains(index) && !plan.contains("SCAN ") && !plan.contains("TEMP B-TREE"), plan)
+}
+
+test "open batch: indexed jobs follow the same active key and first thread, including rebuilds" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = cf_core(rt, s, "batch-jobs").db
+  let st = base_codec::json_str("s")
+  let a = base_codec::json_str("a")
+  batch_plan(db, store::sql_jobs_thread(), [st, base_codec::json_int(1)], "chat_thread")
+  batch_plan(db, store::sql_jobs_active(true), [st, a], "chat_agent_row")
+  batch_plan(db, store::sql_jobs_active(false), [st, a], "chat_session")
+  batch_plan(db, store::sql_pref_get(), [st, a], "workspace_pref")
+  batch_plan(db, store::sql_outbox_probe(), [st], "outbox")
+  mt_run(db, "INSERT INTO chat(station,archived,id,ord,session,thread,json) VALUES ('s',0,'a',1,'a',1,'{}'),('s',0,'b',2,'same',2,'{}'),('s',0,'c',3,'same',3,'{}'),('s',0,'d',4,'d',1,'{}'),('s',0,'n',5,'n',NULL,'{}'),('s',0,'x',6,'n',9,'{}'),('s',1,'old',1,'old',8,'{}'),('t',0,'a',1,'a',4,'{}')")
+  mt_run(db, "INSERT INTO chat_agent VALUES ('s','only',0,'a')")
+  let target = fn(key : String) -> Int {
+    match store::chat_jobs_target_by_active_key(db, "s", key) {
+      sql::SqlResult::Ok(Some(r)) => {
+        ts_must(views::bound_thread_for_session(db, "s", key) == Some(r.0), "binding " + key)
+        match batch_ok(store::chat_jobs_target_by_thread(db, "s", r.0)) {
+          Some(v) => ts_must(v.0 == r.1 && v.1 == r.2 && v.2 == r.3, "target " + key)
+          _ => panic("missing thread")
+        }
+        r.0
+      }
+      _ => -1
+    }
+  }
+  ts_must(target("a") == 1 && target("same") == 2 && target("c") == 3, "id and session order")
+  ts_must(target("d") == -1 && target("n") == -1 && target("old") == -1 && target("only") == -1, "fallback")
+  ts_must(views::bound_thread_for_session(db, "s", "only") == Some(1), "agent fallback")
+  match batch_ok(store::chat_jobs_target_by_active_key(db, "t", "a")) {
+    Some(r) => ts_must(r.0 == 4 && r.3.is_empty(), "station")
+    _ => panic("missing other station")
+  }
+  let at = s.ran.length()
+  let _ = batch_ok(store::chat_jobs_target_by_active_key(db, "s", "a"))
+  ts_must(s.ran.length() == at + 1, "one statement")
+  mt_run(db, "BEGIN")
+  mt_run(db, "UPDATE chat SET thread=6 WHERE id='a' AND station='s'")
+  mt_run(db, "DELETE FROM chat_agent")
+  ts_must(target("a") == 6, "changed thread")
+  mt_run(db, "SAVEPOINT edit")
+  mt_run(db, "INSERT OR REPLACE INTO meta(key,value) VALUES (?,'1')", params=[base_codec::json_str(store::CHAT_REMAKE)])
+  ts_must(batch_ok(store::has_chat_remake(db)) && target("a") == -1, "pending")
+  mt_run(db, "ROLLBACK TO SAVEPOINT edit")
+  ts_must(!batch_ok(store::has_chat_remake(db)) && target("a") == 6, "savepoint")
+  mt_run(db, "ROLLBACK")
+  ts_must(target("a") == 1 && views::bound_thread_for_session(db, "s", "only") == Some(1), "rollback")
+  s.dispose()
+}
+
+fn batch_outbox(db : sql::Sql, st : String, th : Int) -> Option[String] {
+  match batch_ok(store::get_outbox(db, st, th)) { Some(r) => Some(r.json); None => None }
+}
+
+test "open batch: complete and capped outboxes agree with cold point reads" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = cf_core(rt, s, "batch-box").db
+  let cold = cf_core(rt, s, "batch-box-cold").db
+  cold.set_read_only(true)
+  ts_must(batch_outbox(db, "s", 1).is_none(), "empty")
+  let start = s.ran.length()
+  ts_must(batch_outbox(db, "s", 2).is_none() && s.ran.length() == start, "empty station cached")
+  let insert = "INSERT INTO outbox VALUES ('s',1,'first'),('s',2,'second'),('t',1,'other')"
+  mt_run(db, insert)
+  ts_must(batch_outbox(db, "s", 1) == Some("first") && batch_outbox(db, "t", 1) == Some("other"), "isolated")
+  mt_run(db, "BEGIN")
+  mt_run(db, "DELETE FROM outbox WHERE station='s'")
+  ts_must(batch_outbox(db, "s", 1).is_none(), "delete")
+  mt_run(db, "SAVEPOINT edit")
+  mt_run(db, "INSERT INTO outbox VALUES ('s',1,'changed')")
+  ts_must(batch_outbox(db, "s", 1) == Some("changed"), "insert")
+  mt_run(db, "ROLLBACK TO SAVEPOINT edit")
+  ts_must(batch_outbox(db, "s", 1).is_none(), "savepoint")
+  mt_run(db, "ROLLBACK")
+  cold.set_read_only(false)
+  mt_run(cold, insert)
+  cold.set_read_only(true)
+  for th in 1..<4 { ts_must(batch_outbox(db, "s", th) == batch_outbox(cold, "s", th), "cold") }
+  let many = "WITH RECURSIVE ids(i) AS (VALUES(3) UNION ALL SELECT i+1 FROM ids WHERE i<65) INSERT INTO outbox SELECT 's',i,printf('row%d',i) FROM ids"
+  mt_run(db, many)
+  let at = s.ran.length()
+  ts_must(batch_outbox(db, "s", 65) == Some("row65") && batch_outbox(db, "s", 3) == Some("row3"), "cap")
+  ts_must(co_ran(s, at, store::sql_outbox_probe()) == 1 && co_ran(s, at, store::sql_outbox_one()) == 2, "one probe")
+  ts_must(batch_outbox(cold, "s", 65).is_none(), "separate handle")
+  db.close()
+  ts_must(store::get_outbox(db, "s", 65) is sql::SqlResult::Err(_), "closed")
+  s.dispose()
+}
+
+test "open batch: a chat reads one place and keeps it across other prefs and place writes" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, s, "batch-places")
+  let db = core.db
+  mt_run(db, "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<500) INSERT INTO workspace_pref SELECT 'ws','place:ws/a/'||i,json_object('at',i) FROM ids")
+  let place = fn(i : Int) -> (Option[Int], Option[Double]) { core.chat_place_for("ws/a", Some(i)) }
+  let at = s.ran.length()
+  ts_must(place(1) == (Some(1), None), "first place")
+  ts_must(s.ran.length() == at + 1 && co_ran(s, at, store::sql_pref_get()) == 1, "one point read")
+  ts_must(place(1) == (Some(1), None) && s.ran.length() == at + 1, "repeat")
+  ts_must(place(500).0 == Some(500) && place(501).0.is_none(), "last and absent")
+  let _ = batch_ok(store::put_workspace_pref(db, "ws", "links", "{}"))
+  let kept = s.ran.length()
+  ts_must(place(1).0 == Some(1) && place(500).0 == Some(500) && place(501).0.is_none() && s.ran.length() == kept, "another pref written")
+  core.set_chat_place_mem("ws/a", 1, Some(7), Some(1.5))
+  let saved = s.ran.length()
+  ts_must(place(1) == (Some(7), Some(1.5)) && place(500).0 == Some(500) && s.ran.length() == saved, "write through")
+  core.set_chat_place_mem("ws/a", 1, None, None)
+  let gone = s.ran.length()
+  ts_must(place(1) == (None, None) && s.ran.length() == gone, "delete through")
+  ts_must(co_ran(s, at, store::sql_pref_prefix()) == 0 && co_ran(s, at, store::sql_pref_get()) == 3, "only cold keys")
+  let _ = batch_ok(db.flush_soon())
+  s.dispose()
+}
+
+test "open batch: chat places match cold reads after raw writes, rollbacks and close" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, s, "batch-raw")
+  let db = core.db
+  mt_run(db, "INSERT INTO workspace_pref VALUES ('ws','place:ws/a/1','{\"at\":5,\"offset\":1.25}'),('other','place:other/a/1','{\"at\":8}')")
+  ts_must(core.chat_place_for("other/a", Some(1)).0 == Some(8), "workspace")
+  let check = fn(expected : Option[Int], off : Option[Double]) -> Unit {
+    let got = core.chat_place_for("ws/a", Some(1))
+    let raw = batch_ok(db.all(store::sql_pref_get(), params=[base_codec::json_str("ws"), base_codec::json_str("place:ws/a/1")]))
+    let cold = if raw.length() == 0 { None } else { Some(sql::col_text(raw[0], 0)) }
+    ts_must(batch_ok(store::get_workspace_pref(db, "ws", "place:ws/a/1")) == cold && got == (expected, off), "cold place")
+  }
+  check(Some(5), Some(1.25))
+  mt_run(db, "BEGIN")
+  mt_run(db, "UPDATE workspace_pref SET json='{\"at\":6}' WHERE workspace='ws'")
+  check(Some(6), None)
+  mt_run(db, "SAVEPOINT edit")
+  mt_run(db, "DELETE FROM workspace_pref")
+  check(None, None)
+  mt_run(db, "ROLLBACK TO SAVEPOINT edit")
+  check(Some(6), None)
+  mt_run(db, "ROLLBACK")
+  check(Some(5), Some(1.25))
+  db.set_read_only(true)
+  check(Some(5), Some(1.25))
+  db.close()
+  ts_must(core.chat_place_for("ws/a", Some(1)) == (None, None) && store::get_workspace_pref(db, "ws", "place:ws/a/1") is sql::SqlResult::Err(_), "closed")
+  s.dispose()
+}
+
+test "open batch: marks use the same listed chat as the projection" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "batch-marks", 0)
+  core.live = true
+  core.events.woke.sql_replay_wait_ms = 1000
+  core.read_recovery.marks_loaded.set(CO_ST, true)
+  for th in [7, 99] {
+    let expected = core.effective_read_position(CO_ST, th, thread_read=Some(Some(5)))
+    let held = ChatOpenHeld::new()
+    let actual = core.effective_read_position(CO_ST, th, thread_read=Some(Some(5)), held=Some(held))
+    ts_must(actual == expected && actual == Some(if th == 7 { 0 } else { 5 }), "shared clamp")
+    let from = s.ran.length()
+    let _ = batch_ok(store::open_chat_record(core.db, CO_ST, th, held.active))
+    ts_must(s.ran.length() == from, "positive and negative held")
+  }
+  core.db.invalidate_caches()
+  let at = s.ran.length()
+  let _ = co_chat(core, 7)
+  ts_must(co_ran(s, at, store::SQL_CHAT_OPEN_HEAD_3) + co_ran(s, at, store::SQL_CHAT_OPEN_HEAD_4) == 1 && co_ran(s, at, store::sql_chat_by_thread()) == 0, "single read")
+  s.dispose()
+}

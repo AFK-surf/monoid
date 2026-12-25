@@ -1,0 +1,1220 @@
+// Split large arrays before projecting an event. A queued event owns its wire slice even after eviction.
+// The private tag is compared by identity, so no JSON sent by a station can impersonate a slice.
+import "protocol"
+import "views"
+import "store"
+import "sql"
+import "base_codec"
+
+/// A record's text at least this long is read for its `opened` apart; a shorter one is parsed whole.
+pub let OPENED_TEXT_MIN : Int = 4096
+
+/// An `opened` of at least this many items is held (`OpenedTexts`); fewer cost too little to hold.
+pub let OPENED_ITEMS_MIN : Int = 16
+
+/// At most this many chats' `opened` held a station (LRU: the least recently read or written let go of first).
+pub let OPENED_TEXTS_MAX : Int = 8
+
+let SLICE_TAG : base_codec::Json = base_codec::json_obj([("slice", base_codec::json_bool(true))])
+
+struct OpenedText {
+  wire : String
+  slice : base_codec::Json
+  mut canonical : Option[String]
+  mut canonical_items : Option[(Array[String], Array[String])]
+  mut prior : Option[OpenedText]
+  mut base : Option[Array[String]]
+  mut active : Map[Int, String]
+  mut written : Option[(Int, Int, Int64, Int64, Int64)]
+}
+
+/// The `opened` held of a station's chats, by chat id.
+struct OpenedTexts {
+  by_id : Map[String, OpenedText]
+  order : Array[String]
+}
+
+fn OpenedTexts::new() -> OpenedTexts {
+  OpenedTexts::{ by_id: Map::new(), order: [] }
+}
+
+fn OpenedTexts::clear(self : OpenedTexts) -> Unit {
+  self.by_id.clear()
+  self.order.clear()
+}
+
+/// What was written at `before` (of `chat` where `chat`, else of `chat_opened`) carried to `after`: no row but `skip`'s gone.
+fn OpenedTexts::carry(self : OpenedTexts, db_id : Int, chat : Bool, skip : String, before : Int64, after : Int64, losses : Int64) -> Unit {
+  if before >= after { return }
+  for k in self.order {
+    match self.by_id.get(k) {
+      Some(h) if k != skip => {
+        let t = match h.prior { Some(prev) => prev; None => h }
+        match t.written {
+          Some((wid, arch, og, cg, rb)) if wid == db_id && rb == losses && (if chat { cg } else { og }) == before =>
+          t.written = Some((wid, arch, if chat { og } else { after }, if chat { after } else { cg }, rb))
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+}
+
+fn OpenedTexts::touch(self : OpenedTexts, id : String) -> Unit {
+  let n = self.order.length()
+  if n == 0 || self.order[n - 1] == id { return }
+  let mut at = -1
+  for i in 0..<n { if self.order[i] == id { at = i; break } }
+  if at < 0 { return }
+  for i in at..<(n - 1) { self.order[i] = self.order[i + 1] }
+  self.order[n - 1] = id
+}
+
+fn OpenedTexts::put(self : OpenedTexts, id : String, t : OpenedText) -> Unit {
+  if self.by_id.contains(id) { self.touch(id) } else {
+    if self.order.length() >= OPENED_TEXTS_MAX {
+      let _ = self.by_id.remove(self.order[0])
+      let left : Array[String] = []
+      for i in 1..<self.order.length() { left.push(self.order[i]) }
+      self.order.clear()
+      for k in left { self.order.push(k) }
+    }
+    self.order.push(id)
+  }
+  self.by_id.set(id, t)
+}
+
+fn ocs_space(c : Int) -> Bool {
+  c == 32 || c == 9 || c == 10 || c == 13
+}
+
+fn ocs_skip(t : String, i : Int) -> Int {
+  let n = t.length()
+  let mut j = i
+  while j < n && ocs_space(t.code_unit_at(j)) { j += 1 }
+  j
+}
+
+/// Where the string at `t[i]` (`"`) ends: just past its closing quote; -1 where it does not close.
+fn ocs_string_end(t : String, i : Int) -> Int {
+  let n = t.length()
+  let mut j = i + 1
+  while j < n {
+    let c = t.code_unit_at(j)
+    if c == 92 {
+      j += 2
+      continue
+    }
+    if c == 34 { return j + 1 }
+    j += 1
+  }
+  -1
+}
+
+/// Where the value at `t[i]` ends and how deep its containers nest (0 for none); -1 where it does not end. Only where
+/// the text is JSON is the place right: what is taken of it is parsed after (`chat_shared_read`), never trusted.
+fn ocs_value_end(t : String, i : Int) -> (Int, Int) {
+  let n = t.length()
+  if i >= n { return (-1, 0) }
+  let c0 = t.code_unit_at(i)
+  if c0 == 34 { return (ocs_string_end(t, i), 0) }
+  if c0 == 123 || c0 == 91 {
+    let mut depth = 0
+    let mut most = 0
+    let mut j = i
+    while j < n {
+      let c = t.code_unit_at(j)
+      if c == 34 {
+        j = ocs_string_end(t, j)
+        if j < 0 { return (-1, 0) }
+        continue
+      }
+      if c == 123 || c == 91 {
+        depth += 1
+        if depth > most { most = depth }
+      } else if c == 125 || c == 93 {
+        depth -= 1
+        if depth == 0 { return (j + 1, most) }
+      }
+      j += 1
+    }
+    return (-1, 0)
+  }
+  let mut j = i
+  while j < n {
+    let c = t.code_unit_at(j)
+    if c == 44 || c == 125 || c == 93 || ocs_space(c) { return (if j > i { j } else { -1 }, 0) }
+    j += 1
+  }
+  (-1, 0)
+}
+
+// The slice leaves the outer parser as null. Validate every token inside it before holding it.
+// An escaped item key needs the codec's decoded name, so leave that array to the codec.
+fn ocs_quoted(t : String, start : Int, key : Bool) -> Int {
+  let n = t.length()
+  let mut i = start + 1
+  while i < n {
+    let c = t.code_unit_at(i)
+    i += 1
+    if c == 34 { return i }
+    if c < 32 { return -1 }
+    if c == 92 {
+      if key || i == n { return -1 }
+      let e = t.code_unit_at(i)
+      i += 1
+      if e == 117 {
+        if n - i < 4 { return -1 }
+        for k in 0..<4 {
+          let h = t.code_unit_at(i + k)
+          if !(h >= 48 && h <= 57 || h >= 65 && h <= 70 || h >= 97 && h <= 102) { return -1 }
+        }
+        i += 4
+      } else if e != 34 && e != 92 && e != 47 && e != 98 && e != 102 && e != 110 && e != 114 && e != 116 {
+        return -1
+      }
+    }
+  }
+  -1
+}
+
+fn ocs_digits(t : String, start : Int) -> Int {
+  let mut i = start
+  while i < t.length() {
+    let c = t.code_unit_at(i)
+    if c < 48 || c > 57 { break }
+    i += 1
+  }
+  if i == start { -1 } else { i }
+}
+
+// As in JsonParser::skip_value, depth counts enclosing containers, never scalars.
+fn ocs_skip_strict_json_value(t : String, start : Int, depth : Int) -> Int {
+  let n = t.length()
+  if start >= n { return -1 }
+  let c = t.code_unit_at(start)
+  if c == 34 { return ocs_quoted(t, start, false) }
+  if c == 110 || c == 116 || c == 102 {
+    let word = if c == 110 { "null" } else if c == 116 { "true" } else { "false" }
+    let end = start + word.length()
+    return if end <= n && t.view(start, end).eq_str(word) { end } else { -1 }
+  }
+  if c == 123 || c == 91 {
+    if depth >= base_codec::JSON_PARSE_MAX_DEPTH { return -1 }
+    let mut i = ocs_skip(t, start + 1)
+    if i < n && t.code_unit_at(i) == c + 2 { return i + 1 }
+    while i < n {
+      if c == 123 {
+        if t.code_unit_at(i) != 34 { return -1 }
+        i = ocs_quoted(t, i, false)
+        if i < 0 { return -1 }
+        i = ocs_skip(t, i)
+        if i == n || t.code_unit_at(i) != 58 { return -1 }
+        i = ocs_skip(t, i + 1)
+      }
+      i = ocs_skip_strict_json_value(t, i, depth + 1)
+      if i < 0 { return -1 }
+      i = ocs_skip(t, i)
+      if i == n { return -1 }
+      if t.code_unit_at(i) == c + 2 { return i + 1 }
+      if t.code_unit_at(i) != 44 { return -1 }
+      i = ocs_skip(t, i + 1)
+    }
+    return -1
+  }
+  let mut i = if c == 45 { start + 1 } else { start }
+  if i == n { return -1 }
+  i = if t.code_unit_at(i) == 48 { i + 1 } else { ocs_digits(t, i) }
+  if i < 0 { return -1 }
+  if i < n && t.code_unit_at(i) == 46 {
+    i = ocs_digits(t, i + 1)
+    if i < 0 { return -1 }
+  }
+  let has_exp = i < n && (t.code_unit_at(i) == 69 || t.code_unit_at(i) == 101)
+  if has_exp {
+    i += 1
+    if i < n && (t.code_unit_at(i) == 43 || t.code_unit_at(i) == 45) { i += 1 }
+    i = ocs_digits(t, i)
+  }
+  if i >= 0 && (has_exp || i - start > 300) && t.slice(start, i).to_double().is_none() { return -1 }
+  i
+}
+
+/// Count as views::opened_counts does, without building the items or decoding their strings.
+fn opened_wire_summary(wire : String, base_depth : Int) -> Option[(Int, Int, Int)] {
+  match opened_wire_summary_in(wire, ocs_skip(wire, 0), base_depth) {
+    Some((end, n, a, q)) if ocs_skip(wire, end) == wire.length() => Some((n, a, q))
+    _ => None
+  }
+}
+
+// Validate in the enclosing response, leaving its next delimiter to the caller.
+fn opened_wire_summary_in(wire : String, start : Int, base_depth : Int) -> Option[(Int, Int, Int, Int)] {
+  let end = wire.length()
+  let mut i = start
+  if i == end || wire.code_unit_at(i) != 91 || base_depth >= base_codec::JSON_PARSE_MAX_DEPTH { return None }
+  i = ocs_skip(wire, i + 1)
+  let mut n = 0
+  let mut a = 0
+  let mut q = 0
+  while i < end {
+    if wire.code_unit_at(i) == 93 {
+      return Some((i + 1, n, a, q))
+    }
+    if n > 0 {
+      if wire.code_unit_at(i) != 44 { return None }
+      i = ocs_skip(wire, i + 1)
+      if i == end { return None }
+    }
+    n += 1
+    if wire.code_unit_at(i) != 123 {
+      i = ocs_skip_strict_json_value(wire, i, base_depth + 1)
+      if i < 0 { return None }
+    } else {
+      if base_depth + 1 >= base_codec::JSON_PARSE_MAX_DEPTH { return None }
+      let mut led = false
+      let mut active = false
+      let mut asks = false
+      i = ocs_skip(wire, i + 1)
+      if i < end && wire.code_unit_at(i) != 125 {
+        while i < end {
+          if wire.code_unit_at(i) != 34 { return None }
+          let k = i + 1
+          let stop = ocs_quoted(wire, i, true)
+          if stop < 0 { return None }
+          i = ocs_skip(wire, stop)
+          if i == end || wire.code_unit_at(i) != 58 { return None }
+          i = ocs_skip(wire, i + 1)
+          let value = i
+          i = ocs_skip_strict_json_value(wire, i, base_depth + 2)
+          if i < 0 { return None }
+          // The last occurrence wins, including a non-boolean after true.
+          let yes = wire.code_unit_at(value) == 116
+          let key = wire.view(k, stop - 1)
+          if key.eq_str("led") { led = yes } else if key.eq_str("active") { active = yes } else if key.eq_str("asks") { asks = yes }
+          i = ocs_skip(wire, i)
+          if i == end || wire.code_unit_at(i) != 44 { break }
+          i = ocs_skip(wire, i + 1)
+        }
+      }
+      if i == end || wire.code_unit_at(i) != 125 { return None }
+      i += 1
+      if led && active {
+        a += 1
+        if asks { q += 1 }
+      }
+    }
+    i = ocs_skip(wire, i)
+  }
+  None
+}
+
+// A unique unescaped array field, with its original nesting checked before any cache lookup.
+fn ocs_array_field(t : String, start : Int, n : Int, name : String, depth : Int) -> Option[(Int, Int)] {
+  let mut i = ocs_skip(t, start)
+  if i >= n || t.code_unit_at(i) != 123 { return None }
+  i = ocs_skip(t, i + 1)
+  let mut found : Option[(Int, Int)] = None
+  if i < n && t.code_unit_at(i) == 125 { return None }
+  while i < n {
+    if t.code_unit_at(i) != 34 { return None }
+    let key_end = ocs_string_end(t, i)
+    if key_end < 0 { return None }
+    for k in (i + 1)..<(key_end - 1) {
+      if t.code_unit_at(k) == 92 { return None }
+    }
+    let wanted = key_end - i == name.length() + 2 && t.view(i + 1, key_end - 1).eq_str(name)
+    i = ocs_skip(t, key_end)
+    if i >= n || t.code_unit_at(i) != 58 { return None }
+    i = ocs_skip(t, i + 1)
+    let (end, most) = ocs_value_end(t, i)
+    if end < 0 { return None }
+    if wanted {
+      if found.is_some() || t.code_unit_at(i) != 91 || most + depth >= base_codec::JSON_PARSE_MAX_DEPTH { return None }
+      found = Some((i, end))
+    }
+    i = ocs_skip(t, end)
+    if i >= n { return None }
+    let c = t.code_unit_at(i)
+    if c == 125 {
+      if i + 1 != n && ocs_skip(t, i + 1) != n { return None }
+      return found
+    }
+    if c != 44 { return None }
+    i = ocs_skip(t, i + 1)
+  }
+  None
+}
+
+fn opened_span_in(t : String, start : Int, end : Int, container_depth : Int) -> Option[(Int, Int)] {
+  ocs_array_field(t, start, end, "opened", container_depth)
+}
+
+fn opened_span(t : String) -> Option[(Int, Int)] {
+  opened_span_in(t, 0, t.length(), 1)
+}
+
+fn ocs_plain_array(wire : String) -> Option[base_codec::Json] {
+  match base_codec::json_parse(wire) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => Some(base_codec::json_arr(xs))
+    _ => None
+  }
+}
+
+fn ocs_read_value(texts : OpenedTexts, t : String, from : Int, to : Int, id : String, depth : Int, known : Option[(Int, Int, Int)]) -> Option[base_codec::Json] {
+  match texts.by_id.get(id) {
+    Some(h) if h.wire.length() == to - from && t.view(from, to).eq_str(h.wire) => {
+      texts.touch(id)
+      return Some(h.slice)
+    }
+    _ => ()
+  }
+  let wire = t.slice(from, to)
+  let counts = if known.is_some() { known } else { opened_wire_summary(wire, depth) }
+  let summary = match counts {
+    Some((n, a, q)) => {
+      if n < OPENED_ITEMS_MIN { return if depth == 1 { None } else { ocs_plain_array(wire) } }
+      base_codec::json_arr([base_codec::json_int(n), base_codec::json_int(a), base_codec::json_int(q)])
+    }
+    None => {
+      if !wire.contains("\\") { return None }
+      match ocs_plain_array(wire) {
+        Some(base_codec::Json::Arr(xs)) => {
+          if xs.length() < OPENED_ITEMS_MIN { return if depth == 1 { None } else { Some(base_codec::json_arr(xs)) } }
+          opened_summary(xs)
+        }
+        _ => return None
+      }
+    }
+  }
+  let slice = base_codec::json_arr([SLICE_TAG, base_codec::json_str(wire), summary])
+  // A refused move or another queued event must not replace the last committed baseline.
+  let prior = match texts.by_id.get(id) {
+    Some(prev) if prev.written.is_some() => Some(prev)
+    Some(prev) => prev.prior
+    None => None
+  }
+  texts.put(id, OpenedText::{ wire, slice, prior, canonical: None, canonical_items: None, base: None, active: Map::new(), written: None })
+  Some(slice)
+}
+
+// Only patch freshly parsed fields. No placeholder, including one from a failed batch, escapes to a writer.
+fn ocs_patch(texts : OpenedTexts, t : String, fields : Array[(String, base_codec::Json)], from : Int, to : Int, depth : Int, known : Option[(Int, Int, Int)] = None) -> Bool {
+  let id = match base_codec::json_obj_get(fields, "id") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+  for i in 0..<fields.length() {
+    if fields[i].0 != "opened" { continue }
+    if !(fields[i].1 is base_codec::Json::Null) { return false }
+    // A viewer-shaped row from an older station still needs its ordinary array.
+    let is_shared = base_codec::json_obj_get(fields, "digest") is Some(base_codec::Json::Str(_)) ||
+    base_codec::json_obj_get(fields, "mineOf").is_some() ||
+    base_codec::json_obj_get(fields, "named").is_some() ||
+    base_codec::json_obj_get(fields, "said").is_some() ||
+    base_codec::json_obj_get(fields, "answeredBy").is_some()
+    let value = if id == "" || !is_shared {
+      if depth == 1 { return false }
+      ocs_plain_array(t.slice(from, to))
+    } else { ocs_read_value(texts, t, from, to, id, depth, known) }
+    match value {
+      Some(v) => { fields[i] = ("opened", v); return true }
+      None => return false
+    }
+  }
+  false
+}
+
+fn chat_shared_read(texts : OpenedTexts, t : String) -> Option[base_codec::Json] {
+  if t.length() < OPENED_TEXT_MIN { return None }
+  let (from, to) = match opened_span(t) { Some(span) => span; None => return None }
+  ocs_read_span(texts, t, 0, t.length(), from, to, None)
+}
+
+fn ocs_read_span(texts : OpenedTexts, t : String, start : Int, end : Int, from : Int, to : Int, known : Option[(Int, Int, Int)]) -> Option[base_codec::Json] {
+  let sb = StringBuilder::with_capacity(end - start - (to - from) + 4)
+  sb.write_substring(t, start, from)
+  sb.write_string("null")
+  sb.write_substring(t, to, end)
+  match base_codec::json_parse(sb.to_string()) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) if ocs_patch(texts, t, fs, from, to, 1, known=known) => Some(base_codec::Json::Obj(fs))
+    _ => None
+  }
+}
+
+fn patch_sliced_opened_rows(texts : OpenedTexts, t : String, items : Array[base_codec::Json], cuts : Array[(Int, Int, Int)], depth : Int) -> Bool {
+  for cut in cuts {
+    let (idx, from, to) = cut
+    if idx >= items.length() { return false }
+    match items[idx] {
+      base_codec::Json::Obj(fs) => if !ocs_patch(texts, t, fs, from, to, depth) { return false }
+      _ => return false
+    }
+  }
+  true
+}
+
+// A single outer parse checks all the separators, uncut values and fields around the rows.
+fn ocs_batch(texts : OpenedTexts, t : String, start : Int, end : Int, depth : Int) -> Option[base_codec::Json] {
+  if start >= end || t.code_unit_at(start) != 91 { return None }
+  let mut i = ocs_skip(t, start + 1)
+  let mut idx = 0
+  let mut size = t.length()
+  let mut cuts : Option[Array[(Int, Int, Int)]] = None
+  while i < end && t.code_unit_at(i) != 93 {
+    let (stop, _) = ocs_value_end(t, i)
+    if stop <= i || stop >= end { return None }
+    if stop - i >= OPENED_TEXT_MIN && t.code_unit_at(i) == 123 {
+      match opened_span_in(t, i, stop, depth) {
+        Some((from, to)) => {
+          size = size - (to - from) + 4
+          match cuts {
+            Some(xs) => xs.push((idx, from, to))
+            None => cuts = Some([(idx, from, to)])
+          }
+        }
+        None => ()
+      }
+    }
+    idx += 1
+    i = ocs_skip(t, stop)
+    if i >= end || t.code_unit_at(i) != 44 { break }
+    i = ocs_skip(t, i + 1)
+  }
+  if i >= end || t.code_unit_at(i) != 93 || (if depth == 2 { ocs_skip(t, i + 1) } else { i + 1 }) != end { return None }
+  let spans = match cuts { Some(xs) => xs; None => return None }
+  let sb = StringBuilder::with_capacity(size)
+  let mut prev = 0
+  for cut in spans {
+    sb.write_substring(t, prev, cut.1)
+    sb.write_string("null")
+    prev = cut.2
+  }
+  sb.write_substring(t, prev, t.length())
+  let j = match base_codec::json_parse(sb.to_string()) {
+    base_codec::JsonParseResult::Ok(v) => v
+    _ => return None
+  }
+  let rows = if depth == 2 { Some(j) } else { base_codec::json_get(j, "rows") }
+  match rows {
+    Some(base_codec::Json::Arr(items)) if patch_sliced_opened_rows(texts, t, items, spans, depth) => Some(j)
+    _ => None
+  }
+}
+
+fn chat_shared_list_read(texts : OpenedTexts, t : String) -> Option[base_codec::Json] {
+  if t.length() < OPENED_TEXT_MIN || !t.contains("\"opened\"") { return None }
+  ocs_batch(texts, t, ocs_skip(t, 0), t.length(), 2)
+}
+
+fn chat_shared_delta_read(texts : OpenedTexts, t : String) -> Option[base_codec::Json] {
+  if t.length() < OPENED_TEXT_MIN || !t.contains("\"opened\"") { return None }
+  match ocs_array_field(t, 0, t.length(), "rows", 0) {
+    Some((start, end)) => ocs_batch(texts, t, start, end, 3)
+    None => None
+  }
+}
+
+fn shared_http_parse(texts : OpenedTexts, raw : String, delta : Bool) -> base_codec::JsonParseResult {
+  let sliced = if delta { chat_shared_delta_read(texts, raw) } else { chat_shared_list_read(texts, raw) }
+  match sliced {
+    Some(j) => base_codec::JsonParseResult::Ok(j)
+    None => base_codec::json_parse(raw)
+  }
+}
+
+fn opened_summary(xs : Array[base_codec::Json]) -> base_codec::Json {
+  let (n, a, q) = views::opened_counts(base_codec::json_obj([("opened", base_codec::json_arr(xs))]))
+  base_codec::json_arr([base_codec::json_int(n), base_codec::json_int(a), base_codec::json_int(q)])
+}
+
+fn opened_table_gen(db : sql::Sql) -> Int64 {
+  db.table_generation("chat_opened") + store::chat_opened_delta_gen(db)
+}
+
+// (`chat_drop_opened` deletes `chat_opened` rows as their `chat` rows go, moving `chat`'s generation alone)
+fn opened_chat_gen(db : sql::Sql) -> Int64 {
+  db.table_generation("chat")
+}
+
+fn opened_version(db : sql::Sql, arch : Int) -> (Int, Int, Int64, Int64, Int64) {
+  (db.id, arch, opened_table_gen(db), opened_chat_gen(db), db.soon_rollback_count())
+}
+
+// The quote, answered state and workspace marks read these message fields.
+// The surrounding posts and embedded copies of the question stay on the wire.
+fn ask_message_key(key : String) -> Bool {
+  match key {
+    "text" | "author" | "authorName" | "agentIdentity" | "ts" | "createdAt" | "editedAt" => true
+    _ => false
+  }
+}
+
+fn slim_ask_obj(ask : base_codec::Json) -> (base_codec::Json, Bool) {
+  let fields = match ask { base_codec::Json::Obj(fs) => fs; _ => return (ask, false) }
+  let mut changed = false
+  for field in fields {
+    if field.0 == "before" { changed = true; break }
+    if field.0 == "message" {
+      match field.1 {
+        base_codec::Json::Obj(msg) => {
+          for part in msg {
+            if !ask_message_key(part.0) { changed = true; break }
+          }
+        }
+        _ => ()
+      }
+      if changed { break }
+    }
+  }
+  if !changed { return (ask, false) }
+  let kept : Array[(String, base_codec::Json)] = []
+  for field in fields {
+    if field.0 == "before" { continue }
+    if field.0 == "message" {
+      match field.1 {
+        base_codec::Json::Obj(msg) => {
+          let parts : Array[(String, base_codec::Json)] = []
+          for part in msg {
+            if ask_message_key(part.0) { parts.push(part) }
+          }
+          kept.push(("message", base_codec::json_obj(parts)))
+          continue
+        }
+        _ => ()
+      }
+    }
+    kept.push(field)
+  }
+  (base_codec::json_obj(kept), true)
+}
+
+// Older stations sent a decision alone. Keep it unless the card answers the same ask.
+fn redundant_decision(c : base_codec::Json, d : base_codec::Json) -> Bool {
+  if !(c is base_codec::Json::Obj(_)) || !(d is base_codec::Json::Obj(_)) { return false }
+  let seq = match j_opt_u64(c, "seq") { Some(n) => n; None => return false }
+  (base_codec::json_get(c, "card") is Some(base_codec::Json::Obj(_))) &&
+  j_opt_u64(d, "seq") == Some(seq) && j_bool(c, "dismissed") == j_bool(d, "dismissed")
+}
+
+fn slim_chat_asks(row : base_codec::Json) -> base_codec::Json {
+  let fields = match row { base_codec::Json::Obj(fs) => fs; _ => return row }
+  let mut has_answered = false
+  let mut card : Option[base_codec::Json] = None
+  let mut decision : Option[base_codec::Json] = None
+  let mut need : Option[base_codec::Json] = None
+  for field in fields {
+    match field.0 {
+      "answered" | "answeredBy" => has_answered = true
+      "card" => card = Some(field.1)
+      "decision" => decision = Some(field.1)
+      "need" => need = Some(field.1)
+      _ => ()
+    }
+  }
+  if !has_answered && card.is_none() && decision.is_none() && need.is_none() { return row }
+  let mut changed = has_answered
+  let mut drop_decision = false
+  match card {
+    Some(c) => {
+      match decision { Some(d) => drop_decision = redundant_decision(c, d); None => () }
+      let (slim, edited) = slim_ask_obj(c)
+      if edited { card = Some(slim); changed = true }
+    }
+    None => ()
+  }
+  match decision {
+    Some(d) if !drop_decision => {
+      let (slim, edited) = slim_ask_obj(d)
+      if edited { decision = Some(slim); changed = true }
+    }
+    _ => ()
+  }
+  match need {
+    Some(n) => {
+      let (slim, edited) = slim_ask_obj(n)
+      if edited { need = Some(slim); changed = true }
+    }
+    None => ()
+  }
+  if !changed && !drop_decision { return row }
+  let kept : Array[(String, base_codec::Json)] = []
+  for field in fields {
+    match field.0 {
+      "answered" | "answeredBy" => ()
+      "decision" => if !drop_decision { kept.push(("decision", decision.unwrap_or(field.1))) }
+      "card" => kept.push(("card", card.unwrap_or(field.1)))
+      "need" => kept.push(("need", need.unwrap_or(field.1)))
+      _ => kept.push(field)
+    }
+  }
+  base_codec::json_obj(kept)
+}
+
+// A complete station row replaces the array even when omitted. Local edits already carry the stored summary.
+fn opened_parts(db : sql::Sql, id : String, arch : Int, row : base_codec::Json, old : String, texts : Option[OpenedTexts], local : Bool) -> (base_codec::Json, Option[String]) {
+  let row = slim_chat_asks(row)
+  let value = base_codec::json_get(row, "opened")
+  let counts = base_codec::json_get(row, "openedCounts")
+  if local && value.is_none() && counts.is_none() { return (row, None) }
+  let had = old.contains("\"~opened\"") || old.contains("\"opened\"")
+  if value.is_none() && counts.is_none() && !had && !j_has(row, "~opened") &&
+  !j_has(row, "openedDigest") && !j_has(row, "~openedDigest") { return (row, None) }
+  let slim = j_without_keys(row, ["opened", "~opened", "openedCounts", "openedDigest", "~openedDigest"])
+  if value.is_none() && counts is Some(base_codec::Json::Arr(ns)) && ns.length() == 3 &&
+  ns[0] is base_codec::Json::Num(n, _) && n > 0.0 {
+    let marked = j_set_field(slim, "~opened", base_codec::json_arr(ns))
+    return (j_set_field(marked, "~openedDigest", base_codec::json_str(j_str(row, "openedDigest"))), None)
+  }
+  let xs = match value { Some(base_codec::Json::Arr(items)) => items; _ => [] }
+  if xs.length() == 0 { return (slim, if had { Some("") } else { None }) }
+  let sliced = xs.length() == 3 && physical_equal(xs[0], SLICE_TAG)
+  let summary = if sliced { xs[2] } else { opened_summary(xs) }
+  let marked = j_set_field(slim, "~opened", summary)
+  let held = match texts { Some(t) if sliced => t.by_id.get(id); _ => None }
+  match held {
+    Some(h) if physical_equal(h.slice, value.unwrap_or(base_codec::json_null())) && h.written == Some(opened_version(db, arch)) => return (marked, None)
+    _ => ()
+  }
+  let raw = if sliced {
+    match xs[1] { base_codec::Json::Str(wire) => wire; _ => panic("invalid internal slice") }
+  } else { base_codec::json_stringify(base_codec::json_arr(xs)) }
+  (marked, Some(raw))
+}
+
+// A full write keeps only its wire. Split it lazily on the first edit and reuse its
+// items until compaction. ord -1 holds the length, separate from the item budget.
+let OPENED_DELTA_MAX : Int = 32
+let OPENED_DELTA_ITEM_MAX : Int = 512
+
+struct OpenedDelta {
+  base : Array[String]
+  active : Map[Int, String]
+  puts : Array[(Int, String)]
+  drops : Array[base_codec::Json]
+}
+
+// Only called on arrays validated by ocs_read_value.
+fn ocs_item_spans(wire : String) -> Option[Array[(Int, Int)]] {
+  if wire.length() < 2 || wire.code_unit_at(0) != 91 { return None }
+  let spans : Array[(Int, Int)] = []
+  let mut i = ocs_skip(wire, 1)
+  while i < wire.length() {
+    let end = ocs_value_end(wire, i).0
+    if end <= i { return None }
+    spans.push((i, end))
+    let stop = ocs_skip(wire, end)
+    if stop >= wire.length() { return None }
+    if wire.code_unit_at(stop) == 93 && stop == wire.length() - 1 { return Some(spans) }
+    if wire.code_unit_at(stop) != 44 { return None }
+    i = ocs_skip(wire, stop + 1)
+  }
+  None
+}
+
+enum OpenedDiff {
+  Unchanged(Array[String], Map[Int, String])
+  Delta(OpenedDelta)
+  Rebase
+}
+
+fn opened_base(wire : String) -> Option[Array[String]] {
+  let cuts = match ocs_item_spans(wire) { Some(xs) => xs; None => return None }
+  let items : Array[String] = Array::with_capacity(cuts.length())
+  for cut in cuts { items.push(wire.slice(cut.0, cut.1)) }
+  Some(items)
+}
+
+fn opened_diff(h : OpenedText, prev : OpenedText) -> OpenedDiff {
+  let base = match prev.base { Some(xs) => Some(xs); None => opened_base(prev.wire) }
+  match base { Some(xs) => opened_diff_wire(h.wire, xs, prev.active, prev.active.length() == 0); None => OpenedDiff::Rebase }
+}
+
+fn opened_diff_stored(b : sql::Burst, keys : Array[sql::SqlParam], raw : String) -> sql::SqlResult[OpenedDiff] {
+  let rows : Map[Int, String] = Map::new()
+  let mut valid = true
+  let read = "SELECT -2, json FROM chat_opened WHERE station=?1 AND id=?2 AND archived=?3 UNION ALL SELECT ord, item FROM chat_opened_delta WHERE station=?1 AND id=?2 AND archived=?3"
+  match b.query_each(read, keys, fn(r : sql::SqlRow) -> Bool {
+    let ord = r.col_int64(0)
+    valid = ord >= -2L && ord <= 2147483647L && !rows.contains(ord.to_int())
+    if valid { rows.set(ord.to_int(), r.col_text(1)) }
+    valid
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  let bw = rows.get(-2).unwrap_or("")
+  let _ = rows.remove(-2)
+  if valid && bw.length() >= OPENED_TEXT_MIN && (rows.length() > 0 || raw != bw) && opened_base(bw) is Some(base) {
+    return sql::SqlResult::Ok(opened_diff_wire(raw, base, rows, rows.length() == 0))
+  }
+  sql::SqlResult::Ok(OpenedDiff::Rebase)
+}
+
+fn opened_diff_wire(wire : String, base : Array[String], prev_active : Map[Int, String], exact_empty : Bool) -> OpenedDiff {
+  let spans = match ocs_item_spans(wire) { Some(xs) => xs; None => return OpenedDiff::Rebase }
+  if spans.length() * 2 < base.length() { return OpenedDiff::Rebase }
+  let active : Map[Int, String] = Map::new()
+  let puts : Array[(Int, String)] = []
+  let drops : Array[base_codec::Json] = []
+  for i in 0..<spans.length() {
+    let (a, b) = spans[i]
+    let part = wire.view(a, b)
+    if i < base.length() && part.eq_str(base[i]) { continue }
+    if active.length() >= OPENED_DELTA_MAX { return OpenedDiff::Rebase }
+    match prev_active.get(i) {
+      Some(old) if part.eq_str(old) => active.set(i, old)
+      _ => {
+        let item = wire.slice(a, b)
+        if item.to_bytes().length() > OPENED_DELTA_ITEM_MAX { return OpenedDiff::Rebase }
+        active.set(i, item)
+        puts.push((i, item))
+        if puts.length() > 16 { return OpenedDiff::Rebase }
+      }
+    }
+  }
+  if spans.length() != base.length() {
+    let size = spans.length().to_string()
+    active.set(-1, size)
+    if prev_active.get(-1) != Some(size) { puts.push((-1, size)) }
+  }
+  for i in prev_active.keys() {
+    if !active.contains(i) { drops.push(base_codec::json_int(i)) }
+  }
+  if puts.length() == 0 && drops.length() == 0 { return if exact_empty { OpenedDiff::Rebase } else { OpenedDiff::Unchanged(base, active) } }
+  if puts.length() + drops.length() > 16 { return OpenedDiff::Rebase }
+  OpenedDiff::Delta(OpenedDelta::{ base, active, puts, drops })
+}
+
+fn opened_delta_write(b : sql::Burst, keys : Array[sql::SqlParam], d : OpenedDelta) -> sql::SqlResult[(Int, Int64)] {
+  let mut changed = 0
+  let mut steps = 0L
+  if d.drops.length() > 0 {
+    let args = keys.copy()
+    args.push(sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(d.drops))))
+    match b.run_typed("DELETE FROM chat_opened_delta WHERE station=? AND id=? AND archived=? AND ord IN (SELECT value FROM json_each(?))", params=args) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(n) => changed += n
+    }
+    steps += 1L
+  }
+  if d.puts.length() > 0 {
+    let stmt = if d.puts.length() <= 2 {
+      for p in d.puts {
+        keys.push(sql::SqlParam::Int(p.0))
+        keys.push(sql::SqlParam::Text(p.1))
+      }
+      if d.puts.length() == 1 { store::CHAT_OPENED_DELTA_PUT } else { store::CHAT_OPENED_DELTA_PUT2 }
+    } else {
+      let rows : Array[base_codec::Json] = []
+      for p in d.puts { rows.push(base_codec::json_arr([base_codec::json_int(p.0), base_codec::json_str(p.1)])) }
+      keys.push(sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(rows))))
+      store::CHAT_OPENED_DELTA_BATCH
+    }
+    match b.run_typed(stmt, params=keys) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(n) => changed += n
+    }
+    steps += 1L
+  }
+  sql::SqlResult::Ok((changed, steps))
+}
+
+let OPENED_PUT : String = "INSERT INTO chat_opened (station,id,archived,json) VALUES (?,?,?,?) ON CONFLICT(station,id,archived) DO UPDATE SET json=excluded.json WHERE chat_opened.json IS NOT excluded.json"
+let OPENED_REBASE : String = OPENED_PUT + " OR EXISTS (SELECT 1 FROM chat_opened_delta WHERE station = excluded.station AND id = excluded.id AND archived = excluded.archived)"
+
+fn write_opened(b : sql::Burst, st : String, id : String, arch : Int, array : Option[String], held : Option[OpenedText] = None) -> sql::SqlResult[(Int, Int64)] {
+  let raw = match array { Some(v) => v; None => return sql::SqlResult::Ok((0, 0L)) }
+  let keys = [sql::SqlParam::Text(st), sql::SqlParam::Text(id), sql::SqlParam::Int(arch)]
+  let delta = store::has_chat_opened_delta(b.db)
+  if delta && raw.length() >= OPENED_TEXT_MIN {
+    let diff = if held is Some(h) && h.prior is Some(prev) && prev.written == Some(opened_version(b.db, arch)) {
+      opened_diff(h, prev)
+    } else { match opened_diff_stored(b, keys, raw) { sql::SqlResult::Ok(v) => v; sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) } }
+    match diff {
+      OpenedDiff::Unchanged(base, active) => {
+        if held is Some(h) { h.base = Some(base); h.active = active }
+        return sql::SqlResult::Ok((0, 0L))
+      }
+      OpenedDiff::Delta(d) => {
+        let result = opened_delta_write(b, keys, d)
+        if result is sql::SqlResult::Ok(_) && held is Some(h) { h.base = Some(d.base); h.active = d.active }
+        return result
+      }
+      OpenedDiff::Rebase => ()
+    }
+  }
+  let stmt = if raw == "" { "DELETE FROM chat_opened WHERE station=? AND id=? AND archived=?" } else {
+    keys.push(sql::SqlParam::Text(raw))
+    if delta { OPENED_REBASE } else { OPENED_PUT }
+  }
+  match b.run_typed(stmt, params=keys) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(n) => {
+      if held is Some(h) {
+        h.base = None
+        h.active.clear()
+      }
+      sql::SqlResult::Ok((n, 1L))
+    }
+  }
+}
+
+fn carry_unread_opened_texts(db : sql::Sql, texts : OpenedTexts, c : store::ChatUnreadCleared) -> Unit {
+  if c.writes > 0L && c.gen_after - c.gen_before == c.writes && !db.is_read_only() && opened_chat_gen(db) == c.gen_after {
+    texts.carry(db.id, true, "", c.gen_before, c.gen_after, db.soon_rollback_count())
+  }
+}
+
+// `chat_before`: `chat`'s generation as the put began; `finish_chat_change` deletes no `chat` row (`OpenedTexts::carry`).
+fn settle_opened(b : sql::Burst, st : String, id : String, arch : Int, payload : base_codec::Json, texts : Option[OpenedTexts], array : Option[String], existing : Option[ChatExistingRow], put : ChatPut, chat_before : Int64) -> sql::SqlResult[ChatPut] {
+  let losses = b.db.soon_rollback_count()
+  match texts {
+    Some(t) if put.chat_writes > 0 && opened_chat_gen(b.db) == chat_before + put.chat_writes.to_int64() => t.carry(b.db.id, true, "", chat_before, opened_chat_gen(b.db), losses)
+    _ => ()
+  }
+  // A moved session refuses the parent write. Never create an orphan or change the old array in that case.
+  if put.chat_writes > 0 && !put.changed { return sql::SqlResult::Ok(put) }
+  let og_before = opened_table_gen(b.db)
+  let held = match (texts, base_codec::json_get(payload, "opened")) {
+    (Some(t), Some(v)) if !b.db.is_read_only() => match t.by_id.get(id) {
+      Some(h) if physical_equal(h.slice, v) => Some(h)
+      _ => None
+    }
+    _ => None
+  }
+  let (n, steps) = match write_opened(b, st, id, arch, array, held=held) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(count) => count
+  }
+  let og_after = opened_table_gen(b.db)
+  if array.is_some() && og_after == og_before + steps {
+    if steps > 0L && texts is Some(t) { t.carry(b.db.id, false, id, og_before, og_after, losses) }
+    if held is Some(h) {
+      h.prior = None
+      h.written = Some(opened_version(b.db, arch))
+    }
+  }
+  let opened_table_writes = steps
+  if n == 0 || put.changed { return sql::SqlResult::Ok(ChatPut::{ ..put, opened_table_writes }) }
+  let before = match existing { Some(r) => r.held(); None => None }
+  sql::SqlResult::Ok(ChatPut::{ ..put, changed: true, before, opened_table_writes })
+}
+
+// Local edits change a field of the stored row. Preserve the compact marker, splitting old rows on first edit.
+fn put_chat_edit(b : sql::Burst, st : String, id : String, arch : Int, doc : base_codec::Json, stmt : String, params : Array[sql::SqlParam]) -> sql::SqlResult[Int] {
+  let (slim, array) = opened_parts(b.db, id, arch, doc, "", None, true)
+  match write_opened(b, st, id, arch, array) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
+  let args = [sql::SqlParam::Text(base_codec::json_stringify(slim))]
+  for arg in params { args.push(arg) }
+  let n = match b.run_typed(stmt, params=args) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(n) => n }
+  if n > 0 && b.db.verified_tables.contains(store::CHAT_OPENED_NAMED) {
+    let sk = match j_opt_str(doc, "session") { Some(s) if s.length() > 0 => s; _ => id }
+    if b.run_typed("DELETE FROM chat_opened_named WHERE station = ?1 AND req_id IN (?2, ?3)", params=[sql::SqlParam::Text(st), sql::SqlParam::Text(id), sql::SqlParam::Text(sk)]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  }
+  if n > 0 && arch == 0 && b.db.verified_tables.contains("chat_find") {
+    let la = match store::row_typed(b.db, "SELECT coalesce(last_active, 0) FROM chat WHERE station = ?1 AND archived = 0 AND id = ?2", [sql::SqlParam::Text(st), sql::SqlParam::Text(id)], fn(r : sql::SqlRow) -> Int64 { r.col_int64(0) }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(Some(v)) => v
+      sql::SqlResult::Ok(None) => 0L
+    }
+    if store::chat_find_mark_one(b, st, id, la) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  }
+  sql::SqlResult::Ok(n)
+}
+
+struct RawSharedRow {
+  id : String
+  start : Int
+  end : Int
+  opened_start : Int
+  opened_end : Int
+  opened_summary : Option[(Int, Int, Int)]
+}
+
+struct RawSharedDelta {
+  raw : String
+  order : Array[String]
+  rows : Array[RawSharedRow]
+}
+
+// The root and each row only need plain field names. An escape may spell a
+// known name, so let the ordinary decoder resolve it and any duplicates.
+fn delta_field(t : String, i : Int) -> (Int, Int) {
+  if i >= t.length() || t.code_unit_at(i) != 34 { return (-1, -1) }
+  let end = ocs_quoted(t, i, true)
+  if end < 0 { return (-1, -1) }
+  let colon = ocs_skip(t, end)
+  if colon == t.length() || t.code_unit_at(colon) != 58 { return (-1, -1) }
+  (end - 1, ocs_skip(t, colon + 1))
+}
+
+fn delta_row(t : String, start : Int, rows : Array[RawSharedRow]) -> Int {
+  let n = t.length()
+  if t.code_unit_at(start) != 123 { return -1 }
+  let mut i = ocs_skip(t, start + 1)
+  if i < n && t.code_unit_at(i) == 125 { return i + 1 }
+  let mut id = ""
+  let mut opened_seen = false
+  let mut opened_start = -1
+  let mut opened_end = -1
+  let mut opened_summary : Option[(Int, Int, Int)] = None
+  while i < n {
+    let (key_end, v) = delta_field(t, i)
+    if v < 0 || v == n { return -1 }
+    let is_id = t.view(i + 1, key_end).eq_str("id")
+    if is_id && t.code_unit_at(v) == 34 {
+      i = ocs_quoted(t, v, true)
+      if i < 0 { return -1 }
+      id = t.slice(v + 1, i - 1)
+    } else if t.view(i + 1, key_end).eq_str("opened") {
+      let summary = if !opened_seen && t.code_unit_at(v) == 91 { opened_wire_summary_in(t, v, 3) } else { None }
+      opened_seen = true
+      match summary {
+        Some((end, count, active, asks)) => {
+          opened_start = v
+          opened_end = end
+          opened_summary = Some((count, active, asks))
+          i = end
+        }
+        None => {
+          // Duplicate fields and escaped item keys need the ordinary row decoder.
+          opened_start = -1
+          opened_end = -1
+          opened_summary = None
+          i = ocs_skip_strict_json_value(t, v, 3)
+          if i < 0 { return -1 }
+        }
+      }
+    } else {
+      if is_id { id = "" }
+      i = ocs_skip_strict_json_value(t, v, 3)
+      if i < 0 { return -1 }
+    }
+    i = ocs_skip(t, i)
+    if i == n { return -1 }
+    if t.code_unit_at(i) == 125 {
+      if id != "" { rows.push(RawSharedRow::{ id, start, end: i + 1, opened_start, opened_end, opened_summary }) }
+      return i + 1
+    }
+    if t.code_unit_at(i) != 44 { return -1 }
+    i = ocs_skip(t, i + 1)
+  }
+  -1
+}
+
+fn delta_array(d : RawSharedDelta, start : Int, order : Bool) -> Int {
+  let t = d.raw
+  let n = t.length()
+  if t.code_unit_at(start) != 91 { return -1 }
+  let mut i = ocs_skip(t, start + 1)
+  if i < n && t.code_unit_at(i) == 93 { return i + 1 }
+  while i < n {
+    if !order {
+      i = delta_row(t, i, d.rows)
+      if i < 0 { return -1 }
+    } else if t.code_unit_at(i) == 34 {
+      let stop = ocs_quoted(t, i, true)
+      if stop <= i + 2 { return -1 }
+      d.order.push(t.slice(i + 1, stop - 1))
+      i = stop
+    } else {
+      let digits = if t.code_unit_at(i) == 45 { i + 1 } else { i }
+      if digits == n { return -1 }
+      let stop = if t.code_unit_at(digits) == 48 { digits + 1 } else { ocs_digits(t, digits) }
+      if stop < 0 { return -1 }
+      match t.slice(i, stop).to_double() {
+        Some(num) => d.order.push(num.to_int64().to_string())
+        None => return -1
+      }
+      i = stop
+    }
+    i = ocs_skip(t, i)
+    if i == n { return -1 }
+    if t.code_unit_at(i) == 93 { return i + 1 }
+    if t.code_unit_at(i) != 44 { return -1 }
+    i = ocs_skip(t, i + 1)
+  }
+  -1
+}
+
+// Validate the entire reply before the first savepoint. Depth includes the
+// outer object, rows array and row even when the row is decoded on a later turn.
+fn chat_shared_delta_scan(raw : String) -> Option[RawSharedDelta] {
+  let n = raw.length()
+  let mut i = ocs_skip(raw, 0)
+  if i == n || raw.code_unit_at(i) != 123 { return None }
+  let d = RawSharedDelta::{ raw, order: [], rows: [] }
+  let mut order = false
+  let mut rows = false
+  i = ocs_skip(raw, i + 1)
+  while i < n {
+    let (key_end, v) = delta_field(raw, i)
+    if v < 0 || v == n { return None }
+    let key = raw.view(i + 1, key_end)
+    if key.eq_str("order") {
+      if order { return None }
+      order = true
+      i = delta_array(d, v, true)
+    } else if key.eq_str("rows") {
+      if rows { return None }
+      rows = true
+      i = delta_array(d, v, false)
+    } else {
+      i = ocs_skip_strict_json_value(raw, v, 1)
+    }
+    if i < 0 { return None }
+    i = ocs_skip(raw, i)
+    if i == n { return None }
+    if raw.code_unit_at(i) == 125 {
+      return if order && rows && ocs_skip(raw, i + 1) == n { Some(d) } else { None }
+    }
+    if raw.code_unit_at(i) != 44 { return None }
+    i = ocs_skip(raw, i + 1)
+  }
+  None
+}
+
+fn RawSharedDelta::gone(self : RawSharedDelta, held : Map[String, Bool]) -> Option[Array[String]] {
+  let changed : Map[String, Bool] = Map::new()
+  for row in self.rows { changed.set(row.id, true) }
+  let listed : Map[String, Bool] = Map::new()
+  for id in self.order {
+    if changed.get(id).is_none() && held.get(id).is_none() { return None }
+    listed.set(id, true)
+  }
+  let gone : Array[String] = []
+  for id in held.keys() {
+    if listed.get(id).is_none() { gone.push(id) }
+  }
+  Some(gone)
+}
+
+fn parse_raw_shared_row(texts : OpenedTexts, raw : String, span : RawSharedRow) -> Option[base_codec::Json] {
+  if span.opened_start >= 0 && span.end - span.start >= OPENED_TEXT_MIN &&
+  span.opened_summary is Some((n, _, _)) && n >= OPENED_ITEMS_MIN {
+    if let Some(j) = ocs_read_span(texts, raw, span.start, span.end, span.opened_start, span.opened_end, span.opened_summary) { return Some(j) }
+  }
+  let sub = raw.slice(span.start, span.end)
+  if let Some(j) = chat_shared_read(texts, sub) { return Some(j) }
+  match base_codec::json_parse(sub) {
+    base_codec::JsonParseResult::Ok(j) => Some(j)
+    _ => None
+  }
+}
+
+fn parse_raw_shared_rows(texts : OpenedTexts, raw : String, spans : Array[RawSharedRow]) -> Option[Array[base_codec::Json]] {
+  let rows : Array[base_codec::Json] = []
+  for span in spans {
+    match parse_raw_shared_row(texts, raw, span) {
+      Some(j) => rows.push(j)
+      None => return None
+    }
+  }
+  Some(rows)
+}
+
+// The array was already validated by opened_wire_summary or the codec. For the station's
+// flat opened_named objects, copy unescaped strings and literals in UTF-16 key order.
+fn opened_flat_canonical(t : String, start : Int, end : Int) -> Option[String] {
+  if t.code_unit_at(start) != 123 { return None }
+  let fields : Array[(String, Int, Int)] = []
+  let mut i = ocs_skip(t, start + 1)
+  while i < end - 1 {
+    if t.code_unit_at(i) != 34 { return None }
+    let stop = ocs_quoted(t, i, true)
+    if stop < 0 { return None }
+    let key = t.slice(i + 1, stop - 1)
+    let v = ocs_skip(t, ocs_skip(t, stop) + 1)
+    let next = match t.code_unit_at(v) {
+      34 => ocs_quoted(t, v, true)
+      116 | 110 => v + 4
+      102 => v + 5
+      _ => return None
+    }
+    if next < 0 { return None }
+    let mut j = fields.length()
+    fields.push((key, v, next))
+    while j > 0 {
+      let cmp = protocol::compare_utf16(fields[j - 1].0, key)
+      if cmp == 0 { return None }
+      if cmp < 0 { break }
+      fields[j] = fields[j - 1]
+      j -= 1
+    }
+    fields[j] = (key, v, next)
+    i = ocs_skip(t, next)
+    if i < end - 1 { i = ocs_skip(t, i + 1) }
+  }
+  let sb = StringBuilder::with_capacity(end - start)
+  sb.write_string("{")
+  for j in 0..<fields.length() {
+    if j > 0 { sb.write_string(",") }
+    let (key, a, b) = fields[j]
+    base_codec::json_write_string_to(sb, key)
+    sb.write_string(":")
+    sb.write_substring(t, a, b)
+  }
+  sb.write_string("}")
+  Some(sb.to_string())
+}
+
+fn opened_item_canonical(t : String, start : Int, end : Int) -> String {
+  match opened_flat_canonical(t, start, end) {
+    Some(s) => s
+    None => protocol::digest_canonical(parse_lineage_json(t.slice(start, end)))
+  }
+}
+
+fn opened_wire_canonical(held : Option[OpenedText], wire : String) -> String {
+  if held is Some(h) && h.canonical is Some(c) { return c }
+  let spans = match ocs_item_spans(wire) {
+    Some(xs) => xs
+    None => return protocol::digest_canonical(parse_lineage_json(wire))
+  }
+  let prior = match held {
+    Some(h) => match h.prior { Some(prev) => prev.canonical_items; None => None }
+    _ => None
+  }
+  let raws : Array[String] = Array::with_capacity(spans.length())
+  let canons : Array[String] = Array::with_capacity(spans.length())
+  let sb = StringBuilder::with_capacity(wire.length())
+  sb.write_string("[")
+  for i in 0..<spans.length() {
+    let (a, b) = spans[i]
+    match prior {
+      Some((before, sorted)) if i < before.length() && wire.view(a, b).eq_str(before[i]) => {
+        raws.push(before[i])
+        canons.push(sorted[i])
+      }
+      _ => {
+        if held.is_some() { raws.push(wire.slice(a, b)) }
+        canons.push(opened_item_canonical(wire, a, b))
+      }
+    }
+    if i > 0 { sb.write_string(",") }
+    sb.write_string(canons[i])
+  }
+  sb.write_string("]")
+  let result = sb.to_string()
+  if held is Some(h) {
+    h.canonical = Some(result)
+    h.canonical_items = Some((raws, canons))
+  }
+  result
+}
+
+fn shared_payload_digest(payload : base_codec::Json, texts : OpenedTexts) -> String {
+  if j_opt_str(payload, "digest") is Some(s) { return s }
+  if base_codec::json_get(payload, "opened") is Some(v) && v is base_codec::Json::Arr(xs) &&
+  xs.length() == 3 && physical_equal(xs[0], SLICE_TAG) && xs[1] is base_codec::Json::Str(wire) {
+    // Queued rows can outlive both their LRU entry and a later row for the same id.
+    let held = match texts.by_id.get(j_str(payload, "id")) {
+      Some(h) if physical_equal(h.slice, v) => Some(h)
+      _ => None
+    }
+    return protocol::digest_with_raw_field(payload, "opened", opened_wire_canonical(held, wire))
+  }
+  protocol::digest(payload)
+}

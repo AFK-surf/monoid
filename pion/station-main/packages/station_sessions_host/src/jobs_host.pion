@@ -5,11 +5,11 @@
 //   `follow`, `grace`, `inputIdle`, `isDir`, `keepClaims`, `lost`, `newJob`, `notify`,
 //   `pidAlive`, `pressure`, `readExit`, `recordedGroups`, `signal`, `spawn`, `tail`).
 // - All 10 `store.*` RPCs (`addJobNotice`, `forgetProcess`, `getJob`, `jobAtPort`, `jobByToken`,
-//   `jobEnded`, `jobsUp`, `now`, `remoteQueueJobs`, `runningJobsAtLeast`), enforcing the critical
+//   `jobEnded`, `jobsHeldFull`, `jobsUp`, `now`, `remoteQueueJobs`), enforcing the critical
 //   invariant that `store.jobEnded` immediately removes `args[0]` from `running` before replying.
 // - All 2 `#jobs` `tell` ops (`log`, `node.endGroup`).
-// - Generation-guarded `running` tracking (late async replies after worker exit, close, or `{"db"}`
-//   epoch rotation never write stale entries back into `running`).
+// - Generation-guarded `running` tracking (late async replies after worker exit or close never
+//   write stale entries back into `running`).
 // - `node.grace` preserves `(id, pgid)` and exposes a `running` snapshot to `grace` & `endLeftBehind`
 //   so process groups shared with live tracked jobs are protected (1:1 with `jobs.ts:826`).
 
@@ -17,7 +17,7 @@ import "base_codec"
 
 pub let JOBS_KEY : String = "#jobs"
 
-/// Host-side tracking record for a live job process group until `store.jobEnded` or exit/epoch teardown.
+/// Host-side tracking record for a live job process group until `store.jobEnded` or exit.
 pub struct RunningJob {
   pub id : String
   pub pgid : Int
@@ -74,7 +74,7 @@ pub struct JobsHost {
   pub clock_now : Option[() -> Int64]
   /// Active job process groups tracked on the host (`store.jobEnded` deletes immediately before replying).
   pub running : Map[String, RunningJob]
-  /// Monotonic generation bumped on `{"db"}` epoch rotation, worker exit, or close to guard late async replies.
+  /// Monotonic generation bumped on worker exit or close to guard late async replies.
   pub mut generation : Int
   pub mut end_group_count : Int
   pub mut closed : Bool
@@ -96,18 +96,14 @@ pub fn JobsHost::new(
   }
 }
 
-/// Register `#jobs` as a `ProgramShell` on `ActorsHost` and attach worker-exit & `{"db"}`-epoch cleanup.
-pub fn JobsHost::register(self : JobsHost) -> Int {
+/// Register `#jobs` as a `ProgramShell` on `ActorsHost` and let go of its jobs as the worker exits.
+pub fn JobsHost::register(self : JobsHost) -> Unit {
   self.actors.add_worker_exit_listener(fn(_code : Int) -> Unit {
     self.on_worker_exited()
-  })
-  self.actors.add_db_epoch_listener(fn(_epoch : Int) -> Unit {
-    self.on_db_epoch_changed()
   })
   self.actors.register_shell(ProgramShell::{
     key: JOBS_KEY,
     runtime: "claude",
-    uncounted: false,
     clock_now: self.clock_now,
     asked: fn(
       f : String,
@@ -142,12 +138,6 @@ pub fn JobsHost::running_snapshot(self : JobsHost) -> Array[RunningJob] {
   out
 }
 
-pub fn JobsHost::on_db_epoch_changed(self : JobsHost) -> Unit {
-  // Keep `running` intact across `{"db"}` epoch rotation: live OS processes survive a DB switch
-  // and `endLeftBehind` / `grace` still rely on `running` to avoid killing live process groups.
-  self.generation = self.generation + 1
-}
-
 pub fn JobsHost::on_worker_exited(self : JobsHost) -> Unit {
   self.closed = true
   self.generation = self.generation + 1
@@ -174,7 +164,7 @@ fn JobsHost::call_jobs(
     on_done(Err("jobs host closed"))
     return 0
   }
-  self.actors.call_raw(JOBS_KEY, method, args, None, on_done)
+  self.actors.call_raw(JOBS_KEY, method, args, on_done)
 }
 
 /// 1. `claims(held_claims)`
@@ -245,31 +235,9 @@ pub fn JobsHost::notified(
   self.call_jobs("notified", [base_codec::json_str(token), base_codec::json_str(text)], on_done)
 }
 
-/// 5. `queueOf(id)`
-pub fn JobsHost::queue_of(
-  self : JobsHost,
-  id : String,
-  on_done : (Result[base_codec::Json, String]) -> Unit,
-) -> Int {
-  self.call_jobs("queueOf", [base_codec::json_str(id)], on_done)
-}
-
 /// 6. `relaunch()`
 pub fn JobsHost::relaunch(self : JobsHost, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
   self.call_jobs("relaunch", [], on_done)
-}
-
-/// 8. `screenHolder(except)`
-pub fn JobsHost::screen_holder(
-  self : JobsHost,
-  except : Option[String],
-  on_done : (Result[base_codec::Json, String]) -> Unit,
-) -> Int {
-  let ex_j = match except {
-    Some(s) => base_codec::json_str(s)
-    None => base_codec::json_null()
-  }
-  self.call_jobs("screenHolder", [ex_j], on_done)
 }
 
 /// 9. `shutdown()`
@@ -518,7 +486,7 @@ pub fn JobsHost::handle_rpc(
     (self.ports.spawn_job)(jid, restarted, extra, fn(res : Result[base_codec::Json, RpcError]) -> Unit {
       match res {
         Ok(v) => {
-          // Guard against late async reply after worker exit, close, or `{"db"}` epoch rotation!
+          // Guard against late async reply after worker exit or close.
           if !self.closed && self.generation == req_gen {
             match v {
               base_codec::Json::Num(pgid, _) => self.track_running(jid, pgid.to_int())

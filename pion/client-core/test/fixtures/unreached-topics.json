@@ -38,13 +38,6 @@
    },
    "ts": "not_found"
   },
-  "archivedRows": {
-   "ask": {
-    "topic": "archivedRows",
-    "station": "wz/st"
-   },
-   "ts": "waits"
-  },
   "boardDrafts": {
    "ask": {
     "topic": "boardDrafts",
@@ -64,6 +57,14 @@
   "chatFeedback": {
    "ask": {
     "topic": "chatFeedback",
+    "station": "wz/st",
+    "session": "x"
+   },
+   "ts": "value"
+  },
+  "chatGpus": {
+   "ask": {
+    "topic": "chatGpus",
     "station": "wz/st",
     "session": "x"
    },
@@ -109,13 +110,6 @@
     "session": "x"
    },
    "ts": "not_found"
-  },
-  "chatRows": {
-   "ask": {
-    "topic": "chatRows",
-    "station": "wz/st"
-   },
-   "ts": "waits"
   },
   "chatSearch": {
    "ask": {
@@ -195,14 +189,6 @@
     "scope": "wz"
    },
    "ts": "not_found"
-  },
-  "decisionForm": {
-   "ask": {
-    "topic": "decisionForm",
-    "station": "wz/st",
-    "form": "x"
-   },
-   "ts": "value"
   },
   "devices": {
    "ask": {
@@ -301,13 +287,6 @@
    },
    "ts": "value"
   },
-  "hubNet": {
-   "ask": {
-    "topic": "hubNet",
-    "workspace": "wz"
-   },
-   "ts": "value"
-  },
   "imageNear": {
    "ask": {
     "topic": "imageNear",
@@ -373,6 +352,13 @@
    },
    "ts": "waits",
    "pion": "offline"
+  },
+  "linkRooms": {
+   "ask": {
+    "topic": "linkRooms",
+    "workspace": "wz"
+   },
+   "ts": "value"
   },
   "live": {
    "ask": {
@@ -543,14 +529,6 @@
    },
    "ts": "waits"
   },
-  "policyForm": {
-   "ask": {
-    "topic": "policyForm",
-    "station": "wz/st",
-    "form": "x"
-   },
-   "ts": "value"
-  },
   "preset": {
    "ask": {
     "topic": "preset",
@@ -608,13 +586,6 @@
     "id": "p"
    },
    "ts": "not_found"
-  },
-  "profilePace": {
-   "ask": {
-    "topic": "profilePace",
-    "station": "wz/st"
-   },
-   "ts": "value"
   },
   "profilePlaces": {
    "ask": {
@@ -806,23 +777,6 @@
    },
    "ts": "not_found"
   },
-  "stationUsage": {
-   "ask": {
-    "topic": "stationUsage",
-    "station": "wz/st"
-   },
-   "ts": "waits"
-  },
-  "stationWorkload": {
-   "ask": {
-    "topic": "stationWorkload",
-    "station": "wz/st",
-    "from": 1,
-    "to": 1,
-    "stepMs": 1
-   },
-   "ts": "waits"
-  },
   "stations": {
    "ask": {
     "topic": "stations",
@@ -836,6 +790,15 @@
     "workspace": "wz"
    },
    "ts": "value"
+  },
+  "sttSession": {
+   "ask": {
+    "topic": "sttSession",
+    "workspace": "wz",
+    "station": "st",
+    "id": "x"
+   },
+   "ts": "waits"
   },
   "tags": {
    "ask": {
@@ -867,17 +830,18 @@
    },
    "ts": "waits"
   },
-  "threads": {
-   "ask": {
-    "topic": "threads",
-    "station": "wz/st"
-   },
-   "ts": "waits"
-  },
   "usage": {
    "ask": {
     "topic": "usage",
     "scope": "wz"
+   },
+   "ts": "not_found"
+  },
+  "usageRecap": {
+   "ask": {
+    "topic": "usageRecap",
+    "scope": "wz",
+    "year": 2026
    },
    "ts": "not_found"
   },
@@ -888,6 +852,13 @@
     "station": "wz/st"
    },
    "ts": "not_found"
+  },
+  "vaultGrants": {
+   "ask": {
+    "topic": "vaultGrants",
+    "workspace": "wz"
+   },
+   "ts": "value"
   },
   "vaultItems": {
    "ask": {
@@ -934,6 +905,13 @@
     "workspace": "wz"
    },
    "ts": "waits"
+  },
+  "wsRecords": {
+   "ask": {
+    "topic": "wsRecords",
+    "workspace": "wz"
+   },
+   "ts": "value"
   }
  }
 }

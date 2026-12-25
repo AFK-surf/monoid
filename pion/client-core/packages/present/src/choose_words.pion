@@ -11,7 +11,12 @@ import "i18n"
 import "views"
 
 /// The runtimes a chat can run on, in the order they are offered (`format.ts` `RUNTIMES`).
-let CHOOSE_RUNTIMES : Array[String] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp", "mar"]
+let CHOOSE_RUNTIMES : Array[String] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "vibe", "acp", "mar"]
+
+/// The runtimes in the order they are offered (`format.ts` `RUNTIMES`).
+pub fn runtime_kinds() -> Array[String] {
+  CHOOSE_RUNTIMES
+}
 
 /// Comma-separated runtime vocabulary advertised to stations (`stillfail-runtimes`, `requests.ts:237`).
 pub fn supported_runtimes_header() -> String {
@@ -164,6 +169,24 @@ pub fn cj_with(v : base_codec::Json, k : String, x : base_codec::Json) -> base_c
   if !put {
     out.push((k, x))
   }
+  base_codec::json_obj(out)
+}
+
+/// `cj_with` of each of `set`, in one new object.
+pub fn cj_with_all(v : base_codec::Json, set : Array[(String, base_codec::Json)]) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  let put = Array::make(set.length(), false)
+  for f in cj_fields(v) {
+    let mut held = f
+    for i in 0..<set.length() {
+      if set[i].0 == f.0 {
+        held = set[i]
+        put[i] = true
+      }
+    }
+    out.push(held)
+  }
+  for i in 0..<set.length() { if !put[i] { out.push(set[i]) } }
   base_codec::json_obj(out)
 }
 
@@ -429,6 +452,9 @@ pub fn runtime_short(runtime : String) -> String {
     "copilot" => "Copilot"
     "kiro" => "Kiro"
     "fx" => "fx"
+    "vibe" => "Vibe"
+    "qoder" => "Qoder"
+    "qodercn" => "Qoder CN"
     "acp" => "ACP"
     "mar" => "MAR"
     _ => "CC"
@@ -513,7 +539,7 @@ pub fn reasoning_fallback(runtime : String) -> Array[String] {
 
 /// `reasoning.ts` `reported`: the levels a model's runtime reported (`catalog`: a check's `modelEfforts`), `None`
 /// where it reported none.
-fn reasoning_reported(runtime : String, m : Option[String], catalog : base_codec::Json) -> Option[Array[String]] {
+fn reasoning_reported(runtime : String, m : Option[String], catalog : base_codec::Json, index : Option[EffortIndex] = None) -> Option[Array[String]] {
   let models = match cj_get(catalog, runtime) {
     Some(x) => if cj_is_obj(x) { x } else { return None }
     None => return None
@@ -536,18 +562,24 @@ fn reasoning_reported(runtime : String, m : Option[String], catalog : base_codec
     id
   }
   let found = match cj_get(models, id) {
+    None if runtime == "acp" => None
     Some(base_codec::Json::Null) | None =>
     match cj_get(models, base) {
       Some(base_codec::Json::Null) | None => {
-        let fs = cj_fields(models)
-        let mut hit : Option[base_codec::Json] = None
-        for i in 0..<fs.length() {
-          if model_same(fs[i].0, id) || (base != id && model_same(fs[i].0, base)) {
-            hit = Some(fs[i].1)
-            break
+        match index {
+          Some(ix) => ix.lookup(runtime, models, id, base)
+          None => {
+            let fs = cj_fields(models)
+            let mut hit : Option[base_codec::Json] = None
+            for i in 0..<fs.length() {
+              if model_same(fs[i].0, id) || (base != id && model_same(fs[i].0, base)) {
+                hit = Some(fs[i].1)
+                break
+              }
+            }
+            hit
           }
         }
-        hit
       }
       Some(x) => Some(x)
     }
@@ -646,12 +678,12 @@ fn model_same(a : String, b : String) -> Bool {
   a == b || model_key(a) == model_key(b)
 }
 
-let AGY_LEVELS : Array[String] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+let REASONING_LEVELS : Array[String] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
 /// `model-key.ts` `splitAgyTier`: an Antigravity tiered id as its model and thinking level.
 pub fn split_agy_tier(id : String) -> Option[(String, String)] {
   let trimmed = id.trim()
-  match mn_trailing_level(trimmed, AGY_LEVELS) {
+  match mn_trailing_level(trimmed, REASONING_LEVELS) {
     Some(e) => Some((trimmed.slice(0, trimmed.length() - e.length() - 1), e))
     None => None
   }
@@ -730,7 +762,7 @@ fn mn_words_from(parts : Array[String], from : Int) -> String {
 }
 
 /// `model.ts` `shortName`: a model's name shortened for tight spaces (Neon, Opus, V4.1 Flash).
-fn model_short_name(id : String, lang : String) -> String {
+fn model_short_name(id : String, lang : String, known_name : Option[String] = None) -> String {
   let k = model_key(id)
   let at = k.index_of("[")
   let base = if at >= 0 { k.slice(0, at) } else { k }
@@ -748,7 +780,7 @@ fn model_short_name(id : String, lang : String) -> String {
   }
   let words = mn_words(base)
   if words.length() == 0 {
-    return model_name(id, lang)
+    return match known_name { Some(n) => n; None => model_name(id, lang) }
   }
   let first = words[0]
   if first == "claude" || mn_has(CLAUDE_FAMILIES, first) {
@@ -778,7 +810,7 @@ fn model_short_name(id : String, lang : String) -> String {
         return mn_words_from(parts, 1)
       }
     }
-    return model_name(id, lang)
+    return match known_name { Some(n) => n; None => model_name(id, lang) }
   }
   if first == "gpt" {
     for j in 2..<parts.length() {
@@ -800,7 +832,7 @@ fn model_short_name(id : String, lang : String) -> String {
     if parts.length() >= 3 {
       return mn_words_from(parts, 1)
     }
-    return model_name(id, lang)
+    return match known_name { Some(n) => n; None => model_name(id, lang) }
   }
   if first == "deepseek" {
     let rest : Array[String] = []
@@ -813,7 +845,7 @@ fn model_short_name(id : String, lang : String) -> String {
     if rest.length() > 0 {
       return mn_words_from(rest, 0)
     }
-    return model_name(id, lang)
+    return match known_name { Some(n) => n; None => model_name(id, lang) }
   }
   if first == "kimi" {
     if parts.length() > 1 && parts[1].length() >= 2 && parts[1].starts_with("k") && parts[1].code_unit_at(1) >= 48 && parts[1].code_unit_at(1) <= 57 {
@@ -822,7 +854,7 @@ fn model_short_name(id : String, lang : String) -> String {
     if parts.length() > 1 && parts[1] == "for" {
       return "Kimi"
     }
-    return model_name(id, lang)
+    return match known_name { Some(n) => n; None => model_name(id, lang) }
   }
   if first.starts_with("qwen") {
     let mut any = false
@@ -834,12 +866,12 @@ fn model_short_name(id : String, lang : String) -> String {
     if parts.length() > 1 && any {
       return mn_words_from(parts, 1)
     }
-    return model_name(id, lang)
+    return match known_name { Some(n) => n; None => model_name(id, lang) }
   }
   if first == "minimax" && parts.length() >= 2 {
     return mn_words_from(parts, 1)
   }
-  model_name(id, lang)
+  match known_name { Some(n) => n; None => model_name(id, lang) }
 }
 
 /// `model.ts` `shortIfShorter`: the short name where it is not the name.
@@ -1140,24 +1172,94 @@ pub fn profile_serves(p : base_codec::Json, workspace : String, joined : Bool) -
   views::profile_serves(p, workspace, joined)
 }
 
-/// `station-busy.ts` `full`: a station whose CPUs are this busy (or whose load per core is this high) is chosen only
-/// when every one is.
-pub fn busy_full(cpu : Option[Double]) -> Bool {
-  match cpu {
-    Some(c) => c >= 0.9
-    None => false
+/// Full load telemetry used when placing new chats automatically (`shared/station-busy.ts`).
+pub struct BusyInfo {
+  agents : Double
+  cpu : Option[Double]
+  load_per_core : Option[Double]
+  cores : Option[Double]
+  free_mem_bytes : Option[Double]
+}
+
+fn free_mem_of(mem : base_codec::Json) -> Option[Double] {
+  match cj_num(mem, "availableBytes") {
+    Some(avail) if avail >= 0.0 => Some(avail)
+    _ =>
+    match (cj_num(mem, "totalBytes"), cj_num(mem, "usedBytes")) {
+      (Some(total), Some(used)) if total > 0.0 && used >= 0.0 => Some(if total > used { total - used } else { 0.0 })
+      _ => None
+    }
   }
 }
 
-/// `station-busy.ts` `weight`: an agent running counts one, each quarter of its CPUs busy one more.
-pub fn busy_weight(agents : Double, cpu : Option[Double]) -> Double {
+/// Extract core-normalized load telemetry from a station row `s`, preferring raw live host `reading` when held.
+pub fn busy_info_of(s : base_codec::Json, reading : Option[base_codec::Json] = None) -> BusyInfo {
+  let (agents, meter_cpu) = busy_of(s)
+  let host = cj_at(s, "host")
+  let raw = match reading {
+    Some(r) if cj_is_obj(r) => r
+    _ => base_codec::Json::Null
+  }
+  let cpu = match cj_num(raw, "cpuBusy") {
+    Some(c) => Some(c)
+    None =>
+    match cj_num(host, "cpuBusy") {
+      Some(c) => Some(c)
+      None => meter_cpu
+    }
+  }
+  let load_per_core = match cj_num(raw, "load") {
+    Some(l) => Some(l)
+    None => cj_num(host, "load")
+  }
+  let cores = match cj_num(raw, "cpus") {
+    Some(c) if c > 0.0 => Some(c)
+    _ =>
+    match cj_num(host, "cpus") {
+      Some(c) if c > 0.0 => Some(c)
+      _ => None
+    }
+  }
+  let free_mem_bytes = match free_mem_of(cj_at(raw, "memory")) {
+    Some(m) => Some(m)
+    None => free_mem_of(cj_at(host, "memory"))
+  }
+  BusyInfo::{ agents, cpu, load_per_core, cores, free_mem_bytes }
+}
+
+/// Core count assumed when an older station does not report `cpus` (`shared/station-busy.ts` `DEFAULT_CORES`).
+let BUSY_DEFAULT_CORES : Double = 4.0
+
+/// `station-busy.ts` `full`: a station whose CPUs are this busy (0.9) or whose load per core is this high (1.5) is
+/// chosen only when every one is.
+pub fn busy_full(cpu : Option[Double], load_per_core : Option[Double] = None) -> Bool {
+  let cpu_full = match cpu {
+    Some(c) => c >= 0.9
+    None => false
+  }
+  let load_full = match load_per_core {
+    Some(l) => l >= 1.5
+    None => false
+  }
+  cpu_full || load_full
+}
+
+/// `station-busy.ts` `weight`: `agents * DEFAULT_CORES / effCores + floor(cpu * 4)`.
+/// Multiplies before dividing to avoid floating-point ULP drift, buckets only the CPU gauge at 0.25 so light idle
+/// CPU noise ties across LRU/RR (moving the old 12.5% round jump to 25% floor), and keeps every active or inflight
+/// agent distinct at any core count.
+pub fn busy_weight(agents : Double, cpu : Option[Double], cores : Option[Double] = None) -> Double {
   let a = if agents > 0.0 { agents } else { 0.0 }
   let c0 = match cpu {
     Some(c) => c
     None => 0.0
   }
   let c = if c0 < 0.0 { 0.0 } else if c0 > 1.0 { 1.0 } else { c0 }
-  a + ch_round(c * 4.0).to_double()
+  let eff_cores = match cores {
+    Some(n) if n > 0.0 => n
+    _ => BUSY_DEFAULT_CORES
+  }
+  a * BUSY_DEFAULT_CORES / eff_cores + (c * 4.0).floor()
 }
 
 /// `format.ts` `runtimeLabel`.
@@ -1174,6 +1276,9 @@ pub fn runtime_label(runtime : String) -> String {
     "copilot" => "GitHub Copilot"
     "kiro" => "Kiro"
     "fx" => "fx"
+    "vibe" => "Mistral Vibe"
+    "qoder" => "Qoder"
+    "qodercn" => "Qoder CN"
     "acp" => "ACP"
     "mar" => "Monoid Agent Runtime"
     _ => "Claude Code"

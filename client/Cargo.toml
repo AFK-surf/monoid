@@ -16,11 +16,20 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
-# Optimize native release artifacts for size (keeping panic = "unwind" because screen_tap.rs uses catch_unwind;
-# omit lto = "thin" here so cold win32-arm64 shell-station cross-builds stay well under CI's 252s step timeout).
+# For size, panic = "unwind" kept because screen_tap.rs uses catch_unwind. No LTO: the shell's tests build with it.
 [profile.release]
 opt-level = "s"
 strip = true
+
+# The shell as it ships (scripts/native.ts `shell`, `shell-apple`, `shell-apple-station`, `shell-station`): fat LTO with
+# one codegen unit, as only the C ABI is exported. Android's came out 41% smaller (21.4 MB, 12.7; 29.9% gzipped), its
+# build on 4 cores 185 s cold and 86 s with its dependencies built (110 s and 13 s before; 2026-12-16). The static
+# libraries linked alone with -dead_strip on a Mac: the station's 21.1 MB, 12.8 (27.7% gzipped), the app's 19.2, 11.7
+# (2026-12-24). `opt-level = "z"` came out larger gzipped.
+[profile.release-client]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
 
 # The browser's iroh (client/iroh-wasm/build.sh): small over fast.
 [profile.wasm-release]
@@ -33,9 +42,10 @@ codegen-units = 1
 [patch.crates-io]
 # Android cannot publish the phone's adb key with a hard link (vendor/README.md).
 libadb = { path = "../vendor/libadb" }
-noq-proto = { git = "https://github.com/zzj3720/noq", rev = "2296dd170363693786dd7fef48a27282a5bdb3d1" }
+noq-proto = { git = "https://github.com/zzj3720/noq", rev = "66661a1409768d303e68c695db5bd12b5f9491e1" }
 swarm-discovery = { path = "../vendor/swarm-discovery" }
 iroh-mdns-address-lookup = { path = "../vendor/iroh-mdns-address-lookup" }
+iroh-mainline-address-lookup = { path = "../vendor/iroh-mainline-address-lookup" }
 noq-udp = { path = "../vendor/noq-udp" }
 netwatch = { path = "../vendor/netwatch" }
 n0-mainline = { path = "../vendor/n0-mainline" }

@@ -29,6 +29,7 @@ struct SearchHeld {
   mut gen : Int
   mut stale : Bool
   mut refresh_after : Bool
+  mut pending_while_hidden : Bool
   mut flight : Option[(Array[Bool], RequestHandle)]
 }
 
@@ -44,6 +45,7 @@ struct StationSearches {
   readers : Map[String, Int]
   local : Map[String, LocalSearch]
   ready : outbox::FrameOutbox[SearchReply]
+  mut in_view : Bool
   chat_table_gen : ChatGenCell
   session_table_gen : ChatGenCell
   moved_table_gen : ChatGenCell
@@ -54,6 +56,15 @@ struct StationSearches {
   /// Workspace records parsed (`workspace_kept`): each one's revision, and what the gates count.
   pub mut workspace_parses : Int64
   mut workspace_docs_held : Int
+  mut search_history_db : Option[sql::Sql]
+  mut search_history_soon_losses : Int64
+  search_history_loaded : Map[String, Bool]
+  search_history : Map[String, Array[String]]
+  mut frecency_gen : Int64
+  mut frecency_db : Option[sql::Sql]
+  mut frecency_soon_losses : Int64
+  frecency_loaded : Map[String, Bool]
+  frecency : Map[String, Map[String, (Int, Int64)]]
   mut observed_db : Option[sql::Sql]
   mut next : Int64
   /// What the core knows of `chat_find` (`cc_chat_find.pion`): the `chat` table's generation and the key it was last
@@ -82,6 +93,15 @@ struct StationSearches {
   mut find_partial : Bool
   mut find_defer : Bool
   mut find_parts_walked : Int
+  /// How many grams a step of `chat.find` writes of one row too big for its budget whole (`CHAT_FIND_GRAM_CHUNK`, halved
+  /// as such a step runs out), the row being written so (`ChatFindChunkRun`), and whether the last step out of its
+  /// budget cut its part smaller (so it is not stuck at its least: `chat_find_at_least`).
+  mut find_gram_chunk : Int
+  mut find_chunk_run : Option[ChatFindChunkRun]
+  mut find_out_shrank : Bool
+  /// Rows a step of `chat.find` read and planned but had no time left to write, written by the steps after it
+  /// (`chat_find_planned_step`), never read again while `chat` and the key stand.
+  mut find_planned : Option[ChatFindPlannedRun]
   /// How many turns walked what was said (`search_said_turn`): whose turn it is.
   mut said_turns : Int
 }
@@ -97,6 +117,7 @@ fn StationSearches::new(wake : () -> Unit) -> StationSearches {
   StationSearches::{
     held: Map::new(), subchats: Map::new(), readers: Map::new(), local: Map::new(),
     ready: outbox::FrameOutbox::new(wake),
+    in_view: true,
     chat_table_gen: ChatGenCell::{ gen: 0L },
     session_table_gen: ChatGenCell::{ gen: 0L },
     moved_table_gen: ChatGenCell::{ gen: 0L },
@@ -105,15 +126,19 @@ fn StationSearches::new(wake : () -> Unit) -> StationSearches {
     workspace_docs: Map::new(),
     workspace_parses: 0L,
     workspace_docs_held: 0,
+    search_history_db: None, search_history_soon_losses: -1L, search_history_loaded: Map::new(), search_history: Map::new(),
+    frecency_gen: 0L, frecency_db: None, frecency_soon_losses: -1L, frecency_loaded: Map::new(), frecency: Map::new(),
     observed_db: None, next: 0L, find_checked: -1L, find_one: -1L, find_key: "", find_left: false,
     find_filled: false, find_gen: 0L, find_log: [], find_kept: Map::new(), find_kept_order: [], find_owed: false,
     find_walks: Map::new(), find_asker: None, find_partial: false, find_defer: false, find_parts_walked: 0, said_turns: 0,
+    find_gram_chunk: CHAT_FIND_GRAM_CHUNK, find_chunk_run: None, find_out_shrank: false, find_planned: None,
   }
 }
 
 fn SearchHeld::cancel(self : SearchHeld) -> Unit {
   self.asking = 0L
   self.refresh_after = false
+  self.pending_while_hidden = false
   match self.flight {
     Some((active, handle)) => {
       self.flight = None
@@ -151,6 +176,15 @@ fn StationSearches::clear(self : StationSearches) -> Unit {
   self.readers.clear()
   self.local.clear()
   self.ready.clear()
+  self.frecency_gen += 1L
+  self.search_history_db = None
+  self.search_history_soon_losses = -1L
+  self.search_history_loaded.clear()
+  self.search_history.clear()
+  self.frecency_db = None
+  self.frecency_soon_losses = -1L
+  self.frecency_loaded.clear()
+  self.frecency.clear()
   self.observed_db = None
   self.find_checked = -1L
   self.find_one = -1L
@@ -163,6 +197,10 @@ fn StationSearches::clear(self : StationSearches) -> Unit {
   self.find_kept_order.clear()
   self.find_owed = false
   self.find_walks.clear()
+  self.find_gram_chunk = CHAT_FIND_GRAM_CHUNK
+  self.find_chunk_run = None
+  self.find_out_shrank = false
+  self.find_planned = None
 }
 
 fn ClientCore::search_station_attached(self : ClientCore, station : String) -> Unit {
@@ -220,6 +258,10 @@ fn station_search_path(topic : protocol::Topic, again : Bool) -> String {
     Some(base_codec::Json::Num(n, _)) => params.push("limit=" + n.to_int().to_string())
     _ => ()
   }
+  match topic.param("offset") {
+    Some(base_codec::Json::Num(n, _)) if n > 0.0 => params.push("offset=" + n.to_int64().to_string())
+    _ => ()
+  }
   match topic.param("archived") {
     Some(base_codec::Json::Bool(true)) => params.push("archived=1")
     _ => ()
@@ -251,7 +293,7 @@ fn ClientCore::search_shown(self : ClientCore, topic : protocol::Topic, again : 
   let h = match self.station_searches.held.get(key) {
     Some(h) => h
     None => {
-      let h = SearchHeld::{ station: st, topic, found: None, refused: None, asking: 0L, gen: self.station_gen(st), stale: false, refresh_after: false, flight: None }
+      let h = SearchHeld::{ station: st, topic, found: None, refused: None, asking: 0L, gen: self.station_gen(st), stale: false, refresh_after: false, pending_while_hidden: false, flight: None }
       self.station_searches.held.set(key, h)
       h
     }
@@ -271,11 +313,18 @@ fn ClientCore::search_shown(self : ClientCore, topic : protocol::Topic, again : 
     }
     None => ()
   }
+  if again && !self.station_searches.in_view {
+    h.pending_while_hidden = true
+    return
+  }
   if h.asking != 0L {
     if again {
       h.refresh_after = true
     }
     return
+  }
+  if !again {
+    h.pending_while_hidden = false
   }
   // A refresh leaves the last answer visible.
   h.refused = None
@@ -303,6 +352,12 @@ fn ClientCore::search_ask(self : ClientCore, key : String, n : Int64, again : Bo
   }
   if !self.topic_held_now(key) {
     self.station_searches.drop(key)
+    return
+  }
+  if again && !self.station_searches.in_view {
+    h.asking = 0L
+    h.refresh_after = false
+    h.pending_while_hidden = true
     return
   }
   let st = h.station
@@ -377,7 +432,11 @@ fn ClientCore::search_replies(self : ClientCore) -> Unit {
     })
     if h.refresh_after {
       h.refresh_after = false
-      self.search_shown(h.topic, true)
+      if !self.station_searches.in_view {
+        h.pending_while_hidden = true
+      } else {
+        self.search_shown(h.topic, true)
+      }
     }
   }
 }
@@ -431,14 +490,39 @@ fn ClientCore::search_prune(self : ClientCore) -> Unit {
 }
 
 fn ClientCore::search_matches_station(self : ClientCore, t : protocol::Topic, station : String) -> Bool {
+  let selected = topic_text(t, "station")
+  if selected != "" && selected != station { return false }
   let ws = self.search_scope(t)
   ws.length() == 0 || ws == self.membership.station_workspace(station, fallback_ws=self.workspace)
+}
+
+fn ClientCore::search_on_view_changed(self : ClientCore, in_view : Bool) -> Unit {
+  let was = self.station_searches.in_view
+  self.station_searches.in_view = in_view
+  if !in_view || was {
+    return
+  }
+  for key in self.station_searches.held.keys() {
+    match self.station_searches.held.get(key) {
+      Some(h) if h.pending_while_hidden => {
+        h.pending_while_hidden = false
+        if h.gen == self.station_gen(h.station) && self.topic_held_now(key) && !h.stale {
+          self.search_shown(h.topic, true)
+        }
+      }
+      _ => ()
+    }
+  }
 }
 
 pub fn ClientCore::search_station_changed(self : ClientCore, station : String) -> Unit {
   for key in self.station_searches.held.keys() {
     match self.station_searches.held.get(key) {
       Some(h) if h.station == station && !h.stale && self.topic_held_now(key) => {
+        if !self.station_searches.in_view {
+          h.pending_while_hidden = true
+          continue
+        }
         h.stale = true
         let _ = self.rt.fork_quiet_named("search-stale:" + station, fn(done : (effect::Exit[Unit]) -> Unit) {
           // timer: coalesce station changes to a shown search.
@@ -447,8 +531,13 @@ pub fn ClientCore::search_station_changed(self : ClientCore, station : String) -
               effect::Exit::Succeeded(_) => {
                 h.stale = false
                 match self.station_searches.held.get(key) {
-                  Some(current) if physical_equal(current, h) && h.gen == self.station_gen(station) && self.topic_held_now(key) =>
-                  self.search_shown(h.topic, true)
+                  Some(current) if physical_equal(current, h) && h.gen == self.station_gen(station) && self.topic_held_now(key) => {
+                    if !self.station_searches.in_view {
+                      h.pending_while_hidden = true
+                    } else {
+                      self.search_shown(h.topic, true)
+                    }
+                  }
                   _ => ()
                 }
               }
@@ -464,6 +553,11 @@ pub fn ClientCore::search_station_changed(self : ClientCore, station : String) -
 }
 
 fn ClientCore::search_drop_workspace(self : ClientCore, ws : String) -> Unit {
+  self.station_searches.frecency_gen += 1L
+  self.station_searches.search_history_loaded.remove(ws)
+  self.station_searches.search_history.remove(ws)
+  self.station_searches.frecency_loaded.remove(ws)
+  self.station_searches.frecency.remove(ws)
   for key in self.station_searches.local.keys() {
     match self.station_searches.local.get(key) {
       Some(local) if local.workspace == ws || local.workspace.length() == 0 => self.station_searches.local.remove(key)
@@ -473,4 +567,156 @@ fn ClientCore::search_drop_workspace(self : ClientCore, ws : String) -> Unit {
   let _ = self.drop_station_searches(fn(st : String) -> Bool {
     self.membership.station_workspace(st, fallback_ws=self.workspace) == ws || st.starts_with(ws + "/")
   })
+}
+
+/// Rows of `chat.find` planned by one step (`chat_find_maint_step`) under `chat`'s generation `gen` and key `key` (either
+/// moved, let go of and read again), `at` of them written so far, and whether rows were left after them as it read them.
+struct ChatFindPlannedRun {
+  gen : Int64
+  key : String
+  plans : Array[store::ChatFindRowPlan]
+  mut at : Int
+  more_after : Bool
+}
+
+/// How long a step of `chat.find` plans its rows: `most`, and no longer than what reading them (`spent`) left of the
+/// step's time where it has one (at least one row is planned all the same: `chat_find_plans`).
+fn chat_find_plan_cap(most : Int64, step_ms : Option[Int64], spent : Int64) -> Int64 {
+  match step_ms {
+    Some(ms) => {
+      let left = if ms - spent < 0L { 0L } else { ms - spent }
+      if left < most { left } else { most }
+    }
+    None => most
+  }
+}
+
+/// `plans` read and planned by a step that spent half its time or more doing so, kept for the steps after it: a row
+/// alone too big for a step whole as a row written in parts. Out of its budget where it spent all of it (its size
+/// halved, never stuck: it did what it could), else more to do.
+fn ClientCore::chat_find_held_over(self : ClientCore, key : String, plans : Array[store::ChatFindRowPlan], more : Bool, out : Bool) -> store::MaintStepped {
+  let s = self.station_searches
+  let gen = s.chat_table_gen.gen
+  if plans.length() == 1 && plans[0].grams() > s.find_gram_chunk {
+    s.find_chunk_run = Some(ChatFindChunkRun::{ gen, key, plan: plans[0], at: 0, more_after: more })
+  } else {
+    s.find_planned = Some(ChatFindPlannedRun::{ gen, key, plans, at: 0, more_after: more })
+  }
+  s.find_out_shrank = true
+  if out { store::MaintStepped::Out } else { store::MaintStepped::More(true) }
+}
+
+/// At most `n` of the rows planned (`run`) written in a step of their own under `b`, nothing read: a row alone too big
+/// for it whole written in parts from here on (`ChatFindChunkRun`), the rest planned kept behind it.
+fn ClientCore::chat_find_planned_step(self : ClientCore, b : Option[sql::Budget], run : ChatFindPlannedRun, n : Int, inline~ : Bool = false) -> store::MaintStepped {
+  let s = self.station_searches
+  let from = run.at
+  let left = run.plans.length() - from
+  let take = if n < 1 { 1 } else if n < left { n } else { left }
+  let after = run.more_after || from + take < run.plans.length()
+  if b.is_some() && take == 1 && run.plans[from].grams() > s.find_gram_chunk {
+    return self.chat_find_planned_in_parts(b, run, after, false, inline=inline)
+  }
+  let part : Array[store::ChatFindRowPlan] = []
+  for i in from..<(from + take) {
+    part.push(run.plans[i])
+  }
+  let made_all : Array[store::ChatFindMade] = []
+  let gone_all : Array[(String, String)] = []
+  match store::maint_within(self.db, b, fn(d : sql::Sql) -> sql::SqlResult[Unit] {
+    made_all.clear()
+    gone_all.clear()
+    chat_find_apply_plans(d, run.key, part, made_all, gone_all)
+  }) {
+    sql::Within::Done(_) => {
+      run.at = from + take
+      if run.at >= run.plans.length() {
+        s.find_planned = None
+      }
+      self.chat_find_stepped(made_all, gone_all, after, inline=inline)
+    }
+    // (several: the next step writes fewer; one alone, in parts where it can be cut)
+    sql::Within::Out(_) =>
+    if take == 1 && b.is_some() && run.plans[from].grams() > 1 {
+      self.chat_find_planned_in_parts(b, run, after, true, inline=inline)
+    } else {
+      store::MaintStepped::Out
+    }
+    sql::Within::Refused(why) => {
+      s.find_planned = None
+      store::MaintStepped::Refused(why)
+    }
+    sql::Within::Failed(e) => {
+      s.find_planned = None
+      store::maint_failed(e)
+    }
+  }
+}
+
+/// The next row planned (`run`'s `at`) written in parts from here on: its first part now (`out`: none, the step that
+/// tried it whole out of its budget, its part cut), the rows planned after it kept for the steps after.
+fn ClientCore::chat_find_planned_in_parts(self : ClientCore, b : Option[sql::Budget], run : ChatFindPlannedRun, after : Bool, out : Bool, inline~ : Bool = false) -> store::MaintStepped {
+  let s = self.station_searches
+  let plan = run.plans[run.at]
+  run.at = run.at + 1
+  if run.at >= run.plans.length() {
+    s.find_planned = None
+  }
+  let chunk = ChatFindChunkRun::{ gen: run.gen, key: run.key, plan, at: 0, more_after: after }
+  s.find_chunk_run = Some(chunk)
+  if out {
+    self.chat_find_cut(plan.grams())
+    return store::MaintStepped::Out
+  }
+  self.chat_find_chunk_step(b, chunk, inline=inline)
+}
+
+/// The part a row is written in cut, `left` grams of it left: halved at least, and to half of what is left where that
+/// is less, so the next step writes it in parts at once; at one gram, it is at its least.
+fn ClientCore::chat_find_cut(self : ClientCore, left : Int) -> Unit {
+  let s = self.station_searches
+  if s.find_gram_chunk <= 1 || left <= 1 {
+    return
+  }
+  let half = s.find_gram_chunk / 2
+  let of_left = if left / 2 < 1 { 1 } else { left / 2 }
+  s.find_gram_chunk = if of_left < half { of_left } else { half }
+  s.find_out_shrank = true
+}
+
+/// One part of the row written in parts (`run`) under `b`; once its last part is written, noted as made (or dropped)
+/// and the part back to `CHAT_FIND_GRAM_CHUNK` for the next row.
+fn ClientCore::chat_find_chunk_step(self : ClientCore, b : Option[sql::Budget], run : ChatFindChunkRun, inline~ : Bool = false) -> store::MaintStepped {
+  let s = self.station_searches
+  let total = run.plan.grams()
+  let chunk = s.find_gram_chunk
+  match store::maint_within(self.db, b, fn(d : sql::Sql) -> sql::SqlResult[Int] { store::chat_find_apply_plan_chunk(d, run.key, run.plan, run.at, chunk) }) {
+    sql::Within::Done(at) => {
+      run.at = at
+      if at < total {
+        return store::MaintStepped::More(true)
+      }
+      s.find_chunk_run = None
+      s.find_gram_chunk = CHAT_FIND_GRAM_CHUNK
+      match run.plan.made {
+        Some(m) => self.chat_find_stepped([m], [], run.more_after, inline=inline)
+        None => self.chat_find_stepped([], [(run.plan.station, run.plan.id)], run.more_after, inline=inline)
+      }
+    }
+    sql::Within::Out(_) => {
+      self.chat_find_cut(total - run.at)
+      store::MaintStepped::Out
+    }
+    // (rows planned after it go too: read again as they stand, this one with them)
+    sql::Within::Refused(why) => {
+      s.find_chunk_run = None
+      s.find_planned = None
+      store::MaintStepped::Refused(why)
+    }
+    sql::Within::Failed(e) => {
+      s.find_chunk_run = None
+      s.find_planned = None
+      store::maint_failed(e)
+    }
+  }
 }

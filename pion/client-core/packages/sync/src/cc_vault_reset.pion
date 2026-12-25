@@ -1,0 +1,1455 @@
+// FB-241: Proton-style archival + Matrix-style append-only `vault_resets` Rule 0 in client-core.
+//
+// Matches `pion/station-main/packages/station_cloud/src/vault_lock.pion` (`select_winning_reset`,
+// `choose_person_log`) and `pion/station-host/host_vault/src/vault_reset.pion` (`GET /vault/resets`,
+// `PUT /vault/reset`). `at` is display-only and never breaks forks or determines ordering.
+//
+// Also owns:
+// - `resetWal` checkpoint-resume state machine for `vault.reset` (no plaintext secrets or recovery words in WAL);
+// - native old-device revert (`vault.revertReset`, signing `gen + 1` back to `from`);
+// - automatic replay of signed reset records when offline stations reconnect;
+// - single-source `VaultsView` state machine (`none | locked | orphaned | resetting | partial | unlocked`).
+
+import "base_codec"
+import "crypto"
+import "form"
+import "i18n"
+import "lock"
+import "protocol"
+import "vault"
+import "vault_core"
+
+let VAULT_RESET_TAG : String = "stillfail-vault-reset/1"
+let VAULT_RESET_MOST_RECORDS : Int = 64
+let VAULT_OLD_DEVICE_RECENT_S : Int64 = 604800L
+
+struct VaultResetParsed {
+  ws : String
+  sub : String
+  gen : Int64
+  prev : String
+  from_root : String
+  to_root : String
+  device : String
+  at : Int64
+  hash : String
+  sig_key : String
+  raw : form::Json
+}
+
+fn vault_reset_has_exact_keys(raw : form::Json, keys : Array[String]) -> Bool {
+  match raw {
+    form::Json::Obj(fs) => {
+      if fs.length() != keys.length() {
+        return false
+      }
+      for k in keys {
+        let mut found = false
+        for f in fs {
+          if f.0 == k {
+            found = true
+            break
+          }
+        }
+        if !found {
+          return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+fn vault_reset_without_sig(raw : form::Json) -> Option[form::Json] {
+  match raw {
+    form::Json::Obj(fs) => {
+      let rest : Array[(String, form::Json)] = []
+      for f in fs {
+        if f.0 != "sig" {
+          rest.push(f)
+        }
+      }
+      Some(form::Json::Obj(rest))
+    }
+    _ => None
+  }
+}
+
+fn vault_reset_canon_without_sig(raw : form::Json) -> Result[String, String] {
+  if !vault_reset_has_exact_keys(raw, ["v", "kind", "ws", "sub", "gen", "prev", "from", "to", "device", "at", "sig"]) {
+    return Err("invalid vault.reset shape")
+  }
+  match vault_reset_without_sig(raw) {
+    Some(obj) => form::canonical(obj)
+    None => Err("invalid vault.reset shape")
+  }
+}
+
+/// Canonical digest matching `station_rules_bridge::vault_reset_hash`:
+/// `sha256_hex("stillfail-vault-reset/1\n" + canonical(without_sig(raw)))`.
+fn vault_reset_hash_of(raw : form::Json) -> Result[String, String] {
+  match vault_reset_canon_without_sig(raw) {
+    Ok(canon) => Ok(crypto::sha256_hex((VAULT_RESET_TAG + "\n" + canon).to_bytes()))
+    Err(e) => Err(e)
+  }
+}
+
+fn vault_reset_sig_ok(raw : form::Json, checks : vault::Crypto = native_vault_crypto()) -> Bool {
+  let canon = match vault_reset_canon_without_sig(raw) {
+    Ok(c) => c
+    Err(_) => return false
+  }
+  let sig = match form::json_field(Some(raw), "sig") {
+    Some(s) => s
+    None => return false
+  }
+  (checks.record_sig_valid)(sig, VAULT_RESET_TAG, canon)
+}
+
+fn vault_reset_fold_lock(ws : String, sub : String, p : lock::Person) -> vault::LockView {
+  let members : form::OrderedMap[Bool] = form::OrderedMap::new()
+  members.set(sub, true)
+  let roles : form::OrderedMap[String] = form::OrderedMap::new()
+  roles.set(sub, "member")
+  let devices : form::OrderedMap[vault::Device] = form::OrderedMap::new()
+  let sign_keys : form::OrderedMap[Array[String]] = form::OrderedMap::new()
+  for d in p.devices.values() {
+    devices.set(d.id, vault::Device::{ sub, kind: "app", sign_key: d.sign_key, own: true })
+    sign_keys.set(d.id, d.sign_keys)
+  }
+  vault::LockView::{ ws, members, roles, devices, sign_keys, extra_devices: [] }
+}
+
+fn vault_reset_lock_ok(to_lock : vault::LockView, raw : form::Json, checks : vault::Crypto = native_vault_crypto()) -> Bool {
+  if !vault_reset_has_exact_keys(raw, ["v", "kind", "ws", "sub", "gen", "prev", "from", "to", "device", "at", "sig"]) {
+    return false
+  }
+  let v_ok = match form::json_field(Some(raw), "v") {
+    Some(form::Json::Num(n)) => n == 1.0
+    _ => false
+  }
+  let kind_ok = match form::json_field(Some(raw), "kind") {
+    Some(form::Json::Str(s)) => s == "vault.reset"
+    _ => false
+  }
+  let ws_ok = match form::json_field(Some(raw), "ws") {
+    Some(form::Json::Str(s)) => s == to_lock.ws
+    _ => false
+  }
+  if !v_ok || !kind_ok || !ws_ok {
+    return false
+  }
+  let sub = match form::json_field(Some(raw), "sub") {
+    Some(form::Json::Str(s)) if s.length() > 0 && to_lock.members.contains(s) => s
+    _ => return false
+  }
+  let gen = match form::json_field(Some(raw), "gen") {
+    Some(form::Json::Num(n)) if vault_core::is_safe_integer(n) && n >= 1.0 => n.to_int64()
+    _ => return false
+  }
+  let prev = match form::json_field(Some(raw), "prev") {
+    Some(form::Json::Str(s)) => s
+    _ => return false
+  }
+  if gen == 1L {
+    if prev.length() != 0 { return false }
+  } else if !vault_hex64(prev) {
+    return false
+  }
+  let from_root = match form::json_field(Some(raw), "from") {
+    Some(form::Json::Str(s)) => s
+    _ => return false
+  }
+  if from_root.length() != 0 && !vault_hex64(from_root) {
+    return false
+  }
+  match form::json_field(Some(raw), "to") {
+    Some(form::Json::Str(s)) if vault_hex64(s) => ()
+    _ => return false
+  }
+  let device = match form::json_field(Some(raw), "device") {
+    Some(form::Json::Str(s)) if vault_hex64(s) => s
+    _ => return false
+  }
+  match form::json_field(Some(raw), "at") {
+    Some(form::Json::Num(n)) if vault_core::is_safe_integer(n) && n >= 0.0 => ()
+    _ => return false
+  }
+  let sig_key = match form::json_field(form::json_field(Some(raw), "sig"), "key") {
+    Some(form::Json::Str(k)) if k.length() > 0 => k
+    _ => return false
+  }
+  match to_lock.devices.get(device) {
+    Some(d) => {
+      if d.sub != sub || d.kind != "app" || !d.own || d.sign_key != Some(sig_key) {
+        ()
+      } else {
+        return vault_reset_sig_ok(raw, checks=checks)
+      }
+    }
+    None => ()
+  }
+  let mut ei = 0
+  while ei < to_lock.extra_devices.length() {
+    let (id, d, _) = to_lock.extra_devices[ei]
+    if id == device && d.sub == sub && d.kind == "app" && d.own && d.sign_key == Some(sig_key) {
+      return vault_reset_sig_ok(raw, checks=checks)
+    }
+    ei = ei + 1
+  }
+  false
+}
+
+fn vault_reset_parse(raw : form::Json) -> Option[VaultResetParsed] {
+  let hash = match vault_reset_hash_of(raw) {
+    Ok(h) => h
+    Err(_) => return None
+  }
+  let ws = match form::json_field(Some(raw), "ws") { Some(form::Json::Str(s)) => s; _ => return None }
+  let sub = match form::json_field(Some(raw), "sub") { Some(form::Json::Str(s)) => s; _ => return None }
+  let gen = match form::json_field(Some(raw), "gen") {
+    Some(form::Json::Num(n)) if vault_core::is_safe_integer(n) && n >= 1.0 => n.to_int64()
+    _ => return None
+  }
+  let prev = match form::json_field(Some(raw), "prev") { Some(form::Json::Str(s)) => s; _ => return None }
+  let from_root = match form::json_field(Some(raw), "from") { Some(form::Json::Str(s)) => s; _ => return None }
+  let to_root = match form::json_field(Some(raw), "to") { Some(form::Json::Str(s)) => s; _ => return None }
+  let device = match form::json_field(Some(raw), "device") { Some(form::Json::Str(s)) => s; _ => return None }
+  let at = match form::json_field(Some(raw), "at") {
+    Some(form::Json::Num(n)) if vault_core::is_safe_integer(n) && n >= 0.0 => n.to_int64()
+    _ => return None
+  }
+  let sig_key = match form::json_field(form::json_field(Some(raw), "sig"), "key") { Some(form::Json::Str(s)) => s; _ => "" }
+  Some(VaultResetParsed::{ ws, sub, gen, prev, from_root, to_root, device, at, hash, sig_key, raw })
+}
+
+/// Exact 1:1 port of `station_cloud::select_winning_reset`:
+/// reachable from `gen == 1 && prev == ""` via `parent.hash == child.prev`,
+/// breaking ties by longest chain length (`gen` DESC), then smallest canonical `hash` ASC (NEVER `at`).
+fn vault_reset_select_winner(ws : String, sub : String, resets : Array[VaultResetParsed]) -> (Bool, Option[VaultResetParsed]) {
+  let scoped : Array[VaultResetParsed] = []
+  for r in resets {
+    if r.ws == ws && r.sub == sub {
+      scoped.push(r)
+    }
+  }
+  if scoped.length() == 0 {
+    return (false, None)
+  }
+  let valid_hashes : Map[String, Int64] = Map::new()
+  let valid_recs : Array[VaultResetParsed] = []
+  for r in scoped {
+    if r.from_root.length() > 0 && r.from_root == r.to_root {
+      continue
+    }
+    if r.gen == 1L && r.prev.length() == 0 && r.to_root.length() > 0 && r.device.length() > 0 && r.hash.length() > 0 {
+      valid_hashes.set(r.hash, 1L)
+      valid_recs.push(r)
+    }
+  }
+  let mut progress = true
+  while progress {
+    progress = false
+    for r in scoped {
+      if r.gen <= 1L || r.prev.length() == 0 || r.to_root.length() == 0 || r.device.length() == 0 || r.hash.length() == 0 {
+        continue
+      }
+      if r.from_root.length() > 0 && r.from_root == r.to_root {
+        continue
+      }
+      if valid_hashes.contains(r.hash) {
+        continue
+      }
+      match valid_hashes.get(r.prev) {
+        Some(pg) if pg + 1L == r.gen => {
+          valid_hashes.set(r.hash, r.gen)
+          valid_recs.push(r)
+          progress = true
+        }
+        _ => ()
+      }
+    }
+  }
+  if valid_recs.length() == 0 {
+    return (true, None)
+  }
+  let mut best = valid_recs[0]
+  for i in 1..<valid_recs.length() {
+    let cur = valid_recs[i]
+    let better = if cur.gen != best.gen {
+      cur.gen > best.gen
+    } else {
+      cur.hash < best.hash
+    }
+    if better {
+      best = cur
+    }
+  }
+  (true, Some(best))
+}
+
+/// Rule 0 for selecting a teammate's chain across stations.
+/// Returns `(has_reset, chosen_chain)`. When `has_reset` is true and `chosen_chain` is None,
+/// callers MUST fail closed and NEVER fall back to Rule 1/2/3.
+fn vault_reset_choose_chain(
+  ws : String,
+  sub : String,
+  chains : Array[Array[form::Json]],
+  resets : Array[base_codec::Json],
+  pc : lock::Crypto,
+  checks : vault::Crypto = native_vault_crypto(),
+) -> (Bool, Option[Array[form::Json]]) {
+  let parsed : Array[VaultResetParsed] = []
+  for r in resets {
+    match vault_reset_parse(codec_to_form(r)) {
+      Some(p) => if p.ws == ws && p.sub == sub { parsed.push(p) }
+      None => ()
+    }
+  }
+  let (has_reset, win_opt) = vault_reset_select_winner(ws, sub, parsed)
+  if !has_reset {
+    return (false, None)
+  }
+  let win = match win_opt {
+    Some(w) => w
+    None => return (true, None)
+  }
+  // Index folded chains by genesis root.
+  let folded : Array[(String, lock::Person, Array[form::Json])] = []
+  let mut base_idx = -1
+  for ch in chains {
+    if ch.length() == 0 { continue }
+    let root = vault_root_of(ch)
+    match vault_fold_of(ch, sub, pc) {
+      Some(p) => {
+        let mut idx = -1
+        for i in 0..<folded.length() {
+          if folded[i].0 == root { idx = i; break }
+        }
+        if idx >= 0 {
+          match vault_same_root_kept(folded[idx].2, ch, root, pc) {
+            Some(merged) =>
+            match vault_fold_of(merged, sub, pc) {
+              Some(mp) => folded[idx] = (root, mp, merged)
+              None => ()
+            }
+            None => ()
+          }
+        } else {
+          idx = folded.length()
+          folded.push((root, p, ch))
+        }
+        if root == win.to_root {
+          base_idx = idx
+        }
+      }
+      None => ()
+    }
+  }
+  if base_idx < 0 {
+    return (true, None)
+  }
+  // P0-3: Use shared rules `vault_reset_history_ok` against historical `(device_id, sign_key)` pairs
+  // from the validated `to_root` chain (handles post-reset device removal and retired chains with distinct log/sign keys).
+  let base_p = folded[base_idx].1
+  let signers = lock::person_signer_history(folded[base_idx].2, pc)
+  if vault::vault_reset_history_ok(ws, sub, win.to_root, signers, win.raw, checks).is_some() {
+    return (true, None)
+  }
+  // Advance from `win.to_root` strictly along signed succession edges (`recovery_succeeds` + `chain.retire`).
+  let tag = vault_core::recovery_ws_tag(sub, ws)
+  let out_edges : Map[String, Array[(String, Double)]] = Map::new()
+  let in_edges : Map[String, Array[String]] = Map::new()
+  let add_edge = fn(from_r : String, to_r : String, at_d : Double, bidir : Bool) -> Unit {
+    let list = match out_edges.get(from_r) { Some(xs) => xs; None => [] }
+    let mut found = false
+    for i in 0..<list.length() {
+      if list[i].0 == to_r {
+        if at_d > list[i].1 { list[i] = (to_r, at_d) }
+        found = true
+        break
+      }
+    }
+    if !found {
+      list.push((to_r, at_d))
+      out_edges.set(from_r, list)
+      if bidir {
+        let rev = match in_edges.get(to_r) { Some(xs) => xs; None => [] }
+        if !rev.contains(from_r) { rev.push(from_r) }
+        in_edges.set(to_r, rev)
+      }
+    }
+  }
+  let by_root : Map[String, (lock::Person, Array[form::Json])] = Map::new()
+  for x in folded {
+    by_root.set(x.0, (x.1, x.2))
+  }
+  for y in folded {
+    match vault_fold_pub(y.1, tag) {
+      Some(y_pub) => {
+        for s in vault_fold_succeeds(y.1, tag) {
+          if s.root == y.0 { continue }
+          match by_root.get(s.root) {
+            Some((xp, _)) => if vault_fold_pub(xp, tag) == Some(y_pub) {
+              add_edge(s.root, y.0, s.at, true)
+            }
+            None => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  for x in folded {
+    if x.1.retired {
+      match x.1.successor {
+        Some(succ) if succ.length() > 0 && succ != x.0 => {
+          if by_root.contains(succ) {
+            add_edge(x.0, succ, vault_entry_at(x.2[x.2.length() - 1]), false)
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+  if out_edges.length() == 0 {
+    return (true, if base_p.retired { None } else { Some(folded[base_idx].2) })
+  }
+  let comp : Array[String] = [win.to_root]
+  let mut qi = 0
+  while qi < comp.length() {
+    let u = comp[qi]
+    qi += 1
+    match out_edges.get(u) {
+      Some(es) => { for e in es { if !comp.contains(e.0) { comp.push(e.0) } } }
+      None => ()
+    }
+    match in_edges.get(u) {
+      Some(ps) => { for p in ps { if !comp.contains(p) { comp.push(p) } } }
+      None => ()
+    }
+  }
+  let depth : Map[String, Int] = Map::new()
+  let max_at : Map[String, Double] = Map::new()
+  for g in comp {
+    depth.set(g, 0)
+    max_at.set(g, 0.0)
+  }
+  for _ in 0..<comp.length() {
+    let mut moved = false
+    for u in comp {
+      let du = match depth.get(u) { Some(d) => d; None => 0 }
+      match out_edges.get(u) {
+        Some(es) => {
+          for e in es {
+            if !comp.contains(e.0) { continue }
+            let cand = if du + 1 < comp.length() { du + 1 } else { comp.length() }
+            if cand > (match depth.get(e.0) { Some(d) => d; None => 0 }) {
+              depth.set(e.0, cand)
+              moved = true
+            }
+            if e.1 > (match max_at.get(e.0) { Some(a) => a; None => 0.0 }) {
+              max_at.set(e.0, e.1)
+            }
+          }
+        }
+        None => ()
+      }
+    }
+    if !moved { break }
+  }
+  let mut best_opt : Option[(String, lock::Person, Array[form::Json])] = None
+  for g in comp {
+    let mut has_out = false
+    match out_edges.get(g) {
+      Some(es) => { for e in es { if comp.contains(e.0) { has_out = true; break } } }
+      None => ()
+    }
+    if has_out { continue }
+    match by_root.get(g) {
+      Some((gp, gch)) => if !gp.retired {
+        let cur = (g, gp, gch)
+        match best_opt {
+          None => best_opt = Some(cur)
+          Some(b) => {
+            let cd = match depth.get(g) { Some(d) => d; None => 0 }
+            let bd = match depth.get(b.0) { Some(d) => d; None => 0 }
+            let ca = match max_at.get(g) { Some(a) => a; None => 0.0 }
+            let ba = match max_at.get(b.0) { Some(a) => a; None => 0.0 }
+            let cga = vault_entry_at(gch[0])
+            let bga = vault_entry_at(b.2[0])
+            let better = if cd != bd {
+              cd > bd
+            } else if ca != ba {
+              ca > ba
+            } else if cga != bga {
+              cga > bga
+            } else {
+              g < b.0
+            }
+            if better { best_opt = Some(cur) }
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  match best_opt {
+    Some(b) => (true, Some(b.2))
+    None => (true, None)
+  }
+}
+
+/// Walk `prev` back to `gen == 1` to recover the ordered winning chain prefix `[gen=1, ..., win]`.
+fn vault_reset_winning_prefix(ws : String, sub : String, parsed : Array[VaultResetParsed]) -> Array[VaultResetParsed] {
+  let (_, win_opt) = vault_reset_select_winner(ws, sub, parsed)
+  let win = match win_opt { Some(w) => w; None => return [] }
+  let by_hash : Map[String, VaultResetParsed] = Map::new()
+  for p in parsed {
+    if p.ws == ws && p.sub == sub {
+      by_hash.set(p.hash, p)
+    }
+  }
+  let rev : Array[VaultResetParsed] = []
+  let seen : Map[String, Bool] = Map::new()
+  let mut cur : Option[VaultResetParsed] = Some(win)
+  while cur is Some(r) {
+    if seen.contains(r.hash) { break }
+    seen.set(r.hash, true)
+    rev.push(r)
+    if r.gen <= 1L || r.prev.length() == 0 { break }
+    cur = by_hash.get(r.prev)
+  }
+  let out : Array[VaultResetParsed] = []
+  let mut i = rev.length() - 1
+  while i >= 0 {
+    out.push(rev[i])
+    i -= 1
+  }
+  out
+}
+
+/// P1-4: Merge reset records preserving the FULL winning chain prefix (never slicing `gen=1` off the head at 65+ gens).
+/// Non-winning forks/orphans are trimmed first when the list exceeds `VAULT_RESET_MOST_RECORDS`.
+fn vault_reset_merge_lists(existing : Array[base_codec::Json], incoming : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let kept : Array[(VaultResetParsed, base_codec::Json)] = []
+  let seen : Map[String, Bool] = Map::new()
+  let push_one = fn(item : base_codec::Json) -> Unit {
+    match vault_reset_parse(codec_to_form(item)) {
+      Some(p) => if !seen.contains(p.hash) {
+        seen.set(p.hash, true)
+        kept.push((p, item))
+      }
+      None => ()
+    }
+  }
+  for x in existing { push_one(x) }
+  for x in incoming { push_one(x) }
+  if kept.length() == 0 { return [] }
+  // Group winning prefix hashes per `(ws, sub)` so no winning chain is ever truncated from gen=1.
+  let win_hashes : Map[String, Bool] = Map::new()
+  let ws_subs : Array[(String, String)] = []
+  for pair in kept {
+    let mut found = false
+    for ws_sub in ws_subs {
+      if ws_sub.0 == pair.0.ws && ws_sub.1 == pair.0.sub { found = true; break }
+    }
+    if !found { ws_subs.push((pair.0.ws, pair.0.sub)) }
+  }
+  for ws_sub in ws_subs {
+    let parsed_only : Array[VaultResetParsed] = []
+    for pair in kept {
+      if pair.0.ws == ws_sub.0 && pair.0.sub == ws_sub.1 { parsed_only.push(pair.0) }
+    }
+    for r in vault_reset_winning_prefix(ws_sub.0, ws_sub.1, parsed_only) {
+      win_hashes.set(r.hash, true)
+    }
+  }
+  let winners : Array[(VaultResetParsed, base_codec::Json)] = []
+  let others : Array[(VaultResetParsed, base_codec::Json)] = []
+  for pair in kept {
+    if win_hashes.contains(pair.0.hash) {
+      winners.push(pair)
+    } else {
+      others.push(pair)
+    }
+  }
+  // Keep newest non-winning forks/orphans only if room remains below `VAULT_RESET_MOST_RECORDS`.
+  for i in 1..<others.length() {
+    let cur = others[i]
+    let mut j = i - 1
+    while j >= 0 && (others[j].0.gen < cur.0.gen || (others[j].0.gen == cur.0.gen && others[j].0.hash > cur.0.hash)) {
+      others[j + 1] = others[j]
+      j -= 1
+    }
+    others[j + 1] = cur
+  }
+  let chosen : Array[(VaultResetParsed, base_codec::Json)] = []
+  for w in winners { chosen.push(w) }
+  let room = if VAULT_RESET_MOST_RECORDS > winners.length() { VAULT_RESET_MOST_RECORDS - winners.length() } else { 0 }
+  let take = if others.length() < room { others.length() } else { room }
+  for i in 0..<take { chosen.push(others[i]) }
+  // Sort canonical `(gen ASC, hash ASC)`.
+  for i in 1..<chosen.length() {
+    let cur = chosen[i]
+    let mut j = i - 1
+    while j >= 0 && (chosen[j].0.gen > cur.0.gen || (chosen[j].0.gen == cur.0.gen && chosen[j].0.hash > cur.0.hash)) {
+      chosen[j + 1] = chosen[j]
+      j -= 1
+    }
+    chosen[j + 1] = cur
+  }
+  let out : Array[base_codec::Json] = []
+  for c in chosen { out.push(c.1) }
+  out
+}
+
+fn vault_reset_resets_for(h : VaultHeldEdit, sub : String) -> Array[base_codec::Json] {
+  vj_arr(h.get_in("vaultResets", sub))
+}
+
+fn vault_reset_all_parsed(h : VaultHeldEdit, ws : String, sub : String) -> Array[VaultResetParsed] {
+  let out : Array[VaultResetParsed] = []
+  for r in vault_reset_resets_for(h, sub) {
+    match vault_reset_parse(codec_to_form(r)) {
+      Some(p) => if p.ws == ws && p.sub == sub { out.push(p) }
+      None => ()
+    }
+  }
+  out
+}
+
+fn vault_reset_latest_for(h : VaultHeldEdit, ws : String, sub : String) -> (Bool, Option[VaultResetParsed]) {
+  vault_reset_select_winner(ws, sub, vault_reset_all_parsed(h, ws, sub))
+}
+
+fn vault_reset_verified_connected(
+  ws : String,
+  sub : String,
+  resets : Array[VaultResetParsed],
+  chain_for : (String) -> Option[Array[form::Json]],
+  pc : lock::Crypto,
+  checks : vault::Crypto,
+) -> Array[VaultResetParsed] {
+  let candidates : Array[VaultResetParsed] = []
+  let has_verified_chain : Map[String, Bool] = Map::new()
+  for p in resets {
+    if p.ws != ws || p.sub != sub { continue }
+    if !vault_reset_sig_ok(p.raw, checks=checks) { continue }
+    match chain_for(p.to_root) {
+      Some(ch) => {
+        if vault_fold_of(ch, sub, pc).is_none() { continue }
+        let signers = lock::person_signer_history(ch, pc)
+        if vault::vault_reset_history_ok(ws, sub, p.to_root, signers, p.raw, checks).is_some() {
+          continue
+        }
+        has_verified_chain.set(p.hash, true)
+        candidates.push(p)
+      }
+      None => candidates.push(p)
+    }
+  }
+  if has_verified_chain.length() == 0 {
+    return []
+  }
+  let valid_hashes : Map[String, Int64] = Map::new()
+  let valid_recs : Array[VaultResetParsed] = []
+  let valid_by_hash : Map[String, VaultResetParsed] = Map::new()
+  for r in candidates {
+    if r.from_root.length() > 0 && r.from_root == r.to_root { continue }
+    if r.gen == 1L && r.prev.length() == 0 && r.to_root.length() > 0 && r.device.length() > 0 && r.hash.length() > 0 {
+      if !valid_hashes.contains(r.hash) {
+        valid_hashes.set(r.hash, 1L)
+        valid_recs.push(r)
+        valid_by_hash.set(r.hash, r)
+      }
+    }
+  }
+  let mut progress = true
+  while progress {
+    progress = false
+    for r in candidates {
+      if r.gen <= 1L || r.prev.length() == 0 || r.to_root.length() == 0 || r.device.length() == 0 || r.hash.length() == 0 {
+        continue
+      }
+      if r.from_root.length() > 0 && r.from_root == r.to_root { continue }
+      if valid_hashes.contains(r.hash) { continue }
+      match valid_hashes.get(r.prev) {
+        Some(pg) if pg + 1L == r.gen => {
+          valid_hashes.set(r.hash, r.gen)
+          valid_recs.push(r)
+          valid_by_hash.set(r.hash, r)
+          progress = true
+        }
+        _ => ()
+      }
+    }
+  }
+  let keep_hashes : Map[String, Bool] = Map::new()
+  let mut any_tip = false
+  for r in valid_recs {
+    if !has_verified_chain.contains(r.hash) { continue }
+    any_tip = true
+    let mut cur : Option[VaultResetParsed] = Some(r)
+    while cur is Some(node) {
+      if keep_hashes.contains(node.hash) { break }
+      keep_hashes.set(node.hash, true)
+      if node.gen <= 1L || node.prev.length() == 0 { break }
+      cur = valid_by_hash.get(node.prev)
+    }
+  }
+  if !any_tip {
+    return []
+  }
+  let kept : Array[VaultResetParsed] = []
+  for r in valid_recs {
+    if keep_hashes.contains(r.hash) {
+      kept.push(r)
+    }
+  }
+  kept
+}
+
+fn ClientCore::vault_reset_verified_all_for(
+  self : ClientCore,
+  h : VaultHeldEdit,
+  ws : String,
+  sub : String,
+  extra~ : Array[VaultResetParsed] = [],
+) -> Array[VaultResetParsed] {
+  let checks = self.vault_verify_crypto()
+  let pc = self.verified_person_crypto()
+  let all = vault_reset_all_parsed(h, ws, sub)
+  for ex in extra {
+    let mut seen = false
+    for a in all { if a.hash == ex.hash { seen = true; break } }
+    if !seen { all.push(ex) }
+  }
+  vault_reset_verified_connected(ws, sub, all, fn(root : String) -> Option[Array[form::Json]] {
+    self.vault_find_own_chain(h, sub, root)
+  }, pc, checks)
+}
+
+fn ClientCore::vault_reset_verified_latest_for(self : ClientCore, h : VaultHeldEdit, ws : String, sub : String) -> (Bool, Option[VaultResetParsed]) {
+  vault_reset_select_winner(ws, sub, self.vault_reset_verified_all_for(h, ws, sub))
+}
+
+/// Filter `resets` to signed, `prev`-connected records reaching a tip whose `to_root` chain exists in `chains`
+/// and passes historical signer verification (R4 P1-1: ancestors may omit superseded intermediate `to_root` chains,
+/// while contradicted local chains are always rejected).
+fn vault_reset_filter_verified_chains(
+  ws : String,
+  sub : String,
+  resets : Array[base_codec::Json],
+  chains : Array[Array[form::Json]],
+  pc : lock::Crypto,
+  checks : vault::Crypto = native_vault_crypto(),
+) -> Array[base_codec::Json] {
+  if resets.length() == 0 || chains.length() == 0 {
+    return []
+  }
+  let by_root : Map[String, Array[form::Json]] = Map::new()
+  for ch in chains {
+    if ch.length() == 0 { continue }
+    let root = vault_root_of(ch)
+    if vault_fold_of(ch, sub, pc).is_none() { continue }
+    match by_root.get(root) {
+      Some(had) => match vault_same_root_kept(had, ch, root, pc) {
+        Some(merged) => if vault_fold_of(merged, sub, pc).is_some() { by_root.set(root, merged) }
+        None => ()
+      }
+      None => by_root.set(root, ch)
+    }
+  }
+  let parsed : Array[VaultResetParsed] = []
+  let raw_by_hash : Map[String, base_codec::Json] = Map::new()
+  for r in resets {
+    let f = codec_to_form(r)
+    match vault_reset_parse(f) {
+      Some(p) if p.ws == ws && p.sub == sub => {
+        if !raw_by_hash.contains(p.hash) {
+          raw_by_hash.set(p.hash, r)
+          parsed.push(p)
+        }
+      }
+      _ => ()
+    }
+  }
+  let kept = vault_reset_verified_connected(ws, sub, parsed, fn(root : String) -> Option[Array[form::Json]] {
+    by_root.get(root)
+  }, pc, checks)
+  let out : Array[base_codec::Json] = []
+  for p in kept {
+    match raw_by_hash.get(p.hash) {
+      Some(raw) => out.push(raw)
+      None => out.push(form_to_codec(p.raw))
+    }
+  }
+  out
+}
+
+/// Collect merged local chains reachable along verified recovery/retirement succession edges from `starts`
+/// (plus the currently pinned chain for `sub`) so offline `Sync` stations receive `A -> A2` paths (R4 P1-2).
+fn ClientCore::vault_reset_succession_chains_from(
+  self : ClientCore,
+  h : VaultHeldEdit,
+  ws : String,
+  sub : String,
+  starts : Array[String],
+) -> Array[(String, Array[form::Json])] {
+  let pc = self.verified_person_crypto()
+  let roots : Array[String] = []
+  let raw_by_root : Map[String, Array[form::Json]] = Map::new()
+  let by_root : Map[String, lock::Person] = Map::new()
+  let add_chain = fn(ch : Array[form::Json]) -> Unit {
+    if ch.length() == 0 { return }
+    let r = vault_root_of(ch)
+    if r.length() != 64 { return }
+    match raw_by_root.get(r) {
+      None => match vault_fold_of(ch, sub, pc) {
+        Some(p) => {
+          raw_by_root.set(r, ch)
+          by_root.set(r, p)
+          roots.push(r)
+        }
+        None => ()
+      }
+      Some(prev) => {
+        if vault_form_arr_equal(prev, ch) { return }
+        match vault_same_root_kept(prev, ch, r, pc) {
+          Some(merged) => match vault_fold_of(merged, sub, pc) {
+            Some(p) => {
+              raw_by_root.set(r, merged)
+              by_root.set(r, p)
+            }
+            None => ()
+          }
+          None => ()
+        }
+      }
+    }
+  }
+  let pinned = self.vault_pinned_of(sub)
+  add_chain(pinned)
+  for x in vault_own_chains(h) { add_chain(x.1) }
+  for e in self.lock_writes.personal.cloud_seen { add_chain([codec_to_form(e)]) }
+  if self.lock_writes.personal.seen.length() > 0 {
+    add_chain(vault_form_entries(self.lock_writes.personal.seen))
+  }
+  let tag = vault_core::recovery_ws_tag(sub, ws)
+  let out_edges : Map[String, Array[String]] = Map::new()
+  let add_edge = fn(from_r : String, to_r : String) -> Unit {
+    if from_r == to_r || !by_root.contains(from_r) || !by_root.contains(to_r) { return }
+    let list = match out_edges.get(from_r) { Some(xs) => xs; None => [] }
+    if !list.contains(to_r) {
+      list.push(to_r)
+      out_edges.set(from_r, list)
+    }
+  }
+  for r in roots {
+    match by_root.get(r) {
+      Some(yp) => match vault_fold_pub(yp, tag) {
+        Some(y_pub) => {
+          for s in vault_fold_succeeds(yp, tag) {
+            if s.root == r { continue }
+            match by_root.get(s.root) {
+              Some(xp) => if vault_fold_pub(xp, tag) == Some(y_pub) { add_edge(s.root, r) }
+              None => ()
+            }
+          }
+        }
+        None => ()
+      }
+      None => ()
+    }
+  }
+  for r in roots {
+    match by_root.get(r) {
+      Some(xp) if xp.retired => match xp.successor {
+        Some(succ) if succ.length() > 0 && succ != r => add_edge(r, succ)
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  let out : Array[(String, Array[form::Json])] = []
+  let seen : Map[String, Bool] = Map::new()
+  let q : Array[String] = []
+  let push_root = fn(r : String) -> Unit {
+    if r.length() != 64 || seen.contains(r) { return }
+    match raw_by_root.get(r) {
+      Some(ch) => {
+        seen.set(r, true)
+        out.push((r, ch))
+        q.push(r)
+      }
+      None => ()
+    }
+  }
+  if pinned.length() > 0 { push_root(vault_root_of(pinned)) }
+  for s in starts { push_root(s) }
+  let mut qi = 0
+  while qi < q.length() {
+    let u = q[qi]
+    match out_edges.get(u) {
+      Some(es) => { for v in es { push_root(v) } }
+      None => ()
+    }
+    qi += 1
+  }
+  out
+}
+
+/// True when `root` equals `win_to` or descends from `win_to` along verified recovery/retirement
+/// succession edges across the user's locally held personal chains (R3 P0-B).
+fn ClientCore::vault_reset_root_matches_winner(self : ClientCore, h : VaultHeldEdit, ws : String, sub : String, win_to : String, root : String) -> Bool {
+  if win_to.length() == 0 || root.length() == 0 {
+    return false
+  }
+  if root == win_to {
+    return true
+  }
+  let pc = self.verified_person_crypto()
+  let roots : Array[String] = []
+  let raw_by_root : Map[String, Array[form::Json]] = Map::new()
+  let by_root : Map[String, lock::Person] = Map::new()
+  let add_chain = fn(ch : Array[form::Json]) -> Unit {
+    if ch.length() == 0 { return }
+    let r = vault_root_of(ch)
+    if r.length() != 64 { return }
+    match raw_by_root.get(r) {
+      None => match vault_fold_of(ch, sub, pc) {
+        Some(p) => {
+          raw_by_root.set(r, ch)
+          by_root.set(r, p)
+          roots.push(r)
+        }
+        None => ()
+      }
+      Some(prev) => {
+        if vault_form_arr_equal(prev, ch) { return }
+        match vault_same_root_kept(prev, ch, r, pc) {
+          Some(merged) => match vault_fold_of(merged, sub, pc) {
+            Some(p) => {
+              raw_by_root.set(r, merged)
+              by_root.set(r, p)
+            }
+            None => ()
+          }
+          None => ()
+        }
+      }
+    }
+  }
+  add_chain(self.vault_pinned_of(sub))
+  for x in vault_own_chains(h) { add_chain(x.1) }
+  for e in self.lock_writes.personal.cloud_seen { add_chain([codec_to_form(e)]) }
+  if self.lock_writes.personal.seen.length() > 0 {
+    add_chain(vault_form_entries(self.lock_writes.personal.seen))
+  }
+  let folded : Array[(String, lock::Person)] = []
+  for r in roots {
+    match by_root.get(r) {
+      Some(p) => folded.push((r, p))
+      None => ()
+    }
+  }
+  if !by_root.contains(win_to) || !by_root.contains(root) {
+    return false
+  }
+  let tag = vault_core::recovery_ws_tag(sub, ws)
+  let out_edges : Map[String, Array[String]] = Map::new()
+  let add_edge = fn(from_r : String, to_r : String) -> Unit {
+    if from_r == to_r || !by_root.contains(from_r) || !by_root.contains(to_r) { return }
+    let list = match out_edges.get(from_r) { Some(xs) => xs; None => [] }
+    if !list.contains(to_r) {
+      list.push(to_r)
+      out_edges.set(from_r, list)
+    }
+  }
+  for y in folded {
+    match vault_fold_pub(y.1, tag) {
+      Some(y_pub) => {
+        for s in vault_fold_succeeds(y.1, tag) {
+          if s.root == y.0 { continue }
+          match by_root.get(s.root) {
+            Some(xp) => if vault_fold_pub(xp, tag) == Some(y_pub) {
+              add_edge(s.root, y.0)
+            }
+            None => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  for x in folded {
+    if x.1.retired {
+      match x.1.successor {
+        Some(succ) if succ.length() > 0 && succ != x.0 => add_edge(x.0, succ)
+        _ => ()
+      }
+    }
+  }
+  let seen : Map[String, Bool] = Map::new()
+  let q : Array[String] = [win_to]
+  seen.set(win_to, true)
+  let mut qi = 0
+  while qi < q.length() {
+    let u = q[qi]
+    match out_edges.get(u) {
+      Some(es) => {
+        for v in es {
+          if v == root { return true }
+          if !seen.contains(v) {
+            seen.set(v, true)
+            q.push(v)
+          }
+        }
+      }
+      None => ()
+    }
+    qi += 1
+  }
+  false
+}
+
+fn vault_reset_serves_station(h : VaultHeldEdit, station : String) -> Option[Bool] {
+  match h.get_in("servesReset", station) {
+    Some(base_codec::Json::Bool(b)) => Some(b)
+    _ => None
+  }
+}
+
+fn vault_reset_pending_of(h : VaultHeldEdit, sub : String) -> Option[base_codec::Json] {
+  h.get_in("resetPending", sub)
+}
+
+fn vault_reset_pending_set(h : VaultHeldEdit, sub : String, hash : String, blocked : Array[String], legacy : Array[String]) -> Unit {
+  if blocked.length() == 0 && legacy.length() == 0 {
+    h.set_in("resetPending", sub, None)
+    return
+  }
+  h.set_in("resetPending", sub, Some(base_codec::json_obj([
+    ("hash", base_codec::json_str(hash)),
+    ("blocked", vj_json_strings(blocked)),
+    ("legacy", vj_json_strings(legacy)),
+  ])))
+}
+
+fn vault_reset_pending_ack_station(h : VaultHeldEdit, sub : String, station : String, rec_hash~ : String = "") -> Unit {
+  match vault_reset_pending_of(h, sub) {
+    Some(p) => {
+      let hash = vj_text(p, "hash")
+      if rec_hash.length() > 0 && hash != rec_hash {
+        return
+      }
+      let next_blocked : Array[String] = []
+      for s in vj_strings(base_codec::json_get(p, "blocked")) { if s != station { next_blocked.push(s) } }
+      let next_legacy : Array[String] = []
+      for s in vj_strings(base_codec::json_get(p, "legacy")) { if s != station { next_legacy.push(s) } }
+      vault_reset_pending_set(h, sub, hash, next_blocked, next_legacy)
+    }
+    None => ()
+  }
+}
+
+/// Persist `serves: ["vault-reset"]`, verified `resets`, per-station `safeRoots`, and atomic `legacy -> blocked`
+/// transitions reported by `GET /vault/boxes` on `station` (P1-4, R10/R11).
+fn ClientCore::vault_take_reset_meta_inner(self : ClientCore, ws : String, station : String, bx : base_codec::Json) -> Option[(Bool, Map[String, Array[String]])] {
+  if station.length() == 0 {
+    return None
+  }
+  let has_cap_info = base_codec::json_get(bx, "serves").is_some() || base_codec::json_get(bx, "roles").is_some() || base_codec::json_get(bx, "chains").is_some()
+  let serves_arr = vj_strings(base_codec::json_get(bx, "serves"))
+  let supports_reset = serves_arr.contains("vault-reset")
+  let incoming_resets = vj_arr(base_codec::json_get(bx, "resets"))
+  let checks = self.vault_verify_crypto()
+  let pc = self.verified_person_crypto()
+  let box_chains : Map[String, Array[form::Json]] = Map::new()
+  let take_box_chain_map = fn(key : String) -> Unit {
+    match base_codec::json_get(bx, key) {
+      Some(base_codec::Json::Obj(fs)) => {
+        for kv in fs {
+          let es = vj_arr(Some(kv.1))
+          if es.length() > 0 {
+            let f_es = vault_form_entries(es)
+            let r = vault_root_of(f_es)
+            if r.length() == 64 { box_chains.set(r, f_es) }
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  take_box_chain_map("chains")
+  take_box_chain_map("memberChains")
+  take_box_chain_map("ownChains")
+  let verified_hashes_by_sub : Map[String, Array[String]] = Map::new()
+  let ok = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
+    if has_cap_info {
+      h.set_in("servesReset", station, Some(base_codec::json_bool(supports_reset)))
+    }
+    if incoming_resets.length() > 0 {
+      let by_sub : Map[String, Array[base_codec::Json]] = Map::new()
+      for r in incoming_resets {
+        let f = codec_to_form(r)
+        let p = match vault_reset_parse(f) { Some(x) => x; None => continue }
+        if p.ws != ws || p.sub.length() == 0 { continue }
+        if !vault_reset_sig_ok(f, checks=checks) { continue }
+        let chain_opt : Option[Array[form::Json]] = match box_chains.get(p.to_root) {
+          Some(c) => Some(c)
+          None => match self.vault_find_own_chain(h, p.sub, p.to_root) {
+            Some(c) => Some(c)
+            None => match h.get_in("memberChains", p.sub) {
+              Some(base_codec::Json::Arr(xs)) if xs.length() > 0 => {
+                let mc = vault_form_entries(xs)
+                if vault_root_of(mc) == p.to_root { Some(mc) } else { None }
+              }
+              _ => None
+            }
+          }
+        }
+        let chain_verified = match chain_opt {
+          Some(ch) => {
+            if vault_fold_of(ch, p.sub, pc).is_none() { continue }
+            let signers = lock::person_signer_history(ch, pc)
+            if vault::vault_reset_history_ok(ws, p.sub, p.to_root, signers, f, checks).is_some() { continue }
+            true
+          }
+          None => false
+        }
+        match by_sub.get(p.sub) {
+          Some(xs) => xs.push(r)
+          None => by_sub.set(p.sub, [r])
+        }
+        if chain_verified {
+          match verified_hashes_by_sub.get(p.sub) {
+            Some(xs) => xs.push(p.hash)
+            None => verified_hashes_by_sub.set(p.sub, [p.hash])
+          }
+        }
+      }
+      for rs in by_sub.keys() {
+        let add = match by_sub.get(rs) { Some(xs) => xs; None => [] }
+        let merged = vault_reset_merge_lists(vault_reset_resets_for(h, rs), add)
+        if merged.length() > 0 { h.set_in("vaultResets", rs, Some(base_codec::json_arr(merged))) }
+      }
+    }
+    // R5 Opus P1-2 + R10: Persist `resetSafeRootsByStation` before `vault_reset_ack_verified_pending` runs.
+    if supports_reset {
+      let next_sr : Array[(String, base_codec::Json)] = []
+      match base_codec::json_get(bx, "safeRoots") {
+        Some(base_codec::Json::Obj(fs)) => {
+          for kv in fs {
+            let sr = match kv.1 { base_codec::Json::Str(s) => s; _ => "" }
+            if vault_hex64(sr) { base_codec::json_obj_set(next_sr, kv.0, base_codec::json_str(sr)) }
+          }
+        }
+        _ => ()
+      }
+      let my_sub = self.membership.effective_sub()
+      let top_sr = vj_text(bx, "safeRoot")
+      if my_sub.length() > 0 && vault_hex64(top_sr) {
+        base_codec::json_obj_set(next_sr, my_sub, base_codec::json_str(top_sr))
+      }
+      if next_sr.length() > 0 {
+        h.set_in("resetSafeRootsByStation", station, Some(base_codec::json_obj(next_sr)))
+      } else {
+        h.set_in("resetSafeRootsByStation", station, None)
+      }
+      // R11: Move `station` from `legacy` to `blocked` atomically with `servesReset` so a crash before ack never leaks `unlocked`.
+      for kv in h.map("resetPending") {
+        let pend = kv.1
+        let ph = vj_text(pend, "hash")
+        if ph.length() == 0 { continue }
+        let legacy = vj_strings(base_codec::json_get(pend, "legacy"))
+        if legacy.contains(station) {
+          let blocked = vj_strings(base_codec::json_get(pend, "blocked"))
+          let next_legacy : Array[String] = []
+          for s in legacy { if s != station { next_legacy.push(s) } }
+          if !blocked.contains(station) { blocked.push(station) }
+          vault_reset_pending_set(h, kv.0, ph, blocked, next_legacy)
+        }
+      }
+    } else {
+      h.set_in("resetSafeRootsByStation", station, None)
+    }
+  })
+  if ok { Some((supports_reset, verified_hashes_by_sub)) } else { None }
+}
+
+/// R10/R11: Clear `resetPending` for `station` only after `resetSafeRootsByStation` and `ownStationChains` have been merged.
+fn ClientCore::vault_reset_ack_verified_pending(
+  self : ClientCore,
+  ws : String,
+  station : String,
+  supports_reset : Bool,
+  verified_hashes_by_sub : Map[String, Array[String]],
+) -> Unit {
+  if station.length() == 0 || !supports_reset { return }
+  let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
+    for kv in h.map("resetPending") {
+      let rs = kv.0
+      let pend = kv.1
+      let ph = vj_text(pend, "hash")
+      if ph.length() == 0 { continue }
+      let hs = match verified_hashes_by_sub.get(rs) { Some(xs) => xs; None => [] }
+      let verified_all = self.vault_reset_verified_all_for(h, ws, rs)
+      let win_opt = vault_reset_select_winner(ws, rs, verified_all).1
+      let wp = vault_reset_winning_prefix(ws, rs, verified_all)
+      let covered = match win_opt {
+        Some(win) => hs.contains(win.hash) && !self.vault_reset_station_safe_root_uncovered(h, ws, rs, station, wp, win.to_root)
+        None => false
+      }
+      if covered {
+        vault_reset_pending_ack_station(h, rs, station, rec_hash=ph)
+      }
+    }
+  })
+}
+
+/// Wrapper preserving direct unit-test callers while keeping `resetSafeRootsByStation` persisted before pending ack.
+fn ClientCore::vault_take_reset_meta(self : ClientCore, ws : String, station : String, bx : base_codec::Json) -> Unit {
+  match self.vault_take_reset_meta_inner(ws, station, bx) {
+    Some((s, v)) => self.vault_reset_ack_verified_pending(ws, station, s, v)
+    None => ()
+  }
+}
+
+/// Find the folded chain for `root` across pinned, ownStationChains, and left chains (merging duplicates canonically).
+fn ClientCore::vault_find_own_chain(self : ClientCore, h : VaultHeldEdit, sub : String, root : String) -> Option[Array[form::Json]] {
+  if root.length() == 0 { return None }
+  let pc = self.verified_person_crypto()
+  let mut best : Option[Array[form::Json]] = None
+  let merge_one = fn(ch : Array[form::Json]) -> Unit {
+    if ch.length() == 0 || vault_root_of(ch) != root { return }
+    match best {
+      None => best = Some(ch)
+      Some(had) => {
+        if vault_form_arr_equal(had, ch) { return }
+        match vault_same_root_kept(had, ch, root, pc) {
+          Some(merged) => best = Some(merged)
+          None => ()
+        }
+      }
+    }
+  }
+  merge_one(self.vault_pinned_of(sub))
+  for x in vault_own_chains(h) {
+    if x.0 == root { merge_one(x.1) }
+  }
+  for e in self.lock_writes.personal.cloud_seen {
+    merge_one([codec_to_form(e)])
+  }
+  if self.lock_writes.personal.seen.length() > 0 {
+    merge_one(vault_form_entries(self.lock_writes.personal.seen))
+  }
+  best
+}
+
+/// Whether this device's signing key is currently active on `root`'s chain (for native old-device revert).
+fn ClientCore::vault_active_device_on_root(self : ClientCore, h : VaultHeldEdit, sub : String, root : String) -> Option[String] {
+  if self.device_id.length() == 0 { return None }
+  let sign_key = match self.personal_effective_sign_key() { Some(k) => k; None => return None }
+  let chain = match self.vault_find_own_chain(h, sub, root) { Some(c) => c; None => return None }
+  match vault_fold_of(chain, sub, self.verified_person_crypto()) {
+    Some(p) => {
+      if p.retired { return None }
+      for d in p.devices.values() {
+        if d.id == self.device_id && (d.sign_key == Some(sign_key) || (self.device_sign_key.is_some() && d.sign_key == self.device_sign_key)) {
+          return Some(d.id)
+        }
+      }
+      None
+    }
+    None => None
+  }
+}
+
+/// Scan untrusted personal vaults of `sub` in `h`: `(live_count, deleted_count, prior_root_opt)`.
+fn ClientCore::vault_untrusted_personal_stats(self : ClientCore, ws : String, lock : vault::LockView, sub : String, h : VaultHeldEdit) -> (Int, Int, String) {
+  let mut live = 0
+  let mut del = 0
+  let mut prior_root = ""
+  let my_root = match self.vault_person_root(ws, sub) { Some(r) => r; None => "" }
+  let own = vault_own_chains(h)
+  let pc = self.verified_person_crypto()
+  for f in h.map("vaults") {
+    let v = f.1
+    if vault_is_ws(v) || vj_text(v, "owner") != sub { continue }
+    if self.vault_trusted(lock, v) || self.vault_waiting_as(ws, lock, v).is_some() { continue }
+    if vj_true(v, "deleted") { del += 1 } else { live += 1 }
+    if prior_root.length() == 0 {
+      let key = vj_sig_key(v)
+      if key.length() > 0 {
+        for x in own {
+          if x.0 == my_root { continue }
+          match vault_fold_of(x.1, sub, pc) {
+            Some(p) => if vault_fold_signs(p, key) { prior_root = x.0; break }
+            None => ()
+          }
+        }
+      }
+    }
+  }
+  (live, del, prior_root)
+}
+
+/// True when another active device on a prior root was active within the last 7 days (`oldDeviceRecent`).
+fn ClientCore::vault_old_device_recent(self : ClientCore, ws : String, sub : String, h : VaultHeldEdit) -> Bool {
+  let my_root = match self.vault_person_root(ws, sub) { Some(r) => r; None => "" }
+  let now_s = self.vault_now_s()
+  let cutoff = if now_s > VAULT_OLD_DEVICE_RECENT_S { now_s - VAULT_OLD_DEVICE_RECENT_S } else { 0L }
+  let pc = self.verified_person_crypto()
+  for x in vault_own_chains(h) {
+    if my_root.length() > 0 && x.0 == my_root { continue }
+    match vault_fold_of(x.1, sub, pc) {
+      Some(p) => {
+        let mut other_active = false
+        for d in p.devices.values() {
+          if d.id != self.device_id {
+            other_active = true
+            break
+          }
+        }
+        if other_active && x.1.length() > 0 {
+          let tail_at = vault_entry_at(x.1[x.1.length() - 1]).to_int64()
+          if tail_at >= cutoff {
+            return true
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  false
+}
+
+/// Whether `vault.setup` / personal `vault.create` must stop and direct the user to recover or reset instead.
+fn ClientCore::vault_has_untrusted_personal_vault(self : ClientCore, ws : String, sub : String) -> Bool {
+  if self.vault_safe(ws) || sub.length() == 0 {
+    return false
+  }
+  let h = match self.vault_held(ws) { Ok(x) => VaultHeldEdit::of(x); Err(_) => return false }
+  let lock = match self.vault_lock_of(ws, shown=true) { Ok(l) => l; Err(_) => return false }
+  let (live, del, _) = self.vault_untrusted_personal_stats(ws, lock, sub, h)
+  if live == 0 && del == 0 {
+    return false
+  }
+  let (_, win_opt) = self.vault_reset_verified_latest_for(h, ws, sub)
+  let my_root = match self.vault_person_root(ws, sub) { Some(r) => r; None => "" }
+  match win_opt {
+    Some(w) => !self.vault_reset_root_matches_winner(h, ws, sub, w.to_root, my_root)
+    None => true
+  }
+}
+
+fn vault_reset_wal_of(h : VaultHeldEdit, sub : String) -> Option[base_codec::Json] {
+  match h.held.get("resetWal") {
+    Some(w) => if vj_text(w, "sub") == sub && vj_text(w, "step").length() > 0 { Some(w) } else { None }
+    None => None
+  }
+}
+
+fn ClientCore::vault_reset_stations_split(self : ClientCore, ws : String, h : VaultHeldEdit) -> (Array[String], Array[String]) {
+  let supported : Array[String] = []
+  let legacy : Array[String] = []
+  for s in list_workspace_stations(self.db, ws) {
+    match vault_reset_serves_station(h, s.id) {
+      Some(true) => supported.push(s.id)
+      Some(false) => legacy.push(s.id)
+      None => ()
+    }
+  }
+  (supported, legacy)
+}
+
+/// P2-1: Map raw station IDs to human-readable station display names (`list_workspace_stations`).
+fn ClientCore::vault_station_labels(self : ClientCore, ws : String, ids : Array[String]) -> Array[String] {
+  let stations = list_workspace_stations(self.db, ws)
+  let out : Array[String] = []
+  for id in ids {
+    let mut lbl = id
+    for s in stations {
+      if s.id == id && s.name.length() > 0 {
+        lbl = s.name
+        break
+      }
+    }
+    if !out.contains(lbl) {
+      out.push(lbl)
+    }
+  }
+  out
+}
+
+/// R6 Opus P1-1: Determine whether this device is an old active device pinned to a root used in `ws`
+/// that was displaced by the current winning reset `win` (handles multi-gen `A -> Y1 -> Y2` and `from == ""`).
+/// Returns `(target_root, old_device)`.
+fn ClientCore::vault_old_device_revert_target(
+  self : ClientCore,
+  h : VaultHeldEdit,
+  ws : String,
+  sub : String,
+  wp : Array[VaultResetParsed],
+  win : VaultResetParsed,
+) -> Option[(String, String)] {
+  if self.vault_safe(ws) || sub.length() == 0 {
+    return None
+  }
+  let my_root = match self.vault_person_root(ws, sub) { Some(r) => r; None => "" }
+  if my_root.length() != 64 {
+    return None
+  }
+  if self.vault_reset_root_matches_winner(h, ws, sub, win.to_root, my_root) {
+    return None
+  }
+  let old_device = match self.vault_active_device_on_root(h, sub, my_root) {
+    Some(d) => d
+    None => return None
+  }
+  let mut used_here = false
+  for pr in wp {
+    if pr.from_root.length() == 64 && (
+      pr.from_root == my_root ||
+      self.vault_reset_root_matches_winner(h, ws, sub, pr.from_root, my_root) ||
+      self.vault_reset_root_matches_winner(h, ws, sub, my_root, pr.from_root)
+    ) {
+      used_here = true
+      break
+    }
+    if pr.to_root.length() == 64 && (
+      pr.to_root == my_root ||
+      self.vault_reset_root_matches_winner(h, ws, sub, pr.to_root, my_root) ||
+      self.vault_reset_root_matches_winner(h, ws, sub, my_root, pr.to_root)
+    ) {
+      used_here = true
+      break
+    }
+  }
+  if !used_here {
+    let pc = self.verified_person_crypto()
+    match self.vault_find_own_chain(h, sub, my_root) {
+      Some(ch) if vault_fold_of(ch, sub, pc).is_some() => {
+        let signers = lock::person_signer_history(ch, pc)
+        for f in h.map("vaults") {
+          let v = f.1
+          if vault_is_ws(v) || vj_text(v, "owner") != sub { continue }
+          let sk = vj_sig_key(v)
+          if sk.length() == 0 { continue }
+          for pair in signers {
+            if pair.1 == sk {
+              used_here = true
+              break
+            }
+          }
+          if used_here { break }
+        }
+      }
+      _ => ()
+    }
+  }
+  if used_here { Some((my_root, old_device)) } else { None }
+}

@@ -265,28 +265,6 @@ pub fn to_message(r : Map[String, base_codec::Json]) -> base_codec::Json {
   )
 }
 
-/// Positional equivalent of `to_message` for queries selecting
-/// `(thread, n, ts, author_kind, author, text, attachments, quotes, declared, client, agent_identity, created_at, edited_at, letter)`.
-fn to_message_row(r : Array[base_codec::Json]) -> base_codec::Json {
-  let at = fn(idx : Int) -> base_codec::Json { if idx < r.length() { r[idx] } else { base_codec::json_null() } }
-  to_message_cols(
-    at(0),
-    at(1),
-    at(2),
-    at(3),
-    at(4),
-    at(5),
-    at(6),
-    at(7),
-    at(8),
-    at(9),
-    at(10),
-    at(11),
-    at(12),
-    at(13),
-  )
-}
-
 // Note: `message_view` (`people.pion`) and `threadviews.pion` (`said_at` / `need_sessions`)
 // fast-path this 13-field layout (optionally followed by `"letter"` / `"apart"`), checking
 // key names before indexing and falling back to a full last-wins scan otherwise.

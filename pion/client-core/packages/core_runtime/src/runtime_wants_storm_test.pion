@@ -50,7 +50,7 @@ fn WsStation::events(self : WsStation) -> sync::StationEventStream {
 fn ws_first_reads(st : WsStation) -> Int {
   let mut n = 0
   for a in st.asked {
-    if a.starts_with("GET /chats") || a.starts_with("GET /threads") || a.starts_with("GET /sessions") || a.starts_with("GET /admin/api/rigs") || a.starts_with("GET /devices") || a.starts_with("GET /screens") {
+    if a.starts_with("GET /chats") || a.starts_with("GET /threads?archived=0&page=") || a.starts_with("GET /sessions") || a.starts_with("GET /admin/api/rigs") || a.starts_with("GET /devices") || a.starts_with("GET /screens") {
       n += 1
     }
   }

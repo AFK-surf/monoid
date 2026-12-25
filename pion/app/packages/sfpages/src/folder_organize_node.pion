@@ -1,0 +1,631 @@
+import "codec"
+import "settings"
+import "collections"
+import "paint"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// The list owns the request. Its rows stay in place while a panel shows the plan.
+// The panel owns only the preview, so its dismissal cannot undo an apply already in flight.
+
+///|
+/// What the card is: none, the plan asked, refused (its words), the plan, the plan applied and waited for.
+#derive(Eq)
+pub enum OrganizeStage {
+  Off
+  Asking
+  Refused(String)
+  Plan
+  Applying
+}
+
+///|
+/// One undo covers every successful batch of the same preview, including retries.
+struct OrgHistory {
+  mut restore : () -> Unit
+  mut undo : () -> Unit
+  back : Array[codec::Json]
+}
+
+///|
+fn org_history() -> OrgHistory {
+  OrgHistory::{ restore: fn() { }, undo: fn() { }, back: [] }
+}
+
+///|
+fn org_can_undo(history : OrgHistory) -> Bool {
+  !history.back.is_empty()
+}
+
+///|
+fn org_result(history : OrgHistory, words : String) -> Unit {
+  sfbase::toast_later(words, action=sf::t("web-main.folders.undo"), run=history.undo)
+  og().result.set(sfbase::app.toast.untracked().n)
+}
+
+///|
+/// Each shell owns its workspace, preview state,
+/// the plan as the core said it, each new folder's name as the person has it (by the name the plan gave it, told as it
+/// is typed: `edit`), the folders and the chats (by their place in the plan) left out, each moved chat's row (its title,
+/// its row's name, the folder it was in, whether a member put it there) by its station and thread, the workspace's
+/// folders as read, the current request, and the list that opened the preview.
+struct OrgState {
+  ws : signals::Signal[String]
+  stage : signals::Signal[OrganizeStage]
+  plan : signals::Signal[sfbase::OrganizePlan]
+  fields : collections::OrderedMap[String, ui::Field]
+  edit : signals::Signal[Int]
+  left_folders : signals::Signal[Array[String]]
+  left_moves : signals::Signal[Array[Int]]
+  rows : collections::OrderedMap[String, (String, String)]
+  existing : collections::OrderedSet[String]
+  serial : signals::Ref[Int]
+  history : signals::Ref[OrgHistory]
+  progress : signals::Ref[Int]
+  panel : signals::Ref[Int]
+  list : signals::Ref[Option[(view::View, view::ListPlace[String])]]
+  result : signals::Signal[Int]
+  target : signals::Signal[String]
+  reveal : signals::Signal[String]
+  retry : signals::Signal[String]
+}
+
+///|
+/// A shell's card as it starts: none.
+fn org_state_new() -> OrgState {
+  OrgState::{
+    ws: signals::signal(""),
+    stage: signals::signal(OrganizeStage::Off),
+    plan: signals::signal(sfbase::OrganizePlan::{ new_folders: [], moves: [] }),
+    fields: collections::ordered_map_new(),
+    edit: signals::signal(0),
+    left_folders: signals::signal([]),
+    left_moves: signals::signal([]),
+    rows: collections::ordered_map_new(),
+    existing: collections::ordered_set_from_array([]),
+    serial: signals::ref_new(0),
+    history: signals::ref_new(org_history()),
+    progress: signals::ref_new(0),
+    panel: signals::ref_new(0),
+    list: signals::ref_new(Option::None),
+    result: signals::signal(0),
+    target: signals::signal(""),
+    reveal: signals::signal(""),
+    retry: signals::signal(""),
+  }
+}
+
+///|
+/// The card of the shell in place.
+fn og() -> OrgState {
+  orgs.v
+}
+
+///|
+/// The card let go of (sidebar_reset's).
+pub fn organize_reset() -> Unit {
+  og().serial.v += 1
+  og().history.v = org_history()
+  og().list.v = Option::None
+  og().progress.v = 0
+  og().result.set(0)
+  og().panel.v = 0
+  og().target.set("")
+  og().reveal.set("")
+  og().ws.set("")
+  og().stage.set(.Off)
+  og().plan.set(sfbase::OrganizePlan::{ new_folders: [], moves: [] })
+  og().fields.clear()
+  og().edit.set(0)
+  og().left_folders.set([])
+  og().left_moves.set([])
+  og().rows.clear()
+  og().existing.clear()
+}
+
+///|
+/// Whether workspace `ws`'s list shows the card now.
+pub fn organize_shown(ws : String) -> Bool {
+  og().ws.get() == ws && !(og().stage.get() is .Off)
+}
+
+///|
+/// The key a chat of the plan is known by.
+fn org_key(station : String, thread : Double) -> String {
+  station + "|" + thread.to_int().to_string()
+}
+
+///|
+/// What the list of workspace `ws` shows now, all of it (its rows by station and thread: title, row's name, folder).
+fn org_note_rows(src : sfbase::Source, ws : String) -> Unit {
+  og().rows.clear()
+  og().existing.clear()
+  let (view, _) = signals::untracked(fn() { sfbase::chats_of_query(src, ws, sfbase::pane_list_query(src, ws, "all")) })
+  match view {
+    Some(v) => {
+      for d in v.days {
+        if d.group_kind == "folder" { og().existing.insert(d.label) }
+        for it in d.items {
+          match it.thread {
+            Some(t) => og().rows.set(org_key(it.station, t), (it.title, sfbase::row_name(it)))
+            Option::None => ()
+          }
+        }
+      }
+    }
+    Option::None => ()
+  }
+}
+
+///|
+/// Resolve the button position when the plan arrives. The list may scroll during the request.
+fn organize_press(src : sfbase::Source, ws : String, button : view::View) -> Unit {
+  if organize_shown(ws) {
+    if og().stage.untracked() is .Asking { organize_close() } else if og().panel.v == 0 && !(og().stage.untracked() is .Applying) { organize_preview(src, ws, .Node(button)) }
+    return
+  }
+  organize_start(src, ws, from=.Node(button))
+}
+
+///|
+/// Trigger, reopen, or cancel personal folder organization from the sidebar filter menu.
+fn organize_from_menu(src : sfbase::Source, ws : String, from : sf::Anchor) -> Unit {
+  if organize_shown(ws) {
+    if og().stage.untracked() is .Asking { organize_close() } else if og().panel.v == 0 && !(og().stage.untracked() is .Applying) { organize_preview(src, ws, from) }
+    return
+  }
+  organize_start(src, ws, from=from)
+}
+
+///|
+fn organize_here(src : sfbase::Source, ws : String) -> Bool {
+  match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+    Some(w) => w.id == ws && signals::untracked(fn() { folders_writable(src, ws) })
+    None => false
+  }
+}
+
+///|
+fn organize_load(plan : sfbase::OrganizePlan) -> Unit {
+  signals::start_batch()
+  og().plan.set(plan)
+  let prior = og().fields.copy()
+  og().fields.clear()
+  for f in plan.new_folders {
+    let field = match collections::ordered_map_get_mapkey(prior, f.name) {
+      Some(old) if old.text().trim() == f.name => old
+      _ => ui::Field::new(text=f.name)
+    }
+    og().fields.set(f.name, field)
+  }
+  og().edit.set(og().edit.untracked() + 1)
+  og().left_folders.set([])
+  og().left_moves.set([])
+  og().stage.set(.Plan)
+  signals::end_batch()
+}
+
+///|
+pub fn organize_start(src : sfbase::Source, ws : String, from~ : sf::Anchor = .Unanchored) -> Unit {
+  if organize_shown(ws) { return }
+  og().serial.v += 1
+  let serial = og().serial.v
+  og().ws.set(ws)
+  og().history.v = org_history()
+  og().fields.clear()
+  og().retry.set("")
+  og().target.set("")
+  og().reveal.set("")
+  og().stage.set(.Asking)
+  let mark = sf::last_presented()
+  if !(from is .Unanchored) {
+    sfbase::toast_later(sf::t("web-main.folders.organizing"))
+    og().progress.v = sfbase::app.toast.untracked().n
+  }
+  sfbase::folders_organize_plan(src, ws, fn(r) {
+    guard og().serial.v == serial else { return }
+    organize_stop_progress()
+    if !organize_here(src, ws) || (sf::last_presented() != mark && sf::presenting()) {
+      organize_close()
+      return
+    }
+    match r {
+      Ok(plan) if plan.moves.is_empty() && plan.new_folders.is_empty() => og().stage.set(.Refused(sf::t("web-main.folders.organize_none")))
+      Ok(plan) => {
+        org_note_rows(src, ws)
+        organize_load(plan)
+      }
+      Err(e) => og().stage.set(.Refused(e))
+    }
+    match from {
+      .Node(button) if !flip_in_view(button) => {
+        // A recycled trigger no longer tells us where the person is looking.
+        sfbase::toast_later(sf::t("web-main.folders.preview_title"), action=sf::t("web-main.feedback.open"), run=fn() {
+          if og().serial.v == serial && og().panel.v == 0 && organize_here(src, ws) { organize_preview(src, ws, .Unanchored) }
+        })
+      }
+      .Node(button) => {
+        let (x, y, w, h) = button.placed_window_now()
+        organize_preview(src, ws, .At(x, y, w, h))
+      }
+      _ => organize_preview(src, ws, from)
+    }
+  })
+}
+
+///|
+fn organize_stop_progress() -> Unit {
+  if og().progress.v != 0 && sfbase::app.toast.untracked().n == og().progress.v { sfbase::toast_later("") }
+  og().progress.v = 0
+}
+
+///|
+pub fn organize_close() -> Unit {
+  if og().stage.untracked() is .Asking { organize_stop_progress() }
+  og().serial.v += 1
+  og().stage.set(.Off)
+  og().target.set("")
+  og().history.v = org_history()
+  og().list.v = Option::None
+  let panel = og().panel.v
+  og().panel.v = 0
+  if panel != 0 { sf::close_presented_of(panel) }
+}
+
+///|
+/// The plan as the person has it now: the folders it makes, named as they named them, and the chats it moves (none into
+/// a folder left out).
+pub fn organize_chosen() -> sfbase::OrganizePlan {
+  let plan = og().plan.get()
+  let left = og().left_folders.get()
+  let off = og().left_moves.get()
+  let renamed : collections::OrderedMap[String, String] = collections::ordered_map_new()
+  og().edit.get() |> ignore
+  { let it = collections::ordered_map_iter_lazy(og().fields); while true { match (it.next)() { Some((orig, field)) => {
+    let now = field.text().trim()
+    renamed.set(orig, if now == "" { orig } else { now })
+  }, None => break } } }
+  // (each new folder once, by the name the person gave it; one named as a folder there is makes none, its chats moved
+  // into that one, its prompt never written over)
+  let folders : Array[sfbase::OrganizeFolder] = []
+  for f in plan.new_folders {
+    let name = collections::ordered_map_get_mapkey(renamed, f.name).unwrap_or(f.name)
+    if left.contains(f.name) || collections::ordered_set_contains_mapkey(og().existing, name) || collections::arr_iter(folders).any(fn(x) { x.name == name }) {
+      continue
+    }
+    folders.push(sfbase::OrganizeFolder::{ ..f, name, })
+  }
+  let moves : Array[sfbase::OrganizeMove] = []
+  for i, m in plan.moves {
+    if off.contains(i) || left.contains(m.name) {
+      continue
+    }
+    moves.push(sfbase::OrganizeMove::{ ..m, name: collections::ordered_map_get_mapkey(renamed, m.name).unwrap_or(m.name) })
+  }
+  sfbase::OrganizePlan::{ new_folders: folders, moves }
+}
+
+///|
+/// Apply the current selection. Keep prior successes for undo when the core refuses part of a batch.
+pub fn organize_apply(src : sfbase::Source, v : view::View, ws : String) -> Unit {
+  guard og().stage.untracked() is .Plan && organize_here(src, ws) else { return }
+  let plan = signals::untracked(organize_chosen)
+  guard !plan.moves.is_empty() || !plan.new_folders.is_empty() else { return }
+  // (each name checked as a folder's: one refused said there, nothing asked)
+  for f in plan.new_folders {
+    match sfbase::validate_folder_name(f.name) {
+      Err(e) => {
+        sfbase::toast_later(e)
+        return
+      }
+      Ok(_) => ()
+    }
+  }
+  let rows : Array[(String, String)] = []
+  for m in plan.moves {
+    if og().rows.get(org_key(m.station, m.thread)) is Some((_, row)) {
+      rows.push((row, "label:" + m.name))
+    }
+  }
+  og().serial.v += 1
+  let serial = og().serial.v
+  og().stage.set(.Applying)
+  let history = og().history.v
+  if og().retry.untracked() == "" {
+    match og().list.v {
+      Some((list, place)) if list.alive() && place.sight_live() is Some(s) => history.restore = fn() {
+        // Restore the anchor after the reverted rows have been reconciled.
+        ui::after_frame(fn() {
+          if list.alive() && organize_here(src, ws) { place.bring(s.first, offset=s.into) }
+        })
+      }
+      _ => ()
+    }
+  }
+  if og().result.untracked() != 0 && sfbase::app.toast.untracked().n == og().result.untracked() { sfbase::toast_later("") }
+  let announce = fn(words : String) {
+    if !org_can_undo(history) { return }
+    let applied = og().serial.v
+    let back = history.back
+    let restore = history.restore
+    history.undo = fn() {
+      if !organize_here(src, ws) { return }
+      og().target.set("")
+      if applied == og().serial.v && og().stage.untracked() is .Plan { organize_close() }
+      sfbase::folders_organize_undo(src, ws, back, fn(result) {
+        match result {
+          Ok(res) if res.failed + res.skipped == 0 => { if organize_here(src, ws) { restore() } }
+          Ok(res) => sfbase::toast_later(sf::t("web-main.folders.applied_partly", args=[("n", res.applied.to_string()), ("m", (res.failed + res.skipped).to_string())]))
+          Err(e) => sfbase::toast_later(e)
+        }
+      })
+    }
+    // A toast above the lower corner of the popover can take a press meant for Retry.
+    if og().stage.untracked() is .Plan { return }
+    org_result(history, words)
+  }
+  if !rows.is_empty() { flip_arm(v, rows) }
+  sfbase::folders_organize_apply(src, ws, plan, fn(r) {
+    guard og().serial.v == serial else { return }
+    if !organize_here(src, ws) {
+      flip_disarm()
+      organize_close()
+      return
+    }
+    let failed = fn(e : String) {
+      flip_disarm()
+      og().retry.set(e)
+      og().stage.set(.Plan)
+      if og().panel.v == 0 { organize_preview(src, ws, .Unanchored) }
+      announce(e)
+    }
+    match r {
+      Ok(res) => {
+        let missed = res.failed + res.skipped
+        for item in res.undo { history.back.push(item) }
+        let words = if missed > 0 {
+          flip_disarm()
+          sf::t("web-main.folders.applied_partly", args=[("n", history.back.length().to_string()), ("m", missed.to_string())])
+        } else {
+          sf::t("web-main.folders.applied", args=[("n", history.back.length().to_string())])
+        }
+        if !res.failed_moves.is_empty() {
+          let remaining = collections::arr_filter(plan.moves, fn(m) {
+            collections::arr_iter(res.failed_moves).any(fn(x) { x.station == m.station && x.thread == m.thread })
+          })
+          let folders = collections::arr_filter(plan.new_folders, fn(f) {
+            collections::arr_iter(remaining).any(fn(m) { m.name == f.name })
+          })
+          organize_load(sfbase::OrganizePlan::{ moves: remaining, new_folders: folders })
+          failed(if history.back.is_empty() { sf::t("web-main.folders.move_failed") } else { words })
+          return
+        }
+        organize_close()
+        if !org_can_undo(history) { sfbase::toast_later(words); return }
+        announce(words)
+        let finished = og().serial.v
+        ui::after_frame(fn() {
+          guard og().serial.v == finished && sfbase::app.toast.untracked().n == og().result.untracked() else { return }
+          for item in res.undo {
+            let id = settings::text(Some(item), "expectFolder")
+            if id != "" && !flip_visible("h/folder:" + id) { og().target.set(id); break }
+          }
+        })
+      }
+      Err(e) => failed(e)
+    }
+  })
+}
+
+///|
+/// The presenter supplies the scroll area, fixed footer and the phone sheet.
+fn organize_preview(src : sfbase::Source, ws : String, from : sf::Anchor) -> Unit {
+  let refused = og().stage.untracked() is .Refused(_)
+  let applying = fn() { og().stage.get() is .Applying }
+  let owner = signals::ref_new(0)
+  sf::panel_nodes(if refused { sf::t("web-main.folders.organize") } else { sf::t("web-main.folders.preview_title") }, from=from, side=.Right, along=.Middle, w=360.0, most=fn() { 480.0 }, focus=false, ruled=true, gone=fn() {
+    if owner.v == og().panel.v {
+      og().panel.v = 0
+      if signals::untracked(applying) { return }
+      // Internal closes clear the panel owner first. Only a dismissed preview hands undo to the toast.
+      let history = og().history.v
+      let offer = og().stage.untracked() is .Plan && org_can_undo(history) && organize_here(src, ws)
+      organize_close()
+      if offer { org_result(history, sf::t("web-main.folders.applied", args=[("n", history.back.length().to_string())])) }
+    }
+  }, fn(body, _) {
+    if refused {
+      sf::words_node(body, fn() { match og().stage.get() { .Refused(w) => w, _ => "" } }, fn() { sf::theme().rows.note }, loc="src/sfpages/folder_organize_node.pion@stillfail") |> ignore
+    } else {
+      organize_plan_node(body, src, ws)
+    }
+  }, foot=fn(f, _) {
+    let fit = fn(button : view::View) {
+      if sf::comma_look_now() && sf::look() is .Wide {
+        button.radius(.Is(paint::concentric(sf::comma_float_corner, sf::panel_pad)), loc="src/sfpages/folder_organize_node.pion@stillfail") |> ignore
+      }
+    }
+    sf::foot_spacer_node(f, loc="src/sfpages/folder_organize_node.pion@stillfail")
+    // (closed while it is applied: that goes on, its answer told in a toast or, refused, in the plan opened again)
+    fit(sf::button_node(f, fn() { if applying() { sf::t("common.close") } else { sf::t("web-main.folders.cancel") } }, fn() { sf::close_presented_of(owner.v) }, tone=.Plain, loc="src/sfpages/folder_organize_node.pion@stillfail"))
+    if refused {
+      fit(sf::button_node(f, fn() { sf::t("web-main.folders.retry") }, fn() {
+        organize_close()
+        organize_start(src, ws, from=from)
+      }, tone=.Primary, loc="src/sfpages/folder_organize_node.pion@stillfail"))
+    } else {
+      fit(sf::button_node(f, fn() { if og().retry.get() == "" { sf::t("web-main.folders.apply") } else { sf::t("web-main.folders.retry") } }, fn() {
+        organize_apply(src, match og().list.v { Some((list, _)) if list.alive() => list, _ => f }, ws)
+      }, tone=.Primary, busy=applying, disabled=fn() {
+        let p = organize_chosen()
+        !folders_writable(src, ws) || (p.moves.is_empty() && p.new_folders.is_empty())
+      }, loc="src/sfpages/folder_organize_node.pion@stillfail"))
+    }
+  })
+  owner.v = sf::last_presented()
+  og().panel.v = owner.v
+}
+
+///|
+/// The folders the plan moves chats into, in order: its new ones first, then those there are.
+fn organize_targets() -> Array[(String, Bool)] {
+  let plan = og().plan.get()
+  let out : Array[(String, Bool)] = collections::arr_map(plan.new_folders, fn(f) { (f.name, true) })
+  for m in plan.moves {
+    if !collections::arr_iter(out).any(fn(t) { t.0 == m.name }) {
+      out.push((m.name, false))
+    }
+  }
+  out
+}
+
+///|
+/// The card with its plan: what it does in all, each folder's chats (a new folder's name there to change, the folder
+/// there to leave out; each chat there to leave where it is), 应用整理 and 取消.
+fn organize_plan_node(k : view::View, src : sfbase::Source, ws : String) -> Unit {
+  let summary = fn() {
+    let p = organize_chosen()
+    sf::t("web-main.folders.preview_summary", args=[("n", p.moves.length().to_string()), ("m", p.new_folders.length().to_string())])
+  }
+  k.box(fn(body) {
+    sf::style_node(body, fn() { if sf::layout(body.window_w()) is sf::Layout::Small { ui::css("w=Full gap=S3") } else { ui::css("w=Full gap=S3 px=S4") } }, loc="src/sfpages/folder_organize_node.pion@stillfail")
+    sf::words_node(body, fn() { if og().retry.get() != "" { og().retry.get() } else { summary() + "\n" + sf::t("web-main.folders.undo_hint") } }, fn() { sf::theme().rows.note }, loc="src/sfpages/folder_organize_node.pion@stillfail") |> ignore
+    body.show(at_once=true, fn() { og().retry.get() != "" && org_can_undo(og().history.v) }, fn(slot) {
+      sf::button_node(slot, fn() { sf::t("web-main.folders.undo") }, fn() { (og().history.v.undo)() }, tone=.Plain, disabled=fn() { og().stage.get() is .Applying }, loc="src/sfpages/folder_organize_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/folder_organize_node.pion@stillfail")
+    body.each(organize_targets, fn(t) { t.0 }, fn(g, t_sig) {
+      organize_group_node(g, fn() { t_sig.get() }, src, ws)
+    }, loc="src/sfpages/folder_organize_node.pion@stillfail")
+  }, loc="src/sfpages/folder_organize_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// One folder of the plan in `g` (`t`: its name as the plan gives it, whether it is new): its head, its chats.
+fn organize_group_node(g : view::View, t : () -> (String, Bool), src : sfbase::Source, ws : String) -> Unit {
+  let name = fn() { t().0 }
+  let is_new = fn() { t().1 }
+  let left = fn() { og().left_folders.get().contains(name()) }
+  let moves = fn() {
+    let out : Array[(Int, sfbase::OrganizeMove)] = []
+    for i, m in og().plan.get().moves {
+      if m.name == name() {
+        out.push((i, m))
+      }
+    }
+    out
+  }
+  sf::style_node(g, fn() { ui::css("w=Full gap=S1") }, loc="src/sfpages/folder_organize_node.pion@stillfail")
+  g.box(fn(head) {
+    head
+    .row(.Is(true), loc="src/sfpages/folder_organize_node.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/folder_organize_node.pion@stillfail")
+    .gap(.Is(proj_s2), loc="src/sfpages/folder_organize_node.pion@stillfail")
+    .min_height(.Is(Some(32.0)), loc="src/sfpages/folder_organize_node.pion@stillfail")
+    |> ignore
+    sf::icon_node(head, "folder", 15.0, .By(fn() { if left() { sf::theme().p.subtle } else { sf::theme().p.muted } }), loc="src/sfpages/folder_organize_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/folder_organize_node.pion@stillfail") |> ignore
+    head.pick(at_once=true, is_new, fn(slot, fresh) {
+      slot.grow(.Is(1.0), loc="src/sfpages/folder_organize_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/folder_organize_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/folder_organize_node.pion@stillfail") |> ignore
+      if fresh {
+        let field = collections::ordered_map_get_mapkey(og().fields, signals::untracked(name)).unwrap_or(ui::Field::new())
+        sf::input_node(slot, field, label=sf::t("web-main.folders.name_label"), small=true, solid=true, disabled=left, edited=fn(_) { og().edit.set(og().edit.untracked() + 1) }, lead=fn(l) {
+          l.padding(.Is((0.0, 0.0, 4.0, 0.0)), loc="src/sfpages/folder_organize_node.pion@stillfail") |> ignore
+          sf::words_node(l, fn() { sf::t("web-main.folders.preview_new") }, fn() { org_new_words }, loc="src/sfpages/folder_organize_node.pion@stillfail") |> ignore
+        })
+        |> ignore
+      } else {
+        sf::words_node(slot, name, fn() { org_folder_words }, loc="src/sfpages/folder_organize_node.pion@stillfail")
+        .cuts(.Is(true), loc="src/sfpages/folder_organize_node.pion@stillfail")
+        .allow_ellipsis(.Is(true), loc="src/sfpages/folder_organize_node.pion@stillfail")
+        |> ignore
+      }
+    }, loc="src/sfpages/folder_organize_node.pion@stillfail")
+    head.show(at_once=true, is_new, fn(x) {
+      sf::icon_button_node(x, if signals::untracked(left) { "plus" } else { "close" }, fn() { sf::t("web-main.folders.preview_remove") }, fn() {
+        let now = og().left_folders.untracked()
+        let n = signals::untracked(name)
+        og().left_folders.set(if now.contains(n) { collections::arr_filter(now, fn(x) { x != n }) } else { collections::arr_concat(now, [n]) })
+      }, size=28.0, icon_size=13.0, icon_now=fn() { if left() { "plus" } else { "close" } }, loc="src/sfpages/folder_organize_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/folder_organize_node.pion@stillfail")
+  }, loc="src/sfpages/folder_organize_node.pion@stillfail")
+  |> ignore
+  g.show(at_once=true, fn() { !left() }, fn(rows) {
+    sf::style_node(rows, fn() { ui::css("w=Full gap=S0_5") }, loc="src/sfpages/folder_organize_node.pion@stillfail")
+    let kept = fn() {
+      let off = og().left_moves.get()
+      collections::arr_iter(moves()).filter(fn(m) { !off.contains(m.0) }).count()
+    }
+    sf::words_node(rows, fn() { sf::t("web-main.folders.preview_moves", args=[("n", kept().to_string())]) }, fn() { org_count_words }, loc="src/sfpages/folder_organize_node.pion@stillfail") |> ignore
+    let target = fn() {
+      og().edit.get() |> ignore
+      match collections::ordered_map_get_mapkey(og().fields, name()) {
+        Some(field) if field.text().trim() != "" => field.text().trim()
+        _ => name()
+      }
+    }
+    let note = fn() {
+      let dest = target()
+      match collections::arr_iter(organize_chosen().new_folders).find_first(fn(f) { f.name == dest && f.note != "" }) {
+        Some(f) => Some(f.note)
+        None => Option::None
+      }
+    }
+    rows.show(at_once=true, fn() { kept() > 0 && note() is Some(_) }, fn(hint) {
+      let open = signals::signal(false)
+      sf::link_node(hint, fn() { sf::t("web-pages.projects.note_label") }, fn() {
+        open.set(!open.untracked())
+      }, chevron=true, loc="src/sfpages/folder_organize_node.pion@stillfail") |> ignore
+      sf::fold_part_node(hint, fn() { open.get() }, fn(detail) {
+        sf::words_node(detail, fn() { note().unwrap_or("") }, fn() { sf::theme().rows.note }, loc="src/sfpages/folder_organize_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/folder_organize_node.pion@stillfail")
+    }, loc="src/sfpages/folder_organize_node.pion@stillfail")
+    rows.each(moves, fn(m) { m.0 }, fn(r, m_sig) {
+      let i = fn() { m_sig.get().0 }
+      let title = fn() {
+        let m = m_sig.get().1
+        organize_move_title(m)
+      }
+      sf::check_row_node(r, title, fn() { !og().left_moves.get().contains(i()) }, fn(on) {
+        let now = og().left_moves.untracked()
+        let n = signals::untracked(i)
+        og().left_moves.set(if on { collections::arr_filter(now, fn(x) { x != n }) } else { collections::arr_concat(now, [n]) })
+      }, card_words=true, loc="src/sfpages/folder_organize_node.pion@stillfail")
+    }, loc="src/sfpages/folder_organize_node.pion@stillfail")
+  }, loc="src/sfpages/folder_organize_node.pion@stillfail")
+}
+
+///|
+/// A list's quiet bar of what folders offer (`fbar`): + 项目 and 一键整理, in line `line` of workspace `ws`'s list
+/// standing `at`; from `from` the editor's anchor.
+pub fn folders_bar_node(line : view::View, src : sfbase::Source, ws : String, at : sf::ListAt) -> Unit {
+  // (none in this device's own space: its chats work in folders of the machine, picked as each is begun)
+  if sfbase::local_space_is(ws) { return }
+  line.box(fn(bar) {
+    sf::style_node(bar, fn() { sf::list_row_in(at).then(ui::css("row w=Full gap=S2 pt=S1 pb=S2 align=ACenter")) }, loc="src/sfpages/folder_organize_node.pion@stillfail")
+    bar.wraps(.Is(Some(6.0)), loc="src/sfpages/folder_organize_node.pion@stillfail") |> ignore
+    let add_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let add = sf::chip_node(bar, fn() { sf::t("web-main.folders.add") }, fn() {
+      open_folder_editor(src, ws, Option::None, from=match add_at.v {
+        Some(n) => .Node(n)
+        Option::None => .Unanchored
+      })
+    }, icon="folder-plus", loc="src/sfpages/folder_organize_node.pion@stillfail")
+    add_at.v = Some(add)
+    let at = signals::ref_new(bar)
+    let waiting = fn() { organize_shown(ws) && og().stage.get() is .Asking }
+    at.v = sf::chip_node(bar, fn() { if waiting() { sf::t("web-main.folders.cancel") } else { sf::t("web-main.folders.organize") } }, fn() { organize_press(src, ws, at.v) }, icon="sparks", disabled=fn() { organize_shown(ws) && !waiting() && (og().panel.v != 0 || og().stage.get() is .Applying) }, loc="src/sfpages/folder_organize_node.pion@stillfail")
+  }, loc="src/sfpages/folder_organize_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// What a chat of the plan is called on the card: as the list has it, else as the plan asked of it (a chat past what
+/// the list holds); called nothing by either, by its station and thread.
+fn organize_move_title(m : sfbase::OrganizeMove) -> String {
+  let listed = collections::opt_map_or(collections::ordered_map_get_mapkey(og().rows, org_key(m.station, m.thread)), "", fn(x) { x.0 })
+  if listed != "" { listed } else if m.title != "" { m.title } else { m.station + " #" + m.thread.to_int().to_string() }
+}

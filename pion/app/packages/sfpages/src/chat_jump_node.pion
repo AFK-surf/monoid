@@ -49,17 +49,20 @@ struct ChatJump {
   latest_asked : signals::Signal[Bool]
   sight : signals::Signal[Option[(String, String, Int)]]
   put : signals::Signal[Int]
+  fits : signals::Signal[Bool]
   mut went : (Double, Double)
   mut stand : Option[(String, Int, ChatStandAt, Bool)]
   mut stand_cover : Double
   mut landing : Bool
   mut stood : (Option[Double], String, Double)
   mut around : Double
+  mut around_in_flight : Bool
+  mut around_gen : Int
   mut beyond : Double
+  mut beyond_asked : Double
   mut ask_to : Double
   asked_card : signals::Signal[String]
   flashed : signals::Signal[(String, Double, String)]
-  found : signals::Signal[(String, Array[String])]
   mut outline_at : Option[view::View]
   reader : signals::Signal[(Double, Bool)]
   mut rail_at : Option[view::View]
@@ -95,17 +98,20 @@ fn ChatJump::new() -> ChatJump {
     latest_asked: signals::signal(false, same=fn(a, b) { a == b }),
     sight: signals::signal(Option::None, same=fn(a, b) { a == b }),
     put: signals::signal(0, same=fn(a, b) { a == b }),
+    fits: signals::signal(false, same=fn(a, b) { a == b }),
     went: (-1.0, 0.0),
     stand: Option::None,
     stand_cover: 0.0,
     landing: false,
     stood: (Option::None, "", 0.0),
     around: -1.0,
+    around_in_flight: false,
+    around_gen: 0,
     beyond: -1.0,
+    beyond_asked: -1.0,
     ask_to: -1.0,
     asked_card: signals::signal("", same=fn(a, b) { a == b }),
     flashed: signals::signal(("", -1.0, ""), same=fn(a, b) { a == b }),
-    found: signals::signal(("", []), same=fn(a, b) { a == b }),
     outline_at: Option::None,
     reader: signals::signal((-1.0, true), same=fn(a, b) { a == b }),
     rail_at: Option::None,
@@ -432,6 +438,41 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
     let rs = signals::untracked(fn() { rows.read() })
     sync_reading_with(s, cv, rs)
   }
+  let settle_stand = fn(s : view::Sight[String], rs : ChatBodyNow) {
+    // (where the page put it: there once what it asked is done, its block's top as it then stood; moved off it since,
+    // the reader's (a message arriving or growing at the foot, a page before come in over it, a row over it measured
+    // anew move none of it: the list holds what is read))
+    match jump.stand {
+      Some((k, slice, _, _)) if !place.asking() =>
+      if jump.landing {
+        // Wait only while a programmatic glide (`Scroll::goes_by_code`) is still underway.
+        if !signals::untracked(fn() { scroll.goes_by_code() }) {
+          if signals::untracked(fn() { scroll.goes_on() || scroll.in_hand() }) {
+            // User wheel/fling/drag took over mid-glide: leave the stand immediately.
+            chat_stand_left(jump, chat)
+          } else {
+            jump.landing = false
+            jump.stood = (chat_top_in_sight(s, rs, k, slice=slice), s.first, s.into)
+            if jump.put.untracked() == 1 {
+              jump.put.set(2)
+            }
+          }
+        }
+      } else {
+        // Once landed, leave the stand as soon as Sight moves off `jump.stood` — including while a notched mouse wheel
+        // or fling eases (`scroll.goes_by_code()` is false even when `scroll.glides_till()` is `Some`).
+        let moved = match (jump.stood, chat_top_in_sight(s, rs, k, slice=slice)) {
+          ((Some(was), _, _), Some(now)) => (now - was).abs() > 0.5
+          ((Some(_), _, _), None) => true
+          ((None, first, into), _) => first != s.first || (into - s.into).abs() > 0.5
+        }
+        if moved {
+          chat_stand_left(jump, chat)
+        }
+      }
+      _ => ()
+    }
+  }
   place.on_sight(fn(s) {
     let cv = signals::untracked(view)
     let rs = signals::untracked(fn() { rows.read() })
@@ -448,7 +489,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
     // further from it (the wheel's), no longer)
     let mut stop_gliding = false
     if jump.gliding.untracked() {
-      if at_foot || (!place.asking() && scroll.glides_till() is Option::None) || s.from_foot > jump.glide_left + 0.5 {
+      if at_foot || (!place.asking() && !signals::untracked(fn() { scroll.goes_by_code() })) || s.from_foot > jump.glide_left + 0.5 {
         stop_gliding = true
       } else {
         jump.glide_left = s.from_foot
@@ -457,6 +498,10 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
     // (scrolled by the hand once it was in sight, shown: what floats over its foot comes and goes on its way; as it is
     // first in sight, at once, @view.transition)
     let away_now = !at_foot && s.from_foot > to_newest_away
+    // (all it holds in sight, nothing to scroll by: a reader can move it nowhere, so where the page put it holds the
+    // page before back no longer (chat_body_node's wants_older), else a chat opened short at what is unread waits at
+    // its top for ever)
+    jump.fits.set(s.from_top <= 0.5 && at_foot)
     let sight_now = Some((s.first, s.last, s.last_slice))
     if stop_gliding || away_now != jump.away.untracked() || sight_now != jump.sight.untracked() {
       if v.cause_at() > jump.sight_from && signals::untracked(shows) {
@@ -475,31 +520,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
         jump.sight.set(sight_now)
       }
     }
-    // (where the page put it: there once what it asked is done, its block's top as it then stood; moved off it since,
-    // the reader's (a message arriving or growing at the foot, a page before come in over it, a row over it measured
-    // anew move none of it: the list holds what is read))
-    match jump.stand {
-      // (not while a glide it asked goes on: where it stood is taken once it ends)
-      // (not while a glide it asked goes on: where it stood is taken once it ends)
-      Some((k, slice, _, _)) if !place.asking() && scroll.glides_till() is Option::None =>
-      if jump.landing {
-        jump.landing = false
-        jump.stood = (chat_top_in_sight(s, rs, k, slice=slice), s.first, s.into)
-        if jump.put.untracked() == 1 {
-          jump.put.set(2)
-        }
-      } else {
-        let moved = match (jump.stood, chat_top_in_sight(s, rs, k, slice=slice)) {
-          ((Some(was), _, _), Some(now)) => (now - was).abs() > 0.5
-          ((Some(_), _, _), None) => true
-          ((None, first, into), _) => first != s.first || (into - s.into).abs() > 0.5
-        }
-        if moved {
-          chat_stand_left(jump, chat)
-        }
-      }
-      _ => ()
-    }
+    settle_stand(s, rs)
     sync_reading_with(s, cv, rs)
   })
   // (the hand on it: the reader's from then)
@@ -510,6 +531,27 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
     // (the hand's from then: no longer on the glide the way to the newest asked)
     if held && jump.gliding.untracked() {
       jump.gliding.set(false)
+    }
+  }, at_start=false)
+  // `PlaceAt::sight_tell` computes a `Notch` glide's target `Sight` immediately and deduplicates the identical `Sight`
+  // when the glide finishes; settle `jump.gliding` and a gliding `jump.stand` here when `scroll.goes_by_code()` ends
+  // (either on natural settle or immediately upon user notched-wheel / fling takeover).
+  v.reacts(fn() { scroll.goes_by_code() }, fn(going) {
+    guard !going else { return }
+    if jump.gliding.untracked() && !place.asking() {
+      if v.cause_at() > jump.sight_from && signals::untracked(shows) {
+        view::transition(fn() { jump.gliding.set(false) })
+      } else {
+        jump.gliding.set(false)
+      }
+    }
+    if jump.stand is Some(_) && !place.asking() {
+      if place.sight_now() is Some(s) {
+        let cv = signals::untracked(view)
+        let rs = signals::untracked(fn() { rows.read() })
+        settle_stand(s, rs)
+        sync_reading_with(s, cv, rs)
+      }
     }
   }, at_start=false)
   v.reacts(shows, fn(on) {
@@ -534,13 +576,17 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
     sfbase::go_tos.remove(chat)
     sfbase::go_to_elsewhere.remove(chat)
     sfbase::go_to_passages.remove(chat)
+    sfbase::go_to_asks.remove(chat)
     sfbase::go_to_words.remove(chat)
     sfbase::go_back_offsets.remove(chat)
     sfbase::go_back_pieces.remove(chat)
     sfbase::go_to_around.remove(chat)
     find_goes.remove(chat)
     jump.around = -1.0
+    jump.around_in_flight = false
+    jump.around_gen += 1
     jump.beyond = -1.0
+    jump.beyond_asked = -1.0
     jump.ask_to = -1.0
     if said {
       sfbase::toast_later(sf::t("web-main.chat.messageGone"))
@@ -563,7 +609,10 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
           let words = collections::ordered_map_get_mapkey(sfbase::go_to_words, chat).unwrap_or([])
           sfbase::go_to_words.remove(chat)
           jump.around = -1.0
+          jump.around_in_flight = false
+          jump.around_gen += 1
           jump.beyond = -1.0
+          jump.beyond_asked = -1.0
           let c = signals::untracked(cover)
           let gap = match rs.get(sk) {
             Option::Some(row) => chat_body_gap_room(row.gap, signals::untracked(width))
@@ -578,13 +627,13 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
             }
             Option::None => false
           }
+          // (a search's words typed in ⌘F's bar, which marks them; the message, elsewhere, not one it finds: it flashes)
           if words.length() > 0 {
-            jump.found.set((sk, words))
-          } else {
-            let at = v.cause_at()
-            jump.flashed.set((sk, at, ""))
-            sfbase::flash_rest_nodes.v = at + sfbase::flash_ms
+            find_open_found(chat, words, -1.0)
           }
+          let at = v.cause_at()
+          jump.flashed.set((sk, at, ""))
+          sfbase::flash_rest_nodes.v = at + sfbase::flash_ms
           place.bring(sk, offset=sfbase::kept_place_under(off, c), glide=in_sight)
           return
         }
@@ -647,13 +696,21 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
         // `chat.around` before falling back to the anchor row.
         match (ext_want, last) {
           (Some(ext_key), Some(hi)) if ext_key != "" && cv.newer && jump.around != hi + 1.0 => {
-            jump.around = hi + 1.0
             let th = match cv.thread { Some(t) => t; None => 0.0 }
             if th > 0.0 {
+              let next = hi + 1.0
+              jump.around = next
+              jump.around_in_flight = true
+              jump.around_gen += 1
+              let gen = jump.around_gen
               (src.call)(
                 "chat.around",
-                codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(th, Option::None)), ("seq", codec::Json::Number(hi + 1.0, Option::None))])),
-                fn(_) { },
+                codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(th, Option::None)), ("seq", codec::Json::Number(next, Option::None))])),
+                fn(_) {
+                  if jump.around == next && jump.around_gen == gen {
+                    jump.around_in_flight = false
+                  }
+                },
               )
               return
             }
@@ -679,10 +736,17 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
         // (⌘F's: no flash, the time the reader is at brought before the eyes; the bell's: its ask)
         let finds = collections::ordered_map_get_mapkey(find_goes, chat) == Some(target)
         find_goes.remove(chat)
-        let card = jump.ask_to == target
+        // (a notice's, a row of 待处理's: its ask too, while it waits; not the one the chat's end stands on, no card of it)
+        let came = sfbase::go_to_asks.get(chat) == Some(target)
+        let asked = came && cv.state_ask != Some(target) && asks_of(cv).contains(target)
+        sfbase::go_to_asks.remove(chat)
+        let card = jump.ask_to == target || asked
         jump.ask_to = -1.0
         jump.around = -1.0
+        jump.around_in_flight = false
+        jump.around_gen += 1
         jump.beyond = -1.0
+        jump.beyond_asked = -1.0
         // (the slice of a long message that holds what was meant in it: its block brought, View::sought's there)
         // (back where the reader was: the slice that was at the top, where the place said one and it is one still)
         let back_at = match (back, back_piece) {
@@ -729,15 +793,20 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
         }
         // (what it marks said before it is brought, so the row reads what it marks sought as the list lays it out
         // there: back where the reader was, nothing of it shown; ⌘F's, its words marked by the find, nothing flashing;
-        // a search's, its words marked, nothing flashing; else it flashes, from now)
+        // a search's, its words typed in ⌘F's bar, the reader at this message of what it finds, so the bar's marks are
+        // the only ones and closing it lets them go (find_open_found), nothing flashing; else it flashes, from now)
         jump.asked_card.set(if card { k } else { "" })
         if back is Option::None && !finds {
           if words.length() > 0 {
-            jump.found.set((k, words))
+            find_open_found(chat, words, m.seq)
           } else {
             let at = v.cause_at()
-            jump.flashed.set((k, at, passage))
-            sfbase::flash_rest_nodes.v = at + sfbase::flash_ms
+            // (a chat just put in a window of its own by a notice or 下一条, nothing of it seen before: it stands at that
+            // message, nothing to tell apart; lit, a long one would have the whole window grey with each press)
+            if !(came && jump.sight.untracked() is None && v.lent(sfbase::standalone_chat_lent) is Some(_)) {
+              jump.flashed.set((k, at, passage))
+              sfbase::flash_rest_nodes.v = at + sfbase::flash_ms
+            }
             // (the chat's reading told the message gone to and what of it is lit, as the old page's list tells it:
             // where the reader is, reader_top's)
             let rd = sfbase::reading_of(chat)
@@ -748,35 +817,25 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
         jump.put.set(1)
         chat_stand(jump, place, k, stand_at, c, slice=pk, glide=back is Option::None && in_sight && group_hit is Option::None, sought=back is Option::None)
       }
-      Option::None if first is Some(f) && last is Some(l) && target >= f && target <= l => give_up(true)
-      // (past all the device holds of the chat, none said to come after it: not on the device yet (a notification
-      // tapped before what it tells was brought), waited for as the chat's rows come, never said gone; the hand on the
-      // list lets it go)
-      // (past all the device holds of the chat, none said to come after it: not on the device yet (a notification
-      // tapped before what it tells was brought), waited for as the chat's rows come, never said gone; the hand on the
-      // list lets it go)
-      Option::None if !cv.newer && (match last { Some(l) => target > l; Option::None => true }) => jump.beyond = target
       Option::None => {
-        let before = cv.more && (match first { Some(f) => target < f; Option::None => true })
-        let after = cv.newer && (match last { Some(l) => target > l; Option::None => true })
-        match cv.thread {
-          // (not in the chat's window, the chat holding more before or after it: the window moved about it
-          // (chat.around), once for each; already moved so as it was asked (a quote's: go_to_quoted))
-          // (not in the chat's window, the chat holding more before or after it: the window moved about it
-          // (chat.around), once for each; already moved so as it was asked (a quote's: go_to_quoted))
-          Some(th) if before || after =>
+        let ask_around = fn(th : Double) {
           if collections::ordered_map_get_mapkey(sfbase::go_to_around, chat) == Some(target) {
             sfbase::go_to_around.remove(chat)
             jump.around = target
+            jump.around_in_flight = false
+            jump.around_gen += 1
           } else if jump.around != target {
             jump.around = target
+            jump.around_in_flight = true
+            jump.around_gen += 1
+            let gen = jump.around_gen
             (src.call)(
               "chat.around",
               codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(th, Option::None)), ("seq", codec::Json::Number(target, Option::None))])),
               fn(res) {
-                guard collections::ordered_map_get_mapkey(sfbase::go_tos, chat) == Some(target) && jump.around == target else { return }
+                guard collections::ordered_map_get_mapkey(sfbase::go_tos, chat) == Some(target) && jump.around == target && jump.around_gen == gen else { return }
+                jump.around_in_flight = false
                 match res {
-                  // (the core holds it nowhere: none to go to)
                   // (the core holds it nowhere: none to go to)
                   Ok(codec::Json::Object(o)) if collections::ordered_map_get_mapkey(o, "seq") is Some(codec::Json::Null) => give_up(true)
                   Ok(_) => ()
@@ -785,16 +844,39 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
               },
             )
           }
-          // (none left to bring in: it is not in the chat)
-          // (none left to bring in: it is not in the chat)
-          _ => give_up(first is Some(_))
+        }
+        if first is Some(f) && last is Some(l) && target >= f && target <= l {
+          if cv.thread is Some(th) && jump.around != target {
+            ask_around(th)
+          } else if !jump.around_in_flight {
+            give_up(true)
+          }
+        } else if !cv.newer && (match last { Some(l) => target > l; Option::None => true }) {
+          // (past all the device holds of the chat, none said to come after it: not on the device yet (a notification
+          // tapped before what it tells was brought), waited for as the chat's rows come, never said gone; the hand on the
+          // list lets it go. The core asked for what is after what it shows, once for it (chat_beyond_ask), so it comes
+          // even where the chat's end the core knows stops short of it)
+          jump.beyond = target
+          chat_beyond_ask(src, r, jump, cv, target)
+        } else {
+          let before = cv.more && (match first { Some(f) => target < f; Option::None => true })
+          let after = cv.newer && (match last { Some(l) => target > l; Option::None => true })
+          match cv.thread {
+            // (not in the chat's window, the chat holding more before or after it: the window moved about it
+            // (chat.around), once for each; already moved so as it was asked (a quote's: go_to_quoted))
+            Some(th) if before || after => ask_around(th)
+            // (none left to bring in: it is not in the chat)
+            _ => give_up(first is Some(_))
+          }
         }
       }
     }
   }
+  let last_rev = signals::ref_new(-1)
   v.reacts(fn() {
     let ks = (rows.keys)()
-    let said = sfbase::go_tos_said.get()
+    sfbase::go_tos_said.get() |> ignore
+    let rev = collections::ordered_map_get_mapkey(sfbase::go_tos_rev, chat).unwrap_or(0)
     let (gv, tail_hi) = if collections::ordered_map_contains_mapkey(sfbase::go_tos, chat) {
       let mut hi = -1.0
       let mut i = ks.length() - 1
@@ -811,11 +893,22 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
     } else {
       (0, -1.0)
     }
-    (ks, gv, tail_hi, said)
-  }, fn(_) { goes() })
-  // (a message waited for past the chat's end, the reader's hand on the list meanwhile: let go of, unsaid)
+    (ks, gv, tail_hi, rev)
+  }, fn(s) {
+    let (_, _, _, rev) = s
+    if rev != last_rev.v {
+      last_rev.v = rev
+      jump.beyond_asked = -1.0
+      if !jump.around_in_flight {
+        jump.around = -1.0
+      }
+    }
+    goes()
+  })
+  // (a message waited for past the chat's end or via chat.around, the reader's hand on the list meanwhile: let go of, unsaid)
   v.reacts(fn() { scroll.in_hand() }, fn(held) {
-    if held && jump.beyond >= 0.0 && collections::ordered_map_get_mapkey(sfbase::go_tos, chat) == Some(jump.beyond) {
+    let want = collections::ordered_map_get_mapkey(sfbase::go_tos, chat)
+    if held && ((jump.beyond >= 0.0 && want == Some(jump.beyond)) || (jump.around >= 0.0 && want == Some(jump.around))) {
       give_up(false)
     }
   }, at_start=false)
@@ -936,7 +1029,9 @@ fn chat_floats_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef
   let latest_count = fn() {
     let cv = view()
     if cv.newer && cv.unread > 0.0 {
-      sf::t("web-main.chat.newMessages", args=[("n", cv.unread.to_int().to_string())])
+      let n = cv.unread.to_int()
+      let shown = if n >= 100 { "99+" } else { n.to_string() }
+      sf::t("web-main.chat.newMessages", args=[("n", shown)])
     } else {
       ""
     }
@@ -981,11 +1076,11 @@ fn chat_floats_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef
       g.each(fn() { shown_keys.get() }, fn(k) { k }, fn(s, k) {
         match k.untracked() {
           "ask" =>
-          sf::float_pill_item_node(s, "bell", fn() { sf::t("web-main.chat.asks.go") }, chat_ask_press(src, r, jump, place, view), tips=tips, loc="src/sfpages/chat_jump_node.pion@stillfail")
+          sf::float_pill_item_node(s, "bell", fn() { sf::t("web-main.chat.asks.go") }, chat_ask_press(src, r, jump, place, view), tips=tips, order=0, loc="src/sfpages/chat_jump_node.pion@stillfail")
           |> ignore
           "outline" => chat_outline_item(s, src, r, jump, view, tips, stint)
           _ =>
-          sf::float_pill_item_node(s, "arrow-down", latest_label, latest_press, busy=latest_busy, tips=tips, shortcut="chat.latest", loc="src/sfpages/chat_jump_node.pion@stillfail")
+          sf::float_pill_item_node(s, "arrow-down", latest_label, latest_press, busy=latest_busy, tips=tips, shortcut="chat.latest", order=2, loc="src/sfpages/chat_jump_node.pion@stillfail")
           |> ignore
         }
       }, loc="src/sfpages/chat_jump_node.pion@stillfail")
@@ -1061,7 +1156,7 @@ fn chat_outline_item(o : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
     let current = outline_current(said_in_view(chat_whole(src, r, cv)), rd.top_seq, rd.at_end)
     open_outline(src, r, th, current, from=.Node(button.v), side=.Left, stint=signals::untracked(stint))
   }
-  button.v = sf::float_pill_item_node(o, "list", fn() { sf::t("web-main.outline.title") }, press, tips=tips, shortcut="chat.outline", loc="src/sfpages/chat_jump_node.pion@stillfail")
+  button.v = sf::float_pill_item_node(o, "list", fn() { sf::t("web-main.outline.title") }, press, tips=tips, shortcut="chat.outline", order=1, loc="src/sfpages/chat_jump_node.pion@stillfail")
   // (⌘G's outline beside it while it shows: chat_body_node's chat.outline)
   jump.outline_at = Some(button.v)
   o.owns(fn() { if collections::opt_map(jump.outline_at, fn(b) { b.id() }) == Some(button.v.id()) { jump.outline_at = Option::None } }) |> ignore
@@ -1407,7 +1502,7 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
             Option::None
           }
         }
-        let hovered_is = press.selected(hovered_idx)
+        let wave = press.keyed_by(fn() { rail_wave(hovered_idx()) }, fn(pair) { pair.0 })
         let hovered_seq = fn() -> Double {
           match hovered_idx() {
             Some(i) =>
@@ -1420,6 +1515,8 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         }
         let panel_held : signals::Ref[() -> Bool] = signals::ref_new(fn() { false })
         let panel_held_ver : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
+        // A day gap can keep the panel open, but only a tick can open it.
+        let panel_open : signals::Ref[() -> Bool] = signals::ref_new(fn() { false })
         let hand = sf::hover_panel_node(tips, press, sf::t("web-main.outline.title"), fn(col, close) {
           let cv = signals::untracked(view)
           guard cv.thread is Some(th) && signals::untracked(fn() { said.get() }) is Some((_, seqs, _)) else { return }
@@ -1437,13 +1534,14 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         }, held=fn() {
           panel_held_ver.get() |> ignore
           (panel_held.v)()
-        }, pointed=fn() { press.pointed_in() && pointed_day() == "" }, loc="src/sfpages/chat_jump_node.pion@stillfail")
+        }, pointed=fn() { press.pointed_in() && (pointed_day() == "" || (panel_open.v)()) }, loc="src/sfpages/chat_jump_node.pion@stillfail")
+        panel_open.v = hand.open
         hover_close.v = hand.close
         // (by the press pointed at, not `within`: that marks the press as only pointing (View::points), which takes its
         // presses, its tap gesture and its hand cursor away; beside the pointer, as far left of it as the longest tick
         // reaches in from the press's right and a little more, so from wherever in the press the pointer is it covers
         // no tick)
-        sf::tip_node(tips, press, pointed_day, side=.Left, gap=rail_day_tip_gap, at_pointer=true) |> ignore
+        sf::tip_node(tips, press, fn() { if (hand.open)() { "" } else { pointed_day() } }, side=.Left, gap=rail_day_tip_gap, at_pointer=true) |> ignore
         let closer_id = rail_hover_register(hand.close)
         let foot_key = composer_node_key(press, r.station + ":" + r.session)
         press
@@ -1470,7 +1568,7 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         press.each(fn() {
           let ts = ticks.get()
           match judged.v {
-            Some(was) if !physical_equal(was, ts) && signals::untracked(ui::app_visible) =>
+            Some(was) if !physical_equal(was, ts) && signals::untracked(ui::this_window_visible) =>
             view::transition(within=o, fn() { })
             _ => ()
           }
@@ -1494,22 +1592,39 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
           row.box(fn(room) {
             sf::style_node(room, fn() { tick_room() }, loc="src/sfpages/chat_jump_node.pion@stillfail")
             room.box(fn(line) {
+              let way = motion::Way::new(0.0)
+              line.reacts(fn() {
+                let target = match wave.get(idx) { Some(pair) => pair.1, None => 0.0 }
+                (target, ui::reduced_motion() || !ui::this_window_visible())
+              }, fn(state) {
+                let (target, instant) = state
+                if instant {
+                  way.put(target, loc="src/sfpages/chat_jump_node.pion@stillfail")
+                } else {
+                  way.go(target, sf::comma_spring_unit(), at=line.cause_at(), loc="src/sfpages/chat_jump_node.pion@stillfail")
+                }
+              })
+              let weight = fn() { way.shown_on(line) }
               line
               .width(.By(fn() {
                 let tk = t.get()
-                Some(if tk.reader {
-                  tick_long
-                } else if hovered_is(idx) {
-                  tick_hover_w(tk.turn)
-                } else {
-                  tick_w(tk.turn)
-                },)
+                let base = if tk.reader { tick_long } else { tick_w(tk.turn) }
+                Some(base + (tick_peak - base) * weight())
               }), loc="src/sfpages/chat_jump_node.pion@stillfail")
               .height(.Is(Some(tick_thick)), loc="src/sfpages/chat_jump_node.pion@stillfail")
               .radius(.Is(tick_thick / 2.0), loc="src/sfpages/chat_jump_node.pion@stillfail")
               .ground(.By(fn() {
-                let tk = t.get()
-                ui::tree_theme().color(if tk.reader { .Fg } else if hovered_is(idx) { .Muted } else { .Line })
+                let theme = ui::tree_theme()
+                let w = weight()
+                if t.get().reader {
+                  theme.color(.Fg)
+                } else if w <= 0.0 {
+                  theme.color(.Line)
+                } else if w <= 0.6 {
+                  sf::mix(theme.color(.Muted), w / 0.6, theme.color(.Line))
+                } else {
+                  sf::mix(theme.color(.Fg), (w - 0.6) * 1.5, theme.color(.Muted))
+                }
               }), loc="src/sfpages/chat_jump_node.pion@stillfail")
               |> ignore
             }, loc="src/sfpages/chat_jump_node.pion@stillfail")
@@ -1544,7 +1659,7 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
 // moved to 00_init_order.pion: rail_day_dot
 
 ///|
-/// How far left of the pointer a day's tip stands: past the longest tick (tick_long, rail_pad in from the press's
+/// How far left of the pointer a day's tip stands: past the longest tick (tick_peak, rail_pad in from the press's
 /// right) and S1 more, so it covers none of the rail's ticks.
 // moved to 00_init_order.pion: rail_day_tip_gap
 
@@ -1630,9 +1745,15 @@ fn chat_ask_press(src : sfbase::Source, r : sfbase::ChatRef, jump : ChatJump, pl
     let seq = asks[turn % asks.length()]
     ask_turns.set(chat, turn + 1)
     let cv = signals::untracked(view)
+    // (pressed again: what is past the chat's end asked again, one before it failed or not)
+    jump.beyond_asked = -1.0
     if cv.state_ask == Some(seq) {
-      // (the one the chat's end stands on: the chat's end, its latest page first where the window is short of it)
+      // (the one the chat's end stands on: the chat's end, its latest page first where the window is short of it;
+      // at its end as the window says yet short of the ask, what is after it asked of the core all the same)
       if !chat_latest_ask(src, r, jump, cv) {
+        if (match cv.last_entry { Some(l) => seq > l; Option::None => true }) {
+          chat_beyond_ask(src, r, jump, cv, seq)
+        }
         chat_to_end(jump, place)
       }
       return
@@ -1640,6 +1761,21 @@ fn chat_ask_press(src : sfbase::Source, r : sfbase::ChatRef, jump : ChatJump, pl
     jump.ask_to = seq
     sfbase::go_to(r, seq)
   }
+}
+
+///|
+/// A message past all chat `r`'s window holds, none said to come after it (`cv` its view as it is now), waited for: the
+/// core asked once for it (`target`, ChatJump's beyond_asked) for what is after what it shows (chat.latest), where the
+/// chat's end it knows stops short of what its row names; its answer, either way, changes nothing here (no toast, the
+/// go-to still waited for): what comes is gone to as the chat's rows come, and a press of the bell asks again.
+fn chat_beyond_ask(src : sfbase::Source, r : sfbase::ChatRef, jump : ChatJump, cv : sfbase::ChatView, target : Double) -> Unit {
+  guard !cv.offline && cv.thread is Some(th) && jump.beyond_asked != target else { return }
+  jump.beyond_asked = target
+  (src.call)(
+    "chat.latest",
+    codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(th, Option::None))])),
+    fn(_) { () },
+  )
 }
 
 ///|

@@ -1,10 +1,14 @@
 // What the console's pages read (views/admin.ts, admin-relays.ts), as they draw it.
-import type { Stamp } from "../api.ts";
-import type { Presence, Tone } from "../ui.tsx";
+import type { Stamp } from "../core/shapes.ts";
 import type { FeedbackStatus } from "../../../cloud/src/types.ts";
+
+// The view data also travels through the plugin contract in Node, without a JSX loader.
+type Tone = "neutral" | "green" | "blue" | "amber" | "red" | "accent";
+type Presence = "online" | "offline" | "busy" | "error";
 
 export type List = "users" | "workspaces" | "invite-codes" | "feedback" | "audit" | "keys";
 export type Timed = { time?: Record<string, Stamp> };
+export type PlatformAccess = { platform_access_until?: number | null };
 export type Mark = { label: string; tone: Tone };
 export type PersonLike = { name: string; email: string; picture: string };
 export type Row = Timed & {
@@ -32,8 +36,9 @@ export type UserPage = Timed & {
   mayCreate: boolean | null; mayCreateHint: string; mayCreateFixed: boolean; beta: boolean | null; blocked: boolean | null;
   workspaces: { id: string; name: string; line: string }[];
 };
-export type Machine = Timed & { id: string; name: string; version: string | null; outdated: boolean; state: Presence };
+export type Machine = Timed & { managed?: "org"; id: string; name: string; version: string | null; outdated: boolean; state: Presence };
 export type WorkspacePage = Timed & {
+  org?: { id: string; name: string };
   id: string; title: string; creator: { id: string; title: string } | null; people: string;
   /** Missing from a core from before. */
   stationCount?: string; rigCount?: string; plan?: string | null; limits?: { members: number; stations: number | null } | null; enrollable?: boolean;
@@ -41,6 +46,10 @@ export type WorkspacePage = Timed & {
   customLimits?: boolean;
   /** Whether this workspace is enabled on the Monoid Hub allowlist. */
   hubEnabled?: boolean;
+  /** Whether platform operators may make its provisioning keys without being its owners (made so, not turned off). */
+  operatorProvision?: boolean;
+  /** What the operator turned off of its members' app (cloud `WorkspaceUiConfig`); missing from a cloud from before. */
+  uiConfig?: { chatsMineOnly: boolean };
   l4es?: { url: string; org_id: number; org_name: string; token_prefix: string; updated_at: number };
   members: (Timed & { id: string; title: string; person: PersonLike; role: string })[];
   /** Emails added that have not signed in yet. */

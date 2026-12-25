@@ -19,7 +19,7 @@ fn ChromeHost::agent_screens(self : ChromeHost, w : World) -> Result[Array[Brows
     if tab_string(target,"type") != "page" { continue }
     if let Some(owner) = chats.get(tab_string(target,"browserContextId")) {
       let key = tab_string(target,"targetId")
-      if valid_chrome_target(key) { screens.push(BrowserScreenInfo::{id:"browser:"+key,owner,title:tab_string(target,"title"),url:tab_string(target,"url"),farview:false,closable:false}) }
+      if valid_chrome_target(key) { screens.push(BrowserScreenInfo::{id:"browser:"+key,owner,title:tab_string(target,"title"),url:tab_string(target,"url"),farview:false,closable:true}) }
     }
   }
   Ok(screens)
@@ -40,8 +40,42 @@ fn valid_chrome_target(id : String) -> Bool {
   true
 }
 
+/// A browser screen's id as members name it: a Chrome tab, a Farview tab, or an account's own Chrome's sign-in tab
+/// (`acct-<n>-<target>`, a member's alone: agents' screens are `valid_browser_agent_screen_id`).
 pub fn agent_browser_screen_id(raw : String) -> Option[String] {
-  match browser_screen_segment(raw) { Some(id) if valid_chrome_target(id) || valid_farview_target(id) => Some("browser:"+id); _ => None }
+  match browser_screen_segment(raw) { Some(id) if valid_chrome_target(id) || valid_farview_target(id) || account_screen_parts(id).is_some() => Some("browser:"+id); _ => None }
+}
+
+fn ChromeHost::close_agent_screen(self : ChromeHost, w : World, target : String, owner : String) -> Result[Unit,(Int,String)] {
+  let raw = match browser_screen_segment(target) {
+    Some(id) if valid_chrome_target(id) => id
+    _ => return Err((404,"This screen is no longer on this station"))
+  }
+  let process = match self.running() { Some(p) => p; None => return Err((404,"This screen is no longer on this station")) }
+  let context = match self.contexts.get(owner) { Some(c) => c; None => return Err((404,"This screen is no longer on this station")) }
+  let tabs = match chrome_tabs(w,process,context) { Ok(xs) => xs; Err(e) => return Err((502,e)) }
+  let mut found = false
+  for tab in tabs {
+    if tab_string(tab,"targetId") == raw { found = true; break }
+  }
+  if !found { return Err((404,"This screen is no longer on this station")) }
+  match chrome_cdp_call(w,process,"Target.closeTarget",base_codec::json_obj([input_word("targetId",raw)])) {
+    Ok(_) => {
+      self.drop_strikes(raw)
+      self.retire_tab_binding(raw)
+      self.views.forget_screen("browser:"+raw)
+      Ok(())
+    }
+    Err(e) => Err((502,e))
+  }
+}
+
+pub fn ConnectsHandle::close_agent_screen(self : ConnectsHandle, id : String, owner : String) -> Result[Unit,(Int,String)] {
+  let answer : Channel[Result[Unit,(Int,String)]] = Channel::new(1)
+  if self.browser.try_send(BrowserCmd::CloseAgentScreen(id,owner,answer)) {
+    match answer.recv_timeout(15000L) { Ok(Some(res)) => return res; _ => () }
+  }
+  Err((503,"the station's browser did not answer"))
 }
 
 pub fn ConnectsHandle::agent_browser_screens(self : ConnectsHandle) -> Result[ImmArray[BrowserScreenInfo],String] {
@@ -69,10 +103,13 @@ fn public_browser_title(title : String, address : String) -> String {
 
 pub fn BrowserScreenInfo::shape(self : BrowserScreenInfo, views : ScreenViews) -> base_codec::Json {
   let title = public_browser_title(self.title,self.url)
-  let fields = [input_word("id",self.id),input_word("kind","browser"),input_word("title",title)]
+  let fields = [input_word("id",self.id),input_word("kind","browser"),input_word("title",title),
+    ("clipboard",base_codec::json_arr([base_codec::json_str("text")])),
+    ("peek",base_codec::json_bool(true))]
   if self.owner != "" { fields.push(input_word("openedBy",self.owner)) }
   if self.closable { fields.push(("closable",base_codec::json_bool(true))) }
   if self.farview { fields.push(("farview",base_codec::json_bool(true))) }
+  if self.owner == "" && !self.farview { fields.push(("openUrl",base_codec::json_bool(true))) }
   if let Some(site) = site_of_browser_url(self.url) { fields.push(input_word("site",site)) }
   for field in views.people(self.id) { fields.push(field) }
   base_codec::json_obj(fields)

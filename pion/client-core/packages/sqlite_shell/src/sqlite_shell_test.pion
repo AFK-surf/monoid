@@ -10,6 +10,17 @@ fn must(cond : Bool, what : String) -> Unit {
   }
 }
 
+test "temporary tables use memory on private and named connections" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  for name in [":memory:", "named", "named"] {
+    let db = cor_ok(sql::Sql::open(s.sh, name))
+    let rows = cor_ok(db.all("PRAGMA temp_store"))
+    must(rows.length() == 1 && sql::col_int(rows[0], 0) == 2, name)
+    db.close()
+  }
+  s.dispose()
+}
+
 test "sql.* on real SQLite: values keep their storage class, constraints refuse, a statement with rows is refused by run" {
   let s = SqliteShell::new(effect::Runtime::new())
   let db = match sql::Sql::open(s.sh, "a") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.message) }
@@ -59,7 +70,7 @@ test "a named database closed and opened again keeps what was written, until it 
   s.dispose()
 }
 
-// The budget and the meter, as client/shell's sql_tests.rs holds the native host to them.
+// The same budget and meter as the native driver.
 
 let ENDLESS : String = "WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r) SELECT count(*) FROM r"
 let ENDLESS_WRITE : String = "INSERT INTO t (k) WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r) SELECT 'w' || x FROM r"
@@ -297,10 +308,10 @@ test "a repeated write reuses its handle, binds every value again and drops the 
   let c = match s.conns.get(db.id) { Some(c) => c; None => panic("no connection") }
   let q = "INSERT INTO t VALUES (?, ?)"
   one_write(db, q, [base_codec::json_str("a"), base_codec::json_int(1)])
-  must(c.writes.length() == 1, "one idle write")
-  let handle = c.writes[0].stmt.handle
+  must(c.idle.length() == 1, "one idle write")
+  let handle = c.idle[0].stmt.handle
   one_write(db, q, [base_codec::json_str("b"), base_codec::json_null()])
-  must(c.writes.length() == 1 && c.writes[0].stmt.handle == handle, "same generation of the same handle")
+  must(c.idle.length() == 1 && c.idle[0].stmt.handle == handle, "same generation of the same handle")
   match db.run(q, [base_codec::json_str("c")]) {
     sql::SqlResult::Err(e) => must(e.message.contains("Got 1, needed 2"), e.message)
     sql::SqlResult::Ok(_) => panic("accepted a missing parameter")
@@ -361,6 +372,8 @@ test "a reused write counts each run after a meter take and obeys both budgets" 
   one_write(db, q, [base_codec::json_int(20)])
   must(out_by(db.run_within(b, q, [base_codec::json_int(100)])) == "refused:in_transaction", "kept the transaction")
   match db.exec("ROLLBACK") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
+  must(sqlite_ffi::table_use().2 == before + 2L, "rollback kept the idle writes")
+  match db.exec("CREATE TEMP TABLE _t (x INT)") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
   must(sqlite_ffi::table_use().2 == before, "exec cleared the idle writes")
   match db.all("SELECT n FROM t") {
     sql::SqlResult::Ok(rows) => must(sql::col_int(rows[0], 0) == 10, "interrupts and rollback left no changes")
@@ -376,18 +389,20 @@ test "idle writes use exact SQL, stay on one connection and release their slots 
   let other = match sql::Sql::open(s.sh, "kernel") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.message) }
   let q = "INSERT INTO t VALUES (?, 0)"
   one_write(other, q, [base_codec::json_str("other")])
-  // All nine statements have the same normalized text.
-  for i in 0..<9 {
+  // All IDLE_MOST + 1 statements have the same normalized text.
+  for i in 0..<(IDLE_MOST + 1) {
     one_write(db, "INSERT INTO t VALUES (?, " + i.to_string() + ")", [base_codec::json_str(i.to_string())])
-    let kept = if i < 8 { i + 1 } else { 1 }
+    let kept = if i < IDLE_MOST { i + 1 } else { IDLE_MOST }
     must(sqlite_ffi::table_use().2 == before.2 + 1L + kept.to_int64(), "idle statements at " + i.to_string())
   }
+  let want_sum = IDLE_MOST * (IDLE_MOST + 1) / 2
   match other.all("SELECT sum(n) FROM t") {
-    sql::SqlResult::Ok(rows) => must(sql::col_int(rows[0], 0) == 36, "each literal used its own SQL")
+    sql::SqlResult::Ok(rows) => must(sql::col_int(rows[0], 0) == want_sum, "each literal used its own SQL")
     sql::SqlResult::Err(e) => panic(e.message)
   }
   match db.run("DROP TABLE t") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
-  must(sqlite_ffi::table_use().2 == before.2 + 1L, "DDL released this connection's statements")
+  // (left: the other connection's write and its read)
+  must(sqlite_ffi::table_use().2 == before.2 + 2L, "DDL released this connection's statements")
   match db.exec("CREATE TABLE t (k TEXT PRIMARY KEY, n INTEGER CHECK(n > 0))") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
   match other.run(q, [base_codec::json_str("new")]) {
     sql::SqlResult::Err(e) => must(e.message.contains("CHECK constraint failed"), e.message)
@@ -395,7 +410,7 @@ test "idle writes use exact SQL, stay on one connection and release their slots 
   }
   one_write(db, "REPLACE INTO t VALUES (?, 1)", [base_codec::json_str("new")])
   one_write(other, "DELETE FROM t WHERE k = ?", [base_codec::json_str("new")])
-  must(sqlite_ffi::table_use().2 == before.2 + 2L, "two connections with idle writes")
+  must(sqlite_ffi::table_use().2 == before.2 + 3L, "two connections with idle writes (and the other's read)")
   match sql::delete_db(s.sh, "kernel") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
   let deleted = sqlite_ffi::table_use()
   must(deleted.0 == before.0 && deleted.2 == before.2, "delete released both connections and the keeper")

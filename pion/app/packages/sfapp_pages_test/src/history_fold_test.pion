@@ -56,7 +56,7 @@ test "an agent's history on 小屏 opens on a message longer than its fold, cut 
 ///|
 /// A page of an agent's work: groups of three calls, each call's output long, and every third a message longer than
 /// its fold.
-fn pressed_history() -> codec::Json {
+fn pressed_history(message? : String) -> codec::Json {
   let items : Array[codec::Json] = []
   let long = StringBuilder()
   for q in 0..<30 {
@@ -72,7 +72,7 @@ fn pressed_history() -> codec::Json {
   }
   for j in 0..<30 {
     let body : codec::Json = if j % 3 == 1 {
-      codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("received")), ("content", codec::Json::Object(collections::ordered_map_from_array([("tasks", codec::Json::Array([])), ("messages", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("m\{j}")), ("from", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("林")), ("bound", codec::Json::False)]))), ("text", codec::Json::String("消息 \{j}\n" + long.to_string()))]))]))])))]))
+      codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("received")), ("content", codec::Json::Object(collections::ordered_map_from_array([("tasks", codec::Json::Array([])), ("messages", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("m\{j}")), ("from", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("林")), ("bound", codec::Json::False)]))), ("text", codec::Json::String(message.unwrap_or("消息 \{j}\n" + long.to_string())))]))]))])))]))
     } else {
       codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("group")), ("content", codec::Json::Object(collections::ordered_map_from_array([("summary", codec::Json::String("读了文件 \{j}")), ("title", codec::Json::String("读取")), ("failures", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("pending", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([step(j, 0), step(j, 1), step(j, 2)]))])))]))
     }
@@ -83,10 +83,10 @@ fn pressed_history() -> codec::Json {
 
 ///|
 /// The history of `pressed_history` open on 小屏.
-fn pressed_tester() -> ui::Tester {
+fn pressed_tester(message? : String) -> ui::Tester {
   sfapp::new_run()
   let base = sffixture::fixture("chat")
-  let history = pressed_history()
+  let history = pressed_history(message?=message)
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
     if name == "history" {
       sfbase::Topic::{ value: Some(history), error: Option::None, version: 1 }
@@ -146,4 +146,122 @@ test "what is pressed in an agent's history to open or shut stays where it was p
       }
     }
   }
+}
+
+///|
+fn history_turn(y : Double) -> Double {
+  let tree = collections::opt_unwrap(ui::view_tree())
+  for d in tree.drawn() {
+    if (d.y - y).abs() < 10.0 && tree.drawn_name(d.id).contains("/icon/chevron-down/") {
+      return d.turn / -3.141592653589793
+    }
+  }
+  panic("missing disclosure arrow")
+}
+
+///|
+/// Follow the next row through a complete close and a pair of interrupted presses.
+test "history disclosure keeps rows at full size and turns with the exposed height" {
+  let t = pressed_tester()
+  let buttons = t.all(.Button, expanded=false)
+  guard collections::arr_search_by(buttons, fn(n) { n.label == "读了文件 18" }) is Some(i) else { panic("missing group") }
+  let (x, y, w, h) = buttons[i].rect
+  let tap = fn() { t.tap(x + w / 2.0, y + h / 2.0) }
+  let next = fn() { collections::opt_unwrap(pressed_y(t, buttons[i + 1].id)) }
+  let start = next()
+  tap()
+  t.run_for(ui::move_most_ms)
+  let travel = next() - start
+  let rows = fn() { collections::arr_filter(t.words(), fn(a) { a.0 == "读取" && a.2 > y && a.2 < start + travel }) }
+  let full = rows()
+  if full.length() != 3 || travel < 70.0 { panic("missing step rows") }
+  let check = fn() {
+    let shown = next() - start
+    if (collections::opt_unwrap(pressed_y(t, buttons[i].id)) - y).abs() > 0.5 { panic("group moved") }
+    let now = rows()
+    for j in 0..<3 {
+      if shown > full[j].2 - y {
+        if j >= now.length() || now[j].5 < 0.99 || (now[j].1 - full[j].1).abs() > 0.5 || (now[j].2 - full[j].2).abs() > 0.5 || now[j].4 != full[j].4 {
+          panic("step \{j} faded or moved")
+        }
+      }
+    }
+    if (history_turn(y) - shown / travel).abs() > 0.025 { panic("chevron left the reveal") }
+  }
+  for frames in [30, 5, 5, 30] {
+    tap()
+    for _ in 0..<frames {
+      t.run_for(t.frame_period())
+      check()
+    }
+  }
+  let top = fn(s : String) { collections::opt_unwrap(t.rect_of(s)).1 }
+  let first = top("文件 18-0.mbt")
+  let second = top("文件 18-1.mbt")
+  for _ in 0..<3 {
+    t.tap_text("文件 18-0.mbt")
+    for _ in 0..<5 { t.run_for(t.frame_period()) }
+    let angle = history_turn(first)
+    if (top("文件 18-0.mbt") - first).abs() > 0.5 || top("文件 18-1.mbt") <= second || angle <= 0.0 || angle >= 1.0 {
+      panic("nested detail lost its anchor or jumped")
+    }
+  }
+}
+
+///|
+test "history disclosure opens and closes a long message through the same clip" {
+  let t = pressed_tester()
+  let buttons = t.all(.Button, expanded=false)
+  guard collections::arr_search_by(buttons, fn(n) { n.label == "读了文件 20" }) is Some(i) else { panic("missing following group") }
+  let (x, y, w, h) = buttons[i - 1].rect
+  let tap = fn() { t.tap(x + w - 8.0, y + h / 2.0) }
+  let height = fn() -> Double {
+    let tree = collections::opt_unwrap(ui::view_tree())
+    for d in tree.drawn() {
+      if (d.y - y - 24.0).abs() < 0.5 && d.h > 50.0 { return d.h }
+    }
+    panic("missing message body")
+  }
+  let preview = height()
+  tap()
+  t.run_for(ui::move_most_ms)
+  let travel = height() - preview
+  if travel < 500.0 { panic("message did not open") }
+  for _ in 0..<3 {
+    tap()
+    for _ in 0..<5 { t.run_for(t.frame_period()) }
+    let shown = (height() - preview) / travel
+    if shown <= 0.0 || shown >= 1.0 || (history_turn(y) - shown).abs() > 0.025 { panic("message jumped or arrow lost the clip") }
+  }
+  t.run_for(ui::move_most_ms)
+  if history_turn(y) != 0.0 || height() != preview { panic("message did not return to preview") }
+}
+
+///|
+/// A short fold keeps the next event in sight even at full height. Reverse while
+/// it is still moving quickly enough to catch a discontinuity in its velocity.
+test "history disclosure carries the next event through repeated presses" {
+  let t = pressed_tester(message="一\n二\n三\n四\n五\n六\n七\n八\n九\n十")
+  let buttons = t.all(.Button, expanded=false)
+  guard collections::arr_search_by(buttons, fn(n) { n.label == "读了文件 20" }) is Some(i) else { panic("missing following group") }
+  let (x, y, w, h) = buttons[i - 1].rect
+  let tap = fn() { t.tap(x + w - 8.0, y + h / 2.0) }
+  let next = fn() { collections::opt_unwrap(t.rect_of("读了文件 20")).1 }
+  let start = next()
+  tap()
+  t.run_for(ui::move_most_ms)
+  let travel = next() - start
+  if travel < 100.0 { panic("expected ten lines") }
+  tap()
+  t.run_for(ui::move_most_ms)
+  for _ in 0..<3 {
+    tap()
+    for _ in 0..<7 {
+      t.run_for(t.frame_period())
+      let shown = next() - start
+      if (history_turn(y) - shown / travel).abs() > 0.025 { panic("next event and arrow drifted apart") }
+    }
+  }
+  t.run_for(ui::move_most_ms)
+  if (next() - start - travel).abs() > 0.5 { panic("next event did not settle") }
 }

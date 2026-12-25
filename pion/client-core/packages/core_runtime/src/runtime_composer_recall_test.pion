@@ -119,7 +119,7 @@ test "runtime: #10051 chat.said.mine of what the device holds, composer.take wit
   send(h, sess, "{\"id\":73,\"call\":\"composer.recall\",\"params\":{\"key\":\"" + key + "\",\"edits\":{\"s:3\":\"新的说法，再改\",\"s:1\":\"  \"}}}")
   send(h, sess, "{\"id\":74,\"call\":\"composer.recall\",\"params\":{\"key\":\"" + key + "\"}}")
   let kept = emitted_text()
-  rcr_must(kept.contains("\"id\":73,\"ok\":{\"version\":") && kept.contains("\"id\":74,\"ok\":{\"version\":") && kept.contains("\"edits\":{\"s:3\":\"新的说法，再改\"}}"), "kept, its empty one not: " + kept)
+  rcr_must(kept.contains("\"id\":73,\"ok\":{\"version\":") && kept.contains("\"id\":74,\"ok\":{\"version\":") && kept.contains("\"edits\":{\"s:3\":\"新的说法，再改\"}") && !kept.contains("\"s:1\""), "kept, its empty one not: " + kept)
 }
 
 test "runtime: #10051 keys.set tells the prefs topic its keymap anew" {

@@ -9,6 +9,7 @@
 
 import "base_codec"
 import "host_runtime"
+import "station_sys"
 
 fn bvv_packet(kind : Int, payload : Bytes) -> Bytes {
   let n = payload.length()
@@ -90,6 +91,10 @@ fn bvv_frames_with_chunks(chunks : Array[Bytes]) -> DesktopFrames {
     linux_keys: Map::new(),
     x11_releaser: None,
     on_close: None,
+    source_fd: -1,
+    nonblock_read: false,
+    made: ScreenMade::new("test"),
+    lasting: None,
   }
 }
 
@@ -217,6 +222,8 @@ test "parity(browser-video-encode): H264FrameQueue bounds to 4, drops orphan P-f
   let p_stale = bvv_video_payload(false, 2L, "p".to_bytes()).to_string()
   let idr2 = bvv_video_payload(true, 3L, "r".to_bytes()).to_string()
   let raw_cap = ScreenCapture::{
+    access: None,
+    made: None,
     next: fn(_first : Bool, _force : Bool) -> Result[Option[ScreenVideo], String] {
       step += 1
       if step == 1 { Ok(Some(ScreenVideo::{ config: cfg, payload: idr1 })) }
@@ -237,6 +244,9 @@ test "parity(browser-video-encode): H264FrameQueue bounds to 4, drops orphan P-f
     address: "https://example.com",
     owner: "",
     farview: false,
+    meta: None,
+    gone: None,
+    wake: None,
   }
   let wrapped = wrap_browser_h264_queue(raw_cap, fn() { wrap_key_asks += 1 })
   match (wrapped.next)(true, false) {
@@ -291,9 +301,9 @@ test "parity(browser-view): screencast_base, BrowserJpegQuality 5s congestion / 
     }
     Ok(base_codec::json_obj([]))
   }
-  let src = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", login_workspace: None, passkeys: None, frame_port: 0 }
+  let src = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", context: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0, binding_epoch: 0L }
   let clip = chrome_clipboard(BrowserClipboard::new(), req)
-  let mic = chrome_mic_port(ChromeScreenMic::new("0000"), req, fn(_m, _p) { 1 })
+  let mic = chrome_mic_port(ChromeScreenMic::new("0000",station_ops::stillfail_product()), req, fn(_m, _p) { 1 })
   let login = chrome_screen_login(ChromeScreenLogin::new(), req)
   let pk = chrome_screen_passkeys(ChromeScreenPasskeys::new("0000"), false, fn(_r) { false }, req)
   let doc = base_codec::json_obj([("maxWidth", base_codec::json_int(2560)), ("maxHeight", base_codec::json_int(1600))])
@@ -427,9 +437,9 @@ test "parity(browser): screencast_base quality/fit matrix, TabView.rate JPEG fal
     }
     Ok(base_codec::json_obj([]))
   }
-  let src = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", login_workspace: None, passkeys: None, frame_port: 0 }
+  let src = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", context: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0, binding_epoch: 0L }
   let clip = chrome_clipboard(BrowserClipboard::new(), req)
-  let mic = chrome_mic_port(ChromeScreenMic::new("0000"), req, fn(_m, _p) { 1 })
+  let mic = chrome_mic_port(ChromeScreenMic::new("0000",station_ops::stillfail_product()), req, fn(_m, _p) { 1 })
   let login = chrome_screen_login(ChromeScreenLogin::new(), req)
   let pk = chrome_screen_passkeys(ChromeScreenPasskeys::new("0000"), false, fn(_r) { false }, req)
 
@@ -475,4 +485,304 @@ test "parity(browser): screencast_base quality/fit matrix, TabView.rate JPEG fal
     Some(ChromeTargetCrashed(tid, st)) => debug_assert(tid == "A" && st == "killed", "ChromeTargetNotice::of parses targetCrashed")
     _ => panic("ChromeTargetNotice::of must not drop Target.targetCrashed")
   }
+}
+
+test "parity(browser-video): wrap_browser_h264_fallback switches seamlessly to JPEG mid-stream and respects allow_jpeg and cancel" {
+  let h264_cfg = "{\"codec\":\"h264\",\"width\":640,\"height\":480}"
+  let jpeg_cfg = "{\"codec\":\"jpeg\",\"width\":640,\"height\":480}"
+  let h264_pkt = bvv_video_payload(true, 10L, "h".to_bytes()).to_string()
+  let jpeg_pkt1 = bvv_video_payload(true, 11L, "j1".to_bytes()).to_string()
+  let jpeg_pkt2 = bvv_video_payload(true, 12L, "j2".to_bytes()).to_string()
+  let jpeg_pkt3 = bvv_video_payload(true, 13L, "j3".to_bytes()).to_string()
+  let non_key_pkt = bvv_video_payload(false, 14L, "nk".to_bytes()).to_string()
+  let mk_cap = fn(next : (Bool, Bool) -> Result[Option[ScreenVideo], String]) -> ScreenCapture {
+    ScreenCapture::{
+      access: None,
+      made: None,
+      next,
+      input: fn(_a, _b, _c) { Ok(()) },
+      volume: None,
+      desktop: None,
+      browser_clip: None,
+      browser_mic: None,
+      browser_login: None,
+      browser_passkeys: None,
+      rate: None,
+      screen: "browser:fv_fallback",
+      title: "fv",
+      address: "https://example.com",
+      owner: "",
+      farview: true,
+      meta: None,
+      gone: None,
+      wake: None,
+    }
+  }
+
+  // 1) First-frame failure with allow_first_fallback=true bypasses H264FrameQueue completely:
+  // even with empty config and non-1 first payload byte, returns the exact JPEG with 1 capture + 1 encode call.
+  let mut first_cap_calls = 0
+  let mut first_enc_calls = 0
+  let mut first_closes = 0
+  let first_cap = mk_cap(fn(_first, _force) {
+    first_cap_calls += 1
+    Ok(Some(ScreenVideo::{ config: "", payload: non_key_pkt }))
+  })
+  let first_wrapped = wrap_browser_h264_fallback(
+    host_runtime::CancelToken::new(),
+    true,
+    first_cap,
+    fn(_jpeg, _force) {
+      first_enc_calls += 1
+      Err("ffmpeg unavailable")
+    },
+    fn(_bps) { () },
+    fn() { first_closes += 1 },
+  )
+  match (first_wrapped.next)(true, true) {
+    Ok(Some(f)) =>
+    debug_assert(
+      f.config == "" && f.payload == non_key_pkt && first_cap_calls == 1 && first_enc_calls == 1 && first_closes == 1,
+      "first-frame fallback bypasses H264FrameQueue and calls capture/encode once",
+    )
+    _ => panic("expected first-frame JPEG fallback")
+  }
+
+  // 2) Mid-stream force=true failure after H.264 IDR: fallback JPEG config is NEVER overwritten
+  // by H264FrameQueue's cached H.264 pending_config; on_close runs once; later frames and rate bypass encoder.
+  let mut raw_i = 0
+  let raw_cap = mk_cap(fn(_first, _force) {
+    raw_i += 1
+    if raw_i == 1 { Ok(Some(ScreenVideo::{ config: jpeg_cfg, payload: jpeg_pkt1 })) }
+    else if raw_i == 2 { Ok(Some(ScreenVideo::{ config: "", payload: jpeg_pkt2 })) }
+    else { Ok(Some(ScreenVideo::{ config: jpeg_cfg, payload: jpeg_pkt3 })) }
+  })
+  let mut enc_calls = 0
+  let mut close_calls = 0
+  let mut rate_calls = 0
+  let stop = host_runtime::CancelToken::new()
+  let wrapped = wrap_browser_h264_fallback(
+    stop,
+    true,
+    raw_cap,
+    fn(_jpeg, _force) {
+      enc_calls += 1
+      if enc_calls == 1 { Ok(ScreenVideo::{ config: h264_cfg, payload: h264_pkt }) }
+      else { Err("encoder exited mid-stream") }
+    },
+    fn(_bps) { rate_calls += 1 },
+    fn() { close_calls += 1 },
+  )
+  match (wrapped.next)(true, false) {
+    Ok(Some(f)) => debug_assert(f.config == h264_cfg && f.payload == h264_pkt, "frame 1 is H.264")
+    _ => panic("expected H.264 frame 1")
+  }
+  if let Some(r) = wrapped.rate { r(2000000) }
+  debug_assert(rate_calls == 1, "rate forwarded while H.264 active")
+  match (wrapped.next)(false, true) {
+    Ok(Some(f)) =>
+    debug_assert(
+      f.config == "" && f.payload == jpeg_pkt2 && close_calls == 1 && raw_i == 2 && enc_calls == 2,
+      "mid-stream force=true fallback keeps JPEG config untouched by H264 pending_config",
+    )
+    _ => panic("expected JPEG fallback frame 2")
+  }
+  if let Some(r) = wrapped.rate { r(1000000) }
+  debug_assert(rate_calls == 1, "rate ignored after JPEG fallback")
+  match (wrapped.next)(false, false) {
+    Ok(Some(f)) => debug_assert(f.config == jpeg_cfg && f.payload == jpeg_pkt3 && enc_calls == 2, "frame 3 bypasses closed encoder")
+    _ => panic("expected JPEG frame 3")
+  }
+
+  // 3) Upstream capture.next error propagates unchanged, never calls on_close, never calls capture.next twice.
+  let mut dead_cap_calls = 0
+  let mut dead_closes = 0
+  let dead_cap = mk_cap(fn(_first, _force) {
+    dead_cap_calls += 1
+    Err("Farview closed its frame port")
+  })
+  let on_cap_err = wrap_browser_h264_fallback(
+    host_runtime::CancelToken::new(),
+    true,
+    dead_cap,
+    fn(_jpeg, _force) { Ok(ScreenVideo::{ config: h264_cfg, payload: h264_pkt }) },
+    fn(_bps) { () },
+    fn() { dead_closes += 1 },
+  )
+  match (on_cap_err.next)(false, false) {
+    Err(e) =>
+    debug_assert(
+      e == "Farview closed its frame port" && dead_cap_calls == 1 && dead_closes == 0,
+      "upstream capture error does not trigger fallback or re-call capture",
+    )
+    _ => panic("expected upstream capture Err")
+  }
+
+  // 4) Helper mode (allow_first_fallback=false, encode_keyframe=Some):
+  // 4a) First frame failure returns Err so outer browser_h264 can fall through to BrowserFfmpeg.
+  let mut hf_closes = 0
+  let helper_first_fail = wrap_browser_h264_fallback(
+    host_runtime::CancelToken::new(),
+    true,
+    mk_cap(fn(_f, _k) { Ok(Some(ScreenVideo::{ config: jpeg_cfg, payload: jpeg_pkt1 })) }),
+    fn(_jpeg, _force) { Err("helper init failed") },
+    fn(_bps) { () },
+    fn() { hf_closes += 1 },
+    encode_keyframe=Some(fn() { Err("unused") }),
+    allow_first_fallback=false,
+  )
+  debug_assert((helper_first_fail.next)(true, false).is_err() && hf_closes == 0, "helper first-frame failure does not fall back to JPEG")
+
+  // 4b) Mid-stream force=true encode_keyframe failure closes helper once and pulls fresh JPEG with force=true.
+  let mut hkf_cap_calls = 0
+  let mut hkf_last_force = false
+  let mut hkf_closes = 0
+  let helper_kf = wrap_browser_h264_fallback(
+    host_runtime::CancelToken::new(),
+    true,
+    mk_cap(fn(_first, force) {
+      hkf_cap_calls += 1
+      hkf_last_force = force
+      let pkt = if hkf_cap_calls == 1 { jpeg_pkt1 } else { jpeg_pkt2 }
+      Ok(Some(ScreenVideo::{ config: jpeg_cfg, payload: pkt }))
+    }),
+    fn(_jpeg, _force) { Ok(ScreenVideo::{ config: h264_cfg, payload: h264_pkt }) },
+    fn(_bps) { () },
+    fn() { hkf_closes += 1 },
+    encode_keyframe=Some(fn() { Err("helper keyframe crashed") }),
+    allow_first_fallback=false,
+  )
+  match (helper_kf.next)(true, false) {
+    Ok(Some(f)) => debug_assert(f.config == h264_cfg, "helper frame 1 H.264")
+    _ => panic("expected helper frame 1")
+  }
+  match (helper_kf.next)(false, true) {
+    Ok(Some(f)) =>
+    debug_assert(
+      f.config == jpeg_cfg && f.payload == jpeg_pkt2 && hkf_closes == 1 && hkf_cap_calls == 2 && hkf_last_force,
+      "helper keyframe failure closes encoder and pulls fresh JPEG with force=true",
+    )
+    _ => panic("expected helper keyframe JPEG fallback")
+  }
+
+  // 4c) Mid-stream normal frame failure closes helper once and returns pending_jpeg without extra capture.next.
+  let mut hm_cap_calls = 0
+  let mut hm_enc_calls = 0
+  let mut hm_closes = 0
+  let helper_mid = wrap_browser_h264_fallback(
+    host_runtime::CancelToken::new(),
+    true,
+    mk_cap(fn(_first, _force) {
+      hm_cap_calls += 1
+      let pkt = if hm_cap_calls == 1 { jpeg_pkt1 } else { jpeg_pkt2 }
+      Ok(Some(ScreenVideo::{ config: jpeg_cfg, payload: pkt }))
+    }),
+    fn(_jpeg, _force) {
+      hm_enc_calls += 1
+      if hm_enc_calls == 1 { Ok(ScreenVideo::{ config: h264_cfg, payload: h264_pkt }) }
+      else { Err("helper encode crashed") }
+    },
+    fn(_bps) { () },
+    fn() { hm_closes += 1 },
+    encode_keyframe=Some(fn() { Ok(ScreenVideo::{ config: h264_cfg, payload: h264_pkt }) }),
+    allow_first_fallback=false,
+  )
+  match (helper_mid.next)(true, false) {
+    Ok(Some(f)) => debug_assert(f.config == h264_cfg, "helper_mid frame 1 H.264")
+    _ => panic("expected helper_mid frame 1")
+  }
+  match (helper_mid.next)(false, false) {
+    Ok(Some(f)) =>
+    debug_assert(
+      f.config == jpeg_cfg && f.payload == jpeg_pkt2 && hm_closes == 1 && hm_cap_calls == 2,
+      "helper normal-frame failure returns pending_jpeg with no extra capture.next",
+    )
+    _ => panic("expected helper_mid JPEG fallback")
+  }
+
+  // 5) allow_jpeg=false propagates encoder error without fallback.
+  let mut h264_only_closes = 0
+  let h264_only = wrap_browser_h264_fallback(
+    host_runtime::CancelToken::new(),
+    false,
+    raw_cap,
+    fn(_jpeg, _force) { Err("encoder died") },
+    fn(_bps) { () },
+    fn() { h264_only_closes += 1 },
+  )
+  debug_assert((h264_only.next)(true, false).is_err() && h264_only_closes == 0, "h264-only does not fall back to JPEG")
+
+  // 6) Cancelled stop token propagates error without fallback.
+  let cancelled_stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(cancelled_stop)
+  let mut cancelled_closes = 0
+  let on_cancel = wrap_browser_h264_fallback(
+    cancelled_stop,
+    true,
+    raw_cap,
+    fn(_jpeg, _force) { Err("cancelled") },
+    fn(_bps) { () },
+    fn() { cancelled_closes += 1 },
+  )
+  debug_assert((on_cancel.next)(true, false).is_err() && cancelled_closes == 0, "cancelled stream does not fall back to JPEG")
+}
+
+test "parity(browser-video): browser_h264 startup selection propagates first-frame capture error without retrying capture" (w : World) {
+  station_sys::set_world(w)
+  let opts = desktop_video_options(base_codec::json_obj([
+    ("codecs", base_codec::json_arr([base_codec::json_str("h264"), base_codec::json_str("jpeg")])),
+    ("fps", base_codec::json_int(30)),
+  ]))
+  let mut cap_calls = 0
+  let failing_cap = ScreenCapture::{
+    access: None,
+    made: None,
+    next: fn(_first : Bool, _force : Bool) -> Result[Option[ScreenVideo], String] {
+      cap_calls += 1
+      Err("Farview frame port closed before first picture")
+    },
+    input: fn(_a, _b, _c) { Ok(()) },
+    volume: None,
+    desktop: None,
+    browser_clip: None,
+    browser_mic: None,
+    browser_login: None,
+    browser_passkeys: None,
+    rate: None,
+    screen: "browser:fv_cap_err",
+    title: "fv",
+    address: "https://example.com",
+    owner: "",
+    farview: true,
+    meta: None,
+    gone: None,
+    wake: None,
+  }
+  let mut capture_failed = false
+  let mut fallback_served = false
+  let serve = fn(cap : ScreenCapture) -> Result[Unit, String] {
+    let _ = cap.first_picture()?
+    Ok(())
+  }
+  let encoded = browser_h264(
+    w,
+    host_runtime::CancelToken::new(),
+    "/nonexistent-data-dir",
+    "/nonexistent-assets-dir",
+    opts,
+    2000000,
+    failing_cap,
+    serve,
+    on_capture_error=Some(fn() { capture_failed = true }),
+  )
+  let final_res = if encoded.is_ok() || capture_failed {
+    encoded
+  } else {
+    fallback_served = true
+    serve(failing_cap)
+  }
+  debug_assert(final_res.is_err(), "first-frame capture error returns Err")
+  debug_assert(capture_failed, "on_capture_error fired on upstream capture failure")
+  debug_assert(!fallback_served, "startup selector must not retry serve(capture) after upstream capture failure")
+  debug_assert(cap_calls == 1, "capture.next must be called exactly once")
 }

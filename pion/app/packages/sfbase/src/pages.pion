@@ -28,6 +28,7 @@ pub enum Page {
   PreviewFile(String, String, String, String)
   History(ChatRef, String, Option[Int])
   NewChat
+  RemoteConnect
   Place(String)
   Setting(settings::Route)
   Screen(ScreenAt)
@@ -1053,12 +1054,32 @@ fn page_chat_view_read(source : Source, chat : ChatRef, value : Option[ChatView]
 ///|
 /// The view of chat `chat` that page source `source` last read, where it is a page's (page_entry_source) and still
 /// live: what a page taken back from the stack's kept left shows while its chat, asked again, waits for the core's
-/// first answer (chat_view_now). None for a page that never read it (one opened cold).
+/// first answer (chat_view_now). None for a page that never read it (one opened cold). A source owned by a node of
+/// the page (its panel's, a panel tab's: Source::owned_by_parkable) reads what its page kept: by its own alone it
+/// would find none, and the panel woken with the page would show no tab and nothing while the page shows what it kept.
 fn page_chat_view_kept(source : Source, chat : ChatRef) -> Option[ChatView] {
+  let mut at = source
+  // (bounded: a chain of owned sources is as deep as the nodes that own them, never a loop)
+  for _ in 0..<16 {
+    match page_chat_view_kept_at(at, chat) {
+      Some(found) => return found
+      Option::None => ()
+    }
+    match source_owner_parent(at) {
+      Some(parent) => at = parent
+      Option::None => return Option::None
+    }
+  }
+  Option::None
+}
+
+///|
+/// Some(what live page source `source` kept of chat `chat`) where it is a page's that read it, else None.
+fn page_chat_view_kept_at(source : Source, chat : ChatRef) -> Option[Option[ChatView]] {
   { let it = collections::ordered_map_iter_lazy(page_sources); while true { match (it.next)() { Some((_, sources)) => {
     for current in sources {
       if current.active && physical_equal(current.source, source) && page_source_read_page(current, .Chat(chat)) {
-        return current.chat_view
+        return Some(current.chat_view)
       }
     }
   }, None => break } } }
@@ -1183,7 +1204,7 @@ pub fn terminal_with_chat(id : String, chat : String) -> String {
 ///|
 /// What page `p` is, by its kind alone: a name out of a fixed set written here, never a chat's, station's, session's,
 /// file's, job's or person's id, name, title or path, nor anything typed. What the window thread's hang reports sent
-/// say of the page shown (shown_kind, mbui's journal_shows) and the device's performance record says too.
+/// say of the page shown (shown_kind, Invar's journal_shows) and the device's performance record says too.
 /// Each is a constructor's literal; a place, data, only as one of `bar_places` (else `other`); a page of the settings
 /// as its route's constructor alone (setting_kind). sfapp's shown_wbtest holds every name a screen comes to.
 pub fn page_kind(p : Page) -> String {
@@ -1200,6 +1221,7 @@ pub fn page_kind(p : Page) -> String {
     .PreviewFile(_, _, _, _) => "PreviewFile"
     .History(_, _, _) => "History"
     .NewChat => "NewChat"
+    .RemoteConnect => "RemoteConnect"
     Page::Place(place) => "Place " + place_kind(place)
     .Setting(r) => "Setting " + setting_kind(r)
     Page::Screen(_) => "Screen"
@@ -1224,6 +1246,7 @@ fn place_kind(place : String) -> String {
     "usage" => "usage"
     "archive" => "archive"
     "vault" => "vault"
+    "monoid-link" => "monoid-link"
     _ => "other"
   }
 }
@@ -1236,10 +1259,11 @@ fn setting_kind(r : settings::Route) -> String {
     .Me => "Me"
     .Appearance => "Appearance"
     .Experimental => "Experimental"
-    .Projects => "Projects"
-    .Project(_) => "Project"
+    .Classic => "Classic"
+    .Tags => "Tags"
     .Fonts => "Fonts"
     .Workspace => "Workspace"
+    .Members => "Members"
     .Security => "Security"
     .SecurityOpen => "SecurityOpen"
     .Vault => "Vault"
@@ -1269,10 +1293,8 @@ fn setting_kind(r : settings::Route) -> String {
     .NewProfile(_) => "NewProfile"
     .ProfileAccount(_) => "ProfileAccount"
     .VaultItems => "VaultItems"
+    .VaultGrants => "VaultGrants"
     .VaultItem(_, _) => "VaultItem"
-    .AutoDecisions => "AutoDecisions"
-    .AutoCompletion => "AutoCompletion"
-    .AutoPolicy(_) => "AutoPolicy"
     .BarSettings => "BarSettings"
     .KeptFiles => "KeptFiles"
     .KeptChat(_, _) => "KeptChat"
@@ -1282,6 +1304,7 @@ fn setting_kind(r : settings::Route) -> String {
     .General => "General"
     settings::Route::Network => "Network"
     .LocalStation => "LocalStation"
+    .Skydive => "Skydive"
     .Notifications => "Notifications"
     .Permissions => "Permissions"
     .Progress => "Progress"
@@ -1297,7 +1320,8 @@ fn setting_kind(r : settings::Route) -> String {
 ///|
 /// What the app shows as a whole (sfapp's shown_now says which): before it can show a workspace (the splash, the
 /// accounts or workspaces still read or failing), the way in signed out, the landing with no workspace, a share sheet
-/// over another app, or a page (the stack's top, the page the pane lands on on 中屏 and 大屏; a window of its own's).
+/// over another app, the Christmas recap over the whole window (at which of its stages, sfnoel's recap_stage), or a
+/// page (the stack's top, the page the pane lands on on 中屏 and 大屏; a window of its own's).
 
 #derive(Eq)
 pub enum Shown {
@@ -1305,18 +1329,20 @@ pub enum Shown {
   SignIn
   Landing
   Share
+  Recap(String)
   Shows(Page)
 }
 
 ///|
 /// What the app shows by its kind alone (page_kind's for a page): what it tells the window thread's journal as that
-/// changes (mbui's journal_shows), which its hang reports and the device's performance record say.
+/// changes (Invar's journal_shows), which its hang reports and the device's performance record say.
 pub fn shown_kind(s : Shown) -> String {
   match s {
     .Starting => "Starting"
     .SignIn => "Sign in"
     .Landing => "Landing"
     .Share => "Share"
+    .Recap(stage) => "Recap \{stage}"
     .Shows(p) => page_kind(p)
   }
 }
@@ -1392,7 +1418,12 @@ fn enqueue_left_page(serial : Int, p : Page, chat : Option[LeftPageChat]) -> Uni
   left_page_serials.set(index, serial)
   left_pages_cancelled.remove(index)
   match p {
-    .Chat(_) => left_page_sources.set(index, chat)
+    .Chat(r) => {
+      left_page_sources.set(index, chat)
+      // (handed to this shell's window ahead of its page, the page left before a frame drew it: let go of there as that
+      // page would have, while the shell it left is still the one in place: window_chat.pion's chat_focus_handoff_cancel)
+      chat_focus_handoff_cancel(current_shell(), r) |> ignore
+    }
     _ => ()
   }
   left_pages.push(p)
@@ -1521,6 +1552,7 @@ fn shelf_kind_allowed(kind : String) -> Bool {
   k == "files" ||
   k == "place/files" ||
   k == "place/remote" ||
+  k == "place/attention" ||
   k == "place/stations" ||
   k == "place/profiles" ||
   k == "place/connects" ||
@@ -1583,8 +1615,7 @@ fn setting_way(r : settings::Route) -> Array[settings::Route] {
     .Hub => [.Stations]
     .Scheduling => [.Stations]
     .MemoryDoc(a, _, _) => [.Memories, .Memory(a)]
-    .AutoCompletion => [.AutoDecisions]
-    .AutoPolicy(_) => [.AutoDecisions, .AutoCompletion]
+    .VaultGrants => [.Vault]
     .ProfilesOverview | .ProfilesManage("") => [.Profiles("")]
     .ProfilesManage(a) => [.Stations, .Station(a), .Profiles(a)]
     _ => []
@@ -1629,20 +1660,46 @@ pub fn open_chat(r : ChatRef) -> Unit {
 }
 
 ///|
-/// Page `p` opened, where the layout has it (Shell's `open`: the pane table): what pages, links
-/// and the app's own doings call, never the stack themselves.
-pub fn open_page(p : Page) -> Unit {
+fn open_page_inner(p : Page, note_full : Bool) -> Unit {
   if window_front(p) {
     return
   }
+  // (a sign-in's screen a window of its own; a station's screen or terminal a tab of 远程's (the wide frame's, put in
+  // place; a phone's, on the stack over what it was opened from): Shell's `window`)
+  if (shell.v.window)(p) {
+    return
+  }
+  open_page_here_inner(p, note_full)
+}
+
+///|
+fn open_page_here_inner(p : Page, note_full : Bool) -> Unit {
   // (a chat of a workspace another window shows live: opened there, that window to the front: window_workspace.pion)
   match p {
-    .Chat(r) if in_workspace_window(settings::workspace_of(r.station), fn() { open_page(p) }) => return
+    .Chat(r) if in_workspace_window(settings::workspace_of(r.station), fn() { open_page_inner(p, note_full) }) => return
     _ => ()
   }
-  full_page_noted(p)
+  if note_full {
+    full_page_noted(p)
+  } else {
+    full_page.v = Option::None
+  }
   history_act(fn() { (shell.v.open)(p) })
   first_window_front()
+}
+
+///|
+/// Page `p` opened, where the layout has it (Shell's `open`: the pane table): what pages, links
+/// and the app's own doings call, never the stack themselves.
+pub fn open_page(p : Page) -> Unit {
+  open_page_inner(p, true)
+}
+
+///|
+/// Page `p` opened in the app's window, where the layout has it there (open_page's, never sent to a window of its own:
+/// a page taken back from its window, window_page_on_top).
+pub fn open_page_here(p : Page) -> Unit {
+  open_page_here_inner(p, true)
 }
 
 ///|
@@ -1664,7 +1721,7 @@ pub fn first_window_front() -> Unit {
 /// later or on one screen alone is its build's (sfapp's declared_read_wbtest holds each said here read at rest, and
 /// the frame that builds it asking nothing more).
 ///
-/// A bridge while pages are built by the old view, as opens_ahead_node's is (apps/mbui/AGENTS.md): only for a page the
+/// A bridge while pages are built by the old view, as opens_ahead_node's is (the MoonBit app's AGENTS.md): only for a page the
 /// old view builds whose first screen reads the core (the chat's, so far; another added only with the coordinator of
 /// the migration, 2026-11-12), not a table every page is put in. A page made as nodes says what it reads where it is
 /// made, and goes from here then.
@@ -1685,6 +1742,9 @@ pub fn page_opens(p : Page, ask : (String, collections::OrderedMap[String, codec
 /// layout has it (Shell's `open_over`).
 pub fn open_page_over(p : Page) -> Unit {
   if window_front(p) {
+    return
+  }
+  if (shell.v.window)(p) {
     return
   }
   // (a chat of a workspace another window shows live: opened there, that window to the front: window_workspace.pion)
@@ -1726,12 +1786,27 @@ pub struct DriveAt {
 /// As at the start: Home alone on the stack, nothing chosen here yet, nothing said, no page left (the app's reset; a
 /// toast's count goes on, as before it was here).
 pub fn reset() -> Unit {
+  local_space_reset()
+  surfaces.clear()
+  core_stalled.set(false)
   // (the first window's shell in place, no other's: window_shell.pion)
   window_shells_reset()
   security_return.set(None)
   back_hold_reset()
   restart_interrupted_gone.clear(loc="src/sfbase/pages.pion@stillfail")
   workspace_stations_known.clear()
+  if !workspace_org_known.is_empty() {
+    workspace_org_known.clear()
+    workspace_org_version.set(workspace_org_version.untracked() + 1)
+  }
+  if !workspace_ui_config_known.is_empty() {
+    workspace_ui_config_known.clear()
+    workspace_ui_config_version.set(workspace_ui_config_version.untracked() + 1)
+  }
+  if workspace_policy_reset() {
+    workspace_org_version.set(workspace_org_version.untracked() + 1)
+    workspace_ui_config_version.set(workspace_ui_config_version.untracked() + 1)
+  }
   workspaces_made.v = Option::None
   app.nav.clear_side_tables()
   app.nav = new_nav()
@@ -1750,6 +1825,7 @@ pub fn reset() -> Unit {
   history_reset()
   last_reset()
   ahead_reset()
+  remote_space_reset()
   remote_tabs_reset()
   switch_reset()
   app.picked.set("")
@@ -1820,6 +1896,7 @@ pub fn reset() -> Unit {
   // a file open over the pages, what it flew from and kept (viewer.mbt, viewer_marks.mbt)
   file_viewer_reset()
   machine_here.v = Option::None
+  machine_said.v = Option::None
   // a station's screens' cards live in a chat (screen_links.mbt)
   peeks_reset()
   // visualizations drawn, one open over the whole window, words they asked to send (viz_page.mbt)
@@ -1842,7 +1919,9 @@ pub fn reset() -> Unit {
   relay_reset()
   // the messages chats are to go to (jump.mbt)
   go_tos.clear()
+  go_tos_rev.clear()
   go_to_passages.clear()
+  go_to_asks.clear()
   go_to_words.clear()
   go_to_elsewhere.clear()
   go_to_around.clear()
@@ -1860,9 +1939,12 @@ pub fn reset() -> Unit {
   absolute_times.set(false)
   // whether the board or Cmd-click quote is enabled
   board_feature.set(false)
+  remote_workspace_feature.set(false)
   cmd_quote_feature.set(false)
-  rate_overlay_feature.set(false)
   plugins_feature.set(false)
+  agent_click_model_feature.set(false)
+  christmas_recap_feature.set(false)
+  classic_snapshot.set(classic_snapshot_empty())
   // a chat's messages out of avatars (emit.mbt)
   emits.clear()
   chat_foot_dropped.set(Option::None)
@@ -1878,8 +1960,7 @@ pub fn reset() -> Unit {
   // what the settings' core keeps (settings_core.mbt, notices.mbt, faces.mbt, bars.mbt)
   reporting_host.set(Option::None)
   reporting_said.set(Option::None)
-  core_mode_host.set(Option::None)
-  core_mode_said.set(0)
+  reporting_press.set(0)
   notices_reset()
   live_watch_reset()
   faces_reset()
@@ -1893,14 +1974,12 @@ pub fn reset() -> Unit {
   shell.v = bare_shell()
   beside_room_now.set(false)
   tab_full_reset()
-  // the page shown alone in a window of its own (window.mbt) and remote workbench tabs (remote_tabs.mbt)
+  // the page shown alone in a window of its own (window.mbt)
   lone_page.v = Option::None
   first_lone.v = Option::None
   lone_shown.v = signals::signal(Option::None)
-  remote_tabs_reset()
   windows_open.clear()
-  windows_here_show.clear()
-  windows_here_owner.clear()
+  windows_here_reset()
   windows_here_version.set(0)
   startup_window_owner.v = Option::None
   windows_here_opening_owner.v = Option::None
@@ -1923,10 +2002,8 @@ pub fn back_label(p : Page) -> String {
     .Setting(settings::Route::McpServers) => sf::t("web-pages.stations.mcp")
     .Setting(settings::Route::Jobs) => sf::t("web-pages.jobs.title")
     .Setting(settings::Route::Presets) => sf::t("web-pages.presets.title")
-    .Setting(settings::Route::AutoDecisions) => sf::t("web-pages.automaticDecisions.title")
-    .Setting(settings::Route::AutoCompletion) => sf::t("web-pages.automaticDecisions.completion")
     .Setting(settings::Route::Progress) => sf::t("web-pages.progress.title")
-    .Setting(settings::Route::Archiving) => sf::t("web-pages.archiving.titleWithDecisions")
+    .Setting(settings::Route::Archiving) => sf::t("web-pages.archiving.title")
     .Setting(settings::Route::Backup) => sf::t("web-pages.backup.title")
     .Setting(settings::Route::Shortcuts) => sf::t("web-main.shortcuts.title")
     .Setting(settings::Route::General) => sf::t("web-pages.settings.nav.general")
@@ -1935,6 +2012,7 @@ pub fn back_label(p : Page) -> String {
     .Setting(settings::Route::Security) => sf::t("web-pages.security.title")
     .Setting(settings::Route::Vault) => sf::t("web-pages.vault.title")
     .Setting(settings::Route::VaultItems) => sf::t("web-pages.vault.all")
+    .Setting(settings::Route::VaultGrants) => sf::t("web-pages.vault.grants.title")
     .Setting(settings::Route::KeptFiles) => sf::t("android-settings.files.title")
     .Setting(settings::Route::Connects(_)) | Page::Place("connects") => sf::t("android-settings.connects.title")
     // (the stations' and the profiles' lists, as their old pages said them to what they led to: an account on several
@@ -1951,6 +2029,7 @@ pub fn back_label(p : Page) -> String {
     Page::Place("remote") => sf::t("web-main.rail.remote")
     Page::Place("usage") => sf::t("web-pages.settings.nav.usage")
     Page::Place("vault") => sf::t("android-settings.vault.title")
+    Page::Place("monoid-link") => sf::t("android-misc.bar.place.monoid-link")
     .WebPage(at) => web_page_title(at)
     _ => sf::t("common.back")
   }

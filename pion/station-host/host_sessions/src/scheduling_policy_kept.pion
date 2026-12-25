@@ -1,0 +1,172 @@
+// `scheduling_policy` as a connection last read it, kept by connection (`sql_db::Db::conn_token`, never given to another) while
+// nothing could have changed it: no other connection committed to the file (`PRAGMA data_version`) and this one wrote
+// nothing that may touch the table (`sql_db::Db::table_generation`, which every rollback, DDL, write of a table it
+// cannot name, backup and close moves too). Every account pick, summary, overview and placement asked the table again
+// though it changes only as a policy is kept. What is kept is each workspace asked: its row whole (or that it has
+// none), or, where only its mark was read (`sched_route_kept`), that mark alone; at most `SCHED_POLICY_KEPT_WS_MOST`
+// of each. Nothing is read from or put here inside a transaction (its own writes may yet roll back), nor a read that
+// failed. At most `SCHED_POLICY_KEPT_MOST` connections', the one asked longest ago let go first. Values put under the
+// lock are made by the putting thread, and copied as they are taken out.
+
+import "sql_db"
+
+let SCHED_POLICY_KEPT_MOST : Int = 16
+
+let SCHED_POLICY_KEPT_WS_MOST : Int = 64
+
+struct SchedPolicyKept {
+  data_version : Int64
+  table_gen : Int64
+  // `Some(p)`: the workspace's row; `None`: it has none.
+  by_ws : Map[String, Option[SchedPolicy]]
+  // `SchedPolicy::mark` of a workspace's row where its text was not read.
+  by_mark : Map[String, String]
+  tick : Int64
+}
+
+struct SchedPolicyKeptBook {
+  kept : Map[Int64, SchedPolicyKept]
+  mut tick : Int64
+}
+
+let SCHED_POLICY_KEPT : Mutex[SchedPolicyKeptBook] = Mutex::new(SchedPolicyKeptBook::{ kept: Map::new(), tick: 0L })
+
+fn sched_policy_copy(row : Option[SchedPolicy]) -> Option[SchedPolicy] {
+  match row { Some(p) => Some(SchedPolicy::{ epoch: p.epoch, hash: own_str(p.hash), text: own_str(p.text) }); None => None }
+}
+
+// The file's and the table's marks as this connection stands now, where something may be kept of it or taken from it:
+// none in a transaction, on a closed connection, or where `PRAGMA data_version` cannot be read.
+fn sched_policy_marks(db : sql_db::Db) -> Option[(Int64, Int64)] {
+  if db.is_closed() || !db.autocommit() {
+    return None
+  }
+  match db.data_version() { Ok(dv) => Some((dv, db.table_generation("scheduling_policy"))); Err(_) => None }
+}
+
+// Whether neither the file nor the table could have moved since `before` was taken.
+fn sched_policy_still(db : sql_db::Db, before : (Int64, Int64)) -> Bool {
+  db.autocommit() && !db.is_closed() && db.table_generation("scheduling_policy") == before.1 && (match db.data_version() { Ok(after) => after == before.0; Err(_) => false })
+}
+
+// Under the lock: this connection's entry where it still stands at `(dv, tg)`, marked asked now.
+fn sched_policy_hit(book : SchedPolicyKeptBook, id : Int64, dv : Int64, tg : Int64) -> Option[SchedPolicyKept] {
+  match book.kept.get(id) {
+    Some(e) if e.data_version == dv && e.table_gen == tg => {
+      book.tick += 1L
+      let now = SchedPolicyKept::{ ..e, tick: book.tick }
+      book.kept.set(id, now)
+      Some(now)
+    }
+    _ => None
+  }
+}
+
+/// `ws`'s row as kept of this connection at `marks` (`sched_policy_marks(db)`): `Some(None)` where it is known to have
+/// none, `None` where nothing is kept of it.
+fn sched_policy_try_cached_at(db : sql_db::Db, ws : String, marks : Option[(Int64, Int64)]) -> Option[Option[SchedPolicy]] {
+  let (dv, tg) = marks?
+  let id = db.conn_token()
+  let mut out : Option[Option[SchedPolicy]] = None
+  SCHED_POLICY_KEPT.with_lock(fn(book) {
+    out = match sched_policy_hit(book, id, dv, tg) {
+      Some(e) => match e.by_ws.get(ws) { Some(row) => Some(sched_policy_copy(row)); None => None }
+      None => None
+    }
+  })
+  out
+}
+
+/// `ws`'s row as kept of this connection where it still stands: `Some(None)` where it is known to have none, `None`
+/// where nothing is kept of it.
+fn sched_policy_try_cached(db : sql_db::Db, ws : String) -> Option[Option[SchedPolicy]] {
+  sched_policy_try_cached_at(db, ws, sched_policy_marks(db))
+}
+
+/// `ws`'s mark (`SchedPolicy::mark`) as kept of this connection at `marks` (`sched_policy_marks(db)`), read alone or
+/// with its row (`None`: nothing kept, or it has no row).
+fn sched_policy_try_mark_at(db : sql_db::Db, ws : String, marks : Option[(Int64, Int64)]) -> Option[String] {
+  let (dv, tg) = marks?
+  let id = db.conn_token()
+  let mut out : Option[String] = None
+  SCHED_POLICY_KEPT.with_lock(fn(book) {
+    out = match sched_policy_hit(book, id, dv, tg) {
+      Some(e) => match e.by_ws.get(ws) {
+        Some(Some(p)) => Some(own_str(p.mark()))
+        Some(None) => None
+        None => match e.by_mark.get(ws) { Some(m) => Some(own_str(m)); None => None }
+      }
+      None => None
+    }
+  })
+  out
+}
+
+/// `ws`'s mark (`SchedPolicy::mark`) as kept of this connection where it still stands, read alone or with its row
+/// (`None`: nothing kept, or it has no row).
+fn sched_policy_try_mark(db : sql_db::Db, ws : String) -> Option[String] {
+  sched_policy_try_mark_at(db, ws, sched_policy_marks(db))
+}
+
+// Under the lock: room for one more connection, the one asked longest ago let go.
+fn sched_policy_room(book : SchedPolicyKeptBook, id : Int64) -> Unit {
+  if book.kept.contains(id) || book.kept.length() < SCHED_POLICY_KEPT_MOST {
+    return
+  }
+  let mut oldest : Option[(Int64, Int64)] = None
+  for k in book.kept.keys() {
+    match book.kept.get(k) {
+      Some(e) => match oldest {
+        Some((_, at)) if at <= e.tick => ()
+        _ => oldest = Some((k, e.tick))
+      }
+      None => ()
+    }
+  }
+  match oldest { Some((k, _)) => book.kept.remove(k); None => () }
+}
+
+// Under the lock: this connection's entry at `(dv, tg)`, made anew (what was kept at other marks let go) where it has
+// none there.
+fn sched_policy_entry(book : SchedPolicyKeptBook, id : Int64, dv : Int64, tg : Int64) -> SchedPolicyKept {
+  match book.kept.get(id) {
+    Some(e) if e.data_version == dv && e.table_gen == tg => e
+    _ => {
+      sched_policy_room(book, id)
+      SchedPolicyKept::{ data_version: dv, table_gen: tg, by_ws: Map::new(), by_mark: Map::new(), tick: 0L }
+    }
+  }
+}
+
+fn sched_policy_keep_ws(id : Int64, dv : Int64, tg : Int64, ws : String, row : Option[SchedPolicy]) -> Unit {
+  let key = own_str(ws)
+  let owned = sched_policy_copy(row)
+  SCHED_POLICY_KEPT.with_lock(fn(book) {
+    let e = sched_policy_entry(book, id, dv, tg)
+    if !e.by_ws.contains(key) && e.by_ws.length() >= SCHED_POLICY_KEPT_WS_MOST { return }
+    e.by_ws.set(key, owned)
+    let _ = e.by_mark.remove(key)
+    book.tick += 1L
+    book.kept.set(id, SchedPolicyKept::{ ..e, tick: book.tick })
+  })
+}
+
+fn sched_policy_keep_mark(id : Int64, dv : Int64, tg : Int64, ws : String, mark : String) -> Unit {
+  let key = own_str(ws)
+  let owned = own_str(mark)
+  SCHED_POLICY_KEPT.with_lock(fn(book) {
+    let e = sched_policy_entry(book, id, dv, tg)
+    // (its row kept already says its mark)
+    if e.by_ws.contains(key) { return }
+    if !e.by_mark.contains(key) && e.by_mark.length() >= SCHED_POLICY_KEPT_WS_MOST { return }
+    e.by_mark.set(key, owned)
+    book.tick += 1L
+    book.kept.set(id, SchedPolicyKept::{ ..e, tick: book.tick })
+  })
+}
+
+/// Lets go of what is kept of a connection about to close.
+fn sched_policy_let_go(db : sql_db::Db) -> Unit {
+  let id = db.conn_token()
+  SCHED_POLICY_KEPT.with_lock(fn(book) { book.kept.remove(id) })
+}

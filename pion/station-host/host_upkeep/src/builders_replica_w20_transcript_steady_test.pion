@@ -1,0 +1,311 @@
+// Wave 20 tests of the replica export's steady transcripts (real SQLite + real builders_replica + libstillfail_shell):
+// - an AGY `.db-wal` SQLite checkpointed away beside its database is let go of (its row, its chunks, a `tr_del` in the
+//   tail) without folding the generation whole, in a whole sweep and in a look at the sessions told alone; one deleted
+//   with its database, or an annotation deleted, still folds whole in its own pass;
+// - `transcriptSessions` looks only at the sessions told: another session's changed file waits for the next whole
+//   sweep, and the look costs a handful of lstats and listings where the sweep costs every session's;
+// - sessions told while a sweep goes on are looked at alone once it ends, never a second sweep;
+// - the copies tell a whole sweep first, the sessions changed alone after, a whole one on a removal and every
+//   FULL_TRANSCRIPT_SWEEP_MS, and keep what a failed pass was told.
+
+import "base_codec"
+import "builders_core"
+import "builders_replica"
+import "host_mesh"
+import "host_native"
+import "host_runtime"
+import "js_json"
+import "sql_db"
+import "station_replica"
+import "station_sys"
+import "host_shim"
+
+fn rw20_told(field : String, v : js_json::JValue) -> js_json::JValue {
+  rw3_jobj([
+    ("sessions", js_json::JValue::Arr([])),
+    ("threads", js_json::JValue::Arr([])),
+    ("removedSessions", js_json::JValue::Arr([])),
+    ("removedThreads", js_json::JValue::Arr([])),
+    ("marks", js_json::JValue::Arr([])),
+    (field, v),
+  ])
+}
+
+fn rw20_whole() -> js_json::JValue {
+  rw20_told("transcripts", js_json::JValue::Bool(true))
+}
+
+fn rw20_only(keys : Array[String]) -> js_json::JValue {
+  let xs : Array[js_json::JValue] = []
+  for k in keys {
+    xs.push(js_json::JValue::Str(js_json::utf16_units(k)))
+  }
+  rw20_told("transcriptSessions", js_json::JValue::Arr(xs))
+}
+
+fn rw20_first_batch(p : js_json::JValue) -> String {
+  let bs = rw3_jarr(rw7_head(p, RW3_HOME), "batches")
+  debug_assert(bs.length() > 0, "a batch")
+  match bs[0] {
+    js_json::JValue::Str(u) => js_json::text(u)
+    _ => panic("batch name")
+  }
+}
+
+fn rw20_rows(rep : String, path : String) -> Int {
+  rw7_count_rows(rep + "/export.db", "SELECT COUNT(*) AS n FROM transcript_files WHERE path = '" + path + "'")
+}
+
+fn rw20_row_size(rep : String, path : String) -> Int {
+  rw7_count_rows(rep + "/export.db", "SELECT size AS n FROM transcript_files WHERE path = '" + path + "'")
+}
+
+fn rw20_write(path : String, body : String, secs : Double) -> Unit {
+  debug_assert(station_sys::write_file_mode(path, body.to_bytes()), "write " + path)
+  debug_assert(builders_replica::c_utimes(path, secs) == 0, "utimes " + path)
+}
+
+// (each fold whole waiting due at once, `compact_pending_max=1`: a pass with nothing more folds what it said whole; the
+// wait itself is held to the TypeScript reference by station/test/mb-replica.test.ts)
+fn rw20_exporter(client : builders_core::ShellClient, db_path : String, rep : String, data : String, pass_files : Int = 512, batch_bytes : Int = 16384) -> builders_replica::Exporter {
+  let exp = match builders_replica::Exporter::new(client, "/", db_path, rep, data, RW3_ORIGIN, fn() -> Double { 1700000000000.0 }, batch_bytes=batch_bytes, transcript_pass_files=pass_files, compact_pending_max=1) {
+    Ok(e) => e
+    Err(e) => panic("Exporter::new: " + e)
+  }
+  exp.set_places(rw3_places([(RW3_HOME, "laptop")]))
+  exp
+}
+
+// An AGY conversation of `key` (`cid`) with its database, `.db-wal`, annotation and a brain file; their paths.
+fn rw20_agy(db : sql_db::Db, data : String, key : String, cid : String) -> (String, String, String, String) {
+  let cli = data + "/homes/p1/agy/.gemini/antigravity-cli"
+  debug_assert(station_sys::mkdir_p(cli + "/conversations") && station_sys::mkdir_p(cli + "/annotations") && station_sys::mkdir_p(cli + "/brain/" + cid), "mkdir agy")
+  debug_assert(
+    db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES(?1,?2,'p1',1,'agy')", [base_codec::json_str(key), base_codec::json_str(cid)]).is_ok(),
+    "runtime session " + key,
+  )
+  let conv = cli + "/conversations/" + cid + ".db"
+  let wal = conv + "-wal"
+  let ann = cli + "/annotations/" + cid + ".pbtxt"
+  let note = cli + "/brain/" + cid + "/notes.md"
+  rw20_write(conv, "db of " + cid, 1700000000.0)
+  rw20_write(wal, "wal of " + cid + " " + rw3_str_repeat("w", 300), 1700000000.0)
+  rw20_write(ann, "annotation of " + cid, 1700000000.0)
+  rw20_write(note, "notes of " + cid, 1700000000.0)
+  (conv, wal, ann, note)
+}
+
+test "w20 builders-replica: a .db-wal checkpointed beside its database folds nothing whole; deleted with it, at once" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, data) = rw3_tmp("w20-wal")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  // (a history of batches: a fold whole changes its first)
+  let _ = rw3_insert_chat(db, data, "chat:a", None, 600)
+  let (conv, wal, ann, _note) = rw20_agy(db, data, "chat:a", "cid-w20")
+  let client = builders_core::ShellClient::new()
+  let rep = data + "/replica"
+  let exp = rw20_exporter(client, db_path, rep, data, batch_bytes=4096)
+  let first = rw3_drain(exp, rw3_nothing_told())
+  debug_assert(rw3_jarr(rw7_head(first, RW3_HOME), "batches").length() > 4, "a history of batches")
+  let history = rw20_first_batch(first)
+  debug_assert(rw20_rows(rep, wal) == 1 && rw20_rows(rep, conv) == 1, "the database and its wal exported")
+  let wal_chunks = rw7_chunks_of_row(rep, wal)
+  debug_assert(wal_chunks.length() == 1, "the wal's chunk")
+  debug_assert(js_json::stringify(rw7_head(first, RW3_HOME)).contains(wal_chunks[0]), "the head names the wal's chunk")
+
+  // SQLite checkpoints the wal into its database and removes it: a look at the session told alone.
+  debug_assert(station_sys::unlink(wal), "rm wal")
+  rw20_write(conv, "db of cid-w20 after a checkpoint", 1700000100.0)
+  let p1 = rw3_drain(exp, rw20_only(["chat:a"]))
+  debug_assert(rw20_rows(rep, wal) == 0, "targeted: the wal's row gone")
+  debug_assert(rw20_row_size(rep, conv) == "db of cid-w20 after a checkpoint".length(), "targeted: the database packed again")
+  debug_assert(!js_json::stringify(rw7_head(p1, RW3_HOME)).contains(wal_chunks[0]), "targeted: the head no longer names the wal's chunk")
+  debug_assert(rw20_first_batch(p1) == history, "targeted: the history kept (no fold whole)")
+
+  // The same in a whole sweep.
+  rw20_write(wal, "wal again " + rw3_str_repeat("v", 200), 1700000200.0)
+  let p2 = rw3_drain(exp, rw20_only(["chat:a"]))
+  debug_assert(rw20_rows(rep, wal) == 1, "targeted: a new wal exported")
+  debug_assert(rw20_first_batch(p2) == history, "a new file folds nothing whole")
+  debug_assert(station_sys::unlink(wal), "rm wal again")
+  let p3 = rw3_drain(exp, rw20_whole())
+  debug_assert(rw20_rows(rep, wal) == 0, "whole: the wal's row gone")
+  debug_assert(rw20_first_batch(p3) == history, "whole: the history kept (no fold whole)")
+
+  // Deleted with its database: the history lets go of them at once.
+  rw20_write(wal, "wal three " + rw3_str_repeat("u", 200), 1700000300.0)
+  let _ = rw3_drain(exp, rw20_only(["chat:a"]))
+  debug_assert(rw20_rows(rep, wal) == 1, "the third wal exported")
+  debug_assert(station_sys::unlink(wal) && station_sys::unlink(conv), "rm wal and database")
+  let p4 = rw3_drain(exp, rw20_whole())
+  debug_assert(rw20_rows(rep, wal) == 0 && rw20_rows(rep, conv) == 0, "both rows gone")
+  let after = rw20_first_batch(p4)
+  debug_assert(after != history, "the database deleted folded whole at once")
+
+  // An annotation deleted: whole at once too.
+  debug_assert(station_sys::unlink(ann), "rm annotation")
+  let p5 = rw3_drain(exp, rw20_whole())
+  debug_assert(rw20_rows(rep, ann) == 0, "the annotation's row gone")
+  debug_assert(rw20_first_batch(p5) != after, "the annotation deleted folded whole at once")
+  exp.close()
+  db.close()
+  host_native::release_shell()
+}
+
+test "w20 builders-replica: transcriptSessions looks only at the sessions told; told during a sweep, after it" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, data) = rw3_tmp("w20-only")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let others = 80
+  for i in 0..<others {
+    let key = "chat:s" + i.to_string()
+    let _ = rw3_insert_chat(db, data, key, None, 0)
+    let brain = data + "/homes/p1/agy/.gemini/antigravity-cli/brain/cid-s" + i.to_string()
+    debug_assert(station_sys::mkdir_p(brain), "mkdir brain")
+    debug_assert(
+      db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES(?1,?2,'p1',1,'agy')", [base_codec::json_str(key), base_codec::json_str("cid-s" + i.to_string())]).is_ok(),
+      "runtime session",
+    )
+    rw20_write(brain + "/a.md", "a of " + key, 1700000000.0)
+    rw20_write(brain + "/b.md", "b of " + key, 1700000000.0)
+  }
+  let _ = rw3_insert_chat(db, data, "chat:active", None, 0)
+  let (conv, wal, _ann, note) = rw20_agy(db, data, "chat:active", "cid-active")
+  let client = builders_core::ShellClient::new()
+  let rep = data + "/replica"
+  let exp = rw20_exporter(client, db_path, rep, data)
+  let _ = rw3_drain(exp, rw3_nothing_told())
+  let stale = data + "/homes/p1/agy/.gemini/antigravity-cli/brain/cid-s5/a.md"
+  debug_assert(rw20_rows(rep, stale) == 1 && rw20_rows(rep, wal) == 1, "all exported")
+
+  // chat:active writes on and checkpoints its wal; chat:s5 changes too, unsaid.
+  rw20_write(note, "notes of cid-active, longer now", 1700000100.0)
+  rw20_write(conv, "db of cid-active after a checkpoint", 1700000100.0)
+  debug_assert(station_sys::unlink(wal), "rm wal")
+  rw20_write(stale, "a of chat:s5, changed unsaid", 1700000100.0)
+  let before = exp.looks()
+  let _ = rw3_drain(exp, rw20_only(["chat:active"]))
+  let looked = exp.looks() - before
+  debug_assert(looked < 40, "a look at one session: " + looked.to_string() + " lstats and listings")
+  debug_assert(rw20_row_size(rep, note) == "notes of cid-active, longer now".length(), "chat:active's note packed")
+  debug_assert(rw20_rows(rep, wal) == 0, "chat:active's checkpointed wal let go of")
+  debug_assert(rw20_row_size(rep, stale) == "a of chat:s5".length(), "chat:s5's change waits for the whole sweep")
+
+  let before_whole = exp.looks()
+  let _ = rw3_drain(exp, rw20_whole())
+  let swept = exp.looks() - before_whole
+  debug_assert(swept > others * 2, "a whole sweep looks at every session: " + swept.to_string())
+  debug_assert(rw20_row_size(rep, stale) == "a of chat:s5, changed unsaid".length(), "the whole sweep found chat:s5's change")
+  exp.close()
+
+  // A sweep a file a pass: a session told while it goes on is looked at alone once it ends, without a second sweep.
+  let slow = rw20_exporter(client, db_path, rep, data, pass_files=1)
+  for i in 0..<3 {
+    rw20_write(data + "/homes/p1/agy/.gemini/antigravity-cli/brain/cid-s" + i.to_string() + "/b.md", "b changed " + i.to_string(), 1700000200.0)
+  }
+  let mut p = match slow.pass(rw20_whole()) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  debug_assert(rw3_jbool(p, "more"), "a sweep under way")
+  rw20_write(note, "notes of cid-active, told during the sweep", 1700000300.0)
+  p = match slow.pass(rw20_only(["chat:active"])) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  let mut passes = 0
+  while rw3_jbool(p, "more") && passes < 20 {
+    p = match slow.pass(rw3_nothing_told()) {
+      Ok(v) => v
+      Err(e) => panic(e)
+    }
+    passes = passes + 1
+  }
+  debug_assert(!rw3_jbool(p, "more"), "drained")
+  debug_assert(rw20_row_size(rep, note) == "notes of cid-active, told during the sweep".length(), "the session told during the sweep looked at after it")
+  let again = slow.looks()
+  let quiet = match slow.pass(rw3_nothing_told()) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  debug_assert(!rw3_jbool(quiet, "more") && slow.looks() == again, "nothing more: no second sweep")
+  slow.close()
+  db.close()
+  host_native::release_shell()
+}
+
+fn rw20_copies(base : String) -> Copies {
+  let h = rw3_make_handle(base)
+  Copies::{
+    data: base, real: base, plane: host_mesh::PlaneInbox::new(), handle: h, stop: h.stop, exports: host_runtime::BoundedChan::new(1),
+    here: RW3_ORIGIN, home: "ws1", known_rosters: true, settled: "", of: Map::new(), workspaces: ["ws1"],
+    placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
+    backup: station_replica::read_backup_config(base_codec::json_null()),
+    told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
+    want_transcripts: false, transcript_sessions: [], transcript_session_set: Map::new(), transcript_sessions_due: false, full_transcripts_at: -1L, exported: false, has_full_transcripts_at: false, sweeping: false,
+    gather_at: -1L,last_pass_at: -1L,last_transcript_pass_at: -1L,transcript_passing: false, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
+    heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
+    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), hand_backoff_sets: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), paths:Map::new(),peer_light:Map::new(),peer_manifest: Map::new(), removal_more: false, removal_bases: Map::new(), peer_deletions: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(), not_lan_probing: Map::new(),
+  }
+}
+
+// What the copies' thread does as `transcripts_at` comes (copies.pion's loop), then the pass it asks for.
+fn rw20_due(c : Copies, now : Int64, told : Array[base_codec::Json], fail : Bool) -> Unit {
+  debug_assert(c.transcripts_at >= 0L && c.transcripts_at <= now, "transcripts_at due")
+  c.transcripts_at = -1L
+  c.transcripts_due(now)
+  c.gather_at = now
+  let _ = c.pass_export_with(fn() -> Int64 { now }, fn(ask) {
+    told.push(jget(ask, "told"))
+    if fail { Err("database is locked") } else { Ok(base_codec::json_obj([("heads", base_codec::json_obj([])), ("more", base_codec::json_bool(false))])) }
+  }, fn(_) { () })
+}
+
+fn rw20_keys(told : base_codec::Json) -> Array[String] {
+  json_strings(jget(told, "transcriptSessions"))
+}
+
+test "w20 copies: a whole transcript sweep first, the sessions changed alone after, whole on a removal and every 30 minutes" (w : World) {
+  host_shim::set_world(w)
+  let (parent, base) = rw3_tmp("w20-copies")
+  let c = rw20_copies(base)
+  let told : Array[base_codec::Json] = []
+  // First: a whole sweep (none yet this run, a pass of it answered: before one, the export's to say).
+  c.exported = true
+  c.told("[{\"type\":\"session\",\"key\":\"chat:a\"}]", 0L)
+  rw20_due(c, TRANSCRIPT_GATHER_MS, told, false)
+  debug_assert(jtrue(told[0], "transcripts") && rw20_keys(told[0]).length() == 0, "first: whole")
+  debug_assert(c.full_transcripts_at == TRANSCRIPT_GATHER_MS, "the whole sweep's end kept")
+  // A burst of changes: those sessions alone, each once.
+  let t1 = 60000L
+  c.told("[{\"type\":\"session\",\"key\":\"chat:a\"},{\"type\":\"conversation\",\"key\":\"chat:b\"},{\"type\":\"session\",\"key\":\"chat:a\"}]", t1)
+  rw20_due(c, t1 + TRANSCRIPT_GATHER_MS, told, false)
+  debug_assert(!jtrue(told[1], "transcripts") && rw20_keys(told[1]) == ["chat:a", "chat:b"], "then: the sessions alone")
+  // A removal: whole, at once, and the gathered sessions go with it.
+  c.told("[{\"type\":\"session\",\"key\":\"chat:c\"},{\"type\":\"sessionRemoved\",\"key\":\"chat:d\"}]", 200000L)
+  let _ = c.pass_export_with(fn() -> Int64 { 201000L }, fn(ask) {
+    told.push(jget(ask, "told"))
+    Ok(base_codec::json_obj([("heads", base_codec::json_obj([])), ("more", base_codec::json_bool(false))]))
+  }, fn(_) { () })
+  debug_assert(jtrue(told[2], "transcripts") && rw20_keys(told[2]).length() == 0, "a removal: whole")
+  debug_assert(c.transcripts_at < 0L && c.transcript_sessions.length() == 0, "nothing left to tell")
+  // A failed pass keeps the sessions it was told for the next.
+  c.told("[{\"type\":\"session\",\"key\":\"chat:e\"}]", 300000L)
+  rw20_due(c, 300000L + TRANSCRIPT_GATHER_MS, told, true)
+  debug_assert(rw20_keys(told[3]) == ["chat:e"], "told chat:e")
+  let tj = c.told_json()
+  debug_assert(rw20_keys(tj) == ["chat:e"] && !jtrue(tj, "transcripts"), "kept after the failure: " + base_codec::json_stringify(tj))
+  // 30 minutes after the last whole sweep: whole again.
+  c.told_clear()
+  c.retry_at = -1L
+  debug_assert(c.full_transcripts_at == 201000L, "the removal's whole sweep's end kept")
+  let late = 201000L + FULL_TRANSCRIPT_SWEEP_MS
+  c.told("[{\"type\":\"session\",\"key\":\"chat:f\"}]", late)
+  rw20_due(c, late + TRANSCRIPT_GATHER_MS, told, false)
+  debug_assert(jtrue(told[4], "transcripts") && rw20_keys(told[4]).length() == 0, "every 30 minutes: whole")
+  let _ = remove_tree_under_root(parent, base)
+}

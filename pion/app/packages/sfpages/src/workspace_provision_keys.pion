@@ -1,0 +1,220 @@
+import "codec"
+import "settings"
+import "sf"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+// Workspace provisioning keys (cloud directory/stations.ts): owners and admins view active workspace-scoped
+// `sfpk_` keys (`provision_keys` in WorkspaceView), create a new key (shown once with copy button), and revoke keys.
+// A workspace the console made letting platform operators make its keys (`operator_provision`, said to its managers
+// alone) shows so at the top, with a way to turn it off; one without shows nothing of it.
+
+///|
+fn provision_key_params(here : settings::Here, more : Array[(String, codec::Json)]) -> codec::Json {
+  let out : Array[(String, codec::Json)] = [("account", settings::str(here.sub)), ("workspace", settings::str(here.workspace))]
+  for p in more {
+    out.push(p)
+  }
+  settings::obj(out)
+}
+
+///|
+fn provision_key_revoke_ask(core : settings::Core, here : settings::Here, id : String, name : String, prefix : String) -> Unit {
+  let action = sf::t("web-pages.settings.provisionKeys.revoke")
+  settings::confirm(
+    action,
+    sf::t("web-pages.settings.provisionKeys.revokeConfirm"),
+    action,
+    danger=true,
+    facts=[
+      (sf::t("web-pages.settings.provisionKeys.name"), name),
+      (sf::t("web-pages.settings.provisionKeys.prefix"), prefix),
+    ],
+    fn() {
+      settings::act(
+        core,
+        action,
+        "workspace.revokeProvisionKey",
+        provision_key_params(here, [("key", settings::str(id))]),
+        done=sf::t("web-pages.settings.provisionKeys.revoked"),
+      )
+    },
+  )
+}
+
+///|
+fn operator_provision_off_ask(core : settings::Core, here : settings::Here) -> Unit {
+  let action = sf::t("web-pages.settings.provisionKeys.operatorOff")
+  settings::confirm(
+    action,
+    sf::t("web-pages.settings.provisionKeys.operatorOffConfirm"),
+    action,
+    danger=true,
+    fn() {
+      settings::act(
+        core,
+        action,
+        "workspace.revokeOperatorProvision",
+        provision_key_params(here, []),
+        done=sf::t("web-pages.settings.provisionKeys.operatorOffDone"),
+      )
+    },
+  )
+}
+
+///|
+/// Workspace provisioning keys panel (opened from Workspace settings for owners/admins).
+pub fn ws_provision_keys_panel(core : settings::Core, here : settings::Here, from : sf::Anchor) -> Unit {
+  let view = fn() { settings::workspace_view(core, here).value }
+  let keys = fn() { settings::items(view(), "provision_keys") }
+  let operator = fn() { settings::flag(view(), "operator_provision") }
+  let busy = fn() { settings::is_doing(core, ["workspace.createProvisionKey", "workspace.revokeProvisionKey", "workspace.revokeOperatorProvision"], [("workspace", here.workspace)]) }
+  let turning_off = fn() { settings::is_doing(core, ["workspace.revokeOperatorProvision"], [("workspace", here.workspace)]) }
+  let name_field = ui::Field::new()
+  let name_text = signals::signal("")
+  let created_key = signals::signal("")
+  let created_name = signals::signal("")
+  let created_lock = signals::signal("")
+  let submit = fn() {
+    if signals::untracked(busy) { return }
+    let trimmed = signals::untracked(fn() { name_text.get() })
+    if trimmed == "" { return }
+    settings::act(
+      core,
+      sf::t("web-pages.settings.provisionKeys.create"),
+      "workspace.createProvisionKey",
+      provision_key_params(here, [("name", settings::str(trimmed))]),
+      done=sf::t("web-pages.settings.provisionKeys.created"),
+      then=fn(answer) {
+        let key = settings::text(Some(answer), "key")
+        let made_name = settings::text(Some(answer), "name")
+        let lock = settings::text(Some(answer), "lock")
+        if key != "" {
+          created_key.set(key)
+          created_name.set(if made_name != "" { made_name } else { trimmed })
+          created_lock.set(lock)
+        }
+        name_field.set("")
+        name_text.set("")
+      },
+    )
+  }
+  sf::panel_nodes(sf::t("web-pages.settings.provisionKeys.title"), from=from, form=true, fn(v, _close) {
+    sf::style_node(v, fn() { ui::style(gap=.S3) }, loc="src/sfpages/workspace_provision_keys.pion@stillfail")
+    // Operator provisioning, only while it is on.
+    v.show(operator, fn(op) {
+      sf::style_node(op, fn() { ui::style(gap=.S2) }, loc="src/sfpages/workspace_provision_keys.pion@stillfail")
+      sf::dialog_facts_card_node(op, [
+        (sf::t("web-pages.settings.provisionKeys.operatorTitle"), sf::t("web-pages.settings.provisionKeys.operatorEnabled")),
+      ], loc="src/sfpages/workspace_provision_keys.pion@stillfail")
+      op.box(fn(note) {
+        sf::style_node(note, fn() { sf::panel_words_in_node(note) }, loc="src/sfpages/workspace_provision_keys.pion@stillfail")
+        sf::words_node(note, fn() { sf::t("web-pages.settings.provisionKeys.operatorLead") }, fn() { pf_muted }, loc="src/sfpages/workspace_provision_keys.pion@stillfail") |> ignore
+      }, loc="src/sfpages/workspace_provision_keys.pion@stillfail") |> ignore
+      sf::dialog_group_node(op, fn(rows) {
+        sf::link_row_node(rows, fn() { sf::t("web-pages.settings.provisionKeys.operatorOff") }, fn() {
+          if signals::untracked(busy) { return }
+          operator_provision_off_ask(core, here)
+        }, danger=true, chevron=false, busy=turning_off, loc="src/sfpages/workspace_provision_keys.pion@stillfail")
+      }, loc="src/sfpages/workspace_provision_keys.pion@stillfail")
+    }, loc="src/sfpages/workspace_provision_keys.pion@stillfail") |> ignore
+    // Newly created key shown once with copy action.
+    v.show(fn() { created_key.get() != "" }, fn(made) {
+      sf::style_node(made, fn() { ui::style(gap=.S2) }, loc="src/sfpages/workspace_provision_keys.pion@stillfail")
+      made.each_of(fn() {
+        let k = created_key.get()
+        if k == "" { [] } else { [(created_name.get(), k)] }
+      }, fn(card, pair) {
+        sf::dialog_facts_card_node(card, [
+          (sf::t("web-pages.settings.provisionKeys.name"), pair.0),
+          (sf::t("web-pages.settings.provisionKeys.secret"), pair.1),
+        ], loc="src/sfpages/workspace_provision_keys.pion@stillfail")
+      }) |> ignore
+      made.box(fn(note) {
+        sf::style_node(note, fn() { sf::panel_words_in_node(note).then(ui::style(gap=.S1)) }, loc="src/sfpages/workspace_provision_keys.pion@stillfail")
+        sf::words_node(note, fn() { sf::t("web-pages.settings.provisionKeys.onceNotice") }, fn() { pf_muted }, loc="src/sfpages/workspace_provision_keys.pion@stillfail") |> ignore
+        note.show(fn() { created_lock.get() != "" }, fn(lk) {
+          sf::words_node(lk, fn() { sf::t("web-pages.settings.provisionKeys.lockNotice", args=[("lock", created_lock.get())]) }, fn() { pf_muted }, loc="src/sfpages/workspace_provision_keys.pion@stillfail") |> ignore
+        }, loc="src/sfpages/workspace_provision_keys.pion@stillfail") |> ignore
+      }, loc="src/sfpages/workspace_provision_keys.pion@stillfail") |> ignore
+      sf::dialog_group_node(made, fn(rows) {
+        sf::link_row_node(rows, fn() { sf::t("web-pages.settings.provisionKeys.copy") }, fn() {
+          ui::clipboard_set_then(signals::untracked(fn() { created_key.get() }), fn(ok : Bool) {
+            (core.say)(sf::t(if ok { "common.copied" } else { "common.copyFailed" }))
+          })
+        }, chevron=false, loc="src/sfpages/workspace_provision_keys.pion@stillfail")
+      }, loc="src/sfpages/workspace_provision_keys.pion@stillfail")
+    }, loc="src/sfpages/workspace_provision_keys.pion@stillfail") |> ignore
+    // Active keys list.
+    v.show(fn() { keys().length() > 0 }, fn(list) {
+      sf::style_node(list, fn() { ui::style(gap=.S3) }, loc="src/sfpages/workspace_provision_keys.pion@stillfail")
+      list.each_of(keys, fn(item, k) {
+        sf::style_node(item, fn() { ui::style(gap=.S2) }, loc="src/sfpages/workspace_provision_keys.pion@stillfail")
+        let id = settings::text(Some(k), "id")
+        let name = settings::text(Some(k), "name")
+        let prefix = settings::text(Some(k), "prefix") + "…"
+        let email = settings::text(Some(k), "created_by_email")
+        let creator = if email != "" { email } else { "—" }
+        let created_at = settings::short_date_time(settings::number(Some(k), "created_at") * 1000.0)
+        let expires_num = settings::number(Some(k), "expires_at")
+        let last_used_num = settings::number(Some(k), "last_used_at")
+        let last_used = if last_used_num > 0.0 {
+          settings::short_date_time(last_used_num * 1000.0)
+        } else {
+          sf::t("web-pages.settings.provisionKeys.neverUsed")
+        }
+        let facts : Array[(String, String)] = [
+          (sf::t("web-pages.settings.provisionKeys.name"), name),
+          (sf::t("web-pages.settings.provisionKeys.prefix"), prefix),
+          (sf::t("web-pages.settings.provisionKeys.creator"), creator),
+          (sf::t("web-pages.settings.provisionKeys.createdAt"), created_at),
+          (sf::t("web-pages.settings.provisionKeys.lastUsedAt"), last_used),
+        ]
+        if expires_num > 0.0 {
+          facts.push((sf::t("web-pages.settings.provisionKeys.expiresAt"), settings::short_date_time(expires_num * 1000.0)))
+        }
+        sf::dialog_facts_card_node(item, facts, loc="src/sfpages/workspace_provision_keys.pion@stillfail")
+        sf::dialog_group_node(item, fn(rows) {
+          sf::link_row_node(rows, fn() { sf::t("web-pages.settings.provisionKeys.revoke") }, fn() {
+            if signals::untracked(busy) { return }
+            provision_key_revoke_ask(core, here, id, name, prefix)
+          }, danger=true, chevron=false, loc="src/sfpages/workspace_provision_keys.pion@stillfail")
+        }, loc="src/sfpages/workspace_provision_keys.pion@stillfail")
+      }) |> ignore
+    }, loc="src/sfpages/workspace_provision_keys.pion@stillfail") |> ignore
+    v.show(fn() { keys().length() == 0 }, fn(empty) {
+      sf::style_node(empty, fn() { sf::panel_words_in_node(empty) }, loc="src/sfpages/workspace_provision_keys.pion@stillfail")
+      sf::words_node(empty, fn() { sf::t("web-pages.settings.provisionKeys.empty") }, fn() { pf_muted }, loc="src/sfpages/workspace_provision_keys.pion@stillfail") |> ignore
+    }, loc="src/sfpages/workspace_provision_keys.pion@stillfail") |> ignore
+    // Create form.
+    v.box(fn(form) {
+      sf::style_node(form, fn() { sf::panel_words_in_node(form) }, loc="src/sfpages/workspace_provision_keys.pion@stillfail")
+      sf::field_node(form, fn() { sf::t("web-pages.settings.provisionKeys.newName") }, fn(f) {
+        sf::input_node(
+          f,
+          name_field,
+          placeholder=sf::t("web-pages.settings.provisionKeys.namePlaceholder"),
+          label=sf::t("web-pages.settings.provisionKeys.newName"),
+          disabled=busy,
+          edited=fn(s) { name_text.set(utf16::trim(s, chars=" \t\n\r")) },
+          submitted=fn(_) { submit() },
+        ) |> ignore
+      }, loc="src/sfpages/workspace_provision_keys.pion@stillfail")
+    }, loc="src/sfpages/workspace_provision_keys.pion@stillfail") |> ignore
+  }, foot=fn(f, _close) {
+    f.box(fn(row) {
+      sf::style_node(row, fn() { confirm_foot() }, loc="src/sfpages/workspace_provision_keys.pion@stillfail")
+      sf::button_node(
+        row,
+        fn() { sf::t("web-pages.settings.provisionKeys.create") },
+        fn() { submit() },
+        tone=.Primary,
+        busy=busy,
+        disabled=fn() { busy() || name_text.get() == "" },
+        loc="src/sfpages/workspace_provision_keys.pion@stillfail",
+      ) |> ignore
+    }, loc="src/sfpages/workspace_provision_keys.pion@stillfail") |> ignore
+  })
+}

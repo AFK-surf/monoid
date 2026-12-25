@@ -14,7 +14,11 @@ import "station_store"
 // `station/src/api/routes/hub.ts:797-833`). Unprepared threads prepare `card_posts`
 // asynchronously on `WaitPool` via `ReadIndexBuilder`, never blocking the sessions actor.
 
-let MESSAGE_PREP_WAITERS : Mutex[Map[Int64, (Result[String, String]) -> Unit]] = Mutex::new(Map::new())
+// What each prepared message goes on to, kept on the sessions actor's thread (`#thread_local`: a continuation never
+// crosses a thread) and run there as its `Request::MessagePrepared` comes, or refused as the actor stops
+// (`refuse_message_preps`).
+#thread_local
+let MESSAGE_PREP_WAITERS : Map[Int64, (Result[String, String]) -> Unit] = Map::new()
 let MESSAGE_PREP_NEXT_ID : AtomicInt = AtomicInt::new(1)
 
 pub struct MessagePrepJob {
@@ -46,23 +50,20 @@ fn MessagePrepJob::run(self : MessagePrepJob, w : World) -> Unit {
 }
 
 fn MessagePrepJob::complete(self : MessagePrepJob, res : Result[String, String]) -> Unit {
-  if self.box.send(Request::MessagePrepared(self.req_id, res)) {
-    wake()
-  } else {
-    // A closed actor cannot run the continuation. Only the error arm replies here.
-    finish_message_prep(self.req_id, Err("station stopping"))
-  }
+  // (a closed actor refuses what still waits as it stops: `refuse_message_preps`)
+  if self.box.send(Request::MessagePrepared(self.req_id, res)) { wake() }
 }
 
 fn finish_message_prep(req_id : Int64, res : Result[String, String]) -> Unit {
-  let m = MESSAGE_PREP_WAITERS.lock()
-  let cb = m.get(req_id)
-  if cb.is_some() { let _ = m.remove(req_id) }
-  MESSAGE_PREP_WAITERS.unlock()
-  match cb {
-    Some(f) => f(res)
+  match MESSAGE_PREP_WAITERS.get(req_id) {
+    Some(f) => { let _ = MESSAGE_PREP_WAITERS.remove(req_id); f(res) }
     None => ()
   }
+}
+
+// Every prepared message still waiting, refused: the actor stopped, so no `Request::MessagePrepared` comes for it.
+fn refuse_message_preps() -> Unit {
+  for id in MESSAGE_PREP_WAITERS.keys() { finish_message_prep(id, Err("station stopping")) }
 }
 
 fn submit_message_prep(
@@ -81,11 +82,9 @@ fn submit_message_prep(
   let files = if busy { "" } else { message_video_files(db, owner.data, tid, prop(parsed, "attachments")) }
   if cards.is_none() && files == "" { return false }
   let id = MESSAGE_PREP_NEXT_ID.fetch_add(1).to_int64()
-  let m = MESSAGE_PREP_WAITERS.lock()
-  m.set(id, fn(result : Result[String, String]) -> Unit {
+  MESSAGE_PREP_WAITERS.set(id, fn(result : Result[String, String]) -> Unit {
     if host_runtime::cancelled(owner.stop) || host_runtime::cancelled(cancel) { on_done(Err("cancelled")) } else { on_done(result) }
   })
-  MESSAGE_PREP_WAITERS.unlock()
   let job = Job::PrepareMessage(MessagePrepJob::{
     data: owner.data,
     cards, files, flight: pool.poster_flight, deadline: clock_monotonic_us() + POST_VIDEO_US,
@@ -95,9 +94,7 @@ fn submit_message_prep(
     cancel: cancel,
   })
   if pool.submit(job, immediate=cards.is_none()) { return true }
-  let m2 = MESSAGE_PREP_WAITERS.lock()
-  let _ = m2.remove(id)
-  MESSAGE_PREP_WAITERS.unlock()
+  let _ = MESSAGE_PREP_WAITERS.remove(id)
   // Card validation is required. If only a poster was requested, send without it.
   if cards.is_some() { on_done(Err("the station is busy; try again shortly")); return true }
   false
@@ -126,7 +123,7 @@ fn prepare_card_posts_off_actor(
       let mut out : Result[Unit, String] = Err("card lookup preparation did not finish")
       for _ in 0..<4096 {
         if host_runtime::cancelled(tok) { out = Err("cancelled"); break }
-        match builders_core::card_posts_step(db, thread, limit=128) {
+        match builders_core::card_posts_step(db, thread, limit=128, scan_limit=2048) {
           Ok(true) => { out = Ok(()); break }
           Ok(false) => ()
           Err(builders_core::StepError::Sql(e)) => { out = Err(e.message); break }

@@ -1,0 +1,103 @@
+import "base_codec"
+
+// A share's selector, judged as pion/sched judges it (`sched_core` selector.pion's cases) over a station's labels and
+// egress group, and what an account's page and the list say of a profile shared by one (share_selector.pion).
+
+fn sst_json(source : String) -> base_codec::Json {
+  match base_codec::json_parse(source) {
+    base_codec::JsonParseResult::Ok(value) => value
+    _ => panic("invalid test input: " + source)
+  }
+}
+
+fn sst_must(got : Bool, want : Bool, what : String) -> Unit {
+  if got != want {
+    panic(what + ": got " + got.to_string())
+  }
+}
+
+test "a share selector matches as pion/sched matches it, failing closed" {
+  let labels = sst_json("{\"工作区白名单\":\"true\",\"env\":\"prod\",\"gpu\":\"a100\"}")
+  let m = fn(sel : String, egress : String) { share_selector_matches(sst_json(sel), labels, egress) }
+  sst_must(m("{\"matchLabels\":{\"工作区白名单\":\"true\"}}", ""), true, "whitelist label")
+  sst_must(m("{\"matchLabels\":{\"env\":\"dev\"}}", ""), false, "label of another value")
+  sst_must(m("{\"matchLabels\":{\"zone\":\"x\"}}", ""), false, "label it has not")
+  sst_must(m("{\"matchExpressions\":[{\"key\":\"env\",\"operator\":\"In\",\"values\":[\"dev\",\"prod\"]}]}", ""), true, "In")
+  sst_must(m("{\"matchExpressions\":[{\"key\":\"env\",\"operator\":\"NotIn\",\"values\":[\"prod\"]}]}", ""), false, "NotIn")
+  sst_must(m("{\"matchExpressions\":[{\"key\":\"gpu\",\"operator\":\"Exists\"}]}", ""), true, "Exists")
+  sst_must(m("{\"matchExpressions\":[{\"key\":\"zone\",\"operator\":\"DoesNotExist\"}]}", ""), true, "DoesNotExist")
+  sst_must(m("{\"matchExpressions\":[{\"key\":\"gpu\",\"operator\":\"Exists\",\"values\":[\"a100\"]}]}", ""), false, "Exists naming values")
+  sst_must(m("{\"matchExpressions\":[{\"key\":\"env\",\"operator\":\"In\",\"values\":[]}]}", ""), false, "In of no values")
+  sst_must(m("{\"matchExpressions\":[{\"key\":\"env\",\"operator\":\"Like\",\"values\":[\"prod\"]}]}", ""), false, "unknown operator")
+  sst_must(m("{\"matchLabels\":{\"env\":1}}", ""), false, "value not a string")
+  sst_must(m("{\"egressGroup\":\"hk\"}", "hk"), true, "egress group")
+  sst_must(m("{\"egressGroup\":\"hk\"}", "sg"), false, "another egress group")
+  sst_must(m("{\"egressGroup\":\"\"}", ""), false, "empty egress group")
+  sst_must(m("{\"matchLabels\":{\"env\":\"prod\"},\"egressGroup\":\"hk\"}", "hk"), true, "labels and egress group")
+  sst_must(m("{\"matchLabels\":{\"gpu\":\"a100\"},\"egressGroup\":null}", ""), true, "egress group null, as none")
+  sst_must(m("{\"egressGroup\":null}", ""), false, "egress group null alone names nothing")
+  sst_must(m("{}", ""), false, "names nothing")
+  sst_must(m("{\"matchLabels\":{},\"matchExpressions\":[]}", ""), false, "names nothing, empty parts")
+  sst_must(m("{\"matchLabels\":{\"env\":\"prod\"},\"stations\":[\"a\"]}", ""), false, "a key it does not know")
+  sst_must(share_selector_matches(base_codec::Json::Null, labels, ""), false, "none")
+  // (a station whose labels were not read has none)
+  sst_must(share_selector_matches(sst_json("{\"matchLabels\":{\"env\":\"prod\"}}"), base_codec::Json::Null, ""), false, "labels unread")
+  sst_must(share_selector_matches(sst_json("{\"matchExpressions\":[{\"key\":\"env\",\"operator\":\"DoesNotExist\"}]}"), base_codec::Json::Null, ""), true, "absent of none")
+}
+
+fn sst_station(id : String, scheduling : String, profiles : String) -> ProfilesStation {
+  let sched = if scheduling == "" { "" } else { ",\"scheduling\":" + scheduling }
+  ProfilesStation::{
+    station: "w/" + id, id, name: id, online: true, joined: true, mode: "", unprotected: false, too_old: false, can_protect: false,
+    overview: sst_json("{\"sharing\":true,\"shareSelector\":true" + sched + ",\"profiles\":[" + profiles + "]}"),
+  }
+}
+
+fn sst_key(share : String) -> String {
+  "{\"id\":\"k1\",\"name\":\"key one\",\"runtime\":\"claude\",\"access\":{\"kind\":\"anthropic-api\"},\"checkTone\":\"green\",\"share\":" + share + "}"
+}
+
+test "an account shared by its selector is allowed where its labels match, its rows saying each station's labels" {
+  let share = sst_key("{\"id\":\"sh-k1\",\"role\":\"host\",\"host\":\"a\",\"allow\":null,\"selector\":{\"matchLabels\":{\"工作区白名单\":\"true\"}},\"users\":[]}")
+  let sts = [
+    sst_station("a", "", share),
+    sst_station("b", "{\"station\":{\"labels\":{\"工作区白名单\":\"true\"},\"egressGroup\":\"hk\"}}", ""),
+    sst_station("c", "{\"station\":{\"labels\":{\"env\":\"dev\"}}}", ""),
+    sst_station("d", "", ""),
+  ]
+  let item = cj_arr(workspace_profiles(sts, "zh", ""), "items")[0]
+  let allowed : Array[String] = []
+  let labelled : Array[String] = []
+  for r in cj_arr(item, "stations") {
+    if cj_true(r, "allowed") { allowed.push(cj_string(r, "id").unwrap_or("")) }
+    if cj_is_obj(cj_at(r, "labels")) { labelled.push(cj_string(r, "id").unwrap_or("")) }
+  }
+  if allowed.join(",") != "a,b" {
+    panic("allowed: " + allowed.join(","))
+  }
+  if labelled.join(",") != "b,c" {
+    panic("labelled: " + labelled.join(","))
+  }
+  let b = cj_arr(item, "stations")[1]
+  if cj_string(b, "egressGroup") != Some("hk") {
+    panic("egress group of b")
+  }
+  // (shared by labels: its selector said, never as following the whitelist nor a count of a list picked by hand)
+  if !cj_is_obj(cj_at(item, "shareSelector")) || cj_true(item, "shareAuto") || cj_get(item, "shareStationCount") is Some(_) {
+    panic("row flags: " + base_codec::json_stringify(item))
+  }
+  if !cj_true(item, "batchShareSelector") {
+    panic("batchShareSelector")
+  }
+}
+
+test "a station's head keeps of its scheduling only its labels and egress group" {
+  let ov = sst_json("{\"scheduling\":{\"station\":{\"labels\":{\"a\":\"1\"},\"taints\":[{\"key\":\"x\",\"effect\":\"NoSchedule\"}],\"egressGroup\":\"hk\",\"maxSessions\":4},\"canEdit\":true}}")
+  let said = base_codec::json_stringify(scheduling_said_of(ov))
+  if said != "{\"station\":{\"labels\":{\"a\":\"1\"},\"egressGroup\":\"hk\"}}" {
+    panic("said: " + said)
+  }
+  if !(scheduling_said_of(sst_json("{\"scheduling\":{\"station\":{}}}")) is base_codec::Json::Null) {
+    panic("none said")
+  }
+}

@@ -107,7 +107,7 @@ fn suite_wave5_chat_history_pending_card(w : World) -> Unit {
     let card_json = "{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"}]}"
     rig_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'ember','CHAT','1.1',1)", []).is_ok(), "t1")
     rig_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(2,'ember','CHAT','2.1',1)", []).is_ok(), "t2")
-    let _ = host_sessions::read_indexes(db)
+    rig_assert(host_sessions::read_indexes(db).is_ok(), "install card indexes")
     rig_assert(db.run("DELETE FROM card_post_scopes WHERE thread=1", []).is_ok(), "unprepare t1")
     let _ = db.exec("BEGIN")
     rig_assert(
@@ -158,8 +158,9 @@ fn suite_wave5_chat_history_pending_card(w : World) -> Unit {
       rdb.close()
       let _ = kept_ch.send(rep)
     })
-    let _ = started_ch.recv_timeout(5000L)
-    let _ = started_ch.recv_timeout(5000L)
+    rig_assert(started_ch.recv_timeout(5000L) is Ok(Some(_)), "reader started")
+    rig_assert(started_ch.recv_timeout(5000L) is Ok(Some(_)), "reader started")
+    wait_for_index_readers(b, "cp:1", 2)
 
     let short_rep = host_sessions::answer_read_at_with_cancel_for_test(
       db, dir, Map::new(), "en", "historyPendingCard",
@@ -187,6 +188,8 @@ fn suite_wave5_chat_history_pending_card(w : World) -> Unit {
 fn suite_wave5_chat_history_reader(w : World) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
     let (dir, path, db) = wave3_fresh_db("hist-reader-w5")
+    // A fresh process also gates the initial read indexes. Only page letters should wait here.
+    rig_assert(host_sessions::read_indexes(db).is_ok(), "install history indexes")
     rig_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'ember','CHAT','1.1',1)", []).is_ok(), "t1")
     rig_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(2,'ember','CHAT','2.1',1)", []).is_ok(), "t2")
     let _ = db.exec("BEGIN")
@@ -240,8 +243,9 @@ fn suite_wave5_chat_history_reader(w : World) -> Unit {
       rdb.close()
       let _ = kept_ch.send(rep)
     })
-    let _ = started_ch.recv_timeout(5000L)
-    let _ = started_ch.recv_timeout(5000L)
+    rig_assert(started_ch.recv_timeout(5000L) is Ok(Some(_)), "reader started")
+    rig_assert(started_ch.recv_timeout(5000L) is Ok(Some(_)), "reader started")
+    wait_for_index_readers(b, "pl:1", 2)
 
     let short_rep = host_sessions::answer_read_at_with_cancel_for_test(
       db, dir, Map::new(), "en", "chatHistoryMessages",
@@ -279,6 +283,7 @@ fn suite_wave5_chat_list_reader_worker(w : World) -> Unit {
     // (a) Two concurrent recentChatList readers share handover-gated build while limit=0 answers immediately.
     {
       let (dir, path, db) = wave3_fresh_db("recent-share-w5")
+      rig_assert(host_sessions::read_indexes(db).is_ok(), "install recent chat indexes")
       w5_seed_recent_fixture(db)
       let parent = host_runtime::CancelToken::new()
       let b = host_sessions::ReadIndexBuilder::start_with_gate(w, s, path, parent, false)
@@ -309,8 +314,9 @@ fn suite_wave5_chat_list_reader_worker(w : World) -> Unit {
         rdb.close()
         let _ = ch2.send(rep)
       })
-      let _ = started_ch.recv_timeout(5000L)
-      let _ = started_ch.recv_timeout(5000L)
+      rig_assert(started_ch.recv_timeout(5000L) is Ok(Some(_)), "reader started")
+      rig_assert(started_ch.recv_timeout(5000L) is Ok(Some(_)), "reader started")
+      wait_for_index_readers(b, "rc:1:here\u{1}1:home", 2)
 
       let empty_rep = host_sessions::answer_read_at_with_cancel_for_test(
         db, dir, Map::new(), "en", "recentChatList",
@@ -333,6 +339,7 @@ fn suite_wave5_chat_list_reader_worker(w : World) -> Unit {
     // (b) Abandoned recentChatList does NOT prepare 'here' after handover.
     {
       let (dir, path, db) = wave3_fresh_db("recent-aband-w5")
+      rig_assert(host_sessions::read_indexes(db).is_ok(), "install recent chat indexes")
       w5_seed_recent_fixture(db)
       let parent = host_runtime::CancelToken::new()
       let b = host_sessions::ReadIndexBuilder::start_with_gate(w, s, path, parent, false)
@@ -350,7 +357,8 @@ fn suite_wave5_chat_list_reader_worker(w : World) -> Unit {
         rdb.close()
         let _ = ab_ch.send(rep)
       })
-      let _ = started_ch.recv_timeout(5000L)
+      rig_assert(started_ch.recv_timeout(5000L) is Ok(Some(_)), "reader started")
+      wait_for_index_readers(b, "rc:1:here\u{1}1:home", 1)
       host_runtime::cancel(cancel_ab)
       let ab_rep = match ab_ch.recv_timeout(5000L) { Ok(Some(r)) => r; _ => panic("timeout abandoned recent") }
       rig_assert(ab_rep.status == 503 && ab_rep.body.contains("read cancelled"), "abandoned recent cancelled: " + ab_rep.body)
@@ -373,6 +381,7 @@ fn suite_wave5_chat_list_reader_worker(w : World) -> Unit {
     // (c) One cancelled + one kept concurrent recentChatList: kept still finishes after handover.
     {
       let (dir, path, db) = wave3_fresh_db("recent-onecancel-w5")
+      rig_assert(host_sessions::read_indexes(db).is_ok(), "install recent chat indexes")
       w5_seed_recent_fixture(db)
       let parent = host_runtime::CancelToken::new()
       let b = host_sessions::ReadIndexBuilder::start_with_gate(w, s, path, parent, false)
@@ -403,8 +412,9 @@ fn suite_wave5_chat_list_reader_worker(w : World) -> Unit {
         rdb.close()
         let _ = kp_ch.send(rep)
       })
-      let _ = started_ch.recv_timeout(5000L)
-      let _ = started_ch.recv_timeout(5000L)
+      rig_assert(started_ch.recv_timeout(5000L) is Ok(Some(_)), "reader started")
+      rig_assert(started_ch.recv_timeout(5000L) is Ok(Some(_)), "reader started")
+      wait_for_index_readers(b, "rc:1:here\u{1}1:home", 2)
       host_runtime::cancel(cancel_ab)
       let ab_rep = match ab_ch.recv_timeout(5000L) { Ok(Some(r)) => r; _ => panic("timeout ab") }
       rig_assert(ab_rep.status == 503 && ab_rep.body.contains("read cancelled"), "first cancelled")
@@ -419,6 +429,7 @@ fn suite_wave5_chat_list_reader_worker(w : World) -> Unit {
     // (d) Failed worker preparation attempt retries cleanly on subsequent request.
     {
       let (dir, path, db) = wave3_fresh_db("recent-retry-w5")
+      rig_assert(host_sessions::read_indexes(db).is_ok(), "install recent chat indexes")
       w5_seed_recent_fixture(db)
       let parent = host_runtime::CancelToken::new()
       let b = host_sessions::ReadIndexBuilder::start_with_gate(w, s, path, parent, true)
@@ -668,7 +679,7 @@ fn suite_wave5_handover_recovery_launcher(w : World) -> Unit {
       let (data, key, tid) = w5_seed_cut_off_chat(w, s, "ho-fallback-4")
       let _ = station_sys::unlink_under_nofollow(data + "/run", "handover.json")
       let db_bad = match sql_db::Db::attach(data + "/stillfail.db", 5000) { Ok(d) => d; Err(e) => panic("db_bad: " + e.message) }
-      rig_assert(db_bad.run("UPDATE sessions SET profile='nonexistent-profile' WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "break profile")
+      rig_assert(db_bad.run("UPDATE sessions SET profile='nonexistent-profile', runtime='nonexistent-runtime' WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "break profile")
       db_bad.close()
 
       let rig2 = HubTestRig::start_in_dir(w, s, data, launcher_handed_over=true)

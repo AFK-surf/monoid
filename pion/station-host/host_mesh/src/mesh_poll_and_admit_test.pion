@@ -1,0 +1,225 @@
+import "base_codec"
+import "station_cloud"
+import "station_sys"
+
+test "presence disk poll gate: suppresses redundant polls within 200ms and fires immediately on mesh_gen change" {
+  debug_assert(should_poll_mesh_disk(-1L, 1000L, -1, 0), "first iteration always polls")
+  debug_assert(!should_poll_mesh_disk(1000L, 1000L, 0, 0), "same ms and gen skips poll")
+  debug_assert(!should_poll_mesh_disk(1000L, 1199L, 0, 0), "199ms with same gen skips poll")
+  debug_assert(should_poll_mesh_disk(1000L, 1200L, 0, 0), "200ms elapsed triggers poll")
+  debug_assert(should_poll_mesh_disk(1000L, 1001L, 0, 1), "mesh_gen change triggers immediate poll")
+}
+
+test "presence disk poll gate: rapid inbox requests do not re-read disk per message; mesh_gen and ReloadCloud reload immediately" (w : World) {
+  station_sys::set_world(w)
+  let cloud_reads = AtomicInt::new(0)
+  let gen = AtomicInt::new(1)
+  let fake_now = AtomicInt::new(1000)
+  let inbox = PlaneInbox::new()
+  let key = station_cloud::StationKey::{ seed: Bytes::new(32), id: "st-1" }
+
+  let ask_rosters = fn() -> Unit {
+    let q = ReplyQueue::new(1)
+    debug_assert(inbox.rosters_to(Reply::{ queue: q, token: 0L, wake: 0L }), "send roster request")
+    debug_assert(match q.recv_timeout(5000L) { Ok(Some(_)) => true; _ => false }, "receive roster reply")
+  }
+
+  // Two replies can come from the same burst. One more than the limit guarantees a new poll decision.
+  let next_round = fn() -> Unit {
+    for _ in 0..<(PLANE_BURST + 1) {
+      ask_rosters()
+    }
+  }
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let base_fs = FaultFs::new()
+      let cloud_path = "/d/mesh/cloud.json"
+      base_fs.files.set(
+        cloud_path,
+        "{\"origin\":\"https://app.still.fail\",\"station\":\"st-1\",\"workspace\":\"w1\",\"workspace_name\":\"Team\",\"name\":\"box\",\"relay_url\":\"\",\"relay_urls\":[],\"stillfail_relays\":[],\"grant_keys\":{\"keys\":[]},\"peers\":[],\"revocations\":[]}",
+      )
+      let raw_fs = base_fs.as_fs()
+      let counted_fs = station_cloud::CloudFs::{
+        ..raw_fs,
+        read_text: fn(path : String) -> Result[Option[String], String] {
+          if path == cloud_path {
+            let _ = cloud_reads.fetch_add(1)
+          }
+          (raw_fs.read_text)(path)
+        },
+      }
+      run_presence(
+        w,
+        "/d",
+        "0.1.0",
+        counted_fs,
+        move key,
+        inbox,
+        mesh_gen=fn() -> Int { gen.load() },
+        clock_ms=fn() -> Int64 { fake_now.load().to_int64() },
+      )
+    })
+
+    ask_rosters()
+    let baseline = cloud_reads.load()
+    debug_assert(baseline >= 1, "initial round reads cloud.json")
+
+    for _ in 0..<20 {
+      let _ = fake_now.fetch_add(9)
+      ask_rosters()
+    }
+    fake_now.store(1199)
+    next_round()
+    let after_burst = cloud_reads.load()
+    debug_assert(after_burst == baseline, "no extra cloud.json reads before 200ms")
+
+    fake_now.store(1200)
+    next_round()
+    debug_assert(cloud_reads.load() > after_burst, "poll cloud.json at 200ms")
+
+    let before_gen_bump = cloud_reads.load()
+    let _ = gen.fetch_add(1)
+    next_round()
+    debug_assert(cloud_reads.load() > before_gen_bump, "mesh_gen bump triggers immediate reload")
+
+    // Explicit ReloadCloud triggers immediate reload regardless of 200ms window.
+    let before_reload = cloud_reads.load()
+    let ch : Channel[Unit] = Channel::new(1)
+    let _ = inbox.input.send(PlaneMessage::ReloadCloud(ch))
+    debug_assert(match ch.recv_timeout(5000L) { Ok(Some(_)) => true; _ => false }, "receive ReloadCloud reply")
+    debug_assert(cloud_reads.load() > before_reload, "ReloadCloud triggers immediate reload")
+
+    inbox.stop(5000L)
+  })
+}
+
+test "a plane that starts after more asks than its inbox holds answers every one" (w : World) {
+  station_sys::set_world(w)
+  let inbox = PlaneInbox::new_unopened()
+  let key = station_cloud::StationKey::{ seed: Bytes::new(32), id: "st-1" }
+  let asks = 600
+  let answers = ReplyQueue::new(asks)
+  let asked : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      for i in 0..<asks { let _ = inbox.rosters_to(Reply::{ queue: answers, token: i.to_int64(), wake: 0L }) }
+      let _ = asked.send(true)
+    })
+    // (as host_main does: the plane is started only by the thread that asked first)
+    let before = asked.recv_timeout(5000L) is Ok(Some(true))
+    spawn(s, fn() -> Unit {
+      run_presence(w, "/d", "0.1.0", FaultFs::new().as_fs(), move key, inbox)
+    })
+    let mut answered = 0
+    for _ in 0..<asks { if answers.recv_timeout(5000L) is Ok(Some(_)) { answered += 1 } else { break } }
+    let (held, open) = (inbox.input.queued_extra(), inbox.input.is_open())
+    inbox.stop(5000L)
+    debug_assert(before, "every ask is queued before the plane runs")
+    debug_assert(answered == asks, "answered: " + answered.to_string())
+    debug_assert(open && held == 0, "bounded again: " + held.to_string())
+  })
+}
+
+test "host_mesh multi-peer admission checks waiting_for_lock once per workspace instead of once per peer" {
+  let peer_count = 30
+  let peers_arr : Array[base_codec::Json] = []
+  for i in 0..<peer_count {
+    let pid = "peer-" + i.to_string()
+    peers_arr.push(base_codec::json_obj([
+      ("id", base_codec::json_str(pid)),
+      ("name", base_codec::json_str(pid)),
+      ("ips", base_codec::json_arr([])),
+    ]))
+  }
+  let cloud_doc = base_codec::json_obj([
+    ("origin", base_codec::json_str("https://app.still.fail")),
+    ("station", base_codec::json_str("st-self")),
+    ("workspace", base_codec::json_str("w1")),
+    ("workspace_name", base_codec::json_str("Team")),
+    ("name", base_codec::json_str("self")),
+    ("relay_url", base_codec::json_str("")),
+    ("relay_urls", base_codec::json_arr([])),
+    ("stillfail_relays", base_codec::json_arr([])),
+    ("grant_keys", base_codec::json_obj([("keys", base_codec::json_arr([]))])),
+    ("peers", base_codec::json_arr(peers_arr)),
+    ("revocations", base_codec::json_arr([])),
+  ])
+  let pending_checks = AtomicInt::new(0)
+  let pending_path = station_cloud::pending_lock_path("/d")
+  let base_fs = FaultFs::new()
+  base_fs.files.set("/d/mesh/cloud.json", base_codec::json_stringify(cloud_doc))
+  let raw_fs = base_fs.as_fs()
+  let counted_fs = station_cloud::CloudFs::{
+    ..raw_fs,
+    exists: fn(path : String) -> Bool {
+      if path == pending_path {
+        let _ = pending_checks.fetch_add(1)
+      }
+      (raw_fs.exists)(path)
+    },
+  }
+  let store = station_cloud::CloudStore::open("/d", counted_fs)
+  store.peers_current = true
+  let p = Plane::{
+    hub: HubRuntime::new("", "", "", store.fs, 0L),
+    mesh_ops: MeshOps::new(),
+    mesh_watch: None,
+    rescue: RescueSide::new(),
+    membership_token: None,
+    net: PeerTransport::new(),
+    front: None,
+    forwards: Forwards::new(),
+    members: Members::new(),
+    gate: Gate::new(),
+    inbox: PlaneInbox::new(),
+    client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: Bytes::new(32), id: "st-self" }),
+    version: "0.1.0",
+    serial: 0L,
+    dark_wake_paused: false,
+    stale_open: false,
+    opening: 0L,
+    reading: 0L,
+    sending: 0L,
+    queued: station_common::FifoQueue::new(),
+    next: 0L,
+    last: "",
+    said: [],
+    watchers: [],
+    roster_latches: [],
+    said_watchers: [],
+    synced_person_roots: Map::new(),
+    person_lock_retries: station_cloud::PersonLockRetries::new(),
+    lock_sync: LockSyncState::new(),
+    ways: load_ways_store("/d", "st-self", store, 100L, counted_fs),
+    ways_sync: WaysSyncState::new(),
+    tools: PresenceTools::new(""),
+    cloud_entry: CloudEntryWatch::new(""),
+  }
+  for i in 0..<peer_count {
+    let pid = "peer-" + i.to_string()
+    p.hub.marks.set(
+      pid,
+      base_codec::json_obj([
+        ("name", base_codec::json_str("Node " + i.to_string())),
+        ("emoji", base_codec::json_str("")),
+        ("icon", base_codec::json_str("")),
+        ("at", base_codec::json_int64(1000L + i.to_int64())),
+      ]),
+    )
+  }
+
+  let before_ws_marks = pending_checks.load()
+  let _ = p.hub_workspace_marks("w1", 100L)
+  debug_assert(pending_checks.load() - before_ws_marks == 1, "hub_workspace_marks checks waiting_for_lock once for 30 peers")
+
+  let before_fp = pending_checks.load()
+  let fp = p.marks_fingerprint("w1", 100L)
+  debug_assert(fp != "", "non-empty marks fingerprint")
+  debug_assert(pending_checks.load() - before_fp == 1, "marks_fingerprint checks waiting_for_lock once for 30 peers")
+
+  let before_newer = pending_checks.load()
+  let newer = p.marks_newer_than("w1", None, 100L)
+  debug_assert(newer.length() == peer_count, "all 30 peer marks included")
+  debug_assert(pending_checks.load() - before_newer == 1, "marks_newer_than checks waiting_for_lock once for 30 peers")
+}

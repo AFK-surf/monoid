@@ -213,10 +213,126 @@ pub fn Session::line(self : Session, v : j::JValue) -> (Array[j::JValue], Bool) 
   }
 }
 
-// Never quote the raw provider error. Reconstruct only a recognized limit
-// and clock value, which the station uses for model-specific cooldowns.
+fn is_ws(cu : Int) -> Bool {
+  cu == 32 || cu == 9 || cu == 10 || cu == 13
+}
+
+fn is_tok_delim(cu : Int) -> Bool {
+  is_ws(cu) || cu == 34 || cu == 39 || cu == 44 || cu == 59 || cu == 41 || cu == 93 || cu == 125
+}
+
+fn ascii_lower(s : String) -> String {
+  let lo = "abcdefghijklmnopqrstuvwxyz"
+  let mut out = ""
+  for i in 0..<s.length() {
+    let cu = s.code_unit_at(i)
+    if cu >= 65 && cu <= 90 {
+      out = out + lo.slice(cu - 65, cu - 64)
+    } else {
+      out = out + s.slice(i, i + 1)
+    }
+  }
+  out
+}
+
+fn collapse_ws(s : String) -> String {
+  let mut out = ""
+  let mut prev_ws = true
+  for i in 0..<s.length() {
+    let cu = s.code_unit_at(i)
+    if is_ws(cu) {
+      if !prev_ws {
+        out = out + " "
+        prev_ws = true
+      }
+    } else {
+      out = out + s.slice(i, i + 1)
+      prev_ws = false
+    }
+  }
+  if out.length() > 0 && out.code_unit_at(out.length() - 1) == 32 {
+    out.slice(0, out.length() - 1)
+  } else {
+    out
+  }
+}
+
+fn redact_token_after(s : String, prefix_lower : String) -> String {
+  let mut cur = s
+  let mut search_from = 0
+  let plen = prefix_lower.length()
+  while search_from < cur.length() {
+    let lower = ascii_lower(cur.slice(search_from, cur.length()))
+    let rel = lower.index_of(prefix_lower)
+    if rel < 0 { break }
+    let start = search_from + rel + plen
+    let mut val_start = start
+    while val_start < cur.length() && (cur.code_unit_at(val_start) == 32 || cur.code_unit_at(val_start) == 34 || cur.code_unit_at(val_start) == 39) {
+      val_start += 1
+    }
+    let mut val_end = val_start
+    while val_end < cur.length() && !is_tok_delim(cur.code_unit_at(val_end)) {
+      val_end += 1
+    }
+    if val_end > val_start {
+      cur = cur.slice(0, val_start) + "[REDACTED]" + cur.slice(val_end, cur.length())
+      search_from = val_start + 10
+    } else {
+      search_from = start
+    }
+  }
+  cur
+}
+
+fn redact_prefixed_tokens(s : String, token_prefix : String) -> String {
+  let mut cur = s
+  let mut search_from = 0
+  while search_from < cur.length() {
+    let rest = cur.slice(search_from, cur.length())
+    let rel = rest.index_of(token_prefix)
+    if rel < 0 { break }
+    let start = search_from + rel
+    let mut end = start + token_prefix.length()
+    while end < cur.length() && !is_tok_delim(cur.code_unit_at(end)) {
+      end += 1
+    }
+    cur = cur.slice(0, start) + "[REDACTED]" + cur.slice(end, cur.length())
+    search_from = start + 10
+  }
+  cur
+}
+
+fn sanitize_error_detail(raw : String) -> String {
+  if raw == "" { return "" }
+  let bounded = if raw.length() > 1024 { raw.slice(0, 1024) } else { raw }
+  let mut clean = collapse_ws(bounded)
+  for prefix in ["bearer ", "api_key=", "api-key=", "api_key:", "x-api-key:", "authorization:"] {
+    clean = redact_token_after(clean, prefix)
+  }
+  for tok in ["sk-", "xoxb-", "xoxp-", "xoxe-", "ghp_", "gho_", "AIza"] {
+    clean = redact_prefixed_tokens(clean, tok)
+  }
+  if clean.length() > 200 { clean.slice(0, 200) + "..." } else { clean }
+}
+
+// For rate limits, reconstruct only a recognized limit and clock value (used for
+// model-specific cooldowns). For other failures, include HTTP status_code and a
+// bounded, single-line, credential-redacted excerpt of detail so errors are actionable.
 fn safe_detail(v : j::JValue, reason : String) -> String {
-  if reason != "rate_limit" { return "" }
+  if reason != "rate_limit" {
+    let code = j::jval_num_of(v.get("status_code")).unwrap_or(0.0)
+    let status = if j::is_safe_integer(code) && code >= 100.0 && code <= 999.0 {
+      "HTTP " + code.to_int().to_string()
+    } else {
+      ""
+    }
+    let raw = word(v, "detail")
+    let snippet = sanitize_error_detail(if raw != "" { raw } else { word(v, "message") })
+    if status != "" && snippet != "" { return ": " + status + " — " + snippet }
+    if status != "" { return ": " + status }
+    if snippet != "" { return ": " + snippet }
+    return ""
+  }
   let detail = word(v,"detail")
   let text = if detail.length() > 512 { detail.slice(0,512) } else { detail }
   let mut out = ""

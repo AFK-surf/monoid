@@ -1,0 +1,121 @@
+import "station_common"
+
+// What the drive never reaches (drive.ts `protect`, `isProtected`): the station's data directory and the agents' home,
+// by name and as found; within the data directory only a chat's working folder, and that only for who reaches every
+// folder (drive.ts `sessionWorkspaceDepth`).
+
+fn protected_dirs_in_data(data : String, agent_home : String) -> Array[String] {
+  let out : Array[String] = []
+  let data_real = path_realpath_opt(data).unwrap_or(data)
+  out.push(data_real)
+  if data != data_real { out.push(data) }
+  if agent_home != "" {
+    let ah_real = path_realpath_opt(agent_home).unwrap_or(agent_home)
+    if !out.contains(ah_real) { out.push(ah_real) }
+  }
+  out
+}
+
+fn protected_dirs(w : World, data : String) -> Array[String] {
+  let ah = connects_env_get(w, "STILLFAIL_AGENT_HOME").unwrap_or("").trim()
+  protected_dirs_in_data(data, ah)
+}
+
+fn is_protected_candidate(candidate : String, prot : Array[String]) -> Bool {
+  for p in prot {
+    if path_within(candidate, p) { return true }
+  }
+  false
+}
+
+fn is_protected_or_ancestor(candidate : String, prot : Array[String]) -> Bool {
+  for p in prot {
+    if path_within(candidate, p) || path_within(p, candidate) { return true }
+  }
+  false
+}
+
+// A path's parts between separators (`/`, and on Windows `\` too), empty ones left out.
+fn drive_path_parts(path : String, win : Bool) -> Array[String] {
+  let parts : Array[String] = []
+  let mut start = 0
+  for i in 0..=path.length() {
+    let sep = i == path.length() || path.code_unit_at(i) == 47 || (win && path.code_unit_at(i) == 92)
+    if !sep { continue }
+    let seg = path.slice(start, i)
+    start = i + 1
+    if seg != "" { parts.push(seg) }
+  }
+  parts
+}
+
+// How deep `candidate` is in a chat's working folder under the data directory `base` (drive.ts
+// `sessionWorkspaceDepth`): 4 for `<base>/sessions/<connect>/<session>/workspace` itself, more for what is in it, -1
+// for anything else (the data directory, the sessions' own folders, archives and locks, a path with a `.` or `..`
+// part). Both are compared part by part, so a separator at the end of `base` or doubled changes nothing; on Windows
+// case aside, with either separator.
+pub fn session_workspace_depth(candidate : String, base : String) -> Int {
+  if base == "" { return -1 }
+  let win = hc_is_windows() == 1
+  // (`path_within` takes a folder named without a separator at its end, a root apart)
+  let mut cut = base.length()
+  while cut > 1 && (base.code_unit_at(cut - 1) == 47 || (win && base.code_unit_at(cut - 1) == 92)) { cut = cut - 1 }
+  if !path_within(candidate, base.slice(0, cut)) { return -1 }
+  let at = drive_path_parts(candidate, win)
+  let under = drive_path_parts(base, win)
+  if at.length() < under.length() { return -1 }
+  for i in 0..<under.length() {
+    let same = if win { station_common::ascii_lower(at[i]) == station_common::ascii_lower(under[i]) } else { at[i] == under[i] }
+    if !same { return -1 }
+  }
+  let parts : Array[String] = []
+  for i in under.length()..<at.length() {
+    if at[i] == "." || at[i] == ".." { return -1 }
+    parts.push(at[i])
+  }
+  if parts.length() < 4 { return -1 }
+  let first = if win { station_common::ascii_lower(parts[0]) } else { parts[0] }
+  let fourth = if win { station_common::ascii_lower(parts[3]) } else { parts[3] }
+  if first != "sessions" || fourth != "workspace" { return -1 }
+  parts.length()
+}
+
+// The data directory as found (links followed): `data_real` where the caller found it once already (a listing, a
+// zip's or a removal's walk, so as not to look again for every entry), else looked for now.
+pub fn drive_data_real(data : String, data_real : String = "") -> String {
+  if data == "" || data_real != "" { return data_real }
+  path_realpath_opt(data).unwrap_or(data)
+}
+
+// Whether `p`, one of what is protected, is the data directory as named or as found.
+fn is_data_dir(p : String, data : String, data_real : String) -> Bool {
+  if data == "" { return false }
+  drive_same_path(p, data) || drive_same_path(p, drive_data_real(data, data_real=data_real))
+}
+
+// Whether `candidate` is (or is under) what is protected: but in a chat's working folder under the data directory
+// (`session_workspace_depth` 4 or more) where that may be reached (`allow_session_ws`: who reaches every folder).
+// What else is protected (another `prot`, as the agents' home) never is reached. `data_real`: `drive_data_real`'s.
+pub fn is_protected_for(candidate : String, data : String, prot : Array[String], allow_session_ws : Bool, data_real : String = "") -> Bool {
+  for p in prot {
+    if !path_within(candidate, p) { continue }
+    if !allow_session_ws || !is_data_dir(p, data, data_real) || session_workspace_depth(candidate, p) < 4 { return true }
+  }
+  false
+}
+
+// Whether `candidate` is a chat's working folder itself, under the data directory as named or as found.
+pub fn is_session_workspace_root(candidate : String, data : String, data_real : String = "") -> Bool {
+  if data == "" { return false }
+  session_workspace_depth(candidate, data) == 4 || session_workspace_depth(candidate, drive_data_real(data, data_real=data_real)) == 4
+}
+
+// Whether removing or renaming `candidate` would take what is protected with it: it is protected, holds what is, or
+// is a chat's working folder itself.
+pub fn is_protected_or_ancestor_for(candidate : String, data : String, prot : Array[String], allow_session_ws : Bool, data_real : String = "") -> Bool {
+  if is_protected_for(candidate, data, prot, allow_session_ws, data_real=data_real) || is_session_workspace_root(candidate, data, data_real=data_real) { return true }
+  for p in prot {
+    if path_within(p, candidate) { return true }
+  }
+  false
+}

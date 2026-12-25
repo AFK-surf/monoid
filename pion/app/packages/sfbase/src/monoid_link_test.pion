@@ -1,0 +1,135 @@
+import "codec"
+import "collections"
+import "settings"
+import "signals"
+
+fn ml_acc_row(sub : String, name : String, email : String) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([
+    ("sub", codec::Json::String(sub)),
+    ("name", codec::Json::String(name)),
+    ("email", codec::Json::String(email)),
+  ]))
+}
+
+fn ml_acc_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("monoid_link account test failed: " + msg)
+  }
+}
+
+test "monoid.link account snapshot tracks account_principal_sig across multi-account switches" {
+  let prev = account_principal_sig.untracked()
+  let rows = codec::Json::Array([
+    ml_acc_row("sub-a", "Lin", "lin@example.com"),
+    ml_acc_row("sub-b", "Ming", "ming@example.com"),
+  ])
+  let src = Source::{
+    ..made_source(),
+    topic_read: fn(name, _) {
+      if name == "accounts" {
+        Topic::{ value: Some(rows), error: Option::None, version: 1 }
+      } else {
+        Topic::{ value: Option::None, error: Option::None, version: 0 }
+      }
+    },
+  }
+  account_principal_sig.set("sub-a")
+  let mut runs = 0
+  let mut last = ("", "", "")
+  let stop = signals::effect(fn() {
+    runs += 1
+    last = monoid_link_account_snapshot(src)
+  }, loc="src/sfbase/monoid_link_test.pion@stillfail")
+  ml_acc_must(runs == 1 && last == ("sub-a", "Lin", "Lin"), "initial sub-a")
+
+  // Switching account_principal_sig alone (accounts topic unchanged) must re-run snapshot.
+  account_principal_sig.set("sub-b")
+  ml_acc_must(runs == 2 && last == ("sub-b", "Ming", "Ming"), "switch to sub-b")
+
+  // Active account removed from accounts list must return empty (never fall back to sub-a!).
+  account_principal_sig.set("sub-missing")
+  ml_acc_must(runs == 3 && last == ("", "", ""), "removed principal returns signed-out")
+
+  stop()
+  account_principal_sig.set(prev)
+}
+
+test "monoid.link pick account handles unready principal safely" {
+  let one = Some(codec::Json::Array([ml_acc_row("sub-only", "", "lin@example.com")]))
+  let two = Some(codec::Json::Array([
+    ml_acc_row("sub-a", "Lin", "lin@example.com"),
+    ml_acc_row("sub-b", "Ming", "ming@example.com"),
+  ]))
+  let empty = Some(codec::Json::Array([]))
+
+  ml_acc_must(monoid_link_pick_account(Option::None, "") == ("", "", ""), "none accounts")
+  ml_acc_must(monoid_link_pick_account(empty, "") == ("", "", ""), "empty accounts")
+  ml_acc_must(monoid_link_pick_account(one, "") == ("sub-only", "lin@example.com", ""), "single row allowed when principal unset")
+  ml_acc_must(monoid_link_pick_account(two, "") == ("", "", ""), "multi row with unset principal returns empty")
+  ml_acc_must(monoid_link_pick_account(two, "sub-missing") == ("", "", ""), "missing principal never falls back to row 0")
+  ml_acc_must(monoid_link_pick_account(one, "sub-missing") == ("", "", ""), "missing principal never falls back even with single row")
+}
+
+test "monoid.link takes this device's own space for no account" {
+  let own = ml_acc_row("local", "", "")
+  let lin = ml_acc_row("sub-a", "Lin", "lin@example.com")
+  for principal in ["local", ""] {
+    ml_acc_must(monoid_link_pick_account(Some(codec::Json::Array([own])), principal) == ("", "", ""), "nobody is signed in beside it")
+    ml_acc_must(monoid_link_pick_account(Some(codec::Json::Array([own, lin])), principal) == ("sub-a", "Lin", "Lin"), "who signed in beside it is the account")
+  }
+}
+
+test "monoid.link is used as the account of the workspace in view, never as this device's own space" {
+  let own = ml_acc_row("local", "", "")
+  let lin = ml_acc_row("sub-a", "Lin", "lin@example.com")
+  let ming = ml_acc_row("sub-b", "Ming", "ming@example.com")
+  let said = fn(text : String) -> codec::Json { match codec::parse_json(text) { Ok(j) => j, Err(_) => panic(text) } }
+  let entry = fn(sub : String, ws : String) -> String {
+    "{\"account\":{\"sub\":\"" + sub + "\"},\"loaded\":true,\"workspaces\":[{\"id\":\"" + ws + "\",\"name\":\"" + ws + "\"}],\"invitations\":[]}"
+  }
+  let spaces = said("[" + [entry("local", local_workspace), entry("sub-a", "ws-a"), entry("sub-b", "ws-b")].join(",") + "]")
+  let prev = account_principal_sig.untracked()
+  // (rows, the workspace in view, used as before, the account)
+  let cases = [
+    ([own], local_workspace, "", ""),
+    ([own, lin], local_workspace, "", "sub-a"),
+    ([lin, own], local_workspace, "", "sub-a"),
+    ([own, lin], "ws-a", "", "sub-a"),
+    ([own, lin, ming], local_workspace, "sub-b", "sub-a"),
+    ([lin, ming, own], "ws-a", "", "sub-a"),
+    ([lin, ming, own], "ws-b", "", "sub-b"),
+    ([own, ming, lin], "ws-a", "sub-b", "sub-a"),
+    // (whose it is not said yet: as before while that one is signed in, else the first)
+    ([lin, ming, own], "ws-new", "sub-b", "sub-b"),
+    ([lin, own], "ws-new", "sub-b", "sub-a"),
+  ]
+  let wrong : Array[String] = []
+  for c in cases {
+    last_reset()
+    workspace_owner_set("ws-a", "sub-a")
+    workspace_owner_set("ws-b", "sub-b")
+    // (as sfcore takes the accounts: the first of them the principal, this device's own space too)
+    accounts_subs_sync(collections::arr_map(c.0, fn(row) { settings::text(Some(row), "sub") }))
+    let shown = if c.1 == "ws-new" { said("[" + entry("sub-a", "ws-new") + "]") } else { spaces }
+    let src = Source::{
+      ..made_source(),
+      topic_read: fn(name, _) {
+        let value = match name {
+          "accounts" => Some(codec::Json::Array(c.0))
+          "workspaces" => Some(shown)
+          "prefs" => Some(said("{\"workspace\":\"" + c.1 + "\"}"))
+          _ => Option::None
+        }
+        Topic::{ value, error: Option::None, version: 1 }
+      },
+    }
+    let got = signals::untracked(fn() { monoid_link_account_snapshot(src, was=c.2) })
+    if got.0 != c.3 {
+      let subs = collections::arr_map(c.0, fn(row) { settings::text(Some(row), "sub") })
+      wrong.push(subs.join("+") + " in " + c.1 + " used as [" + c.2 + "]: [" + got.0 + "], not [" + c.3 + "]")
+    }
+  }
+  ml_acc_must(wrong.is_empty(), wrong.join("; "))
+  last_reset()
+  account_principal_sig.set(prev)
+}

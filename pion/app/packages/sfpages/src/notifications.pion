@@ -172,13 +172,10 @@ pub fn notify_node(v : view::View, core : settings::Core, here : () -> settings:
   }, on_back=on_back, frame=frame, said?=said, width?=width)
 }
 
-fn notify_blocks(workspaces : Bool) -> Array[String] {
-  let blocks = ["preview", "ways"]
-  if sfbase::notice_windows_here() { blocks.push("window") }
-  blocks.push("kinds")
-  if workspaces { blocks.push("workspaces") }
-  blocks.push("more")
-  blocks
+/// 通知's blocks: the preview, 临时免打扰, 提醒方式 and under it 多端策略 (one card of how this device shares the telling
+/// with the person's others), 通知类别, 空间静音与隐私. `workspaces` is said by the privacy block.
+fn notify_blocks(_workspaces : Bool) -> Array[String] {
+  ["preview", "rest", "ways", "devices", "kinds", "privacy"]
 }
 
 ///|
@@ -193,22 +190,13 @@ fn notify_blocks(workspaces : Bool) -> Array[String] {
 fn notify_block_node(b : view::View, core : settings::Core, here : () -> settings::Here, notify : () -> Option[codec::Json], stint : () -> Int, page_w : () -> Double, key : String) -> Unit {
   let pending = fn() { settings::is_doing(core, ["notify.set"], []) || settings::notify_sending.get() }
   let on = fn() { settings::notify_on(notify(), settings::flag(notify(), "on")) }
+  let rest_until = fn() { sfbase::rest_until_of(notify(), sfbase::src_clock()) }
   let badge = fn(kind : String) { badge_kind(core, kind) }
   match key {
-    "preview" => notify_preview_node(b, core, here, notify, on, page_w)
-    "window" =>
-    sf::section_node(b, fn() { sf::t("web-pages.notifications.window.title") }, fn(sec) {
-      sf::page_card_node(sec, fn(k) {
-        sf::switch_row_node(k, fn() { sf::t("web-pages.notifications.window.open") }, fn() { settings::pref(core, "noticeWindow") != "off" }, fn(enabled) {
-          settings::set_pref(core, "noticeWindow", if enabled { "" } else { "off" })
-        }, note=fn() { sf::t("web-pages.notifications.window.reuse") }, in_words=true, loc="src/sfpages/notifications.pion@stillfail")
-        if ui::window_level_supported() {
-          sf::switch_row_node(k, fn() { sf::t("web-pages.notifications.window.onTop") }, fn() { settings::pref(core, "noticeWindowOnTop") != "off" }, fn(enabled) {
-            settings::set_pref(core, "noticeWindowOnTop", if enabled { "" } else { "off" })
-          }, note=fn() { sf::t("web-pages.notifications.window.note") }, in_words=true, loc="src/sfpages/notifications.pion@stillfail")
-        }
-      }, loc="src/sfpages/notifications.pion@stillfail")
-    }, loc="src/sfpages/notifications.pion@stillfail")
+    "preview" => notify_preview_node(b, core, here, notify, fn() { on() && rest_until() == 0.0 }, page_w)
+    "rest" => notify_rest_node(b, core, rest_until)
+    "devices" =>
+    sf::section_node(b, fn() { sf::t("web-pages.notifications.devices.title") }, fn(sec) { notify_devices_card_node(sec, core, notify, on) }, loc="src/sfpages/notifications.pion@stillfail")
     "ways" =>
     sf::section_node(b, fn() { sf::t("web-pages.notifications.ways.title") }, about=fn() { sf::t("web-pages.notifications.noteDevice") }, fn(sec) {
       sf::way_tiles_node(sec, fn(r) {
@@ -252,52 +240,158 @@ fn notify_block_node(b : view::View, core : settings::Core, here : () -> setting
     // keeps watch what went wrong in what they started, notices.ts `noticed`)
     sf::section_node(b, fn() { sf::t("web-pages.notifications.kinds.title") }, about=fn() { sf::t("web-pages.notifications.kinds.threads") + "\n" + sf::t("web-pages.notifications.kinds.others") }, fn(sec) {
       sf::kinds_card_node(sec, fn(k) {
-        // (each its row, apart by its room: no line between)
+        // (each its row, apart by its room; a line between them in Comma's look alone, kinds_card_node's)
         for kind in notify_kinds_shown {
           kind_row_node(k, core, notify, on, kind)
         }
       }, loc="src/sfpages/notifications.pion@stillfail")
+      // (a wait and a failure keep a notification of their own: the core's `chatTag`)
+      sf::page_note_node(sec, fn() { sf::t("web-pages.notifications.kinds.urgent") }, loc="src/sfpages/notifications.pion@stillfail")
     }, loc="src/sfpages/notifications.pion@stillfail")
-    "workspaces" =>
-    // each workspace heard of or not (`notify.set {workspaces}`)
-    sf::section_node(b, fn() { sf::t("web-pages.notifications.workspaces.title") }, fn(sec) {
-      sf::page_card_node(sec, fn(k) {
-        k.each(fn() { settings::items(notify(), "workspaces") }, fn(w) { settings::text(Some(w), "id") }, fn(row, w) {
-          let wv = fn() { Some(w.get()) }
-          let name = fn() { settings::text(wv(), "name") }
-          let emoji = fn() { settings::text(wv(), "emoji") }
-          let icon = fn() { settings::text(wv(), "icon") }
-          row.pick(fn() { sf::has_station_mark(emoji(), icon()) }, fn(r, marked) {
-            sf::switch_row_node(r, name, fn() { settings::flag(wv(), "on") }, fn(now) {
-              settings::act(core, signals::untracked(name), "notify.set", settings::obj([("workspaces", settings::obj([(settings::text(signals::untracked(wv), "id"), (if now { codec::Json::True } else { codec::Json::False }))]))]))
-            }, disabled=fn() { !on() }, in_words=true, lead?=if marked {
-              Some(fn(l) { sf::station_mark_node(l, emoji, icon, profile_ws_mark, fn() { sf::theme().p.text }, stint, loc="src/sfpages/notifications.pion@stillfail") })
-            } else {
-              Option::None
+    _ =>
+    // 空间静音与隐私: each workspace heard of or not (`notify.set {workspaces}`) where there is more than one, then
+    // whether a notice says what was said
+    sf::section_node(b, fn() { sf::t("web-pages.notifications.privacy.title") }, fn(sec) {
+      sec.show(fn() { settings::items(notify(), "workspaces").length() > 1 }, fn(ws) {
+        sf::group_node(ws, fn(k) {
+          k.each(fn() { settings::items(notify(), "workspaces") }, fn(w) { settings::text(Some(w), "id") }, fn(row, w) {
+            let wv = fn() { Some(w.get()) }
+            let name = fn() { settings::text(wv(), "name") }
+            let emoji = fn() { settings::text(wv(), "emoji") }
+            let icon = fn() { settings::text(wv(), "icon") }
+            row.pick(fn() { sf::has_station_mark(emoji(), icon()) }, fn(r, marked) {
+              sf::switch_row_node(r, name, fn() { settings::flag(wv(), "on") }, fn(now) {
+                settings::act(core, signals::untracked(name), "notify.set", settings::obj([("workspaces", settings::obj([(settings::text(signals::untracked(wv), "id"), (if now { codec::Json::True } else { codec::Json::False }))]))]))
+              }, disabled=fn() { !on() }, lead?=if marked {
+                Some(fn(l) { sf::station_mark_node(l, emoji, icon, profile_ws_mark, fn() { sf::theme().p.text }, stint, loc="src/sfpages/notifications.pion@stillfail") })
+              } else {
+                Option::None
+              }, loc="src/sfpages/notifications.pion@stillfail")
             }, loc="src/sfpages/notifications.pion@stillfail")
           }, loc="src/sfpages/notifications.pion@stillfail")
         }, loc="src/sfpages/notifications.pion@stillfail")
+        // (its note under its card)
+        sf::page_note_node(ws, fn() { sf::t("web-pages.notifications.workspaces.note") }, loc="src/sfpages/notifications.pion@stillfail")
       }, loc="src/sfpages/notifications.pion@stillfail")
-      // (its note under its card)
-      sf::page_note_node(sec, fn() { sf::t("web-pages.notifications.workspaces.note") }, loc="src/sfpages/notifications.pion@stillfail")
-    }, loc="src/sfpages/notifications.pion@stillfail")
-    _ =>
-    sf::section_node(b, fn() { sf::t("web-pages.notifications.more.title") }, fn(sec) {
-      // (a card of words: its switch's row no ground of its own, 20 in from its corner)
-      sf::page_card_node(sec, fn(k) {
+      sf::group_node(sec, fn(k) {
         let preview = fn() { settings::flag(notify(), "preview") || settings::field(notify(), "preview") is Option::None }
         sf::switch_row_node(k, fn() { sf::t("web-pages.notifications.preview") }, preview, fn(now) {
           settings::act(core, sf::t("web-pages.notifications.preview"), "notify.set", settings::obj([("preview", (if now { codec::Json::True } else { codec::Json::False }))]))
-        }, note=fn() { sf::t("web-pages.notifications.previewNote") }, disabled=fn() { !on() }, in_words=true, loc="src/sfpages/notifications.pion@stillfail")
+        }, note=fn() { sf::t("web-pages.notifications.previewNote") }, disabled=fn() { !on() }, loc="src/sfpages/notifications.pion@stillfail")
         if ui::platform() == 0 {
-          sf::words_node(k, fn() { sf::t("web-pages.notifications.sound", args=[("name", sf::product())]) }, fn() {
-            sound_words
+          sf::block_node(k, fn(w) {
+            sf::words_node(w, fn() { sf::t("web-pages.notifications.sound", args=[("name", sf::product())]) }, fn() { sound_words }, loc="src/sfpages/notifications.pion@stillfail") |> ignore
           }, loc="src/sfpages/notifications.pion@stillfail")
-          |> ignore
         }
       }, loc="src/sfpages/notifications.pion@stillfail")
     }, loc="src/sfpages/notifications.pion@stillfail")
   }
+}
+
+///|
+/// 临时免打扰's words while resting: a setting's body, as wide as the card lets them, wrapping.
+let rest_words : ui::TextStyle = ui::text_style(size=.Body, color=.Fg, w=ui::Len::Full)
+
+///|
+/// 临时免打扰 as nodes, one card: resting, until when in words (what still comes said with it) over 立即恢复; else the
+/// ways to rest side by side (an hour, three, till 9:00 the next morning), wrapping where the card is narrow, what
+/// resting does said under the card.
+fn notify_rest_node(b : view::View, core : settings::Core, rest_until : () -> Double) -> Unit {
+  let set = fn(until : Double) {
+    sfbase::rest_set(core.call, until, fn(r) {
+      match r {
+        Ok(_) => ()
+        Err(e) => (core.say)(sf::t("web-pages.notifications.kindsFailed", args=[("error", settings::error_text(e))]))
+      }
+    })
+  }
+  // (in the card's own room, as its words are; its rows apart by a chip's own gap)
+  let inside = fn(k : view::View, body : (view::View) -> Unit) {
+    k.box(fn(col) {
+      col
+      .gap(.Is(12.0), loc="src/sfpages/notifications.pion@stillfail")
+      |> ignore
+      body(col)
+    }, loc="src/sfpages/notifications.pion@stillfail")
+    |> ignore
+  }
+  let chips = fn(c : view::View, body : (view::View) -> Unit) {
+    c.box(fn(row) {
+      row
+      .row(.Is(true), loc="src/sfpages/notifications.pion@stillfail")
+      .gap(.Is(8.0), loc="src/sfpages/notifications.pion@stillfail")
+      .wraps(.Is(Some(8.0)), loc="src/sfpages/notifications.pion@stillfail")
+      |> ignore
+      body(row)
+    }, loc="src/sfpages/notifications.pion@stillfail")
+    |> ignore
+  }
+  sf::section_node(b, fn() { sf::t("web-pages.notifications.rest.title") }, fn(sec) {
+    sec.pick(at_once=true, fn() { rest_until() > 0.0 }, fn(slot, resting) {
+      if resting {
+        sf::page_card_node(slot, fn(k) {
+          inside(k, fn(col) {
+            sf::words_node(col, fn() {
+              sf::t("web-pages.notifications.rest.on", args=[("time", sfbase::rest_time_words(rest_until(), sfbase::src_clock()))])
+            }, fn() { rest_words }, loc="src/sfpages/notifications.pion@stillfail")
+            |> ignore
+            chips(col, fn(row) {
+              sf::chip_node(row, fn() { sf::t("web-pages.notifications.rest.resume") }, fn() { set(0.0) }, icon="bell", loc="src/sfpages/notifications.pion@stillfail") |> ignore
+            })
+          })
+        }, loc="src/sfpages/notifications.pion@stillfail")
+      } else {
+        sf::page_card_node(slot, fn(k) {
+          inside(k, fn(col) {
+            chips(col, fn(row) {
+              for preset in [0, 1, 2] {
+                let label = fn() {
+                  sf::t(match preset { 0 => "web-pages.notifications.rest.hour1"; 1 => "web-pages.notifications.rest.hour3"; _ => "web-pages.notifications.rest.morning" })
+                }
+                sf::chip_node(row, label, fn() {
+                  for p in sfbase::rest_presets(sfbase::src_clock()) {
+                    if p.0 == preset {
+                      set(p.1)
+                    }
+                  }
+                }, loc="src/sfpages/notifications.pion@stillfail")
+                |> ignore
+              }
+            })
+          })
+        }, loc="src/sfpages/notifications.pion@stillfail")
+        sf::page_note_node(slot, fn() { sf::t("web-pages.notifications.rest.note") }, loc="src/sfpages/notifications.pion@stillfail")
+      }
+    }, loc="src/sfpages/notifications.pion@stillfail")
+  }, loc="src/sfpages/notifications.pion@stillfail")
+}
+
+///|
+/// 多端策略 as one card: whether a push to this device waits while the person is at a desktop or the web (the core's
+/// `suppressWhenActive`); where the app opens its own windows, a notice's chat in a window of its own and that window
+/// on top; with more than one workspace, whether the others are kept in step too (`prefs.otherWorkspaces`).
+fn notify_devices_card_node(sec : view::View, core : settings::Core, notify : () -> Option[codec::Json], on : () -> Bool) -> Unit {
+  sf::group_node(sec, fn(k) {
+    let active = fn() { !(settings::field(notify(), "suppressWhenActive") is Some(codec::Json::False)) }
+    sf::switch_row_node(k, fn() { sf::t("web-pages.notifications.devices.active") }, active, fn(now) {
+      settings::act(core, sf::t("web-pages.notifications.devices.active"), "notify.set", settings::obj([("suppressWhenActive", (if now { codec::Json::True } else { codec::Json::False }))]))
+    }, note=fn() { sf::t("web-pages.notifications.devices.activeNote") }, disabled=fn() { !on() }, loc="src/sfpages/notifications.pion@stillfail")
+    if sfbase::notice_windows_here() {
+      sf::switch_row_node(k, fn() { sf::t("web-pages.notifications.window.open") }, fn() { settings::pref(core, "noticeWindow") == "on" }, fn(enabled) {
+        settings::set_pref(core, "noticeWindow", if enabled { "on" } else { "" })
+      }, note=fn() { sf::t("web-pages.notifications.window.reuse") }, loc="src/sfpages/notifications.pion@stillfail")
+      if ui::window_level_supported() {
+        sf::switch_row_node(k, fn() { sf::t("web-pages.notifications.window.onTop") }, fn() { settings::pref(core, "noticeWindowOnTop") != "off" }, fn(enabled) {
+          settings::set_pref(core, "noticeWindowOnTop", if enabled { "" } else { "off" })
+        }, note=fn() { sf::t("web-pages.notifications.window.note") }, loc="src/sfpages/notifications.pion@stillfail")
+      }
+    }
+    k.show(fn() { settings::items(notify(), "workspaces").length() > 1 }, fn(w) {
+      sf::switch_row_node(w, fn() { sf::t("web-pages.network.otherWorkspaces.title") }, fn() { settings::pref(core, "otherWorkspaces") != "off" }, fn(now) {
+        settings::set_pref(core, "otherWorkspaces", if now { "" } else { "off" })
+      }, note=fn() { sf::t("web-pages.network.otherWorkspaces.note") }, loc="src/sfpages/notifications.pion@stillfail")
+    }, loc="src/sfpages/notifications.pion@stillfail")
+  }, loc="src/sfpages/notifications.pion@stillfail")
 }
 
 ///|
@@ -333,17 +427,20 @@ fn notify_preview_node(b : view::View, core : settings::Core, here : () -> setti
   }
   let latest = fn() {
     let k = kind()
-
-    collections::arr_iter(collections::arr_rev(settings::items((core.topic)("notices", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(here().workspace))]; collections::ordered_map_from_array(pairs) })).get().value, "items")))
-    .find_first(fn(n) {
-      let nk = settings::text(Some(n), "kind")
-      let eff = if nk == "block" { "wait" } else { nk }
-      eff == k
-    })
+    let params = collections::ordered_map_from_array([("workspace", settings::str(here().workspace))])
+    let items = sfbase::notices_items_of((core.topic)("notices", params).get().value)
+    let mut i = items.length() - 1
+    while i >= 0 {
+      let n = items[i]
+      let eff = if n.kind == "block" { "wait" } else { n.kind }
+      if eff == k { return Some(n) }
+      i -= 1
+    }
+    Option::None
   }
   let title = fn() {
     match latest() {
-      Some(n) => settings::text(Some(n), "title")
+      Some(n) => n.title
       None =>
       if kind() == "billed" {
         sf::t("web-pages.notifications.sample.billedTitle")
@@ -358,7 +455,7 @@ fn notify_preview_node(b : view::View, core : settings::Core, here : () -> setti
       sf::t("web-pages.notifications.hidden." + kind())
     } else {
       match latest() {
-        Some(n) => settings::text(Some(n), "body")
+        Some(n) => n.body
         None => sf::t("web-pages.notifications.sample." + kind())
       }
     }
@@ -384,11 +481,11 @@ fn notify_preview_node(b : view::View, core : settings::Core, here : () -> setti
 
 ///|
 /// The app's own icon as the system draws it (its launcher icon, src/sf's drawables): still.fail's or youdid.wtf's
-/// where the app is still.fail's own (MBUI_OWN), else still.fail mbui's.
+/// where the app is still.fail's own (INVAR_OWN), else still.fail preview's.
 fn app_icon_name() -> String {
-  if ui::env("MBUI_OWN") != "1" {
+  if ui::env("INVAR_OWN") != "1" {
     "launcher_icon"
-  } else if ui::env("MBUI_BETA") == "1" {
+  } else if ui::env("STILLFAIL_APP_BETA") == "1" {
     "launcher_icon_beta"
   } else {
     "launcher_icon_stable"
@@ -429,7 +526,7 @@ fn kind_row_node(k : view::View, core : settings::Core, notify : () -> Option[co
     if ways.length() == 0 {
       sf::t("web-pages.notifications.none")
     } else {
-      ways.join(" · ")
+      ways.join(sf::t("web-pages.notifications.sep"))
     }
   }
   let open = fn() { kind_open.get() == kind }

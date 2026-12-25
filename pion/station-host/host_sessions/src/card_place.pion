@@ -57,7 +57,7 @@ pub enum RecordCardError {
 
 fn prepare_card_posts_for_thread(db : sql_db::Db, thread : Int64) -> Result[Unit, String] {
   for _ in 0..<4096 {
-    match builders_core::card_posts_step(db, thread, limit=128) {
+    match builders_core::card_posts_step(db, thread, limit=128, scan_limit=2048) {
       Ok(true) => return Ok(())
       Ok(false) => ()
       Err(e) => return Err(step_err(e))
@@ -163,7 +163,7 @@ pub fn record_posted_card(
           proposal: None,
           at: now_ms,
         }
-        let (n, _) = station_store::insert_message_in_tx(t, msg)?
+        let (n, _) = station_store::insert_agent_message_in_tx(t, msg)?
         let actual_ts = if posted_ts == "" { station_store::format_message_ts(now_ms, n) } else { posted_ts }
         match in_tx_finalize {
           Some(fin) => fin(t, n, actual_ts)?

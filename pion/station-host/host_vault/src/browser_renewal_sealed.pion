@@ -53,7 +53,40 @@ fn VaultActor::keep_sealed_browser_renewal(self : VaultActor, use : BrowserUse, 
       if authenticate(tx,use.caller,use.home)? != grant.session { return Ok(false) }
       let item = current_listing(tx,ws,grant)?
       if field(item.listing,"kind") != "browser" { return Ok(false) }
-      let (_,members) = locked_item(tx,ws,grant.vault,grant.item)?
+      let (item, members, vbody) = locked_item_with_vault(tx, ws, grant.vault, grant.item)?
+      if field(item.listing,"kind") != "browser" { return Ok(false) }
+      // P0-5: For shared workspace vaults, seal renewal cookies ONLY to `(device, signer)` pairs
+      // currently holding a valid wrapped key in `vault.keys` — never auto-expand to a member's
+      // newly reset lock devices before an admin approves them.
+      let is_shared = field(vbody, "scope") == "workspace"
+      let allowed_shared : Map[String, Bool] = Map::new()
+      if is_shared {
+        match base_codec::json_get(vbody, "keys") {
+          Some(Arr(ks)) => {
+            for k in ks {
+              let wrapped = field(k, "wrapped")
+              if wrapped == "" { continue }
+              match base_codec::json_get(k, "cert") {
+                Some(cert) => {
+                  let dev = field(cert, "device")
+                  let signer = match base_codec::json_get(cert, "sig") { Some(s) => field(s, "key"); None => "" }
+                  if dev != "" && signer != "" {
+                    allowed_shared.set(dev + "\x00" + signer, true)
+                  }
+                }
+                None => ()
+              }
+            }
+          }
+          _ => ()
+        }
+        if allowed_shared.length() == 0 { return Ok(false) }
+      }
+      let member_gens : Map[String, Int64] = Map::new()
+      for member in members {
+        if lock.members.get(member).is_none() { continue }
+        member_gens.set(member, effective_reset_gen_grant(self.handover, tx, ws, member)?)
+      }
       let id = "n_"+ulid(at)
       let fields = base_codec::json_obj([("cookies",text(state))])
       let sealed : Array[base_codec::Json] = []
@@ -61,7 +94,12 @@ fn VaultActor::keep_sealed_browser_renewal(self : VaultActor, use : BrowserUse, 
       for member in members {
         if seen.contains(member) || lock.members.get(member).is_none() { continue }
         seen.set(member,true)
-        if let Ok(rows) = seal_save_for_devices(tx,ws,id,fields,lock,member,locked_member_devices(lock,member)) {
+        if effective_reset_gen_grant(self.handover, tx, ws, member)? != member_gens.get(member).unwrap_or(0L) {
+          return Ok(false)
+        }
+        let devs = locked_member_devices(lock, member)
+        let allowed_pairs : Option[Map[String, Bool]] = if is_shared { Some(allowed_shared) } else { None }
+        if let Ok(rows) = seal_save_for_devices(tx, ws, id, fields, lock, member, devs, allowed_pairs=allowed_pairs) {
           for row in rows { sealed.push(row) }
         }
       }

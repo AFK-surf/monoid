@@ -165,7 +165,7 @@ fn chat_card_node(parent : view::View, src : sfbase::Source, scope_ : String, he
     match s {
       ChatShows::Archived => {
         let l = fn() {
-          linked().unwrap_or(sfbase::LinkedChat::{ href: "", title: "", archived: true, note: "", thread: Option::None })
+          linked().unwrap_or(sfbase::LinkedChat::{ href: "", title: "", archived: true, note: "", thread: Option::None, agents: [] })
         }
         let has_note = fn() { l().note != "" && l().note != sf::t("android-chat.search.archived") }
         // (the message its link names, by the thread its message says it has)
@@ -176,7 +176,9 @@ fn chat_card_node(parent : view::View, src : sfbase::Source, scope_ : String, he
           }
         }
         sfbase::peek_rich_node(b, fn(rich) {
-          sfbase::peek_chat_head_node(rich, fn() { l().title }, loc="src/sfpages/peeks_chat_node.pion@stillfail")
+          // (the core's title, never empty once its link is read (`titles_view.pion`); its link's own label till then)
+          let head = fn() { if l().title != "" { l().title } else { link_label() } }
+          sfbase::peek_chat_head_node(rich, head, loc="src/sfpages/peeks_chat_node.pion@stillfail")
           sfbase::peek_chat_where_node(rich, fn() { true }, fn() { false }, fn() { "" }, fn() { "" }, fn() { "" }, archived=fn() { true }, archived_words=fn() { sf::t("android-chat.search.archived") }, at_bottom=fn() { !has_note() && message() is None })
           rich.show(has_note, fn(n) { sfbase::peek_excerpt_node(n, fn() { l().note }, loc="src/sfpages/peeks_chat_node.pion@stillfail") }, loc="src/sfpages/peeks_chat_node.pion@stillfail")
           message_said_node(rich, src, scope_, message)

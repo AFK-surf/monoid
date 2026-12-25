@@ -43,6 +43,8 @@ struct Hot {
   applied : Map[String, String]
   // relay keys taken off the main endpoint
   removed : Map[String, Bool]
+  // by relay key: the relay token last bound or inserted on the main endpoint
+  relay_token_applied : Map[String, String]
   station_busy : Map[String, Bool]
   relay_busy : Map[String, Bool]
   station_locks : Map[String, effect::Semaphore]
@@ -65,6 +67,7 @@ fn Hot::new() -> Hot {
     relaxed_at: Map::new(),
     applied: Map::new(),
     removed: Map::new(),
+    relay_token_applied: Map::new(),
     station_busy: Map::new(),
     relay_busy: Map::new(),
     station_locks: Map::new(),
@@ -256,7 +259,10 @@ fn Mesh::logical_relay(self : Mesh, url : String) -> String {
   let k = relay_key(url)
   for i in 0..<self.entries.length() {
     if relay_key(self.entries[i].entry) == k {
-      return relay_key(self.entries[i].relay)
+      let rk = relay_key(self.entries[i].relay)
+      if rk.length() > 0 {
+        return rk
+      }
     }
   }
   k
@@ -382,13 +388,31 @@ fn Mesh::hot_candidates(self : Mesh, id : String) -> Array[String] {
   out
 }
 
+/// Whether station `id` is narrowed and every relay key it is narrowed to is currently passed over at `now`.
+fn Mesh::station_hot_all_dead(self : Mesh, id : String, now : Int64) -> Bool {
+  match self.hot.hot.get(id) {
+    Some(ks) => {
+      if ks.length() == 0 {
+        return false
+      }
+      for i in 0..<ks.length() {
+        if !self.is_relay_dead(ks[i], now) {
+          return false
+        }
+      }
+      true
+    }
+    None => false
+  }
+}
+
 /// The relays station `id` is not to be reached through now (`#desiredDisabledForStation`).
 fn Mesh::hot_disabled_for(self : Mesh, id : String) -> Array[String] {
   let keys = match self.hot.hot.get(id) {
     Some(ks) => ks
     None => return []
   }
-  if self.hot_budget(id) <= 0 || !self.hot_eligible(id) {
+  if self.hot_budget(id) <= 0 || !self.hot_eligible(id) || self.station_hot_all_dead(id, self.now_ms()) {
     return []
   }
   let out : Array[String] = []
@@ -401,34 +425,68 @@ fn Mesh::hot_disabled_for(self : Mesh, id : String) -> Array[String] {
   out
 }
 
-/// The official relays the main endpoint keeps (`#wantedRelays`): all of them while anything is dialled or opened,
-/// something is taken on it, or a station on it is not narrowed; else those some narrowed station needs.
+/// The official relays not currently passed over at `now`; if every official relay is passed over, fail-open and
+/// return all of `self.relays` so the main endpoint is never left with zero relays.
+fn Mesh::live_official_relays(self : Mesh, now : Int64) -> Array[String] {
+  let live : Array[String] = []
+  for r in self.relays {
+    let rk = relay_key(r)
+    match self.dead_relays.get(rk) {
+      Some(until) => if until > now { continue } else { self.dead_relays.remove(rk) }
+      None => ()
+    }
+    live.push(r)
+  }
+  if live.length() == 0 { str_array_copy(self.relays) } else { live }
+}
+
+/// Whether nothing is open, dialing, or taken and an on-demand lease is parked in standby, so the main endpoint needs
+/// no official relays while idle.
+fn Mesh::is_standby_only(self : Mesh) -> Bool {
+  if self.hot.main_dialing > 0 || self.dialing > 0 || self.binding.takes.length() > 0 || self.links.length() != 0 {
+    return false
+  }
+  for place in self.leases.keys() {
+    if let Some(lease) = self.leases.get(place) {
+      if lease.on_demand && lease.standby {
+        return true
+      }
+    }
+  }
+  false
+}
+
+/// The official relays the main endpoint keeps (`#wantedRelays`): live official relays when hot mode is off or while
+/// anything is dialled or opened, something is taken on it, or a station on it is not narrowed; else the live ones
+/// some narrowed station needs (failing open to `live_official_relays` if all narrowed official relays are
+/// blacklisted, keeping `[]` when narrowed only to non-official workspace relays, and never dropping to zero official
+/// relays when all are blacklisted).
 fn Mesh::hot_wanted(self : Mesh) -> Array[String] {
+  let now = self.now_ms()
+  if !self.has_hot_mode() {
+    return self.live_official_relays(now)
+  }
   if self.hot.main_dialing > 0 || self.dialing > 0 || self.binding.takes.length() > 0 {
-    return str_array_copy(self.relays)
+    return self.live_official_relays(now)
   }
   let keys = self.links.keys()
   for i in 0..<keys.length() {
     match self.links.get(keys[i]) {
-      Some(op) => if op.result.is_none() { return str_array_copy(self.relays) }
+      Some(op) => if op.result.is_none() { return self.live_official_relays(now) }
       None => ()
     }
   }
   let mains = self.open_main_station_ids(keys)
   if mains.length() == 0 {
-    if keys.length() == 0 {
-      for place in self.leases.keys() {
-        if let Some(lease) = self.leases.get(place) {
-          if lease.on_demand && lease.standby { return [] }
-        }
-      }
+    if self.is_standby_only() {
+      return []
     }
-    return str_array_copy(self.relays)
+    return self.live_official_relays(now)
   }
   let union : Map[String, Bool] = Map::new()
   for i in 0..<mains.length() {
     match self.hot.hot.get(mains[i]) {
-      None => return str_array_copy(self.relays)
+      None => return self.live_official_relays(now)
       Some(ks) => {
         for j in 0..<ks.length() {
           union.set(ks[j], true)
@@ -436,13 +494,18 @@ fn Mesh::hot_wanted(self : Mesh) -> Array[String] {
       }
     }
   }
+  let mut matched_official = false
   let out : Array[String] = []
   for i in 0..<self.relays.length() {
-    if union.contains(relay_key(self.relays[i])) {
-      out.push(self.relays[i])
+    let rk = relay_key(self.relays[i])
+    if union.contains(rk) {
+      matched_official = true
+      if !self.is_relay_dead(rk, now) {
+        out.push(self.relays[i])
+      }
     }
   }
-  out
+  if matched_official && out.length() == 0 { self.live_official_relays(now) } else { out }
 }
 
 fn Mesh::hot_wants(self : Mesh, k : String) -> Bool {
@@ -555,8 +618,10 @@ fn Mesh::sync_relay_k(self : Mesh, endpoint : base_codec::Json, relay : String, 
   let rk = relay_key(relay)
   let wanted_now = self.hot_wants(rk)
   let removed = self.hot.removed.contains(rk)
+  let token = self.relay_token_now()
+  let token_stale = token.length() > 0 && self.hot.relay_token_applied.get(rk).unwrap_or("") != token
   let busy = self.hot.relay_busy.contains(rk)
-  if wanted_now && !removed && !busy {
+  if wanted_now && !removed && !token_stale && !busy {
     k(effect::Exit::Succeeded(()))
     return
   }
@@ -583,12 +648,13 @@ fn Mesh::sync_relay_step(self : Mesh, endpoint : base_codec::Json, relay : Strin
   }
   let rk = relay_key(relay)
   if self.hot_wants(rk) {
-    if !self.hot.removed.contains(rk) {
+    let token = self.relay_token_now()
+    let token_stale = token.length() > 0 && self.hot.relay_token_applied.get(rk).unwrap_or("") != token
+    if !self.hot.removed.contains(rk) && !token_stale {
       k(effect::Exit::Succeeded(()))
       return
     }
     let fields : Array[(String, base_codec::Json)] = [("id", endpoint), ("url", base_codec::json_str(relay))]
-    let token = self.relay_token_now()
     if token.length() > 0 {
       fields.push(("token", base_codec::json_str(token)))
     }
@@ -601,10 +667,14 @@ fn Mesh::sync_relay_step(self : Mesh, endpoint : base_codec::Json, relay : Strin
         effect::Exit::Interrupted => k(effect::Exit::Interrupted)
         effect::Exit::Succeeded(_) => {
           self.hot.removed.remove(rk)
-          if !allow_remove || self.hot_wants(rk) {
-            k(effect::Exit::Succeeded(()))
-          } else {
+          if token.length() > 0 {
+            self.hot.relay_token_applied.set(rk, token)
+          }
+          let cur_token = self.relay_token_now()
+          if (allow_remove && !self.hot_wants(rk)) || (self.hot_wants(rk) && cur_token.length() > 0 && cur_token != token) {
             self.sync_relay_step(endpoint, relay, allow_remove, k)
+          } else {
+            k(effect::Exit::Succeeded(()))
           }
         }
         effect::Exit::Failed(e) => {
@@ -630,6 +700,7 @@ fn Mesh::sync_relay_step(self : Mesh, endpoint : base_codec::Json, relay : Strin
           effect::Exit::Interrupted => k(effect::Exit::Interrupted)
           effect::Exit::Succeeded(_) => {
             self.hot.removed.set(rk, true)
+            self.hot.relay_token_applied.remove(rk)
             if !self.hot_wants(rk) {
               k(effect::Exit::Succeeded(()))
             } else {
@@ -646,42 +717,59 @@ fn Mesh::sync_relay_step(self : Mesh, endpoint : base_codec::Json, relay : Strin
   }
 }
 
-/// Up to `limit` official relays of `relays` in their order, the rest of the official ones after (`#topOfficialRelaysFor`).
+/// Up to `limit` official relays of `relays` in their order, the rest of the official ones after (`#topOfficialRelaysFor`),
+/// those not passed over first (`dead_relays`): a dead one only fills what the live ones leave, so it is never none.
 fn Mesh::top_official(self : Mesh, relays : Array[String], limit : Int) -> Array[String] {
-  let out : Array[String] = []
+  let now = self.now_ms()
+  let ranked : Array[String] = []
   let seen : Map[String, Bool] = Map::new()
   for i in 0..<relays.length() {
-    if out.length() >= limit {
-      break
-    }
     let k = relay_key(relays[i])
-    let mut canonical : Option[String] = None
+    if seen.contains(k) {
+      continue
+    }
     for j in 0..<self.relays.length() {
       if relay_key(self.relays[j]) == k {
-        canonical = Some(self.relays[j])
+        seen.set(k, true)
+        ranked.push(self.relays[j])
         break
       }
     }
-    match canonical {
-      Some(c) =>
-      if !seen.contains(k) {
-        seen.set(k, true)
-        out.push(c)
-      }
-      None => ()
-    }
   }
   for i in 0..<self.relays.length() {
-    if out.length() >= limit {
-      break
-    }
     let k = relay_key(self.relays[i])
     if !seen.contains(k) {
       seen.set(k, true)
-      out.push(self.relays[i])
+      ranked.push(self.relays[i])
+    }
+  }
+  // (live ones first, in rank; dead ones only to fill what is left, never none at all)
+  let out : Array[String] = []
+  for r in ranked {
+    if out.length() >= limit {
+      return out
+    }
+    if !self.is_relay_dead(relay_key(r), now) {
+      out.push(r)
+    }
+  }
+  for r in ranked {
+    if out.length() >= limit {
+      break
+    }
+    if self.is_relay_dead(relay_key(r), now) {
+      out.push(r)
     }
   }
   out
+}
+
+/// Whether the relay of key `k` is passed over at `now` (timed out before connecting: `dead_relay_ms`).
+fn Mesh::is_relay_dead(self : Mesh, k : String, now : Int64) -> Bool {
+  match self.dead_relays.get(k) {
+    Some(until) => until > now
+    None => false
+  }
 }
 
 /// Every `fx` run at once, `k` told once all ended.
@@ -722,7 +810,7 @@ fn Mesh::hot_before_main_k(self : Mesh, place : Place, k : (effect::Exit[Unit]) 
 /// missing official relays first, then idle stations' and every other wanted relay, then the relays no station needs
 /// taken off; again while something changed meanwhile.
 fn Mesh::sync_hot_now_k(self : Mesh, k : (effect::Exit[Unit]) -> Unit) -> Unit {
-  if self.closed || !self.has_hot_mode() {
+  if self.closed {
     k(effect::Exit::Succeeded(()))
     return
   }
@@ -731,28 +819,31 @@ fn Mesh::sync_hot_now_k(self : Mesh, k : (effect::Exit[Unit]) -> Unit) -> Unit {
 }
 
 fn Mesh::sync_hot_round(self : Mesh, k : (effect::Exit[Unit]) -> Unit) -> Unit {
-  if !self.hot.dirty || self.closed || !self.has_hot_mode() {
+  if !self.hot.dirty || self.closed {
     k(effect::Exit::Succeeded(()))
     return
   }
   self.hot.dirty = false
   let endpoint = self.endpoint
-  let ids = self.active_station_ids()
-  let applied = self.hot.applied.keys()
-  for i in 0..<applied.length() {
-    if !self.has_station_links(applied[i]) {
-      ids.push(applied[i])
-    }
-  }
+  let sync_stations = self.has_hot_mode() || self.hot.applied.length() > 0
   let active : Array[String] = []
   let active_ids : Map[String, Bool] = Map::new()
   let idle : Array[String] = []
-  for i in 0..<ids.length() {
-    if self.station_idle(ids[i]) {
-      idle.push(ids[i])
-    } else {
-      active.push(ids[i])
-      active_ids.set(ids[i], true)
+  if sync_stations {
+    let ids = self.active_station_ids()
+    let applied = self.hot.applied.keys()
+    for i in 0..<applied.length() {
+      if !self.has_station_links(applied[i]) {
+        ids.push(applied[i])
+      }
+    }
+    for i in 0..<ids.length() {
+      if self.station_idle(ids[i]) {
+        idle.push(ids[i])
+      } else {
+        active.push(ids[i])
+        active_ids.set(ids[i], true)
+      }
     }
   }
   // Wave 1: active stations' disabled relays and their top missing official relays.
@@ -846,7 +937,7 @@ fn Mesh::sync_hot_round(self : Mesh, k : (effect::Exit[Unit]) -> Unit) -> Unit {
 
 /// A sync of what the endpoint is told run behind, once at a time (`#scheduleSyncRelays`).
 fn Mesh::schedule_hot_sync(self : Mesh) -> Unit {
-  if self.closed || !self.has_hot_mode() {
+  if self.closed {
     return
   }
   self.hot.dirty = true
@@ -857,7 +948,7 @@ fn Mesh::schedule_hot_sync(self : Mesh) -> Unit {
   let _ = self.fibers.fork_named("mesh hot sync", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     self.sync_hot_now_k(fn(_ex : effect::Exit[Unit]) -> Unit {
       self.hot.scheduled = false
-      if self.hot.dirty && !self.closed && self.has_hot_mode() {
+      if self.hot.dirty && !self.closed {
         self.schedule_hot_sync()
       }
       fk(effect::Exit::Succeeded(()))
@@ -941,6 +1032,7 @@ fn Mesh::relax_all(self : Mesh) -> Unit {
 /// The main endpoint replaced: nothing it was told holds for the next.
 fn Mesh::hot_endpoint_replaced(self : Mesh) -> Unit {
   self.hot.removed.clear()
+  self.hot.relay_token_applied.clear()
   self.hot.applied.clear()
   self.hot.hot.clear()
   self.hot.relaxed_at.clear()

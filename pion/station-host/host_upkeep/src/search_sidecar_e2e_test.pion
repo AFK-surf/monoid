@@ -1,0 +1,1031 @@
+// End-to-end real-SQLite tests for P1b sidecar 3-gram message search wiring:
+// - zero hot-path trigger overhead on INSERT INTO entries and UPDATE entries SET attachments
+// - parity with vs without sidecar (short/long threads, cross-block edit, attachment_changes,
+//   CJK, multi-word intersection, wants_chat + wants_messages, bounded/unbounded, offset/limit)
+// - epoch bump fail-open on DELETE and UPDATE text
+// - concurrent mid-search modification (P1 yield drift) for both block-level & skipped-thread cases
+// - corrupt sidecar reader invalidation + fail-open + zero-PII search summary telemetry
+// - 5,000-row long thread SQLite VM step reduction (>=90%) with identical results
+
+import "base_codec"
+import "builders_core"
+import "builders_index"
+import "builders_search"
+import "host_runtime"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn sse_tmp(tag : String) -> String {
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-sse-" + tag + "-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let _ = remove_tree_under_root(root, dir)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+fn sse_cleanup(dir : String) -> Unit {
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+fn sse_init_db(db : sql_db::Db) -> Unit {
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(station_store::install_attachment_changes(db).is_ok(), "install_attachment_changes")
+  debug_assert(station_store::install_session_list_index(db).is_ok(), "install_session_list_index")
+  debug_assert(
+    db.exec(
+      "CREATE INDEX IF NOT EXISTS entries_said ON entries(thread, n) WHERE kind = 'message' AND letter IS NULL;" +
+      "CREATE INDEX IF NOT EXISTS entries_letters ON entries(thread, n) WHERE kind = 'message' AND letter IS NOT NULL;" +
+      "CREATE INDEX IF NOT EXISTS entries_edits ON entries(thread, target, n) WHERE target IS NOT NULL;",
+    ).is_ok(),
+    "create message indexes",
+  )
+}
+
+fn sse_add_thread(db : sql_db::Db, tid : Int64, sess : String, title : String) -> Unit {
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,title,created_at,last_active_at,ws) VALUES(?1,'ember','thread','claude','cc','/work',?1,?2,1,1,'mine')",
+      [base_codec::json_str(sess), base_codec::json_str(title)],
+    ).is_ok(),
+    "insert session " + sess,
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(?1,'chat','',?2,?3,1,?4)",
+      [sql_db::int64_to_json(tid), base_codec::json_str(tid.to_string()), base_codec::json_str(title), base_codec::json_str(sess)],
+    ).is_ok(),
+    "insert thread",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'ember',1)",
+      [sql_db::int64_to_json(tid), base_codec::json_str(sess)],
+    ).is_ok(),
+    "insert thread_sessions",
+  )
+}
+
+fn sse_add_entry(
+  db : sql_db::Db,
+  tid : Int64,
+  n : Int64,
+  kind : String,
+  target : Option[Int64],
+  text : String,
+  att : String,
+  at : Int64,
+) -> Unit {
+  let tgt_j = match target { Some(t) => sql_db::int64_to_json(t); None => base_codec::json_null() }
+  debug_assert(
+    db.run(
+      "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,attachments,at) VALUES(?1,?2,?3,?4,'person','lin@example.com',?5,?6,?7)",
+      [
+        sql_db::int64_to_json(tid),
+        sql_db::int64_to_json(n),
+        base_codec::json_str(kind),
+        tgt_j,
+        base_codec::json_str(text),
+        base_codec::json_str(att),
+        sql_db::int64_to_json(at),
+      ],
+    ).is_ok(),
+    "insert entry",
+  )
+}
+
+fn sse_build_sidecar(main_db : sql_db::Db, db_path : String, gen : Int64 = 1L) -> String {
+  debug_assert(builders_search::ensure_sidecar_epoch_installed(main_db).is_ok(), "install epoch")
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  debug_assert(station_sys::mkdir_p(sc_dir), "mkdir sc_dir")
+  let sc_path = builders_search::sidecar_gen_path(sc_dir, gen)
+  let sc_w = match builders_search::open_sidecar_writer(sc_path, db_path) {
+    Ok(d) => d
+    Err(e) => panic("open_sidecar_writer: " + e)
+  }
+  let b = builders_search::SidecarIndexBuilder::new()
+  let fid = sql_db::file_id_of(db_path)
+  while true {
+    match b.step(main_db, sc_w, builders_search::SIDECAR_DEFAULT_BATCH_ROWS, builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+      builders_search::SidecarStepResult::Progress(_, _) => ()
+      builders_search::SidecarStepResult::Done(_, _) => break
+      builders_search::SidecarStepResult::LegacyUnsupported => panic("unexpected LegacyUnsupported")
+      builders_search::SidecarStepResult::NeedsRebuild(r) => panic("unexpected NeedsRebuild: " + r)
+      builders_search::SidecarStepResult::Conflict(r) => panic("unexpected Conflict: " + r)
+      builders_search::SidecarStepResult::Error(e) => panic("unexpected Error: " + e)
+    }
+  }
+  debug_assert(builders_search::verify_sidecar_integrity(sc_w) is Ok(true), "verify before publication")
+  let _ = sc_w.wal_checkpoint_passive()
+  sc_w.close()
+  builders_search::mark_sidecar_verified(sc_path, sql_db::file_id_of(sc_path).unwrap_or(""))
+  let name = builders_search::sidecar_gen_filename(gen)
+  debug_assert(station_sys::write_file_atomic(builders_search::sidecar_current_path(sc_dir), name.to_bytes(), mode=420, sync=true), "write current")
+  sc_path
+}
+
+fn sse_run_active(
+  db : sql_db::Db,
+  dir : String,
+  kinds : Array[String],
+  query : String,
+  limit : Int,
+  offset : Int,
+  until_ms : Option[Int64],
+  sidecar_db : Option[sql_db::Db],
+  expected_fid : Option[String],
+) -> (String, (String, Int, Int, Int, Bool, Bool)) {
+  let asker = base_codec::json_obj([
+    ("workspace", base_codec::json_str("mine")),
+    ("home", base_codec::json_bool(false)),
+    ("scopes", base_codec::json_arr([])),
+  ])
+  let ks : Array[base_codec::Json] = []
+  for k in kinds { ks.push(base_codec::json_str(k)) }
+  let told = base_codec::json_obj([
+    ("asker", asker),
+    ("kinds", base_codec::json_arr(ks)),
+    ("limit", base_codec::json_int(limit)),
+    ("offset", base_codec::json_int(offset)),
+  ])
+  let client = builders_core::ShellClient::new()
+  let finder = locate::Finder::new(client, "/")
+  let words = builders_search::terms(query)
+  let q = builders_search::ActiveQuery::new(
+    base_codec::json_int(1),
+    dir,
+    "/",
+    told,
+    words,
+    until_ms=until_ms,
+    now_ms=fn() -> Int64 { 1000L },
+    sidecar_db=sidecar_db,
+    expected_main_file_id=expected_fid,
+  )
+  let cancelled : Map[String, Bool] = Map::new()
+  let mut out = ""
+  for _ in 0..<2000 {
+    match q.step(db, client, finder, cancelled) {
+      builders_search::QueryStepResult::Yielded => ()
+      builders_search::QueryStepResult::Done(raw) => { out = raw; break }
+      builders_search::QueryStepResult::Failed(e) => panic("ActiveQuery failed: " + e)
+    }
+  }
+  let telem = q.sidecar_telemetry()
+  q.cleanup(client)
+  (out, telem)
+}
+
+fn sse_meter_steps(json : String) -> Int64 {
+  let mut steps = 0L
+  match base_codec::json_parse(json) {
+    Ok(root) => {
+      match base_codec::json_get(root, "entries") {
+        Some(Arr(xs)) => {
+          for e in xs {
+            match base_codec::json_get(e, "steps") { Some(Num(v, _)) => steps = steps + v.to_int64(); _ => () }
+          }
+        }
+        _ => ()
+      }
+      match base_codec::json_get(root, "other") {
+        Some(o) => match base_codec::json_get(o, "steps") { Some(Num(v, _)) => steps = steps + v.to_int64(); _ => () }
+        None => ()
+      }
+    }
+    Err(_) => ()
+  }
+  steps
+}
+
+fn sse_hit_keys(raw : String) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_parse(raw) {
+    Ok(Arr(gs)) => {
+      for g in gs {
+        match base_codec::json_get(g, "hits") {
+          Some(Arr(hs)) => {
+            for h in hs {
+              match base_codec::json_get(h, "key") { Some(Str(k)) => out.push(k); _ => () }
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    Ok(root) => {
+      match base_codec::json_get(root, "groups") {
+        Some(Arr(gs)) => {
+          for g in gs {
+            match base_codec::json_get(g, "hits") {
+              Some(Arr(hs)) => {
+                for h in hs {
+                  match base_codec::json_get(h, "key") { Some(Str(k)) => out.push(k); _ => () }
+                }
+              }
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    Err(e) => panic("parse hits failed: " + e + " raw=" + raw)
+  }
+  out
+}
+
+fn sse_log_str(fields : Array[(String, base_codec::Json)], key : String) -> String {
+  for pair in fields {
+    if pair.0 == key {
+      match pair.1 {
+        Str(s) => return s
+        _ => return ""
+      }
+    }
+  }
+  ""
+}
+
+fn sse_log_has(fields : Array[(String, base_codec::Json)], key : String) -> Bool {
+  for pair in fields {
+    if pair.0 == key { return true }
+  }
+  false
+}
+
+test "search sidecar e2e: zero hot-path overhead on INSERT and attachment UPDATE, epoch bumps on DELETE/UPDATE text" (w : World) {
+  station_sys::set_world(w)
+  let dir = sse_tmp("epoch-hotpath")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db)
+  sse_add_thread(db, 1L, "s1", "General")
+  sse_add_entry(db, 1L, 1L, "message", None, "first msg", "[]", 100L)
+
+  // Measure existing station_store trigger writes for a normal INSERT before installing epoch triggers.
+  let tc_b0 = db.total_changes()
+  sse_add_entry(db, 1L, 2L, "message", None, "baseline normal message", "[]", 150L)
+  let tc_before_delta = db.total_changes() - tc_b0
+
+  let sv0 = match db.schema_version_i64() { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(builders_search::ensure_sidecar_epoch_installed(db).is_ok(), "install epoch 1")
+  let sv1 = match db.schema_version_i64() { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(sv1 > sv0, "first install creates table and triggers")
+  debug_assert(builders_search::ensure_sidecar_epoch_installed(db).is_ok(), "install epoch 2 fast path")
+  let sv2 = match db.schema_version_i64() { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(sv2 == sv1, "idempotent fast path must not bump schema_version")
+
+  // Verify sqlite_master contains zero INSERT triggers or attachments triggers for search_sidecar_epoch.
+  let ep_trigs = match db.all(
+    "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'entries' AND name LIKE 'search_sidecar_epoch%'",
+    [],
+  ) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  debug_assert(ep_trigs.length() == 2, "expected exactly 2 epoch triggers on entries, got " + ep_trigs.length().to_string())
+  for r in ep_trigs {
+    let tsql = match r.get("sql") { Some(Str(s)) => s; _ => "" }
+    debug_assert(!tsql.contains("INSERT"), "epoch trigger must never fire on INSERT: " + tsql)
+    debug_assert(!tsql.contains("attachments"), "epoch trigger must never fire on attachments: " + tsql)
+  }
+
+  let ep0 = match builders_search::read_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
+  let tc0 = db.total_changes()
+  sse_add_entry(db, 1L, 3L, "message", None, "second normal message", "[]", 200L)
+  let tc_after_delta = db.total_changes() - tc0
+  let ep1 = match builders_search::read_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(tc_after_delta == tc_before_delta, "INSERT INTO entries must add zero extra trigger writes (before=" + tc_before_delta.to_string() + ", after=" + tc_after_delta.to_string() + ")")
+  debug_assert(ep1 == ep0, "INSERT INTO entries must not bump epoch")
+
+  // UPDATE attachments must NOT bump epoch.
+  debug_assert(
+    db.run(
+      "UPDATE entries SET attachments = ?1 WHERE thread = 1 AND n = 3",
+      [base_codec::json_str("[{\"name\":\"spec_report.pdf\"}]")],
+    ).is_ok(),
+    "update attachments",
+  )
+  let ep2 = match builders_search::read_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(ep2 == ep0, "UPDATE entries SET attachments must not bump epoch")
+
+  // UPDATE text MUST bump epoch.
+  debug_assert(db.run("UPDATE entries SET text = 'rewritten' WHERE thread = 1 AND n = 3", []).is_ok(), "update text")
+  let ep3 = match builders_search::read_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(ep3 == ep0 + 1L, "UPDATE entries SET text must bump epoch")
+
+  // DELETE FROM entries MUST bump epoch.
+  debug_assert(db.run("DELETE FROM entries WHERE thread = 1 AND n = 3", []).is_ok(), "delete entry")
+  let ep4 = match builders_search::read_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(ep4 == ep0 + 2L, "DELETE FROM entries must bump epoch")
+
+  // Handover rollback `drop_import_in_tx` -> `replace_row_tolerant` on `entries` MUST bump epoch
+  // (SQLite recursive_triggers=OFF does not fire AFTER DELETE on INSERT OR REPLACE).
+  let st_ho = station_store::HandoverImportState::new("peer-a", "/a", "/b", "w")
+  let old_entry : Map[String, base_codec::Json] = Map::new()
+  old_entry.set("thread", sql_db::int64_to_json(1L))
+  old_entry.set("n", sql_db::int64_to_json(1L))
+  old_entry.set("kind", base_codec::json_str("message"))
+  old_entry.set("author_kind", base_codec::json_str("person"))
+  old_entry.set("author", base_codec::json_str("lin@example.com"))
+  old_entry.set("text", base_codec::json_str("restored via replace"))
+  old_entry.set("attachments", base_codec::json_str("[]"))
+  old_entry.set("at", sql_db::int64_to_json(100L))
+  st_ho.before_rows.push(("entries", old_entry))
+  debug_assert(
+    db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      station_store::drop_import_in_tx(tx, st_ho)
+    }).is_ok(),
+    "drop_import_in_tx replace entries",
+  )
+  let ep5 = match builders_search::read_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(ep5 == ep0 + 3L, "replace_row_tolerant on entries must bump epoch, got " + ep5.to_string() + " want " + (ep0 + 3L).to_string())
+
+  db.close()
+  sse_cleanup(dir)
+}
+
+test "search sidecar e2e: parity across cross-block edit, attachments, CJK, multi-word, wants_chat, bounded/unbounded, offset/limit, and epoch fail-open" (w : World) {
+  station_sys::set_world(w)
+  let dir = sse_tmp("parity")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db)
+  sse_add_thread(db, 1L, "s1", "Alpha Chat")
+  sse_add_thread(db, 2L, "s2", "TitleOnlyNeedle")
+  sse_add_thread(db, 3L, "s3", "Quiet Thread")
+
+  // Thread 1: 520 messages + cross-block edit (original n=10, edit n=500 target=10).
+  debug_assert(
+    db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 1..<521 {
+        let text = if i == 10 {
+          "obsoleteoldword"
+        } else if i == 120 {
+          "alpha beta combined match"
+        } else if i == 250 {
+          "alpha only here"
+        } else if i == 310 {
+          "beta only here"
+        } else if i == 410 {
+          "数据库优化 引擎接线"
+        } else if i == 460 {
+          "alpha beta second match"
+        } else {
+          "routine filler row " + i.to_string()
+        }
+        let att = if i == 180 { "[{\"name\":\"architecture_plan.pdf\"}]" } else { "[]" }
+        let _ = tx.run(
+          "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,?1,'message','person','lin@example.com',?2,?3,?4)",
+          [sql_db::int64_to_json(i.to_int64()), base_codec::json_str(text), base_codec::json_str(att), sql_db::int64_to_json((1000 + i).to_int64())],
+        )?
+      }
+      Ok(())
+    }).is_ok(),
+    "seed thread 1",
+  )
+  // Cross-block edit at n=500 targeting n=10!
+  sse_add_entry(db, 1L, 521L, "edit", Some(10L), "crossblocktarget", "[]", 2000L)
+  sse_add_entry(db, 1L, 522L, "message", None, "firstversion", "[]", 2001L)
+  sse_add_entry(db, 1L, 523L, "edit", Some(522L), "middleword", "[]", 2002L)
+  sse_add_entry(db, 1L, 524L, "edit", Some(522L), "finalword", "[]", 2003L)
+  sse_add_entry(db, 1L, 525L, "message", None, "letterword", "[]", 2004L)
+  debug_assert(db.exec("UPDATE entries SET letter='note' WHERE thread=1 AND n=525").is_ok(), "letter")
+  sse_add_entry(db, 3L, -1L, "message", None, "negativeword", "[]", 500L)
+  // Thread 2: title hits "TitleOnlyNeedle", no message matches it.
+  sse_add_entry(db, 2L, 1L, "message", None, "just saying hello", "[]", 5000L)
+  // Thread 3: unrelated messages only.
+  sse_add_entry(db, 3L, 1L, "message", None, "nothing relevant here", "[]", 3000L)
+
+  let _ = sse_build_sidecar(db, db_path, 1L)
+  // Append an attachment change AFTER build (delta via attachment_changes, no rebuild!).
+  debug_assert(
+    db.run(
+      "UPDATE entries SET attachments = ?1 WHERE thread = 1 AND n = 350",
+      [base_codec::json_str("[{\"name\":\"late_attachment_spec.md\"}]")],
+    ).is_ok(),
+    "late attachment update",
+  )
+
+  let rc = SearchReadConn::new()
+  let sc_db = match rc.acquire_sidecar(dir) {
+    Some(d) => d
+    None => panic("expected valid sidecar reader")
+  }
+  let fid = sql_db::file_id_of(db_path)
+
+  let cases : Array[(Array[String], String, Int, Int, Option[Int64])] = [
+    (["message"], "crossblocktarget", 10, 0, None),
+    (["message"], "crossblocktarget", 10, 0, Some(999999L)),
+    (["message"], "negativeword", 10, 0, None),
+    (["message"], "letterword", 10, 0, Some(999999L)),
+    (["message"], "middleword", 10, 0, None),
+    (["message"], "finalword", 10, 0, None),
+    (["message"], "obsoleteoldword", 10, 0, None),
+    (["message"], "alpha beta", 10, 0, None),
+    (["message"], "alpha beta", 1, 1, None),
+    (["message"], "alpha beta", 10, 0, Some(999999L)),
+    (["message"], "数据库优化", 10, 0, None),
+    (["message"], "late_attachment_spec", 10, 0, None),
+    (["message"], "architecture_plan", 10, 0, None),
+    (["chat", "message"], "TitleOnlyNeedle", 10, 0, None),
+    (["chat", "message"], "alpha beta", 10, 0, None),
+    (["chat", "message"], "alpha beta", 10, 0, Some(999999L)),
+  ]
+  for c in cases {
+    let (kinds, q, lim, off, until) = c
+    let (plain_raw, plain_t) = sse_run_active(db, dir, kinds, q, lim, off, until, None, fid)
+    let (sc_raw, sc_t) = sse_run_active(db, dir, kinds, q, lim, off, until, Some(sc_db), fid)
+    debug_assert(plain_t.0 == "disabled", "no sidecar status is disabled")
+    debug_assert(sc_t.0 == "hit", "expected sidecar hit for query=" + q + " got " + sc_t.0)
+    debug_assert(sc_raw == plain_raw, "parity mismatch for query=" + q + "\nplain=" + plain_raw + "\nsc=" + sc_raw)
+  }
+  debug_assert(sse_hit_keys(sse_run_active(db, dir, ["message"], "crossblocktarget", 10, 0, None, Some(sc_db), fid).0) == ["m:1:10"], "cross-block edit hit m:1:10")
+  debug_assert(sse_hit_keys(sse_run_active(db, dir, ["message"], "obsoleteoldword", 10, 0, None, Some(sc_db), fid).0).length() == 0, "old text eliminated")
+  debug_assert(sse_hit_keys(sse_run_active(db, dir, ["chat", "message"], "TitleOnlyNeedle", 10, 0, None, Some(sc_db), fid).0) == ["c:2"], "chat-only hit preserved")
+
+  // Verify old-row DELETE (< MAX rowid) keeps v2 epoch intact -> sidecar stays hit with exact parity.
+  debug_assert(db.run("DELETE FROM entries WHERE thread = 1 AND n = 460", []).is_ok(), "delete 460")
+  let (after_old_del_plain, _) = sse_run_active(db, dir, ["message"], "alpha beta", 10, 0, None, None, fid)
+  let (after_old_del_sc, old_del_t) = sse_run_active(db, dir, ["message"], "alpha beta", 10, 0, None, Some(sc_db), fid)
+  debug_assert(after_old_del_sc == after_old_del_plain, "parity after old-row DELETE")
+  debug_assert(old_del_t.0 == "hit", "expected hit after old-row DELETE under v2, got " + old_del_t.0)
+  debug_assert(!old_del_t.4, "old-row DELETE must not request rebuild")
+
+  // Verify MAX-rowid DELETE bumps epoch -> sidecar fails open with fallback:epoch_changed and retains the reader.
+  debug_assert(db.run("DELETE FROM entries WHERE thread = 3 AND n = 1", []).is_ok(), "delete max rowid")
+  let (after_del_plain, _) = sse_run_active(db, dir, ["message"], "alpha beta", 10, 0, None, None, fid)
+  let (after_del_sc, del_t) = sse_run_active(db, dir, ["message"], "alpha beta", 10, 0, None, Some(sc_db), fid)
+  debug_assert(after_del_sc == after_del_plain, "fail-open parity after MAX DELETE")
+  debug_assert(del_t.0 == "fallback:epoch_changed", "expected fallback:epoch_changed got " + del_t.0)
+  debug_assert(del_t.4, "epoch_changed requests rebuild")
+  debug_assert(!del_t.5, "epoch_changed keeps the reader")
+
+  // Verify UPDATE text bumps epoch -> fail-open finds updated text.
+  debug_assert(db.run("UPDATE entries SET text = 'brandnewupdateword' WHERE thread = 1 AND n = 50", []).is_ok(), "update text")
+  let (after_upd_sc, upd_t) = sse_run_active(db, dir, ["message"], "brandnewupdateword", 10, 0, None, Some(sc_db), fid)
+  debug_assert(sse_hit_keys(after_upd_sc) == ["m:1:50"], "finds updated text fail-open")
+  debug_assert(upd_t.0 == "fallback:epoch_changed", "expected fallback:epoch_changed after UPDATE text")
+
+  rc.close()
+  db.close()
+  sse_cleanup(dir)
+}
+
+test "search sidecar e2e: P1 drift with an external writer" (w : World) {
+  station_sys::set_world(w)
+  sse_drift("external")
+}
+
+test "search sidecar e2e: P1 drift with bounded descending traversal" (w : World) {
+  station_sys::set_world(w)
+  sse_drift("bounded")
+}
+
+test "search sidecar e2e: P1 drift with a same-connection write" (w : World) {
+  station_sys::set_world(w)
+  sse_drift("same")
+}
+
+fn sse_drift(mode : String) -> Unit {
+  let dir = sse_tmp("drift-" + mode)
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db)
+  // Visit the long thread first in both directions so the skipped thread is still ahead at P1.
+  let bounded = mode == "bounded"
+  let long_id = if bounded { 2L } else { 1L }
+  let skipped_id = if bounded { 1L } else { 2L }
+  sse_add_thread(db, long_id, "s1", "Long Thread")
+  sse_add_thread(db, skipped_id, "s2", "Skipped Thread")
+  debug_assert(
+    db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      // Leave n=1 vacant so external writer can insert n=1 <= end (500) during P1!
+      for i in 2..<501 {
+        // Place driftneedle in 5 distinct blocks (blocks 1,2,3,4,6) -> yields P1 after first 4 blocks!
+        let text = if i == 70 || i == 135 || i == 200 || i == 270 || i == 400 {
+          "driftneedle hit " + i.to_string()
+        } else {
+          "filler " + i.to_string()
+        }
+        let _ = tx.run(
+          "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(?4,?1,'message','person','lin@example.com',?2,'[]',?3)",
+          [sql_db::int64_to_json(i.to_int64()), base_codec::json_str(text), sql_db::int64_to_json((1000 + i).to_int64()), sql_db::int64_to_json(long_id)],
+        )?
+      }
+      Ok(())
+    }).is_ok(),
+    "seed long thread",
+  )
+  sse_add_entry(db, skipped_id, 2L, "message", None, "unrelated thread two", "[]", 500L)
+
+  let _ = sse_build_sidecar(db, db_path, 1L)
+  let rc = SearchReadConn::new()
+  let sc_db = match rc.acquire_sidecar(dir) { Some(d) => d; None => panic("acquire_sidecar") }
+  let ext_db = match sql_db::Db::attach(db_path, wait_ms=250) { Ok(d) => d; Err(e) => panic(e.message) }
+  let fid = sql_db::file_id_of(db_path)
+
+  let client = builders_core::ShellClient::new()
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+  let stepper = builders_search::ReadingStepper::new(
+    dir,
+    "/",
+    Some(["message"]),
+    asker,
+    false,
+    builders_search::terms("driftneedle"),
+    50,
+    0,
+    until_ms=if bounded { Some(999999L) } else { None },
+    now_ms=fn() -> Int64 { 1000L },
+    sidecar_db=Some(sc_db),
+    expected_main_file_id=fid,
+  )
+  let writer = if mode == "same" { db } else { ext_db }
+  let mut injected = false
+  // Bounded searches yield at P9 before ThreadsBegin has taken the candidate snapshot.
+  if bounded {
+    debug_assert(stepper.step(db, client) is Yielded, "bounded profile pause")
+    debug_assert(stepper.sidecar_telemetry().0 == "disabled", "no snapshot at P9")
+  }
+  for _ in 0..<2000 {
+    match stepper.step(db, client) {
+      builders_search::ReadStepResult::Yielded => {
+        if !injected {
+          let snapshot = stepper.sidecar_telemetry()
+          debug_assert(snapshot.0 == "hit" && snapshot.2 == 5, mode + ": five blocks, four read before P1")
+          injected = true
+          // Both inserts fall within the original endpoints.
+          sse_add_entry(writer, long_id, 1L, "message", None, "driftneedle inserted during p1", "[]", 2000L)
+          sse_add_entry(writer, skipped_id, 1L, "message", None, "driftneedle in skipped thread", "[]", 2001L)
+        }
+      }
+      builders_search::ReadStepResult::Finished => break
+      builders_search::ReadStepResult::Failed(e) => panic("stepper failed: " + e)
+    }
+  }
+  debug_assert(injected, "expected at least one P1 yield to inject concurrent write")
+  let telem = stepper.sidecar_telemetry()
+  debug_assert(telem.0 == "fallback:snapshot_changed", "expected fallback:snapshot_changed got " + telem.0)
+
+  let raw_items : Array[base_codec::Json] = []
+  for s in stepper.result_raw() {
+    match base_codec::json_parse(s) { Ok(j) => raw_items.push(j); Err(e) => panic(e) }
+  }
+  let raw_groups = base_codec::json_stringify(base_codec::json_arr(raw_items))
+  let keys = sse_hit_keys(raw_groups)
+  // Expect 5 original + 2 concurrently inserted = 7 unique hits, zero duplicates!
+  debug_assert(keys.length() == 7, "expected 7 unique hits after drift fallback, got " + keys.length().to_string() + " keys=" + keys.join(","))
+  let seen : Map[String, Bool] = Map::new()
+  for k in keys {
+    debug_assert(!seen.contains(k), "duplicate hit key after fallback: " + k)
+    seen.set(k, true)
+  }
+  debug_assert(seen.contains("m:" + skipped_id.to_string() + ":1"), "new hit in skipped thread")
+  for n in [1, 70, 135, 200, 270, 400] {
+    let want = "m:" + long_id.to_string() + ":" + n.to_string()
+    debug_assert(seen.contains(want), "missing expected hit " + want)
+  }
+
+  ext_db.close()
+  rc.close()
+  db.close()
+  sse_cleanup(dir)
+}
+
+test "search sidecar e2e: corrupt sidecar triggers invalidate + fail-open + zero-PII search summary telemetry" (w : World) {
+  station_sys::set_world(w)
+  let dir = sse_tmp("corrupt-telem")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db)
+  sse_add_thread(db, 1L, "s1", "SecretThreadTitle")
+  sse_add_entry(db, 1L, 1L, "message", None, "secretneedlevalue payload body", "[]", 100L)
+
+  // Prepare search_scope_meta so any building:true could only come from sidecar.
+  let mut scope_turn = 0
+  for _ in 0..<50 {
+    match builders_index::search_scope_step(db, scope_turn, limit=32) {
+      Ok((true, _)) => break
+      Ok((false, nt)) => scope_turn = nt
+      Err(_) => panic("search_scope_step failed")
+    }
+  }
+
+  let sc_path = sse_build_sidecar(db, db_path, 1L)
+  let rc = SearchReadConn::new()
+  let verified_id = sql_db::file_id_of(sc_path).unwrap_or("")
+  builders_search::unmark_sidecar_verified(sc_path)
+  debug_assert(rc.acquire_sidecar(dir).is_none() && rc.sidecar_status() == "not_verified" && rc.sidecar_needs_build(), "cold file waits for background verification")
+  builders_search::mark_sidecar_verified(sc_path, verified_id)
+  let db_conn = match rc.acquire(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let logs : Array[(String, Array[(String, base_codec::Json)])] = []
+  let cap_log = fn(msg : String, fields : Array[(String, base_codec::Json)]) -> Unit {
+    logs.push((msg, fields))
+  }
+  let noop_read = fn(_p : String) -> Result[String, String] { Err("enoent") }
+  let noop_files = fn(_v : UpkeepViewer, _w : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] { Ok(None) }
+  let noop_err = fn(_m : String) -> Unit { () }
+  let viewer = UpkeepViewer::{ workspace: "mine", home: false, scopes: [], email: "", lang: "en", manage: false }
+  let stop = host_runtime::CancelToken::new()
+
+  // Healthy hit emits zero-PII telemetry.
+  let raw_q = "{\"query\":\"secretneedlevalue\",\"kinds\":[\"message\"],\"limit\":10}"
+  let r_hit = match run_local_search_with(
+    db_conn, dir, stop, viewer, raw_q, noop_read, noop_files, noop_err,
+    source="member", log_info=cap_log, conn_verified=rc.is_verified(),
+    expected_file_id=rc.verified_file_id(), read_conn=Some(rc),
+  ) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(sse_hit_keys(r_hit) == ["m:1:1"], "healthy hit finds m:1:1")
+  debug_assert(r_hit.contains("\"building\":false"), "sidecar search never sets building:true")
+  let mut found_hit_summary = false
+  for l in logs {
+    if l.0 == "search summary" {
+      found_hit_summary = true
+      debug_assert(sse_log_str(l.1, "idxStatus") == "hit", "expected idxStatus=hit got " + sse_log_str(l.1, "idxStatus"))
+      debug_assert(sse_log_has(l.1, "idxCandThreads") && sse_log_has(l.1, "idxCandBlocks") && sse_log_has(l.1, "idxDeltaRows"), "summary includes all 4 idx fields")
+      let ser = base_codec::json_stringify(base_codec::json_obj(l.1))
+      debug_assert(!ser.contains(dir) && !ser.contains("secretneedlevalue") && !ser.contains("payload body"), "zero PII in search summary: " + ser)
+    }
+  }
+  debug_assert(found_hit_summary, "found hit summary log")
+
+  let token = match rc.sidecar_db { Some(d) => d.conn_token(); None => panic("missing reader") }
+  debug_assert(rc.sidecar_db.is_some(), "sidecar cached before invalidation")
+  debug_assert(db.run("DELETE FROM entries WHERE thread = 1 AND n = 9999", []).is_ok(), "noop delete")
+  debug_assert(db.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,2,'message','person','lin@example.com','tmp','[]',101)", []).is_ok(), "tmp insert")
+  debug_assert(db.run("DELETE FROM entries WHERE thread = 1 AND n = 2", []).is_ok(), "real delete bumps epoch")
+  logs.clear()
+  let r_inv = match run_local_search_with(
+    db_conn, dir, stop, viewer, raw_q, noop_read, noop_files, noop_err,
+    source="member", log_info=cap_log, conn_verified=rc.is_verified(),
+    expected_file_id=rc.verified_file_id(), read_conn=Some(rc),
+  ) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(sse_hit_keys(r_inv) == ["m:1:1"], "fail-open finds m:1:1 after epoch bump")
+  debug_assert(match rc.sidecar_db { Some(d) => d.conn_token() == token; None => false }, "epoch change keeps reader")
+  logs.clear()
+  let again = match run_local_search_with(
+    db_conn, dir, stop, viewer, raw_q, noop_read, noop_files, noop_err,
+    source="member", log_info=cap_log, conn_verified=rc.is_verified(),
+    expected_file_id=rc.verified_file_id(), read_conn=Some(rc),
+  ) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(sse_hit_keys(again) == ["m:1:1"], "second fallback")
+  debug_assert(match rc.sidecar_db { Some(d) => d.conn_token() == token; None => false }, "repeated fallback reuses the same connection")
+  debug_assert(rc.sidecar_status() == "ok", "reader remains verified")
+  rc.invalidate_sidecar()
+
+  // Corrupt sidecar file on disk -> acquire_sidecar rejects, fails open with building:false.
+  debug_assert(station_sys::write_file_mode(sc_path, "CORRUPT_NOT_SQLITE_BYTES".to_bytes(), mode=384, append=false), "corrupt v1-1.db")
+  logs.clear()
+  let r_corrupt = match run_local_search_with(
+    db_conn, dir, stop, viewer, raw_q, noop_read, noop_files, noop_err,
+    source="member", log_info=cap_log, conn_verified=rc.is_verified(),
+    expected_file_id=rc.verified_file_id(), read_conn=Some(rc),
+  ) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(sse_hit_keys(r_corrupt) == ["m:1:1"], "corrupt sidecar fails open with full results")
+  debug_assert(r_corrupt.contains("\"building\":false"), "corrupt sidecar does not set building:true")
+  debug_assert(rc.sidecar_db.is_none(), "corrupt sidecar never cached")
+  let mut saw_fallback = false
+  for l in logs {
+    if l.0 == "search summary" {
+      let st = sse_log_str(l.1, "idxStatus")
+      debug_assert(st.starts_with("fallback:"), "expected fallback idxStatus for corrupt sidecar got " + st)
+      saw_fallback = true
+      let ser = base_codec::json_stringify(base_codec::json_obj(l.1))
+      debug_assert(!ser.contains(dir) && !ser.contains("secretneedlevalue"), "zero PII on corrupt fallback")
+    }
+  }
+  debug_assert(saw_fallback, "logged corrupt fallback summary")
+  debug_assert(!builders_search::is_sidecar_verified(sc_path, verified_id), "corruption evicts verification")
+  debug_assert(rc.acquire_sidecar(dir).is_none() && rc.sidecar_status() == "not_verified", "no repeated open of corrupt file")
+
+  rc.close()
+  db.close()
+  sse_cleanup(dir)
+}
+
+test "search sidecar e2e: 5000-row thread with 2 hit blocks drops SQLite VM steps >=90% with identical results" (w : World) {
+  station_sys::set_world(w)
+  let dir = sse_tmp("perf-5k")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db)
+  sse_add_thread(db, 1L, "s1", "Massive Thread")
+  debug_assert(
+    db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 1..<5001 {
+        let text = if i == 330 || i == 4500 {
+          "rareneedle5k hit at row " + i.to_string()
+        } else {
+          "background conversation message number " + i.to_string() + " discussing ordinary details"
+        }
+        let _ = tx.run(
+          "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,?1,'message','person','lin@example.com',?2,'[]',?3)",
+          [sql_db::int64_to_json(i.to_int64()), base_codec::json_str(text), sql_db::int64_to_json((1000 + i).to_int64())],
+        )?
+      }
+      Ok(())
+    }).is_ok(),
+    "seed 5000 rows",
+  )
+
+  let _ = sse_build_sidecar(db, db_path, 1L)
+  let rc = SearchReadConn::new()
+  let sc_db = match rc.acquire_sidecar(dir) { Some(d) => d; None => panic("acquire_sidecar") }
+  let fid = sql_db::file_id_of(db_path)
+
+  let _ = sqlite_ffi::take_meter_json(take=true)
+  let (plain_raw, _) = sse_run_active(db, dir, ["message"], "rareneedle5k", 20, 0, None, None, fid)
+  let plain_steps = sse_meter_steps(sqlite_ffi::take_meter_json(take=true))
+
+  let _ = sqlite_ffi::take_meter_json(take=true)
+  let (sc_raw, sc_t) = sse_run_active(db, dir, ["message"], "rareneedle5k", 20, 0, None, Some(sc_db), fid)
+  let sc_steps = sse_meter_steps(sqlite_ffi::take_meter_json(take=true))
+
+  debug_assert(sc_t.0 == "hit", "expected sidecar hit")
+  debug_assert(sc_raw == plain_raw, "5k result mismatch")
+  debug_assert(sse_hit_keys(sc_raw).length() == 2, "expected 2 hits")
+  debug_assert(
+    sc_steps * 10L <= plain_steps,
+    "expected >=90% VM step reduction: plain=" + plain_steps.to_string() + " sidecar=" + sc_steps.to_string(),
+  )
+
+  rc.close()
+  db.close()
+  sse_cleanup(dir)
+}
+
+test "search sidecar e2e: P2 drift rescans the next window" (w : World) {
+  station_sys::set_world(w)
+  let dir = sse_tmp("p2")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db)
+  for i in 1..<130 {
+    sse_add_thread(db, i.to_int64(), "s" + i.to_string(), "Quiet")
+    sse_add_entry(db, i.to_int64(), 2L, "message", None, "filler", "[]", 1L)
+  }
+  let _ = sse_build_sidecar(db, path)
+  let rc = SearchReadConn::new()
+  let client = builders_core::ShellClient::new()
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+  let stepper = builders_search::ReadingStepper::new(
+    dir, "/", Some(["message"]), asker, false, builders_search::terms("windowneedle"), 10, 0,
+    sidecar_db=rc.acquire_sidecar(dir), expected_main_file_id=sql_db::file_id_of(path),
+  )
+  debug_assert(stepper.step(db, client) is Yielded, "P2 after 128 quiet threads")
+  debug_assert(stepper.sidecar_telemetry().0 == "hit", "indexed window")
+  sse_add_entry(db, 129L, 1L, "message", None, "windowneedle", "[]", 2L)
+  for _ in 0..<50 {
+    match stepper.step(db, client) {
+      builders_search::ReadStepResult::Finished => break
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Failed(e) => panic(e)
+    }
+  }
+  debug_assert(stepper.sidecar_telemetry().0 == "fallback:snapshot_changed", "P2 detects drift")
+  debug_assert(sse_hit_keys("[" + stepper.result_raw().join(",") + "]") == ["m:129:1"], "next window scanned once")
+  rc.close()
+  db.close()
+  sse_cleanup(dir)
+}
+
+test "search sidecar e2e: delta_rows == 127 stays idle and 128 wakes background build while hitting" (w : World) {
+  station_sys::set_world(w)
+  let dir = sse_tmp("delta-wake")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db)
+  sse_add_thread(db, 1L, "s1", "General")
+  sse_add_entry(db, 1L, 1L, "message", None, "seedalpha", "[]", 1L)
+  let _ = sse_build_sidecar(db, path)
+  let fid = sql_db::file_id_of(path)
+  let rc = SearchReadConn::new()
+  let sc_db = rc.acquire_sidecar(dir)
+  debug_assert(sc_db.is_some(), "sidecar acquired")
+
+  for i in 2..<129 {
+    sse_add_entry(db, 1L, i.to_int64(), "message", None, "deltabeta", "[]", i.to_int64())
+  }
+  let (_, t127) = sse_run_active(db, dir, ["message"], "deltabeta", 20, 0, None, sc_db, fid)
+  debug_assert(t127.0 == "hit", "delta 127 hits sidecar")
+  debug_assert(t127.3 == 127, "expected delta_rows=127, got " + t127.3.to_string())
+  debug_assert(!t127.4, "delta 127 must not set idx_needs_build")
+
+  sse_add_entry(db, 1L, 129L, "message", None, "deltabeta", "[]", 129L)
+  let (_, t128) = sse_run_active(db, dir, ["message"], "deltabeta", 20, 0, None, sc_db, fid)
+  debug_assert(t128.0 == "hit", "delta 128 still hits sidecar")
+  debug_assert(t128.3 == 128, "expected delta_rows=128, got " + t128.3.to_string())
+  debug_assert(t128.4, "delta 128 must set idx_needs_build")
+
+  rc.close()
+  db.close()
+  sse_cleanup(dir)
+}
+
+test "search sidecar e2e: stale schema_version with unchanged sig hits and sets idx_needs_build" (w : World) {
+  station_sys::set_world(w)
+  let dir = sse_tmp("schema-sv-stale")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db)
+  sse_add_thread(db, 1L, "s1", "General")
+  sse_add_entry(db, 1L, 1L, "message", None, "staleseedword", "[]", 1L)
+  let _ = sse_build_sidecar(db, path)
+  let fid = sql_db::file_id_of(path)
+  let rc = SearchReadConn::new()
+  let sc_db = rc.acquire_sidecar(dir)
+  debug_assert(sc_db.is_some(), "sidecar acquired")
+
+  let (_, t0) = sse_run_active(db, dir, ["message"], "staleseedword", 20, 0, None, sc_db, fid)
+  debug_assert(t0.0 == "hit" && !t0.4, "fresh schema_version stays hit with idx_needs_build=false")
+
+  debug_assert(db.exec("CREATE TABLE unrelated_wake(id INTEGER PRIMARY KEY);").is_ok(), "unrelated DDL")
+  let (_, t1) = sse_run_active(db, dir, ["message"], "staleseedword", 20, 0, None, sc_db, fid)
+  debug_assert(t1.0 == "hit" && t1.4, "stale schema_version hits while setting idx_needs_build=true")
+
+  rc.close()
+  db.close()
+  sse_cleanup(dir)
+}
+
+test "search sidecar e2e: ThreadsInThread coalesces PRAGMA data_version to 1 pre-savepoint check and catches external drift" (w : World) {
+  station_sys::set_world(w)
+  let dir = sse_tmp("dv-p1")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db)
+  sse_add_thread(db, 1L, "s1", "LongThread")
+  // 9 distinct sidecar blocks (at 1, 70, 135, 200, 270, 335, 400, 465, 530) -> >=3 P1 yields in ThreadsInThread.
+  for n in 1..<601 {
+    if n == 2 { continue }
+    let hit = n == 1 || n == 70 || n == 135 || n == 200 || n == 270 || n == 335 || n == 400 || n == 465 || n == 530
+    sse_add_entry(
+      db, 1L, n.to_int64(), "message", None,
+      if hit { "dvp1needle hit " + n.to_string() } else { "quiet filler " + n.to_string() },
+      "[]", n.to_int64(),
+    )
+  }
+  let _ = sse_build_sidecar(db, path)
+  let fid = sql_db::file_id_of(path)
+  let rc = SearchReadConn::new()
+  let sc_db = rc.acquire_sidecar(dir)
+  let ext_db = match sql_db::Db::attach(path, wait_ms=250) { Ok(d) => d; Err(e) => panic(e.message) }
+  let client = builders_core::ShellClient::new()
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+  let stepper = builders_search::ReadingStepper::new(
+    dir, "/", Some(["message"]), asker, false, builders_search::terms("dvp1needle"), 50, 0,
+    sidecar_db=sc_db, expected_main_file_id=fid,
+  )
+  // First yield: reads blocks 0..3 and parks in ThreadsInThread with window_revision & sidecar_state both set.
+  debug_assert(stepper.step(db, client) is Yielded, "first P1 yield")
+  debug_assert(stepper.sidecar_telemetry().0 == "hit", "sidecar hit")
+
+  let sqls : Array[String] = []
+  db.set_timing_hook(Some(fn(_who : String, sql : String, _ms : Int64, _rows : Int, _err : Option[String]) -> Unit {
+    sqls.push(sql)
+  }))
+  // Second yield runs inside ThreadsInThread: 1 merged data_version check before step_thread_sidecar_blocks' pin_snapshot_rev.
+  debug_assert(stepper.step(db, client) is Yielded, "second P1 yield in ThreadsInThread")
+  db.set_timing_hook(None)
+  let mut dv_total = 0
+  let mut dv_before_pin = 0
+  let mut saw_pin = false
+  for s in sqls {
+    if s == "SELECT 1 FROM entries LIMIT 1" { saw_pin = true }
+    if s == "PRAGMA data_version" {
+      dv_total = dv_total + 1
+      if !saw_pin { dv_before_pin = dv_before_pin + 1 }
+    }
+  }
+  debug_assert(saw_pin, "expected savepoint pin query")
+  debug_assert(dv_before_pin == 1, "ThreadsInThread must issue 1 PRAGMA data_version before savepoint pin, got " + dv_before_pin.to_string())
+  debug_assert(dv_total == 2, "ThreadsInThread total PRAGMA data_version must be 2 (1 merged + 1 pin), got " + dv_total.to_string())
+
+  // Adversarial: external second-connection commit before next ThreadsInThread step must invalidate window_revision & sidecar.
+  sse_add_entry(ext_db, 1L, 2L, "message", None, "dvp1needle external write", "[]", 601L)
+  for _ in 0..<200 {
+    match stepper.step(db, client) {
+      builders_search::ReadStepResult::Finished => break
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Failed(e) => panic("stepper failed: " + e)
+    }
+  }
+  debug_assert(stepper.sidecar_telemetry().0 == "fallback:snapshot_changed", "external write in ThreadsInThread triggers drift")
+  let keys = sse_hit_keys("[" + stepper.result_raw().join(",") + "]")
+  debug_assert(keys.length() == 10, "expected 10 unique hits (9 original + 1 external), got " + keys.length().to_string())
+  let seen : Map[String, Bool] = Map::new()
+  for k in keys {
+    debug_assert(!seen.contains(k), "duplicate key after P1 drift: " + k)
+    seen.set(k, true)
+  }
+  debug_assert(seen.contains("m:1:2"), "missing external hit m:1:2")
+
+  ext_db.close()
+  rc.close()
+  db.close()
+  sse_cleanup(dir)
+}
+
+test "search sidecar e2e: read_thread_window and thread_win hits cut PRAGMA data_version while keeping savepoint boundary check" (w : World) {
+  station_sys::set_world(w)
+  let run_quiet = fn(tag : String, n_threads : Int, bounded : Bool) -> Int {
+    let dir = sse_tmp(tag)
+    let path = dir + "/stillfail.db"
+    let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+    sse_init_db(db)
+    for i in 1..<(n_threads + 1) {
+      // Title matches query (so wants_chat=true) while message body misses sidecar -> st.prefetched = Some([]).
+      sse_add_thread(db, i.to_int64(), "s" + i.to_string(), "quietabsentword Quiet" + i.to_string())
+      sse_add_entry(db, i.to_int64(), 1L, "message", None, "filler words only", "[]", i.to_int64())
+    }
+    let _ = sse_build_sidecar(db, path)
+    let fid = sql_db::file_id_of(path)
+    let rc = SearchReadConn::new()
+    let sc_db = rc.acquire_sidecar(dir)
+    let client = builders_core::ShellClient::new()
+    let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+    let stepper = builders_search::ReadingStepper::new(
+      dir, "/", Some(["message", "chat"]), asker, false, builders_search::terms("quietabsentword"), 20, 0,
+      until_ms=if bounded { Some(999999L) } else { None },
+      now_ms=fn() -> Int64 { 1000L },
+      sidecar_db=sc_db, expected_main_file_id=fid,
+    )
+    let sqls : Array[String] = []
+    db.set_timing_hook(Some(fn(_who : String, sql : String, _ms : Int64, _rows : Int, _err : Option[String]) -> Unit {
+      sqls.push(sql)
+    }))
+    for _ in 0..<20 {
+      match stepper.step(db, client) {
+        builders_search::ReadStepResult::Finished => break
+        builders_search::ReadStepResult::Yielded => ()
+        builders_search::ReadStepResult::Failed(e) => panic("stepper failed: " + e)
+      }
+    }
+    db.set_timing_hook(None)
+    debug_assert(stepper.sidecar_telemetry().0 == "hit", tag + ": sidecar hit")
+    let mut dv_calls = 0
+    let mut saw_pin = false
+    let mut dv_after_pin = 0
+    for s in sqls {
+      if s == "SELECT 1 FROM entries LIMIT 1" { saw_pin = true }
+      if s == "PRAGMA data_version" {
+        dv_calls = dv_calls + 1
+        if saw_pin { dv_after_pin = dv_after_pin + 1 }
+      }
+    }
+    debug_assert(saw_pin, tag + ": saw savepoint pin")
+    // Bounded isolates Sites 2+3 (no P1 yield into ThreadsInThread): pin_snapshot_rev (1) + 1 per thread.
+    // Unbounded adds 1 merged ThreadsInThread check per thread (down from 2).
+    let want_after = 1 + (if bounded { n_threads } else { 2 * n_threads })
+    debug_assert(dv_after_pin == want_after, tag + ": dv_after_pin=" + dv_after_pin.to_string() + " want=" + want_after.to_string())
+    rc.close()
+    db.close()
+    sse_cleanup(dir)
+    dv_calls
+  }
+  // Bounded 1 quiet thread: init (1) + pin_snapshot_rev (1, reused at line 1361) + t1:965 kept for loaded==true (1) = 3 (down from 4).
+  let dv1 = run_quiet("dv-win-1", 1, true)
+  debug_assert(dv1 == 3, "bounded 1-thread quiet walk must issue 3 PRAGMA data_version (down from 4), got " + dv1.to_string())
+  // Bounded 4 quiet threads: 3 + 3 extra thread_win hits (1 each, not 2) = 6 (down from 10).
+  let dv4 = run_quiet("dv-win-4", 4, true)
+  debug_assert(dv4 == 6, "bounded 4-thread quiet walk must issue 6 PRAGMA data_version (down from 10), got " + dv4.to_string())
+  // Unbounded 4 quiet threads: adds 1 merged ThreadsInThread check per thread = 10 (down from 18).
+  let dv4_unb = run_quiet("dv-win-4-unb", 4, false)
+  debug_assert(dv4_unb == 10, "unbounded 4-thread quiet walk must issue 10 PRAGMA data_version (down from 18), got " + dv4_unb.to_string())
+}
+
+test "search sidecar e2e: external write between P2 windows triggers savepoint pin drift fallback" (w : World) {
+  station_sys::set_world(w)
+  let dir = sse_tmp("dv-p2-ext")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db)
+  for i in 1..<130 {
+    sse_add_thread(db, i.to_int64(), "s" + i.to_string(), "Quiet")
+    sse_add_entry(db, i.to_int64(), 2L, "message", None, "filler", "[]", 1L)
+  }
+  let _ = sse_build_sidecar(db, path)
+  let rc = SearchReadConn::new()
+  let ext_db = match sql_db::Db::attach(path, wait_ms=250) { Ok(d) => d; Err(e) => panic(e.message) }
+  let client = builders_core::ShellClient::new()
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+  let stepper = builders_search::ReadingStepper::new(
+    dir, "/", Some(["message"]), asker, false, builders_search::terms("extwindowneedle"), 10, 0,
+    sidecar_db=rc.acquire_sidecar(dir), expected_main_file_id=sql_db::file_id_of(path),
+  )
+  debug_assert(stepper.step(db, client) is Yielded, "P2 after 128 quiet threads")
+  debug_assert(stepper.sidecar_telemetry().0 == "hit", "indexed window")
+  sse_add_entry(ext_db, 129L, 1L, "message", None, "extwindowneedle", "[]", 2L)
+  for _ in 0..<50 {
+    match stepper.step(db, client) {
+      builders_search::ReadStepResult::Finished => break
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Failed(e) => panic(e)
+    }
+  }
+  debug_assert(stepper.sidecar_telemetry().0 == "fallback:snapshot_changed", "P2 external write detects drift")
+  debug_assert(sse_hit_keys("[" + stepper.result_raw().join(",") + "]") == ["m:129:1"], "next window scanned once")
+  ext_db.close()
+  rc.close()
+  db.close()
+  sse_cleanup(dir)
+}

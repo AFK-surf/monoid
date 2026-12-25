@@ -1,5 +1,8 @@
 import "base_codec"
+import "host_mesh"
 import "host_runtime"
+import "host_upkeep"
+import "net"
 import "station_sys"
 
 test "CoreSimulator publishes only booted UUIDs and gives visionOS its public name" {
@@ -9,6 +12,21 @@ test "CoreSimulator publishes only booted UUIDs and gives visionOS its public na
   debug_assert(found[0].title == "Vision Pro · visionOS 3.1","the runtime is given its public name")
   debug_assert(found[0].since == 123L,"use the observation time when the runtime gives no boot time")
   debug_assert(simulator_screen_id("simulator%3A01234567-89AB-CDEF-0000-123456789ABC") == Some(found[0].id),"encoded screen IDs round-trip")
+}
+
+test "CoreSimulator lookup matches percent-encoded and canonical simulator screen IDs" {
+  let raw = "{\"devices\":{\"com.apple.CoreSimulator.SimRuntime.iOS-18-2\":[{\"udid\":\"01234567-89AB-CDEF-0000-123456789ABC\",\"state\":\"Booted\",\"name\":\"iPhone 16\"}]}}"
+  let found = decode_simulator_screens(raw,123L)
+  let sims = SimulatorScreens::new(ScreenViews::new(),None,Mutex::new(Map::new()))
+  sims.entries.set([SimulatorEntry::{screen:found[0],stop:host_runtime::CancelToken::new(),strikes:Mutex::new(android_strikes_new())}])
+  let upper = sims.lookup("simulator%3A01234567-89AB-CDEF-0000-123456789ABC")
+  let lower = sims.lookup("simulator%3a01234567-89AB-CDEF-0000-123456789ABC")
+  let plain = sims.lookup("simulator:01234567-89AB-CDEF-0000-123456789ABC")
+  debug_assert(match upper { Some(e) => e.screen.id == found[0].id; None => false },"uppercase %3A matches booted simulator")
+  debug_assert(match lower { Some(e) => e.screen.id == found[0].id; None => false },"lowercase %3a matches booted simulator")
+  debug_assert(match plain { Some(e) => e.screen.id == found[0].id; None => false },"decoded ID matches booted simulator")
+  debug_assert(sims.lookup("simulator%3A01234567-89AB-CDEF-0000-123456789AAA").is_none(),"missing simulator returns None")
+  debug_assert(sims.lookup("not-a-simulator").is_none(),"invalid screen ID returns None")
 }
 
 test "CoreSimulator location validation and finger release follow the member wire" {
@@ -27,7 +45,8 @@ test "CoreSimulator location validation and finger release follow the member wir
   debug_assert(input.convert(pointer("move",0)).length() == 0,"no finger is held after release")
 }
 
-test "CoreSimulator drops the original upload if install or launch fails" {
+test "CoreSimulator drops the original upload if install or launch fails" (w : World) {
+  station_sys::set_world(w)
   let folder = make_temp_dir("sim-install")
   let name = "upload.zip"
   let path = folder+"/"+name
@@ -160,7 +179,8 @@ test "parity(sim-debug): log decoding, installed/running apps sorting, and log s
   debug_assert(host_runtime::cancelled(feed.stop), "forget_logs cancels feed stop token")
 }
 
-test "parity(sim-debug): URL/location/settings/biometrics/install validation and symlink escape refusal" {
+test "parity(sim-debug): URL/location/settings/biometrics/install validation and symlink escape refusal" (w : World) {
+  station_sys::set_world(w)
   // URL validation
   debug_assert(!simulator_url("--help"), "flag rejected as URL")
   debug_assert(!simulator_url("not a link"), "plain text rejected as URL")
@@ -201,7 +221,8 @@ test "parity(sim-debug): URL/location/settings/biometrics/install validation and
   let _ = station_sys::rmdir(folder)
 }
 
-test "parity(sim-debug): panel turn parsing, MP4 tkhd rotation matrix, and recording isolation/coalesce" {
+test "parity(sim-debug): panel turn parsing, MP4 tkhd rotation matrix, and recording isolation/coalesce" (w : World) {
+  station_sys::set_world(w)
   // 1. simulator_panel_turn
   let said = "Device Name: primary\n  UI Orientation: Portrait\nDevice Name: primary-1\n  UI Orientation: Landscape Left\n"
   debug_assert(simulator_panel_turn(said) == 1, "primary-1 Landscape Left -> 1")
@@ -363,10 +384,11 @@ test "parity(sim-debug): panel turn parsing, MP4 tkhd rotation matrix, and recor
   debug_assert(stop1.contains(j1.folder) && stop1.contains(j1.name), "stop_recording returns root and path")
   debug_assert(!dbg.recording(dev1.udid) && dbg.recording(dev2.udid), "dev1 stopped while dev2 stays recording")
   // 1. While j1 is still stopping (claimed==1, finished==0) and j1.done has NOT been sent yet,
-  //    start_recording MUST genuinely wait (RECORD_FINISH_US = 15s) rather than failing immediately or skipping wait;
+  //    wait on the real channel with a shorter deadline. Production allows 15 seconds.
   //    if j1 never finishes within the wait window, f1 stays intact and no second recorder job is enqueued.
+  debug_assert(RECORD_FINISH_US == 15000000L, "allow 15 seconds for the old recording to finish")
   let t0_wait = clock_monotonic_us()
-  let still_res = dbg.start_recording(home, dev1, "cover", 0)
+  let still_res = dbg.start_recording_with_wait(home, dev1, "cover", 0, fn() -> Unit {}, 1050L)
   let wait_ms = (clock_monotonic_us() - t0_wait) / 1000L
   debug_assert(still_res == Err("the last recording is still finishing"), "unreleased stop times out after wait")
   debug_assert(wait_ms >= 1000L, "start_recording must genuinely wait on old.done, not timeout=0 (waited " + wait_ms.to_string() + "ms)")
@@ -401,4 +423,261 @@ test "parity(sim-debug): panel turn parsing, MP4 tkhd rotation matrix, and recor
   let _ = station_sys::rmdir(home + "/.cache/stillfail")
   let _ = station_sys::rmdir(home + "/.cache")
   let _ = station_sys::rmdir(home)
+}
+
+fn sim_test_booted_json(udid : String, name : String, type_id : String = "") -> String {
+  let extra = if type_id == "" { "" } else { ",\"deviceTypeIdentifier\":\"" + type_id + "\"" }
+  "{\"devices\":{\"com.apple.CoreSimulator.SimRuntime.iOS-18-2\":[{\"udid\":\"" + udid + "\",\"state\":\"Booted\",\"name\":\"" + name + "\",\"lastUsedAt\":\"2026-01-01T00:00:00.000Z\"" + extra + "}]}}"
+}
+
+fn sim_test_fake_simctl(dir : String) -> (String, String, String) {
+  let simctl = dir + "/simctl"
+  let mode = dir + "/mode"
+  let log = dir + "/calls.log"
+  let script = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"" + log + "\"\nread -r m < \"" + mode + "\" 2>/dev/null\nif [ \"$3\" = \"devicetypes\" ]; then\n" +
+  "  [ -f \"" + dir + "/types.json\" ] && /bin/cat \"" + dir + "/types.json\" && exit 0\n  exit 1\nfi\n" +
+  "case \"$m\" in\n  fail) exit 1;;\n  bad) printf '{broken';;\n  nodev) printf '{\"other\":[]}';;\n  timeout) /bin/sleep 5; printf '{\"devices\":{}}';;\n  empty) printf '{\"devices\":{}}';;\n  *) /bin/cat \"" + dir + "/reply.json\";;\nesac\n"
+  debug_assert(station_sys::write_file_atomic(simctl, script.to_bytes(), mode=493), "write fake simctl")
+  (simctl, mode, log)
+}
+
+fn sim_test_set_reply(dir : String, mode : String, reply : String) -> Unit {
+  if reply != "" { debug_assert(write_atomic_bytes(dir + "/reply.json", reply.to_bytes()), "write reply") }
+  debug_assert(write_atomic_bytes(dir + "/mode", (mode + "\n").to_bytes()), "write mode")
+}
+
+fn sim_test_call_count(w : World, log : String) -> Int {
+  match fs_read(w, log) {
+    Ok(text) => {
+      let mut n = 0
+      for line in text.split("\n") { if line.trim() != "" { n += 1 } }
+      n
+    }
+    Err(_) => 0
+  }
+}
+
+fn sim_test_rm_files(paths : Array[String], dirs : Array[String]) -> Unit {
+  for p in paths { let _ = station_sys::unlink(p) }
+  for d in dirs { let _ = station_sys::rmdir(d) }
+}
+
+fn sim_test_read_frames(w : World, fd : Int) -> Array[(Int, String)] {
+  let _ = tcp_set_nonblock(w, fd, true)
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, host_runtime::CancelToken::new())
+  let r = match opened { Ok(r) => r; Err(e) => panic(e) }
+  let _ = r.add(w, fd, 0, net::EV_READ)
+  let out : Array[(Int, String)] = []
+  let mut buf = Bytes::new(0)
+  let until = clock_monotonic_us() + 5000000L
+  while clock_monotonic_us() < until {
+    let left = ((until - clock_monotonic_us() + 999L) / 1000L).to_int()
+    if r.wait(w, if left > 0 { left } else { 1 }).is_err() { break }
+    let chunk = StringBuilder()
+    let n = tcp_read_nb(w, fd, chunk, 16384)
+    if n == 0 { break }
+    if n > 0 {
+      let raw = chunk.to_string().to_bytes()
+      let next = Bytes::new(buf.length() + raw.length())
+      buf.blit_to(next, 0, 0, buf.length())
+      raw.blit_to(next, 0, buf.length(), raw.length())
+      buf = next
+    }
+    while buf.length() >= 5 {
+      let sz = screen_u32(buf, 1).to_int()
+      if buf.length() < 5 + sz { break }
+      let payload = buf.slice(5, 5 + sz).to_string()
+      out.push((buf[0].to_int(), payload))
+      buf = buf.slice(5 + sz, buf.length())
+    }
+  }
+  r.close(w)
+  debug_assert(buf.length() == 0, "no truncated trailing screen frame bytes")
+  out
+}
+
+test "CoreSimulator keeps cache on failure timeout or bad JSON and clears on empty list" (w : World) {
+  station_sys::set_world(w)
+  let dir = make_temp_dir("sim-cache")
+  let (simctl, mode, log) = sim_test_fake_simctl(dir)
+  let udid = "01234567-89AB-CDEF-0000-123456789ABC"
+  let id = "simulator:" + udid
+  let views = ScreenViews::new()
+  let sims = SimulatorScreens::new(views, None, Mutex::new(Map::new()), simctl=simctl, devices_dir=dir, darwin=true, list_timeout_ms=60000)
+  debug_assert(SimulatorScreens::new(views, None, Mutex::new(Map::new())).list_timeout_ms == 5000, "default simctl timeout is 5 s")
+  let stop = host_runtime::CancelToken::new()
+  let tid = "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro"
+  sim_test_set_reply(dir, "fail", "")
+  debug_assert(!sims.unread() && sims.cached_ready(w, stop).length() == 0 && sims.unread(), "a first read that fails is no empty list")
+  sim_test_set_reply(dir, "ok", sim_test_booted_json(udid, "iPhone 16", type_id=tid))
+  debug_assert(sims.cached_ready(w, stop).length() == 0 && sim_test_call_count(w, log) == 1, "other screens' changes never wait for a second read")
+  let fresh = SimulatorScreens::new(views, None, Mutex::new(Map::new()), simctl=simctl, devices_dir=dir, darwin=true, list_timeout_ms=60000)
+  debug_assert(fresh.cached_ready(w, stop).length() == 1, "the first list waits for its read")
+  debug_assert(sims.refresh(w, stop) && !sims.unread(), "a later read fills the list")
+  let v1 = views.version()
+  let tok = match sims.lookup(id) { Some(e) => e.stop; None => panic("booted simulator must be cached") }
+  let after_first = sim_test_call_count(w, log)
+  debug_assert(sims.cached_ready(w, stop).length() == 1 && sim_test_call_count(w, log) == after_first, "warm cached_ready does not run simctl")
+  debug_assert(write_atomic_bytes(dir + "/types.json", ("{\"devicetypes\":[{\"identifier\":\"" + tid + "\",\"name\":\"iPhone 16 Pro Max\",\"bundlePath\":\"" + dir + "\"}]}").to_bytes()), "write types")
+  debug_assert(sims.refresh(w, stop) && sims.cached()[0].model == "iPhone 16 Pro Max", "failed device type retried on next refresh")
+  let v2 = views.version()
+  debug_assert(v2 > v1, "model change notifies views")
+  debug_assert(sims.refresh(w, stop) && views.version() == v2 && !host_runtime::cancelled(tok), "unchanged list does not notify or cancel")
+  for bad in ["fail", "bad", "nodev"] {
+    sim_test_set_reply(dir, bad, "")
+    debug_assert(!sims.refresh(w, stop) && sims.cached().length() == 1 && views.version() == v2 && !host_runtime::cancelled(tok), "mode " + bad + " keeps old list")
+  }
+  sim_test_set_reply(dir, "timeout", "")
+  debug_assert(!sims.refresh(w, stop, timeout_ms=100) && sims.cached().length() == 1 && views.version() == v2 && !host_runtime::cancelled(tok), "timeout keeps old list")
+  let before_hit = sim_test_call_count(w, log)
+  debug_assert(sims.cached_ready(w, stop).length() == 1 && sim_test_call_count(w, log) == before_hit, "a held list is answered without simctl after a failed read")
+  debug_assert(sims.lookup_or_refresh(w, stop, id).is_some() && sim_test_call_count(w, log) == before_hit, "cache hit must not run simctl")
+  sim_test_set_reply(dir, "ok", sim_test_booted_json(udid, "iPhone 16", type_id=tid))
+  debug_assert(sims.lookup_or_refresh(w, stop, "simulator:01234567-89AB-CDEF-0000-123456789AAA").is_none() && sim_test_call_count(w, log) == before_hit + 1, "cache miss refreshes once before None")
+  sim_test_set_reply(dir, "empty", "")
+  debug_assert(sims.refresh(w, stop) && sims.cached().length() == 0 && views.version() > v2 && host_runtime::cancelled(tok), "empty list clears cache and cancels token")
+  sim_test_set_reply(dir, "ok", sim_test_booted_json(udid, "iPhone 16", type_id=tid))
+  debug_assert(sims.refresh(w, stop), "re-boot succeeds")
+  let tok2 = match sims.lookup(id) { Some(e) => e.stop; None => panic("re-booted device must exist") }
+  let v3 = views.version()
+  sims.forget(id)
+  debug_assert(sims.cached().length() == 0 && views.version() > v3 && host_runtime::cancelled(tok2), "forget cancels token and notifies views")
+  let devices = dir + "/Devices"
+  let held = SimulatorScreens::new(views, None, Mutex::new(Map::new()), simctl=simctl, devices_dir=devices, darwin=true, list_timeout_ms=60000)
+  debug_assert(!held.refresh(w, stop) && station_sys::mkdir_p(devices) && held.refresh(w, stop) && held.cached().length() == 1, "nothing is read before there is a folder")
+  sim_test_set_reply(dir, "empty", "")
+  debug_assert(station_sys::rmdir(devices) && held.refresh(w, stop) && held.cached().length() == 0, "what is held is asked after once the folder is gone")
+  sim_test_rm_files([simctl, mode, log, dir + "/reply.json", dir + "/types.json"], [dir])
+}
+
+test "CoreSimulator watcher follows changes and new device directories" (w : World) {
+  station_sys::set_world(w)
+  let d1_at = simulator_debounce_at(1000L)
+  debug_assert(d1_at == 301000L && !simulator_debounce_due(d1_at, 300999L).0, "debounce waits 300 ms")
+  let d2_at = simulator_debounce_at(200000L)
+  debug_assert(!simulator_debounce_due(d2_at, 301000L).0 && simulator_debounce_due(d2_at, 500000L) == (true, 0L), "burst extends deadline then clears")
+  debug_assert(simulator_debounce_due(0L, 600000L) == (false, 0L), "cleared deadline stays idle")
+  debug_assert(simulator_retry_at(5L, 0) == 0L && simulator_retry_at(5L, 1) == 1000005L && simulator_retry_at(5L, 5) == 16000005L && simulator_retry_at(5L, 6) == 0L, "a failed read is made again five times at most")
+  let dir = make_temp_dir("sim-watch")
+  let devices = dir + "/Devices"
+  let uuid1 = "11111111-1111-1111-1111-111111111111"
+  let uuid2 = "22222222-2222-2222-2222-222222222222"
+  let d1 = devices + "/" + uuid1
+  let d2 = devices + "/" + uuid2
+  let (simctl, mode, log) = sim_test_fake_simctl(dir)
+  sim_test_set_reply(dir, "empty", "")
+  let views = ScreenViews::new()
+  let sims = SimulatorScreens::new(views, None, Mutex::new(Map::new()), simctl=simctl, devices_dir=devices, darwin=true, list_timeout_ms=60000)
+  let stop = host_runtime::CancelToken::new()
+  let ready : Channel[Unit] = Channel::new(1)
+  let after_scan : Channel[Bool] = Channel::new(16)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { sims.run(w, stop, ready=Some(ready), after_scan=Some(after_scan)) })
+    debug_assert(ready.recv() is Some(()) && after_scan.recv() == Some(false), "no simulators' folder yet")
+    debug_assert(simulator_watch_dirs(w, devices + "/" + uuid1) == [dir], "with no simulators' folder the nearest above it is watched")
+    debug_assert(station_sys::mkdir_p(d1), "create first device dir")
+    debug_assert(simulator_watch_dirs(w, devices) == [devices, d1], "the folder and each device's are watched")
+    while after_scan.recv() != Some(true) { () }
+    sim_test_set_reply(dir, "ok", sim_test_booted_json(uuid1, "Sim 1"))
+    debug_assert(write_atomic_bytes(d1 + "/device.plist", "boot".to_bytes()), "write first device plist")
+    while sims.lookup("simulator:" + uuid1).is_none() { debug_assert(after_scan.recv() == Some(true), "device dir change triggers scan") }
+    sim_test_set_reply(dir, "fail", "")
+    debug_assert(write_atomic_bytes(d1 + "/device.plist", "again".to_bytes()), "change while simctl is busy")
+    while after_scan.recv() != Some(false) { () }
+    sim_test_set_reply(dir, "ok", sim_test_booted_json(uuid2, "Sim 2"))
+    while sims.lookup("simulator:" + uuid2).is_none() { debug_assert(after_scan.recv() is Some(_), "a failed read is made again with no other change") }
+    sim_test_set_reply(dir, "empty", "")
+    debug_assert(station_sys::mkdir_p(d2), "create second device dir")
+    while sims.cached().length() > 0 { debug_assert(after_scan.recv() is Some(_), "new device dir triggers a scan") }
+    sim_test_set_reply(dir, "ok", sim_test_booted_json(uuid2, "Sim 2"))
+    debug_assert(write_atomic_bytes(d2 + "/device.plist", "boot".to_bytes()), "write second device plist")
+    while sims.lookup("simulator:" + uuid2).is_none() { debug_assert(after_scan.recv() is Some(_), "change in new device dir triggers scan") }
+    host_runtime::cancel(stop)
+  })
+  let calls_before = sim_test_call_count(w, log)
+  let missing_sims = SimulatorScreens::new(views, None, Mutex::new(Map::new()), simctl=simctl, devices_dir=dir + "/missing", darwin=true)
+  let linux_sims = SimulatorScreens::new(views, None, Mutex::new(Map::new()), simctl=simctl, devices_dir=devices, darwin=false)
+  let stop2 = host_runtime::CancelToken::new()
+  let r2 : Channel[Unit] = Channel::new(1)
+  let r3 : Channel[Unit] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { missing_sims.run(w, stop2, ready=Some(r2)) })
+    spawn(s, fn() -> Unit { linux_sims.run(w, stop2, ready=Some(r3)) })
+    debug_assert(r2.recv() is Some(()) && r3.recv() is Some(()), "idle watchers ready")
+    host_runtime::cancel(stop2)
+  })
+  debug_assert(sim_test_call_count(w, log) == calls_before, "missing or non-darwin never ran simctl")
+  sim_test_rm_files([d1 + "/device.plist", d2 + "/device.plist", simctl, mode, log, dir + "/reply.json"], [d1, d2, devices, dir])
+}
+
+test "CoreSimulator watcher follows a devices folder made again under its name" (w : World) {
+  station_sys::set_world(w)
+  let dir = make_temp_dir("sim-again")
+  let devices = dir + "/Devices"
+  let device = devices + "/11111111-1111-1111-1111-111111111111"
+  debug_assert(station_sys::mkdir_p(devices), "create the folder")
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, host_runtime::CancelToken::new())
+  let reactor = match opened { Ok(r) => r; Err(e) => panic(e) }
+  let first = simulator_rearm_watch(w, reactor, -1, devices)
+  debug_assert(station_sys::rmdir(devices) && station_sys::mkdir_p(devices), "the same path, another folder")
+  let next = simulator_rearm_watch(w, reactor, first, devices)
+  debug_assert(station_sys::mkdir_p(device), "a device in the new folder")
+  let seen = hc_watch_wait_readable(next, 10000)
+  simulator_close_watch(w, reactor, next)
+  reactor.close(w)
+  sim_test_rm_files([], [device, devices, dir])
+  debug_assert(first >= 0 && next != first && seen > 0, "the new folder is the one watched")
+}
+
+test "CoreSimulator shutdown ends view and preview with complete gone frame while station stop does not" (w : World) {
+  station_sys::set_world(w)
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let reader = ScreenReader::{ name: "a", device: "d", client: "c", app: "a", self_id: "" }
+  let run_case = fn(stop_station : Bool, peek : Bool) -> Array[(Int, String)] {
+    let (client_fd, server_fd) = match host_mesh::open_duplex_socketpair() { Ok(p) => p; Err(e) => panic(e) }
+    let station_stop = host_runtime::CancelToken::new()
+    let sim_stop = host_runtime::CancelToken::new()
+    let views = ScreenViews::new()
+    let view = if peek { None } else { Some(views.join("simulator:test", reader, false, false, 0L)) }
+    let mut frames : Array[(Int, String)] = []
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        let local_options = desktop_video_options(base_codec::json_obj([("codecs", base_codec::json_arr([base_codec::json_str("jpeg")]))]))
+        let local_jpg = Bytes::new(4)
+        let mut sent = 0
+        let cap = ScreenCapture::{
+          access: None,
+          made: None,
+          next: fn(_first : Bool, _force : Bool) -> Result[Option[ScreenVideo], String] {
+            sent += 1
+            if sent == 1 { host_runtime::cancel(if stop_station { station_stop } else { sim_stop }) }
+            Ok(Some(jpeg_screen_video(16, 16, local_jpg)))
+          },
+          input: fn(_a, _b, _c) { Ok(()) },
+          volume: None, desktop: None, browser_clip: None, browser_mic: None, browser_login: None, browser_passkeys: None, rate: None,
+          screen: "simulator:test", title: "Sim", address: "", owner: "", farview: false, meta: None, gone: Some(sim_stop), wake: None,
+        }
+        let _ = tcp_set_nonblock(w, server_fd, true)
+        let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, station_stop)
+        if let Ok(r) = opened {
+          let _ = r.add(w, server_fd, 0, net::EV_READ)
+          let link = SocketStream::{ fd: server_fd, reactor: r, stream: host_runtime::Stream::new(server_fd), stop: station_stop, received: "", eof: false }
+          let _ = run_screen_stream(w, link, views, view, cap, jpeg_screen_video(16, 16, local_jpg), local_options, 10, words, ScreenLinkStats::new(None))
+          r.close(w)
+        }
+        tcp_close(w, server_fd)
+      })
+      frames = sim_test_read_frames(w, client_fd)
+      tcp_close(w, client_fd)
+    })
+    frames
+  }
+  let has_gone = fn(frames : Array[(Int, String)]) -> Bool {
+    let mut found = false
+    for f in frames { if f.0 == 3 && f.1.contains("\"ended\":\"gone\"") { found = true } }
+    found
+  }
+  debug_assert(has_gone(run_case(false, false)), "shutdown sends complete gone frame to view")
+  debug_assert(has_gone(run_case(false, true)), "shutdown sends complete gone frame to preview")
+  debug_assert(!has_gone(run_case(true, false)), "station stop never sends gone frame")
 }

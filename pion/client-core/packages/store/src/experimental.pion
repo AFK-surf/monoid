@@ -1,0 +1,298 @@
+// Account-scoped synced experimental feature switches (`experimental_sync`, 设置 › 实验性功能):
+// keeps explicit `true`/`false` and unknown future ids (up to 64) for forward compatibility,
+// and seeds `legacy_seed` from the account's own `prefs` before `device/prefs` overlays it.
+
+import "base_codec"
+import "sql"
+
+/// SQLite `account_doc` row name storing this account's synced experimental state.
+pub let EXPERIMENTAL_SYNC_DOC_NAME : String = "experimental_sync"
+
+pub let MAX_EXPERIMENTAL_KEYS : Int = 64
+
+let MAX_EXPERIMENTAL_OP_ID_LEN : Int = 128
+
+/// Account-scoped synced experimental switch state persisted in `account_doc("experimental_sync")`.
+pub struct ExperimentalSyncDoc {
+  pub mut experimental : Map[String, Bool]
+  pub mut rev : Int
+  pub pending : Map[String, Bool]
+  pub pending_ops : Map[String, String]
+  pub legacy_seed : Map[String, Bool]
+  pub mut next_op_seq : Int
+  pub mut seeded : Bool
+}
+
+/// Empty synced experimental document (`rev = 0`).
+pub fn experimental_sync_empty() -> ExperimentalSyncDoc {
+  ExperimentalSyncDoc::{
+    experimental: Map::new(),
+    rev: 0,
+    pending: Map::new(),
+    pending_ops: Map::new(),
+    legacy_seed: Map::new(),
+    next_op_seq: 0,
+    seeded: false,
+  }
+}
+
+fn exp_is_ascii_alpha(c : Int) -> Bool {
+  (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+fn exp_is_ascii_alnum_or_underscore(c : Int) -> Bool {
+  exp_is_ascii_alpha(c) || (c >= 48 && c <= 57) || c == 95
+}
+
+/// Matches `/^[A-Za-z][A-Za-z0-9_]{0,63}$/` (identical to `cloud/src/experimental.ts`).
+pub fn is_experimental_sync_key(id : String) -> Bool {
+  let n = id.length()
+  if n < 1 || n > 64 {
+    return false
+  }
+  if !exp_is_ascii_alpha(id.code_unit_at(0)) {
+    return false
+  }
+  for i in 1..<n {
+    if !exp_is_ascii_alnum_or_underscore(id.code_unit_at(i)) {
+      return false
+    }
+  }
+  true
+}
+
+fn exp_non_neg_int(j : base_codec::Json) -> Option[Int] {
+  match j {
+    base_codec::Json::Num(n, _) =>
+    if n >= 0.0 && n <= 2147483647.0 {
+      let i = n.to_int()
+      if i.to_double() == n { Some(i) } else { None }
+    } else {
+      None
+    }
+    _ => None
+  }
+}
+
+/// Extract valid boolean experimental switch entries (including explicit `false` and unknown future ids, cap 64).
+pub fn experimental_map_from_json(raw : Option[base_codec::Json]) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  match raw {
+    Some(base_codec::Json::Obj(pairs)) => {
+      for i in 0..<pairs.length() {
+        let (k, v) = pairs[i]
+        if !is_experimental_sync_key(k) {
+          continue
+        }
+        match v {
+          base_codec::Json::Bool(b) => {
+            if out.contains(k) || out.length() < MAX_EXPERIMENTAL_KEYS {
+              out.set(k, b)
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// Serialize a boolean map in ASCII key order, preserving both `true` and `false`.
+pub fn experimental_map_to_json(m : Map[String, Bool]) -> base_codec::Json {
+  let keys = m.keys()
+  sort_strings_asc(keys)
+  let out : Array[(String, base_codec::Json)] = []
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    match m.get(k) {
+      Some(b) => out.push((k, base_codec::json_bool(b)))
+      None => ()
+    }
+  }
+  base_codec::json_obj(out)
+}
+
+/// Parse `ExperimentalSyncDoc` from stored JSON; returns `None` if not an object.
+pub fn experimental_sync_from_json(raw : base_codec::Json) -> Option[ExperimentalSyncDoc] {
+  match raw {
+    base_codec::Json::Obj(_) => ()
+    _ => return None
+  }
+  let experimental = experimental_map_from_json(base_codec::json_get(raw, "experimental"))
+  let rev = match base_codec::json_get(raw, "rev") {
+    Some(v) => exp_non_neg_int(v).unwrap_or(0)
+    None => 0
+  }
+  let pending = experimental_map_from_json(base_codec::json_get(raw, "pending"))
+  let pending_ops : Map[String, String] = Map::new()
+  match base_codec::json_get(raw, "pending_ops") {
+    Some(base_codec::Json::Obj(pairs)) => {
+      for i in 0..<pairs.length() {
+        let (k, v) = pairs[i]
+        if pending.contains(k) && is_experimental_sync_key(k) {
+          match v {
+            base_codec::Json::Str(op_id) if op_id.length() > 0 && op_id.length() <= MAX_EXPERIMENTAL_OP_ID_LEN =>
+            pending_ops.set(k, op_id)
+            _ => ()
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  let legacy_seed = experimental_map_from_json(base_codec::json_get(raw, "legacy_seed"))
+  let next_op_seq = match base_codec::json_get(raw, "next_op_seq") {
+    Some(v) => exp_non_neg_int(v).unwrap_or(0)
+    None => 0
+  }
+  let seeded = match base_codec::json_get(raw, "seeded") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
+  Some(ExperimentalSyncDoc::{
+    experimental: experimental,
+    rev: rev,
+    pending: pending,
+    pending_ops: pending_ops,
+    legacy_seed: legacy_seed,
+    next_op_seq: next_op_seq,
+    seeded: seeded,
+  })
+}
+
+fn exp_ops_map_to_json(pending : Map[String, Bool], ops : Map[String, String]) -> base_codec::Json {
+  let keys = ops.keys()
+  sort_strings_asc(keys)
+  let out : Array[(String, base_codec::Json)] = []
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    if pending.contains(k) && is_experimental_sync_key(k) {
+      match ops.get(k) {
+        Some(op_id) if op_id.length() > 0 && op_id.length() <= MAX_EXPERIMENTAL_OP_ID_LEN =>
+        out.push((k, base_codec::json_str(op_id)))
+        _ => ()
+      }
+    }
+  }
+  base_codec::json_obj(out)
+}
+
+/// Serialize `ExperimentalSyncDoc` deterministically for SQLite persistence.
+pub fn experimental_sync_to_json(doc : ExperimentalSyncDoc) -> base_codec::Json {
+  base_codec::json_obj([
+    ("experimental", experimental_map_to_json(doc.experimental)),
+    ("rev", base_codec::json_int(doc.rev)),
+    ("pending", experimental_map_to_json(doc.pending)),
+    ("pending_ops", exp_ops_map_to_json(doc.pending, doc.pending_ops)),
+    ("legacy_seed", experimental_map_to_json(doc.legacy_seed)),
+    ("next_op_seq", base_codec::json_int(doc.next_op_seq)),
+    ("seeded", base_codec::json_bool(doc.seeded)),
+  ])
+}
+
+/// Effective `prefs.experimental` map: `legacy_seed` < server-confirmed `experimental` < local unpushed `pending`.
+pub fn experimental_sync_effective_map(doc : ExperimentalSyncDoc) -> Map[String, Bool] {
+  let merged : Map[String, Bool] = Map::new()
+  for k in doc.legacy_seed.keys() {
+    match doc.legacy_seed.get(k) {
+      Some(b) => merged.set(k, b)
+      None => ()
+    }
+  }
+  for k in doc.experimental.keys() {
+    match doc.experimental.get(k) {
+      Some(b) => merged.set(k, b)
+      None => ()
+    }
+  }
+  for k in doc.pending.keys() {
+    match doc.pending.get(k) {
+      Some(b) => merged.set(k, b)
+      None => ()
+    }
+  }
+  merged
+}
+
+/// Effective `prefs.experimental` JSON object in ASCII key order (always an object, even `{}`).
+pub fn experimental_sync_effective_json(doc : ExperimentalSyncDoc) -> base_codec::Json {
+  experimental_map_to_json(experimental_sync_effective_map(doc))
+}
+
+/// Read `account_doc("experimental_sync")`, distinguishing absent (`Ok(None)`) from unreadable/corrupt (`Err`).
+pub fn get_experimental_sync_doc(db : sql::Sql) -> Result[Option[ExperimentalSyncDoc], String] {
+  match get_account_doc(db, EXPERIMENTAL_SYNC_DOC_NAME) {
+    sql::SqlResult::Err(e) => Err("sql_error:" + e.to_string())
+    sql::SqlResult::Ok(None) => Ok(None)
+    sql::SqlResult::Ok(Some(raw)) =>
+    match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) =>
+      match experimental_sync_from_json(j) {
+        Some(doc) => Ok(Some(doc))
+        None => Err("invalid_experimental_sync")
+      }
+      base_codec::JsonParseResult::Err(e) => Err("invalid_experimental_sync:" + e)
+    }
+  }
+}
+
+/// Write `account_doc("experimental_sync")` into SQLite.
+pub fn put_experimental_sync_doc(db : sql::Sql, doc : ExperimentalSyncDoc) -> sql::SqlResult[Unit] {
+  put_account_doc(db, EXPERIMENTAL_SYNC_DOC_NAME, base_codec::json_stringify(experimental_sync_to_json(doc)))
+}
+
+/// Write `account_doc("experimental_sync")` inside an existing SQLite burst transaction.
+pub fn put_experimental_sync_doc_in_burst(b : sql::Burst, doc : ExperimentalSyncDoc) -> sql::SqlResult[Unit] {
+  put_account_doc_in_burst(b, EXPERIMENTAL_SYNC_DOC_NAME, base_codec::json_stringify(experimental_sync_to_json(doc)))
+}
+
+/// One-time upgrade seed executed BEFORE `device/prefs` overlays an account's own DB.
+/// Never overwrites an existing or unreadable `experimental_sync` row, and fails closed on unreadable/corrupt `prefs`.
+pub fn seed_experimental_sync_if_absent(db : sql::Sql) -> Result[Unit, String] {
+  match get_account_doc(db, EXPERIMENTAL_SYNC_DOC_NAME) {
+    sql::SqlResult::Err(e) => return Err("sql_error:" + e.to_string())
+    sql::SqlResult::Ok(Some(_)) => return Ok(())
+    sql::SqlResult::Ok(None) => ()
+  }
+  let legacy_seed : Map[String, Bool] = Map::new()
+  match get_account_doc(db, PREFS_DOC_NAME) {
+    sql::SqlResult::Err(e) => return Err("sql_error:" + e.to_string())
+    sql::SqlResult::Ok(None) => ()
+    sql::SqlResult::Ok(Some(raw)) => {
+      let prefs_j = match base_codec::json_parse(raw) {
+        base_codec::JsonParseResult::Ok(j) => j
+        base_codec::JsonParseResult::Err(e) => return Err("invalid_prefs:" + e)
+      }
+      match base_codec::json_get(prefs_j, "experimental") {
+        Some(base_codec::Json::Obj(fs)) => {
+          for i in 0..<fs.length() {
+            let (k, v) = fs[i]
+            match v {
+              base_codec::Json::Bool(b) =>
+              if is_experimental_feature(k) && !legacy_seed.contains(k) && b != feature_default_on(k) {
+                legacy_seed.set(k, b)
+              }
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+  let doc = ExperimentalSyncDoc::{
+    experimental: Map::new(),
+    rev: 0,
+    pending: Map::new(),
+    pending_ops: Map::new(),
+    legacy_seed: legacy_seed,
+    next_op_seq: 0,
+    seeded: true,
+  }
+  match put_experimental_sync_doc(db, doc) {
+    sql::SqlResult::Ok(_) => Ok(())
+    sql::SqlResult::Err(e) => Err("sql_error:" + e.to_string())
+  }
+}

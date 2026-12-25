@@ -1,0 +1,281 @@
+// Unit tests for `core_runtime` reuse of `store::get_account_doc_json` and
+// `ClientCore::workspace_doc` (`station_autodial.pion`, `login_sessions.pion`, `cloud_ops.pion`),
+// plus 50-station `reconcile_station_autodial` / workspace-switch cache hits and write counts.
+
+import "base_codec"
+import "sql"
+import "store"
+import "sync"
+
+fn st50c_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("st50_autodial_cache check failed: " + msg)
+  }
+}
+
+fn st50c_hex_id(i : Int) -> String {
+  let digits = "0123456789abcdef"
+  let hi = digits.slice((i / 16) % 16, (i / 16) % 16 + 1)
+  let lo = digits.slice(i % 16, i % 16 + 1)
+  let sb = StringBuilder::new()
+  for _ in 0..<31 {
+    sb.write_string("cd")
+  }
+  sb.write_string(hi + lo)
+  sb.to_string()
+}
+
+fn st50c_ws50_json(
+  ws : String,
+  count : Int,
+  rig_count : Int,
+  relays : Array[String],
+  ways_off : Array[String],
+  rev : Int,
+) -> String {
+  let stations : Array[base_codec::Json] = []
+  for i in 0..<count {
+    stations.push(base_codec::json_obj([
+      ("id", base_codec::json_str(st50c_hex_id(i))),
+      ("name", base_codec::json_str("S" + i.to_string())),
+      ("online", base_codec::json_bool(i >= 40)),
+    ]))
+  }
+  let rigs : Array[base_codec::Json] = []
+  for i in 0..<rig_count {
+    rigs.push(base_codec::json_obj([
+      ("id", base_codec::json_str("rig-" + i.to_string())),
+    ]))
+  }
+  let rs : Array[base_codec::Json] = []
+  for r in relays { rs.push(base_codec::json_str(r)) }
+  let wo : Array[base_codec::Json] = []
+  for w in ways_off { wo.push(base_codec::json_str(w)) }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_str(ws)),
+    ("name", base_codec::json_str("W50")),
+    ("role", base_codec::json_str("owner")),
+    ("rev", base_codec::json_int(rev)),
+    ("members", base_codec::json_arr([base_codec::json_obj([
+      ("sub", base_codec::json_str("u-a")),
+      ("email", base_codec::json_str("alice@example.com")),
+      ("role", base_codec::json_str("owner")),
+    ])])),
+    ("stations", base_codec::json_arr(stations)),
+    ("rigs", base_codec::json_arr(rigs)),
+    ("relays", base_codec::json_arr(rs)),
+    ("ways_off", base_codec::json_arr(wo)),
+  ]))
+}
+
+fn st50c_install_meta_and_counters(
+  h : Harness,
+) -> (Map[String, String], Array[Int], Array[Int], Array[Int], Array[Int]) {
+  let meta : Map[String, String] = Map::new()
+  // Single-element counters: [meta_writes, bindings_writes, account_doc_reads, workspace_reads].
+  let meta_writes : Array[Int] = [0]
+  let bindings_writes : Array[Int] = [0]
+  let doc_reads : Array[Int] = [0]
+  let ws_reads : Array[Int] = [0]
+  let meta_get = store::sql_meta_get()
+  let meta_put = store::sql_meta_put()
+  h.extra_sql.push(fn(stmt : String, p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+    if stmt == "SELECT json FROM account_doc WHERE name = ?" {
+      doc_reads[0] += 1
+      return None
+    }
+    if stmt == "SELECT id, json, confirmed FROM workspace WHERE id = ?" {
+      ws_reads[0] += 1
+      return None
+    }
+    if stmt == meta_get {
+      match meta.get(param_text(p, 0)) {
+        Some(v) => return Some([base_codec::json_arr([base_codec::json_str(v)])])
+        None => return Some([])
+      }
+    }
+    if stmt == meta_put {
+      let k = param_text(p, 0)
+      meta.set(k, param_text(p, 1))
+      meta_writes[0] += 1
+      if k == "membership:station_bindings" {
+        bindings_writes[0] += 1
+      }
+      return Some([base_codec::json_arr([])])
+    }
+    None
+  })
+  (meta, meta_writes, bindings_writes, doc_reads, ws_reads)
+}
+
+test "st50_autodial_cache: workspace_ways and cached station/rig helpers share one workspace_doc parse and invalidate" {
+  let h = Harness::new()
+  let (_, _, _, _, ws_reads) = st50c_install_meta_and_counters(h)
+  let sess = signed_in_session(h)
+  sess.db.verified_tables.set("station_fit", true)
+
+  let _ = store::upsert_workspace(sess.db, IT_WS1, st50c_ws50_json(IT_WS1, 50, 2, ["https://w1.example"], ["direct"], 1))
+  let wr0 = ws_reads[0]
+  let doc1 = match sess.core.workspace_doc(IT_WS1) {
+    sql::SqlResult::Ok(Some(v)) => v
+    _ => panic("expected workspace_doc v1")
+  }
+  st50c_must(cached_station_count(sess, IT_WS1) == Some(50), "station count 50")
+  st50c_must(cached_rig_count(sess, IT_WS1) == Some(2), "rig count 2")
+  st50c_must(cached_ws_rev(sess, IT_WS1) == Some(1L), "rev 1")
+  st50c_must(cached_workspace_has_station(sess, IT_WS1, st50c_hex_id(49)), "has station 49")
+  st50c_must(cached_workspace_has_station(sess, IT_WS1, "rig-1"), "has rig-1")
+  st50c_must(!cached_workspace_has_station(sess, IT_WS1, "absent-station"), "missing station false")
+  let (relays1, off1) = workspace_ways(sess, IT_WS1)
+  st50c_must(relays1 == ["https://w1.example"] && off1 == ["direct"], "ways v1")
+  let doc1_again = match sess.core.workspace_doc(IT_WS1) {
+    sql::SqlResult::Ok(Some(v)) => v
+    _ => panic("expected cached workspace_doc v1")
+  }
+  st50c_must(physical_equal(doc1_again, doc1), "all 4 helpers reuse the same parsed Json")
+  st50c_must(ws_reads[0] == wr0 + 1, "1 cold workspace read + workspace_doc serve all 4 helpers with 0 extra SQL reads")
+
+  // Updating workspace invalidates workspace_doc across all 4 helpers.
+  let _ = store::upsert_workspace(sess.db, IT_WS1, st50c_ws50_json(IT_WS1, 3, 0, ["https://w2.example"], [], 2))
+  st50c_must(cached_station_count(sess, IT_WS1) == Some(3), "station count updated to 3")
+  st50c_must(cached_rig_count(sess, IT_WS1) == Some(0), "rig count updated to 0")
+  st50c_must(cached_ws_rev(sess, IT_WS1) == Some(2L), "rev updated to 2")
+  st50c_must(!cached_workspace_has_station(sess, IT_WS1, st50c_hex_id(49)), "station 49 gone")
+  let (relays2, off2) = workspace_ways(sess, IT_WS1)
+  st50c_must(relays2 == ["https://w2.example"] && off2.length() == 0, "ways v2")
+  let doc2 = match sess.core.workspace_doc(IT_WS1) {
+    sql::SqlResult::Ok(Some(v)) => v
+    _ => panic("expected updated workspace_doc v2")
+  }
+  st50c_must(!physical_equal(doc2, doc1), "update replaces cached workspace_doc")
+
+  // Missing workspace returns None / false / ([], []).
+  st50c_must(cached_station_count(sess, IT_WS2).is_none(), "missing ws count None")
+  st50c_must(cached_rig_count(sess, IT_WS2).is_none(), "missing ws rig None")
+  st50c_must(cached_ws_rev(sess, IT_WS2).is_none(), "missing ws rev None")
+  st50c_must(!cached_workspace_has_station(sess, IT_WS2, st50c_hex_id(0)), "missing ws has false")
+  let (rm, om) = workspace_ways(sess, IT_WS2)
+  st50c_must(rm.length() == 0 && om.length() == 0, "missing ws ways empty")
+}
+
+test "st50_autodial_cache: account_me_kept preserves all return branches and slot_effective_me_doc caches /v1/me" {
+  let h = Harness::new()
+  let (_, _, _, doc_reads, _) = st50c_install_meta_and_counters(h)
+  let sess = signed_in_session(h)
+  sess.db.verified_tables.set("station_fit", true)
+
+  // Branch 1: Ok(None) when absent on non-temporary DB.
+  match account_me_kept(sess, "u-a") {
+    Ok(None) => ()
+    _ => panic("absent me on normal db must return Ok(None)")
+  }
+  st50c_must(slot_effective_me_doc(sess).is_none(), "slot_effective_me_doc None when absent")
+
+  // Branch 2: Ok(Some(v)) with warm 0-SQL hit shared between account_me_kept and slot_effective_me_doc.
+  let _ = store::put_account_doc(sess.db, "me", me_json("u-a", [IT_WS1]))
+  let r0 = doc_reads[0]
+  let kept1 = match account_me_kept(sess, "u-a") {
+    Ok(Some(v)) => v
+    _ => panic("expected Ok(Some(v)) for valid me")
+  }
+  let slot1 = match slot_effective_me_doc(sess) {
+    Some(v) => v
+    None => panic("expected Some(v) from slot_effective_me_doc")
+  }
+  st50c_must(physical_equal(kept1, slot1), "account_me_kept and slot_effective_me_doc share cached Json")
+  st50c_must(doc_reads[0] == r0, "write-through + json_caches served both with 0 SQL reads")
+
+  // Update invalidation.
+  let _ = store::put_account_doc(sess.db, "me", me_json("u-a", [IT_WS1, IT_WS2]))
+  let slot2 = match slot_effective_me_doc(sess) {
+    Some(v) => v
+    None => panic("expected updated me doc")
+  }
+  st50c_must(!physical_equal(slot2, slot1), "update replaces cached Json")
+  match base_codec::json_get(slot2, "workspaces") {
+    Some(base_codec::Json::Arr(xs)) => st50c_must(xs.length() == 2, "updated me has 2 workspaces")
+    _ => panic("missing workspaces array")
+  }
+
+  // Branch 3: invalid JSON -> Err("/v1/me kept does not read"), slot_effective_me_doc -> None.
+  let _ = store::put_account_doc(sess.db, "me", "{not-json")
+  match account_me_kept(sess, "u-a") {
+    Err(msg) => st50c_must(msg == "/v1/me kept does not read", "exact invalid JSON err: " + msg)
+    _ => panic("invalid JSON must fail with exact message")
+  }
+  st50c_must(slot_effective_me_doc(sess).is_none(), "slot_effective_me_doc returns None on invalid JSON")
+
+  // Branch 4: DB read error -> Err(...).
+  sess.db.invalidate_caches()
+  h.fail_sql.push("SELECT json FROM account_doc WHERE name = ?")
+  match account_me_kept(sess, "u-a") {
+    Err(msg) => st50c_must(msg.length() > 0, "sql read error propagated")
+    _ => panic("sql read error must return Err")
+  }
+
+  // Branch 5: Ok(None) with db.temporary = true -> Err("account database unavailable").
+  let h_tmp = Harness::new()
+  let mem_db = match sql::Sql::open(h_tmp.sh, ":memory:") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("open memory db: " + e.message)
+  }
+  st50c_must(mem_db.temporary, "memory db is temporary")
+  let sess_tmp = signed_in_db(h_tmp, mem_db, false)
+  match account_me_kept(sess_tmp, "u-a") {
+    Err(msg) => st50c_must(msg == "account database unavailable", "exact temporary db err: " + msg)
+    _ => panic("absent me on temporary db must return Err(account database unavailable)")
+  }
+}
+
+test "st50_autodial_cache: 50-station reconcile_station_autodial skips unchanged bindings writes and reparses" {
+  let h = Harness::new()
+  let (_, _, bindings_writes, doc_reads, ws_reads) = st50c_install_meta_and_counters(h)
+  let sess = signed_in_session(h)
+  sess.db.verified_tables.set("station_fit", true)
+
+  let _ = store::put_account_doc(sess.db, "me", me_json("u-a", [IT_WS1, IT_WS2]))
+  let _ = store::put_account_doc(sess.db, "prefs", "{\"workspace\":\"" + IT_WS1 + "\",\"otherWorkspaces\":true}")
+  let _ = store::upsert_workspace(sess.db, IT_WS1, st50c_ws50_json(IT_WS1, 50, 0, ["https://w1.example"], [], 1))
+  let _ = store::upsert_workspace(sess.db, IT_WS2, st50c_ws50_json(IT_WS2, 1, 0, ["https://w2.example"], [], 1))
+  sess.core.membership.set_role(IT_WS1, "owner")
+  sess.core.membership.set_role(IT_WS2, "owner")
+
+  let d1 = reconcile_station_autodial(sess)
+  st50c_must(d1 >= 50, "first reconcile dials at least 50 stations: " + d1.to_string())
+  let bw_after_first = bindings_writes[0]
+  // `reconcile_station_autodial` binds all 51 targets (50 dialed in ws1 + 1 deferred in ws2) in batch mode:
+  // all 51 bindings are flushed by the single trailing `persist_station_bindings` call.
+  st50c_must(bw_after_first == 1, "first reconcile batches 50 cold attaches + 1 deferred ws2 bind into 1 persist, got " + bw_after_first.to_string() + " for d1=" + d1.to_string())
+  let ws1_doc_after = match sess.core.workspace_doc(IT_WS1) {
+    sql::SqlResult::Ok(Some(v)) => v
+    _ => panic("missing ws1 doc after reconcile")
+  }
+  let ws2_doc_after = match sess.core.workspace_doc(IT_WS2) {
+    sql::SqlResult::Ok(Some(v)) => v
+    _ => panic("missing ws2 doc after reconcile")
+  }
+
+  // Simulate switching active workspace pref and re-running reconcile twice: no re-parse of workspaces,
+  // no SQL reads of `me` or `workspace`, and 0 redundant `membership:station_bindings` writes.
+  let reads_before = doc_reads[0]
+  let ws_reads_before = ws_reads[0]
+  let _ = store::put_account_doc(sess.db, "prefs", "{\"workspace\":\"" + IT_WS2 + "\",\"otherWorkspaces\":true}")
+  let d2 = reconcile_station_autodial(sess)
+  let d3 = reconcile_station_autodial(sess)
+  st50c_must(d2 <= 1 && d3 == 0, "switch dials at most deferred ws2 and repeat dials 0: d2=" + d2.to_string() + " d3=" + d3.to_string())
+  st50c_must(ws_reads[0] == ws_reads_before, "workspace switch performs 0 workspace SQL reads")
+  match (sess.core.workspace_doc(IT_WS1), sess.core.workspace_doc(IT_WS2)) {
+    (sql::SqlResult::Ok(Some(w1)), sql::SqlResult::Ok(Some(w2))) =>
+    st50c_must(physical_equal(w1, ws1_doc_after) && physical_equal(w2, ws2_doc_after), "workspace_doc stays reused across switch")
+    _ => panic("missing ws docs after switch")
+  }
+  st50c_must(bindings_writes[0] == bw_after_first, "unchanged reconcile writes 0 extra station_bindings")
+  st50c_must(doc_reads[0] == reads_before, "me stays cached across prefs update and reconciles")
+
+  // Explicit 50-station canonical rebind + persist_station_bindings also incurs 0 extra writes.
+  for i in 0..<50 {
+    let _ = sess.core.membership.bind_station_checked(IT_WS1, IT_WS1 + "/" + st50c_hex_id(i))
+    let _ = sess.core.membership.persist_station_bindings(sess.db)
+  }
+  st50c_must(bindings_writes[0] == bw_after_first, "50 noop rebinds incur 0 station_bindings writes")
+}

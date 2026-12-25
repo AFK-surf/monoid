@@ -1,0 +1,121 @@
+// What `read_slack_said` (`slack_said.pion`) knows of a session's `out = 1` rows while it puts many calls' results onto
+// what they sent: read in one statement and kept as it writes, so each result finds its row in memory where it asked
+// SQLite once a result (each a scan of the session's rows, the call's id having no index). Each lookup answers what
+// that statement's first row (`ORDER BY i, k`) would: the least `(i, k)` of a call, the least `k` of a number. A row
+// written that was already one of them (its call or where it sends may move) is not followed: the index lets go and
+// every result after asks SQLite again.
+
+import "sql"
+
+/// A session's `out = 1` rows by call and by number (see the head comment); `valid` false once it may differ from
+/// SQLite.
+pub struct SlackOutIndex {
+  /// A call's first row: its `(i, k, dest, failed, refused)`.
+  by_call : Map[String, (Int, Int, String, Bool, Bool)]
+  /// A number's first row: its `(k, dest, failed, refused)`.
+  by_i : Map[Int, (Int, String, Bool, Bool)]
+  /// The calls whose first row is at a number (some maybe since moved), so a result's write moves them all.
+  calls_at_i : Map[Int, Array[String]]
+  /// Every `out = 1` row's `i:k`.
+  out_ik : Map[String, Bool]
+  pub mut valid : Bool
+}
+
+fn soi_ik(i : Int, k : Int) -> String {
+  i.to_string() + ":" + k.to_string()
+}
+
+fn soi_less(i : Int, k : Int, than_i : Int, than_k : Int) -> Bool {
+  i < than_i || (i == than_i && k < than_k)
+}
+
+fn SlackOutIndex::call_at(self : SlackOutIndex, c : String, i : Int) -> Unit {
+  match self.calls_at_i.get(i) {
+    Some(calls) => if !calls.contains(c) { calls.push(c) }
+    None => self.calls_at_i.set(i, [c])
+  }
+}
+
+/// A row read or written as `out = 1`, kept where it comes before what is known of its call and number.
+fn SlackOutIndex::put(self : SlackOutIndex, i : Int, k : Int, call : Option[String], dest : String, failed : Bool, refused : Bool) -> Unit {
+  self.out_ik.set(soi_ik(i, k), true)
+  let first_of_i = match self.by_i.get(i) {
+    Some(was) => k < was.0
+    None => true
+  }
+  if first_of_i {
+    self.by_i.set(i, (k, dest, failed, refused))
+  }
+  match call {
+    Some(c) => {
+      let first_of_call = match self.by_call.get(c) {
+        Some(was) => soi_less(i, k, was.0, was.1)
+        None => true
+      }
+      if first_of_call {
+        self.by_call.set(c, (i, k, dest, failed, refused))
+        self.call_at(c, i)
+      }
+    }
+    None => ()
+  }
+}
+
+/// The session's `out = 1` rows, in one statement.
+pub fn slack_out_index_read(b : sql::Burst, st : String, session : String) -> sql::SqlResult[SlackOutIndex] {
+  let idx = SlackOutIndex::{ by_call: Map::new(), by_i: Map::new(), calls_at_i: Map::new(), out_ik: Map::new(), valid: true }
+  match b.query_each("SELECT i, k, call, dest, failed, refused FROM slack_said WHERE station = ? AND session = ? AND out = 1 ORDER BY i, k", [sql::SqlParam::Text(st), sql::SqlParam::Text(session)], fn(r : sql::SqlRow) -> Bool {
+    idx.put(r.col_int(0), r.col_int(1), r.col_opt_text(2), r.col_text(3), r.col_int(4) == 1, r.col_int(5) == 1)
+    true
+  }) {
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(idx)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// A row written as `read_slack_said` writes what was said (`failed` and `refused` 0): kept where it is new, the index
+/// let go of where it writes over a row it knows.
+pub fn SlackOutIndex::said(self : SlackOutIndex, i : Int, k : Int, out : Bool, call : Option[String], dest : String) -> Unit {
+  if !self.valid {
+    return
+  }
+  if self.out_ik.contains(soi_ik(i, k)) {
+    self.valid = false
+    return
+  }
+  if out {
+    self.put(i, k, call, dest, false, false)
+  }
+}
+
+/// What `SELECT i, dest, failed, refused … AND (call = ? | i = ?) ORDER BY i, k` reads first: by its call's id, else the
+/// number given.
+pub fn SlackOutIndex::find(self : SlackOutIndex, call : Option[String], i : Int) -> Option[(Int, String, Bool, Bool)] {
+  match call {
+    Some(c) => match self.by_call.get(c) { Some(r) => Some((r.0, r.2, r.3, r.4)); None => None }
+    None => match self.by_i.get(i) { Some(r) => Some((i, r.1, r.2, r.3)); None => None }
+  }
+}
+
+/// `UPDATE slack_said SET dest = ?, failed = ?, refused = ? WHERE … AND i = ? AND out = 1`: every `out = 1` row at the
+/// number, so every first row there.
+pub fn SlackOutIndex::updated(self : SlackOutIndex, i : Int, dest : String, failed : Bool, refused : Bool) -> Unit {
+  if !self.valid {
+    return
+  }
+  match self.by_i.get(i) {
+    Some(was) => self.by_i.set(i, (was.0, dest, failed, refused))
+    None => ()
+  }
+  match self.calls_at_i.get(i) {
+    Some(calls) => {
+      for c in calls {
+        match self.by_call.get(c) {
+          Some(was) => if was.0 == i { self.by_call.set(c, (i, was.1, dest, failed, refused)) }
+          None => ()
+        }
+      }
+    }
+    None => ()
+  }
+}

@@ -53,10 +53,10 @@ test "viewer marks: cold 500, identical whole, one advance and one omission" {
   let whole = vmd_payload(500, 1)
   let _ = ts_steps(s)
   core.sync_viewer_marks_from_payload(st, whole, true, [], [], [])
-  ch_must(ts_steps(s).1 == 500, "cold viewer reads each thread once even with overlapping flags")
+  ch_must(ts_steps(s).1 == 4, "four reads cover 500 threads with overlapping flags")
   vmd_pending(core, expected)
   let _ = core.take_dirty_rows("", None)
-  let _ = core.rows_memo.archive_filters.put(st, [], [])
+  let _ = core.rows_memo.archive_filters.put(st, [], [], false)
   core.sync_viewer_marks_from_payload(st, whole, true, [], [], [])
   ch_must(ts_steps(s) == (0L, 0), "no post-commit SQL on replay")
   ch_must(core.rows_memo.archive_filters.get(st).is_some(), "replay keeps the memo")
@@ -126,7 +126,7 @@ test "viewer marks: scoped clears, raw affected rows and whole pin deletion" {
 test "viewer marks: failed point read widens the next matching drain even after an identical replay" {
   let (core, _, meter) = marks_flow(effect::Runtime::new())
   let st = ch_st("st1")
-  let _ = core.rows_memo.archive_filters.put(st, [], [])
+  let _ = core.rows_memo.archive_filters.put(st, [], [], false)
   let j = b6e1a_cc_parse("{\"reads\":{\"7\":3}}")
   meter.fail_once = VMD_POINT
   core.sync_viewer_marks_from_payload(st, j, true, [], [], [])
@@ -148,10 +148,10 @@ test "viewer marks dirty rows: rollback skips the hook and read-only keeps the p
   core.events.clear_mirror_commit_timer()
   core.events.set_marks_applied_hook(fn(j, whole, ids, sessions, threads) -> Unit {
     ch_must(!pcb_ok(db.in_transaction()), "callback outside transaction")
-    let points = meter.count(VMD_POINT)
+    let batches = meter.count(VIEWER_MARK_IDS)
     applied(j, whole, ids, sessions, threads)
     if db.is_read_only() {
-      ch_must(meter.count(VMD_POINT) - points == 2, "read-only uses both points even after a writable open")
+      ch_must(meter.count(VIEWER_MARK_IDS) - batches == 1, "read-only reads both threads in one batch")
     }
     calls.push(meter.count("COMMIT"))
   })
@@ -206,5 +206,77 @@ test "viewer marks: changing only selves rebuilds the cached chat author's mine 
   ch_must(last_mine(), "the new alias owns the same message without a dirty ID")
   core.sync_viewer_marks_from_payload(st, other, true, [], [], [])
   ch_must(!last_mine(), "removing the alias also refreshes the row")
+  core.stop()
+}
+
+test "viewer marks: only changed threads count towards the batch limit" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ts_core(rt, s, "marks-bounds")
+  let st = TS_ST
+  for i in 1..<257 { vmd_chat(core, st, i.to_string(), i, i % 2, i) }
+  for n in [0, 1, 2, 16, 78, 128, 129, 256] {
+    let reads : Array[(String, base_codec::Json)] = []
+    let expected : Array[(String, String)] = []
+    for i in 0..<n {
+      let id = (n - i).to_string()
+      reads.push((id, base_codec::json_int(n)))
+      expected.push((st, id))
+    }
+    let payload = base_codec::json_obj([("reads", base_codec::json_obj(reads))])
+    let _ = ts_steps(s)
+    core.sync_viewer_marks_from_payload(st, payload, true, [], [], [])
+    let (steps, calls) = ts_steps(s)
+    ch_must(calls == (n + 127) / 128, "calls for " + n.to_string() + ": " + calls.to_string())
+    if n == 1 { ch_must(steps > 0L && steps <= 16L, "single point") }
+    if n == 78 { ch_must(steps > 0L && steps <= 1000L, "batch steps " + steps.to_string()) }
+    vmd_pending(core, expected)
+    core.clear_dirty_rows()
+  }
+  core.stop()
+}
+
+test "viewer marks: scoped threads, pins and whole omissions retain first touch" {
+  let (core, _, meter) = marks_flow(effect::Runtime::new())
+  let st = ch_st("st1")
+  vmd_chat(core, st, "a", 9, 0, 1)
+  vmd_chat(core, st, "b", 9, 1, 2)
+  vmd_chat(core, st, "a", 2, 1, 3)
+  vmd_chat(core, st, "c", 3, 0, 4)
+  vmd_chat(core, "other", "foreign", 9, 0, 5)
+  core.pending_dirty_stations.set(st, true)
+  let j = b6e1a_cc_parse("{\"reads\":{\"3\":1,\"2\":1,\"9\":1,\"7\":1},\"pins\":{\"pin\":1}}")
+  meter.statements.clear()
+  core.sync_viewer_marks_from_payload(st, j, false, ["thread:9", "dismissed:2:1", "tail"], ["pin"], [9, 7])
+  ch_must(meter.count(VIEWER_MARK_IDS) == 2, "the changed pin separates two batches")
+  vmd_pending(core, [(st, "a"), (st, "b"), (st, "pin"), (st, "c"), (st, "tail")])
+  ch_must(core.pending_dirty_stations.contains(st), "keep the wider refresh")
+  core.clear_dirty_rows()
+  meter.statements.clear()
+  // Omit threads 9 and 7. Only 9 has rows, so the order of the map's keys does not matter.
+  let kept = b6e1a_cc_parse("{\"reads\":{\"3\":1,\"2\":1}}")
+  core.sync_viewer_marks_from_payload(st, kept, true, [], [], [])
+  vmd_pending(core, [(st, "a"), (st, "b"), (st, "pin")])
+  ch_must(meter.count(VIEWER_MARK_IDS) == 1, "whole omissions share one batch")
+  core.stop()
+}
+
+test "viewer marks: a failed block retries in place before the next block and pin" {
+  let (core, _, meter) = marks_flow(effect::Runtime::new())
+  let st = ch_st("st1")
+  let reads : Array[(String, base_codec::Json)] = []
+  for i in 1..<131 { reads.push((i.to_string(), base_codec::json_int(1))) }
+  for i in [1, 128, 129, 130, 131, 132] { vmd_chat(core, st, i.to_string(), i, 0, i) }
+  let payload = base_codec::json_obj([
+    ("reads", base_codec::json_obj(reads)),
+    ("pins", base_codec::json_obj([("pin", base_codec::json_int(1))])),
+    ("hidden", base_codec::json_arr([base_codec::json_int(132), base_codec::json_int(131)])),
+  ])
+  meter.statements.clear()
+  meter.fail_once = VIEWER_MARK_IDS
+  core.sync_viewer_marks_from_payload(st, payload, true, ["tail"], [], [])
+  ch_must(meter.fail_once == "" && meter.count(VMD_POINT) == 128 && meter.count(VIEWER_MARK_IDS) == 3, "retry only the failed block")
+  ch_must(!core.pending_dirty_stations.contains(st), "successful retries keep the narrow refresh")
+  vmd_pending(core, [(st, "1"), (st, "128"), (st, "129"), (st, "130"), (st, "pin"), (st, "132"), (st, "131"), (st, "tail")])
   core.stop()
 }

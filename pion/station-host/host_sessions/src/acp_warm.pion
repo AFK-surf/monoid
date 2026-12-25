@@ -1,4 +1,6 @@
 import "base_codec"
+import "host_mesh"
+import "host_upkeep"
 import "locate"
 import "js_json"
 import "parse_acp"
@@ -26,6 +28,7 @@ struct AcpWarmMeta {
   mut current_effort : String
   mut devin_usage : Option[DevinTurnUsage]
   grok_windows : Map[String, Int]
+  grok_work : GrokWork
   mut aborting : Bool
   mut asked_stop_wall_ms : Int64
   mut silent_since_wall_ms : Option[Int64]
@@ -36,10 +39,22 @@ struct AcpWarmMeta {
   mut generic_instructions_due : Bool
   mut generic_instructions_hash : String
   mut generic_agent_version : String
+  // Borrowed Mistral Vibe live in-process re-borrow state (rewrites `oidc_tokens.json` before `id_token_expires_at`).
+  mut vibe_share : Option[host_upkeep::ShareHandle]
+  mut vibe_ws : String
+  mut vibe_renew_replies : Option[host_mesh::ReplyQueue]
+  mut vibe_renew_inflight : Bool
+  mut vibe_renew_retry_at : Int64
+  mut vibe_login_over : Bool
+  // In-flight Vibe `_monoid/steer` RPC `(deliveryId, steered)` awaiting its immediate reply (`accepted`/error).
+  mut vibe_in_flight : Option[(String, Bool)]
+  // FIFO queue of already-`Written` Vibe steer batches awaiting `_monoid/steered` (`(deliveryId, read)`).
+  vibe_sequences : Map[String, Int]
+  mut vibe_pending_reads : Array[(String, Bool)]
 }
 
 fn AcpWarmMeta::empty() -> AcpWarmMeta {
-  AcpWarmMeta::{ families: [], current_model: "", current_effort: "", devin_usage: None, grok_windows: Map::new(), aborting: false, asked_stop_wall_ms: 0L, silent_since_wall_ms: None, config_options: base_codec::json_null(), fx_context: [0, 0], generic_instructions_due: true, generic_instructions_hash: "", generic_agent_version: "" }
+  AcpWarmMeta::{ families: [], current_model: "", current_effort: "", devin_usage: None, grok_windows: Map::new(), grok_work: GrokWork::new(), aborting: false, asked_stop_wall_ms: 0L, silent_since_wall_ms: None, config_options: base_codec::json_null(), fx_context: [0, 0], generic_instructions_due: true, generic_instructions_hash: "", generic_agent_version: "", vibe_share: None, vibe_ws: "", vibe_renew_replies: None, vibe_renew_inflight: false, vibe_renew_retry_at: 0L, vibe_login_over: false, vibe_in_flight: None, vibe_sequences: Map::new(), vibe_pending_reads: [] }
 }
 
 fn devin_logical_model(raw : String) -> String {
@@ -80,10 +95,10 @@ fn AcpProcess::opened_on(self : AcpProcess, res : base_codec::Json) -> Unit {
     }
     _ => ()
   }
-  if self.kept.runtime == "kiro" || self.kept.runtime == "fx" || self.kept.runtime == "acp" {
+  if self.kept.runtime == "kiro" || self.kept.runtime == "fx" || self.kept.runtime == "vibe" || self.kept.runtime == "acp" {
     match prop(res, "configOptions") { Arr(_) => self.warm.config_options = prop(res, "configOptions"); _ => () }
   }
-  if self.kept.runtime == "fx" {
+  if self.kept.runtime == "fx" || self.kept.runtime == "vibe" {
     match station_drivers::kiro_option(prop(res, "configOptions"), "model") {
       Some(opt) => { let cur = field(opt, "currentValue"); if cur != "" && self.warm.current_model == "" { self.warm.current_model = cur } }
       None => ()
@@ -194,7 +209,7 @@ fn acp_retune(run : AcpRun, p : AcpProcess) -> Result[Array[AcpAsk],String] {
     let valid_eff = if eff != "" && station_drivers::agy_levels().contains(eff) { eff } else { "" }
     run.model = base
     if base == p.warm.current_model && (valid_eff == "" || valid_eff == p.warm.current_effort) { return Ok([]) }
-    let asks : Array[AcpAsk] = [AcpAsk::{ ..acp_set_option(p.session, "model", family), optional: true }]
+    let asks : Array[AcpAsk] = [AcpAsk::{ ..acp_set_option(p.session, "model", family, sets_model=true), optional: true }]
     if valid_eff != "" {
       asks.push(AcpAsk::{ ..acp_set_option(p.session, "thought_level", valid_eff), optional: true })
       p.warm.current_effort = valid_eff
@@ -204,7 +219,7 @@ fn acp_retune(run : AcpRun, p : AcpProcess) -> Result[Array[AcpAsk],String] {
   }
   // (fx: its model, then its effort, by its options' ids as its session last said them: fx.ts `retune`, `set`; a model it
   // does not offer starts its process again)
-  if run.runtime == "fx" {
+  if run.runtime == "fx" || run.runtime == "vibe" {
     run.absorb(p.warm.config_options)
     let picker = match station_drivers::kiro_option(run.options, "model") { Some(o) => o; None => return Ok([]) }
     let asks : Array[AcpAsk] = []
@@ -212,7 +227,7 @@ fn acp_retune(run : AcpRun, p : AcpProcess) -> Result[Array[AcpAsk],String] {
     run.model = current
     if run.asked != "" && run.asked != current {
       if !station_drivers::kiro_choices(picker).contains(run.asked) { return Err("model_unsupported") }
-      asks.push(acp_set_option(p.session, field(picker, "id"), run.asked))
+      asks.push(acp_set_option(p.session, field(picker, "id"), run.asked, sets_model=true))
       run.model = run.asked
       // (its effort by the new model's options, once it answered them: `followed`)
       return Ok(asks)
@@ -223,7 +238,7 @@ fn acp_retune(run : AcpRun, p : AcpProcess) -> Result[Array[AcpAsk],String] {
   if run.runtime == "grok" {
     let asks : Array[AcpAsk] = []
     if run.asked != "" && run.asked != p.warm.current_model {
-      asks.push(AcpAsk::{ ..acp_set_option(p.session, "model", run.asked), optional: true })
+      asks.push(AcpAsk::{ ..acp_set_option(p.session, "model", run.asked, sets_model=true), optional: true })
       run.model = run.asked
       p.warm.current_model = run.asked
     }
@@ -292,8 +307,18 @@ fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
       Some(v) if v >= 0L => fields.push(("silentSince", base_codec::json_int64(v)))
       _ => ()
     }
-    if self.state.proxy_rearms > 0 {
-      fields.push(("proxyRearms", base_codec::json_int(self.state.proxy_rearms)))
+  }
+  if rt == "vibe" {
+    match self.warm.vibe_in_flight {
+      Some((vid, vsteered)) => fields.push(("vibeInFlight", base_codec::json_obj([("id", base_codec::json_str(vid)), ("steered", base_codec::json_bool(vsteered))])))
+      None => ()
+    }
+    if self.warm.vibe_pending_reads.length() > 0 {
+      let items : Array[base_codec::Json] = []
+      for entry in self.warm.vibe_pending_reads {
+        items.push(base_codec::json_obj([("id", base_codec::json_str(entry.0)), ("read", base_codec::json_bool(entry.1))]))
+      }
+      fields.push(("vibePendingReads", base_codec::json_arr(items)))
     }
   }
   if rt == "devin" {
@@ -315,18 +340,20 @@ fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
     let wins : Array[(String, base_codec::Json)] = []
     for k in self.warm.grok_windows.keys() { wins.push((k, base_codec::json_int(self.warm.grok_windows[k]))) }
     if wins.length() > 0 { fields.push(("windows", base_codec::json_obj(wins))) }
+    // (grok_background.pion)
+    if busy { fields.push(("commands", self.warm.grok_work.snapshot())) }
   } else if rt == "acp" {
     fields.push(("acpSessionId",base_codec::json_str(self.session)))
     fields.push(("agentCapabilities",self.generic_caps))
     fields.push(("instructionsDue",base_codec::json_bool(self.warm.generic_instructions_due)))
     fields.push(("instructionsHash",opt(self.warm.generic_instructions_hash)))
     fields.push(("agentVersion",opt(self.warm.generic_agent_version)))
-    let (models,_) = generic_catalog(base_codec::json_obj([("models",self.models),("configOptions",self.warm.config_options)]))
+    let (models,_) = generic_catalog(base_codec::json_obj([("models",self.models),("configOptions",self.warm.config_options)]),caps=self.generic_caps)
     fields.push(("availableModels",station_common::json_str_arr(models)))
     fields.push(("currentModelId",opt(self.warm.current_model)))
     fields.push(("configOptions",self.warm.config_options))
     fields.push(("context",base_codec::json_obj([("used",base_codec::json_int(self.warm.fx_context[0])),("size",base_codec::json_int(self.warm.fx_context[1]))])))
-  } else if rt == "fx" {
+  } else if rt == "fx" || rt == "vibe" {
     // (fx.ts `kept`: what it offers and runs, its config options as last said)
     let models : Array[base_codec::Json] = []
     match station_drivers::kiro_option(self.warm.config_options,"model") {
@@ -337,6 +364,10 @@ fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
     fields.push(("currentModelId",opt(self.warm.current_model)))
     fields.push(("configOptions",match self.warm.config_options { Arr(_) => self.warm.config_options; _ => base_codec::json_null() }))
     fields.push(("context",base_codec::json_obj([("used",base_codec::json_int(self.warm.fx_context[0])),("size",base_codec::json_int(self.warm.fx_context[1]))])))
+    if rt == "vibe" {
+      fields.push(("signInUntil",match self.sign_in_until { Some(v) => base_codec::json_int64(v); None => base_codec::json_null() }))
+      fields.push(("signInOpenedAt",match self.sign_in_opened_at { Some(v) => base_codec::json_int64(v); None => base_codec::json_null() }))
+    }
   } else if rt == "kiro" {
     // (kiro.ts `kept`: what it offers and runs, its config options as last said)
     fields.push(("availableModels",base_codec::json_arr(offered)))
@@ -369,9 +400,10 @@ fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
     fields.push(("context",base_codec::json_obj([("used",base_codec::json_int(0)),("size",base_codec::json_int(0))])))
     fields.push(("signInUntil",match self.sign_in_until { Some(v) => base_codec::json_int64(v); None => base_codec::json_null() }))
     fields.push(("signInOpenedAt",match self.sign_in_opened_at { Some(v) => base_codec::json_int64(v); None => base_codec::json_null() }))
-    if self.state.leaf != "" { fields.push(("stateDir",base_codec::json_str(self.state.root + "/" + self.state.leaf))) }
-    if self.proxied { fields.push(("proxied",base_codec::json_bool(true))) }
-    match self.fast_reset { Some(v) => fields.push(("fastReset",base_codec::json_bool(v))); None => () }
+    match self.state.tracker.state_dir {
+      Some(dir) => fields.push(("stateDir",base_codec::json_str(dir)))
+      None => ()
+    }
   }
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
@@ -380,10 +412,7 @@ fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
 // that kept no driver state), else as the store and its environment say: its session, the request its turn under way
 // answers, its models/families, and the station's tools it was opened with (where not said, unchanged only if it reaches
 // the station's peers where this one's would: `STILLFAIL_PEER_HTTP`).
-// `runner_proxied` is the actual transport read from the runner's `<id>.json` (`program`/`args`), overriding the new
-// plan's `spec` so a still-proxied or unknown-transport process never receives HTTP MCP credentials on reopen and a
-// direct process never honors `_proxy_reset.json`.
-fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String, tools : String, same_peers : Bool, runner_proxied~ : Option[Bool] = None, borrowed~ : Bool = false) -> Unit {
+fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String, tools : String, same_peers : Bool, borrowed~ : Bool = false) -> Unit {
   let id = field(snap,"id")
   self.session = if id != "" { id } else { resume }
   if self.kept.runtime == "acp" {
@@ -411,45 +440,43 @@ fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String,
   } else {
     None
   }
-  self.state.proxy_rearms = if snap_busy {
-    match prop(snap, "proxyRearms") {
-      Num(v, _) if v > 0.0 => {
-        let n = v.to_int()
-        if n > AGY_PROXY_MAX_REARMS { AGY_PROXY_MAX_REARMS } else { n }
-      }
-      _ => 0
-    }
-  } else {
-    0
-  }
   self.last_said = field(snap, "saidLast")
-  if self.kept.runtime == "fx" {
+  if self.kept.runtime == "fx" || self.kept.runtime == "vibe" {
     self.said_in_msg = field(snap, "saidLast")
     self.said_msg = field(snap, "saidMsg")
+  }
+  self.warm.vibe_in_flight = None
+  self.warm.vibe_pending_reads = []
+  self.warm.vibe_sequences.clear()
+  if self.kept.runtime == "vibe" {
+    let vif = prop(snap, "vibeInFlight")
+    let vif_id = field(vif, "id")
+    if vif_id.starts_with("vibe:") {
+      self.warm.vibe_in_flight = Some((vif_id, prop(vif, "steered") is Bool(true)))
+    }
+    match prop(snap, "vibePendingReads") {
+      Arr(xs) => {
+        for x in xs {
+          let vid = field(x, "id")
+          if vid.starts_with("vibe:") {
+            let vread = prop(x, "read") is Bool(true)
+            self.warm.vibe_pending_reads.push((vid, vread))
+            match prop(snap, "vibeWrittenInputs") {
+              Arr(refs) if refs.length() == xs.length() => {
+                self.warm.vibe_sequences.set(vid, self.warm.vibe_pending_reads.length())
+                if vif_id.starts_with("vibe:") { self.warm.vibe_sequences.set(vif_id, xs.length() + 1) }
+              }
+              _ => ()
+            }
+          }
+        }
+      }
+      _ => ()
+    }
   }
   let (until, opened) = agy_adopted_lease(borrowed, snap)
   self.sign_in_until = until
   self.sign_in_opened_at = opened
-  match prop(snap,"fastReset") { Bool(v) => self.fast_reset = Some(v); _ => () }
-  if self.kept.runtime == "agy" {
-    match runner_proxied {
-      Some(true) => {
-        self.proxied = true
-        self.transport_unknown = false
-      }
-      Some(false) => {
-        self.proxied = false
-        self.transport_unknown = false
-      }
-      None => {
-        self.proxied = prop(snap,"proxied") is Bool(true)
-        self.transport_unknown = !self.proxied
-      }
-    }
-  } else {
-    self.proxied = false
-    self.transport_unknown = false
-  }
   match prop(snap, "windows") {
     Obj(pairs) => {
       for kv in pairs {
@@ -461,6 +488,7 @@ fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String,
     }
     _ => ()
   }
+  self.warm.grok_work.take(prop(snap, "commands"))
   match prop(snap,"availableModels") {
     Arr(xs) => {
       let offered : Array[base_codec::Json] = []
@@ -470,8 +498,8 @@ fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String,
     _ => ()
   }
   match prop(snap, "configOptions") { Arr(_) => self.warm.config_options = prop(snap, "configOptions"); _ => () }
-  if (self.kept.runtime == "fx" || self.kept.runtime == "acp") && field(snap, "currentModelId") != "" { self.warm.current_model = field(snap, "currentModelId") }
-  if self.kept.runtime == "fx" || self.kept.runtime == "acp" {
+  if (self.kept.runtime == "fx" || self.kept.runtime == "vibe" || self.kept.runtime == "acp") && field(snap, "currentModelId") != "" { self.warm.current_model = field(snap, "currentModelId") }
+  if self.kept.runtime == "fx" || self.kept.runtime == "vibe" || self.kept.runtime == "acp" {
     let ctx = prop(snap, "context")
     match prop(ctx, "used") { Num(n, _) if n > 0.0 => self.warm.fx_context[0] = n.to_int(); _ => () }
     match prop(ctx, "size") { Num(n, _) if n > 0.0 => self.warm.fx_context[1] = n.to_int(); _ => () }
@@ -504,11 +532,17 @@ fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String,
     _ => if same_peers { tools } else { "(elsewhere)" }
   }
   if snap is Obj(_) {
+    let turn_busy = prop(prop(snap, "turn"), "busy") is Bool(true) || self.owner != ""
+    let snap_steering = if self.runtime == "agy" && !turn_busy {
+      base_codec::json_arr([])
+    } else {
+      match prop(snap, "steering") { Arr(_) => prop(snap, "steering"); _ => base_codec::json_arr([]) }
+    }
     let t_obj = base_codec::json_obj([
-      ("busy", base_codec::json_bool(prop(prop(snap, "turn"), "busy") is Bool(true) || self.owner != "")),
+      ("busy", base_codec::json_bool(turn_busy)),
       ("aborting", base_codec::json_bool(self.warm.aborting)),
       ("owner", if self.owner == "" { base_codec::json_null() } else { base_codec::json_str(self.owner) }),
-      ("steering", match prop(snap, "steering") { Arr(_) => prop(snap, "steering"); _ => base_codec::json_arr([]) }),
+      ("steering", snap_steering),
     ])
     let s_obj = base_codec::json_obj([
       ("live", prop(snap, "live")),
@@ -583,7 +617,7 @@ fn acp_track_last_said(p : AcpProcess, frame : base_codec::Json, session_id : St
 }
 
 // Seed an adopted turn's `AcpTurnGuard` from restored `kept.session` live state (open foreground/background calls,
-// children, passive-wait text, and `fastReset`) before arming its initial stall deadline with elapsed silence subtracted.
+// children) before arming its initial stall deadline with elapsed silence subtracted.
 fn acp_seed_and_arm_turn_guard(
   spec : station_drivers::DriverLaunchSpec,
   p : AcpProcess,
@@ -597,15 +631,7 @@ fn acp_seed_and_arm_turn_guard(
       Ok(j) => j
       Err(_) => base_codec::json_obj([])
     }
-    let seed_fields : Array[(String, base_codec::Json)] = [
-      ("live", prop(st, "live")),
-      ("children", prop(st, "children")),
-    ]
-    match p.fast_reset {
-      Some(v) => seed_fields.push(("fastReset", base_codec::json_bool(v)))
-      None => ()
-    }
-    stall.seed_from_state(base_codec::json_obj(seed_fields))
+    stall.seed_from_state(st)
   }
   acp_sync_terminal_notice(spec, p, stall)
   let init_elapsed = if adopted {
@@ -689,13 +715,13 @@ fn devin_seed_usage(run : AcpRun, p : AcpProcess, kept : KeptTranscript) -> Resu
 // unlinked before the old process exits).
 fn agy_spec_for_attempt(spec : station_drivers::DriverLaunchSpec, data : String, key : String, attempt : Int, next_id : () -> String, sep~ : String = "") -> station_drivers::DriverLaunchSpec {
   if attempt <= 0 || !(spec.runtime is Agy) { return spec }
-  if station_drivers::env_get(spec.env,"STILLFAIL_AGY_STATE_DIR").is_none() { return spec }
+  if spec.env_var("STILLFAIL_AGY_STATE_DIR").is_none() { return spec }
   let run_id = next_id()
   if run_id == "" { return spec }
   let s = if sep != "" { sep } else if station_sys::os_name() == "win32" { "\\" } else { "/" }
   let state_dir = station_drivers::agy_state_dir(data,key,run_id,s)
   let log_file = station_drivers::agy_log_file(state_dir,s)
-  let env = station_drivers::env_set(spec.env,"STILLFAIL_AGY_STATE_DIR",state_dir)
+  let env = station_drivers::env_set(spec.env.to_array(),"STILLFAIL_AGY_STATE_DIR",state_dir)
   let args : Array[String] = []
   let mut i = 0
   while i < spec.args.length() {
@@ -708,5 +734,5 @@ fn agy_spec_for_attempt(spec : station_drivers::DriverLaunchSpec, data : String,
       i = i + 1
     }
   }
-  station_drivers::DriverLaunchSpec::{..spec,args:args,env:env}
+  station_drivers::DriverLaunchSpec::{..spec,args:args.to_imm(),env:env.to_imm()}
 }

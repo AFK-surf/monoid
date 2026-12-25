@@ -44,12 +44,12 @@ test "main agent and malformed inputs are silently let through" {
 
 test "subagent speaking tools produce exact .mjs deny JSON vector" {
   let payload = "{\"agent_id\":\"a9f69f7989c7a17a7\",\"agent_type\":\"general-purpose\",\"tool_name\":\"mcp__stillfail__chat_post\",\"tool_input\":{\"text\":\"done\"}}"
-  let expected = "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Refused: you are a subagent, and chat_post is only for the agent that started you. A subagent does not post to the chat, end the turn, write to another chat's agent, or open, leave or archive a chat. Nothing was sent or changed. Do not retry, and do not look for another way to do it: finish your task and give what you did or found as your final answer. The agent that started you reads it and posts what people need.\"}}"
+  let expected = "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Refused: you are a subagent, and chat_post is only for the agent that started you. A subagent does not post to the chat, end the turn, write to another chat's agent, or open, leave or archive a chat. Nothing was sent or changed. Finish your task and return what you did or found to the agent that started you so it can post or ask the user for approval if needed.\"}}"
   assert(eval_subagent_hook(payload, Some(SLACK_WRITES)) == expected, "exact chat_post deny vector")
 
   // Missing tool_name falls back to "this tool".
   let missing_tool = "{\"agent_id\":\"a1\"}"
-  let expected_missing = "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Refused: you are a subagent, and this tool is only for the agent that started you. A subagent does not post to the chat, end the turn, write to another chat's agent, or open, leave or archive a chat. Nothing was sent or changed. Do not retry, and do not look for another way to do it: finish your task and give what you did or found as your final answer. The agent that started you reads it and posts what people need.\"}}"
+  let expected_missing = "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Refused: you are a subagent, and this tool is only for the agent that started you. A subagent does not post to the chat, end the turn, write to another chat's agent, or open, leave or archive a chat. Nothing was sent or changed. Finish your task and return what you did or found to the agent that started you so it can post or ask the user for approval if needed.\"}}"
   assert(eval_subagent_hook(missing_tool, Some(SLACK_WRITES)) == expected_missing, "missing tool_name fallback")
 }
 
@@ -75,7 +75,7 @@ test "slack_api allows reads and denies writes matching prefix list with exact v
 
   // Write with surrounding whitespace trimmed and exact deny JSON vector.
   let write_payload = "{\"agent_id\":\"a1\",\"tool_name\":\"mcp__stillfail__slack_api\",\"tool_input\":{\"method\":\" chat.postMessage\\n\"}}"
-  let expected_write = "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Refused: you are a subagent, and writing to Slack (chat.postMessage) is only for the agent that started you. Reading Slack with slack_api is fine (conversations.history, conversations.replies, users.info, files.info and the like). Nothing was sent or changed. Do not retry, and do not look for another way to do it: finish your task and give what you did or found as your final answer. The agent that started you reads it and posts what people need.\"}}"
+  let expected_write = "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Refused: you are a subagent, and writing to Slack (chat.postMessage) is only for the agent that started you. Reading Slack with slack_api is fine (conversations.history, conversations.replies, users.info, files.info and the like). Nothing was sent or changed. Finish your task and return what you did or found to the agent that started you so it can post or ask the user for approval if needed.\"}}"
   assert(eval_subagent_hook(write_payload, Some(SLACK_WRITES)) == expected_write, "slack write exact vector")
 
   // Method longer than 60 chars is truncated to 60 UTF-16 units.
@@ -86,7 +86,7 @@ test "slack_api allows reads and denies writes matching prefix list with exact v
   let long_payload = "{\"agent_id\":\"a1\",\"tool_name\":\"mcp__stillfail__slack_api\",\"tool_input\":{\"method\":\"chat.postMessage." +
   xs +
   "\"}}"
-  let expected_long = "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Refused: you are a subagent, and writing to Slack (chat.postMessage.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx) is only for the agent that started you. Reading Slack with slack_api is fine (conversations.history, conversations.replies, users.info, files.info and the like). Nothing was sent or changed. Do not retry, and do not look for another way to do it: finish your task and give what you did or found as your final answer. The agent that started you reads it and posts what people need.\"}}"
+  let expected_long = "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Refused: you are a subagent, and writing to Slack (chat.postMessage.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx) is only for the agent that started you. Reading Slack with slack_api is fine (conversations.history, conversations.replies, users.info, files.info and the like). Nothing was sent or changed. Finish your task and return what you did or found to the agent that started you so it can post or ask the user for approval if needed.\"}}"
   assert(eval_subagent_hook(long_payload, Some(SLACK_WRITES)) == expected_long, "slack long method truncated")
 
   // Older CLI without argv[2] allows slack_api writes through while still denying chat_post.
@@ -137,7 +137,7 @@ test "run_subagent_hook reads stdin, writes stdout on deny, and always returns 0
 }
 
 test "parity(subagent-hook): full SPEAKS x agent_type matrix and SLACK_SPOKEN prefix/variant matrix" {
-  let speaks = ["chat_post", "chat_state", "session_send", "chat_create", "chat_leave", "chat_archive", "chat_configure", "project_manage"]
+  let speaks = ["chat_post", "chat_state", "session_send", "chat_create", "chat_leave", "chat_archive", "chat_configure"]
   let agent_types = ["general-purpose", "Explore", "fork"]
   for tool in speaks {
     let main_p = "{\"session_id\":\"s1\",\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"mcp__stillfail__" + tool + "\",\"tool_input\":{\"text\":\"done\"}}"
@@ -148,7 +148,7 @@ test "parity(subagent-hook): full SPEAKS x agent_type matrix and SLACK_SPOKEN pr
       assert(out.contains("\"permissionDecision\":\"deny\""), "deny " + at + " " + tool)
       assert(out.contains("Refused: you are a subagent, and " + tool + " is only for the agent that started you."), "reason names " + tool)
       assert(out.contains("Nothing was sent or changed."), "nothing changed")
-      assert(out.contains("give what you did or found as your final answer"), "final answer hint")
+      assert(out.contains("return what you did or found to the agent that started you"), "return to parent hint")
     }
   }
   let slack_writes = [

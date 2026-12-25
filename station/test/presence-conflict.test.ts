@@ -5,7 +5,7 @@
 // it waits a minute before it connects again; a socket that holds a heartbeat ends it (not its open: the other would
 // replace it a moment later).
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -16,6 +16,8 @@ import { loadKey } from "../src/cloud/key.ts";
 import { makeControlPlane } from "../src/cloud/plane.ts";
 import * as presenceTs from "../src/cloud/presence.ts";
 import { Cloud } from "../src/cloud/state.ts";
+import type { Control } from "../src/ops/launcher.ts";
+import { createStationShutdown } from "../src/ops/shutdown.ts";
 import { FakeControlPlane } from "./fake-control-plane.ts";
 
 /// (as presence.ts says them; written out so this file reads on the code from before them, where it fails as it should)
@@ -343,12 +345,344 @@ test("retirePresence while sleeping in backoff prevents reconnects and keeps ext
   assert.equal(SubscriptionRef.getUnsafe(up), true, "external up stays true after retirePresence");
 });
 
-test("the station retires its presence before it carries or stops anything (main.ts)", () => {
-  const main = readFileSync(join(import.meta.dirname, "../src/main.ts"), "utf8");
-  const handover = main.slice(main.indexOf('control.on("handover"'));
-  assert.ok(handover.indexOf("retire(true)") >= 0 && handover.indexOf("retire(true)") < handover.indexOf("carry()"), "handover retires before the carry");
-  const stop = main.slice(main.indexOf("function stop("));
-  assert.ok(stop.indexOf("retire(false)") >= 0 && stop.indexOf("retire(false)") < stop.indexOf("Fiber.interrupt(fiber)"), "stop retires before the interrupt");
-  assert.match(main, /retire = \(handover\) => plane\.retirePresence\(handover\);/);
-  assert.doesNotMatch(main, /SubscriptionRef\.set\(up,\s*false\)/);
+function fakeControl() {
+  const handlers = new Map<string, (() => void)[]>();
+  const control: Pick<Control, "on"> = {
+    on(op, f) {
+      handlers.set(op, [...(handlers.get(op) ?? []), f]);
+    },
+  };
+  const emit = (op: "handover" | "stop" | "drain" | "hup") => {
+    for (const f of handlers.get(op) ?? []) f();
+  };
+  return { control, emit };
+}
+
+test("createStationShutdown orders retire, markHandover, carry, and stop across handover, carry errors, and stop", async () => {
+  // Handover: retire(true) -> markHandover() -> carry(), then stop once carry resolves.
+  {
+    const events: string[] = [];
+    let resolveCarry!: () => void;
+    const carryPending = new Promise<void>((r) => { resolveCarry = r; });
+    const { control, emit } = fakeControl();
+    const shutdown = createStationShutdown({
+      retire: (handover) => events.push(`retire(${handover})`),
+      markHandover: () => events.push("markHandover"),
+      carry: () => {
+        events.push("carry");
+        return carryPending;
+      },
+      onCarryError: () => events.push("onCarryError"),
+      beforeRetire: (why, exitCode) => events.push(`beforeRetire(${why},${exitCode})`),
+      interruptAndExit: () => events.push("interruptAndExit"),
+    });
+    shutdown.bind(control);
+
+    emit("handover");
+    await Promise.resolve();
+    assert.deepEqual(events, ["retire(true)", "markHandover", "carry"]);
+    assert.equal(shutdown.stopping, false);
+
+    resolveCarry();
+    await carryPending;
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.deepEqual(events, [
+      "retire(true)",
+      "markHandover",
+      "carry",
+      "beforeRetire(handed over to the next station process,0)",
+      "retire(false)",
+      "interruptAndExit",
+    ]);
+    assert.equal(shutdown.stopping, true);
+  }
+
+  // Handover with carry rejection: onCarryError receives the error and stop still runs.
+  {
+    const events: string[] = [];
+    const boom = new Error("carry failed");
+    const caught: unknown[] = [];
+    const shutdown = createStationShutdown({
+      retire: (handover) => events.push(`retire(${handover})`),
+      markHandover: () => events.push("markHandover"),
+      carry: () => {
+        events.push("carry");
+        return Promise.reject(boom);
+      },
+      onCarryError: (error) => {
+        caught.push(error);
+        events.push("onCarryError");
+      },
+      beforeRetire: (why, exitCode) => events.push(`beforeRetire(${why},${exitCode})`),
+      interruptAndExit: () => events.push("interruptAndExit"),
+    });
+
+    await shutdown.handover();
+    assert.deepEqual(caught, [boom]);
+    assert.deepEqual(events, [
+      "retire(true)",
+      "markHandover",
+      "carry",
+      "onCarryError",
+      "beforeRetire(handed over to the next station process,0)",
+      "retire(false)",
+      "interruptAndExit",
+    ]);
+    assert.equal(shutdown.stopping, true);
+  }
+
+  // Stop is idempotent; a handover after stop still retires and marks handover, skips carry, and does not re-enter stop.
+  {
+    const events: string[] = [];
+    const { control, emit } = fakeControl();
+    const shutdown = createStationShutdown({
+      retire: (handover) => events.push(`retire(${handover})`),
+      markHandover: () => events.push("markHandover"),
+      carry: () => {
+        events.push("carry");
+        return Promise.resolve();
+      },
+      onCarryError: () => events.push("onCarryError"),
+      beforeRetire: (why, exitCode) => events.push(`beforeRetire(${why},${exitCode})`),
+      interruptAndExit: () => events.push("interruptAndExit"),
+    });
+    shutdown.bind(control);
+
+    emit("stop");
+    emit("stop");
+    assert.equal(shutdown.stopping, true);
+    assert.deepEqual(events, [
+      "beforeRetire(asked to stop,0)",
+      "retire(false)",
+      "interruptAndExit",
+    ]);
+
+    emit("handover");
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.deepEqual(events, [
+      "beforeRetire(asked to stop,0)",
+      "retire(false)",
+      "interruptAndExit",
+      "retire(true)",
+      "markHandover",
+    ]);
+  }
+});
+
+test("createStationShutdown wired to makeControlPlane retires presence before carry and before stopping", async (t) => {
+  // Handover: closes the live presence socket and preserves successor presence.json while carry is still pending.
+  {
+    const fake = new FakeControlPlane({ provider: "stillfail" });
+    const origin = await fake.start();
+    const data = mkdtempSync(join(tmpdir(), "presence-shutdown-handover-"));
+    const quiet = console.log;
+    console.log = () => {};
+    try {
+      await enroll(data, origin, "tok", "stillfail");
+    } finally {
+      console.log = quiet;
+    }
+    const state = new Cloud(data);
+    const key = loadKey(data);
+    const up = Effect.runSync(SubscriptionRef.make(true));
+    const plane = makeControlPlane({ state, changes: Stream.never, key, up });
+    const time = testClock();
+    mkdirSync(join(data, "run"), { recursive: true });
+    const changes = watch(join(data, "run"), { persistent: false });
+    const path = join(data, "run", "presence.json");
+    const publishedOnline = () => new Promise<void>((resolve) => {
+      const check = () => {
+        if (!existsSync(path)) return;
+        try {
+          if (JSON.parse(readFileSync(path, "utf8")).online !== true) return;
+        } catch {
+          return;
+        }
+        changes.off("change", check);
+        resolve();
+      };
+      changes.on("change", check);
+      check();
+    });
+    const fiber = Effect.runFork(plane.presence.pipe(Effect.provideService(Clock.Clock, time.clock)));
+    t.after(async () => {
+      changes.close();
+      await Effect.runPromise(Fiber.interrupt(fiber));
+      await time.close();
+      state.close();
+      await fake.close();
+      rmSync(data, { recursive: true, force: true });
+    });
+
+    await Promise.all([fake.when(() => fake.sockets.length === 1), publishedOnline()]);
+    const next = JSON.stringify({ online: true, at: 99, error: null }) + "\n";
+    writeFileSync(path, next);
+
+    let resolveCarry!: () => void;
+    const carryPending = new Promise<void>((r) => { resolveCarry = r; });
+    let resolveInterrupted!: () => void;
+    const interrupted = new Promise<void>((r) => { resolveInterrupted = r; });
+    let markedHandover = false;
+    let interrupts = 0;
+    const { control, emit } = fakeControl();
+    const shutdown = createStationShutdown({
+      retire: (handover) => plane.retirePresence(handover),
+      markHandover: () => { markedHandover = true; },
+      carry: () => carryPending,
+      onCarryError: (error) => { throw error; },
+      beforeRetire: () => {},
+      interruptAndExit: () => {
+        interrupts++;
+        Effect.runFork(Fiber.interrupt(fiber));
+        resolveInterrupted();
+      },
+    });
+    shutdown.bind(control);
+
+    emit("handover");
+    await fake.when(() => fake.sockets[0]!.readyState === 3);
+    assert.equal(markedHandover, true);
+    assert.equal(readFileSync(path, "utf8"), next);
+    assert.equal(SubscriptionRef.getUnsafe(up), true);
+    assert.equal(interrupts, 0);
+    assert.equal(shutdown.stopping, false);
+
+    resolveCarry();
+    await interrupted;
+    assert.equal(interrupts, 1);
+    assert.equal(shutdown.stopping, true);
+    await time.adjust(CONFLICT_BACKOFF_MS);
+    assert.equal(fake.sockets.length, 1);
+    assert.equal(readFileSync(path, "utf8"), next);
+    assert.equal(SubscriptionRef.getUnsafe(up), true);
+  }
+
+  // Stop: retires presence via retire(false) before interrupting the presence fiber while keeping external up true.
+  {
+    const fake = new FakeControlPlane({ provider: "stillfail" });
+    const origin = await fake.start();
+    const data = mkdtempSync(join(tmpdir(), "presence-shutdown-stop-"));
+    const quiet = console.log;
+    console.log = () => {};
+    try {
+      await enroll(data, origin, "tok", "stillfail");
+    } finally {
+      console.log = quiet;
+    }
+    const state = new Cloud(data);
+    const key = loadKey(data);
+    const up = Effect.runSync(SubscriptionRef.make(true));
+    const plane = makeControlPlane({ state, changes: Stream.never, key, up });
+    const time = testClock();
+    mkdirSync(join(data, "run"), { recursive: true });
+    const changes = watch(join(data, "run"), { persistent: false });
+    const path = join(data, "run", "presence.json");
+    const publishedOnline = () => new Promise<void>((resolve) => {
+      const check = () => {
+        if (!existsSync(path)) return;
+        try {
+          if (JSON.parse(readFileSync(path, "utf8")).online !== true) return;
+        } catch {
+          return;
+        }
+        changes.off("change", check);
+        resolve();
+      };
+      changes.on("change", check);
+      check();
+    });
+    const fiber = Effect.runFork(plane.presence.pipe(Effect.provideService(Clock.Clock, time.clock)));
+    t.after(async () => {
+      changes.close();
+      await Effect.runPromise(Fiber.interrupt(fiber));
+      await time.close();
+      state.close();
+      await fake.close();
+      rmSync(data, { recursive: true, force: true });
+    });
+
+    await Promise.all([fake.when(() => fake.sockets.length === 1), publishedOnline()]);
+
+    const events: string[] = [];
+    const { control, emit } = fakeControl();
+    const shutdown = createStationShutdown({
+      retire: (handover) => {
+        events.push(`retire(${handover})`);
+        plane.retirePresence(handover);
+      },
+      markHandover: () => events.push("markHandover"),
+      carry: () => Promise.resolve(),
+      onCarryError: (error) => { throw error; },
+      beforeRetire: (why, exitCode) => events.push(`beforeRetire(${why},${exitCode})`),
+      interruptAndExit: () => {
+        events.push("interruptAndExit");
+        Effect.runFork(Fiber.interrupt(fiber));
+      },
+    });
+    shutdown.bind(control);
+
+    emit("stop");
+    assert.equal(shutdown.stopping, true);
+    assert.deepEqual(events, [
+      "beforeRetire(asked to stop,0)",
+      "retire(false)",
+      "interruptAndExit",
+    ]);
+    await fake.when(() => fake.sockets[0]!.readyState === 3);
+    await time.adjust(CONFLICT_BACKOFF_MS);
+    assert.equal(fake.sockets.length, 1);
+    assert.equal(SubscriptionRef.getUnsafe(up), true);
+  }
+});
+
+test("dark wake publishes offline, then reconnects without advancing the clock", async (t) => {
+  const fake = new FakeControlPlane({ provider: "stillfail" });
+  const origin = await fake.start();
+  const data = mkdtempSync(join(tmpdir(), "presence-dark-wake-"));
+  const quiet = console.log;
+  console.log = () => {};
+  try {
+    await enroll(data, origin, "tok", "stillfail");
+  } finally {
+    console.log = quiet;
+  }
+  const state = new Cloud(data);
+  const key = loadKey(data);
+  const up = Effect.runSync(SubscriptionRef.make(true));
+  const paused = Effect.runSync(SubscriptionRef.make(false));
+  const plane = makeControlPlane({ state, changes: Stream.never, key, up, paused });
+  const time = testClock();
+  mkdirSync(join(data, "run"), { recursive: true });
+  const changes = watch(join(data, "run"), { persistent: false });
+  const path = join(data, "run", "presence.json");
+  const published = (online: boolean) => new Promise<void>((resolve) => {
+    const check = () => {
+      if (!existsSync(path) || JSON.parse(readFileSync(path, "utf8")).online !== online) return;
+      changes.off("change", check);
+      resolve();
+    };
+    changes.on("change", check);
+    check();
+  });
+  const fiber = Effect.runFork(plane.presence.pipe(Effect.provideService(Clock.Clock, time.clock)));
+  t.after(async () => {
+    changes.close();
+    await Effect.runPromise(Fiber.interrupt(fiber));
+    await time.close();
+    state.close();
+    await fake.close();
+    rmSync(data, { recursive: true, force: true });
+  });
+  await Promise.all([fake.when(() => fake.sockets.length === 1), published(true)]);
+  await Effect.runPromise(SubscriptionRef.set(paused, true));
+  await Promise.all([fake.when(() => fake.sockets[0]!.readyState === 3), published(false)]);
+  const status = JSON.parse(readFileSync(path, "utf8"));
+  assert.equal(status.error, "station paused during macOS dark wake");
+  assert.ok(!status.conflict);
+  await time.adjust(CONFLICT_BACKOFF_MS);
+  assert.equal(fake.sockets.length, 1);
+  await Effect.runPromise(SubscriptionRef.set(paused, false));
+  await fake.when(() => fake.sockets.length === 2);
 });

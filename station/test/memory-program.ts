@@ -8,17 +8,24 @@ import { after } from "node:test";
 import { pionBinary } from "../src/read/mb-reader.ts";
 import type { Rec } from "../src/share/memory.ts";
 import { MemoryProgram } from "../src/share/memory-mb.ts";
+import { readerSkip } from "./prereq.ts";
 
 export const binary = pionBinary();
 /// What a test of the program says where it is not built.
-export const skip = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
+export const skip = readerSkip(binary, "stillfail-pion is not built here (pion/station/scripts/build.sh)");
 
 let program: MemoryProgram | null = null;
 const dirs: string[] = [];
-after(async () => {
-  await program?.close();
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
-});
+export async function closeMemoryProgram(): Promise<void> {
+  const current = program;
+  program = null;
+  try {
+    await current?.close();
+  } finally {
+    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  }
+}
+after(closeMemoryProgram);
 
 /// A directory of the test's own, gone after it.
 export function fresh(prefix = "memory-mb-"): string {

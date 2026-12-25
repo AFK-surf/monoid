@@ -2,6 +2,7 @@
 // waits for a slot or a login. Delivery cannot recover a prompt already acknowledged by Written.
 import "base_codec"
 import "sql_db"
+import "station_drivers"
 import "station_ops"
 import "station_store"
 
@@ -18,14 +19,22 @@ struct PendingFailover {
   on_start : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]]
 }
 
+// A turn adopted across station handover or self-started has no saved opening prompt (`run.prompt == ""`).
+// Failover onto a new conversation must send a valid UserInput continuation line so `noted_prompt` keeps the
+// read-back note and ACP runtimes do not reject `session/prompt` with Empty prompt.
+fn failover_prompt(prompt : String, fallback : String) -> String {
+  if prompt.trim() != "" { prompt } else { user_line(fallback) }
+}
+
 fn failover_launch(
   row : Map[String, base_codec::Json],
   run : Running,
   tried : Array[String],
   on_start : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]],
+  fallback~ : String = station_drivers::GO_ON_AFTER_FAILOVER,
 ) -> PendingFailover {
   PendingFailover::{
-    row, turn: run.turn, prompt: run.prompt, tried, pending: run.relaunch_pending(),
+    row, turn: run.turn, prompt: failover_prompt(run.prompt, fallback), tried, pending: run.relaunch_pending(),
     thread_id: run.thread_id, trigger_ts: run.trigger_ts, unsupported_from: None, on_start,
   }
 }
@@ -41,18 +50,19 @@ fn begin_failover_result(
   w : Option[World], s : Option[Scope], engine : SessionEngine, db : sql_db::Db, owner : TurnOwner,
   key : String, launch : PendingFailover, now : Int64,
 ) -> Result[Unit, String] {
-  owner.borrow.release_slot(key)
+  owner.release_slot(key)
+  owner.claim_profile(key, text_column(launch.row, "profile"))
   owner.borrow.sync_local_active(owner)
   resume_failover(w, s, engine, db, owner, key, launch, now)
 }
 
 fn failover_needs_borrowed_handoff(
-  w_opt : Option[World], owner : TurnOwner, key : String, profile : String, rt : String, ws : String, force~ : Bool = false,
+  w_opt : Option[World], owner : TurnOwner, key : String, profile : String, rt : String, ws : String, force~ : Bool = false, model~ : String = "",
 ) -> Bool {
   match w_opt {
     Some(w) => {
       // Ask for both now. Each has its own wake, and the lend can be consumed by another session.
-      let slot = owner.borrow.waits_slot(w, owner, key, profile, force, ws=ws)
+      let slot = owner.borrow.waits_slot(w, owner, key, profile, force, ws=ws, model~)
       let login = owner.borrow.waits(w, owner, profile, rt, ws)
       slot || login
     }
@@ -69,32 +79,23 @@ fn failover_needs_borrowed_handoff(
 
 fn resume_failover(
   w : Option[World], s : Option[Scope], engine : SessionEngine, db : sql_db::Db, owner : TurnOwner,
-  key : String, launch : PendingFailover, now : Int64,
+  key : String, launch : PendingFailover, now : Int64, failure~ : Array[TurnFailKind] = [],
 ) -> Result[Unit, String] {
   let row = launch.row
   let profile = text_column(row, "profile")
   let force = row_flag(row, "profile_pinned").unwrap_or(true) || cap_admitted(db, key) == profile
-  if failover_needs_borrowed_handoff(w, owner, key, profile, text_column(row, "runtime"), text_column(row, "ws"), force~) {
+  if failover_needs_borrowed_handoff(w, owner, key, profile, text_column(row, "runtime"), text_column(row, "ws"), force~, model=text_column(row, "model")) {
     owner.failover.pending_borrowed_failover.set(key, launch)
     return Ok(())
-  }
-  match launch.unsupported_from {
-    Some(from_label) => {
-      // (the run moved to an account that runs its model, said as any change of account is: failover_notices.pion)
-      let label = match failover_disk_json(w, owner.data + "/config.json") { Ok(cfg) => profile_label_in_cfg(cfg, profile); Err(_) => profile }
-      let said = failover_words(w, owner.data).tr("station.notice.runAccountChanged", [("was", from_label), ("now", label)])
-      let code = station_ops::notice_code("station.notice.runAccountChanged", args=[("was", base_codec::json_str(from_label)), ("now", base_codec::json_str(label))])
-      let _ = turn_notice_at(db, key, launch.turn, said, now, notice=Some(station_store::EntryNotice::coded(code)), owner=Some(owner), w_opt=w)
-    }
-    None => ()
   }
   let res = match launch.on_start {
     Some(cb) => cb(row, launch.turn, launch.prompt, launch.tried)
     None => match (w, s) {
-      (Some(world), Some(group)) => start_runner(world, group, engine, db, owner, row, key, launch.turn, launch.prompt, false, launch.tried)
+      (Some(world), Some(group)) => start_runner(world, group, engine, db, owner, row, key, launch.turn, launch.prompt, false, launch.tried, failure~)
       _ => Ok(())
     }
   }
+  owner.unclaim(key)
   match res {
     Ok(_) => {
       match owner.active.get(key) {
@@ -105,15 +106,56 @@ fn resume_failover(
         }
         None => ()
       }
+      match launch.unsupported_from {
+        Some(from_label) => {
+          // (posted only once the new runner started, so a rolled-back launch never emits a switch notice)
+          let label = match failover_disk_json(w, owner.data + "/config.json") { Ok(cfg) => profile_label_in_cfg(cfg, profile); Err(_) => profile }
+          let said = failover_words(w, owner.data).tr("station.notice.runAccountChanged", [("was", from_label), ("now", label)])
+          let code = station_ops::notice_code("station.notice.runAccountChanged", args=[("was", base_codec::json_str(from_label)), ("now", base_codec::json_str(label))])
+          let _ = turn_notice_at(db, key, launch.turn, said, now, notice=Some(station_store::EntryNotice::coded(code)), owner=Some(owner), w_opt=w)
+        }
+        None => ()
+      }
       Ok(())
     }
     Err(err) => {
-      if handle_open_failure_failover(w, s, engine, db, owner, row, key, launch.turn, launch.prompt, err, launch.pending, launch.thread_id, launch.trigger_ts, now, on_start=launch.on_start, prior_tried=launch.tried) {
+      if handle_open_failure_failover(w, s, engine, db, owner, row, key, launch.turn, launch.prompt, err, launch.pending, launch.thread_id, launch.trigger_ts, now, on_start=launch.on_start, prior_tried=launch.tried, fail_kind=if failure.length() > 0 { failure[0] } else { TurnFailKind::Other }, unsupported_from=launch.unsupported_from) {
         return Ok(())
       }
-      owner.borrow.release_slot(key)
+      owner.release_slot(key)
       Err(err)
     }
+  }
+}
+
+// Restore `sessions.profile` to `from_profile` only when it is still `next_profile`, unpinned, and
+// unarchived (so a follow-up switch inside `handle_open_failure_failover` or a manual pin is never clobbered).
+fn restore_profile_if_unchanged(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  from_profile : String,
+  next_profile : String,
+  had_read_back : Bool,
+) -> Unit {
+  if from_profile == "" || from_profile == next_profile { return }
+  let row = match db.first(
+    "SELECT profiles FROM sessions WHERE key=?1 AND profile=?2 AND profile_pinned=0 AND archived_at IS NULL",
+    [base_codec::json_str(key), base_codec::json_str(next_profile)],
+  ) {
+    Ok(Some(r)) => r
+    _ => return
+  }
+  let changed = match switch_session_profile(db, key, row, from_profile, from=Some(next_profile)) {
+    Ok(n) => n
+    Err(_) => 0
+  }
+  if changed == 1 {
+    if !had_read_back {
+      let _ = owner.read_back.remove(key)
+    }
+    owner.unclaim(key)
+    told_session(owner, key)
   }
 }
 
@@ -127,22 +169,28 @@ fn resume_deferred_failover(
     Some(p) => !(prop(p, "enabled") is Bool(false))
     None => false
   }
-  let open = db.first("SELECT 1 FROM sessions s JOIN turns t ON s.key=t.session_key WHERE s.key=?1 AND s.profile=?2 AND s.archived_at IS NULL AND t.id=?3 AND t.ended_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key)",
+  let open = db.first("SELECT 1 FROM sessions s JOIN turns t ON s.key=t.session_key WHERE s.key=?1 AND s.profile=?2 AND s.archived_at IS NULL AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) AND t.id=?3 AND t.ended_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key)",
     [base_codec::json_str(key), base_codec::json_str(profile), base_codec::json_str(launch.turn)]) is Ok(Some(_))
   if !open || !valid {
     settle_waiting_turn(db, owner, key, launch.turn, "aborted", "other: account or session changed", now)
     return
   }
-  let err = match resume_failover(w, s, engine, db, owner, key, launch, now) {
+  let failure = [TurnFailKind::Other]
+  let err = match resume_failover(w, s, engine, db, owner, key, launch, now, failure~) {
     Ok(_) => return
     Err(e) => e
   }
-  match launch.pending { Some(p) => owner.failed_input.set(key, p.newest); None => () }
+  if borrow_open_failed(w, engine, db, owner, key, launch.turn, launch.pending, err, now, owner.mono_ms()) { return }
+  borrow_forget(owner, key)
+  match launch.pending { Some(p) => fail_input(owner, key, p.newest); None => () }
   let _ = owner.nudging.remove(key)
   owner.failover.tools.reset_restarts(key)
-  match finish_with(w, engine, db, key, launch.turn, Some(err), now, ran=true,
+  let user_err = if is_missing_or_disabled_profile_error(err) {
+    format_missing_profile_user_error(w, owner.data, key, text_column(launch.row, "runtime"), text_column(launch.row, "profile"), err)
+  } else { err }
+  match finish_with(w, engine, db, key, launch.turn, Some(user_err), now, ran=true, fail_kind=failure[0],
     comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()),
-    data=owner.data, s_opt=s, opener=owner.opener, remote_live=owner.remote_live, owner=Some(owner)) {
+    data=owner.data, s_opt=s, opener=owner.opener, remote_live=owner.remote_live, owner=Some(owner), owe=true) {
     Err(e) => match w { Some(world) => io_eprintln(world, e); None => () }
     _ => ()
   }
@@ -163,7 +211,7 @@ fn borrowed_after_cap(w : Option[World], db : sql_db::Db, owner : TurnOwner, key
   for p in launch.tried { tried.push(p) }
   if !tried.contains(profile) { tried.push(profile) }
   let rt = text_column(row, "runtime")
-  let next = match select_profile_at(w, db, owner, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), parse_session_profiles(row), tried, false, now, moving=true) {
+  let next = match select_profile_at(w, db, owner, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), parse_session_profiles(row), tried, false, now, moving=true, speed=text_column(row, "speed"), refused=refused_for(owner, key, now)) {
     Ok(p) => p
     Err(_) => return launch
   }
@@ -176,6 +224,7 @@ fn borrowed_after_cap(w : Option[World], db : sql_db::Db, owner : TurnOwner, key
 }
 
 fn settle_borrowed_failover_waiters(w : Option[World], s : Option[Scope], engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, now : Int64) -> Unit {
+  if owner.leaving() { return }
   let pending = owner.failover.pending_borrowed_failover
   // Use the claim clock even when a test supplies a separate wall clock for turns.
   let cap_now = match w { Some(world) => clock_now_ms(world); None => now }
@@ -197,7 +246,7 @@ fn settle_borrowed_failover_waiters(w : Option[World], s : Option[Scope], engine
 
 fn borrowed_cap_delay(owner : TurnOwner, now : Int64) -> Int64 {
   let mut delay = -1L
-  if owner.failover.pending_borrowed_failover.length() == 0 { return delay }
+  if owner.failover.pending_borrowed_failover.length() == 0 || owner.leaving() { return delay }
   for key in owner.borrow.slot_capped.keys() {
     if !owner.failover.pending_borrowed_failover.contains(key) { continue }
     let left = owner.borrow.slot_capped[key].at + SLOT_CAPPED_TTL_MS - now

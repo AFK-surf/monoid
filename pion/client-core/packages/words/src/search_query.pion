@@ -1,0 +1,174 @@
+pub struct ParsedQuery {
+  pub raw : String
+  pub terms : Array[String]
+  pub phrases : Array[String]
+  pub excludes : Array[String]
+  pub from : Array[String]
+  pub in_chat : Array[String]
+  pub after_ms : Option[Int64]
+  pub before_ms : Option[Int64]
+  pub clean_query : String
+  pub has_operators : Bool
+}
+
+fn query_space(c : Int) -> Bool {
+  (c >= 9 && c <= 13) || c == 32 || c == 0xA0 || c == 0x3000
+}
+
+// Scanner and completion share UTF-16 offsets, including in an unfinished quote.
+struct QueryToken {
+  start : Int
+  end : Int
+  op : String
+  quoted : Bool
+  value : String
+}
+
+fn query_tokens(raw : String) -> Array[QueryToken] {
+  let u = words_units(rl_lower_ascii(raw))
+  let out : Array[QueryToken] = []
+  let n = u.length()
+  let mut i = 0
+  while i < n {
+    if query_space(u[i]) { i += 1; continue }
+    let start = i
+    let mut op = ""
+    if u[i] == 45 && i + 1 < n && u[i+1] != 45 && !query_space(u[i+1]) {
+      op = "-"
+      i += 1
+    } else {
+      let mut j = i
+      while j < n && j - i <= 6 && sm_letter(u[j]) { j += 1 }
+      if j < n && (u[j] == 58 || u[j] == 0xFF1A) {
+        let key = words_str(u,i,j)
+        if key == "from" || key == "in" || key == "after" || key == "before" || key == "" {
+          op = if key == "" { ":" } else { key }
+          i = j + 1
+        }
+      }
+    }
+    let quoted = i < n && u[i] == 34
+    if quoted { i += 1 }
+    let a = i
+    while i < n && (if quoted { u[i] != 34 } else { !query_space(u[i]) }) { i += 1 }
+    let value = words_str(u,a,i)
+    if quoted && i < n { i += 1 }
+    out.push(QueryToken::{ start, end: i, op, quoted, value })
+  }
+  out
+}
+
+pub fn parse_operator_completion(raw : String) -> Option[(Int, String, String)] {
+  // non-ui: aliases typed in a search query
+  if !raw.contains(":") && !raw.contains("：") { return None }
+  let tokens = query_tokens(raw)
+  if tokens.is_empty() { return None }
+  let t = tokens[tokens.length()-1]
+  if t.end != words_units(raw).length() || t.op == "" || t.op == "-" { return None }
+  Some((t.start, if t.op == ":" { "" } else { t.op }, t.value))
+}
+
+fn query_number(s : String, a : Int, b : Int) -> Int {
+  let mut v = 0
+  for i in a..<b {
+    let c = s.code_unit_at(i)
+    if c < 48 || c > 57 { return -1 }
+    v = v * 10 + c - 48
+  }
+  v
+}
+
+fn query_year_days(y : Int) -> Int {
+  let k = y - 1
+  k * 365 + k / 4 - k / 100 + k / 400
+}
+
+fn query_date(s : String, now : Int64, utc_offset_min : Int = 0) -> Option[Int64] {
+  let day = 86400000L
+  let offset = utc_offset_min.to_int64() * 60000L
+  let local = now + offset
+  // Integer division truncates toward zero. Midnight rounds down before 1970 too.
+  let ordinal = local / day - (if local % day < 0L { 1L } else { 0L })
+  let today = ordinal * day - offset
+  // non-ui: aliases typed in a search query
+  if s == "today" || s == "今天" { return Some(today) }
+  // non-ui: aliases typed in a search query
+  if s == "yesterday" || s == "昨天" { return Some(today - day) }
+  let n = s.length()
+  if n >= 2 && n <= 10 && (s.ends_with("d") || s.ends_with("w")) {
+    let count = query_number(s,0,n-1)
+    if count < 0 { return None }
+    let unit = if s.ends_with("w") { 7L } else { 1L }
+    return Some(now - count.to_int64() * day * unit)
+  }
+  if n != 10 { return None }
+  let sep = s.code_unit_at(4)
+  if (sep != 45 && sep != 47) || s.code_unit_at(7) != sep { return None }
+  let y = query_number(s,0,4)
+  let m = query_number(s,5,7)
+  let d = query_number(s,8,10)
+  if y < 1 || m < 1 || m > 12 { return None }
+  let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+  let days = [31,if leap { 29 } else { 28 },31,30,31,30,31,31,30,31,30,31]
+  if d < 1 || d > days[m-1] { return None }
+  let mut total = query_year_days(y) - query_year_days(1970) + d - 1
+  for i in 1..<m { total += days[i-1] }
+  Some(total.to_int64() * day - offset)
+}
+
+pub fn parse_search_query(raw : String, now_ms : Int64 = 0L, utc_offset_min : Int = 0) -> ParsedQuery {
+  let terms : Array[String] = []
+  let phrases : Array[String] = []
+  let excludes : Array[String] = []
+  let from : Array[String] = []
+  let in_chat : Array[String] = []
+  let mut after_ms : Option[Int64] = None
+  let mut before_ms : Option[Int64] = None
+  let mut has_operators = false
+  let u = words_units(raw)
+  for t in query_tokens(raw) {
+    let value = if t.quoted { search_query_words(t.value).join(" ") } else { t.value }
+    if value == "" { has_operators = true; continue }
+    if t.op == "from" || t.op == "in" || t.op == "-" {
+      let list = if t.op == "from" { from } else if t.op == "in" { in_chat } else { excludes }
+      if !list.contains(value) { list.push(value) }
+      has_operators = true
+      continue
+    }
+    if t.op == "after" || t.op == "before" {
+      match query_date(value, now_ms, utc_offset_min=utc_offset_min) {
+        Some(at) => {
+          if t.op == "after" {
+            if after_ms.unwrap_or(at) <= at { after_ms = Some(at) }
+          } else if before_ms.unwrap_or(at) >= at { before_ms = Some(at) }
+          has_operators = true
+          continue
+        }
+        None => ()
+      }
+    }
+    if t.quoted && t.op == "" {
+      phrases.push(value)
+      has_operators = true
+      for w in search_query_words(value) { if !terms.contains(w) { terms.push(w) } }
+    } else {
+      let w = if t.op == "" { value } else { rl_lower_ascii(words_str(u,t.start,t.end)) }
+      if !terms.contains(w) { terms.push(w) }
+    }
+  }
+  ParsedQuery::{ raw, terms, phrases, excludes, from, in_chat, after_ms, before_ms, clean_query: if has_operators { terms.join(" ") } else { raw.trim() }, has_operators }
+}
+
+pub fn query_phrases_match(text : String, phrases : Array[String], folded : Option[String] = None) -> Bool {
+  if phrases.is_empty() { return true }
+  let s = search_query_words(folded.unwrap_or(text)).join(" ")
+  for p in phrases { if !s.contains(p) { return false } }
+  true
+}
+
+pub fn query_excludes_hit(text : String, excludes : Array[String], folded : Option[String] = None) -> Bool {
+  if excludes.is_empty() { return false }
+  let s = search_query_words(folded.unwrap_or(text)).join(" ")
+  for p in excludes { if s.contains(p) { return true } }
+  false
+}

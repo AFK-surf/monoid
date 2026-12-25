@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_runtime"
 import "sql_db"
@@ -53,6 +54,10 @@ fn cfgreg_setup(dir : String, key : String, outcome : String, detail : String, d
     ).is_ok(),
     "seed session and last turn",
   )
+  debug_assert(
+    db.run("INSERT INTO profile_status(profile,check_json,checked_at) VALUES('agy1',?1,1)", [base_codec::json_str("{\"state\":\"ok\",\"models\":[\"gemini-4-neon\"],\"modelEfforts\":{\"agy\":{\"gemini-4-neon\":[\"medium\",\"high\"]}}}")]).is_ok(),
+    "the levels the account's check found",
+  )
   (db, owner)
 }
 
@@ -68,7 +73,8 @@ fn cfgreg_notices(db : sql_db::Db) -> Array[(String, String, String)] {
   out
 }
 
-test "cfgreg: app settings idle rate_limit switch posts runChanged, clears waiting, and immediately resumes with GO_ON_AFTER_SPENT" {
+test "cfgreg: app settings idle rate_limit switch posts runChanged, clears waiting, and immediately resumes with GO_ON_AFTER_SPENT" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("cfgreg-rl")
   let key = "chat:cfg-rl"
   let (db, owner) = cfgreg_setup(dir, key, "failed", "rate_limit: weekly cap", "NULL")
@@ -107,7 +113,8 @@ test "cfgreg: app settings idle rate_limit switch posts runChanged, clears waiti
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "cfgreg: app settings idle overloaded/network waiting switch posts runChanged, clears DB wait, and resumes with matching prompt" {
+test "cfgreg: app settings idle overloaded/network waiting switch posts runChanged, clears DB wait, and resumes with matching prompt" (w : World) {
+  station_sys::set_world(w)
   let cases = [
     ("overloaded: 529", station_drivers::GO_ON_AFTER_OVERLOADED),
     ("network: reset by peer", station_drivers::GO_ON_AFTER_NETWORK),
@@ -157,7 +164,8 @@ test "cfgreg: app settings idle overloaded/network waiting switch posts runChang
   }
 }
 
-test "cfgreg: idle rate_limit switch with pending message triggers on_deliver instead of on_resume" {
+test "cfgreg: idle rate_limit switch with pending message triggers on_deliver instead of on_resume" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("cfgreg-pend")
   let key = "chat:cfg-pend"
   let (db, owner) = cfgreg_setup(dir, key, "failed", "rate_limit: 429", "NULL")
@@ -191,7 +199,8 @@ test "cfgreg: idle rate_limit switch with pending message triggers on_deliver in
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "cfgreg: waiting switch with pending delivery preserves prior failed turn outcome and detail" {
+test "cfgreg: waiting switch with pending delivery preserves prior failed turn outcome and detail" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("cfgreg-pend-wait")
   let key = "chat:cfg-pend-wait"
   let (db, owner) = cfgreg_setup(dir, key, "failed", "overloaded: 529", "'waiting'")
@@ -233,7 +242,8 @@ test "cfgreg: waiting switch with pending delivery preserves prior failed turn o
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "cfgreg: idle non-failed or non-waiting switch posts runChanged without starting a turn; account-only posts no notice" {
+test "cfgreg: idle non-failed or non-waiting switch posts runChanged without starting a turn; account-only posts no notice" (w : World) {
+  station_sys::set_world(w)
   let no_go_cases = [
     ("completed", "", "NULL"),
     ("failed", "overloaded: 529", "NULL"),
@@ -288,7 +298,8 @@ test "cfgreg: idle non-failed or non-waiting switch posts runChanged without sta
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir2)
 }
 
-test "cfgreg: active turn with now_switch=true posts runChanged before stopping the turn and skips idle goOn" {
+test "cfgreg: active turn with now_switch=true posts runChanged before stopping the turn and skips idle goOn" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("cfgreg-live")
   let key = "chat:cfg-live"
   let (db, owner) = cfgreg_setup(dir, key, "failed", "rate_limit: old", "NULL")
@@ -310,7 +321,7 @@ test "cfgreg: active turn with now_switch=true posts runChanged before stopping 
     on_resume=Some(fn(_srow : Map[String, base_codec::Json], _tid : Int64, words : String) -> Bool { resumed.push(words); true }),
   )
   debug_assert(res.is_ok(), "configure_settings_at ok")
-  debug_assert(cfgreg_notices(db).length() == 1, "runChanged notice posted before switch_now stop")
+  debug_assert(cfgreg_notices(db).length() == 1, "runChanged notice posted before the turn is stopped")
   debug_assert(owner.switching.get(key) == Some("t-live") && owner.stopping.get(key) == Some("t-live"), "active turn marked switching + stopping")
   debug_assert(host_runtime::cancelled(run.stop), "active turn cancel token fired")
   debug_assert(resumed.length() == 0, "idle goOn skipped while active turn is stopping for switched_go_on")
@@ -318,7 +329,8 @@ test "cfgreg: active turn with now_switch=true posts runChanged before stopping 
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "cfgreg: peer_configure_at and chat_configure share after_session_configured for runChanged and immediate goOn" {
+test "cfgreg: peer_configure_at and chat_configure share after_session_configured for runChanged and immediate goOn" (w : World) {
+  station_sys::set_world(w)
   // 1) peer_configure_at
   let dir = fo_temp("cfgreg-peer")
   let key = "chat:cfg-peer"
@@ -430,7 +442,8 @@ test "cfgreg: peer_configure_at and chat_configure share after_session_configure
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir3)
 }
 
-test "cfgreg: failed on_resume preserves waiting timer, refill_failures, and DB waiting" {
+test "cfgreg: failed on_resume preserves waiting timer, refill_failures, and DB waiting" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("cfgreg-failres")
   let key = "chat:cfg-failres"
   let (db, owner) = cfgreg_setup(dir, key, "failed", "overloaded: 529", "'waiting'")
@@ -461,7 +474,8 @@ test "cfgreg: failed on_resume preserves waiting timer, refill_failures, and DB 
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "cfgreg: afresh-only change skips goOn and runChanged; switching away from claude clears tui" {
+test "cfgreg: afresh-only change skips goOn and runChanged; switching away from claude clears tui" (w : World) {
+  station_sys::set_world(w)
   // 1) afresh-only across app settings, chat_configure, and peer_configure
   let dir = fo_temp("cfgreg-afresh")
   let key = "chat:cfg-afresh"

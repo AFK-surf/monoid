@@ -55,7 +55,8 @@ fn cct_ask(limit : Option[Int] = None) -> base_codec::Json {
   base_codec::json_obj([("args", base_codec::json_obj(fs))])
 }
 
-test "parity(comma-chat-title): own surfaces and titled/auto-titled chats export without requiring first_text" {
+test "parity(comma-chat-title): own surfaces and titled/auto-titled chats export without requiring first_text" (w : World) {
+  host_shim::set_world(w)
   if !host_shim::shell_active() { let _ = host_shim::start(station_sys::tmpdir(), false) }
   let cases : Array[(String, String, Option[String], Option[String], String)] = [
     ("ember", "CHAT", None, None, "Untitled"),
@@ -83,7 +84,8 @@ test "parity(comma-chat-title): own surfaces and titled/auto-titled chats export
   }
 }
 
-test "parity(comma-chat-title): untitled external chats return 503 legacy edit lookup pending until backfill completes" {
+test "parity(comma-chat-title): untitled external chats return 503 legacy edit lookup pending until backfill completes" (w : World) {
+  host_shim::set_world(w)
   if !host_shim::shell_active() { let _ = host_shim::start(station_sys::tmpdir(), false) }
   for title in [None, Some("  \t ")] {
     let db = cct_fixture("slack:fs", "C1", title, Some("  "))

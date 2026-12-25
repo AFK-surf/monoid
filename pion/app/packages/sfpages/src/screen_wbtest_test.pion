@@ -46,7 +46,7 @@ struct ScreenRig {
 // moved to 00_init_order_test.pion: rig_h
 
 ///|
-fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform? : Int, until_gone? : Bool, screen? : String, here? : String, h264? : Bool, os? : String, key_map? : String, keep_ctrl? : String, screens? : codec::Json, terminals? : codec::Json, in_tab? : Bool, tab_pads? : Bool, keep_screen? : Bool, net? : codec::Json) -> ScreenRig {
+fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform? : Int, until_gone? : Bool, screen? : String, here? : String, h264? : Bool, os? : String, key_map? : String, keep_ctrl? : String, screens? : codec::Json, terminals? : codec::Json, in_tab? : Bool, tab_pads? : Bool, keep_screen? : Bool, net? : codec::Json, comma? : Bool) -> ScreenRig {
   let w = match w { Some(x) => x, None => 390.0 }
   let h = match h { Some(x) => x, None => 844.0 }
   let dark = match dark { Some(x) => x, None => false }
@@ -62,6 +62,7 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
   let in_tab = match in_tab { Some(x) => x, None => false }
   let tab_pads = match tab_pads { Some(x) => x, None => false }
   let keep_screen = match keep_screen { Some(x) => x, None => false }
+  let comma = match comma { Some(x) => x, None => false }
 
   sfbase::reset()
   // this machine's station, as its host says (`here`); none by default
@@ -145,10 +146,10 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
         m.set("screenBitrate", codec::Json::Number(bitrate_.get().to_double(), Option::None))
       }
       if chroma444_.get() {
-        m.set("screenChroma444", codec::Json::True)
+        m.set("screenChroma444", codec::Json::String("on"))
       }
       if gamepad_mouse_.get() {
-        m.set("screenGamepadMouse", codec::Json::True)
+        m.set("screenGamepadMouse", codec::Json::String("on"))
       }
       if hold_menu_.get() {
         m.set("screenHoldMenu", codec::Json::String("on"))
@@ -190,14 +191,24 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
         _ => ()
       }
       match settings::field(Some(params), "screenChroma444") {
-        Some(codec::Json::True) => chroma444_.set(true)
-        Some(codec::Json::False) | Some(codec::Json::Null) => chroma444_.set(false)
-        _ => ()
+        Some(codec::Json::String("on")) => chroma444_.set(true)
+        Some(codec::Json::Null) => chroma444_.set(false)
+        Some(_) => {
+          calls.push((name, params, Option::None))
+          done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("invalid_params")), ("message", codec::Json::String("invalid:screenChroma444"))]))))
+          return
+        }
+        Option::None => ()
       }
       match settings::field(Some(params), "screenGamepadMouse") {
-        Some(codec::Json::True) => gamepad_mouse_.set(true)
-        Some(codec::Json::False) | Some(codec::Json::Null) => gamepad_mouse_.set(false)
-        _ => ()
+        Some(codec::Json::String("on")) => gamepad_mouse_.set(true)
+        Some(codec::Json::Null) => gamepad_mouse_.set(false)
+        Some(_) => {
+          calls.push((name, params, Option::None))
+          done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("invalid_params")), ("message", codec::Json::String("invalid:screenGamepadMouse"))]))))
+          return
+        }
+        Option::None => ()
       }
       match settings::field(Some(params), "screenHoldMenu") {
         Some(codec::Json::String("on")) => hold_menu_.set(true)
@@ -248,6 +259,7 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
       sf::begin(c) |> ignore
       c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
     }, tree=fn(root) {
+      sf::set_comma_look(comma)
       ui::set_tree_theme(sf::ui_theme_now)
       root.each(fn() {
         match sfbase::app.nav.top() {
@@ -954,11 +966,13 @@ test "the keys row floating on its side: as wide as its keys where they fit, in 
     let stage = collections::opt_unwrap(r.ui().stage_node).rect()
     let rects = collections::arr_map(screen_row_keys(), fn(k) { collections::opt_unwrap(collections::arr_iter(r.t.semantics()).find_first(fn(s) { s.label == k.name && s.role is view::Role::Button })).rect })
     let last = rects[rects.length() - 1]
+    let dismiss = collections::opt_unwrap(collections::arr_iter(r.t.semantics()).find_first(fn(s) { !s.hidden && s.label == tr("web-pages.terminal.hideKeyboard") && s.role is view::Role::Button })).rect
     { if !(close_to(cx + cw / 2.0, stage.0 + stage.2 / 2.0) && cx >= stage.0 && cx + cw <= stage.0 + stage.2) { panic("not in the middle at \{w}: \{cx}, \{cw}") } }
+    { if !(close_to(dismiss.0 + dismiss.2 + 4.0, cx + cw)) { panic("dismiss key not pinned at trailing edge at \{w}: \{dismiss.0} + \{dismiss.2} vs \{cx} + \{cw}") } }
     if w == 844.0 {
-      { if !(close_to(rects[0].0 - 4.0, cx) && close_to(last.0 + last.2 + 4.0, cx + cw)) { panic("not as wide as its keys: \{cw}") } }
+      { if !(close_to(rects[0].0 - 4.0, cx) && last.0 + last.2 < dismiss.0) { panic("not as wide as its keys: \{cw}") } }
     } else {
-      { if !(last.0 > cx + cw) { panic("it fits at \{w}") } }
+      { if !(last.0 > dismiss.0) { panic("it fits at \{w}") } }
     }
     let from = r.inputs().length()
     r.press_key(tr("android-misc.screen.key.right"))
@@ -1434,7 +1448,7 @@ test "a login field in focus while driving a tab: 用 1Password 填入; its logi
   if !(r.t.find("1Password 里没有 example.org 的登录") is Some(_)) { panic("assertion failed at screen_wbtest.mbt:1464: expected true") }
   screen_done(r.t)
   // (the host's 1Password let go of once the run is done: taken away before, the page lost its offer between two
-  // frames with nothing said, a frame painted from the last build showing it still, MBUI_TEST_FPS=24)
+  // frames with nothing said, a frame painted from the last build showing it still, INVAR_TEST_FPS=24)
   ui::fake_op.v = Option::None
 }
 
@@ -1671,7 +1685,7 @@ test "the device's picture pasted as PNG; past 8 MB said, not sent; a text-only 
   if !(r.t.find("图片过大，上限 8 MB") is Some(_)) { panic("assertion failed at screen_wbtest.mbt:1705: expected true") }
   if !(r.told("screen.clipboard").length() == 1) { panic("assert_eq failed at screen_wbtest.mbt:1706") }
   r.t.run_for(sf::toast_ms)
-  r.t.clipboard_gives_clip(ui::Clipboard::{ text: "", picture: .TooLarge, files: [] })
+  r.t.clipboard_gives_clip(ui::Clipboard::{ text: "", html: "", picture: .TooLarge, files: [], folders: [] })
   r.tap_label("粘贴手机剪贴板")
   r.t.draw()
   if !(r.t.find("图片过大，上限 8 MB") is Some(_)) { panic("assertion failed at screen_wbtest.mbt:1711: expected true") }
@@ -2442,7 +2456,7 @@ fn mic_said(r : ScreenRig, active : Bool, control? : Bool) -> Unit {
 
 ///|
 test "麦克风 on the bar only while something on the screen records it or this device's is shared: pressed, shared and told the core; opened again, told again" {
-  // (a browser's: its microphone taken, web/src/mbui/screen-peripherals.ts)
+  // (a browser's: its microphone taken, web/src/app/screen-peripherals.ts)
   let r = screen_rig(platform=4)
   r.live(others=[])
   let asked = tr("web-pages.screen.micAsked")
@@ -2652,6 +2666,33 @@ test "remote-screen floating notice cards keep full text, first-line alignment, 
     if !(r.t.corner_faults() == []) { panic("assert_eq failed at screen_wbtest.mbt:2813") }
     if !(r.t.first_line_faults() == []) { panic("assert_eq failed at screen_wbtest.mbt:2814") }
     if !(r.t.squeeze_faults() == []) { panic("assert_eq failed at screen_wbtest.mbt:2815") }
+    screen_done(r.t)
+  }
+
+  // 5. undriven_box on 360pt phone at 1.6x text scale: wraps inside stage with zero faults
+  {
+    let r = screen_rig(w=360.0, h=740.0, platform=2)
+    r.t.set_font_scale(1.6)
+    r.state(
+      "live",
+      control=false,
+      may=true,
+      others=[],
+      access=codec::Json::Object(collections::ordered_map_from_array([
+        ("capture", codec::Json::True),
+        ("control", codec::Json::False),
+        ("message", codec::Json::String("当前屏幕处于受限状态，请先在目标机器的「系统设置 › 隐私与安全性 › 辅助功能」里勾选允许控制后再试")),
+        ("app", codec::Json::String("stillfail-station")),
+      ])),
+    )
+    r.config()
+    r.frame(1000.0)
+    if !(r.t.find("辅助功能") is Some(_)) { panic("the permission instructions are missing") }
+    if !(r.sess().undriven() is Some(_)) { panic("undriven_box should be mounted") }
+    if !(r.t.audit() == []) { panic("undriven_box 1.6x audit failed: " + r.t.audit().join(" | ")) }
+    if !(r.t.corner_faults() == []) { panic("undriven_box 1.6x corner faults: " + r.t.corner_faults().join(" | ")) }
+    if !(r.t.first_line_faults() == []) { panic("undriven_box 1.6x first-line faults: " + r.t.first_line_faults().join(" | ")) }
+    if !(r.t.squeeze_faults() == []) { panic("undriven_box 1.6x squeeze faults: " + r.t.squeeze_faults().join(" | ")) }
     screen_done(r.t)
   }
 }
@@ -4302,6 +4343,23 @@ test "ui::on_reset clears screen_lease_settle_queued stranded by previous Tester
 }
 
 ///|
+test "remote screen paste preserves Chinese and emoji across small chunks" {
+  let line = "中文😀甲乙😀尾"
+  for limit in [1, 2, 3, 4] {
+    let mut joined = ""
+    for part in split_screen_text(line, limit) {
+      if part == "" || (utf16::len(part) > limit && !(limit == 1 && part == "😀")) {
+        panic("invalid screen chunk")
+      }
+      joined = joined + part
+    }
+    if joined != line {
+      panic("screen paste lost text")
+    }
+  }
+}
+
+///|
 test "remote screen keyboard paste splits single lines over 16384 UTF-16 code units without cutting surrogate pairs and toasts on refusal" {
   // Surrogate pair boundary check: 16383 ASCII chars + 1 emoji (2 UTF-16 code units) + "z"
   let big = utf16::str_repeat("a", 16383) + "😀z"
@@ -4339,5 +4397,792 @@ test "remote screen keyboard paste splits single lines over 16384 UTF-16 code un
   r.t.draw()
   if sfbase::toast_words() != "input rejected by station" {
     panic("expected refusal toast after screen.input error, got: " + sfbase::toast_words())
+  }
+}
+
+///|
+test "screen_node blocked states (pending/revoked) render cleanly, emit zero screen.view, audit clean, and respect Back/Escape/lone/in_tab" {
+  let check_case = fn(w : Double, h : Double, pending : Bool, lone : Bool, in_tab : Bool) {
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sf::presenters_reset()
+    sf::set_words(sfbase::fill)
+    let base = sffixture::fixture("settings")
+    sfbase::reset()
+    let opens = signals::ref_new(0)
+    let closes = signals::ref_new(0)
+    let src : sfbase::Source = sfbase::Source::{ ..base, stream: fn(name, _params, _bytes, _on_val, _done) {
+      if name == "screen.view" {
+        opens.v += 1
+        opens.v
+      } else {
+        0
+      }
+    } }
+    if pending {
+      sfbase::workspace_owner_invalidate("ws-1")
+    } else {
+      let revoked_snap = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("acct-a")), ("email", codec::Json::String("lin@example.com"))]))), ("loaded", codec::Json::True), ("workspaces", codec::Json::Array([])), ("ownedWorkspaces", codec::Json::Array([]))]))])
+      sfbase::workspace_owners_sync_json(Some(revoked_snap))
+    }
+    let at : sfbase::ScreenAt = sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "android:R5", title: "Pixel 9", until_gone: false }
+    let on_close : Option[() -> Unit] = if lone || in_tab {
+      Some(fn() { closes.v += 1 })
+    } else {
+      Option::None
+    }
+    if !lone && !in_tab {
+      sfbase::open_page(.Screen(at))
+    }
+    let t = ui::Tester::tree(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.grow(.Is(1.0), loc="src/sfpages/screen_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_wbtest_test.pion@stillfail") |> ignore
+      screen_node(root, src, at, fn() { sf::no_frame }, on_close?=on_close, in_tab=in_tab, loc="src/sfpages/screen_wbtest_test.pion@stillfail")
+    }, w=w, h=h, platform=0, keeps_sources=true, loc="src/sfpages/screen_wbtest_test.pion@stillfail")
+    t.draw()
+    t.draw()
+    let tag = "w=" + w.to_string() + " pending=" + pending.to_string() + " lone=" + lone.to_string() + " in_tab=" + in_tab.to_string()
+    if opens.v != 0 {
+      panic(tag + ": expected 0 screen.view calls, got " + opens.v.to_string())
+    }
+    let want_text = if pending { sf::t("common.connecting") } else { sf::t("android-misc.screen.denied") }
+    if !(t.find(want_text) is Some(_)) {
+      panic(tag + ": missing expected text " + want_text)
+    }
+    let find_back = fn() -> Option[(Double, Double)] {
+      let lbl = sf::t("common.back")
+      for s in t.semantics() {
+        if s.label == lbl && !s.hidden {
+          let (x, y, bw, bh) = s.rect
+          return Some((x + bw / 2.0, y + bh / 2.0))
+        }
+      }
+      Option::None
+    }
+
+    if lone || in_tab {
+      if find_back() is Some(_) {
+        panic(tag + ": Back button must be omitted")
+      }
+    } else {
+      if !(find_back() is Some(_)) {
+        panic(tag + ": missing Back button")
+      }
+    }
+    {
+      let findings = t.audit()
+      if findings != [] {
+        panic(tag + ": audit failed: " + findings.join("; "))
+      }
+    }
+    t.key(ui::key_escape)
+    t.draw()
+    if lone || in_tab {
+      if closes.v != 0 {
+        panic(tag + ": Escape must not invoke on_close")
+      }
+    } else {
+      if sfbase::app.nav.top() is sfbase::Page::Screen(_) {
+        panic(tag + ": Escape must close screen page")
+      }
+      // Re-open and test tapping Back button
+      sfbase::open_page(.Screen(at))
+      t.draw()
+      match find_back() {
+        Some((x, y)) => t.tap(x, y)
+        Option::None => panic(tag + ": missing Back button before tap")
+      }
+      t.draw()
+      if sfbase::app.nav.top() is sfbase::Page::Screen(_) {
+        panic(tag + ": Back button must close screen page")
+      }
+    }
+    ui::run_let_go()
+  }
+  for pending in [true, false] {
+    check_case(900.0, 600.0, pending, false, false)
+    check_case(390.0, 844.0, pending, false, false)
+    check_case(900.0, 600.0, pending, true, false)
+    check_case(900.0, 600.0, pending, false, true)
+  }
+}
+
+///|
+let away_why : String = "请在 station 上启动模拟器或重新连接手机。设备恢复后会自动打开此屏幕。"
+
+///|
+test "an Android device disconnected: said with why and 重新打开, out of 全屏; pressed, connecting on a view of its own; shown again, looked for once more" {
+  let r = screen_rig(screen="android:emulator-5554")
+  r.live()
+  r.ui().full.set(true)
+  r.t.draw()
+  r.state("away", others=[], message=away_why)
+  if !(r.t.find("安卓设备已断开连接") is Some(_)) { panic("the headline says the device went") }
+  if !(r.t.find(away_why) is Some(_)) { panic("why, and what to do, said") }
+  if !(r.t.find("重新打开") is Some(_)) { panic("重新打开 offered") }
+  if r.ui().full.untracked() { panic("out of 全屏") }
+  // (its call still open: nothing opened or let go of by itself)
+  if !(r.told("screen.view").length() == 1 && r.cancelled.is_empty()) { panic("kept open") }
+  r.t.tap_text("重新打开")
+  r.t.run_for(sf::later_ms)
+  if !(r.told("screen.view").length() == 2 && r.cancelled.length() == 1) { panic("let go of and opened anew") }
+  if !(r.t.find(sf::t("common.connecting")) is Some(_)) { panic("said connecting") }
+  if !(r.t.find("安卓设备已断开连接") is Option::None) { panic("not still saying how the last one was") }
+  r.state("away", others=[], message=away_why)
+  r.t.app_state(false, false)
+  r.t.draw()
+  r.t.app_state(true, true)
+  r.t.draw()
+  if !(r.told("screen.view").length() == 3 && r.cancelled.length() == 2) { panic("shown again, looked for once more") }
+  screen_done(r.t)
+}
+
+///|
+test "a screen opened until it is gone goes back by itself once its Android device is disconnected" {
+  let r = screen_rig(screen="android:emulator-5554", until_gone=true)
+  r.live()
+  r.state("away", others=[], message=away_why)
+  nav_rested(r.t)
+  if sfbase::app.nav.top() is sfbase::Page::Screen(_) { panic("gone back") }
+  r.t.draw()
+  screen_done(r.t)
+}
+
+///|
+/// A view's `state` as the core says it of a device back, nothing yet seen of it.
+fn back_state(r : ScreenRig) -> Unit {
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(collections::ordered_map_from_array([("phase", codec::Json::String("connecting")), ("title", codec::Json::String("Pixel Tablet")), ("control", codec::Json::True), ("may", codec::Json::True), ("others", codec::Json::Array([])), ("line", codec::Json::String("控制"))])))])))
+}
+
+///|
+test "an Android device back after it was disconnected: no size nor picture of the one before, what was done to that view not said of this one; a person's 只看 kept" {
+  for case_ in ["passive", "chosen", "pressed"] {
+    let r = screen_rig(screen="android:emulator-5554")
+    r.live()
+    r.frame(1000.0)
+    if case_ == "chosen" {
+      control_chosen(r.sess(), r.ui(), false)
+    }
+    r.state("live", control=false, more=collections::ordered_map_from_array([("watchOnly", codec::Json::Number(1.0, Option::None))]))
+    r.state("away", others=[], control=false, message=away_why, more=collections::ordered_map_from_array([("watchOnly", codec::Json::Number(1.0, Option::None))]))
+    if !(r.sess().frame_size() is Some(_)) { panic(case_ + ": the last frame stays under the dark") }
+    if case_ == "pressed" {
+      r.t.tap_text("重新打开")
+      r.t.run_for(sf::later_ms)
+    }
+    back_state(r)
+    let s = r.sess()
+    if !(s.frame_size() is Option::None) { panic(case_ + ": the size of the one before") }
+    if s.shown_any { panic(case_ + ": the picture of the one before") }
+    if case_ == "chosen" {
+      if !(s.wants_control == Some(false)) { panic(case_ + ": their own 只看 kept") }
+    } else if !(s.wants_control is Option::None) {
+      panic(case_ + ": made to only look on the one before")
+    }
+    r.config()
+    r.frame(1.0)
+    if !(r.sess().frame_size() is Some(_) && r.sess().shown_any) { panic(case_ + ": its own picture shown") }
+    screen_done(r.t)
+  }
+}
+
+///|
+let away_sim_why : String = "请在 station 上启动模拟器。启动后会自动打开此屏幕。"
+
+///|
+test "an iOS Simulator stopped: said with simulator headline, why and 重新打开, out of 全屏; pressed, connecting anew; shown again, looked for once more" {
+  let r = screen_rig(screen="simulator:00000000-0000-0000-0000-000000000001")
+  r.live()
+  r.ui().full.set(true)
+  r.t.draw()
+  r.state("away", others=[], message=away_sim_why)
+  if !(r.t.find("模拟器已关闭") is Some(_)) { panic("the headline says the simulator stopped") }
+  if !(r.t.find("安卓设备已断开连接") is Option::None) { panic("must not show Android headline") }
+  if !(r.t.find(away_sim_why) is Some(_)) { panic("why, and what to do, said") }
+  if !(r.t.find("重新打开") is Some(_)) { panic("重新打开 offered") }
+  if r.ui().full.untracked() { panic("out of 全屏") }
+  if !(r.told("screen.view").length() == 1 && r.cancelled.is_empty()) { panic("kept open") }
+  r.t.tap_text("重新打开")
+  r.t.run_for(sf::later_ms)
+  if !(r.told("screen.view").length() == 2 && r.cancelled.length() == 1) { panic("let go of and opened anew") }
+  if !(r.t.find(sf::t("common.connecting")) is Some(_)) { panic("said connecting") }
+  if !(r.t.find("模拟器已关闭") is Option::None) { panic("not still saying how the last one was") }
+  r.state("away", others=[], message=away_sim_why)
+  r.t.app_state(false, false)
+  r.t.draw()
+  r.t.app_state(true, true)
+  r.t.draw()
+  if !(r.told("screen.view").length() == 3 && r.cancelled.length() == 2) { panic("shown again, looked for once more") }
+  screen_done(r.t)
+}
+
+///|
+test "an iOS Simulator back after it stopped: no size nor picture of the one before, passive watchOnly cleared; a person's 只看 kept" {
+  for case_ in ["passive", "chosen", "pressed"] {
+    let r = screen_rig(screen="simulator:00000000-0000-0000-0000-000000000001")
+    r.live()
+    r.frame(1000.0)
+    if case_ == "chosen" {
+      control_chosen(r.sess(), r.ui(), false)
+    }
+    r.state("live", control=false, more=collections::ordered_map_from_array([("watchOnly", codec::Json::Number(1.0, Option::None))]))
+    r.state("away", others=[], control=false, message=away_sim_why, more=collections::ordered_map_from_array([("watchOnly", codec::Json::Number(1.0, Option::None))]))
+    if !(r.sess().frame_size() is Some(_)) { panic(case_ + ": the last frame stays under the dark") }
+    if case_ == "pressed" {
+      r.t.tap_text("重新打开")
+      r.t.run_for(sf::later_ms)
+    }
+    back_state(r)
+    let s = r.sess()
+    if !(s.frame_size() is Option::None) { panic(case_ + ": the size of the one before") }
+    if s.shown_any { panic(case_ + ": the picture of the one before") }
+    if case_ == "chosen" {
+      if !(s.wants_control == Some(false)) { panic(case_ + ": their own 只看 kept") }
+    } else if !(s.wants_control is Option::None) {
+      panic(case_ + ": made to only look on the one before")
+    }
+    r.config()
+    r.frame(1.0)
+    if !(r.sess().frame_size() is Some(_) && r.sess().shown_any) { panic(case_ + ": its own picture shown") }
+    screen_done(r.t)
+  }
+}
+
+///|
+test "a screen opened until it is gone goes back by itself once its iOS Simulator stops" {
+  let r = screen_rig(screen="simulator:00000000-0000-0000-0000-000000000001", until_gone=true)
+  r.live()
+  r.state("away", others=[], message=away_sim_why)
+  nav_rested(r.t)
+  if sfbase::app.nav.top() is sfbase::Page::Screen(_) { panic("gone back") }
+  r.t.draw()
+  screen_done(r.t)
+}
+
+///|
+test "a simulator back after it stopped resets per-boot DebugLogs state, recording returns to 录屏, logs restart from 0, and stale in-flight log reply is ignored" {
+  for case_ in ["auto", "pressed"] {
+    let r = screen_rig(screen="simulator:00000000-0000-0000-0000-000000000001")
+    r.live()
+    let d = r.ui().logs
+    let log_calls : Array[(Double, (Result[codec::Json, codec::Json]) -> Unit)] = []
+    let kept_call = r.sess().src.call
+    let src_with_logs : sfbase::Source = sfbase::Source::{ ..r.sess().src, call: fn(name, params, done) {
+      if name == "screen.logs" {
+        log_calls.push((settings::number(Some(params), "after"), done))
+      } else {
+        kept_call(name, params, done)
+      }
+    } }
+    let s_logs = ScreenSess::{ ..r.sess(), src: src_with_logs }
+    // Populate old boot state on DebugLogs (plus keep user-chosen tab/shown and existing lines)
+    d.after = 450.0
+    let old_line = DebugLine::{ at: "10:00:00", level: "Default", app: "App", words: "old boot" }
+    d.lines.set([old_line])
+    d.tab.set(1)
+    d.shown.set(true)
+    d.recording.set(true)
+    d.settings_asked = true
+    d.settings.set(Some(codec::Json::Object(collections::ordered_map_from_array([("recording", codec::Json::True), ("enrolled", codec::Json::True)]))))
+    d.tidy_bar.set(true)
+    d.enrolled.set(Some(true))
+    d.pose_asked.set(1)
+    d.half_open = true
+    d.shot_said = true
+    d.relaunch_said = "relaunched"
+    d.acted.set("old action")
+    d.failed.set("old failure")
+    d.buttons_held.set("home", true)
+    // Start an in-flight log request BEFORE shutdown
+    let mut answered_old = false
+    debug_logs_ask(s_logs, d, fn() { answered_old = true })
+    if !(log_calls.length() == 1 && log_calls[0].0 == 450.0) { panic(case_ + ": old log ask used after=450") }
+    if !debug_going(d) { panic(case_ + ": recording before stop") }
+    r.state("away", others=[], message=away_sim_why)
+    if case_ == "pressed" {
+      r.t.tap_text("重新打开")
+      r.t.run_for(sf::later_ms)
+    } else {
+      back_state(r)
+    }
+    // Stale pre-reboot log reply returns next=999: must NOT restore after
+    (log_calls[0].1)(Ok(codec::Json::Object(collections::ordered_map_from_array([("next", codec::Json::Number(999.0, Option::None)), ("lines", codec::Json::Array([]))]))))
+    if !answered_old { panic(case_ + ": answered callback still fires to keep polling alive") }
+    if !(d.after == 0.0) { panic(case_ + ": log cursor reset to 0 and stale reply ignored") }
+    if debug_going(d) { panic(case_ + ": recording button returns to 录屏") }
+    if d.settings.untracked() is Some(codec::Json::Object(_)) { panic(case_ + ": settings of before let go of") }
+    if d.tidy_bar.untracked() { panic(case_ + ": tidy_bar reset") }
+    if !(d.enrolled.untracked() is Option::None) { panic(case_ + ": enrolled reset") }
+    if !(d.pose_asked.untracked() == -1 && !d.half_open) { panic(case_ + ": pose reset") }
+    if !(d.buttons_held.is_empty()) { panic(case_ + ": buttons_held cleared") }
+    if d.shot_said || d.relaunch_said != "" || d.acted.untracked() != "" || d.failed.untracked() != "" { panic(case_ + ": transient messages cleared") }
+    // User-chosen panel/tab state and existing lines preserved
+    if !(d.tab.untracked() == 1 && d.shown.untracked() && d.lines.untracked().length() == 1 && d.lines.untracked()[0] == old_line) { panic(case_ + ": user choices and lines kept") }
+    // Next log ask starts from after=0
+    debug_logs_ask(s_logs, d, fn() { () })
+    if !(log_calls.length() == 2 && log_calls[1].0 == 0.0) { panic(case_ + ": next log ask restarts from after=0") }
+    screen_done(r.t)
+  }
+}
+
+///|
+test "a simulator back after it stopped has its settings read again where they were shown, and again after a read that failed; an answer about an app from before is not said" {
+  let r = screen_rig(screen="simulator:00000000-0000-0000-0000-000000000001")
+  r.live()
+  let s = r.sess()
+  let d = r.ui().logs
+  let asked = fn() -> Int {
+    let mut n = 0
+    for c in r.calls { if c.0 == "screen.settings" { n += 1 } }
+    n
+  }
+  let dark = codec::Json::Object(collections::ordered_map_from_array([("appearance", codec::Json::String("dark"))]))
+  let light = codec::Json::Object(collections::ordered_map_from_array([("appearance", codec::Json::String("light"))]))
+  // never shown: none read as it is back
+  r.state("away", others=[], message=away_sim_why)
+  back_state(r)
+  if asked() != 0 { panic("settings nobody looked at were read") }
+  r.live()
+  // shown before it stopped, its tab open meanwhile: read anew by itself
+  r.answer.v = fn(name, _) { if name == "screen.settings" { Some(Ok(dark)) } else { Option::None } }
+  debug_settings_once(s, d)
+  if asked() != 1 { panic("settings read as they show") }
+  // an app started again just before it stops, answered once it is back
+  let late : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let kept_call = s.src.call
+  let slow : sfbase::Source = sfbase::Source::{ ..s.src, call: fn(name, params, done) { if name == "screen.relaunch" { late.push(done) } else { kept_call(name, params, done) } } }
+  debug_relaunch(ScreenSess::{ ..s, src: slow }, d, "com.example.app", "App")
+  let told = d.told.untracked()
+  r.state("away", others=[], message=away_sim_why)
+  r.answer.v = fn(name, _) { if name == "screen.settings" { Some(Ok(light)) } else { Option::None } }
+  back_state(r)
+  if asked() != 2 { panic("settings shown are read again as it is back: \{asked()}") }
+  if settings::text(d.settings.untracked(), "appearance") != "light" { panic("the settings it has now") }
+  late[0](Ok(codec::Json::Null))
+  if d.relaunch_said != "" || d.told.untracked() != told { panic("an answer from before it stopped is not said") }
+  r.live()
+  // still starting, its read refused: read again as they show next
+  r.state("away", others=[], message=away_sim_why)
+  r.answer.v = fn(name, _) { if name == "screen.settings" { Some(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("still starting"))])))) } else { Option::None } }
+  back_state(r)
+  if asked() != 3 || d.settings_asked { panic("a read that failed may be asked again") }
+  r.answer.v = fn(name, _) { if name == "screen.settings" { Some(Ok(dark)) } else { Option::None } }
+  debug_settings_once(s, d)
+  if asked() != 4 || settings::text(d.settings.untracked(), "appearance") != "dark" { panic("read again as they show") }
+  screen_done(r.t)
+}
+
+///|
+test "screen over state renders two centered blocks on native canvas (zero veil/glass/icon) across light, dark, full, in_tab, and phases; reconnecting keeps faded frame and pill" {
+  let was_comma = sf::comma_look_now()
+  let assert_no_veil = fn(drawn : Array[view::Drawn], ctx : String) -> String {
+    let veil = ui::tree_theme().color(.Veil)
+    let veil_deep = ui::tree_theme().color(.VeilDeep)
+    for d in drawn {
+      if d.w >= 100.0 && d.h >= 100.0 && (d.ground == veil || d.ground == veil_deep || d.glass is Some(_)) {
+        return ctx + ": unexpected veil/glass rect ground=\{d.ground}"
+      }
+    }
+    ""
+  }
+  let find_words = fn(drawn : Array[view::Drawn], want : String) -> Option[view::Drawn] {
+    for d in drawn {
+      if d.words == want {
+        return Some(d)
+      }
+    }
+    Option::None
+  }
+  let find_btn_rect = fn(t : ui::Tester, label : String) -> Option[(Double, Double, Double, Double)] {
+    for s in t.semantics() {
+      if !s.hidden && s.role == view::Role::Button && s.label == label {
+        return Some(s.rect)
+      }
+    }
+    Option::None
+  }
+  let find_btn_ground = fn(drawn : Array[view::Drawn], br : (Double, Double, Double, Double)) -> Option[Int64] {
+    for d in drawn {
+      if d.ground != 0L && (d.x - br.0).abs() <= 1.0 && (d.y - br.1).abs() <= 1.0 && (d.w - br.2).abs() <= 1.0 && (d.h - br.3).abs() <= 1.0 {
+        return Some(d.ground)
+      }
+    }
+    Option::None
+  }
+  let assert_no_over_icon = fn(drawn : Array[view::Drawn], td : view::Drawn, br_top : Double, ctx : String) -> String {
+    for d in drawn {
+      let in_x = d.x >= td.x - 40.0 && d.x + d.w <= td.x + td.w + 40.0
+      let in_band = d.y >= td.y - 80.0 && d.y + d.h <= br_top - 4.0
+      let is_square = (d.w - d.h).abs() <= 2.0 && d.w >= 12.0 && d.w <= 56.0
+      if in_x && in_band && is_square && d.words == "" {
+        return ctx + ": unexpected icon rect (\{d.x},\{d.y},\{d.w}x\{d.h})"
+      }
+    }
+    ""
+  }
+  let mut err = ""
+
+  // Case 1: ended in Comma light, dark, and full=true (ground returns to .Bg, zero veil/glass/icon, 16/13pt centered 2-block rhythm, .Plain alone button)
+  let msg = "设备已断开连接，请检查设备状态后重试"
+  for dark in [false, true] {
+    let r = screen_rig(w=390.0, h=844.0, dark=dark, screen="android:emu-5554", comma=true)
+    let sim_more : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("kind", codec::Json::String("simulator"))])
+    r.state("live", more=sim_more)
+    r.config()
+    r.frame(1.0)
+    r.state("ended", message=msg, more=sim_more)
+    r.finish()
+    let bg_ink = ui::tree_theme().color(.Bg)
+    let theater_ink = ui::tree_theme().color(.Theater)
+    let drawn_upright = collections::opt_unwrap(ui::view_tree()).drawn()
+    if err == "" {
+      err = assert_no_veil(drawn_upright, "ended upright dark=\{dark}")
+    }
+    if err == "" && !r.t.drawn_glass().is_empty() {
+      err = "ended upright dark=\{dark}: expected 0 drawn_glass instances"
+    }
+    if err == "" && (ui::tree_theme().text_size(.Xl).0 != 16.0 || ui::tree_theme().text_size(.Sm).0 != 13.0) {
+      err = "ended upright dark=\{dark}: expected fixed .Xl=16.0 and .Sm=13.0 on touch"
+    }
+    r.ui().full.set(true)
+    r.finish()
+    let drawn = collections::opt_unwrap(ui::view_tree()).drawn()
+    if err == "" {
+      err = assert_no_veil(drawn, "ended full dark=\{dark}")
+    }
+    // In full=true only the small top-right folded tools button may use floating glass, never the stage/over state.
+    let full_glass = r.t.drawn_glass()
+    if err == "" && full_glass.length() > 1 {
+      err = "ended full dark=\{dark}: expected at most 1 glass capsule (tools button), got \{full_glass.length()}"
+    }
+    for g in full_glass {
+      if err == "" && !(g.0 >= 300.0 && g.1 <= 60.0 && g.2 <= 60.0 && g.3 <= 60.0) {
+        err = "ended full dark=\{dark}: unexpected glass rect (\{g.0},\{g.1},\{g.2},\{g.3})"
+      }
+    }
+    // Page root ground must return to .Bg even when u.full is true
+    let mut saw_bg = false
+    let mut saw_theater = false
+    for d in drawn {
+      if d.w >= 380.0 && d.h >= 800.0 {
+        if d.ground == bg_ink {
+          saw_bg = true
+        }
+        if d.ground == theater_ink {
+          saw_theater = true
+        }
+      }
+    }
+    if err == "" && (!saw_bg || saw_theater) {
+      err = "ended full=true dark=\{dark}: expected root ground .Bg (saw_bg=\{saw_bg}, saw_theater=\{saw_theater})"
+    }
+    match (find_words(drawn, "已结束"), find_words(drawn, msg), find_btn_rect(r.t, "重新打开")) {
+      (Some(td), Some(wd), Some(br)) => {
+        if err == "" {
+          err = assert_no_over_icon(drawn, td, br.1, "ended dark=\{dark}")
+        }
+        if err == "" && (!td.words_center || !wd.words_center) {
+          err = "ended dark=\{dark}: expected centered title and note via TextStyle.center"
+        }
+        let tcx = td.x + td.w / 2.0
+        let wcx = wd.x + wd.w / 2.0
+        let bcx = br.0 + br.2 / 2.0
+        if err == "" && ((tcx - 195.0).abs() > 1.5 || (wcx - 195.0).abs() > 1.5 || (bcx - 195.0).abs() > 1.5) {
+          err = "ended dark=\{dark}: center mismatch title=\{tcx} note=\{wcx} btn=\{bcx} want=195.0"
+        }
+        if err == "" && !(td.h > wd.h) {
+          err = "ended dark=\{dark}: expected title line height (\{td.h}) > note line height (\{wd.h})"
+        }
+        let title_note_gap = wd.y - (td.y + td.h)
+        let note_btn_gap = br.1 - (wd.y + wd.h)
+        if err == "" && title_note_gap > 8.0 {
+          err = "ended dark=\{dark}: title-to-note gap too large (\{title_note_gap} > 8.0)"
+        }
+        if err == "" && note_btn_gap < 16.0 {
+          err = "ended dark=\{dark}: note-to-button gap too small (\{note_btn_gap} < 16.0)"
+        }
+        let want_plain = sf::theme().p.canvas
+        match find_btn_ground(drawn, br) {
+          Some(bg) => if err == "" && (bg == sf::theme().p.text || bg != want_plain) {
+            err = "ended dark=\{dark}: expected standalone 重新打开 to use .Plain ground (\{want_plain}), got \{bg}"
+          }
+          Option::None => if err == "" { err = "ended dark=\{dark}: missing drawn background for 重新打开" }
+        }
+      }
+      _ => if err == "" { err = "ended dark=\{dark}: missing 已结束 title, note, or 重新打开 button" }
+    }
+    screen_done(r.t)
+  }
+
+  // Case 2: denied with macOS grants shows access.message without duplicating s.message(); desktop 16/13pt fixed, centered, guide (.Ink) left of 重新打开 (.Plain)
+  sf::set_dark(Some(false))
+  let r_den = screen_rig(w=1200.0, h=800.0, platform=0, comma=true)
+  let den_access_msg = "请在系统设置里允许后重新打开。"
+  r_den.state("denied", message="此 Mac 尚未允许录屏。", access=codec::Json::Object(collections::ordered_map_from_array([
+    ("capture", codec::Json::False),
+    ("control", codec::Json::False),
+    ("message", codec::Json::String(den_access_msg)),
+  ])))
+  r_den.finish()
+  let d_den = collections::opt_unwrap(ui::view_tree()).drawn()
+  if err == "" {
+    err = assert_no_veil(d_den, "denied")
+  }
+  if err == "" && (ui::tree_theme().text_size(.Xl).0 != 16.0 || ui::tree_theme().text_size(.Sm).0 != 13.0) {
+    err = "denied desktop: expected fixed .Xl=16.0 and .Sm=13.0 on desktop"
+  }
+  if err == "" && find_words(d_den, den_access_msg) is Option::None {
+    err = "denied: expected access.message to be drawn"
+  }
+  if err == "" && find_words(d_den, "此 Mac 尚未允许录屏。") is Some(_) {
+    err = "denied: expected redundant s.message() not to be drawn when access.message is present"
+  }
+  match (find_words(d_den, "暂时无法查看此屏幕"), find_words(d_den, den_access_msg), find_btn_rect(r_den.t, "前往权限设置"), find_btn_rect(r_den.t, "重新打开")) {
+    (Some(td), Some(wd), Some(gb), Some(ab)) => {
+      if err == "" {
+        err = assert_no_over_icon(d_den, td, gb.1, "denied desktop")
+      }
+      if err == "" && !(gb.0 < ab.0) {
+        err = "denied desktop: expected 前往权限设置 (\{gb.0}) before 重新打开 (\{ab.0})"
+      }
+      if err == "" && (!td.words_center || !wd.words_center) {
+        err = "denied desktop: expected centered title and note"
+      }
+      let tcx = td.x + td.w / 2.0
+      let wcx = wd.x + wd.w / 2.0
+      let row_cx = (gb.0 + ab.0 + ab.2) / 2.0
+      if err == "" && ((tcx - 600.0).abs() > 1.5 || (wcx - 600.0).abs() > 1.5 || (row_cx - 600.0).abs() > 1.5) {
+        err = "denied desktop: center mismatch title=\{tcx} note=\{wcx} row=\{row_cx} want=600.0"
+      }
+      if err == "" && find_btn_ground(d_den, gb) != Some(sf::theme().p.text) {
+        err = "denied desktop: expected blocking guide 前往权限设置 to use .Ink ground"
+      }
+      if err == "" && find_btn_ground(d_den, ab) != Some(sf::theme().p.canvas) {
+        err = "denied desktop: expected secondary 重新打开 to use .Plain ground"
+      }
+    }
+    _ => if err == "" { err = "denied: missing headline, access.message, 前往权限设置, or 重新打开 button" }
+  }
+  screen_done(r_den.t)
+
+  // Case 2b: in_tab=true non-simulator switches stage ground from .Faint (live) to .Bg (ended)
+  let r_tab = screen_rig(w=900.0, h=600.0, platform=0, screen="browser:tab-1", in_tab=true, comma=true)
+  r_tab.live()
+  let faint_ink = ui::tree_theme().color(.Faint)
+  let tab_bg = ui::tree_theme().color(.Bg)
+  let d_tab_live = collections::opt_unwrap(ui::view_tree()).drawn()
+  let mut tab_live_faint = false
+  for d in d_tab_live {
+    if d.w >= 800.0 && d.h >= 400.0 && d.ground == faint_ink {
+      tab_live_faint = true
+    }
+  }
+  if err == "" && !tab_live_faint {
+    err = "in_tab live: expected non-simulator stage ground .Faint"
+  }
+  r_tab.state("ended", message=msg)
+  r_tab.finish()
+  let d_tab_over = collections::opt_unwrap(ui::view_tree()).drawn()
+  let mut tab_over_bg = false
+  let mut tab_over_faint = false
+  for d in d_tab_over {
+    if d.w >= 800.0 && d.h >= 400.0 {
+      if d.ground == tab_bg {
+        tab_over_bg = true
+      }
+      if d.ground == faint_ink {
+        tab_over_faint = true
+      }
+    }
+  }
+  if err == "" && (!tab_over_bg || tab_over_faint) {
+    err = "in_tab ended: expected stage ground .Bg without .Faint (bg=\{tab_over_bg}, faint=\{tab_over_faint})"
+  }
+  screen_done(r_tab.t)
+
+  // Case 3: gone (deduped message, no buttons) renders single centered line with zero veil and zero icon
+  let r_gone = screen_rig(w=390.0, h=844.0, comma=true)
+  r_gone.state("gone", message="此屏幕已不存在")
+  r_gone.finish()
+  let d_gone = collections::opt_unwrap(ui::view_tree()).drawn()
+  if err == "" {
+    err = assert_no_veil(d_gone, "gone")
+  }
+  let mut gone_n = 0
+  for d in d_gone {
+    if d.words == "此屏幕已不存在" {
+      gone_n += 1
+    }
+  }
+  if err == "" && gone_n != 1 {
+    err = "gone: expected 此屏幕已不存在 drawn exactly once, got \{gone_n}"
+  }
+  if err == "" && r_gone.t.find("重新打开") is Some(_) {
+    err = "gone: must not offer 重新打开 button"
+  }
+  match find_words(d_gone, "此屏幕已不存在") {
+    Some(gd) => if err == "" {
+      err = assert_no_over_icon(d_gone, gd, gd.y + gd.h + 12.0, "gone")
+    }
+    Option::None => if err == "" { err = "gone: missing headline" }
+  }
+  screen_done(r_gone.t)
+
+  // Case 4: reconnecting (!phase_over) keeps the faded frame (alpha == 0.4) and waiting pill
+  let r_rec = screen_rig(w=1200.0, h=800.0, comma=true)
+  r_rec.live()
+  r_rec.state("reconnecting", message="正在重连…")
+  r_rec.t.run_for(sf::later_ms + 50.0)
+  r_rec.t.draw()
+  let d_rec = collections::opt_unwrap(ui::view_tree()).drawn()
+  if err == "" && find_words(d_rec, "正在重连…") is Option::None {
+    err = "reconnecting: missing waiting pill text"
+  }
+  let mut saw_faded_frame = false
+  for d in d_rec {
+    if d.w >= 200.0 && d.h >= 200.0 && (d.alpha - 0.4).abs() < 0.02 {
+      saw_faded_frame = true
+    }
+  }
+  if err == "" && !saw_faded_frame {
+    err = "reconnecting: expected faded previous frame (alpha=0.4)"
+  }
+  screen_done(r_rec.t)
+
+  // Case 5a: comma=false ended state also renders native canvas without veil/glass/icon
+  sf::set_dark(Some(false))
+  let r_plain = screen_rig(w=390.0, h=844.0, screen="android:emu-5554", comma=false)
+  let plain_sim : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("kind", codec::Json::String("simulator"))])
+  r_plain.state("live", more=plain_sim)
+  r_plain.config()
+  r_plain.frame(1.0)
+  r_plain.state("ended", message=msg, more=plain_sim)
+  r_plain.finish()
+  let d_plain = collections::opt_unwrap(ui::view_tree()).drawn()
+  if err == "" {
+    err = assert_no_veil(d_plain, "ended comma=false")
+  }
+  if err == "" && !r_plain.t.drawn_glass().is_empty() {
+    err = "ended comma=false: expected 0 drawn_glass instances"
+  }
+  match (find_words(d_plain, "已结束"), find_btn_rect(r_plain.t, "重新打开")) {
+    (Some(td), Some(br)) => {
+      if err == "" {
+        err = assert_no_over_icon(d_plain, td, br.1, "ended comma=false")
+      }
+      if err == "" && find_btn_ground(d_plain, br) == Some(sf::theme().p.text) {
+        err = "ended comma=false: standalone 重新打开 must not use .Ink ground"
+      }
+    }
+    _ => if err == "" { err = "ended comma=false: missing headline or 重新打开 button" }
+  }
+  screen_done(r_plain.t)
+
+  // Case 5b: ended -> live round-trip (screen_view exits full on !open_said -> 重新打开 restores frame & clears over state -> full=true restores .Theater)
+  let r_rt = screen_rig(w=390.0, h=844.0, dark=true, screen="android:emu-5554", comma=true)
+  let rt_sim : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("kind", codec::Json::String("simulator"))])
+  r_rt.state("live", more=rt_sim)
+  r_rt.config()
+  r_rt.frame(1.0)
+  r_rt.ui().full.set(true)
+  r_rt.t.draw()
+  r_rt.state("ended", message=msg, more=rt_sim)
+  r_rt.finish()
+  let rt_bg = ui::tree_theme().color(.Bg)
+  let rt_theater = ui::tree_theme().color(.Theater)
+  if err == "" && r_rt.ui().full.get() {
+    err = "ended->live: expected ended to exit full mode"
+  }
+  if err == "" && find_words(collections::opt_unwrap(ui::view_tree()).drawn(), "已结束") is Option::None {
+    err = "ended->live: expected 已结束 in ended phase"
+  }
+  r_rt.t.tap_text("重新打开")
+  r_rt.state("live", more=rt_sim)
+  r_rt.config()
+  r_rt.frame(1.0)
+  r_rt.ui().full.set(true)
+  r_rt.t.draw()
+  let d_rt_live = collections::opt_unwrap(ui::view_tree()).drawn()
+  if err == "" && find_words(d_rt_live, "已结束") is Some(_) {
+    err = "ended->live: screen_over_node headline still drawn after returning live"
+  }
+  let mut rt_saw_theater = false
+  let mut rt_saw_bg = false
+  let mut rt_saw_frame = false
+  for d in d_rt_live {
+    if d.w >= 380.0 && d.h >= 800.0 {
+      if d.ground == rt_theater {
+        rt_saw_theater = true
+      }
+      if d.ground == rt_bg {
+        rt_saw_bg = true
+      }
+    }
+    if d.w >= 200.0 && d.h >= 200.0 && d.ground == 0L && (d.alpha - 1.0).abs() < 0.02 {
+      rt_saw_frame = true
+    }
+  }
+  if err == "" && (!rt_saw_theater || rt_saw_bg || !rt_saw_frame) {
+    err = "ended->live full=true: expected .Theater ground and live frame layer (theater=\{rt_saw_theater}, bg=\{rt_saw_bg}, frame=\{rt_saw_frame})"
+  }
+  screen_done(r_rt.t)
+
+  sf::set_dark(Option::None)
+  sf::set_comma_look(was_comma)
+  if err != "" {
+    panic(err)
+  }
+}
+
+///|
+test "screen ended prefers s.message() over stale view-only access.message retained from live" {
+  let was_comma = sf::comma_look_now()
+  let stale_msg = "未允许控制，请到系统设置授权"
+  let end_msg = "agent 关掉了这个标签页"
+  let stale_access = codec::Json::Object(collections::ordered_map_from_array([
+    ("capture", codec::Json::True),
+    ("control", codec::Json::False),
+    ("message", codec::Json::String(stale_msg)),
+  ]))
+  let find_words = fn(drawn : Array[view::Drawn], want : String) -> Bool {
+    for d in drawn {
+      if d.words == want {
+        return true
+      }
+    }
+    false
+  }
+  let r = screen_rig(w=1200.0, h=800.0, platform=0, comma=true)
+  r.state("live", access=stale_access)
+  r.config()
+  r.frame(1.0)
+  r.state("ended", message=end_msg, access=stale_access)
+  r.finish()
+  let drawn = collections::opt_unwrap(ui::view_tree()).drawn()
+  let mut err = ""
+  if !find_words(drawn, end_msg) {
+    err = "ended with stale access: expected s.message() to be drawn"
+  }
+  if err == "" && find_words(drawn, stale_msg) {
+    err = "ended with stale access: stale access.message must not override s.message()"
+  }
+  screen_done(r.t)
+  // Empty s.message() still falls back to access.message
+  let r_fb = screen_rig(w=1200.0, h=800.0, platform=0, comma=true)
+  r_fb.state("live", access=stale_access)
+  r_fb.config()
+  r_fb.frame(1.0)
+  r_fb.state("ended", access=stale_access)
+  r_fb.finish()
+  let drawn_fb = collections::opt_unwrap(ui::view_tree()).drawn()
+  if err == "" && !find_words(drawn_fb, stale_msg) {
+    err = "ended with empty s.message(): expected fallback to access.message"
+  }
+  screen_done(r_fb.t)
+  sf::set_dark(Option::None)
+  sf::set_comma_look(was_comma)
+  if err != "" {
+    panic(err)
   }
 }

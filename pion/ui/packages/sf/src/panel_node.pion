@@ -1,5 +1,6 @@
 import "collections"
 import "headless"
+import "hostapi"
 import "motion"
 import "paint"
 import "signals"
@@ -59,7 +60,7 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
         way.go_ms(layer, 0.0, pop_out_ms_for(), ease=signals::untracked(fn() { pop_out_ease_for(layer) }), loc="src/controls/panel_node.pion@ui")
       } else {
         gate.go(layer, fn() {
-          way.go_ms(layer, 1.0, motion::pop_ms, loc="src/controls/panel_node.pion@ui")
+          way.go_ms(layer, 1.0, pop_in_ms_for(), loc="src/controls/panel_node.pion@ui")
           gate_fired.v = true
           match morph_open.v {
             Some(f) => {
@@ -83,6 +84,13 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
         pop_in_for(layer).at(p, p)
       }
     }
+    // Children reading previous-frame drawn rects (e.g. Comma segmented indicator) need one frame
+    // after the open scale finishes so they settle to the unscaled geometry.
+    layer.reacts(fn() { !layer.leaving() && way.shown(layer) >= 1.0 }, at_start=false, fn(settled) {
+      if settled {
+        ui::after_drawn_frame(fn() { if layer.alive() { hostapi::request_frame() } })
+      }
+    })
     // (a submenu row's menu in what it holds made in it: submenu_layer_lent)
     submenu_layer_lend(layer)
     // (hover cards opened inside this panel live in its modal layer, above its body and below higher serials/tips)
@@ -221,8 +229,9 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
               h.margin(view::Live::Is((-panel_pad, 0.0, -panel_pad, 0.0)), loc="src/controls/panel_node.pion@ui") |> ignore
               head(h) |> ignore
             }, loc="src/controls/panel_node.pion@ui")
+            // (not live: headed or not as it is made, its title then: a creation snapshot, untracked)
             Option::None =>
-            if headed() {
+            if signals::untracked(headed) {
               head(host).margin(view::Live::Is((-panel_pad, 0.0, -panel_pad, 0.0)), loc="src/controls/panel_node.pion@ui") |> ignore
             }
           }
@@ -305,6 +314,7 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
             // (its foot nodes, its words as far in as its look says)
             Some(f) =>
             host.box(fn(fv) {
+              x.bind_foot(fv)
               style_node(fv, fn() { panel_part_in(0.0, panel_pad) }, loc="src/controls/panel_node.pion@ui")
               fv.margin(.Is((-panel_pad, 0.0, -panel_pad, -panel_pad)), loc="src/controls/panel_node.pion@ui") |> ignore
               if own_alpha {
@@ -314,9 +324,11 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
                 fv.box(fn(r) { style_node(r, fn() { foot_rule().then(ui::style(mx=room(-panel_pad))) }, loc="src/controls/panel_node.pion@ui") }, loc="src/controls/panel_node.pion@ui") |> ignore
               }
               fv.box(fn(row) {
-                let at = if x.ruled { panel_corner_foot().then(ui::style(pt=room(paint::capsule_in(r_menu, button_height())))) } else { panel_corner_foot() }
+                let at = if x.ruled { panel_corner_foot().then(ui::style(pt=room(panel_foot_inset()))) } else { panel_corner_foot() }
                 style_node(row, fn() { panel_foot_at().then(at) }, in_row=false, loc="src/controls/panel_node.pion@ui")
                 row.wraps(.By(fn() { Some(ask_foot_lines()) }), loc="src/controls/panel_node.pion@ui") |> ignore
+                // (its look a wide panel's, as its body's: what its foot holds asks it, look_node, as a body's part does)
+                look_lent(row, Look::Wide)
                 f(row, close)
               }, loc="src/controls/panel_node.pion@ui")
               |> ignore
@@ -327,7 +339,8 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
         }
         if pill_morph_of(p) is Some(_) {
           p.box(fn(content) {
-            let hugs_here = x.tall > 0.0 && x.nodes.hugs && (x.nodes.hugs_wide || layout(layer.window_w()) is Layout::Small)
+            // (whether it hugs, read once as it is made (the window's layout then): a creation snapshot, untracked)
+            let hugs_here = x.tall > 0.0 && x.nodes.hugs && (x.nodes.hugs_wide || signals::untracked(fn() { layout(layer.window_w()) }) is Layout::Small)
             if x.tall > 0.0 && !hugs_here {
               content.grow(.Is(1.0), loc="src/controls/panel_node.pion@ui").shrink(.Is(1.0), loc="src/controls/panel_node.pion@ui").min_height(.Is(Some(0.0)), loc="src/controls/panel_node.pion@ui") |> ignore
             } else {
@@ -417,6 +430,8 @@ pub fn floating_sheet_nodes(body : (view::View, () -> Unit, () -> Bool) -> Unit,
     dock_first: false,
     focus: true,
     ruled: false,
+    foot_visible: None,
+    even_foot: false,
     fade_out_together: false,
     form: false,
     popover: false,
@@ -447,6 +462,10 @@ pub fn floating_sheet_nodes(body : (view::View, () -> Unit, () -> Bool) -> Unit,
       most: Option::None,
       flush: false,
       head_end: Option::None,
+      title_one_line: false,
+      solid_ground: Option::None,
+      compact_head: false,
+      close_on_words: false,
     },
   }), from)
 }

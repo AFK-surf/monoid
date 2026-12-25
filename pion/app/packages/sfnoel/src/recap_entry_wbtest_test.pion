@@ -1,0 +1,304 @@
+import "hostapi"
+import "sf"
+import "sfbase"
+import "ui"
+import "view"
+
+// Regression tests for cover-to-film direct entry handoff in `RecapNative`:
+// clicking Start (or pressing Space/Enter/R on cover) must enter "playing" immediately
+// with `entry_on` active, never entering the old retracting "opening" phase.
+
+fn recap_entry_recording_player(frames : Array[(Double, Recap3dFrame)]) -> Recap3dPlayer {
+  Recap3dPlayer::{
+    create: fn(_) { 1 },
+    resize: fn(_, _, _, _) { true },
+    render_to_rgba: fn(_, t, frame) {
+      frames.push((t, frame))
+      Some((2, 2, Bytes::new(16)))
+    },
+    dispose: fn(_) { },
+    step: None,
+  }
+}
+
+fn recap_entry_recording_async_player(frames : Array[(Double, Recap3dFrame)]) -> Recap3dPlayer {
+  Recap3dPlayer::{
+    create: fn(_) { 1 },
+    resize: fn(_, _, _, _) { true },
+    render_to_rgba: fn(_, _, _) { None },
+    dispose: fn(_) { },
+    step: Some(fn(_, _, _, _, t, frame) {
+      frames.push((t, frame))
+      .Ready(2, 2, Bytes::new(16))
+    }),
+  }
+}
+
+test "recap entry: toggle and R from cover enter playing immediately with entry_on under normal and reduced motion" {
+  for reduced in [false, true] {
+    for use_r_key in [false, true] {
+      recap_reset()
+      sfbase::christmas_recap_feature.set(true)
+      sf::set_words(sfbase::fill)
+      let frames : Array[(Double, Recap3dFrame)] = []
+      recap_register_3d_player(recap_entry_recording_player(frames))
+      let t = ui::Tester::new(
+        fn(_) { },
+        tree=fn(_) { },
+        w=1280.0,
+        h=800.0,
+        platform=0,
+        loc="src/sfnoel/recap_entry_wbtest_test.pion:40@stillfail",
+      )
+      t.set_reduce_motion(reduced)
+      t.draw()
+      let nat = match recap_native_new(true) {
+        Some(n) => n
+        None => panic("expected RecapNative")
+      }
+      // Advance cover idle clock to a non-zero phase.
+      let (idle0, cover0, op0) = nat.step(0.1)
+      let (idle1, cover1, op1) = nat.step(0.1)
+      if !cover0 || !cover1 || op0 != 1.0 || op1 != 1.0 || (idle1 - 0.2).abs() > 1.0e-9 || idle0 <= 0.0 {
+        panic("expected cover frames advancing idle clock, got \{idle1} cover=\{cover1}")
+      }
+      let expected_idle = nat.idle
+      if use_r_key {
+        let handled = recap_native_key(nat, view::Key::{ code: 1000 + 82, mods: 0, at: 0.0 }, fn() { })
+        if !handled {
+          panic("expected key R to be handled")
+        }
+      } else {
+        nat.toggle()
+      }
+      if nat.mode.untracked() != "playing" {
+        panic("expected immediate playing mode (never opening), got \{nat.mode.untracked()}")
+      }
+      if !nat.entry_on || (nat.entry_idle - expected_idle).abs() > 1.0e-9 || nat.entry_start != 0.0 {
+        panic("expected entry_on=true entry_idle=\{expected_idle} entry_start=0.0")
+      }
+      let (t0, c0, o0) = nat.step(0.016)
+      if c0 || o0 != 1.0 || t0 < 0.0 {
+        panic("first step after start must emit non-cover frame with opacity 1.0, got (\{t0}, \{c0}, \{o0})")
+      }
+      recap_unregister_3d_player()
+      recap_reset()
+    }
+  }
+}
+
+test "recap entry: draw and draw_step forward entry fields while active and clear on cover" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let sync_frames : Array[(Double, Recap3dFrame)] = []
+  let p_sync = recap_entry_recording_player(sync_frames)
+  recap_register_3d_player(p_sync)
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(_) { },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_entry_wbtest_test.pion:93@stillfail",
+  )
+  t.draw()
+  let prev_host = hostapi::host_ext()
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+
+  let nat = match recap_native_new(true) {
+    Some(n) => n
+    None => panic("expected RecapNative")
+  }
+  nat.handle = 1
+  nat.target = Some(ui::ShaderTarget::new(2, 2))
+  let _ = nat.step(0.1)
+  let _ = nat.step(0.1)
+  let saved_idle = nat.idle
+  // Cover frame must have has_entry = false.
+  if !nat.draw(p_sync, 1280.0, 800.0, 1.0, (saved_idle, true, 1.0)) {
+    panic("cover draw failed")
+  }
+  if sync_frames.length() != 1 || sync_frames[0].1.has_entry {
+    panic("cover frame must not carry has_entry")
+  }
+  // Start from cover: draw() must forward has_entry=true, entry_idle=saved_idle, entry_start=0.0.
+  nat.toggle()
+  if !nat.draw(p_sync, 1280.0, 800.0, 1.0, (0.0, false, 1.0)) {
+    panic("playing draw failed")
+  }
+  if sync_frames.length() != 2 || !sync_frames[1].1.has_entry || (sync_frames[1].1.entry_idle - saved_idle).abs() > 1.0e-9 || sync_frames[1].1.entry_start != 0.0 {
+    panic("playing sync draw must forward entry fields")
+  }
+
+  // Async draw_step() must forward the same fields.
+  let async_frames : Array[(Double, Recap3dFrame)] = []
+  let p_async = recap_entry_recording_async_player(async_frames)
+  let step_fn = match p_async.step {
+    Some(f) => f
+    None => panic("expected step_fn")
+  }
+  match nat.draw_step(step_fn, 1280.0, 800.0, 1.0, (0.25, false, 1.0)) {
+    .Ready(_, _, _) => ()
+    _ => panic("expected Ready from async draw_step")
+  }
+  if async_frames.length() != 1 || !async_frames[0].1.has_entry || (async_frames[0].1.entry_idle - saved_idle).abs() > 1.0e-9 || async_frames[0].1.entry_start != 0.0 {
+    panic("playing async draw_step must forward entry fields")
+  }
+  match nat.draw_step(step_fn, 1280.0, 800.0, 1.0, (saved_idle, true, 1.0)) {
+    .Ready(_, _, _) => ()
+    _ => panic("expected Ready from cover async draw_step")
+  }
+  if async_frames.length() != 2 || async_frames[1].1.has_entry {
+    panic("cover async draw_step must have has_entry=false")
+  }
+
+  hostapi::set_host_ext(prev_host)
+  recap_unregister_3d_player()
+  recap_reset()
+}
+
+test "recap entry: pause/resume preserves entry; seek, replay, open_year, and t >= 5.55 clear entry" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  recap_register_3d_player(recap_entry_recording_player([]))
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(_) { },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_entry_wbtest_test.pion:163@stillfail",
+  )
+  t.draw()
+
+  let nat = match recap_native_new(true) {
+    Some(n) => n
+    None => panic("expected RecapNative")
+  }
+  nat.idle = 1.75
+  nat.toggle()
+  if !nat.entry_on || (nat.entry_idle - 1.75).abs() > 1.0e-9 || nat.entry_start != 0.0 {
+    panic("expected entry active after start")
+  }
+  // Advance ~1.0s into playback (60 frames at 60fps), then pause and resume via toggle().
+  t.frames(60)
+  let _ = nat.step(0.016)
+  nat.toggle()
+  if nat.mode.untracked() != "paused" || !nat.entry_on {
+    panic("pause must preserve entry_on")
+  }
+  t.frames(30)
+  nat.toggle()
+  if nat.mode.untracked() != "playing" || !nat.entry_on || (nat.entry_idle - 1.75).abs() > 1.0e-9 || nat.entry_start != 0.0 {
+    panic("resume must preserve entry_on, entry_idle, and entry_start")
+  }
+  // Advancing past nr_entry_hold (5.55s) clears entry_on automatically.
+  t.frames(300)
+  let (ft, fc, _) = nat.step(0.016)
+  if fc || ft < nr_entry_hold || nat.entry_on {
+    panic("entry_on must clear once film >= nr_entry_hold (t=\{ft}, entry_on=\{nat.entry_on})")
+  }
+
+  // seek() while playing clears entry_on.
+  let nat2 = match recap_native_new(true) {
+    Some(n) => n
+    None => panic("expected RecapNative")
+  }
+  nat2.idle = 0.8
+  nat2.toggle()
+  nat2.seek(1.0)
+  if nat2.entry_on {
+    panic("seek while playing must clear entry_on")
+  }
+
+  // seek() while paused clears entry_on.
+  nat2.mode.set("card")
+  nat2.idle = 0.9
+  nat2.toggle()
+  nat2.pause()
+  if !nat2.entry_on {
+    panic("pause must keep entry_on before seek")
+  }
+  nat2.seek(1.0)
+  if nat2.entry_on {
+    panic("seek while paused must clear entry_on")
+  }
+
+  // Replay via play(0.0) from playing or finished clears entry_on.
+  nat2.mode.set("card")
+  nat2.toggle()
+  nat2.play(0.0)
+  if nat2.entry_on {
+    panic("replay play(0.0) from playing must clear entry_on")
+  }
+  nat2.mode.set("card")
+  nat2.toggle()
+  nat2.mode.set("finished")
+  nat2.toggle()
+  if nat2.entry_on {
+    panic("replay from finished must clear entry_on")
+  }
+
+  // open_year() clears entry_on.
+  nat2.mode.set("card")
+  nat2.entry_on = true
+  nat2.open_year()
+  if nat2.entry_on {
+    panic("open_year must clear entry_on")
+  }
+
+  recap_unregister_3d_player()
+  recap_reset()
+}
+
+test "recap entry: frame-rate independence across 60, 120, 24, and 7 FPS" {
+  for period_ms in [16.6667, 8.3333, 41.6667, 142.857] {
+    recap_reset()
+    sfbase::christmas_recap_feature.set(true)
+    sf::set_words(sfbase::fill)
+    recap_register_3d_player(recap_entry_recording_player([]))
+    let t = ui::Tester::new(
+      fn(_) { },
+      tree=fn(_) { },
+      w=1280.0,
+      h=800.0,
+      platform=0,
+      loc="src/sfnoel/recap_entry_wbtest_test.pion:248@stillfail",
+    )
+    t.set_frame_period(period_ms)
+    t.draw()
+    let nat = match recap_native_new(true) {
+      Some(n) => n
+      None => panic("expected RecapNative")
+    }
+    nat.idle = 1.2
+    nat.toggle()
+    let mut prev_t = -1.0
+    let mut elapsed_ms = 0.0
+    while elapsed_ms < 6000.0 {
+      t.frames(1)
+      elapsed_ms = elapsed_ms + period_ms
+      let (ft, fc, fo) = nat.step(period_ms / 1000.0)
+      if nat.mode.untracked() == "opening" || fc || fo != 1.0 {
+        panic("period=\{period_ms}: unexpected opening/cover frame (\{ft}, \{fc}, \{fo})")
+      }
+      if ft < prev_t {
+        panic("period=\{period_ms}: film time regressed \{prev_t} -> \{ft}")
+      }
+      prev_t = ft
+      if ft < nr_entry_hold && !nat.entry_on {
+        panic("period=\{period_ms}: entry_on cleared early at t=\{ft}")
+      }
+      if ft >= nr_entry_hold && nat.entry_on {
+        panic("period=\{period_ms}: entry_on failed to clear at t=\{ft}")
+      }
+    }
+    if prev_t < nr_entry_hold || nat.entry_on {
+      panic("period=\{period_ms}: expected film to advance past nr_entry_hold and clear entry_on, got t=\{prev_t} entry_on=\{nat.entry_on}")
+    }
+    recap_unregister_3d_player()
+    recap_reset()
+  }
+}

@@ -8,22 +8,25 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Duration } from "effect";
-import { API_ORIGIN, type FetchLike, MAX_DOWNLOAD_BYTES, TelegramApiError, TelegramClient } from "../src/telegram/client.ts";
+import { API_ORIGIN, type FetchLike, MAX_DOWNLOAD_BYTES, TelegramApiError, TelegramClient, retryAfterHeader, tokenRefused } from "../src/telegram/client.ts";
 import { escapeV2, fallbackChunks, markdownChunks, toMarkdownV2 } from "../src/telegram/markdown.ts";
+import { describeStep, mediaGroupJson, postPlan } from "../src/telegram/plan.ts";
+import { type ReactOutcome, type ReactStep, nextWant, reactStep, reactionParams, reactionTarget, shownAfter } from "../src/telegram/reaction.ts";
+import { ALBUM_IDLE_MS, ALBUM_MOST_MS, MAX_ALBUM_ITEMS, albumGroup, albumKey, albumRuns, albumStep, mergeAlbum } from "../src/telegram/album.ts";
 import { TelegramState } from "../src/telegram/state.ts";
-import { MAX_USERS, TelegramSurface, addressOf, formatCard, parseUpdate, pollAction } from "../src/telegram/surface.ts";
+import { MAX_USERS, PASS_AFTER_FAILURES, PASS_AFTER_MS, TelegramSurface, addressOf, answeredEdit, formatCard, forwardName, parseUpdate, pickKeyboard, pickStep, passDue, repliedOf, pollAction, updateFailureTransient } from "../src/telegram/surface.ts";
 import { type TelegramParts, makeTelegram, telegramStateKey } from "../src/telegram/index.ts";
 import { telegramEntry, telegramRoutes } from "../src/api/routes/telegram.ts";
 import { parseThreadAddress } from "../src/agents/instructions.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { PrivateFile } from "../src/ops/files.ts";
-import { tr } from "../src/ops/i18n.ts";
+import { stationLang, tr } from "../src/ops/i18n.ts";
 import type { ChatEvent, Handler } from "../src/sessions/chat.ts";
-import { Hub } from "../src/sessions/hub.ts";
+import { Hub, Retiring } from "../src/sessions/hub.ts";
 import { RemoteSurface, describe as describeConnect } from "../src/connects/remote.ts";
 import { hubConfig } from "../src/sessions/config.ts";
-import { Store } from "../src/store/store.ts";
-import { FakeDriver, given, settle, testClock } from "./hub-fakes.ts";
+import { MessageWriteBusy, Store } from "../src/store/store.ts";
+import { FakeDriver, Rig, given, settle, testClock } from "./hub-fakes.ts";
 
 type Json = any;
 
@@ -124,6 +127,12 @@ function makeFake() {
       case "sendPhoto":
       case "sendDocument":
         return json(200, { ok: true, result: { message_id: nextId++, chat: { id: params.chat_id } } });
+      case "sendMediaGroup": {
+        // (the real Bot API refuses an album whose items disagree on where the caption goes)
+        const items = JSON.parse(params.media) as { show_caption_above_media?: boolean }[];
+        if (new Set(items.map((m) => m.show_caption_above_media === true)).size > 1) return fail(400, "Bad Request: parameter show_caption_above_media must be the same for all messages");
+        return json(200, { ok: true, result: items.map(() => ({ message_id: nextId++, chat: { id: params.chat_id } })) });
+      }
       case "getFile":
         return json(200, { ok: true, result: { file_id: params.file_id, file_path: `docs/${params.file_id}` } });
       default:
@@ -250,6 +259,25 @@ describe("telegram markdown and cards", () => {
     assert.equal(escapeV2("a)b(c\\", "url"), "a\\)b(c\\\\");
   });
 
+  it("plans a post and writes an album's media as the vectors say (shared with the Pion station)", () => {
+    for (const v of vectors.posts) assert.deepEqual(postPlan(v.chunks.map((md: string) => ({ md })), v.files, v.asked, v.keyboard).map(describeStep), v.out, v.name);
+    for (const v of vectors.mediaGroups) assert.equal(mediaGroupJson(v.count, v.caption, v.plain, v.above), v.out, v.name);
+  });
+
+  it("never links to anything but http, https or tg, and never says more than it was given (I1, I2)", () => {
+    const parts = ["![", "](", ")", "[", "a", "b.png", "http://x/y", "tg://u", "data:x", "file:///a/b", " ", "\\", "`", "*", "_", "~~", "C:\\d\\e.png", "../", "(", "]", "!", "\n"];
+    let seed = 7;
+    const next = () => (seed = (seed * 1103515245 + 12345) % 2147483648);
+    for (let n = 0; n < 4000; n++) {
+      const input = Array.from({ length: 1 + (next() % 12) }, () => parts[next() % parts.length]).join("");
+      for (const c of markdownChunks(input)) {
+        for (const m of c.v2.matchAll(/(?<!\\)\]\(((?:[^)\\]|\\.)*)\)/g)) assert.match(m[1]!, /^(https?|tg):\/\//i, `${JSON.stringify(input)} => ${JSON.stringify(c.v2)}`);
+        const visible = c.v2.replace(/\\(.)/g, "$1").replace(/(?<!\\)[`*_~]/g, "").replace(/\[|\]\([^)]*\)/g, "");
+        assert.ok(visible.length <= c.md.length, `${JSON.stringify(input)} => ${JSON.stringify(c.v2)}`);
+      }
+    }
+  });
+
   it("splits long text, closing and opening a code block at each cut, every piece at most 4096 once converted", () => {
     for (const v of vectors.chunks) assert.deepEqual(markdownChunks(v.input, v.limit), v.out, v.name);
     const long = markdownChunks(`${".".repeat(5000)}\n\n\`\`\`js\n${"x();\n".repeat(1500)}\`\`\``);
@@ -259,15 +287,27 @@ describe("telegram markdown and cards", () => {
   });
 
   it("says a refused keyboard's last message in numbered words as the vectors say", () => {
-    for (const v of vectors.fallbacks) assert.deepEqual(fallbackChunks(markdownChunks(v.text, v.limit), v.options, v.limit), v.out, v.name);
+    for (const v of vectors.fallbacks) assert.deepEqual(fallbackChunks(markdownChunks(v.text, v.limit), v.options, v.hint ?? "", v.limit), v.out, v.name);
   });
 
   it("makes the card of a question as the vectors say, its callback data within 64 bytes", () => {
     for (const v of vectors.cards) assert.deepEqual(formatCard(v.message, v.card, v.lang), v.out, v.name);
+    // (a login card says only what the station attached, in the station's language)
+    const login = { type: "login", page: { url: "https://github.com/login/device", code: "ABCD-1234" } };
+    assert.equal(formatCard("x", login, "zh").text, "x\n\n登录：https://github.com/login/device\n代码：ABCD-1234");
+    assert.equal(formatCard("x", { type: "login" }, "zh").text, "x\n\n请在 still.fail app 里完成登录。");
+    assert.equal(formatCard("x", { type: "login" }, "ja").text, "x\n\nstill.fail アプリでサインインを完了してください。");
     const options = Array.from({ length: 12 }, (_, i) => ({ label: `option ${i}`, recommended: i === 3 }));
     const { keyboard } = formatCard("q", { type: "options", options }, "en");
     assert.equal(keyboard.inline_keyboard.at(-1)[0].text, "option 3");
     for (const [row] of keyboard.inline_keyboard) assert.ok(Buffer.byteLength(row.callback_data) <= 64);
+    // (every button of a multi-select card is as short: `sf:m:<i>:<b>`, `sf:r:<i>:<b>`, `sf:ok`)
+    for (const v of vectors.cards) for (const [row] of v.out.keyboard?.inline_keyboard ?? []) assert.ok(Buffer.byteLength(row.callback_data) <= 64, v.name);
+  });
+
+  it("makes the buttons of a multi-select card and what a press of them comes to as the vectors say", () => {
+    for (const v of vectors.picks.keyboards) assert.deepEqual(pickKeyboard(v.options, v.mask, v.confirm), v.out, v.name);
+    for (const v of vectors.picks.steps) assert.deepEqual(pickStep(v.picks, v.latest), v.out, v.name);
   });
 });
 
@@ -284,6 +324,26 @@ describe("telegram updates", () => {
     assert.equal(find("largest photo").event.message.files[0].url, "tg-file:b");
     assert.equal(find("big document").event.message.files[0].url, null);
     assert.equal(find("group not addressed").event.message.addressed, false);
+    assert.equal(find("group reply to bot").event.message.quoted, "9");
+    assert.deepEqual(find("animation and its document").event.message.files.map((f: Json) => f.name), ["animation-40.mp4"]);
+    assert.equal(find("big animation").event.message.files[0].url, null);
+    assert.equal(find("forward of a file only").event.message.text, "Forwarded from Bob Ray");
+    assert.equal(find("stranger forwards a code").type, "ignore");
+  });
+
+  it("names the message a reply quotes and the edit of an answered card as the vectors say (shared with the Pion station)", () => {
+    for (const v of vectors.replied) assert.deepEqual(JSON.parse(JSON.stringify(repliedOf(v.message, v.bot))), v.out, v.name);
+    for (const v of vectors.answeredEdits) assert.deepEqual(answeredEdit(v.text, v.entities, v.line), v.out, v.name);
+  });
+
+  it("says the forward's origin in the station's language, once, where the name is", () => {
+    const fwd = { forward_origin: { type: "hidden_user", date: 1, sender_user_name: "{name} {name}" } };
+    const said = (u: Json, from?: string) => (parseUpdate(u, vectors.parse.bot, new Set(vectors.parse.users), from) as Json).event.message.text;
+    assert.equal(said(update(1, message(10, "hi", fwd)), "转发自 {name}"), "转发自 {name} {name}\nhi");
+    assert.equal(said(update(1, message(10, "hi", fwd)), "{name} says"), "{name} {name} says\nhi");
+    assert.equal(said(update(2, message(11, "hi", {}))), "hi");
+    // (an edit of a message is no forward: nothing is added to it)
+    assert.equal((parseUpdate(update(3, message(12, "hi", fwd), "edited_message"), vectors.parse.bot, new Set(vectors.parse.users)) as Json).event.text, "hi");
   });
 
   it("takes a stranger's message for nothing: no event, no answer, and its offset kept all the same", async () => {
@@ -383,6 +443,336 @@ describe("telegram polling", () => {
     // a 400 that is no such thing (the words are wrong) is not passed
     await run({ status: 400, description: "Bad Request: message is too long" }, async ({ state }) => {
       assert.equal(state.offset("k"), null);
+    });
+  });
+
+  it("classifies update failures and when one is passed as the vectors say (shared with the Pion station)", () => {
+    assert.equal(PASS_AFTER_FAILURES, vectors.updateFailures.afterFailures);
+    assert.equal(PASS_AFTER_MS, vectors.updateFailures.afterMs);
+    for (const v of vectors.updateFailures.errors) assert.equal(updateFailureTransient(new Error(v.error)), v.transient, v.error);
+    for (const v of vectors.updateFailures.due) assert.equal(passDue(v.failures, v.elapsedMs), v.due, `${v.failures} failures over ${v.elapsedMs} ms`);
+    // (a station's own error by its code, as Node gives it)
+    assert.equal(updateFailureTransient(Object.assign(new Error("x"), { errcode: 5 })), true);
+    assert.equal(updateFailureTransient(Object.assign(new Error("x"), { errcode: 10 | (2 << 8) })), true);
+    assert.equal(updateFailureTransient(Object.assign(new Error("x"), { code: "ENOSPC" })), true);
+  });
+
+  // An update the hub keeps failing on is held (as ever) until it has failed PASS_AFTER_FAILURES times over PASS_AFTER_MS,
+  // and then passed, so one message never holds back the bot's others: unless its error is the station's, the store takes
+  // no write, or the connect has passed its hour's share.
+  describe("an update that keeps failing", () => {
+    const POISON = "poison";
+    async function rig(accept: (message: { text: string; ts: string }) => void, opts: { dir?: string; store?: Store; state?: TelegramState; time?: ReturnType<typeof testClock>; probe?: () => void; runtime?: string; profile?: Json } = {}) {
+      const dir = opts.dir ?? makeTemp();
+      const time = opts.time ?? testClock();
+      const store = opts.store ?? Store.open(":memory:", null, time.clock);
+      const cfg = hubConfig({ profiles: [{ id: "cl", runtime: "claude", home: join(dir, "h"), ...(opts.profile ?? {}) }], connects: [{ id: "mybot", kind: "telegram", mode: "multi-session", bind: { runtime: opts.runtime ?? "claude" } }] }, dir);
+      const fake = makeFake();
+      const state = opts.state ?? new TelegramState(join(dir, "telegram-state.json"));
+      const surface = new TelegramSurface({ connect: "mybot", stateKey: "k", token: TOKEN, botId: "123456", username: "my_bot", state, users: () => new Set([String(ALICE.id)]), fetch: fake.fetch, clock: time.clock });
+      const hub = new Hub({ config: () => cfg, store, chats: (id) => (id === "mybot" ? surface : undefined), drivers: [new FakeDriver("claude")], mcpUrl: "http://127.0.0.1:1/mcp", internal: null, clock: time.clock });
+      hub.actor = (() => ({ kick() {}, stop() {}, compact() {} })) as unknown as typeof hub.actor;
+      const real = hub.accept.bind(hub);
+      (hub as any).accept = async (connect: string, m: { text: string; ts: string }) => {
+        accept(m);
+        return real(connect, m as never);
+      };
+      if (opts.probe !== undefined) store.probeWrite = opts.probe;
+      const batch: Json[] = [];
+      // One more try of the held batch, a minute on (the backoff's longest).
+      const retry = async (ms = 60_000) => {
+        // (as Telegram answers: what is from the offset kept)
+        fake.push(batch.filter((u) => u.update_id >= (state.offset("k") ?? 0)).map((u) => ({ ...u })));
+        await time.adjust(ms);
+        await settle();
+      };
+      const elapsed = (from: number) => time.clock.currentTimeMillisUnsafe() - from;
+      const thread = () => store.openThread("telegram:mybot", "tg_987654321", "tg_987654321", null, null);
+      const told = () => fake.of("sendMessage").filter((c) => String(c.params.text).includes(tr("zh", "station.telegram.passed").split("{")[0]!.slice(0, 8)));
+      return {
+        dir, time, store, state, fake, surface, hub, batch, retry, elapsed, thread, told,
+        start: async () => {
+          fake.push(batch.map((u) => ({ ...u })));
+          await surface.start((ev) => hub.receive("mybot", ev));
+          await settle();
+        },
+        close: async () => {
+          await surface.stop();
+          await hub.shutdown();
+          store.close();
+        },
+      };
+    }
+    const poisoned = (m: { text: string }) => { if (m.text === POISON) throw new Error("constraint boom"); };
+
+    it("is passed once it failed enough times for long enough; the next update is taken, the thread told once", async () => {
+      const r = await rig(poisoned);
+      try {
+        r.batch.push(update(41, message(10, POISON)), update(42, message(11, "fine")));
+        const t0 = r.time.clock.currentTimeMillisUnsafe();
+        await r.start();
+        while (r.elapsed(t0) < PASS_AFTER_MS - 120_000) {
+          assert.equal(r.state.offset("k"), null, `held at ${r.elapsed(t0)} ms`);
+          assert.equal(r.told().length, 0);
+          await r.retry();
+        }
+        for (let i = 0; i < 6 && r.state.offset("k") === null; i++) await r.retry();
+        assert.equal(r.state.offset("k"), 43, "both updates passed over");
+        assert.equal(r.store.messageCount(r.thread().id), 1, "the fine message is in, the poison one is not");
+        assert.equal(r.told().length, 1, "the thread was told, once");
+        assert.ok(r.elapsed(t0) >= PASS_AFTER_MS);
+      } finally {
+        await r.close();
+      }
+    });
+
+    it("is never passed while the error is the station's, however long (a busy store, a hand-over, a full disk)", async () => {
+      for (const make of [() => new MessageWriteBusy(), () => new Retiring(), () => Object.assign(new Error("SQLITE_IOERR"), { errcode: 10 }), () => Object.assign(new Error("full"), { errcode: 13 }), () => new Error("database or disk is full")]) {
+        let broken = true;
+        const r = await rig((m) => { if (broken) { if (m.text === POISON) throw make(); } });
+        try {
+          r.batch.push(update(41, message(10, POISON)), update(42, message(11, "fine")));
+          const t0 = r.time.clock.currentTimeMillisUnsafe();
+          await r.start();
+          while (r.elapsed(t0) < 2 * 3_600_000) {
+            await r.retry();
+            assert.equal(r.state.offset("k"), null);
+          }
+          assert.equal(r.told().length, 0, "nothing was said");
+          broken = false;
+          await r.retry();
+          await r.retry();
+          assert.equal(r.state.offset("k"), 43, "taken once it works again, in order");
+          assert.equal(r.store.messageCount(r.thread().id), 2);
+        } finally {
+          await r.close();
+        }
+      }
+    });
+
+    it("is not passed while the store takes no write, and is once it does", async () => {
+      let locked = true;
+      const r = await rig(poisoned, { probe: () => { if (locked) throw new MessageWriteBusy(); } });
+      try {
+        r.batch.push(update(41, message(10, POISON)), update(42, message(11, "fine")));
+        const t0 = r.time.clock.currentTimeMillisUnsafe();
+        await r.start();
+        while (r.elapsed(t0) < PASS_AFTER_MS + 300_000) await r.retry();
+        assert.equal(r.state.offset("k"), null, "due, but the store takes no write");
+        assert.equal(r.told().length, 0);
+        locked = false;
+        await r.retry();
+        await r.retry();
+        assert.equal(r.state.offset("k"), 43);
+        assert.equal(r.told().length, 1);
+      } finally {
+        await r.close();
+      }
+    });
+
+    it("passes two in a row of one thread, each after its own time, and takes the one after", async () => {
+      const r = await rig(poisoned);
+      try {
+        r.batch.push(update(41, message(10, POISON)), update(42, message(11, POISON)), update(43, message(12, "fine")));
+        const t0 = r.time.clock.currentTimeMillisUnsafe();
+        await r.start();
+        let first: number | null = null;
+        while (r.state.offset("k") !== 44 && r.elapsed(t0) < 40 * 60_000) {
+          await r.retry();
+          if (first === null && r.state.offset("k") === 42) first = r.elapsed(t0);
+        }
+        assert.ok(first !== null && first >= PASS_AFTER_MS, "the first passed after its time");
+        assert.equal(r.state.offset("k"), 44, "the second passed after its own, and the third taken");
+        assert.ok(r.elapsed(t0) >= 2 * PASS_AFTER_MS, "its time ran from its first failure, not the first's");
+        assert.equal(r.store.messageCount(r.thread().id), 1);
+        assert.equal(r.told().length, 2);
+      } finally {
+        await r.close();
+      }
+    });
+
+    it("is passed no more than five an hour for a connect: the sixth waits until the first is an hour old", async () => {
+      const r = await rig(poisoned);
+      try {
+        for (let i = 0; i < 6; i++) r.batch.push(update(41 + i, message(10 + i, POISON)));
+        const t0 = r.time.clock.currentTimeMillisUnsafe();
+        await r.start();
+        while (r.elapsed(t0) < 3_600_000 + 300_000) {
+          await r.retry();
+          if (r.elapsed(t0) < 3_600_000) assert.ok((r.state.offset("k") ?? 0) <= 46, "no more than five passed within the hour");
+        }
+        assert.equal(r.told().length, 5);
+        assert.equal(r.state.offset("k"), 46, "five passed, the sixth held");
+        for (let i = 0; i < 30 && r.state.offset("k") !== 47; i++) await r.retry();
+        assert.equal(r.state.offset("k"), 47, "passed once an hour went by since the first");
+      } finally {
+        await r.close();
+      }
+    });
+
+    it("is not counted while the station stops, and a restarted station counts anew", async () => {
+      const r = await rig(poisoned);
+      let again: Awaited<ReturnType<typeof rig>> | null = null;
+      try {
+        r.batch.push(update(41, message(10, POISON)), update(42, message(11, "fine")));
+        const t0 = r.time.clock.currentTimeMillisUnsafe();
+        await r.start();
+        while (r.elapsed(t0) < PASS_AFTER_MS - 180_000) await r.retry();
+        await r.surface.stop();
+        // (the stop ends what the hub was doing: nothing is passed, whatever time goes by)
+        await r.time.adjust(2 * PASS_AFTER_MS);
+        await settle();
+        assert.equal(r.state.offset("k"), null);
+        assert.equal(r.told().length, 0);
+        // a restart: a new hub knows no failure; the same time over again before it passes
+        again = await rig(poisoned, { dir: r.dir, store: r.store, state: r.state, time: r.time });
+        again.batch.push(...r.batch);
+        const t1 = again.time.clock.currentTimeMillisUnsafe();
+        await again.start();
+        while (again.elapsed(t1) < PASS_AFTER_MS - 180_000) {
+          await again.retry();
+          assert.equal(r.state.offset("k"), null, `counting anew, held at ${again.elapsed(t1)} ms`);
+        }
+        for (let i = 0; i < 8 && r.state.offset("k") === null; i++) await again.retry();
+        assert.equal(r.state.offset("k"), 43);
+      } finally {
+        await again?.surface.stop();
+        await again?.hub.shutdown();
+        await r.surface.stop();
+        await r.hub.shutdown();
+        r.store.close();
+      }
+    });
+
+    it("probes the store with a real write: a full or read-only file refuses it, as a locked one does", () => {
+      const time = testClock();
+      const dir = makeTemp();
+      const store = Store.open(join(dir, "probe.db"), null, time.clock);
+      try {
+        store.probeWrite();
+        // (the probe's own pages freed, else it finds room in them)
+        store.db.exec("VACUUM");
+        const pages = Number(store.db.prepare("PRAGMA page_count").get()!.page_count);
+        store.db.exec(`PRAGMA max_page_count=${pages}`);
+        assert.throws(() => store.probeWrite(), /full/i, "no page to take");
+        store.db.exec("PRAGMA max_page_count=1073741823");
+        store.db.exec("PRAGMA query_only=1");
+        assert.throws(() => store.probeWrite(), /readonly|read-only/i);
+        store.db.exec("PRAGMA query_only=0");
+        store.probeWrite();
+        // (one free page left over from a table dropped, and no room for more: a table made and dropped alone would pass)
+        store.db.exec("VACUUM");
+        store.db.exec("CREATE TABLE gone (x); DROP TABLE gone");
+        store.db.exec(`PRAGMA max_page_count=${Number(store.db.prepare("PRAGMA page_count").get()!.page_count)}`);
+        assert.throws(() => store.probeWrite(), /full/i, "one free page is not room for the probe");
+        store.db.exec("PRAGMA max_page_count=1073741823");
+        assert.equal(store.db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name = 'tg_pass_probe'").get()!.n, 0, "left no table");
+      } finally {
+        store.close();
+      }
+    });
+
+    it("holds an edit as it holds a message while its workspace is handed on, and never passes it for that", async () => {
+      const r = await rig(() => {});
+      try {
+        (r.hub as any).quieted.add("");
+        r.batch.push(update(41, message(10, "edited"), "edited_message"));
+        const t0 = r.time.clock.currentTimeMillisUnsafe();
+        await r.start();
+        while (r.elapsed(t0) < 2 * PASS_AFTER_MS) {
+          await r.retry();
+          assert.equal(r.state.offset("k"), null);
+        }
+        assert.equal(r.told().length, 0);
+        (r.hub as any).quieted.delete("");
+        await r.retry();
+        await r.retry();
+        assert.equal(r.state.offset("k"), 42);
+      } finally {
+        await r.close();
+      }
+    });
+
+    it("is not counted while the notice of a refused chat is refused by Telegram, however long", async () => {
+      const r = await rig(() => {}, { runtime: "acp" });
+      try {
+        r.fake.handlers.sendMessage = () => r.fake.fail(500, "Internal Server Error") as unknown as Json;
+        r.batch.push(update(41, message(10, "hello")));
+        const t0 = r.time.clock.currentTimeMillisUnsafe();
+        await r.start();
+        while (r.elapsed(t0) < 2 * PASS_AFTER_MS) {
+          await r.retry();
+          assert.equal(r.state.offset("k"), null);
+        }
+        r.fake.handlers.sendMessage = undefined as never;
+        await r.retry();
+        await r.retry();
+        assert.equal(r.state.offset("k"), 42, "told, and taken for what it is");
+      } finally {
+        await r.close();
+      }
+    });
+
+    it("never passes a failure of the station's accounts or model policy, which is its configuration's and not the message's", async () => {
+      const r = await rig(() => {}, { profile: { modelPolicy: "allowlist" } });
+      try {
+        r.batch.push(update(41, message(10, "hello")));
+        const t0 = r.time.clock.currentTimeMillisUnsafe();
+        await r.start();
+        while (r.elapsed(t0) < 2 * PASS_AFTER_MS) {
+          await r.retry();
+          assert.equal(r.state.offset("k"), null);
+        }
+        assert.equal(r.told().length, 0);
+      } finally {
+        await r.close();
+      }
+    });
+
+    it("does not pass an update whose workspace is handed on while it was failing", async () => {
+      const r = await rig(poisoned);
+      try {
+        r.batch.push(update(41, message(10, POISON)));
+        const t0 = r.time.clock.currentTimeMillisUnsafe();
+        await r.start();
+        while (r.elapsed(t0) < PASS_AFTER_MS - 120_000) await r.retry();
+        (r.hub as any).quieted.add("");
+        while (r.elapsed(t0) < 2 * PASS_AFTER_MS) {
+          await r.retry();
+          assert.equal(r.state.offset("k"), null, "due, but its workspace is handed on");
+        }
+        assert.equal(r.told().length, 0);
+      } finally {
+        await r.close();
+      }
+    });
+
+    it("passes a button press that keeps failing without marking its card answered or taking its keyboard", async () => {
+      const r = await rig((m) => { if (m.text === "Yes") throw new Error("constraint boom"); });
+      try {
+        const press = { id: "q1", from: ALICE, data: "sf:0", message: { message_id: 30, date: 1, chat: PRIVATE, text: "Pick", reply_markup: { inline_keyboard: [[{ text: "Yes", callback_data: "sf:0" }]] } } };
+        r.batch.push({ update_id: 41, callback_query: press });
+        const t0 = r.time.clock.currentTimeMillisUnsafe();
+        await r.start();
+        while (r.elapsed(t0) < PASS_AFTER_MS + 300_000 && r.state.offset("k") === null) await r.retry();
+        assert.equal(r.state.offset("k"), 42, "passed");
+        assert.equal(r.fake.of("editMessageReplyMarkup").length, 0, "the keyboard is left");
+        assert.equal(r.fake.of("editMessageText").length, 0, "the card is not said answered");
+        assert.ok(r.fake.of("answerCallbackQuery").length >= 1, "the press is answered, so Telegram stops its spinner");
+      } finally {
+        await r.close();
+      }
+    });
+
+    it("takes a message that has no chat for nothing, not an error", async () => {
+      const r = await rig(() => {});
+      try {
+        r.batch.push({ update_id: 41, message: { message_id: 10, from: ALICE, text: "hi" } });
+        await r.start();
+        assert.equal(r.state.offset("k"), 42);
+      } finally {
+        await r.close();
+      }
     });
   });
 
@@ -780,6 +1170,191 @@ describe("telegram posting", () => {
     });
   });
 
+  const png = (w: { dir: string }, name: string, bytes = 2) => {
+    const path = join(w.dir, name);
+    writeFileSync(path, Buffer.alloc(bytes, 1));
+    return { name, path, size: bytes };
+  };
+
+  it("sends short words as the caption of one photo, shown above it and as the answer it is", async () => {
+    await withWorld({}, async (w) => {
+      const id = await w.surface().post({ ...thread, replyTo: "42" }, "Here is the *shot*.", [png(w, "a.png")]);
+      assert.equal(w.fake.of("sendMessage").length, 0);
+      const sent = w.fake.of("sendPhoto");
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0]!.params.caption, "Here is the _shot_\\.");
+      assert.equal(sent[0]!.params.parse_mode, "MarkdownV2");
+      assert.equal(sent[0]!.params.show_caption_above_media, "true");
+      assert.deepEqual(JSON.parse(sent[0]!.params.reply_parameters), { message_id: 42, allow_sending_without_reply: true });
+      assert.equal(id, "500");
+    });
+  });
+
+  it("sends short words, three photos and a pdf as one album with the caption on its first photo, then the pdf", async () => {
+    await withWorld({}, async (w) => {
+      const files = [png(w, "a.png"), png(w, "b.png"), png(w, "c.jpg"), png(w, "d.pdf")];
+      const id = await w.surface().post(thread, "Look.", files);
+      const albums = w.fake.of("sendMediaGroup");
+      assert.equal(albums.length, 1);
+      const media = JSON.parse(albums[0]!.params.media);
+      assert.equal(media.length, 3);
+      assert.equal(media[0].caption, "Look\\.");
+      assert.equal(media[0].parse_mode, "MarkdownV2");
+      assert.equal(media[1].caption, undefined);
+      for (const [i, m] of media.entries()) {
+        assert.equal(m.media, `attach://photo${i}`);
+        assert.ok(albums[0]!.form![`photo${i}`] instanceof File);
+      }
+      assert.equal(w.fake.of("sendDocument").length, 1);
+      assert.equal(w.fake.of("sendMessage").length, 0);
+      assert.equal(id, "500");
+    });
+  });
+
+  it("sends the caption again as plain words when Telegram cannot read its markup", async () => {
+    await withWorld({}, async (w) => {
+      let tries = 0;
+      w.fake.handlers.sendMediaGroup = (p) => {
+        if (++tries === 1) return w.fake.fail(400, "Bad Request: can't parse entities: Can't find end of the entity") as unknown as Json;
+        return JSON.parse(p.media).map((_: unknown, i: number) => ({ message_id: 70 + i }));
+      };
+      assert.equal(await w.surface().post(thread, "a_b.", [png(w, "a.png"), png(w, "b.png")]), "70");
+      const calls = w.fake.of("sendMediaGroup");
+      assert.equal(calls.length, 2);
+      const second = JSON.parse(calls[1]!.params.media);
+      assert.equal(second[0].caption, "a_b.");
+      assert.equal("parse_mode" in second[0], false);
+    });
+  });
+
+  it("sends a question as a message with its buttons, then the photos without a caption; the question still ends on its message", async () => {
+    await withWorld({}, async (w) => {
+      const card = { type: "options", options: [{ label: "A" }, { label: "B" }] };
+      const id = await w.surface().post(thread, "Pick", [png(w, "a.png"), png(w, "b.png")], card);
+      assert.equal(w.fake.of("sendMessage").length, 1);
+      assert.ok(w.fake.of("sendMessage")[0]!.params.reply_markup);
+      const media = JSON.parse(w.fake.of("sendMediaGroup")[0]!.params.media);
+      assert.equal(media[0].caption, undefined);
+      assert.equal(id, "500");
+      await w.surface().cardEnded(thread, id, "Pick", card, { why: "replaced" });
+      assert.equal(w.fake.of("editMessageText").at(-1)!.params.message_id, 500);
+    });
+  });
+
+  it("sends long words as messages and the photos after them without a caption", async () => {
+    await withWorld({}, async (w) => {
+      await w.surface().post(thread, "x".repeat(1500), [png(w, "a.png")]);
+      assert.equal(w.fake.of("sendMessage").length, 1);
+      assert.equal(w.fake.of("sendPhoto")[0]!.params.caption, undefined);
+      assert.equal("reply_parameters" in w.fake.of("sendPhoto")[0]!.params, false);
+    });
+  });
+
+  it("splits eleven photos into an album of ten and a photo, and by their bytes into albums of at most 50 MB", async () => {
+    await withWorld({}, async (w) => {
+      await w.surface().post(thread, "Look.", Array.from({ length: 11 }, (_, i) => png(w, `p${i}.png`)));
+      assert.equal(JSON.parse(w.fake.of("sendMediaGroup")[0]!.params.media).length, 10);
+      assert.equal(w.fake.of("sendPhoto").length, 1);
+      assert.equal(w.fake.of("sendPhoto")[0]!.params.caption, undefined);
+    });
+    await withWorld({}, async (w) => {
+      await w.surface().post(thread, "Look.", Array.from({ length: 10 }, (_, i) => png(w, `p${i}.png`, 8 * 1024 * 1024)));
+      assert.deepEqual(w.fake.of("sendMediaGroup").map((c) => JSON.parse(c.params.media).length), [6, 4]);
+    });
+  });
+
+  it("sends an album to the supergroup a group became, and what follows it there", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.handlers.sendMediaGroup = (p) => (p.chat_id === "-42" ? (w.fake.fail(400, "Bad Request: group chat was upgraded to a supergroup chat", { migrate_to_chat_id: -1009 }) as unknown as Json) : JSON.parse(p.media).map((_: unknown, i: number) => ({ message_id: 80 + i })));
+      assert.equal(await w.surface().post({ channel: "tg_-42", threadTs: "tg_-42" }, "Look.", [png(w, "a.png"), png(w, "b.png"), png(w, "c.txt")]), "80");
+      assert.deepEqual(w.fake.of("sendMediaGroup").map((c) => c.params.chat_id), ["-42", "-1009"]);
+      assert.equal(w.fake.of("sendDocument")[0]!.params.chat_id, "-1009");
+    });
+  });
+
+  it("sends the photos of an album Telegram refuses one by one, the caption on the first", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.handlers.sendMediaGroup = () => w.fake.fail(400, "Bad Request: PHOTO_INVALID_DIMENSIONS") as unknown as Json;
+      assert.equal(await w.surface().post(thread, "Look.", [png(w, "a.png"), png(w, "b.png")]), "500");
+      const photos = w.fake.of("sendPhoto");
+      assert.equal(photos.length, 2);
+      assert.equal(photos[0]!.params.caption, "Look\\.");
+      assert.equal(photos[1]!.params.caption, undefined);
+    });
+  });
+
+  it("goes to a supergroup once per post, whatever each refusal says: no back and forth, no chat that is not a number", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.handlers.sendMessage = (p) => w.fake.fail(400, "Bad Request: group chat was upgraded to a supergroup chat", { migrate_to_chat_id: p.chat_id === -42 ? -1009 : -42 }) as unknown as Json;
+      await assert.rejects(() => w.surface().post({ channel: "tg_-42", threadTs: "tg_-42" }, "hi", []), /upgraded/);
+      assert.deepEqual(w.fake.of("sendMessage").map((c) => c.params.chat_id), [-42, -1009]);
+    });
+    await withWorld({}, async (w) => {
+      w.fake.handlers.sendMediaGroup = (p) => w.fake.fail(400, "Bad Request: group chat was upgraded to a supergroup chat", { migrate_to_chat_id: p.chat_id === "-42" ? -1009 : -42 }) as unknown as Json;
+      await assert.rejects(() => w.surface().post({ channel: "tg_-42", threadTs: "tg_-42" }, "Look.", [png(w, "a.png"), png(w, "b.png")]), /upgraded/);
+      assert.deepEqual(w.fake.of("sendMediaGroup").map((c) => c.params.chat_id), ["-42", "-1009"]);
+    });
+    for (const bad of ["bad", " -1009", "+1009", 1.5, "", {}]) {
+      await withWorld({}, async (w) => {
+        w.fake.handlers.sendMessage = () => w.fake.fail(400, "Bad Request: group chat was upgraded to a supergroup chat", { migrate_to_chat_id: bad }) as unknown as Json;
+        await assert.rejects(() => w.surface().post({ channel: "tg_-42", threadTs: "tg_-42" }, "hi", []), /upgraded/);
+        assert.equal(w.fake.of("sendMessage").length, 1, JSON.stringify(bad));
+      });
+    }
+  });
+
+  it("sends a document to the supergroup a group became, and the documents after it there", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.handlers.sendDocument = (p) => (p.chat_id === "-42" ? (w.fake.fail(400, "Bad Request: group chat was upgraded to a supergroup chat", { migrate_to_chat_id: -1009 }) as unknown as Json) : { message_id: 90 });
+      assert.equal(await w.surface().post({ channel: "tg_-42", threadTs: "tg_-42" }, "", [png(w, "a.txt"), png(w, "b.txt")]), "90");
+      assert.deepEqual(w.fake.of("sendDocument").map((c) => c.params.chat_id), ["-42", "-1009", "-1009"]);
+    });
+  });
+
+  it("follows a group that became a supergroup in the middle of an album's photos one by one", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.handlers.sendMediaGroup = () => w.fake.fail(400, "Bad Request: PHOTO_INVALID_DIMENSIONS") as unknown as Json;
+      w.fake.handlers.sendPhoto = (p) => (p.chat_id === "-42" ? (w.fake.fail(400, "Bad Request: group chat was upgraded to a supergroup chat", { migrate_to_chat_id: -1009 }) as unknown as Json) : { message_id: 60 });
+      assert.equal(await w.surface().post({ channel: "tg_-42", threadTs: "tg_-42" }, "Look.", [png(w, "a.png"), png(w, "b.png"), png(w, "c.txt")]), "60");
+      assert.deepEqual(w.fake.of("sendPhoto").map((c) => c.params.chat_id), ["-42", "-1009", "-1009"]);
+      assert.equal(w.fake.of("sendDocument")[0]!.params.chat_id, "-1009");
+    });
+  });
+
+  it("does not send an album's photos one by one where its chat is gone, and keeps plain words when it does", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.handlers.sendMediaGroup = () => w.fake.fail(400, "Bad Request: chat not found") as unknown as Json;
+      await assert.rejects(() => w.surface().post(thread, "Look.", [png(w, "a.png"), png(w, "b.png")]), /chat not found/);
+      assert.equal(w.fake.of("sendPhoto").length, 0);
+    });
+    await withWorld({}, async (w) => {
+      let tries = 0;
+      w.fake.handlers.sendMediaGroup = () => w.fake.fail(400, ++tries === 1 ? "Bad Request: can't parse entities: x" : "Bad Request: PHOTO_INVALID_DIMENSIONS") as unknown as Json;
+      await w.surface().post(thread, "a_b.", [png(w, "a.png"), png(w, "b.png")]);
+      const photos = w.fake.of("sendPhoto");
+      assert.equal(photos[0]!.params.caption, "a_b.");
+      assert.equal("parse_mode" in photos[0]!.params, false);
+    });
+  });
+
+  it("a stop while an album is sent ends the post at once and asks Telegram nothing more", async () => {
+    await withWorld({}, async (w) => {
+      let release: (v: Json) => void = () => {};
+      w.fake.handlers.sendMediaGroup = () => new Promise<Json>((resolve) => (release = resolve));
+      const sending = w.surface().post(thread, "Look.", [png(w, "a.png"), png(w, "b.png")]);
+      let error: unknown = null;
+      const settled = sending.catch((e) => (error = e));
+      await settle();
+      assert.equal(w.fake.of("sendMediaGroup").length, 1);
+      await w.surface().stop();
+      release(w.fake.fail(400, "Bad Request: PHOTO_INVALID_DIMENSIONS") as unknown as Json);
+      await settled;
+      assert.match((error as Error).message, /Telegram connect stopped; cannot send/);
+      assert.equal(w.fake.of("sendMediaGroup").length, 1);
+      assert.equal(w.fake.of("sendPhoto").length, 0);
+    });
+  });
+
   it("tells a blocked bot's agent why, waits a short retry_after once, and sends to the supergroup a group became", async () => {
     await withWorld({}, async (w) => {
       w.fake.handlers.sendMessage = () => w.fake.fail(403, "Forbidden: bot was blocked by the user") as unknown as Json;
@@ -797,12 +1372,254 @@ describe("telegram posting", () => {
     });
   });
 
+  it("a stop ends the wait for Telegram's retry_after at once, and the send is never asked again", async () => {
+    await withWorld({}, async (w) => {
+      let tries = 0;
+      w.fake.handlers.sendMessage = () => {
+        tries++;
+        return w.fake.fail(429, "Too Many Requests", { retry_after: 30 }) as unknown as Json;
+      };
+      const sending = w.surface().post(thread, "hi", []);
+      const refused = assert.rejects(() => sending, /Telegram connect stopped; cannot send/);
+      await w.time.begun(1);
+      await w.surface().stop();
+      await refused;
+      assert.equal(tries, 1);
+    });
+  });
+
+  it("an answer that comes after a stop is nothing: no second request, never undeliverable", async () => {
+    for (const late of [() => [400, "Bad Request: can't parse entities: Unexpected end tag"] as const, () => [403, "Forbidden: bot was blocked by the user"] as const, () => [400, "Bad Request: chat not found"] as const]) {
+      await withWorld({}, async (w) => {
+        let release: (v: Json) => void = () => {};
+        w.fake.handlers.sendMessage = () => new Promise<Json>((resolve) => (release = resolve));
+        const sending = w.surface().post(thread, "hi", []);
+        let error: unknown = null;
+        const settled = sending.catch((e) => (error = e));
+        await settle();
+        assert.equal(w.fake.of("sendMessage").length, 1);
+        await w.surface().stop();
+        const [status, description] = late();
+        release(w.fake.fail(status, description) as unknown as Json);
+        await settled;
+        assert.match((error as Error).message, /Telegram connect stopped; cannot send/);
+        assert.equal(w.surface().undeliverable(error), false);
+        assert.equal(w.fake.of("sendMessage").length, 1);
+      });
+    }
+  });
+
   it("downloads a file by its id, refuses one Telegram does not give", async () => {
     await withWorld({}, async (w) => {
       w.fake.files.set("docs/f9", new Uint8Array([7]));
       assert.deepEqual([...(await w.surface().download({ id: "u", name: "a", size: 1, url: "tg-file:f9" }))], [7]);
       await assert.rejects(() => w.surface().download({ id: "u", name: "big.zip", size: 1, url: null }), /big\.zip/);
     });
+  });
+});
+
+describe("telegram refused tokens and Retry-After headers", () => {
+  const thread = { channel: "tg_987654321", threadTs: "tg_987654321" };
+  const badToken = tr("zh", "station.telegram.badToken");
+  const refuse = (w: World, status: number, description = "Unauthorized") => {
+    w.fake.handlers.sendMessage = () => w.fake.fail(status, description) as unknown as Json;
+  };
+  const html = (status: number, headers: Record<string, string> = {}) => new Response("<html>nope</html>", { status, headers });
+
+  it("a 401 for a send halts the connect at once, ends the long poll, and asks nothing more", async () => {
+    await withWorld({}, async (w) => {
+      assert.equal(w.fake.of("getUpdates").length, 1);
+      refuse(w, 401);
+      await assert.rejects(() => w.surface().post(thread, "hi", []), (e: Error) => e.message === badToken && !w.surface().undeliverable(e));
+      await settle();
+      assert.deepEqual(w.surface().socket(), { connected: false, lastError: badToken, halted: true });
+      assert.deepEqual(w.parts.state("mybot"), { state: "error", error: badToken });
+      await w.time.adjust(120_000);
+      await settle();
+      assert.equal(w.fake.of("getUpdates").length, 1);
+    });
+  });
+
+  it("halts for a getFile that is refused, not for a file's download that is a 404", async () => {
+    const fake = makeFake();
+    const told: string[] = [];
+    const client = new TelegramClient({ token: TOKEN, fetch: fake.fetch, onTokenRefused: (m) => told.push(m) });
+    await assert.rejects(() => client.download("gone"), /download refused/);
+    assert.deepEqual([...told], []);
+    fake.handlers.getFile = () => fake.fail(404, "Not Found") as unknown as Json;
+    await assert.rejects(() => client.download("f1"), (e: unknown) => e instanceof TelegramApiError && e.status === 404);
+    assert.deepEqual([...told], ["getFile"]);
+    // a long poll's own refusal is its caller's to decide
+    const polling = new TelegramClient({ token: `999999:${"C".repeat(35)}`, fetch: fake.fetch, onTokenRefused: (m) => told.push(m) });
+    await assert.rejects(() => polling.getUpdates(null), (e: unknown) => e instanceof TelegramApiError && e.status === 401);
+    assert.deepEqual([...told], ["getFile"]);
+    await withWorld({}, async (w) => {
+      await assert.rejects(() => w.surface().download({ id: "u", name: "a", size: 1, url: "tg-file:f9" }), /download refused/);
+      assert.notEqual(w.surface().socket().halted, true);
+      assert.equal(w.fake.of("getUpdates").length, 1);
+    });
+    await withWorld({}, async (w) => {
+      w.fake.handlers.getFile = () => w.fake.fail(404, "Not Found") as unknown as Json;
+      await assert.rejects(() => w.surface().download({ id: "u", name: "a", size: 1, url: "tg-file:f9" }), /404/);
+      assert.deepEqual(w.surface().socket(), { connected: false, lastError: badToken, halted: true });
+    });
+  });
+
+  it("halts for no other failure of a send: not a missing chat, a block, a limit, a server error or a lost network", async () => {
+    const failures: Array<() => Json> = [];
+    await withWorld({}, async (w) => {
+      failures.push(() => w.fake.fail(400, "Bad Request: chat not found"), () => w.fake.fail(403, "Forbidden: bot was blocked by the user"), () => w.fake.fail(429, "Too Many Requests", { retry_after: 99 }), () => w.fake.fail(500, "Internal Server Error"), () => { throw new Error("socket hang up"); });
+      for (const make of failures) {
+        w.fake.handlers.sendMessage = make as never;
+        await assert.rejects(() => w.surface().post(thread, "hi", []));
+        assert.notEqual(w.surface().socket().halted, true);
+      }
+      assert.equal(w.fake.of("getUpdates").length, 1);
+      assert.notEqual(w.surface().socket().lastError, badToken);
+    });
+  });
+
+  it("starts polling again when the bot answers after an outbound halt, and stays halted while its token is bad", async () => {
+    await withWorld({}, async (w) => {
+      refuse(w, 401);
+      await assert.rejects(() => w.surface().post(thread, "hi", []));
+      await settle();
+      assert.equal(w.surface().socket().halted, true);
+      w.fake.handlers.getMe = () => w.fake.fail(401, "Unauthorized") as unknown as Json;
+      await assert.rejects(() => w.surface().refreshIdentity(), (e: unknown) => e instanceof TelegramApiError && e.status === 401);
+      await settle();
+      assert.equal(w.surface().socket().halted, true);
+      assert.equal(w.fake.of("getUpdates").length, 1);
+      w.fake.handlers.getMe = undefined as never;
+      await w.surface().refreshIdentity();
+      await settle();
+      assert.equal(w.fake.of("getUpdates").length, 2);
+      assert.notEqual(w.surface().socket().halted, true);
+      assert.equal((w.parts.state("mybot") as Json).state, "reconnecting");
+    });
+  });
+
+  it("a 401 that comes after a stop halts nothing, and one in the middle of a batch is not cleared by the batch's end", async () => {
+    await withWorld({}, async (w) => {
+      let release: (v: Json) => void = () => {};
+      w.fake.handlers.sendMessage = () => new Promise<Json>((resolve) => (release = resolve));
+      const sending = w.surface().post(thread, "hi", []).catch(() => {});
+      await settle();
+      await w.surface().stop();
+      release(w.fake.fail(401, "Unauthorized") as unknown as Json);
+      await sending;
+      assert.deepEqual(w.surface().socket(), { connected: false, lastError: null });
+    });
+    const ref: { w: World | null } = { w: null };
+    await withWorld(
+      {
+        receive: async () => {
+          refuse(ref.w!, 401);
+          await ref.w!.surface().post(thread, "x", []).catch(() => {});
+        },
+      },
+      async (w) => {
+        ref.w = w;
+        w.fake.push([update(41, message(10, "one")), update(42, message(11, "two"))]);
+        await settle();
+        assert.deepEqual(w.surface().socket(), { connected: false, lastError: badToken, halted: true });
+        await w.time.adjust(120_000);
+        await settle();
+        assert.equal(w.fake.of("getUpdates").length, 1);
+        assert.deepEqual(w.surface().socket(), { connected: false, lastError: badToken, halted: true });
+      },
+    );
+  });
+
+  it("reads a Retry-After header only from a 429, after the JSON's retry_after, as plain seconds", async () => {
+    const asked = async (res: Response) => {
+      const client = new TelegramClient({ token: TOKEN, fetch: async () => res });
+      return client.getMe().then(
+        () => "ok",
+        (e: unknown) => (e instanceof TelegramApiError ? `${e.status} ${e.description} ${e.retryAfter}` : "other"),
+      );
+    };
+    const json = (status: number, parameters: Json | undefined, headers: Record<string, string>) => new Response(JSON.stringify({ ok: false, error_code: status, description: "Too Many Requests", ...(parameters ? { parameters } : {}) }), { status, headers });
+    assert.equal(await asked(html(429, { "Retry-After": "7" })), "429 invalid response 7");
+    assert.equal(await asked(json(429, undefined, { "Retry-After": "5" })), "429 Too Many Requests 5");
+    assert.equal(await asked(json(429, { retry_after: 3 }, { "Retry-After": "9" })), "429 Too Many Requests 3");
+    assert.equal(await asked(html(429, { "Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT" })), "429 invalid response null");
+    assert.equal(await asked(html(503, { "Retry-After": "7" })), "503 invalid response null");
+    assert.equal(await asked(json(503, undefined, { "Retry-After": "7" })), "503 Too Many Requests null");
+    assert.equal(await asked(html(502)), "502 invalid response null");
+  });
+
+  it("waits a Retry-After of a few seconds once, and says a long one", async () => {
+    await withWorld({}, async (w) => {
+      let tries = 0;
+      w.fake.handlers.sendMessage = () => (++tries === 1 ? html(429, { "Retry-After": "3" }) : { message_id: 9 });
+      const sending = w.surface().post(thread, "hi", []);
+      await w.time.begun(1);
+      await w.time.adjust(3000);
+      assert.equal(await sending, "9");
+      assert.equal(w.fake.of("sendMessage").length, 2);
+    });
+    await withWorld({}, async (w) => {
+      w.fake.handlers.sendMessage = () => html(429, { "Retry-After": "45" });
+      await assert.rejects(() => w.surface().post(thread, "hi", []), (e: Error) => e.message === tr("zh", "station.telegram.rateLimited", { seconds: 45 }));
+      assert.equal(w.fake.of("sendMessage").length, 1);
+    });
+  });
+
+  it("a long poll's 429 without JSON waits as its Retry-After says", async () => {
+    const time = testClock();
+    const slept: number[] = [];
+    const clock = { ...time.clock, sleep: (d: Duration.Duration) => (slept.push(Duration.toMillis(d)), time.clock.sleep(d)) };
+    const fake = makeFake();
+    let first = true;
+    const limited: FetchLike = async (input, init) => {
+      if (String(input).endsWith("/getUpdates") && first) {
+        first = false;
+        return html(429, { "Retry-After": "7" });
+      }
+      return fake.fetch(input, init);
+    };
+    const surface = new TelegramSurface({ connect: "mybot", stateKey: "k", token: TOKEN, botId: "123456", username: "my_bot", state: new TelegramState(join(makeTemp(), "s.json")), users: () => new Set(), fetch: limited, clock });
+    await surface.start(async () => {});
+    await settle();
+    assert.deepEqual(slept, [7000]);
+    assert.deepEqual(surface.socket(), { connected: false, lastError: tr("zh", "station.telegram.rateLimited", { seconds: 7 }) });
+    await time.adjust(7000);
+    await settle();
+    assert.equal(fake.of("getUpdates").length, 1);
+    await surface.stop();
+  });
+
+  it("a 401 while the poll waits out a 429 ends the wait at once, and a reconnect then polls without waiting", async () => {
+    const time = testClock();
+    const fake = makeFake();
+    let first = true;
+    const limited: FetchLike = async (input, init) => {
+      if (String(input).endsWith("/getUpdates") && first) {
+        first = false;
+        return html(429, { "Retry-After": "300" });
+      }
+      return fake.fetch(input, init);
+    };
+    const surface = new TelegramSurface({ connect: "mybot", stateKey: "k", token: TOKEN, botId: "123456", username: "my_bot", state: new TelegramState(join(makeTemp(), "s.json")), users: () => new Set(), fetch: limited, clock: time.clock });
+    await surface.start(async () => {});
+    await settle();
+    fake.handlers.sendMessage = () => fake.fail(401, "Unauthorized") as unknown as Json;
+    await assert.rejects(() => surface.post(thread, "hi", []));
+    await settle();
+    assert.equal(surface.socket().halted, true);
+    // (no time passed: the wait of 300 s was cut, not waited out)
+    await surface.refreshIdentity();
+    await settle();
+    assert.equal(fake.of("getUpdates").length, 1);
+    assert.notEqual(surface.socket().halted, true);
+    await surface.stop();
+  });
+
+  it("reads Retry-After headers and token refusals as the vectors say (shared with the Pion station)", () => {
+    for (const v of vectors.retryAfterHeaders) assert.equal(retryAfterHeader(v.input), v.out, v.name);
+    assert.equal(retryAfterHeader(null), null);
+    for (const v of vectors.tokenRefusals) assert.equal(tokenRefused(v.method, v.status), v.out, `${v.method} ${v.status}`);
   });
 });
 
@@ -885,6 +1702,188 @@ describe("telegram cards", () => {
       assert.equal(w.fake.of("editMessageText").length, 1);
       await w.surface().cardEnded({ channel: "tg_987654321", threadTs: "tg_987654321" }, "30", "Pick", { type: "options", options: [] }, { why: "message", by: "u", byTs: "cb-1" });
       assert.equal(w.fake.of("editMessageReplyMarkup").length, 1);
+    });
+  });
+});
+
+describe("telegram multi-select cards", () => {
+  const thread = { channel: "tg_987654321", threadTs: "tg_987654321" };
+  const card = { type: "options", multiple: true, options: [{ label: "A", recommended: true }, { label: "B" }, { label: "C" }] };
+  /// The keyboard of `card` as a message shows it with the options of `bits` checked.
+  const keyboard = (bits: number[]) => [
+    ...["A ⭐", "B", "C"].map((t, i) => [{ text: `${bits[i] ? "☑" : "☐"} ${t}`, callback_data: `sf:${i === 0 ? "r" : "m"}:${i}:${bits[i] ? 1 : 0}` }]),
+    [{ text: tr("zh", "station.slack.confirm"), callback_data: "sf:ok" }],
+  ];
+  /// A press of `data` on message `mid`, whose keyboard shows `bits`.
+  const press = (id: string, data: string, bits: number[], over: Json = {}, mid = 30) => ({
+    id,
+    from: ALICE,
+    data,
+    message: { message_id: mid, date: 1, chat: PRIVATE, text: "Pick any", reply_markup: { inline_keyboard: keyboard(bits) } },
+    ...over,
+  });
+  const marks = (call: { params: Json }) => call.params.reply_markup.inline_keyboard.map((r: Json) => `${r[0].text}|${r[0].callback_data}`);
+
+  it("checks and unchecks a multi-select card's options in place, and sends the checked ones once on Submit", async () => {
+    await withWorld({}, async (w) => {
+      let n = 1;
+      const send = async (p: Json) => {
+        w.fake.push([update(n++, p, "callback_query")]);
+        await settle();
+      };
+      await send(press("q1", "sf:r:0:0", [0, 0, 0]));
+      assert.equal(w.received.length, 0, "a toggle is no answer");
+      assert.deepEqual(marks(w.fake.of("editMessageReplyMarkup")[0]!), ["☑ A ⭐|sf:r:0:1", "☐ B|sf:m:1:0", "☐ C|sf:m:2:0", `${tr("zh", "station.slack.confirm")}|sf:ok`]);
+      assert.equal(w.fake.of("answerCallbackQuery")[0]!.params.text, undefined);
+      // (a press that carries the keyboard from before the last edit shows builds on it all the same)
+      await send(press("q2", "sf:m:2:0", [0, 0, 0]));
+      assert.deepEqual(marks(w.fake.of("editMessageReplyMarkup")[1]!).slice(0, 3), ["☑ A ⭐|sf:r:0:1", "☐ B|sf:m:1:0", "☑ C|sf:m:2:1"]);
+      // (a stranger changes nothing)
+      await send(press("q3", "sf:m:1:0", [0, 0, 0], { from: { id: 5, is_bot: false, first_name: "Eve" } }));
+      assert.equal(w.fake.of("editMessageReplyMarkup").length, 2);
+      assert.equal(w.fake.of("answerCallbackQuery")[2]!.params.text, undefined);
+      await send(press("q4", "sf:ok", [0, 0, 0]));
+      assert.equal(w.received.length, 1);
+      const said = (w.received[0] as Json).message;
+      assert.deepEqual([said.ts, said.text, said.addressed], ["cb-q4", "- A\n- C", true]);
+      assert.equal(w.fake.of("answerCallbackQuery")[3]!.params.text, tr("zh", "station.telegram.sent"));
+      assert.deepEqual(w.fake.of("editMessageReplyMarkup").at(-1)!.params.reply_markup, { inline_keyboard: [] });
+      const done = w.fake.of("editMessageText").at(-1)!.params;
+      assert.equal(done.text, `Pick any\n\n${tr("zh", "station.telegram.answeredBy", { name: "Alice", answer: "- A\n- C" })}`);
+      assert.equal(done.entities.at(-1).type, "italic");
+      await send(press("q5", "sf:ok", [0, 0, 0]));
+      assert.equal(w.received.length, 1, "Submit is taken once");
+      assert.equal(w.fake.of("answerCallbackQuery")[4]!.params.text, tr("zh", "station.telegram.answeredBefore"));
+    });
+  });
+
+  it("asks for a choice before Submit, and keeps the keyboard", async () => {
+    await withWorld({ users: [{ id: String(ALICE.id), name: "Alice", by: "alice@example.com", at: 1 }, { id: "77", name: "Bob", by: "alice@example.com", at: 1 }] }, async (w) => {
+      let n = 1;
+      const send = async (p: Json) => {
+        w.fake.push([update(n++, p, "callback_query")]);
+        await settle();
+      };
+      await send(press("q1", "sf:ok", [0, 0, 0]));
+      assert.equal(w.fake.of("answerCallbackQuery")[0]!.params.text, tr("zh", "station.slack.chooseFirst"));
+      assert.equal(w.received.length, 0);
+      assert.equal(w.fake.of("editMessageReplyMarkup").length, 0);
+      await send(press("q2", "sf:m:1:0", [0, 0, 0]));
+      // (what Alice ticked is not on the keyboard Bob sees: his Submit is no choice of his)
+      await send(press("q2b", "sf:ok", [0, 0, 0], { from: { id: 77, is_bot: false, first_name: "Bob" } }));
+      assert.equal(w.fake.of("answerCallbackQuery").at(-1)!.params.text, tr("zh", "station.slack.chooseFirst"));
+      assert.equal(w.received.length, 0);
+      // (nor does his toggle build on it: Alice's B, not rendered on his keyboard, is not his to send)
+      const bob = { from: { id: 77, is_bot: false, first_name: "Bob" } };
+      await send(press("q2c", "sf:m:0:0", [0, 0, 0], bob));
+      assert.deepEqual(marks(w.fake.of("editMessageReplyMarkup").at(-1)!).slice(0, 3), ["☑ A ⭐|sf:r:0:1", "☐ B|sf:m:1:0", "☐ C|sf:m:2:0"]);
+      assert.equal(w.received.length, 0);
+      await send(press("q3", "sf:ok", [1, 0, 0], bob));
+      assert.equal((w.received[0] as Json).message.text, "A", "one option is sent as its label, and only what he chose");
+    });
+  });
+
+  it("reads a multi-select card's state from its keyboard after a restart, and a replayed press sets what it showed", async () => {
+    await withWorld({}, async (w) => {
+      let n = 1;
+      const send = async (p: Json) => {
+        w.fake.push([update(n++, p, "callback_query")]);
+        await settle();
+      };
+      // (nothing is known of the card: the keyboard of the press is its state)
+      await send(press("q1", "sf:m:1:0", [1, 0, 1]));
+      assert.deepEqual(marks(w.fake.of("editMessageReplyMarkup")[0]!).slice(0, 3), ["☑ A ⭐|sf:r:0:1", "☑ B|sf:m:1:1", "☑ C|sf:m:2:1"]);
+      // (the same update again, Telegram saying it changed nothing)
+      w.fake.handlers.editMessageReplyMarkup = () => w.fake.fail(400, "Bad Request: message is not modified") as unknown as Json;
+      await send(press("q1", "sf:m:1:0", [1, 0, 1]));
+      assert.equal(w.fake.of("answerCallbackQuery")[1]!.params.text, undefined);
+      delete w.fake.handlers.editMessageReplyMarkup;
+      await send(press("q2", "sf:ok", [1, 0, 1], {}, 31));
+      assert.equal((w.received[0] as Json).message.text, "- A\n- C", "Submit reads the bits of its own keyboard");
+    });
+  });
+
+  it("leaves an ended multi-select card ended: a press is told it was answered, and a keyboard a press put back is taken off", async () => {
+    await withWorld({}, async (w) => {
+      const id = await w.surface().post(thread, "Pick any", [], card);
+      await w.surface().cardEnded(thread, id, "Pick any", card, { why: "replaced" });
+      const edits = w.fake.of("editMessageReplyMarkup").length;
+      w.fake.push([update(1, press("q1", "sf:m:1:0", [0, 0, 0], {}, Number(id)), "callback_query")]);
+      await settle();
+      assert.equal(w.fake.of("editMessageReplyMarkup").length, edits, "no keyboard is put back");
+      assert.equal(w.fake.of("answerCallbackQuery").at(-1)!.params.text, tr("zh", "station.telegram.answeredBefore"));
+      // (the card ends while the edit of a press is on its way)
+      const id2 = await w.surface().post(thread, "Pick any", [], card);
+      w.fake.handlers.editMessageReplyMarkup = async (p) => {
+        if (p.reply_markup.inline_keyboard.length > 0) await w.surface().cardEnded(thread, id2, "Pick any", card, { why: "replaced" });
+        return true as unknown as Json;
+      };
+      w.fake.push([update(2, press("q2", "sf:m:1:0", [0, 0, 0], {}, Number(id2)), "callback_query")]);
+      await settle();
+      assert.deepEqual(w.fake.of("editMessageReplyMarkup").at(-1)!.params.reply_markup, { inline_keyboard: [] });
+      assert.equal(w.received.length, 0);
+    });
+    // (the card ends while Submit's message is on its way to the hub: its closed words are never written over)
+    let ending: (() => Promise<void>) | null = null;
+    await withWorld({ receive: async () => void (await ending?.()) }, async (w) => {
+      const id = await w.surface().post(thread, "Pick any", [], card);
+      ending = () => w.surface().cardEnded(thread, id, "Pick any", card, { why: "replaced" });
+      w.fake.push([update(3, press("q3", "sf:ok", [1, 0, 0], {}, Number(id)), "callback_query")]);
+      await settle();
+      assert.equal(w.fake.of("editMessageText").length, 1, "only the end's words, no answered line over them");
+      assert.equal(w.fake.of("answerCallbackQuery").at(-1)!.params.text, tr("zh", "station.telegram.answeredBefore"));
+    });
+    // (a card of 7 options has no keyboard: its end takes none off)
+    await withWorld({}, async (w) => {
+      const wide = { type: "options", multiple: true, options: Array.from({ length: 7 }, (_, i) => ({ label: `o${i}` })) };
+      const id = await w.surface().post(thread, "Pick any", [], wide);
+      await w.surface().cardEnded(thread, id, "Pick any", wide, { why: "replaced" });
+      assert.equal(w.fake.of("editMessageReplyMarkup").length, 0);
+      assert.equal(w.fake.of("editMessageText").length, 1);
+    });
+  });
+
+  it("says a refused toggle's rate limit, and changes nothing else when Telegram refuses the edit", async () => {
+    await withWorld({}, async (w) => {
+      let n = 1;
+      const send = async (p: Json) => {
+        w.fake.push([update(n++, p, "callback_query")]);
+        await settle();
+      };
+      w.fake.handlers.editMessageReplyMarkup = () => w.fake.fail(429, "Too Many Requests: retry after 7", { retry_after: 7 }) as unknown as Json;
+      await send(press("q1", "sf:r:0:0", [0, 0, 0]));
+      assert.equal(w.fake.of("answerCallbackQuery")[0]!.params.text, tr("zh", "station.telegram.rateLimited", { seconds: 7 }));
+      w.fake.handlers.editMessageReplyMarkup = () => w.fake.fail(400, "Bad Request: chat not found") as unknown as Json;
+      await send(press("q2", "sf:r:0:0", [0, 0, 0]));
+      assert.equal(w.fake.of("answerCallbackQuery")[1]!.params.text, undefined);
+      delete w.fake.handlers.editMessageReplyMarkup;
+      // (neither refused press was kept: the next one starts from its own keyboard)
+      await send(press("q3", "sf:m:1:0", [0, 0, 0]));
+      assert.deepEqual(marks(w.fake.of("editMessageReplyMarkup").at(-1)!).slice(0, 3), ["☐ A ⭐|sf:r:0:0", "☑ B|sf:m:1:1", "☐ C|sf:m:2:0"]);
+      assert.equal(w.received.length, 0);
+      // (an edit whose outcome is not known leaves nothing kept: Submit then trusts the keyboard it is pressed on, not the
+      // B that was kept before)
+      w.fake.handlers.editMessageReplyMarkup = () => w.fake.fail(500, "Internal Server Error") as unknown as Json;
+      await send(press("q4", "sf:m:2:0", [0, 1, 0]));
+      delete w.fake.handlers.editMessageReplyMarkup;
+      await send(press("q5", "sf:ok", [0, 0, 1]));
+      assert.equal((w.received[0] as Json).message.text, "C");
+    });
+  });
+
+  it("sends a multi-select card whose keyboard is refused as numbered words with the multi hint, and ends it so", async () => {
+    await withWorld({}, async (w) => {
+      const buttons = { type: "options", multiple: true, options: [{ label: "A", recommended: true }, { label: "B", detail: "why" }] };
+      w.fake.handlers.sendMessage = (p) => (p.reply_markup !== undefined ? (w.fake.fail(400, "Bad Request: BUTTON_DATA_INVALID") as unknown as Json) : { message_id: 720 });
+      const id = await w.surface().post(thread, "Pick any", [], buttons);
+      const last = w.fake.of("sendMessage").at(-1)!.params;
+      assert.equal(last.reply_markup, undefined);
+      assert.match(last.text, /^Pick any\n\n1\\\. A ⭐\n2\\\. B — why\n\n/);
+      assert.ok(last.text.includes(tr("zh", "station.telegram.replyMultiHint").slice(0, 4)));
+      await w.surface().cardEnded(thread, id, "Pick any", buttons, { why: "replaced" });
+      const edit = w.fake.of("editMessageText").at(-1)!.params;
+      assert.match(edit.text, /^Pick any\n\n1\\\. A ⭐\n2\\\. B — why\n\n/);
+      assert.equal(w.fake.of("editMessageReplyMarkup").length, 0, "no keyboard is there to take off");
     });
   });
 });
@@ -1080,11 +2079,11 @@ describe("telegram pairing", () => {
 describe("telegram routes", () => {
   const route = (parts: TelegramParts, w: World, over: Json = {}) =>
     telegramRoutes({ telegram: parts, config: w.config, data: w.dir, hub: () => undefined, overview: async () => ({ ok: true }), place: () => null, heldBy: async () => null, ...over });
-  const call = async (routes: ReturnType<typeof route>, method: string, path: string, body: Json = {}, as: typeof viewer = viewer) => {
+  const call = async (routes: ReturnType<typeof route>, method: string, path: string, body: Json = {}, as: typeof viewer = viewer, lang: "en" | "zh" = "en") => {
     for (const r of routes) {
       const m = r.pattern.exec(path);
       if (r.method === method && m) {
-        const res = await r.handle({ method, path, query: [], headers: {}, body: Buffer.from(JSON.stringify(body)), viewer: as, lang: "en" }, m.slice(1));
+        const res = await r.handle({ method, path, query: [], headers: {}, body: Buffer.from(JSON.stringify(body)), viewer: as, lang }, m.slice(1));
         return { status: res.status, body: JSON.parse(res.body.toString("utf8")) };
       }
     }
@@ -1219,7 +2218,10 @@ describe("telegram routes", () => {
       });
       const made = await call(routes, "POST", "/telegram/connects", { telegram: { botToken: TOKEN }, bind: { runtime: "claude" } });
       assert.equal(made.status, 409);
-      assert.equal(made.body.error, tr("en", "station.connect.heldElsewhere", { station: "desktop" }));
+      assert.deepEqual(made.body, {
+        error: tr("en", "station.connect.heldElsewhere", { station: "desktop" }),
+        errorCode: { key: "station.connect.heldElsewhere", args: { station: "desktop" } },
+      });
       assert.equal(w.config.raw().connects.length, 0, "nothing was written");
     });
   });
@@ -1311,7 +2313,10 @@ describe("telegram routes", () => {
       const routes = route(w.parts, w, { claimedElsewhere: (_ws: unknown, id: string) => (id === "my-bot" ? "desktop" : null) });
       const made = await call(routes, "POST", "/telegram/connects", { telegram: { botToken: TOKEN }, bind: { runtime: "claude" } });
       assert.equal(made.status, 409);
-      assert.equal(made.body.error, tr("en", "station.connect.heldElsewhere", { station: "desktop" }));
+      assert.deepEqual(made.body, {
+        error: tr("en", "station.connect.heldElsewhere", { station: "desktop" }),
+        errorCode: { key: "station.connect.heldElsewhere", args: { station: "desktop" } },
+      });
       assert.equal(w.config.raw().connects.length, 0);
     });
   });
@@ -1481,6 +2486,126 @@ describe("telegram routes", () => {
       assert.equal(w.parts.telegramState.offset(w.key), null);
       assert.deepEqual(w.parts.pairings.of("alice@example.com", null), []);
     });
+  });
+
+  it("returns localized error and structured errorCode for telegram refusals in en and zh, keeping /verify shape", async () => {
+    for (const lang of ["en", "zh"] as const) {
+      // badToken (400 on /telegram/connects) & /telegram/verify 200 shape unchanged
+      await withWorld({ connects: false }, async (w) => {
+        const routes = route(w.parts, w);
+        const verify = await call(routes, "POST", "/telegram/verify", { botToken: "nope" }, viewer, lang);
+        assert.equal(verify.status, 200);
+        assert.deepEqual(verify.body, { identity: null, webhook: null, errors: [tr(lang, "station.telegram.badToken")] });
+        const bad = await call(routes, "POST", "/telegram/connects", { telegram: { botToken: "nope" }, bind: { runtime: "claude" } }, viewer, lang);
+        assert.equal(bad.status, 400);
+        assert.deepEqual(bad.body, { error: tr(lang, "station.telegram.badToken"), errorCode: { key: "station.telegram.badToken" } });
+        // Telegram 401/404 -> badToken
+        const badAuth = await call(routes, "POST", "/telegram/connects", { telegram: { botToken: `999999:${"Z".repeat(35)}` }, bind: { runtime: "claude" } }, viewer, lang);
+        assert.equal(badAuth.status, 400);
+        assert.deepEqual(badAuth.body, { error: tr(lang, "station.telegram.badToken"), errorCode: { key: "station.telegram.badToken" } });
+      });
+
+      // tooManyUsers (400) & pairingNotFound (404) & otherBot (400)
+      await withWorld(
+        { users: Array.from({ length: MAX_USERS }, (_, i) => ({ id: String(100 + i), name: `U${i}`, by: "alice@example.com", at: 1 })) },
+        async (w) => {
+          const routes = route(w.parts, w);
+          const full = await call(routes, "POST", "/telegram/connects/mybot/pairings", {}, viewer, lang);
+          assert.equal(full.status, 400);
+          assert.deepEqual(full.body, { error: tr(lang, "station.telegram.tooManyUsers"), errorCode: { key: "station.telegram.tooManyUsers" } });
+          const missing = await call(routes, "DELETE", "/telegram/connects/mybot/pairings", {}, viewer, lang);
+          assert.equal(missing.status, 404);
+          assert.deepEqual(missing.body, { error: tr(lang, "station.telegram.pairingNotFound"), errorCode: { key: "station.telegram.pairingNotFound" } });
+          w.fake.bots.set(OTHER_TOKEN, { ...BOT, id: 654321, username: "other_bot" });
+          const other = await call(routes, "PUT", "/telegram/connects/mybot/token", { botToken: OTHER_TOKEN }, viewer, lang);
+          assert.equal(other.status, 400);
+          assert.deepEqual(other.body, {
+            error: tr(lang, "station.telegram.otherBot", { username: "other_bot" }),
+            errorCode: { key: "station.telegram.otherBot", args: { username: "other_bot" } },
+          });
+        },
+      );
+
+      // botInUse (409)
+      await withWorld({ connects: false }, async (w) => {
+        const routes = route(w.parts, w, { place: () => ({ origin: "https://cloud.example", workspace: "wsHome", station: "Mac" }) });
+        const a = { ...viewer, workspace: "wsA" };
+        const b = { ...viewer, email: "bob@example.com", sub: "u2", workspace: "wsB" };
+        const body = { telegram: { botToken: TOKEN }, bind: { runtime: "claude" } };
+        assert.equal((await call(routes, "POST", "/telegram/connects", body, a, lang)).status, 200);
+        const inUse = await call(routes, "POST", "/telegram/connects", body, b, lang);
+        assert.equal(inUse.status, 409);
+        assert.deepEqual(inUse.body, { error: tr(lang, "station.telegram.botInUse"), errorCode: { key: "station.telegram.botInUse" } });
+      });
+
+      // heldElsewhere (409): route-level heldBy, connects.ts pre-check claimedElsewhere, connects.ts heldBy, and connects.ts write-lock claimedElsewhere
+      await withWorld({ connects: false }, async (w) => {
+        const routes = route(w.parts, w, { heldBy: async () => "desktop" });
+        const held = await call(routes, "POST", "/telegram/connects", { telegram: { botToken: TOKEN }, bind: { runtime: "claude" } }, viewer, lang);
+        assert.equal(held.status, 409);
+        assert.deepEqual(held.body, {
+          error: tr(lang, "station.connect.heldElsewhere", { station: "desktop" }),
+          errorCode: { key: "station.connect.heldElsewhere", args: { station: "desktop" } },
+        });
+      });
+      await withWorld({ connects: false }, async (w) => {
+        let asked = 0;
+        const routes = route(w.parts, w, {
+          claimedElsewhere: (_ws: unknown, id: string) => (id === "my-bot" ? "desktop" : null),
+          heldBy: async () => null,
+        });
+        const preClaimed = await call(routes, "POST", "/telegram/connects", { telegram: { botToken: TOKEN }, bind: { runtime: "claude" } }, viewer, lang);
+        assert.equal(preClaimed.status, 409);
+        assert.deepEqual(preClaimed.body, {
+          error: tr(lang, "station.connect.heldElsewhere", { station: "desktop" }),
+          errorCode: { key: "station.connect.heldElsewhere", args: { station: "desktop" } },
+        });
+        const heldRoutes = route(w.parts, w, {
+          heldBy: async () => (++asked === 2 ? "desktop" : null),
+        });
+        const putHeld = await call(heldRoutes, "POST", "/telegram/connects", { telegram: { botToken: TOKEN }, bind: { runtime: "claude" } }, viewer, lang);
+        assert.equal(putHeld.status, 409);
+        assert.deepEqual(putHeld.body, {
+          error: tr(lang, "station.connect.heldElsewhere", { station: "desktop" }),
+          errorCode: { key: "station.connect.heldElsewhere", args: { station: "desktop" } },
+        });
+        let raceClaimed = false;
+        let raceAsked = 0;
+        const raceRoutes = route(w.parts, w, {
+          heldBy: async () => {
+            if (++raceAsked === 2) raceClaimed = true;
+            return null;
+          },
+          claimedElsewhere: () => (raceClaimed ? "desktop" : null),
+        });
+        const raceHeld = await call(raceRoutes, "POST", "/telegram/connects", { telegram: { botToken: TOKEN }, bind: { runtime: "claude" } }, viewer, lang);
+        assert.equal(raceHeld.status, 409);
+        assert.deepEqual(raceHeld.body, {
+          error: tr(lang, "station.connect.heldElsewhere", { station: "desktop" }),
+          errorCode: { key: "station.connect.heldElsewhere", args: { station: "desktop" } },
+        });
+      });
+
+      // webhookSet (409)
+      await withWorld({ connects: false }, async (w) => {
+        w.fake.handlers.getWebhookInfo = () => ({ url: "https://hooks.example/x" });
+        const routes = route(w.parts, w);
+        const hook = await call(routes, "POST", "/telegram/connects", { telegram: { botToken: TOKEN }, bind: { runtime: "claude" } }, viewer, lang);
+        assert.equal(hook.status, 409);
+        assert.deepEqual(hook.body, {
+          error: tr(lang, "station.telegram.webhookSet", { url: "https://hooks.example/x" }),
+          errorCode: { key: "station.telegram.webhookSet", args: { url: "https://hooks.example/x" } },
+        });
+      });
+
+      // pairingNotKept (503)
+      await withWorld({ stateFile: "{garbage" }, async (w) => {
+        const routes = route(w.parts, w);
+        const unkept = await call(routes, "POST", "/telegram/connects/mybot/pairings", {}, viewer, lang);
+        assert.equal(unkept.status, 503);
+        assert.deepEqual(unkept.body, { error: tr(lang, "station.telegram.pairingNotKept"), errorCode: { key: "station.telegram.pairingNotKept" } });
+      });
+    }
   });
 });
 
@@ -1672,5 +2797,568 @@ describe("telegram state and addresses", () => {
     assert.equal(addressOf("tg_1", "tg_2"), null);
     assert.equal(parseThreadAddress("tg_abc/tg_abc"), null);
     assert.equal(parseThreadAddress("tg_1/tg_2"), null);
+  });
+});
+
+describe("telegram answered cards and quoted replies", () => {
+  const press = (over: Json = {}) => ({
+    id: "q1",
+    from: ALICE,
+    data: "sf:0",
+    message: { message_id: 30, date: 1, chat: PRIVATE, text: "Pick bold 😀 one", entities: [{ type: "bold", offset: 5, length: 4 }, { type: "custom_emoji", offset: 10, length: 2, custom_emoji_id: "1" }], reply_markup: { inline_keyboard: [[{ text: "Yes", callback_data: "sf:0" }]] }, ...over },
+  });
+
+  it("edits an answered card with its entities and the answer in italics, and no parse mode", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.push([update(1, press(), "callback_query")]);
+      await settle();
+      const edits = w.fake.of("editMessageText");
+      assert.equal(edits.length, 1);
+      const line = tr("zh", "station.telegram.answeredBy", { name: "Alice", answer: "Yes" });
+      assert.deepEqual(edits[0]!.params, { chat_id: PRIVATE.id, message_id: 30, text: `Pick bold 😀 one\n\n${line}`, entities: [{ type: "bold", offset: 5, length: 4 }, { type: "italic", offset: 18, length: line.length }] });
+    });
+  });
+
+  it("tries a refused edit once more as plain words, and not where the card is as it was or the connect stopped", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.handlers.editMessageText = (p) => ("entities" in p ? (w.fake.fail(400, "Bad Request: can't parse entities") as unknown as Json) : true);
+      w.fake.push([update(1, press(), "callback_query")]);
+      await settle();
+      const edits = w.fake.of("editMessageText");
+      assert.equal(edits.length, 2);
+      assert.deepEqual(Object.keys(edits[1]!.params).sort(), ["chat_id", "message_id", "text"]);
+      assert.ok(edits[1]!.params.text.startsWith("Pick bold 😀 one\n\n"));
+    });
+    await withWorld({}, async (w) => {
+      w.fake.handlers.editMessageText = () => w.fake.fail(400, "Bad Request: message is not modified") as unknown as Json;
+      w.fake.push([update(1, press(), "callback_query")]);
+      await settle();
+      assert.equal(w.fake.of("editMessageText").length, 1);
+    });
+    await withWorld({}, async (w) => {
+      w.fake.handlers.editMessageText = () => w.fake.fail(500, "Internal Server Error") as unknown as Json;
+      w.fake.push([update(1, press(), "callback_query")]);
+      await settle();
+      assert.equal(w.fake.of("editMessageText").length, 1, "only a refusal (400) is tried again");
+    });
+    await withWorld({}, async (w) => {
+      w.fake.handlers.editMessageText = async () => {
+        await w.surface().stop();
+        return w.fake.fail(400, "Bad Request: can't parse entities") as unknown as Json;
+      };
+      w.fake.push([update(1, press(), "callback_query")]);
+      await settle();
+      assert.equal(w.fake.of("editMessageText").length, 1, "a stopped connect sends no more");
+    });
+  });
+
+  it("keeps what a reply quotes, for the hub to ask, and the bot's own without its files", async () => {
+    await withWorld({}, async (w) => {
+      const reply = (id: number, to: Json) => update(id, message(id, "and?", { reply_to_message: to }, GROUP));
+      w.fake.push([
+        reply(1, { message_id: 5, from: { id: 55, is_bot: false, first_name: "Bob" }, chat: GROUP, text: "the original" }),
+        reply(2, { message_id: 6, from: { id: 123456, is_bot: true, first_name: "My Bot" }, chat: GROUP, caption: "chart", document: { file_id: "d", file_unique_id: "ud", file_name: "a.zip", file_size: 5 } }),
+      ]);
+      await settle();
+      const thread = { channel: "tg_-1001234567890", threadTs: "tg_-1001234567890" };
+      assert.deepEqual(await w.surface().quoted(thread, "5"), { ts: "5", user: "55", text: "the original", fromBot: false });
+      assert.deepEqual(await w.surface().quoted(thread, "6"), { ts: "6", user: "123456", text: "chart", fromBot: true });
+      assert.equal(await w.surface().quoted(thread, "7"), null);
+      assert.equal(await w.surface().quoted({ channel: "tg_1", threadTs: "tg_1" }, "5"), null);
+    });
+  });
+
+  it("brings a quoted message the conversation lacks into the agent's text, and not one it has (hub)", async () => {
+    const rig = new Rig();
+    rig.edit((raw) => raw.connects.push({ id: "mybot", kind: "telegram", mode: "multi-session", bind: { runtime: "claude" } }));
+    const w = await world({ receive: async (_c, e) => { if (e.type === "message") await rig.accept(e.message, "mybot"); } });
+    try {
+      await rig.hub.shutdown();
+      rig.hub = rig.newHub({ chats: (id) => (id === "mybot" ? w.surface() : undefined) });
+      const said = () => rig.said(rig.store.threadAt("telegram:mybot", "tg_987654321", "tg_987654321")!.id);
+      w.fake.push([update(1, message(10, "first", { reply_to_message: { message_id: 5, from: { id: 55, is_bot: false, first_name: "Bob" }, chat: PRIVATE, text: "line one\nline two" } }))]);
+      await settle();
+      assert.deepEqual(said().map((m) => m.text), ["> line one\n> line two\n\nfirst"]);
+      // (once for a conversation: a second reply to it, and a reply to what the conversation has, bring nothing)
+      w.fake.push([update(2, message(11, "second", { reply_to_message: { message_id: 5, from: { id: 55, is_bot: false, first_name: "Bob" }, chat: PRIVATE, text: "line one\nline two" } })), update(3, message(12, "third", { reply_to_message: { message_id: 10, from: ALICE, chat: PRIVATE, text: "first" } }))]);
+      await settle();
+      assert.deepEqual(said().map((m) => m.text), ["> line one\n> line two\n\nfirst", "second", "third"]);
+      // a login card to a Telegram thread reaches the surface (without a page: the words say to finish in the app)
+      rig.claude.last().reads();
+      const answer = await rig.call("mybot:tg_987654321:tg_987654321", "chat_post", { to: "tg_987654321/tg_987654321", text: "Sign in", card: { type: "login", login: "abc" } });
+      assert.ok(answer.startsWith("Posted to tg_987654321/tg_987654321"), answer);
+      assert.equal(w.fake.of("sendMessage").at(-1)!.params.text, "Sign in\n\n请在 still\\.fail app 里完成登录。");
+    } finally {
+      await w.close();
+      await rig.close();
+    }
+  });
+
+  it("says a forward in the station's language", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.push([update(1, message(10, "hi", { forward_origin: { type: "hidden_user", date: 1, sender_user_name: "Zed" } }))]);
+      await settle();
+      assert.equal((w.received[0] as Json).message.text, "转发自 Zed\nhi");
+    });
+  });
+});
+
+describe("telegram working reactions", () => {
+  const thread = { channel: "tg_987654321", threadTs: "tg_987654321" };
+  /// The reactions asked, as [message, on].
+  const asked = (w: World) => w.fake.of("setMessageReaction").map((c) => [c.params.message_id, c.params.reaction.length === 1]);
+  const gate = () => {
+    let open!: () => void;
+    const opened = new Promise<void>((r) => (open = r));
+    return { opened, open };
+  };
+
+  it("marks the message that started the work with 👀 and takes it off when the work ends", async () => {
+    await withWorld({}, async (w) => {
+      w.surface().working(thread, "42", "thinking");
+      await settle();
+      assert.deepEqual(asked(w), [[42, true]]);
+      assert.deepEqual(w.fake.of("setMessageReaction")[0]!.params, { chat_id: 987654321, message_id: 42, reaction: [{ type: "emoji", emoji: "👀" }] });
+      w.surface().working(thread, "42", "");
+      await settle();
+      assert.deepEqual(asked(w), [[42, true], [42, false]]);
+      assert.deepEqual(w.fake.of("setMessageReaction")[1]!.params.reaction, []);
+    });
+  });
+
+  it("asks for 👀 once for one message, while it still says typing as before", async () => {
+    await withWorld({}, async (w) => {
+      for (const status of ["thinking", "running a tool", "thinking"]) w.surface().working(thread, "42", status);
+      await settle();
+      assert.deepEqual(asked(w), [[42, true]]);
+      assert.equal(w.fake.of("sendChatAction").length, 3);
+      w.surface().working(thread, "42", "");
+      await settle();
+      assert.equal(w.fake.of("sendChatAction").length, 3);
+    });
+  });
+
+  it("takes the 👀 off when the work ends while the first request is still out, and asks nothing after", async () => {
+    await withWorld({}, async (w) => {
+      const g = gate();
+      w.fake.handlers.setMessageReaction = (p) => (p.reaction.length === 1 ? g.opened.then(() => true) : true);
+      w.surface().working(thread, "42", "thinking");
+      await settle();
+      w.surface().working(thread, "42", "");
+      await settle();
+      assert.deepEqual(asked(w), [[42, true]]);
+      g.open();
+      await settle();
+      assert.deepEqual(asked(w), [[42, true], [42, false]]);
+      w.surface().working(thread, "42", "");
+      await settle();
+      assert.equal(asked(w).length, 2);
+    });
+  });
+
+  it("moves the 👀 to a newer message: off the old one first, then on the new one", async () => {
+    await withWorld({}, async (w) => {
+      w.surface().working(thread, "42", "thinking");
+      await settle();
+      w.surface().working(thread, "43", "thinking");
+      await settle();
+      assert.deepEqual(asked(w), [[42, true], [42, false], [43, true]]);
+      // (a newer one while the old one's request is out, then the end: only the old one comes off)
+      const g = gate();
+      w.fake.handlers.setMessageReaction = (p) => (p.message_id === 43 && p.reaction.length === 0 ? g.opened.then(() => true) : true);
+      w.surface().working(thread, "44", "thinking");
+      await settle();
+      w.surface().working(thread, "45", "thinking");
+      w.surface().working(thread, "45", "");
+      g.open();
+      await settle();
+      assert.deepEqual(asked(w).slice(3), [[43, false]]);
+    });
+  });
+
+  it("puts no 👀 on a button press, a message id that is not a number or one too long, and none outside a Telegram thread", async () => {
+    await withWorld({}, async (w) => {
+      for (const ts of ["cb-77", null, "abc", "0", "1234567890123456"]) w.surface().working(thread, ts, "thinking");
+      w.surface().working({ channel: "C123", threadTs: "1.2" }, "42", "thinking");
+      await settle();
+      assert.deepEqual(asked(w), []);
+      assert.equal(w.fake.of("sendChatAction").length, 5);
+      // (a button press keeps the 👀 where it is, and the end still takes it off)
+      w.surface().working(thread, "42", "thinking");
+      w.surface().working(thread, "cb-1", "thinking");
+      await settle();
+      w.surface().working(thread, "cb-1", "");
+      await settle();
+      assert.deepEqual(asked(w), [[42, true], [42, false]]);
+    });
+  });
+
+  it("keeps typing only where Telegram refuses the reaction, and takes nothing off after a refusal", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.handlers.setMessageReaction = () => w.fake.fail(400, "Bad Request: REACTION_INVALID") as unknown as Json;
+      w.surface().working(thread, "42", "thinking");
+      await settle();
+      w.surface().working(thread, "42", "thinking");
+      await settle();
+      w.surface().working(thread, "42", "");
+      await settle();
+      assert.deepEqual(asked(w), [[42, true]]);
+      assert.equal(w.fake.of("sendChatAction").length, 2);
+      assert.notEqual(w.surface().socket().halted, true);
+    });
+  });
+
+  it("forgets a late refusal once the work ended or moved on, and keeps an old one through a button, a blank id and the same message", async () => {
+    await withWorld({}, async (w) => {
+      const reactions = (w.surface() as unknown as { reactions: { size: number } }).reactions;
+      // a refusal that comes after the end leaves no entry, and the message is asked for again later
+      const g = gate();
+      w.fake.handlers.setMessageReaction = () => g.opened.then(() => w.fake.fail(429, "Too Many Requests: retry after 5", { retry_after: 5 }) as unknown as Json);
+      w.surface().working(thread, "42", "thinking");
+      await settle();
+      w.surface().working(thread, "42", "");
+      g.open();
+      await settle();
+      assert.equal(reactions.size, 0);
+      w.fake.handlers.setMessageReaction = undefined as never;
+      w.surface().working(thread, "42", "thinking");
+      await settle();
+      assert.deepEqual(asked(w), [[42, true], [42, true]]);
+      w.surface().working(thread, "42", "");
+      await settle();
+      // a refused message stays refused through a button, a missing id and itself, but not through another message
+      w.fake.handlers.setMessageReaction = (p) => (p.message_id === 7 && p.reaction.length === 1 ? (w.fake.fail(400, "Bad Request: REACTION_INVALID") as unknown as Json) : true);
+      const base = asked(w).length;
+      for (const ts of ["7", "cb-1", null, "7"]) w.surface().working(thread, ts, "thinking");
+      await settle();
+      assert.deepEqual(asked(w).slice(base), [[7, true]]);
+      w.surface().working(thread, "8", "thinking");
+      await settle();
+      w.surface().working(thread, "7", "thinking");
+      await settle();
+      assert.deepEqual(asked(w).slice(base), [[7, true], [8, true], [8, false], [7, true]]);
+    });
+  });
+
+  it("halts for no failure of a reaction but a refused token: not a refusal, a block, a limit, a server error or a lost network", async () => {
+    await withWorld({}, async (w) => {
+      const failures: Array<() => Json> = [
+        () => w.fake.fail(400, "Bad Request: message to react not found"),
+        () => w.fake.fail(403, "Forbidden: bot was blocked by the user"),
+        () => w.fake.fail(429, "Too Many Requests: retry after 5", { retry_after: 5 }),
+        () => w.fake.fail(500, "Internal Server Error"),
+        () => {
+          throw new Error("socket hang up");
+        },
+      ];
+      for (const [i, failure] of failures.entries()) {
+        w.fake.handlers.setMessageReaction = () => failure();
+        const ts = String(100 + i);
+        w.surface().working(thread, ts, "thinking");
+        await settle();
+        w.surface().working(thread, ts, "");
+        await settle();
+        assert.notEqual(w.surface().socket().halted, true, ts);
+      }
+      // (a 429 is not waited for or tried again; a request that may have landed is taken off, a refused one is not)
+      assert.deepEqual(asked(w), [[100, true], [101, true], [102, true], [103, true], [103, false], [104, true], [104, false]]);
+      w.fake.handlers.setMessageReaction = () => w.fake.fail(401, "Unauthorized") as unknown as Json;
+      w.surface().working(thread, "200", "thinking");
+      await settle();
+      assert.equal(w.surface().socket().halted, true);
+    });
+  });
+
+  it("asks nothing more once the connect stops, even with a reaction out", async () => {
+    await withWorld({}, async (w) => {
+      const g = gate();
+      w.fake.handlers.setMessageReaction = () => g.opened.then(() => true);
+      w.surface().working(thread, "42", "thinking");
+      await settle();
+      const surface = w.surface();
+      await surface.stop();
+      g.open();
+      await settle();
+      surface.working(thread, "42", "");
+      surface.working(thread, "43", "thinking");
+      await settle();
+      assert.deepEqual(asked(w), [[42, true]]);
+    });
+  });
+
+  it("keeps at most 500 threads' reactions, letting the oldest idle one go", async () => {
+    await withWorld({}, async (w) => {
+      const at = (i: number) => ({ channel: "tg_1", threadTs: `tg_1.t${i}` });
+      for (let i = 1; i <= 500; i++) w.surface().working(at(i), String(i), "thinking");
+      await settle();
+      const reactions = (w.surface() as unknown as { reactions: { size: number } }).reactions;
+      assert.equal(reactions.size, 500);
+      w.surface().working(at(501), "501", "thinking");
+      await settle();
+      assert.equal(reactions.size, 500);
+      assert.equal(asked(w).length, 501);
+      // (the oldest one let go: its end asks nothing; a thread kept is taken off)
+      w.surface().working(at(1), "1", "");
+      w.surface().working(at(2), "2", "");
+      await settle();
+      assert.deepEqual(asked(w).slice(501), [[2, false]]);
+    });
+  });
+
+  it("reacts as the vectors say (shared with the Pion station)", () => {
+    const v = vectors.reactions;
+    for (const t of v.target) assert.equal(reactionTarget(t.input), t.out, String(t.input));
+    for (const t of v.nextWant) assert.equal(nextWant(t.want, t.ts, t.status), t.out, `${t.want} ${t.ts}`);
+    for (const t of v.step) assert.deepEqual(reactStep(t.want, t.shown), t.out, `${t.want} ${t.shown}`);
+    for (const t of v.shownAfter) assert.equal(shownAfter(t.step as ReactStep, t.outcome as ReactOutcome), t.out, `${t.step.kind} ${t.outcome}`);
+    for (const t of v.params) assert.equal(JSON.stringify(reactionParams(t.chat, t.message, t.on)), t.out);
+  });
+});
+
+describe("telegram albums", () => {
+  /// `n` items of one album (update ids from `first`, message ids from `first + 40`), the first with a caption.
+  const album = (group: string, first: number, n: number, over: (i: number) => Json = () => ({}), chat: Json = PRIVATE) =>
+    Array.from({ length: n }, (_, i) => ({
+      update_id: first + i,
+      message: { message_id: first + 40 + i, from: ALICE, chat, media_group_id: group, photo: [{ file_id: `p${first + i}`, file_unique_id: `u${first + i}`, width: 800, height: 600, file_size: 100 }], ...(i === 0 ? { caption: `album ${group}` } : {}), ...over(i) },
+    }));
+  const texts = (w: World) => w.received.map((e) => (e.type === "message" ? `${e.message.ts}:${e.message.files?.length ?? 0}:${e.message.text}` : `${e.type}:${(e as Json).ts}`));
+
+  it("merges an album's photos and its caption into one message on the first photo's id, and keeps no offset past it until then", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.push([update(1, message(10, "a")), ...album("g", 2, 3)]);
+      await settle();
+      assert.deepEqual(texts(w), ["10:0:a"]);
+      assert.equal(w.parts.telegramState.offset(w.key), 2);
+      await w.time.adjust(ALBUM_IDLE_MS);
+      await settle();
+      assert.deepEqual(w.fake.offsets(), [null, 2]);
+      w.fake.push(album("g", 2, 3));
+      await settle();
+      assert.deepEqual(texts(w), ["10:0:a", "42:3:album g"]);
+      assert.equal(w.parts.telegramState.offset(w.key), 5);
+    });
+  });
+
+  it("takes an album of ten at once, with no wait", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.push(album("g", 2, MAX_ALBUM_ITEMS));
+      await settle();
+      assert.deepEqual(texts(w), ["42:10:album g"]);
+      assert.equal(w.parts.telegramState.offset(w.key), 2 + MAX_ALBUM_ITEMS);
+      assert.deepEqual(w.fake.offsets(), [null, 12]);
+    });
+  });
+
+  it("takes an album whose later items come with the next batch as one message", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.push(album("g", 2, 1));
+      await settle();
+      assert.deepEqual(texts(w), []);
+      await w.time.adjust(ALBUM_IDLE_MS);
+      await settle();
+      w.fake.push(album("g", 2, 3));
+      await settle();
+      assert.deepEqual(texts(w), [], "it grew: held again");
+      await w.time.adjust(ALBUM_IDLE_MS);
+      await settle();
+      w.fake.push(album("g", 2, 3));
+      await settle();
+      assert.deepEqual(texts(w), ["42:3:album g"]);
+      assert.deepEqual(w.fake.offsets(), [null, null, null, 5]);
+    });
+  });
+
+  it("delivers an album that keeps growing after 1.5 s at most", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.push(album("g", 2, 1));
+      await settle();
+      for (let n = 2; n <= 3; n++) {
+        await w.time.adjust(ALBUM_IDLE_MS);
+        await settle();
+        w.fake.push(album("g", 2, n));
+        await settle();
+        assert.deepEqual(texts(w), [], `${n} items: held`);
+      }
+      await w.time.adjust(ALBUM_IDLE_MS);
+      await settle();
+      assert.equal(ALBUM_MOST_MS, 3 * ALBUM_IDLE_MS);
+      w.fake.push(album("g", 2, 4));
+      await settle();
+      assert.deepEqual(texts(w), ["42:4:album g"]);
+    });
+  });
+
+  it("takes what comes between an album's items in order: the album so far, then the other message", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.push([...album("g", 2, 2), update(4, message(60, "between"))]);
+      await settle();
+      assert.deepEqual(texts(w), ["42:2:album g", "60:0:between"]);
+      assert.equal(w.parts.telegramState.offset(w.key), 5);
+    });
+    await withWorld({}, async (w) => {
+      w.fake.push([...album("g", 2, 2), ...album("h", 4, 2)]);
+      await settle();
+      assert.deepEqual(texts(w), ["42:2:album g"]);
+      assert.equal(w.parts.telegramState.offset(w.key), 4, "the second album is held, no offset kept past it");
+    });
+  });
+
+  it("says a forwarded album's origin once, in the station's language", async () => {
+    await withWorld({}, async (w) => {
+      const origin = { forward_origin: { type: "hidden_user", date: 1, sender_user_name: "Zed" } };
+      w.fake.push(album("g", 2, MAX_ALBUM_ITEMS, () => origin));
+      await settle();
+      const said = tr(stationLang(), "station.telegram.forwardedFrom", { name: "Zed" });
+      assert.deepEqual(texts(w), [`42:10:${said}\nalbum g`]);
+    });
+  });
+
+  it("keeps what an album's reply quotes for its one message, and nothing for items not taken", async () => {
+    await withWorld({}, async (w) => {
+      const to = (id: number) => ({ reply_to_message: { message_id: id, from: { id: 55, is_bot: false, first_name: "Bob" }, chat: PRIVATE, text: `original ${id}` } });
+      w.fake.push([...album("g", 2, 2, (i) => (i === 1 ? to(5) : {})), ...album("h", 4, 2, () => to(6))]);
+      await settle();
+      assert.deepEqual(texts(w), ["42:2:album g"]);
+      const thread = { channel: "tg_987654321", threadTs: "tg_987654321" };
+      assert.deepEqual(await w.surface().quoted(thread, "5"), { ts: "5", user: "55", text: "original 5", fromBot: false });
+      assert.equal(await w.surface().quoted(thread, "6"), null, "the held album leaves no record");
+      await w.surface().stop();
+      assert.equal(await w.surface().quoted(thread, "6"), null);
+    });
+  });
+
+  it("a stop while an album is held delivers nothing, keeps no offset past it, and asks nothing more", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.push(album("g", 2, 2));
+      await settle();
+      await w.surface().stop();
+      assert.deepEqual(texts(w), []);
+      assert.equal(w.parts.telegramState.offset(w.key), null);
+      assert.equal(w.fake.of("getUpdates").length, 1);
+      const surface = new TelegramSurface({ connect: "mybot", stateKey: w.key, token: TOKEN, botId: "123456", username: "my_bot", state: w.parts.telegramState, users: () => new Set([String(ALICE.id)]), fetch: w.fake.fetch, clock: w.time.clock });
+      try {
+        await surface.start(async (event) => void w.received.push(event));
+        await settle();
+        assert.deepEqual(w.fake.offsets(), [null, null]);
+      } finally {
+        await surface.stop();
+      }
+    });
+  });
+
+  it("a 409 while an album is held delivers nothing; reconnected, the album comes whole", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.push(album("g", 2, 2));
+      await settle();
+      await w.time.adjust(ALBUM_IDLE_MS);
+      await settle();
+      w.fake.push({ status: 409, description: "Conflict: terminated by other getUpdates request" });
+      await settle();
+      assert.equal(w.surface().socket().halted, true);
+      assert.deepEqual(texts(w), []);
+      assert.equal(w.parts.telegramState.offset(w.key), null);
+      await w.surface().refreshIdentity();
+      await settle();
+      w.fake.push(album("g", 2, 2));
+      await settle();
+      await w.time.adjust(ALBUM_IDLE_MS);
+      await settle();
+      w.fake.push(album("g", 2, 2));
+      await settle();
+      assert.deepEqual(texts(w), ["42:2:album g"]);
+      assert.equal(w.parts.telegramState.offset(w.key), 4);
+    });
+  });
+
+  it("an album the hub does not keep comes again whole and is taken once", async () => {
+    let fail = true;
+    let tries = 0;
+    await withWorld({ receive: async () => { tries++; if (fail) { fail = false; throw new Error("busy"); } } }, async (w) => {
+      w.fake.push(album("g", 2, 2));
+      await settle();
+      await w.time.adjust(ALBUM_IDLE_MS);
+      await settle();
+      w.fake.push(album("g", 2, 2));
+      await settle();
+      assert.equal(tries, 1, "taken without another wait, and failed");
+      assert.equal(w.parts.telegramState.offset(w.key), null);
+      await w.time.adjust(1000);
+      await settle();
+      w.fake.push(album("g", 2, 2));
+      await settle();
+      assert.equal(tries, 2);
+      assert.equal(w.parts.telegramState.offset(w.key), 4);
+    });
+  });
+
+  it("an edited album caption changes the first item's message", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.push([...album("g", 2, 2), update(4, { message_id: 42, from: ALICE, chat: PRIVATE, media_group_id: "g", caption: "new caption" }, "edited_message")]);
+      await settle();
+      assert.deepEqual(texts(w), ["42:2:album g", "changed:42"]);
+      assert.equal(w.parts.telegramState.offset(w.key), 5);
+    });
+  });
+
+  it("cuts a batch as it goes: a person unbound by an earlier item in it has no album delivered", async () => {
+    const BOB = { id: 77, is_bot: false, first_name: "Bob" };
+    const bobs = (first: number, n: number) => album("g", first, n, () => ({ from: BOB }), { id: 77, type: "private" });
+    let w: World | undefined;
+    const got: ChatEvent[] = [];
+    w = await world({
+      users: [{ id: String(ALICE.id), name: "Alice", by: "a", at: 1 }, { id: "77", name: "Bob", by: "a", at: 1 }],
+      receive: async (_c, event) => {
+        got.push(event);
+        w!.config.update((doc) => {
+          doc.connects[0].telegram.users = doc.connects[0].telegram.users.filter((u: Json) => u.id !== "77");
+        });
+      },
+    });
+    try {
+      w.fake.push([update(1, message(10, "unbind Bob")), ...bobs(2, MAX_ALBUM_ITEMS)]);
+      await settle();
+      assert.deepEqual(got.map((e) => (e.type === "message" ? e.message.text : e.type)), ["unbind Bob"]);
+      assert.equal(w.parts.telegramState.offset(w.key), 2 + MAX_ALBUM_ITEMS);
+    } finally {
+      await w.close();
+    }
+  });
+
+  it("cuts a batch as it goes: a person who pairs in it and sends an album after is heard as one message", async () => {
+    await withWorld({ users: [] }, async (w) => {
+      const made = await w.parts.pairings.start("mybot", null, "alice@example.com", "Alice");
+      const EVE = { id: 5, is_bot: false, first_name: "Eve" };
+      const eves = () => album("g", 2, 2, () => ({ from: EVE }), { id: 5, type: "private" });
+      w.fake.push([update(1, message(10, `/start ${made.code}`, { from: EVE }, { id: 5, type: "private" })), ...eves()]);
+      await settle();
+      assert.deepEqual(texts(w), []);
+      assert.equal(w.parts.telegramState.offset(w.key), 2);
+      await w.time.adjust(ALBUM_IDLE_MS);
+      await settle();
+      w.fake.push(eves());
+      await settle();
+      assert.deepEqual(texts(w), ["42:2:album g"]);
+      assert.equal(w.parts.telegramState.offset(w.key), 4);
+    });
+  });
+
+  it("groups, merges and waits for album items as the vectors say (shared with the Pion station)", () => {
+    const a = vectors.albums;
+    assert.deepEqual(a.constants, { most: MAX_ALBUM_ITEMS, idleMs: ALBUM_IDLE_MS, mostMs: ALBUM_MOST_MS });
+    const users = new Set<string>(vectors.parse.users);
+    for (const v of a.groups) {
+      const parsed = parseUpdate(v.update, vectors.parse.bot, users);
+      assert.equal(parsed.type, v.parsed, v.name);
+      assert.equal(albumKey(albumGroup(v.update), parsed), v.key, v.name);
+    }
+    for (const v of a.runs) assert.deepEqual(albumRuns(v.keys), v.out, v.name);
+    for (const v of a.merges) {
+      const members = v.updates.map((u: Json) => ({ parsed: parseUpdate(u, vectors.parse.bot, users, v.forwardedFrom), origin: forwardName(u.message?.forward_origin) }));
+      assert.deepEqual(JSON.parse(JSON.stringify(mergeAlbum(members, v.forwardedFrom))), v.out, v.name);
+      // (one item merges to what its own parse says)
+      if (members.length === 1) assert.equal(JSON.stringify(mergeAlbum(members, v.forwardedFrom)), JSON.stringify(members[0]!.parsed), v.name);
+    }
+    for (const v of a.steps) assert.deepEqual(albumStep(v.wait, v.open, v.now), v.out, v.name);
   });
 });

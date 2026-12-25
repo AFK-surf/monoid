@@ -189,6 +189,12 @@ pub fn switch_workspace_to(src : Source, ws : String, closes? : () -> Unit) -> U
   let here = signals::untracked(fn() { collections::opt_map(workspace_in_view(src).0, fn(w) { w.id }) })
   if here == Some(ws) {
     switch_called_off()
+    if on_global_inbox(src) {
+      history_act(fn() {
+        app.menu = false
+        nav_over_home([])
+      })
+    }
     closes()
     return
   }
@@ -261,6 +267,13 @@ fn switch_pick(v : view::View) -> Unit {
 // moved to 00_init_order.pion: on_workspace_switched
 
 ///|
+/// Whether the shell is on the global inbox (Place("attention") with `inbox` on), which spans workspaces
+/// rather than belonging to the workspace being entered.
+fn on_global_inbox(src : Source) -> Bool {
+  signals::untracked(fn() { inbox_on(src) }) && app.nav.pages().contains(.Place("attention"))
+}
+
+///|
 /// What a switch does once done, as one act (history_act: an entry for where it left from, whenever it is done).
 fn switch_picked(src : Source, ws : String) -> Unit {
   history_act(fn() {
@@ -269,7 +282,12 @@ fn switch_picked(src : Source, ws : String) -> Unit {
     // (what was open, in hand or being written on the board of the workspace left: none in the one come to)
     security_return.set(None)
     board_transient_reset()
-    nav_home()
+    if on_global_inbox(src) {
+      app.menu = false
+      nav_over_home([])
+    } else {
+      nav_home()
+    }
   })
 }
 
@@ -484,6 +502,14 @@ pub fn opens_declared_now() -> Option[String] {
 ///|
 // kept across runs: put back as a run begins (switch_reset)
 // moved to 00_init_order.pion: opens_declared_said
+
+///|
+/// The top-page reaction queues page_opens during the flush. Queue f again from the first
+/// callback so FIFO puts it after that declaration, before the next frame can mark the chat read.
+/// Outside a batch both callbacks run at once after navigation.
+pub fn after_page_opens(f : () -> Unit) -> Unit {
+  signals::after_flush(fn() { signals::after_flush(f) })
+}
 
 ///|
 /// What the page on top reads as it is first built (page_opens), declared in node `v` at the moment it comes on top,

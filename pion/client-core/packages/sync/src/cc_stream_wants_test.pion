@@ -47,7 +47,7 @@ fn wants_check(c : ClientCore, all : Array[protocol::Topic], st : String) -> Uni
   ch_must(selected == reopen, "snapshot order")
   ch_must(c.host_wanted(st) == host && c.way_wanted(st) == way, "host and way")
   ch_must(c.net_wanted(st) == net && c.p2p_warm_wanted(st) == warm, "net and warm")
-  ch_must(c.station_live_wants(st) == (if rates { None } else { Some(keys) }), "rates")
+  ch_must(c.station_wants_rates(st) == rates, "rates")
 }
 
 test "stream wants: both owners, replacement rank, removals and a snapshot-only host" {
@@ -144,7 +144,7 @@ test "stream wants: scopes, changing membership, passive host readings and Hub s
   let empty = [("scope", base_codec::json_str(""))]
   c.runtime_chat_held(1L, Some(protocol::Topic::{ name: "fleet", params: empty }))
   c.runtime_chat_held(2L, Some(protocol::Topic::{ name: "agentRates", params: empty }))
-  ch_must(!c.host_wanted(st) && !c.way_wanted(st) && c.station_live_wants(st).is_none(), "empty scopes differ")
+  ch_must(!c.host_wanted(st) && !c.way_wanted(st) && c.station_wants_rates(st), "empty scopes differ")
   c.runtime_chat_held(1L, Some(protocol::Topic::{ name: "stationsWhole", params: [("scope", base_codec::json_int(1))] }))
   ch_must(c.host_wanted(st) && c.way_wanted(st), "no reading")
   c.station_host.readings.set(st, base_codec::json_obj([]))
@@ -152,19 +152,19 @@ test "stream wants: scopes, changing membership, passive host readings and Hub s
   c.station_host.unreadable.set(st, true)
   ch_must(c.host_wanted(st), "unreadable")
   c.workspace = CH_WS_B
-  ch_must(!c.host_wanted(st) && c.way_wanted(b) && c.station_live_wants(b).is_none() && c.station_live_wants(st).is_some(), "switch")
-  ch_must(c.station_live_wants("bare").is_none(), "fallback")
+  ch_must(!c.host_wanted(st) && c.way_wanted(b) && c.station_wants_rates(b) && !c.station_wants_rates(st), "switch")
+  ch_must(c.station_wants_rates("bare"), "fallback")
   let _ = c.membership.bind_station(CH_WS, "bare")
-  ch_must(c.station_live_wants("bare").is_some(), "rebound")
+  ch_must(!c.station_wants_rates("bare"), "rebound")
   let _ = c.membership.bind_station(CH_WS_B, "bare")
-  ch_must(c.station_live_wants("bare").is_some(), "quarantined")
+  ch_must(!c.station_wants_rates("bare"), "quarantined")
   let hub = protocol::Topic::{ name: "hub", params: [("scope", base_codec::json_str(CH_WS))] }
-  let raw = protocol::Topic::{ name: "hubNet", params: [("scope", base_codec::json_str(CH_WS)), ("workspace", base_codec::json_str(CH_WS_B))] }
+  let raw = protocol::Topic::{ name: "hub", params: [("scope", base_codec::json_str(CH_WS_B))] }
   let _ = c.router.handle(lifetime_sub(9L, raw))
   c.runtime_chat_held(8L, Some(hub))
   c.runtime_chat_held(7L, Some(raw))
   c.hub_samplers_again()
-  ch_must(c.hub_wanted(CH_WS) && !c.hub_wanted(CH_WS_B), "only the row")
+  ch_must(c.hub_wanted(CH_WS) && c.hub_wanted(CH_WS_B), "both rows")
   let entries = c.hub_connects.hub_samplers
   ch_must(entries.get(CH_WS_B).unwrap_or(-1L) < entries.get(CH_WS).unwrap_or(-1L) && entries.length() == 2, "router before runtime")
   c.hub_samplers_again()

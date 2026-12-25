@@ -613,11 +613,11 @@ test "attachment revision: restored legacy cursor catches a correction once with
   rt.tick()
   ch_must(remote.asked.length() == 0, "ordinary resume")
   let fresh = revision_restart(core, rt, remote)
-  ch_must(remote.count("GET", "/threads") == 1, "old cursor needs a list without another notification")
+  ch_must(remote.count("GET", "/threads?archived=0&page=") == 1, "old cursor needs a list without another notification")
   fresh.history_stream_resumed(ch_st("st1"), restored=true)
   rt.tick()
   ch_must(remote.asked.length() == 1, "one list in flight")
-  remote.answer("GET", "/threads", 200, "[{\"id\":7,\"last\":1,\"entryRevision\":3}]")
+  remote.answer("GET", "/threads?archived=0&page=", 200, "[{\"id\":7,\"last\":1,\"entryRevision\":3}]")
   rt.tick()
   ch_must(revision_lookup(fresh, "SELECT json FROM station WHERE kind='memory' || char(10) || 'attachmentPending/7'") == "[3,0]", "durable pending")
   ch_must(revision_lookup(fresh, "SELECT list FROM list WHERE list='attachmentRevisions'") == "attachmentRevisions", "list verified")
@@ -641,11 +641,11 @@ test "attachment revision: restored legacy cursor needs a list and either log ev
     old_revision_cursor(core, listed=held != "unlisted")
     let fresh = revision_restart(core, rt, remote)
     if held == "mail" {
-      ch_must(remote.count("GET", "/threads") == 1, "letter-only station")
-      remote.answer("GET", "/threads", 200, "{\"threads\":[{\"id\":7,\"last\":0}]}")
+      ch_must(remote.count("GET", "/threads?archived=0&page=") == 1, "letter-only station")
+      remote.answer("GET", "/threads?archived=0&page=", 200, "{\"threads\":[{\"id\":7,\"last\":0}]}")
       rt.tick()
       let _ = revision_restart(fresh, rt, remote)
-      ch_must(remote.count("GET", "/threads") == 1 && remote.asked.length() == 1 + remote.count("POST", "/batch"), "only history batches besides the versionless list")
+      ch_must(remote.count("GET", "/threads?archived=0&page=") == 1 && remote.asked.length() == 1 + remote.count("POST", "/batch"), "only history batches besides the versionless list")
     } else {
       ch_must(remote.asked.length() == remote.count("POST", "/batch"), "only ordinary history " + held)
     }
@@ -665,12 +665,12 @@ test "attachment revision: restored legacy cursor survives a failed or malformed
       let _ = core.db.exec("CREATE TRIGGER revision_abort BEFORE INSERT ON station WHEN NEW.kind = 'memory' || char(10) || 'attachmentPending/7' BEGIN SELECT RAISE(ABORT, 'fixture'); END")
     }
     let body = match fault { "missing" => "{}"; "row" => "[{}]"; _ => "[{\"id\":7,\"last\":1,\"entryRevision\":3}]" }
-    remote.answer("GET", "/threads", if fault == "network" { 503 } else { 200 }, body)
+    remote.answer("GET", "/threads?archived=0&page=", if fault == "network" { 503 } else { 200 }, body)
     rt.advance(10000)
     ch_must(remote.asked.length() == 1 && revision_lookup(fresh, "SELECT list FROM list WHERE list='attachmentRevisions'") == "", "not marked or retried " + fault)
     ch_must(!fresh.events.heard_needs_refresh() && revision_lookup(fresh, "SELECT CAST(listed AS TEXT) FROM thread WHERE id=7") == "1", "no cursor debt or delisting " + fault)
     let _ = revision_restart(fresh, rt, remote)
-    ch_must(remote.count("GET", "/threads") == 2, "eligible on next restart " + fault)
+    ch_must(remote.count("GET", "/threads?archived=0&page=") == 2, "eligible on next restart " + fault)
     sh.dispose()
   }
 }
@@ -752,6 +752,13 @@ test "attachment revision: in-flight letters page refetches once a revision is a
     let fresh = "{\"last\":2,\"letters\":[" + (if mode == "held" { revised_file(1, "new", "") } else { one }) + "," + revised_file(2, if mode == "absent" { "new" } else { "old" }, "") + "]}"
     remote.answer("GET", path, 200, fresh)
     rt.tick()
+    let ryw = match store::log_range(core.db, "letter", st, 7, 1, 2) {
+      sql::SqlResult::Ok(rs) => rs
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    ch_must(ryw.length() == 2 && ryw[0].0 == 1 && ryw[0].1.contains(if mode == "held" { "new" } else { "keep" }), "pre-flush overlay letter 1 " + mode)
+    ch_must(ryw[1].0 == 2 && ryw[1].1.contains(if mode == "absent" { "new" } else { "old" }), "pre-flush overlay letter 2 " + mode)
+    ch_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "flush letters " + mode)
     ch_must(held(1).contains(if mode == "held" { "new" } else { "keep" }), "protected first letter " + mode)
     ch_must(held(2).contains(if mode == "absent" { "new" } else { "old" }) && held(3) == "", "only requested letters " + mode)
     ch_must(remote.asked.length() == 3, "no unrelated read " + mode)

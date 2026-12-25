@@ -1,0 +1,1208 @@
+import "settings"
+import "skydive_client"
+
+test "sfskydive_native excludes all Monoid variant bundle IDs and titles" {
+  let bundles = skydive_exclude_bundles()
+  for b in [
+    "fail.still.mbui",
+    "fail.still.desktop",
+    "fail.still.desktop.beta",
+    "build.monoid.desktop",
+    "build.monoid.desktop.beta",
+  ] {
+    if !bundles.contains(b) {
+      panic("missing excluded bundle id: " + b)
+    }
+  }
+  let wins = skydive_exclude_windows()
+  for w in ["still.fail preview", "still.fail", "youdid.wtf", "monoid", "monoid.zone", "Skydive", "QCC"] {
+    if !wins.contains(w) {
+      panic("missing excluded window title: " + w)
+    }
+  }
+}
+
+test "sfskydive_native maps UI confirm decisions to SkydiveHost wire values" {
+  if confirm_review_wire("allow") != "continued" {
+    panic("allow must map to continued")
+  }
+  if confirm_review_wire("deny") != "cancelled" {
+    panic("deny must map to cancelled")
+  }
+  if confirm_review_wire("elapsed") != "elapsed" {
+    panic("elapsed must remain elapsed")
+  }
+  if skydive_client::SKYDIVE_SECRET_KEY != "skydive_oauth" {
+    panic("secret key mismatch")
+  }
+}
+
+struct SecretTestBox {
+  mut stored : Option[String]
+  ops : Array[String]
+}
+
+test "skydive secret guard preserves standalone Keychain across delayed Profile logout delete" {
+  let state = Mutex::new(SecretTestBox::{
+    stored: Some("standalone-refresh-token"),
+    ops: [],
+  })
+  let inner = skydive_client::SkydiveSecretPort::{
+    get: fn(k) {
+      state.with_lock(fn(b) {
+        b.ops.push("get:" + k)
+        Ok(b.stored)
+      })
+    },
+    set: fn(k, v) {
+      state.with_lock(fn(b) {
+        b.ops.push("set:" + k)
+        b.stored = Some(v)
+        Ok(())
+      })
+    },
+    delete: fn(k) {
+      state.with_lock(fn(b) {
+        b.ops.push("delete:" + k)
+        b.stored = None
+        Ok(())
+      })
+    },
+  }
+  let sg = SkydiveSecretGuard::new()
+  let wrapped = sg.wrap(inner)
+  let skey = skydive_client::SKYDIVE_SECRET_KEY
+
+  // While Profile mode is active, get/set/delete for SKYDIVE_SECRET_KEY are isolated.
+  sg.enter_profile_mode()
+  match (wrapped.get)(skey) {
+    Ok(None) => ()
+    _ => panic("profile mode must hide standalone Keychain entry")
+  }
+  let _ = (wrapped.set)(skey, "leaked-lease")
+  let _ = (wrapped.delete)(skey)
+  let after_profile = state.with_lock(fn(b) { (b.stored, b.ops.length()) })
+  if after_profile.0 != Some("standalone-refresh-token") || after_profile.1 != 0 {
+    panic("profile mode must not touch standalone Keychain")
+  }
+  // Unrelated keys still pass through.
+  let _ = (wrapped.get)("other_key")
+  let ops_now = state.with_lock(fn(b) { b.ops.join(",") })
+  if ops_now != "get:other_key" {
+    panic("unrelated secret keys must pass through")
+  }
+
+  // Profile logout queues one ignored delete before leaving profile mode (simulating UI clearing auth_source immediately).
+  sg.begin_profile_logout()
+  sg.leave_profile_mode()
+  // Worker thread later executes auth_logout -> secrets.delete(skey).
+  let _ = (wrapped.delete)(skey)
+  if state.with_lock(fn(b) { b.stored }) != Some("standalone-refresh-token") {
+    panic("delayed worker delete after Profile unbind wiped standalone Keychain login")
+  }
+
+  // Next standalone logout delete proceeds normally and removes the Keychain entry.
+  let _ = (wrapped.delete)(skey)
+  if state.with_lock(fn(b) { b.stored }) is Some(_) {
+    panic("standalone logout must delete Keychain entry normally")
+  }
+}
+
+test "skydive secret guard standalone reset clears pending ignored deletes" {
+  let state = Mutex::new(SecretTestBox::{
+    stored: Some("standalone-v2"),
+    ops: [],
+  })
+  let inner = skydive_client::SkydiveSecretPort::{
+    get: fn(_) { state.with_lock(fn(b) { Ok(b.stored) }) },
+    set: fn(_, v) { state.with_lock(fn(b) { b.stored = Some(v); Ok(()) }) },
+    delete: fn(_) { state.with_lock(fn(b) { b.stored = None; Ok(()) }) },
+  }
+  let sg = SkydiveSecretGuard::new()
+  let wrapped = sg.wrap(inner)
+  sg.enter_profile_mode()
+  sg.begin_profile_logout()
+  sg.enter_standalone_mode()
+  let _ = (wrapped.delete)(skydive_client::SKYDIVE_SECRET_KEY)
+  if state.with_lock(fn(b) { b.stored }) is Some(_) {
+    panic("explicit standalone mode must reset pending ignore count and allow delete")
+  }
+}
+
+test "skydive secret guard consumes ignore_deletes during profile mode without leaking" {
+  let state = Mutex::new(SecretTestBox::{
+    stored: Some("standalone-v3"),
+    ops: [],
+  })
+  let inner = skydive_client::SkydiveSecretPort::{
+    get: fn(_) { state.with_lock(fn(b) { Ok(b.stored) }) },
+    set: fn(_, v) { state.with_lock(fn(b) { b.stored = Some(v); Ok(()) }) },
+    delete: fn(_) { state.with_lock(fn(b) { b.stored = None; Ok(()) }) },
+  }
+  let sg = SkydiveSecretGuard::new()
+  let wrapped = sg.wrap(inner)
+  let skey = skydive_client::SKYDIVE_SECRET_KEY
+
+  // Profile switch logout handled while still in profile_mode consumes its paired ignore count.
+  sg.enter_profile_mode()
+  sg.begin_profile_logout()
+  let _ = (wrapped.delete)(skey)
+  if state.with_lock(fn(b) { b.stored }) != Some("standalone-v3") {
+    panic("profile-mode switch logout must skip Keychain delete")
+  }
+  sg.leave_profile_mode()
+  // Subsequent standalone delete must not be swallowed by a leaked ignore_deletes count.
+  let _ = (wrapped.delete)(skey)
+  if state.with_lock(fn(b) { b.stored }) is Some(_) {
+    panic("consumed ignore_deletes leaked into subsequent standalone delete")
+  }
+}
+
+test "profile_lease_matches and profile_session_can_start enforce exact binding" {
+  if !profile_lease_matches("ws1/st-a", "cx-a", "tok-a", "ws1/st-a", "cx-a") {
+    panic("matching station/profile/token must match")
+  }
+  if profile_lease_matches("ws1/st-a", "cx-a", "tok-a", "ws1/st-b", "cx-a") {
+    panic("different station must not match")
+  }
+  if profile_lease_matches("ws1/st-a", "cx-a", "tok-a", "ws1/st-a", "cx-b") {
+    panic("different profile_id must not match")
+  }
+  if profile_lease_matches("ws1/st-a", "cx-a", "", "ws1/st-a", "cx-a") {
+    panic("empty token must not match")
+  }
+  if profile_lease_matches("", "cx-a", "tok-a", "", "cx-a") {
+    panic("empty station must not match")
+  }
+  if profile_lease_matches("ws1/st-a", "", "tok-a", "ws1/st-a", "") {
+    panic("empty profile_id must not match")
+  }
+  if profile_session_can_start("profile", false) {
+    panic("profile mode without matching lease must not start session")
+  }
+  if !profile_session_can_start("profile", true) {
+    panic("profile mode with matching lease must allow starting session")
+  }
+  if !profile_session_can_start("standalone", false) {
+    panic("standalone mode must allow starting session without profile lease")
+  }
+  if !profile_session_can_start("", false) {
+    panic("empty auth_source must allow starting session without profile lease")
+  }
+}
+
+test "profile_mic_can_change and profile_should_ignore_helper_session_event enforce lease fence" {
+  if profile_mic_can_change("profile", false, true) {
+    panic("profile mode without matching lease must not enable mic")
+  }
+  if !profile_mic_can_change("profile", false, false) {
+    panic("profile mode without matching lease must still allow muting mic")
+  }
+  if !profile_mic_can_change("profile", true, true) {
+    panic("profile mode with matching lease must allow enabling mic")
+  }
+  if !profile_mic_can_change("profile", true, false) {
+    panic("profile mode with matching lease must allow muting mic")
+  }
+  if !profile_mic_can_change("standalone", false, true) {
+    panic("standalone mode must allow enabling mic without profile lease")
+  }
+  if !profile_mic_can_change("", false, true) {
+    panic("empty auth_source must allow enabling mic without profile lease")
+  }
+  if !profile_should_ignore_helper_session_event("profile", false) {
+    panic("profile mode without matching lease must ignore stale helper session events")
+  }
+  if profile_should_ignore_helper_session_event("profile", true) {
+    panic("profile mode with matching lease must accept helper session events")
+  }
+  if profile_should_ignore_helper_session_event("standalone", false) {
+    panic("standalone mode must accept helper session events")
+  }
+  if profile_should_ignore_helper_session_event("", false) {
+    panic("empty auth_source must accept helper session events")
+  }
+}
+
+struct SnapshotSimState {
+  mut phase : String
+  mut activity : String
+  mut online : Bool
+  mut last_error : String
+  mut refresh_count : Int
+  mut overlay_applied_count : Int
+}
+
+fn make_test_snapshot(
+  session_gen : Int,
+  rev : Int,
+  phase : String,
+  activity : String,
+  online : Bool,
+  last_error : String,
+) -> skydive_client::SkydiveSnapshot {
+  skydive_client::SkydiveSnapshot::{
+    session_gen: session_gen,
+    rev: rev,
+    phase: phase,
+    activity: activity,
+    agent_message: "",
+    dry_run: false,
+    paused: false,
+    annotations_count: 0,
+    online: online,
+    mic_on: false,
+    mic_rms: 0.0,
+    confirm_id: "",
+    confirm_action: "",
+    confirm_remaining_ms: 0,
+    confirm_total_ms: 0,
+    last_error: last_error,
+  }
+}
+
+fn apply_sim_snapshot(
+  sim : SnapshotSimState,
+  snap : skydive_client::SkydiveSnapshot,
+  decision : SkydiveSnapshotDecision,
+) -> Unit {
+  if !decision.accepted {
+    return
+  }
+  sim.phase = snap.phase
+  sim.activity = snap.activity
+  sim.online = snap.online
+  sim.last_error = snap.last_error
+  match decision.overlay {
+    Some(_) => sim.overlay_applied_count = sim.overlay_applied_count + 1
+    None => ()
+  }
+  if decision.refresh_lease {
+    sim.refresh_count = sim.refresh_count + 1
+  }
+}
+
+test "snapshot fence rejects late profile A snapshot even after profile B acquires lease" {
+  let tr = skydive_client::SkydiveOverlayTracker::new()
+  tr.reset(open=true)
+  let fence = SkydiveSnapshotFence::new()
+  let sim = SnapshotSimState::{
+    phase: "idle",
+    activity: "",
+    online: false,
+    last_error: "",
+    refresh_count: 0,
+    overlay_applied_count: 0,
+  }
+
+  // Profile A (a@example.com) runs session_gen = 3 in working state.
+  let lease_a = profile_lease_matches("ws1/st-a", "cx-a", "tok-a", "ws1/st-a", "cx-a")
+  let snap_a = make_test_snapshot(3, 1, "working", "Profile A active task (a@example.com)", true, "")
+  let dec_a = evaluate_helper_snapshot(1, 1, "profile", lease_a, snap_a, tr, fence)
+  if !dec_a.accepted || dec_a.overlay is None || dec_a.refresh_lease {
+    panic("profile A initial snapshot must be accepted")
+  }
+  apply_sim_snapshot(sim, snap_a, dec_a)
+
+  // Switch to Profile B (b@example.com): auth boundary + tracker stop reset + cleared UI fields.
+  fence.on_auth_boundary()
+  tr.reset(open=true, stop=true)
+  sim.phase = "idle"
+  sim.activity = ""
+  sim.online = false
+  sim.last_error = ""
+  sim.refresh_count = 0
+  sim.overlay_applied_count = 0
+
+  // Profile B obtains its matching lease before A's in-flight snapshot arrives.
+  let lease_b = profile_lease_matches("ws1/st-b", "cx-b", "tok-b", "ws1/st-b", "cx-b")
+  if !lease_b {
+    panic("profile B lease must match")
+  }
+  let late_a = make_test_snapshot(3, 2, "working", "Profile A leaked", true, "token_expired_relogin_required")
+  let dec_late_a = evaluate_helper_snapshot(1, 1, "profile", lease_b, late_a, tr, fence)
+  if dec_late_a.accepted || dec_late_a.overlay is Some(_) || dec_late_a.refresh_lease {
+    panic("late profile A snapshot must be rejected even when profile B has lease")
+  }
+  apply_sim_snapshot(sim, late_a, dec_late_a)
+  if sim.phase != "idle" || sim.activity != "" || sim.online || sim.last_error != "" || sim.refresh_count != 0 || sim.overlay_applied_count != 0 {
+    panic("rejected profile A snapshot must not mutate profile B state or trigger lease refresh")
+  }
+
+  // Profile B starts a new session and receives session_gen = 4, rev = 1.
+  fence.begin_session()
+  let snap_b = make_test_snapshot(4, 1, "working", "Profile B active task (b@example.com)", true, "")
+  let dec_b = evaluate_helper_snapshot(1, 1, "profile", lease_b, snap_b, tr, fence)
+  if !dec_b.accepted || dec_b.overlay is None || dec_b.refresh_lease {
+    panic("profile B session snapshot must be accepted after begin_session")
+  }
+  apply_sim_snapshot(sim, snap_b, dec_b)
+  if sim.phase != "working" || sim.activity != "Profile B active task (b@example.com)" || !sim.online || sim.last_error != "" || sim.overlay_applied_count != 1 {
+    panic("accepted profile B snapshot must update capsule state")
+  }
+}
+
+test "snapshot fence blocks late first snapshot when switching before first frame" {
+  let tr = skydive_client::SkydiveOverlayTracker::new()
+  tr.reset(open=true)
+  let fence = SkydiveSnapshotFence::new()
+
+  // Switch from A (no gen=1 frame arrived yet) to B, and B acquires its lease first.
+  fence.on_auth_boundary()
+  tr.reset(open=true, stop=true)
+  let lease_b = profile_lease_matches("ws1/st-b", "cx-b", "tok-b", "ws1/st-b", "cx-b")
+
+  let late_a1 = make_test_snapshot(1, 1, "working", "Profile A first frame", true, "token_expired_relogin_required")
+  let dec_a1 = evaluate_helper_snapshot(1, 1, "profile", lease_b, late_a1, tr, fence)
+  if dec_a1.accepted || dec_a1.overlay is Some(_) || dec_a1.refresh_lease {
+    panic("late profile A gen=1 snapshot before B session start must be rejected")
+  }
+  if fence.stopped_gen != 1 {
+    panic("rejected pre-start snapshot must raise stopped_gen to 1")
+  }
+
+  // Even after B begins its session, a later rev of A's gen=1 stays rejected.
+  fence.begin_session()
+  let late_a2 = make_test_snapshot(1, 2, "working", "Profile A gen=1 rev=2", true, "token_expired_relogin_required")
+  let dec_a2 = evaluate_helper_snapshot(1, 1, "profile", lease_b, late_a2, tr, fence)
+  if dec_a2.accepted || dec_a2.overlay is Some(_) || dec_a2.refresh_lease {
+    panic("profile A gen=1 rev=2 must remain rejected after stopped_gen reached 1")
+  }
+
+  let snap_b = make_test_snapshot(2, 1, "working", "Profile B gen=2", true, "")
+  let dec_b = evaluate_helper_snapshot(1, 1, "profile", lease_b, snap_b, tr, fence)
+  if !dec_b.accepted || dec_b.overlay is None {
+    panic("profile B gen=2 snapshot must be accepted")
+  }
+}
+
+test "snapshot fence handles closed capsule updates and cross-profile switches" {
+  let tr = skydive_client::SkydiveOverlayTracker::new()
+  tr.reset(open=false)
+  let fence = SkydiveSnapshotFence::new()
+  let lease_a = profile_lease_matches("ws1/st-a", "cx-a", "tok-a", "ws1/st-a", "cx-a")
+
+  // (a) While capsule is closed, a valid current session snapshot still updates state and refreshes lease.
+  let snap_a_first = make_test_snapshot(4, 1, "working", "Profile A closed session", true, "")
+  let dec_a1 = evaluate_helper_snapshot(1, 1, "profile", lease_a, snap_a_first, tr, fence)
+  if !dec_a1.accepted || dec_a1.overlay is Some(_) || dec_a1.refresh_lease {
+    panic("closed capsule must accept valid current session snapshot without overlay state")
+  }
+  let snap_a_exp = make_test_snapshot(4, 2, "working", "Profile A expired", true, "token_expired_relogin_required")
+  let dec_a2 = evaluate_helper_snapshot(1, 1, "profile", lease_a, snap_a_exp, tr, fence)
+  if !dec_a2.accepted || dec_a2.overlay is Some(_) || !dec_a2.refresh_lease {
+    panic("closed capsule must preserve lease refresh for valid current session")
+  }
+
+  // (b) Switch A -> B while capsule remains closed; B acquires lease before A's rev=3 arrives.
+  fence.on_auth_boundary()
+  tr.reset(open=false, stop=true)
+  if fence.stopped_gen != 4 {
+    panic("closed capsule auth boundary must record stopped_gen from fence.last_gen")
+  }
+  let lease_b = profile_lease_matches("ws1/st-b", "cx-b", "tok-b", "ws1/st-b", "cx-b")
+  let late_a3 = make_test_snapshot(4, 3, "working", "Profile A closed leak", true, "token_expired_relogin_required")
+  let dec_a3 = evaluate_helper_snapshot(1, 1, "profile", lease_b, late_a3, tr, fence)
+  if dec_a3.accepted || dec_a3.overlay is Some(_) || dec_a3.refresh_lease {
+    panic("closed capsule must reject late profile A snapshot after switch to B")
+  }
+  fence.begin_session()
+  let late_a4 = make_test_snapshot(4, 4, "working", "Profile A closed leak 2", true, "token_expired_relogin_required")
+  let dec_a4 = evaluate_helper_snapshot(1, 1, "profile", lease_b, late_a4, tr, fence)
+  if dec_a4.accepted || dec_a4.refresh_lease {
+    panic("closed capsule must keep rejecting stopped profile A gen after B begins session")
+  }
+  let snap_b = make_test_snapshot(5, 1, "working", "Profile B closed session", true, "")
+  let dec_b = evaluate_helper_snapshot(1, 1, "profile", lease_b, snap_b, tr, fence)
+  if !dec_b.accepted || dec_b.overlay is Some(_) || dec_b.refresh_lease {
+    panic("closed capsule must accept profile B gen=5 snapshot")
+  }
+}
+
+test "snapshot fence on_helper_spawn resets state so gen=1 is accepted again" {
+  let tr = skydive_client::SkydiveOverlayTracker::new()
+  tr.reset(open=true)
+  let fence = SkydiveSnapshotFence::new()
+
+  let _ = evaluate_helper_snapshot(
+    1,
+    1,
+    "profile",
+    true,
+    make_test_snapshot(4, 1, "working", "old helper", true, ""),
+    tr,
+    fence,
+  )
+  fence.on_auth_boundary()
+  tr.reset(open=true, stop=true)
+  if fence.stopped_gen != 4 || !fence.awaiting_session_start {
+    panic("auth boundary must set stopped_gen and awaiting_session_start")
+  }
+
+  // Fresh helper process starts back at session_gen = 1.
+  fence.on_helper_spawn()
+  tr.clear_stopped_gen()
+  if fence.last_gen != -1 || fence.last_rev != -1 || fence.stopped_gen != -1 || fence.awaiting_session_start {
+    panic("on_helper_spawn must clear all fence state")
+  }
+  let dec = evaluate_helper_snapshot(
+    2,
+    2,
+    "profile",
+    true,
+    make_test_snapshot(1, 1, "working", "new helper gen=1", true, ""),
+    tr,
+    fence,
+  )
+  if !dec.accepted || dec.overlay is None {
+    panic("new helper gen=1 snapshot must be accepted after on_helper_spawn")
+  }
+}
+
+test "snapshot fence syncs higher stopped_gen from tracker" {
+  let tr = skydive_client::SkydiveOverlayTracker::new()
+  tr.reset(open=true)
+  let fence = SkydiveSnapshotFence::new()
+
+  // Simulate tracker independently recording stopped_gen = 5 while fence has not seen it yet.
+  tr.stopped_gen = 5
+  let dec = evaluate_helper_snapshot(
+    1,
+    1,
+    "profile",
+    true,
+    make_test_snapshot(5, 1, "working", "tracker stopped", true, "token_expired_relogin_required"),
+    tr,
+    fence,
+  )
+  if dec.accepted || dec.overlay is Some(_) || dec.refresh_lease {
+    panic("snapshot rejected by tracker while open must be rejected by evaluate_helper_snapshot")
+  }
+  if fence.stopped_gen != 5 {
+    panic("evaluate_helper_snapshot must sync higher tracker.stopped_gen into fence")
+  }
+}
+
+test "helper_id isolation rejects unseen first frame from retired profile A after profile B submits first" {
+  // Sanity-check active helper matching bounds.
+  if helper_event_matches_active(0, 0) || helper_event_matches_active(-1, -1) || helper_event_matches_active(1, 2) || helper_event_matches_active(1, 3) || !helper_event_matches_active(3, 3) {
+    panic("helper_event_matches_active must require positive exact match")
+  }
+
+  // Profile A started a session on helper_id = 1, before its gen = 1 first frame arrived.
+  let tr_open = skydive_client::SkydiveOverlayTracker::new()
+  tr_open.reset(open=true)
+  let tr_closed = skydive_client::SkydiveOverlayTracker::new()
+  tr_closed.reset(open=false)
+  let fence = SkydiveSnapshotFence::new()
+  let mut active_helper_id = 1
+  let sim = SnapshotSimState::{
+    phase: "idle",
+    activity: "",
+    online: false,
+    last_error: "",
+    refresh_count: 0,
+    overlay_applied_count: 0,
+  }
+
+  // Switch to Profile B: retire helper_id = 1 (active_helper_id advances to 2).
+  active_helper_id = 2
+  fence.on_helper_spawn()
+  tr_open.reset(open=true, stop=true)
+  tr_closed.reset(open=false, stop=true)
+
+  // Profile B acquires its lease and submits its first command first:
+  // spawns helper_id = 3 (active_helper_id = 3) and immediately calls begin_session().
+  let lease_b = profile_lease_matches("ws1/st-b", "cx-b", "tok-b", "ws1/st-b", "cx-b")
+  if !lease_b {
+    panic("profile B lease must match")
+  }
+  active_helper_id = 3
+  fence.on_helper_spawn()
+  tr_open.clear_stopped_gen()
+  tr_closed.clear_stopped_gen()
+  fence.begin_session()
+
+  // Only now does Profile A's unseen gen=1, rev=1 first frame arrive from helper_id = 1.
+  let late_a = make_test_snapshot(1, 1, "working", "Profile A unseen first frame", true, "token_expired_relogin_required")
+  if helper_event_matches_active(1, active_helper_id) {
+    panic("retired helper_id = 1 must not match active_helper_id = 3")
+  }
+  let dec_open = evaluate_helper_snapshot(1, active_helper_id, "profile", lease_b, late_a, tr_open, fence)
+  if dec_open.accepted || dec_open.overlay is Some(_) || dec_open.refresh_lease {
+    panic("late unseen first frame from helper_id = 1 must be rejected while capsule is open")
+  }
+  apply_sim_snapshot(sim, late_a, dec_open)
+  if sim.phase != "idle" || sim.activity != "" || sim.online || sim.last_error != "" || sim.refresh_count != 0 || sim.overlay_applied_count != 0 {
+    panic("rejected profile A first frame must not mutate profile B state or trigger lease refresh")
+  }
+
+  let dec_closed = evaluate_helper_snapshot(1, active_helper_id, "profile", lease_b, late_a, tr_closed, fence)
+  if dec_closed.accepted || dec_closed.overlay is Some(_) || dec_closed.refresh_lease {
+    panic("late unseen first frame from helper_id = 1 must also be rejected while capsule is closed")
+  }
+
+  // Profile B's own gen=1 and gen=2 snapshots on helper_id = 3 are accepted normally.
+  let snap_b1 = make_test_snapshot(1, 1, "working", "Profile B first frame", true, "")
+  let dec_b1 = evaluate_helper_snapshot(3, active_helper_id, "profile", lease_b, snap_b1, tr_open, fence)
+  if !dec_b1.accepted || dec_b1.overlay is None || dec_b1.refresh_lease {
+    panic("profile B helper_id = 3 gen=1 snapshot must be accepted")
+  }
+  apply_sim_snapshot(sim, snap_b1, dec_b1)
+  if sim.phase != "working" || sim.activity != "Profile B first frame" || !sim.online || sim.overlay_applied_count != 1 {
+    panic("profile B gen=1 snapshot must update capsule state")
+  }
+
+  let snap_b2 = make_test_snapshot(2, 1, "working", "Profile B second frame", true, "")
+  let dec_b2 = evaluate_helper_snapshot(3, active_helper_id, "profile", lease_b, snap_b2, tr_open, fence)
+  if !dec_b2.accepted || dec_b2.overlay is None || dec_b2.refresh_lease {
+    panic("profile B helper_id = 3 gen=2 snapshot must be accepted")
+  }
+  apply_sim_snapshot(sim, snap_b2, dec_b2)
+  if sim.activity != "Profile B second frame" || sim.overlay_applied_count != 2 {
+    panic("profile B gen=2 snapshot must update capsule state")
+  }
+}
+
+test "profile_noop_secret_port never reads writes or deletes secrets" {
+  let port = profile_noop_secret_port()
+  let skey = skydive_client::SKYDIVE_SECRET_KEY
+  match (port.get)(skey) {
+    Ok(None) => ()
+    _ => panic("noop secret port get must return Ok(None) for skydive_oauth")
+  }
+  match (port.get)("other_key") {
+    Ok(None) => ()
+    _ => panic("noop secret port get must return Ok(None) for unrelated keys")
+  }
+  match (port.set)(skey, "leaked-token") {
+    Ok(()) => ()
+    _ => panic("noop secret port set must return Ok(()) for skydive_oauth")
+  }
+  match (port.set)("other_key", "value") {
+    Ok(()) => ()
+    _ => panic("noop secret port set must return Ok(()) for unrelated keys")
+  }
+  match (port.delete)(skey) {
+    Ok(()) => ()
+    _ => panic("noop secret port delete must return Ok(()) for skydive_oauth")
+  }
+  match (port.delete)("other_key") {
+    Ok(()) => ()
+    _ => panic("noop secret port delete must return Ok(()) for unrelated keys")
+  }
+}
+
+test "standalone secret gate drops delayed auth_tokens write after logout" {
+  let mem = skydive_client::SkydiveSecretPort::memory()
+  let gate = SkydiveInstanceSecretGate::new()
+  let skey = skydive_client::SKYDIVE_SECRET_KEY
+
+  // Zero and negative helper IDs are never authorized even before set_active.
+  let wrapped_zero = gate.wrap_for_helper(0, mem)
+  let _ = (wrapped_zero.set)(skey, "{\"access_token\":\"zero\"}")
+  match (mem.get)(skey) {
+    Ok(None) => ()
+    _ => panic("helper_id = 0 must never write secrets")
+  }
+
+  // Standalone helper A (helper_id = 1) signs in and stores initial tokens.
+  gate.set_active(1)
+  let wrapped_a = gate.wrap_for_helper(1, mem)
+  let init_tok = "{\"access_token\":\"tok-a-init\",\"refresh_token\":\"ref-a-init\",\"email\":\"a@example.com\"}"
+  match (wrapped_a.set)(skey, init_tok) {
+    Ok(()) => ()
+    _ => panic("active helper A must be allowed to store tokens")
+  }
+  match (mem.get)(skey) {
+    Ok(Some(v)) if v == init_tok => ()
+    _ => panic("initial standalone token must be persisted")
+  }
+
+  // Prepare a deferred auth_tokens payload from helper A without calling request_logout()
+  // so link_a's auth_gen still matches; the secret gate alone must block it after retirement.
+  let link_a = skydive_client::SkydiveChildLink::new([])
+  let deferred_tok = "{\"access_token\":\"tok-a-stale\",\"refresh_token\":\"ref-a-stale\",\"account_id\":\"acct-a\",\"sub\":\"sub-a\",\"expires_at_ms\":1893456000000,\"email\":\"a@example.com\"}"
+
+  // Standalone logout atomically retires helper A (next_id = 2) and deletes SKYDIVE_SECRET_KEY.
+  match gate.retire_and_delete(2, mem, skey) {
+    Ok(()) => ()
+    _ => panic("retire_and_delete must succeed")
+  }
+  match (mem.get)(skey) {
+    Ok(None) => ()
+    _ => panic("standalone logout must clear secret store")
+  }
+  match (wrapped_a.get)(skey) {
+    Ok(None) => ()
+    _ => panic("retired helper A must not read secrets")
+  }
+
+  // Release helper A's buffered auth_tokens write (same write call as SkydiveChildLink::store_tokens).
+  match (wrapped_a.set)(skey, deferred_tok) {
+    Ok(()) => ()
+    _ => panic("retired helper A set must drop silently with Ok(())")
+  }
+  match (mem.get)(skey) {
+    Ok(None) => ()
+    _ => panic("retired helper A wrote buffered auth_tokens back after logout")
+  }
+
+  // New standalone helper B (helper_id = 3) signs in and works normally.
+  gate.set_active(3)
+  let wrapped_b = gate.wrap_for_helper(3, mem)
+  let tok_b = "{\"access_token\":\"tok-b\",\"refresh_token\":\"ref-b\",\"email\":\"b@example.com\"}"
+  match (wrapped_b.set)(skey, tok_b) {
+    Ok(()) => ()
+    _ => panic("active helper B must be allowed to store tokens")
+  }
+  match (wrapped_b.get)(skey) {
+    Ok(Some(v)) if v == tok_b => ()
+    _ => panic("active helper B must read its own stored token")
+  }
+
+  // Even when link_a finishes with a queued auth_logout, helper A cannot delete helper B's token.
+  link_a.request_logout()
+  link_a.finish(wrapped_a, fn(_) { () }, secret_key=skey)
+  let _ = (wrapped_a.delete)(skey)
+  match (mem.get)(skey) {
+    Ok(Some(v)) if v == tok_b => ()
+    _ => panic("retired helper A delete must not wipe active helper B token")
+  }
+
+  // Active helper B can still delete its own token.
+  match (wrapped_b.delete)(skey) {
+    Ok(()) => ()
+    _ => panic("active helper B delete must succeed")
+  }
+  match (mem.get)(skey) {
+    Ok(None) => ()
+    _ => panic("active helper B delete must clear secret store")
+  }
+}
+
+fn test_temp_dir(w : World) -> String {
+  for key in ["TMPDIR", "TEMP", "TMP"] {
+    match env_get(w, key) {
+      Some(v) if v != "" => return v
+      _ => ()
+    }
+  }
+  "/tmp"
+}
+
+fn join_temp_path(dir : String, name : String) -> String {
+  let sep = if dir.contains("\\") { "\\" } else { "/" }
+  if dir.ends_with("/") || dir.ends_with("\\") {
+    dir + name
+  } else {
+    dir + sep + name
+  }
+}
+
+test "temp auth tracker deletes replaced standalone import file without affecting new helper" (w : World) {
+  let base = test_temp_dir(w)
+  let ts = clock_now_ms(w).to_string()
+  let mut seq = 0
+  let mut path_a = join_temp_path(base, "sfskydive-temp-auth-" + ts + "-0-a.json")
+  let mut path_b = join_temp_path(base, "sfskydive-temp-auth-" + ts + "-0-b.json")
+  while (fs_exists(w, path_a) || fs_exists(w, path_b)) && seq < 1000 {
+    seq = seq + 1
+    path_a = join_temp_path(base, "sfskydive-temp-auth-" + ts + "-" + seq.to_string() + "-a.json")
+    path_b = join_temp_path(base, "sfskydive-temp-auth-" + ts + "-" + seq.to_string() + "-b.json")
+  }
+  if fs_exists(w, path_a) || fs_exists(w, path_b) {
+    panic("failed to pick unique temp auth test paths")
+  }
+  if fs_write(w, path_a, "{\"fixture\":\"import-a\"}") is Err(_) {
+    panic("failed to write temp auth fixture A")
+  }
+  if fs_write(w, path_b, "{\"fixture\":\"import-b\"}") is Err(_) {
+    let _ = fs_remove(w, path_a)
+    panic("failed to write temp auth fixture B")
+  }
+  let remove_all = fn(paths : Array[String]) -> Unit {
+    for p in paths {
+      if p != "" {
+        let _ = fs_remove(w, p)
+      }
+    }
+  }
+  let tracker = SkydiveTempAuthTracker::new()
+
+  // Stage import A on helper_id = 1 and delay its completion event.
+  let evicted_a = tracker.stage(1, path_a)
+  if evicted_a.length() != 0 {
+    remove_all([path_a, path_b])
+    panic("initial stage for helper A must not evict anything")
+  }
+
+  // Submit import B: retire helper A (active_helper_id advances to 2), then launch helper B (3).
+  let retired = tracker.take_retired(2)
+  if retired.length() != 1 || retired[0] != path_a {
+    remove_all([path_a, path_b])
+    panic("take_retired(2) must return only helper A's staged temp auth file")
+  }
+  remove_all(retired)
+  let evicted_b = tracker.stage(3, path_b)
+  if evicted_b.length() != 0 {
+    remove_all([path_a, path_b])
+    panic("initial stage for helper B must not evict anything")
+  }
+  if fs_exists(w, path_a) || !fs_exists(w, path_b) {
+    remove_all([path_a, path_b])
+    panic("helper A temp file must be deleted while helper B temp file remains")
+  }
+
+  // Late retired event for helper A must neither match active helper B nor delete B's file.
+  if helper_event_matches_active(1, 3) {
+    remove_all([path_a, path_b])
+    panic("retired helper A event must not match active helper B")
+  }
+  let late_a = tracker.take_for_helper(1)
+  if late_a.length() != 0 {
+    remove_all([path_a, path_b])
+    panic("take_for_helper(1) must return empty after helper A was retired")
+  }
+  remove_all(late_a)
+  if !fs_exists(w, path_b) {
+    remove_all([path_a, path_b])
+    panic("late helper A event must not delete helper B temp file")
+  }
+
+  // Completion event for helper B matches active helper B and removes B's file.
+  if !helper_event_matches_active(3, 3) {
+    remove_all([path_a, path_b])
+    panic("helper B event must match active helper B")
+  }
+  let done_b = tracker.take_for_helper(3)
+  if done_b.length() != 1 || done_b[0] != path_b {
+    remove_all([path_a, path_b])
+    panic("take_for_helper(3) must return only helper B's temp file")
+  }
+  remove_all(done_b)
+  if fs_exists(w, path_a) || fs_exists(w, path_b) {
+    remove_all([path_a, path_b])
+    panic("both helper A and helper B temp auth files must be deleted")
+  }
+}
+
+test "temp auth tracker evicts replaced path for same helper without self-evicting" {
+  let tracker = SkydiveTempAuthTracker::new()
+  let e0 = tracker.stage(5, "/tmp/a.json")
+  if e0.length() != 0 {
+    panic("first stage must not evict")
+  }
+  let e1 = tracker.stage(5, "/tmp/a.json")
+  if e1.length() != 0 {
+    panic("restaging the same path must not evict itself")
+  }
+  let e2 = tracker.stage(5, "/tmp/b.json")
+  if e2.length() != 1 || e2[0] != "/tmp/a.json" {
+    panic("replacing path on same helper must evict previous path")
+  }
+  let rem = tracker.take_for_helper(5)
+  if rem.length() != 1 || rem[0] != "/tmp/b.json" {
+    panic("take_for_helper must return latest staged path")
+  }
+}
+
+test "replacing standalone login skips initial secret restore and keeps import temp file until completion" (w : World) {
+  let mem = skydive_client::SkydiveSecretPort::memory()
+  let gate = SkydiveInstanceSecretGate::new()
+  let tracker = SkydiveTempAuthTracker::new()
+  let skey = skydive_client::SKYDIVE_SECRET_KEY
+  let tok_a = "{\"email\":\"lin@example.com\",\"token\":\"tok-a\"}"
+  let tok_b = "{\"email\":\"chen@example.com\",\"token\":\"tok-b\"}"
+  let path_b = join_temp_path(test_temp_dir(w), "sfskydive-import-restore-" + clock_now_ms(w).to_string() + "-b.json")
+
+  // Existing standalone account A is already stored in the secret port.
+  match (mem.set)(skey, tok_a) {
+    Ok(()) => ()
+    Err(e) => panic("failed to seed account A: " + e)
+  }
+
+  // Import B launches helper_id = 2 with skip_initial_get=true and stages path_b before spawn.
+  gate.set_active(2)
+  let wrapped_b = gate.wrap_for_helper(2, mem, skip_initial_get=true)
+  let evicted = tracker.stage(2, path_b)
+  if !evicted.is_empty() {
+    panic("staging path_b for fresh helper 2 must not evict anything")
+  }
+
+  // Startup secret restore inside skydive_run_child sees Ok(None), so no fake A auth_state fires.
+  match (wrapped_b.get)(skey) {
+    Ok(None) => ()
+    Ok(Some(v)) => panic("fresh import helper leaked prior standalone login: " + v)
+    Err(e) => panic("unexpected get error during skipped initial restore: " + e)
+  }
+  // Because no premature auth_state ran, path_b remains staged for auth_import_file.
+  if tracker.entries.length() != 1 || tracker.entries[0].0 != 2 || tracker.entries[0].1 != path_b {
+    panic("import temp path_b must remain staged after skipped initial restore")
+  }
+
+  // After auth_import_file completes, auth_tokens writes B and terminal auth_state(signed_in) cleans path_b.
+  match (wrapped_b.set)(skey, tok_b) {
+    Ok(()) => ()
+    Err(e) => panic("active helper 2 must persist imported account B: " + e)
+  }
+  let cleaned = tracker.take_for_helper(2)
+  if cleaned != [path_b] {
+    panic("terminal auth_state must take staged path_b for helper 2")
+  }
+
+  // A subsequent normal restart (helper_id = 3, skip_initial_get=false) restores account B.
+  gate.set_active(3)
+  let wrapped_restart = gate.wrap_for_helper(3, mem, skip_initial_get=false)
+  match (wrapped_restart.get)(skey) {
+    Ok(Some(v)) if v == tok_b => ()
+    _ => panic("normal restart helper 3 must restore imported account B")
+  }
+}
+
+struct FailingDeleteBox {
+  mut stored : Option[String]
+  mut delete_calls : Int
+}
+
+test "standalone logout failure keeps retryable error state and blocks restart until delete succeeds" {
+  let box = Mutex::new(FailingDeleteBox::{
+    stored: Some("{\"email\":\"lin@example.com\",\"token\":\"tok-a\"}"),
+    delete_calls: 0,
+  })
+  let port = skydive_client::SkydiveSecretPort::{
+    get: fn(_key : String) -> Result[Option[String], String] {
+      box.with_lock(fn(b) { Ok(b.stored) })
+    },
+    set: fn(_key : String, value : String) -> Result[Unit, String] {
+      box.with_lock(fn(b) {
+        b.stored = Some(value)
+        Ok(())
+      })
+    },
+    delete: fn(_key : String) -> Result[Unit, String] {
+      box.with_lock(fn(b) {
+        b.delete_calls = b.delete_calls + 1
+        if b.delete_calls == 1 {
+          return Err("secure secret delete failed")
+        }
+        b.stored = None
+        Ok(())
+      })
+    },
+  }
+  let gate = SkydiveInstanceSecretGate::new()
+  let skey = skydive_client::SKYDIVE_SECRET_KEY
+
+  // Helper 1 is currently signed in as standalone account A.
+  gate.set_active(1)
+  let wrapped_1 = gate.wrap_for_helper(1, port)
+  let signed_in_state = settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    running: true,
+    auth_source: "standalone",
+    auth_status: "signed_in",
+    auth_email: "lin@example.com",
+    auth_error: "",
+    auth_logout_failed: false,
+    standalone_status: "signed_in",
+    standalone_email: "lin@example.com",
+    phase: "working",
+    online: true,
+    mic_on: true,
+  }
+
+  // First logout attempt fails at Keychain delete: helper 1 is retired and error state is retryable.
+  let err_1 = match gate.retire_and_delete(2, port, skey) {
+    Ok(()) => panic("first delete attempt must fail")
+    Err(e) => e
+  }
+  if err_1 != "secure secret delete failed" {
+    panic("unexpected first delete error: " + err_1)
+  }
+  // Retired helper 1 cannot write tokens back even though delete failed.
+  let _ = (wrapped_1.set)(skey, "{\"email\":\"lin@example.com\",\"token\":\"tok-a-late\"}")
+  match box.with_lock(fn(b) { b.stored }) {
+    Some(v) if v == "{\"email\":\"lin@example.com\",\"token\":\"tok-a\"}" => ()
+    _ => panic("retired helper 1 must not overwrite stored secret after failed logout")
+  }
+  let err_state = settings::skydive_apply_logout_result(signed_in_state, false, err_1)
+  if err_state.auth_status != "error" || !err_state.auth_logout_failed || err_state.auth_source != "standalone" {
+    panic("failed standalone logout must stay in standalone error state with auth_logout_failed=true")
+  }
+  if !err_state.standalone_logout_failed || err_state.standalone_status != "error" || err_state.standalone_email != "lin@example.com" || err_state.standalone_error != "secure secret delete failed" {
+    panic("failed standalone logout must update standalone_* fields with retryable error")
+  }
+  if err_state.auth_email != "lin@example.com" || err_state.auth_error != "secure secret delete failed" {
+    panic("failed standalone logout must preserve email and expose delete error")
+  }
+  if err_state.running || err_state.phase != "idle" || err_state.online || err_state.mic_on {
+    panic("failed standalone logout must stop running session state")
+  }
+  if standalone_session_can_start(err_state.auth_source, false, err_state.auth_logout_failed) {
+    panic("failed standalone logout must block starting a new session")
+  }
+  if standalone_mic_can_change(err_state.auth_source, false, err_state.auth_logout_failed, true) {
+    panic("failed standalone logout must block enabling mic")
+  }
+  if !standalone_mic_can_change(err_state.auth_source, false, err_state.auth_logout_failed, false) {
+    panic("failed standalone logout must still allow muting mic")
+  }
+
+  // Second logout retry succeeds and clears account state.
+  match gate.retire_and_delete(3, port, skey) {
+    Ok(()) => ()
+    Err(e) => panic("second delete retry must succeed: " + e)
+  }
+  let out_state = settings::skydive_apply_logout_result(err_state, false, "")
+  if out_state.auth_status != "signed_out" || out_state.auth_logout_failed || out_state.auth_source != "" || out_state.auth_email != "" || out_state.auth_error != "" {
+    panic("successful logout retry must clear auth state to signed_out")
+  }
+  if out_state.standalone_status != "signed_out" || out_state.standalone_logout_failed || out_state.standalone_email != "" || out_state.standalone_error != "" {
+    panic("successful logout retry must clear standalone_* state to signed_out")
+  }
+
+  // Subsequent helper 4 cannot restore old account A.
+  gate.set_active(4)
+  let wrapped_4 = gate.wrap_for_helper(4, port, skip_initial_get=false)
+  match (wrapped_4.get)(skey) {
+    Ok(None) => ()
+    _ => panic("helper 4 must not restore account A after retry logout succeeded")
+  }
+}
+
+test "delete_under_lock serializes standalone delete without altering active_helper_id" {
+  let skey = skydive_client::SKYDIVE_SECRET_KEY
+  let stored = Mutex::new(Some("{\"email\":\"kai@example.com\",\"token\":\"tok-local\"}"))
+  let deletes = AtomicInt::new(0)
+  let port = skydive_client::SkydiveSecretPort::{
+    get: fn(_key : String) -> Result[Option[String], String] {
+      Ok(stored.with_lock(fn(v) { v }))
+    },
+    set: fn(_key : String, _value : String) -> Result[Unit, String] {
+      stored.with_lock(fn(_v) { () })
+      Ok(())
+    },
+    delete: fn(_key : String) -> Result[Unit, String] {
+      let _ = deletes.fetch_add(1)
+      Ok(())
+    },
+  }
+  let gate = SkydiveInstanceSecretGate::new()
+  gate.set_active(7)
+  match gate.delete_under_lock(port, skey) {
+    Ok(()) => ()
+    Err(e) => panic("delete_under_lock should succeed: " + e)
+  }
+  if deletes.load() != 1 {
+    panic("delete_under_lock must invoke inner delete exactly once")
+  }
+  let active_still_7 = gate.state.with_lock(fn(b) { b.active_helper_id == 7 })
+  if !active_still_7 {
+    panic("delete_under_lock must not alter active_helper_id")
+  }
+}
+
+test "auth_cancel retires helper so queued signed_in event is dropped" {
+  let gate = SkydiveInstanceSecretGate::new()
+  gate.set_active(41)
+  // Retiring to helper 42 on auth_cancel must reject queued events from helper 41
+  // without deleting the standalone secret port entry.
+  gate.retire(42)
+  if helper_event_matches_active(41, 42) {
+    panic("queued signed_in from retired helper 41 must not match active helper 42")
+  }
+  if !helper_event_matches_active(42, 42) {
+    panic("active helper 42 must still match")
+  }
+  let stored = Mutex::new(Some("{\"email\":\"kai@example.com\",\"token\":\"tok-local\"}"))
+  let deletes = AtomicInt::new(0)
+  let port = skydive_client::SkydiveSecretPort::{
+    get: fn(_key : String) -> Result[Option[String], String] {
+      Ok(stored.with_lock(fn(v) { v }))
+    },
+    set: fn(_key : String, _value : String) -> Result[Unit, String] { Ok(()) },
+    delete: fn(_key : String) -> Result[Unit, String] {
+      let _ = deletes.fetch_add(1)
+      Ok(())
+    },
+  }
+  let retired_port = gate.wrap_for_helper(41, port)
+  match (retired_port.set)(skydive_client::SKYDIVE_SECRET_KEY, "{\"email\":\"stale@example.com\"}") {
+    Ok(()) => ()
+    Err(e) => panic("retired helper write should be no-op: " + e)
+  }
+  if deletes.load() != 0 {
+    panic("auth_cancel retire must not delete standalone Keychain secret")
+  }
+}
+
+test "pending_login_is_active identifies signing_in and pending states only" {
+  if !pending_login_is_active("signing_in") {
+    panic("signing_in must be treated as pending login")
+  }
+  if !pending_login_is_active("pending") {
+    panic("pending must be treated as pending login")
+  }
+  if pending_login_is_active("signed_in") || pending_login_is_active("signed_out") || pending_login_is_active("error") {
+    panic("terminal auth states must not be treated as pending login")
+  }
+}
+
+test "voice start gating defers profile start until matching lease arrives and cancels on close or switch" {
+  // Closed capsule or unready account never starts voice.
+  if plan_voice_start(false, true, "standalone", false, false) != SkydiveVoiceStartPlan::Ignore {
+    panic("closed capsule must ignore voice start")
+  }
+  if plan_voice_start(true, false, "standalone", false, false) != SkydiveVoiceStartPlan::Ignore {
+    panic("missing ready account must ignore voice start")
+  }
+  // Failed standalone logout blocks voice start.
+  if plan_voice_start(true, true, "standalone", false, true) != SkydiveVoiceStartPlan::RefuseLogoutFailed {
+    panic("standalone logout failure must block voice start")
+  }
+  // Ready standalone account starts voice immediately.
+  if plan_voice_start(true, true, "standalone", false, false) != SkydiveVoiceStartPlan::StartNow {
+    panic("ready standalone account must start voice immediately")
+  }
+  // Ready profile with matching lease starts voice immediately.
+  if plan_voice_start(true, true, "profile", true, false) != SkydiveVoiceStartPlan::StartNow {
+    panic("profile with matching lease must start voice immediately")
+  }
+  // Profile without lease waits and triggers auto-start once matching lease arrives while capsule stays open.
+  let mut pending_voice_start = false
+  if plan_voice_start(true, true, "profile", false, false) == SkydiveVoiceStartPlan::WaitForLease {
+    pending_voice_start = true
+  } else {
+    panic("profile without lease must return WaitForLease")
+  }
+  if should_auto_start_voice_on_lease(pending_voice_start, true, "profile", false) {
+    panic("non-matching lease must not auto-start voice")
+  }
+  if should_auto_start_voice_on_lease(pending_voice_start, true, "standalone", true) {
+    panic("standalone mode must not auto-start voice from profile lease")
+  }
+  if should_auto_start_voice_on_lease(pending_voice_start, false, "profile", true) {
+    panic("closed capsule must not auto-start voice on late lease")
+  }
+  if !should_auto_start_voice_on_lease(pending_voice_start, true, "profile", true) {
+    panic("pending profile voice start must auto-start once matching lease arrives while capsule is open")
+  }
+  // Closing capsule or switching accounts clears pending_voice_start so a late lease never starts voice.
+  pending_voice_start = false
+  if should_auto_start_voice_on_lease(pending_voice_start, true, "profile", true) {
+    panic("cleared pending_voice_start must prevent late lease from starting voice")
+  }
+}
+
+test "snapshot fence stop_current blocks late speech and steps snapshots both before and after first frame" {
+  let tr = skydive_client::SkydiveOverlayTracker::new()
+  tr.reset(open=true)
+  let fence = SkydiveSnapshotFence::new()
+
+  // Case 1: Stop before first snapshot arrives (last_gen == -1).
+  fence.begin_session()
+  fence.stop_current()
+  tr.reset(open=false, stop=true)
+  let late_first = skydive_client::SkydiveSnapshot::{
+    ..make_test_snapshot(1, 1, "listening", "Late step", true, ""),
+    agent_message: "Late subtitle before first frame",
+  }
+  let dec_first = evaluate_helper_snapshot(1, 1, "standalone", false, late_first, tr, fence)
+  if dec_first.accepted || dec_first.overlay is Some(_) || dec_first.refresh_lease {
+    panic("stop_current must reject late first snapshot with speech/steps before first frame")
+  }
+
+  // Case 2: Active session (gen=2, rev=1) stopped; late gen=2 rev=2 with speech/activity rejected.
+  fence.begin_session()
+  let active = skydive_client::SkydiveSnapshot::{
+    ..make_test_snapshot(2, 1, "working", "Active step", true, ""),
+    agent_message: "Active subtitle",
+  }
+  tr.reset(open=true)
+  let dec_active = evaluate_helper_snapshot(1, 1, "standalone", false, active, tr, fence)
+  if !dec_active.accepted || dec_active.overlay is None {
+    panic("active gen=2 snapshot must be accepted")
+  }
+  fence.stop_current()
+  tr.reset(open=false, stop=true)
+  let late_second = skydive_client::SkydiveSnapshot::{
+    ..make_test_snapshot(2, 2, "working", "Stale step after stop", true, ""),
+    agent_message: "Stale subtitle after stop",
+  }
+  let dec_late = evaluate_helper_snapshot(1, 1, "standalone", false, late_second, tr, fence)
+  if dec_late.accepted || dec_late.overlay is Some(_) || dec_late.refresh_lease {
+    panic("stop_current must reject late snapshot carrying speech/activity after stop")
+  }
+
+  // Case 3: Next session begins and gen=3 is accepted normally.
+  fence.begin_session()
+  tr.reset(open=true)
+  let next = skydive_client::SkydiveSnapshot::{
+    ..make_test_snapshot(3, 1, "listening", "New session", true, ""),
+    agent_message: "Fresh subtitle",
+  }
+  let dec_next = evaluate_helper_snapshot(1, 1, "standalone", false, next, tr, fence)
+  if !dec_next.accepted || dec_next.overlay is None {
+    panic("next session gen=3 snapshot must be accepted after begin_session")
+  }
+}
+
+test "pending toggle masks stale in-flight snapshots and clears on match, hard reset, TTL, and skip limit" {
+  let tg = SkydivePendingToggle::new()
+  // Unarmed passes reported value through unchanged.
+  if tg.reconcile(false, false, 1000L) || !tg.reconcile(true, false, 1000L) {
+    panic("unarmed pending toggle must pass reported values straight through")
+  }
+  // Armed wanted=true masks stale false snapshots until matching true arrives.
+  tg.arm(true, 1000L, 1000L, 3)
+  if !tg.reconcile(false, false, 1100L) || tg.skips_left != 2 || !tg.active {
+    panic("pending toggle must keep wanted=true while stale false arrives")
+  }
+  if !tg.reconcile(true, false, 1200L) || tg.active {
+    panic("matching reported value must clear pending toggle immediately")
+  }
+  if tg.reconcile(false, false, 1250L) {
+    panic("cleared pending toggle must let subsequent false pass through")
+  }
+  // hard_reset (Microphone unavailable / idle / error) clears immediately.
+  tg.arm(true, 2000L, 1000L, 10)
+  if tg.reconcile(false, true, 2100L) || tg.active {
+    panic("hard_reset must clear pending toggle and return reported value")
+  }
+  // TTL expiration clears automatically even if reported still disagrees.
+  tg.arm(false, 3000L, 500L, 10)
+  if tg.reconcile(true, false, 3499L) || !tg.active {
+    panic("pending toggle must stay active just before TTL expires")
+  }
+  if !tg.reconcile(true, false, 3500L) || tg.active {
+    panic("expired pending toggle must clear and return reported value")
+  }
+  // Skip cap prevents permanent divergence when clock is unavailable (now_ms == 0).
+  tg.arm(true, 0L, 1000L, 2)
+  if !tg.reconcile(false, false, 0L) || !tg.reconcile(false, false, 0L) {
+    panic("pending toggle must mask stale values up to max_skips")
+  }
+  if tg.reconcile(false, false, 0L) || tg.active {
+    panic("exhausted skip limit must clear pending toggle and return reported value")
+  }
+}
+
+test "a press of the microphone before the subscription's token is here waits for it, and only then" {
+  if !mic_press_waits_for_lease(true, "profile", true, false, false) {
+    panic("a press with no token yet must ask for it and start")
+  }
+  for c in [
+    (false, "profile", true, false, false),
+    (true, "standalone", true, false, false),
+    (true, "profile", false, false, false),
+    (true, "profile", true, true, false),
+    (true, "profile", true, false, true),
+  ] {
+    if mic_press_waits_for_lease(c.0, c.1, c.2, c.3, c.4) {
+      panic("waits where nothing is to be waited for: on " + c.0.to_string() + ", " + c.1 + ", open " + c.2.to_string() + ", running " + c.3.to_string() + ", token " + c.4.to_string())
+    }
+  }
+}

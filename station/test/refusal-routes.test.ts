@@ -39,6 +39,7 @@ import { Hub } from "../src/sessions/hub.ts";
 import { InternalChat } from "../src/sessions/internal.ts";
 import { Store } from "../src/store/store.ts";
 import { FakeDriver } from "./hub-fakes.ts";
+import { noPlain } from "./vault-no-plain.ts";
 
 type Scenario = { id: string; name: string; route: string; status: number; lang?: string; body: string; before: string; same: boolean; pionBody?: string | null; pionStatus?: number; nodeOnly?: boolean; note?: string; pionOnly?: boolean };
 const { scenarios } = JSON.parse(readFileSync(new URL("./fixtures/refusal-routes.json", import.meta.url), "utf8")) as { scenarios: Scenario[] };
@@ -245,8 +246,8 @@ test("an agent's variables, the MCP servers and the device tools' access refused
   same(await drive(toolsRoutes({ config }), "PUT", "/tools/access", { access: "off" }), scenario("tool.managersOnly"));
 });
 
-test("the fixture holds every scenario once, S1 to S17 and S2b, S18 to S62, each body with its code right after its error", () => {
-  assert.deepEqual(scenarios.map((s) => s.id), [...Array.from({ length: 17 }, (_, i) => `S${i + 1}`), "S2b", ...Array.from({ length: 45 }, (_, i) => `S${i + 18}`)]);
+test("the fixture holds every scenario once, S1 to S17 and S2b, S18 to S65, each body with its code right after its error", () => {
+  assert.deepEqual(scenarios.map((s) => s.id), [...Array.from({ length: 17 }, (_, i) => `S${i + 1}`), "S2b", ...Array.from({ length: 48 }, (_, i) => `S${i + 18}`)]);
   for (const s of scenarios) {
     const body = JSON.parse(s.body) as Record<string, unknown>;
     assert.equal(JSON.stringify(body), s.body, `${s.name}: body is compact JSON`);
@@ -299,7 +300,7 @@ const owner = { ...member, role: "owner" };
 test("a vault, a decision and a password decision on a station with no lock pinned say it with a code, the legacy code after it (S22 to S24)", async () => {
   const vaults = vaultRoutes({ vaults: {} as any, lock: () => null });
   same(await drive(vaults, "GET", "/vault/vaults"), scenario("vault.needsLock"));
-  const decisions = vaultRequestRoutes({ secrets: {} as any, plain: {} as any, lock: () => null });
+  const decisions = vaultRequestRoutes({ secrets: {} as any, plain: noPlain, lock: () => null });
   same(await drive(decisions, "POST", "/vault/grants"), scenario("vault.decideNeedsLock"));
   same(await drive(passwordRoutes({ passwords: {} as any, lock: () => null }), "POST", "/passwords/grants"), scenario("password.needsLock"));
 });
@@ -308,11 +309,11 @@ test("a decision, a changed lock and a sign-in that is being filled say their co
   const bytes = (key: string, error: string, legacy: string) => JSON.stringify({ error, errorCode: { key: `station.refused.${key}` }, code: legacy });
   // (the lock pinned when the read began and gone when it ends: the requests prepared for nothing)
   let reads = 0;
-  const changed = vaultRequestRoutes({ secrets: { preparePending: async () => {} } as any, plain: {} as any, lock: () => (reads++ === 0 ? ({} as any) : null) });
+  const changed = vaultRequestRoutes({ secrets: { preparePending: async () => {} } as any, plain: noPlain, lock: () => (reads++ === 0 ? ({} as any) : null) });
   const lockChanged = await drive(changed, "GET", "/vault/requests");
   assert.deepEqual([lockChanged.status, lockChanged.body], [409, bytes("vault.lockChanged", "the workspace's security mode changed while the requests were prepared; try again", "lock_changed")]);
   const decisions = (savedPlain: () => unknown, grant: () => string | null) =>
-    vaultRequestRoutes({ secrets: { savedPlain, grant } as any, plain: {} as any, lock: () => ({}) as any });
+    vaultRequestRoutes({ secrets: { savedPlain, grant } as any, plain: noPlain, lock: () => ({}) as any });
   const exists = await drive(decisions(() => "the item is there already", () => null), "POST", "/vault/plain/saves");
   assert.deepEqual([exists.status, exists.body], [409, bytes("vault.itemExists", "the item is there already", "vault_refused")]);
   const expired = await drive(decisions(() => "x", () => "the request is expired"), "POST", "/vault/grants");

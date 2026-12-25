@@ -7,8 +7,9 @@ import "station_jobs"
 import "station_store"
 import "station_sys"
 
-test "R13 P1-1/P1-2/P2-1: disk runners truth, hold_for_move/Moved detach, cancel-drain SpawnedOutcome, and unreadable runners dir fail-closed" {
-  let dir = "/tmp/sf-warm-handoff-" + host_shim::wall_ms().to_string()
+test "R13 P1-1/P1-2/P2-1: disk runners truth, hold_for_move/Moved detach, cancel-drain SpawnedOutcome, and unreadable runners dir fail-closed" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-warm-handoff-" + host_shim::wall_ms().to_string()
   let runners = station_drivers::runners_dir(dir, "/")
   let _ = station_sys::mkdir_p(runners)
   let _ = station_sys::mkdir_p(dir + "/rig")
@@ -28,20 +29,20 @@ test "R13 P1-1/P1-2/P2-1: disk runners truth, hold_for_move/Moved detach, cancel
   let req_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
   let req_box = match req_r { Ok(m) => m; Err(e) => panic(e) }
   let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
-  let owner = TurnOwner::{signin_values:Map::new(),memory:None,moves:None,mcp:None,
+  let owner = TurnOwner::{runners_stop: host_runtime::CancelToken::new(),signin_values:Map::new(),memory:None,moves:None,mcp:None,
     opener: None,
     remote_live: None,
     cmft: CmftState::new(),
     tiers: TierWaits::new(),
     told: None,
     connect_bots: Map::new(), people: None,
-    projects_told: Map::new(),
-    failover: FailoverState::new(), chat_made: None, model_servers: ModelServersHub::new(),
+    tags_told: Map::new(),
+    failover: FailoverState::new(), chat_made: None, sayer: None, model_servers: ModelServersHub::new(), said_turns: Map::new(), device_tunnels: LocalDeviceTunnels::new(), link: LinkRooms::new(), retries: SessionRetries::new(),
     site_instructions: "",
     rooms: RoomUses::new(), inbox_changed: false, assets: "",
-    notices: InboxNotices::new(), failed_input: Map::new(), quota_generation: Map::new(), warm: Map::new(), left: Map::new(),
+    notices: InboxNotices::new(), status_procs: None, failed_input: Map::new(), quota_generation: Map::new(), warm: Map::new(), left: Map::new(),
     warm_count: 0, warm_grace: 0L, accounts: Map::new(), events: ev_box,
-    active: Map::new(), box: req_box, data: dir, port: 0, nudging: Map::new(), asked_to_name: Map::new(), stopping: Map::new(),clearing: Map::new(),switching: Map::new(),waited: Map::new(), suspending: Map::new(), progress_reminded: Map::new(), active_progress: Map::new(), interrupted: Map::new(), read_back: Map::new(), long_chat_pending: Map::new(), hooks: None, waiting: Map::new(), archived: [], borrow: Borrowing::new(None),
+    active: Map::new(), box: req_box, data: dir, port: 0, nudging: Map::new(), asked_to_name: Map::new(), stopping: Map::new(),clearing: Map::new(),switching: Map::new(),waited: Map::new(), suspending: Map::new(), progress_reminded: Map::new(), active_progress: Map::new(), interrupted: Map::new(), read_back: Map::new(), afresh_pending: Map::new(), long_chat_pending: Map::new(), hooks: None, waiting: Map::new(), archived: [], borrow: Borrowing::new(None),
     comma_bridge: host_connects::CommaBridge::new(), group_bridge: host_connects::GroupBridge::new(), owner_active: OwnerActivity::new(), tar_waiters: Map::new(),
     tar_lock_waiters: Map::new(), next_tar_id: usage_shell_id + 1L, stop: host_runtime::CancelToken::new(), copies: None, once: host_mesh::OnceBook::new(), names: Map::new()
   }
@@ -70,7 +71,7 @@ test "R13 P1-1/P1-2/P2-1: disk runners truth, hold_for_move/Moved detach, cancel
   let wbox = match wbox_r { Ok(m) => m; Err(e) => panic(e) }
   let wstop = host_runtime::CancelToken::new()
   let wjoined : Channel[Bool] = Channel::new(1)
-  owner.warm.set("s-handoff", WarmRunner::{ id: station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s-handoff"), stamp: "st-1", signature: "sig", box: wbox, stop: wstop, leave: host_runtime::CancelToken::new(), joined: wjoined, told: Channel::new(1), idle_at: 0L, no_local_tools: false, lease: None })
+  owner.warm.set("s-handoff", WarmRunner::{ id: station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s-handoff"), stamp: "st-1", signature: "sig", box: wbox, stop: wstop, leave: host_runtime::CancelToken::new(), joined: wjoined, told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease: None })
   detach_warm_for_retry(owner, "s-handoff")
   debug_assert(host_runtime::cancelled(wstop) && !owner.warm.contains("s-handoff") && owner.left.contains(rid), "R13 P1-1: detach_warm_for_retry cancels warm runner and records rid in owner.left")
   handle_warm_closed(owner, "s-handoff", "st-1", true)
@@ -99,7 +100,7 @@ test "R13 P1-1/P1-2/P2-1: disk runners truth, hold_for_move/Moved detach, cancel
   let wbox2 = match wbox2_r { Ok(m) => m; Err(e) => panic(e) }
   let wjoined2 : Channel[Bool] = Channel::new(1)
   let _ = wjoined2.send(false)
-  owner.warm.set("s-handoff", WarmRunner::{ id: station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s-handoff"), stamp: "st-2", signature: "sig", box: wbox2, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: wjoined2, told: Channel::new(1), idle_at: 0L, no_local_tools: false, lease: None })
+  owner.warm.set("s-handoff", WarmRunner::{ id: station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s-handoff"), stamp: "st-2", signature: "sig", box: wbox2, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: wjoined2, told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease: None })
   let res_false = wait_warm_runners_exited(owner, [("s-handoff", wjoined2)], timeout_ms=20L)
   debug_assert(res_false.is_err() && !owner.warm.contains("s-handoff") && owner.left.contains(rid), "R12 P1-1: wait_warm_runners_exited(false) hands off to owner.left")
   let _ = owner.left.remove(rid)
@@ -108,13 +109,18 @@ test "R13 P1-1/P1-2/P2-1: disk runners truth, hold_for_move/Moved detach, cancel
 
   // (5) R12/R13 P2-1: Cold-start `left_runners_sys` + `take_up_left_from` includes corrupt metadata fail-closed and blocks rig downgrade!
   let corrupt_cold = runners + "/claude-cold-corrupt.json"
-  let _ = station_sys::write_file_atomic(corrupt_cold, "{corrupt-cold".to_bytes())
+  let _ = station_sys::write_file_atomic(corrupt_cold, "{\"runner\":0}".to_bytes())
   let _ = take_up_left_from(db, owner, 60000L, 1000L)
   debug_assert(owner.left.contains("claude-cold-corrupt"), "R12 P2-1: cold-start corrupt metadata retained in owner.left")
   debug_assert(apply_rig_downgrade_in_actor(db, jobs, owner, dir, ["ws-a"], "ws-a", true, "{\"ws-a\":\"p1\"}", warm_wait_ms=20L).is_err(), "R12 P2-1: corrupt cold-start metadata blocks whole-station downgrade")
   debug_assert(station_sys::read_file_strict(corrupt_cold).is_ok(), "R12 P2-1: corrupt cold-start metadata preserved on disk")
   let _ = unlink(corrupt_cold.as_cstr())
   let _ = owner.left.remove("claude-cold-corrupt")
+  // One cut short names nobody: it is left to the next start of its id, or the sweep, and is none this station keeps.
+  let cut_cold = runners + "/claude-cold-cut.json"
+  let _ = station_sys::write_file_atomic(cut_cold, "{\"id\":\"claude-co".to_bytes())
+  let _ = take_up_left_from(db, owner, 60000L, 1000L)
+  debug_assert(!owner.left.contains("claude-cold-cut") && host_upkeep::runner_start_clear(runners, "claude-cold-cut").is_ok() && station_sys::lstat_raw(cut_cold).is_none(), "cold-start metadata cut short is cleaned")
 
   // (6) R14 P1-2: Mixed-mode dual-workspace (ws-a / ws-b) with EMPTY `owner.left` (simulating cold-start dir failure recovered):
   // downgrading ONLY ws-a unconditionally checks/cleans ws-a's disk runner while leaving ws-b's live runner untouched!
@@ -144,8 +150,9 @@ test "R13 P1-1/P1-2/P2-1: disk runners truth, hold_for_move/Moved detach, cancel
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "P1-2: end_cut_off_in_db preserves closed card about_n and promotes declared to final while retryable cut-off binds notice" {
-  let dir = "/tmp/sf-cut-off-card-" + host_shim::wall_ms().to_string()
+test "P1-2: end_cut_off_in_db preserves closed card about_n and promotes declared to final while retryable cut-off binds notice" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-cut-off-card-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   match station_store::init_schema(db, 1) { Ok(_) => (); Err(e) => panic(e.message) }
@@ -196,8 +203,9 @@ test "P1-2: end_cut_off_in_db preserves closed card about_n and promotes declare
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "P2-4 & P2-5: member_status reads presence online, enforces 7-day waiting window, and excludes pending deliveries" {
-  let dir = "/tmp/sf-member-status-" + host_shim::wall_ms().to_string()
+test "P2-4 & P2-5: member_status reads presence online, enforces 7-day waiting window, and excludes pending deliveries" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-member-status-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir + "/run")
   let _ = station_sys::write_file_atomic(dir + "/run/presence.json", "{\"online\":true,\"at\":1000}".to_bytes())
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -210,7 +218,7 @@ test "P2-4 & P2-5: member_status reads presence online, enforces 7-day waiting w
   debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,declared,need) VALUES('t-ok','s-wait-ok',20,'message',?1,?1,'need_human','approve'),('t-old','s-wait-old',20,'message',?2,?2,'need_human','old'),('t-pend','s-wait-pend',20,'message',?1,?1,'need_human','pending')", [sql_db::int64_to_json(recent), sql_db::int64_to_json(stale)]).is_ok(), "turns")
   debug_assert(db.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(20,1,'s-wait-pend',NULL)", []).is_ok(), "pending delivery")
 
-  let viewer = host_mesh::Viewer::{ sub: "u1", email: "u1@example.com", name: "U1", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "u1@example.com", name: "U1", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
   debug_assert(presence_online_at(dir), "P2-4: presence.json online:true -> reached:true")
   let tasks : Array[base_codec::Json] = []
   let waiting = member_waiting_tasks(db, viewer, now, Map::new(), tasks)
@@ -222,8 +230,9 @@ test "P2-4 & P2-5: member_status reads presence online, enforces 7-day waiting w
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "R4 P1: attachment-only member_message_entry matches stored GET entries attachments" {
-  let dir = "/tmp/sf-att-entry-" + host_shim::wall_ms().to_string()
+test "R4 P1: attachment-only member_message_entry matches stored GET entries attachments" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-att-entry-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   match station_store::init_schema(db, 1) { Ok(_) => (); Err(e) => panic(e.message) }
@@ -261,8 +270,9 @@ test "R4 P1: attachment-only member_message_entry matches stored GET entries att
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "P0-4: open_local persists speed/fast/context/tui/session_creators and writes .stillfail-preset.json for preset and presetCopy" {
-  let dir = "/tmp/sf-open-local-opts-" + host_shim::wall_ms().to_string()
+test "P0-4: open_local persists speed/fast/context/tui/session_creators and writes .stillfail-preset.json for preset and presetCopy" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-open-local-opts-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   match station_store::init_schema(db, 1) { Ok(_) => (); Err(e) => panic(e.message) }
@@ -323,7 +333,7 @@ test "P0-4: open_local persists speed/fast/context/tui/session_creators and writ
   debug_assert(int_column(row2, "fast") == 1L && int_column(row2, "tui") == 1L, "claude fast and tui persisted")
   let saved_preset2 = match station_sys::read_file_strict(text_column(row2, "workspace") + "/.stillfail-preset.json") { Ok(b) => b.to_string(); Err(_) => "" }
   debug_assert(saved_preset2.contains("Architect") && saved_preset2.contains("design carefully"), "named preset written to .stillfail-preset.json")
-  debug_assert(saved_preset2.contains("\"elsewhere\":\"Tokyo Box\""), "foreign-station dir mapped to elsewhere: " + saved_preset2)
+  debug_assert(saved_preset2.contains("\"elsewhere\": \"Tokyo Box\""), "foreign-station dir mapped to elsewhere: " + saved_preset2)
   debug_assert(!saved_preset2.contains("\"owner\"") && !saved_preset2.contains("\"rev\"") && !saved_preset2.contains("\"home\""), "internal preset fields stripped: " + saved_preset2)
 
   // 3. Coded refusals: invalid speed, speed on non-FAST runtime, ultrafast on claude, bad context, context on unsupported runtime, presetRefusal (model & station), unknown preset.
@@ -404,20 +414,20 @@ test "P0-4: open_local persists speed/fast/context/tui/session_creators and writ
     Ok(s) => s
     Err(e) => panic("tui launch failed: " + e)
   }
-  debug_assert(!tui_spec.args.contains("-p") && !tui_spec.args.contains("stream-json"), "Claude tui=1 launches TUI without -p/stream-json")
+  debug_assert(!tui_spec.args.to_array().contains("-p") && !tui_spec.args.to_array().contains("stream-json"), "Claude tui=1 launches TUI without -p/stream-json")
   let row_no_tui = Map::new()
   row_no_tui.set("tui", base_codec::json_int(0))
   let non_tui_spec = match build_planned_launch_spec(station_drivers::RuntimeKind::Claude, base_opts, dir, claude_prof, row_no_tui, "hi", None, dir, [], "node", None, None, None, Some(true), None, None, None) {
     Ok(s) => s
     Err(e) => panic("non-tui launch failed: " + e)
   }
-  debug_assert(non_tui_spec.args.contains("-p") && non_tui_spec.args.contains("stream-json"), "Claude tui=0 keeps -p/stream-json")
+  debug_assert(non_tui_spec.args.to_array().contains("-p") && non_tui_spec.args.to_array().contains("stream-json"), "Claude tui=0 keeps -p/stream-json")
   let row_null_tui = Map::new()
   let null_tui_spec = match build_planned_launch_spec(station_drivers::RuntimeKind::Claude, base_opts, dir, claude_prof, row_null_tui, "hi", None, dir, [], "node", None, None, None, Some(true), None, None, None) {
     Ok(s) => s
     Err(e) => panic("null-tui launch failed: " + e)
   }
-  debug_assert(null_tui_spec.args.contains("-p") && null_tui_spec.args.contains("stream-json"), "Claude tui=NULL/absent keeps -p/stream-json (int_column returns -1L)")
+  debug_assert(null_tui_spec.args.to_array().contains("-p") && null_tui_spec.args.to_array().contains("stream-json"), "Claude tui=NULL/absent keeps -p/stream-json (int_column returns -1L)")
 
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)

@@ -2,6 +2,7 @@ import "base_codec"
 import "reader_serve"
 import "readops_core"
 import "sql_db"
+import "host_shim"
 
 test "attachment changes: v13 fast open installs an empty index, update and deletion follow the writer transaction" {
   let db = si_open_store()
@@ -31,7 +32,8 @@ test "attachment changes: v13 fast open installs an empty index, update and dele
   db.close()
 }
 
-test "attachment changes: member reads and held thread digests follow both logs at the original n" {
+test "attachment changes: member reads and held thread digests follow both logs at the original n" (w : World) {
+  host_shim::set_world(w)
   let db = mb_views_db()
   let ask = fn(op : String, args : base_codec::Json) -> base_codec::Json {
     match base_codec::json_parse(mb_views_ok(db, op, args)) {

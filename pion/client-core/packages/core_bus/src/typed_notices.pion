@@ -1,0 +1,37 @@
+// What a person hears about while the client runs (`notices`), oldest first, as the core makes it and the app reads it,
+// whole (`view_pipe.pion`). The names are `shared/shapes/common.ts`' own, and so is what each field says.
+
+import "json"
+
+#derive(Eq, Json)
+pub struct TypedInboxTarget {
+  pub route : String
+  pub station : Option[String]
+  pub id : Option[String]
+}
+
+/// A settings target keeps a notice out of the chat history.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedNotice {
+  pub id : String
+  pub kind : String
+  pub station : String
+  pub workspace : String
+  pub station_id : String
+  pub station_name : Option[String]
+  pub session : String
+  pub thread : Option[Int]
+  pub seq : Option[Int]
+  pub title : String
+  pub body : String
+  pub tag : String
+  pub url : String
+  pub target : Option[TypedInboxTarget]
+  pub at : Int64
+}
+
+#derive(Eq, Json)
+pub struct TypedNoticesView {
+  pub items : Rows[TypedNotice]
+}

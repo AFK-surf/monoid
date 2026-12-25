@@ -22,15 +22,45 @@ test "the Helper overview reports ordered macOS permissions and includes Local N
   debug_assert(base_codec::json_stringify(asked) == "[\"control\"]","only grants the Helper can ask for")
 }
 
+test "the Helper's window says how macOS 27.3 adds an app, in each language" {
+  let overrides : Array[String] = []
+  for lang in ["en", "zh", "zh-TW", "ja", "ko"] {
+    let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some(lang)), product: station_ops::stillfail_product() }
+    let panel = base_codec::json_get(permission_words(words),"panel").unwrap_or(base_codec::json_null())
+    let said = fn(key : String) -> String { station_common::json_str_field(panel,"permission_flow." + key).unwrap_or("") }
+    // The app's name, put where `%@` is by the panel: once, and no `{app}` left.
+    for key in ["picker.screen_recording", "picker.accessibility", "picker.accessibility.chosen"] {
+      let at = said(key).index_of("%@")
+      if at < 0 || said(key).slice(at + 2,said(key).length()).index_of("%@") >= 0 || said(key).index_of("{") >= 0 { panic(lang + " " + key + ": " + said(key)) }
+    }
+    for key in ["pane.device_control_and_data_access", "picker.screen_recording.title", "picker.accessibility.title", "picker.screen_recording.missing", "picker.accessibility.missing", "picker.copy", "picker.copied", "picker.failed", "picker.paste", "picker.copy_missing", "picker.copied_control", "picker.copied_list", "picker.accessibility.astray", "picker.step_done", "picker.close"] {
+      if said(key) == "" || said(key).index_of("station.") >= 0 || said(key).index_of("{") >= 0 { panic(lang + " " + key + ": " + said(key)) }
+    }
+    overrides.push(said("pane.system_and_app_protection_override"))
+  }
+  // Another product's window names its own Helper, in every word of it.
+  for lang in ["en", "zh", "zh-TW", "ja", "ko"] {
+    for p in station_ops::branded_products() {
+      let said = base_codec::json_stringify(permission_words(host_upkeep::Words::{ lang: station_ops::lang_of(Some(lang)), product: p.product }))
+      if said.index_of("still.fail") >= 0 || said.index_of(helper_name(p.product)) < 0 { panic(lang + ": " + said) }
+    }
+  }
+  // As System Settings itself says it.
+  let settings = ["System & App Protection Override", "系统与App保护覆盖", "覆蓋系統與App防護", "システムとアプリの保護の上書き", "시스템 및 앱 보호 기능 오버라이드"]
+  for i in 0..<settings.length() {
+    if overrides[i] != settings[i] { panic(overrides[i]) }
+  }
+}
+
 // Mirrors `station/test/permissions.test.ts:137-501`:
 // - HelperFiles seeding from HelperGrants snapshot with 0 files.access calls, /Volumes/Documents isolation,
 //   sync_from_status propagation (grant, revoke, Full Disk Access all=granted override), and failure-backoff reset.
-// - DesktopHelper::grants_fresh TTL boundary, negative clock delta, invalidate_grants, and record_grants_err.
 // - DesktopHelper::request_grant_with & show_grant_window_with: folders_enabled=false, unknown grant,
 //   localNetwork settings URL + AGAIN_MS cooldown + user_requested bypass + granted no-op,
 //   desktop zh words + asking dedup + closed cooldown vs user_requested re-show, screen=false,
 //   and removable/network disk /Volumes enumeration skipping symlinked Macintosh HD -> /.
-test "parity(permissions): HelperFiles seed/follow/backoff, grants_fresh TTL matrix, localNetwork, and disk prompts" {
+test "parity(permissions): HelperFiles seed/follow/backoff, localNetwork, and disk prompts" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let base_raw = station_sys::tmpdir() + "/perm-parity-" + station_sys::random_hex(6).unwrap_or("000000")
   let _ = station_sys::mkdir_p(base_raw)
@@ -97,29 +127,7 @@ test "parity(permissions): HelperFiles seed/follow/backoff, grants_fresh TTL mat
   hf_fail.refresh_with(b_fail, [home + "/Desktop"])
   debug_assert(rig_fail.count_op("files.access") == 1, "cleared backoff allows immediate files.access")
 
-  // 3) grants_fresh TTL matrix: pre-first-look, +29999ms, exact +30000ms boundary, negative clock jump,
-  //    invalidate_grants (keeps cached_status), record_grants_err (keeps cached_status, clears freshness).
-  let h_ttl = DesktopHelper::with_hooks(data, app, test_now=Some(1000000L))
-  debug_assert(!h_ttl.grants_fresh(30000L), "not fresh before first look")
-  let st_init = make_status(true, true, "granted", "unknown", "granted", "unknown", [])
-  let _ = h_ttl.record_grants_ok(st_init)
-  debug_assert(h_ttl.grants_fresh(30000L), "fresh right after ok")
-  h_ttl.advance_test_now(29999L)
-  debug_assert(h_ttl.grants_fresh(30000L), "still fresh at 29999ms")
-  h_ttl.advance_test_now(1L)
-  debug_assert(!h_ttl.grants_fresh(30000L), "stale at exact 30000ms boundary")
-  let _ = h_ttl.record_grants_ok(st_init)
-  h_ttl.advance_test_now(-1L)
-  debug_assert(!h_ttl.grants_fresh(30000L), "negative clock delta treated as stale")
-  h_ttl.advance_test_now(1L)
-  debug_assert(h_ttl.grants_fresh(30000L), "restored after clock returns")
-  h_ttl.invalidate_grants()
-  debug_assert(!h_ttl.grants_fresh(30000L) && h_ttl.cached_status().is_some(), "invalidate clears freshness only")
-  let _ = h_ttl.record_grants_ok(st_init)
-  let _ = h_ttl.record_grants_err("LSOpenURLsWithRole() failed at 0x7a68c38ff0")
-  debug_assert(!h_ttl.grants_fresh(30000L) && h_ttl.cached_status().is_some(), "error clears freshness while keeping status")
-
-  // 4) request_grant_with + show_grant_window_with + volume_for_with matrix.
+  // 3) request_grant_with + show_grant_window_with + volume_for_with matrix.
   let h_nofold = DesktopHelper::with_hooks(data, app, test_now=Some(1000000L), folders_enabled=false)
   let words_zh = host_upkeep::Words::{ lang: station_ops::lang_of(Some("zh")), product: station_ops::stillfail_product() }
   let mut cur_cap = true

@@ -73,7 +73,7 @@ pub fn ClientCore::ways_keep(self : ClientCore, ws : String, said : views::KeptW
     Some(was) => if !views::kept_ways_newer(said, was) { return }
     None => ()
   }
-  match store::put_workspace_pref(self.db, ws, WAYS_PREF, base_codec::json_stringify(views::kept_ways_json(said))) {
+  match self.put_workspace_pref_soon_staged(ws, WAYS_PREF, base_codec::json_stringify(views::kept_ways_json(said))) {
     sql::SqlResult::Ok(_) => self.ways.touched = true
     sql::SqlResult::Err(_) => ()
   }
@@ -259,7 +259,7 @@ fn ClientCore::call_ways_set(self : ClientCore, id : Int64, call_name : String, 
     }
   }
   // (its permissions confirmed again: refused, never sent to the cloud in a station's place)
-  if self.membership.has_pending_auth_confirm(ws) {
+  if self.workspace_cloud_confirm_pending(ws) {
     return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
   }
   let body = if call_name == "workspace.setRelays" {
@@ -310,9 +310,9 @@ fn ClientCore::ways_set_step(self : ClientCore, a : WaysSet, i : Int) -> Unit {
     return
   }
   let address = reached[i]
-  let sent = self.station_send_k(address, "POST", "/ways", body, "ways-set", fn(got : StationGot) -> Unit {
+  let sent = self.station_send_reply_k(address, "POST", "/ways", body, "ways-set", fn(got : StationReply) -> Unit {
     match got {
-      StationGot::Answered(status, said) =>
+      StationReply::Answered(status, said) =>
       if status >= 200 && status < 300 {
         match views::kept_ways_of(said) {
           Some(kept) => self.ways_keep(ws, kept)
@@ -328,7 +328,12 @@ fn ClientCore::ways_set_step(self : ClientCore, a : WaysSet, i : Int) -> Unit {
         }
         self.ways_set_step(a, i + 1)
       }
-      StationGot::NotAnswered(why) => {
+      StationReply::Refused(ce) => {
+        lost.clear()
+        lost.push(ce)
+        self.ways_set_step(a, i + 1)
+      }
+      StationReply::NotAnswered(why) => {
         lost.clear()
         lost.push(protocol::CoreError::{ code: "mesh", message: why })
         self.ways_set_step(a, i + 1)

@@ -20,7 +20,7 @@ import { PrivateFile } from "../ops/files.ts";
 import { HubConnectorStreams } from "./hub-connector-streams.ts";
 import { type Mesh, meshDscpOf } from "./native.ts";
 import {
-  HUB_CONNECTORS, HUB_MLDSA87_PUBLIC_KEY_BYTES, HUB_MLDSA87_SIGNATURE_BYTES, HUB_PROTOCOL, type AskErrCode, type FanoutAnswer, type FromHub, type InboxMsg, type AskIn, type ConnectorCommand, type ConnectorReply, type ConnectorStatus, type KickReason, type Mode,
+  HUB_CONNECTORS, HUB_RECORDS, HUB_MLDSA87_PUBLIC_KEY_BYTES, HUB_MLDSA87_SIGNATURE_BYTES, HUB_PROTOCOL, type AskErrCode, type FanoutAnswer, type FromHub, type InboxMsg, type AskIn, type ConnectorCommand, type ConnectorReply, type ConnectorStatus, type KickReason, type Mode,
   type StateEvent, type StateItem, type StateKind, type ToHub, decodeFromHub, encode, hubHelloSignMessage,
 } from "./hub-protocol.ts";
 
@@ -52,6 +52,15 @@ function makeHubPqKey(privateKey: KeyObject, publicKey: KeyObject): HubPqKey {
 export function generateHubPqKey(): HubPqKey {
   const { publicKey, privateKey } = generateKeyPairSync("ml-dsa-87");
   return makeHubPqKey(privateKey, publicKey);
+}
+
+/// The most of a hub's refusal words the log says (Pion `HUB_REFUSAL_WORDS`).
+const REFUSAL_WORDS = 200;
+
+/// A hub's refusal words as the log may say them: never the token this station showed it, and no longer than that.
+function refusalWords(error: unknown, token: string | undefined): string | undefined {
+  if (typeof error !== "string" || error === "") return undefined;
+  return (token ? error.replaceAll(token, "[token]") : error).slice(0, REFUSAL_WORDS).toWellFormed();
 }
 
 /// Loads this station's persisted ML-DSA-87 key (`<data>/mesh/hub-mldsa87.key`, 0600), or generates and saves one.
@@ -403,6 +412,7 @@ export class HubClient {
   #ask: AskHandler | null = null;
   #streams = false;
   #connectors = false;
+  #records = false;
   readonly connectorStreams: HubConnectorStreams;
   readonly #binaryListeners = new Set<(frame: Uint8Array) => void>();
   /// Counters (tests, metrics): frames sent and heard, connections opened.
@@ -447,6 +457,14 @@ export class HubClient {
   }
   carriesConnectors(workspace: string): boolean {
     return this.connected() && this.#connectors && this.#said.split("\n").includes(workspace) && this.#opts.workspaces().includes(workspace);
+  }
+  /// Whether this connection's hub keeps records at all (`records` in its welcome).
+  servesRecords(): boolean {
+    return this.connected() && this.#records;
+  }
+  /// Whether the hub keeps `workspace`'s records (`records` state): its stations bring them level through it.
+  carriesRecords(workspace: string): boolean {
+    return this.connected() && this.#records && this.#said.split("\n").includes(workspace) && this.#opts.workspaces().includes(workspace);
   }
   cursor(): HubCursor {
     return { ...this.#cursor, seen: [...this.#seen] };
@@ -512,6 +530,20 @@ export class HubClient {
 
   // ── the connection ──
 
+  #paused = false;
+
+  setPaused(paused: boolean): void {
+    if (this.#paused === paused) return;
+    this.#paused = paused;
+    if (!paused) {
+      if (!this.#stopped && this.#kickedFor !== "replaced" && this.#kickedFor !== "revoked") this.reconnect();
+      return;
+    }
+    this.#retry?.();
+    this.#retry = null;
+    this.#drop("station_sleeping");
+  }
+
   start(): void {
     if (!this.#stopped) return;
     this.#stopped = false;
@@ -557,7 +589,7 @@ export class HubClient {
   }
 
   #open(): void {
-    if (this.#stopped || this.#socket !== null) return;
+    if (this.#paused || this.#stopped || this.#socket !== null) return;
     this.counts.dials++;
     this.#dialed = wordOf(this.#opts.workspaces());
     let me: HubSocket | null = null;
@@ -593,7 +625,7 @@ export class HubClient {
       const msg = hubHelloSignMessage(nonce, this.station, this.#cursor.epoch, sendWs);
       this.#write({
         type: "hello", protocol: HUB_PROTOCOL, role: "station", station: this.station, workspaces: sendWs, mode: this.mode,
-        epoch: this.#cursor.epoch, lastInboxSeq: this.#cursor.lastInboxSeq, caps: [STREAMS_V1, HUB_CONNECTORS],
+        epoch: this.#cursor.epoch, lastInboxSeq: this.#cursor.lastInboxSeq, caps: [STREAMS_V1, HUB_CONNECTORS, HUB_RECORDS],
         publicKey: this.#pqKey.publicKey,
         signature: this.#pqKey.sign(msg),
         ...(token ? { token } : {}),
@@ -644,6 +676,7 @@ export class HubClient {
     this.#welcomed = false;
     this.#streams = false;
     this.#connectors = false;
+    this.#records = false;
     this.#ping?.();
     this.#ping = null;
     for (const [id, p] of this.#pending) {
@@ -655,7 +688,7 @@ export class HubClient {
     this.#inboxGoing.clear();
     this.#inboxDone.clear();
     if (was) this.#tell("disconnected");
-    if (this.#stopped || this.#kickedFor === "replaced" || this.#kickedFor === "revoked") return;
+    if (this.#paused || this.#stopped || this.#kickedFor === "replaced" || this.#kickedFor === "revoked") return;
     this.#retryWait = this.#retryWait === 0 ? RECONNECT_MS : Math.min(this.#retryWait * 2, RECONNECT_MOST_MS);
     log.info("hub", "the hub connection closed; opening it again", { why, waitMs: this.#retryWait });
     this.#retry?.();
@@ -721,6 +754,7 @@ export class HubClient {
         this.#welcomed = true;
         this.#streams = Array.isArray(f.caps) && f.caps.includes(STREAMS_V1);
         this.#connectors = Array.isArray(f.caps) && f.caps.includes(HUB_CONNECTORS);
+        this.#records = Array.isArray(f.caps) && f.caps.includes(HUB_RECORDS);
         this.#hubId = f.hubId;
         this.#retryWait = 0;
         this.#keepAlive();
@@ -752,13 +786,15 @@ export class HubClient {
         return;
       case "wake.task":
         return;
-      case "error":
+      case "error": {
+        const shown = this.#cachedToken?.token ?? this.#opts.token;
         if (!this.#welcomed && (f.code === "unauthorized" || f.code === "invalid")) {
           this.#cachedToken = null;
         }
         if (f.id !== undefined) return this.#settle(f.id, null, new HubError(f.code, f.error ?? f.code));
-        log.warn("hub", "the hub refused a frame", { code: f.code, error: f.error });
+        log.warn("hub", "the hub refused a frame", { code: f.code, error: refusalWords(f.error, shown) });
         return;
+      }
       case "state.put.err": return this.#settle(f.id, null, new HubError(f.code, f.error ?? f.code, f));
       case "tell.err": return this.#settle(f.id, null, new HubError(f.code, f.error ?? f.code));
       case "ask.err": return this.#settle(f.id, null, new HubError(f.code, f.error ?? f.code));

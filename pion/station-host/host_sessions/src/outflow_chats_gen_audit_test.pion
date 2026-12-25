@@ -1,0 +1,506 @@
+import "base_codec"
+import "builders_core"
+import "builders_index"
+import "builders_legacy"
+import "builders_recent"
+import "host_mesh"
+import "host_native"
+import "host_passwords"
+import "host_shim"
+import "host_upkeep"
+import "jscase"
+import "host_vault"
+import "sql_db"
+import "station_ops"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+// `sql_db::outflow_chats_write_gen` against the triggers of a real store with every index and builder table the host
+// makes: the tables an outflowChats answer reads (`sql_db::OUTFLOW_READ_TABLES`) and every table a trigger of which
+// reaches one of them (`oga_tainted`) move it for every write, and no write to any other table moves it, so a busy
+// station's usage, job, index and outbox writes keep the Comma keeper's answers (comma_chats_cache.pion). A table made
+// later and not audited moves it (sql_db `_ => false`) and fails here by name until it is.
+
+// The store as the host opens it (host_main schema.pion `open_schema_db`, `read_indexes`) with the builders' tables
+// and triggers besides (the outflow order, the recent-chat lanes, process jobs, the directory and share indexes, the
+// legacy edit lookup, the vault's lookups, Comma for Teams' retention).
+fn oga_full_store(dir : String) -> sql_db::Db {
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  occ_must(station_store::init_schema(db, 1), "init")
+  let ddl = fn(what : String, r : Result[Unit, sql_db::SqlError]) -> Unit { match r { Ok(_) => (); Err(e) => panic(what + ": " + e.message) } }
+  ddl("pin folders", station_store::ensure_pin_folders(db))
+  ddl("job ran_at", station_store::ensure_job_ran_at_column(db))
+  ddl("job runs", station_store::ensure_job_runs(db))
+  ddl("turn seqs", station_store::ensure_turn_seq_columns(db))
+  ddl("project rev", station_store::ensure_thread_project_rev_column(db))
+  ddl("auto project", station_store::ensure_thread_auto_project_column(db))
+  ddl("compactions", db.exec(station_store::SESSION_COMPACTIONS_DDL))
+  ddl("spent", db.exec(station_store::PROFILE_SPENT_DDL))
+  ddl("inbox", db.exec(station_store::INBOX_STATE_DDL))
+  ddl("sidebar", db.exec(station_store::SIDEBAR_ORDERS_DDL))
+  ddl("kept sends", db.exec(station_store::KEPT_SENDS_DDL))
+  ddl("kept writes", db.exec(station_store::KEPT_WRITES_DDL))
+  ddl("read back", db.exec(station_store::SESSION_READ_BACK_DDL))
+  ddl("signin asks", db.exec("CREATE TABLE IF NOT EXISTS signin_asks (id TEXT PRIMARY KEY, session TEXT NOT NULL, owner TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, body TEXT NOT NULL)"))
+  ddl("moved in", db.exec("CREATE TABLE IF NOT EXISTS moved_in_sessions (session TEXT PRIMARY KEY) WITHOUT ROWID"))
+  ddl("let be", db.exec("CREATE TABLE IF NOT EXISTS cut_off_let_be (session TEXT PRIMARY KEY, turn TEXT NOT NULL, at INTEGER NOT NULL)"))
+  ddl("cap admitted", db.exec("CREATE TABLE IF NOT EXISTS cap_admitted (session TEXT PRIMARY KEY, profile TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID"))
+  ddl("signin save", install_site_signin_save_index(db))
+  ddl("usage cache", station_store::install_usage_cache(db, OCC_NOW))
+  ddl("usage 15m", station_store::install_usage_15m(db, OCC_NOW))
+  ddl("session counts", station_store::install_session_counts(db))
+  ddl("usage files", station_store::install_usage_files_session(db))
+  ddl("card outbox", station_store::install_card_outbox(db))
+  ddl("agent writers", station_store::install_agent_writers(db))
+  ddl("active watches", station_store::install_active_watches(db))
+  ddl("other active jobs", station_store::install_other_active_jobs(db))
+  ddl("remote queue", station_store::install_remote_queue_index(db))
+  ddl("job ended time", station_store::install_job_ended_time(db))
+  ddl("plugin identity", station_store::ensure_plugin_identity_schema(db))
+  ddl("hub inbox", station_store::hub_inbox_ensure(db))
+  match ensure_enroll_schema(db) { Ok(_) => (); Err(e) => panic("enroll: " + e) }
+  match ensure_folder_proposals_schema(db) { Ok(_) => (); Err(e) => panic("folder proposals: " + e) }
+  ddl("vault card repair", db.exec("CREATE TABLE IF NOT EXISTS vault_card_repair(id INTEGER PRIMARY KEY CHECK(id=1), through_id INTEGER NOT NULL)"))
+  match host_passwords::ensure_passwords_schema(db) { Ok(_) => (); Err(e) => panic("passwords: " + e) }
+  ddl("vault lookups", host_vault::ensure_vault_use_index_schema(db))
+  match read_indexes(db) { Ok(_) => (); Err(e) => panic("read indexes: " + e) }
+  let step = fn(what : String, r : Result[Unit, builders_core::StepError]) -> Unit { if r.is_err() { panic(what) } }
+  step("outflow", builders_index::outflow_install(db))
+  step("recent global", builders_recent::install_global(db))
+  step("recent scope", builders_recent::install_scope(db))
+  step("recent home", builders_recent::install_home(db))
+  step("recent overlap", builders_recent::install_overlap(db))
+  step("process jobs", builders_legacy::process_jobs_install(db))
+  step("directory", builders_legacy::directory_install(db))
+  step("share", builders_legacy::share_install(db))
+  match cmft_ensure_tables(db) { Ok(_) => (); Err(e) => panic("cmft: " + e) }
+  match sched_policy_ensure(db) { Ok(_) => (); Err(e) => panic("sched: " + e) }
+  match route_intents_ensure(db) { Ok(_) => (); Err(e) => panic("route intents: " + e) }
+  // (the legacy edit lookup a large store from before keeps, `merged` reading it)
+  match station_store::install_legacy_edits(db, prefer_native=false) { Ok(_) => (); Err(e) => panic("legacy edits: " + e.message) }
+  db
+}
+
+// (a check that holds in a release build too: what it looks at is no debug build's alone)
+fn oga_check(ok : Bool, what : String) -> Unit {
+  if !ok { panic("outflow-chats-gen-audit: " + what) }
+}
+
+fn oga_dir(tag : String) -> String {
+  let d = station_sys::tmpdir() + "/host-sessions-oga-" + tag + "-" + host_shim::pid().to_string()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(d)
+  oga_check(station_sys::mkdir_p(d) && host_native::acquire_shell(d), "dir " + d)
+  d
+}
+
+fn oga_is_ident(u : Int) -> Bool {
+  (u >= 65 && u <= 90) || (u >= 97 && u <= 122) || (u >= 48 && u <= 57) || u == 95
+}
+
+// The words of `sql` in lower case, a quoted name as its word, every other character dropped.
+fn oga_words(sql : String) -> Array[String] {
+  let out : Array[String] = []
+  let n = sql.length()
+  let mut i = 0
+  while i < n {
+    let u = sql.code_unit_at(i)
+    if u == 39 {
+      // (a string literal: no word of it)
+      i += 1
+      while i < n && sql.code_unit_at(i) != 39 { i += 1 }
+      i += 1
+      continue
+    }
+    if oga_is_ident(u) {
+      let start = i
+      while i < n && oga_is_ident(sql.code_unit_at(i)) { i += 1 }
+      out.push(jscase::lower(sql.slice(start, i)))
+      continue
+    }
+    i += 1
+  }
+  out
+}
+
+// What a trigger is on and the tables its body writes (`INSERT [OR x] INTO`, `REPLACE INTO`, `UPDATE [OR x]`,
+// `DELETE FROM`): its words up to its first `ON` past the event, and those after its `BEGIN`.
+fn oga_trigger_edges(sql : String) -> (String, Array[String]) {
+  let w = oga_words(sql)
+  let mut i = 0
+  while i < w.length() && w[i] != "on" { i += 1 }
+  oga_check(i + 1 < w.length(), "a trigger's table: " + sql)
+  let on = w[i + 1]
+  while i < w.length() && w[i] != "begin" { i += 1 }
+  let writes : Array[String] = []
+  let add = fn(t : String) -> Unit { if t != "" && t != "set" && !writes.contains(t) { writes.push(t) } }
+  while i < w.length() {
+    let a = w[i]
+    let at = fn(k : Int) -> String { if i + k < w.length() { w[i + k] } else { "" } }
+    if a == "insert" {
+      if at(1) == "into" { add(at(2)) } else if at(1) == "or" && at(3) == "into" { add(at(4)) }
+    } else if a == "replace" && at(1) == "into" {
+      add(at(2))
+    } else if a == "update" {
+      if at(1) == "or" { add(at(3)) } else { add(at(1)) }
+    } else if a == "delete" && at(1) == "from" {
+      add(at(2))
+    }
+    i += 1
+  }
+  (on, writes)
+}
+
+struct OgaSchema {
+  tables : Array[String]
+  // a trigger's table, and what it writes
+  edges : Array[(String, Array[String])]
+}
+
+fn oga_schema(db : sql_db::Db) -> OgaSchema {
+  let st = match db.schema_statements() { Ok(s) => s; Err(e) => panic(e.message) }
+  let tables : Array[String] = []
+  let edges : Array[(String, Array[String])] = []
+  for s in st {
+    let (kind, name, sql) = s
+    if kind == "table" { tables.push(jscase::lower(name)) }
+    if kind == "trigger" { edges.push(oga_trigger_edges(sql)) }
+  }
+  tables.sort()
+  OgaSchema::{ tables, edges }
+}
+
+// The tables an answer reads and, again and again, every table a trigger of which writes one of them.
+fn oga_tainted(schema : OgaSchema) -> Map[String, Bool] {
+  let tainted : Map[String, Bool] = Map::new()
+  for t in sql_db::OUTFLOW_READ_TABLES { tainted.set(t, true) }
+  let mut more = true
+  while more {
+    more = false
+    for e in schema.edges {
+      let (on, writes) = e
+      if tainted.contains(on) { continue }
+      for t in writes {
+        if tainted.contains(t) { tainted.set(on, true); more = true; break }
+      }
+    }
+  }
+  tainted
+}
+
+// Whether `sql`, run on `db` outside any transaction, moves the outflowChats generation.
+fn oga_moves(db : sql_db::Db, sql : String) -> Bool {
+  let g = sql_db::outflow_chats_write_gen()
+  match db.run(sql, []) { Ok(_) => (); Err(e) => panic(sql + ": " + e.message) }
+  sql_db::outflow_chats_write_gen() != g
+}
+
+fn oga_columns(db : sql_db::Db, table : String) -> Array[String] {
+  let rows = match db.all_rows("SELECT name FROM pragma_table_info(?1)", [base_codec::json_str(table)]) { Ok(r) => r; Err(e) => panic(e.message) }
+  let out : Array[String] = []
+  for r in rows { match r[0] { Str(s) => out.push(s); _ => () } }
+  out
+}
+
+// A write of each kind to `table` that changes no row: what the generation is told is its statement's.
+fn oga_writes(db : sql_db::Db, table : String) -> Array[String] {
+  let col = oga_columns(db, table)[0]
+  [
+    "INSERT INTO " + table + " SELECT * FROM " + table + " WHERE 0", "INSERT OR REPLACE INTO " + table + " SELECT * FROM " + table + " WHERE 0",
+    "UPDATE " + table + " SET " + col + " = " + col + " WHERE 0", "DELETE FROM " + table + " WHERE 0",
+  ]
+}
+
+test "outflow-chats-gen-audit: no table excluded reaches a table an answer reads through any trigger of a real store" (w : World) {
+  station_sys::set_world(w)
+  let dir = oga_dir("oga-sound")
+  let db = oga_full_store(dir)
+  let schema = oga_schema(db)
+  oga_check(schema.tables.length() > 250 && schema.edges.length() > 300, "a whole store: " + schema.tables.length().to_string() + " tables, " + schema.edges.length().to_string() + " triggers")
+  let tainted = oga_tainted(schema)
+  for t in sql_db::OUTFLOW_READ_TABLES { oga_check(schema.tables.contains(t), "the store has " + t) }
+  // (every trigger reaching a read table is on one: the reads are closed under the triggers)
+  let wrong : Array[String] = []
+  for t in tainted.keys() {
+    if !sql_db::OUTFLOW_READ_TABLES.contains(t) || sql_db::outflow_chats_excludes(t) { wrong.push(t) }
+  }
+  oga_check(wrong.length() == 0, "excluded or not read, yet a trigger of it reaches a read table: " + wrong.join(", "))
+  // Every write to a read table moves it; of `sessions`, `threads` and `turns` an UPDATE of any column an answer
+  // reads or a trigger of theirs writing one fires on.
+  for t in sql_db::OUTFLOW_READ_TABLES {
+    for sql in oga_writes(db, t) {
+      let only_cols = sql.starts_with("UPDATE") && (t == "sessions" || t == "threads" || t == "turns")
+      if !only_cols { oga_check(oga_moves(db, sql), "moves: " + sql) }
+    }
+  }
+  for c in [
+    ("sessions", ["key", "ws", "created_by", "runtime", "model", "token"]),
+    ("threads", ["id", "surface", "channel", "thread_ts", "title", "auto_title", "created_by", "created_at", "hidden_at"]),
+    ("turns", ["id", "session_key", "kind", "started_at", "ended_at", "outcome", "detail", "declared", "wait_seconds", "wait_for", "wait_watch", "need", "about_thread", "about_n", "about_ts"]),
+  ] {
+    let (t, cols) = c
+    for col in cols { oga_check(oga_moves(db, "UPDATE " + t + " SET " + col + " = " + col + " WHERE 0"), "moves: " + t + "." + col) }
+  }
+  // (and those it moves for by name are every column a trigger on the table that reaches a read table fires on)
+  for s in match db.schema_statements() { Ok(s) => s; Err(e) => panic(e.message) } {
+    let (kind, _, sql) = s
+    if kind != "trigger" { continue }
+    let (on, writes) = oga_trigger_edges(sql)
+    if on != "sessions" && on != "threads" && on != "turns" { continue }
+    let mut reaches = false
+    for x in writes { if tainted.contains(x) { reaches = true } }
+    let w = oga_words(sql)
+    if !reaches || !w.contains("update") { continue }
+    // (`UPDATE OF a, b ON t`: a trigger on every update fires on every column, which no column list then leaves out)
+    let mut i = 0
+    while i < w.length() && w[i] != "update" { i += 1 }
+    if i + 1 < w.length() && w[i + 1] == "of" {
+      let mut j = i + 2
+      while j < w.length() && w[j] != "on" {
+        oga_check(oga_moves(db, "UPDATE " + on + " SET " + w[j] + " = " + w[j] + " WHERE 0"), "a trigger fires on " + on + "." + w[j])
+        j += 1
+      }
+    } else if i + 1 < w.length() && w[i + 1] == "on" {
+      panic("a trigger on every update of " + on + " reaches a read table: " + sql)
+    }
+  }
+  db.close()
+  occ_rm(dir)
+}
+
+test "outflow-chats-gen-audit: every other table of a real store is excluded and no write to it moves the generation" (w : World) {
+  station_sys::set_world(w)
+  let dir = oga_dir("oga-whole")
+  let db = oga_full_store(dir)
+  let schema = oga_schema(db)
+  let tainted = oga_tainted(schema)
+  let missing : Array[String] = []
+  let moved : Array[String] = []
+  let mut others = 0
+  for t in schema.tables {
+    if tainted.contains(t) { continue }
+    others += 1
+    if !sql_db::outflow_chats_excludes(t) { missing.push(t); continue }
+    for sql in oga_writes(db, t) { if oga_moves(db, sql) { moved.push(sql) } }
+  }
+  oga_check(missing.length() == 0, "tables no answer reads, not audited into sql_db `is_non_outflow_chats_table`: " + missing.join(", "))
+  oga_check(moved.length() == 0, "moved: " + moved.join("; "))
+  oga_check(others > 230, "the tables no answer reads: " + others.to_string())
+  // (of `sessions`, `threads` and `turns` the busiest columns no answer reads)
+  for sql in [
+    "UPDATE sessions SET last_active_at = last_active_at, running = running WHERE 0", "UPDATE sessions SET title = title WHERE 0",
+    "UPDATE threads SET project = project, tags = tags WHERE 0", "UPDATE turns SET progress_seq = progress_seq WHERE 0",
+    "UPDATE turns SET state_seq = state_seq WHERE 0", "UPDATE turns SET person = person, profile = profile, thread = thread WHERE 0",
+  ] {
+    oga_check(!oga_moves(db, sql), "stays: " + sql)
+  }
+  db.close()
+  occ_rm(dir)
+}
+
+// How many times `db` ran the latest turns of the sessions asked (`c2a70d58`: `... CROSS JOIN turns t ...`) since `mark`.
+fn oga_turn_reads(db : sql_db::Db, mark : sql_db::MeterMark) -> Int {
+  let (ran, whole) = db.ran_since(mark)
+  oga_check(whole, "the meter told every statement")
+  let mut n = 0
+  for r in ran { if r.text.contains("CROSS JOIN turns t") { n += r.calls } }
+  n
+}
+
+// The busiest writes a station makes that no answer reads: a call's context, the usage and job indexes, a session's
+// directories, the sidebar, an agent's letter, a card's outbox and a turn's progress and state counters.
+fn oga_noise(i : Int) -> Array[String] {
+  let k = i.to_string()
+  [
+    "INSERT OR REPLACE INTO usage_contexts(id) VALUES(1)", "INSERT OR REPLACE INTO usage_chat_dirty(session, thread_after) VALUES('s1', " + k + ")",
+    "INSERT OR REPLACE INTO usage_chat_stats(thread, place, live, archived, cards, picked) VALUES(1, 'w1', 1, 0, " + k + ", 0)",
+    "INSERT OR REPLACE INTO job_runs(id, job_id, trigger_kind, started_at, outcome) VALUES('r" + k + "', 'j1', 'schedule', " + k + ", 'ok')",
+    "INSERT OR REPLACE INTO job_workload_by_id(id, ended_at) VALUES('j" + k + "', " + k + ")",
+    "INSERT OR REPLACE INTO session_dir_rows(session, root) VALUES('s1', '/w" + k + "')",
+    "INSERT OR REPLACE INTO sidebar_said(thread, head_n) VALUES(1, " + k + ")",
+    "INSERT OR REPLACE INTO letters(thread, n, ts, author_kind, author, text, at, letter) VALUES(1, " + (100 + i).to_string() + ", 'l" + k + "', 'agent', 'a', 'x', " + k + ", 'L" + k + "')",
+    "INSERT OR REPLACE INTO card_outbox(thread, ts, id, agent, field, close_card, outcome) VALUES(1, 'c', " + k + ", 'a', 'vault', 0, 'o')",
+    "UPDATE turns SET progress_seq = " + k + ", state_seq = " + (i + 1).to_string() + " WHERE id = 't1'",
+  ]
+}
+
+test "outflow-chats-gen-audit: kept answers stand through a station's busiest unrelated writes and go at once with what changes them" (w : World) {
+  station_sys::set_world(w)
+  let dir = oga_dir("oga-cache")
+  let writer = occ_store(dir)
+  let ddl = fn(what : String, r : Result[Unit, sql_db::SqlError]) -> Unit { match r { Ok(_) => (); Err(e) => panic(what + ": " + e.message) } }
+  ddl("turn seqs", station_store::ensure_turn_seq_columns(writer))
+  ddl("job runs", station_store::ensure_job_runs(writer))
+  ddl("card outbox", station_store::install_card_outbox(writer))
+  match read_indexes(writer) { Ok(_) => (); Err(e) => panic(e) }
+  if builders_legacy::directory_install(writer).is_err() { panic("directory") }
+  for i in 1..<4 {
+    let n = i.to_string()
+    occ_run(writer, "INSERT INTO turns(id, session_key, kind, started_at, ended_at, outcome, declared) VALUES('t" + n + "', 's" + n + "', 'message', " + (i * 60).to_string() + ", " + (i * 61).to_string() + ", 'completed', 'all_done')")
+  }
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let cache = ChatsCache::new()
+  let fills = OccFills::{ n: 0 }
+  let en = occ_words(station_ops::Lang::En)
+  // (the first read makes the chat order, the second is kept)
+  let _ = occ_answer(cache, reads, dir, fills, "w1", OCC_PAGED, en, OCC_NOW)
+  let warm = occ_answer(cache, reads, dir, fills, "w1", OCC_PAGED, en, OCC_NOW + 1L)
+  oga_check(warm == occ_direct(reads, dir, "w1", OCC_PAGED, en, OCC_NOW), "as read straight: " + warm)
+  let before = fills.n
+  let gen = sql_db::outflow_chats_write_gen()
+  for i in 0..<10 {
+    for sql in oga_noise(i) { occ_run(writer, sql) }
+    let mark = reads.meter_mark()
+    let got = occ_answer(cache, reads, dir, fills, "w1", OCC_PAGED, en, OCC_NOW + 2L + i.to_int64())
+    oga_check(oga_turn_reads(reads, mark) == 0, "no turn read for a kept answer")
+    oga_check(sql_db::outflow_chats_write_gen() == gen, "the generation stays through round " + i.to_string())
+    oga_check(fills.n == before, "kept through round " + i.to_string())
+    oga_check(got == occ_direct(reads, dir, "w1", OCC_PAGED, en, OCC_NOW), "kept as read straight now, round " + i.to_string())
+  }
+  // Each write that changes what an answer says moves the generation at once, and the next ask reads it again.
+  let at = OCC_NOW + 100L
+  let mut changed = 0
+  for sql in [
+    "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(3, 2, 'message', '3.2', 'person', 'p', 'again', 500)",
+    "INSERT INTO turns(id, session_key, kind, started_at) VALUES('t9', 's2', 'message', 900)",
+    "UPDATE turns SET outcome = 'failed' WHERE id = 't3'", "UPDATE turns SET declared = 'waiting' WHERE id = 't3'",
+    "UPDATE turns SET declared = 'need_human', need = 'x' WHERE id = 't3'", "UPDATE turns SET about_thread = 3, about_n = 1, about_ts = '3.1' WHERE id = 't3'",
+    "UPDATE sessions SET model = 'm2' WHERE key = 's3'", "UPDATE threads SET title = 'Renamed' WHERE id = 3",
+    "INSERT OR REPLACE INTO reads(viewer, thread, n, at) VALUES('p', 3, 2, 600)",
+    "INSERT INTO closed_cards(thread, n, viewer, at) VALUES(3, 1, 'p', 700)",
+    "INSERT INTO pending_system_cards(thread, n) VALUES(3, 2)",
+    "INSERT INTO deliveries(thread, n, session, delivered_at) VALUES(3, 2, 's3', 800)",
+  ] {
+    let g = sql_db::outflow_chats_write_gen()
+    let last = occ_answer(cache, reads, dir, fills, "w1", OCC_PAGED, en, at)
+    // (asked again: kept, unless the read before made the chat order)
+    let _ = occ_answer(cache, reads, dir, fills, "w1", OCC_PAGED, en, at)
+    let n0 = fills.n
+    occ_run(writer, sql)
+    oga_check(sql_db::outflow_chats_write_gen() > g, "moves at once: " + sql)
+    let got = occ_answer(cache, reads, dir, fills, "w1", OCC_PAGED, en, at)
+    oga_check(fills.n == n0 + 1, "read again after: " + sql)
+    oga_check(got == occ_direct(reads, dir, "w1", OCC_PAGED, en, at), "as read straight after: " + sql)
+    if got != last { changed += 1 }
+  }
+  oga_check(changed >= 6, "the answers changed: " + changed.to_string())
+  reads.close()
+  writer.close()
+  occ_rm(dir)
+}
+
+fn oga_shared_gens() -> Array[Int] {
+  [
+    sql_db::outflow_chats_write_gen(),
+    sql_db::mesh_announcements_write_gen(),
+    sql_db::thread_ws_write_gen(),
+    sql_db::job_ws_write_gen(),
+    sql_db::jobs_schedule_write_gen(),
+    sql_db::projects_live_write_gen(),
+    sql_db::thread_project_write_gen(),
+    sql_db::rig_adds_write_gen(),
+    sql_db::session_paths_write_gen(),
+    sql_db::sessions_conv_write_gen(),
+    sql_db::profile_status_write_gen(),
+    sql_db::pending_cards_write_gen(),
+    sql_db::search_threads_write_gen(),
+    sql_db::search_jobs_write_gen(),
+    sql_db::jobs_added_gen(),
+    sql_db::opened_view_write_gen(),
+    sql_db::usage_15m_hist_gen(),
+    sql_db::usage_15m_sess_gen(),
+    sql_db::usage_range_gen(),
+    sql_db::answers_write_gen(),
+  ]
+}
+
+fn oga_run_all_ensure(db : sql_db::Db) -> Unit {
+  match station_store::hub_inbox_ensure(db) { Ok(_) => (); Err(e) => panic("hub_inbox_ensure: " + e.message) }
+  match station_store::hub_handover_peers_ensure(db) { Ok(_) => (); Err(e) => panic("hub_handover_peers_ensure: " + e.message) }
+  match host_mesh::kept_sends_ensure(db) { Ok(_) => (); Err(e) => panic("kept_sends_ensure: " + e) }
+  match ensure_enroll_schema(db) { Ok(_) => (); Err(e) => panic("ensure_enroll_schema: " + e) }
+  match ensure_folder_proposals_schema(db) { Ok(_) => (); Err(e) => panic("ensure_folder_proposals_schema: " + e) }
+  match host_passwords::ensure_passwords_schema(db) { Ok(_) => (); Err(e) => panic("ensure_passwords_schema: " + e) }
+}
+
+test "outflow-chats-gen-audit: hot-path ensure helpers cause zero shared-gen churn and rebuild after external drop" (w : World) {
+  station_sys::set_world(w)
+  let dir = oga_dir("oga-ensure")
+  let db = oga_full_store(dir)
+  oga_run_all_ensure(db)
+  let g0 = oga_shared_gens()
+  for _ in 0..<3 { oga_run_all_ensure(db) }
+  oga_check(oga_shared_gens() == g0, "repeated ensure calls must not bump any shared generation")
+
+  let ext = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let must_drop = fn(sql : String) -> Unit {
+    match ext.exec(sql) { Ok(_) => (); Err(e) => panic(sql + ": " + e.message) }
+  }
+  must_drop("DROP TABLE hub_inbox_actions")
+  oga_check(db.has_schema("table", "hub_inbox_actions") is Ok(false), "saw dropped hub_inbox_actions")
+  match station_store::hub_inbox_ensure(db) { Ok(_) => (); Err(e) => panic(e.message) }
+  oga_check(db.has_schema("table", "hub_inbox_actions") is Ok(true), "rebuilt hub_inbox_actions")
+
+  must_drop("DROP TABLE hub_handover_peers")
+  oga_check(db.has_schema("table", "hub_handover_peers") is Ok(false), "saw dropped hub_handover_peers")
+  match station_store::hub_handover_peers_ensure(db) { Ok(_) => (); Err(e) => panic(e.message) }
+  oga_check(db.has_schema("table", "hub_handover_peers") is Ok(true), "rebuilt hub_handover_peers")
+
+  must_drop("DROP INDEX kept_sends_at")
+  oga_check(db.has_schema("index", "kept_sends_at") is Ok(false), "saw dropped kept_sends_at")
+  match host_mesh::kept_sends_ensure(db) { Ok(_) => (); Err(e) => panic(e) }
+  oga_check(db.has_schema("index", "kept_sends_at") is Ok(true), "rebuilt kept_sends_at")
+
+  must_drop("DROP INDEX enroll_requests_by_status_at")
+  oga_check(db.has_schema("index", "enroll_requests_by_status_at") is Ok(false), "saw dropped enroll_requests_by_status_at")
+  match ensure_enroll_schema(db) { Ok(_) => (); Err(e) => panic(e) }
+  oga_check(db.has_schema("index", "enroll_requests_by_status_at") is Ok(true), "rebuilt enroll_requests_by_status_at")
+
+  must_drop("DROP INDEX folder_organize_proposals_by_status_at")
+  oga_check(db.has_schema("index", "folder_organize_proposals_by_status_at") is Ok(false), "saw dropped folder_organize_proposals_by_status_at")
+  match ensure_folder_proposals_schema(db) { Ok(_) => (); Err(e) => panic(e) }
+  oga_check(db.has_schema("index", "folder_organize_proposals_by_status_at") is Ok(true), "rebuilt folder_organize_proposals_by_status_at")
+
+  must_drop("DROP INDEX password_requests_by_session")
+  oga_check(db.has_schema("index", "password_requests_by_session") is Ok(false), "saw dropped password_requests_by_session")
+  match host_passwords::ensure_passwords_schema(db) { Ok(_) => (); Err(e) => panic(e) }
+  oga_check(db.has_schema("index", "password_requests_by_session") is Ok(true), "rebuilt password_requests_by_session")
+
+  let g1 = oga_shared_gens()
+  oga_run_all_ensure(db)
+  oga_check(oga_shared_gens() == g1, "repeated ensure calls after rebuild stay silent")
+  ext.close()
+  db.close()
+  occ_rm(dir)
+}
+
+test "outflow-chats-gen-audit: real SQLite writes to the 9 excluded tables leave outflow_chats_write_gen unchanged" {
+  let tables = [
+    "hub_inbox_receipts",
+    "hub_inbox_pending",
+    "hub_inbox_cursor",
+    "hub_relay_dedup",
+    "hub_inbox_actions",
+    "hub_handover_peers",
+    "enroll_requests",
+    "folder_organize_proposals",
+    "vault_card_repair",
+  ]
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  for t in tables {
+    oga_check(sql_db::outflow_chats_excludes(t), "excluded: " + t)
+    match db.exec("CREATE TABLE " + t + " (id INTEGER PRIMARY KEY, v TEXT)") { Ok(_) => (); Err(e) => panic(e.message) }
+  }
+  let g0 = sql_db::outflow_chats_write_gen()
+  for t in tables {
+    for sql in [
+      "INSERT INTO " + t + "(id, v) VALUES(1, 'a')",
+      "UPDATE " + t + " SET v = 'b' WHERE id = 1",
+      "DELETE FROM " + t + " WHERE id = 1",
+    ] {
+      match db.run(sql, []) { Ok(_) => (); Err(e) => panic(sql + ": " + e.message) }
+      oga_check(sql_db::outflow_chats_write_gen() == g0, "no outflow bump: " + sql)
+    }
+  }
+  db.close()
+}

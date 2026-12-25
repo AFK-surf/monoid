@@ -1,0 +1,369 @@
+import "codec"
+import "collections"
+import "sf"
+import "signals"
+import "text"
+import "ui"
+import "utf16"
+import "view"
+
+// A station added by a code of six characters: what 添加 station and the first station's page show of the core's
+// pairing (`joinable`'s `pairing`, begun by `station.pair`). One command to run on the machine, the code in it, short
+// enough to type where nothing can be pasted; then the machine as it comes: being installed, asking to be let in (in safe mode: 确认添加, one press that adds it and signs for it), joining. Nothing is
+// named or made first. The one-time command of before (a token good for an hour with no app open: Docker, a script's)
+// is behind 其他方式 (station_add.pion's steps).
+
+///|
+/// The pairing under way in `here`'s workspace, None while there is none.
+fn pair_now(core : Core, here : Here) -> Option[codec::Json] {
+  match field((core.topic)("joinable", obj_map([("workspace", str(here.workspace))])).get().value, "pairing") {
+    Some(codec::Json::Object(o)) => Some(codec::Json::Object(o))
+    _ => Option::None
+  }
+}
+
+fn obj_map(pairs : Array[(String, codec::Json)]) -> collections::OrderedMap[String, codec::Json] {
+  collections::ordered_map_from_array(pairs)
+}
+
+///|
+/// Where it is: "" none, else the core's `stage`.
+fn pair_stage(core : Core, here : Here) -> String {
+  text(pair_now(core, here), "stage")
+}
+
+///|
+/// Whether a machine has come with the code: what was to be chosen of it is done with.
+fn pair_met(core : Core, here : Here) -> Bool {
+  match pair_stage(core, here) {
+    "arrived" | "asking" | "joining" | "joined" => true
+    _ => false
+  }
+}
+
+///|
+/// The window that shows the code, as the core counts those that do (a code goes on till the last lets go of it).
+fn pair_holder() -> String {
+  "window-" + ui::reactive_window_id().to_string()
+}
+
+///|
+/// A code asked for, the one another window shows or a new one.
+fn pair_begin(core : Core, here : Here, flow : Adding) -> Unit {
+  let holder = pair_holder()
+  if flow.error.untracked() != "" || flow.own_step.untracked() {
+    (flow.reshape.v)()
+  }
+  flow.error.set("")
+  flow.own_step.set(false)
+  let gen = flow.serial.untracked()
+  (core.call)("station.pair", obj([("workspace", str(here.workspace)), ("holder", str(holder)), ("tasks", if flow.tasks.untracked() { codec::Json::True } else { codec::Json::False })]), fn(r) {
+    if flow.serial.untracked() != gen { return }
+    match r {
+      Ok(_) => ()
+      Err(e) => {
+        // (a cloud from before codes, a self-hosted one say: the other ways, which it takes, at once)
+        (flow.reshape.v)()
+        let old = text(Some(e), "code") == "not_found"
+        flow.error.set(if old { tr("android-settings.station.pairOldCloud") } else { error_text(e) })
+        if old { flow.ways.set(true) }
+        flow.own_step.set((match text(Some(e), "code") { "personal_outside" | "personal_replaced" => true, _ => false }))
+      }
+    }
+  })
+}
+
+///|
+/// The steps in node `v`: a code asked for as they come, let go of as they go. `foot`: what is
+/// pressed stands in the panel's foot (pair_foot_node), not here. `active`: caller-local gate so
+/// sibling panels or direct dialogs do not tear down this instance's pairing lease.
+fn pair_steps_node(v : view::View, core : Core, here : Here, flow : Adding, close : () -> Unit, foot : Bool, active? : () -> Bool) -> Unit {
+  let holder = pair_holder()
+  let active = active.unwrap_or(fn() { true })
+  let held = signals::ref_new(false)
+  let had = signals::ref_new(false)
+  let begin_pair = fn() {
+    held.v = true
+    pair_begin(core, here, flow)
+  }
+  let end_pair = fn() {
+    if held.v {
+      held.v = false
+      had.v = false
+      (core.call)("station.pairEnd", obj([("workspace", str(here.workspace)), ("holder", str(holder))]), fn(_) { () })
+    }
+  }
+  v.reacts(fn() { (here.workspace, active()) }, fn(p) {
+    if p.1 {
+      signals::untracked(begin_pair)
+    } else {
+      signals::untracked(end_pair)
+    }
+  }) |> ignore
+  // (let go of from another place of this window: asked for again, never waited for)
+  v.reacts(fn() { pair_stage(core, here) }, fn(stage) {
+    if stage == "" && had.v && signals::untracked(active) { signals::untracked(begin_pair) }
+    had.v = stage != "" && signals::untracked(active)
+  }) |> ignore
+  v.owns(fn() {
+    flow.serial.set(flow.serial.untracked() + 1)
+    signals::untracked(end_pair)
+  }) |> ignore
+  let last_shown : signals::Ref[String] = signals::ref_new("making")
+  let last_now : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
+  v.pick(fn() {
+    if !active() { return last_shown.v }
+    let next = match pair_stage(core, here) {
+      "waiting" => "code"
+      "arrived" | "joining" => "machine"
+      "asking" => "asking"
+      "joined" => "joined"
+      "over" | "failed" => "over"
+      _ => if flow.error.get() != "" { "over" } else { "making" }
+    }
+    last_shown.v = next
+    next
+  }, fn(b, shown) {
+    sf::style_node(b, fn() { steps_column() }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+    let now = fn() {
+      if active() {
+        let p = pair_now(core, here)
+        if p is Some(_) { last_now.v = p }
+        p
+      } else {
+        last_now.v
+      }
+    }
+    match shown {
+      "code" => pair_code_node(b, flow, now, foot)
+      "machine" => {
+        pair_machine_node(b, now, fn() { tr("android-settings.station.pairMet") }, fn(w) { pair_name_words_node(w, now) })
+        sf::wait_line_node(b, fn() { tr(if text(now(), "stage") == "joining" { "android-settings.station.pairJoining" } else { "android-settings.station.pairArrived" }) }, loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
+      }
+      "asking" => {
+        let name = signals::untracked(fn() { text(now(), "name") })
+        flow.pair_name.set(name)
+        pair_machine_node(b, now, fn() { tr("android-settings.station.pairAsk") }, fn(w) { pair_name_field_node(w, flow, name) })
+        pair_facts_node(b, now)
+        pair_use_node(b, core, here, flow)
+        // (why it could not be added: the machine waits on, the yes pressed again once that is put right)
+        b.show(fn() { flow.error.get() != "" }, fn(e) {
+          sf::words_node(e, fn() { flow.error.get() }, fn() { add_error_words }, loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
+        }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+        own_step_node(b, core, flow, close)
+      }
+      "joined" => {
+        pair_machine_node(b, now, fn() { tr("android-settings.station.pairDone") }, fn(w) { pair_name_words_node(w, now) })
+        joined_safe_node(b, core, here, flow)
+        b.show(fn() { text(now(), "os").starts_with("Windows") }, fn(n) {
+          sf::words_node(n, fn() { tr("android-settings.station.joinedWindowsGitNote") }, fn() { step_note_words }, loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
+        }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+      }
+      "over" => {
+        sf::words_node(b, fn() {
+          match (text(now(), "error"), flow.error.get()) {
+            ("", "") => tr("android-settings.station.pairOver")
+            ("", e) => e
+            (e, _) => e
+          }
+        }, fn() { if text(now(), "stage") == "over" { step_run_words } else { add_error_words } }, loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
+        own_step_node(b, core, flow, close)
+      }
+      _ => sf::wait_line_node(b, fn() { tr("android-settings.station.pairMaking") }, loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
+    }
+    if !foot && (shown == "asking" || shown == "over") {
+      b.box(fn(r) {
+        sf::style_node(r, fn() { first_make_line() }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+        pair_act_node(r, core, here, flow)
+      }, loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
+    }
+  }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+}
+
+/// The code waiting for a machine: the one command to run there, the code in it, by the machine's system; nothing more is
+/// asked for on it. That the last machine had another code; and the wait.
+fn pair_code_node(b : view::View, flow : Adding, now : () -> Option[codec::Json], ways : Bool) -> Unit {
+  let tab = fn() { pair_tab(flow) }
+  sf::words_node(b, fn() { tr("android-settings.station.pairRun") }, fn() { step_run_words }, loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
+  sf::command_tabs_node(b, fn() -> Array[(String, String, String, String, String)] {
+    [
+      ("unix", tr("android-settings.station.runUnix"), "", text(now(), "install"), ""),
+      ("windows", "Windows", "", text(now(), "installWindows"), tr("android-settings.station.runWindowsNote")),
+      ("docker", "Docker", "", text(now(), "installDocker"), ""),
+    ]
+  }, tab, fn(id) { flow.run_tab.set(id) }, typed=fn() { tab() < 2 }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+  b.show(fn() { flag(now(), "wrong") }, fn(w) {
+    sf::words_node(w, fn() { tr("android-settings.station.pairWrong") }, fn() { add_error_words }, loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
+  }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+  b.show(fn() { flag(now(), "unsigned") }, fn(w) {
+    sf::words_node(w, fn() { tr("android-settings.station.pairUnsigned") }, fn() { step_note_words }, loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
+  }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+  b.box(fn(r) {
+    sf::style_node(r, fn() { pair_wait_line() }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+    sf::wait_line_node(r, fn() { tr("android-settings.station.pairWaiting") }, loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
+    r.show(fn() { ways && !flow.ways.get() }, fn(l) {
+      sf::link_node(l, fn() { tr("android-settings.station.ways") }, fn() {
+        sf::panel_reshaped_node(l)
+        flow.ways.set(true)
+      }, chevron=true, style=fn() { other_way_words }, ink=fn() { sf::theme().p.muted }, loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
+    }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+  }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// The wait at one end, the other ways at the other.
+fn pair_wait_line() -> ui::Style {
+  css_kept("row w=Full justify=JBetween align=ACenter gap=S3 pt=S1")
+}
+
+///|
+/// The machine that came, the same from its first word till it joined: what it is about (`lead`) over its mark and its
+/// name in one quiet well, where the command's card was; `named` puts the name in it.
+fn pair_machine_node(b : view::View, now : () -> Option[codec::Json], lead : () -> String, named : (view::View) -> Unit) -> Unit {
+  sf::words_node(b, lead, fn() { step_run_words }, loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
+  b.box(fn(w) {
+    sf::style_node(w, fn() { pair_well() }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+    w.radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
+    let done = fn() { text(now(), "stage") == "joined" }
+    sf::icon_node(w, "", 18.0, .By(fn() { if done() { sf::theme().p.green_ink } else { sf::theme().p.muted } }), name_now=fn() { if done() { "check" } else { "monitor" } }, loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
+    named(w)
+  }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+  |> ignore
+}
+
+///|
+fn pair_well() -> ui::Style {
+  css_kept("row w=Full h=S12 pl=S4 pr=S4 gap=S3 align=ACenter bg=A(Fg,O5)")
+}
+
+///|
+fn pair_name_words_node(w : view::View, now : () -> Option[codec::Json]) -> Unit {
+  sf::words_node(w, fn() {
+    match text(now(), "name") {
+      "" => text(now(), "host")
+      name => name
+    }
+  }, fn() { pair_name_look }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+  .grow(.Is(1.0), loc="src/sfapp/settings/station_pair.pion@stillfail")
+  .min_width(.Is(Some(0.0)), loc="src/sfapp/settings/station_pair.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// What the machine will be called here, its own name till typed over: sent with 确认添加.
+fn pair_name_field_node(w : view::View, flow : Adding, name : String) -> Unit {
+  let field = ui::Field::new(text=name)
+  ui::field(w, field, max_lines=1, enter_sends=true, label=signals::untracked(fn() { tr("android-settings.station.name") }), placeholder=name, size_by=fn() { ui::tree_theme().text_size(.Body).0 }, line_by=fn() { ui::tree_theme().text_size(.Body).1 }, colors_by=fn() {
+    let th = ui::tree_theme()
+    (th.fg, sf::theme().p.subtle, th.accent)
+  }, edited=fn(_) { flow.pair_name.set(utf16::trim(field.text(), chars=" \t\n\r")) })
+  .grow(.Is(1.0), loc="src/sfapp/settings/station_pair.pion@stillfail")
+  .basis(.Is(Some(0.0)), loc="src/sfapp/settings/station_pair.pion@stillfail")
+  .min_width(.Is(Some(0.0)), loc="src/sfapp/settings/station_pair.pion@stillfail")
+  |> ignore
+  sf::icon_node(w, "edit", 16.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
+}
+
+///|
+/// What the machine says of itself, to know it by: quiet lines, no card round them.
+fn pair_facts_node(b : view::View, now : () -> Option[codec::Json]) -> Unit {
+  b.box(fn(g) {
+    sf::style_node(g, fn() { pair_facts_room() }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+    for one in [("os", "android-settings.station.pairOs"), ("about", "android-settings.station.pairAbout"), ("user", "android-settings.station.pairUser")] {
+      let (key, title) = one
+      g.show(fn() { text(now(), key) != "" }, fn(r) {
+        sf::style_node(r, fn() { pair_fact_line() }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+        sf::words_node(r, fn() { tr(title) }, fn() { pair_fact_name }, loc="src/sfapp/settings/station_pair.pion@stillfail").shrink(.Is(0.0), loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
+        sf::words_node(r, fn() { text(now(), key) }, fn() { pair_fact_words }, loc="src/sfapp/settings/station_pair.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/settings/station_pair.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
+      }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+    }
+  }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+  |> ignore
+}
+
+///|
+fn pair_facts_room() -> ui::Style {
+  css_kept("w=Full py=S1 gap=S2")
+}
+
+///|
+fn pair_fact_line() -> ui::Style {
+  css_kept("row w=Full justify=JBetween align=AStart gap=S4")
+}
+
+///|
+/// What it is for, on one line: its managers' to say (a member's only runs tasks); what that means under it.
+fn pair_use_node(b : view::View, core : Core, here : Here, flow : Adding) -> Unit {
+  if signals::untracked(fn() { manager_of(core, here) != Some(true) }) { return }
+  b.box(fn(r) {
+    sf::style_node(r, fn() { pair_use_line() }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+    sf::words_node(r, fn() { tr("android-settings.station.pairUse") }, fn() { pair_name_look }, loc="src/sfapp/settings/station_pair.pion@stillfail").shrink(.Is(0.0), loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
+    r.box(fn(w) {
+      sf::style_node(w, fn() { pair_use_room() }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+      w.shrink(.Is(1.0), loc="src/sfapp/settings/station_pair.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
+      w.box(fn(slot) {
+        sf::segmented_node(slot, fn() { [tr("android-settings.station.modeFull"), tr("android-settings.station.modeTasks")] }, fn() { if flow.tasks.get() { 1 } else { 0 } }, fn(i) {
+          sf::panel_reshaped_node(b)
+          flow.error.set("")
+          flow.own_step.set(false)
+          flow.tasks.set(i == 1)
+        }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+      }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+      |> ignore
+    }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+    |> ignore
+  }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+  |> ignore
+  b.show(fn() { flow.tasks.get() }, fn(n) {
+    sf::words_node(n, fn() { tr("android-settings.station.wayTasksNote") }, fn() { step_note_words }, loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
+  }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+}
+
+///|
+fn pair_use_line() -> ui::Style {
+  css_kept("row w=Full justify=JBetween align=ACenter gap=S4")
+}
+
+///|
+fn pair_use_room() -> ui::Style {
+  css_kept("row w=S56 justify=JEnd")
+}
+
+///|
+/// Which machine's command is shown: macOS's and Linux's, Windows' or Docker's.
+fn pair_tab(flow : Adding) -> Int {
+  match flow.run_tab.get() {
+    "docker" => 2
+    "windows" => 1
+    "" if ui::platform() == 3 => 1
+    _ => 0
+  }
+}
+
+///|
+/// What is pressed now, in node `p`: 确认添加 where a machine asks to be let in, 获取新的配对码 where the code is over.
+fn pair_act_node(p : view::View, core : Core, here : Here, flow : Adding) -> Unit {
+  let asking = fn() { pair_stage(core, here) == "asking" }
+  let busy = fn() { is_doing(core, ["station.pairConfirm"], [("workspace", here.workspace)]) }
+  sf::button_node(p, fn() { tr(if asking() { "android-settings.station.pairConfirm" } else { "android-settings.station.pairAgain" }) }, fn() {
+    if signals::untracked(asking) {
+      flow.error.set("")
+      flow.own_step.set(false)
+      let gen = flow.serial.untracked()
+      (core.call)("station.pairConfirm", obj([("workspace", str(here.workspace)), ("name", str(flow.pair_name.untracked())), ("tasks", if flow.tasks.untracked() { codec::Json::True } else { codec::Json::False })]), fn(r) {
+        if flow.serial.untracked() != gen { return }
+        match r {
+          Ok(_) => ()
+          Err(e) => {
+            flow.error.set(error_text(e))
+            flow.own_step.set((match text(Some(e), "code") { "personal_outside" | "personal_replaced" => true, _ => false }))
+          }
+        }
+      })
+    } else {
+      pair_begin(core, here, flow)
+    }
+  }, tone=.Primary, busy=busy, disabled=busy, loc="src/sfapp/settings/station_pair.pion@stillfail")
+  |> ignore
+}

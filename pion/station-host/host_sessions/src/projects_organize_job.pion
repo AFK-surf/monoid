@@ -1,0 +1,186 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+
+// The one-step tidy's model asked (station/src/sessions/organize.ts `planOrganize`), off the sessions actor: the body
+// checked on the actor (`member_organize`), the model asked on a wait-pool thread with a connection of its own. The
+// workspace's decision model's chat completions first (decision_models.pion, as a new chat's tier is asked), then the
+// helpers a chat's Poke asks (member_infer.pion `pick_candidates`, completions before a subscription's text-only CLI
+// process); each answer kept only as far as `sanitize_plan` takes it.
+
+let ORGANIZE_TIMEOUT_US : Int64 = 45000000L
+let ORGANIZE_COMPLETION_US : Int64 = 20000000L
+let ORGANIZE_HELPER_US : Int64 = 30000000L
+let ORGANIZE_ATTEMPTS : Int = 5
+let ORGANIZE_MEMBERS : Int = 8
+let ORGANIZE_MAX_TOKENS : Int = 8192
+// What of a helper's words is read at most (selection-intent.ts `askCandidate`'s `most`, the plan's).
+let ORGANIZE_REPLY_MOST : Int = 32768
+
+struct OrganizeJob {
+  data : String
+  assets : String
+  stop : host_runtime::CancelToken
+  share : Option[host_upkeep::ShareHandle]
+  ask : host_mesh::MemberAsk
+  // The asker's workspace ("" for this station's own) and this station's id.
+  ws : String
+  me : String
+  input : OrganizeInput
+}
+
+// POST /projects/organize-plan on the sessions actor: the body checked, the plan asked on the wait pool.
+fn member_organize(w : World, _db : sql_db::Db, owner : TurnOwner, pool : WaitPool, ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
+  if ask.body.to_bytes().length() > PROJECTS_BODY_MOST { return Some(said(413, "request too large")) }
+  let body = match base_codec::json_parse(if ask.body == "" { "{}" } else { ask.body }) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => return Some(said(400, "invalid JSON body")) }
+  let input = match organize_input_of(body, personal=ask.path.split("?")[0] == "/folders/organize-plan") { Ok(i) => i; Err(e) => return Some(said(400, e)) }
+  let me = match presets_at(w, owner.data, Some(ask.viewer.workspace)) { Ok(at) => at.me; Err(_) => "" }
+  let ws = if ask.viewer.workspace != "" { ask.viewer.workspace } else { home_workspace(w, owner.data).unwrap_or("") }
+  let job = OrganizeJob::{ data: owner.data, assets: owner.assets, stop: owner.stop, share: owner.borrow.share, ask, ws, me, input }
+  if pool.submit(Organize(job)) { None } else { Some(said(503, "the station is busy; try again shortly")) }
+}
+
+fn OrganizeJob::run(self : OrganizeJob, w : World) -> Unit {
+  let db = match sql_db::Db::attach(self.data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => { self.ask.answer(500, "application/json", said_body(e.message)); return }
+  }
+  let out = self.plan(w, db)
+  db.close()
+  match out {
+    Ok(plan) => self.ask.answer(200, "application/json", organize_plan_json(plan))
+    Err("noOrganizeModel") => self.ask.answer(503, "application/json", coded_body("no model on this station can plan folders", "station.refused.project.noOrganizeModel"))
+    Err(_) => self.ask.answer(502, "application/json", coded_body("no model answered with a folder plan", "station.refused.project.organizeFailed"))
+  }
+}
+
+// The sessions here of the chats asked (this station's) the viewer sees, else their workspace's latest live ones
+// (`organizeMembers`): never another workspace's, whose accounts are not theirs to ask.
+fn organize_members(db : sql_db::Db, me : String, ws : String, home : Option[String], viewer : host_mesh::Viewer, input : OrganizeInput) -> Array[Map[String, base_codec::Json]] {
+  let out : Array[Map[String, base_codec::Json]] = []
+  let seen : Array[String] = []
+  let add = fn(r : Map[String, base_codec::Json]) -> Unit {
+    let key = text_column(r, "key")
+    if out.length() >= ORGANIZE_MEMBERS || seen.contains(key) || !(sql_db::row_val(r, "archived_at") is Null) || !sees_ws(viewer, sql_db::row_val(r, "ws")) { return }
+    seen.push(key)
+    out.push(r)
+  }
+  for c in input.chats {
+    if out.length() >= ORGANIZE_MEMBERS { break }
+    if c.station != me { continue }
+    match db.all("SELECT session FROM thread_sessions WHERE thread = ?1 ORDER BY rowid", [sql_db::int64_to_json(c.thread)]) {
+      Ok(ms) => {
+        for m in ms {
+          match db.first("SELECT * FROM sessions WHERE key = ?1", [sql_db::row_val(m, "session")]) { Ok(Some(r)) => add(r); _ => () }
+        }
+      }
+      Err(_) => ()
+    }
+  }
+  if out.length() > 0 { return out }
+  let h = home.unwrap_or("")
+  let want = if ws == "" { h } else { ws }
+  match db.all("SELECT * FROM sessions WHERE archived_at IS NULL ORDER BY last_active_at DESC LIMIT 50", []) {
+    Ok(rows) => { for r in rows { let rw = text_column(r, "ws"); if (if rw == "" { h } else { rw }) == want { add(r) } } }
+    Err(_) => ()
+  }
+  out
+}
+
+// The decision model's chat completions for the workspace (`decisionCompletion`): none for a Jev one or none verified.
+fn organize_decision_completion(w : World, db : sql_db::Db, data : String, ws : String) -> Option[Completion] {
+  let in_ws = Some(optional(ws))
+  let model = first_decision_model(dec_models_list(w, db, data, ws=in_ws))
+  if model == "" { return None }
+  let configs = dec_candidates(w, db, data, model, ws=in_ws)
+  if configs.length() == 0 { return None }
+  let (profile, config) = configs[0]
+  if config.provider != "chat_logprobs" { return None }
+  Some(Completion::{ endpoint: config.endpoint, key: config.api_key, model: config.model, headers: if config.session_header { [("x-opencode-session", fresh_id())] } else { [] }, profile })
+}
+
+fn OrganizeJob::helper(self : OrganizeJob) -> HelperCtx { HelperCtx::{ data: self.data, assets: self.assets, stop: self.stop, share: self.share } }
+
+// Completions first (a second or two where a process takes ten), then CLI helpers interleaved by runtime so multiple
+// failing profiles of one runtime do not exhaust ORGANIZE_ATTEMPTS before another healthy runtime is tried.
+fn organize_order_candidates(picked : Array[Candidate]) -> Array[Candidate] {
+  let out : Array[Candidate] = []
+  let runtimes : Array[String] = []
+  let buckets : Array[Array[Candidate]] = []
+  for c in picked {
+    if c.runtime == "api" {
+      out.push(c)
+      continue
+    }
+    let mut found = -1
+    for i in 0..<runtimes.length() {
+      if runtimes[i] == c.runtime { found = i; break }
+    }
+    if found >= 0 {
+      buckets[found].push(c)
+    } else {
+      runtimes.push(c.runtime)
+      buckets.push([c])
+    }
+  }
+  let mut round = 0
+  while true {
+    let mut added = false
+    for b in buckets {
+      if round < b.length() {
+        out.push(b[round])
+        added = true
+      }
+    }
+    if !added { break }
+    round += 1
+  }
+  out
+}
+
+fn OrganizeJob::plan(self : OrganizeJob, w : World, db : sql_db::Db) -> Result[OrganizePlan, String] {
+  let completion = organize_decision_completion(w, db, self.data, self.ws)
+  let cfg = base_codec::json_obj(read_config_obj(w, self.data))
+  let rows = organize_members(db, self.me, self.ws, home_workspace(w, self.data), self.ask.viewer, self.input)
+  let candidates = organize_order_candidates(pick_candidates(w, db, self.data, cfg, rows, share=self.share))
+  if completion.is_none() && candidates.length() == 0 { return Err("noOrganizeModel") }
+  let input = organize_model_input(self.input)
+  let deadline = clock_monotonic_us() + ORGANIZE_TIMEOUT_US
+  let until = fn(us : Int64) -> Int64 { let own = clock_monotonic_us() + us; if own < deadline { own } else { deadline } }
+  match completion {
+    Some(c) => match complete_text(w, self.data, c, ORGANIZE_INSTRUCTIONS, input, ORGANIZE_MAX_TOKENS, until(ORGANIZE_COMPLETION_US), self.stop) {
+      Ok(answer) => match sanitize_plan(answer, self.input) {
+        Some(plan) => return Ok(plan)
+        None => io_eprintln(w, "organize: a folder plan's answer held no plan (decision)")
+      }
+      Err(a) => io_eprintln(w, "organize: the decision model gave no folder plan: " + c.model + " " + a.reason + ": " + head_chars(a.message, 300))
+    }
+    None => ()
+  }
+  let failed : Array[String] = []
+  let tried : Array[String] = []
+  let mut attempts = 0
+  for c in candidates {
+    if host_runtime::cancelled(self.stop) || clock_monotonic_us() > deadline || attempts >= ORGANIZE_ATTEMPTS { break }
+    let key = intent_key(c)
+    if tried.contains(key) || failed.contains(c.ip.p.id) { continue }
+    tried.push(key)
+    attempts += 1
+    let heard = Heard::{ said: "", text_id: "", used_tool: false, most: ORGANIZE_REPLY_MOST, stop_at_tool: false }
+    let ms = if c.runtime == "api" { ORGANIZE_COMPLETION_US } else { ORGANIZE_HELPER_US }
+    match helper_answer(w, self.helper(), c, "organize", ORGANIZE_INSTRUCTIONS, input, "low", ORGANIZE_MAX_TOKENS, heard, until(ms)) {
+      Ok(answer) => match sanitize_plan(answer, self.input) {
+        Some(plan) => return Ok(plan)
+        None => io_eprintln(w, "organize: a folder plan's answer held no plan (" + c.runtime + ")")
+      }
+      Err(a) => {
+        io_eprintln(w, "organize: a folder plan's helper failed: " + c.runtime + " " + c.ip.p.id + " " + a.reason + ": " + head_chars(a.message, 300))
+        if a.skip { failed.push(c.ip.p.id) }
+      }
+    }
+  }
+  Err("organizeFailed")
+}

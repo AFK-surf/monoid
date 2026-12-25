@@ -1,0 +1,273 @@
+import "base_codec"
+import "host_mesh"
+import "host_upkeep"
+import "station_sys"
+
+fn cqp_profiles_cfg(ps : Array[base_codec::Json]) -> String {
+  base_codec::json_stringify(base_codec::json_obj([("profiles", base_codec::json_arr(ps))]))
+}
+
+fn cqp_sub_profile(id : String, runtime : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("name", base_codec::json_str(id)),
+    ("runtime", base_codec::json_str(runtime)),
+    ("home", base_codec::json_str("homes/" + id)),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+  ])
+}
+
+test "claude-pacing: next_due spans [30m, 60m] for random=0, 0.5, 1" (w : World) {
+  station_sys::set_world(w)
+  let base = 1800000000000L
+  debug_assert(claude_next_due_with(base, 0.0) - base == 30L * 60000L, "random=0 -> 30m")
+  debug_assert(claude_next_due_with(base, 0.5) - base == 45L * 60000L, "random=0.5 -> 45m")
+  debug_assert(claude_next_due_with(base, 1.0) - base == 60L * 60000L, "random=1 -> 60m")
+}
+
+test "claude-pacing: parse_quota_retry_after_ms parses seconds, HTTP-date, clamps to 24h, rejects garbage" (w : World) {
+  station_sys::set_world(w)
+  // 2026-12-25T12:00:00Z = 1798199999000 + 1000 = 1798200000000
+  let now = 1798200000000L
+  debug_assert(parse_quota_retry_after_ms("120", now) == Some(120000L), "delta seconds")
+  debug_assert(parse_quota_retry_after_ms("0", now) == Some(0L), "zero seconds")
+  debug_assert(parse_quota_retry_after_ms("999999", now) == Some(CLAUDE_QUOTA_RETRY_AFTER_MAX_MS), "clamped to 24h")
+  debug_assert(parse_quota_retry_after_ms("Fri, 25 Dec 2026 12:15:00 GMT", now) == Some(15L * 60000L), "HTTP-date +15m")
+  debug_assert(parse_quota_retry_after_ms("Fri, 25 Dec 2026 11:00:00 GMT", now) == Some(0L), "past HTTP-date -> 0")
+  debug_assert(parse_quota_retry_after_ms("Sun, 27 Dec 2026 12:00:00 GMT", now) == Some(CLAUDE_QUOTA_RETRY_AFTER_MAX_MS), "far HTTP-date clamped to 24h")
+  debug_assert(parse_quota_retry_after_ms("not-a-date", now) is None, "invalid returns None")
+  debug_assert(parse_quota_retry_after_ms("", now) is None, "empty returns None")
+  debug_assert(parse_ascii_uint("99999") is None, "5-digit uint rejected to avoid Int overflow")
+  debug_assert(parse_quota_retry_after_ms("Fri, 25 Dec 99999999999 12:00:00 GMT", now) is None, "overflow year rejected")
+}
+
+test "claude-pacing: multiple Claude accounts Fisher-Yates stagger across 45m without bursting" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("cqp-stagger")
+  let (door, pool) = br_make_door(dir)
+  let db = sched_db()
+  let owner = wt_test_owner(dir)
+  let ps : Array[base_codec::Json] = []
+  for i in 0..<6 { ps.push(cqp_sub_profile("cc" + i.to_string(), "claude")) }
+  debug_assert(
+    station_sys::write_file_atomic(dir + "/config.json", cqp_profiles_cfg(ps).to_bytes(), mode=384),
+    "write config",
+  )
+  let base = 1800000000000L
+  let random = fn() -> Double { 0.25 }
+
+  // Initial followed round: only 1 of 6 dispatches immediately; 5 scheduled in claude_due across 45m.
+  debug_assert(door.round(w, db, owner, base, true, random=random), "initial round dispatches")
+  let jobs0 = ajq_drain_pool_jobs(pool)
+  debug_assert(jobs0.length() == 1, "only 1 account fires at t=0, got " + jobs0.length().to_string())
+  debug_assert(door.tokens.claude_due.length() == 5, "other 5 scheduled in claude_due")
+
+  // Every scheduled slot lies strictly within (base, base + 45m) and is distinct.
+  let times : Array[Int64] = []
+  for k in door.tokens.claude_due.keys() {
+    let due = door.tokens.claude_due.get(k).unwrap_or(0L)
+    debug_assert(due > base && due < base + CLAUDE_QUOTA_EVERY_MS, "due within 45m window")
+    times.push(due)
+  }
+  times.sort()
+  for i in 1..<times.length() {
+    debug_assert(times[i] > times[i - 1], "distinct stagger slots")
+  }
+}
+
+test "claude-pacing: 429/5xx backoff escalates 30m -> 60m -> 120m -> 240m -> 360m cap, honors Retry-After, clears on ok" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("cqp-backoff")
+  let (door, pool) = br_make_door(dir)
+  let db = sched_db()
+  let owner = wt_test_owner(dir)
+  let cc = cqp_sub_profile("cc", "claude")
+  debug_assert(
+    station_sys::write_file_atomic(dir + "/config.json", cqp_profiles_cfg([cc]).to_bytes(), mode=384),
+    "write config",
+  )
+  let words = parity_words()
+  let base = 1800000000000L
+  let random = fn() -> Double { 0.5 }
+  let expected_mins : Array[Int64] = [30L, 60L, 120L, 240L, 360L, 360L]
+  let mut now = base
+
+  for step in expected_mins {
+    debug_assert(door.round(w, db, owner, now, true, random=random), "round at " + now.to_string())
+    let js = ajq_drain_pool_jobs(pool)
+    debug_assert(js.length() == 1, "one job")
+    match js[0].work {
+      QuotaAny(_, _, t, g) => {
+        let _ = door.tokens.quota_in_flight.remove("cc")
+        let _ = door.apply_quota_checked(
+          db, "cc",
+          "{\"state\":\"unavailable\",\"windows\":[],\"detail\":\"429\",\"unanswered\":true,\"checkedAt\":" + now.to_string() + "}",
+          now, t, g, Some(cc), None, words, random=random,
+        )
+      }
+      _ => panic("expected QuotaAny")
+    }
+    let due = door.tokens.claude_due.get("cc").unwrap_or(0L)
+    debug_assert(due == now + step * 60000L, "expected +" + step.to_string() + "m, got " + ((due - now) / 60000L).to_string() + "m")
+    // Must not fire 1ms early.
+    debug_assert(!door.round(w, db, owner, due - 1L, true, random=random), "backed off before due")
+    now = due
+  }
+
+  // Clear backoff via ok answer, then verify Retry-After (90m) overrides step-1 backoff (30m).
+  door.tokens.clear_quota_backoff("cc")
+  let _ = door.tokens.claude_due.remove("cc")
+  now += QUOTA_EVERY_MS
+  debug_assert(door.round(w, db, owner, now, true, random=random), "round after clear")
+  let js2 = ajq_drain_pool_jobs(pool)
+  match js2[0].work {
+    QuotaAny(_, _, t, g) => {
+      let _ = door.tokens.quota_in_flight.remove("cc")
+      let _ = door.apply_quota_checked(
+        db, "cc",
+        "{\"state\":\"unavailable\",\"windows\":[],\"detail\":\"429\",\"unanswered\":true,\"retryAfterMs\":5400000,\"checkedAt\":" + now.to_string() + "}",
+        now, t, g, Some(cc), None, words, random=random,
+      )
+    }
+    _ => panic("expected QuotaAny")
+  }
+  let due_ra = door.tokens.claude_due.get("cc").unwrap_or(0L)
+  debug_assert(due_ra == now + 90L * 60000L, "Retry-After 90m overrides 30m step-1 backoff")
+  // Verify internal retryAfterMs is stripped from stored quota_json.
+  match status_of(db, "cc").1 {
+    Some(q) => debug_assert(prop(q, "retryAfterMs") is Null, "retryAfterMs stripped from stored quota")
+    None => panic("expected stored quota")
+  }
+}
+
+test "claude-pacing: grove disabled marker is bound to account fingerprint, invalidates on swap, and clears on re-login" (w : World) {
+  station_sys::set_world(w)
+  let home = rl_temp_dir("cqp-grove")
+  let origin = "https://api.anthropic.com"
+  debug_assert(claude_grove_account_fingerprint(w, home) == "", "absent without credentials")
+  debug_assert(!claude_grove_is_disabled_on_disk(home, origin, ""), "empty fingerprint misses")
+
+  // Account A writes credentials -> fingerprint A matches marker.
+  debug_assert(
+    station_sys::write_file_atomic(
+      home + "/.credentials.json",
+      "{\"claudeAiOauth\":{\"refreshToken\":\"rt-account-A\"}}".to_bytes(),
+      mode=384,
+    ),
+    "write creds A",
+  )
+  let fp_a = claude_grove_account_fingerprint(w, home)
+  debug_assert(fp_a != "" && !fp_a.contains("rt-account-A"), "hashed fingerprint, never raw token")
+  claude_grove_mark_disabled_on_disk(home, origin, fp_a)
+  debug_assert(claude_grove_is_disabled_on_disk(home, origin, fp_a), "present for account A")
+  debug_assert(!claude_grove_is_disabled_on_disk(home, "https://proxy.example.com", fp_a), "other origin misses")
+
+  // Account A -> B swap invalidates marker immediately.
+  debug_assert(
+    station_sys::write_file_atomic(
+      home + "/.credentials.json",
+      "{\"claudeAiOauth\":{\"refreshToken\":\"rt-account-B\"}}".to_bytes(),
+      mode=384,
+    ),
+    "write creds B",
+  )
+  let fp_b = claude_grove_account_fingerprint(w, home)
+  debug_assert(fp_b != "" && fp_b != fp_a, "distinct fingerprint for account B")
+  debug_assert(!claude_grove_is_disabled_on_disk(home, origin, fp_b), "account swap misses old marker")
+
+  // Clear removes both memory cache entry and disk marker.
+  claude_grove_mark_disabled_on_disk(home, origin, fp_b)
+  let key_b = claude_grove_cache_key(origin, home, fingerprint=fp_b)
+  claude_grove_record(key_b, GroveDisabled)
+  debug_assert(claude_grove_is_skipped(key_b), "cached in memory")
+  claude_grove_clear_for_home(home)
+  debug_assert(!claude_grove_is_skipped(key_b), "evicted from memory")
+  debug_assert(!claude_grove_is_disabled_on_disk(home, origin, fp_b), "deleted from disk")
+
+  // Background check hitting a 10m 4xx backoff must preserve backoff TTL (never upgrade to permanent 0L).
+  let t0 = 1000000L
+  claude_grove_record(key_b, GroveBackoff, t0)
+  debug_assert(claude_grove_skip_background(key_b, home, origin, fp_b, t0 + 60000L), "skipped during 10m backoff")
+  debug_assert(claude_grove_is_skipped(key_b, t0 + CLAUDE_GROVE_BACKOFF_MS - 1L), "still backed off before 10m")
+  debug_assert(!claude_grove_is_skipped(key_b, t0 + CLAUDE_GROVE_BACKOFF_MS), "backoff expires at 10m (not permanent)")
+  debug_assert(!claude_grove_skip_background(key_b, home, origin, fp_b, t0 + CLAUDE_GROVE_BACKOFF_MS), "retryable after 10m")
+}
+
+test "claude-pacing: submit_quota deduplicates in-flight Claude and preserves claude_due when pool is full" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("cqp-inflight")
+  let (door, pool) = br_make_door(dir)
+  let cc = cqp_sub_profile("cc", "claude")
+  let now = 1800000000000L
+  door.tokens.claude_due.set("cc", now)
+
+  // First background submit succeeds, registers quota_in_flight, and clears claude_due.
+  debug_assert(door.submit_quota("cc", cc, None), "first submit succeeds")
+  debug_assert(door.tokens.quota_in_flight.contains("cc"), "Claude tracked in quota_in_flight")
+  debug_assert(!door.tokens.claude_due.contains("cc"), "claude_due cleared on successful submit")
+  let jobs1 = ajq_drain_pool_jobs(pool)
+  debug_assert(jobs1.length() == 1, "one job enqueued")
+
+  // Second background submit while first is in flight is deduplicated (0 extra pool jobs).
+  debug_assert(door.submit_quota("cc", cc, None), "in-flight dedup returns true")
+  debug_assert(ajq_drain_pool_jobs(pool).length() == 0, "no duplicate pool job while in flight")
+
+  // Clear in-flight and saturate WaitPool: submit_quota returns false and preserves claude_due.
+  let _ = door.tokens.quota_in_flight.remove("cc")
+  door.tokens.claude_due.set("cc", now)
+  while door.submit(AskHost("x", true, 0L, 0L, false, "", LentRead::Host), None) { () }
+  debug_assert(!door.submit_quota("cc", cc, None), "pool full rejects submit")
+  debug_assert(door.tokens.claude_due.get("cc") == Some(now), "claude_due preserved when pool is full")
+  while ajq_drain_pool_jobs(pool).length() > 0 { () }
+  pool.held.store(0)
+}
+
+test "claude-pacing: 2h standing TTL preserves ok at 45m and cold-start honors SQLite checkedAt" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("cqp-standing")
+  let (door, pool) = br_make_door(dir)
+  let db = sched_db()
+  let owner = wt_test_owner(dir)
+  let cc = cqp_sub_profile("cc", "claude")
+  debug_assert(
+    station_sys::write_file_atomic(dir + "/config.json", cqp_profiles_cfg([cc]).to_bytes(), mode=384),
+    "write config",
+  )
+  let words = parity_words()
+  let base = 1800000000000L
+  let random = fn() -> Double { 0.5 }
+
+  // Seed fresh ok quota in SQLite at base; cold-start round at base + 10m must NOT probe immediately.
+  let _ = keep_check_and_quota_at(
+    db,
+    "cc",
+    None,
+    Some(base_codec::json_obj([("state", base_codec::json_str("ok")), ("windows", base_codec::json_arr([])), ("checkedAt", sql_db::int64_to_json(base))])),
+    base,
+  )
+  let t10 = base + 10L * 60000L
+  debug_assert(!door.round(w, db, owner, t10, true, random=random), "cold-start skips fresh SQLite checkedAt")
+  debug_assert(ajq_drain_pool_jobs(pool).length() == 0, "zero jobs on cold start")
+  debug_assert(door.tokens.claude_due.get("cc") == Some(base + 45L * 60000L), "scheduled from SQLite checkedAt + 45m")
+
+  // At +45m, first 429/unanswered keeps previous ok reading (within 2h CLAUDE_QUOTA_STANDS_MS).
+  let t45 = base + 45L * 60000L
+  debug_assert(door.round(w, db, owner, t45, true, random=random), "polls at +45m")
+  let js = ajq_drain_pool_jobs(pool)
+  debug_assert(js.length() == 1, "one job at +45m")
+  match js[0].work {
+    QuotaAny(_, _, t, g) => {
+      let _ = door.tokens.quota_in_flight.remove("cc")
+      let _ = door.apply_quota_checked(
+        db, "cc",
+        "{\"state\":\"unavailable\",\"windows\":[],\"detail\":\"429\",\"unanswered\":true,\"checkedAt\":" + t45.to_string() + "}",
+        t45, t, g, Some(cc), None, words, random=random,
+      )
+    }
+    _ => panic("expected QuotaAny")
+  }
+  match status_of(db, "cc").1 {
+    Some(q) => debug_assert(field(q, "state") == "ok", "ok stands at +45m under 2h Claude standing TTL")
+    None => panic("expected standing ok")
+  }
+}

@@ -13,7 +13,7 @@ import "view"
 // sheet with touch short of Large, the web's dialog otherwise) ticks the workspaces it is shared with and
 // whether their agents may send in it; 完成 has the core tell its station (`chat.xshare`), the panel gone at once, the
 // row turning while it is told (its key: xshare_key), and the chat's link copied at once when it is shared with any, to
-// paste there (pengxiao, 2026-11-11). What it lists is the chat's `xshare`; how long it lasts unused (its `idleMs`: 0
+// paste there (2026-11-11). What it lists is the chat's `xshare`; how long it lasts unused (its `idleMs`: 0
 // never ending, none said 6 hours) chosen among a few under the switch, as the switch off while it is shared with none.
 
 ///|
@@ -177,8 +177,9 @@ fn xshare_done(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Double
   // sharing refused said nothing was copied, and the link it would have named led those it was for nowhere)
   // (已复制 is said only of a link that is on the clipboard and whose sharing its station took. A browser lets the
   // clipboard be written only in the press, `ui::platform() == 4`: there it is written now, and said once both the
-  // system took it (copy_then) and the station took the sharing, whichever comes last. An app writes it only once
-  // the station took it (copy_chat_link says it as the system takes it), so a sharing refused leaves nothing copied)
+  // system took it (copy_chat_link_then) and the station took the sharing, whichever comes last. An app writes it only
+  // once the station took it (copy_chat_link says it as the system takes it), so a sharing refused leaves nothing
+  // copied)
   let web = ui::platform() == 4
   let copied : signals::Ref[Bool] = signals::ref_new(false)
   let taken : signals::Ref[Bool] = signals::ref_new(false)
@@ -188,7 +189,7 @@ fn xshare_done(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Double
     }
   }
   if copies && web {
-    sfbase::copy_then(sfbase::chat_link_text(r.title, link), fn() {
+    sfbase::copy_chat_link_then(r.title, link, fn() {
       copied.v = true
       ui::haptic(.KeyboardTap)
       said()

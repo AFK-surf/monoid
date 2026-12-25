@@ -52,7 +52,18 @@ let att_empty_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, l
 
 // origin: attention.mbt:712:1:28:28
 fn att_item() -> ui::Style {
-  style_kept("att_item", fn() { ui::style(row=true, w=.Full, px=.Exact(10.0), py=.S2, gap=.S2_5, align=.AStart, radius=.Exact(10.0)) })
+  // (its sides' room where its list stands: attention_item_node, band_pad_in; round as a sidebar's item: side_item_corner)
+  style_kept("att_item", fn() { ui::style(w=.Full, py=.S2, gap=.Exact(2.0), radius=.Exact(sf::side_item_corner())) })
+}
+
+///|
+fn att_item_mobile() -> ui::Style {
+  style_kept("att_item_mobile", fn() { ui::style(w=.Full, px=.Exact(16.0), py=.S2, gap=.Exact(2.0), radius=.Exact(0.0)) })
+}
+
+///|
+fn att_item_mobile_on() -> ui::Style {
+  style_kept("att_item_mobile_on", fn() { att_item_mobile().then(ui::css("bg=Hover")) })
 }
 
 // origin: attention.mbt:718:1:28:28
@@ -77,6 +88,8 @@ fn att_dot() -> ui::Style {
 
 // origin: attention.mbt:737:1:33:33
 let att_title : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, leading=.L6, w=.Cut, wrap=false)
+let att_title_read : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted, leading=.L6, w=.Cut, wrap=false)
+let att_title_read_on : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, leading=.L6, w=.Cut, wrap=false)
 
 // origin: attention.mbt:741:1:32:32
 let att_line : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, leading=.L4_75, max_lines=1, wrap=false)
@@ -86,7 +99,7 @@ let att_dismiss_bleed : Double = 1.0
 
 // origin: attention.mbt:748:1:31:31
 fn att_dismiss() -> ui::Style {
-  style_kept("att_dismiss", fn() { ui::css("px=S1_5 radius=Full").then(sf::bleed_y(att_dismiss_bleed)) })
+  style_kept("att_dismiss", fn() { ui::css("px=S1_5").then(ui::style(radius=sf::word_key_radius())).then(sf::bleed_y(att_dismiss_bleed)) })
 }
 
 // origin: attention.mbt:755:1:34:34
@@ -114,9 +127,10 @@ let att_meta_warn : ui::TextStyle = ui::text_style(size=.Caption, weight=.Medium
 
 let att_meta_alert : ui::TextStyle = ui::text_style(size=.Caption, weight=.Medium, color=.Danger, leading=.L4, wrap=false)
 
-// origin: attention.pion (desktop hover quick action bar over top-right timestamp: 2pt uniform padding for concentric 12pt buttons in 14pt pill)
+// origin: attention.pion (desktop hover quick actions in the meta's place at the title line's end: round buttons as tall
+// as the line, 2 apart, no ground of their own)
 fn att_hover_bar() -> ui::Style {
-  css_kept("row gap=S1 align=ACenter radius=Full p=S0_5")
+  css_kept("row gap=S0_5 align=ACenter")
 }
 
 // origin: attention.pion (what a row offers at its end: its pills side by side, 2 apart)
@@ -135,9 +149,12 @@ fn att_quick_detail() -> ui::Style {
 // origin: attention.pion (a card's answer's detail to a finger: wraps on narrow phones rather than clipping)
 let att_quick_detail_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, leading=.L4_75, wrap=true)
 
-// origin: attention_side_node.pion (its head: compact single-row header + underline tabs + optional space filter pill)
+// origin: attention_side_node.pion (its head's keys' side: 28, 通知设置 round its half)
+let att_head_key_side : Double = 28.0
+
+// origin: attention_side_node.pion (its head: compact single-row header + the filters in effect as pills, 0px while none is)
 fn att_side_head() -> ui::Style {
-  css_kept("w=Full px=S4 pt=S3 pb=S1 gap=S1")
+  style_kept("att_side_head", fn() { ui::style(w=.Full, pr=.Exact(9.0), pt=.S2, pb=.S1, gap=.S1) })
 }
 
 // origin: attention_side_node.pion (its name and 通知设置 at its end, their middles on one line)
@@ -158,12 +175,7 @@ fn att_side_key_on() -> ui::Style {
   style_kept("att_side_key_on", fn() { att_side_key().then(ui::css("bg=Hover radius=Full")) })
 }
 
-// origin: attention_side_node.pion (its tabs, as wide as the head)
-fn att_side_tabs() -> ui::Style {
-  css_kept("w=Full")
-}
-
-// origin: attention_side_node.pion (its space's pill, at its start)
+// origin: attention_side_node.pion (the filters in effect, as pills from its start, wrapping where narrow)
 fn att_side_space() -> ui::Style {
   css_kept("row w=Full align=ACenter")
 }
@@ -173,9 +185,9 @@ fn att_side_foot() -> ui::Style {
   css_kept("row w=Full px=S4 pt=S1_5 pb=S2_5")
 }
 
-// origin: attention.pion (a phone's 待处理: its tabs and space over its rows, as far in as the rows' words)
+// origin: attention.pion (a phone's 收件箱: the filters in effect over its rows, as far in as the rows' words)
 fn att_page_filter() -> ui::Style {
-  css_kept("w=Full px=S4 pt=S1 pb=S2 gap=S2")
+  style_kept("att_page_filter", fn() { ui::style(w=.Full, px=.Exact(4.0), pt=.S1, pb=.S2, gap=.S2) })
 }
 
 // origin: attention.pion (a card's answers in its row, under its line, from where its title starts)
@@ -214,6 +226,9 @@ let att_link_on : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, leading=
 
 // origin: attention_node.mbt:11:1:34:46
 let attention_shown : signals::Ref[Int] = signals::ref_new(0)
+
+// What gives up 待处理's panel while it waits for what it lists (attention_open_now), none while nothing waits.
+let attention_opening : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
 
 // origin: attention_node.mbt:16:1:41:60
 let side_attention : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
@@ -265,12 +280,12 @@ let wide_subchats_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, 
 
 // origin: chat_info_node.mbt:361:1:34:34
 fn info_row_round() -> ui::Style {
-  style_kept("info_row_round", fn() { ui::style(radius=sf::panel_in) })
+  style_kept("info_row_round", fn() { ui::style(radius=sf::menu_item_radius()) })
 }
 
 // origin: chat_info_node.mbt:365:1:40:40
 fn info_row_round_sheet() -> ui::Style {
-  style_kept("info_row_round_sheet", fn() { ui::style(radius=sf::radius_between(sf::quiet_row_corner)) })
+  style_kept("info_row_round_sheet", fn() { ui::style(radius=sf::radius_between(sf::menu_corner_for(fn() { sf::quiet_row_corner }))) })
 }
 
 // origin: chat_layers.mbt:27:1:33:33
@@ -289,6 +304,7 @@ let chat_own : ChatOwn = ChatOwn::{
   info_open: signals::signal(false, same=fn(a, b) { a == b }),
   jobs_open: signals::signal(false, same=fn(a, b) { a == b }),
   subchats_open: signals::signal(false, same=fn(a, b) { a == b }),
+  gpus_open: signals::signal(false, same=fn(a, b) { a == b }),
 }
 
 // origin: chat_page.mbt:45:1:48:67
@@ -302,6 +318,8 @@ let jobs_pop_w : Double = 360.0
 
 // origin: chat_page.mbt:386:1:31:31
 let subchats_pop_w : Double = 340.0
+
+let gpus_pop_w : Double = 340.0
 
 // origin: chat_page.mbt:390:1:29:29
 let info_pulls_most : Int = 3
@@ -347,11 +365,6 @@ let person_side : Double = 16.0
 
 // origin: chat_page.mbt:441:1:37:37
 let people_letter : ui::TextStyle = ui::text_style(size=.Caption, weight=.Semibold, color=.Fg, wrap=false, leading=.L3)
-
-// origin: chat_page.mbt:447:1:35:35
-fn tile_card_agent() -> ui::Style {
-  css_kept("w=Full p=S2_5")
-}
 
 // origin: chat_page.mbt:454:1:30:30
 fn info_facts() -> ui::Style {
@@ -433,7 +446,7 @@ fn info_people_list() -> ui::Style {
 let info_width : FixedArray[Double] = [0.0]
 
 // origin: chat_pops_node.mbt:22:1:28:28
-let chat_pops : ChatPops = ChatPops::{ info: 0, jobs: 0, subchats: 0, left: signals::signal(0) }
+let chat_pops : ChatPops = ChatPops::{ info: 0, jobs: 0, subchats: 0, gpus: 0, left: signals::signal(0) }
 
 // origin: chat_talk.mbt:13:1:30:30
 let list_head_gap : Double = 24.0
@@ -504,6 +517,7 @@ let context_menu_w : Double = 180.0
 let init_desk : Unit = {
   // (a folder opened from the files' pages as the wide frames have it: files_side_node.mbt)
   sfpages::files_go_said.v = files_go
+  sfbase::service_tab_held_wire.v = service_tab_held
   // what the pages ask of the frame: what a row dragged carries. Said once, as the app starts (reset runs only as a
   // Tester starts: a wire set there is never set in the app)
   sfbase::drag_carried.v = dragged
@@ -674,6 +688,10 @@ let window_buttons_side : Double = 14.0
 // origin: frame.mbt:797:1:35:35
 let window_buttons_row : Double = 44.0
 
+/// Comma's look's room between its window bar and the first place of the rail, or the sidebar's first row, under it
+/// (LeftRail's pt-sm).
+let comma_under_bar : Double = 6.0
+
 // origin: frame.mbt:836:5:34:34
 pub let tape_side_max : Double = 320.0
 
@@ -795,6 +813,7 @@ let jobs_own : JobsOwn = JobsOwn::{
   open: signals::signal("", same=fn(a, b) { a == b }),
   picked: signals::signal("", same=fn(a, b) { a == b }),
   output: signals::signal(false, same=fn(a, b) { a == b }),
+  config: signals::signal(false, same=fn(a, b) { a == b }),
 }
 
 // origin: jobs.mbt:65:1:33:33
@@ -863,9 +882,26 @@ let job_name_off : ui::TextStyle = job_name.then(ui::text_style(color=.Muted))
 // origin: jobs.mbt:131:1:38:38
 let job_meta_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false)
 
+let colab_gpu_pop_title : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, leading=.L6, wrap=true)
+
+let colab_gpu_pop_meta : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=true)
+
+let colab_gpu_pop_usage : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, tabular=true)
+
+fn colab_gpus_head() -> ui::Style {
+  css_kept("row w=Full pt=S1_5 px=S2_5 pb=S1_5 gap=S2 align=ACenter justify=JBetween")
+}
+
+let colab_gpus_head_title : ui::TextStyle = ui::text_style(size=.Meta, weight=.Semibold, color=.Muted)
+
+fn colab_gpus_head_divider() -> ui::Style {
+  sf::rule_line
+}
+
 // origin: jobs.mbt:136:1:27:27
 fn job_end() -> ui::Style {
-  css_kept("w=S6 pt=S2_5 align=ACenter")
+  // (its 16 mark on its first line, the name's 20: 2 under the row's top, never centred on the lines under it)
+  css_kept("w=S6 pt=S0_5 align=ACenter")
 }
 
 // origin: jobs.mbt:141:1:32:32
@@ -886,7 +922,7 @@ fn job_actions() -> ui::Style {
 
 // origin: jobs.mbt:159:1:36:36
 fn job_action_style() -> ui::Style {
-  style_kept("job_action_style", fn() { ui::style(row=true, h=sf::job_action_h, px=.S2_5, gap=.S1_25, align=.ACenter, radius=.Full, hovered=ui::patch(bg=.Hover)) })
+  style_kept("job_action_style", fn() { ui::style(row=true, h=sf::job_action_h, px=.S2_5, gap=.S1_25, align=.ACenter, radius=sf::word_key_radius(), hovered=ui::patch(bg=.Hover)) })
 }
 
 // origin: jobs.mbt:171:1:40:40
@@ -913,7 +949,7 @@ let jobs_head_note : ui::TextStyle = ui::text_style(size=.Meta, color=.Subtle, w
 
 // origin: jobs.mbt:199:1:30:30
 fn jobs_group() -> ui::Style {
-  css_kept("w=Full gap=S1")
+  css_kept("w=Full gap=S0_5")
 }
 
 // origin: jobs.mbt:205:1:29:29
@@ -984,16 +1020,25 @@ fn jobs_tab_list_room() -> ui::Style {
 
 // origin: jobs.mbt:284:1:34:34
 fn job_detail_box() -> ui::Style {
-  style_kept("job_detail_box", fn() { ui::style(w=.Full, h=sf::grow, pl=.S3_5, bg=.Card) })
+  css_kept("w=Full h=Full pt=S3_5 px=S4")
 }
 
-// origin: jobs.mbt:302:1:36:36
-fn job_detail_alone() -> ui::Style {
-  css_kept("pt=S2_5 pr=S1_5")
+fn job_detail_top() -> ui::Style {
+  css_kept("w=Full pb=S2_5")
 }
 
-// origin: jobs.mbt:306:1:30:30
-let job_stop_side : Double = 28.0
+fn job_detail_meta() -> ui::Style {
+  style_kept("job_detail_meta", fn() { ui::style(pl=sf::room_of(sfpages::job_dot_across + ui::Space::px(.S2)), pt=.S1_5) })
+}
+
+/// What it is for, 6 under its name; its pulse 8 under the line over it: as far in as its name.
+fn job_detail_summary_at() -> ui::Style {
+  style_kept("job_detail_summary_at", fn() { ui::style(pl=sf::room_of(sfpages::job_dot_across + ui::Space::px(.S2)), pt=.S1_5) })
+}
+
+fn job_detail_pulse_at() -> ui::Style {
+  style_kept("job_detail_pulse_at", fn() { ui::style(pl=sf::room_of(sfpages::job_dot_across + ui::Space::px(.S2)), pt=.S2) })
+}
 
 // origin: jobs.mbt:311:1:35:35
 fn job_detail_head() -> ui::Style {
@@ -1001,47 +1046,67 @@ fn job_detail_head() -> ui::Style {
 }
 
 // origin: jobs.mbt:315:1:39:39
-let job_detail_name : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, color=.Fg, wrap=false, w=.Cut)
-
-// origin: jobs.mbt:319:1:40:40
-let job_detail_state : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, w=.Cut)
-
-// origin: jobs.mbt:323:1:35:35
-fn job_detail_grow() -> ui::Style {
-  style_kept("job_detail_grow", fn() { ui::style(w=sf::grow) })
-}
+let job_detail_name : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=false, w=.Cut)
 
 // origin: jobs.mbt:327:1:37:37
 fn job_detail_choice() -> ui::Style {
-  css_kept("row")
+  css_kept("row w=Full pt=S3")
 }
 
 // origin: jobs.mbt:332:1:35:35
 fn job_detail_stop() -> ui::Style {
-  css_kept("w=S7 h=S7 radius=Full align=ACenter justify=JCenter hovered{bg=Hover}")
+  style_kept("job_detail_stop", fn() {
+    // (its middle on its name's line, standing as tall as that line in the head: as far over and under it as it is taller)
+    ui::css("w=S7 h=S7 align=ACenter justify=JCenter").then(ui::style(mt=sf::room_of(-job_stop_over), mb=sf::room_of(-job_stop_over), bg=.A(.Danger, .Exact(job_stop_share)), hovered=ui::patch(bg=.A(.Danger, .Exact(job_stop_lit))), pressed=ui::patch(bg=.A(.Danger, .Exact(job_stop_pressed))), radius=sf::icon_key_radius()))
+  })
 }
+
+/// A schedule's keys before its stop (run now, pause or resume): 4 apart, each its stop's size, quiet till the pointer is
+/// on it (the window's faint ground), its mark muted then lit.
+fn job_detail_keys() -> ui::Style {
+  css_kept("row gap=S1 align=ACenter")
+}
+
+fn job_detail_key() -> ui::Style {
+  style_kept("job_detail_key", fn() {
+    ui::css("w=S7 h=S7 align=ACenter justify=JCenter").then(ui::style(mt=sf::room_of(-job_stop_over), mb=sf::room_of(-job_stop_over), hovered=ui::patch(bg=.A(.Fg, .Exact(0.06))), pressed=ui::patch(bg=.A(.Fg, .Exact(0.10))), radius=sf::icon_key_radius()))
+  })
+}
+
+/// The stop's red ground at rest, under the pointer, pressed; its mark.
+let job_stop_share : Double = 0.08
+
+let job_stop_over : Double = 4.0
+
+let job_stop_lit : Double = 0.14
+
+let job_stop_pressed : Double = 0.2
+
+let job_stop_icon : Double = 14.0
 
 // origin: jobs.mbt:337:1:38:38
 fn job_detail_command() -> ui::Style {
-  css_kept("w=Full pt=S1 pb=S1_5")
+  css_kept("mt=S2_5")
 }
 
-// origin: jobs.mbt:341:1:41:41
-let job_command_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Subtle, wrap=false, max_lines=1)
+/// A watch's command in its second view, over its output: 10 under the hairline, 10 at its end.
+fn job_detail_config() -> ui::Style {
+  css_kept("mt=S2_5 mr=S2_5")
+}
 
 // origin: jobs.mbt:346:1:38:38
 fn job_detail_notices() -> ui::Style {
-  style_kept("job_detail_notices", fn() { ui::style(w=.Full, h=sf::grow, pt=.S2, pr=.S2_5) })
+  style_kept("job_detail_notices", fn() { ui::style(w=.Full, h=sf::grow, pt=.S1_5) })
 }
 
 // origin: jobs.mbt:350:1:35:35
 fn job_detail_last() -> ui::Style {
-  css_kept("w=Full pb=S3")
+  css_kept("w=Full")
 }
 
 // origin: jobs.mbt:355:1:34:34
 fn job_output_box() -> ui::Style {
-  style_kept("job_output_box", fn() { ui::style(w=.Full, h=sf::grow, mt=.S1, mb=.S2) })
+  style_kept("job_output_box", fn() { ui::style(w=.Full, h=sf::grow, pt=.S2_5, pb=.S2, pr=.S2_5) })
 }
 
 // origin: jobs.mbt:359:1:40:40
@@ -1052,7 +1117,7 @@ let job_output_none : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted
 
 // origin: jobs_pop_node.mbt:306:1:34:34
 fn jobs_pop_round() -> ui::Style {
-  style_kept("jobs_pop_round", fn() { ui::style(radius=sf::panel_in) })
+  style_kept("jobs_pop_round", fn() { ui::style(radius=sf::menu_item_radius()) })
 }
 
 // origin: jobs_tab_node.mbt:396:1:37:37
@@ -1067,7 +1132,7 @@ let jobs_list_over : Double = 4.0
 let jobs_list_under : Double = 8.0
 
 // origin: jobs_tab_node.mbt:405:1:29:29
-let jobs_row_gap : Double = 4.0
+let jobs_row_gap : Double = sf::lit_apart
 
 // origin: jobs_tab_node.mbt:408:1:31:31
 let jobs_group_gap : Double = 6.0
@@ -1184,7 +1249,7 @@ let foot_glyph : Double = 18.0
 
 // origin: lists.mbt:184:1:29:29
 fn foot_band() -> ui::Style {
-  css_kept("row w=Full p=S2 gap=S1_5 align=ACenter")
+  css_kept("row w=Full px=S2 pt=S4 pb=S2 gap=S1_5 align=ACenter")
 }
 
 // origin: lists.mbt:261:1:34:34
@@ -1236,7 +1301,7 @@ fn todo_count() -> ui::Style {
 let todo_count_words : ui::TextStyle = ui::text_style(size=.Caption, weight=.Semibold, color=.OnPrimary, wrap=false)
 
 // origin: lists.mbt:340:1:31:31
-let side_new_under : Double = 2.0
+let side_new_under : Double = 6.0
 
 // origin: lists.mbt:343:1:28:28
 let bar_band_in : Double = 6.0
@@ -1248,7 +1313,16 @@ let side_todo_around : Double = 10.0
 let open_jobs_all : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
 
 // origin: open_jobs.mbt:17:1:50:50
-let open_jobs_gone : sf::LiveMap[String, Bool] = sf::LiveMap::new()
+let open_jobs_gone : sf::LiveMap[String, Int] = sf::LiveMap::new()
+
+// How many stops of open_jobs_gone's are done (each wakes what lets them go, a stop done after what lists it no longer
+// did never left behind), and how many 运行中 lists are open (what reads every job: none, none lets go of what only it
+// would).
+// monoid-process-global: open_jobs_gone's, which every window's lists share (a stop is the core's, not a window's)
+let open_jobs_settled : signals::Signal[Int] = signals::signal(0)
+
+// monoid-process-global: open_jobs_gone's, which every window's lists share
+let open_jobs_every_open : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: open_jobs.mbt:21:1:52:52
 let open_jobs_others : sf::LiveMap[String, Bool] = sf::LiveMap::new()
@@ -1257,7 +1331,7 @@ let open_jobs_others : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 let open_jobs_shown : Int = 3
 
 // origin: open_jobs.mbt:227:1:32:32
-let open_jobs_pop_w : Double = 280.0
+let open_jobs_pop_w : Double = 360.0
 
 // origin: open_jobs.mbt:230:1:35:35
 let open_jobs_pop_most : Double = 420.0
@@ -1279,8 +1353,86 @@ fn open_job_row() -> ui::Style {
 
 // origin: open_jobs.mbt:254:1:38:38
 fn open_job_row_alone() -> ui::Style {
-  css_kept("row w=Full pl=S3 pr=S4 py=S1_25 gap=S2_5 radius=Inner align=AStart")
+  css_kept("row w=Full px=S3 py=S1_5 gap=S2 radius=Inner align=AStart")
 }
+
+// The 运行中 list alone (open_jobs_alone_node): one column of marks (a chat head's icon, the foot's icon), 16 wide, each in
+// its middle, 8 before the words; the words of heads and the foot on one line down, a chat's jobs' dots on it too, their
+// ends on another; the states' chips over it out to the panel's own padding, a hairline under them across the panel.
+let open_job_dot_alone : Double = 6.0
+
+fn open_job_mark_alone() -> ui::Style {
+  css_kept("w=S4 align=ACenter justify=JCenter")
+}
+
+fn open_jobs_kinds() -> ui::Style {
+  css_kept("w=Full pb=S1_5")
+}
+
+let open_jobs_head_icon : Double = 14.0
+
+fn open_job_name_alone() -> ui::Style {
+  style_kept("open_job_name_alone", fn() { ui::css("row gap=S1_5 align=ACenter").then(ui::style(w=sf::grow)) })
+}
+
+// A chat's head (open_chat_head_node): its title the ui's size, medium, the ink, the list's anchor over its jobs' names
+// (the ui's, regular); where it runs and what it is doing the meta's, muted (green at work, open_chat_state's ink).
+let open_chat_title : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=false, max_lines=1, w=.Cut)
+
+let open_chat_host : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, max_lines=1, w=.Cut)
+
+// (a station's name at most so wide on a chat's head, cut there: its title the head's to keep)
+let open_chat_host_most : Double = 120.0
+
+let open_chat_state : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false)
+
+// A chat's head and its jobs' rows in the 运行中 list alone: open_job_row_alone's room. A head's corner concentric with
+// the panel's (a popover's, r_menu as the look has it) its padding in, and as tall as twice that corner at least (a
+// corner is never more than half a box's height): a head first in the list stands in the panel's top corners.
+fn open_chat_row() -> ui::Style {
+  css_kept("row w=Full px=S3 py=S1_5 gap=S2 align=AStart")
+}
+
+fn open_chat_head_row() -> ui::Style {
+  style_kept("open_chat_head_row", fn() {
+    let r = open_chat_head_corner()
+    ui::css("row w=Full px=S3 gap=S2 align=ACenter").then(ui::style(radius=.Exact(r)))
+  })
+}
+
+fn open_chat_head_corner() -> Double {
+  sf::small_panel_inner(sf::look_corner(sf::r_menu))
+}
+
+// (how tall a chat's head and a row of one line are: twice the head's corner, as least as a press needs)
+fn open_chat_head_h() -> Double {
+  sf::dmax(2.0 * open_chat_head_corner(), sf::theme().items.least)
+}
+
+// A job's dot under its chat's head: as wide as the dot, at the start of its column, where the head's title starts.
+fn open_job_dot_col() -> ui::Style {
+  css_kept("align=AStart justify=JCenter")
+}
+
+let open_jobs_count_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, tabular=true)
+
+fn open_jobs_rule_alone() -> ui::Style {
+  css_kept("w=Full px=S3 py=S1_5")
+}
+
+fn open_job_end_alone() -> ui::Style {
+  css_kept("row pl=S3 gap=S2 align=ACenter justify=JEnd")
+}
+
+let open_job_age : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, tabular=true)
+
+fn open_jobs_all_row() -> ui::Style {
+  css_kept("row w=Full gap=S2 align=ACenter radius=Inner")
+}
+
+pub let open_jobs_chevron_in : Double = 3.0
+
+let open_jobs_all_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=false, max_lines=1, w=.Cut)
 
 // origin: open_jobs.mbt:262:1:33:33
 fn open_job_mark() -> ui::Style {
@@ -1369,12 +1521,6 @@ let fold_goes : FoldGoes = fold_goes_new()
 // origin: panel.mbt:104:1:49:68
 let side_front_wait : signals::Ref[Option[sfbase::PressWait]] = signals::ref_new(Option::None)
 
-// origin: panel.mbt:358:1:37:49
-let side_under_chat : signals::Ref[String] = signals::ref_new("")
-
-// origin: panel.mbt:366:1:45:45
-let side_unseen : signals::Signal[String] = signals::signal("")
-
 // origin: panel.mbt:450:1:26:26
 let panel_min : Double = 320.0
 
@@ -1409,7 +1555,7 @@ let side_tab_mark_side : Double = 14.0
 
 // origin: panel.mbt:543:1:34:34
 fn side_tab_shape() -> ui::Style {
-  style_kept("side_tab_shape", fn() { ui::style(row=true, h=sf::side_tab_h, pl=sf::capsule_end_room(sf::side_tab_side, side_tab_mark_side), pr=.S1_25, gap=.S1_5, align=.ACenter, radius=if sf::comma_look_now() { .Exact(sf::comma_control_corner) } else { .Full }) })
+  style_kept("side_tab_shape", fn() { ui::style(row=true, h=sf::side_tab_h, pl=sf::capsule_end_room(sf::side_tab_side, side_tab_mark_side), pr=.S1_25, gap=.S1_5, align=.ACenter, radius=sf::capsule_control_radius()) })
 }
 
 // origin: panel.mbt:557:5:41:41
@@ -1517,6 +1663,9 @@ let rail_icon_size : Double = 20.0
 // origin: rail.mbt:361:1:31:31
 let rail_item_side : Double = 38.0
 
+// The hairline under 待处理's bell over the rail's places while 收件箱 is on (rail_node's), centred in a place's width.
+let rail_global_rule_w : Double = 20.0
+
 // origin: rail.mbt:358:1:29:29
 fn rail_item() -> ui::Style {
   style_kept("rail_item", fn() { ui::style(w=.Fixed(rail_item_side), h=.Fixed(rail_item_side), align=.ACenter, justify=.JCenter) })
@@ -1540,8 +1689,8 @@ fn rail_sq() -> ui::Style {
 // origin: rail.mbt:373:1:31:31
 let rail_hung_side : Double = 14.0
 
-// origin: rail_node.pion (待处理's count past the bell's corner: (16 + 2 * 2 - 14) / 2 further out than its dot)
-let rail_count_out : Double = 3.0
+// origin: rail_node.pion (待处理's count past the bell's corner: (12 + 2 * 2 - 14) / 2 further out than its dot)
+let rail_count_out : Double = 1.0
 
 // origin: rail.mbt:377:1:34:34
 fn rail_hung_room() -> ui::Style {
@@ -1720,16 +1869,13 @@ let rail_col : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
 let attention_from : signals::Ref[Option[(Double, Double, Double, Double)]] = signals::ref_new(Option::None)
 
 // origin: attention_inbox.pion (attention_beside)
-let attention_beside : signals::Ref[Option[(String, String, String, Int)]] = signals::ref_new(Option::None)
+let attention_beside : signals::Ref[Option[(String, String, String, Int, Int)]] = signals::ref_new(Option::None)
 
 // origin: rail_node.mbt:779:1:45:64
 let rail_transfers_key : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
 
 // origin: rail_node.mbt:783:1:63:82
 let transfers_from : signals::Ref[Option[(Double, Double, Double, Double)]] = signals::ref_new(Option::None)
-
-// origin: rail_node.mbt:950:1:35:54
-let rail_add : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
 
 // origin: rail_node.mbt:960:1:35:35
 fn rail_invite_dot() -> ui::Style {
@@ -1795,9 +1941,6 @@ let sv_said_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, cen
 fn settings_back_row() -> ui::Style {
   css_kept("align=ACenter")
 }
-
-// origin: settings_frame.mbt:276:5:36:46
-pub let settings_landing : settings::Route = settings::Route::Me
 
 // origin: settings_frame.mbt:279:1:34:34
 let settings_nav_icon : Double = 16.0
@@ -1879,7 +2022,7 @@ let page_switch : WideSwitch = WideSwitch::{ was: Option::None }
 let switching : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
 // origin: switcher.mbt:68:1:35:35
-let switcher_in : motion::Trans = motion::trans(fade=0.0, scale=0.97, oy=0.0, spec=motion::tween(motion::pop_ms, ease=.Out), ground_first=true)
+let switcher_in : motion::Trans = motion::trans(fade=0.0, spec=motion::tween(motion::pop_ms, ease=.Out), ground_first=true)
 
 // origin: switcher.mbt:72:1:35:35
 let switcher_ground_ms : Double = 120.0
@@ -1888,7 +2031,7 @@ let switcher_ground_ms : Double = 120.0
 let switcher_top_share : Double = 0.14
 
 // origin: switcher.mbt:188:1:32:32
-let switcher_most_h : Double = 480.0
+let switcher_most_h : Double = 504.0
 
 // origin: switcher.mbt:191:1:36:36
 let switcher_most_share : Double = 0.72
@@ -1906,18 +2049,18 @@ let switcher_w : Double = 560.0
 fn switcher_panel() -> ui::Style {
   style_kept("switcher_panel", fn() { switcher_surface
     .style()
-    .then(ui::style(w=.Full, max_w=.Fixed(switcher_w), clip=true)) })
+    .then(ui::style(w=.Full, max_w=.Fixed(switcher_w), pt=.S1, pb=.S0, clip=true)) })
 }
 
 // origin: switcher.mbt:213:1:30:30
 let switcher_side : Double = 16.0
 
 // origin: switcher.mbt:217:1:36:36
-let switcher_panel_rest : Double = 76.0
+let switcher_panel_rest : Double = 52.0
 
 // origin: switcher.mbt:222:1:39:39
 fn switcher_search_box() -> ui::Style {
-  css_kept("row w=Full h=S12 px=S3 align=ACenter")
+  css_kept("row w=Full h=S12 pl=S3 pr=S1 gap=S2_5 align=ACenter")
 }
 
 // origin: switcher.mbt:225:1:37:37

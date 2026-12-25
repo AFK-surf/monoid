@@ -13,7 +13,7 @@ import "view"
 
 // The app over a kept conversation with its core (src/core/replay.mbt), for tests: the app's pages (src/sfapp) as
 // src/stillfail shows them, over @core, with the core a run's trace given again. A scripted run against a live
-// backend keeps the trace (MBUI_CORE_TRACE=1, scripts/rerecord.sh: CORETRACE lines on the flow's log); `scripts/trace.mjs make`
+// backend keeps the trace (INVAR_CORE_TRACE=1, scripts/rerecord.sh: CORETRACE lines on the flow's log); `scripts/trace.mjs make`
 // makes it a test's (e2e/traces, src/sfreplay/trace_*.mbt), and the test sees the run again frame by frame (flow.mbt),
 // the same every time, no backend, no wall clock.
 
@@ -60,7 +60,7 @@ fn picture(url : String, stint : Int) -> String {
 }
 
 ///|
-/// Asked again in every Tester (mbui's on_reset): the pictures it had are gone from its images.
+/// Asked again in every Tester (Invar's on_reset): the pictures it had are gone from its images.
 // moved to 00_init_order.pion: init_source
 
 ///|
@@ -106,43 +106,70 @@ fn with_rail_view(v : Option[codec::Json]) -> Option[codec::Json] {
 }
 
 ///|
+/// The prefs of a run from before the 2026 Christmas Recap opened for everyone say nothing of it: seen, as whoever made
+/// the run had no such window over its pages.
+fn with_recap_seen(v : Option[codec::Json]) -> Option[codec::Json] {
+  match v {
+    Some(codec::Json::Object(m)) if !collections::ordered_map_contains_mapkey(m, "christmasRecapSeen") => {
+      let out = m.copy()
+      out.set("christmasRecapSeen", codec::Json::True)
+      Some(codec::Json::Object(out))
+    }
+    _ => v
+  }
+}
+
+///|
 /// Older runs shared the full view between the jobs bar and its sheet, or the shell and its attention panel.
 // kept across runs: Flow::start says which the next recording has before its first frame
 // moved to 00_init_order.pion: legacy_chat_jobs, legacy_workspace_marks
+
+let legacy_opened_summary : signals::Ref[Bool] = signals::ref_new(false)
+
+let legacy_long_jobs : signals::Ref[Bool] = signals::ref_new(false)
 
 ///|
 /// Share subscriptions only for topics this recording asked in full alone.
 pub fn use_recorded_summaries(r : core::Replay) -> Unit {
   legacy_chat_jobs.v = !r.has_jobs_summary()
+  legacy_opened_summary.v = !r.has_opened_summary()
   legacy_workspace_marks.v = !r.has_marks_summary()
+  legacy_long_jobs.v = !r.has_long_jobs_summary()
+  legacy_chats_arc.v = !r.has_arc_chats()
 }
 
 ///|
 /// A pending account page has no value yet. Only older recordings need the whole profile.
 fn use_recorded_account_pages(r : core::Replay) -> Unit {
   legacy_account_pages.v = !r.has_account_pages()
+  legacy_chat_gpus.v = !r.has_chat_gpus()
 }
 
 ///|
 fn replay_topic_params(name : String, params : collections::OrderedMap[String, codec::Json]) -> collections::OrderedMap[String, codec::Json] {
-  if name == "workspaceMarks" && legacy_workspace_marks.v && params.contains("summary") {
+  if ((name == "workspaceMarks" && legacy_workspace_marks.v) || (name == "longJobs" && legacy_long_jobs.v)) && params.contains("summary") {
     let full = params.copy()
     full.remove("summary")
     return full
   }
   let out = sfbase::core_topic_params(name, params)
+  if name == "chat" && legacy_opened_summary.v { out.remove("openedSummary") }
   if name == "chatJobs" && legacy_chat_jobs.v {
     out.remove("summary")
+  }
+  // (a run from before the Arc sidebar was the one list: its lists asked as it asked them, flat)
+  if name == "chats" && legacy_chats_arc.v {
+    out.remove("groupBy")
   }
   out
 }
 
 ///|
-/// Whether this Tester's run asked the stations whole (its trace's head without MBUI_STATION_ROWS): its replay keeps the
+/// Whether this Tester's run asked the stations whole (its trace's head without STILLFAIL_STATION_ROWS): its replay keeps the
 /// run's `stations` itself (@core.Replay::keep_stations, Flow::start) and gives the app's `stations {scope}` the whole
 /// stations it has, out of which the app's asks of them are read here (stations_made), as the core makes them.
 fn stations_whole() -> Bool {
-  !sfcore::trace_switch("MBUI_STATION_ROWS")
+  !sfcore::trace_switch("STILLFAIL_STATION_ROWS")
 }
 
 ///|
@@ -168,21 +195,21 @@ fn stations_params(params : collections::OrderedMap[String, codec::Json]) -> col
 }
 
 ///|
-/// Whether this Tester's run asked one connect by the connects whole (its trace's head without MBUI_CONNECT_ROWS): the
+/// Whether this Tester's run asked one connect by the connects whole (its trace's head without STILLFAIL_CONNECT_ROWS): the
 /// page of one and its choice of a session read it out of `connects {scope, mine:false}`, whose items had all of it,
 /// as the run's app did at the same moments; here they are read out of that (connects_made), as the core makes them.
 /// Its rows are the run's items as they are (each whole: what a list reads of a row is there).
 fn connects_whole() -> Bool {
-  !sfcore::trace_switch("MBUI_CONNECT_ROWS")
+  !sfcore::trace_switch("STILLFAIL_CONNECT_ROWS")
 }
 
 ///|
-/// Whether this Tester's run read one account off the accounts whole (its trace's head without MBUI_PROFILE_ROWS): the
+/// Whether this Tester's run read one account off the accounts whole (its trace's head without STILLFAIL_PROFILE_ROWS): the
 /// list's items were each account whole then, its pages reading theirs out of `profiles {scope}` at the same moments;
 /// here the list's rows (@settings.profiles_rows) and the app's `profile` (@settings.profile_said) are read out of that,
 /// as the core makes them.
 fn profiles_whole() -> Bool {
-  !sfcore::trace_switch("MBUI_PROFILE_ROWS")
+  !sfcore::trace_switch("STILLFAIL_PROFILE_ROWS")
 }
 
 ///|
@@ -204,21 +231,21 @@ fn profile_made(params : collections::OrderedMap[String, codec::Json]) -> sfbase
 }
 
 ///|
-/// Whether this Tester's run read a chat's whole row off the chats' list (its trace's head without MBUI_CHAT_ROW): its
+/// Whether this Tester's run read a chat's whole row off the chats' list (its trace's head without STILLFAIL_CHAT_ROW): its
 /// list's rows were whole then, so the app's `chatRow {station, session}` is that chat's row of the run's `chats` list
 /// of its workspace (all of its chats, as the app asks it now: @sfbase.chats_asked), null where it has none such
 /// (chat_row_made). That list is the app's own ask, followed as it is, never left for it.
 fn chat_rows_listed() -> Bool {
-  !sfcore::trace_switch("MBUI_CHAT_ROW")
+  !sfcore::trace_switch("STILLFAIL_CHAT_ROW")
 }
 
 ///|
-/// Whether this Tester's run told a chats' list its window (its trace's head with MBUI_CHATS_WINDOW): one without it
+/// Whether this Tester's run told a chats' list its window (its trace's head with STILLFAIL_CHATS_WINDOW): one without it
 /// asked each list with a `limit` (its first 50 rows) and a page more as another topic, its core knowing no window. Its
 /// replay's app asks the list as the app does now, answered by the run's with its first limit (@core.Replay's twin
 /// topics: what came for that one), and tells the core no window (replay_tells, the source's `call`): the run had none.
 fn chats_windowed() -> Bool {
-  sfcore::trace_switch("MBUI_CHATS_WINDOW")
+  sfcore::trace_switch("STILLFAIL_CHATS_WINDOW")
 }
 
 ///|
@@ -439,7 +466,7 @@ fn stations_made(name : String, params : collections::OrderedMap[String, codec::
 fn connects_made(name : String, params : collections::OrderedMap[String, codec::Json], connects : core::Sub) -> sfbase::Topic {
   let p = Some(codec::Json::Object(params))
   made_once(name, params, connects, Option::None, fn(all, _) {
-    settings::connect_said(all, settings::text(p, "station"), settings::text(p, "id"), name == "connectCandidates")
+    settings::connect_said(all, settings::text(p, "station"), settings::text(p, "id"), name == "connectCandidates", runtime=settings::text(p, "runtime"))
   })
 }
 
@@ -506,6 +533,9 @@ pub fn source() -> sfbase::Source {
         follow_connects(name, params)
       } else if profiles_whole() && name == "profiles" {
         follow_profiles(name, params)
+      } else if legacy_chats_arc.v && name == "chats" {
+        // (a run from before the Arc sidebar: its Arc list and the flat list it was read as are one of the run's)
+        follow_whole("chats", replay_topic_params(name, params), name, params)
       } else {
         core::follow_topic(name, params=replay_topic_params(name, params))
       }
@@ -516,7 +546,13 @@ pub fn source() -> sfbase::Source {
       if profiles_whole() && name == "profiles" {
         return made_once(name, params, s, Option::None, fn(v, _) { settings::profiles_rows(v) })
       }
-      let value = if name == "prefs" { with_rail_view(s.value) } else { s.value }
+      let value = if name == "prefs" {
+        with_recap_seen(with_rail_view(s.value))
+      } else if name == "chatGpus" && legacy_chat_gpus.v && s.value is Option::None && s.error is Option::None {
+        Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([]))])))
+      } else {
+        s.value
+      }
       sfbase::Topic::{ value: value, error: s.error, version: s.version }
     },
     topic_key: fn(name, params) { sfbase::wire_topic_key(name, replay_topic_params(name, params)) },
@@ -531,6 +567,7 @@ pub fn source() -> sfbase::Source {
     topic_scope: Option::None,
     topic_alive: fn() { true },
     topic_lease_own: Option::None,
+    topic_ahead: core::reading_ahead,
     waits: fn(name, params) {
       if chat_rows_listed() && name == "chatRow" {
         core::follow_topic("chats", params=chat_row_list(params)).waiting
@@ -565,6 +602,15 @@ pub fn source() -> sfbase::Source {
       // (a list's window, which a run from before it never told: nothing asked of the run, answered nothing)
       if name == "chats.window" && !chats_windowed() {
         return
+      }
+      // (a list's window of a run from before the Arc sidebar: told of its list as the run asked it, flat)
+      let params = match params {
+        codec::Json::Object(m) if name == "chats.window" && legacy_chats_arc.v && m.contains("groupBy") => {
+          let flat = m.copy()
+          flat.remove("groupBy")
+          codec::Json::Object(flat)
+        }
+        _ => params
       }
       // (one whose answer nobody reads: asked as the app asks it, none given to the core, @sfbase.answer_unread)
       if sfbase::unread_answer(done) {
@@ -629,14 +675,14 @@ pub fn source() -> sfbase::Source {
     },
     picture: fn(url, stint) {
       let key = picture(url, stint)
-      // (waited for by a card, a panel or a sheet made with it, as the app has it since MBUI_OPEN_WHOLE)
-      if sfcore::trace_switch("MBUI_OPEN_WHOLE") {
+      // (waited for by a card, a panel or a sheet made with it, as the app has it since STILLFAIL_OPEN_WHOLE)
+      if sfcore::trace_switch("STILLFAIL_OPEN_WHOLE") {
         sfbase::picture_gated(key)
       }
       key
     },
-    // (a page opening waits for the pictures it shows the device holds, as the app has it since MBUI_PAGE_PICTURES)
-    picture_waits: fn(url) { sfcore::trace_switch("MBUI_PAGE_PICTURES") && (pictures_now().waits)(url) },
+    // (a page opening waits for the pictures it shows the device holds, as the app has it since STILLFAIL_PAGE_PICTURES)
+    picture_waits: fn(url) { sfcore::trace_switch("STILLFAIL_PAGE_PICTURES") && (pictures_now().waits)(url) },
     fatal: fn() { core::fatal() },
     file: fn(station, key, name) {
       let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key)), ("name", codec::Json::String(name)), ("thumb", codec::Json::True), ("progress", codec::Json::True)])
@@ -685,6 +731,11 @@ pub fn source() -> sfbase::Source {
         leave_whole("profiles", profiles_params(params), name, params)
         return
       }
+      // (the run's one list, left once none of the app's lists read out of it holds it)
+      if legacy_chats_arc.v && name == "chats" {
+        leave_whole("chats", replay_topic_params(name, params), name, params)
+        return
+      }
       core::leave_topic(name, params=replay_topic_params(name, params)) },
     release: fn(name, params) {
       if chat_rows_listed() && name == "chatRow" {
@@ -722,17 +773,17 @@ pub fn source() -> sfbase::Source {
     },
     read_only: false,
     // (a run's core is asked what the run asked: as its app did, which says so in its trace's head since it does)
-    reads_ahead: fn() { sfcore::trace_switch("MBUI_PLACES_BAR") },
-    asks_devices: fn() { sfcore::trace_switch("MBUI_DEVICES") },
-    asks_outline: fn() { sfcore::trace_switch("MBUI_OUTLINE") },
-    switches_ahead: fn() { sfcore::trace_switch("MBUI_SWITCH_AHEAD") },
-    asks_station_updates: fn() { sfcore::trace_switch("MBUI_STATION_UPDATES") },
-    asks_station_move: fn() { sfcore::trace_switch("MBUI_STATION_MOVE") },
-    asks_station_workspaces: fn() { sfcore::trace_switch("MBUI_STATION_WORKSPACES") },
-    asks_terminals: fn() { sfcore::trace_switch("MBUI_TERMINALS") },
-    asks_agent_rates: fn() { sfcore::trace_switch("MBUI_AGENT_RATES") },
-    swr_views: fn() { sfcore::trace_switch("MBUI_SWR_VIEWS") },
-    gates_opens: fn() { sfcore::trace_switch("MBUI_OPEN_WHOLE") },
+    reads_ahead: fn() { sfcore::trace_switch("STILLFAIL_PLACES_BAR") },
+    asks_devices: fn() { sfcore::trace_switch("STILLFAIL_DEVICES") },
+    asks_outline: fn() { sfcore::trace_switch("STILLFAIL_OUTLINE") },
+    switches_ahead: fn() { sfcore::trace_switch("STILLFAIL_SWITCH_AHEAD") },
+    asks_station_updates: fn() { sfcore::trace_switch("STILLFAIL_STATION_UPDATES") },
+    asks_station_move: fn() { sfcore::trace_switch("STILLFAIL_STATION_MOVE") },
+    asks_station_workspaces: fn() { sfcore::trace_switch("STILLFAIL_STATION_WORKSPACES") },
+    asks_terminals: fn() { sfcore::trace_switch("STILLFAIL_TERMINALS") },
+    asks_agent_rates: fn() { sfcore::trace_switch("STILLFAIL_AGENT_RATES") },
+    swr_views: fn() { sfcore::trace_switch("STILLFAIL_SWR_VIEWS") },
+    gates_opens: fn() { sfcore::trace_switch("STILLFAIL_OPEN_WHOLE") },
   }
 }
 
@@ -748,7 +799,7 @@ pub fn source() -> sfbase::Source {
 
 ///|
 /// What the core's client tells it before a topic is asked (sfbase's chats_told_before, as src/stillfail's app tells
-/// it), where the run's app did, its trace's head saying so: a chats' list's first window with MBUI_CHATS_WINDOW. A
+/// it), where the run's app did, its trace's head saying so: a chats' list's first window with STILLFAIL_CHATS_WINDOW. A
 /// chat's (`chat.window`) is told whatever the run did, one of the replay's reports (@core.Replay's): its topic is the
 /// same either way, and its tape's answers the run's.
 fn replay_tells(name : String, topic : codec::Json) -> Array[(String, codec::Json)] {
@@ -761,26 +812,26 @@ fn replay_tells(name : String, topic : codec::Json) -> Array[(String, codec::Jso
 
 ///|
 /// What the core's client keeps as it lets go of it (sfbase's topic_kept, as src/stillfail's main has it), where the
-/// run's app did, its trace's head saying so: the lists the places open on with MBUI_HAVE_SAME, Home's own with
-/// MBUI_HOME_SAME, a chat with MBUI_KEEP_CHAT (its last 8 with MBUI_SWR_VIEWS, 4 before), a view's own with
-/// MBUI_SWR_VIEWS, each asked again as that run asked it.
+/// run's app did, its trace's head saying so: the lists the places open on with STILLFAIL_HAVE_SAME, Home's own with
+/// STILLFAIL_HOME_SAME, a chat with STILLFAIL_KEEP_CHAT (its last 8 with STILLFAIL_SWR_VIEWS, 4 before), a view's own with
+/// STILLFAIL_SWR_VIEWS, each asked again as that run asked it.
 fn replay_kept(name : String, params : codec::Json) -> Int {
   // Unconditional security ceiling: sensitive topics never retain kept values regardless of trace switches.
   if sfbase::topic_policy_sensitive(name, params) {
     return 0
   }
-  let views = sfcore::trace_switch("MBUI_SWR_VIEWS")
-  let policy = sfcore::trace_switch("MBUI_TOPIC_POLICY")
+  let views = sfcore::trace_switch("STILLFAIL_SWR_VIEWS")
+  let policy = sfcore::trace_switch("STILLFAIL_TOPIC_POLICY")
   let on = if name == "chat" {
-    sfcore::trace_switch("MBUI_KEEP_CHAT")
+    sfcore::trace_switch("STILLFAIL_KEEP_CHAT")
   } else if name == "status" || name == "doing" {
-    sfcore::trace_switch("MBUI_HOME_DELTA")
+    sfcore::trace_switch("STILLFAIL_HOME_DELTA")
   } else if sfbase::home_lasting_of(name) {
-    sfcore::trace_switch("MBUI_HOME_SAME")
+    sfcore::trace_switch("STILLFAIL_HOME_SAME")
   } else if sfbase::topic_policy_show_kept_by(name, params, views, policy) {
     views
   } else if sfbase::topic_policy_lasting_by(name, params, policy) {
-    sfcore::trace_switch("MBUI_HAVE_SAME")
+    sfcore::trace_switch("STILLFAIL_HAVE_SAME")
   } else {
     policy
   }
@@ -794,15 +845,15 @@ fn replay_kept(name : String, params : codec::Json) -> Int {
 ///|
 /// How many values the core's client keeps of every name together, as the run's app did (sfbase's kept_most_by).
 fn replay_kept_most() -> Int {
-  sfbase::kept_most_by(sfcore::trace_switch("MBUI_SWR_VIEWS"))
+  sfbase::kept_most_by(sfcore::trace_switch("STILLFAIL_SWR_VIEWS"))
 }
 
 ///|
 /// Which topics' values kept are shown at once as they are asked again, as the run's app did: none before
-/// MBUI_SWR_VIEWS (sfbase's topic_shown_kept_params), and never sensitive topics.
+/// STILLFAIL_SWR_VIEWS (sfbase's topic_shown_kept_params), and never sensitive topics.
 fn replay_shown_kept_params(name : String, params : codec::Json) -> Bool {
   !sfbase::topic_policy_sensitive(name, params) &&
-  sfbase::topic_policy_show_kept_by(name, params, sfcore::trace_switch("MBUI_SWR_VIEWS"), sfcore::trace_switch("MBUI_TOPIC_POLICY"))
+  sfbase::topic_policy_show_kept_by(name, params, sfcore::trace_switch("STILLFAIL_SWR_VIEWS"), sfcore::trace_switch("STILLFAIL_TOPIC_POLICY"))
 }
 
 ///|

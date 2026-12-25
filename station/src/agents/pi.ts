@@ -27,12 +27,12 @@ import { mkdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { facts } from "../accounts/catalog.ts";
+import { limitsAt } from "../accounts/catalog.ts";
 import { seesImages } from "../accounts/models.ts";
 import { log } from "../ops/log.ts";
 import { peerHttpBase } from "../tools/http.ts";
 import { type Events, type Replayed, OwnProcessDriver, OwnProcessSession, type TurnState, parseLine } from "./own-process.ts";
-import { PI_KEY, expandRoute, piRoute, profileEnv, profileModel, type PiRoute } from "./profiles.ts";
+import { PI_KEY, expandRoute, piRoute, profileEnv, profileModel, isKimiK3, kimiK3Compat, thinksAdaptively, type PiRoute } from "./profiles.ts";
 import { ultraModel, ultraOf } from "../accounts/ultra.ts";
 import type { RunnerInfo } from "./runner.ts";
 import { cleanEnv, uuid, type OpenOptions } from "./runtime.ts";
@@ -69,27 +69,50 @@ const EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"];
 /// An extension's dialogs, which wait for an answer (the others only tell).
 const DIALOGS = ["select", "confirm", "input", "editor"];
 
+/// Whether a model ID on an OpenAI-compatible gateway (e.g. OpenRouter's `anthropic/claude-opus-5.6` or a gateway's
+/// `claude-opus-5-6`) is an Anthropic Claude model, which needs explicit `cache_control` markers for prompt caching.
+/// Pi's `openai-completions` auto-detection only sets `cacheControlFormat: "anthropic"` when `model.provider === "openrouter"`,
+/// never for our registered `"stillfail"` provider.
+function isAnthropicModel(model: string): boolean {
+  const m = model.toLowerCase();
+  return m.startsWith("anthropic/") || m.startsWith("claude-") || m.includes("/claude-") || m.includes(".claude-");
+}
+
 /// The provider as Pi's `registerProvider` takes it, for a profile's route and the session's model: its window and most
-/// output as the model catalog says them (Pi knows nothing of a model on a provider of its own), images where the model
+/// output as its provider and the model catalog say them (Pi knows nothing of a model on a provider of its own), images where the model
 /// reads them, and the profile's effort taken (a model Pi has no entry for is taken as one without reasoning). As
-/// DeepSeek Harness's (dsh.ts `dshSetup`), the instructions go as "system" on an OpenAI protocol anywhere but OpenAI's
-/// own API: a gateway refuses the "developer" role (FB-7).
+/// DeepSeek Harness's (dsh.ts `dshSetup`), the instructions go as "system" and `store` is omitted on an OpenAI
+/// protocol anywhere but OpenAI's own API: gateways refuse the "developer" role (FB-7), and endpoints such as Google
+/// Gemini's OpenAI-compatible API reject the `store` field with HTTP 400. `compat` goes on the model entry itself
+/// because Pi's `registerProvider` (`extensionModelFromDefinition`) copies model fields directly and ignores
+/// provider-level `compat`.
 export function piProvider(route: PiRoute, model: string, effort: string | undefined, sessionRoute: string): Json {
-  const known = facts(model);
-  const window = known?.context;
-  const output = known?.output;
+  const { context: window, output } = limitsAt(model, route.baseURL);
+  const compat: Json = {};
+  if (route.api === "anthropic-messages") {
+    if (thinksAdaptively(model)) compat.forceAdaptiveThinking = true;
+  } else if (!openaiOwn(route.baseURL)) {
+    compat.supportsDeveloperRole = false;
+    compat.supportsStore = false;
+  }
+  if (route.api === "openai-completions" && isAnthropicModel(model)) {
+    compat.cacheControlFormat = "anthropic";
+  }
+  const k3 = route.api === "openai-completions" && isKimiK3(model);
+  if (k3) Object.assign(compat, kimiK3Compat(effort));
   const entry: Json = {
     id: model,
     name: model,
-    reasoning: effort !== undefined,
+    // (a K3 always reasons, and pi-ai gives reasoning back only for a model said to)
+    reasoning: effort !== undefined || k3,
     input: seesImages(model) ? ["text", "image"] : ["text"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     ...(window !== undefined && Number.isInteger(window) && window > 0 ? { contextWindow: window } : {}),
     ...(output !== undefined && Number.isInteger(output) && output > 0 && (window === undefined || output < window) ? { maxTokens: output } : {}),
+    ...(Object.keys(compat).length > 0 ? { compat } : {}),
   };
   const provider: Json = { name: route.name, baseUrl: route.baseURL, api: route.api, apiKey: `$${PI_KEY}`, models: [entry] };
   if (route.headers) provider.headers = expandRoute(route.headers, sessionRoute);
-  if (route.api !== "anthropic-messages" && !openaiOwn(route.baseURL)) provider.compat = { supportsDeveloperRole: false };
   return provider;
 }
 

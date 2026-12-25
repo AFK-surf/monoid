@@ -11,6 +11,7 @@ import { BUILD_DAYS, buildFrom, CommaStats, statsRowsOf } from "../src/comma/sta
 import { pionBinary } from "../src/read/mb-reader.ts";
 import { Store } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const DAY = 86_400_000;
 const quiet = () => () => {};
@@ -30,7 +31,7 @@ test("a build after midnight reads its whole span", () => {
 });
 
 const binary = pionBinary();
-test("the reader answers a build's whole span at once: this morning's spending is read, not taken for gone", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("the reader answers a build's whole span at once: this morning's spending is read, not taken for gone", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "comma-usage-span-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const reader = readersOf(data, binary);

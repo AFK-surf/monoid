@@ -1,0 +1,21 @@
+// Pure Pion unit tests for D12 carry temporary filename filtering (`is_carry_tmp_name`).
+// Full on-disk `carry_gather` + `carry_place` + `aside` near-255-byte filename tests live in
+// `pion/station-host/host_upkeep/src/carry_long_name_test.pion` where `libstillfail_shell.a` & SQLite link.
+
+test "D12 is_carry_tmp_name matches .sf-carry-*.tmp and ignores normal filenames" {
+  if !is_carry_tmp_name(".sf-carry-deadbeef.tmp") {
+    panic("expected .sf-carry-deadbeef.tmp to match")
+  }
+  if !is_carry_tmp_name(".sf-carry-01234567.tmp") {
+    panic("expected .sf-carry-01234567.tmp to match")
+  }
+  if is_carry_tmp_name("normal.txt") {
+    panic("normal.txt must not match")
+  }
+  if is_carry_tmp_name(".sf-carry-deadbeef.txt") {
+    panic("wrong suffix must not match")
+  }
+  if is_carry_tmp_name("foo.sf-carry-deadbeef.tmp") {
+    panic("non-prefix must not match")
+  }
+}

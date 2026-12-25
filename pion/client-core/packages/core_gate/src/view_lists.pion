@@ -1,0 +1,337 @@
+// Count and group reads across both windows. Each cold comparison starts on the untouched seed,
+// then opens a separate query-only connection on a backup of the committed database.
+import "base_codec"
+import "protocol"
+
+struct ListProbe {
+  s : gate_session::ViewWorkSession
+  scale : base_codec::Json
+  run : base_codec::Json
+  seed : Bytes
+  path : String
+  held : Map[Int, base_codec::Json]
+  mut elapsed : Int
+}
+
+fn list_run(x : base_codec::Json, wider : Bool) -> base_codec::Json {
+  let run = get_arr(x, "runs")[0]
+  let asked : Array[base_codec::Json] = []
+  for a in get_arr(run, "asked") {
+    let k = j_s(a, "name")
+    if k == "chats grouped" && wider {
+      let n = if j_get(a, "windowRows") is base_codec::Json::Null { 26 } else { j_i(a, "windowRows") }
+      // Reach the unclassified group below the folders.
+      asked.push(patch(a, [("windowRows", ji(n + 40))]))
+    } else if k == "chats" || k == "chats grouped" { asked.push(a)
+    }
+  }
+  patch(run, [("asked", jarr(asked)), ("long", jb(true)), ("initialEntries", jobj([("entries", jarr([]))]))])
+}
+
+fn summary_read(q : String, kind : String) -> Bool {
+  if q.starts_with("SELECT json_group_array(json_array(st, proj, cn, run, ask, done, latest, alert, active, st_run))") { return kind == "groups" || kind == "counts" }
+  if !q.starts_with("SELECT ") { return false }
+  if q.starts_with("SELECT b.station, sum(b.n), sum(b.run) FROM chat_counts AS b") || q.contains("SELECT count(*),sum(c.state IS 'run')") { return kind == "counts" }
+  if q.contains("FROM chat_ws_counts AS b") { return kind == "groups" }
+  if q.starts_with("SELECT json_group_array(json_array(b.station,") && q.contains("FROM chat_counts AS b") { return kind == "groups" }
+  if q.contains("SELECT count(*),sum(t.state IS 'run')") { return kind == "tagCounts" }
+  if q.starts_with("SELECT json_group_array(json_array(st, proj, cn, run, ask, done, latest, alert, active))") { return kind == (if q.contains("FROM chat_tag AS t") { "tagGroups" } else { "groups" }) }
+  false
+}
+
+fn summaries(gs : gate_session::GateSql, kind : String) -> Bool {
+  for t in gs.trace.unwrap_or([]) { if summary_read(t.0, kind) { return true } }
+  false
+}
+
+fn counted_stations(gs : gate_session::GateSql, kind : String) -> Result[Map[String, Bool], String] {
+  let out : Map[String, Bool] = Map::new()
+  for t in gs.trace.unwrap_or([]) {
+    if summary_read(t.0, kind) {
+      for a in as_arr(decoded(as_text(t.1[0]))?) { out.set(as_text(a), true) }
+    }
+  }
+  Ok(out)
+}
+
+fn ListProbe::apply(self : ListProbe, fs : Array[base_codec::Json]) -> Unit {
+  for f in fs {
+    let id = j_i(f, "id")
+    self.held.set(id, held_after(self.held.get(id).unwrap_or(base_codec::json_null()), [f]))
+  }
+}
+
+fn ListProbe::change(self : ListProbe, st : String, name : String, body : base_codec::Json) -> Result[Array[base_codec::Json], String] {
+  let fs = view_update(self.s, "stationEvent", event(st, name, body))?
+  self.elapsed += 1000
+  self.apply(fs)
+  Ok(fs)
+}
+
+fn ListProbe::visible(self : ListProbe, id : base_codec::Json, a : Bool, b : Bool) -> Result[Unit, String] {
+  for pair in [(101, a), (103, b)] {
+    ensure(encoded(self.held.get(pair.0).unwrap_or(jobj([]))).contains(encoded(id)) == pair.1, "window " + pair.0.to_string() + " " + encoded(id))?
+  }
+  Ok(())
+}
+
+fn unsubscribe(id : Int) -> base_codec::Json { jobj([("id", ji(id)), ("unsubscribe", jb(true))]) }
+
+fn list_control(w : World, p : ListProbe, items : Array[base_codec::Json], ids : Array[Int], fresh : Bool) -> Result[Unit, String] {
+  let gs = vw_db(w, p.path + ".boot", p.seed)?
+  let cold = view_setup(gs, p.scale, patch(p.run, [("asked", jarr([]))]))?.s
+  let _ = cold.advance(p.elapsed)?
+  ensure(!p.s.gs.in_transaction(), "writer still open")?
+  let copy = gate_session::GateSql::open(":memory:")?
+  match copy.db.backup_from(p.s.gs.db) {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  copy.exec("PRAGMA query_only=ON")?
+  gs.clear_stmts()
+  let boot = gs.db
+  gs.db = copy.db
+  copy.db = boot
+  copy.close()
+  cold.db.invalidate_caches()
+  for i in 0..<items.length() {
+    let sub = j_get(items[i], "subscribe")
+    let rows = j_get(items[i], "windowRows")
+    let id = 101 + 2 * i
+    if !(rows is base_codec::Json::Null) {
+      let params = patch(omit(sub, "topic"), [("rows", rows)])
+      let _ = cold.wire(jobj([("id", ji(id - 1)), ("call", js("chats.window")), ("params", params)]))?
+    }
+    gs.trace = Some([])
+    let value = first_value(cold.wire(subscribe(id, sub))?, id)
+    let tag = has(sub, "tag")
+    ensure(summaries(gs, if tag { "tagCounts" } else { "counts" }), "control counts")?
+    // (the Arc list's folders read of its counts: no project groups' sums)
+    let expected = p.held.get(ids[i]).unwrap_or(base_codec::json_null())
+    ensure(!(value is base_codec::Json::Null) && protocol::json_equal(expected, value), "cold list " + id.to_string() + " at " + p.elapsed.to_string())?
+  }
+  ensure(first_int(gs, "SELECT total_changes()", [])? == 0, "control wrote")?
+  cold.close()
+  if fresh {
+    for i in 0..<items.length() {
+      let id = p.s.id()
+      let value = first_value(p.s.wire(subscribe(id, j_get(items[i], "subscribe")))?, id)
+      ensure(protocol::json_equal(value, p.held.get(ids[i]).unwrap_or(jobj([]))), "fresh list")?
+      let _ = p.s.wire(unsubscribe(id))?
+    }
+  }
+  Ok(())
+}
+
+fn list_fresh(w : World, p : ListProbe) -> Result[Unit, String] { list_control(w, p, get_arr(p.run, "asked"), [101, 103], true) }
+
+fn check_running(gs : gate_session::GateSql, st : String, row : base_codec::Json, process : String) -> Result[Unit, String] {
+  let n = first_int(gs, "SELECT running FROM chat WHERE station=? AND archived=0 AND id=?", [js(st), j_get(row, "id")])?
+  ensure_eq_int(n, if process == "running" { 1 } else { 0 }, "running " + st)
+}
+
+fn with_agent(row : base_codec::Json, process : String) -> base_codec::Json {
+  patch(row, [("agents", jarr([jobj([("key", j_get(row, "id")), ("process", js(process))])]))])
+}
+
+fn list_edges(w : World, p : ListProbe, body : base_codec::Json) -> Result[Unit, String] {
+  let gs = p.s.gs
+  let s = p.s
+  let st = j_s(p.scale, "chatStation")
+  let base = j_i64(p.scale, "base")
+  let mut peer = ""
+  for address in get_str_arr(p.scale, "up") {
+    if address != st { peer = address
+      break }
+  }
+  let insert = jobj([("id", js("other-list-row")), ("thread", ji(97001)), ("tags", jarr([js("probe")])), ("project", js("p")),
+    ("agents", jarr([])), ("lastActiveAt", ji64(base + 1L))])
+  gs.trace = Some([])
+  for process in ["running", "cold"] {
+    for pair in [(st, body), (peer, insert)] {
+      let row = with_agent(pair.1, process)
+      let _ = p.change(pair.0, "chat-shared", row)?
+      check_running(gs, pair.0, row, process)?
+    }
+  }
+  ensure(!summaries(gs, "counts") && !summaries(gs, "groups"), "multi-station recount")?
+  list_fresh(w, p)?
+  gs.trace = Some([])
+  let _ = p.change(peer, "pin", jobj([("session", j_get(insert, "id")), ("at", ji64(base))]))?
+  let pinned = counted_stations(gs, "counts")?
+  ensure(pinned.length() == 1 && pinned.contains(peer), "pinned station")?
+  list_fresh(w, p)?
+  for gap in [false, true] {
+    if gap {
+      let removed = gs.run("DELETE FROM chat WHERE station=? AND archived=0 AND id=(SELECT id FROM chat WHERE station=? AND archived=0 AND coalesce(hidden,0)=0 AND coalesce(led,0)=0 ORDER BY last_active,id LIMIT 1)", [js(st), js(st)])?
+      s.db.invalidate_caches()
+      ensure_eq_int(removed, 1, "untracked deletion")?
+    }
+    gs.trace = Some([])
+    let _ = p.change(peer, "chat-shared",
+      jobj([("id", js("archive-only")), ("archived", jb(true)), ("agents", jarr([])), ("title", js(if gap { "second" } else { "first" }))]))?
+    ensure(counted_stations(gs, "counts")?.contains(st) == gap, "untracked station")?
+    list_fresh(w, p)?
+  }
+  gs.exec("UPDATE chat SET json=json WHERE json_type(json,'$.tags')='array';DELETE FROM meta WHERE key='chat_tag_rebuild'")?
+  let sub = patch(j_get(get_arr(p.run, "asked")[1], "subscribe"), [("tag", js("probe")), ("project", js("p"))])
+  for partial in [false, true] {
+    if partial {
+      gs.exec("INSERT OR REPLACE INTO meta(key,value) VALUES ('chat_tag_rebuild','1')")?
+      let _ = gs.run("DELETE FROM chat_tag WHERE station=? AND id=?", [js(peer), j_get(insert, "id")])?
+    }
+    s.db.invalidate_caches()
+    let id = s.id()
+    gs.trace = Some([])
+    let begin = s.wire(subscribe(id, sub))?
+    p.apply(begin)
+    ensure(summaries(gs, "tagCounts"), "cold tag counts")?
+    ensure(encoded(first_value(begin, id)).contains("other-list-row") != partial, "tag index")?
+    let items = [jobj([("subscribe", sub), ("windowRows", base_codec::json_null())])]
+    list_control(w, p, items, [id], false)?
+    gs.trace = Some([])
+    let _ = p.change(peer, "chat-shared", with_agent(insert, if partial { "cold" } else { "running" }))?
+    for k in ["tagCounts", "tagGroups"] {
+      let tags = counted_stations(gs, k)?
+      ensure(tags.length() == if partial { 1 } else { 0 } && tags.contains(peer) == partial, k + " refresh")?
+    }
+    list_control(w, p, items, [id], true)?
+    ensure(encoded(p.held.get(id).unwrap_or(jobj([]))).contains("other-list-row"), "updated tag")?
+    let _ = s.wire(unsubscribe(id))?
+  }
+  for inside in [false, true] {
+    let id = js(if inside { "delete-inside" } else { "delete-outside" })
+    let row = jobj([("id", id), ("thread", ji(97003)), ("agents", jarr([])), ("lastActiveAt", ji64(if inside { base + 50000L } else { 1L }))])
+    let _ = p.change(st, "chat-shared", if inside { with_agent(row, "running") } else { row })?
+    p.visible(id, inside, inside)?
+    gs.trace = Some([])
+    let _ = p.change(st, "chat-shared-removed", jobj([("id", id)]))?
+    let mut windows = 0
+    for t in gs.trace.unwrap_or([]) {
+      let q = t.0.replace("c.", "").replace("t.", "").replace(" ", "")
+      // (a grouped window says each group's rows as one JSON array: `chat_groups_json.pion`)
+      let grouped = q.starts_with("SELECTg.key,(SELECTjson_group_array(CASEWHENpinned_atISNOTNULLTHENjson_array(station,id,last_active,")
+      if (grouped || q.starts_with("SELECTstation,archived,id,pinned_at,last_active,ord")) && t.0.contains("ORDER BY") && t.0.contains("LIMIT") { windows += 1 }
+    }
+    // The Arc list's window refills once, as the flat list's does.
+    ensure_eq_int(windows, if inside { 2 } else { 0 }, "refills")?
+    p.visible(id, false, false)?
+    list_fresh(w, p)?
+  }
+  Ok(())
+}
+
+fn list_counts(w : World, path : String, x : base_codec::Json, seed : Bytes, factor : Int) -> Result[Unit, String] {
+  let gs = vw_db(w, path, seed)?
+  let st = j_s(x, "chatStation")
+  let n = first_int(gs, "SELECT count(*) FROM chat WHERE station = ?", [js(st)])?
+  let _ = gs.run("WITH RECURSIVE ids(i) AS (SELECT 1 WHERE ?1 > 0 UNION ALL SELECT i+1 FROM ids WHERE i < ?1) INSERT INTO chat (station, id, archived, ord, json) SELECT ?2, 'extra-'||i, 0, i, json_object('id', 'extra-'||i, 'agents', json_array()) FROM ids", [ji((factor - 1) * n), js(st)])?
+  let mut body = chat_row(gs, st, ji(2009))?
+  ensure(j_s(get_arr(body, "agents")[0], "process") == "running", "running row")?
+  let run = list_run(x, true)
+  gs.trace = Some([])
+  let rig = view_setup(gs, x, run)?
+  let s = rig.s
+  let p = ListProbe::{ s, scale: x, run, seed, path, held: Map::new(), elapsed: 0 }
+  p.apply(rig.first)
+  p.apply(rig.tail)
+  // (the Arc list's folders counted of the list's own counts: no project groups' sums to read)
+  ensure(s.ids.length() == 2 && summaries(gs, "counts"), "cold summaries")?
+  // (the Arc list's window, wider, reaches the chat below the list by time's)
+  p.visible(j_get(body, "id"), false, true)?
+  for process in ["cold", "running", "cold"] {
+    base_codec::json_obj_set(fields(get_arr(body, "agents")[0]), "process", js(process))
+    if process == "running" { body = patch(body, [("lastActiveAt", ji64(j_i64(x, "base") + 20000L))]) }
+    gs.trace = Some([])
+    let fs = p.change(st, "chat-shared", body)?
+    for k in ["counts", "groups", "tagCounts", "tagGroups"] { ensure(!summaries(gs, k), "recomputed " + k)? }
+    check_running(gs, st, body, process)?
+    let inside = j_i64(body, "lastActiveAt") > j_i64(x, "base")
+    p.visible(j_get(body, "id"), inside, true)?
+    ensure(frames_of(fs, 103).length() > 0 && (!inside || frames_of(fs, 101).length() > 0), "window changes")?
+    list_fresh(w, p)?
+  }
+  if factor == 1 { list_edges(w, p, body)? }
+  s.close()
+  Ok(())
+}
+
+fn list_render(w : World, path : String, one : base_codec::Json, seed : Bytes, n : Int) -> Result[Unit, String] {
+  let x = decoded(encoded(one))?
+  let st = j_s(x, "chatStation")
+  let gs = vw_db(w, path, seed)?
+  let stations = get_arr(j_get(x, "wsView"), "stations")
+  for i in stations.length()..<n {
+    let id = js("extra-" + i.to_string())
+    stations.push(patch(stations[1], [("id", id), ("name", id)]))
+    let address = js("ws/" + as_text(id))
+    get_arr(x, "up").push(address)
+    let _ = gs.run("INSERT INTO station(address,kind,json,confirmed) SELECT ?,kind,json,confirmed FROM station WHERE address=? AND kind='overview'", [address, js(st)])?
+  }
+  let body = chat_row(gs, st, ji(2009))?
+  gs.trace = Some([])
+  let rig = view_setup(gs, x, list_run(x, false))?
+  let s = rig.s
+  ensure(s.ids.length() == 2 && s.ids.get(101) == Some("chats") && s.ids.get(103) == Some("chats grouped"), "list subscriptions")?
+  let seen : Map[Int, Bool] = Map::new()
+  for f in rig.first {
+    if has(f, "value") {
+      let id = j_i(f, "id")
+      ensure(s.ids.contains(id) && !seen.contains(id), "first list frames")?
+      seen.set(id, true)
+    }
+  }
+  ensure(seen.length() == 2, "both windows")?
+  let expected : Map[String, Bool] = Map::new()
+  for a in stations { expected.set("ws/" + j_s(a, "id"), true) }
+  ensure(expected.length() == n, "station count")?
+  let part = "SELECT part IS NOT NULL, part FROM station_part"
+  let listed = "SELECT 1 FROM list WHERE station = ? AND list = 'chats'"
+  let parts : Map[String, Bool] = Map::new()
+  let marks : Array[base_codec::Json] = []
+  let mut reads = 0
+  for t in gs.trace.unwrap_or([]) {
+    if t.0.starts_with(part) {
+      let key = as_text(t.1[0])
+      ensure(expected.contains(key) && !parts.contains(key), "part " + key)?
+      parts.set(key, true)
+    }
+    if t.0 == listed {
+      marks.push(t.1[0])
+      reads += 1
+    }
+    if t.0 == "SELECT station FROM list WHERE station IN (SELECT value FROM json_each(?1)) AND list = ?2" && as_text(t.1[1]) == "chats" {
+      append_frames(marks, as_arr(decoded(as_text(t.1[0]))?))
+      reads += 1
+    }
+  }
+  ensure(marks.length() == n && reads <= 2, "list marker reads")?
+  for a in marks {
+    ensure(expected.contains(as_text(a)), "marker " + encoded(a))?
+    expected.remove(as_text(a))
+  }
+  for process in ["cold", "running"] {
+    base_codec::json_obj_set(fields(get_arr(body, "agents")[0]), "process", js(process))
+    gs.trace = Some([])
+    let fs = view_update(s, "stationEvent", event(st, "chat-shared", body))?
+    // (a chat past both windows here: nothing either list shows changes, so nothing is told; what its change reads is
+    // held below)
+    let _ = fs
+    let rows : Array[base_codec::Json] = []
+    for t in gs.trace.unwrap_or([]) {
+      ensure(!t.0.starts_with(part), "reread station part")?
+      if t.0 == listed { rows.push(t.1[0]) }
+    }
+    ensure(protocol::json_equal(jarr(rows), jarr([js(st)])), "one station before write")?
+  }
+  s.close()
+  Ok(())
+}
+
+fn view_lists(w : World, dir : String, x : base_codec::Json, seed : Bytes) -> Result[Unit, String] {
+  for n in [1, 3, 10] { list_counts(w, dir + "/counts" + n.to_string(), x, seed, n)? }
+  io_println(w, "ok 5 - chat counts inside and outside both windows")
+  for n in [5, 15] { list_render(w, dir + "/render" + n.to_string(), x, seed, n)? }
+  io_println(w, "ok 6 - station parts and list markers")
+  Ok(())
+}

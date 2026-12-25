@@ -1,0 +1,156 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "ui"
+
+// The forms a real core says as structs (a mark in the value's place, its struct beside it): the add-profile pages, a
+// connect's two tokens and a station's variables draw them and ask the core as they do of a made-up core's JSON.
+
+///|
+/// `topic` said as `view` by its mark while `run` goes, over what the made-up core says of the rest; the calls made
+/// kept in `calls`, answered as the made-up core does.
+fn form_marked(topic : String, view : core_bus::TypedView, calls : Array[(String, codec::Json)], run : ((sfbase::Source) -> sfbase::Source) -> Unit) -> Unit {
+  let mark = codec::Json::String("view 1")
+  let was = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) { if physical_equal(v, mark) { Some(view) } else { was(v) } }
+  run(fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      let got = base.topic(name, params).get().snapshot()
+      if name == topic { sfbase::Topic::{ ..got, value: Some(mark), error: None } } else { got }
+    }, call: fn(name, params, done) {
+      calls.push((name, params))
+      (base.call)(name, params, done)
+    } }
+  })
+  sfbase::chats_typed_lookup.v = was
+}
+
+///|
+/// The inputs of the calls of `name` in `calls`, as they go.
+fn form_asked(calls : Array[(String, codec::Json)], name : String) -> String {
+  collections::arr_map(collections::arr_filter(calls, fn(c) { c.0 == name }), fn(c) { c.1.stringify() }).join(" ")
+}
+
+///|
+fn form_draws(t : ui::Tester, at : String, words : Array[String]) -> Unit {
+  t.draw()
+  for w in words {
+    if t.find(w).is_none() { panic(at + ": " + w + " is not drawn: " + cw_words(t)) }
+  }
+}
+
+///|
+/// The add-profile pages at `flow`: `seen` drawn, then what `press` asks of the core (`asked`, in calls of `name`).
+fn np_said(flow : core_bus::TypedProfileFlow, seen : Array[String], press : (ui::Tester) -> Unit, name : String, asked : String) -> Unit {
+  let calls : Array[(String, codec::Json)] = []
+  form_marked("profileFlow", core_bus::TypedView::ProfileFlow(flow), calls, fn(over) {
+    let t = setting_tester(.NewProfile("ws1/st1"), 1280.0, over=over)
+    t.run_for(ui::move_most_ms)
+    form_draws(t, flow.title, seen)
+    press(t)
+    t.run_for(ui::move_most_ms)
+  })
+  let got = form_asked(calls, name)
+  if asked != "" && !got.contains(asked) { panic(flow.title + ": " + asked + " is not asked by " + name + ": " + got) }
+}
+
+///|
+test "new profile: every step draws and asks what the core says as a struct" {
+  let kimi = settings::profile_flow_tile("kimi", "Kimi", "", "kimi")
+  let claude = settings::profile_flow_tile("anthropic", "Anthropic", "claude", "anthropic")
+  let blank = core_bus::TypedProfileFlow::blank()
+  let group = core_bus::TypedProviderGroup::{ id: "labs", title: "Some labs", providers: core_bus::Rows::of([kimi, claude]) }
+  np_said({ ..blank, step: "pick", title: "Pick one", hint: "Any of them", groups: core_bus::Rows::of([group]) }, ["Pick one", "Any of them", "Some labs", "Kimi", "Anthropic"], fn(t) { t.tap_text("Kimi") }, "profile.flow.edit", "{\"provider\":\"kimi\"}")
+  let ways = [core_bus::TypedFlowChoice::{ id: "plan", title: "A plan", hint: "Signed in" }, core_bus::TypedFlowChoice::{ id: "key", title: "A key", hint: "Paid by use" }]
+  np_said({ ..settings::profile_flow_connect(claude, ""), step: "method", method: None, title: "Which way", choices: core_bus::Rows::of(ways) }, ["Which way", "A plan", "Paid by use"], fn(t) { t.tap_text("A key") }, "profile.flow.edit", "{\"method\":\"key\"}")
+  let options = fn(a : String, b : String) { core_bus::Rows::of([core_bus::TypedFlowOption::{ id: a, label: "At " + a }, core_bus::TypedFlowOption::{ id: b, label: "At " + b }]) }
+  let keyed = {
+    ..settings::profile_flow_connect(kimi, "key"), title: "With a key", regions: options("cn", "global"), region: Some("cn"),
+    protocols: options("openai", "anthropic"), protocol: Some("openai"), show_key: true, key_label: "The key", error: Some("Not let in"),
+    can_submit: true, submit_label: "Check it", uses_line: "Good for Pi",
+  }
+  np_said(keyed, ["With a key", "At cn", "At anthropic", "The key", "Not let in", "Good for Pi"], fn(t) { t.tap_text("At global") }, "profile.flow.edit", "{\"region\":\"global\"}")
+  np_said(keyed, [], fn(t) { t.tap_text("Check it") }, "profile.flow.submit", "\"station\":\"ws1/st1\"")
+  np_said({ ..keyed, can_submit: false }, ["Check it"], fn(t) {
+    if !t.get(.Button, label="Check it").disabled { panic("a form not ready is not sent") }
+  }, "profile.flow.submit", "")
+  let sign_in = core_bus::TypedFlowSignIn::{ runtime: Some("claude"), service: None, access: Some("claude-team"), plan: None, provider: "Claude", kind: "claude" }
+  let plan = { ..settings::profile_flow_connect(claude, "plan"), title: "With a plan", sign_in: Some(sign_in), uses_line: "Good for Claude Code" }
+  np_said(plan, ["With a plan", "Good for Claude Code"], fn(_) { }, "login.new", "\"access\":\"claude-team\"")
+  // (the runtime not installed yet: that first, no sign-in begun)
+  let calls : Array[(String, codec::Json)] = []
+  let install = core_bus::TypedInstall::{ runtime: "claude", state: "installing", title: "Install Claude Code", detail: None, note: Some("Nearly there"), action: Some("Install now"), percent: Some(40.0) }
+  form_marked("profileFlow", core_bus::TypedView::ProfileFlow({ ..plan, install: Some(install) }), calls, fn(over) {
+    let t = setting_tester(.NewProfile("ws1/st1"), 1280.0, over=over)
+    form_draws(t, "installing", ["Install Claude Code", "Nearly there", "Install now"])
+    if t.all(.ProgressBar).length() != 1 { panic("how far the install has gone is not drawn") }
+    t.tap_text("Install now")
+  })
+  if form_asked(calls, "login.new") != "" { panic("a sign-in begun before its runtime is installed") }
+  if !form_asked(calls, "software.update").contains("\"id\":\"claude\"") { panic("the install is not asked: " + form_asked(calls, "software.update")) }
+}
+
+///|
+/// A part of a page on the made-up core, as `station_part_tester` draws it, everything kept across runs begun again.
+fn form_core(over : (sfbase::Source) -> sfbase::Source) -> settings::Core {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  sfbase::settings_core(over(sffixture::fixture("settings")), rig_workspace)
+}
+
+///|
+test "a connect's tokens: whom they were checked as and what is wrong drawn of the core's struct, gone as they are typed over" {
+  let calls : Array[(String, codec::Json)] = []
+  let who = core_bus::TypedSlackVerified::{ team: "Example team", bot_name: "Example bot" }
+  let form = { ..core_bus::TypedTokenForm::blank(), verified: Some(who), errors: core_bus::Rows::of(["first wrong", "second wrong"]), ready: true }
+  form_marked("slackTokens", core_bus::TypedView::SlackTokens(form), calls, fn(over) {
+    let core = form_core(over)
+    let tk = slack_tokens_draft(core, "ws1/st1", "typed", "", "", "f", fn(_, go) { go() })
+    let t = station_part_tester(fn(p) { token_fields_node(p, core, tk) }, w=390.0, h=600.0, platform=1)
+    let checked = sf::t("web-main.slack.verified", args=[("team", "Example team"), ("bot", "Example bot")])
+    form_draws(t, "tokens", [checked, "• first wrong", "• second wrong"])
+    if !tokens_ready(core, tk) { panic("tokens the core can check are not ready") }
+    tk.app.set("xapp-example")
+    t.run_for(ui::move_most_ms)
+    if t.find(checked) is Some(_) { panic("tokens typed over are still said checked") }
+    tokens_drop(core, "typed")
+  })
+  if !form_asked(calls, "slack.tokens.edit").contains("{\"appToken\":\"xapp-example\"}") { panic("what is typed is not told: " + form_asked(calls, "slack.tokens.edit")) }
+  if form_asked(calls, "slack.tokens.drop") == "" { panic("the draft is not let go") }
+}
+
+///|
+test "a station's variables: the core's struct in the field, a wrong line said and never saved, a right one saved" {
+  let line = fn(problem : Option[String]) { core_bus::TypedEnvLine::{ problem, error: problem is Some(_) } }
+  for wrong in [true, false] {
+    let calls : Array[(String, codec::Json)] = []
+    let form = core_bus::TypedAgentEnvForm::{
+      text: "E2E_A=1\nE2E_B", dirty: true, pending: false, lines: core_bus::Rows::of([line(None), line(if wrong { Some("no value") } else { None })]),
+      errors: if wrong { 1 } else { 0 },
+    }
+    form_marked("agentEnvForm", core_bus::TypedView::AgentEnvForm(form), calls, fn(over) {
+      let core = form_core(over)
+      let field = ui::Field::new()
+      let t = station_part_tester(fn(p) { station_env_editor_node(p, core, "ws1/st1", field) }, w=390.0, h=600.0, platform=1)
+      t.draw()
+      if field.text() != form.text { panic("the field does not hold the core's words: " + field.text()) }
+      let said = sf::t("web-pages.stations.agentEnvLine", args=[("line", "2"), ("problem", "no value")])
+      if (t.find(said) is Some(_)) != wrong { panic("the second line's problem: " + cw_words(t)) }
+      let save = t.get(.Button, label=sf::t("common.save"))
+      if save.disabled != wrong { panic("a draft with a wrong line is saved, or a right one is not") }
+      if !wrong { t.tap_text(sf::t("common.save")) }
+      t.tap_text(sf::t("common.cancel"))
+      t.draw()
+    })
+    if (form_asked(calls, "agentEnv.form.save") != "") == wrong { panic("saved: " + form_asked(calls, "agentEnv.form.save")) }
+    if !form_asked(calls, "agentEnv.form.edit").contains("{\"reset\":true}") { panic("cancel does not go back to the station's") }
+  }
+}

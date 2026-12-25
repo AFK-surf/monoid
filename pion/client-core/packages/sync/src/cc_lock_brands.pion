@@ -1,12 +1,10 @@
-// The `lock` topic's word on the two products' apps, 1:1 with `client/core-ts/src/views/lock.ts` `lockView`'s
-// `mixedBrands` / `monoidHint` and `monoidLockOrigin`, and `client/core-ts/src/prefs.ts` `deviceLabelMatch` /
-// `deviceBrand`: the viewer's own devices in safe mode of both still.fail and monoid (`mixedBrands`: 设置 › 安全 says not
-// to mix them), and, on a still.fail client alone, why it may move to monoid (`monoidHint`: `mixed` where the viewer
-// already has a monoid device, here or on their own lock; `workspace` where this workspace's safe mode or a station of
-// it is already monoid's).
+// The product a device's name says it is of (`deviceLabelMatch` / `deviceBrand` of `client/core-ts/src/prefs.ts`), and
+// what the `lock` topic says of the two products: `legacyOrigin` (its owner may switch the workspace to monoid) and, on
+// a still.fail client alone, `monoidHint` (the workspace was switched, so its people may move to monoid's app).
 
 import "base_codec"
 import "i18n"
+import "lock"
 import "sql"
 import "store"
 import "form"
@@ -30,70 +28,74 @@ pub fn device_brand(label : String) -> Option[String] {
   }
 }
 
-/// `monoidLockOrigin`: the first public origin a workspace's safe mode pins is monoid's.
-fn monoid_lock_origin(origins : Array[String]) -> Bool {
-  for raw in origins {
-    match public_origin(trim_slashes(raw)) {
-      Some(m) => return m == MONOID_ORIGIN
-      None => ()
+/// Only name a product recognized in an approver label. A name is a hint, never proof of trust.
+fn ClientCore::restart_old_app(self : ClientCore, dialled : Array[lock::PersonDevice]) -> Option[String] {
+  let current = i18n::product_of(self.cloud_origin).name
+  // An empty try can still have approvers on the account's latest read.
+  let candidates = if dialled.is_empty() { self.personal_approvers() } else { dialled }
+  for d in candidates {
+    match device_brand(d.label) {
+      Some(old) if old != current => return Some(old)
+      _ => ()
     }
   }
-  false
+  None
 }
 
-/// A station's cloud as its overview says it where it is not removed from it (`schema.ts` `overviewOriginOf`, the
-/// overview as the station said it).
-fn ClientCore::station_origin(self : ClientCore, address : String) -> Option[String] {
-  match store::station_origins(self.db).get(address) {
-    Some((_, o)) => Some(o)
+fn ClientCore::restart_app_hint(self : ClientCore, dialled : Array[lock::PersonDevice]) -> Option[String] {
+  match self.restart_old_app(dialled) {
+    Some(old) => Some(i18n::tr(self.lang, "core-misc.lock.restartAppHint", [("old", old)]))
     None => None
   }
 }
 
-// A roster entry without an overview has no origin. Apply the same scope and membership
-// rules as station_briefs_for_scope without rebuilding every brief and its link state.
-fn ClientCore::has_monoid_station(self : ClientCore, ws : String) -> Bool {
-  if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() { return false }
-  if ws != "" && !self.can_read_workspace(ws) { return false }
-  let origins = store::station_origins(self.db)
-  let prefix = ws + "/"
-  for address in origins.keys() {
-    if ws != "" && !address.starts_with(prefix) &&
-    !(ws == self.workspace && address == self.station && !address.contains("/")) { continue }
-    if !self.can_read_station(address) { continue }
-    match origins.get(address) {
-      Some((_, o)) if public_origin(trim_slashes(o)) == Some(MONOID_ORIGIN) => return true
-      _ => ()
+fn ClientCore::restart_app_dialog_lead(self : ClientCore, dialled : Array[lock::PersonDevice]) -> Option[String] {
+  match self.restart_old_app(dialled) {
+    Some(old) => Some(i18n::tr(self.lang, "core-misc.lock.restartAppDialogLead", [("old", old)]))
+    None => None
+  }
+}
+
+/// Which of the two products the first public origin of `origins` is of, as that product's own origin.
+fn first_public_origin(origins : Array[String]) -> Option[String] {
+  for raw in origins {
+    match public_origin(trim_slashes(raw)) {
+      Some(m) => return Some(m)
+      None => ()
     }
   }
-  false
+  None
 }
 
-/// A station's overview written: where the cloud it says moved (or is first said), the `lock` topic is told again, its
-/// `monoidHint` reading it (`lockView`'s `overviewOrigin`, the TypeScript core's `$overview-origin`).
-pub fn ClientCore::station_origin_noted(self : ClientCore, station : String) -> Unit {
-  let now = match self.station_origin(station) {
-    Some(o) => o
-    None => ""
+/// The origins the genesis of a workspace's lock pins.
+fn genesis_origins(entries : Array[form::Json]) -> Array[String] {
+  let out : Array[String] = []
+  if entries.length() == 0 { return out }
+  match mv_fget(mv_fget(entries[0], "body").unwrap_or(form::Json::Null), "origins") {
+    Some(form::Json::Arr(os)) => {
+      for o in os {
+        match o {
+          form::Json::Str(t) => out.push(t)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
   }
-  let was = match self.station_origins.get(station) {
-    Some(o) => o
-    None => ""
-  }
-  self.station_origins.set(station, now)
-  if now != was {
-    self.lock_brands_touched = true
+  out
+}
+
+/// Whether a workspace was switched from still.fail to monoid (`lock.switchToMonoid`): its lock begun at still.fail's
+/// origin, and monoid's in force now. One begun at monoid's never was.
+fn switched_to_monoid(entries : Array[form::Json], effective : Option[views::EffectiveLockState]) -> Bool {
+  match effective {
+    Some(ef) => ef.on == "on" && first_public_origin(ef.state.origins) == Some(MONOID_ORIGIN) &&
+    legacy_lock_origin(genesis_origins(entries)).is_some()
+    None => false
   }
 }
 
-/// Whether the `lock` topic is to be told again for a station's cloud, taken.
-pub fn ClientCore::take_lock_brands_touched(self : ClientCore) -> Bool {
-  let t = self.lock_brands_touched
-  self.lock_brands_touched = false
-  t
-}
-
-/// The `lock` topic's value with `mixedBrands` and `monoidHint` where they hold (`lockView`).
+/// The `lock` topic's value with `notice`, `legacyOrigin` and `monoidHint` where they hold.
 fn ClientCore::brands_in_lock_view(self : ClientCore, ws : String, v : base_codec::Json) -> base_codec::Json {
   let fs = match v {
     base_codec::Json::Obj(fs) => fs
@@ -112,48 +114,7 @@ fn ClientCore::brands_in_lock_view(self : ClientCore, ws : String, v : base_code
       Err(_) => None
     }
   }
-  // the origins its safe mode pins: the state in force's where it moved and is on, else its genesis' while locked
-  let origins : Array[String] = []
-  match effective {
-    Some(ef) => if ef.moved && ef.on == "on" {
-      for o in ef.state.origins {
-        origins.push(o)
-      }
-    } else if !ef.moved && locked {
-      // (moved nowhere: the chain's, as its `settings` left them, `lock.ts` `chainSettings`)
-      for o in ef.state.origins {
-        origins.push(o)
-      }
-    }
-    None => ()
-  }
-  let product = i18n::product_of(self.cloud_origin).name
   let sub = self.viewer_sub
-  let mut devices = 0
-  let mut has_monoid = false
-  let mut has_stillfail = false
-  // (the viewer's own devices as the page's rows say them, each by the label it says of itself now: `youDevices`)
-  if locked {
-    for m in present::cj_arr(v, "members") {
-      if !present::cj_true(m, "you") {
-        continue
-      }
-      for g in present::cj_arr(m, "groups") {
-        for d in present::cj_arr(g, "devices") {
-          devices += 1
-          let b = match device_brand(present::cj_text(d, "label").unwrap_or("")) {
-            Some(b) => Some(b)
-            None => if present::cj_true(d, "mine") { Some(if product == "monoid" { "monoid" } else { "still.fail" }) } else { None }
-          }
-          match b {
-            Some("monoid") => has_monoid = true
-            Some("still.fail") => has_stillfail = true
-            _ => ()
-          }
-        }
-      }
-    }
-  }
   let out = fs.copy()
   let available = base_codec::json_get(v, "available") is Some(base_codec::Json::Bool(true))
   let owner = base_codec::json_get(v, "owner") is Some(base_codec::Json::Bool(true))
@@ -199,35 +160,8 @@ fn ClientCore::brands_in_lock_view(self : ClientCore, ws : String, v : base_code
       None => ()
     }
   }
-  if locked && devices >= 2 && has_monoid && has_stillfail {
-    out.push(("mixedBrands", base_codec::json_bool(true)))
-  }
-  if product != "monoid" {
-    let mut personal_monoid = has_monoid
-    if !personal_monoid && sub.length() > 0 {
-      let said = self.personal_last_said()
-      for key in said.keys() {
-        let label = match said.get(key) {
-          Some(x) => x.1
-          None => ""
-        }
-        if device_brand(label) == Some("monoid") {
-          personal_monoid = true
-          break
-        }
-      }
-    }
-    let hint = if personal_monoid {
-      Some("mixed")
-    } else if monoid_lock_origin(origins) || self.has_monoid_station(ws_now) {
-      Some("workspace")
-    } else {
-      None
-    }
-    match hint {
-      Some(h) => out.push(("monoidHint", base_codec::json_str(h)))
-      None => ()
-    }
+  if locked && i18n::product_of(self.cloud_origin).name != "monoid" && switched_to_monoid(self.lock_kept_entries_for(ws_now), effective) {
+    out.push(("monoidHint", base_codec::json_str("workspace")))
   }
   base_codec::json_obj(out)
 }

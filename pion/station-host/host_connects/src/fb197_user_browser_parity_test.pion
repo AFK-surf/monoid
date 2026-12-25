@@ -1,0 +1,369 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "station_sys"
+
+fn fb197_json_bool(doc : base_codec::Json, key : String) -> Option[Bool] {
+  match base_codec::json_get(doc, key) {
+    Some(Bool(v)) => Some(v)
+    _ => None
+  }
+}
+
+fn fb197_json_str(doc : base_codec::Json, key : String) -> String {
+  match base_codec::json_get(doc, key) {
+    Some(Str(v)) => v
+    _ => ""
+  }
+}
+
+fn fb197_has_text_clipboard(doc : base_codec::Json) -> Bool {
+  match base_codec::json_get(doc, "clipboard") {
+    Some(Arr(items)) => items.length() == 1 && (items[0] is Str("text"))
+    _ => false
+  }
+}
+
+fn fb197_state_json(pkt : String) -> base_codec::Json {
+  let body = pkt.slice(5, pkt.length())
+  match base_codec::json_parse(body) {
+    Ok(doc) => doc
+    Err(e) => panic("invalid screen_state JSON: " + e)
+  }
+}
+
+fn fb197_make_temp_dir(w : World, tag : String) -> String {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-fb197-" + tag + "-" + clock_monotonic_us().to_string()
+  let _ = fs_mkdir_p(w, dir + "/browser")
+  dir
+}
+
+fn fb197_rm_dir(w : World, dir : String) -> Unit {
+  let _ = host_upkeep::command(w, host_runtime::CancelToken::new(), ["rm", "-rf", "--", dir], 5000)
+}
+
+test "fb197: UserBrowserScreens::listed emits closable, clipboard, peek and sleeping parity with Node" {
+  let users = UserBrowserScreens::{ order: Mutex::new([]), tabs: Mutex::new(Map::new()), available: true }
+  users.put(UserBrowserTab::{
+    id: "u_0123456789ab",
+    url: "https://docs.example.com/guide",
+    title: "Guide",
+    target: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    popup: false,
+  })
+  users.put(UserBrowserTab::{
+    id: "u_fedcba987654",
+    url: "https://sleep.example.com/",
+    title: "Sleeping Page",
+    target: "",
+    popup: false,
+  })
+  let views = ScreenViews::new()
+  let listed = users.listed(views)
+  debug_assert(listed.length() == 2, "expected 2 listed user tabs")
+
+  let mut saw_live = false
+  let mut saw_sleep = false
+  for row in listed {
+    let id = fb197_json_str(row, "id")
+    debug_assert(fb197_json_bool(row, "closable") == Some(true), "user tab must advertise closable: true")
+    debug_assert(fb197_json_bool(row, "userTab") == Some(true), "user tab must advertise userTab: true")
+    debug_assert(fb197_json_bool(row, "openUrl") == Some(true), "user tab must advertise openUrl: true")
+    debug_assert(fb197_has_text_clipboard(row), "user tab must advertise clipboard: [\"text\"]")
+    if id == "browser:u_0123456789ab" {
+      saw_live = true
+      debug_assert(fb197_json_bool(row, "peek") == Some(true), "live user tab must advertise peek: true")
+      debug_assert(base_codec::json_get(row, "sleeping").is_none(), "live user tab must omit sleeping")
+      debug_assert(fb197_json_str(row, "site") == "docs.example.com", "live user tab site")
+    } else if id == "browser:u_fedcba987654" {
+      saw_sleep = true
+      debug_assert(fb197_json_bool(row, "sleeping") == Some(true), "sleeping user tab must advertise sleeping: true")
+      debug_assert(base_codec::json_get(row, "peek").is_none(), "sleeping user tab must omit peek")
+      debug_assert(fb197_json_str(row, "site") == "sleep.example.com", "sleeping user tab site")
+    }
+  }
+  debug_assert(saw_live && saw_sleep, "both live and sleeping tabs must be present")
+}
+
+test "fb197: BrowserScreenInfo::shape emits clipboard and peek for agent, login and farview tabs" {
+  let views = ScreenViews::new()
+  let login_shape = BrowserScreenInfo::{
+    id: "browser:11111111111111111111111111111111",
+    owner: "",
+    title: "Sign in",
+    url: "https://login.example.com/",
+    farview: false,
+    closable: true,
+  }.shape(views)
+  debug_assert(fb197_has_text_clipboard(login_shape), "login tab must advertise clipboard: [\"text\"]")
+  debug_assert(fb197_json_bool(login_shape, "peek") == Some(true), "login tab must advertise peek: true")
+  debug_assert(fb197_json_bool(login_shape, "closable") == Some(true), "login tab must remain closable")
+
+  let agent_shape = BrowserScreenInfo::{
+    id: "browser:22222222222222222222222222222222",
+    owner: "chat:c1",
+    title: "Agent Page",
+    url: "https://agent.example.com/",
+    farview: false,
+    closable: false,
+  }.shape(views)
+  debug_assert(fb197_has_text_clipboard(agent_shape), "agent tab must advertise clipboard: [\"text\"]")
+  debug_assert(fb197_json_bool(agent_shape, "peek") == Some(true), "agent tab must advertise peek: true")
+  debug_assert(base_codec::json_get(agent_shape, "closable").is_none(), "agent tab must remain non-closable")
+}
+
+test "fb197: screen_state reads live meta on user tab navigation and Chrome target_meta updates" (w : World) {
+  let dir = fb197_make_temp_dir(w, "meta")
+  let views = ScreenViews::new()
+  let users = UserBrowserScreens::{ order: Mutex::new([]), tabs: Mutex::new(Map::new()), available: true }
+  let tab_key = "u_0123456789ab"
+  let user_target = "11111111111111111111111111111111"
+  let login_target = "22222222222222222222222222222222"
+  users.put(UserBrowserTab::{
+    id: tab_key,
+    url: BLANK_PAGE,
+    title: "",
+    target: user_target,
+    popup: false,
+  })
+  let manager = BrowserManager::new(dir, "", None, users=Some(users), views=views)
+  let ws_addr = "ws://127.0.0.1:1/devtools/browser/test"
+  manager.chrome.process = Some(ChromeProcess::{
+    ws: ws_addr,
+    http: "http://127.0.0.1:1",
+    binary: "",
+    headless: true,
+    stop: host_runtime::CancelToken::new(),
+    pid: 0,
+    started: 0L,
+    profile: dir + "/browser/profile",
+    child: None,
+  })
+
+  let user_meta = fn() -> (String, String) {
+    match users.get(tab_key) {
+      Some(tab) => (public_browser_title(tab.title, tab.url), tab.url)
+      None => ("", BLANK_PAGE)
+    }
+  }
+  let base_user = ScreenCapture::from_backend("browser:" + tab_key, "", fn(_, _) { Ok(None) }, fn(_, _, _) { Ok(()) })
+  let user_cap = ScreenCapture::{ ..base_user, address: BLANK_PAGE, meta: Some(user_meta) }
+
+  let before_user = fb197_state_json(screen_state(views, user_cap, None))
+  debug_assert(fb197_json_str(before_user, "address") == BLANK_PAGE, "initial address should be about:blank")
+  debug_assert(fb197_json_str(before_user, "title") == "", "initial title should be empty")
+
+  let v0 = views.version()
+  manager.chrome_target_notice(
+    w,
+    ws_addr,
+    ChromeTargetChanged(ChromePageTarget::{
+      id: user_target,
+      opener: "",
+      context: "",
+      url: "https://news.example.com/story",
+      title: "Breaking Story",
+    }),
+  )
+  debug_assert(views.version() > v0, "navigating user tab must bump views.version()")
+  let after_user = fb197_state_json(screen_state(views, user_cap, None))
+  debug_assert(fb197_json_str(after_user, "title") == "Breaking Story", "updated user tab title")
+  debug_assert(fb197_json_str(after_user, "address") == "https://news.example.com/story", "updated user tab address")
+  debug_assert(fb197_json_str(after_user, "site") == "news.example.com", "updated user tab site")
+
+  // Unchanged ChromeTargetChanged for user tab must not spam views.changed().
+  let v1 = views.version()
+  manager.chrome_target_notice(
+    w,
+    ws_addr,
+    ChromeTargetChanged(ChromePageTarget::{
+      id: user_target,
+      opener: "",
+      context: "",
+      url: "https://news.example.com/story",
+      title: "Breaking Story",
+    }),
+  )
+  debug_assert(views.version() == v1, "unchanged user target info must not trigger views.changed()")
+
+  // Non-user (login/agent) Chrome tab metadata updates via target_meta.
+  let tm = manager.chrome.target_meta
+  let login_meta = fn() -> (String, String) {
+    match tm.with_lock(fn(rows) { rows.get(login_target) }) {
+      Some((t, u)) => (public_browser_title(t, u), u)
+      None => ("Init", "https://auth.example.com/start")
+    }
+  }
+  let base_login = ScreenCapture::from_backend("browser:" + login_target, "Init", fn(_, _) { Ok(None) }, fn(_, _, _) { Ok(()) })
+  let login_cap = ScreenCapture::{ ..base_login, address: "https://auth.example.com/start", meta: Some(login_meta) }
+
+  let v2 = views.version()
+  manager.chrome_target_notice(
+    w,
+    ws_addr,
+    ChromeTargetChanged(ChromePageTarget::{
+      id: login_target,
+      opener: "",
+      context: "ctx-1",
+      url: "https://auth.example.com/done",
+      title: "Signed In",
+    }),
+  )
+  debug_assert(views.version() > v2, "updating login/agent target must bump views.version()")
+  let after_login = fb197_state_json(screen_state(views, login_cap, None))
+  debug_assert(fb197_json_str(after_login, "title") == "Signed In", "updated login tab title")
+  debug_assert(fb197_json_str(after_login, "address") == "https://auth.example.com/done", "updated login tab address")
+
+  // Duplicate unchanged ChromeTargetChanged for login/agent tab does not bump views.version().
+  let v3 = views.version()
+  manager.chrome_target_notice(
+    w,
+    ws_addr,
+    ChromeTargetChanged(ChromePageTarget::{
+      id: login_target,
+      opener: "",
+      context: "ctx-1",
+      url: "https://auth.example.com/done",
+      title: "Signed In",
+    }),
+  )
+  debug_assert(views.version() == v3, "unchanged login/agent target info must not trigger views.changed()")
+
+  // Destroy cleans up target_meta.
+  manager.chrome_target_notice(w, ws_addr, ChromeTargetDestroyed(login_target))
+  debug_assert(tm.with_lock(fn(rows) { rows.get(login_target) }).is_none(), "destroyed target must be removed from target_meta")
+  fb197_rm_dir(w, dir)
+}
+
+test "fb197: close and sleep end active views on user tabs immediately" (w : World) {
+  let dir = fb197_make_temp_dir(w, "close-sleep")
+  let views = ScreenViews::new()
+  let users = UserBrowserScreens::{ order: Mutex::new([]), tabs: Mutex::new(Map::new()), available: true }
+  let tab_sleep = UserBrowserTab::{
+    id: "u_111111111111",
+    url: "https://one.example.com/",
+    title: "One",
+    target: "33333333333333333333333333333333",
+    popup: false,
+  }
+  let tab_close = UserBrowserTab::{
+    id: "u_222222222222",
+    url: "https://two.example.com/",
+    title: "Two",
+    target: "44444444444444444444444444444444",
+    popup: false,
+  }
+  users.put(tab_sleep)
+  users.put(tab_close)
+  let host = ChromeHost::new(dir, users, host_runtime::CancelToken::new(), views=views)
+  let reader = ScreenReader::{ name: "Lin", device: "dev-1", client: "app", app: "pion", self_id: "u1" }
+  let view_sleep = views.join("browser:" + tab_sleep.id, reader, true, false, 1000L)
+  let view_close = views.join("browser:" + tab_close.id, reader, true, false, 1000L)
+
+  scope(w, fn(s : Scope) -> Unit {
+    debug_assert(host.apply_user(w, s, tab_sleep, "sleep", "").is_ok(), "sleep should succeed")
+    debug_assert(view_sleep.ended.load() == 1, "sleep must end active view immediately")
+    let slept = users.get(tab_sleep.id)
+    debug_assert(slept is Some(t) && t.target == "", "sleep must keep tab with empty target")
+
+    debug_assert(host.apply_user(w, s, tab_close, "close", "").is_ok(), "close should succeed")
+    debug_assert(view_close.ended.load() == 1, "close must end active view immediately")
+    debug_assert(users.get(tab_close.id).is_none(), "close must remove tab from registry")
+  })
+  fb197_rm_dir(w, dir)
+}
+
+test "fb197: adopt_targets_from adopts live targets and clears stale targetIds on disk" (w : World) {
+  let dir = fb197_make_temp_dir(w, "adopt")
+  let initial = base_codec::json_obj([
+    ("tabs", base_codec::json_arr([
+      base_codec::json_obj([
+        input_word("id", "u_aaaaaaaaaaaa"),
+        input_word("url", "https://live.example.com/old"),
+        input_word("title", "Old Title"),
+        input_word("targetId", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+      ]),
+      base_codec::json_obj([
+        input_word("id", "u_bbbbbbbbbbbb"),
+        input_word("url", "https://stale.example.com/"),
+        input_word("title", "Stale"),
+        input_word("targetId", "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"),
+      ]),
+      base_codec::json_obj([
+        input_word("id", "u_cccccccccccc"),
+        input_word("url", "https://isolated.example.com/"),
+        input_word("title", "Isolated"),
+        input_word("targetId", "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"),
+      ]),
+      base_codec::json_obj([
+        input_word("id", "u_dddddddddddd"),
+        input_word("url", "https://already-asleep.example.com/"),
+        input_word("title", "Asleep"),
+      ]),
+    ])),
+  ])
+  debug_assert(
+    station_sys::write_atomic_under_nofollow(dir, USER_TABS_PATH, (base_codec::json_stringify(initial) + "\n").to_bytes()).is_ok(),
+    "seed user-tabs.json",
+  )
+
+  let users = UserBrowserScreens::load(dir, true)
+  let rows = match base_codec::json_get(initial, "tabs") { Some(Arr(r)) => r; _ => [] }
+  let contexts = [base_codec::json_str("isolated-ctx-1")]
+  let targets = [
+    base_codec::json_obj([
+      input_word("targetId", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+      input_word("type", "page"),
+      input_word("url", "https://live.example.com/new"),
+      input_word("title", "Live Title"),
+    ]),
+    base_codec::json_obj([
+      input_word("targetId", "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"),
+      input_word("type", "page"),
+      input_word("browserContextId", "isolated-ctx-1"),
+      input_word("url", "https://isolated.example.com/"),
+      input_word("title", "Isolated"),
+    ]),
+  ]
+
+  let had_stale = users.adopt_targets_from(dir, rows, targets, contexts)
+  debug_assert(had_stale, "unmatched/isolated targetIds must be flagged stale and cleaned")
+
+  match users.get("u_aaaaaaaaaaaa") {
+    Some(live) => {
+      debug_assert(live.target == "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "live target must be adopted")
+      debug_assert(live.title == "Live Title", "live title must refresh from Chrome target")
+      debug_assert(live.url == "https://live.example.com/new", "live url must refresh from Chrome target")
+    }
+    None => panic("missing live tab")
+  }
+  debug_assert(users.get("u_bbbbbbbbbbbb") is Some(t) && t.target == "", "missing target must stay sleeping")
+  debug_assert(users.get("u_cccccccccccc") is Some(t) && t.target == "", "isolated-context target must not be adopted as user tab")
+  debug_assert(users.get("u_dddddddddddd") is Some(t) && t.target == "", "already sleeping tab stays sleeping")
+
+  // Verify user-tabs.json was rewritten without stale targetIds.
+  let saved_raw = match station_sys::read_file_under_nofollow_capped(dir, USER_TABS_PATH, 16777216L) {
+    Ok(b) => b.to_string()
+    Err(_) => panic("failed to read saved user-tabs.json")
+  }
+  let saved_doc = match base_codec::json_parse(saved_raw) {
+    Ok(doc) => doc
+    Err(e) => panic("invalid saved user-tabs.json: " + e)
+  }
+  let saved_rows = match base_codec::json_get(saved_doc, "tabs") { Some(Arr(r)) => r; _ => [] }
+  for row in saved_rows {
+    let id = fb197_json_str(row, "id")
+    let tid = fb197_json_str(row, "targetId")
+    if id == "u_aaaaaaaaaaaa" {
+      debug_assert(tid == "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "live tab keeps targetId on disk")
+    } else {
+      debug_assert(tid == "", "stale or sleeping tab must have no targetId on disk: " + id)
+    }
+  }
+
+  // Re-running adopt_targets_from on the cleaned rows must report no stale entries (no unnecessary save).
+  let had_stale_again = users.adopt_targets_from(dir, saved_rows, targets, contexts)
+  debug_assert(!had_stale_again, "clean rows must not trigger redundant save")
+  fb197_rm_dir(w, dir)
+}

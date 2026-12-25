@@ -33,6 +33,7 @@ pub fn reset() -> Unit {
   chat_opens_told.v = 0
   chat_open_timing.v = Option::None
   chat_open_sub_id.v = Option::None
+  chat_pressed.v = Option::None
   relay_focus_reset()
   publish_reset()
   xsharing_reset()
@@ -52,8 +53,6 @@ pub fn reset() -> Unit {
   news_reset()
   landing_reset()
   workspace_reset()
-  projects_tab.set(0)
-  tags_busy.set([])
   rigs_reset()
   outside_reset()
   feedback_reset()
@@ -84,6 +83,5 @@ pub fn reset() -> Unit {
   memory_doc_reset()
   signin_reset()
   own_picture_reset()
-  fx_policy_up.v = ""
   fx_vault_add_up.v = false
 }

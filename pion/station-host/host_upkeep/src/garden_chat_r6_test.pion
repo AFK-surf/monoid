@@ -1,0 +1,420 @@
+// R6 regression tests for Monoid Garden chat sync:
+// - `turn_sync_seq` cloud-archive eviction/restore stability, `INSERT OR IGNORE INTO threads` rebinding,
+//   no-op UPDATE suppression, lazy batched historical backfill, and fail-closed missing-table error
+// - Content-verified prefix adopt (`gc_adopt_turn_seq`) for unpushed card-answer updates
+// - Multi-page resumable adopt (1 page/round, cross-target interleaving, mid-adopt 429 resume)
+// - 409 metadata-only recovery (`!gc_has_watermarks`) and rapid disconnect+reconnect generation bump.
+
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_cloud"
+import "station_store"
+import "station_sys"
+
+fn gct_adopt_turn_seq(
+  station_db : sql_db::Db,
+  caps : GcStationCaps,
+  thread_id : Int64,
+  remote_sigs : Map[String, Int],
+) -> Result[Int64, String] {
+  if !caps.has_turn_sync_seq { return Err("turn_sync_seq table not ready") }
+  if remote_sigs.length() == 0 { return Ok(0L) }
+  let rem : Map[String, Int] = Map::new()
+  for k in remote_sigs.keys() {
+    match remote_sigs.get(k) {
+      Some(c) if c > 0 => rem.set(k, c)
+      _ => ()
+    }
+  }
+  let mut after_seq = 0L
+  let mut matched_seq = 0L
+  while true {
+    let (na, nm, done) = gc_adopt_turn_seq_step(station_db, caps, thread_id, after_seq, matched_seq, rem, limit=500)?
+    after_seq = na
+    matched_seq = nm
+    if done { break }
+  }
+  Ok(matched_seq)
+}
+
+test "garden_chat_store: turn_sync_seq ownership, eviction/restore stability, INSERT OR IGNORE rebind, and content-verified adopt" (w : World) {
+  let data = gct_tmp(w, "r6-turn-seq")
+  let sdb = gct_init_station_db(data)
+  let caps = match gc_probe_station_caps(sdb) { Ok(c) => c; Err(e) => panic(e) }
+  debug_assert(caps.has_turn_sync_seq, "turn_sync_seq capability detected")
+  gct_must_run(sdb, "INSERT INTO sessions(key, ws) VALUES('s-a', 'ws-a'), ('s-b', 'ws-b'), ('s-late', 'ws-a')", [])
+  gct_must_run(sdb, "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home) VALUES(1, 'chat', 'CHAT', 'a1', 'A', 100, 's-a'), (2, 'chat', 'CHAT', 'b1', 'B', 100, 's-b')", [])
+
+  // 1) Stale foreign `turns.thread = 2` on session `s-a` attributes to verified owner thread 1, NEVER thread 2.
+  gct_must_run(sdb, "INSERT INTO turns(id, session_key, started_at, ended_at, declared, detail, thread) VALUES('t-foreign', 's-a', 100, 110, 'all_done', 'secret-a', 2)", [])
+  let (b_rows, _) = match gc_query_turns_page(sdb, caps, 2L, 0L, 50) { Ok(v) => v; Err(e) => panic(e) }
+  let (a_rows, _) = match gc_query_turns_page(sdb, caps, 1L, 0L, 50) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(b_rows.length() == 0, "foreign turns.thread must NEVER leak into ws-b thread 2")
+  debug_assert(a_rows.length() == 1 && gc_str(a_rows[0], "id") == "t-foreign", "turn attributed to verified owner thread 1")
+  let seq1 = gc_i64(a_rows[0], "sync_seq")
+
+  // 2) Cloud-archive eviction (`DELETE FROM turns`) + restore (`INSERT OR IGNORE INTO turns`) allocates ZERO new seq!
+  gct_must_run(sdb, "DELETE FROM turns WHERE id = 't-foreign'", [])
+  gct_must_run(sdb, "INSERT OR IGNORE INTO turns(id, session_key, started_at, ended_at, declared, detail, thread) VALUES('t-foreign', 's-a', 100, 110, 'all_done', 'secret-a', 1)", [])
+  let (after_restore, _) = match gc_query_turns_page(sdb, caps, 1L, seq1, 50) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(after_restore.length() == 0, "eviction + restore of existing turn must NOT allocate new seq or replay status")
+
+  // 3) Tail DELETE + brand-new INSERT reusing SQLite rowid still advances AUTOINCREMENT seq.
+  gct_must_run(sdb, "DELETE FROM turns WHERE id = 't-foreign'", [])
+  gct_must_run(sdb, "INSERT INTO turns(id, session_key, started_at, ended_at, declared, need, thread) VALUES('t-reused', 's-a', 200, 210, 'need_human', 'pick', 1)", [])
+  let (after_del, _) = match gc_query_turns_page(sdb, caps, 1L, seq1, 50) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(after_del.length() == 1 && gc_str(after_del[0], "id") == "t-reused", "tail delete + rowid reuse caught by AUTOINCREMENT seq")
+  let seq2 = gc_i64(after_del[0], "sync_seq")
+  debug_assert(seq2 > seq1, "seq strictly monotonic across tail delete")
+
+  // 4) No-op UPDATE on turns must NOT bump seq, whereas card-answer UPDATE (same id & ended_at) MUST bump seq.
+  gct_must_run(sdb, "UPDATE turns SET declared = 'need_human', need = 'pick' WHERE id = 't-reused'", [])
+  let (after_noop, _) = match gc_query_turns_page(sdb, caps, 1L, seq2, 50) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(after_noop.length() == 0, "no-op UPDATE must not bump turn_sync_seq")
+
+  gct_must_run(sdb, "UPDATE turns SET declared = 'final', need = NULL, detail = 'answered' WHERE id = 't-reused'", [])
+  let (after_upd, _) = match gc_query_turns_page(sdb, caps, 1L, seq2, 50) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(after_upd.length() == 1 && gc_str(after_upd[0], "declared") == "final" && gc_str(after_upd[0], "detail") == "answered", "card-answer UPDATE bumps seq")
+  let seq3 = gc_i64(after_upd[0], "sync_seq")
+
+  // 5) Content-verified prefix adopt: if remote only has the older `need_human` status at ended_at=210,
+  //    prefix verification stops BEFORE `t-reused` (now `final`), so `adopted_seq == 0` and the revision is emitted!
+  let mut acc_old = GardenAdoptAcc::from_state(GardenCursorState::empty())
+  acc_old = garden_adopt_fold_lines(acc_old, "{\"type\":\"meta\",\"at\":\"1970-01-01T00:00:00.210Z\",\"author\":{\"kind\":\"agent\",\"id\":\"s-a\"},\"status\":{\"kind\":\"need_human\",\"text\":\"pick\"}}\n", 1L)
+  let seq_old = match gct_adopt_turn_seq(sdb, caps, 1L, acc_old.turn_sigs) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(seq_old == 0L, "unpushed card-answer revision must NOT be skipped by ended_at-only adopt, got " + seq_old.to_string())
+
+  let mut acc_new = GardenAdoptAcc::from_state(GardenCursorState::empty())
+  acc_new = garden_adopt_fold_lines(acc_new, "{\"type\":\"meta\",\"at\":\"1970-01-01T00:00:00.210Z\",\"author\":{\"kind\":\"agent\",\"id\":\"s-a\"},\"status\":{\"kind\":\"done\",\"text\":\"answered\"}}\n", 1L)
+  let seq_new = match gct_adopt_turn_seq(sdb, caps, 1L, acc_new.turn_sigs) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(seq_new == seq3, "matching status signature advances adopted turn_seq to " + seq3.to_string() + ", got " + seq_new.to_string())
+
+  // 6) Orphan turn inserted before thread exists is rebound via UPDATE even under `INSERT OR IGNORE INTO threads`.
+  gct_must_run(sdb, "INSERT INTO turns(id, session_key, started_at, ended_at, declared, detail) VALUES('t-orphan', 's-late', 300, 310, 'all_done', 'late-ok')", [])
+  gct_must_run(sdb, "INSERT OR IGNORE INTO threads(id, surface, channel, thread_ts, title, created_at, home) VALUES(3, 'chat', 'CHAT', 'late', 'Late', 300, 's-late')", [])
+  let (late_rows, _) = match gc_query_turns_page(sdb, caps, 3L, 0L, 50) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(late_rows.length() == 1 && gc_str(late_rows[0], "id") == "t-orphan", "INSERT OR IGNORE INTO threads rebound orphan turn_sync_seq row")
+
+  sdb.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), data)
+}
+
+test "garden_chat_store: lazy batched turn_sync_seq backfill preserves live ordering and missing table fails closed" (w : World) {
+  let data = gct_tmp(w, "r6-lazy-bf")
+  let db = match sql_db::Db::create_isolated(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  gct_must_exec(db, "CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, workspace TEXT NOT NULL DEFAULT '', scope TEXT NOT NULL DEFAULT '', running INTEGER NOT NULL DEFAULT 0)")
+  gct_must_exec(db, "CREATE TABLE threads (id INTEGER PRIMARY KEY AUTOINCREMENT, surface TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL, title TEXT, auto_title TEXT, created_at INTEGER NOT NULL, archived_at INTEGER, home TEXT, project TEXT, tags TEXT, cloud_evicted_at INTEGER)")
+  gct_must_exec(db, "CREATE TABLE thread_sessions (thread INTEGER NOT NULL, session TEXT NOT NULL, connect TEXT NOT NULL DEFAULT '', joined_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (thread, session))")
+  gct_must_exec(db, "CREATE TABLE turns (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'user', started_at INTEGER NOT NULL, ended_at INTEGER, outcome TEXT, detail TEXT, declared TEXT, wait_for TEXT, need TEXT, about_thread INTEGER, thread INTEGER)")
+  gct_must_run(db, "INSERT INTO sessions(key, ws) VALUES('s1', 'ws-a')", [])
+  gct_must_run(db, "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home) VALUES(1, 'chat', 'CHAT', 't1', 'T1', 100, 's1')", [])
+  gct_must_run(db, "INSERT INTO turns(id, session_key, started_at, ended_at, declared, detail, thread) VALUES('h1', 's1', 10, 20, 'all_done', 'd1', 1), ('h2', 's1', 30, 40, 'all_done', 'd2', 1), ('h3', 's1', 50, 60, 'all_done', 'd3', 1)", [])
+
+  // Before turn_sync_seq is installed, gc_query_turns_page MUST fail closed (Err), never return empty!
+  let caps0 = match gc_probe_station_caps(db) { Ok(c) => c; Err(e) => panic(e) }
+  debug_assert(!caps0.has_turn_sync_seq, "turn_sync_seq not yet installed")
+  debug_assert(gc_query_turns_page(db, caps0, 1L, 0L, 50).is_err(), "missing turn_sync_seq must error rather than return empty")
+
+  // Install O(1) DDL: meta starts incomplete (complete=0) while live inserts allocate seq > end_rowid.
+  gct_must_exec(db, station_store::TURN_SYNC_SEQ_DDL)
+  let caps1 = match gc_probe_station_caps(db) { Ok(c) => c; Err(e) => panic(e) }
+  debug_assert(gc_turn_sync_seq_complete(db, caps1) is Ok(false), "historical turns leave complete=0 until lazy backfill")
+
+  // Insert a live turn BEFORE historical backfill finishes: it gets seq > 3 (end_rowid).
+  gct_must_run(db, "INSERT INTO turns(id, session_key, started_at, ended_at, declared, detail, thread) VALUES('live1', 's1', 70, 80, 'all_done', 'live', 1)", [])
+  // Step backfill in small batches of 2 rows -> first batch incomplete, second batch completes!
+  debug_assert(station_store::step_turn_sync_seq_backfill(db, batch_size=2) is Ok(false), "batch 1/2 incomplete")
+  debug_assert(station_store::step_turn_sync_seq_backfill(db, batch_size=2) is Ok(true), "batch 2/2 completes")
+  debug_assert(gc_turn_sync_seq_complete(db, caps1) is Ok(true), "meta reports complete=1")
+
+  let (rows, _) = match gc_query_turns_page(db, caps1, 1L, 0L, 50) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(rows.length() == 4, "all 3 historical + 1 live turn present")
+  debug_assert(
+    gc_str(rows[0], "id") == "h1" && gc_str(rows[1], "id") == "h2" && gc_str(rows[2], "id") == "h3" && gc_str(rows[3], "id") == "live1",
+    "historical turns preserve rowid order strictly before live turns",
+  )
+  db.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), data)
+}
+
+test "garden_chat_store: R8 pre-bind cloud restore replays chronologically via turn_sync_seq_hist without SCAN or TEMP B-TREE" (w : World) {
+  let data = gct_tmp(w, "r8-prebind-hist")
+  let db = match sql_db::Db::create_isolated(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  gct_must_exec(db, "CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, workspace TEXT NOT NULL DEFAULT '', scope TEXT NOT NULL DEFAULT '', running INTEGER NOT NULL DEFAULT 0)")
+  gct_must_exec(db, "CREATE TABLE threads (id INTEGER PRIMARY KEY AUTOINCREMENT, surface TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL, title TEXT, auto_title TEXT, created_at INTEGER NOT NULL, archived_at INTEGER, home TEXT, project TEXT, tags TEXT, default_hidden INTEGER NOT NULL DEFAULT 0, cloud_evicted_at INTEGER)")
+  gct_must_exec(db, "CREATE TABLE thread_sessions (thread INTEGER NOT NULL, session TEXT NOT NULL, connect TEXT NOT NULL DEFAULT '', joined_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (thread, session))")
+  gct_must_exec(db, "CREATE TABLE entries (thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, target INTEGER, ts TEXT, author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT, attachments TEXT, card TEXT, at INTEGER NOT NULL, PRIMARY KEY (thread, n))")
+  gct_must_exec(db, "CREATE TABLE turns (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'user', started_at INTEGER NOT NULL, ended_at INTEGER, outcome TEXT, detail TEXT, declared TEXT, wait_for TEXT, need TEXT, about_thread INTEGER, thread INTEGER)")
+  gct_must_exec(db, "CREATE TABLE pending_cards (thread INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (thread, n))")
+  gct_must_exec(db, "CREATE TABLE pending_system_cards (thread INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (thread, n))")
+  gct_must_run(db, "INSERT INTO sessions(key, ws) VALUES('s1', 'ws-a')", [])
+  gct_must_run(db, "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home, cloud_evicted_at) VALUES(1, 'chat', 'CHAT', 'ev1', 'Ev', 100, 's1', 500)", [])
+  // 1) Pre-upgrade evicted state BEFORE DDL: only `t3` (done, ended_at=300) exists locally.
+  gct_must_run(db, "INSERT INTO turns(id, session_key, started_at, ended_at, declared, detail, thread) VALUES('t3', 's1', 290, 300, 'all_done', 'final-done', 1)", [])
+
+  // 2) Install O(1) DDL WITHOUT running backfill yet (simulates upgraded station before first Garden bind!).
+  gct_must_exec(db, station_store::TURN_SYNC_SEQ_DDL)
+  // 3) User restores older turns `t1` (100) and `t2` (200) BEFORE Garden is bound -> trigger assigns HIGH seq > end_rowid!
+  let r1 = gct_must_json("{\"id\":\"t1\",\"session_key\":\"s1\",\"kind\":\"user\",\"started_at\":90,\"ended_at\":100,\"declared\":\"waiting\",\"wait_for\":\"w1\",\"thread\":1}")
+  let r2 = gct_must_json("{\"id\":\"t2\",\"session_key\":\"s1\",\"kind\":\"user\",\"started_at\":190,\"ended_at\":200,\"declared\":\"need_human\",\"need\":\"n2\",\"thread\":1}")
+  debug_assert(station_store::cloud_restore_rows(db, [1L], [("turns", r2), ("turns", r1)]) is Ok(2), "restored 2 pre-bind turns")
+  gct_must_run(db, "UPDATE threads SET cloud_evicted_at = NULL WHERE id = 1", [])
+
+  // 4) Now Garden binds and lazy backfill runs -> `t3` gets LOW rowid seq (1), while `t1`/`t2` have HIGH seq!
+  debug_assert(station_store::step_turn_sync_seq_backfill(db, batch_size=100) is Ok(true), "backfill completes")
+
+  // 5) Verify EXPLAIN QUERY PLAN for historical replay uses `turn_sync_seq_hist` with zero SCAN & zero TEMP B-TREE!
+  let plan_rows = match db.all(
+    "EXPLAIN QUERY PLAN SELECT s.seq AS sync_seq, t.id FROM turn_sync_seq s JOIN turns t ON t.id = s.turn_id " +
+    "WHERE s.thread_id = 1 AND (s.ended_at, s.turn_id) > (0, '') AND s.seq <= 10 ORDER BY s.ended_at ASC, s.turn_id ASC LIMIT 201",
+    [],
+  ) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  let mut plan_text = ""
+  for pr in plan_rows { plan_text = plan_text + gc_map_str(pr, "detail") + " | " }
+  debug_assert(plan_text.contains("turn_sync_seq_hist"), "expected turn_sync_seq_hist index, got: " + plan_text)
+  debug_assert(!plan_text.contains("SCAN") && !plan_text.contains("TEMP B-TREE"), "no scan or temp b-tree: " + plan_text)
+
+  // 6) Verify gc_build_delta emits `w1` -> `n2` -> `final-done` chronologically and sets turn_seq = ceiling!
+  let caps = match gc_probe_station_caps(db) { Ok(c) => c; Err(e) => panic(e) }
+  let sync_db = match gc_open_sync_db(data, None) { Ok(d) => d; Err(e) => panic(e) }
+  let g = station_cloud::CloudGarden::{ origin: "http://127.0.0.1:1", tenant_slug: "acme", handle: "bot", token: "tok" }
+  let b = GcBinding::{ ws: "ws-a", garden: g, target_key: "tk", gen: 1L, page_base: "", cancel: host_runtime::CancelToken::new() }
+  let cur = gc_empty_cursor_row("tk", 1L, "ws-a/chat/CHAT/ev1")
+  let delta = match gc_build_delta(db, sync_db, caps, b, "ws-a", 1L, cur, "ws-a/chat/CHAT/ev1") {
+    Ok(Some(d)) => d
+    _ => panic("expected historical delta")
+  }
+  let idx1 = delta.payload.index_of("\"w1\"")
+  let idx2 = delta.payload.index_of("\"n2\"")
+  let idx3 = delta.payload.index_of("\"final-done\"")
+  debug_assert(idx1 >= 0 && idx2 > idx1 && idx3 > idx2, "chronological order w1 < n2 < final-done: " + delta.payload)
+  let max_seq = match gc_max_turn_seq(db, caps, 1L) { Ok(m) => m; Err(e) => panic(e) }
+  debug_assert(delta.next_state.turn_seq == max_seq && delta.next_state.turn_hist_ceiling == 0L, "advanced to frozen ceiling")
+
+  // 7) Verify R8 Astra P0: show_chat_in_db uses persisted `station_home_ws` ('ws-a'), NOT un-reconciled mesh home ('ws-b')!
+  gct_must_exec(db, station_store::STATION_HOME_WS_DDL)
+  gct_must_exec(db, "CREATE TABLE handed_over (session TEXT PRIMARY KEY, station TEXT NOT NULL, at INTEGER NOT NULL, thread INTEGER, there INTEGER)")
+  gct_must_exec(db, "CREATE TABLE moved_notes (session TEXT PRIMARY KEY, text TEXT NOT NULL, told_at INTEGER)")
+  gct_must_run(db, "INSERT INTO station_home_ws(id, home, last_move) VALUES(1, 'ws-a', '')", [])
+  gct_must_run(db, "INSERT INTO sessions(key, ws) VALUES('s-old-a', NULL), ('s-in-b', 'coming:ws-b')", [])
+  // Even if mesh already reports home='ws-b', persisted station_home_ws is still 'ws-a' -> MUST store explicit 'ws-b'!
+  match show_chat_in_db(db, "ws-b", "ws-b", ["s-in-b"], 1000L, "Peer", "", "") {
+    Ok(_) => ()
+    Err(e) => panic("show_chat_in_db failed: " + e.message)
+  }
+  match db.first("SELECT ws FROM sessions WHERE key = 's-in-b'", []) {
+    Ok(Some(row)) => debug_assert(gc_map_str(row, "ws") == "ws-b", "incoming ws-b session kept explicit ws='ws-b', not NULL")
+    _ => panic("missing s-in-b")
+  }
+  // Subsequent promote ws-a -> ws-b pins ONLY s-old-a (NULL -> ws-a), leaving s-in-b in ws-b!
+  match station_store::reconcile_home_workspace(db, "ws-b", "ws-a", "promote") {
+    Ok(true) => ()
+    Ok(false) => panic("promote returned false")
+    Err(e) => panic("promote failed: " + e.message)
+  }
+  match db.first("SELECT ws FROM sessions WHERE key = 's-old-a'", []) {
+    Ok(Some(row)) => debug_assert(gc_map_str(row, "ws") == "ws-a", "old NULL session pinned to ws-a")
+    _ => panic("missing s-old-a")
+  }
+  match db.first("SELECT ws FROM sessions WHERE key = 's-in-b'", []) {
+    Ok(Some(row)) => debug_assert(gc_map_str(row, "ws") == "ws-b", "incoming ws-b session stayed in ws-b after promote")
+    _ => panic("missing s-in-b")
+  }
+
+  sync_db.close()
+  db.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), data)
+}
+
+test "garden_chat_sync: R8 A->B->A moved invalidation resets temporarily unbound target cursor and re-adopts without duplicating" (w : World) {
+  let data = gct_tmp(w, "r8-moved-unbound")
+  let sdb = gct_init_station_db(data)
+  gct_must_run(sdb, "INSERT INTO sessions(key, ws) VALUES('s-a', 'ws-a')", [])
+  gct_must_run(sdb, "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home) VALUES(1, 'chat', 'CHAT', 'aba', 'ABA', 100, 's-a')", [])
+  gct_must_run(sdb, "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES(1, 1, 'message', 'person', 'lin@example.com', 'm1', 100)", [])
+  sdb.close()
+
+  let mock = gct_new_mock()
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, lfd)
+  let origin = "http://127.0.0.1:" + port.to_string()
+  let server_stop = host_runtime::CancelToken::new()
+  let sync_stop = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(server_stop) {
+        let cfd = tcp_accept(w, lfd)
+        if cfd < 0 { break }
+        gct_handle_mock(w, cfd, mock)
+        let _ = tcp_close(w, cfd)
+      }
+    })
+    let sync = GardenChatSync::start_with_debounce(w, s, data, sync_stop, 0L)
+    let g1 = station_cloud::CloudGarden::{ origin: origin, tenant_slug: "acme", handle: "bot", token: "tok1" }
+    sync.sync_bindings("ws-a", [("ws-a", g1)])
+    debug_assert(gct_wait_until(w, 4000L, fn() -> Bool {
+      mock.with_lock(fn(st) { gct_segs_of(st, "ws-a/chat/CHAT/aba").length() == 1 })
+    }), "initial segment 1 uploaded on A")
+
+    // Temporarily unbind ws-a while chat moves A -> B -> A!
+    sync.sync_bindings("ws-a", [])
+    // Station B uploaded entry 2 and 3 as two separate segments on Garden, then handed chat back to A.
+    mock.with_lock(fn(st) {
+      st.chat_segs.push(("ws-a/chat/CHAT/aba", "{\"type\":\"message\",\"id\":\"2\",\"at\":\"1970-01-01T00:00:00.200Z\",\"author\":{\"kind\":\"human\",\"id\":\"lin@example.com\"},\"text\":\"m2\"}\n"))
+      st.chat_segs.push(("ws-a/chat/CHAT/aba", "{\"type\":\"message\",\"id\":\"3\",\"at\":\"1970-01-01T00:00:00.300Z\",\"author\":{\"kind\":\"human\",\"id\":\"lin@example.com\"},\"text\":\"m3\"}\n"))
+    })
+    let sdb2 = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+    gct_must_run(sdb2, "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES(1, 2, 'message', 'person', 'lin@example.com', 'm2', 200), (1, 3, 'message', 'person', 'lin@example.com', 'm3', 300)", [])
+    sdb2.close()
+
+    // Normal handover `moved` arrives while ws-a is UNBOUND!
+    sync.mark_rows_dirty([gct_must_json("{\"type\":\"moved\",\"key\":\"s-a\"}")])
+    let tk = garden_target_key("ws-a", origin, "acme", "bot")
+    debug_assert(gct_wait_until(w, 4000L, fn() -> Bool {
+      match gc_open_sync_db(data, None) {
+        Ok(d) => {
+          let empty_id = match gc_load_cursor(d, tk, 1L, "") { Ok(c) => c.garden_chat_id == ""; Err(_) => false }
+          d.close()
+          empty_id
+        }
+        Err(_) => false
+      }
+    }), "unbound moved invalidation cleared cursor on disk")
+
+    // Rebind ws-a -> must re-adopt via /raw and upload ZERO duplicate segments for entries 2 & 3!
+    sync.sync_bindings("ws-a", [("ws-a", g1)])
+    debug_assert(gct_wait_until(w, 4000L, fn() -> Bool {
+      match gc_open_sync_db(data, None) {
+        Ok(d) => {
+          let synced = match gc_load_cursor(d, tk, 1L, "") { Ok(c) => c.state.entry_n == 3L; Err(_) => false }
+          d.close()
+          synced
+        }
+        Err(_) => false
+      }
+    }), "re-adopted up to entry_n=3 on return")
+    mock.with_lock(fn(st) {
+      debug_assert(gct_segs_of(st, "ws-a/chat/CHAT/aba").length() == 3, "ZERO duplicate segments appended for B's entries 2 & 3")
+    })
+    sync.stop()
+    gct_stop_server(w, server_stop, lfd, port)
+  })
+  let _ = remove_tree_under_root(station_sys::tmpdir(), data)
+}
+
+test "garden_chat_sync: resumable multi-page adopt resumes after real 429 and real 409 metadata-only recovery skips /raw" (w : World) {
+  let data = gct_tmp(w, "r6-adopt")
+  let sdb = gct_init_station_db(data)
+  gct_must_run(sdb, "INSERT INTO sessions(key, ws) VALUES('s-a', 'ws-a')", [])
+  gct_must_run(sdb, "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home) VALUES(1, 'chat', 'CHAT', 'adopt-multi', 'Adopt', 100, 's-a'), (2, 'chat', 'CHAT', 'meta-only', 'MetaOnly', 100, 's-a')", [])
+  gct_must_run(sdb, "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES(1, 1, 'message', 'person', 'lin@example.com', 'm1', 100), (1, 2, 'message', 'person', 'lin@example.com', 'm2', 200), (2, 1, 'message', 'person', 'lin@example.com', 'only', 100)", [])
+  sdb.close()
+
+  let mock = gct_new_mock()
+  mock.with_lock(fn(st) {
+    // Thread 1 already has 2 segments on Garden + inject a REAL 429 on page 2 (`after_seq=1`)!
+    st.chats.set("ws-a/chat/CHAT/adopt-multi", ("chat-multi", "tenant"))
+    st.chat_segs.push(("ws-a/chat/CHAT/adopt-multi", "{\"type\":\"meta\",\"labels\":[],\"title\":\"Adopt\",\"key\":\"s-a\"}\n"))
+    st.chat_segs.push(("ws-a/chat/CHAT/adopt-multi", "{\"type\":\"message\",\"id\":\"1\",\"at\":\"1970-01-01T00:00:00.100Z\",\"author\":{\"kind\":\"human\",\"id\":\"lin@example.com\"},\"text\":\"m1\"}\n"))
+    st.fail_next_raw_after_429 = true
+    // Thread 2 already has chat-meta-only with 0 segments + inject a REAL 409 on its first POST /segments!
+    st.chats.set("ws-a/chat/CHAT/meta-only", ("chat-meta-only", "tenant"))
+    st.fail_next_seg_409_cid = "chat-meta-only"
+  })
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, lfd)
+  let origin = "http://127.0.0.1:" + port.to_string()
+  let server_stop = host_runtime::CancelToken::new()
+  let sync_stop = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(server_stop) {
+        let cfd = tcp_accept(w, lfd)
+        if cfd < 0 { break }
+        gct_handle_mock(w, cfd, mock)
+        let _ = tcp_close(w, cfd)
+      }
+    })
+    let sync = GardenChatSync::start_with_debounce(w, s, data, sync_stop, 0L)
+    let g1 = station_cloud::CloudGarden::{ origin: origin, tenant_slug: "acme", handle: "bot", token: "tok1" }
+    sync.sync_bindings("ws-a", [("ws-a", g1)])
+    let done = gct_wait_until(w, 6000L, fn() -> Bool {
+      mock.with_lock(fn(st) {
+        gct_segs_of(st, "ws-a/chat/CHAT/adopt-multi").length() == 3 && gct_segs_of(st, "ws-a/chat/CHAT/meta-only").length() == 1
+      })
+    })
+    debug_assert(done, "both multi-page adopt (after real 429) and real 409 metadata-only thread completed")
+    mock.with_lock(fn(st) {
+      let mut meta_only_raw = 0
+      let mut meta_only_seg_posts = 0
+      let mut multi_first_raw = 0
+      let mut multi_after_raw = 0
+      for r in st.reqs {
+        if r.method == "GET" && r.path.contains("chat-meta-only/raw") { meta_only_raw += 1 }
+        if r.method == "POST" && r.path.contains("chat-meta-only/segments") { meta_only_seg_posts += 1 }
+        if r.method == "GET" && r.path.contains("chat-multi/raw?before_seq=2") { multi_first_raw += 1 }
+        if r.method == "GET" && r.path.contains("chat-multi/raw?after_seq=1") { multi_after_raw += 1 }
+      }
+      debug_assert(meta_only_seg_posts == 2, "expected real 409 then retry POST /segments on chat-meta-only, got " + meta_only_seg_posts.to_string())
+      debug_assert(meta_only_raw == 0, "409 metadata-only recovery (segment_count=0) must NOT fetch /raw")
+      debug_assert(multi_first_raw == 1, "multi-page adopt fetched page 1 (before_seq=2) ONCE and did not restart after 429")
+      debug_assert(multi_after_raw == 2, "multi-page adopt hit real 429 on page 2 then resumed at after_seq=1, got " + multi_after_raw.to_string())
+    })
+    sync.stop()
+    gct_stop_server(w, server_stop, lfd, port)
+  })
+  let _ = remove_tree_under_root(station_sys::tmpdir(), data)
+}
+
+test "garden_chat_sync: rapid disconnect and reconnect bumps binding generation and reconciles" (w : World) {
+  let data = gct_tmp(w, "gen-rebind")
+  let sdb = gct_init_station_db(data)
+  gct_must_run(sdb, "INSERT INTO sessions(key, ws) VALUES('s-a', 'ws-a')", [])
+  gct_must_run(sdb, "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home) VALUES(1, 'chat', 'CHAT', '1', 'Gen', 100, 's-a')", [])
+  gct_must_run(sdb, "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES(1, 1, 'message', 'person', 'lin@example.com', 'm1', 100)", [])
+  sdb.close()
+
+  let mock = gct_new_mock()
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, lfd)
+  let origin = "http://127.0.0.1:" + port.to_string()
+  let server_stop = host_runtime::CancelToken::new()
+  let sync_stop = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(server_stop) {
+        let cfd = tcp_accept(w, lfd)
+        if cfd < 0 { break }
+        gct_handle_mock(w, cfd, mock)
+        let _ = tcp_close(w, cfd)
+      }
+    })
+    let sync = GardenChatSync::start_with_debounce(w, s, data, sync_stop, 0L)
+    let g1 = station_cloud::CloudGarden::{ origin: origin, tenant_slug: "acme", handle: "bot", token: "tok1" }
+    sync.sync_bindings("ws-a", [("ws-a", g1)])
+    let ok1 = gct_wait_until(w, 4000L, fn() -> Bool {
+      mock.with_lock(fn(st) { gct_segs_of(st, "ws-a/chat/CHAT/1").length() == 1 })
+    })
+    debug_assert(ok1, "initial sync complete")
+
+    let sdb2 = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+    gct_must_run(sdb2, "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES(1, 2, 'message', 'person', 'lin@example.com', 'm2', 200)", [])
+    sdb2.close()
+    sync.sync_bindings("ws-a", [])
+    sync.sync_bindings("ws-a", [("ws-a", g1)])
+    let ok2 = gct_wait_until(w, 4000L, fn() -> Bool {
+      mock.with_lock(fn(st) { gct_segs_of(st, "ws-a/chat/CHAT/1").length() == 2 })
+    })
+    debug_assert(ok2, "rapid disconnect+reconnect bumped binding gen and reconciled entry 2")
+    sync.stop()
+    gct_stop_server(w, server_stop, lfd, port)
+  })
+  let _ = remove_tree_under_root(station_sys::tmpdir(), data)
+}

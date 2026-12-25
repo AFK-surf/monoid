@@ -560,8 +560,24 @@ pub fn ShellClient::shell_sync_json(
   op : String,
   args : base_codec::Json,
 ) -> Result[base_codec::Json, ShellError] {
-  let raw = host_shim::shell_sync(op, sql_db::stringify_json(args))
-  parse_shell_sync_answer(raw)
+  if self.stops_sync && op != "text.close" && (self.stopped)() { return Err(shell_error("station stopping")) }
+  let raw = host_shim::shell_sync_until(op, sql_db::stringify_json(if self.tells { told_why(op, args) } else { args }), self.stopped)
+  let answer = parse_shell_sync_answer(raw)
+  if self.tells && answer.is_err() { self.note_unread() }
+  answer
+}
+
+// The looks at a transcript's directories and files, which answer null for whatever they could not read.
+fn told_why(op : String, args : base_codec::Json) -> base_codec::Json {
+  let looks = op == "fs.stat" || op == "fs.meta" || op == "fs.readdir" || op == "fs.realpath" || op == "fs.bytes"
+  match args {
+    base_codec::Json::Obj(fields) if looks => {
+      let out = fields.copy()
+      out.push(("tell", base_codec::json_bool(true)))
+      base_codec::json_obj(out)
+    }
+    _ => args
+  }
 }
 
 /// Read the next complete `\n`-terminated line from `self.queue`, or `None` on EOF.
@@ -648,19 +664,57 @@ fn bytes_answered(path : String, said : base_codec::Json) -> Result[Option[Bytes
   }
 }
 
-/// Read raw bytes of `path` via synchronous `fs.bytes` (returns `Ok(None)` when absent).
-pub fn ShellClient::read_bytes(
+/// Read a local file without encoding it as hex. The shell handles compressed
+/// data and paths or offsets that the native reader cannot represent.
+pub fn ShellClient::read_bytes_slice(
   self : ShellClient,
   path : String,
+  from : Int64 = 0L,
+  length : Option[Int64] = None,
+  zstd : Bool = false,
+  exact : Bool = false,
 ) -> Result[Option[Bytes], ShellError] {
-  let args = base_codec::json_obj([
+  // Routing only affects asynchronous waits. The synchronous fallback also reads locally.
+  if direct_slice_allowed(path, from, zstd) {
+    match host_shim::read_file_slice(path, from, length) {
+      host_shim::FileSlice::Ok(b) => return checked_slice(b, length, exact)
+      host_shim::FileSlice::Missing => return Ok(None)
+      host_shim::FileSlice::Fallback => ()
+    }
+  }
+  let fields : Array[(String, base_codec::Json)] = [
     ("path", base_codec::json_str(path)),
-    ("from", base_codec::json_int(0)),
-  ])
-  match self.shell_sync_json("fs.bytes", args) {
+    ("from", base_codec::json_int64(from)),
+  ]
+  match length {
+    Some(n) => fields.push(("length", base_codec::json_int64(n)))
+    None => ()
+  }
+  if zstd {
+    fields.push(("zstd", base_codec::json_bool(true)))
+  }
+  if exact {
+    fields.push(("exact", base_codec::json_bool(true)))
+  }
+  match self.shell_sync_json("fs.bytes", base_codec::json_obj(fields)) {
     Ok(v) => bytes_answered(path, v)
     Err(e) => Err(e)
   }
+}
+
+fn direct_slice_allowed(path : String, from : Int64, zstd : Bool) -> Bool {
+  !zstd && from >= 0L && !path.contains("\x00")
+}
+
+fn checked_slice(b : Bytes, length : Option[Int64], exact : Bool) -> Result[Option[Bytes], ShellError] {
+  match length {
+    Some(n) if exact && b.length().to_int64() < n => Err(shell_error("a put-away transcript ended early"))
+    _ => Ok(Some(b))
+  }
+}
+
+pub fn ShellClient::read_bytes(self : ShellClient, path : String) -> Result[Option[Bytes], ShellError] {
+  self.read_bytes_slice(path)
 }
 
 /// Read raw bytes of `path` (optional `from` offset and `length`) via async `fs.bytes`,
@@ -680,6 +734,21 @@ pub fn ShellClient::read_bytes_range(
     Some(n) => fields.push(("length", base_codec::json_int(n)))
     None => ()
   }
+  match self.shell_call_wait("fs.bytes", base_codec::json_obj(fields), None) {
+    Ok((Some(said), _)) => bytes_answered(path, said)
+    Ok((None, _)) => Ok(None)
+    Err(e) => Err(e)
+  }
+}
+
+/// `length` raw bytes of `path` from `from` via async `fs.bytes`, as `read_bytes_range` reads them, the offset past
+/// 2 GiB as well.
+pub fn ShellClient::read_bytes_at(self : ShellClient, path : String, from : Int64, length : Int) -> Result[Option[Bytes], ShellError] {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("path", base_codec::json_str(path)),
+    ("from", base_codec::json_int64(from)),
+    ("length", base_codec::json_int(length)),
+  ]
   match self.shell_call_wait("fs.bytes", base_codec::json_obj(fields), None) {
     Ok((Some(said), _)) => bytes_answered(path, said)
     Ok((None, _)) => Ok(None)

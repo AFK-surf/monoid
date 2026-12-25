@@ -322,6 +322,7 @@ fn window_shell_gone(wid : Int) -> Unit {
     viz_close(display_prefix("publish"))
     release_preview()
     if workspace {
+      remote_space_close_shell(dying=true)
       // Pages opened from this workspace now navigate in the first shell. A chat keeps its display.
       for w in window_shells.keys() {
         if window_shell_of(w) == wid { window_shells.remove(w) }
@@ -465,13 +466,50 @@ pub fn shell_answer[T](f : (T) -> Unit) -> (T) -> Unit {
 }
 
 ///|
+/// `f`, an answer the process reads (settings::answer_process), done as shell_answer does it while the window/shell that
+/// asked it is open; after it closed, done still, in the shell in place, what it would say said nowhere
+/// (answer_window_gone). Done with answer_process off, so a call it asks is a window's again.
+fn shell_answer_process[T](f : (T) -> Unit) -> (T) -> Unit {
+  let took = signals::ref_new(false)
+  let run = fn(x : T) {
+    let was = settings::answer_process.v
+    settings::answer_process.v = false
+    f(x)
+    settings::answer_process.v = was
+  }
+  let routed = shell_answer(fn(x : T) {
+    took.v = true
+    run(x)
+  })
+  fn(x) {
+    took.v = false
+    routed(x)
+    if !took.v {
+      let was_gone = answer_window_gone.v
+      answer_window_gone.v = true
+      run(x)
+      answer_window_gone.v = was_gone
+    }
+  }
+}
+
+///|
 /// `src` whose answers (its calls', its reads', its streams' values) each come in the shell that asked them
 /// (shell_answer): an answer that opens a page opens it in the window it was asked from.
 pub fn shell_answers(src : Source) -> Source {
   Source::{
     ..src,
     call: fn(name, params, done) {
-      (src.call)(name, params, if registering_preview.v || unread_answer(done) { done } else { shell_answer(done) })
+      // (one the process reads, settings::answer_process: done in the window that asked it, or, that window closed,
+      // done still, saying nothing)
+      let answer = if registering_preview.v || unread_answer(done) {
+        done
+      } else if settings::answer_process.v {
+        shell_answer_process(done)
+      } else {
+        shell_answer(done)
+      }
+      (src.call)(name, params, answer)
     },
     call_bytes: fn(name, params, bytes, done) {
       (src.call_bytes)(name, params, bytes, if unread_answer(done) { done } else { shell_answer(done) })
@@ -570,6 +608,8 @@ pub fn window_shells_reset() -> Unit {
   }
   shell_use(0)
   window_shells.clear()
+  chat_focus_pending_handoffs.clear()
+  chat_held_beside_places.clear()
   shells_open.clear()
   navigation.slots.clear()
   preview_state.slots.clear()
@@ -665,10 +705,10 @@ pub fn window_shell_workspace(what : String) -> Option[String] {
 
 ///|
 /// A window of this run opened as the app whole for workspace `ws` (its tree sfapp's shell_window_tree): its id, 0 where
-/// none opened (a host that opens none of its own).
-pub fn open_workspace_window(ws : String) -> Int {
+/// none opened (a host that opens none of its own). `restore_screen` asks the host to reopen it on its saved display.
+pub fn open_workspace_window(ws : String, restore_screen? : Bool) -> Int {
   guard ws != "" else { return 0 }
-  ui::window_open_spec(ui::WindowSpec::new(what=window_shell_what(ws), role="workspace", w=1280.0, h=820.0, min_w=480.0, min_h=420.0))
+  ui::window_open_spec(ui::WindowSpec::new(what=window_shell_what(ws), role="workspace", w=1280.0, h=820.0, min_w=480.0, min_h=420.0, restore_screen=restore_screen.unwrap_or(false)))
 }
 
 ///|

@@ -1,10 +1,10 @@
 // Page hook from station/src/browser/mic.ts. Each driver has its own binding and audio ring.
 let CHROME_MIC_HOOK : String =
-"((BINDING, GLOBAL, owner) => {\n"+
+"((BINDING, GLOBAL, owner, LABEL) => {\n"+
 "  if (Object.prototype.hasOwnProperty.call(window, GLOBAL)) return;\n"+
 "  const md = navigator.mediaDevices;\n"+
 "  if (!md || typeof md.getUserMedia !== \"function\") return;\n"+
-"  const say = typeof window[BINDING] === \"function\" ? window[BINDING] : null;\n"+
+"  let say = typeof window[BINDING] === \"function\" ? window[BINDING] : null;\n"+
 "  const origEnumerate = typeof md.enumerateDevices === \"function\" ? md.enumerateDevices : null;\n"+
 "  const origGum = md.getUserMedia;\n"+
 "  const Track = window.MediaStreamTrack;\n"+
@@ -16,6 +16,7 @@ let CHROME_MIC_HOOK : String =
 "  const live = new Set();\n"+
 "  let epoch = 0, ctx = null, node = null, closed = false;\n"+
 "  const tell = () => {\n"+
+"    if (typeof window[BINDING] === \"function\") say = window[BINDING];\n"+
 "    if (say === null) return;\n"+
 "    try { apply(say, window, [JSON.stringify({ owner: owner, active: live.size > 0, epoch })]); } catch {}\n"+
 "  };\n"+
@@ -73,7 +74,7 @@ let CHROME_MIC_HOOK : String =
 "  const info = () => {\n"+
 "    const proto = window.MediaDeviceInfo && window.MediaDeviceInfo.prototype;\n"+
 "    const o = proto ? Object.create(proto) : {};\n"+
-"    const v = { deviceId: \"stillfail-mic\", kind: \"audioinput\", label: \"still.fail Microphone\", groupId: \"stillfail-audio\" };\n"+
+"    const v = { deviceId: \"stillfail-mic\", kind: \"audioinput\", label: LABEL, groupId: \"stillfail-audio\" };\n"+
 "    for (const k of Object.keys(v)) Object.defineProperty(o, k, { value: v[k], enumerable: true });\n"+
 "    Object.defineProperty(o, \"toJSON\", { value: () => ({ ...v }) });\n"+
 "    return Object.freeze(o);\n"+
@@ -104,6 +105,10 @@ let CHROME_MIC_HOOK : String =
 "      return n;\n"+
 "    },\n"+
 "    pull,\n"+
+"    sync() {\n"+
+"      if (closed) return;\n"+
+"      if (live.size > 0) tell();\n"+
+"    },\n"+
 "    state: () => ({ active: live.size > 0, epoch, queued: written - read }),\n"+
 "    close() {\n"+
 "      if (closed) return;\n"+

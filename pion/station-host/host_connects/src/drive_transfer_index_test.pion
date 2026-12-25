@@ -84,7 +84,8 @@ test "transfer index: queue follows the oldest live ask through ties, cancellati
   let _ = remove_path_tree_strict(dir, [])
 }
 
-test "transfer index: recovery takes the last valid value at the first id position and ignores expired and damaged files" {
+test "transfer index: recovery takes the last valid value at the first id position and ignores expired and damaged files" (w : World) {
+  station_sys::set_world(w)
   let dir = transfer_temp("drv-restore")
   for i in 0..<5 { transfer_expect(write_atomic_bytes(dir + "/" + i.to_string() + ".json", "x".to_bytes()), "seed") }
   let names = read_dir_names(dir).unwrap_or([])
@@ -126,7 +127,8 @@ test "transfer index: cancelling an immediate retry before the failed worker exi
   let _ = remove_path_tree_strict(dir, [])
 }
 
-test "transfer index: progress counts files through size changes, retry and restart without changing the record" {
+test "transfer index: progress counts files through size changes, retry and restart without changing the record" (w : World) {
+  station_sys::set_world(w)
   let dir = transfer_temp("drv-count")
   let ts = DriveTransfers::open(dir, 1L)
   let ask = match ts.start(queue_spec("a"), 2L) { Ok(t) => t; Err(e) => panic(e.message) }

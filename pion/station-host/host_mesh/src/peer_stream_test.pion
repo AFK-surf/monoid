@@ -4,6 +4,7 @@ import "host_shim"
 import "crypto"
 import "base_codec"
 import "station_cloud"
+import "station_common"
 
 let TEST_SPOOL : String = "spool"
 
@@ -25,7 +26,8 @@ fn read_all(path : String) -> Bytes {
   }
 }
 
-test "bytes after a spooled request are written and hashed as they come into a file of their own, handed on whole" {
+test "bytes after a spooled request are written and hashed as they come into a file of their own, handed on whole" (w : World) {
+  station_sys::set_world(w)
   let root = spool_scratch("whole")
   let s = spool_open(root,TEST_SPOOL,-7L,1000L)
   debug_assert(s.error == "", s.error)
@@ -44,7 +46,8 @@ test "bytes after a spooled request are written and hashed as they come into a f
   debug_assert(station_sys::lstat_raw(got.path).is_none(), "removed once answered")
 }
 
-test "a spool that cannot be written is refused whole, nothing of it left; one not admitted writes nothing" {
+test "a spool that cannot be written is refused whole, nothing of it left; one not admitted writes nothing" (w : World) {
+  station_sys::set_world(w)
   let root = spool_scratch("fail")
   let s = spool_open(root,TEST_SPOOL,-8L,1000L)
   s.put("part".to_bytes())
@@ -60,7 +63,8 @@ test "a spool that cannot be written is refused whole, nothing of it left; one n
   debug_assert(station_sys::read_dir(root + "/" + TEST_SPOOL).unwrap_or(["?"]).length() == 0, "nothing written of either")
 }
 
-test "what a station killed as bytes came left in a spool is removed as its part registers" {
+test "what a station killed as bytes came left in a spool is removed as its part registers" (w : World) {
+  station_sys::set_world(w)
   let root = spool_scratch("start")
   let left = spool_open(root,TEST_SPOOL,-9L,1000L)
   left.put("cut short".to_bytes())
@@ -73,7 +77,8 @@ test "what a station killed as bytes came left in a spool is removed as its part
   spool_clear("",TEST_SPOOL)
 }
 
-test "a data directory named through a link spools in the directory it names" {
+test "a data directory named through a link spools in the directory it names" (w : World) {
+  station_sys::set_world(w)
   let root = spool_scratch("named")
   let real = root + "/real"
   debug_assert(station_sys::mkdir_p(real), "real")
@@ -100,7 +105,8 @@ test "a gate takes only what its part opened, by station, workspace and id" {
   debug_assert(g.admits("st","w1","h-3") && !g.admits("st","w1","h-1"), "reset")
 }
 
-test "a request's read keeps its deadline moving while a taken file's bytes come, and not for a head, nothing or bytes refused" {
+test "a request's read keeps its deadline moving while a taken file's bytes come, and not for a head, nothing or bytes refused" (w : World) {
+  station_sys::set_world(w)
   let root = spool_scratch("deadline")
   let q = exchange_for("st","w1",Bytes::new(0),None,None,None,1L,Read,30000L)
   debug_assert(q.came(Some("{\"workspace\":\"w1\",".to_bytes()),10000L).is_ok() && q.deadline == 30000L, "a head coming: not moved")
@@ -121,7 +127,8 @@ test "a request's read keeps its deadline moving while a taken file's bytes come
   match q.frame.spool { Some(s) => s.discard(); None => () }
 }
 
-test "a spool that would leave its disk under its floor is refused at once, nothing of it kept" {
+test "a spool that would leave its disk under its floor is refused at once, nothing of it kept" (w : World) {
+  station_sys::set_world(w)
   let root = spool_scratch("floor")
   // (a floor no disk has room above)
   let s = spool_open(root,TEST_SPOOL,-12L,1000L,floor=9223372036854775807L)
@@ -135,7 +142,8 @@ test "a spool that would leave its disk under its floor is refused at once, noth
   t.discard()
 }
 
-test "an ask with a file still queued as the plane stops is told so, its file closed" {
+test "an ask with a file still queued as the plane stops is told so, its file closed" (w : World) {
+  station_sys::set_world(w)
   let dir = spool_scratch("stop")
   let path = dir + "/sent.bin"
   debug_assert(station_sys::write_file_atomic(path,"bytes".to_bytes()), "a file")
@@ -195,11 +203,11 @@ fn stream_test_plane(root : String, peer_id : String, admitted : Bool, budget : 
     client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: test_seed(9), id: self_id }),
     version: "test",
     serial: 0L,
-    stale_open: false,
+    dark_wake_paused: false, stale_open: false,
     opening: 0L,
     reading: 0L,
     sending: 0L,
-    queued: [],
+    queued: station_common::FifoQueue::new(),
     next: 0L,
     last: "",
     said: [],
@@ -215,7 +223,8 @@ fn stream_test_plane(root : String, peer_id : String, admitted : Bool, budget : 
   }
 }
 
-test "shared per-filesystem 1 GiB pre-write budget blocks dual concurrent writers from breaching floor and allows short file boundary" {
+test "shared per-filesystem 1 GiB pre-write budget blocks dual concurrent writers from breaching floor and allows short file boundary" (w : World) {
+  station_sys::set_world(w)
   let root = spool_scratch("budget-dual")
   let sim_free = Mutex::new(SPOOL_FLOOR + 524288L) // 1 GiB + 512 KiB
   let budget = SpoolBudget::with_probe(fn(_ : String) -> Option[Int64] {
@@ -269,7 +278,8 @@ test "shared per-filesystem 1 GiB pre-write budget blocks dual concurrent writer
   debug_assert(disk_probe.total_reserved() == 0L, "zero reservation leak after cleanup")
 }
 
-test "statvfs / disk_of_json failure fails closed at open and mid-stream with zero file or budget leak" {
+test "statvfs / disk_of_json failure fails closed at open and mid-stream with zero file or budget leak" (w : World) {
+  station_sys::set_world(w)
   let root = spool_scratch("fail-closed")
   let broken = SpoolBudget::with_probe(fn(_ : String) -> Option[Int64] { None })
   let s = spool_open(root, TEST_SPOOL, -31L, 3000L, floor=SPOOL_FLOOR, budget=Some(broken))
@@ -293,7 +303,8 @@ test "statvfs / disk_of_json failure fails closed at open and mid-stream with ze
   debug_assert(flaky.total_reserved() == 0L, "zero budget leak on mid-stream fail-closed")
 }
 
-test "receiver early rejection skips EOF drain and sender full-duplex receives exact structured error without sending full file" {
+test "receiver early rejection skips EOF drain and sender full-duplex receives exact structured error without sending full file" (w : World) {
+  station_sys::set_world(w)
   let root = spool_scratch("early-err")
   let peer_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let plane = stream_test_plane(root, peer_id, true)
@@ -361,7 +372,8 @@ test "receiver early rejection skips EOF drain and sender full-duplex receives e
   debug_assert(q_out1.source.is_none() && plane.net.active.length() == 0, "source closed and active cleaned")
 }
 
-test "in-flight streams abort immediately on handover drop (SpoolGate) and peer revocation with zero file, fd, or budget leak" {
+test "in-flight streams abort immediately on handover drop (SpoolGate) and peer revocation with zero file, fd, or budget leak" (w : World) {
+  station_sys::set_world(w)
   let root = spool_scratch("cancel-live")
   let peer_id = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
   let plane = stream_test_plane(root, peer_id, true)
@@ -433,7 +445,8 @@ test "in-flight streams abort immediately on handover drop (SpoolGate) and peer 
   }
 }
 
-test "cancelled inbound exchange replies once across ticks and completes Reply -> End cleanly" {
+test "cancelled inbound exchange replies once across ticks and completes Reply -> End cleanly" (w : World) {
+  station_sys::set_world(w)
   let root = spool_scratch("cancel-tick-once")
   let peer_id = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
   let plane = stream_test_plane(root, peer_id, true)
@@ -472,7 +485,8 @@ test "cancelled inbound exchange replies once across ticks and completes Reply -
   }
 }
 
-test "waiting request when peer is revoked is answered once as refusal without tick re-reply loop" {
+test "waiting request when peer is revoked is answered once as refusal without tick re-reply loop" (w : World) {
+  station_sys::set_world(w)
   let root = spool_scratch("wait-revoke-once")
   let peer_id = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
   let plane = stream_test_plane(root, peer_id, true)
@@ -498,7 +512,8 @@ test "waiting request when peer is revoked is answered once as refusal without t
   debug_assert(q.stage is End, "advanced cleanly to End")
 }
 
-test "revoking peer while outbound Connect is in flight tells caller immediately and closes late native handle" {
+test "revoking peer while outbound Connect is in flight tells caller immediately and closes late native handle" (w : World) {
+  station_sys::set_world(w)
   let root = spool_scratch("connect-revoke-late")
   let peer_id = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
   let plane = stream_test_plane(root, peer_id, true)
@@ -532,7 +547,8 @@ test "revoking peer while outbound Connect is in flight tells caller immediately
   debug_assert(closed_77, "conn.close issued for late native handle 77")
 }
 
-test "completed front RPC replies release 100 sockets without a final read" {
+test "completed front RPC replies release 100 sockets without a final read" (w : World) {
+  station_sys::set_world(w)
   let plane = stream_test_plane("/tmp","peer",true)
   let f = plane.front.unwrap_or(FrontLink::new("/tmp/front-test",1))
   f.control = 10L
@@ -547,7 +563,8 @@ test "completed front RPC replies release 100 sockets without a final read" {
   debug_assert(f.control == 10L,"the front connection remains open")
 }
 
-test "pooled outbound front RPCs reclaim sockets without reading EOF" {
+test "pooled outbound front RPCs reclaim sockets without reading EOF" (w : World) {
+  station_sys::set_world(w)
   let plane = stream_test_plane("/tmp","peer",true)
   let f = plane.front.unwrap_or(FrontLink::new("/tmp/front-test",1))
   f.control = 10L
@@ -575,7 +592,8 @@ test "pooled outbound front RPCs reclaim sockets without reading EOF" {
   debug_assert(!f.socks.contains(sid2) && !f.draining.contains(sid2),"socket reclaimed once LinkFinish completes")
 }
 
-test "a front dial cancellation leaves the bound mesh endpoint up" {
+test "a front dial cancellation leaves the bound mesh endpoint up" (w : World) {
+  station_sys::set_world(w)
   let plane = stream_test_plane("/tmp","peer",true)
   let f = plane.front.unwrap_or(FrontLink::new("/tmp/front-test",1))
   plane.net.endpoint = 0L
@@ -611,7 +629,8 @@ test "one unreachable peer does not take capacity for new peers or notifications
   debug_assert(net.below_capacity("online",None),"a full outbound budget leaves inbound slots")
 }
 
-test "front drops late sockets of a closed connection and wakes failed stream opens" {
+test "front drops late sockets of a closed connection and wakes failed stream opens" (w : World) {
+  station_sys::set_world(w)
   let plane = stream_test_plane("/tmp","peer",true)
   let f = plane.front.unwrap_or(FrontLink::new("/tmp/front-test",1))
   plane.front_forget(70L)
@@ -630,7 +649,8 @@ test "front drops late sockets of a closed connection and wakes failed stream op
   debug_assert(f.failed_sockets.length() == 0 && f.ready[f.ready.length()-1].id == -101L,"failure before announcement is delivered once")
 }
 
-test "what keeps the stations level by itself never takes a station's ordinary slots from a person's or an agent's request" {
+test "what keeps the stations level by itself never takes a station's ordinary slots from a person's or an agent's request" (w : World) {
+  station_sys::set_world(w)
   let net = PeerTransport::new()
   // (a station come on the mesh: every sync asks the same peer at once)
   for i in 0..<10 {
@@ -767,7 +787,8 @@ test "what keeps the stations level by itself never takes a station's ordinary s
   let _ = station_sys::rmdir(root)
 }
 
-test "peer-bytes-source parity: truncated source file mid-stream fails with source error instead of no answer and cleans up" {
+test "peer-bytes-source parity: truncated source file mid-stream fails with source error instead of no answer and cleans up" (w : World) {
+  station_sys::set_world(w)
   let root = spool_scratch("src-trunc")
   let peer_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let plane = stream_test_plane(root, peer_id, true)
@@ -840,7 +861,8 @@ test "peer & peer-gone parity: peer_late_words formats task, read-only, clean, a
   }
 }
 
-test "peer-gone & peer-streams parity: pre-write openBi timeout keeps stopped=false while post-write timeout resets stream and sets stopped=true with lateWords" {
+test "peer-gone & peer-streams parity: pre-write openBi timeout keeps stopped=false while post-write timeout resets stream and sets stopped=true with lateWords" (w : World) {
+  station_sys::set_world(w)
   // Mirrors station/test/peer-gone.test.ts:244-293 and station/test/peer-streams.test.ts:56-86.
   let plane = stream_test_plane("/tmp", "peer-b", true)
   let q_open = ReplyQueue::new(1)
@@ -902,7 +924,8 @@ test "peer-gone & peer-streams parity: pre-write openBi timeout keeps stopped=fa
   debug_assert(plane.net.active.length() == 0, "post-write exchange removed from active")
 }
 
-test "peer_completed sets stopped=true on post-write Read errors and deadline expiry, and stopped=false on pre-write Connect/Open" {
+test "peer_completed sets stopped=true on post-write Read errors and deadline expiry, and stopped=false on pre-write Connect/Open" (w : World) {
+  station_sys::set_world(w)
   let root = spool_scratch("peer-deadline-stopped")
   let peer_id = "peer-deadline-1"
   let plane = stream_test_plane(root, peer_id, true)
@@ -934,7 +957,8 @@ test "peer_completed sets stopped=true on post-write Read errors and deadline ex
   debug_assert(station_sys::rmdir(root), "cleanup peer-deadline-stopped")
 }
 
-test "R5: Plane::active_tick and peer_completed distinguish pre-write Connect/Open from post-write Read failures" {
+test "R5: Plane::active_tick and peer_completed distinguish pre-write Connect/Open from post-write Read failures" (w : World) {
+  station_sys::set_world(w)
   let root = spool_scratch("r5-stage-errors")
   let peer_id = "abababababababababababababababababababababababababababababababab"
   let plane = stream_test_plane(root, peer_id, true)

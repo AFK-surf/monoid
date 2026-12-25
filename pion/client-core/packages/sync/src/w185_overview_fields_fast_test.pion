@@ -1,0 +1,579 @@
+// Wave 185: semantic equivalence, SQL interception, and fair AB/BA real-SQLite benchmark for overview_fields fast paths.
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn w185_old_profiles_page_sql(db : sql::Sql) -> String {
+  let common = "'id',s.json->'$.id','name',s.json->'$.name','online',s.json->'$.online'"
+  let profiles = if store::has_overview_profiles(db) {
+    "json(coalesce(" + store::overview_profiles_sql(db) + ",s.json->'$.profiles'))"
+  } else { "s.json->'$.profiles'" }
+  let cols = common + ",'profiles'," + profiles + ",'sharing',s.json->'$.sharing','shareAllowAuto',s.json->'$.shareAllowAuto','autoChats',s.json->'$.autoChats','mesh',(" +
+  store::overview_fields_sql(db) + ")->'$.mesh','profileMode',s.json->'$.profileMode','overview',CASE WHEN json_type(s.json,'$.overview')='object' THEN json_object('profiles',s.json->'$.overview.profiles','sharing',s.json->'$.overview.sharing') END"
+  "SELECT s.address,s.confirmed,json_object(" + cols + ") FROM station s LEFT JOIN station_part p ON p.address=s.address WHERE s.kind='overview' AND json_valid(s.json) AND (?1='' OR substr(s.address,1,length(?1)+1)=?1||'/' OR s.address=?1) ORDER BY s.address"
+}
+
+fn w185_old_docs_many_sql(db : sql::Sql) -> String {
+  "SELECT s.address, s.kind, " + store::overview_fields_sql(db) + ", s.confirmed, " +
+  (if store::has_overview_profiles(db) { store::overview_profiles_sql(db) } else { "NULL" }) + ", NULL" +
+  " FROM json_each(?1) AS k CROSS JOIN station AS s WHERE s.address = json_extract(k.value, '$[0]') AND s.kind = json_extract(k.value, '$[1]')"
+}
+
+fn w185_json_same(a : String, b : String, label : String) -> Unit {
+  match (base_codec::json_parse(a), base_codec::json_parse(b)) {
+    (base_codec::JsonParseResult::Ok(ja), base_codec::JsonParseResult::Ok(jb)) => {
+      if !base_codec::json_eq(ja, jb) {
+        panic("w185 json mismatch " + label + ":\n  old=" + a + "\n  new=" + b)
+      }
+    }
+    _ => panic("w185 json parse failed " + label + ":\n  old=" + a + "\n  new=" + b)
+  }
+}
+
+fn w185_pairs_json(pairs : Array[(String, String)]) -> String {
+  let out : Array[base_codec::Json] = []
+  for p in pairs { out.push(base_codec::json_arr([base_codec::json_str(p.0), base_codec::json_str(p.1)])) }
+  base_codec::json_stringify(base_codec::json_arr(out))
+}
+
+fn w185_addrs_json(pairs : Array[(String, String)]) -> String {
+  let out : Array[base_codec::Json] = []
+  for p in pairs { out.push(base_codec::json_str(p.0)) }
+  base_codec::json_stringify(base_codec::json_arr(out))
+}
+
+fn w185_nested_arrays(depth : Int) -> String {
+  let sb = StringBuilder::with_capacity(depth * 2)
+  for _ in 0..<depth { sb.write_char('[') }
+  for _ in 0..<depth { sb.write_char(']') }
+  sb.to_string()
+}
+
+fn w185_nested_array_doc(depth : Int) -> String {
+  "{\"a\":" + w185_nested_arrays(depth) + ",\"profiles\" :0}"
+}
+
+fn w185_check_sql(sh : sqlite_shell::SqliteShell, at : Int, label : String, allow_guarded_mesh_remove : Bool, allow_brief_remove : Bool) -> Unit {
+  ocs_must(sh.ran.length() > at, label + " executed no SQL")
+  for i in at..<sh.ran.length() {
+    let q = sh.ran[i]
+    ocs_must(!q.contains("json_set("), label + " leaked json_set: " + q)
+    if allow_guarded_mesh_remove {
+      ocs_must(!q.contains("field='updates'") && !q.contains("field='permissions'") && !q.contains("field='connects'"), label + " probed unrelated overlay fields: " + q)
+      if q.contains("json_remove(") {
+        if !allow_brief_remove {
+          ocs_must(q.contains("WHEN 0 THEN CASE WHEN instr(") && q.contains("json_remove(s.json,'$.mesh')->'$.mesh'"), label + " unguarded json_remove: " + q)
+        } else if q.contains("json_remove(s.json") {
+          ocs_must(q.contains("WHEN 0 THEN CASE WHEN instr(") && q.contains("json_remove(s.json,'$.mesh')->'$.mesh'"), label + " unguarded brief json_remove: " + q)
+        } else {
+          ocs_must(q.contains("json_remove(p.brief,'$.schedulingEnforced','$.completionReview')"), label + " unexpected brief json_remove: " + q)
+        }
+      }
+    } else {
+      ocs_must(!q.contains("json_remove("), label + " leaked json_remove: " + q)
+    }
+  }
+}
+
+test "w185 overview fields fast paths match overview_fields_sql across overlays and malformed rows" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "w185-equiv")
+  let db = core.db
+  mt_run(db, "DELETE FROM station; DELETE FROM station_profile; DELETE FROM station_overview_field; DELETE FROM station_part; DELETE FROM station_fit")
+  // Seed diverse station shapes covering every overlay, profile, duplicate, escape, and malformed edge case.
+  let base_obj = fn(id : String, mesh_json : String) -> String {
+    "{\"id\":\"" + id + "\",\"name\":\"S-" + id + "\",\"online\":true,\"profiles\":[{\"id\":\"p0\",\"name\":\"P0\",\"runtime\":\"claude\",\"enabled\":true}],\"mesh\":" + mesh_json + ",\"builtAt\":10,\"updates\":[{\"id\":\"station\",\"state\":\"idle\"}]}"
+  }
+  let stations : Array[(String, String, Int)] = [
+    ("ws/plain", base_obj("plain", "{\"origin\":\"edge-plain\"}"), 1),
+    ("ws/replace", base_obj("replace", "{\"origin\":\"edge-old\"}"), 1),
+    ("ws/add", "{\"id\":\"add\",\"name\":\"Add\",\"online\":true,\"profiles\":[],\"builtAt\":1}", 1),
+    ("ws/json-null", base_obj("json-null", "{\"origin\":\"edge-gone\"}"), 1),
+    ("ws/tombstone", base_obj("tombstone", "{\"origin\":\"edge-del\"}"), 1),
+    ("ws/tomb-stale", base_obj("tomb-stale", "{\"origin\":\"edge-stale\"}"), 1),
+    ("ws/corrupt", base_obj("corrupt", "{\"origin\":\"edge-keep\"}"), 1),
+    ("ws/frac", base_obj("frac", "{\"origin\":\"edge-frac\"}"), 1),
+    ("ws/removed", base_obj("removed", "{\"origin\":\"edge-hid\",\"state\":\"removed\"}"), 1),
+    ("ws/removed-ov", base_obj("removed-ov", "{\"origin\":\"edge-live\"}"), 1),
+    ("ws/array", "[1,2]", 1),
+    ("ws/split", "{\"id\":\"split\",\"name\":\"Split\",\"online\":true,\"profiles\":2,\"mesh\":{\"origin\":\"edge-s0\"},\"builtAt\":5}", 2),
+    ("ws/split-ws", "{\"id\":\"split-ws\",\"name\":\"SplitWs\",\"online\":true,\"profiles\" :2,\"mesh\":{\"origin\":\"edge-w0\"},\"builtAt\":5}", 2),
+    ("ws/split-ws-plain", "{\"id\":\"split-ws-plain\",\"name\":\"SplitWsPlain\",\"online\":true,\"profiles\" :2,\"mesh\":{\"origin\":\"edge-wp\"}}", 2),
+    ("ws/split-ws-bad", "{\"id\":\"split-ws-bad\",\"name\":\"SplitWsBad\",\"online\":true,\"profiles\" :0,\"mesh\":{\"origin\":\"edge-wb\"}}", 2),
+    ("ws/split-ws-unk", "{\"id\":\"split-ws-unk\",\"name\":\"SplitWsUnk\",\"online\":true,\"profiles\" :0,\"mesh\":{\"origin\":\"edge-wu\"}}", 2),
+    ("ws/split-ws-frac", "{\"id\":\"split-ws-frac\",\"name\":\"SplitWsFrac\",\"online\":true,\"profiles\" :0,\"mesh\":{\"origin\":\"edge-wf\"}}", 2),
+    ("ws/split-float", "{\"id\":\"split-float\",\"name\":\"SplitFloat\",\"online\":true,\"profiles\":2.0,\"mesh\":{\"origin\":\"edge-fl\"}}", 2),
+    ("ws/split-dup", "{\"id\":\"split-dup\",\"name\":\"SplitDup\",\"online\":true,\"profiles\":0,\"profiles\":2.0,\"mesh\":{\"origin\":\"edge-dp\"}}", 2),
+    ("ws/split-dup-none", "{\"id\":\"split-dup-none\",\"name\":\"SplitDupNone\",\"online\":true,\"profiles\":0,\"profiles\":1,\"mesh\":{\"origin\":\"edge-dn\"}}", 2),
+    ("ws/split-dup-ov", "{\"id\":\"split-dup-ov\",\"name\":\"SplitDupOv\",\"online\":true,\"profiles\":0,\"profiles\":1,\"mesh\":{\"origin\":\"edge-do\"}}", 2),
+    ("ws/split-dup-bad", "{\"id\":\"split-dup-bad\",\"name\":\"SplitDupBad\",\"online\":true,\"profiles\":0,\"profiles\":1,\"mesh\":{\"origin\":\"edge-db\"}}", 2),
+    ("ws/dup-mesh-tomb", "{\"id\":\"dup-mesh-tomb\",\"name\":\"DupMeshTomb\",\"online\":true,\"profiles\":[],\"mesh\":{\"origin\":\"a\"},\"mesh\":{\"origin\":\"b\"}}", 1),
+    ("ws/dup-mesh-set", "{\"id\":\"dup-mesh-set\",\"name\":\"DupMeshSet\",\"online\":true,\"profiles\":[],\"mesh\":{\"origin\":\"a\"},\"mesh\":{\"origin\":\"b\"}}", 1),
+    ("ws/split-u32-ov", "{\"id\":\"split-u32-ov\",\"name\":\"SplitU32\",\"online\":true,\"profiles\":2147483648,\"mesh\":{\"origin\":\"edge-u32\"}}", 2),
+    ("ws/esc-prof-none", "{\"id\":\"esc-prof-none\",\"name\":\"EscProfNone\",\"online\":true,\"\\u0070rofiles\":0}", 2),
+    ("ws/esc-prof-bad", "{\"id\":\"esc-prof-bad\",\"name\":\"EscProfBad\",\"online\":true,\"\\u0070rofiles\":0}", 2),
+    ("ws/esc-prof-ov", "{\"id\":\"esc-prof-ov\",\"name\":\"EscProfOv\",\"online\":true,\"\\u0070rofiles\":0}", 2),
+    ("ws/esc-mesh-none", "{\"id\":\"esc-mesh-none\",\"name\":\"EscMeshNone\",\"online\":true,\"profiles\":[],\"\\u006desh\":{\"origin\":\"esc\"}}", 1),
+    ("ws/esc-mesh-set", "{\"id\":\"esc-mesh-set\",\"name\":\"EscMeshSet\",\"online\":true,\"profiles\":[],\"\\u006desh\":{\"origin\":\"esc\"}}", 1),
+    ("ws/esc-mesh-del", "{\"id\":\"esc-mesh-del\",\"name\":\"EscMeshDel\",\"online\":true,\"profiles\":[],\"\\u006desh\":{\"origin\":\"esc\"}}", 1),
+    ("ws/esc-dup-mesh-tomb", "{\"id\":\"esc-dup-mesh-tomb\",\"name\":\"EscDupMeshTomb\",\"online\":true,\"profiles\":[],\"\\u006desh\":{\"origin\":\"a\"},\"mesh\":{\"origin\":\"b\"}}", 1),
+    ("ws/depth-513-tomb", "{\"id\":\"d513t\",\"name\":\"D513T\",\"online\":true,\"profiles\":[],\"mesh\":" + w185_nested_arrays(512) + "}", 1),
+    ("ws/depth-513-set", "{}", 1),
+    ("ws/depth-1001-raw", "{\"id\":\"d1001\",\"name\":\"D1001\",\"online\":true,\"profiles\":[],\"mesh\":" + w185_nested_arrays(1000) + "}", 1),
+    ("ws/depth-1001-ov", "{\"id\":\"d1001o\",\"name\":\"D1001O\",\"online\":true,\"profiles\":[]}", 1),
+    ("ws/bad-json", "{", 1),
+  ]
+  for i, s in stations {
+    mt_run(db, "INSERT INTO station(address,kind,json,confirmed,made) VALUES (?1,'overview',?2,?3,?4)", params=[
+      base_codec::json_str(s.0), base_codec::json_str(s.1), base_codec::json_int(100 + i), base_codec::json_int(s.2),
+    ])
+  }
+  mt_run(db, "INSERT INTO station(address,kind,json,confirmed,made) VALUES ('ws/plain','terminals','[1,2]',77,1)")
+  for addr in ["ws/split", "ws/split-ws", "ws/split-ws-plain"] {
+    mt_run(db, "INSERT INTO station_profile(address,ord,pid,json) VALUES (?1,0,'p0','{\"id\":\"p0\",\"name\":\"A\",\"runtime\":\"claude\",\"enabled\":true}'),(?1,1,'p1','{\"id\":\"p1\",\"name\":\"B\",\"runtime\":\"codex\",\"enabled\":true}')", params=[base_codec::json_str(addr)])
+  }
+  // Insert overlay rows AFTER primary station rows so station_ins_overview_fields does not clear them.
+  mt_run(db, "INSERT INTO station_overview_field VALUES " +
+    "('ws/replace','mesh',1,'{\"origin\":\"edge-new\"}')," +
+    "('ws/replace','builtAt',1,'42')," +
+    "('ws/add','permissions',1,'{\"revision\":3}')," +
+    "('ws/add','mesh',1,'{\"origin\":\"edge-added\"}')," +
+    "('ws/add','connects',1,'[{\"id\":\"c1\"}]')," +
+    "('ws/json-null','mesh',1,'null')," +
+    "('ws/json-null','permissions',1,'null')," +
+    "('ws/tombstone','mesh',0,NULL)," +
+    "('ws/tombstone','updates',0,NULL)," +
+    "('ws/tomb-stale','mesh',0,'{\"origin\":\"should-ignore\"}')," +
+    "('ws/corrupt','updates',1,'{')," +
+    "('ws/corrupt','builtAt',1,'99')," +
+    "('ws/corrupt','mesh',1,'{')," +
+    "('ws/frac','permissions',1.5,'{\"bad\":true}')," +
+    "('ws/frac','builtAt',1,'77')," +
+    "('ws/frac','mesh',1.5,'{\"origin\":\"bad\"}')," +
+    "('ws/removed-ov','mesh',1,'{\"origin\":\"edge-hid\",\"state\":\"removed\"}')," +
+    "('ws/array','updates',1,'[]')," +
+    "('ws/split','builtAt',1,'88')," +
+    "('ws/split','mesh',1,'{\"origin\":\"edge-s1\"}')," +
+    "('ws/split','permissions',1,'null')," +
+    "('ws/split','updates',1,'{')," +
+    "('ws/split-ws','builtAt',1,'12')," +
+    "('ws/split-ws-bad','updates',1,'{')," +
+    "('ws/split-ws-unk','unknown',1,'1')," +
+    "('ws/split-ws-frac','permissions',1.5,'{}')," +
+    "('ws/split-dup-ov','builtAt',1,'2')," +
+    "('ws/split-dup-bad','updates',1,'{')," +
+    "('ws/dup-mesh-tomb','mesh',0,NULL)," +
+    "('ws/dup-mesh-set','mesh',1,'{\"origin\":\"c\"}')," +
+    "('ws/split-u32-ov','builtAt',1,'3')," +
+    "('ws/esc-prof-bad','updates',1,'{')," +
+    "('ws/esc-prof-ov','builtAt',1,'5')," +
+    "('ws/esc-mesh-set','mesh',1,'{\"origin\":\"new\"}')," +
+    "('ws/esc-mesh-del','mesh',0,NULL)," +
+    "('ws/esc-dup-mesh-tomb','mesh',0,NULL)," +
+    "('ws/depth-513-tomb','mesh',0,NULL)," +
+    "('ws/depth-513-set','mesh',1,'" + w185_nested_arrays(513) + "')," +
+    "('ws/depth-1001-raw','builtAt',1,'1')," +
+    "('ws/depth-1001-ov','mesh',1,'" + w185_nested_arrays(1001) + "')," +
+    "('ws/depth-1001-ov','builtAt',1,'2')," +
+    "('ws/bad-json','builtAt',1,'1')"
+  )
+  // Strict cold-proof parser must remain strict on malformed entries.
+  ocs_must(store::overview_field_texts("[[\"updates\",1,\"{\"],[\"builtAt\",1,\"2\"]]").is_none(), "strict parser rejects malformed json")
+  ocs_must(store::overview_field_texts("[[\"permissions\",1.5,\"{}\"]]").is_none(), "strict parser rejects fractional present")
+  // 1. merge_overview_fields_json + merge_overview_profiles_json vs legacy overview_fields_sql
+  let old_full = mt_rows(db, "SELECT s.address," + store::overview_fields_sql(db) + "," + store::overview_profiles_sql(db) + " FROM station s WHERE s.kind='overview' ORDER BY s.address")
+  let new_full = mt_rows(db, "SELECT s.address,s.json," + store::overview_fields_json_sql(db) + "," + store::overview_profiles_sql(db) + " FROM station s WHERE s.kind='overview' ORDER BY s.address")
+  ocs_must(old_full.length() == new_full.length(), "row count")
+  for i in 0..<old_full.length() {
+    let addr = sql::col_text(old_full[i], 0)
+    let old_fields = sql::col_text(old_full[i], 1)
+    let new_fields = store::merge_overview_fields_json(sql::col_text(new_full[i], 1), sql::col_opt_text(new_full[i], 2))
+    let old_text = store::merge_overview_profiles_json(old_fields, sql::col_opt_text(old_full[i], 2))
+    let new_text = store::merge_overview_profiles_json(new_fields, sql::col_opt_text(new_full[i], 3))
+    if addr == "ws/bad-json" {
+      ocs_must(new_fields == "{" && new_text == "{", "bad json preserved verbatim")
+    } else if addr == "ws/depth-513-set" || addr == "ws/depth-1001-raw" {
+      ocs_must(old_text == new_text, "depth raw match " + addr)
+    } else if addr == "ws/esc-prof-none" || addr == "ws/esc-prof-bad" || addr == "ws/esc-prof-ov" || addr == "ws/esc-mesh-none" || addr == "ws/esc-mesh-set" || addr == "ws/split-dup-none" || addr == "ws/split-dup-ov" || addr == "ws/split-dup-bad" || addr == "ws/dup-mesh-tomb" || addr == "ws/dup-mesh-set" {
+      ocs_must(old_text == new_text, "exact raw match " + addr + ":\n  old=" + old_text + "\n  new=" + new_text)
+    } else {
+      w185_json_same(old_text, new_text, "merged " + addr)
+    }
+  }
+  // Explicit direct checks for 2147483648, duplicate marker order, invalid raw, and SQLite JSON_MAX_DEPTH=1000 boundary.
+  ocs_must(store::merge_overview_profiles_json(store::merge_overview_fields_json("{\"profiles\":2147483648}", None), Some("[]")) == "{\"profiles\":[]}", "u32+1 no overlay")
+  ocs_must(store::merge_overview_profiles_json(store::merge_overview_fields_json("{\"profiles\":2147483648}", Some("[[\"builtAt\",1,\"3\"]]")), Some("[]")) == "{\"profiles\":[],\"builtAt\":3}", "u32+1 with overlay")
+  ocs_must(store::merge_overview_profiles_json(store::merge_overview_fields_json("{\"profiles\":0,\"profiles\":1}", Some("[[\"updates\",1,\"{\"]]")), Some("[]")) == "{\"profiles\":[],\"profiles\":1}", "dup marker keeps second key on invalid overlay")
+  ocs_must(store::merge_overview_fields_json("{", Some("[[\"builtAt\",1,\"1\"]]")) == "{", "invalid raw returns verbatim")
+  let ok_deep = w185_nested_array_doc(999)
+  let ok_merged = store::merge_overview_fields_json(ok_deep, Some("[[\"builtAt\",1,\"1\"]]"))
+  ocs_must(ok_merged.contains(",\"profiles\":0,\"builtAt\":1}"), "depth 1000 compacts and applies overlay")
+  let too_deep = w185_nested_array_doc(1000)
+  ocs_must(store::merge_overview_fields_json(too_deep, Some("[[\"builtAt\",1,\"1\"]]")) == too_deep, "depth 1001 returns raw verbatim")
+  // Fused fields+profiles path matches two-step merge across marker edge cases (incl. escaped marker and depth fallback).
+  for raw in ["{\"profiles\":0,\"profiles\":1}", "{\"profiles\":-1,\"profiles\":0}", "{\"profiles\":2147483648}", "{\"\\u0070rofiles\":3,\"name\":\"A\"}", "{\"profiles\" :0}", ok_deep, too_deep, "{"] {
+    let fused = store::merge_overview_fields_and_profiles_json(raw, Some("[[\"builtAt\",1,\"7\"]]"), Some("[]"))
+    let two_step = store::merge_overview_profiles_json(store::merge_overview_fields_json(raw, Some("[[\"builtAt\",1,\"7\"]]")), Some("[]"))
+    ocs_must(fused == two_step, "fused mismatch for " + raw + ": fused=" + fused + " two=" + two_step)
+  }
+  // 2. keep_missing_overview_fits equivalence + SQL interception
+  let clock = present::PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
+  let expected_fits : Map[String, Bool] = Map::new()
+  for r in old_full {
+    let addr = sql::col_text(r, 0)
+    let txt = store::merge_overview_profiles_json(sql::col_text(r, 1), sql::col_opt_text(r, 2))
+    if base_codec::json_parse(txt) is base_codec::JsonParseResult::Ok(v) {
+      expected_fits.set(addr, present::overview_fits(v, clock, addr))
+    }
+  }
+  mt_run(db, "DELETE FROM station_fit")
+  let at_fit = sh.ran.length()
+  ocs_must(core.keep_missing_overview_fits("ws"), "keep_missing_overview_fits ok")
+  w185_check_sql(sh, at_fit, "keep_missing_overview_fits", false, false)
+  let _ = pcb_ok(db.flush_soon())
+  let fit_rows = mt_rows(db, "SELECT address,readable FROM station_fit ORDER BY address")
+  ocs_must(fit_rows.length() == expected_fits.length(), "fit row count")
+  for r in fit_rows {
+    let addr = sql::col_text(r, 0)
+    ocs_must(expected_fits.get(addr) == Some(sql::col_int(r, 1) == 1), "fit mismatch " + addr)
+  }
+  ocs_must(expected_fits.contains("ws/depth-513-tomb") && expected_fits.contains("ws/depth-1001-ov"), "depth-513-tomb and depth-1001-ov write fit")
+  ocs_must(!expected_fits.contains("ws/depth-513-set") && !expected_fits.contains("ws/depth-1001-raw"), "depth-513-set and depth-1001-raw skip fit")
+  // 3. get_station_docs_many equivalence + SQL interception
+  let pairs : Array[(String, String)] = []
+  for s in stations { pairs.push((s.0, "overview")) }
+  pairs.push(("ws/plain", "terminals"))
+  let old_docs = mt_rows_p(db, w185_old_docs_many_sql(db), [base_codec::json_str(w185_pairs_json(pairs))])
+  let at_docs = sh.ran.length()
+  let new_docs = pcb_ok(store::get_station_docs_many(db, pairs))
+  w185_check_sql(sh, at_docs, "get_station_docs_many", false, false)
+  ocs_must(new_docs.length() == old_docs.length(), "docs_many count")
+  for r in old_docs {
+    let addr = sql::col_text(r, 0)
+    let kind = sql::col_text(r, 1)
+    let old_txt = store::merge_overview_profiles_json(sql::col_text(r, 2), sql::col_opt_text(r, 4))
+    let got = match new_docs.get(store::station_doc_key(addr, kind)) { Some(row) => row; None => panic("missing " + addr) }
+    ocs_must(got.confirmed == sql::col_opt_int64(r, 3), "confirmed " + addr)
+    if addr == "ws/bad-json" {
+      ocs_must(got.json == "{", "bad json preserved")
+    } else if addr == "ws/depth-513-set" || addr == "ws/depth-1001-raw" || addr == "ws/esc-prof-none" || addr == "ws/esc-prof-bad" || addr == "ws/esc-prof-ov" || addr == "ws/esc-mesh-none" || addr == "ws/esc-mesh-set" || addr == "ws/split-dup-none" || addr == "ws/split-dup-ov" || addr == "ws/split-dup-bad" || addr == "ws/dup-mesh-tomb" || addr == "ws/dup-mesh-set" {
+      ocs_must(got.json == old_txt, "docs_many exact raw " + addr + ":\n  old=" + old_txt + "\n  new=" + got.json)
+    } else {
+      w185_json_same(old_txt, got.json, "docs_many " + addr)
+    }
+  }
+  for addr in ["ws/split-ws-bad", "ws/split-ws-unk", "ws/split-ws-frac"] {
+    let got = match new_docs.get(store::station_doc_key(addr, "overview")) { Some(row) => row; None => panic("missing " + addr) }
+    ocs_must(got.json.contains("\"profiles\":[]"), addr + " invalid overlay compacted profiles: " + got.json)
+  }
+  // 4. overview_field_json_sql standalone & inside json_object (subtype + duplicate/escape tombstones)
+  let mesh_cmp = mt_rows(db, "SELECT s.address,(" + store::overview_fields_sql(db) + ")->'$.mesh'," + store::overview_field_json_sql(db, "s", "mesh") +
+    ",json_object('mesh',(" + store::overview_fields_sql(db) + ")->'$.mesh'),json_object('mesh'," + store::overview_field_json_sql(db, "s", "mesh") + ")" +
+    " FROM station s WHERE s.kind='overview' AND json_valid(s.json) ORDER BY s.address")
+  for r in mesh_cmp {
+    let addr = sql::col_text(r, 0)
+    ocs_must(sql::col_opt_text(r, 1) == sql::col_opt_text(r, 2), "mesh scalar " + addr + " old=" + sql::col_opt_text(r, 1).unwrap_or("SQLNULL") + " new=" + sql::col_opt_text(r, 2).unwrap_or("SQLNULL"))
+    ocs_must(sql::col_text(r, 3) == sql::col_text(r, 4), "mesh json_object " + addr + " old=" + sql::col_text(r, 3) + " new=" + sql::col_text(r, 4))
+  }
+  let null_row = mt_rows(db, "SELECT " + store::overview_field_json_sql(db, "s", "mesh") + " FROM station s WHERE s.address='ws/json-null' AND s.kind='overview'")[0]
+  ocs_must(sql::col_opt_text(null_row, 0) == Some("null"), "explicit json null stays 'null'")
+  let tomb_row = mt_rows(db, "SELECT " + store::overview_field_json_sql(db, "s", "mesh") + " FROM station s WHERE s.address='ws/tombstone' AND s.kind='overview'")[0]
+  ocs_must(sql::col_opt_text(tomb_row, 0).is_none(), "tombstone returns SQL NULL")
+  let dup_tomb_row = mt_rows(db, "SELECT " + store::overview_field_json_sql(db, "s", "mesh") + " FROM station s WHERE s.address='ws/dup-mesh-tomb' AND s.kind='overview'")[0]
+  ocs_must(sql::col_opt_text(dup_tomb_row, 0) == Some("{\"origin\":\"b\"}"), "dup tombstone returns second mesh")
+  let esc_dup_tomb_row = mt_rows(db, "SELECT " + store::overview_field_json_sql(db, "s", "mesh") + " FROM station s WHERE s.address='ws/esc-dup-mesh-tomb' AND s.kind='overview'")[0]
+  ocs_must(sql::col_opt_text(esc_dup_tomb_row, 0) == Some("{\"origin\":\"b\"}"), "escaped dup tombstone returns second mesh")
+  // 5. station_page_documents("profiles") equivalence + SQL interception
+  let old_prof = mt_rows_p(db, w185_old_profiles_page_sql(db), [base_codec::json_str("ws")])
+  let at_prof = sh.ran.length()
+  let new_prof = pcb_ok(store::station_page_documents(db, "ws", "profiles"))
+  w185_check_sql(sh, at_prof, "station_page_documents(profiles)", true, false)
+  ocs_must(new_prof.length() == old_prof.length(), "profiles page count")
+  for i in 0..<old_prof.length() {
+    ocs_must(new_prof[i].address == sql::col_text(old_prof[i], 0), "profiles addr")
+    if new_prof[i].address == "ws/depth-513-set" {
+      ocs_must(sql::col_text(old_prof[i], 2) == new_prof[i].json, "profiles depth-513-set exact raw")
+    } else {
+      w185_json_same(sql::col_text(old_prof[i], 2), new_prof[i].json, "profiles " + new_prof[i].address)
+    }
+  }
+  // 6. station_page_documents("brief") fallback + SQL interception
+  mt_run(db, "DELETE FROM station_part")
+  db.row_caches.remove("station_brief")
+  db.row_caches.remove("station_enforcing")
+  let at_brief = sh.ran.length()
+  let brief_rows = pcb_ok(store::station_page_documents(db, "ws", "brief"))
+  ocs_must(brief_rows.length() > 0, "brief rows")
+  w185_check_sql(sh, at_brief, "station_page_documents(brief) fallback", true, true)
+  // 7. Legacy station_overview_profiles holding bad JSON '{': keep_missing_overview_fits skips writing fit.
+  let triggers = mt_rows(db, "SELECT name,sql FROM sqlite_master WHERE name GLOB 'station_*_overview_profiles'")
+  mt_exec(db, "DELETE FROM station; DELETE FROM station_overview_field; DELETE FROM station_fit; CREATE TABLE station_overview_profiles (address TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID")
+  for r in triggers {
+    mt_exec(db, "DROP TRIGGER " + sql::col_text(r, 0) + "; " + sql::col_text(r, 1).replace("DELETE FROM station_profile ", "DELETE FROM station_overview_profiles "))
+  }
+  mt_exec(db, "DROP TABLE station_profile")
+  db.verified_tables.remove("station_profile")
+  db.verified_tables.set("station_overview_profiles", true)
+  mt_run(db, "INSERT INTO station(address,kind,json,confirmed,made) VALUES ('ws/good-legacy','overview','{\"id\":\"g\",\"name\":\"G\",\"online\":true,\"profiles\":0}',1,2),('ws/bad-legacy','overview','{\"id\":\"b\",\"name\":\"B\",\"online\":true,\"profiles\":0}',2,2),('ws/bad-legacy-ov','overview','{\"id\":\"bo\",\"name\":\"BO\",\"online\":true,\"profiles\" :0}',3,2)")
+  mt_run(db, "INSERT INTO station_overview_profiles VALUES ('ws/good-legacy','[]'),('ws/bad-legacy','{'),('ws/bad-legacy-ov','{')")
+  mt_run(db, "INSERT INTO station_overview_field VALUES ('ws/bad-legacy-ov','updates',1,'{')")
+  ocs_must(core.keep_missing_overview_fits("ws"), "legacy keep_missing_overview_fits ok")
+  let _ = pcb_ok(db.flush_soon())
+  let leg_fits = mt_rows(db, "SELECT address FROM station_fit ORDER BY address")
+  ocs_must(leg_fits.length() == 1 && sql::col_text(leg_fits[0], 0) == "ws/good-legacy", "bad legacy profiles_json skipped fit write")
+  sh.dispose()
+}
+
+fn w185_seed_bench_db(db : sql::Sql) -> (Array[(String, String)], Int) {
+  mt_run(db, "DELETE FROM station; DELETE FROM station_profile; DELETE FROM station_overview_field; DELETE FROM station_part; DELETE FROM station_fit")
+  let ps = ocs_profiles(6)
+  let pad = StringBuilder::new()
+  for _ in 0..<85000 { pad.write_char('x') }
+  let pad_s = pad.to_string()
+  let pairs : Array[(String, String)] = []
+  let mut total_bytes = 0
+  for i in 0..<24 {
+    let addr = "ws/s" + i.to_string()
+    pairs.push((addr, "overview"))
+    let raw = "{\"id\":\"s" + i.to_string() + "\",\"name\":\"Station " + i.to_string() + "\",\"online\":true,\"profiles\":6,\"mesh\":{\"origin\":\"edge-" + i.to_string() + "\"},\"builtAt\":1,\"updates\":[{\"id\":\"station\",\"state\":\"idle\"}],\"permissions\":{\"revision\":1},\"notes\":\"" + pad_s + "\"}"
+    total_bytes += raw.to_bytes().length()
+    mt_run(db, "INSERT INTO station(address,kind,json,confirmed,made) VALUES (?1,'overview',?2,?3,2)", params=[
+      base_codec::json_str(addr), base_codec::json_str(raw), base_codec::json_int(1000 + i),
+    ])
+    for j in 0..<ps.length() {
+      let p = base_codec::json_stringify(ps[j])
+      mt_run(db, "INSERT INTO station_profile(address,ord,pid,json) VALUES (?1,?2,?3,?4)", params=[
+        base_codec::json_str(addr), base_codec::json_int(j), base_codec::json_str("p-" + j.to_string()), base_codec::json_str(p),
+      ])
+    }
+    mt_run(db, "INSERT INTO station_overview_field VALUES " +
+      "(?1,'updates',1,'[{\"id\":\"station\",\"state\":\"idle\",\"version\":\"1.0.2\"}]')," +
+      "(?1,'permissions',1,'{\"revision\":2}')," +
+      "(?1,'mesh',1,?2)," +
+      "(?1,'builtAt',1,'99')",
+      params=[base_codec::json_str(addr), base_codec::json_str("{\"origin\":\"edge-ov-" + i.to_string() + "\"}")])
+  }
+  (pairs, total_bytes / 24)
+}
+
+fn w185_steps_since(sh : sqlite_shell::SqliteShell, at : Int) -> Int64 {
+  let mut s = 0L
+  for i in at..<sh.ran_steps.length() { s += sh.ran_steps[i] }
+  s
+}
+
+fn w185_old_docs_many_fair(db : sql::Sql, pairs : Array[(String, String)]) -> sql::SqlResult[Map[String, store::StationDocRow]] {
+  let out : Map[String, store::StationDocRow] = Map::new()
+  let keys : Array[base_codec::Json] = []
+  for p in pairs { keys.push(base_codec::json_arr([base_codec::json_str(p.0), base_codec::json_str(p.1)])) }
+  let stmt = w185_old_docs_many_sql(db)
+  match db.query_each(stmt, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys)))], fn(r : sql::SqlRow) -> Bool {
+    let profiles = r.col_opt_text(4)
+    let row = store::StationDocRow::{
+      address: r.col_text(0),
+      kind: r.col_text(1),
+      json: store::merge_overview_profiles_json(store::merge_overview_fields_json(r.col_text(2), r.col_opt_text(5)), profiles),
+      confirmed: r.col_opt_int64(3),
+    }
+    out.set(store::station_doc_key(row.address, row.kind), row)
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+  }
+}
+
+fn w185_old_profiles_page_fair(db : sql::Sql) -> sql::SqlResult[Array[store::StationDocRow]] {
+  let read = fn(r : sql::SqlRow) -> (String, Option[Int64], String, Option[String], Bool) {
+    (r.col_text(0), r.col_opt_int64(1), r.col_text(2), None, false)
+  }
+  match store::rows_typed(db, w185_old_profiles_page_sql(db), [sql::SqlParam::Text("ws")], read) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rs) => {
+      let out : Array[store::StationDocRow] = []
+      for r in rs { out.push(store::StationDocRow::{ address: r.0, kind: "overview", json: r.2, confirmed: r.1 }) }
+      sql::SqlResult::Ok(out)
+    }
+  }
+}
+
+fn w185_old_fits_fair(core : ClientCore) -> Array[(String, Int, String)] {
+  let db = core.db
+  let clock = present::PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
+  mt_run(db, "DELETE FROM station_fit")
+  let missing_q = "SELECT s.address FROM station s WHERE s.address >= ?2 AND s.address < ?3 AND s.kind='overview' AND NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?1)"
+  let missing = pcb_ok(store::rows_typed(db, missing_q, [sql::SqlParam::Text(store::OVERVIEW_FIT_KEY), sql::SqlParam::Text("ws/"), sql::SqlParam::Text("ws0")], fn(r : sql::SqlRow) -> base_codec::Json { base_codec::json_str(r.col_text(0)) }))
+  let keys = base_codec::json_stringify(base_codec::json_arr(missing))
+  let fill = "SELECT s.address," + store::overview_fields_sql(db) + "," + store::overview_profiles_sql(db) +
+  " FROM json_each(?1) AS a CROSS JOIN station s ON s.address=a.value AND s.kind='overview'"
+  let rows = pcb_ok(store::rows_typed(db, fill, [sql::SqlParam::Text(keys)], fn(r : sql::SqlRow) -> (String, String) {
+    (r.col_text(0), store::merge_overview_profiles_json(r.col_text(1), r.col_opt_text(2)))
+  }))
+  let fits : Array[(String, Bool)] = []
+  for r in rows {
+    if base_codec::json_parse(r.1) is base_codec::JsonParseResult::Ok(v) {
+      fits.push((r.0, present::overview_fits(v, clock, r.0)))
+    }
+  }
+  let _ = pcb_ok(core.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+    for pair in fits {
+      if keep_overview_fit_value_in_burst(b, pair.0, pair.1) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    }
+    sql::SqlResult::Ok(true)
+  }))
+  let _ = pcb_ok(db.flush_soon())
+  let out : Array[(String, Int, String)] = []
+  for r in mt_rows(db, "SELECT address,readable,shapes FROM station_fit ORDER BY address") {
+    out.push((sql::col_text(r, 0), sql::col_int(r, 1), sql::col_text(r, 2)))
+  }
+  out
+}
+
+fn w185_verify_bench_equiv(core : ClientCore, pairs : Array[(String, String)]) -> Unit {
+  let db = core.db
+  let old_fits = w185_old_fits_fair(core)
+  mt_run(db, "DELETE FROM station_fit")
+  ocs_must(core.keep_missing_overview_fits("ws"), "bench fit equiv new")
+  let _ = pcb_ok(db.flush_soon())
+  let new_fit_rows = mt_rows(db, "SELECT address,readable,shapes FROM station_fit ORDER BY address")
+  ocs_must(old_fits.length() == 24 && new_fit_rows.length() == 24, "bench fit equiv count")
+  for i in 0..<old_fits.length() {
+    ocs_must(old_fits[i].0 == sql::col_text(new_fit_rows[i], 0) && old_fits[i].1 == sql::col_int(new_fit_rows[i], 1) && old_fits[i].2 == sql::col_text(new_fit_rows[i], 2), "bench fit row " + old_fits[i].0)
+  }
+  let old_docs = pcb_ok(w185_old_docs_many_fair(db, pairs))
+  let new_docs = pcb_ok(store::get_station_docs_many(db, pairs))
+  ocs_must(old_docs.length() == new_docs.length() && new_docs.length() == 24, "bench docs equiv count")
+  for p in pairs {
+    let k = store::station_doc_key(p.0, p.1)
+    match (old_docs.get(k), new_docs.get(k)) {
+      (Some(a), Some(b)) => {
+        ocs_must(a.confirmed == b.confirmed, "bench docs confirmed " + p.0)
+        w185_json_same(a.json, b.json, "bench docs " + p.0)
+      }
+      _ => panic("bench docs missing " + p.0)
+    }
+  }
+  let old_prof = pcb_ok(w185_old_profiles_page_fair(db))
+  let new_prof = pcb_ok(store::station_page_documents(db, "ws", "profiles"))
+  ocs_must(old_prof.length() == new_prof.length() && new_prof.length() == 24, "bench prof equiv count")
+  for i in 0..<old_prof.length() {
+    ocs_must(old_prof[i].address == new_prof[i].address && old_prof[i].confirmed == new_prof[i].confirmed, "bench prof key")
+    w185_json_same(old_prof[i].json, new_prof[i].json, "bench prof " + old_prof[i].address)
+  }
+}
+
+fn w185_run_one_bench(core : ClientCore, sh : sqlite_shell::SqliteShell, pairs : Array[(String, String)], round : Int, order : Int, is_new : Bool) -> Unit {
+  let db = core.db
+  let side = if is_new { "B_new" } else { "A_old" }
+  let clock = present::PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
+  // 1. keep_missing_overview_fits
+  mt_run(db, "DELETE FROM station_fit")
+  let at1 = sh.ran.length()
+  let t1 = clock_monotonic_us()
+  if is_new {
+    ocs_must(core.keep_missing_overview_fits("ws"), "bench fit new")
+    let _ = pcb_ok(db.flush_soon())
+  } else {
+    let missing_q = "SELECT s.address FROM station s WHERE s.address >= ?2 AND s.address < ?3 AND s.kind='overview' AND NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?1)"
+    let missing = pcb_ok(store::rows_typed(db, missing_q, [sql::SqlParam::Text(store::OVERVIEW_FIT_KEY), sql::SqlParam::Text("ws/"), sql::SqlParam::Text("ws0")], fn(r : sql::SqlRow) -> base_codec::Json { base_codec::json_str(r.col_text(0)) }))
+    let keys = base_codec::json_stringify(base_codec::json_arr(missing))
+    let fill = "SELECT s.address," + store::overview_fields_sql(db) + "," + store::overview_profiles_sql(db) +
+    " FROM json_each(?1) AS a CROSS JOIN station s ON s.address=a.value AND s.kind='overview'"
+    let rows = pcb_ok(store::rows_typed(db, fill, [sql::SqlParam::Text(keys)], fn(r : sql::SqlRow) -> (String, String) {
+      (r.col_text(0), store::merge_overview_profiles_json(r.col_text(1), r.col_opt_text(2)))
+    }))
+    let fits : Array[(String, Bool)] = []
+    for r in rows {
+      if base_codec::json_parse(r.1) is base_codec::JsonParseResult::Ok(v) {
+        fits.push((r.0, present::overview_fits(v, clock, r.0)))
+      }
+    }
+    let _ = pcb_ok(core.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+      for pair in fits {
+        if keep_overview_fit_value_in_burst(b, pair.0, pair.1) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      }
+      sql::SqlResult::Ok(true)
+    }))
+    let _ = pcb_ok(db.flush_soon())
+  }
+  let us1 = clock_monotonic_us() - t1
+  let steps1 = w185_steps_since(sh, at1)
+  let ok1 = sql::col_int(mt_rows(db, "SELECT count(*) FROM station_fit")[0], 0)
+  ocs_must(ok1 == 24, "bench fit count")
+  let sz_keys = w185_addrs_json(pairs)
+  let sz_q = if is_new {
+    "SELECT coalesce(sum(length(CAST(s.json AS BLOB))+coalesce(length(CAST(" + store::overview_fields_json_sql(db) + " AS BLOB)),0)+coalesce(length(CAST(" + store::overview_profiles_sql(db) + " AS BLOB)),0)),0) FROM json_each(?1) AS a CROSS JOIN station s ON s.address=a.value AND s.kind='overview'"
+  } else {
+    "SELECT coalesce(sum(length(CAST(" + store::overview_fields_sql(db) + " AS BLOB))+coalesce(length(CAST(" + store::overview_profiles_sql(db) + " AS BLOB)),0)),0) FROM json_each(?1) AS a CROSS JOIN station s ON s.address=a.value AND s.kind='overview'"
+  }
+  let bytes1 = sql::col_int(mt_rows_p(db, sz_q, [base_codec::json_str(sz_keys)])[0], 0)
+  cw_say("w185-csv," + round.to_string() + "," + order.to_string() + ",keep_missing_overview_fits," + side + "," + us1.to_string() + "," + steps1.to_string() + "," + bytes1.to_string() + "," + ok1.to_string())
+  // 2. get_station_docs_many (fair: both query_each -> StationDocRow -> Map -> lookup by pairs)
+  let at2 = sh.ran.length()
+  let t2 = clock_monotonic_us()
+  let docs_map = if is_new {
+    pcb_ok(store::get_station_docs_many(db, pairs))
+  } else {
+    pcb_ok(w185_old_docs_many_fair(db, pairs))
+  }
+  let us2 = clock_monotonic_us() - t2
+  let steps2 = w185_steps_since(sh, at2)
+  ocs_must(docs_map.length() == 24, "bench docs count")
+  let mut bytes2 = 0
+  for p in pairs {
+    if docs_map.get(store::station_doc_key(p.0, p.1)) is Some(row) { bytes2 += row.json.to_bytes().length() }
+  }
+  cw_say("w185-csv," + round.to_string() + "," + order.to_string() + ",get_station_docs_many," + side + "," + us2.to_string() + "," + steps2.to_string() + "," + bytes2.to_string() + "," + docs_map.length().to_string())
+  // 3. station_page_documents("profiles") (fair: both rows_typed -> Array[StationDocRow])
+  let at3 = sh.ran.length()
+  let t3 = clock_monotonic_us()
+  let prof_rows = if is_new {
+    pcb_ok(store::station_page_documents(db, "ws", "profiles"))
+  } else {
+    pcb_ok(w185_old_profiles_page_fair(db))
+  }
+  let us3 = clock_monotonic_us() - t3
+  let steps3 = w185_steps_since(sh, at3)
+  ocs_must(prof_rows.length() == 24, "bench profiles count")
+  let mut bytes3 = 0
+  for r in prof_rows { bytes3 += r.json.to_bytes().length() }
+  cw_say("w185-csv," + round.to_string() + "," + order.to_string() + ",station_page_profiles," + side + "," + us3.to_string() + "," + steps3.to_string() + "," + bytes3.to_string() + "," + prof_rows.length().to_string())
+}
+
+test "w185 AB/BA real SQLite 4KiB WAL benchmark" {
+  let p = smf_getenv(str_data_ptr("W185_BENCH\u{0}"))
+  if ptr_is_null(p) || cstr_to_str(p) != "1" { return }
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/w185-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file("w185", path)
+  let db = pcb_ok(store::open_account_db(sh.sh, "w185")).db
+  mt_exec(db, "PRAGMA page_size=4096; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0")
+  let core = ClientCore::new("ws", OR_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  let (pairs, avg_bytes) = w185_seed_bench_db(db)
+  let _ = pcb_ok(db.flush_soon())
+  let page = pcs_int(core, "PRAGMA page_size")
+  let jm = sql::col_text(mt_rows(db, "PRAGMA journal_mode")[0], 0)
+  cw_say("w185-meta,stations=24,avg_utf8_bytes=" + avg_bytes.to_string() + ",page_size=" + page.to_string() + ",journal_mode=" + jm)
+  w185_verify_bench_equiv(core, pairs)
+  // Warmup
+  w185_run_one_bench(core, sh, pairs, 0, 1, false)
+  w185_run_one_bench(core, sh, pairs, 0, 2, true)
+  for round in 1..<6 {
+    let first_new = round % 2 == 0
+    w185_run_one_bench(core, sh, pairs, round, 1, first_new)
+    w185_run_one_bench(core, sh, pairs, round, 2, !first_new)
+  }
+  db.close()
+  sh.dispose()
+  for suffix in ["", "-wal", "-shm", "-journal"] {
+    let file = path + suffix
+    let _ = unlink(file.as_cstr())
+    let _ = file.length()
+  }
+}

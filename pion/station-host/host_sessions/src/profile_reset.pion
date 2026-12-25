@@ -221,14 +221,14 @@ pub fn claude_reset_retry(
   }
 }
 
-fn lend_profile_sync(share : Option[host_upkeep::ShareHandle], id : String, rejected : String, unsupported_msg : String, expired_msg : String) -> Result[base_codec::Json, (Int, String)] {
+fn lend_profile_sync(stop : host_runtime::CancelToken, share : Option[host_upkeep::ShareHandle], id : String, rejected : String, unsupported_msg : String, expired_msg : String) -> Result[base_codec::Json, (Int, String)] {
   let sh = match share { Some(s) => s; None => return Err((503, unsupported_msg)) }
   let q = host_mesh::ReplyQueue::new(1)
   if !sh.send(host_upkeep::ShareMsg::Lend(id, "", rejected, host_mesh::Reply::{ queue: q, token: 1L, wake: 0L })) {
     return Err((503, unsupported_msg))
   }
-  match q.recv_timeout(30000L) {
-    Ok(Some(rep)) => match rep.result {
+  match q.recv_until(stop, 30000L) {
+    Got(rep) => match rep.result {
       Ok(ans) => Ok(ans.json())
       Err(e) => Err((502, if e != "" { e } else { expired_msg }))
     }
@@ -247,7 +247,7 @@ fn run_codex_quota_reset(
 ) -> Result[String, (Int, String)] {
   let id = field(profile, "id")
   if is_borrowed(profile) {
-    match lend_profile_sync(share, id, "", words.tr("station.quota.resetUnsupported", []), words.tr("station.quota.signInExpired", [])) {
+    match lend_profile_sync(stop, share, id, "", words.tr("station.quota.resetUnsupported", []), words.tr("station.quota.signInExpired", [])) {
       Ok(_) => ()
       Err(e) => return Err(e)
     }
@@ -315,21 +315,21 @@ fn run_quota_reset(w : World, stop : host_runtime::CancelToken, data : String, s
       let cred_dir = if is_machine { claude_machine_dir(w) } else { home }
       let get_token = fn(rejected : String) -> Result[String, (Int, String)] {
         if borrowed {
-          let got = match lend_profile_sync(share, id, rejected, words.tr("station.quota.resetUnsupported", []), words.tr("station.quota.signInExpired", [])) {
+          let got = match lend_profile_sync(stop, share, id, rejected, words.tr("station.quota.resetUnsupported", []), words.tr("station.quota.signInExpired", [])) {
             Ok(j) => j
             Err(e) => return Err(e)
           }
           let tok = field(got, "token")
           if tok != "" { Ok(tok) } else { Err((502, words.tr("station.quota.signInExpired", []))) }
         } else {
-          match claude_oauth_token(w, stop, cred_dir, is_machine, rejected, ver, data=data) {
+          match claude_oauth_token(w, stop, cred_dir, is_machine, rejected, ver, data=data, profile_id=id) {
             Ok(tok) => Ok(tok)
             Err(_) => Err((if rejected != "" { 502 } else { 409 }, words.tr("station.quota.signInExpired", [])))
           }
         }
       }
       let ask = fn(method : String, url : String, hdrs : Array[(String, String)], body : String) -> Result[(Int, String), String] {
-        match profile_http_request(w, stop, data, method, url, hdrs, body, 25000) {
+        match profile_http_request(w, stop, data, method, url, hdrs, body, 25000, profile_id=id) {
           Ok((st, b, _)) => Ok((st, b))
           Err(e) => Err(e)
         }
@@ -348,8 +348,8 @@ fn run_quota_reset(w : World, stop : host_runtime::CancelToken, data : String, s
       Some(sh) => {
         let ch : Channel[Result[String, String]] = Channel::new(1)
         if sh.send(host_upkeep::ShareMsg::Status(field(profile, "id"), false, "", ch)) {
-          match ch.recv() {
-            Some(Ok(text)) => match base_codec::json_parse(text) { Ok(j) => prop(j, "quota"); Err(_) => base_codec::json_null() }
+          match host_runtime::wait_unless(ch, stop) {
+            Got(Ok(text)) => match base_codec::json_parse(text) { Ok(j) => prop(j, "quota"); Err(_) => base_codec::json_null() }
             _ => base_codec::json_null()
           }
         } else { base_codec::json_null() }
@@ -377,17 +377,30 @@ pub fn codex_reset_launch(w : World, data : String, raw : base_codec::Json, stat
   } else {
     profile_config(w, data, id, "codex", allow_disabled=allow_disabled)?
   }
+  // (read here: every caller runs on a pool)
+  let profile = if on_terminal_key(raw) {
+    match host_upkeep::terminal_key(w, host_runtime::CancelToken::new(), "codex") { Some(k) => host_upkeep::with_terminal_key(profile, k); None => profile }
+  } else { profile }
   let _ = station_sys::mkdir_p(profile.home)
   // (a login of the home's own not yet the machine's is put back first, else used as it is: codex_refresh.pion)
-  if profile.machine && !codex_machine_login_kept(w, profile.home) && !station_sys::read_file_strict(profile.home + "/auth.json").is_ok() {
+  if profile.machine && !codex_machine_login_kept(w, profile.home) && !on_terminal_key(raw) && !station_sys::read_file_strict(profile.home + "/auth.json").is_ok() {
     return Err("cannot link the machine's Codex login")
   }
   // (config.json read here: every caller runs on a pool, never the actor)
   let agent_env = agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
-  let set = codex_reset_env(profile, station_env, agent_env, path_sep(station_sys::os_name()), fn(p : String) -> Bool { fs_exists(w, p) })
+  let os = station_sys::os_name()
+  let sep = path_sep(os)
+  let set = codex_reset_env(profile, station_env, agent_env, sep, fn(p : String) -> Bool { fs_exists(w, p) })
+  let pool_borrowed = match raw {
+    Obj(_) => Some(host_upkeep::is_pool_borrowed_profile(raw))
+    _ => None
+  }
+  apply_pool_egress_to_env_map(w, data, id, field(prop(raw, "share"), "id"), set, pool_borrowed=pool_borrowed)?
   let argv = ["codex"]
-  for a in station_drivers::codex_host_args(profile) { argv.push(a) }
-  Ok((argv, set, profile.home))
+  for a in station_drivers::codex_host_args(profile, sep=sep, os=os) { argv.push(a) }
+  let unset : Array[String] = []
+  let run_argv = pool_cgroup_prepare_spawn(w, argv, set, unset)?
+  Ok((run_argv, set, profile.home))
 }
 
 /// The environment of `codex_reset_launch`'s app-server, as codex.ts `Host.start` gives a session's (drivers.pion

@@ -5,17 +5,48 @@ import "sql_db"
 import "station_store"
 import "station_vault"
 
+// An owner's plain items' listings in id order (`vault_plain_by_ws_owner_lc`).
+let PLAIN_LISTINGS_SQL : String = "SELECT id,json_extract(body,'$.listing') AS listing FROM vault_plain WHERE ws=? AND owner<>'' AND LOWER(owner)=? AND COALESCE(json_extract(body,'$.deleted'),0)=0 ORDER BY id"
+
 let PLATFORM_STARTER_UNKNOWN : String = "Whoever started this chat wrote from Slack, Feishu or a group, and their still.fail account is not known here yet: nothing was asked of them. Try again in a moment, or pass person (their email) once they have written in this chat from the still.fail app."
 
 fn is_platform_starter(owner : String) -> Bool {
-  owner.starts_with("slack:")
+  let o = owner.trim()
+  o != "" && (!o.contains("@") || o.contains(":"))
+}
+
+// What secret_list says of the vault of whoever a chat is for (tool.ts `VAULT_WORDS`, secrets.ts `status`).
+let VAULT_ON : String = "Their vault is on: secret_save keeps a credential in it once they approve."
+let VAULT_PLAIN : String = "The workspace has no security mode: secret_save keeps a credential in their library on this station, unencrypted, once they approve."
+let VAULT_OFF : String = "Their vault is not turned on: secret_save's card offers them to turn it on in the still.fail app, then keeps the credential."
+let VAULT_NONE : String = "No one started this chat who could keep a credential (secret_save is refused)."
+
+// `status` with a lock (`plain` without one): `on` a vault of theirs keyed to a device of theirs set up, `off` none yet
+// (or, outside security mode, their own lock not heard here yet), `none` in security mode someone it does not name.
+fn vault_status_locked(db : sql_db::Db, st : lock::LockState, owner : String, member : String) -> Result[String, GrantError] {
+  if owner == "" { return Ok(VAULT_NONE) }
+  if is_platform_starter(owner) { return Ok(PLATFORM_STARTER_UNKNOWN) }
+  if member == "" { return Ok(if st.genesis == "" { VAULT_OFF } else { VAULT_NONE }) }
+  let vault = choose_owner_vault(db, st, member, locked_member_devices(st, member))?
+  Ok(if vault != "" { VAULT_ON } else { VAULT_OFF })
+}
+
+fn vault_status_plain(owner : String) -> String {
+  if owner == "" { VAULT_NONE } else if is_platform_starter(owner) { PLATFORM_STARTER_UNKNOWN } else { VAULT_PLAIN }
+}
+
+// What secret_list answers with nothing to ask for or held (tool.ts `secret_list`).
+fn listed_none(person : String, status : String) -> String {
+  let who = if person.trim() == "" { "whoever started this chat" } else { person.trim() }
+  "No secrets may be asked for here: this station holds none of the vault's items open to agents for " + who + ". One kept on another station of the workspace reaches this one once a device of its owner's still.fail app has been online with both. " + status
 }
 
 fn listing_owner(db : sql_db::Db,session : String,named : String) -> Result[String,GrantError] {
   let members = " FROM entries e JOIN thread_sessions ts ON ts.thread=e.thread JOIN threads t ON t.id=e.thread WHERE ts.session=?1 AND t.surface='chat' AND e.kind='message' AND e.author_kind='person' AND e.author IS NOT NULL AND e.author<>''"
   let args = [text(session)]
   let row = match db.first("SELECT created_by FROM sessions WHERE key=?1",args) { Ok(Some(r)) => r; _ => return Err(Storage) }
-  let mut starter = jscase::lower(row_text(row,"created_by").trim())
+  let raw_created_by = row_text(row,"created_by")
+  let mut starter = jscase::lower(raw_created_by.trim())
   if starter == "" {
     match db.first("SELECT e.author" + members + " ORDER BY e.at,e.n LIMIT 1",args) {
       Ok(Some(r)) => starter = jscase::lower(row_text(r,"author").trim())
@@ -27,20 +58,23 @@ fn listing_owner(db : sql_db::Db,session : String,named : String) -> Result[Stri
   if starter.starts_with("plugin:") || station_store::external_plugin_session(db, session) {
     return Err(Refused(403, EXTERNAL_REFUSED))
   }
-  if starter.starts_with("slack:") {
-    // (an account's by the app first; else the email its platform said of them, as host_sessions asked it, never a
-    // word of the agent's or the request's: sessions/starter.ts `starterOf`)
-    match db.first("SELECT email_lower FROM session_creators WHERE session_key=?1 LIMIT 1", args) {
-      Ok(Some(r)) => {
-        let known = jscase::lower(row_text(r, "email_lower").trim())
-        if known != "" { starter = known }
+  match station_store::session_platform_starter(db, session, raw_created_by) {
+    Some((cid, raw_user)) => {
+      // (an account's by the app first; else the email its platform said of them, as host_sessions asked it, never a
+      // word of the agent's or the request's: sessions/starter.ts `starterOf`)
+      match db.first("SELECT email_lower FROM session_creators WHERE session_key=?1 LIMIT 1", args) {
+        Ok(Some(r)) => {
+          let known = jscase::lower(row_text(r, "email_lower").trim())
+          if known != "" { starter = known }
+        }
+        _ => ()
       }
-      _ => ()
+      if is_platform_starter(starter) {
+        // (the platform's user id as it was kept: ids are told apart by case)
+        match station_store::platform_email_get(cid, raw_user) { Some(e) => starter = e; None => () }
+      }
     }
-    if starter.starts_with("slack:") {
-      // (the platform's user id as it was kept: ids are told apart by case)
-      match station_store::platform_starter_email(row_text(row,"created_by")) { Some(e) => starter = e; None => () }
-    }
+    None => ()
   }
   let person = jscase::lower(named.trim())
   if person == "" || person == starter { return Ok(starter) }
@@ -78,7 +112,11 @@ fn list_plain(db : sql_db::Db,caller : Caller,home : String,person : String,now 
   // SQL projects individual listing fields. Neither secret fields nor the
   // full stored item can enter the result, including future item formats.
   let items : Array[base_codec::Json] = []
-  let rows = match db.all("SELECT id,json_extract(body,'$.listing') AS listing FROM vault_plain WHERE ws=? AND owner<>'' AND LOWER(owner)=? AND COALESCE(json_extract(body,'$.deleted'),0)=0 ORDER BY id",[text(caller.workspace),text(owner)]) {
+  // (whose library is not known: none of its items, said why; what the chat holds already is listed all the same)
+  let (library, unknown) = match plain_library_asked(db,caller.workspace,session,owner) {
+    Ok(name) => (name, ""); Err(Refused(_,why)) => ("", why); Err(e) => return Err(e)
+  }
+  let rows = match db.all(PLAIN_LISTINGS_SQL,[text(caller.workspace),text(library)]) {
     Ok(rows) => rows; Err(_) => return Err(Storage)
   }
   for row in rows {
@@ -102,14 +140,10 @@ fn list_plain(db : sql_db::Db,caller : Caller,home : String,person : String,now 
     if field(grant,"mode") == "proxy" { fields.push(("placeholder",text(station_vault::placeholder(id)))) }
     held.push(base_codec::json_obj(fields))
   }
-  let status = if owner == "" {
-    "No one started this chat who could keep a credential."
-  } else if is_platform_starter(owner) {
-    PLATFORM_STARTER_UNKNOWN
-  } else {
-    "The workspace has no security mode: secret_save keeps a credential in their library on this station, unencrypted, once they approve."
-  }
-  if items.length() == 0 && held.length() == 0 { return Ok("No secrets may be asked for here. " + status) }
+  let (kept_for_nobody, held_why) = if owner == "" { (0, "") } else { held_said(db,caller.workspace,owner) }
+  let status = if unknown != "" { unknown } else { vault_status_plain(owner) } +
+  (if kept_for_nobody > 0 { " " + held_why } else { "" })
+  if items.length() == 0 && held.length() == 0 { return Ok(listed_none(person, status)) }
   Ok(base_codec::json_stringify(base_codec::json_obj([("secrets",base_codec::json_arr(items)),("grants",base_codec::json_arr(held)),("vault",text(status))])))
 }
 
@@ -118,9 +152,9 @@ fn list_locked(actor : VaultActor,caller : Caller,home : String,person : String,
     db.read_snapshot_err(storage,fn() -> Result[String,GrantError] {
       let session = authenticate(db,caller,home)?
       let owner = listing_owner(db,session,person)?
-      let mut member = ""
-      for sub in state.members.keys() {
-        match state.members.get(sub) { Some(m) if owner != "" && jscase::lower(m.email) == owner => { member = sub; break }; _ => () }
+      // (which account is meant is not known: none of its items, said why; what the chat holds is listed all the same)
+      let (member, unknown) = match asked_member(db,caller.workspace,session,owner,state) {
+        Ok(sub) => (sub, ""); Err(Refused(_,why)) => ("", why); Err(e) => return Err(e)
       }
       let shown : Array[base_codec::Json] = []
       let memo = OwnMemo::{ own: None }
@@ -133,7 +167,8 @@ fn list_locked(actor : VaultActor,caller : Caller,home : String,person : String,
           let f = listed(row_text(r,"id"),l)
           f.push(("vault",text(row_text(r,"vault"))))
           f.push(("vaultName",text(row_text(r,"name"))))
-          f.push(("scope",text(row_text(r,"scope"))))
+          // (tool.ts: `personal` but for a workspace's shared vault)
+          f.push(("scope",text(if row_text(r,"scope") == "workspace" { "workspace" } else { "personal" })))
           if offers_mine(db,caller.workspace,session,owner,member,row_text(r,"vault"),row_text(r,"id"),l,memo) { f.push(("mine",base_codec::json_bool(true))) }
           shown.push(base_codec::json_obj(f))
         }
@@ -142,16 +177,15 @@ fn list_locked(actor : VaultActor,caller : Caller,home : String,person : String,
       let held : Array[base_codec::Json] = []
       let prefix = caller.workspace + ":"
       // O(session_leases) lookup via per-session index (never traverses other sessions' grants).
-      let by = actor.handover.by_session.lock()
-      let sess_keys : Array[String] = match by.get(session) {
-        Some(xs) => {
-          let copy : Array[String] = []
-          for k in xs { copy.push(k) }
-          copy
+      let sess_keys : Array[String] = []
+      actor.handover.by_session.with_lock(fn(by) {
+        match by.get(session) {
+          Some(xs) => {
+            for k in xs { sess_keys.push(k) }
+          }
+          None => ()
         }
-        None => []
-      }
-      actor.handover.by_session.unlock()
+      })
       for key in sess_keys {
         if !key.starts_with(prefix) { continue }
         match leases.get(key) {
@@ -164,25 +198,46 @@ fn list_locked(actor : VaultActor,caller : Caller,home : String,person : String,
           _ => ()
         }
       }
-      Ok(base_codec::json_stringify(base_codec::json_obj([("secrets",base_codec::json_arr(shown)),("grants",base_codec::json_arr(held))])))
+      let status = if unknown != "" { unknown } else { vault_status_locked(db,state,owner,member)? }
+      if shown.length() == 0 && held.length() == 0 { return Ok(listed_none(person, status)) }
+      Ok(base_codec::json_stringify(base_codec::json_obj([("secrets",base_codec::json_arr(shown)),("grants",base_codec::json_arr(held)),("vault",text(status))])))
     })
   })
 }
 
-pub fn VaultDoor::list(self : VaultDoor,w : World,caller : Caller,home : String,person : String) -> Result[String,String] {
-  let now = clock_now_ms(w)/1000L
-  if !plain_library(w,self.data,caller.workspace) {
-    let state = match workspace_lock(w,self.data,self.station,caller.workspace) { Some(v) => v; None => return Err("workspace authorization unavailable") }
-    let page = list_locked(self.actor,caller,home,person,now,state)
-    match workspace_lock(w,self.data,self.station,caller.workspace) {
-      Some(current) if current.head == state.head => ()
-      _ => return Err("vault authorization changed")
+// What the vault of `ws` goes by now for an agent's tool (`vault_access`), read with the vault's own records.
+fn VaultDoor::access(self : VaultDoor, w : World, ws : String) -> VaultAccess {
+  match self.foreground_db() {
+    Ok(db) => {
+      let a = vault_access(w, self.data, self.station, ws, db)
+      db.close()
+      a
     }
-    return match page { Ok(s) => Ok(s); Err(e) => Err(grant_error(e)) }
+    Err(_) => Unavailable
   }
-  let db = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
-  let result = db.read_snapshot_err(storage,fn() -> Result[String,GrantError] { list_plain(db,caller,home,person,now) })
-  db.close()
-  if !plain_library(w,self.data,caller.workspace) { return Err("vault authorization changed") }
-  match result { Ok(s) => Ok(s); Err(e) => Err(grant_error(e)) }
+}
+
+pub fn VaultDoor::list(self : VaultDoor,w : World,caller : Caller,home : String,person : String) -> Result[String,String] {
+  self.list_with(caller,home,person,clock_now_ms(w)/1000L,fn() -> VaultAccess { self.access(w,caller.workspace) })
+}
+
+// secret_list (secrets.ts `listings`): the plain library's in no workspace, else the vaults of the lock it goes by
+// (security mode's, or its members' own), the lock read again after.
+fn VaultDoor::list_with(self : VaultDoor,caller : Caller,home : String,person : String,now : Int64,access_fn : () -> VaultAccess) -> Result[String,String] {
+  let before = access_fn()
+  match before {
+    Locked(state) => {
+      let page = list_locked(self.actor,caller,home,person,now,state)
+      if !same_access(before,access_fn()) { return Err("vault authorization changed") }
+      match page { Ok(s) => Ok(s); Err(e) => Err(grant_error(e)) }
+    }
+    Unavailable => Err("workspace authorization unavailable")
+    Plain => {
+      let db = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
+      let result = db.read_snapshot_err(storage,fn() -> Result[String,GrantError] { list_plain(db,caller,home,person,now) })
+      db.close()
+      if !same_access(before,access_fn()) { return Err("vault authorization changed") }
+      match result { Ok(s) => Ok(s); Err(e) => Err(grant_error(e)) }
+    }
+  }
 }

@@ -101,7 +101,7 @@ fn inb_row(surface : String, connect : String, n : Int, ts : String, thread_ts :
 }
 
 fn inb_batch() -> InputBatch {
-  InputBatch::{ session: Map::new(), deliveries: [], messages: [], trigger: base_codec::json_null(), live_thread: base_codec::json_null(), trigger_ts: "", person: None, notices_upto: 0L, hinted: Map::new(), human_texts: [], commands: [] }
+  InputBatch::{ session: Map::new(), deliveries: [], messages: [], trigger: base_codec::json_null(), live_thread: base_codec::json_null(), trigger_ts: "", person: None, notices_upto: 0L, hinted: Map::new(), human_texts: [], human_at: 0L, commands: [], unresolved_remote_users: [] }
 }
 
 test "inbound: a thread new to the session with something said before is hinted once; one heard before is not" {
@@ -193,8 +193,8 @@ test "inbound: every kind of turn start is handed with one delivery line first (
     ("nudge", user_line(station_drivers::NUDGE)),
     ("resume", user_line(station_drivers::RESUME_AFTER_RESTART)),
     ("wait over", user_line(wait_over_prompt(60L))),
-    ("stall", user_line(station_drivers::GO_ON_AFTER_STALL)),
     ("auth", user_line(station_drivers::GO_ON_AFTER_AUTH)),
+    ("unheard", user_line(station_drivers::GO_ON_AFTER_UNHEARD)),
     ("network", user_line(station_drivers::GO_ON_AFTER_NETWORK)),
     ("overloaded", user_line(station_drivers::GO_ON_AFTER_OVERLOADED)),
     ("tools lost", user_line(station_drivers::TOOLS_LOST)),
@@ -224,10 +224,12 @@ test "inbound: every steer is handed with one delivery line first (a wait over, 
   let made : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
   let mbox = match made { Ok(m) => m; Err(e) => panic(e) }
   let run = Running::{
+    queue: steer_queue(),
     progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cc", prompt: "", steerable: true,
     input: mbox, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "t", thread_id: 1L, trigger_ts: "", opening: false,
     direct_ack: 0,
+    compact: false,
   }
   debug_assert(run.steer(user_line("<message via=\"web\">\nhi\n</message>"), 1796944006353L), "steer")
   debug_assert(run.try_steer(user_line(wait_over_prompt(30L)), 1796944006353L), "try_steer")
@@ -254,7 +256,8 @@ test "inbound: a person on a connect goes by the name its connect learned of the
   db.close()
 }
 
-test "inbound: the Telegram names book is read for a Telegram connect alone" {
+test "inbound: the Telegram names book is read for a Telegram connect alone" (w : World) {
+  station_sys::set_world(w)
   let data = station_sys::tmpdir() + "/host-sessions-inb-tgnames-" + host_shim::pid().to_string()
   debug_assert(station_sys::mkdir_p(data), "mkdir")
   host_connects::telegram_note_person(data, "c1", "555", "Alice", true, 1000L)

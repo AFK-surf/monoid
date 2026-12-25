@@ -1,5 +1,7 @@
 import "codec"
 import "collections"
+import "core_bus"
+import "json"
 import "settings"
 import "sf"
 import "sfbase"
@@ -103,9 +105,9 @@ fn nc_flow_new(station : String, rebind_weixin : String) -> NcFlow {
 }
 
 ///|
-/// The wizard as the core says it now (`connectFlow {station, form}`).
-fn nc_view_of(core : settings::Core, f : NcFlow) -> () -> Option[codec::Json] {
-  fn() { (core.topic)("connectFlow", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(f.station)), ("form", settings::str(f.form))]; collections::ordered_map_from_array(pairs) })).get().value }
+/// The wizard as the core says it now (`connectFlow {station, form}`; its step "" before it has said it).
+fn nc_view_of(core : settings::Core, f : NcFlow) -> () -> core_bus::TypedConnectFlow {
+  fn() { sfbase::connect_flow_of((core.topic)("connectFlow", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(f.station)), ("form", settings::str(f.form))]; collections::ordered_map_from_array(pairs) })).get().value) }
 }
 
 ///|
@@ -141,10 +143,10 @@ fn nc_open(core : settings::Core, f : NcFlow, made_app : String, platform : Stri
 ///|
 /// What the wizard's first page holds: the core's first step as it first says it (`first`), the steps after it
 /// following the wizard's (nc_follow); `close` closes it all, `back` is the wizard's.
-fn nc_first_body(src : sfbase::Source, core : settings::Core, f : NcFlow, view : () -> Option[codec::Json], first : signals::Signal[String], close : () -> Unit, back : () -> Unit) -> (view::View, () -> Unit) -> Unit {
+fn nc_first_body(src : sfbase::Source, core : settings::Core, f : NcFlow, view : () -> core_bus::TypedConnectFlow, first : signals::Signal[String], close : () -> Unit, back : () -> Unit) -> (view::View, () -> Unit) -> Unit {
   fn(v, _) {
     // (the dialog's steps brought to the wizard's as the core says its step)
-    v.reacts(fn() { nc_step_of(view()) }, fn(step) { nc_follow(src, core, f, view, step, first, v, close, back) })
+    v.reacts(fn() { view().step }, fn(step) { nc_follow(src, core, f, view, step, first, v, close, back) })
     v.pick(fn() { first.get() }, fn(p, step) {
       if step == "" {
         sf::wait_line_node(p, fn() { sf::t("common.reading") }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
@@ -157,7 +159,7 @@ fn nc_first_body(src : sfbase::Source, core : settings::Core, f : NcFlow, view :
 
 ///|
 /// What is at the foot of the wizard's first page (nc_first_body's): its first step's buttons.
-fn nc_first_foot(core : settings::Core, f : NcFlow, view : () -> Option[codec::Json], first : signals::Signal[String], close : () -> Unit) -> (view::View, () -> Unit) -> Unit {
+fn nc_first_foot(core : settings::Core, f : NcFlow, view : () -> core_bus::TypedConnectFlow, first : signals::Signal[String], close : () -> Unit) -> (view::View, () -> Unit) -> Unit {
   fn(v, _) {
     v.pick(fn() { first.get() }, fn(p, step) {
       sf::foot_part_node(p, loc="src/sfpages/new_connect.pion@stillfail")
@@ -167,36 +169,20 @@ fn nc_first_foot(core : settings::Core, f : NcFlow, view : () -> Option[codec::J
 }
 
 ///|
-/// The wizard's step as the core says it ("" before it has said it).
-fn nc_step_of(v : Option[codec::Json]) -> String {
-  match v {
-    Some(codec::Json::Object(_)) => settings::text(v, "step")
-    _ => ""
-  }
-}
-
-///|
 /// The wizard's title, which of its steps it is on and what that is about, as the core says now (CoreNewConnectDialog's
 /// head), or the dialog's before it has said.
-fn nc_words(v : Option[codec::Json]) -> (String, String, String) {
-  match v {
-    Some(_) =>
-    (settings::text(v, "title"), text_number(v, "number").to_string() + " / " + text_number(v, "total").to_string(), if settings::text(v, "step") == "team" && !settings::flag(v, "gettingToken") {
-      sf::t("web-pages.connect.teamLead")
-    } else {
-      ""
-    })
-    Option::None => (sf::t("web-pages.connects.add"), "", "")
-  }
+fn nc_words(v : core_bus::TypedConnectFlow) -> (String, String, String) {
+  guard v.step != "" else { return (sf::t("web-pages.connects.add"), "", "") }
+  (v.title, v.number.to_string() + " / " + v.total.to_string(), if v.step == "team" && !v.getting_token { sf::t("web-pages.connect.teamLead") } else { "" })
 }
 
 ///|
 /// The words of the dialog's step `at`: the core's as it says them now while the wizard is on that step, those it had
 /// then once it has gone on or back (the core says the wizard's step now, not the one the dialog's step was for).
-fn nc_words_at(f : NcFlow, view : () -> Option[codec::Json], at : Int) -> (String, String, String) {
+fn nc_words_at(f : NcFlow, view : () -> core_bus::TypedConnectFlow, at : Int) -> (String, String, String) {
   let v = view()
   // (the core on this step still: gone on, the words are the next step's before the dialog has it on top)
-  if f.pages.is_empty() || collections::arr_get(f.pages, at) == Some(settings::text(v, "step")) {
+  if f.pages.is_empty() || collections::arr_get(f.pages, at) == Some(v.step) {
     let w = nc_words(v)
     f.words.set(at, w)
     w
@@ -212,7 +198,7 @@ fn nc_words_at(f : NcFlow, view : () -> Option[codec::Json], at : Int) -> (Strin
 /// The dialog's steps brought to the wizard's step `step` as the core has it now: its first as it is first said (the
 /// dialog's own, `first`); gone on to another, that one slides in (its words as the core says them while it shows, back
 /// on it the wizard's); gone back to the one under the top, the top slides away.
-fn nc_follow(src : sfbase::Source, core : settings::Core, f : NcFlow, view : () -> Option[codec::Json], step : String, first : signals::Signal[String], within : view::View, close : () -> Unit, back : () -> Unit) -> Unit {
+fn nc_follow(src : sfbase::Source, core : settings::Core, f : NcFlow, view : () -> core_bus::TypedConnectFlow, step : String, first : signals::Signal[String], within : view::View, close : () -> Unit, back : () -> Unit) -> Unit {
   guard step != "" && !f.gone else { return }
   let n = f.pages.length()
   // (done is no step of its own: the step it was done on shows it as the dialog closes onto what was made (each step's
@@ -231,7 +217,7 @@ fn nc_follow(src : sfbase::Source, core : settings::Core, f : NcFlow, view : () 
   } else {
     f.pages.push(step)
     let at = n
-    sf::panel_go_nodes(settings::text(signals::untracked(view), "title"), fn(v, _) { nc_body_node(v, src, core, f, view, close, step) }, foot=fn(v, _) { nc_foot_node(v, core, f, view, close, step) }, back=back, live=fn() { nc_words_at(f, view, at) })
+    sf::panel_go_nodes(signals::untracked(view).title, fn(v, _) { nc_body_node(v, src, core, f, view, close, step) }, foot=fn(v, _) { nc_foot_node(v, core, f, view, close, step) }, back=back, live=fn() { nc_words_at(f, view, at) })
   }
 }
 
@@ -257,8 +243,15 @@ fn nc_drop(core : settings::Core, f : NcFlow) -> Unit {
 }
 
 ///|
-/// What is typed sent to the wizard's draft (`connect.flow.edit`).
-fn nc_edit(core : settings::Core, f : NcFlow, input : codec::Json) -> Unit {
+/// What is typed sent to the wizard's draft (`connect.flow.edit`): its field `key`, of the wizard's own or (`part`) of a
+/// platform's.
+fn nc_edit[T : json::WriteJson](core : settings::Core, f : NcFlow, key : String, value : T, part? : String) -> Unit {
+  let one = settings::obj([(key, sfbase::part_json(value))])
+  nc_say(core, f, match part { Some(p) => settings::obj([(p, one)]); None => one })
+}
+
+///|
+fn nc_say(core : settings::Core, f : NcFlow, input : codec::Json) -> Unit {
   (core.call)("connect.flow.edit", settings::obj([("station", settings::str(f.station)), ("form", settings::str(f.form)), ("input", input)]), fn(r) {
     match r {
       Ok(_) => ()
@@ -340,56 +333,43 @@ fn nc_tokens(core : settings::Core, f : NcFlow, install : String) -> SlackTokens
 ///|
 /// What the dialog's step `step` shows (CoreNewConnectDialog's body; useFeishuStep's) as the core says the wizard now
 /// (`v`): "" while it has said nothing.
-fn nc_kind(step : String, v : Option[codec::Json]) -> String {
-  guard v is Some(codec::Json::Object(_)) else { return "" }
-  let fe = settings::field(v, "feishu")
+fn nc_kind(step : String, v : core_bus::TypedConnectFlow) -> String {
+  guard v.step != "" else { return "" }
+  let on = v.platform.unwrap_or("")
   match step {
-    "platform" => "platform"
-    "commaLine" | "done" if settings::text(v, "platform") == "comma" => "commaLine"
-    "commaBind" => "commaBind"
-    "groupForm" | "done" if settings::text(v, "platform") == "group" => "groupForm"
-    "groupBind" => "groupBind"
-    "weixinBind" => "weixinBind"
-    "weixinScan" => "weixinScan"
-    "done" if settings::text(v, "platform") == "weixin" => "weixinScan"
-    "telegramBind" => "telegramBind"
-    "telegramToken" => "telegramToken"
-    "telegramPair" => "telegramPair"
-    "done" if settings::text(v, "platform") == "telegram" => "telegramPair"
-    "feishuBind" | "bind" => step
-    "feishuWay" => "feishuWay"
     "feishuScan" => "scan"
-    "done" if settings::field(fe, "registration") is Some(codec::Json::Object(_)) => "scan"
-    "feishuApp" | "done" => "feishuApp"
-    "team" => "team"
-    "app" => "app"
-    "install" if settings::field(v, "made") is Some(codec::Json::Object(_)) => "install"
-    "manual" => "manual"
+    "done" =>
+    match on {
+      "comma" => "commaLine"
+      "group" => "groupForm"
+      "weixin" => "weixinScan"
+      "telegram" => "telegramPair"
+      _ => if v.feishu.registration is Some(_) { "scan" } else { "feishuApp" }
+    }
+    "install" => if v.made is Some(_) { "install" } else { "other" }
+    "platform" | "commaLine" | "commaBind" | "groupForm" | "groupBind" | "weixinBind" | "weixinScan" | "telegramBind" | "telegramToken" |
+    "telegramPair" | "feishuBind" | "bind" | "feishuWay" | "feishuApp" | "team" | "app" | "manual" => step
     _ => "other"
   }
 }
 
 ///|
+/// The connect a wizard made by scanning, once it is done.
+fn nc_scanned(v : core_bus::TypedConnectFlow) -> Option[String] {
+  if v.step != "done" { None } else if v.platform == Some("weixin") { v.weixin.connect } else { v.feishu.connect }
+}
+
+///|
 /// The dialog's step `step` in `p` (CoreNewConnectDialog's body; useFeishuStep's), as the core says the wizard now
 /// (`view`): one sliding away as another comes still shows what it was for.
-fn nc_body_node(p : view::View, src : sfbase::Source, core : settings::Core, f : NcFlow, view : () -> Option[codec::Json], close : () -> Unit, step : String) -> Unit {
-  let fe = fn() { settings::field(view(), "feishu") }
+fn nc_body_node(p : view::View, src : sfbase::Source, core : settings::Core, f : NcFlow, view : () -> core_bus::TypedConnectFlow, close : () -> Unit, step : String) -> Unit {
+  let fe = fn() { view().feishu }
   let error = fn() { nc_error(core, f) }
   p.box(fn(b) {
     sf::style_node(b, fn() { nc_body_box() }, loc="src/sfpages/new_connect.pion@stillfail")
     // added on its own (a bot made by scanning): its page, once
     // (the wizard's done shown on the step it was done on: nc_follow)
-    b.reacts(fn() {
-      if settings::text(view(), "step") == "done" {
-        if settings::text(view(), "platform") == "weixin" {
-          settings::opt_text(settings::field(view(), "weixin"), "connect")
-        } else {
-          settings::opt_text(fe(), "connect")
-        }
-      } else {
-        None
-      }
-    }, fn(id) {
+    b.reacts(fn() { nc_scanned(view()) }, fn(id) {
       if id is Some(_) && !f.gone {
         nc_watch_added(core, f, signals::untracked(view), close)
       }
@@ -400,73 +380,24 @@ fn nc_body_node(p : view::View, src : sfbase::Source, core : settings::Core, f :
       match kind {
         "" => sf::wait_line_node(k, fn() { sf::t("common.reading") }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
         "platform" => nc_platform_node(k, core, f, view)
-        "commaLine" => nc_comma_line_node(k, core, f, fn() { settings::field(view(), "comma") }, error)
-        // (a Comma connect has one way, a session a Task: the station makes it so, and Comma has no threads to choose by)
+        "commaLine" => nc_comma_line_node(k, core, f, fn() { view().comma }, error)
         // (a Comma connect has one way, a session a Task: the station makes it so, and Comma has no threads to choose by)
         "commaBind" => nc_models_node(k, src, core, f, view)
-        "groupForm" => nc_group_form_node(k, core, f, fn() { settings::field(view(), "group") }, error)
+        "groupForm" => nc_group_form_node(k, core, f, fn() { view().group }, error)
         // (a group connect's way: a session a conversation, or one for all; a private chat and a group are each one)
-        // (a group connect's way: a session a conversation, or one for all; a private chat and a group are each one)
-        "groupBind" => {
-          nc_models_node(k, src, core, f, view)
-          sf::field_node(k, fn() { sf::t("web-pages.connect.mode") }, fn(m) {
-            mode_choices_node(m, fn() { settings::field(view(), "modeWords") }, fn() {
-              let v = view()
-              (settings::text(v, "mode"), settings::flag(v, "requireMention"), false)
-            }, fn(n) {
-              let (mode, mention, _) = n
-              nc_edit(core, f, settings::obj([("mode", settings::str(mode)), ("requireMention", (if mention { codec::Json::True } else { codec::Json::False }))]))
-            })
-          }, loc="src/sfpages/new_connect.pion@stillfail")
-        }
-        "weixinBind" => {
-          nc_models_node(k, src, core, f, view)
-          sf::field_node(k, fn() { sf::t("web-pages.connect.mode") }, fn(m) {
-            mode_choices_node(m, fn() { settings::field(view(), "modeWords") }, fn() {
-              let v = view()
-              (settings::text(v, "mode"), settings::flag(v, "requireMention"), false)
-            }, fn(n) {
-              let (mode, mention, _) = n
-              nc_edit(core, f, settings::obj([("mode", settings::str(mode)), ("requireMention", (if mention { codec::Json::True } else { codec::Json::False }))]))
-            })
-          }, loc="src/sfpages/new_connect.pion@stillfail")
+        "groupBind" => nc_mode_node(k, src, core, f, view)
+        "weixinBind" | "telegramBind" | "bind" => {
+          nc_mode_node(k, src, core, f, view, threads=kind == "bind")
           nc_bad_node(k, error)
         }
-        "weixinScan" => nc_weixin_scan_node(k, core, f, fn() { settings::field(view(), "weixin") }, error)
-        "telegramBind" => {
-          nc_models_node(k, src, core, f, view)
-          sf::field_node(k, fn() { sf::t("web-pages.connect.mode") }, fn(m) {
-            mode_choices_node(m, fn() { settings::field(view(), "modeWords") }, fn() {
-              let v = view()
-              (settings::text(v, "mode"), settings::flag(v, "requireMention"), false)
-            }, fn(n) {
-              let (mode, mention, _) = n
-              nc_edit(core, f, settings::obj([("mode", settings::str(mode)), ("requireMention", (if mention { codec::Json::True } else { codec::Json::False }))]))
-            })
-          }, loc="src/sfpages/new_connect.pion@stillfail")
-          nc_bad_node(k, error)
-        }
-        "telegramToken" => nc_telegram_token_node(k, core, f, fn() { settings::field(view(), "telegram") }, error)
-        "telegramPair" => nc_telegram_pair_node(k, core, fn() { settings::field(view(), "telegram") }, error)
-        "feishuBind" | "bind" => {
-          nc_models_node(k, src, core, f, view)
-          sf::field_node(k, fn() { sf::t("web-pages.connect.mode") }, fn(m) {
-            mode_choices_node(m, fn() { settings::field(view(), "modeWords") }, fn() {
-              let v = view()
-              (settings::text(v, "mode"), settings::flag(v, "requireMention"), settings::flag(v, "threads"))
-            }, fn(n) {
-              let (mode, mention, threads) = n
-              nc_edit(core, f, settings::obj([("mode", settings::str(mode)), ("requireMention", (if mention { codec::Json::True } else { codec::Json::False })), ("threads", (if threads { codec::Json::True } else { codec::Json::False }))]))
-            })
-          }, loc="src/sfpages/new_connect.pion@stillfail")
-          if kind == "bind" {
-            nc_bad_node(k, error)
-          }
-        }
+        "feishuBind" => nc_mode_node(k, src, core, f, view, threads=true)
+        "weixinScan" => nc_weixin_scan_node(k, core, f, fn() { view().weixin }, error)
+        "telegramToken" => nc_telegram_token_node(k, core, f, fn() { view().telegram }, error)
+        "telegramPair" => nc_telegram_pair_node(k, core, fn() { view().telegram }, error)
         "feishuWay" => {
-          sf::choices_node(k, fn() { settings::text(fe(), "way") }, fn() {
+          sf::choices_node(k, fn() { fe().way }, fn() {
             [("scan", sf::t("web-pages.connect.feishu.scan"), sf::t("web-pages.connect.feishu.scanNote")), ("app", sf::t("web-pages.connect.feishu.app"), sf::t("web-pages.connect.feishu.appNote"))]
-          }, fn(way) { nc_edit(core, f, settings::obj([("feishu", settings::obj([("way", settings::str(way))]))])) }, label=fn() { sf::t("web-pages.connect.feishu.way") }, loc="src/sfpages/new_connect.pion@stillfail")
+          }, fn(way) { nc_edit(core, f, "way", way, part="feishu") }, label=fn() { sf::t("web-pages.connect.feishu.way") }, loc="src/sfpages/new_connect.pion@stillfail")
           nc_bad_node(k, error)
         }
         "scan" => nc_scan_node(k, core, fe)
@@ -474,16 +405,16 @@ fn nc_body_node(p : view::View, src : sfbase::Source, core : settings::Core, f :
         "team" => nc_team_node(k, core, f, view, close)
         "app" => nc_app_node(k, core, f, view, error)
         "install" => {
-          let made = fn() { settings::field(view(), "made") }
-          nc_made_steps_node(k, core, made)
-          k.show(fn() { settings::opt_text(view(), "iconError").unwrap_or("") != "" }, fn(e) {
-            sf::words_node(e, fn() { sf::t("web-pages.connect.iconFailed", args=[("error", settings::text(view(), "iconError"))]) }, fn() {
+          let made = signals::untracked(view).made
+          nc_made_steps_node(k, core, fn() { view().made })
+          k.show(fn() { view().icon_error.unwrap_or("") != "" }, fn(e) {
+            sf::words_node(e, fn() { sf::t("web-pages.connect.iconFailed", args=[("error", view().icon_error.unwrap_or(""))]) }, fn() {
               sf::list_note_bad
             }, loc="src/sfpages/new_connect.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/new_connect.pion@stillfail")
-          let tk = nc_tokens(core, f, settings::text(signals::untracked(made), "state"))
-          token_fields_node(k, core, tk, install=settings::opt_text(signals::untracked(made), "install") is Some(_))
+          let tk = nc_tokens(core, f, nc_install_of(made))
+          token_fields_node(k, core, tk, install=made is Some(m) && m.install is Some(_))
         }
         "manual" => {
           create_app_steps_node(k, core, f.station, fn() { sf::product() })
@@ -497,17 +428,50 @@ fn nc_body_node(p : view::View, src : sfbase::Source, core : settings::Core, f :
 }
 
 ///|
+/// The state of a made app's install, what its tokens' form is opened for ("" none).
+fn nc_install_of(made : Option[core_bus::TypedFlowSlackApp]) -> String {
+  match made { Some(m) => m.state.unwrap_or(""); None => "" }
+}
+
+///|
+/// The model it runs, and how its conversations become sessions (by thread too where `threads`), each told to the
+/// wizard's draft as it is chosen.
+fn nc_mode_node(k : view::View, src : sfbase::Source, core : settings::Core, f : NcFlow, view : () -> core_bus::TypedConnectFlow, threads? : Bool) -> Unit {
+  let threads = threads.unwrap_or(false)
+  nc_models_node(k, src, core, f, view)
+  let words = signals::computed(fn(_) { view().mode_words }, same=fn(a, b) { a == b }, loc="src/sfpages/new_connect.pion@stillfail")
+  sf::field_node(k, fn() { sf::t("web-pages.connect.mode") }, fn(m) {
+    mode_choices_node(m, fn() { words.get() }, fn() {
+      let v = view()
+      (v.mode, v.require_mention, threads && v.threads)
+    }, fn(n) {
+      let (mode, mention, by_thread) = n
+      let input = [("mode", settings::str(mode)), ("requireMention", sfbase::part_json(mention))]
+      if threads { input.push(("threads", sfbase::part_json(by_thread))) }
+      nc_say(core, f, settings::obj(input))
+    })
+  }, loc="src/sfpages/new_connect.pion@stillfail")
+}
+
+///|
 /// What went wrong (`error`, as it is now), in red, while it says something.
 fn nc_bad_node(k : view::View, error : () -> String) -> Unit {
   k.show(fn() { error() != "" }, fn(e) { sf::words_node(e, error, fn() { sf::list_note_bad }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore }, loc="src/sfpages/new_connect.pion@stillfail")
 }
 
 ///|
+/// Whether its station connects to `platform`.
+fn nc_offers(v : core_bus::TypedConnectFlow, platform : String) -> Bool {
+  v.platforms.items.contains(platform)
+}
+
+///|
 /// Where the connect goes (the platform step): Slack, Feishu (its note why not where the station is too old for it),
 /// Comma where the station offers it, each its mark on its title's line.
-fn nc_platform_node(k : view::View, core : settings::Core, f : NcFlow, view : () -> Option[codec::Json]) -> Unit {
-  let offered = fn() { settings::strings(view(), "platforms").contains("feishu") }
-  sf::choices_node(k, fn() { settings::opt_text(view(), "platform").unwrap_or("slack") }, fn() {
+fn nc_platform_node(k : view::View, core : settings::Core, f : NcFlow, view : () -> core_bus::TypedConnectFlow) -> Unit {
+  let offers = fn(p : String) { nc_offers(view(), p) }
+  let offered = fn() { offers("feishu") }
+  sf::choices_node(k, fn() { view().platform.unwrap_or("slack") }, fn() {
     let out = [
       ("slack", "Slack", sf::t("web-pages.connect.feishu.slackNote")),
       (
@@ -517,24 +481,24 @@ fn nc_platform_node(k : view::View, core : settings::Core, f : NcFlow, view : ()
       ),
     ]
     // (offered only by a station with the Comma connect)
-    if settings::strings(view(), "platforms").contains("comma") {
+    if offers("comma") {
       out.push(("comma", "Comma", sf::t("web-pages.connect.comma.note")))
     }
     // (offered only by a station with the group connect)
-    if settings::strings(view(), "platforms").contains("group") {
+    if offers("group") {
       out.push(("group", sf::t("web-pages.connect.group.name"), sf::t("web-pages.connect.group.note")))
     }
     // (offered only by a station with the WeChat connect)
-    if settings::strings(view(), "platforms").contains("weixin") {
+    if offers("weixin") {
       out.push(("weixin", sf::t("web-pages.connect.weixin.name"), sf::t("web-pages.connect.weixin.note")))
     }
     // (offered only by a station with the Telegram connect, and only while 实验性功能's Telegram is on: the one gate; a
     // Telegram connect made before is listed and kept whatever it says)
-    if settings::strings(view(), "platforms").contains("telegram") && settings::experimental_on(core, "telegram") {
+    if offers("telegram") && settings::experimental_on(core, "telegram") {
       out.push(("telegram", sf::t("web-pages.connect.telegram.name"), sf::t("web-pages.connect.telegram.note")))
     }
     out
-  }, fn(picked) { nc_edit(core, f, settings::obj([("platform", settings::str(picked))])) }, label=fn() { sf::t("web-pages.connect.feishu.platform") }, disabled=fn(p) { p == "feishu" && !offered() }, icon=fn(m, p) {
+  }, fn(picked) { nc_edit(core, f, "platform", picked) }, label=fn() { sf::t("web-pages.connect.feishu.platform") }, disabled=fn(p) { p == "feishu" && !offered() }, icon=fn(m, p) {
     m.box(fn(at) {
       sf::style_node(at, fn() { nc_platform_mark() }, loc="src/sfpages/new_connect.pion@stillfail")
       // (Comma's mark is one colour: in the page's ink)
@@ -551,10 +515,9 @@ fn nc_platform_node(k : view::View, core : settings::Core, f : NcFlow, view : ()
 ///|
 /// The model it runs (a field): the core's pick of `connect-new:<form>` in the model control, both runtimes said where
 /// its model runs on more than one; none on the station, to its profiles.
-fn nc_models_node(k : view::View, src : sfbase::Source, core : settings::Core, f : NcFlow, view : () -> Option[codec::Json]) -> Unit {
-  let pick = fn() { settings::field(view(), "pick") }
-  sf::field_node(k, fn() { sf::t("web-pages.profiles.models") }, hint=fn() { if settings::strings(settings::field(pick(), "valueOption"), "runtimes").length() > 1 { sf::t("web-pages.connect.bothRuntimes") } else { "" } }, fn(m) {
-    m.pick(fn() { settings::items(pick(), "options").length() == 0 }, fn(p, none) {
+fn nc_models_node(k : view::View, src : sfbase::Source, core : settings::Core, f : NcFlow, view : () -> core_bus::TypedConnectFlow) -> Unit {
+  sf::field_node(k, fn() { sf::t("web-pages.profiles.models") }, hint=fn() { if view().both_runtimes { sf::t("web-pages.connect.bothRuntimes") } else { "" } }, fn(m) {
+    m.pick(fn() { view().no_models }, fn(p, none) {
       if none {
         // (the dialog closed first, its draft kept: the profiles' page never opens under it)
         sf::link_node(p, fn() { sf::t("web-pages.connect.noModels") }, fn() {
@@ -572,15 +535,20 @@ fn nc_models_node(k : view::View, src : sfbase::Source, core : settings::Core, f
 /// The Slack workspace to make its app in (the team step): getting a configuration token, as a view of its own while
 /// there is none or another is added (why, the form, the way by hand where there is none); else the workspaces, each
 /// its icon and whose token it is, 添加配置 token and 手动创建 under them.
-fn nc_team_node(k : view::View, core : settings::Core, f : NcFlow, view : () -> Option[codec::Json], close : () -> Unit) -> Unit {
-  let teams = fn() { settings::items(view(), "teams") }
-  let team = fn(id : String) { collections::arr_iter(teams()).find_first(fn(t) { settings::text(Some(t), "teamId") == id }) }
-  k.pick(fn() { settings::flag(view(), "gettingToken") }, fn(p, getting) {
+fn nc_team_node(k : view::View, core : settings::Core, f : NcFlow, view : () -> core_bus::TypedConnectFlow, close : () -> Unit) -> Unit {
+  let teams = fn() { view().teams.items }
+  let owner = fn(id : String) {
+    for t in teams() {
+      if t.team_id == id { return t.owner }
+    }
+    None
+  }
+  k.pick(fn() { view().getting_token }, fn(p, getting) {
     if getting {
       p.box(fn(s) {
         sf::style_node(s, fn() { nc_token_start() }, loc="src/sfpages/new_connect.pion@stillfail")
         sf::words_node(s, fn() { sf::t("web-pages.connect.tokenWhy", args=[("name", sf::product())]) }, fn() { sf::card_muted }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
-        config_token_form_node(s, core, f.station, "nc-config/" + f.form, fn() { }, flow=(view, fn() { nc_act(core, f, "config") }, fn(token) { nc_edit(core, f, settings::obj([("config", settings::str(token))])) }))
+        config_token_form_node(s, core, f.station, "nc-config/" + f.form, fn() { }, flow=(view, fn() { nc_act(core, f, "config") }, fn(token) { nc_edit(core, f, "config", token) }))
         s.show(fn() { teams().length() == 0 }, fn(l) {
           sf::style_node(l, fn() { nc_manual_line() }, loc="src/sfpages/new_connect.pion@stillfail")
           sf::words_node(l, fn() { sf::t("web-pages.connect.noToken") }, fn() { nc_meta }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
@@ -590,7 +558,7 @@ fn nc_team_node(k : view::View, core : settings::Core, f : NcFlow, view : () -> 
       |> ignore
       return
     }
-    sf::choices_node(p, fn() { settings::text(settings::field(view(), "chosen"), "teamId") }, fn() { collections::arr_map(teams(), fn(t) { (settings::text(Some(t), "teamId"), settings::text(Some(t), "name"), "") }) }, fn(picked) { nc_edit(core, f, settings::obj([("team", settings::str(picked))])) }, label=fn() { sf::t("web-pages.connect.slackWorkspace") }, icon=fn(m, id) { nc_team_icon_node(m, core, f, fn() { settings::field(team(id), "owner") }) }, note_made=fn(m, id) { nc_token_owner_node(m, core, f, fn() { settings::field(team(id), "owner") }) }, loc="src/sfpages/new_connect.pion@stillfail")
+    sf::choices_node(p, fn() { (match view().chosen { Some(t) => t.team_id; None => "" }) }, fn() { collections::arr_map(teams().to_array(), fn(t) { (t.team_id, t.name, "") }) }, fn(picked) { nc_edit(core, f, "team", picked) }, label=fn() { sf::t("web-pages.connect.slackWorkspace") }, icon=fn(m, id) { nc_team_icon_node(m, core, f, fn() { owner(id) }) }, note_made=fn(m, id) { nc_token_owner_node(m, core, f, fn() { owner(id) }) }, loc="src/sfpages/new_connect.pion@stillfail")
     // (the two at its ends while they fit, else one over the other, the button's mark out on the words' line and what
     // goes under it starting there)
     p.box(fn(r) {
@@ -598,7 +566,7 @@ fn nc_team_node(k : view::View, core : settings::Core, f : NcFlow, view : () -> 
       r.wraps(.Is(Some(nc_team_more_lines)), loc="src/sfpages/new_connect.pion@stillfail") |> ignore
       r.box(fn(b) {
         sf::style_node(b, fn() { sf::button_start_reach() }, in_row=true, loc="src/sfpages/new_connect.pion@stillfail")
-        sf::button_node(b, fn() { sf::t("web-pages.connect.addTeamToken") }, fn() { nc_edit(core, f, settings::obj([("adding", codec::Json::True)])) }, tone=.Ghost, icon="plus", loc="src/sfpages/new_connect.pion@stillfail")
+        sf::button_node(b, fn() { sf::t("web-pages.connect.addTeamToken") }, fn() { nc_edit(core, f, "adding", true) }, tone=.Ghost, icon="plus", loc="src/sfpages/new_connect.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/new_connect.pion@stillfail")
       |> ignore
@@ -611,8 +579,8 @@ fn nc_team_node(k : view::View, core : settings::Core, f : NcFlow, view : () -> 
 ///|
 /// A Slack workspace's icon (SlackTeamIcon: its picture 28, round; Slack's mark 18 before it is known), `owner` as it
 /// is now.
-fn nc_team_icon_node(m : view::View, core : settings::Core, f : NcFlow, owner : () -> Option[codec::Json]) -> Unit {
-  let url = fn() { settings::opt_text(owner(), "teamIcon").unwrap_or("") }
+fn nc_team_icon_node(m : view::View, core : settings::Core, f : NcFlow, owner : () -> Option[core_bus::TypedSlackTokenOwner]) -> Unit {
+  let url = fn() { match owner() { Some(o) => o.team_icon.unwrap_or(""); None => "" } }
   m.box(fn(b) {
     sf::style_node(b, fn() { nc_team_icon_box() }, loc="src/sfpages/new_connect.pion@stillfail")
     b.pick(fn() { url() != "" }, fn(p, has) {
@@ -629,24 +597,26 @@ fn nc_team_icon_node(m : view::View, core : settings::Core, f : NcFlow, owner : 
 ///|
 /// Whose configuration token it is there (TokenOwner: their picture 16, their name and email, the workspace's address
 /// muted, 6 apart), `owner` as it is now, in the words' box `m` of its choice.
-fn nc_token_owner_node(m : view::View, core : settings::Core, f : NcFlow, owner : () -> Option[codec::Json]) -> Unit {
-  m.show(fn() { owner() is Some(codec::Json::Object(_)) }, fn(l) {
+fn nc_token_owner_node(m : view::View, core : settings::Core, f : NcFlow, owner : () -> Option[core_bus::TypedSlackTokenOwner]) -> Unit {
+  let user = fn() { match owner() { Some(o) => o.user; None => "" } }
+  let email = fn() { match owner() { Some(o) => o.email.unwrap_or(""); None => "" } }
+  let image = fn() { match owner() { Some(o) => o.image.unwrap_or(""); None => "" } }
+  let domain = fn() { match owner() { Some(o) => o.team_domain.unwrap_or(""); None => "" } }
+  m.show(fn() { owner() is Some(_) }, fn(l) {
     sf::style_node(l, fn() { nc_owner_line() }, loc="src/sfpages/new_connect.pion@stillfail")
     // (the workspace's address on a line of its own where the name and email leave it no room: the old row's flow)
     l.wraps(.Is(Some(0.0)), loc="src/sfpages/new_connect.pion@stillfail") |> ignore
-    l.show(fn() { settings::opt_text(owner(), "image").unwrap_or("") != "" }, fn(a) {
-      sf::avatar_node(a, fn() { settings::text(owner(), "image") }, fn() { settings::text(owner(), "user") }, fn() {
-        (core.picture)(settings::text(owner(), "image"), f.stint)
+    l.show(fn() { image() != "" }, fn(a) {
+      sf::avatar_node(a, image, user, fn() {
+        (core.picture)(image(), f.stint)
       }, nc_owner_size, loc="src/sfpages/new_connect.pion@stillfail")
     }, loc="src/sfpages/new_connect.pion@stillfail")
     sf::words_node(l, fn() {
-      let o = owner()
-      let email = settings::text(o, "email")
-      if email != "" { sf::t("web-pages.connects.userEmail", args=[("user", settings::text(o, "user")), ("email", email)]) } else { settings::text(o, "user") }
+      if email() != "" { sf::t("web-pages.connects.userEmail", args=[("user", user()), ("email", email())]) } else { user() }
     }, fn() { nc_meta_ink }, loc="src/sfpages/new_connect.pion@stillfail")
     |> ignore
-    l.show(fn() { settings::opt_text(owner(), "teamDomain").unwrap_or("") != "" }, fn(d) {
-      sf::words_node(d, fn() { settings::text(owner(), "teamDomain") + ".slack.com" }, fn() { nc_meta }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
+    l.show(fn() { domain() != "" }, fn(d) {
+      sf::words_node(d, fn() { domain() + ".slack.com" }, fn() { nc_meta }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
     }, loc="src/sfpages/new_connect.pion@stillfail")
   }, loc="src/sfpages/new_connect.pion@stillfail")
 }
@@ -654,23 +624,24 @@ fn nc_token_owner_node(m : view::View, core : settings::Core, f : NcFlow, owner 
 ///|
 /// Its app's look and permissions (the app step: app_fields_node), what is picked and typed told to the wizard's draft,
 /// the icon made too; why the icon could not be made, and what went wrong, under them.
-fn nc_app_node(k : view::View, core : settings::Core, f : NcFlow, view : () -> Option[codec::Json], error : () -> String) -> Unit {
-  let d = sa_draft(settings::field(signals::untracked(view), "settings"))
-  let now = fn() { sa_settings(d, settings::field(view(), "settings")) }
-  let sent = signals::ref_new(signals::untracked(now).stringify())
+fn nc_app_node(k : view::View, core : settings::Core, f : NcFlow, view : () -> core_bus::TypedConnectFlow, error : () -> String) -> Unit {
+  let d = sa_draft(signals::untracked(view).settings)
+  let now = fn() { sa_settings(d, view().settings) }
+  let sent = signals::ref_new(signals::untracked(now))
   let tips = sf::panel_tips_of(k).unwrap_or(sf::window_tips())
-  app_fields_node(k, core, d, fn() { settings::items(view(), "sections") }, fn() { nc_inner_w }, tips, fresh=true)
+  app_fields_node(k, core, d, fn() { view().sections }, fn() { nc_inner_w }, tips, fresh=true)
   k.reacts(now, fn(s) {
-    if s.stringify() != sent.v {
-      sent.v = s.stringify()
-      nc_edit(core, f, settings::obj([("settings", s)]))
+    if s != sent.v {
+      sent.v = s
+      nc_edit(core, f, "settings", s)
     }
   })
   k.reacts(at_start=false, fn() { (d.icon.get(), d.icon_error.get()) }, fn(icon) {
     let (made, wrong) = icon
-    nc_edit(core, f, settings::obj([("icon", if made == "" { codec::Json::Null } else { settings::str(made) }), ("iconError", if wrong == "" { codec::Json::Null } else { settings::str(wrong) })]))
+    let said = fn(w : String) { if w == "" { codec::Json::Null } else { settings::str(w) } }
+    nc_say(core, f, settings::obj([("icon", said(made)), ("iconError", said(wrong))]))
   })
-  nc_bad_node(k, fn() { settings::opt_text(view(), "iconError").unwrap_or("") })
+  nc_bad_node(k, fn() { view().icon_error.unwrap_or("") })
   nc_bad_node(k, error)
 }
 
@@ -678,21 +649,21 @@ fn nc_app_node(k : view::View, core : settings::Core, f : NcFlow, view : () -> O
 /// What is left in Slack once the app is made (MadeAppSteps), `made` as the core says it now: installing it (through
 /// Slack's OAuth, which sends the bot token to the station itself; else by hand, its OAuth page to copy it from), its
 /// app-level token, the token or tokens filled in below.
-fn nc_made_steps_node(k : view::View, core : settings::Core, made : () -> Option[codec::Json]) -> Unit {
-  let links = fn() { settings::field(made(), "links") }
-  let oauth = fn() { settings::opt_text(made(), "install") }
+fn nc_made_steps_node(k : view::View, core : settings::Core, made : () -> Option[core_bus::TypedFlowSlackApp]) -> Unit {
+  let link = fn(of : (core_bus::TypedSlackLinks) -> String) { match made() { Some(m) => of(m.links); None => "" } }
+  let oauth = fn() { match made() { Some(m) => m.install; None => None } }
   let words = fn(s : view::View, w : () -> String) { sf::words_node(s, w, fn() { sf::step_words }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore }
   sf::steps_node(k, [fn(s) {
     s.pick(fn() {
       match oauth() {
-        Some(_) => if settings::flag(made(), "installed") { 2 } else { 1 }
+        Some(_) => if made() is Some(m) && m.installed { 2 } else { 1 }
         Option::None => 0
       }
     }, fn(p, how) {
       match how {
         2 =>
         sf::verify_ok_node(p, fn() {
-          sf::t("web-pages.cloud.slackInstalled.done", args=[("team", settings::first_text(made(), ["installedTeam", "team"], sf::t("web-pages.cloud.slackInstalled.workspace")))])
+          sf::t("web-pages.cloud.slackInstalled.done", args=[("team", nc_installed_in(made()))])
         }, loc="src/sfpages/new_connect.pion@stillfail")
         1 => {
           words(p, fn() { sf::t("web-pages.connect.made.oauth") })
@@ -703,87 +674,96 @@ fn nc_made_steps_node(k : view::View, core : settings::Core, made : () -> Option
         }
         _ => {
           words(p, fn() { sf::t("web-pages.connect.made.manual") })
-          sf::button_node(p, fn() { sf::t("web-pages.connect.made.install") }, fn() { (core.open_link)(settings::text(links(), "install")) }, tone=.Primary, icon="external", loc="src/sfpages/new_connect.pion@stillfail")
+          sf::button_node(p, fn() { sf::t("web-pages.connect.made.install") }, fn() { (core.open_link)(link(fn(l) { l.install })) }, tone=.Primary, icon="external", loc="src/sfpages/new_connect.pion@stillfail")
           |> ignore
-          sf::button_node(p, fn() { sf::t("web-pages.connect.made.openOauth") }, fn() { (core.open_link)(settings::text(links(), "oauth")) }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
+          sf::button_node(p, fn() { sf::t("web-pages.connect.made.openOauth") }, fn() { (core.open_link)(link(fn(l) { l.oauth })) }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
         }
       }
     }, loc="src/sfpages/new_connect.pion@stillfail")
   }, fn(s) {
     words(s, fn() { sf::t("web-pages.connect.made.appToken") })
-    sf::button_node(s, fn() { sf::t("web-pages.connect.made.openSocket") }, fn() { (core.open_link)(settings::text(links(), "appToken")) }, icon="external", loc="src/sfpages/new_connect.pion@stillfail")
+    sf::button_node(s, fn() { sf::t("web-pages.connect.made.openSocket") }, fn() { (core.open_link)(link(fn(l) { l.app_token })) }, icon="external", loc="src/sfpages/new_connect.pion@stillfail")
     |> ignore
   }, fn(s) { words(s, fn() { sf::t(if oauth() is Some(_) { "web-pages.connect.made.fillOne" } else { "web-pages.connect.made.fillBoth" }) }) }], loc="src/sfpages/new_connect.pion@stillfail")
+}
+
+///|
+/// The Slack workspace a made app was installed in, as Slack names it.
+fn nc_installed_in(made : Option[core_bus::TypedFlowSlackApp]) -> String {
+  let (at, team) = match made { Some(m) => (m.installed_team.unwrap_or(""), m.team.unwrap_or("")); None => ("", "") }
+  if at != "" { at } else if team != "" { team } else { sf::t("web-pages.cloud.slackInstalled.workspace") }
+}
+
+///|
+/// Several things found wrong, in one line.
+fn nc_errors(errors : core_bus::Rows[String]) -> String {
+  let mut out = ""
+  for e in errors.items {
+    out = if out == "" { e } else { out + sf::t("web-pages.connect.errorSep") + e }
+  }
+  out
 }
 
 ///|
 /// The Telegram path's token step (`tg` as the core says it now): where the token comes from (@BotFather, in the field's
 /// hint), the token pasted (hidden, told to the wizard's draft as it is typed), what Telegram or the station found wrong
 /// with it, whose bot it is once checked, how to let it into groups, and the webhook it has to be removed first.
-fn nc_telegram_token_node(k : view::View, core : settings::Core, f : NcFlow, tg : () -> Option[codec::Json], error : () -> String) -> Unit {
+fn nc_telegram_token_node(k : view::View, core : settings::Core, f : NcFlow, tg : () -> core_bus::TypedTelegramFlow, error : () -> String) -> Unit {
   // (what the wizard has of it, as the dialog's step is made: the field echoes what is typed, the core has it after)
-  let kept = settings::text(signals::untracked(tg), "token")
+  let kept = signals::untracked(tg).token
   if f.telegram_token.text() == "" && kept != "" {
     f.telegram_token.set(kept)
   }
   sf::field_node(k, fn() { sf::t("web-pages.connect.telegram.token") }, hint=fn() { sf::t("web-pages.connect.telegram.tokenHint") }, error=fn() {
-    let said = collections::arr_iter(settings::strings(tg(), "errors")).fold(init="", fn(a, e) { if a == "" { e } else { a + "；" + e } })
-    if said != "" {
-      said
-    } else {
-      match settings::opt_text(tg(), "tokenError") {
-        Some(e) => e
-        Option::None => ""
-      }
-    }
+    let said = nc_errors(tg().errors)
+    if said != "" { said } else { tg().token_error.unwrap_or("") }
   }, fn(m) { sf::input_node(m, f.telegram_token, secret=true, label=sf::t("web-pages.connect.telegram.token")) |> ignore }, loc="src/sfpages/new_connect.pion@stillfail")
-  k.reacts(at_start=false, fn() { f.telegram_token.text() }, fn(typed) { nc_edit(core, f, settings::obj([("telegram", settings::obj([("token", settings::str(typed))]))])) })
+  k.reacts(at_start=false, fn() { f.telegram_token.text() }, fn(typed) { nc_edit(core, f, "token", typed, part="telegram") })
   let verified = fn() {
-    let identity = settings::field(tg(), "identity")
-    guard settings::flag(tg(), "verified") && identity is Some(codec::Json::Object(_)) else { return "" }
-    let name = settings::text(identity, "botName")
-    "@" + settings::text(identity, "username") + if name != "" { " · " + name } else { "" }
+    let t = tg()
+    guard t.verified && t.identity is Some(i) else { return "" }
+    let name = i.bot_name.unwrap_or("")
+    "@" + i.username.unwrap_or("") + if name != "" { " · " + name } else { "" }
   }
   k.show(fn() { verified() != "" }, fn(o) {
     sf::verify_ok_node(o, verified, loc="src/sfpages/new_connect.pion@stillfail")
     sf::words_node(o, fn() { sf::t("web-pages.connect.telegram.groupsHint") }, fn() { sf::card_muted }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
   }, loc="src/sfpages/new_connect.pion@stillfail")
-  k.show(fn() { settings::opt_text(tg(), "webhook") is Some(_) }, fn(w) {
-    sf::words_node(w, fn() { sf::t("web-pages.connect.telegram.webhook", args=[("url", settings::text(tg(), "webhook"))]) }, fn() { nc_scan_bad }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
-    sf::switch_row_node(w, fn() { sf::t("web-pages.connect.telegram.takeOver") }, fn() { settings::flag(tg(), "takeOver") }, fn(now) {
-      nc_edit(core, f, settings::obj([("telegram", settings::obj([("takeOver", (if now { codec::Json::True } else { codec::Json::False }))]))]))
+  k.show(fn() { tg().webhook is Some(_) }, fn(w) {
+    sf::words_node(w, fn() { sf::t("web-pages.connect.telegram.webhook", args=[("url", tg().webhook.unwrap_or(""))]) }, fn() { nc_scan_bad }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
+    sf::switch_row_node(w, fn() { sf::t("web-pages.connect.telegram.takeOver") }, fn() { tg().take_over }, fn(now) {
+      nc_edit(core, f, "takeOver", now, part="telegram")
     }, in_words=true, loc="src/sfpages/new_connect.pion@stillfail")
   }, loc="src/sfpages/new_connect.pion@stillfail")
-  nc_bad_node(k, fn() {
-    match settings::opt_text(tg(), "error") {
-      Some(e) => e
-      Option::None => error()
-    }
-  })
+  nc_bad_node(k, fn() { tg().error.unwrap_or(error()) })
+}
+
+///|
+/// A QR code as `sf::qr_code_node` takes it.
+fn nc_qr_json(code : Option[core_bus::TypedQrCode]) -> Option[codec::Json] {
+  guard code is Some(q) else { return Option::None }
+  let rows = collections::arr_map(q.rows.items.to_array(), settings::str)
+  Some(settings::obj([("size", codec::Json::Number(q.size.to_double(), Option::None)), ("rows", codec::Json::Array(rows))]))
 }
 
 ///|
 /// The Telegram path's pairing step (`tg` as the core says it now): the pairing code as a scan step shows its code
 /// (`telegram_pairing_node`), and what went wrong. Who paired is the status row's (the connect page lists everyone).
-fn nc_telegram_pair_node(k : view::View, core : settings::Core, tg : () -> Option[codec::Json], error : () -> String) -> Unit {
-  telegram_pairing_node(k, core, fn() { settings::field(tg(), "pairing") }, fn() { settings::field(tg(), "qr") }, fn() { settings::items(tg(), "users") })
-  nc_bad_node(k, fn() {
-    match settings::opt_text(tg(), "error") {
-      Some(e) => e
-      Option::None => error()
-    }
-  })
+fn nc_telegram_pair_node(k : view::View, core : settings::Core, tg : () -> core_bus::TypedTelegramFlow, error : () -> String) -> Unit {
+  let pairing = signals::computed(fn(_) { tg().pairing }, same=fn(a, b) { a == b }, loc="src/sfpages/new_connect.pion@stillfail")
+  let qr = signals::computed(fn(_) { tg().qr }, same=fn(a, b) { a == b }, loc="src/sfpages/new_connect.pion@stillfail")
+  let users = signals::computed(fn(_) { tg().users }, same=fn(a, b) { a == b }, loc="src/sfpages/new_connect.pion@stillfail")
+  telegram_pairing_node(k, core, fn() { pairing.get() }, fn() { qr.get() }, fn() { users.get().items })
+  nc_bad_node(k, fn() { tg().error.unwrap_or(error()) })
 }
 
 ///|
 /// The name of the account that paired since a code was drawn: the last of `users` whose id is not in `before` (the ids
 /// taken as it was drawn), else "" (none new: an account that went is no one paired).
-fn telegram_paired_name(users : Array[codec::Json], before : Array[String]) -> String {
+fn telegram_paired_name(users : ImmArray[core_bus::TypedTelegramUser], before : Array[String]) -> String {
   let mut name = ""
   for u in users {
-    if !before.contains(settings::text(Some(u), "id")) {
-      name = settings::text(Some(u), "name")
-    }
+    if !before.contains(u.id) { name = u.name }
   }
   name
 }
@@ -795,15 +775,23 @@ fn telegram_paired_name(users : Array[codec::Json], before : Array[String]) -> S
 /// for pairing, who paired, or that the code expired), and while it waits how to use it, the code (pressed: copied), how
 /// long it holds and the way to open Telegram with it. A used code is let go of by the station, so once an account
 /// pairs that was not paired as the code was drawn, no code, QR code or link is drawn. Once its time is gone the code and
-/// the way to open Telegram are not drawn either (a dead code is no code): New code is the page's footer button.
-fn telegram_pairing_node(k : view::View, core : settings::Core, pairing : () -> Option[codec::Json], qr : () -> Option[codec::Json], users : () -> Array[codec::Json]) -> Unit {
-  let ends = fn() { settings::number(pairing(), "expiresAt") }
-  let code = fn() { settings::text(pairing(), "code") }
+/// the way to open Telegram are not drawn either (a dead code is no code): New code is the page's footer button. `lost`
+/// (a dialog open on a connect's page, whose code the station can let go of from another device): a code that was
+/// drawn and is gone with no account paired says it expired too, never a blank; the wizard, which waits for its first
+/// code, says nothing before it comes.
+fn telegram_pairing_node(k : view::View, core : settings::Core, pairing : () -> Option[core_bus::TypedTelegramPairing], qr : () -> Option[core_bus::TypedQrCode], users : () -> ImmArray[core_bus::TypedTelegramUser], lost? : Bool) -> Unit {
+  let lost = lost.unwrap_or(false)
+  let ends = fn() { match pairing() { Some(p) => p.expires_at.to_double(); Option::None => 0.0 } }
+  let code = fn() { match pairing() { Some(p) => p.code; Option::None => "" } }
+  let link = fn() { match pairing() { Some(p) => p.link; Option::None => "" } }
   // (who was paired as the code now shown was first drawn: taken again with each new code, never as it goes)
   let before : signals::Signal[Array[String]] = signals::signal(telegram_user_ids(signals::untracked(users)))
+  // (whether a code was drawn: one gone after that is one the station let go of)
+  let shown : signals::Signal[Bool] = signals::signal(signals::untracked(fn() { code() != "" }))
   k.reacts(at_start=false, code, fn(now_code) {
     if now_code != "" {
       before.set(telegram_user_ids(signals::untracked(users)))
+      shown.set(true)
     }
   })
   let paired = fn() { telegram_paired_name(users(), before.get()) }
@@ -813,11 +801,11 @@ fn telegram_pairing_node(k : view::View, core : settings::Core, pairing : () -> 
     // (the time, said again as each minute of the code's time goes)
     let now = sf::countdown_now_node(k, core.now, ends)
     let live = fn() { code() != "" && ends() - now() > 0.0 && paired() == "" }
-    let expired = fn() { code() != "" && ends() - now() <= 0.0 && paired() == "" }
+    let expired = fn() { (code() != "" && ends() - now() <= 0.0 || lost && code() == "" && shown.get()) && paired() == "" }
     sf::figure_words_node(k, fn(g) {
-      g.pick(fn() { live() && qr() is Some(codec::Json::Object(_)) }, fn(p, code) {
+      g.pick(fn() { live() && qr() is Some(_) }, fn(p, code) {
         if code {
-          sf::qr_code_node(p, qr, nc_qr_size, fn() { sf::t("web-pages.connect.telegram.qr") }, loc="src/sfpages/new_connect.pion@stillfail")
+          sf::qr_code_node(p, fn() { nc_qr_json(qr()) }, nc_qr_size, fn() { sf::t("web-pages.connect.telegram.qr") }, loc="src/sfpages/new_connect.pion@stillfail")
           return
         }
         p.box(fn(place) {
@@ -853,8 +841,8 @@ fn telegram_pairing_node(k : view::View, core : settings::Core, pairing : () -> 
           let minutes = ((ends() - now() + 59999.0) / 60000.0).floor().to_int()
           sf::t("web-pages.connect.telegram.expires", args=[("minutes", minutes.to_string())])
         }, fn() { sf::card_muted }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
-        s.show(fn() { settings::text(pairing(), "link") != "" }, fn(l) {
-          sf::button_node(l, fn() { sf::t("web-pages.connect.telegram.open") }, fn() { (core.open_link)(settings::text(pairing(), "link")) }, icon="external", loc="src/sfpages/new_connect.pion@stillfail")
+        s.show(fn() { link() != "" }, fn(l) {
+          sf::button_node(l, fn() { sf::t("web-pages.connect.telegram.open") }, fn() { (core.open_link)(link()) }, icon="external", loc="src/sfpages/new_connect.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/new_connect.pion@stillfail")
       }, loc="src/sfpages/new_connect.pion@stillfail")
@@ -864,33 +852,39 @@ fn telegram_pairing_node(k : view::View, core : settings::Core, pairing : () -> 
 
 ///|
 /// The ids of `users`, as they are now.
-fn telegram_user_ids(users : Array[codec::Json]) -> Array[String] {
+fn telegram_user_ids(users : ImmArray[core_bus::TypedTelegramUser]) -> Array[String] {
   let ids : Array[String] = []
   for u in users {
-    ids.push(settings::text(Some(u), "id"))
+    ids.push(u.id)
   }
   ids
+}
+
+///|
+/// Where a scan stands, "" of each before there is one.
+fn nc_scan_of(r : Option[core_bus::TypedFlowScan]) -> core_bus::TypedFlowScan {
+  r.unwrap_or(core_bus::TypedFlowScan::{ url: "", state: "" })
 }
 
 ///|
 /// A WeChat (ClawBot / iLink) connect being bound by scanning (`wx` as the core says it now): its QR code 196 (or,
 /// before it, a ring or WeChat's mark in its place), beside it (narrow: under it) where it stands, an optional PIN
 /// input when WeChat asks for extra verification, and what went wrong.
-fn nc_weixin_scan_node(k : view::View, core : settings::Core, f : NcFlow, wx : () -> Option[codec::Json], error : () -> String) -> Unit {
-  let r = fn() { settings::field(wx(), "registration") }
-  let state = fn() { settings::text(r(), "state") }
+fn nc_weixin_scan_node(k : view::View, core : settings::Core, f : NcFlow, wx : () -> core_bus::TypedWeixinFlow, error : () -> String) -> Unit {
+  let r = fn() { wx().registration }
+  let state = fn() { nc_scan_of(r()).state }
   let waiting = fn() { state() == "waiting" || state() == "scanned" }
-  let erred = fn() { settings::opt_text(wx(), "error") is Some(_) || error() != "" }
-  let failing = fn() { settings::flag(wx(), "failed") || erred() }
+  let erred = fn() { wx().error is Some(_) || error() != "" }
+  let failing = fn() { wx().failed || erred() }
   sf::figure_words_node(k, fn(g) {
-    g.pick(fn() { settings::field(wx(), "qr") is Some(codec::Json::Object(_)) }, fn(p, code) {
+    g.pick(fn() { wx().qr is Some(_) }, fn(p, code) {
       if code {
-        sf::qr_code_node(p, fn() { settings::field(wx(), "qr") }, nc_qr_size, fn() { sf::t("web-pages.connect.weixin.qr") }, loc="src/sfpages/new_connect.pion@stillfail")
+        sf::qr_code_node(p, fn() { nc_qr_json(wx().qr) }, nc_qr_size, fn() { sf::t("web-pages.connect.weixin.qr") }, loc="src/sfpages/new_connect.pion@stillfail")
         return
       }
       p.box(fn(place) {
         sf::style_node(place, fn() { nc_qr_place() }, loc="src/sfpages/new_connect.pion@stillfail")
-        place.pick(fn() { (r() is Option::None || settings::flag(wx(), "creating") || state() == "done") && !failing() }, fn(m, turning) {
+        place.pick(fn() { (r() is Option::None || wx().creating || state() == "done") && !failing() }, fn(m, turning) {
           if turning {
             sf::spinner_node(m, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
           } else {
@@ -904,29 +898,24 @@ fn nc_weixin_scan_node(k : view::View, core : settings::Core, f : NcFlow, wx : (
     w.box(fn(l) {
       sf::style_node(l, fn() { desk_said_line }, loc="src/sfpages/new_connect.pion@stillfail")
       l.show(fn() {
-        (r() is Option::None && !failing()) || settings::flag(wx(), "creating") || (state() == "done" && !erred() && settings::opt_text(wx(), "connect") is Option::None)
+        (r() is Option::None && !failing()) || wx().creating || (state() == "done" && !erred() && wx().connect is Option::None)
       }, fn(s) { sf::spinner_node(s, size=cd_icon, loc="src/sfpages/new_connect.pion@stillfail") |> ignore }, loc="src/sfpages/new_connect.pion@stillfail")
       sf::words_node(l, fn() {
-        let t = settings::text(wx(), "stateText")
+        let t = wx().state_text.unwrap_or("")
         if t != "" { t } else { sf::t("common.reading") }
       }, fn() { if failing() { nc_scan_bad } else { sf::card_body } }, loc="src/sfpages/new_connect.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/new_connect.pion@stillfail")
     |> ignore
-    nc_bad_node(w, fn() {
-      match settings::opt_text(wx(), "error") {
-        Some(e) => e
-        Option::None => error()
-      }
-    })
+    nc_bad_node(w, fn() { wx().error.unwrap_or(error()) })
     w.show(waiting, fn(s) {
       sf::style_node(s, fn() { nc_scan_waits() }, loc="src/sfpages/new_connect.pion@stillfail")
       sf::words_node(s, fn() { sf::t("web-pages.connect.weixin.scanHint") }, fn() { sf::card_muted }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
     }, loc="src/sfpages/new_connect.pion@stillfail")
-    w.show(fn() { settings::flag(wx(), "needsVerify") }, fn(v) {
+    w.show(fn() { wx().needs_verify }, fn(v) {
       sf::field_node(v, fn() { sf::t("web-pages.connect.weixin.verifyCode") }, hint=fn() { sf::t("web-pages.connect.weixin.verifyCodeHint") }, fn(m) { sf::input_node(m, f.weixin_code, placeholder="123456", label=sf::t("web-pages.connect.weixin.verifyCode")) |> ignore }, loc="src/sfpages/new_connect.pion@stillfail")
       v.reacts(at_start=false, fn() { f.weixin_code.text() }, fn(typed) {
-        nc_edit(core, f, settings::obj([("weixin", settings::obj([("code", settings::str(typed))]))]))
+        nc_edit(core, f, "code", typed, part="weixin")
       })
     }, loc="src/sfpages/new_connect.pion@stillfail")
   }, loc="src/sfpages/new_connect.pion@stillfail")
@@ -936,22 +925,22 @@ fn nc_weixin_scan_node(k : view::View, core : settings::Core, f : NcFlow, wx : (
 /// A Feishu bot being made by scanning (`fe` as the core says it now): its QR code 196 (or, before it, a ring or
 /// Feishu's mark in its place), beside it (narrow: under it) where it stands (a ring while the connect is added, red
 /// where it failed), what went wrong, and while it waits how to scan it and the way to open it on this device.
-fn nc_scan_node(k : view::View, core : settings::Core, fe : () -> Option[codec::Json]) -> Unit {
-  let r = fn() { settings::field(fe(), "registration") }
-  let waiting = fn() { settings::text(r(), "state") == "waiting" }
-  let failing = fn() { settings::flag(fe(), "failed") || settings::opt_text(fe(), "error") is Some(_) }
-  let erred = fn() { settings::opt_text(fe(), "error") is Some(_) }
+fn nc_scan_node(k : view::View, core : settings::Core, fe : () -> core_bus::TypedFeishuFlow) -> Unit {
+  let r = fn() { nc_scan_of(fe().registration) }
+  let waiting = fn() { r().state == "waiting" }
+  let failing = fn() { fe().failed || fe().error is Some(_) }
+  let erred = fn() { fe().error is Some(_) }
   // (narrow, its words under the code: beside it they had a phone's leftover hundred points, three lines a sentence
   // and the button cut off)
   sf::figure_words_node(k, fn(g) {
-    g.pick(fn() { settings::field(fe(), "qr") is Some(codec::Json::Object(_)) }, fn(p, code) {
+    g.pick(fn() { fe().qr is Some(_) }, fn(p, code) {
       if code {
-        sf::qr_code_node(p, fn() { settings::field(fe(), "qr") }, nc_qr_size, fn() { sf::t("web-pages.connect.feishu.qr") }, loc="src/sfpages/new_connect.pion@stillfail")
+        sf::qr_code_node(p, fn() { nc_qr_json(fe().qr) }, nc_qr_size, fn() { sf::t("web-pages.connect.feishu.qr") }, loc="src/sfpages/new_connect.pion@stillfail")
         return
       }
       p.box(fn(place) {
         sf::style_node(place, fn() { nc_qr_place() }, loc="src/sfpages/new_connect.pion@stillfail")
-        place.pick(fn() { (settings::flag(fe(), "creating") || settings::text(r(), "state") == "done") && !erred() }, fn(m, turning) {
+        place.pick(fn() { (fe().creating || r().state == "done") && !erred() }, fn(m, turning) {
           if turning {
             sf::spinner_node(m, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
           } else {
@@ -964,17 +953,17 @@ fn nc_scan_node(k : view::View, core : settings::Core, fe : () -> Option[codec::
   }, fn(w) {
     w.box(fn(l) {
       sf::style_node(l, fn() { desk_said_line }, loc="src/sfpages/new_connect.pion@stillfail")
-      l.show(fn() { settings::flag(fe(), "creating") || (settings::text(r(), "state") == "done" && !erred() && settings::opt_text(fe(), "connect") is Option::None) }, fn(s) {
+      l.show(fn() { fe().creating || (r().state == "done" && !erred() && fe().connect is Option::None) }, fn(s) {
         sf::spinner_node(s, size=cd_icon, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
       }, loc="src/sfpages/new_connect.pion@stillfail")
-      sf::words_node(l, fn() { settings::text(fe(), "stateText") }, fn() { if failing() { nc_scan_bad } else { sf::card_body } }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
+      sf::words_node(l, fn() { fe().state_text.unwrap_or("") }, fn() { if failing() { nc_scan_bad } else { sf::card_body } }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
     }, loc="src/sfpages/new_connect.pion@stillfail")
     |> ignore
-    nc_bad_node(w, fn() { settings::opt_text(fe(), "error").unwrap_or("") })
+    nc_bad_node(w, fn() { fe().error.unwrap_or("") })
     w.show(waiting, fn(s) {
       sf::style_node(s, fn() { nc_scan_waits() }, loc="src/sfpages/new_connect.pion@stillfail")
       sf::words_node(s, fn() { sf::t("web-pages.connect.feishu.scanHint") }, fn() { sf::card_muted }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
-      sf::button_node(s, fn() { sf::t("web-pages.connect.feishu.openInFeishu") }, fn() { (core.open_link)(settings::text(r(), "url")) }, icon="external", loc="src/sfpages/new_connect.pion@stillfail")
+      sf::button_node(s, fn() { sf::t("web-pages.connect.feishu.openInFeishu") }, fn() { (core.open_link)(r().url) }, icon="external", loc="src/sfpages/new_connect.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/new_connect.pion@stillfail")
   }, loc="src/sfpages/new_connect.pion@stillfail")
@@ -984,8 +973,8 @@ fn nc_scan_node(k : view::View, core : settings::Core, fe : () -> Option[codec::
 /// A Feishu app of one's own (useFeishuStep's app step), `fe` as the core says it now: where to find it (its console
 /// opened), its App ID and App Secret (what verifying found wrong under the secret; each told to the wizard's draft as
 /// it is typed), whether it is Lark's; who it was verified as.
-fn nc_feishu_app_node(k : view::View, core : settings::Core, f : NcFlow, fe : () -> Option[codec::Json], error : () -> String) -> Unit {
-  let lark = fn() { settings::flag(fe(), "lark") }
+fn nc_feishu_app_node(k : view::View, core : settings::Core, f : NcFlow, fe : () -> core_bus::TypedFeishuFlow, error : () -> String) -> Unit {
+  let lark = fn() { fe().lark }
   k.box(fn(l) {
     sf::style_node(l, fn() { nc_hint_line() }, loc="src/sfpages/new_connect.pion@stillfail")
     sf::words_node(l, fn() { sf::t("web-pages.connect.feishu.appHint") }, fn() { sf::card_muted }, loc="src/sfpages/new_connect.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/new_connect.pion@stillfail") |> ignore
@@ -996,71 +985,61 @@ fn nc_feishu_app_node(k : view::View, core : settings::Core, f : NcFlow, fe : ()
   }, loc="src/sfpages/new_connect.pion@stillfail")
   |> ignore
   // (what the wizard has of it, as the dialog's step is made: the field echoes what is typed, the core has it after)
-  let kept = settings::text(signals::untracked(fe), "appId")
+  let kept = signals::untracked(fe).app_id
   if f.app_id.text() == "" && kept != "" {
     f.app_id.set(kept)
   }
   sf::field_node(k, fn() { "App ID" }, fn(m) { sf::input_node(m, f.app_id, placeholder="cli_…", label="App ID") |> ignore }, loc="src/sfpages/new_connect.pion@stillfail")
-  k.reacts(at_start=false, fn() { f.app_id.text() }, fn(typed) { nc_edit(core, f, settings::obj([("feishu", settings::obj([("appId", settings::str(typed))]))])) })
-  sf::field_node(k, fn() { "App Secret" }, error=fn() { collections::arr_iter(settings::strings(fe(), "errors")).fold(init="", fn(a, e) { if a == "" { e } else { a + "；" + e } }) }, fn(m) { sf::input_node(m, f.app_secret, secret=true, label="App Secret") |> ignore }, loc="src/sfpages/new_connect.pion@stillfail")
-  k.reacts(at_start=false, fn() { f.app_secret.text() }, fn(typed) { nc_edit(core, f, settings::obj([("feishu", settings::obj([("appSecret", settings::str(typed))]))])) })
-  sf::switch_row_node(k, fn() { sf::t("web-pages.connect.feishu.lark") }, lark, fn(now) { nc_edit(core, f, settings::obj([("feishu", settings::obj([("lark", (if now { codec::Json::True } else { codec::Json::False }))]))])) }, note=fn() { sf::t("web-pages.connect.feishu.larkNote") }, in_words=true, loc="src/sfpages/new_connect.pion@stillfail")
+  k.reacts(at_start=false, fn() { f.app_id.text() }, fn(typed) { nc_edit(core, f, "appId", typed, part="feishu") })
+  sf::field_node(k, fn() { "App Secret" }, error=fn() { nc_errors(fe().errors) }, fn(m) { sf::input_node(m, f.app_secret, secret=true, label="App Secret") |> ignore }, loc="src/sfpages/new_connect.pion@stillfail")
+  k.reacts(at_start=false, fn() { f.app_secret.text() }, fn(typed) { nc_edit(core, f, "appSecret", typed, part="feishu") })
+  sf::switch_row_node(k, fn() { sf::t("web-pages.connect.feishu.lark") }, lark, fn(now) { nc_edit(core, f, "lark", now, part="feishu") }, note=fn() { sf::t("web-pages.connect.feishu.larkNote") }, in_words=true, loc="src/sfpages/new_connect.pion@stillfail")
   let verified = fn() {
-    let identity = settings::field(fe(), "identity")
-    guard settings::flag(fe(), "verified") && identity is Some(codec::Json::Object(_)) else { return "" }
-    let tenant = settings::text(settings::field(identity, "tenant"), "name")
+    let v = fe()
+    guard v.verified && v.identity is Some(i) else { return "" }
+    let bot = i.bot_name.unwrap_or("")
+    let tenant = match i.tenant { Some(t) => t.name; None => "" }
     if tenant != "" {
-      sf::t("web-pages.connect.feishu.verified", args=[("bot", settings::text(identity, "botName")), ("tenant", tenant)])
+      sf::t("web-pages.connect.feishu.verified", args=[("bot", bot), ("tenant", tenant)])
     } else {
-      sf::t("web-pages.connect.feishu.verifiedBot", args=[("bot", settings::text(identity, "botName"))])
+      sf::t("web-pages.connect.feishu.verifiedBot", args=[("bot", bot)])
     }
   }
   k.show(fn() { verified() != "" }, fn(o) { sf::verify_ok_node(o, verified, loc="src/sfpages/new_connect.pion@stillfail") }, loc="src/sfpages/new_connect.pion@stillfail")
-  nc_bad_node(k, fn() {
-    match settings::opt_text(fe(), "error") {
-      Some(e) => e
-      Option::None => error()
-    }
-  })
+  nc_bad_node(k, fn() { fe().error.unwrap_or(error()) })
 }
 
 ///|
 /// The Comma path's last step (`cm` as the core says it now): where the line comes from (Comma's still.fail plugin),
 /// the line pasted (told to the wizard's draft as it is typed), why adding it failed.
-fn nc_comma_line_node(k : view::View, core : settings::Core, f : NcFlow, cm : () -> Option[codec::Json], error : () -> String) -> Unit {
-  let kept = settings::text(signals::untracked(cm), "line")
+fn nc_comma_line_node(k : view::View, core : settings::Core, f : NcFlow, cm : () -> core_bus::TypedCommaFlow, error : () -> String) -> Unit {
+  let kept = signals::untracked(cm).line
   if f.comma_line.text() == "" && kept != "" {
     f.comma_line.set(kept)
   }
-  sf::field_node(k, fn() { sf::t("web-pages.connect.comma.line") }, hint=fn() { sf::t("web-pages.connect.comma.lineHint") }, error=fn() {
-    match settings::opt_text(cm(), "error") {
-      Some(e) => e
-      Option::None => error()
-    }
-  }, fn(m) { sf::input_node(m, f.comma_line, placeholder="comma https://… …", label=sf::t("web-pages.connect.comma.line")) |> ignore }, loc="src/sfpages/new_connect.pion@stillfail")
-  k.reacts(at_start=false, fn() { f.comma_line.text() }, fn(typed) { nc_edit(core, f, settings::obj([("comma", settings::obj([("line", settings::str(typed))]))])) })
+  sf::field_node(k, fn() { sf::t("web-pages.connect.comma.line") }, hint=fn() { sf::t("web-pages.connect.comma.lineHint") }, error=fn() { cm().error.unwrap_or(error()) }, fn(m) { sf::input_node(m, f.comma_line, placeholder="comma https://… …", label=sf::t("web-pages.connect.comma.line")) |> ignore }, loc="src/sfpages/new_connect.pion@stillfail")
+  k.reacts(at_start=false, fn() { f.comma_line.text() }, fn(typed) { nc_edit(core, f, "line", typed, part="comma") })
 }
 
 ///|
 /// The group path's last step (`g` as the core says it now): the server it joins (its endpoint id, its relays one a line,
 /// the code it joins by, the name it joins as), each field's fault under it as the core finds it, why adding it failed.
-fn nc_group_form_node(k : view::View, core : settings::Core, f : NcFlow, g : () -> Option[codec::Json], error : () -> String) -> Unit {
+fn nc_group_form_node(k : view::View, core : settings::Core, f : NcFlow, g : () -> core_bus::TypedGroupFlow, error : () -> String) -> Unit {
   // (the fields echo what is typed; the core has it a moment later: what it kept is put in them once, as they open)
   if !f.group_filled {
     f.group_filled = true
     let kept = signals::untracked(g)
-    f.group_server.set(settings::text(kept, "server"))
-    f.group_relays.set(settings::text(kept, "relays"))
-    f.group_code.set(settings::text(kept, "code"))
-    f.group_name.set(settings::text(kept, "botName"))
+    f.group_server.set(kept.server)
+    f.group_relays.set(kept.relays)
+    f.group_code.set(kept.code)
+    f.group_name.set(kept.bot_name)
   }
-  let edit = fn(name : String, typed : String) { nc_edit(core, f, settings::obj([("group", settings::obj([(name, settings::str(typed))]))])) }
-  let fault = fn(key : String) { fn() { settings::opt_text(g(), key).unwrap_or("") } }
-  sf::field_node(k, fn() { sf::t("web-pages.connect.group.server") }, hint=fn() { sf::t("web-pages.connect.group.serverHint") }, error=fault("serverError"), fn(m) { sf::input_node(m, f.group_server, placeholder="0123abcd…", label=sf::t("web-pages.connect.group.server")) |> ignore }, loc="src/sfpages/new_connect.pion@stillfail")
-  sf::field_node(k, fn() { sf::t("web-pages.connect.group.relays") }, hint=fn() { sf::t("web-pages.connect.group.relaysHint") }, error=fault("relaysError"), fn(m) {
+  let edit = fn(name : String, typed : String) { nc_edit(core, f, name, typed, part="group") }
+  sf::field_node(k, fn() { sf::t("web-pages.connect.group.server") }, hint=fn() { sf::t("web-pages.connect.group.serverHint") }, error=fn() { g().server_error.unwrap_or("") }, fn(m) { sf::input_node(m, f.group_server, placeholder="0123abcd…", label=sf::t("web-pages.connect.group.server")) |> ignore }, loc="src/sfpages/new_connect.pion@stillfail")
+  sf::field_node(k, fn() { sf::t("web-pages.connect.group.relays") }, hint=fn() { sf::t("web-pages.connect.group.relaysHint") }, error=fn() { g().relays_error.unwrap_or("") }, fn(m) {
     sf::textarea_node(m, f.group_relays, placeholder="https://relay.example.com", label=sf::t("web-pages.connect.group.relays")) |> ignore
   }, loc="src/sfpages/new_connect.pion@stillfail")
-  sf::field_node(k, fn() { sf::t("web-pages.connect.group.code") }, hint=fn() { sf::t("web-pages.connect.group.codeHint") }, error=fault("codeError"), fn(m) { sf::input_node(m, f.group_code, placeholder="XXXX-XXXX-XXXX-XXXX", label=sf::t("web-pages.connect.group.code")) |> ignore }, loc="src/sfpages/new_connect.pion@stillfail")
+  sf::field_node(k, fn() { sf::t("web-pages.connect.group.code") }, hint=fn() { sf::t("web-pages.connect.group.codeHint") }, error=fn() { g().code_error.unwrap_or("") }, fn(m) { sf::input_node(m, f.group_code, placeholder="XXXX-XXXX-XXXX-XXXX", label=sf::t("web-pages.connect.group.code")) |> ignore }, loc="src/sfpages/new_connect.pion@stillfail")
   sf::field_node(k, fn() { sf::t("web-pages.connect.group.botName") }, hint=fn() { sf::t("web-pages.connect.group.botNameHint") }, fn(m) {
     sf::input_node(m, f.group_name, placeholder="Claude", label=sf::t("web-pages.connect.group.botName")) |> ignore
   }, loc="src/sfpages/new_connect.pion@stillfail")
@@ -1069,26 +1048,21 @@ fn nc_group_form_node(k : view::View, core : settings::Core, f : NcFlow, g : () 
   k.reacts(at_start=false, fn() { f.group_relays.text() }, fn(typed) { edit("relays", typed) })
   k.reacts(at_start=false, fn() { f.group_code.text() }, fn(typed) { edit("code", typed) })
   k.reacts(at_start=false, fn() { f.group_name.text() }, fn(typed) { edit("botName", typed) })
-  nc_bad_node(k, fn() {
-    match settings::opt_text(g(), "error") {
-      Some(e) => e
-      Option::None => error()
-    }
-  })
+  nc_bad_node(k, fn() { g().error.unwrap_or(error()) })
 }
 ///|
 /// The dialog's buttons for its step `step` in its foot `p` (CoreNewConnectDialog's footer; useFeishuStep's), as the
 /// core says the wizard now (`view`): 取消 where the wizard's back closes it (back a step is the step's head's, the
 /// dialog's steps following the wizard's), and the way on, each as the core says the step stands.
-fn nc_foot_node(p : view::View, core : settings::Core, f : NcFlow, view : () -> Option[codec::Json], close : () -> Unit, step : String) -> Unit {
+fn nc_foot_node(p : view::View, core : settings::Core, f : NcFlow, view : () -> core_bus::TypedConnectFlow, close : () -> Unit, step : String) -> Unit {
   let busy = fn() { nc_busy(core, f) }
-  let fe = fn() { settings::field(view(), "feishu") }
+  let fe = fn() { view().feishu }
   p.pick(fn() { nc_kind(step, view()) }, fn(row, kind) {
     // (its buttons in a row of their own, at a sheet's foot across it each its share: foot_part_node's)
     sf::style_node(row, fn() { nc_foot_row() }, loc="src/sfpages/new_connect.pion@stillfail")
     sf::foot_part_node(row, loc="src/sfpages/new_connect.pion@stillfail")
     let cancel = fn(only : Bool) {
-      sf::foot_place_node(row, fn() { only || settings::text(view(), "back") == "close" }, fn(s) {
+      sf::foot_place_node(row, fn() { only || view().back == "close" }, fn(s) {
         sf::button_node(s, fn() { sf::t("common.cancel") }, close, tone=.Ghost, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
       }, loc="src/sfpages/new_connect.pion@stillfail")
     }
@@ -1103,39 +1077,24 @@ fn nc_foot_node(p : view::View, core : settings::Core, f : NcFlow, view : () -> 
         cancel(false)
         next(words("web-pages.connect.next"), never, never, fn() {
           let v = view()
-          let feishu = settings::opt_text(v, "platform") == Some("feishu") && settings::strings(v, "platforms").contains("feishu")
-          let comma = settings::opt_text(v, "platform") == Some("comma") && settings::strings(v, "platforms").contains("comma")
-          let group = settings::opt_text(v, "platform") == Some("group") && settings::strings(v, "platforms").contains("group")
-          let weixin = settings::opt_text(v, "platform") == Some("weixin") && settings::strings(v, "platforms").contains("weixin")
-          let telegram = settings::opt_text(v, "platform") == Some("telegram") && settings::strings(v, "platforms").contains("telegram") && settings::experimental_on(core, "telegram")
-          nc_go(core, f, if feishu {
-            "feishuBind"
-          } else if comma {
-            "commaBind"
-          } else if group {
-            "groupBind"
-          } else if weixin {
-            "weixinBind"
-          } else if telegram {
-            "telegramBind"
-          } else {
-            "team"
-          }, close)
+          let to = v.platform.unwrap_or("")
+          let on = to != "slack" && nc_offers(v, to) && (to != "telegram" || settings::experimental_on(core, "telegram"))
+          nc_go(core, f, if on { to + "Bind" } else { "team" }, close)
         })
       }
       "weixinBind" => {
         cancel(false)
-        next(words("web-pages.connect.next"), fn() { !settings::flag(view(), "canCreate") }, busy, fn() { nc_act(core, f, "register") })
+        next(words("web-pages.connect.next"), fn() { !view().can_create }, busy, fn() { nc_act(core, f, "register") })
       }
       "weixinScan" => {
-        let wx = fn() { settings::field(view(), "weixin") }
+        let wx = fn() { view().weixin }
         cancel(false)
         let what = fn() {
-          if settings::flag(wx(), "needsVerify") {
+          if wx().needs_verify {
             3
-          } else if settings::flag(wx(), "failed") {
+          } else if wx().failed {
             1
-          } else if settings::opt_text(wx(), "error") is Some(_) {
+          } else if wx().error is Some(_) {
             2
           } else {
             0
@@ -1143,7 +1102,7 @@ fn nc_foot_node(p : view::View, core : settings::Core, f : NcFlow, view : () -> 
         }
         sf::foot_place_node(row, fn() { what() == 3 }, fn(b) {
           sf::button_node(b, words("web-pages.connect.weixin.verify"), fn() { nc_act(core, f, "verify") }, tone=.Primary, busy=busy, disabled=fn() {
-            !settings::flag(wx(), "canVerify")
+            !wx().can_verify
           }, loc="src/sfpages/new_connect.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/new_connect.pion@stillfail")
@@ -1153,29 +1112,29 @@ fn nc_foot_node(p : view::View, core : settings::Core, f : NcFlow, view : () -> 
         }, loc="src/sfpages/new_connect.pion@stillfail")
         sf::foot_place_node(row, fn() { what() == 2 }, fn(b) {
           sf::button_node(b, words("web-pages.connect.weixin.retry"), fn() { nc_act(core, f, "create") }, tone=.Primary, busy=fn() {
-            busy() || settings::flag(wx(), "creating")
+            busy() || wx().creating
           }, loc="src/sfpages/new_connect.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/new_connect.pion@stillfail")
       }
       "telegramBind" => {
         cancel(false)
-        next(words("web-pages.connect.next"), fn() { !settings::flag(view(), "canCreate") }, never, fn() { nc_go(core, f, "telegramToken", close) })
+        next(words("web-pages.connect.next"), fn() { !view().can_create }, never, fn() { nc_go(core, f, "telegramToken", close) })
       }
       "telegramToken" => {
-        let tg = fn() { settings::field(view(), "telegram") }
+        let tg = fn() { view().telegram }
         cancel(false)
-        row.pick(fn() { settings::flag(tg(), "verified") }, fn(b, verified) {
+        row.pick(fn() { tg().verified }, fn(b, verified) {
           sf::foot_part_node(b, loc="src/sfpages/new_connect.pion@stillfail")
           if verified {
             // (a webhook the bot has is removed only as the person allows it)
-            sf::button_node(b, words("web-pages.connect.addConnect"), fn() { nc_act(core, f, "create") }, tone=.Primary, busy=fn() { busy() || settings::flag(tg(), "creating") }, disabled=fn() {
-              settings::opt_text(tg(), "webhook") is Some(_) && !settings::flag(tg(), "takeOver")
+            sf::button_node(b, words("web-pages.connect.addConnect"), fn() { nc_act(core, f, "create") }, tone=.Primary, busy=fn() { busy() || tg().creating }, disabled=fn() {
+              tg().webhook is Some(_) && !tg().take_over
             }, loc="src/sfpages/new_connect.pion@stillfail")
             |> ignore
           } else {
             sf::button_node(b, words("web-pages.connect.telegram.verify"), fn() { nc_act(core, f, "verify") }, tone=.Primary, busy=busy, disabled=fn() {
-              !settings::flag(tg(), "canVerify")
+              !tg().can_verify
             }, loc="src/sfpages/new_connect.pion@stillfail")
             |> ignore
           }
@@ -1183,10 +1142,10 @@ fn nc_foot_node(p : view::View, core : settings::Core, f : NcFlow, view : () -> 
       }
       "telegramPair" => {
         // (the connect is made already: the code is for the person to use now or later, from its page)
-        let tg = fn() { settings::field(view(), "telegram") }
+        let tg = fn() { view().telegram }
         sf::button_node(row, words("web-pages.connect.telegram.newCode"), fn() { nc_act(core, f, "pair") }, tone=.Ghost, icon="refresh", busy=busy, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
         next(words("common.done"), never, never, fn() {
-          match settings::opt_text(tg(), "connect") {
+          match tg().connect {
             Some(id) if !f.gone => nc_added(core, f, id, close, "telegram")
             _ => close()
           }
@@ -1194,32 +1153,32 @@ fn nc_foot_node(p : view::View, core : settings::Core, f : NcFlow, view : () -> 
       }
       "groupBind" => {
         cancel(false)
-        next(words("web-pages.connect.next"), fn() { !settings::flag(view(), "canCreate") }, never, fn() { nc_go(core, f, "groupForm", close) })
+        next(words("web-pages.connect.next"), fn() { !view().can_create }, never, fn() { nc_go(core, f, "groupForm", close) })
       }
       "groupForm" => {
         cancel(false)
-        next(words("web-pages.connect.addConnect"), fn() { !settings::flag(settings::field(view(), "group"), "ready") }, busy, fn() {
+        next(words("web-pages.connect.addConnect"), fn() { !view().group.ready }, busy, fn() {
           nc_act(core, f, "create", done=fn(a) { nc_added(core, f, settings::text(Some(a), "id"), close, "group") })
         })
       }
       "commaBind" => {
         cancel(false)
-        next(words("web-pages.connect.next"), fn() { !settings::flag(view(), "canCreate") }, never, fn() { nc_go(core, f, "commaLine", close) })
+        next(words("web-pages.connect.next"), fn() { !view().can_create }, never, fn() { nc_go(core, f, "commaLine", close) })
       }
       "commaLine" => {
         cancel(false)
-        next(words("web-pages.connect.addConnect"), fn() { !settings::flag(settings::field(view(), "comma"), "ready") }, busy, fn() {
+        next(words("web-pages.connect.addConnect"), fn() { !view().comma.ready }, busy, fn() {
           nc_act(core, f, "create", done=fn(a) { nc_added(core, f, settings::text(Some(a), "id"), close, "comma") })
         })
       }
       "feishuBind" => {
         cancel(false)
-        next(words("web-pages.connect.next"), fn() { !settings::flag(view(), "canCreate") }, never, fn() { nc_go(core, f, "feishuWay", close) })
+        next(words("web-pages.connect.next"), fn() { !view().can_create }, never, fn() { nc_go(core, f, "feishuWay", close) })
       }
       "feishuWay" => {
         cancel(false)
         next(words("web-pages.connect.next"), never, busy, fn() {
-          if settings::text(fe(), "way") == "app" {
+          if fe().way == "app" {
             nc_go(core, f, "feishuApp", close)
           } else {
             nc_act(core, f, "register")
@@ -1230,9 +1189,9 @@ fn nc_foot_node(p : view::View, core : settings::Core, f : NcFlow, view : () -> 
         // (a new QR code where it ended without an app, or trying again where adding the connect failed)
         cancel(false)
         let what = fn() {
-          if settings::flag(fe(), "failed") {
+          if fe().failed {
             1
-          } else if settings::opt_text(fe(), "error") is Some(_) {
+          } else if fe().error is Some(_) {
             2
           } else {
             0
@@ -1244,23 +1203,23 @@ fn nc_foot_node(p : view::View, core : settings::Core, f : NcFlow, view : () -> 
         }, loc="src/sfpages/new_connect.pion@stillfail")
         sf::foot_place_node(row, fn() { what() == 2 }, fn(b) {
           sf::button_node(b, words("web-pages.connect.feishu.retry"), fn() { nc_act(core, f, "create") }, tone=.Primary, busy=fn() {
-            busy() || settings::flag(fe(), "creating")
+            busy() || fe().creating
           }, loc="src/sfpages/new_connect.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/new_connect.pion@stillfail")
       }
       "feishuApp" => {
         cancel(false)
-        row.pick(fn() { settings::flag(fe(), "verified") }, fn(b, verified) {
+        row.pick(fn() { fe().verified }, fn(b, verified) {
           sf::foot_part_node(b, loc="src/sfpages/new_connect.pion@stillfail")
           if verified {
             sf::button_node(b, words("web-pages.connect.addConnect"), fn() {
               nc_act(core, f, "create", done=fn(a) { nc_added(core, f, settings::text(Some(a), "id"), close, "feishu") })
-            }, tone=.Primary, busy=fn() { busy() || settings::flag(fe(), "creating") }, loc="src/sfpages/new_connect.pion@stillfail")
+            }, tone=.Primary, busy=fn() { busy() || fe().creating }, loc="src/sfpages/new_connect.pion@stillfail")
             |> ignore
           } else {
             sf::button_node(b, words("web-pages.connect.feishu.verify"), fn() { nc_act(core, f, "verify") }, tone=.Primary, busy=busy, disabled=fn() {
-              !settings::flag(fe(), "canVerify")
+              !fe().can_verify
             }, loc="src/sfpages/new_connect.pion@stillfail")
             |> ignore
           }
@@ -1268,31 +1227,31 @@ fn nc_foot_node(p : view::View, core : settings::Core, f : NcFlow, view : () -> 
       }
       "team" => {
         // (adding another token where there are workspaces already: back to them, not closed)
-        let adding = fn() { settings::flag(view(), "adding") && settings::items(view(), "teams").length() > 0 }
+        let adding = fn() { view().adding && view().teams.items.length() > 0 }
         sf::foot_place_node(row, adding, fn(b) {
-          sf::button_node(b, words("common.back"), fn() { nc_edit(core, f, settings::obj([("adding", codec::Json::False)])) }, tone=.Ghost, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
+          sf::button_node(b, words("common.back"), fn() { nc_edit(core, f, "adding", false) }, tone=.Ghost, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
         }, loc="src/sfpages/new_connect.pion@stillfail")
-        sf::foot_place_node(row, fn() { !adding() && settings::text(view(), "back") == "close" }, fn(s) {
+        sf::foot_place_node(row, fn() { !adding() && view().back == "close" }, fn(s) {
           sf::button_node(s, words("common.cancel"), close, tone=.Ghost, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
         }, loc="src/sfpages/new_connect.pion@stillfail")
-        sf::foot_place_node(row, fn() { !settings::flag(view(), "gettingToken") }, fn(s) {
+        sf::foot_place_node(row, fn() { !view().getting_token }, fn(s) {
           sf::button_node(s, words("web-pages.connect.next"), fn() { nc_go(core, f, "app", close) }, tone=.Primary, disabled=fn() {
-            !(settings::field(view(), "chosen") is Some(codec::Json::Object(_)))
+            view().chosen is None
           }, loc="src/sfpages/new_connect.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/new_connect.pion@stillfail")
       }
-      "app" => next(words("web-pages.connect.createApp"), fn() { !settings::flag(view(), "canMake") }, busy, fn() { nc_act(core, f, "make") })
+      "app" => next(words("web-pages.connect.createApp"), fn() { !view().can_make }, busy, fn() { nc_act(core, f, "make") })
       "install" | "manual" => {
         cancel(false)
-        let install = if kind == "install" { settings::text(settings::field(signals::untracked(view), "made"), "state") } else { "" }
+        let install = if kind == "install" { nc_install_of(signals::untracked(view).made) } else { "" }
         let tk = nc_tokens(core, f, install)
         next(words("web-pages.connect.next"), fn() { !tokens_ready(core, tk) }, fn() { busy() || tokens_busy(core, tk) }, fn() {
           nc_act(core, f, "verify")
         })
       }
       _ =>
-      next(words("web-pages.connect.addConnect"), fn() { settings::items(settings::field(view(), "pick"), "options").length() == 0 }, busy, fn() {
+      next(words("web-pages.connect.addConnect"), fn() { view().no_models }, busy, fn() {
         nc_act(core, f, "create", done=fn(a) { nc_added(core, f, settings::text(Some(a), "id"), close, "slack") })
       })
     }
@@ -1301,21 +1260,10 @@ fn nc_foot_node(p : view::View, core : settings::Core, f : NcFlow, view : () -> 
 
 ///|
 /// Watching for a Feishu or WeChat connect added on its own (made by scanning): its page, once.
-fn nc_watch_added(core : settings::Core, f : NcFlow, v : Option[codec::Json], close : () -> Unit) -> Unit {
-  if settings::text(v, "step") == "done" {
-    let platform = settings::text(v, "platform")
-    if platform == "feishu" {
-      match settings::opt_text(settings::field(v, "feishu"), "connect") {
-        Some(id) if !f.gone => nc_added(core, f, id, close, "feishu")
-        _ => ()
-      }
-    } else if platform == "weixin" {
-      match settings::opt_text(settings::field(v, "weixin"), "connect") {
-        Some(id) if !f.gone => nc_added(core, f, id, close, "weixin")
-        _ => ()
-      }
-    }
-  }
+fn nc_watch_added(core : settings::Core, f : NcFlow, v : core_bus::TypedConnectFlow, close : () -> Unit) -> Unit {
+  let on = v.platform.unwrap_or("")
+  if on != "feishu" && on != "weixin" || f.gone { return }
+  if nc_scanned(v) is Some(id) { nc_added(core, f, id, close, on) }
 }
 
 ///|

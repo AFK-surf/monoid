@@ -12,12 +12,13 @@ import "station_sys"
 // 3. Transient `model/list` failure -> preserves prior `models`, `modelEfforts`, `modelEffortDefaults`,
 //    and `codexUltrafastModels` from `prev_check` and wraps `detail` with `station.profile.modelsStale`.
 
-fn cx_e2e_fake_codex_script(mode_file : String) -> String {
+fn cx_e2e_fake_codex_script(mode_file : String, app_server_log : String) -> String {
   "#!/bin/sh\n" +
   "if [ \"$1\" = \"login\" ] && [ \"$2\" = \"status\" ]; then\n" +
   "  printf 'Logged in using ChatGPT\\n'\n" +
   "  exit 0\n" +
   "fi\n" +
+  "printf 'app-server\\n' >> '" + app_server_log + "'\n" +
   "mode=$(cat '" + mode_file + "' 2>/dev/null || printf 'ok')\n" +
   "while IFS= read -r line; do\n" +
   "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n" +
@@ -59,8 +60,9 @@ fn test_codex_catalog_e2e(w : World, base : String) -> Result[Unit, String] {
     return Err("write machine auth.json")
   }
   let mode_file = root + "/codex-mode"
+  let app_server_log = root + "/app-server.log"
   if !station_sys::write_file_atomic(mode_file, "ok".to_bytes()) { return Err("write mode") }
-  if !station_sys::write_file_atomic(fake_bin + "/codex", cx_e2e_fake_codex_script(mode_file).to_bytes(), mode=493) {
+  if !station_sys::write_file_atomic(fake_bin + "/codex", cx_e2e_fake_codex_script(mode_file, app_server_log).to_bytes(), mode=493) {
     return Err("write fake codex")
   }
   let cfg = "{\"language\":\"en\",\"profiles\":[" +
@@ -223,6 +225,45 @@ fn test_codex_catalog_e2e(w : World, base : String) -> Result[Unit, String] {
   if env_of(raw_env, "CUSTOM_MARKER") != "fresh" {
     restore_env()
     return Err("allow_raw read stale config.json env instead of raw: " + env_of(raw_env, "CUSTOM_MARKER"))
+  }
+
+  // 7. Revoked Codex subscription (`prev_check.codexRevoked == true`) must NOT spawn `codex app-server`;
+  //    once `codexRevoked` is cleared, `check_profile_full` probes `app-server` again normally.
+  let count_app_server_starts = fn() -> Int {
+    match station_sys::read_file_strict(app_server_log) {
+      Ok(b) => {
+        let mut n = 0
+        for l in b.to_string().split("\n") { if l == "app-server" { n = n + 1 } }
+        n
+      }
+      Err(_) => 0
+    }
+  }
+  let starts_before = count_app_server_starts()
+  let revoked_prev = base_codec::json_obj([
+    ("state", base_codec::json_str("login")),
+    ("codexRevoked", base_codec::json_bool(true)),
+    ("detail", base_codec::json_str("Signed out")),
+    ("models", base_codec::json_arr([base_codec::json_str("gpt-6-luna")])),
+    ("modelEfforts", base_codec::json_obj([("codex", base_codec::json_obj([("gpt-6-luna", base_codec::json_arr([base_codec::json_str("medium")]))]))])),
+    ("modelEffortDefaults", base_codec::json_obj([("codex", base_codec::json_obj([("gpt-6-luna", base_codec::json_str("medium"))]))])),
+    ("codexUltrafastModels", base_codec::json_arr([base_codec::json_str("gpt-6-luna")])),
+  ])
+  let r_revoked = host_sessions::check_profile_full(w, stop, root, mach_prof, false, prev_check=Some(revoked_prev))
+  let s_revoked = base_codec::json_stringify(r_revoked)
+  if count_app_server_starts() != starts_before {
+    restore_env()
+    return Err("codexRevoked profile unexpectedly spawned codex app-server")
+  }
+  if !s_revoked.contains("\"models\":[\"gpt-6-luna\"]") || !s_revoked.contains("\"modelEfforts\":{\"codex\":") || !s_revoked.contains("\"codexUltrafastModels\":[\"gpt-6-luna\"]") {
+    restore_env()
+    return Err("codexRevoked profile did not preserve prior capabilities: " + s_revoked)
+  }
+  let r_recovered = host_sessions::check_profile_full(w, stop, root, mach_prof, false, prev_check=None)
+  let s_recovered = base_codec::json_stringify(r_recovered)
+  if count_app_server_starts() != starts_before + 1 || !s_recovered.contains("\"gpt-6.3-astra\"") {
+    restore_env()
+    return Err("recovered codex profile did not probe app-server: " + s_recovered)
   }
 
   restore_env()

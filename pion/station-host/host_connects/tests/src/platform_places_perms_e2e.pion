@@ -160,11 +160,12 @@ fn ppp_test_cold_drive_overview_unwarmed(w : World, base : String) -> Result[Uni
   ])
   let err_slot : Mutex[Option[String]] = Mutex::new(None)
   let run_res = host_connects::with_connects(w, data, "", fn(h : host_connects::ConnectsHandle) -> Unit {
-    let dirty : Channel[Bool] = Channel::new(8)
+    let dirty : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(8)
+    let person : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(8)
     let stop_watch = host_runtime::CancelToken::new()
     scope(w, fn(s : Scope) -> Unit {
       // Attach dirty channel with helper=None (Linux/Windows path): must still notify on Drive root refresh!
-      h.follow_permissions(w, s, None, stop_watch, dirty)
+      h.follow_permissions(w, s, None, stop_watch, dirty, person)
       let viewer = host_connects::DriveViewer::member("ws1", true, true, true, "lin@example.com", "en")
       // Cold overview (unwarmed, zero config.json on disk): triggers off-actor refresher automatically.
       let cold_ov = host_connects::drive_overview_json(w, data, viewer, drive_state=Some(h.drive), cfg=Some(cfg))
@@ -281,6 +282,11 @@ fn ppp_test_cold_drive_overview_unwarmed(w : World, base : String) -> Result[Uni
         if dirty.recv() != Some(true) {
           let _ = err_slot.lock()
           err_slot.set(Some("drive-cold: missing dirty for multi-workspace wsB root"))
+          err_slot.unlock()
+        }
+        if person.try_recv() is Ok(Some(_)) {
+          let _ = err_slot.lock()
+          err_slot.set(Some("drive-cold: a folder's state told as a person's change"))
           err_slot.unlock()
         }
         let ov_b = host_connects::drive_overview_json(w, data, viewer_b, drive_state=Some(h.drive), cfg=Some(ws_cfg2))
@@ -418,7 +424,7 @@ fn ppp_test_runner_copies_launch_path(w : World, base : String) -> Result[Unit, 
     let _ = station_sys::mkdir_p(data + "/mesh")
     let _ = station_sys::write_file_atomic(data + "/mesh/cloud.json", "{\"origin\":\"https://app.still.fail\",\"station\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"workspace\":\"ws1\",\"workspace_name\":\"Home\",\"name\":\"r8\",\"peers\":[],\"relay_urls\":[],\"revocations\":[]}".to_bytes())
     let _ = station_sys::mkdir_p(data + "/homes/p-r10")
-    let _ = station_sys::write_file_atomic(data + "/config.json", "{\"profiles\":[{\"id\":\"p-r10\",\"runtime\":\"claude\",\"home\":\"homes/p-r10\",\"access\":{\"kind\":\"subscription\"}}],\"connects\":[]}".to_bytes())
+    let _ = station_sys::write_file_atomic(data + "/config.json", "{\"autoArchiveDays\":0,\"slackArchiveDays\":0,\"profiles\":[{\"id\":\"p-r10\",\"runtime\":\"claude\",\"home\":\"homes/p-r10\",\"access\":{\"kind\":\"subscription\"}}],\"connects\":[]}".to_bytes())
     match station_store::Store::open(data + "/stillfail.db") {
       Ok(st) => {
         let _ = st.db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:r8-live','ember','chat:r8-live','claude','p-r10',?1,'tok-r8',1,1,'ws1')", [base_codec::json_str(ws_r8)])

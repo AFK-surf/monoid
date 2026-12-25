@@ -1,0 +1,226 @@
+// A stopping station's work in an archived room (`empty_workspace`, `pack_archived_room_with`, `session_history_files`):
+// a removal and a search end at their next step, and what is left is found and ended by the next process.
+
+import "base_codec"
+import "builders_core"
+import "host_runtime"
+import "host_shim"
+import "locate"
+import "station_sys"
+
+// A room with everything `empty_workspace` removes in it: an archive, the trees interrupted work left, a workspace with a
+// peer cache. `f<n>.txt` in each tree's uploads is a person's file.
+fn est_room(w : World, data : String) -> String {
+  let room = data + "/sessions/chat/c-1"
+  let ws = room + "/workspace"
+  cold_test_write(ws + "/packed.txt", "packed")
+  cold_test_write(ws + "/uploads/f0.txt", "keep")
+  match pack_workspace(w, host_runtime::CancelToken::new(), data, ws, fn() -> Bool { true }) { Ok(_) => (); Err(e) => panic("pack: " + e) }
+  let mut n = 1
+  for left in ["workspace.retiring", "workspace.restored-old", "workspace.restoring"] {
+    cold_test_write(room + "/" + left + "/scratch.txt", "scratch")
+    cold_test_write(room + "/" + left + "/uploads/f" + n.to_string() + ".txt", "keep")
+    n += 1
+  }
+  // (as a process killed while it unpacked left it: half a file, which the archive has whole)
+  cold_test_write(room + "/workspace.emptying/uploads/f0.txt", "ke")
+  cold_test_write(ws + "/dir/live.txt", "scratch")
+  cold_test_write(ws + "/uploads/0123456789ab/cached.png", "cache")
+  cold_test_write(ws + "/uploads/f4.txt", "keep")
+  cold_test_write(room + "/cold", "cold\n")
+  room
+}
+
+fn est_emptied(room : String) -> Unit {
+  for n in 0..<5 {
+    let f = room + "/workspace/uploads/f" + n.to_string() + ".txt"
+    debug_assert(station_sys::read_file_strict(f).unwrap_or(Bytes::new(0)).to_string() == "keep", "kept whole: " + f)
+  }
+  let left = station_sys::read_dir(room).unwrap_or([])
+  for name in left { debug_assert(!name.starts_with("workspace.") && name != "cold", "left " + name) }
+  debug_assert(station_sys::read_dir(room + "/workspace").unwrap_or([]).join(",") == "uploads", "only uploads stay")
+  debug_assert(stat(room + "/workspace/uploads/0123456789ab").kind == 0, "no peer cache")
+  debug_assert(!holds_more(room), "nothing more to empty")
+}
+
+test "emptying stop: an emptying ends at whichever removal the stop finds it in, and the next one ends it with every upload" (w : World) {
+  host_shim::set_world(w)
+  let names : Array[String] = []
+  let mut at = 0
+  let mut stopped_one = true
+  while stopped_one {
+    let data = cold_test_tmp("emptying-stop-" + at.to_string())
+    let room = est_room(w, data)
+    let stop = host_runtime::CancelToken::new()
+    let seen = [0]
+    let under_way = [""]
+    let res = empty_workspace_with(w, stop, data, room, "", fn(path : String) -> Unit {
+      if seen[0] == at {
+        under_way[0] = path
+        host_runtime::cancel(stop)
+      }
+      seen[0] += 1
+    })
+    stopped_one = under_way[0] != ""
+    if stopped_one {
+      names.push(under_way[0].slice(room.length() + 1, under_way[0].length()))
+      debug_assert(res.is_err(), "stopped, not done, at " + under_way[0])
+      debug_assert(seen[0] == at + 1, "no removal begins after the stop: " + under_way[0])
+      debug_assert(stat(under_way[0]).kind == 1, "the stop did not wait for " + under_way[0])
+      debug_assert(holds_more(room) && stat(room + "/cold").kind == 2, "the room still says there is more: " + under_way[0])
+      debug_assert(empty_workspace(w, host_runtime::CancelToken::new(), data, room).is_ok(), "the next one goes on")
+    } else {
+      debug_assert(res.is_ok(), "not stopped")
+    }
+    est_emptied(room)
+    cold_test_rm_rf(data)
+    at += 1
+  }
+  debug_assert(
+    names.join(",") == "workspace.emptying,workspace.emptying,workspace.retiring,workspace.restored-old,workspace.restoring,workspace/dir,workspace/uploads/0123456789ab",
+    "every removal was stopped once: " + names.join(","),
+  )
+}
+
+test "emptying stop: a tree left of an emptying whose archive is gone is work left to do" (w : World) {
+  station_sys::set_world(w)
+  let data = cold_test_tmp("emptying-stop-left")
+  let room = data + "/sessions/chat/c-1"
+  cold_test_write(room + "/workspace/uploads/f.txt", "keep")
+  debug_assert(!holds_more(room), "an emptied room")
+  cold_test_write(room + "/workspace.emptying/uploads/0123456789ab/x", "cache")
+  debug_assert(holds_more(room), "the tree is found")
+  debug_assert(empty_workspace(w, host_runtime::CancelToken::new(), data, room).is_ok(), "emptied")
+  debug_assert(!holds_more(room) && stat(room + "/workspace.emptying").kind == 0, "and goes")
+  debug_assert(stat(room + "/workspace/uploads/f.txt").kind == 2, "the upload stays")
+  cold_test_rm_rf(data)
+}
+
+// Registrations of a room's worktrees, two found by each way there is: the packed room's list of its locks, the unpacked
+// one's `.git` files, and the scan of the station's own repositories. Their directories.
+fn est_worktrees(data : String, rooms : Array[String]) -> Array[String] {
+  let admins : Array[String] = []
+  let locks : Array[base_codec::Json] = []
+  for n in ["a", "b"] {
+    for way in ["packed", "tree", "scan"] {
+      let admin = data + (if way == "scan" { "/repos/r" } else { "/outside/" + way }) + "/.git/worktrees/" + n
+      let link = rooms[if way == "packed" { 0 } else { 1 }] + "/workspace/" + (if way == "scan" { "gone-" } else { "" }) + n + "/.git"
+      cold_test_write(admin + "/gitdir", link + "\n")
+      cold_test_write(admin + "/HEAD", "ref: refs/heads/x\n")
+      if way == "packed" {
+        cold_test_write(admin + "/locked", ARCHIVE_MARKER + rooms[0] + "\n")
+        locks.push(base_codec::json_str(admin + "/locked"))
+      } else if way == "tree" {
+        cold_test_write(link, "gitdir: " + admin + "\n")
+      }
+      admins.push(admin)
+    }
+  }
+  cold_test_write(rooms[0] + "/workspace-locks.json", base_codec::json_stringify(base_codec::json_arr(locks)))
+  admins
+}
+
+test "emptying stop: a stop ends the search for a room's worktrees at once, each registration whole or gone" (w : World) {
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  let mut at = 1
+  let mut more = true
+  while more {
+    let data = cold_test_tmp("emptying-stop-wt")
+    let rooms = [data + "/sessions/chat/c-1", data + "/sessions/chat/c-2"]
+    let admins = est_worktrees(data, rooms)
+    let left = fn() -> Int {
+      let mut n = 0
+      for a in admins {
+        let whole = stat(a + "/gitdir").kind == 2 && stat(a + "/HEAD").kind == 2
+        debug_assert(whole || stat(a).kind == 0, "whole or gone: " + a)
+        if whole { n += 1 }
+      }
+      n
+    }
+    let asked = [0]
+    let last = [admins.length()]
+    remove_room_worktrees(data, rooms, stopped=fn() -> Bool {
+      asked[0] += 1
+      let now = left()
+      debug_assert(last[0] - now <= 1, "it asks before each registration, at " + asked[0].to_string())
+      last[0] = now
+      asked[0] >= at
+    })
+    more = asked[0] == at
+    if more {
+      debug_assert(left() == last[0], "nothing goes once it stopped, at " + at.to_string())
+      remove_room_worktrees(data, rooms)
+    } else {
+      debug_assert(asked[0] < at, "it went on after it was told to stop at " + at.to_string() + ": " + asked[0].to_string())
+      debug_assert(last[0] - left() <= 1, "it asks before the last one too")
+    }
+    debug_assert(left() == 0, "the next one ends it")
+    cold_test_rm_rf(data)
+    at += 1
+  }
+  // (nine entries: two locks, two directories and their `.git` files, a repository and its two registrations; then the
+  // round no stop came in)
+  debug_assert(at == 11, "asked at each entry: " + (at - 2).to_string())
+}
+
+test "emptying stop: a session's scratch ends at its next entry" (w : World) {
+  host_shim::set_world(w)
+  let root = cold_test_tmp("emptying-stop-tmp")
+  let ws = root + "/room/workspace"
+  for n in ["a", "b", "c"] { cold_test_write(root + "/room/tmp/" + n, "12345") }
+  let asked = [0]
+  drop_session_tmp_in(ws, tmp_base=root + "/none", stopped=fn() -> Bool { asked[0] += 1; asked[0] > 2 })
+  debug_assert(station_sys::read_dir(root + "/room/tmp").unwrap_or([]).length() == 2, "one went, two stay")
+  drop_session_tmp_in(ws, tmp_base=root + "/none")
+  debug_assert(stat(root + "/room/tmp").kind == 0, "the rest goes the next time")
+  cold_test_rm_rf(root)
+}
+
+test "emptying stop: a search for a session's transcripts ends, and is never answered or remembered short" (w : World) {
+  host_shim::set_world(w)
+  let root = cold_test_tmp("emptying-stop-find")
+  let project = root + "/homes/cc/projects/-w"
+  let main = project + "/main.jsonl"
+  cold_test_write(main, "{}\n")
+  for n in ["a", "b", "c"] { cold_test_write(project + "/main/subagents/" + n + ".jsonl", "{}\n") }
+
+  // the walk of the subagents' files
+  let asked = [0]
+  let out : Array[String] = []
+  jsonl_files_under_dir(project + "/main", root, out, stopped=fn() -> Bool { asked[0] += 1; asked[0] > 4 })
+  debug_assert(out.length() == 1, "it went on: " + out.join(","))
+
+  // the whole of it: the stop comes as the transcript was just found
+  let db = cab_open_mem()
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,runtime,profile,workspace,runtime_session_id,token,scope,created_at,last_active_at,archived_at) VALUES('k','cl','claude','cc','/w','main','k','home',1,1,10)",
+      [],
+    ).is_ok(),
+    "insert session",
+  )
+  let found = fn(_s : Array[locate::Source], _p : Array[String]) -> Result[Array[(String, String)], String] { Ok([(main, "claude")]) }
+  let stop = host_runtime::CancelToken::new()
+  let cut = session_history_files_via(db, root, "k", true, false, fn(s : Array[locate::Source], p : Array[String]) -> Result[Array[(String, String)], String] {
+    host_runtime::cancel(stop)
+    found(s, p)
+  }, t=stop)
+  debug_assert(cut.is_err(), "a search cut short names no files")
+  match session_history_files_via(db, root, "k", true, false, found) {
+    Ok(xs) => debug_assert(xs.length() == 4, "all of them the next time: " + xs.join(","))
+    Err(e) => panic(e)
+  }
+  db.close()
+
+  // the locator: a search told to stop is not done again, and gives no places to remember
+  let rounds = [0]
+  let halted = [false]
+  let res = locate_sources_with_hints_via(root, [], [], [], fn(hints : base_codec::Json) -> (Array[(String, String)], base_codec::Json) {
+    rounds[0] += 1
+    halted[0] = true
+    ([(main, "claude")], hints)
+  }, stopped=fn() -> Bool { halted[0] })
+  debug_assert(res.is_err() && rounds[0] == 1, "no answer of a search told to stop")
+  cold_test_rm_rf(root)
+}

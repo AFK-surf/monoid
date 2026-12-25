@@ -1,13 +1,16 @@
 // Unit tests for periodic lightweight self-memory trim and allocator tuning wiring.
 
+import "host_shim"
 import "host_upkeep"
 import "os"
+import "sql_db"
+import "sqlite_ffi"
 import "station_common"
 import "station_sys"
 
 extern "C" fn host_set_env(name : Ptr, value : Ptr, set : Int) -> Int
 
-test "self-memory 30s cadence trims idle process pages without stopping exporter or evicting warm" {
+test "self-memory 30s cadence trims idle process pages without stopping exporter or evicting warm" (w : World) {
   let exporter = ExporterHandle::new(true)
   exporter.pid.store(4242)
   let total = 16L * host_upkeep::SELF_MEM_GIB
@@ -22,12 +25,12 @@ test "self-memory 30s cadence trims idle process pages without stopping exporter
         let verdict = governor.sample(
           now,
           total,
-          host_upkeep::SelfMemUsage::{ rss: 256L * host_upkeep::SELF_MEM_MIB, heap_used: 0L, external: 0L, array_buffers: 0L },
+          host_upkeep::SelfMemUsage::{ rss: 256L * host_upkeep::SELF_MEM_MIB, footprint: 0L, heap_used: 0L, external: 0L, array_buffers: 0L },
           host_upkeep::ProgramsMemory::{ bytes: 0L, count: 0 },
           None,
           "normal",
           fn() -> Int {
-            let (rel, _) = trim_exporter_idle(exporter)
+            let (rel, _) = trim_exporter_idle(w, exporter)
             rel.to_int()
           },
           evict_warm=Some(fn() -> Int {
@@ -41,7 +44,7 @@ test "self-memory 30s cadence trims idle process pages without stopping exporter
       },
       fn() -> Unit {
         process_trims = process_trims + 1
-        trim_process_idle()
+        trim_process_idle(w)
       },
     )
     tick = tick + 1
@@ -57,34 +60,112 @@ test "self-memory 30s cadence trims idle process pages without stopping exporter
   debug_assert(cmd_empty, "no Trim or Stop command sent to exporter")
 }
 
-test "host_tune_allocator respects bounds, MALLOC_ARENA_MAX, and tunes Linux glibc" {
-  debug_assert(host_tune_allocator(0) == 0, "zero arena_max is no-op")
-  debug_assert(host_tune_allocator(-1) == 0, "negative arena_max is no-op")
+test "os::tune_c_allocator respects bounds, MALLOC_ARENA_MAX, and tunes Linux glibc" (w : World) {
+  debug_assert(!os::tune_c_allocator(w, arena_max=0).arena_max_set, "zero arena_max is no-op")
+  debug_assert(!os::tune_c_allocator(w, arena_max=-1).arena_max_set, "negative arena_max is no-op")
   let orig = station_sys::env_get("MALLOC_ARENA_MAX")
-  debug_assert(host_set_env("MALLOC_ARENA_MAX".as_cstr(), "4".as_cstr(), 1) == 0, "set MALLOC_ARENA_MAX=4")
-  debug_assert(host_tune_allocator(2) == 0, "non-empty MALLOC_ARENA_MAX prevents override")
+  debug_assert(host_set_env("MALLOC_ARENA_MAX".as_cstr(), "2".as_cstr(), 1) == 0, "set MALLOC_ARENA_MAX=2")
+  debug_assert(!os::tune_c_allocator(w, arena_max=4).arena_max_set, "non-empty MALLOC_ARENA_MAX prevents override")
   debug_assert(host_set_env("MALLOC_ARENA_MAX".as_cstr(), "".as_cstr(), 0) == 0, "unset MALLOC_ARENA_MAX")
-  let tuned_unset = host_tune_allocator(2)
+  let tuned_unset = os::tune_c_allocator(w, arena_max=4)
   debug_assert(host_set_env("MALLOC_ARENA_MAX".as_cstr(), "".as_cstr(), 1) == 0, "set empty MALLOC_ARENA_MAX")
-  let tuned_empty = host_tune_allocator(2)
+  let tuned_empty = os::tune_c_allocator(w, arena_max=4)
   let _ = match orig {
     Some(v) => host_set_env("MALLOC_ARENA_MAX".as_cstr(), v.as_cstr(), 1)
     None => host_set_env("MALLOC_ARENA_MAX".as_cstr(), "".as_cstr(), 0)
   }
+  debug_assert(!tuned_unset.mmap_threshold_set && !tuned_unset.trim_threshold_set, "thresholds untouched when not given")
   if station_sys::os_name() == "linux" {
-    debug_assert(tuned_unset == 1, "unset MALLOC_ARENA_MAX tunes Linux glibc")
-    debug_assert(tuned_empty == 1, "empty MALLOC_ARENA_MAX tunes Linux glibc")
+    debug_assert(tuned_unset.arena_max_set, "unset MALLOC_ARENA_MAX tunes Linux glibc")
+    debug_assert(tuned_empty.arena_max_set, "empty MALLOC_ARENA_MAX tunes Linux glibc")
   } else {
-    debug_assert(tuned_unset >= 0, "non-Linux returns non-negative for unset env")
-    debug_assert(tuned_empty >= 0, "non-Linux returns non-negative for empty env")
+    debug_assert(!tuned_unset.arena_max_set && !tuned_empty.arena_max_set, "glibc only: nothing set elsewhere")
+  }
+}
+
+extern "C" fn host_malloc_threshold_probe(mmap_threshold : Int, trim_threshold : Int, pin : Int) -> Int
+
+fn restore_env(name : String, orig : Option[String]) -> Unit {
+  let _ = match orig {
+    Some(v) => host_set_env(name.as_cstr(), v.as_cstr(), 1)
+    None => host_set_env(name.as_cstr(), "".as_cstr(), 0)
+  }
+}
+
+test "os::tune_c_allocator's thresholds respect bounds and explicit MALLOC_*_THRESHOLD_" (w : World) {
+  // (in this process only calls that set nothing: a threshold set here would stop glibc raising it for every test)
+  let zero = os::tune_c_allocator(w, mmap_threshold=0, trim_threshold=0)
+  debug_assert(!zero.mmap_threshold_set && !zero.trim_threshold_set, "zero thresholds are a no-op")
+  let negative = os::tune_c_allocator(w, mmap_threshold=-1, trim_threshold=-1)
+  debug_assert(!negative.mmap_threshold_set && !negative.trim_threshold_set, "negative thresholds are a no-op")
+  let orig_mmap = station_sys::env_get("MALLOC_MMAP_THRESHOLD_")
+  let orig_trim = station_sys::env_get("MALLOC_TRIM_THRESHOLD_")
+  debug_assert(host_set_env("MALLOC_MMAP_THRESHOLD_".as_cstr(), "65536".as_cstr(), 1) == 0, "set MALLOC_MMAP_THRESHOLD_")
+  debug_assert(host_set_env("MALLOC_TRIM_THRESHOLD_".as_cstr(), "65536".as_cstr(), 1) == 0, "set MALLOC_TRIM_THRESHOLD_")
+  let given = os::tune_c_allocator(w, mmap_threshold=131072, trim_threshold=131072)
+  debug_assert(!given.mmap_threshold_set && !given.trim_threshold_set, "both set: neither overridden")
+  // The rest in a child each, which sets them where they are not given.
+  let mmap_only = host_malloc_threshold_probe(131072, 131072, 1)
+  debug_assert(host_set_env("MALLOC_MMAP_THRESHOLD_".as_cstr(), "".as_cstr(), 0) == 0, "unset MALLOC_MMAP_THRESHOLD_")
+  let trim_given = host_malloc_threshold_probe(131072, 131072, 1)
+  debug_assert(host_set_env("MALLOC_TRIM_THRESHOLD_".as_cstr(), "".as_cstr(), 1) == 0, "set empty MALLOC_TRIM_THRESHOLD_")
+  let trim_empty = host_malloc_threshold_probe(131072, 131072, 1)
+  debug_assert(host_set_env("MALLOC_TRIM_THRESHOLD_".as_cstr(), "".as_cstr(), 0) == 0, "unset MALLOC_TRIM_THRESHOLD_")
+  let none_given = host_malloc_threshold_probe(131072, 131072, 1)
+  let only_trim = host_malloc_threshold_probe(0, 131072, 1)
+  restore_env("MALLOC_MMAP_THRESHOLD_", orig_mmap)
+  restore_env("MALLOC_TRIM_THRESHOLD_", orig_trim)
+  if mmap_only < 0 {
+    // (no glibc with mallinfo2 here: nothing to pin, nothing to see)
+    debug_assert(station_sys::os_name() != "linux" || trim_given < 0, "the probe answers alike")
+  } else {
+    debug_assert((mmap_only >> 2) == 0, "both thresholds given: none set, got " + mmap_only.to_string())
+    debug_assert((trim_given >> 2) == 1, "trim threshold given: only the mmap one set, got " + trim_given.to_string())
+    debug_assert((trim_empty >> 2) == 3, "empty trim threshold is none given: both set, got " + trim_empty.to_string())
+    debug_assert((none_given >> 2) == 3, "none given: both set, got " + none_given.to_string())
+    debug_assert((only_trim >> 2) == 2, "zero mmap threshold: only the trim one set, got " + only_trim.to_string())
+  }
+}
+
+extern "C" fn test_c_malloc(n : Int64) -> Ptr = "malloc"
+extern "C" fn test_c_free(p : Ptr) -> Unit = "free"
+
+test "pinned thresholds keep a 512 KiB block mmap'd after a 2 MiB one is freed, and given back when freed" (w : World) {
+  // Trim the parent's glibc arena and drain any internal >= 512 KiB free chunks left by earlier tests in the same
+  // batch so the forked child's 512 KiB allocation is served from mmap under the pinned 128 KiB threshold instead of
+  // reusing a warm parent arena hole.
+  trim_process_idle(w)
+  let drifted = host_malloc_threshold_probe(0, 0, 0)
+  let held : Array[Ptr] = []
+  if station_sys::os_name() == "linux" {
+    for _ in 0..<16 {
+      let p = test_c_malloc(524288L)
+      held.push(p)
+    }
+  }
+  let pinned = host_malloc_threshold_probe(131072, 131072, 1)
+  for p in held {
+    test_c_free(p)
+  }
+  if held.length() > 0 {
+    trim_process_idle(w)
+  }
+  if station_sys::os_name() != "linux" || drifted < 0 {
+    debug_assert(pinned < 0, "no glibc to look at: the probe says so alike")
+  } else {
+    // glibc on its own raises its mmap threshold to the freed 2 MiB: the 512 KiB block is carved from an arena.
+    debug_assert((drifted & 1) == 0, "unpinned: 512 KiB lands in an arena, got " + drifted.to_string())
+    // Pinned at 128 KiB: mmap'd while held, unmapped (back to the kernel) the moment it is freed.
+    debug_assert((pinned >> 2) == 3, "both thresholds set, got " + pinned.to_string())
+    debug_assert((pinned & 3) == 3, "pinned: 512 KiB mmap'd and given back, got " + pinned.to_string())
   }
 }
 
 extern "C" fn test_pion_rt_allocator_stats(out : Ptr, count : Int) -> Unit = "pion_rt_allocator_stats"
 
 fn test_read_allocator_stats() -> os::AllocatorStats {
-  let buf = ptr_alloc(56L)
-  test_pion_rt_allocator_stats(buf, 7)
+  let buf = ptr_alloc(112L)
+  test_pion_rt_allocator_stats(buf, 14)
   let st = os::AllocatorStats::{
     slab_mapped_pages: ptr_read_i64(buf, 0L),
     slab_chunk_bytes: ptr_read_i64(buf, 8L),
@@ -93,12 +174,19 @@ fn test_read_allocator_stats() -> os::AllocatorStats {
     med_cached_bytes: ptr_read_i64(buf, 32L),
     tls_thread_count: ptr_read_i64(buf, 40L),
     trim_epoch: ptr_read_i64(buf, 48L),
+    slab_advised_bytes: ptr_read_i64(buf, 56L),
+    slab_live_bytes: ptr_read_i64(buf, 64L),
+    slab_live_objects: ptr_read_i64(buf, 72L),
+    med_live_bytes: ptr_read_i64(buf, 80L),
+    large_live_bytes: ptr_read_i64(buf, 88L),
+    large_cached_bytes: ptr_read_i64(buf, 96L),
+    trim_pending_threads: ptr_read_i64(buf, 104L),
   }
   ptr_free(buf)
   st
 }
 
-test "allocator stats are valid and trim_process_idle advances trim_epoch" {
+test "allocator stats are valid and trim_process_idle advances trim_epoch" (w : World) {
   let before = test_read_allocator_stats()
   debug_assert(before.slab_mapped_pages >= 0L, "slab_mapped_pages non-negative")
   debug_assert(before.slab_chunk_bytes >= 0L, "slab_chunk_bytes non-negative")
@@ -107,13 +195,99 @@ test "allocator stats are valid and trim_process_idle advances trim_epoch" {
   debug_assert(before.med_cached_bytes >= 0L, "med_cached_bytes non-negative")
   debug_assert(before.tls_thread_count >= 1L, "tls_thread_count >= 1")
   debug_assert(before.trim_epoch >= 0L, "trim_epoch non-negative")
-  trim_process_idle()
+  debug_assert(before.slab_advised_bytes >= 0L, "slab_advised_bytes non-negative")
+  debug_assert(before.slab_live_bytes >= 0L, "slab_live_bytes non-negative")
+  debug_assert(before.slab_live_objects >= 0L, "slab_live_objects non-negative")
+  debug_assert(before.med_live_bytes >= 0L, "med_live_bytes non-negative")
+  debug_assert(before.large_live_bytes >= 0L, "large_live_bytes non-negative")
+  debug_assert(before.large_cached_bytes >= 0L, "large_cached_bytes non-negative")
+  trim_process_idle(w)
   let after = test_read_allocator_stats()
   debug_assert(after.trim_epoch == before.trim_epoch + 1L, "trim_process_idle increments trim_epoch by 1")
 }
 
-test "heap_request_at writes all 7 allocator fields in pion-heap.json" {
-  let dir = "/tmp/stillfail-mem-alloc-" + host_shim::pid().to_string()
+// Holds an array of over 1 MiB (a large block) while it reads the allocator, then lets it go.
+fn test_stats_holding_large() -> (os::AllocatorStats, Int) {
+  let xs : Array[Int64] = []
+  for k in 0..<140000 { xs.push(k.to_int64()) }
+  (test_read_allocator_stats(), xs.length())
+}
+
+test "a block over 256 KiB counts as large while held, then as cached, and a trim unmaps the cache" (w : World) {
+  trim_process_idle(w)
+  let before = test_read_allocator_stats()
+  let (held, n) = test_stats_holding_large()
+  let freed = test_read_allocator_stats()
+  trim_process_idle(w)
+  let trimmed = test_read_allocator_stats()
+  debug_assert(n == 140000, "held")
+  let os_name = station_sys::os_name()
+  if os_name == "linux" || os_name == "darwin" {
+    // Over 1 MiB of array mapped on its own, counted at its mapped size while it is held.
+    debug_assert(held.large_live_bytes >= before.large_live_bytes + 1120000L, "held large: " + held.large_live_bytes.to_string())
+    debug_assert(freed.large_live_bytes <= held.large_live_bytes - 1120000L, "freed, no longer live: " + freed.large_live_bytes.to_string())
+    debug_assert(freed.large_cached_bytes >= 1120000L, "freed, kept for reuse: " + freed.large_cached_bytes.to_string())
+    debug_assert(trimmed.large_cached_bytes == 0L, "a trim unmaps the cache: " + trimmed.large_cached_bytes.to_string())
+    debug_assert(before.med_live_bytes > 0L, "medium blocks live in a running test: " + before.med_live_bytes.to_string())
+  } else {
+    // (large blocks from the C allocator: none counted)
+    debug_assert(held.large_live_bytes == 0L && freed.large_cached_bytes == 0L, "none counted")
+  }
+}
+
+extern "C" fn test_pion_rt_allocator_slab_classes(out : Ptr, max_classes : Int) -> Int = "pion_rt_allocator_slab_classes"
+
+fn test_read_slab_classes() -> Array[os::SlabClassStats] {
+  let out : Array[os::SlabClassStats] = []
+  let buf = ptr_alloc(720L)
+  let n = test_pion_rt_allocator_slab_classes(buf, 18)
+  for i in 0..<n {
+    let o = (i * 40).to_int64()
+    out.push(os::SlabClassStats::{
+      class_bytes: ptr_read_i64(buf, o),
+      mapped_pages: ptr_read_i64(buf, o + 8L),
+      advised_bytes: ptr_read_i64(buf, o + 16L),
+      live_objects: ptr_read_i64(buf, o + 24L),
+      live_bytes: ptr_read_i64(buf, o + 32L),
+    })
+  }
+  ptr_free(buf)
+  out
+}
+
+test "after a trim the slab classes line up 32..2048 and sum to the allocator's live counts" (w : World) {
+  trim_process_idle(w)
+  let before = test_read_allocator_stats()
+  let classes = test_read_slab_classes()
+  let after = test_read_allocator_stats()
+  if before.slab_chunk_bytes <= 0L {
+    // (no slab allocator here: none said)
+    debug_assert(classes.length() == 0, "no slab, no classes: " + classes.length().to_string())
+  } else {
+    debug_assert(classes.length() == 18, "18 classes: " + classes.length().to_string())
+    debug_assert(classes[0].class_bytes == 32L && classes[17].class_bytes == 2048L, "from 32 to 2048 bytes")
+    let mut objects = 0L
+    let mut bytes = 0L
+    for k in 0..<classes.length() {
+      let c = classes[k]
+      if k > 0 { debug_assert(c.class_bytes > classes[k - 1].class_bytes, "ascending at " + c.class_bytes.to_string()) }
+      debug_assert(c.mapped_pages >= 0L && c.advised_bytes >= 0L && c.live_objects >= 0L, "never negative at " + c.class_bytes.to_string())
+      debug_assert(c.live_bytes == c.live_objects * c.class_bytes, "live bytes are objects times slots at " + c.class_bytes.to_string())
+      debug_assert(c.advised_bytes <= c.mapped_pages * before.slab_chunk_bytes, "advised within the class's pages at " + c.class_bytes.to_string())
+      objects += c.live_objects
+      bytes += c.live_bytes
+    }
+    // Live counts stand at the last trim: with no other trim between the reads, the classes sum to the totals exactly.
+    if before.trim_epoch == after.trim_epoch {
+      debug_assert(objects == before.slab_live_objects, "live objects summed: " + objects.to_string() + " vs " + before.slab_live_objects.to_string())
+      debug_assert(bytes == before.slab_live_bytes, "live bytes summed: " + bytes.to_string() + " vs " + before.slab_live_bytes.to_string())
+    }
+  }
+}
+
+test "heap_request_at writes all 14 allocator fields and the slab classes in pion-heap.json" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/stillfail-mem-alloc-" + host_shim::pid().to_string()
   let _ = station_sys::mkdir_p(dir)
   for f in ["heap.request", "heap.answer"] {
     let _ = station_sys::unlink(dir + "/" + f)
@@ -137,6 +311,13 @@ test "heap_request_at writes all 7 allocator fields in pion-heap.json" {
     med_cached_bytes: 65536L,
     tls_thread_count: 5L,
     trim_epoch: 7L,
+    slab_advised_bytes: 1048576L,
+    slab_live_bytes: 524288L,
+    slab_live_objects: 4096L,
+    med_live_bytes: 196608L,
+    large_live_bytes: 2113536L,
+    large_cached_bytes: 1064960L,
+    trim_pending_threads: 4L,
   }
   let ok = heap_request_at(
     dir,
@@ -145,6 +326,18 @@ test "heap_request_at writes all 7 allocator fields in pion-heap.json" {
     1700000000000L,
     fn() -> (Int64, Int) { (4194304L, 17) },
     sample_allocator=fn() -> os::AllocatorStats { expected },
+    sample_slab_classes=fn() -> Array[os::SlabClassStats] {
+      [
+        os::SlabClassStats::{ class_bytes: 32L, mapped_pages: 4L, advised_bytes: 65536L, live_objects: 4000L, live_bytes: 128000L },
+        os::SlabClassStats::{ class_bytes: 1024L, mapped_pages: 7L, advised_bytes: 983040L, live_objects: 96L, live_bytes: 98304L },
+      ]
+    },
+    sample_sqlite=fn() -> SqliteMemory {
+      SqliteMemory::{ used: 33554432L, highwater: 41943040L, conns: 28L, conns_most: 30L, stmts: 900L, stmts_most: 1200L }
+    },
+    sample_c_heap=fn() -> host_shim::MallocStats {
+      host_shim::MallocStats::{ ok: true, arena: 134217728L, used: 100663296L, free: 33554432L, mmap: 4194304L }
+    },
   )
   debug_assert(ok, "heap_request_at handled request")
   let snap_path = dir + "/heap-1700000012345.pion-heap.json"
@@ -168,7 +361,152 @@ test "heap_request_at writes all 7 allocator fields in pion-heap.json" {
   debug_assert(station_common::json_int64_field(alloc_obj, "medCachedBytes") == Some(65536L), "medCachedBytes")
   debug_assert(station_common::json_int64_field(alloc_obj, "tlsThreadCount") == Some(5L), "tlsThreadCount")
   debug_assert(station_common::json_int64_field(alloc_obj, "trimEpoch") == Some(7L), "trimEpoch")
+  debug_assert(station_common::json_int64_field(alloc_obj, "slabAdvisedBytes") == Some(1048576L), "slabAdvisedBytes")
+  debug_assert(station_common::json_int64_field(alloc_obj, "slabLiveBytes") == Some(524288L), "slabLiveBytes")
+  debug_assert(station_common::json_int64_field(alloc_obj, "slabLiveObjects") == Some(4096L), "slabLiveObjects")
+  debug_assert(station_common::json_int64_field(alloc_obj, "medLiveBytes") == Some(196608L), "medLiveBytes")
+  debug_assert(station_common::json_int64_field(alloc_obj, "largeLiveBytes") == Some(2113536L), "largeLiveBytes")
+  debug_assert(station_common::json_int64_field(alloc_obj, "largeCachedBytes") == Some(1064960L), "largeCachedBytes")
+  debug_assert(station_common::json_int64_field(alloc_obj, "trimPendingThreads") == Some(4L), "trimPendingThreads")
+  let classes = match base_codec::json_get(body, "slabClasses") {
+    Some(Arr(xs)) => xs
+    _ => panic("missing slabClasses array")
+  }
+  debug_assert(classes.length() == 2, "two classes said: " + classes.length().to_string())
+  debug_assert(station_common::json_int64_field(classes[0], "classBytes") == Some(32L), "class 0 classBytes")
+  debug_assert(station_common::json_int64_field(classes[0], "mappedPages") == Some(4L), "class 0 mappedPages")
+  debug_assert(station_common::json_int64_field(classes[0], "advisedBytes") == Some(65536L), "class 0 advisedBytes")
+  debug_assert(station_common::json_int64_field(classes[0], "liveObjects") == Some(4000L), "class 0 liveObjects")
+  debug_assert(station_common::json_int64_field(classes[0], "liveBytes") == Some(128000L), "class 0 liveBytes")
+  debug_assert(station_common::json_int64_field(classes[1], "classBytes") == Some(1024L), "class 1 classBytes")
+  debug_assert(station_common::json_int64_field(classes[1], "mappedPages") == Some(7L), "class 1 mappedPages")
+  debug_assert(station_common::json_int64_field(classes[1], "advisedBytes") == Some(983040L), "class 1 advisedBytes")
+  debug_assert(station_common::json_int64_field(classes[1], "liveObjects") == Some(96L), "class 1 liveObjects")
+  debug_assert(station_common::json_int64_field(classes[1], "liveBytes") == Some(98304L), "class 1 liveBytes")
+  let sq = match base_codec::json_get(body, "sqlite") {
+    Some(v) => v
+    None => panic("missing sqlite object")
+  }
+  debug_assert(station_common::json_int64_field(sq, "usedBytes") == Some(33554432L), "sqlite usedBytes")
+  debug_assert(station_common::json_int64_field(sq, "highwaterBytes") == Some(41943040L), "sqlite highwaterBytes")
+  debug_assert(station_common::json_int64_field(sq, "connections") == Some(28L), "sqlite connections")
+  debug_assert(station_common::json_int64_field(sq, "connectionsMost") == Some(30L), "sqlite connectionsMost")
+  debug_assert(station_common::json_int64_field(sq, "statements") == Some(900L), "sqlite statements")
+  debug_assert(station_common::json_int64_field(sq, "statementsMost") == Some(1200L), "sqlite statementsMost")
+  let ch = match base_codec::json_get(body, "cHeap") {
+    Some(v) => v
+    None => panic("missing cHeap object")
+  }
+  debug_assert(match base_codec::json_get(ch, "available") { Some(v) => base_codec::json_stringify(v) == "true"; None => false }, "cHeap available")
+  debug_assert(station_common::json_int64_field(ch, "arenaBytes") == Some(134217728L), "cHeap arenaBytes")
+  debug_assert(station_common::json_int64_field(ch, "usedBytes") == Some(100663296L), "cHeap usedBytes")
+  debug_assert(station_common::json_int64_field(ch, "freeBytes") == Some(33554432L), "cHeap freeBytes")
+  debug_assert(station_common::json_int64_field(ch, "mmapBytes") == Some(4194304L), "cHeap mmapBytes")
   let _ = station_sys::unlink(dir + "/heap.answer")
   let _ = station_sys::unlink(snap_path)
   let _ = station_sys::rmdir(dir)
+}
+
+test "sqlite_memory_now reads SQLite's own allocator and handle tables" {
+  let db = match sql_db::Db::attach(":memory:") { Ok(d) => d; Err(e) => panic("open: " + e.message) }
+  let _ = db.exec("CREATE TABLE t(x)")
+  let _ = db.exec("INSERT INTO t WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 2000) SELECT randomblob(512) FROM c")
+  let _ = db.all("SELECT count(*) FROM t", [])
+  let sq = sqlite_memory_now()
+  debug_assert(sq.used > 0L && sq.highwater >= sq.used, "used " + sq.used.to_string() + ", most " + sq.highwater.to_string())
+  debug_assert(sq.conns >= 1L && sq.conns_most >= sq.conns && sq.stmts_most >= sq.stmts, "the tables' use")
+  // The connections' own count (page caches, schema, statements), read on their holder's thread: what the station
+  // reports where SQLite's allocator keeps none (its memory statistics off, the bundled SQLite of a release).
+  let own = sqlite_ffi::db_memory_used()
+  debug_assert(own > 0L, "the open connection's own bytes: " + own.to_string())
+  // Its clean pages let go on its own thread: SQLite holds less after, never more.
+  db.release_memory()
+  debug_assert(sqlite_memory_now().used <= sq.used, "released")
+  db.close()
+  db.release_memory()
+  let zero = zero_sqlite_memory()
+  debug_assert(zero.used == 0L && zero.conns == 0L, "none sampled: zeros")
+}
+
+test "Db::rest lets go of an idle connection's schema and keeps it as it was set" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/db-rest-" + host_shim::pid().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  let path = dir + "/s.db"
+  let ok = fn(r : Result[Unit, sql_db::SqlError], at : String) -> Unit { match r { Ok(_) => (); Err(e) => panic(at + ": " + e.message) } }
+  let count = fn(d : sql_db::Db, sql : String) -> Int {
+    match d.first(sql, []) { Ok(Some(r)) => sql_db::row_int(r, "n"); Ok(None) => panic("no row: " + sql); Err(e) => panic(sql + ": " + e.message) }
+  }
+  let writer = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic("create: " + e.message) }
+  ok(writer.exec("PRAGMA journal_mode = WAL; CREATE TABLE t(x INTEGER); CREATE TABLE u(x INTEGER)"), "tables")
+  for i in 0..<400 {
+    ok(writer.exec("CREATE TRIGGER g" + i.to_string() + " AFTER INSERT ON t WHEN NEW.x = " + (i + 1000).to_string() + " BEGIN INSERT INTO u SELECT NEW.x + count(*) FROM u WHERE x > NEW.x AND x < " + i.to_string() + "; END"), "trigger")
+  }
+  ok(writer.exec("INSERT INTO t VALUES (1), (2)"), "rows")
+  let stop = sql_db::stop_word()
+  let r = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic("attach: " + e.message) }
+  ok(r.set_read_pragmas(query_only=true), "read pragmas")
+  debug_assert(r.stop_on(stop), "stop word")
+  ok(r.exec("PRAGMA query_only = OFF; CREATE TEMP TABLE mine(x); INSERT INTO mine VALUES (5); PRAGMA query_only = ON"), "temp table")
+  debug_assert(count(r, "SELECT count(*) AS n FROM t") == 2, "read")
+  let token = r.conn_token()
+  let settings = fn() -> (Int, Int, Int) {
+    (count(r, "SELECT query_only AS n FROM pragma_query_only"), count(r, "SELECT timeout AS n FROM pragma_busy_timeout"), count(r, "SELECT cache_size AS n FROM pragma_cache_size"))
+  }
+  let set = settings()
+  debug_assert(set.0 == 1 && set.2 == -16384, "read pragmas: " + set.0.to_string() + ", " + set.2.to_string())
+  let rested = fn(at : String, held : Bool) -> Int64 {
+    let before = sqlite_ffi::db_memory_used()
+    r.rest()
+    let gone = before - sqlite_ffi::db_memory_used()
+    debug_assert(if held { gone < 200000L } else { gone > 400000L }, at + ": let go of " + gone.to_string())
+    gone
+  }
+  // In a transaction its pages alone go, and it reads on as it stood.
+  ok(r.exec("BEGIN"), "begin")
+  debug_assert(count(r, "SELECT count(*) AS n FROM t") == 2, "in it")
+  let _ = rested("in a transaction", true)
+  ok(writer.exec("INSERT INTO t VALUES (3)"), "written beside it")
+  debug_assert(count(r, "SELECT count(*) AS n FROM t") == 2, "its snapshot")
+  ok(r.exec("COMMIT"), "commit")
+  debug_assert(count(r, "SELECT count(*) AS n FROM t") == 3, "after it")
+  let gone = rested("idle", false)
+  // Resting again finds nothing; the first statement reads the schema again, counted at once.
+  let low = sqlite_ffi::db_memory_used()
+  r.rest()
+  debug_assert(sqlite_ffi::db_memory_used() <= low, "twice")
+  ok(writer.exec("ALTER TABLE t ADD COLUMN y INTEGER DEFAULT 4; INSERT INTO t(x) VALUES (4)"), "schema changed meanwhile")
+  debug_assert(count(r, "SELECT sum(y) AS n FROM t") == 16, "reads the schema as it is now")
+  debug_assert(sqlite_ffi::db_memory_used() - low > gone / 2L, "back in the count")
+  debug_assert(count(r, "SELECT x AS n FROM mine") == 5, "its temporary table")
+  debug_assert(r.conn_token() == token && !r.is_closed(), "the same connection")
+  debug_assert(settings() == set, "its settings")
+  r.rest()
+  debug_assert(r.exec("INSERT INTO t(x) VALUES (9)") is Err(_), "still writes nothing")
+  r.rest()
+  sql_db::stop_word_say(stop)
+  debug_assert(r.first("SELECT count(*) AS n FROM t", []) is Err(_), "still stopped by its word")
+  r.rest()
+  r.close()
+  r.rest()
+  // The writer rests too, its triggers standing.
+  writer.rest()
+  ok(writer.exec("INSERT INTO t(x) VALUES (1000)"), "written after a rest")
+  debug_assert(count(writer, "SELECT count(*) AS n FROM u") == 1, "its trigger ran")
+  writer.close()
+  for end in ["", "-wal", "-shm"] { let _ = station_sys::unlink(path + end) }
+  let _ = station_sys::rmdir(dir)
+}
+
+test "self-memory action: a sample that did something has one line, one that did nothing none" {
+  let none = host_upkeep::SelfMemVerdict::{ trimmed: None, evicted_warm: None, handover: None, front: None }
+  let line = fn(verdict : host_upkeep::SelfMemVerdict, failed : Bool, known_total : Int64) -> String {
+    match self_memory_action(verdict, failed, failed, known_total, 16L * host_upkeep::SELF_MEM_GIB, (11L, 12L), 13L, "high") { Some(f) => base_codec::json_stringify(base_codec::json_obj(f)); None => "" }
+  }
+  // (a front over its limit with no launcher to ask, `said`: nothing was done)
+  debug_assert(line(none, false, 1L) == "" && line(host_upkeep::SelfMemVerdict::{ ..none, front: Some("said") }, false, 1L) == "", "nothing done")
+  let trimmed = line(host_upkeep::SelfMemVerdict::{ ..none, trimmed: Some(0), evicted_warm: Some(2) }, false, 1L)
+  debug_assert(trimmed == "{\"action\":\"trim,evict_warm\",\"totalBytes\":17179869184,\"totalAssumed\":false,\"rssBytes\":11,\"footprintBytes\":12,\"childrenBytes\":13,\"softBytes\":3435973836,\"hardBytes\":5153960755,\"pressure\":\"high\"}", trimmed)
+  let failed = line(host_upkeep::SelfMemVerdict::{ ..none, handover: Some("asked"), front: Some("asked") }, true, 0L)
+  debug_assert(failed.contains("\"action\":\"restart_front_failed,handover_failed\"") && failed.contains("\"totalAssumed\":true"), failed)
 }

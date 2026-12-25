@@ -9,6 +9,7 @@ import "sqlite_shell"
 
 fn lifetime_db(rt : effect::Runtime, name : String) -> sql::Sql {
   let shell = sqlite_shell::SqliteShell::new(rt)
+  shell.seed_empty_account(name)
   match store::open_account_db(shell.sh, name) {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic(e.message)

@@ -1,0 +1,106 @@
+// A chat asked to move while another moves waits for its turn (move_queue.pion): never refused as one already moving.
+
+import "base_codec"
+import "host_upkeep"
+import "station_sys"
+
+fn mq_move(m : MoveHandle, item : String, wait_done? : Channel[String]) -> Int {
+  let turn = MoveTurn::Go("st-b","Birch","ws","chats",item,"lin@example.com",false,false,wait_done,false,"without",false,true,[])
+  let q = QueuedMove::{data:station_sys::tmpdir() + "/move-queue-test",ws:"ws",item,to:"st-b",to_name:"Birch",turn,wait_done,cut:"cut"}
+  m.take_or_queue(w18s_en_words(),q,[item]).status
+}
+
+fn mq_stage(m : MoveHandle, item : String) -> String {
+  for c in m.shown.chats_json("ws",false) {
+    for s in values(prop(c,"sessions")) { if s is Str(k) && k == item { return field(c,"stage") } }
+  }
+  "none"
+}
+
+// The item of the turn the mover would run next.
+fn mq_next(m : MoveHandle) -> String {
+  match m.turns.try_recv() { Ok(Some(Go(_,_,_,_,item,_,_,_,_,_,_,_,_,_))) => item; Ok(Some(_)) => "other"; _ => "" }
+}
+
+test "move queue: a second chat waits its turn and begins as the one before it ends" (w : World) {
+  station_sys::set_world(w)
+  let m = idle_mover()
+  debug_assert(mq_move(m,"k1") == 202 && mq_next(m) == "k1","the first runs at once")
+  debug_assert(mq_move(m,"k2") == 202 && mq_move(m,"k3") == 202,"the next are taken too")
+  debug_assert(mq_next(m) == "","and none runs beside it")
+  debug_assert(mq_stage(m,"k2") == "queued" && mq_stage(m,"k3") == "queued","said waiting")
+  debug_assert(mq_move(m,"k1") == 409 && mq_move(m,"k2") == 409,"one moving or waiting is not taken twice")
+  m.shown.forget_asked("ws")
+  m.release_turn()
+  debug_assert(mq_next(m) == "k2" && mq_stage(m,"k2") == "begin" && mq_stage(m,"k3") == "queued","in the order asked")
+  m.shown.forget_asked("ws")
+  m.release_turn()
+  debug_assert(mq_next(m) == "k3","then the last")
+  m.shown.forget_asked("ws")
+  m.release_turn()
+  debug_assert(mq_next(m) == "" && m.take("ws"),"and the mover is free")
+}
+
+test "move queue: stopping a chat that waits takes it out and leaves the running one alone" (w : World) {
+  station_sys::set_world(w)
+  let m = idle_mover()
+  let lang = w18s_en_words()
+  let told : Channel[String] = Channel::new(1)
+  debug_assert(mq_move(m,"k1") == 202 && mq_next(m) == "k1","one runs")
+  debug_assert(mq_move(m,"k2",wait_done=told) == 202,"one waits")
+  debug_assert(m.stop_reply(lang,"ws","lin@example.com",item="k2").status == 200,"stopped")
+  debug_assert(mq_stage(m,"k2") == "none" && !m.stopping(),"gone, the running one goes on")
+  debug_assert(told.try_recv() is Ok(Some(s)) && s.contains("\"stopped\""),"who waited for it is told")
+  debug_assert(m.stop_reply(lang,"ws","lin@example.com",item="k2").status == 409 && !m.stopping(),"a chat that does not move stops nothing")
+  debug_assert(m.stop_reply(lang,"ws","lin@example.com",item="k1").status == 200 && m.stopping(),"the running one by its name")
+  m.shown.forget_asked("ws")
+  m.release_turn()
+  debug_assert(mq_next(m) == "","nothing left")
+}
+
+test "move queue: a stop naming a chat never ends the turn of another workspace, nor of a chat that went before it" (w : World) {
+  station_sys::set_world(w)
+  let m = idle_mover()
+  let lang = w18s_en_words()
+  if mq_move(m,"k1") != 202 || mq_next(m) != "k1" { panic("one runs") }
+  // (gone already, its show still owed; and one of another workspace waiting)
+  m.shown.asked_at("h-gone","show","ws","st2","Cedar",["gone"])
+  m.shown.asked_at("queued:far","queued","ws-2","st2","Cedar",["far"])
+  if m.stop_reply(lang,"ws","lin@example.com",item="gone").status != 409 || m.stopping() { panic("one that went stops nothing") }
+  if m.stop_reply(lang,"ws","lin@example.com",item="far").status != 409 || m.stopping() { panic("another workspace's stops nothing here") }
+  if m.stop_reply(lang,"ws","lin@example.com",item="k1").status != 200 || !m.stopping() { panic("the one that runs stops") }
+}
+
+test "move queue: it is bounded, and one that waited keeps its workspace" (w : World) {
+  station_sys::set_world(w)
+  let m = idle_mover()
+  debug_assert(mq_move(m,"k0") == 202 && mq_next(m) == "k0","one runs")
+  for i in 0..<MOVE_QUEUE_MOST { debug_assert(mq_move(m,"q" + i.to_string()) == 202,"waits") }
+  debug_assert(mq_move(m,"more") == 409 && mq_stage(m,"more") == "none","full")
+  debug_assert(m.stop_reply(w18s_en_words(),"ws-2","sam@example.com",item="q1").status == 409 && mq_stage(m,"q1") == "queued","another workspace stops none of it")
+}
+
+test "move queue: stop without item clears queued items for the same workspace only" (w : World) {
+  station_sys::set_world(w)
+  let m = idle_mover()
+  let lang = w18s_en_words()
+  let ch2 : Channel[String] = Channel::new(1)
+  let ch_other : Channel[String] = Channel::new(1)
+  debug_assert(mq_move(m,"k1") == 202 && mq_next(m) == "k1","k1 runs")
+  debug_assert(mq_move(m,"k2",wait_done=ch2) == 202,"k2 waits in ws")
+  let other_turn = MoveTurn::Go("st-b","Birch","ws-2","chats","other","sam@example.com",false,false,Some(ch_other),false,"without",false,true,[])
+  let other_q = QueuedMove::{data:station_sys::tmpdir() + "/move-queue-test",ws:"ws-2",item:"other",to:"st-b",to_name:"Birch",turn:other_turn,wait_done:Some(ch_other),cut:"cut"}
+  debug_assert(m.take_or_queue(lang,other_q,["other"]).status == 202,"other waits in ws-2")
+  // stop_reply without item drops k2, stops k1, leaves ws-2's queued item intact.
+  debug_assert(m.stop_reply(lang,"ws","lin@example.com").status == 200,"stop ws")
+  debug_assert(m.stopping(),"k1 turn marked stopping")
+  debug_assert(mq_stage(m,"k2") == "none","k2 cleared")
+  debug_assert(ch2.try_recv() is Ok(Some(s)) && s.contains("\"stopped\""),"k2 waiter notified")
+  // stop_tool for ws-2 (which has only a queued item while ws holds the turn) succeeds and drops ws-2's queue.
+  debug_assert(m.stop_tool(lang,"ws-2","s-2") is Ok(_),"stop_tool clears ws-2 queue")
+  debug_assert(ch_other.try_recv() is Ok(Some(s)) && s.contains("\"stopped\""),"ws-2 waiter notified")
+  debug_assert(m.stop_tool(lang,"ws-2","s-2") is Err(_),"nothing left in ws-2")
+  m.shown.forget_asked("ws")
+  m.release_turn()
+  debug_assert(mq_next(m) == "","no queued move started after stop")
+}

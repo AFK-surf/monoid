@@ -1,5 +1,7 @@
+import "station_sys"
 import "base_codec"
 import "connects_proto"
+import "host_runtime"
 
 fn slack_test_http_post_head(
   url : String,
@@ -72,7 +74,6 @@ test "parity(slack-routes): auth.test invalid_auth records exact error, stops re
   debug_assert(stopped == 1, "stop reconnect callback fired once")
   debug_assert(rec.status is connects_proto::ConnectStatusKind::StoppedAuth, "status is StoppedAuth")
   debug_assert(rec.last_error == Some("slack auth.test: invalid_auth"), "exact error preserved")
-  debug_assert(!rec.should_reconnect(), "should_reconnect is false after fatal auth")
 }
 
 test "parity(slack-routes): slack_apply_auth_failure updates ChannelRecord and signals on_change (overview_dirty)" {
@@ -83,7 +84,7 @@ test "parity(slack-routes): slack_apply_auth_failure updates ChannelRecord and s
     "xoxb-broken",
     "http://127.0.0.1",
   )
-  let on_change : Channel[Bool] = Channel::new(4)
+  let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(4)
   let mut stopped = 0
   let fatal = slack_apply_auth_failure(
     fn(ev : SocketEvent) -> Bool { rec.on_socket_event(ev, fn() -> Unit { stopped = stopped + 1 }) },
@@ -101,7 +102,8 @@ test "parity(slack-routes): slack_apply_auth_failure updates ChannelRecord and s
   debug_assert(rec.last_error == Some("slack auth.test: invalid_auth"), "exact error preserved")
 }
 
-test "parity(slack-routes): slack_auth_test_loop returns naturally after 1 invalid_auth over loopback HTTP" {
+test "parity(slack-routes): slack_auth_test_loop returns naturally after 1 invalid_auth over loopback HTTP" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-slack-auth-loop-" + station_sys::random_hex(6).unwrap_or("0")
   debug_assert(station_sys::mkdir_p(dir), "mkdir fake slack dir")
   let script_path = dir + "/fake_slack.py"
@@ -163,7 +165,7 @@ test "parity(slack-routes): slack_auth_test_loop returns naturally after 1 inval
 
   let base = "http://127.0.0.1:" + port
   let rec = ChannelRecord::new("broken", connects_proto::ConnectKind::Slack, true, "xoxb-broken", base)
-  let on_change : Channel[Bool] = Channel::new(4)
+  let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(4)
   let stop = host_runtime::CancelToken::new()
   let mut stopped = 0
   let mut slept = 0
@@ -213,12 +215,11 @@ test "parity(slack-routes): slack_auth_test_loop returns naturally after 1 inval
   debug_assert(dirty, "fatal auth.test must notify on_change (overview_dirty)")
   debug_assert(rec.status is connects_proto::ConnectStatusKind::StoppedAuth, "status is StoppedAuth")
   debug_assert(rec.last_error == Some("slack auth.test: invalid_auth"), "exact error preserved")
-  debug_assert(!rec.should_reconnect(), "should_reconnect is false after fatal auth")
 }
 
 test "parity(slack-routes): slack_auth_test_loop preserves escalated backoff across transient auth retries for outer reconnect loop" {
   let rec = ChannelRecord::new("retry-c", connects_proto::ConnectKind::Slack, true, "xoxb-r", "http://127.0.0.1")
-  let on_change : Channel[Bool] = Channel::new(8)
+  let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(8)
   let stop = host_runtime::CancelToken::new()
   let slept1 : Array[Int64] = []
   let mut call1 = 0

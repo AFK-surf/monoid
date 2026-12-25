@@ -1,3 +1,4 @@
+import "comma_ui"
 import "headless"
 import "motion"
 import "signals"
@@ -27,36 +28,36 @@ pub fn chooser_button_node(parent : view::View, words : () -> String, choices : 
   let open = menu.open
   let by_key = menu.by_key
   let height = button_height()
-  let b = headless::disclosure(made_for=loc, parent, words, fn() { open.get() }, fn(v) {
+  let toggle = fn(v : view::View) {
     by_key.v = v.focus_shown()
     open.set(!open.untracked())
-  }, fn(v, _) {
+  }
+  let padx = if card_words { card_foot_words_in(height) } else { button_padx }
+  let padding = (padx, 2.0, padx, 2.0)
+  let comma_made = comma_look_set.untracked()
+  let hand = motion::NodeWay::new(if open.untracked() { 1.0 } else { 0.0 })
+  let ground = fn() {
+    let t = theme()
+    if comma_made && comma_look() {
+      comma_ui::chooser_trigger_ground(hand.shown(parent), rest=t.p.canvas, lit_bg=if t.dark { t.p.raised } else { t.p.paper })
+    } else {
+      alpha(t.p.hover, hand.shown(parent))
+    }
+  }
+  let body = fn(v : view::View, _d : headless::Disclosure) {
     let lit = fn() { lit_node(v) || open.get() }
-    let hand = motion::NodeWay::new(if signals::untracked(lit) { 1.0 } else { 0.0 })
+    if signals::untracked(lit) && !open.untracked() { hand.put(1.0) }
     v.reacts(lit, fn(on) { hand.go_ms(v, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/chooser_button_node.pion@ui") })
     let ink = fn() { if lit() { theme().p.text } else { theme().p.muted } }
-    let padx = if card_words { card_foot_words_in(height) } else { button_padx }
-    let comma_made = comma_look_set.untracked()
-    v
-    .row(.Is(true), loc="src/controls/chooser_button_node.pion@ui")
-    .min_height(.Is(Some(height)), loc="src/controls/chooser_button_node.pion@ui")
-    .padding(.Is((padx, 2.0, padx, 2.0)), loc="src/controls/chooser_button_node.pion@ui")
+    v.min_height(.Is(Some(height)), loc="src/controls/chooser_button_node.pion@ui")
     .lies_along(.Is(.Middle), loc="src/controls/chooser_button_node.pion@ui")
-    .lines_up(.Is(Some(.Middle)), loc="src/controls/chooser_button_node.pion@ui")
-    .radius(.Is(if comma_made { comma_control_corner } else { 1.0e6 }), loc="src/controls/chooser_button_node.pion@ui")
-    .ground(.By(fn() {
-      let t = theme()
-      if comma_made && comma_look() {
-        mix(if t.dark { t.p.raised } else { t.p.paper }, hand.shown(v), t.p.canvas)
-      } else {
-        alpha(t.p.hover, hand.shown(v))
-      }
-    }), loc="src/controls/chooser_button_node.pion@ui")
     |> ignore
-    if comma_made {
-      v
-      .edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/chooser_button_node.pion@ui")
-      .shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/chooser_button_node.pion@ui")
+    if !comma_made {
+      v.row(.Is(true), loc="src/controls/chooser_button_node.pion@ui")
+      .padding(.Is(padding), loc="src/controls/chooser_button_node.pion@ui")
+      .lines_up(.Is(Some(.Middle)), loc="src/controls/chooser_button_node.pion@ui")
+      .radius(.Is(1.0e6), loc="src/controls/chooser_button_node.pion@ui")
+      .ground(.By(ground), loc="src/controls/chooser_button_node.pion@ui")
       |> ignore
     }
     menu.keys(v, fn() { true }, fn() {
@@ -77,17 +78,21 @@ pub fn chooser_button_node(parent : view::View, words : () -> String, choices : 
       |> ignore
       // (its chevron after its words, the gap a button's between them, laid out by its ink: button's end_icon)
       lv.box(fn(g) { g.width(.By(fn() { Some(if theme().touch { 8.0 } else { 6.0 }) }), loc="src/controls/chooser_button_node.pion@ui") |> ignore }, loc="src/controls/chooser_button_node.pion@ui") |> ignore
-      let (ink_l, ink_r) = match icon_numbers("chevron-down") {
-        Some(d) => ui::shapes_ink_in(icon_shapes(d, button_icon / 24.0, 0x000000FFL), button_icon)
-        Option::None => (0.0, 0.0)
-      }
+      let (ink_l, ink_r) = icon_ink_in("chevron-down", button_icon)
       icon_node(lv, "chevron-down", button_icon, .By(ink), loc="src/controls/chooser_button_node.pion@ui").margin(.Is((-ink_l, 0.0, -ink_r, 0.0)), loc="src/controls/chooser_button_node.pion@ui") |> ignore
     }, loc="src/controls/chooser_button_node.pion@ui")
     // (its words changed: its ground from the shape it had, its words and chevron from where they were, together)
     let m = button_moves_for(v, words)
     m.reshapes(v)
     m.moves_with(lead, centered=true)
-  }, loc="src/controls/chooser_button_node.pion@ui")
+  }
+  let b = if comma_made {
+    comma_ui::dropdown_trigger_node(parent, words, fn() { open.get() }, toggle, padding=padding, gap=0.0,
+      radius=comma_control_corner, ground=ground, edge=fn() { surface_outline(width=comma_control_edge_w) },
+      shadow=control_shadow, cursor=false, focus_ring=false, loc=loc, body)
+  } else {
+    headless::disclosure(made_for=loc, parent, words, fn() { open.get() }, toggle, body, loc="src/controls/chooser_button_node.pion@ui")
+  }
   // (its menu made as it opens, in the layer, living as long as the choice does: ChooserMenu::menu)
   menu_drag_button(b, side=side, presented=false, count=fn() { choices().length() }) |> ignore
   menu.menu(b, choices, chosen, choose, side, true, loc=loc)

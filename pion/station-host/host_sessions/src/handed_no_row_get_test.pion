@@ -1,0 +1,228 @@
+// IM zero-file handovers leave `handed:<ws>` sessions without a `handed_over` row so pre-handover history stays
+// readable only on the source station. GET/HEAD must pass `unseen_path`, `sees_thread_of(..., include_handed_no_row=true)`,
+// `thread_of`, and `session_page`; phase-2 rows (with `handed_over`), all writes, other workspaces, `coming:`, and
+// `retired:` must remain refused.
+
+import "base_codec"
+import "builders_core"
+import "readops_core"
+import "readops_views"
+import "sql_db"
+import "station_store"
+
+fn hnr_db() -> sql_db::Db {
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(read_indexes(db).is_ok(), "read_indexes")
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,title,runtime,profile,workspace,token,created_at,last_active_at,ws,model) VALUES" +
+      "('s-active','ember','s-active','Active','claude','p','.','t1',10,100,'ws-alpha','opus')," +
+      "('s-handed-row','ember','s-handed-row','Phase2 Handed','claude','p','.','t2',20,90,'handed:ws-alpha','sonnet')," +
+      "('s-handed-norow','ember','s-handed-norow','IM Zero File Handed','claude','p','.','t3',25,85,'handed:ws-alpha','sonnet')," +
+      "('s-other-norow','ember','s-other-norow','Beta Handed','claude','p','.','t4',30,80,'handed:ws-beta','sonnet')," +
+      "('s-coming','ember','s-coming','Coming Alpha','claude','p','.','t5',35,75,'coming:ws-alpha','opus')," +
+      "('s-retired','ember','s-retired','Retired Alpha','claude','p','.','t6',40,70,'retired:ws-alpha','opus')",
+      [],
+    ).is_ok(),
+    "insert sessions",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES" +
+      "(1,'chat','CHAT','1','Active',10,'s-active')," +
+      "(2,'chat','CHAT','2','Phase2 Handed',20,'s-handed-row')," +
+      "(3,'chat','CHAT','3','IM Zero File Handed',25,'s-handed-norow')," +
+      "(4,'chat','CHAT','4','Beta Handed',30,'s-other-norow')," +
+      "(5,'chat','CHAT','5','Coming Alpha',35,'s-coming')," +
+      "(6,'chat','CHAT','6','Retired Alpha',40,'s-retired')",
+      [],
+    ).is_ok(),
+    "insert threads",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES" +
+      "(1,'s-active','ember',10)," +
+      "(2,'s-handed-row','ember',20)," +
+      "(3,'s-handed-norow','ember',25)," +
+      "(4,'s-other-norow','ember',30)," +
+      "(5,'s-coming','ember',35)," +
+      "(6,'s-retired','ember',40)",
+      [],
+    ).is_ok(),
+    "insert thread_sessions",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('s-handed-row','st-target','ws-alpha',2,99,50)",
+      [],
+    ).is_ok(),
+    "insert handed_over",
+  )
+  jpi_prepare_cc(db, "s-handed-norow")
+  db
+}
+
+fn hnr_viewer_json(ws : String, home : Bool) -> base_codec::Json {
+  base_codec::json_obj([
+    ("email", base_codec::json_str("alice@example.com")),
+    ("workspace", base_codec::json_str(ws)),
+    ("home", base_codec::json_bool(home)),
+    ("scopes", base_codec::json_arr([base_codec::json_str("write")])),
+  ])
+}
+
+fn hnr_read_err_status(e : readops_core::ReadError) -> Int {
+  match e {
+    readops_core::ReadError::Refused(code, _) => code
+    readops_core::ReadError::RefusedCoded(code, _, _) => code
+    _ => -1
+  }
+}
+
+test "handed_no_row: unseen_path allows GET/HEAD only for own handed:<ws> without handed_over row" {
+  let db = hnr_db()
+  let v_alpha = ch_test_viewer("ws-alpha", false)
+  let v_beta = ch_test_viewer("ws-beta", false)
+  let moved = fn() -> String { "moved" }
+
+  // Own handed:<ws> with NO handed_over row: GET/HEAD pass (session, thread, entries, +id).
+  for pair in [
+    ("GET", "/sessions/s-handed-norow"),
+    ("HEAD", "/sessions/s-handed-norow"),
+    ("GET", "/threads/3"),
+    ("GET", "/threads/3/entries"),
+    ("GET", "/threads/+3/entries"),
+  ] {
+    debug_assert(unseen_path(db, v_alpha, pair.0, pair.1, moved).is_none(), "allow " + pair.0 + " " + pair.1)
+  }
+
+  // Writes stay refused (404 when no handed_over row).
+  for pair in [
+    ("POST", "/threads/3/messages"),
+    ("PUT", "/threads/3/read"),
+    ("PUT", "/sessions/s-handed-norow/pin"),
+    ("DELETE", "/sessions/s-handed-norow/pin"),
+  ] {
+    match unseen_path(db, v_alpha, pair.0, pair.1, moved) {
+      Some(r) => debug_assert(r.status == 404, "refuse write " + pair.0 + " " + pair.1)
+      None => panic("write must be refused: " + pair.0 + " " + pair.1)
+    }
+  }
+
+  // Phase-2 row (WITH handed_over row): GET/HEAD still 404, writes still 409 moved.
+  for path in ["/sessions/s-handed-row", "/threads/2", "/threads/2/entries"] {
+    match unseen_path(db, v_alpha, "GET", path, moved) {
+      Some(r) => debug_assert(r.status == 404, "phase2 GET 404: " + path)
+      None => panic("phase2 GET must stay 404: " + path)
+    }
+  }
+  match unseen_path(db, v_alpha, "PUT", "/sessions/s-handed-row/pin", moved) {
+    Some(r) => debug_assert(r.status == 409, "phase2 write 409")
+    None => panic("phase2 write must stay 409")
+  }
+
+  // Other workspace, coming:, retired:, and jobs stay 404.
+  for pair in [
+    (v_beta, "/sessions/s-handed-norow"),
+    (v_beta, "/threads/3"),
+    (v_alpha, "/sessions/s-other-norow"),
+    (v_alpha, "/threads/4"),
+    (v_alpha, "/sessions/s-coming"),
+    (v_alpha, "/threads/5"),
+    (v_alpha, "/sessions/s-retired"),
+    (v_alpha, "/threads/6"),
+  ] {
+    match unseen_path(db, pair.0, "GET", pair.1, moved) {
+      Some(r) => debug_assert(r.status == 404, "isolated 404: " + pair.1)
+      None => panic("must stay 404: " + pair.1)
+    }
+  }
+
+  // Malformed "+-3" must stay 404.
+  match unseen_path(db, v_alpha, "GET", "/threads/+-3/entries", moved) {
+    Some(r) => debug_assert(r.status == 404, "malformed +-3 404")
+    None => panic("+-3 must stay 404")
+  }
+
+  // Missing handed_over table treats own handed:<ws> as having no row.
+  debug_assert(db.run("DROP TABLE handed_over", []).is_ok(), "drop handed_over")
+  debug_assert(unseen_path(db, v_alpha, "GET", "/sessions/s-handed-norow", moved).is_none(), "no table GET session allowed")
+  debug_assert(unseen_path(db, v_alpha, "GET", "/threads/3/entries", moved).is_none(), "no table GET thread allowed")
+  match unseen_path(db, v_alpha, "GET", "/sessions/s-other-norow", moved) {
+    Some(r) => debug_assert(r.status == 404, "no table other ws still 404")
+    None => panic("no table other ws must stay 404")
+  }
+
+  // Corrupt/non-missing handed_over lookup fails closed (view replaces table with error? No: rename + view with wrong column).
+  debug_assert(db.run("CREATE TABLE handed_over(wrong INTEGER)", []).is_ok(), "bad handed_over schema")
+  match unseen_path(db, v_alpha, "GET", "/sessions/s-handed-norow", moved) {
+    Some(r) => debug_assert(r.status == 404, "sql error fails closed")
+    None => panic("sql error must fail closed")
+  }
+}
+
+test "handed_no_row: readops_views allows thread_of/session_page only for own handed:<ws> without row" {
+  let db = hnr_db()
+  let v_alpha = hnr_viewer_json("ws-alpha", false)
+  let v_beta = hnr_viewer_json("ws-beta", false)
+  let client = builders_core::ShellClient::new()
+  let sig = readops_core::ReadSignals::new()
+
+  // sees_thread_of default stays false (leaving chatmarks unchanged); opt-in returns true only for thread 3.
+  debug_assert(readops_views::sees_thread_of(db, v_alpha, base_codec::json_num(3.0)) is Ok(false), "default sees_thread_of stays false")
+  debug_assert(readops_views::sees_thread_of(db, v_alpha, base_codec::json_num(3.0), include_handed_no_row=true) is Ok(true), "opt-in thread 3 true")
+  debug_assert(readops_views::sees_thread_of(db, v_alpha, base_codec::json_num(2.0), include_handed_no_row=true) is Ok(false), "phase2 thread 2 false")
+  debug_assert(readops_views::sees_thread_of(db, v_beta, base_codec::json_num(3.0), include_handed_no_row=true) is Ok(false), "beta thread 3 false")
+  debug_assert(readops_views::sees_thread_of(db, v_alpha, base_codec::json_num(4.0), include_handed_no_row=true) is Ok(false), "other ws thread 4 false")
+  debug_assert(readops_views::sees_thread_of(db, v_alpha, base_codec::json_num(5.0), include_handed_no_row=true) is Ok(false), "coming thread 5 false")
+  debug_assert(readops_views::sees_thread_of(db, v_alpha, base_codec::json_num(6.0), include_handed_no_row=true) is Ok(false), "retired thread 6 false")
+
+  let ask_thread = fn(v : base_codec::Json, id : String) -> base_codec::Json {
+    base_codec::json_obj([("args", base_codec::json_obj([("viewer", v), ("id", base_codec::json_str(id))]))])
+  }
+  let ask_sess = fn(v : base_codec::Json, key : String) -> base_codec::Json {
+    base_codec::json_obj([("args", base_codec::json_obj([("viewer", v), ("key", base_codec::json_str(key))]))])
+  }
+
+  match readops_views::thread_of(db, client, "/no-dir", "/", ask_thread(v_alpha, "3")) {
+    Ok(_) => ()
+    Err(e) => panic("thread_of(3) failed: " + hnr_read_err_status(e).to_string() + " " + readops_core::read_error_message(e))
+  }
+  match readops_views::thread_of(db, client, "/no-dir", "/", ask_thread(v_alpha, "2")) {
+    Err(e) => debug_assert(hnr_read_err_status(e) == 404, "thread_of(2) 404")
+    Ok(_) => panic("thread_of(2) must be 404")
+  }
+  match readops_views::thread_of(db, client, "/no-dir", "/", ask_thread(v_beta, "3")) {
+    Err(e) => debug_assert(hnr_read_err_status(e) == 404, "thread_of(3) beta 404")
+    Ok(_) => panic("thread_of(3) beta must be 404")
+  }
+
+  match readops_views::session_page(db, client, "/no-dir", "/", sig, ask_sess(v_alpha, "s-handed-norow")) {
+    Ok(_) => ()
+    Err(e) => panic("session_page norow failed: " + hnr_read_err_status(e).to_string() + " " + readops_core::read_error_message(e))
+  }
+  match readops_views::session_page(db, client, "/no-dir", "/", sig, ask_sess(v_alpha, "s-handed-row")) {
+    Err(e) => debug_assert(hnr_read_err_status(e) == 404, "session_page phase2 404")
+    Ok(_) => panic("session_page phase2 must be 404")
+  }
+  match readops_views::session_page(db, client, "/no-dir", "/", sig, ask_sess(v_alpha, "s-other-norow")) {
+    Err(e) => debug_assert(hnr_read_err_status(e) == 404, "session_page other ws 404")
+    Ok(_) => panic("session_page other ws must be 404")
+  }
+  match readops_views::session_page(db, client, "/no-dir", "/", sig, ask_sess(v_alpha, "s-coming")) {
+    Err(e) => debug_assert(hnr_read_err_status(e) == 404, "session_page coming 404")
+    Ok(_) => panic("session_page coming must be 404")
+  }
+  match readops_views::session_page(db, client, "/no-dir", "/", sig, ask_sess(v_alpha, "s-retired")) {
+    Err(e) => debug_assert(hnr_read_err_status(e) == 404, "session_page retired 404")
+    Ok(_) => panic("session_page retired must be 404")
+  }
+
+  // Missing handed_over table allowed; bad schema fails closed.
+  debug_assert(db.run("DROP TABLE handed_over", []).is_ok(), "drop handed_over")
+  debug_assert(readops_views::session_page(db, client, "/no-dir", "/", sig, ask_sess(v_alpha, "s-handed-norow")) is Ok(_), "no table session_page ok")
+  debug_assert(db.run("CREATE TABLE handed_over(wrong INTEGER)", []).is_ok(), "bad handed_over schema")
+  debug_assert(readops_views::session_page(db, client, "/no-dir", "/", sig, ask_sess(v_alpha, "s-handed-norow")) is Err(_), "bad schema fails closed")
+}

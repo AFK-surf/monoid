@@ -1,0 +1,278 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn ma_check(ok : Bool, why : String) -> Unit {
+  if !ok {
+    panic(why)
+  }
+}
+
+fn ma_move_handle(dir : String) -> MoveHandle {
+  MoveHandle::{
+    asks: Channel::new(8),
+    peers: host_mesh::PeerQueue::new(),
+    turns: Channel::new(8),
+    state: Mutex::new(Map::new()),
+    share: None,
+    waiting: Mutex::new(Map::new()),
+    pending: Mutex::new(Map::new()),
+    logins: host_upkeep::MachineLogins::new(),
+    rosters: host_mesh::RosterLatch::new(),
+    exchanging: Mutex::new(Map::new()),
+    exchanging_waiter: Mutex::new(Map::new()),
+    unanswered: Mutex::new(Map::new()),
+    sizes: host_upkeep::MoveSizes::open(dir + "/sizes"),
+    sizes_wake: host_mesh::RosterLatch::new(), size_wake: host_mesh::RosterLatch::new(),
+    usage_wake: host_mesh::RosterLatch::new(),
+    usage_stop: AtomicInt::new(0),
+    usage_pending: Mutex::new([]),
+    held_plan: host_upkeep::HeldMovePlans::new(),
+    stop_token: host_runtime::CancelToken::new(),
+    leaving: host_runtime::CancelToken::new(),
+    once: host_mesh::OnceBook::new(),
+    move_off: AtomicInt::new(0),
+    turn_wait_ch: Mutex::new(Map::new()),
+    shown: MovingOut::new(),
+  }
+}
+
+test "move archived: owned_sessions_page_of_ws paginates live, archived, and empty-ws home sessions while excluding handed_over and reserved prefixes" {
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  ma_check(station_store::init_schema(db, wait_ms=1).is_ok(), "init_schema")
+  ma_check(
+    db.exec(
+      "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws, archived_at) VALUES " +
+      "('chat:01-live', 'chat', 'thread', 'claude', 'cc', '/w/1', 't1', 1, 1, 'w1', NULL)," +
+      "('chat:02-arch-null', 'chat', 'thread', 'claude', 'cc', '/w/2', 't2', 1, 1, NULL, 100)," +
+      "('chat:03-arch-empty', 'chat', 'thread', 'claude', 'cc', '/w/3', 't3', 1, 1, '', 101)," +
+      "('chat:04-live-empty', 'chat', 'thread', 'claude', 'cc', '/w/4', 't4', 1, 1, '', NULL)," +
+      "('chat:05-handed-row', 'chat', 'thread', 'claude', 'cc', '/w/5', 't5', 1, 1, 'w1', 102)," +
+      "('chat:06-handed-ws', 'chat', 'thread', 'claude', 'cc', '/w/6', 't6', 1, 1, 'handed:w1', 103)," +
+      "('chat:07-coming-ws', 'chat', 'thread', 'claude', 'cc', '/w/7', 't7', 1, 1, 'coming:w1', NULL)," +
+      "('chat:08-retired-ws', 'chat', 'thread', 'claude', 'cc', '/w/8', 't8', 1, 1, 'retired:w1', 104)," +
+      "('chat:09-other-ws', 'chat', 'thread', 'claude', 'cc', '/w/9', 't9', 1, 1, 'w2', 105);" +
+      "INSERT INTO handed_over (session, station, ws, thread, there, at) VALUES ('chat:05-handed-row', 'st-b', 'w1', 1, 1, 1);",
+    ).is_ok(),
+    "seed sessions",
+  )
+
+  // Paginate with limit=2 over home ws "w1".
+  let seen : Array[String] = []
+  let mut after = ""
+  while true {
+    let rows = match station_store::owned_sessions_page_of_ws(db, "w1", "w1", after, 2) { Ok(r) => r; Err(e) => panic(e.message) }
+    for r in rows {
+      let k = text_column(r, "key")
+      seen.push(k)
+      after = k
+    }
+    if rows.length() < 2 { break }
+  }
+  ma_check(seen.length() == 4, "expected 4 owned sessions in w1, got " + seen.length().to_string())
+  ma_check(seen[0] == "chat:01-live" && seen[1] == "chat:02-arch-null" && seen[2] == "chat:03-arch-empty" && seen[3] == "chat:04-live-empty", "unexpected order: " + seen.join(","))
+
+  // Non-home ws "w2" sees only its own archived session, never NULL or '' home sessions.
+  let w2_rows = match station_store::owned_sessions_page_of_ws(db, "w1", "w2", "", 10) { Ok(r) => r; Err(e) => panic(e.message) }
+  ma_check(w2_rows.length() == 1 && text_column(w2_rows[0], "key") == "chat:09-other-ws", "w2 must only see chat:09-other-ws")
+
+  // Reserved or empty ws arguments return empty safely.
+  for bad in ["", "handed:w1", "coming:w1", "retired:w1"] {
+    let bad_rows = match station_store::owned_sessions_page_of_ws(db, "w1", bad, "", 10) { Ok(r) => r; Err(e) => panic(e.message) }
+    ma_check(bad_rows.length() == 0, "reserved ws must return empty: " + bad)
+  }
+
+  db.close()
+}
+
+test "move archived: chats_in includes archived and empty-ws chats, deduplicates groups, and excludes handed_over" {
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  ma_check(station_store::init_schema(db, wait_ms=1).is_ok(), "init_schema")
+  ma_check(
+    db.exec(
+      "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws, archived_at, conv) VALUES " +
+      "('chat:arch-1', 'chat', 'thread', 'claude', 'cc', '/w/1', 't1', 1, 1, '', 200, NULL)," +
+      "('chat:grp-a', 'chat', 'thread', 'claude', 'cc', '/w/2', 't2', 1, 1, 'w1', 201, NULL)," +
+      "('chat:grp-b', 'chat', 'thread', 'claude', 'cc', '/w/3', 't3', 1, 1, 'w1', 202, 'chat:grp-a')," +
+      "('chat:gone', 'chat', 'thread', 'claude', 'cc', '/w/4', 't4', 1, 1, 'w1', 203, NULL)," +
+      "('chat:other', 'chat', 'thread', 'claude', 'cc', '/w/5', 't5', 1, 1, 'w2', 204, NULL);" +
+      "INSERT INTO handed_over (session, station, ws, thread, there, at) VALUES ('chat:gone', 'st-b', 'w1', 1, 1, 1);",
+    ).is_ok(),
+    "seed chats_in",
+  )
+
+  let chats = match chats_in(db, "w1", "w1") { Ok(xs) => xs; Err(e) => panic(e) }
+  ma_check(chats.length() == 2, "expected 2 deduplicated chats, got " + chats.join(","))
+  ma_check(chats.contains("chat:arch-1") && chats.contains("chat:grp-a"), "expected chat:arch-1 and chat:grp-a, got " + chats.join(","))
+  db.close()
+}
+
+test "move archived: archived-only workspace triggers move.accounts probe via has_owned_sessions_in_ws" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/move-arch-probe-" + host_upkeep::random_hex(6)
+  ma_check(station_sys::mkdir_p(dir), "mkdir")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  ma_check(station_store::init_schema(db, wait_ms=1).is_ok(), "init_schema")
+  ma_check(
+    db.exec(
+      "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws, archived_at) VALUES " +
+      "('chat:only-arch', 'chat', 'thread', 'codex', '', '/w/1', 't1', 1, 1, '', 300);",
+    ).is_ok(),
+    "seed archived-only ws",
+  )
+
+  let has_owned = has_owned_sessions_in_ws(db, "w1", "w1")
+  ma_check(has_owned, "has_owned_sessions_in_ws must see archived empty-ws session")
+
+  let mut asked = 0
+  let empty_cfg = base_codec::json_obj([("profiles", base_codec::json_arr([]))])
+  let (ans, err) = fetch_peer_accounts_with(
+    dir,
+    empty_cfg,
+    "st-a",
+    "st-pool",
+    fn(req : base_codec::Json) -> Result[base_codec::Json, String] {
+      asked = asked + 1
+      ma_check(field(req, "method") == "move.accounts", "method must be move.accounts")
+      Ok(base_codec::json_obj([
+        ("here", base_codec::json_obj([])),
+        ("hosts", base_codec::json_obj([])),
+        ("machines", base_codec::json_obj([])),
+        ("consoleOnly", base_codec::json_bool(true)),
+        ("consolePoolRuntimes", base_codec::json_arr([base_codec::json_str("claude")])),
+      ]))
+    },
+    probe_empty=has_owned,
+  )
+  ma_check(asked == 1 && err == "" && ans.is_some(), "archived-only workspace with zero profiles must still probe move.accounts")
+  db.close()
+  let _ = station_sys::unlink(dir + "/stillfail.db")
+}
+
+test "move archived: chats_here and chats_in_pages propagate DB errors and whole-move aborts with ConnectsResume" (w : World) {
+  station_sys::set_world(w)
+  let missing_dir = station_sys::tmpdir() + "/move-missing-db-" + host_upkeep::random_hex(6)
+  ma_check(chats_here(missing_dir, "w1", "w1") is Err(_), "chats_here must return Err when DB is missing")
+
+  // Page 1 returns full page (limit=2), page 2 fails: must return Err instead of partial Ok.
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  ma_check(station_store::init_schema(db, wait_ms=1).is_ok(), "init_schema")
+  let mut calls = 0
+  let page_res = chats_in_pages(db, 2, fn(after : String, _limit : Int) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+    calls = calls + 1
+    if calls == 1 {
+      ma_check(after == "", "first page starts at empty cursor")
+      let r1 : Map[String, base_codec::Json] = Map::new()
+      r1.set("key", base_codec::json_str("chat:p1"))
+      let r2 : Map[String, base_codec::Json] = Map::new()
+      r2.set("key", base_codec::json_str("chat:p2"))
+      Ok([r1, r2])
+    } else {
+      ma_check(after == "chat:p2", "second page advances cursor to chat:p2")
+      Err(sql_db::sql_error(5, "injected page 2 failure"))
+    }
+  })
+  match page_res {
+    Err(msg) => ma_check(msg.contains("injected page 2 failure"), "unexpected page 2 error: " + msg)
+    Ok(xs) => panic("chats_in_pages must not return partial Ok on page 2 failure: " + xs.join(","))
+  }
+  db.close()
+
+  // Whole-move scheduling path on chats_here failure: resumes paused connects, records chats failure, returns None.
+  let dir = station_sys::tmpdir() + "/move-whole-db-err-" + host_upkeep::random_hex(6)
+  ma_check(station_sys::mkdir_p(dir), "mkdir")
+  let h = ma_move_handle(dir)
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+  let box = match box_res { Ok(b) => b; Err(e) => panic("box: " + e) }
+  let paused : Map[String, String] = Map::new()
+  paused.set("sl-1", "tok-1")
+  let wait_ch : Channel[String] = Channel::new(1)
+  let resolved = h.resolve_scheduled_chat_keys(w, dir, box, "w1", "w1", "st-b", "lin@example.com", true, "", "", paused, [], Some(wait_ch))
+  ma_check(resolved.is_none(), "whole-move must abort before scheduler/move_rest when chats_here fails")
+  match box.try_recv() {
+    Ok(Some(Request::ConnectsResume)) => ()
+    _ => panic("paused connects must receive Request::ConnectsResume on chats_here failure")
+  }
+  let ended_raw = match wait_ch.recv() { Some(s) => s; None => panic("expected wait_done payload") }
+  let ended_j = match base_codec::json_parse(ended_raw) { Ok(j) => j; Err(e) => panic("parse ended: " + e) }
+  let fail_j = prop(ended_j, "failed")
+  ma_check(field(fail_j, "item") == "chats w1" && field(fail_j, "error") != "", "expected chats failure recorded: " + ended_raw)
+  let _ = station_sys::unlink(dir + "/move/turn.json")
+}
+
+test "move archived: connect_has_unmoved_chats covers archived sessions and blocks connect.take in move_rest" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/move-conn-arch-" + host_upkeep::random_hex(6)
+  ma_check(station_sys::mkdir_p(dir), "mkdir")
+  let cfg = "{\"profiles\":[],\"connects\":[{\"id\":\"sl-arch\",\"name\":\"Demo Slack\",\"kind\":\"slack\",\"mode\":\"routed\"}]}"
+  ma_check(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write cfg")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic("db: " + e.message) }
+  ma_check(station_store::init_schema(db, wait_ms=1).is_ok(), "init_schema")
+  ma_check(
+    db.exec(
+      "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws, archived_at) VALUES " +
+      "('chat:arch-null', 'sl-arch', 'thread', 'codex', '', '/w/1', 't1', 1, 1, NULL, 100)," +
+      "('chat:arch-empty', 'sl-empty-ws', 'thread', 'codex', '', '/w/2', 't2', 1, 1, '', 101)," +
+      "('chat:arch-handed', 'sl-handed', 'thread', 'codex', '', '/w/3', 't3', 1, 1, 'ws-1', 102)," +
+      "('chat:arch-other', 'sl-other', 'thread', 'codex', '', '/w/4', 't4', 1, 1, 'ws-2', 103);" +
+      "INSERT INTO handed_over (session, station, ws, thread, there, at) VALUES ('chat:arch-handed', 'st-b', 'ws-1', 1, 1, 1);",
+    ).is_ok(),
+    "seed connect archived sessions",
+  )
+  db.close()
+
+  // Unmoved archived sessions in home ws (NULL and '') must block connect move.
+  ma_check(connect_has_unmoved_chats(dir, "ws-1", "ws-1", "sl-arch") == Ok(true), "archived NULL home ws session blocks connect")
+  ma_check(connect_has_unmoved_chats(dir, "ws-1", "ws-1", "sl-empty-ws") == Ok(true), "archived empty home ws session blocks connect")
+  // Handed-over, cross-ws, and reserved-prefix ws return Ok(false).
+  ma_check(connect_has_unmoved_chats(dir, "ws-1", "ws-1", "sl-handed") == Ok(false), "handed_over archived session does not block connect")
+  ma_check(connect_has_unmoved_chats(dir, "ws-1", "ws-1", "sl-other") == Ok(false), "cross-ws archived session does not block connect")
+  for bad in ["", "handed:ws-1", "coming:ws-1", "retired:ws-1"] {
+    ma_check(connect_has_unmoved_chats(dir, "ws-1", bad, "sl-arch") == Ok(false), "reserved ws returns false: " + bad)
+  }
+
+  // move_rest refuses the unbound, threadless connect when refused contains an unmoved archived chat, with 0 connect.take calls.
+  let h = ma_move_handle(dir)
+  let plane = host_mesh::PlaneInbox::new()
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+  let box = match box_res { Ok(b) => b; Err(e) => panic("box: " + e) }
+  let console_ans = base_codec::json_obj([("consoleOnly", base_codec::json_bool(true))])
+  let refused : Array[base_codec::Json] = [
+    base_codec::json_obj([
+      ("item", base_codec::json_obj([("module", base_codec::json_str("chats")), ("id", base_codec::json_str("chat:arch-null"))])),
+      ("why", base_codec::json_str("refused by console pool")),
+    ]),
+  ]
+  let mut connect_take_calls = 0
+  scope(w, fn(s : Scope) -> Unit {
+    mco_spawn_plane(s, plane)
+    let r = h.move_rest(
+      w, dir, plane, box, "st-pool", "ws-1", Map::new(), [],
+      peer_accounts=Some(console_ans), peer_accounts_err="",
+      refused=refused,
+      peer_ask=Some(fn(req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] {
+        if field(req, "method") == "connect.take" {
+          connect_take_calls = connect_take_calls + 1
+        }
+        Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+      }),
+    )
+    ma_check(r is Null, "move_rest must not error when refusing connect: " + base_codec::json_stringify(r))
+    plane.input.close()
+  })
+  ma_check(connect_take_calls == 0, "connect.take must not be called for connect with unmoved archived chat")
+  let mut found_conn_refusal = false
+  for rf in refused {
+    let it = prop(rf, "item")
+    if field(it, "module") == "connects" && field(it, "id").starts_with("sl-arch") && field(rf, "why") == "connect still has chats that did not move" {
+      found_conn_refusal = true
+    }
+  }
+  ma_check(found_conn_refusal, "expected connect refusal for sl-arch in refused list")
+  let _ = station_sys::unlink(dir + "/stillfail.db")
+  let _ = station_sys::unlink(dir + "/config.json")
+}

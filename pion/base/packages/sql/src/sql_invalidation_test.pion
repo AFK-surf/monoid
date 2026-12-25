@@ -1,0 +1,400 @@
+// Regression tests for `table_generation` invalidation gaps in `sql.pion`.
+
+import "base_codec"
+import "effect"
+import "shell"
+
+test "savepoint control accepts plain names only and fails open on multi-statement or comments" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "acct"))
+  for plain in ["SAVEPOINT burst_1", "RELEASE SAVEPOINT burst_1"] {
+    db.page_bytes = 4096L
+    let before = db.table_generation("alpha")
+    let wal_before = db.wal_dirty_writes()
+    let _ = unwrap_sql(db.exec(plain))
+    if db.table_generation("alpha") != before || db.page_bytes != 4096L || db.wal_dirty_writes() != wal_before || !sql_tx_control(plain) {
+      panic("plain savepoint must preserve table_generation, page_bytes, and wal count: " + plain)
+    }
+  }
+  db.page_bytes = 4096L
+  let rb_wal = db.wal_dirty_writes()
+  let rb_gen = db.table_generation("alpha")
+  let _ = unwrap_sql(db.exec("ROLLBACK TO SAVEPOINT burst_1"))
+  if db.page_bytes != 4096L || db.wal_dirty_writes() != rb_wal || !sql_tx_control("ROLLBACK TO SAVEPOINT burst_1") || db.table_generation("alpha") <= rb_gen {
+    panic("plain ROLLBACK TO SAVEPOINT must preserve page_bytes/wal count and invalidate table_generation")
+  }
+  for bad in [
+    "SAVEPOINT ",
+    "SAVEPOINT 1x",
+    "SAVEPOINT \"x\"",
+    "SAVEPOINT x;",
+    "SAVEPOINT x; UPDATE alpha SET x = 1; RELEASE SAVEPOINT x",
+    "RELEASE SAVEPOINT x; UPDATE alpha SET x = 1",
+    "SAVEPOINT x; VACUUM",
+    "SAVEPOINT x -- comment",
+    "RELEASE SAVEPOINT x /* comment */",
+    "ROLLBACK TO SAVEPOINT x; VACUUM",
+  ] {
+    db.page_bytes = 4096L
+    let before_a = db.table_generation("alpha")
+    let before_b = db.table_generation("beta")
+    let wal_before = db.wal_dirty_writes()
+    if sql_tx_control(bad) {
+      panic("non-plain savepoint must not match sql_tx_control: " + bad)
+    }
+    let _ = unwrap_sql(db.exec(bad))
+    if db.table_generation("alpha") <= before_a || db.table_generation("beta") <= before_b || db.page_bytes != 0L || db.wal_dirty_writes() != wal_before + 1L {
+      panic("non-plain savepoint must invalidate all tables, clear page_bytes, and count wal write: " + bad)
+    }
+  }
+  db.close()
+}
+
+test "a table made by its one definition moves its own generation alone, any other statement every table's" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "acct"))
+  let made = fn(sql : String) -> (Bool, Bool) {
+    let (a, b) = (db.table_generation("alpha"), db.table_generation("beta"))
+    let _ = unwrap_sql(db.exec_statement(sql, false, new_table="alpha"))
+    (db.table_generation("alpha") > a, db.table_generation("beta") > b)
+  }
+  // (the schema moved: what was read of it, or watched, is read again; the rows of the other tables were not)
+  let schema = db.table_generation("sqlite_master")
+  let beta = db.table_generation("beta")
+  let _ = db.watch_table("sqlite_master", "schema", false)
+  let _ = db.watch_table("beta", "rows", false)
+  if made("CREATE TABLE IF NOT EXISTS alpha (x INTEGER)") != (true, false) { panic("its own generation alone") }
+  if db.table_generation("sqlite_master") <= schema || db.watched_since("sqlite_master", "schema", schema) is Some(_) { panic("the schema's too") }
+  if db.watched_since("beta", "rows", beta) is None { panic("another table's watch stands") }
+  for sql in [
+    "CREATE TABLE IF NOT EXISTS alpha (x INTEGER); UPDATE beta SET x = 1", "CREATE TABLE IF NOT EXISTS beta (x INTEGER)", "CREATE TABLE alpha (x INTEGER)", "DROP TABLE alpha",
+    "ALTER TABLE beta RENAME TO alpha", "CREATE TABLE IF NOT EXISTS alpha (x INTEGER) -- beta", "CREATE TABLE IF NOT EXISTS alpha (x /* beta */ INTEGER)",
+  ] {
+    if made(sql) != (true, true) { panic("every table's: " + sql) }
+  }
+  // (a table named otherwise than its plain name in small letters: no generation of its own is the one readers ask)
+  for name in ["", "main.alpha", "Alpha", "\"alpha\"", "[alpha]", "alpha beta", "1alpha", "sqlite_alpha"] {
+    let (a, b) = (db.table_generation("alpha"), db.table_generation("beta"))
+    let _ = unwrap_sql(db.exec_statement("CREATE TABLE IF NOT EXISTS " + name + " (x INTEGER)", false, new_table=name))
+    if db.table_generation("alpha") <= a || db.table_generation("beta") <= b { panic("every table's, named: " + name) }
+  }
+  db.close()
+}
+
+test "spaced or commented schema-qualified DML fails open while plain DML isolates target table" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "acct"))
+  for q in [
+    "UPDATE main . alpha SET x = 1",
+    "UPDATE main .alpha SET x = 1",
+    "UPDATE main /* note */ . alpha SET x = 1",
+    "INSERT INTO main -- c\n . alpha VALUES (1)",
+    "DELETE FROM main . alpha",
+    "INSERT INTO main \"alpha\" VALUES (1)",
+  ] {
+    let a0 = db.table_generation("alpha")
+    let b0 = db.table_generation("beta")
+    let _ = unwrap_sql(db.run(q))
+    if db.table_generation("alpha") <= a0 || db.table_generation("beta") <= b0 {
+      panic("qualified or commented DML must fail open across all tables: " + q)
+    }
+  }
+  for q in [
+    "UPDATE alpha SET x = 1",
+    "UPDATE alpha AS u SET x = 1",
+    "INSERT INTO alpha(k) VALUES (1)",
+    "INSERT INTO alpha (k) VALUES (1)",
+    "DELETE FROM alpha",
+    "DELETE FROM alpha WHERE k = 1",
+    "REPLACE INTO alpha VALUES (1)",
+  ] {
+    let a0 = db.table_generation("alpha")
+    let b0 = db.table_generation("beta")
+    let _ = unwrap_sql(db.run(q))
+    if db.table_generation("alpha") <= a0 || db.table_generation("beta") != b0 {
+      panic("plain single-table DML must isolate target table: " + q)
+    }
+  }
+  db.close()
+}
+
+test "Sql::failed advances any_table_gen only when tx actually rolled back and skips check_tx=false" {
+  let fail_tx = [false]
+  let in_tx = [false]
+  let sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let sql = match base_codec::json_get(args, "sql") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      if op == "sql.open" {
+        return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(9))]))
+      }
+      if op == "sql.inTransaction" {
+        if fail_tx[0] {
+          return shell::AskResult::Err(shell::ShellError::{ message: "tx probe failed" })
+        }
+        return shell::AskResult::Ok(base_codec::json_bool(in_tx[0]))
+      }
+      if (op == "sql.run" || op == "sql.exec" || op == "sql.all") && sql.contains("boom") {
+        if sql.contains("OR ROLLBACK") { in_tx[0] = false }
+        return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_CONSTRAINT: rollback" })
+      }
+      if op == "sql.exec" || op == "sql.all" || op == "sql.run" {
+        if sql.starts_with("BEGIN") || sql.starts_with("SAVEPOINT ") { in_tx[0] = true }
+        if sql == "COMMIT" || sql == "ROLLBACK" { in_tx[0] = false }
+      }
+      if op == "sql.all" {
+        return shell::AskResult::Ok(base_codec::json_arr([]))
+      }
+      shell::AskResult::Ok(base_codec::json_bool(true))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = unwrap_sql(Sql::open(sh, "failed_gen"))
+  // Autocommit SELECT failure and single-table DML failure do not bump any_table_gen.
+  let a_auto = db.table_generation("alpha")
+  let b_auto = db.table_generation("beta")
+  match db.all("SELECT * FROM boom") {
+    SqlResult::Ok(_) => panic("expected select failure")
+    SqlResult::Err(_) => ()
+  }
+  if db.table_generation("alpha") != a_auto || db.table_generation("beta") != b_auto {
+    panic("autocommit SELECT failure must not bump any_table_gen")
+  }
+  match db.run("UPDATE boom SET x = 1") {
+    SqlResult::Ok(_) => panic("expected dml failure")
+    SqlResult::Err(_) => ()
+  }
+  if db.table_generation("alpha") != a_auto || db.table_generation("beta") != b_auto {
+    panic("autocommit single-table DML failure must not bump unrelated table_generation")
+  }
+  // Autocommit DML with inline comment does not falsely bump unrelated table_generation.
+  let b_comment = db.table_generation("beta")
+  let _ = unwrap_sql(db.run("INSERT INTO alpha VALUES (1) /*same row*/"))
+  if db.tx_open || db.table_generation("beta") != b_comment {
+    panic("autocommit commented DML must not set tx_open or bump unrelated table_generation")
+  }
+  let a_comment_err = db.table_generation("alpha")
+  let b_comment_err = db.table_generation("beta")
+  match db.run("INSERT INTO boom VALUES (1) /*same row*/") {
+    SqlResult::Ok(_) => panic("expected commented autocommit failure")
+    SqlResult::Err(_) => ()
+  }
+  if db.tx_open || db.table_generation("alpha") != a_comment_err || db.table_generation("beta") != b_comment_err {
+    panic("autocommit commented DML failure must not set tx_open or bump unrelated table_generation")
+  }
+  // Explicit transaction via BEGIN IMMEDIATE: non-rollback error keeps tx open and does not bump any_table_gen.
+  let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
+  let gen_keep = db.table_generation("alpha")
+  match db.all("SELECT * FROM boom") {
+    SqlResult::Ok(_) => panic("expected select failure inside tx")
+    SqlResult::Err(_) => ()
+  }
+  if db.table_generation("alpha") != gen_keep {
+    panic("non-rollback SELECT failure inside tx must not bump any_table_gen")
+  }
+  // INSERT OR ROLLBACK inside tx auto-rolls back: bumps any_table_gen before on_failure.
+  let gen_before = db.table_generation("alpha")
+  let seen_gen = [0L]
+  db.observe_errors(fn(_msg : String) -> Unit {
+    seen_gen[0] = db.table_generation("alpha")
+  })
+  match db.run("INSERT OR ROLLBACK INTO boom VALUES (1)") {
+    SqlResult::Ok(_) => panic("expected failure")
+    SqlResult::Err(_) => ()
+  }
+  if seen_gen[0] != gen_before + 1L || db.table_generation("alpha") != gen_before + 1L {
+    panic("Sql::failed on auto-rollback must bump any_table_gen before on_failure")
+  }
+  // A failed transaction_state probe (check_tx=false) must not bump any_table_gen again.
+  let gen_tx0 = db.table_generation("alpha")
+  fail_tx[0] = true
+  match db.in_transaction() {
+    SqlResult::Ok(_) => panic("expected tx probe failure")
+    SqlResult::Err(_) => ()
+  }
+  if seen_gen[0] != gen_tx0 || db.table_generation("alpha") != gen_tx0 {
+    panic("transaction_state failure (check_tx=false) must not bump any_table_gen")
+  }
+  fail_tx[0] = false
+  // Plain COMMIT/END/ROLLBACK close tx_open; partial forms do not.
+  for end_sql in ["COMMIT", "COMMIT;", "COMMIT TRANSACTION", "END", "ROLLBACK", "ROLLBACK TRANSACTION;", "\u{000C}COMMIT\u{000C};", "\u{FEFF}ROLLBACK"] {
+    let e = sql_trim_one_semi(end_sql)
+    let st = sql_skip_tx_prefix(end_sql, e)
+    if !sql_plain_tx_end(end_sql, st, e) { panic("expected plain tx end: " + end_sql) }
+  }
+  for non_end in ["ROLLBACK TO SAVEPOINT s", "ROLLBACK TO s", "ROLLBACK /*x*/ TO s", "RELEASE SAVEPOINT s", "COMMIT; BEGIN", "COMMIT -- note", "COMMIT WORK"] {
+    let e = sql_trim_one_semi(non_end)
+    let st = sql_skip_tx_prefix(non_end, e)
+    if sql_plain_tx_end(non_end, st, e) { panic("must not treat as plain tx end: " + non_end) }
+  }
+  // SAVEPOINT without outer BEGIN opens an implicit tx; ROLLBACK TO SAVEPOINT keeps it open.
+  let _ = unwrap_sql(db.exec("SAVEPOINT s"))
+  let gen_sp0 = db.table_generation("alpha")
+  match db.run("INSERT OR ROLLBACK INTO boom VALUES (1)") {
+    SqlResult::Ok(_) => panic("expected savepoint failure")
+    SqlResult::Err(_) => ()
+  }
+  if db.table_generation("alpha") != gen_sp0 + 1L {
+    panic("auto-rollback inside standalone SAVEPOINT must bump any_table_gen")
+  }
+  let _ = unwrap_sql(db.exec("SAVEPOINT s"))
+  let _ = unwrap_sql(db.exec("ROLLBACK TO SAVEPOINT s"))
+  let gen_sp1 = db.table_generation("alpha")
+  match db.run("INSERT OR ROLLBACK INTO boom VALUES (1)") {
+    SqlResult::Ok(_) => panic("expected failure after ROLLBACK TO SAVEPOINT")
+    SqlResult::Err(_) => ()
+  }
+  if db.table_generation("alpha") != gen_sp1 + 1L {
+    panic("auto-rollback after ROLLBACK TO SAVEPOINT must still bump any_table_gen")
+  }
+  // Unsafe multi-statement exec failure sets tx_open and bumps any_table_gen.
+  let gen_ms0 = db.table_generation("alpha")
+  match db.exec("BEGIN IMMEDIATE; INSERT OR ABORT INTO boom VALUES (1)") {
+    SqlResult::Ok(_) => panic("expected multi-stmt failure")
+    SqlResult::Err(_) => ()
+  }
+  if db.table_generation("alpha") <= gen_ms0 {
+    panic("unsafe multi-statement failure must bump any_table_gen")
+  }
+  // db.all("BEGIN IMMEDIATE") also tracks tx_open.
+  let _ = unwrap_sql(db.exec("ROLLBACK"))
+  let _ = unwrap_sql(db.all("BEGIN IMMEDIATE"))
+  let gen_all0 = db.table_generation("alpha")
+  match db.run("INSERT OR ROLLBACK INTO boom VALUES (1)") {
+    SqlResult::Ok(_) => panic("expected failure after db.all BEGIN")
+    SqlResult::Err(_) => ()
+  }
+  if db.table_generation("alpha") != gen_all0 + 1L {
+    panic("auto-rollback after db.all(BEGIN IMMEDIATE) must bump any_table_gen")
+  }
+  // Prefix \f and BOM and leading comment do not evade tx_open tracking.
+  for open_sql in ["\u{000C}BEGIN", "\u{FEFF}SAVEPOINT s", "/*c*/ BEGIN", "--c\nBEGIN"] {
+    db.note_tx_sql(open_sql)
+    if !db.tx_open { panic("expected tx_open for: " + open_sql) }
+    db.tx_open = false
+  }
+  for benign in ["  SELECT 1", "WITH x AS (SELECT 1) SELECT * FROM x", "PRAGMA page_size", "INSERT INTO t VALUES (1) /*same row*/"] {
+    db.note_tx_sql(benign)
+    if db.tx_open { panic("must not set tx_open for: " + benign) }
+  }
+  db.note_tx_sql("INSERT INTO t VALUES ('a;b')", allow_multi=false)
+  if db.tx_open { panic("single-stmt allow_multi=false must not set tx_open on embedded semicolon") }
+  db.note_tx_sql("INSERT INTO t VALUES ('a;b')", allow_multi=true)
+  if !db.tx_open { panic("multi-stmt allow_multi=true must fail safe on embedded semicolon") }
+  db.tx_open = false
+  db.note_tx_sql("SELECT 1                                ", allow_multi=false)
+  if db.tx_open { panic("trailing-space SELECT allow_multi=false must keep tx_open false") }
+  db.tx_open = true
+  db.note_tx_sql("SELECT 1                                ", allow_multi=false)
+  if !db.tx_open { panic("trailing-space SELECT allow_multi=false must keep tx_open true") }
+  db.note_tx_sql("COMMIT", allow_multi=false)
+  if db.tx_open { panic("COMMIT allow_multi=false must clear tx_open") }
+  db.tx_open = true
+  db.note_tx_sql("ROLLBACK", allow_multi=false)
+  if db.tx_open { panic("ROLLBACK allow_multi=false must clear tx_open") }
+  db.close()
+}
+
+test "observe_writes sees pre-write table_generation and preserves watch_written delta" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "obs"))
+  let _ = db.watch_table("alpha", "reader", false)
+  let seen_run = [-1L]
+  let seen_exec = [-1L]
+  db.observe_writes(fn(stmt : String) -> Unit {
+    if stmt == "UPDATE alpha SET x = 1" {
+      seen_run[0] = db.table_generation("alpha")
+    } else if stmt == "DELETE FROM alpha; DELETE FROM beta" {
+      seen_exec[0] = db.table_generation("alpha")
+    }
+  })
+  let before_run = db.table_generation("alpha")
+  let _ = unwrap_sql(db.run("UPDATE alpha SET x = 1"))
+  if seen_run[0] != before_run || db.table_generation("alpha") != before_run + 1L {
+    panic("observe_writes on run must see pre-write generation before advancing by +1")
+  }
+  if db.watch_written("alpha", "reader", before_run, true).is_none() {
+    panic("watch_written must keep accepting +1 write generation delta")
+  }
+  let before_exec = db.table_generation("alpha")
+  let _ = unwrap_sql(db.exec("DELETE FROM alpha; DELETE FROM beta"))
+  if seen_exec[0] != before_exec || db.table_generation("alpha") != before_exec + 1L {
+    panic("observe_writes on exec must see pre-write generation before advancing by +1")
+  }
+  db.close()
+}
+
+test "all_within auto-rollback settles pending soon batch via note_within_error" {
+  let in_tx = [false]
+  let rollbacks = [0]
+  let errors = [0]
+  let sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let sql = match base_codec::json_get(args, "sql") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      if op == "sql.open" {
+        return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(11))]))
+      }
+      if op == "sql.inTransaction" {
+        return shell::AskResult::Ok(base_codec::json_bool(in_tx[0]))
+      }
+      if op == "sql.all" && sql.contains("OR ROLLBACK") {
+        in_tx[0] = false
+        return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_CONSTRAINT: rollback" })
+      }
+      if op == "sql.exec" {
+        if sql == "BEGIN IMMEDIATE" { in_tx[0] = true }
+        if sql == "ROLLBACK" {
+          rollbacks[0] += 1
+          if !in_tx[0] {
+            return shell::AskResult::Err(shell::ShellError::{ message: "cannot rollback - no transaction is active" })
+          }
+          in_tx[0] = false
+        }
+        if sql == "COMMIT" { in_tx[0] = false }
+      }
+      if op == "sql.all" {
+        return shell::AskResult::Ok(base_codec::json_arr([]))
+      }
+      shell::AskResult::Ok(base_codec::json_bool(true))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let db = unwrap_sql(Sql::open(sh, "within_soon"))
+  db.observe_errors(fn(_msg : String) -> Unit { errors[0] += 1 })
+  let _ = unwrap_sql(db.run_soon("UPDATE alpha SET x = 1", [], schedule))
+  let fired = [false]
+  db.on_soon_before_commit("k", fn(_b : Burst) -> SqlResult[Unit] {
+    fired[0] = true
+    SqlResult::Ok(())
+  })
+  let rb_before = db.soon_rollback_count()
+  let gen_beta = db.table_generation("beta")
+  let wgen_before = db.write_generation()
+  db.occupied = Some(12345L)
+  match db.all_within(budget(steps=Some(10000L)), "INSERT OR ROLLBACK INTO other (k) VALUES (NULL) RETURNING k") {
+    Within::Failed(_) => ()
+    _ => panic("expected Within::Failed from all_within auto-rollback")
+  }
+  if db.has_soon_open() || db.soon_rollback_count() != rb_before + 1L || db.table_generation("beta") != gen_beta + 1L || db.write_generation() != wgen_before + 1L || db.occupied.is_some() || rollbacks[0] != 0 || errors[0] != 0 {
+    panic("note_within_error must settle soon batch once, bump generation, clear occupied, without extra ROLLBACK or on_failure")
+  }
+  let _ = unwrap_sql(db.run_soon("INSERT INTO alpha VALUES (2)", [], schedule))
+  if !in_tx[0] {
+    panic("follow-up run_soon must open a fresh transaction")
+  }
+  let _ = unwrap_sql(db.flush_soon())
+  if fired[0] || in_tx[0] {
+    panic("stale on_soon_before_commit must be dropped and follow-up batch committed")
+  }
+  db.close()
+}

@@ -22,7 +22,17 @@ const FILE_PATH_RE = /^[A-Za-z0-9_./-]+$/;
 
 export type FetchLike = typeof fetch;
 
+export const WORKING_EMOJI = "👀";
+
+/// `setMessageReaction`'s parameters: the working 👀 on a message, or none.
+export const reactionParams = (chat: number, message: number, on: boolean): Record<string, Json> => ({
+  chat_id: chat,
+  message_id: message,
+  reaction: on ? [{ type: "emoji", emoji: WORKING_EMOJI }] : [],
+});
+
 export class TelegramApiError extends Error {
+  readonly method: string;
   readonly status: number;
   readonly description: string;
   /// Seconds Telegram asks to wait (`parameters.retry_after`), as a 429 says it.
@@ -32,6 +42,7 @@ export class TelegramApiError extends Error {
   constructor(method: string, status: number, description: string, retryAfter: number | null = null, migrateTo: string | null = null) {
     super(`Telegram ${method}: ${status} ${description}`);
     this.name = "TelegramApiError";
+    this.method = method;
     this.status = status;
     this.description = description;
     this.retryAfter = retryAfter;
@@ -39,25 +50,49 @@ export class TelegramApiError extends Error {
   }
 }
 
+/// The seconds a `Retry-After` header asks (a proxy's 429 may carry no JSON): plain digits only, so no date, sign, fraction or list.
+export const retryAfterHeader = (v: string | null): number | null => {
+  const t = (v ?? "").trim();
+  return /^[0-9]{1,9}$/.test(t) ? Number(t) : null;
+};
+
+/// Whether a refused request means the token is no good: a Bot API method answered 401 or 404. A file's download is no
+/// such method: its 404 is also a path gone.
+export const tokenRefused = (method: string, status: number): boolean => method !== "download" && (status === 401 || status === 404);
+
+/// The chat id Telegram says a group became: a whole number (or its digits as text), else none: anything else is no chat to send to.
+const migrateOf = (v: unknown): string | null => (typeof v === "number" && Number.isSafeInteger(v) ? String(v) : typeof v === "string" && /^-?[0-9]+$/.test(v) ? v : null);
+
 const deadline = (ms: number, external?: AbortSignal): AbortSignal => {
   const timeout = AbortSignal.timeout(ms);
   return external ? AbortSignal.any([external, timeout]) : timeout;
 };
 
-export type TelegramClientOptions = { token: string; fetch?: FetchLike };
+export type TelegramClientOptions = {
+  token: string;
+  fetch?: FetchLike;
+  /// Told when a Bot API method other than `getUpdates` (whose caller decides for itself) is refused for its token.
+  onTokenRefused?: (method: string) => void;
+};
 
 export class TelegramClient {
   private readonly token: string;
   private readonly doFetch: FetchLike;
+  private readonly onTokenRefused: ((method: string) => void) | undefined;
 
   constructor(options: TelegramClientOptions) {
     this.token = options.token.trim();
     this.doFetch = options.fetch ?? fetch;
+    this.onTokenRefused = options.onTokenRefused;
   }
 
   /// Text with this client's token taken out (a failed fetch may name its URL).
   private scrub(text: string): string {
     return this.token === "" ? text : text.replaceAll(this.token, "<token>");
+  }
+
+  private refusedBy(method: string, status: number) {
+    if (method !== "getUpdates" && tokenRefused(method, status)) this.onTokenRefused?.(method);
   }
 
   private async send(method: string, init: RequestInit, signal: AbortSignal): Promise<Json> {
@@ -73,16 +108,19 @@ export class TelegramClient {
     try {
       body = JSON.parse(text);
     } catch {
-      throw new TelegramApiError(method, res.status, "invalid response");
+      this.refusedBy(method, res.status);
+      throw new TelegramApiError(method, res.status, "invalid response", res.status === 429 ? retryAfterHeader(res.headers.get("retry-after")) : null);
     }
     if (body?.ok !== true) {
       const p = body?.parameters ?? {};
+      const code = typeof body?.error_code === "number" ? body.error_code : res.status;
+      this.refusedBy(method, code);
       throw new TelegramApiError(
         method,
-        typeof body?.error_code === "number" ? body.error_code : res.status,
+        code,
         typeof body?.description === "string" ? this.scrub(body.description) : "no description",
-        typeof p.retry_after === "number" ? p.retry_after : null,
-        typeof p.migrate_to_chat_id === "number" || typeof p.migrate_to_chat_id === "string" ? String(p.migrate_to_chat_id) : null,
+        typeof p.retry_after === "number" ? p.retry_after : code === 429 ? retryAfterHeader(res.headers.get("retry-after")) : null,
+        migrateOf(p.migrate_to_chat_id),
       );
     }
     return body.result;
@@ -93,16 +131,16 @@ export class TelegramClient {
     return this.send(method, { headers: { "Content-Type": "application/json" }, body: JSON.stringify(params) }, deadline(opts.timeoutMs ?? API_DEADLINE_MS, opts.signal));
   }
 
-  getMe() {
-    return this.call("getMe");
+  getMe(signal?: AbortSignal) {
+    return this.call("getMe", {}, { signal });
   }
 
-  getWebhookInfo() {
-    return this.call("getWebhookInfo");
+  getWebhookInfo(signal?: AbortSignal) {
+    return this.call("getWebhookInfo", {}, { signal });
   }
 
-  deleteWebhook(dropPending = false) {
-    return this.call("deleteWebhook", { drop_pending_updates: dropPending });
+  deleteWebhook(dropPending = false, signal?: AbortSignal) {
+    return this.call("deleteWebhook", { drop_pending_updates: dropPending }, { signal });
   }
 
   /// Updates from `offset` on (all pending when null): at most 100, waiting up to `POLL_SECONDS` for one.
@@ -110,33 +148,55 @@ export class TelegramClient {
     return this.call("getUpdates", { ...(offset === null ? {} : { offset }), limit: 100, timeout: POLL_SECONDS, allowed_updates: ["message", "edited_message", "callback_query"] }, { signal, timeoutMs: POLL_DEADLINE_MS });
   }
 
-  sendMessage(params: Record<string, Json>) {
-    return this.call("sendMessage", params);
+  sendMessage(params: Record<string, Json>, signal?: AbortSignal) {
+    return this.call("sendMessage", params, { signal });
   }
 
-  answerCallbackQuery(id: string, text?: string) {
-    return this.call("answerCallbackQuery", { callback_query_id: id, ...(text === undefined || text === "" ? {} : { text }) });
+  answerCallbackQuery(id: string, text?: string, signal?: AbortSignal) {
+    return this.call("answerCallbackQuery", { callback_query_id: id, ...(text === undefined || text === "" ? {} : { text }) }, { signal });
   }
 
-  editMessageReplyMarkup(chat: number, message: number, markup: Json) {
-    return this.call("editMessageReplyMarkup", { chat_id: chat, message_id: message, reply_markup: markup });
+  editMessageReplyMarkup(chat: number, message: number, markup: Json, signal?: AbortSignal) {
+    return this.call("editMessageReplyMarkup", { chat_id: chat, message_id: message, reply_markup: markup }, { signal });
   }
 
-  editMessageText(params: Record<string, Json>) {
-    return this.call("editMessageText", params);
+  editMessageText(params: Record<string, Json>, signal?: AbortSignal) {
+    return this.call("editMessageText", params, { signal });
   }
 
-  sendChatAction(chat: number, thread: number | null) {
-    return this.call("sendChatAction", { chat_id: chat, action: "typing", ...(thread === null ? {} : { message_thread_id: thread }) });
+  sendChatAction(chat: number, thread: number | null, signal?: AbortSignal) {
+    return this.call("sendChatAction", { chat_id: chat, action: "typing", ...(thread === null ? {} : { message_thread_id: thread }) }, { signal });
   }
 
-  /// A file as a photo or a document (multipart); the Bot API takes up to `MAX_UPLOAD_BYTES`.
-  async sendFile(kind: "photo" | "document", chat: number, thread: number | null, file: { path: string; name: string }): Promise<Json> {
+  /// A 👀 on a message (`on`), or none.
+  setMessageReaction(chat: number, message: number, on: boolean, signal?: AbortSignal) {
+    return this.call("setMessageReaction", reactionParams(chat, message, on), { signal });
+  }
+
+  /// A file as a photo or a document (multipart); the Bot API takes up to `MAX_UPLOAD_BYTES`. `extra` are the form's other
+  /// fields (a caption and how it is read, where it is shown, what it answers): a value that is not a string is sent as JSON.
+  async sendFile(kind: "photo" | "document", chat: number, thread: number | null, file: { path: string; name: string }, signal?: AbortSignal, extra: Record<string, Json> = {}): Promise<Json> {
     const form = new FormData();
     form.set("chat_id", String(chat));
     if (thread !== null) form.set("message_thread_id", String(thread));
+    for (const [k, v] of Object.entries(extra)) form.set(k, typeof v === "string" ? v : JSON.stringify(v));
     form.set(kind, new Blob([await readFile(file.path)]), basename(file.name) || "file");
-    return this.send(kind === "photo" ? "sendPhoto" : "sendDocument", { body: form }, deadline(API_DEADLINE_MS * 4));
+    // (a stop given while the file was read asks Telegram nothing)
+    signal?.throwIfAborted();
+    return this.send(kind === "photo" ? "sendPhoto" : "sendDocument", { body: form }, deadline(API_DEADLINE_MS * 4, signal));
+  }
+
+  /// Photos as one album (multipart): `media` names each as `attach://photo<i>`, in `files`' order (`mediaGroupJson`).
+  /// Gives the messages sent. An album takes no keyboard.
+  async sendMediaGroup(chat: number, thread: number | null, files: { path: string; name: string }[], media: string, extra: Record<string, Json> = {}, signal?: AbortSignal): Promise<Json> {
+    const form = new FormData();
+    form.set("chat_id", String(chat));
+    if (thread !== null) form.set("message_thread_id", String(thread));
+    for (const [k, v] of Object.entries(extra)) form.set(k, typeof v === "string" ? v : JSON.stringify(v));
+    form.set("media", media);
+    for (const [i, f] of files.entries()) form.set(`photo${i}`, new Blob([await readFile(f.path)]), basename(f.name) || "file");
+    signal?.throwIfAborted();
+    return this.send("sendMediaGroup", { body: form }, deadline(API_DEADLINE_MS * 4, signal));
   }
 
   /// A file's bytes by its `file_id` (`getFile`, then its download), read as a stream and given up on at `maxBytes`.

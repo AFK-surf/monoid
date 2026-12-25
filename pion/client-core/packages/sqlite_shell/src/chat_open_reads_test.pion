@@ -1,0 +1,337 @@
+// Real-SQLite tests of what opening a long chat reads: `chat_named_many` (each candidate by the column it matched, a
+// chat that is its own session read once), `moved_stations_for` (a walk from each pair's first move) and the details
+// of many agents at once (`session_details_many`, `session_listed_summaries_many`), each held to the statement it
+// replaced, row for row, and to how many statements and rows it reads.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+fn cor_ok[T](res : sql::SqlResult[T]) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("sql error: " + e.message)
+  }
+}
+
+fn cor_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("chat_open_reads_test failed: " + msg)
+  }
+}
+
+// (`sql_chat_named_many` before: every row of the second arm, its asked key extracted from the JSON a row)
+let COR_NAMED_BEFORE : String = "SELECT c.station, c.archived, c.id, json_extract(k.value, '$[1]') AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.archived IN (0, 1) AND c.id = json_extract(k.value, '$[1]') UNION ALL SELECT c.station, c.archived, c.id, json_extract(k.value, '$[1]') AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.session = json_extract(k.value, '$[1]')"
+
+// (`moved_stations_for`'s statement before: a walk from each pair itself)
+let COR_MOVED_BEFORE : String = "WITH RECURSIVE opened_path(origin, session, station) AS (SELECT value ->> 0, value ->> 1, value ->> 0 FROM json_each(?) UNION SELECT opened_path.origin, opened_path.session, m.there_station FROM opened_path JOIN moved m ON m.station=opened_path.station AND m.session=opened_path.session) SELECT origin, session, station FROM opened_path WHERE origin<>station AND NOT EXISTS (SELECT 1 FROM moved m WHERE m.station=opened_path.station AND m.session=opened_path.session)"
+
+fn cor_pairs(targets : Array[(String, String)]) -> String {
+  let a : Array[base_codec::Json] = []
+  for t in targets {
+    a.push(base_codec::json_arr([base_codec::json_str(t.0), base_codec::json_str(t.1)]))
+  }
+  base_codec::json_stringify(base_codec::json_arr(a))
+}
+
+struct CorCand {
+  station : String
+  archived : Bool
+  id : String
+  ord : Double
+  title : Option[String]
+  thread : Option[Int64]
+  marked : Bool
+  mine : Bool
+}
+
+// (`namedBefore`, as `chat-reads.ts` orders candidates)
+fn cor_before(a : CorCand, b : CorCand, asked : String) -> Bool {
+  if a.archived != b.archived { return !a.archived }
+  if (a.id == asked) != (b.id == asked) { return a.id == asked }
+  if a.ord != b.ord { return a.ord < b.ord }
+  a.id < b.id
+}
+
+/// Each target's winner as `stmt` gives its candidates, by `station \u{1} asked`, and how many rows it gave.
+fn cor_winners(db : sql::Sql, stmt : String, binding : String) -> (Map[String, CorCand], Int) {
+  let best : Map[String, CorCand] = Map::new()
+  let mut rows = 0
+  cor_ok(db.query_each(stmt, [sql::SqlParam::Text(binding)], fn(r : sql::SqlRow) -> Bool {
+    rows += 1
+    let c = CorCand::{
+      station: r.col_text(0),
+      archived: r.col_int(1) != 0,
+      id: r.col_text(2),
+      ord: r.col_double(4),
+      title: r.col_opt_text(5),
+      thread: r.col_opt_int64(6),
+      marked: r.col_int(7) != 0,
+      mine: r.col_int(8) != 0,
+    }
+    let req = r.col_text(3)
+    let k = c.station + "\u{1}" + req
+    match best.get(k) {
+      Some(was) => if cor_before(c, was, req) { best.set(k, c) }
+      None => best.set(k, c)
+    }
+    true
+  }))
+  (best, rows)
+}
+
+fn cor_named_same(db : sql::Sql, targets : Array[(String, String)], what : String) -> (Int, Int) {
+  let (was, rows_was) = cor_winners(db, COR_NAMED_BEFORE, cor_pairs(targets))
+  let (now, rows_now) = cor_winners(db, store::sql_chat_named_many(), store::grouped_station_keys_json(targets))
+  cor_must(was.length() == now.length(), what + ": as many found, " + was.length().to_string() + " vs " + now.length().to_string())
+  for k in was.keys() {
+    let a = match was.get(k) { Some(a) => a; None => continue }
+    let b = match now.get(k) { Some(b) => b; None => panic(what + ": lost " + k) }
+    cor_must(a.station == b.station && a.archived == b.archived && a.id == b.id && a.ord == b.ord && a.title == b.title && a.thread == b.thread && a.marked == b.marked && a.mine == b.mine, what + ": same winner for " + k + " (" + a.id + " vs " + b.id + ")")
+  }
+  // (and `chat_named_many` over it, records and all, the same as the winners say)
+  let read = cor_ok(store::chat_named_many(db, targets, true))
+  cor_must(read.length() == was.length(), what + ": chat_named_many finds each")
+  for k in read.keys() {
+    let n = match read.get(k) { Some(n) => n; None => continue }
+    let w = match was.get(k) { Some(w) => w; None => panic(what + ": chat_named_many found more: " + k) }
+    cor_must(n.id == w.id && n.archived == w.archived && n.title == w.title && n.marked == w.marked && n.mine == w.mine && n.json.is_some(), what + ": chat_named_many's " + k)
+  }
+  (rows_was, rows_now)
+}
+
+fn cor_chat(db : sql::Sql, station : String, id : String, session : String, archived : Int, ord : Double, title : String, thread : Int) -> Unit {
+  let _ = cor_ok(db.run_typed(
+    "INSERT INTO chat (station, id, session, title, thread, archived, ord, mine, json) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)",
+    params=[sql::SqlParam::Text(station), sql::SqlParam::Text(id), sql::SqlParam::Text(session), sql::SqlParam::Text(title), sql::SqlParam::Int(thread), sql::SqlParam::Int(archived), sql::SqlParam::Double(ord), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_str(id)), ("session", base_codec::json_str(session)), ("title", base_codec::json_str(title)), ("thread", base_codec::json_int(thread))])))],
+  ))
+}
+
+test "chat_named_many reads each chat that is its own session once and finds the same winners" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("named-many")
+  let db = cor_ok(store::open_account_db(s.sh, "named-many")).db
+  // An archived chat that is its own session, and a listed one of that session apart.
+  cor_chat(db, "ws/a", "s1", "s1", 1, 1.0, "old", 11)
+  cor_chat(db, "ws/a", "s1-b", "s1", 0, 2.0, "new", 12)
+  // A listed chat that is its own session, an archived one of it apart.
+  cor_chat(db, "ws/a", "s2", "s2", 0, 3.0, "two", 21)
+  cor_chat(db, "ws/a", "s2-old", "s2", 1, 0.5, "two old", 22)
+  // A session with no chat its own id, two chats of it (by place, then id).
+  cor_chat(db, "ws/a", "x2", "s3", 0, 5.0, "x2", 31)
+  cor_chat(db, "ws/a", "x1", "s3", 0, 5.0, "x1", 32)
+  // A chat whose id is another's session.
+  cor_chat(db, "ws/a", "s4", "s9", 0, 7.0, "four", 41)
+  cor_chat(db, "ws/a", "y", "s4", 0, 1.0, "why", 42)
+  // The same names on another station.
+  cor_chat(db, "ws/b", "s1", "s1", 0, 1.0, "b one", 51)
+  let targets = [("ws/a", "s1"), ("ws/a", "s2"), ("ws/a", "s3"), ("ws/a", "s4"), ("ws/a", "s9"), ("ws/a", "none"), ("ws/b", "s1"), ("ws/b", "s2"), ("ws/a", "s1")]
+  for station in ["", "ws/\"\\雪"] {
+    cor_chat(db, station, "quoted\"id", "session", 0, 1.0, "special", 52)
+    targets.push((station, "quoted\"id"))
+    targets.push((station, "session"))
+  }
+  let (was, now) = cor_named_same(db, targets, "cases")
+  cor_must(now < was, "fewer rows: " + now.to_string() + " vs " + was.to_string())
+  let read = cor_ok(store::chat_named_many(db, [("ws/a", "s1")], false))
+  // (listed before archived, the listed one of its session over the archived one its id)
+  cor_must(match read.get("ws/a\u{1}s1") { Some(n) => n.id == "s1-b"; None => false }, "listed s1-b wins over archived s1")
+  db.close()
+  s.dispose()
+}
+
+test "chat_named_many winners hold over thousands of chats, most their own session and archived" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("named-many-scale")
+  let db = cor_ok(store::open_account_db(s.sh, "named-many-scale")).db
+  cor_ok(db.exec(
+    "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<6000) " +
+    "INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json) SELECT CASE i%3 WHEN 0 THEN 'ws/b' ELSE 'ws/a' END, " +
+    "CASE WHEN i%17=0 THEN 'alt-'||i ELSE 'c'||i END, CASE WHEN i%17=0 THEN 'c'||(i-1) ELSE 'c'||i END, 't'||i, i, " +
+    "CASE WHEN i%10=0 THEN 0 ELSE 1 END, (i*37%101)/7.0, i%2, " +
+    "json_object('id', CASE WHEN i%17=0 THEN 'alt-'||i ELSE 'c'||i END, 'session', CASE WHEN i%17=0 THEN 'c'||(i-1) ELSE 'c'||i END, 'title', 't'||i, 'thread', i) FROM seq"
+  ))
+  let targets : Array[(String, String)] = []
+  for i in 1..<700 {
+    targets.push((if i % 3 == 0 { "ws/b" } else { "ws/a" }, "c" + (i * 7).to_string()))
+  }
+  let (was, now) = cor_named_same(db, targets, "scale")
+  cor_must(now * 10 < was * 6, "about half the rows: " + now.to_string() + " vs " + was.to_string())
+  db.close()
+  s.dispose()
+}
+
+fn cor_moved(db : sql::Sql, from : String, session : String, to : String) -> Unit {
+  let _ = cor_ok(db.run_typed(
+    "INSERT OR REPLACE INTO moved (station, session, there_station, thread, there, at) VALUES (?, ?, ?, NULL, NULL, 1)",
+    params=[sql::SqlParam::Text(from), sql::SqlParam::Text(session), sql::SqlParam::Text(to)],
+  ))
+}
+
+fn cor_moved_before(db : sql::Sql, targets : Array[(String, String)]) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  cor_ok(db.query_each(COR_MOVED_BEFORE, [sql::SqlParam::Text(cor_pairs(targets))], fn(r : sql::SqlRow) -> Bool {
+    out.set(r.col_text(0) + "\u{1}" + r.col_text(1), r.col_text(2))
+    true
+  }))
+  out
+}
+
+fn cor_moved_same(db : sql::Sql, targets : Array[(String, String)], what : String) -> Map[String, String] {
+  let was = cor_moved_before(db, targets)
+  let now = cor_ok(store::moved_stations_for(db, targets))
+  cor_must(was.length() == now.length(), what + ": as many moved, " + was.length().to_string() + " vs " + now.length().to_string())
+  for k in was.keys() {
+    cor_must(now.get(k) == was.get(k), what + ": the same station for " + k)
+  }
+  // (and each as `resolve_chat_now` follows it alone)
+  for t in targets {
+    let one = cor_ok(store::resolve_chat_now(db, t.0, t.1))
+    let k = t.0 + "\u{1}" + t.1
+    match one {
+      Some(at) => cor_must(now.get(k) == Some(at.station), what + ": resolve_chat_now agrees on " + k)
+      None => cor_must(now.get(k).is_none(), what + ": resolve_chat_now finds none for " + k)
+    }
+  }
+  now
+}
+
+test "moved_stations_for from each pair's first move answers as the walk from the pair itself" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("moved-walk")
+  let db = cor_ok(store::open_account_db(s.sh, "moved-walk")).db
+  // None moved.
+  let none = cor_moved_same(db, [("ws/a", "s0"), ("ws/b", "s0")], "empty")
+  cor_must(none.length() == 0, "none moved")
+  cor_moved(db, "ws/a", "one", "ws/b") // A→B
+  cor_moved(db, "ws/a", "two", "ws/b") // A→B→C
+  cor_moved(db, "ws/b", "two", "ws/c")
+  cor_moved(db, "ws/a", "ping", "ws/b") // A→B→A
+  cor_moved(db, "ws/b", "ping", "ws/a")
+  cor_moved(db, "ws/a", "tri", "ws/b") // A→B→C→A
+  cor_moved(db, "ws/b", "tri", "ws/c")
+  cor_moved(db, "ws/c", "tri", "ws/a")
+  cor_moved(db, "ws/a", "self", "ws/a") // A→A
+  cor_moved(db, "ws/a", "tail", "ws/b") // A→B→C→B (a cycle past its start)
+  cor_moved(db, "ws/b", "tail", "ws/c")
+  cor_moved(db, "ws/c", "tail", "ws/b")
+  let targets = [
+    ("ws/a", "one"), ("ws/a", "two"), ("ws/a", "ping"), ("ws/a", "tri"), ("ws/a", "self"), ("ws/a", "tail"),
+    ("ws/b", "two"), ("ws/b", "ping"), ("ws/c", "tri"), ("ws/a", "never"), ("ws/b", "one"), ("ws/a", "one"), ("ws/a", "two"),
+  ]
+  let got = cor_moved_same(db, targets, "cases")
+  cor_must(got.get("ws/a\u{1}one") == Some("ws/b"), "one hop")
+  cor_must(got.get("ws/a\u{1}two") == Some("ws/c"), "two hops")
+  cor_must(got.get("ws/b\u{1}two") == Some("ws/c"), "from the middle")
+  for k in ["ws/a\u{1}ping", "ws/a\u{1}tri", "ws/a\u{1}self", "ws/a\u{1}tail", "ws/b\u{1}ping", "ws/c\u{1}tri", "ws/a\u{1}never", "ws/b\u{1}one"] {
+    cor_must(got.get(k).is_none(), "no station for " + k)
+  }
+  db.close()
+  s.dispose()
+}
+
+test "moved_stations_for over hundreds of pairs, few moved, reads fewer SQLite steps" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("moved-scale")
+  let db = cor_ok(store::open_account_db(s.sh, "moved-scale")).db
+  let targets : Array[(String, String)] = []
+  for i in 0..<500 {
+    targets.push(("ws/a", "s" + i.to_string()))
+    if i % 25 == 0 { cor_moved(db, "ws/a", "s" + i.to_string(), "ws/b") }
+    if i % 50 == 0 { cor_moved(db, "ws/b", "s" + i.to_string(), "ws/c") }
+    if i % 100 == 0 { cor_moved(db, "ws/c", "s" + i.to_string(), "ws/a") }
+  }
+  for i in 0..<20 { cor_moved(db, "ws/z", "other" + i.to_string(), "ws/y") }
+  let got = cor_moved_same(db, targets, "scale")
+  cor_must(got.length() == 15, "the pairs ending on a station: " + got.length().to_string())
+  s.ran.clear()
+  s.ran_steps.clear()
+  let _ = cor_moved_before(db, targets)
+  let _ = cor_ok(store::moved_stations_for(db, targets))
+  cor_must(s.ran_steps.length() == 2, "two statements")
+  cor_must(s.ran_steps[1] * 2L < s.ran_steps[0], "steps: " + s.ran_steps[1].to_string() + " vs " + s.ran_steps[0].to_string())
+  db.close()
+  s.dispose()
+}
+
+fn cor_session(db : sql::Sql, st : String, key : String, listed : Int, summary : Option[String], detail : Option[String]) -> Unit {
+  let _ = cor_ok(db.run_typed(
+    "INSERT INTO session (station, key, listed, ord, summary, detail) VALUES (?, ?, ?, 0, ?, NULL)",
+    params=[sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Int(listed), match summary { Some(t) => sql::SqlParam::Text(t); None => sql::SqlParam::Null }],
+  ))
+  match detail {
+    Some(d) => {
+      let _ = cor_ok(db.run_typed("INSERT INTO session_detail (station, key, detail) VALUES (?, ?, ?)", params=[sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Text(d)]))
+    }
+    None => ()
+  }
+}
+
+fn cor_thread(db : sql::Sql, st : String, id : Int, sort_at : Int, created_at : Int, last : Option[Int]) -> Unit {
+  let _ = cor_ok(db.run_typed(
+    "INSERT INTO thread (station, id, listed, last, sort_at, created_at, json) VALUES (?, ?, 1, ?, ?, ?, ?)",
+    params=[sql::SqlParam::Text(st), sql::SqlParam::Int(id), match last { Some(n) => sql::SqlParam::Int(n); None => sql::SqlParam::Null }, sql::SqlParam::Int(sort_at), sql::SqlParam::Int(created_at), sql::SqlParam::Text("{\"id\":" + id.to_string() + ",\"surface\":\"slack\",\"last\":0}")],
+  ))
+}
+
+fn cor_member(db : sql::Sql, st : String, session : String, thread : Int) -> Unit {
+  let _ = cor_ok(db.run_typed("INSERT INTO thread_member (station, session, thread) VALUES (?, ?, ?)", params=[sql::SqlParam::Text(st), sql::SqlParam::Text(session), sql::SqlParam::Int(thread)]))
+}
+
+fn cor_text(v : Option[base_codec::Json]) -> String {
+  match v { Some(j) => base_codec::json_stringify(j); None => "none" }
+}
+
+test "session_details_many reads each agent's detail as session_detail does, in three statements" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("details-many")
+  let db = cor_ok(store::open_account_db(s.sh, "details-many")).db
+  let st = "ws/a"
+  for t in 1..<9 { cor_thread(db, st, t, 100 - (t % 3) * 10, t, if t % 2 == 0 { Some(t * 5) } else { None }) }
+  cor_thread(db, "ws/b", 1, 1, 1, None)
+  // Members of threads, detail naming others, both, a summary or none, its session field or none.
+  cor_session(db, st, "k1", 1, Some("{\"key\":\"k1\",\"connect\":\"slack\"}"), Some("{\"session\":{\"key\":\"stale\"},\"jobs\":[],\"threadIds\":[2,3,3,99,1.5]}"))
+  cor_member(db, st, "k1", 1)
+  cor_member(db, st, "k1", 3)
+  // (two threads tied on their place and time: by their ids)
+  cor_thread(db, st, 9, 50, 7, None)
+  cor_thread(db, st, 10, 50, 7, None)
+  cor_member(db, st, "k1", 10)
+  cor_member(db, st, "k1", 9)
+  cor_session(db, st, "k2", 0, Some("{\"key\":\"k2\"}"), Some("{\"turns\":1,\"threads\":[{\"id\":7}],\"threadIds\":[7]}"))
+  cor_session(db, st, "k3", 1, None, Some("{\"session\":{\"key\":\"k3\"},\"threadIds\":[]}"))
+  cor_member(db, st, "k3", 4)
+  cor_member(db, st, "k3", 1)
+  cor_session(db, st, "k4", 1, Some("{\"key\":\"k4\"}"), None)
+  cor_session(db, st, "k5", 1, Some("{\"key\":\"k5\"}"), Some("[1,2]"))
+  cor_session(db, st, "k6", 1, Some("{\"key\":\"k6\"}"), Some("{\"jobs\":[{\"id\":\"j\"}]}"))
+  cor_member(db, st, "k6", 8)
+  cor_session(db, st, "k7", 0, Some("not json"), Some("{\"threadIds\":[5,6]}"))
+  cor_member(db, st, "k7", 6)
+  let keys = ["k1", "k2", "k3", "k4", "k5", "k6", "k7", "missing", "k1"]
+  s.ran.clear()
+  let many = store::session_details_many(db, st, keys)
+  let ran_many = s.ran.length()
+  s.ran.clear()
+  for k in keys {
+    let one = store::session_detail(db, st, k)
+    cor_must(cor_text(one) == cor_text(many.get(k)), "the same detail of " + k + ": " + cor_text(one) + " vs " + cor_text(many.get(k)))
+  }
+  let ran_one = s.ran.length()
+  cor_must(ran_many <= 3, "three statements at most: " + ran_many.to_string())
+  cor_must(ran_one > ran_many * 4, "one at a time: " + ran_one.to_string())
+  // Their listed summaries, one statement for them all.
+  s.ran.clear()
+  let listed = store::session_listed_summaries_many(db, st, keys)
+  cor_must(s.ran.length() == 1, "one statement of listed summaries")
+  for k in keys {
+    cor_must(cor_text(store::session_listed_summary(db, st, k)) == cor_text(listed.get(k)), "the same listed summary of " + k)
+  }
+  // One key alone, none and another station's.
+  cor_must(cor_text(store::session_details_many(db, st, ["k1"]).get("k1")) == cor_text(store::session_detail(db, st, "k1")), "one alone")
+  cor_must(store::session_details_many(db, st, []).length() == 0, "none")
+  cor_must(store::session_details_many(db, "ws/b", ["k1", "k2"]).length() == 0, "another station's")
+  db.close()
+  s.dispose()
+}

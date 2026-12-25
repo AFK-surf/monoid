@@ -12,7 +12,13 @@ fn nonnull_field(j : base_codec::Json, key : String) -> Bool {
   }
 }
 
-fn LocalOutbox::restore_target(self : LocalOutbox, st : String, thread : Option[Int], session : Option[String]) -> Option[String] {
+fn LocalOutbox::restore_target(
+  self : LocalOutbox,
+  st : String,
+  thread : Option[Int],
+  session : Option[String],
+  cache~ : Option[SendTargetCache] = None,
+) -> Option[String] {
   let mut confirmed = false
   let overlays = self.chat_overlays(st, thread)
   let mut i = overlays.length() - 1
@@ -35,21 +41,42 @@ fn LocalOutbox::restore_target(self : LocalOutbox, st : String, thread : Option[
   }
   if confirmed { return None }
   match thread {
-    Some(th) => match store::get_thread(self.db, st, th) {
-      sql::SqlResult::Ok(Some(record)) => match base_codec::json_parse(record.json) {
-        base_codec::JsonParseResult::Ok(j) if nonnull_field(j, "hiddenAt") => {
-          let member = match record.first_member {
-            Some(s) => s
-            None => {
-              let sessions = members_of(j)
-              if sessions.length() > 0 { sessions[0] } else { "" }
+    Some(th) => {
+      let hidden_member = match cache {
+        Some(c) if c.station == st && c.thread == th => match c.thread_rec_json(self.db) {
+          sql::SqlResult::Ok(Some((record, j))) if nonnull_field(j, "hiddenAt") => {
+            let member = match record.first_member {
+              Some(s) => s
+              None => {
+                let sessions = members_of(j)
+                if sessions.length() > 0 { sessions[0] } else { "" }
+              }
             }
+            Some(member)
           }
-          return Some(session.unwrap_or(member))
+          _ => None
         }
-        _ => ()
+        _ => match store::get_thread(self.db, st, th) {
+          sql::SqlResult::Ok(Some(record)) => match base_codec::json_parse(record.json) {
+            base_codec::JsonParseResult::Ok(j) if nonnull_field(j, "hiddenAt") => {
+              let member = match record.first_member {
+                Some(s) => s
+                None => {
+                  let sessions = members_of(j)
+                  if sessions.length() > 0 { sessions[0] } else { "" }
+                }
+              }
+              Some(member)
+            }
+            _ => None
+          }
+          _ => None
+        }
       }
-      _ => ()
+      match hidden_member {
+        Some(member) => return Some(session.unwrap_or(member))
+        None => ()
+      }
     }
     None => match session {
       Some(sk) => match store::session_summary(self.db, st, sk) {
@@ -60,9 +87,15 @@ fn LocalOutbox::restore_target(self : LocalOutbox, st : String, thread : Option[
     }
   }
   let row = match thread {
-    Some(th) => match store::get_chat_by_thread_any(self.db, st, th) {
-      sql::SqlResult::Ok(r) => r
-      _ => None
+    Some(th) => match cache {
+      Some(c) if c.station == st && c.thread == th => match c.chat_any(self.db) {
+        sql::SqlResult::Ok(r) => r
+        _ => None
+      }
+      _ => match store::get_chat_by_thread_any(self.db, st, th) {
+        sql::SqlResult::Ok(r) => r
+        _ => None
+      }
     }
     None => match session {
       Some(sk) => views::chat_record_for_session_any(self.db, st, sk)
@@ -134,8 +167,9 @@ fn LocalOutbox::restore_send_failed(self : LocalOutbox, rt : effect::Runtime, ms
     self.in_flight_threads.remove(lane)
   }
   if refused {
+    self.late_end(msg.client_key, "refused")
     self.send_failed(msg.station, Some(msg.thread), None, msg.client_key, SendFailure::RestoreFailed)
-    msg.state = "failed"
+    self.set_message_state(msg, "failed")
     msg.unreached = false
     msg.error = Some(reason)
     msg.raw_json = j_set_field(msg.raw_json, "restoreFailed", base_codec::json_bool(true))

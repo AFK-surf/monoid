@@ -1,0 +1,26 @@
+// Why each account was passed over as a chat was to leave its own, said in the log where none took it: the pick
+// answers "no profile to run on" alone, and what it judged by (sessions elsewhere, marks in memory) is gone after.
+
+struct PassedOver { why : Map[String, String] }
+
+fn PassedOver::new() -> PassedOver { PassedOver::{ why: Map::new() } }
+
+fn PassedOver::begin(self : PassedOver) -> Unit { self.why.clear() }
+
+// (one word an account and runtime: a later pick of the same move stands)
+fn PassedOver::note(self : PassedOver, runtime : String, id : String, why : String) -> Unit {
+  self.why.set(runtime + "/" + id, why)
+}
+
+fn PassedOver::said(self : PassedOver) -> String {
+  let parts : Array[String] = []
+  for at in self.why.keys() { parts.push(at + " " + self.why[at]) }
+  if parts.length() == 0 { "none may be judged" } else { parts.join("; ") }
+}
+
+fn PassedOver::log(self : PassedOver, w_opt : Option[World], key : String) -> Unit {
+  match w_opt {
+    Some(w) => io_eprintln(w, "failover: no account for session=" + key + ": " + self.said())
+    None => ()
+  }
+}

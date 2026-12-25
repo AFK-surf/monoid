@@ -4,7 +4,6 @@ import "crypto"
 import "host_runtime"
 import "http"
 import "station_common"
-import "station_ops"
 
 extern "C" fn hc_path_stat(path : Ptr, follow : Int, out_size : Ptr, out_mtime_ms : Ptr) -> Int
 extern "C" fn hc_path_read_dir(path : Ptr, out_len : Ptr) -> Ptr
@@ -19,8 +18,7 @@ extern "C" fn hc_path_finish_upload(path : Ptr, total : Int64) -> Int
 extern "C" fn hc_random_hex(nbytes : Int, out_len : Ptr) -> Ptr
 
 // Workspace-scoped Drive filesystem operations in `host_connects`.
-// Reuses `path_within`, `validate_drive_rel`, `validate_drive_name`,
-// `DriveRootRegistry`, and `DriveManager` from `drive.pion`.
+// Reuses `path_within` from `drive.pion`.
 
 pub struct DriveViewer {
   pub workspace : String
@@ -44,7 +42,7 @@ pub fn DriveViewer::for_workspace(ws : String, is_home : Bool, allow_anywhere : 
   DriveViewer::{
     workspace: ws,
     home: is_home,
-    allow_anywhere: is_home && allow_anywhere,
+    allow_anywhere: allow_anywhere,
     write: true,
     manage: is_home,
     who: "",
@@ -53,49 +51,10 @@ pub fn DriveViewer::for_workspace(ws : String, is_home : Bool, allow_anywhere : 
   }
 }
 
-// A member over the mesh's door: every folder only for one of the home workspace who may write; no watch, an event
-// stream the door does not carry here, so their app reads a folder again as it shows it.
+// A member over the mesh's door: every folder outside the station's own data for one who may write (a chat's working
+// folder stays home-only); no watch, an event stream the door does not carry here, so their app reads a folder again as it shows it.
 pub fn DriveViewer::member(ws : String, is_home : Bool, write : Bool, manage : Bool, who : String, lang : String) -> DriveViewer {
   DriveViewer::{ ..DriveViewer::for_workspace(ws, is_home, write), write: write, manage: manage, who: who, watch: false, lang: lang }
-}
-
-pub struct DriveErr {
-  pub status : Int
-  pub code : String
-  pub message : String
-  pub have : Option[Int64]
-  /// The station's catalog code (`station.refused.drive.*`) of the words, where the site gives one.
-  pub error_code : Option[base_codec::Json]
-}
-
-fn d_err(status : Int, code : String, msg : String) -> DriveErr {
-  DriveErr::{ status: status, code: code, message: msg, have: None, error_code: None }
-}
-
-fn d_err_have(status : Int, code : String, msg : String, have : Int64) -> DriveErr {
-  DriveErr::{ status: status, code: code, message: msg, have: Some(have), error_code: None }
-}
-
-/// `d_err` with the catalog `key` of its words (`station.refused.drive.*`, whole) and the key's arguments.
-fn d_err_coded(status : Int, code : String, msg : String, key : String, args~ : Array[(String, base_codec::Json)] = []) -> DriveErr {
-  DriveErr::{ status: status, code: code, message: msg, have: None, error_code: Some(station_ops::notice_code(key, args=args)) }
-}
-
-pub fn drive_err_json(e : DriveErr) -> base_codec::Json {
-  let fs : Array[(String, base_codec::Json)] = [
-    ("code", base_codec::json_str(e.code)),
-    ("error", base_codec::json_str(e.message)),
-  ]
-  // (`errorCode` right after `error`, before `have`: station_ops' `with_error_code`)
-  match e.error_code {
-    Some(c) => if station_ops::valid_code(c) { fs.push(("errorCode", c)) }
-    None => ()
-  }
-  match e.have {
-    Some(h) => fs.push(("have", base_codec::json_int64(h)))
-    None => ()
-  }
-  base_codec::json_obj(fs)
 }
 
 // A listing stops at this many entries.
@@ -288,45 +247,15 @@ fn validate_rel_http(rel : String) -> Result[String, DriveErr] {
   Ok(clean.join("/"))
 }
 
-fn protected_dirs_in_data(data : String, agent_home : String) -> Array[String] {
-  let out : Array[String] = []
-  let data_real = path_realpath_opt(data).unwrap_or(data)
-  out.push(data_real)
-  if data != data_real { out.push(data) }
-  if agent_home != "" {
-    let ah_real = path_realpath_opt(agent_home).unwrap_or(agent_home)
-    if !out.contains(ah_real) { out.push(ah_real) }
-  }
-  out
-}
-
-fn protected_dirs(w : World, data : String) -> Array[String] {
-  let ah = env_get(w, "STILLFAIL_AGENT_HOME").unwrap_or("").trim()
-  protected_dirs_in_data(data, ah)
-}
-
-fn is_protected_candidate(candidate : String, prot : Array[String]) -> Bool {
-  for p in prot {
-    if path_within(candidate, p) { return true }
-  }
-  false
-}
-
-fn is_protected_or_ancestor(candidate : String, prot : Array[String]) -> Bool {
-  for p in prot {
-    if path_within(candidate, p) || path_within(p, candidate) { return true }
-  }
-  false
-}
-
 fn resolve_drive_root_with_prot(data : String, prot : Array[String], viewer : DriveViewer, root : String, anywhere : Bool) -> Result[String, DriveErr] {
   let trimmed = root.trim()
   if trimmed == "" { return Err(d_err(400, "invalid_request", "root is required")) }
-  let eff_anywhere = anywhere && viewer.home && viewer.allow_anywhere
+  let eff_anywhere = anywhere && viewer.allow_anywhere
+  let allow_ws = eff_anywhere && viewer.home
   let root_real = match path_realpath_opt(trimmed) {
     Some(p) => p
     None => {
-      if is_protected_candidate(trimmed, prot) {
+      if is_protected_for(trimmed, data, prot, allow_ws) {
         return Err(d_err(403, "protected", "station data directory is protected"))
       }
       return Err(d_err(404, "not_found", "root not found"))
@@ -343,7 +272,7 @@ fn resolve_drive_root_with_prot(data : String, prot : Array[String], viewer : Dr
       return Err(d_err(404, "not_a_root", "path is not a configured drive root"))
     }
   }
-  if is_protected_candidate(root_real, prot) {
+  if is_protected_for(trimmed, data, prot, allow_ws) || is_protected_for(root_real, data, prot, allow_ws) {
     return Err(d_err(403, "protected", "station data directory is protected"))
   }
   Ok(root_real)
@@ -358,13 +287,18 @@ fn resolve_drive_target_with_prot(
   anywhere : Bool,
   must_exist : Bool,
 ) -> Result[(String, String, String), DriveErr] {
-  let eff_anywhere = anywhere && viewer.home && viewer.allow_anywhere
+  let eff_anywhere = anywhere && viewer.allow_anywhere
+  let allow_ws = eff_anywhere && viewer.home
   let root_real = resolve_drive_root_with_prot(data, prot, viewer, root, eff_anywhere)?
   let clean_rel = validate_rel_http(rel)?
   let full = if clean_rel == "" { root_real } else { drive_join(root_real, clean_rel) }
+  // By its own name, then as found (links followed): a link into what is protected is refused as it is.
+  if is_protected_for(full, data, prot, allow_ws) {
+    return Err(d_err(403, "protected", "station data directory is protected"))
+  }
   match path_realpath_opt(full) {
     Some(target_real) => {
-      if is_protected_candidate(target_real, prot) {
+      if is_protected_for(target_real, data, prot, allow_ws) {
         return Err(d_err(403, "protected", "station data directory is protected"))
       }
       if !eff_anywhere && !path_within(target_real, root_real) {
@@ -377,7 +311,7 @@ fn resolve_drive_target_with_prot(
       let par = drive_parent_dir(full)
       match path_realpath_opt(par) {
         Some(par_real) => {
-          if is_protected_candidate(par_real, prot) {
+          if is_protected_for(par_real, data, prot, allow_ws) {
             return Err(d_err(403, "protected", "station data directory is protected"))
           }
           if !eff_anywhere && !path_within(par_real, root_real) {
@@ -388,52 +322,6 @@ fn resolve_drive_target_with_prot(
         None => Err(d_err(404, "not_found", "parent folder not found"))
       }
     }
-  }
-}
-
-pub fn resolve_drive_target(
-  w : World,
-  data : String,
-  viewer : DriveViewer,
-  root : String,
-  rel : String,
-  anywhere : Bool,
-  must_exist : Bool,
-) -> Result[(String, String, String), DriveErr] {
-  resolve_drive_target_with_prot(data, protected_dirs(w, data), viewer, root, rel, anywhere, must_exist)
-}
-
-fn mime_for_name(name : String) -> String {
-  let mut dot = -1
-  for i in 0..<name.length() {
-    if name.code_unit_at(i) == 46 { dot = i }
-  }
-  if dot < 0 { return "application/octet-stream" }
-  let ext = http::ascii_lower(name.slice(dot + 1, name.length()))
-  match ext {
-    "md" | "markdown" => "text/markdown; charset=utf-8"
-    "txt" | "log" | "csv" => "text/plain; charset=utf-8"
-    "json" => "application/json; charset=utf-8"
-    "html" | "htm" => "text/html; charset=utf-8"
-    "css" => "text/css; charset=utf-8"
-    "js" | "mjs" => "text/javascript; charset=utf-8"
-    "png" => "image/png"
-    "jpg" | "jpeg" => "image/jpeg"
-    "gif" => "image/gif"
-    "webp" => "image/webp"
-    "svg" => "image/svg+xml"
-    "pdf" => "application/pdf"
-    "zip" => "application/zip"
-    "mp4" | "m4v" => "video/mp4"
-    "webm" => "video/webm"
-    "ogv" => "video/ogg"
-    "mov" => "video/quicktime"
-    "3gp" => "video/3gpp"
-    "3g2" => "video/3gpp2"
-    "mp3" => "audio/mpeg"
-    "wav" => "audio/wav"
-    "ogg" => "audio/ogg"
-    _ => "application/octet-stream"
   }
 }
 
@@ -489,13 +377,14 @@ fn entry_json(name : String, rel_path : String, st : StatInfo) -> base_codec::Js
     ("mtime", base_codec::json_int64(st.mtime_ms)),
   ]
   if !st.is_dir {
-    fs.push(("type", base_codec::json_str(mime_for_name(name))))
+    fs.push(("type", base_codec::json_str(station_common::mime_for_name(name))))
   }
   base_codec::json_obj(fs)
 }
 
 fn drive_op_list_with_prot(data : String, prot : Array[String], viewer : DriveViewer, root : String, rel : String, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {
-  let eff_anywhere = anywhere && viewer.home && viewer.allow_anywhere
+  let eff_anywhere = anywhere && viewer.allow_anywhere
+  let allow_ws = eff_anywhere && viewer.home
   let (root_real, clean_rel, full) = resolve_drive_target_with_prot(data, prot, viewer, root, rel, eff_anywhere, true)?
   let st = match stat_follow(full) {
     Ok(s) => s
@@ -511,6 +400,8 @@ fn drive_op_list_with_prot(data : String, prot : Array[String], viewer : DriveVi
   // A listing stops at DRIVE_MOST_ENTRIES (`truncated`).
   let truncated = names.length() > DRIVE_MOST_ENTRIES
   let mut seen = 0
+  // (the data directory found once, not for every entry)
+  let data_real = drive_data_real(data)
   for name in names {
     seen = seen + 1
     if seen > DRIVE_MOST_ENTRIES { break }
@@ -521,7 +412,7 @@ fn drive_op_list_with_prot(data : String, prot : Array[String], viewer : DriveVi
       Some(p) => p
       None => continue
     }
-    if is_protected_candidate(child_real, prot) { continue }
+    if is_protected_for(child_full, data, prot, allow_ws, data_real=data_real) || is_protected_for(child_real, data, prot, allow_ws, data_real=data_real) { continue }
     if !eff_anywhere && !path_within(child_real, root_real) { continue }
     match stat_follow(child_full) {
       Ok(cst) => rows.push((cst.is_dir, name, child_rel, cst))
@@ -556,7 +447,7 @@ pub fn drive_op_list(w : World, data : String, viewer : DriveViewer, root : Stri
     let backend = hf.live_backend(w, stop)
     let words = drive_words(w, data, viewer)
     if let Some(place) = helper_place_for(backend, data, prot, viewer, root, rel, anywhere, hf, words)? {
-      return helper_drive_list(backend, prot, root, anywhere && viewer.home && viewer.allow_anywhere, place, hf, words)
+      return helper_drive_list(backend, prot, root, anywhere && viewer.allow_anywhere, place, hf, words)
     }
   }
   drive_op_list_with_prot(data, prot, viewer, root, rel, anywhere)
@@ -596,10 +487,10 @@ fn drive_op_read_with_prot(data : String, prot : Array[String], viewer : DriveVi
   let want = if length <= 0L { st.size - offset } else { length }
   let capped = if want <= 0L { 0L } else if want > 4194304L { 4194304L } else { want }
   if offset >= st.size || capped == 0L {
-    return Ok((Bytes::new(0), st.size, st.mtime_ms, mime_for_name(drive_base_name(full))))
+    return Ok((Bytes::new(0), st.size, st.mtime_ms, station_common::mime_for_name(drive_base_name(full))))
   }
   match read_range_path(full, offset, capped) {
-    Ok((bytes, total, mtime)) => Ok((bytes, total, mtime, mime_for_name(drive_base_name(full))))
+    Ok((bytes, total, mtime)) => Ok((bytes, total, mtime, station_common::mime_for_name(drive_base_name(full))))
     Err(_) => Err(d_err(500, "io_error", "cannot read file"))
   }
 }
@@ -655,21 +546,22 @@ fn drive_upload_lock_key(path : String) -> String {
 }
 
 fn with_drive_upload_lock[T](key : String, work : () -> T) -> T {
-  let locks = DRIVE_UPLOAD_LOCKS.lock()
-  let (mu, refs) = match locks.get(key) { Some(slot) => slot; None => (Mutex::new(()), 0) }
-  locks.set(key, (mu, refs + 1))
-  DRIVE_UPLOAD_LOCKS.unlock()
+  let mu = DRIVE_UPLOAD_LOCKS.with_lock(fn(locks) {
+    let (mu, refs) = match locks.get(key) { Some(slot) => slot; None => (Mutex::new(()), 0) }
+    locks.set(key, (mu, refs + 1))
+    mu
+  })
 
   let _ = mu.lock()
   let result = work()
   mu.unlock()
 
-  let locks = DRIVE_UPLOAD_LOCKS.lock()
-  match locks.get(key) {
-    Some((mu, refs)) if refs > 1 => locks.set(key, (mu, refs - 1))
-    _ => { let _ = locks.remove(key) }
-  }
-  DRIVE_UPLOAD_LOCKS.unlock()
+  DRIVE_UPLOAD_LOCKS.with_lock(fn(locks) {
+    match locks.get(key) {
+      Some((mu, refs)) if refs > 1 => locks.set(key, (mu, refs - 1))
+      _ => { let _ = locks.remove(key) }
+    }
+  })
   result
 }
 
@@ -838,7 +730,19 @@ fn drive_op_rename_with_prot(data : String, prot : Array[String], viewer : Drive
   let (_, dst_clean, dst_full) = resolve_drive_target_with_prot(data, prot, viewer, root, to_rel, anywhere, false)?
   let src_real = path_realpath_opt(src_full).unwrap_or(src_full)
   let dst_real = path_realpath_opt(dst_full).unwrap_or(dst_full)
-  if is_protected_or_ancestor(src_real, prot) || is_protected_or_ancestor(src_full, prot) || is_protected_or_ancestor(dst_real, prot) || is_protected_or_ancestor(dst_full, prot) {
+  // Each end as it is moved: its folder as found, then its own name (reached through a link from outside, the station's
+  // own while its path and what it points at are not).
+  let src_parent = drive_parent_dir(src_full)
+  let src_entry = drive_join(path_realpath_opt(src_parent).unwrap_or(src_parent), drive_base_name(src_full))
+  let dst_parent = drive_parent_dir(dst_full)
+  let dst_entry = drive_join(path_realpath_opt(dst_parent).unwrap_or(dst_parent), drive_base_name(dst_full))
+  let ws = anywhere && viewer.home && viewer.allow_anywhere
+  let data_real = drive_data_real(data)
+  let mut guarded = false
+  for x in [src_real, src_full, src_entry, dst_real, dst_full, dst_entry] {
+    if is_protected_or_ancestor_for(x, data, prot, ws, data_real=data_real) { guarded = true }
+  }
+  if guarded {
     return Err(d_err(403, "protected", "cannot rename protected station directory or its ancestor"))
   }
   let src_key = drive_upload_lock_key(src_full)

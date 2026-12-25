@@ -1,0 +1,102 @@
+import "host_mesh"
+import "host_runtime"
+
+// A tool that asks several stations at once, or the hub for all of them, and goes on once each has answered or its time
+// is up. As one ask (tool_asks.pion) it holds no worker meanwhile: what came goes back to a worker as the tool's next step.
+
+enum GatherFrom {
+  // (the workspace's hub, waiting this long for the stations, asked nothing else)
+  GatherHub(Int64)
+  GatherPeers(ImmArray[String])
+}
+
+enum GatherThen {
+  // (each section's name and what it says meanwhile, the section each asked station fills, and the list's arguments)
+  GatherList(ImmArray[String],ImmArray[String],ImmArray[Int],String)
+  GatherSearch(PeerSearch)
+}
+
+struct ToolGather {
+  call : StationTool
+  plane : host_mesh::PlaneInbox
+  ws : String
+  from : GatherFrom
+  request : String
+  // (on the monotonic clock, in ms)
+  until : Int64
+  then : GatherThen
+}
+
+fn gather_now() -> Int64 { clock_monotonic_us()/1000L }
+
+fn ToolGather::parts(self : ToolGather) -> Int { match self.from { GatherHub(_) => 1; GatherPeers(ids) => ids.length() } }
+
+// Asks everything at once: the answer to part `i` goes to `queue` with the token `first`+`i`.
+fn ToolGather::ask(self : ToolGather, queue : host_mesh::ReplyQueue, first : Int64) -> Unit {
+  let request = tool_json(self.request)
+  match self.from {
+    GatherHub(ms) => { let _ = self.plane.fanout_to(self.ws,request,ms,host_mesh::Reply::{queue:queue,token:first,wake:0L}) }
+    GatherPeers(ids) => {
+      for i in 0..<ids.length() {
+        let _ = self.plane.ask_to(Some(self.ws),ids[i],request,None,host_mesh::Reply::{queue:queue,token:first+i.to_int64(),wake:0L})
+      }
+    }
+  }
+}
+
+// The tool's next step, of what each part answered (none: not in time).
+fn ToolGather::next(self : ToolGather, got : ImmArray[Option[host_mesh::PeerReply]]) -> ToolStep {
+  if host_runtime::cancelled(self.call.stop) { return ToolSaid(Err(READ_STOPPED)) }
+  match self.then {
+    GatherList(names,meanwhile,fills,args) => {
+      let lines = meanwhile.to_array()
+      for i in 0..<got.length() {
+        match got[i] {
+          Some(r) => lines[fills[i]] = match (match r.result { Ok(v) => remote_chat_list_text(v,tool_json(args)); Err(e) => Err(e) }) { Ok(v) => v; Err(e) => "Not listed: "+e }
+          None => ()
+        }
+      }
+      ToolSaid(Ok(chat_list_sections(names.to_array(),lines)))
+    }
+    GatherSearch(search) => match self.from {
+      GatherHub(_) => search.after_hub(self.call,match got[0] { Some(r) => match r.result { Ok(a) => a.result; Err(_) => "null" }; None => "null" })
+      GatherPeers(ids) => search.after_peers(self.call,ids,got)
+    }
+  }
+}
+
+// Asked and waited for on the calling thread: where no `ToolAsks` runs.
+fn ToolGather::wait(self : ToolGather) -> ToolStep {
+  if host_runtime::cancelled(self.call.stop) { return ToolSaid(Err(READ_STOPPED)) }
+  let queue = host_mesh::ReplyQueue::new(0)
+  let got : Array[Option[host_mesh::PeerReply]] = []
+  for _ in 0..<self.parts() { got.push(None) }
+  self.ask(queue,0L)
+  for _ in 0..<got.length() {
+    let left = self.until-gather_now()
+    if left <= 0L { break }
+    match queue.recv_until(self.call.stop,left) { Got(r) => got[r.token.to_int()] = Some(r); _ => break }
+  }
+  self.next(got.to_imm())
+}
+
+struct GatherHeld {
+  gather : ToolGather
+  first : Int64
+  got : Array[Option[host_mesh::PeerReply]]
+  mut left : Int
+}
+
+fn GatherHeld::new(gather : ToolGather, first : Int64) -> GatherHeld {
+  let got : Array[Option[host_mesh::PeerReply]] = []
+  for _ in 0..<gather.parts() { got.push(None) }
+  GatherHeld::{gather:gather,first:first,left:got.length(),got:got}
+}
+
+// Takes the answer `r` where it is one of these.
+fn GatherHeld::take(self : GatherHeld, r : host_mesh::PeerReply) -> Bool {
+  let i = (r.token-self.first).to_int()
+  if r.token < self.first || i >= self.got.length() { return false }
+  if self.got[i].is_none() { self.got[i] = Some(r); self.left -= 1 }
+  true
+}

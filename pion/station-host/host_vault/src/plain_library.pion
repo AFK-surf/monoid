@@ -14,36 +14,86 @@ fn absent(path : String) -> Bool {
   match station_sys::lstat_raw_err(path) { Err(-2) => true; _ => false }
 }
 
-// A pending, unreadable or broken lock must never expose old plain grants.
-// No enrollment yet: legacy local sessions still carry their workspace in DB.
-fn plain_library(w : World,data : String,ws : String) -> Bool {
-  if !valid_workspace(ws) { return false }
+// Where `ws`'s vault stands on this station (`plain_library`, `vault_access`): read from `cloud.json` and the lock
+// files alone. `Unread`: a file that cannot be read or a lock change under way, which never exposes plain grants.
+enum LibraryPlace {
+  // In no workspace (no `cloud.json`, no lock files): legacy local sessions still carry their workspace in DB.
+  NotEnrolled
+  // Enrolled in `ws` with no security mode there (no lock file, none pending): its members' own locks keep the vault.
+  Unlocked
+  // Enrolled in `ws` with a lock (or one pending), or refused (a rig, removed, another workspace, unreadable).
+  Unread
+}
+
+fn library_place(w : World, data : String, ws : String) -> LibraryPlace {
+  if !valid_workspace(ws) { return Unread }
   let cloud = station_cloud::state_path(data)
   let state : Result[Option[station_cloud::CloudState],String] = if absent(cloud) { Ok(None) } else {
     match host_native::station_text(w, cloud) { Ok(raw) => match station_cloud::parse_cloud_state(raw) { Ok(v) => Ok(Some(v)); Err(e) => Err(e) }; Err(e) => Err(e) }
   }
-  let home = match state {
-    Err(_) => return false
+  match state {
+    Err(_) => Unread
     Ok(None) => {
-      if !absent(station_cloud::state_path(data)) { return false }
-      if !absent(station_cloud::joined_lock_path(data,ws)) || !absent(station_cloud::joined_pending_path(data,ws)) { return false }
-      true
+      if !absent(station_cloud::state_path(data)) { return Unread }
+      if !absent(station_cloud::joined_lock_path(data,ws)) || !absent(station_cloud::joined_pending_path(data,ws)) { return Unread }
+      if absent(station_cloud::lock_path(data)) && absent(station_cloud::pending_lock_path(data)) { NotEnrolled } else { Unread }
     }
     Ok(Some(s)) => {
-      if s.removed_at.is_some() || s.rig_due.contains(ws) { return false }
+      if s.removed_at.is_some() || s.rig_due.contains(ws) { return Unread }
       if s.workspace == ws {
-        if s.rig.is_some() { return false }
-        true
+        if s.rig.is_some() { return Unread }
+        if absent(station_cloud::lock_path(data)) && absent(station_cloud::pending_lock_path(data)) { Unlocked } else { Unread }
       } else {
         let mut allowed = false
         for joined in s.joined { if joined.workspace == ws && !joined.locked && joined.rig.is_none() { allowed = true } }
-        if !allowed { return false }
-        false
+        if !allowed { return Unread }
+        if absent(station_cloud::joined_lock_path(data,ws)) && absent(station_cloud::joined_pending_path(data,ws)) { Unlocked } else { Unread }
       }
     }
   }
-  if home { absent(station_cloud::lock_path(data)) && absent(station_cloud::pending_lock_path(data)) }
-  else { absent(station_cloud::joined_lock_path(data,ws)) && absent(station_cloud::joined_pending_path(data,ws)) }
+}
+
+// Whether a plain library's grant given before still holds in `ws`, and its owner may still decide its requests
+// (secrets.ts `#plainHeld`): no security mode there. Nothing new is asked of it while enrolled (`vault_access`).
+fn plain_library(w : World,data : String,ws : String) -> Bool {
+  match library_place(w, data, ws) { NotEnrolled | Unlocked => true; Unread => false }
+}
+
+// What an agent's vault tool goes by in `ws` (secrets.ts `#placeOf`, `Cloud.vaultLock`).
+enum VaultAccess {
+  // In no workspace: the plain library (`lock === null`).
+  Plain
+  // The lock its vault goes by: the workspace's in security mode, else its members' own (`personal_vault_lock`).
+  Locked(lock::LockState)
+  // Enrolled, but no lock to go by now (waiting, broken, pending, unadmitted, a rig): nothing is asked or given.
+  Unavailable
+}
+
+fn vault_access(w : World, data : String, id : String, ws : String, db : sql_db::Db) -> VaultAccess {
+  access_of(library_place(w, data, ws), fn() -> Option[lock::LockState] { vault_lock(w, data, id, ws, db=Some(db)) })
+}
+
+// Enrolled in a workspace, never the plain library, whatever its lock files say: `lock_fn` (`vault_lock`) alone says.
+fn access_of(place : LibraryPlace, lock_fn : () -> Option[lock::LockState]) -> VaultAccess {
+  match place {
+    NotEnrolled => Plain
+    Unlocked | Unread => match lock_fn() { Some(l) => Locked(l); None => Unavailable }
+  }
+}
+
+// (is the plain library's, the lock its vault goes by): none when there is none to go by now.
+fn VaultAccess::split(self : VaultAccess) -> (Bool, Option[lock::LockState]) {
+  match self { Plain => (true, None); Locked(l) => (false, Some(l)); Unavailable => (false, None) }
+}
+
+// The same lock read again after a step: a pinned lock by its head; members' own (`genesis` "") as members' own
+// still, each use checked again against the devices as it runs (`VaultDoor::active`).
+fn same_access(before : VaultAccess, after : VaultAccess) -> Bool {
+  match (before, after) {
+    (Plain, Plain) => true
+    (Locked(a), Locked(b)) => a.genesis == b.genesis && a.head == b.head
+    _ => false
+  }
 }
 
 // A locked grant requires a current signed lock admitting this station.
@@ -113,10 +163,11 @@ fn personal_lock_sources_from(
   store : station_cloud::CloudStore,
   files : station_cloud::CloudFs,
   db : Option[sql_db::Db] = None,
-) -> station_cloud::PersonalLockSources {
+) -> Result[station_cloud::PersonalLockSources, String] {
   let (member_emails, member_roles) = read_seen_members(data, ws, files)
   let vaults_out : Array[station_cloud::VaultRecordSummary] = []
   let boxes_out : Array[station_cloud::BoxCertSummary] = []
+  let resets_out : Array[station_cloud::VaultResetSummary] = []
   match db {
     Some(d) => {
       match d.all("SELECT body FROM vaults WHERE ws = ? ORDER BY id", [text(ws)]) {
@@ -162,26 +213,63 @@ fn personal_lock_sources_from(
         }
         Err(_) => ()
       }
+      match d.all("SELECT ws, sub, gen, hash, prev, from_root, to_root, device, at, body FROM vault_resets WHERE ws = ? ORDER BY sub ASC, gen ASC, hash ASC", [text(ws)]) {
+        Ok(rows) => {
+          for r in rows {
+            let raw_body = row_text(r, "body")
+            let col_hash = row_text(r, "hash")
+            let (form_body, hash, sig_key) = match base_codec::json_parse(raw_body) {
+              Ok(jb) => {
+                let fb = station_rules_bridge::base_to_form(jb)
+                let h = if col_hash != "" { col_hash } else { station_rules_bridge::vault_reset_hash(fb).unwrap_or("") }
+                let sk = match base_codec::json_get(jb, "sig") { Some(s) => field(s, "key"); None => "" }
+                (fb, h, sk)
+              }
+              Err(_) => (form::Json::Null, col_hash, "")
+            }
+            resets_out.push(station_cloud::VaultResetSummary::{
+              ws: row_text(r, "ws"),
+              sub: row_text(r, "sub"),
+              gen: row_i64(r, "gen"),
+              prev: row_text(r, "prev"),
+              from_root: row_text(r, "from_root"),
+              to_root: row_text(r, "to_root"),
+              device: row_text(r, "device"),
+              at: row_i64(r, "at"),
+              hash,
+              sig_key,
+              body: form_body,
+            })
+          }
+        }
+        Err(e) => {
+          if !jscase::lower(e.message).contains("no such table") {
+            return Err(e.message)
+          }
+        }
+      }
     }
     None => ()
   }
   let vc = station_rules_bridge::vault_crypto_with(None)
-  station_cloud::PersonalLockSources::{
+  Ok(station_cloud::PersonalLockSources::{
     chains: store.person_chains,
     member_emails,
     member_roles,
     vaults: vaults_out,
     boxes: boxes_out,
+    resets: resets_out,
     cert_ok: fn(l : lock::LockState, c : station_cloud::BoxCertSummary) -> Bool {
       vault::cert_ok(station_vault::lock_view_of(l), Some(c.raw), false, vc) is None
     },
-  }
+  })
 }
 
 // Vault lock for `ws` (1:1 with `Cloud.vaultLock`):
 // - In security mode: returns the pinned workspace lock (`genesis != ""`), or `None` if waiting/broken/unadmitted.
 // - Outside security mode: returns the synthesized `personal_vault_lock` (`genesis == ""`) from kept personal
-//   chains + seen members + workspace vault/box records, or `None` if not enrolled in `ws` or pending/rig.
+//   chains + seen members + workspace vault/box/reset records (Rule 0), or `None` if not enrolled in `ws`,
+//   pending/rig, or `vault_resets` cannot be read.
 fn vault_lock_with(
   data : String,
   id : String,
@@ -201,8 +289,16 @@ fn vault_lock_with(
     Some(e) if !e.waiting => match e.state { Some(l) if l.ws == ws && !l.disabled && l.stations.contains(id) => Some(l); _ => None }
     Some(_) => None
     None => {
-      let sources = personal_lock_sources_from(data, ws, store, files, db=db)
-      Some(station_cloud::personal_vault_lock(ws, sources))
+      let off = match store.lock_off_checked(ws=Some(ws)) {
+        Ok(v) => v
+        Err(_) => return None
+      }
+      let safe_roots = station_cloud::lock_off_safe_roots(off, ws)
+      let sources = match personal_lock_sources_from(data, ws, store, files, db=db) {
+        Ok(s) => s
+        Err(_) => return None
+      }
+      Some(station_cloud::personal_vault_lock(ws, sources, safe_roots=safe_roots))
     }
   }
 }
@@ -218,8 +314,16 @@ fn personal_chains_for_boxes(
   db : Option[sql_db::Db],
 ) -> form::Json {
   let store = station_cloud::CloudStore::open(data, files)
-  let sources = personal_lock_sources_from(data, ws, store, files, db=db)
-  let chains = station_cloud::personal_vault_chains(ws, sources)
+  let off = match store.lock_off_checked(ws=Some(ws)) {
+    Ok(v) => v
+    Err(_) => return form::Json::Obj([])
+  }
+  let safe_roots = station_cloud::lock_off_safe_roots(off, ws)
+  let sources = match personal_lock_sources_from(data, ws, store, files, db=db) {
+    Ok(s) => s
+    Err(_) => return form::Json::Obj([])
+  }
+  let chains = station_cloud::personal_vault_chains(ws, sources, safe_roots=safe_roots)
   let out : Array[(String, form::Json)] = []
   for k in chains.keys() {
     match chains.get(k) {
@@ -238,7 +342,10 @@ fn personal_own_chains_for_boxes(
   db : Option[sql_db::Db],
 ) -> Array[form::Json] {
   let store = station_cloud::CloudStore::open(data, files)
-  let sources = personal_lock_sources_from(data, ws, store, files, db=db)
+  let sources = match personal_lock_sources_from(data, ws, store, files, db=db) {
+    Ok(s) => s
+    Err(_) => return []
+  }
   let chains = station_cloud::personal_own_vault_chains(sources, sub)
   let out : Array[form::Json] = []
   for i in 0..<chains.length() {
@@ -254,8 +361,16 @@ fn personal_chain_paths_for_boxes(
   db : Option[sql_db::Db],
 ) -> form::Json {
   let store = station_cloud::CloudStore::open(data, files)
-  let sources = personal_lock_sources_from(data, ws, store, files, db=db)
-  let paths = station_cloud::personal_vault_chain_paths(ws, sources)
+  let off = match store.lock_off_checked(ws=Some(ws)) {
+    Ok(v) => v
+    Err(_) => return form::Json::Obj([])
+  }
+  let safe_roots = station_cloud::lock_off_safe_roots(off, ws)
+  let sources = match personal_lock_sources_from(data, ws, store, files, db=db) {
+    Ok(s) => s
+    Err(_) => return form::Json::Obj([])
+  }
+  let paths = station_cloud::personal_vault_chain_paths(ws, sources, safe_roots=safe_roots)
   let out : Array[(String, form::Json)] = []
   for k in paths.keys() {
     match paths.get(k) {

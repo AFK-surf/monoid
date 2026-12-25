@@ -253,7 +253,7 @@ test "cloud auth unify: Hub credential auth failure does not report hub_down or 
     },
   }
   let cred_err : Array[effect::EffectError] = [mesh::MeshError::new("unauthorized", "unauthorized").to_effect_error()]
-  let wrap = HubWrappedStation::new(
+  let wrap = Transport::new(
     h.pool, "a", "station", fn() -> Bool { true },
     fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Failed(cred_err[0])) },
     p2p_tr, h.station.mesh_streams, h.station.mesh_events,

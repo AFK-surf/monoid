@@ -61,11 +61,6 @@ fn Pose::repr(self : Pose) -> String {
 }
 
 ///|
-fn FoundOpen::repr(self : FoundOpen) -> String {
-  repr_struct([("to", utf16::debug_quote(self.to)), ("station", utf16::debug_quote(self.station)), ("chat", match (self.chat) { Some(v) => repr_some(utf16::debug_quote(v)), None => "None" }), ("job", match (self.job) { Some(v) => repr_some(utf16::debug_quote(v)), None => "None" }), ("root", match (self.root) { Some(v) => repr_some(utf16::debug_quote(v)), None => "None" }), ("path", utf16::debug_quote(self.path)), ("how", utf16::debug_quote(self.how))])
-}
-
-///|
 fn SignInStep::repr(self : SignInStep) -> String {
   match self {
     SignInStep::Idle => "Idle"

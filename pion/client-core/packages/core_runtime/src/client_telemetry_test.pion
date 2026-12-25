@@ -372,6 +372,8 @@ test "client telemetry says how long a chat's opening waited on the core thread 
   ct_must(cpu_ms.length() > 0 && cpu_ms != "0", "its CPU time, half its clock's: " + base_codec::json_stringify(span))
   ct_must(ct_get(ct_attribute(span, "stillfail.n.sql.chat.entries"), "intValue") is base_codec::Json::Str(_), "the statements of a part: " + base_codec::json_stringify(span))
   ct_must(ct_get(ct_attribute(span, "stillfail.md_chars"), "intValue") is base_codec::Json::Str(_), "the Markdown it read afresh")
+  // (the pages read in from the files: unsaid where the shell does not count them, as a stand-in's and the Rust shell's)
+  ct_must(ct_attribute(span, "stillfail.sql.cache_miss") is base_codec::Json::Null, "no pages said: " + base_codec::json_stringify(span))
   // The page made again for a change in it, holding the core's thread 50 ms or more: told as a views' flush is, its
   // parts by name, `chat.shape` among them (`report_chat_update`).
   // (a minute on, past any flush told before: a views' flush is told once a minute)
@@ -410,7 +412,7 @@ test "client telemetry station open and initial reads share the exported trace" 
         if h1.0 == "traceparent" { requests.set(path, h1.1) }
       }
       let body = if path.starts_with("/chats?marks") { "{\"reads\":{},\"pins\":{}}" }
-      else if path.starts_with("/chats?shared") || path == "/threads" || path == "/sessions" { "[]" }
+      else if path.starts_with("/chats?shared") || path == "/threads?archived=0&page=" || path == "/sessions" { "[]" }
       else if path.starts_with("/lock?") { "{\"head\":null,\"entries\":[],\"serves\":[\"told\"]}" }
       else { "{}" }
       let answer = fn() { k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: body.to_bytes() })) }
@@ -442,7 +444,7 @@ test "client telemetry station open and initial reads share the exported trace" 
   (opened[0].chunk)("id: abcdef.40\nevent: overview\ndata: {}\n\n".to_bytes())
   rgn_settle(h, sess)
   let events_parent = requests.get("/events").unwrap_or("")
-  let threads_parent = requests.get("/threads").unwrap_or("")
+  let threads_parent = requests.get("/threads?archived=0&page=").unwrap_or("")
   ct_must(events_parent.length() == 55 && threads_parent.length() == 55, "events and threads carry W3C traceparent")
   ct_must(events_parent.slice(3, 35) == threads_parent.slice(3, 35), "initial snapshot shares the stream's trace")
   send(h, sess, "{\"id\":201,\"call\":\"memory.get\",\"params\":{\"station\":\"" + addr + "\"}}")
@@ -663,7 +665,7 @@ test "client telemetry retains queued spans while the Cloud origin is absent" {
   ct_must(ct_get(ct_attribute(wake, "stillfail.away_ms"), "intValue") is base_codec::Json::Str("987"), "origin restoration uploads the retained span")
 }
 
-test "client telemetry changes reporting after prefs storage succeeds" {
+test "client telemetry stops reports turned off by hand at once, refused by prefs storage or not" {
   let h = Harness::new()
   let sess = signed_in_session(h)
   sess.core.init_client_reporting(base_codec::json_obj([]))
@@ -671,13 +673,34 @@ test "client telemetry changes reporting after prefs storage succeeds" {
   sess.core.set_on_prefs_saved(fn(_) -> Result[Unit, String] { Err("device storage failed") })
   send(h, sess, "{\"id\":19,\"call\":\"prefs.set\",\"params\":{\"reports\":\"off\"}}")
   ct_must(emitted("\"id\":19,\"error\":{\"code\":\"storage_error\"") == 1, "the write failure reaches the caller")
-  ct_must(sess.core.client_reporting() == Some(true), "failed persistence preserves consent")
+  ct_must(sess.core.client_reporting() == Some(false), "off is held to though not written")
   sess.core.set_on_prefs_saved(fn(_) -> Result[Unit, String] { Ok(()) })
   send(h, sess, "{\"id\":20,\"call\":\"prefs.set\",\"params\":{\"reports\":\"off\"}}")
   ct_must(sess.core.client_reporting() == Some(false), "successful persistence turns reports off")
 }
 
-test "client telemetry shares the opening for two waiting chat subscriptions" {
+extern "C" fn pion_rt_test_open_samples(n : Int64) -> Unit
+extern "C" fn pion_rt_test_open_count() -> Int64
+
+test "client telemetry drops unavailable, regressed and cross-thread opening counters" {
+  let total = [0L, 0L, 0L, 0L, 0L, 0L]
+  add_open_sample(total, [7L, 100L, 4L, 1L, 2L, 0L], [7L, 101L, 3L, 2L, 3L, 0L])
+  add_open_sample(total, [7L, 120L, 4L, 2L, 3L, 8L], [7L, 123L, 8L, 5L, -1L, 16L])
+  ct_must(total[1] == 4L && total[2] == -1L && total[3] == 4L && total[4] == -1L && total[5] == 8L, "per-field unknowns persist")
+  add_open_sample(total, [8L, 123L, 8L, 5L, 4L, 16L], [8L, 124L, 9L, 6L, 5L, 24L])
+  for i in 1..<6 { ct_must(total[i] == -1L, "thread changed between turns") }
+  let mixed = [0L, 0L, 0L, 0L, 0L, 0L]
+  add_open_sample(mixed, [7L, 1L, 1L, 1L, 1L, 1L], [8L, 2L, 2L, 2L, 2L, 2L])
+  for i in 1..<6 { ct_must(mixed[i] == -1L, "thread changed during a turn") }
+}
+
+test "client telemetry shares the opening for two waiting chat subscriptions" { ct_waiting_open("refresh") }
+test "client telemetry completes the opening at an authorization boundary" { ct_waiting_open("boundary") }
+test "client telemetry stops sampling a waiting opening after opt-out" { ct_waiting_open("off") }
+test "client telemetry records switches on an opening that ends in error" { ct_waiting_open("error") }
+
+fn ct_waiting_open(mode : String) -> Unit {
+  pion_rt_test_open_samples(0L)
   let h = Harness::new()
   let sess = signed_in_session(h)
   sess.core.init_client_reporting(base_codec::json_obj([]))
@@ -687,6 +710,18 @@ test "client telemetry shares the opening for two waiting chat subscriptions" {
   answer_workspace(h, IT_WS1, [IT_ST1])
   let station = IT_WS1 + "/" + IT_ST1
   let gen = sess.core.auth.workspace_auth_gen(IT_WS1).to_int64()
+  ct_must(pion_rt_test_open_count() == 0L, "no open samples during setup")
+  if mode == "error" {
+    rsl_canned_chat(h, station)
+    send(h, sess, "{\"id\":73,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42,\"session\":\"no-such-session\"},\"keyed\":true}")
+    ct_pass(h, sess, 3000)
+    let span = ct_named(ct_body(ct_take(h, CT_EXPORT)), "chat.open")
+    ct_must(ct_num(ct_get(ct_get(span, "status"), "code")) == 2.0, "the opening failed")
+    ct_must(ct_get(ct_attribute(span, "stillfail.offcpu.nvcsw"), "intValue") is base_codec::Json::Str("1"), "error turn sampled")
+    ct_must(ct_attribute(span, "stillfail.offcpu.inblock") is base_codec::Json::Null, "no evidence of block accounting")
+    pion_rt_test_open_samples(-1L)
+    return
+  }
   let _ = sess.core.membership.install_pending_auth_confirm(IT_WS1, gen, 2L)
   let topic = "\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":54}"
   send(h, sess, "{\"id\":81," + topic + "}")
@@ -709,9 +744,27 @@ test "client telemetry shares the opening for two waiting chat subscriptions" {
       base_codec::json_str("{\"id\":\"c-54\",\"thread\":54,\"title\":\"A chat\",\"agents\":[]}"),
     ]),
   ])
+  if mode == "off" {
+    ct_reports(h, sess, false)
+    let n = pion_rt_test_open_count()
+    emit_topic_refresh(sess, "chat")
+    ct_reports(h, sess, true)
+    handle_runtime_auth_boundary(sess, sync::AuthBoundaryEvent::Workspace(IT_WS1, gen.to_int()))
+    ct_must(n == 4L && pion_rt_test_open_count() == n, "old generation is not sampled after opt-out or re-enable")
+    pion_rt_test_open_samples(-1L)
+    return
+  }
   sess.core.membership.clear_pending_auth_confirm(IT_WS1)
-  emit_topic_refresh(sess, "chat")
+  if mode == "boundary" {
+    handle_runtime_auth_boundary(sess, sync::AuthBoundaryEvent::Workspace(IT_WS1, gen.to_int()))
+  } else {
+    emit_topic_refresh(sess, "chat")
+  }
   ct_must(emitted("\"id\":82,\"value\"") > 0, "the remaining subscriber saw the first value")
+  ct_must(pion_rt_test_open_count() == 6L, "two subscriptions and the refresh each sampled twice")
+  emit_topic_refresh(sess, "chat")
+  ct_must(pion_rt_test_open_count() == 6L, "no samples after the opening")
+  pion_rt_test_open_samples(-1L)
   ct_pass(h, sess, 3000)
   let spans = ct_array(ct_get(ct_scope(ct_body(ct_take(h, CT_EXPORT))), "spans"))
   let mut count = 0
@@ -719,6 +772,11 @@ test "client telemetry shares the opening for two waiting chat subscriptions" {
     if opt_str_param(span, "name") == Some("chat.open") {
       ct_must(ct_get(ct_attribute(span, "stillfail.open_id"), "intValue") is base_codec::Json::Str("81"), "shared waiting opening keeps the first subscriber open_id")
       ct_must(ct_attribute(span, "stillfail.cancelled") is base_codec::Json::Null, "the first value ends the shared span")
+      ct_must(ct_get(ct_attribute(span, "stillfail.offcpu.sched_wait_ms"), "intValue") is base_codec::Json::Str("2"), "round after adding three waits")
+      ct_must(ct_get(ct_attribute(span, "stillfail.offcpu.nvcsw"), "intValue") is base_codec::Json::Str("3"), "voluntary switches")
+      ct_must(ct_get(ct_attribute(span, "stillfail.offcpu.nivcsw"), "intValue") is base_codec::Json::Str("6"), "involuntary switches")
+      ct_must(ct_attribute(span, "stillfail.offcpu.majflt") is base_codec::Json::Null, "one unknown turn omits the field")
+      ct_must(ct_get(ct_attribute(span, "stillfail.offcpu.inblock"), "intValue") is base_codec::Json::Str("16384"), "zero first turn followed by 16384 blocks")
       count += 1
     }
   }
@@ -877,4 +935,67 @@ test "client telemetry takes from a chat's projection only what lies within it: 
   spent.set("chat.project.agents", 2000L)
   let rests = chat_rests(fn(k : String) -> Int64 { spent.get(k).unwrap_or(0L) })
   ct_must(rests[0].0 == "ms.chat.project_rest" && rests[0].1 == 7000L, "the projection's rest, not the entries' reading: " + rests[0].1.to_string())
+}
+
+test "a chat's opening counts the pages SQLite read in over its turns only where each turn's ends say them" {
+  ct_must(turn_cache_miss(Some(40L), Some(57L)) == Some(17L), "a turn's own")
+  ct_must(turn_cache_miss(Some(57L), Some(57L)) == Some(0L), "none read in")
+  ct_must(turn_cache_miss(Some(57L), Some(40L)) == Some(0L), "never below none")
+  ct_must(turn_cache_miss(None, Some(40L)).is_none() && turn_cache_miss(Some(40L), None).is_none(), "unsaid at either end")
+}
+
+/// A chat read ahead of its page: subscribed, its values and spans as any other's.
+fn ct_ahead_rig() -> (Harness, RuntimeSession, String) {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.init_client_reporting(base_codec::json_obj([]))
+  ct_reports(h, sess, true)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let station = IT_WS1 + "/" + IT_ST1
+  sess.station_online.set(station, true)
+  h.canned.set("SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE station = ? AND id = ?", [
+    base_codec::json_arr([
+      base_codec::json_int(42), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(1),
+      base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"Private title\"}"),
+    ]),
+  ])
+  h.canned.set(store::sql_chat_by_thread(), [
+    base_codec::json_arr([
+      base_codec::json_str(station), base_codec::json_int(0), base_codec::json_str("c-42"),
+      base_codec::json_str("{\"id\":\"c-42\",\"thread\":42,\"title\":\"Private title\",\"agents\":[]}"),
+    ]),
+  ])
+  (h, sess, station)
+}
+
+test "client telemetry says a chat.open read ahead of its page, and not one a page asked" {
+  for ahead in [true, false] {
+    let (h, sess, station) = ct_ahead_rig()
+    send(h, sess, "{\"id\":91,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42}" + (if ahead { ",\"ahead\":true" } else { "" }) + "}")
+    ct_must(emitted("\"id\":91,\"value\"") > 0, "its first view comes the same")
+    ct_must(sess.slots.ahead.contains(91L) == ahead, "kept as read ahead")
+    if ahead { send(h, sess, "{\"id\":91,\"shown\":true}") }
+    ct_must(!sess.slots.ahead.contains(91L), "a page shows it")
+    ct_pass(h, sess, 3000)
+    let said = ct_get(ct_attribute(ct_named(ct_body(ct_take(h, CT_EXPORT)), "chat.open"), "stillfail.ahead"), "boolValue")
+    ct_must(if ahead { said is base_codec::Json::Bool(true) } else { said is base_codec::Json::Null }, "chat.open says ahead: " + base_codec::json_stringify(said))
+  }
+}
+
+test "a chat read ahead is noted shown once, and let go of leaves nothing owed" {
+  let (h, sess, station) = ct_ahead_rig()
+  let shown : Array[String] = []
+  sess.core.set_on_station_shown(Some(fn(st : Option[String]) { if st is Some(s) { shown.push(s) } }))
+  let ask = "\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42},\"ahead\":true}"
+  send(h, sess, "{\"id\":91," + ask)
+  ct_must(shown.length() == 0, "read ahead, its station is not taken as looked at")
+  send(h, sess, "{\"id\":91,\"unsubscribe\":true}")
+  send(h, sess, "{\"id\":91,\"shown\":true}")
+  ct_must(shown.length() == 0 && !sess.slots.ahead.contains(91L), "let go of, nothing is owed")
+  send(h, sess, "{\"id\":92," + ask)
+  send(h, sess, "{\"id\":92,\"shown\":true}")
+  send(h, sess, "{\"id\":92,\"shown\":true}")
+  ct_must(shown.length() == 1, "shown, its station is looked at once: " + shown.length().to_string())
 }

@@ -14,6 +14,7 @@ import { withAgyMachineFiles } from "../src/sessions/agy-machine.ts";
 import { continueMachineSession, deleteSession } from "../src/sessions/lifecycle.ts";
 import { Store } from "../src/store/store.ts";
 import { codeProblems } from "./notice-code-check.ts";
+import { readerSkip } from "./prereq.ts";
 
 const id = "aaaaaaaa-0000-4000-8000-000000000001";
 const input = [
@@ -145,7 +146,7 @@ test("deleting an imported Antigravity session removes its profile database so r
     dropActor: () => undefined,
     waitRestore: async () => {},
     forgetIdleMeasured: () => {},
-    clearProjectsTold: () => {},
+    clearTagsTold: () => {},
     closed: () => {},
     opened: () => {},
     now: () => 1_700_000_000_000,
@@ -176,7 +177,7 @@ test("deleting an imported Antigravity session removes its profile database so r
 });
 
 const binary = pionBinary();
-test("the native picker lists Claude Code, Codex and paired Antigravity conversations and ranks WAL writes", { skip: !binary }, async t => {
+test("the native picker lists Claude Code, Codex and paired Antigravity conversations and ranks WAL writes", { skip: readerSkip(binary, "the reader (stillfail-pion)")}, async t => {
   const { root, gemini, source, log, db } = library(t);
   // Give the main .db file an old mtime while keeping its -wal fresh so recency must follow WAL/transcript writes.
   const oldSec = 1_700_000_000;

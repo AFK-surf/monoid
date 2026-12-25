@@ -5,10 +5,9 @@ import "signals"
 import "ui"
 import "view"
 
-test "P1-17: first_station_steps_node resets adding.made across empty workspaces and fences stale enroll callbacks" {
+test "P1-17: first_station_steps_node isolates made tokens across empty workspaces and fences stale enroll callbacks" {
   sf::presenters_reset()
   sf::set_words(pw_ask_words)
-  adding_reset([], false, workspace="ws-a")
   let replies : Array[(String, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let empty_read = signals::computed(fn(_) { Read::{ value: Some(codec::Json::Array([])), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
   let base_core = pw_ask_test_core(signals::signal(codec::Json::Null), [])
@@ -25,9 +24,9 @@ test "P1-17: first_station_steps_node resets adding.made across empty workspaces
   }
   let here_a = Here::{ workspace: "ws-a", name: "WS A", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
   let here_b = Here::{ workspace: "ws-b", name: "WS B", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
-  // 1. Begin enroll in empty workspace A and receive token.
-  adding.workspace.set("ws-a")
-  make_station_command(fake_core, here_a, false, "box-a")
+  // 1. Begin enroll in empty workspace A and receive token into A's local Adding instance.
+  let flow_a = adding_new([], tasks=false, workspace="ws-a")
+  make_station_command(fake_core, here_a, flow_a, false, "box-a")
   if replies.length() != 1 || replies[0].0 != "ws-a" {
     panic("expected enroll call for ws-a")
   }
@@ -37,32 +36,34 @@ test "P1-17: first_station_steps_node resets adding.made across empty workspaces
     ("installDocker", str("")),
     ("token", str("tok-ws-a")),
   ])))
-  if adding.made.untracked() != Some(("curl ws-a", "", "", "tok-ws-a")) {
-    panic("expected ws-a token in adding.made")
+  if flow_a.made.untracked() != Some(("curl ws-a", "", "", "tok-ws-a")) {
+    panic("expected ws-a token in flow_a.made")
   }
-  // 2. Start another in-flight enroll for ws-a, then switch to empty workspace B via first_station_steps_node.
-  make_station_command(fake_core, here_a, false, "box-a2")
+  // 2. Start another in-flight enroll for ws-a, unmount/fence ws-a, and mount empty workspace B.
+  make_station_command(fake_core, here_a, flow_a, false, "box-a2")
   if replies.length() != 2 {
     panic("expected second enroll call for ws-a")
   }
+  flow_a.serial.set(flow_a.serial.untracked() + 1)
   let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
     first_station_steps_node(root, fake_core, here_b)
   }, w=390.0, h=844.0, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
   t.frame()
-  if adding.made.untracked() is Some(_) {
-    panic("switching from empty ws-a to empty ws-b must clear ws-a token in adding.made")
+  if t.find("curl ws-a") is Some(_) || t.find("tok-ws-a") is Some(_) {
+    panic("switching from empty ws-a to empty ws-b must not show ws-a token")
   }
-  if adding.workspace.untracked() != "ws-b" {
-    panic("adding.workspace must update to ws-b, got: " + adding.workspace.untracked())
-  }
-  // 3. Stale in-flight ws-a response arrives after switching to ws-b: must be dropped by serial + workspace fence!
+  // 3. Stale in-flight ws-a response arrives after switching to ws-b: dropped by flow_a.serial fence and absent from ws-b.
   (replies[1].1)(Ok(obj([
     ("install", str("curl stale-ws-a")),
     ("installWindows", str("")),
     ("installDocker", str("")),
     ("token", str("tok-stale-ws-a")),
   ])))
-  if adding.made.untracked() is Some(_) {
+  t.frame()
+  if flow_a.made.untracked() != Some(("curl ws-a", "", "", "tok-ws-a")) {
+    panic("stale ws-a enroll callback must be fenced by flow_a.serial")
+  }
+  if t.find("curl stale-ws-a") is Some(_) || t.find("tok-stale-ws-a") is Some(_) {
     panic("stale ws-a enroll callback must not leak into ws-b")
   }
 }
@@ -71,7 +72,6 @@ test "P1-17: first_station_steps_node resets adding.made across empty workspaces
 test "first station on a machine the app adds: 添加这台 Mac alone first, another machine's steps folded until opened" {
   sf::presenters_reset()
   sf::set_words(pw_ask_words)
-  adding_reset([], false, workspace="ws-a")
   let empty_read = signals::computed(fn(_) { Read::{ value: Some(codec::Json::Array([])), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
   let base_core = pw_ask_test_core(signals::signal(codec::Json::Null), [])
   let fake_core = Core::{ ..base_core, topic: fn(_, _) { empty_read } }
@@ -82,13 +82,13 @@ test "first station on a machine the app adds: 添加这台 Mac alone first, ano
   t.frame()
   let add_here = tr("web-pages.settings.thisMac.add")
   let other = tr("android-settings.station.addOther")
-  let name_label = tr("android-settings.station.firstName")
+  let name_label = tr("android-settings.station.otherWays")
   if !(t.find(add_here) is Some(_)) { panic("添加这台 Mac is offered first") }
   if !(t.find(other) is Some(_)) { panic("another machine's steps are offered folded") }
-  if t.find(name_label) is Some(_) { panic("another machine's name field stays folded until opened") }
+  if t.find(name_label) is Some(_) { panic("another machine's steps stays folded until opened") }
   t.tap_text(other)
   t.frame()
-  if !(t.find(name_label) is Some(_)) { panic("opened, another machine's name field shows") }
+  if !(t.find(name_label) is Some(_)) { panic("opened, another machine's steps shows") }
 }
 
 ///|
@@ -151,7 +151,6 @@ fn first_core(stations : Array[String], role : String, offered? : Bool) -> Core 
 fn first_page(core : Core, platform : Int, keys? : Int) -> ui::Tester {
   sf::presenters_reset()
   sf::set_words(pw_ask_words)
-  adding_reset([], false, workspace="ws-a")
   let here = Here::{ workspace: "ws-a", name: "WS A", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
   let (w, h) = if platform == 1 || platform == 2 { (390.0, 844.0) } else { (1280.0, 800.0) }
   let t = ui::Tester::new(fn(_) { () }, tree=fn(root) { first_station_steps_node(root, core, here) }, w=w, h=h, platform=platform, keys=keys.unwrap_or(platform), loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
@@ -169,50 +168,40 @@ fn first_at(t : ui::Tester, words : String) -> (Double, Double) {
 }
 
 ///|
-test "first station on a phone (station_relay 1): 发送到电脑 the capsule, 复制链接 and the command's link under it in that order" {
-  let t = first_page(first_core([], "owner"), 2)
-  let share = tr("android-settings.station.relayShare")
-  let copy = tr("android-settings.station.relayCopy")
-  let by_command = tr("android-settings.station.byCommand")
-  let (sx, sy) = first_at(t, share)
-  let (cx, cy) = first_at(t, copy)
-  let (bx, by) = first_at(t, by_command)
-  if !(sy < cy && cy < by) { panic("the capsule, then 复制链接, then the command's link") }
-  // (each in the middle of the page, as the capsule is: its words a little right of it, after its icon)
-  if (cx - 195.0).abs() > 1.0 || (bx - 195.0).abs() > 1.0 || (sx - 195.0).abs() > 16.0 { panic("the capsule and the links in the middle: \{sx} \{cx} \{bx}") }
-  if t.query(.Button, label=share) is Option::None { panic("发送到电脑 is a button") }
-  // (no field, nor 生成命令, until the command's link is opened)
-  if t.find(tr("android-settings.station.firstName")) is Some(_) { panic("the command's steps stay folded") }
-  if t.find(tr("web-pages.settings.thisMac.add")) is Some(_) { panic("a phone adds no station of its own") }
-  // pressed: the link and who to sign in as, to the share sheet
-  t.tap(sx, sy)
-  t.frame()
-  let shared = t.shared_out()
-  if shared.length() != 1 || !shared[0].0.contains(app_download_url()) || !shared[0].0.contains("lin@example.com") {
-    panic("the share sheet is handed the download link and the account")
+test "first station on a phone offers reuse first when available and keeps the desktop address below the command" {
+  for offered in [false, true] {
+    let t = first_page(first_core([], "owner", offered=offered), 2)
+    let reuse = tr("web-pages.settings.stations.firstExisting")
+    let command = tr("android-settings.station.byCommand")
+    let copy = tr("android-settings.station.copySite")
+    let (x, y) = first_at(t, command)
+    if offered {
+      let (_, first) = first_at(t, reuse)
+      if first >= y { panic("reuse must precede the command") }
+    } else if t.find(reuse) is Some(_) { panic("no station to reuse") }
+    if (x - 195.0).abs() > 1.0 || t.query(.Button, label=command) is None { panic("center the command button") }
+    let (_, tip) = first_at(t, tr("android-settings.station.phoneDesktopTip"))
+    let (cx, cy) = first_at(t, copy)
+    if !(y < tip && tip < cy) || t.find(op_host_of(app_download_url())) is None { panic("missing desktop tip or domain") }
+    if t.query(.Button, label=copy) is None { panic("copy the desktop address") }
+    for s in t.semantics() {
+      if s.role == view::Role::Button && s.label != command && s.label != copy && !(offered && s.label == reuse) {
+        panic("unexpected phone action: " + s.label)
+      }
+    }
+    t.tap(cx, cy)
+    t.frame()
+    if t.clipboard() != app_download_url() { panic("copy the full download address") }
+    let name = tr("android-settings.station.otherWays")
+    if t.find(name) is Some(_) { panic("command starts folded") }
+    t.tap_text(command)
+    t.frame()
+    if t.find(name) is None { panic("show the steps") }
+    t.tap_text(command)
+    t.frame()
+    t.run_for(ui::move_most_ms)
+    if t.find(name) is Some(_) { panic("fold the command again") }
   }
-  // 复制链接: the link alone, copied
-  t.tap(cx, cy)
-  t.frame()
-  if t.clipboard() != app_download_url() { panic("复制链接 copies the download link") }
-  // the command's link opened: the name's field and 生成命令
-  t.tap(bx, by)
-  t.frame()
-  if t.find(tr("android-settings.station.firstName")) is Option::None { panic("opened, the name's field") }
-  if t.find(tr("android-settings.station.make")) is Option::None { panic("opened, 生成命令") }
-}
-
-///|
-test "the phone's capsule with no share sheet copies the link instead; with one, copies nothing" {
-  let copied : Array[Bool] = []
-  relay_send("the words", fn(_) { false }, fn() { copied.push(true) })
-  if copied.length() != 1 { panic("no share sheet: copied") }
-  let handed : Array[String] = []
-  relay_send("the words", fn(w) {
-    handed.push(w)
-    true
-  }, fn() { copied.push(true) })
-  if copied.length() != 1 || handed != ["the words"] { panic("a share sheet: handed the words, nothing copied") }
 }
 
 ///|
@@ -220,32 +209,38 @@ test "first station in a browser on a Mac (station_relay 2): the desktop app's c
   let t = first_page(first_core([], "owner"), 4, keys=0)
   let (_, ty) = first_at(t, tr("android-settings.station.webAppTitle"))
   let (_, dy) = first_at(t, fill("android-settings.station.download", [("app", sf::product())]))
+  t.click(.Button, label=tr("android-settings.station.otherWays"))
+  t.run_for(ui::move_most_ms)
   let (_, ny) = first_at(t, tr("android-settings.station.firstName"))
   let (_, my) = first_at(t, tr("android-settings.station.make"))
   if !(ty < dy && dy < ny && ny < my) { panic("the card (its title, 下载), then the name's field, then 生成命令") }
-  if t.find(tr("android-settings.station.relayShare")) is Some(_) { panic("no share sheet's capsule in a browser on a computer") }
+  if t.find(tr("android-settings.station.copySite")) is Some(_) { panic("no phone address card in a desktop browser") }
   if t.find(tr("android-settings.station.byCommand")) is Some(_) { panic("the command is not folded under the card") }
 }
 
 ///|
 test "first station where there is nothing to relay to (station_relay 0, no station of its own): the name's field and 生成命令 alone" {
   let t = first_page(first_core([], "owner"), 4, keys=6)
+  t.click(.Button, label=tr("android-settings.station.otherWays"))
+  t.run_for(ui::move_most_ms)
   let (_, ny) = first_at(t, tr("android-settings.station.firstName"))
   let (_, my) = first_at(t, tr("android-settings.station.make"))
   if !(ny < my) { panic("the name's field, then 生成命令") }
-  for w in [tr("android-settings.station.webAppTitle"), tr("android-settings.station.webAppTitlePc"), tr("android-settings.station.relayShare"), tr("android-settings.station.byCommand"), tr("web-pages.settings.thisMac.add")] {
+  for w in [tr("android-settings.station.webAppTitle"), tr("android-settings.station.webAppTitlePc"), tr("android-settings.station.copySite"), tr("android-settings.station.byCommand"), tr("web-pages.settings.thisMac.add")] {
     if t.find(w) is Some(_) { panic("nothing offered over the command: " + w) }
   }
 }
 
 ///|
-test "first station on the desktop app: 添加这台 Mac the capsule, then 添加别的电脑 and another workspace's station, both in the middle" {
+test "first station on the desktop pairs the other machine and reuse buttons under the installer" {
   let t = first_page(first_core([], "owner", offered=true), 0)
-  let (ax, ay) = first_at(t, tr("web-pages.settings.thisMac.add"))
-  let (ox, oy) = first_at(t, tr("android-settings.station.addOther"))
-  let (ex, ey) = first_at(t, tr("web-pages.settings.stations.firstExisting"))
-  if !(ay < oy && oy < ey) { panic("添加这台 Mac, then 添加别的电脑, then another workspace's station") }
-  if (ox - 640.0).abs() > 1.0 || (ex - 640.0).abs() > 1.0 || (ax - 640.0).abs() > 16.0 { panic("the capsule and both links in the middle: \{ax} \{ox} \{ex}") }
+  let (_, ay) = first_at(t, tr("web-pages.settings.thisMac.add"))
+  let other = tr("android-settings.station.addOther")
+  let reuse = tr("web-pages.settings.stations.firstExisting")
+  let (ox, oy) = first_at(t, other)
+  let (ex, ey) = first_at(t, reuse)
+  if !(ay < oy && ox < ex && (oy - ey).abs() <= 1.0) { panic("two secondary buttons below the installer") }
+  if t.query(.Button, label=other) is None || t.query(.Button, label=reuse) is None { panic("both alternatives are buttons") }
 }
 
 ///|
@@ -265,15 +260,34 @@ test "Station's add: what the viewer may do whatever the stations (place_action)
 }
 
 ///|
-test "first station on a phone: 发送到电脑 gone once the command is made, as 添加这台 Mac is on a computer" {
-  let t = first_page(first_core([], "owner"), 2)
-  let share = tr("android-settings.station.relayShare")
-  if t.find(share) is Option::None { panic("offered first") }
-  adding.made.set(Some(("curl x", "", "", "tok")))
+test "a phone shows only the command and its next steps once generated" {
+  let base = first_core([], "owner", offered=true)
+  let core = Core::{
+    ..base,
+    call: fn(name, _, done) {
+      if name == "workspace.enroll" {
+        done(Ok(obj([
+          ("install", str("curl x")),
+          ("installWindows", str("")),
+          ("installDocker", str("")),
+          ("token", str("tok")),
+        ])))
+      } else {
+        done(Ok(obj([])))
+      }
+    },
+  }
+  let t = first_page(core, 2)
+  t.tap_text(tr("android-settings.station.byCommand"))
+  t.run_for(ui::move_most_ms)
+  t.tap_text(tr("android-settings.station.otherWays"))
+  t.run_for(ui::move_most_ms)
+  t.tap_text(tr("android-settings.station.make"))
   t.frame()
   t.run_for(ui::move_most_ms)
-  if t.find(share) is Some(_) { panic("the command made: what is left to do is the command's") }
-  if t.find(tr("android-settings.station.relayCopy")) is Some(_) { panic("复制链接 gone with it") }
+  for key in ["android-settings.station.copySite", "android-settings.station.phoneDesktopTip", "android-settings.station.byCommand", "web-pages.settings.stations.firstExisting"] {
+    if t.find(tr(key)) is Some(_) { panic("still shown after command: " + key) }
+  }
   if t.find("curl x") is Option::None { panic("the command shown") }
 }
 
@@ -281,7 +295,7 @@ test "trusted devices: when creating a rig, close the panel before opening Secur
   sf::presenters_reset()
   sf::set_words(pw_ask_words)
   let here = Here::{ workspace: "ws-a", name: "WS A", sub: "rig-owner", email: "lin@example.com", person: "Lin", picture: "" }
-  adding_reset([], false, workspace=here.workspace)
+  let flow = adding_new([], tasks=false, workspace=here.workspace)
   let count = signals::signal(1.0)
   let steps : Array[String] = []
   let base = pw_ask_test_core(signals::signal(codec::Json::Null), [])
@@ -292,12 +306,12 @@ test "trusted devices: when creating a rig, close the panel before opening Secur
     if name == "rigs" { rigs } else { (base.topic)(name, params) }
   }, push: fn(route) { if route is Route::Security { steps.push("security") } } }
   let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
-    add_station_body(root, core, here, true, false, fn() { steps.push("close") })
+    add_station_body(root, core, here, true, flow, fn() { steps.push("close") })
   }, w=390.0, h=844.0, platform=2, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
   let label = tr("web-pages.security.trustSecond")
   t.run_for(ui::move_most_ms)
   if t.find(label) is Some(_) { panic("full station") }
-  adding.tasks.set(true)
+  flow.tasks.set(true)
   t.run_for(ui::move_most_ms)
   if t.find(label) is None { panic("one device") }
   count.set(2.0)
@@ -307,5 +321,1054 @@ test "trusted devices: when creating a rig, close the panel before opening Secur
   t.run_for(ui::move_most_ms)
   t.tap_text(label)
   if steps.join(",") != "close,security" { panic(steps.join(",")) }
-  adding_reset([], false)
+}
+
+///|
+/// 添加 station's panel over a core whose pairing is `pairing` and whose calls `answer` answers, what was called in `calls`.
+fn pair_panel(pairing : signals::Signal[codec::Json], calls : Array[(String, codec::Json)], answer : (String) -> Result[codec::Json, codec::Json]) -> (ui::Tester, Adding) {
+  sf::presenters_reset()
+  sf::set_words(pw_ask_words)
+  let here = Here::{ workspace: "ws-a", name: "WS A", sub: "owner", email: "lin@example.com", person: "Lin", picture: "" }
+  let flow = adding_new([], tasks=false, workspace=here.workspace)
+  let base = pw_ask_test_core(signals::signal(codec::Json::Null), [])
+  let joinable = signals::computed(fn(_) {
+    Read::{ value: Some(obj([("offered", codec::Json::False), ("items", codec::Json::Array([])), ("pairing", pairing.get())])), error: None, version: 1 }
+  }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let core = Core::{ ..base, topic: fn(name, params) {
+    if name == "joinable" { joinable } else { (base.topic)(name, params) }
+  }, call: fn(name, params, back) {
+    calls.push((name, params))
+    back(answer(name))
+  } }
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    add_station_body(root, core, here, true, flow, fn() { () })
+    root.box(fn(f) { pair_act_node(f, core, here, flow) }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail") |> ignore
+  }, w=390.0, h=844.0, platform=2, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  (t, flow)
+}
+
+///|
+test "a cloud from before codes: the panel says so and offers the other ways at once" {
+  sf::presenters_reset()
+  sf::set_words(pw_ask_words)
+  let here = Here::{ workspace: "ws-a", name: "WS A", sub: "owner", email: "lin@example.com", person: "Lin", picture: "" }
+  let pairing = signals::signal(codec::Json::Null)
+  let base = pw_ask_test_core(signals::signal(codec::Json::Null), [])
+  let joinable = signals::computed(fn(_) {
+    Read::{ value: Some(obj([("offered", codec::Json::False), ("items", codec::Json::Array([])), ("pairing", pairing.get())])), error: None, version: 1 }
+  }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let core = Core::{ ..base, topic: fn(name, params) {
+    if name == "joinable" { joinable } else { (base.topic)(name, params) }
+  }, call: fn(name, _, back) {
+    if name == "station.pair" {
+      back(Err(obj([("code", str("not_found")), ("message", str("not found"))])))
+    } else {
+      back(Ok(obj([])))
+    }
+  } }
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    sf::presented_nodes(root, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  }, w=390.0, h=844.0, platform=2, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  open_add_station(core, here, [])
+  t.run_for(ui::move_most_ms)
+  // (as the core says it then: over, with no words of its own)
+  pairing.set(obj([("stage", str("failed")), ("error", str(""))]))
+  t.run_for(ui::move_most_ms)
+  if t.find(tr("android-settings.station.pairOldCloud")) is None { panic("why there is no code") }
+  t.tap_text(tr("android-settings.station.otherWays"))
+  t.run_for(ui::move_most_ms)
+  if t.find(tr("android-settings.station.name")) is None || t.find(tr("android-settings.station.make")) is None {
+    panic("the one-time command's steps")
+  }
+}
+
+///|
+test "a machine is called what this window has typed, whatever another window's field holds" {
+  let calls : Array[(String, codec::Json)] = []
+  let asking = obj([("stage", str("asking")), ("name", str("studio")), ("host", str("studio")), ("os", str("Ubuntu 24.04"))])
+  let (t, flow_a) = pair_panel(signals::signal(asking), calls, fn(_) { Ok(obj([])) })
+  let flow_b = adding_new([], tasks=false, workspace="ws-a")
+  flow_b.pair_name.set("theirs")
+  flow_a.tasks.set(true)
+  flow_b.tasks.set(false)
+  t.run_for(ui::move_most_ms)
+  t.tap_text(tr("android-settings.station.pairConfirm"))
+  let yes = collections::arr_filter(calls, fn(c) { c.0 == "station.pairConfirm" })
+  if yes.length() != 1 || text(Some(yes[0].1), "name") != "studio" { panic("the name this window shows") }
+  if !flag(Some(yes[0].1), "tasks") { panic("what this window chose it for") }
+}
+
+///|
+test "what the host says of this machine's station: parsed once while the words stay the same, anew as they change" {
+  reset()
+  let raw = "{\"runner\":\"service\",\"workspace\":{\"id\":\"ws1\",\"station\":\"st1\"}}"
+  let first = local_station_parsed(raw)
+  // the same words again: what was parsed, the very value (never parsed again)
+  if !physical_equal(local_station_parsed(raw), first) {
+    panic("expected the same words answered from what was kept")
+  }
+  // and what is kept for them is what every reader is given (is_this_machine's id, add_here_offered's)
+  local_parsed_kept.v = Some((raw, codec::Json::String("kept")))
+  if !(match local_station_parsed(raw) { codec::Json::String(k) => k == "kept", _ => false }) {
+    panic("expected the kept value for the same words")
+  }
+  // words changed (a test's set_app_said, a station added): parsed anew at once
+  let other = "{\"runner\":\"none\"}"
+  if text(Some(local_station_parsed(other)), "runner") != "none" {
+    panic("expected the new words parsed")
+  }
+  if text(Some(local_station_parsed(raw)), "runner") != "service" {
+    panic("expected the first words parsed anew once others came between")
+  }
+  // what the id of a list's rows is matched with (is_this_machine_of), read once for the list
+  let row = Some(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st1"))])))
+  if !is_this_machine_of(row, "st1") || is_this_machine_of(row, "st2") || is_this_machine_of(row, "") {
+    panic("expected is_this_machine_of to match the row's id alone")
+  }
+  reset()
+  if !(local_parsed_kept.v is Option::None) {
+    panic("expected reset to forget what was parsed")
+  }
+}
+
+///|
+test "place_action profiles filters console_only stations and station_console_only reads top-level and overview" {
+  let here = Here::{ workspace: "ws-a", name: "WS A", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
+  let std_st = obj([("station", str("ws-a/st1")), ("id", str("st1")), ("name", str("Willow")), ("online", codec::Json::True)])
+  let co_top = obj([("station", str("ws-a/st2")), ("id", str("st2")), ("name", str("ConsoleBox")), ("online", codec::Json::True), ("profileMode", str("console_only"))])
+  let co_ov = obj([("station", str("ws-a/st3")), ("id", str("st3")), ("name", str("ConsoleOv")), ("online", codec::Json::True), ("overview", obj([("profileMode", str("console_only"))]))])
+  if station_console_only(Some(std_st)) || !station_console_only(Some(co_top)) || !station_console_only(Some(co_ov)) {
+    panic("station_console_only must match top-level and overview.profileMode only")
+  }
+  let make_core = fn(list : Array[codec::Json], pushed : Array[String]) -> Core {
+    let base = pw_ask_test_core(signals::signal(codec::Json::Null), [])
+    let st_read = signals::computed(fn(_) { Read::{ value: Some(codec::Json::Array(list)), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+    Core::{ ..base, topic: fn(name, _) { if name == "stations" { st_read } else { (base.topic)(name, collections::ordered_map_new()) } }, push: fn(r) {
+      match r {
+        Route::NewProfile(addr) => pushed.push(addr)
+        _ => ()
+      }
+    } }
+  }
+  let pushed_all_co : Array[String] = []
+  if place_action(make_core([co_top, co_ov], pushed_all_co), here, "profiles") is Some(_) {
+    panic("all online stations console_only must hide profiles add action")
+  }
+  let pushed_mixed : Array[String] = []
+  match place_action(make_core([co_top, std_st], pushed_mixed), here, "profiles") {
+    Some(run) => {
+      run(.At(0.0, 0.0, 0.0, 0.0))
+      if pushed_mixed != ["ws-a/st1"] {
+        panic("single standard station beside console_only must push directly, got: " + pushed_mixed.join(","))
+      }
+    }
+    Option::None => panic("mixed stations must still allow adding on the standard station")
+  }
+}
+
+///|
+fn join_ux_core(ws_doc : codec::Json, joinable_items : Array[codec::Json], events : Array[String]) -> Core {
+  let base = pw_ask_test_core(signals::signal(codec::Json::Null), [])
+  let ws_read = signals::computed(fn(_) { Read::{ value: Some(ws_doc), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let join_read = signals::computed(fn(_) {
+    Read::{ value: Some(obj([("offered", codec::Json::True), ("loading", codec::Json::False), ("items", codec::Json::Array(joinable_items))])), error: Option::None, version: 1 }
+  }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let empty = signals::computed(fn(_) { Read::{ value: Some(codec::Json::Array([])), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  Core::{
+    ..base,
+    topic: fn(name, _) {
+      match name {
+        "workspace" => ws_read
+        "joinable" => join_read
+        _ => empty
+      }
+    },
+    open_security: fn(ws) { events.push("sec:" + ws) },
+  }
+}
+
+///|
+fn join_locked_item_multi(station : String, id : String, name : String, sources : Array[(String, String, Bool)]) -> codec::Json {
+  let first = sources[0]
+  let locked_arr : Array[codec::Json] = []
+  for src in sources {
+    locked_arr.push(obj([
+      ("id", str(src.0)),
+      ("name", str(src.1)),
+      ("owner", if src.2 { codec::Json::True } else { codec::Json::False }),
+    ]))
+  }
+  obj([
+    ("station", str(station)),
+    ("id", str(id)),
+    ("name", str(name)),
+    ("workspace", str(first.0)),
+    ("workspaceName", str(first.1)),
+    ("online", codec::Json::True),
+    ("rig", codec::Json::False),
+    ("canFull", codec::Json::True),
+    ("line", str(fill("core-views.joinable.needsLock", [("workspace", first.1)]))),
+    ("needsLock", codec::Json::True),
+    ("lockedWorkspaces", codec::Json::Array(locked_arr)),
+  ])
+}
+
+///|
+fn join_locked_item(station : String, id : String, name : String, ws : String, ws_name : String, owner : Bool) -> codec::Json {
+  join_locked_item_multi(station, id, name, [(ws, ws_name, owner)])
+}
+
+///|
+test "join existing all blocked: hides ghost mode notes, shows both hint and buttons, closes then navigates" {
+  sf::presenters_reset()
+  sf::set_words(pw_ask_words)
+  let here = Here::{ workspace: "ws1", name: "团队", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
+  let flow = adding_new([], workspace=here.workspace)
+  let events : Array[String] = []
+  let locked_item = join_locked_item("ws2/st1", "st1", "Studio", "ws2", "个人", true)
+  let core = join_ux_core(obj([("role", str("owner"))]), [locked_item], events)
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    join_existing_node(root, core, here, true, flow, fn() { [locked_item] }, fn() { events.push("close") })
+    sf::presented_nodes(root, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  }, w=390.0, h=844.0, platform=2, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  t.frame()
+  if t.find(tr("web-pages.settings.stations.joinTasksOnlyNote")) is Some(_) {
+    panic("ghost joinTasksOnlyNote must not show when all items are blocked by needsLock")
+  }
+  if t.find(tr("web-pages.settings.stations.softIsolation")) is Some(_) {
+    panic("ghost softIsolation must not show when all items are blocked by needsLock")
+  }
+  let mismatch = fill("web-pages.settings.stations.lockRowMismatch", [("sources", "个人"), ("here", "团队")])
+  let edit_btn = tr("web-pages.settings.stations.lockEdit")
+  if t.find(mismatch) is None || t.find(edit_btn) is None {
+    panic("expected inline mismatch reason naming 团队 and single Change button")
+  }
+  if t.find(fill("web-pages.settings.stations.lockGoClose", [("workspace", "个人")])) is Some(_) || t.find(fill("web-pages.settings.stations.lockGoOpen", [("here", "团队")])) is Some(_) {
+    panic("locked row must show only the Change button, not direct jump buttons")
+  }
+  t.click(.Button, label=edit_btn)
+  t.run_for(ui::move_most_ms)
+  let close_row = fill("web-pages.settings.stations.lockDialogClose", [("workspace", "个人")])
+  let open_row = fill("web-pages.settings.stations.lockDialogOpen", [("workspace", "团队")])
+  let body_both = fill("web-pages.settings.stations.lockDialogBodyBoth", [("station", "Studio"), ("sources", "个人"), ("here", "团队")])
+  if t.find(tr("web-pages.settings.stations.lockDialogTitle")) is None || t.find(body_both) is None || t.find(close_row) is None || t.find(open_row) is None {
+    panic("chooser dialog must show explicit station, source, and destination workspace names")
+  }
+  if t.find(fill("web-pages.settings.stations.lockDialogGoSecurity", [("workspace", "个人")])) is None || t.find(fill("web-pages.settings.stations.lockDialogGoSecurity", [("workspace", "团队")])) is None {
+    panic("chooser dialog rows must show Settings > Security subtitles")
+  }
+  t.tap_text(close_row)
+  t.run_for(ui::move_most_ms)
+  if events.join(",") != "close,sec:ws2" {
+    panic("expected close then open_security(ws2), got: " + events.join(","))
+  }
+  events.clear()
+  t.click(.Button, label=edit_btn)
+  t.run_for(ui::move_most_ms)
+  t.tap_text(open_row)
+  t.run_for(ui::move_most_ms)
+  if events.join(",") != "close,sec:ws1" {
+    panic("expected close then open_security(ws1), got: " + events.join(","))
+  }
+}
+
+///|
+test "join existing mixed state: renders inline lock actions inside locked row without faking selection" {
+  sf::presenters_reset()
+  sf::set_words(pw_ask_words)
+  let here = Here::{ workspace: "ws1", name: "团队", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
+  let flow = adding_new([], workspace=here.workspace)
+  let open_item = obj([
+    ("station", str("ws2/st9")),
+    ("id", str("st9")),
+    ("name", str("Mini")),
+    ("workspace", str("ws2")),
+    ("workspaceName", str("个人")),
+    ("online", codec::Json::True),
+    ("rig", codec::Json::False),
+    ("canFull", codec::Json::True),
+    ("line", str("个人 · 在线")),
+  ])
+  let locked_item = join_locked_item("ws3/st7", "st7", "Lab", "ws3", "实验室", true)
+  let events : Array[String] = []
+  let core = join_ux_core(obj([("role", str("owner"))]), [open_item, locked_item], events)
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    join_existing_node(root, core, here, true, flow, fn() { [open_item, locked_item] }, fn() { events.push("close") })
+    sf::presented_nodes(root, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  }, w=1280.0, h=800.0, platform=0, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  t.frame()
+  if t.find(tr("web-pages.settings.stations.softIsolation")) is None {
+    panic("mixed state must show softIsolation for selected full station")
+  }
+  let edit_btn = tr("web-pages.settings.stations.lockEdit")
+  let mismatch = fill("web-pages.settings.stations.lockRowMismatch", [("sources", "实验室"), ("here", "团队")])
+  if t.find(mismatch) is None || t.find(edit_btn) is None {
+    panic("mixed state must show mismatch reason and single Change button inside locked row")
+  }
+  if t.find(fill("web-pages.settings.stations.lockGoClose", [("workspace", "实验室")])) is Some(_) {
+    panic("mixed state must not inline direct jump buttons inside locked row")
+  }
+  // Tapping the locked row name must not select it or hide the mode note.
+  t.tap_text("Lab")
+  t.frame()
+  if t.find(tr("web-pages.settings.stations.softIsolation")) is None || t.query(.Button, label="Lab") is Some(_) {
+    panic("locked row must stay uncheckable and keep Mini selected")
+  }
+  // Change button opens the chooser dialog where closing 实验室 navigates to its Security settings.
+  t.click(.Button, label=edit_btn)
+  t.run_for(ui::move_most_ms)
+  t.tap_text(fill("web-pages.settings.stations.lockDialogClose", [("workspace", "实验室")]))
+  t.run_for(ui::move_most_ms)
+  if events.join(",") != "close,sec:ws3" {
+    panic("expected close then open_security(ws3), got: " + events.join(","))
+  }
+}
+
+///|
+test "join lock hint permission matrix: src-only, here-only, org here, neither, and multi-source" {
+  sf::presenters_reset()
+  sf::set_words(pw_ask_words)
+  let here = Here::{ workspace: "ws1", name: "团队", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
+  let render = fn(ws_doc : codec::Json, list : Array[codec::Json]) -> ui::Tester {
+    let core = join_ux_core(ws_doc, list, [])
+    let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+      join_lock_hint_node(root, core, here, fn() { list }, fn() { })
+    }, w=390.0, h=844.0, platform=2, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+    t.frame()
+    t
+  }
+  let go_close = fill("web-pages.settings.stations.lockGoClose", [("workspace", "个人")])
+  let go_open = fill("web-pages.settings.stations.lockGoOpen", [("here", "团队")])
+  // 1. Source owner only (here is admin)
+  let src_only = render(obj([("role", str("admin"))]), [join_locked_item("ws2/s1", "s1", "S1", "ws2", "个人", true)])
+  if src_only.find(fill("web-pages.settings.stations.lockHintClose", [("workspace", "个人")])) is None || src_only.find(go_close) is None || src_only.find(go_open) is Some(_) {
+    panic("source-only owner must show lockHintClose and close button only")
+  }
+  // 2. Destination owner only
+  let here_only = render(obj([("role", str("owner"))]), [join_locked_item("ws2/s1", "s1", "S1", "ws2", "个人", false)])
+  if here_only.find(fill("web-pages.settings.stations.lockHintOpen", [("workspace", "个人"), ("here", "团队")])) is None || here_only.find(go_open) is None || here_only.find(go_close) is Some(_) {
+    panic("here-only owner must show lockHintOpen and open button only")
+  }
+  // 3. Organization workspace destination (owner cannot enable security mode)
+  let org_here = render(obj([("role", str("owner")), ("org", obj([("id", str("o1")), ("name", str("Acme"))]))]), [join_locked_item("ws2/s1", "s1", "S1", "ws2", "个人", true)])
+  if org_here.find(fill("web-pages.settings.stations.lockHintClose", [("workspace", "个人")])) is None || org_here.find(go_close) is None || org_here.find(go_open) is Some(_) {
+    panic("org destination must not offer turn-on-here")
+  }
+  // 3b. Empty org object `{}` is treated as non-org (turn-on-here still offered).
+  let empty_org = render(obj([("role", str("owner")), ("org", obj([]))]), [join_locked_item("ws2/s1", "s1", "S1", "ws2", "个人", true)])
+  if empty_org.find(fill("web-pages.settings.stations.lockHintBoth", [("workspace", "个人"), ("here", "团队")])) is None || empty_org.find(go_close) is None || empty_org.find(go_open) is None {
+    panic("empty org object must still offer turn-on-here")
+  }
+  // 4. Neither owner (single source preserves source workspace name)
+  let neither = render(obj([("role", str("admin"))]), [join_locked_item("ws2/s1", "s1", "S1", "ws2", "个人", false)])
+  if neither.find(fill("web-pages.settings.stations.lockHintAskOne", [("workspace", "个人")])) is None || neither.find(go_close) is Some(_) || neither.find(go_open) is Some(_) {
+    panic("single-source neither owner must show lockHintAskOne naming source workspace without buttons")
+  }
+  // 4b. Legacy fixture without lockedWorkspaces falls back to workspace/workspaceName as non-owner.
+  let legacy_item = obj([
+    ("station", str("ws3/leg")),
+    ("id", str("leg")),
+    ("name", str("Legacy")),
+    ("workspace", str("ws3")),
+    ("workspaceName", str("实验室")),
+    ("online", codec::Json::True),
+    ("rig", codec::Json::False),
+    ("canFull", codec::Json::True),
+    ("line", str(fill("core-views.joinable.needsLock", [("workspace", "实验室")]))),
+    ("needsLock", codec::Json::True),
+  ])
+  let legacy = render(obj([("role", str("admin"))]), [legacy_item])
+  if legacy.find(fill("web-pages.settings.stations.lockHintAskOne", [("workspace", "实验室")])) is None || legacy.find(go_open) is Some(_) {
+    panic("legacy locked item without lockedWorkspaces must fall back to workspaceName")
+  }
+  // 5. Multiple locked sources with destination owner and one owned source
+  let multi = render(obj([("role", str("owner"))]), [
+    join_locked_item("ws2/s1", "s1", "S1", "ws2", "个人", true),
+    join_locked_item("ws3/s2", "s2", "S2", "ws3", "实验室", false),
+  ])
+  if multi.find(fill("web-pages.settings.stations.lockHintMultiAsk", [("workspaces", "实验室")])) is None || multi.find(go_close) is None || multi.find(go_open) is None {
+    panic("multi-source with here owner and owned source must show lockHintMultiAsk naming 实验室, owned source close button, and turn-on-here")
+  }
+  // 5b. Multiple owned locked sources with destination owner render all close buttons and navigate accurately
+  let go_close_lab = fill("web-pages.settings.stations.lockGoClose", [("workspace", "实验室")])
+  let multi_events : Array[String] = []
+  let multi_items = [
+    join_locked_item("ws2/s1", "s1", "S1", "ws2", "个人", true),
+    join_locked_item("ws2/s1b", "s1b", "S1b", "ws2", "个人", false),
+    join_locked_item("ws3/s2", "s2", "S2", "ws3", "实验室", true),
+  ]
+  let multi_core = join_ux_core(obj([("role", str("owner"))]), multi_items, multi_events)
+  let multi_all = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    join_lock_hint_node(root, multi_core, here, fn() { multi_items }, fn() { multi_events.push("close") })
+  }, w=390.0, h=844.0, platform=2, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  multi_all.frame()
+  if multi_all.find(tr("web-pages.settings.stations.lockHintMulti")) is None || multi_all.find(go_close) is None || multi_all.find(go_close_lab) is None || multi_all.find(go_open) is None {
+    panic("multi-source all-owner must show lockHintMulti plus all three action buttons")
+  }
+  multi_all.tap_text(go_close)
+  multi_all.tap_text(go_close_lab)
+  multi_all.tap_text(go_open)
+  if multi_events.join(",") != "close,sec:ws2,close,sec:ws3,close,sec:ws1" {
+    panic("expected close+sec for ws2, ws3, ws1, got: " + multi_events.join(","))
+  }
+  // 6. Multiple locked sources without destination owner and with no source owner
+  let multi_ask = render(obj([("role", str("admin"))]), [
+    join_locked_item("ws2/s1", "s1", "S1", "ws2", "个人", false),
+    join_locked_item("ws3/s2", "s2", "S2", "ws3", "实验室", false),
+  ])
+  if multi_ask.find(fill("web-pages.settings.stations.lockHintAskOne", [("workspace", "个人、实验室")])) is None || multi_ask.find(go_close) is Some(_) || multi_ask.find(go_open) is Some(_) {
+    panic("multi-source with no owner must show lockHintAskOne naming all lock sources without buttons")
+  }
+}
+
+///|
+test "add_this_machine_node blocked by needsLock shows hint strip and clickable security action" {
+  sf::presenters_reset()
+  sf::set_words(pw_ask_words)
+  reset()
+  let here = Here::{ workspace: "ws1", name: "团队", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
+  let events : Array[String] = []
+  let blocked = join_locked_item("ws2/st1", "st1", "MyMac", "ws2", "个人", true)
+  let core = join_ux_core(obj([("role", str("owner"))]), [blocked], events)
+  let ready = signals::signal(false)
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    root.show(fn() { ready.get() }, fn(p) { add_this_machine_node(p, core, here) }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  }, w=1280.0, h=800.0, platform=0, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  t.set_app_said("local_station", "{\"runner\":\"service\",\"workspace\":{\"id\":\"ws2\",\"station\":\"st1\"}}")
+  ready.set(true)
+  t.frame()
+  let go_close = fill("web-pages.settings.stations.lockGoClose", [("workspace", "个人")])
+  let go_open = fill("web-pages.settings.stations.lockGoOpen", [("here", "团队")])
+  let expected = fill("web-pages.settings.stations.lockHintBoth", [("workspace", "个人"), ("here", "团队")])
+  if t.find(expected) is None || t.find(go_close) is None || t.find(go_open) is None {
+    panic("blocked local add must show bare centered hint without middle dot and both buttons")
+  }
+  if t.find(tr("web-pages.settings.thisMac.add")) is Some(_) {
+    panic("blocked local add must hide disabled Add this Mac primary button")
+  }
+  t.tap_text(go_close)
+  if events.join(",") != "sec:ws2" {
+    panic("expected open_security(ws2) from blocked local add, got: " + events.join(","))
+  }
+}
+
+///|
+test "join existing same station locked by multiple workspaces shows multi hint and owner close buttons" {
+  sf::presenters_reset()
+  sf::set_words(pw_ask_words)
+  let here = Here::{ workspace: "ws1", name: "团队", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
+  let flow = adding_new([], workspace=here.workspace)
+  let events : Array[String] = []
+  let shared = join_locked_item_multi("ws2/shared", "shared", "SharedBox", [("ws2", "个人", true), ("ws3", "实验室", false)])
+  let core = join_ux_core(obj([("role", str("owner"))]), [shared], events)
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    join_existing_node(root, core, here, true, flow, fn() { [shared] }, fn() { events.push("close") })
+    sf::presented_nodes(root, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  }, w=390.0, h=844.0, platform=2, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  t.frame()
+  let edit_btn = tr("web-pages.settings.stations.lockEdit")
+  let mismatch = fill("web-pages.settings.stations.lockRowMismatch", [("sources", "个人、实验室"), ("here", "团队")])
+  if t.find(mismatch) is None || t.find(edit_btn) is None {
+    panic("same-station multi-lock must show mismatch reason naming both sources and Change button")
+  }
+  t.click(.Button, label=edit_btn)
+  t.run_for(ui::move_most_ms)
+  let close_personal = fill("web-pages.settings.stations.lockDialogClose", [("workspace", "个人")])
+  let close_lab = fill("web-pages.settings.stations.lockDialogClose", [("workspace", "实验室")])
+  let open_here = fill("web-pages.settings.stations.lockDialogOpen", [("workspace", "团队")])
+  let body = fill("web-pages.settings.stations.lockDialogBodyMultiAsk", [("station", "SharedBox"), ("sources", "个人、实验室"), ("here", "团队"), ("ask", "实验室")])
+  if t.find(body) is None || t.find(close_personal) is None || t.find(open_here) is None || t.find(close_lab) is Some(_) {
+    panic("same-station multi-lock chooser must name non-owner 实验室 and show only owned close + here open")
+  }
+  t.tap_text(close_personal)
+  t.run_for(ui::move_most_ms)
+  if events.join(",") != "close,sec:ws2" {
+    panic("expected close then open_security(ws2), got: " + events.join(","))
+  }
+}
+
+///|
+test "add_this_machine_node blocked by single locked workspace when neither owner names source workspace" {
+  sf::presenters_reset()
+  sf::set_words(pw_ask_words)
+  reset()
+  let here = Here::{ workspace: "ws1", name: "团队", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
+  let blocked = join_locked_item("ws3/st7", "st7", "MyMac", "ws3", "实验室", false)
+  let core = join_ux_core(obj([("role", str("admin"))]), [blocked], [])
+  let ready = signals::signal(false)
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    root.show(fn() { ready.get() }, fn(p) { add_this_machine_node(p, core, here) }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  }, w=1280.0, h=800.0, platform=0, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  t.set_app_said("local_station", "{\"runner\":\"service\",\"workspace\":{\"id\":\"ws3\",\"station\":\"st7\"}}")
+  ready.set(true)
+  t.frame()
+  let hint = fill("web-pages.settings.stations.lockHintAskOne", [("workspace", "实验室")])
+  let go_close = fill("web-pages.settings.stations.lockGoClose", [("workspace", "实验室")])
+  let go_open = fill("web-pages.settings.stations.lockGoOpen", [("here", "团队")])
+  if t.find(hint) is None || t.find(go_close) is Some(_) || t.find(go_open) is Some(_) {
+    panic("blocked local add with neither owner must show lockHintAskOne naming 实验室 and no jump buttons")
+  }
+  if t.find(tr("web-pages.settings.thisMac.add")) is Some(_) {
+    panic("blocked local add with neither owner must hide disabled Add this Mac button")
+  }
+}
+
+///|
+test "join existing same station locked by owner and admin in org workspace names non-owner and shows only owner close button" {
+  sf::presenters_reset()
+  sf::set_words(pw_ask_words)
+  let here = Here::{ workspace: "ws1", name: "团队", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
+  let flow = adding_new([], workspace=here.workspace)
+  let events : Array[String] = []
+  let shared = join_locked_item_multi("ws2/shared", "shared", "SharedBox", [("ws2", "个人", true), ("ws3", "实验室", false)])
+  let org_doc = obj([("role", str("owner")), ("org", obj([("id", str("o1")), ("name", str("Acme"))]))])
+  let core = join_ux_core(org_doc, [shared], events)
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    join_existing_node(root, core, here, true, flow, fn() { [shared] }, fn() { events.push("close") })
+    sf::presented_nodes(root, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  }, w=390.0, h=844.0, platform=2, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  t.frame()
+  let edit_btn = tr("web-pages.settings.stations.lockEdit")
+  let mismatch = fill("web-pages.settings.stations.lockRowMismatch", [("sources", "个人、实验室"), ("here", "团队")])
+  if t.find(mismatch) is None || t.find(edit_btn) is None {
+    panic("org destination with owner+admin lock sources must show mismatch reason and Change button")
+  }
+  t.click(.Button, label=edit_btn)
+  t.run_for(ui::move_most_ms)
+  let close_personal = fill("web-pages.settings.stations.lockDialogClose", [("workspace", "个人")])
+  let close_lab = fill("web-pages.settings.stations.lockDialogClose", [("workspace", "实验室")])
+  let open_here = fill("web-pages.settings.stations.lockDialogOpen", [("workspace", "团队")])
+  let body = fill("web-pages.settings.stations.lockDialogBodyMultiAsk", [("station", "SharedBox"), ("sources", "个人、实验室"), ("here", "团队"), ("ask", "实验室")])
+  if t.find(body) is None || t.find(close_personal) is None || t.find(close_lab) is Some(_) || t.find(open_here) is Some(_) {
+    panic("org destination chooser must show only owner close button and name non-owner 实验室")
+  }
+}
+
+///|
+test "add_this_machine_node blocked by two non-owner locked workspaces names both without buttons" {
+  sf::presenters_reset()
+  sf::set_words(pw_ask_words)
+  reset()
+  let here = Here::{ workspace: "ws1", name: "团队", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
+  let blocked = join_locked_item_multi("ws2/st7", "st7", "MyMac", [("ws2", "个人", false), ("ws3", "实验室", false)])
+  let core = join_ux_core(obj([("role", str("admin"))]), [blocked], [])
+  let ready = signals::signal(false)
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    root.show(fn() { ready.get() }, fn(p) { add_this_machine_node(p, core, here) }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  }, w=1280.0, h=800.0, platform=0, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  t.set_app_said("local_station", "{\"runner\":\"service\",\"workspace\":{\"id\":\"ws2\",\"station\":\"st7\"}}")
+  ready.set(true)
+  t.frame()
+  let hint = fill("web-pages.settings.stations.lockHintAskOne", [("workspace", "个人、实验室")])
+  let go_close_personal = fill("web-pages.settings.stations.lockGoClose", [("workspace", "个人")])
+  let go_close_lab = fill("web-pages.settings.stations.lockGoClose", [("workspace", "实验室")])
+  let go_open = fill("web-pages.settings.stations.lockGoOpen", [("here", "团队")])
+  if t.find(hint) is None || t.find(go_close_personal) is Some(_) || t.find(go_close_lab) is Some(_) || t.find(go_open) is Some(_) {
+    panic("blocked local add with two non-owner lock sources must show lockHintAskOne naming 个人、实验室 and no buttons")
+  }
+  if t.find(tr("web-pages.settings.thisMac.add")) is Some(_) {
+    panic("blocked local add with two non-owner sources must hide disabled Add this Mac button")
+  }
+}
+
+///|
+test "join_lock_has_actions matches owner and org permissions" {
+  sf::presenters_reset()
+  sf::set_words(pw_ask_words)
+  let here = Here::{ workspace: "ws1", name: "团队", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
+  let owned_src = [join_locked_item("ws3/st7", "st7", "Lab", "ws3", "实验室", true)]
+  let unowned_src = [join_locked_item("ws3/st7", "st7", "Lab", "ws3", "实验室", false)]
+  if !join_lock_has_actions(join_ux_core(obj([("role", str("owner"))]), owned_src, []), here, owned_src) {
+    panic("both owner must have actions")
+  }
+  if !join_lock_has_actions(join_ux_core(obj([("role", str("admin"))]), owned_src, []), here, owned_src) {
+    panic("src owner must have actions")
+  }
+  if !join_lock_has_actions(join_ux_core(obj([("role", str("owner"))]), unowned_src, []), here, unowned_src) {
+    panic("here owner must have actions")
+  }
+  if join_lock_has_actions(join_ux_core(obj([("role", str("admin"))]), unowned_src, []), here, unowned_src) {
+    panic("neither owner must have no actions")
+  }
+  let org_doc = obj([("role", str("owner")), ("org", obj([("id", str("o1")), ("name", str("Acme"))]))])
+  if join_lock_has_actions(join_ux_core(org_doc, unowned_src, []), here, unowned_src) {
+    panic("org here with unowned src must have no actions")
+  }
+}
+
+///|
+test "pair_steps_node isolates pairing lifecycle across sibling Adding instances" {
+  sf::presenters_reset()
+  sf::set_words(pw_ask_words)
+  let here = Here::{ workspace: "ws1", name: "团队", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
+  let flow_a = adding_new([], tasks=false, workspace=here.workspace)
+  let flow_b = adding_new([], tasks=false, workspace="ws-other")
+  let pair_calls : Array[String] = []
+  let pair_ends : Array[String] = []
+  let base = join_ux_core(obj([("role", str("owner"))]), [], [])
+  let core = Core::{
+    ..base,
+    call: fn(name, params, done) {
+      if name == "station.pair" {
+        pair_calls.push(if flag(Some(params), "tasks") { "tasks" } else { "full" })
+      } else if name == "station.pairEnd" {
+        pair_ends.push(text(Some(params), "holder"))
+      }
+      done(Ok(obj([])))
+    },
+  }
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    pair_steps_node(root, core, here, flow_a, fn() { }, true)
+  }, w=390.0, h=844.0, platform=2, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  t.frame()
+  if pair_calls.length() != 1 || pair_ends.length() != 0 {
+    panic("expected 1 station.pair and 0 pairEnd on mount, got pair=" + pair_calls.length().to_string() + " end=" + pair_ends.length().to_string())
+  }
+  flow_b.manual.set(true)
+  flow_b.made.set(Some(("curl b", "", "", "tok-b")))
+  flow_b.tasks.set(true)
+  t.frame()
+  if pair_ends.length() != 0 || pair_calls.length() != 1 {
+    panic("sibling Adding mutations must not tear down or re-issue station.pair")
+  }
+}
+
+///|
+test "first_station_steps_node in window A stays folded and preserves pairing when window B generates a command" {
+  sf::presenters_reset()
+  sf::set_words(pw_ask_words)
+  let here_a = Here::{ workspace: "ws-a", name: "WS A", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
+  let here_b = Here::{ workspace: "ws-b", name: "WS B", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
+  let empty_read = signals::computed(fn(_) { Read::{ value: Some(codec::Json::Array([])), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let ws_read = signals::computed(fn(_) { Read::{ value: Some(obj([("role", str("owner"))])), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let pairing_a = signals::signal(obj([("stage", str("waiting")), ("install", str("curl https://still.fail/i | sh -s K7M-4X2")), ("installWindows", str("")), ("installDocker", str(""))]))
+  let join_read_a = signals::computed(fn(_) {
+    Read::{ value: Some(obj([("offered", codec::Json::False), ("items", codec::Json::Array([])), ("pairing", pairing_a.get())])), error: Option::None, version: 1 }
+  }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let pair_calls_a : Array[String] = []
+  let pair_ends_a : Array[String] = []
+  let base = pw_ask_test_core(signals::signal(codec::Json::Null), [])
+  let core_a = Core::{
+    ..base,
+    topic: fn(name, _) {
+      match name {
+        "workspace" => ws_read
+        "joinable" => join_read_a
+        _ => empty_read
+      }
+    },
+    call: fn(name, _, done) {
+      if name == "station.pair" {
+        pair_calls_a.push(name)
+      } else if name == "station.pairEnd" {
+        pair_ends_a.push(name)
+      }
+      done(Ok(obj([])))
+    },
+  }
+  let core_b = Core::{
+    ..base,
+    topic: fn(name, _) {
+      match name {
+        "workspace" => ws_read
+        _ => empty_read
+      }
+    },
+    call: fn(name, _, done) {
+      if name == "workspace.enroll" {
+        done(Ok(obj([
+          ("install", str("curl ws-b-only")),
+          ("installWindows", str("")),
+          ("installDocker", str("")),
+          ("token", str("tok-b-only")),
+        ])))
+      } else {
+        done(Ok(obj([])))
+      }
+    },
+  }
+  // Sub-case A1: window A folded phone view
+  let t_folded = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    first_station_steps_node(root, core_a, here_a)
+  }, w=390.0, h=844.0, platform=2, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  t_folded.frame()
+  if t_folded.find(tr("android-settings.station.otherWays")) is Some(_) {
+    panic("window A should start folded")
+  }
+  // Window B creates an unattended command in ws-b and gets Ok back.
+  let flow_b = adding_new([], tasks=false, workspace=here_b.workspace, manual=true)
+  make_station_command(core_b, here_b, flow_b, false, "box-b")
+  if flow_b.made.untracked() != Some(("curl ws-b-only", "", "", "tok-b-only")) {
+    panic("expected window B enroll command to succeed")
+  }
+  t_folded.frame()
+  if t_folded.find(tr("android-settings.station.otherWays")) is Some(_) {
+    panic("window B enroll command must not unfold window A")
+  }
+  if t_folded.find("curl ws-b-only") is Some(_) || t_folded.find(tr("android-settings.station.byCommand")) is None {
+    panic("window A folded view must not display window B command")
+  }
+  // Sub-case A2: window A expanded pairing view (station_relay 0) keeps its pairing without emitting pairEnd.
+  let t_pair = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    first_station_steps_node(root, core_a, here_a)
+  }, w=1280.0, h=800.0, platform=4, keys=6, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  t_pair.frame()
+  if pair_calls_a.length() != 1 || t_pair.find("curl https://still.fail/i | sh -s K7M-4X2") is None {
+    panic("expected window A pairing code before window B enroll")
+  }
+  let flow_b2 = adding_new([], tasks=false, workspace=here_b.workspace, manual=true)
+  make_station_command(core_b, here_b, flow_b2, false, "box-b2")
+  t_pair.frame()
+  if pair_ends_a.length() != 0 || pair_calls_a.length() != 1 {
+    panic("window B enroll command must not tear down or re-issue window A pairing")
+  }
+  if t_pair.find("curl ws-b-only") is Some(_) || t_pair.find("curl https://still.fail/i | sh -s K7M-4X2") is None {
+    panic("window A must keep showing its original pairing command")
+  }
+}
+
+///|
+test "join existing window A keeps inline locked state, picked row, and hides join button when window B joins a station" {
+  sf::presenters_reset()
+  sf::set_words(pw_ask_words)
+  let here = Here::{ workspace: "ws1", name: "团队", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
+  let locked_item = join_locked_item("ws3/st7", "st7", "Lab", "ws3", "实验室", true)
+  let b_item = obj([
+    ("station", str("ws4/st8")),
+    ("id", str("st8")),
+    ("name", str("BBox")),
+    ("workspace", str("ws4")),
+    ("workspaceName", str("分支")),
+    ("online", codec::Json::True),
+    ("rig", codec::Json::False),
+    ("canFull", codec::Json::True),
+    ("line", str("分支 · 在线")),
+  ])
+  let flow_a = adding_new([], workspace=here.workspace)
+  let flow_b = adding_new([], workspace=here.workspace)
+  let core_a = join_ux_core(obj([("role", str("owner"))]), [locked_item], [])
+  let ws_read = signals::computed(fn(_) { Read::{ value: Some(obj([("role", str("owner"))])), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let join_read_b = signals::computed(fn(_) {
+    Read::{ value: Some(obj([("offered", codec::Json::True), ("loading", codec::Json::False), ("items", codec::Json::Array([b_item]))])), error: Option::None, version: 1 }
+  }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let empty = signals::computed(fn(_) { Read::{ value: Some(codec::Json::Array([])), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let base_b = pw_ask_test_core(signals::signal(codec::Json::Null), [])
+  let core_b = Core::{
+    ..base_b,
+    topic: fn(name, _) {
+      match name {
+        "workspace" => ws_read
+        "joinable" => join_read_b
+        _ => empty
+      }
+    },
+    call: fn(name, _, done) {
+      if name == "station.join" {
+        done(Ok(obj([("joined", obj([("name", str("BBox"))]))])))
+      } else {
+        done(Ok(obj([])))
+      }
+    },
+  }
+  let now_a = adding_now(flow_a, core_a, here)
+  let now_b = adding_now(flow_b, core_b, here)
+  let t_a = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    join_existing_node(root, core_a, here, true, flow_a, now_a.rows, fn() { })
+    root.box(fn(f) { join_existing_foot(f, core_a, here, true, flow_a, now_a, fn() { }) }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail") |> ignore
+  }, w=390.0, h=844.0, platform=2, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  t_a.frame()
+  let edit_btn = tr("web-pages.settings.stations.lockEdit")
+  let mismatch = fill("web-pages.settings.stations.lockRowMismatch", [("sources", "实验室"), ("here", "团队")])
+  let join_btn = tr("web-pages.settings.stations.joinAction")
+  if t_a.find(mismatch) is None || t_a.find(edit_btn) is None || t_a.find(join_btn) is Some(_) {
+    panic("window A all-locked view must show mismatch reason, Change button, and hide join button")
+  }
+  // Window B picks and joins BBox successfully while window A remains mounted.
+  flow_b.picked.set("ws4/st8")
+  join_station(flow_b, core_b, here, true, Some(b_item))
+  if flow_b.took.length() != 1 || text(Some(flow_b.took.at(0)), "name") != "BBox" {
+    panic("expected window B join_station to record BBox in flow_b.took")
+  }
+  // Window A remains completely unaffected (picked, Change button, no primary button, no BBox/joinedRow).
+  t_a.frame()
+  if flow_a.picked.untracked() != "" {
+    panic("window B picked mutation must not affect window A")
+  }
+  if t_a.find(mismatch) is None || t_a.find(edit_btn) is None {
+    panic("window A must keep its mismatch reason and Change button")
+  }
+  if t_a.find(join_btn) is Some(_) || t_a.find(tr("web-pages.settings.stations.softIsolation")) is Some(_) {
+    panic("window A must keep join button and mode note hidden")
+  }
+  if t_a.find("BBox") is Some(_) || t_a.find(tr("web-pages.settings.stations.joinedRow")) is Some(_) {
+    panic("window B joined station must not leak into window A")
+  }
+  // Mounting window B confirms BBox displays as joined in its own view.
+  let t_b = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    join_existing_node(root, core_b, here, true, flow_b, now_b.rows, fn() { })
+    root.box(fn(f) { join_existing_foot(f, core_b, here, true, flow_b, now_b, fn() { }) }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail") |> ignore
+  }, w=390.0, h=844.0, platform=2, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  t_b.frame()
+  if t_b.find("BBox") is None || t_b.find(tr("web-pages.settings.stations.joinedRow")) is None {
+    panic("expected window B to display BBox as joined")
+  }
+}
+
+///|
+test "first_station_steps_node waysBack fences in-flight enroll reply and preserves pairing" {
+  sf::presenters_reset()
+  sf::set_words(pw_ask_words)
+  let here = Here::{ workspace: "ws-fence", name: "WS Fence", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
+  let empty_read = signals::computed(fn(_) { Read::{ value: Some(codec::Json::Array([])), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let ws_read = signals::computed(fn(_) { Read::{ value: Some(obj([("role", str("owner"))])), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let pairing = signals::signal(obj([("stage", str("waiting")), ("install", str("curl https://still.fail/i | sh -s K7M-4X2")), ("installWindows", str("")), ("installDocker", str(""))]))
+  let join_read = signals::computed(fn(_) {
+    Read::{ value: Some(obj([("offered", codec::Json::False), ("items", codec::Json::Array([])), ("pairing", pairing.get())])), error: Option::None, version: 1 }
+  }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let pair_calls : Array[String] = []
+  let pair_ends : Array[String] = []
+  let pending_enroll : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let base = pw_ask_test_core(signals::signal(codec::Json::Null), [])
+  let core = Core::{
+    ..base,
+    topic: fn(name, _) {
+      match name {
+        "workspace" => ws_read
+        "joinable" => join_read
+        _ => empty_read
+      }
+    },
+    call: fn(name, _, done) {
+      if name == "station.pair" {
+        pair_calls.push(name)
+        done(Ok(obj([])))
+      } else if name == "station.pairEnd" {
+        pair_ends.push(name)
+        done(Ok(obj([])))
+      } else if name == "workspace.enroll" {
+        pending_enroll.push(done)
+      } else {
+        done(Ok(obj([])))
+      }
+    },
+  }
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    first_station_steps_node(root, core, here)
+  }, w=1280.0, h=800.0, platform=4, keys=6, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  t.frame()
+  if pair_calls.length() != 1 || t.find("curl https://still.fail/i | sh -s K7M-4X2") is None {
+    panic("expected pairing code on initial mount")
+  }
+  t.click(.Button, label=tr("android-settings.station.otherWays"))
+  t.frame()
+  t.click(.Button, label=tr("android-settings.station.make"))
+  t.frame()
+  if pending_enroll.length() != 1 {
+    panic("expected 1 in-flight workspace.enroll call, got " + pending_enroll.length().to_string())
+  }
+  t.click(.Button, label=tr("android-settings.station.waysBack"))
+  t.frame()
+  if t.find("curl https://still.fail/i | sh -s K7M-4X2") is None || t.find(tr("android-settings.station.waysBack")) is Some(_) {
+    panic("expected waysBack to return to pairing mode")
+  }
+  let ends_after_back = pair_ends.length()
+  // Late Ok reply from the pre-waysBack enroll must be dropped by flow.serial fencing.
+  (pending_enroll[0])(Ok(obj([
+    ("install", str("curl late-enroll")),
+    ("installWindows", str("")),
+    ("installDocker", str("")),
+    ("token", str("tok-late")),
+  ])))
+  t.frame()
+  if t.find("curl late-enroll") is Some(_) {
+    panic("stale enroll reply must not write made command after waysBack")
+  }
+  if t.find("curl https://still.fail/i | sh -s K7M-4X2") is None || t.find(tr("android-settings.station.waysBack")) is Some(_) {
+    panic("stale enroll reply must keep view in pairing mode")
+  }
+  if pair_ends.length() != ends_after_back {
+    panic("stale enroll reply must not emit station.pairEnd after waysBack")
+  }
+}
+
+///|
+test "add_this_machine_node isolates errors per view instance and fences unmounted reply" {
+  sf::presenters_reset()
+  sf::set_words(pw_ask_words)
+  reset()
+  let here = Here::{ workspace: "ws1", name: "团队", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
+  let open_item = obj([
+    ("station", str("ws2/st1")),
+    ("id", str("st1")),
+    ("name", str("MyMac")),
+    ("workspace", str("ws2")),
+    ("workspaceName", str("个人")),
+    ("online", codec::Json::True),
+    ("rig", codec::Json::False),
+    ("canFull", codec::Json::True),
+    ("line", str("个人 · 在线")),
+  ])
+  let pending_a : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let pending_b : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let base_a = join_ux_core(obj([("role", str("owner"))]), [open_item], [])
+  let core_a = Core::{
+    ..base_a,
+    call: fn(name, _, done) {
+      if name == "station.join" {
+        pending_a.push(done)
+      } else {
+        done(Ok(obj([])))
+      }
+    },
+  }
+  let base_b = join_ux_core(obj([("role", str("owner"))]), [open_item], [])
+  let core_b = Core::{
+    ..base_b,
+    call: fn(name, _, done) {
+      if name == "station.join" {
+        pending_b.push(done)
+      } else {
+        done(Ok(obj([])))
+      }
+    },
+  }
+  let show_a = signals::signal(false)
+  let show_b = signals::signal(false)
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    root.show(fn() { show_a.get() }, fn(p) { add_this_machine_node(p, core_a, here) }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+    root.show(fn() { show_b.get() }, fn(p) { add_this_machine_node(p, core_b, here) }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  }, w=1280.0, h=800.0, platform=0, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  t.set_app_said("local_station", "{\"runner\":\"service\",\"workspace\":{\"id\":\"ws2\",\"station\":\"st1\"}}")
+  show_a.set(true)
+  t.frame()
+  t.click(.Button, label=tr("web-pages.settings.thisMac.add"))
+  if pending_a.length() != 1 {
+    panic("expected view A to dispatch 1 station.join call")
+  }
+  // Unmount A and mount B, then fire B's station.join.
+  show_a.set(false)
+  show_b.set(true)
+  t.frame()
+  t.click(.Button, label=tr("web-pages.settings.thisMac.add"))
+  if pending_b.length() != 1 {
+    panic("expected view B to dispatch 1 station.join call")
+  }
+  // A's delayed Err arrives after unmount: must not leak into B or global add_here_error.
+  (pending_a[0])(Err(obj([("code", str("mesh_refused")), ("message", str("stale-err-a"))])))
+  t.frame()
+  if t.find("stale-err-a") is Some(_) || signals::untracked(fn() { add_here_error() }) != "" {
+    panic("unmounted view A error must not appear in view B or global add_here_error")
+  }
+  // B's Err renders only in B, leaves global add_here_error empty, and does not appear in a freshly mounted A.
+  (pending_b[0])(Err(obj([("code", str("mesh_refused")), ("message", str("err-b"))])))
+  t.frame()
+  if t.find("err-b") is None || signals::untracked(fn() { add_here_error() }) != "" {
+    panic("view B must show its local error without writing global add_here_error")
+  }
+  show_a.set(true)
+  t.frame()
+  let mut err_b_count = 0
+  for w in t.words() {
+    if w.0 == "err-b" {
+      err_b_count = err_b_count + 1
+    }
+  }
+  if err_b_count != 1 {
+    panic("expected err-b to render only once in view B, got " + err_b_count.to_string())
+  }
+}
+
+///|
+test "lock resolve dialog uses turn-off-all wording when multiple sources are all owned" {
+  sf::presenters_reset()
+  sf::set_words(pw_ask_words)
+  let here = Here::{ workspace: "ws1", name: "团队", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
+  let shared = join_locked_item_multi("ws2/dual", "dual", "DualBox", [("ws2", "个人", true), ("ws3", "实验室", true)])
+  let cases = [
+    (obj([("role", str("owner"))]), fill("web-pages.settings.stations.lockDialogBodyBothMulti", [("station", "DualBox"), ("sources", "个人、实验室"), ("here", "团队")]), true),
+    (obj([("role", str("admin"))]), fill("web-pages.settings.stations.lockDialogBodyCloseMulti", [("station", "DualBox"), ("sources", "个人、实验室"), ("here", "团队")]), false),
+  ]
+  for item in cases {
+    let (ws_doc, expected_body, expect_open) = item
+    sf::presenters_reset()
+    let flow = adding_new([], workspace=here.workspace)
+    let core = join_ux_core(ws_doc, [shared], [])
+    let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+      join_existing_node(root, core, here, true, flow, fn() { [shared] }, fn() { })
+      sf::presented_nodes(root, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+    }, w=390.0, h=844.0, platform=2, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+    t.frame()
+    t.click(.Button, label=tr("web-pages.settings.stations.lockEdit"))
+    t.run_for(ui::move_most_ms)
+    if t.find(expected_body) is None {
+      panic("expected multi-owner chooser wording: " + expected_body)
+    }
+    let open_row = fill("web-pages.settings.stations.lockDialogOpen", [("workspace", "团队")])
+    if (t.find(open_row) is Some(_)) != expect_open {
+      panic("unexpected presence of destination turn-on row for expect_open=" + expect_open.to_string())
+    }
+    if t.find(fill("web-pages.settings.stations.lockDialogClose", [("workspace", "个人")])) is None || t.find(fill("web-pages.settings.stations.lockDialogClose", [("workspace", "实验室")])) is None {
+      panic("expected both owned source close rows")
+    }
+  }
+}
+
+///|
+test "first_station_steps_node with has_cloud folds local command on web until expanded and defers station.pair" {
+  sf::presenters_reset()
+  sf::set_words(pw_ask_words)
+  let here = Here::{ workspace: "ws-web", name: "Web WS", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
+  let empty_read = signals::computed(fn(_) { Read::{ value: Some(codec::Json::Array([])), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let ws_read = signals::computed(fn(_) { Read::{ value: Some(obj([("role", str("owner"))])), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let pairing = signals::signal(obj([("stage", str("waiting")), ("install", str("curl https://still.fail/i | sh -s K7M-4X2")), ("installWindows", str("")), ("installDocker", str(""))]))
+  let join_read = signals::computed(fn(_) {
+    Read::{ value: Some(obj([("offered", codec::Json::True), ("items", codec::Json::Array([obj([("station", str("ws2/st1")), ("id", str("st1")), ("name", str("Willow")), ("online", codec::Json::True)])])), ("pairing", pairing.get())])), error: Option::None, version: 1 }
+  }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  for spec in [(6, false), (0, true)] {
+    let (keys, expect_relay_card) = spec
+    let pair_calls : Array[String] = []
+    let base = pw_ask_test_core(signals::signal(codec::Json::Null), [])
+    let core = Core::{
+      ..base,
+      topic: fn(name, _) {
+        match name {
+          "workspace" => ws_read
+          "joinable" => join_read
+          _ => empty_read
+        }
+      },
+      call: fn(name, _, done) {
+        if name == "station.pair" { pair_calls.push(name) }
+        done(Ok(obj([])))
+      },
+    }
+    let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+      first_station_steps_node(root, core, here, has_cloud=true)
+    }, w=1280.0, h=800.0, platform=4, keys=keys, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+    t.run_for(ui::move_most_ms)
+    if !pair_calls.is_empty() {
+      panic("web has_cloud must not call station.pair before expanding (keys=" + keys.to_string() + ")")
+    }
+    if t.find(tr("android-settings.station.addOwn")) is None {
+      panic("missing addOwn button on web has_cloud")
+    }
+    if t.find(tr("web-pages.settings.stations.firstExisting")) is None {
+      panic("missing firstExisting button on web has_cloud when offered")
+    }
+    if t.find("curl https://still.fail/i | sh -s K7M-4X2") is Some(_) {
+      panic("pairing command must stay folded initially")
+    }
+    t.click(.Button, label=tr("android-settings.station.addOwn"))
+    t.run_for(ui::move_most_ms)
+    if pair_calls.length() != 1 {
+      panic("expanding addOwn must call station.pair once, got " + pair_calls.length().to_string())
+    }
+    if t.find("curl https://still.fail/i | sh -s K7M-4X2") is None {
+      panic("pairing command did not appear after expanding addOwn")
+    }
+    if expect_relay_card && t.find(tr("android-settings.station.webAppTitle")) is None {
+      panic("relay == 2 must show relay_card_node when expanded")
+    }
+  }
 }

@@ -1,0 +1,587 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "settings"
+
+pub fn station_typed_of(v : codec::Json) -> Option[core_bus::TypedStationView] {
+  match (chats_typed_lookup.v)(v) {
+    Some(core_bus::TypedView::Station(snap)) => Some(snap)
+    _ => Option::None
+  }
+}
+
+pub fn opt_station_same(a : Option[core_bus::TypedStationView], b : Option[core_bus::TypedStationView]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => physical_equal(x, y) || core_bus::typed_station_same(x, y)
+    (Option::None, Option::None) => true
+    _ => false
+  }
+}
+
+pub fn station_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationView] {
+  match v {
+    Option::None => Option::None
+    Some(j) =>
+    match station_typed_of(j) {
+      Some(snap) => Some(snap)
+      Option::None =>
+      match j {
+        codec::Json::Object(_) =>
+        match (json_read_once.v)(j, "station", fn() { Some(core_bus::TypedView::Station(station_view_from_json(j))) }) {
+          Some(core_bus::TypedView::Station(s)) => Some(s)
+          _ => Option::None
+        }
+        _ => Option::None
+      }
+    }
+  }
+}
+
+pub fn safe_mode_block_from_json(v : Option[codec::Json]) -> Option[core_bus::TypedSafeModeBlock] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedSafeModeBlock::{
+    reason: settings::text(v, "reason"),
+    can_manage: settings::flag(v, "canManage"),
+    can_protect: ct_opt_bool(v, "canProtect"),
+    can_update: ct_opt_bool(v, "canUpdate"),
+  })
+}
+
+fn st_scheduling_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationSchedulingOverview] {
+  if !ct_is_obj(v) { return Option::None }
+  let station = match settings::field(v, "station") {
+    Some(codec::Json::Object(o)) => {
+      let sv = Some(codec::Json::Object(o))
+      let taints = match settings::field(sv, "taints") {
+        Some(codec::Json::Array(rows)) => {
+          let out : Array[core_bus::TypedStationTaint] = Array::with_capacity(rows.length())
+          for row in rows {
+            let rv = Some(row)
+            out.push(core_bus::TypedStationTaint::{
+              key: settings::text(rv, "key"),
+              value: ct_opt_text(rv, "value"),
+              effect: settings::text(rv, "effect"),
+              expires_at_ms: ct_opt_i64(rv, "expiresAtMs"),
+            })
+          }
+          Some(out.take_imm())
+        }
+        _ => Option::None
+      }
+      Some(core_bus::TypedStationScheduling::{
+        labels: pt_opt_str_entries(sv, "labels"),
+        taints,
+        egress_group: ct_opt_text(sv, "egressGroup"),
+        task_cpu_slots: ct_opt_i64(sv, "taskCpuSlots"),
+        max_sessions: ct_opt_i64(sv, "maxSessions"),
+        has_screen: ct_opt_bool(sv, "hasScreen"),
+      })
+    }
+    _ => Option::None
+  }
+  Some(core_bus::TypedStationSchedulingOverview::{ station, can_edit: settings::flag(v, "canEdit") })
+}
+
+fn st_auto_chats_of(v : Option[codec::Json]) -> Option[core_bus::TypedAutoChatsView] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedAutoChatsView::{ enabled: settings::flag(v, "enabled"), can_edit: settings::flag(v, "canEdit") })
+}
+
+fn st_connects_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedStationConnect] {
+  let rows = settings::items(v, "connects")
+  let out : Array[core_bus::TypedStationConnect] = Array::with_capacity(rows.length())
+  for row in rows {
+    let rv = Some(row)
+    out.push(core_bus::TypedStationConnect::{
+      id: settings::text(rv, "id"),
+      name: settings::text(rv, "name"),
+      team: ct_opt_text(rv, "team"),
+      presence: settings::text(rv, "presence"),
+      status_text: settings::text(rv, "statusText"),
+      run_text: settings::text(rv, "runText"),
+      model_name: ct_opt_text(rv, "modelName"),
+    })
+  }
+  out.take_imm()
+}
+
+fn st_processes_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedAgentProcess] {
+  let rows = settings::items(v, "processes")
+  let out : Array[core_bus::TypedAgentProcess] = Array::with_capacity(rows.length())
+  for row in rows {
+    let rv = Some(row)
+    out.push(core_bus::TypedAgentProcess::{
+      pgid: ct_i64(rv, "pgid"),
+      started_at: ct_i64(rv, "startedAt"),
+      runtime: settings::text(rv, "runtime"),
+      label: settings::text(rv, "label"),
+      rss_mb: pt_opt_f64(rv, "rssMb"),
+    })
+  }
+  out.take_imm()
+}
+
+fn st_counts_of(v : Option[codec::Json]) -> Option[core_bus::TypedCounts] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedCounts::{
+    sessions: ct_i64(v, "sessions"),
+    running: ct_i64(v, "running"),
+    warm: ct_i64(v, "warm"),
+  })
+}
+
+fn st_mcp_servers_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedMcpServer] {
+  let rows = settings::items(v, "mcpServers")
+  let out : Array[core_bus::TypedMcpServer] = Array::with_capacity(rows.length())
+  for row in rows {
+    let rv = Some(row)
+    out.push(core_bus::TypedMcpServer::{
+      name: settings::text(rv, "name"),
+      transport: settings::text(rv, "transport"),
+      enabled: settings::flag(rv, "enabled"),
+      shared: settings::flag(rv, "shared"),
+      command: ct_opt_text(rv, "command"),
+      args: ct_opt_strings(rv, "args"),
+      env: pt_opt_str_entries(rv, "env"),
+      url: ct_opt_text(rv, "url"),
+      headers: pt_opt_str_entries(rv, "headers"),
+      status: settings::text(rv, "status"),
+      tool_count: ct_int(rv, "toolCount"),
+      tools: ct_strings(rv, "tools"),
+      tools_truncated: settings::flag(rv, "toolsTruncated"),
+      error: ct_opt_text(rv, "error"),
+    })
+  }
+  out.take_imm()
+}
+
+fn st_drive_of(v : Option[codec::Json]) -> Option[core_bus::TypedDriveRoots] {
+  if !ct_is_obj(v) { return Option::None }
+  let rows = settings::items(v, "roots")
+  let roots : Array[core_bus::TypedDriveRoot] = Array::with_capacity(rows.length())
+  for row in rows {
+    let rv = Some(row)
+    roots.push(core_bus::TypedDriveRoot::{
+      path: settings::text(rv, "path"),
+      name: settings::text(rv, "name"),
+      state: settings::text(rv, "state"),
+    })
+  }
+  Some(core_bus::TypedDriveRoots::{
+    roots: roots.take_imm(),
+    anywhere: ct_opt_bool(v, "anywhere"),
+    home: ct_opt_text(v, "home"),
+    trash: ct_opt_bool(v, "trash"),
+    watch: ct_opt_bool(v, "watch"),
+    zip: ct_opt_bool(v, "zip"),
+    transfers: ct_opt_bool(v, "transfers"),
+  })
+}
+
+fn st_search_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationSearch] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedStationSearch::{ files: settings::text(v, "files"), personal: settings::flag(v, "personal") })
+}
+
+fn st_network_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationNetwork] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedStationNetwork::{
+    congestion: settings::text(v, "congestion"),
+    can_edit: ct_opt_bool(v, "canEdit"),
+    dht: ct_opt_bool(v, "dht"),
+    dht_default: ct_opt_bool(v, "dhtDefault"),
+    dht_env_off: ct_opt_bool(v, "dhtEnvOff"),
+  })
+}
+
+fn st_context_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationContext] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedStationContext::{
+    afresh_when_cold: settings::flag(v, "afreshWhenCold"),
+    afresh_above: pt_opt_f64(v, "afreshAbove"),
+    agy_cold_after_hour: ct_opt_bool(v, "agyColdAfterHour"),
+    afresh_after_compactions: ct_opt_int(v, "afreshAfterCompactions"),
+  })
+}
+
+fn st_diagnostics_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationDiagnostics] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedStationDiagnostics::{ logs: settings::flag(v, "logs") })
+}
+
+fn st_permissions_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationPermissions] {
+  if !ct_is_obj(v) { return Option::None }
+  let rows = settings::items(v, "grants")
+  let grants : Array[core_bus::TypedStationGrant] = Array::with_capacity(rows.length())
+  for row in rows {
+    let rv = Some(row)
+    grants.push(core_bus::TypedStationGrant::{
+      id: settings::text(rv, "id"),
+      name: settings::text(rv, "name"),
+      line: settings::text(rv, "line"),
+      granted: settings::flag(rv, "granted"),
+      asking: settings::flag(rv, "asking"),
+    })
+  }
+  Some(core_bus::TypedStationPermissions::{
+    grants: grants.take_imm(),
+    note: ct_opt_text(v, "note"),
+    screen: ct_opt_text(v, "screen"),
+    can_request: settings::flag(v, "canRequest"),
+  })
+}
+
+fn st_elevation_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationElevation] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedStationElevation::{
+    on: settings::flag(v, "on"),
+    busy: settings::flag(v, "busy"),
+    line: settings::text(v, "line"),
+    failed: ct_opt_text(v, "failed"),
+    can_change: settings::flag(v, "canChange"),
+  })
+}
+
+fn st_screen_service_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationScreenService] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedStationScreenService::{
+    on: settings::flag(v, "on"),
+    busy: settings::flag(v, "busy"),
+    line: settings::text(v, "line"),
+    failed: ct_opt_text(v, "failed"),
+    can_change: settings::flag(v, "canChange"),
+  })
+}
+
+fn st_move_offer_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationMoveOffer] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedStationMoveOffer::{ offered: settings::flag(v, "offered") })
+}
+
+fn st_overview_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationOverview] {
+  if !ct_is_obj(v) { return Option::None }
+  let machine_logins = match settings::field(v, "machineLogins") {
+    Some(j) => machine_logins_from_json(j)
+    Option::None => [].take_imm()
+  }
+  let updates = match settings::field(v, "updates") {
+    Some(j) => spt_updates_of(j)
+    Option::None => [].take_imm()
+  }
+  let agent_env = match settings::field(v, "agentEnv") {
+    Some(j) if j is codec::Json::Array(_) => Some(pt_env_vars_of(j))
+    _ => Option::None
+  }
+  Some(core_bus::TypedStationOverview::{
+    scheduling: st_scheduling_of(settings::field(v, "scheduling")),
+    archiving: spt_archiving_of(settings::field(v, "archiving")),
+    auto_chats: st_auto_chats_of(settings::field(v, "autoChats")),
+    disabled_runtimes: ct_opt_strings(v, "disabledRuntimes"),
+    connects: st_connects_of(v),
+    profiles: pt_station_profiles_of(v),
+    processes: st_processes_of(v),
+    counts: st_counts_of(settings::field(v, "counts")),
+    machine_logins,
+    sharing: settings::flag(v, "sharing"),
+    share_allow_auto: settings::flag(v, "shareAllowAuto"),
+    share_selector: settings::flag(v, "shareSelector"),
+    claude_token_sign_in: ct_opt_bool(v, "claudeTokenSignIn"),
+    qoder_profiles: ct_opt_bool(v, "qoderProfiles"),
+    can_manage_acp: ct_opt_bool(v, "canManageAcp"),
+    profile_disabled_models: ct_opt_bool(v, "profileDisabledModels"),
+    profile_withheld: ct_opt_bool(v, "profileWithheld"),
+    profile_mode: ct_opt_text(v, "profileMode"),
+    console_managed: ct_opt_bool(v, "consoleManaged"),
+    updates,
+    processes_text: settings::text(v, "processesText"),
+    agent_env,
+    mcp_servers: st_mcp_servers_of(v),
+    drive: st_drive_of(settings::field(v, "drive")),
+    search: st_search_of(settings::field(v, "search")),
+    network: st_network_of(settings::field(v, "network")),
+    context: st_context_of(settings::field(v, "context")),
+    diagnostics: st_diagnostics_of(settings::field(v, "diagnostics")),
+    permissions: st_permissions_of(settings::field(v, "permissions")),
+    elevation: st_elevation_of(settings::field(v, "elevation")),
+    screen_service: st_screen_service_of(settings::field(v, "screenService")),
+    copies: spt_copies_of(settings::field(v, "copies")),
+    move_offer: st_move_offer_of(settings::field(v, "move")),
+    features: ct_strings(v, "features"),
+  })
+}
+
+fn st_problems_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedStationProblem] {
+  let rows = settings::items(v, "problems")
+  let out : Array[core_bus::TypedStationProblem] = Array::with_capacity(rows.length())
+  for row in rows {
+    let rv = Some(row)
+    out.push(core_bus::TypedStationProblem::{
+      key: settings::text(rv, "key"),
+      level: settings::text(rv, "level"),
+      text: settings::text(rv, "text"),
+    })
+  }
+  out.take_imm()
+}
+
+fn st_link_of(v : Option[codec::Json]) -> Option[core_bus::TypedLink] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedLink::{
+    state: settings::text(v, "state"),
+    message: ct_opt_text(v, "message"),
+    retrying: ct_opt_bool(v, "retrying"),
+    old: ct_opt_text(v, "old"),
+    cause: ct_opt_text(v, "cause"),
+  })
+}
+
+fn st_runtimes_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedRuntimeModels] {
+  let rows = settings::items(v, "runtimes")
+  let out : Array[core_bus::TypedRuntimeModels] = Array::with_capacity(rows.length())
+  for row in rows {
+    let rv = Some(row)
+    out.push(core_bus::TypedRuntimeModels::{
+      runtime: settings::text(rv, "runtime"),
+      models: ct_strings(rv, "models"),
+    })
+  }
+  out.take_imm()
+}
+
+fn st_profile_groups_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::TypedStationProfileGroup]] {
+  match settings::field(v, "profileGroups") {
+    Some(codec::Json::Array(rows)) => {
+      let out : Array[core_bus::TypedStationProfileGroup] = Array::with_capacity(rows.length())
+      for row in rows {
+        let rv = Some(row)
+        out.push(core_bus::TypedStationProfileGroup::{
+          group: settings::text(rv, "group"),
+          title: settings::text(rv, "title"),
+          profiles: ct_strings(rv, "profiles"),
+          attention: ct_i64(rv, "attention"),
+        })
+      }
+      Some(out.take_imm())
+    }
+    _ => Option::None
+  }
+}
+
+fn st_profile_states_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::TypedProfileStateEntry]] {
+  match settings::field(v, "profileStates") {
+    Some(codec::Json::Object(fields)) => {
+      let out : Array[core_bus::TypedProfileStateEntry] = Array::with_capacity(fields.length())
+      let it = collections::ordered_map_iter_lazy(fields)
+      while true {
+        match (it.next)() {
+          Some((k, entry)) =>
+          if entry is codec::Json::Object(_) {
+            out.push(core_bus::TypedProfileStateEntry::{ id: k, state: profile_state_of(Some(entry)) })
+          }
+          Option::None => break
+        }
+      }
+      Some(out.take_imm())
+    }
+    _ => Option::None
+  }
+}
+
+fn st_host_of(v : Option[codec::Json]) -> Option[core_bus::TypedHost] {
+  if !ct_is_obj(v) { return Option::None }
+  let memory = match settings::field(v, "memory") {
+    Some(codec::Json::Object(o)) => {
+      let mv = Some(codec::Json::Object(o))
+      Some(core_bus::TypedMemory::{
+        total_bytes: ct_i64(mv, "totalBytes"),
+        used_bytes: ct_i64(mv, "usedBytes"),
+        swap_used_bytes: ct_opt_i64(mv, "swapUsedBytes"),
+      })
+    }
+    _ => Option::None
+  }
+  let disk = match settings::field(v, "disk") {
+    Some(codec::Json::Object(o)) => {
+      let dv = Some(codec::Json::Object(o))
+      Some(core_bus::TypedDisk::{
+        path: settings::text(dv, "path"),
+        total_bytes: ct_i64(dv, "totalBytes"),
+        free_bytes: ct_i64(dv, "freeBytes"),
+      })
+    }
+    _ => Option::None
+  }
+  let egress = match settings::field(v, "egress") {
+    Some(codec::Json::Object(o)) => {
+      let ev = Some(codec::Json::Object(o))
+      Some(core_bus::TypedHostEgress::{
+        country: settings::text(ev, "country"),
+        colo: ct_opt_text(ev, "colo"),
+      })
+    }
+    _ => Option::None
+  }
+  let meter_rows = settings::items(v, "meters")
+  let meters : Array[core_bus::TypedMeter] = Array::with_capacity(meter_rows.length())
+  for row in meter_rows {
+    let rv = Some(row)
+    meters.push(core_bus::TypedMeter::{
+      label: settings::text(rv, "label"),
+      short: settings::text(rv, "short"),
+      percent: ct_i64(rv, "percent"),
+      left: ct_i64(rv, "left"),
+      level: settings::text(rv, "level"),
+      value: settings::text(rv, "value"),
+      remaining: settings::text(rv, "remaining"),
+      big: settings::text(rv, "big"),
+      unit: settings::text(rv, "unit"),
+      title: settings::text(rv, "title"),
+      title_short: ct_opt_text(rv, "titleShort"),
+      total: settings::text(rv, "total"),
+      total_short: ct_opt_text(rv, "totalShort"),
+      note: ct_opt_text(rv, "note"),
+    })
+  }
+  let gpu_rows = settings::items(v, "gpus")
+  let gpus : Array[core_bus::TypedHostGpu] = Array::with_capacity(gpu_rows.length())
+  for row in gpu_rows {
+    let rv = Some(row)
+    gpus.push(core_bus::TypedHostGpu::{
+      big: settings::text(rv, "big"),
+      unit: settings::text(rv, "unit"),
+      left: ct_i64(rv, "left"),
+      level: settings::text(rv, "level"),
+      title: settings::text(rv, "title"),
+      title_short: ct_opt_text(rv, "titleShort"),
+      total: settings::text(rv, "total"),
+      model: settings::text(rv, "model"),
+    })
+  }
+  Some(core_bus::TypedHost::{
+    hostname: settings::text(v, "hostname"),
+    os: settings::text(v, "os"),
+    arch: settings::text(v, "arch"),
+    cpus: ct_i64(v, "cpus"),
+    cpu_model: settings::text(v, "cpuModel"),
+    load: ct_num(v, "load"),
+    cpu_busy: pt_opt_f64(v, "cpuBusy"),
+    uptime_sec: ct_num(v, "uptimeSec"),
+    memory,
+    disk,
+    station_rss_bytes: ct_i64(v, "stationRssBytes"),
+    checked_at: ct_i64(v, "checkedAt"),
+    summary: settings::text(v, "summary"),
+    line: settings::text(v, "line"),
+    facts: ct_strings(v, "facts"),
+    meters: meters.take_imm(),
+    gpus: gpus.take_imm(),
+    identity: settings::text(v, "identity"),
+    uptime_text: settings::text(v, "uptimeText"),
+    made_of: settings::text(v, "madeOf"),
+    usage: settings::text(v, "usage"),
+    station_text: settings::text(v, "stationText"),
+    egress,
+    egress_text: settings::text(v, "egressText"),
+  })
+}
+
+fn st_way_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationWay] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedStationWay::{ path: settings::text(v, "path"), via: ct_opt_text(v, "via") })
+}
+
+pub fn station_view_from_json(j : codec::Json) -> core_bus::TypedStationView {
+  let v = Some(j)
+  core_bus::TypedStationView::{
+    station: settings::text(v, "station"),
+    id: settings::text(v, "id"),
+    name: settings::text(v, "name"),
+    emoji: ct_opt_text(v, "emoji"),
+    icon: ct_opt_text(v, "icon"),
+    os_icon: ct_opt_bool(v, "osIcon"),
+    summary: settings::text(v, "summary"),
+    online: settings::flag(v, "online"),
+    reconnecting: settings::flag(v, "reconnecting"),
+    blocked: ct_opt_text(v, "blocked"),
+    state_text: settings::text(v, "stateText"),
+    state_busy: settings::flag(v, "stateBusy"),
+    problems: st_problems_of(v),
+    unprotected: ct_opt_bool(v, "unprotected"),
+    protect: ct_opt_bool(v, "protect"),
+    safe_mode_block: safe_mode_block_from_json(settings::field(v, "safeModeBlock")),
+    version: ct_opt_text(v, "version"),
+    link: st_link_of(settings::field(v, "link")),
+    runtimes: st_runtimes_of(v),
+    overview: st_overview_of(settings::field(v, "overview")),
+    profile_groups: st_profile_groups_of(v),
+    profile_states: st_profile_states_of(v),
+    beta_offered: settings::flag(v, "betaOffered"),
+    host: st_host_of(settings::field(v, "host")),
+    way: st_way_of(settings::field(v, "way")),
+    joined: settings::flag(v, "joined"),
+    home: ct_opt_text(v, "home"),
+    mine: settings::flag(v, "mine"),
+    legacy_origin: ct_opt_text(v, "legacyOrigin"),
+    profile_mode: ct_opt_text(v, "profileMode"),
+    console_managed: ct_opt_bool(v, "consoleManaged"),
+    head: core_bus::BusJson::Obj([].take_imm()),
+  }
+}
+
+pub fn station_capability_t(s : Option[core_bus::TypedStationView], id : String) -> Bool {
+  match s {
+    Some(sv) => match sv.overview {
+      Some(ov) => ov.features.to_array().contains(id)
+      Option::None => false
+    }
+    Option::None => false
+  }
+}
+
+pub fn station_switches_chats_t(s : Option[core_bus::TypedStationView]) -> Bool {
+  station_capability_t(s, "scheduling")
+}
+
+pub fn station_console_only_t(s : Option[core_bus::TypedStationView]) -> Bool {
+  match s {
+    Some(sv) =>
+    sv.profile_mode == Some("console_only") ||
+    (match sv.overview {
+      Some(ov) => ov.profile_mode == Some("console_only")
+      Option::None => false
+    })
+    Option::None => false
+  }
+}
+
+pub fn station_console_managed_t(s : Option[core_bus::TypedStationView]) -> Bool {
+  match s {
+    Some(sv) =>
+    sv.console_managed == Some(true) ||
+    (match sv.overview {
+      Some(ov) => ov.console_managed == Some(true)
+      Option::None => false
+    })
+    Option::None => false
+  }
+}
+
+pub fn move_said_t(s : Option[core_bus::TypedStationView]) -> Bool {
+  match s {
+    Some(sv) => match sv.overview {
+      Some(ov) => match ov.move_offer {
+        Some(m) => m.offered
+        Option::None => false
+      }
+      Option::None => false
+    }
+    Option::None => false
+  }
+}
+
+pub fn move_offered_t(s : Option[core_bus::TypedStationView]) -> Bool {
+  match s {
+    Some(sv) => sv.online && move_said_t(s)
+    Option::None => false
+  }
+}

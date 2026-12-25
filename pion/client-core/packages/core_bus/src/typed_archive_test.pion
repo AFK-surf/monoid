@@ -1,0 +1,34 @@
+fn tav_text() -> String {
+  "{\"days\":[{\"label\":\"today\",\"items\":[{\"station\":\"s\",\"id\":\"i\",\"session\":\"k\",\"thread\":9007199254740991,\"title\":\"T\",\"last\":\"L\",\"at\":1791277080000,\"clock\":\"C\",\"how\":\"H\",\"deletable\":true,\"hasOpened\":true,\"place\":\"P\",\"stationEmoji\":\"E\",\"stationIcon\":\"I\"}]}]," +
+  "\"errors\":[{\"station\":\"s\",\"text\":\"off\"}],\"wait\":{\"reading\":true,\"text\":\"R\",\"failing\":[],\"empty\":false},\"note\":\"N\",\"total\":6,\"more\":true,\"projects\":[\"p\"],\"unclassified\":true,\"tags\":[\"t\"],\"moreFilters\":true,\"filtersVersion\":\"v\",\"subchatsHidden\":2}"
+}
+
+fn tav_read(text : String) -> Option[TypedArchiveView] {
+  match view_read("archive", text) { Some(TypedView::Archive(v)) => Some(v); _ => None }
+}
+
+test "the archive reads back as it was sent, and compares by every field" {
+  guard tav_read(tav_text()) is Some(a) else { panic("not an archive") }
+  if tav_read(view_text(TypedView::Archive(a)).1) != Some(a) { panic("round trip") }
+  let x = a.days.items[0].items.items[0]
+  if x.thread != Some(9007199254740991L) || x.at != 1791277080000L || !x.has_opened || x.station_icon != Some("I") { panic("row") }
+  if a.projects != Some(Rows::of(["p"])) || a.subchats_hidden != 2 || !a.more || a.filters_version != Some("v") { panic("view") }
+  for w in [
+    ("\"today\"", "\"yesterday\""), ("\"thread\":9", "\"thread\":8"), ("\"title\":\"T\"", "\"title\":\"U\""), ("\"clock\":\"C\"", "\"clock\":\"D\""),
+    ("\"deletable\":true", "\"deletable\":false"), ("\"off\"", "\"on\""), ("\"note\":\"N\"", "\"note\":null"), ("\"total\":6", "\"total\":7"),
+    ("[\"p\"]", "[]"), ("\"tags\":[\"t\"]", "\"tags\":null"), ("\"subchatsHidden\":2", "\"subchatsHidden\":3"),
+  ] {
+    let text = tav_text().replace(w.0, w.1)
+    if text == tav_text() { panic("not in it: " + w.0) }
+    guard tav_read(text) is Some(b) else { panic("unread: " + w.1) }
+    if typed_view_same(TypedView::Archive(a), TypedView::Archive(b)) { panic("the same with " + w.1) }
+  }
+}
+
+test "an archive without what may be absent is one with none of it, and what is no archive is none" {
+  guard tav_read("{\"days\":[{\"label\":\"d\",\"items\":[{\"station\":\"s\",\"id\":\"i\",\"session\":\"k\",\"title\":\"\",\"last\":\"\",\"at\":0,\"clock\":\"\",\"how\":\"\",\"deletable\":false}]}],\"errors\":[],\"wait\":{\"reading\":false,\"failing\":[],\"empty\":false}}") is Some(v) else { panic("not an archive") }
+  let x = v.days.items[0].items.items[0]
+  if x.thread is Some(_) || x.has_opened || x.place is Some(_) { panic("row") }
+  if v.note is Some(_) || v.total != 0 || v.more || v.projects is Some(_) || v.unclassified || v.more_filters || v.subchats_hidden != 0 { panic("view") }
+  for odd in ["null", "[]", "{}", "{\"days\":7,\"errors\":[],\"wait\":{}}"] { if tav_read(odd) is Some(_) { panic("read: " + odd) } }
+}

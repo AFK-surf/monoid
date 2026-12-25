@@ -1,0 +1,52 @@
+import "dmath"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "ui"
+
+// Cold-opened existing chat deep link while station or device is offline (no cached `thread` row):
+// shows the offline card with no handoff button, suppresses the blank-chat empty hint, and does not
+// show the "New chat" title.
+
+///|
+test "cold offline deep link shows offline card without empty hint, new-chat title or handoff button" {
+  for mode in ["chat-cold-deep-offline", "chat-cold-deep-network"] {
+    let network = mode == "chat-cold-deep-network"
+    for win in [(1280.0, 800.0), (466.0, 678.0), (320.0, 568.0)] {
+      let (w, h) = win
+      for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+        let src = sffixture::fixture(mode)
+        let t = ui::Tester::new(fn(c) { view(c, src) }, tree=fn(root) {
+          new_run()
+          sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-cold-deep", title: "", station_name: "Willow" })
+          app_tree(src)(root)
+        }, w=w, h=h, platform=if w > 1000.0 { 0 } else { 2 }, env=[("STILLFAIL_LOCALE", lang), ("STILLFAIL_LOOK", "comma")], loc="src/sfapp/chat_cold_offline_wbtest_test.pion@stillfail")
+        t.set_font_scale(if w < 400.0 { 1.3 } else { 1.0 })
+        t.run_for(ui::move_most_ms)
+        let where_s = "\{mode} lang=\{lang} w=\{dmath::format_double_shortest(w)}"
+        if !(t.find(sf::t("core-views.chat.unavailable")) is Some(_)) {
+          panic("cold offline deep link missing unavailable title (\{where_s})")
+        }
+        if t.find(sf::t("web-main.chat.empty")) is Some(_) {
+          panic("cold offline deep link showed empty-chat hint (\{where_s})")
+        }
+        if t.find(sf::t("web-pages.chat.handoff.menu")) is Some(_) {
+          panic("cold offline deep link without thread offered handoff button (\{where_s})")
+        }
+        let want_card = sf::t(if network { "web-main.chat.away.networkUncached" } else { "web-main.chat.away.textUncached" })
+        if !(t.find(want_card) is Some(_)) {
+          panic("cold offline deep link missing uncached offline card copy (\{where_s})")
+        }
+        let wrong_card = sf::t(if network { "web-main.chat.away.textUncached" } else { "web-main.chat.away.networkUncached" })
+        if t.find(wrong_card) is Some(_) {
+          panic("cold offline deep link showed wrong offline cause (\{where_s})")
+        }
+        let sq = t.squeeze_faults()
+        let wo = t.words_over_now()
+        if !(sq == [] && wo == []) {
+          panic("cold offline deep link layout faults (\{where_s}): squeeze=" + sq.join("; ") + " over=" + wo.join("; "))
+        }
+      }
+    }
+  }
+}

@@ -265,7 +265,8 @@ test "a module with something moving opens by itself: what moves now over it, ea
     if !(move_said(t, "聊天 · 修复登录后首页闪白 · 12 MB / 40 MB")) { panic("assertion failed at station_move_wbtest.mbt:245: \{dmath::format_double_shortest(w)}: " + move_all_words(t)) }
     let now = move_at(t, "聊天 · 修复登录后首页闪白 · 12 MB / 40 MB")
     let stop = move_at(t, "停止")
-    if !((stop.1 + stop.3 / 2.0 - (now.1 + now.3 / 2.0)).abs() <= 2.0) { panic("assertion failed at station_move_wbtest.mbt:248: \{dmath::format_double_shortest(w)}: 停止 on its line") }
+    let pause = move_at(t, "暂停")
+    if pause.1 < now.1 + now.3 || stop.0 <= pause.0 || (pause.1 - stop.1).abs() > 2.0 { panic("expected 暂停 and 停止 together below the transfer details") }
     move_scroll(t, 500.0, x=w - 200.0)
     move_audit(t, "\{dmath::format_double_shortest(w)}")
     let states = [
@@ -289,7 +290,7 @@ test "a module with something moving opens by itself: what moves now over it, ea
       if !(t.find(why) is Some(_)) { panic("assertion failed at station_move_wbtest.mbt:269: \{dmath::format_double_shortest(w)}: \{why}: " + move_all_words(t)) }
     }
     if !(move_said(t, "草稿")) { panic("assertion failed at station_move_wbtest.mbt:271: expected true") }
-    // (while it runs 停止 is the only action: no 全部迁移, no module's or item's 迁移, 迁回 or 重试, nothing to choose
+    // (while it runs only the current transfer has actions: no 全部迁移, no module's or item's 迁移, 迁回 or 重试, nothing to choose
     // where it goes)
     for x in ["全部迁移", "迁移", "迁回", "重试"] {
       if !(!move_said(t, x)) { panic("assertion failed at station_move_wbtest.mbt:275: \{dmath::format_double_shortest(w)}: \{x} while a turn runs: " + move_all_words(t)) }
@@ -368,10 +369,10 @@ test "迁移, 迁回 and 重试 pressed: the core called with the station, where
   move_audit(t, "")
   move_press_on(t, "迁移", "草稿")
   let p = Some(move_calls(calls, "move.start")[1])
-  if !((settings::text(p, "to"), settings::text(p, "module"), settings::text(p, "item"), settings::flag(p, "withNeeds")) == ("st2", "chats", "k7", true)) { panic("assert_eq failed at station_move_wbtest.mbt:354") }
+  if !((settings::text(p, "to"), settings::text(p, "module"), settings::text(p, "item"), settings::text(p, "files"), settings::flag(p, "withNeeds")) == ("st2", "chats", "k7", "without", false)) { panic("assert_eq failed at station_move_wbtest.mbt:354") }
   move_press_on(t, "重试", "整理设计稿")
   let p = Some(move_calls(calls, "move.start")[2])
-  if !((settings::text(p, "to"), settings::text(p, "module"), settings::text(p, "item"), settings::flag(p, "withNeeds")) == ("st2", "chats", "k5", true)) { panic("assert_eq failed at station_move_wbtest.mbt:357") }
+  if !((settings::text(p, "to"), settings::text(p, "module"), settings::text(p, "item"), settings::text(p, "files"), settings::flag(p, "withNeeds")) == ("st2", "chats", "k5", "without", false)) { panic("assert_eq failed at station_move_wbtest.mbt:357") }
   move_press_on(t, "迁回", "整理发布清单")
   let p = Some(move_calls(calls, "move.back")[1])
   if !((settings::text(p, "from"), settings::text(p, "module"), settings::text(p, "item")) == ("st2", "chats", "k1")) { panic("assert_eq failed at station_move_wbtest.mbt:360") }
@@ -413,19 +414,42 @@ test "全部迁移 at the first card's end, asked once naming the station and ho
   let asked = move_calls(calls, "move.start")
   if !(asked.length() == 1) { panic("assert_eq failed at station_move_wbtest.mbt:397") }
   if !((settings::text(Some(asked[0]), "station"), settings::text(Some(asked[0]), "to"), settings::flag(Some(asked[0]), "all")) == ("ws1/st1", "st2", true)) { panic("assert_eq failed at station_move_wbtest.mbt:398") }
-  // (its ⋯: 全部迁回 alone; choosing it steps into confirm inside the menu with a back button)
+  // (its ⋯: 全部迁回 alone; choosing it asks in a dialog naming both stations)
   t.click(.Button, label="更多")
   t.run_for(ui::move_most_ms)
   if !(move_said(t, "全部迁回")) { panic("assertion failed at station_move_wbtest.mbt:402: " + move_all_words(t)) }
   t.click(.MenuItem, label="全部迁回")
   t.run_for(ui::move_most_ms)
   move_audit(t, "all-back")
-  if !(move_said(t, "返回") && move_said(t, "Maple") && move_said(t, "Willow")) { panic("assertion failed at station_move_wbtest.mbt:406: " + move_all_words(t)) }
+  if !(t.query(.Dialog) is Some(_) && move_said(t, "取消") && move_said(t, "Maple") && move_said(t, "Willow")) { panic("assertion failed at station_move_wbtest.mbt:406: " + move_all_words(t)) }
   // (the fixture's mode puts it up too: what the sweeps see)
   let calls : Array[Made] = []
   let t = move_tester(calls, "settings-station-move-all")
   move_audit(t, "")
   if !(move_said(t, "全部迁移") && move_said(t, "Maple") && move_said(t, "9 项 · 1 项无法迁移")) { panic("assertion failed at station_move_wbtest.mbt:411: " + move_all_words(t)) }
+  if !move_said(t, "含 Anthropic 账号时，跨地区 IP 变化可能触发风控。取消勾选后，用到这些账号的聊天（除非目标站已能用同一账号）及绑定的连接会留在原站。") { panic("missing Anthropic warning: " + move_all_words(t)) }
+  if t.query(.Checkbox, label="密钥库") is Some(_) {
+    panic("already-moved module 密钥库 must not appear as movable checkbox")
+  }
+  // Unchecking and re-checking omits skipModules; unchecking all disables 全部迁移.
+  for lbl in ["账号", "连接", "仓库缓存", "Station 设置", "聊天", "任务"] {
+    if t.query(.Checkbox, label=lbl) is Some(_) { t.click(.Checkbox, label=lbl) }
+  }
+  t.run_for(ui::move_most_ms)
+  move_pick(t, "全部迁移")
+  if !(move_calls(calls, "move.start").length() == 0) { panic("all-unchecked must disable 全部迁移") }
+  for lbl in ["账号", "连接", "仓库缓存", "Station 设置", "聊天", "任务"] {
+    if t.query(.Checkbox, label=lbl) is Some(_) { t.click(.Checkbox, label=lbl) }
+  }
+  t.run_for(ui::move_most_ms)
+  t.click(.Checkbox, label="账号")
+  t.click(.Checkbox, label="仓库缓存")
+  t.run_for(ui::move_most_ms)
+  move_pick(t, "全部迁移")
+  let skipped_asked = move_calls(calls, "move.start")
+  if !(skipped_asked.length() == 1) { panic("expected 1 move.start call with skipModules") }
+  let skip_json = match settings::field(Some(skipped_asked[0]), "skipModules") { Some(j) => j.stringify(); None => "" }
+  if !(skip_json == "[\"accounts\",\"repos\"]") { panic("unexpected skipModules: " + skip_json) }
   // all of it there: 移出 workspace, asked as the station's ⋯ asks it
   let calls : Array[Made] = []
   let t = move_tester(calls, "settings-station-move")
@@ -528,7 +552,7 @@ test "in English the modules and what they need are said in English, from the ta
 }
 
 ///|
-test "a chat's menu: 迁移到另一台 station to the workspace's owners and admins alone; its stations picked among, the one picked asked of its station (the chat by its session, with what it needs)" {
+test "a chat's menu: 迁移到另一台 station to the workspace's owners and admins alone; its stations picked among, the one picked asked of its station (the chat by its session, light)" {
   // (one who may not move it: no such item)
   let calls : Array[Made] = []
   let t = wide_tester(calls)
@@ -555,7 +579,110 @@ test "a chat's menu: 迁移到另一台 station to the workspace's owners and ad
   let asked = move_calls(calls, "move.start")
   if !(asked.length() == 1) { panic("assert_eq failed at station_move_wbtest.mbt:539") }
   let p = Some(asked[0])
-  if !((settings::text(p, "station"), settings::text(p, "to"), settings::text(p, "module"), settings::text(p, "item"), settings::flag(p, "withNeeds")) == ("ws1/st1", "st3", "chats", "s-c1", true)) { panic("assert_eq failed at station_move_wbtest.mbt:541") }
+  if !((settings::text(p, "station"), settings::text(p, "to"), settings::text(p, "module"), settings::text(p, "item"), settings::text(p, "files"), settings::flag(p, "withNeeds")) == ("ws1/st1", "st3", "chats", "s-c1", "without", false)) { panic("assert_eq failed at station_move_wbtest.mbt:541") }
+}
+
+///|
+test "a chat moved whole only where 全量迁移 is ticked first: the stations stay, the one picked asked with its files and what it needs; unticked again, light" {
+  for pair in [(false, false), (true, false), (false, true), (true, true)] {
+    let (phone, light) = pair
+    let calls : Array[Made] = []
+    let t = if phone {
+      wide_tester(calls, mode="chat-agent-move", w=390.0, h=844.0, platform=2, before=fn(src) { open_fixture_over("chat-agent-move", src) })
+    } else { wide_tester(calls, mode="home-move") }
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if phone {
+      t.click(.Button, label=sf::t("web-pages.stations.move.menu"))
+      t.run_for(ui::move_most_ms)
+    } else {
+      let (x, y) = collections::opt_unwrap(t.find("整理发布清单"))
+      t.right_click(x, y)
+      t.run_for(ui::move_most_ms)
+      move_pick(t, "迁移到另一台 station")
+    }
+    move_audit(t, "light list")
+    let tick = if move_said(t, "全量迁移") { "全量迁移" } else { sfbase::fill("web-pages.stations.move.fullSize", [("size", "3.4 GB")]) }
+    // (what goes said first, and under the tick what all of it would take)
+    if !(t.find("1.8 MB") is Some(_)) || !(t.find("3.4 GB") is Some(_)) { panic("its sizes: " + move_all_words(t)) }
+    let times = if light { 2 } else { 1 }
+    for i in 0..<times {
+      move_press(t, tick)
+      t.run_for(ui::move_most_ms)
+      move_audit(t, "ticked")
+      if (t.find("1.8 MB") is Some(_)) != (i == 1) { panic("what goes, as it is ticked: " + move_all_words(t)) }
+      if !move_said(t, tick) || !move_said(t, "Cedar") { panic("the list closed as it was ticked: " + move_all_words(t)) }
+    }
+    if move_calls(calls, "move.start").length() != 0 { panic("ticking a full move starts nothing by itself") }
+    move_press(t, "Cedar")
+    let asked = move_calls(calls, "move.start")
+    if asked.length() != 1 { panic("one ask: \{asked.length()} " + move_all_words(t)) }
+    let p = Some(asked[0])
+    if (settings::text(p, "to"), settings::text(p, "item"), settings::text(p, "files"), settings::flag(p, "withNeeds")) != ("st3", "s-c1", if light { "without" } else { "with" }, !light) { panic("full: " + asked[0].stringify()) }
+  }
+}
+
+///|
+test "a station that would refuse the chat light: faint with why, pressed asks nothing; with 全量迁移 ticked it can be chosen, one no move helps still not, unticked again faint" {
+  let why = "版本太旧：更新后可选"
+  let never = "额度已用完：恢复后可选"
+  for phone in [false, true] {
+    let calls : Array[Made] = []
+    let t = if phone {
+      wide_tester(calls, mode="chat-agent-move", w=390.0, h=844.0, platform=2, before=fn(src) { open_fixture_over("chat-agent-move", src) })
+    } else { wide_tester(calls, mode="home-move") }
+    settings::fixture_move_light(why)
+    settings::fixture_move_never(never)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if phone {
+      t.click(.Button, label=sf::t("web-pages.stations.move.menu"))
+      t.run_for(ui::move_most_ms)
+    } else {
+      let (x, y) = collections::opt_unwrap(t.find("整理发布清单"))
+      t.right_click(x, y)
+      t.run_for(ui::move_most_ms)
+      move_pick(t, "迁移到另一台 station")
+    }
+    move_audit(t, "one refuses")
+    if t.find(why) is Option::None { panic("why it cannot: " + move_all_words(t)) }
+    move_press(t, "Cedar")
+    if move_calls(calls, "move.start").length() != 0 { panic("asked of a station that refuses it") }
+    let tick = if move_said(t, "全量迁移") { "全量迁移" } else { sfbase::fill("web-pages.stations.move.fullSize", [("size", "3.4 GB")]) }
+    move_press(t, tick)
+    if t.find(why) is Some(_) { panic("said still, going whole: " + move_all_words(t)) }
+    // (one no move helps stays as it was)
+    if t.find(never) is Option::None { panic("why no move helps: " + move_all_words(t)) }
+    move_press(t, "Maple")
+    if move_calls(calls, "move.start").length() != 0 { panic("asked of a station no move helps") }
+    move_press(t, tick)
+    if t.find(why) is Option::None { panic("light again: " + move_all_words(t)) }
+    move_press(t, tick)
+    move_press(t, "Cedar")
+    let asked = move_calls(calls, "move.start")
+    if asked.length() != 1 || settings::text(Some(asked[0]), "files") != "with" { panic("whole: \{asked.length()} " + move_all_words(t)) }
+    settings::fixture_move_light("")
+    settings::fixture_move_never("")
+  }
+}
+
+///|
+test "what moving a chat takes: said to be measured while it is, then as it comes with the list open; a station that does not say, nothing" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="chat-agent-move", w=390.0, h=844.0, platform=2, before=fn(src) { open_fixture_over("chat-agent-move", src) })
+  settings::fixture_move_size("measuring")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-pages.stations.move.menu"))
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-pages.stations.move.measuring")) is Option::None || t.find(sf::t("web-pages.stations.move.fullNote")) is Option::None { panic("measuring: " + move_all_words(t)) }
+  settings::fixture_move_size("")
+  t.run_for(ui::move_most_ms)
+  if t.find("1.8 MB") is Option::None || t.find("3.4 GB") is Option::None { panic("come while open: " + move_all_words(t)) }
+  settings::fixture_move_size("none")
+  t.run_for(ui::move_most_ms)
+  if t.find("MB") is Some(_) || t.find(sf::t("web-pages.stations.move.measuring")) is Some(_) || !move_said(t, "Cedar") { panic("none said: " + move_all_words(t)) }
+  settings::fixture_move_size("")
 }
 
 ///|
@@ -911,7 +1038,7 @@ test "a chat's move asked after another agent's account panel opened blocks chan
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="Claude 备用订阅")
   t.run_for(ui::move_most_ms)
-  let saves = named(calls, "pick.save")
+  let saves = named(calls, "pick.set")
   if saves.length() != 1 || settings::text(Some(saves[0].params), "of") != "session:s-c1" { panic("agent's own pick was not restored") }
 }
 
@@ -936,7 +1063,9 @@ fn check_remote_move(cold : Bool) -> Unit {
 
   let check = fn(station : String) {
     if sfbase::chat_move_asked("ws1/st1", "s-c1") { panic("unexpected local ask") }
-    let cap = collections::arr_iter(t.semantics()).find_first(fn(g) { g.role == .Button && !g.hidden && g.rect.1 > 400.0 && g.label == station + " · Claude" })
+    let buttons = collections::arr_filter(t.semantics(), fn(g) { g.role == .Button && !g.hidden && g.rect.1 > 400.0 })
+    guard collections::arr_iter(buttons).find_first(fn(g) { g.label == "Claude" }) is Some(_) else { panic("missing Claude") }
+    let cap = collections::arr_iter(buttons).find_first(fn(g) { g.label == station })
     guard cap is Some(button) else { panic("missing station button for " + station) }
     if bar_words_inks(t, station, button.rect).is_empty() { panic("station name not drawn in its button") }
     let field = collections::opt_unwrap(collections::arr_iter(t.semantics()).find_first(fn(s) { s.role == .TextField && s.value == words }))
@@ -1005,8 +1134,9 @@ test "remote Cedar without local ask when the page holds its row after the compo
       if !state.is_confirmed() || state.waiting || state.error is Some(_) || held(p.0, p.1) != Some(state) { panic("expected a fixed answer for " + p.0) }
     }
     let buttons = collections::arr_filter(t.semantics(), fn(g) { g.role == .Button && !g.hidden })
-    guard collections::arr_iter(buttons).find_first(fn(g) { g.label == station + " · Claude" }) is Some(cap) else { panic("missing " + station) }
-    if bar_words_inks(t, station, cap.rect).is_empty() || collections::arr_iter(buttons).any(fn(g) { g.label.starts_with(other + " · ") || !bar_words_inks(t, other, g.rect).is_empty() }) { panic("wrong station in composer") }
+    guard collections::arr_iter(buttons).find_first(fn(g) { g.label == station }) is Some(cap) else { panic("missing " + station) }
+    guard collections::arr_iter(buttons).find_first(fn(g) { g.label == "Claude" }) is Some(_) else { panic("missing Claude") }
+    if bar_words_inks(t, station, cap.rect).is_empty() || collections::arr_iter(buttons).any(fn(g) { g.label == other || !bar_words_inks(t, other, g.rect).is_empty() }) { panic("wrong station in composer") }
   }
   check("Willow", "Cedar")
   if held("chatRow", params) is Some(_) { panic("composer asked for the row") }
@@ -1017,4 +1147,138 @@ test "remote Cedar without local ask when the page holds its row after the compo
   sfbase::let_go(src, "late-row")
   sfbase::let_go(src, sfbase::chat_scope(r.station, r.session))
   sffixture::fix_clock.v = Option::None
+}
+
+///|
+test "station move: pausing keeps the bytes on the active item and resuming restores both controls" {
+  let calls : Array[Made] = []
+  let t = move_tester(calls, "settings-station-move-chats")
+  move_press(t, "暂停")
+  t.run_for(ui::move_most_ms)
+  move_audit(t, "paused")
+  if !move_said(t, "文件传输已暂停") || !move_said(t, "已暂停 · 12 MB / 40 MB") { panic(move_all_words(t)) }
+  move_press(t, "继续")
+  t.run_for(ui::move_most_ms)
+  if !move_said(t, "暂停") || !move_said(t, "迁移中 · 12 MB / 40 MB") { panic(move_all_words(t)) }
+  for op in ["move.pause", "move.resume"] {
+    if collections::arr_map(move_calls(calls, op), fn(p) { settings::text(Some(p), "station") }) != ["ws1/st1"] { panic(op) }
+  }
+}
+
+///|
+test "chat move: members have no controls, held transfers explain why pause cannot be pressed" {
+  for mode in ["chat-moving-member", "chat-moving-held", "chat-moving-paused"] {
+    let calls : Array[Made] = []
+    let t = wide_tester(calls, mode=mode, w=390.0, h=844.0, platform=2)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if mode == "chat-moving-member" {
+      if t.find("暂停") is Some(_) || t.find("停止") is Some(_) { panic(move_all_words(t)) }
+    } else if mode == "chat-moving-held" {
+      if t.find("最终切换中，无法暂停") is None { panic(move_all_words(t)) }
+      t.try_click(.Button, label="暂停") |> ignore
+      if move_calls(calls, "move.pause").length() != 0 { panic("held") }
+    } else {
+      if t.find("12 MB / 40 MB") is None { panic(move_all_words(t)) }
+      t.click(.Button, label="继续")
+      if move_calls(calls, "move.resume").length() != 1 { panic("resume") }
+    }
+  }
+}
+
+///|
+test "mobile agent sheet offers move row when authorized, keeps label column narrow, and starts move.start" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="chat-agent-move", w=390.0, h=844.0, platform=2, before=fn(src) {
+    open_fixture_over("chat-agent-move", src)
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let label = sf::t("web-pages.stations.move.menu")
+  if t.find(label) is Option::None { panic("missing move row in mobile agent sheet: " + move_all_words(t)) }
+  let (st_x, _, _, _) = move_at(t, "Willow")
+  let (acct_x, _, _, _) = move_at(t, sf::t("android-chat.agent.account"))
+  if st_x - acct_x > 120.0 {
+    panic("move label widened agent sheet label_w: st_x=\{dmath::format_double_shortest(st_x)} acct_x=\{dmath::format_double_shortest(acct_x)}")
+  }
+  t.click(.Button, label=label)
+  t.run_for(ui::move_most_ms)
+  if !move_said(t, "Cedar") || !move_said(t, "Maple") {
+    panic("move picker did not open from mobile agent sheet: " + move_all_words(t))
+  }
+  move_press(t, "Cedar")
+  let asked = move_calls(calls, "move.start")
+  if asked.length() != 1 { panic("expected 1 move.start, got \{asked.length()}") }
+  let p = Some(asked[0])
+  if (settings::text(p, "station"), settings::text(p, "to"), settings::text(p, "module"), settings::text(p, "item"), settings::text(p, "files"), settings::flag(p, "withNeeds")) != ("ws1/st1", "st3", "chats", "s-c1", "without", false) {
+    panic("unexpected move.start params: " + asked[0].stringify())
+  }
+}
+
+///|
+test "mobile agent sheet offers offline handoff row and fits narrow 320px 1.3x across locales and looks" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="chat-handoff-agent", w=390.0, h=844.0, platform=2, before=fn(src) {
+    open_fixture_over("chat-handoff-agent", src)
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let label = sf::t("web-pages.chat.handoff.menu")
+  if t.find(label) is Option::None { panic("missing handoff row in mobile agent sheet: " + move_all_words(t)) }
+  t.click(.Button, label=label)
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-pages.chat.handoff.pick")) is Option::None { panic("handoff picker did not open: " + move_all_words(t)) }
+  t.click(.Button, label="Maple")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="接着做")
+  t.run_for(ui::move_most_ms)
+  if move_calls(calls, "copies.handoff").length() != 1 { panic("expected 1 copies.handoff call") }
+  for comma in [false, true] {
+    for lang in ["zh", "en"] {
+      let env = if comma { [("STILLFAIL_LOCALE", lang), ("STILLFAIL_LOOK", "comma")] } else { [("STILLFAIL_LOCALE", lang)] }
+      let base = sffixture::fixture("chat-handoff-agent")
+      let nt = ui::Tester::new(fn(c) { view(c, base) }, tree=fn(root) {
+        new_run()
+        sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+        open_fixture_over("chat-handoff-agent", base)
+        app_tree(base)(root)
+      }, w=320.0, h=568.0, platform=2, corners_held=!comma, env=env, loc="src/sfapp/station_move_wbtest.pion@stillfail")
+      nt.set_font_scale(1.3)
+      nt.run_for(ui::move_most_ms)
+      let row_label = sf::t("web-pages.chat.handoff.menu")
+      let btn = nt.get(.Button, label=row_label).rect
+      if !(btn.2 > 0.0 && btn.0 + btn.2 <= 320.0 + 0.5) {
+        panic("mobile agent handoff overflow (comma=\{comma}, lang=\{lang})")
+      }
+      let sq = collections::arr_filter(nt.squeeze_faults(), fn(f) {
+        // `hover.pion` usage tile captions (`费用估算`/`缓存命中`/`Est. cost`/`Cache hits`) already wrap at 320px 1.3x,
+        // and the full handoff phrase may wrap gracefully to 2 lines beside its icon and chevron (`accounts_wbtest` pattern).
+        !f.contains("sfpages/hover.pion") && !f.contains("for what shares their row")
+      })
+      let wo = nt.words_over_now()
+      if !(sq == [] && wo == []) {
+        panic("mobile agent handoff faults (comma=\{comma}, lang=\{lang}): squeeze=" + sq.join("; ") + " over=" + wo.join("; "))
+      }
+    }
+  }
+}
+
+///|
+test "wide capsule agent card offers move row when authorized and opens picker" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="home-move")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  move_press(t, "整理发布清单")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let cap = t.get(.Button, label="Claude")
+  t.tap(cap.rect.0 + cap.rect.2 / 2.0, cap.rect.1 + cap.rect.3 / 2.0)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let label = sf::t("web-pages.stations.move.menu")
+  if t.find(label) is Option::None { panic("missing move row in wide capsule agent card: " + move_all_words(t)) }
+  t.click(.Button, label=label)
+  t.run_for(ui::move_most_ms)
+  if !move_said(t, "Cedar") { panic("move picker did not open from wide capsule agent card: " + move_all_words(t)) }
 }

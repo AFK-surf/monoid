@@ -1,0 +1,945 @@
+// Generative UI primitive renderers (`slider`, `stepper`, `segmented`, `diff`, `range_bar`, `link`),
+// light metadata footer (`source` / `observedAt`), stat delta pill, and table alignment helpers.
+
+import "codec"
+import "collections"
+import "dmath"
+import "sf"
+import "text"
+import "ui"
+import "utf16"
+import "view"
+
+///|
+fn viz_tabular_body() -> ui::TextStyle {
+  sf::body.then(ui::text_style(tabular=true))
+}
+
+///|
+fn viz_tabular_caption() -> ui::TextStyle {
+  sf::caption.then(ui::text_style(tabular=true))
+}
+
+///|
+fn viz_format_val_unit(v : Double, unit : String) -> String {
+  let s = viz_fmt_clean_double(v)
+  if unit == "" { s } else { s + " " + unit }
+}
+
+///|
+/// Render `slider`: label + tabular value/unit header above `sf::value_slider_node(..., bubble=false)`.
+/// Updates local signal immediately on drag; debounces persistence and flushes immediately on `on_commit`.
+fn viz_render_slider(
+  parent : view::View,
+  store : VizWidgetStore,
+  hears : VizHears,
+  obj : collections::OrderedMap[String, codec::Json],
+  path : String,
+  chat : Option[VizInline],
+  in_row : Bool,
+) -> Unit {
+  let key = viz_json_str(obj, "key", viz_json_str(obj, "bind", viz_json_str(obj, "state_key", "sl_" + path)))
+  let label = viz_json_str(obj, "label", key)
+  let min_v = viz_json_num(obj, "min", 0.0)
+  let raw_max = viz_json_num(obj, "max", 100.0)
+  let max_v = if raw_max > min_v { raw_max } else { min_v + 1.0 }
+  let raw_step = viz_json_num(obj, "step", 1.0)
+  let step_v = if raw_step > 0.0 { raw_step } else { 1.0 }
+  let def_v = sf::dclamp(viz_json_num(obj, "value", min_v), min_v, max_v)
+  let unit = viz_json_str(obj, "unit", "")
+  let disabled = viz_json_bool(obj, "disabled", false)
+  let sig = viz_state_sig(store, key, codec::Json::Number(viz_sig12(def_v), Option::None))
+  let cur_val = fn() -> Double { sf::dclamp(viz_json_to_num(sig.get()), min_v, max_v) }
+  parent.box(fn(col) {
+    sf::style_node(col, fn() { viz_col_s1() }, in_row=in_row, loc="src/sfbase/viz_primitives.pion@stillfail")
+    col.box(fn(head) {
+      sf::style_node(head, fn() { viz_row_between_s2() }, loc="src/sfbase/viz_primitives.pion@stillfail")
+      head.box(fn(w) {
+        sf::style_node(w, fn() { ui::style(w=sf::grow, min_w=viz_zero_len) }, in_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
+        sf::read_words_node(w, fn() { viz_interp(store, label) }, fn() { sf::body }, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+      }, loc="src/sfbase/viz_primitives.pion@stillfail")
+      |> ignore
+      head.box(fn(w) {
+        sf::style_node(w, fn() { ui::style() }, in_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
+        sf::read_words_node(w, fn() { viz_format_val_unit(cur_val(), viz_interp(store, unit)) }, fn() { viz_reading_words }, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+      }, loc="src/sfbase/viz_primitives.pion@stillfail")
+      |> ignore
+    }, loc="src/sfbase/viz_primitives.pion@stillfail")
+    |> ignore
+    sf::value_slider_node(
+      col,
+      fn() { viz_interp(store, label) },
+      cur_val,
+      fn(next) {
+        let clamped = viz_sig12(sf::dclamp(next, min_v, max_v))
+        viz_state_set_debounced(store, hears, chat, key, codec::Json::Number(clamped, Option::None))
+      },
+      min=min_v,
+      max=max_v,
+      step=step_v,
+      disabled=fn() { disabled },
+      bubble=false,
+      on_commit=fn(_) { viz_state_flush(store, hears) },
+      loc="src/sfbase/viz_primitives.pion@stillfail",
+    )
+    |> ignore
+  }, loc="src/sfbase/viz_primitives.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Render `stepper`: left label, right `-` round button + tabular value/unit + `+` round button.
+fn viz_render_stepper(
+  parent : view::View,
+  store : VizWidgetStore,
+  hears : VizHears,
+  obj : collections::OrderedMap[String, codec::Json],
+  path : String,
+  chat : Option[VizInline],
+  in_row : Bool,
+) -> Unit {
+  let key = viz_json_str(obj, "key", viz_json_str(obj, "bind", viz_json_str(obj, "state_key", "st_" + path)))
+  let label = viz_json_str(obj, "label", key)
+  let has_min = collections::ordered_map_contains_mapkey(obj, "min")
+  let has_max = collections::ordered_map_contains_mapkey(obj, "max")
+  let min_v = viz_json_num(obj, "min", 0.0)
+  let max_v = viz_json_num(obj, "max", 100.0)
+  let raw_step = viz_json_num(obj, "step", 1.0)
+  let step_v = if raw_step > 0.0 { raw_step } else { 1.0 }
+  let raw_def = viz_json_num(obj, "value", if has_min { min_v } else { 0.0 })
+  let clamp_v = fn(x : Double) -> Double {
+    let mut r = viz_sig12(x)
+    if has_min && r < min_v { r = min_v }
+    if has_max && r > max_v { r = max_v }
+    viz_sig12(r)
+  }
+  let unit = viz_json_str(obj, "unit", "")
+  let disabled = viz_json_bool(obj, "disabled", false)
+  let sig = viz_state_sig(store, key, codec::Json::Number(clamp_v(raw_def), Option::None))
+  let cur_val = fn() -> Double { clamp_v(viz_json_to_num(sig.get())) }
+  let at_min = fn() -> Bool { disabled || (has_min && cur_val() <= min_v + 1.0e-12) }
+  let at_max = fn() -> Bool { disabled || (has_max && cur_val() >= max_v - 1.0e-12) }
+  let round_btn = fn(row : view::View, icon_name : String, a11y_key : String, is_disabled : () -> Bool, delta : Double) {
+    sf::action_box_node(row, fn() { sf::t(a11y_key) }, fn(_) {
+      if is_disabled() { return }
+      let next = clamp_v(viz_json_to_num(sig.untracked()) + delta)
+      viz_state_set_debounced(store, hears, chat, key, codec::Json::Number(next, Option::None))
+    }, disabled=is_disabled, fn(btn) {
+      sf::style_node(btn, fn() {
+        ui::style(w=viz_fixed_len(viz_round_key), h=viz_fixed_len(viz_round_key), radius=.Full, align=.ACenter, justify=.JCenter, bg=viz_faint_ground)
+      }, in_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
+      btn.alpha(.By(fn() { if is_disabled() { 0.38 } else { 1.0 } }), loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+      sf::hover_ground_node(btn, on=fn() { !is_disabled() && !btn.press_shown() })
+      sf::icon_node(btn, icon_name, 14.0, .By(fn() { sf::theme().p.text }), loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+    }, loc="src/sfbase/viz_primitives.pion@stillfail")
+    |> ignore
+  }
+  parent.box(fn(row) {
+    sf::style_node(row, fn() { viz_row_between_s2() }, in_row=in_row, loc="src/sfbase/viz_primitives.pion@stillfail")
+    row.box(fn(w) {
+      sf::style_node(w, fn() { ui::style(w=sf::grow, min_w=viz_zero_len) }, in_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
+      sf::read_words_node(w, fn() { viz_interp(store, label) }, fn() { sf::body }, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+    }, loc="src/sfbase/viz_primitives.pion@stillfail")
+    |> ignore
+    row.box(fn(ctrl) {
+      sf::style_node(ctrl, fn() { ui::style(row=true, gap=.S1, align=.ACenter) }, in_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
+      round_btn(ctrl, "minus", "web-pages.viz.stepperDecrease", at_min, -step_v)
+      ctrl.box(fn(val_box) {
+        sf::style_node(val_box, fn() { ui::style(min_w=viz_fixed_len(52.0), align=.ACenter) }, in_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
+        sf::read_words_node(val_box, fn() { viz_format_val_unit(cur_val(), viz_interp(store, unit)) }, fn() { viz_count_words }, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+      }, loc="src/sfbase/viz_primitives.pion@stillfail")
+      |> ignore
+      round_btn(ctrl, "plus", "web-pages.viz.stepperIncrease", at_max, step_v)
+    }, loc="src/sfbase/viz_primitives.pion@stillfail")
+    |> ignore
+  }, loc="src/sfbase/viz_primitives.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Render `segmented`: pure state switcher using `sf::seg_node` (no tab panels).
+fn viz_render_segmented(
+  parent : view::View,
+  store : VizWidgetStore,
+  hears : VizHears,
+  obj : collections::OrderedMap[String, codec::Json],
+  path : String,
+  chat : Option[VizInline],
+  in_row : Bool,
+) -> Unit {
+  let key = viz_json_str(obj, "key", viz_json_str(obj, "bind", viz_json_str(obj, "state_key", "seg_" + path)))
+  let label = viz_json_str(obj, "label", "")
+  let raw_opts = {
+    let o = viz_json_arr(obj, "options")
+    if o.length() > 0 { o } else { viz_json_arr(obj, "items") }
+  }
+  let ids : Array[String] = []
+  let labels : Array[String] = []
+  for item in raw_opts {
+    match item {
+      codec::Json::String(s) => {
+        ids.push(s)
+        labels.push(s)
+      }
+      codec::Json::Object(o) => {
+        let id = viz_json_str(o, "id", viz_json_str(o, "value", viz_json_str(o, "label", "")))
+        let lbl = viz_json_str(o, "label", id)
+        if id != "" || lbl != "" {
+          ids.push(id)
+          labels.push(lbl)
+        }
+      }
+      _ => ()
+    }
+  }
+  if ids.length() == 0 {
+    return
+  }
+  let def_id = viz_json_str(obj, "value", ids[0])
+  let sig = viz_state_sig(store, key, codec::Json::String(def_id))
+  let chosen = fn() -> Int {
+    let cur = viz_json_val_str(sig.get())
+    for i in 0..<ids.length() {
+      if ids[i] == cur {
+        return i
+      }
+    }
+    0
+  }
+  parent.box(fn(col) {
+    sf::style_node(col, fn() { viz_col_s1() }, in_row=in_row, loc="src/sfbase/viz_primitives.pion@stillfail")
+    if label != "" {
+      col.box(fn(w) {
+        sf::read_words_node(w, fn() { viz_interp(store, label) }, fn() { sf::caption }, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+      }, loc="src/sfbase/viz_primitives.pion@stillfail")
+      |> ignore
+    }
+    sf::seg_node(
+      col,
+      fn() { collections::arr_map(labels, fn(l) { viz_interp(store, l) }) },
+      chosen,
+      fn(idx) {
+        guard idx >= 0 && idx < ids.length() && idx != chosen() else { return }
+        viz_state_set(store, hears, chat, key, codec::Json::String(ids[idx]))
+      },
+      loc="src/sfbase/viz_primitives.pion@stillfail",
+    )
+    |> ignore
+  }, loc="src/sfbase/viz_primitives.pion@stillfail")
+  |> ignore
+}
+
+///|
+fn viz_is_cjk_char(c : Char) -> Bool {
+  let code = c.to_int()
+  (code >= 0x3000 && code <= 0x30FF) ||
+  (code >= 0x3400 && code <= 0x4DBF) ||
+  (code >= 0x4E00 && code <= 0x9FFF) ||
+  (code >= 0xF900 && code <= 0xFAFF) ||
+  (code >= 0xFF00 && code <= 0xFFEF)
+}
+
+///|
+/// Tokenize text into word/CJK-character/whitespace tokens for inline diff.
+/// CJK characters and CJK punctuation are split per-character so single-char edits
+/// highlight precisely; ASCII words/numbers and whitespace runs stay grouped.
+fn viz_diff_tokens(s : String) -> Array[String] {
+  let chars = utf16::scalars(s)
+  let n = chars.length()
+  let out : Array[String] = []
+  let mut i = 0
+  while i < n && out.length() < 320 {
+    let ch = chars[i]
+    if viz_is_cjk_char(ch) {
+      out.push(utf16::from_chars([ch]))
+      i = i + 1
+      continue
+    }
+    let start = i
+    let is_ws = ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r'
+    i = i + 1
+    while i < n {
+      let c2 = chars[i]
+      if viz_is_cjk_char(c2) {
+        break
+      }
+      let w = c2 == ' ' || c2 == '\t' || c2 == '\n' || c2 == '\r'
+      if w != is_ws {
+        break
+      }
+      i = i + 1
+    }
+    out.push(utf16::from_chars(collections::array_slice_clamp(chars, start, i)))
+  }
+  if i < n {
+    out.push(utf16::from_chars(collections::array_slice_clamp(chars, i, n)))
+  }
+  out
+}
+
+///|
+/// Word-level LCS diff returning `(kind, text)` where `kind` is `"same"`, `"del"`, or `"add"`.
+pub fn viz_word_diff(before : String, after : String) -> Array[(String, String)] {
+  if before == after {
+    return if before == "" { [] } else { [("same", before)] }
+  }
+  let a = viz_diff_tokens(before)
+  let b = viz_diff_tokens(after)
+  let m = a.length()
+  let n = b.length()
+  let stride = n + 1
+  let dp : Array[Int] = Array::make((m + 1) * stride, 0)
+  for i = m - 1; i >= 0; i = i - 1 {
+    for j = n - 1; j >= 0; j = j - 1 {
+      dp[i * stride + j] = if a[i] == b[j] {
+        dp[(i + 1) * stride + (j + 1)] + 1
+      } else {
+        let d1 = dp[(i + 1) * stride + j]
+        let d2 = dp[i * stride + (j + 1)]
+        if d1 >= d2 { d1 } else { d2 }
+      }
+    }
+  }
+  let raw : Array[(String, String)] = []
+  let mut i = 0
+  let mut j = 0
+  while i < m && j < n {
+    if a[i] == b[j] {
+      raw.push(("same", a[i]))
+      i = i + 1
+      j = j + 1
+    } else if dp[(i + 1) * stride + j] >= dp[i * stride + (j + 1)] {
+      raw.push(("del", a[i]))
+      i = i + 1
+    } else {
+      raw.push(("add", b[j]))
+      j = j + 1
+    }
+  }
+  while i < m {
+    raw.push(("del", a[i]))
+    i = i + 1
+  }
+  while j < n {
+    raw.push(("add", b[j]))
+    j = j + 1
+  }
+  // Coalesce adjacent runs of the same kind
+  let merged : Array[(String, String)] = []
+  for seg in raw {
+    if merged.length() > 0 && merged[merged.length() - 1].0 == seg.0 {
+      let last = merged[merged.length() - 1]
+      merged[merged.length() - 1] = (last.0, last.1 + seg.1)
+    } else {
+      merged.push(seg)
+    }
+  }
+  merged
+}
+
+///|
+/// Render `diff`: inline wrapping runs with light red + strikethrough for deletions,
+/// light green for additions, optional `before`/`after` auto word diff, and i18n legend.
+fn viz_render_diff(
+  parent : view::View,
+  store : VizWidgetStore,
+  obj : collections::OrderedMap[String, codec::Json],
+  in_row : Bool,
+) -> Unit {
+  let label = viz_json_str(obj, "label", viz_json_str(obj, "title", ""))
+  let show_legend = viz_json_bool(obj, "legend", true)
+  let raw_segs = {
+    let s = viz_json_arr(obj, "segments")
+    if s.length() > 0 { s } else { viz_json_arr(obj, "items") }
+  }
+  let has_before_after = collections::ordered_map_contains_mapkey(obj, "before") || collections::ordered_map_contains_mapkey(obj, "after")
+  let before_raw = viz_json_str(obj, "before", "")
+  let after_raw = viz_json_str(obj, "after", "")
+  let build_runs = fn() -> Array[text::Run] {
+    let p = sf::theme().p
+    let pairs : Array[(String, String)] = []
+    if raw_segs.length() > 0 {
+      for seg in raw_segs {
+        match seg {
+          codec::Json::Object(so) => {
+            let k = sf::lower(viz_json_str(so, "kind", viz_json_str(so, "type", "same")))
+            let txt = viz_interp(store, viz_json_str(so, "text", ""))
+            if txt != "" {
+              let norm = match k {
+                "del" | "removed" | "delete" | "remove" => "del"
+                "add" | "added" | "insert" => "add"
+                _ => "same"
+              }
+              pairs.push((norm, txt))
+            }
+          }
+          _ => ()
+        }
+      }
+    } else if has_before_after {
+      for seg in viz_word_diff(viz_interp(store, before_raw), viz_interp(store, after_raw)) {
+        pairs.push(seg)
+      }
+    }
+    let runs : Array[text::Run] = []
+    for seg in pairs {
+      match seg.0 {
+        "del" => runs.push(text::span(seg.1, color=p.red, bg=p.red_bg, strike=true))
+        "add" => runs.push(text::span(seg.1, color=p.green, bg=p.green_bg))
+        _ => runs.push(text::span(seg.1, color=p.text))
+      }
+    }
+    runs
+  }
+  parent.box(fn(col) {
+    sf::style_node(col, fn() { viz_col_s2() }, in_row=in_row, loc="src/sfbase/viz_primitives.pion@stillfail")
+    if label != "" {
+      col.box(fn(w) {
+        sf::read_words_node(w, fn() { viz_interp(store, label) }, fn() { viz_head_words }, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+      }, loc="src/sfbase/viz_primitives.pion@stillfail")
+      |> ignore
+    }
+    // (its words marked where they changed, flat on the card: no box of their own)
+    col.box(fn(w) {
+      w.words_runs(.By(build_runs), loc="src/sfbase/viz_primitives.pion@stillfail")
+      .words_look(.By(fn() {
+        let base_look = ui::style_words(sf::body)
+        view::WordsLook::{ ..base_look, line: sf::dmax(base_look.line, 26.0), wrap: true }
+      }), loc="src/sfbase/viz_primitives.pion@stillfail")
+      |> ignore
+    }, loc="src/sfbase/viz_primitives.pion@stillfail")
+    |> ignore
+    if show_legend {
+      col.box(fn(leg) {
+        sf::style_node(leg, fn() { ui::style(row=true, gap=.S3, align=.ACenter) }, loc="src/sfbase/viz_primitives.pion@stillfail")
+        viz_legend_mark(leg, fn() { sf::theme().p.red }, fn() { sf::t("web-pages.viz.diffRemoved") })
+        viz_legend_mark(leg, fn() { sf::theme().p.green }, fn() { sf::t("web-pages.viz.diffAdded") })
+      }, loc="src/sfbase/viz_primitives.pion@stillfail")
+      |> ignore
+    }
+  }, loc="src/sfbase/viz_primitives.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// A legend's mark: a dot of `color` and its words, quiet (a diff's, a chart's).
+fn viz_legend_mark(parent : view::View, color : () -> Int64, words : () -> String) -> Unit {
+  parent.box(fn(item) {
+    sf::style_node(item, fn() { viz_legend_item() }, in_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
+    item.box(fn(dot) {
+      sf::style_node(dot, fn() { ui::style(w=viz_legend_dot_side, h=viz_legend_dot_side, radius=.Full, bg=.Data(color())) }, in_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
+    }, loc="src/sfbase/viz_primitives.pion@stillfail")
+    |> ignore
+    sf::words_node(item, words, fn() { viz_note_words }, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+  }, loc="src/sfbase/viz_primitives.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Compute 4-6 clean nice ticks covering `[lo, hi]`.
+fn viz_range_nice_ticks(lo : Double, hi : Double) -> Array[Double] {
+  let span = hi - lo
+  if span <= 0.0 || !viz_is_finite(span) {
+    return [lo]
+  }
+  let raw_step = span / 4.0
+  let mag = viz_pow10(dmath::floor(dmath::log10(raw_step)).to_int())
+  let norm = raw_step / mag
+  let nice = if norm <= 1.2 {
+    1.0 * mag
+  } else if norm <= 2.2 {
+    2.0 * mag
+  } else if norm <= 5.5 {
+    5.0 * mag
+  } else {
+    10.0 * mag
+  }
+  let out : Array[Double] = []
+  let first = dmath::ceil(lo / nice) * nice
+  let mut t = first
+  let mut guard_i = 0
+  while t <= hi + nice * 0.001 && guard_i < 8 {
+    out.push(viz_sig12(t))
+    t = t + nice
+    guard_i = guard_i + 1
+  }
+  if out.length() < 2 {
+    return [viz_sig12(lo), viz_sig12(hi)]
+  }
+  out
+}
+
+///|
+/// Render `range_bar` (alias `timeline`): shared-scale horizontal interval lanes,
+/// faint vertical tick rules, translucent overlap highlight band, and bottom tick labels.
+fn viz_render_range_bar(
+  parent : view::View,
+  store : VizWidgetStore,
+  obj : collections::OrderedMap[String, codec::Json],
+  in_row : Bool,
+) -> Unit {
+  let title = viz_json_str(obj, "title", viz_json_str(obj, "label", ""))
+  let unit = viz_json_str(obj, "unit", "")
+  let highlight_overlap = viz_json_bool(obj, "highlight_overlap", true)
+  let raw_lanes = {
+    let l1 = viz_json_arr(obj, "lanes")
+    if l1.length() > 0 {
+      l1
+    } else {
+      let l2 = viz_json_arr(obj, "items")
+      if l2.length() > 0 { l2 } else { viz_json_arr(obj, "rows") }
+    }
+  }
+  if raw_lanes.length() == 0 {
+    return
+  }
+  let lane_objs : Array[collections::OrderedMap[String, codec::Json]] = []
+  // (64 lanes at most: what chat_post's check holds an agent to)
+  for item in collections::array_slice_clamp(raw_lanes, 0, 64) {
+    match item {
+      codec::Json::Object(lo) => lane_objs.push(lo)
+      _ => ()
+    }
+  }
+  if lane_objs.length() == 0 {
+    return
+  }
+  let compute_domain = fn() -> (Double, Double, Array[Double], Option[(Double, Double, String)]) {
+    let mut auto_min = 1.0e300
+    let mut auto_max = -1.0e300
+    let mut ov_lo = -1.0e300
+    let mut ov_hi = 1.0e300
+    for lo in lane_objs {
+      let s = viz_eval_num_json(store, collections::ordered_map_get_mapkey(lo, "start"), 0.0)
+      let e = viz_eval_num_json(store, collections::ordered_map_get_mapkey(lo, "end"), s)
+      let a = if s <= e { s } else { e }
+      let b = if s <= e { e } else { s }
+      if a < auto_min { auto_min = a }
+      if b > auto_max { auto_max = b }
+      if a > ov_lo { ov_lo = a }
+      if b < ov_hi { ov_hi = b }
+    }
+    let dom_min = if collections::ordered_map_contains_mapkey(obj, "min") {
+      viz_eval_num_json(store, collections::ordered_map_get_mapkey(obj, "min"), auto_min)
+    } else {
+      auto_min
+    }
+    let raw_dom_max = if collections::ordered_map_contains_mapkey(obj, "max") {
+      viz_eval_num_json(store, collections::ordered_map_get_mapkey(obj, "max"), auto_max)
+    } else {
+      auto_max
+    }
+    let dom_max = if raw_dom_max > dom_min { raw_dom_max } else { dom_min + 1.0 }
+    let ticks : Array[Double] = {
+      let given = viz_json_num_arr(obj, "ticks")
+      if given.length() >= 2 { given } else { viz_range_nice_ticks(dom_min, dom_max) }
+    }
+    let overlap_band : Option[(Double, Double, String)] = match collections::ordered_map_get_mapkey(obj, "overlap") {
+      Some(codec::Json::Object(oo)) => {
+        let os = viz_eval_num_json(store, collections::ordered_map_get_mapkey(oo, "start"), dom_min)
+        let oe = viz_eval_num_json(store, collections::ordered_map_get_mapkey(oo, "end"), dom_min)
+        let olbl = viz_json_str(oo, "label", "")
+        if oe > os { Some((os, oe, olbl)) } else { Option::None }
+      }
+      _ =>
+      if highlight_overlap && lane_objs.length() >= 2 && ov_hi > ov_lo {
+        Some((ov_lo, ov_hi, ""))
+      } else {
+        Option::None
+      }
+    }
+    (dom_min, dom_max, ticks, overlap_band)
+  }
+  // (the domain, and what each lane says at its end, made once as what they read changes and shared by every lane:
+  // never each lane's own pass over all of them)
+  let dom = signals::computed_ref(fn(_) { compute_domain() })
+  let texts = signals::computed_ref(fn(_) {
+    let (dmin, _, _, _) = dom.get()
+    let u = viz_interp(store, unit)
+    collections::arr_map(lane_objs, fn(lo) {
+      let detail = viz_json_str(lo, "value_text", viz_json_str(lo, "detail", ""))
+      if detail != "" {
+        viz_interp(store, detail)
+      } else {
+        let s_v = viz_eval_num_json(store, collections::ordered_map_get_mapkey(lo, "start"), dmin)
+        let e_v = viz_eval_num_json(store, collections::ordered_map_get_mapkey(lo, "end"), s_v)
+        let (a, b) = if s_v <= e_v { (s_v, e_v) } else { (e_v, s_v) }
+        viz_fmt_clean_double(a) + "–" + viz_fmt_clean_double(b) + (if u != "" { " " + u } else { "" })
+      }
+    })
+  })
+  let labels = signals::computed_ref(fn(_) { collections::arr_map(lane_objs, fn(lo) { viz_interp(store, viz_json_str(lo, "label", "")) }) })
+  parent.box(fn(col) {
+    sf::style_node(col, fn() { viz_col_s2() }, in_row=in_row, loc="src/sfbase/viz_primitives.pion@stillfail")
+    if title != "" {
+      col.box(fn(head) {
+        sf::style_node(head, fn() { viz_row_between_s2() }, loc="src/sfbase/viz_primitives.pion@stillfail")
+        head.box(fn(w) {
+          sf::style_node(w, fn() { ui::style(w=sf::grow, min_w=viz_zero_len) }, in_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
+          sf::read_words_node(w, fn() { viz_interp(store, title) }, fn() { viz_head_words }, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+        }, loc="src/sfbase/viz_primitives.pion@stillfail")
+        |> ignore
+        head.show(fn() { dom.get().3 is Some(_) }, fn(pill_slot) {
+          let badge_txt = fn() {
+            match dom.get().3 {
+              Some((_, _, olbl)) if olbl != "" => viz_interp(store, olbl)
+              _ => sf::t("web-pages.viz.rangeOverlap")
+            }
+          }
+          sf::pill_node(pill_slot, badge_txt, tone=.Accented, read=true, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+        }, loc="src/sfbase/viz_primitives.pion@stillfail")
+      }, loc="src/sfbase/viz_primitives.pion@stillfail")
+      |> ignore
+    }
+    // Three columns a lane: its label, its track on the shared scale, what it says at its end. The label's and the end's
+    // widths are each lane's widest (so every track starts and ends at the same x), at most a share of the room.
+    col.by_room(loc="src/sfbase/viz_primitives.pion@stillfail", fn(holder, given) {
+      let room = fn() -> Double {
+        let w = given.width()
+        if w > 80.0 { w } else { 320.0 }
+      }
+      let gap = ui::Space::S3.px()
+      let label_w_now = signals::computed_ref(fn(_) {
+        let mut most = 0
+        for l in labels.get() {
+          let d = viz_display_width(l)
+          if d > most { most = d }
+        }
+        // (a unit of display width half the label's size: a CJK character one size wide)
+        let unit_w = ui::style_words(viz_lane_words).size * 0.52
+        sf::dclamp(most.to_double() * unit_w + 4.0, 28.0, sf::dmax(28.0, room() * 0.28))
+      })
+      let label_w = fn() -> Double { label_w_now.get() }
+      let end_w_now = signals::computed_ref(fn(_) {
+        let mut most = 0
+        for t in texts.get() {
+          let d = viz_display_width(t)
+          if d > most { most = d }
+        }
+        let unit_w = ui::style_words(viz_tabular_caption()).size * 0.58
+        sf::dclamp(most.to_double() * unit_w + 4.0, 24.0, sf::dmax(24.0, room() * 0.3))
+      })
+      let end_w = fn() -> Double { end_w_now.get() }
+      let track_w = fn() -> Double { sf::dmax(40.0, room() - label_w() - end_w() - gap * 2.0) }
+      let to_x = fn(v : Double) -> Double {
+        let (dmin, dmax, _, _) = dom.get()
+        let span = if dmax > dmin { dmax - dmin } else { 1.0 }
+        sf::dclamp((v - dmin) / span, 0.0, 1.0) * track_w()
+      }
+      let lanes_h = viz_lane_h * lane_objs.length().to_double()
+      let bar_top = (viz_lane_h - viz_lane_bar_h) * 0.5
+      sf::style_node(holder, fn() { viz_w_full() }, loc="src/sfbase/viz_primitives.pion@stillfail")
+      holder.box(fn(grid) {
+        sf::style_node(grid, fn() { ui::style(row=true, w=.Full, gap=.S3, align=.AStart) }, loc="src/sfbase/viz_primitives.pion@stillfail")
+        // (the labels)
+        grid.box(fn(label_col) {
+          sf::style_node(label_col, fn() { ui::style(w=viz_fixed_len(label_w())) }, in_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
+          for li in 0..<lane_objs.length() {
+            label_col.box(fn(cell) {
+              sf::style_node(cell, fn() { ui::style(w=.Full, h=viz_fixed_len(viz_lane_h), justify=.JCenter) }, loc="src/sfbase/viz_primitives.pion@stillfail")
+              sf::read_words_node(cell, fn() { labels.get()[li] }, fn() { viz_lane_words }, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+            }, loc="src/sfbase/viz_primitives.pion@stillfail")
+            |> ignore
+          }
+        }, loc="src/sfbase/viz_primitives.pion@stillfail")
+        |> ignore
+        // (the tracks: the ticks' rules and the overlap's band through every lane, each lane's capsule over its track)
+        grid.box(fn(tracks) {
+          sf::style_node(tracks, fn() { ui::style(w=viz_fixed_len(track_w()), h=viz_fixed_len(lanes_h)) }, in_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
+          tracks.each(at_once=true, fn() {
+            let (_, _, ticks, _) = dom.get()
+            collections::arr_mapi(ticks, fn(i, tv) { (i, tv) })
+          }, fn(p) { p.0 }, fn(rule, p) {
+            rule.over(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+            .offset(.By(fn() { (sf::dclamp(to_x(p.get().1) - 0.5, 0.0, track_w() - 1.0), 0.0) }), loc="src/sfbase/viz_primitives.pion@stillfail")
+            .width(.Is(Some(1.0)), loc="src/sfbase/viz_primitives.pion@stillfail")
+            .height(.Is(Some(lanes_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
+            .ground(.By(fn() { sf::theme().p.line }), loc="src/sfbase/viz_primitives.pion@stillfail")
+            |> ignore
+          }, loc="src/sfbase/viz_primitives.pion@stillfail")
+          // (each lane's track, a faint capsule the width of the scale)
+          for idx in 0..<lane_objs.length() {
+            let lane_y = viz_lane_h * idx.to_double()
+            tracks.box(fn(track) {
+              track.over(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+              .offset(.Is((0.0, lane_y + bar_top)), loc="src/sfbase/viz_primitives.pion@stillfail")
+              .width(.By(fn() { Some(track_w()) }), loc="src/sfbase/viz_primitives.pion@stillfail")
+              .height(.Is(Some(viz_lane_bar_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
+              .ground(.By(fn() { sf::theme().p.line }), loc="src/sfbase/viz_primitives.pion@stillfail")
+              .radius(.Is(viz_lane_bar_h * 0.5), loc="src/sfbase/viz_primitives.pion@stillfail")
+              |> ignore
+            }, loc="src/sfbase/viz_primitives.pion@stillfail")
+            |> ignore
+          }
+          tracks.show(fn() { dom.get().3 is Some(_) }, fn(ov) {
+            let band = fn() -> (Double, Double) {
+              match dom.get().3 {
+                Some((os, oe, _)) => {
+                  let x0 = to_x(os)
+                  (x0, sf::dmax(2.0, to_x(oe) - x0))
+                }
+                Option::None => (0.0, 0.0)
+              }
+            }
+            ov.over(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+            .offset(.By(fn() { (band().0, 0.0) }), loc="src/sfbase/viz_primitives.pion@stillfail")
+            .width(.By(fn() { Some(band().1) }), loc="src/sfbase/viz_primitives.pion@stillfail")
+            .height(.Is(Some(lanes_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
+            .ground(.By(fn() { sf::theme().p.accent }), loc="src/sfbase/viz_primitives.pion@stillfail")
+            .alpha(.Is(0.16), loc="src/sfbase/viz_primitives.pion@stillfail")
+            .radius(.Is(2.0), loc="src/sfbase/viz_primitives.pion@stillfail")
+            |> ignore
+          }, loc="src/sfbase/viz_primitives.pion@stillfail")
+          for idx, lo in lane_objs {
+            let l_tone = viz_json_str(lo, "tone", viz_json_str(lo, "color", ""))
+            let lane_y = viz_lane_h * idx.to_double()
+            let bounds = fn() -> (Double, Double) {
+              let (dmin, _, _, _) = dom.get()
+              let s_v = viz_eval_num_json(store, collections::ordered_map_get_mapkey(lo, "start"), dmin)
+              let e_v = viz_eval_num_json(store, collections::ordered_map_get_mapkey(lo, "end"), s_v)
+              if s_v <= e_v { (s_v, e_v) } else { (e_v, s_v) }
+            }
+            // (its bar over its track)
+            tracks.box(fn(seg) {
+              seg.over(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+              .offset(.By(fn() {
+                let (a, _) = bounds()
+                (to_x(a), lane_y + bar_top)
+              }), loc="src/sfbase/viz_primitives.pion@stillfail")
+              .width(.By(fn() {
+                let (a, b) = bounds()
+                Some(sf::dmax(viz_lane_bar_h, to_x(b) - to_x(a)))
+              }), loc="src/sfbase/viz_primitives.pion@stillfail")
+              .height(.Is(Some(viz_lane_bar_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
+              .ground(.By(fn() {
+                let t = viz_interp(store, l_tone)
+                if t == "" { sf::theme().p.text } else { viz_tone_color(t, idx) }
+              }), loc="src/sfbase/viz_primitives.pion@stillfail")
+              .radius(.Is(viz_lane_bar_h * 0.5), loc="src/sfbase/viz_primitives.pion@stillfail")
+              |> ignore
+            }, loc="src/sfbase/viz_primitives.pion@stillfail")
+            |> ignore
+          }
+        }, loc="src/sfbase/viz_primitives.pion@stillfail")
+        |> ignore
+        // (what each lane says at its end)
+        grid.box(fn(ends) {
+          sf::style_node(ends, fn() { ui::style(w=viz_fixed_len(end_w()), align=.AEnd) }, in_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
+          for li in 0..<lane_objs.length() {
+            ends.box(fn(cell) {
+              sf::style_node(cell, fn() { ui::style(h=viz_fixed_len(viz_lane_h), justify=.JCenter, align=.AEnd) }, loc="src/sfbase/viz_primitives.pion@stillfail")
+              sf::read_words_node(cell, fn() { texts.get()[li] }, viz_tabular_caption, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+            }, loc="src/sfbase/viz_primitives.pion@stillfail")
+            |> ignore
+          }
+        }, loc="src/sfbase/viz_primitives.pion@stillfail")
+        |> ignore
+      }, loc="src/sfbase/viz_primitives.pion@stillfail")
+      |> ignore
+      // (the ticks' words under the tracks, each centred on its rule, the first and last held inside them)
+      holder.box(fn(axis) {
+        sf::style_node(axis, fn() { ui::style(w=.Full, h=viz_fixed_len(18.0), pt=.S1) }, loc="src/sfbase/viz_primitives.pion@stillfail")
+        axis.each(at_once=true, fn() {
+          let (_, _, ticks, _) = dom.get()
+          collections::arr_mapi(ticks, fn(i, tv) { (i, tv) })
+        }, fn(p) { p.0 }, fn(tw, p) {
+          let words = fn() { viz_fmt_clean_double(p.get().1) }
+          let box_w = 40.0
+          tw.over(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+          .width(.Is(Some(box_w)), loc="src/sfbase/viz_primitives.pion@stillfail")
+          .offset(.By(fn() {
+            let x = label_w() + gap + to_x(p.get().1) - box_w * 0.5
+            (sf::dclamp(x, 0.0, sf::dmax(0.0, room() - box_w)), 4.0)
+          }), loc="src/sfbase/viz_primitives.pion@stillfail")
+          |> ignore
+          sf::style_node(tw, fn() { ui::style(align=.ACenter) }, loc="src/sfbase/viz_primitives.pion@stillfail")
+          sf::read_words_node(tw, words, viz_tabular_caption, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+        }, loc="src/sfbase/viz_primitives.pion@stillfail")
+      }, loc="src/sfbase/viz_primitives.pion@stillfail")
+      |> ignore
+    })
+    |> ignore
+  }, loc="src/sfbase/viz_primitives.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Render `link`: strictly HTTPS-only clickable external link (`ui::open_url`).
+/// Non-HTTPS URLs degrade safely to non-clickable text.
+fn viz_render_link(
+  parent : view::View,
+  store : VizWidgetStore,
+  obj : collections::OrderedMap[String, codec::Json],
+  in_row : Bool,
+) -> Unit {
+  let raw_url = viz_json_str(obj, "url", viz_json_str(obj, "href", ""))
+  let raw_label = viz_json_str(obj, "label", viz_json_str(obj, "title", ""))
+  let raw_detail = viz_json_str(obj, "detail", viz_json_str(obj, "subtitle", ""))
+  let resolved_safe = fn() -> Option[String] {
+    viz_is_safe_https_url(viz_interp(store, raw_url))
+  }
+  let shown_label = fn() -> String {
+    let l = viz_interp(store, raw_label)
+    if l != "" { l } else { viz_interp(store, raw_url) }
+  }
+  parent.pick(fn() { resolved_safe() is Some(_) }, fn(slot, is_safe) {
+    sf::style_node(slot, fn() { ui::style(w=if in_row { .Hug } else { .Full }) }, in_row=in_row, loc="src/sfbase/viz_primitives.pion@stillfail")
+    if is_safe {
+      sf::action_box_node(slot, shown_label, fn(_) {
+        match resolved_safe() {
+          Some(safe_u) => ui::open_url(safe_u) |> ignore
+          Option::None => ()
+        }
+      }, fn(box) {
+        // (a row flat on the card, its ground only under the pointer: reaching past its words as far as it is in)
+        sf::style_node(box, fn() { viz_link_row(in_row) }, loc="src/sfbase/viz_primitives.pion@stillfail")
+        sf::hover_ground_node(box, on=fn() { !box.press_shown() })
+        box.box(fn(col) {
+          sf::style_node(col, fn() { viz_col_s0_5().then(ui::style(w=sf::grow, min_w=viz_zero_len)) }, in_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
+          sf::words_node(col, shown_label, fn() { viz_link_words }, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+          if raw_detail != "" {
+            sf::words_node(col, fn() { viz_interp(store, raw_detail) }, fn() { viz_note_words }, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+          }
+        }, loc="src/sfbase/viz_primitives.pion@stillfail")
+        |> ignore
+        box.box(fn(ic) {
+          sf::style_node(ic, fn() { viz_row_first_line() }, in_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
+          sf::icon_node(ic, "arrow-up-right", 14.0, .By(fn() { ui::tree_theme().color(.AccentText) }), loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+        }, loc="src/sfbase/viz_primitives.pion@stillfail")
+        |> ignore
+      }, loc="src/sfbase/viz_primitives.pion@stillfail")
+      |> ignore
+    } else {
+      // Non-HTTPS URL: degrade to non-clickable plain text
+      slot.box(fn(col) {
+        sf::style_node(col, fn() { viz_col_s0_5() }, loc="src/sfbase/viz_primitives.pion@stillfail")
+        sf::read_words_node(col, shown_label, fn() { sf::body }, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+        if raw_detail != "" {
+          sf::read_words_node(col, fn() { viz_interp(store, raw_detail) }, fn() { sf::caption }, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+        }
+      }, loc="src/sfbase/viz_primitives.pion@stillfail")
+      |> ignore
+    }
+  }, loc="src/sfbase/viz_primitives.pion@stillfail")
+}
+
+///|
+/// Render light metadata footer (`source` and/or `observedAt` / `observed_at`) on top-level widget or card.
+fn viz_render_meta_footer(
+  parent : view::View,
+  store : VizWidgetStore,
+  source_raw : String,
+  observed_raw : String,
+) -> Unit {
+  if source_raw == "" && observed_raw == "" {
+    return
+  }
+  // (where it came from and when, each its own words with room between, never run together with a dot)
+  parent.box(fn(foot) {
+    foot.wraps(.Is(Some(ui::Space::S1.px())), loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+    sf::style_node(foot, fn() { ui::style(row=true, w=.Full, gap=.S3, align=.ACenter) }, loc="src/sfbase/viz_primitives.pion@stillfail")
+    if source_raw != "" {
+      sf::read_words_node(foot, fn() { viz_interp(store, source_raw).trim() }, fn() { viz_note_words }, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+    }
+    if observed_raw != "" {
+      sf::read_words_node(foot, fn() { viz_format_observed_at(viz_interp(store, observed_raw)) }, fn() { viz_note_words.then(ui::text_style(tabular=true)) }, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+    }
+  }, loc="src/sfbase/viz_primitives.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Render structured `stat.delta` object `{value, direction: "up"|"down"|"flat", good: true|false}` as a low-chroma pill.
+fn viz_render_stat_delta_obj(
+  parent : view::View,
+  store : VizWidgetStore,
+  dobj : collections::OrderedMap[String, codec::Json],
+) -> Unit {
+  let val_raw = viz_json_str(dobj, "value", "")
+  if val_raw == "" {
+    return
+  }
+  let dir = sf::lower(viz_json_str(dobj, "direction", "flat"))
+  let tone : sf::PillTone = match collections::ordered_map_get_mapkey(dobj, "good") {
+    Some(codec::Json::True) => .Green
+    Some(codec::Json::False) => .Red
+    _ => .Neutral
+  }
+  // (its way an arrow drawn before its words, where its words do not say it already)
+  let said_way = fn(v : String) {
+    v.starts_with("↑") || v.starts_with("↓") || v.starts_with("+") || v.starts_with("-") || v.starts_with("−")
+  }
+  let text_fn = fn() -> String { viz_interp(store, val_raw).trim() }
+  let icon = match dir {
+    "up" => if said_way(val_raw.trim()) { "" } else { "arrow-up" }
+    "down" => if said_way(val_raw.trim()) { "" } else { "arrow-down" }
+    _ => ""
+  }
+  parent.box(fn(pr) {
+    sf::style_node(pr, fn() { ui::style() }, in_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
+    sf::pill_node(pr, text_fn, tone=tone, icon=icon, read=true, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+  }, loc="src/sfbase/viz_primitives.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Check whether a table cell looks numeric (used for auto right-alignment and tabular numerals).
+fn viz_cell_looks_numeric(cell : codec::Json) -> Bool {
+  match cell {
+    codec::Json::Number(_, _) => true
+    codec::Json::String(s) => {
+      let t = s.trim()
+      if t == "" || t == "-" || t == "—" {
+        return true
+      }
+      let all = utf16::scalars(t)
+      // (a number with a short unit after a space, as `26 °C`, `60 min`, `12 h`: its number read as one)
+      let mut cut = all.length()
+      for i, c in all {
+        if c == ' ' {
+          cut = i
+          break
+        }
+      }
+      if cut < all.length() {
+        let unit = collections::array_slice_clamp(all, cut + 1, all.length())
+        let short = unit.length() > 0 && unit.length() <= 5
+        let plain = !collections::arr_any(unit, fn(c) { (c >= '0' && c <= '9') || c == ' ' || viz_is_cjk_char(c) })
+        if !(short && plain) {
+          return false
+        }
+      }
+      let chars = collections::array_slice_clamp(all, 0, cut)
+      let mut has_digit = false
+      for c in chars {
+        if c >= '0' && c <= '9' {
+          has_digit = true
+        } else if c == '.' || c == ',' || c == '-' || c == '+' || c == '%' || c == '$' || c == '€' || c == '£' || c == '¥' || c == ' ' || c == 'K' || c == 'M' || c == 'B' || c == 'k' || c == 'm' || c == 's' || c == 'x' {
+          ()
+        } else {
+          return false
+        }
+      }
+      has_digit
+    }
+    codec::Json::Object(o) =>
+    match collections::ordered_map_get_mapkey(o, "value") {
+      Some(v) => viz_cell_looks_numeric(v)
+      Option::None =>
+      match collections::ordered_map_get_mapkey(o, "text") {
+        Some(v) => viz_cell_looks_numeric(v)
+        Option::None => false
+      }
+    }
+    _ => false
+  }
+}
+
+///|
+fn viz_table_col_align_style(align : String) -> ui::Align {
+  match sf::lower(align) {
+    "right" | "end" => .AEnd
+    "center" | "middle" => .ACenter
+    _ => .AStart
+  }
+}

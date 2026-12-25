@@ -3,7 +3,7 @@
 // The token lasts 12 hours; its refresh token (single use) yields the next pair, so the station keeps both and rotates
 // as needed. Permission changes still need a person to approve them in Slack; the station hands them the link. Also the
 // manifest a new app starts from, and the link that opens Slack's "create app" page with it filled in.
-import { type Lang, stationLang, tr } from "../ops/i18n.ts";
+import { type Lang, productName, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { type SlackIdentity, verifySlackTokens } from "./surface.ts";
 import { type Params, SlackApiError, SlackClient } from "./web.ts";
@@ -11,15 +11,13 @@ import { wall } from "../ops/fibers.ts";
 
 type Json = any;
 
-/// A permission group in plain words: the scopes and events it adds to the app.
-export type SlackGroup = { id: string; label: string; description: string; scopes: string[]; events: string[] };
+/// A permission group: the scopes and events it adds to the app.
+export type SlackGroup = { id: string; scopes: string[]; events: string[] };
 
-/// Permissions in plain words. Each group adds its scopes and events to the app; "base" is always on.
+/// Each group adds its scopes and events to the app; "base" is always on.
 export const SLACK_GROUPS: SlackGroup[] = [
   {
     id: "base",
-    label: "读取和回复消息",
-    description: "被 @ 或用 /sf 时收到消息，读取所在频道、私信和群聊的消息并回复，干活时在 thread 里显示进度。",
     scopes: [
       "app_mentions:read",
       "chat:write",
@@ -38,73 +36,55 @@ export const SLACK_GROUPS: SlackGroup[] = [
     ],
     events: ["agent_session_stopped", "app_mention", "message.channels", "message.groups", "message.im", "message.mpim"],
   },
-  { id: "public", label: "在没加入的公开频道发言", description: "不用先邀请，也能在公开频道回复。", scopes: ["chat:write.public", "channels:join"], events: [] },
-  { id: "dm", label: "主动发私信", description: "给人或多人开启私信对话。", scopes: ["im:write", "mpim:write"], events: [] },
-  { id: "customize", label: "用别的名字和头像发消息", description: "每条消息可以换显示名和头像。", scopes: ["chat:write.customize"], events: [] },
+  { id: "public", scopes: ["chat:write.public", "channels:join"], events: [] },
+  { id: "dm", scopes: ["im:write", "mpim:write"], events: [] },
+  { id: "customize", scopes: ["chat:write.customize"], events: [] },
   {
     id: "files",
-    label: "读写文件",
-    description: "读取消息里的附件，上传截图、日志等文件。",
     scopes: ["files:read", "files:write", "remote_files:read", "remote_files:write", "remote_files:share"],
     events: ["file_shared"],
   },
   {
     id: "reactions",
-    label: "表情回应、置顶和书签",
-    description: "用表情标记进度，置顶消息，管理频道书签。",
     scopes: ["reactions:read", "reactions:write", "pins:read", "pins:write", "bookmarks:read", "bookmarks:write"],
     events: ["reaction_added", "reaction_removed"],
   },
   {
     id: "channels",
-    label: "创建和管理频道",
-    description: "建频道、邀请成员，知道有人加入或新建频道。",
     scopes: ["channels:manage", "groups:write"],
     events: ["member_joined_channel", "channel_created"],
   },
   {
     id: "people",
-    label: "查看成员资料",
-    description: "读取邮箱、个人资料、用户组、工作区信息和自定义表情。",
     scopes: ["users:read.email", "users.profile:read", "usergroups:read", "team:read", "emoji:read"],
     events: [],
   },
   {
     id: "extras",
-    label: "链接预览、提醒和状态",
-    description: "展开链接、设置提醒、读取勿扰和通话状态。",
     scopes: ["links:read", "links:write", "reminders:read", "reminders:write", "dnd:read", "calls:read"],
     events: [],
   },
-  { id: "canvases", label: "读写 canvas", description: "新建、编辑和读取 canvas 文档，比如把方案、报告写成频道里的 canvas。", scopes: ["canvases:read", "canvases:write"], events: [] },
-  { id: "lists", label: "读写列表", description: "新建、编辑和读取 Slack 列表（Lists），比如维护任务清单。", scopes: ["lists:read", "lists:write"], events: [] },
+  { id: "canvases", scopes: ["canvases:read", "canvases:write"], events: [] },
+  { id: "lists", scopes: ["lists:read", "lists:write"], events: [] },
   {
     id: "topics",
-    label: "改频道话题和邀请成员",
-    description: "设置频道和私信的话题、用途，把人邀请进频道。",
     scopes: ["channels:write.invites", "channels:write.topic", "groups:write.invites", "groups:write.topic", "im:write.topic", "mpim:write.topic"],
     events: [],
   },
-  { id: "usergroups", label: "管理用户组和发起通话", description: "建用户组、改成员，发起和更新 Slack 通话。", scopes: ["usergroups:write", "calls:write"], events: [] },
+  { id: "usergroups", scopes: ["usergroups:write", "calls:write"], events: [] },
   // Real-time search: of its kinds only these three take a bot token (private channels and DMs need a person's).
   {
     id: "search",
-    label: "搜索消息、文件和成员",
-    description: "在公开频道里搜消息和文件、按名字找人，回答问题时自己找上下文。",
     scopes: ["search:read.public", "search:read.files", "search:read.users"],
     events: [],
   },
   {
     id: "connect",
-    label: "Slack Connect 跨组织频道",
-    description: "查看、发出和接受和别的公司共享频道的邀请。",
     scopes: ["conversations.connect:read", "conversations.connect:write", "conversations.connect:manage"],
     events: [],
   },
   {
     id: "more",
-    label: "状态和元数据",
-    description: "设置自己的在线状态，读取消息元数据和工作区设置，嵌入视频链接。",
     scopes: ["users:write", "metadata.message:read", "team.preferences:read", "links.embed:write"],
     events: [],
   },
@@ -130,8 +110,6 @@ export type SlackAppEdit = {
   groups?: Record<string, boolean>;
 };
 
-/// What a Slack app the station makes is called when nobody named it.
-export const DEFAULT_APP_NAME = "still.fail";
 
 const at = (value: Json, path: string[]): Json => path.reduce((v, key) => (v !== null && typeof v === "object" && !Array.isArray(v) ? v[key] : undefined), value);
 const strings = (value: Json): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : []);
@@ -177,7 +155,7 @@ export function applySettings(manifest: Json, edit: SlackAppEdit): Json {
   object(next, "display_information");
   const features = object(next, "features");
   if (features.bot_user === undefined || features.bot_user === null) {
-    features.bot_user = { display_name: edit.displayName ?? edit.name ?? DEFAULT_APP_NAME, always_online: true };
+    features.bot_user = { display_name: edit.displayName ?? edit.name ?? productName(), always_online: true };
   }
   // People can always message the bot directly (an app made before this is fixed by any change to it).
   const home = object(features, "app_home");
@@ -210,7 +188,7 @@ const eventsOn = (groups: Record<string, boolean>) => SLACK_GROUPS.filter((g) =>
 
 const agentDescription = (manifest: Json) => {
   const description = text(at(manifest, ["display_information", "description"])).trim();
-  return (description || "A coding agent in your threads (still.fail)").slice(0, 300);
+  return (description || `A coding agent in your threads (${productName()})`).slice(0, 300);
 };
 
 /// Enable the agent and its native stop event on an existing Socket Mode app. Keep an existing assistant view: moving
@@ -283,12 +261,12 @@ export function slackManifest(name: string, description: string | null = null, r
   const oauth: Json = { scopes: { bot: botScopes() } };
   if (redirectUrl !== null) oauth.redirect_urls = [redirectUrl];
   return withCommand({
-    display_information: { name, description: description ?? "Coding agent in your threads (still.fail)", background_color: "#7a2e0e" },
+    display_information: { name, description: description ?? `Coding agent in your threads (${productName()})`, background_color: "#7a2e0e" },
     // The Messages tab lets people message the bot directly; without it Slack says messaging the app is turned off.
     features: {
       bot_user: { display_name: name, always_online: true },
       app_home: { home_tab_enabled: false, messages_tab_enabled: true, messages_tab_read_only_enabled: false },
-      agent_view: { agent_description: (description?.trim() || "A coding agent in your threads (still.fail)").slice(0, 300) },
+      agent_view: { agent_description: (description?.trim() || `A coding agent in your threads (${productName()})`).slice(0, 300) },
     },
     oauth_config: oauth,
     settings: {
@@ -311,6 +289,14 @@ export class SlackWords extends Error {
     super(tr(stationLang(), key));
     this.key = key;
   }
+}
+
+/// Whether a call of the app API failed with what came of it not known: no answer of Slack's (or none that reads), or
+/// one of its own failures; any other code is its refusal, and nothing was done.
+export function slackOutcomeUnknown(error: unknown): boolean {
+  if (error instanceof SlackWords) return false;
+  if (!(error instanceof SlackApiError)) return true;
+  return error.code.startsWith("HTTP 5") || ["internal_error", "fatal_error", "service_unavailable", "request_timeout"].includes(error.code);
 }
 
 /// Slack's error codes in words people can act on; other errors as they are.
@@ -438,11 +424,12 @@ export interface SlackService {
   updateManifest(by: string, appId: string, manifest: Json): Promise<boolean>;
   /// Read and change one manifest in order with the station's other edits; null from `edit` leaves it alone.
   editManifest(by: string, appId: string, edit: (manifest: Json) => Json | null): Promise<boolean>;
-  createApp(by: string, team: string, manifest: Json): Promise<CreatedApp>;
+  /// `begin`: told once the token is had, just before Slack is asked for the app; its throw is that of the call.
+  createApp(by: string, team: string, manifest: Json, begin?: () => void): Promise<CreatedApp>;
   setIcon(by: string, appId: string, picture: Uint8Array, mime: string): Promise<void>;
   /// An install's code, for its bot token and its workspace's name.
   exchangeInstallCode(clientId: string, clientSecret: string, code: string, redirectUri: string): Promise<[string, string | null]>;
-  verifyTokens(appToken: string, botToken: string, lang: Lang): Promise<[SlackIdentity | null, string[]]>;
+  verifyTokens(appToken: string, botToken: string | null, lang: Lang): Promise<[SlackIdentity | null, string[]]>;
 }
 
 /// A JSON value's shape, for the log: its keys, and of each string only its kind (an xapp-/xoxb-/… token, or text).
@@ -520,8 +507,9 @@ export class SlackApps implements SlackService {
   }
 
   /// Makes the app in one of this person's workspaces (`team`); its OAuth credentials come only now, once.
-  async createApp(by: string, team: string, manifest: Json): Promise<CreatedApp> {
+  async createApp(by: string, team: string, manifest: Json, begin?: () => void): Promise<CreatedApp> {
     const token = await this.token(by, team);
+    begin?.();
     const data = await this.client.app("apps.manifest.create", token, [["manifest", JSON.stringify(manifest)]]);
     // What Slack answers beyond what is read here, by shape only (never a value): whether an app-level token comes with
     // a Socket Mode app is not documented (its errors name one: failed_generating_app_token).
@@ -541,7 +529,7 @@ export class SlackApps implements SlackService {
     return exchangeInstallCode(this.client, clientId, clientSecret, code, redirectUri);
   }
 
-  verifyTokens(appToken: string, botToken: string, lang: Lang) {
+  verifyTokens(appToken: string, botToken: string | null, lang: Lang) {
     return verifySlackTokens(this.client, appToken, botToken, lang);
   }
 

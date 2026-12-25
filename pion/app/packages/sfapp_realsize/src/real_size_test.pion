@@ -1,13 +1,14 @@
 import "codec"
 import "collections"
-import "halt"
+import "hostapi"
 import "sfapptest"
+import "sfbase"
 import "sfrealsize"
 import "ui"
 import "utf16"
 
 // Every screen opened on a workspace of real size (src/sfrealsize: what the core sends each topic on the owner's
-// workspace as their phone reported it, 2026-11-10), and the most one frame of its opening did (mbui's journal, a
+// workspace as their phone reported it, 2026-11-10), and the most one frame of its opening did (Invar's journal, a
 // frame's FrameDone): nodes of the window's tree made, nodes laid out, words measured. The screens' own fixture is a
 // few rows of each thing; a page that makes everything it holds in one frame looks light there and stalls a phone (the
 // changelog's 200 changes, a day of them made whole in a frame: the user's 「为啥没检查出来」, 2026-11-11). Each screen's
@@ -42,9 +43,11 @@ import "utf16"
 // more than a tenth over it and by `real_size_change_floor` or more fails, as much under it asks for it to be brought
 // down, a row not there fails with the line to write, and one there no longer measured asks for it to be taken out. A
 // frame that takes a change and builds nothing is a row of zeros, kept: a change the screen does not show costs
-// nothing, and one that comes to cost something fails. Each window is a test of its own, so CI places them apart.
+// nothing, and one that comes to cost something fails. Each window's screens are nine tests (`real_size_part`), so CI
+// runs them side by side: one window's screens in one test took 100 s, as long as the other 64 tests of the package
+// on four CPUs together (2026-12-14).
 //
-// And the window's tree's bindings that frame ran (a device's hang report's tree bindings: mbui's Work `bindings_run`),
+// And the window's tree's bindings that frame ran (a device's hang report's tree bindings: Invar's Work `bindings_run`),
 // held to real_size_bindings_known_wbtest.mbt the same way, but a row there only where it runs any: a change the screen
 // does not show is stopped before any binding of what shows it runs (a computed read the same), so a row not there is
 // held to none, and one that comes to run the floor or more fails, its sizes the same or not (a binding left
@@ -134,6 +137,93 @@ test "a screen not in real_size_known_wbtest.mbt over a new screen's bar is refu
 }
 
 ///|
+test "snow-on chat stays within opening budget and submits zero snow draws when idle" {
+  for win in real_size_windows {
+    let c = sfrealsize::RealSizeChanging::new()
+    let meshes : Array[Int] = [0]
+    let runs : Array[Int] = [0]
+    let uploads : Array[Int] = [0]
+    let t = sfapptest::screen_in(
+      "chat",
+      win,
+      "zh",
+      source=Some(fn(base) {
+        let ext = hostapi::host_ext()
+        ext.layer_supported = fn() { true }
+        hostapi::set_layer_upload_hook(fn(_, pw, ph, px) {
+          uploads[0] += 1
+          px.length() == pw * ph * 4
+        })
+        hostapi::set_shader_hooks(
+          fn(_, _, _, _) { true },
+          fn(_) { },
+          fn(_, _, _, _, _, _, _, _, _) {
+            runs[0] += 1
+            true
+          },
+        )
+        hostapi::set_mesh_hook(fn(_, _, _, _, _, _, _, _, _, _) {
+          meshes[0] += 1
+          true
+        })
+        let s = c.source(base)
+        sfbase::Source::{ ..s, topic_read: fn(name, params) {
+          let tp = (s.topic_read)(name, params)
+          match (name, tp.value) {
+            ("prefs", Some(.Object(m))) => {
+              let v = m.copy()
+              let features = match m.get("features") {
+                Some(.Object(f)) => f.copy()
+                _ => collections::ordered_map_new()
+              }
+              features.set("commaLook", codec::Json::True)
+              v.set("features", codec::Json::Object(features))
+              v.set("christmasRecapSeen", codec::Json::True)
+              sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(v)) }
+            }
+            _ => tp
+          }
+        } }
+      }),
+      moves_held=false,
+      loc="src/sfapp_realsize/real_size_test.pion@stillfail",
+    )
+    let (made, laid, words) = real_size_most()
+    let bar = match collections::ordered_map_get_mapkey(real_size_known, "\{win.0} chat") {
+      Some(b) => b
+      None => panic("\{win.0} chat missing from real_size_known")
+    }
+    if real_size_over(made, bar.0) || real_size_over(laid, bar.1) || real_size_over(words, bar.2) {
+      hostapi::reset_shader_hooks()
+      hostapi::reset_mesh_hook()
+      hostapi::set_layer_upload_hook(fn(_, _, _, _) { false })
+      panic("\{win.0} snow-on chat over opening bar: made=\{made} laid=\{laid} words=\{words} bar=(\{bar.0}, \{bar.1}, \{bar.2})")
+    }
+    // Check idle frames with reduced motion on (screen_in default), then with reduced motion off.
+    for reduced in [true, false] {
+      t.set_reduce_motion(reduced)
+      t.frame()
+      t.frame()
+      meshes[0] = 0
+      runs[0] = 0
+      uploads[0] = 0
+      for _i in 0..<10 {
+        t.frame()
+      }
+      if meshes[0] != 0 || runs[0] != 0 || uploads[0] != 0 {
+        hostapi::reset_shader_hooks()
+        hostapi::reset_mesh_hook()
+        hostapi::set_layer_upload_hook(fn(_, _, _, _) { false })
+        panic("\{win.0} snow-on chat (reduced=\{reduced}) kept submitting when idle: meshes=\{meshes[0]} runs=\{runs[0]} uploads=\{uploads[0]}")
+      }
+    }
+    hostapi::reset_shader_hooks()
+    hostapi::reset_mesh_hook()
+    hostapi::set_layer_upload_hook(fn(_, _, _, _) { false })
+  }
+}
+
+///|
 /// Whether `n` is over `bar` by more than a tenth of it.
 fn real_size_over(n : Int, bar : Int) -> Bool {
   n * 10 > bar * 11
@@ -203,6 +293,10 @@ fn real_size_given_here(mode : String, way : String, measured : collections::Ord
     mode == "home" || (!collections::ordered_map_contains_mapkey(home, way) && !collections::ordered_map_contains_mapkey(measured, way))
   } else if real_size_chat_ways.contains(way) {
     real_size_chat_modes.contains(mode)
+  } else if way == "settings" {
+    // `settings-progress` reads `settings`, and chat pages mount `chat_suggest_node` (replySuggest). Sweep `settings`
+    // on `settings-progress` and `real_size_chat_modes` rather than under every sheet and panel over a chat.
+    mode == "settings-progress" || real_size_chat_modes.contains(mode)
   } else if way == "newChat" {
     mode.starts_with("newchat")
   } else {
@@ -257,16 +351,9 @@ fn real_size_screen(mode : String, win : (String, Double, Double, Int, String), 
 }
 
 ///|
-/// Every screen in window `win` opened on the workspace of real size and given its changes, each held to its bar.
-fn real_size_sweep(win : (String, Double, Double, Int, String)) -> Unit {
-  let faults : Array[String] = []
-  let lines : Array[String] = []
-  let change_lines : Array[String] = []
-  let bindings_lines : Array[String] = []
-  let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  let measured : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  let home : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  // (Home first: the shell's ways are given there, those it does not read on the first screen that does)
+/// The screens the sweep opens in a window, Home first (the shell's ways are given there, those it does not read on the
+/// first screen that does).
+fn real_size_modes() -> Array[String] {
   // These fixtures differ only in their pick topic. The real workspace replaces it with the same value.
   // The test below holds their work to newchat-model exactly, whose opening and changes have their bars here.
   // (chat-info-bare differs from chat-info only in its chat's and chatThings' values: the same screen here. board-add
@@ -276,7 +363,52 @@ fn real_size_sweep(win : (String, Double, Double, Int, String)) -> Unit {
     m != "newchat-station-models" && m != "newchat-station-empty" && m != "newchat-borrow-model" && m != "chat-info-bare" && m != "board-add" &&
     !real_size_over_chat_modes.contains(m)
   })
-  let modes = collections::arr_concat(collections::arr_filter(distinct, fn(m) { m == "home" }), collections::arr_filter(distinct, fn(m) { m != "home" }))
+  collections::arr_concat(collections::arr_filter(distinct, fn(m) { m == "home" }), collections::arr_filter(distinct, fn(m) { m != "home" }))
+}
+
+///|
+/// The sweep's screens in nine parts, each a test of its own. The first is Home and the screens the shell's ways Home
+/// does not read are given on (a row's own chat on the chat, the stations on the board, the workspace on its place):
+/// every shell way given in the first part, the others give none but the board's own (`real_size_given_here`), as one sweep of every screen did. The
+/// rest are dealt round the other eight. A row given on another screen than before is found by the bars' files: its
+/// old row measured no longer, its new one not there.
+fn real_size_part(part : Int) -> Array[String] {
+  let first = ["home", "chat", "board", "place"]
+  let modes = real_size_modes()
+  if part == 0 {
+    return collections::arr_filter(modes, fn(m) { first.contains(m) })
+  }
+  let out : Array[String] = []
+  let mut i = 0
+  for m in modes {
+    if !first.contains(m) {
+      if i % 8 == part - 1 {
+        out.push(m)
+      }
+      i = i + 1
+    }
+  }
+  out
+}
+
+///|
+/// The screens of part `part` (real_size_part) in window `win` opened on the workspace of real size and given their
+/// changes, each held to its bar.
+fn real_size_sweep(win : (String, Double, Double, Int, String), part : Int) -> Unit {
+  let faults : Array[String] = []
+  let lines : Array[String] = []
+  let change_lines : Array[String] = []
+  let bindings_lines : Array[String] = []
+  let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let measured : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let home : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let modes = real_size_part(part)
+  // (the shell's ways are given in the first part alone)
+  if part != 0 {
+    for way in real_size_shell_ways {
+      measured.set(way, true)
+    }
+  }
   for mode in modes {
     let (opening, rows) = real_size_screen(mode, win, fn(way) {
       real_size_given_here(mode, way, measured, home)
@@ -361,24 +493,26 @@ fn real_size_sweep(win : (String, Double, Double, Int, String)) -> Unit {
       }
     }
   }
+  // (this part's rows alone: a screen's is "<window> <mode> <way>/<cause>")
+  let ours = fn(name : String) { collections::arr_iter(modes).any(fn(m) { name.starts_with(win.0 + " " + m + " ") }) }
   { let it = collections::ordered_map_iter_lazy(real_size_change_known); while true { match (it.next)() { Some((name, _)) => {
-    if name.starts_with(win.0 + " ") && !collections::ordered_map_contains_mapkey(seen, name) {
+    if ours(name) && !collections::ordered_map_contains_mapkey(seen, name) {
       faults.push("\{name}: measured no longer (the screen holds that way no more, or the cause is gone): take it out")
     }
   }, None => break } } }
   { let it = collections::ordered_map_iter_lazy(real_size_bindings_known); while true { match (it.next)() { Some((name, _)) => {
-    if name.starts_with(win.0 + " ") && !collections::ordered_map_contains_mapkey(seen, name) {
+    if ours(name) && !collections::ordered_map_contains_mapkey(seen, name) {
       faults.push("\{name}: measured no longer, its row in real_size_bindings_known_wbtest.mbt: take it out")
     }
   }, None => break } } }
   if lines.length() > 0 {
-    halt::println(("real_size_known_wbtest.mbt, written so:\n" + lines.join("\n")).to_string())
+    ui::log(("real_size_known_wbtest.mbt, written so:\n" + lines.join("\n")).to_string())
   }
   if change_lines.length() > 0 {
-    halt::println(("real_size_change_known_wbtest.mbt, written so:\n" + change_lines.join("\n")).to_string())
+    ui::log(("real_size_change_known_wbtest.mbt, written so:\n" + change_lines.join("\n")).to_string())
   }
   if bindings_lines.length() > 0 {
-    halt::println(("real_size_bindings_known_wbtest.mbt, written so:\n" + bindings_lines.join("\n")).to_string())
+    ui::log(("real_size_bindings_known_wbtest.mbt, written so:\n" + bindings_lines.join("\n")).to_string())
   }
   { let got = faults; if !(got == []) { panic("real_size_sweep faults:\n" + got.join("\n")) } }
 }
@@ -429,11 +563,120 @@ test "the station filter fixtures become the same model panel on the real worksp
 }
 
 ///|
-test "every screen on a workspace of real size in a phone's window: its opening's most frame and each change's frame, held to their bars" {
-  real_size_sweep(real_size_windows[0])
+test "the sweep's nine parts are every screen once, and every row of the bars' files is of a window and a screen the sweep opens" {
+  let all = real_size_modes()
+  let parts : Array[String] = []
+  for part in [0, 1, 2, 3, 4, 5, 6, 7, 8] {
+    for m in real_size_part(part) {
+      parts.push(m)
+    }
+  }
+  if !(parts.length() == all.length() && !collections::arr_iter(all).any(fn(m) { !parts.contains(m) })) {
+    panic("real_size_part: the parts are not every screen once: " + parts.join(", "))
+  }
+  let of_a_screen = fn(name : String) {
+    collections::arr_iter(real_size_windows).any(fn(w) { collections::arr_iter(all).any(fn(m) { name.starts_with(w.0 + " " + m + " ") }) })
+  }
+  let faults : Array[String] = []
+  { let it = collections::ordered_map_iter_lazy(real_size_change_known); while true { match (it.next)() { Some((name, _)) => {
+    if !of_a_screen(name) {
+      faults.push("\{name}: of no screen the sweep opens (real_size_change_known_wbtest.mbt): take it out")
+    }
+  }, None => break } } }
+  { let it = collections::ordered_map_iter_lazy(real_size_bindings_known); while true { match (it.next)() { Some((name, _)) => {
+    if !of_a_screen(name) {
+      faults.push("\{name}: of no screen the sweep opens (real_size_bindings_known_wbtest.mbt): take it out")
+    }
+  }, None => break } } }
+  { let got = faults; if !(got == []) { panic("real_size_part faults:\n" + got.join("\n")) } }
 }
 
 ///|
-test "every screen on a workspace of real size in a wide window: its opening's most frame and each change's frame, held to their bars" {
-  real_size_sweep(real_size_windows[1])
+test "every screen on a workspace of real size in a phone's window (1/9: Home, the chat, the board, the place): its opening's most frame and each change's frame, held to their bars" {
+  real_size_sweep(real_size_windows[0], 0)
+}
+
+///|
+test "every screen on a workspace of real size in a phone's window (2/9): its opening's most frame and each change's frame, held to their bars" {
+  real_size_sweep(real_size_windows[0], 1)
+}
+
+///|
+test "every screen on a workspace of real size in a phone's window (3/9): its opening's most frame and each change's frame, held to their bars" {
+  real_size_sweep(real_size_windows[0], 2)
+}
+
+///|
+test "every screen on a workspace of real size in a phone's window (4/9): its opening's most frame and each change's frame, held to their bars" {
+  real_size_sweep(real_size_windows[0], 3)
+}
+
+///|
+test "every screen on a workspace of real size in a phone's window (5/9): its opening's most frame and each change's frame, held to their bars" {
+  real_size_sweep(real_size_windows[0], 4)
+}
+
+///|
+test "every screen on a workspace of real size in a phone's window (6/9): its opening's most frame and each change's frame, held to their bars" {
+  real_size_sweep(real_size_windows[0], 5)
+}
+
+///|
+test "every screen on a workspace of real size in a phone's window (7/9): its opening's most frame and each change's frame, held to their bars" {
+  real_size_sweep(real_size_windows[0], 6)
+}
+
+///|
+test "every screen on a workspace of real size in a phone's window (8/9): its opening's most frame and each change's frame, held to their bars" {
+  real_size_sweep(real_size_windows[0], 7)
+}
+
+///|
+test "every screen on a workspace of real size in a phone's window (9/9): its opening's most frame and each change's frame, held to their bars" {
+  real_size_sweep(real_size_windows[0], 8)
+}
+
+///|
+test "every screen on a workspace of real size in a wide window (1/9: Home, the chat, the board, the place): its opening's most frame and each change's frame, held to their bars" {
+  real_size_sweep(real_size_windows[1], 0)
+}
+
+///|
+test "every screen on a workspace of real size in a wide window (2/9): its opening's most frame and each change's frame, held to their bars" {
+  real_size_sweep(real_size_windows[1], 1)
+}
+
+///|
+test "every screen on a workspace of real size in a wide window (3/9): its opening's most frame and each change's frame, held to their bars" {
+  real_size_sweep(real_size_windows[1], 2)
+}
+
+///|
+test "every screen on a workspace of real size in a wide window (4/9): its opening's most frame and each change's frame, held to their bars" {
+  real_size_sweep(real_size_windows[1], 3)
+}
+
+///|
+test "every screen on a workspace of real size in a wide window (5/9): its opening's most frame and each change's frame, held to their bars" {
+  real_size_sweep(real_size_windows[1], 4)
+}
+
+///|
+test "every screen on a workspace of real size in a wide window (6/9): its opening's most frame and each change's frame, held to their bars" {
+  real_size_sweep(real_size_windows[1], 5)
+}
+
+///|
+test "every screen on a workspace of real size in a wide window (7/9): its opening's most frame and each change's frame, held to their bars" {
+  real_size_sweep(real_size_windows[1], 6)
+}
+
+///|
+test "every screen on a workspace of real size in a wide window (8/9): its opening's most frame and each change's frame, held to their bars" {
+  real_size_sweep(real_size_windows[1], 7)
+}
+
+///|
+test "every screen on a workspace of real size in a wide window (9/9): its opening's most frame and each change's frame, held to their bars" {
+  real_size_sweep(real_size_windows[1], 8)
 }

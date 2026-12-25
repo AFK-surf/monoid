@@ -1,0 +1,67 @@
+import "base_codec"
+import "js_json"
+import "sql_db"
+import "station_ops"
+import "station_store"
+
+// What the station keeps of turns' ends for what follows them (`FailoverState::turn_ends`).
+struct TurnEnds {
+  // The words said in the chat of a turn given up, by session, until its opener is told them as the turn's end.
+  gave_up : Map[String, (String, String)]
+  // The turns that ended waiting on a person as before, by session, whose own wait still runs (kept_ask.pion).
+  kept_waits : Map[String, String]
+  profiles : ProfilesSeen
+  limit_checks : Map[String, LimitCheck]
+  // The ends that came in as the station stops, by session, left to its settling (stop_window.pion).
+  stop_kept : Map[String, (String, Option[String], TurnFailKind)]
+  opens : Map[String, OpenDeadline]
+  starts : Map[String, KeptStart]
+  // (run_changed.pion, held_kept.pion)
+  changed_runs : Map[String, RunChanged]
+  held_posts : Map[String, HeldKept]
+}
+
+fn TurnEnds::new() -> TurnEnds {
+  TurnEnds::{ gave_up: Map::new(), kept_waits: Map::new(), profiles: ProfilesSeen::new(), limit_checks: Map::new(), stop_kept: Map::new(), opens: Map::new(), starts: Map::new(), changed_runs: Map::new(), held_posts: Map::new() }
+}
+
+// Session `key` where it still goes on here: not archived, nor handed over or on its way.
+fn session_going_on(db : sql_db::Db, key : String) -> Option[Map[String, base_codec::Json]] {
+  match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)", [base_codec::json_str(key)]) {
+    Ok(r) => r
+    Err(_) => None
+  }
+}
+
+// How much of an agent's last words is quoted (actor.ts `FALLBACK_MOST`).
+let GAVE_UP_SAID_MOST : Int = 4000
+
+// A turn that told nobody anything, past its nudges or with none of the station's tools to reach, whatever its runtime
+// (sessions_actors `give_up_k`): the station says so in its chat, with the agent's own last words quoted where it said
+// any (none of mar's, which are not its reply), and its opener is told the same (`gave_up_words`). One archived or
+// handed over meanwhile is told nothing.
+fn turn_gave_up(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, turn : String, said : String, now_ms : Int64) -> Unit {
+  if session_going_on(db, key).is_none() { return }
+  let words = failover_words(w_opt, owner.data)
+  let last = if session_runtime_of(db, key) == "mar" { "" } else { said.trim() }
+  let (text, code) = if last == "" {
+    ("⚠️ " + words.tr("station.notice.noResult", []), station_ops::notice_code("station.notice.noResult", failed=true))
+  } else {
+    let head = "⚠️ " + words.tr("station.notice.noResultSaid", []) + "\n\n"
+    let quoted = "> " + head_chars(last, GAVE_UP_SAID_MOST).replace("\n", "\n> ")
+    (head + quoted, station_ops::notice_code("station.notice.noResultSaid", failed=true, rest_at=js_json::utf16_len(head)))
+  }
+  match turn_notice_at(db, key, turn, text, now_ms, bind_retry=false, notice=Some(station_store::EntryNotice::coded(code)), owner=Some(owner), w_opt=w_opt, data=owner.data) {
+    Ok(_) => ()
+    Err(err) => match w_opt { Some(w) => io_eprintln(w, "turn given up not said: " + err.message); None => () }
+  }
+  owner.failover.turn_ends.gave_up.set(key, (turn, text.slice("⚠️ ".length(), text.length())))
+}
+
+// The words a turn given up was told by, once.
+fn gave_up_words(owner : TurnOwner, key : String, turn : String) -> Option[String] {
+  match owner.failover.turn_ends.gave_up.get(key) {
+    Some((t, words)) => { let _ = owner.failover.turn_ends.gave_up.remove(key); if t == turn { Some(words) } else { None } }
+    None => None
+  }
+}

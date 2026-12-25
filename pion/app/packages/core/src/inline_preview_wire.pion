@@ -40,7 +40,7 @@ fn PreviewReader::part(self : PreviewReader, path : String, value : codec::Json)
 
 fn PreviewReader::previews(self : PreviewReader, value : codec::Json) -> Option[codec::Json] {
   guard value is codec::Json::Object(map) else { return None }
-  let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new_str()
   for field in map.to_array() {
     if self.part(field.0, field.1) is Some(text) { out.set(field.0, text) }
   }
@@ -90,6 +90,8 @@ fn preview_frame(m : collections::OrderedMap[String, codec::Json], bytes : Optio
   if collections::ordered_map_get_mapkey(m, "value") is Some(v) && reader.whole(v) is Some(page) {
     let out = m.copy()
     out.set("value", page)
+    // (a chat handed typed: its view found by the value made here from then on, typed_of)
+    typed_rekey(v, page)
     return out
   }
   if collections::ordered_map_get_mapkey(m, "delta") is Some(codec::Json::Array(ops)) {

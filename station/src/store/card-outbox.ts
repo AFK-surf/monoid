@@ -1,6 +1,6 @@
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 
-export type CardOutcomeField = "adb" | "password" | "plugin" | "rig" | "signin" | "vault";
+export type CardOutcomeField = "adb" | "enroll" | "folderOrganize" | "password" | "plugin" | "rig" | "signin" | "vault";
 export type CardOutcome = {
   id: string;
   thread: number;
@@ -10,7 +10,7 @@ export type CardOutcome = {
   close: boolean;
   outcome: Record<string, unknown>;
 };
-export type CardOutcomeSaver = { save(item: Omit<CardOutcome, "id">, save: () => void): string };
+export type CardOutcomeSaver = { save(item: Omit<CardOutcome, "id">, save: () => void): string; wake?: () => void };
 
 export type CardEditPage = { kind: "found"; card: string } | { kind: "next"; before: string } | { kind: "end" };
 export type CardMessagePage = { kind: "found"; n: string } | { kind: "next"; before: string } | { kind: "end" };
@@ -69,16 +69,16 @@ export function cardEditPage(db: DatabaseSync, thread: number, target: string, b
 
 /// The queue's table, under `name`.
 const outboxTable = (name: string) => `CREATE TABLE IF NOT EXISTS ${name}(thread INTEGER NOT NULL,ts TEXT NOT NULL,id INTEGER NOT NULL,
-        agent TEXT NOT NULL,field TEXT NOT NULL CHECK(field IN ('adb','password','plugin','rig','signin','vault')),
+        agent TEXT NOT NULL,field TEXT NOT NULL CHECK(field IN ('adb','enroll','folderOrganize','password','plugin','rig','signin','vault')),
         close_card INTEGER NOT NULL CHECK(close_card IN (0,1)),outcome TEXT NOT NULL,
         PRIMARY KEY(thread,ts,id)) WITHOUT ROWID`;
 
-/// A queue made before a rig's, password's or plugin install's card had an outcome names the fields it takes in a CHECK, which SQLite
+/// A queue made before newer system cards had outcomes names the fields it takes in a CHECK, which SQLite
 /// does not alter: made again with one more, the outcomes waiting in it kept (a few rows at most: it is emptied as
 /// they are applied). A caller's savepoint holds it.
 function takeRigOutcomes(db: DatabaseSync): void {
   const sql = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='card_outbox'").get()?.sql;
-  if (typeof sql !== "string" || (sql.includes("'rig'") && sql.includes("'password'") && sql.includes("'plugin'"))) return;
+  if (typeof sql !== "string" || (sql.includes("'rig'") && sql.includes("'password'") && sql.includes("'plugin'") && sql.includes("'enroll'") && sql.includes("'folderOrganize'"))) return;
   db.exec(`${outboxTable("card_outbox_wider")};
     INSERT INTO card_outbox_wider SELECT thread,ts,id,agent,field,close_card,outcome FROM card_outbox;
     DROP TABLE card_outbox;
@@ -159,7 +159,7 @@ export function saveWithCardOutcome(db: DatabaseSync, item: Omit<CardOutcome, "i
   db.exec("SAVEPOINT card_outbox_save");
   try {
     if (!hasCardOutbox(db)) installCardOutbox(db);
-    if (item.field === "rig" || item.field === "password" || item.field === "plugin") takeRigOutcomes(db);
+    if (item.field === "rig" || item.field === "password" || item.field === "plugin" || item.field === "enroll" || item.field === "folderOrganize") takeRigOutcomes(db);
     save();
     const id = enqueueCardOutcome(db, item);
     db.exec("RELEASE card_outbox_save");

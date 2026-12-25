@@ -34,9 +34,25 @@ export type Facts = {
   cost?: Cost;
 };
 
-/// models.dev's mistakes, by key: the fields to say instead, each checked against the maker's own list. None known
-/// yet (2026-10-27: its prices for every model the stations priced by hand agree with the makers').
-export const CORRECTIONS: Record<string, Partial<Facts>> = {};
+/// models.dev's mistakes or missing maker prices, by key: the fields to say instead, each checked against public list
+/// prices.
+export const CORRECTIONS: Record<string, Partial<Facts>> = {
+  // Moonshot does not list these preview/flash models under `providers.moonshotai`; fill their public API list prices
+  // so Kimi Code aliases (`kimi-for-coding`, `k3.2-flash`) inherit real list prices instead of showing unpriced.
+  "kimi-k2.8-preview": { cost: { input: 1, output: 4, cacheRead: 0.25 } },
+  "kimi-k3.2-flash": { cost: { input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0.3 } },
+};
+
+/// Maker-owned subscription/coding-plan providers in models.dev whose model IDs alias the maker's canonical models
+/// with `$0` subscription entries; their aliases inherit the canonical model's public list price.
+const MAKER_PLAN_PROVIDERS: Record<string, readonly string[]> = {
+  moonshotai: ["kimi-code-plan-global", "kimi-code-plan-cn"],
+};
+
+/// Providers that sell models of their own making by names no canonical entry has (abliterated-model-large-v2, made from
+/// GLM-5.3): the prices they list for those names are the list prices. Only the price is taken, never what the model
+/// it was made from can do.
+const OWN_MODEL_PROVIDERS: readonly string[] = ["abliteration-ai"];
 
 type Json = any;
 const isObject = (v: unknown): v is Record<string, any> => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -132,22 +148,37 @@ export function catalog(canonical: Json, providers: Json): Record<string, Facts>
   // under, and without it showed no price at all. Another lab's model a maker resells is that maker's price, not its.
   const canonicalKeys = new Set(Object.keys(out));
   for (const maker of [...new Set(Object.keys(canonical).map((id) => id.slice(0, Math.max(id.indexOf("/"), 0))))].sort()) {
-    const offered = providers?.[maker]?.models;
-    if (maker === "" || !isObject(offered)) continue;
+    if (maker === "") continue;
+    for (const providerId of [maker, ...(MAKER_PLAN_PROVIDERS[maker] ?? [])]) {
+      const offered = providers?.[providerId]?.models;
+      if (!isObject(offered)) continue;
+      const isPlan = providerId !== maker;
+      for (const [own, m] of Object.entries(offered)) {
+        const key = own.trim().toLowerCase();
+        if (!isObject(m) || key === "" || key.includes("/") || key in out || typeof m.canonical_model_id !== "string") continue;
+        const target = m.canonical_model_id.trim().toLowerCase();
+        if (!target.startsWith(`${maker}/`)) continue;
+        const of = target.slice(maker.length + 1);
+        if (!canonicalKeys.has(of)) continue;
+        const { cost: baseCost, efforts: baseEfforts, ...facts } = out[of]!;
+        const f: Facts = { ...facts };
+        const efforts = effortsOf(m.reasoning_options) ?? (isPlan ? baseEfforts : undefined);
+        if (efforts) f.efforts = efforts;
+        const cost = costOf(m.cost);
+        const usableCost = cost && (!isPlan || cost.input > 0 || cost.output > 0) ? cost : isPlan ? baseCost : undefined;
+        if (usableCost) f.cost = usableCost;
+        out[key] = { ...f, ...CORRECTIONS[key] };
+      }
+    }
+  }
+  for (const providerId of OWN_MODEL_PROVIDERS) {
+    const offered = providers?.[providerId]?.models;
+    if (!isObject(offered)) continue;
     for (const [own, m] of Object.entries(offered)) {
       const key = own.trim().toLowerCase();
-      if (!isObject(m) || key === "" || key.includes("/") || key in out || typeof m.canonical_model_id !== "string") continue;
-      const target = m.canonical_model_id.trim().toLowerCase();
-      if (!target.startsWith(`${maker}/`)) continue;
-      const of = target.slice(maker.length + 1);
-      if (!canonicalKeys.has(of)) continue;
-      const { cost: _, efforts: __, ...facts } = out[of]!;
-      const f: Facts = { ...facts };
-      const efforts = effortsOf(m.reasoning_options);
-      if (efforts) f.efforts = efforts;
-      const cost = costOf(m.cost);
-      if (cost) f.cost = cost;
-      out[key] = { ...f, ...CORRECTIONS[key] };
+      const cost = isObject(m) ? costOf(m.cost) : undefined;
+      if (key === "" || key.includes("/") || key in out || cost === undefined) continue;
+      out[key] = { cost, ...CORRECTIONS[key] };
     }
   }
   return out;

@@ -1,3 +1,4 @@
+import "station_sys"
 // Regression tests for production `apply_slack_stop_in_db` (`host_sessions/src/slack_stop_live.pion`)
 // on real SQLite (`slack_stops` table): bot isolation, failed-interrupt unacked retry, and cross-turn dedup.
 
@@ -12,6 +13,7 @@ fn ssl_mk_running(turn : String, thread_id : Int64, trigger_ts : String) -> Runn
   let inp = match inp_r { Ok(m) => m; Err(e) => panic(e) }
   let stop = host_runtime::CancelToken::new()
   Running::{
+    queue: steer_queue(),
     progress_post: false, progress_seq: 0L,
     pending: None,
     tried: [],
@@ -28,6 +30,7 @@ fn ssl_mk_running(turn : String, thread_id : Int64, trigger_ts : String) -> Runn
     trigger_ts,
     opening: false,
     direct_ack: 0,
+    compact: false,
   }
 }
 
@@ -52,6 +55,8 @@ fn ssl_mk_stop_ev(connect_id : String, ts : String) -> host_connects::ConnectInb
     files_json: "",
     quoted: "",
     from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
 }
 
@@ -174,7 +179,8 @@ test "parity(slack-stop): cross-station forward defers ACK to peer RPC and recei
   db.close()
 }
 
-test "parity(slack-stop): startup queued stop interrupts starting turn immediately and clock-ahead stop uses Slack clock" {
+test "parity(slack-stop): startup queued stop interrupts starting turn immediately and clock-ahead stop uses Slack clock" (w : World) {
+  station_sys::set_world(w)
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db).is_ok(), "init_schema")
   debug_assert(db.exec(
@@ -261,8 +267,8 @@ fn ssl_mk_runner_input(key : String, turn : String, inbox : host_runtime::Mailbo
     profile_home: "",
     model: "",
     effort: "",
-    instructions: "", skills_dir: None,
-    data: "",
+    instructions: "", skills_dir: None, ws: "", share: None,
+    data: "", mid_turn_waits: None,
     key,
     turn,
     inbox,

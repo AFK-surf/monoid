@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "sf"
 import "signals"
@@ -23,42 +24,10 @@ fn kept_again() -> Unit {
 }
 
 ///|
-/// Everything kept let go of (清除全部): every chat's, where the core answered the first few alone (`all` fewer than it
-/// said there are) all of them asked for by their number first; the files of no chat known; the drives' files.
-fn kept_clear_all(core : Core, all : Array[codec::Json], loose : Array[codec::Json]) -> Unit {
-  let count = signals::untracked(fn() { kept_count(all) })
-  if all.length() < count {
-    (core.call)("cache.usage", obj([("first", codec::Json::Number(count.to_double(), Option::None))]), fn(r) {
-      kept_chats_clear(core, match r {
-        Ok(v) => items(Some(v), "chats")
-        Err(_) => all
-      })
-    })
-  } else {
-    kept_chats_clear(core, all)
-  }
-  kept_files_clear(core, loose)
-  if kept.drive.untracked() > 0.0 {
-    (core.call)("drive.kept.clear", obj([]), fn(_) { kept_again() })
-  }
-}
-
-///|
-/// What is kept of each of `chats` let go of (`cache.clear` each), what is kept asked again once all of them answered:
-/// once, not once a chat.
-fn kept_chats_clear(core : Core, chats : Array[codec::Json]) -> Unit {
-  if chats.length() == 0 {
-    return
-  }
-  let left : signals::Ref[Int] = signals::ref_new(chats.length())
-  for x in chats {
-    (core.call)("cache.clear", obj([("station", str(text(Some(x), "station"))), ("thread", codec::Json::Number(number(Some(x), "thread"), Option::None))]), fn(_) {
-      left.v = left.v - 1
-      if left.v == 0 {
-        kept_again()
-      }
-    })
-  }
+/// Everything kept let go of (清除全部) at once (`cache.clearAll`): every chat's of the account, whichever station, the
+/// files of no chat known and the drives' files with them; what is kept asked again once it answered.
+fn kept_clear_all(core : Core) -> Unit {
+  (core.call)("cache.clearAll", obj([]), fn(_) { kept_again() })
 }
 
 ///|
@@ -128,8 +97,8 @@ fn fill_most(core : Core) -> Double {
 
 ///|
 /// What is coming so now (the `downloads` topic's `keeping`).
-fn fill_keeping(core : Core) -> Array[codec::Json] {
-  items((core.topic)("downloads", collections::ordered_map_new()).get().value, "keeping")
+fn fill_keeping(core : Core) -> ImmArray[core_bus::TypedKeeping] {
+  (keeping_read.v)((core.topic)("downloads", collections::ordered_map_new()).get().value)
 }
 
 ///|
@@ -178,7 +147,8 @@ fn kept_block(b : view::View, core : Core, key : String) -> Unit {
     })
     "going-head" =>
     sf::section_heading_node(b, fn() { tr("android-settings.files.fill.going") }, note=fn() {
-      let total = collections::arr_fold(fill_keeping(core), 0.0, fn(n, k) { n + number(Some(k), "size") })
+      let mut total = 0.0
+      for k in fill_keeping(core) { total += k.size.to_double() }
       fill("android-settings.files.total", [("size", size_words(total))])
     }, loc="src/sfapp/settings/kept_node.pion@stillfail")
     "stop-all" =>
@@ -189,9 +159,8 @@ fn kept_block(b : view::View, core : Core, key : String) -> Unit {
     sf::group_node(b, fn(g) {
       sf::link_row_node(g, fn() { tr("android-settings.files.clearAll") }, fn() {
         let all = chats()
-        let loose = kept.loose.untracked()
         confirm(tr("android-settings.files.clearAll.title"), fill("android-settings.files.clearAll.text", [("size", size_words(signals::untracked(fn() { kept_total(all) })))]), tr("android-settings.files.clear.action"), danger=true, fn() {
-          kept_clear_all(core, all, loose)
+          kept_clear_all(core)
         })
       }, danger=true, chevron=false, loc="src/sfapp/settings/kept_node.pion@stillfail")
     }, loc="src/sfapp/settings/kept_node.pion@stillfail")
@@ -199,18 +168,14 @@ fn kept_block(b : view::View, core : Core, key : String) -> Unit {
       let at = utf16::exact_view(k, start=6)
       let kv = fn() {
         let keeping = fill_keeping(core)
-        let mut found = None
         for i in 0..<keeping.length() {
-          if i.to_string() == at {
-            found = Some(keeping[i])
-            break
-          }
+          if i.to_string() == at { return Some(keeping[i]) }
         }
-        found
+        Option::None
       }
       // (each stopped where it shows: the transfers' list, its message's card; all of them here at once)
       chat_piece(fn() { if at == "0" { Some(0) } else { Some(1) } }, fn() { 3 }, fn(g) {
-        sf::link_row_node(g, fn() { text(kv(), "title") }, fn() { }, note=fn() { text(kv(), "statusText") }, goes=false, loc="src/sfapp/settings/kept_node.pion@stillfail")
+        sf::link_row_node(g, fn() { collections::opt_map(kv(), fn(k) { k.title }).unwrap_or("") }, fn() { }, note=fn() { collections::opt_map(kv(), fn(k) { k.status_text }).unwrap_or("") }, goes=false, loc="src/sfapp/settings/kept_node.pion@stillfail")
       })
     }
     k if k.starts_with("chat/") => {
@@ -268,6 +233,9 @@ fn kept_parts_node(b : view::View, core : Core) -> Unit {
       // them a word or two); the drives' (let go when asked) and the files of no chat known (gone into) pressed
       k.box(fn(grid) {
         sf::style_node(grid, fn() { kept_parts_grid() }, loc="src/sfapp/settings/kept_node.pion@stillfail")
+        // (each part's own room out past the card's words, so its dot stands under the figure and the bar, and the last
+        // line's size as far from the card's foot as the figure from its top)
+        grid.margin(.Is((-ui::Space::S2.px(), 0.0, -ui::Space::S2.px(), -ui::Space::S2.px())), loc="src/sfapp/settings/kept_node.pion@stillfail") |> ignore
         // (by what once: each cell reads its own part, told only as that one changes)
         let by_what = grid.keyed_by(parts, fn(p) { p.1 })
         grid.each(fn() {
@@ -293,7 +261,7 @@ fn kept_parts_node(b : view::View, core : Core) -> Unit {
               return
             }
             if goes {
-              sf::rippled_node(cell, fn() { kept_part_press(core, what) }, sf::row_corner, fn() {
+              sf::rippled_node(cell, fn() { kept_part_press(core, what) }, sf::look_corner(sf::row_corner), fn() {
                 tr(collections::opt_map(part(), fn(p) { p.2 }).unwrap_or(""))
               }, loc="src/sfapp/settings/kept_node.pion@stillfail")
             }
@@ -575,7 +543,7 @@ fn kept_file_row_node(g : view::View, core : Core, station : String, fv : () -> 
       fill("android-settings.files.meta", [("size", size_words(bytes)), ("opened", since_words((core.now)(), number(fv(), "opened")))])
     }
   }, goes=false, control=fn(t) {
-    sf::icon_button_node(t, "trash", fn() { tr("android-settings.files.clear.action") + "「" + text(fv(), "name") + "」" }, fn() {
+    sf::icon_button_node(t, "trash", fn() { fill("android-settings.files.clear.actionOn", [("name", text(fv(), "name"))]) }, fn() {
       match signals::untracked(fv) {
         Some(f) => kept_file_clear(core, signals::untracked(at), f)
         Option::None => ()

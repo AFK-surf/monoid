@@ -125,6 +125,7 @@ test("a failed turn's notice: the same words as before, its code failed, the run
       [{ kind: "failed", reason: "auth", message: "401" }, `⚠️ ${withSaid(t("station.notice.auth"), "401")}`, { key: "station.notice.auth", failed: true }],
       [{ kind: "failed", reason: "other", message: "boom\nstack" }, `⚠️ ${withSaid(t("station.notice.failedWhy", { why: "boom" }), "boom\nstack")}`, { key: "station.notice.failedWhy", args: { why: "boom" }, failed: true }],
       [{ kind: "failed", reason: "other", message: "" }, `⚠️ ${t("station.notice.failed")}`, { key: "station.notice.failed", failed: true }],
+      [{ kind: "failed", reason: "other", message: "Codex did not answer turn/start", unanswered: true }, `⚠️ ${t("station.notice.startUnanswered")}`, { key: "station.notice.startUnanswered", failed: true }],
       [{ kind: "failed", reason: "model_unsupported" as never, message: "The 'gpt-x' model is not supported" }, `⚠️ ${withSaid(t("station.notice.modelWhy", { why: "The 'gpt-x' model is not supported" }), "The 'gpt-x' model is not supported")}`, { key: "station.notice.modelWhy", args: { why: "The 'gpt-x' model is not supported" }, failed: true }],
     ];
     for (const [outcome, text, c] of cases) {

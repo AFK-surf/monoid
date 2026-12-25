@@ -7,7 +7,12 @@ import "view"
 
 fn quick_menu_tester(items : Array[Option[MenuItem]], dark : Bool, comma : Bool, chosen : Array[String], width? : Double, scale? : Double) -> ui::Tester {
 
-  let t = ui::Tester::new(fn(_c) { }, w=width.unwrap_or(800.0), h=600.0, dark=dark, platform=0, loc="src/controls/menu_quick_bar_wbtest.pion:8@ui")
+  // (the quick bar's round tiles 6 in from the popover's top corners: the corner rule asks the popover 18.5 of its 24,
+  // the menus' corner kept as it is, a design not yet decided)
+  let t = ui::Tester::new(fn(_c) { }, w=width.unwrap_or(800.0), h=600.0, dark=dark, platform=0, corners_known=[
+    "「Pin Mute Archive Disable…」 (at 100,144 212×162, node 5) (corner 24): wants corner 18.5, for 「Pin」 (at 106,150 64×25, node 13) (round, corner 12.5) in its top left, 6 from both edges",
+    "「Pin Mute Archive Disable…」 (at 100,144 212×162, node 5) (corner 24): wants corner 18.5, for 「Archive」 (at 242,150 64×25, node 21) (round, corner 12.5) in its top right, 6 from both edges",
+  ], loc="src/controls/menu_quick_bar_wbtest.pion:8@ui")
   set_comma_look(comma)
   t.set_font_scale(scale.unwrap_or(1.0))
   ui::set_view_app(fn(root) {
@@ -246,7 +251,7 @@ test "menu quick bar: only the two outside top corners follow the panel, includi
         } else {
           quick_menu_tester(items, false, comma, [], width=width)
         }
-        let outer = if sheet { dialog_row_corner } else { menu_item_corner() }
+        let outer = if sheet { look_corner(dialog_row_corner) } else { menu_item_corner() }
         let inner = dmin(outer, 8.0)
         let expected = [(outer, inner, inner, inner), (inner, inner, inner, inner), (inner, outer, inner, inner)]
         let check = fn() {

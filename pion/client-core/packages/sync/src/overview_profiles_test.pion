@@ -36,6 +36,7 @@ test "overview profiles replace the first row, leave parsed events intact and re
     profile_edits: ProfileEdits::new(),
     profile_patch_failed: false,
     seq: 0,
+    fiber: None,
   }
   read.heard("overview-patch", full)
   read.heard("overview-patch", first)
@@ -131,4 +132,29 @@ test "chat move: a conditional overview retry replays only the new profile edits
     ch_must(!core.any_move_asked(addr) && confirmed == [seq], "confirmed exactly once")
     ch_must(ev.overview_fetch.is_none() && ev.overview_reads_begun == seq && st.count("GET", "/overview") == 2, "no further read")
   }
+}
+
+test "overview resume: opt-in only with a kept document and its own validator" {
+  let rt = effect::Runtime::new()
+  let h = S1aDbHarness::new(rt, "overview-resume")
+  let core = ch_core_db(rt, ChStation::new(), h.db)
+  let ev = core.events
+  let key = ch_st("st1") + "\u{0}overview"
+  let doc = ch_st("st1") + ":overview"
+  let _ = h.sim.station_docs.remove(doc)
+  ch_must(!ev.subscription_path(None).contains("overviewResumePatch"), "no baseline")
+  b6b_event(core, "overview", "{\"profiles\":[{\"id\":\"p1\"}]}")
+  h.sync_tags.set(key, ("held", "other"))
+  let path = ev.subscription_path(Some("run.1"))
+  ch_must(path.contains("overviewResumePatch=1") && !path.contains("overviewTag="), path)
+  h.sync_tags.set(key, ("\"a/b\"", ev.overview_sync_scope()))
+  let tagged = ev.subscription_path(None)
+  ch_must(tagged.contains("overviewTag=%22a%2Fb%22"), tagged)
+  ch_must(wants_of_path("/events?running=1&overviewTag=a&since=r.1") == "/events?running=1", "tag without opt-in")
+  ch_must(wants_of_path(path) == ev.wants_now(), "a validator change alone keeps the stream")
+  ch_must(events_path(false, None, None, overview_resume_patch=true, overview_tag=Some("")) == "/events?running=1&overviewPatch=1&profilePatch=1&overviewResumePatch=1", "empty tag")
+  b6b_event(core, "replay-end", "{}")
+  b6b_event(core, "overview-patch", "{\"set\":{\"name\":\"Maple\"},\"profilesPatch\":{\"set\":[{\"id\":\"p1\",\"v\":2}]}}")
+  let saved = h.sim.station_docs[doc].2
+  ch_must(saved.contains("Maple") && saved.contains("\"v\":2") && !ev.subscription_path(None).contains("overviewTag="), saved)
 }

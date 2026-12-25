@@ -31,7 +31,7 @@ test "关于, at each width and with either hand: this build, 更新日志, the 
     let (w, platform) = case
     let t = setting_tester(.About, w, platform=platform)
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    if !(t.find("still.fail 0.1") is Some(_)) { panic("assertion failed at about_wbtest.mbt:20: " + at) }
+    if !(t.find("still.fail") is Some(_) && t.find("0.1") is Some(_)) { panic("assertion failed at about_wbtest.mbt:20: " + at) }
     if !(t.find("更新日志") is Some(_)) { panic("assertion failed at about_wbtest.mbt:21: " + at) }
     if !(t.find("服务条款") is Some(_)) { panic("assertion failed at about_wbtest.mbt:22: " + at) }
     // its sections' titles laid out wide alone (the narrow app has none)
@@ -46,12 +46,12 @@ test "关于, at each width and with either hand: this build, 更新日志, the 
 }
 
 ///|
-/// On monoid (its build's MBUI_PRODUCT), the terms are monoid.build's: in English under /en.
+/// On monoid (its build's STILLFAIL_PRODUCT), the terms are monoid.build's: in English under /en.
 test "关于 on monoid: 服务条款 opens monoid.build's terms, in English monoid.build/en's" {
-  let t = setting_tester(.About, 390.0, platform=2, env=[("MBUI_PRODUCT", "monoid")])
+  let t = setting_tester(.About, 390.0, platform=2, env=[("STILLFAIL_PRODUCT", "monoid")])
   t.tap_text("服务条款")
   if !(t.opened().contains("https://monoid.build/terms")) { panic("assertion failed at about_wbtest.mbt:39: " + t.opened().join(",")) }
-  let t = setting_tester(.About, 390.0, platform=2, env=[("MBUI_PRODUCT", "monoid"), ("MBUI_LOCALE", "en-US")])
+  let t = setting_tester(.About, 390.0, platform=2, env=[("STILLFAIL_PRODUCT", "monoid"), ("STILLFAIL_LOCALE", "en-US")])
   t.tap_text("Terms of Service")
   if !(t.opened().contains("https://monoid.build/en/terms")) { panic("assertion failed at about_wbtest.mbt:42: " + t.opened().join(",")) }
   sf::set_language(Option::None)
@@ -69,7 +69,7 @@ test "关于 names the build for its channel" {
         }
       } }
     })
-    if !(t.find(product + " 0.1") is Some(_)) { panic("assertion failed at about_wbtest.mbt:61: " + product) }
+    if !(t.find(product) is Some(_) && t.find("0.1") is Some(_)) { panic("assertion failed at about_wbtest.mbt:61: " + product) }
   }
 }
 
@@ -109,14 +109,14 @@ test "关于's version rows, at each width and with either hand: this build alon
     // (newer builds asked for as the app starts: the page made once with them)
     let t = setting_tester(.About, w, platform=platform, host=fn(_) { sffixture::fixture_updates() })
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    if !(t.query(view::Role::Link, label="检查更新") is Some(_)) { panic("assertion failed at about_wbtest.mbt:101: " + at) }
+    if !(t.query(.Button, label="检查更新") is Some(_)) { panic("assertion failed at about_wbtest.mbt:101: " + at) }
     sfbase::update.available.set(Some(codec::Json::Object(collections::ordered_map_from_array([("versionCode", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("versionName", codec::Json::String("0.1.1")), ("file", codec::Json::String("android/stillfail-2.apk")), ("size", codec::Json::Number(Double::from_bits(0x41766D2DB0000000UL.reinterpret_as_int64()), Option::None))]))))
     // (its row makes its way in under 检查更新: looked at once there)
     t.run_for(ui::move_most_ms)
     // known, not handed to the host yet: offered, a row of its own under 检查更新 (still there); waiting for Wi‑Fi,
     // said with its size
     if !(t.query(view::Role::Link, label="有新版本 0.1.1") is Some(_)) { panic("assertion failed at about_wbtest.mbt:107: " + at) }
-    let (_, cy, _, _) = collections::opt_unwrap(t.query(view::Role::Link, label="检查更新")).rect
+    let (_, cy, _, _) = collections::opt_unwrap(t.query(.Button, label="检查更新")).rect
     if !(collections::opt_unwrap(t.query(view::Role::Link, label="有新版本 0.1.1")).rect.1 > cy) { panic("assertion failed at about_wbtest.mbt:109: " + at) }
     t.tells_update("{\"phase\":\"waiting\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-2.apk\"}")
     t.draw()
@@ -175,7 +175,7 @@ test "关于's update row stays usable with the pointer over it as a download be
 ///|
 test "关于 where newer builds are not asked for (no source, as on iOS; no version, run from the sources): this build, no 检查更新" {
   let t = setting_tester(.About, 390.0, platform=2)
-  if !(t.find("still.fail 0.1") is Some(_)) { panic("assertion failed at about_wbtest.mbt:171: expected true") }
+  if !(t.find("still.fail") is Some(_) && t.find("0.1") is Some(_)) { panic("assertion failed at about_wbtest.mbt:171: expected true") }
   if !(t.find("检查更新") is Option::None) { panic("assertion failed at about_wbtest.mbt:172: expected true") }
   sffixture::fixture_updates()
   sfbase::update_version.v = 0
@@ -300,10 +300,15 @@ test "关于's 本机 Station where the core has none of its software up: its ve
   // (its own, away)
   let t = setting_tester(.About, 1280.0, mode="settings-station-away", host=fn(h) { h.set_app_said("local_station", about_local) })
   if !(about_drawn(t, "Station 0.1.1288")) { panic("assertion failed at about_wbtest.mbt:300: expected true") }
-  if !(t.find("station 离线，连接后可查看更新") is Some(_)) { panic("assertion failed at about_wbtest.mbt:301: expected true") }
+  // (its host says it runs: the app's link to it alone is not up, never said offline)
+  if !(t.find("正在运行，app 连上后可查看更新") is Some(_)) { panic("a running station the app has not reached is not said running") }
+  if !(t.find("station 离线") is Option::None) { panic("a running station said offline") }
   if !(t.query(.Button, label="更新") is Option::None) { panic("assertion failed at about_wbtest.mbt:302: expected true") }
   let faults = t.audit()
   if !(faults.is_empty()) { panic("assertion failed at about_wbtest.mbt:304: " + faults.join(" | ")) }
+  // (stopped: offline)
+  let t = setting_tester(.About, 1280.0, mode="settings-station-away", host=fn(h) { h.set_app_said("local_station", about_local.replace("\"runner\":\"service\"", "\"runner\":\"none\"")) })
+  if !(t.find("station 离线，连接后可查看更新") is Some(_)) { panic("a stopped station is not said offline") }
   // (none here: nothing of it)
   let t = setting_tester(.About, 1280.0, host=fn(h) { h.set_app_said("local_station", "") })
   if !(t.find("本机 Station") is Option::None) { panic("assertion failed at about_wbtest.mbt:307: expected true") }
@@ -327,7 +332,7 @@ test "关于's 本机 Station in English, at each width and with either hand, up
     for mode in ["settings", "settings-station-away"] {
       let at = "\{dmath::format_double_shortest(w)} platform \{platform} \{mode}"
       // (English as the device says it: what a test sets before its Tester is put back as the Tester starts)
-      let t = setting_tester(.About, w, platform=platform, mode=mode, env=[("MBUI_LOCALE", "en-US")], host=fn(h) {
+      let t = setting_tester(.About, w, platform=platform, mode=mode, env=[("STILLFAIL_LOCALE", "en-US")], host=fn(h) {
         h.set_app_said("local_station", about_local)
       })
       if !((t.find("0.1.1288") is Some(_)) == (platform == 0)) { panic("assert_eq failed at about_wbtest.mbt:331: " + at) }
@@ -546,4 +551,125 @@ test "about_node, local_station_node, and station_node clear all timeline entrie
   t.draw()
   if !(t.subtree_timeline_count(a_view) > 0) { panic("assertion failed at about_wbtest.mbt:562: woken about_node should resume poller") }
   ui::run_let_go()
+}
+
+///|
+test "关于 tells the core this machine's station while it shows, and lets go of it as it is left; nothing where there is none" {
+  for said in [about_local, ""] {
+    let calls : Array[(String, codec::Json)] = []
+    let t = setting_tester(.About, 1280.0, host=fn(h) { h.set_app_said("local_station", said) }, over=fn(base) {
+      sfbase::Source::{ ..base, call: fn(name, params, done) {
+        calls.push((name, params))
+        (base.call)(name, params, done)
+      } }
+    })
+    let told = fn() -> Array[String] {
+      let out : Array[String] = []
+      for p in named_calls(calls, "client.focus") {
+        if settings::field(Some(p), "station") is Some(.String(st)) { out.push(st) }
+      }
+      out
+    }
+    t.run_for(settings::local_read_ms * 2.0)
+    let shown = if said == "" { [] } else { ["ws1/st1"] }
+    if told() != shown { panic("told while shown: " + told().join(",")) }
+    t.tap_text("更新日志")
+    t.run_for(ui::move_most_ms)
+    let left = if said == "" { [] } else { ["ws1/st1", ""] }
+    if told() != left { panic("told as it is left: " + told().join(",")) }
+  }
+}
+
+///|
+fn named_calls(calls : Array[(String, codec::Json)], name : String) -> Array[codec::Json] {
+  collections::arr_map(collections::arr_filter(calls, fn(c) { c.0 == name }), fn(c) { c.1 })
+}
+
+///|
+/// The core's `workspaces` as it says an account here is let into the test channel (its entry's `beta`, of `/v1/me`'s
+/// `user.beta`): one entry more beside the made-up core's, that one's.
+fn beta_account_over(s : sfbase::Source) -> sfbase::Source {
+  sfbase::Source::{ ..s, topic_read: fn(name, params) {
+    let got = s.topic(name, params).get().snapshot()
+    if name != "workspaces" {
+      return got
+    }
+    let out : Array[codec::Json] = []
+    match got.value {
+      Some(codec::Json::Array(es)) => {
+        for e in es {
+          out.push(e)
+        }
+      }
+      _ => ()
+    }
+    let pairs : Array[(String, codec::Json)] = [
+      ("account", codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("lin-beta")), ("email", codec::Json::String("lin@example.com"))]))),
+      ("workspaces", codec::Json::Array([])),
+      ("invitations", codec::Json::Array([])),
+      ("beta", codec::Json::True),
+    ]
+    out.push(codec::Json::Object(collections::ordered_map_from_array(pairs)))
+    sfbase::Topic::{ ..got, value: Some(codec::Json::Array(out)), version: got.version + 1 }
+  } }
+}
+
+///|
+test "关于's 下载测试版 on monoid's released build, for an account let into the test channel: under the version's rows, opening this platform's test version (mac, Windows x64 and ARM64, Android, the web's app.monoid.zone, iOS's TestFlight)" {
+  let cases : Array[(Double, Int, Array[(String, String)], String, String)] = [
+    (1280.0, 0, [], "https://app.monoid.build/releases/latest/mac-beta", "测试版是单独的应用，可与正式版并存，用同一账号登录"),
+    (390.0, 2, [], "https://app.monoid.build/releases/latest/android-beta", "测试版是单独的应用，可与正式版并存，用同一账号登录"),
+    (1280.0, 3, [], "https://app.monoid.build/releases/latest/win-beta", "测试版是单独的应用，可与正式版并存，用同一账号登录"),
+    (1280.0, 3, [("STILLFAIL_UPDATE_FEED", "win-arm64")], "https://app.monoid.build/releases/latest/win-arm64-beta", "测试版是单独的应用，可与正式版并存，用同一账号登录"),
+    (1280.0, 4, [], "https://app.monoid.zone", "测试版是单独的应用，可与正式版并存，用同一账号登录"),
+    (390.0, 1, [], "itms-beta://", "在 TestFlight 中安装测试版，会替换当前安装的版本，数据保留"),
+  ]
+  for case in cases {
+    let (w, platform, extra, url, note) = case
+    sfbase::set_test_channel(Option::None)
+    let env : Array[(String, String)] = [("STILLFAIL_PRODUCT", "monoid")]
+    for e in extra { env.push(e) }
+    let t = setting_tester(.About, w, platform=platform, env=env, over=beta_account_over)
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    if !(t.find("下载测试版") is Some(_)) { panic("下载测试版 missing at " + at) }
+    if !(t.find(note) is Some(_)) { panic("its note missing at " + at + ": " + note) }
+    if t.find(note + "。") is Some(_) { panic("its note ends with 。 at " + at + ", unlike the page's other notes") }
+    t.tap_text("下载测试版")
+    if !(t.opened().contains(url)) { panic("下载测试版 at " + at + " opened " + t.opened().join(",") + ", not " + url) }
+  }
+  sfbase::set_test_channel(Option::None)
+}
+
+///|
+test "关于 offers no 下载测试版 to an account not let into the test channel, on the test version itself, nor on still.fail's build" {
+  sfbase::set_test_channel(Option::None)
+  // (no account let in)
+  let t = setting_tester(.About, 390.0, platform=2, env=[("STILLFAIL_PRODUCT", "monoid")])
+  if !(t.find("下载测试版") is Option::None) { panic("下载测试版 shown to an account not let in") }
+  // (the test version's own app: its build's STILLFAIL_APP_BETA, and the core's prefs.testChannel)
+  let t = setting_tester(.About, 1280.0, platform=0, env=[("STILLFAIL_PRODUCT", "monoid"), ("STILLFAIL_APP_BETA", "1")], over=beta_account_over)
+  if !(t.find("下载测试版") is Option::None) { panic("下载测试版 shown on the test version (STILLFAIL_APP_BETA)") }
+  let t = setting_tester(.About, 390.0, platform=2, env=[("STILLFAIL_PRODUCT", "monoid")], over=beta_account_over, ready=fn() { sfbase::set_test_channel(Some(true)) })
+  if !(t.find("下载测试版") is Option::None) { panic("下载测试版 shown on the test version (prefs.testChannel)") }
+  sfbase::set_test_channel(Option::None)
+  // (still.fail's build: its test version is not monoid.zone)
+  let t = setting_tester(.About, 390.0, platform=2, over=beta_account_over)
+  if !(t.find("下载测试版") is Option::None) { panic("下载测试版 shown on still.fail's build") }
+}
+
+///|
+test "beta_download_target: each platform's test version" {
+  let cases : Array[(Int, String, String)] = [
+    (0, "mac", "https://app.monoid.build/releases/latest/mac-beta"),
+    (1, "", "itms-beta://"),
+    (2, "android", "https://app.monoid.build/releases/latest/android-beta"),
+    (3, "win", "https://app.monoid.build/releases/latest/win-beta"),
+    (3, "win-arm64", "https://app.monoid.build/releases/latest/win-arm64-beta"),
+    (4, "", "https://app.monoid.zone"),
+    (5, "linux", "https://monoid.zone/"),
+  ]
+  for c in cases {
+    let got = sfbase::beta_download_target(c.0, c.1)
+    if got != c.2 { panic("platform \{c.0} feed " + c.1 + ": " + got + ", not " + c.2) }
+  }
 }

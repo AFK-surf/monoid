@@ -15,9 +15,9 @@ fn coded_json(error : String, key : String, args : String = "") -> String {
 }
 
 fn fill(unit : String, count : Int) -> String {
-  let mut out = ""
-  for _ in 0..<count { out = out + unit }
-  out
+  let out = StringBuilder::new()
+  for _ in 0..<count { out.write_string(unit) }
+  out.to_string()
 }
 
 fn plain_body(error : String) -> String {
@@ -39,7 +39,8 @@ fn refusal_rig(name : String) -> (String, sql_db::Db, MemberEvents) {
   (dir, db, open_member_events(dir,db,None))
 }
 
-test "project routes' refusals: a chat's classification and the tags carry their code beside the words" {
+test "project routes' refusals: a chat's classification and the tags carry their code beside the words" (w : World) {
+  station_sys::set_world(w)
   let (dir, db, events) = refusal_rig("projects-refusal-classify")
   let home = dir + "/agent"
   let path = "/threads/7/classification"
@@ -70,12 +71,13 @@ test "project routes' refusals: a chat's classification and the tags carry their
   db.close()
 }
 
-test "project routes' refusals: PUT /projects/info carries its code; GET stays text alone" {
+test "project routes' refusals: PUT /projects/info carries its code; GET stays text alone" (w : World) {
+  station_sys::set_world(w)
   let (dir, db, events) = refusal_rig("projects-refusal-info")
   let home = dir + "/agent"
   let put = fn(body : String) -> Option[host_http::Reply] { projects_route(db,events,home,"w1","PUT","/projects/info",body,1000L) }
   answers(put("{\"name\":\" \"}"),400,coded_json("project name is required","station.refused.project.nameNeeded"))
-  answers(put("{\"name\":\"p\",\"note\":\"" + fill("n",2001) + "\"}"),400,coded_json("note must be at most 2000 characters","station.refused.project.noteTooLong","{\"limit\":2000}"))
+  answers(put("{\"name\":\"p\",\"note\":\"" + fill("n",4001) + "\"}"),400,coded_json("note must be at most 4000 characters","station.refused.project.noteTooLong","{\"limit\":4000}"))
   answers(put("{\"name\":\"p\",\"refs\":[\"" + fill("r",513) + "\"]}"),400,coded_json("ref must be at most 512 characters","station.refused.project.refTooLong","{\"limit\":512}"))
   let mut many = ""
   for i in 0..<33 { many = many + (if i > 0 { "," } else { "" }) + "\"r" + i.to_string() + "\"" }
@@ -91,11 +93,12 @@ test "project routes' refusals: PUT /projects/info carries its code; GET stays t
   db.close()
 }
 
-test "project routes' refusals: a proposal's note or ref that is refused carries its code" {
+test "project routes' refusals: a proposal's note or ref that is refused carries its code" (w : World) {
+  station_sys::set_world(w)
   let (dir, db, events) = refusal_rig("projects-refusal-resolve")
   let home = dir + "/agent"
-  let r1 = resolve_proposal_route(db,events,home,"w1","a@example.com","u1","7","1","{\"action\":\"accept\",\"name\":\"p\",\"note\":\"" + fill("n",2001) + "\"}",1000L)
-  debug_assert(r1.status == 400 && r1.body == coded_json("note must be at most 2000 characters","station.refused.project.noteTooLong","{\"limit\":2000}"),r1.body)
+  let r1 = resolve_proposal_route(db,events,home,"w1","a@example.com","u1","7","1","{\"action\":\"accept\",\"name\":\"p\",\"note\":\"" + fill("n",4001) + "\"}",1000L)
+  debug_assert(r1.status == 400 && r1.body == coded_json("note must be at most 4000 characters","station.refused.project.noteTooLong","{\"limit\":4000}"),r1.body)
   let r2 = resolve_proposal_route(db,events,home,"w1","a@example.com","u1","7","1","{\"action\":\"accept\",\"name\":\"p\",\"refs\":[\"" + fill("r",513) + "\"]}",1000L)
   debug_assert(r2.status == 400 && r2.body == coded_json("ref must be at most 512 characters","station.refused.project.refTooLong","{\"limit\":512}"),r2.body)
   let r3 = resolve_proposal_route(db,events,home,"w1","a@example.com","u1","7","1","{\"action\":\"explode\"}",1000L)
@@ -103,7 +106,8 @@ test "project routes' refusals: a proposal's note or ref that is refused carries
   db.close()
 }
 
-test "project routes' refusals: rename and merge carry their code in the body the member door answers" {
+test "project routes' refusals: rename and merge carry their code in the body the member door answers" (w : World) {
+  station_sys::set_world(w)
   let (dir, db, events) = refusal_rig("projects-refusal-rename")
   let home = dir + "/agent"
   let locks = KeyedLocks::new()
@@ -111,7 +115,7 @@ test "project routes' refusals: rename and merge carry their code in the body th
   let _ = seed_rename_thread(db,ws,"s-a","alpha",100L)
   let _ = seed_rename_thread(db,ws,"s-b","beta",100L)
   let run = fn(action : String, from : String, to : String) -> RenameHttpErr {
-    match rename_or_merge_project(db,events,locks,home,Some(ws),None,ws,"st-1",action,from,to,true,false,None,200L) {
+    match rename_or_merge_project(db,Some(events),locks,home,Some(ws),None,ws,"st-1",action,from,to,true,false,None,200L) {
       Ok(_) => panic("rename of " + from + " to " + to + " was done")
       Err(e) => e
     }
@@ -143,7 +147,7 @@ test "project routes' refusals: rename and merge carry their code in the body th
   debug_assert(pu.status == 503 && body_of(pu) == coded_json("cannot verify whether project \"ghost\" exists on peers (peer p1 offline); retry when peers are reachable","station.refused.project.peersUnknown"),body_of(pu))
   // negative: an idempotency clash is text alone
   let _ = commit_local_project_rename_atomic(db,ws,Some(ws),"rename","beta","omega","omega",None,400L,400L,None,Some("k1"),None,[],false,false)
-  match rename_or_merge_project(db,events,locks,home,Some(ws),None,ws,"st-1","rename","beta","other",true,false,Some("k1"),500L) {
+  match rename_or_merge_project(db,Some(events),locks,home,Some(ws),None,ws,"st-1","rename","beta","other",true,false,Some("k1"),500L) {
     Err(e) => debug_assert(e.status == 409 && e.body.is_none() && e.message == "idempotency key already used for a different project rename/merge",e.message)
     Ok(_) => panic("a clashing key was taken")
   }

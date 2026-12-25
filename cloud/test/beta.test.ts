@@ -179,7 +179,7 @@ test("the test channel's releases: served by name, installed with ?channel=beta,
   assert.equal(releaseType("desktop/stillfail-beta-0.1.1300-arm64-mac.zip"), "application/zip");
   assert.equal(releaseType("desktop/stillfail-beta-0.1.1300-arm64-mac.zip.blockmap"), "application/octet-stream");
   assert.equal(releaseType("android/beta/stillfail-beta-1300.apk"), null);
-  // still.fail mbui's (apps/mbui), a test app of its own: its feed and builds.
+  // still.fail preview (`pion/app`), a test app of its own: its feed and builds.
   assert.equal(releaseType("android/mbui/latest.json"), "application/json");
   assert.equal(releaseType("android/stillfail-mbui-1300.apk"), "application/vnd.android.package-archive");
   assert.equal(releaseType("android/mbui/stillfail-mbui-1300.apk"), null);
@@ -313,7 +313,7 @@ test("a station added by someone who reads English, Japanese or Korean gets an i
     assert.ok(!zh.installDocker.includes("STILLFAIL_LANG"));
     // And what that command fetches speaks it.
     const script = await (await h.fetch("/install.sh?lang=en")).text();
-    assert.match(script, /Downloading still\.fail station/);
+    assert.match(script, /Downloading \$\{product_name\} station/);
   } finally {
     await h.close();
   }

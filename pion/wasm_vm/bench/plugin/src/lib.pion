@@ -1,5 +1,5 @@
 ///| Benchmark plugin for `pion/wasm_vm`: one `.wasm` with six workloads, built with
-///|   PION_WASM_OPT=<binaryen version_125 wasm-opt> pionc build --release --target wasm32 --wasm-plugin pion/wasm_vm/bench/plugin -o bench.wasm
+///|   PION_WASM_OPT=<binaryen version_125 wasm-opt> pionc build --release --no-provenance --target wasm32 --wasm-plugin pion/wasm_vm/bench/plugin -o bench.wasm
 ///| It imports nothing, so `pion/wasm_vm` and `wasmi` run the very same binary
 ///| with no host of their own.
 ///|

@@ -11,7 +11,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { groupAlive } from "../src/ops/group.ts";
-import type { ScreenSource, Screens } from "../src/screens/source.ts";
+import type { Frame, ScreenSource, Screens } from "../src/screens/source.ts";
+import type { BrowserVideoEncoder } from "../src/browser/video-encode.ts";
 import { FarviewTabs, chatDir, farviewConfig, farviewFor, farviewHowTo, hostFileOf } from "../src/browser/farview.ts";
 import { DEFAULT_SIZE, FarviewScreen, FrameLink, inputOf, openTabOf, sizeFor } from "../src/browser/farview-screen.ts";
 import { decodeAnswer, encodeAsk } from "../src/browser/farview-agent.ts";
@@ -80,6 +81,7 @@ test("a person's pointer reaches the host in the pictures' pixels, the wheel in 
 async function framePort(picture: Buffer) {
   const heard: any[] = [];
   const sockets: Socket[] = [];
+  const waiters: { ok: (m: any) => boolean; resolve: () => void }[] = [];
   const server = createServer((s) => {
     sockets.push(s);
     let buf = "";
@@ -90,6 +92,9 @@ async function framePort(picture: Buffer) {
         const m = JSON.parse(buf.slice(0, nl));
         buf = buf.slice(nl + 1);
         heard.push(m);
+        for (let i = waiters.length - 1; i >= 0; i--) {
+          if (waiters[i]!.ok(m)) waiters.splice(i, 1)[0]!.resolve();
+        }
         if (m.frame) {
           s.write(`${JSON.stringify({ frame: { seq: 3, width: 640, height: 450, format: "jpeg", bytes: picture.length } })}\n`);
           // the bytes in two pieces, the line after them in the same write as the second
@@ -104,11 +109,13 @@ async function framePort(picture: Buffer) {
   const said = (m: object) => {
     for (const s of sockets) s.write(`${JSON.stringify(m)}\n`);
   };
+  const onceHeard = (ok: (m: any) => boolean) =>
+    heard.some(ok) ? Promise.resolve() : new Promise<void>((resolve) => waiters.push({ ok, resolve }));
   const close = () => {
     for (const s of sockets) s.destroy();
     server.close();
   };
-  return { port, heard, said, close, sockets };
+  return { port, heard, said, onceHeard, close, sockets };
 }
 
 /// Until `f` holds, turning the loop (what the sockets carry comes in its own time).
@@ -215,11 +222,15 @@ test("a person's paste goes to the tab as typed, and what they copy there reache
 
 test("the browser tool gives Farview to the chats it is for and Chrome to the others, its tabs opened, listed and closed", async () => {
   const chromeStopped: string[] = [];
+  const proxies = new Map<string, string>();
+  let unreadable = false;
   const chrome: ToolBrowsers = {
     endpoint: async () => ({ running: true, http: "http://127.0.0.1:9222", ws: "ws://127.0.0.1:9222/devtools/browser/x" }),
     tabs: () => [],
     status: () => ({ running: false }),
     stop: async (s: string) => void chromeStopped.push(s),
+    proxy: async (s: string) => { if (unreadable) throw new Error("unreadable"); return proxies.get(s) ?? ""; },
+    setProxy: async (s: string, proxy: string) => { if (unreadable) throw new Error("unreadable"); proxies.set(s, proxy); },
   };
   const config = { dir: "/opt/fv", host: "/opt/fv/bin/host.exe", agent: "/opt/fv/bin/agent.exe", engine: "chrome" as const, sessions: ["chat:c-1"] };
   const chosen = new Map<string, string>();
@@ -229,6 +240,7 @@ test("the browser tool gives Farview to the chats it is for and Chrome to the ot
   const farview = {
     active: () => config,
     activeFor: (s: string) => (chosen.get(s) ?? (config.sessions.includes(s) ? "farview" : "chrome")) === "farview",
+    ready: async () => {},
     choose: async (s: string, e: string) => void chosen.set(s, e),
     endpoint: async (s: string) => (started.push(s), { running: true }),
     agentPort: (_s: string, id?: string) => (id === undefined || id === "" || id === "fv_x" ? 41234 : id === "fv_x_1" ? 41240 : null),
@@ -267,6 +279,20 @@ test("the browser tool gives Farview to the chats it is for and Chrome to the ot
   // (its Chrome closed as it chose Farview, as choosing Chrome ends its Farview)
   assert.deepEqual(chromeStopped, ["chat:c-2"]);
   assert.match(String(await tool!.run("chat:c-2", { engine: "chrome" })), /DevTools for this chat/);
+  // a proxy is Chrome's: never a Farview whose pages would go direct
+  await assert.rejects(tool!.run("chat:c-1", { proxy: "http://127.0.0.1:1" }), /Chrome's only/);
+  assert.match(String(await tool!.run("chat:c-2", { proxy: "http://127.0.0.1:1" })), /through the proxy http:\/\/127\.0\.0\.1:1 /);
+  await assert.rejects(tool!.run("chat:c-2", { engine: "farview" }), /Chrome's only/);
+  assert.equal(chosen.get("chat:c-2"), "chrome");
+  // what is kept unreadable is not no proxy, and a proxy not taken away leaves the chat in Chrome
+  unreadable = true;
+  await assert.rejects(tool!.run("chat:c-2", { engine: "farview" }), /unreadable/);
+  await assert.rejects(tool!.run("chat:c-2", { engine: "farview", proxy: "" }), /unreadable/);
+  assert.equal(chosen.get("chat:c-2"), "chrome");
+  await assert.rejects(tool!.run("chat:c-1", {}), /unreadable/);
+  await tool!.run("chat:c-1", { action: "stop" });
+  unreadable = false;
+  assert.match(String(await tool!.run("chat:c-2", { engine: "farview", proxy: "" })), /Farview/);
 });
 
 /// A made-up Farview host: listens on 127.0.0.1 (its client, agent and frame ports), writes host.json and what it was
@@ -613,4 +639,431 @@ test("FrameLink joins split lines and binary pictures once without quadratic Buf
   assert.equal(got2.header.seq, 8);
   assert.equal(got2.data.length, 0);
   assert.deepEqual(heard, [{ changed: 9 }]);
+});
+
+function fakeH264Encoder(o: {
+  failPushAt?: number;
+  rejectNext?: boolean;
+} = {}) {
+  const frames: (Frame | null)[] = [];
+  const waiters: ((f: Frame | null) => void)[] = [];
+  const pushed: Uint8Array[] = [];
+  let closed = 0;
+  let bitrates: number[] = [];
+  let keyframes = 0;
+  let ended = false;
+  const deliver = (f: Frame | null) => {
+    const w = waiters.shift();
+    if (w) w(f);
+    else frames.push(f);
+  };
+  const encoder: BrowserVideoEncoder = {
+    pushJpeg(data, ts) {
+      pushed.push(data);
+      if (o.failPushAt !== undefined && pushed.length === o.failPushAt) {
+        throw new Error("encoder push failed");
+      }
+      if (!ended) {
+        deliver({
+          config: pushed.length === 1 ? { codec: "h264", width: 640, height: 450, description: new Uint8Array([1, 66, 0, 30]) } : undefined,
+          key: pushed.length === 1,
+          ts,
+          data: new Uint8Array([0, 0, 0, 1, 0x65]),
+        });
+      }
+    },
+    setBitrate(bps) {
+      bitrates.push(bps);
+    },
+    requestKeyframe() {
+      keyframes += 1;
+    },
+    next() {
+      if (o.rejectNext && ended) return Promise.reject(new Error("encoder crashed"));
+      if (frames.length > 0) return Promise.resolve(frames.shift()!);
+      if (ended) return Promise.resolve(null);
+      return new Promise((resolve, reject) => {
+        waiters.push((f) => {
+          if (f === null && o.rejectNext) reject(new Error("encoder crashed"));
+          else resolve(f);
+        });
+      });
+    },
+    info() {
+      return { encoder: "Fake H.264", hardware: false };
+    },
+    close() {
+      closed += 1;
+      ended = true;
+      for (const w of waiters.splice(0)) w(null);
+    },
+  };
+  const die = () => {
+    ended = true;
+    for (const w of waiters.splice(0)) w(null);
+  };
+  return {
+    encoder,
+    pushed,
+    bitrates,
+    get keyframes() {
+      return keyframes;
+    },
+    get closed() {
+      return closed;
+    },
+    die,
+  };
+}
+
+test("FarviewView falls back seamlessly to JPEG when H.264 encoder exits mid-stream", async () => {
+  const picture = Buffer.from([0xff, 0xd8, 0xaa, 0xbb, 0xff, 0xd9]);
+  const port = await framePort(picture);
+  const fake = fakeH264Encoder();
+  const screen = new FarviewScreen({
+    session: "chat:c-h264-mid",
+    port: port.port,
+    createEncoder: async () => fake.encoder,
+  });
+  const view = await screen.open({ maxWidth: 1280, maxHeight: 800, codecs: ["h264", "jpeg"] });
+  try {
+    assert.deepEqual(view.video?.(), { capture: "Farview", encoder: "Fake H.264", hardware: false });
+    const first = await view.next();
+    assert.equal(first?.config?.codec, "h264");
+    assert.equal(screen.viewing(), 1);
+
+    // Encoder exits mid-stream while the host frame port stays alive.
+    const nextPending = view.next();
+    fake.die();
+    const fallback = await nextPending;
+    assert.deepEqual(fallback?.config, { codec: "jpeg", width: 640, height: 450 });
+    assert.equal(fallback?.key, true);
+    assert.deepEqual(fallback?.data, picture);
+    assert.equal(screen.viewing(), 1);
+    assert.equal(fake.closed, 1);
+
+    // Post-fallback methods reflect JPEG mode and never call the closed encoder.
+    assert.deepEqual(view.video?.(), { capture: "Farview" });
+    view.rate?.(1_500_000);
+    assert.deepEqual(fake.bitrates, []);
+    view.bounds?.(640, 400);
+    await port.onceHeard((m) => m.size?.scale === 0.5);
+    view.keyframe?.();
+    assert.equal(fake.keyframes, 0);
+    const kfFrame = await view.next();
+    assert.equal(kfFrame?.config, undefined);
+    assert.deepEqual(kfFrame?.data, picture);
+    assert.ok((kfFrame?.ts ?? 0) > (fallback?.ts ?? 0));
+
+    // Subsequent host change delivers another JPEG frame.
+    const nextChanged = view.next();
+    port.said({ changed: 5 });
+    const third = await nextChanged;
+    assert.equal(third?.config, undefined);
+    assert.deepEqual(third?.data, picture);
+  } finally {
+    view.close();
+    assert.equal(fake.closed, 1);
+    screen.close();
+    port.close();
+  }
+});
+
+test("FarviewView falls back to JPEG when H.264 encoder fails before first frame", async () => {
+  const picture = Buffer.from([0xff, 0xd8, 0xcc, 0xdd, 0xff, 0xd9]);
+  const port = await framePort(picture);
+  try {
+    // 1) pushJpeg throws on the first frame.
+    const fakePush = fakeH264Encoder({ failPushAt: 1 });
+    const screen1 = new FarviewScreen({
+      session: "chat:c-h264-pre1",
+      port: port.port,
+      createEncoder: async () => fakePush.encoder,
+    });
+    const view1 = await screen1.open({ maxWidth: 1280, maxHeight: 800, codecs: ["h264", "jpeg"] });
+    const f1 = await view1.next();
+    assert.deepEqual(f1?.config, { codec: "jpeg", width: 640, height: 450 });
+    assert.deepEqual(f1?.data, picture);
+    assert.equal(fakePush.closed, 1);
+    assert.deepEqual(view1.video?.(), { capture: "Farview" });
+    view1.close();
+    screen1.close();
+
+    // 2) encoder.next() rejects before first frame.
+    const fakeReject = fakeH264Encoder({ rejectNext: true });
+    fakeReject.die();
+    const screen2 = new FarviewScreen({
+      session: "chat:c-h264-pre2",
+      port: port.port,
+      createEncoder: async () => fakeReject.encoder,
+    });
+    const view2 = await screen2.open({ maxWidth: 1280, maxHeight: 800, codecs: ["h264", "jpeg"] });
+    const f2 = await view2.next();
+    assert.deepEqual(f2?.config, { codec: "jpeg", width: 640, height: 450 });
+    assert.deepEqual(f2?.data, picture);
+    assert.equal(fakeReject.closed, 1);
+    view2.close();
+    screen2.close();
+  } finally {
+    port.close();
+  }
+});
+
+test("FarviewView closes cleanly without fallback when only h264 codec is requested", async () => {
+  const picture = Buffer.from([0xff, 0xd8, 0xee, 0xff, 0xd9]);
+  const port = await framePort(picture);
+  const fake = fakeH264Encoder();
+  const screen = new FarviewScreen({
+    session: "chat:c-h264-only",
+    port: port.port,
+    createEncoder: async () => fake.encoder,
+  });
+  const view = await screen.open({ maxWidth: 1280, maxHeight: 800, codecs: ["h264"] });
+  try {
+    const first = await view.next();
+    assert.equal(first?.config?.codec, "h264");
+    const pending = view.next();
+    fake.die();
+    assert.equal(await pending, null);
+    assert.equal(screen.viewing(), 0);
+    assert.equal(fake.closed, 1);
+  } finally {
+    view.close();
+    screen.close();
+    port.close();
+  }
+});
+
+test("FarviewView explicit close does not trigger JPEG fallback and closes encoder once", async () => {
+  const picture = Buffer.from([0xff, 0xd8, 0x11, 0xff, 0xd9]);
+  const port = await framePort(picture);
+  const fake = fakeH264Encoder();
+  const screen = new FarviewScreen({
+    session: "chat:c-h264-close",
+    port: port.port,
+    createEncoder: async () => fake.encoder,
+  });
+  const view = await screen.open({ maxWidth: 1280, maxHeight: 800, codecs: ["h264", "jpeg"] });
+  try {
+    const first = await view.next();
+    assert.equal(first?.config?.codec, "h264");
+    const framesBefore = port.heard.filter((m) => m.frame).length;
+    const pending = view.next();
+    view.close();
+    assert.equal(await pending, null);
+    assert.equal(fake.closed, 1);
+    assert.equal(screen.viewing(), 0);
+    assert.equal(port.heard.filter((m) => m.frame).length, framesBefore);
+  } finally {
+    view.close();
+    screen.close();
+    port.close();
+  }
+});
+
+test("FarviewView ends cleanly without JPEG fallback when frame port disconnects while awaiting H.264", async () => {
+  const picture = Buffer.from([0xff, 0xd8, 0x22, 0xff, 0xd9]);
+  const port = await framePort(picture);
+  const fake = fakeH264Encoder();
+  const screen = new FarviewScreen({
+    session: "chat:c-h264-link-end",
+    port: port.port,
+    createEncoder: async () => fake.encoder,
+  });
+  const view = await screen.open({ maxWidth: 1280, maxHeight: 800, codecs: ["h264", "jpeg"] });
+  try {
+    const first = await view.next();
+    assert.equal(first?.config?.codec, "h264");
+    const framesBefore = port.heard.filter((m) => m.frame).length;
+    const pending = view.next();
+    port.close();
+    assert.equal(await pending, null);
+    assert.equal(screen.viewing(), 0);
+    assert.equal(fake.closed, 1);
+    assert.equal(port.heard.filter((m) => m.frame).length, framesBefore);
+  } finally {
+    view.close();
+    screen.close();
+    port.close();
+  }
+});
+
+test("FarviewView handles encoder exit while pumpH264 has an in-flight picture request without hanging or misordering", async () => {
+  const pic1 = Buffer.from([0xff, 0xd8, 0x31, 0xff, 0xd9]);
+  const pic2 = Buffer.from([0xff, 0xd8, 0x32, 0xff, 0xd9]);
+  const pic3 = Buffer.from([0xff, 0xd8, 0x33, 0xff, 0xd9]);
+  const held: (() => void)[] = [];
+  const sockets: Socket[] = [];
+  let frameReqs = 0;
+  let onSecondReq: (() => void) | null = null;
+  let onThirdReq: (() => void) | null = null;
+  const server = createServer((s) => {
+    sockets.push(s);
+    let buf = "";
+    s.on("data", (d) => {
+      buf += d.toString("latin1");
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const m = JSON.parse(buf.slice(0, nl));
+        buf = buf.slice(nl + 1);
+        if (m.frame) {
+          frameReqs += 1;
+          const n = frameReqs;
+          const send = (seq: number, data: Buffer) => {
+            s.write(`${JSON.stringify({ frame: { seq, width: 640, height: 450, format: "jpeg", bytes: data.length } })}\n`);
+            s.write(data);
+          };
+          if (n === 1) {
+            send(3, pic1);
+          } else if (n === 2) {
+            held.push(() => send(4, pic2));
+            onSecondReq?.();
+          } else {
+            held.push(() => send(5, pic3));
+            onThirdReq?.();
+          }
+        }
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { port: number }).port;
+  const fake = fakeH264Encoder();
+  const screen = new FarviewScreen({
+    session: "chat:c-h264-inflight",
+    port,
+    createEncoder: async () => fake.encoder,
+  });
+  const view = await screen.open({ maxWidth: 1280, maxHeight: 800, codecs: ["h264", "jpeg"] });
+  try {
+    const first = await view.next();
+    assert.equal(first?.config?.codec, "h264");
+
+    // Trigger pumpH264 to send frame request #2 and hold it in flight on the server.
+    const secondReqArrived = new Promise<void>((r) => {
+      if (frameReqs >= 2) r();
+      else onSecondReq = r;
+    });
+    for (const s of sockets) s.write(`${JSON.stringify({ changed: 4 })}\n`);
+    await secondReqArrived;
+    assert.equal(held.length, 1);
+
+    // While request #2 is in flight, encoder dies and next() falls back to JPEG (sending request #3).
+    const thirdReqArrived = new Promise<void>((r) => {
+      if (frameReqs >= 3) r();
+      else onThirdReq = r;
+    });
+    const fallbackPromise = view.next();
+    fake.die();
+    await thirdReqArrived;
+    assert.equal(held.length, 2);
+
+    // Release both responses in FIFO order: request #2 completes for exiting pumpH264, request #3 completes for JPEG next().
+    held.shift()!();
+    held.shift()!();
+    const fallback = await fallbackPromise;
+    assert.deepEqual(fallback?.config, { codec: "jpeg", width: 640, height: 450 });
+    assert.deepEqual(fallback?.data, pic3);
+    assert.equal(fake.pushed.length, 1);
+    assert.equal(fake.closed, 1);
+    assert.deepEqual(view.video?.(), { capture: "Farview" });
+  } finally {
+    view.close();
+    screen.close();
+    for (const s of sockets) s.destroy();
+    server.close();
+  }
+});
+
+test("FarviewView preserves monotonic timestamps when H.264 encoder advances frame.ts ahead of pushJpeg", async () => {
+  const picture = Buffer.from([0xff, 0xd8, 0x41, 0xff, 0xd9]);
+  const port = await framePort(picture);
+  const waiters: ((f: Frame | null) => void)[] = [];
+  let closed = 0;
+  let highTs = 0;
+  const encoder: BrowserVideoEncoder = {
+    pushJpeg(_data, ts) {
+      // Simulate macOS Helper static IDR incrementing frame.ts far ahead of pumpH264's wall timestamp.
+      highTs = ts + 5_000_000;
+      const w = waiters.shift();
+      const frame: Frame = {
+        config: { codec: "h264", width: 640, height: 450, description: new Uint8Array([1, 66, 0, 30]) },
+        key: true,
+        ts: highTs,
+        data: new Uint8Array([0, 0, 0, 1, 0x65]),
+      };
+      if (w) w(frame);
+    },
+    setBitrate() {},
+    requestKeyframe() {},
+    next() {
+      return new Promise((resolve) => waiters.push(resolve));
+    },
+    info() {
+      return { encoder: "Fake Helper H.264", hardware: true };
+    },
+    close() {
+      closed += 1;
+      for (const w of waiters.splice(0)) w(null);
+    },
+  };
+  const screen = new FarviewScreen({
+    session: "chat:c-h264-ts-floor",
+    port: port.port,
+    createEncoder: async () => encoder,
+  });
+  const view = await screen.open({ maxWidth: 1280, maxHeight: 800, codecs: ["h264", "jpeg"] });
+  try {
+    const first = await view.next();
+    assert.equal(first?.config?.codec, "h264");
+    assert.equal(first?.ts, highTs);
+    const pending = view.next();
+    for (const w of waiters.splice(0)) w(null);
+    const fallback = await pending;
+    assert.deepEqual(fallback?.config, { codec: "jpeg", width: 640, height: 450 });
+    assert.ok((fallback?.ts ?? 0) > (first?.ts ?? 0), `expected fallback ts ${fallback?.ts} > h264 ts ${first?.ts}`);
+    assert.equal(closed, 1);
+  } finally {
+    view.close();
+    screen.close();
+    port.close();
+  }
+});
+
+test("FarviewView returns null if close() is called synchronously while next() awaits an already-ready H.264 frame", async () => {
+  const picture = Buffer.from([0xff, 0xd8, 0x51, 0xff, 0xd9]);
+  const port = await framePort(picture);
+  const readyFrame: Frame = {
+    config: { codec: "h264", width: 640, height: 450, description: new Uint8Array([1, 66, 0, 30]) },
+    key: true,
+    ts: 12345,
+    data: new Uint8Array([0, 0, 0, 1, 0x65]),
+  };
+  const encoder: BrowserVideoEncoder = {
+    pushJpeg() {},
+    setBitrate() {},
+    requestKeyframe() {},
+    next() {
+      return Promise.resolve(readyFrame);
+    },
+    info() {
+      return { encoder: "Fake Ready H.264", hardware: false };
+    },
+    close() {},
+  };
+  const screen = new FarviewScreen({
+    session: "chat:c-h264-sync-close",
+    port: port.port,
+    createEncoder: async () => encoder,
+  });
+  const view = await screen.open({ maxWidth: 1280, maxHeight: 800, codecs: ["h264", "jpeg"] });
+  try {
+    const pending = view.next();
+    view.close();
+    assert.equal(await pending, null);
+  } finally {
+    view.close();
+    screen.close();
+    port.close();
+  }
 });

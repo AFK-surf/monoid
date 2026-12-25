@@ -953,6 +953,25 @@ fn ClientCore::personal_sign_here_out_k(
     }
     None => body
   }
+  if kind == "device" {
+    match (form::json_field(Some(body_now), "id"), form::json_field(Some(body_now), "sign_key")) {
+      (Some(form::Json::Str(target_id)), Some(form::Json::Str(target_sk))) if target_sk.length() > 0 && target_id != self.device_id => {
+        match personal_check(after, sub, self.verified_person_crypto()) {
+          Some(devs) => {
+            let vs = devs.values()
+            for i in 0..<vs.length() {
+              if vs[i].id != target_id && vs[i].sign_key == Some(target_sk) {
+                k(PersonalSignOut::Failed(protocol::CoreError::{ code: "duplicate_sign_key", message: "duplicate_sign_key" }, false))
+                return
+              }
+            }
+          }
+          None => ()
+        }
+      }
+      _ => ()
+    }
+  }
   let e = match self.personal_entry(sub, handle, key, kind, body_now, after) {
     Ok(x) => x
     Err(err) => {

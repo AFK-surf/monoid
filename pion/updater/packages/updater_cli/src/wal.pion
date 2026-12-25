@@ -1,0 +1,563 @@
+// `state.json`, `health.json` and `lkg.json` as every shipped updater reads them: the transitions are
+// `AFK-surf/pion-packages` `updater`'s, and what is written stays `schemaVersion: 1` (never a silent `{}`), so an
+// older updater can still take over after a rollback. Reads both v1 and v2.
+
+import "base_codec"
+import "updater"
+
+let STATE_SCHEMA_VERSION : Int = updater::LEGACY_STATE_SCHEMA_VERSION
+let DEFAULT_MAX_TRIAL_ATTEMPTS : Int = updater::DEFAULT_MAX_TRIAL_ATTEMPTS
+
+let UNSPECIFIED_SHA256 : String = "0000000000000000000000000000000000000000000000000000000000000000"
+
+/// v1 has no name for the phases a download goes through, and this updater never enters them: read as idle.
+fn v1_phase(p : updater::UpdatePhase) -> updater::UpdatePhase {
+  match p {
+    updater::UpdatePhase::Checking => updater::UpdatePhase::Idle
+    updater::UpdatePhase::Available => updater::UpdatePhase::Idle
+    updater::UpdatePhase::Downloading => updater::UpdatePhase::Idle
+    updater::UpdatePhase::Verifying => updater::UpdatePhase::Idle
+    updater::UpdatePhase::Failed => updater::UpdatePhase::Idle
+    _ => p
+  }
+}
+
+struct UpdaterState {
+  pub schema_version : Int
+  pub phase : updater::UpdatePhase
+  pub current_build : Int64
+  pub previous_build : Int64
+  pub pending_build : Int64
+  pub trial_build : Int64
+  pub trial_nonce : String
+  pub trial_pid : Int64
+  pub trial_attempts : Int
+  pub max_trial_attempts : Int
+  pub staged_path : String
+  pub staged_sha256 : String
+  pub backup_path : String
+  pub target_path : String
+  pub bad_builds : Array[Int64]
+  pub last_error : String
+  pub updated_at : Int64
+}
+
+enum TrialDecision {
+  Retry(UpdaterState)
+  Rollback(UpdaterState)
+}
+
+/// Sanitize diagnostic/path text into guaranteed-valid UTF-8 before JSON serialization
+/// so malformed bytes from OS error strings can never abort WAL persistence.
+fn sanitize_json_text(s : String) -> String {
+  let raw = s.to_bytes()
+  let n = raw.length()
+  let sb = StringBuilder::new()
+  let mut i = 0
+  while i < n {
+    let b0 = raw[i].to_int() & 0xFF
+    if b0 < 0x80 {
+      if b0 == 0 {
+        sb.write_char('?')
+      } else {
+        sb.write_byte(raw[i])
+      }
+      i = i + 1
+    } else if b0 >= 0xC2 && b0 <= 0xDF && i + 1 < n {
+      let b1 = raw[i + 1].to_int() & 0xFF
+      if (b1 & 0xC0) == 0x80 {
+        sb.write_byte(raw[i])
+        sb.write_byte(raw[i + 1])
+        i = i + 2
+      } else {
+        sb.write_char('?')
+        i = i + 1
+      }
+    } else if b0 >= 0xE0 && b0 <= 0xEF && i + 2 < n {
+      let b1 = raw[i + 1].to_int() & 0xFF
+      let b2 = raw[i + 2].to_int() & 0xFF
+      let ok1 = if b0 == 0xE0 {
+        b1 >= 0xA0 && b1 <= 0xBF
+      } else if b0 == 0xED {
+        b1 >= 0x80 && b1 <= 0x9F
+      } else {
+        (b1 & 0xC0) == 0x80
+      }
+      if ok1 && (b2 & 0xC0) == 0x80 {
+        sb.write_byte(raw[i])
+        sb.write_byte(raw[i + 1])
+        sb.write_byte(raw[i + 2])
+        i = i + 3
+      } else {
+        sb.write_char('?')
+        i = i + 1
+      }
+    } else if b0 >= 0xF0 && b0 <= 0xF4 && i + 3 < n {
+      let b1 = raw[i + 1].to_int() & 0xFF
+      let b2 = raw[i + 2].to_int() & 0xFF
+      let b3 = raw[i + 3].to_int() & 0xFF
+      let ok1 = if b0 == 0xF0 {
+        b1 >= 0x90 && b1 <= 0xBF
+      } else if b0 == 0xF4 {
+        b1 >= 0x80 && b1 <= 0x8F
+      } else {
+        (b1 & 0xC0) == 0x80
+      }
+      if ok1 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80 {
+        sb.write_byte(raw[i])
+        sb.write_byte(raw[i + 1])
+        sb.write_byte(raw[i + 2])
+        sb.write_byte(raw[i + 3])
+        i = i + 4
+      } else {
+        sb.write_char('?')
+        i = i + 1
+      }
+    } else {
+      sb.write_char('?')
+      i = i + 1
+    }
+  }
+  sb.to_string()
+}
+
+fn to_machine(s : UpdaterState) -> updater::UpdateMachine {
+  let low_sha = updater::ascii_lower(s.staged_sha256)
+  let eff_sha = if updater::is_sha256_hex(low_sha) {
+    low_sha
+  } else if s.pending_build > 0L {
+    UNSPECIFIED_SHA256
+  } else {
+    ""
+  }
+  let cand = if s.pending_build > 0L {
+    Some(
+      updater::SelectedArtifact::{
+        kind: "stillfail-updater",
+        channel: "",
+        target: "",
+        version: "0.0.0",
+        build: s.pending_build,
+        published_at: 0L,
+        download_file: "artifact",
+        download_sha256: eff_sha,
+        download_size: 1L,
+        target_sha256: eff_sha,
+        target_size: 1L,
+        is_delta: false,
+        from_version: "",
+        from_build: s.current_build,
+        full_file: "artifact",
+        full_sha256: eff_sha,
+        full_size: 1L,
+        raw: None,
+      },
+    )
+  } else {
+    None
+  }
+  updater::UpdateMachine::{
+    schema_version: updater::STATE_SCHEMA_VERSION,
+    phase: s.phase,
+    kind: "stillfail-updater",
+    channel: "",
+    target: "",
+    current_version: "0.0.0",
+    current_build: s.current_build,
+    previous_version: "",
+    previous_build: s.previous_build,
+    pending_build: s.pending_build,
+    trial_build: s.trial_build,
+    trial_nonce: s.trial_nonce,
+    trial_pid: s.trial_pid,
+    trial_attempts: s.trial_attempts,
+    max_trial_attempts: s.max_trial_attempts,
+    candidate: cand,
+    downloaded_bytes: 0L,
+    total_bytes: 0L,
+    staged_version: if s.pending_build > 0L { "0.0.0" } else { "" },
+    staged_build: s.pending_build,
+    staged_sha256: eff_sha,
+    staged_path: s.staged_path,
+    backup_path: s.backup_path,
+    target_path: s.target_path,
+    highest_seen_published_at: 0L,
+    highest_seen_build: s.current_build,
+    quarantined_versions: [],
+    bad_builds: s.bad_builds,
+    retry_count: 0,
+    max_retries: updater::DEFAULT_MAX_RETRIES,
+    last_error: s.last_error,
+    updated_at: s.updated_at,
+  }
+}
+
+fn from_machine(m : updater::UpdateMachine) -> UpdaterState {
+  let clean_sha = if m.staged_sha256 == UNSPECIFIED_SHA256 { "" } else { m.staged_sha256 }
+  UpdaterState::{
+    schema_version: STATE_SCHEMA_VERSION,
+    phase: v1_phase(m.phase),
+    current_build: m.current_build,
+    previous_build: m.previous_build,
+    pending_build: m.pending_build,
+    trial_build: m.trial_build,
+    trial_nonce: m.trial_nonce,
+    trial_pid: m.trial_pid,
+    trial_attempts: m.trial_attempts,
+    max_trial_attempts: m.max_trial_attempts,
+    staged_path: m.staged_path,
+    staged_sha256: clean_sha,
+    backup_path: m.backup_path,
+    target_path: m.target_path,
+    bad_builds: m.bad_builds,
+    last_error: m.last_error,
+    updated_at: m.updated_at,
+  }
+}
+
+fn map_machine_res(
+  r : Result[updater::UpdateMachine, updater::UpdaterError],
+) -> Result[UpdaterState, String] {
+  match r {
+    Ok(m) => Ok(from_machine(m))
+    Err(e) => Err(e.to_string())
+  }
+}
+
+fn initial_state(current_build : Int64, now_unix : Int64 = 0L) -> UpdaterState {
+  match
+  updater::UpdateMachine::new(
+    "stillfail-updater",
+    "0.0.0",
+    current_build=current_build,
+    now_unix=now_unix,
+  ) {
+    Ok(m) => from_machine(m)
+    Err(_) =>
+    UpdaterState::{
+      schema_version: STATE_SCHEMA_VERSION,
+      phase: updater::UpdatePhase::Idle,
+      current_build: current_build,
+      previous_build: 0L,
+      pending_build: 0L,
+      trial_build: 0L,
+      trial_nonce: "",
+      trial_pid: 0L,
+      trial_attempts: 0,
+      max_trial_attempts: DEFAULT_MAX_TRIAL_ATTEMPTS,
+      staged_path: "",
+      staged_sha256: "",
+      backup_path: "",
+      target_path: "",
+      bad_builds: [],
+      last_error: "",
+      updated_at: now_unix,
+    }
+  }
+}
+
+fn is_bad_build(s : UpdaterState, build : Int64) -> Bool {
+  updater::is_bad_build(to_machine(s), build)
+}
+
+fn mark_staged(
+  s : UpdaterState,
+  build : Int64,
+  staged_path : String,
+  now_unix : Int64,
+  allow_downgrade : Bool = false,
+  staged_sha256 : String = "",
+) -> Result[UpdaterState, String] {
+  let effective_sha = if staged_sha256.length() == 0 { UNSPECIFIED_SHA256 } else { staged_sha256 }
+  map_machine_res(
+    updater::mark_staged(
+      to_machine(s),
+      build,
+      staged_path,
+      now_unix,
+      allow_downgrade=allow_downgrade,
+      staged_sha256=effective_sha,
+    ),
+  )
+}
+
+fn begin_swap(
+  s : UpdaterState,
+  target_path : String,
+  backup_path : String,
+  now_unix : Int64,
+) -> Result[UpdaterState, String] {
+  map_machine_res(updater::begin_swap(to_machine(s), target_path, backup_path, now_unix))
+}
+
+fn enter_trial(
+  s : UpdaterState,
+  nonce : String,
+  now_unix : Int64,
+) -> Result[UpdaterState, String] {
+  map_machine_res(updater::enter_trial(to_machine(s), nonce, now_unix))
+}
+
+fn next_trial_attempt(
+  s : UpdaterState,
+  new_nonce : String,
+  reason : String,
+  now_unix : Int64,
+) -> TrialDecision {
+  match updater::next_trial_attempt(to_machine(s), new_nonce, reason, now_unix) {
+    updater::TrialDecision::Retry(m) => TrialDecision::Retry(from_machine(m))
+    updater::TrialDecision::Rollback(m) => TrialDecision::Rollback(from_machine(m))
+  }
+}
+
+fn confirm_health(
+  s : UpdaterState,
+  receipt : updater::HealthReceipt,
+  now_unix : Int64,
+) -> Result[UpdaterState, String] {
+  map_machine_res(updater::confirm_health(to_machine(s), receipt, now_unix))
+}
+
+fn set_trial_pid(s : UpdaterState, pid : Int64) -> UpdaterState {
+  from_machine(updater::set_trial_pid(to_machine(s), pid))
+}
+
+fn set_paths(s : UpdaterState, target_path : String, backup_path : String) -> UpdaterState {
+  UpdaterState::{
+    schema_version: s.schema_version,
+    phase: s.phase,
+    current_build: s.current_build,
+    previous_build: s.previous_build,
+    pending_build: s.pending_build,
+    trial_build: s.trial_build,
+    trial_nonce: s.trial_nonce,
+    trial_pid: s.trial_pid,
+    trial_attempts: s.trial_attempts,
+    max_trial_attempts: s.max_trial_attempts,
+    staged_path: s.staged_path,
+    staged_sha256: s.staged_sha256,
+    backup_path: backup_path,
+    target_path: target_path,
+    bad_builds: s.bad_builds,
+    last_error: s.last_error,
+    updated_at: s.updated_at,
+  }
+}
+
+fn begin_rollback(s : UpdaterState, reason : String, now_unix : Int64) -> UpdaterState {
+  from_machine(updater::begin_rollback(to_machine(s), reason, now_unix))
+}
+
+/// A trial whose build never ran, taken back to the swap that placed it: `recover` finds it as it finds a swap cut
+/// short, and puts the replaced build back without calling the new one bad.
+fn swap_undone(s : UpdaterState) -> UpdaterState {
+  UpdaterState::{
+    schema_version: s.schema_version,
+    phase: updater::UpdatePhase::Swapping,
+    current_build: s.current_build,
+    previous_build: s.previous_build,
+    pending_build: s.pending_build,
+    trial_build: s.trial_build,
+    trial_nonce: "",
+    trial_pid: 0L,
+    trial_attempts: s.trial_attempts,
+    max_trial_attempts: s.max_trial_attempts,
+    staged_path: s.staged_path,
+    staged_sha256: s.staged_sha256,
+    backup_path: s.backup_path,
+    target_path: s.target_path,
+    bad_builds: s.bad_builds,
+    last_error: s.last_error,
+    updated_at: s.updated_at,
+  }
+}
+
+fn finish_rollback(s : UpdaterState, reason : String, now_unix : Int64) -> UpdaterState {
+  from_machine(updater::finish_rollback(to_machine(s), reason, now_unix))
+}
+
+fn abort_swap_rollback(s : UpdaterState, reason : String, now_unix : Int64) -> UpdaterState {
+  from_machine(updater::abort_swap_rollback(to_machine(s), reason, now_unix))
+}
+
+fn clear_stage(s : UpdaterState, reason : String, now_unix : Int64) -> UpdaterState {
+  from_machine(updater::clear_stage(to_machine(s), reason, now_unix))
+}
+
+fn active_build(s : UpdaterState) -> Int64 {
+  updater::active_build(to_machine(s))
+}
+
+fn gc_deletable_builds(s : UpdaterState, installed_builds : Array[Int64]) -> Array[Int64] {
+  updater::gc_deletable_builds(to_machine(s), installed_builds)
+}
+
+fn decide_recovery(
+  s : UpdaterState,
+  target_exists : Bool,
+  staged_exists : Bool,
+  backup_exists : Bool,
+) -> updater::RecoveryAction {
+  updater::decide_recovery(to_machine(s), target_exists, staged_exists, backup_exists)
+}
+
+// ── Rollback-compatible v1 JSON serialization (never falls back to "{}") ──
+
+fn state_to_json(s : UpdaterState) -> base_codec::Json {
+  let bad_arr : Array[base_codec::Json] = []
+  for i in 0..<s.bad_builds.length() {
+    bad_arr.push(base_codec::json_int64(s.bad_builds[i]))
+  }
+  base_codec::json_obj([
+    ("schemaVersion", base_codec::json_int(STATE_SCHEMA_VERSION)),
+    ("phase", base_codec::json_str(s.phase.to_string())),
+    ("currentBuild", base_codec::json_int64(s.current_build)),
+    ("previousBuild", base_codec::json_int64(s.previous_build)),
+    ("pendingBuild", base_codec::json_int64(s.pending_build)),
+    ("trialBuild", base_codec::json_int64(s.trial_build)),
+    ("trialNonce", base_codec::json_str(sanitize_json_text(s.trial_nonce))),
+    ("trialPid", base_codec::json_int64(s.trial_pid)),
+    ("trialAttempts", base_codec::json_int(s.trial_attempts)),
+    ("maxTrialAttempts", base_codec::json_int(s.max_trial_attempts)),
+    ("stagedPath", base_codec::json_str(sanitize_json_text(s.staged_path))),
+    ("stagedSha256", base_codec::json_str(sanitize_json_text(s.staged_sha256))),
+    ("backupPath", base_codec::json_str(sanitize_json_text(s.backup_path))),
+    ("targetPath", base_codec::json_str(sanitize_json_text(s.target_path))),
+    ("badBuilds", base_codec::json_arr(bad_arr)),
+    ("lastError", base_codec::json_str(sanitize_json_text(s.last_error))),
+    ("updatedAt", base_codec::json_int64(s.updated_at)),
+  ])
+}
+
+fn state_to_json_string(s : UpdaterState) -> String {
+  base_codec::json_stringify(state_to_json(s))
+}
+
+/// Checked WAL serialization: guarantees rollback-compatible `schemaVersion: 1`
+/// JSON that round-trips cleanly and never silently returns `"{}"`.
+fn state_to_json_string_checked(s : UpdaterState) -> Result[String, String] {
+  let text = state_to_json_string(s)
+  if text.length() <= 2 {
+    return Err("refusing to serialize empty WAL state")
+  }
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) =>
+    if j_i64(j, "schemaVersion", 0L) == STATE_SCHEMA_VERSION.to_int64() &&
+    j_str(j, "phase") == s.phase.to_string() {
+      Ok(text)
+    } else {
+      Err("serialized WAL state failed schemaVersion/phase verification")
+    }
+    base_codec::JsonParseResult::Err(e) => Err("serialized WAL state is invalid JSON: " + e)
+  }
+}
+
+fn j_i64(j : base_codec::Json, key : String, def : Int64) -> Int64 {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => def
+  }
+}
+
+fn j_str(j : base_codec::Json, key : String) -> String {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn j_bad_builds(j : base_codec::Json) -> Array[Int64] {
+  let out : Array[Int64] = []
+  match base_codec::json_get(j, "badBuilds") {
+    Some(base_codec::Json::Arr(items)) => {
+      for i in 0..<items.length() {
+        match items[i] {
+          base_codec::Json::Num(n, _) => out.push(n.to_int64())
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn state_from_json_string(text : String) -> Result[UpdaterState, String] {
+  // Preserve legacy v1 `phase: "staged"` records (which lack v2 `candidate` metadata)
+  // while delegating all other v1/v2 WAL parsing and migration to `updater`.
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) =>
+    if j_i64(j, "schemaVersion", 0L) == 1L && j_str(j, "phase") == "staged" {
+      let cur = j_i64(j, "currentBuild", 0L)
+      let prev = j_i64(j, "previousBuild", 0L)
+      let pend = j_i64(j, "pendingBuild", 0L)
+      let sp = j_str(j, "stagedPath")
+      if pend <= 0L || sp.length() == 0 {
+        return Err("invalid v1 staged state")
+      }
+      return Ok(
+        UpdaterState::{
+          schema_version: STATE_SCHEMA_VERSION,
+          phase: updater::UpdatePhase::Staged,
+          current_build: cur,
+          previous_build: prev,
+          pending_build: pend,
+          trial_build: j_i64(j, "trialBuild", 0L),
+          trial_nonce: j_str(j, "trialNonce"),
+          trial_pid: j_i64(j, "trialPid", 0L),
+          trial_attempts: j_i64(j, "trialAttempts", 0L).to_int(),
+          max_trial_attempts: j_i64(
+            j,
+            "maxTrialAttempts",
+            DEFAULT_MAX_TRIAL_ATTEMPTS.to_int64(),
+          ).to_int(),
+          staged_path: sp,
+          staged_sha256: j_str(j, "stagedSha256"),
+          backup_path: j_str(j, "backupPath"),
+          target_path: j_str(j, "targetPath"),
+          bad_builds: j_bad_builds(j),
+          last_error: j_str(j, "lastError"),
+          updated_at: j_i64(j, "updatedAt", 0L),
+        },
+      )
+    }
+    base_codec::JsonParseResult::Err(_) => ()
+  }
+  map_machine_res(updater::machine_from_json_with_defaults(text, "stillfail-updater", "0.0.0"))
+}
+
+fn health_to_json_string(h : updater::HealthReceipt) -> String {
+  base_codec::json_stringify(
+    base_codec::json_obj([
+      ("build", base_codec::json_int64(h.build)),
+      ("pid", base_codec::json_int64(h.pid)),
+      ("nonce", base_codec::json_str(sanitize_json_text(h.nonce))),
+      ("recordedAt", base_codec::json_int64(h.recorded_at)),
+    ]),
+  )
+}
+
+fn health_to_json_string_checked(h : updater::HealthReceipt) -> Result[String, String] {
+  let text = health_to_json_string(h)
+  match updater::health_from_json_string(text) {
+    Ok(_) => Ok(text)
+    Err(e) => Err("serialized health receipt failed verification: " + e.to_string())
+  }
+}
+
+fn lkg_to_json_string(r : updater::LkgRecord) -> String {
+  base_codec::json_stringify(
+    base_codec::json_obj([
+      ("build", base_codec::json_int64(r.build)),
+      ("updatedAt", base_codec::json_int64(r.updated_at)),
+    ]),
+  )
+}
+
+fn lkg_to_json_string_checked(r : updater::LkgRecord) -> Result[String, String] {
+  let text = lkg_to_json_string(r)
+  match updater::lkg_from_json_string(text) {
+    Ok(_) => Ok(text)
+    Err(e) => Err("serialized LKG record failed verification: " + e.to_string())
+  }
+}

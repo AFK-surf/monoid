@@ -1,5 +1,7 @@
 import "base_codec"
+import "host_mesh"
 import "host_shim"
+import "host_upkeep"
 import "js_json"
 import "locate"
 import "parse_acp"
@@ -32,12 +34,6 @@ struct AcpProcess {
   mut owner : String
   // Whether a turn is opening its session or setting it up, its prompt not written yet: no next process could follow it.
   mut opening : Bool
-  // Whether this process was launched under `stillfail-station-pion agy-upstream-proxy` (never allowed to fall back to HTTP MCP).
-  mut proxied : Bool
-  // True when an adopted process's launched transport could not be confirmed from runner metadata (refuses HTTP MCP reopen).
-  mut transport_unknown : Bool
-  // Effective opt-in `agyFastReset` flag for this process (`Some(v)` from handover snapshot or first resolved launch).
-  mut fast_reset : Option[Bool]
   // Warm cross-turn and handover metadata for Devin/Grok (model families, current model/effort, live usage, windows).
   warm : AcpWarmMeta
   // Complete lines read in a prior chunk after an early turn return, not yet acknowledged to the runner.
@@ -55,24 +51,87 @@ struct AcpProcess {
 }
 
 fn AcpProcess::new(io : AgentIo, spec : station_drivers::DriverLaunchSpec, input : RunnerInput, state : AgyState, profile_id~ : String = "") -> AcpProcess {
-  let proxied = (spec.runtime is Agy) && spec.bridge_script.is_some()
   let rt = station_drivers::runtime_kind_to_str(spec.runtime)
   let warm = AcpWarmMeta::empty()
   warm.current_model = if spec.runtime is Devin && input.model != "" { devin_logical_model(input.model) } else { input.model }
   warm.current_effort = input.effort
-  AcpProcess::{io:io,scanner:BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),kept:KeptTranscript::new(input.profile_home,rt),state:state,session:"",generic_id:"",generic_caps:base_codec::json_null(),models:base_codec::json_null(),default_model:"",tools:"",owner:"",opening:false,proxied:proxied,transport_unknown:false,fast_reset:None,warm:warm,pending_lines:[],runtime:rt,profile_id:profile_id,sign_in_until:None,sign_in_opened_at:None,last_said:"",said_msg:"",said_in_msg:""}
+  AcpProcess::{io:io,scanner:BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),kept:KeptTranscript::new(input.profile_home,rt),state:state,session:"",generic_id:"",generic_caps:base_codec::json_null(),models:base_codec::json_null(),default_model:"",tools:"",owner:"",opening:false,warm:warm,pending_lines:[],runtime:rt,profile_id:profile_id,sign_in_until:None,sign_in_opened_at:None,last_said:"",said_msg:"",said_in_msg:""}
+}
+
+// Non-blocking in-process re-borrow for a borrowed Mistral Vibe runner whose `id_token` nears expiry during a turn
+// (or before a turn starts when remaining lease is below `min_ms`). Matches TS `vibe.ts` `#refreshLentInPlace`:
+// - if the returned expiry does not advance past `max(prev_until, now) + lead_ms`, back off 30 s to avoid spinning;
+// - if the host reports `LOGIN_OVER`, stop retrying for this turn; `before_turn=true` clears the flag on the next turn
+//   so a still-live borrowed process recovers after the host signs back in.
+fn AcpProcess::maybe_renew_vibe_live(self : AcpProcess, w : Option[World], profile_home : String, before_turn~ : Bool = false) -> Unit {
+  if self.runtime != "vibe" || self.profile_id == "" { return }
+  if before_turn {
+    self.warm.vibe_login_over = false
+    self.warm.vibe_renew_retry_at = 0L
+  }
+  if self.warm.vibe_login_over { return }
+  let share = match self.warm.vibe_share { Some(sh) => sh; None => return }
+  let now = match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() }
+  let disk_tokens = match w {
+    Some(world) => vibe_read_oidc_tokens(world, profile_home + "/vibe/home/oidc_tokens.json")
+    None => None
+  }
+  let th = match disk_tokens { Some(t) => host_upkeep::vibe_thresholds(t); None => host_upkeep::vibe_thresholds(base_codec::json_null()) }
+  let prev_until = match self.sign_in_until { Some(u) => u; None => 0L }
+  match self.warm.vibe_renew_replies {
+    Some(q) => match q.try_recv() {
+      Ok(Some(rep)) => match rep.result {
+        Ok(ans) => {
+          self.warm.vibe_renew_inflight = false
+          let disk_until = match disk_tokens { Some(t) => vibe_tokens_exp_ms(t); None => 0L }
+          let ans_until = json_int64_field(ans.json(), "expiresAt")
+          let next_until = if disk_until > 0L { disk_until } else { ans_until }
+          let floor = if prev_until > now { prev_until } else { now }
+          if next_until > floor + th.live_lead_ms {
+            self.sign_in_until = Some(next_until)
+          } else {
+            self.warm.vibe_renew_retry_at = now + 30000L
+          }
+        }
+        Err(e) => {
+          self.warm.vibe_renew_inflight = false
+          if e.contains(host_upkeep::HOST_LOGIN_EXPIRED_PREFIX) {
+            self.warm.vibe_login_over = true
+          } else {
+            self.warm.vibe_renew_retry_at = now + 30000L
+          }
+        }
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  if self.warm.vibe_login_over || self.warm.vibe_renew_inflight || now < self.warm.vibe_renew_retry_at { return }
+  let until = match self.sign_in_until { Some(u) if u > 0L => u; _ => return }
+  let trigger_ms = if before_turn { th.min_ms } else { th.live_lead_ms }
+  if until - now > trigger_ms { return }
+  let q = match self.warm.vibe_renew_replies {
+    Some(existing) => existing
+    None => { let created = host_mesh::ReplyQueue::new(4); self.warm.vibe_renew_replies = Some(created); created }
+  }
+  let reply = host_mesh::Reply::{ queue: q, token: 1L, wake: 0L }
+  if share.send(host_upkeep::ShareMsg::Lend(self.profile_id, self.warm.vibe_ws, "", reply)) {
+    self.warm.vibe_renew_inflight = true
+  } else {
+    self.warm.vibe_renew_retry_at = now + 30000L
+  }
 }
 
 // Forward a live ACP step through `bridge_emit_live` with the current run's secret redaction list.
 fn acp_emit_live(input : RunnerInput, secrets : Array[String]) -> (String) -> Unit {
-  fn(ev : String) -> Unit { let _ = bridge_emit_live(input,ev,secrets) }
+  fn(ev : String) -> Unit { bridge_emit_live(input,ev,secrets) }
 }
 
 // One turn of an ACP runtime (acp.ts: Antigravity CLI, Devin, Hermes Agent, Kiro, Grok Build), its process started for
 // it: `initialize` (what the runtime asks then: acp_runtimes.pion `initialized`), `session/load` of the session it
 // keeps or `session/new`, what it runs with (`opened`), then the prompt, ended by its answer.
-fn acp_turn(w : World, child : proc::Child, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken) -> Result[Unit,String] {
-  let p = AcpProcess::new(child_io(w,child,100,stop),spec,input,agy_state(spec,input.data,input.key)?)
+fn acp_turn(w : World, child : proc::Child, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken, profile_id : String) -> Result[Unit,String] {
+  let p = AcpProcess::new(child_io(w,child,100,stop),spec,input,agy_state(spec,input.data,input.key)?,profile_id=profile_id)
   let result = acp_exchange(Some(w),p,spec,prompt,input,stop)
   match result { Err(e) => p.kept.cut_short(host_runtime::cancelled(stop) || host_runtime::cancelled(input.stop),e,on_live=acp_emit_live(input,AcpRun::of(spec,input).secrets)); Ok(_) => () }
   p.state.close(w)
@@ -97,7 +156,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     p.last_said = ""
     p.said_in_msg = ""
     p.warm.silent_since_wall_ms = None
-    p.state.reset_proxy_rearms()
+    p.maybe_renew_vibe_live(w, input.profile_home, before_turn=true)
   }
   let eff_skills : Option[String] = match skills_dir {
     Some(_) => skills_dir
@@ -105,7 +164,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
   }
   let run = AcpRun::of(spec,input)
   // (fx's context as its last call left it: fx.ts keeps it with the session)
-  if spec.runtime is Fx || spec.runtime is Acp { run.context[0] = p.warm.fx_context[0]; run.context[1] = p.warm.fx_context[1] }
+  if spec.runtime is Fx || spec.runtime is Vibe || spec.runtime is Acp { run.context[0] = p.warm.fx_context[0]; run.context[1] = p.warm.fx_context[1] }
   run.agy_retry_experiments = retry_open && p.session == ""
   if p.session != "" {
     if p.warm.current_model != "" && (run.model == "" || spec.runtime is Acp) { run.model = p.warm.current_model }
@@ -114,7 +173,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
       if p.warm.current_model != "" { run.model = p.warm.current_model }
     }
   }
-  let said = if prompt == "" { "" } else { prompt_text(UserInput::from_json(prompt)?.message) }
+  let mut said = if prompt == "" { "" } else { prompt_text(UserInput::from_json(prompt)?.message) }
   let state = p.state
   let kept = p.kept
   let init = [("protocolVersion",base_codec::json_int(1)),("clientCapabilities",base_codec::json_obj([])),("clientInfo",base_codec::json_obj([("name",base_codec::json_str("still.fail")),("version",base_codec::json_str("1"))]))]
@@ -130,17 +189,13 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     if p.warm.generic_instructions_hash == run.fx_hash { run.fx_due = p.warm.generic_instructions_due }
     else { run.fx_named(kept.sid,false) }
   }
-  let o = AcpOpening::{stage:0,waiting:acp_ask("init","initialize",base_codec::json_obj(init)),asks:[],sent:0,session:resume,loading:false,publish_id:false,retried:(spec.runtime is Acp && p.session == "" && input.resume != "" && resume == ""),prompt_id:""}
+  let o = AcpOpening::{stage:0,waiting:acp_ask("init","initialize",base_codec::json_obj(init)),asks:[],sent:0,session:resume,loading:false,publish_id:false,retried:(spec.runtime is Acp && p.session == "" && input.resume != "" && resume == ""),prompt_id:"",written:false}
   if prompt != "" { p.opening = true }
   if p.session == "" {
     o.send(p.io,o.waiting)?
   } else if prompt != "" && p.tools != "" && p.tools != input.mcp_url {
     // (the station's tools told elsewhere since it opened, a station of another port taking it up: its session opened
-    // again on this process with the tools as they are now, a new one where it will not load; never hand an HTTP URL
-    // to a proxied or unknown-transport Antigravity process)
-    if (p.proxied || p.transport_unknown) && (spec.bridge_script.is_none() || !station_drivers::acp_mcp_all_unix(spec.mcp_config_json.unwrap_or(""))) {
-      return Err("proxied Antigravity process cannot fall back to HTTP MCP")
-    }
+    // again on this process with the tools as they are now, a new one where it will not load)
     if spec.runtime is Acp && p.generic_caps is Null { return Err("ACP MCP address changed; reopen the harness") }
     o.stage = 1
     o.session = p.session
@@ -149,7 +204,14 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     o.stage = 3
     o.session = p.session
     // (another model or thinking level asked since: set in the running process first, agy.ts/devin.ts/grok.ts `retune`)
-    for ask in acp_retune(run,p)? { o.asks.push(ask) }
+    let retune_asks = match acp_retune(run,p) {
+      Ok(asks) => asks
+      Err(e) => {
+        if e == "model_unsupported" && fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::ModelUnsupported }
+        return Err(e)
+      }
+    }
+    for ask in retune_asks { o.asks.push(ask) }
     o.next(w,p,spec,run,input,said,skills_dir=eff_skills)?
   } else {
     // (followed: the answer of the request the turn under way is owned by, acp.ts `handed`, else of whichever prompt)
@@ -160,38 +222,21 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     kept.session.turn.busy = true
     if spec.runtime is Devin { devin_seed_usage(run, p, kept)? }
   }
-  // (Antigravity CLI on a profile with `agyFastReset`: a 4-minute silent-turn watchdog whose stall reopens the process
-  // and goes on, backgrounded calls re-arming it; every other ACP turn keeps the 15-minute ceiling, agy.ts `stallMs`,
-  // `autoReopenOnStall`, `backgroundCallsRearmStall`)
-  let agy_fast_reset = if spec.runtime is Agy {
-    match p.fast_reset {
-      Some(v) => v
-      None => {
-        let resolved = match w {
-          Some(world) => {
-            let cfg = disk_json(world, input.data + "/config.json").unwrap_or(base_codec::json_null())
-            agy_fast_reset_for_home(cfg, input.data, input.profile_home).unwrap_or(p.proxied)
-          }
-          None => p.proxied
-        }
-        p.fast_reset = Some(resolved)
-        resolved
-      }
-    }
-  } else {
-    false
-  }
-  let stall = station_drivers::AcpTurnGuard::for_fast_reset(spec.runtime, agy_fast_reset)
-  // (whether the model said anything or called a tool in this turn: a stalled one that did not is given its prompt
-  // again, sessions_actors `stall_resend`)
-  let mut heard = prompt == ""
-  // (whether a call of its ended in this turn: progress, a stall after it the first in a row again)
-  let mut tooled = false
+  let work = p.warm.grok_work
+  if prompt != "" { work.prompted() }
+  let stall = station_drivers::AcpTurnGuard::new(spec.runtime)
   stall.stop.busy = true
-  if p.proxied { state.seed_proxy_reset() }
   let wall_now = match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() }
   acp_seed_and_arm_turn_guard(spec, p, stall, prompt == "", wall_now, clock_monotonic_us() / 1000L)
-  let pending_interjects : Map[String, Bool] = Map::new()
+  work.heard_at = clock_monotonic_us() / 1000L
+  // (commands moved go on in silence: no stall)
+  if work.moved.length() > 0 { stall.background_count = work.moved.length(); stall.stop_stall() }
+  let pending_interjects : Map[String, Int] = Map::new()
+  let pending_vibe_steers = vibe_init_pending_steers(p, prompt)
+  let agy_queued_steers : Array[String] = []
+  // (each written into this turn: said again where the turn is, in a new conversation)
+  let agy_steered : Array[String] = []
+  let agy_pending_read : Array[Bool] = [false]
   let mut asked_stop = -1L
   if prompt == "" && p.warm.aborting {
     let elapsed = if p.warm.asked_stop_wall_ms > 0L {
@@ -211,7 +256,8 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         return Err("agent stopped")
       }
     } else if host_runtime::cancelled(input.stop) {
-      if o.stage < 4 || o.session == "" { return Err("agent stopped") }
+      // (a turn that only waits on commands it moved has no prompt to cancel: they end with their process)
+      if o.stage < 4 || o.session == "" || work.answered { return Err("agent stopped") }
       asked_stop = clock_monotonic_us() / 1000L
       p.warm.aborting = true
       p.warm.asked_stop_wall_ms = host_shim::wall_ms()
@@ -221,63 +267,56 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
       let cancel_frame = base_codec::json_stringify(base_codec::json_obj([("jsonrpc",base_codec::json_str("2.0")),("method",base_codec::json_str("session/cancel")),("params",base_codec::json_obj([("sessionId",base_codec::json_str(o.session))]))])) + "\n"
       (p.io.write)(cancel_frame)?
     }
-    if asked_stop < 0L && o.stage == 4 && o.session != "" && (spec.runtime is Devin || spec.runtime is Agy || spec.runtime is Grok) {
-      match input.inbox.receive() {
-        Some(raw_steer) => {
-          let steer_text = match bridge_prompt_text(raw_steer) { Ok(t) => t; Err(_) => raw_steer }
-          let sid = acp_new_id("steer")
-          if spec.runtime is Grok {
-            acp_call(p.io,sid,"_x.ai/interject",base_codec::json_obj([("sessionId",base_codec::json_str(o.session)),("text",base_codec::json_str(steer_text))]))?
-            pending_interjects.set(sid,true)
-          } else {
-            let take_over = spec.runtime is Agy
-            if take_over {
-              match eff_skills {
-                Some(sd) => refresh_agy_skill_links(spec.cwd, Some(sd))
-                None => ()
-              }
-            }
-            kept.write_events(
-              kept.session.injected(js_json::utf16_units(sid),take_over,js_json::utf16_units(steer_text)),
-              on_live=acp_emit_live(input,run.secrets),
-            )
-            acp_call(p.io,sid,"session/prompt",base_codec::json_obj([("sessionId",base_codec::json_str(o.session)),("prompt",base_codec::json_arr([base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(run.prompt_text(steer_text)))])]))]))?
-            if take_over {
-              o.waiting = acp_ask(sid,"session/prompt",base_codec::json_null())
-              o.prompt_id = sid
-              p.owner = sid
-            }
-            p.last_said = ""
-            acp_sync_terminal_notice(spec, p, stall)
-            let _ = stall.arm_stall(clock_monotonic_us()/1000L)
-            p.warm.silent_since_wall_ms = if stall.stall_deadline_at.is_some() {
-              Some(match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() })
+    if asked_stop < 0L && o.stage == 4 && o.session != "" && (spec.runtime is Devin || spec.runtime is Agy || spec.runtime is Grok || spec.runtime is Vibe) {
+      if spec.runtime is Agy {
+        agy_drain_and_steer(w, p, spec, run, input, o, stall, eff_skills, agy_queued_steers, agy_pending_read, agy_steered)?
+      } else {
+        match input.inbox.receive() {
+          Some(raw) => {
+            let (seq, raw_steer) = unpack_steer(raw)
+            let steer_text = match bridge_prompt_text(raw_steer) { Ok(t) => t; Err(_) => raw_steer }
+            if spec.runtime is Vibe {
+              vibe_send_steer(p, o.session, steer_text, pending_vibe_steers, seq)?
+            } else if spec.runtime is Grok {
+              let sid = acp_new_id("steer")
+              acp_call(p.io,sid,"_x.ai/interject",base_codec::json_obj([("sessionId",base_codec::json_str(o.session)),("text",base_codec::json_str(steer_text))]))?
+              pending_interjects.set(sid,seq)
             } else {
-              None
+              let sid = acp_new_id("steer")
+              kept.write_events(
+                kept.session.injected(js_json::utf16_units(sid),false,js_json::utf16_units(steer_text)),
+                on_live=acp_emit_live(input,run.secrets),
+              )
+              acp_call(p.io,sid,"session/prompt",base_codec::json_obj([("sessionId",base_codec::json_str(o.session)),("prompt",base_codec::json_arr([base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(run.prompt_text(steer_text)))])]))]))?
+              p.last_said = ""
+              acp_sync_terminal_notice(spec, p, stall)
+              let _ = stall.arm_stall(clock_monotonic_us()/1000L)
+              p.warm.silent_since_wall_ms = if stall.stall_deadline_at.is_some() {
+                Some(match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() })
+              } else {
+                None
+              }
+              if !input.receipt(seq, BatchReceipt::Wrote) { return Err("station stopped") }
+              let _ = input.receipt(seq, BatchReceipt::Through)
             }
-            if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
-            let _ = input.report(Request::Read(input.key,input.turn))
           }
+          None => ()
         }
-        None => ()
       }
+    }
+    if spec.runtime is Grok && asked_stop < 0L && o.stage == 4 {
+      if work.over(clock_monotonic_us() / 1000L) && pending_interjects.length() == 0 {
+        kept.heard(grok_answer(o.waiting.id),fn() -> Unit { () },on_live=acp_emit_live(input,run.secrets))
+        p.turn_over(stall)
+        work.answered = false
+        return Ok(())
+      }
+      grok_move_commands(w,p,input.data)?
     }
     if state.fd>=0 && host_agy_changed(state.fd)>0 {
       state.sync(match w { Some(world) => clock_now_ms(world); None => 0L })
-      if p.proxied {
-        if stall.is_passive_bg_wait() {
-          state.seed_proxy_reset()
-        } else if state.check_proxy_reset() {
-          acp_sync_terminal_notice(spec, p, stall)
-          let _ = stall.arm_stall(clock_monotonic_us()/1000L)
-          p.warm.silent_since_wall_ms = if stall.stall_deadline_at.is_some() {
-            Some(match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() })
-          } else {
-            None
-          }
-        }
-      }
     }
+    p.maybe_renew_vibe_live(w, input.profile_home)
     if asked_stop < 0L {
       match stall.tick(clock_monotonic_us()/1000L) {
         Some(why) => {
@@ -290,7 +329,8 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
               None => ()
             }
           }
-          return Err(acp_stalled(stall, why, heard, tooled=tooled))
+          if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Silent }
+          return Err(acp_stalled(stall, why))
         }
         None => ()
       }
@@ -307,6 +347,20 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           ls
         }
         ErrorStream(_) | Idle => continue
+        Exited(detail) => {
+          if spec.runtime is Agy && o.stage < 4 {
+            match acp_agy_unopened(w, run) { Some(msg) => return Err(msg); None => () }
+          }
+          if asked_stop < 0L && spec.runtime is Agy {
+            match acp_agy_terminal_error(w, p, fail_kind, on_exit=true) {
+              Some(msg) => return Err(msg)
+              None => ()
+            }
+          }
+          if asked_stop >= 0L || host_runtime::cancelled(stop) { return Err("agent stopped") }
+          if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Exited }
+          return Err(if detail != "" { ACP_EXITED + " (" + detail + ")" } else { ACP_EXITED })
+        }
         Closed => {
           if spec.runtime is Agy && o.stage < 4 {
             match acp_agy_unopened(w, run) { Some(msg) => return Err(msg); None => () }
@@ -317,7 +371,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
               None => ()
             }
           }
-          return Err("ACP agent disconnected")
+          return Err(ACP_LINE_LOST)
         }
       }
     }
@@ -346,6 +400,8 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
             Str(id) if method == "" => {
               if pending_interjects.contains(id) {
                 let _ = pending_interjects.remove(id)
+              } else if pending_vibe_steers.contains(id) {
+                vibe_handle_steer_skipped(p, input, id, asked_stop, pending_vibe_steers)
               } else if o.expects(id) {
                 finish_chunk(idx,acked)
                 return Err("other: oversized ACP reply")
@@ -365,7 +421,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           (o.stage < 4 && (o.stage < 2 || field(up,"sessionUpdate") != "config_option_update"))) { continue }
         acp_track_last_said(p, frame, o.session, o.stage)
         // (Kiro's config options said anew, its snapshot's: kiro.ts `heard`, `absorb`)
-        if (spec.runtime is Kiro || spec.runtime is Fx || spec.runtime is Acp) && field(up,"sessionUpdate") == "config_option_update" {
+        if (spec.runtime is Kiro || spec.runtime is Fx || spec.runtime is Vibe || spec.runtime is Acp) && field(up,"sessionUpdate") == "config_option_update" {
           match prop(up,"configOptions") { Arr(_) => p.warm.config_options = prop(up,"configOptions"); _ => () }
         }
         if spec.runtime is Devin && field(up,"sessionUpdate") == "config_option_update" {
@@ -381,7 +437,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         }
         run.updated(kept,params,o.session,o.prompt_id)
         if spec.runtime is Acp && run.model != "" { p.warm.current_model = run.model }
-        if spec.runtime is Fx || spec.runtime is Acp {
+        if spec.runtime is Fx || spec.runtime is Vibe || spec.runtime is Acp {
           if run.context[0] > 0 { p.warm.fx_context[0] = run.context[0] }
           if run.context[1] > 0 { p.warm.fx_context[1] = run.context[1] }
         }
@@ -391,20 +447,26 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
       }
       let pid = o.prompt_id
       let sid = o.session
+      if spec.runtime is Grok && o.stage == 4 {
+        work.heard(frame,sid,clock_monotonic_us()/1000L)
+        stall.background_count = work.moved.length()
+        if asked_stop < 0L && work.holds(frame,o.waiting.id,clock_monotonic_us()/1000L) {
+          run.answered(kept,pid,frame,sid)
+          acp_stall_on_frame(stall,frame,o.session,o.stage,clock_monotonic_us()/1000L)
+          continue
+        }
+      }
       kept.heard(raw.to_string(),fn() -> Unit { run.answered(kept,pid,frame,sid) },on_live=acp_emit_live(input,run.secrets),on_tools_lost=fn(why : String) -> Unit { let _ = input.report(Request::ToolsLost(input.key,input.turn,why)) })
-      if p.proxied { state.reset_proxy_rearms() }
+      if spec.runtime is Agy && agy_pending_read[0] && kept.session.turn.steering.length() == 0 {
+        agy_pending_read[0] = false
+        let _ = input.report(Request::Read(input.key,input.turn))
+      }
       acp_sync_terminal_notice(spec, p, stall)
-      acp_stall_on_frame(stall,frame,o.session,o.stage,o.waiting.id,clock_monotonic_us()/1000L)
+      acp_stall_on_frame(stall,frame,o.session,o.stage,clock_monotonic_us()/1000L)
       p.warm.silent_since_wall_ms = if stall.stall_deadline_at.is_some() {
         Some(match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() })
       } else {
         None
-      }
-      if o.stage == 4 && method == "session/update" {
-        heard = true
-        let up = prop(prop(frame,"params"),"update")
-        let call = field(up,"sessionUpdate")
-        if (call == "tool_call" || call == "tool_call_update") && (field(up,"status") == "completed" || field(up,"status") == "failed") { tooled = true }
       }
       if method != "" {
         if method == "session/update" {
@@ -414,6 +476,8 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           let active = o.stage == 4 && p.owner != "" && asked_stop < 0L && field(params,"sessionId") == o.session
           let options = if spec.runtime is Acp && !active { base_codec::json_null() } else { prop(params,"options") }
           (p.io.write)(base_codec::json_stringify(acp_permit(prop(frame,"id"),options,strict=spec.runtime is Acp))+"\n")?
+        } else if spec.runtime is Vibe && method == "_monoid/steered" && matches_null(prop(frame,"id")) {
+          vibe_handle_steered_notif(p, input, frame, o.session, o.stage, asked_stop, pending_vibe_steers)
         } else if !matches_null(prop(frame,"id")) {
           // (what it asks of its own, a question or a plan to approve, is answered in the chat: acp.ts)
           (p.io.write)(unsupported_rpc(prop(frame,"id"),message=method+" is not supported"))?
@@ -422,19 +486,36 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
       }
       match prop(frame,"id") {
         Str(id) if pending_interjects.contains(id) => {
+          let seq = pending_interjects[id]
           let _ = pending_interjects.remove(id)
           if matches_null(prop(frame,"error")) && !matches_null(prop(frame,"result")) {
-            if !input.report(Request::Written(input.key,input.turn)) { finish_chunk(idx,acked); return Err("station stopped") }
-            let _ = input.report(Request::Read(input.key,input.turn))
+            work.took_message(clock_monotonic_us()/1000L)
+            if !input.receipt(seq, BatchReceipt::Wrote) { finish_chunk(idx,acked); return Err("station stopped") }
+            let _ = input.receipt(seq, BatchReceipt::Through)
+          }
+          continue
+        }
+        Str(id) if pending_vibe_steers.contains(id) => {
+          match vibe_handle_steer_reply(p, kept, run, input, id, frame, asked_stop, pending_vibe_steers) {
+            Ok(_) => ()
+            Err(e) => { finish_chunk(idx, acked); return Err(e) }
           }
           continue
         }
         Str(id) if o.expects(id) => ()
-        _ => continue
+        _ => {
+          if spec.runtime is Agy && asked_stop < 0L && o.stage == 4 && agy_queued_steers.length() > 0 && kept.session.turn.steering.length() == 0 && idx + 1 < lines.length() {
+            finish_chunk(idx,acked)
+            acked = 0L
+            break
+          }
+          continue
+        }
       }
       let res = prop(frame,"result")
       if !matches_null(prop(frame,"error")) {
         if o.stage == 4 && asked_stop >= 0L {
+          if spec.runtime is Grok && work.keeps_running() { finish_chunk(idx,acked); return Err("agent stopped") }
           p.owner = ""
           p.warm.aborting = false
           p.warm.asked_stop_wall_ms = 0L
@@ -463,7 +544,8 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
             continue
           }
         }
-        if !(spec.runtime is Acp) && o.stage == 2 && o.loading && !o.retried {
+        // (one that failed for a cause of its own, a sign-in or the network, is kept: the turn fails and the next loads it)
+        if !(spec.runtime is Acp) && o.stage == 2 && o.loading && !o.retried && !station_drivers::is_non_session_open_error(acp_refusal(run,o.waiting.method,prop(frame,"error"))) {
           o.retried = true
           o.session = ""
           o.loading = false
@@ -471,7 +553,24 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           continue
         }
         let refused = acp_refusal(run,o.waiting.method,prop(frame,"error"))
-        if o.waiting.method == "session/set_model" && acp_is_model_unsupported(refused) {
+        // (a conversation its CLI loads and yet has no trajectory of, agy.ts `noteLost`: the same words again in a new one,
+        // with every message its turn was given since; not for a turn that said its state, actor_run_turn.pion)
+        if spec.runtime is Agy && o.stage == 4 && said != "" && !o.retried && agy_trajectory_lost(refused) && !turn_declared_on_disk(input.data,input.turn) {
+          for t in agy_steered { said = said + "\n\n" + t }
+          agy_steered.clear()
+          kept.session.turn.steering.clear()
+          p.session = ""
+          p.owner = ""
+          p.opening = true
+          o.retried = true
+          o.stage = 2
+          o.loading = false
+          o.session = ""
+          o.send(p.io,acp_ask("open","session/new",acp_opening(spec,run,"",false)))?
+          continue
+        }
+        if o.waiting.sets_model && acp_is_model_unsupported(refused) {
+          if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::ModelUnsupported }
           finish_chunk(idx,acked)
           return Err("model_unsupported")
         }
@@ -500,7 +599,21 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         if !(spec.runtime is Acp) || !o.loading { o.session = optional(field(res,"sessionId")).unwrap_or(o.session) }
         if !run.session_valid(o.session) { finish_chunk(idx,acked); return Err("invalid ACP session id") }
         // (what it runs on checked before the session id is kept anywhere: agy.ts `ready` AgyNoCatalog)
-        for ask in run.opened(o.session,res)? { o.asks.push(ask) }
+        let opened_asks = match run.opened(o.session,res,caps=p.generic_caps) {
+          Ok(asks) => asks
+          Err(e) => {
+            if spec.runtime is Agy && e == AGY_NO_CATALOG_ERR {
+              match acp_agy_unopened(w, run) {
+                Some(msg) => { finish_chunk(idx,acked); return Err(msg) }
+                None => ()
+              }
+            }
+            if e == "model_unsupported" && fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::ModelUnsupported }
+            finish_chunk(idx,acked)
+            return Err(e)
+          }
+        }
+        for ask in opened_asks { o.asks.push(ask) }
         p.opened_on(res)
         if spec.runtime is Acp {
           if o.loading { take_generic_transcript(kept,p.generic_id,o.session)? }
@@ -523,11 +636,12 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         state.tracker.session_id = o.session
         state.sync(match w { Some(world) => clock_now_ms(world); None => 0L })
         o.publish_id = !o.loading
+        let _ = input.report(Request::AgentOpening(input.key, if o.loading { "load" } else { "new" }))
         if o.loading && !input.report(Request::RuntimeId(input.key,input.turn,if spec.runtime is Acp { p.generic_id } else { o.session })) { finish_chunk(idx,acked); return Err("station stopped") }
         o.stage = 3
       } else if o.stage == 3 {
         p.answered(o.waiting)
-        match prop(res,"configOptions") { Arr(_) if spec.runtime is Kiro || spec.runtime is Fx || spec.runtime is Acp => p.warm.config_options = prop(res,"configOptions"); _ => () }
+        match prop(res,"configOptions") { Arr(_) if spec.runtime is Kiro || spec.runtime is Fx || spec.runtime is Vibe || spec.runtime is Acp => p.warm.config_options = prop(res,"configOptions"); _ => () }
         for ask in run.followed(o.waiting,res,o.session) { o.asks.push(ask) }
         if spec.runtime is Acp && run.model != "" { p.warm.current_model = run.model }
       } else if o.stage == 4 {
@@ -543,14 +657,18 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           p.warm.devin_usage = None
           continue
         }
-        p.owner = ""
-        p.warm.aborting = false
-        p.warm.asked_stop_wall_ms = 0L
-        p.warm.silent_since_wall_ms = None
-        state.reset_proxy_rearms()
-        p.warm.devin_usage = None
-        stall.on_turn_ended()
+        if spec.runtime is Agy && asked_stop < 0L && agy_sync_promoted_owner(p, o) {
+          if agy_queued_steers.length() > 0 && kept.session.turn.steering.length() == 0 && idx + 1 < lines.length() {
+            finish_chunk(idx,acked)
+            acked = 0L
+            break
+          }
+          continue
+        }
+        p.turn_over(stall)
         finish_chunk(idx,acked)
+        // (stopped with commands of its own in the background: they end with its process)
+        if spec.runtime is Grok && asked_stop >= 0L && work.keeps_running() { return Err("agent stopped") }
         match stop_reason {
           "end_turn" => {
             if spec.runtime is Agy {
@@ -559,7 +677,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
                 None => ()
               }
             }
-            return match w { Some(world) => state.wait_idle(world,input,stop,p.io.pid); None => Ok(()) }
+            return match w { Some(world) => { state.sync(clock_now_ms(world)); Ok(()) }; None => Ok(()) }
           }
           "cancelled" => return if asked_stop >= 0L { Ok(()) } else { Err("agent interrupted the ACP turn") }
           "refusal" => {
@@ -584,42 +702,22 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
   Err("agent stopped")
 }
 
-// Resolve a profile's opt-in `agyFastReset` setting from `config.json` by its resolved `profile_home`.
-fn agy_fast_reset_for_home(cfg : base_codec::Json, data : String, profile_home : String) -> Option[Bool] {
-  if profile_home == "" { return None }
-  match prop(cfg, "profiles") {
-    Arr(xs) => {
-      for j in xs {
-        let rt = field(j, "runtime")
-        if rt != "" && rt != "agy" { continue }
-        let raw_home = field(j, "home")
-        if raw_home == "" { continue }
-        let resolved = if raw_home.starts_with("/") || data == "" { raw_home } else { data + "/" + raw_home }
-        if resolved == profile_home {
-          return Some(prop(j, "agyFastReset") is Bool(true))
-        }
-      }
-    }
-    _ => ()
-  }
-  None
-}
-
-// Whether an ACP content block carries non-empty text (parse_acp `acp_text`).
-fn acp_content_has_text(content : base_codec::Json) -> Bool {
-  if field(content,"text") != "" { return true }
-  if field(content,"type") == "content" { return acp_content_has_text(prop(content,"content")) }
-  false
+// The turn's prompt was answered, and nothing of it is left to follow.
+fn AcpProcess::turn_over(self : AcpProcess, stall : station_drivers::AcpTurnGuard) -> Unit {
+  self.owner = ""
+  self.warm.aborting = false
+  self.warm.asked_stop_wall_ms = 0L
+  self.warm.silent_since_wall_ms = None
+  self.warm.devin_usage = None
+  stall.on_turn_ended()
 }
 
 // Track foreground tool calls for the ACP stall guard and re-arm the deadline after updating them.
 // Mirrors Node `acp.ts` `#watch` + `parse_acp` `Live.background_open`:
 // - ignores `session/update` frames while opening or replaying `session/load` (`stage != 4`);
 // - removes single-frame completed/failed `tool_call`s and deduplicates open calls;
-// - drops backgrounded calls for a session once that session resumes non-empty thinking/text or a superseded
-//   steering prompt answers;
 // - arms `stall` after mutating `open_calls` so finishing the last foreground call re-arms the deadline.
-fn acp_stall_on_frame(stall : station_drivers::AcpTurnGuard, frame : base_codec::Json, session_id : String, stage : Int, waiting_id : String, now : Int64) -> Unit {
+fn acp_stall_on_frame(stall : station_drivers::AcpTurnGuard, frame : base_codec::Json, session_id : String, stage : Int, now : Int64) -> Unit {
   let method = field(frame,"method")
   if stage == 4 {
     if method == "session/update" {
@@ -640,46 +738,20 @@ fn acp_stall_on_frame(stall : station_drivers::AcpTurnGuard, frame : base_codec:
         let call = field(update,"toolCallId")
         let status = field(update,"status")
         if call != "" && (status == "completed" || status == "failed") { stall.on_tool_call_end(prefix + call) }
-      } else if (event == "agent_message_chunk" || event == "agent_thought_chunk") && acp_content_has_text(prop(update,"content")) {
-        stall.on_model_output(prefix, event == "agent_message_chunk")
-      }
-    } else if method == "" {
-      match prop(frame,"id") {
-        Str(id) if (id.starts_with("prompt:") || id.starts_with("steer:")) && waiting_id != "" && id != waiting_id => stall.on_steer()
-        _ => ()
       }
     }
   }
   let _ = stall.arm_stall(now)
 }
 
-// What a turn whose process heard nothing for its stall's time ends with (acp.ts `exitOutcome`): where it reopens and
-// goes on (`autoReopenOnStall`, not while it waited on a backgrounded call), its words after `ACP_STALL_RESEND` (nothing
-// heard in it: its prompt given again) or `ACP_STALL_GO_ON`, then `ACP_STALL_PROGRESSED` where a call of its ended
-// (stall_reopen.pion `stall_reopened`).
-fn acp_stalled(stall : station_drivers::AcpTurnGuard, why : String, heard : Bool, tooled~ : Bool = false) -> String {
+fn acp_stalled(stall : station_drivers::AcpTurnGuard, why : String) -> String {
   match stall.on_exited("", why) {
-    Some(station_drivers::TurnOutcome::Failed(_, msg, true)) => (if heard { ACP_STALL_GO_ON } else { ACP_STALL_RESEND }) + (if tooled { ACP_STALL_PROGRESSED } else { "" }) + msg
-    Some(station_drivers::TurnOutcome::Failed(_, msg, _)) => msg
+    Some(station_drivers::TurnOutcome::Failed(_, msg)) => msg
     _ => why
   }
 }
 
-let ACP_STALL_GO_ON : String = "stall_retry: "
-let ACP_STALL_RESEND : String = "stall_resend: "
 let ACP_LENT_REOPEN : String = "auth_retry: "
-let ACP_STALL_PROGRESSED : String = "progressed: "
-
-fn acp_last_non_empty_line(text : String) -> String {
-  let lines = text.split("\n")
-  let mut i = lines.length() - 1
-  while i >= 0 {
-    let trimmed = lines[i].trim()
-    if trimmed != "" { return trimmed }
-    i = i - 1
-  }
-  text.trim()
-}
 
 fn acp_sync_terminal_notice(spec : station_drivers::DriverLaunchSpec, p : AcpProcess, stall : station_drivers::AcpTurnGuard) -> Unit {
   if spec.runtime is Agy && parse_acp::notice_failure(p.last_said).is_some() {
@@ -695,16 +767,15 @@ fn acp_sync_terminal_notice(spec : station_drivers::DriverLaunchSpec, p : AcpPro
 // An Antigravity CLI process whose opening ended (its silence's deadline, its exit) before it opened: the errors its
 // `--log-file` ended on logged, and where they say a dial to its backend failed, its failure the network's, so its start
 // waits on its model service as such a turn does (agy.ts `AgyUnreached`, `#tellUnopened`; net_retry.pion).
-fn acp_agy_unopened(w : Option[World], run : AcpRun) -> Option[String] {
+fn acp_agy_unopened_with(run : AcpRun, log_line : (String) -> Unit) -> Option[String] {
   let path = match run.agy_log { Some(p) => p; None => return None }
   // (its end, as agy.ts `#startupLog` reads it: a log of any length still read)
   let size = match file_size(path) { Some(s) => s; None => return None }
   let from = if size > AGY_STARTUP_LOG_MAX { size - AGY_STARTUP_LOG_MAX } else { 0L }
   let text = match station_sys::read_range(path, from, size - from) { Some(b) => b.to_string(); None => return None }
   let lines = station_drivers::agy_unopened_lines(text)
-  match w {
-    Some(world) if lines.length() > 0 => io_eprintln(world, "agy: a process ended before it opened; its log's last errors: " + lines.join(" | "))
-    _ => ()
+  if lines.length() > 0 {
+    log_line("agy: a process ended before it opened; its log's last errors: " + lines.join(" | "))
   }
   match station_drivers::agy_unreached(text) {
     Some(said) => Some(AGY_UNREACHED_ERR + " (" + said + ")")
@@ -712,11 +783,20 @@ fn acp_agy_unopened(w : Option[World], run : AcpRun) -> Option[String] {
   }
 }
 
+fn acp_agy_unopened(w : Option[World], run : AcpRun) -> Option[String] {
+  acp_agy_unopened_with(run, fn(msg : String) -> Unit {
+    match w {
+      Some(world) => io_eprintln(world, msg)
+      None => ()
+    }
+  })
+}
+
 fn acp_agy_terminal_error(w : Option[World], p : AcpProcess, fail_kind : Array[TurnFailKind], on_exit~ : Bool = false) -> Option[String] {
   let now_ms = match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() }
   match parse_acp::notice_failure(p.last_said) {
     Some(reason) => {
-      let last_line = head_chars(acp_last_non_empty_line(p.last_said), 1000)
+      let last_line = head_chars(parse_acp::notice_message(p.last_said), 1000)
       if reason == "auth" || (reason == "other" && acp_is_agy_terminated(p.last_said) && p.sign_in_expired(now_ms)) {
         if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
         let msg = if reason == "other" { "Antigravity CLI sign-in expired" } else { last_line }
@@ -726,6 +806,16 @@ fn acp_agy_terminal_error(w : Option[World], p : AcpProcess, fail_kind : Array[T
         if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::RateLimit }
       } else if reason == "overloaded" {
         if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Overloaded }
+      } else if reason == "network" {
+        if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Network }
+      } else if reason == "refused" {
+        if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Refused }
+      } else if reason == "blocked" {
+        if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Blocked }
+      } else if reason == "denied" {
+        if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Denied }
+      } else if reason == "context" {
+        if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Context }
       }
       return Some(last_line)
     }
@@ -749,10 +839,16 @@ fn acp_permit(id : base_codec::Json, options : base_codec::Json, strict~ : Bool 
   base_codec::json_obj([("jsonrpc",base_codec::json_str("2.0")),("id",id),("result",base_codec::json_obj([("outcome",outcome)]))])
 }
 
-// Whether a `session/set_model` refusal indicates the account does not offer the requested model.
+// Whether a model-selection (`session/set_model` or model `session/set_config_option`) refusal indicates the account
+// does not offer the requested model.
 fn acp_is_model_unsupported(msg : String) -> Bool {
   let lower = station_common::ascii_lower(msg)
-  lower.contains("unknown model id") || lower.contains("model not supported") || lower.contains("unsupported model") || lower.contains("model_not_found")
+  lower.contains("unknown model") ||
+  lower.contains("no such model") ||
+  lower.contains("model not supported") ||
+  lower.contains("model is not supported") ||
+  lower.contains("unsupported model") ||
+  lower.contains("model_not_found")
 }
 
 // The ACP `modelId` for the chat's model at its thinking level among the ones offered (agy.ts `agyVariant`, the models

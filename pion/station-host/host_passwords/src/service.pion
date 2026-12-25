@@ -153,6 +153,7 @@ pub fn PasswordsService::ask_with(
     Ok(d) => d
     Err(e) => { self.decision_mu.unlock(); return Err(e.message) }
   }
+  let _ = db.set_writer_wal_pragmas()
   match ensure_passwords_schema(db) {
     Err(e) => { db.close(); self.decision_mu.unlock(); return Err(e) }
     Ok(_) => ()
@@ -293,6 +294,7 @@ pub fn PasswordsService::pending(
     Ok(d) => d
     Err(_) => { self.decision_mu.unlock(); return out }
   }
+  let _ = db.set_writer_wal_pragmas()
   if ensure_passwords_schema(db).is_err() {
     db.close()
     self.decision_mu.unlock()
@@ -347,6 +349,7 @@ pub fn PasswordsService::history(
     Ok(d) => d
     Err(_) => return []
   }
+  let _ = db.set_writer_wal_pragmas()
   if ensure_passwords_schema(db).is_err() {
     db.close()
     return []
@@ -367,6 +370,7 @@ pub fn PasswordsService::grant_with_lock(
   grant_json : base_codec::Json,
   now_ms : Int64,
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+  caller_device : Option[String] = None,
 ) -> Option[String] {
   let id = jstr(grant_json, "request")
   let _ = self.decision_mu.lock()
@@ -378,6 +382,7 @@ pub fn PasswordsService::grant_with_lock(
     Ok(d) => d
     Err(e) => { self.decision_mu.unlock(); return Some(e.message) }
   }
+  let _ = db.set_writer_wal_pragmas()
   if ensure_passwords_schema(db).is_err() {
     db.close()
     self.decision_mu.unlock()
@@ -429,6 +434,7 @@ pub fn PasswordsService::grant_with_lock(
     verify_fn=verify_fn,
     request_json=base_codec::json_stringify(req),
     grant_json=base_codec::json_stringify(grant_json),
+    expected_device=caller_device,
   ) {
     Ok(pair) => pair
     Err(e) => { db.close(); self.decision_mu.unlock(); return Some(e) }
@@ -491,6 +497,7 @@ pub fn PasswordsService::deny_with_lock(
   deny_json : base_codec::Json,
   now_ms : Int64,
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+  caller_device : Option[String] = None,
 ) -> Option[String] {
   let id = jstr(deny_json, "request")
   let _ = self.decision_mu.lock()
@@ -502,6 +509,7 @@ pub fn PasswordsService::deny_with_lock(
     Ok(d) => d
     Err(e) => { self.decision_mu.unlock(); return Some(e.message) }
   }
+  let _ = db.set_writer_wal_pragmas()
   if ensure_passwords_schema(db).is_err() {
     db.close()
     self.decision_mu.unlock()
@@ -518,7 +526,7 @@ pub fn PasswordsService::deny_with_lock(
   }
   let req_model = request_model_of(req)
   let form_deny = station_rules_bridge::base_to_form(deny_json)
-  match self.keeper.check_deny(state, req_model, form_deny, viewer_sub, verify_fn=verify_fn) {
+  match self.keeper.check_deny(state, req_model, form_deny, viewer_sub, verify_fn=verify_fn, expected_device=caller_device) {
     Some(e) => { db.close(); self.decision_mu.unlock(); return Some(e) }
     None => ()
   }
@@ -561,6 +569,7 @@ pub fn PasswordsService::cancel(
     Ok(d) => d
     Err(e) => { self.decision_mu.unlock(); return Err(e.message) }
   }
+  let _ = db.set_writer_wal_pragmas()
   if ensure_passwords_schema(db).is_err() {
     db.close()
     self.decision_mu.unlock()
@@ -714,9 +723,10 @@ pub fn PasswordsService::run(
     Ok(r) => r
     Err(e) => return Err(e)
   }
-  let f = rsa512_refused.lock()
-  let refused_rsa512 = f[0]
-  rsa512_refused.unlock()
+  let refused_rsa512 = rsa512_refused.with_lock(fn(f) {
+    let refused_rsa512 = f[0]
+    refused_rsa512
+  })
   let status_str = if ran.timed_out {
     "timed out"
   } else if ran.signal != "" {
@@ -756,27 +766,31 @@ pub fn PasswordsService::run(
 /// Drop all active and in-flight grants for an archived or deleted session (`P1-4`),
 /// and under `decision_mu` withdraw any still-pending requests, close their cards,
 /// and drop their one-time boxes (`P1-5`).
-pub fn PasswordsService::archive(self : PasswordsService, session : String, now_ms : Int64 = 0L) -> Unit {
+pub fn PasswordsService::archive(self : PasswordsService, session : String, now_ms : Int64 = 0L, db : Option[sql_db::Db] = None) -> Unit {
   let _ = self.decision_mu.lock()
   self.keeper.archive(session)
   let withdrawn : Array[base_codec::Json] = []
   if self.db_path != "" {
-    match sql_db::Db::attach(self.db_path, wait_ms=2000) {
-      Ok(db) => {
-        if ensure_passwords_schema(db).is_ok() {
-          match withdraw_pending_for_session(db, session, now_ms) {
-            Ok(items) => {
-              for item in items {
-                self.keeper.drop_box(item.0)
-                withdrawn.push(item.1)
-              }
-            }
-            Err(_) => ()
+    let conn = match db {
+      Some(warm) => Some(warm)
+      None => match sql_db::Db::attach(self.db_path, wait_ms=2000) {
+        Ok(attached) => {
+          let _ = attached.set_writer_wal_pragmas()
+          Some(attached)
+        }
+        Err(_) => None
+      }
+    }
+    if let Some(d) = conn {
+      if d.has_schema("table", "password_requests").unwrap_or(false) {
+        if let Ok(items) = withdraw_pending_for_session(d, session, now_ms) {
+          for item in items {
+            self.keeper.drop_box(item.0)
+            withdrawn.push(item.1)
           }
         }
-        db.close()
       }
-      Err(_) => ()
+      if db.is_none() { d.close() }
     }
   }
   self.decision_mu.unlock()

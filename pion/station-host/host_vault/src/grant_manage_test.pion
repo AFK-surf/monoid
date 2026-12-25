@@ -1,0 +1,197 @@
+import "base_codec"
+import "form"
+import "lock"
+import "station_vault"
+
+// Parity tests for station/test/vault-grants-manage.test.ts: the grants held here as people see and change them
+// (grant_manage.pion). The world is vault_mine_test.pion's (`vm_world`: alice's personal vault, bob a member of it).
+
+fn gm_viewer(w : VmWorld, sub : String) -> GrantViewer { GrantViewer::{ sub, email: sub + "@x.com", lock: Some(w.lock_st), device: None } }
+
+fn gm_grants(w : VmWorld, sub : String) -> Array[base_codec::Json] {
+  match base_codec::json_parse(w.actor.grants_page(w.db, VM_WS, gm_viewer(w, sub), w.now)) {
+    Ok(page) => match base_codec::json_get(page, "grants") { Some(Arr(xs)) => xs; _ => panic("no grants") }
+    Err(e) => panic(e)
+  }
+}
+
+fn gm_signed(fields : Array[(String, form::Json)], tag : String, seed : Bytes) -> base_codec::Json {
+  test_sign_vault_record(form::Json::Obj(fields), tag, seed)
+}
+
+fn gm_revoke(w : VmWorld, id : String, kind : String, seed : Bytes, station : String = "st1", at : Int64 = 0L, cascade : Option[Bool] = None) -> base_codec::Json {
+  let fields : Array[(String, form::Json)] = [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(VM_WS)), ("station", form::Json::Str(station)), ("request", form::Json::Str(id)),
+    ("kind", form::Json::Str(kind)), ("at", form::Json::Num((if at > 0L { at } else { w.now }).to_double())),
+  ]
+  match cascade { Some(c) => fields.push(("cascade", form::Json::Bool(c))); None => () }
+  gm_signed(fields, station_vault::TAG_GRANT_REVOKE, seed)
+}
+
+fn gm_amend(w : VmWorld, id : String, seed : Bytes, at : Int64, to_scope : String, seconds : Int64, kind : String = "grant", station : String = "st1") -> base_codec::Json {
+  gm_signed([
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(VM_WS)), ("station", form::Json::Str(station)), ("request", form::Json::Str(id)),
+    ("kind", form::Json::Str(kind)), ("scope", form::Json::Str(to_scope)), ("exp", form::Json::Num((at + seconds).to_double())),
+    ("timeout", form::Json::Obj([("kind", form::Json::Str("fixed")), ("seconds", form::Json::Num(seconds.to_double()))])),
+    ("at", form::Json::Num(at.to_double())),
+  ], station_vault::TAG_GRANT_AMEND, seed)
+}
+
+fn gm_refused(r : Option[GrantRefusal], status : Int, why : String) -> Bool {
+  match r { Some(e) => e.status == status && e.error.contains(why); None => false }
+}
+
+fn gm_revoke_refused(r : Result[Array[String], GrantRefusal], status : Int, why : String) -> Bool {
+  match r { Err(e) => e.status == status && e.error.contains(why); Ok(_) => false }
+}
+
+fn gm_bool(j : base_codec::Json, k : String) -> Bool { base_codec::json_get(j, k) is Some(Bool(true)) }
+
+fn gm_pools(xs : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for g in xs { if gm_bool(g, "isPool") { out.push(g) } }
+  out
+}
+
+fn gm_just(ids : Array[String], id : String) -> Bool { ids.length() == 1 && ids[0] == id }
+
+test "parity(vault-grants-manage): who sees which grant, never its secret" {
+  let w = vm_world("grant_manage_see")
+  let id = vm_approved(w)
+  let alice = gm_grants(w, "alice")
+  debug_assert(alice.length() == 2, "her chat's and the station's shared one")
+  for g in alice {
+    debug_assert(field(g, "id") == id && field(g, "vaultScope") == "personal" && gm_bool(g, "canRevoke") && gm_bool(g, "canAmend"), "alice changes her own")
+    debug_assert(!base_codec::json_stringify(g).contains(VM_TOKEN), "no secret listed")
+  }
+  debug_assert(gm_pools(alice).length() == 1, "one shared")
+  debug_assert(gm_grants(w, "bob").length() == 0, "bob, a member of her personal vault, sees none: a personal vault's grants are its owner's")
+  debug_assert(gm_grants(w, "carol").length() == 0, "carol, in no vault, sees none")
+  vm_close(w)
+}
+
+test "parity(vault-grants-manage): a change is the viewer's own device's, for this station, signed whole" {
+  let w = vm_world("grant_manage_signed")
+  let id = vm_approved(w)
+  let take = fn(sub : String, body : base_codec::Json) -> Result[Array[String], GrantRefusal] {
+    w.actor.revoke_grant(w.db, VM_WS, "st1", gm_viewer(w, sub), body, w.now)
+  }
+  debug_assert(gm_revoke_refused(take("alice", gm_revoke(w, id, "grant", w.bob_seed)), 403, "your own devices"), "a credential saying alice, bob's device signing")
+  debug_assert(gm_revoke_refused(take("bob", gm_revoke(w, id, "grant", w.bob_seed)), 404, "no such grant"), "bob may not take back alice's, nor see it")
+  debug_assert(gm_revoke_refused(take("alice", gm_revoke(w, id, "grant", w.alice_seed, station="st-other")), 400, "another station"), "signed for another station")
+  match base_codec::json_get(gm_revoke(w, id, "grant", w.alice_seed), "sig") {
+    Some(sig) => {
+      let tampered = base_codec::json_obj([("v", base_codec::json_int(1)), ("ws", text(VM_WS)), ("station", text("st1")), ("request", text(id)), ("kind", text("session")), ("at", base_codec::json_int64(w.now)), ("sig", sig)])
+      debug_assert(gm_revoke_refused(take("alice", tampered), 400, "signature is invalid"), "changed after signing")
+    }
+    None => panic("no sig")
+  }
+  match take("alice", gm_revoke(w, id, "grant", w.alice_seed)) {
+    Ok(ids) => debug_assert(gm_just(ids, id), "taken back")
+    Err(e) => panic(e.error)
+  }
+  debug_assert(vm_lease(w, id) is None, "no longer held")
+  debug_assert(gm_revoke_refused(take("alice", gm_revoke(w, id, "grant", w.alice_seed)), 404, "no such grant"), "gone already")
+  vm_close(w)
+}
+
+test "parity(vault-grants-manage): an end within its scope, signed after its last change" {
+  let w = vm_world("grant_manage_amend")
+  let id = vm_approved(w)
+  let amend = fn(body : base_codec::Json) -> Option[GrantRefusal] { w.actor.amend_grant(w.db, VM_WS, "st1", gm_viewer(w, "alice"), body, w.now) }
+  debug_assert(amend(gm_amend(w, id, w.alice_seed, w.now + 10L, "hour", 900L)) is None, "shortened")
+  match vm_lease(w, id) {
+    Some((l, until)) => debug_assert(l.scope_name == "hour" && l.fixed_sec == 900L && until == w.now + 910L && l.amend_at == w.now + 10L, "its end as signed")
+    None => panic("gone")
+  }
+  debug_assert(gm_refused(amend(gm_amend(w, id, w.alice_seed, w.now + 10L, "hour", 900L)), 409, "older than the grant"), "the same change again")
+  debug_assert(gm_refused(amend(gm_amend(w, id, w.alice_seed, w.now + 20L, "hour", 7200L)), 409, "invalid grant timeout"), "longer than its scope")
+  debug_assert(gm_refused(amend(gm_amend(w, id, w.alice_seed, w.now + 20L, "once", 60L)), 409, "an hour or the chat"), "never one use")
+  debug_assert(gm_refused(amend(gm_amend(w, id, w.alice_seed, w.now + 20L, "hour", 900L, station="st-other")), 400, "another station"), "another station's")
+  debug_assert(amend(gm_amend(w, id, w.alice_seed, w.now + 30L, "chat", 2592000L)) is None, "until the chat is archived")
+  // The station's shared one: for the chat, its approval's end from its change.
+  debug_assert(amend(gm_amend(w, id, w.alice_seed, w.now + 40L, "chat", 7200L, kind="pool")) is None, "the shared one")
+  let pool = gm_pools(gm_grants(w, "alice"))
+  debug_assert(pool.length() == 1 && integer(pool[0], "expiresAt") == Some(w.now + 40L + 7200L) && integer(pool[0], "mineEnd") == Some(w.now + 40L + 2592000L), "its end and approval's")
+  vm_close(w)
+}
+
+test "parity(vault-grants-manage): the shared grant taken back with the chats' taken from it" {
+  let w = vm_world("grant_manage_pool")
+  let id = vm_approved(w)
+  vm_open(w, "s2", "alice@x.com", ["alice@x.com"])
+  let reused = vm_asked(w, "s2", "GitHub")
+  debug_assert(reused.reused == id, "reused")
+  match w.actor.revoke_grant(w.db, VM_WS, "st1", gm_viewer(w, "alice"), gm_revoke(w, id, "pool", w.alice_seed), w.now) {
+    Ok(ids) => debug_assert(gm_just(ids, reused.request), "the chat taken from it went too")
+    Err(e) => panic(e.error)
+  }
+  let left = gm_grants(w, "alice")
+  debug_assert(left.length() == 1 && field(left[0], "session") == "s1" && !gm_bool(left[0], "isPool"), "the approving chat's own stays")
+  vm_close(w)
+}
+
+test "parity(vault-grants-manage): another workspace's lock on this station neither sees nor changes this one's grants" {
+  let w = vm_world("grant_manage_cross_ws")
+  let id = vm_approved(w)
+  // (alice owns workspace B too: a lock of B, her devices signing for B, naming A's grants by their ids)
+  let b = lock::LockState::{ ..w.lock_st, ws: "ws-b" }
+  let in_b = GrantViewer::{ sub: "alice", email: "alice@x.com", lock: Some(b), device: None }
+  let revoke_b = fn(kind : String) -> base_codec::Json {
+    let fields : Array[(String, form::Json)] = [
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("ws-b")), ("station", form::Json::Str("st1")), ("request", form::Json::Str(id)),
+      ("kind", form::Json::Str(kind)), ("at", form::Json::Num(w.now.to_double())),
+    ]
+    gm_signed(fields, station_vault::TAG_GRANT_REVOKE, w.alice_seed)
+  }
+  for kind in ["grant", "pool", "session"] {
+    // (asked of A's grants with B's lock, and of B's, where none of A's is)
+    debug_assert(gm_revoke_refused(w.actor.revoke_grant(w.db, VM_WS, "st1", in_b, revoke_b(kind), w.now), 404, "no such grant"), "A named, B's lock: " + kind)
+    debug_assert(gm_revoke_refused(w.actor.revoke_grant(w.db, "ws-b", "st1", in_b, revoke_b(kind), w.now), 404, "no such grant"), "B's: " + kind)
+  }
+  debug_assert(gm_refused(w.actor.amend_grant(w.db, VM_WS, "st1", in_b, gm_amend(w, id, w.alice_seed, w.now + 10L, "hour", 900L, station="st1"), w.now), 400, "not for this workspace"), "A's change under B's lock")
+  match base_codec::json_parse(w.actor.grants_page(w.db, VM_WS, in_b, w.now)) {
+    Ok(page) => debug_assert(base_codec::json_stringify(page) == "{\"grants\":[]}", "A's grants under B's lock: none")
+    Err(e) => panic(e)
+  }
+  debug_assert(vm_lease(w, id) is Some(_), "still held")
+  vm_close(w)
+}
+
+test "parity(vault-grants-manage): a cross-workspace grant is its signer's alone, never an email the cloud vouches for" {
+  let w = vm_world("grant_manage_cross_email")
+  let id = vm_approved(w)
+  let (l, until) = match vm_lease(w, id) { Some(x) => x; None => panic("held") }
+  let cross = "r_cross"
+  let _ = w.db.run("INSERT INTO vault_requests(ws,id,session,status,body) VALUES(?,?,?,'granted',?)", [text(VM_WS), text(cross), text("s1"),
+    text("{\"id\":\"r_cross\",\"ws\":\"" + VM_WS + "\",\"session\":\"s1\",\"owner\":\"alice@x.com\",\"cross\":{\"workspace\":\"ws-home\",\"workspaceName\":\"Home\",\"vaultName\":\"Home vault\"}}")])
+  w.actor.held.with_lock(fn(entries) {
+    w.actor.store_held_grant(entries, held_key(VM_WS, cross), Lease::{ ..l, cross_ws: "ws-home", cross_owner: "alice@x.com" }, until, 0)
+  })
+  // bob, with a credential saying alice's email, signing with his own device
+  let forged = GrantViewer::{ sub: "bob", email: "alice@x.com", lock: Some(w.lock_st), device: None }
+  match base_codec::json_parse(w.actor.grants_page(w.db, VM_WS, forged, w.now)) {
+    Ok(page) => debug_assert(!base_codec::json_stringify(page).contains(cross), "not shown to bob")
+    Err(e) => panic(e)
+  }
+  debug_assert(gm_revoke_refused(w.actor.revoke_grant(w.db, VM_WS, "st1", forged, gm_revoke(w, cross, "grant", w.bob_seed), w.now), 404, "no such grant"), "bob's revocation refused")
+  debug_assert(gm_refused(w.actor.amend_grant(w.db, VM_WS, "st1", forged, gm_amend(w, cross, w.bob_seed, w.now + 10L, "hour", 900L), w.now), 404, "no such grant"), "bob's change refused")
+  // her own device's
+  match w.actor.revoke_grant(w.db, VM_WS, "st1", gm_viewer(w, "alice"), gm_revoke(w, cross, "grant", w.alice_seed), w.now) {
+    Ok(ids) => debug_assert(gm_just(ids, cross), "alice takes it back")
+    Err(e) => panic(e.error)
+  }
+  vm_close(w)
+}
+
+test "parity(vault-grants-manage): a revocation signed the second of its last change is taken" {
+  let w = vm_world("grant_manage_same_second")
+  let id = vm_approved(w)
+  debug_assert(w.actor.amend_grant(w.db, VM_WS, "st1", gm_viewer(w, "alice"), gm_amend(w, id, w.alice_seed, w.now + 10L, "hour", 900L), w.now) is None, "changed")
+  debug_assert(gm_revoke_refused(w.actor.revoke_grant(w.db, VM_WS, "st1", gm_viewer(w, "alice"), gm_revoke(w, id, "grant", w.alice_seed, at=w.now + 9L), w.now), 409, "not signed just now"), "signed before its change")
+  match w.actor.revoke_grant(w.db, VM_WS, "st1", gm_viewer(w, "alice"), gm_revoke(w, id, "grant", w.alice_seed, at=w.now + 10L), w.now) {
+    Ok(ids) => debug_assert(gm_just(ids, id), "the same second's taken")
+    Err(e) => panic(e.error)
+  }
+  vm_close(w)
+}

@@ -6,7 +6,7 @@
 //   P3  docs.mbt:551  Reading::threads end of page     — cursor: (threads_end, threads_after, threads_scoped, last_ids_len); acc: Pages, scope_pending; res: none
 //   P4  docs.mbt:665  Reading::session_jobs batch loop — cursor: (job_key, job_end, job_after, job_thread, job_current, job_last_rows_len); post-resume re-checks session visibility; res: none
 //   P5  docs.mbt:781  Reading::jobs scoped every 32    — cursor: (scoped_keys, scoped_idx); acc: Pages, session_list_pending; res: none (small_job_scope savepoint already released)
-//   P6  docs.mbt:817  Reading::jobs unscoped per sess  — cursor: (jobs_end_row, jobs_after_row); acc: Pages; res: none
+//   P6  docs.mbt:817  Reading::jobs unscoped every 32  — cursor: (jobs_end_row, jobs_after_row); acc: Pages; res: none
 //   P7  docs.mbt:1070 Reading::run memory per ws       — cursor: (mem_raw, mem_places, mem_idx); acc: Pages; res: none
 //   P8  match.mbt:340 search::answer pause() helper    — emits {"scopePending":true} / {"sessionListPending":true} once per query before yielding; checks cancelled() on resume
 //   P9  match.mbt:348 search::answer final pause       — after Reading::run() (incl. profiles), before materializing Pages::result_raw()
@@ -25,18 +25,27 @@ import "sql_db"
 
 struct ThreadMsgState {
   id : base_codec::Json
-  row : Map[String, base_codec::Json]
-  sessions : Array[Map[String, base_codec::Json]]
+  row : ThreadRow
+  sessions : Array[ThreadMember]
   ws : Option[String]
   archived : Bool
   surface : String
   title : String
-  wants_messages : Bool
+  mut wants_messages : Bool
+  mut has_edits : Option[Bool]
+  // Whether the thread holds a letter, as the window's snapshot read it (`read_thread_window`); None: not known.
+  mut has_letters : Option[Bool]
+  // Its lowest key as the window read it, where an integer (`thread_ends_sql`).
+  mut low_n : Option[Int64]
+  mut prefetched : Option[Array[MatchedMessage]]
+  mut sidecar_blocks : Option[Array[Int64]]
+  mut sidecar_block_idx : Int
+  sidecar_buf : Array[MatchedMessage]
   wants_chat : Bool
   body : String
   chat : base_codec::Json
   refs : Array[(String, base_codec::Json)]
-  end : base_codec::Json
+  mut end : base_codec::Json
   mut after : base_codec::Json
   mut last_at : Option[Double]
   origins : Map[String, Option[String]]
@@ -47,7 +56,7 @@ struct SessionJobsState {
   key : base_codec::Json
   end : base_codec::Json
   thread : Option[base_codec::Json]
-  mut current : Map[String, base_codec::Json]
+  mut current : JobSessionRow
   mut after : base_codec::Json
   mut last_rows_len : Int
 }
@@ -55,6 +64,7 @@ struct SessionJobsState {
 enum ReadingPhase {
   Init
   // Threads phase
+  ThreadsBegin
   ThreadsNextPage(base_codec::Json, base_codec::Json) // (end, after)
   ThreadsWalkIds(base_codec::Json, base_codec::Json, Array[base_codec::Json], Bool, Int) // (end, after, ids, scoped, idx)
   ThreadsInThread(base_codec::Json, base_codec::Json, Array[base_codec::Json], Bool, Int, ThreadMsgState) // P1
@@ -65,7 +75,9 @@ enum ReadingPhase {
   JobsScopedInSession(Array[String], Int, SessionJobsState) // P4 inside scoped
   JobsScopedResume(Array[String], Int) // P5 resume
   JobsUnscopedNext(Map[String, base_codec::Json], Option[Map[String, base_codec::Json]]) // (end_row, after_row)
-  JobsUnscopedInSession(Map[String, base_codec::Json], Option[Map[String, base_codec::Json]], SessionJobsState) // P4 inside unscoped
+  JobsUnscopedWalk(JobWindow, Int)
+  JobsUnscopedInSession(JobWindow, Int, SessionJobsState) // P4 inside unscoped
+  JobsBoundedWalk(base_codec::Json, Option[base_codec::Json]) // bounded: (end rowid, below rowid)
   // Memory / skills phase
   MemoryStart
   MemoryWalk(js_json::JValue, Array[Option[String]], Int) // P7: (raw_cfg, places, idx)
@@ -81,6 +93,23 @@ pub enum ReadStepResult {
   Failed(String)
 }
 
+struct SidecarActiveState {
+  candidates : SidecarCandidates
+  mut snap_dv : Int64
+  snap_tc : Int64
+  snap_epoch : Int64
+  reval_guard : Option[(Int, String, Int)]
+}
+
+struct JobsSidecarActiveState {
+  rowids : Array[Int64]
+  mut idx : Int
+  mut snap_dv : Int64
+  snap_tc : Int64
+  snap_epoch : Int64
+  reval_guard : Option[(Int, String, Int)]
+}
+
 pub struct ReadingStepper {
   data : String
   sep : String
@@ -89,13 +118,120 @@ pub struct ReadingStepper {
   archived : Bool
   words : Array[String]
   pub pages : Pages
+  prefilter : Bool
+  sidecar_db : Option[sql_db::Db]
+  jobs_sidecar_db : Option[sql_db::Db]
+  expected_main_file_id : Option[String]
+  mut sidecar_state : Option[SidecarActiveState]
+  mut jobs_sidecar_state : Option[JobsSidecarActiveState]
+  mut win_used_sidecar : Bool
+  mut idx_status : String
+  mut idx_cand_threads : Int
+  mut idx_cand_blocks : Int
+  mut idx_delta_rows : Int
+  mut idx_needs_build : Bool
+  mut idx_invalidate_reader : Bool
+  mut jobs_idx_status : String
+  mut jobs_idx_cand_rows : Int
+  mut jobs_idx_delta_rows : Int
+  mut jobs_idx_needs_build : Bool
+  mut jobs_idx_invalidate_reader : Bool
+  first_jobs : SearchFilter
+  next_jobs : SearchFilter
+  mut window_revision : Option[(Int64, Int64)]
+  mut batch_messages : Bool
+  mut said_index : Bool
+  // The store has `entries_letters` (as a search of messages or chats began): each window asks whether it holds a
+  // letter at all.
+  mut letters_index : Bool
+  // The store has `entries_edits` (as a search of messages or chats began): each window asks whether it holds an edit
+  // at all, and an edited thread's pages take their edits from it (dropped once it is found gone).
+  mut edits_index : Bool
   mut legacy : Bool
   mut has_runtime_sessions_ordered : Option[Bool]
+  mut has_handed_over_table : Option[Bool]
   mut phase : ReadingPhase
   pub mut scope_pending : Bool
   pub mut session_list_pending : Bool
   mut said_scope_pending : Bool
   mut said_session_list_pending : Bool
+  // P2 window of the thread page walked (`read_thread_window`): page number, `[start, end)` of its ids, and threads.
+  mut thread_page : Int
+  mut win_page : Int
+  mut win_start : Int
+  mut win_end : Int
+  mut thread_win : Map[String, ThreadPrep]
+  // P5 window of the scoped job sessions (`read_jobs_window`): `[start, end)` of the keys, and their states.
+  mut jobs_start : Int
+  mut jobs_end : Int
+  mut jobs_win : Map[String, SessionJobsState]
+  // Original runtimes found of agent authors (`original_runtime_with`), by author, for every thread of the search.
+  runtimes : Map[String, String]
+  // A bounded search (`until` set) reads memory, skills and profiles first, then the newest threads first in smaller
+  // windows, then the jobs (a prepared small scope's sessions, else the store's newest first), and stops each part at
+  // its deadline: threads at `threads_deadline` (three quarters of what
+  // is left when they begin while jobs are asked for too), jobs and the rest at `until`. What a part left unread is
+  // said by `more: true` on its kinds' groups alone (`result_raw`). Unbounded, every part reads whole, as before.
+  until : Option[Int64]
+  now_ms : () -> Int64
+  bounded : Bool
+  mut threads_deadline : Option[Int64]
+  pub mut truncated_threads : Bool
+  pub mut truncated_jobs : Bool
+  pub mut truncated_memory : Bool
+  pub mut msg_us : Int64
+  pub mut chat_us : Int64
+  pub mut job_us : Int64
+  pub mut other_us : Int64
+  // The sessions of the jobs a bounded walk put in its pages, each by its exact key (`text`: its TEXT bytes), and the
+  // store as the last page left it: a change seen on resuming has each looked at again (P4's contract).
+  bounded_seen : Array[(Bool, base_codec::Json)]
+  bounded_seen_ids : Map[String, Bool]
+  mut bounded_rev : Option[(Result[Int64, sql_db::SqlError], Int64)]
+}
+
+/// Threads a P2 window holds: fewer while bounded, so one window's wall time stays well inside the deadline.
+fn ReadingStepper::win_size(self : ReadingStepper) -> Int {
+  if self.bounded { 32 } else { 128 }
+}
+
+fn ReadingStepper::expired_at(self : ReadingStepper, at : Option[Int64]) -> Bool {
+  match at {
+    Some(d) => (self.now_ms)() >= d
+    None => false
+  }
+}
+
+fn ReadingStepper::threads_expired(self : ReadingStepper) -> Bool {
+  self.bounded && self.expired_at(self.threads_deadline)
+}
+
+/// The threads left unread at their deadline: the window kept is let go and the jobs begin.
+fn ReadingStepper::stop_threads(self : ReadingStepper) -> Unit {
+  self.truncated_threads = true
+  self.thread_win = Map::new()
+  self.win_page = -1
+  self.phase = ReadingPhase::JobsStart
+}
+
+/// What follows the jobs: memory unbounded, the end bounded (memory and profiles were read first).
+fn ReadingStepper::after_jobs(self : ReadingStepper) -> ReadingPhase {
+  if self.bounded { ReadingPhase::FinalPause } else { ReadingPhase::MemoryStart }
+}
+
+/// The groups found, each `more: true` where its part stopped at the deadline with more unread.
+pub fn ReadingStepper::result_raw(self : ReadingStepper) -> Array[String] {
+  self.pages.result_raw_truncated(fn(kind : String) -> Bool {
+    if kind == "chat" || kind == "message" {
+      self.truncated_threads
+    } else if kind == "job" {
+      self.truncated_jobs
+    } else if kind == "memory" || kind == "skill" {
+      self.truncated_memory
+    } else {
+      false
+    }
+  })
 }
 
 pub fn ReadingStepper::new(
@@ -107,7 +243,16 @@ pub fn ReadingStepper::new(
   words : Array[String],
   limit : Int,
   offset : Int,
+  prefilter~ : Bool = true,
+  until_ms~ : Option[Int64] = None,
+  now_ms~ : () -> Int64 = host_shim::now_ms,
+  sidecar_db~ : Option[sql_db::Db] = None,
+  jobs_sidecar_db~ : Option[sql_db::Db] = None,
+  expected_main_file_id~ : Option[String] = None,
 ) -> ReadingStepper {
+  // `prefilter: false` reads every job and each thread's messages on its own, as before SQLite filtered candidates:
+  // tests compare the two byte for byte.
+  let job_words = if prefilter { words } else { [] }
   ReadingStepper::{
     data: data,
     sep: sep,
@@ -117,12 +262,61 @@ pub fn ReadingStepper::new(
     words: words,
     pages: Pages::new(words, asker, limit, offset),
     legacy: false,
+    prefilter: prefilter,
+    sidecar_db: sidecar_db,
+    jobs_sidecar_db: jobs_sidecar_db,
+    expected_main_file_id: expected_main_file_id,
+    sidecar_state: None,
+    jobs_sidecar_state: None,
+    win_used_sidecar: false,
+    idx_status: "disabled",
+    idx_cand_threads: 0,
+    idx_cand_blocks: 0,
+    idx_delta_rows: 0,
+    idx_needs_build: false,
+    idx_invalidate_reader: false,
+    jobs_idx_status: "disabled",
+    jobs_idx_cand_rows: 0,
+    jobs_idx_delta_rows: 0,
+    jobs_idx_needs_build: false,
+    jobs_idx_invalidate_reader: false,
+    first_jobs: job_scan(job_words, true),
+    next_jobs: job_scan(job_words, false),
+    window_revision: None,
+    batch_messages: false,
+    said_index: false,
+    letters_index: false,
+    edits_index: false,
     has_runtime_sessions_ordered: None,
+    has_handed_over_table: None,
     phase: ReadingPhase::Init,
     scope_pending: false,
     session_list_pending: false,
     said_scope_pending: false,
     said_session_list_pending: false,
+    thread_page: 0,
+    win_page: -1,
+    win_start: 0,
+    win_end: 0,
+    thread_win: Map::new(),
+    jobs_start: 0,
+    jobs_end: 0,
+    jobs_win: Map::new(),
+    runtimes: Map::new(),
+    until: until_ms,
+    now_ms: now_ms,
+    bounded: until_ms.is_some(),
+    threads_deadline: None,
+    truncated_threads: false,
+    truncated_jobs: false,
+    truncated_memory: false,
+    msg_us: 0L,
+    chat_us: 0L,
+    job_us: 0L,
+    other_us: 0L,
+    bounded_seen: [],
+    bounded_seen_ids: Map::new(),
+    bounded_rev: None,
   }
 }
 
@@ -207,6 +401,10 @@ fn ReadingStepper::scope_page(
         return Ok(None)
       }
       let scopes : Array[(Int, String)] = [(1, asker.workspace), (2, "")]
+      match sql_db::handed_ws_key(asker.workspace) {
+        Some(hw) => scopes.push((1, hw))
+        None => ()
+      }
       if asker.workspace != "*" {
         scopes.push((1, "*"))
       }
@@ -215,9 +413,20 @@ fn ReadingStepper::scope_page(
       }
       let candidates : Array[Double] = []
       let lim = base_codec::json_int(SEARCH_BATCH)
+      let desc = self.bounded
       for i in 0..<scopes.length() {
         let (sk, sw) = scopes[i]
-        let rows = if json_is_null(after) {
+        let rows = if desc {
+          // Newest first: at most `end`, then below the lowest of the page before (`after`).
+          let first = json_is_null(after)
+          match db.all(
+            search_bounded_scope_threads_sql(first),
+            [base_codec::json_int(sk), base_codec::json_str(sw), if first { end } else { after }, lim],
+          ) {
+            Ok(rs) => rs
+            Err(e) => return Err(e.message)
+          }
+        } else if json_is_null(after) {
           match db.all(
             "SELECT thread FROM search_scope_threads WHERE kind = ?1 AND ws = ?2 AND thread <= ?3\n  ORDER BY thread LIMIT ?4",
             [base_codec::json_int(sk), base_codec::json_str(sw), end, lim],
@@ -242,7 +451,13 @@ fn ReadingStepper::scope_page(
         }
       }
       if asker.home {
-        let rows = if json_is_null(after) {
+        let rows = if desc {
+          let first = json_is_null(after)
+          match db.all(search_bounded_scope_orphans_sql(first), [if first { end } else { after }, lim]) {
+            Ok(rs) => rs
+            Err(e) => return Err(e.message)
+          }
+        } else if json_is_null(after) {
           match db.all("SELECT thread FROM search_scope_orphans WHERE thread <= ?1 ORDER BY thread LIMIT ?2", [end, lim]) {
             Ok(rs) => rs
             Err(e) => return Err(e.message)
@@ -279,7 +494,8 @@ fn ReadingStepper::scope_page(
       sort_by(
         out,
         fn(a : Double, b : Double) -> Int {
-          if a < b { -1 } else if a > b { 1 } else { 0 }
+          let c = if a < b { -1 } else if a > b { 1 } else { 0 }
+          if desc { -c } else { c }
         },
       )
       let res : Array[base_codec::Json] = []
@@ -309,233 +525,64 @@ fn ReadingStepper::small_job_scope(
   }
 }
 
-fn ReadingStepper::init_thread(
+/// Thread `ids[idx]` of page `thread_page` as `read_thread_window` made it, reading the P2 window holding `idx`
+/// (`ids[idx .. next multiple of win_size]`) when it is not the one kept.
+fn ReadingStepper::take_thread(
   self : ReadingStepper,
   db : sql_db::Db,
-  id : base_codec::Json,
-) -> Result[Option[ThreadMsgState], String] {
-  let row = match db_one(db, "SELECT * FROM threads WHERE id = ?", [id]) {
-    Ok(Some(r)) => r
-    Ok(None) => return Ok(None)
-    Err(e) => return Err(e)
+  ids : Array[base_codec::Json],
+  idx : Int,
+) -> Result[(Option[ThreadMsgState], Bool), String] {
+  let mut loaded = false
+  if self.win_page != self.thread_page || idx < self.win_start || idx >= self.win_end {
+    let size = self.win_size()
+    let bound = (idx / size + 1) * size
+    let end = if ids.length() < bound { ids.length() } else { bound }
+    self.thread_win = Map::new()
+    self.win_page = -1
+    let win = self.read_thread_window(db, ids, idx, end)?
+    self.thread_win = win
+    self.win_page = self.thread_page
+    self.win_start = idx
+    self.win_end = end
+    loaded = true
   }
-  let members = match db.all("SELECT session FROM thread_sessions WHERE thread = ? ORDER BY joined_at, rowid", [id]) {
-    Ok(ms) => ms
-    Err(e) => return Err(e.message)
+  let k = thread_key(ids[idx])
+  let prep = self.thread_win.get(k)
+  self.thread_win.remove(k)
+  match prep {
+    Some(ThreadPrep::Ready(st)) => Ok((Some(st), loaded))
+    Some(ThreadPrep::Broken(e)) => Err(e)
+    _ => Ok((None, loaded))
   }
-  let sessions : Array[Map[String, base_codec::Json]] = []
-  for i in 0..<members.length() {
-    match db_one(db, "SELECT * FROM sessions WHERE key = ?", [row_field(members[i], "session")]) {
-      Ok(Some(s)) => sessions.push(s)
-      Ok(None) => ()
-      Err(e) => return Err(e)
-    }
-  }
-  let home_key = row_field(row, "home")
-  let mut home : Option[Map[String, base_codec::Json]] = None
-  for i in 0..<sessions.length() {
-    if json_val_eq(row_field(sessions[i], "key"), home_key) {
-      home = Some(sessions[i])
-      break
-    }
-  }
-  match home {
-    None => if sessions.length() > 0 { home = Some(sessions[0]) }
-    Some(_) => ()
-  }
-  let ws = match home {
-    Some(h) => json_text_of(row_field(h, "ws"))
-    None => None
-  }
-  if !sees(ws, None, self.asker) {
-    return Ok(None)
-  }
-  let mut all_sess_archived = sessions.length() > 0
-  for i in 0..<sessions.length() {
-    if json_is_null(row_field(sessions[i], "archived_at")) {
-      all_sess_archived = false
-      break
-    }
-  }
-  let archived = !json_is_null(row_field(row, "hidden_at")) || all_sess_archived
-  if self.archived && !archived {
-    return Ok(None)
-  }
-  let surface = if json_val_eq(row_field(row, "surface"), base_codec::json_str("chat")) {
-    "stillfail"
-  } else {
-    "slack"
-  }
-  let first_text = if needs_first_text(row) {
-    match db_one(
-      db,
-      "SELECT m.text FROM thread_state t JOIN merged m ON m.thread = t.thread AND m.n = t.person_n WHERE t.thread = ?",
-      [id],
-    ) {
-      Ok(Some(r)) => json_text_of(row_field(r, "text"))
-      Ok(None) => None
-      Err(e) => return Err(e)
-    }
-  } else {
-    None
-  }
-  let title = title_of(row, first_text)
-  let wants_messages = self.wants("message")
-  let wants_chat = self.wants("chat")
-  let body = if wants_chat {
-    let parts : Array[String] = []
-    for i in 0..<sessions.length() {
-      match json_text_of(row_field(sessions[i], "title")) {
-        Some(t) => if t != "" { parts.push(t) }
-        None => ()
-      }
-    }
-    for i in 0..<sessions.length() {
-      match json_text_of(row_field(sessions[i], "model")) {
-        Some(m) => if m != "" { parts.push(m) }
-        None => ()
-      }
-    }
-    host_shim::join_strings(parts, "\n")
-  } else {
-    ""
-  }
-  let chat = match json_text_of(row_field(row, "home")) {
-    Some(h) => {
-      if h != "" {
-        base_codec::json_str(h)
-      } else {
-        if sessions.length() > 0 {
-          match json_text_of(row_field(sessions[0], "key")) {
-            Some(k) => {
-              match sql_db::conversation_of(db, k) {
-                Ok(c) => base_codec::json_str(c)
-                Err(e) => return Err(e.message)
-              }
-            }
-            None => row_field(sessions[0], "key")
-          }
-        } else {
-          base_codec::json_null()
-        }
-      }
-    }
-    None => {
-      if sessions.length() > 0 {
-        match json_text_of(row_field(sessions[0], "key")) {
-          Some(k) => {
-            match sql_db::conversation_of(db, k) {
-              Ok(c) => base_codec::json_str(c)
-              Err(e) => return Err(e.message)
-            }
-          }
-          None => row_field(sessions[0], "key")
-        }
-      } else {
-        base_codec::json_null()
-      }
-    }
-  }
-  let refs : Array[(String, base_codec::Json)] = [
-    ("thread", id),
-    ("chat", chat),
-    ("surface", base_codec::json_str(surface)),
-    ("archived", base_codec::json_bool(archived)),
-  ]
-  match row_field(row, "channel") {
-    base_codec::Json::Str(c) => if c != "" { refs.push(("channel", base_codec::json_str(c))) }
-    base_codec::Json::Num(n, _) => if n != 0.0 && n == n { refs.push(("channel", sql_db::double_to_json(n))) }
-    _ => ()
-  }
-  if !wants_messages && !has(title + "\n" + body, self.words) {
-    return Ok(None)
-  }
-  let end = match db_one(db, "SELECT MAX(n) AS n FROM entries WHERE thread = ?", [id]) {
-    Ok(Some(r)) => row_field(r, "n")
-    Ok(None) => base_codec::json_null()
-    Err(e) => return Err(e)
-  }
-  Ok(
-    Some(
-      ThreadMsgState::{
-        id: id,
-        row: row,
-        sessions: sessions,
-        ws: ws,
-        archived: archived,
-        surface: surface,
-        title: title,
-        wants_messages: wants_messages,
-        wants_chat: wants_chat,
-        body: body,
-        chat: chat,
-        refs: refs,
-        end: end,
-        after: base_codec::json_null(),
-        last_at: None,
-        origins: Map::new(),
-        last_rows_len: SEARCH_BATCH,
-      },
-    ),
-  )
 }
 
-/// Process ONE message batch of a thread; returns `Ok(true)` if paused at P1, `Ok(false)` if thread finished.
-fn ReadingStepper::step_thread_batch(
-  self : ReadingStepper,
-  db : sql_db::Db,
-  st : ThreadMsgState,
-) -> Result[Bool, String] {
-  if json_is_null(st.end) {
-    self.finish_thread(st)
-    return Ok(false)
+/// What streaming one message batch of a thread found: rows read, the last row's `n`, and the matching messages.
+struct BatchScan {
+  mut count : Int
+  mut last_n : base_codec::Json
+  matched : Array[MatchedMessage]
+}
+
+/// A message whose text matched, with the columns its doc needs.
+struct MatchedMessage {
+  n : base_codec::Json
+  author_kind : base_codec::Json
+  author : base_codec::Json
+  identity : base_codec::Json
+  created : base_codec::Json
+  body : String
+}
+
+fn match_message(c : sql_db::RowCursor, words : Array[String], matched : Array[MatchedMessage]) -> Unit {
+  let text = match c.opt_str(3) {
+    Some(s) => s
+    None => ""
   }
-  let first_sql = if st.wants_messages {
-    messages_sql("n <= ?2", "?3", self.legacy)
-  } else {
-    message_times_sql("n <= ?2", "?3", self.legacy)
-  }
-  let next_sql = if st.wants_messages {
-    messages_sql("n > ?2 AND n <= ?3", "?4", self.legacy)
-  } else {
-    message_times_sql("n > ?2 AND n <= ?3", "?4", self.legacy)
-  }
-  let rows = if json_is_null(st.after) {
-    match db.all(first_sql, [st.id, st.end, base_codec::json_int(SEARCH_BATCH)]) {
-      Ok(rs) => rs
-      Err(e) => return Err(e.message)
-    }
-  } else {
-    match db.all(next_sql, [st.id, st.after, st.end, base_codec::json_int(SEARCH_BATCH)]) {
-      Ok(rs) => rs
-      Err(e) => return Err(e.message)
-    }
-  }
-  if rows.length() == 0 {
-    self.finish_thread(st)
-    return Ok(false)
-  }
-  for i in 0..<rows.length() {
-    let r = rows[i]
-    let created = if st.wants_messages { row_field(r, "created_at") } else { row_field(r, "at") }
-    let at = match json_num_of(created) {
-      Some(v) => v
-      None => 0.0
-    }
-    st.last_at = Some(match st.last_at {
-      Some(l) => if at > l { at } else { l }
-      None => at
-    })
-    if !st.wants_messages {
-      continue
-    }
-    let text = match json_text_of(row_field(r, "text")) {
-      Some(s) => s
-      None => ""
-    }
-    let files : Array[String] = []
-    match row_field(r, "attachments") {
-      base_codec::Json::Str(att_s) if att_s != "" && att_s != "[]" => {
+  let files : Array[String] = []
+  match c.opt_str(4) {
+    Some(att_s) => {
+      if att_s != "" && att_s != "[]" {
         match js_json::jval_try_parse(att_s) {
           Some(js_json::JValue::Arr(xs)) => {
             for j in 0..<xs.length() {
@@ -548,104 +595,749 @@ fn ReadingStepper::step_thread_batch(
           _ => ()
         }
       }
+    }
+    None => ()
+  }
+  if is_blank_js(text) && files.length() == 0 {
+    return
+  }
+  let doc_body = if files.length() > 0 { text + "\n" + host_shim::join_strings(files, "\n") } else { text }
+  // Skip non-matching messages before reading their author, identity or time.
+  if !has(doc_body, words) {
+    return
+  }
+  matched.push(
+    MatchedMessage::{
+      n: c.json(0),
+      author_kind: c.json(1),
+      author: c.json(2),
+      identity: c.json(5),
+      created: c.json(6),
+      body: doc_body,
+    },
+  )
+}
+
+fn ReadingStepper::add_messages(self : ReadingStepper, db : sql_db::Db, st : ThreadMsgState, matched : Array[MatchedMessage]) -> Result[Unit, String] {
+  for i in 0..<matched.length() {
+    let m = matched[i]
+    let at = json_num_of(m.created)
+    // Bounded (newest first), ties fall by thread and seq as an unbounded read adds them.
+    let tie = match (self.bounded, st.id, m.n) {
+      (true, base_codec::Json::Num(t, _), base_codec::Json::Num(n, _)) => Some(RankTie::Message(t, n))
+      _ => None
+    }
+    self.pages.add_matched_message(st.ws, at, fn() -> Result[Doc, String] {
+      self.message_doc(db, st, m, at)
+    }, tie~)?
+  }
+  Ok(())
+}
+
+fn ReadingStepper::message_doc(self : ReadingStepper, db : sql_db::Db, st : ThreadMsgState, m : MatchedMessage, at : Option[Double]) -> Result[Doc, String] {
+  let author_kind = m.author_kind
+  let author = m.author
+  let identity = parsed_jval(m.identity)
+  let mut shown : Option[base_codec::Json] = match identity {
+    Some(v) => Some(jval_to_json_lossy(v))
+    None => None
+  }
+  let has_runtime = match identity {
+    Some(v) => {
+      match v.get("runtime") {
+        Some(js_json::JValue::Str(_)) => true
+        _ => false
+      }
+    }
+    None => false
+  }
+  if json_val_eq(author_kind, base_codec::json_str("agent")) && !has_runtime {
+    let a = sql_db::stringify_json(author)
+    match st.origins.get(a) {
+      Some(_) => ()
+      None => {
+        let ordered = match self.runtime_sessions_ordered(db) {
+          Ok(v) => v
+          Err(e) => return Err(e)
+        }
+        // A runtime found is the author's in every thread of this search; only none found falls back to a thread's
+        // own members, so that is read again for each thread.
+        let read = match self.runtimes.get(a) {
+          Some(rt) => Ok(Some(rt))
+          None => original_runtime_with(db, author, ordered)
+        }
+        let found = match read {
+          Ok(Some(rt)) => {
+            self.runtimes.set(a, rt)
+            Some(rt)
+          }
+          Ok(None) => {
+            let mut fallback : Option[String] = None
+            for si in 0..<st.sessions.length() {
+              if json_val_eq(st.sessions[si].key, author) {
+                fallback = st.sessions[si].runtime
+                break
+              }
+            }
+            fallback
+          }
+          Err(e) => return Err(e)
+        }
+        st.origins.set(a, found)
+      }
+    }
+    match st.origins.get(a) {
+      Some(Some(runtime)) => {
+        if runtime != "" {
+          shown = Some(with_runtime(identity, runtime))
+        }
+      }
       _ => ()
     }
-    if is_blank_js(text) && files.length() == 0 {
-      continue
-    }
-    let doc_body = if files.length() > 0 { text + "\n" + host_shim::join_strings(files, "\n") } else { text }
-    // Skip non-matching messages before parsing `agent_identity`, querying `original_runtime`, or allocating refs.
-    if !has(doc_body, self.words) {
-      continue
-    }
-    let author_kind = row_field(r, "author_kind")
-    let author = row_field(r, "author")
-    let identity = parsed_jval(row_field(r, "agent_identity"))
-    let mut shown : Option[base_codec::Json] = match identity {
-      Some(v) => Some(jval_to_json_lossy(v))
-      None => None
-    }
-    let has_runtime = match identity {
-      Some(v) => {
-        match v.get("runtime") {
-          Some(js_json::JValue::Str(_)) => true
-          _ => false
-        }
-      }
-      None => false
-    }
-    if json_val_eq(author_kind, base_codec::json_str("agent")) && !has_runtime {
-      let a = sql_db::stringify_json(author)
-      match st.origins.get(a) {
-        Some(_) => ()
-        None => {
-          let ordered = match self.runtime_sessions_ordered(db) {
-            Ok(v) => v
-            Err(e) => return Err(e)
-          }
-          let found = match original_runtime_with(db, author, ordered) {
-            Ok(Some(rt)) => Some(rt)
-            Ok(None) => {
-              let mut fallback : Option[String] = None
-              for si in 0..<st.sessions.length() {
-                if json_val_eq(row_field(st.sessions[si], "key"), author) {
-                  fallback = json_text_of(row_field(st.sessions[si], "runtime"))
-                  break
-                }
-              }
-              fallback
-            }
-            Err(e) => return Err(e)
-          }
-          st.origins.set(a, found)
-        }
-      }
-      match st.origins.get(a) {
-        Some(Some(runtime)) => {
-          if runtime != "" {
-            shown = Some(with_runtime(identity, runtime))
-          }
-        }
-        _ => ()
-      }
-    }
-    let msg_n = row_field(r, "n")
-    let message_refs : Array[(String, base_codec::Json)] = [
-      ("thread", st.id),
-      ("seq", msg_n),
-      ("chat", st.chat),
-      ("chatTitle", base_codec::json_str(st.title)),
-      ("surface", base_codec::json_str(st.surface)),
-      ("archived", base_codec::json_bool(st.archived)),
-      ("authorKind", author_kind),
-      ("author", author),
-    ]
-    match shown {
-      Some(s) => {
-        if !json_is_null(s) &&
-        !json_val_eq(s, base_codec::json_bool(false)) &&
-        !json_val_eq(s, base_codec::json_num(0.0)) &&
-        !json_val_eq(s, base_codec::json_str("")) {
-          message_refs.push(("agentIdentity", s))
-        }
-      }
-      None => ()
-    }
-    self.pages.add(
-      Doc::{
-        key: "m:" + sql_db::stringify_json(st.id) + ":" + sql_db::stringify_json(msg_n),
-        kind: "message",
-        ws: st.ws,
-        doc_scope: None,
-        title: "",
-        body: doc_body,
-        at: json_num_of(row_field(r, "created_at")),
-        refs: message_refs,
-      },
-    )
   }
-  st.after = row_field(rows[rows.length() - 1], "n")
-  st.last_rows_len = rows.length()
+  let msg_n = m.n
+  let message_refs : Array[(String, base_codec::Json)] = [
+    ("thread", st.id),
+    ("seq", msg_n),
+    ("chat", st.chat),
+    ("chatTitle", base_codec::json_str(st.title)),
+    ("surface", base_codec::json_str(st.surface)),
+    ("archived", base_codec::json_bool(st.archived)),
+    ("authorKind", author_kind),
+    ("author", author),
+  ]
+  match st.ws {
+    Some(w) if sql_db::is_handed_ws(w) => message_refs.push(("handedOver", base_codec::json_bool(true)))
+    _ => ()
+  }
+  // As the chat's own refs do: a Slack DM's hit shows "私信"/"DM" in the viewer's language.
+  match st.row.channel {
+    base_codec::Json::Str(c) => if c != "" { message_refs.push(("channel", base_codec::json_str(c))) }
+    base_codec::Json::Num(n, _) => if n != 0.0 && n == n { message_refs.push(("channel", sql_db::double_to_json(n))) }
+    _ => ()
+  }
+  match shown {
+    Some(s) => {
+      if !json_is_null(s) &&
+      !json_val_eq(s, base_codec::json_bool(false)) &&
+      !json_val_eq(s, base_codec::json_num(0.0)) &&
+      !json_val_eq(s, base_codec::json_str("")) {
+        message_refs.push(("agentIdentity", s))
+      }
+    }
+    None => ()
+  }
+  Ok(
+    Doc::{
+      key: "m:" + sql_db::stringify_json(st.id) + ":" + sql_db::stringify_json(msg_n),
+      kind: "message",
+      ws: st.ws,
+      doc_scope: None,
+      title: "",
+      body: m.body,
+      at: at,
+      refs: message_refs,
+    },
+  )
+}
+
+/// Whether a page read with `entries_edits` (`messages_sql`, `thread_message_scan`) failed for the index being dropped
+/// since the search began: SQLite refuses such a statement before its first row, so the page is read again through
+/// `merged`, and no later page names the index. Asking the schema at each page instead costs a `PRAGMA` a page.
+fn ReadingStepper::edits_index_gone(self : ReadingStepper, edits_index : Bool, rows : Int, e : sql_db::SqlError) -> Bool {
+  if !edits_index || rows != 0 || !e.message.contains("no such index: entries_edits") { return false }
+  self.edits_index = false
+  true
+}
+
+/// Zero-PII sidecar index telemetry: `(status, cand_threads, cand_blocks, delta_rows, needs_build, invalidate_reader)`.
+pub fn ReadingStepper::sidecar_telemetry(self : ReadingStepper) -> (String, Int, Int, Int, Bool, Bool) {
+  (
+    self.idx_status,
+    self.idx_cand_threads,
+    self.idx_cand_blocks,
+    self.idx_delta_rows,
+    self.idx_needs_build,
+    self.idx_invalidate_reader,
+  )
+}
+
+/// Zero-PII jobs sidecar index telemetry: `(status, cand_rows, delta_rows, needs_build, invalidate_reader)`.
+pub fn ReadingStepper::jobs_sidecar_telemetry(self : ReadingStepper) -> (String, Int, Int, Bool, Bool) {
+  (
+    self.jobs_idx_status,
+    self.jobs_idx_cand_rows,
+    self.jobs_idx_delta_rows,
+    self.jobs_idx_needs_build,
+    self.jobs_idx_invalidate_reader,
+  )
+}
+
+/// Proves `sc.candidates` remains exact under a newer `PRAGMA data_version` at unchanged `total_changes`:
+/// no in-process write touched `entries`/`threads`/`letters`/`thread_sessions`/`sessions`/`handed_over`/`closed_cards`,
+/// `search_sidecar_epoch.epoch` matches `sc.snap_epoch`, and no external write (nor in-flight commit) touched the file.
+fn sidecar_reval_ok(tx : sql_db::Db, sc : SidecarActiveState) -> Bool {
+  let (g0, fk, eg) = match sc.reval_guard {
+    Some(g) => g
+    None => return false
+  }
+  if sql_db::search_threads_committing() || sql_db::search_threads_write_gen() != g0 {
+    return false
+  }
+  match read_sidecar_epoch(tx) {
+    Ok(ep) if ep == sc.snap_epoch => ()
+    _ => return false
+  }
+  if !(tx.check_external_stamp(fk, eg) is sql_db::ExternalStampCheck::Unchanged) {
+    return false
+  }
+  !sql_db::search_threads_committing() && sql_db::search_threads_write_gen() == g0
+}
+
+/// Acquires the savepoint's read snapshot and checks whether it matches `sc`.
+/// Returns `Ok(Some((dv, tc)))` on match (or proven unrelated-table commit) so callers in the same read-only
+/// savepoint can reuse it, or `Ok(None)` on drift/error.
+fn pin_snapshot_rev(tx : sql_db::Db, sc : SidecarActiveState) -> Result[Option[(Int64, Int64)], String] {
+  match tx.each_row("SELECT 1 FROM entries LIMIT 1", [], fn(_c : sql_db::RowCursor) -> Unit { () }) {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  match tx.data_version() {
+    Ok(v) => {
+      let tc = tx.total_changes()
+      if v == sc.snap_dv && tc == sc.snap_tc {
+        Ok(Some((v, tc)))
+      } else if tc == sc.snap_tc && sidecar_reval_ok(tx, sc) {
+        sc.snap_dv = v
+        Ok(Some((v, tc)))
+      } else {
+        Ok(None)
+      }
+    }
+    Err(_) => Ok(None)
+  }
+}
+
+fn ReadingStepper::sidecar_fresh_with(
+  self : ReadingStepper,
+  db : sql_db::Db,
+  dv : Result[Int64, sql_db::SqlError],
+  tc : Int64,
+) -> Bool {
+  match self.sidecar_state {
+    Some(sc) => match dv {
+      Ok(v) => {
+        if v == sc.snap_dv && tc == sc.snap_tc {
+          true
+        } else if tc == sc.snap_tc && sidecar_reval_ok(db, sc) {
+          let old_dv = sc.snap_dv
+          sc.snap_dv = v
+          match self.window_revision {
+            Some((wv, wc)) if wv == old_dv && wc == tc => self.window_revision = Some((v, tc))
+            _ => ()
+          }
+          true
+        } else {
+          false
+        }
+      }
+      Err(_) => false
+    }
+    None => false
+  }
+}
+
+fn ReadingStepper::sidecar_fresh(self : ReadingStepper, db : sql_db::Db) -> Bool {
+  if self.sidecar_state.is_none() { return false }
+  self.sidecar_fresh_with(db, db.data_version(), db.total_changes())
+}
+
+fn ReadingStepper::drop_sidecar_on_drift(self : ReadingStepper) -> Unit {
+  if self.sidecar_state.is_some() || self.win_used_sidecar {
+    self.idx_status = "fallback:snapshot_changed"
+  }
+  self.sidecar_state = None
+  self.window_revision = None
+  self.win_page = -1
+  self.thread_win = Map::new()
+  self.win_used_sidecar = false
+}
+
+fn ReadingStepper::init_sidecar_candidates(self : ReadingStepper, db : sql_db::Db) -> Unit {
+  let sdb = match self.sidecar_db {
+    Some(d) => d
+    None => return
+  }
+  if !self.wants("message") || !self.prefilter || self.legacy {
+    return
+  }
+  let was_auto = db.autocommit()
+  let g0 = sql_db::search_threads_write_gen()
+  let g0_clean = !sql_db::search_threads_committing()
+  with_sidecar_candidates(
+    db,
+    sdb,
+    self.words,
+    read_sidecar_epoch,
+    fn(lookup : SidecarLookup) -> Unit {
+      match lookup {
+        SidecarLookup::Candidates(cands) => {
+          self.idx_cand_threads = cands.cand_threads
+          self.idx_cand_blocks = cands.cand_blocks
+          self.idx_delta_rows = cands.delta_rows
+          if cands.delta_rows >= SIDECAR_DELTA_WAKE_ROWS || cands.schema_sv_stale {
+            self.idx_needs_build = true
+          }
+          match db.data_version() {
+            Ok(dv) => {
+              let tc = db.total_changes()
+              let ext_token = db.external_write_token()
+              let g_ok = was_auto && g0_clean && !sql_db::search_threads_committing() && sql_db::search_threads_write_gen() == g0
+              let reval_guard = match (g_ok, ext_token) {
+                (true, Some((fk, eg))) => Some((g0, own_str(fk), eg))
+                _ => None
+              }
+              self.sidecar_state = Some(SidecarActiveState::{
+                candidates: cands,
+                snap_dv: dv,
+                snap_tc: tc,
+                snap_epoch: cands.snap_epoch,
+                reval_guard,
+              })
+              self.idx_status = "hit"
+            }
+            Err(_) => {
+              self.sidecar_state = None
+              self.idx_status = "fallback:snapshot_changed"
+            }
+          }
+        }
+        SidecarLookup::Fallback(reason) => {
+          self.sidecar_state = None
+          self.idx_status = "fallback:" + sidecar_fallback_reason_code(reason)
+          self.idx_needs_build = sidecar_reason_needs_build(reason)
+          self.idx_invalidate_reader = sidecar_reason_invalidates_reader(reason)
+        }
+      }
+    },
+    expected_main_file_id=self.expected_main_file_id,
+  )
+}
+
+fn ReadingStepper::init_jobs_sidecar_candidates(self : ReadingStepper, db : sql_db::Db, end_rowid : Int64) -> Unit {
+  let sdb = match self.jobs_sidecar_db {
+    Some(d) => d
+    None => return
+  }
+  if !self.wants("job") || !self.bounded || !self.prefilter {
+    return
+  }
+  let was_auto = db.autocommit()
+  let g0 = sql_db::search_jobs_write_gen()
+  let g0_clean = !sql_db::search_jobs_committing()
+  with_jobs_sidecar_candidates(
+    db,
+    sdb,
+    self.words,
+    end_rowid,
+    read_jobs_sidecar_epoch,
+    fn(lookup : JobsSidecarLookup) -> Unit {
+      match lookup {
+        JobsSidecarLookup::Candidates(cands) => {
+          self.jobs_idx_cand_rows = cands.rowids.length()
+          self.jobs_idx_delta_rows = cands.delta_rows
+          if cands.delta_rows >= JOBS_SIDECAR_DELTA_WAKE_ROWS || cands.schema_sv_stale {
+            self.jobs_idx_needs_build = true
+          }
+          match db.data_version() {
+            Ok(dv) => {
+              let tc = db.total_changes()
+              let ext_token = db.external_write_token()
+              let g_ok = was_auto && g0_clean && !sql_db::search_jobs_committing() && sql_db::search_jobs_write_gen() == g0
+              let reval_guard = match (g_ok, ext_token) {
+                (true, Some((fk, eg))) => Some((g0, own_str(fk), eg))
+                _ => None
+              }
+              self.jobs_sidecar_state = Some(JobsSidecarActiveState::{
+                rowids: cands.rowids,
+                idx: 0,
+                snap_dv: dv,
+                snap_tc: tc,
+                snap_epoch: cands.snap_epoch,
+                reval_guard,
+              })
+              self.jobs_idx_status = "hit"
+            }
+            Err(_) => {
+              self.jobs_sidecar_state = None
+              self.jobs_idx_status = "fallback:snapshot_changed"
+            }
+          }
+        }
+        JobsSidecarLookup::Fallback(reason) => {
+          self.jobs_sidecar_state = None
+          self.jobs_idx_status = "fallback:" + sidecar_fallback_reason_code(reason)
+          self.jobs_idx_needs_build = sidecar_reason_needs_build(reason)
+          self.jobs_idx_invalidate_reader = sidecar_reason_invalidates_reader(reason)
+        }
+      }
+    },
+    expected_main_file_id=self.expected_main_file_id,
+  )
+}
+
+/// Scans up to 4 sidecar candidate blocks per P1 step inside a snapshot-pinned savepoint.
+/// Buffers matched messages on `st.sidecar_buf` until all candidate blocks finish without
+/// snapshot drift so any mid-thread fallback leaves `self.pages` completely duplicate-free.
+fn ReadingStepper::step_thread_sidecar_blocks(
+  self : ReadingStepper,
+  db : sql_db::Db,
+  st : ThreadMsgState,
+  bs : Array[Int64],
+  edited : Bool,
+  letters : Bool,
+) -> Result[Bool, String] {
+  let sc = match self.sidecar_state {
+    Some(s) => s
+    None => {
+      st.sidecar_blocks = None
+      st.sidecar_block_idx = 0
+      st.sidecar_buf.clear()
+      return self.step_thread_batch(db, st)
+    }
+  }
+  let end_n = match exact_key(st.end) {
+    Some(v) if v >= 0L => v
+    _ => {
+      st.sidecar_blocks = None
+      st.sidecar_block_idx = 0
+      st.sidecar_buf.clear()
+      return self.step_thread_batch(db, st)
+    }
+  }
+  let mut drifted = false
+  let mut fallback_thread = false
+  let words = self.words
+  let max_buf = 1024
+  let max_i64 = 9223372036854775807L
+  let end_bi = if st.sidecar_block_idx + 4 < bs.length() { st.sidecar_block_idx + 4 } else { bs.length() }
+  db.savepoint_swallow_err(
+    "search_sidecar_blocks",
+    fn(tx : sql_db::Db) -> Result[Unit, String] {
+      let prev_dv = sc.snap_dv
+      match pin_snapshot_rev(tx, sc)? {
+        Some((v, tc)) => {
+          if v != prev_dv {
+            match self.window_revision {
+              Some((wv, wc)) if wv == prev_dv && wc == tc => self.window_revision = Some((v, tc))
+              _ => ()
+            }
+          }
+        }
+        None => {
+          drifted = true
+          return Ok(())
+        }
+      }
+      let mut bi = st.sidecar_block_idx
+      while bi < end_bi {
+        let b = bs[bi]
+        if b < 0L || b > max_i64 / SIDECAR_BLOCK_SIZE {
+          fallback_thread = true
+          break
+        }
+        let lo = b * SIDECAR_BLOCK_SIZE
+        if lo > end_n {
+          bi = bi + 1
+          continue
+        }
+        let hi_raw = if max_i64 - lo < SIDECAR_BLOCK_SIZE - 1L { max_i64 } else { lo + (SIDECAR_BLOCK_SIZE - 1L) }
+        let hi = if hi_raw > end_n { end_n } else { hi_raw }
+        let lo_arg = if self.bounded { lo } else { lo - 1L }
+        let edits_index = edited && self.edits_index
+        let scan_sql = thread_message_scan(
+          words,
+          edited,
+          !self.bounded,
+          desc=self.bounded,
+          letters~,
+          low=true,
+          edits_index~,
+          require_filter=false,
+        )
+        let params : Array[base_codec::Json] = [
+          st.id,
+          sql_db::int64_to_json(lo_arg),
+          sql_db::int64_to_json(hi),
+          base_codec::json_int(SEARCH_BATCH),
+        ]
+        for arg in scan_sql.args { params.push(arg) }
+        let scan = BatchScan::{ count: 0, last_n: base_codec::json_null(), matched: [] }
+        let on_row = fn(c : sql_db::RowCursor) -> Unit {
+          scan.count = scan.count + 1
+          scan.last_n = c.json(0)
+          match_message(c, words, scan.matched)
+        }
+        match tx.each_row(scan_sql.sql, params, on_row) {
+          Ok(_) => ()
+          Err(e) => {
+            if !self.edits_index_gone(edits_index, scan.count, e) { return Err(e.message) }
+            let merged = thread_message_scan(
+              words,
+              edited,
+              !self.bounded,
+              desc=self.bounded,
+              letters~,
+              low=true,
+              edits_index=false,
+              require_filter=false,
+            )
+            match tx.each_row(merged.sql, params, on_row) {
+              Ok(_) => ()
+              Err(e2) => return Err(e2.message)
+            }
+          }
+        }
+        if scan.count >= SEARCH_BATCH {
+          fallback_thread = true
+          break
+        }
+        for m in scan.matched { st.sidecar_buf.push(m) }
+        if st.sidecar_buf.length() > max_buf {
+          fallback_thread = true
+          break
+        }
+        bi = bi + 1
+      }
+      st.sidecar_block_idx = bi
+      Ok(())
+    },
+    fn(e : sql_db::SqlError) -> String { e.message },
+  )?
+  if drifted {
+    self.drop_sidecar_on_drift()
+    st.sidecar_blocks = None
+    st.sidecar_block_idx = 0
+    st.sidecar_buf.clear()
+    return self.step_thread_batch(db, st)
+  }
+  if fallback_thread {
+    st.sidecar_blocks = None
+    st.sidecar_block_idx = 0
+    st.sidecar_buf.clear()
+    return self.step_thread_batch(db, st)
+  }
+  if st.sidecar_block_idx < bs.length() {
+    st.last_rows_len = SEARCH_BATCH
+    return Ok(true) // Yield at P1!
+  }
+  self.add_messages(db, st, st.sidecar_buf)?
+  st.sidecar_buf.clear()
+  st.sidecar_blocks = None
+  self.finish_thread(st)
+  Ok(false)
+}
+
+/// Process ONE message batch of a thread; returns `Ok(true)` if paused at P1, `Ok(false)` if thread finished.
+fn ReadingStepper::step_thread_batch(
+  self : ReadingStepper,
+  db : sql_db::Db,
+  st : ThreadMsgState,
+  sidecar_checked_fresh~ : Bool = false,
+) -> Result[Bool, String] {
+  match st.prefetched {
+    Some(ms) => {
+      st.prefetched = None
+      if !sidecar_checked_fresh && self.sidecar_state.is_some() && !self.sidecar_fresh(db) {
+        self.drop_sidecar_on_drift()
+      }
+      match self.window_revision {
+        Some(_) => {
+          self.add_messages(db, st, ms)?
+          if !st.wants_chat { return Ok(false) }
+          st.wants_messages = false
+        }
+        None => () // The store changed at P1. Read merged again up to the original end.
+      }
+    }
+    None => ()
+  }
+  if json_is_null(st.end) {
+    self.finish_thread(st)
+    return Ok(false)
+  }
+  // What the window read holds only while the store is as it read it (`window_revision`, dropped by a change at P1).
+  let (edited, letters) = match self.window_revision {
+    Some(_) => (st.has_edits != Some(false), st.has_letters != Some(false))
+    None => (true, true)
+  }
+  match st.sidecar_blocks {
+    Some(bs) if st.wants_messages && !st.wants_chat => {
+      return self.step_thread_sidecar_blocks(db, st, bs, edited, letters)
+    }
+    _ => ()
+  }
+  // Chat hits need the time of every message, including those the filter skips.
+  if st.wants_messages && !st.wants_chat && self.prefilter && !self.legacy && search_filter(self.words, false, 0).sql != "" {
+    return self.step_thread_candidates(db, st, edited, letters)
+  }
+  let first = json_is_null(st.after)
+  let desc = self.bounded
+  // Unbounded pages go up `(after, end]`; bounded ones down from `end`, then below the lowest key read (`after`).
+  let (range, limit, params) = if desc {
+    (if first { KeyRange::AtMost } else { KeyRange::Below }, "?3", [st.id, if first { st.end } else { st.after }])
+  } else if first {
+    (KeyRange::AtMost, "?3", [st.id, st.end])
+  } else {
+    (KeyRange::After, "?4", [st.id, st.after, st.end])
+  }
+  params.push(base_codec::json_int(SEARCH_BATCH))
+  let edits_index = st.wants_messages && edited && self.edits_index
+  let sql = if st.wants_messages {
+    messages_sql(range, limit, self.legacy, desc~, letters~, edited~, edits_index~)
+  } else {
+    message_times_sql(range, limit, self.legacy, desc~, letters~)
+  }
+  let scan = BatchScan::{ count: 0, last_n: base_codec::json_null(), matched: [] }
+  // Build hits after the cursor closes so runtime lookups can use the same connection.
+  let wants_messages = st.wants_messages
+  let wants_chat = st.wants_chat
+  let words = self.words
+  let on_row = fn(c : sql_db::RowCursor) -> Unit {
+    scan.count = scan.count + 1
+    scan.last_n = c.json(0)
+    if !wants_messages || wants_chat {
+      // As `json_num_of` of the cell read whole: a non-finite float reads as null there, so 0 here.
+      let d = c.double(if wants_messages { 6 } else { 1 })
+      let at = if d != d || d - d != 0.0 { 0.0 } else { d }
+      st.last_at = Some(match st.last_at {
+        Some(l) => if at > l { at } else { l }
+        None => at
+      })
+    }
+    if wants_messages { match_message(c, words, scan.matched) }
+  }
+  match db.each_row(sql, params, on_row) {
+    Ok(_) => ()
+    Err(e) => {
+      if !self.edits_index_gone(edits_index, scan.count, e) { return Err(e.message) }
+      match db.each_row(messages_sql(range, limit, self.legacy, desc~, letters~, edited~, edits_index=false), params, on_row) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+    }
+  }
+  if scan.count == 0 {
+    self.finish_thread(st)
+    return Ok(false)
+  }
+  self.add_messages(db, st, scan.matched)?
+  // A short bounded page was the thread's oldest: it ends here, never paused at P1 (where a deadline would call it
+  // cut). Unbounded, one more (empty) page is read after P1, as before.
+  if desc && scan.count < SEARCH_BATCH {
+    self.finish_thread(st)
+    return Ok(false)
+  }
+  st.after = scan.last_n
+  st.last_rows_len = scan.count
+  Ok(true) // Yield at P1!
+}
+
+/// The exact integer an `n` read is, where it is one (a REAL with no fraction counts: it keys as that integer).
+fn exact_key(v : base_codec::Json) -> Option[Int64] {
+  match v {
+    base_codec::Json::Num(d, repr) => {
+      if repr != "" {
+        base_codec::parse_int64_str(repr)
+      } else if d.floor() == d && d <= 9007199254740991.0 && d >= -9007199254740991.0 {
+        Some(d.to_int64())
+      } else {
+        None
+      }
+    }
+    _ => None
+  }
+}
+
+/// Whether integer keys `lo..=hi` number at most `most + 1`, without overflow.
+fn keys_within(lo : Int64, hi : Int64, most : Int64) -> Bool {
+  lo >= 9223372036854775807L - most || hi <= lo + most
+}
+
+/// One page of a long thread's candidate messages (filtered in SQLite). The page is the next `SEARCH_BATCH` messages
+/// from the cursor, its last key found by one `OFFSET` seek (`search_message_boundary_sql`); where fewer are left
+/// (that seek finds none, or the window's keys say so), the page runs to the thread's end and ends it. Even a page
+/// of misses advances and yields at P1. Unbounded pages go up `(after, end]`; bounded ones (`desc`) down from `end`,
+/// then below the page's lowest key (`after`), the newest pages first.
+fn ReadingStepper::step_thread_candidates(
+  self : ReadingStepper,
+  db : sql_db::Db,
+  st : ThreadMsgState,
+  edited : Bool,
+  letters : Bool,
+) -> Result[Bool, String] {
+  let desc = self.bounded
+  let first = json_is_null(st.after)
+  let top = if desc && !first { st.after } else { st.end }
+  // Integer keys bound how many messages are left. A count past that bound (keys with fractions) only takes more
+  // pages: a page read to its limit goes on from its last row.
+  let (lo, hi) = if desc || first { (st.low_n, exact_key(top)) } else { (exact_key(st.after), exact_key(st.end)) }
+  let most = (if first { SEARCH_BATCH - 2 } else { SEARCH_BATCH - 1 }).to_int64()
+  let short = match (self.window_revision, lo, hi) {
+    (Some(_), Some(l), Some(h)) => keys_within(l, h, most)
+    _ => false
+  }
+  let mut boundary : Option[base_codec::Json] = None
+  if !short {
+    let keys = if desc || first { [st.id, top] } else { [st.id, st.after, st.end] }
+    keys.push(base_codec::json_int(SEARCH_BATCH - 1))
+    match db.each_row(search_message_boundary_sql(!first, desc, letters), keys, fn(c : sql_db::RowCursor) -> Unit {
+      boundary = Some(c.json(0))
+    }) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
+  }
+  let edits_index = edited && self.edits_index
+  let candidate = thread_message_scan(self.words, edited, !first, desc~, letters~, low=boundary.is_some(), edits_index~)
+  let params = match boundary {
+    Some(b) => if desc { [st.id, b, top] } else if first { [st.id, b] } else { [st.id, st.after, b] }
+    None => if desc || first { [st.id, top] } else { [st.id, st.after, st.end] }
+  }
+  params.push(base_codec::json_int(SEARCH_BATCH))
+  for arg in candidate.args { params.push(arg) }
+  let scan = BatchScan::{ count: 0, last_n: base_codec::json_null(), matched: [] }
+  let words = self.words
+  let on_row = fn(c : sql_db::RowCursor) -> Unit {
+    scan.count = scan.count + 1
+    scan.last_n = c.json(0)
+    match_message(c, words, scan.matched)
+  }
+  match db.each_row(candidate.sql, params, on_row) {
+    Ok(_) => ()
+    Err(e) => {
+      if !self.edits_index_gone(edits_index, scan.count, e) { return Err(e.message) }
+      // The same statement through `merged`, its parameters as they were.
+      let merged = thread_message_scan(self.words, edited, !first, desc~, letters~, low=boundary.is_some(), edits_index=false)
+      match db.each_row(merged.sql, params, on_row) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+    }
+  }
+  self.add_messages(db, st, scan.matched)?
+  let next = match boundary {
+    Some(b) => b
+    None => {
+      if scan.count < SEARCH_BATCH {
+        self.finish_thread(st)
+        return Ok(false)
+      }
+      scan.last_n
+    }
+  }
+  st.after = next
+  st.last_rows_len = SEARCH_BATCH
   Ok(true) // Yield at P1!
 }
 
@@ -653,7 +1345,7 @@ fn ReadingStepper::finish_thread(self : ReadingStepper, st : ThreadMsgState) -> 
   if st.wants_chat {
     let at = match st.last_at {
       Some(a) => Some(a)
-      None => json_num_of(row_field(st.row, "created_at"))
+      None => st.row.created_at
     }
     self.pages.add(
       Doc::{
@@ -666,6 +1358,10 @@ fn ReadingStepper::finish_thread(self : ReadingStepper, st : ThreadMsgState) -> 
         at: at,
         refs: st.refs,
       },
+      tie=match (self.bounded, st.id) {
+        (true, base_codec::Json::Num(t, _)) => Some(RankTie::Chat(t))
+        _ => None
+      },
     )
   }
 }
@@ -675,32 +1371,109 @@ fn ReadingStepper::step_session_jobs_batch(
   db : sql_db::Db,
   st : SessionJobsState,
 ) -> Result[Bool, String] {
-  let rows = if json_is_null(st.after) {
-    match db.all(
-      search_job_batch_first_sql(),
-      [st.key, st.end, base_codec::json_int(SEARCH_BATCH)],
-    ) {
-      Ok(rs) => rs
-      Err(e) => return Err(e.message)
+  let first = json_is_null(st.after)
+  if !first && self.prefilter && search_filter(self.words, true, 0).sql != "" {
+    return self.step_session_jobs_where(db, st)
+  }
+  let scan = if first { self.first_jobs } else { self.next_jobs }
+  let params = [st.key]
+  if !first { params.push(st.after) }
+  params.push(st.end)
+  params.push(base_codec::json_int(SEARCH_BATCH))
+  for arg in scan.args { params.push(arg) }
+  let cols = ["id", "name", "command", "cwd", "port", "state", "started_at"]
+  st.last_rows_len = 0
+  let mut last = 0L
+  match db.each_row(scan.sql, params, fn(c : sql_db::RowCursor) -> Unit {
+    st.last_rows_len = st.last_rows_len + 1
+    last = c.raw_i64(0)
+    if c.is_one(8) {
+      let row : Map[String, base_codec::Json] = Map::new()
+      for i in 0..<cols.length() { row.set(cols[i], c.json(i + 1)) }
+      self.pages.add(job_doc(row, st.key, st.current, st.thread))
     }
-  } else {
-    match db.all(
-      search_job_batch_next_sql(),
-      [st.key, st.after, st.end, base_codec::json_int(SEARCH_BATCH)],
-    ) {
-      Ok(rs) => rs
-      Err(e) => return Err(e.message)
-    }
+  }) {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
   }
-  if rows.length() == 0 {
-    return Ok(false)
-  }
-  for i in 0..<rows.length() {
-    self.pages.add(job_doc(rows[i], st.key, st.current, st.thread))
-  }
-  st.after = row_field(rows[rows.length() - 1], "seq")
-  st.last_rows_len = rows.length()
+  if st.last_rows_len == 0 { return Ok(false) }
+  st.after = sql_db::int64_to_json(last)
   Ok(true) // Yield at P4!
+}
+
+/// A long session's page past its first, filtered in SQLite, in one snapshot: the page's last rowid sought first
+/// (`OFFSET`, along `jobs_by_session`) where more than a page may be left, then only its matching jobs read. A page of
+/// misses still pauses at P4 as one read whole would (`last_rows_len` a full page, short where it was the last), and
+/// a session with no job left ends without one.
+fn ReadingStepper::step_session_jobs_where(
+  self : ReadingStepper,
+  db : sql_db::Db,
+  st : SessionJobsState,
+) -> Result[Bool, String] {
+  match (exact_key(st.after), exact_key(st.end)) {
+    (Some(a), Some(e)) if a >= e => {
+      st.last_rows_len = 0
+      return Ok(false)
+    }
+    _ => ()
+  }
+  let short = match (exact_key(st.after), exact_key(st.end)) {
+    (Some(a), Some(e)) => keys_within(a, e, (SEARCH_BATCH - 1).to_int64())
+    _ => false
+  }
+  let words = self.words
+  db.savepoint_swallow_err(
+    "search_session_jobs",
+    fn(tx : sql_db::Db) -> Result[Bool, String] {
+      let mut boundary : Option[Int64] = None
+      if !short {
+        match tx.each_row(search_session_job_boundary_sql(), [st.key, st.after, st.end, base_codec::json_int(SEARCH_BATCH - 1)], fn(c : sql_db::RowCursor) -> Unit {
+          boundary = Some(c.raw_i64(0))
+        }) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+      }
+      let scan = job_scan_next_where(words)
+      let top = match boundary { Some(hi) => sql_db::int64_to_json(hi); None => st.end }
+      let params = [st.key, st.after, top, base_codec::json_int(SEARCH_BATCH)]
+      for arg in scan.args { params.push(arg) }
+      let cols = ["id", "name", "command", "cwd", "port", "state", "started_at"]
+      let mut hits = 0
+      match tx.each_row(scan.sql, params, fn(c : sql_db::RowCursor) -> Unit {
+        hits = hits + 1
+        let row : Map[String, base_codec::Json] = Map::new()
+        for i in 0..<cols.length() { row.set(cols[i], c.json(i + 1)) }
+        self.pages.add(job_doc(row, st.key, st.current, st.thread))
+      }) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      match boundary {
+        Some(hi) => {
+          st.last_rows_len = SEARCH_BATCH
+          st.after = sql_db::int64_to_json(hi)
+          return Ok(true) // Yield at P4!
+        }
+        None => ()
+      }
+      if hits == 0 {
+        let mut any = false
+        match tx.each_row(search_session_job_any_sql(), [st.key, st.after, st.end], fn(_c : sql_db::RowCursor) -> Unit { any = true }) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+        if !any {
+          st.last_rows_len = 0
+          return Ok(false)
+        }
+      }
+      st.last_rows_len = if hits == 0 { 1 } else { hits }
+      st.after = st.end
+      Ok(true) // Yield at P4!
+    },
+    fn(e : sql_db::SqlError) -> String { e.message },
+  )
 }
 
 /// Advance `ReadingStepper` by ONE step until the next pause point (P1–P7, P9), completion, or error.
@@ -711,471 +1484,625 @@ pub fn ReadingStepper::step(
   client : builders_core::ShellClient,
 ) -> ReadStepResult {
   while true {
-    match self.phase {
-      ReadingPhase::Init => {
-        match has_legacy_said(db) {
-          Ok(leg) => self.legacy = leg
-          Err(e) => return ReadStepResult::Failed(e)
-        }
-        if self.wants("chat") || self.wants("message") {
-          let end = match db_one(db, "SELECT MAX(id) AS id FROM threads", []) {
-            Ok(Some(r)) => row_field(r, "id")
-            Ok(None) => base_codec::json_null()
-            Err(e) => return ReadStepResult::Failed(e)
-          }
-          if !json_is_null(end) {
-            self.phase = ReadingPhase::ThreadsNextPage(end, base_codec::json_null())
-          } else {
-            self.phase = ReadingPhase::JobsStart
-          }
-        } else {
-          self.phase = ReadingPhase::JobsStart
-        }
+    let bucket = match self.phase {
+      ReadingPhase::ThreadsInThread(_, _, _, _, _, _) => 1
+      ReadingPhase::ThreadsBegin
+      | ReadingPhase::ThreadsNextPage(_, _)
+      | ReadingPhase::ThreadsWalkIds(_, _, _, _, _)
+      | ReadingPhase::ThreadsAfterPage(_, _, _, _) => {
+        if self.wants("message") { 1 } else { 2 }
       }
-      ReadingPhase::ThreadsNextPage(end, after) => {
-        let scoped_opt = match self.scope_page(db, after, end) {
+      ReadingPhase::JobsStart
+      | ReadingPhase::JobsScopedWalk(_, _)
+      | ReadingPhase::JobsScopedInSession(_, _, _)
+      | ReadingPhase::JobsScopedResume(_, _)
+      | ReadingPhase::JobsUnscopedNext(_, _)
+      | ReadingPhase::JobsUnscopedWalk(_, _)
+      | ReadingPhase::JobsUnscopedInSession(_, _, _)
+      | ReadingPhase::JobsBoundedWalk(_, _) => 3
+      _ => 4
+    }
+    let iter_t0 = clock_monotonic_us()
+    let res = self.step_one(db, client)
+    let dt = clock_monotonic_us() - iter_t0
+    if dt > 0L {
+      if bucket == 1 {
+        self.msg_us = self.msg_us + dt
+      } else if bucket == 2 {
+        self.chat_us = self.chat_us + dt
+      } else if bucket == 3 {
+        self.job_us = self.job_us + dt
+      } else {
+        self.other_us = self.other_us + dt
+      }
+    }
+    match res {
+      Some(r) => return r
+      None => ()
+    }
+  }
+  ReadStepResult::Finished
+}
+
+fn ReadingStepper::step_one(
+  self : ReadingStepper,
+  db : sql_db::Db,
+  client : builders_core::ShellClient,
+) -> Option[ReadStepResult] {
+  match self.phase {
+    ReadingPhase::Init => {
+      match has_legacy_said(db) {
+        Ok(leg) => self.legacy = leg
+        Err(e) => return Some(ReadStepResult::Failed(e))
+      }
+      if (self.wants("chat") || self.wants("message")) && !self.legacy {
+        self.edits_index = match db.has_schema("index", "entries_edits") {
           Ok(v) => v
-          Err(e) => return ReadStepResult::Failed(e)
+          Err(e) => return Some(ReadStepResult::Failed(e.message))
         }
-        let (ids, is_scoped) = match scoped_opt {
-          Some(xs) => (xs, true)
-          None => {
-            self.scope_pending = true
-            let rows = if json_is_null(after) {
-              match db.all("SELECT id FROM threads WHERE id <= ? ORDER BY id LIMIT ?", [end, base_codec::json_int(SEARCH_BATCH)]) {
-                Ok(rs) => rs
-                Err(e) => return ReadStepResult::Failed(e.message)
-              }
-            } else {
-              match db.all(
-                "SELECT id FROM threads WHERE id > ? AND id <= ? ORDER BY id LIMIT ?",
-                [after, end, base_codec::json_int(SEARCH_BATCH)],
-              ) {
-                Ok(rs) => rs
-                Err(e) => return ReadStepResult::Failed(e.message)
-              }
-            }
-            let out : Array[base_codec::Json] = []
-            for i in 0..<rows.length() {
-              out.push(row_field(rows[i], "id"))
-            }
-            (out, false)
+        self.said_index = match db.has_schema("index", "entries_said") {
+          Ok(v) => v
+          Err(e) => return Some(ReadStepResult::Failed(e.message))
+        }
+        self.letters_index = match db.has_schema("index", "entries_letters") {
+          Ok(v) => v
+          Err(e) => return Some(ReadStepResult::Failed(e.message))
+        }
+      }
+      self.batch_messages = self.prefilter && self.wants("message") && !self.legacy && self.edits_index &&
+      search_filter(self.words, false, 0).sql != ""
+      if !self.bounded {
+        self.phase = ReadingPhase::ThreadsBegin
+        return None
+      }
+      if self.expired_at(self.until) {
+        // Out of time before anything was read: every part asked for is said to have more.
+        self.truncated_threads = self.wants("chat") || self.wants("message")
+        self.truncated_jobs = self.wants("job")
+        self.truncated_memory = self.wants("memory") || self.wants("skill")
+        self.phase = ReadingPhase::Done
+        return Some(ReadStepResult::Finished)
+      }
+      // Memory, skills and profiles are a few files: read first, they are never starved by the threads.
+      self.phase = ReadingPhase::MemoryStart
+    }
+    ReadingPhase::ThreadsBegin => {
+      if self.wants("chat") || self.wants("message") {
+        if self.bounded {
+          if self.expired_at(self.until) {
+            self.truncated_threads = true
+            self.phase = ReadingPhase::JobsStart
+            return None
           }
+          let now = (self.now_ms)()
+          let dl = self.until.unwrap_or(now)
+          let rem = if dl > now { dl - now } else { 0L }
+          // Jobs keep a quarter of what is left; threads done early leave them all of it.
+          self.threads_deadline = Some(if self.wants("job") { now + rem * 75L / 100L } else { dl })
         }
-        if ids.length() == 0 {
+        let end = match db_one(db, "SELECT MAX(id) AS id FROM threads", []) {
+          Ok(Some(r)) => row_field(r, "id")
+          Ok(None) => base_codec::json_null()
+          Err(e) => return Some(ReadStepResult::Failed(e))
+        }
+        if !json_is_null(end) {
+          self.init_sidecar_candidates(db)
+          self.phase = ReadingPhase::ThreadsNextPage(end, base_codec::json_null())
+        } else {
           self.phase = ReadingPhase::JobsStart
-        } else {
-          self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, 0)
+        }
+      } else {
+        self.phase = ReadingPhase::JobsStart
+      }
+    }
+    ReadingPhase::ThreadsNextPage(end, after) => {
+      if self.threads_expired() {
+        self.stop_threads()
+        return None
+      }
+      let scoped_opt = match self.scope_page(db, after, end) {
+        Ok(v) => v
+        Err(e) => return Some(ReadStepResult::Failed(e))
+      }
+      let (ids, is_scoped) = match scoped_opt {
+        Some(xs) => (xs, true)
+        None => {
+          self.scope_pending = true
+          let rows = if self.bounded {
+            let first = json_is_null(after)
+            match db.all(search_bounded_threads_sql(first), [if first { end } else { after }, base_codec::json_int(SEARCH_BATCH)]) {
+              Ok(rs) => rs
+              Err(e) => return Some(ReadStepResult::Failed(e.message))
+            }
+          } else if json_is_null(after) {
+            match db.all("SELECT id FROM threads WHERE id <= ? ORDER BY id LIMIT ?", [end, base_codec::json_int(SEARCH_BATCH)]) {
+              Ok(rs) => rs
+              Err(e) => return Some(ReadStepResult::Failed(e.message))
+            }
+          } else {
+            match db.all(
+              "SELECT id FROM threads WHERE id > ? AND id <= ? ORDER BY id LIMIT ?",
+              [after, end, base_codec::json_int(SEARCH_BATCH)],
+            ) {
+              Ok(rs) => rs
+              Err(e) => return Some(ReadStepResult::Failed(e.message))
+            }
+          }
+          let out : Array[base_codec::Json] = []
+          for i in 0..<rows.length() {
+            out.push(row_field(rows[i], "id"))
+          }
+          (out, false)
         }
       }
-      ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, idx) => {
-        if idx >= ids.length() {
-          let next_after = ids[ids.length() - 1]
-          self.phase = ReadingPhase::ThreadsAfterPage(end, next_after, is_scoped, ids.length())
-          self.emit_pending(client)
-          return ReadStepResult::Yielded // P3
-        }
-        let tid = ids[idx]
-        match self.init_thread(db, tid) {
-          Ok(Some(st)) => {
-            match self.step_thread_batch(db, st) {
-              Ok(true) => {
-                self.phase = ReadingPhase::ThreadsInThread(end, after, ids, is_scoped, idx, st)
-                self.emit_pending(client)
-                return ReadStepResult::Yielded // P1
-              }
-              Ok(false) => {
-                // Thread finished without yielding; check P2 mid-page pause
-                let next_idx = idx + 1
-                self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
-                if (next_idx % 128) == 0 && next_idx < ids.length() {
-                  self.emit_pending(client)
-                  return ReadStepResult::Yielded // P2
-                }
-              }
-              Err(e) => {
-                if !is_swallowed_thread_err(e) {
-                  return ReadStepResult::Failed(e)
-                }
-                let next_idx = idx + 1
-                self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
-                if (next_idx % 128) == 0 && next_idx < ids.length() {
-                  self.emit_pending(client)
-                  return ReadStepResult::Yielded // P2
-                }
-              }
-            }
-          }
-          Ok(None) => {
-            let next_idx = idx + 1
-            self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
-            if (next_idx % 128) == 0 && next_idx < ids.length() {
-              self.emit_pending(client)
-              return ReadStepResult::Yielded // P2
-            }
-          }
-          Err(e) => {
-            if !is_swallowed_thread_err(e) {
-              return ReadStepResult::Failed(e)
-            }
-            let next_idx = idx + 1
-            self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
-            if (next_idx % 128) == 0 && next_idx < ids.length() {
-              self.emit_pending(client)
-              return ReadStepResult::Yielded // P2
-            }
-          }
-        }
+      if ids.length() == 0 {
+        self.phase = ReadingPhase::JobsStart
+      } else {
+        self.thread_page = self.thread_page + 1
+        self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, 0)
       }
-      ReadingPhase::ThreadsInThread(end, after, ids, is_scoped, idx, st) => {
-        // Resumed after P1
-        if st.last_rows_len < SEARCH_BATCH {
-          self.finish_thread(st)
-          let next_idx = idx + 1
-          self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
-          if (next_idx % 128) == 0 && next_idx < ids.length() {
-            self.emit_pending(client)
-            return ReadStepResult::Yielded // P2
-          }
-        } else {
-          match self.step_thread_batch(db, st) {
+    }
+    ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, idx) => {
+      if idx >= ids.length() {
+        let next_after = ids[ids.length() - 1]
+        self.phase = ReadingPhase::ThreadsAfterPage(end, next_after, is_scoped, ids.length())
+        self.emit_pending(client)
+        return Some(ReadStepResult::Yielded) // P3
+      }
+      if self.threads_expired() {
+        self.stop_threads()
+        return None
+      }
+      let checked_sc = self.win_used_sidecar
+      if checked_sc && !self.sidecar_fresh(db) {
+        self.drop_sidecar_on_drift()
+      }
+      match self.take_thread(db, ids, idx) {
+        Ok((Some(st), loaded)) => {
+          match self.step_thread_batch(db, st, sidecar_checked_fresh=checked_sc && !loaded) {
             Ok(true) => {
               self.phase = ReadingPhase::ThreadsInThread(end, after, ids, is_scoped, idx, st)
               self.emit_pending(client)
-              return ReadStepResult::Yielded // P1
+              return Some(ReadStepResult::Yielded) // P1
             }
             Ok(false) => {
+              // Thread finished without yielding; check P2 mid-page pause
               let next_idx = idx + 1
               self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
-              if (next_idx % 128) == 0 && next_idx < ids.length() {
+              if (next_idx % self.win_size()) == 0 && next_idx < ids.length() {
                 self.emit_pending(client)
-                return ReadStepResult::Yielded // P2
+                return Some(ReadStepResult::Yielded) // P2
               }
             }
             Err(e) => {
               if !is_swallowed_thread_err(e) {
-                return ReadStepResult::Failed(e)
+                return Some(ReadStepResult::Failed(e))
               }
               let next_idx = idx + 1
               self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
-              if (next_idx % 128) == 0 && next_idx < ids.length() {
+              if (next_idx % self.win_size()) == 0 && next_idx < ids.length() {
                 self.emit_pending(client)
-                return ReadStepResult::Yielded // P2
+                return Some(ReadStepResult::Yielded) // P2
               }
             }
           }
         }
-      }
-      ReadingPhase::ThreadsAfterPage(end, next_after, is_scoped, last_ids_len) => {
-        // Resumed after P3
-        if !is_scoped && last_ids_len < SEARCH_BATCH {
-          self.phase = ReadingPhase::JobsStart
-        } else {
-          self.phase = ReadingPhase::ThreadsNextPage(end, next_after)
-        }
-      }
-      ReadingPhase::JobsStart => {
-        if !self.wants("job") {
-          self.phase = ReadingPhase::MemoryStart
-          continue
-        }
-        let position = "session_key, CAST(session_key AS BLOB) AS bytes, typeof(session_key) AS storage"
-        let end_row = match db_one(
-          db,
-          "SELECT " + position + " FROM jobs INDEXED BY jobs_by_session\n      ORDER BY session_key DESC LIMIT 1",
-          [],
-        ) {
-          Ok(Some(r)) => r
-          Ok(None) => {
-            self.phase = ReadingPhase::MemoryStart
-            continue
-          }
-          Err(e) => return ReadStepResult::Failed(e)
-        }
-        let scoped = match row_field(end_row, "session_key") {
-          base_codec::Json::Str(e_str) => {
-            match self.small_job_scope(db, e_str) {
-              Ok(v) => v
-              Err(e) => return ReadStepResult::Failed(e)
-            }
-          }
-          _ => None
-        }
-        match scoped {
-          Some(keys) => self.phase = ReadingPhase::JobsScopedWalk(keys, 0)
-          None => self.phase = ReadingPhase::JobsUnscopedNext(end_row, None)
-        }
-      }
-      ReadingPhase::JobsScopedWalk(keys, idx) => {
-        if idx >= keys.length() {
-          self.phase = ReadingPhase::MemoryStart
-          continue
-        }
-        let k = base_codec::json_str(keys[idx])
-        let has_job = match db_one(
-          db,
-          "SELECT 1 AS x FROM jobs INDEXED BY jobs_by_session WHERE session_key = ? LIMIT 1",
-          [k],
-        ) {
-          Ok(Some(_)) => true
-          Ok(None) => false
-          Err(e) => return ReadStepResult::Failed(e)
-        }
-        let mut started_sess : Option[SessionJobsState] = None
-        if has_job {
-          match db_one(db, "SELECT * FROM sessions WHERE key = ?", [k]) {
-            Ok(Some(session)) => {
-              if sees(json_text_of(row_field(session, "ws")), None, self.asker) {
-                match init_session_jobs(db, k, session) {
-                  Ok(st_opt) => started_sess = st_opt
-                  Err(e) => return ReadStepResult::Failed(e)
-                }
-              }
-            }
-            Ok(None) => ()
-            Err(e) => return ReadStepResult::Failed(e)
-          }
-        }
-        match started_sess {
-          Some(st) => {
-            match self.step_session_jobs_batch(db, st) {
-              Ok(true) => {
-                self.phase = ReadingPhase::JobsScopedInSession(keys, idx, st)
-                self.emit_pending(client)
-                return ReadStepResult::Yielded // P4
-              }
-              Ok(false) => {
-                let next_idx = idx + 1
-                if (next_idx % 32) == 0 {
-                  self.phase = ReadingPhase::JobsScopedResume(keys, next_idx)
-                  self.emit_pending(client)
-                  return ReadStepResult::Yielded // P5
-                }
-                self.phase = ReadingPhase::JobsScopedWalk(keys, next_idx)
-              }
-              Err(e) => return ReadStepResult::Failed(e)
-            }
-          }
-          None => {
-            let next_idx = idx + 1
-            if (next_idx % 32) == 0 {
-              self.phase = ReadingPhase::JobsScopedResume(keys, next_idx)
-              self.emit_pending(client)
-              return ReadStepResult::Yielded // P5
-            }
-            self.phase = ReadingPhase::JobsScopedWalk(keys, next_idx)
-          }
-        }
-      }
-      ReadingPhase::JobsScopedInSession(keys, idx, st) => {
-        // Resumed after P4: re-check session visibility (`docs.mbt:666-668`)
-        let latest = match db_one(db, "SELECT * FROM sessions WHERE key = ?", [st.key]) {
-          Ok(Some(s)) => {
-            if !sees(json_text_of(row_field(s, "ws")), None, self.asker) {
-              return ReadStepResult::Failed("the session changed while searching; search again")
-            }
-            s
-          }
-          Ok(None) => return ReadStepResult::Failed("the session changed while searching; search again")
-          Err(e) => return ReadStepResult::Failed(e)
-        }
-        if st.last_rows_len < SEARCH_BATCH {
+        Ok((None, _)) => {
           let next_idx = idx + 1
-          if (next_idx % 32) == 0 {
-            self.phase = ReadingPhase::JobsScopedResume(keys, next_idx)
+          self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
+          if (next_idx % self.win_size()) == 0 && next_idx < ids.length() {
             self.emit_pending(client)
-            return ReadStepResult::Yielded // P5
+            return Some(ReadStepResult::Yielded) // P2
           }
-          self.phase = ReadingPhase::JobsScopedWalk(keys, next_idx)
-        } else {
-          st.current = latest
+        }
+        Err(e) => {
+          if !is_swallowed_thread_err(e) {
+            return Some(ReadStepResult::Failed(e))
+          }
+          let next_idx = idx + 1
+          self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
+          if (next_idx % self.win_size()) == 0 && next_idx < ids.length() {
+            self.emit_pending(client)
+            return Some(ReadStepResult::Yielded) // P2
+          }
+        }
+      }
+    }
+    ReadingPhase::ThreadsInThread(end, after, ids, is_scoped, idx, st) => {
+      if self.threads_expired() {
+        // Keep what its newest pages found, and the chat hit with its last time read.
+        if st.sidecar_buf.length() > 0 {
+          let _ = self.add_messages(db, st, st.sidecar_buf)
+          st.sidecar_buf.clear()
+        }
+        self.finish_thread(st)
+        self.stop_threads()
+        return None
+      }
+      let need_sc = self.win_used_sidecar || self.sidecar_state.is_some()
+      let mut rev_checked_sc = false
+      let mut sc_ok = true
+      // Later threads can see edits made during P1, even if the edit is past their original end.
+      match self.window_revision {
+        Some(_) => {
+          let dv = db.data_version()
+          let tc = db.total_changes()
+          if need_sc {
+            rev_checked_sc = true
+            sc_ok = self.sidecar_fresh_with(db, dv, tc)
+          }
+          match self.window_revision {
+            Some((cur_v, cur_c)) => match dv {
+              Ok(v) if v == cur_v && tc == cur_c => ()
+              _ => self.window_revision = None
+            }
+            None => ()
+          }
+        }
+        None => ()
+      }
+      if need_sc && (if rev_checked_sc { !sc_ok } else { !self.sidecar_fresh(db) }) {
+        self.drop_sidecar_on_drift()
+        st.sidecar_blocks = None
+        st.sidecar_block_idx = 0
+        st.sidecar_buf.clear()
+      }
+      if st.last_rows_len < SEARCH_BATCH {
+        self.finish_thread(st)
+        let next_idx = idx + 1
+        self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
+        if (next_idx % self.win_size()) == 0 && next_idx < ids.length() {
+          self.emit_pending(client)
+          return Some(ReadStepResult::Yielded) // P2
+        }
+      } else {
+        match self.step_thread_batch(db, st, sidecar_checked_fresh=need_sc) {
+          Ok(true) => {
+            self.phase = ReadingPhase::ThreadsInThread(end, after, ids, is_scoped, idx, st)
+            self.emit_pending(client)
+            return Some(ReadStepResult::Yielded) // P1
+          }
+          Ok(false) => {
+            let next_idx = idx + 1
+            self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
+            if (next_idx % self.win_size()) == 0 && next_idx < ids.length() {
+              self.emit_pending(client)
+              return Some(ReadStepResult::Yielded) // P2
+            }
+          }
+          Err(e) => {
+            if !is_swallowed_thread_err(e) {
+              return Some(ReadStepResult::Failed(e))
+            }
+            let next_idx = idx + 1
+            self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
+            if (next_idx % self.win_size()) == 0 && next_idx < ids.length() {
+              self.emit_pending(client)
+              return Some(ReadStepResult::Yielded) // P2
+            }
+          }
+        }
+      }
+    }
+    ReadingPhase::ThreadsAfterPage(end, next_after, is_scoped, last_ids_len) => {
+      // Resumed after P3
+      // A short scoped page is the last too (every scope's page was short), told so while bounded: a deadline
+      // then would call it cut. Unbounded reads one more, empty, page as before.
+      if (!is_scoped || self.bounded) && last_ids_len < SEARCH_BATCH {
+        self.phase = ReadingPhase::JobsStart
+      } else if self.threads_expired() {
+        self.stop_threads()
+      } else {
+        self.phase = ReadingPhase::ThreadsNextPage(end, next_after)
+      }
+    }
+    ReadingPhase::JobsStart => {
+      if !self.wants("job") {
+        self.phase = self.after_jobs()
+        return None
+      }
+      if self.bounded {
+        if self.expired_at(self.until) {
+          self.truncated_jobs = true
+          self.phase = ReadingPhase::FinalPause
+          return None
+        }
+        // Newest first whatever the session: a small scope's sessions walked in key order would spend the budget
+        // on old jobs. The session list is still told pending where it is not ready, as the scoped walk would.
+        match session_list_pending_of(db) {
+          Ok(pending) => if pending { self.session_list_pending = true }
+          Err(e) => return Some(ReadStepResult::Failed(e))
+        }
+        let end = match db_one(db, "SELECT MAX(rowid) AS n FROM jobs", []) {
+          Ok(Some(r)) => row_field(r, "n")
+          Ok(None) => base_codec::json_null()
+          Err(e) => return Some(ReadStepResult::Failed(e))
+        }
+        if json_is_null(end) {
+          self.phase = ReadingPhase::FinalPause
+          return None
+        }
+        if self.prefilter && self.jobs_sidecar_db.is_some() {
+          match exact_key(end) {
+            Some(end_rid) => {
+              self.init_jobs_sidecar_candidates(db, end_rid)
+              match self.jobs_sidecar_state {
+                Some(jsc) if jsc.rowids.length() == 0 => {
+                  self.jobs_sidecar_state = None
+                  self.phase = ReadingPhase::FinalPause
+                  return None
+                }
+                _ => ()
+              }
+            }
+            None => ()
+          }
+        }
+        self.phase = ReadingPhase::JobsBoundedWalk(end, None)
+        return None
+      }
+      let position = "session_key, CAST(session_key AS BLOB) AS bytes, typeof(session_key) AS storage"
+      let end_row = match db_one(
+        db,
+        "SELECT " + position + " FROM jobs INDEXED BY jobs_by_session\n      ORDER BY session_key DESC LIMIT 1",
+        [],
+      ) {
+        Ok(Some(r)) => r
+        Ok(None) => {
+          self.phase = self.after_jobs()
+          return None
+        }
+        Err(e) => return Some(ReadStepResult::Failed(e))
+      }
+      let scoped = match row_field(end_row, "session_key") {
+        base_codec::Json::Str(e_str) => {
+          match self.small_job_scope(db, e_str) {
+            Ok(v) => v
+            Err(e) => return Some(ReadStepResult::Failed(e))
+          }
+        }
+        _ => None
+      }
+      match scoped {
+        Some(keys) => {
+          self.jobs_win = Map::new()
+          self.jobs_start = 0
+          self.jobs_end = 0
+          self.phase = ReadingPhase::JobsScopedWalk(keys, 0)
+        }
+        None => self.phase = ReadingPhase::JobsUnscopedNext(end_row, None)
+      }
+    }
+    ReadingPhase::JobsScopedWalk(keys, idx) => {
+      if idx >= keys.length() {
+        self.phase = self.after_jobs()
+        return None
+      }
+      if self.jobs_end <= self.jobs_start || idx < self.jobs_start || idx >= self.jobs_end {
+        let bound = (idx / 32 + 1) * 32
+        let end = if keys.length() < bound { keys.length() } else { bound }
+        self.jobs_win = Map::new()
+        self.jobs_end = 0
+        match self.read_jobs_window(db, keys, idx, end) {
+          Ok(w) => self.jobs_win = w
+          Err(e) => return Some(ReadStepResult::Failed(e))
+        }
+        self.jobs_start = idx
+        self.jobs_end = end
+      }
+      let started_sess = self.jobs_win.get(keys[idx])
+      self.jobs_win.remove(keys[idx])
+      match started_sess {
+        Some(st) => {
           match self.step_session_jobs_batch(db, st) {
             Ok(true) => {
               self.phase = ReadingPhase::JobsScopedInSession(keys, idx, st)
               self.emit_pending(client)
-              return ReadStepResult::Yielded // P4
+              return Some(ReadStepResult::Yielded) // P4
             }
             Ok(false) => {
               let next_idx = idx + 1
               if (next_idx % 32) == 0 {
                 self.phase = ReadingPhase::JobsScopedResume(keys, next_idx)
                 self.emit_pending(client)
-                return ReadStepResult::Yielded // P5
+                return Some(ReadStepResult::Yielded) // P5
               }
               self.phase = ReadingPhase::JobsScopedWalk(keys, next_idx)
             }
-            Err(e) => return ReadStepResult::Failed(e)
+            Err(e) => return Some(ReadStepResult::Failed(e))
           }
         }
-      }
-      ReadingPhase::JobsScopedResume(keys, next_idx) => {
-        self.phase = ReadingPhase::JobsScopedWalk(keys, next_idx)
-      }
-      ReadingPhase::JobsUnscopedNext(end_row, after_opt) => {
-        let position = "session_key, CAST(session_key AS BLOB) AS bytes, typeof(session_key) AS storage"
-        let bound = fn(row : Map[String, base_codec::Json], p : String) -> String {
-          if json_val_eq(row_field(row, "storage"), base_codec::json_str("text")) {
-            "CAST(" + p + " AS TEXT)"
-          } else {
-            p
-          }
-        }
-        let val_of = fn(row : Map[String, base_codec::Json]) -> base_codec::Json {
-          if json_val_eq(row_field(row, "storage"), base_codec::json_str("text")) {
-            row_field(row, "bytes")
-          } else {
-            row_field(row, "session_key")
-          }
-        }
-        let found = match after_opt {
-          None => {
-            match db_one(
-              db,
-              search_job_session_first_sql(bound(end_row, "?1")),
-              [val_of(end_row)],
-            ) {
-              Ok(r) => r
-              Err(e) => return ReadStepResult::Failed(e)
-            }
-          }
-          Some(a) => {
-            match db_one(
-              db,
-              search_job_session_next_sql(bound(a, "?1"), bound(end_row, "?2")),
-              [val_of(a), val_of(end_row)],
-            ) {
-              Ok(r) => r
-              Err(e) => return ReadStepResult::Failed(e)
-            }
-          }
-        }
-        let row = match found {
-          Some(r) => r
-          None => {
-            self.phase = ReadingPhase::MemoryStart
-            continue
-          }
-        }
-        let next_after = Some(row)
-        let k = row_field(row, "session_key")
-        let mut started_sess : Option[SessionJobsState] = None
-        match db_one(db, "SELECT * FROM sessions WHERE key = ?", [k]) {
-          Ok(Some(session)) => {
-            if sees(json_text_of(row_field(session, "ws")), None, self.asker) {
-              match init_session_jobs(db, k, session) {
-                Ok(st_opt) => started_sess = st_opt
-                Err(e) => return ReadStepResult::Failed(e)
-              }
-            }
-          }
-          Ok(None) => ()
-          Err(e) => return ReadStepResult::Failed(e)
-        }
-        match started_sess {
-          Some(st) => {
-            match self.step_session_jobs_batch(db, st) {
-              Ok(true) => {
-                self.phase = ReadingPhase::JobsUnscopedInSession(end_row, next_after, st)
-                self.emit_pending(client)
-                return ReadStepResult::Yielded // P4
-              }
-              Ok(false) => {
-                self.phase = ReadingPhase::JobsUnscopedNext(end_row, next_after)
-                self.emit_pending(client)
-                return ReadStepResult::Yielded // P6
-              }
-              Err(e) => return ReadStepResult::Failed(e)
-            }
-          }
-          None => {
-            self.phase = ReadingPhase::JobsUnscopedNext(end_row, next_after)
+        None => {
+          let next_idx = idx + 1
+          if (next_idx % 32) == 0 {
+            self.phase = ReadingPhase::JobsScopedResume(keys, next_idx)
             self.emit_pending(client)
-            return ReadStepResult::Yielded // P6
+            return Some(ReadStepResult::Yielded) // P5
           }
+          self.phase = ReadingPhase::JobsScopedWalk(keys, next_idx)
         }
       }
-      ReadingPhase::JobsUnscopedInSession(end_row, next_after, st) => {
-        // Resumed after P4: re-check session visibility
-        let latest = match db_one(db, "SELECT * FROM sessions WHERE key = ?", [st.key]) {
-          Ok(Some(s)) => {
-            if !sees(json_text_of(row_field(s, "ws")), None, self.asker) {
-              return ReadStepResult::Failed("the session changed while searching; search again")
-            }
-            s
+    }
+    ReadingPhase::JobsScopedInSession(keys, idx, st) => {
+      // Resumed after P4: re-check session visibility (`docs.mbt:666-668`)
+      let latest = match read_job_session(db, st.key) {
+        Ok(Some(s)) => {
+          match self.session_visible(db, s.ws, st.key) {
+            Ok(true) => s
+            Ok(false) => return Some(ReadStepResult::Failed("the session changed while searching; search again"))
+            Err(e) => return Some(ReadStepResult::Failed(e))
           }
-          Ok(None) => return ReadStepResult::Failed("the session changed while searching; search again")
-          Err(e) => return ReadStepResult::Failed(e)
         }
-        if st.last_rows_len < SEARCH_BATCH {
-          self.phase = ReadingPhase::JobsUnscopedNext(end_row, next_after)
+        Ok(None) => return Some(ReadStepResult::Failed("the session changed while searching; search again"))
+        Err(e) => return Some(ReadStepResult::Failed(e))
+      }
+      if st.last_rows_len < SEARCH_BATCH {
+        let next_idx = idx + 1
+        if (next_idx % 32) == 0 {
+          self.phase = ReadingPhase::JobsScopedResume(keys, next_idx)
           self.emit_pending(client)
-          return ReadStepResult::Yielded // P6
+          return Some(ReadStepResult::Yielded) // P5
         }
+        self.phase = ReadingPhase::JobsScopedWalk(keys, next_idx)
+      } else {
         st.current = latest
         match self.step_session_jobs_batch(db, st) {
           Ok(true) => {
-            self.phase = ReadingPhase::JobsUnscopedInSession(end_row, next_after, st)
+            self.phase = ReadingPhase::JobsScopedInSession(keys, idx, st)
             self.emit_pending(client)
-            return ReadStepResult::Yielded // P4
+            return Some(ReadStepResult::Yielded) // P4
           }
           Ok(false) => {
-            self.phase = ReadingPhase::JobsUnscopedNext(end_row, next_after)
-            self.emit_pending(client)
-            return ReadStepResult::Yielded // P6
-          }
-          Err(e) => return ReadStepResult::Failed(e)
-        }
-      }
-      ReadingPhase::MemoryStart => {
-        if self.wants("skill") || self.wants("memory") {
-          let raw = read_config_jval(client, self.data, self.sep)
-          let places : Array[Option[String]] = [None]
-          let wss = memory_workspaces(client, self.data, self.sep, raw)
-          for i in 0..<wss.length() {
-            places.push(Some(wss[i]))
-          }
-          self.phase = ReadingPhase::MemoryWalk(raw, places, 0)
-        } else {
-          self.phase = ReadingPhase::ProfileRun
-        }
-      }
-      ReadingPhase::MemoryWalk(raw, places, idx) => {
-        if idx >= places.length() {
-          self.phase = ReadingPhase::ProfileRun
-          continue
-        }
-        let ws = places[idx]
-        if sees(ws, None, self.asker) {
-          let docs = memory_docs(client, self.data, self.sep, raw, ws)
-          for i in 0..<docs.length() {
-            if self.wants(docs[i].kind) {
-              self.pages.add(docs[i])
+            let next_idx = idx + 1
+            if (next_idx % 32) == 0 {
+              self.phase = ReadingPhase::JobsScopedResume(keys, next_idx)
+              self.emit_pending(client)
+              return Some(ReadStepResult::Yielded) // P5
             }
+            self.phase = ReadingPhase::JobsScopedWalk(keys, next_idx)
+          }
+          Err(e) => return Some(ReadStepResult::Failed(e))
+        }
+      }
+    }
+    ReadingPhase::JobsBoundedWalk(end, below) => {
+      // One turn, one snapshot: the sessions found before looked at again where the store changed, and (in time)
+      // the next page read, a session moved or gone meanwhile failing the search as P4 does.
+      let expired = self.expired_at(self.until)
+      match self.step_bounded_jobs_turn(db, match below { Some(b) => b; None => end }, below.is_none(), expired) {
+        Ok(Some(last)) => {
+          self.phase = ReadingPhase::JobsBoundedWalk(end, Some(last))
+          self.emit_pending(client)
+          return Some(ReadStepResult::Yielded)
+        }
+        Ok(None) => {
+          if expired { self.truncated_jobs = true }
+          self.phase = ReadingPhase::FinalPause
+        }
+        Err(e) => return Some(ReadStepResult::Failed(e))
+      }
+    }
+    ReadingPhase::JobsScopedResume(keys, next_idx) => {
+      self.phase = ReadingPhase::JobsScopedWalk(keys, next_idx)
+    }
+    ReadingPhase::JobsUnscopedNext(end_row, after_opt) => {
+      match self.job_window(db, end_row, after_opt) {
+        Err(e) => return Some(ReadStepResult::Failed(e))
+        Ok(None) => self.phase = self.after_jobs()
+        Ok(Some(win)) => self.phase = ReadingPhase::JobsUnscopedWalk(win, 0)
+      }
+    }
+    ReadingPhase::JobsUnscopedWalk(win, idx) => {
+      if idx >= win.sessions.length() {
+        self.phase = ReadingPhase::JobsUnscopedNext(win.end, Some(win.after))
+        self.emit_pending(client)
+        return Some(ReadStepResult::Yielded) // P6
+      }
+      let (_, st) = win.sessions[idx]
+      match self.step_session_jobs_batch(db, st) {
+        Ok(true) => {
+          self.phase = ReadingPhase::JobsUnscopedInSession(win, idx, st)
+          self.emit_pending(client)
+          return Some(ReadStepResult::Yielded) // P4
+        }
+        Ok(false) => self.phase = ReadingPhase::JobsUnscopedWalk(win, idx + 1)
+        Err(e) => return Some(ReadStepResult::Failed(e))
+      }
+    }
+    ReadingPhase::JobsUnscopedInSession(win, idx, st) => {
+      // Resumed after P4: re-check session visibility
+      let latest = match read_job_session(db, st.key) {
+        Ok(Some(s)) => {
+          match self.session_visible(db, s.ws, st.key) {
+            Ok(true) => s
+            Ok(false) => return Some(ReadStepResult::Failed("the session changed while searching; search again"))
+            Err(e) => return Some(ReadStepResult::Failed(e))
           }
         }
-        self.phase = ReadingPhase::MemoryWalk(raw, places, idx + 1)
-        self.emit_pending(client)
-        return ReadStepResult::Yielded // P7
+        Ok(None) => return Some(ReadStepResult::Failed("the session changed while searching; search again"))
+        Err(e) => return Some(ReadStepResult::Failed(e))
       }
-      ReadingPhase::ProfileRun => {
-        if self.wants("profile") {
-          let raw = read_config_jval(client, self.data, self.sep)
-          let docs = profile_docs(raw)
-          for i in 0..<docs.length() {
-            add_quota(db, raw, docs[i], docs[i].key.slice(2, docs[i].key.length()), self.words, self.asker)
+      if st.last_rows_len == SEARCH_BATCH {
+        st.current = latest
+        match self.step_session_jobs_batch(db, st) {
+          Ok(true) => {
+            self.emit_pending(client)
+            return Some(ReadStepResult::Yielded) // P4
+          }
+          Ok(false) => ()
+          Err(e) => return Some(ReadStepResult::Failed(e))
+        }
+      }
+      // A later session may have moved during P4. Discard all unread keys on any change.
+      let (cursor, _) = win.sessions[idx]
+      if !physical_equal(cursor, win.after) && !win.unchanged(db) {
+        self.phase = ReadingPhase::JobsUnscopedNext(win.end, Some(cursor))
+        self.emit_pending(client)
+        return Some(ReadStepResult::Yielded) // P6
+      }
+      self.phase = ReadingPhase::JobsUnscopedWalk(win, idx + 1)
+    }
+    ReadingPhase::MemoryStart => {
+      if self.wants("skill") || self.wants("memory") {
+        let raw = read_config_jval(client, self.data, self.sep)
+        let places : Array[Option[String]] = [None]
+        let wss = memory_workspaces(client, self.data, self.sep, raw)
+        for i in 0..<wss.length() {
+          places.push(Some(wss[i]))
+        }
+        self.phase = ReadingPhase::MemoryWalk(raw, places, 0)
+      } else {
+        self.phase = ReadingPhase::ProfileRun
+      }
+    }
+    ReadingPhase::MemoryWalk(raw, places, idx) => {
+      if idx >= places.length() {
+        self.phase = ReadingPhase::ProfileRun
+        return None
+      }
+      if self.bounded && self.expired_at(self.until) {
+        self.truncated_memory = true
+        self.phase = ReadingPhase::ProfileRun
+        return None
+      }
+      let ws = places[idx]
+      if sees(ws, None, self.asker) {
+        let docs = memory_docs(client, self.data, self.sep, raw, ws)
+        for i in 0..<docs.length() {
+          if self.wants(docs[i].kind) {
             self.pages.add(docs[i])
           }
         }
-        self.phase = ReadingPhase::FinalPause
-        self.emit_pending(client)
-        return ReadStepResult::Yielded // P9 (`match.mbt:348`)
       }
-      ReadingPhase::FinalPause => {
-        self.phase = ReadingPhase::Done
-        return ReadStepResult::Finished
-      }
-      ReadingPhase::Done => return ReadStepResult::Finished
+      self.phase = ReadingPhase::MemoryWalk(raw, places, idx + 1)
+      self.emit_pending(client)
+      return Some(ReadStepResult::Yielded) // P7
     }
+    ReadingPhase::ProfileRun => {
+      if self.bounded && self.expired_at(self.until) {
+        self.phase = ReadingPhase::ThreadsBegin
+        return None
+      }
+      if self.wants("profile") {
+        let raw = read_config_jval(client, self.data, self.sep)
+        let docs = profile_docs(raw)
+        for i in 0..<docs.length() {
+          add_quota(db, raw, docs[i], docs[i].key.slice(2, docs[i].key.length()), self.words, self.asker)
+          self.pages.add(docs[i])
+        }
+      }
+      // Bounded, the threads and jobs come after (P9 is then their end).
+      self.phase = if self.bounded { ReadingPhase::ThreadsBegin } else { ReadingPhase::FinalPause }
+      self.emit_pending(client)
+      return Some(ReadStepResult::Yielded) // P9 (`match.mbt:348`)
+    }
+    ReadingPhase::FinalPause => {
+      // A bounded search can end here with no pause after its jobs: what it found pending is said all the same.
+      self.emit_pending(client)
+      self.phase = ReadingPhase::Done
+      return Some(ReadStepResult::Finished)
+    }
+    ReadingPhase::Done => return Some(ReadStepResult::Finished)
   }
-  ReadStepResult::Finished
+  None
 }

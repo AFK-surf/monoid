@@ -33,10 +33,8 @@
 // station verifies to go back to one of them (station/src/updates/release.ts planBack), its archive downloaded under
 // its own name; release-prune.ts keeps the archives these name.
 // Run twice on the same directory, the second run changes nothing (a delta already made and in the feed is kept).
-// --platform P (one of STATION_PLATFORMS): the station's feeds alone, and of them P's deltas alone, so that each
-//   platform's are made on a runner of its own (pipeline.yml's deltas-station, 10 bases × 4 platforms did not fit one
-//   runner's --deadline). The feed is not amended: what this run would have put in it (its `earlier`, P's deltas) is
-//   written beside it as <feed>.deltas.<P>.json, which --merge puts in the feed.
+// --platform P (repeatable or comma-separated): make only these station deltas in one worker pool.
+//   Write <feed>.deltas.<P>.json for each selected platform. The put job runs --merge to amend the feed.
 //   node scripts/release-deltas.ts --merge DIR   each <feed>.deltas.<P>.json in DIR put in its feed there (`earlier`,
 //                                                P's deltas), the feed as one run of every platform would have amended
 //                                                it, and deleted; a platform with none keeps what the feed said
@@ -52,11 +50,11 @@ import { createInterface } from "node:readline";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { gunzipSync, inflateRawSync, zstdCompressSync, zstdDecompressSync } from "node:zlib";
-import { ensureNativeDelta, makeApk, makeTreeFromBuffer, rawOf, storedZip, type Range } from "./delta.ts";
+import { ensureNativeDeltaAsync, makeApk, makeTreeFromBuffer, rawOf, storedZip, type Range } from "./delta.ts";
 
 /** What pion/app/linux/install.sh copies into each immutable release slot (`stillfail`, `stillfail-updater`,
  * `lib*.so*`, `core.hbc`, `VERSION`): the files an installed Linux slot has, which its deltas are made from. */
-export const LINUX_INSTALLED = /^(stillfail|stillfail-updater|lib[^/]*\.so[^/]*|core\.hbc|VERSION)$/;
+export const LINUX_INSTALLED = /^(stillfail|stillfail-updater|lib[^/]*\.so[^/]*|core\.hbc|VERSION|station\.tar(\.gz)?|station\.build)$/;
 /** `file`, a feed's of `build`, as build `from`'s was named: the name a base is fetched by, and kept by
  * (scripts/release-prune.ts). The build's number where it stands alone in the file's own name. */
 export const baseFile = (file: string, build: number, from: number) => file.replace(new RegExp(`(?<![0-9])${build}(?![0-9])(?=[^/]*$)`), String(from));
@@ -282,14 +280,18 @@ public final class DeltaBatch {
         while ((line = in.readLine()) != null) {
             if (line.isEmpty()) continue;
             String[] parts = line.split("\\t", -1);
-            if (parts.length != 3) {
+            if (parts.length != 2 && parts.length != 3) {
                 System.out.println("ERR bad request");
                 System.out.flush();
                 continue;
             }
             try {
-                File out = new File(parts[2]).getAbsoluteFile();
-                Delta.apply(new File(parts[0]), new File(parts[1]), out, out.getParentFile());
+                if (parts.length == 2) {
+                    Delta.repack(new File(parts[0]), new File(parts[1]));
+                } else {
+                    File out = new File(parts[2]).getAbsoluteFile();
+                    Delta.apply(new File(parts[0]), new File(parts[1]), out, out.getParentFile());
+                }
                 System.out.println("OK");
             } catch (Throwable e) {
                 String msg = e.getMessage() == null ? e.toString() : e.getMessage();
@@ -553,14 +555,44 @@ type Target = {
   platform?: string;
 };
 
-export type Options = { releases: string; bases: number; jobs: number; deadline: number | null; into: string; platform?: string | null };
+/** Compile the Android applier and its batch entry point in the caller's scratch directory. */
+export function compileDeltaJava(work: string): string {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const jz = join(root, "pion/app/android/jzlib/src/com/jcraft/jzlib");
+  const out = join(work, "classes");
+  const batchSrc = join(work, "java-src/dev/mbui/DeltaBatch.java");
+  mkdirSync(dirname(batchSrc), { recursive: true });
+  writeFileSync(batchSrc, DELTA_BATCH_JAVA);
+  const srcs = [join(root, "pion/app/android/delta/dev/mbui/Delta.java"), batchSrc, ...readdirSync(jz).filter((f) => f.endsWith(".java")).map((f) => join(jz, f))];
+  // This compiler exits before optimizing its own hot methods pays off. Try TieredStopAtLevel=1
+  // directly without a separate `javac -version` probe; fall back on non-HotSpot VMs that reject it.
+  const base = ["-nowarn", "-encoding", "UTF-8", "-d", out, ...srcs];
+  let r = spawnSync("javac", ["-J-XX:TieredStopAtLevel=1", ...base], { encoding: "utf8" });
+  if (r.status !== 0 && /Unrecognized|TieredStopAtLevel/.test(r.stderr ?? "")) {
+    r = spawnSync("javac", base, { encoding: "utf8" });
+  }
+  if (r.status !== 0) throw new Error(r.error ? r.error.message : r.stderr.trim().split("\n").at(-1));
+  return out;
+}
+
+export type Options = {
+  releases: string; bases: number; jobs: number; deadline: number | null; into: string; javaClasses?: string;
+  platform?: string | null; platforms?: string[]; inProcess?: boolean;
+  // Before signing, the pack jobs supply the hashes and the plan supplies the build number.
+  stationBuild?: number; channel?: "beta" | "stable"; expectSha256?: Record<string, string>;
+};
 
 class Run {
+  readonly platforms: string[];
   readonly warnings: string[] = [];
   readonly lines: string[] = [];
   /** The station's feeds' `earlier`, by feed (stationTargets). */
   readonly earlier = new Map<string, Signed[]>();
   private readonly work = mkdtempSync(join(tmpdir(), "release-deltas-"));
+  readonly native = ensureNativeDeltaAsync(this.work).catch((e) => {
+    this.warn(`native delta compiler failed: ${why(e)}`);
+    return null;
+  });
   private readonly abort = new AbortController();
   private readonly src: Source;
   private seq = 0;
@@ -574,6 +606,7 @@ class Run {
   constructor(dir: string, o: Options) {
     this.dir = dir;
     this.o = o;
+    this.platforms = [...new Set([...(o.platform ? [o.platform] : []), ...(o.platforms ?? [])])];
     this.src = source(o.releases);
     // (from the start: what is fetched counts as well)
     this.timer = o.deadline === null ? null : setTimeout(() => {
@@ -697,8 +730,8 @@ class Run {
   async stationTargets(feedName: string, feed: any): Promise<Target[]> {
     const channel = feedName === "station.json" ? "stable" : "beta";
     const words = wordsOf(feed);
-    if (!words?.builds) throw new Error("not signed: its archives' hashes are not known, nor would a station take it");
-    const build = Number(words.build);
+    if (this.o.stationBuild === undefined && !words?.builds) throw new Error("not signed: its archives' hashes are not known, nor would a station take it");
+    const build = this.o.stationBuild ?? Number(words.build);
     const published = await this.src.text(feedName, this.abort.signal);
     let prev: any = null;
     if (published !== null) {
@@ -708,12 +741,16 @@ class Run {
     this.earlier.set(feedName, earlierOf(build, prev, this.o.bases));
     const inPlace = (p: string) => `${channel === "beta" ? "beta/" : ""}stillfail-station-${p}${p.startsWith("win32") ? ".zip" : ".tar.gz"}`;
     const archive = (b: number, sha: string, p: string) => `station/archive/${channel}/${b}-${sha}-${p}${p.startsWith("win32") ? ".zip" : ".tar.gz"}`;
-    const out: Target[] = [];
-    for (const platform of this.o.platform ? [this.o.platform] : STATION_PLATFORMS) {
-      const it = words.builds[platform];
-      if (!it) continue;
+    const platforms = this.platforms.length ? this.platforms : STATION_PLATFORMS;
+    const notes = new Map<string, { line: string; error?: string }>();
+    const out = await Promise.all(platforms.map(async (platform): Promise<Target | null> => {
       const label = `${feedName.replace(/\.json$/, "")} ${platform}`;
       try {
+        const it = this.o.stationBuild === undefined ? words.builds[platform] : {
+          sha256: this.o.expectSha256![platform],
+          size: statSync(join(this.dir, inPlace(platform))).size,
+        };
+        if (!it) return null;
         const pkg = await this.ours(inPlace(platform), { sha256: it.sha256, size: it.size });
         // its archive under a name of its own, for the releases after it (unless it is there already)
         const own = archive(build, it.sha256, platform);
@@ -732,41 +769,41 @@ class Run {
         }
         const bases = this.bases(build, list.filter((b) => b.sha256 !== it.sha256));
         if (bases.length === 0) {
-          this.lines.push(`${label} ${build}: no deltas (${prev ? "none older published" : `no feed published at ${this.o.releases}`}); package ${mb(it.size)}`);
-          continue;
+          notes.set(platform, { line: `${label} ${build}: no deltas (${prev ? "none older published" : `no feed published at ${this.o.releases}`}); package ${mb(it.size)}` });
+          return null;
         }
         const made = this.tmp("made");
-        writeFileSync(made, rawPackage("station", pkg));
-        if (it.rawSha256 !== undefined && sha256(readFileSync(made)) !== it.rawSha256) throw new Error("its raw form is not the one its signed words say");
+        const rawBuf = rawPackage("station", pkg);
+        if (it.rawSha256 !== undefined && sha256(rawBuf) !== it.rawSha256) throw new Error("its raw form is not the one its signed words say");
+        writeFileSync(made, rawBuf);
         const had = new Map<string, Made>();
         for (const d of Array.isArray(feed.deltas?.[platform]) ? feed.deltas[platform] : []) if (typeof d?.file === "string") had.set(d.file, d);
-        out.push({
+        return {
           feed: feedName, label, kind: "station", build, package: pkg, packageSize: it.size, made, bases, had, outcome: new Map(), made_: [], platform,
           name: (b) => `${archive(build, it.sha256, platform).replace(/\.(tar\.gz|zip)$/, "")}.from-${b.build}-${b.sha256!.slice(0, 16)}.delta`,
           entry: (b, f, sha, n) => ({ from: b.build, file: f, sha256: sha, size: n, base: b.sha256! }),
-        });
+        };
       } catch (e) {
-        this.warn(`${label}: no deltas: ${why(e)}`);
-        this.lines.push(`${label} ${build}: no deltas (${why(e)})`);
+        notes.set(platform, { line: `${label} ${build}: no deltas (${why(e)})`, error: `${label}: no deltas: ${why(e)}` });
+        return null;
       }
+    }));
+    for (const platform of platforms) {
+      const note = notes.get(platform);
+      if (!note) continue;
+      this.lines.push(note.line);
+      if (!note.error) continue;
+      if (this.o.stationBuild !== undefined) throw new Error(note.error);
+      this.warn(note.error);
     }
-    return out;
+    return out.filter((t): t is Target => t !== null);
   }
 
   /** Delta.java, DeltaBatch.java and JZlib compiled once (null: no javac here, and no Android delta). */
   private javaClasses(): string | null {
     if (this.classes !== undefined) return this.classes;
-    const root = fileURLToPath(new URL("..", import.meta.url));
-    const jz = join(root, "pion/app/android/jzlib/src/com/jcraft/jzlib");
-    const out = join(this.work, "classes");
-    const batchSrc = join(this.work, "java-src/dev/mbui/DeltaBatch.java");
     try {
-      mkdirSync(dirname(batchSrc), { recursive: true });
-      writeFileSync(batchSrc, DELTA_BATCH_JAVA);
-      const srcs = [join(root, "pion/app/android/delta/dev/mbui/Delta.java"), batchSrc, ...readdirSync(jz).filter((f) => f.endsWith(".java")).map((f) => join(jz, f))];
-      const r = spawnSync("javac", ["-nowarn", "-encoding", "UTF-8", "-d", out, ...srcs], { encoding: "utf8" });
-      if (r.status !== 0) throw new Error(r.error ? r.error.message : r.stderr.trim().split("\n").at(-1));
-      return (this.classes = out);
+      return (this.classes = this.o.javaClasses ?? compileDeltaJava(this.work));
     } catch (e) {
       this.warn(`the Java applier was not compiled (${why(e)}): no Android delta, which only it can check`);
       return (this.classes = null);
@@ -774,7 +811,7 @@ class Run {
   }
 
   /** Every pair made, --jobs persistent workers overlapped with bounded base prefetching, newest bases first. */
-  async make(targets: Target[]) {
+  async make(targets: Target[], fast: string | null) {
     const pairs: { t: Target; b: Base; rank: number }[] = [];
     for (const t of targets) t.bases.forEach((b, rank) => pairs.push({ t, b, rank }));
     pairs.sort((x, y) => x.rank - y.rank || targets.indexOf(x.t) - targets.indexOf(y.t));
@@ -795,8 +832,6 @@ class Run {
 
     const children = this.children;
     const abort = this.abort;
-    // (delta-fast.c compiled once for the whole run, its makers handed the binary; none: they make them in JavaScript)
-    const fast = ensureNativeDelta(this.work);
     const env = fast ? { ...process.env, STILLFAIL_DELTA_FAST_BIN: fast } : process.env;
     const jobs = Math.max(1, this.o.jobs);
     const prefetchCap = jobs + 2;
@@ -949,9 +984,21 @@ class Run {
       };
     };
 
-    const workerCount = Math.min(jobs, todo.length);
-    const workers = Array.from({ length: workerCount }, () => createWorker());
-    const runWorker = async (w: ReturnType<typeof createWorker>) => {
+    const workerCount = this.o.inProcess ? 1 : Math.min(jobs, todo.length);
+    const sharedJavaBatch = this.o.inProcess ? new JavaBatch() : null;
+    const createInProcessWorker = () => ({
+      async run(pair: Pair): Promise<string | null> {
+        try {
+          await makePair(pair, sharedJavaBatch!);
+          return null;
+        } catch (e) {
+          return abort.signal.aborted ? "out of time" : why(e);
+        }
+      },
+      async close(): Promise<void> {},
+    });
+    const workers = this.o.inProcess ? [createInProcessWorker()] : Array.from({ length: workerCount }, () => createWorker());
+    const runWorker = async (w: { run(pair: Pair): Promise<string | null>; close(): Promise<void> }) => {
       try {
         for (;;) {
           const item = await take();
@@ -993,10 +1040,14 @@ class Run {
     };
 
     const fetcherCount = Math.min(prefetchCap, todo.length);
-    await Promise.all([
-      ...Array.from({ length: fetcherCount }, () => prefetcher()),
-      ...workers.map((w) => runWorker(w)),
-    ]);
+    try {
+      await Promise.all([
+        ...Array.from({ length: fetcherCount }, () => prefetcher()),
+        ...workers.map((w) => runWorker(w)),
+      ]);
+    } finally {
+      if (sharedJavaBatch) await sharedJavaBatch.close();
+    }
   }
 
   /** The feed amended: its deltas the ones made now (newest first); an app's `raw` beside them (but Android's). */
@@ -1008,14 +1059,15 @@ class Run {
       for (const t of targets) if (t.made_.length) deltas[t.platform!] = [...t.made_].sort((a, b) => b.from - a.from);
       const { earlier: _e, ...words } = rest;
       const earlier = this.earlier.get(feedName) ?? [];
-      if (this.o.platform) {
-        // (one platform's: beside the feed, for --merge; release-put.sh --files leaves it, a feed by its name, out)
-        const platform = this.o.platform, mine = deltas[platform] ?? [];
-        if (earlier.length === 0 && mine.length === 0) return;
-        const to = join(this.o.into, fragmentName(feedName, platform));
-        mkdirSync(dirname(to), { recursive: true });
-        writeFileSync(`${to}.new`, `${JSON.stringify({ earlier, platform, deltas: mine } satisfies Fragment)}\n`);
-        renameSync(`${to}.new`, to);
+      if (this.platforms.length) {
+        for (const platform of this.platforms) {
+          const mine = deltas[platform] ?? [];
+          if (earlier.length === 0 && mine.length === 0) continue;
+          const to = join(this.o.into, fragmentName(feedName, platform));
+          mkdirSync(dirname(to), { recursive: true });
+          writeFileSync(`${to}.new`, `${JSON.stringify({ earlier, platform, deltas: mine } satisfies Fragment)}\n`);
+          renameSync(`${to}.new`, to);
+        }
         return;
       }
       amended = { ...words, ...(earlier.length ? { earlier } : {}), ...(Object.keys(deltas).length ? { deltas } : {}) };
@@ -1073,6 +1125,9 @@ export function mergeDeltas(dir: string): { lines: string[]; warnings: string[] 
       const path = join(dir, feedName);
       if (!existsSync(path)) throw new Error("no such feed here");
       const feed = JSON.parse(readFileSync(path, "utf8"));
+      const signed = wordsOf(feed);
+      const signedBuild = Number(signed?.build);
+      const channel = feedName === "station.json" ? "stable" : "beta";
       const { raw: _r, deltas: had, earlier: hadEarlier, ...words } = feed;
       const deltas: Record<string, Made[]> = { ...(had && typeof had === "object" ? had : {}) };
       let earlier: Signed[] = Array.isArray(hadEarlier) ? hadEarlier : [];
@@ -1080,12 +1135,28 @@ export function mergeDeltas(dir: string): { lines: string[]; warnings: string[] 
       for (const name of names) {
         let f: Fragment;
         try { f = JSON.parse(readFileSync(join(dir, name), "utf8")); } catch (e) { warnings.push(`${name}: not read: ${why(e)}`); continue; }
-        if (!STATION_PLATFORMS.includes(f.platform) || !Array.isArray(f.deltas)) { warnings.push(`${name}: not a station platform's deltas`); continue; }
-        if (Array.isArray(f.earlier) && f.earlier.length) earlier = f.earlier;
+        if (!STATION_PLATFORMS.includes(f?.platform) || name !== fragmentName(feedName, f.platform) || !Array.isArray(f.deltas)) { warnings.push(`${name}: not a station platform's deltas`); continue; }
+        const sha = signed?.builds?.[f.platform]?.sha256;
+        const prefix = `station/archive/${channel}/${signedBuild}-${sha}-${f.platform}.from-`;
+        if (!Number.isSafeInteger(signedBuild) || !/^[0-9a-f]{64}$/.test(sha ?? "") ||
+            !f.deltas.every((d) => Number.isSafeInteger(d?.from) && d.from < signedBuild &&
+              typeof d.file === "string" && d.file.startsWith(prefix))) {
+          warnings.push(`${name}: deltas do not match the signed station build`);
+          continue;
+        }
+        if (Array.isArray(f.earlier) && f.earlier.length) {
+          const valid = f.earlier.filter((e) => {
+            const build = Number(wordsOf(e)?.build);
+            return signedOf(e) && Number.isSafeInteger(build) && build > 0 && build < signedBuild;
+          });
+          if (valid.length !== f.earlier.length) warnings.push(`${name}: ignored invalid earlier releases`);
+          if (valid.length) earlier = valid;
+        }
         if (f.deltas.length) deltas[f.platform] = [...f.deltas].sort((a, b) => b.from - a.from);
         else delete deltas[f.platform];
         said.push(`${f.platform} ${f.deltas.length}`);
       }
+      if (!said.length) continue;
       const order = (k: string) => (STATION_PLATFORMS.includes(k) ? STATION_PLATFORMS.indexOf(k) : STATION_PLATFORMS.length);
       const sorted = Object.fromEntries(Object.entries(deltas).sort(([a], [b]) => order(a) - order(b)));
       const amended = { ...words, ...(earlier.length ? { earlier } : {}), ...(Object.keys(sorted).length ? { deltas: sorted } : {}) };
@@ -1115,35 +1186,62 @@ function feedsIn(dir: string): string[] {
   return out.sort();
 }
 
+function validStationOptions(o: Options) {
+  if (o.stationBuild === undefined) return o.channel === undefined && !Object.keys(o.expectSha256 ?? {}).length;
+  const platforms = [...(o.platforms ?? []), ...(o.platform ? [o.platform] : [])];
+  return Number.isSafeInteger(o.stationBuild) && o.stationBuild > 0 && (o.channel === "beta" || o.channel === "stable") &&
+    platforms.length > 0 && platforms.every((p) => STATION_PLATFORMS.includes(p) && /^[0-9a-f]{64}$/.test(o.expectSha256?.[p] ?? ""));
+}
+
 export async function releaseDeltas(dir: string, o: Options): Promise<{ lines: string[]; warnings: string[] }> {
+  if (!validStationOptions(o)) throw new Error("invalid station build, channel or archive hashes");
   const run = new Run(dir, o);
   try {
     const feeds: { name: string; feed: any; targets: Target[] }[] = [];
-    for (const name of feedsIn(dir).filter((n) => !o.platform || n.startsWith("station"))) {
+    const names = o.stationBuild === undefined
+      ? feedsIn(dir).filter((n) => !run.platforms.length || n.startsWith("station"))
+      : [o.channel === "beta" ? "station-beta.json" : "station.json"];
+    for (const name of names) {
       try {
-        const feed = JSON.parse(readFileSync(join(dir, name), "utf8"));
+        const feed = o.stationBuild === undefined ? JSON.parse(readFileSync(join(dir, name), "utf8")) : {};
         const targets = name.startsWith("station") ? await run.stationTargets(name, feed) : [await run.appTarget(name, feed)].filter((t): t is Target => t !== null);
         feeds.push({ name, feed, targets });
       } catch (e) {
+        if (o.stationBuild !== undefined) throw e;
         run.warn(`${name}: no deltas: ${why(e)}`);
         run.lines.push(`${name.replace(/\/latest\.json$|\.json$/, "")}: no deltas (${why(e)})`);
       }
     }
-    await run.make(feeds.flatMap((f) => f.targets));
+    await run.make(feeds.flatMap((f) => f.targets), await run.native);
     for (const f of feeds) {
       try { run.amend(f.name, f.feed, f.targets); } catch (e) { run.warn(`${f.name}: not amended: ${why(e)}`); }
       for (const t of f.targets) run.say(t);
     }
   } finally {
+    await run.native;
     run.done();
   }
   return { lines: run.lines, warnings: run.warnings };
 }
 
+export function parsePlatforms(args: string[]): string[] | null {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] !== "--platform") continue;
+    const v = args[++i];
+    if (v === undefined) return null;
+    for (const p of v.split(",")) {
+      if (!STATION_PLATFORMS.includes(p)) return null;
+      out.push(p);
+    }
+  }
+  return out;
+}
+
 if (import.meta.main) {
   const args = process.argv.slice(2);
   const usage = (): never => {
-    console.error("usage: release-deltas.ts <release dir> [--releases URL|DIR] [--bases N] [--jobs N] [--deadline SECONDS] [--into DIR] [--platform P] | --merge DIR | --zst RAW OUT");
+    console.error("usage: release-deltas.ts <release dir> [--releases URL|DIR] [--bases N] [--jobs N] [--deadline SECONDS] [--into DIR] [--platform P[,P] ...] [--station-build N --channel beta|stable --expect-sha256 P=HASH ...] | --merge DIR | --zst RAW OUT");
     process.exit(2);
   };
   if (args[0] === "--pair") {
@@ -1181,6 +1279,7 @@ if (import.meta.main) {
     process.exit(0);
   }
   const flag = (name: string) => { const i = args.indexOf(name); return i >= 0 ? (args[i + 1] ?? usage()) : undefined; };
+  const platforms = parsePlatforms(args) ?? usage();
   const dir = args[0] && !args[0].startsWith("--") ? args[0] : usage();
   const number = (name: string, fallback: number | null) => {
     const v = flag(name);
@@ -1191,20 +1290,34 @@ if (import.meta.main) {
   // (each maker ~2 GB at its most, a 60 MB package: no more at once than the memory holds, nor than the cores; 4 at
   // most, a GitHub runner's cores, as the CI Macs are shared)
   const jobs = Math.max(1, Math.min(4, availableParallelism(), Math.floor(totalmem() / (2 * GB))));
+  const channel = flag("--channel");
+  if (channel !== undefined && channel !== "beta" && channel !== "stable") usage();
+  const expectSha256: Record<string, string> = {};
+  for (const [i, arg] of args.entries()) {
+    if (arg !== "--expect-sha256") continue;
+    const [platform = "", hash = "", ...extra] = (args[i + 1] ?? usage()).split("=");
+    if (!platform || !platforms.includes(platform) || !hash || extra.length || expectSha256[platform]) usage();
+    expectSha256[platform] = hash;
+  }
+  const stationBuild = number("--station-build", null);
   const o: Options = {
+    ...(stationBuild === null ? {} : { stationBuild }),
+    ...(channel === "beta" || channel === "stable" ? { channel } : {}),
+    expectSha256,
     releases: flag("--releases") ?? "https://app.still.fail/releases",
     bases: number("--bases", 10)!,
     jobs: number("--jobs", jobs)!,
     deadline: number("--deadline", null),
     into: flag("--into") ?? dir,
-    platform: flag("--platform") ?? null,
+    platforms,
   };
-  if (o.platform && !STATION_PLATFORMS.includes(o.platform)) usage();
+  if (!validStationOptions(o)) usage();
   mkdirSync(o.into, { recursive: true });
   let result: { lines: string[]; warnings: string[] } = { lines: [], warnings: [] };
   try {
     result = await releaseDeltas(dir, o);
   } catch (e) {
+    if (o.stationBuild !== undefined) process.exitCode = 1;
     // (whatever it was: the feeds stay as they were, and the release goes on)
     console.error(`${process.env.GITHUB_ACTIONS ? "::warning::" : ""}release-deltas: no deltas: ${why(e)}`);
     result.lines.push(`no deltas: ${why(e)}`);

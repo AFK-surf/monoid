@@ -24,6 +24,7 @@ import { test } from "node:test";
 import { zstdDecompressSync } from "node:zlib";
 import {
   emptyWorkspace,
+  holdsMore,
   isTranscriptChangedError,
   jsonlFilesSoon,
   lock,
@@ -903,4 +904,71 @@ test("packing a workspace already packed removes the old tree a lock kept from b
   } finally {
     await release();
   }
+});
+
+test("emptyWorkspace keeps attachments, links and unrelated directories beside a peer cache", async (t) => {
+  const root = temp();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const room = join(root, "room");
+  const ws = join(room, "workspace");
+  const uploads = join(ws, "uploads");
+  write(join(ws, "scratch.txt"), "scratch");
+  write(join(uploads, "0123456789ab/cached.png"), "cache");
+  const kept = ["chat-att.png", "abcdef012345", "custom/note.txt", "A1B2C3D4E5F6/note.txt", "0123456789abc/note.txt"];
+  for (const name of kept) write(join(uploads, name), "keep");
+  const outside = join(root, "outside");
+  write(join(outside, "file"), "outside");
+  const link = join(uploads, "fedcba987654");
+  symlinkSync(outside, link, "junction");
+  assert.equal(await holdsMore(room), true);
+  await emptyWorkspace(room);
+  assert.equal(existsSync(join(ws, "scratch.txt")), false);
+  assert.equal(existsSync(join(uploads, "0123456789ab")), false);
+  for (const name of kept) assert.equal(readFileSync(join(uploads, name), "utf8"), "keep");
+  assert.ok(fsModule.lstatSync(link).isSymbolicLink());
+  assert.equal(readFileSync(join(link, "file"), "utf8"), "outside");
+  assert.equal(await holdsMore(room), false);
+});
+
+test("holdsMore finds a peer cache without a cold marker or archive", async (t) => {
+  const room = temp();
+  t.after(() => rmSync(room, { recursive: true, force: true }));
+  const uploads = join(room, "workspace/uploads");
+  write(join(uploads, "0123456789ab/big.bin"), "cache");
+  write(join(uploads, "keep.txt"), "keep");
+  assert.equal(await holdsMore(room), true);
+  await emptyWorkspace(room);
+  assert.equal(existsSync(join(uploads, "0123456789ab")), false);
+  assert.equal(readFileSync(join(uploads, "keep.txt"), "utf8"), "keep");
+  assert.equal(await holdsMore(room), false);
+});
+
+test("emptyWorkspace recovers attachments from a retiring workspace without its peer cache", async (t) => {
+  const room = temp();
+  t.after(() => rmSync(room, { recursive: true, force: true }));
+  const source = join(room, "workspace.retiring/uploads");
+  write(join(source, "0123456789ab/old.bin"), "cache");
+  write(join(source, "from-retiring.png"), "keep");
+  assert.equal(await holdsMore(room), true);
+  await emptyWorkspace(room);
+  assert.equal(existsSync(join(room, "workspace.retiring")), false);
+  assert.equal(existsSync(join(room, "workspace/uploads/0123456789ab")), false);
+  assert.equal(readFileSync(join(room, "workspace/uploads/from-retiring.png"), "utf8"), "keep");
+  assert.equal(await holdsMore(room), false);
+});
+
+test("emptyWorkspace leaves a linked uploads directory alone", async (t) => {
+  const root = temp();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const room = join(root, "room");
+  const outside = join(root, "outside");
+  const uploads = join(room, "workspace/uploads");
+  write(join(outside, "0123456789ab/keep.txt"), "outside");
+  mkdirSync(dirname(uploads), { recursive: true });
+  symlinkSync(outside, uploads, "junction");
+  assert.equal(await holdsMore(room), false);
+  await emptyWorkspace(room);
+  assert.ok(fsModule.lstatSync(uploads).isSymbolicLink());
+  assert.equal(readFileSync(join(outside, "0123456789ab/keep.txt"), "utf8"), "outside");
+  assert.equal(await holdsMore(room), false);
 });

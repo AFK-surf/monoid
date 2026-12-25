@@ -6,8 +6,8 @@
 // too; an Antigravity CLI conversation the station kept but its CLI no longer has never loaded, the chat going on
 // afresh; a chat moved to another station with what it needs lending its Claude login there (shared with the two
 // stations alone, hosted here still, the other chats on it going on), taken back as it comes home; a Codex login lent
-// in its early-renewal window renewed first by the Codex running on it here, and lent as it is once that renewal
-// outlasts the lend's bound (10 s), the renewal going on behind; and a chat's calls going with it to another station
+// with too little time for a turn renewed first by the Codex running on it here, and one with enough lent as it is at
+// once, its renewal going on behind; and a chat's calls going with it to another station
 // and back over real iroh, each once on each side, a hand-over the station it goes to cannot write taking nothing
 // there and leaving the chat here working. Fake runtimes are `/bin/sh` and `/usr/bin/curl` alone; under
 // scripts/native.ts run (mesh runner archive-rs reader launcher).
@@ -22,7 +22,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
-import { after, test } from "node:test";
+import { describe, after, test } from "node:test";
 import type { WebSocket } from "ws";
 const { WebSocketServer } = createRequire(new URL("../../../../station/package.json", import.meta.url))("ws") as typeof import("ws");
 import { mbStationBinary } from "../../../../station/test/mb-harness.ts";
@@ -377,7 +377,9 @@ async function launch(data: string, app: string, env: Record<string, string>): P
     stdio: ["ignore", "pipe", "pipe", fd(mcp), fd(loop), "pipe"],
     env: {
       HOME: fresh("home"), TMPDIR: tmpdir(),
-      STILLFAIL_RUNNER: runner, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_AGENT_NICE: "0", STILLFAIL_HELD_EVERY_MS: "200",
+      STILLFAIL_RUNNER: runner, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_AGENT_NICE: "0", STILLFAIL_HELD_EVERY_MS: "200",
+      STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:1/devin-manifest.json", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:1/agy-manifests",
+      npm_config_registry: "http://127.0.0.1:1",
       // (nothing asked of the providers' own services: a fixture's login is never sent there, its answer never read)
       STILLFAIL_ANTHROPIC_API: "http://127.0.0.1:1", STILLFAIL_CLAUDE_TOKEN_URL: "http://127.0.0.1:1/v1/oauth/token", STILLFAIL_CHATGPT_API: "http://127.0.0.1:1",
       ...env,
@@ -512,6 +514,7 @@ async function stopsCleanly(s: Launched, appServers: number[]) {
 
 // ── 1. Codex's bare Bad Request ──
 
+describe("fault-runtimes-and-lend", { concurrency: 2 }, () => {
 test("a Codex turn refused with a bare Bad Request is not tried again by itself; a message takes its thread up again from its rollout, then starts afresh where that is refused too: its job kept, the account's other thread untouched", { skip, timeout: 120_000 }, async () => {
   const st = stationDir({
     language: "en", maxNudges: 0,
@@ -717,7 +720,7 @@ const claudeLogin = (ms: number) => JSON.stringify({ claudeAiOauth: { accessToke
 
 // ── 3. a chat moved with its login: lent, not moved ──
 
-test("an own Claude login of three chats, one chat moved with what it needs: the login lent, not moved (hosted here, shared with the two stations alone, borrowed there, its token used there); the other two chats go on; the chat back alone, the lending undone", { skip, timeout: 180_000 }, async () => {
+test("an own Claude login of three chats, unshared move refused; once explicitly shared with the two stations, one chat moved with what it needs uses the borrowed token there, the other two go on, and the chat back keeps the explicit share", { skip, timeout: 180_000 }, async () => {
   const MAX = { id: "max", name: "Claude Max", runtime: "claude", access: { kind: "subscription" }, home: "homes/max", models: ["claude-opus-5-5"] };
   const w = await twoStations([MAX], [], { claude: fakeClaude }, (a) => {
     mkdirSync(join(a, "homes", "max"), { recursive: true });
@@ -738,17 +741,21 @@ test("an own Claude login of three chats, one chat moved with what it needs: the
   assert.equal(plan.state, "here", JSON.stringify(plan));
   await given("the chat movable to beta", async () => itemOf(await w.page(), "chats", one.key)?.state === "here", async () => JSON.stringify(await w.page()));
 
-  // ── moved with what it needs ──
-  const last = await moved(w, "move", { module: "chats", item: one.key, withNeeds: true });
-  assert.equal(last.failed, null, JSON.stringify(last));
-  assert.deepEqual(last.done, [`chats ${one.key}`], `the chat alone moved: ${JSON.stringify(last)}`);
-  assert.deepEqual(last.lent, [`accounts ${account}`], `its login lent for it: ${JSON.stringify(last)}`);
-  assert.deepEqual(last.stopped, [], "nothing stopped");
-  assert.equal(handedTo(a.data, one.key)?.station, b.id);
-  // hosted here, shared with the two stations alone; borrowed there, no login file there
+  // ── unshared login: single-chat move with withNeeds is refused and never auto-shares ──
+  const refused = await moved(w, "move", { module: "chats", item: one.key, withNeeds: true });
+  assert.ok(refused.failed !== null, JSON.stringify(refused));
+  assert.match(String(refused.failed.error), /not shared/i, JSON.stringify(refused));
+  assert.deepEqual(refused.done, [], JSON.stringify(refused));
+  assert.deepEqual(refused.lent ?? [], [], JSON.stringify(refused));
+  assert.equal(handedTo(a.data, one.key), null);
+  assert.equal((configOf(a.data).profiles as any[]).find((p) => p.id === "max")?.share, undefined, "never auto-shared");
+  assert.equal(((configOf(b.data).profiles ?? []) as any[]).length, 0, "no copy on beta");
+
+  // ── explicitly shared with [alpha, beta]: wait for beta to borrow it, then move the chat with what it needs ──
+  const shared = await http(alpha.door, "/admin-api/profiles/max/share", { body: { on: true, allow: [a.id, b.id] } });
+  assert.equal(shared.status, 200, shared.text);
   const here = (configOf(a.data).profiles as any[]).find((p) => p.id === "max");
-  assert.ok(here?.share?.id, JSON.stringify(here));
-  assert.equal(here.share.borrowed, undefined, "hosted here");
+  assert.equal(here.share?.borrowed, undefined);
   assert.deepEqual([...here.share.allow].sort(), [a.id, b.id].sort(), "the two stations alone");
   assert.equal(JSON.parse(readFileSync(join(a.data, "homes", "max", ".credentials.json"), "utf8")).claudeAiOauth.refreshToken, "rt-alpha", "its login here");
   const share = here.share.id as string;
@@ -756,8 +763,14 @@ test("an own Claude login of three chats, one chat moved with what it needs: the
   assert.equal(copy.share.borrowed, true, JSON.stringify(copy));
   assert.equal(copy.share.host, a.id);
   assert.equal(existsSync(join(b.data, copy.home ?? "", ".credentials.json")), false, "no login file there");
-  const lentItem = itemOf(await w.page(), "accounts", `share:${share}`);
-  assert.deepEqual([lentItem?.state, lentItem?.lentTo], ["here", "beta"], JSON.stringify(lentItem));
+
+  const last = await moved(w, "move", { module: "chats", item: one.key, withNeeds: true });
+  assert.equal(last.failed, null, JSON.stringify(last));
+  assert.deepEqual(last.done, [`chats ${one.key}`], `the chat alone moved: ${JSON.stringify(last)}`);
+  assert.deepEqual(last.lent ?? [], [], `already shared and borrowed on beta: ${JSON.stringify(last)}`);
+  assert.deepEqual(last.stopped, [], "nothing stopped");
+  assert.equal(handedTo(a.data, one.key)?.station, b.id);
+  assert.equal(JSON.parse(readFileSync(join(a.data, "homes", "max", ".credentials.json"), "utf8")).claudeAiOauth.refreshToken, "rt-alpha", "its login here");
 
   // the chat answers there on the token lent; the two here go on, nothing said in them of the move
   const storeB = openStore(b.data);
@@ -773,12 +786,12 @@ test("an own Claude login of three chats, one chat moved with what it needs: the
     assert.ok(!(await said(alpha.door, c.thread, true)).some((t) => /moved|stopped/i.test(t)), "nothing said of the move");
   }
 
-  // ── the chat back alone, the last it was lent for: the login this station's own again, beta keeping no copy ──
+  // ── the chat back alone: the login stays explicitly shared with [alpha, beta] ──
   const back = await moved(w, "back", { module: "chats", item: one.key });
   assert.equal(back.failed, null, JSON.stringify(back));
   assert.equal(handedTo(a.data, one.key), null);
-  await given("not shared any more", () => (configOf(a.data).profiles as any[]).find((p) => p.id === "max")?.share === undefined, () => `${JSON.stringify(configOf(a.data).profiles)}; ${both()}`);
-  await given("beta keeps no copy", () => !((configOf(b.data).profiles ?? []) as any[]).some((p) => p.share?.id === share), () => `${JSON.stringify(configOf(b.data).profiles)}; ${both()}`);
+  assert.equal((configOf(a.data).profiles as any[]).find((p) => p.id === "max")?.share?.id, share, "explicit share persists");
+  assert.ok(((configOf(b.data).profiles ?? []) as any[]).some((p) => p.share?.id === share), "beta keeps its borrowed copy");
   assert.equal(JSON.parse(readFileSync(join(a.data, "homes", "max", ".credentials.json"), "utf8")).claudeAiOauth.refreshToken, "rt-alpha");
   await send(alpha.door, one.thread, "home again");
   await given("answered home again", async () => (await said(alpha.door, one.thread)).includes("alpha-reply-3"), both);
@@ -787,18 +800,18 @@ test("an own Claude login of three chats, one chat moved with what it needs: the
   await alpha.stop();
 });
 
-// ── 4. a Codex login lent in its early-renewal window ──
+// ── 4. a Codex login lent, its renewal before or behind ──
 
 /// A Codex access token (its signature not checked) running out `ms` from now.
 const jwt = (ms: number) => ["{}", JSON.stringify({ exp: Math.floor((Date.now() + ms) / 1000) }), "s"].map((p) => Buffer.from(p).toString("base64url")).join(".");
 const codexLogin = (access: string) => JSON.stringify({ OPENAI_API_KEY: null, tokens: { id_token: jwt(30 * 86_400_000), access_token: access, account_id: "acct-1", refresh_token: "rt-codex" }, last_refresh: new Date().toISOString() });
 const accessOf = (file: string) => readJson(file)?.tokens?.access_token as string | undefined;
 
-/// Alpha's Codex login (two hours left: in the window it is renewed early in) shared with beta, the Codex running on it
+/// Alpha's Codex login (`left` ms left, in the window it is renewed early in) shared with beta, the Codex running on it
 /// here; a chat on beta's copy, which lends it. `hold`: the renewal held until the test lets it go.
-async function codexLend(hold: boolean) {
+async function codexLend(left: number, hold: boolean) {
   const PLUS = { id: "plus", name: "ChatGPT Plus", runtime: "codex", access: { kind: "subscription" }, home: "homes/plus", models: ["gpt-6.2-sol"] };
-  const old = jwt(2 * 3_600_000);
+  const old = jwt(left);
   const renewed = jwt(10 * 86_400_000);
   const w = await twoStations([PLUS], [], { codex: fakeCodex }, (a) => {
     mkdirSync(join(a, "homes", "plus"), { recursive: true });
@@ -820,13 +833,12 @@ async function codexLend(hold: boolean) {
   const copyAuth = join(w.b.data, copy.home, "auth.json");
   assert.equal(log().some((l) => l.endsWith(" renew asked")), false, "nothing renewed before it is lent");
   const theirs = await chatOn(w.beta.door, "codex", copy.id);
-  const asked = Date.now();
   await send(w.beta.door, theirs.thread, "on beta, lent");
-  return { ...w, old, renewed, log, detail, copy, copyAuth, theirs, asked };
+  return { ...w, old, renewed, log, detail, copy, copyAuth, theirs };
 }
 
-test("a Codex login lent in its early-renewal window is renewed first by the Codex running on it at its host: the fresh one lent, the chat there answered on it", { skip, timeout: 120_000 }, async () => {
-  const c = await codexLend(false);
+test("a Codex login lent with less than an hour left is renewed first by the Codex running on it at its host: the fresh one lent, the chat there answered on it", { skip, timeout: 120_000 }, async () => {
+  const c = await codexLend(30 * 60_000, false);
   await given("beta's chat answered", async () => (await said(c.beta.door, c.theirs.thread)).includes("codex-reply-2"), c.detail, 30_000);
   await idle(c.b.data, c.theirs.key);
   assert.equal(c.log().filter((l) => l.endsWith(" renew asked")).length, 1, c.detail());
@@ -837,16 +849,14 @@ test("a Codex login lent in its early-renewal window is renewed first by the Cod
   await stopsCleanly(c.alpha, appServersOf(c.out, c.a.data));
 });
 
-test("a Codex login whose renewal outlasts the lend's bound is lent as it is at the bound, never held: the chat there answered on it, the renewal going on behind and done at its host once it answers", { skip, timeout: 120_000 }, async () => {
-  const c = await codexLend(true);
+test("a Codex login lent with an hour or more left is lent as it is, never held: the chat there answered on it, the renewal going on behind and done at its host once it answers", { skip, timeout: 120_000 }, async () => {
+  const c = await codexLend(2 * 3_600_000, true);
   await given("its renewal asked at its host", () => c.log().some((l) => l.endsWith(" renew asked")), c.detail, 30_000);
   await given("beta's chat answered while the renewal is held", async () => (await said(c.beta.door, c.theirs.thread)).includes("codex-reply-2"), c.detail, 40_000);
   await idle(c.b.data, c.theirs.key);
-  const waited = Date.now() - c.asked;
-  assert.ok(waited >= 9_000, `lent at the bound (10 s), not before: ${waited} ms`);
   assert.equal(c.log().some((l) => l.endsWith(" renewed")), false, "the renewal still held");
   assert.equal(accessOf(c.copyAuth), c.old, `the login it has, lent: ${c.detail()}`);
-  assert.match(c.alpha.err(), /renewal outlasted the lend's bound/, "said");
+  assert.doesNotMatch(c.alpha.err(), /outlasted the lend's bound/, "it waited for nothing");
   // the renewal let go: done at its host, behind the lend; nothing asked of it twice
   writeFileSync(join(c.out, "renew-release"), "");
   await given("renewed at its host", () => accessOf(join(c.a.data, "homes", "plus", "auth.json")) === c.renewed, c.detail);
@@ -997,4 +1007,5 @@ test("a chat moved without the login it runs on: refused, it needs it there firs
   await new Promise((r) => setTimeout(r, 300));
   const betaTurns = Number(new DatabaseSync(join(b.data, "stillfail.db"), { timeout: 5000 }).prepare("SELECT COUNT(*) AS n FROM turns WHERE session_key=?").get(one.key)?.n ?? -1);
   assert.equal(betaTurns, 1, "no new turn started on beta while chat is arrived-stopped");
+});
 });

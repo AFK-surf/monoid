@@ -1,0 +1,43 @@
+// Which reasoning levels a chat may be given (sessions/accounts.ts `modelEfforts`, `change`; lifecycle.ts
+// `createSession`), and that Fast is Claude Code's and Codex's alone: what a model's accounts here do not take is
+// refused as it is asked, never kept and left out of the turn unsaid.
+
+import "base_codec"
+import "sql_db"
+
+let FAST_RUNTIMES : ImmArray[String] = ["claude", "codex"]
+
+/// The levels every account of workspace `ws` here that runs `model` takes, of `among` alone where it names any.
+fn efforts_here(cfg : base_codec::Json, checks : Map[String, base_codec::Json], runtime : String, model : Option[String], among : Array[String], ws : String, home : String) -> Array[String] {
+  let serving : Array[base_codec::Json] = []
+  for p in connect_serving_profiles(cfg, checks, runtime, model, Some(among)) {
+    if profile_serves_ws(p, optional(ws), optional(home)) { serving.push(p) }
+  }
+  connect_efforts(serving, checks, runtime, model)
+}
+
+/// The ids of those of `asked` (each an account's id, or its name where one alone has it, as the pick reads it) that run
+/// `model` for workspace `ws` here.
+fn accounts_asked(cfg : base_codec::Json, checks : Map[String, base_codec::Json], runtime : String, model : Option[String], asked : Array[String], ws : String, home : String) -> Array[String] {
+  let ids : Array[String] = []
+  for a in asked { match config_profile_named(cfg, a) { Ok(id) => ids.push(id); Err(_) => () } }
+  if ids.length() == 0 { return ids }
+  let out : Array[String] = []
+  for p in connect_serving_profiles(cfg, checks, runtime, model, Some(ids)) {
+    if profile_serves_ws(p, optional(ws), optional(home)) { out.push(field(p, "id")) }
+  }
+  out
+}
+
+/// Why a new chat is not made with level `effort`, if so.
+fn new_effort_refusal(db : sql_db::Db, cfg : base_codec::Json, runtime : String, model : Option[String], effort : String, among : Array[String], ws : String, home : String) -> Option[String] {
+  if effort == "" { return None }
+  let allowed = efforts_here(cfg, profile_checks_from_db(db), runtime, model, among, ws, home)
+  if allowed.contains(effort) { None } else { Some("effort must be one of " + allowed.join(", ")) }
+}
+
+/// A chat's settings with a level its model takes not, or Fast where its runtime has none: said in the reader's words.
+fn refuse_change(refusals : Array[OpenLocalErr], e : OpenLocalErr) -> sql_db::SqlError {
+  refusals.push(e)
+  reject(open_err_text(station_ops::Lang::En, e))
+}

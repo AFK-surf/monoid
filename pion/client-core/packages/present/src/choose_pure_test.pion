@@ -3,6 +3,7 @@
 // line, context steps, a preset's summary, an allowance used up, how wide words are.
 
 import "base_codec"
+import "json"
 
 fn cpj(s : String) -> base_codec::Json {
   match base_codec::json_parse(s) {
@@ -160,12 +161,21 @@ test "a quota in a line names only the window running low; an allowance with cre
   cpt_must(base_codec::json_stringify(quota_line(cpj("{\"state\":\"ok\",\"windows\":[{\"label\":\"每周\",\"usedPercent\":95},{\"label\":\"5 小时\",\"usedPercent\":75}]}"), "zh")) == "{\"text\":\"每周剩余 5%\",\"level\":\"red\"}", "the low one")
   cpt_must(base_codec::json_stringify(quota_line(cpj("{\"state\":\"unavailable\",\"windows\":[],\"detail\":\"读不到\"}"), "zh")) == "{\"text\":\"读不到\"}", "its detail")
   let full = "\"windows\":[{\"label\":\"每周\",\"usedPercent\":100,\"resetsAt\":1800000000000}]"
-  cpt_must(spent_until(cpj("{\"state\":\"ok\"," + full + ",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"60822.8163200000\"}}")).is_none(), "credits")
-  cpt_must(spent_until(cpj("{\"state\":\"ok\"," + full + ",\"credits\":{\"hasCredits\":true,\"unlimited\":true,\"balance\":null}}")).is_none(), "unlimited")
-  cpt_must(spent_until(cpj("{\"state\":\"ok\"," + full + ",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"0\"}}")) == Some(1800000000000.0), "none left")
-  cpt_must(spent_until(cpj("{\"state\":\"ok\"," + full + ",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"5 / 300\"}}")) == Some(1800000000000.0), "a counter")
-  cpt_must(spent_until(cpj("{\"state\":\"ok\"," + full + ",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"0 / 300\",\"overage\":true}}")).is_none(), "an additional budget")
-  cpt_must(spent_until(cpj("{\"state\":\"ok\"," + full + ",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"0 / 300\",\"overage\":false}}")) == Some(1800000000000.0), "no additional budget")
+  cpt_must(spent_until(cpj("{\"state\":\"ok\"," + full + ",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"60822.8163200000\"}}"), 0L).is_none(), "credits")
+  cpt_must(spent_until(cpj("{\"state\":\"ok\"," + full + ",\"credits\":{\"hasCredits\":true,\"unlimited\":true,\"balance\":null}}"), 0L).is_none(), "unlimited")
+  cpt_must(spent_until(cpj("{\"state\":\"ok\"," + full + ",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"0\"}}"), 0L) == Some(1800000000000.0), "none left")
+  cpt_must(spent_until(cpj("{\"state\":\"ok\"," + full + ",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"5 / 300\"}}"), 0L) == Some(1800000000000.0), "a counter")
+  cpt_must(spent_until(cpj("{\"state\":\"ok\"," + full + ",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"0 / 300\",\"overage\":true}}"), 0L).is_none(), "an additional budget")
+  cpt_must(spent_until(cpj("{\"state\":\"ok\"," + full + ",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"0 / 300\",\"overage\":false}}"), 0L) == Some(1800000000000.0), "no additional budget")
+}
+
+test "overage_credits accepts string and positive finite numeric balance" {
+  cpt_must(overage_credits(cpj("{\"state\":\"ok\",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"$12.50\"}}")), "string balance")
+  cpt_must(overage_credits(cpj("{\"state\":\"ok\",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":12.5}}")), "numeric balance")
+  cpt_must(!overage_credits(cpj("{\"state\":\"ok\",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":0}}")), "zero numeric balance")
+  cpt_must(!overage_credits(cpj("{\"state\":\"ok\",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":-1}}")), "negative numeric balance")
+  cpt_must(!overage_credits(cpj("{\"state\":\"ok\",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"5 / 300\"}}")), "ratio balance rejected")
+  cpt_must(overage_credits(cpj("{\"state\":\"ok\",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"0 / 300\",\"overage\":true}}")), "overage flag")
 }
 
 test "frequent configurations keep Ultrafast apart; Claude's terminal mode offered only where the station runs it" {
@@ -197,19 +207,15 @@ test "a preset's summary, maker, runtime and first folder; how wide words are" {
   names.set("ws1/st1", "Willow")
   names.set("st1", "Willow")
   names.set("st2", "Maple")
-  let meta = fn(p : String) -> base_codec::Json {
-    let out : Array[(String, base_codec::Json)] = []
-    preset_meta(out, cpj(p), names, "zh")
-    base_codec::json_obj(out)
-  }
+  let meta = fn(p : String) -> PresetMeta { preset_meta(cpj(p), names, "zh") }
   let full = meta("{\"model\":{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\",\"effort\":\"high\",\"fast\":true},\"dirs\":[{\"path\":\"/Users/me/projects/still.fail\",\"repo\":\"github.com/AFK-surf/still.fail\"},{\"path\":\"/Users/me/code/web-app\",\"repo\":\"github.com/acme/web-app\"},{\"path\":\"/Users/me/code/backend\"}],\"station\":\"ws1/st1\",\"instructions\":\"先跑测试\"}")
-  cpt_must(cpt_s(full, "summary") == "Opus 5.5 High Fast · still.fail, web-app +1 · Willow · 含指令" && cpt_s(full, "runtime") == "claude" && cpt_s(full, "dirName") == "still.fail" && cpt_s(full, "dirRepo") == "github.com/AFK-surf/still.fail", "full: " + base_codec::json_stringify(full))
-  cpt_must(cpt_s(cj_at(full, "maker"), "id") == "anthropic", "its maker")
+  cpt_must(full.summary == Some("Opus 5.5 High Fast · still.fail, web-app +1 · Willow · 含指令") && full.runtime == Some("claude") && full.dir_name == Some("still.fail") && full.dir_repo == Some("github.com/AFK-surf/still.fail"), "full: " + full.summary.unwrap_or("none"))
+  cpt_must(full.maker == Some("anthropic"), "its maker")
   let auto = meta("{\"model\":{\"model\":\"gpt-6-astra\",\"runtime\":\"codex\",\"effort\":\"high\",\"speed\":\"ultrafast\"},\"dirs\":[],\"autoStation\":true,\"instructions\":\"   \"}")
-  cpt_must(cpt_s(auto, "summary") == "GPT-6 Astra High Ultrafast · 自动分配" && cpt_s(auto, "dirName") == "absent", "auto: " + base_codec::json_stringify(auto))
-  cpt_must(cpt_s(meta("{\"dirs\":[],\"stations\":[\"st1\",\"st2\"],\"instructions\":\"\"}"), "summary") == "2 台 station", "stations")
+  cpt_must(auto.summary == Some("GPT-6 Astra High Ultrafast · 自动分配") && auto.dir_name is None, "auto: " + auto.summary.unwrap_or("none"))
+  cpt_must(meta("{\"dirs\":[],\"stations\":[\"st1\",\"st2\"],\"instructions\":\"\"}").summary == Some("2 台 station"), "stations")
   let win = meta("{\"dirs\":[{\"path\":\"D:\\\\Work\\\\monoid\\\\\"},{\"path\":\"C:\\\\Code\\\\app\"}],\"instructions\":\"\"}")
-  cpt_must(cpt_s(win, "dirName") == "monoid" && cpt_s(win, "summary") == "monoid, app", "Windows folders: " + base_codec::json_stringify(win))
+  cpt_must(win.dir_name == Some("monoid") && win.summary == Some("monoid, app"), "Windows folders: " + win.summary.unwrap_or("none"))
   cpt_must(usual_text_span("Medium") > usual_text_span("Minimal"), "Medium wider")
   cpt_must(usual_text_span("TUI · Fast") > usual_text_span("Ultrafast"), "TUI · Fast wider")
   cpt_must(usual_text_span("200K") > usual_text_span("1.1M"), "200K wider")
@@ -261,13 +267,13 @@ test "choose_of: a tier of a connect's automatic run (connect-tier:, connect-wor
 
 test "connect_auto: as views.ts connectAuto says a connect's automatic run" {
   let j = fn(s : String) -> base_codec::Json { match base_codec::json_parse(s) { Ok(v) => v; Err(_) => panic(s) } }
-  let shown = fn(s : String) -> String { match connect_auto(j(s)) { Some(v) => base_codec::json_stringify(v); None => "none" } }
+  let shown = fn(s : String) -> String { match connect_auto(j(s)) { Some(v) => json::to_string(v); None => "none" } }
   if shown("{\"kind\":\"slack\",\"bind\":{\"runtime\":\"claude\"}}") != "none" { panic("a station from before") }
   if shown("{\"kind\":\"slack\",\"bind\":{\"runtime\":\"claude\"},\"autoModels\":[]}") != "none" { panic("none verified, none on") }
   let on = shown("{\"kind\":\"slack\",\"bind\":{\"runtime\":\"claude\",\"auto\":{\"decisionModel\":\"jev-latest\"}},\"autoModels\":[{\"id\":\"jev-latest\",\"name\":\"Jev\"}]}")
-  if on != "{\"models\":[{\"id\":\"jev-latest\",\"name\":\"Jev\"}],\"run\":{\"decisionModel\":\"jev-latest\",\"decisionName\":\"Jev\"}}" { panic(on) }
+  if on != "{\"models\":[{\"id\":\"jev-latest\",\"name\":\"Jev\"}],\"run\":{\"decisionModel\":\"jev-latest\",\"decisionName\":\"Jev\",\"tiers\":null},\"worker\":null}" { panic(on) }
   let worker = shown("{\"kind\":\"comma\",\"bind\":{\"runtime\":\"claude\"},\"workerBind\":{\"runtime\":\"claude\",\"auto\":{\"decisionModel\":\"gone\"}},\"autoModels\":[]}")
-  if worker != "{\"models\":[],\"worker\":{\"decisionModel\":\"gone\",\"decisionName\":\"gone\"}}" { panic(worker) }
+  if worker != "{\"models\":[],\"run\":null,\"worker\":{\"decisionModel\":\"gone\",\"decisionName\":\"gone\",\"tiers\":null}}" { panic(worker) }
 }
 
 test "connect_visibility: as views.ts connectVisibility says a connect's new conversations' listing" {
@@ -306,6 +312,61 @@ test "a profile's default context offers the whole window and leaves an explicit
   let opus = named("claude-opus-5-5")
   let steps = cj_arr(cj_at(opus, "contexts"), "claude")
   cpt_must(steps.length() > 0 && base_codec::json_stringify(steps[0]) == "1000000" && base_codec::json_stringify(cj_at(opus, "contextDefaults")) == "{\"claude\":0}", "different profiles have no single default")
+}
+
+test "codex runs its own default window for none and offers the whole window as a step" {
+  let parse = fn(src : String) -> base_codec::Json {
+    match base_codec::json_parse(src) {
+      base_codec::JsonParseResult::Ok(v) => v
+      base_codec::JsonParseResult::Err(_) => panic("invalid overview fixture")
+    }
+  }
+  let caps = #|"contextCaps":{"runtimes":["claude","codex"],"least":100000,"windows":{"gpt-6.3-astra":1050000,"gpt-small":200000,"gpt-tiny":128000,"gpt-both":1000000}}
+  let profiles = #|"profiles":[{"id":"cx","runtimes":["codex"],"models":["gpt-6.3-astra","gpt-small","gpt-tiny","gpt-both"]},{"id":"cc","runtimes":["claude"],"models":["gpt-both"]}]
+  let overview = parse("{" + profiles + "," + caps + "}")
+  let models = station_models(overview, 0L, "zh")
+  let named = fn(list : Array[base_codec::Json], id : String) -> base_codec::Json {
+    for model in list {
+      if cpt_s(model, "model") == id { return model }
+    }
+    panic("missing model " + id)
+  }
+  let steps_of = fn(m : base_codec::Json, r : String) -> String { base_codec::json_stringify(cj_at(cj_at(m, "contexts"), r)) }
+  let defaults_of = fn(m : base_codec::Json) -> String {
+    match cj_get(m, "contextDefaults") {
+      Some(d) => base_codec::json_stringify(d)
+      None => "none"
+    }
+  }
+  // no profile default, a long window: the whole window a step of its own, none chosen Codex's own default (默认)
+  let astra = named(models, "gpt-6.3-astra")
+  cpt_must(steps_of(astra, "codex") == "[1050000,500000,400000,300000,200000]" && defaults_of(astra) == "{\"codex\":0}", "codex whole window: " + base_codec::json_stringify(astra))
+  cpt_must(whole_window(Some(astra), "codex", "zh") == "默认", "none chosen reads 默认")
+  let picked = resolve_choice(models, base_codec::json_obj([
+    ("model", base_codec::json_str("gpt-6.3-astra")),
+    ("runtime", base_codec::json_str("codex")),
+    ("context", base_codec::json_int(1050000)),
+  ]), "zh")
+  cpt_must(picked.context == Some(1050000.0), "an explicit whole window is kept")
+  // a window no step is under: none offered, no default said
+  let small = named(models, "gpt-small")
+  cpt_must(steps_of(small, "codex") == "[]" && defaults_of(small) == "none", "200K: " + base_codec::json_stringify(small))
+  let tiny = named(models, "gpt-tiny")
+  cpt_must(steps_of(tiny, "codex") == "[]" && defaults_of(tiny) == "none", "128K: " + base_codec::json_stringify(tiny))
+  // Claude beside it keeps its whole window for none
+  let both = named(models, "gpt-both")
+  cpt_must(steps_of(both, "codex") == "[1000000,500000,400000,300000,200000]" && steps_of(both, "claude") == "[500000,400000,300000,200000]" && defaults_of(both) == "{\"codex\":0}", "codex beside claude: " + base_codec::json_stringify(both))
+  cpt_must(whole_window(Some(both), "claude", "zh") == "完整 · 1M", "claude reads its whole window")
+  // a profile default wins over Codex's own
+  let kept = station_models(parse("{\"profiles\":[{\"id\":\"cx\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6.3-astra\"],\"contextDefault\":400000}]," + caps + "}"), 0L, "zh")[0]
+  cpt_must(steps_of(kept, "codex") == "[1050000,500000,400000,300000,200000]" && defaults_of(kept) == "{\"codex\":400000}", "profile default: " + base_codec::json_stringify(kept))
+  cpt_must(whole_window(Some(kept), "codex", "zh") == "默认 · 400K", "profile default reads 默认 · 400K")
+  // a station from before them: none
+  let before = named(station_models(parse("{" + profiles + "}"), 0L, "zh"), "gpt-6.3-astra")
+  cpt_must(steps_of(before, "codex") == "[]" && defaults_of(before) == "none", "old station: " + base_codec::json_stringify(before))
+  // a session's choices on one runtime say the same
+  let on_codex = named(session_choices(overview, parse("{\"runtime\":\"codex\"}"), 0L, "zh"), "gpt-6.3-astra")
+  cpt_must(steps_of(on_codex, "codex") == "[1050000,500000,400000,300000,200000]" && defaults_of(on_codex) == "{\"codex\":0}", "session choices: " + base_codec::json_stringify(on_codex))
 }
 
 test "sort_model_order matches pairwise compare_model_order and preserves stability on large mixed lists" {

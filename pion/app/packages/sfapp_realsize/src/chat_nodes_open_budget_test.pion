@@ -2,7 +2,6 @@ import "codec"
 import "collections"
 import "core"
 import "dmath"
-import "halt"
 import "settings"
 import "sfapp"
 import "sfapptest"
@@ -42,7 +41,8 @@ import "utf16"
 /// made as nodes (lists_band_node beside the system's bars too, lists_foot_node) and not hosted as old views: laid out
 /// 11 fewer (3693) and bindings 2 (2752). "phone cold" made 5 more (783) and "phone again" 2 bindings more (299) once
 /// Home's transfers key is made as nodes (sfdesk transfers_key_node), not hosted as an old view, at rest while a chat
-/// covers Home: laid out 38 fewer (894), the same at 60, 120, 24 and 7.
+/// covers Home: laid out 38 fewer (894), the same at 60, 120, 24 and 7. "phone cold" measured 2 more (83) and ran 24
+/// bindings more (1024) once the changelog's card left Home's top: a row more of the list under the chat.
 // moved to 00_init_order_test.pion: chat_nodes_open_budget
 
 ///|
@@ -201,7 +201,7 @@ fn chat_nodes_open_measured(win : (String, Double, Double, Int), after? : (ui::T
       }
     }
   }
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=sfapptest::test_window_corner(platform), env=[("MBUI_LOCALE", "zh"), ("MBUI_REDUCE_MOTION", "1")], loc="src/sfapp_realsize/chat_nodes_open_budget_test.mbt:359:11-367:4@stillfail")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=sfapptest::test_window_corner(platform), env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "1")], loc="src/sfapp_realsize/chat_nodes_open_budget_test.mbt:359:11-367:4@stillfail")
   t.run_for(sfapptest::squeeze_opening)
   t.frame()
   let cold = chat_nodes_heaviest(0)
@@ -236,7 +236,7 @@ test "a real chat as nodes, opened cold and again from Home and scrolled up: wha
     for k in [("cold", cold), ("again", again), ("up", up), ("up frame", up_frame)] {
       let key = "\{win.0} \{k.0}"
       let n = k.1
-      halt::println(("chat nodes \{key}: made \{n.0} let_go \{n.1} laid \{n.2} measured \{n.3} bindings \{n.4}").to_string())
+      ui::log(("chat nodes \{key}: made \{n.0} let_go \{n.1} laid \{n.2} measured \{n.3} bindings \{n.4}").to_string())
       let bar = collections::ordered_map_get_mapkey(chat_nodes_open_budget, key).unwrap_or((0, 0, 0, 0, 0))
       // (bindings run scrolling up not held: they run again in each frame drawn, as many as the rate draws)
       let bindings_over = !k.0.starts_with("up") && n.4 > bar.4
@@ -384,7 +384,7 @@ test "a chat opened cold reads as Messages only the messages round what shows: t
   for s in budget_long_screens {
     let (open30, up30, far30, _, _) = chat_nodes_window_read(30, s)
     let (open120, up120, far120, t, src) = chat_nodes_window_read(120, s)
-    halt::println(("chat window read \{s.0}: opened 30 \{open30} 120 \{open120}, scrolled up 30 \{up30} 120 \{up120}").to_string())
+    ui::log(("chat window read \{s.0}: opened 30 \{open30} 120 \{open120}, scrolled up 30 \{up30} 120 \{up120}").to_string())
     if open120 != open30 {
       wrong.push("\{s.0}: opened 120 read \{open120}, 30 \{open30}")
     }
@@ -434,7 +434,7 @@ test "opening a chat away from its end and going to a message read only the mess
       let count = sfbase::chat_messages_read.v - before
       let word = if way == "end" { "第220条丙段" } else if way == "kept" { "第208条乙段" } else { "第208条甲段" }
       let y = collections::opt_map_or(t.rect_of(word), -1.0, fn(rect) { rect.1 })
-      halt::println("chat place \{way} \{n}: read \{count}, \{word} y=\{dmath::format_double_shortest(y)}")
+      ui::log("chat place \{way} \{n}: read \{count}, \{word} y=\{dmath::format_double_shortest(y)}")
       if !(y > 0.0 && (if way == "end" { y > 422.0 && y < 844.0 } else { y < 280.0 })) || sfbase::go_tos.contains(key) {
         wrong.push("\{way} \{n}: did not reach \{word}")
       }
@@ -526,7 +526,7 @@ test "a chat's page made as nodes left kept at rest, holding no chat meanwhile, 
     let b = sfbase::chat_ref("ws1/st1", "s-c2")
     let a_params = sfbase::core_topic_params("chat", sfbase::chat_params(a))
     sfbase::open_chat(a)
-    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=h, platform=platform, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_realsize/chat_nodes_open_budget_test.mbt:650:13-650:134@stillfail")
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=h, platform=platform, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_realsize/chat_nodes_open_budget_test.mbt:650:13-650:134@stillfail")
     t.frame()
     chat_kept_left_answer(client, sfbase::chat_params(a))
     t.run_for(sfapptest::squeeze_opening)
@@ -562,11 +562,11 @@ test "a chat's page made as nodes left kept at rest, holding no chat meanwhile, 
     for i, e in ui::journal() {
       guard i >= from else { continue }
       match e {
-        .Work(at) if (match at.what { .Frame(f) => (f.made > 0 || f.let_go > 0), _ => false }) => match at.what { .Frame(f) => halt::println(("chat kept left \{name} frame: made \{f.made} let_go \{f.let_go} laid \{f.laid}").to_string()), _ => panic("unreachable") }
+        .Work(at) if (match at.what { .Frame(f) => (f.made > 0 || f.let_go > 0), _ => false }) => match at.what { .Frame(f) => ui::log(("chat kept left \{name} frame: made \{f.made} let_go \{f.let_go} laid \{f.laid}").to_string()), _ => panic("unreachable") }
         _ => ()
       }
     }
-    halt::println(("chat kept left \{name} again: made \{again.0} let_go \{again.1} laid \{again.2} measured \{again.3} bindings \{again.4}").to_string())
+    ui::log(("chat kept left \{name} again: made \{again.0} let_go \{again.1} laid \{again.2} measured \{again.3} bindings \{again.4}").to_string())
     if signals::untracked(fn() { sfbase::app.nav.top_stay() }).0 != serial {
       wrong.push("\{name}: opened again not the page kept")
     }

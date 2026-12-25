@@ -1,0 +1,227 @@
+import "collections"
+import "sf"
+import "sfbase"
+import "sfdesk"
+import "sffixture"
+import "ui"
+import "view"
+
+///|
+/// Where macOS draws its close, minimize and zoom buttons, 14 wide each, 23 apart (macOS 26 and later; 20 before): the
+/// right edge of the last, in points from the window's left. In the window (the host's inset frame, its first at 16)
+/// and in the bar the system brings down over a window filling the screen as the pointer touches its top (AppKit's
+/// own place, its first at 9).
+fn mac_lights_end(full_screen : Bool) -> Double {
+  (if full_screen { 9.0 } else { 16.0 }) + 2.0 * 23.0 + 14.0
+}
+
+///|
+/// A file opened over the whole window (`mode`: a chat's file opened, a side tab's file made whole, a visualization
+/// made whole) in the made-up app, `w` wide on `platform`, in Comma's look or not, filling the screen or not (as a
+/// Mac's host has it then: the window's buttons not in the app's top row, its corners square).
+fn lights_tester(mode : String, w : Double, platform : Int, comma : Bool, full_screen : Bool) -> ui::Tester {
+  new_run()
+  let kept : Array[sfbase::Source] = []
+  let fixture = match mode {
+    "viz" => "chat-viz"
+    "tab" => "chat-tabs-side"
+    m => m
+  }
+  let made = fn() -> sfbase::Source {
+    if kept.length() == 0 {
+      // (a visualization's chat as the safe area's tests open it: its file there to be made whole)
+      kept.push(if mode == "viz" { sffixture::fixture(fixture) } else { fixture_app(fixture) })
+    }
+    kept[0]
+  }
+  if mode == "viz" {
+    made() |> ignore
+    sfbase::open_chat(side_tab_chat)
+  }
+  let env = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=800.0, platform=platform, window_corner=if full_screen { 0.0 } else if platform == 0 { 16.0 } else { 8.0 }, window_inset=!full_screen, corners_held=false, env=env, loc="src/sfapp/viewer_lights_wbtest_test.pion:34@stillfail")
+  t.run_for(3000.0)
+  // (filling the screen before what it opens is: the host says so as its buttons leave the top row, and what reads
+  // that is built again then; a Tester's buttons stay where it was made with them)
+  if full_screen {
+    match sfbase::viewer.get() {
+      Some(v) => {
+        let file = v.file
+        t.key(ui::key_escape)
+        t.run_for(1000.0)
+        t.ctx().set_full_screen(true)
+        t.frame()
+        sfbase::open_preview("ws1/st1", "s-c1", file)
+      }
+      Option::None => {
+        t.ctx().set_full_screen(true)
+        t.frame()
+      }
+    }
+  }
+  if mode == "viz" {
+    sfbase::viz_open_full("release.html", "ws1/st1", "s-c1", "work/s-c1/release.html", "s-c1")
+  } else if mode == "tab" {
+    let md = collections::opt_unwrap(collections::arr_iter(sffixture::preview_files()).find_first(fn(f) { f.0.name == "说明.md" })).0
+    sfbase::open_preview("ws1/st1", "s-c1", md, beside=true)
+    t.run_for(1000.0)
+    sfbase::tab_full_open(side_tab_chat, sfdesk::side_now(made(), side_tab_chat).1)
+  }
+  t.frame()
+  t.run_for(3000.0)
+  t
+}
+
+///|
+/// Whether what `mode` opened is still open over the whole window (a file opened, a page made whole).
+fn lights_open(mode : String) -> Bool {
+  ignore(mode)
+  // (a file opened again on a desk may come as a page made whole, as a visualization made whole does: viz_open_side)
+  sfbase::viewer.get() is Some(_) || sfbase::tab_full.untracked() is Some(_) || sfbase::viz_full.get() is Some(_)
+}
+
+///|
+/// The left edge of the way back of the bar over what is opened (its button, named for the chat it goes back to).
+fn lights_back_x(t : ui::Tester) -> Option[Double] {
+  let mut at : Option[Double] = Option::None
+  for s in t.semantics() {
+    if !s.hidden && s.role is view::Role::Button && s.label == side_tab_chat.title && s.rect.1 < sf::wide_bar_h() {
+      if at is Some(_) { panic("duplicate preview dismiss buttons") }
+      at = Some(s.rect.0)
+    }
+  }
+  at
+}
+
+///|
+test "on a Mac a file's way back stands at least 16 clear of the window's buttons, the window filling the screen too" {
+  let fails : Array[String] = []
+  for comma in [true, false] {
+    for w in [1280.0, 600.0] {
+      for mode in ["chat-preview-image", "chat-preview-pdf", "tab", "viz"] {
+        for full in [false, true] {
+          let t = lights_tester(mode, w, 0, comma, full)
+          let at = "\{mode} \{w} comma \{comma} full screen \{full}"
+          if !lights_open(mode) { fails.push("\{at}: not open") }
+          match lights_back_x(t) {
+            Some(x) =>
+            if x <= w - 120.0 || x < mac_lights_end(full) + 16.0 {
+              fails.push("\{at}: the way back at \{x}, the buttons' end at \{mac_lights_end(full)}")
+            }
+            Option::None => fails.push("\{at}: no way back")
+          }
+          sf::set_comma_look(false)
+        }
+      }
+    }
+  }
+  if fails.length() > 0 { panic("way back beside the Mac's buttons: " + fails.join("; ")) }
+}
+
+///|
+test "on Windows a file's way back keeps its place: no room for buttons that are at the window's right" {
+  let fails : Array[String] = []
+  for comma in [true, false] {
+    let t = lights_tester("chat-preview-image", 1280.0, 3, comma, false)
+    match lights_back_x(t) {
+      Some(x) => if x > 40.0 { fails.push("comma \{comma}: the way back at \{x}") }
+      Option::None => fails.push("comma \{comma}: no way back")
+    }
+    sf::set_comma_look(false)
+  }
+  if fails.length() > 0 { panic("Windows' way back: " + fails.join("; ")) }
+}
+
+///|
+test "Esc closes whatever is opened over the whole window, in the window and filling the screen" {
+  let fails : Array[String] = []
+  for mode in ["chat-preview-image", "chat-preview-video", "chat-preview-md", "chat-preview-pdf", "tab", "viz"] {
+    for full in [false, true] {
+      let t = lights_tester(mode, 1280.0, 0, true, full)
+      let at = "\{mode} full screen \{full}"
+      if !lights_open(mode) { fails.push("\{at}: not open") }
+      t.key(ui::key_escape)
+      t.run_for(1000.0)
+      if lights_open(mode) { fails.push("\{at}: still open after Esc") }
+      sf::set_comma_look(false)
+    }
+  }
+  if fails.length() > 0 { panic("Esc: " + fails.join("; ")) }
+}
+
+///|
+/// The window's zoom made `zoom` as a person makes it (⌘- from 100%: 90, 80, 75, 67, 50), as the app keeps it in its
+/// prefs; back to 100% with ⌘0.
+fn lights_zoom(t : ui::Tester, zoom : Double) -> Unit {
+  t.key(ui::key_of_char('0'), mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  let presses = if zoom == 0.5 { 5 } else if zoom == 0.8 { 2 } else { 0 }
+  for _ in 0..<presses {
+    t.key(ui::key_of_char('-'), mods=ui::mod_cmd)
+  }
+  t.run_for(ui::move_most_ms)
+  if ui::window_zoom() != zoom { panic("the window's zoom \{ui::window_zoom()}, not \{zoom}") }
+}
+
+///|
+/// The way back's left edge in the window's points, the system's (`x` in the bar's content points, at the zoom drawn).
+fn lights_window_x(x : Double) -> Double {
+  x * ui::window_zoom()
+}
+
+///|
+test "on a Mac a file's way back stands 16 clear of the window's buttons in the window's points at every zoom" {
+  let fails : Array[String] = []
+  for comma in [true, false] {
+    for zoom in [0.5, 0.8, 1.0] {
+      for full in [false, true] {
+        let t = lights_tester("chat-preview-image", 1280.0, 0, comma, full)
+        lights_zoom(t, zoom)
+        let at = "zoom \{zoom} comma \{comma} full screen \{full}"
+        if !lights_open("chat-preview-image") { fails.push("\{at}: not open") }
+        match lights_back_x(t) {
+          Some(x) => {
+            let wx = lights_window_x(x)
+            if wx <= 1160.0 || wx < mac_lights_end(full) + 16.0 {
+              fails.push("\{at}: the way back at \{wx} window points, the buttons' end at \{mac_lights_end(full)}")
+            }
+          }
+          Option::None => fails.push("\{at}: no way back")
+        }
+        lights_zoom(t, 1.0)
+        sf::set_comma_look(false)
+      }
+    }
+  }
+  if fails.length() > 0 { panic("way back beside the Mac's buttons, zoomed: " + fails.join("; ")) }
+}
+
+///|
+test "on a Mac a file kept open as the window fills the screen and leaves it: its way back clear of the buttons each time" {
+  let fails : Array[String] = []
+  for comma in [true, false] {
+    for zoom in [0.8, 1.0] {
+      let t = lights_tester("chat-preview-image", 1280.0, 0, comma, false)
+      lights_zoom(t, zoom)
+      for full in [true, false] {
+        // (as a Mac's host has it: the buttons leave the app's top row as the window fills the screen, back as it leaves)
+        t.set_window_inset(!full)
+        t.ctx().set_full_screen(full)
+        t.frame()
+        t.run_for(1000.0)
+        let at = "zoom \{zoom} comma \{comma} full screen \{full}"
+        if !lights_open("chat-preview-image") { fails.push("\{at}: closed as the window changed") }
+        match lights_back_x(t) {
+          Some(x) =>
+          if lights_window_x(x) <= 1160.0 || lights_window_x(x) < mac_lights_end(full) + 16.0 {
+            fails.push("\{at}: the way back at \{lights_window_x(x)} window points, the buttons' end at \{mac_lights_end(full)}")
+          }
+          Option::None => fails.push("\{at}: no way back")
+        }
+      }
+      lights_zoom(t, 1.0)
+      sf::set_comma_look(false)
+    }
+  }
+  if fails.length() > 0 { panic("way back as the window fills the screen: " + fails.join("; ")) }
+}

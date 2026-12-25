@@ -1,0 +1,72 @@
+import "core_bus"
+import "protocol"
+
+fn rtn_notices(title : String) -> core_bus::TypedView {
+  core_bus::TypedView::Notices(core_bus::TypedNoticesView::{ items: core_bus::Rows::of([core_bus::TypedNotice::{
+    id: "n", kind: "done", station: IT_WS1 + "/s", workspace: IT_WS1, station_id: "s", station_name: None, session: "c", thread: Some(1), seq: Some(1),
+    title, body: "b", tag: "t", url: "/c", target: None, at: 1L,
+  }]) })
+}
+
+fn rtn_archive(title : String) -> core_bus::TypedView {
+  let item = core_bus::TypedArchiveItem::{
+    station: IT_WS1 + "/s", id: "c", session: "c", thread: Some(1L), title, last: "l", at: 1L, clock: "09:00", how: "by hand", deletable: true,
+    has_opened: false, place: None, station_emoji: None, station_icon: None,
+  }
+  core_bus::TypedView::Archive(core_bus::TypedArchiveView::{
+    days: core_bus::Rows::of([core_bus::TypedArchiveDay::{ label: "today", items: core_bus::Rows::of([item]) }]), errors: core_bus::Rows::of([]),
+    wait: core_bus::TypedUsageWait::{ reading: false, text: None, failing: core_bus::Rows::of([]), empty: false }, note: None, total: 1, more: false, projects: None, unclassified: false, tags: None, more_filters: false,
+    filters_version: None, subchats_hidden: 0,
+  })
+}
+
+/// A topic whose views `of` makes crosses the bus as the struct it was made as, said again only as it changes, and as
+/// its text with the bus off.
+fn rtn_whole_topic(topic : String, of : (String) -> core_bus::TypedView) -> Unit {
+  let h = Harness::new()
+  let sess = rtc_session(h, 1)
+  let now = [of("a")]
+  sess.core.router.set_topic_evaluator(fn(id, t) { if t.name == topic { Some(protocol::CoreEvent::View(id, now[0])) } else { None } })
+  let said = fn() -> String {
+    let out = StringBuilder::new()
+    for f in rtc_frames() {
+      if core_bus::frame_id(f) != 47L { continue }
+      match f.kind {
+        core_bus::CoreFrameKind::Typed(_, v) => out.write_string(if core_bus::typed_view_same(v, now[0]) { "view" } else { "another view" })
+        _ => panic(topic + ": unexpected frame " + emitted_text())
+      }
+    }
+    out.to_string()
+  }
+  let ask = fn() -> String {
+    pion_rt_test_emitted_clear()
+    send(h, sess, "{\"id\":47,\"subscribe\":{\"topic\":\"" + topic + "\",\"scope\":\"" + IT_WS1 + "\"},\"keyed\":true}")
+    let _ = drain_and_emit(sess)
+    said()
+  }
+  let refresh = fn(title : String) -> Unit {
+    now[0] = of(title)
+    pion_rt_test_emitted_clear()
+    emit_topic_refresh(sess, topic)
+    let _ = h.rt.run_ready()
+    h.rt.advance(50)
+    let _ = h.rt.run_ready()
+    let _ = drain_and_emit(sess)
+  }
+  let _ = core_bus::enable(typed=true)
+  if ask() != "view" { panic(topic + " first: " + emitted_text()) }
+  refresh("a")
+  if said() != "" { panic(topic + " unchanged: " + emitted_text()) }
+  refresh("b")
+  if said() != "view" { panic(topic + " changed: " + emitted_text()) }
+  send(h, sess, "{\"id\":47,\"unsubscribe\":true}")
+  let _ = drain_and_emit(sess)
+  if ask() != "view" { panic(topic + " asked again: " + emitted_text()) }
+  core_bus::disable()
+  refresh("only-as-text")
+  if emitted("\"view\":\"" + topic + "\"") != 1 || emitted("\"only-as-text\"") != 1 { panic(topic + " as text: " + emitted_text()) }
+}
+
+test "runtime: notices cross the bus as the struct they were made as, said again only as they change" { rtn_whole_topic("notices", rtn_notices) }
+
+test "runtime: the archive crosses the bus as the struct it was made as, said again only as it changes" { rtn_whole_topic("archive", rtn_archive) }

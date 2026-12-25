@@ -19,6 +19,8 @@ export const cacheWritePrice = (p: Price): number => p.cacheWrite ?? p.input * 1
 /// Standard short-context API list prices, for a model the model catalog (accounts/catalog.ts) has no price for, or
 /// before it has said anything. Longer names first.
 export const PRICES: [string, Price][] = [
+  ["gpt-6.3-astra", { input: 8.0, output: 40.0, cacheRead: 0.4 }],
+  ["gpt-6.2-astra", { input: 8.0, output: 40.0, cacheRead: 0.4 }],
   ["gpt-6-astra", { input: 10.0, output: 50.0, cacheRead: 1.0 }],
   ["gpt-6.1-sol", { input: 2.0, output: 10.0, cacheRead: 0.1 }],
   // OpenAI's standard API prices: https://developers.openai.com/api/docs/models/gpt-6.1-terra (2026-11-01).
@@ -42,6 +44,23 @@ export const PRICES: [string, Price][] = [
   ["claude-sonnet-4-6", { input: 3.0, output: 15.0, cacheRead: 0.3 }],
   ["claude-sonnet-4-5", { input: 3.0, output: 15.0, cacheRead: 0.3 }],
   ["claude-haiku-4-5", { input: 1.0, output: 5.0, cacheRead: 0.1 }],
+  // Gemini public API list prices (models.dev). Longer names first.
+  ["gemini-3.1-pro-preview", { input: 2.0, output: 12.0, cacheRead: 0.2 }],
+  ["gemini-4-hydrogen", { input: 1.5, output: 7.5, cacheRead: 0.075 }],
+  ["gemini-2.5-flash", { input: 0.3, output: 2.5, cacheRead: 0.03 }],
+  ["gemini-4-carbon", { input: 4.0, output: 20.0, cacheRead: 0.2 }],
+  ["gemini-4-argon", { input: 4.0, output: 20.0, cacheRead: 0.2 }],
+  ["gemini-2.5-pro", { input: 1.5, output: 7.5, cacheRead: 0.15 }],
+  ["gemini-4-neon", { input: 3.0, output: 15.0, cacheRead: 0.15 }],
+  ["gemini-helium", { input: 1.5, output: 7.5, cacheRead: 0.075 }],
+  // Kimi Code subscription aliases priced at Moonshot's public list prices (`cloud/src/models.ts`).
+  ["kimi-for-coding-highspeed", { input: 1.9, output: 8.0, cacheRead: 0.38 }],
+  ["kimi-for-coding", { input: 1.0, output: 4.0, cacheRead: 0.25 }],
+  ["k3.1-pro-highspeed", { input: 4.0, output: 20.0, cacheRead: 0.2, cacheWrite: 4.0 }],
+  ["k3.1-pro", { input: 2.0, output: 10.0, cacheRead: 0.2, cacheWrite: 2.0 }],
+  ["k3.2-flash", { input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0.3 }],
+  ["k3-256k", { input: 3.0, output: 15.0, cacheRead: 0.3, cacheWrite: 3.0 }],
+  ["k3", { input: 3.0, output: 15.0, cacheRead: 0.3, cacheWrite: 3.0 }],
 ];
 export { modelKey, splitAgyTier };
 

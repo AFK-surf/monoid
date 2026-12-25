@@ -33,7 +33,10 @@ struct AccountDbSlot {
 
 /// The session's databases: one slot an account signed in here, and the signed-out `:memory:` one.
 struct AccountDbPool {
+  /// Held from `pool_defer_startup` till its last deferred account's database is opened: what the first chats sent wakes.
   mut first_chats : Option[effect::Deferred[Unit]]
+  /// The fiber opening the deferred accounts (`pool_defer_startup`), interrupted as the session stops.
+  mut startup : Option[effect::Fiber[Unit]]
   dir : String
   histories : Map[String, FormerHistory]
   publishing_import : Map[String, Bool]
@@ -50,7 +53,7 @@ struct AccountDbPool {
 }
 
 fn AccountDbPool::new(dir : String = "") -> AccountDbPool {
-  AccountDbPool::{ dir, publishing_import: Map::new(), histories: Map::new(), opening: Map::new(), first_chats: None, slots: Map::new(), pending_delete: Map::new(), mem: None, opened: 0, closed: 0, next_gen: 1 }
+  AccountDbPool::{ dir, publishing_import: Map::new(), histories: Map::new(), opening: Map::new(), first_chats: None, startup: None, slots: Map::new(), pending_delete: Map::new(), mem: None, opened: 0, closed: 0, next_gen: 1 }
 }
 
 fn AccountDbPool::gen_next(self : AccountDbPool) -> Int {
@@ -164,16 +167,20 @@ fn AccountDbPool::purge_once(self : AccountDbPool, sh : shell::Shell, sub : Stri
       Err(e.to_string())
     }
     sql::SqlResult::Ok(_) => {
-      match delete_storage_key(sh, "db-damaged/" + name) {
-        Err(e) => log_runtime_warn("could not clear damage marker for " + name + ": " + e)
-        Ok(_) => ()
-      }
       if former_file_exists(self.dir) {
         if self.publishing_import.contains("former-imported/" + name) { return Err("former import marker write pending") }
         write_storage_json(sh, "former-imported/" + name, former_mark("signed_out"))?
         if sync_accounts_dir(self.dir) != 0 { return Err("could not sync former account marker") }
       }
       if self.dir != "" && sync_accounts_dir(self.dir + "/databases") != 0 { return Err("could not sync deleted database") }
+      match delete_storage_key(sh, "db-damaged/" + name) {
+        Err(e) => {
+          log_runtime_warn("could not clear damage marker for " + name + ": " + e)
+          return Err("could not clear damage marker: " + e)
+        }
+        Ok(_) => ()
+      }
+      if sync_accounts_dir(self.dir) != 0 { return Err("could not sync damage marker removal") }
       self.pending_delete.remove(sub)
       Ok(())
     }
@@ -205,6 +212,11 @@ fn AccountDbPool::subs(self : AccountDbPool) -> Array[String] {
 fn AccountDbPool::close_all(self : AccountDbPool, sh : shell::Shell) -> Unit {
   match self.first_chats {
     Some(d) => { self.first_chats = None; let _ = d.succeed(()) }
+    None => ()
+  }
+  // (a deferred opening waiting for its next turn: its timer let go of with it)
+  match self.startup {
+    Some(f) => { self.startup = None; f.interrupt() }
     None => ()
   }
   for k in self.histories.keys() { match self.histories.get(k) { Some(job) => job.stop(); None => () } }
@@ -344,30 +356,111 @@ fn pool_open_signed_in(sess : RuntimeSession) -> Unit {
 
 /// Open the other databases after the selected workspace's first chats, or after the
 /// headless startup deadline (core.ts). A foreground switch or read may open one first.
+///
+/// Woken by the first chats sent, the opening waits for a turn of its own (`STARTUP_YIELD_MS` on the runtime's clock,
+/// which the turn taking an app's message never runs: `drain_turn`'s `run_ready_from`), so those chats reach the app
+/// first; woken by the deadline it is in a timer's turn already and begins at once. Either way one account opens a
+/// turn (its database, then its slot), each next one `STARTUP_YIELD_MS` later, so no turn holds them all.
 fn pool_defer_startup(sess : RuntimeSession) -> Unit {
-  if sess.accounts.length() < 2 || sess.pool.first_chats.is_some() { return }
+  if sess.core.push_only || sess.accounts.length() < 2 || sess.pool.first_chats.is_some() { return }
   let first : effect::Deferred[Unit] = effect::Deferred::new()
   sess.pool.first_chats = Some(first)
-  let _ = sess.core.rt.fork_quiet_named("startup account databases", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  let fiber = sess.core.rt.fork_quiet_named("startup account databases", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
     effect::timeout_k(1200, fn(wait : (effect::Exit[Unit]) -> Unit) -> Unit { first.wait_k(wait) },
       fn(ex : effect::Exit[Option[Unit]]) -> Unit {
-        if !sess.stopped && sess.pool.first_chats.is_some() {
-          sess.pool.first_chats = None
-          match ex {
-            effect::Exit::Succeeded(_) => {
-              pool_open_signed_in(sess)
-              let _ = keep_runtime_workspace_owners(sess)
-              // (and their slots, each account running beside the one in view from now: `account_slots.pion`)
-              if slot_dev(sess).slots.deferred.length() > 0 {
-                open_deferred_slots(sess)
-              }
-            }
-            _ => ()
-          }
+        if sess.stopped || sess.pool.first_chats.is_none() {
+          pool_startup_end(sess, k)
+          return
         }
-        k(effect::Exit::Succeeded(()))
+        match ex {
+          // (the first chats sent, in the turn answering the app: the rest in a turn of their own)
+          effect::Exit::Succeeded(Some(_)) => pool_startup_yield(sess, Map::new(), k)
+          // (the deadline: a timer's turn already)
+          effect::Exit::Succeeded(None) => pool_startup_step(sess, Map::new(), k)
+          _ => pool_startup_end(sess, k)
+        }
     })
   })
+  sess.pool.startup = Some(fiber)
+}
+
+/// How long the startup opening gives way between accounts: a timer's own turn, after the app's messages.
+let STARTUP_YIELD_MS : Int = 1
+
+/// The next deferred account's opening after `STARTUP_YIELD_MS`, unless the session stopped meanwhile.
+fn pool_startup_yield(sess : RuntimeSession, done : Map[String, Bool], k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  effect::sleep_k(STARTUP_YIELD_MS, fn(ex : effect::Exit[Unit]) -> Unit {
+    match ex {
+      effect::Exit::Succeeded(_) if !sess.stopped && sess.pool.first_chats.is_some() => pool_startup_step(sess, done, k)
+      _ => pool_startup_end(sess, k)
+    }
+  })
+}
+
+/// The next account signed in here, in sign-in order, whose database or slot the startup has not opened yet (none
+/// `done` already, nor the one the device's slot mounts).
+fn pool_startup_next(sess : RuntimeSession, done : Map[String, Bool]) -> Option[String] {
+  let dev = slot_dev(sess)
+  let primary = slot_sub(dev)
+  for a in sess.accounts {
+    if a.sub.length() == 0 || a.sub == primary || done.contains(a.sub) {
+      continue
+    }
+    if sess.pool.slot(a.sub).is_none() || dev.slots.deferred.contains(a.sub) {
+      return Some(a.sub)
+    }
+  }
+  None
+}
+
+/// One deferred account opened (`data.ts` `open`'s `openAccounts`: one that cannot be opened left for its next read),
+/// the workspaces' owners kept again and its slot opened (`account_slots.pion`); the next one a turn later. The last
+/// lets go of `first_chats` before it opens, and opens whatever slot was deferred meanwhile.
+fn pool_startup_step(sess : RuntimeSession, done : Map[String, Bool], k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  let dev = slot_dev(sess)
+  let sub = match pool_startup_next(sess, done) {
+    Some(s) => s
+    None => {
+      pool_startup_last(sess)
+      pool_startup_end(sess, k)
+      return
+    }
+  }
+  done.set(sub, true)
+  let last = pool_startup_next(sess, done).is_none()
+  if last {
+    sess.pool.first_chats = None
+  }
+  match open_runtime_account(sess, sub) {
+    Ok(_) => ()
+    Err(e) => log_runtime_warn("account database not opened (" + sub + "): " + e)
+  }
+  let _ = keep_runtime_workspace_owners(sess)
+  // (and its slot, running beside the one in view from now: `account_slots.pion`)
+  if dev.slots.deferred.contains(sub) {
+    open_account_slot_k(dev, sub, fn(_ : Option[RuntimeSession]) -> Unit {})
+  }
+  if last {
+    pool_startup_last(sess)
+    pool_startup_end(sess, k)
+  } else if sess.stopped || sess.pool.first_chats.is_none() {
+    pool_startup_end(sess, k)
+  } else {
+    pool_startup_yield(sess, done, k)
+  }
+}
+
+/// The startup opening's end: `first_chats` let go of and every slot still deferred opened.
+fn pool_startup_last(sess : RuntimeSession) -> Unit {
+  sess.pool.first_chats = None
+  if !sess.stopped && slot_dev(sess).slots.deferred.length() > 0 {
+    open_deferred_slots(sess)
+  }
+}
+
+fn pool_startup_end(sess : RuntimeSession, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  sess.pool.startup = None
+  k(effect::Exit::Succeeded(()))
 }
 
 fn pool_chats_sent(sess : RuntimeSession, topic : protocol::Topic) -> Unit {

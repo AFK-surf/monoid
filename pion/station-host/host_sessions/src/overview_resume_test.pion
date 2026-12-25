@@ -1,0 +1,192 @@
+// A stream coming back to a device whose overview moved nothing as compared (`overview_on_resume`) is told what the
+// device's other streams hold, raw reset stamps and all, so a later bounce back or a stamp kept reaches every stream
+// alike (events.ts `overviewMissed` with `emitOverviewBatch`'s mixed rows).
+
+import "base_codec"
+import "host_mesh"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// Everything told to `tok` so far, one text.
+fn orz_told(inbox : host_mesh::PlaneInbox, texts : Map[Int64, String]) -> Unit {
+  let mut more = true
+  while more {
+    match inbox.input.try_recv() {
+      Ok(Some(Streamed(tok, _, _, first, _))) => texts.set(tok, texts.get(tok).unwrap_or("") + first)
+      Ok(Some(More(tok, text, _))) => texts.set(tok, texts.get(tok).unwrap_or("") + text)
+      Ok(Some(_)) => ()
+      _ => more = false
+    }
+  }
+}
+
+fn orz_overview(reset : Int64, running : Int) -> String {
+  "{\"counts\":{\"running\":" + running.to_string() + "},\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":50,\"resetsAt\":" + reset.to_string() + "}]}},{\"id\":\"p2\",\"runtime\":\"claude\",\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":5}]}}]}"
+}
+
+test "overview resume: a stream coming back is told its device's baseline, so a bounce back or a stamp kept reaches both" (w : World) {
+  station_sys::set_world(w)
+  // (a reset far from the wall clock the resume compares at, drifting within its minute)
+  let reset = 4102444800000L
+  let drift = reset + 20000L
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  let ev = open_member_events("", db, None)
+  ev.shared.told = Some(Map::new())
+  let inbox = host_mesh::PlaneInbox::new()
+  let texts : Map[Int64, String] = Map::new()
+  let path = "/events?noping=1&overviewPatch=1&profilePatch=1"
+  ev.open(host_mesh::MemberAsk::new(viewer, "GET", path, "{}", "", 1L, inbox), fn(_v : host_mesh::Viewer) -> Option[String] { None })
+  ev.open(host_mesh::MemberAsk::new(viewer, "GET", path, "{}", "", 2L, inbox), fn(_v : host_mesh::Viewer) -> Option[String] { None })
+  ev.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(orz_overview(reset, 0)) }, now=Some(1000L))
+  orz_told(inbox, texts)
+  let heard = ev.log.at()
+  ev.gone(2L)
+  // While it is away: a patch it misses.
+  ev.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(orz_overview(reset, 1)) }, now=Some(2000L))
+  // It comes back as the reset drifts within its minute (nothing moves as compared).
+  let now_ov = orz_overview(drift, 1)
+  ev.open(host_mesh::MemberAsk::new(viewer, "GET", path + "&since=" + heard, "{}", "", 3L, inbox), fn(_v : host_mesh::Viewer) -> Option[String] { Some(now_ov) })
+  orz_told(inbox, texts)
+  let back = texts.get(3L).unwrap_or("")
+  debug_assert(back.contains("event: overview\n") && back.contains(reset.to_string()) && !back.contains(drift.to_string()), "told the device's baseline: " + back)
+  // Near the reset, a stamp kept: both streams take the row.
+  let before_1 = texts.get(1L).unwrap_or("").length()
+  let before_3 = back.length()
+  ev.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(orz_overview(drift, 1)) }, now=Some(reset - 10000L))
+  orz_told(inbox, texts)
+  let all_1 = texts.get(1L).unwrap_or("")
+  let all_3 = texts.get(3L).unwrap_or("")
+  let new_1 = all_1.slice(before_1, all_1.length())
+  let new_3 = all_3.slice(before_3, all_3.length())
+  debug_assert(new_1.contains(drift.to_string()) && new_1 == new_3, "both take the kept stamp: " + new_1 + " | " + new_3)
+  // And a bounce back after it reaches both.
+  ev.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(orz_overview(reset, 1)) }, now=Some(reset - 5000L))
+  orz_told(inbox, texts)
+  let end_1 = texts.get(1L).unwrap_or("")
+  let end_3 = texts.get(3L).unwrap_or("")
+  let last_1 = end_1.slice(all_1.length(), end_1.length())
+  let last_3 = end_3.slice(all_3.length(), end_3.length())
+  debug_assert(last_1.contains("\"resetsAt\":" + reset.to_string()) && last_3.contains("\"resetsAt\":" + reset.to_string()), "both take the bounce back: " + last_1 + " | " + last_3)
+}
+
+fn orz_assert(cond : Bool, msg : String) -> Unit {
+  if !cond { panic(msg) }
+}
+
+fn orz_row(id : Int, drift : Int64, used : Int = 50, checked : Int64 = 1000L, seen : Int64 = 2000L) -> String {
+  let stamp = (checked + drift).to_string()
+  "{\"id\":\"p" + id.to_string() + "\",\"runtime\":\"claude\",\"check\":{\"checkedAt\":" + stamp +
+  "},\"quota\":{\"checkedAt\":" + stamp + ",\"seenAt\":" + (seen + drift).to_string() +
+  ",\"windows\":[{\"usedPercent\":" + used.to_string() + ",\"resetsAt\":" + (4102444800000L + drift).to_string() + "}]}}"
+}
+
+fn orz_rows(drift : Int64) -> Array[String] {
+  let rows : Array[String] = []
+  for i in 0..<20 { rows.push(orz_row(i, drift)) }
+  rows
+}
+
+fn orz_table(rows : Array[String], running : Int = 0) -> String {
+  "{\"counts\":{\"running\":" + running.to_string() + "},\"profiles\":[" + rows.join(",") + "]}"
+}
+
+test "overview resume: a new running count keeps all twenty rows until the reset approaches" (w : World) {
+  station_sys::set_world(w)
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  orz_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  let ev = open_member_events("", db, None)
+  ev.shared.told = Some(Map::new())
+  let inbox = host_mesh::PlaneInbox::new()
+  let path = "/events?noping=1&overviewPatch=1&profilePatch=1"
+  ev.open(host_mesh::MemberAsk::new(viewer, "GET", path, "{}", "", 1L, inbox), fn(_v : host_mesh::Viewer) -> Option[String] { None })
+  let baseline = orz_table(orz_rows(0L))
+  ev.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(baseline) }, now=Some(1000L))
+  orz_told(inbox, Map::new())
+  let fresh = orz_table(orz_rows(20000L), running=1)
+  let stable = orz_table(orz_rows(0L), running=1)
+  ev.open(host_mesh::MemberAsk::new(viewer, "GET", path + "&since=" + ev.log.at(), "{}", "", 2L, inbox), fn(_v : host_mesh::Viewer) -> Option[String] { Some(fresh) })
+  let texts : Map[Int64, String] = Map::new()
+  orz_told(inbox, texts)
+  let frame = texts.get(1L).unwrap_or("")
+  orz_assert(frame.contains("event: overview\ndata: " + stable + "\n\n") && texts.get(2L).unwrap_or("").contains(frame), "both receive the same count and exact baseline rows")
+  let reset = 4102444800000L
+  for pair in [(fresh, reset - 10000L), (stable, reset - 5000L)] {
+    let (payload, now) = pair
+    ev.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(payload) }, now=Some(now))
+    let updates : Map[Int64, String] = Map::new()
+    orz_told(inbox, updates)
+    let patch = updates.get(1L).unwrap_or("")
+    orz_assert(patch.contains("event: overview-patch\n") && patch == updates.get(2L).unwrap_or(""), "both streams move together")
+    for row in orz_rows(if payload == fresh { 20000L } else { 0L }) {
+      orz_assert(patch.contains(row), "exact reset or bounce: " + row)
+    }
+  }
+}
+
+fn orz_merge(before : String, fresh : String, now : Int64 = 1000L) -> String {
+  match compare_overview(before, fresh, Some(now)).stabilized_after(Some(now)) { Some(doc) => doc.text(); None => "" }
+}
+
+test "overview resume: one changed quota carries only its own new timestamps" {
+  let fresh = orz_rows(20000L)
+  let expected = orz_rows(0L)
+  fresh[7] = orz_row(7, 20000L, used=51)
+  expected[7] = fresh[7]
+  orz_assert(orz_merge(orz_table(orz_rows(0L)), orz_table(fresh)) == orz_table(expected), "nineteen untouched rows")
+}
+
+test "overview resume: preserve rows by id across insert, removal and reorder" {
+  let old = orz_rows(0L)
+  let fresh = orz_rows(20000L)
+  let before = orz_table(old)
+  let added = orz_row(20, 20000L)
+  old.push(added)
+  fresh.push(added)
+  orz_assert(orz_merge(before, orz_table(fresh)) == orz_table(old), "insert")
+  orz_assert(orz_merge(orz_table(old), orz_table(orz_rows(20000L))) == before, "remove")
+  let reversed : Array[String] = []
+  let expected : Array[String] = []
+  for i in 0..<20 {
+    reversed.push(fresh[19 - i])
+    expected.push(old[19 - i])
+  }
+  orz_assert(orz_merge(before, orz_table(reversed)) == orz_table(expected), "reorder")
+}
+
+test "overview resume: replacement tables keep meaningful timestamps and never guess between duplicate ids" {
+  let old = orz_row(1, 0L)
+  let before = orz_table([old])
+  let drift = orz_row(1, 20000L)
+  let added = orz_row(2, 20000L)
+  let fresh = orz_table([drift, added])
+  for now in [4102444790000L, 4102444830000L] {
+    orz_assert(orz_merge(before, fresh, now=now) == fresh, "within a minute of reset")
+  }
+  for moved in [orz_row(1, 20000L, seen=3600000L), orz_row(1, 20000L, checked=3600000L)] {
+    let next = orz_table([moved, added])
+    orz_assert(orz_merge(before, next) == next, "another hour")
+  }
+  orz_assert(orz_merge(orz_table([old, old]), fresh) == fresh, "ambiguous id")
+  let removed = "{\"obsolete\":true,\"profiles\":[" + old + "]}"
+  orz_assert(orz_merge(removed, orz_table([drift, added], running=1)) ==
+    "{\"profiles\":[" + old + "," + added + "],\"counts\":{\"running\":1}}", "keep other sets and deletions")
+}
+
+test "overview resume: duplicate fresh ids keep both new rows while a unique neighbor stays put" {
+  let before = orz_table([orz_row(1, 0L), orz_row(2, 0L)])
+  let first = orz_row(1, 10000L)
+  let second = orz_row(1, 20000L)
+  let fresh = orz_table([first, orz_row(2, 20000L), second])
+  orz_assert(orz_merge(before, fresh) == orz_table([first, orz_row(2, 0L), second]), "ambiguous fresh id")
+}
+
+test "overview resume: no merged document for equal, empty or invalid baselines or invalid payloads" {
+  let before = orz_table(orz_rows(0L))
+  for pair in [(before, before), (before, orz_table(orz_rows(20000L))), ("{}", before), ("?", before), (before, "?")] {
+    orz_assert(!compare_overview(pair.0, pair.1, Some(1000L)).stabilized_after(Some(1000L)).is_some(), "no merge")
+  }
+}

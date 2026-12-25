@@ -3,33 +3,9 @@ import "collections"
 import "dmath"
 import "signals"
 
-// The rest of settings' pages (the Android app's settings module): what the automatic decisions' pages keep (their
-// drafts: the pages are src/sfpages automatic_decisions.mbt's, one each in every frame), this device's bottom bars
-// , what this device keeps, the changelog, the prices the usage is
-// counted at; and, used from the chats' pages, the machine's own sessions to go on with.
-
-// ---------------------------------------------------------------------------
-// 自动决策
-
-///|
-/// The drafts of the stations' archive policies open (`policyForm`), by station.
-// moved to 00_init_order.pion: policy_forms
-
-///|
-/// The drafts a decisions' page opened, dropped as it is left.
-fn decisions_left(core : Core, route : Route) -> Unit {
-  match route {
-    .AutoPolicy(station) =>
-    match collections::ordered_map_get_mapkey(policy_forms, station) {
-      Some(form) => {
-        policy_forms.remove(station)
-        act(core, tr("web-pages.archivePolicy.closeAction"), "automaticDecisions.policy.drop", obj([("station", str(station)), ("form", str(form)), ("input", obj([]))]))
-      }
-      Option::None => ()
-    }
-    _ => ()
-  }
-}
+// The rest of settings' pages (the Android app's settings module): this device's bottom bars, what this device keeps,
+// the changelog, the prices the usage is counted at; and, used from the chats' pages, the machine's own sessions to go
+// on with.
 
 // ---------------------------------------------------------------------------
 // 下方栏
@@ -339,20 +315,4 @@ fn kept_file_clear(core : Core, station : String, f : codec::Json) -> Unit {
   (core.call)("cache.file.clear", obj([("station", str(station)), ("key", str(text(fv, "key"))), ("name", str(text(fv, "name")))]), fn(_) {
     kept.asked.set(kept.asked.get() + 1)
   })
-}
-
-///|
-/// A station's rule's draft (`decisionForm`) opened for what shows it (its rows made once, src/sfpages
-/// automatic_decisions.mbt), by the name it is then known by; dropped by decision_form_drop as they are let go.
-pub fn decision_form_open(core : Core, station : String) -> String {
-  profile_forms.v += 1
-  let f = "mbui-decision-" + profile_forms.v.to_string()
-  act(core, tr("web-pages.automaticDecisions.configAction"), "automaticDecisions.form.open", obj([("station", str(station)), ("form", str(f)), ("input", obj([]))]))
-  f
-}
-
-///|
-/// A station's rule's draft `form` (decision_form_open's) dropped: what showed it let go.
-pub fn decision_form_drop(core : Core, station : String, form : String) -> Unit {
-  act(core, tr("web-pages.automaticDecisions.configAction"), "automaticDecisions.form.drop", obj([("station", str(station)), ("form", str(form)), ("input", obj([]))]))
 }

@@ -69,7 +69,7 @@ pub fn DiskLowPersist::is_paused(self : DiskLowPersist) -> Bool {
   self.paused
 }
 
-pub fn DiskLowPersist::step(self : DiskLowPersist, tier : Option[station_ops::DiskTier]) -> Bool {
+pub fn DiskLowPersist::step(self : DiskLowPersist, tier : Option[station_ops::DiskSpace]) -> Bool {
   if !self.paused && read_disk_low_paused(self.data) {
     self.paused = true
     self.persisted = true
@@ -83,7 +83,7 @@ pub fn DiskLowPersist::step(self : DiskLowPersist, tier : Option[station_ops::Di
       Ok(_) => self.persisted = true
       Err(_) => ()
     }
-  } else if !self.paused && (self.persisted || (tier is Some(station_ops::DiskTier::Ok))) {
+  } else if !self.paused && (self.persisted || tier.is_some()) {
     match write_disk_low_paused(self.data, false) {
       Ok(_) => self.persisted = false
       Err(_) => ()

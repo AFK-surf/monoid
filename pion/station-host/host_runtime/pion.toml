@@ -3,15 +3,22 @@ name = "host_runtime"
 version = "0.1.0"
 
 [dependencies]
+jscase = { path = "../../station/packages/jscase" }
 net = { workspace = true }
 proc = { workspace = true }
 
 [link.linux]
-c_sources = ["native/sock_fin.c", "native/process_identity.c"]
+c_sources = ["native/sock_fin.c", "native/process_identity.c", "native/dir_watch.c", "native/win_env.c", "native/log_out.c"]
 
 [link.macos]
-c_sources = ["native/sock_fin.c", "native/process_identity.c"]
+c_sources = ["native/sock_fin.c", "native/process_identity.c", "native/dir_watch.c", "native/win_env.c", "native/log_out.c"]
 
 [link.windows]
-c_sources = ["native/sock_fin.c", "native/process_identity.c"]
+c_sources = ["native/sock_fin.c", "native/process_identity.c", "native/dir_watch.c", "native/win_env.c", "native/log_out.c"]
 libs = ["ws2_32", "advapi32", "kernel32"]
+
+[link.test.linux]
+c_sources = ["../tmpdir_guard_test.c"]
+
+[link.test.macos]
+c_sources = ["../tmpdir_guard_test.c"]

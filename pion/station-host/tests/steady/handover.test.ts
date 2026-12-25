@@ -19,7 +19,7 @@ function wire(s: Station): Frame[] {
 }
 
 function retired(log: string, pid: number) {
-  return log.split("\n").filter(line => new RegExp(`\\b(?:Node|station) ${pid} handed over and `).test(line));
+  return log.split("\n").filter(line => new RegExp(`\\b(?:Node|Pion|station) ${pid} handed over and `).test(line));
 }
 
 function assertRetired(log: string, pid: number) {
@@ -37,6 +37,7 @@ function assertRetired(log: string, pid: number) {
 test("steady: retirement requires the old PID, a clean exit and a complete settle measurement", () => {
   const ok = "station: stop step step=sessions settle ms=1999\nNode 42 handed over and exited with 0\n";
   assert.equal(assertRetired(ok, 42), 1999);
+  assert.equal(assertRetired(ok + "Pion 43 handed over and exited with 0\n", 43), 1999);
   for (const bad of [ok.replace("42", "24"), ok.replace("with 0", "with 1"), ok.replace("1999", "2000"),
     ok.replace("ms=1999", ""), ok.split("\n")[1]!, ok + "still stopping after 20 s\n"]) {
     assert.throws(() => assertRetired(bad, 42), assert.AssertionError);
@@ -88,7 +89,8 @@ for (const changed of [false, true]) {
         assert.equal(r.status, 200, r.text);
         const key = r.json.key, thread = r.json.thread.id ?? r.json.thread.thread.id;
         await send(thread, "first");
-        await until("first turn settled", () => turns(s, key).at(-1)?.declared === "all_done", info, 30_000, s.exited);
+        // (declared before the fixture ends it: a message sent then would steer the first turn, not start the next)
+        await until("first turn settled", () => { const t = turns(s, key).at(-1); return t?.declared === "all_done" && t.ended_at != null; }, info, 30_000, s.exited);
         await send(thread, name);
         const start = await until("Codex holding " + name, () => wire(s).find(f => f.name === name && f.method === "turn/start"), info, 30_000, s.exited);
         const current = turns(s, key).at(-1)!;

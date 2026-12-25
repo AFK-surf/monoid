@@ -38,7 +38,7 @@ fn spki_count_station_doc_reads(ran : Array[String], from_idx : Int) -> Int {
   let needle = store::sql_station_doc_one()
   let mut count = 0
   for i in from_idx..<ran.length() {
-    if ran[i] == needle {
+    if ran[i] == needle || ran[i] == store::OVERVIEW_ONE {
       count += 1
     }
   }

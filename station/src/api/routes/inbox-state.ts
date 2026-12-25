@@ -18,7 +18,36 @@ export type InboxStateKept = {
   putInboxState(ws: string, sub: string, json: string): void;
 };
 
-export function routes({ kept, told, now }: { kept: InboxStateKept; told?: (ws: string, sub: string) => void; now?: () => number }): Route[] {
+/// The sessions of workspace `ws`'s chats on station `self` (this one's id) a merged state newly put aside
+/// (`chat:<ws>/<station>/<session>` keys, the core's `chatDismissKey`, dismissed or snoozed now that were not before),
+/// for their notifications to go from the person's other devices; another station's chats are its own to take off.
+export function newlyAside(ws: string, self: string | null, was: InboxState | null, merged: InboxState, nowMs: number): string[] {
+  const out = new Set<string>();
+  if (!self) return [];
+  const sessionOf = (key: string) => {
+    const head = `chat:${ws}/${self}/`;
+    if (!key.startsWith(head)) return null;
+    const session = key.slice(head.length); // cap: the session after this station's head, as long as the key
+    return session && !session.startsWith("thread:") ? session : null;
+  };
+  for (const [key, d] of Object.entries(merged.dismissed)) {
+    if (d.deleted) continue;
+    const before = was?.dismissed[key];
+    if (before && !before.deleted) continue;
+    const session = sessionOf(key);
+    if (session) out.add(session);
+  }
+  for (const [key, z] of Object.entries(merged.snoozed)) {
+    if (z.until <= nowMs) continue;
+    const before = was?.snoozed[key];
+    if (before && before.until > nowMs) continue;
+    const session = sessionOf(key);
+    if (session) out.add(session);
+  }
+  return [...out];
+}
+
+export function routes({ kept, told, now, aside, self }: { kept: InboxStateKept; told?: (ws: string, sub: string) => void; now?: () => number; aside?: (session: string, email: string) => void; self?: () => string | null }): Route[] {
   const read = (ws: string, sub: string): InboxState | null => {
     const text = kept.inboxState(ws, sub);
     try {
@@ -56,6 +85,7 @@ export function routes({ kept, told, now }: { kept: InboxStateKept; told?: (ws: 
         if (was === null || canonicalInboxState(merged) !== canonicalInboxState(was)) {
           kept.putInboxState(ws, sub, JSON.stringify(merged));
           told?.(ws, sub);
+          if (aside && r.viewer.email) for (const session of newlyAside(ws, self?.() ?? null, was, merged, nowMs)) aside(session, r.viewer.email);
         }
         return json(200, JSON.stringify({ state: merged }));
       },

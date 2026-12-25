@@ -1,0 +1,507 @@
+// Trailing-60m booked call count per account for `accountResilience.maxCallsPerHour`.
+// Computed off-actor on `UsageCounter`'s connection from `usage_15m` (full 15m quarters) plus
+// `usage INDEXED BY usage_at` (partial boundary edges), including built-in subagent rows.
+// The sessions actor reads only the in-memory snapshot and never queries call counts itself.
+
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_ops"
+import "station_store"
+
+let HOURLY_WINDOW_MS : Int64 = 3600000L
+let HOURLY_QUARTER_MS : Int64 = 900000L
+let HOURLY_RETRY_COOLDOWN_MS : Int64 = 5000L
+let RATE_CAP_DETAIL : String = "other: rate_cap"
+let RATE_CAP_UNAVAILABLE_DETAIL : String = "other: rate_cap_unavailable"
+
+struct HourlyCallsSnapshot {
+  enabled : Bool
+  ready : Bool
+  error : String
+  as_of_ms : Int64
+  by_account : Map[String, Int]
+  rev : Int64
+}
+
+struct UsageWakeFlag {
+  mut sent : Bool
+}
+
+struct UsageWake {
+  ch : Channel[Bool]
+  flag : Mutex[UsageWakeFlag]
+}
+
+fn UsageWake::new() -> UsageWake {
+  UsageWake::{ ch: Channel::new(1), flag: Mutex::new(UsageWakeFlag::{ sent: false }) }
+}
+
+fn UsageWake::tell(self : UsageWake) -> Unit {
+  let send = self.flag.with_lock(fn(f) {
+    if f.sent { false } else { f.sent = true; true }
+  })
+  if send { let _ = self.ch.send(true) }
+}
+
+fn UsageWake::clear(self : UsageWake) -> Unit {
+  self.flag.with_lock(fn(f) { f.sent = false })
+}
+
+struct HourlyCallsInner {
+  mut enabled : Bool
+  mut ready : Bool
+  mut error : String
+  mut as_of_ms : Int64
+  mut by_account : Map[String, Int]
+  mut rev : Int64
+  mut refresh_needed : Bool
+  mut last_ask_ms : Int64
+}
+
+struct HourlyCalls {
+  state : Mutex[HourlyCallsInner]
+  wake : UsageWake
+}
+
+fn HourlyCalls::new() -> HourlyCalls {
+  HourlyCalls::{
+    state: Mutex::new(HourlyCallsInner::{
+      enabled: false,
+      ready: false,
+      error: "",
+      as_of_ms: 0L,
+      by_account: Map::new(),
+      rev: 0L,
+      refresh_needed: false,
+      last_ask_ms: 0L,
+    }),
+    wake: UsageWake::new(),
+  }
+}
+
+fn hourly_maps_equal(a : Map[String, Int], b : Map[String, Int]) -> Bool {
+  if a.length() != b.length() { return false }
+  for k in a.keys() {
+    if b.get(k) != a.get(k) { return false }
+  }
+  true
+}
+
+fn HourlyCalls::is_enabled(self : HourlyCalls) -> Bool {
+  self.state.with_lock(fn(st) { st.enabled })
+}
+
+fn HourlyCalls::snapshot(self : HourlyCalls) -> HourlyCallsSnapshot {
+  let (enabled, ready, error, as_of_ms, rev, entries) = self.state.with_lock(fn(st) {
+    let es : Array[(String, Int)] = []
+    for k in st.by_account.keys() { es.push((k, st.by_account[k])) }
+    (st.enabled, st.ready, st.error, st.as_of_ms, st.rev, es.to_imm())
+  })
+  let by_account : Map[String, Int] = Map::new()
+  for pair in entries { by_account.set(pair.0, pair.1) }
+  HourlyCallsSnapshot::{ enabled, ready, error, as_of_ms, by_account, rev }
+}
+
+fn HourlyCalls::take_refresh_needed(self : HourlyCalls) -> Bool {
+  self.state.with_lock(fn(st) {
+    let asked = st.refresh_needed
+    st.refresh_needed = false
+    asked
+  })
+}
+
+fn HourlyCalls::request_refresh(self : HourlyCalls, enable~ : Bool = false) -> Unit {
+  self.state.with_lock(fn(st) {
+    if enable { st.enabled = true }
+    st.refresh_needed = true
+  })
+  self.wake.tell()
+}
+
+// Enables background counting on first sight of `maxCallsPerHour` and requests a refresh when not yet ready.
+// Retries failed refreshes after a 5s cooldown to prevent wake/refresh spin loops.
+fn HourlyCalls::enable_and_request(self : HourlyCalls, now_ms : Int64) -> HourlyCallsSnapshot {
+  let (enabled, ready, error, as_of_ms, rev, entries, ask) = self.state.with_lock(fn(st) {
+    let mut ask = false
+    if !st.enabled {
+      st.enabled = true
+      st.refresh_needed = true
+      st.last_ask_ms = now_ms
+      ask = true
+    } else if !st.ready && now_ms - st.last_ask_ms >= HOURLY_RETRY_COOLDOWN_MS {
+      st.refresh_needed = true
+      st.last_ask_ms = now_ms
+      ask = true
+    }
+    let es : Array[(String, Int)] = []
+    for k in st.by_account.keys() { es.push((k, st.by_account[k])) }
+    (st.enabled, st.ready, st.error, st.as_of_ms, st.rev, es.to_imm(), ask)
+  })
+  if ask { self.wake.tell() }
+  let by_account : Map[String, Int] = Map::new()
+  for pair in entries { by_account.set(pair.0, pair.1) }
+  HourlyCallsSnapshot::{ enabled, ready, error, as_of_ms, by_account, rev }
+}
+
+fn HourlyCalls::set_ready(self : HourlyCalls, as_of_ms : Int64, by_account : Map[String, Int]) -> Bool {
+  let changed = self.state.with_lock(fn(st) {
+    let changed = !st.ready || st.error != "" || !hourly_maps_equal(st.by_account, by_account)
+    st.as_of_ms = as_of_ms
+    st.ready = true
+    st.error = ""
+    st.by_account = by_account
+    if changed { st.rev = st.rev + 1L }
+    changed
+  })
+  if changed { wake() }
+  changed
+}
+
+fn HourlyCalls::set_error(self : HourlyCalls, as_of_ms : Int64, err : String) -> Bool {
+  let changed = self.state.with_lock(fn(st) {
+    let changed = st.ready || st.error != err
+    st.as_of_ms = as_of_ms
+    st.ready = false
+    st.error = err
+    st.by_account = Map::new()
+    if changed { st.rev = st.rev + 1L }
+    changed
+  })
+  if changed { wake() }
+  changed
+}
+
+fn hourly_floor_quarter(ms : Int64) -> Int64 {
+  if ms >= 0L { ms / HOURLY_QUARTER_MS } else { (ms - 899999L) / HOURLY_QUARTER_MS }
+}
+
+fn hourly_ceil_quarter(ms : Int64) -> Int64 {
+  if ms >= 0L { (ms + 899999L) / HOURLY_QUARTER_MS } else { ms / HOURLY_QUARTER_MS }
+}
+
+fn hourly_add_rows(
+  db : sql_db::Db,
+  sql : String,
+  args : Array[base_codec::Json],
+  resolve : (String, String) -> String,
+  out : Map[String, Int],
+) -> Result[Unit, String] {
+  let rows = match db.all(sql, args) {
+    Ok(rs) => rs
+    Err(e) => return Err("hourly call counter: " + e.message)
+  }
+  for r in rows {
+    let rt = text_column(r, "runtime")
+    let prof = text_column(r, "profile")
+    let calls = match sql_db::row_val(r, "calls") { Num(n, _) => n.to_int(); _ => 0 }
+    if calls > 0 {
+      let acc = resolve(rt, prof)
+      out.set(acc, out.get(acc).unwrap_or(0) + calls)
+    }
+  }
+  Ok(())
+}
+
+// Queries trailing-60m booked call counts (including built-in subagent rows) grouped by `account_of(runtime, account_key)`.
+fn compute_hourly_calls(db : sql_db::Db, cfg : base_codec::Json, data : String, now_ms : Int64) -> Result[Map[String, Int], String] {
+  let status_rows = match profile_status_load_rows(db) {
+    Ok(rs) => rs
+    Err(e) => return Err("hourly call counter: cannot read profile status: " + e.message)
+  }
+  let status_map : Map[String, ProfileStatusRow] = Map::new()
+  for r in status_rows {
+    status_map.set(r.0, ProfileStatusRow::{ check_text: r.1, quota_text: r.2, parsed: None })
+  }
+  let snap = ProfileStatusSnapshot::of_rows(status_map)
+  let raw = match prop(cfg, "profiles") { Arr(xs) => xs; _ => [] }
+  let positions = Some(first_profile_positions(raw))
+  let resolved : Map[String, String] = Map::new()
+  let resolve = fn(rt : String, prof_id : String) -> String {
+    let cache_key = account_of(rt, prof_id)
+    match resolved.get(cache_key) {
+      Some(v) => v
+      None => {
+        let out = if prof_id == "" {
+          cache_key
+        } else {
+          match parse_profile_config(cfg, data, prof_id, rt, positions~) {
+            Ok(p) => account_of(rt, snap.resolve_account_key(p))
+            Err(_) => cache_key
+          }
+        }
+        resolved.set(cache_key, out)
+        out
+      }
+    }
+  }
+  let window_start = now_ms - HOURLY_WINDOW_MS
+  let has_15m = match db.has_schema("table", "usage_15m") {
+    Ok(v) => v
+    Err(e) => return Err("hourly call counter: " + e.message)
+  }
+  let has_meta = match db.has_schema("table", "usage_15m_meta") {
+    Ok(v) => v
+    Err(e) => return Err("hourly call counter: " + e.message)
+  }
+  let use_rollup = if has_15m && has_meta {
+    match db.first("SELECT since FROM usage_15m_meta WHERE id = 1", []) {
+      Ok(Some(r)) => match sql_db::row_val(r, "since") {
+        Null => true
+        Num(n, _) => n.to_int64() < window_start
+        _ => false
+      }
+      Ok(None) => false
+      Err(e) => return Err("hourly call counter: " + e.message)
+    }
+  } else {
+    false
+  }
+  let out : Map[String, Int] = Map::new()
+  if use_rollup {
+    let q_start = hourly_ceil_quarter(window_start)
+    let q_now = hourly_floor_quarter(now_ms)
+    let lower_end = q_start * HOURLY_QUARTER_MS
+    let upper_start = q_now * HOURLY_QUARTER_MS
+    if window_start < lower_end {
+      hourly_add_rows(
+        db,
+        "SELECT runtime, COALESCE(profile, '') AS profile, SUM(calls) AS calls FROM usage INDEXED BY usage_at WHERE at >= ?1 AND at < ?2 GROUP BY runtime, COALESCE(profile, '')",
+        [sql_db::int64_to_json(window_start), sql_db::int64_to_json(lower_end)],
+        resolve,
+        out,
+      )?
+    }
+    if q_start < q_now {
+      hourly_add_rows(
+        db,
+        "SELECT runtime, profile, SUM(calls) AS calls FROM usage_15m INDEXED BY usage_15m_quarter WHERE quarter >= ?1 AND quarter < ?2 GROUP BY runtime, profile",
+        [sql_db::int64_to_json(q_start), sql_db::int64_to_json(q_now)],
+        resolve,
+        out,
+      )?
+    }
+    hourly_add_rows(
+      db,
+      "SELECT runtime, COALESCE(profile, '') AS profile, SUM(calls) AS calls FROM usage INDEXED BY usage_at WHERE at >= ?1 AND at <= ?2 GROUP BY runtime, COALESCE(profile, '')",
+      [sql_db::int64_to_json(upper_start), sql_db::int64_to_json(now_ms)],
+      resolve,
+      out,
+    )?
+  } else {
+    hourly_add_rows(
+      db,
+      "SELECT runtime, COALESCE(profile, '') AS profile, SUM(calls) AS calls FROM usage INDEXED BY usage_at WHERE at >= ?1 AND at <= ?2 GROUP BY runtime, COALESCE(profile, '')",
+      [sql_db::int64_to_json(window_start), sql_db::int64_to_json(now_ms)],
+      resolve,
+      out,
+    )?
+  }
+  Ok(out)
+}
+
+fn refresh_hourly_calls_into(hc : HourlyCalls, db : sql_db::Db, data : String, now_ms : Int64) -> Bool {
+  let cfg = match failover_disk_json(None, data + "/config.json") {
+    Ok(j) => j
+    Err(e) => return hc.set_error(now_ms, "hourly call counter: cannot read config.json: " + e)
+  }
+  match compute_hourly_calls(db, cfg, data, now_ms) {
+    Ok(counts) => hc.set_ready(now_ms, counts)
+    Err(e) => hc.set_error(now_ms, e)
+  }
+}
+
+fn is_rate_cap_detail(detail : String) -> Bool {
+  detail == RATE_CAP_DETAIL || detail == RATE_CAP_UNAVAILABLE_DETAIL
+}
+
+fn rate_cap_notice_payload(words : host_upkeep::Words, kind : String, profile_name : String, active : Int, cap : Int, why : String) -> (String, base_codec::Json) {
+  if kind == "unavailable" {
+    let text = words.tr("station.notice.accountRateCapUnavailable", [("profile", profile_name), ("why", why)])
+    let code = station_ops::notice_code("station.notice.accountRateCapUnavailable", args=[
+      ("profile", base_codec::json_str(profile_name)),
+      ("why", base_codec::json_str(why)),
+    ])
+    return (text, code)
+  }
+  let key = if kind == "stopped" { "station.notice.accountRateCapStopped" } else { "station.notice.accountRateCapPaused" }
+  let text = words.tr(key, [
+    ("profile", profile_name),
+    ("active", active.to_string()),
+    ("cap", cap.to_string()),
+  ])
+  let code = station_ops::notice_code(key, args=[
+    ("profile", base_codec::json_str(profile_name)),
+    ("active", base_codec::json_int(active)),
+    ("cap", base_codec::json_int(cap)),
+  ])
+  (text, code)
+}
+
+fn rate_cap_pause_and_notice(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  cfg : base_codec::Json,
+  key : String,
+  thread_id : Int64,
+  prof_id : String,
+  prof_name : String,
+  kind : String,
+  active : Int,
+  cap : Int,
+  why : String,
+  now_ms : Int64,
+  mirror~ : Bool = true,
+) -> Unit {
+  let queue = owner.failover.cap_queue
+  let detail = if kind == "unavailable" { RATE_CAP_UNAVAILABLE_DETAIL } else { RATE_CAP_DETAIL }
+  let queue_kind = if kind == "unavailable" { "rate_unavailable" } else { "rate_cap" }
+  if kind != "stopped" && queue.is_queued(key) {
+    queue.set_rate_cap_kind(key, queue_kind)
+    return
+  }
+  if thread_id <= 0L { return }
+  let turn_id = "rcap:" + key + ":" + now_ms.to_string()
+  let info = CapPausedInfo::{
+    queued_auto: None,
+    profile_id: prof_id,
+    profile_name: prof_name,
+    active: active,
+    cap: cap,
+    protection: false,
+    newest: cap_latest_person_msg(db, key),
+    turn: turn_id,
+    offered: false,
+    choice: None,
+    switch_wanted: None,
+  }
+  if !queue.enqueue(key, info) { return }
+  queue.set_rate_cap_kind(key, queue_kind)
+  let (text, code) = rate_cap_notice_payload(cap_words_from_cfg(cfg), kind, prof_name, active, cap, why)
+  let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run_outflow_session(
+      "INSERT INTO turns(id, session_key, thread, kind, outcome, detail, started_at, ended_at, profile) VALUES(?1, ?2, ?3, 'input', 'failed', ?4, ?5, ?5, ?6)",
+      [base_codec::json_str(turn_id), base_codec::json_str(key), sql_db::int64_to_json(thread_id), base_codec::json_str(detail), sql_db::int64_to_json(now_ms), base_codec::json_str(prof_id)],
+      key,
+    )?
+    let (next_n, ts) = station_says_in_tx(t, key, thread_id, text, now_ms, notice=Some(station_store::EntryNotice::coded(code)), mirror=mirror)?
+    let _ = t.run_outflow_session(
+      "UPDATE turns SET about_thread=?1, about_n=?2, about_ts=?3 WHERE id=?4",
+      [sql_db::int64_to_json(thread_id), sql_db::int64_to_json(next_n), base_codec::json_str(ts), base_codec::json_str(turn_id)],
+      key,
+    )?
+    Ok(())
+  })
+  match res {
+    Ok(_) => if mirror {
+      told_rows(owner, [comma_session_row(key)])
+    } else {
+      told_rows(owner, [comma_session_row(key), comma_thread_row(sql_db::int64_to_json(thread_id))])
+    }
+    Err(_) => { let _ = queue.remove(key) }
+  }
+}
+
+fn rate_cap_pause_after_stop(
+  w : World,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  thread_id : Int64,
+  prof_id : String,
+  active : Int,
+  cap : Int,
+  now_ms : Int64,
+  turn~ : String = "",
+) -> Unit {
+  let cfg = disk_json(w, owner.data + "/config.json").unwrap_or(base_codec::json_null())
+  let name = profile_label_in_cfg(cfg, prof_id)
+  let mirror = thread_id > 0L && turn != "" && (match db.first("SELECT kind FROM turns WHERE id=?1", [base_codec::json_str(turn)]) {
+    Ok(Some(r)) => text_column(r, "kind") == "message"
+    _ => false
+  })
+  rate_cap_pause_and_notice(db, owner, cfg, key, thread_id, prof_id, name, "stopped", active, cap, "", now_ms, mirror=mirror)
+}
+
+// Checks in-flight turns against the latest in-memory hourly call snapshot whenever its revision advances.
+// Verifies the session's stored profile and active turn still match before stopping mid-turn.
+fn enforce_hourly_cap_running(w : World, db : sql_db::Db, owner : TurnOwner, now_ms : Int64) -> Unit {
+  let hsnap = owner.failover.hourly_calls.snapshot()
+  if !hsnap.enabled || hsnap.rev == owner.failover.hourly_calls_seen_rev { return }
+  owner.failover.hourly_calls_seen_rev = hsnap.rev
+  if !hsnap.ready {
+    if hsnap.error != "" { io_eprintln(w, "RATE_CAP_PROTECTION_UNAVAILABLE: " + hsnap.error) }
+    return
+  }
+  let cfg = match disk_json(w, owner.data + "/config.json") { Ok(j) => j; Err(_) => return }
+  let home = home_workspace(w, owner.data)
+  let raw = match prop(cfg, "profiles") { Arr(xs) => xs; _ => [] }
+  let positions = Some(first_profile_positions(raw))
+  let snap = ProfileStatusSnapshot::load(db)
+  if owner.active.length() > 0 {
+    let keys = owner.active.keys()
+    for key in keys {
+      let run = match owner.active.get(key) { Some(r) => r; None => continue }
+      if run.compact || run.turn == "" || run.profile == "" { continue }
+      if owner.stopping.get(key) == Some(run.turn) || owner.suspending.contains(key) || owner.failover.rate_cap_stops.contains(key) { continue }
+      let srow = match db.first("SELECT ws, runtime, profile FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+        Ok(Some(r)) => r
+        _ => continue
+      }
+      if text_column(srow, "profile") != run.profile { continue }
+      let ws = optional(text_column(srow, "ws")).unwrap_or(home.unwrap_or(""))
+      let rt = text_column(srow, "runtime")
+      let limit = match sched_hourly_cap(db, ws) { Ok(Some(l)) => l; _ => continue }
+      let acc_key = match parse_profile_config(cfg, owner.data, run.profile, rt, positions~) {
+        Ok(prof) => snap.resolve_account_key(prof)
+        Err(_) => run.profile
+      }
+      let used = hsnap.by_account.get(account_of(rt, acc_key)).unwrap_or(0)
+      if used < limit { continue }
+      match owner.active.get(key) {
+        Some(cur) if cur.turn == run.turn && cur.profile == run.profile => {
+          let _ = stop_quietly(db, owner, key, fn(t : String) -> Unit {
+            owner.failover.rate_cap_stops.set(key, (t, run.profile, used, limit))
+          })
+        }
+        _ => ()
+      }
+    }
+  }
+  // Wake queued rate-cap chats once counting recovers or usage drops below the configured limit.
+  let queued_keys = owner.failover.cap_queue.rate_cap_keys()
+  for key in queued_keys {
+    if owner.active.contains(key) { continue }
+    let kind = owner.failover.cap_queue.rate_cap_kind(key).unwrap_or("")
+    if kind == "rate_unavailable" {
+      owner.failover.cap_redeliver_pending = true
+      break
+    }
+    let srow = match db.first("SELECT ws, runtime, profile FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+      Ok(Some(r)) => r
+      _ => continue
+    }
+    let ws = optional(text_column(srow, "ws")).unwrap_or(home.unwrap_or(""))
+    let rt = text_column(srow, "runtime")
+    let prof_id = text_column(srow, "profile")
+    match sched_hourly_cap(db, ws) {
+      Ok(Some(limit)) => {
+        let acc_key = match parse_profile_config(cfg, owner.data, prof_id, rt, positions~) {
+          Ok(prof) => snap.resolve_account_key(prof)
+          Err(_) => prof_id
+        }
+        if hsnap.by_account.get(account_of(rt, acc_key)).unwrap_or(0) < limit {
+          owner.failover.cap_redeliver_pending = true
+          break
+        }
+      }
+      Ok(None) => {
+        owner.failover.cap_redeliver_pending = true
+        break
+      }
+      Err(_) => ()
+    }
+  }
+  let _ = now_ms
+}

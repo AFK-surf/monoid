@@ -1,5 +1,5 @@
-// WebSockets for the browser worker. Only cloud events need the host's text ping.
-// Hub links already send their own JSON probes (hub_wire.pion).
+// WebSockets for the browser worker. Cloud events (`cloud_events_ws.pion`) and Hub links (`hub_wire.pion`)
+// send their own heartbeats from the core, so the host adds no extra pings.
 import type { NetworkCall } from "./pion-network.ts";
 
 type Data = string | Uint8Array<ArrayBuffer>;
@@ -33,7 +33,6 @@ export function openSocket(args: Record<string, unknown>, call: NetworkCall, ope
   let queuedBytes = 0;
   let terminal: string | Error | undefined;
   let live = false;
-  let ping: ReturnType<typeof setInterval> | undefined;
   let ws: WebSocket;
   try {
     ws = new WebSocket(url, protocols);
@@ -61,7 +60,6 @@ export function openSocket(args: Record<string, unknown>, call: NetworkCall, ope
   function finish(result: string | Error) {
     if (terminal) return;
     terminal = result;
-    clearInterval(ping);
     ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
     if (ws.readyState < WebSocket.CLOSING) ws.close();
     for (const read of waiting) deliver(read);
@@ -92,12 +90,6 @@ export function openSocket(args: Record<string, unknown>, call: NetworkCall, ope
   ws.onopen = () => {
     if (terminal || live) return;
     live = true;
-    if (!binary && protocols.includes("stillfail-events")) {
-      ping = setInterval(() => {
-        if (terminal) return;
-        try { socket.send("ping") } catch { finish(new Error("websocket ping failed")) }
-      }, 25_000);
-    }
     opened(socket);
   };
   ws.onmessage = event => {

@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "crypto"
 import "station_replica"
@@ -40,6 +41,63 @@ test "catalog page reads a Node frame and rejects malformed input" {
   debug_assert(catalog_unpack_page("P1",node).is_err(),"above hard limit")
 }
 
+fn empty_zstd_tail() -> Bytes { base_codec::hex_decode("28b52ffd2000010000").unwrap_or(Bytes::new(0)) }
+
+test "catalog page reads Node's empty zstd frame after one frame and nothing else" {
+  let plain = ("P1\n[\"k\",\"" + page_value(200) + "\"]").to_bytes()
+  let node = base_codec::hex_decode("5a43310a000000d328b52ffd00509d00006050310a5b226b222c2261225d0100440a2001").unwrap_or(Bytes::new(0))
+  let wire = match catalog_pack_page(plain) { Ok(b) => b; Err(e) => panic(e) }
+  let tail = empty_zstd_tail()
+  for data in [node,wire] {
+    let trailed = bytes_concat([data,tail],data.length()+9)
+    let got = match catalog_unpack_page("P1",trailed) { Ok(b) => b; Err(e) => panic(e) }
+    debug_assert(got.to_string() == plain.to_string(), "same plaintext past the empty frame")
+    let tampered = bytes_concat([data,tail],data.length()+9)
+    tampered[tampered.length()-1] = 1.to_byte()
+    debug_assert(catalog_unpack_page("P1",tampered).is_err(), "changed empty frame")
+    debug_assert(catalog_unpack_page("P1",bytes_concat([data,tail,tail],data.length()+18)).is_err(), "two empty frames")
+    let frame = data.slice(8,data.length())
+    debug_assert(catalog_unpack_page("P1",bytes_concat([data,frame],data.length()+frame.length())).is_err(), "second frame")
+    debug_assert(catalog_unpack_page("P1",bytes_concat([data,Bytes::new(1)],data.length()+1)).is_err(), "one trailing byte")
+    debug_assert(catalog_unpack_page("P1",bytes_concat([data,tail.slice(0,8)],data.length()+8)).is_err(), "cut empty frame")
+  }
+}
+
+// One single-segment frame of one last raw block, `size` bytes long in all.
+fn raw_zstd_frame(size : Int) -> Bytes {
+  let n = size - 10
+  let f = Bytes::new(size)
+  for i in 0..<4 { f[i] = [0x28,0xb5,0x2f,0xfd][i].to_byte() }
+  f[4] = 0x60.to_byte()
+  f[5] = ((n - 256) & 255).to_byte()
+  f[6] = (((n - 256) >> 8) & 255).to_byte()
+  let h = (n << 3) | 1
+  for i in 0..<3 { f[7+i] = ((h >> (i*8)) & 255).to_byte() }
+  for i in 0..<n { f[10+i] = (i % 251).to_byte() }
+  f
+}
+
+test "replica zstd reads Node's empty frame on a piece boundary and refuses other trailing bytes" {
+  let tail = empty_zstd_tail()
+  for size in [REPLICA_ZSTD_PIECE,4096] {
+    let frame = raw_zstd_frame(size)
+    let plain = match replica_zstd_decompress_bounded(frame,size+9) { Ok(b) => b; Err(e) => panic(e) }
+    debug_assert(plain.length() == size - 10, "one raw block")
+    let got = match replica_zstd_decompress_bounded(bytes_concat([frame,tail],size+9),size+9) { Ok(b) => b; Err(e) => panic(e) }
+    debug_assert(got.length() == plain.length() && got[got.length()-1] == plain[plain.length()-1], "same plaintext past the empty frame")
+  }
+  let frame = raw_zstd_frame(REPLICA_ZSTD_PIECE)
+  let tampered = bytes_concat([frame,tail],frame.length()+9)
+  tampered[tampered.length()-1] = 1.to_byte()
+  for bad in [tampered,bytes_concat([frame,Bytes::new(1)],frame.length()+1),bytes_concat([frame,tail,tail],frame.length()+18),
+    bytes_concat([frame,tail.slice(0,8)],frame.length()+8)] {
+    match replica_zstd_decompress_bounded(bad,bad.length()) {
+      Ok(_) => panic("trailing bytes read")
+      Err(e) => debug_assert(e == "trailing bytes after zstd frame", e)
+    }
+  }
+}
+
 test "catalog page routes only stored references by the chunk prefix" {
   let h = crypto::sha256_hex("abc".to_bytes())
   debug_assert(catalog_route("c:"+h) == "B389f03b8992bba2a42f901ae3f77343df26accbe5a138782f5820d9387730016", "chunk route")
@@ -50,7 +108,8 @@ test "catalog page routes only stored references by the chunk prefix" {
   }
 }
 
-test "catalog page reads both bundle members after a split beyond eight digits" {
+test "catalog page reads both bundle members after a split beyond eight digits" (w : World) {
+  station_sys::set_world(w)
   let bucket = CaBucket::new()
   let target = ca_backup_cfg(true,true,15,"kept").s3[0]
   let client = station_replica::S3Client::new(target,fn(){ 1700000000000L },bucket.send("kept"))
@@ -81,7 +140,8 @@ test "catalog page reads both bundle members after a split beyond eight digits" 
   debug_assert(live_ok(cold.get("b:s:"+h)) == live_ok(cold.get("b:s:"+crypto::sha256_hex(items[1]))), "both entries share one bundle")
 }
 
-test "catalog page splits before encoding a large parent and reads the new root" {
+test "catalog page splits before encoding a large parent and reads the new root" (w : World) {
+  station_sys::set_world(w)
   let objects : Map[String,Bytes] = Map::new()
   let client = station_replica::S3Client::new(test_s3_target(),fn() -> Int64 { 1700000000000L },
     fn(method,url,headers,body) {
@@ -142,7 +202,8 @@ test "catalog page splits before encoding a large parent and reads the new root"
   }
 }
 
-test "catalog page rejects duplicate rows in an authenticated compressed leaf" {
+test "catalog page rejects duplicate rows in an authenticated compressed leaf" (w : World) {
+  station_sys::set_world(w)
   let bucket = CaBucket::new()
   let target = ca_backup_cfg(true,true,15,"kept").s3[0]
   let client = station_replica::S3Client::new(target,fn(){ 1700000000000L },bucket.send("kept"))
@@ -176,7 +237,8 @@ fn catalog_page_noise(seed : String, size : Int) -> String {
   base_codec::base64_encode(bytes)
 }
 
-test "catalog page splits on the wire limit and keeps one large row" {
+test "catalog page splits on the wire limit and keeps one large row" (w : World) {
+  station_sys::set_world(w)
   for fixture in [(1,600000),(2,360000)] {
     let (count, size) = fixture
     let bucket = CaBucket::new()

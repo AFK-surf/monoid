@@ -1,0 +1,16 @@
+import "base_codec"
+
+test "shared slim keeps display fields and counts led children" {
+  let input = #|{"id":"p","answered":[],"answeredBy":"lin@example.com","card":{"seq":1,"card":{"type":"options"},"message":{"text":"pick","files":[]},"before":[{},{}]},"decision":{"seq":1},"need":{"before":[]},"opened":[{"led":true,"active":true,"asks":true},{"active":true}]}
+  let row = match base_codec::json_parse(input) { Ok(v) => v; _ => panic("fixture") }
+  // Pure package tests have no native JS number formatter.
+  let fingerprint = fn(v : base_codec::Json) -> String { digest_with(v, test_fmt_num) }
+  let slim = shared_slim_row_with(row, fingerprint)
+  let expected = #|{"id":"p","card":{"seq":1,"card":{"type":"options"},"message":{"text":"pick"}},"need":{},"openedCounts":[2,1,1],"openedDigest":"DIGEST"}
+  if base_codec::json_stringify(slim) != expected.replace("DIGEST", fingerprint(json_val_or_null(row, "opened"))) { panic(base_codec::json_stringify(slim)) }
+  if base_codec::json_stringify(row) != input { panic("source mutated") }
+  let answered_only = base_codec::json_obj([("id", base_codec::json_str("p")), ("answeredBy", base_codec::json_arr([base_codec::json_str("lin@example.com")]))])
+  if base_codec::json_stringify(shared_slim_row_with(answered_only, fingerprint)) != "{\"id\":\"p\"}" { panic("answeredBy only row") }
+  let plain = base_codec::json_obj([("id", base_codec::json_str("p"))])
+  if base_codec::json_stringify(shared_slim_row_with(plain, fingerprint)) != "{\"id\":\"p\"}" { panic("ordinary row") }
+}

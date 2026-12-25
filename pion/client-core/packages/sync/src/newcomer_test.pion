@@ -1,0 +1,49 @@
+// `prefs.newcomer` (`cc_newcomer.pion`): new until an account is known to be more than 15 days old.
+
+import "base_codec"
+import "effect"
+
+let NCT_NOW : Int64 = 1798103234000L
+let NCT_DAY : Int64 = 86400L
+
+fn nct_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("newcomer_test: " + msg) }
+}
+
+fn nct_new(core : ClientCore) -> Bool {
+  match core.prefs_view() {
+    Ok(v) => base_codec::json_get(v, "newcomer") is Some(base_codec::Json::Bool(true))
+    Err(e) => panic("newcomer_test: prefs: " + e.to_string())
+  }
+}
+
+fn nct_me(sub : String, created_at : String) -> CloudMe {
+  cls_me(sub, "{\"user\":{\"sub\":\"" + sub + "\",\"email\":\"" + sub + "@example.com\"" + created_at + "},\"workspaces\":[]}")
+}
+
+fn nct_take(core : ClientCore, sub : String, created_at : String, seq : Int64) -> Unit {
+  match core.accept_account_me(nct_me(sub, created_at), "", req_seq=seq, now_ms=NCT_NOW) {
+    Ok(true) => ()
+    Ok(false) => panic("newcomer_test: /v1/me passed over")
+    Err(e) => panic("newcomer_test: /v1/me: " + e)
+  }
+}
+
+fn nct_at(seconds_old : Int64) -> String {
+  ",\"created_at\":" + (NCT_NOW / 1000L - seconds_old).to_string()
+}
+
+test "newcomer: through 15 days and while the age is unknown, not a second after, and kept across a restart" {
+  let rt = effect::Runtime::new_at(None, NCT_NOW)
+  let db = SimAccountDb::new(rt)
+  let (core, _) = cls_core_on(rt, db, "u-alice", [])
+  nct_must(nct_new(core), "an age not told yet is new")
+  nct_take(core, "u-alice", nct_at(15L * NCT_DAY), 1L)
+  nct_must(nct_new(core), "15 days old is new")
+  nct_take(core, "u-alice", nct_at(15L * NCT_DAY + 1L), 2L)
+  nct_must(!nct_new(core), "older than 15 days is not")
+  let (again, _) = cls_core_on(rt, db, "u-alice", [])
+  nct_must(!nct_new(again), "the kept answer says it before the network does")
+  nct_take(again, "u-alice", "", 3L)
+  nct_must(nct_new(again), "a cloud that says no age")
+}

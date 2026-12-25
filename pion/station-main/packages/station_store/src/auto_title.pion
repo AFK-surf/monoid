@@ -22,9 +22,8 @@ pub fn auto_title(db : sql_db::Db, thread : Int64) -> Result[AutoTitle, sql_db::
 pub fn set_auto_title(db : sql_db::Db, thread : Int64, title : String, changed : Bool) -> Result[Unit, sql_db::SqlError] {
   let t = sql_db::int64_to_json(thread)
   let n = match db.first("SELECT MAX(n) AS n FROM entries WHERE thread = ?", [t])? { Some(r) => row_i64(r, "n", 0L); None => 0L }
-  let _ = db.run(
+  let _ = db.run_outflow_thread(
     "UPDATE threads SET auto_title = ?1, auto_title_n = ?2, auto_title_changes = auto_title_changes + ?3 WHERE id = ?4",
-    [base_codec::json_str(title), sql_db::int64_to_json(n), base_codec::json_int(if changed { 1 } else { 0 }), t],
-  )?
+    [base_codec::json_str(title), sql_db::int64_to_json(n), base_codec::json_int(if changed { 1 } else { 0 }), t], thread)?
   Ok(())
 }

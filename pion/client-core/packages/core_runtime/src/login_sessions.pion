@@ -1,7 +1,7 @@
 // The sign-ins of each account signed in here (the `loginSessions` topic of any of them), 1:1 with
 // `client/core-ts/src/sync/cloud.ts` `#loginSessions` and `client/core-ts/src/core/routing.ts`' answer of it:
 // `GET /v1/auth/sessions` as a page first shows it in the account's sign-in (and again where the last read failed),
-// as still.fail cloud's events socket opens and as `cloud.sync` reads the account (`#account`, `refreshAccount`),
+// as still.fail cloud's events socket opens, as it says they changed (`login_sessions`) and as `cloud.sync` reads the account (`#account`, `refreshAccount`),
 // never of the console's account nor before the account's `/v1/me` says it is not one (`#isConsole`), and after a
 // write of the account's sign-ins (`loginSession.revoke`: `afterWrite`'s `/v1/auth/`, `sync::cloud_op_rereads`'
 // `sessions`), kept as the TypeScript core keeps it (`account_doc("login_sessions")` of that account's own database,
@@ -363,7 +363,7 @@ fn login_sessions_topic(sess : RuntimeSession, id : Int64, topic : protocol::Top
     read_login_sessions_k(sess, account, fn() -> Unit { () })
   }
   match login_sessions_doc(sess, account, "login_sessions") {
-    Some(v) => protocol::CoreEvent::Value(id, v, None)
+    Some(v) => protocol::CoreEvent::Value(id, sess.core.present_times_for_host(v, runtime_topic_host(sess)), None)
     None =>
     match ls.refused {
       Some(err) => protocol::CoreEvent::Err(id, err)
@@ -388,30 +388,12 @@ fn account_me_kept(sess : RuntimeSession, sub : String) -> Result[Option[base_co
     Ok(slot) => slot.db
     Err(e) => return Err(e)
   }
-  match store::get_account_doc(db, "me") {
-    sql::SqlResult::Ok(Some(t)) =>
-    match base_codec::json_parse(t) {
-      base_codec::JsonParseResult::Ok(v) => Ok(Some(v))
-      base_codec::JsonParseResult::Err(_) => Err("/v1/me kept does not read")
-    }
+  match store::get_account_doc_json(db, "me") {
+    sql::SqlResult::Ok(Some(Ok(v))) => Ok(Some(v))
+    sql::SqlResult::Ok(Some(Err(_))) => Err("/v1/me kept does not read")
     sql::SqlResult::Ok(None) if db.temporary => Err("account database unavailable")
     sql::SqlResult::Ok(None) => Ok(None)
     sql::SqlResult::Err(e) => Err(e.to_string())
-  }
-}
-
-fn me_names_workspace(me : base_codec::Json, ws : String) -> Bool {
-  match base_codec::json_get(me, "workspaces") {
-    Some(base_codec::Json::Arr(xs)) => {
-      for x in xs {
-        match base_codec::json_get(x, "id") {
-          Some(base_codec::Json::Str(id)) => if id == ws { return true }
-          _ => ()
-        }
-      }
-      false
-    }
-    _ => false
   }
 }
 
@@ -448,9 +430,10 @@ fn compute_runtime_workspace_owners(sess : RuntimeSession, wanted : Option[Strin
     if a.sub.length() == 0 {
       continue
     }
-    // Background reconciliation cannot verify a deferred account before its database opens.
-    // A foreground request verifies accounts in sign-in order until it finds its owner.
-    if sess.pool.first_chats.is_some() && sess.pool.slot(a.sub).is_none() && wanted.is_none() {
+    // An account whose database is not open yet (deferred to after the first chats, or its slot opening in a turn of
+    // its own) is never opened here, by a foreground request neither: it is unverified, the request going to the owner
+    // `device/choice` keeps or waiting for its slot (`route_workspace`), so no message of the app's opens a database.
+    if (sess.core.push_only || sess.pool.first_chats.is_some() || slot_dev(sess).slots.opening.contains(a.sub)) && sess.pool.slot(a.sub).is_none() {
       saw_earlier_unverified = true
       has_unverified = true
       continue

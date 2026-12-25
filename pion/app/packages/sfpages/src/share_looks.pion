@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -30,7 +31,7 @@ import "view"
 struct ShareLook {
   key : String
   group : String
-  draw : (Pen, () -> Option[codec::Json], Bool) -> Pen
+  draw : (Pen, () -> core_bus::TypedFleetView, Bool) -> Pen
   art : String
 }
 
@@ -102,8 +103,13 @@ fn share_looks_strip(v : view::View, src : sfbase::Source, w : sfbase::Workspace
   // out again for each)
   senren_asked(src, collections::arr_map(collections::arr_filter(looks, fn(l) { l.art != "" }), fn(l) { look_tile_file(l) }))
   let s = view::Scroll::across()
+  v.width_share(.Is(1.0), loc="src/sfpages/share_looks.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/share_looks.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/share_looks.pion@stillfail") |> ignore
   v.box(fn(room) {
-    room.width(.Is(Some(sf::share_w_most)), loc="src/sfpages/share_looks.pion@stillfail").max_width(.Is(Some(sf::share_w_most)), loc="src/sfpages/share_looks.pion@stillfail") |> ignore
+    room
+    .width_share(.Is(1.0), loc="src/sfpages/share_looks.pion@stillfail")
+    .max_width(.Is(Some(sf::share_w_most)), loc="src/sfpages/share_looks.pion@stillfail")
+    .min_width(.Is(Some(0.0)), loc="src/sfpages/share_looks.pion@stillfail")
+    |> ignore
     room.scrolls(s, slop=ui::touch_slop(), fn(row) {
       sf::style_node(row, fn() { looks_row() }, loc="src/sfpages/share_looks.pion@stillfail")
       for look in looks {
@@ -146,7 +152,15 @@ fn share_look_item(v : view::View, src : sfbase::Source, w : sfbase::Workspace, 
     }, loc="src/sfpages/share_looks.pion@stillfail")
     |> ignore
     item.box(fn(n) {
-      let st = fn() { if on() || item.pointed() || item.focus_shown() { looks_name_on } else { looks_name } }
+      let st = fn() {
+        let lit = on() || item.pointed() || item.focus_shown()
+        match (sf::comma_look_now(), lit) {
+          (true, true) => looks_name_comma_on
+          (true, false) => looks_name_comma
+          (false, true) => looks_name_on
+          (false, false) => looks_name
+        }
+      }
       n.words(.By(name), loc="src/sfpages/share_looks.pion@stillfail").words_look(.By(fn() { ui::style_words(st()) }), loc="src/sfpages/share_looks.pion@stillfail").ink(.By(fn() { ui::style_ink(st()) }), loc="src/sfpages/share_looks.pion@stillfail") |> ignore
     }, loc="src/sfpages/share_looks.pion@stillfail")
     |> ignore
@@ -225,8 +239,8 @@ fn code_words(c : Pen, words : () -> String, style : ui::TextStyle, style_by? : 
 
 ///|
 /// A span's figures, each its value and what it is (today's, the last 7 days').
-fn span_stats(span : Option[codec::Json]) -> Array[(String, String)] {
-  collections::arr_map(settings::items(span, "stats"), fn(x) { (settings::text(Some(x), "label"), settings::text(Some(x), "value")) })
+fn span_stats(stats : Option[core_bus::Rows[core_bus::TypedFleetStat]]) -> Array[(String, String)] {
+  match stats { Some(s) => collections::arr_map(s.items.to_array(), fn(x) { (x.label, x.value) }); None => [] }
 }
 
 ///|
@@ -242,21 +256,19 @@ fn placed[T](all : Array[T]) -> Array[(Int, T)] {
 /// leads the first kind's share over it, what it is of under it; then the chats at work now, large, and where; still.fail
 /// large at its foot (what is passed on says whose it is), its line beside the time. Nothing used: the chats at work
 /// are its number, the tasks across devices its line.
-fn poster_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
-  let spent = fn() { settings::items(fleet(), "spent") }
-  let used = fn() { spent().length() > 0 }
-  let first = fn() { collections::arr_get(spent(), 0) }
-  let models = fn() { settings::items(first(), "models") }
-  let top = fn() { collections::arr_get(models(), 0) }
-  let tasks = fn() { settings::text(fleet(), "tasksText") }
+fn poster_look(c : Pen, fleet : () -> core_bus::TypedFleetView, flat : Bool) -> Pen {
+  let used = fn() { fleet().spent.items.length() > 0 }
+  let first = fn() { fleet_first(fleet()) }
+  let top = fn() { fleet_top(fleet()) }
+  let tasks = fn() { fleet().tasks_text.unwrap_or("") }
   look_box(c, flat, sf::share_poster_ground, fn(c) {
     c.box(style=poster_inner(), fn(c) {
       c.box(style=poster_hero(), fn(c) {
-        c.show_rich(used, fn() { [text::span(settings::text(first(), "lead"))] }, style=poster_words)
+        c.show_rich(used, fn() { [text::span(first().lead)] }, style=poster_words)
         // (the first model's tokens, or with nothing used the chats at work)
         c.rich_by(fn() {
           if used() {
-            let words = settings::text(top(), "tokensText")
+            let words = top().tokens_text
             let scale = if utf16::len(words) > 4 {
               sf::share_poster_number_less
             } else {
@@ -264,24 +276,24 @@ fn poster_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
             }
             [text::span(words, scale=scale)]
           } else {
-            [text::span(sfbase::count(fleet(), "chats").to_string(), scale=sf::share_poster_number_scale)]
+            [text::span(fleet().chats.to_string(), scale=sf::share_poster_number_scale)]
           }
         }, style=poster_number)
         c.text_by(fn() {
           if used() {
-            settings::text(top(), "name") + " " + settings::text(top(), "of")
+            top().name + " " + top().of
           } else {
-            settings::text(fleet(), "chatsText")
+            fleet().chats_text
           }
         }, style=poster_words)
         // its other models, each its own tokens and cost (no kind adds its models' up), each kept by its place
-        c.each_rich(fn() { if used() { placed(({ let xs = models(); collections::array_slice_clamp(xs, 1, xs.length()) })) } else { [] } }, fn(m) { m.0 }, fn(m) { [text::span(settings::text(Some(m().1), "name") + "  " + settings::text(Some(m().1), "lineText"))] }, style=poster_small)
+        c.each_rich(fn() { if used() { placed(({ let xs = first().models.items.to_array(); collections::array_slice_clamp(xs, 1, xs.length()) })) } else { [] } }, fn(m) { m.0 }, fn(m) { [text::span(m().1.name + "  " + m().1.line_text)] }, style=poster_small)
       })
       |> ignore
       c.box(style=poster_more(), fn(c) {
         let more = fn() { used() || tasks() != "" }
-        c.show_rich(more, fn() { [text::span(if used() { settings::text(fleet(), "chatsText") } else { tasks() })] }, style=poster_big)
-        c.show_rich(more, fn() { [text::span(settings::text(fleet(), if used() { "where" } else { "tasksPer" }))] }, style=poster_small)
+        c.show_rich(more, fn() { [text::span(if used() { fleet().chats_text } else { tasks() })] }, style=poster_big)
+        c.show_rich(more, fn() { [text::span(if used() { fleet().used_text } else { fleet().tasks_per.unwrap_or("") })] }, style=poster_small)
       })
       |> ignore
       // (the foot at the picture's foot, however tall what is over it)
@@ -291,7 +303,7 @@ fn poster_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
         c.box(style=pic_head(), fn(c) {
           c.box(style=pic_grow(), fn(c) { c.text_by(fn() { sf::t("web-main.stations.shareTagline") }, style=poster_small) })
           |> ignore
-          c.text_by(fn() { settings::text(fleet(), "at") }, style=poster_small)
+          c.text_by(fn() { fleet().at }, style=poster_small)
         })
         |> ignore
       })
@@ -304,68 +316,27 @@ fn poster_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
 // ── 小票 ───────────────────────────────────────────────────────────────────
 
 ///|
-/// A line of the receipt's kinds: kind `kind` (in the core's order) as `model` -1, else its model `model`.
-
-#derive(Eq)
-struct ReceiptLine {
-  kind : Int
-  model : Int
-  of : codec::Json
-}
-
-///|
-/// Named key for a `ReceiptLine` row (its kind and its model).
-
-#derive(Eq)
-struct ReceiptLineKey {
-  kind : Int
-  model : Int
-}
-impl collections::Hash for ReceiptLineKey {
-  fn hash_combine(self : ReceiptLineKey, hasher : collections::Hasher) -> Unit {
-    self.kind.hash_combine(hasher)
-    self.model.hash_combine(hasher)
-  }
-}
-
-pub fn ReceiptLineKey::hash(self : ReceiptLineKey) -> Int {
-  collections::hash_value(self)
-}
-
-impl collections::MapKey for ReceiptLineKey {
-  fn key_hash(self : ReceiptLineKey) -> Int {
-    collections::hash_value(self)
-  }
-  fn key_eq(self : ReceiptLineKey, other : ReceiptLineKey) -> Bool {
-    self == other
-  }
-}
-
-///|
 /// 小票: a till's receipt of the agents' week, on its paper. Read down: still.fail and when, in its middle; each day a
 /// line, its chats archived at its end (today's date in the orange); the chats archived and the tokens read as its
 /// subtotals; each kind of account a line (its accounts), its models under it (each its tokens and cost); between
 /// double dashes the week's spend, large, its total; a barcode made of what it says, still.fail's line under it.
-fn receipt_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
-  let spent = fn() { settings::items(fleet(), "spent") }
-  let week = fn() { settings::field(fleet(), "week") }
-  let stats = fn() { span_stats(week()) }
-  let days = fn() { settings::items(week(), "days") }
+fn receipt_look(c : Pen, fleet : () -> core_bus::TypedFleetView, flat : Bool) -> Pen {
+  let spent = fn() { fleet().spent.items }
+  let stats = fn() { span_stats(collections::opt_map(fleet().week, fn(w) { w.stats })) }
+  let days = fn() { fleet_days(fleet()) }
   let has_days = fn() { days().length() > 0 }
   let total = fn() { collections::arr_last(stats()) }
   look_box(c, flat, sf::share_receipt_ground, fn(c) {
     c.box(style=receipt_head(), fn(c) {
-      c.rich([text::span("still", mono=true), text::span(".", mono=true, color=sf::share_receipt_orange), text::span("fail", mono=true)], style=receipt_brand)
-      |> ignore
-      code_words(c, fn() { settings::text(fleet(), "at") }, receipt_dim)
+      c.rich_by(fn() { product_runs(fn(s, dot) { if dot { text::span(s, mono=true, color=sf::share_receipt_orange) } else { text::span(s, mono=true) } }) }, style=receipt_brand)
+      code_words(c, fn() { fleet().at }, receipt_dim)
     })
     |> ignore
     c.box(style=receipt_dashes(), dashes) |> ignore
     c.show(has_days, style=receipt_items(), fn(c) {
       c.each(fn() { placed(days()) }, fn(d) { d.0 }, style_of=fn(_) { pic_other() }, fn(c, d) {
-        let d = fn() { Some(d().1) }
-        let today = fn() { settings::flag(d(), "today") }
-        code_words(c, fn() { settings::text(d(), "label") }, receipt_code_line, style_by=fn() {
+        let today = fn() { d().1.today }
+        code_words(c, fn() { d().1.label }, receipt_code_line, style_by=fn() {
           if today() {
             receipt_today
           } else {
@@ -373,7 +344,7 @@ fn receipt_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen 
           }
         })
         c.box(style=pic_grow(), fn(_) { }) |> ignore
-        code_words(c, fn() { settings::text(d(), "value") }, receipt_value)
+        code_words(c, fn() { d().1.value }, receipt_value)
       })
     })
     c.show(has_days, style=receipt_dashes(), dashes)
@@ -387,16 +358,16 @@ fn receipt_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen 
     c.show(fn() { spent().length() > 0 }, style=receipt_items(), fn(c) {
       // each kind a line, its models under it, each its own tokens and cost
       let lines = fn() {
-        let out : Array[ReceiptLine] = []
+        let out : Array[PicLine] = []
         for k, q in spent() {
-          out.push(ReceiptLine::{ kind: k, model: -1, of: q })
-          for i, m in settings::items(Some(q), "models") {
-            out.push(ReceiptLine::{ kind: k, model: i, of: m })
+          out.push(PicLine::{ kind: k, model: -1, name: q.name + " ×" + q.accounts.to_string(), said: "" })
+          for i, m in q.models.items {
+            out.push(PicLine::{ kind: k, model: i, name: m.name, said: m.line_text })
           }
         }
         out
       }
-      c.each(lines, fn(l) { ({ let v : ReceiptLineKey = ReceiptLineKey::{ kind: l.kind, model: l.model }; v }) }, style_of=fn(l) {
+      c.each(lines, pic_line_key, style_of=fn(l) {
         if l.model >= 0 {
           receipt_model()
         } else if l.kind == 0 {
@@ -405,12 +376,11 @@ fn receipt_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen 
           receipt_kind()
         }
       }, fn(c, l) {
-        let of = fn() { Some(l().of) }
         if signals::untracked(l).model < 0 {
-          c.text_by(fn() { settings::text(of(), "name") + " ×" + sfbase::count(of(), "accounts").to_string() }, style=receipt_line)
+          c.text_by(fn() { l().name }, style=receipt_line)
         } else {
           c.box(style=pic_other(), fn(c) {
-            receipt_item(c, fn() { settings::text(of(), "name") }, fn() { settings::text(of(), "lineText") }, false)
+            receipt_item(c, fn() { l().name }, fn() { l().said }, false)
           })
           |> ignore
         }
@@ -430,7 +400,7 @@ fn receipt_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen 
     c.show(has_total, style=receipt_double(), double)
     c.box(style=receipt_foot(), fn(c) {
       c.box(style=receipt_code(), fn(c) {
-        barcode(c, fn() { settings::text(fleet(), "at") + settings::text(fleet(), "chatsText") + settings::text(fleet(), "tasksText") })
+        barcode(c, fn() { fleet().at + fleet().chats_text + fleet().tasks_text.unwrap_or("") })
       })
       |> ignore
       c.text_by(fn() { sf::t("web-main.stations.shareTagline") }, style=receipt_tagline)
@@ -497,31 +467,31 @@ struct TermLine {
 /// command; still.fail's mark large (its white face, the terminal being dark) beside who and when; a line a figure, its key in the code
 /// face in the orange: each kind's tokens, the chats at work, the devices, the tasks across devices, the week's chats
 /// archived, tokens and spend; the palette; the prompt again, its cursor.
-fn terminal_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
+fn terminal_look(c : Pen, fleet : () -> core_bus::TypedFleetView, flat : Bool) -> Pen {
   // (its lines, each kept by what it is: a figure changed changes its words alone)
   let lines = fn() {
     let f = fleet()
     let out : Array[TermLine] = []
-    for k, q in settings::items(f, "spent") {
-      let q = Some(q)
+    for k, q in f.spent.items {
       // (its tokens and cost under it, as the tasks' average under them: on its line a long name was cut short)
       out.push(TermLine::{
         id: "kind \{k}",
         key: if k == 0 { "accounts" } else { "" },
-        words: settings::text(q, "name") + " ×" + sfbase::count(q, "accounts").to_string(),
+        words: q.name + " ×" + q.accounts.to_string(),
       })
       // its models under it, each its own tokens and cost
-      for i, m in settings::items(q, "models") {
-        out.push(TermLine::{ id: "model \{k} \{i}", key: "", words: "  " + settings::text(Some(m), "name") + " · " + settings::text(Some(m), "lineText") })
+      for i, m in q.models.items {
+        out.push(TermLine::{ id: "model \{k} \{i}", key: "", words: "  " + m.name + " · " + m.line_text })
       }
     }
-    out.push(TermLine::{ id: "chats", key: "chats", words: settings::text(f, "chatsText") })
-    out.push(TermLine::{ id: "devices", key: "devices", words: settings::text(f, "where") })
-    if settings::text(f, "tasksText") != "" {
-      out.push(TermLine::{ id: "tasks", key: "tasks", words: settings::text(f, "tasksText") })
-      out.push(TermLine::{ id: "tasksPer", key: "", words: settings::text(f, "tasksPer") })
+    out.push(TermLine::{ id: "chats", key: "chats", words: f.chats_text })
+    out.push(TermLine::{ id: "devices", key: "devices", words: f.used_text })
+    let words = f.tasks_text.unwrap_or("")
+    if words != "" {
+      out.push(TermLine::{ id: "tasks", key: "tasks", words })
+      out.push(TermLine::{ id: "tasksPer", key: "", words: f.tasks_per.unwrap_or("") })
     }
-    for i, x in span_stats(settings::field(f, "week")) {
+    for i, x in span_stats(collections::opt_map(f.week, fn(w) { w.stats })) {
       if i < term_week_keys.length() {
         out.push(TermLine::{ id: "week \{i}", key: term_week_keys[i], words: x.1 })
       }
@@ -533,7 +503,7 @@ fn terminal_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen
       for _ in 0..<3 {
         c.box(style=term_dot(), fn(_) { }) |> ignore
       }
-      c.box(style=pic_grow(), fn(c) { code_words(c, fn() { "still.fail — zsh" }, term_title) }) |> ignore
+      c.box(style=pic_grow(), fn(c) { code_words(c, fn() { sf::product() + " — zsh" }, term_title) }) |> ignore
     })
     |> ignore
     prompt(c, sf::product() + " fetch")
@@ -543,7 +513,7 @@ fn terminal_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen
         c.rich([text::span("agents", mono=true, color=sf::share_orange), text::span("@", mono=true), text::span(sf::product(), mono=true, color=sf::share_orange)], style=term_line_bold)
         |> ignore
         c.box(style=term_rule(), fn(_) { }) |> ignore
-        code_words(c, fn() { settings::text(fleet(), "at") }, term_dim)
+        code_words(c, fn() { fleet().at }, term_dim)
       })
       |> ignore
     })

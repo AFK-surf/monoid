@@ -1,0 +1,394 @@
+import "base_codec"
+import "crypto"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "memory"
+import "proc"
+import "station_sys"
+
+// A stop as the memory waits for its program, and as it takes in what another station said: the wait ends with the
+// program, and what is on disk then is whole, its records with it, so the next process goes on from there.
+
+test "memory stop: an ask under way ends with its program and all it started, and none begins after" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let (parent, dir) = cp3_tmp_dir("mem-stop")
+  let _ = station_sys::mkdir_p(dir)
+  let taken = dir + "/taken"
+  let made = proc::child_spawn(w, ["mkfifo", taken], proc::spawn_options())
+  match made { Ok(c) => { let _ = proc::child_wait(w, c); proc::child_close(w, c) }; Err(e) => panic(e.to_string()) }
+  // It answers one ask, then takes the next and never answers: what it started holds its output open.
+  let program = dir + "/program"
+  let script = "#!/bin/sh\nread a\necho '{\"id\":1,\"ok\":true}'\nread b\nsleep 600 &\necho $! > " + taken + "\nwait\n"
+  debug_assert(station_sys::write_file_mode(program, script.to_bytes(), mode=493), "the program")
+  let stop = MemoryStop::new()
+  let said : Channel[String] = Channel::new(2)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let prog = MemoryProgram::new(program, dir + "/shell", stop=stop)
+      debug_assert(prog.ask(w, "hash", []).is_ok(), "the first ask answered")
+      let _ = said.send(match prog.ask(w, "hash", []) { Ok(_) => "answered"; Err(e) => e })
+      debug_assert(prog.child.is_none(), "its program let go of")
+      let _ = said.send(match prog.ask(w, "hash", []) { Ok(_) => "answered"; Err(e) => e })
+      debug_assert(prog.child.is_none(), "no other program started")
+    })
+    let started = match fs_read(w, taken) { Ok(t) => t.trim(); Err(e) => panic(e) }
+    stop.say()
+    debug_assert(said.recv() == Some(MEMORY_STOPPED), "the ask under way ended by the stop")
+    debug_assert(said.recv() == Some(MEMORY_STOPPED), "none asked after it")
+    let pid = match base_codec::parse_int64_str(started) { Some(n) => n.to_int(); None => panic("no pid: " + started) }
+    // (killed with its parent; the system reaps it in its own time)
+    while proc::pid_alive(w, pid) { sleep_ms(w, 2) }
+  })
+  let _ = remove_tree_under_root(parent, dir)
+}
+
+test "memory stop: let go of with no stop said, a program that does not end with its input is killed" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let (parent, dir) = cp3_tmp_dir("mem-close")
+  let _ = station_sys::mkdir_p(dir)
+  let program = dir + "/program"
+  // It says its own id for its answer, then reads no more: the end of its input is nothing to it.
+  let script = "#!/bin/sh\nread a\necho '{\"id\":1,\"pid\":'$$'}'\nexec sleep 600\n"
+  debug_assert(station_sys::write_file_mode(program, script.to_bytes(), mode=493), "the program")
+  let prog = MemoryProgram::new(program, dir + "/shell")
+  let pid = match prog.ask(w, "hash", []) {
+    Ok(a) => match base_codec::json_get(a, "pid") { Some(Num(d, _)) => d.to_int(); _ => panic("no pid") }
+    Err(e) => panic(e)
+  }
+  debug_assert(proc::pid_alive(w, pid), "it runs")
+  prog.close(w, close_ms=20L)
+  // (reaped by then: its id is no one's)
+  debug_assert(!proc::pid_alive(w, pid) && prog.child.is_none(), "killed and reaped")
+  let _ = remove_tree_under_root(parent, dir)
+}
+
+test "memory stop: with a queue behind the ask under way, nothing more is begun and all who wait are answered" (w : World) {
+  host_shim::set_world(w)
+  let id = mp_hex("a", 64)
+  let world = MemWorld::open("mst-queue")
+  let st = world.add(id, "station-a", "w", [(id, "station-a")], joined=[("x", [(id, "station-a")])])
+  let plane = host_mesh::PlaneInbox::new()
+  let ends = MemoryStop::new()
+  let h = MemoryHandle::{ input: Channel::new(0), peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(), latch: host_mesh::RosterLatch::new(), hub_mem: host_mesh::HubMemoryLatch::new(), stop: ends.token, ends: ends, projects: Channel::new(0) }
+  let page : Channel[String] = Channel::new(3)
+  let door : Channel[host_http::Reply] = Channel::new(2)
+  let _ = h.input.send(MemoryMsg::Rosters)
+  let _ = h.input.send(MemoryMsg::Edit("w", "MEMORY.md", "x", "\u{0}", "", page))
+  let _ = h.input.send(MemoryMsg::Create("w", "plan", "x", page))
+  let _ = h.input.send(MemoryMsg::Remove("w", "skills/plan/SKILL.md", "\u{0}", page))
+  let _ = h.input.send(MemoryMsg::Asked("w", "{\"method\":\"memory.get\"}", host_http::Pending::waiting(door)))
+  let _ = h.input.send(MemoryMsg::Kept("w", host_http::Pending::waiting(door)))
+  let _ = h.input.send(MemoryMsg::Peer(host_mesh::PeerRequest::local("w", id, "{\"method\":\"memory.get\"}", plane)))
+  // The first ask of the first workspace is where the stop comes.
+  let asked : Array[String] = []
+  st.mem = Memory::{ ..st.mem, program: MemoryProgram::new("", "", stop=ends), ask_program: fn(op : String, _ : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+    asked.push(op)
+    h.stop()
+    Err(MEMORY_STOPPED)
+  } }
+  st.mem.run(w, st.levels, h, plane)
+  debug_assert(asked.length() == 1, "asked on after the stop: " + asked.join(" "))
+  for _ in 0..<3 {
+    match page.try_recv() { Ok(Some(said)) => debug_assert(said.starts_with("[503,") && said.contains("station stopping"), said); _ => panic("a page's write left waiting") }
+  }
+  for _ in 0..<2 {
+    match door.try_recv() { Ok(Some(r)) => debug_assert(r.status == 503, r.body); _ => panic("a request at the door left waiting") }
+  }
+  match plane.input.try_recv() { Ok(Some(Answered(_, Err(e), _))) => debug_assert(e == MEMORY_STOPPED, e); _ => panic("a station left waiting") }
+  debug_assert(!h.input.send(MemoryMsg::Rosters), "what comes later is refused as it is sent")
+  world.close()
+}
+
+// Station `st`'s asks from its `cut`-th on refused, as a stop does; how many it made.
+fn mst_cut(st : MwStation, cut : Int) -> Array[Int] {
+  let asked : Array[Int] = [0]
+  let real = st.mem.ask_program
+  st.mem = Memory::{ ..st.mem, ask_program: fn(op : String, args : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+    asked[0] = asked[0] + 1
+    if asked[0] >= cut { Err(MEMORY_STOPPED) } else { real(op, args) }
+  } }
+  asked
+}
+
+fn mst_shared(home : String) -> String {
+  let out : Array[String] = []
+  for f in mw_collect_shared(home) { out.push(f.0 + "\n" + f.1) }
+  out.join("\n\n")
+}
+
+// `scene` readies two stations, B looked at; B's exchange with A is then cut at each of its asks in turn. `whole` judges
+// what is on disk at the cut; the next process must find its records as the files are, and end where an uncut one does.
+fn mst_every_cut(w : World, name : String, scene : (MemWorld, MwStation, MwStation) -> Unit, whole : (MwStation, String) -> Unit, done : (String) -> Unit = fn(_ : String) -> Unit { () }) -> Unit {
+  host_shim::set_world(w)
+  let a_id = mp_hex("a", 64)
+  let b_id = mp_hex("b", 64)
+  let peers = [(a_id, "station-a"), (b_id, "station-b")]
+  let run = fn(cut : Int) -> (Int, String) {
+    let world = MemWorld::open("mst-" + name)
+    let a = world.add(a_id, "station-a", "w", peers)
+    let b = world.add(b_id, "station-b", "w", peers)
+    scene(world, a, b)
+    let asked = mst_cut(b, cut)
+    world.level([b_id])
+    let n = asked[0]
+    if n >= cut {
+      let at = name + ", cut at ask " + cut.to_string()
+      whole(b, at)
+      world.restart(b_id)
+      debug_assert(b.mem.look("w") == Ok(false), at + ": the records are not the files'")
+    } else {
+      world.restart(b_id)
+    }
+    world.level([b_id, a_id, b_id, a_id])
+    let end = mst_shared(b.home)
+    debug_assert(end == mst_shared(a.home), "both alike")
+    world.close()
+    (n, end)
+  }
+  let (asks, uncut) = run(1000000)
+  debug_assert(asks > 3, "asks to cut: " + asks.to_string())
+  done(uncut)
+  for cut in 1..<(asks + 1) {
+    let (_, end) = run(cut)
+    debug_assert(end == uncut, name + ", cut at ask " + cut.to_string() + ":\n" + end + "\n--- uncut:\n" + uncut)
+  }
+}
+
+// Both have `notes.md` of the one skill, with nothing in common and no version both came from: A's, the later, wins.
+fn mst_beside_scene(_world : MemWorld, a : MwStation, b : MwStation) -> Unit {
+  for st in [a, b] { mw_put(st.home, "skills/plan/SKILL.md", "---\nname: plan\n---\nof both\n") }
+  mw_put(b.home, "skills/plan/notes.md", "one of B\ntwo of B\n")
+  debug_assert(b.mem.look("w").is_ok(), "B looked at")
+  mw_put(a.home, "skills/plan/notes.md", "one of A\ntwo of A\nthree of A\n")
+  let (k, _) = a.mem.state("w")
+  k.clock = b.mem.state("w").0.clock + 1000L
+  debug_assert(a.mem.look("w").is_ok(), "A looked at after it")
+}
+
+test "memory stop: a merge cut anywhere never leaves out the version that lost" (w : World) {
+  mst_every_cut(w, "beside", mst_beside_scene, fn(b : MwStation, at : String) -> Unit {
+    let mut kept = false
+    for f in mw_collect_shared(b.home) { if f.0.starts_with("skills/plan/") && f.1.contains("two of B") { kept = true } }
+    debug_assert(kept, at + ": B's version of the skill is nowhere")
+  }, done=fn(end : String) -> Unit {
+    debug_assert(end.contains("skills/plan/notes.conflict-") && end.contains("two of B") && end.contains("two of A"), "one is kept beside the other: " + end)
+  })
+}
+
+test "memory stop: the version that lost is beside the other before it is written over" (w : World) {
+  host_shim::set_world(w)
+  let a_id = mp_hex("a", 64)
+  let b_id = mp_hex("b", 64)
+  let peers = [(a_id, "station-a"), (b_id, "station-b")]
+  let world = MemWorld::open("mst-order")
+  let a = world.add(a_id, "station-a", "w", peers)
+  let b = world.add(b_id, "station-b", "w", peers)
+  mst_beside_scene(world, a, b)
+  // (what a full disk or a process ended there leaves: the copy cannot be written, a directory is in its place)
+  let copy = b.home + "/" + memory::conflict_path("skills/plan/notes.md", "station-b")
+  debug_assert(station_sys::mkdir_p(copy), "a directory where the copy goes")
+  world.level([b_id])
+  debug_assert(mw_read(b.home, "skills/plan/notes.md") == Some("one of B\ntwo of B\n"), "written over with no copy beside it")
+  world.close()
+}
+
+// Each has a skill `deploy` of its own: B's, the smaller, is kept apart.
+fn mst_apart_scene(_world : MemWorld, a : MwStation, b : MwStation) -> Unit {
+  mw_put(a.home, "skills/deploy/SKILL.md", "---\nname: deploy\n---\n" + mw_repeat("- deploy step A\n", 12))
+  mw_put(b.home, "skills/deploy/SKILL.md", "---\nname: deploy\n---\nonly b\n")
+  mw_put(b.home, "skills/deploy/one.md", "one of b\n")
+  mw_put(b.home, "skills/deploy/two.md", "two of b\n")
+  debug_assert(a.mem.look("w").is_ok() && b.mem.look("w") == Ok(true), "both looked at")
+}
+
+test "memory stop: a skill kept apart is moved whole or not at all" (w : World) {
+  mst_every_cut(w, "apart", mst_apart_scene, fn(b : MwStation, at : String) -> Unit {
+    let mut here = 0
+    let mut aside = 0
+    for f in ["SKILL.md", "one.md", "two.md"] {
+      let its = fn(t : Option[String]) -> Bool { match t { Some(x) => x.contains("only b") || x.contains("of b"); None => false } }
+      if its(mw_read(b.home, "skills/deploy/" + f)) { here = here + 1 }
+      if its(mw_read(b.home, "skills/deploy-station-b/" + f)) { aside = aside + 1 }
+    }
+    debug_assert((here == 3 && aside == 0) || (here == 0 && aside == 3), at + ": " + here.to_string() + " left, " + aside.to_string() + " moved")
+  })
+}
+
+let MST_MEND_FILES : Array[String] = ["SKILL.md", "one.md", "two.md"]
+
+// Station A with a skill `deploy` and another station's of that name kept apart twice, as stations of 0.1.9168 left it.
+fn mst_mend_scene(world : MemWorld) -> MwStation {
+  let a_id = mp_hex("a", 64)
+  let c_id = mp_hex("c", 64)
+  let minis = "---\nname: deploy\ndescription: of mini\n---\nmini's own\n"
+  let a = world.add(a_id, "station-a", "w", [(a_id, "station-a"), (c_id, "Mini1")])
+  mw_put(a.home, "skills/deploy/SKILL.md", "---\nname: deploy\n---\n" + mw_repeat("- step\n", 12))
+  debug_assert(a.mem.look("w").is_ok(), "looked at")
+  let (k, _) = a.mem.state("w")
+  for tag in ["Mini1", "MBA"] {
+    let skill = aside_skill(minis.to_bytes(), "deploy-" + tag, tag).to_string()
+    for f in MST_MEND_FILES {
+      let path = "skills/deploy-" + tag + "/" + f
+      let text = if f == "SKILL.md" { skill } else { f + " of mini\n" }
+      mw_put(a.home, path, text)
+      let h = crypto::sha256_hex(text.to_bytes())
+      k.files.set(path, Rec::{ hash: h, at: 1L, by: c_id, prev: [], size: text.to_bytes().length().to_int64(), mode: 420, origin: true })
+      a.mem.keep_blob(h, text.to_bytes())
+    }
+  }
+  a.mem.save("w")
+  a
+}
+
+test "memory stop: a skill kept apart twice is mended whole or not at all" (w : World) {
+  host_shim::set_world(w)
+  let run = fn(cut : Int) -> Int {
+    let world = MemWorld::open("mst-mend")
+    let a = mst_mend_scene(world)
+    let asked = mst_cut(a, cut)
+    let looked = a.mem.look("w")
+    let there = fn() -> Int { let mut n = 0; for f in MST_MEND_FILES { if mw_read(a.home, "skills/deploy-MBA/" + f).is_some() { n = n + 1 } }; n }
+    if asked[0] >= cut {
+      debug_assert(looked is Err(_), "a look cut short is none")
+      debug_assert(there() == 3, "cut at ask " + cut.to_string() + ": " + there().to_string() + " of 3 left")
+      world.restart(a.id)
+      debug_assert(a.mem.look("w") == Ok(true), "mended by the next process")
+    }
+    debug_assert(there() == 0 && mw_read(a.home, "skills/deploy-Mini1/one.md").is_some(), "one of the two left")
+    world.close()
+    asked[0]
+  }
+  let asks = run(1000000)
+  debug_assert(asks > 3, "asks to cut: " + asks.to_string())
+  for cut in 1..<(asks + 1) { let _ = run(cut) }
+}
+
+let MST_EDIT : String = "edited meanwhile\n"
+
+// `path` edited in station `st`'s files once its `at`-th ask was answered, as an agent may; how many it made.
+fn mst_edited(st : MwStation, at : Int, path : String) -> Array[Int] {
+  let asked : Array[Int] = [0]
+  let real = st.mem.ask_program
+  st.mem = Memory::{ ..st.mem, ask_program: fn(op : String, args : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+    let answer = real(op, args)
+    asked[0] = asked[0] + 1
+    // (written whole beside it and renamed over it, as editors do; one that is gone is left so)
+    if asked[0] == at { match mw_read(st.home, path) {
+      Some(t) => debug_assert(write_file_as(st.home + "/" + path, (t + MST_EDIT).to_bytes(), 420).is_ok(), "the edit")
+      None => asked[0] = asked[0] + 1000000
+    } }
+    answer
+  } }
+  asked
+}
+
+// `scene` with B's `path` edited after each answer of B's program in turn, the last before its first write among them:
+// the edit is in B's files after that exchange and after those that follow.
+fn mst_every_edit(w : World, name : String, scene : (MemWorld, MwStation, MwStation) -> Unit, path : String) -> Unit {
+  host_shim::set_world(w)
+  let a_id = mp_hex("a", 64)
+  let b_id = mp_hex("b", 64)
+  let peers = [(a_id, "station-a"), (b_id, "station-b")]
+  let run = fn(at : Int) -> Int {
+    let world = MemWorld::open("mst-edit-" + name)
+    let a = world.add(a_id, "station-a", "w", peers)
+    let b = world.add(b_id, "station-b", "w", peers)
+    scene(world, a, b)
+    let asked = mst_edited(b, at, path)
+    world.level([b_id])
+    let n = asked[0]
+    if at <= n && n < 1000000 {
+      let said = name + ", edited after ask " + at.to_string() + " of " + n.to_string()
+      debug_assert(mst_shared(b.home).contains(MST_EDIT.trim()), said + ": the edit is lost")
+      b.mem.dirty.set("w", true)
+      world.level([b_id, a_id, b_id, a_id])
+      debug_assert(mst_shared(b.home).contains(MST_EDIT.trim()), said + ": the edit is lost later")
+    }
+    world.close()
+    n
+  }
+  let asks = run(1000000)
+  debug_assert(asks > 3, "asks to edit after: " + asks.to_string())
+  for at in 1..<(asks + 1) { let _ = run(at) }
+}
+
+test "memory stop: a file edited as it is merged keeps the edit" (w : World) {
+  mst_every_edit(w, "beside", mst_beside_scene, "skills/plan/notes.md")
+}
+
+test "memory stop: a skill edited as it is kept apart keeps the edit" (w : World) {
+  for f in ["SKILL.md", "two.md"] { mst_every_edit(w, "apart", mst_apart_scene, "skills/deploy/" + f) }
+}
+
+test "memory stop: a skill edited as it is mended keeps the edit, and is looked at again" (w : World) {
+  host_shim::set_world(w)
+  let path = "skills/deploy-MBA/SKILL.md"
+  let run = fn(at : Int) -> Int {
+    let world = MemWorld::open("mst-mend-edit")
+    let a = mst_mend_scene(world)
+    let asked = mst_edited(a, at, path)
+    let looked = a.mem.look("w")
+    if at <= asked[0] {
+      let said = "edited after ask " + at.to_string()
+      debug_assert(looked.is_ok(), said + ": looked at")
+      debug_assert(mw_read(a.home, path).unwrap_or("").contains(MST_EDIT.trim()), said + ": the edit is lost")
+      // (its record is the edited file's, or the workspace is to be looked at again: a look then takes it)
+      let recorded = fn() -> Bool { hash_of(a.mem.state("w").0.files.get(path)) == Some(crypto::sha256_hex(mw_read(a.home, path).unwrap_or("").to_bytes())) }
+      debug_assert(recorded() || a.mem.dirty.contains("w"), said + ": forgotten")
+      if a.mem.dirty.contains("w") { debug_assert(a.mem.look("w") == Ok(true) && recorded(), said + ": not looked at again") }
+      debug_assert(mw_read(a.home, path).unwrap_or("").contains(MST_EDIT.trim()), said + ": the edit is lost later")
+    }
+    world.close()
+    asked[0]
+  }
+  let asks = run(1000000)
+  debug_assert(asks > 3, "asks to edit after: " + asks.to_string())
+  for at in 1..<(asks + 1) { let _ = run(at) }
+}
+
+test "memory stop: a blob half kept goes with its program, and one another program keeps stays" (w : World) {
+  host_shim::set_world(w)
+  let world = MemWorld::open("mst-sweep")
+  let a = world.add(mp_hex("a", 64), "station-a", "w", [])
+  let gone = match proc::child_spawn(w, ["true"], proc::spawn_options()) {
+    Ok(c) => { let pid = proc::child_pid(c); let _ = proc::child_wait(w, c); proc::child_close(w, c); pid }
+    Err(e) => panic(e.to_string())
+  }
+  let half = "." + gone.to_string() + "-7.memory-tmp"
+  let going = "." + host_shim::pid().to_string() + "-7.memory-tmp"
+  let blob = crypto::sha256_hex("kept".to_bytes())
+  for f in [half, going, blob] { mw_put(a.mem.blobs(), f, "kept") }
+  a.mem.sweep_blobs(w)
+  debug_assert(mw_read(a.mem.blobs(), half).is_none(), "what an ended program left is kept")
+  debug_assert(mw_read(a.mem.blobs(), going).is_some() && mw_read(a.mem.blobs(), blob).is_some(), "taken from a program that goes on")
+  world.close()
+}
+
+test "memory stop: what the stop cuts short is said as no failure, another's stop is" (w : World) {
+  host_shim::set_world(w)
+  let id = mp_hex("a", 64)
+  let peer = mp_hex("b", 64)
+  for own in [true, false] {
+    let world = MemWorld::open("mst-said")
+    let st = world.add(id, "station-a", "w", [(id, "station-a"), (peer, "station-b")])
+    let stop = MemoryStop::new()
+    st.mem = Memory::{ ..st.mem, program: MemoryProgram::new("", "", stop=stop), ask_program: fn(_ : String, _ : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+      if own { stop.say() }
+      Err(MEMORY_STOPPED)
+    } }
+    let lines : Array[String] = []
+    let say = fn(line : String) -> Unit { lines.push(line) }
+    let none = fn(_ : String, _ : String, _ : Int64, _ : base_codec::Json) -> Unit { () }
+    st.mem.look_all_on(clock_now_ms(w), st.levels, host_mesh::PlaneInbox::new(), none, on_err=say)
+    debug_assert(lines.length() == (if own { 0 } else { 1 }), "a look cut short: " + lines.join("; "))
+    lines.clear()
+    st.mem.bring_on(st.levels, peer, "w", none)
+    st.mem.heard_on(st.levels, st.levels.next, Err(MEMORY_STOPPED), false, none, fn() -> Unit { () }, on_err=say)
+    debug_assert(lines.length() == (if own { 0 } else { 1 }), "an exchange cut short: " + lines.join("; "))
+    world.close()
+  }
+}

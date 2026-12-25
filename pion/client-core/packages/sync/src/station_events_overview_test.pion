@@ -36,10 +36,12 @@ test "station events: overview-patch sets and drops fields of the overview held;
     sql::SqlResult::Ok(n) => station_events_overview_must(n == 0, "nothing patched")
     sql::SqlResult::Err(e) => station_events_overview_must(false, "batch: " + e.to_string())
   }
+  let _ = rt.run_ready()
   station_events_overview_must(ov_doc(sim, station) == "none", "nothing invented")
   station_events_overview_must(st.seen == ["GET /overview"], "read whole once: " + st.seen.length().to_string())
   // another patch while that read is out: no second read (what it brings answers both)
   let _ = core.events.apply_sse_batch([wire::Event::{ id: Some("e1b"), name: "overview-patch", data: "{\"set\":{\"name\":\"Mac2\"}}" }])
+  let _ = rt.run_ready()
   station_events_overview_must(st.seen.length() == 1, "one read at a time: " + st.seen.length().to_string())
   let _ = core.drain_frame()
   st.answer(200, "{\"name\":\"Mac\",\"counts\":{\"running\":1},\"updates\":[]}")
@@ -58,6 +60,7 @@ test "station events: overview-patch sets and drops fields of the overview held;
   // (let go of by a statement, as every write of what is kept goes: the overview last written no longer stands)
   let _ = core.db.run(store::sql_station_doc_delete(), params=[base_codec::json_str(station), base_codec::json_str("overview")])
   let _ = core.events.apply_sse_batch([wire::Event::{ id: Some("e3"), name: "overview-patch", data: "{\"set\":{\"name\":\"X\"}}" }])
+  let _ = rt.run_ready()
   station_events_overview_must(st.seen.length() == 2, "read again")
   let _ = core.auth.bump_workspace(OPS_WS)
   st.answer(200, "{\"name\":\"late\"}")
@@ -106,6 +109,7 @@ test "overview: an in-flight whole read keeps ordered top-level sets and deletio
   let address = OPS_WS + "/st1"
   let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: "{\"name\":\"st\",\"profiles\":[],\"counts\":{\"running\":0},\"interrupted\":{\"count\":1}}" }])
   core.events.read_overview_again()
+  let _ = rt.run_ready()
   let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview-patch", data: "{\"set\":{\"counts\":{\"running\":2},\"processes\":[{\"rssMb\":180}],\"interrupted\":{\"count\":3}}}" }])
   let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview-patch", data: "{\"set\":{\"counts\":{\"running\":1},\"processes\":[{\"rssMb\":240}],\"disk\":null},\"del\":[\"interrupted\"]}" }])
   sr_answer(st, "GET /overview", 200, "{\"name\":\"st\",\"profiles\":[],\"counts\":{\"running\":0},\"interrupted\":{\"count\":1},\"disk\":{\"freeBytes\":50000}}")
@@ -123,7 +127,7 @@ test "overview: a patch refreshes profile pace only when it sets or deletes prof
   let core = ops_core(rt, sim, st)
   dt_put_workspace(core)
   let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: "{\"profiles\":[{\"id\":\"p1\"}],\"counts\":{\"running\":0}}" }])
-  let _ = sr_sub(core, 1, "profilePace", sr_station_more())
+  let _ = sr_sub(core, 1, "profilesOverview", "\"scope\":\"" + OPS_WS + "\"")
   let _ = rt.run_ready()
   sr_answer(st, "GET /profiles/pace", 200, "{\"rev\":\"p1\",\"nowAt\":0,\"profiles\":{}}")
   let _ = rt.run_ready()
@@ -158,12 +162,14 @@ test "overview: transport and server failures back off, replay patches and prese
   let station = OPS_WS + "/st1"
   let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview-patch", data: "{\"set\":{\"name\":\"first\"}}" }])
   core.events.read_overview_again()
+  let _ = rt.run_ready()
   station_events_overview_must(st.seen.length() == 1, "the reread waits for the active request")
   st.fail("network changed")
   station_events_overview_must(core.events.overview_refused.is_none(), "transport failure is not a refusal")
   rt.advance(read_retry_ms() - 1)
   station_events_overview_must(st.seen.length() == 1, "no overview retry before the first backoff")
   rt.advance(1)
+  let _ = rt.run_ready()
   station_events_overview_must(st.seen.length() == 2, "transport error schedules an overview retry")
   st.answer(503, "{}")
   station_events_overview_must(core.events.overview_refused.is_none(), "HTTP 503 is not an overview refusal during backoff")
@@ -171,12 +177,118 @@ test "overview: transport and server failures back off, replay patches and prese
   rt.advance(retry_after_ms(1) - 1)
   station_events_overview_must(st.seen.length() == 2, "patches during backoff don't start parallel reads")
   rt.advance(1)
+  let _ = rt.run_ready()
   station_events_overview_must(st.seen.length() == 3, "HTTP 503 schedules the second retry")
   st.answer(200, "{\"name\":\"reply\"}")
+  let _ = rt.run_ready()
   station_events_overview_must(ov_doc(sim, station).contains("newer patch"), "retry preserves patches told while waiting")
   station_events_overview_must(st.seen.length() == 4, "a preexisting explicit reread remains owed")
   st.answer(403, "{\"error\":\"denied\"}")
   rt.advance(retry_after_ms(2))
   station_events_overview_must(st.seen.length() == 4, "a 4xx stops the overview read")
   station_events_overview_must(core.events.overview_refused.is_some(), "a 4xx is shown as a refusal")
+}
+
+/// A station whose requests wait as the mesh's do (`MeshStationTransport`'s hedged head: `effect::Deferred::wait_k`,
+/// which takes the task it is asked on as its own): each held until `answer`.
+struct ParkedStation {
+  seen : Array[String]
+  held : Array[effect::Deferred[HttpReply]]
+  mut next : Int
+  // how many of its waits were interrupted (a read let go of: the stream stopped, paused or reset)
+  mut interrupted : Int
+}
+
+fn ParkedStation::transport(self : ParkedStation) -> StationTransport {
+  StationTransport::{
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      self.seen.push(m + " " + p)
+      let d : effect::Deferred[HttpReply] = effect::Deferred::new()
+      self.held.push(d)
+      d.wait_k(fn(ex : effect::Exit[HttpReply]) -> Unit {
+        if ex is effect::Exit::Interrupted {
+          self.interrupted += 1
+        }
+        k(ex)
+      })
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+}
+
+fn ParkedStation::answer(self : ParkedStation, body : String) -> Unit {
+  let d = self.held[self.next]
+  self.next += 1
+  let _ = d.succeed(HttpReply::{ status: 200, headers: [], body: body.to_bytes() })
+}
+
+fn parked_core(rt : effect::Runtime, sim_db : SimAccountDb, st : ParkedStation) -> ClientCore {
+  let db = match sql::Sql::open(sim_db.sh, "acct-parked") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let core = ClientCore::new(OPS_WS, OPS_WS + "/st1", rt, db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  core
+}
+
+test "overview: its read is answered asked from a task that ends at once or waits on something else (as the mesh waits)" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let st = ParkedStation::{ seen: [], held: [], next: 0, interrupted: 0 }
+  let core = parked_core(rt, sim, st)
+  let station = OPS_WS + "/st1"
+  // asked from a task that ends as it asks (`overview-missed`, the moving gate's)
+  let _ = rt.fork_quiet_named("asks and ends", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    core.events.read_overview_again()
+    done(effect::Exit::Succeeded(()))
+  })
+  let _ = rt.run_ready()
+  station_events_overview_must(st.seen == ["GET /overview"], "asked: " + st.seen.length().to_string())
+  st.answer("{\"name\":\"first\"}")
+  let _ = rt.run_ready()
+  station_events_overview_must(ov_doc(sim, station) == "{\"name\":\"first\"}", "answered and kept: " + ov_doc(sim, station))
+  // asked from a task that goes on to wait on something else (the stream's, as its batch is applied and it reads on)
+  let stream_waits : effect::Deferred[Unit] = effect::Deferred::new()
+  let _ = core.db.run(store::sql_station_doc_delete(), params=[base_codec::json_str(station), base_codec::json_str("overview")])
+  let _ = rt.fork_quiet_named("stream", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    let _ = core.events.apply_sse_batch([wire::Event::{ id: Some("p1"), name: "overview-patch", data: "{\"set\":{\"name\":\"x\"}}" }])
+    stream_waits.wait_k(done)
+  })
+  let _ = rt.run_ready()
+  station_events_overview_must(st.seen.length() == 2, "read whole for a patch with none held: " + st.seen.length().to_string())
+  st.answer("{\"name\":\"second\"}")
+  let _ = rt.run_ready()
+  station_events_overview_must(ov_doc(sim, station).contains("second"), "answered while the stream waits on: " + ov_doc(sim, station))
+  let _ = stream_waits.succeed(())
+  let _ = rt.run_ready()
+  // and a read let go of as the stream stops: what it waited on goes with it
+  core.events.read_overview_again()
+  let _ = rt.run_ready()
+  station_events_overview_must(st.seen.length() == 3, "asked again")
+  // paused for its admission: the read out let go of, its wait interrupted
+  core.events.pause_for_admission()
+  let _ = rt.run_ready()
+  station_events_overview_must(st.interrupted == 1 && core.events.overview_fetch.is_none(), "a pause interrupts the read: " + st.interrupted.to_string())
+  // reset: the same
+  core.events.paused_for_admission = false
+  core.events.read_overview_again()
+  let _ = rt.run_ready()
+  station_events_overview_must(st.seen.length() == 4, "asked after the pause")
+  core.events.reset_state(clear_disk=false)
+  let _ = rt.run_ready()
+  station_events_overview_must(st.interrupted == 2 && core.events.overview_fetch.is_none(), "a reset interrupts the read: " + st.interrupted.to_string())
+  // stopped: the same, and nothing kept of what it would have said
+  core.events.read_overview_again()
+  let _ = rt.run_ready()
+  station_events_overview_must(st.seen.length() == 5, "asked after the reset")
+  core.events.stop()
+  let _ = rt.run_ready()
+  station_events_overview_must(st.interrupted == 3, "a stop interrupts the read: " + st.interrupted.to_string())
+  st.next = 4
+  st.answer("{\"name\":\"after stop\"}")
+  let _ = rt.run_ready()
+  station_events_overview_must(!ov_doc(sim, station).contains("after stop"), "nothing kept of a read the stop let go of")
 }

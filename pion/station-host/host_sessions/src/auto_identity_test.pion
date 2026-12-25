@@ -1,0 +1,729 @@
+// Deterministic unit tests for FB-228: automatic platform-to-member identity binding
+// (`auto_identity.pion`, `starter_email.pion`, `remote_meta.pion`, `connects_door.pion`, `readops_core::is_mine`).
+
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn ai_make_dir(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/sf-auto-id-" + tag + "-" + host_shim::wall_ms().to_string() + "-" + station_sys::random_hex(4).unwrap_or("x")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  dir
+}
+
+fn ai_open_db(dir : String) -> sql_db::Db {
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  store.db
+}
+
+fn ai_write_cloud_and_seen(dir : String, ws : String, seen_json : String, revocations_json~ : String = "[]") -> Unit {
+  let cloud = "{\"station\":\"st-test\",\"workspace\":\"" + ws + "\",\"workspace_name\":\"TestWS\",\"peers\":[],\"revocations\":" + revocations_json + "}"
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", cloud.to_bytes(), mode=384), "cloud.json")
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/seen-devices.json", seen_json.to_bytes(), mode=384), "seen-devices.json")
+}
+
+fn ai_identities_for(db : sql_db::Db, viewer : String) -> Array[String] {
+  let out : Array[String] = []
+  match db.all("SELECT slack_user FROM identities WHERE viewer = ?1 ORDER BY at, slack_user", [base_codec::json_str(viewer)]) {
+    Ok(rows) => {
+      for r in rows { out.push(text_column(r, "slack_user")) }
+    }
+    Err(e) => panic(e.message)
+  }
+  out
+}
+
+fn ai_viewer_json(viewer_email : String, ws : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("email", base_codec::json_str(viewer_email)),
+    ("workspace", base_codec::json_str(ws)),
+    ("home", base_codec::json_bool(true)),
+  ])
+}
+
+fn ai_read_json(db : sql_db::Db, dir : String, op : String, fields : Array[(String, base_codec::Json)]) -> base_codec::Json {
+  let rep = answer_read_at_with_cancel_for_test(db, dir, Map::new(), "en", op, fields, 2000L, host_runtime::CancelToken::new())
+  debug_assert(rep.status == 200, op + " status=" + rep.status.to_string() + " body=" + rep.body)
+  match base_codec::json_parse(rep.body) {
+    Ok(v) => v
+    Err(e) => panic(op + " parse failed: " + e)
+  }
+}
+
+fn ai_drain_resolved(box : host_runtime::Mailbox[Request]) -> Option[PlatformIdentityResolved] {
+  while true {
+    match box.receive() {
+      Some(Request::PlatformIdentityResolved(ev)) => return Some(ev)
+      Some(_) => ()
+      None => return None
+    }
+  }
+  None
+}
+
+fn ai_viewer_chat_mine(db : sql_db::Db, dir : String, viewer_email : String, ws : String, session_key : String) -> Bool {
+  let words = base_codec::json_obj([
+    ("untitled", base_codec::json_str("Untitled")),
+    ("directMessage", base_codec::json_str("DM")),
+  ])
+  let body = ai_read_json(db, dir, "chats", [
+    ("viewer", ai_viewer_json(viewer_email, ws)),
+    ("words", words),
+    ("archived", base_codec::json_bool(false)),
+  ])
+  let rows = match body {
+    Arr(rs) => rs
+    Obj(_) => match base_codec::json_get(body, "chats") {
+      Some(Arr(rs)) => rs
+      _ => panic("expected array or {chats} from chats: " + base_codec::json_stringify(body))
+    }
+    _ => panic("expected array from chats")
+  }
+  for r in rows {
+    if field(r, "id") == session_key || field(r, "key") == session_key {
+      return match base_codec::json_get(r, "mine") { Some(Bool(b)) => b; _ => false }
+    }
+  }
+  panic("session not found in chats: " + session_key + " body=" + base_codec::json_stringify(body))
+}
+
+test "fb228: Feishu and Slack verified workspace member emails auto-bind identities and mark chats mine across viewerrows, chatmarks, and threadviews" (w : World) {
+  station_sys::set_world(w)
+  let dir = ai_make_dir("feishu-slack")
+  let db = ai_open_db(dir)
+  let ws = "ws-test-1"
+  ai_write_cloud_and_seen(
+    dir,
+    ws,
+    "[{\"workspace\":\"ws-test-1\",\"sub\":\"sub-alice\",\"email\":\"alice@example.com\",\"role\":\"member\",\"last_seen\":1000},{\"workspace\":\"ws-test-1\",\"sub\":\"sub-bob\",\"email\":\"bob@example.com\",\"role\":\"member\",\"last_seen\":1000}]",
+  )
+  let cfg_text = "{\"connects\":[{\"id\":\"fs1\",\"kind\":\"feishu\",\"workspace\":\"ws-test-1\"},{\"id\":\"sl1\",\"kind\":\"slack\",\"workspace\":\"ws-test-1\",\"slack\":{\"team\":{\"id\":\"T1\",\"name\":\"Team\"}}}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_text.to_bytes(), mode=384), "config.json")
+
+  // Seed one Feishu thread (`slack:fs1:ou_test_alice`) and one Slack thread (`slack:sl1:U_TEST_BOB`).
+  debug_assert(db.exec(
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, ws, token, created_by, created_at, last_active_at) VALUES " +
+    "('fs1:oc_1:om_1', 'fs1', 'thread', 'claude', 'p1', '/w', 'ws-test-1', 't1', 'slack:fs1:ou_test_alice', 100, 100), " +
+    "('sl1:C1:1.1', 'sl1', 'thread', 'claude', 'p1', '/w', 'ws-test-1', 't2', 'slack:sl1:U_TEST_BOB', 100, 100);" +
+    "INSERT INTO threads(id, surface, channel, thread_ts, created_by, created_at) VALUES " +
+    "(1, 'feishu:fs1', 'oc_1', 'om_1', 'slack:fs1:ou_test_alice', 100), " +
+    "(2, 'slack:T1', 'C1', '1.1', 'slack:sl1:U_TEST_BOB', 100);" +
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES " +
+    "(1, 'fs1:oc_1:om_1', 'fs1', 100), (2, 'sl1:C1:1.1', 'sl1', 100);" +
+    "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES " +
+    "(1, 1, 'message', 'person', 'ou_test_alice', 'hello from feishu', 100), " +
+    "(2, 1, 'message', 'person', 'U_TEST_BOB', 'hello from slack', 100);",
+  ).is_ok(), "seed")
+
+  // Before auto-binding: neither chat is `mine` for its starter.
+  debug_assert(!ai_viewer_chat_mine(db, dir, "alice@example.com", ws, "fs1:oc_1:om_1"), "feishu not mine before bind")
+  debug_assert(!ai_viewer_chat_mine(db, dir, "bob@example.com", ws, "sl1:C1:1.1"), "slack not mine before bind")
+
+  // Simulate Feishu `starter_email_settle` returning Alice's enterprise email (mixed case).
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box = match box_res { Ok(b) => b; Err(e) => panic(e) }
+  let fs_job = StarterEmailJob::{ data: dir, ws, connect: "fs1", kind: "feishu", user: "ou_test_alice", gen: 0L, box }
+  starter_email_settle(fs_job, Some("Alice@Example.com"), 2000L)
+  let req1 = match ai_drain_resolved(box) {
+    Some(ev) => ev
+    None => panic("expected PlatformIdentityResolved from starter_email_settle")
+  }
+  debug_assert(req1.user == "ou_test_alice" && req1.email == "Alice@Example.com", "feishu event payload")
+
+  let events = open_member_events(dir, db, None)
+  let mut published = 0
+  let pub_fn = fn() -> Unit { published = published + 1 }
+  debug_assert(auto_bind_platform_identity(w, db, dir, events, req1.ws, req1.user, req1.email, 2000L, pub_fn), "feishu auto-bind inserts")
+  debug_assert(published == 1, "publish triggered on new auto-bind")
+  debug_assert(ai_identities_for(db, "alice@example.com") == ["ou_test_alice"], "alice identity inserted")
+  // Idempotent on repeat: no duplicate publish.
+  debug_assert(!auto_bind_platform_identity(w, db, dir, events, req1.ws, req1.user, req1.email, 2001L, pub_fn), "idempotent")
+  debug_assert(published == 1, "no redundant publish")
+
+  // Simulate Slack `starter_email_settle` returning Bob's profile.email.
+  let sl_job = StarterEmailJob::{ data: dir, ws, connect: "sl1", kind: "slack", user: "U_TEST_BOB", gen: 0L, box }
+  starter_email_settle(sl_job, Some("bob@example.com"), 2000L)
+  let req2 = match ai_drain_resolved(box) {
+    Some(ev) => ev
+    None => panic("expected PlatformIdentityResolved for slack")
+  }
+  debug_assert(auto_bind_platform_identity(w, db, dir, events, req2.ws, req2.user, req2.email, 2000L, pub_fn), "slack auto-bind inserts")
+  debug_assert(ai_identities_for(db, "bob@example.com") == ["U_TEST_BOB"], "bob identity inserted")
+
+  // After auto-binding: viewerrows marks both chats `mine: true`!
+  debug_assert(ai_viewer_chat_mine(db, dir, "alice@example.com", ws, "fs1:oc_1:om_1"), "feishu mine after bind")
+  debug_assert(!ai_viewer_chat_mine(db, dir, "bob@example.com", ws, "fs1:oc_1:om_1"), "feishu not bob's")
+  debug_assert(ai_viewer_chat_mine(db, dir, "bob@example.com", ws, "sl1:C1:1.1"), "slack mine after bind")
+
+  // chatMarks includes `ou_test_alice` in `selves`.
+  let marks = ai_read_json(db, dir, "chatMarks", [
+    ("viewer", ai_viewer_json("alice@example.com", ws)),
+    ("keys", base_codec::json_arr([base_codec::json_str("fs1:oc_1:om_1")])),
+    ("ownOnly", base_codec::json_bool(true)),
+  ])
+  debug_assert(base_codec::json_stringify(prop(marks, "selves")) == "[\"ou_test_alice\"]", "chatMarks selves has ou_test_alice: " + base_codec::json_stringify(marks))
+
+  // threads excludes Alice's own Feishu message from unread count.
+  let tv = ai_read_json(db, dir, "threads", [
+    ("viewer", ai_viewer_json("alice@example.com", ws)),
+  ])
+  let tv_rows = match tv {
+    Arr(items) => items
+    Obj(_) => match base_codec::json_get(tv, "threads") { Some(Arr(items)) => items; _ => [] }
+    _ => []
+  }
+  let mut found_fs_thread = false
+  for item in tv_rows {
+    if field(item, "channel") == "oc_1" {
+      found_fs_thread = true
+      let unread = match base_codec::json_get(item, "unread") { Some(Num(n, _)) => n; _ => -1.0 }
+      debug_assert(unread == 0.0, "own feishu message not unread")
+    }
+  }
+  debug_assert(found_fs_thread, "feishu thread returned by threads: " + base_codec::json_stringify(tv))
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb228: non-member, empty, other-workspace, and revoked member emails are never auto-bound" (w : World) {
+  station_sys::set_world(w)
+  let dir = ai_make_dir("anti-spoof")
+  let db = ai_open_db(dir)
+  let ws = "ws-test-sec"
+  ai_write_cloud_and_seen(
+    dir,
+    ws,
+    "[{\"workspace\":\"ws-test-sec\",\"sub\":\"sub-alice\",\"email\":\"alice@example.com\",\"role\":\"member\",\"last_seen\":5000}," +
+    "{\"workspace\":\"ws-test-sec\",\"sub\":\"sub-revoked\",\"email\":\"revoked@example.com\",\"role\":\"member\",\"last_seen\":5000}," +
+    "{\"workspace\":\"ws-other\",\"sub\":\"sub-outsider\",\"email\":\"outsider@example.com\",\"role\":\"member\",\"last_seen\":5000}]",
+    revocations_json="[{\"kind\":\"sub\",\"id\":\"sub-revoked\",\"at\":10}]",
+  )
+  let events = open_member_events(dir, db, None)
+  let mut published = 0
+  let pub_fn = fn() -> Unit { published = published + 1 }
+
+  // Non-member email.
+  debug_assert(!auto_bind_platform_identity(w, db, dir, events, ws, "ou_test_stranger", "stranger@example.com", 10000L, pub_fn), "stranger rejected")
+  // Empty / malformed email.
+  debug_assert(!auto_bind_platform_identity(w, db, dir, events, ws, "ou_test_empty", "", 10000L, pub_fn), "empty email rejected")
+  debug_assert(!auto_bind_platform_identity(w, db, dir, events, ws, "ou_test_bad", "not-an-email", 10000L, pub_fn), "bad email rejected")
+  // Member of a different workspace only.
+  debug_assert(!auto_bind_platform_identity(w, db, dir, events, ws, "ou_test_other", "outsider@example.com", 10000L, pub_fn), "other-ws member rejected")
+  // Revoked member (`seen_ms / 1000 == 5 <= rev.at == 10`).
+  debug_assert(!auto_bind_platform_identity(w, db, dir, events, ws, "ou_test_rev", "revoked@example.com", 10000L, pub_fn), "revoked member rejected")
+  // Plugin external user ID is never bound.
+  debug_assert(!auto_bind_platform_identity(w, db, dir, events, ws, "plugin:p1:u1", "alice@example.com", 10000L, pub_fn), "plugin external user rejected")
+  debug_assert(published == 0, "no publish on rejections")
+
+  // Valid current member succeeds.
+  debug_assert(auto_bind_platform_identity(w, db, dir, events, ws, "ou_test_alice", "alice@example.com", 10000L, pub_fn), "valid member accepted")
+  debug_assert(ai_identities_for(db, "alice@example.com") == ["ou_test_alice"], "only valid member stored")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb228: explicit DELETE opt-out suppresses auto-bind until manual PUT restores it, and corrupt opt-out fails closed" (w : World) {
+  station_sys::set_world(w)
+  let dir = ai_make_dir("optout")
+  let db = ai_open_db(dir)
+  let ws = "ws-test-opt"
+  ai_write_cloud_and_seen(
+    dir,
+    ws,
+    "[{\"workspace\":\"ws-test-opt\",\"sub\":\"sub-alice\",\"email\":\"alice@example.com\",\"role\":\"member\",\"last_seen\":1000}]",
+  )
+  let events = open_member_events(dir, db, None)
+  let pub_fn = fn() -> Unit { () }
+
+  // 1. Auto-bind succeeds initially.
+  debug_assert(auto_bind_platform_identity(w, db, dir, events, ws, "ou_test_alice", "alice@example.com", 2000L, pub_fn), "initial bind")
+  debug_assert(ai_identities_for(db, "alice@example.com") == ["ou_test_alice"], "bound")
+
+  // 2. User explicitly unbinds (`DELETE /me/slack/ou_test_alice` path): deletes row + records opt-out.
+  debug_assert(db.run("DELETE FROM identities WHERE lower(viewer) = lower(?1) AND slack_user = ?2", [base_codec::json_str("alice@example.com"), base_codec::json_str("ou_test_alice")]).is_ok(), "delete row")
+  debug_assert(identity_optout_add(dir, "alice@example.com", "ou_test_alice").is_ok(), "add optout")
+  debug_assert(identity_optout_has(dir, "Alice@Example.com", "ou_test_alice"), "optout case-insensitive")
+
+  // 3. Subsequent auto-bind MUST skip.
+  debug_assert(!auto_bind_platform_identity(w, db, dir, events, ws, "ou_test_alice", "alice@example.com", 3000L, pub_fn), "optout blocks auto-bind")
+  debug_assert(ai_identities_for(db, "alice@example.com").length() == 0, "remains unbound")
+
+  // 4. User manually re-binds (`PUT /me/slack/ou_test_alice`): clears opt-out.
+  debug_assert(identity_optout_remove(dir, "alice@example.com", "ou_test_alice").is_ok(), "remove optout")
+  debug_assert(!identity_optout_has(dir, "alice@example.com", "ou_test_alice"), "optout cleared")
+  debug_assert(auto_bind_platform_identity(w, db, dir, events, ws, "ou_test_alice", "alice@example.com", 4000L, pub_fn), "auto-bind allowed again after opt-out cleared")
+  debug_assert(ai_identities_for(db, "alice@example.com") == ["ou_test_alice"], "rebound")
+
+  // 5. Corrupt opt-out file fails closed without overwriting.
+  debug_assert(station_sys::write_file_atomic(dir + "/identities-optout.json", "{not-json".to_bytes(), mode=384), "corrupt optout")
+  debug_assert(identity_optout_has(dir, "alice@example.com", "ou_test_other"), "corrupt fails closed")
+  debug_assert(!auto_bind_platform_identity(w, db, dir, events, ws, "ou_test_other", "alice@example.com", 5000L, pub_fn), "auto-bind skipped on corrupt optout")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb228: historical Feishu threads (slack:<connect>:ou_... and legacy bare ou_...) backfill via WaitPool and appear as mine" (w : World) {
+  station_sys::set_world(w)
+  let dir = ai_make_dir("backfill")
+  let db = ai_open_db(dir)
+  let ws = "ws-test-hist"
+  ai_write_cloud_and_seen(
+    dir,
+    ws,
+    "[{\"workspace\":\"ws-test-hist\",\"sub\":\"sub-alice\",\"email\":\"alice@example.com\",\"role\":\"member\",\"last_seen\":1000}," +
+    "{\"workspace\":\"ws-test-hist\",\"sub\":\"sub-carol\",\"email\":\"carol@example.com\",\"role\":\"member\",\"last_seen\":1000}]",
+  )
+  let cfg_text = "{\"connects\":[{\"id\":\"fs_hist\",\"kind\":\"feishu\",\"workspace\":\"ws-test-hist\"}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_text.to_bytes(), mode=384), "config.json")
+
+  // Seed historical sessions:
+  // 1) Modern prefixed `slack:fs_hist:ou_hist_alice`
+  // 2) Legacy 0.1.16820 bare `ou_hist_carol`
+  debug_assert(db.exec(
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, ws, token, created_by, created_at, last_active_at) VALUES " +
+    "('fs_hist:oc_1:om_1', 'fs_hist', 'thread', 'claude', 'p1', '/w', 'ws-test-hist', 'th1', 'slack:fs_hist:ou_hist_alice', 100, 200), " +
+    "('fs_hist:oc_2:om_2', 'fs_hist', 'thread', 'claude', 'p1', '/w', 'ws-test-hist', 'th2', 'ou_hist_carol', 100, 150);" +
+    "INSERT INTO threads(id, surface, channel, thread_ts, created_by, created_at) VALUES " +
+    "(1, 'feishu:fs_hist', 'oc_1', 'om_1', 'slack:fs_hist:ou_hist_alice', 100), " +
+    "(2, 'feishu:fs_hist', 'oc_2', 'om_2', 'ou_hist_carol', 100);" +
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES " +
+    "(1, 'fs_hist:oc_1:om_1', 'fs_hist', 100), (2, 'fs_hist:oc_2:om_2', 'fs_hist', 100);",
+  ).is_ok(), "seed historical")
+
+  // Before backfill: neither historical chat is `mine`.
+  debug_assert(!ai_viewer_chat_mine(db, dir, "alice@example.com", ws, "fs_hist:oc_1:om_1"), "prefixed not mine before backfill")
+  debug_assert(!ai_viewer_chat_mine(db, dir, "carol@example.com", ws, "fs_hist:oc_2:om_2"), "legacy bare not mine before backfill")
+
+  let owner = wt_test_owner(dir)
+  let pool = WaitPool::new(1, 16)
+  remote_meta_bind_runtime(dir, pool, None)
+  let events = open_member_events(dir, db, None)
+  let pub_fn = fn() -> Unit { () }
+
+  let queued = backfill_platform_identities(w, db, dir, owner, events, 2000L, pub_fn)
+  debug_assert(queued == 2, "both prefixed and legacy bare historical users queued: " + queued.to_string())
+
+  // Drain the two queued StarterEmail jobs and settle them with verified Feishu emails.
+  let mut settled = 0
+  while true {
+    match se_take_job(pool) {
+      Some(job) => {
+        if job.user == "ou_hist_alice" {
+          starter_email_settle(job, Some("alice@example.com"), 2000L)
+        } else if job.user == "ou_hist_carol" {
+          starter_email_settle(job, Some("carol@example.com"), 2000L)
+        }
+        settled = settled + 1
+      }
+      None => break
+    }
+  }
+  debug_assert(settled == 2, "two jobs settled")
+
+  // Drain actor mailbox `PlatformIdentityResolved` messages.
+  let mut applied = 0
+  while true {
+    match owner.box.receive() {
+      Some(Request::PlatformIdentityResolved(ev)) => {
+        if auto_bind_platform_identity(w, db, dir, events, ev.ws, ev.user, ev.email, 2000L, pub_fn) {
+          applied = applied + 1
+        }
+      }
+      Some(_) => ()
+      None => break
+    }
+  }
+  debug_assert(applied == 2, "both historical users auto-bound: " + applied.to_string())
+
+  // Both modern prefixed and legacy bare Feishu chats now appear as `mine: true`!
+  debug_assert(ai_viewer_chat_mine(db, dir, "alice@example.com", ws, "fs_hist:oc_1:om_1"), "prefixed feishu chat mine after backfill")
+  debug_assert(ai_viewer_chat_mine(db, dir, "carol@example.com", ws, "fs_hist:oc_2:om_2"), "legacy bare feishu chat mine after backfill")
+
+  remote_meta_unbind_runtime(dir)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb228: remote_meta userEmail lookup emits PlatformIdentityResolved for @hub connects and auto-binds identity" (w : World) {
+  station_sys::set_world(w)
+  let dir = ai_make_dir("remote-hub")
+  let db = ai_open_db(dir)
+  let ws = "ws-test-hub"
+  ai_write_cloud_and_seen(
+    dir,
+    ws,
+    "[{\"workspace\":\"ws-test-hub\",\"sub\":\"sub-alice\",\"email\":\"alice@example.com\",\"role\":\"member\",\"last_seen\":1000}]",
+  )
+  let routes_json = "{\"fs_hub@hub\":{\"station\":\"@hub\",\"described\":{\"workspace\":\"ws-test-hub\",\"kind\":\"feishu\"}}}"
+  debug_assert(station_sys::write_file_atomic(dir + "/remote-connects.json", routes_json.to_bytes(), mode=384), "remote-connects.json")
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box = match box_res { Ok(b) => b; Err(e) => panic(e) }
+  let job = RemoteMetaLookupJob::{
+    stop: host_runtime::CancelToken::new(),
+    plane: None,
+    data: dir,
+    ws,
+    connect: "fs_hub@hub",
+    op: "userEmail",
+    arg: "ou_hub_alice",
+    gen: 0L,
+    box,
+  }
+  run_remote_meta_lookup_job_with(job, fn(_st : String, _req : base_codec::Json) -> Result[base_codec::Json, String] {
+    Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("result", base_codec::json_str("alice@example.com"))]))
+  }, 2000L)
+  let req = match ai_drain_resolved(box) {
+    Some(ev) => ev
+    None => panic("expected PlatformIdentityResolved from remote_meta userEmail lookup")
+  }
+  debug_assert(req.ws == ws && req.connect == "fs_hub@hub" && req.user == "ou_hub_alice" && req.email == "alice@example.com", "hub event payload")
+  let events = open_member_events(dir, db, None)
+  let pub_fn = fn() -> Unit { () }
+  debug_assert(auto_bind_platform_identity(w, db, dir, events, req.ws, req.user, req.email, 2000L, pub_fn), "hub auto-bind")
+  debug_assert(ai_identities_for(db, "alice@example.com") == ["ou_hub_alice"], "hub bare id stored")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb228: mixed-case member email binds canonically and resolves across chats, chatMarks, threads, and overview slackUsers" (w : World) {
+  station_sys::set_world(w)
+  let dir = ai_make_dir("mixed-case")
+  let db = ai_open_db(dir)
+  let ws = "ws-test-mixed"
+  ai_write_cloud_and_seen(
+    dir,
+    ws,
+    "[{\"workspace\":\"ws-test-mixed\",\"sub\":\"sub-alice\",\"email\":\"Alice@Example.com\",\"role\":\"member\",\"last_seen\":1000}]",
+  )
+  let cfg_text = "{\"connects\":[{\"id\":\"fs_mc\",\"kind\":\"feishu\",\"workspace\":\"ws-test-mixed\"}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_text.to_bytes(), mode=384), "config.json")
+
+  debug_assert(db.exec(
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, ws, token, created_by, created_at, last_active_at) VALUES " +
+    "('fs_mc:oc_1:om_1', 'fs_mc', 'thread', 'claude', 'p1', '/w', 'ws-test-mixed', 'tm1', 'slack:fs_mc:ou_mixed_alice', 100, 100);" +
+    "INSERT INTO threads(id, surface, channel, thread_ts, created_by, created_at) VALUES " +
+    "(1, 'feishu:fs_mc', 'oc_1', 'om_1', 'slack:fs_mc:ou_mixed_alice', 100);" +
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES " +
+    "(1, 'fs_mc:oc_1:om_1', 'fs_mc', 100);" +
+    "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES " +
+    "(1, 1, 'message', 'person', 'ou_mixed_alice', 'hello mixed case', 100);",
+  ).is_ok(), "seed mixed-case")
+
+  // Platform returns lowercase `alice@example.com`, while workspace member roster has `Alice@Example.com`.
+  let events = open_member_events(dir, db, None)
+  let pub_fn = fn() -> Unit { () }
+  debug_assert(auto_bind_platform_identity(w, db, dir, events, ws, "ou_mixed_alice", "alice@example.com", 2000L, pub_fn), "mixed-case bind")
+  // Stored canonically as `Alice@Example.com` from the workspace roster.
+  debug_assert(ai_identities_for(db, "Alice@Example.com") == ["ou_mixed_alice"], "canonical casing stored")
+
+  // Both mixed-case (`Alice@Example.com`) and lowercase (`alice@example.com`) viewers resolve across all read paths.
+  for viewer_email in ["Alice@Example.com", "alice@example.com"] {
+    debug_assert(ai_viewer_chat_mine(db, dir, viewer_email, ws, "fs_mc:oc_1:om_1"), "chats mine for " + viewer_email)
+    let marks = ai_read_json(db, dir, "chatMarks", [
+      ("viewer", ai_viewer_json(viewer_email, ws)),
+      ("keys", base_codec::json_arr([base_codec::json_str("fs_mc:oc_1:om_1")])),
+      ("ownOnly", base_codec::json_bool(true)),
+    ])
+    debug_assert(base_codec::json_stringify(prop(marks, "selves")) == "[\"ou_mixed_alice\"]", "chatMarks selves for " + viewer_email)
+    let tv = ai_read_json(db, dir, "threads", [
+      ("viewer", ai_viewer_json(viewer_email, ws)),
+    ])
+    let tv_rows = match tv {
+      Arr(items) => items
+      Obj(_) => match base_codec::json_get(tv, "threads") { Some(Arr(items)) => items; _ => [] }
+      _ => []
+    }
+    let mut found = false
+    for item in tv_rows {
+      if field(item, "channel") == "oc_1" {
+        found = true
+        let unread = match base_codec::json_get(item, "unread") { Some(Num(n, _)) => n; _ => -1.0 }
+        debug_assert(unread == 0.0, "threads unread=0 for " + viewer_email)
+      }
+    }
+    debug_assert(found, "threads found for " + viewer_email)
+  }
+
+  // Overview `slackUsers` also finds `ou_mixed_alice` case-insensitively.
+  debug_assert(session_counts_worker_step(db) is Ok(true), "session counts ready")
+  let owner = wt_test_owner(dir)
+  for viewer_email in ["Alice@Example.com", "alice@example.com"] {
+    let viewer = host_mesh::Viewer::{
+      managed_by_org: false,
+      org_mode: "",
+      sub: "sub-alice",
+      email: viewer_email,
+      name: "Alice",
+      role: "member",
+      workspace: ws,
+      home: true,
+      device: "d1",
+      lock_base: None,
+      lock_proof: None,
+    }
+    match build_overview_fields(w, db, dir, None, None, owner, viewer=Some(viewer)) {
+      OverviewBuild::Ready(ov) => {
+        debug_assert(base_codec::json_stringify(prop(ov, "slackUsers")) == "[\"ou_mixed_alice\"]", "overview slackUsers for " + viewer_email)
+      }
+      _ => panic("expected OverviewBuild::Ready")
+    }
+  }
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb228: backfill_platform_identities batches multiple cached bindings into a single publish call" (w : World) {
+  station_sys::set_world(w)
+  let dir = ai_make_dir("batch-publish")
+  let db = ai_open_db(dir)
+  let ws = "ws-test-batch"
+  ai_write_cloud_and_seen(
+    dir,
+    ws,
+    "[{\"workspace\":\"ws-test-batch\",\"sub\":\"sub-alice\",\"email\":\"alice@example.com\",\"role\":\"member\",\"last_seen\":1000}," +
+    "{\"workspace\":\"ws-test-batch\",\"sub\":\"sub-bob\",\"email\":\"bob@example.com\",\"role\":\"member\",\"last_seen\":1000}]",
+  )
+  let cfg_text = "{\"connects\":[{\"id\":\"fs_bp\",\"kind\":\"feishu\",\"workspace\":\"ws-test-batch\"}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_text.to_bytes(), mode=384), "config.json")
+
+  debug_assert(db.exec(
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, ws, token, created_by, created_at, last_active_at) VALUES " +
+    "('fs_bp:oc_1:om_1', 'fs_bp', 'thread', 'claude', 'p1', '/w', 'ws-test-batch', 'tb1', 'slack:fs_bp:ou_bp_alice', 100, 200), " +
+    "('fs_bp:oc_2:om_2', 'fs_bp', 'thread', 'claude', 'p1', '/w', 'ws-test-batch', 'tb2', 'slack:fs_bp:ou_bp_bob', 100, 150);" +
+    "INSERT INTO threads(id, surface, channel, thread_ts, created_by, created_at) VALUES " +
+    "(1, 'feishu:fs_bp', 'oc_1', 'om_1', 'slack:fs_bp:ou_bp_alice', 100), " +
+    "(2, 'feishu:fs_bp', 'oc_2', 'om_2', 'slack:fs_bp:ou_bp_bob', 100);" +
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES " +
+    "(1, 'fs_bp:oc_1:om_1', 'fs_bp', 100), (2, 'fs_bp:oc_2:om_2', 'fs_bp', 100);",
+  ).is_ok(), "seed batch")
+
+  // Pre-populate cache for both users.
+  station_store::platform_email_put("fs_bp", "ou_bp_alice", "alice@example.com")
+  station_store::platform_email_put("fs_bp", "ou_bp_bob", "bob@example.com")
+
+  let owner = wt_test_owner(dir)
+  let events = open_member_events(dir, db, None)
+  let mut published = 0
+  let pub_fn = fn() -> Unit { published = published + 1 }
+
+  let count = backfill_platform_identities(w, db, dir, owner, events, 2000L, pub_fn)
+  debug_assert(count == 2, "both cached users bound: " + count.to_string())
+  debug_assert(published == 1, "publish called exactly once for batch: " + published.to_string())
+  debug_assert(ai_identities_for(db, "alice@example.com") == ["ou_bp_alice"], "alice bound")
+  debug_assert(ai_identities_for(db, "bob@example.com") == ["ou_bp_bob"], "bob bound")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+fn ai_explain(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Array[String] {
+  match db.all("EXPLAIN QUERY PLAN " + sql, args) {
+    Ok(rows) => {
+      let out : Array[String] = []
+      for r in rows { out.push(text_column(r, "detail")) }
+      out
+    }
+    Err(e) => panic("ai_explain failed: " + e.message)
+  }
+}
+
+fn ai_has_index_seek_no_scan(plan : Array[String]) -> Bool {
+  let mut saw_seek = false
+  let mut saw_scan = false
+  for d in plan {
+    if d.contains("SEARCH threads USING INDEX sqlite_autoindex_threads_1") { saw_seek = true }
+    if d == "SCAN threads" { saw_scan = true }
+  }
+  saw_seek && !saw_scan
+}
+
+fn ai_has_reverse_tail_scan_only(plan : Array[String]) -> Bool {
+  let mut saw_scan = false
+  for d in plan {
+    if d.contains("SCAN threads") { saw_scan = true }
+    if d.contains("TEMP B-TREE") || d.contains("sqlite_autoindex_threads_1") {
+      return false
+    }
+  }
+  saw_scan
+}
+
+fn ai_thread_ids(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Array[Int64] {
+  match db.all(sql, args) {
+    Ok(rows) => {
+      let out : Array[Int64] = []
+      for r in rows { out.push(int_column(r, "id")) }
+      out
+    }
+    Err(e) => panic("ai_thread_ids failed: " + e.message)
+  }
+}
+
+test "p4c: auto_identity skips 0-platform stations, uses sqlite_autoindex_threads_1 when sparse (<=512), and tail-scans when dense (>512)" (w : World) {
+  station_sys::set_world(w)
+  let dir = ai_make_dir("p4c-plans")
+  let db = ai_open_db(dir)
+  let cfg_empty = "{\"connects\":[]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_empty.to_bytes(), mode=384), "config empty")
+  let ws = "ws-p4c"
+
+  // Seed chat rows, uppercase/boundary non-matches, and hidden/archived rows.
+  let seed0 = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM seq WHERE i < 600) " +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_by,created_at) " +
+      "SELECT i, 'chat', 'CHAT', 'c-' || i, 'lin@example.com', i FROM seq",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_by,created_at) VALUES " +
+      "(601, 'Feishu:upper', 'oc_u', '1', 'ou_u', 601), " +
+      "(602, 'SLACK:upper', 'C_u', '1', 'U_u', 602), " +
+      "(603, 'feishv:bound', 'oc_b', '1', 'ou_b', 603), " +
+      "(604, 'slacl:bound', 'C_b', '1', 'U_b', 604)",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,ws,token,created_by,created_at,last_active_at) " +
+      "VALUES('chat:only', 'chat', 'thread', 'claude', 'p1', '/w', 'ws-p4c', 'tok-0', 'lin@example.com', 1, 1)",
+      [],
+    )?
+    Ok(())
+  })
+  debug_assert(seed0.is_ok(), "seed0")
+
+  // 1) Zero lowercase feishu/slack threads + no platform connect/route -> skips threads & sessions scans completely.
+  debug_assert(select_auto_identity_threads_sql(db) is None, "0 platform rows must skip threads query")
+  let scanned_zero : Array[String] = []
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+    if sql.contains("FROM sessions") || (sql.contains("FROM threads") && !sql.contains("LIMIT 1")) {
+      scanned_zero.push(sql)
+    }
+  }))
+  let zero_users = collect_historical_platform_users(w, db, dir, ws)
+  db.set_query_observer(None)
+  debug_assert(zero_users.length() == 0, "0 platform rows yields 0 users")
+  debug_assert(scanned_zero.length() == 0, "0 platform rows must not scan threads or sessions: " + scanned_zero.join("; "))
+
+  // Verify non-platform connect (comma) without remote_meta routes still skips Step 2 sessions scan.
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[{\"id\":\"cm1\",\"kind\":\"comma\"}]}".to_bytes(), mode=384), "config comma")
+  let scanned_comma : Array[String] = []
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+    if sql.contains("FROM sessions") { scanned_comma.push(sql) }
+  }))
+  let _ = collect_historical_platform_users(w, db, dir, ws)
+  db.set_query_observer(None)
+  debug_assert(scanned_comma.length() == 0, "comma-only station without remote_meta routes must skip sessions scan")
+
+  // Verify configured feishu connect still runs Step 2 even when threads has 0 feishu rows.
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[{\"id\":\"fs_leg\",\"kind\":\"feishu\"}]}".to_bytes(), mode=384), "config feishu")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,ws,token,created_by,created_at,last_active_at) VALUES('fs_leg:oc:om','fs_leg','thread','claude','p1','/w','ws-p4c','tok-leg','ou_leg_step2',2,2)", []).is_ok(), "seed legacy session")
+  let step2_found = collect_historical_platform_users(w, db, dir, ws)
+  debug_assert(step2_found.length() == 1 && step2_found[0].user == "ou_leg_step2", "step 2 still catches feishu connect session with 0 feishu threads")
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_empty.to_bytes(), mode=384), "restore empty config")
+
+  // Verify remote_meta known route also enables Step 2 even with empty config.json connects.
+  remote_meta_note_route(dir, "fs_rt@hub")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,ws,token,created_by,created_at,last_active_at) VALUES('fs_rt:oc:om','fs_rt@hub','thread','claude','p1','/w','ws-p4c','tok-rt','ou_rt_step2',3,3)", []).is_ok(), "seed remote session")
+  let rt_found = collect_historical_platform_users(w, db, dir, ws)
+  debug_assert(rt_found.length() == 1 && rt_found[0].user == "ou_rt_step2", "step 2 runs when remote_meta has known route")
+  remote_meta_unbind_runtime(dir)
+
+  // 2) Sparse feishu only (exact boundary cases: bare, :, @, hidden_at, archived_at).
+  let seed_fs = db.run(
+    "INSERT INTO threads(id,surface,channel,thread_ts,created_by,created_at,hidden_at,archived_at) VALUES " +
+    "(701, 'feishu', 'oc_1', '1', 'ou_1', 701, NULL, NULL), " +
+    "(702, 'feishu:fs1', 'oc_1', '2', 'ou_2', 702, NULL, NULL), " +
+    "(703, 'feishu@ws1', 'oc_1', '3', 'ou_3', 703, NULL, NULL), " +
+    "(704, 'feishu:fs1', 'oc_1', '4', 'ou_h', 704, 999, NULL), " +
+    "(705, 'feishu:fs1', 'oc_1', '5', 'ou_a', 705, NULL, 999)",
+    [],
+  )
+  debug_assert(seed_fs.is_ok(), "seed sparse feishu")
+  let sql_fs = match select_auto_identity_threads_sql(db) {
+    Some(s) => s
+    None => panic("expected sparse feishu sql")
+  }
+  debug_assert(sql_fs == AUTO_IDENTITY_SPARSE_FEISHU_SQL, "must select AUTO_IDENTITY_SPARSE_FEISHU_SQL")
+  let plan_fs = ai_explain(db, sql_fs, [base_codec::json_int(AUTO_IDENTITY_SCAN_LIMIT)])
+  debug_assert(ai_has_index_seek_no_scan(plan_fs), "sparse feishu must seek sqlite_autoindex_threads_1 without SCAN threads: " + plan_fs.join("; "))
+  debug_assert(ai_thread_ids(db, sql_fs, [base_codec::json_int(AUTO_IDENTITY_SCAN_LIMIT)]) == [703L, 702L, 701L], "sparse feishu exact IDs & filters")
+
+  // 3) Sparse both (feishu + slack, both <= 512).
+  let seed_sl = db.run(
+    "INSERT INTO threads(id,surface,channel,thread_ts,created_by,created_at,hidden_at,archived_at) VALUES " +
+    "(710, 'slack', 'C1', '1', 'U_1', 710, NULL, NULL), " +
+    "(711, 'slack:T1', 'C1', '2', 'U_2', 711, NULL, NULL), " +
+    "(712, 'slack@ws1', 'C1', '3', 'U_3', 712, NULL, NULL), " +
+    "(713, 'slack:T1', 'C1', '4', 'U_h', 713, 999, NULL)",
+    [],
+  )
+  debug_assert(seed_sl.is_ok(), "seed sparse slack")
+  let sql_both = match select_auto_identity_threads_sql(db) {
+    Some(s) => s
+    None => panic("expected sparse both sql")
+  }
+  debug_assert(sql_both == AUTO_IDENTITY_SPARSE_BOTH_SQL, "must select AUTO_IDENTITY_SPARSE_BOTH_SQL")
+  let plan_both = ai_explain(db, sql_both, [base_codec::json_int(AUTO_IDENTITY_SCAN_LIMIT)])
+  debug_assert(ai_has_index_seek_no_scan(plan_both), "sparse both must seek sqlite_autoindex_threads_1 without SCAN threads: " + plan_both.join("; "))
+  let ref_sql = "SELECT id, surface, created_by FROM threads WHERE hidden_at IS NULL AND archived_at IS NULL AND (surface IN ('feishu','slack') OR surface LIKE 'feishu:%' OR surface LIKE 'feishu@%' OR surface LIKE 'slack:%' OR surface LIKE 'slack@%') ORDER BY id DESC LIMIT ?1"
+  debug_assert(ai_thread_ids(db, sql_both, [base_codec::json_int(AUTO_IDENTITY_SCAN_LIMIT)]) == [712L, 711L, 710L, 703L, 702L, 701L], "sparse both exact ORDER BY id DESC")
+  debug_assert(ai_thread_ids(db, sql_both, [base_codec::json_int(4)]) == ai_thread_ids(db, ref_sql, [base_codec::json_int(4)]), "sparse both matches reference LIMIT 4")
+
+  // 4) Exact 512 feishu rows stays sparse; 513th row flips to dense tail-scan with no omissions.
+  let seed_512 = db.run(
+    "WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM seq WHERE i < 507) " +
+    "INSERT INTO threads(id,surface,channel,thread_ts,created_by,created_at) " +
+    "SELECT 1000 + i, 'feishu:fs1', 'oc_m', 'm-' || i, 'ou_m', 1000 + i FROM seq",
+    [],
+  )
+  debug_assert(seed_512.is_ok(), "seed to 512 feishu")
+  debug_assert(select_auto_identity_threads_sql(db) == Some(AUTO_IDENTITY_SPARSE_BOTH_SQL), "512 feishu rows stays sparse")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_by,created_at) VALUES(2000, 'feishu:fs1', 'oc_m', 'm-513', 'ou_513', 2000)", []).is_ok(), "seed 513th feishu")
+  let sql_dense = match select_auto_identity_threads_sql(db) {
+    Some(s) => s
+    None => panic("expected dense both sql")
+  }
+  debug_assert(sql_dense == AUTO_IDENTITY_DENSE_BOTH_SQL, "513 feishu rows must select AUTO_IDENTITY_DENSE_BOTH_SQL")
+  // Without ANALYZE (matching production stations), every dense query must reverse-scan `threads` without TEMP B-TREE or secondary index.
+  for dense_sql in [AUTO_IDENTITY_DENSE_FEISHU_SQL, AUTO_IDENTITY_DENSE_SLACK_SQL, AUTO_IDENTITY_DENSE_BOTH_SQL] {
+    let dense_plan = ai_explain(db, dense_sql, [base_codec::json_int(AUTO_IDENTITY_SCAN_LIMIT)])
+    debug_assert(ai_has_reverse_tail_scan_only(dense_plan), "dense query without ANALYZE must SCAN threads without TEMP B-TREE or sqlite_autoindex_threads_1: " + dense_plan.join("; "))
+  }
+  debug_assert(
+    ai_thread_ids(db, sql_dense, [base_codec::json_int(AUTO_IDENTITY_SCAN_LIMIT)]) ==
+    ai_thread_ids(db, ref_sql, [base_codec::json_int(AUTO_IDENTITY_SCAN_LIMIT)]),
+    "dense both matches reference ORDER BY id DESC LIMIT 64",
+  )
+
+  // 5) Dense feishu-only and sparse/dense slack-only paths.
+  debug_assert(db.run("DELETE FROM threads WHERE surface >= 'slack' AND surface < 'slacl'", []).is_ok(), "clear slack")
+  debug_assert(select_auto_identity_threads_sql(db) == Some(AUTO_IDENTITY_DENSE_FEISHU_SQL), "dense feishu-only")
+  debug_assert(db.run("DELETE FROM threads WHERE surface >= 'feishu' AND surface < 'feishv'", []).is_ok(), "clear feishu")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_by,created_at) VALUES(3001, 'slack:T1', 'C1', 's1', 'U_s1', 3001)", []).is_ok(), "seed 1 slack")
+  let sql_sl_sparse = match select_auto_identity_threads_sql(db) {
+    Some(s) => s
+    None => panic("expected sparse slack sql")
+  }
+  debug_assert(sql_sl_sparse == AUTO_IDENTITY_SPARSE_SLACK_SQL, "sparse slack-only")
+  let plan_sl = ai_explain(db, sql_sl_sparse, [base_codec::json_int(AUTO_IDENTITY_SCAN_LIMIT)])
+  debug_assert(ai_has_index_seek_no_scan(plan_sl), "sparse slack must seek sqlite_autoindex_threads_1 without SCAN threads: " + plan_sl.join("; "))
+  debug_assert(db.run(
+    "WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM seq WHERE i < 512) " +
+    "INSERT INTO threads(id,surface,channel,thread_ts,created_by,created_at) " +
+    "SELECT 4000 + i, 'slack:T1', 'C1', 'sd-' || i, 'U_sd', 4000 + i FROM seq",
+    [],
+  ).is_ok(), "seed 513 slack")
+  debug_assert(select_auto_identity_threads_sql(db) == Some(AUTO_IDENTITY_DENSE_SLACK_SQL), "dense slack-only")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

@@ -49,8 +49,61 @@ fn rcb_facts_of(look : base_codec::Json, key : String) -> Option[base_codec::Jso
   }
 }
 
+/// The thread list's last entry of each thread (`THREAD_COUNTS_OF_SQL`) is `thread_state.last_n` where the thread has a
+/// state row and its entries' `MAX(n)` where it has none (its row dropped as entries were deleted): each `MAX(n)`.
+fn rcb_thread_counts_last() -> Result[Int, String] {
+  let db = match sql_db::Db::create(":memory:", wait_ms=250) {
+    Ok(d) => d
+    Err(e) => return Err("thread counts: open failed: " + e.message)
+  }
+  let setup = db.exec(
+    "CREATE TABLE letters (thread INTEGER, n INTEGER, PRIMARY KEY (thread, n));" +
+    "CREATE TABLE entries (thread INTEGER, n INTEGER, PRIMARY KEY (thread, n));" +
+    "CREATE TABLE thread_state (thread INTEGER PRIMARY KEY, last_n INTEGER NOT NULL, letters INTEGER NOT NULL);" +
+    "INSERT INTO entries VALUES (1, 1), (1, 2), (1, 9), (2, 4), (2, 5), (3, 7);" +
+    "INSERT INTO thread_state VALUES (1, 9, 2), (3, 7, 0);" +
+    "INSERT INTO letters VALUES (1, 3);",
+  )
+  match setup {
+    Ok(_) => ()
+    Err(e) => {
+      db.close()
+      return Err("thread counts: setup failed: " + e.message)
+    }
+  }
+  let got = match db.all_ordered(readops_chats::THREAD_COUNTS_OF_SQL, [base_codec::json_str("[1,2,3,4]")]) {
+    Ok(rows) => {
+      let lines : Array[String] = []
+      for i in 0..<rows.length() {
+        lines.push(sql_db::stringify_json(base_codec::json_obj(rows[i])))
+      }
+      lines
+    }
+    Err(e) => {
+      db.close()
+      return Err("thread counts: read failed: " + e.message)
+    }
+  }
+  db.close()
+  let want = [
+    "{\"zq_thread\":1,\"letters_last\":3,\"entries_last\":9,\"state_letters\":2}",
+    "{\"zq_thread\":2,\"letters_last\":null,\"entries_last\":5,\"state_letters\":null}",
+    "{\"zq_thread\":3,\"letters_last\":null,\"entries_last\":7,\"state_letters\":0}",
+    "{\"zq_thread\":4,\"letters_last\":null,\"entries_last\":null,\"state_letters\":null}",
+  ]
+  if got.length() != want.length() {
+    return Err("thread counts: " + got.length().to_string() + " rows, not 4")
+  }
+  for i in 0..<want.length() {
+    if got[i] != want[i] {
+      return Err("thread counts: got " + got[i] + " want " + want[i])
+    }
+  }
+  Ok(1)
+}
+
 pub fn rcb_batch_boundaries(db : sql_db::Db, client : builders_core::ShellClient, temp_dir : String) -> Result[Int, String] {
-  let mut passed = 0
+  let mut passed = rcb_thread_counts_last()?
   // The thread list, the edits' merge not ready (no entries_edits: each thread's said and first text read alone),
   // then ready (read for every thread at once): the same answer.
   let alone = match readops_chats::thread_list(db) {
@@ -151,6 +204,7 @@ pub fn rcb_batch_boundaries(db : sql_db::Db, client : builders_core::ShellClient
     Err(e) => return Err("archive all failed: " + e.message)
   }
   let known = readops_core::Known::of(
+    db,
     client,
     temp_dir,
     "/",

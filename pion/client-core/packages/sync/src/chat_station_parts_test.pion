@@ -62,3 +62,32 @@ test "chat list station reads follow first listing, overview writes, direct writ
   ts_must(!core.chats_listed(st) && running() == -1, "a new database has no old station")
   s.dispose()
 }
+
+test "absent chat parts last one trusted generation and a refused read stays retryable" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, s, "absent-parts")
+  let st = CF_WS + "/maple"
+  let brief = cf_brief(st, "Maple")
+  let memo = core.overview_cache.station_rows
+  let read = fn() -> Int { core.chat_station_parts([brief]).length() }
+  s.refuse.set("sql.all", "refused")
+  ts_must(read() == 0 && !memo.chat_parts_absent.contains(st), "no negative entry on error")
+  s.refuse.remove("sql.all")
+  ts_must(read() == 0 && memo.chat_parts_absent.contains(st), "absence confirmed")
+  let at = s.ran.length()
+  ts_must(read() == 0 && core.chat_row_part(st).is_none() && s.ran.length() == at, "no second probe")
+  for kind in ["memory\nlastSeen", "usage"] {
+    let before = core.db.table_generation("station")
+    ts_must(store::upsert_station_doc(core.db, st, kind, "1", confirmed=Some(1L)) is sql::SqlResult::Ok(_), "save unrelated document")
+    let after = s.ran.length()
+    ts_must(core.db.table_generation("station") > before && read() == 0 && memo.chat_parts_absent.contains(st) && s.ran.length() == after, "unrelated write keeps absence")
+  }
+  ts_must(core.db.run("INSERT INTO station_part(address,part,part_rev) VALUES (?, '{\"running\":1}',0)", params=[base_codec::json_str(st)]) is sql::SqlResult::Ok(1), "insert part")
+  ts_must(read() == 1 && !memo.chat_parts_absent.contains(st), "direct write")
+  ts_must(core.db.run("DELETE FROM station_part WHERE address=?", params=[base_codec::json_str(st)]) is sql::SqlResult::Ok(1), "delete part")
+  ts_must(read() == 0 && memo.chat_parts_absent.contains(st), "absent again")
+  ts_must(store::upsert_station_doc(core.db, st, "overview", "{\"counts\":{\"running\":2}}", confirmed=Some(1L)) is sql::SqlResult::Ok(_), "overview")
+  ts_must(read() == 1 && !memo.chat_parts_absent.contains(st), "overview trigger")
+  s.dispose()
+}

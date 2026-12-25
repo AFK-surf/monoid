@@ -1,0 +1,80 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "sfpages"
+import "signals"
+import "ui"
+
+///|
+test "desktop archive funnel panel shows includeSubchats switch with 0 projects/tags, toggles subchats, and clears on Clear and workspace switch" {
+  sfbase::reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  wide_reset()
+  let asked : Array[collections::OrderedMap[String, codec::Json]] = []
+  let filter_calls : Array[codec::Json] = []
+  let obj = fn(pairs : Array[(String, codec::Json)]) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array(pairs))
+  }
+  let src = sfbase::made_source(topic=fn(name, params) {
+    if name == "archive" {
+      asked.push(params)
+      let subs = collections::ordered_map_get_mapkey(params, "subchats") == Some(codec::Json::True)
+      let items : Array[codec::Json] = [
+        obj([("station", codec::Json::String("ws-a/st1")), ("id", codec::Json::String("m1")), ("session", codec::Json::String("s-m1")), ("thread", codec::Json::Null), ("title", codec::Json::String("主对话归档")), ("last", codec::Json::String("")), ("at", codec::Json::Number(0.0, Option::None)), ("clock", codec::Json::String("11:00")), ("how", codec::Json::String("手动归档")), ("deletable", codec::Json::True)]),
+      ]
+      if subs {
+        items.push(obj([("station", codec::Json::String("ws-a/st1")), ("id", codec::Json::String("s1")), ("session", codec::Json::String("s-s1")), ("thread", codec::Json::Null), ("title", codec::Json::String("子会话归档")), ("last", codec::Json::String("")), ("at", codec::Json::Number(0.0, Option::None)), ("clock", codec::Json::String("10:00")), ("how", codec::Json::String("手动归档")), ("deletable", codec::Json::True)]))
+      }
+      Some(obj([
+        ("days", codec::Json::Array([obj([("label", codec::Json::String("今天")), ("items", codec::Json::Array(items))])])),
+        ("errors", codec::Json::Array([])),
+        ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)])),
+        ("total", codec::Json::Number(items.length().to_double(), Option::None)),
+        ("more", codec::Json::False),
+      ]))
+    } else {
+      Option::None
+    }
+  }, call=fn(name, params, done) {
+    if name == "archive.filters" {
+      filter_calls.push(params)
+      done(Ok(obj([("items", codec::Json::Array([])), ("total", codec::Json::Number(0.0, Option::None)), ("more", codec::Json::False), ("version", codec::Json::String("v0"))])))
+    } else {
+      done(Ok(obj([])))
+    }
+  })
+  let ws_sig : signals::Signal[String] = signals::signal("ws-a")
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=360.0, h=700.0, platform=0, pointing=.Mouse, finish=false, loc="src/sfdesk/archive_subchats_side_wbtest_test.pion:40@stillfail")
+  ui::set_view_app(fn(root) {
+    archive_test_pane(root, src, fn() { ws_sig.get() })
+    sf::presented_nodes(root, loc="src/sfdesk/archive_subchats_side_wbtest_test.pion@stillfail")
+  })
+  t.draw()
+  // Open archive funnel menu even with 0 projects/tags
+  let af = archive_side_filter(src, "ws-a")
+  sfpages::filter_menu(sf::Beside::At(260.0, 20.0, 32.0, 32.0), "archive", fn(_) { }, src=Some(src), ws="ws-a", archive=Some(af))
+  t.run_for(ui::move_most_ms)
+  if !sfpages::filter_menu_open() { panic("archive panel did not open with 0 projects/tags") }
+  if t.find(sf::t("web-pages.archive.includeSubchats")) is Option::None { panic("includeSubchats switch not shown in desktop archive panel") }
+  // Toggle on -> archive topic and archive.filters carry subchats: true
+  t.click(.Switch, label=sf::t("web-pages.archive.includeSubchats"))
+  t.run_for(ui::move_most_ms)
+  if !archive_side.include_subchats.untracked() { panic("archive_side.include_subchats not set true") }
+  match collections::arr_get(asked, asked.length() - 1) {
+    Some(p) => if collections::ordered_map_get_mapkey(p, "subchats") != Some(codec::Json::True) { panic("desktop archive did not ask subchats: true") }
+    Option::None => panic("never asked")
+  }
+  // Clear button resets include_subchats -> archive.filters omits subchats
+  t.click(.Button, label=sf::t("web-main.projects.filter_clear"))
+  t.run_for(ui::move_most_ms)
+  if archive_side.include_subchats.untracked() { panic("filter_clear did not reset include_subchats") }
+  // Turn on again, then switch workspace -> must reset to false
+  archive_side.include_subchats.set(true)
+  ws_sig.set("ws-b")
+  t.draw()
+  if archive_side.include_subchats.untracked() { panic("workspace switch did not reset include_subchats") }
+  wide_reset()
+}

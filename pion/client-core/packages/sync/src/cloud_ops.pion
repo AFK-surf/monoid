@@ -34,7 +34,8 @@ pub struct CloudOpAuth {
   pub still_current : () -> Bool
 }
 
-/// The cloud error codes the person reads in their words (`cloud.ts` `message`); any other code is said as it is.
+/// The cloud error codes the person reads in their words (`cloud.ts` `message`), an organization's refusals too; any
+/// other code is said as it is.
 fn cloud_error_key(code : String) -> Option[String] {
   match code {
     "workspace_not_found" => Some("core-misc.cloud.workspace_not_found")
@@ -56,6 +57,12 @@ fn cloud_error_key(code : String) -> Option[String] {
     "hub_not_configured" => Some("core-misc.cloud.hub_not_configured")
     "station_image_unavailable" => Some("core-misc.cloud.station_image_unavailable")
     "l4es_images_full" => Some("core-misc.cloud.l4es_images_full")
+    "garden_unavailable" => Some("core-misc.cloud.garden_unavailable")
+    "garden_expired" => Some("core-misc.cloud.garden_expired")
+    "garden_denied" => Some("core-misc.cloud.garden_denied")
+    "garden_not_started" => Some("core-misc.cloud.garden_not_started")
+    "garden_upgrade_required" => Some("core-misc.cloud.garden_upgrade_required")
+    "garden_access_missing" => Some("core-misc.cloud.garden_access_missing")
     "invalid_relay" => Some("core-misc.cloud.invalid_relay")
     "invalid_relays" => Some("core-misc.cloud.invalid_relays")
     "already_member" => Some("core-misc.cloud.already_member")
@@ -64,6 +71,7 @@ fn cloud_error_key(code : String) -> Option[String] {
     "last_station" => Some("core-misc.cloud.last_station")
     "locked_workspace" => Some("core-misc.cloud.locked_workspace")
     "station_in_others" => Some("core-misc.cloud.station_in_others")
+    "stations_changed" => Some("core-misc.cloud.stations_changed")
     "too_many_workspaces" => Some("core-misc.cloud.too_many_workspaces")
     "too_many_invitations" => Some("core-misc.cloud.too_many_invitations")
     "too_many_members" => Some("core-misc.cloud.too_many_members")
@@ -78,6 +86,19 @@ fn cloud_error_key(code : String) -> Option[String] {
     "referral_cycle" => Some("core-misc.cloud.referral_cycle")
     "referral_ineligible" => Some("core-misc.cloud.referral_ineligible")
     "not_beta" => Some("core-misc.cloud.not_beta")
+    "org_iam_managed_member" => Some("core-misc.cloud.org_iam_managed_member")
+    "org_guests_disabled" => Some("core-misc.cloud.org_guests_disabled")
+    "org_seats_full" => Some("core-misc.cloud.org_seats_full")
+    "org_suspended" => Some("core-misc.cloud.org_suspended")
+    "org_managed_stations_only" => Some("core-misc.cloud.org_managed_stations_only")
+    "org_managed_workspace" => Some("core-misc.cloud.org_managed_workspace")
+    "org_managed_no_lock" => Some("core-misc.cloud.org_managed_no_lock")
+    "org_station_boundary" => Some("core-misc.cloud.org_station_boundary")
+    "org_workspaces_full" => Some("core-misc.cloud.org_workspaces_full")
+    "last_org_owner" => Some("core-misc.cloud.last_org_owner")
+    "invalid_role" => Some("core-misc.cloud.invalid_role")
+    "agent_station_single_workspace" => Some("core-misc.cloud.agent_station_single_workspace")
+    "compute_station_pool_managed" => Some("core-misc.cloud.compute_station_pool_managed")
     _ => None
   }
 }
@@ -93,6 +114,29 @@ pub fn cloud_error(lang : String, origin : String, code : String) -> protocol::C
     }
   }
   protocol::CoreError::{ code: code, message: message }
+}
+
+/// What the shell says of a request it gave up as the UI came back after a while, of a stream so, and of either as the
+/// network changed (`wake-words.ts`).
+pub fn request_wake_words() -> (String, String, String) {
+  (i18n::tr("zh", "core-misc.wake.dropped"), i18n::tr("zh", "core-misc.wake.gone"), i18n::tr("zh", "core-misc.wake.network"))
+}
+
+/// Why a request got no answer, one word for its span (`client_allowed_error_type`), never the failure's own text:
+/// given up here as the network changed or the UI came back, never connected, or cut once connected. "host": its text
+/// does not tell (a browser's never does).
+fn unanswered_word(said : String) -> String {
+  let (dropped, gone, network) = request_wake_words()
+  if said == network { return "network_changed" }
+  if said == dropped || said == gone { return "wake_dropped" }
+  let low = ascii_lower(said)
+  if low.contains("client error (connect)") || low.contains("dns error") { return "connect_failed" }
+  if low.contains("timed out") || low.contains("no answer within ") { return "timeout" }
+  if low.contains("client error (sendrequest)") || low.contains("client error (canceled)") || low.contains("client error (channelclosed)") ||
+  low.contains("response body") {
+    return "connection_cut"
+  }
+  "host"
 }
 
 /// A failure under the core (the network's, the host's) as people read it (`error.ts` `CoreError.plainly`). The Hub's
@@ -112,7 +156,8 @@ pub fn host_failure(lang : String, said : String, what : String = "core") -> pro
     "certificate", "fetch failed", "load failed", "offline", "econn", "etimedout", "enotfound", "eai_again", "epipe",
     "ehostunreach", "enetunreach", "iroh operation failed", "no answer within ", "nothing more came within ",
   ]
-  let mut networkish = false
+  let (dropped, gone, network) = request_wake_words()
+  let mut networkish = said == dropped || said == gone || said == network
   for i in 0..<words.length() {
     if low.contains(words[i]) {
       networkish = true
@@ -160,6 +205,16 @@ pub fn cloud_answer_of(reply : CloudReply, lang : String, origin : String) -> Re
   Err(cloud_error(lang, origin, code))
 }
 
+/// How long a request that got no answer waits for the network before it is asked once more (the shell's own for a PUT).
+let CLOUD_AGAIN_MS : Int = 2000
+
+/// Whether a person waits on a cloud request that may be asked twice: an identity is only made anew, and nothing is kept
+/// of one made before. It is asked once more after no answer (never after a status, whatever it is), each time with a
+/// span of its own, and its token refreshed at once, however lately a refresh failed.
+pub fn cloud_ask_repeats(method : String, path : String) -> Bool {
+  method == "POST" && path == "/v1/auth/identity-token"
+}
+
 fn cloud_op_send_k(
   sh : shell::Shell,
   origin : String,
@@ -192,7 +247,10 @@ fn cloud_op_send_k(
         (span.set_fn)("http.response.body.size", mesh::SpanValue::Int(resp.body.length().to_int64()))
         if resp.status >= 500 { (span.fail_fn)() }
       }
-      effect::Exit::Failed(_) => (span.fail_fn)()
+      effect::Exit::Failed(e) => {
+        (span.set_fn)("error.type", mesh::SpanValue::Str(unanswered_word(effect_error_text(e))))
+        (span.fail_fn)()
+      }
       effect::Exit::Interrupted => (span.own_fn)("cancelled", mesh::SpanValue::Flag(true))
     }
     (span.end_fn)()
@@ -220,6 +278,8 @@ pub fn cloud_raw_k(
   on_abort : Option[(() -> Unit) -> Unit] = None,
 ) -> Unit {
   let stale = protocol::CoreError::{ code: "session_invalidated", message: i18n::tr(lang, "core-logic.accounts.signed_out") }
+  // (the last one sent got no answer at all, a status being one)
+  let mut unanswered = false
   // Each request goes out in a task of its own: the token it carries may come from a refresh whose answer came in a
   // task that has ended (one about to end refreshed first, or after a `401`), and a shell call's answer reaches only a
   // task still waiting on it. Its answer is taken only while the session it was asked in stands.
@@ -263,7 +323,10 @@ pub fn cloud_raw_k(
           }
           match ex {
             effect::Exit::Interrupted => sk(Err(host_failure(lang, "interrupted")))
-            effect::Exit::Failed(e) => sk(Err(host_failure(lang, effect_error_text(e))))
+            effect::Exit::Failed(e) => {
+              unanswered = true
+              sk(Err(host_failure(lang, effect_error_text(e))))
+            }
             effect::Exit::Succeeded(resp) => sk(Ok(cloud_reply_of(resp.status, resp.body, headers=resp.headers)))
           }
       })
@@ -281,10 +344,28 @@ pub fn cloud_raw_k(
       None => ()
     }
   }
+  let send_first = fn(token : String, sk : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    send(token, fn(first : Result[CloudReply, protocol::CoreError]) -> Unit {
+      if !unanswered || !cloud_ask_repeats(method, path) {
+        sk(first)
+        return
+      }
+      let _ = sh.rt.fork_quiet_named("cloud-again:" + method + " " + path, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        // timer: one resend after a transport failure.
+        effect::sleep_k(CLOUD_AGAIN_MS, fn(ex : effect::Exit[Unit]) -> Unit {
+          fk(effect::Exit::Succeeded(()))
+          match ex {
+            effect::Exit::Succeeded(_) => send(token, sk)
+            _ => sk(first)
+          }
+        })
+      })
+    })
+  }
   (auth.token_k)(fn(tok : Result[String, protocol::CoreError]) -> Unit {
     match tok {
       Err(e) => k(Err(e))
-      Ok(token) => send(token, fn(first : Result[CloudReply, protocol::CoreError]) -> Unit {
+      Ok(token) => send_first(token, fn(first : Result[CloudReply, protocol::CoreError]) -> Unit {
         match first {
           Ok(reply) => if reply.status == 401 {
             // (a session that ended meanwhile asks for no new token)
@@ -454,8 +535,10 @@ pub fn cloud_op_rereads(
   let id = if in_ws { decode_segment(p[2]) } else { "" }
   let made = method == "POST" && at == "/v1/workspaces"
   let joined = at.starts_with("/v1/invitations/") && at.ends_with("/accept")
+  let declined = method == "POST" && at.starts_with("/v1/invitations/") && at.ends_with("/decline")
   let reaches = made ||
   joined ||
+  declined ||
   at == "/v1/me" ||
   at.starts_with("/v1/me/") ||
   (method == "DELETE" && in_ws && (p.length() == 3 || (p.length() == 5 && p[3] == "members" && decode_segment(p[4]) == sub)))

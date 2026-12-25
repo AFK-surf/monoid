@@ -233,9 +233,18 @@ static int exchange(const hn_request *rq, const char *method, const char *url, i
   hn_put_str(&j, url, strlen(url));
   hn_puts(&j, ",\"redirect\":\"manual\"");
   put_headers(&j, rq->headers, drop_auth);
-  const char *proxy = rq->direct ? NULL : (rq->proxy && *rq->proxy ? rq->proxy : env_proxy(url));
+  int bound = rq->local_addr && *rq->local_addr;
+  const char *proxy = (bound || rq->direct) ? NULL : (rq->proxy && *rq->proxy ? rq->proxy : env_proxy(url));
   int proxied = proxy != NULL;
   if (proxied) { hn_puts(&j, ",\"proxy\":"); hn_put_str(&j, proxy, strlen(proxy)); }
+  if (bound) {
+    hn_puts(&j, ",\"localAddr\":");
+    hn_put_str(&j, rq->local_addr, strlen(rq->local_addr));
+    if (rq->dns_server && *rq->dns_server) {
+      hn_puts(&j, ",\"dnsServer\":");
+      hn_put_str(&j, rq->dns_server, strlen(rq->dns_server));
+    }
+  }
   if (ca && *ca) { hn_puts(&j, ",\"caPem\":"); hn_put_str(&j, ca, strlen(ca)); }
   char eh[512];
   int ep = 0;
@@ -273,9 +282,13 @@ static int exchange(const hn_request *rq, const char *method, const char *url, i
   char idj[40];
   snprintf(idj, sizeof idj, "{\"id\":%lld}", (long long)id);
   int redirect = rq->follow && rs->status >= 300 && rs->status < 400 && rs->status != 304;
+  kept->len = 0;
+  if (rq->only_2xx_body && !redirect && (rs->status < 200 || rs->status >= 300)) {
+    hn_tell("stream.close", idj);
+    return 1;
+  }
   int ok = 1;
   int64_t got = 0;
-  kept->len = 0;
   while (!redirect && ok) {
     hn_buf r = { 0 };
     hn_puts(&r, "{\"id\":");
@@ -476,9 +489,10 @@ static int hn_skip_resp_header(const char *name, size_t nlen) {
 // and forwarded response headers (no full-body buffering, no redirect following).
 // Returns: 0 streamed to fd; 401 when upstream returned 401 and `stop_on_401 != 0` (nothing written to fd);
 // 502 when upstream returned 3xx (nothing written to fd); -1 when upstream connection/open failed before headers.
+// Its proxy is said as hn_http_bytes_via's.
 int32_t hn_http_stream_to_fd(const char *method, const char *url, const char *headers,
                              const void *body, int32_t body_len, int wake, int32_t fd,
-                             int32_t stop_on_401) {
+                             int32_t stop_on_401, int32_t proxy_mode, const char *via) {
   char *env_ca = NULL;
   if (!hn_env_ca(&env_ca)) return -1;
   url_parts u;
@@ -492,7 +506,7 @@ int32_t hn_http_stream_to_fd(const char *method, const char *url, const char *he
   hn_put_str(&j, url, strlen(url));
   hn_puts(&j, ",\"redirect\":\"manual\"");
   put_headers(&j, headers, 0);
-  const char *proxy = env_proxy(url);
+  const char *proxy = proxy_mode == 2 ? NULL : (proxy_mode == 1 && via && *via ? via : env_proxy(url));
   if (proxy) { hn_puts(&j, ",\"proxy\":"); hn_put_str(&j, proxy, strlen(proxy)); }
   if (env_ca && *env_ca) { hn_puts(&j, ",\"caPem\":"); hn_put_str(&j, env_ca, strlen(env_ca)); }
   hn_puts(&j, "}");
@@ -573,19 +587,17 @@ int32_t hn_http_stream_to_fd(const char *method, const char *url, const char *he
   return 0;
 }
 
-// As hn_http_bytes, with the response's header lines ("name: value\n") before its body in what is returned:
-// `*head_out_len` bytes of them, then `*body_out_len` of the body. The caller owns the returned buffer.
-void *hn_http_full(const char *method, const char *url, const char *headers, const void *body,
-                   int32_t body_len, int wake, int32_t timeout_ms, int32_t most,
-                   int32_t *status, int32_t *head_out_len, int32_t *body_out_len) {
-  return hn_http_full_via(method, url, headers, body, body_len, wake, timeout_ms, most, 0, NULL, status, head_out_len,
-                          body_out_len);
+static void hn_copy_err(char *dst, int32_t cap, const char *msg) {
+  if (!dst || cap <= 0) return;
+  if (!msg) { dst[0] = '\0'; return; }
+  snprintf(dst, (size_t)cap, "%s", msg);
 }
 
-// As hn_http_full, its proxy said as hn_http_bytes_via's.
-void *hn_http_full_via(const char *method, const char *url, const char *headers, const void *body,
-                       int32_t body_len, int wake, int32_t timeout_ms, int32_t most, int32_t proxy_mode,
-                       const char *proxy, int32_t *status, int32_t *head_out_len, int32_t *body_out_len) {
+static void *hn_http_full_impl(const char *method, const char *url, const char *headers, const void *body,
+                               int32_t body_len, int wake, int32_t timeout_ms, int32_t most, int32_t proxy_mode,
+                               const char *proxy, int32_t *status, int32_t *head_out_len, int32_t *body_out_len,
+                               char *out_err, int32_t out_err_cap) {
+  hn_copy_err(out_err, out_err_cap, "");
   hn_request rq = {
     .method = method, .url = url, .headers = headers, .body = body, .body_len = (size_t)body_len,
     .wake = wake, .timeout_ms = timeout_ms, .most = most,
@@ -593,12 +605,14 @@ void *hn_http_full_via(const char *method, const char *url, const char *headers,
   };
   hn_response rs;
   if (!hn_http(&rq, &rs)) {
+    hn_copy_err(out_err, out_err_cap, rs.error ? rs.error : "");
     hn_response_free(&rs);
     return NULL;
   }
   size_t head_len = rs.head ? rs.head_len : 0;
   char *out = malloc(head_len + rs.body_len + 1);
   if (!out) {
+    hn_copy_err(out_err, out_err_cap, "out of memory");
     hn_response_free(&rs);
     return NULL;
   }
@@ -612,10 +626,39 @@ void *hn_http_full_via(const char *method, const char *url, const char *headers,
   return out;
 }
 
-static void hn_copy_err(char *dst, int32_t cap, const char *msg) {
-  if (!dst || cap <= 0) return;
-  if (!msg) { dst[0] = '\0'; return; }
-  snprintf(dst, (size_t)cap, "%s", msg);
+// As hn_http_bytes, with the response's header lines ("name: value\n") before its body in what is returned:
+// `*head_out_len` bytes of them, then `*body_out_len` of the body. The caller owns the returned buffer.
+void *hn_http_full(const char *method, const char *url, const char *headers, const void *body,
+                   int32_t body_len, int wake, int32_t timeout_ms, int32_t most,
+                   int32_t *status, int32_t *head_out_len, int32_t *body_out_len) {
+  return hn_http_full_impl(method, url, headers, body, body_len, wake, timeout_ms, most, 0, NULL, status, head_out_len,
+                           body_out_len, NULL, 0);
+}
+
+// As hn_http_full, its proxy said as hn_http_bytes_via's.
+void *hn_http_full_via(const char *method, const char *url, const char *headers, const void *body,
+                       int32_t body_len, int wake, int32_t timeout_ms, int32_t most, int32_t proxy_mode,
+                       const char *proxy, int32_t *status, int32_t *head_out_len, int32_t *body_out_len) {
+  return hn_http_full_impl(method, url, headers, body, body_len, wake, timeout_ms, most, proxy_mode, proxy, status,
+                           head_out_len, body_out_len, NULL, 0);
+}
+
+// As hn_http_full, also writing any underlying transport error into `out_err` when returning NULL.
+void *hn_http_full_err(const char *method, const char *url, const char *headers, const void *body,
+                       int32_t body_len, int wake, int32_t timeout_ms, int32_t most,
+                       int32_t *status, int32_t *head_out_len, int32_t *body_out_len,
+                       char *out_err, int32_t out_err_cap) {
+  return hn_http_full_impl(method, url, headers, body, body_len, wake, timeout_ms, most, 0, NULL, status, head_out_len,
+                           body_out_len, out_err, out_err_cap);
+}
+
+// As hn_http_full_via, also writing any underlying transport error into `out_err` when returning NULL.
+void *hn_http_full_via_err(const char *method, const char *url, const char *headers, const void *body,
+                           int32_t body_len, int wake, int32_t timeout_ms, int32_t most, int32_t proxy_mode,
+                           const char *proxy, int32_t *status, int32_t *head_out_len, int32_t *body_out_len,
+                           char *out_err, int32_t out_err_cap) {
+  return hn_http_full_impl(method, url, headers, body, body_len, wake, timeout_ms, most, proxy_mode, proxy, status,
+                           head_out_len, body_out_len, out_err, out_err_cap);
 }
 
 // Opens a long-lived HTTP(S) response stream (e.g. legacy HTTP+SSE MCP) via the shell's `stream.open`.

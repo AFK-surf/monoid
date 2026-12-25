@@ -6,7 +6,8 @@ import "host_upkeep"
 import "js_json"
 import "station_common"
 
-// Multi-runtime quota probes and parsers (station/src/accounts/{quota.ts,claude-reset.ts,kimi.ts,copilot.ts}).
+// Multi-runtime quota probes and parsers (station/src/accounts/{quota.ts,claude-reset.ts,kimi.ts,copilot.ts}); Kiro's
+// in profile_quota_kiro.pion, Mistral Vibe's in profile_quota_vibe.pion.
 
 let DAY_MINUTES : Int = 1440
 let WEEK_MINUTES : Int = 10080
@@ -72,11 +73,7 @@ pub fn quota_window_kind(minutes : Option[Int], fallback : String) -> String {
 }
 
 pub fn quota_blocked(text : String) -> Bool {
-  let lower = station_common::ascii_lower(text)
-  for w in ["on hold", "restricted", "suspend", "disabled", "deactivat", "banned", "terminated", "violat", "can't receive replies", "cannot receive replies", "verification portal"] {
-    if lower.contains(w) { return true }
-  }
-  false
+  station_drivers::quota_blocked_words(text)
 }
 
 fn quota_error_message(text : String) -> Option[String] {
@@ -120,7 +117,103 @@ fn make_quota(state : String, windows : Array[base_codec::Json], detail : Option
   ]
 }
 
-pub fn quota_refused_saying(provider : String, status : Int, text : String, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
+// Parses an HTTP `Retry-After` value (delta-seconds or IMF-fixdate HTTP-date) into ms, clamped to [0, 24h].
+fn parse_quota_retry_after_ms(raw : String, now_ms : Int64) -> Option[Int64] {
+  let s = raw.trim()
+  if s == "" { return None }
+  // 1. Delta-seconds (all ASCII digits).
+  let mut all_digits = true
+  let mut secs = 0L
+  for i in 0..<s.length() {
+    let ch = s.code_unit_at(i).to_int()
+    if ch < 48 || ch > 57 { all_digits = false; break }
+    if secs <= 86400L { secs = secs * 10L + (ch - 48).to_int64() }
+  }
+  if all_digits {
+    let ms = secs * 1000L
+    return Some(if ms > CLAUDE_QUOTA_RETRY_AFTER_MAX_MS { CLAUDE_QUOTA_RETRY_AFTER_MAX_MS } else { ms })
+  }
+  // 2. IMF-fixdate / RFC 1123: "Fri, 25 Dec 2026 03:00:00 GMT"
+  match parse_http_date_ms(s) {
+    Some(target_ms) => {
+      let diff = target_ms - now_ms
+      let clamped = if diff < 0L { 0L } else if diff > CLAUDE_QUOTA_RETRY_AFTER_MAX_MS { CLAUDE_QUOTA_RETRY_AFTER_MAX_MS } else { diff }
+      Some(clamped)
+    }
+    None => None
+  }
+}
+
+fn parse_ascii_uint(s : String) -> Option[Int] {
+  // Used only for HTTP-date fields (day, year, hour, min, sec): cap at 4 digits to avoid 32-bit Int overflow.
+  if s == "" || s.length() > 4 { return None }
+  let mut v = 0
+  for i in 0..<s.length() {
+    let ch = s.code_unit_at(i).to_int()
+    if ch < 48 || ch > 57 { return None }
+    v = v * 10 + (ch - 48)
+  }
+  Some(v)
+}
+
+fn http_month_num(m : String) -> Option[Int] {
+  match m {
+    "Jan" => Some(1); "Feb" => Some(2); "Mar" => Some(3); "Apr" => Some(4)
+    "May" => Some(5); "Jun" => Some(6); "Jul" => Some(7); "Aug" => Some(8)
+    "Sep" => Some(9); "Oct" => Some(10); "Nov" => Some(11); "Dec" => Some(12)
+    _ => None
+  }
+}
+
+// Civil date (YYYY, M 1..12, D 1..31) to days since 1970-01-01 (Howard Hinnant's algorithm).
+fn civil_days_since_epoch(year : Int, month : Int, day : Int) -> Int64 {
+  let y = (if month <= 2 { year - 1 } else { year }).to_int64()
+  let era = (if y >= 0L { y } else { y - 399L }) / 400L
+  let yoe = y - era * 400L
+  let m = (if month > 2 { month - 3 } else { month + 9 }).to_int64()
+  let doy = (153L * m + 2L) / 5L + day.to_int64() - 1L
+  let doe = yoe * 365L + yoe / 4L - yoe / 100L + doy
+  era * 146097L + doe - 719468L
+}
+
+// Parses RFC 9110 IMF-fixdate ("GMT" only), e.g. "Fri, 25 Dec 2026 03:00:00 GMT".
+fn parse_http_date_ms(s : String) -> Option[Int64] {
+  // Expected: "Dow, DD Mon YYYY HH:MM:SS GMT"
+  let parts : Array[String] = []
+  for tok in s.split(" ") {
+    let t = tok.trim()
+    if t != "" { parts.push(t) }
+  }
+  if parts.length() != 6 || parts[5] != "GMT" { return None }
+  let day = match parse_ascii_uint(parts[1]) { Some(d) if d >= 1 && d <= 31 => d; _ => return None }
+  let month = match http_month_num(parts[2]) { Some(m) => m; None => return None }
+  let year = match parse_ascii_uint(parts[3]) { Some(y) if y >= 1970 && y <= 9999 => y; _ => return None }
+  let hms : Array[String] = []
+  for p in parts[4].split(":") { hms.push(p) }
+  if hms.length() != 3 { return None }
+  let hh = match parse_ascii_uint(hms[0]) { Some(v) if v <= 23 => v; _ => return None }
+  let mm = match parse_ascii_uint(hms[1]) { Some(v) if v <= 59 => v; _ => return None }
+  let ss = match parse_ascii_uint(hms[2]) { Some(v) if v <= 60 => v; _ => return None }
+  let days = civil_days_since_epoch(year, month, day)
+  let secs = days * 86400L + hh.to_int64() * 3600L + mm.to_int64() * 60L + ss.to_int64()
+  Some(secs * 1000L)
+}
+
+fn extract_retry_after_header(resp_headers : String) -> String {
+  for line in resp_headers.split("\n") {
+    let trimmed = line.trim()
+    let mut colon = -1
+    for i in 0..<trimmed.length() {
+      if trimmed.code_unit_at(i).to_int() == 58 { colon = i; break }
+    }
+    if colon > 0 && http::ascii_lower(trimmed.slice(0, colon).trim()) == "retry-after" {
+      return trimmed.slice(colon + 1, trimmed.length()).trim()
+    }
+  }
+  ""
+}
+
+pub fn quota_refused_saying(provider : String, status : Int, text : String, words : host_upkeep::Words, now : Int64, retry_after_ms~ : Option[Int64] = None) -> base_codec::Json {
   if quota_blocked(text) || status == 403 {
     let detail = match quota_error_message(text) {
       Some(said) => words.tr("station.quota.refusedSaying", [("provider", provider), ("status", status.to_string()), ("said", said)])
@@ -132,7 +225,10 @@ pub fn quota_refused_saying(provider : String, status : Int, text : String, word
     return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.signInExpired", [])), now))
   }
   let fs = make_quota("unavailable", [], Some(words.tr("station.quota.providerStatus", [("provider", provider), ("status", status.to_string())])), now)
-  if status == 429 || status >= 500 { fs.push(("unanswered", base_codec::json_bool(true))) }
+  if status == 429 || status >= 500 {
+    fs.push(("unanswered", base_codec::json_bool(true)))
+    match retry_after_ms { Some(ms) => fs.push(("retryAfterMs", base_codec::json_int64(ms))); None => () }
+  }
   base_codec::json_obj(fs)
 }
 
@@ -211,6 +307,12 @@ pub fn claude_resets_of(body : base_codec::Json, model : String) -> Array[base_c
     }
   }
   out
+}
+
+/// Path for Claude OAuth usage reads: asks for limit resets (`?at_wall=1`, `claude-reset.ts` `USAGE_PATH`) when the
+/// installed Claude Code version is known (`quota.ts` `claudeUsageResponse`), else plain `/api/oauth/usage`.
+pub fn claude_usage_path(version : String) -> String {
+  if version != "" { CLAUDE_USAGE_PATH } else { "/api/oauth/usage" }
 }
 
 /// Parses Claude `/api/oauth/usage` JSON (`quota.ts` `claudeUsageResponse`).
@@ -297,7 +399,12 @@ pub fn opencode_quota_of(body : base_codec::Json, now : Int64) -> base_codec::Js
     }
     _ => ()
   }
-  base_codec::json_obj(make_quota("ok", windows, None, now))
+  let fs = make_quota("ok", windows, None, now)
+  match opencode_usage_plan(body) {
+    Some(p) => fs.push(("plan", base_codec::json_str(p)))
+    None => ()
+  }
+  base_codec::json_obj(fs)
 }
 
 fn check_kimi_quota_core(
@@ -312,7 +419,8 @@ fn check_kimi_quota_core(
     Ok((st, body)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
       Ok(j) => {
         let has_limits = match prop(j, "limits") { Arr(a) => a.length() > 0; _ => false }
-        if (prop(j, "usage") is Null) && !has_limits {
+        let has_usages = match prop(j, "usages") { Obj(fs) => fs.length() > 0; _ => false }
+        if (prop(j, "usage") is Null) && !has_limits && !has_usages {
           return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.kimiNone", [])), now))
         }
         let ws = kimi_windows_of(j)
@@ -322,7 +430,7 @@ fn check_kimi_quota_core(
       Err(_) => base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.kimiNoWindows", [])), now))
     }
     Ok((st, text)) => quota_refused_saying("Kimi Code ", st, text, words, now)
-    Err(_) => base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.unreachable", [])), now))
+    Err(_) => quota_unreachable(words, now)
   }
 }
 
@@ -336,22 +444,32 @@ pub fn kimi_windows_of(body : base_codec::Json) -> Array[base_codec::Json] {
       _ => None
     }
   }
-  let one = fn(d : base_codec::Json, mins : Option[Int], fb : String, fb_kind : String) -> Option[base_codec::Json] {
+  let reset_of = fn(d : base_codec::Json) -> Option[Int64] {
+    match quota_at(prop(d, "reset_time")) {
+      Some(t) => Some(t)
+      None => match quota_at(prop(d, "resetTime")) {
+        Some(t) => Some(t)
+        None => match quota_at(prop(d, "reset_at")) { Some(t) => Some(t); None => quota_at(prop(d, "resetAt")) }
+      }
+    }
+  }
+  let one = fn(d : base_codec::Json, mins : Option[Int], fb : String, fb_kind : String) -> Option[(base_codec::Json, Int)] {
     let limit = match num_of(prop(d, "limit")) { Some(l) if l > 0.0 => l; _ => return None }
     let used = match num_of(prop(d, "used")) {
       Some(u) => u
       None => match num_of(prop(d, "remaining")) { Some(r) => limit - r; None => return None }
     }
-    let reset = match quota_at(prop(d, "resetTime")) {
-      Some(t) => Some(t)
-      None => match quota_at(prop(d, "reset_time")) {
-        Some(t) => Some(t)
-        None => match quota_at(prop(d, "resetAt")) { Some(t) => Some(t); None => quota_at(prop(d, "reset_at")) }
-      }
-    }
-    Some(make_window_said(quota_window_label(mins, fb), quota_window_kind(mins, fb_kind), quota_percent(base_codec::json_num(used / limit * 100.0)), reset, mins))
+    let pct = quota_percent(base_codec::json_num(used / limit * 100.0))
+    Some((make_window_said(quota_window_label(mins, fb), quota_window_kind(mins, fb_kind), pct, reset_of(d), mins), pct))
+  }
+  let ratio_win = fn(entry : base_codec::Json, label : String, kind : String, group : String, mins : Int) -> Option[(base_codec::Json, Int)] {
+    guard entry is Obj(_) else { return None }
+    let ratio = match num_of(prop(entry, "used_ratio")) { Some(r) if r >= 0.0 => r; _ => return None }
+    let pct = quota_percent(base_codec::json_num(ratio * 100.0))
+    Some((make_window(label, kind, group, pct, reset_of(entry), Some(mins), ""), pct))
   }
   let out : Array[base_codec::Json] = []
+  let mut has_5h = false
   match prop(body, "limits") {
     Arr(items) => {
       for item in items {
@@ -368,20 +486,46 @@ pub fn kimi_windows_of(body : base_codec::Json) -> Array[base_codec::Json] {
           None => None
         }
         let det = match prop(item, "detail") { Obj(df) => base_codec::json_obj(df); _ => item }
-        match one(det, mins, "限额", "limit") { Some(w) => out.push(w); None => () } // non-ui: wire quota window label
+        match one(det, mins, "限额", "limit") { // non-ui: wire quota window label
+          Some((w, _)) => {
+            if mins == Some(300) { has_5h = true }
+            out.push(w)
+          }
+          None => ()
+        }
       }
     }
     _ => ()
   }
-  match one(prop(body, "usage"), Some(WEEK_MINUTES), "每周", "weekly") { Some(w) => out.push(w); None => () } // non-ui: wire quota window label
+  let usages = prop(body, "usages")
+  if !has_5h {
+    match ratio_win(prop(usages, "limit_5h"), quota_window_label(Some(300), "5h"), "rolling", "", 300) {
+      Some((w, _)) => out.push(w)
+      None => ()
+    }
+  }
+  let monthly_label = quota_window_label(Some(MONTH_MINUTES), "monthly")
+  let month_total = ratio_win(prop(usages, "limit_month_total"), monthly_label, "monthly", "", MONTH_MINUTES)
+  let month_code = ratio_win(prop(usages, "limit_month_code"), monthly_label + " · Code", "monthly", "Code", MONTH_MINUTES)
+  let ratio_week = ratio_win(prop(usages, "limit_7d"), quota_window_label(Some(WEEK_MINUTES), "weekly"), "weekly", "", WEEK_MINUTES)
+  let legacy_week = one(prop(body, "usage"), Some(WEEK_MINUTES), "每周", "weekly") // non-ui: wire quota window label
+  let has_monthly = month_total.is_some() || month_code.is_some()
+  match legacy_week {
+    Some((lw, lpct)) => {
+      if has_monthly && ratio_week.is_none() && lpct == 0 {
+        ()
+      } else {
+        match ratio_week {
+          Some((rw, rpct)) if lpct == 0 && rpct > 0 => out.push(rw)
+          _ => out.push(lw)
+        }
+      }
+    }
+    None => match ratio_week { Some((rw, _)) => out.push(rw); None => () }
+  }
+  match month_total { Some((w, _)) => out.push(w); None => () }
+  match month_code { Some((w, _)) => out.push(w); None => () }
   out
-}
-
-/// Whether a Kimi Code OAuth token is due for renewal (`kimi.ts` `kimiDue`).
-pub fn kimi_due(expires_at : Int64, life_ms : Int64, now : Int64) -> Bool {
-  let half = life_ms / 2L
-  let margin = if half > 300000L { half } else { 300000L }
-  expires_at - now < margin
 }
 
 /// Parses MiniMax Token Plan usage (`quota.ts` `miniMaxWindows`).
@@ -537,7 +681,7 @@ fn check_quota_static_dispatch(kind : String, runtime : String, service : String
     match runtime {
       "cursor" => return Some(base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.cursorUnsupported", [])), now)))
       "devin" => return Some(base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.devinUnsupported", [])), now)))
-      "agy" | "kiro" | "grok" | "copilot" | "claude" | "codex" => return None
+      "agy" | "kiro" | "vibe" | "grok" | "copilot" | "claude" | "codex" => return None
       _ => return Some(base_codec::json_obj(make_quota("unsupported", [], None, now)))
     }
   }
@@ -546,6 +690,28 @@ fn check_quota_static_dispatch(kind : String, runtime : String, service : String
 
 /// Runs the live quota probe for any profile across all runtimes (`station/src/accounts/quota.ts` `checkQuota`).
 pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json) -> base_codec::Json {
+  let said = check_quota_read(w, stop, data, profile)
+  if !(prop(said, "unreachable") is Bool(true)) { return said }
+  // (an account bound to an egress never goes by the station's own proxy settings: nothing to set there)
+  let id = field(profile, "id")
+  let route = host_upkeep::pool_egress_for(Some(w), data, id, share_id=field(prop(profile, "share"), "id"), pool_borrowed=Some(host_upkeep::is_pool_borrowed_profile(profile)))
+  // (Codex, Grok Build and Antigravity are asked by their own programs, which a cgroup holds and which may take `socks`)
+  let by_program = field(prop(profile, "access"), "kind") == "subscription" && ["codex", "grok", "agy"].contains(field(profile, "runtime"))
+  match route {
+    host_upkeep::PoolEgressRoute::EgressDefault => {
+      if by_program { return said }
+      let cfg = disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null())
+      match host_upkeep::account_request_via(data, cfg, profile, "https://provider.invalid/") {
+        Err(why) => with_key(said, "detail", base_codec::json_str(why))
+        Ok(_) => said
+      }
+    }
+    host_upkeep::PoolEgressRoute::EgressCgroup(_) if !by_program => with_key(without_key(said, "unreachable"), "detail", base_codec::json_str(host_upkeep::egress_cgroup_refusal(data)))
+    _ => without_key(said, "unreachable")
+  }
+}
+
+fn check_quota_read(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json) -> base_codec::Json {
   let words = host_upkeep::config_lang(w, data)
   let now = clock_now_ms(w)
   let access = prop(profile, "access")
@@ -554,28 +720,29 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
   let home = home_of_profile(data, profile)
   let is_machine = prop(profile, "machine") is Bool(true)
   let raw_key = field(access, "key").trim()
+  let pid = field(profile, "id")
 
   if kind == "opencode-go" {
     let hdrs = [("authorization", "Bearer " + raw_key)]
-    match profile_http_request(w, stop, data, "GET", opencode_origin(w) + "/v1/usage", hdrs, "", 15000) {
+    match profile_http_request(w, stop, data, "GET", opencode_origin(w) + "/v1/usage", hdrs, "", 15000, profile_id=pid) {
       Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
         Ok(j) => return opencode_quota_of(j, now)
         Err(_) => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.planUnavailable", [])), now))
       }
       Ok((st, text, _)) => return quota_refused_saying("OpenCode Go ", st, text, words, now)
-      Err(_) => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.unreachable", [])), now))
+      Err(_) => return quota_unreachable(words, now)
     }
   }
 
   if kind == "api-provider" {
     let provider = field(access, "provider")
-    if provider == "kimi-code" {
+    if provider == "kimi-code" || provider == "kimi-code-global" {
       let key = if prop(access, "login") is Bool(true) {
         match fs_read(w, home + "/kimi-code.token") { Ok(t) => t.trim(); Err(_) => "" }
       } else { raw_key }
-      let base = env_get(w, "STILLFAIL_KIMI_API").unwrap_or("https://api.kimi.com/coding/v1")
+      let base = kimi_api_origin_for(w, provider)
       return check_kimi_quota_core(now, key, base, words, fn(m : String, u : String, h : Array[(String, String)], b : String, t : Int) -> Result[(Int, String), String] {
-        match profile_http_request(w, stop, data, m, u, h, b, t) {
+        match profile_http_request(w, stop, data, m, u, h, b, t, profile_id=pid) {
           Ok((st, body, _)) => Ok((st, body))
           Err(e) => Err(e)
         }
@@ -583,26 +750,56 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
     }
     if provider == "minimax-cn" && raw_key.starts_with("sk-cp") {
       let url = env_get(w, "STILLFAIL_MINIMAX_QUOTA_URL").unwrap_or("https://www.minimaxi.com/v1/token_plan/remains")
-      match profile_http_request(w, stop, data, "GET", url, [("authorization", "Bearer " + raw_key), ("accept", "application/json")], "", 15000) {
+      match profile_http_request(w, stop, data, "GET", url, [("authorization", "Bearer " + raw_key), ("accept", "application/json")], "", 15000, profile_id=pid) {
         Ok((st, body, _)) if st >= 200 && st < 300 => {
           let ws = match base_codec::json_parse(body) { Ok(j) => minimax_windows_of(j); Err(_) => [] }
           if ws.length() > 0 { return base_codec::json_obj(make_quota("ok", ws, None, now)) }
         }
+        Err(_) => return quota_unreachable(words, now)
         _ => ()
       }
       return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.planUnavailable", [])), now))
     }
     if provider == "zai-coding-cn" {
       let url = env_get(w, "STILLFAIL_GLM_QUOTA_URL").unwrap_or("https://open.bigmodel.cn/api/monitor/usage/quota/limit")
-      match profile_http_request(w, stop, data, "GET", url, [("authorization", "Bearer " + raw_key), ("accept", "application/json")], "", 15000) {
+      match profile_http_request(w, stop, data, "GET", url, [("authorization", "Bearer " + raw_key), ("accept", "application/json")], "", 15000, profile_id=pid) {
         Ok((st, body, _)) if st >= 200 && st < 300 => {
           let ws = match base_codec::json_parse(body) { Ok(j) => glm_coding_windows_of(j); Err(_) => [] }
           if ws.length() > 0 { return base_codec::json_obj(make_quota("ok", ws, None, now)) }
         }
+        Err(_) => return quota_unreachable(words, now)
         _ => ()
       }
       return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.planUnavailable", [])), now))
     }
+    if provider == "command-code" {
+      let base = command_code_api_origin(env_get(w, "STILLFAIL_COMMAND_CODE_API"))
+      return check_command_code_quota_core(now, raw_key, base, words, fn(m : String, u : String, h : Array[(String, String)], b : String, t : Int) -> Result[(Int, String), String] {
+        match profile_http_request(w, stop, data, m, u, h, b, t, profile_id=pid) {
+          Ok((st, body, _)) => Ok((st, body))
+          Err(e) => Err(e)
+        }
+      })
+    }
+    if provider == "openrouter" {
+      let base = openrouter_api_base(env_get(w, "STILLFAIL_OPENROUTER_API"))
+      return check_openrouter_quota_core(now, raw_key, base, words, fn(m : String, u : String, h : Array[(String, String)], b : String, t : Int) -> Result[(Int, String), String] {
+        match profile_http_request(w, stop, data, m, u, h, b, t, profile_id=pid) {
+          Ok((st, body, _)) => Ok((st, body))
+          Err(e) => Err(e)
+        }
+      })
+    }
+    if provider == "featherless" {
+      let base = featherless_api_base(env_get(w, "STILLFAIL_FEATHERLESS_API"))
+      return check_featherless_quota_core(now, raw_key, base, words, fn(m : String, u : String, h : Array[(String, String)], b : String, t : Int) -> Result[(Int, String), String] {
+        match profile_http_request(w, stop, data, m, u, h, b, t, profile_id=pid) {
+          Ok((st, body, _)) => Ok((st, body))
+          Err(e) => Err(e)
+        }
+      })
+    }
+    if provider == "mistral" && vibe_key_profile(profile) { return vibe_quota_probe(w, stop, data, home, profile, words, now) }
     return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.payAsYouGo", [])), now))
   }
 
@@ -616,53 +813,77 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
   }
 
   if kind == "subscription" {
+    // (one on the machine's login reads it through its home's link, or the home's own where there is one)
+    if is_machine { let _ = machine_home_ready(w, runtime, home) }
     match runtime {
-      "agy" => return agy_quota_probe(w, stop, data, home, prop(profile, "directQuota") is Bool(true), words, now)
+      "agy" => return agy_quota_probe(w, stop, data, home, prop(profile, "directQuota") is Bool(true), words, now, profile_id=field(profile, "id"))
       "kiro" => return kiro_quota_probe(w, stop, data, home, profile, words, now)
-      "grok" => return grok_quota_probe(w, stop, home, words, now)
+      "vibe" => return vibe_quota_probe(w, stop, data, home, profile, words, now)
+      "grok" => return grok_quota_probe(w, stop, data, home, profile, words, now)
       "copilot" => {
         let tok = match copilot_profile_token(w, home, profile) {
           Some(t) => t
           None => return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.profile.signedOut", [])), now))
         }
+        let pid = field(profile, "id")
         let url = env_get(w, "STILLFAIL_COPILOT_USER_URL").unwrap_or("https://api.github.com/copilot_internal/user")
-        match profile_http_request(w, stop, data, "GET", url, [("authorization", "token " + tok), ("accept", "application/json"), ("user-agent", "stillfail-station")], "", 15000) {
+        match profile_http_request(w, stop, data, "GET", url, [("authorization", "token " + tok), ("accept", "application/json"), ("user-agent", "stillfail-station")], "", 15000, profile_id=pid) {
           Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
             Ok(j) => return copilot_quota_of(j, words, now)
             Err(_) => return base_codec::json_obj(make_quota("unsupported", [], None, now))
           }
           Ok((st, text, _)) => return quota_refused_saying("GitHub Copilot", st, text, words, now)
-          Err(_) => return quota_unanswered(words.tr("station.quota.unreachable", []), now)
+          Err(_) => return quota_unreachable(words, now)
         }
       }
       "claude" => {
+        let pid = field(profile, "id")
         // (renewed first where it runs out, and once more where the provider refuses it, under Claude Code's locks:
         // quota.ts `claudeWithRefresh`, claude_oauth.pion)
         let cred_dir = if is_machine { claude_machine_dir(w) } else { home }
         let tok_url = claude_token_url(w)
         // (the installed Claude Code's version, its User-Agent on the renewal and the usage read: quota.ts `claudeVersion`)
         let ver = installed_claude_version(w, stop, home)
+        let has_ver = ver != ""
+        let usage_path = claude_usage_path(ver)
+        let origin = anthropic_origin(w)
+        let grove_home = if is_machine { "" } else { home }
+        let grove_fp = claude_grove_account_fingerprint(w, grove_home)
+        let grove_key = claude_grove_cache_key(origin, grove_home, fingerprint=grove_fp)
         return claude_quota_with_refresh_core(
           words,
           now,
           fn(rejected : String) -> Result[String, ClaudeRenewErr] {
-            claude_oauth_token_detailed(w, stop, tok_url, cred_dir, is_machine, rejected, ver, data=data)
+            claude_oauth_token_detailed(w, stop, tok_url, cred_dir, is_machine, rejected, ver, data=data, profile_id=pid)
           },
-          fn(tok : String) -> Result[(Int, String), String] {
-            let hdrs = [("authorization", "Bearer " + tok), ("anthropic-beta", "oauth-2025-04-20")]
-            if ver != "" { hdrs.push(("user-agent", "claude-cli/" + ver + " (external, cli)")) }
-            match profile_http_request(w, stop, data, "GET", anthropic_origin(w) + "/api/oauth/usage", hdrs, "", 15000) {
-              Ok((st, body, _)) => Ok((st, body))
-              Err(e) => Err(e)
+          fn(_) -> Result[(Int, String), String] { Err("") },
+          ask_usage_headers=Some(fn(tok : String) -> Result[(Int, String, String), String] {
+            let hdrs = claude_reset_headers(tok, ver, false)
+            profile_http_request(w, stop, data, "GET", origin + usage_path, hdrs, "", 15000, profile_id=pid)
+          }),
+          on_ok_token=fn(tok : String) -> Unit {
+            if !claude_grove_is_skipped(grove_key) {
+              if claude_grove_is_disabled_on_disk(grove_home, origin, grove_fp) {
+                claude_grove_record(grove_key, GroveDisabled)
+              } else {
+                let outcome = ensure_claude_grove_disabled(w, stop, data, tok, claude_version=ver, profile_id=pid)
+                match outcome {
+                  GroveRetry => ()
+                  GroveDisabled => {
+                    claude_grove_record(grove_key, outcome)
+                    claude_grove_mark_disabled_on_disk(grove_home, origin, grove_fp)
+                  }
+                  _ => claude_grove_record(grove_key, outcome)
+                }
+              }
             }
           },
+          with_resets=has_ver,
         )
       }
       "codex" => {
-        // (the login its app-server uses: one on the machine's login reads it through its home's link, or the home's own
-        // file where there is one, codex_refresh.pion)
-        if is_machine { let _ = codex_machine_login_kept(w, home) }
-        return codex_quota_renewing(w, stop, data, profile, home + "/auth.json", words, now)
+        // (the login its app-server uses)
+        return codex_quota_with_warm(w, stop, data, profile, home + "/auth.json", words, now)
       }
       _ => ()
     }
@@ -679,20 +900,45 @@ fn claude_quota_renew_err(err : ClaudeRenewErr, words : host_upkeep::Words, now 
   }
   let fs = make_quota("unavailable", [], Some(detail), now)
   fs.push((flag, base_codec::json_bool(true)))
+  if match err { RenewFailed(m) => m == CLAUDE_RENEW_NO_ANSWER; _ => false } {
+    fs.push(("unanswered", base_codec::json_bool(true)))
+    fs.push(("unreachable", base_codec::json_bool(true)))
+  }
   base_codec::json_obj(fs)
 }
 
-fn claude_quota_with_refresh_core(words : host_upkeep::Words, now : Int64, get_token : (String) -> Result[String, ClaudeRenewErr], ask_usage : (String) -> Result[(Int, String), String]) -> base_codec::Json {
+fn claude_quota_with_refresh_core(
+  words : host_upkeep::Words,
+  now : Int64,
+  get_token : (String) -> Result[String, ClaudeRenewErr],
+  ask_usage : (String) -> Result[(Int, String), String],
+  on_ok_token : (String) -> Unit = fn(_) { () },
+  with_resets~ : Bool = false,
+  ask_usage_headers~ : Option[(String) -> Result[(Int, String, String), String]] = None,
+) -> base_codec::Json {
+  let ask = fn(tok : String) -> Result[(Int, String, String), String] {
+    match ask_usage_headers {
+      Some(f) => f(tok)
+      None => match ask_usage(tok) {
+        Ok((st, body)) => Ok((st, body, ""))
+        Err(e) => Err(e)
+      }
+    }
+  }
   let token = match get_token("") {
     Ok(t) if t != "" => t
     Ok(_) => return claude_quota_renew_err(RenewRefused(None, ""), words, now)
     Err(e) => return claude_quota_renew_err(e, words, now)
   }
-  let res1 = ask_usage(token)
+  let mut active_token = token
+  let res1 = ask(token)
   let final_res = match res1 {
-    Ok((st, text)) if !quota_blocked(text) && claude_auth_status_code(st) && !(st == 403 && text.contains("oauth_scope_insufficient")) => {
+    Ok((st, text, _)) if !quota_blocked(text) && claude_auth_status_code(st) && !(st == 403 && text.contains("oauth_scope_insufficient")) => {
       match get_token(token) {
-        Ok(renewed) if renewed != "" => ask_usage(renewed)
+        Ok(renewed) if renewed != "" => {
+          active_token = renewed
+          ask(renewed)
+        }
         Ok(_) => return claude_quota_renew_err(RenewRefused(None, ""), words, now)
         Err(e) => return claude_quota_renew_err(e, words, now)
       }
@@ -700,21 +946,39 @@ fn claude_quota_with_refresh_core(words : host_upkeep::Words, now : Int64, get_t
     _ => res1
   }
   match final_res {
-    Ok((st, body)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
-      Ok(j) => claude_usage_of(j, false, now)
+    Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
+      Ok(j) => {
+        on_ok_token(active_token)
+        claude_usage_of(j, with_resets, now)
+      }
       Err(_) => base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.planUnavailable", [])), now))
     }
-    Ok((403, text)) if text.contains("oauth_scope_insufficient") => base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.claudeTokenUnsupported", [])), now))
-    Ok((st, text)) => {
+    Ok((403, text, _)) if text.contains("oauth_scope_insufficient") => base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.claudeTokenUnsupported", [])), now))
+    Ok((st, text, resp_headers)) => {
       if !quota_blocked(text) && claude_auth_status_code(st) {
         let fs = make_quota("unavailable", [], Some(words.tr("station.quota.signInExpired", [])), now)
         fs.push(("signedOut", base_codec::json_bool(true)))
         return base_codec::json_obj(fs)
       }
-      quota_refused_saying("Anthropic ", st, text, words, now)
+      let retry_after_ms = if st == 429 || st >= 500 {
+        parse_quota_retry_after_ms(extract_retry_after_header(resp_headers), now)
+      } else {
+        None
+      }
+      quota_refused_saying("Anthropic ", st, text, words, now, retry_after_ms=retry_after_ms)
     }
-    Err(_) => quota_unanswered(words.tr("station.quota.unreachable", []), now)
+    Err(_) => quota_unreachable(words, now)
   }
+}
+
+/// An allowance whose provider was not reached at all: no connection, or no answer in time (never one that answered with
+/// an error, nor a sign-in that is over). `unreachable` says so beside the words, for the apps to say what can be done
+/// about it; it is kept with the allowance.
+fn quota_unreachable(words : host_upkeep::Words, now : Int64) -> base_codec::Json {
+  let fs = make_quota("unavailable", [], Some(words.tr("station.quota.unreachable", [])), now)
+  fs.push(("unanswered", base_codec::json_bool(true)))
+  fs.push(("unreachable", base_codec::json_bool(true)))
+  base_codec::json_obj(fs)
 }
 
 fn quota_unanswered(detail : String, now : Int64) -> base_codec::Json {
@@ -723,34 +987,72 @@ fn quota_unanswered(detail : String, now : Int64) -> base_codec::Json {
   base_codec::json_obj(fs)
 }
 
-fn grok_quota_probe(w : World, stop : host_runtime::CancelToken, home : String, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
-  let grok_home = home + "/grok"
-  if !fs_exists(w, grok_home + "/auth.json") {
-    return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.profile.signedOut", [])), now))
-  }
-  let reqs = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"_x.ai/billing\",\"params\":{}}\n"
-  let sh_cmd = "printf '%s' " + shell_quote_single(reqs) + " | GROK_HOME=" + shell_quote_single(grok_home) + " grok agent --no-leader stdio 2>/dev/null"
-  let env_map : Map[String, String] = Map::new()
-  env_map.set("GROK_HOME", grok_home)
-  match run_status_cmd(w, stop, ["/bin/sh", "-c", sh_cmd], env_map, [], home) {
-    Some((_, out, _)) => {
-      for line in out.split("\n") {
-        let t = line.trim()
-        if t == "" || !t.starts_with("{") { continue }
-        match base_codec::json_parse(t) {
-          Ok(j) => match prop(j, "id") {
-            Num(n, _) if n == 2.0 => match prop(j, "result") {
-              Obj(rf) => return grok_quota_of(base_codec::json_obj(rf), words, now)
-              _ => ()
+/// Grok Build's answer to request 2 (`_x.ai/billing`) in its output: its result object, or the message of its error.
+fn grok_billing_answer_in(out : String) -> Option[Result[base_codec::Json, String]] {
+  for line in out.split("\n") {
+    let t = line.trim()
+    if t == "" || !t.starts_with("{") { continue }
+    match base_codec::json_parse(t) {
+      Ok(j) => match prop(j, "id") {
+        Num(n, _) if n == 2.0 => {
+          match prop(j, "result") {
+            Obj(rf) => return Some(Ok(base_codec::json_obj(rf)))
+            _ => ()
+          }
+          let e = prop(j, "error")
+          match e {
+            Obj(_) => {
+              let said = field(e, "data").trim()
+              return Some(Err(if said != "" { said } else { field(e, "message").trim() }))
             }
             _ => ()
           }
-          Err(_) => ()
         }
+        _ => ()
       }
-      quota_unanswered(words.tr("station.quota.planUnavailable", []), now)
+      Err(_) => ()
     }
-    None => quota_unanswered(words.tr("station.quota.unreachable", []), now)
+  }
+  None
+}
+
+/// The allowance said by Grok Build's billing answer, or why there is none. It refuses one not signed in to grok.com
+/// ("Authentication required"), said as a login that is over but never marked `signedOut`: that asks a check, whose
+/// `grok models` may well pass and read the allowance again, refused again, with no end.
+fn grok_quota_answer(answer : Result[base_codec::Json, String], words : host_upkeep::Words, now : Int64) -> base_codec::Json {
+  match answer {
+    Ok(result) => grok_quota_of(result, words, now)
+    Err(said) if said.contains("Authentication required") || said.contains("authentication required") => base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.signInExpired", [])), now))
+    Err(said) => base_codec::json_obj(make_quota("unavailable", [], Some(if said != "" { said } else { words.tr("station.quota.planUnavailable", []) }), now))
+  }
+}
+
+fn grok_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, home : String, profile : base_codec::Json, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
+  let grok_home = home + "/grok"
+  let is_machine = prop(profile, "machine") is Bool(true)
+  let auth_file = grok_auth_file(w, home, is_machine)
+  if !fs_exists(w, auth_file) {
+    return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.profile.signedOut", [])), now))
+  }
+  let reqs = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"_x.ai/billing\",\"params\":{}}\n"
+  let env_map : Map[String, String] = Map::new()
+  env_map.set("GROK_HOME", grok_home)
+  if is_machine { env_map.set("GROK_AUTH_PATH", auth_file) }
+  env_map.set("GROK_DISABLE_AUTOUPDATER", "1")
+  env_map.set("GROK_TELEMETRY_ENABLED", "0")
+  let unset : Array[String] = []
+  match account_child_env(w, data, field(profile, "id"), env_map, unset, scrubbed=station_drivers::grok_scrubbed(), share_id=field(prop(profile, "share"), "id"), pool_borrowed=Some(host_upkeep::is_pool_borrowed_profile(profile))) {
+    Ok(_) => ()
+    Err(why) => return quota_unanswered(why, now)
+  }
+  // (its input kept open: Grok Build ends at its input's end and drops a billing request still asking grok.com;
+  // 30 s as quota.ts `grokBilling` waits)
+  match run_status_cmd(w, stop, ["grok", "agent", "--no-leader", "stdio"], env_map, unset, home, stdin_str=reqs, stop_when=Some(fn(out : String, _err : String) -> Bool { grok_billing_answer_in(out).is_some() }), deadline_ms=30000L, keep_stdin=true) {
+    Some((_, out, _)) => match grok_billing_answer_in(out) {
+      Some(answer) => grok_quota_answer(answer, words, now)
+      None => quota_unanswered(words.tr("station.quota.planUnavailable", []), now)
+    }
+    None => quota_unreachable(words, now)
   }
 }
 

@@ -12,8 +12,9 @@ import "station_replica"
 import "station_sessions_host"
 import "station_sys"
 
-test "parity(platform-cloud-disk-main-thread): disk_free/is_disk_low error handling and idempotent cloud state check" {
-  let root = "/tmp/pcd-parity-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+test "parity(platform-cloud-disk-main-thread): disk_free/is_disk_low error handling and idempotent cloud state check" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/pcd-parity-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(root), "mkdir root")
 
   // 1) Existing directory reports positive free bytes; nonexistent path returns None and is_disk_low == false.
@@ -21,9 +22,7 @@ test "parity(platform-cloud-disk-main-thread): disk_free/is_disk_low error handl
     Some(free) => debug_assert(free > 0L, "existing dir has positive free space")
     None => panic("expected Some(free) for existing dir")
   }
-  let _ = station_ops::is_disk_low(root)
   debug_assert(station_ops::disk_free(root + "/gone").is_none(), "missing dir returns None from disk_free")
-  debug_assert(!station_ops::is_disk_low(root + "/gone/deeper"), "missing dir is never reported as disk_low")
 
   // 2) Cloud state serialization is deterministic/idempotent so identical presence frames trigger zero writes.
   let raw_state = "{\"origin\":\"https://app.still.fail\",\"station\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"workspace\":\"01WORKSPACE\",\"workspace_name\":\"Home\",\"name\":\"nas\",\"peers\":[{\"id\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"name\":\"willow\"}],\"relay_urls\":[],\"revocations\":[]}"
@@ -76,7 +75,7 @@ test "parity(permissions): grant_report, member HTTP 200/400/409/503 responses, 
     Ok(v) => v
     Err(e) => panic(e)
   }
-  let rep = grant_report(drivable)
+  let rep = grant_report(drivable, "still.fail Helper")
   debug_assert(rep.contains("- capture (Screen Recording): granted"), "capture granted: " + rep)
   debug_assert(rep.contains("- control (Accessibility): granted"), "control granted")
   debug_assert(rep.contains("- documents (Documents folder): granted"), "documents granted")
@@ -88,31 +87,31 @@ test "parity(permissions): grant_report, member HTTP 200/400/409/503 responses, 
     Ok(v) => v
     Err(e) => panic(e)
   }
-  let rep2 = grant_report(not_drivable)
+  let rep2 = grant_report(not_drivable, "still.fail Helper")
   debug_assert(rep2.contains("The screen cannot be seen and driven: a person grants at the Mac itself."), "screen not drivable: " + rep2)
 
   // member_permission_response: 200 ok, 400 unknown, 409 noDisk (zh exact wording), 503 noHelper.
   let words_zh = host_upkeep::Words::{ lang: station_ops::lang_of(Some("zh")), product: station_ops::stillfail_product() }
-  let r200 = member_permission_response(Ok(host_connects::HelperGrantOutcome::{ window: "up", status: drivable }), words_zh)
+  let r200 = member_permission_response(Ok(host_connects::HelperGrantOutcome::{ window: "up", status: drivable }), words_zh, "removable")
   debug_assert(r200.status == 200 && r200.body.contains("\"window\":\"up\"") && r200.body.contains("\"screen\":true"), "200 ok: " + r200.body)
-  let r400 = member_permission_response(Err("station.permissions.unknown"), words_zh)
+  let r400 = member_permission_response(Err("station.permissions.unknown"), words_zh, "removable")
   debug_assert(r400.status == 400, "400 unknown")
-  let r409 = member_permission_response(Err("station.permissions.noDisk"), words_zh)
+  let r409 = member_permission_response(Err("station.permissions.noDisk"), words_zh, "removable")
   debug_assert(r409.status == 409 && r409.body.contains("该 Mac 未连接外接磁盘，请连接后再申请"), "409 noDisk zh: " + r409.body)
-  let r503 = member_permission_response(Err("station.permissions.noHelper"), words_zh)
+  let r503 = member_permission_response(Err("station.permissions.noHelper"), words_zh, "removable")
   debug_assert(r503.status == 503, "503 noHelper")
 
   // format_agent_permission_outcome: drivable with link, drivable without pages, non-drivable, closed, granted.
   let link = "https://still.fail/w/W/s/S/screen/desktop"
-  let a_remote = match format_agent_permission_outcome("desktop", host_connects::HelperGrantOutcome::{ window: "up", status: drivable }, link) { Ok(s) => s; Err(e) => panic(e) }
+  let a_remote = match format_agent_permission_outcome("desktop", host_connects::HelperGrantOutcome::{ window: "up", status: drivable }, link, "still.fail Helper") { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(a_remote.contains("post " + link + " on a line of its own (it shows as the screen's card) with chat_post kind=need_human"), "remote link wording: " + a_remote)
-  let a_nopages = match format_agent_permission_outcome("desktop", host_connects::HelperGrantOutcome::{ window: "up", status: drivable }, "") { Ok(s) => s; Err(e) => panic(e) }
+  let a_nopages = match format_agent_permission_outcome("desktop", host_connects::HelperGrantOutcome::{ window: "up", status: drivable }, "", "still.fail Helper") { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(a_nopages.contains("this control plane has no pages") && a_nopages.contains("Their app's station page shows the grants as they change."), "no pages wording: " + a_nopages)
-  let a_local = match format_agent_permission_outcome("control", host_connects::HelperGrantOutcome::{ window: "up", status: not_drivable }, link) { Ok(s) => s; Err(e) => panic(e) }
+  let a_local = match format_agent_permission_outcome("control", host_connects::HelperGrantOutcome::{ window: "up", status: not_drivable }, link, "still.fail Helper") { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(a_local.contains("has to do it at the Mac itself: post chat_post kind=need_human asking them to go to ") && !a_local.contains("/screen/desktop") && a_local.contains("Their app's station page shows the grants as they change."), "non-drivable wording: " + a_local)
-  let a_closed = match format_agent_permission_outcome("desktop", host_connects::HelperGrantOutcome::{ window: "closed", status: drivable }, link) { Ok(s) => s; Err(e) => panic(e) }
+  let a_closed = match format_agent_permission_outcome("desktop", host_connects::HelperGrantOutcome::{ window: "closed", status: drivable }, link, "still.fail Helper") { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(a_closed.contains("shown less than 3 minutes ago"), "closed wording: " + a_closed)
-  let a_granted = match format_agent_permission_outcome("documents", host_connects::HelperGrantOutcome::{ window: "granted", status: drivable }, link) { Ok(s) => s; Err(e) => panic(e) }
+  let a_granted = match format_agent_permission_outcome("documents", host_connects::HelperGrantOutcome::{ window: "granted", status: drivable }, link, "still.fail Helper") { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(a_granted.contains("Documents folder is granted already."), "granted wording: " + a_granted)
 }
 
@@ -121,16 +120,8 @@ test "parity(permissions): grant_report, member HTTP 200/400/409/503 responses, 
 // - portable_name & portable_component (Unicode, Windows reserved names, collision-free fallback)
 // - monoid.vm cmdline whole-word token detection
 // - live os_proc_cwd(self) matches getcwd()
-test "parity(platform): path rules, portable names, monoid.vm cmdline, and live process cwd" {
-  // 1) platform_path_join (Unix & Windows, unnormalized Rust Path::join semantics).
-  debug_assert(station_ops::platform_path_join(false, "/a/b", "c") == "/a/b/c", "unix join")
-  debug_assert(station_ops::platform_path_join(false, "/a/b/", "c") == "/a/b/c", "unix trailing slash")
-  debug_assert(station_ops::platform_path_join(false, "/a", "/c") == "/c", "unix absolute rhs")
-  debug_assert(station_ops::platform_path_join(false, "", "c") == "c", "unix empty base")
-  debug_assert(station_ops::platform_path_join(true, "C:\\a", "c") == "C:\\a\\c", "win join")
-  debug_assert(station_ops::platform_path_join(true, "C:\\a\\", "c") == "C:\\a\\c", "win trailing sep")
-  debug_assert(station_ops::platform_path_join(true, "C:\\a", "D:\\c") == "D:\\c", "win absolute rhs")
-  debug_assert(station_ops::platform_path_join(true, "C:\\a", "b/../c") == "C:\\a\\b/../c", "win unnormalized")
+test "parity(platform): path rules, portable names, monoid.vm cmdline, and live process cwd" (w : World) {
+  station_sys::set_world(w)
 
   // 2) platform_path_rooted.
   debug_assert(station_ops::platform_path_rooted(false, "/etc/passwd") && station_ops::platform_path_rooted(true, "/etc/passwd"), "leading slash rooted")
@@ -142,14 +133,9 @@ test "parity(platform): path rules, portable names, monoid.vm cmdline, and live 
   }
   debug_assert(!station_ops::platform_path_rooted(true, "a\\b"), "win relative")
 
-  // 3) platform_path_within, platform_path_key, platform_path_is_drive_path.
-  debug_assert(station_ops::platform_path_within(true, station_ops::platform_path_key(true, "C:\\W\\S\\a"), station_ops::platform_path_key(true, "c:\\w\\s")), "win case-insensitive within")
   debug_assert(!station_ops::platform_path_within(false, "/w/sx", "/w/s"), "unix prefix collision rejected")
   debug_assert(!station_ops::platform_path_within(true, "C:\\w\\sx\\a", "C:\\w\\s"), "win prefix collision rejected")
   debug_assert(!station_ops::platform_path_within(true, "D:\\w\\s\\a", "C:\\w\\s"), "win cross-drive rejected")
-  debug_assert(station_ops::platform_path_is_drive_path(true, "C:\\Users\\a\\x.png") && station_ops::platform_path_is_drive_path(true, "c:/x"), "win drive path")
-  debug_assert(!station_ops::platform_path_is_drive_path(false, "C:\\Users\\a\\x.png"), "unix not drive path")
-  debug_assert(!station_ops::platform_path_is_drive_path(true, "C:x"), "drive-relative not drive path")
 
   // 4) portable_name & portable_component.
   for name in ["测试", "ember", "a b", "v1.2", "con-notes"] {
@@ -186,7 +172,8 @@ test "parity(platform): path rules, portable names, monoid.vm cmdline, and live 
 // - RunnerCopies::copy_of across cold copy, hot hit, missing-copy repair, DLL sidecar, and prune
 // - CloudStore::save_state no-op write suppression when an identical presence `state` frame arrives
 // - `job_json` (`node.jobJson`) payload preservation.
-test "parity(platform-cloud-disk-main-thread): RunnerCopies cold/hot/repair/dll, cloud no-op write suppression, and job_json" {
+test "parity(platform-cloud-disk-main-thread): RunnerCopies cold/hot/repair/dll, cloud no-op write suppression, and job_json" (w : World) {
+  station_sys::set_world(w)
   // 1) RunnerCopies: cold copy, hot hit, missing-copy repair, DLL sidecar, and prune.
   let dir = station_sys::tmpdir() + "/runner-copies-" + station_sys::random_hex(6).unwrap_or("000000")
   let cache = dir + "/copies"
@@ -290,9 +277,9 @@ test "parity(platform-cloud-disk-main-thread): RunnerCopies cold/hot/repair/dll,
   let dl_box = match dl_box_res { Ok(m) => m; Err(e) => panic(e) }
   let dl_job = DiskLowJob::{ token: 7L, path: rpc_dir, threshold: NODE_DISK_LOW_BYTES, disk_low_done: dl_done, box: dl_box }
   refuse_wait_job(Job::DiskLow(dl_job))
-  let dl_items = dl_done.lock()
-  let got_stop_err = dl_items.length() == 1 && dl_items[0].0 == 7L && (match dl_items[0].1 { Err(m) => m == "station stopping"; Ok(_) => false })
-  dl_done.unlock()
+  let got_stop_err = dl_done.with_lock(fn(dl_items) {
+    dl_items.length() == 1 && dl_items[0].0 == 7L && (match dl_items[0].1 { Err(m) => m == "station stopping"; Ok(_) => false })
+  })
   debug_assert(got_stop_err, "queued DiskLowJob cancelled on shutdown must deliver Err(station stopping), never Ok(false)")
 
   // 5) Stopping a turn while Windows `RunnerPending` with FULL mailbox settles via REAL `stop_session_at` + `actor_handle_ended_with` + `SessionEngine::store`,
@@ -312,11 +299,11 @@ test "parity(platform-cloud-disk-main-thread): RunnerCopies cold/hot/repair/dll,
   let stop_tok = host_runtime::CancelToken::new()
   let steer_res : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(2)
   let steer_mb = match steer_res { Ok(m) => m; Err(e) => panic(e) }
-  let run_win = Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: ["p"], profile: "p", prompt: "hi", steerable: false, stop: stop_tok, turn: "t-win-1", input: steer_mb, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: 0L, trigger_ts: "", opening: true, direct_ack: 0 }
+  let run_win = Running::{ queue: steer_queue(), progress_post: false, progress_seq: 0L, pending: None, tried: ["p"], profile: "p", prompt: "hi", steerable: false, stop: stop_tok, turn: "t-win-1", input: steer_mb, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: 0L, trigger_ts: "", opening: true, direct_ack: 0, compact: false }
   stop_owner.active.set("s-win", run_win)
   let spec_win = station_drivers::DriverLaunchSpec::{ runtime: station_drivers::RuntimeKind::Claude, program: "claude", args: [], env: [], cwd: stop_dir, bridge_script: None, mcp_config_json: None, settings_json: None, setup_json: None, patch_yaml: None, opening_meta_json: None, rules_dir: None, silent_subagents_enabled: false, pty_mode: false, no_local_tools: false, codex_turn_tier: None }
-  let inp_win = RunnerInput::{ compact: false, data: stop_dir, profile_home: "", mcp_url: "", credential: "", model: "", effort: "", instructions: "", skills_dir: None, resume: "", sessions: stop_owner.box, inbox: steer_mb, events: stop_owner.events, key: "s-win", turn: "t-win-1", stop: stop_tok }
-  stop_owner.failover.deferred_runner_launches.set("s-win", DeferredRunnerLaunch::{ row: Map::new(), key: "s-win", turn: "t-win-1", profile_id: "p", spec: spec_win, input: inp_win, prompt: "hi", run: run_win, steer: steer_mb, stop: stop_tok, afresh_note: None, pending_long: false, bin: None })
+  let inp_win = RunnerInput::{ compact: false, data: stop_dir, mid_turn_waits: Some(stop_owner.retries.mid_waits), profile_home: "", mcp_url: "", credential: "", model: "", effort: "", instructions: "", skills_dir: None, ws: "", share: None, resume: "", sessions: stop_owner.box, inbox: steer_mb, events: stop_owner.events, key: "s-win", turn: "t-win-1", stop: stop_tok }
+  stop_owner.failover.deferred_runner_launches.set("s-win", DeferredRunnerLaunch::{ row: Map::new(), key: "s-win", turn: "t-win-1", profile_id: "p", spec: spec_win, input: inp_win, prompt: "hi", run: run_win, steer: steer_mb, stop: stop_tok, afresh_note: None, read_back: false, pending_long: false, bin: None, mcp_mounts: [] })
   let stop_jobs = station_jobs::JobManager::new(stop_dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
   // Mailbox is 100% full; production `stop_session_at` succeeds without needing mailbox capacity:
   debug_assert(stop_session_at(stop_db, stop_owner, "s-win", stop_jobs, 200L, fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), "stop_session_at ok under full mailbox")

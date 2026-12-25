@@ -3,6 +3,7 @@ import "host_runtime"
 import "net"
 import "proc"
 import "station_common"
+import "station_sys"
 import "host_upkeep"
 
 extern "C" fn hc_runner_start_win(argv : Ptr, argc : Int, cwd : Ptr, buf : Ptr, cap : Int, process : Ptr, pid : Ptr) -> Int
@@ -74,7 +75,7 @@ fn term_exe_dir() -> Option[String] {
 }
 
 fn find_term_runner_binary(w : World) -> Option[String] {
-  match env_get(w, "STILLFAIL_RUNNER") {
+  match connects_env_get(w, "STILLFAIL_RUNNER") {
     Some(p) if p != "" && fs_exists(w, p) => return Some(p)
     _ => ()
   }
@@ -366,7 +367,23 @@ fn spawn_term_runner(
   let _ = hc_mkdir_p(runners_dir.as_cstr())
   let user_shell = env_get(w, "SHELL").unwrap_or("")
   let argv = build_term_runner_argv(runner_bin, runners_dir, id, cwd, cols, rows, pty_cmd, user_shell)
+  let start_key = host_upkeep::runner_start_begin(runners_dir, id)
+  let res = spawn_term_runner_inner(w, data_dir, runners_dir, id, cwd, move argv, still)
+  host_upkeep::runner_start_end(start_key)
+  res
+}
+
+fn spawn_term_runner_inner(
+  w : World,
+  data_dir : String,
+  runners_dir : String,
+  id : String,
+  cwd : String,
+  argv : Array[String],
+  still : () -> Bool,
+) -> Result[(Int, Int, Int), String] {
   if hc_is_windows() == 1 { return spawn_term_runner_windows(argv, cwd) }
+  let argv = station_sys::niced(argv)
   // Strip station-internal env vars (1:1 with `station/src/terminals/module.ts:28-41`
   // & `station/src/ops/agent-env.ts:98-100`) so user shells cannot inherit the mesh front.
   let internal_unset : Array[String] = [
@@ -385,12 +402,12 @@ fn spawn_term_runner(
   }
   let plain = proc::SpawnOptions::{ ..proc::spawn_options(), cwd: cwd, env_unset: internal_unset }
   let (socket_path, runner_pid, pty_pgid) = match scoped {
-    None => read_term_runner_ready(w, argv, plain)?.0
+    None => read_term_runner_ready(w, runners_dir, id, argv, plain)?.0
     Some(sc) => {
       let env : Map[String, String] = Map::new()
       for kv in sc.env_add { env.set(kv.0, kv.1) }
       let in_scope = proc::SpawnOptions::{ ..plain, env_set: env }
-      let tried = read_term_runner_ready(w, sc.argv, in_scope)
+      let tried = read_term_runner_ready(w, runners_dir, id, sc.argv, in_scope)
       let missing = host_upkeep::agent_scope_marker_missing(sc.marker)
       host_upkeep::agent_scope_marker_drop(sc.marker)
       // (started again only while its view still wants it: asked last, right before the spawn)
@@ -398,11 +415,11 @@ fn spawn_term_runner(
       match tried {
         Ok(((sock, _, _), eof)) if sock == "" && eof && again => {
           host_upkeep::agent_scope_fell_back(w, "terminal " + id, "runner closed before ready")
-          read_term_runner_ready(w, argv, plain)?.0
+          read_term_runner_ready(w, runners_dir, id, argv, plain)?.0
         }
         Err(e) if again => {
           host_upkeep::agent_scope_fell_back(w, "terminal " + id, e)
-          read_term_runner_ready(w, argv, plain)?.0
+          read_term_runner_ready(w, runners_dir, id, argv, plain)?.0
         }
         Ok(r) => r.0
         Err(e) => return Err(e)
@@ -420,11 +437,11 @@ fn spawn_term_runner(
 
 // Spawns a terminal's runner and reads its ready line (its socket, its pid, its pty's group; "" where it gave none)
 // until TERM_RUNNER_READY_MS; whether its stdout ended first. The child is let go of either way: one not ready is
-// ended.
-fn read_term_runner_ready(w : World, argv : Array[String], options : proc::SpawnOptions) -> Result[((String, Int, Int), Bool), String] {
+// ended, the runner that left it too (host_upkeep runner_end.pion).
+fn read_term_runner_ready(w : World, runners_dir : String, id : String, argv : Array[String], options : proc::SpawnOptions) -> Result[((String, Int, Int), Bool), String] {
   let child = match proc::child_spawn(w, move argv, move options) {
     Ok(c) => c
-    Err(e) => return Err("cannot spawn stillfail-runner: " + e)
+    Err(e) => return Err("cannot spawn stillfail-runner: " + e.to_string())
   }
   let mut buf = ""
   let mut socket_path = ""
@@ -459,7 +476,8 @@ fn read_term_runner_ready(w : World, argv : Array[String], options : proc::Spawn
     }
   }
   if socket_path == "" {
-    let _ = proc::child_kill_tree(w, child)
+    let ended = if eof { proc::child_kill_tree(w, child).is_ok() } else { host_upkeep::end_unready_runner(w, child, runners_dir, id).is_ok() }
+    if !ended && !eof { io_eprintln(w, "terminal " + id + ": its runner did not get ready and has not exited yet") }
   }
   let _ = proc::child_wait(w, child)
   proc::child_close(w, child)
@@ -839,13 +857,13 @@ pub fn TerminalEventsQueue::new() -> TerminalEventsQueue {
 
 pub fn TerminalEventsQueue::push(self : TerminalEventsQueue, workspace : String, body : String) -> Unit {
   if workspace == "" { return }
-  let m = self.pending.lock()
-  m.set(own_str(workspace), own_str(body))
-  if self.notified.load() == 0 {
-    self.notified.store(1)
-    let _ = self.wake.send(())
-  }
-  self.pending.unlock()
+  self.pending.with_lock(fn(m) {
+    m.set(own_str(workspace), own_str(body))
+    if self.notified.load() == 0 {
+      self.notified.store(1)
+      let _ = self.wake.send(())
+    }
+  })
 }
 
 pub fn TerminalEventsQueue::wait(self : TerminalEventsQueue) -> Option[Unit] {
@@ -858,12 +876,12 @@ pub fn TerminalEventsQueue::wait_timeout(self : TerminalEventsQueue, ms : Int64)
 
 pub fn TerminalEventsQueue::drain(self : TerminalEventsQueue) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
-  let m = self.pending.lock()
-  for k in m.keys() { match m.get(k) { Some(v) => out.push((own_str(k), own_str(v))), None => () } }
-  m.clear()
-  let _ = self.wake.try_recv()
-  self.notified.store(0)
-  self.pending.unlock()
+  self.pending.with_lock(fn(m) {
+    for k in m.keys() { match m.get(k) { Some(v) => out.push((own_str(k), own_str(v))), None => () } }
+    m.clear()
+    let _ = self.wake.try_recv()
+    self.notified.store(0)
+  })
   out
 }
 

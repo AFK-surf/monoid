@@ -1,21 +1,23 @@
 [workspace]
-members = ["host_runtime", "host_http", "host_native", "host_sessions", "host_vault", "host_passwords", "host_mesh", "host_upkeep", "host_devices", "host_connects", "host_plugins", "host_main"]
+members = ["host_runtime", "host_http", "host_native", "host_sessions", "host_vault", "host_passwords", "host_mesh", "host_upkeep", "host_devices", "host_connects", "host_link", "host_plugins", "host_main", "host_static_guards"]
 
 [workspace.dependencies]
-net = { git = "https://github.com/AFK-surf/pion.git", rev = "8f2cc5088e21b667ef51f0029d25a71aa3e1b31c", subdir = "std/net" }
-url = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "url-v0.1.2", subdir = "packages/url" }
-http1 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "http1-v0.1.0", subdir = "packages/http1" }
+net = { git = "https://github.com/AFK-surf/pion.git", rev = "3ce68b25c38f0c548c39889f92d0801c31f6e098", subdir = "std/net" }
+url = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "url-v0.1.4", subdir = "packages/url" }
+http1 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "http1-v0.2.0", subdir = "packages/http1" }
 websocket = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "websocket-v0.2.1", subdir = "packages/websocket" }
 sse = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "sse-v0.1.0", subdir = "packages/sse" }
 path = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "path-v0.1.0", subdir = "packages/path" }
-http = { git = "https://github.com/AFK-surf/pion.git", rev = "8f2cc5088e21b667ef51f0029d25a71aa3e1b31c", subdir = "std/http" }
-json = { git = "https://github.com/AFK-surf/pion.git", rev = "8f2cc5088e21b667ef51f0029d25a71aa3e1b31c", subdir = "std/json" }
-proc = { git = "https://github.com/AFK-surf/pion.git", rev = "8f2cc5088e21b667ef51f0029d25a71aa3e1b31c", subdir = "std/proc" }
-os = { git = "https://github.com/AFK-surf/pion.git", rev = "8f2cc5088e21b667ef51f0029d25a71aa3e1b31c", subdir = "std/os" }
-crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.0", subdir = "packages/crypto" }
-base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.0", subdir = "packages/base64" }
-effect = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "effect-v0.1.0", subdir = "packages/effect" }
-flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.4", subdir = "packages/flate" }
+http = { git = "https://github.com/AFK-surf/pion.git", rev = "3ce68b25c38f0c548c39889f92d0801c31f6e098", subdir = "std/http" }
+json = { git = "https://github.com/AFK-surf/pion.git", rev = "3ce68b25c38f0c548c39889f92d0801c31f6e098", subdir = "std/json" }
+proc = { git = "https://github.com/AFK-surf/pion.git", rev = "3ce68b25c38f0c548c39889f92d0801c31f6e098", subdir = "std/proc" }
+os = { git = "https://github.com/AFK-surf/pion.git", rev = "3ce68b25c38f0c548c39889f92d0801c31f6e098", subdir = "std/os" }
+fs = { git = "https://github.com/AFK-surf/pion.git", rev = "3ce68b25c38f0c548c39889f92d0801c31f6e098", subdir = "std/fs" }
+crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.8", subdir = "packages/crypto" }
+base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.2", subdir = "packages/base64" }
+toml = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "toml-v0.2.4", subdir = "packages/toml" }
+effect = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "effect-v0.1.3", subdir = "packages/effect" }
+flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.15", subdir = "packages/flate" }
 pion_auth_core = { git = "https://github.com/AFK-surf/pion-auth.git", rev = "750060ca767700a1e5edca30c6d9b5c17274acea", subdir = "packages/pion_auth_core" }
 base_codec = { path = "../base/packages/base_codec" }
 prop = { path = "../base/packages/prop" }
@@ -30,6 +32,7 @@ js_json = { path = "../station/packages/js_json" }
 jscase = { path = "../station/packages/jscase" }
 nodepath = { path = "../station/packages/nodepath" }
 station_conv = { path = "../station/packages/station_conv" }
+job_runs = { path = "../station/packages/job_runs" }
 builders_core = { path = "../station/packages/builders_core" }
 transcript_io = { path = "../station/packages/transcript_io" }
 locate = { path = "../station/packages/locate" }
@@ -76,3 +79,6 @@ station_ops = { path = "../station-main/packages/station_ops" }
 station_sys = { path = "../station-main/packages/station_sys" }
 plugin_proto = { path = "../plugin_sdk/packages/plugin_proto" }
 plugin_registry = { path = "../plugin_registry/packages/plugin_registry" }
+
+[native]
+allow_deps = ["crypto_accel", "fs", "ioerr", "os", "proc", "rand", "udp"]

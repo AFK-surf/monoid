@@ -2,6 +2,7 @@ import "base_codec"
 import "host_upkeep"
 import "parse_claude"
 import "station_common"
+import "station_drivers"
 import "station_ops"
 import "station_store"
 
@@ -11,17 +12,14 @@ import "station_store"
 // first line (`modelWhy`), as does anything else (`failedWhy`). A message that is a notice already (it begins "⚠️ ")
 // is said as it is, with the code of what it tells.
 
-// The first line of what failed said, at most `FAILED_FIRST_LINE` UTF-16 units (actor.ts `firstLine`).
+// The first line of what failed said, at most `FAILED_FIRST_LINE` UTF-16 units (actor.ts `firstLine`: a longer one is
+// cut to one unit fewer, whole characters only, and marked). Strings here are UTF-8, so units are counted, never bytes.
 let FAILED_FIRST_LINE : Int = 200
 
 fn failed_first_line(said : String) -> String {
   let line = first_line_trimmed(said.trim())
-  if line.length() <= FAILED_FIRST_LINE { return line }
-  let mut cut = FAILED_FIRST_LINE - 1
-  // (never half a surrogate pair)
-  let unit = line.code_unit_at(cut - 1)
-  if unit >= 0xD800 && unit <= 0xDBFF { cut = cut - 1 }
-  line.slice(0, cut).trim() + "…"
+  if station_common::truncate_utf16(line, FAILED_FIRST_LINE) == line { return line }
+  station_common::truncate_utf16(line, FAILED_FIRST_LINE - 1).trim() + "…"
 }
 
 // Words and what failed said under them, fenced (actor.ts `withSaid`).
@@ -81,56 +79,156 @@ fn account_limit_name(name : String) -> Bool {
   false
 }
 
-fn failed_notice(words : host_upkeep::Words, key : String, args : Array[(String, String)], said : String) -> (String, station_store::EntryNotice) {
+fn failed_notice(words : host_upkeep::Words, key : String, args : Array[(String, String)], said : String, profile~ : Option[String] = None) -> (String, station_store::EntryNotice) {
   let coded : Array[(String, base_codec::Json)] = []
   for a in args { coded.push((a.0, base_codec::json_str(a.1))) }
   let code = station_ops::notice_code(key, args=coded, failed=true)
-  ("⚠️ " + with_said(words.tr(key, args), said), station_store::EntryNotice::coded(code))
+  let prof = match profile { Some(p) if p != "" => Some(p); _ => None }
+  let entry = station_store::EntryNotice::{ ..station_store::EntryNotice::coded(code), profile: prof }
+  ("⚠️ " + with_said(words.tr(key, args), said), entry)
+}
+
+// The key of what a failure is said by whole, the station's own words with nothing of the error under them (Node's
+// `Said`: dsh.ts `station.dsh.noTools`, claude.ts `station.claudeAuth.machineRunsOut`); "" for any other.
+fn said_whole(error : String) -> String {
+  if error.starts_with(DSH_NO_TOOLS) { "station.dsh.noTools" } else if error == CLAUDE_RUNS_OUT { "station.claudeAuth.machineRunsOut" } else { "" }
+}
+
+fn words_or_station(words : Option[host_upkeep::Words]) -> host_upkeep::Words {
+  match words { Some(ws) => ws; None => host_upkeep::Words::{ lang: station_ops::lang_of(None), product: station_ops::stillfail_product() } }
 }
 
 // A failed turn's notice: its text and code, from what failed said (`msg`, as the turn's error keeps it: a bare
 // kind or one followed by ":" and the runtime's words) and how the turn failed (`kind`).
-fn failed_turn_notice_payload(msg : String, words~ : Option[host_upkeep::Words] = None, kind~ : TurnFailKind = TurnFailKind::Other) -> (String, station_store::EntryNotice) {
-  let w = match words { Some(ws) => ws; None => host_upkeep::Words::{ lang: station_ops::lang_of(None), product: station_ops::stillfail_product() } }
+fn failed_turn_notice_payload(msg : String, words~ : Option[host_upkeep::Words] = None, kind~ : TurnFailKind = TurnFailKind::Other, profile~ : Option[String] = None) -> (String, station_store::EntryNotice) {
+  let w = words_or_station(words)
+  if let TurnFailKind::RuntimeMissing(rt) = kind {
+    let label = missing_runtime_label(rt, rt)
+    let text = "⚠️ " + w.tr("station.notice.runtimeMissing", [("name", label)])
+    let code = station_ops::notice_code("station.notice.runtimeMissing", args=[("name", base_codec::json_str(label))], failed=true)
+    return (text, station_store::EntryNotice::{ profile: None, runtime: Some(rt), change: None, notice: Some(base_codec::json_stringify(code)) })
+  }
+  match kind {
+    TurnFailKind::OpenTimeout => return failed_notice(w, "station.notice.openTimedOut", [], "")
+    TurnFailKind::Unanswered => return failed_notice(w, "station.notice.startUnanswered", [], "")
+    TurnFailKind::Silent => return failed_notice(w, "station.notice.network", [], msg.trim())
+    _ => ()
+  }
   let trimmed = msg.trim()
-  let cls = parse_claude::classify_result(trimmed)
   let as_is = trimmed.starts_with("⚠️")
   let after = fn(prefix : String) -> String { if trimmed.starts_with(prefix) { trimmed.slice(prefix.length(), trimmed.length()).trim() } else { trimmed } }
-  let pick = fn(key : String, args : Array[(String, String)], said : String) -> (String, station_store::EntryNotice) {
-    let (text, code) = failed_notice(w, key, args, said)
+  let pick = fn(key : String, args : Array[(String, String)], said : String, with_profile : Bool) -> (String, station_store::EntryNotice) {
+    let (text, code) = failed_notice(w, key, args, said, profile=if with_profile { profile } else { None })
     if as_is { (trimmed, code) } else { (text, code) }
   }
   if trimmed == "" { return failed_notice(w, "station.notice.failed", [], "") }
+  // (what its account's allowance showed: limit_after.pion)
+  if trimmed.starts_with("limit:") {
+    let rest = trimmed.slice("limit:".length(), trimmed.length())
+    let end = rest.index_of(": ")
+    let (model, said) = if end < 0 { (rest.trim(), "") } else { (rest.slice(0, end), rest.slice(end + 2, rest.length()).trim()) }
+    return if model == "" { pick("station.notice.limitShownAccount", [], said, false) } else { pick("station.notice.limitShown", [("model", model)], said, false) }
+  }
   if trimmed == "model_unsupported" {
     let why_text = w.tr("station.failure.modelUnsupported", [])
     let text = "⚠️ " + w.tr("station.notice.cannotStartWhy", [("why", why_text)])
     let code = station_ops::notice_code("station.notice.cannotStartWhy", args=[("why", station_ops::notice_code("station.failure.modelUnsupported"))], failed=true)
     return (text, station_store::EntryNotice::coded(code))
   }
-  if (match kind { TurnFailKind::RateLimit => true; _ => false }) || trimmed == "rate_limit" || trimmed.starts_with("rate_limit:") || cls == "rate_limit" {
+  let whole = said_whole(trimmed)
+  if whole != "" {
+    let text = "⚠️ " + w.tr("station.notice.cannotStartWhy", [("why", w.tr(whole, []))])
+    let code = station_ops::notice_code("station.notice.cannotStartWhy", args=[("why", station_ops::notice_code(whole))], failed=true)
+    return (text, station_store::EntryNotice::coded(code))
+  }
+  if trimmed == CODEX_NO_TOOLS_HOST {
+    let why = "station.updates.codexMissingHostChat"
+    let code = station_ops::notice_code("station.notice.cannotStartWhy", args=[("why", station_ops::notice_code(why))], failed=true)
+    return ("⚠️ " + w.tr("station.notice.cannotStartWhy", [("why", w.tr(why, []))]), station_store::EntryNotice::coded(code))
+  }
+  let is_other_kind = match kind { TurnFailKind::Other => true; _ => false }
+  let is_model_kind = match kind { TurnFailKind::Model => true; _ => false }
+  let no_explicit_model_or_other = !trimmed.starts_with("other:") && !trimmed.starts_with("model:") && !trimmed.starts_with("model_unsupported:")
+  let inspect_drv = is_other_kind && no_explicit_model_or_other
+  let is_text_rate_limit = no_explicit_model_or_other && (is_other_kind || is_model_kind) && (
+    (station_drivers::failure_of(trimmed, station_drivers::FailureWords::empty()) is station_drivers::FailureReason::RateLimit) ||
+    parse_claude::classify_result(trimmed) == "rate_limit"
+  )
+  if (match kind { TurnFailKind::RateLimit => true; _ => false }) || trimmed == "rate_limit" || trimmed.starts_with("rate_limit:") || is_text_rate_limit {
     let said = if trimmed == "rate_limit" { "" } else { after("rate_limit:") }
     match model_limit_of(said) {
-      Some(model) => return pick("station.notice.modelLimit", [("model", model)], said)
-      None => return pick("station.notice.rateLimit", [], said)
+      Some(model) => return pick("station.notice.modelLimit", [("model", model)], said, false)
+      None => return pick("station.notice.rateLimit", [], said, false)
     }
   }
-  if (match kind { TurnFailKind::Auth => true; _ => false }) || trimmed == "auth" || trimmed.starts_with("auth:") || cls == "auth" {
-    return pick("station.notice.auth", [], if trimmed == "auth" { "" } else { after("auth:") })
+  if (match kind { TurnFailKind::Auth => true; _ => false }) || trimmed == "auth" || trimmed.starts_with("auth:") {
+    return pick("station.notice.auth", [], if trimmed == "auth" { "" } else { after("auth:") }, true)
   }
-  if (match kind { TurnFailKind::Overloaded => true; _ => false }) {
-    return pick("station.notice.overloaded", [], trimmed)
+  if (match kind { TurnFailKind::Overloaded => true; _ => false }) || trimmed == "overloaded" || trimmed.starts_with("overloaded:") {
+    return pick("station.notice.overloaded", [], if trimmed == "overloaded" { "" } else { after("overloaded:") }, false)
   }
-  if (match kind { TurnFailKind::Model | TurnFailKind::ModelUnsupported => true; _ => false }) || trimmed.starts_with("API Error") || trimmed.starts_with("model:") || trimmed.starts_with("model_unsupported:") || cls == "model_unsupported" || trimmed.contains("model is not supported") {
-    let said = if trimmed.starts_with("model_unsupported:") { after("model_unsupported:") } else { after("model:") }
+  if (match kind { TurnFailKind::Refused => true; _ => false }) || trimmed == "refused" || trimmed.starts_with("refused:") {
+    return pick("station.notice.refused", [], if trimmed == "refused" { "" } else { after("refused:") }, true)
+  }
+  if (match kind { TurnFailKind::Blocked => true; _ => false }) || trimmed == "blocked" || trimmed.starts_with("blocked:") {
+    return pick("station.notice.blocked", [], if trimmed == "blocked" { "" } else { after("blocked:") }, false)
+  }
+  if (match kind { TurnFailKind::Denied => true; _ => false }) || trimmed == "denied" || trimmed.starts_with("denied:") {
+    return pick("station.notice.denied", [], if trimmed == "denied" { "" } else { after("denied:") }, false)
+  }
+  if (match kind { TurnFailKind::Network => true; _ => false }) || trimmed == "network" || trimmed.starts_with("network:") {
+    return pick("station.notice.network", [], if trimmed == "network" { "" } else { after("network:") }, false)
+  }
+  if (match kind { TurnFailKind::Context => true; _ => false }) || trimmed == "context" || trimmed.starts_with("context:") {
+    return pick("station.notice.context", [], if trimmed == "context" { "" } else { after("context:") }, false)
+  }
+  if (match kind { TurnFailKind::Exited => true; _ => false }) || trimmed == "exited" || trimmed.starts_with("exited:") {
+    return pick("station.notice.exited", [], if trimmed == "exited" { "" } else { after("exited:") }, false)
+  }
+  if (match kind { TurnFailKind::ModelUnsupported => true; _ => false }) || trimmed.starts_with("model_unsupported:") || trimmed.contains("model is not supported") {
+    let said = if trimmed.starts_with("model_unsupported:") { after("model_unsupported:") } else { trimmed }
     let why = failed_first_line(said)
-    if why == "" { return pick("station.notice.model", [], said) }
-    return pick("station.notice.modelWhy", [("why", why)], said)
+    if why == "" { return pick("station.notice.model", [], said, false) }
+    return pick("station.notice.modelWhy", [("why", why)], said, false)
+  }
+  if inspect_drv {
+    match station_drivers::failure_of(trimmed, station_drivers::FailureWords::empty()) {
+      station_drivers::FailureReason::Auth => return pick("station.notice.auth", [], trimmed, true)
+      station_drivers::FailureReason::Refused => return pick("station.notice.refused", [], trimmed, true)
+      station_drivers::FailureReason::Blocked => return pick("station.notice.blocked", [], trimmed, false)
+      station_drivers::FailureReason::Denied => return pick("station.notice.denied", [], trimmed, false)
+      station_drivers::FailureReason::Overloaded => return pick("station.notice.overloaded", [], trimmed, false)
+      station_drivers::FailureReason::Network if !trimmed.starts_with("API Error") => return pick("station.notice.network", [], trimmed, false)
+      station_drivers::FailureReason::Context => return pick("station.notice.context", [], trimmed, false)
+      station_drivers::FailureReason::Exited => return pick("station.notice.exited", [], trimmed, false)
+      station_drivers::FailureReason::RateLimit => match model_limit_of(trimmed) {
+        Some(model) => return pick("station.notice.modelLimit", [("model", model)], trimmed, false)
+        None => return pick("station.notice.rateLimit", [], trimmed, false)
+      }
+      station_drivers::FailureReason::Model | station_drivers::FailureReason::Other | station_drivers::FailureReason::Network => {
+        let cls = parse_claude::classify_result(trimmed)
+        if cls == "model_unsupported" {
+          let why = failed_first_line(trimmed)
+          if why == "" { return pick("station.notice.model", [], trimmed, false) }
+          return pick("station.notice.modelWhy", [("why", why)], trimmed, false)
+        }
+        if cls == "overloaded" { return pick("station.notice.overloaded", [], trimmed, false) }
+        if cls == "context" { return pick("station.notice.context", [], trimmed, false) }
+        if cls == "network" && !trimmed.starts_with("API Error") { return pick("station.notice.network", [], trimmed, false) }
+      }
+    }
+  }
+  if is_model_kind || trimmed.starts_with("model:") || trimmed.starts_with("API Error") {
+    let said = if trimmed.starts_with("model:") { after("model:") } else { trimmed }
+    let why = failed_first_line(said)
+    if why == "" { return pick("station.notice.model", [], said, false) }
+    return pick("station.notice.modelWhy", [("why", why)], said, false)
   }
   // (a turn's error kept as "other: …" says the runtime's words alone)
   let said = after("other:")
   let why = failed_first_line(said)
-  if why == "" { return pick("station.notice.failed", [], said) }
-  pick("station.notice.failedWhy", [("why", why)], said)
+  if why == "" { return pick("station.notice.failed", [], said, false) }
+  pick("station.notice.failedWhy", [("why", why)], said, false)
 }
 
 // What a turn a restart cut off says (`station.notice.cutOffRestart`), with its code.

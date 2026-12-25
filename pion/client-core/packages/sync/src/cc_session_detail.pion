@@ -1,6 +1,7 @@
 // Read session details and the list of sessions on a station.
 
 import "base_codec"
+import "effect"
 import "present"
 import "protocol"
 import "sql"
@@ -42,11 +43,12 @@ pub fn ClientCore::session_detail_read(self : ClientCore, st : String, key : Str
     self.transcripts.detail_reading.remove(tkey)
     match got {
       StationGot::Answered(status, body) => self.session_detail_took(st, key, status, body, cut=cut)
-      StationGot::NotAnswered(_) => ()
+      StationGot::NotAnswered(_) => self.wake_uncached_chat_waiters(st)
     }
   }, may=fn() -> Bool { current() && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st) }, on_drop=fn() -> Unit {
     if current() {
       self.transcripts.detail_reading.remove(tkey)
+      self.wake_uncached_chat_waiters(st)
     }
   })
   if sent {
@@ -56,27 +58,55 @@ pub fn ClientCore::session_detail_read(self : ClientCore, st : String, key : Str
 
 /// A session's detail's threads kept as its station says them, listed as they were (`setDetail`'s `#upsertThread`), in
 /// one transaction. Whether it named any.
-fn ClientCore::session_detail_threads_put(self : ClientCore, st : String, body : base_codec::Json, cut : Int64 = -1L) -> Bool {
+fn ClientCore::session_detail_threads_put(self : ClientCore, st : String, body : base_codec::Json, cut : Int64 = -1L, reread : Array[Int] = []) -> Bool {
   match base_codec::json_get(body, "threads") {
     Some(base_codec::Json::Arr(views)) =>
     if views.length() > 0 {
-      let _ = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      let reply : Array[Int] = []
+      let result = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
         let events = self.station_events(st)
         for v in views {
           if cut >= 0L && events is Some(ev) && ev.revisions.since(j_int(v, "id"), cut) { continue }
-          match put_thread_in_burst(b, st, v, None) {
+          match put_thread_in_burst(b, st, v, None, reply=Some(reply)) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(_) => ()
           }
         }
         sql::SqlResult::Ok(())
       })
+      if result is sql::SqlResult::Ok(_) { for th in reply { reread.push(th) } }
       true
     } else {
       false
     }
     _ => false
   }
+}
+
+/// A session's detail and its threads kept as its station answered them, both in the account's deferred transaction
+/// (each its own savepoint): whether the detail changed, and whether it named any thread.
+fn ClientCore::session_detail_keep(self : ClientCore, st : String, key : String, body : base_codec::Json, cut : Int64 = -1L) -> (Bool, Bool) {
+  let reread : Array[Int] = []
+  let before = session_write_before(self.db)
+  let result = match self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[(Bool, Bool)] {
+    let changed = store::session_detail_put(self.db, st, key, body)
+    sql::SqlResult::Ok((changed, self.session_detail_threads_put(st, body, cut=cut, reread~)))
+  }) {
+    sql::SqlResult::Ok(kept) => {
+      self.carry_session_write(st, before)
+      kept
+    }
+    // (the deferred transaction could not be begun: written as before, each its own)
+    sql::SqlResult::Err(_) => {
+      reread.clear()
+      let fresh = session_write_before(self.db)
+      let changed = store::session_detail_put(self.db, st, key, body)
+      self.carry_session_write(st, fresh)
+      (changed, self.session_detail_threads_put(st, body, cut=cut, reread~))
+    }
+  }
+  for th in reread { self.schedule_read_summary(st, th, self.rt.now()) }
+  result
 }
 
 /// `#took` of a session's detail as its station answered it: kept with the turns its summary said as it was read; a
@@ -90,88 +120,244 @@ fn ClientCore::session_detail_took(self : ClientCore, st : String, key : String,
       None => -1
     }
     self.transcripts.detail_turns.set(tkey, turns)
-    let changed = store::session_detail_put(self.db, st, key, body)
-    let threads_changed = self.session_detail_threads_put(st, body, cut=cut)
+    let (changed, threads_changed) = self.session_detail_keep(st, key, body, cut=cut)
     let anchor = views::conversation_of_session(self.db, st, key)
-    if anchor != key && store::session_summary(self.db, st, anchor).is_none() && store::session_detail(self.db, st, anchor).is_none() && self.transcripts.detail_turns.get(tk(st, anchor)).is_none() {
+    if anchor != key && store::session_summary(self.db, st, anchor).is_none() && !store::session_detail_exists(self.db, st, anchor) && self.transcripts.detail_turns.get(tk(st, anchor)).is_none() {
       self.session_detail_read(st, anchor)
     }
     self.session_touch(st, key)
+    self.session_detail_page_changed(st, key, body, threads_changed)
     if changed { self.session_jobs_told(st, key) }
     if changed || threads_changed {
       self.push_subs_where(fn(t : protocol::Topic) -> Bool {
         t.name == "chat" && topic_text(t, "station") == st
       })
     }
-  } else if status == 404 || (status >= 400 && status < 500 && store::session_detail(self.db, st, key).is_none()) {
+  } else if status == 404 || (status >= 400 && status < 500 && !store::session_detail_exists(self.db, st, key)) {
     let error = self.station_refusal(status, body)
     self.transcripts.detail_refused.set(tkey, if status == 404 { protocol::CoreError::{ code: "http_404", message: error.message } } else { error })
     self.session_touch(st, key)
+    self.session_detail_page_changed(st, key, base_codec::json_null(), false)
+  } else {
+    self.wake_uncached_chat_waiters(st)
   }
 }
 
-/// A station's sessions listed (`GET /sessions`): each summary in its place among the listed, those it lists no more
+/// Notify `chat_page_reads.deps` subscribers (keyed by `page_session` / `chat_thread_key`) that a session's detail
+/// arrived or was refused; runtime `chat` subscriptions waiting on uncached details are woken by
+/// `wake_uncached_chat_waiters` via `thread_list_changed`.
+fn ClientCore::session_detail_page_changed(self : ClientCore, st : String, key : String, body : base_codec::Json, threads_changed : Bool) -> Unit {
+  let canon = self.page_station(st)
+  if canon == "" { return }
+  let deps = self.chat_page_reads.deps
+  deps.changed(page_session(canon, key))
+  if threads_changed {
+    match base_codec::json_get(body, "threads") {
+      Some(base_codec::Json::Arr(views)) => {
+        for v in views {
+          match base_codec::json_get(v, "id") {
+            Some(base_codec::Json::Num(n, _)) if n >= 1.0 => deps.changed(chat_thread_key(canon, n.to_int()))
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+}
+
+/// A station's sessions listed (what changed of those held, `cc_session_list.pion`, else `GET /sessions`): each summary in its place among the listed, those it lists no more
 /// out of the list (`setSessions`).
 pub fn ClientCore::sessions_read(self : ClientCore, st : String, done : Option[(Bool) -> Unit] = None) -> Unit {
-  match done {
-    Some(f) => {
-      let ws = self.transcripts.sessions_waiters.get(st).unwrap_or([])
-      ws.push(f)
-      self.transcripts.sessions_waiters.set(st, ws)
-    }
-    None => ()
+  let ev_opt = self.station_events(st)
+  let fence = self.tr_fence(st)
+  let (live_ep, heard_ep) = match ev_opt {
+    Some(ev) => (ev.live_epoch(), ev.heard_epoch())
+    None => (0L, 0)
   }
-  if self.transcripts.sessions_reading.get(st) == Some(true) {
-    return
-  }
-  // (each waiting on this read told how it went, once)
-  let said = fn(ok : Bool) -> Unit {
-    match self.transcripts.sessions_waiters.get(st) {
-      Some(ws) => {
-        self.transcripts.sessions_waiters.remove(st)
-        for f in ws {
-          f(ok)
+  match ev_opt {
+    Some(ev) => match ev.handoff.sessions_active {
+      Some((_, a_live, a_heard, a_fence, ws)) =>
+      if a_live == live_ep && a_heard == heard_ep && a_fence == fence {
+        match done {
+          Some(f) => ws.push(f)
+          None => ()
+        }
+        return
+      } else {
+        ev.handoff.sessions_active = None
+        if a_fence == fence {
+          for f in ws {
+            f(false)
+          }
         }
       }
       None => ()
     }
+    None => {
+      let in_flight = self.transcripts.sessions_reading.get(st) == Some(true)
+      match done {
+        Some(f) => {
+          let ws = self.transcripts.sessions_waiters.get(st).unwrap_or([])
+          ws.push(f)
+          self.transcripts.sessions_waiters.set(st, ws)
+        }
+        None => ()
+      }
+      if in_flight {
+        return
+      }
+    }
   }
-  let fence = self.tr_fence(st)
-  let sent = self.station_get_k(st, "/sessions", "sessions", fn(got : StationGot) -> Unit {
-    // (a read asked before the station's turn ended tells nobody: who waits now waits on a read of its own)
-    if !self.tr_stands(st, fence) {
+  let req_id = match ev_opt {
+    Some(ev) => {
+      let req_waiters : Array[(Bool) -> Unit] = []
+      match done {
+        Some(f) => req_waiters.push(f)
+        None => ()
+      }
+      ev.handoff.sessions_req_id += 1L
+      let id = ev.handoff.sessions_req_id
+      ev.handoff.sessions_active = Some((id, live_ep, heard_ep, fence, req_waiters))
+      id
+    }
+    None => 0L
+  }
+  let still_active = fn() -> Bool {
+    match self.station_events(st) {
+      Some(ev) =>
+      !ev.stopped && ev.live_epoch() == live_ep && ev.heard_epoch() == heard_ep &&
+      (match ev.handoff.sessions_active {
+        Some((id, a_live, a_heard, a_fence, _)) => id == req_id && a_live == live_ep && a_heard == heard_ep && a_fence == fence
+        None => false
+      })
+      None => ev_opt.is_none()
+    }
+  }
+  // (each waiting on this read told how it went, once; waiters are held with the active request alone)
+  let finish_active = fn(ok : Bool) -> Unit {
+    self.transcripts.sessions_reading.remove(st)
+    let ws = match self.station_events(st) {
+      Some(ev) => match ev.handoff.sessions_active {
+        Some((id, _, _, _, cur)) if id == req_id => {
+          ev.handoff.sessions_active = None
+          cur
+        }
+        _ => []
+      }
+      None => match self.transcripts.sessions_waiters.get(st) {
+        Some(cur) => {
+          self.transcripts.sessions_waiters.remove(st)
+          cur
+        }
+        None => []
+      }
+    }
+    for f in ws {
+      f(ok)
+    }
+  }
+  // (a read asked before the station's turn or epoch moved on tells nobody and writes nothing)
+  let stands = fn() -> Bool { self.tr_stands(st, fence) && still_active() }
+  // (nor is one sent under an account or authorization that moved on while it waited: it fails)
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  let auth_gen = self.auth.workspace_auth_gen(ws)
+  let account = self.account_epoch
+  let may = fn() -> Bool {
+    stands() && self.account_epoch == account && self.auth.workspace_auth_gen(ws) == auth_gen && self.station_read_open(st)
+  }
+  let failed = fn(retryable : Bool) -> Unit {
+    match self.station_events(st) { Some(ev) => ev.handoff.sessions_retryable = retryable; None => () }
+    finish_active(false)
+  }
+  let take = fn(list : Array[base_codec::Json]) -> Unit {
+    if !self.keep_session_list(st, list) {
+      failed(false)
       return
     }
-    self.transcripts.sessions_reading.remove(st)
-    match got {
-      StationGot::Answered(status, body) =>
-      if status >= 200 && status < 300 {
-        let list = match body {
-          base_codec::Json::Arr(xs) => xs
-          _ => present::hw_arr(body, "sessions")
+    self.transcripts.sessions_listed.set(st, true)
+    self.pick_session_changed(st, None)
+    self.transcripts.stations_touched = true
+    match self.station_events(st) {
+      Some(ev) => {
+        ev.handoff.sessions_retryable = false
+        if ev.heard_owes("sessions") {
+          ev.heard_list_read("sessions", ev.heard_epoch(), true)
         }
-        if !self.keep_session_list(st, list) {
-          said(false)
-          return
-        }
-        self.transcripts.sessions_listed.set(st, true)
-        self.pick_session_changed(st, None)
-        self.transcripts.stations_touched = true
-        said(true)
-      } else {
-        said(false)
       }
-      StationGot::NotAnswered(_) => said(false)
+      None => ()
     }
-  }, on_drop=fn() -> Unit {
-    if self.tr_stands(st, fence) {
-      self.transcripts.sessions_reading.remove(st)
-      said(false)
-    }
-  })
-  if sent {
-    self.transcripts.sessions_reading.set(st, true)
-  } else {
-    said(false)
+    finish_active(true)
   }
+  let dropped = fn() -> Unit { if stands() { failed(false) } }
+  let begun = fn(sent : Bool) -> Unit {
+    if sent {
+      self.transcripts.sessions_reading.set(st, true)
+    } else if stands() {
+      finish_active(false)
+    }
+  }
+  let ask_whole = fn() -> Unit {
+    begun(self.station_get_k(st, "/sessions", "sessions", fn(got : StationGot) -> Unit {
+      if !stands() { return }
+      match got {
+        StationGot::Answered(status, body) => if status >= 200 && status < 300 {
+          take(match body {
+            base_codec::Json::Arr(xs) => xs
+            _ => present::hw_arr(body, "sessions")
+          })
+        } else {
+          failed(status >= 500)
+        }
+        StationGot::NotAnswered(_) => failed(true)
+      }
+    }, may=may, on_drop=dropped))
+  }
+  let offer = if self.station_read_open(st) && self.station_transport_of(st).is_some() { self.session_offer(st) } else { None }
+  guard offer is Some(offer) else {
+    ask_whole()
+    return
+  }
+  self.transcripts.sessions_reading.set(st, true)
+  let bg = match self.active_reconnect_bg {
+    Some(b) if b.st == st || b.st == self.membership.canonicalize(st, fallback_ws=self.workspace) => {
+      b.pending += 1
+      Some(b)
+    }
+    _ => None
+  }
+  let ask_changes = fn(held : Bytes) -> Unit {
+    begun(self.station_read_k(st, "/changed/sessions", "sessions", fn(got : StationGot) -> Unit {
+      if !stands() { return }
+      match got {
+        StationGot::Answered(status, body) => if status >= 200 && status < 300 {
+          match self.session_list_of_changes(st, offer, body) {
+            Some(list) => take(list)
+            None => self.in_reconnect_bg(bg, ask_whole)
+          }
+        } else if session_changes_not_taken(status) {
+          self.in_reconnect_bg(bg, ask_whole)
+        } else {
+          failed(status >= 500)
+        }
+        StationGot::NotAnswered(_) => failed(true)
+      }
+    }, held=Some(held), may=may, on_drop=dropped))
+  }
+  let _ = self.rt.fork_quiet_named("session-digests:" + st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.session_digests_k(offer, 0, may, fn(ex : effect::Exit[Unit]) -> Unit {
+      if !(ex is effect::Exit::Succeeded(_)) || !may() {
+        dropped()
+      } else {
+        self.in_reconnect_bg(bg, fn() -> Unit {
+          match offer.body() {
+            Some(held) => ask_changes(held)
+            None => ask_whole()
+          }
+        })
+      }
+      match bg { Some(b) => self.reconnect_bg_step_done(b); None => () }
+      done(ex)
+    })
+  })
 }

@@ -147,7 +147,10 @@ static void win_runner_unlink(win_runner_conn_t *target) {
     if (removed) win_runner_release(target);
 }
 
-static int win_pipe_write_all(HANDLE pipe, const char *buf, size_t len, DWORD timeout_ms) {
+/* `*sent`: how much the runner may have read. A write cancelled on time may have been read in part, so all of it counts. */
+static int win_pipe_write_all(HANDLE pipe, const char *buf, size_t len, DWORD timeout_ms, size_t *sent, int *late) {
+    *sent = 0;
+    *late = 0;
     HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL);
     if (!ev) return -1;
     int rc = 0;
@@ -169,14 +172,17 @@ static int win_pipe_write_all(HANDLE pipe, const char *buf, size_t len, DWORD ti
             if (wr != WAIT_OBJECT_0) {
                 CancelIoEx(pipe, &ov);
                 (void)GetOverlappedResult(pipe, &ov, &written, TRUE);
+                off += chunk;
+                *late = 1;
                 rc = -1;
                 break;
             }
-            if (!GetOverlappedResult(pipe, &ov, &written, FALSE)) { rc = -1; break; }
+            if (!GetOverlappedResult(pipe, &ov, &written, FALSE)) { off += chunk; rc = -1; break; }
         }
         if (written == 0) { rc = -1; break; }
         off += written;
     }
+    *sent = off;
     CloseHandle(ev);
     return rc;
 }
@@ -344,16 +350,26 @@ int host_runner_connect(const char *path, int runner) {
     return (int)sp[0];
 }
 
-int host_runner_write(int fd, const char *line, long length) {
+/* 0: all of it went. 1: the runner did not take it in time. -1: the connection is gone. `*sent`: how much may have gone. */
+int host_runner_send(int fd, const char *line, int64_t length, int64_t *sent) {
+    *sent = 0;
     if (fd < 0 || length < 0 || (length > 0 && !line)) return -1;
     if (length == 0) return 0;
     win_runner_conn_t *c = win_runner_find_ref(fd);
     if (!c) return -1;
+    size_t went = 0;
+    int late = 0;
     AcquireSRWLockExclusive(&c->write_lock);
-    int rc = win_pipe_write_all(c->pipe, line, (size_t)length, 2000);
+    int rc = win_pipe_write_all(c->pipe, line, (size_t)length, 2000, &went, &late);
     ReleaseSRWLockExclusive(&c->write_lock);
     win_runner_release(c);
-    return rc;
+    *sent = (int64_t)went;
+    return rc == 0 ? 0 : late ? 1 : -1;
+}
+
+int host_runner_write(int fd, const char *line, long length) {
+    int64_t sent;
+    return host_runner_send(fd, line, length, &sent) == 0 ? 0 : -1;
 }
 
 long host_runner_read_timeout(int fd, char *buf, long cap, long timeout_ms) {
@@ -573,6 +589,12 @@ int host_agy_changed(int fd) {
     return changed;
 }
 
+// (the caller closes its socket itself)
+int host_agy_unwatch(int fd) {
+    (void)fd;
+    return 0;
+}
+
 typedef struct win_awake_entry {
     int id;
     HANDLE req;
@@ -583,13 +605,17 @@ static SRWLOCK g_awake_lock = SRWLOCK_INIT;
 static win_awake_entry_t *g_awake_list = NULL;
 static int g_awake_next_id = 1;
 
-int host_awake_spawn(int use_systemd) {
+// (`product`: whose agents, as Windows' list of what keeps it awake says)
+int host_awake_spawn(int use_systemd, const char *product) {
     (void)use_systemd;
+    wchar_t why[64];
+    _snwprintf(why, 63, L"%hs agents active", product);
+    why[63] = 0;
     REASON_CONTEXT ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.Version = POWER_REQUEST_CONTEXT_VERSION;
     ctx.Flags = POWER_REQUEST_CONTEXT_SIMPLE_STRING;
-    ctx.Reason.SimpleReasonString = (LPWSTR)L"still.fail agents active";
+    ctx.Reason.SimpleReasonString = why;
     HANDLE req = PowerCreateRequest(&ctx);
     if (req == INVALID_HANDLE_VALUE || req == NULL) return -1;
     if (!PowerSetRequest(req, PowerRequestSystemRequired)) {
@@ -645,33 +671,6 @@ int host_unix_listen_0600(const char *path) {
     return -1;
 }
 
-void host_tcp_reset_close(int fd) {
-    if (fd >= 0) closesocket((SOCKET)(uintptr_t)fd);
-}
-
-int host_tcp_dial_ip_nb(const char *ip, int port) {
-    (void)ip;
-    (void)port;
-    return -1;
-}
-
-int host_tcp_so_error(int fd) {
-    (void)fd;
-    return -1;
-}
-
-int host_tcp_peer_ip(int fd, char *out, int cap) {
-    (void)fd;
-    (void)out;
-    (void)cap;
-    return -1;
-}
-
-int host_tcp_listen_v6_loopback(int *out_port) {
-    if (out_port) *out_port = 0;
-    return -1;
-}
-
 int host_self_exe_path(char *out, int cap) {
     if (!out || cap <= 1) return -1;
     wchar_t wbuf[4096];
@@ -706,8 +705,12 @@ int host_self_exe_path(char *out, int cap) {
 #include <pthread.h>
 #include <sys/event.h>
 #else
+#include <stdint.h>
 #include <sys/inotify.h>
 #include <sys/syscall.h>
+extern int host_dir_watch(const char *path, uint32_t mask);
+extern int host_dir_changed(int fd);
+extern void host_dir_unwatch(int fd);
 #endif
 
 #ifdef __APPLE__
@@ -849,19 +852,26 @@ int host_runner_connect(const char *path, int runner) {
     return fd;
 }
 
-int host_runner_write(int fd, const char *line, long length) {
-    while (length > 0) {
+/* 0: all of it went. 1: the runner did not take it in time. -1: the connection is gone. `*sent`: how much went. */
+int host_runner_send(int fd, const char *line, int64_t length, int64_t *sent) {
+    *sent = 0;
+    while (*sent < length) {
 #ifdef MSG_NOSIGNAL
-        ssize_t n = send(fd, line, length, MSG_NOSIGNAL);
+        ssize_t n = send(fd, line + *sent, (size_t)(length - *sent), MSG_NOSIGNAL);
 #else
-        ssize_t n = send(fd, line, length, 0);
+        ssize_t n = send(fd, line + *sent, (size_t)(length - *sent), 0);
 #endif
         if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 1;
         if (n <= 0) return -1;
-        line += n;
-        length -= n;
+        *sent += n;
     }
     return 0;
+}
+
+int host_runner_write(int fd, const char *line, long length) {
+    int64_t sent;
+    return host_runner_send(fd, line, length, &sent) == 0 ? 0 : -1;
 }
 
 long host_runner_read_timeout(int fd, char *buf, long cap, long timeout_ms) {
@@ -957,21 +967,31 @@ int host_agy_watch(const char *dir) {
     }
     return start_kq_bridge(kq, dfd, 0);
 #else
-    int fd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
-    if (fd < 0) return -1;
-    if (inotify_add_watch(fd, dir, IN_MOVED_TO | IN_CLOSE_WRITE | IN_DELETE_SELF) < 0) {
-        close(fd);
-        return -1;
-    }
-    return fd;
+    // (on the process's one inotify instance, host_runtime dir_watch.c: never one a turn)
+    return host_dir_watch(dir, IN_MOVED_TO | IN_CLOSE_WRITE | IN_DELETE_SELF);
 #endif
 }
 
 int host_agy_changed(int fd) {
+#ifdef __APPLE__
     char events[4096];
     int changed = 0;
     while (read(fd, events, sizeof events) > 0) changed = 1;
     return changed;
+#else
+    return host_dir_changed(fd) > 0;
+#endif
+}
+
+// The watch let go, its descriptor closed: 1, or 0 where the caller closes it itself (a kqueue's bridge).
+int host_agy_unwatch(int fd) {
+#ifdef __APPLE__
+    (void)fd;
+    return 0;
+#else
+    host_dir_unwatch(fd);
+    return 1;
+#endif
 }
 
 #include <dirent.h>
@@ -1039,8 +1059,10 @@ static void awake_pipe_close(int pid) {
 }
 #endif
 
-int host_awake_spawn(int use_systemd) {
+/* `product`: whose agents, as systemd-inhibit lists it */
+int host_awake_spawn(int use_systemd, const char *product) {
 #ifdef __APPLE__
+    (void)product;
     posix_spawn_file_actions_t fa;
     posix_spawnattr_t attr;
     if (posix_spawn_file_actions_init(&fa) != 0) return -1;
@@ -1072,6 +1094,10 @@ int host_awake_spawn(int use_systemd) {
     return rc == 0 ? (int)pid : -1;
 #else
     if (!use_systemd) return -1;
+    /* (before the fork: only exec after it) */
+    char who[48], why[80];
+    snprintf(who, sizeof who, "--who=%s", product);
+    snprintf(why, sizeof why, "--why=%s agents are working", product);
     int fds[2];
     if (pipe2(fds, O_CLOEXEC) != 0) return -1;
     pid_t pid = fork();
@@ -1094,7 +1120,7 @@ int host_awake_spawn(int use_systemd) {
             if (devnull > 2) close(devnull);
         }
         close_inherited_fds_from_3();
-        char *argv[] = { "systemd-inhibit", "--what=idle:sleep", "--who=still.fail", "--why=still.fail agents are working", "--mode=block", "cat", NULL };
+        char *argv[] = { "systemd-inhibit", "--what=idle:sleep", who, why, "--mode=block", "cat", NULL };
         execvp("systemd-inhibit", argv);
         _exit(127);
     }
@@ -1127,7 +1153,7 @@ void host_awake_release(int pid) {
 }
 
 /* Verifies that `path` is a live, owner-only (0600), non-symlink AF_UNIX socket actively accepting connections
- * from a listener owned by the same effective UID (used to gate the Agy CONNECT proxy on `<data>/run/mcp.sock`). */
+ * from a listener owned by the same effective UID (used by mar to probe `<data>/run/mcp.sock`). */
 int host_unix_socket_listening(const char *path) {
     if (!path || !path[0]) return 0;
     struct sockaddr_un addr;
@@ -1209,115 +1235,8 @@ int host_unix_listen_0600(const char *path) {
     return fd;
 }
 
-void host_tcp_reset_close(int fd) {
-    if (fd < 0) return;
-    struct linger lg;
-    lg.l_onoff = 1;
-    lg.l_linger = 0;
-    (void)setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg, (socklen_t)sizeof(lg));
-    close(fd);
-}
-
 /* Non-blocking dual-stack TCP connect to a resolved numeric IPv4 or IPv6 literal.
  * Returns >= 0 connected or EINPROGRESS socket fd (FD_CLOEXEC, O_NONBLOCK, TCP_NODELAY), or -1 on error. */
-int host_tcp_dial_ip_nb(const char *ip, int port) {
-    if (!ip || !ip[0] || port < 1 || port > 65535) return -1;
-    struct sockaddr_storage ss;
-    memset(&ss, 0, sizeof(ss));
-    socklen_t slen = 0;
-    int family = -1;
-    struct in_addr v4;
-    struct in6_addr v6;
-    if (inet_pton(AF_INET, ip, &v4) == 1) {
-        struct sockaddr_in *in = (struct sockaddr_in *)&ss;
-        in->sin_family = AF_INET;
-        in->sin_port = htons((uint16_t)port);
-        in->sin_addr = v4;
-        slen = (socklen_t)sizeof(*in);
-        family = AF_INET;
-    } else if (inet_pton(AF_INET6, ip, &v6) == 1) {
-        struct sockaddr_in6 *in6 = (struct sockaddr_in6 *)&ss;
-        in6->sin6_family = AF_INET6;
-        in6->sin6_port = htons((uint16_t)port);
-        in6->sin6_addr = v6;
-        slen = (socklen_t)sizeof(*in6);
-        family = AF_INET6;
-    } else {
-        return -1;
-    }
-#ifdef __APPLE__
-    int fd = socket(family, SOCK_STREAM, 0);
-    if (fd < 0) return -1;
-    if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) { close(fd); return -1; }
-    int fl = fcntl(fd, F_GETFL, 0);
-    if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0) { close(fd); return -1; }
-    int yes = 1;
-    (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
-#else
-    int fd = socket(family, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-    if (fd < 0) return -1;
-    int yes = 1;
-#endif
-    (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof(yes));
-    int rc = connect(fd, (struct sockaddr *)&ss, slen);
-    if (rc == 0 || errno == EINPROGRESS) return fd;
-    close(fd);
-    return -1;
-}
-
-int host_tcp_so_error(int fd) {
-    if (fd < 0) return -1;
-    int err = 0;
-    socklen_t len = (socklen_t)sizeof(err);
-    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) != 0) return -1;
-    return err;
-}
-
-int host_tcp_peer_ip(int fd, char *out, int cap) {
-    if (fd < 0 || !out || cap < 2) return -1;
-    struct sockaddr_storage ss;
-    socklen_t slen = (socklen_t)sizeof(ss);
-    if (getpeername(fd, (struct sockaddr *)&ss, &slen) != 0) return -1;
-    const void *addr = NULL;
-    if (ss.ss_family == AF_INET) addr = &((struct sockaddr_in *)&ss)->sin_addr;
-    else if (ss.ss_family == AF_INET6) addr = &((struct sockaddr_in6 *)&ss)->sin6_addr;
-    else return -1;
-    if (!inet_ntop(ss.ss_family, addr, out, (socklen_t)cap)) return -1;
-    return (int)strlen(out);
-}
-
-int host_tcp_listen_v6_loopback(int *out_port) {
-    if (out_port) *out_port = 0;
-#ifdef __APPLE__
-    int fd = socket(AF_INET6, SOCK_STREAM, 0);
-    if (fd < 0) return -1;
-    if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) { close(fd); return -1; }
-    int fl = fcntl(fd, F_GETFL, 0);
-    if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0) { close(fd); return -1; }
-#else
-    int fd = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-    if (fd < 0) return -1;
-#endif
-    int yes = 1;
-    (void)setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &yes, sizeof(yes));
-    (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
-    struct sockaddr_in6 addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin6_family = AF_INET6;
-    addr.sin6_addr = in6addr_loopback;
-    addr.sin6_port = 0;
-    if (bind(fd, (struct sockaddr *)&addr, (socklen_t)sizeof(addr)) != 0 || listen(fd, 16) != 0) {
-        close(fd);
-        return -1;
-    }
-    socklen_t alen = (socklen_t)sizeof(addr);
-    if (getsockname(fd, (struct sockaddr *)&addr, &alen) != 0) {
-        close(fd);
-        return -1;
-    }
-    if (out_port) *out_port = (int)ntohs(addr.sin6_port);
-    return fd;
-}
 
 int host_self_exe_path(char *out, int cap) {
     if (!out || cap <= 1) return -1;
@@ -1341,25 +1260,15 @@ int host_self_exe_path(char *out, int cap) {
 
 #endif
 
-// A child's exit taken without waiting (rig_downgrade.pion) and a file linked under a second name (agent_transcripts.pion).
+// A child's exit taken without waiting (rig_downgrade.pion).
 #ifdef _WIN32
 // Windows keeps no zombie to take: a process's object goes with its last handle.
 int host_reap_nohang(int pid) { (void)pid; return 0; }
-
-int host_hard_link(const char *from, const char *to) {
-    wchar_t *wfrom = win_utf8_to_wide(from), *wto = win_utf8_to_wide(to);
-    int rc = wfrom && wto && CreateHardLinkW(wto, wfrom, NULL) ? 0 : -1;
-    free(wfrom);
-    free(wto);
-    return rc;
-}
 #else
 #include <sys/wait.h>
 #include <unistd.h>
 int host_reap_nohang(int pid) { return waitpid(pid, NULL, WNOHANG); }
-int host_hard_link(const char *from, const char *to) { return link(from, to); }
 #endif
-
 
 typedef struct sqlite3 sqlite3;
 typedef struct sqlite3_api_routines sqlite3_api_routines;
@@ -1383,7 +1292,7 @@ int r3arm(const char *path) {
   sqlite3_cancel_auto_extension((void (*)(void))r3capture);
   r3committed = 0;
   if (!r3reader || sqlite3_open(path, &r3writer) != 0) return 7;
-  if (sqlite3_exec(r3writer, "BEGIN IMMEDIATE;INSERT INTO pins VALUES('person','eligible',1)", 0, 0, 0) != 0) return 8;
+  if (sqlite3_exec(r3writer, "BEGIN IMMEDIATE;INSERT INTO pins(viewer,session,at) VALUES('person','eligible',1)", 0, 0, 0) != 0) return 8;
   return sqlite3_busy_handler(r3reader, r3release, 0);
 }
 int r3finish(void) { sqlite3_close(r3writer); r3writer = 0; r3reader = 0; return r3committed; }

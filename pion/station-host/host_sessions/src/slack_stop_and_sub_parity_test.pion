@@ -7,8 +7,10 @@ import "host_connects"
 import "host_runtime"
 import "sql_db"
 import "station_store"
+import "station_sys"
 
-test "parity(slack-stop): live local and cross-station forwarded stops honor Date-header localAt and cancel startup turn" {
+test "parity(slack-stop): live local and cross-station forwarded stops honor Date-header localAt and cancel startup turn" (w : World) {
+  station_sys::set_world(w)
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
   let sk = "sl:C1:1700000000.000100"
@@ -23,6 +25,7 @@ test "parity(slack-stop): live local and cross-station forwarded stops honor Dat
   let input_box = match input_r { Ok(m) => m; Err(e) => panic(e) }
   let stop_tok = host_runtime::CancelToken::new()
   owner.active.set(sk, Running::{
+    queue: steer_queue(),
     progress_post: false, progress_seq: 0L,
     pending: None,
     tried: [],
@@ -38,6 +41,7 @@ test "parity(slack-stop): live local and cross-station forwarded stops honor Dat
     thread_id: 1L,
     trigger_ts: "1700000000.000100", opening: false,
     direct_ack: 0,
+    compact: false,
   })
 
   let mut stopped_count = 0
@@ -68,6 +72,8 @@ test "parity(slack-stop): live local and cross-station forwarded stops honor Dat
     files_json: "",
     quoted: "",
     from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
   debug_assert(apply_slack_stop_in_db(db, owner, early_ev, "ws-1", stop_fn), "early local stop ACKed")
   debug_assert(stopped_count == 0 && !host_runtime::cancelled(stop_tok), "early local_at stop does not interrupt later turn-2")

@@ -502,3 +502,38 @@ test "page dependencies: a completed inline text upload leaves images alone" {
   tch_must(!work.contains("sub/82") && !work.contains("sub/83"), "inline text is hidden from imageNear")
   core.stop()
 }
+
+test "page dependencies: dirty pages given way between, the rest kept dirty and merged with later writes" {
+  let rt = effect::Runtime::new()
+  let (core, _, _, station) = b6e1a_things_core(rt, [
+    (1, "{\"thread\":7,\"n\":1,\"kind\":\"message\",\"ts\":\"1.0\",\"authorKind\":\"person\",\"author\":\"me@example.com\",\"text\":\"hello\",\"at\":1000}"),
+  ], "page-deps-sliced")
+  for i in 0..<3 { page_test_sub(core, 30 + i, "chatOutline", station, 7) }
+  page_test_frame(core)
+  let work : Map[String, Int] = Map::new()
+  core.chat_page_reads.work = Some(work)
+  let deps = core.chat_page_reads.deps
+  let reads = fn() -> Int {
+    let mut n = 0
+    for i in 30..<33 { n += work.get("sub/" + i.to_string()).unwrap_or(0) }
+    n
+  }
+  core.page_thread_changed(station, 7)
+  let _ = core.touched_refresh()
+  tch_must(deps.dirty.length() == 3, "three dirty: " + deps.dirty.length().to_string())
+  // the turn spent from the start: one made all the same, the rest left dirty
+  let (_, more) = core.refresh_dirty_pages_sliced("chatOutline", fn() { true })
+  tch_must(more && reads() == 1 && deps.dirty.length() == 2, "one a turn: " + reads().to_string())
+  tch_must(core.has_dirty_pages() && core.dirty_page_names() == ["chatOutline"], "the rest asked for again")
+  // a later write marks them all again: merged, none read twice for it
+  core.page_thread_changed(station, 7)
+  let _ = core.touched_refresh()
+  tch_must(deps.dirty.length() == 3, "merged: " + deps.dirty.length().to_string())
+  let (_, more2) = core.refresh_dirty_pages_sliced("chatOutline", fn() { false })
+  tch_must(!more2 && reads() == 4 && deps.dirty.length() == 0, "the rest made in one: " + reads().to_string())
+  for i in 30..<33 { tch_must(work.get("sub/" + i.to_string()).unwrap_or(0) >= 1, "page " + i.to_string() + " made") }
+  // none dirty: nothing made, nothing left
+  let (out, more3) = core.refresh_dirty_pages_sliced("chatOutline", fn() { true })
+  tch_must(out.length() == 0 && !more3, "none dirty")
+  core.stop()
+}

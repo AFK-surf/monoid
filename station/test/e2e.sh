@@ -5,11 +5,11 @@
 # the agents' door, and the turn ends all_done. The launcher's pid stays the same throughout.
 # e2e.sh <work>   (the bundle built: pnpm run build; the native parts prebuilt: scripts/native.ts)
 set -eu
+here=$(cd "$(dirname "$0")/.." && pwd)
 # Exercise the same fixed mesh port through the overlapping update processes, not just a stop/start.
-mesh_port=$(node -e 'const s=require("node:dgram").createSocket("udp4"); s.bind(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})')
+mesh_port=$(node -e 'import(require("node:url").pathToFileURL(process.argv[1])).then(async m => console.log(await m.freeUdpPort("0.0.0.0")))' "$here/test/free-port.ts")
 export STILLFAIL_MESH_BIND_ADDR="0.0.0.0:$mesh_port"
 work=$1
-here=$(cd "$(dirname "$0")/.." && pwd)
 native() { node "$here/../scripts/native.ts" file "$1"; } # prebuilt, or built here (scripts/native.ts)
 load=${E2E_LOAD:-$(native station-load)}
 # E2E_APP: a release (scripts/station-bundle.sh) instead of this checkout: its launcher, its
@@ -27,6 +27,8 @@ else
   export PATH="$here/test/fake:$PATH" STILLFAIL_NO_DISCOVERY=1
   export STILLFAIL_MESH_NATIVE=${STILLFAIL_MESH_NATIVE:-$(native mesh)}
   export STILLFAIL_RUNNER=${STILLFAIL_RUNNER:-$(native runner)}
+  # The one station the launcher starts: this checkout's Node station in the Pion one's place.
+  export STILLFAIL_STATION_PION=${STILLFAIL_STATION_PION:-$here/test/fake/node-engine.sh}
 fi
 launch=${E2E_APP:+$app/mesh/target/release/stillfail-station}
 launch=${launch:-${STILLFAIL_LAUNCHER:-$(native launcher)}}

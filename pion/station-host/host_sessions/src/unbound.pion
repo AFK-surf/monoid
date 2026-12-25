@@ -1,0 +1,96 @@
+// The station in no workspace (agents.ts `follow`, hub.ts `suspendAll`, `recover` and its "unbound" hold): out of its
+// workspace every agent's process ends, its jobs and services stop, and what is said to its chats waits; in one again,
+// the turns cut off go on and what waited is given. This machine's own chats (LOCAL_WORKSPACE) go on throughout.
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+
+// Whether the station is in the workspace of `session`'s chat now. One it has no row of (another station's task) is
+// where the station is at all.
+fn session_in_a_workspace(w : World, db : sql_db::Db, data : String, session : String) -> Bool {
+  let ws = match db.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(session)]) {
+    Ok(Some(r)) => optional(text_column(r, "ws"))
+    _ => None
+  }
+  session_member(w, data, ws)
+}
+
+// `launch_auto_resume_turn`'s turn kept until the station is in its workspace: true where it is not now.
+fn resume_waits_for_workspace(w : World, db : sql_db::Db, owner : TurnOwner, key : String, turn : String, tid : Int64) -> Bool {
+  if session_in_a_workspace(w, db, owner.data, key) { return false }
+  owner.failover.unbound_resumes.set(key, (turn, tid))
+  true
+}
+
+// What the plane's look tells the sessions actor of the change between two views of the station's workspaces: Some(true)
+// in one again, Some(false) in none now; none where neither, what an earlier look could not tell yet kept.
+fn binding_change(prev : FullMembershipView, curr : FullMembershipView, pending : Option[Bool]) -> Option[Bool] {
+  if prev.bound == curr.bound { pending } else { Some(curr.bound) }
+}
+
+fn flush_binding_change(pending : Option[Bool], box : Option[host_runtime::Mailbox[Request]]) -> Option[Bool] {
+  match (pending, box) {
+    (Some(bound), Some(b)) => if b.try_send(Request::WorkspaceBinding(bound)) { wake(); None } else { pending }
+    _ => None
+  }
+}
+
+fn out_of_workspace_why(w : World, data : String) -> String {
+  match disk_json(w, data + "/mesh/cloud.json") {
+    Ok(cloud) if !matches_null(prop(cloud, "removed_at")) => "the station was removed from its workspace"
+    _ => "the station is in no workspace"
+  }
+}
+
+fn handle_out_of_workspace(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner) -> Unit {
+  let out = fn(session : String) -> Bool { !session_in_a_workspace(w, db, owner.data, session) }
+  let keys : Array[String] = []
+  for key in collect_live_session_candidates(owner) { if out(key) { keys.push(key) } }
+  suspend_sessions(owner, keys)
+  if let Err(e) = stop_all_live_jobs(db, jobs, out_of_workspace_why(w, owner.data), only=Some(out)) {
+    io_eprintln(w, "out of the workspace: jobs not all stopped: " + e)
+  }
+}
+
+// A workspace left or joined (agents.ts `follow`'s `along`): its connects stop or start, by the membership kept now.
+fn workspace_connects_changed(owner : TurnOwner, connects_reload : host_connects::ConnectsCtlQueue) -> Unit {
+  let _ = connects_reload.send(host_connects::ConnectsCtl::Reload)
+  owner.comma_bridge.reconcile_connects()
+  owner.group_bridge.reconcile_connects()
+}
+
+// The station out of every workspace, or in one again: as Node, the connects are back before the turns go on.
+fn handle_workspace_binding(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, owner : TurnOwner, connects_reload : host_connects::ConnectsCtlQueue, bound : Bool) -> Unit {
+  if bound {
+    workspace_connects_changed(owner, connects_reload)
+    handle_in_workspace_again(w, s, engine, db, jobs, schedule, owner)
+  } else {
+    handle_out_of_workspace(w, db, jobs, owner)
+    workspace_connects_changed(owner, connects_reload)
+  }
+}
+
+fn handle_in_workspace_again(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, owner : TurnOwner) -> Unit {
+  written_held_back(owner, fn(key : String) -> Bool { session_in_a_workspace(w, db, owner.data, key) })
+  // (a turn kept as the station began, first: it goes on as itself, not as one cut off again)
+  let kept = owner.failover.unbound_resumes.keys()
+  for key in kept {
+    let (turn, tid) = match owner.failover.unbound_resumes.get(key) { Some(t) => t; None => continue }
+    let _ = owner.failover.unbound_resumes.remove(key)
+    launch_auto_resume_turn(w, s, engine, db, owner, key, turn, tid)
+  }
+  let rows = match db.all("SELECT key FROM sessions INDEXED BY sessions_running WHERE running=1 AND archived_at IS NULL", []) {
+    Ok(rs) => rs
+    Err(e) => { io_eprintln(w, "in a workspace again: " + e.message); [] }
+  }
+  for r in rows {
+    let key = text_column(r, "key")
+    if !kept.contains(key) && session_in_a_workspace(w, db, owner.data, key) { let _ = recover_cut_off(w, s, engine, db, owner, key) }
+  }
+  let report = jobs.relaunch(clock_now_ms(w), Some(fn(id : String) -> Result[Option[(String, Option[Int], Option[Int64])], String] { station_store::lookup_job_status(db, id) }), live=true)
+  for id in report.adopted { schedule.adopted.add(id) }
+  match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, e); _ => () }
+}

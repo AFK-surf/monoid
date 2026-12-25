@@ -144,7 +144,8 @@ test "phone: notifications from Files push chats over Files and return cleanly o
     let (opens, async_parse, over_prior) = c
     let prior : signals::Ref[sfbase::Page] = signals::ref_new(sfbase::Page::Home)
     let (t, _) = notice_back_case(390.0, 844.0, opens, async_parse=async_parse, setup=fn(t) {
-      t.tap_text("文件")
+      // (文件's place, gone to as a notification or the shell goes there: no word of Home's list pressed for it)
+      collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::go_place("files") |> ignore })
       t.draw()
       t.run_for(ui::move_most_ms)
       prior.v = sfbase::app.nav.top()

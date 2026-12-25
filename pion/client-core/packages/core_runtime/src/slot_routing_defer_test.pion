@@ -1,0 +1,181 @@
+// What the app asks while the other accounts' slots are deferred (`account_pool.pion` `pool_defer_startup`) opens no
+// database in the turn taking its message (`slot_routing.pion`, `login_sessions.pion`
+// `compute_runtime_workspace_owners`): a workspace `device/choice` keeps for the mounted account is answered by it at
+// once, the deferred accounts before it in sign-in order left closed; one of a deferred account waits (`Waiting`), its
+// slot opened in the wakes after the message, the owner `device/choice` keeps for it first (`open_deferred_slots`'s
+// `prefer`), a task a wake while the app's messages wait, and what waited for it answered as it mounts, whatever the
+// others' slots are doing.
+
+import "base_codec"
+import "core_bus"
+import "sync"
+import "views"
+
+fn sdf_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("slot routing defer: " + msg)
+  }
+}
+
+/// Account `sub`'s `/v1/me` as its database keeps it, naming `wss`.
+fn sdf_me(sub : String, wss : Array[String]) -> String {
+  let items : Array[String] = []
+  for ws in wss {
+    items.push("{\"id\":\"" + ws + "\"}")
+  }
+  "{\"user\":{\"sub\":\"" + sub + "\"},\"workspaces\":[" + items.join(",") + "]}"
+}
+
+/// `others` (each `(sub, its workspaces)`) signed in here with `u-a` (mounted, its `/v1/me` naming `IT_WS1`), in the
+/// order `order` gives (`u-a` among them), each with its own database; `device/choice` keeping `owners`; their slots
+/// deferred to the first chats as `start_runtime` defers them.
+fn sdf_session(h : Harness, order : Array[String], others : Array[(String, Array[String])], owners : Array[(String, String)]) -> RuntimeSession {
+  let (sess, _, _) = rgn_session(h)
+  for o in others {
+    let docs : Map[String, String] = Map::new()
+    docs.set("me", sdf_me(o.0, o.1))
+    h.own_docs.set(encode_account_db_name(o.0), docs)
+  }
+  let stored : Array[views::StoredAccount] = []
+  let sids : Map[String, String] = Map::new()
+  for sub in order {
+    stored.push(so_stored(sub, "ref-" + sub))
+    sids.set(sub, if sub == "u-a" { "s-a" } else { "s-" + sub })
+  }
+  set_accounts_file(base_codec::json_stringify(sync::serialize_stored_accounts(stored, sessions=Some(sids))))
+  sync_mem_accounts_from_list(sess, stored, sids)
+  let kept : Array[(String, base_codec::Json)] = []
+  for o in owners {
+    kept.push((o.0, base_codec::json_str(o.1)))
+  }
+  sess.core.set_device_choice(base_codec::json_obj([("workspaceOwners", base_codec::json_obj(kept))]))
+  open_startup_slots(sess, true)
+  pool_defer_startup(sess)
+  let _ = h.rt.run_ready()
+  sess
+}
+
+/// One message as the host sends it, and nothing after it: the turn taking it alone.
+fn sdf_turn(sess : RuntimeSession, json : String) -> Unit {
+  set_current_session(Some(sess))
+  let b = json.to_bytes()
+  let none = Bytes::new(0)
+  pion_core_runtime_send(bytes_data_ptr(b), b.length().to_int64(), bytes_data_ptr(none), 0L)
+  let _ = b.length()
+}
+
+fn sdf_opened(h : Harness, sub : String) -> Int {
+  h.opened_count(encode_account_db_name(sub))
+}
+
+test "slot routing defer: the mounted second account's workspace kept in device/choice answered at once, the first signed in left deferred" {
+  let h = Harness::new()
+  // (u-p signed in before u-a, the account mounted: its database deferred to after the first chats)
+  let sess = sdf_session(h, ["u-p", "u-a"], [("u-p", [SL_WP])], [(IT_WS1, "u-a"), (SL_WP, "u-p")])
+  sdf_must(sess.slots.deferred == ["u-p"] && sdf_opened(h, "u-p") == 0, "u-p deferred at start: " + h.db_log.join(" "))
+  pion_rt_test_emitted_clear()
+  sdf_turn(sess, "{\"id\":61,\"call\":\"chats.window\",\"params\":{\"scope\":\"" + IT_WS1 + "\",\"rows\":30}}")
+  sdf_must(sdf_opened(h, "u-p") == 0 && sess.pool.slot("u-p").is_none(), "chats.window's turn opens no u-p: " + h.db_log.join(" "))
+  sdf_must(sess.slots.waiting_calls.length() == 0 && emitted("\"id\":61,\"ok\"") == 1, "chats.window answered at once by u-a: " + emitted_text())
+  let _ = h.rt.run_ready()
+  sdf_turn(sess, "{\"id\":62,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
+  sdf_must(sdf_opened(h, "u-p") == 0 && sess.pool.slot("u-p").is_none(), "chats' turn opens no u-p: " + h.db_log.join(" "))
+  sdf_must(emitted("\"id\":62,\"value\"") == 1 && emitted("\"id\":62,\"waiting\"") == 0, "chats answered at once by u-a: " + emitted_text())
+  sdf_must(sl_held_by(sess, 62) == "u-a", "held by u-a's slot: " + sl_held_by(sess, 62))
+  rgn_settle(h, sess)
+  sdf_must(sdf_opened(h, "u-p") == 0 && sess.slots.deferred == ["u-p"] && sess.pool.first_chats.is_some(), "u-p still deferred: " + h.db_log.join(" "))
+  // (its own turn: the headless deadline's wake, the first chats of the workspace in view not asked here)
+  h.rt.advance(1200)
+  sl_stage(h, "u-p")
+  rgn_settle(h, sess)
+  sdf_must(sdf_opened(h, "u-p") == 1 && rsd_running(sess, "u-p"), "u-p opened in its own wake, once: " + h.db_log.join(" "))
+}
+
+test "slot routing defer: a deferred account's workspace waits, opens nothing in the messages' turns, its kept owner first and answered as it mounts" {
+  let h = Harness::new()
+  let sess = sdf_session(h, ["u-a", "u-b", "u-c"], [("u-b", [SL_WP]), ("u-c", [SL_WC])], [(IT_WS1, "u-a"), (SL_WP, "u-b"), (SL_WC, "u-c")])
+  sdf_must(sess.slots.deferred == ["u-b", "u-c"], "u-b and u-c deferred: " + sess.slots.deferred.join(","))
+  set_current_session(Some(sess))
+  pion_rt_test_set_queued(0L, 0L)
+  pion_rt_test_emitted_clear()
+  // two messages of u-c's workspace, one after the other: neither turn opens a database
+  sdf_turn(sess, "{\"id\":71,\"call\":\"chats.window\",\"params\":{\"scope\":\"" + SL_WC + "\",\"rows\":30}}")
+  sdf_must(sdf_opened(h, "u-b") == 0 && sdf_opened(h, "u-c") == 0, "chats.window's turn opens none: " + h.db_log.join(" "))
+  sdf_must(sess.slots.waiting_calls.length() == 1 && emitted("\"id\":71,") == 0, "chats.window waits: " + emitted_text())
+  sdf_must(sess.slots.opening.contains("u-c") && !sess.slots.opening.contains("u-b") && sess.slots.deferred == ["u-b"], "u-c's slot opening first, u-b's after it")
+  sdf_turn(sess, "{\"id\":72,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + SL_WC + "\"}}")
+  sdf_must(sdf_opened(h, "u-b") == 0 && sdf_opened(h, "u-c") == 0, "chats' turn opens none: " + h.db_log.join(" "))
+  sdf_must(emitted("\"id\":72,\"waiting\":true") == 1 && sess.slots.waiting.length() == 1, "chats said waiting at once: " + emitted_text())
+  sdf_must(sess.slots.opening_waiters.get("u-c").unwrap_or([]).length() == 1, "one waiter takes up the next after u-c, not one a message")
+  // the wakes after, the app's messages waiting meanwhile: a task a wake, u-c's slot alone
+  pion_rt_test_set_queued(1L, 0L)
+  let mut wakes = 0
+  while sdf_opened(h, "u-c") == 0 && wakes < 32 {
+    let _ = pion_core_runtime_on_wake()
+    wakes += 1
+  }
+  pion_rt_test_set_queued(0L, 0L)
+  sdf_must(sdf_opened(h, "u-c") == 1 && sdf_opened(h, "u-b") == 0, "u-c opened in a wake, u-b not with it: " + h.db_log.join(" "))
+  let _ = h.rt.run_ready()
+  sdf_must(sdf_opened(h, "u-b") == 0, "u-b waits for u-c's slot: " + h.db_log.join(" "))
+  // u-c mounted alone (u-b's storage not answered yet): what waited for it answered by it, in order
+  sl_stage(h, "u-c")
+  let _ = drain_and_emit(sess)
+  sdf_must(slot_of(sess, "u-c").is_some() && slot_of(sess, "u-b").is_none(), "u-c mounted, u-b not yet")
+  sdf_must(sess.slots.waiting_calls.length() == 0 && sess.slots.waiting.length() == 0, "nothing waits for u-c")
+  let out = emitted_text()
+  sdf_must(out.index_of("\"id\":71,\"ok\"") >= 0, "chats.window answered by u-c: " + out)
+  sdf_must(sl_held_by(sess, 72) == "u-c", "chats held by u-c: " + sl_held_by(sess, 72))
+  // u-b's slot after it, opened once u-c's is
+  let _ = h.rt.run_ready()
+  sdf_must(sdf_opened(h, "u-b") == 1 && h.db_log_at("open:" + encode_account_db_name("u-c")) < h.db_log_at("open:" + encode_account_db_name("u-b")), "u-b opened after u-c: " + h.db_log.join(" "))
+  sl_stage(h, "u-b")
+  sdf_must(slot_of(sess, "u-b").is_some() && sdf_opened(h, "u-b") == 1 && sdf_opened(h, "u-c") == 1, "u-b mounted after, each opened once: " + h.db_log.join(" "))
+}
+
+test "slot routing defer: a waiting call cancelled and a slot that fails to mount open nothing in the turn and fall back to the primary" {
+  let h = Harness::new()
+  h.fail_open.push(encode_account_db_name("u-c"))
+  let sess = sdf_session(h, ["u-a", "u-c"], [("u-c", [SL_WC])], [(IT_WS1, "u-a"), (SL_WC, "u-c")])
+  pion_rt_test_emitted_clear()
+  sdf_turn(sess, "{\"id\":81,\"call\":\"chats.window\",\"params\":{\"scope\":\"" + SL_WC + "\",\"rows\":30}}")
+  sdf_turn(sess, "{\"id\":82,\"call\":\"chats.window\",\"params\":{\"scope\":\"" + SL_WC + "\",\"rows\":30}}")
+  sdf_must(sess.slots.waiting_calls.length() == 2 && h.db_log_at("open:" + encode_account_db_name("u-c")) < 0, "both wait, nothing opened: " + h.db_log.join(" "))
+  sdf_turn(sess, "{\"id\":81,\"cancel\":true}")
+  sdf_must(emitted("\"id\":81,\"error\":{\"code\":\"cancelled\"") == 1 && sess.slots.waiting_calls.length() == 1, "81 cancelled: " + emitted_text())
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  sdf_must(sess.slots.failed.contains("u-c") && sess.slots.waiting_calls.length() == 0, "u-c failed to mount: what waited let go of")
+  sdf_must(emitted("\"id\":82,\"ok\"") == 1 && emitted("\"id\":81,\"ok\"") == 0, "82 answered by the primary, 81 never: " + emitted_text())
+}
+
+test "slot routing defer: a view of a deferred account's workspace waits, and its own slot answers it whole, as text and as the struct" {
+  for typed in [false, true] {
+    let h = Harness::new()
+    let sess = sdf_session(h, ["u-a", "u-c"], [("u-c", [SL_WC])], [(IT_WS1, "u-a"), (SL_WC, "u-c")])
+    let _ = core_bus::enable(typed~)
+    pion_rt_test_emitted_clear()
+    let ask = fn(id : Int, ws : String) {
+      sdf_turn(sess, "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"usageWorkload\",\"scope\":\"" + ws + "\",\"days\":7},\"keyed\":true}")
+    }
+    ask(91, IT_WS1)
+    ask(92, SL_WC)
+    sdf_must(sess.slots.waiting.length() == 1 && sl_held_by(sess, 92) == "?", "the deferred account's waits for its slot, never the primary's")
+    let _ = h.rt.run_ready()
+    sl_stage(h, "u-c")
+    let _ = drain_and_emit(sess)
+    sdf_must(sl_held_by(sess, 91) == "u-a" && sl_held_by(sess, 92) == "u-c", "each by its owner's slot: " + sl_held_by(sess, 91) + " " + sl_held_by(sess, 92))
+    // (the last said of each: whole)
+    let mut whole = 0
+    for f in rtc_frames() {
+      match f.kind {
+        core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::UsageWorkload(_)) => whole += 1
+        _ => ()
+      }
+    }
+    let text = emitted_text()
+    let said = fn(id : Int) -> Bool { text.contains("\"id\":" + id.to_string() + ",\"value\":{\"title\":") }
+    sdf_must(if typed { whole == 2 && !said(91) && !said(92) } else { whole == 0 && said(91) && said(92) && text.contains("\"view\":\"usageWorkload\"") }, "each told whole: " + whole.to_string() + " " + text)
+    core_bus::disable()
+  }
+}

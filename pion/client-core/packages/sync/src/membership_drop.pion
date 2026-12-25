@@ -2,6 +2,7 @@
 
 import "base_codec"
 import "sql"
+import "store"
 
 /// Base station-scoped tables whose station key column is `station` in `schema.pion` / `schema.ts`.
 pub fn drop_workspace_station_tables() -> Array[String] {
@@ -35,6 +36,8 @@ pub fn drop_workspace_optional_tables() -> Array[String] {
     "slack_said",
     "slack_who",
     "moved",
+    "chat_opened",
+    "chat_opened_was",
     "shared_sidecar",
     "thread_digest",
     "shared_meta",
@@ -42,21 +45,25 @@ pub fn drop_workspace_optional_tables() -> Array[String] {
     "sync_tag",
     "letter",
     "profile_pace",
+    "chat_linked_meta",
+    "ws_record",
+    "ws_record_rev",
+    "ws_record_meta",
+    store::WS_CHAT_REF_TABLE,
+    store::INBOX_ITEM_TABLE,
+    store::STATION_HEARD_TABLE,
+    store::NOTICE_ITEM_TABLE,
   ]
 }
 
-/// Build the exact SQLite `DELETE` statement plan for `drop_workspace(ws, stations)`,
-/// strictly aligned with `pion/client-core/packages/store/src/schema.pion`,
-/// `client/core-ts/src/db/schema.ts`, and `client/core-ts/src/db/account.ts:895-935`:
-/// - `workspace` (`WHERE id = ?`)
-/// - `workspace_pref` (`WHERE workspace = ?`)
-/// - `account_doc` (`WHERE name = 'usage:' || ?` and `'vaults:' || ?`)
-/// - `draft` workspace-level new-chat draft (`WHERE station = ? AND chat = 'new'`)
-/// - `station` (`WHERE address = ?`, NEVER `station`!)
-/// - All 15 per-station base tables (`WHERE station = ?` and exact `substr(station, ...)` prefix)
-/// - All present optional tables (`md_kept`, `log_use`, `shared_sidecar`, `thread_digest`, `shared_meta`,
-///   `shared_mark`, `letter`, and `moved` strictly scoped to source `station` owned by `ws` —
-///   NEVER deleting `moved` rows whose source `station` belongs to another workspace!)
+/// Whether an optional table's rows are a workspace's (`ws`), no station's.
+fn table_of_ws(t : String) -> Bool {
+  store::WS_RECORD_TABLES_OF_WS.contains(t) || t == store::WS_CHAT_REF_TABLE || t == store::INBOX_ITEM_TABLE || t == store::STATION_HEARD_TABLE || t == store::NOTICE_ITEM_TABLE
+}
+
+/// Delete workspace records and each station in the BINARY range [ws + "/", ws + "0").
+/// The byte after '/' is '0', so the range covers exactly the workspace prefix.
+/// Only legacy IDs without a slash need separate deletes. For moved chats, only the source owns the row.
 pub fn drop_workspace_sql_plan(
   ws : String,
   stations : Array[String],
@@ -71,77 +78,61 @@ pub fn drop_workspace_sql_plan(
   let opt_seen : Map[String, Bool] = Map::new()
   let mut has_moved = false
   let mut has_profile_pace = false
+  let ws_tables : Array[String] = []
   for i in 0..<optional_tables.length() {
     let ot = optional_tables[i]
-    if ot == "moved" {
+    if table_of_ws(ot) {
+      if !ws_tables.contains(ot) { ws_tables.push(ot) }
+    } else if ot == "moved" {
       has_moved = true
     } else if ot == "profile_pace" {
       has_profile_pace = true
     } else if ot == "file_kept" || ot == "md_kept" || ot == "log_use" ||
-    ot == "slack_said" || ot == "slack_who" || ot == "shared_sidecar" || ot == "thread_digest" ||
-    ot == "shared_meta" || ot == "shared_mark" || ot == "sync_tag" || ot == "letter" {
+    ot == "slack_said" || ot == "slack_who" || ot == "shared_sidecar" || ot == "chat_opened" || ot == "chat_opened_was" || ot == "thread_digest" ||
+    ot == "shared_meta" || ot == "shared_mark" || ot == "sync_tag" || ot == "letter" || ot == "chat_linked_meta" {
       push_unique_str(opt_station_tables, opt_seen, ot)
     }
   }
   let prefix = ws + "/"
-  let dedup_stations : Array[String] = []
-  let dedup_seen : Map[String, Bool] = Map::new()
-  for i in 0..<stations.length() {
-    let s = stations[i]
-    if s.contains("/") {
-      if s.starts_with(prefix) {
-        push_unique_str(dedup_stations, dedup_seen, s)
-      }
-    } else {
-      push_unique_str(dedup_stations, dedup_seen, s)
-    }
+  let upper = ws + "0"
+  let bounds = [base_codec::json_str(prefix), base_codec::json_str(upper)]
+  let legacy : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for s in stations {
+    if !s.contains("/") { push_unique_str(legacy, seen, s) }
   }
   plan.push(("DELETE FROM workspace WHERE id = ?", [base_codec::json_str(ws)]))
   plan.push(("DELETE FROM workspace_pref WHERE workspace = ?", [base_codec::json_str(ws)]))
+  // (its records, a row each, where their tables were made: store's ws_records.pion)
+  for t in ws_tables {
+    plan.push(("DELETE FROM " + t + " WHERE ws = ?", [base_codec::json_str(ws)]))
+  }
   plan.push(("DELETE FROM account_doc WHERE name = ?", [base_codec::json_str("usage:" + ws)]))
   plan.push(("DELETE FROM account_doc WHERE name = ?", [base_codec::json_str("vaults:" + ws)]))
   plan.push(("DELETE FROM account_doc WHERE name = ?", [base_codec::json_str("cred:" + ws)]))
   plan.push(("DELETE FROM draft WHERE station = ? AND chat = 'new'", [base_codec::json_str(ws)]))
 
-  plan.push((
-    "DELETE FROM station WHERE substr(address, 1, length(?)) = ?",
-    [base_codec::json_str(prefix), base_codec::json_str(prefix)],
-  ))
-  for ti in 0..<tables.length() {
-    let tbl = tables[ti]
-    plan.push((
-      "DELETE FROM " + tbl + " WHERE substr(station, 1, length(?)) = ?",
-      [base_codec::json_str(prefix), base_codec::json_str(prefix)],
-    ))
+  plan.push(("DELETE FROM station WHERE address >= ? AND address < ?", bounds))
+  for tbl in tables {
+    plan.push(("DELETE FROM " + tbl + " WHERE station >= ? AND station < ?", bounds))
   }
-  for ti in 0..<opt_station_tables.length() {
-    let tbl = opt_station_tables[ti]
-    plan.push((
-      "DELETE FROM " + tbl + " WHERE substr(station, 1, length(?)) = ?",
-      [base_codec::json_str(prefix), base_codec::json_str(prefix)],
-    ))
+  for tbl in opt_station_tables {
+    plan.push(("DELETE FROM " + tbl + " WHERE station >= ? AND station < ?", bounds))
   }
   if has_moved {
-    // Only delete `moved` rows whose source `station` belongs to `ws`; preserve rows owned by other workspaces.
-    plan.push((
-      "DELETE FROM moved WHERE substr(station, 1, length(?)) = ?",
-      [base_codec::json_str(prefix), base_codec::json_str(prefix)],
-    ))
+    plan.push(("DELETE FROM moved WHERE station >= ? AND station < ?", bounds))
   }
   if has_profile_pace {
-    plan.push((
-      "DELETE FROM profile_pace WHERE substr(address, 1, length(?)) = ?",
-      [base_codec::json_str(prefix), base_codec::json_str(prefix)],
-    ))
+    plan.push(("DELETE FROM profile_pace WHERE address >= ? AND address < ?", bounds))
   }
 
-  for si in 0..<dedup_stations.length() {
-    append_station_drop(plan, dedup_stations[si], tables, opt_station_tables)
+  for station in legacy {
+    append_station_drop(plan, station, tables, opt_station_tables)
     if has_moved {
-      plan.push(("DELETE FROM moved WHERE station = ?", [base_codec::json_str(dedup_stations[si])]))
+      plan.push(("DELETE FROM moved WHERE station = ?", [base_codec::json_str(station)]))
     }
     if has_profile_pace {
-      plan.push(("DELETE FROM profile_pace WHERE address = ?", [base_codec::json_str(dedup_stations[si])]))
+      plan.push(("DELETE FROM profile_pace WHERE address = ?", [base_codec::json_str(station)]))
     }
   }
   plan
@@ -165,8 +156,11 @@ fn forget_stations_in_burst(b : sql::Burst, stations : Array[String], optional_t
   let plan : Array[(String, Array[base_codec::Json])] = []
   let tables = drop_workspace_station_tables()
   // A moved chat's old link still needs its redirect after the source station is gone.
+  // A workspace's records and notices are the workspace's, no station's: they stay while it does.
   let kept : Array[String] = []
-  for table in optional_tables { if table != "moved" { kept.push(table) } }
+  for table in optional_tables {
+    if table != "moved" && !table_of_ws(table) { kept.push(table) }
+  }
   for station in stations { append_station_drop(plan, station, tables, kept) }
   run_drop_plan_in_burst(b, plan)
 }
@@ -202,6 +196,13 @@ pub fn run_drop_plan_in_burst(
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
+    // (a station's position held for the deferred commit would put a row of the dropped workspace back)
+    if stmt == "DELETE FROM workspace_pref WHERE workspace = ?" && params.length() == 1 {
+      match params[0] {
+        base_codec::Json::Str(ws) => store::heard_pending_forget_workspace(b.db, ws)
+        _ => ()
+      }
+    }
   }
   sql::SqlResult::Ok(())
 }
@@ -235,26 +236,6 @@ pub fn exec_drop_workspace_sql(
 pub struct PendingPurgeEntry {
   pub op_gen : Int64
   pub stations : Array[String]
-}
-
-/// Encode `{ "<ws>": ["ws/st1", ...] }` for one account (legacy array helper).
-pub fn encode_account_purges_obj(purges : Map[String, Array[String]]) -> base_codec::Json {
-  let ws_keys = purges.keys()
-  let fields : Array[(String, base_codec::Json)] = []
-  for i in 0..<ws_keys.length() {
-    let ws = ws_keys[i]
-    match purges.get(ws) {
-      Some(sts) => {
-        let arr : Array[base_codec::Json] = []
-        for j in 0..<sts.length() {
-          arr.push(base_codec::json_str(sts[j]))
-        }
-        fields.push((ws, base_codec::json_arr(arr)))
-      }
-      None => ()
-    }
-  }
-  base_codec::json_obj(fields)
 }
 
 /// Encode `{ "<ws>": { "op_gen": N, "stations": ["ws/st1", ...] } }` for one account.
@@ -352,47 +333,6 @@ pub fn extract_flat_ws_purge_entries(doc : base_codec::Json) -> Map[String, Pend
   out
 }
 
-/// Parse a flat per-account `{ "<ws>": ["ws/st1", ...] }` map (stations-only projection).
-pub fn extract_flat_ws_purges(doc : base_codec::Json) -> Map[String, Array[String]] {
-  let entries = extract_flat_ws_purge_entries(doc)
-  let out : Map[String, Array[String]] = Map::new()
-  let ks = entries.keys()
-  for i in 0..<ks.length() {
-    match entries.get(ks[i]) {
-      Some(e) => out.set(ks[i], e.stations)
-      None => ()
-    }
-  }
-  out
-}
-
-/// Merge one account's pending purges into a multi-account `{ "<sub1>": { "<ws>": [...] } }` document.
-pub fn merge_host_pending_purges(
-  existing_doc : Option[base_codec::Json],
-  account_sub : String,
-  purges : Map[String, Array[String]],
-) -> base_codec::Json {
-  let out_fields : Array[(String, base_codec::Json)] = []
-  match existing_doc {
-    Some(base_codec::Json::Obj(pairs)) => {
-      for i in 0..<pairs.length() {
-        let (k, v) = pairs[i]
-        if k.length() > 0 && k != account_sub {
-          match v {
-            base_codec::Json::Obj(_) => out_fields.push((k, v))
-            _ => ()
-          }
-        }
-      }
-    }
-    _ => ()
-  }
-  if account_sub.length() > 0 && purges.length() > 0 {
-    out_fields.push((account_sub, encode_account_purges_obj(purges)))
-  }
-  base_codec::json_obj(out_fields)
-}
-
 fn encode_meta_pending_purge_entries_doc(
   account_sub : String,
   purges : Map[String, PendingPurgeEntry],
@@ -431,23 +371,6 @@ pub fn extract_account_pending_purge_entries(
     }
     _ => out
   }
-}
-
-/// Extract ONLY `account_sub`'s pending purge station lists from `{ "<sub1>": { "<ws>": ... } }`.
-pub fn extract_account_pending_purges(
-  doc : base_codec::Json,
-  account_sub : String,
-) -> Map[String, Array[String]] {
-  let entries = extract_account_pending_purge_entries(doc, account_sub)
-  let out : Map[String, Array[String]] = Map::new()
-  let ks = entries.keys()
-  for i in 0..<ks.length() {
-    match entries.get(ks[i]) {
-      Some(e) => out.set(ks[i], e.stations)
-      None => ()
-    }
-  }
-  out
 }
 
 /// Extract pending purge entries ONLY from a dedicated per-account host storage document

@@ -15,10 +15,37 @@ pub let JOB_NOTIFY_BODY_LIMIT : Int = 64 * 1024
 pub let JOB_STOP_GRACE_MS : Int64 = 5000.to_int64()
 pub let STILL_OURS_TOLERANCE_MS : Int64 = 5000.to_int64()
 pub let JOB_COMMAND_NAME : String = "stillfail-job"
+// The process's event queue outlives a manager: each manager's events have a range of their own, below the station's
+// other ones (30 << 32), so a child one manager left is never another's end.
+let NEXT_JOB_EVENTS : Mutex[Int64] = Mutex::new(4294967296L)
 let TAIL_INIT_CHUNK : Int64 = (64 * 1024).to_int64()
 let TAIL_MAX_SCAN : Int64 = (4 * 1024 * 1024).to_int64()
 
-pub let JOB_WRAPPER : String = "/bin/sh -c \"$1\"; code=$?; printf '%s' \"$code\" > \"$2.tmp\" && mv -f \"$2.tmp\" \"$2\"; exit \"$code\""
+pub let JOB_WRAPPER : String = "trap 'exit 143' TERM; /bin/sh -c \"$1\"; code=$?; printf '%s' \"$code\" > \"$2.tmp\" && mv -f \"$2.tmp\" \"$2\"; exit \"$code\""
+pub let WINDOWS_UTF8_JOB_WRAPPER : String = "trap 'exit 143' TERM; command -v chcp.com >/dev/null 2>&1 && chcp.com 65001 >/dev/null 2>&1 || true; /bin/sh -c \"$1\"; code=$?; printf '%s' \"$code\" > \"$2.tmp\" && mv -f \"$2.tmp\" \"$2\"; exit \"$code\""
+
+pub fn job_wrapper_for(windows : Bool) -> String {
+  if windows { WINDOWS_UTF8_JOB_WRAPPER } else { JOB_WRAPPER }
+}
+
+/// On Windows, default Python child stdout/stderr to UTF-8 unless the caller already set those variables.
+pub fn with_windows_utf8_env(env : Array[String], windows : Bool) -> Array[String] {
+  if !windows { return env }
+  let has = fn(name : String) -> Bool {
+    let want = station_common::ascii_lower(name)
+    for entry in env {
+      let eq = entry.index_of("=")
+      if eq > 0 && station_common::ascii_lower(station_common::slice_bytes_str(entry.to_bytes(), 0, eq)) == want {
+        return true
+      }
+    }
+    false
+  }
+  let out = env.copy()
+  if !has("PYTHONUTF8") { out.push("PYTHONUTF8=1") }
+  if !has("PYTHONIOENCODING") { out.push("PYTHONIOENCODING=utf-8") }
+  out
+}
 
 /// What Git Bash runs for `stillfail-job` on Windows (station/src/platform/processes.ts `JOB_TRAMPOLINE`, byte for byte):
 /// the `.exe` with MSYS2's argument conversion off, the caller's own setting carried for the commands it runs.
@@ -181,7 +208,7 @@ pub struct ProcBackend {
 pub fn real_proc_backend() -> ProcBackend {
   ProcBackend::{
     spawn_proc: fn(event_id : Int64, opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
-      station_sys::proc_spawn(event_id, opts)
+      station_sys::proc_spawn(event_id, station_sys::niced_options(opts))
     },
     kill_handle: fn(cp : station_sys::ChildProcess, sig : Int, group : Bool) -> Int {
       cp.kill(sig, group)
@@ -256,9 +283,12 @@ pub struct JobManager {
   pub mut notify_url : String
   pub mut on_unfollowed : (String) -> Unit
   pub mut on_notice_committed : (String) -> Unit
+  pub mut on_job_sse : (String, Option[Bool]) -> Unit
   pub mut on_notify : (String, String) -> Unit
   pub mut on_remote_changed : (JobRecord) -> Unit
   pub mut on_job_changed : (JobRecord) -> Unit
+  /// The product this station is, whose name its own lines in a job's log go under (`note`).
+  pub mut said_as : () -> String
   /// A job's environment as its session's member would have it (jobs.ts `withJobGitIdentity`: their Git commit
   /// identity); as built where none is given.
   pub mut env_for : (String, Array[String]) -> Array[String]
@@ -282,9 +312,46 @@ pub struct JobManager {
   kill_sent_jobs : Map[String, Bool]
   ending_groups : Map[Int, Int64]
   mut ending_group_pgids : Array[Int]
-  pub mut screen_claims : Array[admit::Claim]
+  kill_failed_pgids : Map[Int, Bool]
   pub mut next_seq : Int64
   pub mut next_event_id : Int64
+  /// The runs of schedules' commands under way (`run_once`): by their event, the job, and its child to stop.
+  pub once_runs : Map[Int64, OnceRun]
+  /// The schedules' commands run once that ended since last taken (`take_once_exited`).
+  pub mut once_exited : Array[OnceRun]
+  /// The groups of schedules' commands run once still made to end (`end_group_after`), by their group: the job each
+  /// was for, never run again before its group is gone (`running_once`).
+  once_ending : Map[Int, String]
+  /// Schedules whose last fire's write failed, by their job: not looked at again before the time each says (the
+  /// sessions actor's `schedules_wait`), the others due fired meanwhile.
+  pub schedule_backoff : Map[String, Int64]
+  /// True once station shutdown / handover begins: prevents in-flight exits from finalizing jobs as `exited`.
+  pub mut closing : Bool
+  /// Whether the host OS is currently shutting down / rebooting (Linux systemd `stopping`).
+  pub mut is_system_stopping : () -> Bool
+  /// Current machine boot timestamp in epoch milliseconds (for discarding stale pre-reboot SIGTERM exit files).
+  pub mut boot_time_ms : () -> Option[Int64]
+}
+
+/// A schedule's command run once (`JobManager::run_once`): its job and its child.
+pub struct OnceRun {
+  pub job_id : String
+  pub child : station_sys::ChildProcess
+  /// Its group (its shell's pid).
+  pub pgid : Int
+  /// The run it is for, the prompt a 0 exit wakes its agent with, whether a person asked it.
+  pub run_id : String
+  pub prompt : String
+  pub manual : Bool
+  /// Its exit code, once ended.
+  pub mut code : Int
+}
+
+fn job_events_base() -> Int64 {
+  let base = NEXT_JOB_EVENTS.lock()
+  NEXT_JOB_EVENTS.set(base + 1048576L)
+  NEXT_JOB_EVENTS.unlock()
+  base
 }
 
 pub fn JobManager::new(
@@ -309,9 +376,11 @@ pub fn JobManager::new(
     notify_url: notify_url,
     on_unfollowed: fn(_ : String) -> Unit {},
     on_notice_committed: fn(_ : String) -> Unit {},
+    on_job_sse: fn(_ : String, _ : Option[Bool]) -> Unit {},
     on_notify: on_notify,
     on_remote_changed: on_remote_changed,
     on_job_changed: fn(_j : JobRecord) -> Unit {},
+    said_as: fn() -> String { "still.fail" }, // brand: until the host says which
     env_for: fn(_s : String, env : Array[String]) -> Array[String] { env },
     fence: None,
     resolve_fence: None,
@@ -328,10 +397,165 @@ pub fn JobManager::new(
     kill_sent_jobs: Map::new(),
     ending_groups: Map::new(),
     ending_group_pgids: [],
-    screen_claims: [],
+    kill_failed_pgids: Map::new(),
     next_seq: 1.to_int64(),
-    next_event_id: 4294967296L,
+    next_event_id: job_events_base(),
+    once_runs: Map::new(),
+    once_ending: Map::new(),
+    schedule_backoff: Map::new(),
+    once_exited: [],
+    closing: false,
+    is_system_stopping: fn() -> Bool { false },
+    boot_time_ms: fn() -> Option[Int64] {
+      match (fs.read_file)("/proc/stat") {
+        Some(t) => parse_proc_stat_btime_ms(t)
+        None => None
+      }
+    },
   }
+}
+
+/// Job `job`'s command (a schedule's) run once now, in a group of its own, writing to its log, apart from its record
+/// (which stays as it is: a schedule has no process between its runs): its end kept for `take_once_exited`. Its group.
+pub fn JobManager::run_once(self : JobManager, job : JobRecord, run_id : String, prompt : String, manual : Bool) -> Result[Int, String] {
+  let _ = (self.fs.mkdir_p)(nodepath::dirname(self.fs.sep, job.log_path))
+  let event_id = self.next_event_id
+  self.next_event_id = self.next_event_id + 1L
+  // (its command a shell's own, as a job's, fenced in a memory-capped scope as a job's is where the station can: its exit
+  // file beside a job's, `<id>.run`, written as it ends, its code read off its process)
+  let exit_p = self.exit_file(job.id) + ".run"
+  let _ = (self.fs.mkdir_p)(nodepath::dirname(self.fs.sep, exit_p))
+  let _ = (self.fs.remove_file)(exit_p)
+  let opts = station_sys::SpawnOptions::{
+    program: "/bin/sh",
+    args: lasting_job_args_under(self.ensure_fence(), job.command, exit_p, job.log_path, said_as=(self.said_as)(), windows=self.fs.sep == "\\"),
+    env: Some(self.build_env(job)),
+    cwd: job.cwd,
+    new_pgid: true,
+    strip_malloc_space_efficient: true,
+    pipe_stdin: false,
+    pipe_stdout: false,
+    pipe_stderr: false,
+  }
+  match (self.backend.spawn_proc)(event_id, opts) {
+    Err(msg) => Err(msg)
+    Ok(child) => {
+      self.once_runs.set(event_id, OnceRun::{ job_id: job.id, child, pgid: child.pid, run_id, prompt, manual, code: 0 })
+      Ok(child.pid)
+    }
+  }
+}
+
+/// The schedules' commands run once that ended since last asked, taken.
+pub fn JobManager::take_once_exited(self : JobManager) -> Array[OnceRun] {
+  let out = self.once_exited
+  self.once_exited = []
+  out
+}
+
+/// Whether job `id`'s command runs once now (`run_once`), or the group of its run before is still being made to end.
+pub fn JobManager::running_once(self : JobManager, id : String) -> Bool {
+  for e in self.once_runs.keys() {
+    match self.once_runs.get(e) { Some(r) if r.job_id == id => return true; _ => () }
+  }
+  let mut ending = false
+  for g in self.once_ending.keys() {
+    if !self.ending_groups.contains(g) {
+      self.once_ending.remove(g)
+    } else if self.once_ending.get(g) == Some(id) {
+      ending = true
+    }
+  }
+  ending
+}
+
+/// The schedules whose last command's group is still being made to end (`running_once`'s second half): held back
+/// from firing meanwhile, so a time that comes then is taken as it ends, never passed over.
+pub fn JobManager::once_ending_jobs(self : JobManager) -> Array[String] {
+  let out : Array[String] = []
+  for g in self.once_ending.keys() {
+    match self.once_ending.get(g) {
+      Some(id) if self.ending_groups.contains(g) => if !out.contains(id) { out.push(id) }
+      _ => self.once_ending.remove(g)
+    }
+  }
+  out
+}
+
+/// Group `pgid` of job `id`'s command run once made to end: the job not run again till it is gone.
+fn JobManager::end_once_group(self : JobManager, id : String, pgid : Int, now_ms : Int64) -> Unit {
+  self.end_group_after(pgid, now_ms)
+  if self.ending_groups.contains(pgid) { self.once_ending.set(pgid, id) }
+}
+
+/// Job `id`'s command run once, if it runs, ended (its schedule stopped): its group asked to end, made to after the
+/// stop's grace (`tick_stops`' groups ending).
+pub fn JobManager::end_once(self : JobManager, id : String, now_ms : Int64) -> Unit {
+  for e in self.once_runs.keys() {
+    match self.once_runs.get(e) {
+      Some(r) if r.job_id == id => self.end_once_group(id, r.pgid, now_ms)
+      _ => ()
+    }
+  }
+}
+
+/// Group `pgid` asked to end (SIGTERM) and made to (SIGKILL) once the stop's grace is over, where it still runs.
+pub fn JobManager::end_group_after(self : JobManager, pgid : Int, now_ms : Int64) -> Unit {
+  if pgid <= 0 || (self.backend.kill_pid)(pgid, station_sys::SIG_PROBE, true) != 0 { return }
+  let _ = (self.backend.kill_pid)(pgid, station_sys::SIG_TERM, true)
+  let deadline = now_ms + JOB_STOP_GRACE_MS
+  match self.ending_groups.get(pgid) {
+    Some(prev) => if deadline < prev { self.ending_groups.set(pgid, deadline) }
+    None => {
+      self.ending_group_pgids.push(pgid)
+      self.ending_groups.set(pgid, deadline)
+    }
+  }
+}
+
+/// Whether groups are waiting to be made to end (`end_group_after`): the stops' clock has work.
+pub fn JobManager::groups_ending(self : JobManager) -> Bool {
+  self.ending_group_pgids.length() > 0
+}
+
+/// Whether schedule `job_id` still has an active command run (`once_runs`) or ending process group (`ending_groups`).
+pub fn JobManager::once_group_active(self : JobManager, job_id : String) -> Bool {
+  self.running_once(job_id)
+}
+
+/// Whether schedule `job_id` has an ending process group that remained alive after SIGKILL.
+pub fn JobManager::once_group_kill_failed(self : JobManager, job_id : String) -> Bool {
+  for g in self.once_ending.keys() {
+    if self.ending_groups.contains(g) && self.kill_failed_pgids.contains(g) && self.once_ending.get(g) == Some(job_id) {
+      return true
+    }
+  }
+  false
+}
+
+/// Earliest remaining milliseconds until an ending process group escalates to SIGKILL (`None` when none are ending).
+pub fn JobManager::next_ending_group_ms(self : JobManager, now_ms : Int64) -> Option[Int64] {
+  let mut earliest : Option[Int64] = None
+  for i in 0..<self.ending_group_pgids.length() {
+    let pgid = self.ending_group_pgids[i]
+    match self.ending_groups.get(pgid) {
+      Some(deadline) => {
+        let rem = if self.kill_failed_pgids.contains(pgid) {
+          250L
+        } else if deadline > now_ms {
+          deadline - now_ms
+        } else {
+          0L
+        }
+        match earliest {
+          Some(cur) => if rem < cur { earliest = Some(rem) }
+          None => earliest = Some(rem)
+        }
+      }
+      None => ()
+    }
+  }
+  earliest
 }
 
 /// `bytes` at `dst` unless they are there already (processes.ts `installBytes`): written beside and renamed into place;
@@ -361,7 +585,7 @@ fn install_bytes(fs : FsPort, bytes : Bytes, dst : String, tag : String) -> Bool
   false
 }
 
-let job_install_seq : Array[Int] = [0]
+let job_install_seq : AtomicInt = AtomicInt::new(0)
 
 /// Installs `stillfail-job` into `<jobs_dir>/bin` from the station's `stillfail-cli` at `cli` (processes.ts
 /// `installJobCli`): the native command itself on macOS and Linux; on Windows `stillfail-job.exe` and, for Git Bash,
@@ -387,8 +611,7 @@ pub fn install_job_command(jobs_dir : String, fs : FsPort, cli : String, windows
     }
     None => ()
   }
-  let seq = job_install_seq[0] + 1
-  job_install_seq[0] = seq
+  let seq = job_install_seq.fetch_add(1) + 1
   let tag = ((fs.now_ms)()).to_string() + "." + seq.to_string()
   let path = nodepath::join(fs.sep, [bin_dir, JOB_COMMAND_NAME])
   if !windows {
@@ -399,6 +622,11 @@ pub fn install_job_command(jobs_dir : String, fs : FsPort, cli : String, windows
     return true
   }
   install_bytes(fs, bytes, path + ".exe", tag) && install_bytes(fs, JOB_TRAMPOLINE.to_bytes(), path, tag)
+}
+
+/// What it holds now, for `stillfail heap`: the jobs it keeps in memory, and those whose processes it runs.
+pub fn JobManager::live_sizes(self : JobManager) -> (Int, Int) {
+  (self.jobs.length(), self.active_by_job.length())
 }
 
 pub fn JobManager::install_command(self : JobManager, cli : String, windows : Bool) -> Bool {
@@ -442,7 +670,8 @@ fn JobManager::persist_job(self : JobManager, job : JobRecord, notify : Bool = t
 
 pub fn JobManager::build_env(self : JobManager, job : JobRecord) -> Array[String] {
   let bin_dir = nodepath::join(self.fs.sep, [self.jobs_dir, "bin"])
-  let path_sep = if self.fs.sep == "\\" { ";" } else { ":" }
+  let is_win = self.fs.sep == "\\"
+  let path_sep = if is_win { ";" } else { ":" }
   let base = (self.backend.base_env)()
   let env : Array[String] = []
   let mut saw_path = false
@@ -453,21 +682,28 @@ pub fn JobManager::build_env(self : JobManager, job : JobRecord) -> Array[String
       continue
     }
     let k = station_common::slice_bytes_str(entry.to_bytes(), 0, eq)
-    if k == "STILLFAIL_JOB_ID"
-    || k == "STILLFAIL_JOB_TOKEN"
-    || k == "STILLFAIL_JOB_NOTIFY"
-    || k == "STILLFAIL_JOB_SCREEN"
-    || k == "STILLFAIL_PEER_HTTP"
+    let kl = if is_win { station_common::ascii_lower(k) } else { k }
+    let match_key = fn(upper_name : String, lower_name : String) -> Bool {
+      if is_win { kl == lower_name } else { k == upper_name }
+    }
+    if match_key("STILLFAIL_JOB_ID", "stillfail_job_id")
+    || match_key("STILLFAIL_JOB_TOKEN", "stillfail_job_token")
+    || match_key("STILLFAIL_JOB_NOTIFY", "stillfail_job_notify")
+    || match_key("STILLFAIL_JOB_SCREEN", "stillfail_job_screen")
+    || match_key("STILLFAIL_PEER_HTTP", "stillfail_peer_http")
     {
       continue
     }
-    if k == "PORT" {
+    if match_key("PORT", "port") {
       match job.port {
         Some(_) => continue
         None => ()
       }
     }
-    if k == "PATH" {
+    if match_key("PATH", "path") {
+      if saw_path {
+        continue
+      }
       saw_path = true
       let rest = station_common::slice_bytes_str(entry.to_bytes(), eq + 1, entry.length())
       let new_path = if rest.length() > 0 { bin_dir + path_sep + rest } else { bin_dir }
@@ -477,7 +713,8 @@ pub fn JobManager::build_env(self : JobManager, job : JobRecord) -> Array[String
     }
   }
   if !saw_path {
-    env.push("PATH=" + bin_dir + path_sep + "/usr/local/bin:/usr/bin:/bin")
+    let fallback = if is_win { bin_dir } else { bin_dir + path_sep + "/usr/local/bin:/usr/bin:/bin" }
+    env.push("PATH=" + fallback)
   }
   env.push("STILLFAIL_JOB_ID=" + job.id)
   env.push("STILLFAIL_JOB_TOKEN=" + job.token)
@@ -502,11 +739,22 @@ pub fn JobManager::build_env(self : JobManager, job : JobRecord) -> Array[String
     Some(p) => env.push("PORT=" + p.to_string())
     None => ()
   }
-  if station_common::str_has_prefix(job.session, "remote:") { env } else { (self.env_for)(job.session, env) }
+  let final_env = if station_common::str_has_prefix(job.session, "remote:") { env } else { (self.env_for)(job.session, env) }
+  with_windows_utf8_env(final_env, self.fs.sep == "\\")
 }
 
-pub fn lasting_job_args(command : String, exit_path : String, log_path : String) -> Array[String] {
-  ["-c", "exec >>\"$3\" 2>&1; " + JOB_WRAPPER, JOB_COMMAND_NAME, command, exit_path, log_path]
+pub fn lasting_job_args(command : String, exit_path : String, log_path : String, windows : Bool = false) -> Array[String] {
+  ["-c", "exec >>\"$3\" 2>&1; " + job_wrapper_for(windows), JOB_COMMAND_NAME, command, exit_path, log_path]
+}
+
+/// A line of the station's own in a job's log, under the product's name (jobs.ts `ownNote`).
+pub fn JobManager::note(self : JobManager, said : String) -> String { "[" + (self.said_as)() + "] " + said }
+
+/// What the sessions program has appended to a job's log: its own line there names no product but still.fail, which the
+/// station's stands for (jobs.ts `node.append`).
+pub fn JobManager::note_of_program(self : JobManager, text : String) -> String {
+  let own = "[still.fail] " // brand: the program's own mark
+  if station_common::str_has_prefix(text, own) { self.note(text.slice(own.length(), text.length())) } else { text }
 }
 
 pub fn JobManager::set_fence(self : JobManager, fence : Option[JobFence]) -> Unit {
@@ -556,7 +804,7 @@ fn JobManager::spawn_job_record(
   let args = if pipe_stdio {
     ["-c", job.command]
   } else {
-    lasting_job_args_under(self.ensure_fence(), job.command, exit_p, job.log_path)
+    lasting_job_args_under(self.ensure_fence(), job.command, exit_p, job.log_path, said_as=(self.said_as)(), windows=self.fs.sep == "\\")
   }
   let opts = station_sys::SpawnOptions::{
     program: "/bin/sh",
@@ -695,6 +943,8 @@ pub fn JobManager::start(
     next_restart_at: None,
     stop_deadline_at: None,
   }
+  // (as each job starts, those that ended long ago are let go: no clock of their own)
+  let _ = self.forget_ended(now_ms)
   let _ = self.load_from_store(job)
   match self.spawn_job_record(job, now_ms, req.pipe_stdio, notify_changed=false) {
     Ok(_) => Ok(job)
@@ -710,6 +960,34 @@ fn JobManager::tell_job(self : JobManager, job : JobRecord, text : String) -> Un
   }
 }
 
+// What a job wrote last, as its agent is told how it ended (jobs.ts `ended`); none of another station's, whose agent is
+// told by that station.
+fn JobManager::last_lines(self : JobManager, job : JobRecord) -> String {
+  if is_remote_job(job) { return "" }
+  match self.read_log_file(job.log_path, lines=20) {
+    Ok(lines) if lines != "" => "\nIts last lines:\n```\n" + lines + "\n```"
+    _ => ""
+  }
+}
+
+fn is_remote_job(job : JobRecord) -> Bool {
+  station_common::str_has_prefix(job.id, "remote_") || station_common::str_has_prefix(job.session, "remote:")
+}
+
+/// Parses `btime <seconds>` from Linux `/proc/stat` into epoch milliseconds.
+pub fn parse_proc_stat_btime_ms(text : String) -> Option[Int64] {
+  for line in text.split("\n") {
+    if station_common::str_has_prefix(line, "btime ") {
+      let rest = station_common::slice_bytes_str(line.to_bytes(), 6, line.length())
+      match sj_parse_int64(rest) {
+        Some(sec) if sec > 0L => return Some(sec * 1000L)
+        _ => return None
+      }
+    }
+  }
+  None
+}
+
 pub fn JobManager::read_exit_file(self : JobManager, id : String) -> Option[Int] {
   match (self.fs.read_file)(self.exit_file(id)) {
     Some(text) => {
@@ -722,6 +1000,32 @@ pub fn JobManager::read_exit_file(self : JobManager, id : String) -> Option[Int]
   }
 }
 
+/// Reads a job's exit file during `relaunch()`. If a non-remote non-stopping job has a stale `143` (SIGTERM) exit
+/// file written before the current machine boot, removes it and returns `None` so the job is relaunched.
+pub fn JobManager::read_exit_for_relaunch(self : JobManager, id : String) -> Option[Int] {
+  let code = self.read_exit_file(id)
+  match code {
+    Some(143) => {
+      if station_common::str_has_prefix(id, "remote_") {
+        return code
+      }
+      match self.jobs.get(id) {
+        Some(job) if job.state is JobState::Stopping || is_remote_job(job) => return code
+        _ => ()
+      }
+      let path = self.exit_file(id)
+      match ((self.fs.stat)(path), (self.boot_time_ms)()) {
+        (Some(st), Some(boot_ms)) if st.mtime_ms < boot_ms => {
+          let _ = (self.fs.remove_file)(path)
+          None
+        }
+        _ => code
+      }
+    }
+    _ => code
+  }
+}
+
 fn JobManager::finalize_job_exit(
   self : JobManager,
   job : JobRecord,
@@ -729,6 +1033,22 @@ fn JobManager::finalize_job_exit(
   was_stopping : Bool,
   now_ms : Int64,
 ) -> Unit {
+  if self.closing && !was_stopping {
+    self.followed_jobs.remove(job.id)
+    (self.on_unfollowed)(job.id)
+    return
+  }
+  let maybe_sigterm = match exit_code {
+    Some(143) => true
+    None => true
+    _ => false
+  }
+  if !was_stopping && !is_remote_job(job) && maybe_sigterm && (self.is_system_stopping)() {
+    let _ = (self.fs.remove_file)(self.exit_file(job.id))
+    self.followed_jobs.remove(job.id)
+    (self.on_unfollowed)(job.id)
+    return
+  }
   let run_start = match job.start_time_ms {
     Some(t) => t
     None => match job.ran_at {
@@ -763,9 +1083,9 @@ fn JobManager::finalize_job_exit(
     }
     return
   }
-  let code_str = match exit_code {
-    Some(c) => c.to_string()
-    None => "unknown"
+  let said = match exit_code {
+    Some(c) => " ended with exit code " + c.to_string()
+    None => " ended with a signal"
   }
   match job.port {
     Some(_) => {
@@ -775,14 +1095,14 @@ fn JobManager::finalize_job_exit(
       job.pgid = None
       self.set_restart(job, Some(now_ms + pause_ms))
       self.persist_job(job)
-      self.tell_job(job, job_named(job) + " exited with code " + code_str + "; restarting.")
+      self.tell_job(job, job_named(job) + said + "; the station starts it again" + (if pause_ms == 0L { "" } else { " in " + (pause_ms / 1000L).to_string() + " s" }) + "." + self.last_lines(job))
     }
     None => {
       // (ended by itself, whatever its code: `exited`, as Node's `#jobs` keeps it, the code saying how it went)
       self.set_state(job, JobState::Exited)
       job.pgid = None
       self.persist_job(job)
-      self.tell_job(job, job_named(job) + " ended with code " + code_str + ".")
+      self.tell_job(job, job_named(job) + said + "." + self.last_lines(job))
     }
   }
 }
@@ -804,7 +1124,8 @@ fn JobManager::maybe_complete_active(
   let _ = (self.backend.close_handle)(active.child)
   self.active_by_job.remove(active.job_id)
   self.event_to_job.remove(active.event_id)
-  self.finalize_job_exit(job, Some(status.code), was_stopping, now_ms)
+  // (one a signal ended has no code, as Node's child says none)
+  self.finalize_job_exit(job, if status.signal != 0 && status.code < 0 { None } else { Some(status.code) }, was_stopping, now_ms)
 }
 
 pub fn JobManager::handle_sys_event(
@@ -813,6 +1134,25 @@ pub fn JobManager::handle_sys_event(
   ev : station_sys::SysEvent,
   now_ms : Int64,
 ) -> Bool {
+  match self.once_runs.get(event_id) {
+    Some(run) => {
+      match ev {
+        station_sys::SysEvent::ProcExit(status) => {
+          let _ = (self.backend.close_handle)(run.child)
+          let _ = self.once_runs.remove(event_id)
+          let exit_p = self.exit_file(run.job_id) + ".run"
+          for f in [exit_p, exit_p + ".tmp", exit_p + ".scope"] { let _ = (self.fs.remove_file)(f) }
+          // (what its shell left running in its group made to end, as a job's end does)
+          self.end_once_group(run.job_id, run.pgid, now_ms)
+          run.code = status.code
+          self.once_exited.push(run)
+        }
+        _ => ()
+      }
+      return true
+    }
+    None => ()
+  }
   let job_id = match self.event_to_job.get(event_id) {
     Some(id) => id
     None => return false
@@ -1072,6 +1412,29 @@ pub fn JobManager::get(self : JobManager, id : String) -> Option[JobRecord] {
   self.jobs.get(id)
 }
 
+/// How long a job that ended is kept here after its end: past it, it is read from the store (`get_job`), as the Node
+/// station reads every job, so a station that runs many tasks does not keep each one for as long as it runs.
+pub let JOB_ENDED_KEPT_MS : Int64 = 3600000L
+
+/// Whether `j` ended more than `JOB_ENDED_KEPT_MS` before `now_ms` (and is not waiting to restart).
+pub fn job_ended_long_ago(j : JobRecord, now_ms : Int64) -> Bool {
+  if job_state_is_up(j.state) || j.next_restart_at.is_some() { return false }
+  match j.ended_at { Some(at) => now_ms - at > JOB_ENDED_KEPT_MS; None => false }
+}
+
+/// Lets go of the jobs that ended long ago (`job_ended_long_ago`); which.
+pub fn JobManager::forget_ended(self : JobManager, now_ms : Int64) -> Array[String] {
+  let ids : Array[String] = []
+  for id in self.job_ids {
+    match self.jobs.get(id) {
+      Some(j) if !self.active_by_job.contains(id) && job_ended_long_ago(j, now_ms) => ids.push(id)
+      _ => ()
+    }
+  }
+  if ids.length() > 0 { self.forget(ids) }
+  ids
+}
+
 /// Jobs taken off the record (jobs.ts `clearEnded`): what is kept of them here let go, never one still running.
 pub fn JobManager::forget(self : JobManager, ids : Array[String]) -> Unit {
   let affected : Map[String, Bool] = Map::new()
@@ -1114,4 +1477,11 @@ pub fn JobManager::forget(self : JobManager, ids : Array[String]) -> Unit {
   }
   self.job_ids.truncate(0)
   for id in kept { self.job_ids.push(id) }
+}
+
+fn opt_i64_json(v : Option[Int64]) -> base_codec::Json {
+  match v {
+    Some(n) => base_codec::json_int64(n)
+    None => base_codec::json_null()
+  }
 }

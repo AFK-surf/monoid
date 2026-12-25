@@ -59,19 +59,12 @@ import "view"
 // moved to 00_init_order.pion: duo_cover_shape
 
 ///|
-/// How thick the device's body shows round its picture (`B8`, its border).
-// moved to 00_init_order.pion: sim_bezel
-
-///|
-/// How many straight pieces make a corner's curve where the picture's corner is cut off, under the body's own edge.
+/// How many straight pieces make a corner's curve where the picture's corner is cut off.
 // moved to 00_init_order.pion: corner_cut_steps
 
 ///|
 /// How far past the picture's edges a cut goes.
 // moved to 00_init_order.pion: corner_cut_over
-
-///|
-// moved to 00_init_order.pion: device_body_ink
 
 ///|
 /// What the page shows in the picture's place in `fill`: a simulator's with what debugs an app beside it (a wide page:
@@ -170,7 +163,7 @@ fn debug_by_device_node(f : view::View, pg : ScreenPage, size : () -> Option[(In
       let body = fn(r : SRect) {
         match device_case_now(b, s, size()) {
           Some(_) => (r.w * u.case_x + case_reach, r.h * u.case_y + case_reach)
-          Option::None => (sim_bezel, sim_bezel)
+          Option::None => (0.0, 0.0)
         }
       }
       b.over(.Is(true), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
@@ -235,7 +228,8 @@ fn debug_row_node(parent : view::View, pg : ScreenPage, column : Bool) -> Unit {
 ///|
 /// The device's own buttons in `k` while it is driven (each Simulator.app's shortcut: device_combos; the case's own
 /// where it has them), turning it, and its volume where nothing else has it: by the device (`beside`, where no case has
-/// them), or under the picture of one without the panel its volume is in (an Android one's).
+/// them), or under the picture of one without the panel its volume is in (an Android one's). With touch, an Android
+/// device's have this device's keyboard too.
 fn debug_device_keys_node(k : view::View, pg : ScreenPage, beside~ : Bool) -> Unit {
   let s = pg.s
   k.each(at_once=true, fn() { device_combos(s, device_case_now(k, s, s.frame_size())) }, fn(c) { c.keys }, fn(slot, c) {
@@ -250,6 +244,11 @@ fn debug_device_keys_node(k : view::View, pg : ScreenPage, beside~ : Bool) -> Un
   }
   if beside {
     k.show(volume, fn(v) { debug_volume_node(v, pg) }, loc="src/sfpages/screen_debug.pion@stillfail")
+  }
+  // (an Android device's page where the system keeps its picture black, its unlock code's, shows no keyboard to press:
+  // this device's own types into it)
+  if s.android() && sf::soft_keyboard() {
+    keyboard_button_node(k, pg)
   }
   screen_round_node(k, pg, fn() { "screen-rotate" }, fn() { sf::t("web-pages.screen.device.rotate") }, fn(_) {
     debug_device_input(s, "rotate")
@@ -484,7 +483,7 @@ fn sim_bar_tools_node(parent : view::View, pg : ScreenPage) -> Unit {
   parent.show(at_once=true, fn() { s.driving_now() || settings::flag(s.state_now(), "debug") }, fn(row) {
     sf::style_node(row, fn() { sim_bar_tools_group() }, in_row=true, loc="src/sfpages/screen_debug.pion@stillfail")
     row.shrink(.Is(0.0), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
-    sf::bar_pill_group_node(row, height=36.0, pad=2.0, gap=2.0, fn(pill) {
+    sf::bar_pill_group_node(row, height=sf::bar_group_h(), pad=sf::bar_group_pad, keys=sf::bar_key_side(), gap=2.0, fn(pill) {
       pill.show(at_once=true, fn() { s.driving_now() }, fn(k) {
         k.row(.Is(true), loc="src/sfpages/screen_debug.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_debug.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
         k.each(at_once=true, fn() { device_combos(s, device_case_now(k, s, s.frame_size())) }, fn(c) { c.keys }, fn(slot, c) {
@@ -516,7 +515,7 @@ fn sim_bar_tools_node(parent : view::View, pg : ScreenPage) -> Unit {
     }, loc="src/sfpages/screen_debug.pion@stillfail")
     |> ignore
     row.show(at_once=true, fn() { s.driving_now() && settings::flag(s.state_now(), "poses") }, fn(slot) {
-      sf::bar_pill_group_node(slot, height=36.0, pad=2.0, gap=2.0, fn(pill) {
+      sf::bar_pill_group_node(slot, height=sf::bar_group_h(), pad=sf::bar_group_pad, keys=sf::bar_key_side(), gap=2.0, fn(pill) {
         debug_poses_node(pill, pg, icons=true, pill=true)
       }, loc="src/sfpages/screen_debug.pion@stillfail")
       |> ignore
@@ -555,12 +554,16 @@ fn sim_debug_toggle_node(parent : view::View, pg : ScreenPage, corner? : view::L
     |> ignore
     sf::hover_ground_node(v, lit=Some(fn() { v.pointed() || v.press_shown() || v.focus_shown() }))
     let ink = fn() { if open() { sf::theme().p.accent_text } else { ui::tree_theme().color(.Fg) } }
-    sf::icon_node(v, "", round_bar_icon, .By(ink), name_now=fn() { if open() { "panel-close" } else { "panel-open" } }, loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
+    sf::pane_icon_node(v, fn() { if open() { "panel-close" } else { "panel-open" } }, round_bar_icon, ink, .Now(open), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
     let words = sf::words_node(v, fn() { sf::t("web-pages.screen.debug.pane") }, fn() { sim_debug_btn_words }, loc="src/sfpages/screen_debug.pion@stillfail")
     words.ink(.By(ink), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
   }, loc="src/sfpages/screen_debug.pion@stillfail")
   sf::tip_node(pg.tips, btn, tip) |> ignore
 }
+
+///|
+/// The least a window is across for an Android device's seven keys to stand S2 apart under its picture; S1 under it.
+let debug_keys_narrow : Double = 344.0
 
 ///|
 /// Under the picture on a narrow page, in `bar`: the device's buttons while it is driven, and what debugs an app for
@@ -574,7 +577,7 @@ fn debug_tools_node(bar : view::View, pg : ScreenPage) -> Unit {
   debug_said_by(bar, pg)
   if !sf::soft_keyboard() {
     bar.show(at_once=true, fn() { s.driving_now() || settings::flag(s.state_now(), "debug") }, fn(slot) {
-      sf::bar_pill_group_node(slot, height=36.0, pad=2.0, gap=2.0, fn(pill) {
+      sf::bar_pill_group_node(slot, height=sf::bar_group_h(), pad=sf::bar_group_pad, keys=sf::bar_key_side(), gap=2.0, fn(pill) {
         pill.show(at_once=true, fn() { s.driving_now() }, fn(k) {
           k.row(.Is(true), loc="src/sfpages/screen_debug.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_debug.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
           k.each(at_once=true, fn() { device_combos(s, device_case_now(k, s, s.frame_size())) }, fn(c) { c.keys }, fn(sl, c) {
@@ -608,7 +611,7 @@ fn debug_tools_node(bar : view::View, pg : ScreenPage) -> Unit {
     return
   }
   bar.show(at_once=true, fn() { s.driving_now() }, fn(k) {
-    k.row(.Is(true), loc="src/sfpages/screen_debug.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_debug.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
+    k.row(.Is(true), loc="src/sfpages/screen_debug.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_debug.pion@stillfail").gap(.By(fn() { if k.window().0 < debug_keys_narrow { ui::Space::S1.px() } else { ui::Space::S2.px() } }), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
     debug_device_keys_node(k, pg, beside=false)
   }, loc="src/sfpages/screen_debug.pion@stillfail")
   bar.show(at_once=true, fn() { settings::flag(s.state_now(), "debug") }, fn(k) {
@@ -704,11 +707,10 @@ fn debug_poses_node(parent : view::View, pg : ScreenPage, icons~ : Bool, pill? :
 }
 
 ///|
-/// The device's body round its picture in `f` (over the stage), over the picture's corners: a simulator's case where it
-/// has one (device_cased_node), else its body drawn from what its type's masks say of the panel the picture is of, its
-/// edge painted over what lies outside the screen's corners. Not while zoomed in: what shows is then a part of the
-/// screen.
-fn device_body_node(f : view::View, pg : ScreenPage, size : () -> Option[(Int, Int)]) -> Unit {
+/// The device's chrome over its picture in `f` (over the stage): a simulator's case where it has one
+/// (device_cased_node), else only the picture's rounded panel corners cut back to the page's ground (no synthetic
+/// bezel, border, ring, or shadow). Not while zoomed in: what shows is then a part of the screen.
+fn device_body_node(f : view::View, pg : ScreenPage, size : () -> Option[(Int, Int)], pic_rect : (view::View) -> SRect) -> Unit {
   let s = pg.s
   let u = pg.u
   f.pick(at_once=true, fn() {
@@ -730,34 +732,7 @@ fn device_body_node(f : view::View, pg : ScreenPage, size : () -> Option[(Int, I
           s.said.get() |> ignore
           panel_corners(settings::field(s.state, "panels"), r.w, r.h)
         }
-        device_corners_node(o, pg, fn(r) { corners(r) })
-        o.box(fn(b) {
-          b
-          .over(.Is(true), loc="src/sfpages/screen_debug.pion@stillfail")
-          .offset(.By(fn() {
-            let r = u.picture_on(b)
-            (r.x - sim_bezel, r.y - sim_bezel)
-          }), loc="src/sfpages/screen_debug.pion@stillfail")
-          .width(.By(fn() { Some(u.picture_on(b).w + sim_bezel + sim_bezel) }), loc="src/sfpages/screen_debug.pion@stillfail")
-          .height(.By(fn() { Some(u.picture_on(b).h + sim_bezel + sim_bezel) }), loc="src/sfpages/screen_debug.pion@stillfail")
-          // det-ok(corners-each): the device's own: an iPhone Duo's cover is nearly square along its hinge (sim-mask.ts)
-          .corners(.By(fn() {
-            let (tl, tr, br, bl) = corners(u.picture_on(b))
-            Some((tl + sim_bezel, tr + sim_bezel, br + sim_bezel, bl + sim_bezel))
-          }), loc="src/sfpages/screen_debug.pion@stillfail")
-          .edge(.Is((sim_bezel, device_body_ink)), loc="src/sfpages/screen_debug.pion@stillfail")
-          .ring(.By(fn() {
-            if ui::tree_theme().dark {
-              (1.0, 0.0, sf::rule_color())
-            } else {
-              (0.0, 0.0, 0L)
-            }
-          }), loc="src/sfpages/screen_debug.pion@stillfail")
-          .shadow(.By(fn() { sim_device_shadow(u) }), loc="src/sfpages/screen_debug.pion@stillfail")
-          .shadow_outside(.Is(true), loc="src/sfpages/screen_debug.pion@stillfail")
-          |> ignore
-        }, loc="src/sfpages/screen_debug.pion@stillfail")
-        |> ignore
+        device_corners_node(o, pg, fn(r) { corners(r) }, pic_rect=pic_rect)
       }
       _ => ()
     }
@@ -765,14 +740,18 @@ fn device_body_node(f : view::View, pg : ScreenPage, size : () -> Option[(Int, I
 }
 
 ///|
-/// The picture's own corners in `o`, square, cut off in the page's ground where what is round it leaves them showing
-/// (`corners` of the picture where it is drawn: top left, then round it): the picture is square, a box cannot round a
-/// stream's picture under what is drawn over it.
-fn device_corners_node(o : view::View, pg : ScreenPage, corners : (SRect) -> (Double, Double, Double, Double)) -> Unit {
+/// The picture's own corners in `o`, square, cut off in the page's ground (the theater's in 全屏) where what is round
+/// it leaves them showing (`corners` of the picture where it is drawn: top left, then round it): the picture is square,
+/// a box cannot round a stream's picture under what is drawn over it.
+fn device_corners_node(o : view::View, pg : ScreenPage, corners : (SRect) -> (Double, Double, Double, Double), pic_rect? : (view::View) -> SRect) -> Unit {
   let u = pg.u
+  let rect_of = match pic_rect {
+    Some(f) => f
+    Option::None => fn(n) { u.picture_on(n) }
+  }
   o.box(fn(b) {
     let over = corner_cut_over * 2.0
-    let shown = fn() { u.picture_on(b) }
+    let shown = fn() { rect_of(b) }
     b
     .over(.Is(true), loc="src/sfpages/screen_debug.pion@stillfail")
     .offset(.By(fn() {
@@ -866,7 +845,11 @@ fn debug_relaunch(s : ScreenSess, d : DebugLogs, id : String, name : String) -> 
   }
   d.last_app.set(Some((id, name)))
   let params = ({ let pairs = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen)), ("app", codec::Json::String(id))]; collections::ordered_map_from_array(pairs) })
+  let my_gen = d.device_gen
   (s.src.call)("screen.relaunch", codec::Json::Object(params), fn(r) {
+    if my_gen != d.device_gen {
+      return
+    }
     d.relaunch_said = match r {
       Ok(_) => sf::t("web-pages.screen.debug.relaunched", args=[("name", name)])
       Err(e) => settings::text(Some(e), "message")
@@ -943,6 +926,7 @@ struct DebugLogs {
   mut dropped : Int
   mut asks : Int
   mut asking : Bool
+  mut device_gen : Int
   failed : signals::Signal[String]
   tab : signals::Signal[Int]
   settings : signals::Signal[Option[codec::Json]]
@@ -1000,6 +984,28 @@ fn DebugLogs::took(self : DebugLogs, answer : codec::Json) -> Unit {
 }
 
 ///|
+/// Drops per-boot device state when a device disconnects and comes back, keeping user-chosen panel/tab state and
+/// already displayed log lines. Bumps `device_gen` so in-flight replies from before the reboot cannot restore stale
+/// cursors or settings.
+fn DebugLogs::reset_device(self : DebugLogs) -> Unit {
+  self.device_gen += 1
+  self.after = 0.0
+  self.asking = false
+  self.failed.set("")
+  self.settings.set(Option::None)
+  self.settings_asked = false
+  self.shot_said = false
+  self.relaunch_said = ""
+  self.half_open = false
+  self.pose_asked.set(-1)
+  self.acted.set("")
+  self.tidy_bar.set(false)
+  self.recording.set(false)
+  self.enrolled.set(Option::None)
+  self.buttons_held.clear()
+}
+
+///|
 /// Whether what is done with the device is beside it now, followed.
 fn DebugLogs::beside_now(self : DebugLogs) -> Bool {
   self.beside.get()
@@ -1031,6 +1037,7 @@ fn debug_logs_new() -> DebugLogs {
     dropped: 0,
     asks: 0,
     asking: false,
+    device_gen: 0,
     failed: signals::signal("", same=fn(a, b) { a == b }),
     tab: signals::signal(0, same=fn(a, b) { a == b }),
     settings: signals::signal(Option::None),
@@ -1062,17 +1069,20 @@ fn debug_logs_ask(s : ScreenSess, d : DebugLogs, answered : () -> Unit) -> Unit 
   }
   d.asking = true
   let n = d.asks
+  let my_gen = d.device_gen
   let params = ({ let pairs = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen)), ("after", codec::Json::Number(d.after, Option::None))]; collections::ordered_map_from_array(pairs) })
   (s.src.call)("screen.logs", codec::Json::Object(params), fn(r) {
-    match r {
-      Ok(v) => {
-        d.failed.set("")
-        d.took(v)
+    if my_gen == d.device_gen {
+      match r {
+        Ok(v) => {
+          d.failed.set("")
+          d.took(v)
+        }
+        Err(e) => d.failed.set(settings::text(Some(e), "message"))
       }
-      Err(e) => d.failed.set(settings::text(Some(e), "message"))
+      d.asking = false
+      d.asks = n + 1
     }
-    d.asking = false
-    d.asks = n + 1
     answered()
   })
 }
@@ -1089,8 +1099,12 @@ fn debug_setting_chosen(s : ScreenSess, d : DebugLogs, name : String, value : St
   if !s.is_active_principal() {
     return
   }
+  let my_gen = d.device_gen
   let params = ({ let pairs = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen)), ("name", codec::Json::String(name)), ("value", codec::Json::String(value))]; collections::ordered_map_from_array(pairs) })
   (s.src.call)("screen.setSetting", codec::Json::Object(params), fn(r) {
+    if my_gen != d.device_gen {
+      return
+    }
     match r {
       Ok(v) => d.settings.set(Some(v))
       Err(e) => d.failed.set(settings::text(Some(e), "message"))
@@ -1115,11 +1129,19 @@ fn debug_settings_ask(s : ScreenSess, d : DebugLogs) -> Unit {
     return
   }
   d.settings_asked = true
+  let my_gen = d.device_gen
   let params = ({ let pairs = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen))]; collections::ordered_map_from_array(pairs) })
   (s.src.call)("screen.settings", codec::Json::Object(params), fn(r) {
+    if my_gen != d.device_gen {
+      return
+    }
     match r {
       Ok(v) => d.settings.set(Some(v))
-      Err(e) => d.failed.set(settings::text(Some(e), "message"))
+      Err(e) => {
+        // (a device still starting refuses: asked again as they show next)
+        d.settings_asked = false
+        d.failed.set(settings::text(Some(e), "message"))
+      }
     }
   })
 }
@@ -1168,6 +1190,7 @@ fn debug_record_pressed(s : ScreenSess, d : DebugLogs, going : Bool) -> Unit {
   if !s.is_active_principal() {
     return
   }
+  let my_gen = d.device_gen
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen))])
   if !going {
     if settings::flag(s.state, "poses") {
@@ -1180,6 +1203,9 @@ fn debug_record_pressed(s : ScreenSess, d : DebugLogs, going : Bool) -> Unit {
     d.recording.set(true)
     d.acted.set("")
     (s.src.call)("screen.recordStart", codec::Json::Object(params), fn(r) {
+      if my_gen != d.device_gen {
+        return
+      }
       match r {
         Ok(_) => ()
         Err(e) => {
@@ -1197,11 +1223,13 @@ fn debug_record_pressed(s : ScreenSess, d : DebugLogs, going : Bool) -> Unit {
   (s.src.call)("screen.recordStop", codec::Json::Object(params), fn(r) {
     match r {
       Ok(v) if settings::text(Some(v), "path") != "" => {
-        d.acted.set(sf::t("web-pages.screen.debug.recordSaved"))
+        if my_gen == d.device_gen {
+          d.acted.set(sf::t("web-pages.screen.debug.recordSaved"))
+        }
         d.to_save.set(Some((settings::text(Some(v), "root"), settings::text(Some(v), "path"))))
       }
-      Ok(_) => d.acted.set("")
-      Err(e) => d.acted.set(settings::text(Some(e), "message"))
+      Ok(_) => if my_gen == d.device_gen { d.acted.set("") }
+      Err(e) => if my_gen == d.device_gen { d.acted.set(settings::text(Some(e), "message")) }
     }
   })
 }
@@ -1214,13 +1242,23 @@ fn debug_act(s : ScreenSess, d : DebugLogs, op : String, more : collections::Ord
   }
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen))])
   more.each(fn(k, v) { params.set(k, v) })
+  let my_gen = d.device_gen
   d.acted.set("")
   (s.src.call)(op, codec::Json::Object(params), fn(r) {
+    if my_gen != d.device_gen {
+      return
+    }
     d.acted.set(match r {
       Ok(_) => done
       Err(e) => settings::text(Some(e), "message")
     })
   })
+}
+
+///|
+/// Whether one of `ops` asked of the device `s` shows is on its way (a debug panel's row turning meanwhile).
+fn debug_doing(s : ScreenSess, ops : Array[String]) -> () -> Bool {
+  fn() { sfbase::core_doing(s.src, ops, [("station", s.station), ("screen", s.screen)]) }
 }
 
 ///|
@@ -1325,6 +1363,9 @@ fn debug_apps_open(s : ScreenSess, u : ScreenUi, from : sf::Anchor, push? : Stri
 /// The apps on the device in `v` (debug_apps_open's), each pressed what the panel is for: started again (the next
 /// 重启 App's), sent the notification, or taken off (not offered again); what came of it said under them.
 fn debug_apps_node(v : view::View, s : ScreenSess, u : ScreenUi, d : DebugApps) -> Unit {
+  // (the app pressed, its row turning while what was asked of it is on its way)
+  let pressed = signals::signal("")
+  let doing = debug_doing(s, ["screen.push", "screen.uninstall", "screen.relaunch"])
   sf::panel_group_node(v, fn() { "" }, fn(g) {
     g.show(at_once=true, fn() { d.apps.get() is Option::None }, fn(n) { sf::panel_note_node(n, fn() { sf::t("web-pages.screen.debug.appsLoading") }, loc="src/sfpages/screen_debug.pion@stillfail") }, loc="src/sfpages/screen_debug.pion@stillfail")
     g.show(at_once=true, fn() { (match d.apps.get() { Some(xs) => (xs.length() == 0), _ => false }) && d.said.get() == "" }, fn(n) {
@@ -1337,6 +1378,7 @@ fn debug_apps_node(v : view::View, s : ScreenSess, u : ScreenUi, d : DebugApps) 
         }
         let (id, name, _) = a.untracked()
         d.going = true
+        pressed.set(id)
         let params = ({ let pairs = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen)), ("app", codec::Json::String(id))]; collections::ordered_map_from_array(pairs) })
         let (op, done) = match d.push {
           Some(words) => {
@@ -1366,7 +1408,7 @@ fn debug_apps_node(v : view::View, s : ScreenSess, u : ScreenUi, d : DebugApps) 
         // (the panel's last: the last app, nothing said under it)
         let all = d.apps.get().unwrap_or([])
         all.length() > 0 && settings::text(Some(all[all.length() - 1]), "id") == a.get().0 && d.said.get() == ""
-      }, loc="src/sfpages/screen_debug.pion@stillfail")
+      }, busy=fn() { doing() && pressed.get() == a.get().0 }, loc="src/sfpages/screen_debug.pion@stillfail")
     }, loc="src/sfpages/screen_debug.pion@stillfail")
     g.show(at_once=true, fn() { d.said.get() != "" }, fn(n) { sf::panel_note_node(n, fn() { d.said.get() }, loc="src/sfpages/screen_debug.pion@stillfail") }, loc="src/sfpages/screen_debug.pion@stillfail")
   }, loc="src/sfpages/screen_debug.pion@stillfail")

@@ -51,6 +51,7 @@ fn group_live_again_ms(w : World) -> Int64 {
   }
 }
 
+// The station's language as `stationLang()` says it: config.json's, Simplified Chinese when it says none.
 fn read_station_lang(data : String) -> String {
   match host_native::config_snapshot(data) {
     Ok(b) => match base_codec::json_parse(b.raw) {
@@ -58,11 +59,11 @@ fn read_station_lang(data : String) -> String {
         let l1 = j_str(j, "language").trim()
         if l1 != "" { return l1 }
         let l2 = j_str(j, "lang").trim()
-        if l2 != "" { l2 } else { "en" }
+        if l2 != "" { l2 } else { "zh" }
       }
-      Err(_) => "en"
+      Err(_) => "zh"
     }
-    Err(_) => "en"
+    Err(_) => "zh"
   }
 }
 
@@ -225,10 +226,10 @@ pub fn run_group_worker(
   handle : ConnectsHandle,
   bridge : GroupBridge,
   transport : GroupShellTransport,
-  on_change : Channel[Bool],
+  on_change : host_runtime::BoundedChan[Bool],
   stop : host_runtime::CancelToken,
 ) -> Unit {
-  let out_ch : Channel[GroupOutboundCmd] = Channel::new(64)
+  let out_ch : host_runtime::BoundedChan[GroupOutboundCmd] = host_runtime::BoundedChan::new(64)
   let worker_stop = host_runtime::CancelToken::new()
   let worker_ended : Channel[Bool] = Channel::new(1)
   bridge.register_worker(initial_cfg.id, out_ch, worker_stop, worker_ended)
@@ -263,7 +264,7 @@ pub fn run_group_worker(
     if !in_scope {
       drain_fail_group_out(out_ch, "station is not a member of the connect workspace")
       let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("workspace out of scope"))
-      let _ = on_change.send(true)
+      let _ = on_change.try_send(true)
       sleep_worker_cancellable(w, stop, worker_stop, 1000L)
       continue
     }
@@ -272,7 +273,7 @@ pub fn run_group_worker(
       _ => {
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::AuthFailed("invalid_auth"))
         bridge.set_auth_failed(cfg.id, sig)
-        let _ = on_change.send(true)
+        let _ = on_change.try_send(true)
         break
       }
     }
@@ -293,10 +294,7 @@ pub fn run_group_worker(
         while !host_runtime::cancelled(dial_stop) {
           let timed_out = (clock_monotonic_us() / 1000L) - dial_start_ms >= stale_iv
           if timed_out || host_runtime::cancelled(stop) || host_runtime::cancelled(worker_stop) {
-            let a = dial_slot.lock()
-            let cid = a[0]
-            let eid = a[1]
-            dial_slot.unlock()
+            let (cid, eid) = dial_slot.with_lock(fn(a) { (a[0], a[1]) })
             if cid >= 0L {
               let _ = dial_watch_tr.call("conn.close", base_codec::json_obj([
                 ("id", base_codec::json_int64(cid)), ("code", base_codec::json_int(0)), ("reason", base_codec::json_str("hello timeout")),
@@ -320,7 +318,7 @@ pub fn run_group_worker(
         if host_runtime::cancelled(stop) || host_runtime::cancelled(worker_stop) { break }
         bridge.set_auth_failed(cfg.id, sig)
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::AuthFailed(why))
-        let _ = on_change.send(true)
+        let _ = on_change.try_send(true)
         drain_fail_group_out(out_ch, "group auth refused: " + err_msg)
         break
       }
@@ -328,20 +326,14 @@ pub fn run_group_worker(
         link.close()
         if host_runtime::cancelled(stop) || host_runtime::cancelled(worker_stop) { break }
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError(err_msg))
-        let _ = on_change.send(true)
+        let _ = on_change.try_send(true)
         drain_fail_group_out(out_ch, "group server unreachable: " + err_msg)
         sleep_worker_cancellable(w, stop, worker_stop, backoff)
         backoff = if backoff * 2L < MAX_BACKOFF_MS { backoff * 2L } else { MAX_BACKOFF_MS }
         continue
       }
     }
-    // P1-2: if rebound as a different member than before, drop old cursors (station/src/group/index.ts:99).
-    if cfg.group_member_id != "" && cfg.group_member_id != me.member {
-      st.threads.drop(cfg.id)
-    }
-    st.joined = true
-    st.bot_user_id = me.member
-    st.bot_name = me.name
+    st.let_in(cfg, me.member, me.name)
 
     let conn_stop = host_runtime::CancelToken::new()
     let sse_ch : Channel[GroupSseMsg] = Channel::new(128)
@@ -370,11 +362,7 @@ pub fn run_group_worker(
           sleep_cancellable(w, conn_stop, 50L)
           if host_runtime::cancelled(conn_stop) { break }
           let now_ms = clock_monotonic_us() / 1000L
-          let arr = inflight_since.lock()
-          let s0 = arr[0]
-          let s1 = arr[1]
-          let s2 = arr[2]
-          inflight_since.unlock()
+          let (s0, s1, s2) = inflight_since.with_lock(fn(arr) { (arr[0], arr[1], arr[2]) })
           let stale0 = s0 > 0L && now_ms - s0 >= stale_iv
           let stale1 = s1 > 0L && now_ms - s1 >= stale_iv
           let stale2 = s2 > 0L && now_ms - s2 >= file_stale_iv
@@ -424,16 +412,16 @@ pub fn run_group_worker(
         if st.sync(link, bridge, true).is_err() { init_ok = false }
       }
       // Clear initial sync deadline once setup succeeds.
-      let arr0 = inflight_since.lock()
-      arr0[0] = 0L
-      inflight_since.unlock()
+      inflight_since.with_lock(fn(arr0) {
+        arr0[0] = 0L
+      })
 
       let cfg_ok = group_cfg_matches(data, cfg.id, sig)
       if !cfg_ok { scope_changed = true }
       if init_ok && cfg_ok && !host_runtime::cancelled(stop) && !host_runtime::cancelled(worker_stop) {
         backoff = INITIAL_BACKOFF_MS
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::Opened(st.bot_user_id))
-        let _ = on_change.send(true)
+        let _ = on_change.try_send(true)
 
         let ep_id_val = link.endpoint_id
         let spaces_snap = st.spaces_snapshot
@@ -482,13 +470,13 @@ pub fn run_group_worker(
           while !host_runtime::cancelled(conn_stop) && !host_runtime::cancelled(stop) {
             sleep_cancellable(w, conn_stop, ping_iv)
             if host_runtime::cancelled(conn_stop) || host_runtime::cancelled(stop) { break }
-            let a1 = inflight_since.lock()
-            a1[0] = clock_monotonic_us() / 1000L
-            inflight_since.unlock()
+            inflight_since.with_lock(fn(a1) {
+              a1[0] = clock_monotonic_us() / 1000L
+            })
             let res = plink.ping()
-            let a2 = inflight_since.lock()
-            a2[0] = 0L
-            inflight_since.unlock()
+            inflight_since.with_lock(fn(a2) {
+              a2[0] = 0L
+            })
             match res {
               Admitted(_) => ()
               Refused(why, err_msg) => {
@@ -520,7 +508,7 @@ pub fn run_group_worker(
             match aux_in.recv() {
               None => break
               Some(UploadAndPost(_, space, topic, text, card_raw, files, meta, deadline_ms, cancelled, reply)) => {
-                let a_aux = inflight_since.lock(); a_aux[2] = clock_monotonic_us() / 1000L; inflight_since.unlock()
+                inflight_since.with_lock(fn(a_aux) { a_aux[2] = clock_monotonic_us() / 1000L })
                 let refs : Array[base_codec::Json] = []
                 let mut upload_err : Option[String] = None
                 for f in files.to_array() {
@@ -533,7 +521,7 @@ pub fn run_group_worker(
                     Err(e) => { upload_err = Some(e); break }
                   }
                 }
-                let a_aux2 = inflight_since.lock(); a_aux2[2] = 0L; inflight_since.unlock()
+                inflight_since.with_lock(fn(a_aux2) { a_aux2[2] = 0L })
                 if upload_err.is_none() && group_op_expired(deadline_ms, cancelled) {
                   upload_err = Some("group post cancelled/timed out")
                 }
@@ -548,25 +536,25 @@ pub fn run_group_worker(
                 }
               }
               Some(Download(space, sha256, url, root_dir, upload_name, reply)) => {
-                let a_aux = inflight_since.lock(); a_aux[2] = clock_monotonic_us() / 1000L; inflight_since.unlock()
+                inflight_since.with_lock(fn(a_aux) { a_aux[2] = clock_monotonic_us() / 1000L })
                 let dl_res = if url.starts_with("secret:") {
                   download_secret_nofollow(space, url.slice(7, url.length()), root_dir, upload_name)
                 } else {
                   download_file_nofollow(flink, space, sha256, root_dir, upload_name)
                 }
-                let a_aux2 = inflight_since.lock(); a_aux2[2] = 0L; inflight_since.unlock()
+                inflight_since.with_lock(fn(a_aux2) { a_aux2[2] = 0L })
                 let _ = reply.send(dl_res)
               }
               Some(FindNotice(space, topic, bot_id, prop_id, cursor, max_pages, deadline_ms, reply)) => {
-                let a_aux = inflight_since.lock(); a_aux[2] = clock_monotonic_us() / 1000L; inflight_since.unlock()
+                inflight_since.with_lock(fn(a_aux) { a_aux[2] = clock_monotonic_us() / 1000L })
                 let fn_res = group_find_notice_in_history(flink, bot_id, space, topic, prop_id, cursor, max_pages, deadline_ms)
-                let a_aux2 = inflight_since.lock(); a_aux2[2] = 0L; inflight_since.unlock()
+                inflight_since.with_lock(fn(a_aux2) { a_aux2[2] = 0L })
                 let _ = reply.send(fn_res)
               }
               Some(Live(space, topic, status_text, mts)) => {
-                let a_aux = inflight_since.lock(); a_aux[2] = clock_monotonic_us() / 1000L; inflight_since.unlock()
+                inflight_since.with_lock(fn(a_aux) { a_aux[2] = clock_monotonic_us() / 1000L })
                 post_group_live(flink, space, topic, status_text, mts)
-                let a_aux2 = inflight_since.lock(); a_aux2[2] = 0L; inflight_since.unlock()
+                inflight_since.with_lock(fn(a_aux2) { a_aux2[2] = 0L })
               }
             }
           }
@@ -581,9 +569,9 @@ pub fn run_group_worker(
             match sse_ch.try_recv() {
               Ok(Some(GroupSseMsg::Event(ev, ev_data))) => {
                 did_work = true
-                let a_sse = inflight_since.lock(); a_sse[1] = clock_monotonic_us() / 1000L; inflight_since.unlock()
+                inflight_since.with_lock(fn(a_sse) { a_sse[1] = clock_monotonic_us() / 1000L })
                 let sse_res = st.take_sse(link, bridge, ev, ev_data)
-                let a_sse2 = inflight_since.lock(); a_sse2[1] = 0L; inflight_since.unlock()
+                inflight_since.with_lock(fn(a_sse2) { a_sse2[1] = 0L })
                 if sse_res.is_err() {
                   host_runtime::cancel(conn_stop)
                   break
@@ -602,7 +590,7 @@ pub fn run_group_worker(
               auth_refused = true
               bridge.set_auth_failed(cfg.id, sig)
               let _ = handle.apply_socket_event(cfg.id, SocketEvent::AuthFailed(why))
-              let _ = on_change.send(true)
+              let _ = on_change.try_send(true)
               drain_fail_group_out(out_ch, "group auth refused: " + err_msg)
               host_runtime::cancel(conn_stop)
               break
@@ -621,9 +609,9 @@ pub fn run_group_worker(
                   let _ = reply.send(Err("group post cancelled/timed out"))
                 } else {
                   let refs = match base_codec::json_parse(refs_json) { Ok(Arr(xs)) => xs; _ => [] }
-                  let a_op = inflight_since.lock(); a_op[1] = clock_monotonic_us() / 1000L; inflight_since.unlock()
+                  inflight_since.with_lock(fn(a_op) { a_op[1] = clock_monotonic_us() / 1000L })
                   let post_res = execute_post_with_refs(w, data, st, link, bridge, space, topic, text, card_raw, refs, meta, deadline_ms, cancelled)
-                  let a_op2 = inflight_since.lock(); a_op2[1] = 0L; inflight_since.unlock()
+                  inflight_since.with_lock(fn(a_op2) { a_op2[1] = 0L })
                   let _ = reply.send(post_res)
                 }
               }
@@ -650,9 +638,9 @@ pub fn run_group_worker(
                         let _ = reply.send(Err("group upload queue busy"))
                       }
                     } else {
-                      let a_op = inflight_since.lock(); a_op[1] = clock_monotonic_us() / 1000L; inflight_since.unlock()
+                      inflight_since.with_lock(fn(a_op) { a_op[1] = clock_monotonic_us() / 1000L })
                       let post_res = execute_post_with_refs(w, data, st, link, bridge, space, topic, text, card_raw, [], meta, deadline_ms, cancelled)
-                      let a_op2 = inflight_since.lock(); a_op2[1] = 0L; inflight_since.unlock()
+                      inflight_since.with_lock(fn(a_op2) { a_op2[1] = 0L })
                       let _ = reply.send(post_res)
                     }
                   }
@@ -667,9 +655,9 @@ pub fn run_group_worker(
                         None => target_ts_or_id
                       }
                       let ebody = base_codec::json_obj([("target", base_codec::json_str(target_id)), ("text", base_codec::json_str(text))])
-                      let a_op = inflight_since.lock(); a_op[1] = clock_monotonic_us() / 1000L; inflight_since.unlock()
+                      inflight_since.with_lock(fn(a_op) { a_op[1] = clock_monotonic_us() / 1000L })
                       let edit_res = st.say(w, link, bridge, space, topic, "msg.edit", ebody, deadline_ms=deadline_ms, cancelled=Some(cancelled))
-                      let a_op2 = inflight_since.lock(); a_op2[1] = 0L; inflight_since.unlock()
+                      inflight_since.with_lock(fn(a_op2) { a_op2[1] = 0L })
                       match edit_res {
                         Ok(Taken(_, _)) => {
                           if cancelled.load() != 0 {
@@ -807,7 +795,7 @@ pub fn run_group_worker(
     drain_fail_group_out(out_ch, "group connection ended")
     if auth_refused || permanent_stop || host_runtime::cancelled(stop) || host_runtime::cancelled(worker_stop) { break }
     let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
-    let _ = on_change.send(true)
+    let _ = on_change.try_send(true)
     if scope_changed { backoff = INITIAL_BACKOFF_MS; continue }
     sleep_worker_cancellable(w, stop, worker_stop, backoff)
     backoff = if backoff * 2L < MAX_BACKOFF_MS { backoff * 2L } else { MAX_BACKOFF_MS }

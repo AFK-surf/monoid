@@ -4,6 +4,7 @@ import "base_codec"
 import "effect"
 import "present"
 import "protocol"
+import "views"
 import "sql"
 
 enum ArchiveDemand {
@@ -12,7 +13,21 @@ enum ArchiveDemand {
   Whole
 }
 
+// Only the committed prefix survives replacement. Keep no reference from this state back to the slot.
+struct ArchivePosition {
+  cursor : String
+  seen : Map[String, Bool]
+  cursors : Map[String, Bool]
+  ord : Option[Double]
+  upper : Option[Int64]
+}
+
 struct ArchiveSlot {
+  mut position : Option[ArchivePosition]
+  mut retry : Option[effect::Fiber[Unit]]
+  mut dirty : Bool
+  mut blocked_until : Int64
+  mut failures : Int
   mut sweep : Int
   mut reading : Bool
   mut current : Bool
@@ -52,12 +67,7 @@ fn ClientCore::archive_names_station(self : ClientCore, topic : protocol::Topic,
         Some((at, th, sess)) => {
           if at == st { return true }
           match self.chat_opened_source(at, th, sess) {
-            Some(row) => {
-              for entry in self.chat_opened_entries(at, row, self.lang, false) {
-                if entry.1 == st { return true }
-              }
-              false
-            }
+            Some(row) => self.chat_opened_stations(at, row).contains(st)
             None => false
           }
         }
@@ -95,6 +105,10 @@ fn ClientCore::archive_demand(self : ClientCore, st : String, opening : Option[p
 fn ArchiveSlot::cancel(self : ArchiveSlot) -> Unit {
   self.sweep += 1
   self.reading = false
+  self.position = None
+  let retry = self.retry
+  self.retry = None
+  match retry { Some(f) => f.interrupt(); None => () }
   let req = self.request
   self.request = None
   match req { Some(r) => r.cancel(); None => () }
@@ -102,7 +116,8 @@ fn ArchiveSlot::cancel(self : ArchiveSlot) -> Unit {
 
 fn ClientCore::archive_forget(self : ClientCore, st : String) -> Unit {
   self.rows_memo.archive_search.remove(st)
-  self.rows_memo.archive_filters.remove(st)
+  self.rows_memo.archive_filters.forget(st)
+  self.archive_shown.kept.told(st)
   self.archive_waiting.remove(st)
   self.archive_slot_token.remove(st)
   self.archive_slots.forget(st)
@@ -146,9 +161,13 @@ fn ClientCore::archive_forget_where(self : ClientCore, take : (String) -> Bool) 
   for st in self.archives.keys() {
     if take(st) { self.archive_forget(st) }
   }
+  // (one shown as this device keeps it was never asked)
+  for st in self.archive_shown.kept.stations() {
+    if take(st) { self.archive_shown.kept.told(st) }
+  }
 }
 
-fn ClientCore::archive_tune(self : ClientCore, st : String, opening : Option[protocol::Topic] = None) -> Unit {
+fn ClientCore::archive_tune(self : ClientCore, st : String, opening : Option[protocol::Topic] = None, confirmed : Bool = false) -> Unit {
   let want = self.archive_demand(st, opening=opening)
   match want {
     ArchiveDemand::Hidden => {
@@ -173,7 +192,7 @@ fn ClientCore::archive_tune(self : ClientCore, st : String, opening : Option[pro
   let slot = match self.archives.get(st) {
     Some(found) => found
     None => {
-      let fresh = ArchiveSlot::{ sweep: 0, reading: false, current: false, floor: None, failure: None, request: None }
+      let fresh = ArchiveSlot::{ position: None, retry: None, dirty: false, blocked_until: 0L, failures: 0, sweep: 0, reading: false, current: false, floor: None, failure: None, request: None }
       self.archives.set(st, fresh)
       fresh
     }
@@ -183,6 +202,13 @@ fn ClientCore::archive_tune(self : ClientCore, st : String, opening : Option[pro
     (ArchiveDemand::Fleet(needed), Some(covered)) if covered <= needed => return
     _ => ()
   }
+  if self.rt.now() < slot.blocked_until && (opening.is_none() || self.archive_demand(st) is ArchiveDemand::Whole) {
+    if confirmed && !slot.dirty && self.client_reporting() != Some(false) { self.view_refresh.reports.archive.confirm += 1 }
+    slot.dirty = true
+    return
+  }
+  if confirmed && self.client_reporting() != Some(false) { self.view_refresh.reports.archive.confirm += 1 }
+  slot.dirty = false
   slot.sweep += 1
   slot.reading = true
   slot.failure = None
@@ -204,19 +230,43 @@ fn ClientCore::archive_topics_moved(self : ClientCore, t : protocol::Topic, open
   }
 }
 
-fn ClientCore::archive_changed(self : ClientCore, st : String) -> Unit {
-  self.archive_waiting.remove(st)
-  self.archive_slot_token.remove(st)
-  self.archive_slots.forget(st)
+fn ClientCore::archive_changed(self : ClientCore, st : String, reconnect : Bool = false) -> Unit {
+  if self.outbox.waiting() > 0 { self.frame_touched.archive_changed = true }
   match self.archives.get(st) {
     Some(slot) => {
-      slot.cancel()
+      let counts = self.view_refresh.reports.archive
+      if self.client_reporting() != Some(false) {
+        if reconnect { counts.reconnect += 1 } else { counts.writes += 1 }
+      }
+      // Retire the page before cancelling its transport, which can call back synchronously.
+      // A fresh sweep at the end covers changes above the retained cursor.
       slot.current = false
       slot.floor = None
+      if slot.reading {
+        let position = slot.position
+        slot.cancel()
+        self.archive_waiting.remove(st)
+        self.archive_slot_token.remove(st)
+        self.archive_slots.forget(st)
+        self.archive_pump()
+        if !self.station_read_open(st) || self.archive_demand(st) is ArchiveDemand::Hidden { return }
+        match position {
+          Some(p) => {
+            slot.dirty = true
+            slot.reading = true
+            let read = ArchiveRead::{
+              station: st, sweep: slot.sweep, gen: self.station_gen(st), slot, seen: p.seen,
+              cursors: p.cursors, ord: p.ord, upper: p.upper,
+            }
+            self.archive_next(read, p.cursor, 0)
+            return
+          }
+          None => ()
+        }
+      }
     }
     None => ()
   }
-  self.archive_pump()
   self.archive_tune(st)
 }
 
@@ -230,18 +280,15 @@ fn ClientCore::archive_rows_confirmed(self : ClientCore, st : String) -> Bool {
 
 /// Whether a station's archive was read whole once (`data.listed(station, "archived")`: `list` of `archived`), what
 /// `views.ts` `listKnown` takes for known.
+/// Held of memory as `cc_list_marks.pion` keeps it.
 fn ClientCore::archive_listed(self : ClientCore, st : String) -> Bool {
-  match self.db.all("SELECT 1 FROM list WHERE station = ? AND list = 'archived'", params=[base_codec::json_str(st)]) {
-    sql::SqlResult::Ok(rows) => rows.length() > 0
-    sql::SqlResult::Err(_) => false
-  }
+  self.list_marked("archived", st)
 }
 
 fn ClientCore::archive_refresh(self : ClientCore, st : String, rows_changed : Bool) -> Unit {
-  self.queue_view_refresh(fn(t) {
-    (t.name == "archive" || (rows_changed && t.name == "fleet")) && self.archive_names_station(t, st)
-  })
+  self.archive_look()
   if rows_changed {
+    self.queue_view_refresh(fn(t) { self.archive_names_station(t, st) }, name=Some("fleet"))
     self.push_subs_where(fn(t) { t.name == "chatSubchats" && self.archive_names_station(t, st) })
   }
 }
@@ -251,12 +298,33 @@ fn ClientCore::archive_stopped(self : ClientCore, r : ArchiveRead, why : Option[
   r.slot.reading = false
   r.slot.request = None
   r.slot.failure = why
+  if why == Some("bad_response") && self.client_reporting() != Some(false) { self.view_refresh.reports.archive.bad += 1 }
+  r.slot.position = None
+  if why == Some("bad_response") {
+    let slot = r.slot
+    let wait = 2000 << slot.failures
+    if slot.failures < 5 { slot.failures += 1 }
+    slot.blocked_until = self.rt.now() + wait.to_int64()
+    // timer: a confirmation or write during the cooldown owes one retry while still shown.
+    let sweep = r.sweep
+    let station = r.station
+    self.rt.after(wait, fn() -> Unit {
+      if slot.sweep == sweep && slot.dirty { self.archive_tune(station) }
+    })
+  } else {
+    r.slot.blocked_until = 0L
+    r.slot.failures = 0
+  }
   self.archive_refresh(r.station, false)
+}
+
+fn archive_cursor_id(cursor : String) -> String {
+  cursor.slice(cursor.split(":")[0].length() + 1, cursor.length())
 }
 
 fn archive_cursor_time(cursor : String) -> Option[Int64] {
   let parts = cursor.split(":")
-  if parts.length() < 2 || parts[0].length() == 0 { return None }
+  if parts.length() < 2 || cursor.length() <= parts[0].length() + 1 || parts[0].length() == 0 { return None }
   let mut value = 0L
   for i in 0..<parts[0].length() {
     let digit = parts[0].code_unit_at(i) - 48
@@ -267,6 +335,8 @@ fn archive_cursor_time(cursor : String) -> Option[Int64] {
 }
 
 fn ClientCore::archive_next(self : ClientCore, r : ArchiveRead, cursor : String, attempt : Int) -> Unit {
+  if !self.archive_stands(r) { return }
+  r.slot.position = Some(ArchivePosition::{ cursor, seen: r.seen, cursors: r.cursors, ord: r.ord, upper: r.upper })
   let sy = match self.station_sync(r.station) {
     Some(s) => s
     None => {
@@ -324,6 +394,8 @@ fn ClientCore::archive_next(self : ClientCore, r : ArchiveRead, cursor : String,
           release_slot()
           if r.slot.sweep == r.sweep {
             r.slot.cancel()
+            // A revoked gate waits for its next confirmation. A forgotten slot was cancelled first.
+            if self.archives.contains(r.station) { self.archive_tune(r.station) }
           }
           tk(effect::Exit::Succeeded(()))
         },
@@ -353,15 +425,16 @@ fn ClientCore::archive_retry(self : ClientCore, r : ArchiveRead, cursor : String
   }
   let mut wait = 2000
   for _i in 0..<attempt { wait *= 2 }
-  let _ = self.rt.fork_quiet_named("archive retry:" + r.station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  r.slot.retry = Some(self.rt.fork_quiet_named("archive retry:" + r.station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
     // timer: retry a transient failure of a shown archive page.
     effect::sleep_k(wait, fn(ex : effect::Exit[Unit]) -> Unit {
       if self.archive_stands(r) {
+        r.slot.retry = None
         match ex { effect::Exit::Succeeded(_) => self.archive_next(r, cursor, attempt + 1); _ => () }
       }
       k(ex)
     })
-  })
+  }))
 }
 
 fn ClientCore::archive_answer(self : ClientCore, r : ArchiveRead, cursor : String, attempt : Int, got : StationGot) -> Unit {
@@ -393,7 +466,7 @@ fn ClientCore::archive_answer(self : ClientCore, r : ArchiveRead, cursor : Strin
   }
   let end = match next { Some(n) => archive_cursor_time(n); None => None }
   match (r.upper, end) {
-    (Some(upper), Some(lower)) if lower > upper => { self.archive_stopped(r, Some("bad_response")); return }
+    (Some(upper), Some(lower)) if lower > upper || (lower == upper && archive_cursor_id(next.unwrap_or("")) >= archive_cursor_id(cursor)) => { self.archive_stopped(r, Some("bad_response")); return }
     _ => ()
   }
   let floor = match (self.archive_demand(r.station), end) {
@@ -401,17 +474,36 @@ fn ClientCore::archive_answer(self : ClientCore, r : ArchiveRead, cursor : Strin
     (ArchiveDemand::Fleet(needed), Some(at)) if at < needed => Some(needed)
     _ => None
   }
-  let worded : Array[base_codec::Json] = []
-  for row in rows { worded.push(archived_row_in_words(row, self.lang)) }
+  let worded : Array[views::NormalizedChatRow] = []
+  for row in rows { worded.push(views::normalize_archived_station_row(row, self.lang)) }
   let page = ArchivedPage::{
     rows: worded, seen: r.seen, prev_ord: r.ord, upper: r.upper, lower: end,
     clear: cursor == "" && !self.archive_rows_confirmed(r.station),
     done: next.is_none(),
   }
-  let result = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) { archive_page_put(b, r.station, page, self.choose_now(), self.station_searches) })
+  let chat_before = opened_chat_gen(self.db)
+  let agent_before = chat_agent_gen(self.db)
+  let named_guard = store::DbGuard::new([store::CHAT_OPENED_NAMED], require_trusted=false)
+  let _ = named_guard.settle(self.db)
+  let cached = self.rows_memo.archive_filters.get(r.station).is_some() || self.rows_memo.archive_search.contains(r.station)
+  // (the archive is read with no stream of the station's: counted with the core's own)
+  let result = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) { archive_page_put(b, r.station, page, self.choose_now(), self.station_searches, cached~, diffs=Some(self.events.rd.hot_chats)) })
+  let mut unchanged : Option[String] = None
   let changed = match result {
     sql::SqlResult::Err(e) => { self.archive_retry(r, cursor, attempt, e.to_string()); return }
     sql::SqlResult::Ok(put) => {
+      let chat_after = opened_chat_gen(self.db)
+      if chat_after > chat_before && named_guard.is_current(self.db) {
+        self.rows_memo.advance_overlays_over_chat_writes(self.db, r.station, chat_before, chat_after, preserve_listed_sessions=true)
+        self.rows_memo.advance_over_archived_only(self.db, r.station, chat_before, chat_after, changed=put.changed || page.clear)
+        self.advance_arc_over_archived_only(chat_before, chat_after)
+        let agent_after = chat_agent_gen(self.db)
+        self.opened_meta.advance_over_chat_writes(self.db, r.station, Map::new(), chat_before, chat_after, drop_station_all=true)
+        self.opened_pack.advance_over_chat_writes(self.db, r.station, Map::new(), chat_before, chat_after, drop_station_all=true)
+        self.job_chats_memo.advance_over_chat_writes(self.db, r.station, Map::new(), chat_before, chat_after, agent_before, agent_after, drop_station_all=true, archived=true)
+        self.inbox_memo.advance_kept_over_chat_writes(self.db, r.station, [], ArchivedTold::{ touched: false, keys: [], all: false }, chat_before, chat_after)
+        self.workspace_marks.advance_over_chat_writes(self.db, r.station, Map::new(), chat_before, chat_after, archived_only=true)
+      }
       if page.clear { self.archives_unconfirmed.remove(r.station) }
       r.ord = put.last
       r.upper = end
@@ -426,25 +518,43 @@ fn ClientCore::archive_answer(self : ClientCore, r : ArchiveRead, cursor : Strin
         }
       }
       if put.changed || page.clear {
-        self.rows_memo.archive_search.remove(r.station)
+        if self.rows_memo.archive_search.contains(r.station) && !self.rows_memo.archive_filters.search_changed(r.station, put.delta) {
+          self.rows_memo.archive_search.remove(r.station)
+        }
+        let retained = self.rows_memo.archive_filters.apply_page(self.db, r.station, put.delta, chat_before, chat_after)
+        if !put.projects_changed && !put.tags_changed && put.count_by == 0 { unchanged = retained }
       }
-      if put.projects_changed || page.clear {
-        self.rows_memo.archive_filters.invalidate_projects(r.station)
-      }
-      if put.tags_changed || page.clear {
-        self.rows_memo.archive_filters.invalidate_tags(r.station)
-      }
+      self.archive_rows_written(r.station, chat_before, chat_after, touched=put.changed || page.clear, unchanged~)
       put.changed
     }
   }
+  if next.is_none() {
+    self.tag_rows_committed(r.station)
+    let gone : Array[Int] = []
+    for ov in self.local_outbox.overlays_at.values(r.station) {
+      if ov.done && is_delete_overlay(ov) && !delete_overlay_still_kept(self.db, r.station, ov) { gone.push(ov.op_id) }
+    }
+    if gone.length() > 0 { self.local_outbox.drop_completed_overlays(r.station, gone) }
+  }
   if next.is_none() || floor.is_some() {
+    r.slot.failures = 0
+    r.slot.blocked_until = 0L
     r.slot.reading = false
+    r.slot.position = None
+    if r.slot.dirty {
+      r.slot.current = false
+      r.slot.floor = None
+      self.archive_tune(r.station)
+      if changed || page.clear { self.archive_refresh(r.station, true) }
+      return
+    }
     r.slot.current = next.is_none()
     r.slot.floor = floor
   }
   if changed || page.clear || !r.slot.reading { self.archive_refresh(r.station, changed || page.clear) }
   match next {
     Some(n) if self.archive_stands(r) => {
+      if self.client_reporting() != Some(false) { self.view_refresh.reports.archive.pages += 1 }
       r.cursors.set(n, true)
       self.archive_next(r, n, 0)
     }

@@ -31,7 +31,7 @@ fn b3c_open_wide(w : Double, h : Double, platform : Int) -> (ui::Tester, sfbase:
       }
     }
   }
-  let t = ui::Tester::new(fn(x) { view(x, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=h, platform=platform, corners_held=false, words_over_held=false, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp/keeps_left_allowlist_wbtest.mbt:22:11-31:4@stillfail")
+  let t = ui::Tester::new(fn(x) { view(x, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=h, platform=platform, corners_held=false, words_over_held=true, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp/keeps_left_allowlist_wbtest.mbt:22:11-31:4@stillfail")
   t.motion_unjudged(true)
   t.run_for(ui::move_most_ms)
   let src = made()
@@ -60,7 +60,7 @@ fn b3c_open_wide(w : Double, h : Double, platform : Int) -> (ui::Tester, sfbase:
 test "PR-B3c sensitive settings zero-residue: leaving sensitive/non-allowlisted routes never parks them" {
   let (t, _src, _ws, chats) = b3c_open_wide(1280.0, 800.0, 0)
   let tree = collections::opt_unwrap(ui::view_tree())
-  let sensitive_pages : Array[(String, sfbase::Page)] = [("Security", .Setting(.Security)), ("SecurityOpen", .Setting(.SecurityOpen)), ("Vault", .Setting(.Vault)), ("VaultItems", .Setting(.VaultItems)), ("VaultItem", .Setting(.VaultItem("v1", "i1"))), ("Plugins", .Setting(.Plugins)), ("Plugin", .Setting(.Plugin("bitwarden"))), ("AdbShare", .Setting(.AdbShare("ws1/st1"))), ("Permissions", .Setting(.Permissions)), ("ProfileAccount", .Setting(.ProfileAccount("k1"))), ("NewProfile", .Setting(.NewProfile("ws1/st1"))), ("McpServers", .Setting(.McpServers)), ("Workspace", .Setting(.Workspace)), ("Connect", .Setting(.Connect("ws1/st1", "c1"))), ("Memory", .Setting(.Memory("ws1/st1"))), ("MemoryDoc", .Setting(.MemoryDoc("ws1/st1", "", 0))), ("AutoPolicy", .Setting(.AutoPolicy("ws1/st1"))), ("LocalStation", .Setting(.LocalStation)), ("Files", .Files)]
+  let sensitive_pages : Array[(String, sfbase::Page)] = [("Security", .Setting(.Security)), ("SecurityOpen", .Setting(.SecurityOpen)), ("Vault", .Setting(.Vault)), ("VaultItems", .Setting(.VaultItems)), ("VaultItem", .Setting(.VaultItem("v1", "i1"))), ("Plugins", .Setting(.Plugins)), ("Plugin", .Setting(.Plugin("bitwarden"))), ("AdbShare", .Setting(.AdbShare("ws1/st1"))), ("Permissions", .Setting(.Permissions)), ("ProfileAccount", .Setting(.ProfileAccount("k1"))), ("NewProfile", .Setting(.NewProfile("ws1/st1"))), ("McpServers", .Setting(.McpServers)), ("Workspace", .Setting(.Workspace)), ("Connect", .Setting(.Connect("ws1/st1", "c1"))), ("Memory", .Setting(.Memory("ws1/st1"))), ("MemoryDoc", .Setting(.MemoryDoc("ws1/st1", "", 0))), ("LocalStation", .Setting(.LocalStation)), ("Files", .Files)]
   for pair in sensitive_pages {
     let (label, page) = pair
     collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_over_home([page]) })
@@ -588,6 +588,205 @@ test "parking and evicting chat pages clears composer_sent_holds without leaking
   let held_after_park = sfpages::composer_sent_holds_count()
   if !(held_after_park == 0) {
     panic("expected 0 composer_sent_holds entries after parking last chat, got \{held_after_park}")
+  }
+  ui::run_let_go()
+}
+
+///|
+test "root shelf on a phone: 待处理 parks on the shelf counting no panel open, comes back as it was, and Place(vault) never parks" {
+  let (t, _src, _ws, _chats) = b3c_open_wide(390.0, 844.0, 2)
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_root_kept(.Place("attention")) })
+  t.run_for(ui::move_most_ms)
+  if signals::untracked(fn() { sfbase::app.nav.top() }) != .Place("attention") { panic("待处理 not opened at the root") }
+  let att_serial = signals::untracked(fn() { sfbase::app.nav.top_stay().0 })
+  if sfdesk::attention_panels_shown() != 1 { panic("待处理 shown counts \{sfdesk::attention_panels_shown()} panels open") }
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_root_kept(.Place("usage")) })
+  t.run_for(ui::move_most_ms)
+  if signals::untracked(fn() { sfbase::app.nav.shelved(.Place("attention")) }) != Some(att_serial) { panic("待处理 not parked on the root shelf") }
+  if sfdesk::attention_panels_shown() != 0 { panic("待处理 on the shelf counts \{sfdesk::attention_panels_shown()} panels open") }
+  t.tree_frames_from_now()
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_root_kept(.Place("attention")) })
+  t.run_for(ui::move_most_ms)
+  let made = collections::arr_fold(t.tree_frames(), 0, fn(a, f) { a + f.made })
+  if signals::untracked(fn() { sfbase::app.nav.top_stay().0 }) != att_serial { panic("待处理 not taken back off the shelf") }
+  if made != 0 { panic("待处理 taken back made \{made}") }
+  if sfdesk::attention_panels_shown() != 1 { panic("待处理 taken back counts \{sfdesk::attention_panels_shown()} panels open") }
+  // (Place(vault) never parks; 待处理 parked again under it, then let go with the tree: no panel left counted)
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_root_kept(.Place("vault")) })
+  t.run_for(ui::move_most_ms)
+  let vault_serial = signals::untracked(fn() { sfbase::app.nav.top_stay().0 })
+  if sfdesk::attention_panels_shown() != 0 { panic("待处理 parked under 保险库 counts \{sfdesk::attention_panels_shown()}") }
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_root_kept(.Place("usage")) })
+  t.run_for(ui::move_most_ms)
+  if !(signals::untracked(fn() { sfbase::app.nav.shelved(.Place("vault")) }) is Option::None) { panic("Place(vault) parked on the root shelf") }
+  if signals::untracked(fn() { sfbase::app.nav.is_kept_left(vault_serial) }) { panic("Place(vault) kept left") }
+  ui::run_let_go()
+  if sfdesk::attention_panels_shown() != 0 { panic("待处理 let go with the tree counts \{sfdesk::attention_panels_shown()}") }
+}
+
+///|
+test "same-batch auth boundary restores workspace owner without sticking at pending" {
+  new_run()
+  ui::on_message("core", core::receive)
+  ui::on_message_said("core", core::receive_said)
+  ui::on_messages_supersede("core", core::receive_supersede)
+  let sent : Array[String] = []
+  core::serve(fn(s) { sent.push(s) }) |> ignore
+  let src = core_base_source()
+  let unsub = wire_core_client(core::client, src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1229.0, h=843.0, platform=0, window_inset=true, loc="src/sfapp/keeps_left_allowlist_wbtest_test.pion@stillfail")
+  t.draw()
+  let acc_sub = core::subscribe("accounts")
+  let ws_sub = core::subscribe("workspaces")
+  let prefs_sub = core::subscribe("prefs")
+  let acc_json = "[{\"sub\":\"acct-1\",\"email\":\"lin@example.com\"}]"
+  let ws_json = "[{\"account\":{\"sub\":\"acct-1\",\"email\":\"lin@example.com\"},\"loaded\":true,\"workspaces\":[{\"id\":\"ws1\",\"name\":\"MyWS\"}],\"ownedWorkspaces\":[\"ws1\"]}]"
+  let ws_unloaded_json = "[{\"account\":{\"sub\":\"acct-1\",\"email\":\"lin@example.com\"},\"loaded\":false,\"workspaces\":[{\"id\":\"ws1\",\"name\":\"MyWS\"}],\"ownedWorkspaces\":[\"ws1\"]}]"
+  let ws_revoked_json = "[{\"account\":{\"sub\":\"acct-1\",\"email\":\"lin@example.com\"},\"loaded\":true,\"workspaces\":[],\"ownedWorkspaces\":[]}]"
+  t.post("core", "{\"id\":0,\"auth\":{\"conn\":1,\"global\":1,\"aggregate\":1,\"scopes\":{\"ws1\":1}}}")
+  t.post("core", "{\"id\":" + acc_sub.id.to_string() + ",\"value\":" + acc_json + ",\"conn\":1,\"authGen\":1}")
+  t.post("core", "{\"id\":" + ws_sub.id.to_string() + ",\"value\":" + ws_json + ",\"conn\":1,\"authGen\":1}")
+  t.post("core", "{\"id\":" + prefs_sub.id.to_string() + ",\"value\":{\"workspace\":\"ws1\"},\"conn\":1,\"authGen\":1}")
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if sfbase::workspace_owner_of("ws1") != "acct-1" {
+    panic("expected initial owner acct-1, got " + sfbase::workspace_owner_of("ws1"))
+  }
+  // Same-batch auth boundary + identical workspaces snapshot must keep owner acct-1
+  t.post("core", "{\"id\":0,\"auth\":{\"conn\":1,\"global\":1,\"aggregate\":2,\"scopes\":{\"ws1\":2}}}")
+  t.post("core", "{\"id\":" + ws_sub.id.to_string() + ",\"value\":" + ws_json + ",\"conn\":1,\"authGen\":2}")
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if sfbase::workspace_owner_of("ws1") != "acct-1" {
+    panic("same-batch auth boundary left owner stuck at " + sfbase::workspace_owner_of("ws1"))
+  }
+  // Split-frame boundary transitions to pending -> unloaded stays pending -> removed transitions to revoked
+  t.post("core", "{\"id\":0,\"auth\":{\"conn\":1,\"global\":1,\"aggregate\":3,\"scopes\":{\"ws1\":3}}}")
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if sfbase::workspace_owner_of("ws1") != "\u{3}pending" {
+    panic("split-frame boundary expected pending, got " + sfbase::workspace_owner_of("ws1"))
+  }
+  t.post("core", "{\"id\":" + ws_sub.id.to_string() + ",\"value\":" + ws_unloaded_json + ",\"conn\":1,\"authGen\":3}")
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if sfbase::workspace_owner_of("ws1") != "\u{3}pending" {
+    panic("unloaded post-boundary snapshot expected pending, got " + sfbase::workspace_owner_of("ws1"))
+  }
+  t.post("core", "{\"id\":" + ws_sub.id.to_string() + ",\"value\":" + ws_revoked_json + ",\"conn\":1,\"authGen\":3}")
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if sfbase::workspace_owner_of("ws1") != "\u{3}revoked" {
+    panic("removed post-boundary snapshot expected revoked, got " + sfbase::workspace_owner_of("ws1"))
+  }
+  // Restore ws1, then verify same-batch revocation still fails closed to revoked
+  t.post("core", "{\"id\":" + ws_sub.id.to_string() + ",\"value\":" + ws_json + ",\"conn\":1,\"authGen\":3}")
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if sfbase::workspace_owner_of("ws1") != "acct-1" {
+    panic("expected restored owner acct-1, got " + sfbase::workspace_owner_of("ws1"))
+  }
+  t.post("core", "{\"id\":0,\"auth\":{\"conn\":1,\"global\":1,\"aggregate\":4,\"scopes\":{\"ws1\":4}}}")
+  t.post("core", "{\"id\":" + ws_sub.id.to_string() + ",\"value\":" + ws_revoked_json + ",\"conn\":1,\"authGen\":4}")
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if sfbase::workspace_owner_of("ws1") != "\u{3}revoked" {
+    panic("same-batch revocation expected revoked, got " + sfbase::workspace_owner_of("ws1"))
+  }
+  unsub()
+  core::serve_end()
+  ui::run_let_go()
+}
+
+///|
+test "wide overlay blocked phone screen shows bar, audits clean, emits zero screen.view, and dismisses via Escape and Back" {
+  let screen_views : signals::Ref[Int] = signals::ref_new(0)
+  new_run()
+  let base = sffixture::fixture("home")
+  let src : sfbase::Source = sfbase::Source::{ ..base, stream: fn(name, params, bytes, on_val, done) {
+    if name == "screen.view" {
+      screen_views.v += 1
+    }
+    (base.stream)(name, params, bytes, on_val, done)
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1229.0, h=843.0, platform=0, window_inset=true, loc="src/sfapp/keeps_left_allowlist_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  sfbase::go_place("stations") |> ignore
+  t.run_for(ui::move_most_ms)
+  sfbase::open_page(.Setting(settings::Route::Station("ws1/st1")))
+  t.run_for(ui::move_most_ms)
+  sfbase::workspace_owner_invalidate("ws1")
+  let at = sfbase::ScreenAt::{ station: "ws1/st1", screen: "android:R5", title: "Pixel 9", until_gone: false }
+  sfbase::open_page(.Screen(at))
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(t.find(sf::t("common.connecting")) is Some(_)) {
+    panic("pending wide overlay screen must render connecting state")
+  }
+  let find_back = fn() -> Option[(Double, Double)] {
+    let lbl = sf::t("common.back")
+    for s in t.semantics() {
+      if s.label == lbl && !s.hidden {
+        let (x, y, bw, bh) = s.rect
+        return Some((x + bw / 2.0, y + bh / 2.0))
+      }
+    }
+    Option::None
+  }
+
+  if !(find_back() is Some(_)) {
+    panic("pending wide overlay screen must render Back button")
+  }
+  if screen_views.v != 0 {
+    panic("pending wide overlay screen must emit 0 screen.view calls, got " + screen_views.v.to_string())
+  }
+  {
+    let findings = t.audit()
+    if findings != [] {
+      panic("pending wide overlay screen audit failed: " + findings.join("; "))
+    }
+  }
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.top() is sfbase::Page::Screen(_) {
+    panic("Escape must dismiss pending wide overlay screen")
+  }
+  // Re-open pending screen and dismiss via Back button
+  sfbase::open_page(.Screen(at))
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  match find_back() {
+    Some((x, y)) => t.tap(x, y)
+    Option::None => panic("missing Back button on pending wide overlay screen")
+  }
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.top() is sfbase::Page::Screen(_) {
+    panic("Back button must dismiss pending wide overlay screen")
+  }
+  // Move pointer off the Back button position so re-opening the overlay does not hover-open its tooltip.
+  t.move_to(600.0, 400.0)
+  // Revoked state
+  let revoked_snap = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("acct-1")), ("email", codec::Json::String("lin@example.com"))]))), ("loaded", codec::Json::True), ("workspaces", codec::Json::Array([])), ("ownedWorkspaces", codec::Json::Array([]))]))])
+  sfbase::workspace_owners_sync_json(Some(revoked_snap))
+  sfbase::open_page(.Screen(at))
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(t.find(sf::t("android-misc.screen.denied")) is Some(_)) {
+    panic("revoked wide overlay screen must render denied state")
+  }
+  if screen_views.v != 0 {
+    panic("revoked wide overlay screen must emit 0 screen.view calls, got " + screen_views.v.to_string())
+  }
+  {
+    let findings = t.audit()
+    if findings != [] {
+      panic("revoked wide overlay screen audit failed: " + findings.join("; "))
+    }
+  }
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.top() is sfbase::Page::Screen(_) {
+    panic("Escape must dismiss revoked wide overlay screen")
   }
   ui::run_let_go()
 }

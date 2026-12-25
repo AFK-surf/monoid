@@ -9,6 +9,8 @@ import { FARVIEW_UNSUPPORTED } from "./signin.ts";
 const K = (key: string) => code(key);
 
 const REQUEST_TEXTS: [string[], string][] = [
+  [["this station no longer holds the request's box (the station process restarted cold): ask again", "the secret is gone (the station process restarted cold): the agent asks again"], "station.refused.request.lostOnColdStart"],
+  [["this station no longer holds the request's box (the host machine rebooted): ask again", "the secret is gone (the host machine rebooted): the agent asks again"], "station.refused.request.lostOnReboot"],
   [
     [
       "no such request",

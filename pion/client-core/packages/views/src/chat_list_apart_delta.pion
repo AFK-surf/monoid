@@ -1,0 +1,328 @@
+// O(1) `apart` key delta updates for `ListReads` counts/group sums/workspace sums,
+// shared point-lookup window shrink, and hoisted `source_meta` tail helpers.
+
+import "base_codec"
+import "sql"
+import "store"
+
+let EMPTY_OVERLAY_FP : String = "|||||||"
+
+fn source_meta_tail(st_brief : StationBrief, archive_hint : String, st_fails_gone : Array[String]) -> String {
+  let st_emoji_s = match st_brief.emoji { Some(e) => e; None => "" }
+  let st_icon_s = match st_brief.icon { Some(ic) => ic; None => "" }
+  let tail = "\u{02}" + st_brief.name + "\u{02}" + st_emoji_s + "\u{02}" + st_icon_s + "\u{02}" + archive_hint
+  if st_fails_gone.length() > 0 { tail + "\u{02}" + st_fails_gone.join("\u{03}") } else { tail }
+}
+
+fn source_meta_with_tail(
+  wr : store::ChatWindowRow,
+  db_unread : Option[Int],
+  thread_opt : Option[Int],
+  ov_fp : String,
+  marks : ViewerMarks,
+  slack : String,
+  tail : String,
+) -> String {
+  let db_unread_s = match db_unread { Some(u) => u.to_string(); None => "-" }
+  db_unread_s + "\u{02}" + ov_fp + "\u{02}" +
+  marks_fingerprint(wr.station, wr.id, thread_opt, marks, slack, db_unread) + tail
+}
+
+fn apart_key_set(keys : Array[String]) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  for k in keys { out.set(k, true) }
+  out
+}
+
+fn apart_row_excluded(row : store::ChatApartDeltaRow, t_set : Map[String, Bool], s_set : Map[String, Bool]) -> Bool {
+  match row.thread {
+    Some(th) if t_set.contains(row.station + "\u{1}" + th.to_string()) => return true
+    _ => ()
+  }
+  match row.session {
+    Some(sess) if s_set.contains(row.station + "\u{1}" + sess) => return true
+    _ => ()
+  }
+  false
+}
+
+fn change_group_delta(
+  sums : Array[store::ChatGroupSum],
+  groups : GroupIndex,
+  row : store::ChatApartDeltaRow,
+  sign : Int,
+) -> Bool {
+  let project = row.project
+  let positions = groups.positions
+  let index = positions.get(project).unwrap_or(-1)
+  if sign < 0 {
+    if index < 0 { return false }
+    let prev = sums[index]
+    let n = prev.chat_count - 1
+    if n < 0 { return false }
+    let running = prev.running - row.working
+    let asking = prev.asking - row.asks
+    let unread = prev.unread - row.done
+    let alert = prev.alert - row.alert
+    let active_n = prev.active - row.priority
+    if running < 0 || asking < 0 || unread < 0 || alert < 0 || active_n < 0 ||
+    running > n || asking > n || unread > n || alert > n || active_n > n {
+      return false
+    }
+    if !groups.pending.contains(project) {
+      if row.last_active > prev.latest { return false }
+      if prev.chat_count == 1 && row.last_active != prev.latest { return false }
+      if n > 0 && row.last_active >= prev.latest {
+        groups.pending.set(project, true)
+      }
+    }
+    if n == 0 {
+      let last = sums.length() - 1
+      sums[index] = sums[last]
+      positions.set(sums[index].project, index)
+      groups.pending.remove(project)
+      positions.remove(project)
+      let _ = sums.pop()
+    } else {
+      sums[index] = store::ChatGroupSum::{
+        ..prev,
+        chat_count: n,
+        running,
+        asking,
+        unread,
+        alert,
+        active: active_n,
+      }
+    }
+    true
+  } else {
+    if row.working < 0 || row.working > 1 || row.asks < 0 || row.asks > 1 ||
+    row.done < 0 || row.done > 1 || row.alert < 0 || row.alert > 1 ||
+    row.priority < 0 || row.priority > 1 {
+      return false
+    }
+    if index < 0 {
+      positions.set(project, sums.length())
+      sums.push(store::ChatGroupSum::{
+        unclassified: project == "",
+        project,
+        chat_count: 1,
+        running: row.working,
+        asking: row.asks,
+        unread: row.done,
+        alert: row.alert,
+        active: row.priority,
+        latest: row.last_active,
+      })
+    } else {
+      let prev = sums[index]
+      let n = prev.chat_count + 1
+      if n < 0 { return false }
+      let running = prev.running + row.working
+      let asking = prev.asking + row.asks
+      let unread = prev.unread + row.done
+      let alert = prev.alert + row.alert
+      let active_n = prev.active + row.priority
+      if running > n || asking > n || unread > n || alert > n || active_n > n {
+        return false
+      }
+      let latest = if row.last_active > prev.latest { row.last_active } else { prev.latest }
+      sums[index] = store::ChatGroupSum::{
+        ..prev,
+        chat_count: n,
+        running,
+        asking,
+        unread,
+        alert,
+        active: active_n,
+        latest,
+      }
+    }
+    true
+  }
+}
+
+fn shrink_window_from_rows(
+  win : Array[store::ChatWindowRow],
+  limit : Int,
+  project_mode : Int,
+  undo : Bool,
+  effective_rows : Array[store::ChatApartDeltaRow],
+) -> Option[(Array[store::ChatWindowRow], Bool)] {
+  if undo {
+    return if effective_rows.length() == 0 { Some((win, true)) } else { None }
+  }
+  let removed : Map[String, Bool] = Map::new()
+  for row in effective_rows {
+    removed.set(memo_key(row.station, row.id), true)
+  }
+  let kept : Array[store::ChatWindowRow] = []
+  for row in win {
+    if !removed.contains(memo_key(row.station, row.id)) {
+      kept.push(row)
+    }
+  }
+  let complete = kept.length() == win.length() || win.length() < limit
+  if complete {
+    Some((kept, true))
+  } else if project_mode == 0 {
+    Some((kept, false))
+  } else {
+    None
+  }
+}
+
+/// Apply a pure add or remove of 1..8 canonical `apart` keys directly to cached counts,
+/// `group_sums`, and `workspace_sums`, reusing the single index point lookup for `shrink_window`.
+/// Returns `Some(shrink_opt)` when delta succeeded (caller skips `drop_changed_counts`), or `None`
+/// to fall back cleanly to the existing `drop_changed_counts` + `shrink_window` path.
+fn ListReads::try_apart_delta_and_shrink(
+  self : ListReads,
+  db : sql::Sql,
+  q : store::ChatWindowQuery,
+  f : store::ChatListFilter,
+  gen : Int64,
+  flat : Bool,
+) -> Option[Option[(Array[store::ChatWindowRow], Bool)]] {
+  if gen < 0L || self.count_gen != gen || f.tag.is_some() { return None }
+  if !db.verified_tables.contains("chat_counts") { return None }
+  if db.indexes_later.contains("chat_thread") || db.indexes_later.contains("chat_session") { return None }
+  let old = match self.query { Some(v) => v; None => return None }
+  let was = self.filter
+  if old.mine != q.mine || old.watching != q.watching || old.hidden != q.hidden ||
+  !same_list_args(old.stations, q.stations) || was.unread != f.unread ||
+  was.tag != f.tag || was.project != f.project || was.project_mode != f.project_mode {
+    return None
+  }
+  if same_list_args(old.apart_threads, q.apart_threads) && same_list_args(old.apart_sessions, q.apart_sessions) {
+    return None
+  }
+  if !store::stations_canonical_apart(q.stations) ||
+  !store::is_canonical_apart_keys(old.apart_threads, old.apart_sessions) ||
+  !store::is_canonical_apart_keys(q.apart_threads, q.apart_sessions) {
+    return None
+  }
+  let (undo, delta_ts, delta_ss) = match (added_apart(old.apart_threads, q.apart_threads), added_apart(old.apart_sessions, q.apart_sessions)) {
+    (Some(ta), Some(sa)) => (false, ta, sa)
+    _ => match (added_apart(q.apart_threads, old.apart_threads), added_apart(q.apart_sessions, old.apart_sessions)) {
+      (Some(tr), Some(sr)) => (true, tr, sr)
+      _ => return None
+    }
+  }
+  if delta_ts.length() + delta_ss.length() == 0 || delta_ts.length() + delta_ss.length() > 8 {
+    return None
+  }
+  let delta_rows = match store::read_chat_apart_delta_rows(db, q, f, delta_ts, delta_ss) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(_) => return None
+  }
+  let excl_t = apart_key_set(if undo { q.apart_threads } else { old.apart_threads })
+  let excl_s = apart_key_set(if undo { q.apart_sessions } else { old.apart_sessions })
+  let effective_rows : Array[store::ChatApartDeltaRow] = []
+  for row in delta_rows {
+    if apart_row_excluded(row, excl_t, excl_s) { continue }
+    effective_rows.push(row)
+  }
+  let sign = if undo { 1 } else { -1 }
+  // Stage and validate `counts` deltas before mutating any cached map.
+  let count_deltas : Map[String, (Int, Int)] = Map::new()
+  let by_station : Map[String, Array[store::ChatApartDeltaRow]] = Map::new()
+  for row in effective_rows {
+    let (dn, dr) = count_deltas.get(row.station).unwrap_or((0, 0))
+    count_deltas.set(row.station, (dn + sign, dr + sign * row.run))
+    match by_station.get(row.station) {
+      Some(xs) => xs.push(row)
+      None => by_station.set(row.station, [row])
+    }
+  }
+  for st in count_deltas.keys() {
+    match (self.counts.get(st), count_deltas.get(st)) {
+      (Some((total, working)), Some((dn, dr))) => {
+        let next_n = total + dn
+        let next_w = working + dr
+        if next_n < 0 || next_w < 0 || next_w > next_n {
+          return None
+        }
+      }
+      _ => ()
+    }
+  }
+  for st in count_deltas.keys() {
+    match (self.counts.get(st), count_deltas.get(st)) {
+      (Some((total, working)), Some((dn, dr))) => self.counts.set(st, (total + dn, working + dr))
+      _ => ()
+    }
+  }
+  for st in by_station.keys() {
+    match (self.group_sums.get(st), by_station.get(st)) {
+      (Some(sums), Some(rows)) => {
+        let groups = self.group_positions(st, sums)
+        let mut ok = true
+        for row in rows {
+          if !change_group_delta(sums, groups, row, sign) { ok = false; break }
+        }
+        if !ok { self.drop_groups(st) }
+      }
+      _ => ()
+    }
+  }
+  if self.group_sums.length() == 0 {
+    match self.workspace_sums {
+      Some((sums, idx)) => {
+        let mut ok = true
+        for row in effective_rows {
+          if !change_group_delta(sums, idx, row, sign) { ok = false; break }
+        }
+        if !ok || idx.pending.length() > 0 {
+          self.workspace_sums = None
+        }
+      }
+      None => ()
+    }
+  }
+  let can_shrink = flat &&
+  self.window_gen == gen &&
+  self.told_seen.length() == 0 &&
+  !self.told_overflow &&
+  self.refill.is_none() &&
+  q.limit > 0 &&
+  old.limit == q.limit &&
+  !q.watching &&
+  q.hidden == 0 &&
+  !f.unread &&
+  f.tag.is_none() &&
+  (f.project_mode == 0 || f.project_mode == 1)
+  let shrink = match (can_shrink, self.window) {
+    (true, Some(win)) => shrink_window_from_rows(win, q.limit, f.project_mode, undo, effective_rows)
+    _ => None
+  }
+  Some(shrink)
+}
+
+fn ListReads::apply_apart_shrink_state(
+  self : ListReads,
+  q : store::ChatWindowQuery,
+  f : store::ChatListFilter,
+  gen : Int64,
+  tag_gen : Int64,
+  shrink : Option[(Array[store::ChatWindowRow], Bool)],
+) -> Option[Array[store::ChatWindowRow]] {
+  self.drop_window()
+  if self.tag_gen != tag_gen {
+    self.tags_ready = false
+    self.tags_checked = false
+  }
+  self.count_gen = gen
+  self.tag_gen = tag_gen
+  self.query = Some(q)
+  self.filter = f
+  match shrink {
+    Some((rows, true)) => {
+      self.window = Some(rows)
+      self.window_gen = gen
+      None
+    }
+    Some((rows, false)) => if rows.length() > 0 { Some(rows) } else { None }
+    None => None
+  }
+}

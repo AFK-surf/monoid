@@ -10,6 +10,11 @@ pub fn CancelToken::new() -> CancelToken {
   CancelToken::{ stopped: AtomicInt::new(0), wakes: Mutex::new([]), parents: [] }
 }
 
+/// Cancelling the parent also cancels this token. The parent retains only active wakes.
+pub fn CancelToken::child(parent : CancelToken) -> CancelToken {
+  CancelToken::{ stopped: AtomicInt::new(0), wakes: Mutex::new([]), parents: [parent] }
+}
+
 /// Returns a token that is cancelled as soon as either `a` or `b` is cancelled, without storing
 /// references on `a` or `b` (no retention on long-lived station tokens).
 pub fn CancelToken::any(a : CancelToken, b : CancelToken) -> CancelToken {
@@ -25,19 +30,19 @@ pub fn cancelled(t : CancelToken) -> Bool {
 }
 
 pub fn cancel(t : CancelToken) -> Unit {
-  let wakes = t.wakes.lock()
-  if t.stopped.load() == 0 {
-    t.stopped.store(1)
-    for wake in wakes { wake.signal() }
-  }
-  t.wakes.unlock()
+  t.wakes.with_lock(fn(wakes) {
+    if t.stopped.load() == 0 {
+      t.stopped.store(1)
+      for wake in wakes { wake.signal() }
+    }
+  })
 }
 
 fn attach_wake(t : CancelToken, wake : Wake) -> Unit {
-  let wakes = t.wakes.lock()
-  wakes.push(wake)
-  if t.stopped.load() != 0 { wake.signal() }
-  t.wakes.unlock()
+  t.wakes.with_lock(fn(wakes) {
+    wakes.push(wake)
+    if t.stopped.load() != 0 { wake.signal() }
+  })
   for p in t.parents {
     attach_wake(p, wake)
   }
@@ -45,19 +50,19 @@ fn attach_wake(t : CancelToken, wake : Wake) -> Unit {
 
 fn detach_wake(t : CancelToken, fd : Int) -> Option[Wake] {
   let mut found : Option[Wake] = None
-  let wakes = t.wakes.lock()
-  let mut i = 0
-  while i < wakes.length() {
-    let wake = wakes[i]
-    if wake.reader == fd {
-      wakes[i] = wakes[wakes.length() - 1]
-      let _ = wakes.pop()
-      found = Some(wake)
-      break
+  t.wakes.with_lock(fn(wakes) {
+    let mut i = 0
+    while i < wakes.length() {
+      let wake = wakes[i]
+      if wake.reader == fd {
+        wakes[i] = wakes[wakes.length() - 1]
+        let _ = wakes.pop()
+        found = Some(wake)
+        break
+      }
+      i = i + 1
     }
-    i = i + 1
-  }
-  t.wakes.unlock()
+  })
   for p in t.parents {
     let _ = detach_wake(p, fd)
   }
@@ -75,4 +80,38 @@ pub fn unsubscribe(w : World, t : CancelToken, fd : Int) -> Unit {
     Some(wake) => wake.close(w)
     None => ()
   }
+}
+
+/// `run`, given a descriptor that reads once `t` is cancelled and let go of after it: for a call that waits on one, so
+/// the cancel ends it. -1 where none could be made: the call's own time limit is what ends it then.
+pub fn with_wake[T](t : CancelToken, run : (Int) -> T) -> T {
+  let fd = subscribe(t)
+  let out = run(fd)
+  match detach_wake(t, fd) { Some(wake) => host_wake_close(wake.reader, wake.writer); None => () }
+  out
+}
+
+/// Blocks until `done` is signalled (returns `true`) or `stop` is cancelled (returns `false`).
+pub fn wait_for_done(w : World, done : CancelToken, stop : CancelToken) -> Bool {
+  if cancelled(done) { return true }
+  if cancelled(stop) { return false }
+  let both = CancelToken::any(done, stop)
+  let opened : Result[Reactor[Int], String] = Reactor::open(w, both)
+  match opened {
+    Ok(r) => {
+      while !cancelled(done) && !cancelled(stop) {
+        match r.wait(w, -1) {
+          Ok(_) => ()
+          Err(_) => sleep_ms(w, 10) // timer: fallback only if poll wait fails
+        }
+      }
+      r.close(w)
+    }
+    Err(_) => {
+      while !cancelled(done) && !cancelled(stop) {
+        sleep_ms(w, 10)
+      } // timer: fallback only if poller open fails
+    }
+  }
+  cancelled(done)
 }

@@ -45,7 +45,7 @@ function windows(id: number): Processes {
 
 // Wait for processes without a ChildProcess handle as in native/runner/tests/runner.rs.
 // One system wait per batch. A final scan verifies exit and finds anything forked during cleanup.
-const waitUnix = `
+export const waitUnix = `
 import errno, os, select, sys, time
 until = time.monotonic() + int(sys.argv[1]) / 1000
 queue = select.kqueue() if sys.platform == 'darwin' else None
@@ -61,7 +61,13 @@ for pid in map(int, sys.argv[2:]):
             elif not event.fflags & select.KQ_NOTE_EXIT:
                 sys.exit(1)
         else:
-            fd = os.pidfd_open(pid)
+            try:
+                fd = os.pidfd_open(pid)
+            except OSError as error:
+                # EINVAL: a process being reaped as it is asked for, or a live thread's id. Only the first is gone.
+                if error.errno != errno.EINVAL: raise
+                os.kill(pid, 0)
+                sys.exit(1)
             if not select.select([fd], [], [], max(0, until - time.monotonic()))[0]: sys.exit(1)
             os.close(fd)
     except ProcessLookupError:

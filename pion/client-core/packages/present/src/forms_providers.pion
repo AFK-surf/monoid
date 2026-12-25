@@ -4,6 +4,7 @@
 // the forms read (`usesText`, `signInOf`, `KIRO_SIGN_IN`, `installView`, `modeWords`, `slackSections`).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "views"
 
@@ -61,7 +62,8 @@ fn fm_sources() -> Array[FmSource] {
     fm_src("deepseek", "DeepSeek", "labs", Some("deepseek"), chat=Some("https://api.deepseek.com")),
     fm_src("qwen", "Qwen", "labs", Some("qwen"), chat=Some("https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1")),
     fm_src("moonshotai", "Kimi", "labs", Some("kimi"), chat=Some("https://api.moonshot.ai/v1")),
-    fm_src("kimi-code", "Kimi Code", "labs", Some("kimi"), anthropic=Some("https://api.kimi.com/coding"), chat=Some("https://api.kimi.com/coding/v1")),
+    fm_src("kimi-code", "Kimi Code", "labs", Some("kimi"), anthropic=Some("https://api.kimi.com/coding"), chat=Some("https://api.kimi.com/coding/v1"), responses=Some("https://api.kimi.com/coding/v1")),
+    fm_src("kimi-code-global", "Kimi Code (Global)", "labs", Some("kimi"), anthropic=Some("https://api.kimi.ai/coding"), chat=Some("https://api.kimi.ai/coding/v1"), responses=Some("https://api.kimi.ai/coding/v1")),
     fm_src("zai", "Z.ai", "labs", Some("zhipu"), chat=Some("https://api.z.ai/api/coding/paas/v4")),
     fm_src("minimax", "MiniMax", "labs", Some("minimax"), anthropic=Some("https://api.minimax.io/anthropic")),
     fm_src("xiaomi", "Xiaomi MiMo", "labs", Some("xiaomi"), chat=Some("https://api.xiaomimimo.com/v1")),
@@ -86,6 +88,7 @@ fn fm_sources() -> Array[FmSource] {
     fm_src("huggingface", "Hugging Face", "hosted", Some("huggingface"), chat=Some("https://router.huggingface.co/v1")),
     fm_src("nvidia", "NVIDIA", "hosted", Some("nvidia"), chat=Some("https://integrate.api.nvidia.com/v1")),
     fm_src("baseten", "Baseten", "hosted", Some("baseten"), chat=Some("https://inference.baseten.co/v1")),
+    fm_src("featherless", "Featherless", "hosted", None, chat=Some("https://api.featherless.ai/v1")),
     fm_src("cloudflare-workers-ai", "Cloudflare Workers AI", "hosted", Some("cloudflare"), endpoint_required=true, protocols=["chat_completions"]),
     fm_src("ollama", "Ollama", "local", Some("ollama"), endpoint_required=true, protocols=["chat_completions"], key_optional=true),
     fm_src("custom", "Custom", "local", None, endpoint_required=true, protocols=["chat_completions", "responses", "anthropic"], key_optional=true),
@@ -370,6 +373,7 @@ fn fm_uses_names(e : FmEndpoints, source : String) -> Array[String] {
   let dsh = e.chat.is_some() || e.responses.is_some() || e.anthropic.is_some()
   let grok = source == "xai" && e.responses.is_some()
   let agy = (source == "google" && e.chat.is_some()) || source == "google-vertex"
+  let vibe = source == "mistral" && e.chat.is_some()
   let out : Array[String] = []
   if e.anthropic.is_some() {
     out.push("claude")
@@ -388,6 +392,9 @@ fn fm_uses_names(e : FmEndpoints, source : String) -> Array[String] {
   }
   if dsh {
     out.push("pi")
+    if vibe {
+      out.push("vibe")
+    }
     out.push("mar")
   }
   if e.chat.is_some() || e.decision.is_some() {
@@ -438,6 +445,7 @@ fn fm_sign_in_runtime(runtime : String) -> (String, String) {
     "devin" => ("Devin", "devin")
     "copilot" => ("GitHub", "copilot")
     "kiro" => ("Kiro", "kiro")
+    "vibe" => ("Mistral", "mistral")
     "agy" => ("Google", "google")
     _ => ("", "")
   }
@@ -456,7 +464,7 @@ fn fm_sign_in_of(runtime : String, access : String, service : String, plan : Str
   if access == "opencode-go" {
     return ("OpenCode", "opencode")
   }
-  if access == "kimi-code" {
+  if access == "kimi-code" || access == "kimi-code-global" {
     return ("Kimi", "kimi")
   }
   if runtime == "kiro" {
@@ -470,88 +478,31 @@ fn fm_sign_in_of(runtime : String, access : String, service : String, plan : Str
 }
 
 /// `installView`: a runtime the station does not have, installing it there as its updates say it stands, and whether
-/// the viewer may (`manages`); none from a station older than its updates.
-fn fm_install_view(runtime : String, updates : Array[base_codec::Json], manages : Bool, lang : String) -> Option[base_codec::Json] {
-  let mut found : Option[base_codec::Json] = None
-  for i in 0..<updates.length() {
-    if cj_string(updates[i], "id") == Some(runtime) {
-      found = Some(updates[i])
-      break
-    }
+/// the viewer may (`manages`); none where it is there, or its station is older than its updates.
+fn fm_install_view(runtime : String, updates : Array[base_codec::Json], manages : Bool, lang : String) -> Option[core_bus::TypedInstall] {
+  let mut found = base_codec::Json::Null
+  for u in updates {
+    if cj_string(u, "id") == Some(runtime) { found = u; break }
   }
-  let v = match found {
-    Some(x) => x
-    None => return None
+  let v = found
+  let state = cj_string(v, "state")
+  if cj_none(v) || (state != Some("updating") && cj_true(v, "installed")) { return None }
+  let name = cj_text(v, "name").unwrap_or(runtime_label(runtime))
+  let said = fn(state : String, title : String) {
+    core_bus::TypedInstall::{ runtime, state, title, detail: None, note: None, action: None, percent: None }
   }
-  let name = match cj_text(v, "name") {
-    Some(n) => n
-    None => runtime_label(runtime)
-  }
-  if cj_string(v, "state") == Some("updating") {
-    let percent = fm_u64(cj_at(v, "percent"))
-    let fields : Array[(String, base_codec::Json)] = [
-      ("runtime", base_codec::json_str(runtime)),
-      ("state", base_codec::json_str("installing")),
-      ("title", base_codec::json_str(i18n::tr(lang, "core-views.install.installing", [("name", name)]))),
-    ]
-    match percent {
-      Some(p) => {
-        match cj_text(v, "progress") {
-          Some(step) => fields.push(("note", base_codec::json_str(step)))
-          None => ()
-        }
-        fields.push(("percent", base_codec::json_int64(p)))
-      }
-      None => ()
-    }
-    return Some(base_codec::json_obj(fields))
-  }
-  if cj_true(v, "installed") {
-    return Some(base_codec::json_obj([
-      ("runtime", base_codec::json_str(runtime)),
-      ("state", base_codec::json_str("installed")),
-      ("title", base_codec::json_str(i18n::tr(lang, "core-views.install.installed", [("name", name)]))),
-    ]))
+  if state == Some("updating") {
+    let percent = match fm_u64(cj_at(v, "percent")) { Some(p) => Some(p.to_double()); None => None }
+    return Some({ ..said("installing", i18n::tr(lang, "core-views.install.installing", [("name", name)])), note: if percent is Some(_) { cj_text(v, "progress") } else { None }, percent })
   }
   let can = manages && cj_true(v, "updatable")
-  if cj_string(v, "state") == Some("failed") {
-    let fields : Array[(String, base_codec::Json)] = [
-      ("runtime", base_codec::json_str(runtime)),
-      ("state", base_codec::json_str("failed")),
-      ("title", base_codec::json_str(i18n::tr(lang, "core-views.install.failed", [("name", name)]))),
-    ]
-    match cj_text(v, "message") {
-      Some(why) => fields.push(("detail", base_codec::json_str(why)))
-      None => ()
-    }
-    if can {
-      fields.push(("action", base_codec::json_str(i18n::tr(lang, "core-views.install.retry"))))
-    }
-    return Some(base_codec::json_obj(fields))
+  if state == Some("failed") {
+    return Some({ ..said("failed", i18n::tr(lang, "core-views.install.failed", [("name", name)])), detail: cj_text(v, "message"), action: if can { Some(i18n::tr(lang, "core-views.install.retry")) } else { None } })
   }
-  let title = i18n::tr(lang, "core-views.install.missing", [("name", name)])
-  if can {
-    return Some(base_codec::json_obj([
-      ("runtime", base_codec::json_str(runtime)),
-      ("state", base_codec::json_str("missing")),
-      ("title", base_codec::json_str(title)),
-      ("action", base_codec::json_str(i18n::tr(lang, "core-views.install.action"))),
-    ]))
-  }
-  let why = match cj_text(v, "note") {
-    Some(n) => Some(n)
-    None => if manages { None } else { Some(i18n::tr(lang, "core-views.install.managers_only")) }
-  }
-  let fields : Array[(String, base_codec::Json)] = [
-    ("runtime", base_codec::json_str(runtime)),
-    ("state", base_codec::json_str("missing")),
-    ("title", base_codec::json_str(title)),
-  ]
-  match why {
-    Some(w) => fields.push(("note", base_codec::json_str(w)))
-    None => ()
-  }
-  Some(base_codec::json_obj(fields))
+  let missing = said("missing", i18n::tr(lang, "core-views.install.missing", [("name", name)]))
+  if can { return Some({ ..missing, action: Some(i18n::tr(lang, "core-views.install.action")) }) }
+  let why = cj_text(v, "note")
+  Some({ ..missing, note: if why is Some(_) || manages { why } else { Some(i18n::tr(lang, "core-views.install.managers_only")) } })
 }
 
 /// `u64`: a whole number not below zero.
@@ -563,7 +514,7 @@ fn fm_u64(v : base_codec::Json) -> Option[Int64] {
 }
 
 /// A way's words of `modeWords` (`web-main.mode.<own>.<m>.label` / `.description`).
-fn fm_mode_way(own : Option[String], m : String, lang : String) -> base_codec::Json {
+fn fm_mode_way(own : Option[String], m : String, lang : String) -> core_bus::TypedModeWord {
   let (label, description) = match (own, m) {
     (Some("feishu"), "multi") => ("web-main.mode.feishu.multi.label", "web-main.mode.feishu.multi.description")
     (Some("feishu"), "threads") => ("web-main.mode.feishu.threads.label", "web-main.mode.feishu.threads.description")
@@ -577,11 +528,11 @@ fn fm_mode_way(own : Option[String], m : String, lang : String) -> base_codec::J
     (None, "multi") => ("web-main.mode.multi.label", "web-main.mode.multi.description")
     (None, _) => ("web-main.mode.single.label", "web-main.mode.single.description")
   }
-  base_codec::json_obj([("label", base_codec::json_str(i18n::tr(lang, label))), ("description", base_codec::json_str(i18n::tr(lang, description)))])
+  core_bus::TypedModeWord::{ label: i18n::tr(lang, label), description: i18n::tr(lang, description) }
 }
 
 /// `modeWords`: how a connect of `kind` says how its conversations become sessions.
-fn fm_mode_words(kind : Option[String], lang : String) -> base_codec::Json {
+fn fm_mode_words(kind : Option[String], lang : String) -> core_bus::TypedModeWords {
   let feishu = kind == Some("feishu")
   let own = if feishu || kind == Some("weixin") || kind == Some("telegram") || kind == Some("group") { kind } else { None }
   let (on, off) = match own {
@@ -591,13 +542,23 @@ fn fm_mode_words(kind : Option[String], lang : String) -> base_codec::Json {
     Some(_) => ("web-pages.connect.mentionOn.group", "web-pages.connect.mentionOff.group")
     None => ("web-pages.connect.mentionOn", "web-pages.connect.mentionOff")
   }
-  let fields : Array[(String, base_codec::Json)] = [("multi", fm_mode_way(own, "multi", lang))]
-  if feishu {
-    fields.push(("threads", fm_mode_way(own, "threads", lang)))
+  core_bus::TypedModeWords::{
+    multi: fm_mode_way(own, "multi", lang),
+    threads: if feishu { Some(fm_mode_way(own, "threads", lang)) } else { None },
+    single: fm_mode_way(own, "single", lang),
+    mention_on: i18n::tr(lang, on),
+    mention_off: i18n::tr(lang, off),
   }
-  fields.push(("single", fm_mode_way(own, "single", lang)))
-  fields.push(("mentionOn", base_codec::json_str(i18n::tr(lang, on))))
-  fields.push(("mentionOff", base_codec::json_str(i18n::tr(lang, off))))
+}
+
+/// `modeWords` as the views told as JSON say them.
+fn mode_words_json(w : core_bus::TypedModeWords) -> base_codec::Json {
+  let way = fn(x : core_bus::TypedModeWord) { base_codec::json_obj([("label", base_codec::json_str(x.label)), ("description", base_codec::json_str(x.description))]) }
+  let fields : Array[(String, base_codec::Json)] = [("multi", way(w.multi))]
+  match w.threads { Some(t) => fields.push(("threads", way(t))); None => () }
+  fields.push(("single", way(w.single)))
+  fields.push(("mentionOn", base_codec::json_str(w.mention_on)))
+  fields.push(("mentionOff", base_codec::json_str(w.mention_off)))
   base_codec::json_obj(fields)
 }
 
@@ -635,7 +596,7 @@ fn fm_slack_group_words(g : String, lang : String) -> (String, String, Option[St
 }
 
 /// `slackSections`: a Slack app's permissions as its form shows them, in sections.
-fn fm_slack_sections(lang : String) -> base_codec::Json {
+fn fm_slack_sections(lang : String) -> core_bus::Rows[core_bus::TypedSlackSection] {
   let sections : Array[(String, Array[String])] = [
     ("messages", ["base", "public", "dm", "customize", "reactions"]),
     ("channels", ["channels", "topics", "connect"]),
@@ -643,27 +604,15 @@ fn fm_slack_sections(lang : String) -> base_codec::Json {
     ("people", ["people", "usergroups", "search"]),
     ("other", ["extras", "more"]),
   ]
-  let out : Array[base_codec::Json] = []
-  for i in 0..<sections.length() {
-    let (section, groups) = sections[i]
-    let gs : Array[base_codec::Json] = []
-    for j in 0..<groups.length() {
-      let g = groups[j]
-      let (label, description, admin) = fm_slack_group_words(g, lang)
-      let tip = match admin {
-        Some(a) => description + " " + a
-        None => description
-      }
-      gs.push(base_codec::json_obj([
-        ("id", base_codec::json_str(g)),
-        ("label", base_codec::json_str(label)),
-        ("description", base_codec::json_str(description)),
-        ("admin", cj_opt_str(admin)),
-        ("tip", base_codec::json_str(tip)),
-        ("fixed", base_codec::json_bool(g == "base")),
-      ]))
+  let out : Array[core_bus::TypedSlackSection] = []
+  for section in sections {
+    let groups : Array[core_bus::TypedSlackGroupWord] = []
+    for id in section.1 {
+      let (label, description, admin) = fm_slack_group_words(id, lang)
+      let tip = match admin { Some(a) => description + " " + a; None => description }
+      groups.push(core_bus::TypedSlackGroupWord::{ id, label, tip, fixed: id == "base", admin })
     }
-    out.push(base_codec::json_obj([("title", base_codec::json_str(fm_slack_section_title(section, lang))), ("groups", base_codec::json_arr(gs))]))
+    out.push(core_bus::TypedSlackSection::{ title: fm_slack_section_title(section.0, lang), groups: core_bus::Rows::of(groups) })
   }
-  base_codec::json_arr(out)
+  core_bus::Rows::of(out)
 }

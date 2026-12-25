@@ -15,6 +15,7 @@ import { ScreenHub } from "../src/screens/hub.ts";
 import { described, letGo } from "../src/tools/screen.ts";
 import { Admin } from "../src/api/admin.ts";
 import type { Viewer } from "../src/mesh/credential.ts";
+import { proxyOf } from "../src/browser/chat-proxy.ts";
 import { Browsers } from "../src/browser/browsers.ts";
 import { BrowserAgentHold } from "../src/browser/agent-hold.ts";
 import { Gate } from "../src/browser/gate.ts";
@@ -225,7 +226,7 @@ test("a view laid out for the viewer's phone: its size and scale on the view's o
   const cdp = new FakeCdp();
   const v = new TabView({ cdp, session: "S", targetId: "T", now: () => 0 });
   await v.start({ maxWidth: 1920, maxHeight: 1080, codecs: ["jpeg"], fit: { width: 390, height: 844, scale: 3 } });
-  assert.deepEqual(cdp.of("Emulation.setDeviceMetricsOverride").map((x) => [x.params, x.sessionId]), [[{ width: 390, height: 844, deviceScaleFactor: 2, mobile: true }, "S"]]);
+  assert.deepEqual(cdp.of("Emulation.setDeviceMetricsOverride").map((x) => [x.params, x.sessionId]), [[{ width: 390, height: 844, deviceScaleFactor: 2, mobile: false }, "S"]]);
   const cast = cdp.of("Page.startScreencast")[0]!.params;
   assert.deepEqual([cast.maxWidth, cast.maxHeight], [780, 1688], "as large as the phone shows it, at most twice its CSS pixels");
   // A tap lands where it is on the phone's page.
@@ -916,6 +917,61 @@ test("each chat has a context of its own in the one browser; a tab in it is its 
   await b.close();
 });
 
+test("a chat's proxy is one address Chrome can read, or refused", () => {
+  for (const [raw, to] of [["", ""], ["socks5://127.0.0.1:1080", "socks5://127.0.0.1:1080"], ["HTTP://Proxy.Example.com:3128/", "http://proxy.example.com:3128"], ["10.0.0.2:8080", "http://10.0.0.2:8080"], ["https://[2001:DB8::1]:443", "https://[2001:db8::1]:443"], ["socks4://h:00080", "socks4://h:80"]] as const) assert.equal(proxyOf(raw), to);
+  for (const raw of ["direct://", "wat://x:1", "http://", "http://host", "http://host:0", "http://host:65536", "http://host:1x", "http://:80", "http://h:80/path", "http=a:80;https=b:80", "a:80,b:80", "2001:db8::1:80", "http://[]:80", "http://a b:80", " http://a:80"]) assert.throws(() => proxyOf(raw), /scheme:\/\/host:port/, raw);
+  assert.throws(() => proxyOf("http://lin:secret@h:80"), (e: Error) => /password/.test(e.message) && !e.message.includes("secret"));
+});
+
+test("a chat's proxy is its own context's: changed, the context goes and the next has it, after a new Chrome and a new station process too; another chat's stays", async () => {
+  const chrome = fakeChrome();
+  const { clock: c } = clock();
+  const dir = scratch();
+  const b = new Browsers({ later: () => () => {}, dir, chrome: chrome.host, clock: c });
+  const made = () => chrome.made.at(-1)!.of("Target.createBrowserContext").map((x) => x.params.proxyServer);
+  const gone = () => chrome.made.at(-1)!.of("Target.disposeBrowserContext").map((x) => x.params.browserContextId);
+  const one = await b.context("chat-1");
+  await b.context("chat-2");
+  await b.setProxy("chat-1", "socks5://127.0.0.1:1080");
+  assert.deepEqual(gone(), [one]);
+  await b.context("chat-1");
+  await b.setProxy("chat-1", "socks5://127.0.0.1:1080");
+  assert.deepEqual(gone(), [one], "the same again changes nothing");
+  assert.deepEqual(made(), [undefined, undefined, "socks5://127.0.0.1:1080"]);
+  await b.station.stop();
+  await b.context("chat-1");
+  assert.deepEqual(made(), ["socks5://127.0.0.1:1080"], "made in the new Chrome");
+  await b.close();
+  const next = new Browsers({ later: () => () => {}, dir, chrome: chrome.host, clock: c });
+  assert.equal(await next.proxy("chat-1"), "socks5://127.0.0.1:1080");
+  await next.closeOf("chat-1");
+  assert.equal(await next.proxy("chat-1"), "", "archived: gone with the rest");
+  await next.close();
+  assert.equal(JSON.parse(readFileSync(join(dir, "contexts.json"), "utf8")).proxies, undefined);
+});
+
+test("a chat's proxy not written down is none: no context is made meanwhile, the one it had stays, and archived it is not put back", async () => {
+  const chrome = fakeChrome();
+  const { clock: c } = clock();
+  const dir = scratch();
+  const b = new Browsers({ later: () => () => {}, dir, chrome: chrome.host, clock: c });
+  const made = () => chrome.made[0]!.of("Target.createBrowserContext").map((x) => x.params.proxyServer);
+  await b.setProxy("chat-1", "http://a:80");
+  await b.context("chat-2");
+  // Its writes fail from here: a directory stands where the file goes.
+  rmSync(join(dir, "contexts.json"));
+  mkdirSync(join(dir, "contexts.json", "in-the-way"), { recursive: true });
+  const [set, ctx] = await Promise.allSettled([b.setProxy("chat-1", "http://b:80"), b.context("chat-1")]);
+  assert.equal(set.status, "rejected");
+  assert.equal(ctx.status, "fulfilled");
+  assert.deepEqual(made(), [undefined, "http://a:80"], "never the one not written down");
+  assert.equal(chrome.made[0]!.of("Target.disposeBrowserContext").length, 0);
+  const [again] = await Promise.allSettled([b.setProxy("chat-1", "http://b:80"), b.closeOf("chat-1")]);
+  assert.equal(again.status, "rejected");
+  assert.equal(await b.proxy("chat-1"), "");
+  await b.close();
+});
+
 test("a chat archived: its context goes, its tabs with it; another's stays", async () => {
   const chrome = fakeChrome();
   const { clock: c } = clock();
@@ -1475,16 +1531,18 @@ test("LOGIN_HOOK and watchLogin report filled state, update as values change, an
 
   // TabView.watchLogin forwards filled: true when present and omits it when empty.
   const cdp = new FakeCdp();
+  cdp.answers["Page.getFrameTree"] = () => ({ frameTree: { frame: { id: "F1" } } });
+  cdp.answers["Page.createIsolatedWorld"] = () => ({ executionContextId: 77 });
   cdp.answers["Target.getTargetInfo"] = () => ({ targetInfo: { targetId: "T", url: "https://account.line.biz/login" } });
   const v = new TabView({ cdp, session: "S", targetId: "T", now: () => 0 });
   const heard: any[] = [];
   const stop = v.watchLogin((l) => heard.push(l));
   await turn();
-  cdp.emit("Runtime.bindingCalled", { name: LOGIN_BINDING, payload: '{"field":"password"}' }, "S");
+  cdp.emit("Runtime.bindingCalled", { name: LOGIN_BINDING, executionContextId: 77, payload: '{"field":"password"}' }, "S");
   await turn();
-  cdp.emit("Runtime.bindingCalled", { name: LOGIN_BINDING, payload: '{"field":"password","filled":true}' }, "S");
+  cdp.emit("Runtime.bindingCalled", { name: LOGIN_BINDING, executionContextId: 77, payload: '{"field":"password","filled":true}' }, "S");
   await turn();
-  cdp.emit("Runtime.bindingCalled", { name: LOGIN_BINDING, payload: "null" }, "S");
+  cdp.emit("Runtime.bindingCalled", { name: LOGIN_BINDING, executionContextId: 77, payload: "null" }, "S");
   await turn();
   assert.deepEqual(heard, [
     { host: "account.line.biz", field: "password" },
@@ -1661,4 +1719,349 @@ test("parseSingletonLock parses <hostname>-<pid> including hyphenated hostnames 
   for (const bad of ["", "-123", "host-", "host-0", "host-012", "host-abc", "nopid"]) {
     assert.equal(parseSingletonLock(bad), null, JSON.stringify(bad));
   }
+});
+
+test("TabView first-frame fallback uses layout viewport offset + DPR scale, retries on error/empty data, and cancels on frame or close", async () => {
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x02, 0x1c, 0x03, 0xc0, 0xff, 0xd9]);
+
+  // 1. Scrolled static tab (pageY=1100) + DPR=2: uses cssVisualViewport offset/size and divides scale by DPR.
+  const cdp1 = new FakeCdp();
+  const timers1: { ms: number; fn: () => void; cancelled: boolean }[] = [];
+  cdp1.answers["Page.getLayoutMetrics"] = () => ({
+    cssVisualViewport: { pageX: 12, pageY: 1100, clientWidth: 785, clientHeight: 600 },
+  });
+  cdp1.answers["Runtime.evaluate"] = () => ({ result: { value: 2 } });
+  cdp1.answers["Page.captureScreenshot"] = () => ({ data: jpeg.toString("base64") });
+  const v1 = new TabView({
+    cdp: cdp1,
+    session: "S1",
+    targetId: "T1",
+    now: () => 1000,
+    createEncoder: async () => null,
+    later: (ms, fn) => {
+      const entry = { ms, fn, cancelled: false };
+      timers1.push(entry);
+      return () => {
+        entry.cancelled = true;
+      };
+    },
+  });
+  await v1.start({ maxWidth: 960, maxHeight: 675, codecs: ["jpeg"], quality: "smooth" }, { width: 785, height: 600 });
+  const pending1 = v1.next();
+  assert.equal(timers1.length, 1);
+  assert.equal(timers1[0]!.ms, 150);
+  timers1[0]!.fn();
+  const frame1 = await pending1;
+  assert.ok(frame1 !== null && frame1.data.length === jpeg.length, "fallback screenshot delivered as first frame");
+  const shots1 = cdp1.of("Page.captureScreenshot");
+  assert.equal(shots1.length, 1);
+  assert.equal(shots1[0]!.params.captureBeyondViewport, false);
+  assert.deepEqual(shots1[0]!.params.clip, {
+    x: 12,
+    y: 1100,
+    width: 785,
+    height: 600,
+    scale: Math.min(1, 960 / (785 * 2), 675 / (600 * 2)),
+  });
+  assert.equal(cdp1.of("Runtime.enable").length, 0);
+  v1.close();
+
+  // 2. Transient reject + empty data reschedule with bounded backoff (150 -> 500 -> 1000 ms) until a frame succeeds.
+  const cdpRetry = new FakeCdp();
+  const timersRetry: { ms: number; fn: () => void; cancelled: boolean }[] = [];
+  let attempt = 0;
+  cdpRetry.answers["Page.captureScreenshot"] = () => {
+    attempt++;
+    if (attempt === 1) return Promise.reject(new Error("transient compositor error"));
+    if (attempt === 2) return { data: "" };
+    return { data: jpeg.toString("base64") };
+  };
+  const vRetry = new TabView({
+    cdp: cdpRetry,
+    session: "SR",
+    targetId: "TR",
+    now: () => 1500,
+    createEncoder: async () => null,
+    later: (ms, fn) => {
+      const entry = { ms, fn, cancelled: false };
+      timersRetry.push(entry);
+      return () => {
+        entry.cancelled = true;
+      };
+    },
+  });
+  await vRetry.start({ maxWidth: 1280, maxHeight: 900, codecs: ["jpeg"] }, { width: 1280, height: 900 });
+  const pendingRetry = vRetry.next();
+  assert.equal(timersRetry.length, 1);
+  assert.equal(timersRetry[0]!.ms, 150);
+  timersRetry[0]!.fn();
+  await turn();
+  assert.equal(timersRetry.length, 2, "reject reschedules retry timer");
+  assert.equal(timersRetry[1]!.ms, 500);
+  timersRetry[1]!.fn();
+  await turn();
+  assert.equal(timersRetry.length, 3, "empty data reschedules retry timer");
+  assert.equal(timersRetry[2]!.ms, 1000);
+  timersRetry[2]!.fn();
+  const frameRetry = await pendingRetry;
+  assert.ok(frameRetry !== null && frameRetry.data.length === jpeg.length, "3rd attempt delivers first frame");
+  assert.equal(attempt, 3);
+  vRetry.close();
+
+  // 3. Early Page.screencastFrame cancels #firstFrameTimer and never sends Page.captureScreenshot.
+  const cdp2 = new FakeCdp();
+  const timers2: { ms: number; fn: () => void; cancelled: boolean }[] = [];
+  const v2 = new TabView({
+    cdp: cdp2,
+    session: "S2",
+    targetId: "T2",
+    now: () => 2000,
+    createEncoder: async () => null,
+    later: (ms, fn) => {
+      const entry = { ms, fn, cancelled: false };
+      timers2.push(entry);
+      return () => {
+        entry.cancelled = true;
+      };
+    },
+  });
+  await v2.start({ maxWidth: 1280, maxHeight: 900, codecs: ["jpeg"] }, { width: 1280, height: 900 });
+  const pending2 = v2.next();
+  assert.equal(timers2.length, 1);
+  cdp2.emit("Page.screencastFrame", { data: jpeg.toString("base64"), sessionId: 1, metadata: { deviceWidth: 1280, deviceHeight: 900 } }, "S2");
+  const frame2 = await pending2;
+  assert.ok(frame2 !== null);
+  assert.equal(timers2[0]!.cancelled, true, "first screencastFrame must cancel fallback timer");
+  assert.equal(cdp2.of("Page.captureScreenshot").length, 0);
+  v2.close();
+
+  // 4. close() while an in-flight captureScreenshot rejects must stop retries cleanly.
+  const cdp3 = new FakeCdp();
+  const timers3: { ms: number; fn: () => void; cancelled: boolean }[] = [];
+  let failShot!: (err: Error) => void;
+  cdp3.answers["Page.captureScreenshot"] = () => new Promise((_res, rej) => (failShot = rej));
+  const v3 = new TabView({
+    cdp: cdp3,
+    session: "S3",
+    targetId: "T3",
+    now: () => 3000,
+    createEncoder: async () => null,
+    later: (ms, fn) => {
+      const entry = { ms, fn, cancelled: false };
+      timers3.push(entry);
+      return () => {
+        entry.cancelled = true;
+      };
+    },
+  });
+  await v3.start({ maxWidth: 1280, maxHeight: 900, codecs: ["jpeg"] }, { width: 1280, height: 900 });
+  const pending3 = v3.next();
+  assert.equal(timers3.length, 1);
+  timers3[0]!.fn();
+  await turn();
+  v3.close();
+  assert.equal(await pending3, null);
+  failShot(new Error("closed mid-flight"));
+  await turn();
+  assert.equal(timers3.length, 1, "close() prevents any retry timer from being scheduled");
+});
+
+test("TabView first-frame fallback falls back to visualViewport, uses conservative DPR=2 on eval failure, and retries oversized JPEG", async () => {
+  const makeJpeg = (w: number, h: number) =>
+    Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, (h >> 8) & 0xff, h & 0xff, (w >> 8) & 0xff, w & 0xff, 0xff, 0xd9]);
+
+  // 1. Legacy visualViewport fallback + Runtime.evaluate failure -> keeps CSS pageX/pageY and divides legacy clientWidth/clientHeight by DPR.
+  const cdp1 = new FakeCdp();
+  const timers1: { ms: number; fn: () => void; cancelled: boolean }[] = [];
+  cdp1.answers["Page.getLayoutMetrics"] = () => ({
+    visualViewport: { pageX: 20, pageY: 500, clientWidth: 1280, clientHeight: 900 },
+  });
+  cdp1.answers["Runtime.evaluate"] = () => Promise.reject(new Error("eval unavailable"));
+  cdp1.answers["Page.captureScreenshot"] = () => ({ data: makeJpeg(960, 675).toString("base64") });
+  const v1 = new TabView({
+    cdp: cdp1,
+    session: "SD1",
+    targetId: "TD1",
+    now: () => 4000,
+    createEncoder: async () => null,
+    later: (ms, fn) => {
+      const entry = { ms, fn, cancelled: false };
+      timers1.push(entry);
+      return () => { entry.cancelled = true; };
+    },
+  });
+  await v1.start({ maxWidth: 960, maxHeight: 675, codecs: ["jpeg"], quality: "smooth" }, { width: 1280, height: 900 });
+  const p1 = v1.next();
+  timers1[0]!.fn();
+  const f1 = await p1;
+  assert.ok(f1 !== null);
+  assert.deepEqual(cdp1.of("Page.captureScreenshot")[0]!.params.clip, {
+    x: 20,
+    y: 500,
+    width: 640,
+    height: 450,
+    scale: Math.min(1, 960 / (640 * 2), 675 / (450 * 2)),
+  });
+  v1.close();
+
+  // 2. Persistent reported DPR=1 while actual JPEG is DPR=2 (1920x1350 > 960x675) -> #observedDpr overrides reported DPR, scales=[1, 0.5].
+  const cdp2 = new FakeCdp();
+  const timers2: { ms: number; fn: () => void; cancelled: boolean }[] = [];
+  let shotCount = 0;
+  cdp2.answers["Page.getLayoutMetrics"] = () => ({
+    cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 960, clientHeight: 675 },
+  });
+  cdp2.answers["Runtime.evaluate"] = () => ({ result: { value: 1 } });
+  cdp2.answers["Page.captureScreenshot"] = () => {
+    shotCount++;
+    if (shotCount === 1) return { data: makeJpeg(1920, 1350).toString("base64") };
+    return { data: makeJpeg(960, 675).toString("base64") };
+  };
+  const v2 = new TabView({
+    cdp: cdp2,
+    session: "SD2",
+    targetId: "TD2",
+    now: () => 5000,
+    createEncoder: async () => null,
+    later: (ms, fn) => {
+      const entry = { ms, fn, cancelled: false };
+      timers2.push(entry);
+      return () => { entry.cancelled = true; };
+    },
+  });
+  await v2.start({ maxWidth: 960, maxHeight: 675, codecs: ["jpeg"], quality: "smooth" }, { width: 960, height: 675 });
+  const p2 = v2.next();
+  timers2[0]!.fn();
+  await turn();
+  assert.equal(timers2.length, 2, "oversized JPEG must not be delivered and must schedule retry");
+  assert.equal(timers2[1]!.ms, 500);
+  timers2[1]!.fn();
+  const f2 = await p2;
+  assert.ok(f2 !== null);
+  assert.deepEqual(cdp2.of("Page.captureScreenshot").map((s) => s.params.clip.scale), [1, 0.5], "persistent DPR=1 overridden by observedDpr=2");
+  v2.close();
+
+  // 3. fit mode with scale=1 and DPR eval unavailable while actual JPEG is DPR=2 -> observedDpr applies in fit mode too, scales=[1, 0.5].
+  const cdpFit = new FakeCdp();
+  const timersFit: { ms: number; fn: () => void; cancelled: boolean }[] = [];
+  let fitShots = 0;
+  cdpFit.answers["Page.getLayoutMetrics"] = () => ({
+    cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 960, clientHeight: 675 },
+  });
+  cdpFit.answers["Runtime.evaluate"] = () => Promise.reject(new Error("eval unavailable"));
+  cdpFit.answers["Page.captureScreenshot"] = () => {
+    fitShots++;
+    if (fitShots === 1) return { data: makeJpeg(1920, 1350).toString("base64") };
+    return { data: makeJpeg(960, 675).toString("base64") };
+  };
+  const vFit = new TabView({
+    cdp: cdpFit,
+    session: "SFIT",
+    targetId: "TFIT",
+    now: () => 5500,
+    createEncoder: async () => null,
+    later: (ms, fn) => {
+      const entry = { ms, fn, cancelled: false };
+      timersFit.push(entry);
+      return () => { entry.cancelled = true; };
+    },
+  });
+  await vFit.start({ maxWidth: 960, maxHeight: 675, codecs: ["jpeg"], fit: { width: 960, height: 675, scale: 1 } });
+  const pFit = vFit.next();
+  timersFit[0]!.fn();
+  await turn();
+  assert.equal(timersFit.length, 2, "oversized fit JPEG triggers retry");
+  timersFit[1]!.fn();
+  const fFit = await pFit;
+  assert.ok(fFit !== null);
+  assert.deepEqual(cdpFit.of("Page.captureScreenshot").map((s) => s.params.clip.scale), [1, 0.5], "fit mode scale=1 overridden by observedDpr=2");
+  vFit.close();
+
+  // 4. Non-empty screenshot whose JPEG dimensions cannot be parsed (jpegSize === null) is rejected and retried without closing screencast.
+  const cdpBad = new FakeCdp();
+  const timersBad: { ms: number; fn: () => void; cancelled: boolean }[] = [];
+  let badShots = 0;
+  cdpBad.answers["Page.getLayoutMetrics"] = () => ({
+    cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 640, clientHeight: 480 },
+  });
+  cdpBad.answers["Runtime.evaluate"] = () => ({ result: { value: 1 } });
+  cdpBad.answers["Page.captureScreenshot"] = () => {
+    badShots++;
+    if (badShots === 1) return { data: Buffer.from("not-a-valid-jpeg").toString("base64") };
+    return { data: makeJpeg(640, 480).toString("base64") };
+  };
+  const vBad = new TabView({
+    cdp: cdpBad,
+    session: "SBAD",
+    targetId: "TBAD",
+    now: () => 5800,
+    createEncoder: async () => null,
+    later: (ms, fn) => {
+      const entry = { ms, fn, cancelled: false };
+      timersBad.push(entry);
+      return () => { entry.cancelled = true; };
+    },
+  });
+  await vBad.start({ maxWidth: 1280, maxHeight: 900, codecs: ["jpeg"] }, { width: 640, height: 480 });
+  const pBad = vBad.next();
+  timersBad[0]!.fn();
+  await turn();
+  assert.equal(timersBad.length, 2, "unparseable non-empty JPEG must not be delivered and must schedule retry");
+  timersBad[1]!.fn();
+  const fBad = await pBad;
+  assert.ok(fBad !== null && badShots === 2, "retry after unparseable JPEG delivers valid frame");
+  vBad.close();
+});
+
+test("TabView first-frame fallback caps retries at 3 attempts while keeping screencast subscription alive", async () => {
+  const makeJpeg = (w: number, h: number) =>
+    Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, (h >> 8) & 0xff, h & 0xff, (w >> 8) & 0xff, w & 0xff, 0xff, 0xd9]);
+  const cdp = new FakeCdp();
+  const timers: { ms: number; fn: () => void; cancelled: boolean }[] = [];
+  let attempts = 0;
+  cdp.answers["Page.getLayoutMetrics"] = () => ({
+    cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 960, clientHeight: 675 },
+  });
+  cdp.answers["Runtime.evaluate"] = () => ({ result: { value: 1 } });
+  cdp.answers["Page.captureScreenshot"] = () => {
+    attempts++;
+    if (attempts === 1) return Promise.reject(new Error("transient error"));
+    if (attempts === 2) return { data: "" };
+    return { data: makeJpeg(1920, 1350).toString("base64") };
+  };
+  const v = new TabView({
+    cdp,
+    session: "SMAX",
+    targetId: "TMAX",
+    now: () => 6000,
+    createEncoder: async () => null,
+    later: (ms, fn) => {
+      const entry = { ms, fn, cancelled: false };
+      timers.push(entry);
+      return () => { entry.cancelled = true; };
+    },
+  });
+  await v.start({ maxWidth: 960, maxHeight: 675, codecs: ["jpeg"], quality: "smooth" }, { width: 960, height: 675 });
+  const pending = v.next();
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0]!.ms, 150);
+  timers[0]!.fn();
+  await turn();
+  assert.equal(timers.length, 2);
+  assert.equal(timers[1]!.ms, 500);
+  timers[1]!.fn();
+  await turn();
+  assert.equal(timers.length, 3);
+  assert.equal(timers[2]!.ms, 1000);
+  timers[2]!.fn();
+  await turn();
+  assert.equal(attempts, 3, "three fallback attempts ran");
+  assert.equal(timers.length, 3, "no 4th fallback timer scheduled after 3 failures");
+
+  // Subsequent Page.screencastFrame still delivers cleanly because screencast subscription remains alive.
+  const pushed = makeJpeg(640, 480);
+  cdp.emit("Page.screencastFrame", { data: pushed.toString("base64"), sessionId: 1, metadata: { deviceWidth: 960, deviceHeight: 675 } }, "SMAX");
+  const frame = await pending;
+  assert.ok(frame !== null && frame.data.length === pushed.length, "late Page.screencastFrame delivers after fallback retries exhaust");
+  v.close();
 });

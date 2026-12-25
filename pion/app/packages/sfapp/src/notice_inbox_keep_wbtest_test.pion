@@ -1,0 +1,94 @@
+import "codec"
+import "collections"
+import "settings"
+import "sfbase"
+import "sffixture"
+import "ui"
+
+// A system notification pressed keeps its chat in 收件箱 (the inbox on: `inbox.keep`, by the key 待处理 lists it by)
+// whichever way it opens: straight to its chat, through `link.parse` (a cold start, a push, one left from before), in a
+// window of its own (`noticeWindow`), or waiting for the workspaces to come and opened after.
+
+///|
+/// `src` with the inbox on (and its own window for a notice where `window`), each call kept in `calls`.
+fn nik_source(src : sfbase::Source, calls : Array[(String, codec::Json)], window : Bool) -> sfbase::Source {
+  sfbase::Source::{
+    ..src,
+    topic_read: fn(name, params) {
+      if name == "chat" { calls.push(("subscribe:chat", codec::Json::Object(params))) }
+      let kept = (src.topic_read)(name, params)
+      if name != "prefs" { return kept }
+      let fields = match kept.value { Some(.Object(m)) => m.copy(); _ => collections::ordered_map_new() }
+      fields.set("features", settings::obj([("inbox", codec::Json::True)]))
+      if window {
+        fields.set("noticeWindow", codec::Json::String("on"))
+      }
+      sfbase::Topic::{ ..kept, value: Some(codec::Json::Object(fields)) }
+    },
+    call: fn(name, params, done) {
+      calls.push((name, params))
+      (src.call)(name, params, done)
+    },
+  }
+}
+
+///|
+fn nik_kept(calls : Array[(String, codec::Json)], key : String) -> Int {
+  collections::arr_filter(calls, fn(c) {
+    c.0 == "inbox.keep" && settings::text(Some(c.1), "key") == key && settings::text(Some(c.1), "workspace") == "ws1" &&
+    !settings::flag(Some(c.1), "remove")
+  }).length()
+}
+
+///|
+fn nik_order(calls : Array[(String, codec::Json)], session : String, window : Bool) -> Unit {
+  let key = "chat:ws1/st1/" + session
+  let mut sub_at = -1
+  let mut keep_at = -1
+  for k, c in calls {
+    if sub_at < 0 && c.0 == "subscribe:chat" && settings::text(Some(c.1), "session") == session { sub_at = k }
+    if c.0 == "inbox.keep" && settings::text(Some(c.1), "key") == key { keep_at = k }
+  }
+  if !(nik_kept(calls, key) == 1 && sub_at >= 0 && keep_at > sub_at) {
+    panic("\{session} window=\{window}: subscribe=\{sub_at}, keep=\{keep_at}: " + collections::arr_map(calls, fn(c) { c.0 }).join(","))
+  }
+}
+
+///|
+test "a notification pressed keeps its chat in 收件箱 opened straight, in a window of its own, or after link.parse; a link not of a notice keeps nothing" {
+  for window in [false, true] {
+    new_run()
+    let calls : Array[(String, codec::Json)] = []
+    let src = nik_source(sffixture::fixture("home"), calls, window)
+    let t = wsw_tester(src, 60.0)
+    // (straight to its chat)
+    let target = sfbase::LinkTarget::{ ..sfbase::link_target(codec::Json::Null), opens: "item", workspace: "ws1", station: "st1", session: "s-c2" }
+    calls.clear()
+    if !sfbase::open_target(src, target, true, Some(2.0), notice=true) { panic("target declined") }
+    t.run_for(ui::move_most_ms)
+    nik_order(calls, "s-c2", window)
+    // (the system's notification: its link parsed first)
+    calls.clear()
+    tap_chat_notice(t, "/o/ws1/st1/s-c1\n2")
+    t.run_for(ui::move_most_ms)
+    nik_order(calls, "s-c1", window)
+    // (a link that is no notice's: nothing kept)
+    calls.clear()
+    if !sfbase::open_target(src, target, true, Option::None, notice=false) { panic("link declined") }
+    t.run_for(ui::move_most_ms)
+    if nik_kept(calls, "chat:ws1/st1/s-c2") != 0 { panic("not a notice: nothing kept") }
+  }
+}
+
+///|
+test "a notification pressed as the app starts (its link read cold) keeps its chat in 收件箱" {
+  new_run()
+  let calls : Array[(String, codec::Json)] = []
+  let src = nik_source(sffixture::fixture("home"), calls, true)
+  let sys = fake_system()
+  use_system(sys)
+  sys.opened.set("/o/ws1/st1/s-c1?message=8\n3")
+  let t = wsw_tester(src, 60.0)
+  t.run_for(ui::move_most_ms)
+  if nik_kept(calls, "chat:ws1/st1/s-c1") < 1 { panic("cold start: kept: " + collections::arr_map(calls, fn(c) { c.0 }).join(",")) }
+}

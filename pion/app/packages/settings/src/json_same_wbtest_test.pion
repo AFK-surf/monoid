@@ -1,0 +1,24 @@
+import "codec"
+import "collections"
+
+test "json_same follows codec equality across shared branches, reordered keys and vacant slots" {
+  let shared = codec::Json::Array([.String("one"), .True, .Null])
+  let map = collections::ordered_map_from_array([("a", shared), ("old", codec::Json::Null), ("b", codec::Json::Number(1.0, Some("1.0")))])
+  map.remove("old")
+  map.set("z", codec::Json::Number(-0.0, None))
+  let a = codec::Json::Object(map)
+  let parse = fn(s : String) {
+    match codec::parse_json(s) { Ok(v) => v, Err(_) => panic("invalid fixture") }
+  }
+  let equal = parse("{\"z\":0,\"b\":1,\"a\":[\"one\",true,null]}")
+  let delta = codec::Json::Object(collections::ordered_map_from_array([("a", shared), ("b", codec::Json::Number(2.0, None)), ("z", codec::Json::Number(0.0, None))]))
+  if !json_same(a, equal) || json_same(a, delta) { panic("shared or reordered object") }
+  let values = [a, equal, delta, parse(a.stringify()), parse("{\"z\":0,\"b\":1,\"a\":[\"two\",true,null]}"), parse("{\"z\":0,\"b\":1,\"c\":null}"), shared, parse("[\"one\",true]"), codec::Json::Null, codec::Json::False]
+  for x in values {
+    for y in values {
+      if json_same(x, y) != (x == y) { panic("codec equality mismatch") }
+    }
+  }
+  let nan = codec::Json::Number(0.0 / 0.0, None)
+  if json_same(nan, nan) || json_same(.Array([nan]), .Array([nan])) { panic("NaN leaf") }
+}

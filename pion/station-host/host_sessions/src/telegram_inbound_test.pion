@@ -25,6 +25,8 @@ fn tgi_event(connect : String, runtime : String, thread : String, ack : Channel[
     author: "555", text: "hello", attachments: None, is_mention: true, bind_runtime: runtime, bind_profile: "", explicit_runtime: "",
     explicit_model: "", ack: Some(ack), files_json: "", quoted: "",
     from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
 }
 
@@ -42,7 +44,8 @@ fn tgi_job(pool : WaitPool) -> ConnectRefusedJob {
 // Whether the message's update was answered yet (the worker holds its offset until it is).
 fn tgi_pending(ack : Channel[Bool]) -> Bool { ack.try_recv() is Err(_) }
 
-test "a Telegram message whose new chat is refused for good is acked only once its notice went; a store error is not acked" {
+test "a Telegram message whose new chat is refused for good is acked only once its notice went; a store error is not acked" (w : World) {
+  station_sys::set_world(w)
   // (a) an ACP connect that binds no one account: refused for good
   let (db, owner) = tgi_station("acp", tgi_connect("tg-acp", "acp"), CAS_WEST_ONLY)
   let pool = WaitPool::new(1, 4)
@@ -85,7 +88,8 @@ test "a Telegram message whose new chat is refused for good is acked only once i
   db3.close()
 }
 
-test "a refusal's notice the pool cannot take is not acked and its thread's mark is undone, so the next delivery tells it" {
+test "a refusal's notice the pool cannot take is not acked and its thread's mark is undone, so the next delivery tells it" (w : World) {
+  station_sys::set_world(w)
   let (db, owner) = tgi_station("poolfull", tgi_connect("tg-acp", "acp"), CAS_WEST_ONLY)
   let key = away_key_of("w1", "tg-acp", "tg_555", "tg_555")
   away_told_clear(key)
@@ -115,7 +119,8 @@ test "a refusal's notice the pool cannot take is not acked and its thread's mark
   db.close()
 }
 
-test "a refusal's notice Telegram refuses for now is not acked and its mark is undone; sent on the next delivery, it is acked" {
+test "a refusal's notice Telegram refuses for now is not acked and its mark is undone; sent on the next delivery, it is acked" (w : World) {
+  station_sys::set_world(w)
   let (db, owner) = tgi_station("notice500", tgi_connect("tg-acp", "acp"), CAS_WEST_ONLY)
   let key = away_key_of("w1", "tg-acp", "tg_555", "tg_555")
   away_told_clear(key)
@@ -136,7 +141,8 @@ test "a refusal's notice Telegram refuses for now is not acked and its mark is u
   db.close()
 }
 
-test "a refusal's notice Telegram can never take (403, a chat or topic gone) is acked, so a dead chat holds no other back" {
+test "a refusal's notice Telegram can never take (403, a chat or topic gone) is acked, so a dead chat holds no other back" (w : World) {
+  station_sys::set_world(w)
   let (db, owner) = tgi_station("notice403", tgi_connect("tg-acp", "acp"), CAS_WEST_ONLY)
   let key = away_key_of("w1", "tg-acp", "tg_555", "tg_555")
   away_told_clear(key)
@@ -152,7 +158,8 @@ test "a refusal's notice Telegram can never take (403, a chat or topic gone) is 
   sched_must(!host_connects::tg_undeliverable_400(400, "Bad Request: message is too long") && !host_connects::tg_undeliverable_400(500, "chat not found") && !host_connects::tg_undeliverable_400(429, "Too Many Requests"), "no other is never")
 }
 
-test "a stopped pool drains a queued refusal as not acked: the update comes again after a restart" {
+test "a stopped pool drains a queued refusal as not acked: the update comes again after a restart" (w : World) {
+  station_sys::set_world(w)
   let (db, owner) = tgi_station("drain", tgi_connect("tg-acp", "acp"), CAS_WEST_ONLY)
   let key = away_key_of("w1", "tg-acp", "tg_555", "tg_555")
   away_told_clear(key)
@@ -166,7 +173,8 @@ test "a stopped pool drains a queued refusal as not acked: the update comes agai
   db.close()
 }
 
-test "the away marks are bounded and a taken message clears its thread's" {
+test "the away marks are bounded and a taken message clears its thread's" (w : World) {
+  station_sys::set_world(w)
   away_told_clear(away_key_of("w1", "bound", "c", "first"))
   sched_must(away_told_should_post(away_key_of("w1", "bound", "c", "first"), false), "the first mark")
   for i in 0..<AWAY_TOLD_MAX + 10 { let _ = away_told_should_post(away_key_of("w1", "bound", "c", "t" + i.to_string()), false) }
@@ -183,7 +191,8 @@ test "the away marks are bounded and a taken message clears its thread's" {
   db.close()
 }
 
-test "a Telegram message refused only because the station is full is not acked, nor are open circuits: the update comes again" {
+test "a Telegram message refused only because the station is full is not acked, nor are open circuits: the update comes again" (w : World) {
+  station_sys::set_world(w)
   let (db, owner) = tgi_station("full", tgi_connect("tg-a", "claude"), CAS_WEST_FIRST)
   let cfg = sched_j("{\"scheduling\":{\"egressGroup\":\"egress-east\",\"maxSessions\":1},\"profiles\":[" + CAS_WEST_FIRST + "],\"connects\":[" + tgi_connect("tg-a", "claude") + "]}")
   sched_must(station_sys::write_file_atomic(owner.data + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json with a cap of one")
@@ -213,7 +222,8 @@ test "inbound_refused_for_good: what only this chat's account can put right, and
   sched_must(!inbound_refused_for_good("disk I/O error") && !inbound_refused_for_good("could not create connect workspace") && !inbound_refused_for_good(""), "a store, a directory: transient")
 }
 
-test "a deferred file that cannot be kept rolls its message back, so the update comes again and its file with it" {
+test "a deferred file that cannot be kept rolls its message back, so the update comes again and its file with it" (w : World) {
+  station_sys::set_world(w)
   let (db, owner) = tgi_station("files", tgi_connect("tg-a", "claude"), CAS_WEST_FIRST)
   sched_must(db.exec("CREATE TRIGGER tgi_nofiles BEFORE INSERT ON deferred_files BEGIN SELECT RAISE(ABORT, 'database is busy'); END") is Ok(_), "files that cannot be written")
   let ev = tgi_event("tg-a", "claude", "tg_555", Channel::new(1))
@@ -229,7 +239,8 @@ test "a deferred file that cannot be kept rolls its message back, so the update 
 // The scheduled-routing path (connect_peer_forward.pion `settle_connect_route_core`) hands a refused new chat back to its
 // settlement (`refusal`), which alone decides the update's ack: the refusal handler never acks it, or the offset would
 // move on before the notice went (pool full, send failed) or before a re-placed chat was handled.
-test "a refusal handed back to the scheduled-routing settlement is not acked by the handler" {
+test "a refusal handed back to the scheduled-routing settlement is not acked by the handler" (w : World) {
+  station_sys::set_world(w)
   let (db, owner) = tgi_station("routed-held", tgi_connect("tg-a", "claude"), CAS_WEST_ONLY)
   away_told_clear(away_key_of("w1", "tg-a", "tg_555", "tg_555"))
   cas_enforce(db, 2L)
@@ -245,7 +256,8 @@ test "a refusal handed back to the scheduled-routing settlement is not acked by 
 // What the settlement does with a refusal handed back: told and acked only once the notice went (pool full or notice
 // failed: not acked, so the offset stays), acked false with nothing said for a refusal for now, and for a re-placed
 // chat not acked at all until its second run settles.
-test "the scheduled-routing settlement acks a handed-back Telegram refusal only on its final handling" {
+test "the scheduled-routing settlement acks a handed-back Telegram refusal only on its final handling" (w : World) {
+  station_sys::set_world(w)
   let again_no = fn(_why : String) -> Bool { false }
   let home = Some("w1")
   let good = CONNECT_REFUSED + SCHED_REFUSED
@@ -282,5 +294,43 @@ test "the scheduled-routing settlement acks a handed-back Telegram refusal only 
   let ack5 = Channel::new(1)
   sched_must(connect_route_refused(owner, home, tgi_event("tg-a", "claude", "tg_555", ack5), good, fn(_why : String) -> Bool { true }), "placed again")
   sched_must(tgi_pending(ack5) && pool.held.load() == told, "not acked, not told: the turn is held")
+  db.close()
+}
+
+fn tgi_reply(connect : String, ts : String, quoted : String, text : String) -> host_connects::ConnectInboundEvent {
+  host_connects::ConnectInboundEvent::{ ..tgi_event(connect, "claude", "tg_555", Channel::new(1)), message_ts: ts, text: text, quoted: quoted, ack: None }
+}
+
+test "a Telegram reply brings the message it quotes: once, when the conversation has not got it, and the side table is taken once" (w : World) {
+  station_sys::set_world(w)
+  let (db, owner) = tgi_station("quoted", tgi_connect("tg-q", "claude"), "{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\"}")
+  let data = owner.data
+  // the worker keeps what the first reply quotes; the actor takes it as the reply comes in
+  host_connects::telegram_record_replied("tg-q", "tg_555", "30", "line one\nline two", "[{\"id\":\"upa\",\"name\":\"photo-9.jpg\",\"size\":7,\"url\":\"tg-file:pa\"}]")
+  let first = tgi_reply("tg-q", "30", "9", "and this")
+  let snap = telegram_quoted_snap(first)
+  sched_must(snap.parent == "9" && snap.text == "line one\nline two" && snap.files_json != "", "the quoted message as the worker read it")
+  sched_must(telegram_quoted_snap(first).text == "", "taken once: a reply read again is kept again by the worker")
+  sched_must(telegram_quoted_snap(tgi_reply("tg-q", "31", "", "plain")).parent == "", "a message that quotes nothing")
+  sched_must(handle_connect_inbound_in_db(db, data, None, 1000L, first, quoted=snap.parent, quoted_text=snap.text, quoted_files_json=snap.files_json) is Ok(true), "the reply is kept")
+  let text_of = fn(ts : String) -> String {
+    match db.first("SELECT text FROM entries WHERE ts=?1", [base_codec::json_str(ts)]) {
+      Ok(Some(r)) => text_column(r, "text")
+      _ => panic("missing entry " + ts)
+    }
+  }
+  sched_must(text_of("30") == "> line one\n> line two\n\nand this", "the quote before the words: " + text_of("30"))
+  sched_must(sch_count(db, "SELECT COUNT(*) AS n FROM deferred_files WHERE file_id='upa'", []) == 1, "its file, to be fetched")
+  // a second reply to it, and one to a message the conversation has, bring nothing
+  host_connects::telegram_record_replied("tg-q", "tg_555", "32", "line one\nline two", "")
+  let second = tgi_reply("tg-q", "32", "9", "again")
+  let snap2 = telegram_quoted_snap(second)
+  sched_must(handle_connect_inbound_in_db(db, data, None, 2000L, second, quoted=snap2.parent, quoted_text=snap2.text, quoted_files_json=snap2.files_json) is Ok(true), "the second reply is kept")
+  sched_must(text_of("32") == "again", "once a conversation: " + text_of("32"))
+  host_connects::telegram_record_replied("tg-q", "tg_555", "33", "and this", "")
+  let third = tgi_reply("tg-q", "33", "30", "yes")
+  let snap3 = telegram_quoted_snap(third)
+  sched_must(handle_connect_inbound_in_db(db, data, None, 3000L, third, quoted=snap3.parent, quoted_text=snap3.text, quoted_files_json=snap3.files_json) is Ok(true), "the third reply is kept")
+  sched_must(text_of("33") == "yes", "a message the conversation has is not brought again: " + text_of("33"))
   db.close()
 }

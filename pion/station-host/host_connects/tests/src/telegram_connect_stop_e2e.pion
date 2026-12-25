@@ -1,0 +1,250 @@
+import "host_connects"
+import "host_runtime"
+import "host_upkeep"
+import "station_ops"
+import "station_sys"
+
+// A call a Telegram connect's outsiders make (an agent's post) ends when that connect stops running, and only then:
+// the real live connects run over a loopback stand-in for the Bot API (`STILLFAIL_TELEGRAM_API_URL`), whose `getUpdates`
+// hangs until the reader goes and whose `sendMessage` hangs, is answered, or is held by a gate, as a case needs. The call
+// takes its stop from `connect_call_stop` as the sessions actor's entries do. Event-driven: a case acts once the stand-in
+// holds the request, and a call must end within half `TG_API_DEADLINE_MS` of the act (a lost stop would end it at its
+// deadline). Disabling, a new token and `Reconnect` end it; a connect that does not run ends a new call at once,
+// asking nothing; enabling again gives a call that is not stopped; another connect's call and the caller's own stop
+// are not mixed up.
+
+struct TgConnectStopCtx {
+  dir : String
+  words : host_upkeep::Words
+  ctl : host_connects::ConnectsCtlQueue
+  // The stand-in: how many `sendMessage` came, one word per request (its bot's token), and whether tg1's are answered.
+  sent : Mutex[Array[String]]
+  // The stand-in's word for each `sendMessage` it holds (1) and each call that returned (2).
+  first : Channel[Int]
+  gate_tg2 : Channel[Bool]
+  tg1_answers : AtomicInt
+}
+
+fn tgcs_config(tg1_enabled : Bool, tg1_token : String) -> String {
+  let bot = fn(id : String, enabled : Bool, token : String, bot_id : String) -> String {
+    "{\"id\":\"" + id + "\",\"kind\":\"telegram\",\"enabled\":" + (if enabled { "true" } else { "false" }) +
+    ",\"telegram\":{\"botToken\":\"" + token + "\",\"botId\":\"" + bot_id + "\",\"username\":\"b" + bot_id + "_bot\",\"botName\":\"B" + bot_id + "\",\"users\":[]}}"
+  }
+  "{\"connects\":[" + bot("tg1", tg1_enabled, tg1_token, "1") + "," + bot("tg2", true, "2:tokB", "2") + "]}"
+}
+
+fn tgcs_json_reply(w : World, fd : Int, body : String) -> Unit {
+  let _ = tcp_write(w, fd, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + body)
+}
+
+// One connection of the stand-in: `/bot<token>/<method>`.
+fn tgcs_serve(w : World, fd : Int, ctx : TgConnectStopCtx) -> Unit {
+  let (path, _, _) = slack_e2e_read_http_req(w, fd)
+  let parts = path.split("/")
+  let token = if parts.length() >= 3 && parts[1].starts_with("bot") { parts[1].slice(3, parts[1].length()) } else { "" }
+  let method = if parts.length() >= 3 { parts[2] } else { "" }
+  if method == "sendMessage" {
+    ctx.sent.with_lock(fn(xs : Array[String]) -> Unit { xs.push(token) })
+    let _ = ctx.first.send(1)
+    if token.starts_with("2:") {
+      let _ = ctx.gate_tg2.recv()
+      tgcs_json_reply(w, fd, "{\"ok\":true,\"result\":{\"message_id\":7}}")
+    } else if ctx.tg1_answers.load() != 0 {
+      tgcs_json_reply(w, fd, "{\"ok\":true,\"result\":{\"message_id\":7}}")
+    } else {
+      // (held until its client goes)
+      while tcp_read(w, fd, 1) != "" {}
+    }
+  } else if method == "getUpdates" {
+    while tcp_read(w, fd, 1) != "" {}
+  } else {
+    tgcs_json_reply(w, fd, "{\"ok\":true,\"result\":true}")
+  }
+  tcp_close(w, fd)
+}
+
+fn tgcs_sent(ctx : TgConnectStopCtx) -> Int {
+  let mut n = 0
+  ctx.sent.with_lock(fn(xs : Array[String]) -> Unit { n = xs.length() })
+  n
+}
+
+// A post in a connect's chat, under the stop `connect_call_stop` gives for `stop`; its answer comes on the channel.
+fn tgcs_post(w : World, s : Scope, ctx : TgConnectStopCtx, id : String, token : String, stop : host_runtime::CancelToken) -> (host_runtime::CancelToken, Channel[Result[String, String]]) {
+  let synth = host_connects::connect_call_stop(ctx.dir, id, stop)
+  let out : Channel[Result[String, String]] = Channel::new(1)
+  spawn(s, fn() -> Unit {
+    let _ = out.send(host_connects::telegram_post(w, synth, ctx.words, token, "tg_5", "tg_5", None, "hi", None, []))
+    let _ = ctx.first.send(2)
+  })
+  (synth, out)
+}
+
+fn tgcs_apply(ctx : TgConnectStopCtx, tg1_enabled : Bool, tg1_token : String) -> Result[Unit, String] {
+  let _ = station_sys::write_file_atomic(ctx.dir + "/config.json", tgcs_config(tg1_enabled, tg1_token).to_bytes())
+  let done : Channel[Bool] = Channel::new(1)
+  if !ctx.ctl.send(host_connects::ConnectsCtl::ReloadSync(done)) { return Err("the connects took no reload") }
+  match done.recv() {
+    Some(true) => Ok(())
+    _ => Err("the reload did not settle")
+  }
+}
+
+fn tgcs_stopped(what : String, r : Result[String, String], ms : Int64) -> Result[Unit, String] {
+  match r {
+    Ok(_) => return Err(what + ": a call of a stopped connect was made")
+    Err(e) => if !e.contains("stopped") { return Err(what + ": not said as stopped: " + e) }
+  }
+  let limit = (host_connects::TG_API_DEADLINE_MS / 2).to_int64()
+  if ms >= limit { return Err(what + ": the call took " + ms.to_string() + " ms to end, the limit is " + limit.to_string() + " ms") }
+  Ok(())
+}
+
+// The stand-in holds the call's request: a call that ended without one (a regression stopped it early) fails the case at once.
+fn tgcs_requested(ctx : TgConnectStopCtx, what : String) -> Result[Unit, String] {
+  if ctx.first.recv().unwrap_or(0) != 1 { return Err(what + ": the call ended before Telegram was asked") }
+  Ok(())
+}
+
+// The call's own end word, after its answer was taken.
+fn tgcs_returned(ctx : TgConnectStopCtx, what : String) -> Result[Unit, String] {
+  if ctx.first.recv().unwrap_or(0) != 2 { return Err(what + ": an unexpected request") }
+  Ok(())
+}
+
+// A call in flight at tg1 when `act` runs ends within the limit, said as stopped, while the caller's own stop is not given.
+// Gives the call's stop, which stays given.
+fn tgcs_in_flight(w : World, s : Scope, ctx : TgConnectStopCtx, what : String, act : () -> Result[Unit, String]) -> Result[host_runtime::CancelToken, String] {
+  let own = host_runtime::CancelToken::new()
+  let (synth, out) = tgcs_post(w, s, ctx, "tg1", "1:x", own)
+  tgcs_requested(ctx, what)?
+  let at = clock_monotonic_us()
+  act()?
+  let r = out.recv().unwrap_or(Err("no outcome"))
+  let ms = (clock_monotonic_us() - at) / 1000L
+  tgcs_returned(ctx, what)?
+  tgcs_stopped(what, r, ms)?
+  if host_runtime::cancelled(own) { return Err(what + ": the caller's own stop was given") }
+  if !host_runtime::cancelled(synth) { return Err(what + ": the call's stop was not given") }
+  Ok(synth)
+}
+
+fn tgcs_cases(w : World, s : Scope, ctx : TgConnectStopCtx) -> Result[Unit, String] {
+  // A2: another token
+  let _ = tgcs_in_flight(w, s, ctx, "a new token", fn() -> Result[Unit, String] { tgcs_apply(ctx, true, "1:tokA2") })?
+  // A3: connected again
+  let _ = tgcs_in_flight(w, s, ctx, "reconnect", fn() -> Result[Unit, String] {
+    if !ctx.ctl.send(host_connects::ConnectsCtl::Reconnect("tg1")) { return Err("the connects took no reconnect") }
+    // (the reload that follows it, in the same order, ends when it did)
+    tgcs_apply(ctx, true, "1:tokA2")
+  })?
+  // A8: a run ended by a write (`connect_run_cancel`) that is undone before the reload is taken: the same credentials do not
+  // keep the ended run, a new one runs
+  let _ = tgcs_in_flight(w, s, ctx, "a run ended before its reload", fn() -> Result[Unit, String] {
+    host_connects::connect_run_cancel(ctx.dir, "tg1")
+    tgcs_apply(ctx, true, "1:tokA2")
+  })?
+  if host_runtime::cancelled(host_connects::connect_call_stop(ctx.dir, "tg1", host_runtime::CancelToken::new())) {
+    return Err("a run ended before its reload was kept")
+  }
+  // A7: the caller's own stop alone, the connect untouched
+  let own = host_runtime::CancelToken::new()
+  let (synth, out) = tgcs_post(w, s, ctx, "tg1", "1:x", own)
+  tgcs_requested(ctx, "the caller's stop")?
+  let at = clock_monotonic_us()
+  host_runtime::cancel(own)
+  let r = out.recv().unwrap_or(Err("no outcome"))
+  let ms7 = (clock_monotonic_us() - at) / 1000L
+  tgcs_returned(ctx, "the caller's stop")?
+  tgcs_stopped("the caller's stop", r, ms7)?
+  if !host_runtime::cancelled(synth) { return Err("the caller's stop did not end its call") }
+  // A1: disabled
+  let old1 = tgcs_in_flight(w, s, ctx, "disabling", fn() -> Result[Unit, String] { tgcs_apply(ctx, false, "1:tokA2") })?
+  // A4: a call made after, for a connect that does not run, asks Telegram nothing
+  let before = tgcs_sent(ctx)
+  let at4 = clock_monotonic_us()
+  let own4 = host_runtime::CancelToken::new()
+  let (old4, out4) = tgcs_post(w, s, ctx, "tg1", "1:x", own4)
+  if ctx.first.recv().unwrap_or(0) != 2 {
+    // (it asked Telegram: ended by its own stop, so the case ends at once)
+    host_runtime::cancel(own4)
+    return Err("a call of a disabled connect asked Telegram")
+  }
+  let r4 = out4.recv().unwrap_or(Err("no outcome"))
+  tgcs_stopped("a call of a disabled connect", r4, (clock_monotonic_us() - at4) / 1000L)?
+  if tgcs_sent(ctx) != before { return Err("a call of a disabled connect asked Telegram") }
+  // A5: enabled again: a new call is not stopped and goes through, the old calls' stops stay given
+  ctx.tg1_answers.store(1)
+  tgcs_apply(ctx, true, "1:tokA2")?
+  let (synth5, out5) = tgcs_post(w, s, ctx, "tg1", "1:x", host_runtime::CancelToken::new())
+  tgcs_requested(ctx, "enabled again")?
+  let r5 = out5.recv().unwrap_or(Err("no outcome"))
+  tgcs_returned(ctx, "enabled again")?
+  if r5 != Ok("7") { return Err("enabled again: the call was not made: " + (match r5 { Ok(x) => x; Err(e) => e })) }
+  if host_runtime::cancelled(synth5) { return Err("enabled again: the new call's stop was given") }
+  if !host_runtime::cancelled(old1) || !host_runtime::cancelled(old4) { return Err("enabled again: an old call's stop was let go") }
+  // A6: tg1 disabled while tg2 has a call in flight: tg2's call is not touched and goes through once it is let go
+  let (synth6, out6) = tgcs_post(w, s, ctx, "tg2", "2:x", host_runtime::CancelToken::new())
+  tgcs_requested(ctx, "tg2")?
+  tgcs_apply(ctx, false, "1:tokA2")?
+  if host_runtime::cancelled(synth6) { return Err("tg2's call was stopped with tg1") }
+  let _ = ctx.gate_tg2.send(true)
+  let r6 = out6.recv().unwrap_or(Err("no outcome"))
+  if r6 != Ok("7") { return Err("tg2's call did not go through: " + (match r6 { Ok(x) => x; Err(e) => e })) }
+  Ok(())
+}
+
+fn test_telegram_connect_stop_e2e(w : World, base : String) -> Result[Unit, String] {
+  let dir = base + "/tg-connect-stop"
+  if !station_sys::mkdir_p(dir) { return Err("mkdir " + dir) }
+  let _ = station_sys::mkdir_p(dir + "/mesh")
+  let _ = station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"origin\":\"https://cloud.test\",\"station\":\"st\",\"workspace\":\"ws\",\"workspace_name\":\"Team\",\"name\":\"s0\"}".to_bytes())
+  let _ = station_sys::write_file_atomic(dir + "/config.json", tgcs_config(true, "1:tokA").to_bytes())
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  if listener < 0 { return Err("tcp_listen failed") }
+  let port = tcp_local_port(w, listener)
+  let _ = setenv("STILLFAIL_TELEGRAM_API_URL".as_cstr(), ("http://127.0.0.1:" + port.to_string()).as_cstr(), 1)
+  let ctx = TgConnectStopCtx::{
+    dir: dir,
+    words: host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() },
+    ctl: host_connects::ConnectsCtlQueue::new(),
+    sent: Mutex::new([]),
+    first: Channel::new(64),
+    gate_tg2: Channel::new(4),
+    tg1_answers: AtomicInt::new(0),
+  }
+  let stop = host_runtime::CancelToken::new()
+  let mut result : Result[Unit, String] = Err("the connects did not start")
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(stop) {
+        let fd = tcp_accept(w, listener)
+        if fd < 0 { break }
+        if host_runtime::cancelled(stop) {
+          tcp_close(w, fd)
+          break
+        }
+        spawn(s, fn() -> Unit { tgcs_serve(w, fd, ctx) })
+      }
+    })
+    let ran = host_connects::with_connects(w, dir, "", fn(h : host_connects::ConnectsHandle) -> Unit {
+      let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(32)
+      let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
+      host_connects::start_live_connects(w, s, dir, h, taken_by_actor(s, inbound, stop), on_change, stop, ctx.ctl)
+      result = tgcs_cases(w, s, ctx)
+      let _ = ctx.gate_tg2.send(true)
+      host_runtime::cancel(stop)
+      ctx.ctl.close()
+    })
+    if ran is Err(e) { result = Err("the connects: " + e) }
+    // (whatever happened above: the stand-in's accept ends with a connection of its own, and the station's stop is given)
+    let _ = ctx.gate_tg2.send(true)
+    host_runtime::cancel(stop)
+    ctx.ctl.close()
+    let sentinel = tcp_connect(w, "127.0.0.1", port)
+    if sentinel >= 0 { tcp_close(w, sentinel) }
+  })
+  tcp_close(w, listener)
+  let _ = unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr())
+  result
+}

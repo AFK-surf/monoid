@@ -2,11 +2,12 @@ import "base_codec"
 import "sql_db"
 import "station_store"
 
-test "CMFT retention keeps old chats and remembers activity after the evidence is removed" {
+test "CMFT retention keeps old chats and remembers activity after the evidence is removed" (w : World) {
   for action in ["visible","hidden","old","read","job","refs","unfinished","again","race",
     "deny","malformed","fractional","out-of-range","pin","show-hide","keep","failed","waiting","replay","reuse","missing"] {
-    let dir = lw_temp_dir("cmft-" + action)
+    let dir = lw_temp_dir(w, "cmft-" + action)
     let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+    let _ = db.exec("PRAGMA synchronous = OFF;")
     match station_store::init_schema(db) { Ok(_) => (); Err(e) => panic(e.message) }
     let key = "channel:c:cc:t1"
     let k = base_codec::json_str(key)

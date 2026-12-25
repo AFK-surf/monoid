@@ -1,3 +1,4 @@
+import "host_runtime"
 import "station_sys"
 
 // Parity with station/test/drive-watch.test.ts. Drive the reactor callbacks and their clock directly.
@@ -164,4 +165,39 @@ test "parity(drive-watch): real OS watch descriptor detects file write and folde
   debug_assert(n2 > 0 || (windows && n2 < 0), "expected removal bytes or a closed Windows watch")
   hc_watch_close(removal)
   let _ = remove_path_tree_strict(base, [])
+}
+
+test "drive-watch: count followed folders until disconnect or shutdown" {
+  let kind = host_runtime::Live::DriveWatches
+  let baseline = host_runtime::live_count(kind)
+  let told = host_runtime::Told::new(kind)
+  let table = WatchTable::new(WatchOps::{
+    open_dir: fn(_dir : String) -> Int { 42 },
+    drain: fn(_fd : Int) -> Int { 0 },
+    detach: fn(_fd : Int) -> Unit { () },
+    close_fd: fn(_fd : Int) -> Unit { () },
+  })
+  let sink = WatchSink::{
+    token: 99L,
+    answer: fn(_st : Int, _ct : String, _body : String) -> Unit { () },
+    stream: fn(st : Int, _hdrs : Array[(String, String)], _first : String) -> Bool { st == 200 },
+    more: fn(_text : String, _end : Bool) -> Bool { true },
+  }
+  table.on_follow(sink, "/folder", 1000L)
+  table.tell_live(told)
+  debug_assert(host_runtime::live_count(kind) == baseline + 1, "followed")
+  table.on_gone(sink.token)
+  table.tell_live(told)
+  debug_assert(host_runtime::live_count(kind) == baseline, "disconnected")
+  table.on_follow(sink, "/folder", 2000L)
+  table.tell_live(told)
+  debug_assert(host_runtime::live_count(kind) == baseline + 1, "followed again")
+  table.shutdown()
+  table.tell_live(told)
+  debug_assert(host_runtime::live_count(kind) == baseline, "shutdown")
+  table.on_follow(sink, "/folder", 3000L)
+  table.tell_live(told)
+  told.forget()
+  debug_assert(host_runtime::live_count(kind) == baseline, "owner stopped before shutdown")
+  table.shutdown()
 }

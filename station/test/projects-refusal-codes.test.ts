@@ -47,7 +47,7 @@ const said = (error: string, key?: string, args?: Record<string, string | number
 
 async function rig() {
   const f = withModels(new Rig({ link: true, workspaces: [ws], projectsOn: () => true }));
-  const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any);
+  const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any, { home: () => ws } as any);
   const call = async (method: string, path: string, body: unknown): Promise<Reply> => {
     const req = makeReq(method, path, body);
     for (const r of routes) {
@@ -123,9 +123,9 @@ test("PUT /projects/info: nameNeeded, noteTooLong, refTooLong, tooManyRefs, file
     const needed = await call("PUT", "/projects/info", { name: " " });
     assert.equal(needed.status, 400);
     assert.equal(bytes(needed), said("project name is required", "station.refused.project.nameNeeded"));
-    const note = await call("PUT", "/projects/info", { name: "p", note: "n".repeat(2001) });
+    const note = await call("PUT", "/projects/info", { name: "p", note: "n".repeat(4001) });
     assert.equal(note.status, 400);
-    assert.equal(bytes(note), said("note must be at most 2000 characters", "station.refused.project.noteTooLong", { limit: 2000 }));
+    assert.equal(bytes(note), said("note must be at most 4000 characters", "station.refused.project.noteTooLong", { limit: 4000 }));
     const ref = await call("PUT", "/projects/info", { name: "p", refs: ["r".repeat(513)] });
     assert.equal(bytes(ref), said("ref must be at most 512 characters", "station.refused.project.refTooLong", { limit: 512 }));
     const refs = await call("PUT", "/projects/info", { name: "p", refs: Array.from({ length: 33 }, (_, i) => `r${i}`) });
@@ -231,9 +231,9 @@ test("POST /threads/:t/proposals/:e/resolve: a project name or note that is refu
   try {
     const t = await chat();
     const path = `/threads/${t}/proposals/1/resolve`;
-    const note = await call("POST", path, { action: "accept", name: "p", note: "n".repeat(2001) });
+    const note = await call("POST", path, { action: "accept", name: "p", note: "n".repeat(4001) });
     assert.equal(note.status, 400);
-    assert.equal(bytes(note), said("note must be at most 2000 characters", "station.refused.project.noteTooLong", { limit: 2000 }));
+    assert.equal(bytes(note), said("note must be at most 4000 characters", "station.refused.project.noteTooLong", { limit: 4000 }));
     const ref = await call("POST", path, { action: "accept", name: "p", refs: ["r".repeat(513)] });
     assert.equal(bytes(ref), said("ref must be at most 512 characters", "station.refused.project.refTooLong", { limit: 512 }));
   } finally {

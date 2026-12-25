@@ -668,23 +668,15 @@ test "b6e3 R3 P1-2..P1-5 & P2-5: monotonic usage next_req_id across clear/drop_w
   st.answer(bp_usage_requests(st)[5], 200, valid_usage)
   let _ = rt.run_ready()
 
-  // 3. [P1-5] The internal usage allowance follows a quota update. The public usage shape omits it.
+  // 3. [P1-5] What an account has left is no part of usage: a quota's change says nothing of it again.
   let usage_topic = protocol::Topic::{ name: "usage", params: [("scope", base_codec::json_str(OPS_WS)), ("days", base_codec::json_int(7))] }
-  let quota_left = fn() -> Double {
-    let value = core.usage_topic_value(usage_topic, false)
-    let accounts = present::cj_arr(value, "accounts")
-    if accounts.length() == 0 { return -1.0 }
-    let windows = present::cj_arr(present::cj_at(accounts[0], "quota"), "windows")
-    if windows.length() == 0 { return -1.0 }
-    present::cj_num(windows[0], "left").unwrap_or(-1.0)
-  }
   let ov_q20 = "{\"id\":\"st1\",\"name\":\"Studio\",\"online\":true,\"connects\":[],\"profiles\":[{\"id\":\"p1\",\"name\":\"Claude Max\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"enabled\":true,\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":20}],\"checkedAt\":1}}]}"
   let _ = core.events.apply_sse_batch([wire::Event::{ id: Some("ov-q20"), name: "overview", data: ov_q20 }])
   let _ = rt.run_ready()
   rt.advance(VIEW_COALESCE_MS)
   let _ = rt.run_ready()
   let _ = core.drain_pending_wire_events()
-  b6e3_up_must(quota_left() == 80.0, "the internal usage value reads the first allowance")
+  let before_quota = core.usage_topic_value(usage_topic, false)
   let ov_q70 = "{\"id\":\"st1\",\"name\":\"Studio\",\"online\":true,\"connects\":[],\"profiles\":[{\"id\":\"p1\",\"name\":\"Claude Max\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"enabled\":true,\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":70}],\"checkedAt\":2}}]}"
   let _ = core.events.apply_sse_batch([wire::Event::{ id: Some("ov-q70"), name: "overview", data: ov_q70 }])
   let _ = rt.run_ready()
@@ -693,11 +685,10 @@ test "b6e3 R3 P1-2..P1-5 & P2-5: monotonic usage next_req_id across clear/drop_w
   }
   rt.advance(VIEW_COALESCE_MS)
   let _ = rt.run_ready()
-  let q_evs = core.drain_pending_wire_events()
-  b6e3_up_must(quota_left() == 30.0, "the internal usage value follows a quota change")
-  for ev in q_evs {
-    b6e3_up_must(!ev.0.contains("\"accounts\""), "the usage topic emits no private allowance")
+  for ev in core.drain_pending_wire_events() {
+    b6e3_up_must(!ev.0.contains("\"id\":1,"), "a quota change says usage again")
   }
+  b6e3_up_must(core.usage_topic_value(usage_topic, false) == before_quota, "usage as it was")
 
   // 4. [P1-3] `shown_again_on_confirm`: subscribing `usage` / `fleet` during `PendingAuthConfirm`, then confirming `chats:<st>` (with NO manual `fetch_station_usage` and NO SSE `usage`), automatically issues `GET /usage`!
   let st_conf = CarryStation::new()
@@ -970,7 +961,7 @@ test "b6e3 R5 P1-3, P2-1, P2-3: Astra #3 inflight_gen preemption on auth confirm
   let mut active_q = 0
   let mut archived_q = 0
   for stmt in sim_f.ran {
-    if stmt == views::sql_fleet_running() { running_q += 1 }
+    if stmt == views::sql_fleet_running() || stmt == views::sql_fleet_count() { running_q += 1 }
     if stmt == views::sql_fleet_active_today() { active_q += 1 }
     if stmt == views::sql_fleet_archived_days() { archived_q += 1 }
   }

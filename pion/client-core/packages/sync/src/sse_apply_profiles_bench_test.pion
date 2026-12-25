@@ -1,0 +1,242 @@
+// A station of 80 profiles (about 75 KB of them) whose quota moves one profile a patch (`overview-patch`'s
+// `profilesPatch`), on real SQLite (`sqlite_shell`) with its accounts' rows kept (`profile_row`): what each patch
+// costs and asks SQLite, printed (`sse-apply-profiles-bench`), and what it leaves kept, byte for byte what an older
+// writer's triggers project of the same overview.
+
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn sab_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("sse apply profiles bench: " + msg)
+  }
+}
+
+/// A profile as a station says one (the `Overview` shape: it fits), of about the size it does: its check, six quota
+/// windows, models and runtimes. `state` is its check's.
+fn sab_profile(i : Int, used : Int, state : String) -> base_codec::Json {
+  let n = i.to_string()
+  let checked = (1797225000000L + used.to_int64()).to_string()
+  let windows : Array[String] = []
+  for w in [("5h", 300), ("7d", 10080), ("7d opus", 10080), ("7d sonnet", 10080), ("7d oauth apps", 10080), ("30d", 43200)] {
+    windows.push(
+      "{\"label\":\"" + w.0 + "\",\"minutes\":" + w.1.to_string() + ",\"usedPercent\":" + used.to_string() + ",\"resetsAt\":" +
+      (1797300000000L + i.to_int64() * 60000L).to_string() + "}",
+    )
+  }
+  let text = "{\"id\":\"p-" + n + "\",\"name\":\"Claude " + n + "\",\"email\":\"lin" + n + "@example.com\",\"runtime\":\"claude\"," +
+  "\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5-5\",\"claude-haiku-5-5\",\"claude-fable-5-2\"]," +
+  "\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"home\":\"/home/lin/.profiles/claude-" + n + "\",\"homeExists\":true,\"env\":[]," +
+  "\"usedBy\":[],\"loginCommand\":\"claude\",\"check\":{\"state\":\"" + state + "\",\"detail\":\"quote \\\" slash \\\\ line \\n é\",\"checkedAt\":" + checked + "}," +
+  "\"quota\":{\"state\":\"ok\",\"checkedAt\":" + checked + ",\"windows\":[" + windows.join(",") + "]}}"
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("sse apply profiles bench: profile unreadable: " + text)
+  }
+}
+
+fn sab_fields(profiles : Array[base_codec::Json]) -> Array[(String, base_codec::Json)] {
+  let rest = "{\"viewer\":{\"via\":\"local\"},\"processes\":[],\"counts\":{\"sessions\":0,\"running\":1,\"warm\":0},\"slackUsers\":[],\"slackTeams\":[]," +
+  "\"logins\":[],\"sharing\":true,\"profiles\":[],\"machineLogins\":[]," +
+  "\"connects\":[{\"id\":\"c1\",\"name\":\"Bot\",\"kind\":\"slack\",\"enabled\":true,\"mode\":\"multi-session\",\"requireMention\":true," +
+  "\"bind\":{\"runtime\":\"claude\"},\"slack\":{\"appToken\":\"\",\"botToken\":\"\"},\"connection\":{\"state\":\"connected\"},\"sessions\":0," +
+  "\"session\":null,\"createdBy\":{\"id\":\"lin@example.com\",\"name\":\"Lin\"}}]}"
+  let fs = match base_codec::json_parse(rest) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs
+    _ => panic("sse apply profiles bench: overview unreadable")
+  }
+  let out : Array[(String, base_codec::Json)] = []
+  for f in fs {
+    out.push(if f.0 == "profiles" { ("profiles", base_codec::json_arr(profiles)) } else { f })
+  }
+  out
+}
+
+/// Whether the station's overview, as kept, reads as an `Overview` (`station_fit`): a station's real overview does,
+/// so its profiles not moved are not checked again.
+fn sab_fits(core : ClientCore) -> Bool {
+  match core.db.all("SELECT readable FROM station_fit WHERE address = ?", params=[base_codec::json_str(OR_ST)]) {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_int(rs[0], 0) == 1
+    _ => false
+  }
+}
+
+fn sab_profiles_patch(p : base_codec::Json) -> String {
+  base_codec::json_stringify(base_codec::json_obj([("profilesPatch", base_codec::json_obj([("set", base_codec::json_arr([p]))]))]))
+}
+
+fn sab_key() -> String {
+  "pion/1/en/accounts-v8"
+}
+
+fn sab_decorate(p : base_codec::Json) -> base_codec::Json {
+  present::profile_kept(p, "en")
+}
+
+/// A station of 80 profiles, its accounts' rows kept, and a few patches in (what is held here warm).
+fn sab_station(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String) -> (ClientCore, Array[base_codec::Json]) {
+  let core = or_core(rt, sh, name)
+  sab_must(core.db.verified_tables.contains("station_part_made") && core.db.verified_tables.contains("profile_row"), "the kept rows are verified")
+  let ps : Array[base_codec::Json] = []
+  for i in 0..<80 {
+    ps.push(sab_profile(i, i, "ok"))
+  }
+  owf_whole(core, sab_fields(ps))
+  let _ = kept_profile_rows_made(core.db, OR_ST, sab_key(), "en", present::fm_served, sab_decorate)
+  sab_must(owf_profile_rows(core) != "", "the profile rows kept")
+  sab_must(sab_fits(core), "the overview fits, as a station's does")
+  for r in 0..<3 {
+    ps[r] = sab_profile(r, 200 + r, "ok")
+    owf_event(core, "overview-patch", sab_profiles_patch(ps[r]))
+  }
+  (core, ps)
+}
+
+/// The kept rows of `ws/a` against `ws/ref`, the same overview written by an older writer (the triggers project it):
+/// every part's column and revision, and the accounts' rows made of it.
+fn sab_same_as_reference(core : ClientCore, step : String) -> Unit {
+  let raw = owf_kept_text(core)
+  mt_run(core.db, "DELETE FROM profile_row WHERE address = 'ws/ref'")
+  mt_run(core.db, "DELETE FROM station WHERE address = 'ws/ref'")
+  mt_run(core.db, "INSERT INTO station (address, kind, json, confirmed) VALUES ('ws/ref', 'overview', ?, 7)", params=[base_codec::json_str(raw)])
+  sab_parts_text_same(core.db, step)
+  sab_must(raw == base_codec::json_stringify(or_kept(core)), step + ": the overview's text json_stringify's")
+  let rows = owf_profile_rows(core)
+  if rows == "" {
+    return
+  }
+  let _ = kept_profile_rows_made(core.db, "ws/ref", sab_key(), "en", present::fm_served, sab_decorate)
+  let q = "SELECT " + pir_rows_of("profile_row") + ", profiled, meta FROM profile_row WHERE address = ? AND key = ?"
+  let mine = match core.db.all(q, params=[base_codec::json_str(OR_ST), base_codec::json_str(sab_key())]) {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => rs[0]
+    _ => panic("sse apply profiles bench: " + step + ": no profile row")
+  }
+  let theirs = match core.db.all(q, params=[base_codec::json_str("ws/ref"), base_codec::json_str(sab_key())]) {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => rs[0]
+    _ => panic("sse apply profiles bench: " + step + ": no reference profile row")
+  }
+  sab_must(sql::col_text(mine, 0) == sql::col_text(theirs, 0), step + ": the accounts' rows byte for byte")
+  sab_must(sql::col_text(mine, 1) == sql::col_text(theirs, 1), step + ": the accounts' rows' digest")
+  sab_must(sql::col_opt_text(mine, 2) == sql::col_opt_text(theirs, 2), step + ": profile metadata")
+  sab_must(Some(sql::col_text(mine, 1)) == views::profile_rows_digest(sql::col_text(mine, 0)), step + ": the digest is of the rows' items")
+}
+
+/// Every part's column of `ws/a` and `ws/ref` the same text (their revisions count what each was written): the hot
+/// table's as kept, the profiles' as read (`ws/a`'s kept slim, its profiles of `station_profile`; `ws/ref`'s whole).
+fn sab_parts_text_same(db : sql::Sql, step : String) -> Unit {
+  for col in ["profiles", "profiled"] {
+    let read = fn(address : String) -> (Option[String], Bool) {
+      match store::station_part_source(db, address, col) {
+        sql::SqlResult::Ok(r) => r
+        sql::SqlResult::Err(e) => panic(e.message)
+      }
+    }
+    let (mine, kept) = read("ws/a")
+    let (theirs, _) = read("ws/ref")
+    sab_must(kept && mine.is_some() && mine == theirs, step + ": " + col + " read byte for byte")
+  }
+  for cold in [false] {
+    let table = if cold { "station_part_profiles" } else { "station_part" }
+    let cols = if cold { ["profiles", "profiled"] } else { ["part", "row", "chat", "formerly", "software", "connects", "settings", "origin", "alerts", "brief"] }
+    let rows = match db.all("SELECT " + cols.join(", ") + " FROM " + table + " WHERE address IN ('ws/a', 'ws/ref') ORDER BY address") {
+      sql::SqlResult::Ok(rs) => rs
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    sab_must(rows.length() == 2, step + ": both " + table)
+    for i in 0..<cols.length() {
+      sab_must(sql::col_opt_text(rows[0], i) == sql::col_opt_text(rows[1], i), step + ": " + cols[i] + " byte for byte")
+    }
+  }
+}
+
+fn sab_median(xs : Array[Int64]) -> Int64 {
+  let s = xs.copy()
+  // (insertion sort: a few dozen rounds)
+  for i in 1..<s.length() {
+    let v = s[i]
+    let mut j = i - 1
+    while j >= 0 && s[j] > v {
+      s[j + 1] = s[j]
+      j -= 1
+    }
+    s[j + 1] = v
+  }
+  if s.length() == 0 { 0L } else { s[s.length() / 2] }
+}
+
+fn sab_update_part(s : String) -> Bool {
+  s.starts_with("UPDATE station_part SET")
+}
+
+fn sab_update_profiles(s : String) -> Bool {
+  s.starts_with("UPDATE station_part_profiles SET")
+}
+
+fn sab_profile_row_write(s : String) -> Bool {
+  s.starts_with("INSERT OR REPLACE INTO profile_row")
+}
+
+fn sab_slot_writes(sh : sqlite_shell::SqliteShell, start : Int, updates : Int, deletes : Int, whole : Int) -> Unit {
+  let end = sh.ran.length()
+  sab_must(pcs_asked(sh, start, end, "UPDATE station_profile ") == updates, "slot updates")
+  sab_must(pcs_asked(sh, start, end, "DELETE FROM station_profile ") == deletes, "slot deletes")
+  sab_must(pcs_asked(sh, start, end, "INSERT OR REPLACE INTO station_profile ") == 0, "no slot replacement")
+  // A whole replay checks all 80 profiles of sab_station, even where SQLite writes none.
+  sab_must(pcs_asked(sh, start, end, "INSERT INTO station_profile ") == whole * 80, "slot inserts")
+  sab_must(pcs_asked(sh, start, end, store::sql_station_profile_put()) == whole * 80, "guarded slots")
+}
+
+/// `rounds` patches of one profile's quota each, timed one by one: each round's microseconds and what was asked of
+/// SQLite in all.
+fn sab_rounds(core : ClientCore, sh : sqlite_shell::SqliteShell, ps : Array[base_codec::Json], rounds : Int) -> (Array[Int64], Int, Int, Int, Int) {
+  let times : Array[Int64] = []
+  let start = sh.ran.length()
+  for r in 0..<rounds {
+    let at = (r * 7 + 3) % 80
+    ps[at] = oph_profile(at, 300 + r, "ok")
+    let data = sab_profiles_patch(ps[at])
+    let patch_at = sh.ran.length()
+    let t0 = clock_monotonic_us()
+    owf_event(core, "overview-patch", data)
+    times.push(clock_monotonic_us() - t0)
+    sab_slot_writes(sh, patch_at, 1, 0, 0)
+  }
+  let asked = sh.ran.length() - start
+  (times, asked, sqc_count(sh, start, sab_update_part), sqc_count(sh, start, sab_update_profiles), sqc_count(sh, start, sab_profile_row_write))
+}
+
+fn sab_read_profiles(core : ClientCore) -> Unit {
+  let _ = pcb_ok(views::profile_station_parts(core.db, "ws", present::fm_served, lang="en", decorate=Some(sab_decorate), keep_rows=true))
+}
+
+test "sse apply profiles bench: one profile's quota of 80 a patch, 25 rounds" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, ps) = sab_station(rt, sh, "sab-bench")
+  let bytes = base_codec::json_stringify(base_codec::json_arr(ps)).length()
+  sab_read_profiles(core)
+  sab_must(owf_profile_rows(core) != "", "warm profile row")
+  let rounds = 25
+  let (times, asked, part_updates, profiles_updates, row_writes) = sab_rounds(core, sh, ps, rounds)
+  sab_must(owf_profile_rows(core) == "", "no stale profile row")
+  sab_read_profiles(core)
+  sab_must(owf_profile_rows(core) != "", "first read remade the row")
+  sab_same_as_reference(core, "after the rounds")
+  sab_must(sab_fits(core), "the overview still fits")
+  let mut total = 0L
+  for t in times {
+    total += t
+  }
+  cw_say(
+    "sse-apply-profiles-bench profiles=80 profiles-bytes=" + bytes.to_string() + " rounds=" + rounds.to_string() + " median-us=" +
+    sab_median(times).to_string() + " total-us=" + total.to_string() + " statements=" + asked.to_string() + " update-station-part=" +
+    part_updates.to_string() + " update-station-part-profiles=" + profiles_updates.to_string() + " profile-row-writes=" + row_writes.to_string(),
+  )
+  sab_must(profiles_updates == rounds && row_writes == 0, "each patch wrote the profiles part alone")
+  sh.dispose()
+}

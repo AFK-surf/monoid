@@ -1,4 +1,3 @@
-import "host_native"
 import "base_codec"
 import "host_http"
 import "host_runtime"
@@ -50,22 +49,16 @@ fn arg_str(body : json::JsonValue, idx : Int) -> String {
   }
 }
 
-fn archived_workspace_ttl_ms(w : World, data : String) -> Int64 {
-  match host_native::station_text(w, data + "/config.json") {
-    Ok(text) => match base_codec::json_parse(text) {
-      Ok(cfg) => match base_codec::json_get(cfg, "archivedWorkspaceDays") {
-        Some(Num(d, _)) if d > 0.0 => (d * 86400000.0).to_int64()
-        _ => 7L * 86400000L
-      }
-      _ => 7L * 86400000L
-    }
-    Err(_) => 7L * 86400000L
-  }
+// The patrol's own policy; one that cannot be read is refused, never taken for the default.
+fn archive_ttl_or_refuse(data : String, done : host_http::Pending) -> Option[Int64] {
+  let ttl = host_sessions::archive_policy_age(data)
+  if ttl.is_none() { let _ = done.send(upkeep_err(500, "archivedWorkspaceDays in config.json cannot be read; nothing was packed. Correct the file, then try again.")) }
+  ttl
 }
 
 fn with_upkeep_db[T](data : String, f : (sql_db::Db) -> Result[T, String]) -> Result[T, String] {
   let db = match sql_db::Db::attach(data + "/stillfail.db") {
-    Ok(d) => d
+    Ok(d) => { let _ = d.set_read_pragmas(); d }
     Err(e) => return Err(e.message)
   }
   let res = f(db)

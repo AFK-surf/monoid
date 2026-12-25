@@ -1,0 +1,517 @@
+// The accounts' list on real SQLite (`b6d1b2a_harness_test.pion`) as the workspace's roster, order, roles and words
+// change: a subscription follows them in the turn they change, reading and writing none of the rows each station's part
+// keeps (`profile_row`); `profilesOverview` and the account, usage and fleet pages read those same rows; a workspace
+// switched to and back reuses them; a database a newer core wrote is read without a write; a borrowed profile withheld
+// from the workspace is listed nowhere; the refill words and the quota windows' pools as each language reads them.
+
+import "base_codec"
+import "crypto"
+import "present"
+
+let B6P_WS : String = "01J5N8Y2R4N7SZ6EM8KJQRXDC8"
+let B6P_EMAIL : String = "lin@example.com"
+
+/// What `profile_row` keeps, by `where` (one line a row).
+fn b6p_kept(d : B6aDb, address : Option[String] = None) -> String {
+  match address {
+    Some(a) => d.raw.lines("SELECT key, " + pir_rows_of("profile_row") + " FROM profile_row WHERE address=?", params=[b6a_s(a)])
+    None => d.raw.lines("SELECT address, key, " + pir_rows_of("profile_row") + " FROM profile_row ORDER BY address, key")
+  }
+}
+
+fn b6p_count(d : B6aDb, address : String) -> Int {
+  d.raw.all("SELECT key FROM profile_row WHERE address=?", params=[b6a_s(address)]).length()
+}
+
+/// Whether a statement the core wrote names `profile_row`.
+fn b6p_wrote_rows(d : B6aDb) -> Bool {
+  for w in b6a_writes(d.texts()) {
+    if b6a_has_word(w, "profile_row") {
+      return true
+    }
+  }
+  false
+}
+
+fn b6p_roster(rev : Int, stations : Array[String], role : String) -> base_codec::Json {
+  let list : Array[base_codec::Json] = []
+  for id in stations {
+    list.push(base_codec::json_obj([("id", b6a_s(id)), ("name", b6a_s(id))]))
+  }
+  base_codec::json_obj([("id", b6a_s(B6P_WS)), ("rev", b6a_i(rev)), ("role", b6a_s(role)), ("name", b6a_s("Example")), ("stations", base_codec::json_arr(list))])
+}
+
+/// An active profiles subscription follows `change` ("station order" or "workspace role") in the same turn.
+fn b6p_active_follows(change : String) -> Unit {
+  let d = B6aDb::new("profiles-" + change.split(" ").join("-"))
+  let _ = d.open()
+  let ids = ["oak", "ash"]
+  d.put_workspace(B6P_WS, b6p_roster(1, ids, "member"))
+  d.put_me([B6P_WS], role="member")
+  for id in ids {
+    d.put_overview(B6P_WS + "/" + id, b6a_q("{'id':'" + id + "','name':'" + id + "','online':true,'profiles':[{'id':'c1','name':'Account','email':'lin@example.com','runtime':'claude','enabled':true,'access':{'kind':'subscription'}}]}"))
+  }
+  let c = B6aCore::new(d, B6P_WS, B6P_WS + "/oak", start=Some(60000L))
+  let subscribe = b6a_q("{'topic':'profiles','scope':'" + B6P_WS + "'}")
+  let first = c.value(1, subscribe)
+  let order = change == "station order"
+  let read = fn(v : base_codec::Json) -> base_codec::Json {
+    if order { b6a_at(b6a_ix(b6a_at(v, "items"), 0), "station") } else { b6a_at(v, "manages") }
+  }
+  let expected = if order { [b6a_s(B6P_WS + "/oak"), b6a_s(B6P_WS + "/ash")] } else { [base_codec::json_bool(false), base_codec::json_bool(true)] }
+  b6a_must(b6a_eq(read(first), expected[0]), change + ": first " + b6a_json(read(first)))
+  let kept = b6p_kept(d)
+  b6a_must(d.raw.all("SELECT 1 FROM profile_row").length() == 2, "two stations' rows kept")
+  d.ran.clear()
+  let next = if order { b6p_roster(2, ["ash", "oak"], "member") } else { b6p_roster(2, ids, "admin") }
+  let frames = b6a_res(c.cloud_workspace(next), "commit")
+  for f in c.advance(0) {
+    frames.push(f)
+  }
+  let current = b6a_follow(first, frames, 1)
+  b6a_must(b6a_eq(read(current), expected[1]), "the original subscription follows " + change + " in the same turn: " + b6a_json(read(current)))
+  if order {
+    b6a_must(!b6p_wrote_rows(d), "reordering changes only the roster projection")
+    b6a_must(b6p_kept(d) == kept, "the kept rows as they were")
+  }
+  c.stop()
+  d.dispose()
+}
+
+test "an active profiles subscription follows station order" {
+  b6p_active_follows("station order")
+}
+
+test "an active profiles subscription follows workspace role" {
+  b6p_active_follows("workspace role")
+}
+
+fn b6p_static_roster(joined : Bool) -> base_codec::Json {
+  b6a_q("{'id':'" + B6P_WS + "','name':'Example','rev':" + (if joined { "2" } else { "1" }) + ",'role':'owner','stations':[{'id':'st','name':'Studio','joined':" + joined.to_string() + "}]}")
+}
+
+/// An existing static profiles subscription follows `change` ("language" or "joined") before the next minute.
+fn b6p_static_follows(change : String) -> Unit {
+  let d = B6aDb::new("static-profiles-" + change)
+  let _ = d.open()
+  let station = B6P_WS + "/st"
+  d.put_workspace(B6P_WS, b6p_static_roster(false))
+  d.put_me([B6P_WS])
+  d.put_overview(station, b6a_q("{'id':'st','name':'Studio','online':true,'profiles':[{'id':'c1','name':'Claude','runtime':'claude','access':{'kind':'subscription'},'enabled':true,'quota':{'state':'ok','windows':[{'kind':'weekly','label':'Weekly','usedPercent':40}]}}]}"))
+  let c = B6aCore::new(d, B6P_WS, station, start=Some(60000L))
+  c.prefs(10, b6a_q("{'language':'en'}"))
+  let first = c.value(1, b6a_q("{'topic':'profiles','scope':'" + B6P_WS + "'}"))
+  let joined = change == "joined"
+  let read = fn(v : base_codec::Json) -> base_codec::Json {
+    let item = b6a_ix(b6a_at(v, "items"), 0)
+    if joined { b6a_at(item, "usable") } else { b6a_at(b6a_ix(b6a_at(b6a_at(b6a_at(item, "profile"), "quota"), "windows"), 0), "label") }
+  }
+  let expected = if joined { [base_codec::json_bool(true), base_codec::json_bool(false)] } else { [b6a_s("Weekly"), b6a_s("每周")] }
+  b6a_must(b6a_eq(read(first), expected[0]), change + ": first " + b6a_json(read(first)))
+  let kept = b6p_kept(d, address=Some(station))
+  b6a_must(b6p_count(d, station) == 1, "one row kept")
+  d.ran.clear()
+  let frames : Array[base_codec::Json] = []
+  if joined {
+    for f in b6a_res(c.cloud_workspace(b6p_static_roster(true)), "commit") {
+      frames.push(f)
+    }
+  } else {
+    c.prefs(11, b6a_q("{'language':'zh'}"))
+  }
+  for f in c.advance(0) {
+    frames.push(f)
+  }
+  let current = b6a_follow(first, frames, 1)
+  b6a_must(b6a_eq(read(current), expected[1]), "the original subscription reflects the change before the next minute: " + b6a_json(read(current)))
+  if joined {
+    b6a_must(!b6p_wrote_rows(d), "joining changes only the roster projection")
+    b6a_must(b6p_kept(d, address=Some(station)) == kept, "the kept rows as they were")
+  }
+  c.stop()
+  d.dispose()
+}
+
+test "an existing static profiles subscription follows language immediately" {
+  b6p_static_follows("language")
+}
+
+test "an existing static profiles subscription follows joined immediately" {
+  b6p_static_follows("joined")
+}
+
+fn b6p_named_roster(rev : Int, name : String) -> base_codec::Json {
+  b6a_q("{'id':'" + B6P_WS + "','rev':" + rev.to_string() + ",'name':'Example','role':'owner','stations':[{'id':'st','name':'" + name + "'}]}")
+}
+
+let B6P_WEEKLY : String = "{'id':'st','name':'Studio','online':true,'profiles':[{'id':'c1','name':'Claude','runtime':'claude','access':{'kind':'subscription'},'enabled':true,'quota':{'state':'ok','windows':[{'label':'Weekly','kind':'weekly','minutes':10080,'usedPercent':40}]}}]}"
+
+/// The first window of the first account of a `profiles` value.
+fn b6p_window(v : base_codec::Json) -> base_codec::Json {
+  b6a_ix(b6a_at(b6a_at(b6a_at(b6a_ix(b6a_at(v, "items"), 0), "profile"), "quota"), "windows"), 0)
+}
+
+/// Each pool of a `profilesOverview` value as `[title, nowPct]`.
+fn b6p_pools(v : base_codec::Json) -> String {
+  let out : Array[base_codec::Json] = []
+  for p in b6a_items(b6a_at(v, "pools")) {
+    out.push(base_codec::json_arr([b6a_at(p, "title"), b6a_at(p, "nowPct")]))
+  }
+  b6a_json(base_codec::json_arr(out))
+}
+
+/// How many reads of `ran` name `profiled` as a word.
+fn b6p_profiled_reads(d : B6aDb) -> Array[String] {
+  let out : Array[String] = []
+  for r in d.reads() {
+    if b6a_has_word(r.sql, "profiled") {
+      out.push(r.sql)
+    }
+  }
+  out
+}
+
+test "profiles and profilesOverview share the same kept station rows" {
+  let d = B6aDb::new("profile-rows")
+  let _ = d.open()
+  let station = B6P_WS + "/st"
+  d.put_me([B6P_WS])
+  d.put_workspace(B6P_WS, b6p_named_roster(1, "Studio"))
+  d.put_overview(station, b6a_q(B6P_WEEKLY))
+  let c = B6aCore::new(d, B6P_WS, station)
+  let first = c.value(1, b6a_q("{'topic':'profiles','scope':'" + B6P_WS + "'}"))
+  let item = b6a_ix(b6a_at(first, "items"), 0)
+  b6a_must(b6a_text(b6a_at(b6a_at(item, "profile"), "id")) == "c1", "c1 listed")
+  b6a_must(!present::cj_in(b6p_window(first), "minutes"), "no minutes sent")
+  b6a_must(b6a_text(b6a_at(b6p_window(first), "kind")) == "weekly", "its kind sent")
+  let kept = b6p_kept(d, address=Some(station))
+  b6a_must(b6p_count(d, station) == 1, "one row kept")
+  d.ran.clear()
+  let overview = c.value(2, b6a_q("{'topic':'profilesOverview','scope':'" + B6P_WS + "'}"))
+  b6a_must(b6p_pools(overview) == "[[\"Claude\",60]]", "the pools: " + b6p_pools(overview))
+  b6a_must(b6p_profiled_reads(d).length() == 0, "same-session profilesOverview reuses profiles' kept station parts")
+  b6a_must(b6a_writes(d.texts()).length() == 0, "the prepared data serves both pages without replacing their source")
+  b6a_must(b6p_kept(d, address=Some(station)) == kept, "kept as it was")
+  b6a_must(b6a_text(b6a_at(item, "where")) == "Studio 可用", "where it is usable, as `profiles.ts` says it: " + b6a_text(b6a_at(item, "where")))
+  c.snapshot([b6a_q("{'id':'marked','session':'marked','title':'Marked','mine':true,'unread':true,'agents':[]}")])
+  let marks = fn(id : Int) -> base_codec::Json {
+    b6a_at(b6a_at(c.value(id, b6a_q("{'topic':'workspaceMarks'}")), "workspaces"), B6P_WS)
+  }
+  b6a_must(b6a_text(b6a_at(b6a_ix(b6a_at(marks(4), "items"), 0), "stationName")) == "Studio", "the station's name in the marks")
+  d.ran.clear()
+  let frames = b6a_res(c.cloud_workspace(b6p_named_roster(2, "Renamed Studio")), "rename")
+  let renamed = match b6a_frame(frames, 1) {
+    Some(f) => f
+    None => panic("b6d1b2a: the original profile subscription receives the rename")
+  }
+  let renamed_value = b6a_apply(first, renamed)
+  b6a_must(b6a_text(b6a_at(b6a_ix(b6a_at(renamed_value, "items"), 0), "where")) == "Renamed Studio 可用", "renamed where")
+  b6a_must(b6a_text(b6a_at(b6a_ix(b6a_at(marks(5), "items"), 0), "stationName")) == "Renamed Studio", "renamed in the marks")
+  for q in d.texts() {
+    let at = q.index_of("tone IS NOT NULL OR ")
+    if at >= 0 {
+      b6a_must(!q.slice(at, q.length()).contains("asks = 1"), "renaming a station reads no marked rows: " + q)
+    }
+  }
+  b6a_must(!b6p_wrote_rows(d), "renaming a station changes only the merge")
+  b6a_must(b6p_kept(d, address=Some(station)) == kept, "kept as it was after the rename")
+  // (a core opened anew, nothing held in memory: the overview reads the kept rows itself, once, and writes nothing)
+  c.open(B6P_WS, station)
+  d.ran.clear()
+  let cold = c.value(6, b6a_q("{'topic':'profilesOverview','scope':'" + B6P_WS + "'}"))
+  b6a_must(b6p_pools(cold) == "[[\"Claude\",60]]", "cold pools: " + b6p_pools(cold))
+  let cold_reads = b6p_profiled_reads(d)
+  b6a_must(cold_reads.length() == 1, "one read of the kept rows: " + cold_reads.length().to_string())
+  b6a_must(cold_reads[0].contains("CASE WHEN r.meta IS NULL THEN (SELECT profiled FROM station_part_profiles"), "the kept rows read: " + cold_reads[0])
+  b6a_must(b6a_writes(d.texts()).length() == 0, "a cold overview reads the kept rows without replacing them")
+  b6a_must(b6p_kept(d, address=Some(station)) == kept, "kept as it was, cold")
+  c.stop()
+  d.dispose()
+}
+
+let B6P_ROWS_READ : String = "CASE WHEN r.meta IS NULL THEN (SELECT profiled FROM station_part_profiles"
+
+test "a workspace switch reuses account rows and the account, usage and fleet pages still answer" {
+  let d = B6aDb::new("profiles-workspace-switch")
+  let _ = d.open()
+  let station = "ws/maple"
+  d.put_me(["ws", "other"], named=true)
+  for pair in [("ws", "Maple"), ("other", "Oak")] {
+    let (ws, name) = pair
+    d.put_workspace(ws, b6a_q("{'id':'" + ws + "','name':'" + ws + "','role':'owner','stations':[{'id':'maple','name':'" + name + "'}]}"))
+    d.put_overview(ws + "/maple", b6a_q("{'id':'maple','name':'" + name + "','online':true,'profiles':[{'id':'profile-" + ws + "','name':'Claude','email':'lin@example.com','runtime':'claude','access':{'kind':'subscription'},'enabled':true,'usedBy':[],'quota':{'state':'ok','windows':[{'label':'Week','kind':'weekly','minutes':10080,'usedPercent':40}]}}]}"))
+  }
+  let c = B6aCore::new(d, "ws", station)
+  let ask = fn(id : Int, topic : String, params : Array[(String, base_codec::Json)]) -> base_codec::Json {
+    c.value(id, present::cj_merge(base_codec::json_obj([("topic", b6a_s(topic)), ("scope", b6a_s("ws"))]), base_codec::json_obj(params)))
+  }
+  let profile_id = fn(v : base_codec::Json) -> String { b6a_text(b6a_at(b6a_at(b6a_ix(b6a_at(v, "items"), 0), "profile"), "id")) }
+  let warm = ask(1, "profiles", [])
+  b6a_must(profile_id(warm) == "profile-ws", "ws's account")
+  c.unsub(1)
+  c.prefs(91, b6a_q("{'workspace':'other'}"))
+  let other = ask(2, "profiles", [("scope", b6a_s("other"))])
+  b6a_must(profile_id(other) == "profile-other", "other's account")
+  c.unsub(2)
+  let rows = b6p_kept(d)
+  b6a_must(d.raw.all("SELECT 1 FROM profile_row").length() == 2, "two rows kept")
+  c.prefs(91, b6a_q("{'workspace':'ws'}"))
+  d.ran.clear()
+  let kept = ask(3, "profiles", [])
+  b6a_must(b6a_json(kept) == b6a_json(warm), "the same list again")
+  b6a_must(d.reads_saying(B6P_ROWS_READ) == 1, "the kept rows read once")
+  b6a_must(b6a_writes(d.texts()).length() == 0, "nothing written")
+  let key = b6a_at(b6a_ix(b6a_at(kept, "items"), 0), "key")
+  let profile = ask(4, "profile", [("key", key)])
+  b6a_must(!present::cj_none(profile), "the key sent by profiles opens the account page")
+  b6a_must(b6a_eq(b6a_at(profile, "key"), key), "its key")
+  let mut here = false
+  for m in b6a_items(b6a_at(profile, "members")) {
+    if b6a_text(b6a_at(m, "station")) == station {
+      here = true
+    }
+  }
+  b6a_must(here, "the station among its members")
+  // (`usage` and `fleet` reuse the warm rows `profiles` read above, no SQLite read, rewriting no rows)
+  for one in [(5, "usage", 0), (6, "fleet", 0)] {
+    let (id, topic, expected) = one
+    d.ran.clear()
+    let value = ask(id, topic, if topic == "usage" { [("days", b6a_i(7))] } else { [] })
+    if topic == "usage" {
+      b6a_must(b6a_at(value, "lists") is base_codec::Json::Arr(_), "usage lists")
+    } else {
+      b6a_must(present::cj_is_obj(value), "fleet value")
+    }
+    b6a_must(d.reads_saying(B6P_ROWS_READ) == expected, topic + " reads the kept rows " + d.reads_saying(B6P_ROWS_READ).to_string())
+  }
+  b6a_must(b6p_kept(d) == rows, "the rows as they were")
+  // (the prefs' deferred batch committed first, as the app hiding commits it)
+  b6a_ok(c.core.db.flush_soon(), "the prefs' batch")
+  d.raw.exec("DELETE FROM profile_row; PRAGMA user_version = 1000; PRAGMA query_only = ON")
+  d.ran.clear()
+  c.open("ws", station)
+  let newer = ask(7, "profiles", [])
+  b6a_must(b6a_json(newer) == b6a_json(warm), "a future database answers the same list: " + b6a_json(newer))
+  b6a_must(b6a_writes(d.texts()).length() == 0, "a future database is read without preparing rows on disk")
+  b6a_must(b6p_kept(d) == "", "no rows on disk")
+  c.stop()
+  d.dispose()
+}
+
+test "an account list excludes a borrowed profile withheld from the workspace" {
+  let d = B6aDb::new("withheld-profile")
+  let _ = d.open()
+  d.put_workspace("ws", b6a_q("{'id':'ws','name':'Example','role':'owner','stations':[{'id':'st'},{'id':'other'}]}"))
+  let profile = "'name':'Claude','runtime':'claude','email':'lin@example.com','access':{'kind':'subscription'}"
+  let put = fn(id : String, p : String) -> Unit {
+    d.put_overview("ws/" + id, b6a_q("{'id':'" + id + "','online':true,'profiles':[" + p + "]}"), replace=true)
+  }
+  put("st", "{" + profile + ",'id':'local','serves':true,'share':{'id':'subscription','host':'st','role':'host'}}")
+  let copy = profile + ",'id':'copy','withheld':['ws'],'share':{'id':'subscription','host':'st','role':'user'},'usedBy':['connect']"
+  put("other", "{" + copy + ",'serves':false}")
+  let listed = fn() -> String {
+    let out : Array[base_codec::Json] = []
+    for x in b6a_items(b6a_at(d.kept_profiles("en"), "items")) {
+      out.push(base_codec::json_arr([b6a_at(b6a_at(x, "profile"), "id"), b6a_at(x, "usedCount")]))
+    }
+    b6a_json(base_codec::json_arr(out))
+  }
+  b6a_must(listed() == "[[\"local\",0]]", "the withheld copy listed nowhere: " + listed())
+  put("other", "{" + copy + ",'serves':true}")
+  b6a_must(listed() == "[[\"local\",1]]", "a copy served counts as used: " + listed())
+  d.dispose()
+}
+
+/// `before` with its accounts' first windows' `refills` said as `refills`.
+fn b6p_refilled(before : base_codec::Json, refills : base_codec::Json) -> base_codec::Json {
+  let items : Array[base_codec::Json] = []
+  for row in b6a_items(b6a_at(before, "items")) {
+    let profile = b6a_at(row, "profile")
+    let quota = b6a_at(profile, "quota")
+    let window = present::cj_with(b6p_window(before), "refills", refills)
+    items.push(present::cj_with(row, "profile", present::cj_with(profile, "quota", present::cj_with(quota, "windows", base_codec::json_arr([window])))))
+  }
+  present::cj_with(before, "items", base_codec::json_arr(items))
+}
+
+test "kept accounts refresh their refill words without rebuilding station profiles" {
+  let d = B6aDb::new("profiles-refill")
+  let _ = d.open()
+  let station = "ws/st"
+  d.put_workspace("ws", b6a_q("{'id':'ws','name':'Example','role':'owner','stations':[{'id':'st','name':'Studio'}]}"))
+  d.put_overview(station, b6a_q("{'id':'st','name':'Studio','online':true,'profiles':[{'id':'one','name':'Claude','runtime':'claude','access':{'kind':'subscription'},'quota':{'state':'ok','windows':[{'label':'Allowance','kind':'rolling','minutes':300,'usedPercent':80,'resetsAt':300000}]}}]}"))
+  let c = B6aCore::new(d, "ws", station, start=Some(60000L))
+  let subscribe = b6a_q("{'topic':'profiles','scope':'ws'}")
+  for index in 0..<2 {
+    let lang = if index == 0 { "en" } else { "zh" }
+    c.prefs(12, base_codec::json_obj([("language", b6a_s(lang))]))
+    let id = 21 + index
+    // (the list made whole as before, of the rows each station's part keeps: what is kept of the accounts apart let go
+    // of first, so it is read so in each language)
+    let _ = d.raw.run("DELETE FROM pc_view_gen")
+    let made = c.value(id, subscribe)
+    // (then read of what is kept apart, once that is made whole in the turns after: the same list)
+    let before = b6a_follow(made, c.advance(0), id)
+    b6a_must(b6a_eq(before, made), lang + ": the list of what is kept apart is the list made whole")
+    let w = b6p_window(before)
+    b6a_must(b6a_at(w, "refills") is base_codec::Json::Str(_), lang + ": refill words")
+    b6a_must(b6a_num(b6a_at(w, "left")) == 20.0, lang + ": left")
+    // (its kind and refill moment sent as the app reads them, its length never: `RowQuotaWindow`)
+    b6a_must(b6a_text(b6a_at(w, "kind")) == "rolling", lang + ": kind")
+    b6a_must(!present::cj_in(w, "minutes"), lang + ": no minutes")
+    b6a_must(b6a_num(b6a_at(w, "resetsAt")) == 300000.0, lang + ": resetsAt")
+    let stored = b6p_kept(d, address=Some(station))
+    let keys = d.raw.all("SELECT key, " + pir_rows_of("profile_row") + " FROM profile_row WHERE address=?", params=[b6a_s(station)])
+    b6a_must(keys.length() == 1 && b6a_text(b6a_ix(keys[0], 0)) == "pion/1/" + lang + "/accounts-v8", lang + ": the row's key: " + stored)
+    let raw = b6a_ix(b6a_at(b6a_at(b6a_at(b6a_ix(b6a_parse(b6a_text(b6a_ix(keys[0], 1))), 0), "listed"), "quota"), "windows"), 0)
+    b6a_must(b6a_json(base_codec::json_arr([b6a_at(raw, "kind"), b6a_at(raw, "minutes"), b6a_at(raw, "resetsAt")])) == "[\"rolling\",300,300000]", lang + ": kept whole: " + b6a_json(raw))
+    d.ran.clear()
+    // (a second past the next minute, as the TypeScript core's clock ticks: store.ts `#tick`)
+    let frame = match b6a_frame(c.advance(61000), id) {
+      Some(f) => f
+      None => panic("b6d1b2a: the next minute publishes the changed refill words")
+    }
+    let value = b6a_apply(before, frame)
+    b6a_must(!b6a_eq(b6a_at(b6p_window(value), "refills"), b6a_at(w, "refills")), lang + ": the refill words changed")
+    b6a_must(b6a_eq(value, b6p_refilled(before, b6a_at(b6p_window(value), "refills"))), lang + ": only the refill words changed: " + b6a_json(value))
+    b6a_must(b6a_writes(d.texts()).length() == 0, lang + ": nothing written: " + b6a_writes(d.texts()).join(" | "))
+    b6a_must(b6p_kept(d, address=Some(station)) == stored, lang + ": the rows as they were")
+    c.link(station, "offline")
+    // (told as the link goes down, as `views.ts` reads `link`; else as asked again)
+    let offline = match b6a_frame(c.advance(0), id) {
+      Some(f) => f
+      None => c.refresh("profiles")[0]
+    }
+    let offline_value = b6a_apply(value, offline)
+    b6a_must(b6a_eq(b6a_at(b6a_ix(b6a_at(offline_value, "items"), 0), "usable"), base_codec::json_bool(false)), lang + ": not usable offline")
+    b6a_must(b6p_kept(d, address=Some(station)) == stored, lang + ": the rows as they were offline")
+    c.link(station, "online")
+    c.unsub(id)
+  }
+  c.stop()
+  d.dispose()
+}
+
+test "kept quota window kinds and lengths give the same pools in each language" {
+  let station = "ws/st"
+  let now = 1791280800000L
+  let languages = ["ja", "ko", "zh-TW", "en", "zh"]
+  let answers : Map[String, base_codec::Json] = Map::new()
+  let made = StringBuilder::new()
+  for mode in ["kind", "minutes", "neither"] {
+    let d = B6aDb::new("profile-windows-" + mode)
+    let _ = d.open()
+    d.put_workspace("ws", b6a_q("{'id':'ws','name':'Example','role':'owner','stations':[{'id':'st','name':'Studio'}]}"))
+    let windows : Array[base_codec::Json] = []
+    let said = [("burst-short", 90, 2L, 300, "rolling"), ("weekly-allocation", 40, 55L, 10080, "weekly")]
+    for w in said {
+      let fields : Array[(String, base_codec::Json)] = [
+        ("label", b6a_s(w.0)), ("usedPercent", b6a_i(w.1)), ("resetsAt", b6a_l(now + w.2 * 3600000L)),
+        ("minutes", if mode == "minutes" { b6a_i(w.3) } else { base_codec::json_null() }),
+      ]
+      if mode == "kind" {
+        fields.push(("kind", b6a_s(w.4)))
+      }
+      windows.push(base_codec::json_obj(fields))
+    }
+    let quota = base_codec::json_obj([("state", b6a_s("ok")), ("windows", base_codec::json_arr(windows))])
+    let profile = present::cj_with(b6a_q("{'id':'one','name':'Claude','runtime':'claude','access':{'kind':'subscription'},'enabled':true}"), "quota", quota)
+    d.put_overview(station, present::cj_with(b6a_q("{'id':'st','name':'Studio','online':true}"), "profiles", base_codec::json_arr([profile])))
+    let c = B6aCore::new(d, "ws", station, start=Some(now))
+    for language in languages {
+      c.prefs(11, base_codec::json_obj([("language", b6a_s(language))]))
+      let list = c.value(12, b6a_q("{'topic':'profiles','scope':'ws'}"))
+      let sent = b6a_items(b6a_at(b6a_at(b6a_at(b6a_ix(b6a_at(list, "items"), 0), "profile"), "quota"), "windows"))
+      b6a_must(sent.length() == 2, language + "/" + mode + ": two windows")
+      for w in sent {
+        b6a_must(present::cj_in(w, "kind") == (mode == "kind"), language + "/" + mode + ": kind sent as kept")
+        b6a_must(!present::cj_in(w, "minutes"), language + "/" + mode + ": no minutes")
+      }
+      let rows = d.raw.all("SELECT key, " + pir_rows_of("profile_row") + " FROM profile_row WHERE address=?", params=[b6a_s(station)])
+      b6a_must(rows.length() == 1, language + "/" + mode + ": one row")
+      let key = b6a_text(b6a_ix(rows[0], 0))
+      let text = b6a_text(b6a_ix(rows[0], 1))
+      b6a_must(key == "pion/1/" + language + "/accounts-v8", "the row's key: " + key)
+      made.write_string(b6a_json(base_codec::json_arr([b6a_s(key), b6a_s(mode), b6a_s(text)])) + "\n")
+      let kept = b6a_items(b6a_at(b6a_at(b6a_at(b6a_ix(b6a_parse(text), 0), "listed"), "quota"), "windows"))
+      b6a_must(kept.length() == windows.length(), language + "/" + mode + ": windows kept")
+      for i in 0..<kept.length() {
+        b6a_must(b6a_eq(b6a_at(kept[i], "kind"), b6a_at(windows[i], "kind")), language + "/" + mode + ": a window's kind kept")
+        b6a_must(b6a_eq(b6a_at(kept[i], "minutes"), b6a_at(windows[i], "minutes")), language + "/" + mode + ": a window's minutes kept")
+      }
+      let overview = c.value(13, b6a_q("{'topic':'profilesOverview','scope':'ws'}"))
+      let mut pool = base_codec::json_null()
+      for p in b6a_items(b6a_at(overview, "pools")) {
+        match pool {
+          base_codec::Json::Null => if b6a_text(b6a_at(p, "title")) == "Claude" { pool = p }
+          _ => ()
+        }
+      }
+      b6a_must(b6a_items(b6a_at(pool, "traj")).length() > 0, language + "/" + mode + " projects its kept quota pool")
+      answers.set(language + "/" + mode, base_codec::json_obj([("nowPct", b6a_at(pool, "nowPct")), ("traj", b6a_at(pool, "traj"))]))
+      c.unsub(12)
+      c.unsub(13)
+    }
+    c.stop()
+    d.dispose()
+  }
+  for language in languages {
+    let of = fn(mode : String) -> base_codec::Json { answers.get(language + "/" + mode).unwrap_or(base_codec::json_null()) }
+    b6a_must(b6a_eq(of("kind"), of("minutes")), language + ": kinds and lengths give the same pool")
+    b6a_must(!b6a_eq(of("kind"), of("neither")), language + ": neither gives another")
+  }
+  let digest = crypto::sha256_hex(made.to_string().to_bytes())
+  b6a_must(digest == "64713c3c0193c1f26639253eb3be05aac6af3fe184a6a0ac3df14205d7f60c00", "when prepared profile rows change, bump their making version and update this digest: " + digest)
+}
+
+test "an unchanged accounts page without a refill has no minute reads" {
+  let d = B6aDb::new("static-profile-clock")
+  let _ = d.open()
+  let station = B6P_WS + "/st"
+  d.put_me([B6P_WS])
+  d.put_workspace(B6P_WS, b6p_named_roster(1, "Studio"))
+  d.put_overview(station, b6a_q(B6P_WEEKLY))
+  let c = B6aCore::new(d, B6P_WS, station)
+  let first = c.value(1, b6a_q("{'topic':'profiles','scope':'" + B6P_WS + "'}"))
+  b6a_must(b6a_text(b6a_at(b6a_at(b6a_ix(b6a_at(first, "items"), 0), "profile"), "id")) == "c1", "c1 listed")
+  b6a_must(!present::cj_in(b6p_window(first), "minutes"), "no minutes sent")
+  b6a_must(b6a_text(b6a_at(b6p_window(first), "kind")) == "weekly", "its kind sent")
+  d.ran.clear()
+  let _ = c.advance(60000)
+  b6a_must(d.reads_saying("JOIN profile_row") == 0, "unchanged no-refill page reread station profile rows")
+  c.stop()
+  d.dispose()
+}
+
+test "forward read-only account answers profiles and marks without write attempts" {
+  let d = B6aDb::new("forward-current-views")
+  let _ = d.open()
+  let station = B6P_WS + "/st"
+  d.put_me([B6P_WS])
+  d.put_workspace(B6P_WS, b6p_named_roster(1, "Studio"))
+  d.put_overview(station, b6a_q(B6P_WEEKLY))
+  let _ = d.raw.run("INSERT INTO profile_row(address,key,rows) VALUES (?,'pion/1/ja/accounts-v2','[]')", params=[b6a_s(station)])
+  d.raw.exec("PRAGMA user_version = 1000; PRAGMA query_only = ON")
+  d.ran.clear()
+  let c = B6aCore::new(d, B6P_WS, station)
+  let first = c.value(1, b6a_q("{'topic':'profiles','scope':'" + B6P_WS + "'}"))
+  b6a_must(b6a_text(b6a_at(b6a_at(b6a_ix(b6a_at(first, "items"), 0), "profile"), "id")) == "c1", "c1 listed")
+  b6a_must(!present::cj_in(b6p_window(first), "minutes"), "no minutes sent")
+  b6a_must(b6a_text(b6a_at(b6p_window(first), "kind")) == "weekly", "its kind sent")
+  let marks = c.value(5, b6a_q("{'topic':'workspaceMarks'}"))
+  let marked = b6a_at(b6a_at(b6a_at(marks, "workspaces"), B6P_WS), "items")
+  b6a_must(match marked { base_codec::Json::Arr(xs) => xs.length() == 0; _ => false }, "no marks: " + b6a_json(marks))
+  let overview = c.value(6, b6a_q("{'topic':'profilesOverview','scope':'" + B6P_WS + "'}"))
+  b6a_must(b6a_text(b6a_at(b6a_ix(b6a_at(overview, "pools"), 0), "title")) == "Claude", "the pool")
+  let mark = d.ran.length()
+  let answer = c.call(7, "client.device", b6a_q("{'app':'web','locale':'en-US'}"))
+  b6a_must(present::cj_in(answer, "ok"), "client.device answered: " + b6a_json(answer))
+  b6a_must(b6a_writes(d.texts()).length() == 0, "no write attempted: " + b6a_writes(d.texts()).join(" | "))
+  for r in d.since(mark) {
+    if r.op == "sql.all" {
+      b6a_must(!r.sql.contains("SELECT 1 FROM profile_row") && !r.sql.contains("SELECT 1 FROM chat_row"), "a language change does not look for writable cache keys in a forward read-only account: " + r.sql)
+    }
+  }
+  c.stop()
+  d.dispose()
+}

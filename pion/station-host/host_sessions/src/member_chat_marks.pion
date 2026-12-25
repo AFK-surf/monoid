@@ -61,11 +61,11 @@ fn member_session_title(db : sql_db::Db, events : MemberEvents, key : String, i 
   let name = hand_title(i)
   let anchor = match sql_db::conversation_of(db,key) { Ok(a) => a; Err(e) => return said(500,e.message) }
   let named = db.tx_err(fn(t : sql_db::Db) -> Result[Option[Int64],sql_db::SqlError] {
-    let _ = t.run("UPDATE sessions SET title=?1 WHERE key=?2",[name,base_codec::json_str(anchor)])?
+    let _ = t.run_opened_view_session("UPDATE sessions SET title=?1 WHERE key=?2",[name,base_codec::json_str(anchor)],anchor,false)?
     // (once the session has a chat of its own, the list names it by that chat: the chat takes the name too)
     match t.first("SELECT id FROM threads WHERE home = COALESCE((SELECT NULLIF(conv, '') FROM sessions WHERE key = ?1), ?1) ORDER BY id LIMIT 1",[base_codec::json_str(anchor)])? {
       Some(row) => match sql_db::row_val(row,"id") {
-        Num(n,_) => { let _ = t.run("UPDATE threads SET title=?1 WHERE id=?2",[name,sql_db::int64_to_json(n.to_int64())])?; Ok(Some(n.to_int64())) }
+        Num(n,_) => { let _ = t.run_outflow_thread("UPDATE threads SET title=?1 WHERE id=?2",[name,sql_db::int64_to_json(n.to_int64())], n.to_int64())?; Ok(Some(n.to_int64())) }
         _ => Ok(None)
       }
       None => Ok(None)
@@ -89,6 +89,15 @@ fn member_session_title(db : sql_db::Db, events : MemberEvents, key : String, i 
       ]
       if key != anchor {
         told.push(base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(key))]))
+      }
+      match db.first("SELECT parent FROM opened_chats WHERE child_station = '' AND child = ?1 AND parent_station = '' AND NULLIF(title, '') IS NULL", [base_codec::json_str(anchor)]) {
+        Ok(Some(r)) => {
+          let parent = text_column(r, "parent")
+          if parent != "" && parent != anchor && parent != key {
+            told.push(base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(parent))]))
+          }
+        }
+        _ => ()
       }
       for id in ids { told.push(base_codec::json_obj([("type",base_codec::json_str("thread")),("id",id)])) }
       events.changed(told)
@@ -157,7 +166,7 @@ fn chat_mark(w : World, db : sql_db::Db, events : MemberEvents, data : String, n
     }
     _ => {
       if surface != "chat" { return Some(said_coded(words,400,"station.admin.renameOnlyStillfail")) }
-      match db.run("UPDATE threads SET title=?1 WHERE id=?2",[hand_title(i),tid]) { Err(e) => return Some(said(500,e.message)); Ok(_) => () }
+      match db.run_outflow_thread_json("UPDATE threads SET title=?1 WHERE id=?2",[hand_title(i),tid], tid) { Err(e) => return Some(said(500,e.message)); Ok(_) => () }
       // (named by a person: a title being made meanwhile is not kept over it, member_infer.pion)
       retitled(id)
       events.changed([base_codec::json_obj([("type",base_codec::json_str("thread")),("id",tid)])])

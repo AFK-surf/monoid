@@ -7,8 +7,10 @@ import "station_cli"
 // waits for (a reading, an installer's plan) is done.
 
 fn Updates::asked(self : Updates, w : World, s : Scope, ask : host_upkeep::UpdatesAsk) -> Unit {
+  if self.held_until_read(ask) { self.held_asks.push(ask); return }
   match ask {
-    CheckNow(_, reply) => self.check(w, s, true, Some(reply))
+    RuntimeMissing(kind) => self.missing_runtime(w, s, kind)
+    CheckNow(_, reply) => self.check(w, s, true, true, Some(reply))
     PutChannel(channel, lang, reply) => {
       let words = config_lang(w, self.data).in_lang(lang)
       match self.station_note_refusal(words) { Some(e) => { let _ = reply.send(Err(e)); return }; None => () }
@@ -16,7 +18,7 @@ fn Updates::asked(self : Updates, w : World, s : Scope, ask : host_upkeep::Updat
         Err(e) => { let _ = reply.send(Err((500, e, None))); return }
         Ok(_) => ()
       }
-      self.check(w, s, true, Some(reply))
+      self.check(w, s, true, false, Some(reply))
     }
     PutAuto(on, lang, reply) => {
       let words = config_lang(w, self.data).in_lang(lang)
@@ -26,7 +28,7 @@ fn Updates::asked(self : Updates, w : World, s : Scope, ask : host_upkeep::Updat
         Err(e) => { let _ = reply.send(Err((500, e, None))); return }
         Ok(_) => ()
       }
-      if on { self.check(w, s, true, Some(reply)) } else { let _ = reply.send(Ok(())); self.schedule(w) }
+      if on { self.check(w, s, true, false, Some(reply)) } else { let _ = reply.send(Ok(())); self.schedule(w) }
     }
     PutWait(specs, lang, reply) => {
       let words = config_lang(w, self.data).in_lang(lang)
@@ -41,7 +43,7 @@ fn Updates::asked(self : Updates, w : World, s : Scope, ask : host_upkeep::Updat
       match self.station_note_refusal(words) { Some(e) => { let _ = reply.send(Err(e)); return }; None => () }
       match self.keep_wait(w, wait) {
         Err(e) => { let _ = reply.send(Err((500, e, None))) }
-        Ok(true) => self.check(w, s, true, Some(reply))
+        Ok(true) => self.check(w, s, true, false, Some(reply))
         Ok(false) => { let _ = reply.send(Ok(())); self.schedule(w) }
       }
     }
@@ -57,8 +59,14 @@ fn Updates::asked(self : Updates, w : World, s : Scope, ask : host_upkeep::Updat
       let words = config_lang(w, self.data).in_lang(lang)
       let _ = reply.send(self.uninstall(w, s, id, words))
     }
+    CancelRuntime(id, lang, reply) => {
+      let words = config_lang(w, self.data).in_lang(lang)
+      self.cancel_held(id)
+      let _ = reply.send(self.cancel_runtime(w, id, words))
+    }
     Hup => self.answer_asks(w, s)
-    ReleaseOut => self.check(w, s, true, None)
+    OldCodex(ask) => self.update_old_codex(w, s, ask)
+    ReleaseOut => self.check(w, s, true, false, None)
     Woken => ()
   }
 }
@@ -75,7 +83,7 @@ fn Updates::station_note_refusal(self : Updates, words : host_upkeep::Words) -> 
 fn Updates::keep_channel(self : Updates, w : World, channel : String) -> Result[Unit, String] {
   if self.channel(w) == channel { return Ok(()) }
   self.save(w, fn(fs : Array[(String, base_codec::Json)]) -> Unit { base_codec::json_obj_set(fs, "updateChannel", base_codec::json_str(channel)) })?
-  io_eprintln(w, "updates: the station's update channel set: " + channel)
+  host_upkeep::station_log_info(w, "updates", "the station's update channel set", [("channel", base_codec::json_str(channel))])
   Ok(())
 }
 
@@ -98,7 +106,7 @@ fn Updates::set_auto(self : Updates, w : World, on : Bool) -> Result[Unit, Strin
         }
       }
     })?
-    io_eprintln(w, "updates: the station's updating by itself set: " + on.to_string())
+    host_upkeep::station_log_info(w, "updates", "the station's updating by itself set", [("on", base_codec::json_bool(on))])
   }
   Ok(())
 }
@@ -125,6 +133,42 @@ fn Updates::keep_wait(self : Updates, w : World, wait : Option[Array[station_cli
   }
 }
 
+fn Updates::begin_runtime_task(self : Updates, kind : String) -> (Int, host_runtime::CancelToken, Option[host_runtime::CancelToken], host_runtime::CancelToken) {
+  let gen = self.bump_runtime_gen_next(kind)
+  let _ = self.runtime_cancel_gen.remove(kind)
+  match self.runtime_cancels.get(kind) {
+    Some(prev) => {
+      let _ = self.runtime_cancels.remove(kind)
+      host_runtime::cancel(prev)
+    }
+    None => ()
+  }
+  let prev_done = self.runtime_done.get(kind)
+  let done = host_runtime::CancelToken::new()
+  self.runtime_done.set(kind, done)
+  let tok = host_runtime::CancelToken::child(self.stop)
+  self.runtime_cancels.set(kind, tok)
+  (gen, tok, prev_done, done)
+}
+
+/// `cancel`: stops an in-flight runtime install/update/repair/uninstall; idle runtimes are idempotent no-ops.
+fn Updates::cancel_runtime(self : Updates, w : World, id : String, words : host_upkeep::Words) -> Result[Unit, (Int, String, Option[String])] {
+  if id == "station" { return Err((400, words.tr("station.updates.cannotCancelStation", []), None)) }
+  if !self.kinds.contains(id) { return Err((400, words.tr("station.updates.noSuchItem", [("id", id)]), None)) }
+  if self.items.get(id).unwrap_or(empty_item()).updating is None { return Ok(()) }
+  let cancel_gen = self.bump_runtime_gen_next(id)
+  self.runtime_cancel_gen.set(id, cancel_gen)
+  match self.runtime_cancels.get(id) {
+    Some(tok) => {
+      let _ = self.runtime_cancels.remove(id)
+      host_runtime::cancel(tok)
+    }
+    None => ()
+  }
+  self.set(w, id, fn(i : Item) -> Unit { i.updating = None; i.progress = None; i.percent = None; i.failed = None; i.done = None })
+  Ok(())
+}
+
 /// `update`: one updated (or a runtime installed), or the station put back to an earlier release; answered once it
 /// started (the station's once its installer's plan was made).
 fn Updates::update(self : Updates, w : World, s : Scope, id : String, to : Option[String], words : host_upkeep::Words, reply : Channel[Result[Unit, (Int, String, Option[String])]]) -> Unit {
@@ -139,7 +183,10 @@ fn Updates::update(self : Updates, w : World, s : Scope, id : String, to : Optio
     match self.runtime_updating() { Some(r) => return refuse("station.updates.runtimeBusy", [("name", kind_name(r))]); None => () }
     match self.update_station(w, s, to, words) {
       Err(e) => { let _ = reply.send(Err(e)) }
-      Ok(_) => self.planning = Some(reply)
+      Ok(_) => {
+        self.clear_backoff(w)
+        self.planning = Some(reply)
+      }
     }
     return
   }
@@ -147,9 +194,9 @@ fn Updates::update(self : Updates, w : World, s : Scope, id : String, to : Optio
     return refuse(if item.installed { "station.updates.stationBusyUpdate" } else { "station.updates.stationBusyInstall" }, [("name", name)])
   }
   let how = match item.how { Some(h) => h; None => return refuse("station.updates.notHere", [("name", name)]) }
-  self.bump_runtime_gen(id)
+  let (gen, task_stop, prev_done, done) = self.begin_runtime_task(id)
   self.set(w, id, fn(i : Item) -> Unit { i.updating = Some(clock_now_ms(w)); i.progress = None; i.percent = None; i.failed = None; i.done = None })
-  self.run_runtime(w, s, id, how, false)
+  self.run_runtime(w, s, id, gen, task_stop, prev_done, done, how, false)
   let _ = reply.send(Ok(()))
 }
 
@@ -169,9 +216,9 @@ fn Updates::uninstall(self : Updates, w : World, s : Scope, id : String, words :
   }
   let turns = running_on(self.data, id)
   if turns > 0 { return refuse("station.updates.uninstallTurns", [("name", name), ("count", turns.to_string()), ("n", turns.to_string())]) }
-  self.bump_runtime_gen(id)
+  let (gen, task_stop, prev_done, done) = self.begin_runtime_task(id)
   self.set(w, id, fn(i : Item) -> Unit { i.updating = Some(clock_now_ms(w)); i.progress = Some(said("station.updates.uninstalling", [])); i.percent = None; i.failed = None; i.done = None })
-  self.run_runtime(w, s, id, how, true)
+  self.run_runtime(w, s, id, gen, task_stop, prev_done, done, how, true)
   Ok(())
 }
 
@@ -182,56 +229,93 @@ fn Updates::repair_codex(self : Updates, w : World, s : Scope, words : host_upke
   if item.updating is Some(_) { return Err((400, words.tr("station.updates.alreadyUpdating", [("name", "Codex")]), None)) }
   if self.items.get("station").unwrap_or(empty_item()).updating is Some(_) { return Err((400, words.tr("station.updates.stationBusyUpdate", [("name", "Codex")]), None)) }
   if !item.repairable { return Err((400, words.tr("station.updates.codexRepairUnavailable", []), None)) }
-  let path = path_with_own_nodes(host_upkeep::MachineLogins::new().command_path(w, "codex"), self.data)
+  let path = path_with_own_nodes(self.logins.command_path(w, "codex"), self.data)
   let found = match find_command(path, "codex") { Some(f) => f; None => return Err((400, words.tr("station.updates.codexRepairUnavailable", []), None)) }
-  if !can_switch_codex(w, found) || !codex_needs_repair(w, self.stop, found) { return Err((400, words.tr("station.updates.codexRepairUnavailable", []), None)) }
+  if !can_switch_codex(w, found) || codex_missing_host(w, self.stop, found) is None { return Err((400, words.tr("station.updates.codexRepairUnavailable", []), None)) }
   let prefix = self.data + "/runtimes/codex/npm-" + station_sys::random_hex(8).unwrap_or(clock_now_ms(w).to_string())
   let own = own_node_for_app(w, self.data, self.app)
   let plan = match npm_install(path, own, ["install", "-g", "--prefix", prefix, "@openai/codex@latest"], "Codex") {
     Plan::Do(h) => h
     Plan::Unable(k, args) => return Err((400, words.tr(k, args), None))
   }
-  self.bump_runtime_gen("codex")
+  let (gen, task_stop, prev_done, done) = self.begin_runtime_task("codex")
   self.set(w, "codex", fn(i : Item) -> Unit { i.updating = Some(clock_now_ms(w)); i.progress = None; i.percent = None; i.failed = None; i.done = None })
-  self.run_codex_repair(w, s, found, plan, prefix)
+  self.run_codex_repair(w, s, gen, task_stop, prev_done, done, found, plan, prefix)
   Ok(())
 }
 
+/// What was asked in the file `path`, taken by renaming it before it is read, so an ask written meanwhile stays for the
+/// next look; none where nothing was.
+fn take_ask(w : World, path : String) -> Option[Result[String, String]] {
+  if station_sys::lstat_raw(path).is_none() { return None }
+  let claim = path + "." + getpid().to_string()
+  if !fs_rename(w, path, claim) { return None }
+  let asked = fs_read(w, claim)
+  let _ = fs_remove(w, claim)
+  Some(asked)
+}
+
 /// `answerChannelAsk`: `stillfail-station channel` and `replace --wait` asked the running station through run/.
+/// Answered here alone: only the updates read the feed again after a change.
 fn Updates::answer_asks(self : Updates, w : World, s : Scope) -> Unit {
-  let dir = self.data + "/run"
-  match fs_read(w, dir + "/channel-ask") {
-    Ok(asked) => {
-      let _ = fs_remove(w, dir + "/channel-ask")
-      let c = asked.trim()
-      let answer = if c == "stable" || c == "beta" {
-        match self.keep_channel(w, c) {
-          Ok(_) => { self.check(w, s, true, None); "ok " + c }
-          Err(e) => "error " + e
-        }
-      } else { "error " + config_lang(w, self.data).tr("station.cli.unknownChannel", [("channel", c)]) }
-      let _ = station_sys::write_file_atomic(dir + "/channel-answer", (answer + "\n").to_bytes())
-    }
-    Err(_) => ()
+  let run = self.data + "/run/"
+  match take_ask(w, run + station_cli::CHANNEL_ASK) {
+    Some(asked) => self.answer_ask(run + station_cli::CHANNEL_ANSWER, self.channel_asked(w, s, asked))
+    None => ()
   }
-  match fs_read(w, dir + "/" + station_cli::WAIT_ASK) {
-    Ok(asked) => {
-      let _ = fs_remove(w, dir + "/" + station_cli::WAIT_ASK)
-      let answer = match base_codec::json_parse(asked) {
-        Ok(j) => match base_codec::json_get(j, "wait") {
-          Some(Null) => match self.keep_wait(w, None) { Ok(true) => { self.check(w, s, true, None); "ok" }; Ok(false) => "ok"; Err(e) => "error " + e }
-          Some(Arr(items)) => {
-            let parsed : Array[station_cli::WaitCondition] = []
-            let mut bad = false
-            for it in items { match station_cli::parse_wait_condition(it) { Some(c) => parsed.push(c); None => bad = true } }
-            if bad { "error invalid wait condition in wait-ask" } else { match self.keep_wait(w, Some(parsed)) { Ok(true) => { self.check(w, s, true, None); "ok" }; Ok(false) => "ok"; Err(e) => "error " + e } }
-          }
-          _ => "error wait-ask expects { wait: [...] | null }"
-        }
-        Err(e) => "error " + e
-      }
-      let _ = station_sys::write_file_atomic(dir + "/" + station_cli::WAIT_ANSWER, (answer + "\n").to_bytes())
-    }
-    Err(_) => ()
+  match take_ask(w, run + station_cli::WAIT_ASK) {
+    Some(asked) => self.answer_ask(run + station_cli::WAIT_ANSWER, self.wait_asked(w, s, asked))
+    None => ()
   }
+}
+
+fn Updates::answer_ask(self : Updates, path : String, result : Result[String, String]) -> Unit {
+  let _ = self
+  let answer = match result { Ok(said) => said; Err(e) => "error " + e }
+  let _ = station_sys::write_file_atomic(path, (answer + "\n").to_bytes())
+}
+
+fn Updates::channel_asked(self : Updates, w : World, s : Scope, asked : Result[String, String]) -> Result[String, String] {
+  let c = (asked?).trim()
+  if c != "stable" && c != "beta" { return Err(config_lang(w, self.data).tr("station.cli.unknownChannel", [("channel", c)])) }
+  self.keep_channel(w, c)?
+  self.check(w, s, true, false, None)
+  Ok("ok " + c)
+}
+
+fn Updates::wait_asked(self : Updates, w : World, s : Scope, asked : Result[String, String]) -> Result[String, String] {
+  let ask = match base_codec::json_parse(asked?) { Ok(j) => j; Err(e) => return Err(e) }
+  let wait = match base_codec::json_get(ask, "wait") {
+    Some(Null) => None
+    Some(Arr(items)) => {
+      let parsed : Array[station_cli::WaitCondition] = []
+      for it in items { match station_cli::parse_wait_condition(it) { Some(c) => parsed.push(c); None => return Err("invalid wait condition in wait-ask") } }
+      Some(parsed)
+    }
+    _ => return Err("wait-ask expects { wait: [...] | null }")
+  }
+  if self.keep_wait(w, wait)? { self.check(w, s, true, false, None) }
+  Ok("ok")
+}
+
+fn Updates::missing_runtime_gen(self : Updates, kind : String) -> Option[Int] {
+  if kind == "acp" || kind == "mar" || kind == "station" { return None }
+  match self.items.get(kind) {
+    Some(item) if item.installed && item.updating.is_none() => Some(self.runtime_gen.get(kind).unwrap_or(0))
+    _ => None
+  }
+}
+
+fn Updates::missing_runtime(self : Updates, w : World, s : Scope, kind : String) -> Unit {
+  let gen = match self.missing_runtime_gen(kind) { Some(g) => g; None => return }
+  let data = self.data
+  let app = self.app
+  let stop = self.stop
+  let logins = self.logins
+  let works = self.works
+  let door = self.door
+  spawn(self.reads_in(s), fn() -> Unit { host_mesh::loose_thread("updates_runtime_read", fn() -> Unit {
+    let seen = read_runtime(w, stop, logins, data, app, kind)
+    works.put(door, Work::RuntimeRead(kind, gen, seen))
+  }) })
 }

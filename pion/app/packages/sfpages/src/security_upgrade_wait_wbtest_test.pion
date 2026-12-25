@@ -1,0 +1,622 @@
+// White-box tests for `upgrade_wait_dialog` and `upgrade_wait_row_node`:
+// - opening the dialog sends one event-driven `lock.state` call with `refresh: true`
+// - mixed vs all-updatable dialog leads match the rows shown
+// - all wait reasons (`removed`, `unprotected`, `otherLock`, `lockRefused`, `unreachable`, `manualUpdate`, `offline`, `pending`) render one plain-language sentence with no duplicate status labels
+// - inline 加入安全模式 calls `lock.joinStation`, shows busy state, and surfaces errors inline
+// - `removed` rows show neutral 清理 and a non-danger confirm dialog; other rows show neutral 移出 (line 1 for `otherLock`/`lockRefused`, quiet muted secondary action otherwise) and a danger 移出安全模式 confirm dialog; confirm re-validates workspace/row/canRemove/busy, calls `lock.removeStation` only after confirmation, surfaces errors inline, and closes the dialog once the last waited station disappears
+// - async delayed callbacks keep busy and error state isolated per row and mutually excluded from bulk actions
+// - signing admin sees waited stations without `askText`, can clean up/remove blocking entries, and sees no 加入安全模式 button on `unprotected` rows
+// - `audit()` reports 0 faults at 1280x800, 390x844, 320x568, and 320x568 at 1.3x font scale (plus EN/JA at 320x568)
+
+import "codec"
+import "collections"
+import "dmath"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+
+fn uww_s(x : String) -> codec::Json {
+  codec::Json::String(x)
+}
+
+fn uww_o(fs : Array[(String, codec::Json)]) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array(fs))
+}
+
+fn uww_all_state_lines() -> Array[codec::Json] {
+  [
+    uww_o([("text", uww_s("等待 station node-01")), ("of", uww_s("station")), ("station", uww_s("ws1/st-upd")), ("name", uww_s("node-01")), ("online", codec::Json::True), ("canUpdate", codec::Json::True), ("versionText", uww_s("0.1.14900 → 0.1.15180")), ("canAuto", codec::Json::True)]),
+    uww_o([("text", uww_s("等待 station node-02")), ("of", uww_s("station")), ("station", uww_s("ws1/st-rem")), ("name", uww_s("node-02")), ("online", codec::Json::False), ("reason", uww_s("removed")), ("canRemove", codec::Json::True)]),
+    uww_o([("text", uww_s("等待 station node-03")), ("of", uww_s("station")), ("station", uww_s("ws1/st-unp")), ("name", uww_s("node-03")), ("online", codec::Json::True), ("reason", uww_s("unprotected")), ("canProtect", codec::Json::True), ("canRemove", codec::Json::True)]),
+    uww_o([("text", uww_s("等待 station node-04")), ("of", uww_s("station")), ("station", uww_s("ws1/st-oth")), ("name", uww_s("node-04")), ("online", codec::Json::True), ("reason", uww_s("otherLock")), ("canRemove", codec::Json::True)]),
+    uww_o([("text", uww_s("等待 station node-05")), ("of", uww_s("station")), ("station", uww_s("ws1/st-ref")), ("name", uww_s("node-05")), ("online", codec::Json::True), ("reason", uww_s("lockRefused")), ("canRemove", codec::Json::True)]),
+    uww_o([("text", uww_s("等待 station node-06")), ("of", uww_s("station")), ("station", uww_s("ws1/st-man")), ("name", uww_s("node-06")), ("online", codec::Json::True), ("reason", uww_s("manualUpdate")), ("versionText", uww_s("0.1.14900 → 0.1.15180")), ("canRemove", codec::Json::True)]),
+    uww_o([("text", uww_s("等待 station node-07")), ("of", uww_s("station")), ("station", uww_s("ws1/st-pen")), ("name", uww_s("node-07")), ("online", codec::Json::True), ("reason", uww_s("pending"))]),
+    uww_o([("text", uww_s("等待 station node-08")), ("of", uww_s("station")), ("station", uww_s("ws1/st-off")), ("name", uww_s("node-08")), ("online", codec::Json::False), ("reason", uww_s("offline")), ("canRemove", codec::Json::True)]),
+    uww_o([("text", uww_s("等待 station node-09")), ("of", uww_s("station")), ("station", uww_s("ws1/st-unr")), ("name", uww_s("node-09")), ("online", codec::Json::True), ("reason", uww_s("unreachable")), ("canRemove", codec::Json::True)]),
+  ]
+}
+
+test "security_upgrade_wait: open refreshes lock.state, renders plain copy without duplicate status labels, audits cleanly at 1280/390/320 and 320@1.3x" {
+  let cases = [(1280.0, 0, 1.0), (390.0, 2, 1.0), (320.0, 2, 1.0), (320.0, 2, 1.3)]
+  for c in cases {
+    let (w, platform, scale) = c
+    let at = dmath::format_double_shortest(w) + " p" + platform.to_string() + " scale " + dmath::format_double_shortest(scale)
+    let calls : Array[(String, codec::Json)] = []
+    let lines = uww_all_state_lines()
+    let waiting = uww_o([
+      ("titleText", uww_s("升级安全模式")),
+      ("noteText", uww_s("本次升级将安全模式记录改为由云端统一排序的新格式，升级后不会再分叉，成员角色与权限不再错位，离线 station 上线后也会自动追平。所有 station 更新就绪后即可在此一键完成，现有成员、设备与密钥库不受影响。")),
+      ("waitedCount", codec::Json::Number(lines.length().to_double(), Option::None)),
+      ("lines", codec::Json::Array(lines)),
+    ])
+    let t = setting_tester(.Security, w, platform=platform, mode="settings-security-upgrade-station", over=fn(base) {
+      sfbase::Source::{ ..base, call: fn(name, params, done) {
+        if name == "lock.state" {
+          calls.push((name, params))
+          done(Ok(codec::Json::Null))
+        } else {
+          (base.call)(name, params, done)
+        }
+      }, topic_read: fn(name, params) {
+        settings::fixture_followed()
+        let r = (base.topic_read)(name, params)
+        if name != "lock" { return r }
+        match r.value {
+          Some(codec::Json::Object(m)) => {
+            let copy = m.copy()
+            copy.set("upgrade", waiting)
+            sfbase::Topic::{ ..r, value: Some(codec::Json::Object(copy)), version: r.version + 1 }
+          }
+          _ => r
+        }
+      } }
+    })
+    t.set_font_scale(scale)
+    t.run_for(ui::move_most_ms)
+    (match tap_words(t, "还有 9 台 station 未升级") { Ok(v) => v, Err(e) => panic(e.to_string()) })
+    t.run_for(ui::move_most_ms)
+    if !(sf::presenting()) { panic("upgrade wait dialog did not open at " + at) }
+    // Opening the dialog triggers one event-driven lock.state refresh.
+    let refresh_calls = collections::arr_filter(calls, fn(pair) {
+      pair.0 == "lock.state" && settings::text(Some(pair.1), "workspace") == "ws1" && settings::flag(Some(pair.1), "refresh")
+    })
+    if refresh_calls.length() != 1 { panic("expected 1 lock.state refresh on open, got " + refresh_calls.length().to_string() + " at " + at) }
+    for expected in [
+      "以下 9 台 station 就绪后即可开始升级",
+      "node-01", "node-02", "node-03", "node-04", "node-05", "node-06", "node-07", "node-08", "node-09",
+      "已从工作区删除", "清理",
+      "还未加入安全模式", "加入安全模式",
+      "安全配置不一致，需在该机器重置",
+      "同步被拒绝，可移出后重新加入",
+      "暂时连不上，请检查网络",
+      "正在同步状态…",
+      "当前离线，上线后可更新",
+      "移出",
+    ] {
+      if !(drawn_whole(t, expected)) { panic("missing text '" + expected + "' at " + at) }
+    }
+    if !(collections::arr_iter(t.words()).any(fn(x) { x.0.contains("0.1.14900 → 0.1.15180 · 需在该机器手动更新") && x.5 > 0.5 })) {
+      panic("missing manualUpdate version + note at " + at)
+    }
+    for forbidden in [
+      "已移除", "持有其他记录", "连接被拒", "无法连接", "未受保护", "待同步", "移出安全模式",
+    ] {
+      if drawn_whole(t, forbidden) { panic("unexpected old/parrot label '" + forbidden + "' at " + at) }
+    }
+    // `removed`, `otherLock`, and `lockRefused` have primary line-1 actions; only `unprotected`, `manualUpdate`, `offline`, and `unreachable` show secondary `移出` (6 total including line-1 `移出` on `otherLock`/`lockRefused`).
+    let drop_hits = collections::arr_filter(t.all(.Button, label="移出"), fn(_) { true })
+    if drop_hits.length() != 6 { panic("expected 6 移出 buttons (2 primary + 4 secondary, no duplicate on removed/otherLock/lockRefused), got " + drop_hits.length().to_string() + " at " + at) }
+    let faults = t.audit()
+    if !(faults.is_empty()) { panic("audit faults at " + at + ": " + faults.join(" | ")) }
+    sfbase::reset()
+  }
+}
+
+test "security_upgrade_wait: all-updatable rows show update lead and inline join/clean/remove confirmations behave correctly" {
+  let calls : Array[(String, codec::Json)] = []
+  let fail_join = signals::ref_new(true)
+  let fail_remove = signals::ref_new(true)
+  let left = signals::ref_new(3)
+  let upd_line = uww_o([("text", uww_s("等待 station node-01")), ("of", uww_s("station")), ("station", uww_s("ws1/st-upd")), ("name", uww_s("node-01")), ("online", codec::Json::True), ("canUpdate", codec::Json::True), ("versionText", uww_s("0.1.14900 → 0.1.15180")), ("canAuto", codec::Json::True)])
+  let unp_line = uww_o([("text", uww_s("等待 station node-03")), ("of", uww_s("station")), ("station", uww_s("ws1/st-unp")), ("name", uww_s("node-03")), ("online", codec::Json::True), ("reason", uww_s("unprotected")), ("canProtect", codec::Json::True), ("canRemove", codec::Json::True)])
+  let rem_line = uww_o([("text", uww_s("等待 station node-02")), ("of", uww_s("station")), ("station", uww_s("ws1/st-rem")), ("name", uww_s("node-02")), ("online", codec::Json::False), ("reason", uww_s("removed")), ("canRemove", codec::Json::True)])
+  let ready = uww_o([("titleText", uww_s("升级安全模式")), ("lines", codec::Json::Array([])), ("askText", uww_s("升级安全模式"))])
+  let t = setting_tester(.Security, 390.0, platform=2, mode="settings-security-upgrade-station", over=fn(base) {
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      if name == "lock.state" {
+        calls.push((name, params))
+        done(Ok(codec::Json::Null))
+      } else if name == "lock.joinStation" {
+        calls.push((name, params))
+        if fail_join.v {
+          done(Err(uww_o([("message", uww_s("station offline"))])))
+        } else {
+          done(Ok(codec::Json::Null))
+        }
+      } else if name == "lock.removeStation" {
+        calls.push((name, params))
+        if fail_remove.v {
+          done(Err(uww_o([("message", uww_s("signer required"))])))
+        } else {
+          left.v = left.v - 1
+          settings::fixture_changed()
+          done(Ok(codec::Json::Null))
+        }
+      } else {
+        (base.call)(name, params, done)
+      }
+    }, topic_read: fn(name, params) {
+      settings::fixture_followed()
+      let r = (base.topic_read)(name, params)
+      if name != "lock" { return r }
+      match r.value {
+        Some(codec::Json::Object(m)) => {
+          let copy = m.copy()
+          let cur_lines : Array[codec::Json] = match left.v {
+            3 => [unp_line, rem_line, upd_line]
+            2 => [unp_line, upd_line]
+            1 => [upd_line]
+            _ => []
+          }
+          copy.set("upgrade", if left.v > 0 {
+            uww_o([
+              ("titleText", uww_s("升级安全模式")),
+              ("noteText", uww_s("")),
+              ("waitedCount", codec::Json::Number(left.v.to_double(), Option::None)),
+              ("lines", codec::Json::Array(cur_lines)),
+            ])
+          } else {
+            ready
+          })
+          sfbase::Topic::{ ..r, value: Some(codec::Json::Object(copy)), version: r.version + 10 - left.v }
+        }
+        _ => r
+      }
+    } }
+  })
+  t.run_for(ui::move_most_ms)
+  (match tap_words(t, "还有 3 台 station 未升级") { Ok(v) => v, Err(e) => panic(e.to_string()) })
+  t.run_for(ui::move_most_ms)
+  if !(drawn_whole(t, "以下 3 台 station 就绪后即可开始升级")) { panic("expected mixed lead") }
+  // 1) Inline 加入安全模式 calls lock.joinStation and shows error inline.
+  t.click(.Button, label="加入安全模式")
+  t.run_for(ui::move_most_ms)
+  let joins = collections::arr_filter(calls, fn(pair) { pair.0 == "lock.joinStation" })
+  if joins.length() != 1 || settings::text(Some(joins[0].1), "workspace") != "ws1" || settings::text(Some(joins[0].1), "station") != "st-unp" {
+    panic("expected lock.joinStation for ws1/st-unp")
+  }
+  if !(drawn_whole(t, "station offline")) { panic("join error not shown inline") }
+  // 2) `removed` row shows 清理 and opens non-danger confirm; no RPC before confirmation.
+  t.click(.Button, label="清理")
+  t.run_for(ui::move_most_ms)
+  if !(drawn_whole(t, "清理已删除的 station？")) { panic("clean confirm dialog title missing") }
+  if !(drawn_whole(t, "node-02")) { panic("station name missing from clean confirm facts") }
+  if drawn_whole(t, "移出安全模式") { panic("clean confirm must not say 移出安全模式") }
+  let rms0 = collections::arr_filter(calls, fn(pair) { pair.0 == "lock.removeStation" })
+  if rms0.length() != 0 { panic("lock.removeStation called before confirmation") }
+  let confirm_faults = t.audit()
+  if !(confirm_faults.is_empty()) { panic("clean confirm audit faults: " + confirm_faults.join(" | ")) }
+  // Confirm clean -> failure shown inline.
+  tap_nth_words(t, "清理", 1)
+  t.run_for(ui::move_most_ms)
+  let rms1 = collections::arr_filter(calls, fn(pair) { pair.0 == "lock.removeStation" })
+  if rms1.length() != 1 || settings::text(Some(rms1[0].1), "workspace") != "ws1" || settings::text(Some(rms1[0].1), "station") != "st-rem" {
+    panic("expected lock.removeStation for ws1/st-rem")
+  }
+  if !(drawn_whole(t, "signer required")) { panic("remove error not shown inline") }
+  // Confirm clean again -> succeeds, removed row leaves, mixed lead still shown.
+  fail_remove.v = false
+  fail_join.v = false
+  t.click(.Button, label="清理")
+  t.run_for(ui::move_most_ms)
+  tap_nth_words(t, "清理", 1)
+  t.run_for(ui::move_most_ms)
+  // 3) Non-`removed` row shows quiet secondary `移出` and opens danger `移出安全模式` confirm.
+  t.click(.Button, label="移出")
+  t.run_for(ui::move_most_ms)
+  if !(drawn_whole(t, "将此 station 移出安全模式？")) { panic("remove confirm dialog title missing") }
+  if !(drawn_whole(t, "node-03")) { panic("station name missing from remove confirm facts") }
+  let rm_confirm_faults = t.audit()
+  if !(rm_confirm_faults.is_empty()) { panic("remove confirm audit faults: " + rm_confirm_faults.join(" | ")) }
+  t.click(.Button, label="移出安全模式")
+  t.run_for(ui::move_most_ms)
+  // Now only `node-01` (updatable) remains -> lead switches to update wording.
+  if !(drawn_whole(t, "以下 1 台 station 更新后即可开始升级")) { panic("expected all-updatable lead when only updatable rows remain") }
+  sfbase::reset()
+}
+
+test "security_upgrade_wait: last station removed closes dialog automatically" {
+  let left = signals::ref_new(1)
+  let rem_line = uww_o([("text", uww_s("等待 station node-02")), ("of", uww_s("station")), ("station", uww_s("ws1/st-rem")), ("name", uww_s("node-02")), ("online", codec::Json::False), ("reason", uww_s("removed")), ("canRemove", codec::Json::True)])
+  let ready = uww_o([("titleText", uww_s("升级安全模式")), ("lines", codec::Json::Array([])), ("askText", uww_s("升级安全模式"))])
+  let t = setting_tester(.Security, 390.0, platform=2, mode="settings-security-upgrade-station", over=fn(base) {
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      if name == "lock.state" {
+        done(Ok(codec::Json::Null))
+      } else if name == "lock.removeStation" {
+        left.v = 0
+        settings::fixture_changed()
+        done(Ok(codec::Json::Null))
+      } else {
+        (base.call)(name, params, done)
+      }
+    }, topic_read: fn(name, params) {
+      settings::fixture_followed()
+      let r = (base.topic_read)(name, params)
+      if name != "lock" { return r }
+      match r.value {
+        Some(codec::Json::Object(m)) => {
+          let copy = m.copy()
+          copy.set("upgrade", if left.v > 0 {
+            uww_o([
+              ("titleText", uww_s("升级安全模式")),
+              ("noteText", uww_s("")),
+              ("waitedCount", codec::Json::Number(1.0, Option::None)),
+              ("lines", codec::Json::Array([rem_line])),
+            ])
+          } else {
+            ready
+          })
+          sfbase::Topic::{ ..r, value: Some(codec::Json::Object(copy)), version: r.version + 5 - left.v }
+        }
+        _ => r
+      }
+    } }
+  })
+  t.run_for(ui::move_most_ms)
+  (match tap_words(t, "还有 1 台 station 未升级") { Ok(v) => v, Err(e) => panic(e.to_string()) })
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="清理")
+  t.run_for(ui::move_most_ms)
+  tap_nth_words(t, "清理", 1)
+  t.run_for(ui::move_most_ms)
+  if sf::presenting() { panic("dialog remained open after last station removed") }
+  if t.find("还有 1 台 station 未升级") is Some(_) { panic("wait row remained after last station removed") }
+  sfbase::reset()
+}
+
+test "security_upgrade_wait: EN and JA narrow 320x568 audit cleanly with zero faults" {
+  for entry in [
+    ("en", "Can't reach it right now; check the network", "Clean up", "Add to security mode", "Unreachable"),
+    ("ja", "現在接続できません。ネットワークを確認してください", "クリーンアップ", "セキュリティモードに追加", "接続不可"),
+  ] {
+    let (lang, note_label, clean_label, join_label, old_label) = entry
+    sf::set_language(Some(lang))
+    let lines = uww_all_state_lines()
+    let waiting = uww_o([
+      ("titleText", uww_s(sf::t("web-pages.security.returnLinearTitle"))),
+      ("noteText", uww_s("")),
+      ("waitedCount", codec::Json::Number(lines.length().to_double(), Option::None)),
+      ("lines", codec::Json::Array(lines)),
+    ])
+    let t = setting_tester(.Security, 320.0, h=568.0, platform=2, mode="settings-security-upgrade-station", over=fn(base) {
+      sfbase::Source::{ ..base, call: fn(name, params, done) {
+        if name == "lock.state" {
+          done(Ok(codec::Json::Null))
+        } else {
+          (base.call)(name, params, done)
+        }
+      }, topic_read: fn(name, params) {
+        settings::fixture_followed()
+        let r = (base.topic_read)(name, params)
+        if name != "lock" { return r }
+        match r.value {
+          Some(codec::Json::Object(m)) => {
+            let copy = m.copy()
+            copy.set("upgrade", waiting)
+            sfbase::Topic::{ ..r, value: Some(codec::Json::Object(copy)), version: r.version + 1 }
+          }
+          _ => r
+        }
+      } }
+    })
+    sf::set_language(Some(lang))
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let lead = sf::t("web-pages.security.returnLinearWaitCount", args=[("n", lines.length().to_string())])
+    (match tap_words(t, lead) { Ok(v) => v, Err(e) => panic(lang + ": " + e.to_string()) })
+    t.run_for(ui::move_most_ms)
+    for expected in [note_label, clean_label, join_label] {
+      if !(drawn_whole(t, expected)) {
+        let seen = collections::arr_map(t.words(), fn(x) { "'" + x.0 + "'@" + dmath::format_double_shortest(x.2) + "(" + dmath::format_double_shortest(x.5) + ")" }).join(", ")
+        panic(lang + ": missing text " + expected + " seen=[" + seen + "]")
+      }
+    }
+    if drawn_whole(t, old_label) { panic(lang + ": unexpected old label " + old_label) }
+    let faults = t.audit()
+    if !(faults.is_empty()) { panic(lang + " 320x568 audit faults: " + faults.join(" | ")) }
+    sfbase::reset()
+  }
+  sf::set_language(Option::None)
+}
+
+test "security_upgrade_wait: delayed callback keeps busy and error isolated per row and blocks bulk action" {
+  let calls : Array[(String, codec::Json)] = []
+  let pending_join : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let upd_line = uww_o([("text", uww_s("等待 station node-01")), ("of", uww_s("station")), ("station", uww_s("ws1/st-upd")), ("name", uww_s("node-01")), ("online", codec::Json::True), ("canUpdate", codec::Json::True), ("canAuto", codec::Json::True), ("versionText", uww_s("0.1.14900 → 0.1.15180")), ("canRemove", codec::Json::True)])
+  let unp_line = uww_o([("text", uww_s("等待 station node-03")), ("of", uww_s("station")), ("station", uww_s("ws1/st-unp")), ("name", uww_s("node-03")), ("online", codec::Json::True), ("reason", uww_s("unprotected")), ("canProtect", codec::Json::True), ("canRemove", codec::Json::True)])
+  let rem_line = uww_o([("text", uww_s("等待 station node-02")), ("of", uww_s("station")), ("station", uww_s("ws1/st-rem")), ("name", uww_s("node-02")), ("online", codec::Json::False), ("reason", uww_s("removed")), ("canRemove", codec::Json::True)])
+  let pending_rem : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let t = setting_tester(.Security, 390.0, platform=2, mode="settings-security-upgrade-station", over=fn(base) {
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      if name == "lock.state" {
+        done(Ok(codec::Json::Null))
+      } else if name == "lock.joinStation" {
+        calls.push((name, params))
+        pending_join.push(done)
+      } else if name == "lock.removeStation" {
+        calls.push((name, params))
+        pending_rem.push(done)
+      } else if name == "software.update" || name == "software.auto" {
+        calls.push((name, params))
+        done(Ok(codec::Json::Null))
+      } else {
+        (base.call)(name, params, done)
+      }
+    }, topic_read: fn(name, params) {
+      settings::fixture_followed()
+      let r = (base.topic_read)(name, params)
+      if name != "lock" { return r }
+      match r.value {
+        Some(codec::Json::Object(m)) => {
+          let copy = m.copy()
+          copy.set("upgrade", uww_o([
+            ("titleText", uww_s("升级安全模式")),
+            ("noteText", uww_s("")),
+            ("waitedCount", codec::Json::Number(3.0, Option::None)),
+            ("lines", codec::Json::Array([upd_line, unp_line, rem_line])),
+          ]))
+          sfbase::Topic::{ ..r, value: Some(codec::Json::Object(copy)), version: r.version + 1 }
+        }
+        _ => r
+      }
+    } }
+  })
+  t.run_for(ui::move_most_ms)
+  (match tap_words(t, "还有 3 台 station 未升级") { Ok(v) => v, Err(e) => panic(e.to_string()) })
+  t.run_for(ui::move_most_ms)
+  // Start delayed remove on node-01 (index 0) and verify bulk update skips it.
+  tap_nth_words(t, "移出", 0)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="移出安全模式")
+  t.run_for(ui::move_most_ms)
+  if pending_rem.length() != 1 { panic("expected 1 delayed removeStation call") }
+  t.click(.Button, label="全部更新")
+  t.run_for(ui::move_most_ms)
+  let upds = collections::arr_filter(calls, fn(pair) { pair.0 == "software.update" })
+  if !upds.is_empty() { panic("全部更新 must skip station with removeStation in flight") }
+  // Start delayed join on node-03 while node-01 remove is still pending (row isolation).
+  t.click(.Button, label="加入安全模式")
+  t.run_for(ui::move_most_ms)
+  if pending_join.length() != 1 { panic("expected 1 delayed joinStation call") }
+  // Resolve node-03 join with error; verify error appears once (only on node-03).
+  (pending_join[0])(Err(uww_o([("message", uww_s("node-03 join failed"))])))
+  t.run_for(ui::move_most_ms)
+  let err_hits = collections::arr_filter(t.words(), fn(x) { x.0 == "node-03 join failed" && x.5 > 0.5 })
+  if err_hits.length() != 1 { panic("expected error isolated to 1 row, got " + err_hits.length().to_string()) }
+  (pending_rem[0])(Ok(codec::Json::Null))
+  t.run_for(ui::move_most_ms)
+  sfbase::reset()
+}
+
+test "security_upgrade_wait: confirm cancels lock.removeStation when row vanishes, loses canRemove, or workspace changes" {
+  let ws_sig = signals::signal("ws1")
+  let rem_mode = signals::signal(0) // 0=removable, 1=disappeared, 2=canRemove false
+  let calls : Array[(String, codec::Json)] = []
+  let other_line = uww_o([("text", uww_s("等待 station node-07")), ("of", uww_s("station")), ("station", uww_s("ws1/st-pen")), ("name", uww_s("node-07")), ("online", codec::Json::True), ("reason", uww_s("pending"))])
+  let rem_line_on = uww_o([("text", uww_s("等待 station node-02")), ("of", uww_s("station")), ("station", uww_s("ws1/st-rem")), ("name", uww_s("node-02")), ("online", codec::Json::False), ("reason", uww_s("removed")), ("canRemove", codec::Json::True)])
+  let rem_line_off = uww_o([("text", uww_s("等待 station node-02")), ("of", uww_s("station")), ("station", uww_s("ws1/st-rem")), ("name", uww_s("node-02")), ("online", codec::Json::False), ("reason", uww_s("removed"))])
+  let core_opt : Array[Option[settings::Core]] = [None]
+  let make_lock = fn() -> Option[codec::Json] {
+    let lines = match rem_mode.get() {
+      0 => [rem_line_on, other_line]
+      1 => [other_line]
+      _ => [rem_line_off, other_line]
+    }
+    Some(uww_o([
+      ("upgrade", uww_o([
+        ("titleText", uww_s("升级安全模式")),
+        ("noteText", uww_s("")),
+        ("waitedCount", codec::Json::Number(lines.length().to_double(), Option::None)),
+        ("lines", codec::Json::Array(lines)),
+      ])),
+    ]))
+  }
+  let t = setting_tester(.Security, 390.0, platform=2, mode="settings-security-upgrade-station", over=fn(base) {
+    let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+      if name == "lock.removeStation" { calls.push((name, params)) }
+      done(Ok(codec::Json::Null))
+    } }
+    core_opt[0] = Some(sfbase::settings_core(src, rig_workspace))
+    src
+  })
+  let core = match core_opt[0] { Some(c) => c, None => panic("missing core") }
+  for scenario in [1, 2, 3] {
+    rem_mode.set(0)
+    ws_sig.set("ws1")
+    upgrade_wait_dialog(core, make_lock, ws="ws1", ws_now=fn() { ws_sig.get() })
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="清理")
+    t.run_for(ui::move_most_ms)
+    if scenario == 1 {
+      rem_mode.set(1)
+    } else if scenario == 2 {
+      rem_mode.set(2)
+    } else {
+      ws_sig.set("ws2")
+    }
+    t.run_for(ui::move_most_ms)
+    tap_nth_words(t, "清理", if scenario == 3 { 1 } else { 0 })
+    t.run_for(ui::move_most_ms)
+    if !calls.is_empty() { panic("scenario " + scenario.to_string() + ": stale confirm must not call lock.removeStation") }
+    if sf::presenting() {
+      sf::close_all_presented()
+      t.run_for(ui::move_most_ms)
+    }
+  }
+  sfbase::reset()
+}
+
+test "security_upgrade_wait: signing admin sees waited stations without askText and can clean up blocking entry" {
+  let calls : Array[(String, codec::Json)] = []
+  let left = signals::ref_new(1)
+  let rem_line = uww_o([("text", uww_s("等待 station node-02")), ("of", uww_s("station")), ("station", uww_s("ws1/st-rem")), ("name", uww_s("node-02")), ("online", codec::Json::False), ("reason", uww_s("removed")), ("canRemove", codec::Json::True)])
+  let t = setting_tester(.Security, 390.0, platform=2, mode="settings-security-upgrade-station", over=fn(base) {
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      if name == "lock.state" {
+        calls.push((name, params))
+        done(Ok(codec::Json::Null))
+      } else if name == "lock.removeStation" {
+        calls.push((name, params))
+        left.v = 0
+        settings::fixture_changed()
+        done(Ok(codec::Json::Null))
+      } else {
+        (base.call)(name, params, done)
+      }
+    }, topic_read: fn(name, params) {
+      settings::fixture_followed()
+      let r = (base.topic_read)(name, params)
+      if name != "lock" { return r }
+      match r.value {
+        Some(codec::Json::Object(m)) => {
+          let copy = m.copy()
+          copy.set("role", uww_s("admin"))
+          copy.set("owner", codec::Json::False)
+          if left.v > 0 {
+            copy.set("upgrade", uww_o([
+              ("titleText", uww_s("升级安全模式")),
+              ("noteText", uww_s("")),
+              ("waitedCount", codec::Json::Number(1.0, Option::None)),
+              ("lines", codec::Json::Array([rem_line])),
+            ]))
+          } else {
+            copy.remove("upgrade")
+          }
+          sfbase::Topic::{ ..r, value: Some(codec::Json::Object(copy)), version: r.version + 5 - left.v }
+        }
+        _ => r
+      }
+    } }
+  })
+  t.run_for(ui::move_most_ms)
+  (match tap_words(t, "还有 1 台 station 未升级") { Ok(v) => v, Err(e) => panic(e.to_string()) })
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="清理")
+  t.run_for(ui::move_most_ms)
+  tap_nth_words(t, "清理", 1)
+  t.run_for(ui::move_most_ms)
+  let rms = collections::arr_filter(calls, fn(pair) { pair.0 == "lock.removeStation" })
+  if rms.length() != 1 { panic("admin removeStation call expected") }
+  if sf::presenting() { panic("admin dialog should auto-close when waitedCount reaches 0") }
+  if t.find("还有 1 台 station 未升级") is Some(_) { panic("admin wait row should disappear when empty") }
+  sfbase::reset()
+}
+
+test "security_upgrade_wait: signing admin unprotected row hides join button and shows admin note with quiet remove" {
+  let unp_admin_line = uww_o([("text", uww_s("等待 station node-03")), ("of", uww_s("station")), ("station", uww_s("ws1/st-unp")), ("name", uww_s("node-03")), ("online", codec::Json::True), ("reason", uww_s("unprotected")), ("canRemove", codec::Json::True)])
+  let t = setting_tester(.Security, 390.0, platform=2, mode="settings-security-upgrade-station", over=fn(base) {
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      if name == "lock.state" {
+        done(Ok(codec::Json::Null))
+      } else {
+        (base.call)(name, params, done)
+      }
+    }, topic_read: fn(name, params) {
+      settings::fixture_followed()
+      let r = (base.topic_read)(name, params)
+      if name != "lock" { return r }
+      match r.value {
+        Some(codec::Json::Object(m)) => {
+          let copy = m.copy()
+          copy.set("role", uww_s("admin"))
+          copy.set("owner", codec::Json::False)
+          copy.set("upgrade", uww_o([
+            ("titleText", uww_s("升级安全模式")),
+            ("noteText", uww_s("")),
+            ("waitedCount", codec::Json::Number(1.0, Option::None)),
+            ("lines", codec::Json::Array([unp_admin_line])),
+          ]))
+          sfbase::Topic::{ ..r, value: Some(codec::Json::Object(copy)), version: r.version + 1 }
+        }
+        _ => r
+      }
+    } }
+  })
+  t.run_for(ui::move_most_ms)
+  (match tap_words(t, "还有 1 台 station 未升级") { Ok(v) => v, Err(e) => panic(e.to_string()) })
+  t.run_for(ui::move_most_ms)
+  if !(drawn_whole(t, "还未加入安全模式，请所有者操作")) { panic("expected admin unprotected note") }
+  if !(drawn_whole(t, "移出")) { panic("expected quiet 移出 action for admin unprotected row") }
+  if drawn_whole(t, "加入安全模式") { panic("admin unprotected row must not show 加入安全模式 button") }
+  if drawn_whole(t, "未受保护") { panic("admin unprotected row must not show old parrot status label") }
+  let faults = t.audit()
+  if !(faults.is_empty()) { panic("admin unprotected 390 audit faults: " + faults.join(" | ")) }
+  sfbase::reset()
+}
+
+test "security_upgrade_wait: stale clean confirm aborts when row turns offline with canRemove, and truncated waitedCount uses mixed lead" {
+  let rem_mode = signals::signal(0) // 0=removed, 1=offline (same address, canRemove=true)
+  let calls : Array[(String, codec::Json)] = []
+  let rem_line = uww_o([("text", uww_s("等待 station node-02")), ("of", uww_s("station")), ("station", uww_s("ws1/st-rem")), ("name", uww_s("node-02")), ("online", codec::Json::False), ("reason", uww_s("removed")), ("canRemove", codec::Json::True)])
+  let offline_line = uww_o([("text", uww_s("等待 station node-02")), ("of", uww_s("station")), ("station", uww_s("ws1/st-rem")), ("name", uww_s("node-02")), ("online", codec::Json::False), ("reason", uww_s("offline")), ("canRemove", codec::Json::True)])
+  let core_opt : Array[Option[settings::Core]] = [None]
+  let make_lock = fn() -> Option[codec::Json] {
+    let lines = if rem_mode.get() == 0 { [rem_line] } else { [offline_line] }
+    Some(uww_o([
+      ("upgrade", uww_o([
+        ("titleText", uww_s("升级安全模式")),
+        ("noteText", uww_s("")),
+        ("waitedCount", codec::Json::Number(1.0, Option::None)),
+        ("lines", codec::Json::Array(lines)),
+      ])),
+    ]))
+  }
+  let t = setting_tester(.Security, 390.0, platform=2, mode="settings-security-upgrade-station", over=fn(base) {
+    let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+      if name == "lock.removeStation" { calls.push((name, params)) }
+      done(Ok(codec::Json::Null))
+    } }
+    core_opt[0] = Some(sfbase::settings_core(src, rig_workspace))
+    src
+  })
+  let core = match core_opt[0] { Some(c) => c, None => panic("missing core") }
+  // 1) Open non-danger 清理 confirm while reason=="removed", switch same address to reason=="offline" with canRemove=true.
+  upgrade_wait_dialog(core, make_lock, ws="ws1", ws_now=fn() { "ws1" })
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="清理")
+  t.run_for(ui::move_most_ms)
+  if !(drawn_whole(t, "清理已删除的 station？")) { panic("expected clean confirm dialog") }
+  rem_mode.set(1)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="清理")
+  t.run_for(ui::move_most_ms)
+  if !calls.is_empty() { panic("stale clean confirm must not call lock.removeStation after reason changed to offline") }
+  // Re-open action from the updated offline row -> must open danger confirm dialog.
+  t.click(.Button, label="移出")
+  t.run_for(ui::move_most_ms)
+  if !(drawn_whole(t, "将此 station 移出安全模式？")) { panic("expected danger remove confirm title after row turned offline") }
+  if !(drawn_whole(t, "移出安全模式")) { panic("expected danger remove confirm action") }
+  sf::close_all_presented()
+  t.run_for(ui::move_most_ms)
+  // 2) Truncated waitedCount (65 > 1 updatable row listed) must keep mixed lead.
+  let upd_line = uww_o([("text", uww_s("等待 station node-01")), ("of", uww_s("station")), ("station", uww_s("ws1/st-upd")), ("name", uww_s("node-01")), ("online", codec::Json::True), ("canUpdate", codec::Json::True), ("versionText", uww_s("0.1.14900 → 0.1.15180"))])
+  let truncated_lock = fn() -> Option[codec::Json] {
+    Some(uww_o([
+      ("upgrade", uww_o([
+        ("titleText", uww_s("升级安全模式")),
+        ("noteText", uww_s("")),
+        ("waitedCount", codec::Json::Number(65.0, Option::None)),
+        ("lines", codec::Json::Array([upd_line])),
+      ])),
+    ]))
+  }
+  upgrade_wait_dialog(core, truncated_lock, ws="ws1", ws_now=fn() { "ws1" })
+  t.run_for(ui::move_most_ms)
+  if !(drawn_whole(t, "以下 65 台 station 就绪后即可开始升级")) { panic("expected mixed lead when waitedCount=65 exceeds listed rows") }
+  if drawn_whole(t, "以下 65 台 station 更新后即可开始升级") { panic("truncated waitedCount must not show all-updatable lead") }
+  sfbase::reset()
+}

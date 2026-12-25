@@ -1,0 +1,499 @@
+// `longJobs` on real SQLite: only the jobs and terminals its view may show have their chats read (none for the bell's
+// young jobs, watches and queued ones, nor ended or young terminals), what it shows and its next moment as every one
+// held makes them, and a subscription that read no chat is not made again as chats commit, nor one of a workspace whose
+// chats did not change.
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_ffi"
+import "sqlite_shell"
+import "store"
+
+let LJF_HR : Int64 = 3600000L
+
+fn ljf_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("long jobs filter: " + msg)
+  }
+}
+
+fn ljf_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("ljf bad json: " + e + " in " + s)
+  }
+}
+
+/// Workspace `ws`'s roster: its `stations` stations up (`st<first>`.., named `S<i>`), Lin (the viewer) and Bo.
+fn ljf_workspace(core : ClientCore, ws : String, first : Int, stations : Int) -> Unit {
+  let sts : Array[String] = []
+  for i in first..<(first + stations) {
+    sts.push("{\"id\":\"st" + i.to_string() + "\",\"name\":\"S" + i.to_string() + "\",\"online\":true}")
+  }
+  let doc = "{\"id\":\"" + ws + "\",\"role\":\"owner\",\"members\":[{\"sub\":\"u-alice\",\"email\":\"lin@example.com\",\"name\":\"Lin\"},{\"sub\":\"u-bo\",\"email\":\"bo@example.com\",\"name\":\"Bo\"}],\"stations\":[" + sts.join(",") + "]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(ws), base_codec::json_str(doc), base_codec::json_int64(core.rt.now())])
+  for i in first..<(first + stations) {
+    let addr = ws + "/st" + i.to_string()
+    let _ = core.db.run(sql_station_overview_upsert(), params=[
+      base_codec::json_str(addr),
+      base_codec::json_str("{\"id\":\"st" + i.to_string() + "\",\"name\":\"S" + i.to_string() + "\",\"online\":true}"),
+    ])
+  }
+}
+
+/// Immutable template DB holding 25 stations × 120 chats (`ljf_chats`), cloned per test via
+/// `backup_from` so every test keeps full DB isolation without repeating 18,000 individual INSERTs.
+let LJF_FIXTURE_25_IMAGE : Array[sqlite_ffi::Db] = []
+
+fn ljf_ensure_fixture_25_image() -> sqlite_ffi::Db {
+  if LJF_FIXTURE_25_IMAGE.length() == 0 {
+    let builder = sqlite_shell::SqliteShell::new(effect::Runtime::new(), install_waiting=false)
+    seed_empty_account(builder, ":memory:")
+    let h = match store::open_account_db(builder.sh, ":memory:") {
+      sql::SqlResult::Ok(h) => h
+      sql::SqlResult::Err(e) => panic("ljf image open: " + e.message)
+    }
+    let _ = h.db.exec("BEGIN")
+    for i in 0..<25 {
+      let addr = ch_st("st" + i.to_string())
+      let tag = i.to_string()
+      for k in 0..<120 {
+        let s = tag + "-" + k.to_string()
+        match h.db.run(
+          "INSERT INTO chat (station, id, archived, ord, session, title, last_active, mine, json, hidden, led, archived_mark, agents_json, made) VALUES (?, ?, 0, ?, ?, ?, 100, ?, ?, 0, 0, 0, ?, 8)",
+          params=[
+            base_codec::json_str(addr), base_codec::json_str("c" + s), base_codec::json_int(k), base_codec::json_str("s" + s),
+            base_codec::json_str("T" + s), base_codec::json_int(k % 2),
+            base_codec::json_str("{\"id\":\"c" + s + "\",\"agents\":[{\"key\":\"ag" + s + "\"}]}"),
+            base_codec::json_str("[\"ag" + s + "\"]"),
+          ],
+        ) {
+          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Err(e) => panic("ljf image chat: " + e.message)
+        }
+      }
+    }
+    let _ = h.db.exec("COMMIT")
+    let src = match builder.db_of(h.db.id) { Some(d) => d; None => panic("no ljf image db") }
+    let image = match builder.open_beside(":memory:") { Ok(d) => d; Err(e) => panic(e) }
+    match image.backup_from(src) { Ok(_) => (); Err(e) => panic(e.message) }
+    h.db.close()
+    builder.dispose()
+    LJF_FIXTURE_25_IMAGE.push(image)
+  }
+  LJF_FIXTURE_25_IMAGE[0]
+}
+
+/// A core on real SQLite viewing `CH_WS`'s `stations` stations up (`st0` its own), and `CH_WS_B`'s `b_stations`
+/// (`st100`..).
+fn ljf_core(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String, stations : Int, b_stations : Int = 0, prefill_25_chats : Bool = false) -> ClientCore {
+  if prefill_25_chats {
+    let dst = match sh.open_beside(name) { Ok(d) => d; Err(e) => panic(e) }
+    match dst.backup_from(ljf_ensure_fixture_25_image()) { Ok(_) => (); Err(e) => panic(e.message) }
+    let _ = dst.close()
+  } else {
+    seed_empty_account(sh, name)
+  }
+  let db = match store::open_account_db(sh.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("ljf open: " + e.message)
+  }
+  let core = ClientCore::new(CH_WS, ch_st("st0"), rt, db, ChStation::new().transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  let _ = core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(CH_WS, "Core", "owner"), (CH_WS_B, "Beta", "owner")]), req_seq=1L)
+  core.set_viewer("lin@example.com", sub="u-alice", role="owner")
+  ljf_workspace(core, CH_WS, 0, stations)
+  if b_stations > 0 {
+    ljf_workspace(core, CH_WS_B, 100, b_stations)
+  }
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { rt.now() })
+  core.set_online(true)
+  for i in 1..<stations {
+    core.attach_station_transport(ch_st("st" + i.to_string()), ChStation::new().transport(), workspace=CH_WS)
+  }
+  for i in 100..<(100 + b_stations) {
+    core.attach_station_transport(CH_WS_B + "/st" + i.to_string(), ChStation::new().transport(), workspace=CH_WS_B)
+  }
+  core
+}
+
+/// Station `addr`'s jobs, as its `/jobs` answered them.
+fn ljf_jobs(core : ClientCore, addr : String, jobs : Array[base_codec::Json]) -> Unit {
+  let ev = if addr == core.station {
+    core.events
+  } else {
+    match core.extra_events.get(addr) {
+      Some(e) => e
+      None => panic("ljf: no events of " + addr)
+    }
+  }
+  ev.authoritative_jobs_by_id.clear()
+  ev.authoritative_jobs_order.clear()
+  for j in jobs {
+    let id = present::cj_string(j, "id").unwrap_or("")
+    ev.authoritative_jobs_by_id.set(id, j)
+    ev.authoritative_jobs_order.push(id)
+  }
+  ev.authoritative_jobs_loaded = true
+}
+
+fn ljf_job(id : String, session : String, started : Int64, watch : Bool = false, queued : Bool = false) -> base_codec::Json {
+  ljf_parse(
+    "{\"id\":\"" + id + "\",\"session\":\"" + session + "\",\"name\":\"" + id + "\",\"state\":\"running\",\"port\":null,\"startedAt\":" +
+    started.to_string() + ",\"watch\":" + (if watch { "true" } else { "false" }) + (if queued { ",\"queued\":true" } else { "" }) + "}",
+  )
+}
+
+fn ljf_terminal(id : String, chat : String, at : Int64, ended : Bool, by : String) -> String {
+  "{\"id\":\"" + id + "\",\"chat\":\"" + chat + "\",\"by\":\"" + by + "\",\"cwd\":\"/work\",\"at\":" + at.to_string() + ",\"looking\":[]" +
+  (if ended { ",\"ended\":true" } else { "" }) + "}"
+}
+
+fn ljf_terminals(core : ClientCore, addr : String, items : Array[String]) -> Unit {
+  core.station_memory_told(addr, "terminals", ljf_parse("{\"open\":true,\"known\":true,\"outdated\":false,\"terminals\":[" + items.join(",") + "]}"))
+}
+
+/// Station `addr`'s chats `c<tag>-<k>`, each of session `s<tag>-<k>` and agent `ag<tag>-<k>`, titled `T<tag>-<k>`,
+/// the viewer's own where `k` is odd.
+fn ljf_chats(core : ClientCore, addr : String, tag : String, n : Int) -> Unit {
+  let _ = core.db.exec("BEGIN")
+  for k in 0..<n {
+    let s = tag + "-" + k.to_string()
+    match core.db.run(
+      "INSERT INTO chat (station, id, archived, ord, session, title, last_active, mine, json) VALUES (?, ?, 0, ?, ?, ?, 100, ?, ?)",
+      params=[
+        base_codec::json_str(addr), base_codec::json_str("c" + s), base_codec::json_int(k), base_codec::json_str("s" + s),
+        base_codec::json_str("T" + s), base_codec::json_int(k % 2),
+        base_codec::json_str("{\"id\":\"c" + s + "\",\"agents\":[{\"key\":\"ag" + s + "\"}]}"),
+      ],
+    ) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic("ljf chat: " + e.message)
+    }
+  }
+  let _ = core.db.exec("COMMIT")
+}
+
+/// The bell's young jobs of station `i`: 120, a third watches and a third queued (both begun two hours ago), the rest
+/// running for under an hour (the first reaching it `3 + i` seconds from now); its 20 terminals, half ended two hours
+/// ago, half opened under an hour ago.
+fn ljf_young(core : ClientCore, i : Int, now : Int64) -> Unit {
+  let addr = ch_st("st" + i.to_string())
+  let tag = i.to_string()
+  let jobs : Array[base_codec::Json] = []
+  for k in 0..<120 {
+    let id = "j" + tag + "-" + k.to_string()
+    let sess = "s" + tag + "-" + k.to_string()
+    if k % 3 == 0 {
+      jobs.push(ljf_job(id, sess, now - 2L * LJF_HR, watch=true))
+    } else if k % 3 == 1 {
+      jobs.push(ljf_job(id, sess, now - 2L * LJF_HR, queued=true))
+    } else {
+      jobs.push(ljf_job(id, sess, now - LJF_HR + 1000L * (k + 1 + i).to_int64()))
+    }
+  }
+  ljf_jobs(core, addr, jobs)
+  let tms : Array[String] = []
+  for k in 0..<20 {
+    let id = "t" + tag + "-" + k.to_string()
+    let chat = "c" + tag + "-" + k.to_string()
+    if k < 10 {
+      tms.push(ljf_terminal(id, chat, now - 2L * LJF_HR, true, "Lin"))
+    } else {
+      tms.push(ljf_terminal(id, chat, now - LJF_HR + 60000L + 1000L * k.to_int64(), false, "Lin"))
+    }
+  }
+  ljf_terminals(core, addr, tms)
+}
+
+fn ljf_without(jobs : Array[base_codec::Json], id : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for j in jobs {
+    if present::cj_string(j, "id") != Some(id) {
+      out.push(j)
+    }
+  }
+  out
+}
+
+fn ljf_named_reads(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
+  jcm_named_reads(sh, from) + jcm_agent_reads(sh, from)
+}
+
+/// The active `longJobs` subscription of workspace `ws` (`every` apart).
+fn ljf_topic(core : ClientCore, ws : String, every : Bool = false) -> protocol::Topic {
+  for t in core.all_active_topics() {
+    if t.name == "longJobs" && topic_text(t, "scope") == ws && (t.param("every") is Some(base_codec::Json::Bool(true))) == every {
+      return t
+    }
+  }
+  panic("ljf: no longJobs subscription of " + ws)
+}
+
+fn ljf_value(core : ClientCore, id : Int, ws : String, every : Bool = false) -> String {
+  let wire = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"longJobs\",\"scope\":\"" + ws + "\"" + (if every { ",\"every\":true" } else { "" }) + "}}"
+  match core.handle_wire(wire) {
+    Some((txt, _)) =>
+    match base_codec::json_get(ljf_parse(txt), "value") {
+      Some(v) => base_codec::json_stringify(v)
+      None => panic("ljf: no value: " + txt)
+    }
+    None => panic("ljf: no answer")
+  }
+}
+
+fn ljf_reads_chat(core : ClientCore, ws : String, every : Bool = false) -> Option[Bool] {
+  core.station_usage.long_jobs_reads_chat.get(protocol::topic_key(ljf_topic(core, ws, every=every)))
+}
+
+/// What `chat_tally_refresh` of `t` makes again of the active `longJobs` subscriptions: whether it names the topic, and
+/// how many it lets through.
+fn ljf_refreshed(core : ClientCore, t : ChatTally) -> (Bool, Int) {
+  let topics = core.all_active_topics()
+  let mut named = false
+  let mut n = 0
+  for told in core.chat_tally_refresh(t, [], false, false) {
+    match told {
+      ChatRefresh::Topic(name, only) =>
+      if name == "longJobs" {
+        named = true
+        for tp in topics {
+          if tp.name == "longJobs" && only(tp) {
+            n += 1
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  (named, n)
+}
+
+fn ljf_commit(ws : String, all_dirty : Bool) -> ChatTally {
+  let t = ChatTally::new()
+  t.commit = true
+  t.chats = true
+  t.all_dirty = all_dirty
+  if ws.length() > 0 {
+    t.scopes.push(ChatsChangedScope::{
+      canon_st: ws + "/st0",
+      st_ws: ws,
+      all_dirty: false,
+      has_unfound_ids: false,
+      batch_threads: Map::new(),
+      batch_sessions: Map::new(),
+      row_ids: None,
+      drawn_pages: Map::new(),
+      drawn_seq: -1L,
+      known_sessions: None,
+    })
+  }
+  t
+}
+
+/// The fixture: 25 stations of young jobs and terminals and 120 chats each (already cloned when `chats_prefilled`);
+/// `long`: two jobs of an hour or more (one run from another station's chat) and a terminal open two hours, of another
+/// member, in their places.
+fn ljf_fixture(core : ClientCore, now : Int64, young : Bool, long : Bool, chats_prefilled : Bool = false) -> Unit {
+  for i in 0..<25 {
+    if !chats_prefilled {
+      ljf_chats(core, ch_st("st" + i.to_string()), i.to_string(), 120)
+    }
+    if young {
+      ljf_young(core, i, now)
+    } else {
+      ljf_jobs(core, ch_st("st" + i.to_string()), [])
+      ljf_terminals(core, ch_st("st" + i.to_string()), [])
+    }
+  }
+  if long {
+    let jobs0 = if young { core.events.authoritative_jobs_snapshot() } else { [] }
+    jobs0.push(ljf_job("long-a", "s0-5", now - 2L * LJF_HR))
+    ljf_jobs(core, ch_st("st0"), jobs0)
+    let jobs1 = match core.extra_events.get(ch_st("st1")) {
+      Some(e) => if young { e.authoritative_jobs_snapshot() } else { [] }
+      None => []
+    }
+    jobs1.push(ljf_job("long-b", "remote:" + CH_WS + ":st0:s0-7", now - 3L * LJF_HR))
+    ljf_jobs(core, ch_st("st1"), jobs1)
+    let tms : Array[String] = []
+    if young {
+      for k in 0..<20 {
+        let id = "t2-" + k.to_string()
+        let chat = "c2-" + k.to_string()
+        tms.push(if k < 10 { ljf_terminal(id, chat, now - 2L * LJF_HR, true, "Lin") } else { ljf_terminal(id, chat, now - LJF_HR + 60000L + 1000L * k.to_int64(), false, "Lin") })
+      }
+    }
+    tms.push(ljf_terminal("long-t", "c2-11", now - 2L * LJF_HR, false, "Bo"))
+    ljf_terminals(core, ch_st("st2"), tms)
+  }
+}
+
+test "long jobs filter: the bell over 25 stations of young jobs, watches, queued jobs and young or ended terminals reads no chat, nor is made again as chats commit" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = ljf_core(rt, sh, "ljf-bell", 25, prefill_25_chats=true)
+  let now = rt.now()
+  ljf_fixture(core, now, true, false, chats_prefilled=true)
+  let from = sh.ran.length()
+  let shown = ljf_value(core, 1, CH_WS)
+  ljf_must(ljf_named_reads(sh, from) == 0, "no chat read for 3,000 young jobs and 500 terminals, got " + ljf_named_reads(sh, from).to_string())
+  ljf_must(core.job_chats_memo.found.length() == 0, "no chat asked")
+  ljf_must(ljf_reads_chat(core, CH_WS) == Some(false), "the bell read no chat")
+  // (its next moment, of every job held: the first young job reaches an hour 3 s from now)
+  ljf_must(core.station_usage.long_jobs_deadlines.get(CH_WS) == Some(now + 3000L), "next moment as every job held says")
+  // (what it shows: as made of none of them)
+  let lean_rt = effect::Runtime::new()
+  lean_rt.advance(1800000000)
+  let lean_sh = sqlite_shell::SqliteShell::new(lean_rt)
+  let lean = ljf_core(lean_rt, lean_sh, "ljf-bell-lean", 25, prefill_25_chats=true)
+  ljf_fixture(lean, now, false, false, chats_prefilled=true)
+  ljf_must(shown == ljf_value(lean, 1, CH_WS), "shown as made of nothing young: " + shown)
+  // (chats committed, one station's or all dirty: not made again)
+  let _ = core.db.run("UPDATE chat SET title = 'Moved' WHERE station = ? AND id = 'c0-5'", params=[base_codec::json_str(ch_st("st0"))])
+  ljf_must(ljf_refreshed(core, ljf_commit(CH_WS, false)).1 == 0, "a station's chats committed make it not again")
+  ljf_must(ljf_refreshed(core, ljf_commit("", true)).1 == 0, "all chats dirty make it not again")
+  // (its next moment comes: the first job of an hour, its chat read as it is made again then)
+  let from_due = sh.ran.length()
+  rt.advance(3000)
+  let due = ljf_value(core, 1, CH_WS)
+  ljf_must(due.contains("j0-2"), "the job come of age shown: " + due)
+  ljf_must(ljf_reads_chat(core, CH_WS) == Some(true), "its chat asked")
+  ljf_must(ljf_named_reads(sh, from_due) > 0, "its chat read")
+  ljf_must(core.job_chats_memo.found.length() == 1, "only its chat asked, got " + core.job_chats_memo.found.length().to_string())
+  sh.dispose()
+  lean_sh.dispose()
+}
+
+test "long jobs filter: two long jobs and a long terminal among the young read only their chats, show as made of them alone, and let go of the chats once they end" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = ljf_core(rt, sh, "ljf-long", 25, prefill_25_chats=true)
+  let now = rt.now()
+  ljf_fixture(core, now, true, true, chats_prefilled=true)
+  let from = sh.ran.length()
+  let shown = ljf_value(core, 1, CH_WS)
+  // (their chats, by job, session and terminal, and the chat one ran from: three keys of 3,544 held; the remote task's
+  // owner key names no chat and is neither read nor kept)
+  ljf_must(core.job_chats_memo.found.length() == 3, "only the long ones' chats asked, got " + core.job_chats_memo.found.length().to_string())
+  ljf_must(jcm_named_reads(sh, from) == 1 && jcm_agent_reads(sh, from) <= 1, "read together")
+  ljf_must(ljf_reads_chat(core, CH_WS) == Some(true), "it read chats")
+  ljf_must(shown.contains("T0-5") && shown.contains("T0-7") && shown.contains("T2-11") && shown.contains("long-t"), "their chats and the terminal shown: " + shown)
+  ljf_must(core.station_usage.long_jobs_deadlines.get(CH_WS) == Some(now + 3000L), "next moment of every job held")
+  let lean_rt = effect::Runtime::new()
+  lean_rt.advance(1800000000)
+  let lean_sh = sqlite_shell::SqliteShell::new(lean_rt)
+  let lean = ljf_core(lean_rt, lean_sh, "ljf-long-lean", 25, prefill_25_chats=true)
+  ljf_fixture(lean, now, false, true, chats_prefilled=true)
+  ljf_must(shown == ljf_value(lean, 1, CH_WS), "shown as made of the long ones alone: " + shown)
+  // (made again from memory, then a station's chats committed: made again)
+  let _ = ljf_value(core, 1, CH_WS)
+  let (named, passed) = ljf_refreshed(core, ljf_commit(CH_WS, false))
+  ljf_must(named && passed == 1, "made again as its chats commit")
+  // (they end: no chat read, not made again however chats commit)
+  ljf_jobs(core, ch_st("st0"), ljf_without(core.events.authoritative_jobs_snapshot(), "long-a"))
+  match core.extra_events.get(ch_st("st1")) {
+    Some(e) => ljf_jobs(core, ch_st("st1"), ljf_without(e.authoritative_jobs_snapshot(), "long-b"))
+    None => ()
+  }
+  ljf_terminals(core, ch_st("st2"), [ljf_terminal("long-t", "c2-11", now - 2L * LJF_HR, true, "Bo")])
+  let ended = ljf_value(core, 1, CH_WS)
+  ljf_must(!ended.contains("long-a") && !ended.contains("long-t"), "ended ones not shown: " + ended)
+  ljf_must(ljf_reads_chat(core, CH_WS) == Some(false), "no chat read once they ended")
+  let (named_after, passed_after) = ljf_refreshed(core, ljf_commit(CH_WS, false))
+  ljf_must(named_after && passed_after == 0, "named as chats commit, made again none")
+  ljf_must(ljf_refreshed(core, ljf_commit("", true)).1 == 0, "nor as all chats are dirty")
+  sh.dispose()
+  lean_sh.dispose()
+}
+
+test "long jobs filter: 后台任务 (every) still shows each running job, watch and queued one, as made of no young terminal" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = ljf_core(rt, sh, "ljf-every", 25, prefill_25_chats=true)
+  let now = rt.now()
+  ljf_fixture(core, now, true, true, chats_prefilled=true)
+  let shown = ljf_value(core, 1, CH_WS, every=true)
+  ljf_must(shown.contains("\"j3-0\"") && shown.contains("\"j3-1\"") && shown.contains("\"j3-2\"") && shown.contains("long-a"), "a watch, a queued, a young and a long job shown: " + shown)
+  ljf_must(ljf_reads_chat(core, CH_WS, every=true) == Some(true), "its jobs' chats read")
+  // (the same as made of the jobs with only the long terminal: young and ended terminals change nothing)
+  let lean_rt = effect::Runtime::new()
+  lean_rt.advance(1800000000)
+  let lean_sh = sqlite_shell::SqliteShell::new(lean_rt)
+  let lean = ljf_core(lean_rt, lean_sh, "ljf-every-lean", 25, prefill_25_chats=true)
+  ljf_fixture(lean, now, true, true, chats_prefilled=true)
+  ljf_terminals(lean, ch_st("st2"), [ljf_terminal("long-t", "c2-11", now - 2L * LJF_HR, false, "Bo")])
+  for i in 0..<25 {
+    if i != 2 {
+      ljf_terminals(lean, ch_st("st" + i.to_string()), [])
+    }
+  }
+  ljf_must(shown == ljf_value(lean, 1, CH_WS, every=true), "shown as made of the long terminal alone")
+  ljf_must(core.station_usage.long_jobs_deadlines.get(CH_WS + "\u{1}every") == lean.station_usage.long_jobs_deadlines.get(CH_WS + "\u{1}every"), "next moment as made of every terminal")
+  sh.dispose()
+  lean_sh.dispose()
+}
+
+test "long jobs filter: one workspace's chats committed make only its long jobs again, all dirty both" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = ljf_core(rt, sh, "ljf-scope", 1, b_stations=1)
+  let now = rt.now()
+  let b_addr = CH_WS_B + "/st100"
+  ljf_chats(core, ch_st("st0"), "0", 4)
+  ljf_chats(core, b_addr, "100", 4)
+  ljf_jobs(core, ch_st("st0"), [ljf_job("la", "s0-1", now - 2L * LJF_HR)])
+  ljf_jobs(core, b_addr, [ljf_job("lb", "s100-1", now - 2L * LJF_HR)])
+  let a = ljf_value(core, 1, CH_WS)
+  let b = ljf_value(core, 2, CH_WS_B)
+  ljf_must(a.contains("T0-1") && b.contains("T100-1"), "each its own job's chat: " + a + " / " + b)
+  // (made again from memory: named as chats commit)
+  let _ = ljf_value(core, 1, CH_WS)
+  let _ = ljf_value(core, 2, CH_WS_B)
+  ljf_must(ljf_reads_chat(core, CH_WS) == Some(true) && ljf_reads_chat(core, CH_WS_B) == Some(true), "both read chats")
+  let only_a = core.all_active_topics()
+  let (named, passed) = ljf_refreshed(core, ljf_commit(CH_WS, false))
+  ljf_must(named && passed == 1, "only the workspace whose chats committed, got " + passed.to_string())
+  for tp in only_a {
+    if tp.name == "longJobs" {
+      let mut lets = false
+      for told in core.chat_tally_refresh(ljf_commit(CH_WS, false), [], false, false) {
+        match told {
+          ChatRefresh::Topic(name, only) => if name == "longJobs" && only(tp) { lets = true }
+          _ => ()
+        }
+      }
+      ljf_must(lets == (topic_text(tp, "scope") == CH_WS), "only " + CH_WS + "'s, not " + topic_text(tp, "scope"))
+    }
+  }
+  ljf_must(ljf_refreshed(core, ljf_commit("", true)).1 == 2, "all dirty: both")
+  sh.dispose()
+}
+
+test "long jobs filter: made for a later moment than now (its last), a job of an hour then has its chat read" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = ljf_core(rt, sh, "ljf-clock", 1)
+  let now = rt.now()
+  ljf_chats(core, ch_st("st0"), "0", 4)
+  // (an hour less half a second now, an hour or more a second from now)
+  ljf_jobs(core, ch_st("st0"), [ljf_job("edge", "s0-1", now - LJF_HR + 500L)])
+  let _ = ljf_value(core, 1, CH_WS)
+  ljf_must(ljf_reads_chat(core, CH_WS) == Some(false), "young now: no chat read")
+  let key = "out\u{1}" + protocol::topic_key(ljf_topic(core, CH_WS))
+  core.made.entries.set(key, MadeEntry::{ of: MadeOf::Str(""), holds: "", at: now + 1000L, ticks: false })
+  let _ = ljf_value(core, 1, CH_WS)
+  ljf_must(ljf_reads_chat(core, CH_WS) == Some(true), "as of its last moment, a second on, its chat is read")
+  core.made.entries.set(key, MadeEntry::{ of: MadeOf::Str(""), holds: "", at: now - 1000L, ticks: false })
+  let _ = ljf_value(core, 1, CH_WS)
+  ljf_must(ljf_reads_chat(core, CH_WS) == Some(false), "as of an earlier last moment, of now: none")
+  sh.dispose()
+}

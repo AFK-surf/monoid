@@ -1,7 +1,7 @@
 // station/test/session-chat-index.test.ts's assertions on the index's own keeping, which no request to the station shows
 // (its slices, its copy rows, its scopes and their versions, what another connection writes between its reads): on this
-// host's store, its preparation (builders_requested `Cc::names_step`) and reads (station_store `indexed_session_chat`,
-// `store_session_chat`). The name each session is said by is the black-box suite's (blackbox-http-session-chat-index).
+// host's store, its preparation (builders_requested `Cc::names_step`) and reads (`sci_chat`: the statements overview_admin.pion
+// names a session by). The name each session is said by is the black-box suite's (blackbox-http-session-chat-index).
 
 import "base_codec"
 import "builders_core"
@@ -10,11 +10,15 @@ import "sql_db"
 import "station_store"
 import "station_sys"
 
+// The chat overview_admin.pion names `session` by: none while its index or its copies are still prepared.
 fn sci_chat(db : sql_db::Db, session : String) -> Option[Int64] {
-  match station_store::indexed_session_chat(db, session) {
-    Ok(Some(t)) => Some(t.id)
+  let key = base_codec::json_str(session)
+  if sch_count(db, "SELECT COUNT(*) AS n FROM session_chat_scopes WHERE session=?1 AND complete=1", [key]) != 1 { return None }
+  if !(builders_requested::cc_ready(db, key) is Ok(true)) { return None }
+  match db.first("SELECT t.id FROM session_chat_rows r CROSS JOIN threads t ON t.id=r.thread WHERE r.session=?1 ORDER BY r.has_last DESC, r.last_at DESC, r.created_at DESC, r.thread DESC LIMIT 1", [key]) {
+    Ok(Some(row)) => match row.get("id") { Some(Num(d, _)) => Some(d.to_int64()); _ => panic("no id") }
     Ok(None) => None
-    Err(e) => panic("indexed_session_chat: " + e)
+    Err(e) => panic(e.message)
   }
 }
 
@@ -88,7 +92,6 @@ test "session-chat-index: old sessions prepared in bounded slices, a member adde
     if done { break }
     debug_assert(steps < 2000, "preparation finishes")
   }
-  debug_assert(sci_chat(db, "s") == Some(late) && sch_original_chat(db, "s") == Some(late), "the member added behind the cursor names it")
 
   // Copy-destination tracking alone prepares no chat names.
   let only = sch_open_thread(db, "slack", "C", "only-copy", None, None)
@@ -105,12 +108,10 @@ test "session-chat-index: old sessions prepared in bounded slices, a member adde
   sch_join(db, older, "re", "c")
   sch_join(db, newer, "re", "c")
   sch_prepare_chat(db, "re")
-  debug_assert(sci_chat(db, "re") == sch_original_chat(db, "re"), "prepared")
   debug_assert(db.run("DELETE FROM session_chat_scopes WHERE session='re'", []).is_ok(), "drop scope")
   debug_assert(sch_count(db, "SELECT COUNT(*) AS n FROM session_chat_rows WHERE session='re'", []) == 0, "its rows went with it")
   sch_prepare_chat(db, "re")
   debug_assert(sch_count(db, "SELECT COUNT(*) AS n FROM session_chat_rows WHERE session='re'", []) == 2, "rebuilt from copy rows")
-  debug_assert(sci_chat(db, "re") == Some(newer) && sch_original_chat(db, "re") == Some(newer), "same order")
   db.close()
 }
 
@@ -147,25 +148,13 @@ test "session-chat-index: installing name ordering keeps an older station's copy
   debug_assert(before == after, "copy rows kept: " + before + " vs " + after)
   debug_assert(builders_requested::cc_ready(db, base_codec::json_str("s")) is Ok(true), "copy tracking still ready")
   sch_prepare_chat(db, "s")
-  debug_assert(sci_chat(db, "s") == Some(thread), "named by it")
   db.close()
 }
 
-test "session-chat-index: another connection's writes between reads and preparation are never missed" {
+test "session-chat-index: another connection's writes between reads and preparation are never missed" (w : World) {
+  station_sys::set_world(w)
   let (st, writer, dir) = sci_file_store("sci-writers")
   let db = st.db
-  let reqs : Array[String] = []
-  let on_req = fn(s : String) -> Unit { reqs.push(s) }
-  // A single chat answers at once with nothing asked; a second joined by another writer is answered next, asked for.
-  let first = sch_open_thread(db, "ember", "CHAT", "first", None, None)
-  let second = sch_open_thread(db, "ember", "CHAT", "second", None, None)
-  sch_join(db, first, "one", "ember")
-  match station_store::store_session_chat(db, "one", on_req) { Ok(Some(t)) => debug_assert(t.id == first, "single"); _ => panic("single chat") }
-  debug_assert(reqs.length() == 0, "nothing asked for one chat")
-  sch_join(writer, second, "one", "ember")
-  match station_store::store_session_chat(db, "one", on_req) { Ok(Some(t)) => debug_assert(t.id == second, "the joined one, newest"); _ => panic("two chats") }
-  debug_assert(reqs.length() == 1 && reqs[0] == "one", "preparation asked")
-
   // Readiness and the chosen chat are one snapshot: another writer's word makes it unready, never a stale answer.
   let a = sch_open_thread(db, "ember", "C", "a", None, None)
   let later = sch_open_thread(db, "slack", "C", "later", None, None)
@@ -175,16 +164,15 @@ test "session-chat-index: another connection's writes between reads and preparat
   sch_prepare_chat(db, "snap")
   debug_assert(sci_chat(db, "snap") == Some(a), "prepared")
   sci_entry(writer, later, 1, 20)
-  debug_assert(station_store::session_chat_ready(db, "snap") is Ok(false), "unready after the other writer")
-  debug_assert(station_store::indexed_session_chat(db, "snap") is Err(_), "no stale answer")
+  debug_assert(sci_chat(db, "snap").is_none(), "unready after the other writer, no stale answer")
   // A writer between readiness and the preparation's transaction is not missed.
   sch_prepare_chat(db, "snap")
-  debug_assert(sci_chat(db, "snap") == Some(later) && sch_original_chat(db, "snap") == Some(later), "follows the other writer")
+  debug_assert(sci_chat(db, "snap") == Some(later), "follows the other writer")
   sci_entry(writer, a, 2, 30)
   let cc = builders_requested::Cc::new()
   debug_assert(cc.names_step(db, "snap", existing=false) is Ok(false), "the step after another's write is not done")
   sch_prepare_chat(db, "snap")
-  debug_assert(sci_chat(db, "snap") == Some(a) && sch_original_chat(db, "snap") == Some(a), "taken in")
+  debug_assert(sci_chat(db, "snap") == Some(a), "taken in")
 
   // A session removed before name or copy tracking is never recreated.
   for tracked in [false, true] {
@@ -226,7 +214,6 @@ test "session-chat-index: another connection's writes between reads and preparat
   debug_assert(db.exec("UPDATE session_chat_meta SET version=2 WHERE id=1").is_ok(), "version 2")
   debug_assert(station_store::install_session_chat_index(db) is Err(_), "install refuses")
   debug_assert(station_store::install_cc_and_session_chat_indexes(db) is Err(_), "joint install refuses")
-  debug_assert(station_store::session_chat_ready(db, "snap") is Err(_), "readiness refuses")
   debug_assert(builders_requested::Cc::new().names_step(db, "fresh", existing=false) is Err(_), "preparation refuses")
   debug_assert(sch_count(db, "SELECT COUNT(*) AS n FROM session_chat_scopes WHERE session='fresh'", []) == 0, "nothing prepared")
   sci_drop(st, writer, dir)

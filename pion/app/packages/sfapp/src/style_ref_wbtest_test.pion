@@ -5,7 +5,7 @@ import "sffixture"
 import "ui"
 import "utf16"
 
-// What the styles' migration (mbui's ui/style.mbt) must leave as it was, byte for byte: the draw lists of the lock's
+// What the styles' migration (Invar's flex/style.pion) must leave as it was, byte for byte: the draw lists of the lock's
 // waiting page in each of its states, and of screens with kit's components, narrow and wide, light and dark. Each is
 // kept as its length and its FNV-1a hash; one that changes is a change to what is drawn.
 
@@ -67,42 +67,60 @@ test "styles: the lock's waiting page, every state, drawn as before" {
   // The folded rail rests on the page's ground, with no line or shadow of its own.
   // Narrow glass controls cast iOS 27's shadow (sf::glass_control_shadow), one in light and dark.
   // invar#1021: vector shapes rasterize into A8 glyph atlas tiles (kind 11) with legacy kind 12 segment rows removed.
+  // invar a30f124e: the lock's 34pt mark rasterized a whole pixel high (68×76 at 2×, 304.38 its top, 0.38pt down of
+  // 304 and 0.5pt shorter), the A8 atlas packing tiles a row higher (v 78→77): every other instance where it was.
   // The wide spinner's cycle_look pivot comes from the Float instance bounds, within one ULP
   // of the former Double pivot. At 3× Metal, finding differs in 4 of 9,216,000 pixels and
   // checking in 6, by at most 1/255 per channel. Both dark frames match exactly.
+  // invar ce6dce3c (f2c5cf78): the narrow lists write each instance's 64 floats (format 10, was 4 with 32), so slots
+  // left out before (36..39) show and the rounded cut's own slots (60..63) are there; every instance where it was,
+  // and the narrow waiting page's 3× Metal picture the same to the byte as a30f124e's in light and dark.
+  // invar 45554b7c and words_optical_ink: a single-line button's words centred by their glyphs' ink, its glyphs 1 device
+  // px lower (521.5 -> 522 on the narrow waiting page); every other instance where it was, the checking pages' to the byte.
+  // invar 1427771f (Ctx::blink_look) keeps the hidden Android caret at zero alpha at 500 ms (+141 bytes).
+  // Invar 96a2957a: finding and checking draw two analytic kind 10 arcs for the spinner.
+  // Wide lists now use format 6 for the arc center and radius.
+  // Removing narrow_shell's duplicate full-screen ground drops only instance 0 (201 bytes in light, 205 in dark).
+  // All other instance lines and the entire wide draw lists match byte for byte.
+  // invar 13c62d7c: wide (web_lines=true) rounds half-leading to device pixels; light/dark deltas match symmetrically and all 16 narrow draw lists are unchanged.
+  // The rail has 2026's Christmas replay button for everyone: the wide lists gain its one icon, and the workspace's
+  // letter and mark over it stand 44 higher; only A8 atlas UV slots 12 and 13 change on the rest, narrow ones the same.
+  // The icons are Invar's (`sf::invar_icon`): every list that draws one changes.
+  // The phone's workspace key is 11 in from both its ends, the others' mark in its chevron's place
+  // (one instance fewer, the chevron not drawn); the wide ones as they were.
   inspect_eq((out.to_string()).to_string(), (
-    #|waiting narrow 13605:b5b5b623
-    #|waiting wide 14758:83159ea7
-    #|waiting-dark narrow 13527:5a6a3c6c
-    #|waiting-dark wide 14700:b95fc3df
-    #|finding narrow 22470:e1773f69
-    #|finding wide 23942:3db6f7e9
-    #|finding-dark narrow 22397:d402a871
-    #|finding-dark wide 23889:371e5e88
-    #|code narrow 13467:b03b6740
-    #|code wide 14735:7cf55bfe
-    #|code-dark narrow 13344:12d306ed
-    #|code-dark wide 14632:73e2aa48
-    #|wrong narrow 13870:2c4b1f21
-    #|wrong wide 15196:a8fca381
-    #|wrong-dark narrow 13702:8cbf402a
-    #|wrong-dark wide 15048:93d56d41
-    #|checking narrow 20493:e52f9887
-    #|checking wide 21913:e2b04779
-    #|checking-dark narrow 20455:5c5124b9
-    #|checking-dark wide 21895:f9aa36bc
-    #|none narrow 15890:5799084d
-    #|none wide 17267:8f86bcf8
-    #|none-dark narrow 15776:b9eb288
-    #|none-dark wide 17173:8073966a
-    #|failed narrow 8894:66bdea9d
-    #|failed wide 9617:ac75c2da
-    #|failed-dark narrow 8840:f3b12e4e
-    #|failed-dark wide 9583:f4fbef7a
-    #|nocode narrow 13605:b5b5b623
-    #|nocode wide 14758:83159ea7
-    #|nocode-dark narrow 13527:5a6a3c6c
-    #|nocode-dark wide 14700:b95fc3df
+    #|waiting narrow 19854:7381c943
+    #|waiting wide 15489:4f56a601
+    #|waiting-dark narrow 19773:263889fe
+    #|waiting-dark wide 15425:5ec6bd82
+    #|finding narrow 19323:51bf16bc
+    #|finding wide 17613:b0e4f84e
+    #|finding-dark narrow 19198:22e5d047
+    #|finding-dark wide 17505:a61c43f
+    #|code narrow 19837:5a5faafa
+    #|code wide 15449:8a043bbf
+    #|code-dark narrow 19711:fa673bad
+    #|code-dark wide 15340:658ee6cc
+    #|wrong narrow 20406:3849dc46
+    #|wrong wide 15920:245a4169
+    #|wrong-dark narrow 20235:21ec954d
+    #|wrong-dark wide 15766:a7b59410
+    #|checking narrow 16579:552fac35
+    #|checking wide 15378:3f5bc398
+    #|checking-dark narrow 16489:6e3da47a
+    #|checking-dark wide 15305:dece0caf
+    #|none narrow 23400:7447813e
+    #|none wide 18026:7b283005
+    #|none-dark narrow 23283:a4eaa7db
+    #|none-dark wide 17926:bec1ad12
+    #|failed narrow 12840:7fe078cd
+    #|failed wide 10273:b9cd8a18
+    #|failed-dark narrow 12783:4b74cf56
+    #|failed-dark wide 10233:7203fa6b
+    #|nocode narrow 19854:7381c943
+    #|nocode wide 15489:4f56a601
+    #|nocode-dark narrow 19773:263889fe
+    #|nocode-dark wide 15425:5ec6bd82
     #|
 
   ), "style_ref_wbtest.mbt:59")
@@ -155,19 +173,55 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // The account page's delete row under a danger zone heading.
   // Narrow glass controls cast iOS 27's shadow (sf::glass_control_shadow), one in light and dark.
   // invar#1021: vector shapes rasterize into A8 glyph atlas tiles (kind 11) with legacy kind 12 segment rows removed.
+  // invar a30f124e: the A8 atlas packs the wide ones' icon tiles 1–3 rows higher (v 78→77, 388→385, 238→235, 275→272,
+  // 442→439); every instance on screen where it was, the same to the byte but for that.
+  // invar ce6dce3c (f2c5cf78): on the narrow ones a card's rounded cut is its shape whole (60..63, every corner round
+  // where its foot passes under the window's, 26/27 and 30/31 no longer zeroed) and the square cut the parent's grown
+  // 1pt around it (16..19) so its AA ramp shows; every instance where it was, the wide ones the same to the byte.
+  // invar 45554b7c and words_optical_ink: an avatar's, a tile's and a mark's initial centred both ways by its glyphs' ink
+  // (the settings' account avatar's 45.5, 192 -> 53.5, 190), a button's or a tag's line up and down; every other instance
+  // where it was, the narrow station pages' to the byte.
+  // invar 657903d1 (nav_stack View::moved_by) removes one float32 ULP of rounding from 20 narrow station bar x positions.
+  // Invar e8a47229 repacks narrow A8 atlas tiles. Only kind 11 UV slots 12 and 13 change.
+  // The shorter archive label changes the settings list and the sidebar drawn beside its pages.
+  // Removing narrow_shell's duplicate full-screen ground drops only instance 0 (201 bytes in light, 205 in dark).
+  // All other instance lines and the entire wide draw lists match byte for byte.
+  // Invar 515cee39 only repacks A8 atlas u/v origins (slots 12 and 13) for 32 kind 11 icons in narrow settings per theme.
+  // Invar 0f1b8407 (6c21dd72 and #1796) culls offscreen rows in flattened lists. Each narrow
+  // me-reading theme loses five instances below the 844-point viewport (y = 846 and 873.5).
+  // Only kind 11 atlas UV slots 12 and 13 change on the remaining instances. Visible geometry
+  // and colors stay the same. All six wide draw lists match byte for byte.
+  // Home's list the Arc sidebar's alone: the sidebar drawn beside the wide pages and Home under the narrow ones show its
+  // folders and their headings in place of the list by time.
+  // Invar 8be56038 only repacks A8 atlas u/v origins (slots 12 and 13) for 33 kind 11 icons in narrow settings per theme
+  // (-2 bytes each, 0 visible geometry/color change); the other 10 draw lists match byte for byte.
+  // The settings' list has one more row, 经典模式 (all 6 narrow draw lists match byte for byte).
+  // The settings' list says what needs a look by a red dot, its words muted; its sidebar has the account's face and the
+  // workspace's mark; its groups go by how often each is gone to; a page's head is its account's, large; a section's note stands nearer its title; a row's end button ends where the rows' values do.
+  // The settings' list has one more row, Skydive (macOS/Windows desktop; QCC rail button defaults off, all 6 narrow draw lists match origin/main byte for byte).
+  // invar 13c62d7c: wide (web_lines=true) rounds half-leading to device pixels; light/dark deltas match symmetrically and all 6 narrow draw lists are unchanged.
+  // invar 657185b7 (in pin ff4bcf4e): ShapeContentKey normalization repacks A8 atlas tiles on wide draw lists; all 6 narrow draw lists match origin/main byte for byte, and all 6 wide draw lists differ strictly in kind 11 UV slots 12 and 13 (0 geometry/color/alpha/clip/order/line-count changes).
+  // The rail has 2026's Christmas replay button for everyone: the wide lists gain its one icon, and the workspace's
+  // letter and mark over it stand 44 higher; only A8 atlas UV slots 12 and 13 change on the rest, narrow ones the same.
+  // The icons are Invar's (`sf::invar_icon`): every list that draws one changes.
+  // Unified skeleton/waiting bones use `sf::skeleton_bone_color` (7.5% ink), `skeleton_ms` (1600ms), and `wait_low` (0.58): only `me-reading` changes; all 8 `settings` and `station` draw lists match byte for byte.
+  // The settings' list has two scopes, 个人 and Workspace, one at a time: the settings and the sidebar beside a wide page draw fewer rows; only A8 atlas UV slots 12 and 13 change on the
+  // narrow station and me-reading lists.
+  // The phone's workspace key is 11 in from both its ends, the others' mark in its chevron's place
+  // (the settings two instances fewer, the rest the same ones moved); the wide ones as they were.
   inspect_eq((out.to_string()).to_string(), (
-    #|settings narrow 36980:271a559
-    #|station narrow 65679:f696bb54
-    #|me-reading narrow 30655:e23a0a8c
-    #|settings wide 58173:41ad258f
-    #|station wide 86272:d80d3a38
-    #|me-reading wide 51950:6ad66648
-    #|settings-dark narrow 36963:eba983bd
-    #|station-dark narrow 65387:3a4e3e3b
-    #|me-reading-dark narrow 30732:1c058303
-    #|settings-dark wide 57768:ce4b3b7d
-    #|station-dark wide 85696:f4c84847
-    #|me-reading-dark wide 51675:488d3936
+    #|settings narrow 33001:82ad3269
+    #|station narrow 76473:1163f5cf
+    #|me-reading narrow 34173:509a67d0
+    #|settings wide 68555:bea8fa21
+    #|station wide 92215:177f9829
+    #|me-reading wide 59283:e33440d1
+    #|settings-dark narrow 33035:324537de
+    #|station-dark narrow 76178:3882db0
+    #|me-reading-dark narrow 34201:f7736027
+    #|settings-dark wide 68387:a8fd7108
+    #|station-dark wide 91846:f2323cc8
+    #|me-reading-dark wide 59233:c2a6364a
     #|
 
   ), "style_ref_wbtest.mbt:186")

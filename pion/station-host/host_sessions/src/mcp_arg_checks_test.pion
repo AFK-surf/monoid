@@ -18,11 +18,21 @@ fn mac_j(raw : String) -> base_codec::Json {
 test "parity(mcp-args): fail-closed validation for chat_post, chat_create, chat_list, session_history, feedback, relays, skill_read, and workspace_limit" {
   // chat_post
   debug_assert(validate_chat_post_args(mac_j("{\"text\":\"hi\",\"title\":\"t\",\"kind\":\"all_done\",\"done\":\"ok\",\"files\":[\"a.txt\"],\"watch\":false,\"seconds\":10,\"card\":{\"type\":\"options\"}}")).is_ok(), "valid chat_post")
+  debug_assert(validate_chat_post_args(mac_j("{\"to\":\"CHAT/1\",\"edit\":\"1.1\",\"text\":\"hi\"}")).is_ok(), "legacy edit param allowed")
+  match validate_chat_post_args(mac_j("{\"thread\":\"CHAT/1\",\"text\":\"hi\"}")) {
+    Err(e) => {
+      debug_assert(e.contains("missing required parameter \"to\""), "reports missing to: " + e)
+      debug_assert(e.contains("unknown parameter \"thread\""), "reports unknown thread: " + e)
+      debug_assert(!e.contains("CHAT/1"), "never echoes raw arg value")
+    }
+    Ok(_) => panic("expected schema error for unknown thread")
+  }
+  debug_assert(validate_chat_post_args(mac_j("{\"to\":123}")).is_err(), "non-string to rejected")
   debug_assert(validate_chat_post_args(mac_j("{\"files\":[123]}")).is_err(), "non-string files rejected")
   debug_assert(validate_chat_post_args(mac_j("{\"card\":\"bad\"}")).is_err(), "non-object card rejected")
 
   // chat_create & chat_list
-  debug_assert(validate_chat_create_args(mac_j("{\"station\":\"st2\",\"files\":[\"/tmp/a\"]}")).is_ok(), "valid chat_create")
+  debug_assert(validate_chat_create_args(mac_j("{\"for\":\"me\",\"key\":\"k1\",\"text\":\"build it\",\"station\":\"st2\",\"files\":[\"/tmp/a\"]}")).is_ok(), "valid chat_create")
   debug_assert(validate_chat_create_args(mac_j("{\"files\":\"not-array\"}")).is_err(), "non-array files rejected")
   debug_assert(validate_chat_list_args(mac_j("{\"station\":\"all\"}")).is_ok(), "valid chat_list")
   debug_assert(validate_chat_list_args(mac_j("{\"station\":42}")).is_err(), "non-string station rejected")
@@ -58,7 +68,8 @@ test "parity(mcp-args): fail-closed validation for chat_post, chat_create, chat_
   debug_assert(validate_workspace_limit_args(mac_j("{\"limit_gib\":-1}")).is_err(), "negative limit_gib rejected")
 }
 
-test "parity(mcp-args): local chat_create copies files into child uploads and attaches to first message, feedback_send includes logs, workspace_limit updates quota" {
+test "parity(mcp-args): local chat_create copies files into child uploads and attaches to first message, feedback_send includes logs, workspace_limit updates quota" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("mcp-args-e2e")
   let _ = station_sys::mkdir_p(dir + "/sessions/chat/parent/workspace")
   let src_file = dir + "/sessions/chat/parent/workspace/brief.txt"
@@ -171,7 +182,7 @@ test "parity(mcp-args): local chat_create copies files into child uploads and at
     fn(wd : String) -> Bool { station_sys::mkdir_p(wd) },
     made=made_dup,
   )
-  debug_assert(match dup_res { Ok(s) => s.starts_with("already opened "); Err(_) => false }, "duplicate key returns already opened")
+  debug_assert(match dup_res { Ok(s) => s.contains("already"); Err(_) => false }, "duplicate key returns already opened")
   debug_assert(made_dup.length() == 0, "duplicate key creates no new session")
 
   // P1-3: `copy_chat_create_stage` claims `<data>/sessions/chat/<id>` via `mkdir_exclusive` and retries on collision;

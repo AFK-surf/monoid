@@ -1,0 +1,747 @@
+// A moved workspace taken back to a chain of its own by an owner's press, 1:1 with `client/core-ts/src/views/lock.ts`
+// `returnToLinear` (`lock.returnToLinear`), `returner`, `lackingHere`, `returnUpgradeOf` and `returnGenesisBody`:
+// everything checked before the person is asked anything (this device an app device of an owner's that the state in
+// force names by its signer, their own log pinned here and the one that state binds them by; nothing lacking; every
+// station of that state said `moved-return`, else refused `lock_stations_not_ready` naming them), then the new chain
+// made and checked here (`[genesis, person]`, the state in force as its genesis, both signed by this device's chain
+// signer), then the owner's `succeed` from the moved genesis to the new one said in their own log (the one ask, its
+// `prev` none) and checked with what is held (`lock::moved_return_ok`), then the cloud's swap (`replaceMoved`), the new
+// chain held in place of the moved one (`try_moved_return`) and brought to the stations reached with what proves it.
+// Where the cloud keeps another chain that follows the moved one already (another owner's, or this write's answer
+// lost), that one is taken as any return read is.
+
+import "base_codec"
+import "form"
+import "i18n"
+import "lock"
+import "protocol"
+import "views"
+
+/// The cloud's bound on a workspace's lock as one write (`RETURN_MOST_BYTES`), in UTF-8 bytes.
+let RETURN_MOST_BYTES : Int = 262144
+
+/// The cloud's bound on one entry of it (cloud/src/lock.ts `asEntry`): its JSON in UTF-16 units, as JavaScript counts a
+/// string's length.
+let RETURN_ENTRY_MOST_UTF16 : Int = 65536
+
+/// Who takes the moved workspace `ws` back to a chain of its own on this device (`returner`): the state in force, the
+/// person's own log's genesis, this device's base key and signer. None where this device does not.
+struct Returner {
+  force : views::EffectiveLockState
+  own : String
+  base : String
+  signer : String
+}
+
+fn ClientCore::returner(self : ClientCore, ws : String, fresh : Bool = false) -> Option[Returner] {
+  if self.device_kind != "app" {
+    return None
+  }
+  let signer = match self.lock_effective_sign_key_for_ws(ws) {
+    Some(s) => s
+    None => return None
+  }
+  let role = match self.lock_workspace_view(ws) {
+    Some(v) => proto_str(v, "role").unwrap_or("")
+    None => self.membership.role_of(ws).unwrap_or("")
+  }
+  if role != "owner" {
+    return None
+  }
+  // (the page: the state in force as held, never made again, as it reads this every time it is made; the call: as
+  // it is made now of what is held, `moved_force`)
+  let held_force = if fresh {
+    match self.moved_force(ws) {
+      Some((e, _)) => Some(e)
+      None => None
+    }
+  } else {
+    self.held_effective_lock(ws)
+  }
+  let force = match held_force {
+    Some(e) => if e.moved { e } else { return None }
+    None => return None
+  }
+  if force.on != "on" || force.state.disabled {
+    return None
+  }
+  let sub = self.membership.effective_sub()
+  let own = match self.personal_root() {
+    Some(o) => o
+    None => return None
+  }
+  if self.personal_standing() != "member" {
+    return None
+  }
+  match force.state.members.get(sub) {
+    Some(m) => if m.role != "owner" { return None }
+    None => return None
+  }
+  if force.state.persons.get(sub) != Some(own) {
+    return None
+  }
+  let base = self.device_id
+  if base.length() == 0 {
+    return None
+  }
+  let mine = match moved_device_for(force.state, sub, base) {
+    Some(d) => d.sub == sub && d.kind == "app" && d.sign_key == Some(signer)
+    None => false
+  }
+  if !mine {
+    return None
+  }
+  Some(Returner::{ force, own, base, signer })
+}
+
+/// The bodies the logs held of `ws` commit to that are not held here (`lackingHere`).
+fn ClientCore::return_lacking(self : ClientCore, ws : String) -> Result[Array[String], String] {
+  let logs = match self.moved_logs_of(ws, false) {
+    Ok(l) => l
+    Err(e) => return Err(e)
+  }
+  let kept = match self.moved_kept_hashes(ws) {
+    Ok(h) => h
+    Err(e) => return Err(e)
+  }
+  Ok(moved_lacking_of(ws, logs, kept, native_lock_crypto()))
+}
+
+/// `returnUpgradeOf`: what the owner's page shows of the return (the `lock` topic's `upgrade`), where this device makes
+/// it: the stations not said `moved-return` yet, a line each; all said and nothing lacking, its button (`askText`);
+/// nothing while a body lacks (`Some(None)`). For a signing `admin` on an active moved workspace, shows waited stations
+/// so they can clean up blocking entries, without exposing `askText` / `lock.returnToLinear`, and returns `None` once empty.
+fn ClientCore::return_upgrade_of(self : ClientCore, ws : String) -> Option[Option[base_codec::Json]] {
+  match self.returner(ws) {
+    Some(r) => {
+      let waited = self.moved_return_stations_waited(ws, r.force.state)
+      if waited.length() > 0 {
+        return Some(Some(base_codec::json_obj([
+          ("titleText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnTitle"))),
+          ("noteText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnNote"))),
+          ("waitedCount", base_codec::json_int(waited.length())),
+          ("lines", base_codec::json_arr(self.return_waited_lines(ws, waited))),
+        ])))
+      }
+      if return_collides(r.force.state, (self.rt.now() / 1000L).to_double()) {
+        return Some(Some(base_codec::json_obj([
+          ("titleText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnTitle"))),
+          ("noteText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnNote"))),
+          ("lines", base_codec::json_arr([base_codec::json_obj([
+            ("text", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnCollision"))),
+            ("of", base_codec::json_str("device")),
+          ])])),
+        ])))
+      }
+      match self.return_lacking(ws) {
+        Ok(l) => if l.length() > 0 { return Some(None) }
+        Err(_) => return Some(None)
+      }
+      return Some(Some(base_codec::json_obj([
+        ("titleText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnTitle"))),
+        ("lines", base_codec::json_arr([])),
+        ("askText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnAction"))),
+      ])))
+    }
+    None => ()
+  }
+  match self.moved_cached_signer_role(ws) {
+    Some((force, "admin")) => {
+      let waited = self.moved_return_stations_waited(ws, force.state)
+      if waited.length() > 0 {
+        Some(Some(base_codec::json_obj([
+          ("titleText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnTitle"))),
+          ("noteText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnNote"))),
+          ("waitedCount", base_codec::json_int(waited.length())),
+          ("lines", base_codec::json_arr(self.return_waited_lines(ws, waited))),
+        ])))
+      } else {
+        None
+      }
+    }
+    _ => None
+  }
+}
+
+/// `returnCollides`: two devices of the state in force `st` that still let someone in at `at` (a member's, a web page
+/// not run out) share an id. A chain of its own keeps one device an id, so such a state is not written as its genesis.
+fn return_collides(st : lock::LockState, at : Double) -> Bool {
+  let all : Array[lock::Device] = []
+  for d in st.devices.values() {
+    all.push(d)
+  }
+  for x in st.extra_devices {
+    all.push(x.0)
+  }
+  let ids : Map[String, Bool] = Map::new()
+  for d in all {
+    if !st.members.contains(d.sub) {
+      continue
+    }
+    match d.exp {
+      Some(x) => if d.kind == "web" && x <= at { continue }
+      None => ()
+    }
+    if ids.get(d.id).is_some() {
+      return true
+    }
+    ids.set(d.id, true)
+  }
+  false
+}
+
+/// `returnPlan`: the return as it stands now at `at` (its checks in the page's order): who makes it, the genesis it
+/// writes and that genesis as one string (`snapshot`, compared again after the ask), or why not.
+struct ReturnPlan {
+  r : Returner
+  body : form::Json
+  snapshot : String
+}
+
+fn ClientCore::return_plan(self : ClientCore, ws : String, at : Double) -> Result[ReturnPlan, protocol::CoreError] {
+  let r = match self.returner(ws, fresh=true) {
+    Some(r) => r
+    None => return Err(self.moved_not_allowed_err())
+  }
+  let waited = self.moved_return_stations_waited(ws, r.force.state)
+  if waited.length() > 0 {
+    let names : Array[String] = []
+    for l in self.hand_over_waited_lines(ws, waited) {
+      match proto_str(l, "text") {
+        Some(t) => names.push(t)
+        None => ()
+      }
+    }
+    return Err(lock_err("lock_stations_not_ready", names.join(i18n::tr(self.lang, "core-misc.lock.listSep"))))
+  }
+  if return_collides(r.force.state, at) {
+    return Err(lock_err("lock_not_ready", i18n::tr(self.lang, "core-misc.lock.upgrade.returnCollision")))
+  }
+  match self.return_lacking(ws) {
+    Ok(l) => if l.length() > 0 { return Err(self.return_not_ready()) }
+    Err(_) => return Err(self.return_not_ready())
+  }
+  let sub = self.membership.effective_sub()
+  let name = fn(key : String) -> String { self.lock_station_name(ws, key) }
+  let body = return_genesis_body(sub, r.force.state, at, r.base, r.signer, name)
+  Ok(ReturnPlan::{ r, body, snapshot: base_codec::json_stringify(form_to_codec(body)) })
+}
+
+/// A device of the state in force as a genesis names it (`returnGenesisBody`'s `deviceBody`).
+fn return_device_body(d : lock::Device) -> form::Json {
+  let out : Array[(String, form::Json)] = [
+    ("id", form::Json::Str(d.id)),
+    ("sub", form::Json::Str(d.sub)),
+    ("kind", form::Json::Str(d.kind)),
+    ("label", form::Json::Str(d.label)),
+  ]
+  match d.sign_key {
+    Some(k) => if d.kind == "app" { out.push(("sign_key", form::Json::Str(k))) }
+    None => ()
+  }
+  match d.endpoints {
+    Some(es) => if es.length() > 0 {
+      let arr : Array[form::Json] = []
+      for e in es {
+        arr.push(form::Json::Str(e))
+      }
+      out.push(("endpoints", form::Json::Arr(arr)))
+    }
+    None => ()
+  }
+  match d.exp {
+    Some(x) => if d.kind == "web" { out.push(("exp", form::Json::Num(x))) }
+    None => ()
+  }
+  form::Json::Obj(out)
+}
+
+/// `returnGenesisBody`: the state in force `st` of a moved workspace written whole as the genesis of a chain of its own,
+/// `sub` its owner: every member as listed; every device of a member listed, web pages run out by `at` left out, this
+/// device (`base`, `signer`) as `sub`'s app where another's took its id; every station by its name here (`name`); the
+/// settings (no passkey or gateway: a moved chain's state carries none).
+fn return_genesis_body(sub : String, st : lock::LockState, at : Double, base : String, signer : String, name : (String) -> String) -> form::Json {
+  let members : Array[form::Json] = []
+  for m in st.members.values() {
+    members.push(form::Json::Obj([("sub", form::Json::Str(m.sub)), ("email", form::Json::Str(m.email)), ("role", form::Json::Str(m.role))]))
+  }
+  let mine = moved_device_for(st, sub, base)
+  let devices : Array[form::Json] = []
+  for d in st.devices.values() {
+    if !st.members.contains(d.sub) || d.id == base {
+      continue
+    }
+    match d.exp {
+      Some(x) => if d.kind == "web" && x <= at { continue }
+      None => ()
+    }
+    devices.push(return_device_body(d))
+  }
+  let label = match mine {
+    Some(d) => if d.sub == sub { d.label } else { "" }
+    None => ""
+  }
+  let endpoints = match mine {
+    Some(d) => if d.sub == sub { d.endpoints } else { None }
+    None => None
+  }
+  devices.push(return_device_body(lock::Device::{ id: base, sub: sub, kind: "app", label: label, sign_key: Some(signer), endpoints: endpoints, exp: None, by: None, own: true }))
+  let origins : Array[form::Json] = []
+  for o in st.origins {
+    origins.push(form::Json::Str(o))
+  }
+  let stations : Array[form::Json] = []
+  for key in st.stations.keys() {
+    stations.push(form::Json::Obj([("key", form::Json::Str(key)), ("name", form::Json::Str(name(key)))]))
+  }
+  form::Json::Obj([
+    ("owner", form::Json::Str(sub)),
+    ("origins", form::Json::Arr(origins)),
+    ("rp_id", form::Json::Str(st.rp_id)),
+    ("cloud_keys", st.cloud_keys),
+    ("members", form::Json::Arr(members)),
+    ("devices", form::Json::Arr(devices)),
+    ("passkeys", form::Json::Arr([])),
+    ("stations", form::Json::Arr(stations)),
+    ("gateways", form::Json::Arr([])),
+  ])
+}
+
+/// An unsigned workspace entry (`next`).
+fn return_unsigned(ws : String, seq : Int, prev : Option[String], at : Double, kind : String, body : form::Json) -> form::Json {
+  form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("seq", form::Json::Num(seq.to_double())),
+    ("prev", match prev { Some(p) => form::Json::Str(p); None => form::Json::Null }),
+    ("at", form::Json::Num(at)),
+    ("kind", form::Json::Str(kind)),
+    ("body", body),
+  ])
+}
+
+/// Whether the lock held of `ws` is a chain of its own now, on (`onItsOwn`).
+fn ClientCore::return_on_its_own(self : ClientCore, ws : String) -> Bool {
+  let was = self.lock_was(ws)
+  was.head.is_some() && !was.off && !was.moved && views::moved_root(was.entries).is_none()
+}
+
+/// `lock.returnToLinear` (`returnToLinear`): one at a time a person and workspace (a second press while the first asks
+/// or writes is refused, nobody asked: `return_going`, let go of however the first ends), the lock and the person's own
+/// lock read first, then `return_checked_k`. A chain that never moved has nothing to go back from; one that went back
+/// meanwhile is done.
+fn ClientCore::return_to_linear_k(self : ClientCore, ws : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  let key = self.membership.effective_sub() + "\u{0}" + ws
+  if self.lock_writes.return_going.get(key).is_some() {
+    k(Err(lock_err("lock_in_progress", i18n::tr(self.lang, "core-misc.lock.upgrade.returnGoing"))))
+    return
+  }
+  self.lock_writes.return_going.set(key, true)
+  let going = self.lock_writes.return_going
+  let done = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    going.remove(key)
+    k(r)
+  }
+  let was = self.lock_was(ws)
+  let moved_at_first = was.moved || views::moved_root(was.entries).is_some()
+  let rf = self.lock_read_fence(ws)
+  self.read_lock_k(ws, fn(_r : LockReadOut) -> Unit {
+    if !self.lock_read_stands(rf) {
+      done(Err(self.gate_err()))
+      return
+    }
+    self.personal_refresh_k(self.personal_fence(), None, fn(_p : Result[Option[LockRead], protocol::CoreError]) -> Unit {
+      if !self.lock_read_stands(rf) {
+        done(Err(self.gate_err()))
+        return
+      }
+      self.return_checked_k(ws, rf, moved_at_first, done)
+    })
+  })
+}
+
+fn ClientCore::return_not_ready(self : ClientCore) -> protocol::CoreError {
+  lock_err("lock_not_ready", i18n::tr(self.lang, "core-misc.lock.upgrade.title"))
+}
+
+/// Everything checked before the person is asked (`return_plan`), the new chain made and checked, then said and
+/// written; the plan made again of what is held as the ask is answered and before the cloud is asked, and nothing more
+/// done where it is not the one asked about.
+fn ClientCore::return_checked_k(self : ClientCore, ws : String, rf : LockReadFence, moved_at_first : Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  if self.return_on_its_own(ws) {
+    let back = self.lock_writes.returned_to.get(ws)
+    k(if moved_at_first || (back.is_some() && back == self.held_genesis_of(ws)) { Ok(base_codec::json_null()) } else { Err(self.moved_not_allowed_err()) })
+    return
+  }
+  let was = self.lock_was(ws)
+  let from = match was.head {
+    Some(h) => h
+    None => {
+      k(Err(self.moved_not_allowed_err()))
+      return
+    }
+  }
+  let (force, _) = match self.moved_force(ws) {
+    Some(x) => x
+    None => {
+      k(Err(self.moved_not_allowed_err()))
+      return
+    }
+  }
+  if force.on == "waiting" {
+    k(Err(self.return_not_ready()))
+    return
+  }
+  if force.on != "on" {
+    k(Err(self.moved_not_allowed_err()))
+    return
+  }
+  if !self.moved_says_here() {
+    k(Err(self.moved_not_trusted_err()))
+    return
+  }
+  let at = (self.rt.now() / 1000L).to_double()
+  let plan = match self.return_plan(ws, at) {
+    Ok(p) => p
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  // (made again of what is held now: the one asked about, else why not)
+  let still_planned = fn() -> Option[protocol::CoreError] {
+    match self.return_plan(ws, at) {
+      Ok(again) => if again.snapshot == plan.snapshot { None } else { Some(self.return_not_ready()) }
+      Err(e) => Some(e)
+    }
+  }
+  // The chain that follows, made and checked here before anyone is asked.
+  let sub = self.membership.effective_sub()
+  let c = self.verified_lock_crypto()
+  let invalid = lock_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid"))
+  let first = match self.sign_lock_entry_here(return_unsigned(ws, 0, None, at, "genesis", plan.body), sign_key=Some(plan.r.signer)) {
+    Ok(e) => e
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  let successor = lock_entry_hash(first, c)
+  let bind = match self.sign_lock_entry_here(return_unsigned(ws, 1, Some(successor), at, "person", form::Json::Obj([("sub", form::Json::Str(sub)), ("person", form::Json::Str(plan.r.own))])), sign_key=Some(plan.r.signer)) {
+    Ok(e) => e
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  let entries = [first, bind]
+  if successor.length() == 0 || successor == from.genesis || verified_workspace_chain(ws, entries, at, c=self.verified_lock_crypto()) != Some(successor) {
+    k(Err(invalid))
+    return
+  }
+  if !return_fits(entries) {
+    k(Err(lock_err("lock_too_large", i18n::tr(self.lang, "core-misc.lock.upgrade.returnTooLarge"))))
+    return
+  }
+  let salt = match self.said_salt() {
+    Some(s) => s
+    None => {
+      k(Err(lock_err("lock_invalid", "no randomness to salt a statement with")))
+      return
+    }
+  }
+  let body = form::Json::Obj([
+    ("ws", form::Json::Str(ws)),
+    ("kind", form::Json::Str("succeed")),
+    ("from", form::Json::Str(from.genesis)),
+    ("successor", form::Json::Str(successor)),
+    ("prev", form::Json::Null),
+    ("salt", form::Json::Str(salt)),
+  ])
+  let stations = plan.r.force.state.stations.keys()
+  let ws_name = self.moved_ws_name(ws)
+  let mf = self.moved_read_fence(ws, from.genesis)
+  let held_still = fn() -> Bool {
+    match self.lock_was(ws).head {
+      Some(h) => h.genesis == from.genesis && h.hash == from.hash
+      None => false
+    }
+  }
+  // Said in their own log, the one ask; where the chain held went on, or the plan is another now, nothing said.
+  let changed : Array[protocol::CoreError] = []
+  let make = fn(_after : Array[form::Json]) -> Result[SaidMade, protocol::CoreError] {
+    if !held_still() {
+      return Err(self.return_not_ready())
+    }
+    match still_planned() {
+      Some(e) => {
+        changed.push(e)
+        return Err(e)
+      }
+      None => ()
+    }
+    Ok(SaidMade::{ bodies: [body], shown: [(None, ws_name, "")] })
+  }
+  self.personal_say_k(self.personal_fence(), ws, make, i18n::tr(self.lang, "core-misc.lock.reason.returnToLinear"), fn(said : Result[Unit, protocol::CoreError]) -> Unit {
+    if !self.lock_read_stands(rf) {
+      k(Err(self.gate_err()))
+      return
+    }
+    if self.return_on_its_own(ws) {
+      k(Ok(base_codec::json_null()))
+      return
+    }
+    match said {
+      Err(e) => {
+        self.tell_lock_view_changed(ws)
+        k(Err(e))
+        return
+      }
+      Ok(_) => ()
+    }
+    if !held_still() {
+      k(Err(self.return_not_ready()))
+      return
+    }
+    // (and again before the cloud is asked: what came while the succession was written)
+    match still_planned() {
+      Some(e) => {
+        self.tell_lock_view_changed(ws)
+        k(Err(e))
+        return
+      }
+      None => ()
+    }
+    let log = self.personal_pinned()
+    // (checked as every reader checks it, with this person's log as now pinned and the body: else nothing sent)
+    let logs = match self.moved_logs_of(ws, false) {
+      Ok(l) => l
+      Err(_) => {
+        k(Err(self.return_not_ready()))
+        return
+      }
+    }
+    let bodies = match self.moved_bodies_held(ws) {
+      Ok(b) => b.copy()
+      Err(_) => {
+        k(Err(self.return_not_ready()))
+        return
+      }
+    }
+    bodies.push(body)
+    let now_entries = self.lock_was(ws).entries
+    match lock::moved_return_ok(ws, now_entries, entries, moved_with_log(logs, Some(form::Json::Arr(log))), bodies, (self.rt.now() / 1000L).to_double(), c) {
+      Ok(_) => ()
+      Err(_) => {
+        k(Err(self.return_not_ready()))
+        return
+      }
+    }
+    let head = LockHeadSaid::{ seq: 1, hash: lock_entry_hash(bind, c), genesis: successor }
+    let brought = fn() -> Unit {
+      let payload = base_codec::json_stringify(base_codec::json_obj([
+        ("entries", lock_entries_json(entries)),
+        ("movedReturn", base_codec::json_obj([("from", base_codec::json_str(from.genesis)), ("body", form_to_codec(body)), ("log", lock_entries_json(log))])),
+      ])).to_bytes()
+      for id in stations {
+        self.lock_station_ask_k(ws, id, "POST", "/lock", payload, fn(_s : StationSaid) -> Unit { () })
+      }
+    }
+    let done = fn() -> Unit {
+      self.hand_over_topic_changed(ws)
+      self.tell_lock_view_changed(ws)
+      k(Ok(base_codec::json_null()))
+    }
+    let req = base_codec::json_obj([
+      ("entries", lock_entries_json(entries)),
+      ("replaceMoved", base_codec::json_obj([("fromGenesis", base_codec::json_str(from.genesis)), ("body", form_to_codec(body)), ("log", lock_entries_json(log))])),
+    ])
+    let deadline = self.rt.now() + CLOUD_WRITE_MS.to_int64()
+    let path = workspace_lock_path(ws)
+    // (taken meanwhile as any return is read, this one's or another owner's: done, whatever was or would be answered)
+    let done_already = fn() -> Bool {
+      if !self.return_on_its_own(ws) {
+        return false
+      }
+      if self.held_genesis_of(ws) == Some(successor) {
+        brought()
+      }
+      done()
+      true
+    }
+    // One try a turn of its own: before each (the first, and any after a 429's wait), only while what was asked about is
+    // what is held, else why not and nothing sent; its answer taken as it came, the cloud's refusal kept as it is.
+    let send = fn(tries : Int, again : (Int) -> Unit) -> Unit {
+      if !self.lock_read_stands(rf) {
+        k(Err(self.gate_err()))
+        return
+      }
+      if done_already() {
+        return
+      }
+      if !self.moved_read_stands(mf) {
+        k(Err(self.gate_err()))
+        return
+      }
+      let no = if !held_still() { Some(self.return_not_ready()) } else { still_planned() }
+      match no {
+        Some(e) => {
+          self.tell_lock_view_changed(ws)
+          k(Err(e))
+          return
+        }
+        None => ()
+      }
+      let rem = (deadline - self.rt.now()).to_int()
+      // (a write that may need a read after it keeps room for that read)
+      let budget = if rem > LOCK_ASKED_MS + 1000 { rem - LOCK_ASKED_MS } else { rem }
+      self.cloud_lock_req_k(sub, "POST", path, Some(req), budget, fn() -> Bool { self.lock_read_stands(rf) }, fn(step : CloudLockStep) -> Unit {
+        // (an answer come after the account or the workspace went is no answer of this one's)
+        if !self.lock_read_stands(rf) {
+          k(Err(self.gate_err()))
+          return
+        }
+        if done_already() {
+          return
+        }
+        match step {
+          CloudLockStep::Done(_) => {
+            if !self.moved_read_stands(mf) {
+              k(Err(self.gate_err()))
+              return
+            }
+            let waiting = WaitingReturn::{ sub: sub, held: from, head: head, entries: entries, body: Some(body), log: Some(form::Json::Arr(log)), gen: self.moved_return_gen_next(ws) }
+            match self.try_moved_return(ws, waiting) {
+              _ => ()
+            }
+            if self.held_genesis_of(ws) != Some(successor) {
+              k(Err(self.return_not_ready()))
+              return
+            }
+            brought()
+            done()
+          }
+          CloudLockStep::Refused(err, 429, _) if err.code == "rate_limited" && tries < LOCK_LIMITED_TRIES && (deadline - self.rt.now()).to_int() > 1000 => {
+            // timer: backoff after a 429, within the write's own deadline (`LIMITED_WAIT`)
+            self.rt.after_with(lock_limited_wait((deadline - self.rt.now()).to_int()), fn() -> Unit { again(tries + 1) }, true, "return-linear:limited")
+          }
+          CloudLockStep::Refused(err, status, _) => {
+            if err.code != "lock_exists" && !lock_write_uncertain(err, status) {
+              k(Err(err))
+              return
+            }
+            // Refused as the moved chain is gone there, or not answered: what the cloud keeps read, a return taken as
+            // any is.
+            self.return_read_back_k(ws, rf, sub, from, fn() -> Unit {
+              if !self.lock_read_stands(rf) {
+                k(Err(self.gate_err()))
+                return
+              }
+              if !self.return_on_its_own(ws) {
+                k(Err(err))
+                return
+              }
+              if self.held_genesis_of(ws) == Some(successor) {
+                brought()
+              }
+              done()
+            })
+          }
+        }
+      })
+    }
+    loop_int(send, 0)
+  }, stands=Some(fn() -> Bool { self.moved_read_stands(mf) }))
+}
+
+/// Whether a chain the return writes fits in one write to the cloud (`returnFits`): each entry's JSON within
+/// `RETURN_ENTRY_MOST_UTF16` UTF-16 units, and the whole within `RETURN_MOST_BYTES` UTF-8 bytes
+/// (cloud/src/directory/locks.ts `#replaceMoved`).
+fn return_fits(entries : Array[form::Json]) -> Bool {
+  for e in entries {
+    if form::utf16_len(base_codec::json_stringify(form_to_codec(e))) > RETURN_ENTRY_MOST_UTF16 {
+      return false
+    }
+  }
+  base_codec::json_stringify(lock_entries_json(entries)).to_bytes().length() <= RETURN_MOST_BYTES
+}
+
+/// The cloud's chain read whole after a swap refused or not answered (`movedReturn` as `returnToLinear` asks it): of
+/// another genesis than `from`, checked and taken as any return read is (`try_moved_return`), kept waiting where the
+/// rules refuse it yet; of `from` still, nothing. An answer come after the account or the workspace went touches
+/// nothing.
+fn ClientCore::return_read_back_k(self : ClientCore, ws : String, rf : LockReadFence, sub : String, from : LockHeadSaid, k : () -> Unit) -> Unit {
+  let fence = self.lock_fence(ws, sub, by_hand=true)
+  let gen = self.moved_return_gen_next(ws)
+  let deadline = self.rt.now() + LOCK_ASKED_MS.to_int64()
+  self.cloud_lock_rate_limited_k(fence, "GET", workspace_lock_path(ws) + "?after=-1", None, deadline, fn(step : CloudLockStep) -> Unit {
+    if !self.lock_read_stands(rf) {
+      k()
+      return
+    }
+    let j = match step {
+      CloudLockStep::Done(j) => j
+      CloudLockStep::Refused(_, _, _) => {
+        k()
+        return
+      }
+    }
+    let head = match classify_station_lock_reply(j) {
+      StationLockReply::Head(h) => match lock_head_said_of(h) {
+        Some(x) => x
+        None => {
+          k()
+          return
+        }
+      }
+      _ => {
+        k()
+        return
+      }
+    }
+    if head.genesis == from.genesis {
+      k()
+      return
+    }
+    let entries = match cloud_lock_entries_of(j) {
+      Some(es) => es
+      None => {
+        k()
+        return
+      }
+    }
+    let c = native_lock_crypto()
+    match verified_workspace_chain(ws, entries, (self.rt.now() / 1000L).to_double(), c=self.verified_lock_crypto()) {
+      Some(g) => if g != head.genesis || entries.length() != head.seq + 1 || lock_entry_hash(entries[entries.length() - 1], c) != head.hash {
+        k()
+        return
+      }
+      None => {
+        k()
+        return
+      }
+    }
+    let (body, log) : (Option[form::Json], Option[form::Json]) = match base_codec::json_get(j, "movedReturn") {
+      Some(mr) => match base_codec::json_get(mr, "from") {
+        Some(base_codec::Json::Str(f)) if f == from.genesis => (
+          match base_codec::json_get(mr, "body") { Some(b) => Some(codec_to_form(b)); None => None },
+          match base_codec::json_get(mr, "log") { Some(l) => Some(codec_to_form(l)); None => None },
+        )
+        _ => (None, None)
+      }
+      None => (None, None)
+    }
+    let waiting = WaitingReturn::{ sub: sub, held: from, head: head, entries: entries, body: body, log: log, gen: gen }
+    match self.try_moved_return(ws, waiting) {
+      MovedTry::Waiting | MovedTry::Failed(_) => {
+        let p = self.lock_read_part(ws)
+        match p.moved_return {
+          Some(x) if x.gen > waiting.gen => ()
+          _ => p.moved_return = Some(waiting)
+        }
+      }
+      _ => ()
+    }
+    k()
+  })
+}

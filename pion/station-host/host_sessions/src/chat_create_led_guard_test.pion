@@ -1,0 +1,140 @@
+// Verifies that local `chat_create` (`create_chat_in_db` and `start_create_chat_files`) refuses
+// callers led by another agent (`opened_chats.led != 0` or legacy `NULL`) with Node's exact
+// refusal text, matching `station/src/sessions/opened.ts`.
+
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "sql_db"
+import "station_drivers"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn led_guard_args(key : String, with_file : Option[String] = None) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("for", base_codec::json_str("me")),
+    ("key", base_codec::json_str(key)),
+    ("text", base_codec::json_str("spawn grandchild")),
+  ]
+  match with_file {
+    Some(p) => fields.push(("files", base_codec::json_arr([base_codec::json_str(p)])))
+    None => ()
+  }
+  base_codec::json_obj(fields)
+}
+
+fn led_guard_count(db : sql_db::Db, sql : String) -> Int64 {
+  match db.first(sql, []) {
+    Ok(Some(r)) => int_column(r, "n")
+    Ok(None) => 0L
+    Err(e) => panic("count failed: " + e.message)
+  }
+}
+
+test "parity(chat-create-led-guard): local create_chat_in_db and start_create_chat_files refuse led and legacy NULL callers" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-led-guard-" + station_sys::random_hex(6).unwrap_or("1")
+  let caller_ws = dir + "/sessions/chat/caller/workspace"
+  debug_assert(station_sys::mkdir_p(caller_ws), "mkdir caller ws")
+  let src_file = caller_ws + "/brief.txt"
+  debug_assert(station_sys::write_file_atomic(src_file, "brief".to_bytes()), "write src file")
+
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init schema")
+  let cloud = parity_cloud("ws1", "st1")
+  let no_preset = fn(_ : String, _ : Option[String]) -> Option[base_codec::Json] { None }
+  let pick_prof = fn(_ : String, _ : String, rt : String, _ : Option[String]) -> Result[station_drivers::Profile, sql_db::SqlError] {
+    Ok(station_drivers::Profile::default("cc", station_drivers::runtime_kind_from_str(rt), dir + "/homes/cc"))
+  }
+  let mk = fn(wd : String) -> Bool { station_sys::mkdir_p(wd) }
+
+  for skey in ["chat:root", "chat:led-1", "chat:led-null", "chat:for-person"] {
+    debug_assert(
+      db.run(
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws) VALUES(?1,'chat',?1,'claude','cc',?2,?3,100,100,'lin@example.com','ws1')",
+        [base_codec::json_str(skey), base_codec::json_str(caller_ws), base_codec::json_str("tok-" + skey)],
+      ).is_ok(),
+      "seed " + skey,
+    )
+  }
+  // Remote mirror row with non-empty child_station must not block local chat:root.
+  debug_assert(
+    db.run(
+      "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,created_at,led) VALUES('st-other','chat:root','','chat:opener','remote-k',100,1)",
+      [],
+    ).is_ok(),
+    "remote mirror row",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,created_at,led) VALUES('','chat:led-1','','chat:opener','k1',100,1),('','chat:led-null','','chat:opener','k2',100,NULL),('','chat:for-person','','chat:opener','k3',100,0)",
+      [],
+    ).is_ok(),
+    "seed opened_chats",
+  )
+
+  // (a) led = 1 refused by create_chat_in_db (both plain and with files), creating no session row or stage dir.
+  let made : Array[String] = []
+  match create_chat_in_db(db, dir, "chat:led-1", led_guard_args("g1"), 200L, parity_words(), cloud, no_preset, pick_prof, mk, made=made) {
+    Err(e) => debug_assert(e.message == LED_OPENER_REFUSAL, "led=1 msg=" + e.message)
+    Ok(s) => panic("led=1 unexpectedly succeeded: " + s)
+  }
+  match create_chat_in_db(db, dir, "chat:led-1", led_guard_args("g1-file", with_file=Some(src_file)), 201L, parity_words(), cloud, no_preset, pick_prof, mk, made=made) {
+    Err(e) => debug_assert(e.message == LED_OPENER_REFUSAL, "led=1 files msg=" + e.message)
+    Ok(s) => panic("led=1 files unexpectedly succeeded: " + s)
+  }
+  debug_assert(made.length() == 0, "no child made for led=1")
+  debug_assert(led_guard_count(db, "SELECT COUNT(*) AS n FROM sessions") == 4L, "sessions unchanged after led=1")
+  match station_sys::read_dir(dir + "/sessions/chat") {
+    Some(names) => debug_assert(names.length() == 1 && names[0] == "caller", "no stage dir created for led=1")
+    None => panic("read_dir sessions/chat failed")
+  }
+
+  // (b) legacy led = NULL refused by create_chat_in_db.
+  match create_chat_in_db(db, dir, "chat:led-null", led_guard_args("g2"), 202L, parity_words(), cloud, no_preset, pick_prof, mk, made=made) {
+    Err(e) => debug_assert(e.message == LED_OPENER_REFUSAL, "led=NULL msg=" + e.message)
+    Ok(s) => panic("led=NULL unexpectedly succeeded: " + s)
+  }
+
+  // (c) led = 0 (for: person) allowed.
+  let made_p : Array[String] = []
+  match create_chat_in_db(db, dir, "chat:for-person", led_guard_args("p-ok"), 203L, parity_words(), cloud, no_preset, pick_prof, mk, made=made_p) {
+    Ok(s) => debug_assert(s.starts_with("Opened ") && made_p.length() == 1, "led=0 allowed: " + s)
+    Err(e) => panic("led=0 unexpectedly refused: " + e.message)
+  }
+
+  // (d) root session (no local opened_chats row, even with remote mirror row) allowed.
+  let made_r : Array[String] = []
+  match create_chat_in_db(db, dir, "chat:root", led_guard_args("r-ok"), 204L, parity_words(), cloud, no_preset, pick_prof, mk, made=made_r) {
+    Ok(s) => debug_assert(s.starts_with("Opened ") && made_r.length() == 1, "root allowed: " + s)
+    Err(e) => panic("root unexpectedly refused: " + e.message)
+  }
+
+  // (e) start_create_chat_files refuses led = 1 and led = NULL immediately without submitting to WaitPool.
+  let mbox_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+  let mbox = match mbox_res { Ok(b) => b; Err(e) => panic(e) }
+  let wpool = WaitPool::new(1, 4)
+  let rep_ch : Channel[host_http::Reply] = Channel::new(1)
+  let pending_done = host_http::Pending::waiting(rep_ch)
+  match start_create_chat_files(db, wpool, dir, mbox, "chat:led-1", led_guard_args("wf1", with_file=Some(src_file)), [src_file], "1", pending_done) {
+    Some(Err(msg)) => debug_assert(msg == LED_OPENER_REFUSAL, "start_create_chat_files led=1 msg=" + msg)
+    _ => panic("start_create_chat_files must immediately refuse led=1")
+  }
+  match start_create_chat_files(db, wpool, dir, mbox, "chat:led-null", led_guard_args("wf2", with_file=Some(src_file)), [src_file], "2", pending_done) {
+    Some(Err(msg)) => debug_assert(msg == LED_OPENER_REFUSAL, "start_create_chat_files led=NULL msg=" + msg)
+    _ => panic("start_create_chat_files must immediately refuse led=NULL")
+  }
+  mbox.stop()
+  wpool.stop()
+
+  // (f) flipping led=0 -> led=1 (simulating adopt) blocks subsequent create_chat_in_db even with an existing dedup key.
+  debug_assert(db.run("UPDATE opened_chats SET led=1 WHERE child_station='' AND child='chat:for-person'", []).is_ok(), "adopt led=1")
+  match create_chat_in_db(db, dir, "chat:for-person", led_guard_args("p-ok"), 205L, parity_words(), cloud, no_preset, pick_prof, mk) {
+    Err(e) => debug_assert(e.message == LED_OPENER_REFUSAL, "adopted led=1 dedup msg=" + e.message)
+    Ok(s) => panic("adopted led=1 unexpectedly returned: " + s)
+  }
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

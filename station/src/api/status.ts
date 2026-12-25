@@ -26,7 +26,7 @@
 // `curl --unix-socket "$STILLFAIL_DATA/run/status.sock" http://station/v1/status` reads it.
 import type { Duplex } from "node:stream";
 import { servePoolBrowser } from "../browser/pool-browser-stream.ts";
-import { POOL_BROWSER_UPGRADE, poolBrowserUpgrade } from "../browser/pool-browser-wire.ts";
+import { POOL_BROWSER_CAPS_HEADER, POOL_BROWSER_UPGRADE, poolBrowserHasCap, poolBrowserUpgrade } from "../browser/pool-browser-wire.ts";
 import { chmod, mkdir, rename, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
@@ -72,6 +72,7 @@ export type LocalStatus = {
   workspace: string | null;
   workspaceName: string | null;
   station: string | null;
+  stationName: string | null;
   /// Whether it hears its control plane now.
   reached: boolean;
   agents: {
@@ -96,7 +97,7 @@ export type LocalStatus = {
 /// process's state (the hub's: `running` or `warm`), and the sessions waiting for a person.
 export type StatusInput = {
   version: string;
-  cloud: { origin?: string; workspace?: string; workspace_name?: string; station?: string; removed_at?: number } | null;
+  cloud: { origin?: string; workspace?: string; workspace_name?: string; station?: string; name?: string; removed_at?: number } | null;
   reached: boolean;
   running: { key: string; title: string | null; since: number | null }[];
   processes: Map<string, string>;
@@ -126,6 +127,7 @@ export function statusOf(i: StatusInput): LocalStatus {
     workspace: c?.workspace || null,
     workspaceName: c?.workspace_name || null,
     station: c?.station || null,
+    stationName: c?.name || null,
     reached: i.reached,
     agents: { busy: busyKeys.size, warm: warmKeys.length, total: all.size },
     waiting: waiting.length,
@@ -315,10 +317,12 @@ function upgradePoolBrowser(req: IncomingMessage, socket: Duplex, head: Buffer, 
   const gen = logins.leftGen();
   try {
     const browser = logins.browserForStream(ask.id, gen);
+    const clipboard = poolBrowserHasCap(req.headers[POOL_BROWSER_CAPS_HEADER], "clipboard");
+    const h264 = poolBrowserHasCap(req.headers[POOL_BROWSER_CAPS_HEADER], "h264");
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: ${POOL_BROWSER_UPGRADE}\r\nConnection: Upgrade\r\n\r\n`);
     void servePoolBrowser(socket, head, browser, () => {
       try { return logins.browserForStream(ask.id, gen) === browser; } catch { return false; }
-    }).catch(() => socket.destroy());
+    }, { clipboard, h264 }).catch(() => socket.destroy());
   } catch (e) {
     if (e instanceof PoolLoginRefused) return rejectUpgrade(socket, e.status, "Conflict", e.body());
     rejectUpgrade(socket, 500, "Internal Server Error", { error: "the pool login request failed" });
@@ -589,7 +593,7 @@ export const StatusLive = Layer.effectDiscard(
           await rm(own, { force: true });
           await new Promise<void>((resolve, reject) => {
             s.server.once("error", reject);
-            s.server.listen(own, () => resolve()); // path: a Unix socket in the data directory, this machine's only
+            s.server.listen(own, () => resolve()); // local-listen: a Unix socket in the data directory, this machine's only
           });
           await chmod(own, 0o600);
           await rename(own, path);

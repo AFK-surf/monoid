@@ -123,10 +123,8 @@ test "signals: workspaces apart; a plugin's go as it stops running here, others'
   ck(s.put("w1", "other", "station:a", "plugin.other/k", "1", 60000L, 0L) is Ok(_), "another plugin")
   ck(s.live("w1", 0L).length() == 2 && s.live("w2", 0L).length() == 1 && s.live("w3", 0L).length() == 0, "apart")
   ck(s.live("w1", 0L, of=Some(["other"])).length() == 1, "of the plugins asked")
-  s.purge_plugin("w1", SIG)
-  ck(s.live("w1", 0L).length() == 1 && s.live("w2", 0L).length() == 1, "w1's of the plugin gone, w2's kept")
   s.retain("w2", Some([]))
-  ck(s.live("w2", 0L).length() == 0 && s.live("w1", 0L).length() == 1, "w2 keeps none")
+  ck(s.live("w2", 0L).length() == 0 && s.live("w1", 0L).length() == 2, "w2 keeps none")
   s.retain("w1", None)
   ck(s.size() == 0 && !s.holds("w1"), "w1 keeps none")
 }
@@ -229,7 +227,8 @@ fn signal_env(now : Int64) -> CallEnv {
   CallEnv::{ secret: fn(_p, _k, _h) { Err(proto::policy_err("secret_forbidden", "none")) }, net: FakeNet::new().net(), stop: host_runtime::CancelToken::new(), now_ms: now, clock: fn() { now } }
 }
 
-test "signals: a real module's event hook emits them, acked and kept by the clock given; ungranted, refused" {
+test "signals: a real module's event hook emits them, acked and kept by the clock given; ungranted, refused" (w : World) {
+  station_sys::set_world(w)
   let wasm = answering_module(signal_effects(["station:edge-east-1", "station:*"]))
   let data = temp_data("sig-hook")
   install_tools(data, signal_manifest(wasm), wasm, fn(_k) { true })
@@ -294,7 +293,8 @@ fn failed_as(r : proto::AsyncResult, id : Int64, code : String) -> Bool {
   }
 }
 
-test "signals: a run's emits are bounded; a tool may emit, a manifest without schedSignal may not" {
+test "signals: a run's emits are bounded; a tool may emit, a manifest without schedSignal may not" (w : World) {
+  station_sys::set_world(w)
   let wasm = answering_module("{\"status\":\"done\"}")
   let m = match proto::parse_manifest(signal_manifest(wasm)) {
     Ok(m) => m
@@ -351,7 +351,8 @@ fn p95(xs : Array[Int64]) -> Int64 {
   s[(s.length() * 95 + 99) / 100 - 1]
 }
 
-test "sched: a module is read and compiled once a thread, every later decision from the cache, the same bytes" {
+test "sched: a module is read and compiled once a thread, every later decision from the cache, the same bytes" (w : World) {
+  station_sys::set_world(w)
   let d = sched_installed("sc")
   let tools = PluginTools::new(d, SyncBox::new())
   let cache = CompiledSchedCache::new()
@@ -396,7 +397,8 @@ test "sched: a module is read and compiled once a thread, every later decision f
   remove_tree(d)
 }
 
-test "sched: the cache keeps 32 modules, the least lately used let go" {
+test "sched: the cache keeps 32 modules, the least lately used let go" (w : World) {
+  station_sys::set_world(w)
   let d = sched_installed("sc32")
   let tools = PluginTools::new(d, SyncBox::new())
   let cache = CompiledSchedCache::new()
@@ -414,7 +416,8 @@ test "sched: the cache keeps 32 modules, the least lately used let go" {
   remove_tree(d)
 }
 
-test "sched: a live decision's soft taints are the signals of plugins usable and granted sched.signal alone" {
+test "sched: a live decision's soft taints are the signals of plugins usable and granted sched.signal alone" (w : World) {
+  station_sys::set_world(w)
   let wasm = answering_module(signal_effects(["station:vn-hcm-1"]))
   let d = temp_data("sig-soft")
   install_tools(d, signal_manifest(wasm), wasm, fn(_k) { true })

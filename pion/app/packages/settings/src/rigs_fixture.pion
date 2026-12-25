@@ -8,13 +8,16 @@ import "utf16"
 // member, not the viewer's to make one; -doing: Willow and build-box each with its mode changing, under way;
 // place-stations-tasks: the stations' place on a
 // wide frame, build-box picked); settings-station-tasks: build-box's page;
-// -other: gpu-01's; -locked: the workspace in security mode, build-box's code not compared yet.
+// -other: gpu-01's; -locked: the workspace in security mode, build-box's code not compared yet; -org: render-01's, a
+// compute node of the organization's pool 渲染池 this workspace is bound to (one way, no grants of its own).
 
 ///|
 /// What was changed here: build-box's 免批准, its grant taken back, its request answered, its code compared, and
-/// whether the workspace's view lists it at all (taken out).
+/// whether the workspace's view lists it at all (taken out); and of the fleet's (fleet_fixture.pion), the stations
+/// whose new chats were paused and those whose update was asked.
 struct RigsFixture {
   mut open : Bool
+  mut offline : Bool
   mut revoked : Bool
   mut answered : Bool
   mut vouched : Bool
@@ -22,6 +25,12 @@ struct RigsFixture {
   mut outside : Bool
   mut mode_doing : Bool
   mut made : Bool
+  mut fleet_paused : Array[String]
+  mut fleet_updating : Array[String]
+  mut sw_auto : Bool
+  mut sw_updating : Bool
+  mut sw_checked_at : Double
+  mut dht : Bool
 }
 
 ///|
@@ -30,13 +39,14 @@ struct RigsFixture {
 ///|
 /// Whether the fixture's `mode` is one with the made-up rigs in it.
 fn rigs_fixture_mode(mode : String) -> Bool {
-  mode.starts_with("settings-stations-tasks") || mode.starts_with("settings-station-tasks") || mode == "place-stations-tasks"
+  mode.starts_with("settings-stations-tasks") || mode.starts_with("settings-station-tasks") || mode == "place-stations-tasks" || mode.contains("stations-folders")
 }
 
 ///|
 /// As a run starts.
 fn rigs_fixture_reset() -> Unit {
   fx_rigs.open = false
+  fx_rigs.offline = false
   fx_rigs.revoked = false
   fx_rigs.answered = false
   fx_rigs.vouched = false
@@ -44,6 +54,12 @@ fn rigs_fixture_reset() -> Unit {
   fx_rigs.outside = false
   fx_rigs.mode_doing = false
   fx_rigs.made = false
+  fx_rigs.fleet_paused = []
+  fx_rigs.fleet_updating = []
+  fx_rigs.sw_auto = false
+  fx_rigs.sw_updating = false
+  fx_rigs.sw_checked_at = 1734480000000.0
+  fx_rigs.dht = true
 }
 
 ///|
@@ -74,8 +90,25 @@ fn rigs_fixture_name(id : String, name : String) -> String {
 
 ///|
 /// The made-up rigs as the workspace's view lists them (the settings' row counts them), by the fixture's mode.
+fn station_folder_rigs() -> codec::Json {
+  let rows : Array[codec::Json] = []
+  for i in 1..<41 {
+    let id = "exec-" + (if i < 10 { "0" } else { "" }) + i.to_string()
+    rows.push(obj([("id", str(id)), ("name", str(id)), ("owner", str("u1")), ("ownerEmail", str("lin@example.com")), ("mine", codec::Json::True), ("vouched", codec::Json::True), ("reached", if i == 16 || i == 28 { codec::Json::False } else { codec::Json::True })]))
+  }
+  codec::Json::Array(rows)
+}
+
+fn rigs_fixture_gpu_id(mode : String) -> String {
+  if mode == "place-stations-folders" || mode == "settings-stations-folders" { "aa22" } else { "bb22" }
+}
+
 fn rigs_fixture_listed(mode : String) -> codec::Json {
+  if mode == "place-stations-folders-40" { return station_folder_rigs() }
   fx_rigs.outside = mode == "settings-stations-tasks-outside"
+  if fleet_mode(mode) {
+    return fleet_rigs_listed()
+  }
   if !rigs_fixture_mode(mode) {
     return codec::Json::Array([])
   }
@@ -86,19 +119,24 @@ fn rigs_fixture_listed(mode : String) -> codec::Json {
   if !fx_rigs.removed {
     out.push(obj([("id", str("aa11")), ("name", str(rigs_fixture_name("aa11", "build-box"))), ("owner", str("u1"))]))
   }
-  out.push(obj([("id", str("bb22")), ("name", str(rigs_fixture_name("bb22", "gpu-01"))), ("owner", str("u4"))]))
+  let gpu = rigs_fixture_gpu_id(mode)
+  out.push(obj([("id", str(gpu)), ("name", str(rigs_fixture_name(gpu, "gpu-01"))), ("owner", str("u4"))]))
+  if mode == "settings-station-tasks-org" {
+    out.push(obj([("id", str("cc33")), ("name", str("render-01")), ("owner", str("org:o1")), ("managed", str("org"))]))
+  }
   codec::Json::Array(out)
 }
 
 ///|
 /// The `rigs` topic of the made-up workspace, by the fixture's mode.
 fn rigs_fixture_topic(mode : String) -> codec::Json {
+  if mode == "place-stations-folders-40" { return obj([("locked", codec::Json::False), ("app", codec::Json::True), ("rigs", station_folder_rigs())]) }
   let locked = mode == "settings-station-tasks-locked"
   let rigs : Array[codec::Json] = []
   if true {
     if !fx_rigs.removed {
       let vouched = !locked || fx_rigs.vouched
-      rigs.push(obj([("id", str("aa11")), ("name", str(rigs_fixture_name("aa11", "build-box"))), ("owner", str("u1")), ("ownerEmail", str("lin@example.com")), ("ownerName", str("林")), ("mine", codec::Json::True), ("code", str("K7Q-2MX")), ("vouched", (if vouched { codec::Json::True } else { codec::Json::False })), ("reached", codec::Json::True), ("known", (if vouched { codec::Json::True } else { codec::Json::False })), ("open", (if fx_rigs.open { codec::Json::True } else { codec::Json::False })), ("grants", if fx_rigs.revoked || !vouched {
+      rigs.push(obj([("id", str("aa11")), ("name", str(rigs_fixture_name("aa11", "build-box"))), ("owner", str("u1")), ("ownerEmail", str("lin@example.com")), ("ownerName", str("林")), ("mine", codec::Json::True), ("code", str("K7Q-2MX")), ("vouched", (if vouched { codec::Json::True } else { codec::Json::False })), ("reached", codec::Json::True), ("known", (if vouched { codec::Json::True } else { codec::Json::False })), ("open", (if fx_rigs.open { codec::Json::True } else { codec::Json::False })), ("offline", (if fx_rigs.offline { codec::Json::True } else { codec::Json::False })), ("grants", if fx_rigs.revoked || !vouched {
         codec::Json::Array([])
       } else {
         codec::Json::Array([obj([("request", str("r-7")), ("station", str("st1")), ("stationName", str("Willow")), ("session", str("s-c1")), ("chat", str("CHAT/1")), ("title", str("修 CI")), ("by", str("zhou@example.com")), ("timeoutKind", str("idle")), ("timeoutSeconds", codec::Json::Number(3600.0, Option::None)), ("exp", codec::Json::Number(2.0e9, Option::None)), ("until", codec::Json::Number(1.9e9, Option::None))])])
@@ -106,9 +144,13 @@ fn rigs_fixture_topic(mode : String) -> codec::Json {
         codec::Json::Array([])
       } else {
         codec::Json::Array([obj([("id", str("r-9")), ("station", str("ws1/st2")), ("session", str("s-c2")), ("chat", str("CHAT/2")), ("title", str("跑一遍发布前的测试")), ("by", str("ana@example.com")), ("reason", str("在 Linux 上跑完整的 station 测试")), ("timeoutKind", str("fixed")), ("timeoutSeconds", codec::Json::Number(28800.0, Option::None)), ("at", codec::Json::Number(1.0e9, Option::None)), ("status", str("pending"))])])
-      })]))
+      }), ("software", obj([("id", str("station")), ("name", str("Station")), ("installed", codec::Json::True), ("version", str("0.1.15800")), ("latest", str("0.1.16289")), ("newer", codec::Json::True), ("downgrade", codec::Json::False), ("earlier", codec::Json::Array([])), ("channel", str("stable")), ("auto", if fx_rigs.sw_auto { codec::Json::True } else { codec::Json::False }), ("autoWhen", codec::Json::Array([])), ("updatable", codec::Json::True), ("uninstallable", codec::Json::False), ("repairable", codec::Json::False), ("state", str(if fx_rigs.sw_updating { "updating" } else { "idle" })), ("checkedAt", codec::Json::Number(fx_rigs.sw_checked_at, Option::None)), ("shownText", str("0.1.15800")), ("tipText", str("")), ("updatingText", str("正在更新")), ("failedText", str("更新失败"))])), ("network", obj([("dht", if fx_rigs.dht { codec::Json::True } else { codec::Json::False }), ("dhtDefault", codec::Json::True), ("dhtEnvOff", codec::Json::False)]))]))
     }
-    rigs.push(obj([("id", str("bb22")), ("name", str(rigs_fixture_name("bb22", "gpu-01"))), ("owner", str("u4")), ("ownerEmail", str("chen@example.com")), ("ownerName", str("陈")), ("mine", codec::Json::False), ("code", str("P4D-9TR")), ("vouched", codec::Json::True), ("reached", codec::Json::False), ("known", codec::Json::True), ("open", codec::Json::True), ("grants", codec::Json::Array([])), ("requests", codec::Json::Array([]))]))
+    let gpu = rigs_fixture_gpu_id(mode)
+    rigs.push(obj([("id", str(gpu)), ("name", str(rigs_fixture_name(gpu, "gpu-01"))), ("owner", str("u4")), ("ownerEmail", str("chen@example.com")), ("ownerName", str("陈")), ("mine", codec::Json::False), ("code", str("P4D-9TR")), ("vouched", codec::Json::True), ("reached", codec::Json::False), ("known", codec::Json::True), ("open", codec::Json::True), ("offline", codec::Json::False), ("grants", codec::Json::Array([])), ("requests", codec::Json::Array([])), ("software", obj([("id", str("station")), ("name", str("Station")), ("installed", codec::Json::True), ("version", str("0.1.16289")), ("latest", str("0.1.16289")), ("newer", codec::Json::False), ("downgrade", codec::Json::False), ("earlier", codec::Json::Array([])), ("channel", str("stable")), ("auto", codec::Json::True), ("autoWhen", codec::Json::Array([])), ("updatable", codec::Json::True), ("uninstallable", codec::Json::False), ("repairable", codec::Json::False), ("state", str("idle")), ("checkedAt", codec::Json::Number(1734480000000.0, Option::None)), ("shownText", str("0.1.16289")), ("tipText", str("已是最新版本")), ("updatingText", str("正在更新")), ("failedText", str("更新失败"))])), ("network", obj([("dht", codec::Json::False), ("dhtDefault", codec::Json::False), ("dhtEnvOff", codec::Json::False)]))]))
+  }
+  if mode == "settings-station-tasks-org" {
+    rigs.push(obj([("id", str("cc33")), ("name", str("render-01")), ("owner", str("org:o1")), ("ownerEmail", str("")), ("ownerName", str("星火实验室")), ("managed", str("org")), ("poolId", str("p1")), ("poolName", str("渲染池")), ("isolationMode", str("sandboxed")), ("vaultAllow", codec::Json::False), ("mine", codec::Json::False), ("code", str("")), ("vouched", codec::Json::True), ("reached", codec::Json::True), ("known", codec::Json::True), ("open", codec::Json::True), ("grants", codec::Json::Array([])), ("requests", codec::Json::Array([]))]))
   }
   let result : Array[(String, codec::Json)] = [("locked", (if locked { codec::Json::True } else { codec::Json::False })), ("app", codec::Json::True), ("personal", str(if mode == "settings-stations-tasks-outside" { "outside" } else { "member" })), ("rigs", codec::Json::Array(rigs))]
   if mode != "settings-stations-tasks-outside" {
@@ -128,6 +170,31 @@ fn rigs_fixture_call(name : String, p : Option[codec::Json]) -> Option[Result[co
       fx_rigs.open = flag(p, "open")
       fx_changed()
       Some(Ok(obj([("delivered", codec::Json::True)])))
+    }
+    "rig.setOffline" => {
+      fx_rigs.offline = flag(p, "offline")
+      fx_changed()
+      Some(Ok(obj([("delivered", codec::Json::True)])))
+    }
+    "rig.setAutoUpdate" => {
+      fx_rigs.sw_auto = flag(p, "on")
+      fx_changed()
+      Some(Ok(obj([("ok", codec::Json::True)])))
+    }
+    "rig.setDht" => {
+      fx_rigs.dht = flag(p, "dht")
+      fx_changed()
+      Some(Ok(obj([("ok", codec::Json::True)])))
+    }
+    "rig.update" => {
+      fx_rigs.sw_updating = true
+      fx_changed()
+      Some(Ok(obj([("ok", codec::Json::True)])))
+    }
+    "rig.checkUpdates" => {
+      fx_rigs.sw_checked_at = fx_rigs.sw_checked_at + 60000.0
+      fx_changed()
+      Some(Ok(obj([("ok", codec::Json::True)])))
     }
     "rig.revoke" if text(p, "request") == "r-7" => {
       fx_rigs.revoked = true

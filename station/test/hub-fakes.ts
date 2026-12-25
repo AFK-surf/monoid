@@ -2,7 +2,7 @@
 // runtimes that script turns in-process, a real Store, and a hub over them in a temporary data directory.
 import { type Clock, Effect, Scope } from "effect";
 import { TestClock } from "effect/testing";
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after } from "node:test";
@@ -15,7 +15,6 @@ import { type ColdStorage, Hub } from "../src/sessions/hub.ts";
 import { InternalChat } from "../src/sessions/internal.ts";
 import { answerFiles } from "../src/slack/surface.ts";
 import { chatTools } from "../src/tools/chat.ts";
-import { projectTools } from "../src/tools/projects.ts";
 import { type Attachment, Store } from "../src/store/store.ts";
 import { letterMessage } from "../src/store/rows.ts";
 import { CcIndexPreparation } from "./reference/backfill/cc-thread-index.ts";
@@ -343,7 +342,7 @@ export const reply = (to: InboundMessage, ts: string, text: string, over: Partia
 
 /// `workspaces`: those the station is in, its home one first; a session's link names its own.
 /// `askToName`: asked to name an untitled chat as its turn ends (off unless a test looks at it).
-export type Setup = { maxNudges?: number; askToName?: boolean; maxWarmClaude?: number; warmMinutes?: number; teamRequireMention?: boolean; link?: boolean; cold?: ColdStorage; clock?: Clock.Clock; place?: { workspace: string; station: string }; workspaces?: string[]; fileStore?: boolean; toolsHeard?: Map<string, number>; projectsOn?: () => boolean; isRig?: (ws: string | null) => boolean };
+export type Setup = { maxNudges?: number; askToName?: boolean; maxWarmClaude?: number; warmMinutes?: number; teamRequireMention?: boolean; link?: boolean; cold?: ColdStorage; clock?: Clock.Clock; place?: { workspace: string; station: string }; workspaces?: string[]; fileStore?: boolean; seedDb?: string; toolsHeard?: Map<string, number>; projectsOn?: () => boolean; isRig?: (ws: string | null) => boolean };
 
 /// A TestClock for a rig (its hub's, its store's, its sessions'): `adjust(ms)` moves it on, and what was due by then runs.
 /// `asked()` counts the waits begun on it; `begun(n)` resolves once `n` have, each then sleeping on it (an adjust
@@ -371,7 +370,18 @@ export function testClock(): { clock: Clock.Clock; adjust(ms: number): Promise<v
 }
 
 const openRigs = new Set<Rig>();
-after(async () => { for (const rig of [...openRigs]) await rig.close(); });
+export async function closeOpenRigs(): Promise<void> {
+  let firstErr: unknown;
+  for (const rig of [...openRigs]) {
+    try {
+      await rig.close();
+    } catch (err) {
+      firstErr ??= err;
+    }
+  }
+  if (firstErr !== undefined) throw firstErr;
+}
+after(closeOpenRigs);
 
 export class Rig {
   #closed = false;
@@ -384,7 +394,16 @@ export class Rig {
   teamChat = new FakeChat("UTEAM");
   claude = new FakeDriver("claude");
   codex = new FakeDriver("codex");
-  hub: Hub;
+  #hub: Hub | null = null;
+  #defaultHub: () => Hub;
+
+  get hub(): Hub {
+    if (this.#hub === null) this.#hub = this.#defaultHub();
+    return this.#hub;
+  }
+  set hub(value: Hub) {
+    this.#hub = value;
+  }
   clock: Clock.Clock | undefined;
   /// The machine's own sessions (read/machine.ts `roots`): none until a test makes some.
   roots: Roots | null = null;
@@ -414,6 +433,7 @@ export class Rig {
     this.config = hubConfig(this.raw, this.dir);
     // In a file, as a station's: the sessions' actors read and write it themselves where they run in the reader
     // (sessions/mb-actor.ts), which one in memory would keep from them (`fileStore: false`: in memory all the same).
+    if (o.seedDb) copyFileSync(o.seedDb, join(this.dir, "stillfail.db"));
     this.store = Store.open(o.fileStore !== false ? join(this.dir, "stillfail.db") : ":memory:", null, o.clock);
     const chats = new Map<string, ChatSurface>([
       ["cl", this.chat],
@@ -425,7 +445,7 @@ export class Rig {
     this.workspaces = o.workspaces;
     this.projectsOn = o.projectsOn;
     this.isRig = o.isRig;
-    this.hub = this.newHub({ chats: (id) => chats.get(id), link: o.link, cold: o.cold });
+    this.#defaultHub = () => this.newHub({ chats: (id) => chats.get(id), link: o.link, cold: o.cold });
     openRigs.add(this);
   }
 
@@ -451,7 +471,7 @@ export class Rig {
       ...(this.projectsOn ? { projectsOn: this.projectsOn } : {}),
       ...(this.isRig ? { isRig: this.isRig } : {}),
       internal: o.internal === false ? null : new InternalChat(),
-      link: o.link ? (key) => `https://ember.test/o/${this.hub?.wsOf(key) ?? this.place.workspace}/${this.place.station}/${key.replaceAll(":", "%3A")}` : undefined,
+      link: o.link ? (key) => `https://ember.test/o/${this.#hub?.wsOf(key) ?? this.place.workspace}/${this.place.station}/${key.replaceAll(":", "%3A")}` : undefined,
       linkAt: o.link ? (station, ws, key) => `https://ember.test/o/${ws}/${station}/${key.replaceAll(":", "%3A")}` : undefined,
       workspaces: this.workspaces ? () => this.workspaces! : undefined,
       station: () => this.place.station,
@@ -486,7 +506,7 @@ export class Rig {
     await this.hub.accept(connect, m);
   }
   call(key: string, name: string, args: Json): Promise<string> {
-    const tool = [...chatTools(this.hub), ...projectTools(this.hub)].find((t) => t.name === name);
+    const tool = [...chatTools(this.hub)].find((t) => t.name === name);
     if (!tool) throw new Error(`no tool ${name}`);
     return tool.run(key, args);
   }
@@ -523,13 +543,20 @@ export class Rig {
   }
   /// Once what the sessions were asked has run: their queues' tasks, the files those read and write off the main thread
   /// (a session's instructions, its skills) and the transcripts read as turns end.
-  async quiet(): Promise<void> {
+  async quiet(rounds = 100): Promise<void> {
+    if (this.#hub === null) {
+      await settle(rounds);
+      return;
+    }
     do {
-      await settle();
-      await this.hub.live.idle();
-      await Promise.all([...this.hub.actors.values()].map((a) => a.flushed()));
-      await settle();
-    } while (![...this.hub.actors.values()].every((a) => a.settled()));
+      await settle(rounds);
+      const hub = this.#hub;
+      if (hub === null) return;
+      if (hub.live.isIdle() && hub.actors.size === 0) return;
+      await hub.live.idle();
+      await Promise.all([...hub.actors.values()].map((a) => a.flushed()));
+      await settle(rounds);
+    } while (this.#hub !== null && ![...this.#hub.actors.values()].every((a) => a.settled()));
   }
   /// Every hub made over this rig, `hub` the last put in its place.
   private hubs: Hub[] = [];
@@ -537,7 +564,7 @@ export class Rig {
     if (this.#closed) return;
     this.#closed = true;
     openRigs.delete(this);
-    await this.hub.shutdown();
+    if (this.#hub !== null) await this.#hub.shutdown();
     for (const hub of this.hubs) await hub.shutdown();
     while (this.background.size > 0) await Promise.allSettled([...this.background]);
     this.store.close();

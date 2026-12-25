@@ -213,6 +213,26 @@ fn ClientCore::vault_browse_read_soon(self : ClientCore, ws : String) -> Unit {
   }
 }
 
+/// Refresh on the first pending `secret_save` card when this device has not loaded its personal vaults yet.
+fn ClientCore::vault_save_read_soon(self : ClientCore, ws : String) -> Unit {
+  if self.db.is_read_only() || self.vault.save_read.get(ws).is_some() {
+    return
+  }
+  let reached : Array[String] = []
+  for station in self.vault_station_ids(ws) {
+    let address = ws + "/" + station
+    if self.stars_reached(address) && !self.station_down(address) {
+      reached.push(address)
+    }
+  }
+  if reached.length() > 0 {
+    self.vault.save_read.set(ws, true)
+    for address in reached {
+      self.vault_read_station(address, false)
+    }
+  }
+}
+
 fn vault_browse_json(c : VaultBrowse) -> base_codec::Json {
   let ws : Array[base_codec::Json] = []
   for w in c.workspaces {
@@ -535,7 +555,11 @@ fn ClientCore::vault_ask_memo_for(self : ClientCore, ws : String) -> VaultAskMem
   let person_entries = self.person_lock_entries
   let person_entries_len = person_entries.length()
   let person_last_entry = if person_entries_len > 0 { Some(person_entries[person_entries_len - 1]) } else { None }
-  let signer = if self.device_sign_key.is_some() { self.device_sign_key } else { self.vault.shown_signer }
+  // (each of the keys a lock may name this device with: one coming or going may change who this device is there)
+  let signer = match (self.device_sign_key, self.device_next_sign_key, self.device_prev_sign_key) {
+    (None, None, None) => self.vault.shown_signer
+    (present, next, prev) => Some(present.unwrap_or("") + "\n" + next.unwrap_or("") + "\n" + prev.unwrap_or(""))
+  }
   let box_val = self.vault.box
   let shown_box = self.vault.shown_box
   let known_ws_buf = StringBuilder::new()
@@ -791,24 +815,55 @@ fn ClientCore::vault_ask_answer_in(self : ClientCore, memo : VaultAskMemo, reque
       Ok(l) => if memo.untrusted {
         if save { ans("noKey", []) } else { ans("noKey", [("lasts", self.vault_ask_lasts_in(memo, memo.ws, r))]) }
       } else {
-        let here = match memo.here {
+        let mut h_now = h
+        let mut r_now = r
+        let mut here = match memo.here {
           Some(existing) => existing
           None => {
-            let built = self.vault_here(memo.ws, h, l, shown=true)
+            let built = self.vault_here(memo.ws, h_now, l, shown=true)
             memo.here = Some(built)
             built
           }
         }
         if save {
-          let changes = match r {
+          let changes = match r_now {
             Some(q) => base_codec::json_get(q, "describe").is_some() || base_codec::json_get(q, "remove").is_some()
             None => false
           }
+          if !changes {
+            match here.me {
+              Some((_, sub)) => {
+                let rv = match r_now { Some(q) => vj_text(q, "vault"); None => "" }
+                let mut has_own = false
+                for f in h_now.map("vaults") {
+                  if !vj_true(f.1, "deleted") && !vault_is_ws(f.1) && vj_text(f.1, "owner") == sub {
+                    has_own = true
+                  }
+                }
+                let has_req = rv.length() > 0 && h_now.get_in("vaults", rv).is_some()
+                if (rv.length() > 0 && rv != VAULT_PLAIN && !has_req) || !has_own {
+                  let gen_before = self.vault.cache_gen
+                  self.vault_save_read_soon(memo.ws)
+                  if self.vault.cache_gen != gen_before {
+                    match self.vault_held(memo.ws) {
+                      Ok(fresh) => {
+                        h_now = VaultHeldEdit::of(fresh)
+                        r_now = h_now.get_in("requests", request)
+                        here = self.vault_here(memo.ws, h_now, l, shown=true)
+                      }
+                      Err(_) => ()
+                    }
+                  }
+                }
+              }
+              None => ()
+            }
+          }
           if changes {
-            ans(if self.vault_no_key(here, h, r, true) { "noKey" } else if !here.set_up { "setUp" } else { "approve" }, [])
+            ans(if self.vault_no_key(memo.ws, here, h_now, r_now, true) { "noKey" } else if !here.set_up { "setUp" } else { "approve" }, [])
           } else {
             let device = match here.me { Some((d, _)) => Some(d); None => None }
-            let a = if self.vault_no_key(here, h, r, true) { "noKey" } else if !here.set_up { "setUp" } else if vault_not_here(r, device, here.box_key) { "notHere" } else { "approve" }
+            let a = if self.vault_no_key(memo.ws, here, h_now, r_now, true) { "noKey" } else if !here.set_up { "setUp" } else if vault_not_here(r_now, device, here.box_key) { "notHere" } else { "approve" }
             let extra : Array[(String, base_codec::Json)] = []
             if a == "approve" {
               if !memo.save_targets_loaded {
@@ -826,7 +881,7 @@ fn ClientCore::vault_ask_answer_in(self : ClientCore, memo : VaultAskMemo, reque
             ans(a, extra)
           }
         } else {
-          ans(if self.vault_no_key(here, h, r, false) { "noKey" } else { "approve" }, [("lasts", self.vault_ask_lasts_in(memo, memo.ws, r))])
+          ans(if self.vault_no_key(memo.ws, here, h_now, r_now, false) { "noKey" } else { "approve" }, [("lasts", self.vault_ask_lasts_in(memo, memo.ws, r_now))])
         }
       }
     }
@@ -915,6 +970,7 @@ fn ClientCore::with_vault_cards(self : ClientCore, view : base_codec::Json, stat
   } else {
     None
   }
+  let settled : Array[Int64] = []
   let out : Array[base_codec::Json] = []
   for m in messages {
     let card = match base_codec::json_get(m, "card") {
@@ -939,7 +995,8 @@ fn ClientCore::with_vault_cards(self : ClientCore, view : base_codec::Json, stat
       out.push(m)
       continue
     }
-    let shown = if self.vault_outcome(request).is_some() {
+    let local = self.vault_outcome(request).is_some()
+    let shown = if local {
       self.vault_card_decided(request, ask)
     } else {
       match memo {
@@ -955,9 +1012,14 @@ fn ClientCore::with_vault_cards(self : ClientCore, view : base_codec::Json, stat
         None => ask
       }
     }
-    out.push(vault_merge(m, [("card", vault_merge(card, [("vaultAsk", shown)]))]))
+    let updated = vault_merge(card, [("vaultAsk", shown)])
+    if local {
+      out.push(resolved_ask_message(m, updated, settled))
+    } else {
+      out.push(vault_merge(m, [("card", updated)]))
+    }
   }
-  vault_merge(view, [("messages", base_codec::json_arr(out))])
+  without_settled_asks(view, out, settled)
 }
 
 /// The latest ask of `vid` by `cert`'s device and box that holds (`vaultAsked`), the greater canonical text of two of

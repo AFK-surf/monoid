@@ -415,7 +415,7 @@ test("data reader: a failed first read or checkpoint can open its own connection
   };
   try {
     assertReadyMessage(await client.nextMessage());
-    for (const op of ["policyChecks", "checkpoint"]) {
+    for (const op of ["checkpoint"]) {
       const error = await ask(op);
       assert.equal(error.status, 500);
       assert.equal(typeof error.error, "string");
@@ -423,12 +423,11 @@ test("data reader: a failed first read or checkpoint can open its own connection
     }
     rmSync(db, { recursive: true });
     renameSync(saved, db);
-    for (const op of ["checkpoint", "policyChecks", "checkpoint", "policyChecks"]) {
+    for (const op of ["checkpoint", "checkpoint"]) {
       const frame = await ask(op);
       assert.ok(Buffer.isBuffer(frame.body));
       const body = JSON.parse(frame.body.toString());
-      if (op === "checkpoint") assert.deepEqual(Object.keys(body).sort(), ["busy", "checkpointed", "log"]);
-      else assert.equal(body, null, "the fixture has no decision indexes");
+      assert.deepEqual(Object.keys(body).sort(), ["busy", "checkpointed", "log"]);
     }
     assert.equal((await client.endAndWait()).code, 0);
   } finally {

@@ -1,0 +1,767 @@
+import "codec"
+import "collections"
+import "settings"
+import "sfbase"
+import "sfdesk"
+import "sffixture"
+import "signals"
+import "ui"
+
+// The inbox Linear-style (收件箱 on, `triage-linear`): an unread chat opened from it kept there read (`inbox.keep`
+// before it is read), a chat read and kept counted nowhere, taken out by its × (⌘⇧M) or 清除已读 (`inbox.clearRead`).
+
+///|
+fn linear_names(calls : Array[Made]) -> Array[String] {
+  collections::arr_map(calls, fn(c) { c.name })
+}
+
+///|
+fn linear_index(names : Array[String], name : String) -> Int {
+  for k, n in names {
+    if n == name { return k }
+  }
+  -1
+}
+
+///|
+fn linear_source(base : sfbase::Source, calls : Array[Made]) -> sfbase::Source {
+  sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "chat" {
+        calls.push(Made::{ name: "subscribe:chat", params: codec::Json::Object(params), bytes: None, done: fn(_) { } })
+      }
+      (base.topic_read)(name, params)
+    },
+    call: fn(name, params, done) {
+      calls.push(Made::{ name, params, bytes: None, done })
+      (base.call)(name, params, done)
+    },
+  }
+}
+
+///|
+fn linear_order(calls : Array[Made], session : String, thread : Double) -> Unit {
+  let mut sub_at = -1
+  let mut keep_at = -1
+  let mut read_at = -1
+  for k, c in calls {
+    let p = Some(c.params)
+    if sub_at < 0 && c.name == "subscribe:chat" && settings::text(p, "session") == session { sub_at = k }
+    if keep_at < 0 && c.name == "inbox.keep" && settings::text(p, "key") == "chat:ws1/st1/" + session && !settings::flag(p, "remove") { keep_at = k }
+    let chat = settings::field(p, "chat")
+    let shown_end = c.name == "client.focus" && settings::text(chat, "session") == session && settings::flag(chat, "end")
+    if read_at < 0 && (shown_end || (c.name == "chat.read" && settings::number(p, "thread") == thread)) { read_at = k }
+  }
+  if !(sub_at >= 0 && keep_at > sub_at && read_at > keep_at) {
+    panic("\{session}: subscribe=\{sub_at}, keep=\{keep_at}, read=\{read_at}: " + linear_names(calls).join(","))
+  }
+}
+
+///|
+fn linear_open(calls : Array[Made]) -> ui::Tester {
+  new_run()
+  let src = linear_source(sffixture::fixture("triage-linear"), calls)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/attention_linear_wbtest_test.pion@stillfail")
+  t.host_says_finger(Some(false))
+  t.run_for(ui::move_most_ms)
+  let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label="收件箱")).rect
+  t.tap(bx + bw / 2.0, by + bh / 2.0)
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+test "attention_linear: a chat read and kept is listed in the stream but not under 仅未读, 清除已读 says how many, and the bell counts none of it" {
+  let calls : Array[Made] = []
+  let t = linear_open(calls)
+  if !(t.find("Ana：第二屏的插画可以再小一点") is Some(_)) { panic("the chat kept read is listed") }
+  if t.find("对话动态") is Some(_) || t.find("需要处理") is Some(_) { panic("a heading in the stream") }
+  if !(t.query(.Button, label="清除已读（1）") is Some(_)) { panic("missing 清除已读（1）") }
+  if !(t.query(.Button, label="全部标为已读（2）") is Some(_)) { panic("全部标为已读 counts the unread alone") }
+  let audits = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") })
+  if !(audits == []) { panic("linear 1280x800 audit faults: " + audits.join("; ")) }
+  if !(t.corner_faults() == []) { panic("linear 1280x800 corner faults: " + t.corner_faults().join("; ")) }
+  // 仅未读 as the bell counts: the read one and 已延后 gone, the unread and the cards kept, its pill over them
+  sfdesk::wide.attention_tab.set("unread")
+  t.run_for(ui::move_most_ms)
+  if t.find("Ana：第二屏的插画可以再小一点") is Some(_) { panic("the chat kept read listed under 仅未读") }
+  if !(t.find("做完了：开关和三处颜色都改好了") is Some(_)) { panic("an unread chat missing under 仅未读") }
+  if !(t.find("要不要把旧的截图也一起换掉？") is Some(_) || t.find("整理发布清单") is Some(_)) { panic("a card missing under 仅未读") }
+  if collections::arr_iter(t.words()).any(fn(w) { w.0.starts_with("已延后") }) { panic("已延后 under 仅未读") }
+  if !(t.find("仅未读") is Some(_)) { panic("仅未读's pill missing") }
+  if !(t.query(.Button, label="清除已读（1）") is Option::None) { panic("清除已读 under 仅未读, which lists nothing read") }
+  // 仅需处理: the cards alone
+  sfdesk::wide.attention_tab.set("action")
+  t.run_for(ui::move_most_ms)
+  if t.find("做完了：开关和三处颜色都改好了") is Some(_) { panic("an unread chat listed under 仅需处理") }
+  let audits_f = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") })
+  if !(audits_f == []) { panic("linear filtered audit faults: " + audits_f.join("; ")) }
+  sfdesk::wide.attention_tab.set("all")
+}
+
+///|
+test "attention_linear: an unread chat opened from the inbox is kept there read first, where it is" {
+  let calls : Array[Made] = []
+  let t = linear_open(calls)
+  calls.clear()
+  t.tap_text("做完了：开关和三处颜色都改好了")
+  t.run_for(ui::move_most_ms)
+  let names = linear_names(calls)
+  let keep_at = linear_index(names, "inbox.keep")
+  if keep_at < 0 { panic("opening an unread chat keeps it: " + names.join(",")) }
+  let keep = calls[keep_at].params
+  if !(settings::text(Some(keep), "key") == "chat:ws1/st1/s-c4" && settings::number(Some(keep), "seq") == 30.0 && !settings::flag(Some(keep), "remove")) {
+    panic("kept by its key, read up to its last: " + keep.stringify())
+  }
+  linear_order(calls, "s-c4", 11.0)
+  // (still listed where it was, read: nothing gone from the list)
+  if !(t.find("给设置页加一个深色模式开关") is Some(_)) { panic("the chat opened stays listed") }
+  // (read as its chat shows its end, as the core reads what is shown: kept read, 清除已读 counting it)
+  if !(t.query(.Button, label="清除已读（2）") is Some(_)) { panic("清除已读（2）: the one read here too") }
+  match sfbase::app.nav.top() {
+    .Chat(r) => if !(r.session == "s-c4") { panic("the chat opened beside: " + r.session) }
+    _ => panic("expected the chat opened beside")
+  }
+}
+
+///|
+test "attention_linear: ⌘⇧M on a chat read takes it out of the inbox, unread or read; 清除已读 takes the read out in one write" {
+  let calls : Array[Made] = []
+  let t = linear_open(calls)
+  let base_src = sffixture::fixture("triage-linear")
+  let w = collections::opt_unwrap(sfbase::workspace_in_view(base_src).0)
+  let src = sfbase::Source::{ ..base_src, call: fn(name, params, done) { calls.push(Made::{ name, params, bytes: Option::None, done }) } }
+  t.tap_text("Ana：第二屏的插画可以再小一点")
+  t.run_for(ui::move_most_ms)
+  calls.clear()
+  if !sfdesk::attention_read_open(src, w) { panic("⌘⇧M taken") }
+  t.run_for(ui::move_most_ms)
+  let names = linear_names(calls)
+  if names.contains("chat.read") { panic("a chat read is not read again: " + names.join(",")) }
+  let removes = collections::arr_filter(calls, fn(c) { c.name == "inbox.keep" && settings::flag(Some(c.params), "remove") })
+  if !(removes.length() == 1 && settings::text(Some(removes[0].params), "key") == "chat:ws1/st1/s-c6") { panic("taken out by its key: " + names.join(",")) }
+  match sfbase::app.nav.top() {
+    .Chat(r) => if r.session == "s-c6" { panic("on to the next once taken out") }
+    _ => ()
+  }
+  // (清除已读: of what is kept read now, one call for its workspace)
+  let t2 = linear_open(calls)
+  calls.clear()
+  let (cx, cy, cw, ch) = collections::opt_unwrap(t2.query(.Button, label="清除已读（1）")).rect
+  t2.tap(cx + cw / 2.0, cy + ch / 2.0)
+  t2.run_for(ui::move_most_ms)
+  let clears = collections::arr_filter(calls, fn(c) { c.name == "inbox.clearRead" })
+  if !(clears.length() == 1) { panic("one inbox.clearRead: " + linear_names(calls).join(",")) }
+  if !(settings::field(Some(clears[0].params), "keys").unwrap_or(codec::Json::Null).stringify() == "[\"chat:ws1/st1/s-c6\"]") { panic("its keys: " + clears[0].params.stringify()) }
+  if t2.find("Ana：第二屏的插画可以再小一点") is Some(_) { panic("cleared: gone from the list") }
+  if t2.query(.Button, label="清除已读（1）") is Some(_) { panic("清除已读 gone with nothing read left") }
+}
+
+///|
+test "attention_linear: rows read and kept light no bell, count no number and colour no tone" {
+  fresh_app()
+  let base = sffixture::fixture("home")
+  let w = collections::opt_unwrap(sfbase::workspace_in_view(base).0)
+  let read_item = codec::Json::Object(collections::ordered_map_from_array([
+    ("kind", codec::Json::String("done")), ("workspace", codec::Json::String(w.id)), ("station", codec::Json::String(w.id + "/st1")),
+    ("stationName", codec::Json::String("Willow")), ("session", codec::Json::String("s-r1")), ("thread", codec::Json::Number(3.0, Option::None)),
+    ("title", codec::Json::String("读过的")), ("what", codec::Json::String("")), ("seq", codec::Json::Number(4.0, Option::None)),
+    ("read", codec::Json::True), ("dismissKey", codec::Json::String("chat:" + w.id + "/st1/s-r1")), ("at", codec::Json::Number(1.0, Option::None)),
+  ]))
+  let payload = codec::Json::Object(collections::ordered_map_from_array([
+    ("workspaces", codec::Json::Object(collections::ordered_map_from_array([
+      (w.id, codec::Json::Object(collections::ordered_map_from_array([
+        ("workspaceName", codec::Json::String("W")), ("alert", codec::Json::Number(0.0, Option::None)), ("unread", codec::Json::Number(0.0, Option::None)),
+        ("badge", codec::Json::Number(0.0, Option::None)), ("items", codec::Json::Array([read_item])),
+      ]))),
+    ]))),
+    ("badge", codec::Json::Number(0.0, Option::None)),
+  ]))
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "workspaceMarks" {
+      return sfbase::Topic::{ value: Some(payload), error: Option::None, version: 1 }
+    }
+    (base.topic_read)(name, params)
+  } }
+  if signals::untracked(fn() { sfdesk::bell_lit(src, w) }) { panic("a read row lights no bell") }
+  if !(signals::untracked(fn() { sfdesk::bell_tone(src, w) }) == "") { panic("a read row colours no bell") }
+  if !(signals::untracked(fn() { sfdesk::bell_badge(src, w) }) == ("", Option::None)) { panic("a read row counts nothing") }
+}
+
+///|
+test "attention_linear: phone 390x844 and 320x568 list the read row and 清除已读 in the top bar with zero faults" {
+  for sz in [(390.0, 844.0), (320.0, 568.0)] {
+    new_run()
+    let src = fixture_app("triage-linear")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=sz.0, h=sz.1, platform=2, loc="src/sfapp/attention_linear_wbtest_test.pion@stillfail")
+    t.run_for(ui::move_most_ms)
+    if !(t.corner_faults() == []) { panic("linear phone corner_faults: " + t.corner_faults().join(" | ")) }
+    if !(t.squeeze_faults() == []) { panic("linear phone squeeze_faults: " + t.squeeze_faults().join(" | ")) }
+    if !(t.audit() == []) { panic("linear phone audit faults: " + t.audit().join(" | ")) }
+    // (the stream wheeled down to its foot, where the read row is)
+    for _ in 0..<20 {
+      if t.find("Ana：第二屏的插画可以再小一点") is Some(_) { break }
+      t.wheel(sz.0 / 2.0, sz.1 / 2.0, 300.0)
+      t.frame()
+    }
+    t.run_for(ui::move_most_ms)
+    if !(t.find("Ana：第二屏的插画可以再小一点") is Some(_)) { panic("the read row listed on a phone") }
+    if !(t.query(.Button, label="清除已读（1）") is Some(_)) { panic("清除已读（1） in a phone's top bar") }
+  }
+}
+
+///|
+test "attention_linear: a phone going through the inbox keeps each unread chat it goes on to read there, not only the first" {
+  new_run()
+  let calls : Array[Made] = []
+  let src = linear_source(fixture_app("triage-linear"), calls)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/attention_linear_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  // (the stream newest first: 周报的模板 (s-c10, 30 分钟) the first unread, 深色模式 (s-c4, 1 小时), B, after it)
+  calls.clear()
+  t.tap_text("改好了：加了本周进展一栏")
+  t.run_for(ui::move_most_ms)
+  linear_order(calls, "s-c10", 19.0)
+  calls.clear()
+  t.tap_text("下一条")
+  t.run_for(ui::move_most_ms)
+  linear_order(calls, "s-c4", 11.0)
+  match sfbase::app.nav.top() {
+    .Chat(r) => if !(r.session == "s-c4") { panic("gone on to B: " + r.session) }
+    _ => panic("expected B's chat")
+  }
+}
+
+///|
+test "attention_linear: 清除已读 with the chat open one of them goes on to the nearest row left, never past it" {
+  let calls : Array[Made] = []
+  let t = linear_open(calls)
+  // (the list's done: 周报的模板, 给设置页, 和 Ana (read, open): none left after it, the nearest before)
+  t.tap_text("Ana：第二屏的插画可以再小一点")
+  t.run_for(ui::move_most_ms)
+  let (cx, cy, cw, ch) = collections::opt_unwrap(t.query(.Button, label="清除已读（1）")).rect
+  t.tap(cx + cw / 2.0, cy + ch / 2.0)
+  t.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    .Chat(r) => if !(r.session == "s-c4") { panic("on to the nearest left, 给设置页: " + r.session) }
+    _ => panic("expected a chat open beside the inbox")
+  }
+}
+
+///|
+test "attention_linear: an archive from the inbox lets the chat go there as it is answered, and an undo keeps it read again, before the answer too" {
+  fresh_app()
+  let base = sffixture::fixture("triage-linear")
+  let calls : Array[Made] = []
+  let src = sfbase::Source::{ ..base, call: fn(name, params, done) { calls.push(Made::{ name, params, bytes: Option::None, done }) } }
+  let keeps = fn() -> Array[String] {
+    collections::arr_map(collections::arr_filter(calls, fn(c) { c.name == "inbox.keep" }), fn(c) {
+      settings::text(Some(c.params), "workspace") + " " + settings::text(Some(c.params), "key") + (if settings::flag(Some(c.params), "remove") { " out" } else { " in" })
+    })
+  }
+  // (answered: let go of, in the chat's own workspace whatever is in view)
+  let (archived, _) = sfdesk::attention_archive_kept(src, "ws2/st9", "s-w1", true, true)
+  archived()
+  if !(keeps() == ["ws2 chat:ws2/st9/s-w1 out"]) { panic("let go of as answered: " + keeps().join("; ")) }
+  // (undone after the answer: kept read again)
+  calls.clear()
+  let (archived2, undone2) = sfdesk::attention_archive_kept(src, "ws1/st1", "s-c6", true, true)
+  archived2()
+  undone2()
+  if !(keeps() == ["ws1 chat:ws1/st1/s-c6 out", "ws1 chat:ws1/st1/s-c6 in"]) { panic("undone after: " + keeps().join("; ")) }
+  // (undone before the answer: nothing let go of, kept read again)
+  calls.clear()
+  let (archived3, undone3) = sfdesk::attention_archive_kept(src, "ws1/st1", "s-c6", true, true)
+  undone3()
+  archived3()
+  if !(keeps() == ["ws1 chat:ws1/st1/s-c6 in"]) { panic("undone before: " + keeps().join("; ")) }
+  // (not the inbox's: nothing said)
+  calls.clear()
+  let (archived4, undone4) = sfdesk::attention_archive_kept(src, "ws1/st1", "s-c6", false, true)
+  archived4()
+  undone4()
+  if !(keeps() == []) { panic("not the inbox's: " + keeps().join("; ")) }
+}
+
+///|
+/// Check the rendered icons, including repeated ones, against each row's title: each row's icon column `inset` in from
+/// the list's `left` (its words' as far in as a sidebar's rows' are on a desk: sf::band_pad_in; a phone's 16), its
+/// title 10 past the 18 wide column, its time ending `inset` in from `right`.
+fn inbox_columns(t : ui::Tester, left : Double, right : Double, inset : Double) -> (Double, Double) {
+  guard ui::view_tree() is Some(tree) else { panic("missing inbox tree") }
+  let drawn = tree.drawn()
+  let words = t.words()
+  let word = fn(prefix : String) {
+    // The open chat repeats its title to the right of the list.
+    guard collections::arr_iter(words).find_first(fn(w) {
+      w.5 > 0.5 && w.1 >= left && w.1 < right && w.0.starts_with(prefix)
+    }) is Some(w) else { panic("missing inbox text: " + prefix) }
+    w
+  }
+  let snoozed = word("已延后")
+  guard collections::arr_iter(drawn).find_first(fn(d) {
+    d.x >= left && d.x < right && (d.y + d.h / 2.0 - snoozed.2 - snoozed.4 / 2.0).abs() < 2.0 &&
+    tree.drawn_name(d.id) == "/icon/chevron-right/"
+  }) is Some(arrow) else { panic("missing snoozed chevron") }
+  if arrow.x + arrow.w / 2.0 != left + inset + 9.0 || snoozed.1 != left + inset + 28.0 {
+    panic("snoozed header missed the inbox columns: chevron at \{arrow.x + arrow.w / 2.0}, words at \{snoozed.1}, list starts at \{left}")
+  }
+  let mut weekly = (0.0, 0.0)
+  for row in [
+    ("整理发布清单", "要不要把旧的截图", "2 分钟", "bubble-alert"),
+    ("新设备配对", "Code 482", "3 分钟", "devices"),
+    ("lin 的 iPad", "lin@example.com", "5 分钟", "shield-check"),
+    ("very.long", "要你确认", "6 分钟", "bubble-alert"),
+    ("保险库密钥请求", "Mac Studio", "7 分钟", "key-2"),
+    ("PR #12088", "请确认合并方案", "9 分钟", "bubble-alert"),
+    ("周报的模板", "改好了：加了", "30 分钟", "check-circle"),
+    ("给设置页", "做完了：开关", "1 小时", "check-circle"),
+    ("和 Ana 一起", "Ana：第二屏", "2 小时", "check-circle"),
+  ] {
+    let title = word(row.0)
+    let summary = word(row.1)
+    let time = word(row.2)
+    guard collections::arr_iter(drawn).find_first(fn(d) {
+      d.x >= left && d.x < right && (d.y + d.h / 2.0 - title.2 - title.4 / 2.0).abs() < 2.0 &&
+      tree.drawn_name(d.id) == "/icon/" + row.3 + "/"
+    }) is Some(icon) else { panic("missing " + row.3 + " beside " + row.0) }
+    let size = match row.3 {
+      "bubble-alert" | "shield-check" => 20.0
+      "devices" => 16.5
+      "key-2" => 19.0
+      _ => 18.0
+    }
+    let center = inset + (if row.3 == "key-2" { 8.5 } else { 9.0 })
+    if icon.x + icon.w / 2.0 != left + center || icon.w != size || title.1 != left + inset + 28.0 || summary.1 != title.1 {
+      panic("\{row.0}: icon at \{icon.x}, title at \{title.1}, summary at \{summary.1}, list starts at \{left}")
+    }
+    if (time.1 + time.3 - right + inset).abs() > 1.0 {
+      panic("\{row.0}: time ends at \{time.1 + time.3}, list ends at \{right}")
+    }
+    if row.0 == "周报的模板" { weekly = (icon.x, title.1) }
+  }
+  weekly
+}
+
+///|
+fn inbox_read_in_place(t : ui::Tester, left : Double, right : Double, phone : Bool) -> Unit {
+  // (a phone's rows 16 in from its edges; a desk's sidebar's words as far in as its other lists' rows': sf::band_pad_in)
+  let inset = if phone { 16.0 } else { sf::band_pad_in(.Side) }
+  let before = inbox_columns(t, left, right, inset)
+  t.tap_text("改好了：加了本周进展一栏")
+  t.run_for(ui::move_most_ms)
+  if phone {
+    t.back()
+  } else {
+    // Hover actions replace the time until the pointer leaves the row.
+    t.move_to(right + 40.0, 100.0)
+  }
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="清除已读（2）") is Option::None { panic("chat not kept read") }
+  if inbox_columns(t, left, right, inset) != before { panic("icon or title moved after reading") }
+}
+
+///|
+test "attention inbox: phone icons, titles, summaries and times stay aligned after reading" {
+  new_run()
+  let src = fixture_app("triage-linear")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/attention_linear_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  inbox_read_in_place(t, 0.0, 390.0, true)
+}
+
+///|
+test "attention inbox: desktop icons, titles, summaries and times stay aligned after reading" {
+  let t = linear_open([])
+  // (its rows' box as far in from the sidebar's edges as every place's list's (sf::list_line_in), its heading's words over
+  // their words: the list's left the heading's words less the rows' words' room, band_pad_in)
+  let head = collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "收件箱" && w.5 > 0.5 }))
+  let left = head.1 - sf::band_pad_in(.Side)
+  inbox_read_in_place(t, left, left + 340.0 - sf::list_line_in(.Side), false)
+}
+
+///|
+test "attention_linear: 清除已读 shows undo toast and restores cleared rows via inbox.keep" {
+  let calls : Array[Made] = []
+  let t = linear_open(calls)
+  calls.clear()
+  let (cx, cy, cw, ch) = collections::opt_unwrap(t.query(.Button, label="清除已读（1）")).rect
+  t.tap(cx + cw / 2.0, cy + ch / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !sfbase::toast_words().contains("清除已读") {
+    panic("expected clear-read undo toast, got: " + sfbase::toast_words())
+  }
+  let undo_btn = collections::opt_unwrap(t.query(.Button, label="撤销"))
+  t.tap(undo_btn.rect.0 + undo_btn.rect.2 / 2.0, undo_btn.rect.1 + undo_btn.rect.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  let restored = collections::arr_filter(calls, fn(c) {
+    c.name == "inbox.keep" && !settings::flag(Some(c.params), "remove") && settings::flag(Some(c.params), "undo") && settings::text(Some(c.params), "key") == "chat:ws1/st1/s-c6"
+  })
+  if restored.length() != 1 {
+    panic("expected undo to restore cleared item via inbox.keep, calls: " + linear_names(calls).join(","))
+  }
+}
+
+///|
+test "attention_linear: opening a wait row also calls inbox.keep and floating drawer header top/right inset is symmetric" {
+  let calls : Array[Made] = []
+  let t = linear_open(calls)
+  calls.clear()
+  // Tap a wait row (decision card pending) in Inbox: must also call inbox.keep so answering it never drops it.
+  t.tap_text("请确认合并方案")
+  t.run_for(ui::move_most_ms)
+  let wait_keeps = collections::arr_filter(calls, fn(c) {
+    c.name == "inbox.keep" && !settings::flag(Some(c.params), "remove")
+  })
+  if wait_keeps.length() == 0 {
+    panic("expected opening wait row to call inbox.keep, calls: " + linear_names(calls).join(","))
+  }
+  // Fold sidebar into peeking floating drawer and verify settings gear has symmetric 6pt top/right inset.
+  let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label="收件箱")).rect
+  t.tap(bx + bw / 2.0, by + bh / 2.0)
+  t.run_for(ui::move_most_ms)
+  // Hover the bell to peek the floating Inbox drawer.
+  t.move_to(bx + bw / 2.0, by + bh / 2.0)
+  t.run_for(ui::move_most_ms)
+  let gear = collections::opt_unwrap(t.query(.Button, label="通知设置"))
+  if gear.rect.1 <= 0.0 || gear.rect.2 != 28.0 || gear.rect.3 != 28.0 {
+    panic("unexpected floating settings gear rect: " + gear.rect.0.to_string() + "," + gear.rect.1.to_string())
+  }
+}
+
+fn inbox_no_faults(t : ui::Tester) -> Unit {
+  // The desktop resize handle deliberately straddles the pane boundary.
+  let faults = collections::arr_filter(t.audit(), fn(f) { !(f.contains("edge_node.mbt") && f.contains("pane_view.pion")) })
+  if faults != [] { panic(faults.join(" | ")) }
+  if t.corner_faults() != [] { panic(t.corner_faults().join(" | ")) }
+  if t.squeeze_faults() != [] { panic(t.squeeze_faults().join(" | ")) }
+}
+
+test "attention_return: settings categories preserve the inbox and its open chat" {
+  let t = linear_open([])
+  t.tap_text("Ana：第二屏的插画可以再小一点")
+  t.run_for(ui::move_most_ms)
+  let pages = sfbase::app.nav.pages().copy()
+  if !(pages[0] == .Place("attention") && sfbase::app.nav.top() is .Chat(_)) { panic("missing inbox chat") }
+  let (x, y, w, h) = collections::opt_unwrap(t.query(.Button, label="通知设置")).rect
+  t.tap(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() is .Setting(.Notifications)) { panic("missing notifications") }
+  sfdesk::open_settings_at(.General)
+  t.run_for(ui::move_most_ms)
+  t.tap_text("返回收件箱")
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.pages() != pages || sfdesk::wide.settings_origin is Some(_) { panic("lost inbox stack") }
+  inbox_no_faults(t)
+}
+
+test "attention_return: phone notifications pop to the inbox" {
+  new_run()
+  let src = fixture_app("triage-linear")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/attention_linear_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  let pages = sfbase::app.nav.pages().copy()
+  sfdesk::open_settings_at(.Notifications)
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() is .Setting(.Notifications)) { panic("missing notifications") }
+  t.back()
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.pages() != pages || t.query(.Button, label="清除已读（1）") is None { panic("lost phone inbox") }
+  inbox_no_faults(t)
+}
+
+test "attention_return: hover reads in place and retracts the check under a stationary pointer" {
+  for kind in ["done", "alert", "wait"] {
+    let first_read = signals::signal(false, same=fn(a, b) { a == b })
+    let (t, _) = ai_unread_after_system(["对话甲", "对话乙"], first_read, quick_kind=kind)
+    sfdesk::wide.attention_tab.set("all")
+    t.run_for(ui::move_most_ms)
+    let before = collections::opt_unwrap(t.find("对话甲的消息"))
+    t.move_to(before.0 + 5.0, before.1 + 4.0)
+    t.run_for(ui::move_most_ms)
+    let pages = sfbase::app.nav.pages().copy()
+    if t.query(.Button, label="移出收件箱") is Some(_) { panic("hover removes the chat") }
+    let (x, y, w, h) = collections::opt_unwrap(t.query(.Button, label="标为已读")).rect
+    t.tap(x + w / 2.0, y + h / 2.0)
+    if !first_read.get() { panic(kind + ": no chat.read") }
+    t.run_for(ui::move_most_ms)
+    if sfbase::app.nav.pages() != pages || t.find("对话甲的消息") != Some(before) { panic("read moved the row or opened a chat") }
+    if t.query(.Button, label="标为已读") is Some(_) { panic("stale check") }
+    inbox_no_faults(t)
+  }
+}
+
+/// A phone inbox with three kept chats before A and another between A and B.
+fn linear_review_phone(two : Bool) -> ui::Tester {
+  new_run()
+  let base = fixture_app("triage-linear")
+  let items : Array[codec::Json] = []
+  let s = fn(x : String) { codec::Json::String(x) }
+  let n = fn(x : Int) { codec::Json::Number(x.to_double(), None) }
+  let rows = ["已读一", "已读二", "已读三", "未读甲", "已读四", "未读乙", "已读五"]
+  for k, title in rows {
+    if !two && k >= 5 { break }
+    let session = if k == 3 { "s-c10" } else if k == 5 { "s-c4" } else { "kept-" + k.to_string() }
+    let fields = [
+      ("kind", s("done")), ("workspace", s("ws1")), ("station", s("ws1/st1")), ("stationName", s("Willow")),
+      ("session", s(session)), ("thread", n(30 + k)), ("seq", n(50 + k)), ("at", n(100 - k)),
+      ("title", s(title)), ("what", s(title + "的消息")),
+    ]
+    if k != 3 && k != 5 { fields.push(("read", codec::Json::True)) }
+    items.push(codec::Json::Object(collections::ordered_map_from_array(fields)))
+  }
+  let mark = codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(items)), ("unread", n(if two { 2 } else { 1 }))]))
+  let spaces = codec::Json::Object(collections::ordered_map_from_array([("ws1", mark)]))
+  let marks = codec::Json::Object(collections::ordered_map_from_array([("workspaces", spaces)]))
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "workspaceMarks" { return sfbase::Topic::{ value: Some(marks), error: None, version: 1 } }
+    (base.topic_read)(name, params)
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/attention_linear_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+test "attention_review_phone: skip kept rows before and between the two unread chats" {
+  let t = linear_review_phone(true)
+  t.tap_text("未读甲的消息")
+  t.run_for(ui::move_most_ms)
+  if sfbase::review_shown_at() != Some((1, 2)) || t.find("1 / 2") is None { panic("A must be first of two") }
+  t.tap_text("下一条")
+  t.run_for(ui::move_most_ms)
+  guard sfbase::app.nav.top() is .Chat(r) && r.session == "s-c4" else { panic("expected B") }
+  if sfbase::review_shown_at() != Some((2, 2)) || t.find("2 / 2") is None { panic("B must be last") }
+  t.tap_text("完成")
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.top() != .Place("attention") || sfbase::review_shown_at() is Some(_) { panic("expected the inbox") }
+  t.tap_text("已读二的消息")
+  t.run_for(ui::move_most_ms)
+  guard sfbase::app.nav.top() is .Chat(c) && c.session == "kept-1" else { panic("expected the kept chat") }
+  if sfbase::review_shown_at() is Some(_) || sfbase::review_stay() is Some(_) { panic("a kept chat restarted review") }
+}
+
+test "attention_review_phone: the only unread chat opens without review" {
+  let t = linear_review_phone(false)
+  t.tap_text("未读甲的消息")
+  t.run_for(ui::move_most_ms)
+  guard sfbase::app.nav.top() is .Chat(r) && r.session == "s-c10" else { panic("expected A") }
+  if sfbase::review_shown_at() is Some(_) || sfbase::review_stay() is Some(_) { panic("review for one unread chat") }
+}
+
+///|
+test "attention_phone: cross-workspace chat opened from small-screen inbox returns to inbox without switching workspace" {
+  // Both entry points: pushed from Home bell ([Home, Place("attention")]) and root tab ([Place("attention")]).
+  for from_home in [true, false] {
+    new_run()
+    let calls : Array[Made] = []
+    let base = sffixture::fixture("triage-place")
+    let src = sfbase::Source::{
+      ..base,
+      call: fn(name, params, done) {
+        calls.push(Made::{ name, params, bytes: Option::None, done })
+        (base.call)(name, params, done)
+      },
+    }
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/attention_linear_wbtest_test.pion@stillfail")
+    t.run_for(ui::move_most_ms)
+    if from_home {
+      sfbase::open_page(.Place("attention"))
+    } else {
+      sfbase::go_place("attention", kept=true) |> ignore
+    }
+    t.run_for(ui::move_most_ms)
+    let before_pages = sfbase::app.nav.pages().copy()
+    let ws_before = match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+      Some(w) => w.id
+      None => panic("missing initial workspace")
+    }
+    if ws_before != "ws1" { panic("expected initial workspace ws1, got " + ws_before) }
+    calls.clear()
+    // Tap the cross-workspace ws2 ("公司") wait chat: PR #12088 审核 ("请确认合并方案").
+    t.tap_text("请确认合并方案")
+    t.run_for(ui::move_most_ms)
+    let ws_in_chat = match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+      Some(w) => w.id
+      None => ""
+    }
+    if ws_in_chat != "ws1" {
+      panic("from_home=\{from_home}: opening ws2 chat hijacked workspace to " + ws_in_chat)
+    }
+    match sfbase::app.nav.top() {
+      .Chat(r) if r.station == "ws2/st9" && r.session == "s-w1" => ()
+      _ => panic("from_home=\{from_home}: expected ws2 chat s-w1 on top")
+    }
+    let in_chat_pages = sfbase::app.nav.pages()
+    if in_chat_pages.length() != before_pages.length() + 1 || in_chat_pages[before_pages.length() - 1] != .Place("attention") {
+      panic("from_home=\{from_home}: ws2 chat wiped Place(attention) from nav stack")
+    }
+    // Cross-workspace wait chat shows 跳过 (not 下一条) in review bar and keeps ws2 item read in ws2.
+    if sfbase::review_shown_at() != Some((3, 6)) || t.find("跳过") is None {
+      panic("from_home=\{from_home}: expected review bar 3/6 with 跳过 for ws2 wait chat")
+    }
+    let kept_ws2 = collections::arr_iter(calls).any(fn(c) {
+      c.name == "inbox.keep" && settings::text(Some(c.params), "workspace") == "ws2"
+    })
+    if !kept_ws2 {
+      panic("from_home=\{from_home}: opening ws2 chat did not send inbox.keep for ws2")
+    }
+    // Cross-workspace composer bar must resolve and show the ws2 station ("Oak"), not ws1's ("Willow").
+    guard t.query(.Button, label="Oak") is Some(oak_btn) else {
+      panic("from_home=\{from_home}: missing Oak station button in cross-workspace composer bar")
+    }
+    if t.query(.Button, label="Willow") is Some(_) {
+      panic("from_home=\{from_home}: unexpected Willow station button in ws2 chat composer bar")
+    }
+    let chat_audits = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") })
+    if !(chat_audits == []) {
+      panic("from_home=\{from_home}: cross-ws chat audit faults: " + chat_audits.join("; "))
+    }
+    if !(t.corner_faults() == []) {
+      panic("from_home=\{from_home}: cross-ws chat corner faults: " + t.corner_faults().join("; "))
+    }
+    if from_home {
+      // Tapping the Oak station pill opens its peek card with Oak's details and no faults.
+      let oak_rect = oak_btn.rect
+      t.tap(oak_rect.0 + oak_rect.2 / 2.0, oak_rect.1 + oak_rect.3 / 2.0)
+      t.run_for(ui::move_most_ms)
+      let peek_dialog = t.get(.Dialog)
+      if t.find("Oak") is None || peek_dialog.rect.2 <= 0.0 {
+        panic("station peek card did not open with Oak")
+      }
+      let peek_audits = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") })
+      if !(peek_audits == []) {
+        panic("cross-ws station peek audit faults: " + peek_audits.join("; "))
+      }
+      if !(t.corner_faults() == []) {
+        panic("cross-ws station peek corner faults: " + t.corner_faults().join("; "))
+      }
+      t.back()
+      t.run_for(ui::move_most_ms)
+      // Opening the chat's more menu on a cross-workspace chat works without faults.
+      let more_btn = collections::opt_unwrap(t.query(.Button, label="更多")).rect
+      t.tap(more_btn.0 + more_btn.2 / 2.0, more_btn.1 + more_btn.3 / 2.0)
+      t.run_for(ui::move_most_ms)
+      t.back()
+      t.run_for(ui::move_most_ms)
+    } else {
+      // Step via 跳过 from ws2 (3/6) onto ws1 (4/6): on_enter must send inbox.keep with workspace="ws1".
+      calls.clear()
+      t.tap_text("跳过")
+      t.run_for(ui::move_most_ms)
+      if sfbase::review_shown_at() != Some((4, 6)) {
+        panic("expected review_next to advance across workspaces from 3/6 to 4/6")
+      }
+      match sfbase::app.nav.top() {
+        .Chat(r) if r.station == "ws1/st1" && r.session == "s-c1" => ()
+        _ => panic("expected ws1 chat s-c1 after stepping from ws2 wait chat")
+      }
+      let kept_ws1 = collections::arr_iter(calls).any(fn(c) {
+        c.name == "inbox.keep" && settings::text(Some(c.params), "workspace") == "ws1"
+      })
+      if !kept_ws1 {
+        panic("cross-workspace review_next on_enter did not send inbox.keep for ws1")
+      }
+    }
+    // Test both back button (<) and system back (t.back()): must return straight to inbox in ws1.
+    if from_home {
+      let back_btn = collections::opt_unwrap(t.query(.Button, label="返回")).rect
+      t.tap(back_btn.0 + back_btn.2 / 2.0, back_btn.1 + back_btn.3 / 2.0)
+    } else {
+      t.back()
+    }
+    t.run_for(ui::move_most_ms)
+    let ws_after = match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+      Some(w) => w.id
+      None => ""
+    }
+    if ws_after != "ws1" {
+      panic("from_home=\{from_home}: workspace after back is " + ws_after + ", expected ws1")
+    }
+    if sfbase::app.nav.pages() != before_pages {
+      panic("from_home=\{from_home}: back did not restore inbox stack")
+    }
+    if t.find("收件箱") is None {
+      panic("from_home=\{from_home}: inbox not visible after back")
+    }
+    // If pushed from Home bell, one more back returns to ws1 Home.
+    if from_home {
+      t.back()
+      t.run_for(ui::move_most_ms)
+      if sfbase::app.nav.pages() != [.Home] {
+        panic("second back did not return to ws1 Home")
+      }
+    }
+    sfbase::review_reset()
+  }
+}
+
+///|
+test "attention_phone: legacy full-page attention cross-workspace chat keeps workspace and returns to attention" {
+  new_run()
+  let base = sffixture::fixture("triage-home")
+  let t = ui::Tester::new(fn(c) { view(c, base) }, tree=app_tree(base), w=390.0, h=844.0, platform=2, loc="src/sfapp/attention_linear_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  sfbase::open_page(.Place("attention"))
+  t.run_for(ui::move_most_ms)
+  let ws_before = match signals::untracked(fn() { sfbase::workspace_in_view(base).0 }) {
+    Some(w) => w.id
+    None => ""
+  }
+  if ws_before != "ws1" { panic("expected initial workspace ws1, got " + ws_before) }
+  t.tap_text("请确认合并方案")
+  t.run_for(ui::move_most_ms)
+  let ws_in_chat = match signals::untracked(fn() { sfbase::workspace_in_view(base).0 }) {
+    Some(w) => w.id
+    None => ""
+  }
+  if ws_in_chat != "ws1" { panic("legacy attention page hijacked workspace to " + ws_in_chat) }
+  match sfbase::app.nav.top() {
+    .Chat(r) if r.station == "ws2/st9" && r.session == "s-w1" => ()
+    _ => panic("expected ws2 chat s-w1 on top")
+  }
+  t.back()
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.pages() != [.Home, .Place("attention")] {
+    panic("back from legacy attention page ws2 chat did not return to Place(attention)")
+  }
+  let ws_after = match signals::untracked(fn() { sfbase::workspace_in_view(base).0 }) {
+    Some(w) => w.id
+    None => ""
+  }
+  if ws_after != "ws1" { panic("workspace after back is " + ws_after + ", expected ws1") }
+  sfbase::review_reset()
+}
+
+///|
+test "attention_linear: wide cross-workspace chat shows ws2 station in composer bar" {
+  let calls : Array[Made] = []
+  let t = linear_open(calls)
+  t.tap_text("请确认合并方案")
+  t.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    .Chat(r) if r.station == "ws2/st9" && r.session == "s-w1" => ()
+    _ => panic("expected wide cross-workspace ws2 chat s-w1 on top")
+  }
+  let base_src = sffixture::fixture("triage-linear")
+  let ws_in_chat = match signals::untracked(fn() { sfbase::workspace_in_view(base_src).0 }) {
+    Some(w) => w.id
+    None => ""
+  }
+  if ws_in_chat != "ws1" {
+    panic("wide ws2 chat switched workspace to " + ws_in_chat)
+  }
+  if t.query(.Group, label="Oak") is None {
+    panic("missing Oak station segment in wide cross-workspace composer bar")
+  }
+  if t.query(.Group, label="Willow") is Some(_) {
+    panic("unexpected Willow station segment in wide ws2 chat composer bar")
+  }
+  let audits = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") })
+  if !(audits == []) {
+    panic("wide cross-ws chat audit faults: " + audits.join("; "))
+  }
+  if !(t.corner_faults() == []) {
+    panic("wide cross-ws chat corner faults: " + t.corner_faults().join("; "))
+  }
+}

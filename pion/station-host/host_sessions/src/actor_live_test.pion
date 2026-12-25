@@ -1,0 +1,109 @@
+// What the sessions actor tells `stillfail heap` of what it keeps (actor_live.pion): read from the containers
+// themselves, added to the counts by what changed, and all of it taken back as the actor stops.
+
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "station_sys"
+
+fn al_counts() -> Array[Int] {
+  let out : Array[Int] = []
+  for k in ACTOR_LIVE_KINDS { out.push(host_runtime::live_count(k)) }
+  out
+}
+
+fn al_moved(before : Array[Int], sizes : ActorSizes) -> Bool {
+  let now = al_counts()
+  let want = sizes.each()
+  for i in 0..<now.length() { if now[i] - before[i] != want[i] { return false } }
+  true
+}
+
+fn al_empty() -> ActorSizes {
+  ActorSizes::{
+    jobs_in_memory: 0, jobs_active: 0, job_sandboxes: 0, remote_seen_rooms: 0, remote_pending_replies: 0,
+    remote_task_procs: 0, event_log_entries: 0, event_log_slots: 0, event_log_bytes: 0, event_streams: 0,
+    turns_active: 0, runners_warm: 0, waiting_timers: 0, wait_pool_held: 0, remote_jobs_ends_entries: 0,
+    remote_jobs_notices_entries: 0, remote_jobs_notice_units: 0, shared_events_rows: 0, told_overviews_bytes: 0,
+    cmft_server_sessions: 0,
+  }
+}
+
+test "actor live: each size told under its own name, only what changed, all taken back" {
+  let before = al_counts()
+  let live = ActorLive::new()
+  let sizes = ActorSizes::{
+    jobs_in_memory: 1, jobs_active: 2, job_sandboxes: 3, remote_seen_rooms: 4, remote_pending_replies: 5,
+    remote_task_procs: 6, event_log_entries: 7, event_log_slots: 8, event_log_bytes: 9, event_streams: 10,
+    turns_active: 11, runners_warm: 12, waiting_timers: 13, wait_pool_held: 14, remote_jobs_ends_entries: 15,
+    remote_jobs_notices_entries: 16, remote_jobs_notice_units: 17, shared_events_rows: 18, told_overviews_bytes: 19,
+    cmft_server_sessions: 20,
+  }
+  live.tell(sizes)
+  debug_assert(al_moved(before, sizes), "each under its own name")
+  live.tell(sizes)
+  debug_assert(al_moved(before, sizes), "the same again adds nothing")
+  let fewer = ActorSizes::{ ..sizes, turns_active: 1, event_log_bytes: 0 }
+  live.tell(fewer)
+  debug_assert(al_moved(before, fewer), "what went is taken off")
+  live.forget()
+  debug_assert(al_moved(before, al_empty()), "all taken back")
+}
+
+test "actor live: the sizes are those of the remoting's, the owner's and the pools' containers" (w : World) {
+  station_sys::set_world(w)
+  if !host_shim::shell_active() { let _ = host_shim::start(station_sys::tmpdir(), false) }
+  while host_shim::wait(0L).is_some() {}
+  let data = ds_tmp("actor-live")
+  let clock : Array[Int64] = [host_shim::wall_ms()]
+  let st = ds_open_station("station-live", data, clock, 0L, 1L)
+  let owner = wt_test_owner(data)
+  let pool = WaitPool::new(1, 4)
+  let empty = actor_sizes(st.remoting, owner, [pool])
+  let r = st.remoting
+  // (a job kept, a task's sandbox, a room seen, an ask awaiting its answer, an event logged, a wait and a held job)
+  debug_assert(r.jobs.load_from_store(si_test_job("chat:c-live")), "job kept")
+  r.job_sandboxes.set("j1", base_codec::json_obj([]))
+  r.seen_at.set(data + "/remote/room", 1L)
+  r.asks.set(77L, fn(_ : host_mesh::PeerReply) -> Unit { () })
+  let logged = r.events.log.append("e", "{}", base_codec::json_obj([]), clock[0], None)
+  owner.waiting.set("chat:c-live", WaitingTimer::{ due_mono_ms: 1L, seconds: 1L })
+  let _ = pool.held.fetch_add(1)
+  r.events.set_told_overview("al-overview", OverviewDoc::read("abcde"))
+  let got = actor_sizes(r, owner, [pool])
+  debug_assert(got.told_overviews_bytes == empty.told_overviews_bytes + 5, "the overviews told")
+  let (ends, noticed, units) = r.jobs_ends.live_sizes()
+  debug_assert(got.remote_jobs_ends_entries == ends && got.remote_jobs_notices_entries == noticed && got.remote_jobs_notice_units == units, "the jobs' ends kept")
+  debug_assert(got.shared_events_rows == (match r.events.shared.told { Some(m) => m.length(); None => 0 }), "the shared rows told")
+  debug_assert(got.jobs_in_memory == empty.jobs_in_memory + 1 && got.jobs_active == empty.jobs_active, "the job manager's")
+  debug_assert(got.job_sandboxes == empty.job_sandboxes + 1, "sandboxes")
+  debug_assert(got.remote_seen_rooms == empty.remote_seen_rooms + 1, "rooms seen")
+  debug_assert(got.remote_pending_replies == empty.remote_pending_replies + 1, "asks awaiting")
+  debug_assert(got.remote_task_procs == empty.remote_task_procs, "no task process")
+  debug_assert(got.event_log_entries == empty.event_log_entries + 1 && got.event_log_bytes == empty.event_log_bytes + logged.text.length(), "the log's")
+  debug_assert(got.event_streams == empty.event_streams, "no stream followed")
+  debug_assert(got.waiting_timers == empty.waiting_timers + 1 && got.turns_active == 0 && got.runners_warm == 0, "the owner's")
+  debug_assert(got.wait_pool_held == empty.wait_pool_held + 1, "the pool's")
+  debug_assert(got.cmft_server_sessions == owner.cmft.servers.length(), "the CMFT sessions with servers")
+  let before = al_counts()
+  let live = ActorLive::new()
+  live.tell(got)
+  // (cleared again: the counts follow back down)
+  let _ = r.job_sandboxes.remove("j1")
+  let _ = r.seen_at.remove(data + "/remote/room")
+  let _ = r.asks.remove(77L)
+  let _ = owner.waiting.remove("chat:c-live")
+  let _ = pool.held.fetch_add(-1)
+  r.events.remove_told_overview("al-overview")
+  let after = actor_sizes(r, owner, [pool])
+  live.tell(after)
+  debug_assert(after.job_sandboxes == empty.job_sandboxes && after.remote_seen_rooms == empty.remote_seen_rooms, "let go")
+  debug_assert(after.remote_pending_replies == empty.remote_pending_replies && after.waiting_timers == empty.waiting_timers, "let go too")
+  debug_assert(after.told_overviews_bytes == empty.told_overviews_bytes, "the overview let go")
+  debug_assert(al_moved(before, after), "told as they are")
+  live.forget()
+  debug_assert(al_moved(before, al_empty()), "taken back")
+  st.close()
+  ds_rm_rf(data)
+}

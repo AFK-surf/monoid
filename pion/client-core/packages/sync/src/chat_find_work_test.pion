@@ -111,7 +111,7 @@ test "chat_find work: a chat written costs its triggers' steps and one row made,
   let s = sqlite_shell::SqliteShell::new(rt)
   let put_steps : Array[Int64] = []
   for marked in [false, true] {
-    let core = cf_core(rt, s, "acct-work-put-" + marked.to_string())
+    let core = cf_core(rt, s, "acct-work-put-" + marked.to_string(), fresh_schema=true)
     if !marked {
       let _ = core.db.exec("DROP TRIGGER chat_find_put; DROP TRIGGER chat_find_set; DROP TRIGGER chat_find_drop")
     }
@@ -142,7 +142,7 @@ test "chat_find bench (CHAT_FIND_BENCH=1): 10,000 and 100,000 chats" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   for n in [10000, 100000] {
-    let core = cf_core(rt, s, "acct-bench-" + n.to_string())
+    let core = cf_core(rt, s, "acct-bench-" + n.to_string(), fresh_schema=true)
     // (the records there before the rows' table, as a database from before opens)
     let _ = core.db.exec("DROP TRIGGER chat_find_put; DROP TRIGGER chat_find_set; DROP TRIGGER chat_find_drop; DROP TABLE chat_find")
     cw_fill(core, n)
@@ -216,7 +216,7 @@ fn cw_multi(core : ClientCore, n : Int) -> Array[views::StationBrief] {
     // Disjoint common terms make "alpha beta" walk many candidates without a hit.
     let title = (if i % 4 < 2 { "alpha " } else { "beta " }) + (if i % 5 == 0 { "deploy " } else { "迁移 " }) + id
     let doc = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + i.to_string() + ",\"title\":\"" + title + "\",\"lastActiveAt\":" + (1000 + i).to_string() + "}"
-    match core.db.run(sql_chat_upsert(), params=[
+    match core.db.run(SIM_CHAT_UPSERT, params=[
       base_codec::json_str(st), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_int(i),
       base_codec::json_int(i), base_codec::json_str(id), base_codec::json_null(), base_codec::json_int(1000 + i),
       base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(),

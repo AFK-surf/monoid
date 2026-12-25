@@ -1,0 +1,244 @@
+// The shapes `shapes_gen.pion` writes as `SH_TABLE`, read once as the package's constants are made: `SH_INDEX` holds
+// each by its id (`sh_name_id`), in order of id, and is only read after, so threads share it with no lock and a lookup
+// (`shape_of`, `sh_by_id`) makes nothing. A shape's line is what it is, then the words it holds, each a string literal of
+// its own, so a word a walk puts in a value (a field's name, a tag) is a constant of the binary, as the literals of
+// shapes written out one by one were, never counted as it is held. What a shape is, after its name and a space:
+//   `S<0|1>` a struct (whether every field has a default), then ` <flags>:<type>` each field (flags: 1 its type's
+//   default stands in, 2 a none is left out); its words are the fields' names;
+//   `W<flags> <count>` a set of words (flags: 1 open, 2 a default comes first); its words are the default and the words;
+//   `T` a tagged union, then ` :<type>` each variant; its words are the tag, the content and the variants.
+// A type is its kind (`sh_kind_of`, `0`-`9`, `a`, `b`), `@<shape>`, `?<type>` an option, `*<type>` a list, `%<type>`
+// a map or `(<type>,<type>…)` a tuple.
+
+/// The shapes by id: `ids` ascending, `names[i]` and `shapes[i]` the shape of `ids[i]`.
+struct ShIndex {
+  ids : Array[Int]
+  names : Array[String]
+  shapes : Array[Shape]
+}
+
+let SH_INDEX : ShIndex = sh_decode_all(SH_TABLE)
+
+// (`SH_INDEX`'s arrays as constants of their own, so a lookup reads them where they stand)
+let SH_IDS : Array[Int] = SH_INDEX.ids
+
+let SH_NAMES : Array[String] = SH_INDEX.names
+
+let SH_SHAPES : Array[Shape] = SH_INDEX.shapes
+
+/// A shape by its name, as schema.ts declares it; none for one not reached from the roots.
+pub fn shape_of(name : String) -> Option[Shape] {
+  if name.length() == 0 { None } else { sh_find(sh_name_id(name), name) }
+}
+
+/// A shape by its id (`sh_name_id`), where `name` is its own or empty (an id
+/// `shapes_gen.pion` wrote, read as its own): a binary search of `SH_IDS`.
+fn sh_find(id : Int, name : String) -> Option[Shape] {
+  let mut lo = 0
+  let mut hi = SH_IDS.length()
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    let at = SH_IDS[mid]
+    if at < id {
+      lo = mid + 1
+    } else if at > id {
+      hi = mid
+    } else if name.length() == 0 || name == SH_NAMES[mid] {
+      return Some(SH_SHAPES[mid])
+    } else {
+      return None
+    }
+  }
+  None
+}
+
+/// The shape `name` is, which the table holds (read once, as a constant).
+fn sh_held(name : String) -> Shape {
+  match shape_of(name) {
+    Some(s) => s
+    None => panic("shapes_gen.pion holds no shape " + name)
+  }
+}
+
+/// Where a read of `SH_TABLE` is: the line's head `s` read to `at`, its words from `next`.
+struct ShRead {
+  table : ImmArray[String]
+  mut s : String
+  mut at : Int
+  mut next : Int
+}
+
+fn sh_peek(r : ShRead) -> Int {
+  if r.at < r.s.length() { r.s.code_unit_at(r.at) } else { -1 }
+}
+
+fn sh_next(r : ShRead) -> Int {
+  let c = sh_peek(r)
+  r.at = r.at + 1
+  c
+}
+
+fn sh_bad(r : ShRead) -> Unit {
+  panic("shapes_gen.pion: SH_TABLE is not as gen-pion-shapes.mjs writes it: " + r.s + " at " + r.at.to_string())
+}
+
+fn sh_expect(r : ShRead, c : Int) -> Unit {
+  if sh_next(r) != c { sh_bad(r) }
+}
+
+/// The line's next word, as the table holds it.
+fn sh_word(r : ShRead) -> String {
+  if r.next >= r.table.length() { sh_bad(r) }
+  let w = r.table[r.next]
+  r.next = r.next + 1
+  w
+}
+
+/// Where the name the head is at ends: the next space, `,` or `)`.
+fn sh_token_end(r : ShRead) -> Int {
+  let mut end = r.at
+  while end < r.s.length() {
+    let c = r.s.code_unit_at(end)
+    if c == 32 || c == 44 || c == 41 { break }
+    end = end + 1
+  }
+  if end == r.at { sh_bad(r) }
+  end
+}
+
+/// `sh_name_id` of the name the head is at, read where it stands.
+fn sh_token_id(r : ShRead) -> Int {
+  let end = sh_token_end(r)
+  let mut h = 2166136261L
+  for i in r.at..<end {
+    h = ((h ^ r.s.code_unit_at(i).to_int64()) * 16777619L) & 4294967295L
+  }
+  r.at = end
+  (h & 2147483647L).to_int()
+}
+
+/// A number the head holds, up to the next space or its end.
+fn sh_count(r : ShRead) -> Int {
+  let end = sh_token_end(r)
+  let mut n = 0
+  for i in r.at..<end {
+    let c = r.s.code_unit_at(i)
+    if c < 48 || c > 57 { sh_bad(r) }
+    n = n * 10 + (c - 48)
+  }
+  r.at = end
+  n
+}
+
+fn sh_read_ty(r : ShRead) -> SchTy {
+  let c = sh_next(r)
+  if c == 64 { return SchTy::Ref(sh_token_id(r)) } // @
+  if c == 63 { return SchTy::Opt(sh_read_ty(r)) } // ?
+  if c == 42 { return SchTy::Vec(sh_read_ty(r)) } // *
+  if c == 37 { return SchTy::Map(sh_read_ty(r)) } // %
+  if c == 40 { // (
+    let ts : Array[SchTy] = []
+    ts.push(sh_read_ty(r))
+    while sh_peek(r) == 44 {
+      r.at = r.at + 1
+      ts.push(sh_read_ty(r))
+    }
+    sh_expect(r, 41)
+    return SchTy::Tuple(ts)
+  }
+  if c >= 48 && c <= 57 { return SchTy::Kind(c - 48) }
+  if c == 97 || c == 98 { return SchTy::Kind(c - 87) }
+  sh_bad(r)
+  SchTy::Kind(11)
+}
+
+fn sh_flags(r : ShRead) -> Int {
+  let c = sh_next(r)
+  if c < 48 || c > 51 { sh_bad(r) }
+  c - 48
+}
+
+fn sh_read_struct(r : ShRead) -> Shape {
+  let all_default = sh_flags(r) == 1
+  let fields : Array[SchField] = []
+  while sh_peek(r) == 32 {
+    r.at = r.at + 1
+    let flags = sh_flags(r)
+    sh_expect(r, 58)
+    let ty = sh_read_ty(r)
+    fields.push(sh_field(sh_word(r), ty, flags % 2 == 1, flags >= 2))
+  }
+  Shape::Struct(fields, all_default)
+}
+
+fn sh_read_words(r : ShRead) -> Shape {
+  let flags = sh_flags(r)
+  sh_expect(r, 32)
+  let n = sh_count(r)
+  let dflt = if flags >= 2 { Some(sh_word(r)) } else { None }
+  let words : Array[String] = Array::with_capacity(n)
+  for _ in 0..<n {
+    words.push(sh_word(r))
+  }
+  Shape::Words(words, dflt, flags % 2 == 1)
+}
+
+fn sh_read_tagged(r : ShRead) -> Shape {
+  let tys : Array[SchTy] = []
+  while sh_peek(r) == 32 {
+    r.at = r.at + 1
+    sh_expect(r, 58)
+    tys.push(sh_read_ty(r))
+  }
+  let tag = sh_word(r)
+  let content = sh_word(r)
+  let variants : Array[(String, SchTy)] = Array::with_capacity(tys.length())
+  for t in tys {
+    variants.push((sh_word(r), t))
+  }
+  Shape::Tagged(tag, content, variants)
+}
+
+fn sh_read_shape(r : ShRead) -> Shape {
+  match sh_next(r) {
+    83 => sh_read_struct(r) // S
+    87 => sh_read_words(r) // W
+    84 => sh_read_tagged(r) // T
+    _ => {
+      sh_bad(r)
+      Shape::Words([], None, false)
+    }
+  }
+}
+
+/// Every line of `table`, ordered by id. Two shapes of one id are refused (the generator refuses them first).
+fn sh_decode_all(table : ImmArray[String]) -> ShIndex {
+  let r = ShRead::{ table, s: "", at: 0, next: 0 }
+  let names : Array[String] = []
+  let shapes : Array[Shape] = []
+  let keys : Array[Int64] = []
+  while r.next < table.length() {
+    r.s = sh_word(r)
+    r.at = 0
+    let id = sh_token_id(r)
+    names.push(r.s.slice(0, r.at))
+    sh_expect(r, 32)
+    shapes.push(sh_read_shape(r))
+    if r.at != r.s.length() { sh_bad(r) }
+    // (an id is under 2^31 and a line's index under 2^20: one key orders both)
+    keys.push(id.to_int64() * 1048576L + (names.length() - 1).to_int64())
+  }
+  keys.sort()
+  let ids : Array[Int] = Array::with_capacity(keys.length())
+  let by_names : Array[String] = Array::with_capacity(keys.length())
+  let by_shapes : Array[Shape] = Array::with_capacity(keys.length())
+  for i in 0..<keys.length() {
+    let id = (keys[i] / 1048576L).to_int()
+    let at = (keys[i] % 1048576L).to_int()
+    if i > 0 && ids[i - 1] == id { panic("shapes_gen.pion: two shapes of one id: " + by_names[i - 1] + ", " + names[at]) }
+    ids.push(id)
+    by_names.push(names[at])
+    by_shapes.push(shapes[at])
+  }
+  ShIndex::{ ids, names: by_names, shapes: by_shapes }
+}

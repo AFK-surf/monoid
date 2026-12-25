@@ -1,0 +1,173 @@
+import "base_codec"
+import "host_runtime"
+import "proc"
+import "station_sys"
+import "station_drivers"
+
+// An Antigravity CLI subscription's models, their thinking levels and its plan, read as its check passes
+// (`station/src/agents/agy.ts` `AgyDriver.catalog`, `agyCatalog`; `accounts/index.ts` `#check`): one `agy acp` opened
+// as its sessions are, a session opened in it with no prompt only to read what `session/new` offers, its process then
+// ended. A check reading none keeps the models found before (`preserve_prior_models`).
+
+// What one read: the base models in the order offered, each one's levels (none where it offers one at most), the
+// level each opens at, and the plan its session said.
+struct AgyCatalog {
+  models : Array[String]
+  efforts : Array[(String, Array[String])]
+  defaults : Array[(String, String)]
+  plan : Option[String]
+}
+
+// `available` (raw ACP model ids, `gemini-helium-high`) as base models and their levels (agy.ts `agyCatalog`): a level
+// each opens at is `current`'s where it is of that model, else medium, else high, else its last.
+fn agy_catalog_of(available : Array[String], current : String) -> AgyCatalog {
+  let models : Array[String] = []
+  let levels : Map[String, Array[String]] = Map::new()
+  for raw in available {
+    let (model, effort) = station_drivers::agy_base_model(raw)
+    if model == "" { continue }
+    if !models.contains(model) { models.push(model) }
+    match effort {
+      Some(e) => {
+        let had = levels.get(model).unwrap_or([])
+        if !had.contains(e) { had.push(e) }
+        levels.set(model, had)
+      }
+      None => ()
+    }
+  }
+  let (cur_model, cur_effort) = if current.trim() != "" { station_drivers::agy_base_model(current) } else { ("", None) }
+  let efforts : Array[(String, Array[String])] = []
+  let defaults : Array[(String, String)] = []
+  for model in models {
+    let had = levels.get(model).unwrap_or([])
+    let sorted : Array[String] = []
+    for l in station_drivers::agy_levels() { if had.contains(l) { sorted.push(l) } }
+    if sorted.length() < 2 {
+      efforts.push((model, []))
+      continue
+    }
+    efforts.push((model, sorted))
+    let at = match cur_effort {
+      Some(e) if cur_model == model && sorted.contains(e) => e
+      _ => if sorted.contains("medium") { "medium" } else if sorted.contains("high") { "high" } else { sorted[sorted.length() - 1] }
+    }
+    defaults.push((model, at))
+  }
+  AgyCatalog::{ models: models, efforts: efforts, defaults: defaults, plan: None }
+}
+
+// What `session/new` answered (its `models` and `_meta.antigravity.tier`) as a catalog; None where it offers none
+// (its backend not reached: agy.ts `AgyNoCatalog`).
+fn agy_catalog_from_open(result : base_codec::Json) -> Option[AgyCatalog] {
+  let models = prop(result, "models")
+  let c = agy_catalog_of(agy_offered(models), field(models, "currentModelId"))
+  if c.models.length() == 0 { return None }
+  Some(AgyCatalog::{ ..c, plan: agy_plan_of_tier(prop(prop(prop(result, "_meta"), "antigravity"), "tier")) })
+}
+
+// `check` with what `c` read: its models, `modelEfforts.agy`, `modelEffortDefaults.agy`, and its plan where it said
+// one (accounts/index.ts `#check`).
+fn agy_catalog_apply(check : base_codec::Json, c : AgyCatalog) -> base_codec::Json {
+  let fs = match check { Obj(fs) => fs; _ => return check }
+  let listed : Array[base_codec::Json] = []
+  for m in c.models { listed.push(base_codec::json_str(m)) }
+  let per : Array[(String, base_codec::Json)] = []
+  for e in c.efforts {
+    let ls : Array[base_codec::Json] = []
+    for l in e.1 { ls.push(base_codec::json_str(l)) }
+    per.push((e.0, base_codec::json_arr(ls)))
+  }
+  let defs : Array[(String, base_codec::Json)] = []
+  for d in c.defaults { defs.push((d.0, base_codec::json_str(d.1))) }
+  let out : Array[(String, base_codec::Json)] = []
+  for kv in fs {
+    if kv.0 == "models" || kv.0 == "modelEfforts" || kv.0 == "modelEffortDefaults" { continue }
+    if kv.0 == "plan" && c.plan.is_some() { continue }
+    out.push(kv)
+  }
+  out.push(("models", base_codec::json_arr(listed)))
+  out.push(("modelEfforts", base_codec::json_obj([("agy", base_codec::json_obj(per))])))
+  if defs.length() > 0 { out.push(("modelEffortDefaults", base_codec::json_obj([("agy", base_codec::json_obj(defs))]))) }
+  match c.plan { Some(p) => out.push(("plan", base_codec::json_str(p))); None => () }
+  clear_model_effort_error(base_codec::json_obj(out), "agy")
+}
+
+// Runs `agy acp` for `profile` in its home and reads what its session offers; Err with why where it
+// read none.
+fn agy_catalog(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json, program~ : String = "") -> Result[AgyCatalog, String] {
+  let p = checked_profile(profile, data, "agy")?
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  let cwd = station_drivers::agy_home(p.home, sep)
+  let _ = station_sys::mkdir_p(cwd)
+  agy_prepare_vertex_key(p)?
+  let auth_method = if p.access_kind is station_drivers::AccessKind::ApiProvider {
+    if p.access_provider == Some("google") {
+      Some("gemini-api-key")
+    } else if p.access_provider == Some("google-vertex") {
+      Some("agent-platform")
+    } else {
+      None
+    }
+  } else {
+    None
+  }
+  let base = station_drivers::OpenOptions::new("models-" + p.id, p, cwd, "", "", station_sys::env_homedir(), fn(path : String) -> Bool { fs_exists(w, path) }, fn() -> String { new_id(w) })
+  let opts = station_drivers::OpenOptions::{ ..base, probe: true, route: "model-discovery", os_name: station_sys::os_name(), sep: sep, data_dir: data, station_env: station_environment(), agent_env: agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null())) }
+  let spec = station_drivers::build_agy_launch(opts)?
+  let env : Map[String, String] = Map::new()
+  for kv in spec.env { env.set(kv.0, kv.1) }
+  apply_pool_egress_to_env_map(w, data, p.id, field(prop(profile, "share"), "id"), env, pool_borrowed=Some(host_upkeep::is_pool_borrowed_profile(profile)))?
+  let argv = [if program != "" { program } else { spec.program }]
+  for a in spec.args { argv.push(a) }
+  let unset : Array[String] = []
+  let run_argv = pool_cgroup_prepare_spawn(w, argv, env, unset)?
+  let mut read : Result[AgyCatalog, String] = Err("agy acp said nothing")
+  let ran = host_runtime::with_child(w, run_argv, proc::SpawnOptions::{ ..proc::spawn_options(), cwd: cwd, env_set: env, clear_env: true }, fn(child : proc::Child) -> Result[Unit, String] {
+    write_line(w, child, fx_walk_ask("init", "initialize", base_codec::json_obj([("protocolVersion", base_codec::json_int(1)), ("clientCapabilities", base_codec::json_obj([]))])))?
+    let scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES)
+    let deadline = clock_now_ms(w) + 60000L
+    while !host_runtime::cancelled(stop) && clock_now_ms(w) < deadline {
+      let _ = proc::child_read_stderr_timeout(w, child, 65536, 0)
+      match proc::child_read_stdout_timeout(w, child, 65536, 50)? {
+        Data(bytes) => {
+          let (lines, _) = scanner.push(bytes)
+          for item in lines {
+            let raw = match item {
+              Whole(b) => b
+              Skipped(_, head, _) => {
+                let id = extract_json_rpc_str_id(head)
+                if (id == Some("init") || id == Some("auth") || id == Some("open")) && field(rpc_head(head), "method") == "" { read = Err("agy acp answered past its frame bound"); return Ok(()) }
+                continue
+              }
+            }
+            let frame = match base_codec::json_parse(raw.to_string()) { Ok(f) => f; Err(_) => continue }
+            if field(frame, "method") != "" { continue }
+            let refused = match prop(frame, "error") { Null => false; e => { read = Err("agy acp refused: " + base_codec::json_stringify(e)); true } }
+            if refused { return Ok(()) }
+            let id = field(frame, "id")
+            if id == "init" {
+              match auth_method {
+                Some(m) if acp_has_auth_method(prop(frame, "result"), m) => write_line(w, child, fx_walk_ask("auth", "authenticate", base_codec::json_obj([("methodId", base_codec::json_str(m))])))?
+                _ => write_line(w, child, fx_walk_ask("open", "session/new", base_codec::json_obj([("cwd", base_codec::json_str(cwd)), ("mcpServers", base_codec::json_arr([]))])))?
+              }
+            } else if id == "auth" {
+              write_line(w, child, fx_walk_ask("open", "session/new", base_codec::json_obj([("cwd", base_codec::json_str(cwd)), ("mcpServers", base_codec::json_arr([]))])))?
+            } else if id == "open" {
+              read = match agy_catalog_from_open(prop(frame, "result")) { Some(c) => Ok(c); None => Err(AGY_NO_CATALOG_ERR) }
+              return Ok(())
+            }
+          }
+        }
+        Eof => return Ok(())
+        Timeout => ()
+      }
+    }
+    read = Err("agy acp did not answer in time")
+    Ok(())
+  })
+  match ran {
+    Ok(_) => read
+    Err(e) => match read { Ok(c) => Ok(c); Err(_) => Err(e) }
+  }
+}

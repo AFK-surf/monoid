@@ -296,7 +296,8 @@ test "mb-reader-archive-look: archiveLook reports idle/shown/bound/pinned/waitin
   db.close()
 }
 
-test "mb-reader-changed: changed filters runtimes/digests and chatMarks own=1 returns 7 fields with strict workspace isolation" {
+test "mb-reader-changed: changed filters runtimes/digests and chatMarks own=1 returns 7 fields with strict workspace isolation" (w : World) {
+  host_shim::set_world(w)
   let db = mb_views_db()
   debug_assert(db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('sa','ember','sa','claude','cc','/w','sa',1,500,'ws-a'),('sb','ember','sb','grok','cc','/w','sb',1,400,'ws-b')").is_ok(), "sessions")
   debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(1,'chat','CHAT','a','A',100),(2,'chat','CHAT','b','B',90)").is_ok(), "threads")
@@ -315,7 +316,7 @@ test "mb-reader-changed: changed filters runtimes/digests and chatMarks own=1 re
     ("home", base_codec::json_bool(false)),
   ])
 
-  // chatMarks own=true: exact 7 fields, only ws-a (sa / thread 1), never ws-b (sb / thread 2)
+  // chatMarks own=true: exact 8 fields, only ws-a (sa / thread 1), never ws-b (sb / thread 2)
   let own_raw = mb_views_ok(db, "chatMarks", base_codec::json_obj([
     ("viewer", viewer_a),
     ("scope", base_codec::json_null()),
@@ -323,7 +324,7 @@ test "mb-reader-changed: changed filters runtimes/digests and chatMarks own=1 re
   ]))
   let own_j = match base_codec::json_parse(own_raw) { Ok(j) => j; Err(e) => panic(e) }
   match own_j {
-    Obj(fs) => debug_assert(fs.length() == 7, "own=true returns exactly 7 fields, got " + fs.length().to_string())
+    Obj(fs) => debug_assert(fs.length() == 8, "own=true returns exactly 8 fields, got " + fs.length().to_string())
     _ => panic("expected object")
   }
   debug_assert(own_raw.contains("\"sa\"") && !own_raw.contains("\"sb\""), "own=true pins isolated to ws-a: " + own_raw)
@@ -375,7 +376,8 @@ test "mb-reader-changed: changed filters runtimes/digests and chatMarks own=1 re
   db.close()
 }
 
-test "mb-reader-entries: entries and letters resolve edits, agentIdentity, legacy options, coded noticeCode, bad lists, bridged Slack/Comma names, and full 26-query zh/en matrix" {
+test "mb-reader-entries: entries and letters resolve edits, agentIdentity, legacy options, coded noticeCode, bad lists, bridged Slack/Comma names, and full 26-query zh/en matrix" (w : World) {
+  host_shim::set_world(w)
   let db = mb_views_db()
   let dir = scratch("mb-reader-entries")
   debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[{\"id\":\"team\",\"slack\":{\"botName\":\"Helper\",\"team\":{\"id\":\"T1\",\"name\":\"Team\"}}}]}".to_bytes()), "config.json")
@@ -474,7 +476,8 @@ test "mb-reader-entries: entries and letters resolve edits, agentIdentity, legac
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "mb-reader-jobs: job and jobLog handle notices, CRLF, BOM, invalid UTF-8, >64KB big log tail, lines parsing, and 404" {
+test "mb-reader-jobs: job and jobLog handle notices, CRLF, BOM, invalid UTF-8, >64KB big log tail, lines parsing, and 404" (w : World) {
+  host_shim::set_world(w)
   let db = mb_views_db()
   let dir = scratch("mb-reader-jobs")
   let crlf_path = dir + "/crlf.log"
@@ -622,7 +625,8 @@ test "mb-reader-line-separators: latestMessages preserves U+2028/U+2029 bytes an
   db.close()
 }
 
-test "mb-reader-machine: memory rejects traversal workspace ids and machineSession enforces runtime/id validation and en/zh errors" {
+test "mb-reader-machine: memory rejects traversal workspace ids and machineSession enforces runtime/id validation and en/zh errors" (w : World) {
+  host_shim::set_world(w)
   let db = mb_views_db()
   let client = builders_core::ShellClient::new(routed=Some(fn(_op : String, _raw : String, _payload : Option[Bytes]) -> Result[host_shim::ShellDone, builders_core::ShellError] {
     Ok(host_shim::ShellDone::{ id: 1L, error: "ENOENT", json: "", bytes: None })

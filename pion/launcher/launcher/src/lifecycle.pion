@@ -1,0 +1,356 @@
+import "json"
+// All deadlines are absolute monotonic milliseconds. never disables the deadline.
+struct Child {
+  id : Int
+  mut fd : Int
+  engine : Engine
+  mut pending : String
+  mut outgoing : String
+  mut version : String
+  mut mcp : Int
+  mut admin : Int
+  mut started : Int64
+  mut start_phase : String
+  mut start_rank : Int
+  mut ready : Int64
+  mut by : Int64
+  mut heartbeat : Int64
+  mut extended : Bool
+  mut taken : Bool
+  mut saved : Bool
+  mut heal_trial : Bool
+  // The release's Pion, tried again after a stall fallback.
+  mut trial : Bool
+  // The machine's uptime its time without a stall is counted from.
+  mut counted : Int64
+  mut ending : Bool
+  mut killed : Bool
+  mut reason : String
+  mut linked : Bool
+  mut handed : Bool
+}
+
+fn child(id : Int, fd : Int, engine : Engine, started : Int64, by : Int64) -> Child {
+  Child::{
+    id : id,
+    fd : fd,
+    engine : engine,
+    pending : "",
+    outgoing : "",
+    version : "",
+    mcp : -1,
+    admin : -1,
+    started : started,
+    start_phase : "",
+    start_rank : 0,
+    ready : never,
+    by : by,
+    heartbeat : never,
+    extended : false,
+    taken : false,
+    saved : false,
+    heal_trial : false,
+    trial : false,
+    counted : uptime_ms(),
+    ending : false,
+    killed : false,
+    reason : "",
+    linked : false,
+    handed : false
+  }
+}
+
+fn vacant() -> Child { child(0, -1, empty_engine(), 0L, never) }
+
+struct Crash {
+  at : Int64
+  detail : String
+}
+
+struct State {
+  mut renewed_from : Int
+  asks : Child
+  c : Config
+  ports : Ports
+  times : Times
+  own : String
+  mut current : Child
+  mut next : Child
+  mut checking : VersionCheck
+  mut rollback_at : Int64
+  mut retiring : Child
+  mut exit : Int
+  mut stopping : Bool
+  mut heal_at : Int64
+  mut heal_delay : Int64
+  mut heal_retry_at : Int64
+  mut heal_retry_delay : Int64
+  // When a trial last held, `never` with a new release: what fails again soon after goes on from the wait it had.
+  mut healed_at : Int64
+  // Which release that was (`release_name`).
+  mut healed_identity : String
+  mut heal_installing : Bool
+  mut heal_install_deadline : Int64
+  mut heal_poll : Int64
+  mut heal_app_stamp : String
+  mut restart : Int64
+  // `restart` waits for the installer to put the release before back, not for a backoff.
+  mut restart_after_rollback : Bool
+  mut delay : Int64
+  mut failures : Int
+  mut parent_at : Int64
+  mut drained : Int64
+  mut history : Array[Crash]
+  mut identity : String
+  mut front : Front
+  mut retries : Int
+  mut mesh_ready : Int64
+  mut abandoned : Array[Abandoned]
+  mut cold : Bool
+  mut mesh_since : Int64
+  mut mesh_after : Int64
+  mut recoveries : Int
+  mut relink : Int64
+  mut relink_delay : Int64
+  mut switch : Bool
+  mut renew : Bool
+  // Ending for the release's own launcher to start (`give_back`).
+  mut giving : Bool
+  mut stalls : Array[Int64]
+  mut stall_identity : String
+  mut stall_trips : Int
+  mut stall_clean : Int64
+  // When the release's Pion is tried again, by the wall clock; -1 where nothing is held for stalls.
+  mut stall_at : Int64
+  mut stall_trial : Bool
+  // The clocks as last looked at (`catch_up`).
+  mut seen : Clocks
+}
+
+fn can_publish(s : State) -> Bool {
+  let a = s.current
+  a.id > 1 && !s.stopping && !a.ending && !a.killed && !a.taken && a.ready < never && a.admin >= 0 && a.mcp >= 0 && s.retiring.id == 0
+}
+
+fn publish(w : World, s : State) -> Unit {
+  if can_publish(s) {
+    let a = s.current
+    a.taken = true
+    if a.heal_trial { clear_heal(s) } else { serve_again(s, a.engine, now()) }
+    if a.trial && !a.heal_trial { resumed(w, s, a) }
+    s.mesh_since = never
+    s.mesh_ready = never
+    a.by = never
+    s.failures = 0
+    s.drained = never
+    forget(s.c.run + "drained")
+    let origin = if s.renewed_from > 1 { ",\"renewedFrom\":" + s.renewed_from.to_string() } else { "" }
+    let line = "{\"pid\":" + pid().to_string() + ",\"startedAt\":" + clock_now_ms(w).to_string() + ",\"version\":" + quote(a.version) + ",\"engine\":" + quote(a.engine.kind) + ",\"handoff\":1,\"drain\":1,\"channel\":1,\"renew\":1" + origin + "}\n"
+    if !put(s.c.run + "station.json", line) { io_eprintln(w, "could not publish station.json") } else {
+      info(engine_label(a.engine.kind) + " " + a.id.to_string() + " has taken over")
+    }
+  }
+}
+
+fn flush(a : Child) -> Unit {
+  if a.fd > 2 && a.outgoing != "" {
+    let n = send_fd(a.fd, a.outgoing.as_cstr(), a.outgoing.length())
+    if n > 0 { a.outgoing = a.outgoing.slice(n, a.outgoing.length()) }
+  }
+}
+
+fn tell(a : Child, op : String) -> Unit {
+  if a.fd > 2 {
+    a.outgoing = a.outgoing + "{\"op\":" + quote(op) + "}\n"
+    flush(a)
+  }
+}
+
+fn stop(s : State, t : Int64, code : Int) -> Unit {
+  if s.stopping { return }
+  s.stopping = true
+  s.exit = code
+  s.restart = never
+  for a in [s.current, s.next, s.retiring] {
+    if a.id > 1 && !a.killed {
+      tell(a, "stop")
+      a.ending = true
+      a.by = t + s.times.stop
+    }
+  }
+}
+
+// The app that ran this station is gone (--with-parent): the turns under way finish first. The station is asked at each
+// look (one taken over since is asked too) and says `finished` once none runs; one that cannot be asked stops now.
+fn parent_ended(s : State, t : Int64) -> Unit {
+  let a = s.current
+  if a.id > 1 && a.fd > 2 && a.engine.kind == "pion" && a.taken && !a.ending { tell(a, "finish") } else { stop(s, t, 0) }
+}
+
+fn ready(s : State, a : Child, t : Int64, version : String) -> Unit {
+  if a.ready != never || a.ending || s.stopping { return }
+  s.relink = never
+  s.relink_delay = s.times.backoff
+  a.ready = t
+  a.version = version
+  a.by = t + s.times.take
+  if s.next.id == a.id {
+    a.handed = true
+    s.retiring = s.current
+    s.current = a
+    s.next = vacant()
+    s.restart = never
+    let old = s.retiring
+    if old.id > 1 {
+      old.ending = true
+      old.by = t + s.times.exit
+      info("handing over from " + engine_label(old.engine.kind) + " " + old.id.to_string() + " to " + engine_label(a.engine.kind) + " " + a.id.to_string())
+      tell(old, "handover")
+    }
+  }
+}
+
+fn delay_restart(s : State, t : Int64, failed : Bool) -> Unit {
+  if failed { s.failures = s.failures + 1 } else { s.failures = 0 }
+  if s.failures >= 5 {
+    stop(s, t, 1)
+    return
+  }
+  let wait = earlier(s.delay, s.times.backoff_max)
+  restart_at(s, t + wait)
+  s.delay = wait * 2L
+}
+
+// The next start, at `t` or once the installer had its while to put the release before back (`not_taken_over`).
+fn restart_at(s : State, t : Int64) -> Unit {
+  s.restart_after_rollback = t < s.rollback_at
+  s.restart = if s.restart_after_rollback { s.rollback_at } else { t }
+  s.rollback_at = 0L
+}
+
+fn earlier(a : Int64, b : Int64) -> Int64 {
+  if a < b { a } else { b }
+}
+
+fn missing(a : Child) -> String {
+  if a.admin < 0 && a.mcp < 0 { "missing_admin_mcp" } else if a.admin < 0 { "missing_admin" } else if a.mcp < 0 { "missing_mcp" } else { "old_not_gone" }
+}
+
+fn extend(a : Child, t : Int64, interval : Int64) -> Unit {
+  if a.taken && !a.ending && a.heartbeat != never && !a.extended {
+    a.heartbeat = t + interval
+    a.extended = true
+  }
+}
+
+fn sleep_wake(wall : Int64, mono : Int64) -> Bool {
+  wall - mono >= 15000L
+}
+
+fn extend_sleep(a : Child, t : Int64, interval : Int64) -> Unit {
+  if a.taken && !a.ending && a.heartbeat != never {
+    a.heartbeat = t + interval
+    a.extended = true
+  }
+}
+
+// `mono` (`now`) goes on while a Mac sleeps, `up` never does; on Linux and Windows both stand still.
+struct Clocks {
+  wall : Int64
+  mono : Int64
+  up : Int64
+}
+
+fn clocks(w : World) -> Clocks { Clocks::{ wall : clock_now_ms(w), mono : now(), up : uptime_ms() } }
+
+// A deadline still ahead at `since` counts no time asleep: exactly that much later, so one that passed awake stays so.
+fn later(at : Int64, since : Int64, slept : Int64) -> Int64 {
+  if at == never || at <= since { at } else { at + slept }
+}
+
+// Nothing the launcher waits for could go on while the machine slept, for `slept` ms of `now` since `since`. Waits
+// before a next try (restart, relink, heal, a front's next probe) go on asleep, so that a try is not held back longer,
+// and so does the wait after a kill: nothing more is asked of that process. The heartbeat is `extend_sleep`'s.
+fn put_off(s : State, since : Int64, slept : Int64) -> Unit {
+  // (less is the clocks read one after the other, not a sleep)
+  if slept < 1000L { return }
+  for a in [s.current, s.next, s.retiring] {
+    if a.id > 1 {
+      if !a.killed { a.by = later(a.by, since, slept) }
+      // (what `ready_max` and `stable` are counted from)
+      if a.ready == never { a.started = a.started + slept }
+      else if a.ready + s.times.stable > since { a.ready = a.ready + slept }
+    }
+  }
+  if s.checking.id > 1 {
+    s.checking.started = s.checking.started + slept
+    s.checking.deadline = later(s.checking.deadline, since, slept)
+  }
+  if s.front.connection.fd > 2 { s.front.due = later(s.front.due, since, slept) }
+  if s.restart_after_rollback { s.restart = later(s.restart, since, slept) }
+  s.rollback_at = later(s.rollback_at, since, slept)
+  s.heal_install_deadline = later(s.heal_install_deadline, since, slept)
+  s.drained = later(s.drained, since, slept)
+}
+
+fn wake(wall : Int64, mono : Int64, planned : Int64) -> Bool {
+  sleep_wake(wall, mono) || mono - planned >= 15000L
+}
+
+// A failed handover can leave a serving child attached to a missing
+// front. Retry the direct bind independently of restarting the front.
+fn needs_switch(s : State) -> Bool {
+  s.current.id > 1 && !s.current.ending && s.current.linked != (s.front.id > 1)
+}
+
+fn retry_switch(s : State, t : Int64) -> Unit {
+  if !needs_switch(s) { return }
+  let wait = earlier(s.relink_delay, s.times.backoff_max)
+  s.relink = t + wait
+  s.relink_delay = wait * 2L
+}
+
+fn restart_front(w : World, s : State) -> Unit {
+  recycle_front(w, s)
+  s.switch = true
+}
+
+fn watch_mesh(w : World, s : State, t : Int64) -> Unit {
+  if !s.current.taken || s.current.ending || s.times.mesh_unready == 0L || s.stopping || s.checking.id > 0 || s.next.id > 0 || s.retiring.id > 0 {
+    s.mesh_since = never
+    s.mesh_ready = never
+    return
+  }
+  let h = match json::parse(read(w, s.c.run + "health.json")) {
+    Ok(x) => x
+    Err(_) => return
+  }
+  let updated = json::as_int(get(h, "updatedAt")).unwrap_or(0L)
+  if (json::as_str(get(h, "front")).is_none() && json::as_bool(get(h, "frontAttached")).is_none()) || num(h, "pid") != s.current.id || updated <= 0L || clock_now_ms(w) - updated > 60000L || !enrolled(parse(read(w, s.c.data + "/mesh/cloud.json"))) {
+    s.mesh_since = never
+    s.mesh_ready = never
+    return
+  }
+  if str(h, "front") != "reconnecting" && json::as_bool(get(h, "frontAttached")).unwrap_or(true) {
+    s.mesh_since = never
+    if s.mesh_ready == never { s.mesh_ready = t }
+    if t >= s.mesh_ready + s.times.stable {
+      s.recoveries = 0
+      s.mesh_after = 0L
+    }
+    return
+  }
+  s.mesh_ready = never
+  if s.mesh_since == never { s.mesh_since = t }
+  if t >= s.mesh_since + s.times.mesh_unready && t >= s.mesh_after && s.checking.id == 0 && s.next.id == 0 && s.retiring.id == 0 {
+    s.recoveries = s.recoveries + 1
+    let floor_cap = if s.times.mesh_unready > 3600000L { s.times.mesh_unready } else { 3600000L }
+    s.mesh_after = t + earlier(floor_cap, s.times.mesh_unready * (1L << (if s.recoveries < 16 { s.recoveries } else { 16 })))
+    s.mesh_since = never
+    event(w, s, "mesh_unready_recover", "\"pid\":" + s.current.id.to_string() + ",\"retries\":" + s.recoveries.to_string())
+    if s.current.linked && s.front.id > 1 && s.recoveries % 2 == 1 {
+      recycle_front(w, s)
+    }
+    s.switch = true
+  }
+}

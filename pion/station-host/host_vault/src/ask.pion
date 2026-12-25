@@ -105,8 +105,9 @@ pub fn VaultDoor::ask(self : VaultDoor, w : World, caller : Caller, home : Strin
     home,
     args,
     clock_now_ms(w),
-    fn() -> Bool { plain_library(w, self.data, caller.workspace) },
-    fn() -> Option[lock::LockState] { workspace_lock(w, self.data, self.station, caller.workspace) },
+    // (the plain library in no workspace alone; else the lock its vault goes by, members' own outside security mode)
+    fn() -> Bool { self.access(w, caller.workspace) is Plain },
+    fn() -> Option[lock::LockState] { match self.access(w, caller.workspace) { Locked(l) => Some(l); _ => None } },
     browser=browser,
   )
 }
@@ -147,24 +148,21 @@ fn VaultDoor::ask_with(
     }
   }
   let db = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
-  let found_res = with_find_snapshot(db, "vault_ask_find", fn(s : sql_db::Db) -> Result[(String, String, Option[FoundListing], String, Bool), GrantError] {
+  let found_res = with_find_snapshot(db, "vault_ask_find", fn(s : sql_db::Db) -> Result[(String, String, Option[FoundListing], String, Bool, String, String), GrantError] {
     let session = authenticate(s, caller, home)?
     let owner = listing_owner(s, session, field(args, "person"))?
-    let mut member_sub = ""
-    match lock_state {
-      Some(st) if owner != "" => {
-        for sub in st.members.keys() {
-          match st.members.get(sub) {
-            Some(m) if jscase::lower(m.email) == owner => { member_sub = sub; break }
-            _ => ()
-          }
-        }
-      }
-      _ => ()
+    if is_platform_starter(owner) {
+      return Err(Refused(403, PLATFORM_STARTER_UNKNOWN))
     }
+    let account = match lock_state { Some(_) => asked_account(s, caller.workspace, session, owner, lock_state)?; None => "" }
+    let member_sub = match lock_state { Some(st) if st.members.contains(account) => account; _ => "" }
     let f = find_listing(s, caller.workspace, session, owner, member_sub, is_plain, wanted)?
     let (mine_sub, mine_shared_now) = match f { Some(fl) => mine_of(s, caller.workspace, session, owner, member_sub, fl)?; None => ("", false) }
-    Ok((session, owner, f, mine_sub, mine_shared_now))
+    let decider = match (f, lock_state) {
+      (Some(fl), Some(st)) if fl.cross.is_none() && fl.vault != "" && fl.vault != "plain" => vault_decider(s, caller.workspace, fl.vault, st, owner, member_sub)?
+      _ => ""
+    }
+    Ok((session, owner, f, mine_sub, mine_shared_now, decider, account))
   })
   db.close()
   if is_plain {
@@ -175,7 +173,7 @@ fn VaultDoor::ask_with(
       _ => return Err("vault authorization changed")
     }
   }
-  let (resolved_session, resolved_owner, found_opt, mine_sub, mine_shared_now) = match found_res { Ok(v) => v; Err(e) => return Err(grant_error(e)) }
+  let (resolved_session, resolved_owner, found_opt, mine_sub, mine_shared_now, vault_decides, asked_sub) = match found_res { Ok(v) => v; Err(e) => return Err(grant_error(e)) }
   let found = match found_opt {
     Some(f) => f
     None => return Err("No secret named \"" + wanted + "\" may be asked for here: secret_list lists those that may.")
@@ -199,6 +197,7 @@ fn VaultDoor::ask_with(
     let asked_hosts = if hosts.length() > 0 { hosts } else if mode == "proxy" { found.hosts } else { [] }
     match self.actor.reuse_mine(caller.workspace, MineAsk::{ session: resolved_session, vault: vault, item: item, hosts: asked_hosts, sub: mine_sub, q: q, lock: lock_fn() }, now / 1000L) {
       Some(source) => {
+        self.actor.publish_vault_request_kept(caller.workspace, id)
         let granted = match self.foreground_db() {
           Ok(rdb) => {
             let d = self.decided_in(rdb, caller.workspace, id)
@@ -221,7 +220,7 @@ fn VaultDoor::ask_with(
     if lock_fn().is_none() {
       return Err("Cross-workspace secret use requires a workspace or personal lock.")
     }
-    match self.actor.request_locked(caller, home, vault, q, now / 1000L, fn(_ : String, v : String, i : String) -> Bool { v == vault && i == item }, cross=found.cross, cross_owner=resolved_owner, run_on=run_on) { Ok(_) => Ok(()); Err(e) => Err(e) }
+    match self.actor.request_locked(caller, home, vault, q, now / 1000L, fn(_ : String, v : String, i : String) -> Bool { v == vault && i == item }, cross=found.cross, cross_owner=resolved_owner, owner_sub=asked_sub, run_on=run_on) { Ok(_) => Ok(()); Err(e) => Err(e) }
   } else if vault == "plain" {
     let wdb = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
     let r = request_plain(wdb, caller, home, q, now / 1000L, plain_fn, run_on=run_on)
@@ -231,27 +230,43 @@ fn VaultDoor::ask_with(
     match self.actor.request_locked(caller, home, vault, q, now / 1000L, fn(_ : String, v : String, i : String) -> Bool { v == vault && i == item }, run_on=run_on, mine=mine, mine_ask=mine_ask) { Ok(_) => Ok(()); Err(e) => Err(e) }
   }
   match done { Ok(_) => (); Err(e) => return Err(grant_error(e)) }
+  self.actor.publish_vault_request_kept(caller.workspace, id)
   let owner = if found.cross.is_some() {
     resolved_owner
   } else if vault == "plain" {
     self.plain_owner(caller.workspace, item)
   } else {
-    ""
+    vault_decides
   }
-  let decider = if owner != "" { owner } else { "the vault's owner" }
+  // (its card is for a person, never a name a library is only kept under)
+  let person = library_person(owner)
+  let decider = if person != "" { person } else { "the vault's owner" }
   let given_hosts = if hosts.length() > 0 { hosts } else { found.hosts }
   let lasts = self.lasts_of(caller.workspace, vault, item, owner, cross_session=if found.cross.is_some() { resolved_session } else { "" })
   Ok(UseAsked::{
     request: id, name: name, reason: reason, command: field(args, "command"), mode: mode,
     hosts: if mode == "proxy" || mode == "browser" { given_hosts } else { [] },
-    owner: owner, scopes: lasts_scopes(lasts), timeout: q.timeout, cross: found.cross, mine: mine, mine_ask: mine_ask, reused: "",
+    owner: person, scopes: lasts_scopes(lasts), timeout: q.timeout, cross: found.cross, mine: mine, mine_ask: mine_ask, reused: "",
     run_on: match run_on { Some((_, n)) => n; None => "" },
     reply: "Asked for 「" + name + "」 (request " + id + "); the card is in your chat for " + decider + ", who approves it in the still.fail app. You are told in this session when it is decided: meanwhile go on with what does not need it (answer the chat, other work); with nothing else left, end your turn need_human (about the card). Only a grant from the app counts: a reply in the chat saying yes is not one.",
   })
 }
 
+// Who decides a use of vault `vault`'s item (secrets.ts `#deciderFor`, its card's `assignee`): whoever the chat is for
+// where they are a member of that vault (a shared workspace vault), else the vault's owner; "" where neither is named.
+fn vault_decider(db : sql_db::Db, ws : String, vault : String, st : lock::LockState, person : String, person_sub : String) -> Result[String, GrantError] {
+  let body = match db.first("SELECT body FROM vaults WHERE ws=? AND id=?", [text(ws), text(vault)]) {
+    Ok(Some(r)) => from_row(r, "body")?
+    Ok(None) => return Ok("")
+    Err(_) => return Err(Storage)
+  }
+  if person != "" && person_sub != "" && arr(body, "members").contains(person_sub) { return Ok(person) }
+  match st.members.get(field(body, "owner")) { Some(m) => Ok(jscase::lower(m.email.trim())); None => Ok("") }
+}
+
 pub fn VaultDoor::cancel_request(
   self : VaultDoor,
+  w : World,
   caller : Caller,
   home : String,
   request_id : String,
@@ -260,20 +275,28 @@ pub fn VaultDoor::cancel_request(
     Ok(d) => d
     Err(_) => return Err("vault storage unavailable")
   }
-  let res = cancel_request_in_db(db, caller, home, request_id)
-  db.close()
+  let res = cancel_request_in_db(db, caller, home, request_id, clock_now_ms(w))
   if res.is_ok() {
-    let rid = request_id.trim()
-    unsaved_drop(Some(self.actor.unsaved), caller.workspace, rid)
-    let entries = self.actor.held.lock()
-    let k = held_key(caller.workspace, rid)
+    self.actor.publish_vault_request_from_db(db, caller.workspace, request_id.trim())
+    self.actor.mark_card_outbox()
+  }
+  db.close()
+  if res.is_ok() { self.forget_unsaved(caller.workspace, request_id) }
+  res
+}
+
+// The secret request `request_id` holds in memory until it is decided, and the key of its box, let go of: once it is
+// withdrawn, or where no card of it was ever posted, whatever the store said. A request whose card stands keeps them.
+pub fn VaultDoor::forget_unsaved(self : VaultDoor, workspace : String, request_id : String) -> Unit {
+  let rid = request_id.trim()
+  unsaved_drop(Some(self.actor.unsaved), workspace, rid)
+  self.actor.held.with_lock(fn(entries) {
+    let k = held_key(workspace, rid)
     match entries.get(k) {
       Some(Pending(_, _)) => { let _ = entries.remove(k) }
       _ => ()
     }
-    self.actor.held.unlock()
-  }
-  res
+  })
 }
 
 fn cancel_request_in_db(
@@ -281,6 +304,7 @@ fn cancel_request_in_db(
   caller : Caller,
   home : String,
   request_id : String,
+  now_ms : Int64,
 ) -> Result[String, String] {
   let rid = request_id.trim()
   if rid == "" { return Err("request is required: the pending request id (r_...) to cancel") }
@@ -295,9 +319,12 @@ fn cancel_request_in_db(
       Err(_) => return Err(Storage)
     }
     if status != "pending" { return Err(Refused(409, "Request " + rid + " is no longer pending (" + status + "): nothing to withdraw.")) }
-    let sql = "UPDATE vault_requests SET status='withdrawn' WHERE ws=?1 AND id=?2 AND session=?3 AND status='pending'"
+    let sql = "UPDATE vault_requests SET status='withdrawn',body=json_set(body,'$.status','withdrawn') WHERE ws=?1 AND id=?2 AND session=?3 AND status='pending'"
     match write_request(tx, sql, [text(ws), text(rid), text(session)]) {
-      Ok(1) => Ok("Withdrew request " + rid + ": its card is closed and its owner no longer sees it waiting.")
+      Ok(1) => {
+        enqueue_vault_outcome_in_tx(tx, now_ms, ws, rid, session, base_codec::json_obj([("status", text("withdrawn"))]))?
+        Ok("Withdrew request " + rid + ": its card is closed and its owner no longer sees it waiting.")
+      }
       Ok(_) => Err(Refused(409, "Request " + rid + " changed while it was withdrawn; try again."))
       Err(_) => Err(Storage)
     }

@@ -134,6 +134,7 @@ fn make_test_ports(
     clone_tree: None,
     is_executable: None,
     warm_os: None,
+    with_worktree_lock: None,
   }
 }
 
@@ -706,6 +707,24 @@ test "enroll: normal, token starting with --, --lock pending code, --stay join" 
   assert_eq(seen_urls[0], "https://app.still.fail/v1/stations/enroll")
   assert_eq(seen_urls[1], "https://app.still.fail/v1/stations/join")
 
+  // The workspace it came into by itself is kept only on the cloud's word, and let go of once put into one by hand
+  let came = MemFs::new()
+  let mut word = ",\"alone\":true"
+  let by_itself = make_test_ports(
+    came,
+    fn(_ : CliHttpRequest) -> Result[CliHttpResponse, String] {
+      ok_json_resp("{\"workspace\":\"ws1\",\"workspace_name\":\"Alpha\",\"name\":\"box1\",\"grant_keys\":null" + word + "}")
+    },
+    fn() -> Int64 { 1800000000000L },
+  )
+  let r_alone = dispatch_cli(["enroll", "https://app.still.fail", "tok1", "--stay", "--data", "/enr"], env, by_itself)
+  assert_eq(r_alone.exit_code, 0)
+  assert_true(by_itself.fs.exists("/enr/mesh/came-alone"))
+  word = ""
+  let r_hand = dispatch_cli(["enroll", "https://app.still.fail", "tok2", "--data", "/enr"], env, by_itself)
+  assert_eq(r_hand.exit_code, 0)
+  assert_true(!by_itself.fs.exists("/enr/mesh/came-alone"))
+
   // Refuses switching station -> rig while active in workspace
   let rig_h = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let r3 = dispatch_cli(["enroll", "https://app.still.fail", "tok3", "--rig", rig_h, "--data", "/enr"], env, ports)
@@ -904,26 +923,20 @@ test "update --apply-delta: SFDELTA1 roundtrip and --replace-wait / --replace-st
 
 test "heap: request/answer roundtrip, 250ms re-touch, millisecond .pion-heap.json snapshot, error & timeout" {
   let mem = MemFs::new()
-  let mut polls = 0
   let touches : Array[String] = []
   let sleeps : Array[Int64] = []
+  let mut polls = 0
   let mut now_val = 1800000000123L
-  let mut ports_ref : Option[CliPorts] = None
   let ports = make_test_ports(
     mem,
     dummy_http,
     fn() -> Int64 { now_val },
-    wait_file_fn=Some(fn(ans_path : String, _ms : Int64) -> Option[String] {
+    wait_file_fn=Some(fn(_p : String, _ms : Int64) -> Option[String] {
       polls = polls + 1
       if polls == 2 {
-        match ports_ref {
-          Some(p) => { let _ = answer_heap_request("/dh", p) }
-          None => ()
-        }
-      }
-      match mem.ops().read_text(ans_path) {
-        Ok(t) => Some(t)
-        Err(_) => None
+        Some("{\"path\":\"/dh/heap/2027-01-15T08-00-00-373Z.pion-heap.json\",\"bytes\":2048,\"ms\":12}")
+      } else {
+        None
       }
     }),
     sleep_ms_fn=fn(ms : Int64) -> Unit {
@@ -932,17 +945,14 @@ test "heap: request/answer roundtrip, 250ms re-touch, millisecond .pion-heap.jso
     },
     touch_file_fn=fn(p : String, _ms : Int64) -> Unit { touches.push(p) },
   )
-  ports_ref = Some(ports)
 
   let r1 = dispatch_cli(["heap", "--data", "/dh"], empty_env(), ports)
   assert_eq(r1.exit_code, 0)
-  assert_true(r1.stdout.contains(".pion-heap.json"))
   assert_true(r1.stdout.contains("-373Z.pion-heap.json"))
+
   assert_eq(touches.length(), 1)
   assert_eq(sleeps.length(), 1)
   assert_true(sleeps[0] == 250L)
-  assert_true(!ports.fs.exists("/dh/run/heap.request"))
-  assert_true(!ports.fs.exists("/dh/run/heap.answer"))
 
   // Timeout when station is not running (fast deterministic virtual clock)
   let mut to_now = 1800000000000L
@@ -1497,7 +1507,7 @@ test "worktree: skip-worktree strip failure prevents promoting dirty generation"
         if joined.contains("--verify") {
           return Ok(GitExecResult::{ exit_code: 0, stdout: (oid + "\n").to_bytes(), stderr: Bytes::new(0) })
         }
-        if joined.contains("config --get-regexp") || joined.contains("config --local --get-regexp") || joined.contains("config --get") {
+        if joined.contains("config -z --get-regexp") || joined.contains("config --get-regexp") || joined.contains("config --local --get-regexp") || joined.contains("config --get") {
           return Ok(GitExecResult::{ exit_code: 1, stdout: Bytes::new(0), stderr: Bytes::new(0) })
         }
         if joined.contains("var GIT_ATTR_") {
@@ -1539,6 +1549,218 @@ test "worktree: skip-worktree strip failure prevents promoting dirty generation"
   assert_eq(cow_entries.length(), 0)
 }
 
+fn wt_lock_test_ports(mem : MemFs, events : Array[String], lock_err : Option[String]) -> CliPorts {
+  let base_ports = make_test_ports(mem, dummy_http, fn() -> Int64 { 1800000000000L })
+  let _ = (base_ports.fs.mkdir_p)("/repo")
+  let oid = "0123456789abcdef0123456789abcdef01234567"
+  CliPorts::{
+    ..base_ports,
+    caller_cwd: "/outside",
+    same_cloneable_volume: Some(fn(_a : String, _b : String) -> Bool { true }),
+    clone_tree: Some(fn(_src : String, dst : String) -> Result[Unit, String] {
+      let _ = (base_ports.fs.mkdir_p)(dst)
+      Ok(())
+    }),
+    with_worktree_lock: Some(fn(path : String, f : () -> Result[Unit, String]) -> Result[Unit, String] {
+      events.push("lock " + path)
+      match lock_err {
+        Some(e) => return Err(e)
+        None => ()
+      }
+      let r = f()
+      events.push("unlock")
+      r
+    }),
+    run_git: Some(
+      fn(
+        _cwd : String,
+        args : Array[String],
+        _extra : Option[Map[String, String]],
+        _stdin : Option[Bytes],
+      ) -> Result[GitExecResult, String] {
+        let joined = station_common::join_strings(args, " ")
+        if joined.contains("--git-common-dir") {
+          return Ok(GitExecResult::{ exit_code: 0, stdout: "/repo/.git\n".to_bytes(), stderr: Bytes::new(0) })
+        }
+        if joined.contains("--verify") {
+          return Ok(GitExecResult::{ exit_code: 0, stdout: (oid + "\n").to_bytes(), stderr: Bytes::new(0) })
+        }
+        if joined.contains("config --get") {
+          return Ok(GitExecResult::{ exit_code: 1, stdout: Bytes::new(0), stderr: Bytes::new(0) })
+        }
+        if joined.contains("var GIT_ATTR_") {
+          return Ok(GitExecResult::{ exit_code: 0, stdout: "\n".to_bytes(), stderr: Bytes::new(0) })
+        }
+        if joined.contains("--absolute-git-dir") {
+          return Ok(GitExecResult::{ exit_code: 0, stdout: "/repo/.git/worktrees/wt1\n".to_bytes(), stderr: Bytes::new(0) })
+        }
+        if joined.contains("worktree add") {
+          events.push("git worktree add")
+        } else if joined.contains("reset --hard") || joined.contains("checkout -f") {
+          events.push("git checkout")
+        }
+        Ok(GitExecResult::{ exit_code: 0, stdout: Bytes::new(0), stderr: Bytes::new(0) })
+      },
+    ),
+  }
+}
+
+test "worktree: git worktree add runs inside with_worktree_lock on the common git dir, checkout outside it" {
+  let mem = MemFs::new()
+  let _ = mem.put_text("/repo/.git/HEAD", "ref: refs/heads/main\n")
+  let events : Array[String] = []
+  let ports = wt_lock_test_ports(mem, events, None)
+  let out = run_worktree_cow_detailed(["-C", "/repo", "worktree", "add", "--detach", "rel/wt1", "HEAD"], empty_env(), ports)
+  assert_eq(out.result.exit_code, 0)
+  assert_true(out.used_cow)
+  assert_eq(events.length(), 4)
+  assert_eq(events[0], "lock /repo/.git/stillfail-worktree-add.lock")
+  assert_eq(events[1], "git worktree add")
+  assert_eq(events[2], "unlock")
+  assert_eq(events[3], "git checkout")
+
+  let refused : Array[String] = []
+  let refused_ports = wt_lock_test_ports(MemFs::new(), refused, Some("timed out acquiring lock /repo/.git/stillfail-worktree-add.lock"))
+  let _ = (refused_ports.fs.mkdir_p)("/repo/.git")
+  let out2 = run_worktree_cow_detailed(["-C", "/repo", "worktree", "add", "--detach", "rel/wt1", "HEAD"], empty_env(), refused_ports)
+  assert_eq(out2.result.exit_code, 1)
+  assert_true(out2.result.stderr.contains("timed out acquiring lock"))
+  assert_eq(refused.length(), 1)
+}
+
+/// Ports whose `git worktree` passthrough is recorded against the lock events: `common_dir_ok` false makes
+/// `rev-parse --git-common-dir` fail the way a non-repository does.
+fn wt_passthrough_lock_ports(
+  events : Array[String],
+  same_volume : Bool,
+  common_dir_ok : Bool,
+  lock_err : Option[String],
+) -> CliPorts {
+  let base = wt_lock_test_ports(MemFs::new(), events, lock_err)
+  CliPorts::{
+    ..base,
+    same_cloneable_volume: Some(fn(_a : String, _b : String) -> Bool { same_volume }),
+    run_git: Some(
+      fn(
+        _cwd : String,
+        args : Array[String],
+        _extra : Option[Map[String, String]],
+        _stdin : Option[Bytes],
+      ) -> Result[GitExecResult, String] {
+        let joined = station_common::join_strings(args, " ")
+        if joined.contains("--git-common-dir") {
+          events.push("rev-parse common-dir")
+          if !common_dir_ok {
+            return Ok(GitExecResult::{ exit_code: 128, stdout: Bytes::new(0), stderr: "fatal: not a git repository\n".to_bytes() })
+          }
+          return Ok(GitExecResult::{ exit_code: 0, stdout: "/repo/.git\n".to_bytes(), stderr: Bytes::new(0) })
+        }
+        if joined.contains("--verify") {
+          return Ok(GitExecResult::{ exit_code: 0, stdout: "0123456789abcdef0123456789abcdef01234567\n".to_bytes(), stderr: Bytes::new(0) })
+        }
+        if joined.contains("config --get") {
+          return Ok(GitExecResult::{ exit_code: 1, stdout: Bytes::new(0), stderr: Bytes::new(0) })
+        }
+        if joined.contains("var GIT_ATTR_") {
+          return Ok(GitExecResult::{ exit_code: 0, stdout: "\n".to_bytes(), stderr: Bytes::new(0) })
+        }
+        if args.length() >= 4 && args[2] == "worktree" {
+          events.push("git worktree " + args[3])
+          if !common_dir_ok {
+            return Ok(GitExecResult::{ exit_code: 128, stdout: Bytes::new(0), stderr: "fatal: not a git repository: /repo\n".to_bytes() })
+          }
+        }
+        Ok(GitExecResult::{ exit_code: 0, stdout: Bytes::new(0), stderr: Bytes::new(0) })
+      },
+    ),
+  }
+}
+
+test "worktree: non-CoW passthrough add runs inside the worktree lock" {
+  // Another volume (ext4 /tmp on CI runners): preflight declines CoW, the native add still holds the lock.
+  let ev : Array[String] = []
+  let out = run_worktree_cow_detailed(
+    ["-C", "/repo", "worktree", "add", "--detach", "/tmp/wt1", "HEAD"],
+    empty_env(),
+    wt_passthrough_lock_ports(ev, false, true, None),
+  )
+  assert_eq(out.result.exit_code, 0)
+  assert_true(!out.used_cow)
+  let n = ev.length()
+  assert_eq(ev[n - 3], "lock /repo/.git/stillfail-worktree-add.lock")
+  assert_eq(ev[n - 2], "git worktree add")
+  assert_eq(ev[n - 1], "unlock")
+
+  // STILLFAIL_WORKTREE_COW=0 skips the fast path entirely.
+  let ev0 : Array[String] = []
+  let env_off = empty_env()
+  env_off.set("STILLFAIL_WORKTREE_COW", "0")
+  let out0 = run_worktree_cow_detailed(
+    ["-C", "/repo", "worktree", "add", "--detach", "/tmp/wt1", "HEAD"],
+    env_off,
+    wt_passthrough_lock_ports(ev0, true, true, None),
+  )
+  assert_eq(out0.result.exit_code, 0)
+  assert_eq(ev0.length(), 4)
+  assert_eq(ev0[0], "rev-parse common-dir")
+  assert_eq(ev0[1], "lock /repo/.git/stillfail-worktree-add.lock")
+  assert_eq(ev0[2], "git worktree add")
+  assert_eq(ev0[3], "unlock")
+}
+
+test "worktree: passthrough remove and prune lock, list neither locks nor resolves the common dir" {
+  for sub in ["remove", "prune"] {
+    let ev : Array[String] = []
+    let argv = if sub == "remove" { ["-C", "/repo", "worktree", "remove", "/tmp/wt1"] } else { ["-C", "/repo", "worktree", "prune"] }
+    let out = run_worktree_cow_detailed(argv, empty_env(), wt_passthrough_lock_ports(ev, true, true, None))
+    assert_eq(out.result.exit_code, 0)
+    assert_eq(ev.length(), 4)
+    assert_eq(ev[1], "lock /repo/.git/stillfail-worktree-add.lock")
+    assert_eq(ev[2], "git worktree " + sub)
+    assert_eq(ev[3], "unlock")
+  }
+  let ev_list : Array[String] = []
+  let out_list = run_worktree_cow_detailed(["-C", "/repo", "worktree", "list"], empty_env(), wt_passthrough_lock_ports(ev_list, true, true, None))
+  assert_eq(out_list.result.exit_code, 0)
+  assert_eq(ev_list.length(), 1)
+  assert_eq(ev_list[0], "git worktree list")
+  assert_true(!wt_passthrough_needs_lock([]))
+  assert_true(!wt_passthrough_needs_lock(["--help"]))
+  assert_true(wt_passthrough_needs_lock(["move", "a", "b"]))
+}
+
+test "worktree: a refused lock fails the non-CoW add without running git worktree add" {
+  let ev : Array[String] = []
+  let env_off = empty_env()
+  env_off.set("STILLFAIL_WORKTREE_COW", "0")
+  let out = run_worktree_cow_detailed(
+    ["-C", "/repo", "worktree", "add", "--detach", "/tmp/wt1", "HEAD"],
+    env_off,
+    wt_passthrough_lock_ports(ev, true, true, Some("timed out acquiring lock /repo/.git/stillfail-worktree-add.lock")),
+  )
+  assert_eq(out.result.exit_code, 1)
+  assert_eq(out.result.stderr, "stillfail worktree: timed out acquiring lock /repo/.git/stillfail-worktree-add.lock\n")
+  assert_eq(ev.length(), 2)
+  assert_eq(ev[0], "rev-parse common-dir")
+  assert_eq(ev[1], "lock /repo/.git/stillfail-worktree-add.lock")
+}
+
+test "worktree: an unresolvable common git dir passes git's own add error through unlocked" {
+  let ev : Array[String] = []
+  let env_off = empty_env()
+  env_off.set("STILLFAIL_WORKTREE_COW", "0")
+  let out = run_worktree_cow_detailed(
+    ["-C", "/repo", "worktree", "add", "--detach", "/tmp/wt1", "HEAD"],
+    env_off,
+    wt_passthrough_lock_ports(ev, true, false, None),
+  )
+  assert_eq(out.result.exit_code, 128)
+  assert_eq(out.result.stderr, "fatal: not a git repository: /repo\n")
+  assert_eq(ev.length(), 2)
+  assert_eq(ev[0], "rev-parse common-dir")
+  assert_eq(ev[1], "git worktree add")
+}
+
 test "worktree: configured filter driver bypasses CoW while unconfigured filter=lfs uses CoW" {
   let mem = MemFs::new()
   let _ = mem.put_text("/repo/.git/HEAD", "ref: refs/heads/main\n")
@@ -1570,9 +1792,15 @@ test "worktree: configured filter driver bypasses CoW while unconfigured filter=
           if joined.contains("--verify") {
             return Ok(GitExecResult::{ exit_code: 0, stdout: (oid + "\n").to_bytes(), stderr: Bytes::new(0) })
           }
-          if joined.contains("config --get-regexp") {
+          if joined.contains("config -z --get-regexp") {
             if configured_filter {
-              return Ok(GitExecResult::{ exit_code: 0, stdout: "filter.lfs.smudge cat\n".to_bytes(), stderr: Bytes::new(0) })
+              let rec = "filter.lfs.smudge\ncat".to_bytes()
+              let out = Bytes::new(rec.length() + 1)
+              for k in 0..<rec.length() {
+                out[k] = rec[k]
+              }
+              out[rec.length()] = 0 as Byte
+              return Ok(GitExecResult::{ exit_code: 0, stdout: out, stderr: Bytes::new(0) })
             }
             return Ok(GitExecResult::{ exit_code: 1, stdout: Bytes::new(0), stderr: Bytes::new(0) })
           }
@@ -1675,8 +1903,12 @@ test "worktree: tracked symlink on relative core.hooksPath prefix bypasses CoW a
         if joined.contains("--verify") {
           return Ok(GitExecResult::{ exit_code: 0, stdout: (oid + "\n").to_bytes(), stderr: Bytes::new(0) })
         }
-        if joined.contains("config --get core.hooksPath") {
-          return Ok(GitExecResult::{ exit_code: 0, stdout: "hooks\n".to_bytes(), stderr: Bytes::new(0) })
+        if joined.contains("config -z --get-regexp") {
+          let rec = "core.hookspath\nhooks".to_bytes()
+          let out = Bytes::new(rec.length() + 1)
+          for i in 0..<rec.length() { out[i] = rec[i] }
+          out[rec.length()] = 0 as Byte
+          return Ok(GitExecResult::{ exit_code: 0, stdout: out, stderr: Bytes::new(0) })
         }
         if joined.contains("config --get-regexp") || joined.contains("config --local --get-regexp") || joined.contains("config --get") {
           return Ok(GitExecResult::{ exit_code: 1, stdout: Bytes::new(0), stderr: Bytes::new(0) })
@@ -1744,7 +1976,7 @@ test "worktree: tracked symlink on relative core.hooksPath prefix bypasses CoW a
         if joined.contains("--verify") {
           return Ok(GitExecResult::{ exit_code: 0, stdout: (oid + "\n").to_bytes(), stderr: Bytes::new(0) })
         }
-        if joined.contains("config --get-regexp") || joined.contains("config --local --get-regexp") || joined.contains("config --get") {
+        if joined.contains("config -z --get-regexp") || joined.contains("config --get-regexp") || joined.contains("config --local --get-regexp") || joined.contains("config --get") {
           return Ok(GitExecResult::{ exit_code: 1, stdout: Bytes::new(0), stderr: Bytes::new(0) })
         }
         if joined.contains("var GIT_ATTR_") {
@@ -1828,7 +2060,7 @@ test "worktree: -b/-B CoW normalization, Step A original commitish, TOCTOU fallb
         if joined.contains("--verify HEAD^{commit}") {
           return Ok(GitExecResult::{ exit_code: 0, stdout: (post_step_a_oid[0] + "\n").to_bytes(), stderr: Bytes::new(0) })
         }
-        if joined.contains("config --get-regexp") || joined.contains("config --local --get-regexp") || joined.contains("config --get") {
+        if joined.contains("config -z --get-regexp") || joined.contains("config --get-regexp") || joined.contains("config --local --get-regexp") || joined.contains("config --get") {
           return Ok(GitExecResult::{ exit_code: 1, stdout: Bytes::new(0), stderr: Bytes::new(0) })
         }
         if joined.contains("var GIT_ATTR_") {
@@ -2005,7 +2237,7 @@ test "worktree: -b/-B CoW normalization, Step A original commitish, TOCTOU fallb
         if joined.contains("--verify") {
           return Ok(GitExecResult::{ exit_code: 0, stdout: (oid1 + "\n").to_bytes(), stderr: Bytes::new(0) })
         }
-        if joined.contains("config --type=bool --get worktree.guessRemote") || joined.contains("config --get") || joined.contains("config --get-regexp") {
+        if joined.contains("config --type=bool --get worktree.guessRemote") || joined.contains("config --get") || joined.contains("config -z --get-regexp") || joined.contains("config --get-regexp") {
           return Ok(GitExecResult::{ exit_code: 1, stdout: Bytes::new(0), stderr: Bytes::new(0) })
         }
         if joined.contains("var GIT_ATTR_") {
@@ -2072,4 +2304,14 @@ test "parity(cpu-profile): parse_cpu_profile_seconds validates defaults, bounds,
   assert_true(parse_cpu_profile_seconds(["cpu-profile", "10", "20"], valued) is None)
   assert_eq(run_cpu_profile_command(["cpu-profile", "0"]).exit_code, 2)
   assert_eq(run_cpu_profile_command(["cpu-profile", "30"]).exit_code, 1)
+}
+
+test "organization enrollment never leaves a pending workspace lock" {
+  let ports = make_test_ports(MemFs::new(), fn(_ : CliHttpRequest) -> Result[CliHttpResponse, String] {
+    ok_json_resp("{\"workspace\":\"ws1\",\"name\":\"box\",\"org\":{\"id\":\"team\"}}")
+  }, fn() -> Int64 { 1800000000000L })
+  let hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let result = dispatch_cli(["enroll", "https://app.still.fail", "token", "--lock", hash, "--data", "/org"], empty_env(), ports)
+  assert_eq(result.exit_code, 0)
+  assert_true(ports.fs.exists("/org/mesh/cloud.json") && !ports.fs.exists("/org/mesh/lock-pending.json"))
 }

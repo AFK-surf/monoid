@@ -1,0 +1,245 @@
+// An archived room brought back while the station stops, dies or starts again: what is half made is under a name of its
+// own and never taken for the room's files, the room says it is cold until all of it is back, and the next restore ends it.
+
+import "base_codec"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "locate"
+import "sql_db"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+fn rst_read(path : String) -> String { station_sys::read_file_strict(path).unwrap_or(Bytes::new(0)).to_string() }
+
+fn rst_pack(w : World, data : String, ws : String) -> Unit {
+  match pack_workspace(w, host_runtime::CancelToken::new(), data, ws, fn() -> Bool { true }) { Ok(_) => (); Err(e) => panic("pack: " + e) }
+}
+
+// A room put away with a real packing, `packed.txt` and `both.txt` in its archive.
+fn rst_put_away(w : World, data : String) -> String {
+  let room = data + "/sessions/chat/c-1"
+  let ws = room + "/workspace"
+  cold_test_write(ws + "/packed.txt", "packed")
+  cold_test_write(ws + "/both.txt", "packed")
+  rst_pack(w, data, ws)
+  room
+}
+
+// `from`, a room put away, made again in `data`: each file's bytes and mode, and the workspace's empty directory.
+fn rst_put_away_again(from : String, data : String) -> String {
+  let room = data + "/sessions/chat/c-1"
+  debug_assert(station_sys::mkdir_p(room), "mkdir " + room)
+  for name in station_sys::read_dir(from).unwrap_or([]) {
+    let (of, to) = (from + "/" + name, room + "/" + name)
+    if name == "workspace" {
+      debug_assert(station_sys::read_dir(of).unwrap_or([name]).is_empty() && station_sys::mkdir_p(to), "an empty workspace")
+    } else {
+      match station_sys::read_file_strict(of) {
+        Ok(b) => debug_assert(station_sys::write_file_atomic(to, b, sync=false), "write " + to)
+        Err(_) => panic("read " + of)
+      }
+    }
+    debug_assert(upkeep_copy_mode(of.as_cstr(), to.as_cstr()) == 0, "mode of " + to)
+  }
+  debug_assert(upkeep_copy_mode(from.as_cstr(), room.as_cstr()) == 0, "mode of " + room)
+  room
+}
+
+// `room`, put away, with a tree an interrupted packing left and what was written at the workspace's path since.
+// `both.txt` is in each, the newest one the live tree's.
+fn rst_room(room : String) -> String {
+  let ws = room + "/workspace"
+  cold_test_write(room + "/workspace.retiring/retiring.txt", "retiring")
+  cold_test_write(room + "/workspace.retiring/both.txt", "retiring")
+  cold_test_write(ws + "/live.txt", "live")
+  cold_test_write(ws + "/both.txt", "live")
+  room
+}
+
+fn rst_whole(room : String, why : String) -> Unit {
+  let ws = room + "/workspace"
+  let names = station_sys::read_dir(ws).unwrap_or([])
+  names.sort()
+  debug_assert(names.join(",") == "both.txt,live.txt,packed.txt,retiring.txt", why + ": " + names.join(","))
+  for pair in [("both", "live"), ("live", "live"), ("packed", "packed"), ("retiring", "retiring")] {
+    debug_assert(rst_read(ws + "/" + pair.0 + ".txt") == pair.1, why + ": " + pair.0)
+  }
+  for name in station_sys::read_dir(room).unwrap_or([]) { debug_assert(!name.starts_with("workspace."), why + ": left " + name) }
+  debug_assert(!room_cold(room), why + ": not cold")
+}
+
+// A restore whose process dies at its step `at` (an unpacking or a removal half done, a move or a file's mode not made);
+// whether it came that far.
+fn rst_killed(w : World, data : String, room : String, at : Int) -> Bool {
+  let steps = [0]
+  let dies = fn() -> Bool { steps[0] += 1; steps[0] == at + 1 }
+  let t = host_runtime::CancelToken::new()
+  let res = restore_workspace_body(
+    t,
+    data,
+    room,
+    [room],
+    fn(archive : String, stage : String) -> Result[Array[(String, String)], String] {
+      if dies() { cold_test_write(stage + "/packed.txt", "pac"); return Err("died") }
+      unpack_archive_native(w, t, data, archive, stage)
+    },
+    fn(from : String, to : String) -> Bool { !dies() && station_sys::rename(from, to) },
+    fn(root : String, target : String) -> Result[Unit, String] {
+      if dies() {
+        for name in station_sys::read_dir(target).unwrap_or([]) { let _ = station_sys::unlink(target + "/" + name); break }
+        return Err("died")
+      }
+      remove_tree_under_root(root, target)
+    },
+    fn(target : String, link : String, stand_ins : station_ops::StandIns) -> Result[station_ops::Made, station_ops::LinkErr] {
+      station_ops::link_os(target, link, stand_ins)
+    },
+    chmod_fn=fn(p : String, m : Int) -> Bool { !dies() && station_sys::chmod(p, m) },
+  )
+  let died = steps[0] > at
+  debug_assert(res.is_err() == died, "step " + at.to_string())
+  died
+}
+
+test "restore stop: a restore killed at any step, and the next one at any step, loses nothing and is never taken for done" (w : World) {
+  host_shim::set_world(w)
+  let once = cold_test_tmp("restore-packed")
+  let put_away = rst_put_away(w, once)
+  let mut first = 0
+  let mut more = true
+  while more {
+    let mut second = 0
+    let mut again = true
+    while again {
+      let why = "killed at " + first.to_string() + " then " + second.to_string()
+      let data = cold_test_tmp("restore-kill")
+      let room = rst_room(rst_put_away_again(put_away, data))
+      more = rst_killed(w, data, room, first)
+      if more {
+        debug_assert(room_cold(room), why + ": still cold")
+        again = rst_killed(w, data, room, second)
+        if again {
+          debug_assert(room_cold(room), why + ": still cold")
+          match restore_workspace(w, host_runtime::CancelToken::new(), data, room, [room]) { Ok(_) => (); Err(e) => panic(why + ": " + e) }
+        }
+      } else {
+        again = false
+      }
+      rst_whole(room, why)
+      cold_test_rm_rf(data)
+      second += 1
+    }
+    first += 1
+  }
+  cold_test_rm_rf(once)
+  debug_assert(first > 8, "steps: " + first.to_string())
+}
+
+test "restore stop: work told to stop answers once nothing of it runs any more" (w : World) {
+  host_shim::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let dir = cold_test_tmp("restore-held")
+  let packed = dir + "/f.zst"
+  debug_assert(station_sys::write_file_atomic(packed, rtn_compress("content".to_bytes()), 384), "write f.zst")
+  let (pipe, began, gate) = (dir + "/pipe", dir + "/began", dir + "/gate")
+  let (stop, none) = (host_runtime::CancelToken::new(), host_runtime::CancelToken::new())
+  debug_assert(command(w, none, ["mkfifo", pipe, began, gate], 60000).is_ok(), "mkfifo")
+  let work = AtomicInt::new(0)
+  let answered = AtomicInt::new(0)
+  let told = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    // (the file it compares with is a pipe: it is held there, begun, until the pipe is let go of)
+    spawn(s, fn() -> Unit { let _ = command(w, none, ["sh", "-c", "exec 3> \"$1\"; echo > \"$2\"; read x < \"$3\"", "sh", pipe, began, gate], 60000) })
+    spawn(s, fn() -> Unit {
+      let _ = command(w, none, ["sh", "-c", "read x < \"$1\"", "sh", began], 60000)
+      host_runtime::cancel(stop)
+      let from = clock_monotonic_us()
+      while told.load() == 0 && answered.load() == 0 && clock_monotonic_us() - from < 10000000L {
+        // (work told to stop begins nothing more: refused before it looks for the file)
+        let ask = base_codec::json_obj([("path", base_codec::json_str(dir + "/none")), ("work", base_codec::json_int(work.load()))])
+        if host_native::shell_run("zstd.check", base_codec::json_stringify(ask), None, -1, 0) is Err("stopped") { told.store(1) }
+      }
+      let _ = command(w, none, ["sh", "-c", "echo > \"$1\"", "sh", gate], 60000)
+    })
+    let res = shell_work(stop, "zstd.check", [("path", base_codec::json_str(packed)), ("same", base_codec::json_str(pipe))], on_work=fn(id : base_codec::Json) -> Unit {
+      if let Num(n, _) = id { work.store(n.to_int()) }
+    })
+    let waited = told.load() == 1
+    answered.store(1)
+    debug_assert(res.is_err(), "stopped, not done")
+    debug_assert(waited, "it was told to stop, and answered only after its last read ended")
+  })
+  cold_test_rm_rf(dir)
+}
+
+test "restore stop: an unpacking and a transcript's are work a stop reaches, and what they made is under its own name" (w : World) {
+  host_shim::set_world(w)
+  let data = cold_test_tmp("restore-reached")
+  let room = rst_room(rst_put_away(w, data))
+  let archive = room + "/workspace.tar.zst"
+  let stage = room + "/workspace.restoring"
+  let packed = data + "/main.jsonl.zst"
+  debug_assert(station_sys::write_file_atomic(packed, rtn_compress("{}\n".to_bytes()), 384), "write main.jsonl.zst")
+  let t = host_runtime::CancelToken::new()
+  // (the shell's own word, before anything of it is read)
+  let ends = fn(id : base_codec::Json) -> Unit {
+    debug_assert(host_native::shell_run("work.stop", base_codec::json_stringify(base_codec::json_obj([("id", id)])), None, -1, 0).is_ok(), "told to stop")
+  }
+  debug_assert(station_sys::mkdir_p(stage), "mkdir stage")
+  debug_assert(unpack_archive_native(w, t, data, archive, stage, on_work=ends) is Err("stopped"), "the unpacking is that work")
+  debug_assert(decompress_transcript_native(t, packed, data + "/main.jsonl.restoring", on_work=ends) is Err("stopped"), "the transcript's is that work")
+
+  // (a station that stops: nothing removed on its time, nothing at a file's own path)
+  let stop = host_runtime::CancelToken::new()
+  cold_test_write(stage + "/half.txt", "ha")
+  debug_assert(unpack_archive_native(w, stop, data, archive, stage, on_work=fn(_id : base_codec::Json) -> Unit { host_runtime::cancel(stop) }).is_err(), "stopped")
+  debug_assert(stat(stage + "/half.txt").kind == 2 && room_cold(room), "left, and the room is cold")
+  match restore_workspace(w, t, data, room, [room]) { Ok(_) => (); Err(e) => panic(e) }
+  rst_whole(room, "the next time")
+  cold_test_rm_rf(data)
+}
+
+test "restore stop: the first to open a chat after the station died in its restore gets all of it" (w : World) {
+  host_shim::set_world(w)
+  let data = cold_test_tmp("restore-open")
+  let room = data + "/sessions/chat/c-1"
+  let ws = room + "/workspace"
+  let transcript = data + "/homes/cc/projects/" + locate::claude_project(ws).unwrap_or("-w") + "/main.jsonl"
+  let line = "{\"type\":\"user\",\"sessionId\":\"main\",\"text\":\"kept\"}\n"
+  cold_test_write(data + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\"}]}")
+  cold_test_write(ws + "/file.txt", "whole")
+  cold_test_write(ws + "/dir/other.txt", "whole")
+  cold_test_write(transcript, line)
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,runtime,profile,workspace,runtime_session_id,token,scope,created_at,last_active_at) VALUES('k','cl','claude','cc',?1,'main','k','home',1,1)",
+      [base_codec::json_str(ws)],
+    ).is_ok(),
+    "insert session",
+  )
+  debug_assert(db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('k','main','cc',1,'claude')", []).is_ok(), "insert runtime session")
+  db.close()
+  rst_pack(w, data, ws)
+  debug_assert(pack_transcript_file(host_runtime::CancelToken::new(), data, transcript, fn() -> Bool { true }) == Ok(true), "pack the transcript")
+  cold_test_write(room + "/cold", "cold\n")
+
+  // what a process that died as it unpacked each left
+  cold_test_write(room + "/workspace.restoring/file.txt", "wh")
+  cold_test_write(transcript + ".restoring", "{\"type\":\"us")
+  debug_assert(room_cold(room) && stat(ws + "/file.txt").kind == 0 && stat(transcript).kind == 0, "nothing half made is at a file's own path")
+
+  let stopping = host_runtime::CancelToken::new()
+  host_runtime::cancel(stopping)
+  debug_assert(restore_session(w, stopping, data, "k").is_err() && room_cold(room) && stat(ws + "/file.txt").kind == 0, "a station that stops brings none back")
+
+  match restore_session(w, host_runtime::CancelToken::new(), data, "k") { Ok(_) => (); Err(e) => panic(e) }
+  debug_assert(!room_cold(room), "done")
+  debug_assert(rst_read(ws + "/file.txt") == "whole" && rst_read(ws + "/dir/other.txt") == "whole", "the workspace whole")
+  debug_assert(rst_read(transcript) == line, "the transcript whole")
+  debug_assert(stat(room + "/workspace.restoring").kind == 0 && stat(transcript + ".restoring").kind == 0 && stat(transcript + ".zst").kind == 0, "nothing left")
+  cold_test_rm_rf(data)
+}

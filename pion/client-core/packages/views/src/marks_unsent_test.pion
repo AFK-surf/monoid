@@ -286,3 +286,27 @@ test "chats and chatRow: a chat asked for here whose first message did not go is
     sql::SqlResult::Err(e) => panic(e.message)
   }
 }
+
+test "archive metadata and numeric flags agree across chat rows, session details and marks" {
+  let station = "ws/st-1"
+  let me = "lin@example.com"
+  for flag in ["false", "0", "true", "1", "-2", "{\"at\":1700000000000,\"by\":\"manual\"}"] {
+    let archived = flag != "false" && flag != "0"
+    let text = "{\"id\":\"k\",\"session\":\"k\",\"title\":\"Threadless\",\"mine\":true,\"unread\":true,\"archived\":" + flag + "}"
+    let raw = parse_json_or_null(text)
+    let rec = store::ChatRecord::{ station, archived: 0, id: "k", json: text, unread: Some(1) }
+    let fake = ViewsFakeDb::new()
+    let db = mu_open(fake)
+    let memo = MarksMemo::new()
+    let names : Map[String, String] = Map::new()
+    names.set(station, "One")
+    memo.station_names.set("ws", names)
+    assert_eq(read_marked_row(station, "k", 1L, text, Some(1L), ca_lin(), "en", true).is_none(), archived)
+    assert_eq(marks_unsent_raw_of(Some(rec), 7).raw_live, !archived)
+    assert_eq(cab_ok(marks_kept_build_item(db, memo, "ws", station, rec, 1L, None, "en")).is_none(), archived)
+    let (row, _) = cab_ok(project_chat_row_of_record(db, station, "k", "k", Some(1), raw, [], ViewerMarks::new(me), 1L, "en", false))
+    assert_eq(row is base_codec::Json::Null, archived)
+    let detail = cab_ok(project_chat_by_params(db, station, None, Some("k"), false, me, 1L, chat_meta=Some(raw)))
+    assert_eq(base_codec::json_get(detail, "archived") is Some(base_codec::Json::Bool(true)), archived)
+  }
+}

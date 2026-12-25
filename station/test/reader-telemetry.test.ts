@@ -4,22 +4,26 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { spawnSync } from "node:child_process";
 import { LogExport, record } from "../src/ops/log-export.ts";
 import { type Line, hearLines } from "../src/ops/log.ts";
 import { type ProcessInfo, isBackgroundWrapperExecFailure, isBackgroundWrapperStderrLine } from "../src/platform/index.ts";
 import { ArchiveMarkBuilder } from "../src/read/archive-mark-builder.ts";
-import { type LiveProgram, MbProcess, MbReader, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
+import { type LiveProgram, MbProcess, MbReader, pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import {
   DEFAULT_MAX_SAMPLES,
   ReaderTelemetry,
   classifyProgram,
+  cpuMsOf,
+  createTelemetryFlusher,
   programsByEngineMode,
   readerTelemetry,
 } from "../src/read/reader-telemetry.ts";
 import { ProgramRunner } from "../src/replica/runner.ts";
-import { measured } from "../src/sessions/footprint.ts";
+import { measureRoom, measured } from "../src/sessions/footprint.ts";
 import { MinuteReader } from "../src/usage/minute-reader.ts";
+import { readerSkip } from "./prereq.ts";
 
 const KiB = 1024;
 const MiB = 1024 * 1024;
@@ -742,4 +746,147 @@ setInterval(() => {}, 1000);`,
     readerTelemetry.resetForTest();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("recordCall sums builders' cpuMs as fractions, rounds the window's cpuMsTotal once, and clears it on flush", () => {
+  const t = new ReaderTelemetry({ nowMs: 0 });
+  for (let i = 0; i < 5; i++) t.recordCall("pion", "footprint", 3, true, 0.3);
+  t.recordCall("pion", "footprint", 3, false, 0.1);
+  t.recordCall("pion", "footprint", 3, true); // a builder from before says none
+  t.recordCall("pion", "footprint", 3, true, Number.NaN);
+  t.recordCall("pion", "footprint", 3, true, -1);
+  t.recordCall("pion", "footprint", 3, true, Number.POSITIVE_INFINITY);
+  const [s] = t.flushWindow(60_000);
+  assert.ok(s);
+  assert.equal(s.ops, 10);
+  assert.equal(s.errors, 1);
+  // 5 × 0.3 + 0.1 = 1.6, kept whole until the window ends (each rounded alone would say 0).
+  assert.equal(s.cpuMsTotal, 2);
+
+  t.recordCall("pion", "footprint", 3, true, 0.4);
+  const [next] = t.flushWindow(120_000);
+  assert.ok(next);
+  assert.equal(next.cpuMsTotal, 0, "the last window's sum is cleared; 0.4 rounds to 0 but is said");
+
+  t.recordCall("pion", "footprint", 3, true);
+  const [none] = t.flushWindow(180_000);
+  assert.ok(none);
+  assert.equal("cpuMsTotal" in none, false, "no cpuMs said in the window: the key is left out");
+});
+
+test("cpuMsTotal goes to the OTLP body as intValue and is left out where no builder said cpuMs", () => {
+  const t = new ReaderTelemetry({ nowMs: 0 });
+  t.recordCall("pion", "search", 9, true, 12.3);
+  t.recordCall("pion", "search", 9, true, 7.4);
+  t.recordCall("pion", "data", 9, true);
+  const flushed = t.flushWindow(60_000);
+  const search = flushed.find((s) => s.mode === "search")!;
+  const data = flushed.find((s) => s.mode === "data")!;
+  assert.equal(search.cpuMsTotal, 20);
+  const raw = rawAttrsOf(record({ ms: 60_000, level: "INFO", at: "readers", message: "engine summary", fields: search }, "st-test"));
+  assert.deepEqual(raw["log.cpuMsTotal"], { intValue: "20" });
+  const payload = new LogExport().body(
+    [{ ms: 60_000, level: "INFO" as const, at: "readers", message: "engine summary", fields: data }],
+    "st-test",
+  );
+  assert.ok(!payload.includes("cpuMsTotal"), "a window with no cpuMs says no cpuMsTotal");
+});
+
+test("cpuMsOf takes only a finite, non-negative number", () => {
+  assert.equal(cpuMsOf({ cpuMs: 0.3 }), 0.3);
+  assert.equal(cpuMsOf({ cpuMs: 0 }), 0);
+  assert.equal(cpuMsOf({ cpuMs: -0.1 }), undefined);
+  assert.equal(cpuMsOf({ cpuMs: Number.NaN }), undefined);
+  assert.equal(cpuMsOf({ cpuMs: "1" }), undefined);
+  assert.equal(cpuMsOf({}), undefined);
+  assert.equal(cpuMsOf(null), undefined);
+  assert.equal(cpuMsOf(7), undefined);
+});
+
+const readerForCpu = pionBinary();
+test(
+  "the real footprint builder says a finite cpuMs on the wire, summed into cpuMsTotal and never in the Room",
+  { skip: readerSkip(readerForCpu, "stillfail-pion is not built here (pion/station/scripts/build.sh)") },
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cpu-ms-"));
+    try {
+      writeFileSync(join(dir, "a.txt"), Buffer.alloc(4096, 7));
+      const wire = spawnSync(readerForCpu!, ["--builder", "footprint", "--sep", "/"], {
+        input: `${JSON.stringify({ path: dir, base: dir, finding: true, strict: false, maxEntries: 1000, maxDurationMs: 5000 })}\n`,
+        encoding: "utf8",
+        timeout: 15_000,
+      });
+      assert.equal(wire.status, 0, wire.stderr);
+      const said = JSON.parse(wire.stdout.trim().split("\n")[0]!) as Record<string, unknown>;
+      assert.equal(typeof said.size, "number");
+      assert.equal(typeof said.cpuMs, "number");
+      assert.ok(Number.isFinite(said.cpuMs) && (said.cpuMs as number) >= 0, `cpuMs ${String(said.cpuMs)}`);
+
+      readerTelemetry.flushWindow();
+      const room = await measureRoom(dir);
+      assert.equal("cpuMs" in room, false, "cpuMs never reaches the Room");
+      assert.ok(room.bytes >= 4096);
+      const [foot] = readerTelemetry.flushWindow().filter((s) => s.mode === "footprint");
+      assert.ok(foot);
+      assert.equal(foot.ops, 1);
+      assert.equal(typeof foot.cpuMsTotal, "number");
+      assert.ok(foot.cpuMsTotal! >= 0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test("createTelemetryFlusher says each tick's window, the partial tail at stop once, and nothing from a tick settling after stop", async () => {
+  const t = new ReaderTelemetry({ nowMs: 0 });
+  let nowMs = 0;
+  const said: { windowSec: number; ops: number; cpuMsTotal?: number }[] = [];
+  const flusher = createTelemetryFlusher(t, (s) => said.push(s), () => nowMs);
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    // ① a periodic tick says the full window after its sample settles
+    t.recordCall("pion", "footprint", 3, true, 1.2);
+    nowMs = 600_000;
+    let sampled = 0;
+    flusher.onTick(async () => { sampled++; });
+    assert.equal(said.length, 0, "nothing is said before the sample settles");
+    await new Promise((r) => setImmediate(r));
+    assert.equal(sampled, 1);
+    assert.deepEqual(said.map((s) => [s.windowSec, s.ops, s.cpuMsTotal]), [[600, 1, 1]]);
+
+    // ⑤ a rejected sample still says the window and leaves no unhandled rejection
+    t.recordCall("pion", "footprint", 3, true);
+    nowMs = 1_200_000;
+    flusher.onTick(() => Promise.reject(new Error("no process table")));
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(said.map((s) => s.windowSec), [600, 600]);
+
+    // ③ a tick whose sample is still pending when stop says the tail says nothing more
+    t.recordCall("pion", "footprint", 3, true, 2.6);
+    t.recordCall("pion", "footprint", 3, false, 0.4);
+    nowMs = 1_500_000;
+    let settle!: () => void;
+    flusher.onTick(() => new Promise<void>((r) => { settle = r; }));
+    // ② stop says the partial window at once, with its own length and counts
+    flusher.stop();
+    assert.deepEqual(said.slice(2).map((s) => [s.windowSec, s.ops, s.cpuMsTotal]), [[300, 2, 3]]);
+    // ④ stop again says nothing
+    t.recordCall("pion", "footprint", 3, true);
+    flusher.stop();
+    settle();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(said.length, 3, "neither a second stop nor the late tick says anything");
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+test("createTelemetryFlusher stop with no active bucket says nothing", () => {
+  const t = new ReaderTelemetry({ nowMs: 0 });
+  const said: unknown[] = [];
+  createTelemetryFlusher(t, (s) => said.push(s), () => 60_000).stop();
+  assert.deepEqual(said, []);
 });

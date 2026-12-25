@@ -324,7 +324,7 @@ fn ClientCore::lock_open_signed_k(
     }
     let gh = lock_entry_hash(genesis, native_lock_crypto())
     // checked as the stations check it before anything is sent (`verifiedWorkspaceChain`)
-    if gh.length() == 0 || verified_workspace_chain(ws, [genesis], now) != Some(gh) {
+    if gh.length() == 0 || verified_workspace_chain(ws, [genesis], now, c=self.verified_lock_crypto()) != Some(gh) {
       finish(Err(lock_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid"))))
       return
     }
@@ -383,7 +383,7 @@ fn ClientCore::commit_genesis_k(
           let committed : Option[Array[form::Json]] = match got {
             CloudLockStep::Done(j) => match cloud_lock_entries_of(j) {
               Some(es) =>
-              if es.length() > 0 && lock_entry_hash(es[0], native_lock_crypto()) == gh && verified_workspace_chain(ws, es, self.rt.now().to_double() / 1000.0) == Some(gh) {
+              if es.length() > 0 && lock_entry_hash(es[0], native_lock_crypto()) == gh && verified_workspace_chain(ws, es, self.rt.now().to_double() / 1000.0, c=self.verified_lock_crypto()) == Some(gh) {
                 Some(es)
               } else {
                 None
@@ -832,7 +832,7 @@ fn ClientCore::lock_join_station_k(self : ClientCore, fence : LockFence, station
               Some(h) => match lock_head_of(h) {
                 Some((_, _, g)) => match self.held_lock_of(ws) {
                   Some((hg, _, _, _)) => if g != hg {
-                    let nm = if name.length() > 0 { name } else if station.length() > 8 { station.slice(0, 8) } else { station }
+                    let nm = if name.length() > 0 { name } else { present::unlisted_station_told(station, self.lang) }
                     k(Err(lock_err("lock_other", i18n::tr_branded(self.lang, "core-misc.lock.otherLock", self.cloud_origin, [("name", nm)]))))
                     return
                   }

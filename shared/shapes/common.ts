@@ -3,7 +3,7 @@ import { map, opt, struct, vec, words, type Shape } from "./dsl.ts";
 
 export const COMMON_SHAPES: Record<string, Shape> = {
   BoardStage: words(["wait","watch","run","done"], { doc: "A chat's column on the board for its viewer (chat-stage.ts): 等你处理, 监控中, 进行中, 待收口." }),
-  RuntimeKind: words(["claude","codex","dsh","grok","cursor","devin","hermes","agy","pi","copilot","kiro","fx","acp","mar"], { doc: "A runtime: Claude Code, Codex, DeepSeek Harness, Grok Build, Cursor, Devin, Hermes Agent, Antigravity CLI, Pi, GitHub Copilot, Kiro, fx, ACP or Monoid Agent Runtime.", open: true }),
+  RuntimeKind: words(["claude","codex","dsh","grok","cursor","devin","hermes","agy","pi","copilot","kiro","fx","vibe","acp","mar"], { doc: "A runtime: Claude Code, Codex, DeepSeek Harness, Grok Build, Cursor, Devin, Hermes Agent, Antigravity CLI, Pi, GitHub Copilot, Kiro, fx, Mistral Vibe, ACP or Monoid Agent Runtime.", open: true }),
   AccessKind: words(["subscription","opencode-go","anthropic-api","env","api-provider","service"], { doc: "Whose account a profile runs on." }),
   ConnectMode: words(["multi-session","single-session"], { doc: "How a connect's conversations become sessions." }),
   Tone: words(["accent","green","blue","red","amber","neutral"], { doc: "A colour of meaning." }),
@@ -74,6 +74,7 @@ export const COMMON_SHAPES: Record<string, Shape> = {
     ["message", opt("String"), { said: true }],
     ["retrying", opt("bool"), { doc: "Found offline and tried again just now (a person's 重试, or the device back): still taken for down\nuntil the try reaches it, its 重试 turning meanwhile." }],
     ["old", opt("String"), { doc: "In error, answered that one side is too old (link.ts TooOld): station (this core finds it older than it talks\nto) | app (it finds this app, or page, older than it talks to). Absent otherwise, and from a core before it." }],
+    ["cause", opt("String"), { doc: "Why it is taken for down, as the device can tell (link.ts #cause): network (this device is off the network) |\nunreached | station (the cloud says it is offline) | lock | updating | update_late (not back since its update). Absent while it is not down, and from a core\nbefore it." }],
   ], { doc: "A station's mesh link: connecting | online | offline | error." }),
   LinkShown: struct([
     ["tone", "String"],
@@ -94,7 +95,8 @@ export const COMMON_SHAPES: Record<string, Shape> = {
     ["screen", opt("String"), { doc: "For `screen`: the screen's id on the station (`/w/<workspace>/s/<station>/screen/<id>`)." }],
     ["terminal", opt("String"), { doc: "For `terminal`: the terminal's id on the station (`/w/<workspace>/s/<station>/terminal/<id>`)." }],
     ["login", opt("String"), { doc: "For `login`: the login's id on the station (`/w/<workspace>/s/<station>/login/<id>`), its card on the station's page." }],
-  ], { doc: "What one of still.fail's links opens in the app (`link.parse`): `invite` (`token`), a chat's page (`chat`), or an\nitem (`item`: its `session`, and `service` its web service), each maybe with `history`, one of its agents' execution\nhistory (at `entry`); `history` alone (`?history=…`): that history in the chat the link is in; `service`, a station's web\nservice on its own (`/w/<workspace>/s/<station>/services/<job>`); `screen`, one of a station's screens\n; `login`, a login an agent started. The call answers\nnull for any other link." }),
+    ["path", opt("String"), { doc: "For a service named by an address of its own machine (`http://localhost:<port>/x` tapped in a chat): the path its page opens at." }],
+  ], { doc: "What one of still.fail's links opens in the app (`link.parse`): `invite` (`token`), a chat's page (`chat`), or an\nitem (`item`: its `session`, and `service` its web service), each maybe with `history`, one of its agents' execution\nhistory (at `entry`); `history` alone (`?history=…`): that history in the chat the link is in; `service`, a station's web\nservice on its own (`/w/<workspace>/s/<station>/services/<job>`); `screen`, one of a station's screens\n; `login`, a login an agent started; `backup`, a station's backup page. The call answers\nnull for any other link." }),
   ListNote: struct([
     ["reading", "bool"],
     ["text", opt("String"), { said: true, doc: "While reading, what it waits on (正在连接 Willow, 正在读取会话); absent from a core before it." }],
@@ -189,7 +191,7 @@ export const COMMON_SHAPES: Record<string, Shape> = {
     ["author", "String", { said: true, doc: "Who said it." }],
     ["text", "String", { said: true, doc: "Its words as a chat's row has them; a file's word for one without any." }],
     ["time", opt(map("Stamp")), { doc: "When it was said, in words (`at`)." }],
-  ], { doc: "One message of a chat a link names, for the link's card (the `messagePeek` topic, GET /threads/:id/entries of\nthat entry alone): as first said, an edit made since on Slack or Feishu not in it." }),
+  ], { doc: "One message of a chat a link names, for the link's card (the `messagePeek` topic, GET /threads/:id/entries of\nthat entry alone): as it reads now, its latest edit in it (as first said, of a station from before `mergedEntry`)." }),
   StatusView: struct([
     ["state", opt("String")],
     ["text", opt("String"), { said: true }],
@@ -226,7 +228,7 @@ export const COMMON_SHAPES: Record<string, Shape> = {
     ["url", "String"],
     ["target", opt("InboxTarget")],
     ["at", "i64", { client: "I54" }],
-  ], { doc: "A chat or system event that wants its person: its agent is blocked on them (`block`), failed (`failed`), finished with something\nnew to read (`done`), someone else said something (`message`), or a system notice (`billed`, `connect_error`, `profile_login`, `invite`). `tag` names the source,\n`url` or `target` opens it." }),
+  ], { doc: "A chat or system event that wants its person: its agent is blocked on them (`block`), failed (`failed`), finished with something\nnew to read (`done`), someone else said something (`message`), or a system notice (`billed`, `connect_error`, `profile_login`, `backup_stopped`, `invite`). `tag` names the source,\n`url` or `target` opens it." }),
   StatusItem: struct([
     ["state", "String"],
     ["text", "String", { said: true }],
@@ -241,8 +243,7 @@ export const COMMON_SHAPES: Record<string, Shape> = {
     ["since", "i64", { client: "I54" }],
     ["stage", opt("String")],
     ["error", opt("String"), { said: true }],
-    ["note", opt("String")],
-  ], { doc: "A call under way: its name (`job.stop`), its params that are words, numbers or yes/no, as words (what a page\nmatches it by), and since when; `stage` running, rechecking (its station went quiet before it answered: asked again\nonce it is back, `note` saying so), or failed (kept a few seconds, `error` saying why). A core from before stages\ngives none: running." }),
+  ], { doc: "A call under way: its name (`job.stop`), its params that are words, numbers or yes/no, as words (what a page\nmatches it by), and since when; `stage` running, or failed (kept a few seconds, `error`\nsaying why)." }),
   ChangelogView: struct([
     ["app", "String", { default: true }],
     ["build", opt("i64"), { client: opt("I54") }],

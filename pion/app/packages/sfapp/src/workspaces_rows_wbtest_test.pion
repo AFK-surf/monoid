@@ -369,7 +369,7 @@ fn ws_many_over(w : Double, h : Double, platform~ : Int, wide? : Bool, lang? : S
 
   new_run()
   let src = ws_many()
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, env=[("MBUI_LOCALE", lang)], loc="src/sfapp/workspaces_rows_wbtest.mbt:363:11-363:118@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, env=[("STILLFAIL_LOCALE", lang)], loc="src/sfapp/workspaces_rows_wbtest.mbt:363:11-363:118@stillfail")
   if scale != 1.0 {
     t.set_font_scale(scale)
   }

@@ -32,11 +32,16 @@ fn sk_key() -> Bytes {
 
 fn sk_target(bucket : String, prefix : String) -> NormalizedS3Target {
   NormalizedS3Target::{
+    ws: "ws", legacy: true,
+    include_attachments: true,
     id: "r2",
     name: "R2",
+    kind: "s3",
     endpoint: "https://s3.example.com",
     region: "auto",
     bucket: bucket,
+    broker_domain: "",
+    broker_token: "",
     prefix: prefix,
     force_path_style: true,
     access_key_id: "AKIDEXAMPLE",

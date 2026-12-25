@@ -9,10 +9,12 @@ import "view"
 ///|
 /// The tile in `parent`: `picture` draws its picture in the node given (cover, as big as the tile); `going()`: whether
 /// it goes up now, `part()` how far (None till that is said); `failed()`: whether it failed going up, `again` what a
-/// press on ↻ does; `video`: a video's still. The node.
+/// press on ↻ does; `video`: a video's still; `corner()`: how round it is (composer_inner as it is read where it is
+/// drawn, out of the composer's place: what holds it gives its own, as the composer does where it stands). The node.
 
-pub fn waiting_tile_node(parent : view::View, picture : (view::View) -> Unit, going : () -> Bool, part : () -> Option[Double], failed : () -> Bool, again : () -> Unit, again_label : () -> String, video? : () -> Bool, retries? : () -> Bool, loc~ : String = "") -> view::View {
+pub fn waiting_tile_node(parent : view::View, picture : (view::View) -> Unit, going : () -> Bool, part : () -> Option[Double], failed : () -> Bool, again : () -> Unit, again_label : () -> String, video? : () -> Bool, retries? : () -> Bool, corner? : () -> Double, loc~ : String = "") -> view::View {
   let video = match video { Some(v) => v, None => fn() { false } }
+  let corner = match corner { Some(f) => f, None => fn() { composer_inner() } }
   let retries = match retries { Some(v) => v, None => fn() { true } }
 
   parent.box(made_for=loc, fn(tile) {
@@ -20,7 +22,7 @@ pub fn waiting_tile_node(parent : view::View, picture : (view::View) -> Unit, go
     .width(.Is(Some(waiting_tile_side)), loc="src/controls/waiting_tile_node.pion@ui")
     .height(.Is(Some(waiting_tile_side)), loc="src/controls/waiting_tile_node.pion@ui")
     .min_width(.Is(Some(waiting_tile_side)), loc="src/controls/waiting_tile_node.pion@ui")
-    .radius(.By(fn() { composer_inner() }), loc="src/controls/waiting_tile_node.pion@ui")
+    .radius(.By(corner), loc="src/controls/waiting_tile_node.pion@ui")
     .clips(.Is(true), loc="src/controls/waiting_tile_node.pion@ui")
     // (failed: edged red, drawn over all it holds, its veils too; no edge otherwise)
     .edge(.By(fn() {

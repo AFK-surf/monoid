@@ -1,0 +1,712 @@
+// W208 regression & R16 matrix tests for `views` chat list cache reuse:
+//   1. `count_commit` advancing `window_gen` / `group_window.gen` / `made.gens[0]` + `soon_rollback_count()` guard
+//      + `row_told` clearing `group_window` & `clear_window` invariant + `open_extra` off-window guard
+//      + `commit_restore_delete` with pre-advanced `window_gen`.
+//   2. `growing_window` unlocked when historical `moved` has `sides.apart == 0` and across safe `told_seen`.
+//   3. `listed_key` `StringBuilder` byte parity (all 16 combinations) and warm `MemoEntry` `ov_thread` retention.
+// NOTE: Zero table-generation calls in this test file (PR #14935 / W208 policy).
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn w208_must(ok : Bool, what : String) -> Unit {
+  if !ok { panic("w208: " + what) }
+}
+
+fn w208_ok[T](res : sql::SqlResult[T]) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("w208 sql err: " + e.message)
+  }
+}
+
+fn w208_chat_json(id : String, last_active : Int64, title : String, extra : String = "") -> String {
+  "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"title\":\"" + title + "\",\"lastActiveAt\":" + last_active.to_string() + extra + "}"
+}
+
+fn w208_seed(db : sql::Sql, station : String, n : Int, base_last : Int64 = 1000L, project : String = "") -> Unit {
+  for i in 0..<n {
+    let id = "c" + i.to_string()
+    let la = base_last - i.to_int64() * 10L
+    let p_extra = if project.length() > 0 { ",\"project\":\"" + project + "\"" } else { "" }
+    let raw = w208_chat_json(id, la, "T" + i.to_string(), extra=p_extra)
+    let p_val = if project.length() > 0 { base_codec::json_str(project) } else { base_codec::json_null() }
+    pic_run(db, "INSERT INTO chat(station,archived,id,session,ord,last_active,project,json) VALUES (?,0,?2,?2,?3,?4,?5,?6)",
+      [base_codec::json_str(station), base_codec::json_str(id), base_codec::json_int(i), base_codec::json_int64(la), p_val, base_codec::json_str(raw)])
+  }
+}
+
+fn w208_listed_key_oracle(prefix : String, wr : store::ChatWindowRow, thread : Option[Int], marks : ViewerMarks, db_unread : Option[Int]) -> String {
+  let inputs : Array[(String, base_codec::Json)] = []
+  let pin = marks.pins.get(wr.station + ":" + wr.id)
+  if pin != wr.pinned_at { push_opt_int64(inputs, "pin", pin) }
+  match thread {
+    Some(th) => {
+      let tk = wr.station + ":" + th.to_string()
+      inputs.push(("thread", base_codec::json_int(th)))
+      if db_unread.is_none() { match marks.reads.get(tk) { Some(n) => inputs.push(("read", base_codec::json_int(n))); None => () } }
+      if marks.hidden.contains(tk) { inputs.push(("hidden", base_codec::json_bool(true))) }
+    }
+    None => ()
+  }
+  if inputs.length() == 0 { return prefix + "}" }
+  let suffix = base_codec::json_stringify(base_codec::json_obj(inputs))
+  prefix + "," + suffix.slice(1, suffix.length())
+}
+
+fn w208_project_flat(db : sql::Sql, memo : RowsMemo, stations : Array[StationBrief], limit : Int, marks : ViewerMarks, openers : Option[(Array[base_codec::Json]) -> Array[base_codec::Json]] = None) -> base_codec::Json {
+  w208_ok(project_chats(db, "w", stations, 2000L, memo, marks, window_limit=limit, lang="en", row_openers=openers))
+}
+
+fn w208_project_grouped(db : sql::Sql, memo : RowsMemo, stations : Array[StationBrief], limit : Int, marks : ViewerMarks, pg : GroupPaging) -> base_codec::Json {
+  w208_ok(project_chats(db, "w", stations, 2000L, memo, marks, window_limit=limit, lang="en",
+    filter=ChatFilter::{ ..chat_filter_none(), group_by_project: true }, paging=Some(pg)))
+}
+
+fn w208_list_for_last(memo : RowsMemo) -> ListReads {
+  memo.list_for(memo.list_keys[memo.list_keys.length() - 1])
+}
+
+fn w208_count_row(ord : Double, latest : Int64, project : Option[String] = None, active : Bool = false, pinned_at : Option[Int64] = None) -> ListCountRow {
+  ListCountRow::{
+    ord, pinned_at, project, thread: None, session: None, unread: false, mine: false, hidden: false,
+    led: false, watched: false, run: false, group_run: false, waiting: false, old_tags: None,
+    ask: false, done: false, alert: false, active, latest,
+  }
+}
+
+test "w208 R16-1: cross-workspace complete count_commit advances window_gen, group_window.gen and made.gens[0] for 0-SQL body_again" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "w208-r16-1")
+  w208_seed(db, "w/s0", 6, project="alpha")
+  let st0 = [make_station("w/s0", "s0", "Main")]
+  let marks = ViewerMarks::new("lin@example.com")
+  let memo = RowsMemo::new()
+  let initial_flat = w208_project_flat(db, memo, st0, 4, marks)
+  let flat_list = w208_list_for_last(memo)
+  let start = memo.row_gen_to
+  w208_must(start >= 0L && flat_list.window_gen == start, "initial flat window_gen synced")
+
+  let pg = group_paging_of("", None, Map::new())
+  let initial_grp = w208_project_grouped(db, memo, st0, 6, marks, pg)
+  let grp_list = w208_list_for_last(memo)
+  w208_must(grp_list.group_window.is_some() && grp_list.window_gen == start, "initial grouped window ready")
+
+  // Cross-workspace write committed with rows_complete=true + row_told.
+  let other_raw = w208_chat_json("x1", 999L, "Other")
+  pic_run(db, "INSERT INTO chat(station,archived,id,session,ord,last_active,json) VALUES ('other/s9',0,'x1','x1',0,999,?)",
+    [base_codec::json_str(other_raw)])
+  memo.count_commit(Some((start, start + 1L)), rows_complete=true, touched_station=Some("other/s9"))
+  vt_told(memo, "other/s9", "x1", None, Some(parse_json_or_null(other_raw)))
+
+  w208_must(flat_list.window_gen == start + 1L, "flat window_gen advanced to end")
+  w208_must(flat_list.body.is_some(), "flat body preserved")
+  w208_must(grp_list.window_gen == start + 1L, "grouped window_gen advanced to end")
+  match grp_list.group_window {
+    Some(gw) => w208_must(gw.gen == start + 1L, "group_window.gen advanced to end")
+    None => w208_must(false, "group_window preserved across cross-workspace commit")
+  }
+  match flat_list.made {
+    Some(m) => w208_must(m.gens[0] == start + 1L, "flat made.gens[0] advanced to end")
+    None => w208_must(false, "flat made preserved")
+  }
+
+  let sql_at = sh.ran.length()
+  let after_flat = w208_project_flat(db, memo, st0, 4, marks)
+  let flat_sql = sh.ran.length() - sql_at
+  w208_must(flat_sql == 0, "expected 0 SQL on flat body_again hit, got " + flat_sql.to_string())
+  w208_must(base_codec::json_stringify(after_flat) == base_codec::json_stringify(initial_flat), "flat matches initial")
+  w208_must(base_codec::json_stringify(after_flat) == base_codec::json_stringify(w208_project_flat(db, RowsMemo::new(), st0, 4, marks)), "flat matches cold")
+
+  let grp_sql_at = sh.ran.length()
+  let after_grp = w208_project_grouped(db, memo, st0, 6, marks, group_paging_of("", None, Map::new()))
+  let grp_sql = sh.ran.length() - grp_sql_at
+  w208_must(grp_sql == 0, "expected 0 SQL on grouped body_again hit, got " + grp_sql.to_string())
+  w208_must(base_codec::json_stringify(after_grp) == base_codec::json_stringify(initial_grp), "grouped matches initial")
+  w208_must(base_codec::json_stringify(after_grp) == base_codec::json_stringify(w208_project_grouped(db, RowsMemo::new(), st0, 6, marks, group_paging_of("", None, Map::new()))), "grouped matches cold")
+  sh.dispose()
+}
+
+test "w208 R16-2: cross-workspace commit touching opener_keys advances window_gen/group_window but drops body" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "w208-r16-2")
+  w208_seed(db, "w/s0", 3)
+  let st0 = [make_station("w/s0", "s0", "Main")]
+  let marks = ViewerMarks::new("lin@example.com")
+  let memo = RowsMemo::new()
+  let mut opener_title = "OpOld"
+  let resolve = fn(rows : Array[base_codec::Json]) -> Array[base_codec::Json] {
+    let out : Array[base_codec::Json] = []
+    for i in 0..<rows.length() {
+      if i == 0 {
+        out.push(cl_with(rows[i], "opener", base_codec::json_obj([
+          ("station", base_codec::json_str("other/op")),
+          ("session", base_codec::json_str("op1")),
+          ("title", base_codec::json_str(opener_title)),
+        ])))
+      } else {
+        out.push(rows[i])
+      }
+    }
+    out
+  }
+  let _ = w208_project_flat(db, memo, st0, 3, marks, openers=Some(resolve))
+  let list = w208_list_for_last(memo)
+  let start = memo.row_gen_to
+  w208_must(list.opener_keys.contains(memo_key("other/op", "op1")), "opener key recorded")
+
+  let before_op = w208_chat_json("op1", 500L, "OpOld")
+  let after_op = w208_chat_json("op1", 500L, "OpNew")
+  pic_run(db, "INSERT INTO chat(station,archived,id,session,ord,last_active,json) VALUES ('other/op',0,'op1','op1',0,500,?)",
+    [base_codec::json_str(after_op)])
+  opener_title = "OpNew"
+  memo.count_commit(Some((start, start + 1L)), rows_complete=true)
+  vt_told(memo, "other/op", "op1", Some(parse_json_or_null(before_op)), Some(parse_json_or_null(after_op)))
+
+  w208_must(list.window_gen == start + 1L, "window_gen advanced for opener touch")
+  w208_must(list.body.is_none(), "body cleared when opener touched")
+  let at = sh.ran.length()
+  let refreshed = w208_project_flat(db, memo, st0, 3, marks, openers=Some(resolve))
+  let s = base_codec::json_stringify(refreshed)
+  w208_must(s.contains("OpNew"), "refreshed opener title visible")
+  w208_must(pic_ran(sh, at, "FROM chat c") == 0, "reused window without window SQL")
+  w208_must(s == base_codec::json_stringify(w208_project_flat(db, RowsMemo::new(), st0, 3, marks, openers=Some(resolve))), "matches cold")
+  sh.dispose()
+}
+
+test "w208 R16-3: cross-workspace incomplete count_commit skips made.gens[0] when opener_keys non-empty, advances all when empty" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "w208-r16-3")
+  w208_seed(db, "w/s0", 3)
+  let st0 = [make_station("w/s0", "s0", "Main")]
+  let marks = ViewerMarks::new("lin@example.com")
+
+  // Case A: no opener_keys -> incomplete cross-workspace commit advances all -> 0-SQL body_again.
+  let memo_plain = RowsMemo::new()
+  let init_plain = w208_project_flat(db, memo_plain, st0, 3, marks)
+  let l_plain = w208_list_for_last(memo_plain)
+  let g0 = memo_plain.row_gen_to
+  pic_run(db, "INSERT INTO chat(station,archived,id,session,ord,last_active,json) VALUES ('other/s9',0,'x1','x1',0,100,?)",
+    [base_codec::json_str(w208_chat_json("x1", 100L, "X1"))])
+  memo_plain.count_commit(Some((g0, g0 + 1L)), rows_complete=false, touched_station=Some("other/s9"))
+  w208_must(l_plain.window_gen == g0 + 1L, "plain incomplete cross-ws advanced window_gen")
+  let at_p = sh.ran.length()
+  let next_plain = w208_project_flat(db, memo_plain, st0, 3, marks)
+  w208_must(sh.ran.length() - at_p == 0, "plain incomplete cross-ws hit 0-SQL body_again")
+  w208_must(base_codec::json_stringify(next_plain) == base_codec::json_stringify(init_plain), "plain matches")
+
+  // Case B: opener_keys non-empty -> incomplete cross-workspace commit MUST NOT advance made.gens[0].
+  let memo_op = RowsMemo::new()
+  let mut op_title = "OpV1"
+  let resolve = fn(rows : Array[base_codec::Json]) -> Array[base_codec::Json] {
+    let out : Array[base_codec::Json] = []
+    for i in 0..<rows.length() {
+      if i == 0 {
+        out.push(cl_with(rows[i], "opener", base_codec::json_obj([
+          ("station", base_codec::json_str("other/s9")),
+          ("session", base_codec::json_str("x1")),
+          ("title", base_codec::json_str(op_title)),
+        ])))
+      } else { out.push(rows[i]) }
+    }
+    out
+  }
+  let _ = w208_project_flat(db, memo_op, st0, 3, marks, openers=Some(resolve))
+  let l_op = w208_list_for_last(memo_op)
+  let g1 = memo_op.row_gen_to
+  op_title = "OpV2"
+  pic_run(db, "UPDATE chat SET json=? WHERE station='other/s9' AND id='x1'",
+    [base_codec::json_str(w208_chat_json("x1", 100L, "OpV2"))])
+  memo_op.count_commit(Some((g1, g1 + 1L)), rows_complete=false, touched_station=Some("other/s9"))
+  w208_must(l_op.window_gen == g1 + 1L, "opener incomplete cross-ws advanced window_gen")
+  match l_op.made {
+    Some(m) => w208_must(m.gens[0] == g1, "opener incomplete cross-ws MUST NOT advance made.gens[0]")
+    None => w208_must(false, "opener made still present")
+  }
+  let next_op = w208_project_flat(db, memo_op, st0, 3, marks, openers=Some(resolve))
+  w208_must(base_codec::json_stringify(next_op).contains("OpV2"), "opener rename reflected")
+
+  // Case C: incomplete same-station commit -> advances count_gen only, not window_gen.
+  let _ = w208_project_flat(db, memo_plain, st0, 3, marks)
+  let g2 = memo_plain.row_gen_to
+  pic_run(db, "UPDATE chat SET json=replace(json,'T0','T0x') WHERE station='w/s0' AND id='c0'")
+  memo_plain.count_commit(Some((g2, g2 + 1L)), rows_complete=false, touched_station=Some("w/s0"))
+  w208_must(l_plain.count_gen == g2 + 1L && l_plain.window_gen == g2, "same-station incomplete commit advanced count_gen only, not window_gen")
+  let after_same = w208_project_flat(db, memo_plain, st0, 3, marks)
+  w208_must(base_codec::json_stringify(after_same).contains("T0x"), "same-station incomplete write reflected")
+  w208_must(base_codec::json_stringify(after_same) == base_codec::json_stringify(w208_project_flat(db, RowsMemo::new(), st0, 3, marks)), "matches cold")
+  sh.dispose()
+}
+
+test "w208 R16-4: same-station off-window tail_blocks keeps body (unless open_extra), clears group_window, and allows growing_window" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "w208-r16-4")
+  w208_seed(db, "w/s0", 8, base_last=1000L)
+  let st0 = [make_station("w/s0", "s0", "Main")]
+  let marks = ViewerMarks::new("lin@example.com")
+  let memo = RowsMemo::new()
+  let _ = w208_project_flat(db, memo, st0, 4, marks)
+  let list = w208_list_for_last(memo)
+  list.group_window = Some(GroupWindow::new(memo.row_gen_to, 0L, [], []))
+  let start = memo.row_gen_to
+
+  // Update off-window row c7 (last_active 930 -> 935, still below tail c3=970).
+  let old_c7 = w208_chat_json("c7", 930L, "T7")
+  let new_c7 = w208_chat_json("c7", 935L, "T7")
+  pic_run(db, "UPDATE chat SET last_active=935,json=? WHERE station='w/s0' AND id='c7'", [base_codec::json_str(new_c7)])
+  memo.count_commit(Some((start, start + 1L)), rows_complete=true)
+  vt_told(memo, "w/s0", "c7", Some(parse_json_or_null(old_c7)), Some(parse_json_or_null(new_c7)), prev_ord=7.0, next_ord=7.0)
+  w208_must(list.window_gen == start + 1L, "tail_blocks kept window_gen advanced")
+  w208_must(list.group_window.is_none(), "tail_blocks cleared group_window")
+  w208_must(list.body.is_some(), "tail_blocks kept body")
+  w208_must(list.told_seen.length() == 1, "told_seen recorded off-window row")
+
+  let sql_at = sh.ran.length()
+  let warm = w208_project_flat(db, memo, st0, 4, marks)
+  w208_must(sh.ran.length() - sql_at == 0, "tail_blocks hit 0-SQL body_again, got " + (sh.ran.length() - sql_at).to_string())
+  w208_must(list.told_seen.length() == 0 && list.told.length() == 0, "body_again cleared told_seen and told")
+  w208_must(base_codec::json_stringify(warm) == base_codec::json_stringify(w208_project_flat(db, RowsMemo::new(), st0, 4, marks)), "matches cold")
+
+  // Now update off-window row c6 with told_seen non-empty, then grow 4 -> 8: growing_window must still return prefix.
+  let g1 = memo.row_gen_to
+  let old_c6 = w208_chat_json("c6", 940L, "T6")
+  let new_c6 = w208_chat_json("c6", 945L, "T6")
+  pic_run(db, "UPDATE chat SET last_active=945,json=? WHERE station='w/s0' AND id='c6'", [base_codec::json_str(new_c6)])
+  memo.count_commit(Some((g1, g1 + 1L)), rows_complete=true)
+  vt_told(memo, "w/s0", "c6", Some(parse_json_or_null(old_c6)), Some(parse_json_or_null(new_c6)), prev_ord=6.0, next_ord=6.0)
+  w208_must(list.told_seen.length() >= 1, "told_seen non-empty before grow")
+  w208_must(list.growing_window(db, g1 + 1L, ["w/s0"], false, 8, ([], [])).is_some(), "growing_window succeeds with safe told_seen")
+  let grown = w208_project_flat(db, memo, st0, 8, marks)
+  w208_must(base_codec::json_stringify(grown) == base_codec::json_stringify(w208_project_flat(db, RowsMemo::new(), st0, 8, marks)), "grown matches cold")
+
+  // Verify open_extra blocks can_keep_body on tail_blocks with a real DB update.
+  let _ = w208_project_flat(db, memo, st0, 4, marks)
+  let g2 = memo.row_gen_to
+  list.open_extra = true
+  let old_c5 = w208_chat_json("c5", 950L, "T5")
+  let new_c5 = w208_chat_json("c5", 955L, "T5x")
+  pic_run(db, "UPDATE chat SET last_active=955,json=? WHERE station='w/s0' AND id='c5'", [base_codec::json_str(new_c5)])
+  memo.count_commit(Some((g2, g2 + 1L)), rows_complete=true)
+  vt_told(memo, "w/s0", "c5", Some(parse_json_or_null(old_c5)), Some(parse_json_or_null(new_c5)), prev_ord=5.0, next_ord=5.0)
+  w208_must(list.body.is_none(), "open_extra cleared body on tail_blocks update")
+  let after_oe = w208_project_flat(db, memo, st0, 8, marks)
+  w208_must(base_codec::json_stringify(after_oe).contains("T5x"), "open_extra reprojection reflects updated c5")
+  w208_must(base_codec::json_stringify(after_oe) == base_codec::json_stringify(w208_project_flat(db, RowsMemo::new(), st0, 8, marks)), "open_extra reprojection matches cold")
+  sh.dispose()
+}
+
+test "w208 R16-5: same-station row_told clears group_window and keeps clear_window invariant + commit_restore_delete" {
+  let memo = RowsMemo::new()
+  let list = memo.list_for("g")
+  let q = store::ChatWindowQuery::{ stations: ["w/s0"], mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 4 }
+  let f = store::chat_list_filter_none()
+  list.begin(q, f, None, gen=10L)
+  list.counts.set("w/s0", (4, 0))
+  list.group_by_project = true
+  list.emitted_groups.set("project:alpha", true)
+  let win = [store::ChatWindowRow::{ station: "w/s0", id: "c0", archived: 0, ord: 0.0, pinned_at: None, last_active: 100L }]
+  list.window = Some(win)
+  list.window_gen = 10L
+  list.group_window = Some(GroupWindow::new(10L, 0L, [], []))
+  let doc = Some(parse_json_or_null("{\"id\":\"c1\",\"project\":\"alpha\"}"))
+  let stopped = w208_count_row(1.0, 90L, project=Some("alpha"), active=false)
+  memo.row_told("w/s0", "c1", doc, doc, counts=Some(ListCountDelta::{ old: Some(stopped), next: Some(stopped) }))
+  w208_must(list.group_window.is_none(), "same-station row_told cleared group_window for collapsed stopped group")
+  w208_must(list.window.is_some(), "kept window for collapsed stopped group update")
+
+  // In-window reorder / overflow / leave_slot clears window, window_gen and group_window together.
+  list.group_window = Some(GroupWindow::new(10L, 0L, [], []))
+  list.window_gen = 10L
+  list.group_by_project = false
+  list.told_overflow = true
+  memo.row_told("w/s0", "c0", doc, doc, counts=Some(ListCountDelta::{ old: Some(stopped), next: Some(stopped) }))
+  w208_must(list.window.is_none() && list.window_gen == -1L && list.group_window.is_none(), "clear_window cleared all three on told_overflow")
+
+  // Personal collapsed pinned touch clears window, window_gen and group_window.
+  list.clear_told()
+  list.counts.set("w/s0", (4, 0))
+  list.personal_collapsed = true
+  list.window = Some(win)
+  list.window_gen = 10L
+  list.group_window = Some(GroupWindow::new(10L, 0L, [], []))
+  let pinned = w208_count_row(0.0, 100L, pinned_at=Some(500L))
+  memo.row_told("w/s0", "c0", Some(parse_json_or_null("{\"id\":\"c0\"}")), None, counts=Some(ListCountDelta::{ old: Some(pinned), next: None }))
+  w208_must(list.window.is_none() && list.window_gen == -1L && list.group_window.is_none(), "personal_collapsed pinned touch called clear_window")
+
+  // commit_restore_delete works after count_commit pre-advances window_gen (both !found and found).
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "w208-r16-5-restore")
+  w208_seed(db, "w/s0", 4)
+  let st0 = [make_station("w/s0", "s0", "Main")]
+  let m2 = RowsMemo::new()
+  let _ = w208_project_flat(db, m2, st0, 2, ViewerMarks::new("lin@example.com"))
+  let l2 = w208_list_for_last(m2)
+  l2.has_changing = true
+  match l2.query {
+    Some(q0) => l2.query = Some(store::ChatWindowQuery::{ ..q0, apart_sessions: ["w/s0\u{1}c3"] })
+    None => ()
+  }
+  let s0 = m2.row_gen_to
+  let c3_doc = parse_json_or_null(w208_chat_json("c3", 970L, "T3"))
+  pic_run(db, "DELETE FROM chat WHERE station='w/s0' AND id='c3'")
+  let c3_col = ListCountRow::{ ..w208_count_row(3.0, 970L), session: Some("c3") }
+  m2.commit_restore_delete(db, "w/s0", "c3", c3_doc, Some(ListCountDelta::{ old: Some(c3_col), next: None }), (s0, s0 + 1L))
+  w208_must(l2.window.is_some() && l2.window_gen == s0 + 1L, "commit_restore_delete kept window and set window_gen=span.1 when !found and excluded")
+  let s1 = m2.row_gen_to
+  let c0_doc = parse_json_or_null(w208_chat_json("c0", 1000L, "T0"))
+  pic_run(db, "DELETE FROM chat WHERE station='w/s0' AND id='c0'")
+  let c0_col = ListCountRow::{ ..w208_count_row(0.0, 1000L), session: Some("c0") }
+  match l2.query {
+    Some(q1) => l2.query = Some(store::ChatWindowQuery::{ ..q1, apart_sessions: ["w/s0\u{1}c0"] })
+    None => ()
+  }
+  m2.commit_restore_delete(db, "w/s0", "c0", c0_doc, Some(ListCountDelta::{ old: Some(c0_col), next: None }), (s1, s1 + 1L))
+  w208_must(l2.window.is_none() && l2.window_gen == -1L && l2.group_window.is_none(), "commit_restore_delete cleared window when found")
+
+  // leave_slot clears window/window_gen/group_window AND still preserves deferred single-slot refill.
+  let l3 = memo.list_for("leave-refill")
+  let q3 = store::ChatWindowQuery::{ stations: ["w/s0"], mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 1 }
+  l3.begin(q3, f, None, gen=20L)
+  l3.counts.set("w/s0", (2, 0))
+  let win3 = [store::ChatWindowRow::{ station: "w/s0", id: "c0", archived: 0, ord: 0.0, pinned_at: None, last_active: 100L }]
+  l3.window = Some(win3)
+  l3.window_gen = 20L
+  l3.group_window = Some(GroupWindow::new(20L, 0L, [], []))
+  let a3 = w208_count_row(0.0, 100L)
+  l3.leave_slot(q3, win3, 0, a3, None, true)
+  w208_must(l3.window.is_none() && l3.window_gen == -1L && l3.group_window.is_none() && l3.refill.is_some(), "leave_slot cleared window tuple and preserved refill")
+  sh.dispose()
+}
+
+test "w208 R16-6: soon_tx rollback, outer BEGIN IMMEDIATE rollback, handle switch and untracked write fail closed" {
+  let (db, sh, dir, path) = w200_wal_open("w208-r16-6")
+  w208_seed(db, "w/s0", 6, project="alpha")
+  let st0 = [make_station("w/s0", "s0", "Main")]
+  let marks = ViewerMarks::new("lin@example.com")
+  let memo = RowsMemo::new()
+  let initial = w208_project_flat(db, memo, st0, 4, marks)
+  let flat_list = w208_list_for_last(memo)
+  let _ = w208_project_grouped(db, memo, st0, 6, marks, group_paging_of("", None, Map::new()))
+  let grp_list = w208_list_for_last(memo)
+
+  // Force a real soon_tx outer commit failure -> soon_rollback_count increments.
+  // First cache 'Ghost' inside both flat and grouped lists while soon_tx is open.
+  let losses_before = db.soon_rollback_count()
+  let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let tx_res = db.in_soon_tx(schedule, fn(_ : sql::Burst) -> sql::SqlResult[Unit] {
+    pic_run(db, "UPDATE chat SET json=replace(json,'T0','Ghost') WHERE station='w/s0' AND id='c0'")
+    sql::SqlResult::Ok(())
+  })
+  w208_must(tx_res is sql::SqlResult::Ok(()) && db.has_soon_open(), "soon_tx opened")
+  let ghost_flat = w208_project_flat(db, memo, st0, 4, marks)
+  let ghost_grp = w208_project_grouped(db, memo, st0, 6, marks, group_paging_of("", None, Map::new(), expand_all=true))
+  w208_must(base_codec::json_stringify(ghost_flat).contains("Ghost"), "flat cached Ghost before rollback")
+  w208_must(base_codec::json_stringify(ghost_grp).contains("Ghost"), "grouped cached Ghost before rollback: " + base_codec::json_stringify(ghost_grp))
+  w208_must(flat_list.body.is_some() && flat_list.made.is_some(), "flat cache holds Ghost made/body")
+  w208_must(grp_list.made.is_some(), "grouped cache holds Ghost made")
+  sh.fail_commits = 1
+  w208_must(db.flush_soon() is sql::SqlResult::Err(_), "soon_tx failed commit")
+  w208_must(db.soon_rollback_count() == losses_before + 1L, "soon_rollback_count bumped")
+
+  // body_again, growing_window, and take_groups must all return None after rollback.
+  let g_after = flat_list.count_gen
+  w208_must(flat_list.body_again(db, ["w/s0"], marks, None, None).is_none(), "body_again rejected after rollback")
+  w208_must(flat_list.growing_window(db, g_after, ["w/s0"], false, 6, ([], [])).is_none(), "growing_window rejected after rollback")
+  w208_must(grp_list.take_groups(db, g_after, 0L, -1L, ["w/s0"], false, 0, false, store::chat_list_filter_none()).is_none(), "take_groups rejected after rollback")
+
+  let after_rb = w208_project_flat(db, memo, st0, 4, marks)
+  w208_must(base_codec::json_stringify(after_rb) == base_codec::json_stringify(initial), "no ghost after soon_tx rollback")
+
+  // Outer SQLite BEGIN IMMEDIATE + single-table run + ROLLBACK.
+  let _ = w208_ok(db.exec("BEGIN IMMEDIATE"))
+  let _ = w208_ok(db.run("UPDATE chat SET json=replace(json,'T0','OuterGhost') WHERE station='w/s0' AND id='c0'"))
+  let _ = w208_ok(db.exec("ROLLBACK"))
+  let after_outer = w208_project_flat(db, memo, st0, 4, marks)
+  w208_must(!base_codec::json_stringify(after_outer).contains("OuterGhost"), "no outer rollback ghost")
+  w208_must(base_codec::json_stringify(after_outer) == base_codec::json_stringify(w208_project_flat(db, RowsMemo::new(), st0, 4, marks)), "matches cold after outer rollback")
+
+  // Handle switch must fail closed for body_again, growing_window, and take_groups.
+  let sh2 = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db2 = pic_open(sh2, "w208-r16-6-other")
+  w208_seed(db2, "w/s0", 6, project="alpha")
+  pic_run(db2, "UPDATE chat SET json=replace(json,'T0','OtherDb0') WHERE station='w/s0' AND id='c0'")
+  let _ = w208_project_flat(db, memo, st0, 4, marks)
+  let _ = w208_project_grouped(db, memo, st0, 6, marks, group_paging_of("", None, Map::new()))
+  let g_db = flat_list.count_gen
+  w208_must(flat_list.body_again(db2, ["w/s0"], marks, None, None).is_none(), "body_again rejected on handle switch")
+  w208_must(flat_list.growing_window(db2, g_db, ["w/s0"], false, 6, ([], [])).is_none(), "growing_window rejected on handle switch")
+  w208_must(grp_list.take_groups(db2, g_db, 0L, -1L, ["w/s0"], false, 0, false, store::chat_list_filter_none()).is_none(), "take_groups rejected on handle switch")
+  let sw_out = w208_project_flat(db2, memo, st0, 4, marks)
+  w208_must(base_codec::json_stringify(sw_out).contains("OtherDb0"), "handle switch returned db2 row")
+  w208_must(base_codec::json_stringify(sw_out) == base_codec::json_stringify(w208_project_flat(db2, RowsMemo::new(), st0, 4, marks)), "handle switch matches db2 cold")
+  sh2.dispose()
+
+  // Untracked direct write bypassing count_commit must invalidate body_again.
+  pic_run(db, "UPDATE chat SET json=replace(json,'T1','DirectWrite') WHERE station='w/s0' AND id='c1'")
+  let after_direct = w208_project_flat(db, memo, st0, 4, marks)
+  w208_must(base_codec::json_stringify(after_direct).contains("DirectWrite"), "untracked write visible")
+  w208_must(base_codec::json_stringify(after_direct) == base_codec::json_stringify(w208_project_flat(db, RowsMemo::new(), st0, 4, marks)), "matches cold after direct write")
+  db.close()
+  sh.dispose()
+  w200_wal_cleanup(dir, path)
+}
+
+test "w208 R16-7: growing_window reuses prefix with historical moved when sides.apart==0 and refuses when sides.apart>0" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "w208-r16-7")
+  w208_seed(db, "w/s0", 180, base_last=10000L)
+  for i in 0..<20 {
+    pic_run(db, "INSERT INTO moved(station,session,there_station) VALUES ('w/s0',?,'w/other')",
+      [base_codec::json_str("gone-" + i.to_string())])
+  }
+  let st0 = [make_station("w/s0", "s0", "Main")]
+  let marks = ViewerMarks::new("lin@example.com")
+  let memo = RowsMemo::new()
+  let _ = w208_project_flat(db, memo, st0, 50, marks)
+  let list = w208_list_for_last(memo)
+  w208_must(list.moved.length() == 20, "20 historical moves loaded")
+
+  let g0 = memo.row_gen_to
+  w208_must(list.growing_window(db, g0, ["w/s0"], false, 100, ([], [])).is_some(), "growing_window allowed when sides.apart==0 despite 20 moved")
+  let w_sql_at = sh.ran.length()
+  let w_steps_at = sh.ran_steps.length()
+  let w100 = w208_project_flat(db, memo, st0, 100, marks)
+  let w_sql_end = sh.ran.length()
+  let mut warm_steps = 0L
+  for i in w_steps_at..<sh.ran_steps.length() { warm_steps += sh.ran_steps[i] }
+  let mut saw_seek = false
+  let mut saw_full = false
+  for i in w_sql_at..<w_sql_end {
+    if sh.ran[i].contains("last_active <= ?2 AND (last_active < ?2 OR ord > ?3 OR (ord = ?3 AND id > ?4))") { saw_seek = true }
+    if sh.ran[i].contains("LIMIT 101") { saw_full = true }
+  }
+  w208_must(saw_seek && !saw_full, "expected seek SQL without full rescan on 50->100")
+
+  let c_steps_at = sh.ran_steps.length()
+  let cold100 = w208_project_flat(db, RowsMemo::new(), st0, 100, marks)
+  let mut cold_steps = 0L
+  for i in c_steps_at..<sh.ran_steps.length() { cold_steps += sh.ran_steps[i] }
+  w208_must(base_codec::json_stringify(w100) == base_codec::json_stringify(cold100), "50->100 matches cold")
+  w208_must(warm_steps * 100L < cold_steps * 65L, "expected warm vm_steps < 65% of cold100: " + warm_steps.to_string() + " vs " + cold_steps.to_string())
+
+  let w150 = w208_project_flat(db, memo, st0, 150, marks)
+  let cold150 = w208_project_flat(db, RowsMemo::new(), st0, 150, marks)
+  w208_must(base_codec::json_stringify(w150) == base_codec::json_stringify(cold150), "100->150 matches cold")
+
+  // Now move a live listed row so sides.apart becomes non-empty -> growing_window must refuse prefix reuse.
+  pic_run(db, "INSERT INTO moved(station,session,there_station) VALUES ('w/s0','c5','w/other')")
+  let _ = w208_project_flat(db, memo, st0, 50, marks)
+  let g1 = memo.row_gen_to
+  w208_must(list.growing_window(db, g1, ["w/s0"], false, 100, ([], [])).is_none(), "growing_window refused when sides.apart>0")
+  let apart100 = w208_project_flat(db, memo, st0, 100, marks)
+  w208_must(!base_codec::json_stringify(apart100).contains("\"id\":\"c5\""), "moved-apart row excluded")
+  w208_must(base_codec::json_stringify(apart100) == base_codec::json_stringify(w208_project_flat(db, RowsMemo::new(), st0, 100, marks)), "apart grow matches cold")
+  sh.dispose()
+}
+
+test "w208 R16-8: listed_key 16 combinations byte-parity and warm MemoEntry ov_thread invalidation" {
+  let prefix = store::LISTED_CHAT_KEY_PREFIX + "en/{\"name\":\"Main\""
+  let wr = store::ChatWindowRow::{ station: "w/s0", id: "c1", archived: 0, ord: 0.0, pinned_at: None, last_active: 100L }
+  for has_pin in [false, true] {
+    for has_th in [false, true] {
+      for has_read in [false, true] {
+        for is_hidden in [false, true] {
+          let marks = ViewerMarks::new("lin@example.com")
+          if has_pin { marks.set_pin("w/s0", "c1", Some(1700000000123L)) }
+          let th = if has_th { Some(42) } else { None }
+          if has_read { marks.set_read("w/s0", 42, 7) }
+          if is_hidden { marks.hidden.set("w/s0:42", true) }
+          let got = listed_key(prefix, wr, th, marks, None)
+          let want = w208_listed_key_oracle(prefix, wr, th, marks, None)
+          w208_must(got == want, "parity mismatch: " + got + " vs " + want)
+          let got_db = listed_key(prefix, wr, th, marks, Some(1))
+          let want_db = w208_listed_key_oracle(prefix, wr, th, marks, Some(1))
+          w208_must(got_db == want_db, "db_unread parity mismatch: " + got_db + " vs " + want_db)
+        }
+      }
+    }
+  }
+  // Edge values: negative pin, zero thread/read.
+  let edge_marks = ViewerMarks::new("lin@example.com")
+  edge_marks.set_pin("w/s0", "c1", Some(-5L))
+  edge_marks.set_read("w/s0", 0, 0)
+  edge_marks.hidden.set("w/s0:0", true)
+  w208_must(listed_key(prefix, wr, Some(0), edge_marks, None) == w208_listed_key_oracle(prefix, wr, Some(0), edge_marks, None), "edge parity")
+
+  // Warm chat_row MemoEntry (raw_json == "") must retain ov_thread for both thread and originThread.
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "w208-r16-8")
+  let raw_th = "{\"id\":\"c1\",\"session\":\"s1\",\"thread\":42,\"title\":\"OrigTh\",\"lastActiveAt\":100}"
+  let raw_orig = "{\"id\":\"c2\",\"session\":\"s2\",\"origin\":{\"thread\":77},\"title\":\"OrigOrigin\",\"lastActiveAt\":90}"
+  pic_run(db, "INSERT INTO chat(station,archived,id,session,thread,origin_thread,ord,last_active,json) VALUES ('w/s0',0,'c1','s1',42,NULL,0,100,?)", [base_codec::json_str(raw_th)])
+  pic_run(db, "INSERT INTO chat(station,archived,id,session,thread,origin_thread,ord,last_active,json) VALUES ('w/s0',0,'c2','s2',NULL,77,1,90,?)", [base_codec::json_str(raw_orig)])
+  let st0 = [make_station("w/s0", "s0", "Main")]
+  let marks = ViewerMarks::new("lin@example.com")
+  let writer = RowsMemo::new()
+  let _ = w208_project_flat(db, writer, st0, 10, marks)
+  writer.flush_listed(db)
+
+  let warm = RowsMemo::new()
+  let base_out = w208_project_flat(db, warm, st0, 10, marks)
+  w208_must(warm.json_reads == 0 && warm.rows_reused == 2, "warm loaded both from chat_row")
+  let mk1 = scoped_memo_key("w", "w/s0", "c1")
+  let mk2 = scoped_memo_key("w", "w/s0", "c2")
+  w208_must(match warm.rows.get(mk1) { Some(e) => e.raw_json == "" && e.ov_thread == Some(42); None => false }, "warm c1 empty raw_json and retained ov_thread=42")
+  w208_must(match warm.rows.get(mk2) { Some(e) => e.raw_json == "" && e.ov_thread == Some(77); None => false }, "warm c2 empty raw_json and retained ov_thread=77")
+
+  // Add same-thread and same-originThread changing overlays; warm rows must invalidate immediately.
+  overlay_change(db, "{\"kind\":\"chat.rename\",\"thread\":42,\"title\":\"RenamedTh\"}")
+  pic_run(db, "INSERT INTO changing(station,id,json) VALUES ('w/s0',2,'{\"kind\":\"chat.rename\",\"thread\":77,\"title\":\"RenamedOrig\"}')")
+  warm.invalidate_overlay("w/s0")
+  let overlaid = w208_project_flat(db, warm, st0, 10, marks)
+  let s = base_codec::json_stringify(overlaid)
+  w208_must(s.contains("RenamedTh") && s.contains("RenamedOrig"), "both warm overlays applied")
+  w208_must(s != base_codec::json_stringify(base_out), "overlay changed output")
+  w208_must(s == base_codec::json_stringify(w208_project_flat(db, RowsMemo::new(), st0, 10, marks)), "overlaid matches cold")
+  sh.dispose()
+}
+
+test "w208 R16-9: archived touch_row preserves active list caches, opener touch keeps window, cross-ws invalidate_station preserves w/s0, and body_again clears told" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "w208-r16-9")
+  w208_seed(db, "w/s0", 6, base_last=1000L)
+  pic_run(db, "INSERT INTO chat(station,archived,id,session,ord,last_active,json) VALUES ('w/s0',1,'arch-1','arch-1',10,100,?)",
+    [base_codec::json_str(w208_chat_json("arch-1", 100L, "ArchOld"))])
+  pic_run(db, "INSERT INTO chat(station,archived,id,session,ord,last_active,json) VALUES ('w/s0',1,'arch-op','arch-op',11,90,?)",
+    [base_codec::json_str(w208_chat_json("arch-op", 90L, "OpOld"))])
+  let st0 = [make_station("w/s0", "s0", "Main")]
+  let marks = ViewerMarks::new("lin@example.com")
+
+  // (a) Plain archived row commit + touch_row keeps active list body/window/counts and hits 0-SQL body_again.
+  let memo = RowsMemo::new()
+  let _ = w208_project_flat(db, memo, st0, 4, marks)
+  let list = w208_list_for_last(memo)
+  let g0 = memo.row_gen_to
+  pic_run(db, "UPDATE chat SET json=? WHERE station='w/s0' AND archived=1 AND id='arch-1'",
+    [base_codec::json_str(w208_chat_json("arch-1", 101L, "ArchNew"))])
+  memo.count_commit(Some((g0, g0 + 1L)), rows_complete=true)
+  memo.touch_row("w/s0", "arch-1")
+  w208_must(list.body.is_some() && list.window.is_some() && list.counts.contains("w/s0"), "archived touch_row kept active body/window/counts")
+  let sql0 = sh.ran.length()
+  let _ = w208_project_flat(db, memo, st0, 4, marks)
+  w208_must(sh.ran.length() - sql0 == 0, "archived touch_row still hit 0-SQL body_again, got " + (sh.ran.length() - sql0).to_string())
+
+  // (c) Off-window tail_blocks update followed by 0-SQL body_again clears told_seen and told.
+  let g2 = memo.row_gen_to
+  let old_c5 = w208_chat_json("c5", 950L, "T5")
+  let new_c5 = w208_chat_json("c5", 952L, "T5")
+  pic_run(db, "UPDATE chat SET last_active=952,json=? WHERE station='w/s0' AND id='c5'", [base_codec::json_str(new_c5)])
+  memo.count_commit(Some((g2, g2 + 1L)), rows_complete=true)
+  vt_told(memo, "w/s0", "c5", Some(parse_json_or_null(old_c5)), Some(parse_json_or_null(new_c5)), prev_ord=5.0, next_ord=5.0)
+  w208_must(list.told_seen.length() == 1 && list.told.length() == 1, "tail_blocks recorded told_seen and told")
+  let sql2 = sh.ran.length()
+  let _ = w208_project_flat(db, memo, st0, 4, marks)
+  w208_must(sh.ran.length() - sql2 == 0, "tail_blocks hit 0-SQL body_again")
+  w208_must(list.told_seen.length() == 0 && list.told.length() == 0, "body_again cleared told_seen and told after tail_blocks")
+
+  // Cross-station invalidate_station after verified body_again keeps w/s0 cache intact (0 SQL).
+  memo.invalidate_station("other/s9")
+  w208_must(list.body.is_some() && list.window.is_some() && list.counts.contains("w/s0"), "cross-ws invalidate_station kept w/s0 cache")
+  let sql1 = sh.ran.length()
+  let _ = w208_project_flat(db, memo, st0, 4, marks)
+  w208_must(sh.ran.length() - sql1 == 0, "cross-ws invalidate_station still hit 0-SQL body_again, got " + (sh.ran.length() - sql1).to_string())
+
+  // (b) Archived opener key in opener_keys: touch_row clears body ONLY while keeping window and counts.
+  let memo_op = RowsMemo::new()
+  let resolve = fn(rows : Array[base_codec::Json]) -> Array[base_codec::Json] {
+    let out : Array[base_codec::Json] = []
+    for i in 0..<rows.length() {
+      if i == 0 {
+        out.push(base_codec::json_obj([
+          ("id", base_codec::json_str("c0")),
+          ("opener", base_codec::json_obj([
+            ("station", base_codec::json_str("w/s0")),
+            ("session", base_codec::json_str("arch-op")),
+            ("title", base_codec::json_str("OpOld")),
+          ])),
+        ]))
+      } else { out.push(rows[i]) }
+    }
+    out
+  }
+  let _ = w208_project_flat(db, memo_op, st0, 4, marks, openers=Some(resolve))
+  let l_op = w208_list_for_last(memo_op)
+  let g1 = memo_op.row_gen_to
+  pic_run(db, "UPDATE chat SET json=? WHERE station='w/s0' AND archived=1 AND id='arch-op'",
+    [base_codec::json_str(w208_chat_json("arch-op", 91L, "OpNew"))])
+  memo_op.count_commit(Some((g1, g1 + 1L)), rows_complete=true)
+  memo_op.touch_row("w/s0", "arch-op")
+  w208_must(l_op.body.is_none(), "opener touch_row cleared body")
+  w208_must(l_op.window.is_some() && l_op.counts.contains("w/s0"), "opener touch_row kept window and counts")
+  sh.dispose()
+}
+
+test "w208 R16-10: direct SQL DELETE FROM moved + chat insert with stale list.moved invalidates growing_window and held" {
+  let st0 = [make_station("w/s0", "s0", "Main")]
+  let marks = ViewerMarks::new("lin@example.com")
+  let gone_doc = w208_chat_json("gone-0", 20000L, "ReturnedGone0")
+
+  // (a) Expanding 50 -> 100 after direct SQL DELETE FROM moved + INSERT INTO chat.
+  {
+    let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+    let db = pic_open(sh, "w208-r16-10a")
+    w208_seed(db, "w/s0", 180, base_last=10000L)
+    for i in 0..<20 {
+      pic_run(db, "INSERT INTO moved(station,session,there_station) VALUES ('w/s0',?,'w/other')",
+        [base_codec::json_str("gone-" + i.to_string())])
+    }
+    let memo = RowsMemo::new()
+    let _ = w208_project_flat(db, memo, st0, 50, marks)
+    let list = w208_list_for_last(memo)
+    w208_must(list.moved.length() == 20, "20 historical moves seeded")
+
+    pic_run(db, "DELETE FROM moved WHERE station='w/s0' AND session='gone-0'")
+    let g0 = memo.row_gen_to
+    pic_run(db, "INSERT INTO chat(station,archived,id,session,ord,last_active,json) VALUES ('w/s0',0,'gone-0','gone-0',-1,20000,?)",
+      [base_codec::json_str(gone_doc)])
+    memo.count_commit(Some((g0, g0 + 1L)), rows_complete=true)
+    vt_told(memo, "w/s0", "gone-0", None, Some(parse_json_or_null(gone_doc)), next_ord=-1.0)
+
+    w208_must(list.growing_window(db, g0 + 1L, ["w/s0"], false, 100, ([], [])).is_none(), "growing_window refused after moved table change")
+    let out = w208_project_flat(db, memo, st0, 100, marks)
+    let cold = w208_project_flat(db, RowsMemo::new(), st0, 100, marks)
+    let out_s = base_codec::json_stringify(out)
+    w208_must(out_s.contains("gone-0"), "50->100 includes returned gone-0")
+    w208_must(list.counts.get("w/s0") == Some((181, 0)), "50->100 counts total is 181")
+    w208_must(j_opt_int(out, "more") == Some(81), "50->100 more is 81")
+    w208_must(out_s == base_codec::json_stringify(cold), "50->100 matches cold byte-for-byte")
+    sh.dispose()
+  }
+
+  // (b) Same-size 50 -> 50 (held path) with separate memo after direct SQL DELETE FROM moved + INSERT INTO chat.
+  {
+    let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+    let db = pic_open(sh, "w208-r16-10b")
+    w208_seed(db, "w/s0", 180, base_last=10000L)
+    for i in 0..<20 {
+      pic_run(db, "INSERT INTO moved(station,session,there_station) VALUES ('w/s0',?,'w/other')",
+        [base_codec::json_str("gone-" + i.to_string())])
+    }
+    let memo2 = RowsMemo::new()
+    let _ = w208_project_flat(db, memo2, st0, 50, marks)
+    pic_run(db, "DELETE FROM moved WHERE station='w/s0' AND session='gone-0'")
+    let g0 = memo2.row_gen_to
+    pic_run(db, "INSERT INTO chat(station,archived,id,session,ord,last_active,json) VALUES ('w/s0',0,'gone-0','gone-0',-1,20000,?)",
+      [base_codec::json_str(gone_doc)])
+    memo2.count_commit(Some((g0, g0 + 1L)), rows_complete=true)
+    vt_told(memo2, "w/s0", "gone-0", None, Some(parse_json_or_null(gone_doc)), next_ord=-1.0)
+
+    let out = w208_project_flat(db, memo2, st0, 50, marks)
+    let cold = w208_project_flat(db, RowsMemo::new(), st0, 50, marks)
+    let out_s = base_codec::json_stringify(out)
+    w208_must(out_s.contains("gone-0"), "50->50 held includes returned gone-0")
+    let l2 = w208_list_for_last(memo2)
+    w208_must(l2.counts.get("w/s0") == Some((181, 0)), "50->50 held counts total is 181")
+    w208_must(j_opt_int(out, "more") == Some(131), "50->50 held more is 131")
+    w208_must(out_s == base_codec::json_stringify(cold), "50->50 held matches cold byte-for-byte")
+    sh.dispose()
+  }
+}

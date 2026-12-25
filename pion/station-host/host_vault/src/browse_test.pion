@@ -2,6 +2,7 @@ import "base_codec"
 import "form"
 import "sql_db"
 import "station_rules_bridge"
+import "station_store"
 
 fn browse_db() -> sql_db::Db {
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -79,7 +80,10 @@ test "GET vault/cross-uses tells the person their decided cross-workspace uses, 
   put("r_3", "pending", "alice@example.com", 30, true)
   put("r_4", "granted", "bob@example.com", 40, true)
   put("r_5", "granted", "alice@example.com", 50, false)
-  let (status, body) = cross_uses(db, "w1", "Alice@Example.com")
+  let (unknown, none) = cross_uses(db, "w1", "sub_alice", ["alice@example.com"], None)
+  debug_assert(unknown == 200 && none == "{\"uses\":[]}", "an email nothing says whose it is: nobody's: " + none)
+  let (st, _, _, _) = test_make_signed_genesis("w1", "sub_alice", "alice@example.com", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", test_seed32(33))
+  let (status, body) = cross_uses(db, "w1", "sub_alice", ["alice@example.com"], Some(st))
   debug_assert(status == 200, body)
   debug_assert(body == "{\"uses\":[{\"at\":20,\"request\":\"r_2\",\"sourceWorkspace\":\"w2\",\"sourceVault\":\"v_p\",\"item\":\"i_1\",\"session\":\"s1\",\"mode\":\"proxy\",\"command\":\"gh pr list\",\"hosts\":[\"api.github.com\"],\"denied\":true},{\"at\":10,\"request\":\"r_1\",\"sourceWorkspace\":\"w2\",\"sourceVault\":\"v_p\",\"item\":\"i_1\",\"session\":\"s1\",\"mode\":\"proxy\",\"command\":\"gh pr list\",\"hosts\":[\"api.github.com\"]}]}", body)
   db.close()
@@ -106,5 +110,59 @@ test "secret_save oauth is a token typed on the card through the proxy to slack.
   let ssh_card = match ssh { Ok(c) => c; Err(e) => panic(grant_error(e)) }
   let ssh_raw = match db.first("SELECT body FROM vault_requests WHERE ws='w1' AND id=?", [text(ssh_card.request_id)]) { Ok(Some(r)) => row_text(r, "body"); _ => panic("kept") }
   debug_assert(ssh_raw.contains("\"public_key\":\"ssh-ed25519 AAAA\""), ssh_raw)
+  db.close()
+}
+
+test "browse_answer closes its card and enqueues granted browse outcome atomically" {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec(
+    "CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, token TEXT, created_by TEXT, archived_at INTEGER);" +
+    "CREATE TABLE threads (id INTEGER PRIMARY KEY, surface TEXT);" +
+    "CREATE TABLE thread_sessions (thread INTEGER, session TEXT);" +
+    "CREATE TABLE entries (thread INTEGER, n INTEGER, ts TEXT, kind TEXT, author_kind TEXT, author TEXT, text TEXT, card TEXT, at INTEGER, target INTEGER, PRIMARY KEY(thread, n));" +
+    "CREATE TABLE closed_cards (thread INTEGER, n INTEGER, viewer TEXT, at INTEGER, PRIMARY KEY(thread, n, viewer));",
+  )
+  match db.exec(schema()) { Ok(_) => (); Err(e) => panic(e.message) }
+  let _ = db.run("INSERT INTO sessions(key,ws,token,created_by,archived_at) VALUES('s1','w1','tok1','alice@example.com',NULL)", [])
+  let caller = Caller::{ token: "tok1", workspace: "w1" }
+  let owner_seed = test_seed32(34)
+  let (l, _, _, _) = test_make_signed_genesis("w1", "sub_alice", "alice@example.com", "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", owner_seed)
+
+  // 1) Approved browse request closes its card and enqueues { status: "granted", browse: { workspace, workspaces, items } } in card_outbox.
+  let asked = match browse_request_in_db(db, caller, "w1", base_codec::json_obj([("reason", text("deploy")), ("workspace", text("Acme"))]), 1700000000000L) { Ok(a) => a; Err(e) => panic(grant_error(e)) }
+  let _ = db.run(
+    "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,card,at) VALUES(1,5,'c_browse','message','agent','s1','browse?','{\"type\":\"options\",\"vault\":{\"request\":\"" + asked.request + "\",\"browse\":{\"workspace\":\"Acme\"}}}',1)",
+    [],
+  )
+  let _ = db.run("UPDATE vault_requests SET thread=1, card_ts='c_browse' WHERE ws='w1' AND id=?", [text(asked.request)])
+  let ok = browse_answer_of(asked.request, [browse_item("w2", "i_1"), browse_item("w3", "i_2")], owner_seed)
+  debug_assert(browse_answer(db, l, "sub_alice", ok, 1700000100L) is None, "browse approved")
+  debug_assert(ve_count(db, "SELECT COUNT(*) AS n FROM closed_cards WHERE thread=1 AND n=5") == 1, "card closed in closed_cards")
+  let outbox = match db.first("SELECT agent, field, close_card, outcome FROM card_outbox WHERE thread=1 AND ts='c_browse'", []) {
+    Ok(Some(r)) => r
+    _ => panic("expected card_outbox row for browse approval")
+  }
+  debug_assert(row_text(outbox, "agent") == "s1", "outbox agent")
+  debug_assert(row_text(outbox, "field") == "vault", "outbox field")
+  debug_assert(sql_db::row_int(outbox, "close_card") == 1, "outbox close_card")
+  debug_assert(row_text(outbox, "outcome") == "{\"status\":\"granted\",\"browse\":{\"workspace\":\"Acme\",\"workspaces\":2,\"items\":2}}", row_text(outbox, "outcome"))
+  // Repeated call is refused and enqueues no second outbox row.
+  debug_assert(browse_answer(db, l, "sub_alice", ok, 1700000101L) == Some("the request is granted"), "repeat refused")
+  debug_assert(ve_count(db, "SELECT COUNT(*) AS n FROM card_outbox WHERE thread=1 AND ts='c_browse'") == 1, "single outbox row")
+
+  // 2) Outbox write failure rolls back vault_requests, vault_cross_listings, and closed_cards atomically.
+  let asked2 = match browse_request_in_db(db, caller, "w1", base_codec::json_obj([("reason", text("deploy 2"))]), 1700000001000L) { Ok(a) => a; Err(e) => panic(grant_error(e)) }
+  let _ = db.run(
+    "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,card,at) VALUES(2,7,'c_browse2','message','agent','s1','browse?','{\"type\":\"options\",\"vault\":{\"request\":\"" + asked2.request + "\",\"browse\":{}}}',1)",
+    [],
+  )
+  let _ = db.run("UPDATE vault_requests SET thread=2, card_ts='c_browse2' WHERE ws='w1' AND id=?", [text(asked2.request)])
+  let _ = station_store::install_card_outbox(db)
+  let _ = db.exec("CREATE TRIGGER fail_browse_outbox BEFORE INSERT ON card_outbox WHEN NEW.thread=2 BEGIN SELECT RAISE(ABORT, 'boom'); END;")
+  let ok2 = browse_answer_of(asked2.request, [browse_item("w2", "i_9")], owner_seed)
+  debug_assert(browse_answer(db, l, "sub_alice", ok2, 1700000102L) == Some("vault storage unavailable"), "outbox error surfaces")
+  debug_assert(ve_count(db, "SELECT COUNT(*) AS n FROM vault_requests WHERE ws='w1' AND id='" + asked2.request + "' AND status='pending'") == 1, "request rolled back to pending")
+  debug_assert(ve_count(db, "SELECT COUNT(*) AS n FROM vault_cross_listings WHERE ws='w1' AND session='s1' AND item='i_9'") == 0, "cross listing rolled back")
+  debug_assert(ve_count(db, "SELECT COUNT(*) AS n FROM closed_cards WHERE thread=2 AND n=7") == 0, "closed_cards rolled back")
   db.close()
 }

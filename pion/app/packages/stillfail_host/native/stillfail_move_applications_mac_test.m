@@ -55,7 +55,6 @@ static void test_path_checks(void) {
 
   check(sf_move_is_dev_build_path(@"/Users/dev/Library/Developer/Xcode/DerivedData/App/Monoid.app"), "DerivedData skipped");
   check(sf_move_is_dev_build_path(@"/Users/dev/monoid/pion/app/out/mac/monoid.app"), "pion/app/out skipped");
-  check(sf_move_is_dev_build_path(@"/Users/dev/monoid/apps/mbui/out/mac/still.fail.app"), "apps/mbui/out skipped");
   check(!sf_move_is_dev_build_path(@"/Users/alice/Downloads/monoid.app"), "Downloads not dev build");
   check(!sf_move_is_dev_build_path(@"/Volumes/Monoid/Monoid.app"), "Volumes not dev build");
 
@@ -71,21 +70,21 @@ static void test_env_and_launch_skip(void) {
   check(!sf_move_should_skip_launch(1, fake_getenv), "ppid == 1 (LaunchServices) prompts");
   check(sf_move_should_skip_launch(4242, fake_getenv), "ppid != 1 (terminal/CI/script) skips");
 
-  g_fake_env = @{@"MBUI_FORCE_MOVE_PROMPT" : @"1"};
-  check(!sf_move_should_skip_launch(4242, fake_getenv), "MBUI_FORCE_MOVE_PROMPT=1 allows terminal testing");
+  g_fake_env = @{@"STILLFAIL_FORCE_MOVE_PROMPT" : @"1"};
+  check(!sf_move_should_skip_launch(4242, fake_getenv), "STILLFAIL_FORCE_MOVE_PROMPT=1 allows terminal testing");
 
-  g_fake_env = @{@"MBUI_NO_MOVE_PROMPT" : @"0"};
-  check(!sf_move_should_skip_env(fake_getenv), "MBUI_NO_MOVE_PROMPT=0 does not skip");
+  g_fake_env = @{@"STILLFAIL_NO_MOVE_PROMPT" : @"0"};
+  check(!sf_move_should_skip_env(fake_getenv), "STILLFAIL_NO_MOVE_PROMPT=0 does not skip");
 
-  g_fake_env = @{@"MBUI_NO_MOVE_PROMPT" : @"1"};
-  check(sf_move_should_skip_env(fake_getenv), "MBUI_NO_MOVE_PROMPT=1 skips");
-  check(sf_move_should_skip_launch(1, fake_getenv), "MBUI_NO_MOVE_PROMPT=1 skips even with ppid == 1");
+  g_fake_env = @{@"STILLFAIL_NO_MOVE_PROMPT" : @"1"};
+  check(sf_move_should_skip_env(fake_getenv), "STILLFAIL_NO_MOVE_PROMPT=1 skips");
+  check(sf_move_should_skip_launch(1, fake_getenv), "STILLFAIL_NO_MOVE_PROMPT=1 skips even with ppid == 1");
 
   NSArray<NSString *> *vars = @[
-    @"MBUI_PROBE", @"MBUI_FILM", @"MBUI_SCRIPT", @"MBUI_RECORD", @"MBUI_LATENCY",
-    @"MBUI_WINDOW", @"MBUI_TEST_FPS", @"MBUI_A11Y_SELFCHECK", @"MBUI_CORE_TRACE",
-    @"MBUI_CORE_DATA", @"MBUI_AUTH_DRY", @"MBUI_HEADLESS", @"MBUI_DRIVE", @"MBUI_DRIVE_B64",
-    @"MBUI_SHOT_DIR", @"MBUI_BENCH", @"MBUI_SAFE", @"STILLFAIL_UPDATER_NONCE",
+    @"INVAR_PROBE", @"STILLFAIL_FILM", @"INVAR_SCRIPT", @"INVAR_RECORD", @"INVAR_LATENCY",
+    @"INVAR_WINDOW", @"INVAR_TEST_FPS", @"INVAR_A11Y_SELFCHECK", @"INVAR_CORE_TRACE",
+    @"STILLFAIL_CORE_DATA", @"STILLFAIL_AUTH_DRY", @"STILLFAIL_HEADLESS", @"INVAR_DRIVE", @"INVAR_DRIVE_B64",
+    @"INVAR_SHOT_DIR", @"INVAR_BENCH", @"INVAR_SAFE", @"STILLFAIL_UPDATER_NONCE",
     @"CI", @"GITHUB_ACTIONS",
   ];
   for (NSString *k in vars) {

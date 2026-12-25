@@ -1,0 +1,119 @@
+// The 3D player hook of the 2026 Christmas recap: `sfnoel` stays free of the GPU, so the scene lives in
+// `sfnoel_threep` (ThreeP), which every host registers at start (`stillfail_host` on a worker thread,
+// `stillfail_web` a step a frame over the page's WebGL2, `sffilm`). With none registered (`ui::Tester`) the recap shows
+// its summary card.
+
+///| One frame's options, the page's `draw(t, options)`.
+pub struct Recap3dFrame {
+  pub cover : Bool
+  pub embedded : Bool
+  pub year_view : Double
+  pub opacity : Double
+  pub wind : Double
+  pub reduced : Bool
+  pub has_entry : Bool
+  pub entry_idle : Double
+  pub entry_start : Double
+}
+
+///| One non-blocking frame step of an asynchronous native 3D player.
+pub enum Recap3dStep {
+  ///| Frame is ready: top-down premultiplied RGBA8 `(width, height, pixels)`.
+  Ready(Int, Int, Bytes)
+  ///| Worker is still preparing (cold compile or rendering in flight): keep waiting without failing.
+  Pending
+  ///| The 3D backend is unavailable on this host (no GPU / unsupported): fall back to the summary card (`"native"`).
+  Unavailable
+  ///| Rendering or GPU upload failed after startup: fall back to the summary card (`"webgl"`).
+  Failed
+}
+
+///| A native renderer of the recap scene: `create(dark) -> handle` (`<= 0`: unavailable),
+///| `resize(handle, width, height, dpr)` in points, `render_to_rgba(handle, t, frame)` the frame as
+///| top-down premultiplied RGBA8 `(width, height, pixels)`, `dispose(handle)`.
+///| When `step` is `Some(step_fn)`, `sfnoel` calls `step_fn(handle, width, height, dpr, t, frame)`
+///| instead of synchronous `resize` + `render_to_rgba`, keeping UI rendering non-blocking while
+///| the worker prepares frames.
+pub struct Recap3dPlayer {
+  pub create : (Bool) -> Int
+  pub resize : (Int, Int, Int, Double) -> Bool
+  pub render_to_rgba : (Int, Double, Recap3dFrame) -> Option[(Int, Int, Bytes)]
+  pub dispose : (Int) -> Unit
+  pub step : Option[(Int, Int, Int, Double, Double, Recap3dFrame) -> Recap3dStep]
+}
+
+let recap_players : Array[Recap3dPlayer] = []
+
+///| Whether the registered player leaves the app usable until its first frame (`recap_register_3d_player`).
+let recap_player_waits_unseen : Array[Bool] = [false]
+
+let recap_poll_slots : Array[(Int, (Int) -> Recap3dStep, (Int) -> Bool)] = []
+
+///| Registers the recap's player (every host, at start). `waits_unseen` where its first frame can be seconds away (a
+///| page compiles the scene's shaders beside the app): until it comes, the app under the recap takes every press and key.
+pub fn recap_register_3d_player(p : Recap3dPlayer, waits_unseen~ : Bool = false) -> Unit {
+  recap_player_waits_unseen[0] = waits_unseen
+  recap_players.clear()
+  recap_poll_slots.clear()
+  recap_players.push(p)
+}
+
+///| Removes the registered player (tests).
+pub fn recap_unregister_3d_player() -> Unit {
+  recap_player_waits_unseen[0] = false
+  recap_players.clear()
+  recap_poll_slots.clear()
+}
+
+///| Registers a non-dispatching poll hook and real in-flight query for an active async player handle so
+///| paused settle drains completed worker events without queueing a redundant `.Render` or guessing
+///| `in_flight` state on the UI side. Keeping this outside `Recap3dPlayer` preserves the struct shape.
+pub fn recap_register_3d_poll(
+  handle : Int,
+  poll : (Int) -> Recap3dStep,
+  in_flight~ : (Int) -> Bool = fn(_) { false },
+) -> Unit {
+  recap_unregister_3d_poll(handle)
+  recap_poll_slots.push((handle, poll, in_flight))
+}
+
+///| Removes the poll hook paired with `handle`.
+pub fn recap_unregister_3d_poll(handle : Int) -> Unit {
+  let kept : Array[(Int, (Int) -> Recap3dStep, (Int) -> Bool)] = []
+  for entry in recap_poll_slots {
+    if entry.0 != handle {
+      kept.push(entry)
+    }
+  }
+  recap_poll_slots.clear()
+  for entry in kept {
+    recap_poll_slots.push(entry)
+  }
+}
+
+///| Whether a production poll hook is currently registered for `handle` (tests).
+pub fn recap_has_3d_poll(handle : Int) -> Bool {
+  for entry in recap_poll_slots {
+    if entry.0 == handle {
+      return true
+    }
+  }
+  false
+}
+
+fn recap_3d_async_hooks(handle : Int) -> Option[((Int) -> Recap3dStep, (Int) -> Bool)] {
+  for entry in recap_poll_slots {
+    if entry.0 == handle {
+      return Some((entry.1, entry.2))
+    }
+  }
+  None
+}
+
+fn recap_3d_player() -> Option[Recap3dPlayer] {
+  if recap_players.length() > 0 {
+    Some(recap_players[0])
+  } else {
+    None
+  }
+}

@@ -1,0 +1,90 @@
+// When the last whole round over the working sessions' workspaces ended, kept over a restart (`<data>/run/workspaces-measured`,
+// the wall clock's ms), so the next process goes on in the same five minutes (`WORKSPACE_CHECK_MS`) and does not walk every
+// workspace again a minute after each start. What a session was told is in `<data>/workspace-limits` already.
+//
+// A round cut short goes on too: each workspace it measured is a line of `<data>/run/workspace-readings`, added as its
+// walk ends, and the next process's first round takes those younger than `WORKSPACE_CHECK_MS` (`WorkspaceReader::size`)
+// and walks the others alone. The file goes as a round ends: a whole round never reads what another measured.
+//
+// One missing, broken or later than now, and a round that failed or was cut short, change nothing: the first round is
+// `WORKSPACE_FIRST_MS` after the start. The file is its own, for `upkeep-state.json` is written whole by another thread too.
+
+import "base_codec"
+import "station_ops"
+import "station_sys"
+
+fn workspaces_measured_file(data : String) -> String {
+  data + "/run/workspaces-measured"
+}
+
+fn workspaces_measured_at(data : String) -> Option[Int64] {
+  match station_sys::read_file_strict(workspaces_measured_file(data)) {
+    Ok(b) => base_codec::parse_int64_str(b.to_string())
+    Err(_) => None
+  }
+}
+
+// (no fsync: one lost with the machine's power is one missing)
+fn keep_workspaces_measured(data : String, at : Int64) -> Result[Unit, String] {
+  match station_ops::write_private(upkeep_disk_fs(durable=false), workspaces_measured_file(data), at.to_string().to_bytes(), getpid(), 0) {
+    Ok(_) => {
+      let _ = station_sys::unlink(workspace_readings_file(data))
+      Ok(())
+    }
+    Err(e) => Err("keeping when workspaces were measured: " + station_ops::fs_err_msg(e))
+  }
+}
+
+fn workspace_readings_file(data : String) -> String {
+  data + "/run/workspace-readings"
+}
+
+struct KeptReading {
+  at : Int64
+  bytes : Int64
+  complete : Bool
+  path : String
+}
+
+// (one not kept is a workspace measured again)
+fn keep_reading(data : String, r : KeptReading) -> Unit {
+  let line = [r.at.to_string(), r.bytes.to_string(), if r.complete { "1" } else { "0" }, r.path].join("\t") + "\n"
+  let _ = station_sys::write_file_mode(workspace_readings_file(data), line.to_bytes(), append=true)
+}
+
+// The path is last: a line written by half is none, or names a path nobody asks for.
+fn kept_reading(line : String) -> Option[KeptReading] {
+  let parts = line.split("\t")
+  if parts.length() != 4 || (parts[2] != "0" && parts[2] != "1") || parts[3] == "" { return None }
+  match (base_codec::parse_int64_str(parts[0]), base_codec::parse_int64_str(parts[1])) {
+    (Some(at), Some(bytes)) if at > 0L && bytes >= 0L => Some(KeptReading::{ at: at, bytes: bytes, complete: parts[2] == "1", path: parts[3] })
+    _ => None
+  }
+}
+
+/// Takes up at `now` what the round the last process was cut short in had measured. The file keeps the lines still of use
+/// alone: a last one written by half ends here, and rounds cut short again and again never pile up.
+pub fn WorkspaceWatch::resume_round(self : WorkspaceWatch, now : Int64) -> Unit {
+  let file = workspace_readings_file(self.data)
+  let text = match station_sys::read_file_strict(file) { Ok(b) => b.to_string(); Err(_) => return }
+  let fresh = StringBuilder()
+  for line in text.split("\n") {
+    match kept_reading(line) {
+      Some(r) if r.at <= now && now - r.at < WORKSPACE_CHECK_MS => {
+        self.reader.take_up(r)
+        fresh.write_string(line + "\n")
+      }
+      _ => ()
+    }
+  }
+  let _ = station_sys::write_file_mode(file, fresh.to_string().to_bytes())
+}
+
+/// When a process begun at `start` measures first: when the round after the last one is due, never before `first_ms`.
+fn first_workspace_round(start : Int64, first_ms : Int64, last : Option[Int64]) -> Int64 {
+  let first = start + first_ms
+  match last {
+    Some(at) if at > 0L && at <= start && at + WORKSPACE_CHECK_MS > first => at + WORKSPACE_CHECK_MS
+    _ => first
+  }
+}

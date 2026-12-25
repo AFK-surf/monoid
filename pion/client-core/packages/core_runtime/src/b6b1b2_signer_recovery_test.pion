@@ -19,7 +19,7 @@ fn b6b1b2_signer_recovery(failure : String, advance_auth : Bool) -> Unit {
   let identity = DeviceIdentity::new(disk.keep())
   sess.identity = Some(identity)
   identity.read_base_k(fn(_ : Result[String, String]) -> Unit {})
-  identity.load_k(fn(_ : SignerRead) -> Unit { tell_device_identity(sess, identity) })
+  identity.load_k(fn(r : SignerRead) -> Unit { identity.load_side_signers_bg(r, fn() -> Unit { tell_device_identity(sess, identity) }) })
   sess.core.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] { identity.sign(bytes) }))
   let past_calls = [0]
   let publications = [0]

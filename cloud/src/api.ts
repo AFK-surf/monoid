@@ -1,3 +1,4 @@
+import { stationCaps } from "./station-caps";
 // The account-facing API: workspaces, members, invitations, stations and
 // grants, each device's event socket and push registration; plus what
 // stations do with their own key (enroll, hold their presence socket, send
@@ -5,9 +6,9 @@
 // admin's console has its own, `adminApi`, which only the console's host
 // routes to (index.ts).
 import { CURSOR_MOST, PAGE_MOST, type PageAsk } from "./directory/admin-pages";
-import { ADMIN_KEY_FORMAT, RE_USER_ITEM, RE_WS_ITEM, accessConfigState, adminRouteScope, consoleAdmin, consoleAdminResult, isAdmin, isAllowedAdminAccount, logAdminDenied, parseAdminKeyScopes, redactAuditTarget, redactInviteCode, safeKeyPrefix, scopeSatisfies } from "./admin";
+import { ADMIN_KEY_FORMAT, RE_USER_ITEM, RE_WS_DEVICES, RE_WS_ITEM, accessConfigState, adminRouteScope, consoleAdmin, consoleAdminResult, isAdmin, isAllowedAdminAccount, logAdminDenied, parseAdminKeyScopes, redactAuditTarget, redactInviteCode, safeKeyPrefix, scopeSatisfies } from "./admin";
 import { revokeAppleToken, unsealAppleToken } from "./apple";
-import { bearerToken, clock, denied, digest, limited, minuteLeft, readJson, readText, reply, verifyToken, type Claims } from "./auth";
+import { bearerToken, clock, denied, digest, isSupportToken, limited, minuteLeft, readJson, readJsonSized, readText, reply, validSecret, verifyToken, nowSeconds, type Claims } from "./auth";
 import { checkApiKeyRate, recordApiKeyFailure } from "./login";
 import { adminOrigins, betaOrigin, header, publicOrigins, shownVersion, signedMessages } from "./compat";
 import { guestOf, guests } from "./guests";
@@ -15,12 +16,13 @@ import { productOf } from "../../client/i18n/brand.ts";
 import type { Live } from "./account";
 import { DirectoryError, EVENTS_PROTOCOLS, ROLES, sockets, type AddedMail, type Directory, type Role } from "./directory";
 import { PROVISION_KEY_PREFIX } from "./directory/stations";
+import { openPairing, pairingMachine, validSlot } from "./pairing";
 import { cleanEmoji, cleanName, fail } from "./directory/types";
 import type { Env } from "./env";
 import { isLang, requestLang, tr, type Lang } from "./i18n.ts";
 import { mailConfigured, sendAdded } from "./mail";
 import type { AdminFeedback, AdminKeyScope, AdminKeyView, FeedbackStatus } from "./types";
-import { grantKeys, signCredential, signHubJwtWithSeed, signRelayToken, validKeyHex, verifyAnySignature, verifyKeySignature } from "./grants";
+import { IDENTITY_TOKEN_TYPE, grantKeys, lookupIdentityAudience, signCredential, signHubJwtWithSeed, signIdentityToken, signRelayToken, validKeyHex, verifyAnySignature, verifyKeySignature } from "./grants";
 import { serveChangelog, serveFixed } from "./changelog";
 import { changelogFixesNow } from "./admin-isolate";
 import { noteOperatorOnce } from "./admin-noted";
@@ -31,18 +33,20 @@ import { relays } from "./relays";
 import { unavailable, Unavailable } from "./releases";
 import { receiveHubLoad } from "./hub-load";
 import { beginL4esConnect, createServerlessStation, deleteServerlessStation, disconnectL4es, finishL4esConnect, l4esCallback, receiveHubWake, revokeRetired } from "./l4es";
+import { beginGardenConnect, disconnectGarden, finishGardenConnect } from "./garden";
 import { receiveLoad, relaysLoad } from "./relay-load";
 import { receiveIncidents, receiveReleased, serveStatus } from "./status";
 import { noted, onceMore, receiveLogs, receiveTraces, stationSender, telemetryUnreached, type SpanNotes } from "./tracing";
 import { ICON_URL_CHARS, keptIcon, serveIcon } from "./icons";
 import { servePicture } from "./pictures";
+import { cloudEnterprise } from "./enterprise";
 
 /** Directory errors travel over RPC as their code; this gives each its status. */
 const STATUS: Record<string, number> = {
-  workspace_not_found: 404, member_not_found: 404, request_not_found: 404, user_not_found: 404, station_not_found: 404, invitation_not_found: 404, enrollment_not_found: 404,
+  workspace_not_found: 404, member_not_found: 404, request_not_found: 404, user_not_found: 404, station_not_found: 404, invitation_not_found: 404, enrollment_not_found: 404, pairing_not_found: 404, pairing_busy: 503,
   forbidden: 403, invitation_for_other_email: 403, handover_disabled: 403,
   already_member: 409, invalid_name: 400, invalid_emoji: 400, invalid_icon: 400, invalid_role: 400, invalid_email: 400, invalid_relay: 400, invalid_relays: 400, invalid_way: 400, last_relay: 409,
-  last_owner: 409, sole_owner: 409, locked_workspace: 409, not_before_owner: 409, rig_enrollment: 409, station_enrollment: 409, station_in_others: 409, last_station: 409,
+  last_owner: 409, sole_owner: 409, locked_workspace: 409, not_before_owner: 409, rig_enrollment: 409, station_enrollment: 409, station_in_others: 409, last_station: 409, not_alone: 409, stations_changed: 409,
   too_many_workspaces: 429, too_many_invitations: 429, too_many_members: 429, too_many_stations: 429, too_many_rigs: 429,
   invite_code_required: 403, invite_code_invalid: 404, invite_code_used: 409, invite_code_expired: 410, owner_invitation_needs_email: 400,
   referral_invalid: 404, referral_self: 409, referral_already_claimed: 409, referral_cycle: 409, referral_ineligible: 403,
@@ -50,8 +54,8 @@ const STATUS: Record<string, number> = {
   feedback_not_found: 404, unauthorized: 401, invalid_cursor: 400,
   invalid_signature: 401, wrong_relay_kind: 403, too_many_mesh_relays: 409, mesh_registry_capacity: 409, mesh_generation_exhausted: 409, mesh_relay_not_registered: 403, stale_mesh_address: 409, invalid_node: 400, mesh_relay_not_found: 404,
   invalid_target: 400, invalid_move_to: 400, too_many_relays: 429, relay_not_found: 404, invalid_token: 403, wrong_relay: 403, unknown_relay: 400, invalid_secret: 403, not_from_relay: 403, relay_move_forbidden: 403, relay_not_movable: 409, relay_now_required: 409, relay_taken: 409, relay_elsewhere: 409, relay_move_conflict: 409, invalid_request: 400,
-  hub_not_configured: 404, l4es_in_use: 409, l4es_not_connected: 409, l4es_unreachable: 409, l4es_not_configured: 503, l4es_misconfigured: 503, l4es_expired: 409, managed_not_found: 404, hub_not_enabled: 403, invalid_hub_url: 400, invalid_hub_mode: 400, rotation_in_progress: 409,
-  invalid_lock_entries: 400, lock_exists: 409, lock_conflict: 409, lock_fork: 409, lock_does_not_follow: 409, lock_refused: 409, invalid_device: 400, invalid_kind: 400,
+  hub_not_configured: 404, hub_kick_cooldown: 503, l4es_in_use: 409, l4es_not_connected: 409, l4es_unreachable: 409, l4es_not_configured: 503, l4es_misconfigured: 503, l4es_expired: 409, garden_not_started: 409, garden_expired: 409, garden_upgrade_required: 409, garden_access_missing: 409, managed_not_found: 404, hub_not_enabled: 403, invalid_hub_url: 400, invalid_hub_mode: 400, invalid_transport_mode: 400, transport_mode_requires_org: 400, transport_mode_requires_hub: 409, rotation_in_progress: 409,
+  invalid_lock_entries: 400, invalid_moved_return: 400, lock_exists: 409, lock_conflict: 409, lock_fork: 409, lock_does_not_follow: 409, lock_refused: 409, lock_role_required: 409, lock_member_required: 409, lock_station_required: 409, invalid_device: 400, invalid_kind: 400,
 };
 
 /** A provisioning key as directory/stations.ts makes it: `sfpk_` and 32 bytes, base64url. */
@@ -69,24 +73,50 @@ const DOCKER_IMAGE = "ghcr.io/afk-surf/stillfail-station";
  * Chinese, said by none), as curl and PowerShell send no Accept-Language of their own. The station joins PUBLIC_ORIGIN
  * either way, by the command its product's installer puts on the PATH (monoid's `monoid`, install.sh and install.ps1).
  */
-function withCommands<T extends { token: string }>(env: Env, made: T, ofBeta: boolean, lang: Lang): T & { install: string; installWindows: string; installDocker: string; command: string } {
+export function withCommands<T extends { token: string }>(env: Env, made: T, ofBeta: boolean, lang: Lang): T & { install: string; installWindows: string; installDocker: string; command: string } {
   const beta = betaOrigin(env);
   const asked = new URLSearchParams([...(ofBeta && !beta ? [["channel", "beta"]] : []), ...(lang !== "zh" ? [["lang", lang]] : [])]).toString();
   const installer = (file: string) => `${ofBeta && beta ? beta : env.PUBLIC_ORIGIN}/${file}${asked ? `?${asked}` : ""}`;
   // Quoted when it asks: zsh (macOS's shell) takes an unquoted ? for a file name to match, and stops; PowerShell takes
   // an unquoted & for its call operator.
   const quoted = (file: string) => (asked ? `'${installer(file)}'` : installer(file));
-  // still.fail's station container (station/docker): its entrypoint runs the installer of the cloud it is told, on the
-  // channel and in the language it is told, with the same arguments after the image.
-  const told = [`-e STILLFAIL_ORIGIN=${env.PUBLIC_ORIGIN}`, ...(ofBeta ? ["-e STILLFAIL_CHANNEL=beta"] : []), ...(lang !== "zh" ? [`-e STILLFAIL_LANG=${lang}`] : [])];
-  // The volume is named for the product (monoid's `monoid`), so both products' containers on one machine keep their
-  // own homes; inside, the image's home and its STILLFAIL_* stay as they are.
-  const installDocker = [`docker run -d --restart unless-stopped -v ${productOf(env.PUBLIC_ORIGIN).id}:/home/stillfail`, ...told, DOCKER_IMAGE, made.token].join(" ");
+  const installDocker = dockerCommand(env, ofBeta, lang, made.token);
   return { ...made, install: `curl -fsSL ${quoted("install.sh")} | sh -s -- ${made.token}`, installWindows: `& ([scriptblock]::Create((irm ${quoted("install.ps1")}))) ${made.token}`, installDocker, command: `${productOf(env.PUBLIC_ORIGIN).id} station enroll ${env.PUBLIC_ORIGIN} ${made.token}` };
 }
 
+/**
+ * still.fail's station container (station/docker): its entrypoint runs the installer of the cloud it is told, on the
+ * channel and in the language it is told, with the same arguments after the image. The volume is named for the product
+ * (monoid's `monoid`), so both products' containers on one machine keep their own homes; inside, the image's home and its
+ * STILLFAIL_* stay as they are.
+ */
+function dockerCommand(env: Env, ofBeta: boolean, lang: Lang, given: string, host?: string): string {
+  const told = [`-e STILLFAIL_ORIGIN=${env.PUBLIC_ORIGIN}`, ...(ofBeta ? ["-e STILLFAIL_CHANNEL=beta"] : []), ...(lang !== "zh" ? [`-e STILLFAIL_LANG=${lang}`] : [])];
+  return ["docker run -d --restart unless-stopped", ...(host ? [`-h ${host}`] : []), `-v ${productOf(env.PUBLIC_ORIGIN).id}:/home/stillfail`, ...told, DOCKER_IMAGE, given].join(" ");
+}
+
+/**
+ * What to run for a station added by a code (`{code}`, where the app puts it), nothing more asked for on the machine. As
+ * short as can be typed safely: the site's host where the cloud has one in front (SHORT_ORIGINS),
+ * https said (without it curl and PowerShell begin over http), the language in the path (a `?` would need quotes).
+ */
+export function pairCommands(env: Env, ofBeta: boolean, lang: Lang) {
+  const beta = betaOrigin(env);
+  const origin = ofBeta && beta ? beta : env.PUBLIC_ORIGIN;
+  const at = (file: string) => {
+    const url = `${env.SHORT_ORIGINS?.[origin] ?? origin}/${file}${lang === "zh" ? "" : `/${lang}`}`;
+    return ofBeta && !beta ? `'${url}?channel=beta'` : url;
+  };
+  return {
+    install: `curl ${at("i")} | sh -s {code}`,
+    installWindows: `$c='{code}'; irm ${at("ps")} | iex`,
+    // (a container's own name is a hash: the station would be called that)
+    installDocker: dockerCommand(env, ofBeta, lang, "{code}", "docker"),
+  };
+}
+
 /** The language an enrollment's commands are in: the body's `lang` (as an app says its own, mailAdded's), else the request's. */
-function enrollLang(input: { lang?: unknown } | null | undefined, request: Request): Lang {
+export function enrollLang(input: { lang?: unknown } | null | undefined, request: Request): Lang {
   const said = input?.lang;
   return isLang(said) ? said : requestLang(request);
 }
@@ -96,7 +126,7 @@ function enrollLang(input: { lang?: unknown } | null | undefined, request: Reque
  * receiver's is not known): the emails that could not be sent, which the app says and the Directory keeps waiting so
  * adding them again tries again. Nothing is sent by a cloud with no mail (a local one): none is said unsent then.
  */
-async function mailAdded(env: Env, lang: Lang, workspace: string, mail: AddedMail): Promise<string[]> {
+export async function mailAdded(env: Env, lang: Lang, workspace: string, mail: AddedMail): Promise<string[]> {
   if (!mailConfigured(env) || mail.to.length === 0) return [];
   const sent = await Promise.allSettled(mail.to.map((m) => sendAdded(env, lang, m.email, m.joined, mail.inviter, mail.workspace)));
   const failed = mail.to.filter((_, i) => sent[i]!.status === "rejected").map((m) => m.email);
@@ -107,11 +137,17 @@ async function mailAdded(env: Env, lang: Lang, workspace: string, mail: AddedMai
 
 /** Whether an error from a Directory call is an application refusal rather than a lost Durable Object/connection. */
 const isDirectoryRefusal = (error: unknown): boolean =>
-  error instanceof Unavailable || error instanceof DirectoryError || (error instanceof Error && Object.hasOwn(STATUS, error.message));
+  error instanceof Unavailable || error instanceof DirectoryError || (error instanceof Error && errorStatus(error.message) !== undefined);
 
 /** One idempotent call to the Directory, asked once more on a fresh stub when the object moved or restarted. */
-const readDirectory = <T>(env: Env, call: (dir: DurableObjectStub<Directory>) => Promise<T> | T): Promise<T> =>
+export const readDirectory = <T>(env: Env, call: (dir: DurableObjectStub<Directory>) => Promise<T> | T): Promise<T> =>
   onceMore(async () => call(env.DIRECTORY.getByName("primary")), isDirectoryRefusal);
+
+function errorStatus(code: string): number | undefined {
+  if (Object.hasOwn(STATUS, code)) return STATUS[code];
+  const extra = cloudEnterprise().extraErrorStatus;
+  return extra && Object.hasOwn(extra, code) ? extra[code] : undefined;
+}
 
 export async function directory<T>(run: () => Promise<T> | T, status = 200): Promise<Response> {
   try {
@@ -121,7 +157,11 @@ export async function directory<T>(run: () => Promise<T> | T, status = 200): Pro
   } catch (error) {
     if (error instanceof Unavailable) return unavailable(error.file, error.cause);
     const code = error instanceof Error ? error.message : "";
-    if (Object.hasOwn(STATUS, code)) return reply({ error: code }, STATUS[code]);
+    const mapped = errorStatus(code);
+    if (mapped !== undefined) {
+      const headers: HeadersInit = code === "hub_kick_cooldown" ? { "retry-after": "1" } : {};
+      return reply({ error: code }, mapped, headers);
+    }
     throw error;
   }
 }
@@ -164,7 +204,7 @@ export const notBetaReply = (env: Env, request: Request) => reply({ error: "not_
  * The account a token signs in, or the answer to give: signed out (401), or over its requests a minute (429, tried
  * again later; it was answered as signed out before, and the apps said 登录已失效 to someone signed in).
  */
-async function account(token: string | null, env: Env, request: Request): Promise<Claims | Response> {
+export async function account(token: string | null, env: Env, request: Request): Promise<Claims | Response> {
   const claims = token ? await verifyToken(env, token, "access") : null;
   if (!claims) return denied();
   const live = await liveOf(request, env, claims);
@@ -198,10 +238,15 @@ export function socketToken(request: Request): { token: string; protocol: string
   return match?.[1] ? { token: match[1], protocol } : null;
 }
 
-async function body(request: Request, maximum?: number): Promise<Record<string, unknown>> {
+export async function body(request: Request, maximum?: number): Promise<Record<string, unknown>> {
+  return (await bodySized(request, maximum)).data;
+}
+
+/** `body` with the bytes it came as, as received. */
+async function bodySized(request: Request, maximum?: number): Promise<{ data: Record<string, unknown>; bytes: number }> {
   // Bodiless calls (GET, DELETE, a bare accept or decline) carry no JSON.
-  if (request.method === "GET" || request.method === "DELETE" || !request.headers.get("content-type")) return {};
-  return readJson(request, maximum);
+  if (request.method === "GET" || request.method === "DELETE" || !request.headers.get("content-type")) return { data: {}, bytes: 0 };
+  return readJsonSized(request, maximum);
 }
 
 async function jsonBody(request: Request, maximum?: number): Promise<Record<string, unknown> | Response> {
@@ -226,6 +271,7 @@ const LOCK_WRITE_ROUTE = /^\/v1\/(me\/personal-lock|workspaces\/[^/]+\/lock)$/;
 
 export async function api(request: Request, env: Env, url: URL, ctx?: Pick<ExecutionContext, "waitUntil">): Promise<Response | null> {
   const path = url.pathname;
+  const enterprise = cloudEnterprise();
   const method = request.method;
   if (path === "/.well-known/stillfail-grant-keys" && method === "GET") return reply(grantKeys(env), 200, { "cache-control": "public, max-age=300" });
   if (path === "/.well-known/monoid-hub-keys" && method === "GET") {
@@ -276,12 +322,14 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       // `locks`: a station that pins a lock in each workspace it joins (one from before would take a locked one's
       // members on this cloud's word).
       // `rig`: it enrolls as a rig, which a rig's token alone makes (directory.ts `enroll`).
-      ...(await env.DIRECTORY.getByName("primary").enroll(input.token as string, input.station as string, version, path === "/v1/stations/join", input.locks === true, input.rig === true)),
+      ...(await env.DIRECTORY.getByName("primary").enroll(input.token as string, input.station as string, version, path === "/v1/stations/join", input.locks === true, input.rig === true, stationCaps(input.caps))),
       station: input.station,
       ...relays(await env.DIRECTORY.getByName("primary").relaysNow(), true),
       grant_keys: grantKeys(env),
     }));
   }
+  // A machine being added by a code (pairing.ts): asked with no account, as it has none yet.
+  if (path.startsWith("/v1/pair/")) return (await pairingMachine(request, env, path)) ?? reply({ error: "not_found" }, 404);
   // The station's presence: a WebSocket it keeps open. Signed at connect in
   // headers: x-stillfail-station (its key), x-stillfail-ts (unix seconds,
   // within 5 minutes), x-stillfail-signature over
@@ -309,6 +357,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     // On a guest's origin (guests.ts): its state frames name that origin, so the station stays on it.
     if (guestOf(env, env.PUBLIC_ORIGIN)) headers.set("x-stillfail-origin", env.PUBLIC_ORIGIN);
     if (version) headers.set("x-stillfail-version", version.slice(0, 40));
+    headers.set("x-stillfail-caps", stationCaps(header(request, "caps")));
     const answer = await onceMore(() =>
       sockets.where(env) === "primary"
         ? env.DIRECTORY.getByName("primary").fetch(new Request("https://directory/stations/connect", { headers }))
@@ -360,7 +409,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   if (path === "/v1/releases/out" && method === "POST") return receiveReleased(request, env);
 
   // Notices of a station's chats, signed with its key like its spans, pushed to the people they are for (push.ts).
-  if (path === "/v1/stations/notify" && method === "POST") return stationNotify(request, env);
+  if (path === "/v1/stations/notify" && method === "POST") return stationNotify(request, env, ctx);
   // Post-quantum ML-DSA-87 `monoid-hub+jwt` for an enrolled station, signed with the Directory's dynamic seed.
   if (path === "/v1/stations/hub/token" && method === "POST") {
     let rawBody: string;
@@ -386,6 +435,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       const signed = signHubJwtWithSeed(ctx.seed, {
         role: "station",
         sub: station,
+        iat: ctx.iat,
         workspaces: ctx.workspaces,
         pk_sha256: pkSha256,
       }, ctx.keyId);
@@ -393,12 +443,31 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     });
   }
   if (path === "/v1/push/key" && method === "GET") return pushKey(env);
+  // A desktop or web app in front or not (account.ts `presence`): straight to its account's object, never the
+  // Directory, on a minute's budget of its own (an app says it each minute while in front), so pushes to the person's
+  // phones wait while they are here (push.ts `quieted`).
+  if (path === "/v1/presence" && method === "POST") {
+    const token = bearerToken(request);
+    const claims = token ? await verifyToken(env, token, "access") : null;
+    if (!claims) return denied();
+    let input: Record<string, unknown>;
+    try {
+      input = await readJson(request);
+    } catch {
+      return reply({ error: "invalid_request" }, 400);
+    }
+    const status = await onceMore(() => env.ACCOUNTS.getByName(claims.sub).presence(claims, input));
+    if (status === 204) return new Response(null, { status });
+    return status === 401 ? denied() : status === 429 ? limited(minuteLeft()) : reply({ error: "invalid_request" }, 400);
+  }
   // This device's push subscription or token, registered with the signed-in account's session, or taken off it.
   if (path === "/v1/push" && (method === "POST" || method === "DELETE")) {
     const claims = await account(bearerToken(request), env, request);
     if (claims instanceof Response) return claims;
     return registration(request, env, claims.sub, claims.sid);
   }
+
+  if ((path === "/v1/events" || path.startsWith("/v1/admin/")) && cloudEnterprise().isRestrictedToken?.(bearerToken(request))) return denied();
 
   if (path === "/v1/events" && method === "GET") {
     // Why an opening was refused, for its span and WARN line (index.ts `observe`): never the token or whose it is.
@@ -430,18 +499,22 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   if (path === "/v1/provision/verify" || path === "/v1/provision/enrollments") {
     const unauthorized = () => reply({ error: "unauthorized" }, 401);
     const supplied = bearerToken(request);
-    if (!supplied || !PROVISION_KEY.test(supplied)) return unauthorized();
+    const orgKey = supplied && enterprise.isOrgProvisionKey?.(supplied);
+    if (!supplied || !(PROVISION_KEY.test(supplied) || orgKey)) return unauthorized();
     const rate = await checkApiKeyRate(env, request, "sfpk");
     if (!rate.ok) return limited(rate.retryAfter);
     const dir = env.DIRECTORY.getByName("primary");
     const hash = await digest(supplied);
+    if (orgKey) return enterprise.handleOrgProvisionKey?.(request, env, url, hash) ?? unauthorized();
     if (path === "/v1/provision/verify" && method === "GET") {
-      const found = await readDirectory(env, (d) => d.verifyProvisionKey(hash));
-      if (!found) {
-        await recordApiKeyFailure(env, request, "sfpk");
-        return unauthorized();
-      }
-      return reply(found);
+      return directory(async () => {
+        const found = await readDirectory(env, (d) => d.verifyProvisionKey(hash));
+        if (!found) {
+          await recordApiKeyFailure(env, request, "sfpk");
+          fail(401, "unauthorized");
+        }
+        return found;
+      });
     }
     if (path === "/v1/provision/enrollments" && method === "POST") {
       const input = await readJson(request, 4096).catch(() => null);
@@ -463,12 +536,20 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     return reply({ error: "not_found" }, 404);
   }
 
+  const extension = await enterprise.handleSupportExchange?.(request, env, url)
+    ?? await enterprise.handleRestrictedToken?.(request, env, url)
+    ?? await enterprise.handleOrgApi?.(request, env, url);
+  if (extension) return extension;
+
   // ── accounts ────────────────────────────────────────────────────────────
-  const isAccountRoute = path === "/v1/me" || path === "/v1/me/personal-lock" || path === "/v1/me/picture" || path === "/v1/me/referral" || path === "/v1/me/referral/claim" || path === "/v1/hub/token" || path.startsWith("/v1/workspaces") || path.startsWith("/v1/invitations/");
+  const isAccountRoute = path === "/v1/auth/identity-token" || path === "/v1/me" || path === "/v1/me/personal-lock" || path === "/v1/me/classic" || path === "/v1/me/experimental" || path === "/v1/me/picture" || path === "/v1/me/referral" || path === "/v1/me/referral/claim" || path === "/v1/hub/token" || path.startsWith("/v1/workspaces") || path.startsWith("/v1/invitations/");
   if (!isAccountRoute) return null;
-  const claims = await account(bearerToken(request), env, request);
+  const presentedToken = bearerToken(request);
+  if (path === "/v1/auth/identity-token" && (cloudEnterprise().isRestrictedToken?.(presentedToken) || isSupportToken(presentedToken))) return denied();
+  const claims = await account(presentedToken, env, request);
   if (claims instanceof Response) return claims;
   let input: Record<string, unknown>;
+  let received = 0;
   try {
     const maxBody =
       (method === "PATCH" && path.startsWith("/v1/workspaces/")) || path === "/v1/me/picture"
@@ -476,9 +557,14 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
         : method === "POST" && path === "/v1/me/personal-lock"
           ? PERSONAL_LOCK_BODY
           : method === "POST" && LOCK_WRITE_ROUTE.test(path)
-          ? LOCK_BODY
+          // (a workspace's lock with room for the owner's own log a `replaceMoved` carries and the JSON around both, its
+          // entries held to LOCK_BODY all the same, in UTF-8 bytes: directory/locks.ts `#replaceMoved`; any other write
+          // to LOCK_BODY of the bytes it came as, below)
+          ? LOCK_BODY + PERSONAL_LOCK_BODY + 8192
           : undefined;
-    input = await body(request, maxBody);
+    const got = await bodySized(request, maxBody);
+    input = got.data;
+    received = got.bytes;
   } catch {
     return reply({ error: "invalid_request" }, 400);
   }
@@ -487,6 +573,25 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   const text = (key: string) => (typeof input[key] === "string" ? (input[key] as string) : "");
   const role = (): Role => (ROLES.includes(input.role as Role) ? (input.role as Role) : "member");
 
+  if (path === "/v1/auth/identity-token" && method === "POST") {
+    const audience = lookupIdentityAudience(input.audience);
+    const nonce = input.nonce;
+    if (!audience || !validSecret(nonce)) return reply({ error: "invalid_request" }, 400);
+    const profile = await readDirectory(env, (d) => d.identityProfile(sub));
+    if (profile?.blocked) return reply({ error: "account_blocked" }, 403);
+    const signed = await signIdentityToken(env, {
+      audience,
+      sub,
+      name: profile?.name || claims.name || "",
+      nonce,
+    });
+    return reply({
+      identity_token: signed.identity_token,
+      token_type: IDENTITY_TOKEN_TYPE,
+      audience: signed.audience,
+      expires_at: signed.expires_at,
+    });
+  }
   if (path === "/v1/me" && method === "GET") {
     // (`operator`: whether `/v1/admin/me` would answer this same request (on the console's host, index.ts), so that a device reads the operator's lists only
     // where it is one: every device of everyone asked it at every open of its events socket, the locks' end to end,
@@ -496,12 +601,25 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     const operator = onConsole && (await consoleAdmin(request, env, claims.email, sub));
     return directory(async () => {
       const note = operator ? noteOperatorOnce(sub, claims.email, () => readDirectory(env, (d) => d.noteOperator(sub, claims.email)), () => clock.now()) : undefined;
-      const [me, invitations] = await Promise.all([
+      const [me, invitations, classic, experimental] = await Promise.all([
         readDirectory(env, (d) => d.me(sub)),
         readDirectory(env, (d) => d.invitationsFor(claims.email)),
+        onceMore(() => env.ACCOUNTS.getByName(sub).classicState()),
+        onceMore(() => env.ACCOUNTS.getByName(sub).experimentalState()),
         note,
       ]);
-      return { ...me, invitations, operator, ...(onConsole ? { console: true as const } : {}) };
+      const { classic_rev: dirClassicRev, ...meView } = me;
+      if (classic.rev > (dirClassicRev ?? 0)) {
+        await onceMore(() => dir.userClassicChanged(sub, classic.classic, classic.rev, false)).catch(() => undefined);
+      }
+      return {
+        ...meView,
+        invitations,
+        operator,
+        ...(onConsole ? { console: true as const } : {}),
+        ...(classic.rev > 0 ? { user_classic: classic } : {}),
+        ...(experimental.rev > 0 ? { user_experimental: experimental } : {}),
+      };
     });
   }
   // Post-quantum ML-DSA-87 `monoid-hub+jwt` bound to the client's ML-DSA-87 public key (`pk_sha256`).
@@ -517,11 +635,21 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
         sub: clientId,
         account: sub,
         readOnly: ctx.readOnly === true,
+        iat: ctx.iat,
         workspaces: ctx.workspaces,
         admin_workspaces: ctx.adminWorkspaces,
+        ...(ctx.orgWorkspaces ? { org_workspaces: ctx.orgWorkspaces } : {}),
         pk_sha256: pkSha256,
-      }, ctx.keyId);
-      return { hub_url: ctx.hubUrl, client_id: clientId, token: signed.token, expires_at: signed.expires_at, workspaces: ctx.workspaces, read_only: ctx.readOnly === true };
+      }, ctx.keyId, ctx.expiresAt);
+      return {
+        hub_url: ctx.hubUrl,
+        client_id: clientId,
+        token: signed.token,
+        expires_at: signed.expires_at,
+        ...(signed.org_workspaces ? { org_workspaces: signed.org_workspaces, org_exp: signed.org_exp } : {}),
+        workspaces: ctx.workspaces,
+        read_only: ctx.readOnly === true,
+      };
     });
   }
   // The person's own lock, coordinated on the account's DO (personal-lock.ts).
@@ -547,6 +675,32 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
         await dir.personalLockChanged(sub, said.head, said.changed);
       }
       return reply({ head: said.head, entries: said.entries });
+    }
+  }
+  // Account-level Classic mode switches, synced across all devices of this account.
+  if (path === "/v1/me/classic") {
+    if (method === "GET") {
+      return reply(await onceMore(() => env.ACCOUNTS.getByName(sub).classicState()));
+    }
+    if (method === "PATCH") {
+      const res = await env.ACCOUNTS.getByName(sub).patchClassic(input.classic, input.ops);
+      if (!res.ok) return reply({ error: res.error }, 400);
+      const notifyPrimary = res.changed && sockets.where(env) === "primary";
+      if (res.changed || res.rev > 0) {
+        await onceMore(() => dir.userClassicChanged(sub, res.classic, res.rev, notifyPrimary)).catch(() => undefined);
+      }
+      return reply({ classic: res.classic, rev: res.rev });
+    }
+  }
+  // Account-level Experimental switches, synced across devices on the Account DO alone (no Directory columns or telemetry).
+  if (path === "/v1/me/experimental") {
+    if (method === "GET") {
+      return reply(await onceMore(() => env.ACCOUNTS.getByName(sub).experimentalState()));
+    }
+    if (method === "PATCH") {
+      const res = await env.ACCOUNTS.getByName(sub).patchExperimental(input.experimental, input.ops);
+      if (!res.ok) return reply({ error: res.error }, 400);
+      return reply({ experimental: res.experimental, rev: res.rev });
     }
   }
   // The picture the account puts up for itself, sent as a data URL and kept in the bucket as icons are (icons.ts), or
@@ -623,13 +777,17 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   }
   if (kind === "l4es" && target === "connect" && parts.length === 3 && method === "POST") return directory(() => beginL4esConnect(dir, sub, ws, env));
   if (kind === "l4es" && target === "finish" && parts.length === 3 && method === "POST") return directory(() => finishL4esConnect(dir, sub, ws, input, env));
+  // The workspace's Monoid Garden binding (garden.ts): device authorization flow and best-effort token revoke on disconnect.
+  if (kind === "garden" && parts.length === 2 && method === "DELETE") return directory(() => disconnectGarden(dir, sub, ws));
+  if (kind === "garden" && target === "connect" && parts.length === 3 && method === "POST") return directory(() => beginGardenConnect(dir, sub, ws, env));
+  if (kind === "garden" && target === "finish" && parts.length === 3 && method === "POST") return directory(() => finishGardenConnect(dir, sub, ws));
   if (kind === "serverless-stations" && !target && method === "POST") return directory(() => createServerlessStation(dir, sub, ws, input, env));
-  if (kind === "serverless-stations" && target && !action && method === "DELETE") return directory(() => deleteServerlessStation(dir, sub, ws, target, url.searchParams.get("force") === "1"));
+  if (kind === "serverless-stations" && target && !action && method === "DELETE") return directory(() => deleteServerlessStation(dir, sub, ws, target, url.searchParams.get("force") === "1", env));
   if (kind === "invitations" && !target && method === "POST") {
     const email = text("email").trim().toLowerCase() || null;
     const origin = (onTestChannel.has(request) || header(request, "channel") === "beta" ? betaOrigin(env) : null) ?? env.PUBLIC_ORIGIN;
     return directory(async () => {
-      const made = await dir.invite(sub, ws, role(), email);
+      const made = await dir.invite(sub, ws, role(), email, input.stations);
       return { ...made, url: `${origin}/invite#${made.token}` };
     });
   }
@@ -646,7 +804,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   if (kind === "invitations" && target && method === "DELETE") return directory(() => dir.revokeInvitation(sub, ws, target));
   if (kind === "members" && !target && method === "POST") {
     return directory(async () => {
-      const { mail, ...made } = await dir.addMembers(sub, ws, role(), input.emails, true);
+      const { mail, ...made } = await dir.addMembers(sub, ws, role(), input.emails, true, input.stations);
       return { ...made, unmailed: await mailAdded(env, isLang(input.lang) ? input.lang : requestLang(request), ws, mail) };
     });
   }
@@ -655,16 +813,37 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   if (kind === "members" && target && method === "DELETE") return directory(() => dir.removeMember(sub, ws, target));
   if (kind === "enrollments" && !target && method === "POST") {
     return directory(async () => {
-      const made = await dir.createEnrollment(sub, ws, text("name"));
+      const made = await dir.createEnrollment(sub, ws, text("name"), input.alone === true, typeof input.computer === "string" ? input.computer : null);
       // Asked on the test channel (its host, or a beta app's x-stillfail-channel), the installer is the test channel's.
       const beta = betaOrigin(env);
       return withCommands(env, made, (beta !== null && url.origin === beta) || header(request, "channel") === "beta", enrollLang(input, request));
     });
   }
+  // A station (or a rig: `rig`) added by a code (pairing.ts): its slot opened for whoever may enroll one, with the
+  // commands that take the code, `{code}` where the app puts it (the cloud is told its first two characters alone); what
+  // was told of it, the app's word to the machine, and its end.
+  if (kind === "pairings" && !target && method === "POST") {
+    return directory(async () => {
+      const rig = input.rig === true;
+      await dir.mayEnroll(sub, ws, rig);
+      const { id, slot, expires_at } = await openPairing(env, sub, ws, rig);
+      const beta = betaOrigin(env);
+      return { id, slot, expires_at, ...pairCommands(env, (beta !== null && url.origin === beta) || header(request, "channel") === "beta", enrollLang(input, request)) };
+    });
+  }
+  if (kind === "pairings" && target && action && parts.length === 4) {
+    if (!validSlot(target)) return reply({ error: "not_found" }, 404);
+    const pairing = env.PAIRINGS.getByName(target);
+    if (method === "GET") return directory(() => pairing.read(sub, action));
+    if (method === "POST") return directory(() => pairing.say(sub, action, input.conn, input.data));
+    if (method === "DELETE") return directory(() => pairing.end(sub, action));
+  }
   // The workspace's provisioning keys (directory/stations.ts), its owners' and admins': listed, one made ({ name,
   // days? }, the key in this answer alone), one revoked.
   if (kind === "provision-keys" && !target && method === "GET") return directory(async () => ({ keys: await readDirectory(env, (d) => d.provisionKeys(sub, ws)) }));
   if (kind === "provision-keys" && !target && method === "POST") return directory(() => dir.createProvisionKey(sub, ws, input.name, input.days));
+  // Its owners and admins turn off what the admin let on making it: platform operators making its keys without being its owners.
+  if (kind === "operator-provision" && !target && method === "DELETE") return directory(() => dir.revokeOperatorProvision(sub, ws));
   if (kind === "provision-keys" && target && !action && method === "DELETE") return directory(async () => {
     const { id, name, prefix } = await dir.revokeProvisionKey(sub, ws, target);
     return { id, name, prefix, ok: true };
@@ -688,8 +867,10 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     return directory(async () => {
       // (one call of the Directory, not two: every ask of every device waits its turn there)
       const said = { base, kind: input.kind === "app" || input.kind === "web" ? input.kind : undefined, label: typeof input.label === "string" ? input.label.slice(0, 120) : undefined };
-      const { role, ...told } = await readDirectory(env, (d) => d.credentialDevice(sub, ws, input.device as string, said));
-      const signed = await signCredential(env, { sub, email: claims.email, name: claims.name ?? "", ws, role, device: input.device as string, sid: claims.sid });
+      const { role, account, credential_expires_at, ...told } = await readDirectory(env, (d) => d.credentialDevice(sub, ws, input.device as string, said));
+      // (the token's own where the Directory is still the one from before, as a deploy goes out)
+      const { email, name } = account ?? { email: claims.email, name: claims.name ?? "" };
+      const signed = await signCredential(env, { sub, email, name, ws, role, device: input.device as string, sid: claims.sid }, "EdDSA", credential_expires_at);
       // The device's relay token (grants.ts signRelayToken), renewed with its credential.
       const relay = await signRelayToken(env, input.device as string, { acc: sub });
       return { ...signed, ...told, relay_token: relay.token, relay_token_expires_at: relay.expires_at };
@@ -700,8 +881,10 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     const after = url.searchParams.has("after") ? Number(url.searchParams.get("after")) : -1;
     if (method === "GET") return directory(() => readDirectory(env, (d) => d.lock(sub, ws, Number.isSafeInteger(after) ? after : -1)));
     if (method === "POST") {
+      // (any other write held to LOCK_BODY of the bytes it came as, as before `replaceMoved` made room)
+      if (input.replaceMoved === undefined && received > LOCK_BODY) return reply({ error: "invalid_request" }, 400);
       return directory(async () => {
-        const said = await dir.appendLock(sub, ws, input.entries);
+        const said = await dir.appendLock(sub, ws, input.entries, input.replaceMoved);
         if ("refused" in said) {
           return reply({ error: said.refused, head: said.head, entries: said.entries }, said.status);
         }
@@ -794,8 +977,16 @@ export async function audited(env: Env, actor: string, action: string, target: s
 
 /** Blocks an account or lets it back, in its own object (which keeps it out) and in the directory (which lists it). */
 export async function blockAccount(env: Env, sub: string, on: boolean): Promise<Response> {
+  const dir = env.DIRECTORY.getByName("primary");
   const answer = await env.ACCOUNTS.getByName(sub).administer(on);
-  if (answer.ok) await env.DIRECTORY.getByName("primary").setBlocked(sub, on);
+  if (answer.ok) {
+    await dir.setBlocked(sub, on);
+    return answer;
+  }
+  if (answer.status === 404 && (await dir.identityProfile(sub))) {
+    await dir.setBlocked(sub, on);
+    return reply({ blocked: on });
+  }
   return answer;
 }
 
@@ -923,6 +1114,7 @@ const isMissingRpcMethod = (error: unknown, method: string): boolean => {
 };
 
 export async function adminApi(request: Request, env: Env, path: string): Promise<Response> {
+  if (cloudEnterprise().isRestrictedToken?.(bearerToken(request))) return denied();
   const method = request.method;
   const claims = await account(bearerToken(request), env, request);
   if (claims instanceof Response) {
@@ -1101,6 +1293,8 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
     const fixes = await changelogFixesNow(env).catch(() => undefined);
     return directory(() => dir.adminOverview(fixes));
   }
+  // How many workspaces' locks are linear, moved or turned off, and the moved ones (directory/admin.ts adminLocks).
+  if (path === "/v1/admin/locks" && method === "GET") return directory(() => dir.adminLocks());
   // Gives an email the test channel or the standard plan, signed in with or not: { email, beta?: boolean, may_create?: boolean }.
   const by = actor.auditBy;
   const text = (v: unknown) => (typeof v === "string" ? v : "");
@@ -1183,11 +1377,31 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
   // One workspace's page, read alone.
   const wsItem = RE_WS_ITEM.exec(path);
   if (wsItem && method === "GET") return directory(() => dir.adminWorkspace(wsItem[1]!));
-  // A workspace made for a company (「企业 workspace」): { name, owners: [email], members, stations }.
-  if (path === "/v1/admin/workspaces" && method === "POST") {
-    const owners = Array.isArray(input.owners) ? input.owners.map(String).join(", ") : "";
-    return audited(env, by, "workspace.create", text(input.name).trim(), owners, () => directory(() => dir.adminCreateWorkspace(actor.sub, input)));
+  // One workspace's devices (last `days` days from Directory, default 31, max 365) and members' active Account DO sessions (read-only).
+  const wsDevices = RE_WS_DEVICES.exec(path);
+  if (wsDevices && method === "GET") {
+    const rawDays = new URL(request.url).searchParams.get("days");
+    const days = rawDays === null ? 31 : /^[0-9]+$/.test(rawDays) ? Number(rawDays) : NaN;
+    if (!Number.isInteger(days) || days < 1 || days > 365) return reply({ error: "invalid_days" }, 400);
+    return directory(async () => {
+      const { devices, members } = await readDirectory(env, (d) => d.adminDevices(wsDevices[1]!, days));
+      const sessions: { sub: string; email: string; role: Role; id: string; name: string; created_at: number; expires_at: number; refresh_expires_at: number }[] = [];
+      for (let i = 0; i < members.length; i += 16) {
+        const batch = await Promise.all(
+          members.slice(i, i + 16).map(async (m) => {
+            const rows = await onceMore(() => env.ACCOUNTS.getByName(m.sub).adminSessions());
+            return rows.map((s) => ({ sub: m.sub, email: m.email, role: m.role, ...s }));
+          }),
+        );
+        for (const rows of batch) sessions.push(...rows);
+      }
+      return { devices, sessions };
+    });
   }
+  // A workspace made for a company (「企业 workspace」): { name, owners: [email], members, stations }, and with
+  // `provision_key: true` (`provision_key_name`, `provision_key_days`) its first provisioning key, made in the same
+  // transaction. That transaction notes `workspace.create`, then `workspace.provision_key_create` (the key itself in this answer alone).
+  if (path === "/v1/admin/workspaces" && method === "POST") return directory(() => dir.adminCreateWorkspace(actor.sub, input, by));
   // Its limits: { members, stations }; { reset: true } back to its creator's plan.
   const limits = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/limits$/.exec(path);
   if (limits && method === "POST") return audited(env, by, "workspace.limits", `workspace:${limits[1]!}`, input.reset === true || input.members === null ? "reset" : `members=${String(input.members)} stations=${String(input.stations)}`, () => directory(() => dir.adminSetLimits(limits[1]!, input)));
@@ -1207,7 +1421,11 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
   // stable channel's installer.
   const enroll = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/enrollments$/.exec(path);
   if (enroll && method === "POST") return audited(env, by, "workspace.enroll", `workspace:${enroll[1]!}`, text(input.name).trim(), () => directory(async () => withCommands(env, await dir.adminEnrollment(actor.sub, enroll[1]!, input.name), false, enrollLang(input, request))));
-  // A workspace's provisioning keys, only for workspaces the actor owns or admins: listed, created ({ name, days? }), or revoked.
+  // A workspace's provisioning keys: listed, created ({ name, days? }), or revoked, by its owners and admins; also by a
+  // platform operator (the console's own session, or a key with `workspaces:provision`, `workspaces:admin` or `*`)
+  // when the workspace was made letting them (`operator_provision`, until its owners turn it off), never added to it.
+  // A key with `read` alone only for workspaces its account owns or admins.
+  const allowOperatorProvision = !actor.key || scopeSatisfies(actor.key.scopes, ["workspaces:provision"]);
   const logIfDenied = (response: Response) => {
     if (response.status === 403) {
       logAdminDenied({ path, method, status: 403, reason: "forbidden", actor: by, key_prefix: actor.key?.prefix ?? null });
@@ -1215,34 +1433,45 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
     return response;
   };
   const provisionKeys = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/provision-keys$/.exec(path);
-  if (provisionKeys && method === "GET") return logIfDenied(await directory(async () => ({ keys: await readDirectory(env, (d) => d.provisionKeys(actor.sub, provisionKeys[1]!, true)) })));
-  // Noted as `<prefix> · <id> · days=<n>|never · <name>` (the key itself never: it is in this answer alone).
-  if (provisionKeys && method === "POST") {
-    let made: { id: string; prefix: string; name: string; expires_at: number | null; created_at: number } | undefined;
-    const detail = () => (made ? [made.prefix, made.id, made.expires_at === null ? "never" : `days=${Math.round((made.expires_at - made.created_at) / 86_400)}`, made.name].join(" · ") : null);
-    return logIfDenied(await audited(env, by, "workspace.provision_key_create", `workspace:${provisionKeys[1]!}`, detail, () => directory(async () => (made = await dir.createProvisionKey(actor.sub, provisionKeys[1]!, input.name, input.days, true)))));
-  }
+  if (provisionKeys && method === "GET") return logIfDenied(await directory(async () => ({ keys: await readDirectory(env, (d) => d.provisionKeys(actor.sub, provisionKeys[1]!, true, allowOperatorProvision)) })));
+  // Noted as `<prefix> · <id> · days=<n>|never · <name>` (the key itself never: it is in this answer alone), in the same
+  // SQLite transaction as the key's row.
+  if (provisionKeys && method === "POST") return logIfDenied(await directory(() => dir.createProvisionKey(actor.sub, provisionKeys[1]!, input.name, input.days, true, by, allowOperatorProvision)));
   // Noted as `<prefix> · <id> · <name>`, once, in the same SQLite transaction as `UPDATE revoked_at`.
   const revokeProvisionKey = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/provision-keys\/([A-Za-z0-9_-]{1,64})\/revoke$/.exec(path);
   if (revokeProvisionKey && method === "POST") {
     return logIfDenied(await directory(async () => {
-      const done = await dir.revokeProvisionKey(actor.sub, revokeProvisionKey[1]!, revokeProvisionKey[2]!, true, by);
+      const done = await dir.revokeProvisionKey(actor.sub, revokeProvisionKey[1]!, revokeProvisionKey[2]!, true, by, allowOperatorProvision);
       return { id: done.id, name: done.name, prefix: done.prefix, ok: true };
     }));
   }
   // Deletes a workspace as its owner would: its stations are let go, its people told.
   const remove = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/delete$/.exec(path);
   if (remove && method === "POST") return audited(env, by, "workspace.delete", `workspace:${remove[1]!}`, "", () => directory(async () => {
-    await dir.adminDeleteWorkspace(remove[1]!);
+    await dir.adminDeleteWorkspace(remove[1]!, actor.sub);
     await revokeRetired(env);
   }));
-  // Enables or disables Monoid Hub for a workspace (allowlist): { enabled: boolean }.
+  // Enables or disables Monoid Hub for a workspace (allowlist): { enabled: boolean, transport_mode?: "hybrid" | "hub_only" | null }.
   const wsHub = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/hub$/.exec(path);
   if (wsHub && method === "POST") {
     if (typeof input.enabled !== "boolean") return reply({ error: "invalid_request" }, 400);
-    return audited(env, by, "workspace.hub", `workspace:${wsHub[1]!}`, onOff(input.enabled), () => directory(() => dir.adminSetWorkspaceHub(wsHub[1]!, input.enabled as boolean)));
+    const detail = [
+      onOff(input.enabled),
+      typeof input.transport_mode === "string" ? `transport_mode=${input.transport_mode}` : input.transport_mode === null ? "transport_mode=hybrid" : "",
+    ].filter(Boolean).join(" ");
+    return audited(env, by, "workspace.hub", `workspace:${wsHub[1]!}`, detail, () => directory(() => dir.adminSetWorkspaceHub(wsHub[1]!, input.enabled as boolean, input.transport_mode)));
+  }
+  // Turns a workspace's app switches on or off for its members, a merge of what it has: { chats_mine_only: boolean | null }.
+  const wsUi = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/ui-config$/.exec(path);
+  if (wsUi && method === "POST") {
+    const detail = Object.entries(input).map(([key, value]) => `${key}=${value === true ? "on" : "off"}`).join(" ");
+    return audited(env, by, "workspace.ui_config", `workspace:${wsUi[1]!}`, detail, () => directory(() => dir.adminSetWorkspaceUiConfig(wsUi[1]!, input)));
   }
   // Monoid Hub configuration (URL, rollout mode, dynamically generated ML-DSA-87 signing key).
+  // Enterprise orgs (org-api.ts): listed, one made ({ name, owner_email, max_seats, max_workspaces, max_stations,
+  // max_rigs }), one read, one changed ({ name?, max_*?, status? }, PATCH or POST).
+  const orgs = await cloudEnterprise().handleAdminOrgApi?.(env, path, method, input, actor.sub, by, actor.email);
+  if (orgs) return orgs;
   if (path === "/v1/admin/hub" && method === "GET") return directory(() => dir.adminHubConfig());
   if (path === "/v1/admin/hub" && method === "POST") {
     const detail = [typeof input.mode === "string" ? `mode=${input.mode}` : "", typeof input.url === "string" ? (input.url.trim() || "cleared") : ""].filter(Boolean).join(" · ");

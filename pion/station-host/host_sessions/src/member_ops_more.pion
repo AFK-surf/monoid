@@ -4,6 +4,7 @@ import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
 import "http"
+import "readops_core"
 import "readops_usage"
 import "sql_db"
 import "station_sys"
@@ -49,14 +50,20 @@ fn put_archiving(w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh:
   let valid_days = fn(v : Option[base_codec::Json]) -> Option[Double] {
     match v { Some(Num(d, _)) if d == d && d >= 0.0 && d <= 365.0 => Some(d); _ => None }
   }
-  let (days, slack_days, reviewed) = match (valid_days(base_codec::json_get(body, "days")), valid_days(base_codec::json_get(body, "slackDays")), base_codec::json_get(body, "reviewed")) {
-    (Some(d), Some(sd), Some(Bool(rev))) => (d, sd, rev)
+  // (a `reviewed` an app from before still sends is passed over, and what it kept is let go)
+  let (days, slack_days) = match (valid_days(base_codec::json_get(body, "days")), valid_days(base_codec::json_get(body, "slackDays"))) {
+    (Some(d), Some(sd)) => (d, sd)
     _ => return Some(said(400, words.tr("station.archiving.badSettings", [])))
   }
   saved_view(w, db, owner, ask, fn(fields : Array[(String, base_codec::Json)]) -> Unit {
     base_codec::json_obj_set(fields, "autoArchiveDays", base_codec::json_num(days))
     base_codec::json_obj_set(fields, "slackArchiveDays", base_codec::json_num(slack_days))
-    base_codec::json_obj_set(fields, "autoArchiveReviewed", base_codec::json_bool(reviewed))
+    let kept : Array[(String, base_codec::Json)] = []
+    for kv in fields { if kv.0 != "autoArchiveReviewed" { kept.push(kv) } }
+    if kept.length() != fields.length() {
+      fields.clear()
+      for kv in kept { fields.push(kv) }
+    }
   }, overview, changed, pending)
 }
 
@@ -65,6 +72,7 @@ fn parse_usage_query_fields(
   pairs : Array[(String, String)],
   lang : String,
   viewer : base_codec::Json,
+  reading~ : Bool = false,
 ) -> Result[Array[(String, base_codec::Json)], String] {
   let to = number_param(pairs, "to").unwrap_or(I64_MAX)
   let from = number_param(pairs, "from").unwrap_or(0L)
@@ -96,7 +104,7 @@ fn parse_usage_query_fields(
     ("from", int_text(from)),
     ("to", int_text(to)),
     ("tz", int_text(tz)),
-    ("reading", base_codec::json_bool(false)),
+    ("reading", base_codec::json_bool(reading)),
     ("viewer", viewer),
     ("history", base_codec::json_bool(history)),
     ("remoteRuns", base_codec::json_bool(remote_runs)),
@@ -165,14 +173,92 @@ fn usage_etag_extra(lang : String, fields : Array[(String, base_codec::Json)]) -
 }
 
 // GET /usage (api/routes/usage.ts `usageRoutes`): reads `usage` readop with `&remoteRuns=0&remoteFrom=` and exact `s1a_etag` 304.
-fn get_usage(w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, pairs : Array[(String, String)]) -> Option[host_http::Reply] {
+// A tag kept of the same ask with the store and what else it reads unchanged (`usage_etag_kept.pion`), held by the
+// asker: 304 on the actor, no read dispatched. A stream is never answered so.
+fn get_usage(db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, pairs : Array[(String, String)]) -> Option[host_http::Reply] {
   let lang = reader_lang(ask.headers)
   let viewer = viewer_json(ask.viewer)
-  let fields = match parse_usage_query_fields(pairs, lang, viewer) {
+  let reading = usage_reading_all(owner)
+  let fields = match parse_usage_query_fields(pairs, lang, viewer, reading=reading) {
     Ok(fs) => fs
     Err(e) => return Some(said(400, e))
   }
-  Some(op_later(owner, ask, lang, "usage", fields, after=LaneAfter::Usage(wants_sse(ask.headers), own_str(usage_etag_extra(lang, fields)))))
+  let extra = usage_etag_extra(lang, fields)
+  let sse = wants_sse(ask.headers)
+  let mut key = ""
+  let mut db_sig = ""
+  let mut aux_sig = ""
+  if !sse {
+    match (workload_db_sig(db), usage_etag_aux_sig(owner.data, owner.names, reading)) {
+      (Some(d), Some(a)) => {
+        key = usage_etag_key(owner.data, viewer, extra)
+        db_sig = d
+        aux_sig = a
+        let heads = match base_codec::json_parse(ask.headers) { Ok(h) => h; Err(_) => base_codec::json_obj([]) }
+        match header_ci_opt(heads, "if-none-match") {
+          Some(inm) => match usage_etag_kept_get(key, db_sig, aux_sig) {
+            Some(tag) if readops_core::if_none_match_hit(Some(inm), tag) => {
+              ask.answer_headers(304, [("etag", tag)], "")
+              return Some(later_reply(owner.data))
+            }
+            _ => ()
+          }
+          None => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  Some(op_later(owner, ask, lang, "usage", fields, after=LaneAfter::Usage(sse, own_str(extra), own_str(key), own_str(db_sig), own_str(aux_sig))))
+}
+
+// GET /usage/recap (api/routes/usage.ts `usageRoutes`): personal full-year recap with exact `s1a_etag` 304.
+// `reading` as `get_usage` says it.
+fn get_usage_recap(db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, pairs : Array[(String, String)]) -> Option[host_http::Reply] {
+  let year_o = match cursor_integer(pairs, "year") {
+    Ok(v) => v
+    Err(e) => return Some(said(400, e))
+  }
+  let year = match year_o {
+    Some(y) if y >= 2000L && y <= 2100L => y
+    _ => return Some(said(400, "invalid recap year"))
+  }
+  let tz0 = number_param(pairs, "tz").unwrap_or(0L)
+  let tz = if tz0 < -1440L { -1440L } else if tz0 > 1440L { 1440L } else { tz0 }
+  let lang = reader_lang(ask.headers)
+  let viewer = viewer_json(ask.viewer)
+  let reading = usage_reading_all(owner)
+  let fields : Array[(String, base_codec::Json)] = [
+    ("lang", base_codec::json_str(lang)),
+    ("year", int_text(year)),
+    ("tz", int_text(tz)),
+    ("reading", base_codec::json_bool(reading)),
+    ("viewer", viewer),
+  ]
+  let extra = "recap\u{0}" + lang + "\u{0}" + year.to_string() + "\u{0}" + tz.to_string() + (if reading { "\u{0}1" } else { "\u{0}0" })
+  let mut key = ""
+  let mut db_sig = ""
+  let mut aux_sig = ""
+  match (workload_db_sig(db), usage_etag_aux_sig(owner.data, owner.names, reading)) {
+    (Some(d), Some(a)) => {
+      key = usage_etag_key(owner.data, viewer, extra)
+      db_sig = d
+      aux_sig = a
+      let heads = match base_codec::json_parse(ask.headers) { Ok(h) => h; Err(_) => base_codec::json_obj([]) }
+      match header_ci_opt(heads, "if-none-match") {
+        Some(inm) => match usage_etag_kept_get(key, db_sig, aux_sig) {
+          Some(tag) if readops_core::if_none_match_hit(Some(inm), tag) => {
+            ask.answer_headers(304, [("etag", tag)], "")
+            return Some(later_reply(owner.data))
+          }
+          _ => ()
+        }
+        None => ()
+      }
+    }
+    _ => ()
+  }
+  Some(op_later(owner, ask, lang, "usageRecap", fields, after=LaneAfter::Usage(false, own_str(extra), own_str(key), own_str(db_sig), own_str(aux_sig))))
 }
 
 fn default_resources_snapshot() -> base_codec::Json {
@@ -328,8 +414,9 @@ fn run_get_resources(w : World, stop : host_runtime::CancelToken, data : String,
     Some(h) if station_sys::os_name() != "win32" => {
       let ch : Channel[host_http::Reply] = Channel::new(1)
       h.want(host_http::Pending::waiting(ch))
-      match ch.recv_timeout(30000L) {
-        Ok(Some(r)) if r.status == 200 => match base_codec::json_parse(r.body) { Ok(j) => j; Err(_) => default_resources_snapshot() }
+      match host_runtime::wait_until(ch, stop, 30000L) {
+        Got(r) if r.status == 200 => match base_codec::json_parse(r.body) { Ok(j) => j; Err(_) => default_resources_snapshot() }
+        Stopped => { let r = stopping_refusal(false); ask.answer(r.status, "application/json", r.body); return }
         _ => default_resources_snapshot()
       }
     }
@@ -357,7 +444,7 @@ fn start_resources_sse(w : World, s : Scope, stop : host_runtime::CancelToken, d
           return
         }
       }
-      spawn(s, fn() -> Unit {
+      spawn(s, fn() -> Unit { host_upkeep::sessions_thread("resources_sse", fn() -> Unit {
         let hdrs : Array[(String, String)] = [
           ("content-type", "text/event-stream; charset=utf-8"),
           ("cache-control", "no-store"),
@@ -391,15 +478,15 @@ fn start_resources_sse(w : World, s : Scope, stop : host_runtime::CancelToken, d
         }
         h.unfollow(tok)
         if opened { let _ = ask.more("", true) }
-      })
+      }) })
     }
     _ => {
       let tok = ask.token()
       let gone_ch : Channel[Bool] = Channel::new(1)
-      let m = sse_cancels.lock()
-      m.set(tok, gone_ch)
-      sse_cancels.unlock()
-      spawn(s, fn() -> Unit {
+      sse_cancels.with_lock(fn(m) {
+        m.set(tok, gone_ch)
+      })
+      spawn(s, fn() -> Unit { host_upkeep::sessions_thread("resources_sse_once", fn() -> Unit {
         let hdrs : Array[(String, String)] = [
           ("content-type", "text/event-stream; charset=utf-8"),
           ("cache-control", "no-store"),
@@ -425,10 +512,10 @@ fn start_resources_sse(w : World, s : Scope, stop : host_runtime::CancelToken, d
         } else {
           ask.answer(rep.status, "application/json", rep.body)
         }
-        let m2 = sse_cancels.lock()
-        let _ = m2.remove(tok)
-        sse_cancels.unlock()
-      })
+        sse_cancels.with_lock(fn(m2) {
+          let _ = m2.remove(tok)
+        })
+      }) })
     }
   }
 }

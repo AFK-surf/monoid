@@ -1,0 +1,679 @@
+// Tests for PoolEgressProxy and zero-CDP X11PoolBrowser (mirrors station/test/pool-egress-proxy.test.ts and pool-x11-browser.test.ts).
+import "host_native"
+import "host_runtime"
+import "station_sys"
+
+test "pool egress proxy validates CONNECT authority, rejects private/rebinding DNS, and restricts plaintext to callbackPort" {
+  debug_assert(pool_egress_parse_connect("accounts.google.com:443") == Some(("accounts.google.com", 443)))
+  debug_assert(pool_egress_parse_connect("example.com.:8443") == Some(("example.com", 8443)))
+  debug_assert(pool_egress_parse_connect("93.184.216.34:443") == Some(("93.184.216.34", 443)))
+  debug_assert(pool_egress_parse_connect("[2606:2800:220:1:248:1893:25c8:1946]:443") == Some(("2606:2800:220:1:248:1893:25c8:1946", 443)))
+
+  for bad in [
+    "", "example.com:80", "example.com:22", "example.com:0", "example.com:70000",
+    "user:pass@example.com:443", "example.com/path:443", "localhost:443",
+    "sub.localhost:443", "printer.local:443", "svc.m1.internal:443",
+    "127.0.0.1:443", "10.77.0.2:443", "169.254.169.254:443", "172.16.0.1:443",
+    "192.168.1.1:443", "100.64.0.1:443", "0.0.0.1:443",
+    "[::1]:443", "[fd00::1]:443", "[fe80::1]:443", "[::ffff:127.0.0.1]:443", "[::ffff:10.77.0.2]:443",
+  ] {
+    debug_assert(pool_egress_parse_connect(bad).is_none(), "expected reject: " + bad)
+  }
+
+  // DNS rebinding to any private/loopback/link-local/ULA/IPv4-mapped IP must be rejected.
+  for rebind_ips in [
+    ["127.0.0.1"],
+    ["10.77.0.2"],
+    ["169.254.169.254"],
+    ["::1"],
+    ["fd00::1"],
+    ["::ffff:127.0.0.1"],
+    ["93.184.216.34", "10.77.0.2"],
+    [],
+  ] {
+    debug_assert(pool_egress_resolve_pinned("rebind.example", fn(_ : String) -> Result[Array[String], String] { Ok(rebind_ips) }).is_none())
+  }
+  debug_assert(pool_egress_resolve_pinned("auth.example", fn(_ : String) -> Result[Array[String], String] { Ok(["93.184.216.34"]) }) == Some(["93.184.216.34"]))
+
+  // Plaintext HTTP whitelist: exclusive callbackPort on localhost/127.0.0.1/[::1] only.
+  let cb = "http://localhost:7887/callback?error=access_denied&error_description=account_on_hold"
+  debug_assert(pool_egress_allowed_callback(cb, Some(7887)) == Some(cb))
+  debug_assert(pool_egress_allowed_callback("http://127.0.0.1:7887/done", Some(7887)).is_some())
+  debug_assert(pool_egress_allowed_callback("http://[::1]:7887/done", Some(7887)).is_some())
+  debug_assert(pool_egress_allowed_callback("http://localhost:7888/callback", Some(7887)).is_none())
+  debug_assert(pool_egress_allowed_callback("http://localhost:7887/callback", None).is_none())
+  debug_assert(pool_egress_allowed_callback("http://example.com:7887/callback", Some(7887)).is_none())
+  debug_assert(pool_egress_allowed_callback("https://localhost:7887/callback", Some(7887)).is_none())
+  debug_assert(pool_egress_allowed_callback("http://u:p@localhost:7887/callback", Some(7887)).is_none())
+
+  // Fetch Metadata gate: only Document navigations are allowed on plaintext loopback callbackPort.
+  debug_assert(pool_egress_is_document_nav(["GET " + cb + " HTTP/1.1", "Sec-Fetch-Dest: document", "Sec-Fetch-Mode: navigate"]))
+  debug_assert(pool_egress_is_document_nav(["GET " + cb + " HTTP/1.1", "sec-fetch-dest: Document"]))
+  debug_assert(!pool_egress_is_document_nav(["GET http://localhost:7887/favicon.ico HTTP/1.1", "Sec-Fetch-Dest: image", "Sec-Fetch-Mode: no-cors"]))
+  debug_assert(!pool_egress_is_document_nav(["GET http://localhost:7887/favicon.ico HTTP/1.1", "Host: localhost:7887"]))
+  debug_assert(!pool_egress_is_document_nav(["GET " + cb + " HTTP/1.1", "Sec-Fetch-Dest: document", "Sec-Fetch-Mode: cors"]))
+
+  // Sticky OAuth callback capture: /favicon.ico never overwrites a recorded error=/code= callback URL.
+  debug_assert(pool_callback_has_params(cb))
+  debug_assert(!pool_callback_has_params("http://localhost:7887/favicon.ico"))
+  let life = LoginPageLife::new()
+  life.note_asked(cb)
+  life.note_asked("http://localhost:7887/favicon.ico")
+  debug_assert(life.asked_url() == cb)
+
+  // Rewritten callback header strips Proxy-Connection and sets origin-form path + Connection: close.
+  let rewritten = pool_egress_rewrite_callback_head(
+    "GET",
+    cb,
+    "HTTP/1.1",
+    ["GET " + cb + " HTTP/1.1", "Host: localhost:7887", "Proxy-Connection: keep-alive"],
+  )
+  debug_assert(rewritten.starts_with("GET /callback?error=access_denied&error_description=account_on_hold HTTP/1.1\r\n"))
+  debug_assert(!rewritten.contains("Proxy-Connection"))
+  debug_assert(rewritten.contains("Connection: close\r\n"))
+}
+
+test "pool x11 browser backend selection, zero-CDP command lines, xauth framing, and size clamping" {
+  debug_assert(parse_pool_browser_backend("") == "auto")
+  debug_assert(parse_pool_browser_backend("auto") == "auto")
+  debug_assert(parse_pool_browser_backend("  X11 ") == "x11")
+  debug_assert(parse_pool_browser_backend("CDP") == "cdp")
+  debug_assert(parse_pool_browser_backend("bogus") == "auto")
+
+  debug_assert(resolve_pool_netns_helper(fn(_ : String) -> Option[String] { None }) == DEFAULT_POOL_NETNS_HELPER)
+  debug_assert(resolve_pool_netns_helper(fn(_ : String) -> Option[String] { Some(" /opt/pool-netns ") }) == "/opt/pool-netns")
+
+  let no_env = fn(_ : String) -> Option[String] { None }
+  let yes_exec = fn(_ : String) -> Bool { true }
+  let yes_sudo = fn() -> Bool { true }
+  let yes_tool = fn(_ : String) -> Bool { true }
+  let yes_dir = fn(_ : String) -> Bool { true }
+  let no_dir = fn(_ : String) -> Bool { false }
+
+  debug_assert(should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, yes_dir, Some(0)))
+  debug_assert(!should_use_x11_pool_browser_with("darwin", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, yes_dir, Some(0)))
+  debug_assert(!should_use_x11_pool_browser_with("win32", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, yes_dir, Some(0)))
+  debug_assert(!should_use_x11_pool_browser_with("linux", fn(_ : String) -> Option[String] { Some("cdp") }, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, yes_dir, Some(0)))
+  debug_assert(should_use_x11_pool_browser_with("darwin", fn(_ : String) -> Option[String] { Some("x11") }, 1000L, 1000L, "/usr/bin/microsoft-edge", fn(_ : String) -> Bool { false }, fn() -> Bool { false }, fn(_ : String) -> Bool { false }, no_dir, Some(2)))
+  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", fn(_ : String) -> Bool { false }, yes_sudo, yes_tool, yes_dir, Some(0)))
+  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, fn() -> Bool { false }, yes_tool, yes_dir, Some(0)))
+  // pool-netns strictly refuses --uid 0 / --gid 0; auto mode must fall back to CDP for root.
+  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 0L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, yes_dir, Some(0)))
+  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 0L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, yes_dir, Some(0)))
+  // Supported Chrome/Chromium binaries require their managed policy directory to exist; unsupported browsers fall back to CDP.
+  debug_assert(pool_browser_policy_dir("/usr/bin/google-chrome-stable") == Some("/etc/opt/chrome/policies/managed"))
+  debug_assert(pool_browser_policy_dir("/usr/bin/google-chrome") == Some("/etc/opt/chrome/policies/managed"))
+  debug_assert(pool_browser_policy_dir("/opt/google/chrome/chrome") == Some("/etc/opt/chrome/policies/managed"))
+  debug_assert(pool_browser_policy_dir("/usr/bin/chromium") == Some("/etc/chromium/policies/managed"))
+  debug_assert(pool_browser_policy_dir("/usr/bin/chromium-browser") == Some("/etc/chromium/policies/managed"))
+  debug_assert(pool_browser_policy_dir("/usr/bin/microsoft-edge") == None)
+  debug_assert(pool_browser_policy_dir("") == None)
+  debug_assert(should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/google-chrome-stable", yes_exec, yes_sudo, yes_tool, fn(p : String) -> Bool { p == "/etc/opt/chrome/policies/managed" }, Some(0)))
+  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/google-chrome-stable", yes_exec, yes_sudo, yes_tool, no_dir, Some(0)))
+  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/google-chrome-stable", yes_exec, yes_sudo, yes_tool, fn(p : String) -> Bool { p == "/etc/chromium/policies/managed" }, Some(0)))
+  debug_assert(should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, fn(p : String) -> Bool { p == "/etc/chromium/policies/managed" }, Some(0)))
+  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, no_dir, Some(0)))
+  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, fn(p : String) -> Bool { p == "/etc/opt/chrome/policies/managed" }, Some(0)))
+  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/microsoft-edge", yes_exec, yes_sudo, yes_tool, yes_dir, Some(0)))
+  for missing in ["Xvfb", "openbox", "ffmpeg", "xdotool", "xclip"] {
+    debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, fn(t : String) -> Bool { t != missing }, yes_dir, Some(0)), "missing " + missing)
+  }
+  // Legacy passkeys present or unreadable must safely fall back to CDP.
+  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, yes_dir, Some(1)))
+  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, yes_dir, None))
+
+  // Zero-CDP command line invariants.
+  let profile = "/home/monoid/acct/.stillfail-browser-profile"
+  let initial_url = "https://accounts.google.com/o/oauth2/v2/auth?client_id=test"
+  let (prog, argv) = x11_pool_launch_args("/usr/lib/monoid/pool-netns", 1000L, 1000L, "/tmp/run/egress.sock", "/usr/bin/chromium", profile, initial_url, ":100", "/tmp/run/xauth", home="/home/monoid", lang="en_US.UTF-8")
+  debug_assert(prog == "sudo")
+  debug_assert(argv[0] == "-n" && argv[1] == "/usr/lib/monoid/pool-netns" && argv[6] == "--proxy-sock" && argv[7] == "/tmp/run/egress.sock" && argv[8] == "--watch-stdin")
+  debug_assert(argv[9] == "--env" && argv[10] == "DISPLAY=:100" && argv[11] == "--env" && argv[12] == "XAUTHORITY=/tmp/run/xauth")
+  debug_assert(argv[13] == "--env" && argv[14] == "HOME=/home/monoid" && argv[15] == "--env" && argv[16] == "LANG=en_US.UTF-8")
+  debug_assert(argv[17] == "--" && argv[18] == "/usr/bin/chromium")
+  debug_assert(argv.contains("--user-data-dir=" + profile))
+  debug_assert(argv.contains("--proxy-server=@POOL_PROXY_URL@"))
+  debug_assert(argv.contains("--proxy-bypass-list=<-loopback>"))
+  debug_assert(argv.contains("--window-position=0,0"))
+  debug_assert(argv.contains("--window-size=1280,900"))
+  debug_assert(argv[argv.length() - 1] == initial_url)
+  for a in argv {
+    debug_assert(!a.contains("--remote-debugging-port"), "must never pass --remote-debugging-port")
+    debug_assert(!a.contains("--remote-debugging-pipe"), "must never pass --remote-debugging-pipe")
+    debug_assert(!a.contains("--enable-automation"), "must never pass --enable-automation")
+  }
+
+  let (op_prog, op_argv) = x11_pool_open_tab_args("/usr/lib/monoid/pool-netns", 1000L, 1000L, "/usr/bin/chromium", profile, "https://mail.example.com/magic", ":100", "/tmp/run/xauth", home="/home/monoid", lang="en_US.UTF-8")
+  debug_assert(op_prog == "sudo" && op_argv.contains("--no-policy") && !op_argv.contains("--proxy-sock"))
+  debug_assert(op_argv.contains("DISPLAY=:100") && op_argv.contains("XAUTHORITY=/tmp/run/xauth") && op_argv.contains("HOME=/home/monoid") && op_argv.contains("LANG=en_US.UTF-8"))
+  for a in op_argv {
+    debug_assert(!a.contains("--remote-debugging-port"), "openTab must never pass --remote-debugging-port")
+  }
+
+  // Xauth framing and size clamping.
+  let cookie = Bytes::new(16)
+  cookie[0] = 171.to_byte()
+  cookie[15] = 205.to_byte()
+  let xauth = x11_pool_build_xauth("pool-host", 107, cookie)
+  debug_assert((xauth[0].to_int() & 255) == 1 && (xauth[1].to_int() & 255) == 0)
+  debug_assert(xauth.to_string().contains("MIT-MAGIC-COOKIE-1"))
+  debug_assert(x11_pool_clamp_size(1281, 901) == (1280, 900))
+  debug_assert(x11_pool_clamp_size(4000, 3000) == (1280, 900))
+  debug_assert(x11_pool_clamp_size(1100, 700) == (994, 700))
+  debug_assert(x11_pool_clamp_size(900, 900) == (900, 632))
+  debug_assert(x11_pool_clamp_size(100, 100) == (360, 252))
+}
+
+test "x11_pool_sanitize_screen_env strips Wayland vars, native input translates ops, and bounded drain prevents frame starvation" (w : World) {
+  station_sys::set_world(w)
+  let base : Map[String, String] = Map::new()
+  base.set("PATH", "/usr/bin")
+  base.set("XDG_SESSION_TYPE", "wayland")
+  base.set("WAYLAND_DISPLAY", "wayland-0")
+  base.set("DISPLAY", ":0")
+  base.set("XAUTHORITY", "/old/xauth")
+  let clean = x11_pool_sanitize_screen_env(base, ":105", "/tmp/run/xauth")
+  debug_assert(clean.get("DISPLAY") == Some(":105"), "DISPLAY must point to isolated Xvfb")
+  debug_assert(clean.get("XAUTHORITY") == Some("/tmp/run/xauth"), "XAUTHORITY must point to pool xauth")
+  debug_assert(clean.get("XDG_SESSION_TYPE").is_none(), "XDG_SESSION_TYPE must be stripped")
+  debug_assert(clean.get("WAYLAND_DISPLAY").is_none(), "WAYLAND_DISPLAY must be stripped")
+  debug_assert(clean.get("PATH") == Some("/usr/bin"), "PATH preserved")
+
+  // Cursor shape sanitization for OUT_CURSOR forwarding.
+  debug_assert(cursor_css("pointer") == "pointer")
+  debug_assert(cursor_css("text") == "text")
+  debug_assert(cursor_css("not-allowed") == "not-allowed")
+  debug_assert(cursor_css("custom:0123456789abcdef") == "default")
+  debug_assert(cursor_css("") == "default")
+
+  // Direct Bytes wire framing via blit_to preserves exact header and payload bytes without intermediate jpg.to_string().
+  let jpg = Bytes::new(4)
+  jpg[0] = 255.to_byte()
+  jpg[1] = 216.to_byte()
+  jpg[2] = 171.to_byte()
+  jpg[3] = 217.to_byte()
+  let wire = x11_pool_bytes_frame(2, jpg).unwrap_or("")
+  let wb = wire.to_bytes()
+  debug_assert(wb.length() == 9 && (wb[0].to_int() & 255) == 2 && (wb[4].to_int() & 255) == 4)
+  debug_assert((wb[5].to_int() & 255) == 255 && (wb[6].to_int() & 255) == 216 && (wb[7].to_int() & 255) == 171 && (wb[8].to_int() & 255) == 217)
+
+  // Generation-guarded X11PoolCapState rejects stale-gen writes and persists Ready/Fallback state without dropping.
+  let cap = X11PoolCapState::new()
+  let g1 = cap.bump_gen()
+  debug_assert(g1 == 1)
+  debug_assert(cap.set_ready(g1) && cap.ready)
+  debug_assert(cap.set_cursor(g1, "pointer") && cap.cursor == Some("pointer"))
+  let avcc_empty = Bytes::new(0)
+  debug_assert(cap.set_config(g1, 1280, 900, avcc_empty))
+  match cap.latest_config {
+    Some(c) => debug_assert(c.width == 1280 && c.height == 900 && c.avcc.length() == 0 && c.seq == 1)
+    None => panic("expected config")
+  }
+  debug_assert(cap.set_frame(g1, true, jpg) && cap.frame.is_some())
+  debug_assert(cap.set_fallback(g1) && cap.fallback)
+  let g2 = cap.bump_gen()
+  debug_assert(g2 == 2 && !cap.ready && !cap.fallback && cap.frame.is_none() && cap.cursor.is_none() && cap.latest_config.is_none())
+  // Stale generation writes must be ignored completely.
+  debug_assert(!cap.set_ready(g1) && !cap.ready)
+  debug_assert(!cap.set_fallback(g1) && !cap.fallback)
+  debug_assert(!cap.set_frame(g1, true, jpg) && cap.frame.is_none())
+  debug_assert(!cap.set_cursor(g1, "text") && cap.cursor.is_none())
+  debug_assert(!cap.set_config(g1, 640, 480, avcc_empty) && cap.latest_config.is_none())
+  // Current generation writes succeed.
+  debug_assert(cap.set_ready(g2) && cap.ready)
+  debug_assert(cap.set_fallback(g2) && cap.fallback)
+
+  // X11PoolNativeInput translates pointer/key/text and releases held buttons/keys.
+  let st = X11PoolNativeInput::new()
+  let mv = st.ops(base_codec::json_obj([input_word("t", "pointer"), input_word("kind", "move"), ("x", base_codec::json_num(0.25)), ("y", base_codec::json_num(0.75)), input_int("buttons", 0)]))
+  debug_assert(mv.length() == 1 && tab_string(mv[0], "op") == "mouse" && tab_string(mv[0], "type") == "move")
+  let dn = st.ops(base_codec::json_obj([input_word("t", "pointer"), input_word("kind", "down"), ("x", base_codec::json_num(0.25)), ("y", base_codec::json_num(0.75)), input_int("buttons", 1)]))
+  debug_assert(dn.length() == 1 && tab_string(dn[0], "type") == "down" && station_common::json_int_field(dn[0], "button") == Some(0))
+  let rel = st.release()
+  debug_assert(rel.length() == 1 && tab_string(rel[0], "type") == "up" && station_common::json_int_field(rel[0], "button") == Some(0))
+
+  // Bounded command drain + coalescing: 20 rapid moves + 1 ack drain in one bounded batch and coalesce to 1 move + 1 ack.
+  let box_opened : Result[host_runtime::Mailbox[PoolBrowserCommand], String] = host_runtime::Mailbox::new(64)
+  let box = match box_opened { Ok(b) => b; Err(e) => panic(e) }
+  for i in 0..<20 {
+    let raw = "{\"t\":\"pointer\",\"kind\":\"move\",\"x\":0." + (i + 10).to_string() + ",\"y\":0.5,\"buttons\":0}"
+    debug_assert(box.try_send(PoolBrowserCommand::Input(1, 16, raw)))
+  }
+  debug_assert(box.try_send(PoolBrowserCommand::Input(1, 17, "")))
+  let drained = x11_pool_drain_commands(box, 32)
+  debug_assert(drained.length() == 2, "20 rapid moves + 1 ack must coalesce to 2 commands")
+  match drained[0] {
+    PoolBrowserCommand::Input(1, 16, raw) => debug_assert(raw.contains("0.29"), "must keep latest move: " + raw)
+    _ => panic("expected coalesced move first")
+  }
+  match drained[1] {
+    PoolBrowserCommand::Input(1, 17, "") => ()
+    _ => panic("expected ack second")
+  }
+  // Native Nav packets join atomically into one packet; literal Paste with CRLF/Tab/BS routes via InputOp::Paste (never InputOp::Text).
+  let nav_in = X11PoolNativeInput::new()
+  let back_pkts = x11_pool_native_nav_packets(nav_in, "back")
+  debug_assert(back_pkts.length() == 4, "Alt+Left produces 4 evdev key ops (Alt down, Left down, Alt up, Left up)")
+  debug_assert(back_pkts[0].contains("\"evdev\":56") && back_pkts[0].contains("\"down\":true"))
+  debug_assert(back_pkts[1].contains("\"evdev\":105") && back_pkts[1].contains("\"down\":true"))
+  debug_assert(back_pkts[2].contains("\"evdev\":56") && back_pkts[2].contains("\"down\":false"))
+  debug_assert(back_pkts[3].contains("\"evdev\":105") && back_pkts[3].contains("\"down\":false"))
+  let back_wire = x11_pool_join_packets(back_pkts)
+  debug_assert(back_wire.length() == back_pkts[0].length() + back_pkts[1].length() + back_pkts[2].length() + back_pkts[3].length())
+  let fwd_pkts = x11_pool_native_nav_packets(nav_in, "forward")
+  debug_assert(fwd_pkts.length() == 4 && fwd_pkts[0].contains("\"evdev\":56") && fwd_pkts[1].contains("\"evdev\":106"))
+  let rel_pkts = x11_pool_native_nav_packets(nav_in, "reload")
+  debug_assert(rel_pkts.length() == 4 && rel_pkts[0].contains("\"evdev\":29") && rel_pkts[1].contains("\"evdev\":19"))
+
+  // ICCCM Paste packet, X11PoolCapState::mark_paste gen isolation, and uncertain-completion skip guard.
+  let paste_pkt = x11_pool_paste_packet(42L, "a\r\nb\tc\x08")
+  debug_assert(paste_pkt.code_unit_at(0) == 3 && paste_pkt.contains("\"op\":\"paste\"") && paste_pkt.contains("\"id\":42") && !paste_pkt.contains("\"op\":\"text\""))
+  let cs : Mutex[X11PoolCapState] = Mutex::new(X11PoolCapState::new())
+  let g_live = cs.with_lock(fn(st) { st.bump_gen() })
+  debug_assert(cs.with_lock(fn(st) { st.mark_paste(g_live, 5L, true) }))
+  debug_assert(!cs.with_lock(fn(st) { st.mark_paste(g_live - 1, 99L, false) }), "stale gen mark_paste must be rejected")
+  debug_assert(cs.with_lock(fn(st) { st.paste_id == 5L && st.paste_ok }))
+  debug_assert(cs.with_lock(fn(st) { st.mark_paste(g_live, 6L, false) }))
+  debug_assert(cs.with_lock(fn(st) { st.paste_id == 6L && !st.paste_ok }))
+  debug_assert(!x11_pool_should_skip_paste(100L, 0L))
+  debug_assert(x11_pool_should_skip_paste(100L, 200L), "queued paste enqueued before uncertain timeout must be skipped")
+  debug_assert(!x11_pool_should_skip_paste(201L, 200L), "new paste after uncertain timeout proceeds")
+
+  // 3-state x11_pool_send_native_op distinguishes healthy Sent, helper fault Fallback, and true saturation Full.
+  let wb_opened : Result[host_runtime::Mailbox[X11PoolWriteOp], String] = host_runtime::Mailbox::new(2)
+  let wb = match wb_opened { Ok(b) => b; Err(e) => panic(e) }
+  debug_assert(x11_pool_send_native_op(wb, cs, X11PoolWriteOp::Packet(back_wire), false) is X11PoolWriteRes::Sent)
+  debug_assert(x11_pool_send_native_op(wb, cs, X11PoolWriteOp::Paste("a\r\nb\tc\x08", 100L), false) is X11PoolWriteRes::Sent)
+  // Mailbox is full (2/2) with fallback == false: hover move -> Sent (dropped safely), non-hover -> Full (fail closed).
+  debug_assert(x11_pool_send_native_op(wb, cs, X11PoolWriteOp::Packet("hover-move"), true) is X11PoolWriteRes::Sent, "overflow hover move must return Sent")
+  debug_assert(x11_pool_send_native_op(wb, cs, X11PoolWriteOp::Packet("drag-move"), false) is X11PoolWriteRes::Full, "overflow drag move must return Full")
+  // When helper has faulted (cap_state.fallback == true and wb.stop()), must return Fallback rather than Full!
+  let _ = cs.with_lock(fn(st) { st.set_fallback(g_live) })
+  wb.stop()
+  debug_assert(x11_pool_send_native_op(wb, cs, X11PoolWriteOp::Packet("after-fault"), false) is X11PoolWriteRes::Fallback, "faulted helper must return Fallback, not Full")
+  wb.release(w)
+
+  // Outbound clipboard polling must stay suppressed while any native paste is in flight (Paste A, Paste B, KeyDown).
+  let cs_paste = Mutex::new(X11PoolCapState::new())
+  let gp1 = cs_paste.with_lock(fn(st) { st.bump_gen() })
+  let wb_p_res : Result[host_runtime::Mailbox[X11PoolWriteOp], String] = host_runtime::Mailbox::new(8)
+  let wb_p = match wb_p_res { Ok(b) => b; Err(_) => panic("wb_p") }
+  debug_assert(x11_pool_clipboard_poll_allowed(cs_paste, true), "poll allowed with 0 in-flight pastes")
+  debug_assert(x11_pool_send_native_op(wb_p, cs_paste, X11PoolWriteOp::Paste("A", 100L), false) is X11PoolWriteRes::Sent, "Paste A enqueued")
+  debug_assert(x11_pool_send_native_op(wb_p, cs_paste, X11PoolWriteOp::Paste("B", 101L), false) is X11PoolWriteRes::Sent, "Paste B enqueued")
+  debug_assert(x11_pool_send_native_op(wb_p, cs_paste, X11PoolWriteOp::Packet("key-down"), false) is X11PoolWriteRes::Sent, "KeyDown enqueued")
+  debug_assert(cs_paste.with_lock(fn(st) { st.pastes_inflight }) == 2, "2 pastes in flight")
+  debug_assert(!x11_pool_clipboard_poll_allowed(cs_paste, true), "outbound clipboard poll suppressed while 2 pastes in flight")
+  debug_assert(x11_pool_clipboard_poll_allowed(cs_paste, false), "poll allowed when native is inactive")
+  cs_paste.with_lock(fn(st) { st.finish_paste(gp1 - 1) })
+  debug_assert(cs_paste.with_lock(fn(st) { st.pastes_inflight }) == 2, "stale gen finish_paste ignored")
+  cs_paste.with_lock(fn(st) { st.finish_paste(gp1) })
+  debug_assert(cs_paste.with_lock(fn(st) { st.pastes_inflight }) == 1, "1 paste remains after Paste A finishes")
+  debug_assert(!x11_pool_clipboard_poll_allowed(cs_paste, true), "poll still suppressed while Paste B in flight")
+  cs_paste.with_lock(fn(st) { st.finish_paste(gp1) })
+  debug_assert(cs_paste.with_lock(fn(st) { st.pastes_inflight }) == 0, "0 pastes remain after Paste B finishes")
+  debug_assert(x11_pool_clipboard_poll_allowed(cs_paste, true), "poll re-enabled after all pastes finish")
+  debug_assert(x11_pool_send_native_op(wb_p, cs_paste, X11PoolWriteOp::Paste("C", 102L), false) is X11PoolWriteRes::Sent, "Paste C enqueued")
+  let _ = cs_paste.with_lock(fn(st) { st.bump_gen() })
+  debug_assert(cs_paste.with_lock(fn(st) { st.pastes_inflight }) == 0, "bump_gen resets pastes_inflight")
+  wb_p.stop()
+  wb_p.release(w)
+
+  // File-based xclip cleans up its temp file even when xclip binary is missing on PATH.
+  let empty_env : Map[String, String] = Map::new()
+  empty_env.set("PATH", "/nonexistent-xclip-dir")
+  let tmp_dir = "/tmp/sf-xclip-test-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(tmp_dir), "tmp dir creation must succeed")
+  let stop_x = host_runtime::CancelToken::new()
+  let res_x = x11_pool_run_xclip_set(w, stop_x, empty_env, tmp_dir, "paste-fb-g1-1", "literal\r\n\ttext")
+  debug_assert(res_x.is_err(), "missing xclip must return Err")
+  debug_assert(!fs_exists(w, tmp_dir + "/paste-fb-g1-1"), "temp paste file must be removed on spawn error")
+  let _ = fs_remove(w, tmp_dir)
+
+  box.stop()
+  box.release(w)
+}
+
+test "pool x11 browser h264 negotiation, pre-IDR delta drop, oversized IN_RATE+IN_KEYFRAME recovery, fail-open JPEG fallback, and codec switch" {
+  // 1. Startup JSON line: default JPEG (fps=15, no bitrate) vs H.264 (fps=60, bitrate=2000000).
+  let jpeg_req = x11_pool_screen_start_json(false, 1280, 900)
+  debug_assert(jpeg_req.ends_with("\n"))
+  let jpeg_doc = match base_codec::json_parse(jpeg_req.trim()) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(tab_string(jpeg_doc, "codec") == "jpeg")
+  debug_assert(station_common::json_int_field(jpeg_doc, "fps") == Some(15))
+  debug_assert(base_codec::json_get(jpeg_doc, "bitrate").is_none())
+
+  let h264_req = x11_pool_screen_start_json(true, 1280, 900)
+  debug_assert(h264_req.ends_with("\n"))
+  let h264_doc = match base_codec::json_parse(h264_req.trim()) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(tab_string(h264_doc, "codec") == "h264")
+  debug_assert(station_common::json_int_field(h264_doc, "maxWidth") == Some(1280))
+  debug_assert(station_common::json_int_field(h264_doc, "maxHeight") == Some(900))
+  debug_assert(station_common::json_int_field(h264_doc, "fps") == Some(60))
+  debug_assert(station_common::json_int_field(h264_doc, "bitrate") == Some(2000000))
+
+  // 2. An H.264 viewer's gate; a JPEG one never asks for a slower rate.
+  let gate = X11PoolH264Gate::new()
+  gate.reset_for_viewer(false)
+  gate.on_capture_started(false)
+  debug_assert(gate.on_oversized_frame().is_none(), "JPEG mode does not trigger H.264 IN_RATE")
+  gate.reset_for_viewer(true)
+  gate.on_capture_started(true)
+  gate.mark_config_sent()
+
+  // Verify 9-byte [key:u8][ts_us:u64be] header is preserved for H.264 and stripped for JPEG,
+  // and that POOL_BROWSER_OUT - 4 AVCC bytes + 9-byte header exceeds POOL_BROWSER_OUT.
+  let out_frame = Bytes::new(11)
+  out_frame[0] = 1.to_byte()
+  out_frame[7] = 0x07.to_byte()
+  out_frame[8] = 0xd0.to_byte()
+  out_frame[9] = 0x65.to_byte()
+  out_frame[10] = 0x88.to_byte()
+  let h264_wire = x11_pool_native_frame_bytes(true, out_frame)
+  debug_assert(h264_wire.length() == 11 && (h264_wire[0].to_int() & 255) == 1 && (h264_wire[7].to_int() & 255) == 0x07 && (h264_wire[8].to_int() & 255) == 0xd0 && (h264_wire[9].to_int() & 255) == 0x65 && (h264_wire[10].to_int() & 255) == 0x88)
+  let jpeg_wire = x11_pool_native_frame_bytes(false, out_frame)
+  debug_assert(jpeg_wire.length() == 2 && (jpeg_wire[0].to_int() & 255) == 0x65 && (jpeg_wire[1].to_int() & 255) == 0x88)
+  let boundary_payload = Bytes::new(9 + POOL_BROWSER_OUT - 4)
+  let boundary_h264 = x11_pool_native_frame_bytes(true, boundary_payload)
+  debug_assert(boundary_h264.length() == POOL_BROWSER_OUT + 5 && boundary_h264.length() > POOL_BROWSER_OUT, "boundary AVCC + 9-byte header must trigger oversized check")
+  debug_assert(x11_pool_bytes_frame(2, boundary_h264).is_err(), "oversized boundary frame must be rejected by wire bound")
+
+  // 4. Oversized H.264 frame triggers IN_RATE (0.7x, floor 400_000) + IN_KEYFRAME and awaits next IDR.
+  let (bps1, pkt1) = match gate.on_oversized_frame() { Some(r) => r; None => panic("expected H.264 rate recovery") }
+  debug_assert(bps1 == 1400000, "expected 1400000, got " + bps1.to_string())
+  // Verify exact IN_RATE (kind=7, len=4, u32be=1400000) + IN_KEYFRAME (kind=2, len=0) wire bytes.
+  let p1 = pkt1.to_bytes()
+  debug_assert(p1.length() == 14)
+  debug_assert((p1[0].to_int() & 255) == 7 && screen_u32(p1, 1) == 4L && screen_u32(p1, 5) == 1400000L)
+  debug_assert((p1[9].to_int() & 255) == 2 && screen_u32(p1, 10) == 0L)
+
+  // Repeated reductions clamp at 400_000 bps floor.
+  let mut floor_bps = bps1
+  for _ in 0..<8 {
+    if let Some((b, _)) = gate.on_oversized_frame() { floor_bps = b }
+  }
+  debug_assert(floor_bps == 400000, "bitrate must clamp at 400000 floor")
+
+}
+
+test "pool x11 browser atomic config+IDR, full-mailbox config retry (H.264 & JPEG fallback), repeated resize with rounded encoded dims, and AVCC validation" (w : World) {
+  let make_avcc_frame = fn(is_key : Bool, nalu0 : Int, nalu1 : Int) -> Bytes {
+    let b = Bytes::new(15)
+    b[0] = (if is_key { 1 } else { 0 }).to_byte()
+    b[8] = 10.to_byte()
+    // 4-byte BE length = 2
+    b[12] = 2.to_byte()
+    b[13] = nalu0.to_byte()
+    b[14] = nalu1.to_byte()
+    b
+  }
+  let avcc = Bytes::new(6)
+  avcc[0] = 1.to_byte()
+  avcc[1] = 66.to_byte()
+  avcc[2] = 192.to_byte()
+  avcc[3] = 31.to_byte()
+  avcc[4] = 255.to_byte()
+  avcc[5] = 225.to_byte()
+
+  // (a) Helper publishes config + IDR atomically between main-loop polls:
+  //     Kind.config MUST be delivered before IDR and the IDR MUST NOT be dropped.
+  let cap_state : Mutex[X11PoolCapState] = Mutex::new(X11PoolCapState::new())
+  let gen = cap_state.with_lock(fn(st) { st.bump_gen() })
+  let gate = X11PoolH264Gate::new()
+  gate.reset_for_viewer(true, w=1280, h=900)
+  gate.on_capture_started(true)
+
+  // Poll 1: nothing published yet.
+  let mut cfg0 : Option[X11PoolCapConfig] = None
+  let mut fr0 : Option[X11PoolCapFrame] = None
+  cap_state.with_lock(fn(st) { cfg0 = st.latest_config; fr0 = st.frame })
+  debug_assert(gate.prepare_config(cfg0, 1.0).is_none() && fr0.is_none())
+
+  // Between polls, helper publishes OUT_CONFIG + IDR atomically into cap_state.
+  let idr1 = make_avcc_frame(true, 0x65, 0x01)
+  debug_assert(cap_state.with_lock(fn(st) {
+    let ok1 = st.set_config(gen, 1280, 900, avcc)
+    let ok2 = st.set_frame(gen, true, idr1)
+    ok1 && ok2
+  }))
+
+  let out_res : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(2)
+  let out = match out_res { Ok(b) => b; Err(e) => panic(e) }
+  let try_send_cfg = fn(cfg_json : String) -> Bool {
+    match pool_browser_frame(1, cfg_json) {
+      Ok(wire) => out.try_send(wire)
+      Err(_) => false
+    }
+  }
+
+  let mut cfg1 : Option[X11PoolCapConfig] = None
+  let mut fr1 : Option[X11PoolCapFrame] = None
+  cap_state.with_lock(fn(st) { cfg1 = st.latest_config; fr1 = st.frame })
+  let (seq1, cfg_json1) = match gate.prepare_config(cfg1, 1.0) { Some(x) => x; None => panic("expected h264 config") }
+  debug_assert(try_send_cfg(cfg_json1), "config send succeeds into open mailbox")
+  gate.mark_config_sent(seq=seq1)
+  let got_fr1 = match fr1 { Some(f) => f; None => panic("expected IDR") }
+  debug_assert(gate.can_consume_frame(got_fr1), "IDR matches delivered config_seq")
+  debug_assert(gate.decide_frame(got_fr1) is X11PoolFrameAction::Send, "IDR must be sent immediately after config")
+  let wire_idr1 = match x11_pool_bytes_frame(2, got_fr1.data) { Ok(b) => b; Err(e) => panic(e) }
+  debug_assert(out.try_send(wire_idr1))
+  // Verify wire order: Kind.config (kind=1) strictly precedes Kind.frame (kind=2).
+  let pkt_a = match out.receive() { Some(b) => b.to_bytes(); None => panic("expected config wire") }
+  let pkt_b = match out.receive() { Some(b) => b.to_bytes(); None => panic("expected IDR wire") }
+  debug_assert((pkt_a[0].to_int() & 255) == 1, "first wire packet must be Kind.config")
+  debug_assert((pkt_b[0].to_int() & 255) == 2, "second wire packet must be Kind.frame (IDR)")
+  out.stop()
+  out.release(w)
+
+  // (b) Full mailbox rejects Kind.config (both H.264 and JPEG fallback):
+  //     config is retained and retried once space opens, and associated IDR is preserved.
+  let small_res : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(1)
+  let small = match small_res { Ok(b) => b; Err(e) => panic(e) }
+  debug_assert(small.try_send("busy"), "fill 1-slot mailbox to simulate backpressure")
+  let try_send_small = fn(cfg_json : String) -> Bool {
+    match pool_browser_frame(1, cfg_json) {
+      Ok(wire) => small.try_send(wire)
+      Err(_) => false
+    }
+  }
+  let cap2 : Mutex[X11PoolCapState] = Mutex::new(X11PoolCapState::new())
+  let gen2 = cap2.with_lock(fn(st) { st.bump_gen() })
+  let gate2 = X11PoolH264Gate::new()
+  gate2.reset_for_viewer(true, w=1280, h=900)
+  gate2.on_capture_started(true)
+  let idr2 = make_avcc_frame(true, 0x65, 0x02)
+  let _ = cap2.with_lock(fn(st) {
+    let _ = st.set_config(gen2, 1280, 900, avcc)
+    st.set_frame(gen2, true, idr2)
+  })
+  // Attempt 1 while mailbox is full: config send fails, frame stays unconsumed in cap2!
+  let mut c2a : Option[X11PoolCapConfig] = None
+  let mut f2a : Option[X11PoolCapFrame] = None
+  cap2.with_lock(fn(st) { c2a = st.latest_config; f2a = st.frame })
+  let (seq2a, json2a) = match gate2.prepare_config(c2a, 1.0) { Some(x) => x; None => panic("expected config") }
+  debug_assert(!try_send_small(json2a), "full mailbox rejects Kind.config")
+  debug_assert(!gate2.config_sent, "config_sent remains false on try_send failure")
+  let fr2a = match f2a { Some(f) => f; None => panic("expected frame") }
+  debug_assert(!gate2.can_consume_frame(fr2a), "IDR must remain buffered in cap_state while config is unsent")
+  // Drain the 1-slot mailbox and retry: config now succeeds and preserved IDR is sent!
+  debug_assert(small.receive().is_some())
+  let mut c2b : Option[X11PoolCapConfig] = None
+  let mut f2b : Option[X11PoolCapFrame] = None
+  cap2.with_lock(fn(st) { c2b = st.latest_config; f2b = st.frame })
+  let (seq2b, json2b) = match gate2.prepare_config(c2b, 1.0) { Some(x) => x; None => panic("expected retried config") }
+  debug_assert(seq2b == seq2a && try_send_small(json2b), "retried H.264 config succeeds")
+  gate2.mark_config_sent(seq=seq2b)
+  let fr2b = match f2b { Some(f) => f; None => panic("expected preserved IDR") }
+  debug_assert(gate2.decide_frame(fr2b) is X11PoolFrameAction::Send, "preserved IDR sends after retried config")
+
+  // JPEG fallback switch under full mailbox: pending_jpeg_config is retained and retried once space opens.
+  gate2.on_fallback_jpeg(w=1280, h=900)
+  let (_, fb_json1) = match gate2.prepare_config(None, 1.0) { Some(x) => x; None => panic("expected pending jpeg config") }
+  debug_assert(fb_json1.contains("\"codec\":\"jpeg\""))
+  // Mailbox currently still holds the H.264 config packet (1/1 full): JPEG fallback config is rejected and retained!
+  debug_assert(!try_send_small(fb_json1), "full mailbox rejects JPEG fallback config")
+  let dummy_jpeg = X11PoolCapFrame::{ key: true, data: Bytes::new(4), config_seq: 0 }
+  debug_assert(!gate2.can_consume_frame(dummy_jpeg), "JPEG frames wait while pending_jpeg_config is unsent")
+  debug_assert(small.receive().is_some(), "drain mailbox")
+  let (fb_seq2, fb_json2) = match gate2.prepare_config(None, 1.0) { Some(x) => x; None => panic("expected retried jpeg config") }
+  debug_assert(try_send_small(fb_json2), "retried JPEG fallback config succeeds")
+  gate2.mark_config_sent(seq=fb_seq2)
+  debug_assert(gate2.prepare_config(None, 1.0).is_none(), "pending_jpeg_config cleared after send")
+  debug_assert(gate2.decide_frame(dummy_jpeg) is X11PoolFrameAction::Send, "JPEG frames resume after fallback config sent")
+  small.stop()
+  small.release(w)
+
+  // (c) Repeated Resize(1000, 800) when helper encodes even-aligned 998x702:
+  //     must NOT re-trigger resize or stall waiting for IDR; delta frames keep flowing.
+  let r_gate = X11PoolH264Gate::new()
+  r_gate.reset_for_viewer(true, w=1280, h=900)
+  r_gate.on_capture_started(true)
+  let (rw1, rh1, rpkt1) = match r_gate.maybe_resize(1000, 800) { Some(x) => x; None => panic("first resize must apply") }
+  debug_assert(rw1 == 1000 && rh1 == 702, "clamped requested bounds 1000x702")
+  let rpkt1_bytes = match rpkt1 { Some(s) => s.to_bytes(); None => panic("expected IN_BOUNDS + IN_KEYFRAME") }
+  // Must contain IN_BOUNDS (kind=8) followed by IN_KEYFRAME (kind=2, len=0).
+  debug_assert((rpkt1_bytes[0].to_int() & 255) == 8)
+  let bounds_len = screen_u32(rpkt1_bytes, 1).to_int()
+  debug_assert(rpkt1_bytes.length() == 5 + bounds_len + 5)
+  debug_assert((rpkt1_bytes[5 + bounds_len].to_int() & 255) == 2 && screen_u32(rpkt1_bytes, 5 + bounds_len + 1) == 0L)
+  // Helper responds with encoded 998x702 OUT_CONFIG + IDR.
+  let cfg_998 = Some(X11PoolCapConfig::{ seq: 1, width: 998, height: 702, avcc })
+  let (rseq, rcfg_json) = match r_gate.prepare_config(cfg_998, 1.0) { Some(x) => x; None => panic("expected 998x702 config") }
+  debug_assert(rcfg_json.contains("\"width\":998") && rcfg_json.contains("\"height\":702"))
+  r_gate.mark_config_sent(seq=rseq)
+  let r_idr = X11PoolCapFrame::{ key: true, data: make_avcc_frame(true, 0x65, 0x10), config_seq: 1 }
+  debug_assert(r_gate.decide_frame(r_idr) is X11PoolFrameAction::Send)
+  // Second identical Resize(1000, 800): compares against requested_bounds (1000x702), NOT encoded (998x702) -> no-op!
+  debug_assert(r_gate.maybe_resize(1000, 800).is_none(), "repeated Resize(1000,800) must be a no-op")
+  let r_delta = X11PoolCapFrame::{ key: false, data: make_avcc_frame(false, 0x41, 0x11), config_seq: 1 }
+  debug_assert(r_gate.decide_frame(r_delta) is X11PoolFrameAction::Send, "delta frames must keep flowing without freeze")
+
+  // (d) AVCC NALU framing validation: reject empty, truncated, 0-length, and out-of-bounds NALU lengths.
+  debug_assert(x11_pool_valid_avcc(make_avcc_frame(true, 0x65, 0x01), 9), "valid 1-NALU AVCC accepted")
+  debug_assert(!x11_pool_valid_avcc(Bytes::new(9), 9), "empty AVCC (payload len == 9) rejected")
+  let trunc_len = Bytes::new(11)
+  debug_assert(!x11_pool_valid_avcc(trunc_len, 9), "truncated 2-byte NALU length rejected")
+  let zero_nalu = Bytes::new(13)
+  debug_assert(!x11_pool_valid_avcc(zero_nalu, 9), "0-length NALU rejected")
+  let oob_nalu = Bytes::new(15)
+  oob_nalu[12] = 9.to_byte()
+  debug_assert(!x11_pool_valid_avcc(oob_nalu, 9), "out-of-bounds NALU length rejected")
+  let bad_frame = X11PoolCapFrame::{ key: false, data: oob_nalu, config_seq: 1 }
+  debug_assert(r_gate.decide_frame(bad_frame) is X11PoolFrameAction::BadAvcc, "bad AVCC triggers BadAvcc recovery")
+  debug_assert(r_gate.await_idr, "BadAvcc sets await_idr=true")
+  debug_assert(r_gate.decide_frame(r_delta) is X11PoolFrameAction::Drop, "delta dropped after BadAvcc until IDR")
+  debug_assert(r_gate.decide_frame(r_idr) is X11PoolFrameAction::Send, "next valid IDR resumes stream")
+
+  // (e) P1: Fallback to JPEG must never let pre-fallback helper `latest_config` (1280x900) overwrite
+  //     the new fallback stream dimensions (640x450); legacy JPEG fallback announces real dims when changed.
+  let fb_cap = X11PoolCapState::new()
+  let fb_gen = fb_cap.bump_gen()
+  let fb_gate = X11PoolH264Gate::new()
+  fb_gate.reset_for_viewer(true, w=1280, h=900)
+  fb_gate.on_capture_started(true)
+  debug_assert(fb_cap.set_config(fb_gen, 1280, 900, avcc))
+  let (fb_s1, fb_c1) = match fb_gate.prepare_config(fb_cap.latest_config, 1.0) { Some(x) => x; None => panic("expected 1280x900 h264 config") }
+  debug_assert(fb_c1.contains("\"width\":1280") && fb_c1.contains("\"height\":900"))
+  fb_gate.mark_config_sent(seq=fb_s1)
+  // Viewer requests resize to 640x450, then helper crashes/falls back in the same tick while fb_cap still holds 1280x900.
+  debug_assert(fb_gate.maybe_resize(640, 450).is_some())
+  debug_assert(fb_cap.set_fallback(fb_gen))
+  // Main loop handles fallback first (`bump_gen()` clears stale `latest_config`) and calls `on_fallback_jpeg(640, 450)`.
+  let _ = fb_cap.bump_gen()
+  fb_gate.on_fallback_jpeg(w=fb_gate.requested_bounds_w, h=fb_gate.requested_bounds_h)
+  // Reading `latest_config` AFTER fallback sees `None`, so only `codec:"jpeg", 640x450` is emitted (never stale 1280x900).
+  debug_assert(fb_cap.latest_config.is_none(), "bump_gen clears pre-fallback latest_config")
+  let (fb_s2, fb_c2) = match fb_gate.prepare_config(fb_cap.latest_config, 1.0) { Some(x) => x; None => panic("expected 640x450 jpeg fallback config") }
+  debug_assert(fb_c2.contains("\"codec\":\"jpeg\"") && fb_c2.contains("\"width\":640") && fb_c2.contains("\"height\":450"))
+  debug_assert(!fb_c2.contains("1280") && !fb_c2.contains("900"), "stale 1280x900 must never leak after fallback")
+  fb_gate.mark_config_sent(seq=fb_s2)
+  debug_assert(fb_gate.prepare_config(fb_cap.latest_config, 1.0).is_none())
+
+  // Native JPEG (!viewer_h264) falling back to ffmpeg JPEG when actual encoded dims differ emits legacy Kind.config.
+  let leg_fb = X11PoolH264Gate::new()
+  leg_fb.reset_for_viewer(false, w=1280, h=900)
+  leg_fb.on_capture_started(false)
+  leg_fb.encoded_w = 998
+  leg_fb.encoded_h = 702
+  leg_fb.on_fallback_jpeg(w=1000, h=702)
+  let (ls1, lc1) = match leg_fb.prepare_config(None, 1.0) { Some(x) => x; None => panic("expected legacy fallback config on dim change") }
+  debug_assert(lc1 == "{\"width\":1000,\"height\":702,\"dpr\":1}", "legacy fallback config: " + lc1)
+  leg_fb.mark_config_sent(seq=ls1)
+
+  // (f) P2 #1: Pre-config `config_seq == 0` frame and truncated `kind == 3` (`payload.length() < 9`) never stall `native_asked`.
+  let z_gate = X11PoolH264Gate::new()
+  z_gate.reset_for_viewer(true, w=1280, h=900)
+  z_gate.on_capture_started(true)
+  let pre_cfg_frame = X11PoolCapFrame::{ key: true, data: make_avcc_frame(true, 0x65, 0x20), config_seq: 0 }
+  debug_assert(z_gate.can_consume_frame(pre_cfg_frame), "config_seq == 0 frame must be consumable so native_asked clears")
+  debug_assert(z_gate.decide_frame(pre_cfg_frame) is X11PoolFrameAction::Drop, "config_seq == 0 frame must be dropped")
+  let bad_cap = X11PoolCapState::new()
+  let bg = bad_cap.bump_gen()
+  debug_assert(x11_pool_ingest_native_frame(bad_cap, bg, true, Bytes::new(4)) && bad_cap.bad_frame && bad_cap.frame.is_none(), "short H.264 OUT_FRAME sets bad_frame")
+  bad_cap.bad_frame = false
+  debug_assert(x11_pool_ingest_native_frame(bad_cap, bg, false, Bytes::new(4)) && bad_cap.bad_frame && bad_cap.frame.is_none(), "short JPEG OUT_FRAME sets bad_frame")
+
+  // (g) P2 #2: Default JPEG (!active_h264) repeated Resize(1000, 800) after helper rounds encoded dims to 998x702
+  //     keeps baseline behavior (re-applies resize against encoded_w/h), while H.264 deduplicates against requested_bounds.
+  let j_gate = X11PoolH264Gate::new()
+  j_gate.reset_for_viewer(false, w=1280, h=900)
+  j_gate.on_capture_started(false)
+  let (jw1, jh1, jpkt1) = match j_gate.maybe_resize(1000, 800) { Some(x) => x; None => panic("first JPEG resize applies") }
+  debug_assert(jw1 == 1000 && jh1 == 702 && jpkt1.is_none())
+  let (js1, jc1) = match j_gate.prepare_config(None, 1.0) { Some(x) => x; None => panic("expected JPEG resize config") }
+  debug_assert(jc1 == "{\"width\":1000,\"height\":702,\"dpr\":1}")
+  j_gate.mark_config_sent(seq=js1)
+  // Helper reports even-aligned 998x702 config:
+  let j_cfg_998 = Some(X11PoolCapConfig::{ seq: 1, width: 998, height: 702, avcc: Bytes::new(0) })
+  let (js2, jc2) = match j_gate.prepare_config(j_cfg_998, 1.0) { Some(x) => x; None => panic("expected 998x702 JPEG config") }
+  debug_assert(jc2 == "{\"width\":998,\"height\":702,\"dpr\":1}")
+  j_gate.mark_config_sent(seq=js2)
+  // Repeated Resize(1000, 800) in default JPEG compares against encoded_w/h (998x702 != 1000x702) -> baseline re-emits Kind.config!
+  let (jw2, jh2, _) = match j_gate.maybe_resize(1000, 800) { Some(x) => x; None => panic("default JPEG repeated resize preserves baseline behavior") }
+  debug_assert(jw2 == 1000 && jh2 == 702)
+  // R4 P1(b): Calling on_fallback_jpeg(jw2, jh2) (e.g., ffmpeg start_capture on resize) MUST preserve pending_jpeg_config!
+  j_gate.on_fallback_jpeg(w=jw2, h=jh2)
+  let (_, jc3) = match j_gate.prepare_config(None, 1.0) { Some(x) => x; None => panic("pending_jpeg_config must survive on_fallback_jpeg") }
+  debug_assert(jc3 == "{\"width\":1000,\"height\":702,\"dpr\":1}")
+
+  // R4 P1(a) & (c): x11_pool_fallback_dims uses last announced encoded dims for default JPEG and requested bounds for H.264.
+  let fb_leg = X11PoolH264Gate::new()
+  fb_leg.reset_for_viewer(false, w=1280, h=900)
+  fb_leg.on_capture_started(false)
+  let _ = fb_leg.maybe_resize(1000, 800)
+  let _ = fb_leg.prepare_config(Some(X11PoolCapConfig::{ seq: 1, width: 998, height: 702, avcc: Bytes::new(0) }), 1.0)
+  fb_leg.mark_config_sent(seq=1)
+  debug_assert(x11_pool_fallback_dims(fb_leg) == (998, 702), "default JPEG fallback must keep last announced 998x702")
+
+  let fb_h264 = X11PoolH264Gate::new()
+  fb_h264.reset_for_viewer(true, w=1280, h=900)
+  fb_h264.on_capture_started(true)
+  let _ = fb_h264.maybe_resize(640, 450)
+  debug_assert(x11_pool_fallback_dims(fb_h264) == (640, 450), "H.264 fallback must use requested bounds 640x450")
+  fb_h264.on_fallback_jpeg(w=640, h=450)
+  let (_, fb_h264_cfg) = match fb_h264.prepare_config(None, 1.0) { Some(x) => x; None => panic("expected H.264 fallback jpeg config") }
+  debug_assert(fb_h264_cfg.contains("\"codec\":\"jpeg\"") && fb_h264_cfg.contains("\"width\":640") && fb_h264_cfg.contains("\"height\":450"))
+
+  // R4 P2: H.264 `kind == 2` with empty `avcC` does NOT bump `config_seq` (so pre-config frames still drop without stalling `native_asked`),
+  // while JPEG `kind == 2` with empty `avcC` still updates `latest_config`.
+  let cfg_payload_8 = Bytes::new(8)
+  // 1280 = 0x0500, 900 = 0x0384
+  cfg_payload_8[2] = 0x05.to_byte()
+  cfg_payload_8[3] = 0x00.to_byte()
+  cfg_payload_8[6] = 0x03.to_byte()
+  cfg_payload_8[7] = 0x84.to_byte()
+  let h_cap = X11PoolCapState::new()
+  let hg = h_cap.bump_gen()
+  debug_assert(!x11_pool_ingest_native_config(h_cap, hg, true, cfg_payload_8), "H.264 empty avcC config must be ignored")
+  debug_assert(h_cap.config_seq == 0 && h_cap.latest_config.is_none(), "H.264 empty avcC must not allocate non-zero config_seq")
+  debug_assert(h_cap.set_frame(hg, true, make_avcc_frame(true, 0x65, 0x30)))
+  let h_fr = match h_cap.frame { Some(f) => f; None => panic("expected frame") }
+  debug_assert(h_fr.config_seq == 0 && z_gate.can_consume_frame(h_fr) && (z_gate.decide_frame(h_fr) is X11PoolFrameAction::Drop))
+  let j_cap = X11PoolCapState::new()
+  let jg = j_cap.bump_gen()
+  debug_assert(x11_pool_ingest_native_config(j_cap, jg, false, cfg_payload_8), "JPEG empty avcC config must be accepted")
+  match j_cap.latest_config {
+    Some(c) => debug_assert(c.seq == 1 && c.width == 1280 && c.height == 900 && c.avcc.length() == 0)
+    None => panic("expected JPEG latest_config")
+  }
+}

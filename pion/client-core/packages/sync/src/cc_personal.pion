@@ -149,7 +149,6 @@ struct PersonalState {
   /// Deterministic non-CAS-head downgrade (Opus P0-1 / Astra #5): Some(cloud_root) when Cloud's verified active CAS
   /// head differs from this device's pinned root with no verified recovery succession or `chain.retire { by: "recovery" }`.
   mut non_cas_head : Option[String]
-  /// Guards single-flight background draining of `stage: "retire_pending"` Recovery WAL entries.
   mut retire_draining : Bool
 }
 
@@ -535,13 +534,7 @@ fn ClientCore::personal_last_said(self : ClientCore) -> Map[String, (String, Str
   self.personal_pin_view().last_said
 }
 
-/// This device's signer, where it has one of the form a chain keeps (`#mySignKey`).
-fn ClientCore::personal_sign_key(self : ClientCore) -> Option[String] {
-  match self.device_sign_key {
-    Some(k) => if is_personal_sign_key(k) { Some(k) } else { None }
-    None => None
-  }
-}
+fn ClientCore::personal_sign_key(self : ClientCore) -> Option[String] { self.personal_effective_sign_key() }
 
 fn is_personal_sign_key(k : String) -> Bool {
   if k.length() != 72 || !k.starts_with("ed25519:") {
@@ -561,19 +554,17 @@ fn ClientCore::personal_signer_ready(self : ClientCore) -> Bool {
   self.device_kind == "app" && !self.pair.keys_loading
 }
 
-/// Whether this device is on the chain pinned and its last entry there does not say the signer it keeps
-/// (`signerUnsaid`).
+/// True if this device's last chain entry omits its signer or holds K1 during a verified K1 -> K2 transition.
 pub fn ClientCore::personal_signer_unsaid(self : ClientCore) -> Bool {
-  let my = match self.personal_key() {
-    Some(k) => k
-    None => return false
+  if self.personal_colliding_sign_key().is_some() { return true }
+  match self.device_sign_key {
+    Some(k1) if is_personal_sign_key(k1) && self.personal_has_device_key(k1) && self.self_heal_transition_verified(k1) => return true
+    _ => ()
   }
-  let mine = match self.personal_last_said().get(my) {
-    Some(m) => m
-    None => return false
-  }
+  let my = match self.personal_key() { Some(k) => k; None => return false }
+  let mine = match self.personal_last_said().get(my) { Some(m) => m; None => return false }
   match self.personal_sign_key() {
-    Some(sk) => mine.2 != sk
+    Some(sk) => mine.2 != sk && self.device_next_sign_key != Some(mine.2)
     None => self.personal_signer_ready()
   }
 }
@@ -1037,13 +1028,13 @@ fn ClientCore::personal_loaded_now(self : ClientCore, st : PersonalState) -> Uni
   // (this device pre-registered where a station said it keeps such records before this was read)
   self.prereg_soon_all()
   self.personal_drain_pending_retire(self.membership.effective_sub())
+  self.self_heal_check_soon()
 }
 
 /// An entry kept aside on the disk (`asideAs`) that may stand beside the chain: of this person's lock, its signature
-/// holding by the key it names, and hanging off the chain pinned or another such entry (`below`, the hashes it may go
-/// on from). Anything else is not taken.
-fn personal_aside_holds(e : form::Json, sub : String, below : Map[String, Bool]) -> Bool {
-  let c = native_lock_crypto()
+/// holding by the key it names under a person's lock's rules (`c`: the core's `verified_person_crypto`), and hanging
+/// off the chain pinned or another such entry (`below`, the hashes it may go on from). Anything else is not taken.
+fn personal_aside_holds(e : form::Json, sub : String, below : Map[String, Bool], c : lock::Crypto) -> Bool {
   if form_str(e, "ws") != Some(lock::person_ws(sub)) || lock_entry_seq(e) <= 0 {
     return false
   }
@@ -1079,6 +1070,7 @@ fn ClientCore::personal_take_kept(
   let sub = fence.sub
   let st = self.lock_writes.personal
   let c = native_lock_crypto()
+  let vc = self.verified_person_crypto()
   let pinned = self.personal_pinned()
   // (one on the chain now, written before the chain was, is not aside; one that does not hold is not taken)
   match aside {
@@ -1101,7 +1093,7 @@ fn ClientCore::personal_take_kept(
       let kept : Array[base_codec::Json] = []
       for i in 0..<cand.length() {
         let h = lock_entry_hash(cand[i], c)
-        if h.length() > 0 && !on.contains(h) && personal_aside_holds(cand[i], sub, below) {
+        if h.length() > 0 && !on.contains(h) && personal_aside_holds(cand[i], sub, below, vc) {
           below.set(h, true)
           kept.push(form_to_codec(cand[i]))
         }
@@ -1240,9 +1232,7 @@ fn ClientCore::personal_pin_k(
       }
     }
   }
-  // (the aside first, then the chain, by the one write at a time of what waits for the person: a pin not taken back
-  // is this run's word before any disk is waited on, whichever account is mounted as its writes end, `#pinned.set`
-  // before `kept`; one taken back where a write of it fails, by that write itself, `rollbackPendingGenesis`)
+  // Aside first, then chain; `PersonWrite` tracks in-flight/failed persistence and triggers self-heal on success.
   self.keep_person_lock_pinned_k(sub, rollback_to=if rollback { Some((was, had)) } else { None }, aside_changed=aside_changed, fn(ok : Bool) -> Unit {
     match self.personal_fence_broken(fence) {
       Some(e) => {
@@ -1437,13 +1427,17 @@ fn form_str(j : form::Json, key : String) -> Option[String] {
 /// person to the lock pinned here (`onBoundPerson`), this device not already signing on an unmoved chain (`!signs`),
 /// and that personal lock not saying the signer this device keeps (`signerUnsaid`).
 fn ClientCore::personal_signer_unsaid_in(self : ClientCore, effective : Option[views::EffectiveLockState]) -> Bool {
+  if self.personal_standing() == "member" && self.personal_shared_signer_unsaid() {
+    return true
+  }
   if !self.personal_bound_in(effective) || self.personal_standing() != "member" || !self.personal_signer_unsaid() {
     return false
   }
   match effective {
     Some(ef) => if !ef.moved {
+      let eff_key = self.lock_sign_key_for_state(ef.state)
       match ef.state.devices.get(self.device_id) {
-        Some(d) => if d.sub == self.membership.effective_sub() && d.sign_key.is_some() && d.sign_key == self.device_sign_key {
+        Some(d) => if d.sub == self.membership.effective_sub() && d.sign_key.is_some() && d.sign_key == eff_key {
           return false
         }
         None => ()

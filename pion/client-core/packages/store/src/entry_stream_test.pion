@@ -1,0 +1,549 @@
+// A chat's window read row by row (`chat_window`, `chat_entry_range` on `Sql::query_each`), `Entry::of_json` in one
+// walk and `entry_min_rows`' ASCII path, each held to what they read before: the earlier code kept here as the
+// reference (`es_ref_*`), run on the same rows, the entries, items and statements asked compared whole.
+
+import "base_codec"
+import "sql"
+
+fn es_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("entry stream: " + what)
+  }
+}
+
+fn es_ok[T](r : sql::SqlResult[T]) -> T {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("entry stream: unexpected error " + e.to_string())
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The reference: what the store read before, as it was written.
+
+fn es_ref_str_field(j : base_codec::Json, k : String) -> String {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn es_ref_of_json(n : Int, json : base_codec::Json) -> Entry {
+  let notice = match base_codec::json_get(json, "notice") {
+    Some(base_codec::Json::Obj(_)) =>
+    match base_codec::json_get(json, "notice") {
+      Some(no) =>
+      match base_codec::json_get(no, "words") {
+        Some(base_codec::Json::Str(w)) => Some(w)
+        _ => Some("")
+      }
+      None => None
+    }
+    _ => None
+  }
+  let files = match base_codec::json_get(json, "attachments") {
+    Some(base_codec::Json::Arr(a)) => a.length()
+    _ => 0
+  }
+  let letter = match base_codec::json_get(json, "letter") {
+    Some(base_codec::Json::Obj(_)) => true
+    _ => false
+  }
+  Entry::{
+    n: n,
+    kind: es_ref_str_field(json, "kind"),
+    author_kind: es_ref_str_field(json, "authorKind"),
+    author: es_ref_str_field(json, "author"),
+    text: es_ref_str_field(json, "text"),
+    notice: notice,
+    files: files,
+    letter: letter,
+    edits: 0,
+  }
+}
+
+fn es_ref_min_rows(e : Entry) -> Int {
+  if e.notice.is_some() || is_station_author(e.author_kind) {
+    return 1
+  }
+  let text = e.text
+  let n = text.length()
+  let mut lines = 0
+  let mut at = 0
+  let mut lead = -1
+  let mut tail = 0
+  let mut i = 0
+  while i <= n {
+    if i == n || text.code_unit_at(i) == 10 {
+      let length = if lead < 0 { 0 } else { tail - lead }
+      if length > 0 {
+        lines += 1 + length / 100
+      }
+      at = 0
+      lead = -1
+      tail = 0
+      i += 1
+      continue
+    }
+    let step = utf16_step(text, i, n)
+    let units = if (step & 7) == 4 { 2 } else { 1 }
+    if (step & 7) == 4 || !is_js_space(step >> 3) {
+      if lead < 0 { lead = at }
+      tail = at + units
+    }
+    at += units
+    i += step & 7
+  }
+  let extra = (if lines > 1 { lines - 1 } else { 0 }) * 55 / 100
+  let files = if e.files > 0 { 2 } else { 0 }
+  let rows = 1 + extra + files
+  if rows < 6 { rows } else { 6 }
+}
+
+fn es_ref_window(
+  store : MdStore,
+  thread : Int,
+  rows : Int,
+  at : Option[Int],
+  before : Option[Int],
+  limit : Int,
+  weighted : Bool,
+) -> sql::SqlResult[(Array[Entry], Array[(Int, base_codec::Json)], Bool)] {
+  let station = sql::SqlParam::Text(store.station)
+  let id = sql::SqlParam::Int(thread)
+  let entries : Array[Entry] = []
+  let flags : Array[Bool] = [false]
+  let raw_entries : Array[(Int, base_codec::Json)] = []
+  let append = fn(r : (Int, String)) -> Entry {
+    let n = r.0
+    let parsed = match base_codec::json_parse(r.1) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+    }
+    let e = es_ref_of_json(n, parsed)
+    entries.push(e)
+    raw_entries.push((n, parsed))
+    e
+  }
+  match at {
+    Some(a) => {
+      match entry_rows(store.db, sql_window_at(), [station, id, sql::SqlParam::Int(a - rows), sql::SqlParam::Int(a + rows - 1)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rs) => {
+          for r in rs { if append(r).kind == "edit" { flags[0] = true } }
+        }
+      }
+    }
+    None => {
+      let chunk = if rows < limit { rows } else { limit }
+      let mut page = match before {
+        Some(n) => match entry_rows(store.db, sql_window_at(), [station, id, sql::SqlParam::Int(n - chunk), sql::SqlParam::Int(n - 1)]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(rs) => reversed_page(rs)
+        }
+        None => match entry_rows(store.db, sql_window_end(), [station, id, sql::SqlParam::Int(chunk)]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(rs) => rs
+        }
+      }
+      let mut shown = 0
+      let mut weight = 0
+      let mut expected = match before { Some(n) => n - 1; None => if page.length() > 0 { page[0].0 } else { 0 } }
+      while page.length() > 0 {
+        let mut done = false
+        for r in page {
+          if r.0 != expected {
+            done = true
+            break
+          }
+          expected -= 1
+          let e = append(r)
+          if e.kind == "edit" { flags[0] = true }
+          if e.shown() {
+            shown += 1
+            weight += es_ref_min_rows(e)
+            if weighted && (if before.is_some() { shown >= rows } else { first_shown_reached(rows, shown, weight) }) {
+              done = true
+              break
+            }
+          }
+        }
+        if done || expected < 1 || page.length() < chunk || entries.length() >= limit || !weighted { break }
+        let next = if chunk < limit - entries.length() { chunk } else { limit - entries.length() }
+        let first = if expected < next { 1 } else { expected - next + 1 }
+        page = match entry_rows(store.db, sql_window_at(), [station, id, sql::SqlParam::Int(first), sql::SqlParam::Int(expected)]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(rs) => reversed_page(rs)
+        }
+      }
+      return sql::SqlResult::Ok((reversed_page(entries), reversed_page(raw_entries), flags[0]))
+    }
+  }
+  sql::SqlResult::Ok((entries, raw_entries, flags[0]))
+}
+
+fn es_ref_range(store : MdStore, thread : Int, first : Int, last : Int, known_max : Option[Int]) -> sql::SqlResult[(Array[(Int, base_codec::Json)], Bool)] {
+  let raw : Array[(Int, base_codec::Json)] = []
+  let entries : Array[Entry] = []
+  let mut lo = first
+  let mut gap = false
+  while lo <= last {
+    let hi = if last - lo >= ENTRY_RANGE_CHUNK { lo + ENTRY_RANGE_CHUNK - 1 } else { last }
+    let rs = match rows_typed(store.db, sql_window_at(), [sql::SqlParam::Text(store.station), sql::SqlParam::Int(thread), sql::SqlParam::Int(lo), sql::SqlParam::Int(hi)], fn(r : sql::SqlRow) -> (Int, String) {
+      (r.col_int(0), r.col_text(1))
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) => rs
+    }
+    let before = raw.length()
+    for r in rs {
+      let n = r.0
+      if n != first + raw.length() { break }
+      let item = match base_codec::json_parse(r.1) {
+        base_codec::JsonParseResult::Ok(j) => j
+        _ => base_codec::json_null()
+      }
+      raw.push((n, item))
+      entries.push(es_ref_of_json(n, item))
+    }
+    if raw.length() - before < rs.length() {
+      gap = true
+      break
+    }
+    if raw.length() - before < hi - lo + 1 {
+      if hi < last {
+        if last == 2147483647 {
+          if known_max is Some(top) {
+            gap = top > hi
+          } else {
+            match log_max_n(store.db, "entry", store.station, thread) {
+              sql::SqlResult::Ok(top) => gap = top > hi
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            }
+          }
+        } else {
+          match row_typed(store.db, sql_entry_between_any(), [sql::SqlParam::Text(store.station), sql::SqlParam::Int(thread), sql::SqlParam::Int(hi), sql::SqlParam::Int(last)], fn(_ : sql::SqlRow) -> Bool { true }) {
+            sql::SqlResult::Ok(found) => gap = found.is_some()
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          }
+        }
+      }
+      break
+    }
+    if hi >= last {
+      break
+    }
+    lo = hi + 1
+  }
+  let _ = preload_chat_markdown(store, entries, raw)
+  sql::SqlResult::Ok((raw, gap))
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Rows to read: a seeded draw of every kind of item a log holds.
+
+struct EsRng {
+  mut s : Int64
+}
+
+fn EsRng::next(self : EsRng, most : Int) -> Int {
+  self.s = (self.s * 6364136223846793005L + 1442695040888963407L)
+  let v = ((self.s >> 33) & 0x7FFFFFFFL).to_int()
+  if most <= 0 { 0 } else { v % most }
+}
+
+fn es_piece(r : EsRng) -> String {
+  match r.next(16) {
+    0 => " "
+    1 => "\t"
+    2 => "\n"
+    3 => "中文"
+    4 => "\u{1F600}"
+    5 => "\u{3000}"
+    6 => "\u{A0}"
+    7 => "\u{FEFF}"
+    8 => "\u{2028}"
+    9 => "\r"
+    10 => "\u{0B}\u{0C}"
+    11 => "é"
+    12 => "\u{2003}x\u{2003}"
+    13 => "word "
+    14 => {
+      let sb = StringBuilder::new()
+      for _ in 0..<(60 + r.next(200)) { sb.write_string("y") }
+      sb.to_string()
+    }
+    _ => "line\n\n  "
+  }
+}
+
+fn es_text(r : EsRng, pieces : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<pieces { sb.write_string(es_piece(r)) }
+  sb.to_string()
+}
+
+fn es_item(r : EsRng, n : Int, long : Bool) -> base_codec::Json {
+  let f : Array[(String, base_codec::Json)] = []
+  let kind = match r.next(10) { 0 => "edit"; 1 => "card"; _ => "message" }
+  f.push(("kind", base_codec::json_str(kind)))
+  let ak = match r.next(6) { 0 => "person"; 1 => "station"; 2 => "ember"; _ => "agent" }
+  f.push(("authorKind", base_codec::json_str(ak)))
+  f.push(("author", base_codec::json_str(if r.next(2) == 0 { "a1" } else { "p1" })))
+  f.push(("text", base_codec::json_str(es_text(r, if long { 40 + r.next(80) } else { r.next(8) }))))
+  if kind == "edit" { f.push(("target", base_codec::json_int(if n > 1 { n - 1 } else { 1 }))) }
+  match r.next(12) {
+    0 => f.push(("notice", base_codec::json_obj([("words", base_codec::json_str("Agent restarted"))])))
+    1 => f.push(("notice", base_codec::json_str("not an object")))
+    2 => f.push(("letter", base_codec::json_obj([("to", base_codec::json_str("x"))])))
+    3 => f.push(("attachments", base_codec::json_arr([base_codec::json_obj([("name", base_codec::json_str("a.png"))])])))
+    4 => f.push(("kind", base_codec::json_str("card")))
+    5 => f.push(("notice", base_codec::json_obj([])))
+    _ => ()
+  }
+  base_codec::json_obj(f)
+}
+
+/// A thread of `count` items from 1, the numbers in `holes` left out.
+fn es_thread(db : FakeDb, thread : Int, count : Int, holes : Array[Int], seed : Int64, long : Bool) -> Unit {
+  let r = EsRng::{ s: seed }
+  for n in 1..<(count + 1) {
+    if holes.contains(n) { continue }
+    db.put_entry("s1", thread, n, es_item(r, n, long))
+  }
+}
+
+fn es_store(db : FakeDb) -> MdStore {
+  MdStore::new(es_ok(sql::Sql::open(db.shell, "acct")), "s1")
+}
+
+fn es_entry_same(a : Entry, b : Entry) -> Bool {
+  let notice = match (a.notice, b.notice) {
+    (Some(x), Some(y)) => x == y
+    (None, None) => true
+    _ => false
+  }
+  a.n == b.n && a.kind == b.kind && a.author_kind == b.author_kind && a.author == b.author && a.text == b.text &&
+  notice && a.files == b.files && a.letter == b.letter
+}
+
+fn es_raw_text(raw : Array[(Int, base_codec::Json)]) -> String {
+  let sb = StringBuilder::new()
+  for r in raw {
+    sb.write_string(r.0.to_string())
+    sb.write_string("=")
+    sb.write_string(base_codec::json_stringify(r.1))
+    sb.write_string(";")
+  }
+  sb.to_string()
+}
+
+fn es_ran(db : FakeDb, from : Int) -> String {
+  let out : Array[String] = []
+  for i in from..<db.ran.length() { out.push(db.ran[i]) }
+  out.join(" | ")
+}
+
+/// Two databases of the same rows, one read by the reference, one by the store as it is: the same entries, items,
+/// edits flag and statements.
+fn es_window_case(what : String, entries : Array[(Int, String)], rows : Int, at : Option[Int], before : Option[Int], limit : Int, weighted : Bool) -> Unit {
+  let a = FakeDb::new()
+  let b = FakeDb::new()
+  // Share only the serialized strings. An empty thread has no key.
+  if entries.length() > 0 {
+    a.entries.set("s1 5", entries.copy())
+    b.entries.set("s1 5", entries.copy())
+  }
+  let sa = es_store(a)
+  let sb = es_store(b)
+  let fa = a.ran.length()
+  let fb = b.ran.length()
+  let (ea, ra, _) = es_ok(es_ref_window(sa, 5, rows, at, before, limit, weighted))
+  let (eb, rb) = es_ok(chat_window(sb, 5, rows, at, before=before, limit=limit, weighted=weighted))
+  let tag = what + " (rows " + rows.to_string() + ", limit " + limit.to_string() + ")"
+  es_must(ea.length() == eb.length(), tag + ": entries " + ea.length().to_string() + " vs " + eb.length().to_string())
+  for i in 0..<ea.length() { es_must(es_entry_same(ea[i], eb[i]), tag + ": entry " + i.to_string()) }
+  es_must(es_raw_text(ra) == es_raw_text(rb), tag + ": items")
+  es_must(es_ran(a, fa) == es_ran(b, fb), tag + ": statements " + es_ran(a, fa) + " vs " + es_ran(b, fb))
+}
+
+test "a chat's window read row by row is the window read whole: every shape, hole, size and bound" {
+  let shapes : Array[(String, Int, Array[Int])] = [
+    ("missing prefix", 50, [1, 2, 3, 4, 5]), ("empty", 0, []), ("one", 1, []), ("short", 5, []), ("exactly a chunk", 30, []), ("chunk and one", 31, []),
+    ("long", 200, []), ("hole near the end", 200, [196]), ("hole at the last but one", 40, [39]),
+    ("hole at the end's chunk edge", 120, [90]), ("holes", 300, [290, 250, 100]), ("from a hole at 1", 20, [1]),
+  ]
+  let mut cases = 0
+  for si in 0..<shapes.length() {
+    let (name, count, holes) = shapes[si]
+    for seed in [1L, 7L, 42L] {
+      for long in [false, true] {
+        let source = FakeDb::new()
+        es_thread(source, 5, count, holes, seed, long)
+        let entries = source.entries.get("s1 5").unwrap_or([])
+        let mut i = 0
+        for n in 1..<(count + 1) {
+          if holes.contains(n) { continue }
+          es_must(entries[i].0 == n, name + ": row order")
+          i += 1
+        }
+        es_must(entries.length() == i, name + ": row count")
+        for rows in [0, 1, 3, 6, 10, 30, 60, 200] {
+          for limit in [50, 150] {
+            for weighted in [true, false] {
+              es_window_case(name, entries, rows, None, None, limit, weighted)
+              if count > 2 {
+                es_window_case(name + " before", entries, rows, None, Some(count - 1), limit, weighted)
+                es_window_case(name + " at", entries, rows, Some(count / 2), None, limit, weighted)
+              }
+              cases += 1
+            }
+          }
+        }
+      }
+    }
+  }
+  es_must(cases > 1000, "cases run " + cases.to_string())
+}
+
+test "a window read from the end stops at the row that ends it: a full window, or one past a hole, its text unread" {
+  let row = fn(n : Int, text : String) -> sql::SqlRow {
+    sql::SqlRow::of_json([base_codec::json_int(n), base_codec::json_str(text)])
+  }
+  let long = base_codec::json_stringify(base_codec::json_obj([
+    ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("agent")),
+    ("text", base_codec::json_str(es_text(EsRng::{ s: 3L }, 0) + "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl")),
+  ]))
+  // (each long reply weighs 6 rows: 30 rows are whole at the sixth shown)
+  let w = WindowWalk::{ entries: [], raw: [], expected: 0, fetched: 0, shown: 0, weight: 0, done: false, rows: 30, weighted: true, older: false }
+  let mut taken = 0
+  for n in [100, 99, 98, 97, 96, 95, 94, 93, 92] {
+    if !w.step_row(row(n, long)) { break }
+    taken += 1
+  }
+  es_must(w.done && w.entries.length() == 6 && taken == 5, "stops at the sixth: " + w.entries.length().to_string() + " " + taken.to_string())
+  // (a hole: the row past it is not parsed, an unreadable text there never read)
+  let g = WindowWalk::{ entries: [], raw: [], expected: 0, fetched: 0, shown: 0, weight: 0, done: false, rows: 30, weighted: true, older: false }
+  es_must(g.step_row(row(50, "{\"kind\":\"edit\"}")), "first row")
+  es_must(g.step_row(row(49, "{}")), "second row")
+  es_must(!g.step_row(row(47, "not json at all")), "stops past the hole")
+  es_must(g.done && g.entries.length() == 2 && g.raw.length() == 2 && g.entries[0].kind == "edit" && g.expected == 48, "two taken, an edit")
+}
+
+/// `chat_entry_range` held to the reference over the same rows.
+fn es_range_case(what : String, count : Int, holes : Array[Int], first : Int, last : Int, known : Option[Int]) -> Unit {
+  let a = FakeDb::new()
+  let b = FakeDb::new()
+  es_thread(a, 9, count, holes, 11L, false)
+  es_thread(b, 9, count, holes, 11L, false)
+  let sa = es_store(a)
+  let sb = es_store(b)
+  let fa = a.ran.length()
+  let fb = b.ran.length()
+  let (ra, ga) = es_ok(es_ref_range(sa, 9, first, last, known))
+  let (rb, gb) = es_ok(chat_entry_range(sb, 9, first, last, known_max=known))
+  let tag = what + " [" + first.to_string() + ", " + last.to_string() + "]"
+  es_must(es_raw_text(ra) == es_raw_text(rb), tag + ": items " + ra.length().to_string() + " vs " + rb.length().to_string())
+  es_must(ga == gb, tag + ": gap")
+  es_must(es_ran(a, fa) == es_ran(b, fb), tag + ": statements")
+}
+
+test "a range read row by row is the range read a chunk whole: gaps, full chunks, several chunks, to the end" {
+  let top = 2147483647
+  es_range_case("empty", 0, [], 1, 50, None)
+  es_range_case("whole", 40, [], 1, 40, None)
+  es_range_case("short of last", 40, [], 1, 60, None)
+  es_range_case("to the end, none past", 40, [], 1, top, None)
+  es_range_case("to the end, known", 40, [], 1, top, Some(40))
+  es_range_case("gap in the chunk", 600, [13], 1, 600, None)
+  es_range_case("gap at 12 of 512, more past", 1200, [13], 1, 1200, None)
+  es_range_case("gap at a chunk's edge", 1200, [513], 1, 1200, None)
+  es_range_case("gap after a whole chunk", 1200, [520], 1, 1200, None)
+  es_range_case("exactly a chunk", 512, [], 1, 512, None)
+  es_range_case("a chunk and one", 513, [], 1, 513, None)
+  es_range_case("several chunks", 1600, [], 1, 1600, None)
+  es_range_case("several chunks to the end", 1600, [], 1, top, None)
+  es_range_case("several chunks, the end unknown and far", 1600, [1601], 1, top, Some(5000))
+  es_range_case("from the middle", 1600, [900], 700, 1500, None)
+  es_range_case("from a hole", 100, [50], 50, 100, None)
+  es_range_case("past the last", 100, [], 200, 300, None)
+  es_range_case("a range of ends past a gap", 2000, [1100], 1, 1500, None)
+}
+
+test "Entry::of_json reads each field by its first value in one walk, as json_get" {
+  let cases : Array[base_codec::Json] = [
+    base_codec::json_null(),
+    base_codec::json_arr([base_codec::json_str("kind")]),
+    base_codec::json_str("message"),
+    base_codec::json_obj([]),
+    base_codec::json_obj([
+      ("kind", base_codec::json_str("message")), ("kind", base_codec::json_str("edit")),
+      ("authorKind", base_codec::json_int(3)), ("authorKind", base_codec::json_str("agent")),
+      ("author", base_codec::json_str("a")), ("author", base_codec::json_str("b")),
+      ("text", base_codec::json_null()), ("text", base_codec::json_str("late")),
+    ]),
+    base_codec::json_obj([("notice", base_codec::json_obj([("words", base_codec::json_str("w1")), ("words", base_codec::json_str("w2"))])), ("notice", base_codec::json_obj([("words", base_codec::json_str("second"))]))]),
+    base_codec::json_obj([("notice", base_codec::json_str("text")), ("notice", base_codec::json_obj([("words", base_codec::json_str("second"))]))]),
+    base_codec::json_obj([("notice", base_codec::json_obj([("words", base_codec::json_int(1))]))]),
+    base_codec::json_obj([("notice", base_codec::json_obj([]))]),
+    base_codec::json_obj([("notice", base_codec::json_null())]),
+    base_codec::json_obj([("attachments", base_codec::json_arr([base_codec::json_null(), base_codec::json_null()])), ("attachments", base_codec::json_arr([]))]),
+    base_codec::json_obj([("attachments", base_codec::json_obj([])), ("attachments", base_codec::json_arr([base_codec::json_null()]))]),
+    base_codec::json_obj([("letter", base_codec::json_obj([])), ("letter", base_codec::json_null())]),
+    base_codec::json_obj([("letter", base_codec::json_bool(true)), ("letter", base_codec::json_obj([]))]),
+    base_codec::json_obj([("Kind", base_codec::json_str("x")), ("kind ", base_codec::json_str("y")), ("other", base_codec::json_str("z"))]),
+  ]
+  for i in 0..<cases.length() {
+    es_must(es_entry_same(Entry::of_json(i, cases[i]), es_ref_of_json(i, cases[i])), "case " + i.to_string())
+  }
+  let r = EsRng::{ s: 99L }
+  for n in 0..<2000 {
+    let j = es_item(r, n, r.next(4) == 0)
+    es_must(es_entry_same(Entry::of_json(n, j), es_ref_of_json(n, j)), "drawn " + n.to_string())
+  }
+  // (first wins: the first `kind` and the first `notice`)
+  let e = Entry::of_json(1, cases[4])
+  es_must(e.kind == "message" && e.author_kind == "" && e.author == "a" && e.text == "", "first values")
+  es_must(Entry::of_json(1, cases[6]).notice.is_none(), "a notice first said as text is none")
+}
+
+test "entry_min_rows' ASCII path counts as the UTF-16 path: ASCII, CJK, surrogate pairs, JavaScript's white space" {
+  let texts : Array[String] = [
+    "", " ", "\n", "a", " a ", "\t\u{0B}\u{0C}\r x \r", "a\n\nb", "中文", " \u{3000}中\u{3000} ", "\u{1F600}",
+    "\u{A0}\u{FEFF}\u{2028}\u{2029}\u{202F}\u{205F}\u{1680}\u{200A}x", "\u{85}x", "\u{1F600}\u{1F600} \n \u{2000}",
+  ]
+  let r = EsRng::{ s: 5L }
+  for _ in 0..<3000 { texts.push(es_text(r, r.next(40))) }
+  for i in 0..<texts.length() {
+    for files in [0, 1] {
+      for ak in ["agent", "person", "station"] {
+        let e = Entry::{ n: i, kind: "message", author_kind: ak, author: "", text: texts[i], notice: None, files, letter: false, edits: 0 }
+        es_must(entry_min_rows(e) == es_ref_min_rows(e), "text " + i.to_string())
+      }
+    }
+  }
+  let notice = Entry::{ n: 0, kind: "message", author_kind: "agent", author: "", text: "a\nb\nc", notice: Some(""), files: 0, letter: false, edits: 0 }
+  es_must(entry_min_rows(notice) == 1, "a notice is one row")
+}
+
+test "a cold window skips deleted words and their edits but a complete tree read keeps them" {
+  let db = FakeDb::new()
+  let store = es_store(db)
+  let rows : Array[(Int, String)] = [
+    (1, "{\"kind\":\"delete\",\"target\":3,\"authorKind\":\"person\"}"),
+    (3, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"old\"}"),
+    (4, "{\"kind\":\"edit\",\"target\":3,\"text\":\"draft\"}"),
+    (5, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"keep\"}"),
+  ]
+  db.entries.set("s1 5", rows)
+  let (empty, _) = es_ok(chat_window(store, 5, 0, None))
+  es_must(empty.length() == 0, "zero rows")
+  let (entries, raw) = es_ok(chat_window(store, 5, 6, Some(3)))
+  let keys = preload_chat_markdown(store, entries, raw)
+  es_must(keys.length() == 1 && keys[0] == md_key("keep"), "sparse delete")
+  let all = preload_chat_markdown(store, entries, raw, every=true)
+  es_must(all.length() == 3 && all.contains(md_key("old")) && all.contains(md_key("draft")), "complete read")
+  db.entries.set("s1 5", [rows[0], rows[1]])
+  let (pair, items) = es_ok(chat_window(store, 5, 6, Some(3)))
+  es_must(preload_chat_markdown(store, pair, items).length() == 0, "delete without edits")
+}

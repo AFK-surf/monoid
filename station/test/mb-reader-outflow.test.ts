@@ -13,10 +13,11 @@ import { Readers } from "../src/read/pool.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { pageLetterStep } from "./reference/backfill/page-letter-index.ts";
 import { REFERENCE, readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 
-test("the reader reads a chat's messages for the Router as the worker does", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("the reader reads a chat's messages for the Router as the worker does", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-outflow-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   writeFileSync(join(data, "config.json"), JSON.stringify({ connects: [
@@ -65,7 +66,7 @@ test("the reader reads a chat's messages for the Router as the worker does", { s
     if (i % 9 === 0) store.editMessage("ember", "CHAT", "long", at, `message ${i}, edited`);
   }
   say(homeChat, "person", "local", "at home");
-  say(homeChat, "person", "local", "", { quotes: [{ author: "agent", text: "darksky 的 VPS 钱\n两行引用", comment: "已经收了" }] });
+  say(homeChat, "person", "local", "", { quotes: [{ author: "agent", text: "Mika 的 VPS 钱\n两行引用", comment: "已经收了" }] });
   say(homeChat, "person", "local", "补充说明", { quotes: [{ author: "agent", text: "第一段", comment: "批注" }] });
   say(homeChat, "person", "local", "做 C（复古神秘学家）", { quotes: [{ author: "agent", text: "SHOULD_NOT_PREPEND_AUTO_CARD_QUOTE", comment: "" }] });
   say(elsewhere, "person", "p@x", "elsewhere");
@@ -92,7 +93,7 @@ test("the reader reads a chat's messages for the Router as the worker does", { s
     const prepared = await all(program);
     assert.deepEqual(prepared, await all(worker));
     assert.ok(JSON.stringify(prepared).includes("message 125"));
-    for (const sign of ["\"name\":\"Ann\"", "\"email\":\"ann@x\"", "\"name\":\"Fei\"", "\"via\":\"feishu\"", "\"via\":\"local\"", "\"via\":\"cloud\"", "edited", "\"kind\":\"edit\"", "\"messagesOnly\":true", "\"more\":true", "at home", "> darksky 的 VPS 钱\\n> 两行引用\\n\\n已经收了", "> 第一段\\n\\n批注\\n\\n补充说明", "\"text\":\"做 C（复古神秘学家）\"", "\"type\":\"options\"", "\"label\":\"Ship\"", "\"action\":\"close\"", "\"closed\":true", "\"choice\":\"Skip\"", "\"type\":\"login\"", "\"type\":\"secret\"", "\"placeholder\":\"sk_test_...\"", "\"files\":[{\"name\":\"shot.png\",\"size\":1234,\"width\":800,\"height\":600}]"])
+    for (const sign of ["\"name\":\"Ann\"", "\"email\":\"ann@x\"", "\"name\":\"Fei\"", "\"via\":\"feishu\"", "\"via\":\"local\"", "\"via\":\"cloud\"", "edited", "\"kind\":\"edit\"", "\"messagesOnly\":true", "\"more\":true", "at home", "> Mika 的 VPS 钱\\n> 两行引用\\n\\n已经收了", "> 第一段\\n\\n批注\\n\\n补充说明", "\"text\":\"做 C（复古神秘学家）\"", "\"type\":\"options\"", "\"label\":\"Ship\"", "\"action\":\"close\"", "\"closed\":true", "\"choice\":\"Skip\"", "\"type\":\"login\"", "\"type\":\"secret\"", "\"placeholder\":\"sk_test_...\"", "\"files\":[{\"name\":\"shot.png\",\"size\":1234,\"width\":800,\"height\":600}]"])
       assert.ok(said.includes(sign), sign);
     assert.equal(said.includes("/tmp/uploads/shot.png"), false);
     assert.equal(said.includes("SHOULD_NOT_PREPEND_AUTO_CARD_QUOTE"), false);

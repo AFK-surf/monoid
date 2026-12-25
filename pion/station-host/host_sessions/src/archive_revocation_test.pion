@@ -6,8 +6,8 @@ import "station_sys"
 
 // The query observer runs after statement reset. A second SQLite connection
 // can show the room without sharing a handle or racing a timer.
-fn archive_revoke_case(action : String) -> Unit {
-  let base = lw_temp_dir("archive-" + action)
+fn archive_revoke_case(w : World, action : String) -> Unit {
+  let base = lw_temp_dir(w, "archive-" + action)
   let data = station_sys::realpath(base).unwrap_or(base)
   let db = wt_setup_db(data)
   let owner = wt_test_owner(data)
@@ -29,25 +29,24 @@ fn archive_revoke_case(action : String) -> Unit {
   let token = host_runtime::CancelToken::new()
   let events = mk_test_member_events(data,db)
   let marks : Array[String] = []
+  let mut shown = false
   let show = fn() -> Unit {
-    let stale = RESTORES.lock()
-    stale.set(key, "previous error")
-    RESTORES.unlock()
+    shown = true
+    RESTORES.with_lock(fn(stale) { stale.set(key, "previous error") })
     let plan = cold_ok(show_again_at(db, owner, events, key, 300L), "show")
     debug_assert(plan == [key] && session_needs_restore(db, owner, key), "restore planned")
-    let states = RESTORES.lock()
-    let cleared = states.get(key).is_none()
-    RESTORES.unlock()
+    let cleared = RESTORES.with_lock(fn(states) { states.get(key).is_none() })
     debug_assert(cleared && try_enter_restore_barrier(key) is Ready, "stale state cleared")
     marks.push("shown")
   }
   reader.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
-    if sql.contains("SELECT key,workspace,cwd FROM sessions") {
-      debug_assert(rows == 1 && owner.rooms.held(key) && owner.rooms.held(room), "both leases")
+    if sql == SESSION_PATHS_PAGE {
+      debug_assert(rows == 2 && owner.rooms.held(key) && owner.rooms.held(room), "both leases")
       debug_assert(!lock_free(room), "lock already held while checking")
       marks.push("checked")
       if action == "cancel" { host_runtime::cancel(token) }
-      if action == "before" { show() }
+      // Showing the room changes only archived_at. The final archive check refuses it without a path rescan.
+      if action == "before" && !shown { show() }
     }
   }))
   if action == "link" {
@@ -94,6 +93,6 @@ fn archive_revoke_case(action : String) -> Unit {
   lw_rm(base)
 }
 
-test "archive transfer: cancellation, symlink and unarchive on either side of final admission" {
-  for action in ["cancel", "link", "before", "after"] { archive_revoke_case(action) }
+test "archive transfer: cancellation, symlink and unarchive on either side of final admission" (w : World) {
+  for action in ["cancel", "link", "before", "after"] { archive_revoke_case(w, action) }
 }

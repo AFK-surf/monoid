@@ -127,7 +127,7 @@ fn relay_cancelled(t : ui::Tester, at : String) -> Unit {
   t.run_for(ui::move_most_ms)
   presented_rested(t)
   if !(relay_dialog(t) is Option::None) { panic("assertion failed at relay_panel_wbtest.mbt:165: \{at}: still up after 取消") }
-  if !(t.find("接力到频道") is Option::None) { panic("assertion failed at relay_panel_wbtest.mbt:166: " + at) }
+  if !(t.find("在频道中继续") is Option::None) { panic("assertion failed at relay_panel_wbtest.mbt:166: " + at) }
 }
 
 ///|
@@ -316,17 +316,17 @@ test "接力到频道 on each screen: a Slack message's link typed offers its th
     t.frame()
     // (how tall it stands as it is relayed: its title to its foot)
     let y = fn(w : String) { collections::opt_unwrap(t.rect_of(w)).1 }
-    let tall = y("取消") - y("接力到频道")
+    let tall = y("取消") - y("在频道中继续")
     relay_press(t, "接力")
     t.frame()
     // relayed: on its way out, all it showed kept as it was, the thread and the note, a sheet as tall, till it is gone
     let mut frames = 0
-    while t.find("接力到频道") is Some(_) && frames < 120 {
+    while t.find("在频道中继续") is Some(_) && frames < 120 {
       if !(t.find("接力到这个 Slack thread") is Some(_)) { panic("assertion failed at relay_panel_wbtest.mbt:361: \{at}: the thread gone on its way out") }
       if !(t.find("开头附一句（可选）") is Some(_)) { panic("assertion failed at relay_panel_wbtest.mbt:362: \{at}: the note gone on its way out") }
       if !wide {
         // (as tall within 0.01: each place drawn is its own sum on the sheet's way, parting in its last bit)
-        let now = y("取消") - y("接力到频道")
+        let now = y("取消") - y("在频道中继续")
         if !((now - tall).abs() < 0.01) { panic("assertion failed at relay_panel_wbtest.mbt:366: \{at}: its height on its way out, \{frames} frames on: \{dmath::format_double_shortest(now)}, \{dmath::format_double_shortest(tall)} as it was") }
       }
       t.frame()
@@ -410,10 +410,10 @@ test "接力到频道 on each screen: its places being read, not read, none conn
 }
 
 ///|
-/// `src` with the people of where the note goes answered (two: pengxiao, Peng Xiao; peter), and whom the note can
+/// `src` with the people of where the note goes answered (two: pennliao, Penn Liao; peter), and whom the note can
 /// mention as the core answers (relay_mentions_kept).
 fn relay_with_people(src : sfbase::Source) -> sfbase::Source {
-  let people : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pengxiao")), ("aka", codec::Json::String("Peng Xiao"))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U2")), ("name", codec::Json::String("peter"))]))])
+  let people : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pennliao")), ("aka", codec::Json::String("Penn Liao"))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U2")), ("name", codec::Json::String("peter"))]))])
   sfbase::Source::{ ..src, call: fn(name, params, done) {
     match name {
       "chat.relayPeople" => done(Ok(codec::Json::Object(collections::ordered_map_from_array([("people", people)]))))
@@ -434,15 +434,15 @@ test "接力到频道 on each screen: an @ typed in the note offers the people t
     t.type_text("看下 @p")
     t.run_for(ui::move_most_ms)
     if !(t.find("可以 @ 的人") is Some(_)) { panic("assertion failed at relay_panel_wbtest.mbt:489: \{at}: \{collections::arr_map(t.words(), fn(w) { w.0 }).join("|")}") }
-    if !(t.find("pengxiao") is Some(_)) { panic("assertion failed at relay_panel_wbtest.mbt:490: " + at) }
-    if !(t.find("Peng Xiao") is Some(_)) { panic("assertion failed at relay_panel_wbtest.mbt:491: " + at) }
+    if !(t.find("pennliao") is Some(_)) { panic("assertion failed at relay_panel_wbtest.mbt:490: " + at) }
+    if !(t.find("Penn Liao") is Some(_)) { panic("assertion failed at relay_panel_wbtest.mbt:491: " + at) }
     if !(t.find("peter") is Some(_)) { panic("assertion failed at relay_panel_wbtest.mbt:492: " + at) }
     // beside the note, on the side with room for it (over it on a phone's window, the input method up there; under it
     // in a dialog), not over it: its head, then each in the order offered
     let y = fn(w : String) { collections::opt_unwrap(t.rect_of(w)).1 }
     if !(y("peter") < y("开头附一句（可选）") || y("开头附一句（可选）") < y("可以 @ 的人")) { panic("assertion failed at relay_panel_wbtest.mbt:496: " + at) }
-    if !(y("可以 @ 的人") < y("pengxiao")) { panic("assertion failed at relay_panel_wbtest.mbt:497: " + at) }
-    if !(y("pengxiao") < y("peter")) { panic("assertion failed at relay_panel_wbtest.mbt:498: " + at) }
+    if !(y("可以 @ 的人") < y("pennliao")) { panic("assertion failed at relay_panel_wbtest.mbt:497: " + at) }
+    if !(y("pennliao") < y("peter")) { panic("assertion failed at relay_panel_wbtest.mbt:498: " + at) }
     let (px, py, pw, ph) = collections::opt_unwrap(t.rect_of("peter"))
     t.tap(px + pw / 2.0, py + ph / 2.0)
     t.run_for(ui::move_most_ms)

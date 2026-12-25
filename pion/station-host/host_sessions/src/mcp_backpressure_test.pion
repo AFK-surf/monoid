@@ -1,0 +1,206 @@
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "station_jobs"
+import "station_sys"
+import "host_shim"
+
+fn mb_test_dir(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/host-sessions-mb-" + tag + "-" + host_shim::pid().to_string()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir mcp backpressure test dir")
+  dir
+}
+
+fn mb_cleanup(dir : String) -> Unit {
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+fn mb_header(h : host_http::Headed, name : String) -> String {
+  for pair in h.headers {
+    let (k, v) = pair
+    if k == name { return v }
+  }
+  ""
+}
+
+fn mb_headed_pending() -> (host_http::Pending, Channel[host_http::Headed]) {
+  let ch : Channel[host_http::Headed] = Channel::new(1)
+  (host_http::Pending::headed(ch), ch)
+}
+
+fn mb_drain_headed(ch : Channel[host_http::Headed], label : String) -> host_http::Headed {
+  match ch.try_recv() {
+    Ok(Some(h)) => h
+    _ => panic("expected reply for " + label)
+  }
+}
+
+test "full shared sessions mailbox does not reject MCP requests on dedicated lane" (w : World) {
+  station_sys::set_world(w)
+  let dir = mb_test_dir("isolated")
+  let owner = wt_test_owner(dir)
+  let opened : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(2)
+  let box = match opened { Ok(b) => b; Err(e) => panic(e) }
+  let lane = McpLane::new(4)
+  // Precondition: fill shared mailbox completely and verify non-MCP traffic is rejected with plain 503.
+  debug_assert(box.try_send(Request::RostersChanged) && box.try_send(Request::ConnectsChanged), "fill shared mailbox")
+  let (non_mcp_done, non_mcp_ch) = mb_headed_pending()
+  let logs : Array[(String, Int)] = []
+  dispatch_later_with(box, Command::ListChats, non_mcp_done, Some(lane), fn() -> Int64 { 100L }, fn(r : String, n : Int) -> Unit { logs.push((r, n)) })
+  let non_mcp_rep = mb_drain_headed(non_mcp_ch, "non-mcp overflow")
+  debug_assert(non_mcp_rep.status == 503 && non_mcp_rep.body == "the station is busy or stopping; try again shortly", "non-mcp rejected with plain 503")
+  debug_assert(mb_header(non_mcp_rep, "Retry-After") == "", "non-mcp omits Retry-After")
+  // MCP and scoped MCP still enqueue cleanly into the dedicated lane with zero rejections logged.
+  let (p1, ch1) = mb_headed_pending()
+  let (p2, ch2) = mb_headed_pending()
+  dispatch_later_with(box, Command::Mcp("Bearer secret-tok-a", "{\"method\":\"initialize\"}"), p1, Some(lane), fn() -> Int64 { 100L }, fn(r : String, n : Int) -> Unit { logs.push((r, n)) })
+  dispatch_later_with(box, Command::McpScoped("Bearer secret-tok-b", "{\"method\":\"tools/list\"}", "core"), p2, Some(lane), fn() -> Int64 { 100L }, fn(r : String, n : Int) -> Unit { logs.push((r, n)) })
+  debug_assert(ch1.try_recv() is Err(_) && ch2.try_recv() is Err(_), "both MCP requests queued without 503")
+  debug_assert(logs.length() == 0, "no MCP reject log emitted")
+  // Actor drains MCP lane ahead of full shared mailbox and wakes again for remaining items.
+  let woken = [0]
+  let again = fn() -> Unit { woken[0] = woken[0] + 1 }
+  let r1 = take_actor_request(owner, box, dir, fn() -> Unit {}, again=again, mcp_lane=Some(lane))
+  let r2 = take_actor_request(owner, box, dir, fn() -> Unit {}, again=again, mcp_lane=Some(lane))
+  let r3 = take_actor_request(owner, box, dir, fn() -> Unit {}, again=again, mcp_lane=Some(lane))
+  let r4 = take_actor_request(owner, box, dir, fn() -> Unit {}, again=again, mcp_lane=Some(lane))
+  debug_assert(r1 is Some(Http(Mcp(_, _), _)), "first drained is Mcp")
+  debug_assert(r2 is Some(Http(McpScoped(_, _, _), _)), "second drained is McpScoped")
+  debug_assert(r3 is Some(RostersChanged) && r4 is Some(ConnectsChanged), "shared mailbox drained after MCP lane")
+  debug_assert(woken[0] == 3, "re-armed wake after r1, r2, and r3 only")
+  lane.close()
+  box.stop()
+  mb_cleanup(dir)
+}
+
+test "MCP lane overflow returns JSON 503 with Retry-After and throttles redacted warnings" (w : World) {
+  station_sys::set_world(w)
+  let opened : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(2)
+  let box = match opened { Ok(b) => b; Err(e) => panic(e) }
+  let lane = McpLane::new(2)
+  let now = [0L]
+  let logs : Array[(String, Int)] = []
+  let on_reject = fn(reason : String, dropped : Int) -> Unit { logs.push((reason, dropped)) }
+  let (q1, q1_ch) = mb_headed_pending()
+  let (q2, q2_ch) = mb_headed_pending()
+  dispatch_later_with(box, Command::Mcp("Bearer super-secret-1", "{\"body\":\"x\"}"), q1, Some(lane), fn() -> Int64 { now[0] }, on_reject)
+  dispatch_later_with(box, Command::Mcp("Bearer super-secret-2", "{\"body\":\"y\"}"), q2, Some(lane), fn() -> Int64 { now[0] }, on_reject)
+  debug_assert(q1_ch.try_recv() is Err(_) && q2_ch.try_recv() is Err(_), "first two fill lane")
+  // Reject at t=0L emits warning immediately (warned=false -> true).
+  let (o1, o1_ch) = mb_headed_pending()
+  dispatch_later_with(box, Command::Mcp("Bearer super-secret-3", "{\"secret\":\"do-not-log\"}"), o1, Some(lane), fn() -> Int64 { now[0] }, on_reject)
+  let h1 = mb_drain_headed(o1_ch, "overflow 1")
+  debug_assert(h1.status == 503, "overflow status 503")
+  debug_assert(mb_header(h1, "Content-Type") == "application/json", "overflow content-type json")
+  debug_assert(mb_header(h1, "Retry-After") == "1", "overflow Retry-After 1")
+  match base_codec::json_parse(h1.body) {
+    Ok(j) => debug_assert(field(j, "error") == "the station is busy or stopping; try again shortly", "json error message")
+    Err(e) => panic("expected valid json body: " + e)
+  }
+  debug_assert(!h1.body.contains("super-secret-3") && !h1.body.contains("do-not-log"), "reply leaks no secret")
+  debug_assert(logs.length() == 1 && logs[0] == ("queue_full", 1), "first reject logs dropped=1")
+  // Rejects at t=1000L and t=4999L stay throttled.
+  now[0] = 1000L
+  let (o2, o2_ch) = mb_headed_pending()
+  dispatch_later_with(box, Command::Mcp("Bearer super-secret-4", "{}"), o2, Some(lane), fn() -> Int64 { now[0] }, on_reject)
+  debug_assert(mb_drain_headed(o2_ch, "overflow 2").status == 503, "overflow 2 is 503")
+  now[0] = 4999L
+  let (o3, o3_ch) = mb_headed_pending()
+  dispatch_later_with(box, Command::McpScoped("Bearer super-secret-5", "{}", "plugins"), o3, Some(lane), fn() -> Int64 { now[0] }, on_reject)
+  debug_assert(mb_drain_headed(o3_ch, "overflow 3").status == 503, "overflow 3 is 503")
+  debug_assert(logs.length() == 1, "still throttled before 5000ms")
+  // Reject at t=5000L emits accumulated count (o2 + o3 + o4 = 3).
+  now[0] = 5000L
+  let (o4, o4_ch) = mb_headed_pending()
+  dispatch_later_with(box, Command::Mcp("Bearer super-secret-6", "{}"), o4, Some(lane), fn() -> Int64 { now[0] }, on_reject)
+  debug_assert(mb_drain_headed(o4_ch, "overflow 4").status == 503, "overflow 4 is 503")
+  debug_assert(logs.length() == 2 && logs[1] == ("queue_full", 3), "second warn reports accumulated dropped=3")
+  lane.close()
+  box.stop()
+}
+
+test "MCP burst yields to shared mailbox after MCP_BURST_CAP without starving either queue" (w : World) {
+  station_sys::set_world(w)
+  let dir = mb_test_dir("fairness")
+  let owner = wt_test_owner(dir)
+  let opened : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+  let box = match opened { Ok(b) => b; Err(e) => panic(e) }
+  let lane = McpLane::new(16)
+  for i in 0..<(MCP_BURST_CAP + 2) {
+    let (p, _) = mb_headed_pending()
+    debug_assert(lane.try_send(Request::Http(Command::Mcp("Bearer tok", i.to_string()), p)), "enqueue mcp")
+  }
+  debug_assert(box.try_send(Request::RostersChanged) && box.try_send(Request::ConnectsChanged), "enqueue non-mcp")
+  let order : Array[String] = []
+  let wakes = [0]
+  let again = fn() -> Unit { wakes[0] = wakes[0] + 1 }
+  let total = MCP_BURST_CAP + 4
+  for _ in 0..<total {
+    match take_actor_request(owner, box, dir, fn() -> Unit {}, again=again, mcp_lane=Some(lane)) {
+      Some(Http(Mcp(_, b), _)) => order.push("m" + b)
+      Some(RostersChanged) => order.push("rosters")
+      Some(ConnectsChanged) => order.push("connects")
+      other => panic("unexpected request in fairness drain: " + (match other { Some(req) => request_name(req); None => "none" }))
+    }
+  }
+  debug_assert(order.length() == total, "every queued item drained")
+  for i in 0..<MCP_BURST_CAP {
+    debug_assert(order[i] == "m" + i.to_string(), "first burst drains MCP items in order")
+  }
+  debug_assert(order[MCP_BURST_CAP] == "rosters", "yields one turn to shared mailbox after MCP_BURST_CAP")
+  debug_assert(order[MCP_BURST_CAP + 1] == "m8" && order[MCP_BURST_CAP + 2] == "m9", "remaining MCP items drain before second non-mcp")
+  debug_assert(order[MCP_BURST_CAP + 3] == "connects", "second non-mcp drains without starvation")
+  debug_assert(take_actor_request(owner, box, dir, fn() -> Unit {}, again=again, mcp_lane=Some(lane)) is None, "both queues empty")
+  debug_assert(wakes[0] == total - 1, "no extra wake after last item")
+  lane.close()
+  box.stop()
+  mb_cleanup(dir)
+}
+
+test "closed MCP lane reports stopping on new calls and drains queued MCP requests with JSON 503" (w : World) {
+  station_sys::set_world(w)
+  let opened : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(2)
+  let box = match opened { Ok(b) => b; Err(e) => panic(e) }
+  let lane = McpLane::new(4)
+  let (queued_p, queued_ch) = mb_headed_pending()
+  debug_assert(lane.try_send(Request::Http(Command::McpScoped("Bearer tok", "{}", "core"), queued_p)), "enqueue before close")
+  lane.close()
+  let logs : Array[(String, Int)] = []
+  let (after_p, after_ch) = mb_headed_pending()
+  dispatch_later_with(box, Command::Mcp("Bearer tok", "{}"), after_p, Some(lane), fn() -> Int64 { 200L }, fn(r : String, n : Int) -> Unit { logs.push((r, n)) })
+  let after_h = mb_drain_headed(after_ch, "after close")
+  debug_assert(after_h.status == 503 && mb_header(after_h, "Content-Type") == "application/json" && mb_header(after_h, "Retry-After") == "1", "post-close JSON 503 + Retry-After")
+  debug_assert(logs.length() == 1 && logs[0] == ("stopping", 1), "post-close reason is stopping")
+  let mut drained = 0
+  while true {
+    match lane.ch.try_recv() {
+      Ok(Some(req)) => { refuse_stopping(req); drained = drained + 1 }
+      _ => break
+    }
+  }
+  debug_assert(drained == 1, "queued MCP item drained after close")
+  let drained_h = mb_drain_headed(queued_ch, "drained stopping")
+  debug_assert(drained_h.status == 503 && mb_header(drained_h, "Content-Type") == "application/json" && mb_header(drained_h, "Retry-After") == "1", "refuse_stopping sends JSON 503 + Retry-After")
+  match base_codec::json_parse(drained_h.body) {
+    Ok(j) => debug_assert(field(j, "error") == "station stopping", "refuse_stopping JSON error body")
+    Err(e) => panic("expected JSON from refuse_stopping: " + e)
+  }
+  box.stop()
+}
+
+test "legacy dispatch_later fallback without McpLane keeps JSON 503 and Retry-After for MCP and AccountLease" (w : World) {
+  station_sys::set_world(w)
+  let opened : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(1)
+  let box = match opened { Ok(b) => b; Err(e) => panic(e) }
+  debug_assert(box.try_send(Request::RostersChanged), "fill fallback mailbox")
+  let (p_mcp, ch_mcp) = mb_headed_pending()
+  let (p_al, ch_al) = mb_headed_pending()
+  dispatch_later_with(box, Command::Mcp("Bearer tok", "{}"), p_mcp, None, fn() -> Int64 { 0L }, fn(_ : String, _ : Int) -> Unit {})
+  dispatch_later_with(box, Command::AccountLease("get", "l1", "", ""), p_al, None, fn() -> Int64 { 0L }, fn(_ : String, _ : Int) -> Unit {})
+  let h_mcp = mb_drain_headed(ch_mcp, "fallback mcp")
+  let h_al = mb_drain_headed(ch_al, "fallback account lease")
+  debug_assert(h_mcp.status == 503 && mb_header(h_mcp, "Content-Type") == "application/json" && mb_header(h_mcp, "Retry-After") == "1", "fallback mcp headers")
+  debug_assert(h_al.status == 503 && mb_header(h_al, "Content-Type") == "application/json" && mb_header(h_al, "Retry-After") == "1", "fallback account lease headers")
+  box.stop()
+}

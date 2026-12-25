@@ -45,7 +45,7 @@ test "the button as a node: Tab goes to it from what is before it; Enter presses
 }
 
 ///|
-test "the button as a node with the focus set to work, or unable to be pressed: the focus let go of it, Tab passing it" {
+test "the button as a node with the focus set to work, or unable to be pressed: it keeps the focus it has and takes no press, Tab passing it after" {
   let got = []
   for which in [0, 1] {
     let (busy, off) = (signals::signal(false), signals::signal(false))
@@ -60,12 +60,14 @@ test "the button as a node with the focus set to work, or unable to be pressed: 
       off.set(true)
     }
     // (at that cause, no frame drawn)
-    let lost = collections::opt_map(t.focused(), fn(s) { s.label })
+    let kept = collections::opt_map(t.focused(), fn(s) { s.label })
     t.draw()
+    t.enter()
+    t.key(ui::key_space)
     t.act(.Button, .Focus, label="别处")
     t.tab()
     t.enter()
-    got.push((had, lost, collections::opt_map(t.focused(), fn(s) { s.label }) != Some("按钮"), pressed.v))
+    got.push((had, kept, collections::opt_map(t.focused(), fn(s) { s.label }) != Some("按钮"), pressed.v))
   }
-  if !(got == [(Some("按钮"), None, true, 0), (Some("按钮"), None, true, 0)]) { panic("assert_eq failed at button_node_focus_wbtest.mbt:65") }
+  if !(got == [(Some("按钮"), Some("按钮"), true, 0), (Some("按钮"), Some("按钮"), true, 0)]) { panic("assert_eq failed at button_node_focus_wbtest.mbt:65") }
 }

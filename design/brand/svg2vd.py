@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SVGs as VectorDrawables (design/brand/illus.py's illustrations, for mbui's drawables).
+"""SVGs as VectorDrawables (design/brand/illus.py's illustrations, for the Android app's drawables).
 
 Covers what those SVGs use: path, rect, circle, <g> with translate/scale,
 inherited fill and stroke, CSS custom properties from an embedded <style>

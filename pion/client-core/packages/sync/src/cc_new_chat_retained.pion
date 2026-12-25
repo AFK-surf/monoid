@@ -15,6 +15,8 @@
 // - The rest (its stations' state, the model's own words and allowance, the person's presets, the station automatic
 //   assignment picks of its pool by how busy each is) may be as they were: the page made again after says what
 //   changed. A station forgotten lets go of every page kept of its workspace (`refresh_forgotten_stations`).
+// - A preset that binds its model alone holds more: which stations of the pool can run it now (`choose_bound_state`),
+//   since that decides the station it starts on and what `spent` says.
 //
 // The stamp is read with the page it is of, in one read (`new_chat_read_once`): the workspace's record parsed once
 // for both through `workspace_doc` (`evaluate_new_chat_topic` reads it once more of its own, to know whether it is held
@@ -23,7 +25,7 @@
 // What the stamp reads of the station a chat starts on is what `choose_new_chat` reads to say `blocked`, `problem`
 // and `waiting`, and only that: whether its profiles are read, each one's being on and open to the workspace, the
 // models they run being none or some, another station lending it some, its and its workspace's names. A profile's
-// allowance, its uses and a station's readings move none of it. Once `overview_cache.new_chat_reads` (what a page
+// allowance (but for a bound model's, above), its uses and a station's readings move none of it. Once `overview_cache.new_chat_reads` (what a page
 // read of which station) is in, this reads by it, so one fact says what a page was made of.
 
 import "base_codec"
@@ -37,7 +39,12 @@ fn ClientCore::install_new_chat_retained(self : ClientCore) -> Unit {
     fn(topic : protocol::Topic, value : base_codec::Json, stamp : String) -> Option[base_codec::Json] {
       self.new_chat_read_once(fn() -> Option[base_codec::Json] { self.new_chat_retained_answer(topic, value, stamp) })
     },
-    fn(read : () -> Unit) -> Unit { self.new_chat_read_once(read) },
+    fn(read : () -> Unit) -> Unit {
+      let outer = self.overview_cache.page_pool
+      self.overview_cache.page_pool = None
+      self.new_chat_read_once(read)
+      self.overview_cache.page_pool = outer
+    },
   ))
 }
 
@@ -112,6 +119,7 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
   // record, which a chat made writes again
   let kept = self.choose_kept(scope_ws)
   let picked = self.choose_picked_one(scope_ws)
+  let mut auto_choice : Option[base_codec::Json] = None
   let chosen = [
     base_codec::json_str(kept),
     match picked { Some((p, at)) => base_codec::json_arr([p, base_codec::json_str(at)]); None => base_codec::Json::Null },
@@ -121,7 +129,10 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
   // refresh updates the displayed count without reading every online station on reopen.
   if choose_can_assign(kept, picked) {
     let up = match self.choose_online(scope_ws) { Ok((rows, _)) => rows; Err(_) => [] }
-    let candidates = self.choose_auto_pool(up, choose_allowlisted(up))
+    let candidates = match self.overview_cache.page_pool {
+      Some((ws, pool)) if ws == scope_ws => pool
+      _ => self.choose_auto_pool(up, choose_allowlisted(up))
+    }
     let auto = self.choose_is_auto_mode(scope_ws, up, picked, pool=candidates, kept=kept)
     chosen.push(base_codec::json_bool(auto))
     chosen.push(base_codec::json_int(candidates.length()))
@@ -129,6 +140,51 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
       let pool : Array[base_codec::Json] = []
       for s in candidates { pool.push(or_null(present::cj_get(s, "station"))) }
       chosen.push(base_codec::json_arr(pool))
+      if candidates.length() > 1 {
+        chosen.push(or_null(self.choose_record(choose_auto_choice_key(scope_ws))))
+        let bound = match picked { Some((p, _)) => present::preset_binds(p).0; None => None }
+        if bound.is_none() {
+          let choice = self.choose_auto_raw_choice(scope_ws, candidates)
+          chosen.push(choice)
+          let hits = self.choose_auto_matches(candidates, choice)
+          if hits.length() == 0 {
+            match self.choose_auto_default_target(scope_ws, candidates, choice, self.choose_station_metas(scope_ws)) {
+              Some((_, r)) => {
+                let effective = auto_clean_choice(present::picked_value(r))
+                auto_choice = Some(effective)
+                chosen.push(effective)
+              }
+              None => {
+                auto_choice = Some(choice)
+                chosen.push(base_codec::Json::Null)
+              }
+            }
+          } else {
+            auto_choice = Some(choice)
+            for row in candidates { chosen.push(base_codec::json_bool(auto_pool_has(hits, row_text(row, "station")))) }
+            let a = self.choose_auto_pool_options(scope_ws, hits, choice)
+            for src in a.sources {
+              let r = present::resolve_choice(src.options, choice, self.lang)
+              chosen.push(base_codec::json_str(src.addr))
+              chosen.push(base_codec::json_bool(present::runtime_installed(src.raw, r.runtime)))
+              chosen.push(present::picked_value(r))
+              chosen.push(base_codec::json_bool(src.ready_for(choice, r)))
+            }
+            let merged = a.resolve_choice(self.lang)
+            chosen.push(present::cj_opt_num(merged.context))
+            chosen.push(present::ch_str_arr(merged.efforts))
+          }
+        } else if bound is Some(pm) {
+          // (which of them can run it now decides the station and what `spent` says)
+          for row in candidates {
+            chosen.push(base_codec::json_int(match self.choose_bound_state(row_text(row, "station"), pm) {
+              present::BoundState::Ready => 0
+              present::BoundState::Spent(_) => 1
+              present::BoundState::Unready => 2
+            }))
+          }
+        }
+      }
     } else {
       // With no choice and no automatic assignment the first online station wins.
       chosen.push(if up.length() > 0 { or_null(present::cj_get(up[0], "id")) } else { base_codec::Json::Null })
@@ -179,7 +235,8 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
       let options = self.choose_models_of(addr, raw, scope_ws, Some(joined))
       block.push(base_codec::json_bool(options.length() == 0))
       // (what a chat runs there, as the page's control says it whole: `pick.value`)
-      let r = present::resolve_choice(options, self.choose_choice(scope_ws, id), self.lang, subsets=present::cj_none(raw) || present::cj_true(raw, "accountSubsets"))
+      let choice = match auto_choice { Some(c) => c; None => self.choose_choice(scope_ws, id) }
+      let r = present::resolve_choice(options, choice, self.lang, subsets=true)
       block.push(present::picked_value(r))
       // (a preset binding a model this station does not run: its own `problem`)
       match picked {

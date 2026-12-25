@@ -1,0 +1,417 @@
+// A station's pace written to `profile_pace` on real SQLite (`write_profile_pace_now`): its etag and rev alone where
+// only they moved, the body and each part only where its text moved, all of it where what is kept may not be what was
+// written (the row gone, another write, a rollback, another database), every station's write in one commit, and what
+// is read back cold the document written, byte for byte.
+
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+/// Models a station's speeds and caches are said of: one the overview pools (`ov_speed_pool`), the rest none, so the
+/// speeds' aggregate stays small beside the lists and both lists are kept apart (`pace_documents`).
+let PWA_MODELS : Array[String] = [
+  "claude-opus-4", "x-model-1", "x-model-2", "x-model-3", "x-model-4", "x-model-5", "x-model-6", "x-model-7",
+  "x-model-8", "x-model-9", "x-model-10", "x-model-11",
+]
+
+let PWA_META : String = "UPDATE profile_pace SET etag = ?, rev = ?, updated_at = ? WHERE address = ?"
+let PWA_HEAD : String = "UPDATE profile_pace SET etag = ?, rev = ?, from_hour = ?, max_hour = ?, max_quarter = ?, updated_at = ? WHERE address = ?"
+let PWA_BODY : String = "UPDATE profile_pace SET etag = ?, rev = ?, from_hour = ?, max_hour = ?, max_quarter = ?, body = ?, updated_at = ? WHERE address = ?"
+let PWA_PUT : String = "INSERT INTO profile_pace ("
+let PWA_PART : String = "INSERT INTO profile_pace_part ("
+
+fn pwa_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("pace write amp: " + what) }
+}
+
+/// `held`'s `compact=1` body (made as a write makes it).
+fn pwa_c(held : PaceHeld) -> base_codec::Json {
+  match pace_compact_of(held) { Some(c) => c; None => panic("pace write amp: none held") }
+}
+
+/// Station `i`'s pace as a station says it: `ppb_pace`'s two accounts (`profile` adding a spend to the first), its
+/// speeds and caches by hour and quarter of every `PWA_MODELS` (`speed`, `cache` moving their last hour), `now` its
+/// `nowAt`.
+fn pwa_view(i : Int, now : Int, profile : Int = 0, cache : Int = 0, speed : Int = 0) -> base_codec::Json {
+  let p = ppb_pace(i, 2)
+  let profiles : Array[(String, base_codec::Json)] = []
+  match present::cj_at(p, "profiles") {
+    base_codec::Json::Obj(fs) => {
+      for k in 0..<fs.length() {
+        let (id, v) = fs[k]
+        if k == 0 && profile != 0 {
+          let spend = present::cj_arr(v, "spend")
+          let more : Array[base_codec::Json] = []
+          for s in spend { more.push(s) }
+          more.push(base_codec::json_obj([("hour", base_codec::json_int(-1)), ("scope", base_codec::json_str("x" + profile.to_string())), ("weight", base_codec::json_num(1.5))]))
+          profiles.push((id, present::cj_with(v, "spend", base_codec::json_arr(more))))
+        } else {
+          profiles.push((id, v))
+        }
+      }
+    }
+    _ => panic("pace write amp: profiles")
+  }
+  let sh : Array[base_codec::Json] = []
+  let ch : Array[base_codec::Json] = []
+  for h in 0..<PPB_HOURS {
+    for m in PWA_MODELS {
+      let last = h == PPB_HOURS - 1
+      // (the pooled model's speeds left as they are: its aggregate, kept in the body, the same)
+      sh.push(ppb_speed(h - PPB_HOURS, m, h + (if last && m != PWA_MODELS[0] { speed * 7 } else { 0 })))
+      ch.push(ppb_cache(h - PPB_HOURS, m, h + (if last { cache * 7 } else { 0 })))
+    }
+  }
+  let sq : Array[base_codec::Json] = []
+  let cq : Array[base_codec::Json] = []
+  for q in 0..<PPB_QUARTERS {
+    for m in PWA_MODELS {
+      sq.push(ppb_speed(q - PPB_QUARTERS, m, q))
+      cq.push(ppb_cache(q - PPB_QUARTERS, m, q))
+    }
+  }
+  base_codec::json_obj([
+    ("nowAt", base_codec::json_int(now)), ("fromHour", base_codec::json_int(-PPB_HOURS)), ("profiles", base_codec::json_obj(profiles)),
+    ("speedHours", base_codec::json_arr(sh)), ("speedQuarters", base_codec::json_arr(sq)),
+    ("cacheHours", base_codec::json_arr(ch)), ("cacheQuarters", base_codec::json_arr(cq)),
+  ])
+}
+
+/// A whole `compact=1` answer of `view`, as it comes over the wire (none of its nodes shared with what is held).
+fn pwa_said(view : base_codec::Json, rev : String) -> base_codec::Json {
+  pcm_wire(present::cj_with(encode_pace_compact(view), "rev", base_codec::json_str(rev)))
+}
+
+/// How many statements asked since `from` are `stmt` (or begin with it, `prefix`).
+fn pwa_ran(s : sqlite_shell::SqliteShell, from : Int, stmt : String, prefix : Bool = false) -> Int {
+  let mut n = 0
+  for i in from..<s.ran.length() {
+    if s.ran[i] == stmt || (prefix && s.ran[i].starts_with(stmt)) { n += 1 }
+  }
+  n
+}
+
+/// Every write statement asked since `from`, for a failure's message.
+fn pwa_writes(s : sqlite_shell::SqliteShell, from : Int) -> String {
+  let out : Array[String] = []
+  for i in from..<s.ran.length() {
+    if !s.ran[i].starts_with("SELECT") { out.push(s.ran[i].slice(0, if s.ran[i].length() > 60 { 60 } else { s.ran[i].length() })) }
+  }
+  out.join(" | ")
+}
+
+/// Station `a`'s kept pace as a cold open reads it: its document joined (`get_profile_pace`).
+fn pwa_kept(core : ClientCore, a : String) -> store::ProfilePaceRow {
+  match store::get_profile_pace(core.db, a) {
+    sql::SqlResult::Ok(Some(row)) => row
+    _ => panic("pace write amp: nothing kept of " + a)
+  }
+}
+
+/// Station `a`'s kept head body as written (split, its parts apart).
+fn pwa_head(core : ClientCore, a : String) -> String {
+  match store::get_profile_pace_head(core.db, a) {
+    sql::SqlResult::Ok(Some(row)) => row.body
+    _ => panic("pace write amp: no head of " + a)
+  }
+}
+
+fn pwa_parts(core : ClientCore, a : String) -> Map[String, String] {
+  match store::get_profile_pace_parts(core.db, a) {
+    sql::SqlResult::Ok(m) => m
+    _ => panic("pace write amp: parts")
+  }
+}
+
+/// Station `a`'s pace held of `view`, written whole once and committed.
+fn pwa_first(core : ClientCore, a : String, view : base_codec::Json) -> PaceHeld {
+  let held = pace_held_of(view, core.station_gen(a), etag="e0", rev="r0")
+  core.profile_pace.set(a, held)
+  core.write_profile_pace_now(a, held)
+  pwa_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "first commit")
+  pwa_must(pwa_head(core, a).starts_with("{\"compact\":1,\"split\":3,"), "both parts kept apart: " + pwa_head(core, a).slice(0, 40))
+  held
+}
+
+/// `said` taken as a station's answer is (`read_profile_pace_k`): whether it changed what is held.
+fn pwa_take(held : PaceHeld, said : base_codec::Json, rev : String, etag : String) -> Bool {
+  match pace_take_said(held, true, said, held.rev, None) {
+    Some((next_rev, changed)) => {
+      held.etag = etag
+      held.rev = if rev.length() > 0 { rev } else { next_rev }
+      changed
+    }
+    None => panic("pace write amp: refetch")
+  }
+}
+
+fn pwa_open(rt : effect::Runtime, n : Int) -> (ClientCore, sqlite_shell::SqliteShell) {
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, _) = pow_open_on(rt, s, n, 2)
+  (core, s)
+}
+
+test "pace write: etag and rev alone moved write them alone, cold read the same document" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pwa_open(rt, 1)
+  let a = pow_address(1)
+  let held = pwa_first(core, a, pwa_view(1, 100))
+  let body = pwa_head(core, a)
+  let parts = pwa_parts(core, a)
+  // (a station's answer the same as held, under a new etag and rev)
+  pwa_must(!pwa_take(held, pwa_said(pwa_view(1, 100), "r1"), "r1", "e1"), "the same answer changes nothing")
+  let from = s.ran.length()
+  core.write_profile_pace_now(a, held)
+  pwa_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "commit")
+  pwa_must(pwa_ran(s, from, PWA_META) == 1, "one light update: " + pwa_writes(s, from))
+  pwa_must(pwa_ran(s, from, PWA_PUT, prefix=true) == 0 && pwa_ran(s, from, PWA_PART, prefix=true) == 0, "nothing else written: " + pwa_writes(s, from))
+  pwa_must(pwa_ran(s, from, "UPDATE profile_pace SET", prefix=true) == 1 && pwa_ran(s, from, "DELETE", prefix=true) == 0, "no other update: " + pwa_writes(s, from))
+  pwa_must(pwa_ran(s, from, "COMMIT") == 1, "one commit")
+  match store::get_profile_pace_head(core.db, a) {
+    sql::SqlResult::Ok(Some(row)) => pwa_must(row.etag == "e1" && row.rev == "r1" && row.body == pace_documents(pwa_c(held), pace_empty_slices()).0, "etag and rev kept, body as written")
+    _ => panic("pace write amp: head")
+  }
+  pwa_must(pwa_parts(core, a).get("cache") == parts.get("cache") && pwa_parts(core, a).get("speed") == parts.get("speed"), "parts kept")
+  match store::get_profile_pace_head(core.db, a) {
+    sql::SqlResult::Ok(Some(row)) => pwa_must(row.body == body, "body bytes kept")
+    _ => panic("pace write amp: head")
+  }
+  // (read cold: the same document, its etag and rev the new ones)
+  let whole = pcm_text(pwa_c(held))
+  ppc_forget(core)
+  let cold = core.pace_held(a)
+  pwa_must(cold.etag == "e1" && cold.rev == "r1" && pcm_text(pwa_c(cold)) == whole, "cold read")
+  core.stop()
+}
+
+test "pace write: a meta write whose row is gone, or a legacy row to drop, writes it whole" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pwa_open(rt, 1)
+  let a = pow_address(1)
+  let held = pwa_first(core, a, pwa_view(1, 100))
+  let whole = pwa_kept(core, a).body
+  // (deleted beside this core: its generations say nothing of it, the update finds no row)
+  let beside = dk_beside(s)
+  dk_exec(beside, "DELETE FROM profile_pace")
+  held.etag = "e1"
+  let from = s.ran.length()
+  core.write_profile_pace_now(a, held)
+  pwa_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "commit")
+  pwa_must(pwa_ran(s, from, PWA_META) == 1 && pwa_ran(s, from, PWA_PUT, prefix=true) == 1 && pwa_ran(s, from, PWA_PART, prefix=true) == 2, "found none: whole: " + pwa_writes(s, from))
+  pwa_must(pwa_kept(core, a).etag == "e1" && pwa_head(core, a) == pace_documents(pwa_c(held), pace_empty_slices()).0, "row back")
+  pwa_must(pwa_parts(core, a).length() == 2, "parts back")
+  // (deleted through this core: known to have moved, written whole at once)
+  pwa_must(core.db.run("DELETE FROM profile_pace WHERE address = ?", params=[base_codec::json_str(a)]) is sql::SqlResult::Ok(_), "delete")
+  held.etag = "e2"
+  let from2 = s.ran.length()
+  core.write_profile_pace_now(a, held)
+  pwa_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "commit")
+  pwa_must(pwa_ran(s, from2, PWA_META) == 0 && pwa_ran(s, from2, PWA_PUT, prefix=true) == 1 && pwa_ran(s, from2, PWA_PART, prefix=true) == 2, "moved: whole: " + pwa_writes(s, from2))
+  pwa_must(pwa_kept(core, a).etag == "e2", "row back again")
+  // (a legacy row beside it: moved whole, the legacy row deleted)
+  pwa_must(core.db.run("INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'memory\nprofilePace', '{}', 1)", params=[base_codec::json_str(a)]) is sql::SqlResult::Ok(_), "legacy")
+  held.has_legacy = true
+  held.etag = "e3"
+  let from3 = s.ran.length()
+  core.write_profile_pace_now(a, held)
+  pwa_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "commit")
+  pwa_must(pwa_ran(s, from3, PWA_META) == 0 && pwa_ran(s, from3, PWA_PUT, prefix=true) == 1 && pwa_ran(s, from3, PWA_PART, prefix=true) == 2, "legacy: whole: " + pwa_writes(s, from3))
+  pwa_must(!held.has_legacy && store::get_legacy_profile_paces_for(core.db, [a]) is sql::SqlResult::Ok(m) && m.length() == 0, "legacy row dropped")
+  pwa_must(pwa_kept(core, a).body.length() > 0 && whole.length() > 0, "kept")
+  core.stop()
+}
+
+test "pace write: only the part that moved is written, the body only as its text moved" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pwa_open(rt, 1)
+  let a = pow_address(1)
+  let held = pwa_first(core, a, pwa_view(1, 100))
+  let step = fn(view : base_codec::Json, what : String, body : Int, head : Int, parts : Int) -> Unit {
+    let before = pwa_parts(core, a)
+    pwa_must(pwa_take(held, pwa_said(view, "r-" + what), "r-" + what, "e-" + what), what + ": changed")
+    let from = s.ran.length()
+    core.write_profile_pace_now(a, held)
+    pwa_must(core.db.flush_soon() is sql::SqlResult::Ok(_), what + ": commit")
+    let said = pwa_writes(s, from)
+    // (all of it moved: put whole, the same rows an update of each would leave)
+    let whole = if body == 1 && parts == 2 { 1 } else { 0 }
+    pwa_must(pwa_ran(s, from, PWA_PUT, prefix=true) == whole && pwa_ran(s, from, PWA_META) == 0, what + ": head put: " + said)
+    pwa_must(pwa_ran(s, from, PWA_BODY) == body - whole && pwa_ran(s, from, PWA_HEAD) == head, what + ": head: " + said)
+    pwa_must(pwa_ran(s, from, PWA_PART, prefix=true) == parts && pwa_ran(s, from, "DELETE", prefix=true) == 0, what + ": parts: " + said)
+    let after = pwa_parts(core, a)
+    let docs = pace_documents(pwa_c(held), pace_empty_slices())
+    pwa_must(after.get("cache") == docs.1 && after.get("speed") == docs.2 && pwa_kept(core, a).etag == "e-" + what, what + ": parts as written")
+    pwa_must(store::get_profile_pace_head(core.db, a) is sql::SqlResult::Ok(Some(row)) && row.body == docs.0, what + ": head as written")
+    pwa_must(parts > 0 || (after.get("cache") == before.get("cache") && after.get("speed") == before.get("speed")), what + ": parts kept")
+    // (as a cold open reads it: the document held, byte for byte)
+    pwa_must(pwa_kept(core, a).body == pcm_text(pwa_c(held)), what + ": joined")
+  }
+  step(pwa_view(1, 100, cache=1), "cache", 0, 1, 1)
+  step(pwa_view(1, 100, cache=1, speed=1), "speed", 0, 1, 1)
+  step(pwa_view(1, 100, profile=1, cache=1, speed=1), "profile", 1, 0, 0)
+  // (as a station says each answer: its `nowAt` moved too, so the body is written with the part that moved)
+  step(pwa_view(1, 200, profile=1, cache=2, speed=1), "now", 1, 0, 1)
+  step(pwa_view(1, 300, profile=2, cache=3, speed=2), "all", 1, 0, 2)
+  core.stop()
+}
+
+test "pace write: another write, a rollback or another database lets go of what is known kept" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pwa_open(rt, 1)
+  let a = pow_address(1)
+  let held = pwa_first(core, a, pwa_view(1, 100))
+  let whole = fn(what : String) -> Unit {
+    let from = s.ran.length()
+    core.write_profile_pace_now(a, held)
+    pwa_must(core.db.flush_soon() is sql::SqlResult::Ok(_), what + ": commit")
+    pwa_must(pwa_ran(s, from, PWA_META) == 0 && pwa_ran(s, from, PWA_PUT, prefix=true) == 1 && pwa_ran(s, from, PWA_PART, prefix=true) == 2, what + ": whole: " + pwa_writes(s, from))
+    pwa_must(pwa_kept(core, a).body == pcm_text(pwa_c(held)), what + ": joined")
+  }
+  // (a part written through this core by another writer)
+  pwa_must(core.db.run("UPDATE profile_pace_part SET body = '{}' WHERE kind = 'speed'") is sql::SqlResult::Ok(_), "part")
+  held.etag = "e1"
+  whole("part written")
+  // (the head written by another writer)
+  pwa_must(core.db.run("UPDATE profile_pace SET rev = 'x'") is sql::SqlResult::Ok(_), "head")
+  held.etag = "e2"
+  whole("head written")
+  // (a deferred batch holding the last write rolled back: what it wrote is not kept)
+  held.etag = "e3"
+  pwa_must(pwa_take(held, pwa_said(pwa_view(1, 100, cache=1), "r3"), "r3", "e3"), "cache moved")
+  core.write_profile_pace_now(a, held)
+  s.fail_commits = 1
+  pwa_must(core.db.flush_soon() is sql::SqlResult::Err(_), "commit refused")
+  pwa_must(pwa_kept(core, a).etag == "e2", "rolled back")
+  held.etag = "e4"
+  whole("rolled back")
+  // (another database: nothing of this one known kept there)
+  let (other, s2) = pwa_open(rt, 1)
+  let _ = pwa_first(other, a, pwa_view(1, 100))
+  let moved = match core.profile_pace.get(a) { Some(h) => h; None => panic("pace write amp: held") }
+  other.profile_pace.set(a, moved)
+  moved.etag = "e5"
+  let from = s2.ran.length()
+  other.write_profile_pace_now(a, moved)
+  pwa_must(other.db.flush_soon() is sql::SqlResult::Ok(_), "other commit")
+  pwa_must(pwa_ran(s2, from, PWA_META) == 0 && pwa_ran(s2, from, PWA_PUT, prefix=true) == 1 && pwa_ran(s2, from, PWA_PART, prefix=true) == 2, "another database: whole: " + pwa_writes(s2, from))
+  other.stop()
+  core.stop()
+}
+
+test "pace write: every station's due write commits once, and reads back cold byte for byte with no read added" {
+  let rt = effect::Runtime::new()
+  let n = 12
+  let (core, s) = pwa_open(rt, n)
+  let helds : Array[PaceHeld] = []
+  for i in 1..<(n + 1) {
+    helds.push(pwa_first(core, pow_address(i), pwa_view(i, 100)))
+  }
+  let texts : Array[String] = []
+  for i in 1..<(n + 1) {
+    let held = helds[i - 1]
+    pwa_must(pwa_take(held, pwa_said(pwa_view(i, 200, profile=i % 3, cache=i, speed=i % 2), "r1"), "r1", "e1"), "changed " + i.to_string())
+    held.dirty = true
+    texts.push(pcm_text(pwa_c(held)))
+  }
+  let from = s.ran.length()
+  let commits = core.db.soon_commit_count()
+  core.flush_profile_pace_writes()
+  pwa_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "commit")
+  pwa_must(pwa_ran(s, from, "COMMIT") == 1 && pwa_ran(s, from, "BEGIN IMMEDIATE") == 1 && core.db.soon_commit_count() == commits + 1L, "one commit for every station: " + pwa_ran(s, from, "COMMIT").to_string())
+  // (a body beside a part kept is updated in place; one whose parts both moved is put whole, as before)
+  pwa_must(pwa_ran(s, from, PWA_PUT, prefix=true) == n / 2 && pwa_ran(s, from, PWA_BODY) == n / 2, "each body written once: " + pwa_writes(s, from))
+  pwa_must(pwa_ran(s, from, PWA_PART, prefix=true) == n + n / 2, "each part that moved: " + pwa_writes(s, from))
+  // (read cold: each the document written, by the same statements as before: its head, then its parts)
+  ppc_forget(core)
+  for i in 1..<(n + 1) {
+    let a = pow_address(i)
+    let at = s.ran.length()
+    let cold = core.pace_held(a)
+    pwa_must(s.ran.length() - at == 2 && s.ran[at + 1] == store::PROFILE_PACE_PARTS, "cold reads " + i.to_string() + ": " + (s.ran.length() - at).to_string())
+    pwa_must(pcm_text(pwa_c(cold)) == texts[i - 1] && cold.etag == "e1", "cold " + i.to_string())
+  }
+  // (each held cold knows its parts kept: a write of the cache alone writes it alone)
+  let a = pow_address(1)
+  let cold = core.pace_held(a)
+  pwa_must(pwa_take(cold, pwa_said(pwa_view(1, 200, profile=1, cache=9, speed=1), "r2"), "r2", "e2"), "cold changed")
+  let at = s.ran.length()
+  core.write_profile_pace_now(a, cold)
+  pwa_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "commit")
+  pwa_must(pwa_ran(s, at, PWA_PART, prefix=true) == 1 && pwa_ran(s, at, PWA_PUT, prefix=true) == 0, "cold: the cache alone: " + pwa_writes(s, at))
+  pwa_must(pwa_kept(core, a).body == pcm_text(pwa_c(cold)), "cold: joined")
+  core.stop()
+}
+
+test "pace write: a tail joined to a pace read cold stays split, written as it is held" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pwa_open(rt, 1)
+  let a = pow_address(1)
+  let first = pace_held_of(pcm_view(PCM_PROFILES, PCM_FROM, PCM_HOURS, 0), core.station_gen(a), etag="e0", rev="r0")
+  core.profile_pace.set(a, first)
+  core.write_profile_pace_now(a, first)
+  pwa_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "commit")
+  pwa_must(pwa_kept(core, a).body.length() > 0 && store::get_profile_pace_head(core.db, a) is sql::SqlResult::Ok(Some(row)) && row.body.starts_with("{\"compact\":1,\"split\":"), "kept apart")
+  ppc_forget(core)
+  let held = core.pace_held(a)
+  let prev = pwa_c(held)
+  let (req, said) = pcm_tail(prev, pcm_view(PCM_PROFILES, PCM_FROM + 2, PCM_HOURS, 1), PCM_FROM + 2)
+  match pace_take_said(held, true, said, held.rev, Some(req)) {
+    Some((_, changed)) => pwa_must(changed, "tail changed")
+    None => panic("pace write amp: tail refetch")
+  }
+  held.etag = "e1"
+  let at = s.ran.length()
+  core.write_profile_pace_now(a, held)
+  pwa_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "commit")
+  let head = match store::get_profile_pace_head(core.db, a) { sql::SqlResult::Ok(Some(row)) => row.body; _ => panic("pace write amp: head") }
+  pwa_must(head.starts_with("{\"compact\":1,\"split\":"), "a tail keeps the split: " + pwa_writes(s, at))
+  pwa_must(pwa_kept(core, a).body == pcm_text(pwa_c(held)), "joined")
+  // (read cold again and a tail again: still split)
+  ppc_forget(core)
+  let again = core.pace_held(a)
+  let (req2, said2) = pcm_tail(pwa_c(again), pcm_view(PCM_PROFILES, PCM_FROM + 2, PCM_HOURS, 2), PCM_FROM + 2)
+  pwa_must(pace_take_said(again, true, said2, again.rev, Some(req2)) is Some((_, true)), "tail again")
+  core.write_profile_pace_now(a, again)
+  pwa_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "commit")
+  pwa_must(store::get_profile_pace_head(core.db, a) is sql::SqlResult::Ok(Some(row)) && row.body.starts_with("{\"compact\":1,\"split\":"), "split again")
+  pwa_must(pwa_kept(core, a).body == pcm_text(pwa_c(again)), "joined again")
+  core.stop()
+}
+
+test "pace write: the tables made in a deferred batch rolled back are made again by the next write" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pwa_open(rt, 1)
+  let a = pow_address(1)
+  // (an account whose tables are gone, as one an older core kept: the first write makes them, in its batch)
+  let beside = dk_beside(s)
+  dk_exec(beside, "DROP TABLE profile_pace_part; DROP TABLE profile_pace")
+  for key in ["profile_pace", "profile_pace_part", "profile_pace_part_ready"] { core.db.verified_tables.remove(key) }
+  let held = pace_held_of(pwa_view(1, 100), core.station_gen(a), etag="e0", rev="r0")
+  core.profile_pace.set(a, held)
+  core.write_profile_pace_now(a, held)
+  pwa_must(pwa_head(core, a).starts_with("{\"compact\":1,\"split\":3,"), "written split in the batch")
+  // (the batch's commit refused: the tables it made go back with it)
+  s.fail_commits = 1
+  pwa_must(core.db.flush_soon() is sql::SqlResult::Err(_), "commit refused")
+  match core.db.all("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('profile_pace', 'profile_pace_part')", params=[]) {
+    sql::SqlResult::Ok(rows) => pwa_must(sql::col_int(rows[0], 0) == 0, "tables rolled back")
+    sql::SqlResult::Err(e) => panic("pace write amp: " + e.message)
+  }
+  pwa_must(store::get_profile_pace_head(core.db, a) is sql::SqlResult::Ok(None), "nothing read of a table gone")
+  // (the next write makes them again and is kept, read back cold as it is held)
+  held.etag = "e1"
+  core.write_profile_pace_now(a, held)
+  pwa_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "commit")
+  pwa_must(pwa_kept(core, a).etag == "e1" && pwa_kept(core, a).body == pcm_text(pwa_c(held)), "made again and kept")
+  pwa_must(pwa_parts(core, a).get("cache").is_some() && pwa_parts(core, a).get("speed").is_some(), "both parts kept")
+  // (made and committed: known from the next batch on, made no more)
+  held.etag = "e2"
+  let from = s.ran.length()
+  core.write_profile_pace_now(a, held)
+  pwa_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "commit again")
+  pwa_must(pwa_ran(s, from, "CREATE", prefix=true) == 0 && pwa_ran(s, from, PWA_META) == 1, "nothing made again: " + pwa_writes(s, from))
+  core.stop()
+}

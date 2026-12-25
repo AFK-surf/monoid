@@ -3,12 +3,12 @@
 import assert from "node:assert/strict";
 import { passwordRefusalCode } from "../src/vault/refusal-codes.ts";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { mkdtempSync as mkdtempFs, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync as mkdtempFs, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { type Entry, type LockState, entryHash, genesis, signedBytes as lockBytes } from "../../shared/lock.ts";
+import { type Entry, type LockState, endpointBytes, entryHash, genesis, signedBytes as lockBytes } from "../../shared/lock.ts";
 import {
   PASSWORD_SEAL_INFO,
   PASSWORD_TAG,
@@ -22,6 +22,10 @@ import {
 import { Passwords } from "../src/passwords/passwords.ts";
 import { routes as passwordRoutes } from "../src/api/routes/passwords.ts";
 import { Proxy } from "../src/secret-run/proxy.ts";
+import { TAG as VAULT_TAG, newBoxPair, signedBytes as vaultBytes } from "../src/vault/crypto.ts";
+import { PlainStore } from "../src/vault/plain.ts";
+import { Secrets } from "../src/vault/secrets.ts";
+import { VaultStore } from "../src/vault/store.ts";
 
 function fakeDevice(sub: string, email: string, deviceId = "dev-1") {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
@@ -74,7 +78,7 @@ function fakeHub(ws: string, starterEmail: string) {
     inserted,
     archive(session: string) {
       archived.add(session);
-      for (const s of subscribers) s({ type: "archived", key: session });
+      for (const s of subscribers) s({ type: "session", key: session });
     },
     hub: {
       store: {
@@ -244,7 +248,7 @@ test("password_use -> fake device denial, cancel, handover carry, and HTTP route
       method,
       path,
       body: Buffer.from(bodyObj ? JSON.stringify(bodyObj) : "", "utf8"),
-      viewer: { workspace: ws, sub: owner.sub, email: owner.email, device: owner.deviceId } as any,
+      viewer: { workspace: ws, sub: owner.sub, email: owner.email, device: owner.hex } as any,
     } as any, []);
   };
   try {
@@ -355,7 +359,7 @@ test("password_use -> fake device denial, cancel, handover carry, and HTTP route
   }
 });
 
-test("cross-layer fixed vector: Node PasswordKeeper accepts client-format grant & denial, and vault ids never start with p_", async () => {
+test("cross-layer fixed vector: Node PasswordKeeper accepts client-format grant & denial", async () => {
   // Deterministic vector shared verbatim with `client/core-ts/test/passwords.test.ts`
   // (and historical `git show 487d755fb9:pion/station-main/packages/station_passwords/src/passwords_test.pion`).
   // Fixed keys: Ed25519 seed = 32x0x11, box priv = 32x0x22, eph priv = 32x0x33.
@@ -444,14 +448,86 @@ test("cross-layer fixed vector: Node PasswordKeeper accepts client-format grant 
   assert.equal(committed.held.secret.fields.value, "ghp_vector_secret_123");
   assert.equal(committed.held.grant.matchedName, "GitHub Deploy");
   keeper.close();
+});
 
-  // Vault grant/request IDs always start with `r_` (`r_<ULID>`), never `p_`, so `p_` prefix dispatch cannot misroute.
-  const vaultSecretsSrc = readFileSync(join(import.meta.dirname, "../src/vault/secrets.ts"), "utf8");
-  const idMatches = [...vaultSecretsSrc.matchAll(/const id = `([^`]+)`/g)].map((m) => m[1]);
-  assert.ok(idMatches.length > 0, "found vault request id templates");
-  for (const tpl of idMatches) {
-    assert.ok(/^[rnx]_/.test(tpl), `vault request id template must start with r_, n_, or x_, got: ${tpl}`);
-    assert.ok(!tpl.startsWith("p_"), `vault request id template must never start with p_: ${tpl}`);
+test("vault requests, renewals, and remote commands keep their IDs out of the password namespace", async () => {
+  const db = new DatabaseSync(":memory:");
+  const ws = "ws_test";
+  const session = "chat:c-vault";
+  const owner = fakeDevice("u_alice", "alice@example.com");
+  const { hub } = fakeHub(ws, owner.email);
+  const plain = new PlainStore(db);
+  const vaults = new VaultStore(db);
+  let lock: LockState | null = null;
+  const peer = { id: "st-peer", name: "peer" };
+  let remoteCalls = 0;
+  const vaultId = (id: unknown, prefix: string) => {
+    assert.ok(typeof id === "string", "expected a vault ID");
+    assert.match(id, /^[rnx]_/);
+    assert.ok(!id.startsWith("p_"));
+    assert.ok(id.startsWith(prefix), `expected ${prefix}, got ${id}`);
+    return id;
+  };
+  const requestId = (reply: string) => /\(request ([^)]+)\)/.exec(reply)?.[1];
+  const secrets: Secrets = new Secrets({
+    db, plain, vaults, data: ".", now: () => 1_000_000, home: () => ws, lock: () => lock,
+    hub: { ...hub, store: { ...hub.store, latestThread: () => null } } as never,
+    browsers: { cookies: async () => "[]", signIn: async () => {} },
+    peer: () => peer,
+    async ask(station, message) {
+      remoteCalls++;
+      assert.equal(station, peer.id);
+      assert.ok(message && typeof message === "object" && !Array.isArray(message));
+      assert.equal(message.method, "vault.capture");
+      const id = vaultId(message.id, "x_");
+      await secrets.heard(station, ws, {
+        method: "vault.done", id,
+        result: { code: 0, out: "sample-token", err: "" },
+      });
+      return { started: true };
+    },
+  });
+  try {
+    const saved = await secrets.save(session, {
+      name: "Deploy token", kind: "token", reason: "deploy", command: "print-token", station: peer.name, cwd: ".",
+    });
+    assert.equal(remoteCalls, 1);
+    const savedId = vaultId(requestId(saved), "r_");
+    const kept = secrets.savedPlain(ws, null, owner.email, { request: savedId });
+    assert.ok(typeof kept !== "string", String(kept));
+    const item = "Deploy token";
+    for (const reply of [
+      await secrets.ask(session, { item, reason: "deploy" }),
+      await secrets.describe(session, { item, about: "Deployment credential", reason: "document" }),
+      await secrets.remove(session, { item, reason: "retire" }),
+      await secrets.browse(session, { reason: "find a token" }),
+    ]) {
+      vaultId(requestId(reply), "r_");
+    }
+
+    lock = lockWith([owner], ws);
+    const signVault = <T extends Record<string, unknown>>(body: T, tag: string) => ({
+      ...body, sig: { key: owner.key, alg: "Ed25519" as const, sig: owner.signRaw(vaultBytes(body, tag)) },
+    });
+    const box = newBoxPair();
+    const cert = signVault({ v: 1 as const, ws, device: owner.hex, box: box.pub, at: 1000 }, VAULT_TAG.box);
+    const vault = `v_${"0".repeat(26)}`;
+    const signIn = `i_${"0".repeat(26)}`;
+    vaults.putBox(cert);
+    vaults.putVault(signVault({ v: 1 as const, ws, id: vault, seq: 0, owner: owner.sub, name: "Personal", members: [owner.sub], epoch: 0, keys: [], at: 1000 }, VAULT_TAG.vault));
+    vaults.putItem(signVault({
+      v: 1 as const, ws, vault, id: signIn, version: 0, epoch: 0, ct: "", at: 1000,
+      listing: { name: "Sign-in", kind: "browser" as const, modes: ["browser" as const], hosts: ["example.com"] },
+    }, VAULT_TAG.item));
+    const browserRequest = requestId(await secrets.ask(session, { item: signIn, reason: "sign in" }));
+    assert.ok(browserRequest);
+    secrets.renewed(session, browserRequest, '[{"name":"session","value":"renewed","domain":"example.com","path":"/"}]', ws);
+    const nextRequest = requestId(await secrets.ask(session, { item: signIn, reason: "sign in again" }));
+    const renewed = secrets.pending(ws, lock, owner).find((r) => r.id === nextRequest);
+    vaultId(renewed?.renewal?.id, "n_");
+  } finally {
+    await secrets.close();
+    db.close();
   }
 });
 
@@ -669,9 +745,10 @@ test("R6 P1: Node Store.setArchived atomically withdraws pending & revokes grant
        VALUES (?, 'chat', 'chat', 'Archive Test', ?, ?, 'claude', 'default', 'tok-arch', ?, ?, ?)`,
     )
     .run(sessionKey, ws, dir, owner.email, nowMs, nowMs);
+  let postSeq = 0;
   const hub: any = {
     store,
-    chat: () => ({ post: async () => "t1" }),
+    chat: () => ({ post: async () => `t${++postSeq}` }),
     shared: () => {},
     notify: () => {},
   };
@@ -1167,6 +1244,235 @@ test("idle 60m grant with scope=chat renews past at+3600 when used at minute 59 
     await pw.close();
     proxy.close();
     db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("FB-246: dual devices sharing sign_key — B approved via direct device or lockDevice proof; removed B rejected on grants and denials", async () => {
+  const dir = mkdtempFs(join(tmpdir(), "sf-pw-fb246-"));
+  const db = new DatabaseSync(":memory:");
+  const nowMs = 1_795_945_000_000;
+  const at = Math.floor(nowMs / 1000);
+  const ws = "ws_test";
+  const shared = fakeDevice("u_alice", "alice@example.com", "shared-sign");
+  const baseA = fakeDevice("u_alice", "alice@example.com", "dev-a");
+  const baseB = fakeDevice("u_alice", "alice@example.com", "dev-b");
+  const endpointB = fakeDevice("u_alice", "alice@example.com", "ep-b");
+  const body = {
+    owner: "u_alice",
+    origins: ["https://app.still.fail"],
+    rp_id: "app.still.fail",
+    cloud_keys: { keys: [] },
+    members: [{ sub: "u_alice", email: "alice@example.com", role: "owner" as const }],
+    devices: [
+      { id: baseA.hex, sub: "u_alice", kind: "app" as const, label: "Old A", sign_key: shared.key },
+      { id: baseB.hex, sub: "u_alice", kind: "app" as const, label: "New B", sign_key: shared.key },
+    ],
+    passkeys: [],
+    stations: [],
+    gateways: [],
+  };
+  const gEntry = { v: 1, ws, seq: 0, prev: null, at: 1000, kind: "genesis", body } as Omit<Entry, "sig">;
+  let lock: LockState = genesis({
+    ...gEntry,
+    sig: { key: shared.key, alg: "Ed25519" as const, sig: shared.signRaw(lockBytes(entryHash(gEntry as Entry))) },
+  });
+  const { hub } = fakeHub(ws, "alice@example.com");
+  const proxy = new Proxy(join(dir, "proxy"), () => nowMs);
+  const pw = new Passwords({ db, data: dir, home: () => ws, now: () => nowMs, hub, proxy });
+  const rts = passwordRoutes({ passwords: pw, lock: () => lock });
+  const call = async (method: string, path: string, viewer: Record<string, unknown>, payload: unknown) => {
+    const rt = rts.find((r) => r.method === method && r.pattern.test(path));
+    assert.ok(rt, `route ${method} ${path}`);
+    return rt.handle({
+      method,
+      path,
+      body: Buffer.from(JSON.stringify(payload), "utf8"),
+      viewer: { workspace: ws, sub: "u_alice", email: "alice@example.com", ...viewer } as any,
+    } as any, []);
+  };
+  const makeGrant = (reqId: string, boxPub: string) => {
+    const secret: PasswordSecret = { kind: "token", name: "Tok", provider: "bitwarden", fields: { value: "tok_secret_value_123456" } };
+    const sealed = seal(boxPub, Buffer.from(JSON.stringify(secret), "utf8"), passwordGrantContext(ws, reqId), PASSWORD_SEAL_INFO);
+    return shared.signObj(
+      { v: 1 as const, ws, request: reqId, mode: "env" as const, hosts: [] as string[], scope: "once" as const, exp: at + 300, provider: "bitwarden", matchedName: "Tok", secret: sealed, at },
+      PASSWORD_TAG.grant,
+    ) as PasswordGrant;
+  };
+  try {
+    // 1. Direct device B succeeds.
+    const a1 = JSON.parse(await pw.ask("chat:c-fb1", { name: "Tok1", reason: "r1", mode: "env" }));
+    const req1 = pw.pending(ws, "alice@example.com").find((r) => r.id === a1.request)!;
+    const ok1 = await call("POST", "/passwords/grants", { device: baseB.hex }, makeGrant(req1.id, req1.box));
+    assert.equal(ok1.status, 200);
+
+    // 2. endpointB + lockDevice proof for baseB succeeds.
+    const a2 = JSON.parse(await pw.ask("chat:c-fb2", { name: "Tok2", reason: "r2", mode: "env" }));
+    const req2 = pw.pending(ws, "alice@example.com").find((r) => r.id === a2.request)!;
+    const proofB = { base: baseB.hex, proof: baseB.signRaw(endpointBytes(ws, endpointB.hex)) };
+    const ok2 = await call("POST", "/passwords/grants", { device: endpointB.hex, lockDevice: proofB }, makeGrant(req2.id, req2.box));
+    assert.equal(ok2.status, 200);
+
+    // 3. Remove B while A remains with the exact same sign_key: B is rejected on grants (direct & proof) and denials.
+    const nextDevs = new Map(lock.devices);
+    nextDevs.delete(baseB.hex);
+    lock = { ...lock, devices: nextDevs };
+    const a3 = JSON.parse(await pw.ask("chat:c-fb3", { name: "Tok3", reason: "r3", mode: "env" }));
+    const req3 = pw.pending(ws, "alice@example.com").find((r) => r.id === a3.request)!;
+    const gDirect = await call("POST", "/passwords/grants", { device: baseB.hex }, makeGrant(req3.id, req3.box));
+    assert.equal(gDirect.status, 409);
+    const gProof = await call("POST", "/passwords/grants", { device: endpointB.hex, lockDevice: proofB }, makeGrant(req3.id, req3.box));
+    assert.equal(gProof.status, 409);
+    const denyB = shared.signObj({ v: 1 as const, ws, request: req3.id, reason: "no", at }, PASSWORD_TAG.deny) as PasswordDeny;
+    const dDirect = await call("POST", "/passwords/denials", { device: baseB.hex }, denyB);
+    assert.equal(dDirect.status, 409);
+    const dProof = await call("POST", "/passwords/denials", { device: endpointB.hex, lockDevice: proofB }, denyB);
+    assert.equal(dProof.status, 409);
+    assert.equal(pw.pending(ws, "alice@example.com").filter((r) => r.id === req3.id).length, 1);
+  } finally {
+    await pw.close();
+    proxy.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("#15620: direct Store.deleteSession on unarchived session withdraws pending password requests, closes cards in card_outbox, emits events, and revokes grants", async () => {
+  const { Store } = await import("../src/store/store.ts");
+  const { cardEditPage, cardMessagePage, cardOutcomeHeads, installCardOutbox } = await import("../src/store/card-outbox.ts");
+  const { CardOutcomeWorker } = await import("../src/store/card-outbox-worker.ts");
+  const dir = mkdtempFs(join(tmpdir(), "pw-store-del-"));
+  const store = Store.open(join(dir, "stillfail.db"));
+  installCardOutbox(store.db);
+  const nowMs = 1_700_000_000_000;
+  const proxy = new Proxy(join(dir, "proxy"), () => nowMs);
+  const ws = "ws_del";
+  const owner = fakeDevice("u_del", "del@example.com", "d_del");
+  const lock = lockWith([owner], ws);
+  const sessionDel = "chat:c-del";
+  const sessionKeep = "chat:c-keep";
+  store.db
+    .prepare(
+      `INSERT INTO sessions (key, connect, scope, title, ws, workspace, runtime, profile, token, created_by, created_at, last_active_at)
+       VALUES (?, 'chat', 'chat', 'Delete Test', ?, ?, 'claude', 'default', 'tok-del', ?, ?, ?),
+              (?, 'chat', 'chat', 'Keep Test', ?, ?, 'claude', 'default', 'tok-keep', ?, ?, ?)`,
+    )
+    .run(sessionDel, ws, dir, owner.email, nowMs, nowMs, sessionKeep, ws, dir, owner.email, nowMs, nowMs);
+
+  // Share one thread between sessionDel and sessionKeep so the card entry survives deleteSession(sessionDel).
+  const thread = store.openThread("chat", "CHAT", "del-shared", null, null).id;
+  store.db
+    .prepare("INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (?, ?, 'chat', ?), (?, ?, 'chat', ?)")
+    .run(thread, sessionDel, nowMs, thread, sessionKeep, nowMs);
+
+  const prior = Promise.withResolvers<void>();
+  const worker = new CardOutcomeWorker(
+    store,
+    prior.promise,
+    async (t, target, before) => cardEditPage(store.db, t, target, before),
+    async (t, target, before) => cardMessagePage(store.db, t, target, before),
+  );
+  let postSeq = 0;
+  const hub: any = {
+    store,
+    chat: () => ({ post: async () => `t${++postSeq}` }),
+    shared: () => {},
+    notify: () => {},
+  };
+  const pw = new Passwords({ db: store.db, data: dir, home: () => ws, now: () => nowMs, proxy, hub, cardOutcomes: worker });
+  const emitted: { id: string; status: string }[] = [];
+  pw.listen((r) => emitted.push({ id: r.id, status: r.status }));
+
+  try {
+    // 1. Grant an hour credential and leave a second request pending with a real card posted in the shared thread.
+    const a1 = JSON.parse(await pw.ask(sessionDel, { name: "Granted Key", reason: "test", mode: "env" }));
+    const req1 = pw.pending(ws, owner.email).find((r) => r.id === a1.request)!;
+    const at = Math.floor(nowMs / 1000);
+    const sec1: PasswordSecret = { kind: "token", name: "Granted Key", provider: "bitwarden", fields: { value: "tok_del_1" } };
+    const grant1 = owner.signObj(
+      {
+        v: 1 as const,
+        ws,
+        request: req1.id,
+        mode: "env" as const,
+        hosts: [] as string[],
+        scope: "hour" as const,
+        exp: at + 3600,
+        provider: "bitwarden",
+        matchedName: "Granted Key",
+        secret: seal(req1.box, Buffer.from(JSON.stringify(sec1), "utf8"), passwordGrantContext(ws, req1.id), PASSWORD_SEAL_INFO),
+        at,
+      },
+      PASSWORD_TAG.grant,
+    ) as PasswordGrant;
+    assert.equal(pw.grant(lock, ws, owner.sub, owner.email, grant1), null);
+    const a2 = JSON.parse(await pw.ask(sessionDel, { name: "Pending Key", reason: "test", mode: "env" }));
+    assert.equal(pw.carried().held.length, 1);
+    assert.equal(pw.carried().boxes.length, 1);
+    const outboxBefore = cardOutcomeHeads(store.db, "0").length;
+    emitted.length = 0;
+
+    // 2. Delete the unarchived session directly via Store.deleteSession.
+    store.deleteSession(sessionDel);
+
+    const row1 = store.db
+      .prepare("SELECT status, json_extract(body, '$.revokedAt') AS revoked_at FROM password_requests WHERE id = ?")
+      .get(req1.id) as { status: string; revoked_at: unknown };
+    const row2 = store.db
+      .prepare("SELECT status, json_extract(body, '$.archivePendingNotify') AS notify_flag, json_extract(body, '$.cardTs') AS card_ts FROM password_requests WHERE id = ?")
+      .get(a2.request) as { status: string; notify_flag: unknown; card_ts: string };
+    assert.equal(row1.status, "granted");
+    assert.ok(row1.revoked_at !== null && row1.revoked_at !== undefined, "revokedAt set on deleteSession");
+    assert.equal(row2.status, "withdrawn", "pending request withdrawn on deleteSession");
+    assert.equal(row2.notify_flag, null, "archivePendingNotify cleared by sessionRemoved listener");
+    assert.equal(pw.carried().held.length, 0, "in-memory held grant dropped");
+    assert.equal(pw.carried().boxes.length, 0, "in-memory box dropped");
+    assert.ok(emitted.some((e) => e.id === a2.request && e.status === "withdrawn"), "password-request withdrawn event emitted");
+    await assert.rejects(
+      pw.run(sessionDel, { grant: req1.id, command: "echo hi", workspace: dir }),
+      /no active password grant/,
+    );
+
+    // Card for req2 is closed in closed_cards and queued in card_outbox with withdrawn outcome.
+    const cardEntry = store.db
+      .prepare("SELECT n FROM entries WHERE thread = ? AND ts = ? AND kind = 'message'")
+      .get(thread, row2.card_ts) as { n: number };
+    assert.equal(
+      (store.db.prepare("SELECT COUNT(*) AS n FROM closed_cards WHERE thread = ? AND n = ?").get(thread, cardEntry.n) as { n: number }).n,
+      1,
+      "pending password card closed in closed_cards",
+    );
+    const heads = cardOutcomeHeads(store.db, "0");
+    assert.ok(heads.length > outboxBefore, "withdrawn outcome queued in card_outbox");
+    const withdrawnHead = heads.find((h) => h.thread === thread && h.ts === row2.card_ts);
+    assert.ok(withdrawnHead, "found queued outcome for pending password card");
+    assert.equal(withdrawnHead.field, "password");
+    assert.equal(withdrawnHead.close, true);
+    assert.deepEqual(withdrawnHead.outcome, { status: "withdrawn" });
+
+    // Once handover finishes, CardOutcomeWorker drains outbox and restates the card.
+    const drained = Promise.withResolvers<void>();
+    const off = store.subscribe((c) => {
+      if (c.type === "thread" && c.id === thread && c.entries.length > 0 && cardOutcomeHeads(store.db, "0").length === 0) {
+        drained.resolve();
+      }
+    });
+    try {
+      prior.resolve();
+      await drained.promise;
+    } finally {
+      off();
+    }
+    const lastEdit = store.db
+      .prepare("SELECT card FROM entries WHERE thread = ? AND kind = 'edit' AND target = ? ORDER BY n DESC LIMIT 1")
+      .get(thread, cardEntry.n) as { card: string };
+    assert.deepEqual(JSON.parse(lastEdit.card).password.outcome, { status: "withdrawn" });
+  } finally {
+    prior.resolve();
+    await worker.close();
+    await pw.close();
+    proxy.close();
+    store.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

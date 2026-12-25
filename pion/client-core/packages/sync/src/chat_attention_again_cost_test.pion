@@ -119,9 +119,12 @@ test "a chat made again of a new title makes its agent's attention of now withou
       sql::SqlResult::Err(e) => panic("title: " + e.to_string())
       _ => ()
     }
+    // (what `store::station_part_source` holds beneath is let go of, so the page's own reads are counted)
+    core.db.row_caches.remove("station_part_cold_val")
     let from = s.ran.length()
     let again = co_chat(core, 7)
-    let reads = co_ran(s, from, "profiles -> ?2")
+    // (of the part, or of its slot alone where the part was read kept slim before (`station_part_slim_ok`))
+    let reads = co_ran(s, from, "profiles -> ?2") + co_ran(s, from, "SELECT (SELECT CASE WHEN json_valid(sp.json)")
     caa_must(unasked.length() == 0, "every request the station was asked is registered: " + unasked.join(" ; "))
     caa_must(present::cj_string(again, "title") == Some("主控 2"), "the new title shown")
     caa_must(caa_more(again) != first_more && caa_more(again).length() > 0, "the attention made again of now: " + first_more + " / " + caa_more(again))

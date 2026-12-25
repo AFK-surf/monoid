@@ -1,0 +1,19 @@
+import "codec"
+import "core_bus"
+
+///|
+test "远程's records are those the page was handed, none where another view or nothing was said" {
+  let snap = core_bus::TypedWsRecordsView::{
+    folders: core_bus::Rows::of([core_bus::TypedRemoteFolder::{ realm: "team", id: "f", rank: "a", name: "Ops", note: "" }]),
+    items: core_bus::Rows::of([core_bus::TypedRemoteItem::{ realm: "team", id: "i", rank: "a", folder: "f", title: "T", station_name: "", kind: "screen", station: "st", screen: "s", cwd: "" }]),
+  }
+  let mark = codec::Json::String("mark")
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, mark) { Some(core_bus::TypedView::WsRecords(snap)) } else { Option::None } }
+  let (folders, items) = remote_records_of(Some(mark))
+  let other = station_records_of(Some(mark))
+  let old = remote_records_of(Some(tt_codec("{\"viewer\":\"v\",\"rows\":[]}")))
+  chats_typed_lookup.v = was
+  if !physical_equal(folders, snap.folders.items) || !physical_equal(items, snap.items.items) { panic("copied") }
+  if other.0.length() != 0 || old.0.length() != 0 || old.1.length() != 0 || remote_records_of(Option::None).0.length() != 0 { panic("none") }
+}

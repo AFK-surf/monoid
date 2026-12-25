@@ -63,7 +63,7 @@ fn pcp_restored_line(o : base_codec::Json, c : PresentClock, quiet : Bool) -> Op
     return None
   }
   let lang = c.lang
-  let name = pcp_or(pcp_str(o, "name"), pcp_short(pcp_str(o, "origin")))
+  let name = pcp_or(pcp_str(o, "name"), unlisted_station_told(pcp_str(o, "origin"), lang))
   let when = pcp_ago(pcp_num(o, "at"), c)
   if cj_true(o, "pending") {
     return Some(i18n::tr(lang, "core-views.copies.restored.pending", args=[("name", name), ("n", ch_num_text(pcp_num(o, "left"))), ("why", pcp_why(cj_get(o, "reason"), lang)), ("ago", when)]))
@@ -80,6 +80,14 @@ fn pcp_restored_line(o : base_codec::Json, c : PresentClock, quiet : Bool) -> Op
     Some(line + " · " + i18n::tr(lang, "core-views.copies.restored.missing", args=[("n", ch_num_text(pcp_num(o, "missing")))]))
   } else {
     Some(line)
+  }
+}
+
+/// A whole number above zero as the station said it, else none.
+fn pcp_above_zero(o : base_codec::Json, key : String) -> Option[Double] {
+  match cj_num(o, key) {
+    Some(n) => if n - n == 0.0 && n > 0.0 && n == n.floor() { Some(n) } else { None }
+    None => None
   }
 }
 
@@ -111,7 +119,7 @@ fn pcp_s3_target(s : base_codec::Json, station_to : Double, c : PresentClock) ->
       }
     }
   }
-  base_codec::json_obj([
+  let out : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_str(id)),
     ("name", base_codec::json_str(name)),
     ("endpoint", base_codec::json_str(pcp_str(s, "endpoint"))),
@@ -121,6 +129,7 @@ fn pcp_s3_target(s : base_codec::Json, station_to : Double, c : PresentClock) ->
     ("forcePathStyle", base_codec::json_bool(!cj_false(s, "forcePathStyle"))),
     ("accessKeyMask", base_codec::json_str(pcp_str(s, "accessKeyMask"))),
     ("keyFingerprint", base_codec::json_str(pcp_str(s, "keyFingerprint"))),
+    ("includeAttachments", base_codec::json_bool(!cj_false(s, "includeAttachments"))),
     ("includeTranscripts", base_codec::json_bool(!cj_false(s, "includeTranscripts"))),
     ("to", pt_num(s_to)),
     ("at", match at { Some(a) => pt_num(a); None => base_codec::Json::Null }),
@@ -128,7 +137,12 @@ fn pcp_s3_target(s : base_codec::Json, station_to : Double, c : PresentClock) ->
     ("reason", cj_opt_str(reason)),
     ("statusLine", base_codec::json_str(line)),
     ("level", base_codec::json_str(level)),
-  ])
+  ]
+  match pcp_above_zero(s, "othersHeld") {
+    Some(n) => out.push(("othersHeld", pt_num(n)))
+    None => ()
+  }
+  base_codec::json_obj(out)
 }
 
 /// `backupOf`: the overview's `backup` settings, in words; none from a station older than them.
@@ -155,7 +169,7 @@ fn pcp_backup(b : base_codec::Json, station_to : Double, c : PresentClock) -> Op
   for i in 0..<peers_in.length() {
     let p = peers_in[i]
     let station = pcp_str(p, "station")
-    let name = pcp_or(pcp_str(p, "name"), pcp_short(station))
+    let name = pcp_or(pcp_str(p, "name"), unlisted_station_told(station, lang))
     peers.push(base_codec::json_obj([
       ("station", base_codec::json_str(station)),
       ("name", base_codec::json_str(name)),
@@ -190,7 +204,7 @@ fn pcp_backup(b : base_codec::Json, station_to : Double, c : PresentClock) -> Op
           n = peer_names[j].1
         }
       }
-      names.push(pcp_or(n, pcp_short(stations[i])))
+      names.push(pcp_or(n, unlisted_station_told(stations[i], lang)))
     }
     parts.push(i18n::tr(lang, "core-views.copies.summary.manual", args=[("places", pcp_listed(names, lang))]))
   } else {
@@ -209,6 +223,10 @@ fn pcp_backup(b : base_codec::Json, station_to : Double, c : PresentClock) -> Op
     ("stations", ch_str_arr(stations)),
     ("acceptOthers", base_codec::json_bool(accept_others)),
   ]
+  if cj_get(b, "includeAttachments").is_some() || cj_get(b, "includeTranscripts").is_some() {
+    out.push(("includeAttachments", base_codec::json_bool(!cj_false(b, "includeAttachments"))))
+    out.push(("includeTranscripts", base_codec::json_bool(cj_true(b, "includeTranscripts"))))
+  }
   match upload {
     Some(n) => out.push(("uploadMbps", pt_num(n)))
     None => ()
@@ -219,6 +237,26 @@ fn pcp_backup(b : base_codec::Json, station_to : Double, c : PresentClock) -> Op
   }
   if cj_true(b, "canCompact") {
     out.push(("canCompact", base_codec::json_bool(true)))
+  }
+  match cj_get(b, "canEditS3") {
+    Some(Bool(can)) => out.push(("canEditS3", base_codec::json_bool(can)))
+    _ => ()
+  }
+  match pcp_above_zero(b, "s3StoppedAt") {
+    Some(at) => out.push(("s3Stopped", base_codec::json_str(views::format_date_clock(at.to_int64(), c.offset_min, lang))))
+    None => ()
+  }
+  let returning = cj_at(b, "s3Returning")
+  match pcp_above_zero(returning, "left") {
+    Some(left) => {
+      let still : Array[(String, base_codec::Json)] = [("left", pt_num(left))]
+      match pcp_above_zero(returning, "short") {
+        Some(bytes) => still.push(("short", pt_num(bytes)))
+        None => ()
+      }
+      out.push(("s3Returning", base_codec::json_obj(still)))
+    }
+    None => ()
   }
   let s3_version = pcp_str(b, "s3Version")
   if s3_version != "" {
@@ -231,7 +269,7 @@ fn pcp_backup(b : base_codec::Json, station_to : Double, c : PresentClock) -> Op
 }
 
 /// `keeperOf`: a station that keeps this one's backups, how far what it holds goes, in words.
-fn pcp_keeper(k : base_codec::Json, name : String, to : Double, c : PresentClock) -> base_codec::Json {
+fn pcp_keeper(k : base_codec::Json, backup : Option[base_codec::Json], name : String, to : Double, c : PresentClock) -> base_codec::Json {
   let lang = c.lang
   let at = match cj_num(k, "at") {
     Some(n) => if n - n == 0.0 { Some(n) } else { None }
@@ -252,12 +290,42 @@ fn pcp_keeper(k : base_codec::Json, name : String, to : Double, c : PresentClock
       (i18n::tr(lang, "core-views.copies.keeper.behind", args=[("ago", pcp_ago(a, c))]), "amber")
     }
   }
-  base_codec::json_obj([
+  let path = pcp_str(k, "path")
+  let tier = pcp_str(k, "tier")
+  let label = if tier == "chat" {
+    match path {
+      "direct" => i18n::tr(lang, "core-views.copies.direct")
+      "relay" => i18n::tr(lang, "core-views.copies.relay")
+      _ => i18n::tr(lang, "core-views.copies.light")
+    }
+  } else if tier == "full" || path == "lan" {
+    if cj_true(k, "partial") {
+      i18n::tr(lang, "core-views.copies.lan")
+    } else if backup is Some(b) && cj_get(b, "includeAttachments").is_some() {
+      match (!cj_false(b, "includeAttachments"), cj_true(b, "includeTranscripts")) {
+        (true, true) => i18n::tr(lang, "core-views.copies.full")
+        (true, false) => i18n::tr(lang, "core-views.copies.lanOriginals")
+        (false, true) => i18n::tr(lang, "core-views.copies.lanHistory")
+        (false, false) => i18n::tr(lang, "core-views.copies.lanLight")
+      }
+    } else { i18n::tr(lang, "core-views.copies.full") }
+  } else { "" }
+  let line = if label == "" { line } else {
+    i18n::tr(lang, "core-views.copies.tierStatus", args=[("tier", label), ("status", line)])
+  }
+  let out : Array[(String, base_codec::Json)] = [
     ("station", base_codec::json_str(pcp_str(k, "station"))),
     ("name", base_codec::json_str(name)),
     ("line", base_codec::json_str(line)),
     ("level", base_codec::json_str(level)),
-  ])
+  ]
+  if path == "lan" || path == "relay" || path == "direct" || path == "unknown" {
+    out.push(("path", base_codec::json_str(path)))
+  }
+  if tier == "full" || tier == "chat" || tier == "unknown" {
+    out.push(("tier", base_codec::json_str(tier)))
+  }
+  base_codec::json_obj(out)
 }
 
 /// JavaScript's `x.toFixed(digits)` of a number not below 0 (0 or 1 digits).
@@ -310,7 +378,7 @@ fn pcp_retire(r : base_codec::Json, manage : Bool, lang : String) -> Option[base
   if !cj_is_obj(r) {
     return None
   }
-  let to = pcp_or(pcp_str(r, "toName"), pcp_short(pcp_str(r, "to")))
+  let to = pcp_or(pcp_str(r, "toName"), unlisted_station_told(pcp_str(r, "to"), lang))
   let step = pcp_str(r, "step")
   let failed = cj_text(r, "error").is_some()
   let left : Array[String] = []
@@ -384,7 +452,7 @@ fn pcp_retire(r : base_codec::Json, manage : Bool, lang : String) -> Option[base
 /// `takingOf`: another station's chats being taken in here as it is retired: whose, and where it stands.
 fn pcp_taking(x : base_codec::Json, lang : String) -> base_codec::Json {
   let origin = pcp_str(x, "origin")
-  let name = pcp_or(pcp_str(x, "name"), pcp_short(origin))
+  let name = pcp_or(pcp_str(x, "name"), unlisted_station_told(origin, lang))
   let step = pcp_str(x, "step")
   let failed = step == "failed" || cj_text(x, "error").is_some()
   let line = if failed {
@@ -437,7 +505,7 @@ fn pcp_offers(v : base_codec::Json, lang : String) -> Array[base_codec::Json] {
   let copies = cj_arr(looked, "copies")
   for i in 0..<copies.length() {
     let x = copies[i]
-    let name = pcp_or(pcp_str(x, "name"), pcp_short(pcp_str(x, "station")))
+    let name = pcp_or(pcp_str(x, "name"), unlisted_station_told(pcp_str(x, "station"), lang))
     let from = cj_arr(x, "from")
     let first = if from.length() > 0 { from[0] } else { base_codec::Json::Null }
     let from_name = pcp_opt_text(first, "name")
@@ -469,7 +537,7 @@ fn pcp_offers(v : base_codec::Json, lang : String) -> Array[base_codec::Json] {
       offers.push(base_codec::json_obj([
         ("station", base_codec::json_str(pcp_str(r, "origin"))),
         ("gen", base_codec::json_str(pcp_str(r, "gen"))),
-        ("name", base_codec::json_str(pcp_or(pcp_str(r, "name"), pcp_short(pcp_str(r, "origin"))))),
+        ("name", base_codec::json_str(pcp_or(pcp_str(r, "name"), unlisted_station_told(pcp_str(r, "origin"), lang)))),
         ("line", base_codec::json_str(pcp_going(r, lang))),
         ("fromStation", pcp_opt_text(r, "from")),
         ("fromS3", base_codec::Json::Null),
@@ -494,13 +562,15 @@ pub fn present_copies(v : base_codec::Json, c : PresentClock) -> Option[base_cod
     Some(b) => cj_arr(b, "s3")
     None => []
   }
+  let mut light_only = true
   let current_names : Array[String] = []
   let wrong : Array[String] = []
   let mut last = 0.0
   for i in 0..<keepers_in.length() {
     let k = keepers_in[i]
-    let name = pcp_or(pcp_str(k, "name"), pcp_short(pcp_str(k, "station")))
+    let name = pcp_or(pcp_str(k, "name"), unlisted_station_told(pcp_str(k, "station"), lang))
     if cj_num(k, "at").is_some() && pcp_num(k, "to") >= to {
+      if pcp_str(k, "tier") != "chat" { light_only = false }
       current_names.push(name)
       if pcp_num(k, "at") > last {
         last = pcp_num(k, "at")
@@ -513,6 +583,7 @@ pub fn present_copies(v : base_codec::Json, c : PresentClock) -> Option[base_cod
     let ok = cj_none(cj_at(s, "error")) && !cj_none(cj_at(s, "at")) && pcp_num(s, "to") >= to
     current_s3.push(ok)
     if ok {
+      light_only = false
       current_names.push(pcp_str(s, "name"))
       if pcp_num(s, "at") > last {
         last = pcp_num(s, "at")
@@ -524,7 +595,7 @@ pub fn present_copies(v : base_codec::Json, c : PresentClock) -> Option[base_cod
     if cj_num(k, "at").is_some() && pcp_num(k, "to") >= to {
       continue
     }
-    let name = pcp_or(pcp_str(k, "name"), pcp_short(pcp_str(k, "station")))
+    let name = pcp_or(pcp_str(k, "name"), unlisted_station_told(pcp_str(k, "station"), lang))
     let a = [("name", name)]
     wrong.push(
       if pcp_str(k, "error") == "" {
@@ -572,7 +643,8 @@ pub fn present_copies(v : base_codec::Json, c : PresentClock) -> Option[base_cod
     level = "amber"
   } else {
     let done = if current_names.length() > 0 {
-      i18n::tr(lang, "core-views.copies.done", args=[("places", pcp_listed(current_names, lang)), ("ago", pcp_ago(last, c))])
+      let args = [("places", pcp_listed(current_names, lang)), ("ago", pcp_ago(last, c))]
+      if light_only { i18n::tr(lang, "core-views.copies.lightDone", args=args) } else { i18n::tr(lang, "core-views.copies.done", args=args) }
     } else {
       i18n::tr(lang, "core-views.copies.notYet")
     }
@@ -599,7 +671,7 @@ pub fn present_copies(v : base_codec::Json, c : PresentClock) -> Option[base_cod
   let keepers : Array[base_codec::Json] = []
   for i in 0..<keepers_in.length() {
     let k = keepers_in[i]
-    keepers.push(pcp_keeper(k, pcp_or(pcp_str(k, "name"), pcp_short(pcp_str(k, "station"))), to, c))
+    keepers.push(pcp_keeper(k, backup, pcp_or(pcp_str(k, "name"), unlisted_station_told(pcp_str(k, "station"), lang)), to, c))
   }
   let formerly : Array[base_codec::Json] = []
   let fs = cj_arr(v, "formerly")
@@ -625,6 +697,9 @@ pub fn present_copies(v : base_codec::Json, c : PresentClock) -> Option[base_cod
     ("retire", match retire { Some(x) => x; None => base_codec::Json::Null }),
     ("taking", base_codec::json_arr(taking)),
   ]
+  if !stopped && current_names.length() > 0 && light_only {
+    out.push(("lightOnly", base_codec::json_bool(true)))
+  }
   match backup {
     Some(b) => out.push(("backup", b))
     None => ()

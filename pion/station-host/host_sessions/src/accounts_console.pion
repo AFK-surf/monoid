@@ -208,7 +208,7 @@ fn renew_console_profile_core(
             found = true
             prev_key = field(acc, "key")
             let raw_home = field(p, "home")
-            home = if raw_home.starts_with("/") { raw_home } else { data + "/" + raw_home }
+            home = station_sys::resolve_under(data, raw_home)
           }
           break
         }
@@ -294,10 +294,7 @@ fn maybe_renew_console_before_check(
   raw_key : String,
 ) -> Result[String, ConsoleRenewErr] {
   let now = clock_now_ms(w)
-  let http_fn = fn(method : String, url : String, hdrs : Array[(String, String)], body : String) -> Result[(Int, String), String] {
-    let (st, text, _) = host_connects::http_request_cancel(w, stop, method, url, hdrs, body, 20000)?
-    Ok((st, text))
-  }
+  let http_fn = account_http(w, stop, data, profile_id, 20000)
   let update_fn = fn(f : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] {
     let _ = host_upkeep::update_config(w, data, f)?
     Ok(())

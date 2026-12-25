@@ -103,6 +103,62 @@ test("a name a maker sells only another lab's model by, or under a path, is not 
   assert.deepEqual(Object.keys(catalog(canonical, providers)).sort(), ["glm-5.3", "ministral-3", "ministral-latest"]);
 });
 
+test("Kimi Code coding-plan aliases inherit Moonshot public list prices instead of zero subscription cost", () => {
+  const canonical = {
+    "moonshotai/kimi-k3.1-pro": { name: "Kimi K3.1 Pro", reasoning: true },
+    "moonshotai/kimi-k2.8-preview": { name: "Kimi K2.8 Preview", reasoning: true },
+    "moonshotai/kimi-k3.2-flash": { name: "Kimi K3.2 Flash", reasoning: true },
+  };
+  const zero = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+  const providers = {
+    moonshotai: {
+      name: "Moonshot AI",
+      models: {
+        "kimi-k3.1-pro": { cost: { input: 2, output: 10, cache_read: 0.2, cache_write: 2 } },
+      },
+    },
+    "kimi-code-plan-global": {
+      name: "Kimi For Coding (kimi.ai)",
+      models: {
+        "k3.1-pro": { canonical_model_id: "moonshotai/kimi-k3.1-pro", cost: zero },
+        "kimi-for-coding": { canonical_model_id: "moonshotai/kimi-k2.8-preview", cost: zero },
+        "k3.2-flash": { canonical_model_id: "moonshotai/kimi-k3.2-flash", cost: zero },
+      },
+    },
+  };
+  const got = catalog(canonical, providers);
+  assert.deepEqual(got["k3.1-pro"]?.cost, { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2 });
+  assert.deepEqual(got["kimi-for-coding"]?.cost, { input: 1, output: 4, cacheRead: 0.25 });
+  assert.deepEqual(got["k3.2-flash"]?.cost, { input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0.3 });
+});
+
+test("a model a provider makes and sells by a name of its own has that provider's price, and nothing else of the model it was made from", () => {
+  const canonical = {
+    "zhipuai/glm-5.3": { name: "GLM-5.3", reasoning: true },
+    "deepseek/deepseek-v4.1-flash-1214": { name: "DeepSeek V4.1 Flash 1214" },
+  };
+  const providers = {
+    deepseek: { models: { "deepseek-v4.1-flash-1214": { cost: { input: 0.15, output: 0.6 } } } },
+    "abliteration-ai": { name: "abliteration.ai", models: {
+      "abliterated-model": { name: "Abliterated Model", cost: { input: 1, output: 3, cache_read: 0.1 } },
+      "abliterated-model-large-v2": { canonical_model_id: "zhipuai/glm-5.3", limit: { context: 1_000_000 }, cost: { input: 3, output: 5, cache_read: 0.3 } },
+      "abliterated-model-large-flash-v2": { canonical_model_id: "deepseek/deepseek-v4.1-flash-1214", cost: { input: 1, output: 2, cache_read: 0.1 } },
+      // Another lab's model by that lab's name: its maker's price stays.
+      "deepseek-v4.1-flash-1214": { cost: { input: 9, output: 9 } },
+      "abliterated-unpriced": { name: "Unpriced" },
+    } },
+    // The same model resold: that is what the reseller charges.
+    venice: { models: { "abliterated-model-resold": { cost: { input: 0.5, output: 1 } } } },
+  };
+  assert.deepEqual(catalog(canonical, providers), {
+    "glm-5.3": { name: "GLM-5.3", maker: "zhipuai", reasoning: true },
+    "deepseek-v4.1-flash-1214": { name: "DeepSeek V4.1 Flash 1214", maker: "deepseek", cost: { input: 0.15, output: 0.6 } },
+    "abliterated-model": { cost: { input: 1, output: 3, cacheRead: 0.1 } },
+    "abliterated-model-large-v2": { cost: { input: 3, output: 5, cacheRead: 0.3 } },
+    "abliterated-model-large-flash-v2": { cost: { input: 1, output: 2, cacheRead: 0.1 } },
+  });
+});
+
 test("the catalog is made once, and a station that has it is told so", async () => {
   const asked: string[] = [];
   const h = await harness({

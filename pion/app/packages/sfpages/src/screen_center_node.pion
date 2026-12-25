@@ -13,7 +13,7 @@ import "view"
 // 大屏), each part following what it shows as that is told: the view's state (ScreenSess's `said`), the prefs, the
 // link's figures, how long it has been seen, its sound and the stage's size (ScreenSess's and ScreenUi's signals).
 // 控制中心 is what is done with the view and how its picture is asked, short enough to need no scrolling; the keys are
-// 按键's, an entry of their own by the keyboard (pengxiao, 2026-11-12: 「常用键就不应该放控制中心，应该是个单独入口」).
+// 按键's, an entry of their own by the keyboard (2026-11-12: 「常用键就不应该放控制中心，应该是个单独入口」).
 
 ///|
 /// What 控制中心 holds in `v`: 快捷操作, tiles each there only where it applies (全屏, 粘贴, 发送文件, 静音, 麦克风, 触控板, 全键盘, 手势说明,
@@ -210,7 +210,7 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
       let low = utf16::to_lower(screen_os(src, s.station))
       low == "" || low.starts_with("mac") || low.starts_with("darwin")
     }, fn(c) {
-      sf::panel_switch_row_node(c, fn() { sf::t("web-pages.screen.chroma444") }, fn() { screen_chroma444(src) }, fn(on) { prefs_set(s, "screenChroma444", if on { "true" } else { "" }, if on { codec::Json::True } else { codec::Json::Null }) }, note=fn() { sf::t("web-pages.screen.chroma444Note") }, loc="src/sfpages/screen_center_node.pion@stillfail")
+      sf::panel_switch_row_node(c, fn() { sf::t("web-pages.screen.chroma444") }, fn() { screen_chroma444(src) }, fn(on) { prefs_chosen(s, "screenChroma444", if on { "on" } else { "" }) }, note=fn() { sf::t("web-pages.screen.chroma444Note") }, loc="src/sfpages/screen_center_node.pion@stillfail")
     }, loc="src/sfpages/screen_center_node.pion@stillfail")
     // 桌面比例: on touch devices driving a remote browser tab, toggle between desktop viewport ratio and screen-fit
     g.show(fn() { state() |> ignore; sf::soft_keyboard() && s.is_browser() && s.driving() && s.resolution() is Option::None && s.scale() is Option::None }, fn(bv) {
@@ -275,7 +275,7 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
         net_panel_open(s, u, from, stepped=true)
       }, icon=fn() { "chart" }, note=fn() {
         state() |> ignore
-        let rtt = settings::text(settings::field(screen_net(s), "rtt"), "text")
+        let rtt = settings::figure_text(settings::net_p2p_rtt(screen_net(s)))
         if rtt == "" { seen_for(u) } else { rtt + " · " + seen_for(u) }
       }, end="chevron-right", loc="src/sfpages/screen_center_node.pion@stillfail")
     }, loc="src/sfpages/screen_center_node.pion@stillfail")
@@ -443,7 +443,7 @@ fn gamepad_node(v : view::View, s : ScreenSess) -> Unit {
       gamepad_mouse_now(s, src)
     }, fn(on) {
       s.gamepad_mouse_set.set(Some(on))
-      prefs_set(s, "screenGamepadMouse", if on { "true" } else { "" }, if on { codec::Json::True } else { codec::Json::Null })
+      prefs_chosen(s, "screenGamepadMouse", if on { "on" } else { "" })
       s.input(src, codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("t", codec::Json::String("gamepadMode")), ("mouse", (if on { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) })))
     }, note=fn() { sf::t("web-pages.screen.gamepadMouseNote") }, loc="src/sfpages/screen_center_node.pion@stillfail")
   }, loc="src/sfpages/screen_center_node.pion@stillfail")

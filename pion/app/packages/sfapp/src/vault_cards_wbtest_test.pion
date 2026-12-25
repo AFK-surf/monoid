@@ -160,10 +160,9 @@ fn mine_pick(t : ui::Tester, duration : String, fixed~ : Bool) -> Unit {
   t.tap_text("闲置 1 小时后失效")
   t.frame()
   vt_rest(t)
-  let (x, y, w, h) = collections::opt_unwrap(t.query(.Button, label="时长: 1 小时")).rect
-  t.tap(x + w / 2.0, y + h / 2.0)
-  t.frame()
-  vt_rest(t)
+  if duration != "仅这一次" {
+    vt_press(t, "1 小时")
+  }
   match t.find_last(duration) {
     Some((x2, y2)) => t.tap(x2, y2)
     Option::None => halt::saying("no " + duration, loc="src/sfapp/vault_cards_wbtest.mbt@stillfail")
@@ -314,8 +313,8 @@ test "comma look: the card's title alone at its head; the row to tick, then how 
     if !((chooser.3 - 32.0).abs() <= 0.5 && (deny.3 - 32.0).abs() <= 0.5 && (allow.3 - 32.0).abs() <= 0.5) {
       panic("assertion failed at vault_cards_wbtest: \{at}: Comma xs foot controls 32pt high")
     }
-    if !(deny.2 >= 72.0 - 0.5 && allow.2 >= 72.0 - 0.5) {
-      panic("assertion failed at vault_cards_wbtest: \{at}: action buttons at least 72pt wide")
+    if !(deny.2 >= settings::comma_ask_btn_min_w - 0.5 && allow.2 >= settings::comma_ask_btn_min_w - 0.5) {
+      panic("assertion failed at vault_cards_wbtest: \{at}: action buttons at least 56pt wide")
     }
     if !((allow.0 - (deny.0 + deny.2) - 4.0).abs() <= 0.5) {
       panic("assertion failed at vault_cards_wbtest: \{at}: 4pt gap between 拒绝 and 允许")
@@ -428,18 +427,12 @@ test "the timeout button opens a panel for its mode and duration" {
 }
 
 ///|
-test "one use selected in the duration picker is approved once" {
+test "one use selected directly is approved once" {
   new_run()
   let calls = []
   let t = vt_open(calls, platform=2, wide=false)
-  let (x, y, w, h) = collections::opt_unwrap(t.query(.Button, label="时长: 36 小时")).rect
-  t.tap(x + w / 2.0, y + h / 2.0)
-  t.frame()
-  vt_rest(t)
-  t.tap_text("仅这一次")
-  t.frame()
-  vt_rest(t)
-  if !(t.find("失效方式") is Option::None) { panic("assertion failed at vault_cards_wbtest.mbt:183: expected true") }
+  vt_press(t, "仅这一次")
+  if vt_seen(t, "时长") is Some(_) { panic("one use has no duration") }
   t.tap_text("完成")
   t.run_for(ui::move_most_ms)
   vt_allow(t)
@@ -670,12 +663,13 @@ test "the vault's page's request where it is not this device's to answer, or dec
 ///|
 /// The vault page's card of request r1 in ws1, from the vaults topic (vault_request_node, the vault page's), alone in a
 /// phone's window, drawn.
-fn vault_ask(src : sfbase::Source) -> ui::Tester {
+fn vault_ask(src : sfbase::Source, comma? : Bool) -> ui::Tester {
   let w : sfbase::Workspace = sfbase::Workspace::{ id: "ws1", name: "", emoji: "", icon: "", email: "" }
   let asked : settings::Asked = settings::Asked::{ name: "GitHub token", reason: "", timeout_kind: "", timeout_seconds: 0, approved_timeout_kind: "", approved_timeout_seconds: 0, mode: "proxy", command: "", how_text: "", save_kind: "", save_vault_name: "", save_shared: false, save_targets: [], username: "", filename: "", typed: false, oauth: "", station: "", describe: false, new_name: "", new_about: "", was_about: "", remove: false, browse: false, browse_hint: "", browse_workspaces: 0, browse_items: 0, cross_workspace: "", cross_workspace_name: "", cross_vault_name: "", hosts: [], save_plain: false, mine: false, mine_ask: false }
   let t = ui::Tester::new(fn(_c) { }, w=390.0, h=844.0, platform=2, loc="src/sfapp/vault_cards_wbtest.mbt:429:11-429:69@stillfail")
   let core = sfbase::settings_core(src, w)
   ui::set_view_app(fn(root) {
+    sf::set_comma_look(comma.unwrap_or(false))
     root.box(fn(b) { settings::vault_request_node(b, core, fn() { "ws1" }, fn() { "r1" }, fn() { asked }) }, loc="src/sfapp/vault_cards_wbtest.mbt:432:5-432:109@stillfail") |> ignore
   })
   t.draw()
@@ -704,21 +698,37 @@ test "how a request ended: one line, its item named" {
 /// The fixture's chat whose last post asks to use Axiom 查询 token, its card asking an idle timeout of 36 hours
 /// (chat-vault-timeout), in the app on a phone's window (390 by 844) started as `platform`, `wide` 1200 by 800; 授权时限
 /// opened from its card's chooser and at rest. The calls made go in `calls` (name and params).
-fn vt_open(calls : Array[String], platform~ : Int, wide~ : Bool) -> ui::Tester {
+fn vt_open(calls : Array[String], platform~ : Int, wide~ : Bool, narrow~ : Bool = false, comma~ : Bool = false, dark~ : Bool = false, english~ : Bool = false) -> ui::Tester {
   new_run()
   sf::presenters_reset()
-  let base = sffixture::fixture("chat-vault-timeout")
-  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
-    calls.push(name + " " + params.stringify())
-    (base.call)(name, params, done)
-  } }
+  // Fixtures read look and appearance from the tester environment when they are made.
+  let kept : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  let made = fn() {
+    match kept.v {
+      Some(src) => src
+      None => {
+        let base = sffixture::fixture("chat-vault-timeout")
+        let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+          calls.push(name + " " + params.stringify())
+          (base.call)(name, params, done)
+        } }
+        kept.v = Some(src)
+        src
+      }
+    }
+  }
+  let env = [("STILLFAIL_LOCALE", if english { "en" } else { "zh" })]
+  if comma { env.push(("STILLFAIL_LOOK", "comma")) }
+  if dark { env.push(("STILLFAIL_DARK", "1")) }
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=platform, loc="src/sfapp/vault_cards_wbtest.mbt:472:11-472:99@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, env=env, dark=dark, w=390.0, h=844.0, platform=platform, loc="src/sfapp/vault_cards_wbtest_test.pion@stillfail")
   if wide {
     t.resize(1200.0, 800.0)
+  } else if narrow {
+    t.resize(320.0, 568.0)
   }
   t.run_for(ui::move_most_ms)
-  t.tap_text("闲置 36 小时后失效")
+  t.tap_text(if english { "Expires after 36 hours idle" } else { "闲置 36 小时后失效" })
   t.frame()
   vt_rest(t)
   t
@@ -829,19 +839,59 @@ fn vt_leaving(t : ui::Tester, at : String, press : () -> Unit, seen~ : Array[Str
 }
 
 ///|
-test "授权时限 on every screen: opened from the card's length, nothing in it has the focus and no input method comes up; 时长 over 失效方式 and its two ways, 完成 at its foot; 完成 keeps idle for 36 hours" {
+fn vt_selected(t : ui::Tester, title : String) -> Unit {
+  let group = t.get(.RadioGroup, label="失效方式")
+  let choices = t.all(.Radio, within=group)
+  let selected = t.get(.Radio, checked=.On, within=group)
+  if choices.length() != 3 || selected.label != title { panic("expected one of three: " + title) }
+  if title != "仅这一次" && t.query(.Button, label="时长: 36 小时", within=selected) is None { panic("duration outside " + title) }
+}
+
+///|
+fn vt_audit(t : ui::Tester, at : String) -> Unit {
+  let faults = t.audit()
+  if faults.length() > 0 { panic(at + " " + faults.join(" | ")) }
+  let corners = t.corner_faults()
+  if corners.length() > 0 { panic(at + " " + corners.join(" | ")) }
+}
+
+///|
+test "授权时限 cards in dark and Comma, including custom on a narrow phone" {
+  for comma in [false, true] {
+    for size in ["phone", "wide", "narrow", "narrow-en"] {
+      let english = size == "narrow-en"
+      let at = size + (if comma { " comma" } else { " dark" })
+      let t = vt_open([], platform=if size == "wide" { 0 } else { 2 }, wide=size == "wide", narrow=size == "narrow" || english, english=english, comma=comma, dark=!comma)
+      if sf::comma_look_now() != comma || sf::theme().dark == comma { panic(at + " wrong look") }
+      vt_audit(t, at)
+      vt_press(t, if english { "36 hours" } else { "36 小时" })
+      vt_press(t, if english { "Custom" } else { "自定义" })
+      vt_audit(t, at + " custom")
+      vt_press(t, if english { "Expire after a fixed time" } else { "固定时间后到期" })
+      vt_audit(t, at + " fixed custom")
+      vt_press(t, if english { "Just this once" } else { "仅这一次" })
+      vt_audit(t, at + " once")
+      sf::set_comma_look(false)
+    }
+  }
+}
+
+///|
+test "授权时限 on every screen: opened from the card's length, the selected radio can take keyboard focus and no input method comes up; 时长 inside the first of three choices, 完成 at its foot; 完成 keeps idle for 36 hours" {
   for s in vt_screens {
     let (platform, wide) = s
     let at = "platform \{platform} wide \{wide}"
     let calls = []
     let t = vt_open(calls, platform=platform, wide=wide)
-    if (t.focused() is Some(f) && vt_parts.contains(f.label)) { panic("assertion failed at vault_cards_wbtest.mbt:589: \{at}: \{match (t.focused()) { Some(v) => repr_some(invar_dbg_sem_node(v)), None => "None" }}") }
+    if (t.focused() is Some(f) && vt_parts.contains(f.label) && !(wide && f.role == view::Role::Radio && f.label == "闲置后到期")) { panic("assertion failed at vault_cards_wbtest.mbt:589: \{at}: \{match (t.focused()) { Some(v) => repr_some(invar_dbg_sem_node(v)), None => "None" }}") }
     if t.ime().0 { panic("assertion failed at vault_cards_wbtest.mbt:590: \{at}: the input method up") }
     let y = fn(w : String) { collections::opt_map(vt_seen(t, w), fn(r) { r.1 }).unwrap_or(-1.0) }
-    let order = collections::arr_map(["授权时限", "时长", "36 小时", "失效方式", "闲置后到期", "固定时间后到期", "完成"], y)
+    let order = collections::arr_map(["授权时限", "闲置后到期", "36 小时", "固定时间后到期", "仅这一次", "只用于本次操作，用完立即失效", "完成"], y)
     for i in 1..<order.length() {
       if !(order[i - 1] >= 0.0 && order[i] > order[i - 1]) { panic("assertion failed at vault_cards_wbtest.mbt:594: \{at}: \{repr_array(collections::arr_map(order, fn(x) { dmath::format_double_shortest(x) }))}") }
     }
+    vt_audit(t, at)
+    if !(y("时长") > y("闲置后到期") && y("时长") < y("固定时间后到期")) { panic(at + " duration outside idle") }
     if !(vt_done(t) is Some(d) && !d.disabled) { panic("assertion failed at vault_cards_wbtest.mbt:596: \{at}: 完成") }
     vt_press(t, "完成")
     if sf::presenter_visible() { panic("assertion failed at vault_cards_wbtest.mbt:598: \{at}: closed") }
@@ -851,52 +901,25 @@ test "授权时限 on every screen: opened from the card's length, nothing in it
 }
 
 ///|
-test "授权时限 on every screen, 自定义: its field holding the hours, 小时 at its head's end on its label's line; 分钟 chosen there turns them to minutes; kept as long" {
+test "授权时限 custom unit beside the input, kept when moving between timed cards" {
   for s in vt_screens {
     let (platform, wide) = s
-    let at = "platform \{platform} wide \{wide}"
     let calls = []
     let t = vt_open(calls, platform=platform, wide=wide)
     vt_press(t, "36 小时")
     vt_press(t, "自定义")
-    match vt_seen(t, "小时") {
-      Some(u) => {
-
-        let label = collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.0 == "自定义" && w.5 > 0.0 }), fn(w) { (w.1, w.2, w.3, w.4) })
-        // (the field's label: the last drawn of 自定义, the select's own words over it)
-        match collections::arr_last(label) {
-          Some(l) => {
-
-            // (on its line, at its end: past its label, its end where the field's is, 8 in from it at most)
-            match vt_field(t) {
-              Some(fd) => {
-
-                if !(u.1 < l.1 + l.3 && u.1 + u.3 > l.1 && u.0 > l.0 + l.2) { panic("assertion failed at vault_cards_wbtest.mbt:619: \{at}: \{repr_tuple([dmath::format_double_shortest(l.0), dmath::format_double_shortest(l.1), dmath::format_double_shortest(l.2), dmath::format_double_shortest(l.3)])} \{repr_tuple([dmath::format_double_shortest(u.0), dmath::format_double_shortest(u.1), dmath::format_double_shortest(u.2), dmath::format_double_shortest(u.3)])}") }
-                if !(u.0 + u.2 > fd.rect.0 + fd.rect.2 - 40.0) { panic("assertion failed at vault_cards_wbtest.mbt:620: \{at}: \{repr_tuple([dmath::format_double_shortest(u.0), dmath::format_double_shortest(u.1), dmath::format_double_shortest(u.2), dmath::format_double_shortest(u.3)])} not at the end of \{repr_tuple([dmath::format_double_shortest(fd.rect.0), dmath::format_double_shortest(fd.rect.1), dmath::format_double_shortest(fd.rect.2), dmath::format_double_shortest(fd.rect.3)])}") }
-                match vt_field(t) {
-                  Some(f) => {
-
-                    if !(f.rect.1 > u.1 + u.3) { panic("assertion failed at vault_cards_wbtest.mbt:622: \{at}: the field under its head") }
-                    if !(vt_seen(t, "失效方式") is Some(_)) { panic("assertion failed at vault_cards_wbtest.mbt:623: \{at}: 失效方式") }
-                    vt_press(t, "小时")
-                    vt_press(t, "分钟")
-                    if !(vt_seen(t, "分钟") is Some(_) && vt_seen(t, "小时") is Option::None) { panic("assertion failed at vault_cards_wbtest.mbt:626: \{at}: \{match (vt_seen(t, "分钟")) { Some(v) => repr_some(repr_tuple([dmath::format_double_shortest(v.0), dmath::format_double_shortest(v.1), dmath::format_double_shortest(v.2), dmath::format_double_shortest(v.3)])), None => "None" }} \{match (vt_seen(t, "小时")) { Some(v) => repr_some(repr_tuple([dmath::format_double_shortest(v.0), dmath::format_double_shortest(v.1), dmath::format_double_shortest(v.2), dmath::format_double_shortest(v.3)])), None => "None" }}") }
-                    vt_press(t, "完成")
-                    if sf::presenter_visible() { panic("assertion failed at vault_cards_wbtest.mbt:628: \{at}: closed") }
-                    vt_allow_after(t)
-                    if !(vt_vault_calls(calls) == ["vault.approve {\"workspace\":\"ws1\",\"request\":\"r-demo\",\"scope\":\"chat\",\"timeout\":{\"kind\":\"idle\",\"seconds\":129600}}"]) { panic("assert_eq failed at vault_cards_wbtest.mbt:630: " + at) }
-                  }
-                  _ => { { panic("abort: fail at vault_cards_wbtest.mbt:621: \{at}: no field") } }
-                }
-              }
-              _ => { { panic("abort: fail at vault_cards_wbtest.mbt:618: \{at}: no field") } }
-            }
-          }
-          _ => { { panic("abort: fail at vault_cards_wbtest.mbt:616: \{at}: no 自定义") } }
-        }
-      }
-      _ => { { panic("abort: fail at vault_cards_wbtest.mbt:613: \{at}: no 小时") } }
-    }
+    let f = collections::opt_unwrap(vt_field(t)).rect
+    let u = collections::opt_unwrap(vt_seen(t, "小时"))
+    if !(f.0 + f.2 <= u.0 && f.1 < u.1 + u.3 && f.1 + f.3 > u.1) { panic("unit beside input") }
+    vt_press(t, "小时")
+    vt_press(t, "分钟")
+    vt_press(t, "固定时间后到期")
+    if vt_seen(t, "分钟") is None || vt_field(t) is None { panic("custom minutes lost") }
+    vt_press(t, "闲置后到期")
+    if vt_seen(t, "分钟") is None || vt_seen(t, "小时") is Some(_) { panic("wrong unit") }
+    vt_press(t, "完成")
+    vt_allow_after(t)
+    if !(vt_vault_calls(calls) == ["vault.approve {\"workspace\":\"ws1\",\"request\":\"r-demo\",\"scope\":\"chat\",\"timeout\":{\"kind\":\"idle\",\"seconds\":129600}}"]) { panic("minutes conversion") }
   }
 }
 
@@ -909,6 +932,7 @@ test "授权时限 on every screen, 自定义: nothing typed, or longer than 30 
     let t = vt_open(calls, platform=platform, wide=wide)
     vt_press(t, "36 小时")
     vt_press(t, "自定义")
+    let memory_note = "密钥不写入磁盘，机器重启后需重新批准（station 更新不受影响）"
     match vt_field(t) {
       Some(f) => {
 
@@ -918,15 +942,18 @@ test "授权时限 on every screen, 自定义: nothing typed, or longer than 30 
         t.key(ui::key_code_backspace)
         t.run_for(ui::move_most_ms)
         if !(vt_done(t) is Some(d) && d.disabled) { panic("assertion failed at vault_cards_wbtest.mbt:649: \{at}: nothing typed: \{match (vt_done(t)) { Some(v) => repr_some(invar_dbg_sem_node(v)), None => "None" }}") }
+        if vt_seen(t, memory_note) is None { panic(at + " summary after clearing") }
         t.type_text("9999")
         t.run_for(ui::move_most_ms)
         if !(vt_done(t) is Some(d) && d.disabled) { panic("assertion failed at vault_cards_wbtest.mbt:652: \{at}: 9999 hours: \{match (vt_done(t)) { Some(v) => repr_some(invar_dbg_sem_node(v)), None => "None" }}") }
+        if vt_seen(t, memory_note) is None { panic(at + " summary after 9999 hours") }
         for _ in 0..<4 {
           t.key(ui::key_code_backspace)
         }
         t.type_text("2")
         t.run_for(ui::move_most_ms)
         if !(vt_done(t) is Some(d) && !d.disabled) { panic("assertion failed at vault_cards_wbtest.mbt:658: \{at}: 2 hours: \{match (vt_done(t)) { Some(v) => repr_some(invar_dbg_sem_node(v)), None => "None" }}") }
+        if vt_seen(t, "连续 2 小时未使用或机器重启后失效（密钥不写入磁盘，station 更新不受影响）") is None { panic(at + " summary after 2 hours:") }
         vt_press(t, "完成")
         vt_allow_after(t)
         if !(vt_vault_calls(calls) == ["vault.approve {\"workspace\":\"ws1\",\"request\":\"r-demo\",\"scope\":\"chat\",\"timeout\":{\"kind\":\"idle\",\"seconds\":7200}}"]) { panic("assert_eq failed at vault_cards_wbtest.mbt:661: " + at) }
@@ -941,11 +968,17 @@ test "授权时限 on every screen, closed by 完成: on its way out as high as 
   for s in vt_screens {
     let (platform, wide) = s
     let at = "platform \{platform} wide \{wide}"
+    let idle = "连续 36 小时未使用或机器重启后失效（密钥不写入磁盘，station 更新不受影响）"
+    let fixed = "批准满 36 小时或机器重启后失效（密钥不写入磁盘，station 更新不受影响）"
     // fixed chosen
     let calls = []
     let t = vt_open(calls, platform=platform, wide=wide)
+    vt_selected(t, "闲置后到期")
+    if vt_seen(t, idle) is None { panic(at + " idle summary") }
     vt_press(t, "固定时间后到期")
-    vt_leaving(t, at + " fixed", fn() { t.tap_text("完成") }, seen=["时长", "失效方式", "闲置后到期", "固定时间后到期"], unseen=["自定义"])
+    vt_selected(t, "固定时间后到期")
+    if vt_seen(t, fixed) is None { panic(at + " fixed summary") }
+    vt_leaving(t, at + " fixed", fn() { t.tap_text("完成") }, seen=["时长", "36 小时", "闲置后到期", "固定时间后到期", "仅这一次", fixed], unseen=["自定义"])
     vt_allow_after(t)
     if !(vt_vault_calls(calls) == ["vault.approve {\"workspace\":\"ws1\",\"request\":\"r-demo\",\"scope\":\"chat\",\"timeout\":{\"kind\":\"fixed\",\"seconds\":129600}}"]) { panic("assert_eq failed at vault_cards_wbtest.mbt:676: " + at) }
     // 自定义, in minutes
@@ -954,12 +987,14 @@ test "授权时限 on every screen, closed by 完成: on its way out as high as 
     vt_press(t, "自定义")
     vt_press(t, "小时")
     vt_press(t, "分钟")
-    vt_leaving(t, at + " custom", fn() { t.tap_text("完成") }, seen=["自定义", "分钟", "失效方式"], unseen=["小时"])
-    // once: no 失效方式 coming back
-    let t = vt_open([], platform=platform, wide=wide)
-    vt_press(t, "36 小时")
+    vt_leaving(t, at + " custom", fn() { t.tap_text("完成") }, seen=["自定义", "分钟", idle], unseen=["小时"])
+    let once_calls = []
+    let t = vt_open(once_calls, platform=platform, wide=wide)
     vt_press(t, "仅这一次")
-    vt_leaving(t, at + " once", fn() { t.tap_text("完成") }, seen=["时长"], unseen=["失效方式"])
+    vt_selected(t, "仅这一次")
+    vt_leaving(t, at + " once", fn() { t.tap_text("完成") }, seen=["闲置后到期", "固定时间后到期", "仅这一次"], unseen=["时长", "36 小时", idle, fixed])
+    vt_allow_after(t)
+    if !(vt_vault_calls(once_calls) == ["vault.approve {\"workspace\":\"ws1\",\"request\":\"r-demo\",\"scope\":\"once\"}"]) { panic(at + " approve once") }
   }
 }
 
@@ -1293,7 +1328,7 @@ test "a secret_save request on an untrusted device (noKey) opens Security, a mis
     } }
     let t = ask_card(src, save=true, typed="token", answer="noKey")
     t.draw()
-    if t.find("这台设备未获授权") is None || t.find("开启密钥库") is Some(_) || vt_field(t) is Some(_) { panic("unexpected secret input or setup") }
+    if t.find("此设备未获此库授权") is None || t.find("这台设备未获授权") is Some(_) || t.find("开启密钥库") is Some(_) || vt_field(t) is Some(_) { panic("unexpected secret input or setup") }
     let action = if outside { "去批准这台设备" } else { "前往授权" }
     if t.query(.Button, label=action) is None || t.query(.Button, label="不存") is None { panic("missing noKey actions") }
     let faults = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") })
@@ -1401,4 +1436,103 @@ test "topic_answer maps explicit canSign=false to NoKey across save/browse/cross
   t_unkeyed.click(.Button, label="拒绝")
   t_unkeyed.draw()
   if !(calls_unkeyed == ["vault.deny {\"workspace\":\"ws1\",\"request\":\"r1\"}"]) { panic("top-right dismiss on vault page noKey card must call vault.deny") }
+}
+
+///|
+test "Comma plugin, password and vault requests put their only refusal beside approval" {
+  for mode in ["chat-plugin-few", "chat-bitwarden-approve", "settings-vault-request"] {
+    let t = if mode == "settings-vault-request" {
+      new_run()
+      vault_ask(vault_src(["r1"], true, []), comma=true)
+    } else {
+      let kept : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+      let made = fn() {
+        match kept.v {
+          Some(src) => src
+          None => {
+            let src = fixture_app(mode)
+            kept.v = Some(src)
+            src
+          }
+        }
+      }
+      ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1440.0, h=900.0, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/vault_cards_wbtest_test.pion:1417@stillfail")
+    }
+    t.run_for(ui::move_most_ms)
+    let denials = t.all(.Button, label="拒绝")
+    let approvals = t.all(.Button, label="允许")
+    sf::set_comma_look(false)
+    if denials.length() != 1 || approvals.length() != 1 { panic(mode + ": expected one refusal and one approval") }
+    let (x, y, w, h) = denials[0].rect
+    let (ax, ay, aw, ah) = approvals[0].rect
+    if x + w > ax || (y - ay).abs() > 0.5 || w < settings::comma_ask_btn_min_w || aw < settings::comma_ask_btn_min_w || h != 32.0 || ah != h {
+      panic("\{mode}: refusal (\{x}, \{y}, \{w}, \{h}), approval (\{ax}, \{ay}, \{aw}, \{ah}) must share a 32pt tray row")
+    }
+  }
+}
+
+///|
+test "chat-bitwarden-approve keeps receipt fields and command details inside narrow phones across looks and 1.3x scale" {
+  let cases = [
+    ("320x568-1.0x", 320.0, 568.0, 1, 1.0),
+    ("360x780-1.0x", 360.0, 780.0, 1, 1.0),
+    ("390x844-1.0x", 390.0, 844.0, 1, 1.0),
+    ("390x844-1.3x", 390.0, 844.0, 1, 1.3),
+    ("1280x800-1.0x", 1280.0, 800.0, 0, 1.0),
+  ]
+  for comma in [true, false] {
+    for c in cases {
+      let (label, w, h, platform, scale) = c
+      let src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+      let made = fn() {
+        match src.v {
+          Some(s) => s
+          Option::None => {
+            new_run()
+            sf::set_comma_look(comma)
+            let s = sffixture::fixture("chat-bitwarden-approve")
+            open_fixture_over("chat-bitwarden-approve", s)
+            src.v = Some(s)
+            s
+          }
+        }
+      }
+      let env : Array[(String, String)] = [
+        ("STILLFAIL_LOOK", if comma { "comma" } else { "stillfail" }),
+        ("STILLFAIL_LOCALE", "en"),
+        ("INVAR_REDUCE_MOTION", "1"),
+      ]
+      let t = ui::Tester::new(fn(ctx) { view(ctx, made()) }, tree=fn(r) { (app_tree(made()))(r) }, w=w, h=h, platform=platform, corners_held=false, env=env, loc="src/sfapp/vault_cards_wbtest_test.pion:1475@stillfail")
+      if scale != 1.0 {
+        t.set_font_scale(scale)
+      }
+      t.run_for(ui::move_most_ms)
+      let sfaults = t.scroll_faults()
+      if sfaults.length() > 0 {
+        panic("scroll_faults for comma=\{comma} \{label}: " + sfaults.join("; "))
+      }
+      let cfaults = t.corner_faults()
+      if cfaults.length() > 0 {
+        panic("corner_faults for comma=\{comma} \{label}: " + cfaults.join("; "))
+      }
+      let notice_val = collections::opt_unwrap(t.rect_of("owner, repo, 备注"))
+      let env_key = collections::opt_unwrap(t.rect_of("Fields to command env"))
+      let env_val = collections::opt_unwrap(t.rect_of("owner, repo"))
+      let details_btn = t.get(.Button, label="Command details").rect
+      if notice_val.0 + notice_val.2 > w - 12.0 {
+        panic("notice fields overflow right edge for comma=\{comma} \{label}: right=\{notice_val.0 + notice_val.2} w=\{w}")
+      }
+      if notice_val.1 + notice_val.3 > env_key.1 + 0.5 {
+        panic("wrapped notice fields overlap env row for comma=\{comma} \{label}: bottom=\{notice_val.1 + notice_val.3} next_top=\{env_key.1}")
+      }
+      if env_val.0 + env_val.2 > w - 12.0 {
+        panic("env fields overflow right edge for comma=\{comma} \{label}: right=\{env_val.0 + env_val.2} w=\{w}")
+      }
+      if details_btn.0 + details_btn.2 > w - 12.0 {
+        panic("Command details button clipped for comma=\{comma} \{label}: right=\{details_btn.0 + details_btn.2} w=\{w}")
+      }
+      t.dispose()
+    }
+  }
+  sf::set_comma_look(false)
 }

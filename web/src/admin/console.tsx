@@ -5,6 +5,8 @@
 // words, filter and sort, the item open) is in its URL, so a link shows the same. A page's own parts are beside it:
 // feedback.tsx, workspace.tsx, relays.tsx; what they share, shared.tsx; what the core gives, types.ts.
 import { Boxes, Chart, ChevronRight, Copy, Key, List as ListIcon, LogOut, Monitor, Plus, Said, Server, Signal, Ticket, Users } from "@stillfail/ui/icons.tsx";
+import type { ComponentType } from "preact";
+import { useAdminEnterprise, type AdminEnterprisePlugin } from "./enterprise.ts";
 import { Component, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "preact/compat";
 import { Link, Redirect, Route, Switch as Routes, useLocation, useRoute, useSearchParams } from "wouter-preact";
 import { detailId, useDetailId } from "./route.ts";
@@ -29,7 +31,6 @@ import { useRows, useSettled } from "./settled.ts";
 import { FeedbackDetail } from "./feedback.tsx";
 import { createScopedAdminKey } from "./key-scopes.ts";
 import { failedAt, type Failed as FailedState } from "./page-failed.ts";
-import { NewWorkspaceDialog, WorkspaceDetail } from "./workspace.tsx";
 import type { List, ListView, Overview, Row, UserPage } from "./types.ts";
 
 // (fetched as the console is up, or as one of them is opened first: more-pages.ts)
@@ -38,8 +39,9 @@ const fetchPages = () => import("./more-pages.ts");
 /** (one fetch at a time; one that failed fetched again next time) */
 const morePages = () => (fetched ??= fetchPages().catch((e: unknown) => { fetched = null; throw e; }));
 /** The pages, made anew for each try (a page that failed to come is tried again only as asked: `round`). */
-const pagesOf = (_round: number) => ({
+const pagesOf = (_round: number, route: AdminEnterprisePlugin["route"]) => ({
   RelaysPage: lazy(() => morePages().then((m) => ({ default: m.RelaysPage }))),
+  EnterprisePage: route && lazy(route.load),
   HubPage: lazy(() => morePages().then((m) => ({ default: m.HubPage }))),
   MetricsPage: lazy(() => morePages().then((m) => ({ default: m.MetricsPage }))),
 });
@@ -72,7 +74,8 @@ export function Console({ account }: { account: Account }) {
   const atIndex = location === "/";
   useEffect(() => { void morePages().catch(() => undefined); }, []);
   const [round, setRound] = useState(0);
-  const { RelaysPage, HubPage, MetricsPage } = useMemo(() => pagesOf(round), [round]);
+  const { navItem: item, route } = useAdminEnterprise();
+  const { EnterprisePage, RelaysPage, HubPage, MetricsPage } = useMemo(() => pagesOf(round, route), [round, route]);
   const signOut = useSignOut();
   // (this console, one sign-in's: what was asked of it and outlives its page is done only while it is the one shown)
   const active = useMemo(() => ({ current: true }), []);
@@ -82,22 +85,25 @@ export function Console({ account }: { account: Account }) {
   }, []);
   return (
     <ConsoleActive.Provider value={active}>
-    <div className={shellCss.shell} data-detail={!atIndex}>
+    <div className={shellCss.shell} data-admin data-detail={!atIndex}>
       <nav className={nav.sidebar} aria-label={t("web-pages.admin.title")}>
         <ResizeHandle variable="--sidebar-w" edge="right" min={180} max={480} label={t("web-pages.workspace.resizeSidebar")} />
         <div className={`${nav.brand} ${nav.brandCompact}`}><Wordmark size={24} /></div>
         <div className={nav.navScroll}>
-          <div className={nav.navHeading}>{t("web-pages.admin.title")}</div>
-          <NavRow to="/overview"><Monitor {...ICON} />{t("web-pages.admin.overview")}</NavRow>
-          <NavRow to="/users"><Users {...ICON} />{t("web-pages.admin.users")}</NavRow>
-          <NavRow to="/workspaces"><Boxes {...ICON} />Workspace</NavRow>
-          <NavRow to="/codes"><Ticket {...ICON} />{t("web-pages.cloud.inviteCode")}</NavRow>
-          <NavRow to="/feedback"><Said {...ICON} />{t("web-pages.admin.feedback")}</NavRow>
-          <NavRow to="/relays"><Server {...ICON} />{t("web-pages.admin.relays")}</NavRow>
-          <NavRow to="/hub"><Signal {...ICON} />{t("web-pages.admin.hub")}</NavRow>
-          <NavRow to="/metrics"><Chart {...ICON} />{t("web-pages.admin.metrics")}</NavRow>
-          <NavRow to="/keys"><Key {...ICON} />{t("web-pages.admin.keys")}</NavRow>
-          <NavRow to="/audit"><ListIcon {...ICON} />{t("web-pages.admin.audit")}</NavRow>
+          {navItem("/overview", Monitor, t("web-pages.admin.overview"))}
+          {navHeading(t("web-pages.admin.nav.tenants"))}
+          {navItem("/users", Users, TITLE.users)}
+          {navItem("/workspaces", Boxes, TITLE.workspaces)}
+          {item && navItem(item.to, item.icon, item.label())}
+          {navItem("/codes", Ticket, TITLE["invite-codes"])}
+          {navItem("/feedback", Said, TITLE.feedback)}
+          {navHeading(t("web-pages.admin.nav.infrastructure"))}
+          {navItem("/relays", Server, t("web-pages.admin.relays"))}
+          {navItem("/hub", Signal, t("web-pages.admin.hub"))}
+          {navItem("/metrics", Chart, t("web-pages.admin.metrics"))}
+          {navHeading(t("web-pages.admin.nav.security"))}
+          {navItem("/keys", Key, TITLE.keys)}
+          {navItem("/audit", ListIcon, TITLE.audit)}
         </div>
         <div className={`${nav.navFootRow} ${css.adminFoot}`}>
           <span className={css.adminAccount}><Avatar account={account} size={20} /><span className={css.accountEmail}>{account.email}</span></span>
@@ -113,6 +119,7 @@ export function Console({ account }: { account: Account }) {
           <Route path="/codes"><ListPage account={account} list="invite-codes" /></Route>
           <Route path="/feedback/:id?"><ListPage account={account} list="feedback" /></Route>
           <Route path="/relays"><RelaysPage account={account} /></Route>
+          {route && EnterprisePage && <Route path={route.path}><EnterprisePage account={account} /></Route>}
           <Route path="/hub"><HubPage account={account} /></Route>
           <Route path="/metrics"><MetricsPage account={account} /></Route>
           <Route path="/keys"><ListPage account={account} list="keys" /></Route>
@@ -123,6 +130,14 @@ export function Console({ account }: { account: Account }) {
     </div>
     </ConsoleActive.Provider>
   );
+}
+
+function navHeading(label: string) {
+  return <h2 className={`${nav.navHeading} ${css.groupTitle}`}>{label}</h2>;
+}
+
+function navItem(to: string, Icon: ComponentType<any>, label: string) {
+  return <NavRow to={to}><Icon {...ICON} />{label}</NavRow>;
 }
 
 /** A row of the sidebar, marked while its page (or one under it) is open. */
@@ -192,7 +207,7 @@ function OverviewBody({ view }: { view: Overview }) {
 
 // Getters: read in the language at the time.
 const TITLE: Record<List, string> = {
-  get users() { return t("web-pages.admin.users"); }, workspaces: "Workspace",
+  get users() { return t("web-pages.admin.users"); }, get workspaces() { return t("web-pages.admin.workspaces"); },
   get "invite-codes"() { return t("web-pages.cloud.inviteCode"); }, get feedback() { return t("web-pages.admin.feedback"); },
   get audit() { return t("web-pages.admin.audit"); }, get keys() { return t("web-pages.admin.keys"); },
 };
@@ -204,6 +219,11 @@ const PLACEHOLDER: Record<List, string> = {
 const STEP = 50;
 
 function ListPage({ account, list }: { account: Account; list: List }) {
+  // PageFailed remounts the list on retry, so a rejected lazy import gets a fresh attempt.
+  const [{ WorkspaceDetail, NewWorkspaceDialog }] = useState(() => ({
+    WorkspaceDetail: lazy(() => morePages().then((m) => ({ default: m.WorkspaceDetail }))),
+    NewWorkspaceDialog: lazy(() => morePages().then((m) => ({ default: m.NewWorkspaceDialog }))),
+  }));
   const id = useDetailId(PATH[list]);
   const [params, setParams] = useSearchParams();
   const typed = params.get("q") ?? "";
@@ -275,11 +295,15 @@ function ListPage({ account, list }: { account: Account; list: List }) {
         ? <UserDetail key={id} account={account} id={id} close={`${PATH.users}${search}`} search={search} />
         : list === "feedback"
           ? <FeedbackDetail key={id} account={account} id={id} close={`${PATH.feedback}${search}`} />
-          : <WorkspaceDetail key={id} account={account} id={id} close={`${PATH.workspaces}${search}`} />)}
+          : <Suspense fallback={<aside className={css.detail}><WaitLine /></aside>}>
+            <WorkspaceDetail key={id} account={account} id={id} close={`${PATH.workspaces}${search}`} />
+          </Suspense>)}
       {making && <NewCodeDialog account={account} onClose={() => setMaking(false)} />}
       {makingKey && <NewKeyDialog account={account} onClose={() => setMakingKey(false)} />}
       {granting && <PendingDialog account={account} search={search} onClose={() => setGranting(false)} />}
-      {creating && <NewWorkspaceDialog account={account} search={search} onClose={() => setCreating(false)} />}
+      {creating && <Suspense fallback={null}>
+        <NewWorkspaceDialog account={account} search={search} onClose={() => setCreating(false)} />
+      </Suspense>}
     </div>
   );
 }
@@ -363,7 +387,7 @@ function KeyRow({ account, row }: { account: Account; row: Row }) {
     ...(row.state === "active"
       ? [expires ? t("web-pages.admin.expires", { until: expires.until }) : t("web-pages.admin.key.neverExpires")]
       : []),
-  ].filter(Boolean).join(" · ");
+  ].filter(Boolean);
   return (
     <div className={css.row} data-static>
       <span className={css.rowText}>
@@ -379,7 +403,7 @@ function KeyRow({ account, row }: { account: Account; row: Row }) {
             </span>
           </span>
         </span>
-        <span className={css.rowLine2}>{subline}</span>
+        <span className={`${css.rowLine2} ${css.metadata}`}>{subline.map((part, i) => <span key={i}>{part}</span>)}</span>
         {row.scopes && row.scopes.length > 0 && (
           <span className={css.keyScopes}>
             {row.scopes.map((scope) => (
@@ -441,12 +465,12 @@ function UserShown({ account, id, close, search, u, bones = false }: { account: 
     </>}>
       {u.pending ? (
         <dl className={css.kv}>
-          <dt>{t("web-pages.admin.user.admission")}</dt><dd>{u.admission}<span className={shellCss.muted}> · {t("web-pages.admin.pending.lead")}</span></dd>
+          <dt>{t("web-pages.admin.user.admission")}</dt><dd className={css.metadata}><span>{u.admission}</span><span className={shellCss.muted}>{t("web-pages.admin.pending.lead")}</span></dd>
           <dt>{t("web-pages.admin.pending.addedAt")}</dt><dd><Time stamp={stamp(u, "created_at")} /></dd>
         </dl>
       ) : <>
       <dl className={css.kv}>
-        <dt>{t("web-pages.admin.user.admission")}</dt><dd>{u.admission}{u.code && <span className={shellCss.muted}> · <span className={shellCss.mono}>{u.code}</span></span>}</dd>
+        <dt>{t("web-pages.admin.user.admission")}</dt><dd className={css.metadata}><span>{u.admission}</span>{u.code && <span className={shellCss.muted}><span className={shellCss.mono}>{u.code}</span></span>}</dd>
         <dt>{t("web-pages.admin.user.firstSignIn")}</dt><dd><Time stamp={stamp(u, "created_at")} /></dd>
         <dt>{t("web-pages.admin.user.lastSeen")}</dt><dd>{stamp(u, "last_seen") ? <Time stamp={stamp(u, "last_seen")} /> : t("web-pages.admin.neverSeen")}</dd>
         <dt>ID</dt><dd className={`${shellCss.mono} ${shellCss.muted}`}>{u.id}</dd>

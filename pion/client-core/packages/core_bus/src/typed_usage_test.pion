@@ -1,0 +1,54 @@
+// The usage's text, as `shared/shapes/usage.ts` names its fields.
+
+fn tu_full_json() -> String {
+  "{\"split\":\"models\",\"only\":{\"list\":\"models\",\"key\":\"opus\",\"title\":\"Opus\"},\"wait\":{\"reading\":false,\"text\":null,\"failing\":[{\"station\":\"ws/a\",\"text\":\"down\",\"message\":\"timeout\"}],\"empty\":false},\"empty\":false,\"tiles\":[{\"label\":\"Cost\",\"value\":\"$12\",\"change\":\"+5%\",\"sub\":\"API\",\"trend\":\"up\"}],\"versus\":\"vs 7d\",\"period\":\"Last 7 days\",\"series\":[{\"key\":\"opus\",\"name\":\"Opus\",\"costText\":\"$10\"}],\"daily\":[{\"day\":\"2026-12-20\",\"label\":\"12/20\",\"cost\":10.5,\"costText\":\"$10.50\",\"calls\":42,\"callsText\":\"42 calls\",\"name\":\"12/20\",\"tick\":\"12/20\",\"shares\":[0.8,0.2],\"partsText\":[\"$8\",\"$2\"]}],\"many\":false,\"top\":20,\"lists\":[{\"key\":\"chats\",\"title\":\"Chats\",\"items\":[{\"key\":\"c1\",\"title\":\"Chat 1\",\"sub\":\"Ana\",\"costText\":\"$10\",\"share\":0.5,\"shareText\":\"50%\",\"tokensText\":\"1K\",\"chat\":{\"station\":\"ws/a\",\"session\":\"s1\"},\"topModel\":\"Opus\",\"billing\":\"api\",\"deleted\":false}],\"total\":12,\"parts\":[{\"key\":\"c1\"}]}],\"notes\":[\"Note 1\"],\"basis\":\"List price\",\"prices\":[{\"station\":\"a\",\"note\":\"USD\",\"rows\":[{\"model\":\"Opus\",\"rates\":[{\"label\":\"In\",\"value\":\"$5\"}]}]}],\"summary\":{\"title\":\"Year\",\"figures\":[{\"label\":\"Total\",\"value\":\"10M\"}],\"activity\":{\"title\":\"Act\",\"sub\":\"12m\",\"views\":[\"Day\",\"Week\"],\"weekdays\":[\"S\",\"M\"],\"months\":[{\"week\":0,\"label\":\"Jan\"}],\"cells\":[0,1,2],\"weekly\":[1],\"cumulative\":[1],\"tips\":[\"t\"],\"weekTips\":[\"wt\"],\"runningTips\":[\"rt\"],\"dates\":[{\"at\":0,\"day\":5,\"date\":\"10月{day}日\"}],\"said\":[\"{date} · {tokens}\",\"w\",\"r\",\"{n} token\",\"none\",\"unknown\"],\"less\":\"Less\",\"more\":\"More\",\"captions\":[\"c0\",\"c1\"]},\"stations\":{\"title\":\"St\",\"items\":[{\"name\":\"a\",\"value\":\"10M\"}]},\"places\":{\"title\":\"Pl\",\"items\":[{\"name\":\"Web\",\"value\":\"2\"}]},\"asOf\":\"12/24\",\"partial\":\"Incomplete\"},\"detailsPreparing\":false,\"historyReading\":true,\"partial\":true,\"hasAutoOwner\":true,\"costSplit\":{\"api\":{\"cost\":8,\"costText\":\"$8\",\"calls\":30},\"subscription\":{\"cost\":2.5,\"costText\":\"$2.50\",\"calls\":12},\"other\":{\"cost\":0,\"costText\":\"$0\",\"calls\":0}},\"days\":7}"
+}
+
+fn tu_read(text : String) -> TypedView {
+  match view_read("usage", text) {
+    Some(v) => v
+    None => panic("usage: not read: " + text)
+  }
+}
+
+test "a usage view's text reads back the same, and every word it shows makes it another" {
+  let v = tu_read(tu_full_json())
+  let (name, text) = view_text(v)
+  if name != "usage" || !typed_view_same(tu_read(text), v) { panic("usage: read back") }
+  // (each value said once: a word, a number and a yes or no, each at its own depth)
+  for change in [
+    ("\"split\":\"models\"", "\"split\":\"people\""), ("\"title\":\"Opus\"", "\"title\":\"O\""), ("\"message\":\"timeout\"", "\"message\":null"), ("\"change\":\"+5%\"", "\"change\":null"),
+    ("\"costText\":\"$10.50\"", "\"costText\":\"$10.51\""), ("\"shares\":[0.8,0.2]", "\"shares\":[0.8,0.1]"), ("\"calls\":42", "\"calls\":43"), ("\"session\":\"s1\"", "\"session\":\"s2\""),
+    ("\"billing\":\"api\"", "\"billing\":\"other\""), ("\"total\":12", "\"total\":null"), ("\"value\":\"$5\"", "\"value\":\"$6\""), ("\"cells\":[0,1,2]", "\"cells\":[0,1,-1]"),
+    ("\"weekTips\":[\"wt\"]", "\"weekTips\":[]"), ("\"asOf\":\"12/24\"", "\"asOf\":\"12/25\""), ("\"historyReading\":true", "\"historyReading\":false"), ("\"hasAutoOwner\":true", "\"hasAutoOwner\":false"),
+    ("\"calls\":30", "\"calls\":31"),
+  ] {
+    let other = tu_full_json().replace(change.0, change.1)
+    if other == tu_full_json() || typed_view_same(tu_read(other), v) { panic("usage: taken for the same: " + change.1) }
+  }
+}
+
+test "a usage view said without what a recording from before leaves out, the prices alone, and what is no view" {
+  let bare = tu_read("{\"split\":\"\",\"empty\":true,\"tiles\":[],\"versus\":\"\",\"period\":\"\",\"series\":[],\"daily\":[],\"many\":false,\"top\":0,\"lists\":[],\"notes\":[],\"basis\":\"\"}")
+  guard bare is TypedView::Usage(b) else { panic("usage: bare") }
+  if b.wait is Some(_) || b.prices is Some(_) || b.summary is Some(_) || b.partial || b.history_reading || b.has_auto_owner || b.details_preparing { panic("usage: made up") }
+  let wait = TypedUsageWait::{ reading: true, text: Some("a"), failing: Rows::of([]), empty: false }
+  let prices = TypedView::Usage(TypedUsageView::prices_alone(wait, [TypedUsagePriceTable::{ station: "a", note: "USD", rows: Rows::of([]) }]))
+  if !typed_view_same(tu_read(view_text(prices).1), prices) || typed_view_same(prices, bare) { panic("usage: prices") }
+  for other in ["null", "{}", "", "[]", "{\"split\":1}"] {
+    if view_read("usage", other) is Some(_) { panic("usage: read of " + other) }
+  }
+}
+
+test "a day, a week and all up to it say their dates and tokens, the last week to today" {
+  let act = TypedUsageActivity::{
+    title: "", sub: "", views: Rows::of([]), weekdays: Rows::of([]), months: Rows::of([]), cells: Rows::of([]), weekly: Rows::of([]), cumulative: Rows::of([]),
+    tips: Rows::of(["", "?", "1,200", "3", "", "", "", "5"]), week_tips: Rows::of(["1,203", "5"]), running_tips: Rows::of(["1,203", "1,208"]),
+    dates: Rows::of([TypedUsageDates::{ at: 0, day: 29, date: "9月{day}日" }, TypedUsageDates::{ at: 2, day: 1, date: "10月{day}日" }]),
+    said: Rows::of(["{date} · {tokens}", "{date}起一周 · {tokens}", "截至{date}累计 · {tokens}", "{n} token", "没有用 token", "暂无可用记录"]),
+    less: "", more: "", captions: Rows::of([]),
+  }
+  let said = [act.tip(0, 0, 0), act.tip(0, 0, 1), act.tip(0, 0, 3), act.tip(0, 1, 0), act.tip(0, 1, 1), act.tip(1, 1, 4), act.tip(2, 0, 4), act.tip(2, 1, 4), act.tip(1, 2, 0)]
+  let want = ["9月29日 · 没有用 token", "9月30日 · 暂无可用记录", "10月2日 · 3 token", "10月6日 · 5 token", "", "10月6日起一周 · 5 token", "截至10月5日累计 · 1,203 token", "截至10月6日累计 · 1,208 token", ""]
+  if said != want { panic(said.join("|")) }
+}

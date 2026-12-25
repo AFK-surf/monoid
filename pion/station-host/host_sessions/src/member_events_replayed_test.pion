@@ -1,0 +1,104 @@
+import "base_codec"
+import "host_mesh"
+import "sql_db"
+import "station_sys"
+
+// What a member's stream is told and told again (station/test/events.test.ts), as the sessions actor asks it.
+
+fn mer_change(kind : String, fields : Array[(String, base_codec::Json)]) -> Array[base_codec::Json] {
+  let all : Array[(String, base_codec::Json)] = [("type", base_codec::json_str(kind))]
+  for kv in fields { all.push(kv) }
+  [base_codec::json_obj(all)]
+}
+
+/// The `name` events a stream of `viewer` coming back from `since` is told, as `<n> <data>`.
+fn mer_back(ev : MemberEvents, viewer : host_mesh::Viewer, since : String, names : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for e in ev.log.after(since) {
+    if !ev.replays(viewer, "zh", e) { continue }
+    for name in names {
+      let marker = "\nevent: " + name + "\ndata: "
+      let at = e.text.index_of(marker)
+      if at >= 0 { out.push(name + " " + e.text.slice(at + marker.length(), e.text.length() - 2)) }
+    }
+  }
+  out
+}
+
+test "parity(events): each telling of usage is kept with its earliest call for a stream coming back, never the last alone" (w : World) {
+  station_sys::set_world(w)
+  let ev = lr_events("replayed-usage")
+  let viewer = viewer_of("w1", true, "member")
+  let t = 1000000L
+  let start = ev.log.at()
+  ev.note_usage_at(Some(5000L), t)
+  let first = ev.log.at()
+  ev.note_usage_at(Some(9000L), t + 15000L)
+  ev.note_usage_at(Some(2000L), t + 15000L)
+  ds_must(mer_back(ev, viewer, start, ["usage"]) == ["usage {\"from\":5000}"], "the first at once, the rest within the minute")
+  ds_must(ev.throttled_delay(t + 15000L) == 45000L, "due as the minute ends")
+  ev.tick_throttled(t + 60000L)
+  ev.note_usage_at(None, t + 120000L)
+  ds_must(mer_back(ev, viewer, start, ["usage"]) == ["usage {\"from\":5000}", "usage {\"from\":2000}", "usage {}"], "from before them: each")
+  ds_must(mer_back(ev, viewer, first, ["usage"]) == ["usage {\"from\":2000}", "usage {}"], "from after the first: the others")
+  ev.db.close()
+}
+
+test "parity(events): what is said in a thread and its letters are told as written, with no read, and a chat handed away to its workspace alone" (w : World) {
+  station_sys::set_world(w)
+  let ev = lr_events("replayed-said")
+  let there = viewer_of("w2", false, "member")
+  let home = viewer_of("w1", true, "member")
+  let start = ev.log.at()
+  let said = base_codec::json_arr([base_codec::json_obj([("n", base_codec::json_int(7))])])
+  // (no pool: nothing could be read for them)
+  ds_must(ev.shared.pool.is_none(), "nothing to read with")
+  ev.changed(mer_change("thread", [("id", base_codec::json_int(2)), ("entries", said)]))
+  ev.changed(mer_change("letters", [("id", base_codec::json_int(2)), ("letters", said)]))
+  ev.changed(mer_change("moved", [("key", base_codec::json_str("there")), ("station", base_codec::json_str("b")), ("ws", base_codec::json_str("w2")), ("thread", base_codec::json_int(2)), ("there", base_codec::json_int(3))]))
+  let names = ["thread", "letters", "chat-moved"]
+  ds_must(mer_back(ev, there, start, names) == [
+    "thread {\"id\":2,\"entries\":[{\"n\":7}]}",
+    "letters {\"id\":2,\"letters\":[{\"n\":7}]}",
+    "chat-moved {\"session\":\"there\",\"station\":\"b\",\"thread\":2,\"there\":3}",
+  ], "in order, to a stream of its workspace")
+  ds_must(mer_back(ev, home, start, names).is_empty(), "nothing of it to another workspace's")
+  ev.db.close()
+}
+
+test "parity(events): a vault's record is told again to who is in the vault as the stream comes back, not to who was" (w : World) {
+  station_sys::set_world(w)
+  let ev = lr_events("replayed-vault")
+  let alice = viewer_of("w1", true, "member")
+  let bob = host_mesh::Viewer::{ ..alice, sub: "bob", email: "bob@example.com", device: "d2" }
+  let members = fn(who : String) -> Unit {
+    ds_must(ev.db.run("INSERT OR REPLACE INTO vaults(ws,id,seq,body) VALUES('w1','v1',1,?1)", [base_codec::json_str("{\"id\":\"v1\",\"members\":[\"" + who + "\"]}")]).is_ok(), "the vault's members")
+  }
+  ds_must(ev.db.run("CREATE TABLE IF NOT EXISTS vaults (ws TEXT NOT NULL,id TEXT NOT NULL,seq INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(ws,id))", []).is_ok(), "vaults table")
+  members("alice")
+  let start = ev.log.at()
+  ev.tell("vault-request", base_codec::json_obj([("id", base_codec::json_str("r1"))]), to([("workspace", base_codec::json_str("w1")), ("vault", base_codec::json_str("v1"))]), Some("vault-request\u{0}r1"))
+  ds_must(mer_back(ev, alice, start, ["vault-request"]).length() == 1 && mer_back(ev, bob, start, ["vault-request"]).is_empty(), "in the vault as it is told")
+  members("bob")
+  ds_must(mer_back(ev, alice, start, ["vault-request"]).is_empty() && mer_back(ev, bob, start, ["vault-request"]) == ["vault-request {\"id\":\"r1\"}"], "in the vault as they come back")
+  ev.db.close()
+}
+
+test "parity(events): spare=1 keeps at most 16 open sessions, each once, only those there are, and none without running=1" (w : World) {
+  station_sys::set_world(w)
+  let ev = lr_events("spare-open")
+  let sb = StringBuilder()
+  for i in 0..<20 {
+    ds_must(ev.db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'chat',?1,'claude','cc','/w',?1,1,1,NULL)", [base_codec::json_str("s" + i.to_string())]).is_ok(), "a session")
+    sb.write_string("&open=s" + i.to_string())
+  }
+  let viewer = viewer_of("w1", true, "member")
+  let keys = spare_open_keys(ev, viewer, "/events?running=1&spare=1&open=s1&open=s1&open=missing&open=there" + sb.to_string())
+  ds_must(keys.length() == 16 && !keys.contains("missing") && !keys.contains("there") && keys[0] == "s1" && keys[1] == "s0", "sixteen, once each, theirs")
+  let inbox = host_mesh::PlaneInbox::new()
+  let ask = host_mesh::MemberAsk::new(viewer, "GET", "/events?spare=1&open=s1", "{}", "", 1L, inbox)
+  ds_must(ev.open_ready(ask, true, fn(_) { None }), "opened")
+  ds_must(!ev.clients[1L].spare && ev.clients[1L].live.is_empty(), "not a spare stream without running=1")
+  ev.gone(1L)
+  ev.db.close()
+}

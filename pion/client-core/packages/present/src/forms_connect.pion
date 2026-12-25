@@ -1,90 +1,55 @@
-// The connection wizard (Slack, Feishu, Comma, group), 1:1 with `client/core-ts/src/forms.ts` (`ConnectFlows`,
-// `initial`, `feishuBlank`, `groupBlank`, `groupFaults`, `commaLineReady`, `registrationOf`, `bindOf`, `groupView`,
-// `feishuApp`, `feishuView`): what each step shows, where it may go, the request a step asks its station
-// (`config`, `make`, `verify`, `register`, `create`) and what its answer moves the wizard to.
+// The connection wizard (Slack, Feishu, WeChat, Telegram, Comma, group), 1:1 with `client/core-ts/src/forms.ts`
+// (`ConnectFlows`, `initial`, `groupFaults`, `commaLineReady`, `registrationOf`, `bindOf`, `groupView`, `feishuApp`,
+// `feishuView`): what each step shows, where it may go, the request a step asks its station (`config`, `make`,
+// `verify`, `register`, `create`) and what its answer moves the wizard to. The draft is held as the page reads it
+// (`core_bus::TypedConnectFlow`): what is typed and picked stands in it, the rest is said as it is shown.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "protocol"
 
-/// A wizard as its page left it (`FlowDraft`): its `generation` (an answer advances only the wizard it was asked for).
-pub struct FormFlow {
-  generation : Int
-  mut pending : Bool
-  mut value : base_codec::Json
+/// A bot being made by scanning: as its station follows it, or as it was started.
+struct FlowScan {
+  id : String
+  url : String
+  state : String
+  error : String
+  app_id : String
+  connect_id : String
 }
 
-/// `FEISHU_STEPS`.
-let FM_FEISHU_STEPS : Array[String] = ["feishuBind", "feishuWay", "feishuScan", "feishuApp"]
-
-/// `WEIXIN_STEPS`.
-let FM_WEIXIN_STEPS : Array[String] = ["weixinBind", "weixinScan"]
-
-/// `TELEGRAM_STEPS`.
-let FM_TELEGRAM_STEPS : Array[String] = ["telegramBind", "telegramToken", "telegramPair"]
-
-/// `COMMA_STEPS`.
-let FM_COMMA_STEPS : Array[String] = ["commaBind", "commaLine"]
-
-/// `GROUP_STEPS`.
-let FM_GROUP_STEPS : Array[String] = ["groupBind", "groupForm"]
+/// A wizard as its page left it (`FlowDraft`): its `generation` (an answer advances only the wizard it was asked for),
+/// what is typed and picked (`value`), and what its page is not told: whether its platform was chosen before it opened
+/// (`preset`), the Slack app it goes on with (`resume`) or made (`made_id`), what each verification was of
+/// (`*_checked`), each scan as it was started and the one a connect was asked for already (`*_tried`), and whether an
+/// overview has shown its pairing code (`pairing_seen`).
+pub struct FormFlow {
+  generation : Int
+  mobile : Bool
+  resume : Bool
+  mut pending : Bool
+  mut value : core_bus::TypedConnectFlow
+  mut preset : Bool
+  mut icon : Option[String]
+  mut made_id : Option[String]
+  mut feishu_checked : Option[String]
+  mut telegram_checked : Option[String]
+  mut feishu_scan : Option[FlowScan]
+  mut weixin_scan : Option[FlowScan]
+  mut feishu_tried : Option[String]
+  mut weixin_tried : Option[String]
+  mut pairing_seen : Bool
+}
 
 /// `pickOf(station, form)`'s `of`: the model control of the connect being added.
 pub fn fm_pick_of(form : String) -> String {
   "connect-new:" + form
 }
 
-/// `feishuBlank`.
-fn fm_feishu_blank() -> base_codec::Json {
-  base_codec::json_obj([
-    ("way", base_codec::json_str("scan")),
-    ("appId", base_codec::json_str("")),
-    ("appSecret", base_codec::json_str("")),
-    ("lark", base_codec::json_bool(false)),
-    ("identity", base_codec::Json::Null),
-    ("errors", base_codec::json_arr([])),
-    ("checked", base_codec::Json::Null),
-    ("registration", base_codec::Json::Null),
-    ("registered", base_codec::Json::Null),
-    ("tried", base_codec::Json::Null),
-    ("creating", base_codec::json_bool(false)),
-    ("error", base_codec::Json::Null),
-    ("connect", base_codec::Json::Null),
-  ])
-}
-
-/// `weixinBlank`.
-fn fm_weixin_blank(rebind : Option[String]) -> base_codec::Json {
-  base_codec::json_obj([
-    ("rebind", match rebind { Some(id) => base_codec::json_str(id); None => base_codec::Json::Null }),
-    ("code", base_codec::json_str("")),
-    ("registration", base_codec::Json::Null),
-    ("registered", base_codec::Json::Null),
-    ("tried", base_codec::Json::Null),
-    ("creating", base_codec::json_bool(false)),
-    ("error", base_codec::Json::Null),
-    ("connect", base_codec::Json::Null),
-  ])
-}
-
 /// `feishuKey`: what a verification was of; it holds while they stay the same.
-fn fm_feishu_key(f : base_codec::Json) -> String {
-  base_codec::json_stringify(base_codec::json_arr([
-    base_codec::json_str(fm_trim(fm_str(f, "appId"))),
-    base_codec::json_str(fm_trim(fm_str(f, "appSecret"))),
-    base_codec::json_bool(cj_true(f, "lark")),
-  ]))
-}
-
-/// `groupBlank`.
-fn fm_group_blank() -> base_codec::Json {
-  base_codec::json_obj([
-    ("server", base_codec::json_str("")),
-    ("relays", base_codec::json_str("")),
-    ("code", base_codec::json_str("")),
-    ("botName", base_codec::json_str("")),
-    ("error", base_codec::Json::Null),
-  ])
+fn fm_feishu_key(f : core_bus::TypedFeishuFlow) -> String {
+  fm_trim(f.app_id) + "\n" + fm_trim(f.app_secret) + "\n" + f.lark.to_string()
 }
 
 /// `relaysOf`: the relays as typed, one a line (or apart by commas, spaces).
@@ -162,39 +127,21 @@ fn fm_code_ok(code : String) -> Bool {
   true
 }
 
-/// `groupFaults`: what is wrong with the server as typed, said as the field it is of.
-fn fm_group_faults(g : base_codec::Json, lang : String) -> (Option[String], Option[String], Option[String]) {
-  let server = fm_lower(fm_trim(fm_str(g, "server")))
-  let relays = fm_relays_of(fm_str(g, "relays"))
-  let code = fm_group_code(fm_str(g, "code"))
+/// `groupView`: the group path as drawn, what is wrong with the server as typed said as the field it is of.
+fn fm_group_view(g : core_bus::TypedGroupFlow, lang : String) -> core_bus::TypedGroupFlow {
+  let server = fm_lower(fm_trim(g.server))
+  let relays = fm_relays_of(g.relays)
+  let code = fm_group_code(g.code)
   let mut bad_relay = false
-  for i in 0..<relays.length() {
-    if !fm_relay_ok(relays[i]) {
-      bad_relay = true
-    }
+  for r in relays {
+    if !fm_relay_ok(r) { bad_relay = true }
   }
-  (
-    if server.length() > 0 && !fm_hex64(server) { Some(i18n::tr(lang, "core-misc.connect.group.badServer")) } else { None },
-    if bad_relay { Some(i18n::tr(lang, "core-misc.connect.group.badRelay")) } else { None },
-    if code.length() > 0 && !fm_code_ok(code) { Some(i18n::tr(lang, "core-misc.connect.group.badCode")) } else { None },
-  )
-}
-
-/// `groupView`: the group path as drawn.
-fn fm_group_view(g : base_codec::Json, lang : String) -> base_codec::Json {
-  let (server_error, relays_error, code_error) = fm_group_faults(g, lang)
-  let filled = fm_trim(fm_str(g, "server")).length() > 0 && fm_relays_of(fm_str(g, "relays")).length() > 0 && fm_trim(fm_str(g, "code")).length() > 0
-  base_codec::json_obj([
-    ("server", base_codec::json_str(fm_str(g, "server"))),
-    ("relays", base_codec::json_str(fm_str(g, "relays"))),
-    ("code", base_codec::json_str(fm_str(g, "code"))),
-    ("botName", base_codec::json_str(fm_str(g, "botName"))),
-    ("serverError", cj_opt_str(server_error)),
-    ("relaysError", cj_opt_str(relays_error)),
-    ("codeError", cj_opt_str(code_error)),
-    ("ready", base_codec::json_bool(filled && server_error.is_none() && relays_error.is_none() && code_error.is_none())),
-    ("error", cj_at(g, "error")),
-  ])
+  let server_error = if server != "" && !fm_hex64(server) { Some(i18n::tr(lang, "core-misc.connect.group.badServer")) } else { None }
+  let relays_error = if bad_relay { Some(i18n::tr(lang, "core-misc.connect.group.badRelay")) } else { None }
+  let code_error = if code != "" && !fm_code_ok(code) { Some(i18n::tr(lang, "core-misc.connect.group.badCode")) } else { None }
+  let filled = server != "" && relays.length() > 0 && fm_trim(g.code) != ""
+  let ready = filled && server_error is None && relays_error is None && code_error is None
+  { ..g, server_error, relays_error, code_error, ready }
 }
 
 /// Whether `/[A-Za-z0-9_-]/` takes every byte of `s`.
@@ -250,7 +197,6 @@ fn fm_comma_line_ready(line : String) -> Bool {
   rest_ok && token.length() >= 8 && token.length() <= 512 && fm_token_chars(token)
 }
 
-/// `initial`: a wizard as it opens (`input`: `resume`, a Slack app made already; `mobile`).
 /// `PLATFORM_FIRST`: a platform's first step of its own (the step after the platform's), where a wizard opened with
 /// its platform chosen already (`input.platform`) begins; "" for none.
 fn fm_platform_first(platform : String) -> String {
@@ -289,113 +235,84 @@ pub fn connect_platforms(overview : base_codec::Json) -> Array[String] {
   platforms
 }
 
-pub fn fm_flow_initial(input : base_codec::Json, product_name : String) -> base_codec::Json {
-  let resume = cj_string(input, "resume").is_some()
-  let resume_value = match cj_get(input, "resume") {
-    Some(v) => v
-    None => base_codec::Json::Null
-  }
-  let rebind_weixin : Option[String] = match cj_string(input, "rebindWeixin") {
-    Some(s) => {
-      let t = fm_trim(s)
-      if t.length() > 0 { Some(t) } else { None }
-    }
-    None => None
+/// `initial`: a wizard as it opens (`input`: `resume`, a Slack app made already; `rebindWeixin`, a WeChat connect bound
+/// again; `platform`, chosen before it opened; `mobile`).
+pub fn fm_flow_new(generation : Int, input : base_codec::Json, product_name : String) -> FormFlow {
+  let resume = cj_string(input, "resume")
+  let rebind = match cj_string(input, "rebindWeixin") {
+    Some(s) if fm_trim(s) != "" => Some(fm_trim(s))
+    _ => None
   }
   // (its platform chosen before it opened: begun on that platform's own first step, the platform's never in its steps;
   // never with a Slack app made already or a WeChat bot bound again, which say their own)
-  let preset : Option[String] = match cj_string(input, "platform") {
-    Some(p) => if !resume && rebind_weixin.is_none() && fm_platform_first(p) != "" { Some(p) } else { None }
-    None => None
+  let preset = match cj_string(input, "platform") {
+    Some(p) if resume is None && rebind is None && fm_platform_first(p) != "" => Some(p)
+    _ => None
   }
-  let groups : Array[(String, base_codec::Json)] = []
-  let names = ["base", "public", "dm", "customize", "files", "reactions", "channels", "people", "extras", "canvases", "lists", "topics", "usergroups", "search", "connect", "more"]
-  for i in 0..<names.length() {
-    groups.push((names[i], base_codec::json_bool(true)))
+  // (where the station has additional platforms, the platform first: a station with only Slack starts at Slack)
+  let (step, platform) = if rebind is Some(_) {
+    ("weixinScan", Some("weixin"))
+  } else if resume is Some(_) {
+    ("install", Some("slack"))
+  } else if preset is Some(p) {
+    (fm_platform_first(p), preset)
+  } else {
+    ("platform", None)
   }
-  let value = base_codec::json_obj([
-    // (where the station has additional platforms, the platform first: a station with only Slack starts at Slack)
-    ("step", base_codec::json_str(if rebind_weixin.is_some() { "weixinScan" } else if resume { "install" } else { match preset { Some(p) => fm_platform_first(p); None => "platform" } })),
-    ("platform", if rebind_weixin.is_some() { base_codec::json_str("weixin") } else if resume { base_codec::json_str("slack") } else { match preset { Some(p) => base_codec::json_str(p); None => base_codec::Json::Null } }),
-    ("feishu", fm_feishu_blank()),
-    ("weixin", fm_weixin_blank(rebind_weixin)),
-    ("telegram", fm_telegram_blank()),
-    ("comma", base_codec::json_obj([("line", base_codec::json_str("")), ("error", base_codec::Json::Null)])),
-    ("group", fm_group_blank()),
-    ("resume", resume_value),
-    ("mobile", base_codec::json_bool(cj_true(input, "mobile"))),
-    ("team", base_codec::Json::Null),
-    ("adding", base_codec::json_bool(false)),
-    ("settings", base_codec::json_obj([
-      ("name", base_codec::json_str(product_name)),
-      ("displayName", base_codec::json_str(product_name)),
-      ("description", base_codec::json_str("Coding agent in your threads (" + product_name + ")")),
-      ("longDescription", base_codec::json_str("")),
-      ("backgroundColor", base_codec::json_str("#F3E3D3")),
-      ("groups", base_codec::json_obj(groups)),
-    ])),
-    ("icon", base_codec::Json::Null),
-    ("iconError", base_codec::Json::Null),
-    ("madeId", resume_value),
-    ("config", base_codec::json_str("")),
-    ("mode", base_codec::json_str("multi-session")),
-    ("requireMention", base_codec::json_bool(true)),
-    ("threads", base_codec::json_bool(false)),
-  ])
-  // (said only where it is chosen: a wizard opened as before says what it said before)
-  match preset {
-    Some(_) => cj_with(value, "presetPlatform", base_codec::json_bool(true))
-    None => value
+  let groups : Array[(String, Bool)] = []
+  for g in ["base", "public", "dm", "customize", "files", "reactions", "channels", "people", "extras", "canvases", "lists", "topics", "usergroups", "search", "connect", "more"] {
+    groups.push((g, true))
+  }
+  let settings = {
+    ..core_bus::TypedSlackAppSettings::of(product_name),
+    description: "Coding agent in your threads (" + product_name + ")",
+    background_color: "#F3E3D3",
+    groups: core_bus::TypedSlackGroups::{ items: groups.take_imm() },
+  }
+  let blank = core_bus::TypedConnectFlow::blank()
+  FormFlow::{
+    generation,
+    mobile: cj_true(input, "mobile"),
+    resume: resume is Some(_),
+    pending: false,
+    value: { ..blank, step, platform, settings, weixin: { ..blank.weixin, rebind } },
+    preset: preset is Some(_),
+    icon: None,
+    made_id: resume,
+    feishu_checked: None,
+    telegram_checked: None,
+    feishu_scan: None,
+    weixin_scan: None,
+    feishu_tried: None,
+    weixin_tried: None,
+    pairing_seen: false,
   }
 }
 
-/// `registrationOf`: a registration's state as the station follows it (the overview), else as it was started.
-pub fn fm_registration_of(overview : base_codec::Json, f : base_codec::Json) -> base_codec::Json {
-  let id = match cj_string(f, "registration") {
-    Some(i) => i
-    None => return base_codec::Json::Null
-  }
-  let regs = cj_arr(overview, "feishuRegistrations")
-  for i in 0..<regs.length() {
-    if cj_string(regs[i], "id") == Some(id) {
-      return regs[i]
+/// `registrationOf`: a scan's state as the station follows it (its overview's `list`), else as it was started.
+fn fm_scan_now(overview : base_codec::Json, list : String, started : Option[FlowScan]) -> Option[FlowScan] {
+  guard started is Some(s) else { return None }
+  for r in cj_arr(overview, list) {
+    if cj_string(r, "id") == Some(s.id) {
+      return Some(FlowScan::{ id: s.id, url: fm_str(r, "url"), state: fm_str(r, "state"), error: fm_str(r, "error"), app_id: fm_str(r, "appId"), connect_id: fm_str(r, "connectId") })
     }
   }
-  match cj_get(f, "registered") {
-    Some(r) => r
-    None => base_codec::Json::Null
-  }
+  started
 }
 
-/// `weixinRegistrationOf`: a WeChat registration's state as the station follows it (the overview), else as it was started.
-pub fn fm_weixin_registration_of(overview : base_codec::Json, w : base_codec::Json) -> base_codec::Json {
-  let id = match cj_string(w, "registration") {
-    Some(i) => i
-    None => return base_codec::Json::Null
-  }
-  let regs = cj_arr(overview, "weixinRegistrations")
-  for i in 0..<regs.length() {
-    if cj_string(regs[i], "id") == Some(id) {
-      return regs[i]
-    }
-  }
-  match cj_get(w, "registered") {
-    Some(r) => r
-    None => base_codec::Json::Null
-  }
+/// A scan just started, as the station answered it; none where it names none.
+fn fm_scan_started(r : base_codec::Json) -> Option[FlowScan] {
+  guard cj_string(r, "id") is Some(id) else { return None }
+  Some(FlowScan::{ id, url: fm_str(r, "url"), state: "waiting", error: "", app_id: "", connect_id: "" })
 }
 
-/// `pairingOf`: a pairing code as kept, what the station said of it and nothing else (an answer carries the overview too).
-fn fm_pairing_of(r : base_codec::Json) -> base_codec::Json {
-  match (cj_string(r, "code"), cj_string(r, "connect")) {
-    (Some(code), Some(connect)) => base_codec::json_obj([
-      ("connect", base_codec::json_str(connect)),
-      ("code", base_codec::json_str(code)),
-      ("link", base_codec::json_str(fm_str(r, "link"))),
-      ("expiresAt", match cj_num(r, "expiresAt") { Some(n) => cj_opt_num(Some(n)); None => base_codec::json_int(0) }),
-    ])
-    _ => base_codec::Json::Null
-  }
+/// The scan of the wizard's Feishu, or WeChat, bot as it is now.
+pub fn fm_flow_scan(d : FormFlow, overview : base_codec::Json) -> Option[FlowScan] {
+  if d.value.platform == Some("weixin") { fm_scan_now(overview, "weixinRegistrations", d.weixin_scan) } else { fm_scan_now(overview, "feishuRegistrations", d.feishu_scan) }
+}
+
+fn fm_scan_shown(scan : Option[FlowScan]) -> Option[core_bus::TypedFlowScan] {
+  match scan { Some(s) => Some(core_bus::TypedFlowScan::{ url: s.url, state: s.state }); None => None }
 }
 
 /// `bindOf`: what a connect being added runs on, from its model control.
@@ -419,125 +336,76 @@ fn fm_bind_of(pick : base_codec::Json) -> base_codec::Json {
 }
 
 /// `feishuApp`: an app of one's own as the station takes it.
-fn fm_feishu_app(f : base_codec::Json) -> base_codec::Json {
-  base_codec::json_obj([
-    ("appId", base_codec::json_str(fm_trim(fm_str(f, "appId")))),
-    ("appSecret", base_codec::json_str(fm_trim(fm_str(f, "appSecret")))),
-    ("domain", base_codec::json_str(if cj_true(f, "lark") { "lark" } else { "feishu" })),
-  ])
+fn fm_feishu_app(f : core_bus::TypedFeishuFlow) -> base_codec::Json {
+  fm_texts([("appId", fm_trim(f.app_id)), ("appSecret", fm_trim(f.app_secret)), ("domain", if f.lark { "lark" } else { "feishu" })])
 }
 
-/// `feishuView`: the Feishu path as drawn (`qr`: the registration's link as a QR code, `qr_code`).
-fn fm_feishu_view(f : base_codec::Json, overview : base_codec::Json, pending : Bool, qr : (String) -> Option[base_codec::Json], lang : String) -> base_codec::Json {
-  let reg = fm_registration_of(overview, f)
-  let state = fm_str(reg, "state")
-  let url = fm_str(reg, "url")
-  let verified = cj_string(f, "checked") == Some(fm_feishu_key(f))
-  let errors = if verified { cj_arr(f, "errors") } else { [] }
-  let has_identity = !cj_none(cj_at(f, "identity"))
-  let state_text = if cj_none(reg) {
-    None
-  } else if state == "waiting" {
-    Some(i18n::tr(lang, "core-misc.connect.feishu.waiting"))
-  } else if state == "done" {
-    Some(if cj_none(cj_at(f, "error")) { i18n::tr(lang, "core-misc.connect.feishu.made") } else { i18n::tr(lang, "core-misc.connect.feishu.made_failed") })
-  } else if state == "denied" {
-    Some(i18n::tr(lang, "core-misc.connect.feishu.denied"))
-  } else if state == "expired" {
-    Some(i18n::tr(lang, "core-misc.connect.feishu.expired"))
-  } else if fm_str(reg, "error").length() > 0 {
-    Some(i18n::tr(lang, "core-misc.connect.feishu.failed_because", [("error", fm_str(reg, "error"))]))
-  } else {
-    Some(i18n::tr(lang, "core-misc.connect.feishu.failed"))
-  }
-  let out : Array[(String, base_codec::Json)] = [
-    ("way", base_codec::json_str(if cj_string(f, "way") == Some("app") { "app" } else { "scan" })),
-    ("appId", base_codec::json_str(fm_str(f, "appId"))),
-    ("appSecret", base_codec::json_str(fm_str(f, "appSecret"))),
-    ("lark", base_codec::json_bool(cj_true(f, "lark"))),
-    ("canVerify", base_codec::json_bool(!pending && fm_trim(fm_str(f, "appId")).length() > 0 && fm_trim(fm_str(f, "appSecret")).length() > 0)),
-    ("verified", base_codec::json_bool(verified && has_identity && errors.length() == 0)),
-    ("errors", base_codec::json_arr(errors)),
-    ("failed", base_codec::json_bool(state == "denied" || state == "expired" || state == "failed")),
-    ("creating", base_codec::json_bool(cj_true(f, "creating"))),
-    ("error", cj_at(f, "error")),
-    ("connect", cj_at(f, "connect")),
-  ]
-  if verified && has_identity {
-    out.push(("identity", cj_at(f, "identity")))
-  }
-  if !cj_none(reg) {
-    out.push(("registration", reg))
-  }
-  match state_text {
-    Some(t) => out.push(("stateText", base_codec::json_str(t)))
-    None => ()
-  }
-  if state == "waiting" && url.length() > 0 {
-    match qr(url) {
-      Some(code) => out.push(("qr", code))
-      None => ()
-    }
-  }
+/// An object of texts.
+fn fm_texts(of : Array[(String, String)]) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  for kv in of { out.push((kv.0, base_codec::json_str(kv.1))) }
   base_codec::json_obj(out)
 }
 
-/// `weixinView`: the WeChat path as drawn (`qr`: the registration's link as a QR code, `qr_code`).
-fn fm_weixin_view(w : base_codec::Json, overview : base_codec::Json, pending : Bool, qr : (String) -> Option[base_codec::Json], lang : String) -> base_codec::Json {
-  let reg = fm_weixin_registration_of(overview, w)
-  let state = fm_str(reg, "state")
-  let url = fm_str(reg, "url")
-  let needs_verify = state == "verify"
-  let code = fm_str(w, "code")
-  let reg_err = fm_str(reg, "error")
-  let eff_err = if !cj_none(cj_at(w, "error")) {
-    cj_at(w, "error")
-  } else if state == "done" && reg_err.length() > 0 {
-    base_codec::json_str(reg_err)
-  } else {
-    base_codec::Json::Null
+/// `feishuView`: the Feishu path as drawn (`qr`: the registration's link as a QR code, `qr_code_of`).
+fn fm_feishu_view(d : FormFlow, overview : base_codec::Json, qr : (String) -> Option[core_bus::TypedQrCode], lang : String) -> core_bus::TypedFeishuFlow {
+  let f = d.value.feishu
+  let scan = fm_scan_now(overview, "feishuRegistrations", d.feishu_scan)
+  let state = match scan { Some(s) => s.state; None => "" }
+  let checked = d.feishu_checked == Some(fm_feishu_key(f))
+  let state_text = match scan {
+    None => None
+    Some(s) => Some(match s.state {
+      "waiting" => i18n::tr(lang, "core-misc.connect.feishu.waiting")
+      "done" => if f.error is None { i18n::tr(lang, "core-misc.connect.feishu.made") } else { i18n::tr(lang, "core-misc.connect.feishu.made_failed") }
+      "denied" => i18n::tr(lang, "core-misc.connect.feishu.denied")
+      "expired" => i18n::tr(lang, "core-misc.connect.feishu.expired")
+      _ => if s.error != "" { i18n::tr(lang, "core-misc.connect.feishu.failed_because", [("error", s.error)]) } else { i18n::tr(lang, "core-misc.connect.feishu.failed") }
+    })
   }
-  let state_text = if cj_none(reg) {
-    None
-  } else if state == "waiting" {
-    Some(i18n::tr(lang, "core-misc.connect.weixin.waiting"))
-  } else if state == "scanned" {
-    Some(i18n::tr(lang, "core-misc.connect.weixin.scanned"))
-  } else if state == "verify" {
-    Some(i18n::tr(lang, "core-misc.connect.weixin.verify"))
-  } else if state == "done" {
-    Some(if cj_none(eff_err) { i18n::tr(lang, "core-misc.connect.weixin.made") } else { i18n::tr(lang, "core-misc.connect.weixin.made_failed") })
-  } else if state == "expired" {
-    Some(i18n::tr(lang, "core-misc.connect.weixin.expired"))
-  } else if reg_err.length() > 0 {
-    Some(i18n::tr(lang, "core-misc.connect.weixin.failed_because", [("error", reg_err)]))
-  } else {
-    Some(i18n::tr(lang, "core-misc.connect.weixin.failed"))
+  {
+    ..f,
+    can_verify: !d.pending && fm_trim(f.app_id) != "" && fm_trim(f.app_secret) != "",
+    verified: checked && f.identity is Some(_) && f.errors.items.length() == 0,
+    identity: if checked { f.identity } else { None },
+    errors: if checked { f.errors } else { core_bus::Rows::of([]) },
+    registration: fm_scan_shown(scan),
+    qr: match scan { Some(s) if s.state == "waiting" && s.url != "" => qr(s.url); _ => None },
+    state_text,
+    failed: state == "denied" || state == "expired" || state == "failed",
   }
-  let out : Array[(String, base_codec::Json)] = [
-    ("rebind", cj_at(w, "rebind")),
-    ("code", base_codec::json_str(code)),
-    ("needsVerify", base_codec::json_bool(needs_verify)),
-    ("canVerify", base_codec::json_bool(!pending && needs_verify && fm_trim(code).length() > 0)),
-    ("failed", base_codec::json_bool(state == "expired" || state == "failed")),
-    ("creating", base_codec::json_bool(cj_true(w, "creating"))),
-    ("error", eff_err),
-    ("connect", cj_at(w, "connect")),
-  ]
-  if !cj_none(reg) {
-    out.push(("registration", reg))
+}
+
+/// `weixinView`: the WeChat path as drawn (`qr`: the registration's link as a QR code, `qr_code_of`).
+fn fm_weixin_view(d : FormFlow, overview : base_codec::Json, qr : (String) -> Option[core_bus::TypedQrCode], lang : String) -> core_bus::TypedWeixinFlow {
+  let w = d.value.weixin
+  let scan = fm_scan_now(overview, "weixinRegistrations", d.weixin_scan)
+  let state = match scan { Some(s) => s.state; None => "" }
+  let error = match (w.error, scan) {
+    (None, Some(s)) if s.state == "done" && s.error != "" => Some(s.error)
+    (e, _) => e
   }
-  match state_text {
-    Some(t) => out.push(("stateText", base_codec::json_str(t)))
-    None => ()
+  let state_text = match scan {
+    None => None
+    Some(s) => Some(match s.state {
+      "waiting" => i18n::tr(lang, "core-misc.connect.weixin.waiting")
+      "scanned" => i18n::tr(lang, "core-misc.connect.weixin.scanned")
+      "verify" => i18n::tr(lang, "core-misc.connect.weixin.verify")
+      "done" => if error is None { i18n::tr(lang, "core-misc.connect.weixin.made") } else { i18n::tr(lang, "core-misc.connect.weixin.made_failed") }
+      "expired" => i18n::tr(lang, "core-misc.connect.weixin.expired")
+      _ => if s.error != "" { i18n::tr(lang, "core-misc.connect.weixin.failed_because", [("error", s.error)]) } else { i18n::tr(lang, "core-misc.connect.weixin.failed") }
+    })
   }
-  if (state == "waiting" || state == "scanned") && url.length() > 0 {
-    match qr(url) {
-      Some(qr_code) => out.push(("qr", qr_code))
-      None => ()
-    }
+  {
+    ..w,
+    needs_verify: state == "verify",
+    can_verify: !d.pending && state == "verify" && fm_trim(w.code) != "",
+    registration: fm_scan_shown(scan),
+    qr: match scan { Some(s) if (s.state == "waiting" || s.state == "scanned") && s.url != "" => qr(s.url); _ => None },
+    state_text,
+    failed: state == "expired" || state == "failed",
+    error,
   }
-  base_codec::json_obj(out)
 }
 
 /// A step's title (`core-misc.connect.title.*`).
@@ -578,637 +446,371 @@ fn fm_index_of(xs : Array[String], x : String) -> Int {
   -1
 }
 
-/// `ConnectFlows.value`: the wizard as drawn of what it holds, its station's overview (none while not read) and the
-/// model control of the connect being added (`picked`, none while not known).
-pub fn fm_flow_view(
-  value : base_codec::Json,
-  pending : Bool,
-  overview : base_codec::Json,
-  picked : base_codec::Json,
-  qr : (String) -> Option[base_codec::Json],
-  lang : String,
-) -> base_codec::Json {
-  let fields : Array[(String, base_codec::Json)] = []
-  let src = cj_fields(value)
-  for i in 0..<src.length() {
-    fields.push(src[i])
-  }
-  let set = fn(k : String, x : base_codec::Json) -> Unit { base_codec::json_obj_set(fields, k, x) }
-  let v = fn(k : String) -> base_codec::Json {
-    match base_codec::json_obj_get(fields, k) {
-      Some(x) => x
-      None => base_codec::Json::Null
-    }
-  }
-  let teams = cj_arr(overview, "slackTeams")
-  let mut chosen = base_codec::Json::Null
-  for i in 0..<teams.length() {
-    if cj_eq(cj_at(teams[i], "teamId"), v("team")) {
-      chosen = teams[i]
-      break
-    }
-  }
-  if cj_none(chosen) && teams.length() == 1 {
-    chosen = teams[0]
-  }
-  let apps = cj_arr(overview, "slackApps")
-  let mut made = base_codec::Json::Null
-  for i in 0..<apps.length() {
-    if cj_eq(cj_at(apps[i], "appId"), v("madeId")) {
-      made = apps[i]
-      break
-    }
-  }
-  // (a station without the Feishu connect, one from before it, says no `feishuRegistrations`: Slack's at once)
-  let platforms = connect_platforms(overview)
-  let multi_platform = platforms.length() > 1
-  set("platforms", ch_str_arr(platforms))
-  let mut step = match v("step") {
-    base_codec::Json::Str(s) => s
-    _ => "team"
-  }
-  // (its platform chosen before it opened, one the station does not offer: the platform's step after all, as one
-  // opened without it, so it never holds on a step it cannot go on from)
-  let mut preset = cj_true(value, "presetPlatform")
-  let mut platform = cj_text_of(v("platform"))
-  if preset {
-    let asked = match platform { Some(p) => p; None => "" }
-    if !ch_has(platforms, asked) && step == fm_platform_first(asked) {
-      preset = false
-      platform = None
-      set("presetPlatform", base_codec::json_bool(false))
-      set("platform", base_codec::Json::Null)
-      step = "platform"
-    }
-  }
-  if step == "platform" && !multi_platform {
-    step = "team"
-  }
-  set("step", base_codec::json_str(step))
-  let feishu = platform == Some("feishu") && (ch_has(FM_FEISHU_STEPS, step) || step == "done")
-  let weixin = platform == Some("weixin") && (ch_has(FM_WEIXIN_STEPS, step) || step == "done")
-  let weixin_rebind = weixin && cj_string(v("weixin"), "rebind").is_some()
-  let telegram = platform == Some("telegram") && (ch_has(FM_TELEGRAM_STEPS, step) || step == "done")
-  let comma = platform == Some("comma") && (ch_has(FM_COMMA_STEPS, step) || step == "done")
-  let group = platform == Some("group") && (ch_has(FM_GROUP_STEPS, step) || step == "done")
-  let mobile = match v("mobile") {
-    base_codec::Json::Bool(b) => b
-    _ => false
-  }
-  let adding = match v("adding") {
-    base_codec::Json::Bool(b) => b
-    _ => false
-  }
-  let resume = match v("resume") {
-    base_codec::Json::Str(_) => true
-    _ => false
-  }
-  let made_id = match v("madeId") {
-    base_codec::Json::Str(_) => true
-    _ => false
-  }
-  let slack_order : Array[String] = if step == "manual" || (step == "bind" && cj_none(v("madeId"))) { ["manual", "bind"] } else { ["team", "app", "install", "bind"] }
-  // (its platform chosen before it opened: no step of the platform's, and back from the platform's first step closes
-  // it, to where it was chosen)
-  let with_head = fn(rest : Array[String]) -> Array[String] {
-    let o : Array[String] = if preset { [] } else { ["platform"] }
-    for i in 0..<rest.length() {
-      o.push(rest[i])
-    }
-    o
-  }
-  let order : Array[String] = if comma {
-    with_head(["commaBind", "commaLine"])
-  } else if group {
-    with_head(["groupBind", "groupForm"])
-  } else if weixin_rebind {
-    ["weixinScan"]
-  } else if weixin {
-    with_head(["weixinBind", "weixinScan"])
-  } else if telegram {
-    with_head(["telegramBind", "telegramToken", "telegramPair"])
-  } else if feishu {
-    with_head(["feishuBind", "feishuWay", if step == "feishuApp" { "feishuApp" } else { "feishuScan" }])
-  } else if multi_platform && !resume && !preset {
-    let o : Array[String] = ["platform"]
-    for i in 0..<slack_order.length() {
-      o.push(slack_order[i])
-    }
-    o
+/// A Slack workspace whose configuration token the station has.
+fn fm_slack_team(t : base_codec::Json) -> core_bus::TypedSlackTeam {
+  let o = cj_at(t, "owner")
+  let owner = if cj_none(o) {
+    None
   } else {
-    slack_order
+    Some(core_bus::TypedSlackTokenOwner::{ team_domain: cj_string(o, "teamDomain"), team_icon: cj_string(o, "teamIcon"), user: fm_str(o, "user"), email: cj_string(o, "email"), image: cj_string(o, "image") })
   }
-  let back = if step == "platform" {
-    "close"
-  } else if step == "feishuBind" || step == "weixinBind" || step == "telegramBind" || step == "commaBind" || step == "groupBind" {
-    if preset { "close" } else { "platform" }
-  } else if step == "weixinScan" {
-    if weixin_rebind { "close" } else { "weixinBind" }
-  } else if step == "telegramToken" {
-    "telegramBind"
-  } else if step == "telegramPair" {
-    "close"
-  } else if step == "commaLine" {
-    "commaBind"
-  } else if step == "groupForm" {
-    "groupBind"
-  } else if step == "feishuWay" {
-    "feishuBind"
-  } else if step == "feishuScan" || step == "feishuApp" {
-    "feishuWay"
-  } else if step == "team" {
-    if multi_platform && !resume && !preset { "platform" } else { "close" }
-  } else if step == "token" || step == "app" || step == "manual" {
-    "team"
-  } else if step == "install" && resume {
-    "close"
-  } else if step == "install" {
-    "app"
-  } else if made_id {
-    "install"
-  } else {
-    "manual"
-  }
-  set("title", base_codec::json_str(fm_flow_title(step, mobile, teams.length(), adding, lang)))
-  set("back", base_codec::json_str(back))
-  let at = fm_index_of(order, step)
-  set("number", base_codec::json_int(if at >= 0 { at + 1 } else { 1 }))
-  set("total", base_codec::json_int(order.length()))
-  set("gettingToken", base_codec::json_bool(step == "team" && !mobile && (teams.length() == 0 || adding)))
-  let no_profile = cj_none(v("resume")) && !weixin_rebind && (match cj_get(overview, "profiles") { Some(base_codec::Json::Arr(ps)) => ps.length() == 0; _ => false })
-  set("noProfile", base_codec::json_bool(no_profile))
-  let config = match v("config") {
-    base_codec::Json::Str(s) => Some(s)
-    _ => None
-  }
-  set("configReady", base_codec::json_bool(match config { Some(c) => c.starts_with("xoxe-1-") && c.length() > 20; None => false }))
-  set("configError", match config {
-    Some(c) => if c.starts_with("xoxe.xoxp-") { base_codec::json_str(i18n::tr(lang, "core-misc.connect.access_token")) } else { base_codec::Json::Null }
-    None => base_codec::Json::Null
-  })
-  let settings_name = cj_string(v("settings"), "name")
-  set("canMake", base_codec::json_bool(!cj_none(chosen) && (match settings_name { Some(n) => fm_trim(n).length() > 0; None => false })))
-  set("canCreate", base_codec::json_bool(!cj_none(picked) && !cj_none(cj_at(picked, "valueOption"))))
-  set("teams", base_codec::json_arr(teams))
-  set("chosen", chosen)
-  set("made", made)
-  set("pick", picked)
-  set("feishu", fm_feishu_view(v("feishu"), overview, pending, qr, lang))
-  set("weixin", fm_weixin_view(if cj_none(v("weixin")) { fm_weixin_blank(None) } else { v("weixin") }, overview, pending, qr, lang))
-  set("telegram", fm_telegram_view(if cj_none(v("telegram")) { fm_telegram_blank() } else { v("telegram") }, overview, pending, qr, lang))
-  let comma_v = v("comma")
-  let line = fm_str(comma_v, "line")
-  set("comma", base_codec::json_obj([
-    ("line", base_codec::json_str(line)),
-    ("ready", base_codec::json_bool(fm_comma_line_ready(line))),
-    ("error", cj_at(comma_v, "error")),
-  ]))
-  set("group", fm_group_view(if cj_none(v("group")) { fm_group_blank() } else { v("group") }, lang))
-  set("modeWords", fm_mode_words(if feishu { Some("feishu") } else if weixin { Some("weixin") } else if telegram { Some("telegram") } else if group { Some("group") } else { None }, lang))
-  set("sections", fm_slack_sections(lang))
-  base_codec::json_obj(fields)
+  core_bus::TypedSlackTeam::{ team_id: fm_str(t, "teamId"), name: fm_str(t, "name"), owner }
 }
 
-/// `conform("ConnectAppSettings", settings)`'s refusal (serde's words: where, and why), none where it fits.
-fn fm_settings_error(s : base_codec::Json) -> Option[String] {
-  let what = fn(v : base_codec::Json) -> String {
-    match v {
-      base_codec::Json::Null => "null"
-      base_codec::Json::Bool(b) => "boolean `" + (if b { "true" } else { "false" }) + "`"
-      base_codec::Json::Num(n, _) => if n.floor() == n { "integer `" + ch_num_text(n) + "`" } else { "floating point `" + base_codec::json_stringify(v) + "`" }
-      base_codec::Json::Str(_) => "string " + base_codec::json_stringify(v)
-      base_codec::Json::Arr(_) => "sequence"
-      base_codec::Json::Obj(_) => "map"
-    }
-  }
-  if !cj_is_obj(s) {
-    return Some(".: invalid type: " + what(s) + ", expected struct ConnectAppSettings")
-  }
-  // (as serde reads the fields: the object's keys in order, a wrong one said before a missing one)
-  let keys = fm_sorted_keys(s)
-  for i in 0..<keys.length() {
-    let k = keys[i]
-    let x = cj_at(s, k)
-    if k == "groups" {
-      if !cj_is_obj(x) {
-        return Some("groups: invalid type: " + what(x) + ", expected a map")
-      }
-      let gs = cj_fields(x)
-      for j in 0..<gs.length() {
-        match gs[j].1 {
-          base_codec::Json::Bool(_) => ()
-          other => return Some("groups." + gs[j].0 + ": invalid type: " + what(other) + ", expected a boolean")
-        }
-      }
-    } else if k == "name" || k == "displayName" || k == "description" || k == "longDescription" || k == "backgroundColor" {
-      match x {
-        base_codec::Json::Str(_) => ()
-        other => return Some(k + ": invalid type: " + what(other) + ", expected a string")
-      }
-    }
-  }
-  let need = ["name", "displayName", "description", "longDescription", "backgroundColor", "groups"]
-  for i in 0..<need.length() {
-    if !cj_in(s, need[i]) {
-      return Some(".: missing field `" + need[i] + "`")
+/// The Slack app `id` the station made, none where it has none such.
+fn fm_slack_made(overview : base_codec::Json, id : Option[String]) -> Option[core_bus::TypedFlowSlackApp] {
+  guard id is Some(_) else { return None }
+  for a in cj_arr(overview, "slackApps") {
+    if cj_string(a, "appId") == id {
+      let l = cj_at(a, "links")
+      return Some(core_bus::TypedFlowSlackApp::{
+        team: cj_string(a, "team"), links: core_bus::TypedSlackLinks::{ install: fm_str(l, "install"), app_token: fm_str(l, "appToken"), oauth: fm_str(l, "oauth") },
+        install: cj_string(a, "install"), state: cj_string(a, "state"), installed: cj_true(a, "installed"), installed_team: cj_string(a, "installedTeam"),
+      })
     }
   }
   None
 }
 
-/// The keys of an object's fields, sorted (`Object.keys(obj).sort()`).
-fn fm_sorted_keys(v : base_codec::Json) -> Array[String] {
-  let out : Array[String] = []
-  let fs = cj_fields(v)
-  for i in 0..<fs.length() {
-    let k = fs[i].0
-    let mut at = out.length()
-    while at > 0 && protocol::compare_utf16(k, out[at - 1]) < 0 {
-      at -= 1
-    }
-    out.push(k)
-    let mut j = out.length() - 1
-    while j > at {
-      out[j] = out[j - 1]
-      j -= 1
-    }
-    out[at] = k
-  }
-  out
+/// Whether the wizard stands on the first step of a platform chosen before it opened that its station (`platforms`)
+/// does not offer: the platform's step it is after all, as one opened without it, so it never holds on a step it
+/// cannot go on from.
+fn fm_preset_missing(d : FormFlow, platforms : Array[String]) -> Bool {
+  let asked = d.value.platform.unwrap_or("")
+  d.preset && !ch_has(platforms, asked) && d.value.step == fm_platform_first(asked)
 }
 
-/// `ConnectFlows.edit`: what is typed or picked, each field checked first (a wrong one refused, nothing of it taken
-/// past it).
+/// `ConnectFlows.value`: the wizard as drawn of what it holds, its station's overview (none while not read) and the
+/// model control of the connect being added (`picked`, none while not known).
+pub fn fm_flow_view(d : FormFlow, overview : base_codec::Json, picked : base_codec::Json, qr : (String) -> Option[core_bus::TypedQrCode], lang : String) -> core_bus::TypedConnectFlow {
+  let v = d.value
+  let teams : Array[core_bus::TypedSlackTeam] = []
+  let mut chosen : Option[core_bus::TypedSlackTeam] = None
+  for t in cj_arr(overview, "slackTeams") {
+    let team = fm_slack_team(t)
+    teams.push(team)
+    if chosen is None && v.team == Some(team.team_id) { chosen = Some(team) }
+  }
+  if chosen is None && teams.length() == 1 {
+    chosen = Some(teams[0])
+  }
+  let team_count = teams.length()
+  // (a station without the Feishu connect, one from before it, says no `feishuRegistrations`: Slack's at once)
+  let platforms = connect_platforms(overview)
+  let multi_platform = platforms.length() > 1
+  let missing = fm_preset_missing(d, platforms)
+  let preset = d.preset && !missing
+  let platform = if missing { None } else { v.platform }
+  let step = if (missing || v.step == "platform") && !multi_platform { "team" } else if missing { "platform" } else { v.step }
+  // (the path its steps are of: Slack's where no other platform's step is shown)
+  let path = match platform {
+    Some(p) if p != "slack" && (step.starts_with(p) || step == "done") => p
+    _ => "slack"
+  }
+  let rebind = path == "weixin" && v.weixin.rebind is Some(_)
+  let order : Array[String] = match path {
+    "comma" => ["commaBind", "commaLine"]
+    "group" => ["groupBind", "groupForm"]
+    "weixin" => if rebind { ["weixinScan"] } else { ["weixinBind", "weixinScan"] }
+    "telegram" => ["telegramBind", "telegramToken", "telegramPair"]
+    "feishu" => ["feishuBind", "feishuWay", if step == "feishuApp" { "feishuApp" } else { "feishuScan" }]
+    _ => if step == "manual" || (step == "bind" && d.made_id is None) { ["manual", "bind"] } else { ["team", "app", "install", "bind"] }
+  }
+  // (its platform chosen before it opened: no step of the platform's, and back from the platform's first step closes
+  // it, to where it was chosen)
+  let headed = !preset && !rebind && (path != "slack" || (multi_platform && !d.resume))
+  let at = fm_index_of(order, step) + if headed { 1 } else { 0 }
+  let back = match step {
+    "platform" | "telegramPair" => "close"
+    "feishuBind" | "weixinBind" | "telegramBind" | "commaBind" | "groupBind" => if preset { "close" } else { "platform" }
+    "weixinScan" => if rebind { "close" } else { "weixinBind" }
+    "telegramToken" => "telegramBind"
+    "commaLine" => "commaBind"
+    "groupForm" => "groupBind"
+    "feishuWay" => "feishuBind"
+    "feishuScan" | "feishuApp" => "feishuWay"
+    "team" => if multi_platform && !d.resume && !preset { "platform" } else { "close" }
+    "token" | "app" | "manual" => "team"
+    "install" => if d.resume { "close" } else { "app" }
+    _ => if d.made_id is Some(_) { "install" } else { "manual" }
+  }
+  {
+    ..v,
+    step,
+    title: fm_flow_title(step, d.mobile, team_count, v.adding, lang),
+    back,
+    number: if at >= 0 { at + 1 } else { 1 },
+    total: order.length() + if headed { 1 } else { 0 },
+    getting_token: step == "team" && !d.mobile && (team_count == 0 || v.adding),
+    config_ready: v.config.starts_with("xoxe-1-") && v.config.length() > 20,
+    config_error: if v.config.starts_with("xoxe.xoxp-") { Some(i18n::tr(lang, "core-misc.connect.access_token")) } else { None },
+    can_make: chosen is Some(_) && fm_trim(v.settings.name) != "",
+    can_create: !cj_none(cj_at(picked, "valueOption")),
+    no_models: cj_arr(picked, "options").length() == 0,
+    both_runtimes: cj_arr(cj_at(picked, "valueOption"), "runtimes").length() > 1,
+    teams: core_bus::Rows::of(teams),
+    chosen,
+    made: fm_slack_made(overview, d.made_id),
+    platform,
+    platforms: core_bus::Rows::of(platforms),
+    feishu: fm_feishu_view(d, overview, qr, lang),
+    weixin: fm_weixin_view(d, overview, qr, lang),
+    telegram: fm_telegram_view(d, overview, qr, lang),
+    comma: { ..v.comma, ready: fm_comma_line_ready(v.comma.line) },
+    group: fm_group_view(v.group, lang),
+    mode_words: Some(fm_mode_words(if path == "slack" || path == "comma" { None } else { Some(path) }, lang)),
+    sections: fm_slack_sections(lang),
+  }
+}
+
+/// Text `key` of patch `p`, none where it says none; refused where it is no text.
+fn fm_patch_text(p : base_codec::Json, key : String, lang : String) -> Result[Option[String], protocol::CoreError] {
+  match cj_get(p, key) {
+    Some(base_codec::Json::Str(s)) => Ok(Some(s))
+    None => Ok(None)
+    Some(_) => Err(fm_invalid(i18n::tr(lang, "core-misc.params.not_text")))
+  }
+}
+
+/// Text `key` of patch `p` where it may be taken back (`null`): `held` where the patch does not say it.
+fn fm_patch_word(p : base_codec::Json, key : String, held : Option[String], lang : String) -> Result[Option[String], protocol::CoreError] {
+  if !cj_in(p, key) { return Ok(held) }
+  if cj_none(cj_at(p, key)) { return Ok(None) }
+  fm_patch_text(p, key, lang)
+}
+
+/// Whether patch `p` says `key`, `held` where it does not say it; refused where it is no yes or no.
+fn fm_patch_flag(p : base_codec::Json, key : String, held : Bool, lang : String) -> Result[Bool, protocol::CoreError] {
+  match cj_get(p, key) {
+    Some(base_codec::Json::Bool(b)) => Ok(b)
+    None => Ok(held)
+    Some(_) => Err(fm_invalid(i18n::tr(lang, "core-misc.params.not_bool")))
+  }
+}
+
+/// Text `key` of patch `p`, one of `of`, `held` where it does not say it; refused with `words` where it is another.
+fn fm_patch_one(p : base_codec::Json, key : String, of : Array[String], held : String, words : String) -> Result[String, protocol::CoreError] {
+  match cj_get(p, key) {
+    Some(base_codec::Json::Str(s)) if ch_has(of, s) => Ok(s)
+    None => Ok(held)
+    Some(_) => Err(fm_invalid(words))
+  }
+}
+
+/// The part `key` of patch `p` (none where it does not say it); refused where it is no object.
+fn fm_patch_part(p : base_codec::Json, key : String, lang : String) -> Result[Option[base_codec::Json], protocol::CoreError] {
+  match cj_get(p, key) {
+    Some(x) => if cj_is_obj(x) { Ok(Some(x)) } else { Err(fm_invalid(i18n::tr(lang, "core-misc.params.not_text"))) }
+    None => Ok(None)
+  }
+}
+
+/// A Slack app's settings as a page sends them; `Err` the field that is not as it must be.
+fn fm_settings_read(s : base_codec::Json) -> Result[core_bus::TypedSlackAppSettings, String] {
+  let text = fn(k : String) -> Result[String, String] { match cj_string(s, k) { Some(x) => Ok(x); None => Err(k) } }
+  let groups : Array[(String, Bool)] = []
+  if !cj_is_obj(cj_at(s, "groups")) { return Err("groups") }
+  for g in cj_fields(cj_at(s, "groups")) {
+    guard g.1 is base_codec::Json::Bool(on) else { return Err("groups." + g.0) }
+    groups.push((g.0, on))
+  }
+  Ok(core_bus::TypedSlackAppSettings::{
+    name: text("name")?, display_name: text("displayName")?, description: text("description")?,
+    long_description: text("longDescription")?, background_color: text("backgroundColor")?,
+    groups: core_bus::TypedSlackGroups::{ items: groups.take_imm() },
+  })
+}
+
+/// `ConnectFlows.edit`: what is typed or picked, each field checked first (a wrong one refused, nothing of it taken).
 pub fn fm_flow_edit(d : FormFlow, patch : base_codec::Json, overview : base_codec::Json, lang : String) -> Result[Unit, protocol::CoreError] {
   if d.pending {
     return Err(fm_invalid(i18n::tr(lang, "core-misc.connect.busy")))
   }
+  let mut v = d.value
   match cj_get(patch, "settings") {
     Some(s) =>
-    match fm_settings_error(s) {
-      Some(e) => return Err(fm_invalid(i18n::tr(lang, "core-misc.connect.bad_settings", [("error", e)])))
-      None => ()
+    match fm_settings_read(s) {
+      Ok(settings) => v = { ..v, settings }
+      Err(e) => return Err(fm_invalid(i18n::tr(lang, "core-misc.connect.bad_settings", [("error", e)])))
     }
     None => ()
   }
-  let texts = ["team", "icon", "iconError"]
-  for i in 0..<texts.length() {
-    match cj_get(patch, texts[i]) {
-      Some(base_codec::Json::Null) | Some(base_codec::Json::Str(_)) | None => ()
-      Some(_) => return Err(fm_invalid(i18n::tr(lang, "core-misc.params.not_text")))
-    }
-  }
-  match cj_get(patch, "config") {
-    Some(base_codec::Json::Str(_)) | None => ()
+  let icon = fm_patch_word(patch, "icon", d.icon, lang)?
+  let config = match cj_get(patch, "config") {
+    Some(base_codec::Json::Str(c)) => fm_trim(c)
+    None => v.config
     Some(_) => return Err(fm_invalid(i18n::tr(lang, "core-misc.connect.config_not_text")))
   }
-  let bools = ["adding", "requireMention", "threads"]
-  for i in 0..<bools.length() {
-    match cj_get(patch, bools[i]) {
-      Some(base_codec::Json::Bool(_)) | None => ()
-      Some(_) => return Err(fm_invalid(i18n::tr(lang, "core-misc.params.not_bool")))
-    }
+  let not_ready = i18n::tr(lang, "core-misc.connect.not_ready")
+  let platform = fm_patch_one(patch, "platform", ["slack", "feishu", "weixin", "telegram", "comma", "group"], "", not_ready)?
+  v = {
+    ..v,
+    team: fm_patch_word(patch, "team", v.team, lang)?,
+    icon_error: fm_patch_word(patch, "iconError", v.icon_error, lang)?,
+    config,
+    adding: fm_patch_flag(patch, "adding", v.adding, lang)?,
+    require_mention: fm_patch_flag(patch, "requireMention", v.require_mention, lang)?,
+    threads: fm_patch_flag(patch, "threads", v.threads, lang)?,
+    mode: fm_patch_one(patch, "mode", ["single-session", "multi-session"], v.mode, i18n::tr(lang, "core-misc.connect.no_such_mode"))?,
   }
-  match cj_get(patch, "mode") {
-    Some(base_codec::Json::Str(m)) => if m != "single-session" && m != "multi-session" {
-      return Err(fm_invalid(i18n::tr(lang, "core-misc.connect.no_such_mode")))
-    }
-    None => ()
-    Some(_) => return Err(fm_invalid(i18n::tr(lang, "core-misc.connect.no_such_mode")))
-  }
-  match cj_get(patch, "platform") {
-    Some(base_codec::Json::Str(p)) => if p != "slack" && p != "feishu" && p != "weixin" && p != "telegram" && p != "comma" && p != "group" {
-      return Err(fm_invalid(i18n::tr(lang, "core-misc.connect.not_ready")))
-    }
-    None => ()
-    Some(_) => return Err(fm_invalid(i18n::tr(lang, "core-misc.connect.not_ready")))
-  }
-  match cj_get(patch, "comma") {
-    Some(comma) => {
-      let line_ok = match cj_get(comma, "line") {
-        Some(base_codec::Json::Str(_)) | None => true
-        Some(_) => false
-      }
-      if !cj_is_obj(comma) || !line_ok {
-        return Err(fm_invalid(i18n::tr(lang, "core-misc.params.not_text")))
-      }
-      match cj_string(comma, "line") {
-        Some(line) => {
-          let c = cj_with(cj_with(cj_at(d.value, "comma"), "line", base_codec::json_str(line)), "error", base_codec::Json::Null)
-          d.value = cj_with(d.value, "comma", c)
-        }
-        None => ()
-      }
-    }
-    None => ()
-  }
-  let group_fields = ["server", "relays", "code", "botName"]
-  match cj_get(patch, "group") {
-    Some(group) => {
-      if !cj_is_obj(group) {
-        return Err(fm_invalid(i18n::tr(lang, "core-misc.params.not_text")))
-      }
-      for i in 0..<group_fields.length() {
-        match cj_get(group, group_fields[i]) {
-          Some(base_codec::Json::Str(_)) | None => ()
-          Some(_) => return Err(fm_invalid(i18n::tr(lang, "core-misc.params.not_text")))
-        }
-      }
-      let mut g = if cj_none(cj_at(d.value, "group")) { fm_group_blank() } else { cj_at(d.value, "group") }
-      for i in 0..<group_fields.length() {
-        match cj_get(group, group_fields[i]) {
-          Some(x) => g = cj_with(cj_with(g, group_fields[i], x), "error", base_codec::Json::Null)
-          None => ()
-        }
-      }
-      d.value = cj_with(d.value, "group", g)
-    }
-    None => ()
-  }
-  match cj_get(patch, "feishu") {
-    Some(feishu) => {
-      if !cj_is_obj(feishu) {
-        return Err(fm_invalid(i18n::tr(lang, "core-misc.params.not_text")))
-      }
-      let app = ["appId", "appSecret"]
-      for i in 0..<app.length() {
-        match cj_get(feishu, app[i]) {
-          Some(base_codec::Json::Str(_)) | None => ()
-          Some(_) => return Err(fm_invalid(i18n::tr(lang, "core-misc.params.not_text")))
-        }
-      }
-      match cj_get(feishu, "lark") {
-        Some(base_codec::Json::Bool(_)) | None => ()
-        Some(_) => return Err(fm_invalid(i18n::tr(lang, "core-misc.params.not_bool")))
-      }
-      match cj_get(feishu, "way") {
-        Some(base_codec::Json::Str(w)) => if w != "scan" && w != "app" {
-          return Err(fm_invalid(i18n::tr(lang, "core-misc.connect.not_ready")))
-        }
-        None => ()
-        Some(_) => return Err(fm_invalid(i18n::tr(lang, "core-misc.connect.not_ready")))
-      }
-      let mut f = cj_at(d.value, "feishu")
-      let fs = ["way", "appId", "appSecret", "lark"]
-      for i in 0..<fs.length() {
-        match cj_get(feishu, fs[i]) {
-          Some(x) => f = cj_with(f, fs[i], x)
-          None => ()
-        }
-      }
-      d.value = cj_with(d.value, "feishu", f)
-    }
-    None => ()
-  }
-  match cj_get(patch, "weixin") {
-    Some(weixin) => {
-      let code_ok = match cj_get(weixin, "code") {
-        Some(base_codec::Json::Str(_)) | None => true
-        Some(_) => false
-      }
-      if !cj_is_obj(weixin) || !code_ok {
-        return Err(fm_invalid(i18n::tr(lang, "core-misc.params.not_text")))
-      }
-      let mut w = if cj_none(cj_at(d.value, "weixin")) { fm_weixin_blank(None) } else { cj_at(d.value, "weixin") }
-      match cj_string(weixin, "code") {
-        Some(code) => {
-          w = cj_with(cj_with(w, "code", base_codec::json_str(code)), "error", base_codec::Json::Null)
-          d.value = cj_with(d.value, "weixin", w)
-        }
-        None => ()
-      }
-    }
-    None => ()
-  }
-  match cj_get(patch, "telegram") {
-    Some(telegram) => {
-      let token_ok = match cj_get(telegram, "token") {
-        Some(base_codec::Json::Str(_)) | None => true
-        Some(_) => false
-      }
-      if !cj_is_obj(telegram) || !token_ok {
-        return Err(fm_invalid(i18n::tr(lang, "core-misc.params.not_text")))
-      }
-      let take_over_ok = match cj_get(telegram, "takeOver") {
-        Some(base_codec::Json::Bool(_)) | None => true
-        Some(_) => false
-      }
-      if !take_over_ok {
-        return Err(fm_invalid(i18n::tr(lang, "core-misc.params.not_bool")))
-      }
-      let mut w = if cj_none(cj_at(d.value, "telegram")) { fm_telegram_blank() } else { cj_at(d.value, "telegram") }
-      // (another token is another bot: what was found of the last one goes)
-      match cj_string(telegram, "token") {
-        Some(token) => if token != fm_str(w, "token") {
-          w = cj_with(w, "token", base_codec::json_str(token))
-          w = cj_with(w, "identity", base_codec::Json::Null)
-          w = cj_with(w, "errors", base_codec::json_arr([]))
-          w = cj_with(w, "webhook", base_codec::Json::Null)
-          w = cj_with(w, "takeOver", base_codec::json_bool(false))
-          w = cj_with(w, "checked", base_codec::Json::Null)
-          w = cj_with(w, "error", base_codec::Json::Null)
-        }
-        None => ()
-      }
-      match cj_bool(telegram, "takeOver") {
-        Some(b) => w = cj_with(w, "takeOver", base_codec::json_bool(b))
-        None => ()
-      }
-      d.value = cj_with(d.value, "telegram", w)
-    }
-    None => ()
-  }
-  // (a platform picked on the platform's step shown for one chosen before it opened that the station does not offer,
-  // as the view says: the platform's step it is, so the platform picked never lands on the one asked for's first step)
-  if cj_get(patch, "platform") is Some(_) && cj_true(d.value, "presetPlatform") {
-    let asked = match cj_text_of(cj_at(d.value, "platform")) { Some(p) => p; None => "" }
-    if !ch_has(connect_platforms(overview), asked) && fm_str(d.value, "step") == fm_platform_first(asked) {
-      d.value = cj_with(cj_with(d.value, "presetPlatform", base_codec::json_bool(false)), "step", base_codec::json_str("platform"))
-    }
-  }
-  let fields = ["team", "adding", "settings", "icon", "iconError", "config", "mode", "requireMention", "threads", "platform"]
-  for i in 0..<fields.length() {
-    match cj_get(patch, fields[i]) {
-      Some(x) => d.value = cj_with(d.value, fields[i], x)
+  match fm_patch_part(patch, "comma", lang)? {
+    Some(p) => match fm_patch_text(p, "line", lang)? {
+      Some(line) => v = { ..v, comma: { ..v.comma, line, error: None } }
       None => ()
     }
-  }
-  match cj_string(patch, "config") {
-    Some(c) => d.value = cj_with(d.value, "config", base_codec::json_str(fm_trim(c)))
     None => ()
   }
+  match fm_patch_part(patch, "group", lang)? {
+    Some(p) => {
+      let g = v.group
+      let said = [fm_patch_text(p, "server", lang)?, fm_patch_text(p, "relays", lang)?, fm_patch_text(p, "code", lang)?, fm_patch_text(p, "botName", lang)?]
+      let error = if said == [None, None, None, None] { g.error } else { None }
+      v = { ..v, group: { ..g, server: said[0].unwrap_or(g.server), relays: said[1].unwrap_or(g.relays), code: said[2].unwrap_or(g.code), bot_name: said[3].unwrap_or(g.bot_name), error } }
+    }
+    None => ()
+  }
+  match fm_patch_part(patch, "feishu", lang)? {
+    Some(p) => {
+      let f = v.feishu
+      let app_id = fm_patch_text(p, "appId", lang)?.unwrap_or(f.app_id)
+      let app_secret = fm_patch_text(p, "appSecret", lang)?.unwrap_or(f.app_secret)
+      let lark = fm_patch_flag(p, "lark", f.lark, lang)?
+      let way = fm_patch_one(p, "way", ["scan", "app"], f.way, not_ready)?
+      v = { ..v, feishu: { ..f, app_id, app_secret, lark, way } }
+    }
+    None => ()
+  }
+  match fm_patch_part(patch, "weixin", lang)? {
+    Some(p) => match fm_patch_text(p, "code", lang)? {
+      Some(code) => v = { ..v, weixin: { ..v.weixin, code, error: None } }
+      None => ()
+    }
+    None => ()
+  }
+  let mut checked = d.telegram_checked
+  match fm_patch_part(patch, "telegram", lang)? {
+    Some(p) => {
+      let mut t = v.telegram
+      // (another token is another bot: what was found of the last one goes)
+      match fm_patch_text(p, "token", lang)? {
+        Some(token) => if token != t.token {
+          t = { ..t, token, identity: None, errors: core_bus::Rows::of([]), webhook: None, take_over: false, error: None }
+          checked = None
+        }
+        None => ()
+      }
+      v = { ..v, telegram: { ..t, take_over: fm_patch_flag(p, "takeOver", t.take_over, lang)? } }
+    }
+    None => ()
+  }
+  if platform != "" {
+    // (picked on the platform's step shown for one chosen before it opened that the station does not offer, as the view
+    // says: the platform's step it is, so the platform picked never lands on the one asked for's first step)
+    if fm_preset_missing(d, connect_platforms(overview)) {
+      d.preset = false
+      v = { ..v, step: "platform" }
+    }
+    v = { ..v, platform: Some(platform) }
+  }
+  d.icon = icon
+  d.telegram_checked = checked
+  d.value = v
   Ok(())
 }
 
-/// `ConnectFlows.go`'s check: whether the wizard as drawn (`view`) may go from its step to `target`.
-fn fm_flow_may_go(view : base_codec::Json, to : String, target : String) -> Bool {
-  let step = match cj_string(view, "step") {
-    Some(s) => s
-    None => "team"
+/// `ConnectFlows.go`'s check: whether the wizard as drawn (`v`) may go from its step to `target`.
+fn fm_flow_may_go(v : core_bus::TypedConnectFlow, to : String, target : String) -> Bool {
+  if to == "back" { return true }
+  match v.step {
+    "platform" => target == "team" || (target.ends_with("Bind") && v.platforms.items.contains(target.slice(0, target.length() - 4)))
+    "groupBind" => target == "groupForm" && v.can_create
+    "commaBind" => target == "commaLine" && v.can_create
+    "feishuBind" => target == "feishuWay" && v.can_create
+    "telegramBind" => target == "telegramToken" && v.can_create
+    "telegramToken" => target == "telegramBind"
+    "feishuWay" => target == "feishuApp"
+    "feishuScan" | "feishuApp" => target == "feishuWay"
+    "weixinScan" => target == "weixinBind" && v.weixin.rebind is None
+    "team" => target == "token" || target == "manual" || (target == "app" && v.chosen is Some(_))
+    "app" | "manual" => target == "team"
+    "bind" => target == "install" || target == "manual"
+    _ => false
   }
-  let platforms = ch_strings(cj_arr(view, "platforms"))
-  let can_create = cj_true(view, "canCreate")
-  to == "back" ||
-  (step == "platform" &&
-    (target == "team" ||
-      (target == "feishuBind" && ch_has(platforms, "feishu")) ||
-      (target == "weixinBind" && ch_has(platforms, "weixin")) ||
-      (target == "telegramBind" && ch_has(platforms, "telegram")) ||
-      (target == "commaBind" && ch_has(platforms, "comma")) ||
-      (target == "groupBind" && ch_has(platforms, "group")))) ||
-  (step == "groupBind" && target == "groupForm" && can_create) ||
-  (step == "commaBind" && target == "commaLine" && can_create) ||
-  (step == "feishuBind" && target == "feishuWay" && can_create) ||
-  (step == "feishuWay" && target == "feishuApp") ||
-  ((step == "feishuScan" || step == "feishuApp") && target == "feishuWay") ||
-  (step == "weixinScan" && target == "weixinBind" && cj_none(cj_at(cj_at(view, "weixin"), "rebind"))) ||
-  (step == "telegramBind" && target == "telegramToken" && can_create) ||
-  (step == "telegramToken" && target == "telegramBind") ||
-  (step == "team" && (target == "token" || target == "manual")) ||
-  (step == "team" && target == "app" && !cj_none(cj_at(view, "chosen"))) ||
-  ((step == "app" || step == "manual") && target == "team") ||
-  (step == "bind" && (target == "install" || target == "manual"))
 }
 
 /// `ConnectFlows.begin`'s request: the operation a step asks (`ops.ts` name) and its params (station not yet put), of
-/// the wizard as drawn (`v`), the token form's input and whether it was verified; none where the step is not ready.
-fn fm_flow_request(v : base_codec::Json, action : String, token_input : base_codec::Json, verified : Bool) -> Option[(String, base_codec::Json)] {
-  let step = fm_str(v, "step")
-  let can_create = cj_true(v, "canCreate")
-  let feishu = cj_at(v, "feishu")
-  let weixin = cj_at(v, "weixin")
-  let telegram = cj_at(v, "telegram")
-  let pick = cj_at(v, "pick")
-  let made = cj_at(v, "made")
-  let at = fn(k : String) -> base_codec::Json { cj_at(v, k) }
-  if action == "config" && (step == "token" || cj_true(v, "gettingToken")) && cj_true(v, "configReady") {
-    return Some(("slack.addConfigToken", base_codec::json_obj([("refreshToken", at("config"))])))
+/// the wizard as drawn (`v`), what its connect runs on (`pick`, its model control), the token form's input and whether
+/// it was verified; none where the step is not ready.
+fn fm_flow_request(d : FormFlow, v : core_bus::TypedConnectFlow, scan : Option[FlowScan], pick : base_codec::Json, action : String, token_input : base_codec::Json, verified : Bool) -> Option[(String, Array[(String, base_codec::Json)])] {
+  let text = base_codec::json_str
+  let state = match v.made { Some(m) => m.state; None => None }
+  let done = match scan { Some(s) if s.state == "done" => Some(s.id); _ => None }
+  // (a connect's own: `first`, what it runs on and how its conversations become sessions)
+  let with_bind = fn(first : Array[(String, base_codec::Json)]) -> Array[(String, base_codec::Json)] {
+    first.push(("bind", fm_bind_of(pick)))
+    first.push(("mode", text(v.mode)))
+    first.push(("requireMention", base_codec::json_bool(v.require_mention)))
+    first
   }
-  if action == "make" && step == "app" && cj_true(v, "canMake") {
-    return Some((
-      "slack.makeApp",
-      base_codec::json_obj([
-        ("team", match cj_get(cj_at(v, "chosen"), "teamId") { Some(t) => t; None => base_codec::Json::Null }),
-        ("settings", at("settings")),
-        ("icon", at("icon")),
-      ]),
-    ))
-  }
-  if action == "verify" && (step == "install" || step == "manual") {
-    return Some(("slack.verify", cj_with(token_input, "install", match cj_get(made, "state") { Some(s) => s; None => base_codec::Json::Null })))
-  }
-  if action == "register" && can_create && (step == "feishuWay" || (step == "feishuScan" && cj_true(feishu, "failed"))) {
-    return Some((
-      "feishu.register",
-      base_codec::json_obj([("bind", fm_bind_of(pick)), ("mode", at("mode")), ("requireMention", at("requireMention")), ("threads", at("threads"))]),
-    ))
-  }
-  if action == "register" && ((step == "weixinBind" && can_create) || (step == "weixinScan" && (cj_true(weixin, "failed") || (!cj_none(cj_at(weixin, "rebind")) && cj_none(cj_at(weixin, "registration")))))) {
-    match cj_string(weixin, "rebind") {
-      Some(rebind_id) => return Some(("weixin.register", base_codec::json_obj([("rebindConnectId", base_codec::json_str(rebind_id))])))
-      None => return Some(("weixin.register", base_codec::json_obj([("bind", fm_bind_of(pick)), ("mode", at("mode")), ("requireMention", at("requireMention"))])))
+  match (action, v.step) {
+    ("config", _) if (v.step == "token" || v.getting_token) && v.config_ready => Some(("slack.addConfigToken", [("refreshToken", text(v.config))]))
+    ("make", "app") if v.can_make => {
+      let s = v.settings
+      let groups : Array[(String, base_codec::Json)] = []
+      for g in s.groups.items { groups.push((g.0, base_codec::json_bool(g.1))) }
+      let settings = fm_texts([("name", s.name), ("displayName", s.display_name), ("description", s.description), ("longDescription", s.long_description), ("backgroundColor", s.background_color)])
+      Some(("slack.makeApp", [("team", cj_opt_str(match v.chosen { Some(t) => Some(t.team_id); None => None })), ("settings", cj_with(settings, "groups", base_codec::json_obj(groups))), ("icon", cj_opt_str(d.icon))]))
     }
-  }
-  if action == "verify" && step == "weixinScan" && cj_true(weixin, "canVerify") {
-    match cj_string(cj_at(weixin, "registration"), "id") {
-      Some(reg_id) => return Some(("weixin.verify", base_codec::json_obj([("id", base_codec::json_str(reg_id)), ("code", base_codec::json_str(fm_trim(fm_str(weixin, "code"))))])))
-      None => ()
+    ("verify", _) if v.step == "install" || v.step == "manual" => Some(("slack.verify", cj_fields(cj_with(token_input, "install", cj_opt_str(state)))))
+    ("register", _) if v.can_create && (v.step == "feishuWay" || (v.step == "feishuScan" && v.feishu.failed)) => {
+      let of = with_bind([])
+      of.push(("threads", base_codec::json_bool(v.threads)))
+      Some(("feishu.register", of))
     }
-  }
-  if action == "verify" && step == "telegramToken" && cj_true(telegram, "canVerify") {
-    return Some(("telegram.verify", base_codec::json_obj([("botToken", base_codec::json_str(fm_trim(fm_str(telegram, "token"))))])))
-  }
-  if action == "create" && step == "telegramToken" && can_create && cj_true(telegram, "verified") && (cj_none(cj_at(telegram, "webhook")) || cj_true(telegram, "takeOver")) {
-    let given = base_codec::json_obj([("botToken", base_codec::json_str(fm_trim(fm_str(telegram, "token")))), ("takeOverWebhook", base_codec::json_bool(cj_true(telegram, "takeOver")))])
-    return Some(("telegram.createConnect", base_codec::json_obj([("telegram", given), ("bind", fm_bind_of(pick)), ("mode", at("mode")), ("requireMention", at("requireMention"))])))
-  }
-  if action == "pair" && step == "telegramPair" {
-    match cj_string(telegram, "connect") {
-      Some(id) => return Some(("telegram.pair", base_codec::json_obj([("id", base_codec::json_str(id))])))
-      None => ()
+    ("register", _) if (v.step == "weixinBind" && v.can_create) || (v.step == "weixinScan" && (v.weixin.failed || (v.weixin.rebind is Some(_) && v.weixin.registration is None))) =>
+    Some(("weixin.register", match v.weixin.rebind { Some(id) => [("rebindConnectId", text(id))]; None => with_bind([]) }))
+    ("verify", "weixinScan") if v.weixin.can_verify =>
+    match scan { Some(s) => Some(("weixin.verify", [("id", text(s.id)), ("code", text(fm_trim(v.weixin.code)))])); None => None }
+    ("verify", "telegramToken") if v.telegram.can_verify => Some(("telegram.verify", [("botToken", text(fm_trim(v.telegram.token)))]))
+    ("create", "telegramToken") if v.can_create && v.telegram.verified && (v.telegram.webhook is None || v.telegram.take_over) =>
+    Some(("telegram.createConnect", with_bind([("telegram", base_codec::json_obj([("botToken", text(fm_trim(v.telegram.token))), ("takeOverWebhook", base_codec::json_bool(v.telegram.take_over))]))])))
+    ("pair", "telegramPair") => match v.telegram.connect { Some(id) => Some(("telegram.pair", [("id", text(id))])); None => None }
+    ("verify", "feishuApp") if v.feishu.can_verify => Some(("feishu.verify", cj_fields(fm_feishu_app(v.feishu))))
+    ("create", _) if v.can_create && ((v.step == "feishuApp" && v.feishu.verified) || (v.step == "feishuScan" && done is Some(_))) => {
+      let app = if v.step == "feishuApp" { fm_feishu_app(v.feishu) } else { fm_texts([("registration", done.unwrap_or(""))]) }
+      Some(("feishu.createConnect", with_bind([("feishu", if v.threads { cj_with(app, "threads", base_codec::json_bool(true)) } else { app })])))
     }
-  }
-  if action == "verify" && step == "feishuApp" && cj_true(feishu, "canVerify") {
-    return Some(("feishu.verify", fm_feishu_app(feishu)))
-  }
-  if action == "create" && can_create && ((step == "feishuApp" && cj_true(feishu, "verified")) || (step == "feishuScan" && cj_string(cj_at(feishu, "registration"), "state") == Some("done"))) {
-    let app = if step == "feishuApp" { fm_feishu_app(feishu) } else { base_codec::json_obj([("registration", cj_at(cj_at(feishu, "registration"), "id"))]) }
-    return Some((
-      "feishu.createConnect",
-      base_codec::json_obj([
-        ("feishu", if cj_true(v, "threads") { cj_with(app, "threads", base_codec::json_bool(true)) } else { app }),
-        ("bind", fm_bind_of(pick)),
-        ("mode", at("mode")),
-        ("requireMention", at("requireMention")),
-      ]),
-    ))
-  }
-  if action == "create" && step == "weixinScan" && cj_string(cj_at(weixin, "registration"), "state") == Some("done") && (!cj_none(cj_at(weixin, "rebind")) || can_create) {
-    let mut wx = base_codec::json_obj([("registration", cj_at(cj_at(weixin, "registration"), "id"))])
-    match cj_string(weixin, "rebind") {
-      Some(rebind_id) => {
-        wx = cj_with(wx, "rebindConnectId", base_codec::json_str(rebind_id))
-        return Some(("weixin.createConnect", base_codec::json_obj([("weixin", wx)])))
+    ("create", "weixinScan") if done is Some(_) && (v.weixin.rebind is Some(_) || v.can_create) => {
+      let wx = fm_texts([("registration", done.unwrap_or(""))])
+      Some(("weixin.createConnect", match v.weixin.rebind { Some(id) => [("weixin", cj_with(wx, "rebindConnectId", text(id)))]; None => with_bind([("weixin", wx)]) }))
+    }
+    ("create", "commaLine") if v.can_create && v.comma.ready => Some(("comma.createConnect", [("line", text(fm_trim(v.comma.line))), ("bind", fm_bind_of(pick))]))
+    ("create", "groupForm") if v.can_create && v.group.ready => {
+      let g = v.group
+      let group = [("server", text(fm_lower(fm_trim(g.server)))), ("relays", ch_str_arr(fm_relays_of(g.relays))), ("code", text(fm_trim(g.code)))]
+      let bot = fm_trim(g.bot_name)
+      if bot != "" { group.push(("botName", text(bot))) }
+      Some(("group.createConnect", with_bind([("group", base_codec::json_obj(group))])))
+    }
+    ("create", "bind") if v.can_create && verified => {
+      let slack = match (state, d.made_id) {
+        (Some(st), _) => base_codec::json_obj([("appToken", cj_at(token_input, "appToken")), ("install", text(st))])
+        (None, Some(id)) if v.made is Some(_) => cj_with(token_input, "appId", text(id))
+        _ => token_input
       }
-      None => return Some(("weixin.createConnect", base_codec::json_obj([("weixin", wx), ("bind", fm_bind_of(pick)), ("mode", at("mode")), ("requireMention", at("requireMention"))])))
+      let input = [("kind", text("slack")), ("mode", text(v.mode)), ("requireMention", base_codec::json_bool(v.require_mention)), ("bind", fm_bind_of(pick)), ("slack", slack)]
+      Some(("connect.create", [("input", base_codec::json_obj(input))]))
     }
+    _ => None
   }
-  if action == "create" && step == "commaLine" && can_create && cj_true(cj_at(v, "comma"), "ready") {
-    return Some(("comma.createConnect", base_codec::json_obj([("line", base_codec::json_str(fm_trim(fm_str(cj_at(v, "comma"), "line")))), ("bind", fm_bind_of(pick))])))
-  }
-  if action == "create" && step == "groupForm" && can_create && cj_true(cj_at(v, "group"), "ready") {
-    let g = cj_at(v, "group")
-    let group : Array[(String, base_codec::Json)] = [
-      ("server", base_codec::json_str(fm_lower(fm_trim(fm_str(g, "server"))))),
-      ("relays", ch_str_arr(fm_relays_of(fm_str(g, "relays")))),
-      ("code", base_codec::json_str(fm_trim(fm_str(g, "code")))),
-    ]
-    let bot = fm_trim(fm_str(g, "botName"))
-    if bot.length() > 0 {
-      group.push(("botName", base_codec::json_str(bot)))
-    }
-    return Some((
-      "group.createConnect",
-      base_codec::json_obj([("group", base_codec::json_obj(group)), ("bind", fm_bind_of(pick)), ("mode", at("mode")), ("requireMention", at("requireMention"))]),
-    ))
-  }
-  if action == "create" && step == "bind" && can_create && verified {
-    let mut slack = token_input
-    match cj_get(made, "state") {
-      Some(base_codec::Json::Str(st)) =>
-      slack = base_codec::json_obj([
-        ("appToken", match cj_get(token_input, "appToken") { Some(base_codec::Json::Null) | None => base_codec::Json::Null; Some(x) => x }),
-        ("install", base_codec::json_str(st)),
-      ])
-      _ =>
-      match cj_get(made, "appId") {
-        Some(base_codec::Json::Str(id)) => slack = cj_with(slack, "appId", base_codec::json_str(id))
-        _ => ()
-      }
-    }
-    return Some((
-      "connect.create",
-      base_codec::json_obj([("input", base_codec::json_obj([
-        ("kind", base_codec::json_str("slack")),
-        ("mode", at("mode")),
-        ("requireMention", at("requireMention")),
-        ("bind", fm_bind_of(pick)),
-        ("slack", slack),
-      ]))]),
-    ))
-  }
-  None
 }
 
-/// `ConnectFlows.#heldBy`: whether the overview held now already has the code the station just gave for the connect (it
-/// came while the call was out, when the flow heard of none): then the code is the station's from the start, and one it
-/// lets go of is not shown again.
-fn fm_pairing_held(overview : base_codec::Json, connect : base_codec::Json, given : base_codec::Json) -> Bool {
-  let held = fm_telegram_pairing_in(overview, base_codec::json_obj([("connect", connect)]))
-  match (cj_string(given, "code"), cj_string(held, "code")) {
-    (Some(a), Some(b)) => a == b
-    _ => false
-  }
+/// Whose bot the station says a verified app or token is (`r`'s `identity`).
+fn fm_bot_identity(r : base_codec::Json) -> Option[core_bus::TypedBotIdentity] {
+  let i = cj_at(r, "identity")
+  if cj_none(i) { return None }
+  let tenant = match cj_string(cj_at(i, "tenant"), "name") { Some(name) => Some(core_bus::TypedBotTenant::{ name }); None => None }
+  Some(core_bus::TypedBotIdentity::{ bot_name: cj_string(i, "botName"), username: cj_string(i, "username"), tenant })
 }
 
 /// `ConnectFlows.finish`: a step's answer moves the wizard on (or says why not); taken only for the generation it was
@@ -1218,162 +820,79 @@ pub fn fm_flow_finish(d : FormFlow, generation : Int, action : String, result : 
     return false
   }
   d.pending = false
-  let set = fn(k : String, x : base_codec::Json) -> Unit { d.value = cj_with(d.value, k, x) }
-  let set_in = fn(part : String, k : String, x : base_codec::Json) -> Unit { set(part, cj_with(cj_at(d.value, part), k, x)) }
+  let mut v = d.value
   if action == "create" {
-    set_in("feishu", "creating", base_codec::json_bool(false))
-    if !cj_none(cj_at(d.value, "weixin")) {
-      set_in("weixin", "creating", base_codec::json_bool(false))
-    }
-    if !cj_none(cj_at(d.value, "telegram")) {
-      set_in("telegram", "creating", base_codec::json_bool(false))
-    }
+    v = { ..v, feishu: { ..v.feishu, creating: false }, weixin: { ..v.weixin, creating: false }, telegram: { ..v.telegram, creating: false } }
   }
-  let platform = cj_string(d.value, "platform")
-  match result {
+  let platform = v.platform.unwrap_or("")
+  let r = match result {
     Err(e) => {
-      if platform == Some("feishu") && (action == "create" || action == "register") {
-        set_in("feishu", "error", base_codec::json_str(e.message))
+      let error = Some(e.message)
+      d.value = match platform {
+        "feishu" if action != "verify" => { ..v, feishu: { ..v.feishu, error } }
+        "weixin" => { ..v, weixin: { ..v.weixin, error } }
+        "telegram" => { ..v, telegram: { ..v.telegram, error } }
+        "comma" => { ..v, comma: { ..v.comma, error } }
+        "group" => { ..v, group: { ..v.group, error } }
+        _ => v
       }
-      if platform == Some("weixin") && (action == "create" || action == "register" || action == "verify") {
-        if cj_none(cj_at(d.value, "weixin")) {
-          set("weixin", fm_weixin_blank(None))
-        }
-        set_in("weixin", "error", base_codec::json_str(e.message))
-      }
-      if platform == Some("telegram") && (action == "create" || action == "verify" || action == "pair") {
-        if cj_none(cj_at(d.value, "telegram")) {
-          set("telegram", fm_telegram_blank())
-        }
-        set_in("telegram", "error", base_codec::json_str(e.message))
-      }
-      if platform == Some("comma") && action == "create" {
-        set_in("comma", "error", base_codec::json_str(e.message))
-      }
-      if platform == Some("group") && action == "create" {
-        if cj_none(cj_at(d.value, "group")) {
-          set("group", fm_group_blank())
-        }
-        set_in("group", "error", base_codec::json_str(e.message))
-      }
+      return true
     }
-    Ok(r) => {
-      let of_r = fn(k : String) -> base_codec::Json {
-        match cj_get(r, k) {
-          Some(x) => x
-          None => base_codec::Json::Null
-        }
-      }
-      let step = fm_str(d.value, "step")
-      if action == "config" {
-        set("team", of_r("teamId"))
-        set("config", base_codec::json_str(""))
-        set("adding", base_codec::json_bool(false))
-        set("step", base_codec::json_str("app"))
-      } else if action == "make" {
-        set("madeId", of_r("appId"))
-        set("iconError", of_r("iconError"))
-        set("step", base_codec::json_str("install"))
-      } else if action == "register" && platform == Some("weixin") {
-        if cj_none(cj_at(d.value, "weixin")) {
-          set("weixin", fm_weixin_blank(None))
-        }
-        let rebind = cj_at(cj_at(d.value, "weixin"), "rebind")
-        let registered = base_codec::json_obj([
-          ("id", of_r("id")),
-          ("url", of_r("url")),
-          ("expiresAt", of_r("expiresAt")),
-          ("state", base_codec::json_str("waiting")),
-          ("error", base_codec::Json::Null),
-          ("botId", base_codec::Json::Null),
-          ("connectId", base_codec::Json::Null),
-          ("rebindConnectId", rebind),
-        ])
-        set_in("weixin", "registration", of_r("id"))
-        set_in("weixin", "registered", registered)
-        set_in("weixin", "code", base_codec::json_str(""))
-        set_in("weixin", "tried", base_codec::Json::Null)
-        set_in("weixin", "error", base_codec::Json::Null)
-        set_in("weixin", "connect", base_codec::Json::Null)
-        set("step", base_codec::json_str("weixinScan"))
-      } else if action == "register" {
-        let registered = base_codec::json_obj([("id", of_r("id")), ("url", of_r("url")), ("expiresAt", of_r("expiresAt")), ("state", base_codec::json_str("waiting"))])
-        set_in("feishu", "registration", of_r("id"))
-        set_in("feishu", "registered", registered)
-        set_in("feishu", "tried", base_codec::Json::Null)
-        set_in("feishu", "error", base_codec::Json::Null)
-        set_in("feishu", "connect", base_codec::Json::Null)
-        set("step", base_codec::json_str("feishuScan"))
-      } else if action == "verify" && platform == Some("weixin") && step == "weixinScan" {
-        if cj_none(cj_at(d.value, "weixin")) {
-          set("weixin", fm_weixin_blank(None))
-        }
-        set_in("weixin", "code", base_codec::json_str(""))
-        set_in("weixin", "error", base_codec::Json::Null)
-      } else if action == "verify" && platform == Some("telegram") && step == "telegramToken" {
-        if cj_none(cj_at(d.value, "telegram")) {
-          set("telegram", fm_telegram_blank())
-        }
-        let webhook = if fm_str(r, "webhook").length() > 0 { of_r("webhook") } else { base_codec::Json::Null }
-        set_in("telegram", "identity", of_r("identity"))
-        set_in("telegram", "webhook", webhook)
-        set_in("telegram", "errors", ch_str_arr(ch_strings(cj_arr(r, "errors"))))
-        set_in("telegram", "checked", base_codec::json_str(fm_trim(fm_str(cj_at(d.value, "telegram"), "token"))))
-        set_in("telegram", "error", base_codec::Json::Null)
-      } else if action == "create" && platform == Some("telegram") && step == "telegramToken" {
-        // (the token is let go as soon as it is kept: the station has it)
-        if cj_none(cj_at(d.value, "telegram")) {
-          set("telegram", fm_telegram_blank())
-        }
-        set_in("telegram", "connect", of_r("id"))
-        set_in("telegram", "pairing", fm_pairing_of(of_r("pairing")))
-        set_in("telegram", "pairingSeen", base_codec::json_bool(fm_pairing_held(overview, of_r("id"), fm_pairing_of(of_r("pairing")))))
-        set_in("telegram", "token", base_codec::json_str(""))
-        set_in("telegram", "takeOver", base_codec::json_bool(false))
-        set_in("telegram", "error", base_codec::Json::Null)
-        set("step", base_codec::json_str("telegramPair"))
-      } else if action == "pair" && platform == Some("telegram") && step == "telegramPair" {
-        if cj_none(cj_at(d.value, "telegram")) {
-          set("telegram", fm_telegram_blank())
-        }
-        set_in("telegram", "pairing", fm_pairing_of(r))
-        set_in("telegram", "pairingSeen", base_codec::json_bool(fm_pairing_held(overview, cj_at(cj_at(d.value, "telegram"), "connect"), fm_pairing_of(r))))
-      } else if action == "create" && platform == Some("feishu") && ch_has(FM_FEISHU_STEPS, step) {
-        set_in("feishu", "connect", of_r("id"))
-        set("step", base_codec::json_str("done"))
-      } else if action == "create" && platform == Some("weixin") && ch_has(FM_WEIXIN_STEPS, step) {
-        if cj_none(cj_at(d.value, "weixin")) {
-          set("weixin", fm_weixin_blank(None))
-        }
-        set_in("weixin", "connect", of_r("id"))
-        set("step", base_codec::json_str("done"))
-      } else if action == "create" {
-        set("step", base_codec::json_str("done"))
-      } else if action == "verify" && step == "feishuApp" {
-        set_in("feishu", "identity", of_r("identity"))
-        set_in("feishu", "errors", ch_str_arr(ch_strings(cj_arr(r, "errors"))))
-        set_in("feishu", "checked", base_codec::json_str(fm_feishu_key(cj_at(d.value, "feishu"))))
-      } else if action == "verify" && cj_in(r, "identity") && !cj_none(cj_at(r, "identity")) && (match cj_get(r, "errors") { Some(base_codec::Json::Arr(es)) => es.length() == 0; _ => false }) {
-        set("step", base_codec::json_str("bind"))
-      }
+    Ok(r) => r
+  }
+  let errors = core_bus::Rows::of(ch_strings(cj_arr(r, "errors")))
+  d.value = match (action, platform, v.step) {
+    ("config", _, _) => { ..v, team: cj_string(r, "teamId"), config: "", adding: false, step: "app" }
+    ("make", _, _) => {
+      d.made_id = cj_string(r, "appId")
+      { ..v, icon_error: cj_string(r, "iconError"), step: "install" }
     }
+    ("register", "weixin", _) => {
+      d.weixin_scan = fm_scan_started(r)
+      d.weixin_tried = None
+      { ..v, weixin: { ..v.weixin, code: "", error: None, connect: None }, step: "weixinScan" }
+    }
+    ("register", _, _) => {
+      d.feishu_scan = fm_scan_started(r)
+      d.feishu_tried = None
+      { ..v, feishu: { ..v.feishu, error: None, connect: None }, step: "feishuScan" }
+    }
+    ("verify", "weixin", "weixinScan") => { ..v, weixin: { ..v.weixin, code: "", error: None } }
+    ("verify", "telegram", "telegramToken") => {
+      let webhook = match cj_string(r, "webhook") { Some(w) if w != "" => Some(w); _ => None }
+      d.telegram_checked = Some(fm_trim(v.telegram.token))
+      { ..v, telegram: { ..v.telegram, identity: fm_bot_identity(r), webhook, errors, error: None } }
+    }
+    ("create", "telegram", "telegramToken") => {
+      // (the token is let go as soon as it is kept: the station has it)
+      let connect = cj_string(r, "id")
+      let pairing = fm_pairing_of(cj_at(r, "pairing"))
+      d.pairing_seen = fm_pairing_held(overview, connect, pairing)
+      { ..v, telegram: { ..v.telegram, connect, pairing, token: "", take_over: false, error: None }, step: "telegramPair" }
+    }
+    ("pair", "telegram", "telegramPair") => {
+      let pairing = fm_pairing_of(r)
+      d.pairing_seen = fm_pairing_held(overview, v.telegram.connect, pairing)
+      { ..v, telegram: { ..v.telegram, pairing } }
+    }
+    ("create", "feishu", _) => { ..v, feishu: { ..v.feishu, connect: cj_string(r, "id") }, step: "done" }
+    ("create", "weixin", _) => { ..v, weixin: { ..v.weixin, connect: cj_string(r, "id") }, step: "done" }
+    ("create", _, _) => { ..v, step: "done" }
+    ("verify", _, "feishuApp") => {
+      d.feishu_checked = Some(fm_feishu_key(v.feishu))
+      { ..v, feishu: { ..v.feishu, identity: fm_bot_identity(r), errors } }
+    }
+    ("verify", _, _) if !cj_none(cj_at(r, "identity")) && cj_get(r, "errors") is Some(base_codec::Json::Arr(_)) && errors.items.length() == 0 => { ..v, step: "bind" }
+    _ => v
   }
   true
 }
 
-/// `ConnectFlows.go`: the wizard taken to `to` (`back`: where it says back is) where it may go; `{ close: true }` where
-/// it closes.
-pub fn fm_flow_go(d : FormFlow, view : base_codec::Json, to : String, lang : String) -> Result[base_codec::Json, protocol::CoreError] {
-  let target = if to == "back" {
-    match cj_string(view, "back") {
-      Some(b) => b
-      None => "close"
-    }
-  } else {
-    to
-  }
+/// `ConnectFlows.go`: the wizard taken to `to` (`back`: where it says back is) where it may go; whether it closes.
+pub fn fm_flow_go(d : FormFlow, view : core_bus::TypedConnectFlow, to : String, lang : String) -> Result[Bool, protocol::CoreError] {
+  let target = if to == "back" { view.back } else { to }
   if target == "close" {
-    return Ok(base_codec::json_obj([("close", base_codec::json_bool(true))]))
+    return Ok(true)
   }
   if !fm_flow_may_go(view, to, target) {
     return Err(fm_invalid(i18n::tr(lang, "core-misc.connect.not_ready")))
@@ -1381,52 +900,33 @@ pub fn fm_flow_go(d : FormFlow, view : base_codec::Json, to : String, lang : Str
   if d.pending {
     return Err(fm_invalid(i18n::tr(lang, "core-misc.connect.busy")))
   }
-  // (a platform chosen before it opened that the station does not offer: the platform's step after all, as the view
-  // says)
-  if cj_true(d.value, "presetPlatform") && !cj_true(view, "presetPlatform") {
-    d.value = cj_with(cj_with(d.value, "presetPlatform", base_codec::json_bool(false)), "platform", base_codec::Json::Null)
+  // (one chosen before it opened that the station does not offer: none is, as the view says)
+  let mut platform = view.platform
+  if platform is None { d.preset = false }
+  if view.step == "platform" {
+    platform = Some(if target == "team" { "slack" } else { target.slice(0, target.length() - 4) })
   }
-  if fm_str(view, "step") == "platform" {
-    let platform = if target == "team" { "slack" } else if target == "weixinBind" { "weixin" } else if target == "telegramBind" { "telegram" } else if target == "commaBind" { "comma" } else if target == "groupBind" { "group" } else { "feishu" }
-    d.value = cj_with(d.value, "platform", base_codec::json_str(platform))
-  }
-  d.value = cj_with(d.value, "step", base_codec::json_str(target))
-  Ok(base_codec::json_obj([]))
+  d.value = { ..d.value, platform, step: target }
+  Ok(false)
 }
 
 /// `ConnectFlows.begin`: one step's request captured (its operation and params, the station put), the wizard waiting
 /// meanwhile; refused where the step is not ready or one is on its way.
-pub fn fm_flow_begin(d : FormFlow, view : base_codec::Json, station : String, action : String, token_input : base_codec::Json, verified : Bool, lang : String) -> Result[(String, base_codec::Json), protocol::CoreError] {
-  let (name, params) = match fm_flow_request(view, action, token_input, verified) {
+pub fn fm_flow_begin(d : FormFlow, view : core_bus::TypedConnectFlow, scan : Option[FlowScan], pick : base_codec::Json, station : String, action : String, token_input : base_codec::Json, verified : Bool, lang : String) -> Result[(String, base_codec::Json), protocol::CoreError] {
+  let (name, params) = match fm_flow_request(d, view, scan, pick, action, token_input, verified) {
     Some(r) => r
     None => return Err(fm_invalid(i18n::tr(lang, "core-misc.connect.not_ready")))
   }
-  let p = cj_with(params, "station", base_codec::json_str(station))
   if d.pending {
     return Err(fm_invalid(i18n::tr(lang, "core-misc.connect.working")))
   }
   d.pending = true
-  if name == "feishu.createConnect" {
-    d.value = cj_with(d.value, "feishu", cj_with(cj_with(cj_at(d.value, "feishu"), "creating", base_codec::json_bool(true)), "error", base_codec::Json::Null))
+  let v = d.value
+  d.value = match name {
+    "feishu.createConnect" | "feishu.register" => { ..v, feishu: { ..v.feishu, creating: v.feishu.creating || action == "create", error: None } }
+    "weixin.createConnect" | "weixin.register" | "weixin.verify" => { ..v, weixin: { ..v.weixin, creating: v.weixin.creating || action == "create", error: None } }
+    "telegram.createConnect" | "telegram.verify" | "telegram.pair" => { ..v, telegram: { ..v.telegram, creating: v.telegram.creating || action == "create", error: None } }
+    _ => v
   }
-  if name == "feishu.register" {
-    d.value = cj_with(d.value, "feishu", cj_with(cj_at(d.value, "feishu"), "error", base_codec::Json::Null))
-  }
-  if name == "weixin.createConnect" {
-    let w = if cj_none(cj_at(d.value, "weixin")) { fm_weixin_blank(None) } else { cj_at(d.value, "weixin") }
-    d.value = cj_with(d.value, "weixin", cj_with(cj_with(w, "creating", base_codec::json_bool(true)), "error", base_codec::Json::Null))
-  }
-  if name == "telegram.createConnect" {
-    let w = if cj_none(cj_at(d.value, "telegram")) { fm_telegram_blank() } else { cj_at(d.value, "telegram") }
-    d.value = cj_with(d.value, "telegram", cj_with(cj_with(w, "creating", base_codec::json_bool(true)), "error", base_codec::Json::Null))
-  }
-  if name == "telegram.verify" || name == "telegram.pair" {
-    let w = if cj_none(cj_at(d.value, "telegram")) { fm_telegram_blank() } else { cj_at(d.value, "telegram") }
-    d.value = cj_with(d.value, "telegram", cj_with(w, "error", base_codec::Json::Null))
-  }
-  if name == "weixin.register" || name == "weixin.verify" {
-    let w = if cj_none(cj_at(d.value, "weixin")) { fm_weixin_blank(None) } else { cj_at(d.value, "weixin") }
-    d.value = cj_with(d.value, "weixin", cj_with(w, "error", base_codec::Json::Null))
-  }
-  Ok((name, p))
+  Ok((name, cj_with(base_codec::json_obj(params), "station", base_codec::json_str(station))))
 }

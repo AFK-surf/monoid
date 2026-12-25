@@ -4,8 +4,27 @@
 // printed by the test). Counted 2026-11-11 on the values of client/core-ts/test/real-size.ts; the chats' screens and
 // those a mode puts a sheet or panel up on counted again that day, once the workspace was held as a device holds it (a
 // chat asked `compact`, the sheet or panel reading the real values too).
+// Counted again, 2026-12-25: profiles-manage-station opened Home until then (its fixture named no page), so its bars were
+// Home's: phone 746/464/58 -> 862/607/114, wide 1190/774/93 -> 889/693/119, the same before and after that change.
+// Raised once, 2026-12-25: profiles-manage-station shows its accounts' allowances (it said each needed a look, and drew
+// none): their chips are made as it opens and one laid out as it changes, still under what profiles-manage does.
+// Raised once, 2026-12-23 (#15212): compact single-row narrow toolbar (search + filter + display) frees viewport
+// height and pulls an extra virtualized row into phone profiles-manage, alongside group checkboxes/counts and
+// label-chip slots (1037/747/158 -> 1120/807/184); wide profiles-manage profiles/down fell 105 -> 84 bindings and
+// (18, 97, 111, 14, 0, 0) -> (13, 80, 92, 11, 0, 0).
+// Raised once, 2026-12-18: Home's list the Arc sidebar's alone (its folders' headings and the pinned at its top, in
+// place of the list by time): a wide window's sidebar, beside every page, measures the folders' names it shows (the
+// most frame's words up 10 to 20), its rows and blocks fewer.
 
-// Budget-raise: display primary tab labels and More slot double-chevron morph in mbui self-drawn bottom bar (bar_place_node.mbt, bar_menu_node.mbt)
+// Raised once, 2026-12-15: invar 3cdec35d stops reusing non-leaf container sizes measured with unknown width/height so stretched children lay out at their known width; phone settings-station-processes (76 -> 84 measured) and phone settings-bars (58 -> 66 measured) cross a tenth over their opening bars.
+// Lowered once, 2026-12-15: a wide page's lane holds its column as wide as the lane lets it from nothing (basis 0), never
+// sized first by what it holds at its widest: the wide settings pages, the lock's and the profiles' measure their words
+// that much less (wide settings-security 89 -> 75 measured, 727 -> 684 made, 563 -> 520 laid; place-profiles 187 -> 161).
+// Raised once, 2026-12-13: with invar pinned at its main (a30f124e) the settings' connect pages and the profiles' page
+// open with more made, laid out and measured (phone settings-connects 835 -> 881 made, 563 -> 598 laid, 107 -> 118
+// measured; wide profiles-manage 1298 -> 1334, 1016 -> 1041, 220 -> 243; wide settings-new-connect-platform, -scan and
+// -comma about 1150 -> 1215, 830 -> 870, 165 -> 185); the changes' bars it brought down set to the count.
+// Budget-raise: display primary tab labels and More slot double-chevron morph in Invar's self-drawn bottom bar (bar_place_node.mbt, bar_menu_node.mbt)
 // Budget-raise: add Settings > Plugins row in settings_list.mbt for built-in Bitwarden plugin
 // Budget-raise: Settings > General gains its built-in browser data row (general.pion webData: its words and its clear key)
 // Raised once, 2026-12-08 (#11061): the settings' list grouped under five headings (账号与工作区, 安全与凭据, 运行与连接,
@@ -23,6 +42,8 @@
 // unifying `reader-layout` onto the standard sheet header (made 669 -> 690 +21/+3.1%, laid 534 -> 542 +8/+1.5%,
 // measured 82 -> 65 -17/-20.7%).
 
+// Added 2026-12-14: 当前授权 (settings-vault-grants), the grants a workspace's stations hold; the wide `settings-vault*`
+// screens brought down to the count (807 -> 767 made, 596 -> 565 laid, 107 -> 97 measured).
 // Lowered, 2026-11-30: the workspace of real size's `vaults` topic now tells of devices its stations keep beside this
 // device's (client/core-ts/test/real-size-asked.ts `elsewhereRoots`, at its most): wide `settings-vault*` screens show that
 // notice's card over the library, which leaves less of the library made, laid out and measured on open.
@@ -74,11 +95,11 @@
 // is, unchanged); home-shared-bell, 待处理 open beside the wide bell, a state newly swept.
 
 // Lowered, 2026-11-17: a run's first frame measures and lays out its words once, in the faces and lines they are drawn
-// in (mbui ui's on_frame takes the faces given and the host's glyphs before the window's tree is laid out; the app's
+// in (Invar's ui on_frame takes the faces given and the host's glyphs before the window's tree is laid out; the app's
 // tree tells its looks, its faces and its lines as its window is first given, app_tree's app_looks_told), where it had
 // laid out and measured all of them in the system's face and lines and then all again as the old frame gave them:
 // every screen's laid and measured bars down (all of them, laid 995,593 -> 555,552, measured 208,147 -> 89,490),
-// nothing made otherwise. settings-prices' tables' cells measured by the tree's own measurer (mbui View::tracks)
+// nothing made otherwise. settings-prices' tables' cells measured by the tree's own measurer (Invar's View::tracks)
 // count once: phone 272 -> 136 measured, wide 436 -> 166.
 // Raised once, 2026-11-16: the board's cards say their chat as Home's list's rows do (sfpages board_node.mbt: the list's
 // marks on its title's line, who is in it by row_aside_node, its menu), and its columns reach the window's foot (小屏
@@ -96,7 +117,7 @@
 // Raised once, 2026-11-15: the wide stations' place made as nodes (sfdesk places.mbt stations_place_node), the station
 // picked in it the same page as wide settings-station's, what its old view built now made in the tree's count.
 // Lowered 2026-11-16, the wide window's: what the changes of one moment owe of what is under the pointer and what a
-// still pointer is over settled once as of it (mbui's Tree::withins_owed_now), not laid out again for each change.
+// still pointer is over settled once as of it (Invar's Tree::withins_owed_now), not laid out again for each change.
 // Raised once, 2026-11-16: a new chat's model panel (sfpages model_triple.mbt): its body and foot made as nodes, what its
 // old view built as it opened now made, laid out and measured by the window's tree, nothing more shown; what the old
 // view laid out again at each change of it is none now (real_size_change_known_wbtest.mbt, brought down).
@@ -144,5 +165,8 @@
 // builds; the new chat's own changes given on its modes alone, an outline's on the chat's (real_size_wbtest.mbt).
 // Written again 2026-11-22: a station's 资源 says what the machine is over its dials (station_node.mbt): the screens
 // that draw that page measure its line as they open (Budget-raise: the line is newly shown).
+// Raised once, 2026-12-22: legacy desktop 待处理 rows keep 忽略 visible at rest on clearable items (`attention_legacy.pion`
+// with `in_node=true` + `sf::styled_words` to avoid wrapper boxes), so `wide home-shared-bell` measures the resting word
+// on each visible clearable row (1432, 949, 117 -> 1440, 932, 141; laid down 17).
 ///|
 // moved to 00_init_order_test.pion: real_size_known

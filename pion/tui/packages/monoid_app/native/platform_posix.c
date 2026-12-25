@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <spawn.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +21,26 @@ extern char **environ;
 #endif
 
 const char *monoid_tui_version(void) { return MONOID_TUI_VERSION; }
+
+/* The operating system as `client.device` names it in `userAgent`. */
+const char *monoid_tui_user_agent(void) {
+#ifdef __APPLE__
+    return "Macintosh; Mac OS X";
+#else
+    return "Linux";
+#endif
+}
+
+/* The locale of the person's messages, by POSIX precedence: LC_ALL, then LC_MESSAGES, then LANG, the first that is
+ * set and not empty ("" when none is). The pointer is the environment's own; the caller copies it. */
+const char *monoid_tui_locale(void) {
+    static const char *const names[] = {"LC_ALL", "LC_MESSAGES", "LANG"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        const char *value = getenv(names[i]);
+        if (value && *value) return value;
+    }
+    return "";
+}
 
 enum { LIMIT = 4 * 1024 * 1024 };
 static char *buffer;
@@ -246,4 +267,108 @@ void monoid_tui_restore_diagnostics(void) {
     }
     fclose(diagnostics);
     diagnostics = NULL;
+}
+
+// Exec shares Core's directory lock. Only access receipts after Core has opened
+// the account. The filename is a SHA-256 digest, never user-supplied path text.
+static int receipt_dir = -1;
+static char receipt_name[65];
+
+int monoid_exec_load(const char *path, int len, const char *digest) {
+    if (len <= 0 || memchr(path, 0, (size_t)len)) return -2;
+    char *dir = strndup(path, (size_t)len);
+    if (!dir) return -2;
+    int root = open(dir, O_DIRECTORY | O_RDONLY | O_CLOEXEC);
+    free(dir);
+    if (root < 0) return -2;
+    int created = mkdirat(root, "exec", 0700);
+    if ((created && errno != EEXIST) || (!created && fsync(root))) {
+        close(root);
+        return -2;
+    }
+    if (receipt_dir >= 0) close(receipt_dir);
+    receipt_dir = openat(root, "exec", O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    close(root);
+    if (receipt_dir < 0) return -2;
+    memcpy(receipt_name, digest, 64);
+    if (strspn(receipt_name, "0123456789abcdef") != 64) return -2;
+    int fd = openat(receipt_dir, receipt_name, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return errno == ENOENT ? -1 : -2;
+    struct stat st;
+    int size = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) ? bounded_read(fd, LIMIT) : -1;
+    close(fd);
+    return size > 0 ? size : -2;
+}
+
+int monoid_exec_save(const char *data, int len) {
+    if (receipt_dir < 0 || len <= 0 || len > LIMIT) return -1;
+    const char *tmp = ".pending";
+    if (unlinkat(receipt_dir, tmp, 0) && errno != ENOENT) return -1;
+    int fd = openat(receipt_dir, tmp, O_WRONLY | O_CREAT | O_CLOEXEC | O_EXCL, 0600);
+    if (fd < 0) return -1;
+    int ok = write_all(fd, data, (size_t)len) == 0 && fsync(fd) == 0;
+    if (close(fd) || !ok || renameat(receipt_dir, tmp, receipt_dir, receipt_name)) return -1;
+    return fsync(receipt_dir);
+}
+
+static int interrupts[2];
+static short stdout_events;
+static void interrupt_exec(int sig) {
+    (void)sig;
+    int saved = errno;
+    ssize_t ignored = write(interrupts[1], "x", 1);
+    (void)ignored;
+    errno = saved;
+}
+
+int monoid_exec_init(void) {
+#ifdef __APPLE__
+    // Darwin needs POLLHUP to wake a pipe writer when the reader goes away.
+    // Requesting it on a regular file or /dev/null can report POLLNVAL.
+    struct stat st;
+    if (fstat(STDOUT_FILENO, &st)) return -1;
+    stdout_events = S_ISFIFO(st.st_mode) ? POLLHUP : 0;
+#endif
+    if (pipe(interrupts)) return -1;
+    for (int i = 0; i < 2; ++i) {
+        if (fcntl(interrupts[i], F_SETFD, FD_CLOEXEC) || fcntl(interrupts[i], F_SETFL, O_NONBLOCK)) return -1;
+    }
+    struct sigaction sa = {0};
+    sa.sa_handler = interrupt_exec;
+    sigemptyset(&sa.sa_mask);
+    if (signal(SIGPIPE, SIG_IGN) == SIG_ERR) return -1;
+    return sigaction(SIGINT, &sa, NULL);
+}
+
+int monoid_exec_wait(int fd, int timeout) {
+    struct pollfd ready[] = {{fd, POLLIN, 0}, {interrupts[0], POLLIN, 0}, {STDOUT_FILENO, stdout_events, 0}};
+    int n = poll(ready, 3, timeout);
+    if (n < 0 && errno == EINTR) return 0;
+    if (n < 0 || ready[2].revents || (ready[0].revents & ~POLLIN)) return -1;
+    if (ready[1].revents & POLLIN) {
+        char byte;
+        if (read(interrupts[0], &byte, 1) == 1) return 1;
+    }
+    return 0;
+}
+
+int monoid_exec_line(const char *line, int len) {
+    return write_all(STDOUT_FILENO, line, (size_t)len);
+}
+
+// Reject malformed UTF-8 before making a Pion string or reserving a request.
+int monoid_exec_prompt(void) {
+    int len = monoid_tui_read_pipe();
+    const unsigned char *s = (const unsigned char *)buffer;
+    for (int i = 0; i < len;) {
+        unsigned char lead = s[i++];
+        if (lead == 0 || lead > 0xf4 || (lead >= 0x80 && lead < 0xc2)) return -1;
+        if (lead < 0x80) continue;
+        int trail = lead < 0xe0 ? 1 : lead < 0xf0 ? 2 : 3;
+        if (len - i < trail) return -1;
+        if ((lead == 0xe0 && s[i] < 0xa0) || (lead == 0xed && s[i] >= 0xa0) ||
+            (lead == 0xf0 && s[i] < 0x90) || (lead == 0xf4 && s[i] >= 0x90)) return -1;
+        while (trail-- > 0) if ((s[i++] & 0xc0) != 0x80) return -1;
+    }
+    return len;
 }

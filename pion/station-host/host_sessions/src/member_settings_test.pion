@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_http"
 import "host_mesh"
@@ -16,7 +17,8 @@ fn sask(v : host_mesh::Viewer, method : String, body : String) -> SettingsAsk {
 
 fn error_of(r : host_http::Reply) -> String { field(match base_codec::json_parse(r.body) { Ok(j) => j; Err(_) => base_codec::json_null() },"error") }
 
-test "workspace settings: any member reads, owners and admins change the newer, kept in the store's own table and told" {
+test "workspace settings: any member reads, owners and admins change the newer, kept in the store's own table and told" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("ws-settings")
   let db = settings_db()
   let ev = open_member_events(dir, db, None)
@@ -47,11 +49,12 @@ test "workspace settings: any member reads, owners and admins change the newer, 
   db.close()
 }
 
-test "progress settings are a person's own, merged by rev, their email kept lower case" {
+test "progress settings are a person's own, merged by rev, their email kept lower case" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("progress")
   let db = settings_db()
   let ev = open_member_events(dir, db, None)
-  let v = host_mesh::Viewer::{ sub: "s1", email: " Alice@Example.com ", name: "A", role: "viewer", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
+  let v = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "s1", email: " Alice@Example.com ", name: "A", role: "viewer", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
   debug_assert(progress_prefs(db, ev, sask(v, "GET", "")).body == "{\"progress\":null}", "none before any")
   let r = progress_prefs(db, ev, sask(v, "PUT", "{\"progress\":{\"minutes\":4,\"strength\":\"require\",\"rev\":1,\"at\":0}}"))
   debug_assert(r.status == 400 && error_of(r) == "progress: minutes is 5 to 1440", "too short")
@@ -67,6 +70,28 @@ test "progress settings are a person's own, merged by rev, their email kept lowe
   debug_assert(progress_prefs(db, ev, sask(v, "GET", "")).body.contains("\"rev\":1796447500000"), "and read back whole")
   let nosub = host_mesh::Viewer::{ ..v, sub: "" }
   debug_assert(progress_prefs(db, ev, sask(nosub, "GET", "")).status == 403, "no person, none")
+  db.close()
+}
+
+test "reply suggestion settings are a person's own, merged by rev and at, opting out on tie" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("reply-suggest")
+  let db = settings_db()
+  let ev = open_member_events(dir, db, None)
+  let v = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "s1", email: "lin@example.com", name: "L", role: "viewer", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
+  debug_assert(reply_suggest_prefs(db, ev, sask(v, "GET", "")).body == "{\"replySuggest\":null}", "none before any")
+  let bad = reply_suggest_prefs(db, ev, sask(v, "PUT", "{\"replySuggest\":{\"enabled\":\"no\",\"rev\":1,\"at\":0}}"))
+  debug_assert(bad.status == 400 && error_of(bad) == "replySuggest: enabled is a boolean", "bad bool")
+  let off = reply_suggest_prefs(db, ev, sask(v, "PUT", "{\"replySuggest\":{\"enabled\":false,\"rev\":3,\"at\":7}}"))
+  debug_assert(off.status == 200 && off.body == "{\"replySuggest\":{\"enabled\":false,\"rev\":3,\"at\":7}}", "kept off")
+  let stale = reply_suggest_prefs(db, ev, sask(v, "PUT", "{\"replySuggest\":{\"enabled\":true,\"rev\":2,\"at\":99}}"))
+  debug_assert(stale.body == "{\"replySuggest\":{\"enabled\":false,\"rev\":3,\"at\":7}}", "older rev ignored")
+  let tie = reply_suggest_prefs(db, ev, sask(v, "PUT", "{\"replySuggest\":{\"enabled\":true,\"rev\":3,\"at\":7}}"))
+  debug_assert(tie.body == "{\"replySuggest\":{\"enabled\":false,\"rev\":3,\"at\":7}}", "tie keeps opt-out")
+  let on = reply_suggest_prefs(db, ev, sask(v, "PUT", "{\"replySuggest\":{\"enabled\":true,\"rev\":4,\"at\":10}}"))
+  debug_assert(on.body == "{\"replySuggest\":{\"enabled\":true,\"rev\":4,\"at\":10}}", "newer rev turns on")
+  let nosub = host_mesh::Viewer::{ ..v, sub: "" }
+  debug_assert(reply_suggest_prefs(db, ev, sask(nosub, "GET", "")).status == 403, "no person, none")
   db.close()
 }
 

@@ -18,6 +18,7 @@ import { PEER_ALPN } from "../src/mesh/peer.ts";
 import type { Endpoint, Stream } from "../src/mesh/native.ts";
 import { ownPorts } from "../src/ops/own.ts";
 import { forwardTools } from "../src/tools/forward.ts";
+import { freePort } from "./free-port.ts";
 import { memoryMesh } from "./memory-mesh.ts";
 
 const cloudOf = (station: string, name: string, peers: { id: string; name: string }[]): any =>
@@ -59,14 +60,6 @@ async function until(check: () => boolean) {
 async function listen(server: Server | ReturnType<typeof createHttpServer>, host = "127.0.0.1"): Promise<number> {
   await new Promise<void>((resolve) => server.listen(0, host, resolve));
   return (server.address() as AddressInfo).port;
-}
-
-/// A port nothing listens on now.
-async function freePort(): Promise<number> {
-  const s = createServer();
-  const port = await listen(s);
-  await new Promise((r) => s.close(r));
-  return port;
 }
 
 /// A TCP connection to 127.0.0.1:`port`, half-open, once it is connected.

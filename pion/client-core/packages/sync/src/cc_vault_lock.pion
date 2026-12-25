@@ -42,13 +42,8 @@ fn ClientCore::vault_ws_view(self : ClientCore, ws : String) -> Option[base_code
 
 /// A failed read has the same fallback as an absent row for this call only.
 fn ClientCore::vault_ws_read(self : ClientCore, ws : String) -> (Option[base_codec::Json], Bool) {
-  match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) => (if vj_is_obj(Some(j)) { Some(j) } else { None }, true)
-      base_codec::JsonParseResult::Err(_) => (None, true)
-    }
-    sql::SqlResult::Ok(None) => (None, true)
+  match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(j) => (if vj_is_obj(j) { j } else { None }, true)
     sql::SqlResult::Err(_) => (None, false)
   }
 }
@@ -169,6 +164,38 @@ fn vault_cloud_subs(view : Option[base_codec::Json]) -> Option[Array[String]] {
   if out.length() > 0 { Some(out) } else { None }
 }
 
+/// The roles a workspace's view gives its members, by sub: none for one it names without a role.
+fn vault_cloud_roles(view : Option[base_codec::Json]) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  match view {
+    Some(v) => {
+      for m in vj_arr(base_codec::json_get(v, "members")) {
+        match (vj_field(m, "sub"), vj_field(m, "role")) {
+          (Some(s), Some(r)) => if s.length() > 0 && r.length() > 0 { out.set(s, r) }
+          _ => ()
+        }
+      }
+    }
+    None => ()
+  }
+  out
+}
+
+/// The role kept of a member (`memberRoles`) where a station says `said` and `had` is kept: the cloud's where its view
+/// gives one, whatever a station says; else the lower of the two. Each station says the role it saw last, so two may
+/// differ for good: the lower comes out the same whichever is read first and read again writes nothing, and no
+/// station's word alone raises a role kept (only the cloud's view does). A word that is no role is the lowest.
+fn vault_role_kept(cloud : Option[String], had : Option[String], said : String) -> String {
+  match (cloud, had) {
+    (Some(c), _) => c
+    (None, None) => said
+    (None, Some(h)) => {
+      let (a, b) = (views::role_rank(h), views::role_rank(said))
+      if a < b || (a == b && h <= said) { h } else { said }
+    }
+  }
+}
+
 /// The members of the vaults held not deleted (`activeVaultSubs`).
 fn vault_active_subs(h : VaultHeldEdit) -> Array[String] {
   let out : Array[String] = []
@@ -198,7 +225,7 @@ fn ClientCore::vault_personal_lock(self : ClientCore, ws : String, shown : Bool 
   let signer = if shown && self.vault_able() && self.device_sign_key.is_none() {
     self.vault.shown_signer
   } else {
-    self.device_sign_key
+    self.lock_effective_sign_key_for_ws(ws)
   }
   let sub = self.membership.effective_sub()
   if sub.length() == 0 || self.db.is_read_only() {
@@ -270,16 +297,12 @@ fn ClientCore::vault_personal_lock_on(
       _ => ()
     }
   }
-  match view {
-    Some(v) => {
-      for m in vj_arr(base_codec::json_get(v, "members")) {
-        match (vj_field(m, "sub"), vj_field(m, "role")) {
-          (Some(s), Some(r)) => if s.length() > 0 && r.length() > 0 { roles.push((s, r)) }
-          _ => ()
-        }
-      }
+  let cloud_roles = vault_cloud_roles(view)
+  for s in cloud_roles.keys() {
+    match cloud_roles.get(s) {
+      Some(r) => roles.push((s, r))
+      None => ()
     }
-    None => ()
   }
   let chains : Array[(String, Array[form::Json])] = []
   for f in h.map("memberChains") {
@@ -311,7 +334,7 @@ fn vault_entries(lock : vault::LockView) -> Array[(String, vault::Device, Array[
 /// This device in the lock (`me`): the one whose signing key is this app's, its person's own (one an admin put in
 /// under their name signs nothing): `(device, sub)`; on the person's own lock (`ownSub`), theirs alone.
 fn ClientCore::vault_me(self : ClientCore, ws : String, lock : vault::LockView) -> Option[(String, String)] {
-  self.vault_me_as(ws, lock, self.device_sign_key)
+  self.vault_me_as(ws, lock, self.vault_sign_key_for_lock(ws, lock))
 }
 
 fn ClientCore::vault_me_as(self : ClientCore, ws : String, lock : vault::LockView, signer : Option[String]) -> Option[(String, String)] {
@@ -319,11 +342,14 @@ fn ClientCore::vault_me_as(self : ClientCore, ws : String, lock : vault::LockVie
     Some(k) => k
     None => return None
   }
+  if self.device_id.length() == 0 {
+    return None
+  }
   let own = self.membership.effective_sub()
   let mut first : Option[(String, String)] = None
   for e in vault_entries(lock) {
     let (id, d, _) = e
-    if d.kind == "app" && d.own && d.sign_key == Some(key) && lock.members.contains(d.sub) {
+    if id == self.device_id && d.kind == "app" && d.own && d.sign_key == Some(key) && lock.members.contains(d.sub) {
       if d.sub == own {
         return Some((id, d.sub))
       }
@@ -337,12 +363,15 @@ fn ClientCore::vault_me_as(self : ClientCore, ws : String, lock : vault::LockVie
 
 /// Whether this app's key is on the lock but put there under this person's name by someone else (`vault_not_own`).
 fn ClientCore::vault_put_in_by_other(self : ClientCore, lock : vault::LockView) -> Bool {
-  let key = match self.device_sign_key {
+  let key = match self.vault_sign_key_for_lock("", lock) {
     Some(k) => k
     None => return false
   }
+  if self.device_id.length() == 0 {
+    return false
+  }
   for e in vault_entries(lock) {
-    if e.1.kind == "app" && e.1.sign_key == Some(key) {
+    if e.0 == self.device_id && e.1.kind == "app" && e.1.sign_key == Some(key) {
       return true
     }
   }
@@ -573,8 +602,8 @@ fn ClientCore::vault_to_change(self : ClientCore, ws : String, lock : vault::Loc
   }
 }
 
-/// The name of the station vault `id` waits on to be keyed anew, the one it lives on (`waitsOn`): its id's first
-/// characters where the workspace names none.
+/// The name of the station vault `id` waits on to be keyed anew, the one it lives on (`waitsOn`): another, by
+/// `unlisted_station_told`, where the workspace names none.
 fn ClientCore::vault_waits_on(self : ClientCore, ws : String, id : String) -> String {
   let at = self.vault_host_of(ws, id)
   let stations = match self.vault_ws_view(ws) {
@@ -589,18 +618,38 @@ fn ClientCore::vault_waits_on(self : ClientCore, ws : String, id : String) -> St
       }
     }
   }
-  if at.length() > 8 { at.slice(0, 8) } else { at }
+  present::unlisted_station_told(at, self.lang)
 }
 
 /// A vault's version signed with this app's key through the host (`sign(…, TAG.vault, signer)`): the host's signature
 /// checked against the key before it goes on.
-fn ClientCore::vault_sign(self : ClientCore, record : base_codec::Json, tag : String) -> Result[base_codec::Json, protocol::CoreError] {
+fn ClientCore::vault_sign(
+  self : ClientCore,
+  record : base_codec::Json,
+  tag : String,
+  key_override : Option[String] = None,
+) -> Result[base_codec::Json, protocol::CoreError] {
   let no = vault_err("vault_not_signer", i18n::tr(self.lang, "core-misc.vault.notSigner", []))
-  let key = match self.device_sign_key {
-    Some(k) => k
-    None => return Err(no)
+  let key = match key_override {
+    Some(k) if k.length() > 0 => k
+    _ => match vj_field(record, "ws") {
+      Some(ws) if ws.length() > 0 => match (match self.vault_lock_of(ws) {
+        Ok(lock) => self.vault_sign_key_for_lock(ws, lock)
+        Err(_) => self.lock_effective_sign_key_for_ws(ws)
+      }) {
+        Some(k) => k
+        None => return Err(no)
+      }
+      _ => match self.personal_effective_sign_key() {
+        Some(k) => k
+        None => match self.device_sign_key {
+          Some(k) => k
+          None => return Err(no)
+        }
+      }
+    }
   }
-  let sign = match self.lock_writes.sign {
+  let sign = match self.signer_for_key(key) {
     Some(s) => s
     None => return Err(no)
   }

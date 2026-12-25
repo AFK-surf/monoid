@@ -1,0 +1,191 @@
+import "host_upkeep"
+import "station_ops"
+import "base_codec"
+import "crypto"
+import "host_mesh"
+import "sql_db"
+import "station_store"
+import "station_sys"
+import "station_jobs"
+
+fn capture_session_changes(engine : SessionEngine) -> Array[String] {
+  engine.tr.drain()
+  let frames : Array[String] = []
+  (engine.tr.as_transport().set_on_frame)(fn(frame) {
+    match base_codec::json_get(frame.head, "changes") {
+      Some(rows) => {
+        let body = base_codec::json_stringify(rows)
+        if body.contains("\"type\":\"session\"") { frames.push(body) }
+      }
+      None => ()
+    }
+  })
+  frames
+}
+
+test "turn usage accepts unchanged checks without publishing or losing a retry" (w : World) {
+  station_sys::set_world(w)
+  let homes = hk_dir("checked")
+  let (dir,engine,db) = rpf_station("quiet-check",rpf_cfg_with_fallback(homes))
+  let (door,_) = br_make_door(dir)
+  let id = "cc-ok"
+  rpf_insert_session(db,dir,"retry",1L,id,0)
+  r2_seed_turn(db,"retry","t",id,"message",1L)
+  let launches : Channel[ActorRunnerRequest] = Channel::new(4)
+  let launched : Channel[String] = Channel::new(4)
+  let base = wt_test_owner(dir)
+  let owner = TurnOwner::{ ..base, port: 39999, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches), suppress_host_daemons: false }) }
+  let overview = fn(_ : Option[host_mesh::Viewer]) -> OverviewBuild { panic("unexpected overview") }
+  fo_set_status(db,id,"{\"state\":\"ok\",\"checkedAt\":1}","{\"state\":\"ok\",\"windows\":[],\"checkedAt\":1}")
+  for at in [200L,300L,3600000L] {
+    let (ticket,_) = door.tokens.begin_check(id)
+    let answer = ProfileDone::Checked(0L,id,"{\"state\":\"ok\",\"checkedAt\":" + at.to_string() + "}",false,ticket,"","")
+    if at == 300L {
+      let run = r2_make_run(id,"t",[id])
+      owner.failover.auth_recheck_waiters.set(id,[SuspendedAuthTurn::{key:"retry",run,error_msg:"401",fail_kind:TurnFailKind::Auth,login_gen:door.tokens.login_generation_of(id),suspended_at_mono_ms:1L}])
+    }
+    let (accepted,changed) = door.done_result(w,db,owner,answer,overview)
+    debug_assert(accepted)
+    debug_assert(changed == (at == 3600000L))
+    debug_assert(door.flush_status_writes(db,0L).is_ok())
+    debug_assert(auth_recheck_decision(db,answer,accepted) == Some((id,true,false)))
+    if at == 300L {
+      scope(w,fn(s : Scope) {
+        bpr_launcher(s,launches,launched)
+        settle_auth_recheck_waiters(w,s,engine,db,owner,door.tokens,answer,accepted)
+        debug_assert(!has_auth_recheck_waiter(owner,"retry"))
+        debug_assert(bpr_launched(launched).length() == 1 && owner.active["retry"].turn == "t")
+        launches.close()
+      })
+    }
+  }
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(homes)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "turn usage batches exact same-hour samples and isolates other profiles" (w : World) {
+  station_sys::set_world(w)
+  let dir = hk_dir("usage")
+  let (door,_) = br_make_door(dir)
+  let db = sched_db()
+  let owner = wt_test_owner(dir)
+  hk_seed_session(db,"s1")
+  let run = r2_make_run("cc","t",["cc"])
+  owner.active.set("s1",run)
+  let gen = crypto::sha256_hex("token".to_bytes())
+  let token = fn(_ : String) -> Option[String] { Some("token") }
+  let record = fn(at : Int64, pct : String, changed : Bool) {
+    let raw = "{\"rateLimitType\":\"five_hour\",\"utilization\":0." + pct + "}"
+    let result = keep_usage_actor_at(db,owner,door,"s1","t",gen,raw,at,at,token)
+    debug_assert(result is Ok(Some(("cc",_,v))) && v == changed)
+  }
+  door.tokens.status_writes.queue("other",Some(("{}",None)),None,1L)
+  record(10L,"20",true)
+  for i in 11..<31 { record(i.to_int64(),"20",false) }
+  debug_assert(door.tokens.status_writes.rows.length() == 2)
+  let saved = fn() -> Int64 { int_column(ma_row(db,"SELECT at FROM profile_quota_hours WHERE profile='cc' AND hour=0"),"at") }
+  debug_assert(saved() == 10L)
+  let ev = open_member_events(dir,db,None)
+  ev.overviews.accounts_changed(1L)
+  let publish = door.publisher(db,owner,fn() {
+    debug_assert(door.tokens.status_writes.rows.length() == 0 && saved() == 30L)
+  })
+  debug_assert(!ev.take_overview_due(250L))
+  if ev.take_overview_due(251L) { publish() }
+  debug_assert(saved() == 30L)
+  record(280L,"20",false)
+  debug_assert(db.set_query_only(true).is_ok())
+  debug_assert(door.flush_status_writes(db,281L).is_err() && saved() == 30L)
+  debug_assert(db.set_query_only(false).is_ok())
+  debug_assert(door.flush_status_writes(db,282L) is Ok(1) && saved() == 280L)
+  record(300L,"36",true)
+  record(301L,"36",false)
+  record(3600000L,"36",true)
+  debug_assert(saved() == 301L)
+  debug_assert(db.first("SELECT 1 FROM profile_quota_hours WHERE profile='cc' AND hour=1",[]) is Ok(Some(_)))
+  run.input.release(w)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "turn usage quiet length commits piggyback only on a final store change" (w : World) {
+  station_sys::set_world(w)
+  let dir = hk_dir("quiet-length")
+  let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  hk_seed_session(db,"s1")
+  let owner = wt_test_owner(dir)
+  let engine = r2_test_engine(dir,owner.events)
+  let frames = capture_session_changes(engine)
+  let mut notified = 0
+  let g = TranscriptLengthsGatherer::new(on_written=fn(_) { notified += 1 })
+  g.note(db,"s1",1L,0L)
+  g.note(db,"s1",2L,1L)
+  g.written_value.set("other",1L)
+  g.request_live_step_refresh("other",1L)
+  debug_assert(finish_with(None,engine,db,"s1","missing",None,2L,lengths=Some(g)).is_ok())
+  debug_assert(g.pending.contains("s1"))
+  r2_seed_turn(db,"s1","t","api1","message",1L)
+  debug_assert(finish_with(None,engine,db,"s1","t",None,3L,lengths=Some(g)).is_ok())
+  engine.tr.drain()
+  debug_assert(frames == ["[{\"type\":\"session\",\"key\":\"s1\"}]"])
+  debug_assert(g.written_value.get("s1") == Some(2L) && notified == 1)
+  let _ = g.request_refresh("s1")
+  debug_assert(g.apply_read(db,"s1",take_length_read(g,key="s1"),2L,4L))
+  g.tick(db,30004L)
+  let _ = take_length_read(g,key="other")
+  debug_assert(notified == 1 && g.pending.length() == 0)
+  g.note(db,"s1",3L,30005L)
+  debug_assert(finish_with_length(Some(g),db,"s1",30006L,None,fn() { Err("store failed") }) is Err(_))
+  debug_assert(notified == 2)
+  let _ = g.request_refresh("s1")
+  debug_assert(g.apply_read(db,"s1",take_length_read(g,key="s1"),4L,30007L))
+  g.tick(db,60007L)
+  debug_assert(notified == 3 && g.written_value.get("s1") == Some(4L))
+  engine.close()
+  st.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "turn usage delivers pending input and notifies a suspended open failover exactly once" (w : World) {
+  station_sys::set_world(w)
+  let (st,owner,engine) = borrowed_fixture("pending-open")
+  let db = st.db
+  owner.active["s"].input.release(w)
+  let _ = owner.active.remove("s")
+  owner.borrow.release_slot("s")
+  jno_must_run(db,"UPDATE turns SET ended_at=20 WHERE id='t'",[])
+  jno_must_run(db,"UPDATE sessions SET running=0 WHERE key='s'",[])
+  jno_must_run(db,"INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s','ember',1)",[])
+  jno_must_run(db,"INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,50,'1.50','message','person','lin@example.com','next',120)",[])
+  jno_must_run(db,"INSERT INTO deliveries(thread,n,session) VALUES(1,50,'s')",[])
+  owner.borrow.asked.set(1L,lend_key("copy","ws1"))
+  owner.borrow.slot_ready.set("s",("old",Err(host_upkeep::not_lent_in(station_ops::Lang::En))))
+  let frames = capture_session_changes(engine)
+  scope(w,fn(s : Scope) {
+    debug_assert(deliver_pending(w,s,engine,db,owner,only_keys=Some(["s"])).is_ok())
+    engine.tr.drain()
+    debug_assert(has_suspended_turn(owner,"s") && fo_session_profile(db,"s") == "copy","pending open suspended on the borrowed profile")
+    debug_assert(frames == ["[{\"type\":\"session\",\"key\":\"s\"}]"],frames.join(","))
+  })
+  engine.close()
+  st.close()
+}
+
+test "turn usage failed nudge insert ends idle with one change" (w : World) {
+  station_sys::set_world(w)
+  let (st,owner,engine) = borrowed_fixture("nudge-duplicate")
+  let db = st.db
+  let frames = capture_session_changes(engine)
+  scope(w,fn(s : Scope) {
+    let started = nudge_undeclared(w,s,engine,db,owner,"s",owner.active["s"],allocate=fn(_) { "t" })
+    engine.tr.drain()
+    debug_assert(!started && hr_running_flag(db,"s") == 0)
+    debug_assert(db.first("SELECT 1 FROM turns WHERE id='t' AND ended_at IS NOT NULL",[]) is Ok(Some(_)))
+    debug_assert(frames == ["[{\"type\":\"session\",\"key\":\"s\"}]"],frames.join(","))
+  })
+  owner.active["s"].input.release(w)
+  engine.close()
+  st.close()
+}

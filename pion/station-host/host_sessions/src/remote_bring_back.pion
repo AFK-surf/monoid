@@ -11,162 +11,15 @@ import "station_sys"
 
 // Brings back `entry.back` files and `entry.dir` `sync.changes` patches into
 // `<session.workspace>/station-back/<portable_component(key)>/`
-// (matching `station/src/jobs/remote.ts` `bringBack` and `station/src/jobs/dirsync.ts` `patchOf`).
+// (matching `station/src/jobs/remote.ts` `bringBack`; the patch itself is made in sync_changes.pion).
 
 let BRING_BACK_PATCH_MAX : Int = 16777216
 let SYNC_MODE_LINK : String = "120000"
-let SYNC_MODE_EXEC : String = "100755"
 
 // Validates a bringBack target path strictly inside `<work>/station-back/<key>/` before any
 // directory creation or file write, reusing `station_sessions_host::validate_bring_back_path_with`.
 fn bring_back_target_path(work : String, key : String, rel : String) -> Result[String, String] {
   station_sessions_host::validate_bring_back_path_with(is_link, work, key, rel, "/", false)
-}
-
-struct SyncPatchItem {
-  path : String
-  old : String
-  mode : String
-  after : Option[Bytes]
-  after_mode : Option[String]
-}
-
-fn git_blob_sha1(data : Bytes) -> String {
-  let hdr = ("blob " + data.length().to_string()).to_bytes()
-  let nul = Bytes::new(1)
-  nul[0] = 0 as Byte
-  let full = station_common::bytes_concat_all([hdr, nul, data])
-  crypto::bytes_to_hex(crypto::sha1(full))
-}
-
-fn run_git_capture(w : World, args : Array[String]) -> Option[Bytes] {
-  let argv : Array[String] = ["git"]
-  for a in args { argv.push(a) }
-  let opts = proc::spawn_options()
-  let chunks : Array[Bytes] = []
-  match host_runtime::with_child(w, argv, opts, fn(child : proc::Child) -> Result[Unit, String] {
-    while true {
-      let _ = proc::child_read_stderr_timeout(w, child, 65536, 0)
-      match proc::child_read_stdout_timeout(w, child, 65536, 100)? {
-        Data(chunk) => chunks.push(chunk)
-        Timeout => ()
-        Eof => break
-      }
-    }
-    match proc::child_wait(w, child)? {
-      Exited(0) => Ok(())
-      _ => Err("git failed")
-    }
-  }) {
-    Ok(_) => Some(station_common::bytes_concat_all(chunks))
-    Err(_) => None
-  }
-}
-
-// A file of the scratch tree as `patchOf`'s `put` writes it: what was there (a link too) taken away, then the link
-// or the file with its mode. What cannot be written fails the patch, never leaves a change out unsaid.
-fn write_patch_entry(scratch : String, rel : String, data : Bytes, mode : String) -> Result[Unit, String] {
-  let abs = transfer_path_at(scratch, rel, true, true)?
-  let _ = station_sys::unlink(abs)
-  let ok = if mode == SYNC_MODE_LINK {
-    station_sys::symlink(data.to_string(), abs)
-  } else {
-    let fmode = if mode == SYNC_MODE_EXEC { 493 } else { 420 }
-    station_sys::write_file_atomic(abs, data, mode=fmode)
-  }
-  if ok { Ok(()) } else { Err(rel + ": cannot be written to the patch's scratch tree") }
-}
-
-// Builds a binary git diff from the mirrored `old` blobs to the remote `after` contents
-// (matching `station/src/jobs/dirsync.ts` `patchOf`).
-fn build_sync_changes_patch(
-  w : World,
-  dir : String,
-  prefix : String,
-  scratch : String,
-  items : Array[SyncPatchItem],
-) -> Result[Option[(String, Array[String])], String] {
-  if run_git_capture(w, ["--version"]).is_none() { return Ok(None) }
-  let missing : Array[String] = []
-  let _ = station_sys::mkdir_p(scratch)
-  let g_init = run_git_capture(w, ["-C", scratch, "-c", "core.autocrlf=false", "-c", "core.symlinks=true", "-c", "core.filemode=true", "init", "-q"])
-  if g_init.is_none() {
-    let _ = (station_jobs::sys_fs().remove_dir_all)(scratch)
-    return Err("git init failed in the patch's scratch tree")
-  }
-  let kept : Array[SyncPatchItem] = []
-  for item in items {
-    let mut before : Option[Bytes] = None
-    // (the synced directory's own link read as a link: no step before it one)
-    match transfer_path_at(dir, item.path, false, true) {
-      Ok(abs) => {
-        match station_sys::lstat_raw(abs) {
-          Some(raw) => match station_jobs::parse_lstat_str(raw) {
-            Some(st) if st.kind == "link" || st.kind == "dir_link" => {
-              match station_sys::readlink(abs) {
-                Some(target) => {
-                  let b = target.to_bytes()
-                  if git_blob_sha1(b) == item.old { before = Some(b) }
-                }
-                None => ()
-              }
-            }
-            Some(st) if st.is_file() => {
-              match station_sys::read_file_strict(abs) {
-                Ok(b) => if git_blob_sha1(b) == item.old { before = Some(b) }
-                Err(_) => ()
-              }
-            }
-            _ => ()
-          }
-          None => ()
-        }
-      }
-      Err(_) => ()
-    }
-    if before.is_none() && item.old != "" {
-      before = run_git_capture(w, ["-C", dir, "cat-file", "blob", item.old])
-    }
-    match before {
-      None => missing.push(item.path)
-      Some(b) => match write_patch_entry(scratch, item.path, b, item.mode) {
-        Ok(_) => kept.push(item)
-        Err(e) => { let _ = (station_jobs::sys_fs().remove_dir_all)(scratch); return Err(e) }
-      }
-    }
-  }
-  let _ = run_git_capture(w, ["-C", scratch, "-c", "core.autocrlf=false", "-c", "core.symlinks=true", "-c", "core.filemode=true", "add", "-A"])
-  for item in kept {
-    match item.after {
-      None => {
-        match transfer_path_at(scratch, item.path, false, true) {
-          Ok(abs) => { let _ = station_sys::unlink(abs) }
-          Err(_) => ()
-        }
-      }
-      Some(after_bytes) => {
-        let m = item.after_mode.unwrap_or(item.mode)
-        match write_patch_entry(scratch, item.path, after_bytes, m) {
-          Ok(_) => ()
-          Err(e) => { let _ = (station_jobs::sys_fs().remove_dir_all)(scratch); return Err(e) }
-        }
-      }
-    }
-  }
-  let diff_out = run_git_capture(w, [
-    "-C", scratch,
-    "-c", "core.autocrlf=false",
-    "-c", "core.symlinks=true",
-    "-c", "core.filemode=true",
-    "diff", "--binary",
-    "--src-prefix=a/" + prefix,
-    "--dst-prefix=b/" + prefix,
-  ])
-  let _ = (station_jobs::sys_fs().remove_dir_all)(scratch)
-  match diff_out {
-    Some(b) => Ok(Some((b.to_string(), missing)))
-    None => Err("git diff failed in the patch's scratch tree")
-  }
 }
 
 // Reads a remote file in memory up to `limit` bytes, looping `file.get` by `offset` until `eof` for chunked peers
@@ -278,18 +131,12 @@ fn Remoting::bring_back_dir_changes(
     let items : Array[SyncPatchItem] = []
     let missing : Array[String] = []
     let total_bytes : Array[Int] = [0]
-    let finalize = fn() -> Unit {
-      let scratch = self.root + "/patch-" + station_sys::random_hex(6).unwrap_or("tmp")
-      let made = match self.w {
-        Some(ww) => match build_sync_changes_patch(ww, dir, prefix, scratch, items) {
-          Ok(m) => m
-          Err(e) => {
-            out_fields.push(("changed", base_codec::json_obj([("error", base_codec::json_str(e))])))
-            reply(Ok(base_codec::json_obj(out_fields)))
-            return
-          }
-        }
-        None => None
+    let tell = fn(made : base_codec::Json) -> Unit {
+      let failed = field(made, "error")
+      if failed != "" {
+        out_fields.push(("changed", base_codec::json_obj([("error", base_codec::json_str(failed))])))
+        reply(Ok(base_codec::json_obj(out_fields)))
+        return
       }
       let shown_files : Array[base_codec::Json] = []
       let max_show = if changes.length() < 50 { changes.length() } else { 50 }
@@ -302,27 +149,15 @@ fn Remoting::bring_back_dir_changes(
       ]
       let left : Array[String] = []
       for m in missing { left.push(m) }
-      match made {
-        Some((patch_text, patch_missing)) => {
-          for pm in patch_missing { left.push(pm) }
-          if patch_text != "" {
-            match bring_back_target_path(work, key, "changes.patch") {
-              Ok(patch_target) => {
-                let _ = station_sys::mkdir_p(nodepath::dirname("/", patch_target))
-                if station_sys::write_file_atomic(patch_target, patch_text.to_bytes()) {
-                  changed_fs.push(("patch", base_codec::json_str(patch_target)))
-                  changed_fs.push(("apply", base_codec::json_str("review it, then git apply it in " + dir + " if wanted")))
-                } else {
-                  left.push("changes.patch: write failed")
-                }
-              }
-              Err(e) => left.push("changes.patch: " + e)
-            }
-          }
-        }
-        None => {
-          for c in changes { left.push(field(c, "path")) }
-        }
+      match base_codec::json_get(made, "left") {
+        Some(Arr(xs)) => { for x in xs { match x { Str(l) => left.push(l); _ => () } } }
+        // (no git here: nothing of it is in a patch)
+        _ => { for c in changes { left.push(field(c, "path")) } }
+      }
+      let patch = field(made, "patch")
+      if patch != "" {
+        changed_fs.push(("patch", base_codec::json_str(patch)))
+        changed_fs.push(("apply", base_codec::json_str("review it, then git apply it in " + dir + " if wanted")))
       }
       if left.length() > 0 {
         let left_j : Array[base_codec::Json] = []
@@ -333,6 +168,7 @@ fn Remoting::bring_back_dir_changes(
       out_fields.push(("changed", base_codec::json_obj(changed_fs)))
       reply(Ok(base_codec::json_obj(out_fields)))
     }
+    let finalize = fn() -> Unit { self.make_sync_patch(work, key, dir, prefix, items, tell, fn(e) { reply(Err(e)) }) }
     self.bring_back_change_at(ws, ws_str, station, session, key, base_dir, changes, 0, items, missing, total_bytes, finalize)
   })
 }
@@ -363,7 +199,7 @@ fn Remoting::bring_back_change_at(
     let after_mode : Option[String] = if nm == "" { None } else { Some(nm) }
     let has_hash = match base_codec::json_get(c, "hash") { Some(Str(s)) if s != "" => true; _ => false }
     if nm == SYNC_MODE_LINK {
-      items.push(SyncPatchItem::{ path: p, old: old, mode: mode, after: Some(field(c, "link").to_bytes()), after_mode: after_mode })
+      items.push(SyncPatchItem::{ path: p, old: old, mode: mode, after: Some(field(c, "link").to_bytes().to_imm()), after_mode: after_mode })
       i += 1
       continue
     }
@@ -379,7 +215,7 @@ fn Remoting::bring_back_change_at(
       match got {
         Some(b) if total_bytes[0] + b.length() <= BRING_BACK_PATCH_MAX => {
           total_bytes[0] += b.length()
-          items.push(SyncPatchItem::{ path: p, old: old, mode: mode, after: Some(b), after_mode: after_mode })
+          items.push(SyncPatchItem::{ path: p, old: old, mode: mode, after: Some(b.to_imm()), after_mode: after_mode })
         }
         _ => missing.push(p)
       }
@@ -564,7 +400,7 @@ fn Remoting::resolve_peer_route(
   }
 }
 
-// Streams an open `ReadOnlyFile` to `peer` via `PlaneInbox::ask_file_to` (0 full-file copy on the sessions actor).
+// Streams an open `ReadOnlyFile` to `peer` via `PlaneInbox::try_ask_file_to` (0 full-file copy on the sessions actor).
 fn Remoting::ask_file(
   self : Remoting,
   ws : Option[String],
@@ -586,7 +422,7 @@ fn Remoting::ask_file(
       _ => done(r.result)
     }
   })
-  let _ = plane.ask_file_to(ws, peer, request, file, self.reply_to(token), allow_rig=true, keep_on_no_bytes=keep_on_no_bytes)
+  let _ = plane.try_ask_file_to(ws, peer, request, file, self.reply_to(token), allow_rig=true, keep_on_no_bytes=keep_on_no_bytes)
 }
 
 // Local/sandbox upload: ONE `bulk_queue` slot owns the entire lifecycle from off-actor `WaitPool` copy

@@ -1,3 +1,8 @@
+import "base_codec"
+import "host_runtime"
+import "station_common"
+import "station_ops"
+import "station_sys"
 test "a stall is a step not gone on from for ten seconds, never a wait" {
   debug_assert(!stalled(STEP_WAITING, 3600000L), "a wait for the next event is no stall")
   debug_assert(!stalled(STEP_REQUEST, 9999L), "under ten seconds is no stall")
@@ -24,10 +29,11 @@ test "told to stop, 8 s enter budget starts on session_stop while 20 s total bud
   debug_assert(stop_overdue(STEP_STOPPING, 20000L, 12000L) is Some(_), "stopping at 20 s total")
 }
 
-test "sample_written and settle_sample_file preserve completed non-empty reports and unlink empty or failed ones" {
-  let empty = "/tmp/stillfail-sample-empty-" + host_shim::pid().to_string() + ".txt"
-  let full = "/tmp/stillfail-sample-full-" + host_shim::pid().to_string() + ".txt"
-  let failed = "/tmp/stillfail-sample-failed-" + host_shim::pid().to_string() + ".txt"
+test "sample_written and settle_sample_file preserve completed non-empty reports and unlink empty or failed ones" (w : World) {
+  station_sys::set_world(w)
+  let empty = station_sys::tmpdir() + "/stillfail-sample-empty-" + host_shim::pid().to_string() + ".txt"
+  let full = station_sys::tmpdir() + "/stillfail-sample-full-" + host_shim::pid().to_string() + ".txt"
+  let failed = station_sys::tmpdir() + "/stillfail-sample-failed-" + host_shim::pid().to_string() + ".txt"
   debug_assert(station_sys::write_file_mode(empty, Bytes::new(0), 384, false), "create empty")
   debug_assert(station_sys::write_file_mode(full, "Call graph:\n".to_bytes(), 384, false), "create full")
   debug_assert(station_sys::write_file_mode(failed, "partial".to_bytes(), 384, false), "create failed")
@@ -75,15 +81,411 @@ test "a look that slept or was frozen counts a stall from the wake, once until t
   debug_assert(woke(1000000L, 5000L, 1000L, 1061000L, 66000L), "frozen: the wait overshot by 60 s")
   debug_assert(!woke(1000000L, 5000L, 1000L, 900000L, 6000L), "a wall clock stepped back never counts")
   // A stall the sleep made is counted from the wake: not ended.
-  let (since, renewed) = after_look(0L, false, true, 60000L)
+  let (since, renewed) = after_look(0L, false, true, 60000L, 59000L)
   debug_assert(since == 60000L && renewed, "counted from the wake")
   debug_assert(!stall_ends(STEP_ROUND, 61000L - since, true, false), "not ended by the sleep")
   // Still not gone round 90 s after the wake: ended.
-  let (since2, renewed2) = after_look(since, renewed, false, 150000L)
+  let (since2, renewed2) = after_look(since, renewed, false, 150000L, 0L)
   debug_assert(since2 == 60000L && renewed2, "a look awake changes nothing")
   debug_assert(stall_ends(STEP_ROUND, 150000L - since2, true, false), "a real stall still ends 90 s after the wake")
-  // A second wake with the actor never having gone round renews nothing.
-  let (since3, renewed3) = after_look(since2, renewed2, true, 200000L)
+  // A second wake with the actor never having gone round renews nothing, on a clock that stood still meanwhile.
+  let (since3, renewed3) = after_look(since2, renewed2, true, 200000L, overshot(199000L, 1000L, 200000L))
   debug_assert(since3 == 60000L && renewed3, "renewed once only until the actor goes round")
   debug_assert(stall_ends(STEP_ROUND, 200000L - since3, true, false), "and ends")
+}
+
+test "a lid closed again and again on one step never ends the station, on a clock that runs on in sleep" {
+  let mut since = 0L
+  let mut renewed = false
+  let mut now = 0L
+  // Eight hours asleep, 10 s awake, five times: 50 s awake in all.
+  for _ in 0..<5 {
+    let before = now
+    now = now + 28801000L
+    let look = after_look(since, renewed, woke(before, before, 1000L, now, now), now, overshot(before, 1000L, now))
+    since = look.0
+    renewed = look.1
+    for _ in 0..<10 {
+      now = now + 1000L
+      debug_assert(!stall_ends(STEP_ROUND, now - since, true, false), "asleep is not stalled")
+    }
+  }
+  now = now + 60000L
+  debug_assert(stall_ends(STEP_ROUND, now - since, true, false), "90 s awake on one step is")
+}
+
+test "a stall on a request says which request it was, until the next step begins" {
+  let watch = ActorWatch::new()
+  watch.at(STEP_REQUEST)
+  debug_assert(step_label(watch.step.load(), watch.request()) == "a request from a door or another actor", "not known yet: as before")
+  watch.at_request(request_name(Request::RostersChanged))
+  debug_assert(step_label(watch.step.load(), watch.request()) == "a request from a door or another actor (RostersChanged)", "named: " + step_label(watch.step.load(), watch.request()))
+  watch.at(STEP_ROUND)
+  debug_assert(watch.request() == "", "cleared as the next step begins")
+  debug_assert(step_label(watch.step.load(), watch.request()) == step_name(STEP_ROUND), "a round says no request")
+  // (a request's kind is said only on a request)
+  debug_assert(step_label(STEP_ROUND, request_name(Request::ConnectsFenced)) == step_name(STEP_ROUND), "kind ignored off a request")
+  debug_assert(request_name(Request::ConnectsChanged) == "ConnectsChanged", "ConnectsChanged named")
+  debug_assert(request_name(Request::ConnectsFenced) == "ConnectsFenced", "ConnectsFenced named")
+  debug_assert(request_name(Request::PublishOverview) == "PublishOverview", "PublishOverview named")
+  debug_assert(request_name(Request::PersonChangedOverview) == "PersonChangedOverview", "a person's named apart")
+  debug_assert(request_name(Request::ProfilesConfigChanged) == "ProfilesConfigChanged", "every request has its own name")
+  let (pending, _) = mb_headed_pending()
+  debug_assert(request_name(Request::Http(Command::GetOverview(None), pending)) == "Http:GetOverview", "a door's request says which")
+}
+
+test "actorWatch logs a stalled request and says where no pressure can be had" {
+  let kind = request_name(Request::ConnectsChanged)
+  let fields = base_codec::json_obj(watch_fields(STEP_REQUEST, kind, 10999L, "cpu busy"))
+  debug_assert(station_common::json_int64_field(fields, "elapsedSec") == Some(10L), "whole seconds")
+  debug_assert(station_common::json_str_field(fields, "step") == Some(step_label(STEP_REQUEST, kind)), "step")
+  debug_assert(station_common::json_int64_field(fields, "stepCode") == Some(STEP_REQUEST.to_int64()), "step code")
+  debug_assert(station_common::json_str_field(fields, "reqKind") == Some("ConnectsChanged"), "request")
+  debug_assert(station_common::json_str_field(fields, "pressure") == Some("cpu busy"), "pressure")
+  let stop = base_codec::json_obj(watch_fields(STEP_STOPPING, kind, 20000L, ""))
+  debug_assert(station_common::json_str_field(stop, "reqKind") == Some(""), "ignore stale request")
+  debug_assert(station_common::json_str_field(stop, "pressure") == Some(NO_PRESSURE), "a machine that counts none is not an idle one")
+}
+
+test "a stall gone on from says how long it stood, under the name it was said with; a wake counts it anew" {
+  let said = StallSaid::{ round: 7, from: 5000L, step: STEP_REQUEST, req_kind: request_name(Request::PublishOverview), sub_step: 0, phase: PHASE_PUBLISH_STORE, pressure: None }
+  let then = base_codec::json_obj(watch_fields(said.step, said.req_kind, 10000L, "", sub_step=said.sub_step, phase=said.phase))
+  let ended = base_codec::json_obj(said.ended(48999L, " (cpu_wait=9ms)", OverviewMade::new(AtomicInt::new(0)), StepCost::new()))
+  debug_assert(station_common::json_int64_field(ended, "elapsedSec") == Some(43L), "all of it, not the 10 s it was said at")
+  debug_assert(station_common::json_str_field(ended, "pressure") == Some(" (cpu_wait=9ms)"), "what the machine waited for meanwhile")
+  debug_assert(base_codec::json_get(ended, "cpuMs") is None, "no processor time where none is known")
+  for name in ["step", "reqKind", "subStep"] {
+    debug_assert(station_common::json_str_field(ended, name) == station_common::json_str_field(then, name), "named as the stall was: " + name)
+  }
+  debug_assert(station_common::json_int64_field(base_codec::json_obj(said.moved(35000L).ended(48999L, " (cpu_wait=9ms)", OverviewMade::new(AtomicInt::new(0)), StepCost::new())), "elapsedSec") == Some(8L), "not the time the machine slept")
+  // Given more time for a starved disk, then asleep 60 s: the watch counts from 95 s on, the stall from its start.
+  let (from, _) = after_look(95000L, true, true, 160000L, 60000L)
+  debug_assert(said.moved(from - 95000L).from == 65000L, "a sleep after more time leaves out itself alone")
+}
+
+test "a long step says the processor time it took, and no other step does" {
+  let cost = StepCost::new()
+  cost.next(0, STEP_STARTING, 60000L, 5000L)
+  debug_assert(cost.fields(0).length() == 0, "the step it starts on: when it began is not known")
+  cost.next(1, STEP_ROUND, 60000L + STALL_MS - 1L, 5100L)
+  debug_assert(cost.fields(1).length() == 0, "a step that is no stall")
+  cost.next(2, STEP_WAITING, 200000L, 5100L)
+  debug_assert(cost.fields(2).length() == 0, "a wait for its next event")
+  cost.next(3, STEP_ROUND, 212000L, 5400L)
+  // (the watch looks up to a second later: short steps gone by since change nothing)
+  cost.next(4, STEP_ROUND, 212100L, 5490L)
+  debug_assert(station_common::json_int64_field(base_codec::json_obj(cost.fields(3)), "cpuMs") == Some(300L), "12 s of which 300 ms were work")
+  debug_assert(cost.fields(4).length() == 0, "another step's is not said")
+}
+
+test "a publication's source is what a stall there is named, without the part it is on" {
+  let watch = ActorWatch::new()
+  watch.at(STEP_MESH)
+  watch.at_sub(SUB_BORROW_WAKE)
+  watch.at_phase(PHASE_PUBLISH_BUILD)
+  debug_assert(watch.source() == "borrow_wake", watch.source())
+  watch.at(STEP_REQUEST)
+  watch.at_request(request_name(Request::PublishOverview))
+  debug_assert(watch.source() == "PublishOverview", watch.source())
+  watch.at(STEP_ROUND)
+  debug_assert(watch.source() == step_name(STEP_ROUND), "a round's own")
+}
+
+test "publications are said by source in one line: after ten minutes, then an hour at a time" {
+  let s = OverviewSources::new()
+  debug_assert(s.told("", 0L, 5L, 5L) is None && s.by.length() == 0, "nobody says who")
+  for i in 0..<600 { debug_assert(s.told("borrow_wake", 1000L * i.to_int64(), 10L, 4L) is None, "no line for each") }
+  debug_assert(s.told("timers", 599500L, 7000L, 90L) is None, "not yet")
+  let line = match s.told("timers", 600000L, 100L, 10L) { Some(fields) => base_codec::json_obj(fields); None => panic("due") }
+  debug_assert(station_common::json_int64_field(line, "minutes") == Some(10L) && station_common::json_int64_field(line, "publications") == Some(602L), "how many, over how long")
+  debug_assert(station_common::json_int64_field(line, "totalMs") == Some(13100L), "what they took")
+  debug_assert(base_codec::json_stringify(prop(line, "sources")) == "[\"timers count=2 totalMs=7100 cpuMs=100 longestMs=7000\",\"borrow_wake count=600 totalMs=6000 cpuMs=2400 longestMs=10\"]", "the costliest first: " + base_codec::json_stringify(prop(line, "sources")))
+  debug_assert(s.told("timers", 4199999L, 1L, 1L) is None, "within the hour")
+  let next = match s.told("timers", 4200000L, 1L, 1L) { Some(fields) => base_codec::json_obj(fields); None => panic("an hour on") }
+  debug_assert(station_common::json_int64_field(next, "publications") == Some(2L), "counted anew")
+}
+
+test "a stall in a publication says how many views it made and what they cost, and one in another step says none" {
+  let watch = ActorWatch::new()
+  watch.at(STEP_REQUEST)
+  let round = watch.rounds.load()
+  debug_assert(watch.made.fields(round).length() == 0, "nothing published yet")
+  watch.made.begin(5)
+  for ms in [40L, 9000L, 60L] { watch.made.view(ms) }
+  let said = StallSaid::{ round, from: 0L, step: STEP_REQUEST, req_kind: "PublishOverview", sub_step: 0, phase: PHASE_PUBLISH_MEMBERS, pressure: None }
+  let ended = base_codec::json_obj(said.ended(12000L, "", watch.made, watch.cost))
+  for want in [("elapsedSec", 12L), ("overviewStreams", 5L), ("overviewViews", 3L), ("overviewLongestMs", 9000L), ("overviewTotalMs", 9100L)] {
+    debug_assert(station_common::json_int64_field(ended, want.0) == Some(want.1), want.0)
+  }
+  watch.at(STEP_ROUND)
+  debug_assert(watch.made.fields(watch.rounds.load()).length() == 0, "the next step made none")
+  watch.made.begin(1)
+  debug_assert(watch.made.fields(round).length() == 0, "a newer publication's numbers are not the older stall's")
+  debug_assert(watch.made.fields(watch.rounds.load()).length() == 4 && watch.made.total_ms.load() == 0, "counted anew")
+}
+
+test "actorWatch tracks sub-steps without advancing the round and rejects stale labels" {
+  let watch = ActorWatch::new()
+  watch.at(STEP_ROUND)
+  let rounds = watch.rounds.load()
+  watch.at_sub(SUB_STORE_DRAIN)
+  debug_assert(sub_step_name(STEP_ROUND, watch.sub_step.load()) == "store_drain", "start of round")
+  watch.at_sub(SUB_ARCHIVE)
+  debug_assert(watch.rounds.load() == rounds, "same stall clock")
+  let fields = base_codec::json_obj(watch_fields(STEP_ROUND, "", 10000L, "", sub_step=watch.sub_step.load()))
+  debug_assert(station_common::json_str_field(fields, "subStep") == Some("archive"), "archive field")
+  debug_assert(station_common::json_str_field(fields, "step") == Some(step_name(STEP_ROUND) + " (archive)"), "round label")
+  watch.at(STEP_MESH)
+  debug_assert(watch.sub_step.load() == 0, "new step clears the last sub-step")
+  watch.at_sub(SUB_REMOTING_DRAIN)
+  debug_assert(sub_step_name(STEP_MESH, watch.sub_step.load()) == "remoting_drain", "start of mesh")
+  watch.at_sub(SUB_MEMBERS_IN)
+  debug_assert(step_label(STEP_MESH, "", sub_step=watch.sub_step.load()) == step_name(STEP_MESH) + " (members_in)", "mesh label")
+  debug_assert(sub_step_name(STEP_MESH, SUB_ARCHIVE) == "", "ignore round on mesh")
+  debug_assert(sub_step_name(STEP_ROUND, SUB_MEMBERS_IN) == "", "ignore mesh on round")
+  watch.at(STEP_REQUEST)
+  debug_assert(watch.sub_step.load() == 0, "clear mesh on request")
+  let request = base_codec::json_obj(watch_fields(STEP_REQUEST, "Http:GetOverview", 10000L, "", sub_step=SUB_ARCHIVE))
+  debug_assert(base_codec::json_get(request, "subStep") is None, "no sub-step on a request")
+  debug_assert(station_common::json_str_field(request, "step") == Some(step_label(STEP_REQUEST, "Http:GetOverview")), "request keeps its kind")
+}
+
+test "actorWatch appends pressure after the fatal handover message" {
+  let pressure = " (cpu_wait=1ms mem_wait=2ms mem_stall=0ms io_wait=3ms io_stall=1ms compact=0 alloc=0)"
+  let label = step_label(STEP_ROUND, "", sub_step=SUB_ARCHIVE)
+  let stall = watch_failure_message("no round for 12 s", label, "the launcher starting the next station", pressure)
+  debug_assert(stall == "sessions actor: no round for 12 s, on its round (store, remote programs, timers, connects) (archive); the process ends without it, the launcher starting the next station" + pressure, "stall prefix and pressure")
+  let stop = watch_failure_message("stop overdue", label, "the next station taking over", pressure)
+  debug_assert(stop == "sessions actor: stop overdue, on its round (store, remote programs, timers, connects) (archive); the process ends without it, the next station taking over" + pressure, "stop prefix and pressure")
+}
+
+test "actorWatch names each stopping sub-step in logs and the handover failure message" {
+  let steps = [
+    (SUB_STOP_SETTLE, "settle"),
+    (SUB_STOP_LENGTHS_FLUSH, "lengths_flush"),
+    (SUB_STOP_HANDOVER, "hand_over"),
+    (SUB_STOP_HANDOVER_ONCE, "hand_over:once"),
+    (SUB_STOP_HANDOVER_LEASES, "hand_over:leases"),
+    (SUB_STOP_HANDOVER_RUNNERS, "hand_over:runners"),
+    (SUB_STOP_HANDOVER_SESSIONS, "hand_over:sessions"),
+    (SUB_STOP_HANDOVER_WRITE, "hand_over:write"),
+    (SUB_STOP_HANDOVER_MODELS, "hand_over:models"),
+    (SUB_STOP_POOLS, "pools_stop"),
+    (SUB_STOP_POOLS_LOGINS, "pools_stop:logins"),
+    (SUB_STOP_POOLS_REMOTING, "pools_stop:remoting"),
+    (SUB_STOP_POOLS_EVENTS_DRAIN, "pools_stop:events_drain"),
+    (SUB_STOP_POOLS_EVENTS_WRITE, "pools_stop:events_write"),
+    (SUB_STOP_POOLS_WORKERS, "pools_stop:workers"),
+    (SUB_STOP_POOLS_JOBS_TRACES, "pools_stop:jobs_traces"),
+    (SUB_STOP_PROFILES_FLUSH, "profiles_flush"),
+    (SUB_STOP_ACTIVE_LEASES, "active_leases"),
+    (SUB_STOP_TAR_WAITERS, "tar_waiters"),
+    (SUB_STOP_FINISH_ACTIVE, "finish_active"),
+    (SUB_STOP_SCOPE_JOIN, "scope_join")
+  ]
+  for pair in steps {
+    let (sub, name) = pair
+    debug_assert(sub_step_name(STEP_STOPPING, sub) == name, name)
+    let label = step_label(STEP_STOPPING, "", sub_step=sub)
+    let expected = "stopping (settling turns, writing the handover, joining workers) (" + name + ")"
+    debug_assert(label == expected, "label " + name)
+    let fields = base_codec::json_obj(watch_fields(STEP_STOPPING, "", 20000L, "", sub_step=sub))
+    debug_assert(station_common::json_str_field(fields, "subStep") == Some(name), "subStep " + name)
+    debug_assert(station_common::json_str_field(fields, "step") == Some(expected), "step " + name)
+    let msg = watch_failure_message("still stopping after 20 s", label, "the next station taking over", "")
+    debug_assert(msg == "sessions actor: still stopping after 20 s, on " + expected + "; the process ends without it, the next station taking over", "message " + name)
+  }
+}
+
+fn test_pressure_delta(io_wait : Option[Int64], io_stall : Option[Int64]) -> station_ops::PressureDelta {
+  station_ops::PressureDelta::{
+    window_cpu_wait_ms: 5900L,
+    window_memory_wait_ms: 0L,
+    window_memory_stall_ms: 0L,
+    window_io_wait_ms: io_wait,
+    window_io_stall_ms: io_stall,
+    window_compact_stalls: 0L,
+    window_alloc_stalls: 0L,
+  }
+}
+
+test "io_starved requires both Linux PSI io_some >= 75% and io_full >= 50%" {
+  debug_assert(!io_starved(None, 90000L), "no PSI sample")
+  debug_assert(!io_starved(Some(test_pressure_delta(None, None)), 90000L), "missing io fields")
+  debug_assert(!io_starved(Some(test_pressure_delta(Some(88760L), None)), 90000L), "missing io_stall")
+  debug_assert(!io_starved(Some(test_pressure_delta(None, Some(62859L))), 90000L), "missing io_wait")
+  debug_assert(!io_starved(Some(test_pressure_delta(Some(100L), Some(50L))), 90000L), "logic deadlock low IO")
+  debug_assert(!io_starved(Some(test_pressure_delta(Some(67499L), Some(60000L))), 90000L), "below 75% io_some")
+  debug_assert(!io_starved(Some(test_pressure_delta(Some(80000L), Some(44999L))), 90000L), "below 50% io_full")
+  debug_assert(io_starved(Some(test_pressure_delta(Some(88760L), Some(62859L))), 90000L), "extreme slow-disk sample")
+  debug_assert(io_starved(Some(test_pressure_delta(Some(67500L), Some(45000L))), 90000L), "exact 75% and 50%")
+  debug_assert(!io_starved(Some(test_pressure_delta(Some(75L), Some(51L))), 101L), "odd elapsed below 75% wait")
+  debug_assert(!io_starved(Some(test_pressure_delta(Some(76L), Some(50L))), 101L), "odd elapsed below 50% stall")
+  debug_assert(io_starved(Some(test_pressure_delta(Some(76L), Some(51L))), 101L), "odd elapsed meets exact ratios")
+  debug_assert(!io_starved(Some(test_pressure_delta(Some(90000L), Some(90000L))), 0L), "zero elapsed")
+  debug_assert(!io_starved(Some(test_pressure_delta(Some(90000L), Some(90000L))), -5L), "negative elapsed")
+}
+
+test "io_grace grants at most one renewal and shares renewed with sleep wakes" {
+  let starved = Some(test_pressure_delta(Some(88760L), Some(62859L)))
+  let idle = Some(test_pressure_delta(Some(500L), Some(100L)))
+  let (s0, r0, g0) = io_grace(0L, false, idle, 90000L)
+  debug_assert(s0 == 0L && !r0 && !g0, "non-starved stall refused")
+  let (s1, r1, g1) = io_grace(0L, false, starved, 90000L)
+  debug_assert(s1 == 90000L && r1 && g1, "first IO starvation grants once")
+  let (s2, r2, g2) = io_grace(s1, r1, starved, 180000L)
+  debug_assert(s2 == 90000L && r2 && !g2, "second IO starvation refused")
+  let (sw, rw) = after_look(0L, false, true, 60000L, 59000L)
+  let (s3, r3, g3) = io_grace(sw, rw, starved, 150000L)
+  debug_assert(s3 == 60000L && r3 && !g3, "sleep wake already consumed single renewal")
+}
+
+test "report_starting_phase writes newline-delimited launcher frames and ignores negative fd" (w : World) {
+  report_starting_phase(w, -1, "sessions_open")
+  let (write_fd, read_fd) = match host_runtime::socketpair() {
+    Ok(pair) => pair
+    Err(e) => panic("socketpair failed: " + e)
+  }
+  report_starting_phase(w, write_fd, "sessions_open")
+  report_starting_phase(w, write_fd, "sessions_recover")
+  let got = tcp_read(w, read_fd, 256)
+  tcp_close(w, write_fd)
+  tcp_close(w, read_fd)
+  debug_assert(got == "{\"starting\":\"sessions_open\"}\n{\"starting\":\"sessions_recover\"}\n", "unexpected wire bytes: " + got)
+}
+
+test "actorWatch names the threads its workers' join waits for in the fields and the message, and on no other step" {
+  let still = joining(STEP_STOPPING, SUB_STOP_SCOPE_JOIN, ["connect:slack", "waits:PeerRead=2"])
+  let fields = base_codec::json_obj(watch_fields(STEP_STOPPING, "", 10999L, "", sub_step=SUB_STOP_SCOPE_JOIN, still=still))
+  debug_assert(base_codec::json_stringify(base_codec::json_get(fields, "stillRunning").unwrap_or(base_codec::json_null())) == "[\"connect:slack\",\"waits:PeerRead=2\"]", "field")
+  let label = joining_label(step_label(STEP_STOPPING, "", sub_step=SUB_STOP_SCOPE_JOIN), still)
+  let msg = watch_failure_message("still stopping after 21 s", label, "the next station taking over", "")
+  debug_assert(msg == "sessions actor: still stopping after 21 s, on stopping (settling turns, writing the handover, joining workers) (scope_join), stillRunning=[connect:slack, waits:PeerRead=2]; the process ends without it, the next station taking over", msg)
+  debug_assert(joining(STEP_STOPPING, SUB_STOP_SCOPE_JOIN, []) == ["unnamed_thread"], "one started with no name is said so")
+  debug_assert(joining(STEP_STOPPING, SUB_STOP_SETTLE, ["connect:slack"]).length() == 0, "not told to stop yet: none")
+  debug_assert(joining(STEP_REQUEST, 0, ["connect:slack"]).length() == 0, "at work: none")
+  debug_assert(joining_label("x", []) == "x", "none: nothing added")
+}
+
+test "actorWatch names each part of the profiles step and of borrow_wake, and what a long call within them was on" {
+  let watch = ActorWatch::new()
+  let label = fn() -> String { step_label(watch.step.load(), watch.request(), sub_step=watch.sub_step.load(), phase=watch.phase.load()) }
+  let round = step_name(STEP_ROUND)
+  watch.at(STEP_ROUND)
+  let rounds = watch.rounds.load()
+  let parts = [
+    (SUB_PROFILES_HANDOFF, "profiles:handoff"), (SUB_PROFILES_LEASES, "profiles:leases"), (SUB_PROFILES_LENGTHS, "profiles:lengths"),
+    (SUB_PROFILES_COUNTS, "profiles:counts"), (SUB_PROFILES_STATUS_FLUSH, "profiles:status_flush"), (SUB_PROFILES_PROCS, "profiles:procs"),
+    (SUB_PROFILES_ROUND, "profiles:round"), (SUB_PROFILES_PUBLISH, "profiles:publish"), (SUB_PROFILES_KIMI, "profiles:kimi_renew"),
+  ]
+  for part in parts {
+    watch.at_sub(part.0)
+    debug_assert(label() == round + " (" + part.1 + ")", label())
+    debug_assert(sub_step_name(STEP_MESH, part.0) == "", "said on the round alone: " + part.1)
+  }
+  // A file read and a store read of the accounts' round apart, in the stall's line and in the one a stop out of time leaves.
+  watch.at_sub(SUB_PROFILES_ROUND)
+  watch.at_phase(PHASE_ROUND_FILES)
+  debug_assert(label() == round + " (profiles:round:files)", label())
+  watch.at_phase(PHASE_ROUND_STORE)
+  let fields = base_codec::json_obj(watch_fields(STEP_ROUND, "", 10000L, "", sub_step=watch.sub_step.load(), phase=watch.phase.load()))
+  debug_assert(station_common::json_str_field(fields, "subStep") == Some("profiles:round:store"), "field")
+  let msg = watch_failure_message("still stopping after 20 s", label(), "the next station taking over", "")
+  debug_assert(msg.contains("(profiles:round:store); the process ends without it"), msg)
+  debug_assert(watch.rounds.load() == rounds, "none of it restarts the stall's clock")
+  // The next part begins with no phase of the one before.
+  watch.at_sub(SUB_PROFILES_PUBLISH)
+  debug_assert(label() == round + " (profiles:publish)", label())
+  // (an overview made once its rest is over, a person's or the station's own)
+  watch.at_phase(PHASE_PUBLISH_MEMBERS)
+  debug_assert(label() == round + " (profiles:publish:overview_members)", label())
+  watch.at(STEP_MESH)
+  watch.at_sub(SUB_BORROW_WAKE)
+  watch.at_phase(PHASE_BORROW_STATUSES)
+  debug_assert(label() == step_name(STEP_MESH) + " (borrow_wake:statuses)", label())
+  // The same call made for a request says its request.
+  watch.at(STEP_REQUEST)
+  watch.at_request(request_name(Request::PublishOverview))
+  watch.at_phase(PHASE_PUBLISH_MEMBERS)
+  debug_assert(label() == step_name(STEP_REQUEST) + " (PublishOverview:overview_members)", label())
+  watch.at(STEP_WAITING)
+  debug_assert(watch.phase.load() == 0 && label() == "waiting", "cleared as the next step begins")
+}
+
+test "actorWatch names each part of the aux_events step, and what the accounts' summary was on" {
+  let watch = ActorWatch::new()
+  let label = fn() -> String { step_label(watch.step.load(), watch.request(), sub_step=watch.sub_step.load(), phase=watch.phase.load()) }
+  watch.at(STEP_ROUND)
+  let rounds = watch.rounds.load()
+  let parts = [
+    (SUB_AUX_TERMINALS, "aux_events:terminals"),
+    (SUB_AUX_PASSWORDS, "aux_events:passwords"),
+    (SUB_AUX_VAULT, "aux_events:vault"),
+    (SUB_AUX_PLUGINS, "aux_events:plugins"),
+    (SUB_AUX_DEVICES, "aux_events:devices"),
+    (SUB_AUX_RIGS, "aux_events:rigs"),
+    (SUB_AUX_SCREENS, "aux_events:screens"),
+    (SUB_AUX_SUMMARY, "aux_events:account_summary"),
+  ]
+  for part in parts {
+    watch.at_sub(part.0)
+    debug_assert(label() == step_name(STEP_ROUND) + " (" + part.1 + ")", label())
+    debug_assert(sub_step_name(STEP_MESH, part.0) == "" && sub_step_name(STEP_STOPPING, part.0) == "", "said on the round alone: " + part.1)
+  }
+  watch.at_phase(PHASE_SUMMARY_WORKSPACES)
+  debug_assert(label() == step_name(STEP_ROUND) + " (aux_events:account_summary:workspaces)", label())
+  debug_assert(watch.rounds.load() == rounds, "none of it restarts the stall's clock")
+}
+
+test "actorWatch names each part of the round's timers, under the name the step had" {
+  let watch = ActorWatch::new()
+  watch.at(STEP_ROUND)
+  let rounds = watch.rounds.load()
+  watch.at_sub(SUB_TIMERS)
+  let named = fn() -> String {
+    let fields = base_codec::json_obj(watch_fields(STEP_ROUND, "", 10000L, "", sub_step=watch.sub_step.load(), phase=watch.phase.load()))
+    station_common::json_str_field(fields, "subStep").unwrap_or("")
+  }
+  debug_assert(named() == "timers", named())
+  let parts = [
+    (PHASE_TIMERS_BACKGROUND, "timers:background"),
+    (PHASE_TIMERS_WARM, "timers:warm"),
+    (PHASE_TIMERS_REMOTE, "timers:remote"),
+    (PHASE_TIMERS_JOBS, "timers:jobs"),
+    (PHASE_TIMERS_SCHEDULES, "timers:schedules"),
+    (PHASE_TIMERS_AUTO, "timers:auto"),
+    (PHASE_TIMERS_SIGNINS, "timers:signins"),
+    (PHASE_TIMERS_CARDS, "timers:cards"),
+    (PHASE_TIMERS_PROFILES, "timers:profiles"),
+    (PHASE_TIMERS_OWED, "timers:owed"),
+    (PHASE_TIMERS_IDLE, "timers:idle_servers"),
+    (PHASE_TIMERS_WAITS, "timers:waits"),
+    (PHASE_TIMERS_ONCE, "timers:kept_sends"),
+    (PHASE_TIMERS_CALLS, "timers:held_calls"),
+    (PHASE_TIMERS_LIVE, "timers:live"),
+    (PHASE_TIMERS_MOVES, "timers:moves"),
+    (PHASE_TIMERS_BORROWED, "timers:borrowed"),
+    (PHASE_TIMERS_LINKS, "timers:links"),
+    (PHASE_TIMERS_DEADLINES, "timers:deadlines"),
+    (PHASE_TIMERS_HUB, "timers:hub_actions"),
+    (PHASE_TIMERS_HANDOFF, "timers:handoff"),
+  ]
+  for part in parts {
+    watch.at_phase(part.0)
+    debug_assert(named() == part.1, named())
+    debug_assert(watch.source() == "timers", "an overview made there is counted under one source")
+  }
+  debug_assert(watch.rounds.load() == rounds, "none of it restarts the stall's clock")
+  watch.at(STEP_WAITING)
+  debug_assert(watch.phase.load() == 0, "cleared as the wait begins")
+}
+
+test "every phase has a name of its own" {
+  let seen : Map[String, Bool] = Map::new()
+  for p in 1..=PHASE_TIMERS_HANDOFF {
+    let name = phase_name(p)
+    debug_assert(name != "" && !seen.contains(name), "phase " + p.to_string() + ": " + name)
+    seen.set(name, true)
+  }
+  debug_assert(phase_name(0) == "" && phase_name(PHASE_TIMERS_HANDOFF + 1) == "", "none past the last")
 }

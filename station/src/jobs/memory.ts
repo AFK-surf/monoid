@@ -648,13 +648,31 @@ export class MemoryWatch {
         log.warn("memory", "the memory is under pressure", fields);
       }
       this.#pressedLevel = pressure;
+      const now = this.#fibers.now();
+      const settled = this.#lastStop === null || now - this.#lastStop >= SETTLE_MS;
+      const stoppingNow = new Set<string>();
+      if (pressure === "critical" && settled) {
+        const rank = (u: Unit) => (u.orphan === true ? 0 : 1);
+        const target = units
+          .filter((u) => u.bytes >= TOLD_MIN && !this.#stopping.has(u.key))
+          .sort((a, b) => rank(a) - rank(b) || b.bytes - a.bytes)[0];
+        if (target !== undefined) stoppingNow.add(target.key);
+      } else if (pressure === "high") {
+        const orphanNow = units.find((u) => u.orphan === true && u.bytes >= TOLD_MIN && !this.#stopping.has(u.key));
+        if (orphanNow !== undefined) stoppingNow.add(orphanNow.key);
+        const bigNow = units.filter((u) => u.job === null && u.orphan !== true && u.bytes >= PAUSED_MIN && !this.#stopping.has(u.key));
+        if (bigNow.length > 0 && bigNow.every((u) => this.#paused.has(u.key)) && this.#allPausedSince !== null && now - this.#allPausedSince >= SETTLE_MS && settled) {
+          const largestNow = [...bigNow].sort((a, b) => b.bytes - a.bytes)[0]!;
+          stoppingNow.add(largestNow.key);
+        }
+      }
       for (const u of units.slice(0, TOLD_PRESSED)) {
         if (u.bytes < TOLD_MIN || this.#toldPressed.has(u.key) || this.#stopping.has(u.key)) continue;
         this.#toldPressed.add(u.key);
+        if (stoppingNow.has(u.key)) continue;
         this.#tell(u, `This station's memory is under pressure, and your ${u.label} uses ${gib(u.bytes)}, among the most of what the agents run here. New station tasks wait until it eases; if the machine is about to run out of memory, the largest is stopped.`);
       }
       await this.#queue(units, pressure);
-      const now = this.#fibers.now();
       // Nothing waits on what a command left behind: the largest goes, one a look.
       const orphan = units.find((u) => u.orphan === true && u.bytes >= TOLD_MIN && !this.#stopping.has(u.key));
       if (orphan !== undefined && pressure !== "critical") {

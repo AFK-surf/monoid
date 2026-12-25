@@ -9,6 +9,7 @@ import "present"
 import "protocol"
 import "shell"
 import "sqlite_shell"
+import "store"
 
 extern "C" fn ns_getenv(name : Ptr) -> Ptr = "getenv"
 
@@ -148,25 +149,46 @@ fn ns_open(n : Int) -> (ClientCore, sqlite_shell::SqliteShell, protocol::Topic) 
 }
 
 /// Every kept making let go of, as a core first asked for the page.
-fn ns_cold(core : ClientCore) -> Unit {
+fn ns_cold(core : ClientCore, db_caches : Bool = true) -> Unit {
   core.overview_cache.clear_entries()
   core.choose.models_made.clear()
   core.choose.lent_made.clear()
-  core.db.invalidate_caches()
+  // (the database's own caches let go of too: what proves a stream holds its row with them, `warm_overview_fields`)
+  if db_caches {
+    core.db.invalidate_caches()
+  }
 }
 
-/// One page made: its time (microseconds), its overview reads, the overviews parsed and the model lists made.
+/// Every kept making let go of and no station's stream holding its overview: a core first asked for the page as it
+/// starts, or of stations whose streams are not open.
+fn ns_true_cold(core : ClientCore) -> Unit {
+  ce_unwarm(core)
+  ns_cold(core)
+}
+
+/// One page made: its time (microseconds), its overview reads (whole or cut), the overviews parsed whole and the
+/// model lists made.
 fn ns_page(core : ClientCore, dbs : sqlite_shell::SqliteShell, topic : protocol::Topic, expect_pool : Int = 13) -> (Int64, Int, Int, Int) {
+  let (us, reads, _, parsed, runs, _) = ns_page_all(core, dbs, topic, expect_pool=expect_pool)
+  (us, reads, parsed, runs)
+}
+
+/// One page made: its time, its whole overview reads, its cut ones (`store::STATION_MODEL_OVERVIEW_SQL`), the
+/// overviews parsed whole, the model lists made, and the text read cut.
+fn ns_page_all(core : ClientCore, dbs : sqlite_shell::SqliteShell, topic : protocol::Topic, expect_pool : Int = 13) -> (Int64, Int, Int, Int, Int, Int) {
   let start = dbs.ran.length()
   let parsed = core.overview_cache.overviews_read
   let runs = core.choose.models_runs
+  let slim_bytes = core.overview_cache.model_slim_bytes
   let t = clock_monotonic_us()
   let page = ce_page(core, topic)
   let us = clock_monotonic_us() - t
   ch_must(present::cj_true(page, "autoStation") && ch_s(page, "presetModel") == "true", "the bound page: " + ch_s(page, "autoStation"))
   ch_must(ch_s(page, "autoPoolCount") == expect_pool.to_string(), "every station in the pool: " + ch_s(page, "autoPoolCount"))
   ch_must(ch_text(page, ["model", "model"]) == "gpt-6-sol", "its model: " + base_codec::json_stringify(ch_at(page, ["model"])))
-  (us, pcs_asked(dbs, start, dbs.ran.length(), "SELECT address, kind, json, confirmed FROM station WHERE address = ? AND kind = ?"), core.overview_cache.overviews_read - parsed, core.choose.models_runs - runs)
+  let full = overview_reads(dbs, start)
+  let slim = pcs_asked(dbs, start, dbs.ran.length(), store::STATION_MODEL_OVERVIEW_SQL)
+  (us, full + slim, slim, core.overview_cache.overviews_read - parsed, core.choose.models_runs - runs, core.overview_cache.model_slim_bytes - slim_bytes)
 }
 
 fn ns_ms(xs : Array[Int64], q : Int) -> String {
@@ -181,15 +203,18 @@ fn ns_ms(xs : Array[Int64], q : Int) -> String {
 fn ns_measure(name : String, rounds : Int, core : ClientCore, dbs : sqlite_shell::SqliteShell, topic : protocol::Topic, before : (Int) -> Unit) -> (Int, Int, Int) {
   let times : Array[Int64] = []
   let mut last = (0, 0, 0)
+  let mut cut = (0, 0)
   for r in 0..<rounds {
     before(r)
-    let (us, reads, parsed, runs) = ns_page(core, dbs, topic)
+    let (us, reads, slim, parsed, runs, bytes) = ns_page_all(core, dbs, topic)
     times.push(us)
     last = (reads, parsed, runs)
+    cut = (slim, bytes)
   }
   cw_say(
     "newchat-scale " + name + " rounds=" + rounds.to_string() + " median_ms=" + ns_ms(times, 50) + " p95_ms=" + ns_ms(times, 95) +
-    " station_reads=" + last.0.to_string() + " overviews_read=" + last.1.to_string() + " models_runs=" + last.2.to_string(),
+    " station_reads=" + last.0.to_string() + " cut_reads=" + cut.0.to_string() + " cut_bytes=" + cut.1.to_string() +
+    " overviews_read=" + last.1.to_string() + " models_runs=" + last.2.to_string(),
   )
   last
 }
@@ -197,23 +222,57 @@ fn ns_measure(name : String, rounds : Int, core : ClientCore, dbs : sqlite_shell
 test "newchat scale: thirteen stations bound to a model, cold, asked again, and after one station's overview moved" {
   let (core, dbs, topic) = ns_open(13)
   let rounds = if ns_bench_on() { 30 } else { 2 }
-  let cold = ns_measure("cold", rounds, core, dbs, topic, fn(_r : Int) -> Unit { ns_cold(core) })
-  ch_must(cold.0 == 13 && cold.2 == 1, "cold reads all 13 stations and makes 1 model list: reads=" + cold.0.to_string() + " runs=" + cold.2.to_string())
+  // (each station's stream holding its overview, as once its stream has told it: no row read, nothing parsed)
+  let warm_sse = ns_measure("warm-sse", rounds, core, dbs, topic, fn(_r : Int) -> Unit { ns_cold(core, db_caches=false) })
+  ch_must(warm_sse.0 == 0 && warm_sse.1 == 0 && warm_sse.2 == 1, "warm-sse reads no station and makes 1 model list: " + warm_sse.0.to_string() + "/" + warm_sse.1.to_string() + "/" + warm_sse.2.to_string())
+  let warm_page = ce_page(core, topic)
+  // (no stream holding it, as at a start: each station's row read cut to the model's fields, none parsed whole)
+  let cold = ns_measure("cold", rounds, core, dbs, topic, fn(_r : Int) -> Unit { ns_true_cold(core) })
+  ch_must(cold.0 == 13 && cold.1 == 0 && cold.2 == 1, "cold reads all 13 stations cut, parses none whole and makes 1 model list: " + cold.0.to_string() + "/" + cold.1.to_string() + "/" + cold.2.to_string())
+  ch_must(present::cj_eq(ce_page(core, topic), warm_page), "the same page cold as of the streams")
   let warm = ns_measure("warm", rounds, core, dbs, topic, fn(_r : Int) -> Unit { () })
   ch_must(warm.0 == 0 && warm.1 == 0 && warm.2 == 0, "warm must do 0 station reads, 0 overviews_read, 0 models_runs: " + warm.0.to_string() + "/" + warm.1.to_string() + "/" + warm.2.to_string())
   let moved = ns_measure("one-moved", rounds, core, dbs, topic, fn(r : Int) -> Unit { ce_send(core, pcs_address(5), "overview", ns_overview(5, r + 1)) })
-  ch_must(moved.0 == 1 && moved.1 <= 1 && moved.2 == 0, "one-moved (non-selected st5) must do 1 station read, <=1 overview parse, 0 models_runs: " + moved.0.to_string() + "/" + moved.1.to_string() + "/" + moved.2.to_string())
-  // Moving the currently selected station (st3) must re-read only that 1 station and rebuild only its 1 model list.
+  ch_must(moved.0 == 0 && moved.1 == 0 && moved.2 == 0, "one-moved (non-selected st5) must read and parse nothing (its stream holds it) and make no model list: " + moved.0.to_string() + "/" + moved.1.to_string() + "/" + moved.2.to_string())
+  // Moving the currently selected station (st3) rebuilds only its 1 model list, of what its stream holds.
   let picked = ch_text(ce_page(core, topic), ["station", "station"])
   ch_must(picked == pcs_address(3), "selected station is st3: " + picked)
   ce_send(core, pcs_address(3), "overview", ns_overview(3, 99))
   let (_, sel_reads, sel_parsed, sel_runs) = ns_page(core, dbs, topic)
-  ch_must(sel_reads == 1 && sel_parsed <= 1 && sel_runs == 1, "selected-moved must do 1 station read, <=1 overview parse, 1 models_runs: " + sel_reads.to_string() + "/" + sel_parsed.to_string() + "/" + sel_runs.to_string())
+  ch_must(sel_reads == 0 && sel_parsed == 0 && sel_runs == 1, "selected-moved must read and parse nothing, 1 models_runs: " + sel_reads.to_string() + "/" + sel_parsed.to_string() + "/" + sel_runs.to_string())
+  let moved_page = ce_page(core, topic)
+  ns_true_cold(core)
+  ch_must(present::cj_eq(ce_page(core, topic), moved_page), "what the streams held after the moves is what the rows read")
+  // A station whose stream holds nothing moved under it is read cut, alone.
+  ce_unwarm(core)
+  core.invalidate_overview_cache(pcs_address(7))
+  let (_, one_reads, one_slim, one_parsed, one_runs, _) = ns_page_all(core, dbs, topic)
+  ch_must(one_reads == 1 && one_slim == 1 && one_parsed == 0 && one_runs == 0, "one station let go of, no stream: 1 cut read: " + one_reads.to_string() + "/" + one_slim.to_string() + "/" + one_parsed.to_string() + "/" + one_runs.to_string())
   dbs.dispose()
 }
 
+test "newchat: a station is decided once a page whether it runs the bound model, as each step decided it" {
+  let (core, dbs, topic) = ns_open(13)
+  let before = core.choose.runs_bound_runs
+  let page = ce_page(core, topic)
+  let runs = core.choose.runs_bound_runs - before
+  ch_must(runs <= 13, "each station decided at most once: " + runs.to_string())
+  ch_must(core.choose.runs_bound.is_none(), "let go of as the page is made")
+  // (made with none kept, as each step asked it before)
+  let unkept_before = core.choose.runs_bound_runs
+  let unkept = core.choose_new_chat_made(OPS_WS)
+  let unkept_runs = core.choose.runs_bound_runs - unkept_before
+  ch_must(unkept_runs > runs, "unkept, steps ask again: " + unkept_runs.to_string() + " vs " + runs.to_string())
+  let kept = core.choose_new_chat(OPS_WS)
+  ch_must(present::cj_eq(kept, unkept), "the same page: " + base_codec::json_stringify(kept) + " vs " + base_codec::json_stringify(unkept))
+  ch_must(present::cj_true(page, "autoStation"), "the bound page")
+  dbs.dispose()
+}
+
+/// The overview reads asked from `start` on, whole or cut (`store::STATION_MODEL_OVERVIEW_SQL`).
 fn ns_station_reads(dbs : sqlite_shell::SqliteShell, start : Int) -> Int {
-  pcs_asked(dbs, start, dbs.ran.length(), "SELECT address, kind, json, confirmed FROM station WHERE address = ? AND kind = ?")
+  overview_reads(dbs, start) +
+  pcs_asked(dbs, start, dbs.ran.length(), store::STATION_MODEL_OVERVIEW_SQL)
 }
 
 fn ns_profile_by_id(ov : base_codec::Json, id : String) -> base_codec::Json {
@@ -227,6 +286,8 @@ fn ns_profile_by_id(ov : base_codec::Json, id : String) -> base_codec::Json {
 
 test "model_overviews: in-flight profile_models.edits and profile_puts_shown overlay without polluting cache" {
   let (core, dbs, _) = ns_open(3)
+  // (no stream holding the overviews: each read of SQLite, cut)
+  ce_unwarm(core)
   let addr = pcs_address(1)
   // Warm the cache for st1.
   let base_ov = core.choose_model_overview_or_null(addr)
@@ -284,32 +345,35 @@ test "model_overviews: read-only db auto-clears cache, observes external updates
   let ov1 = core.choose_model_overview_or_null(addr)
   ch_must(ns_station_reads(dbs, s1) == 1, "read-only first read queries SQLite")
   ch_must(core.overview_cache.model_overviews.length() == 0, "read-only auto-clears and never populates model_overviews")
-  ch_must(present::cj_true(ov1, "claudeTui"), "initial claudeTui=true")
+  ch_must(present::cj_true(ov1, "schedulingEnforced"), "initial schedulingEnforced=true")
 
+  let full = owf_outside_sql(core.db, addr)
   // External SQLite write (bypassing this handle's write_generation) must be observed on next read.
   let args = base_codec::json_obj([
     ("id", base_codec::json_int(core.db.id)),
-    ("sql", base_codec::json_str("UPDATE station SET json = json_set(json, '$.claudeTui', json('false')) WHERE kind = 'overview' AND address = '" + addr + "'")),
+    ("sql", base_codec::json_str("UPDATE station SET json = json_set('" + full + "', '$.schedulingEnforced', json('false')) WHERE kind = 'overview' AND address = '" + addr + "'")),
   ])
   ch_must(dbs.sh.ask("sql.exec", args) is shell::AskResult::Ok(_), "external sql.exec update")
   let s2 = dbs.ran.length()
   let ov2 = core.choose_model_overview_or_null(addr)
   ch_must(ns_station_reads(dbs, s2) == 1, "read-only second read re-queries SQLite")
   ch_must(core.overview_cache.model_overviews.length() == 0, "read-only still keeps model_overviews empty")
-  ch_must(present::cj_false(ov2, "claudeTui"), "read-only observes external update")
+  ch_must(present::cj_false(ov2, "schedulingEnforced"), "read-only observes external update")
 
   // Switching back to writable must still observe the external update and re-populate model_overviews cleanly.
   core.db.set_read_only(false)
   let s3 = dbs.ran.length()
   let ov3 = core.choose_model_overview_or_null(addr)
   ch_must(ns_station_reads(dbs, s3) == 1, "writable switch-back re-reads after read-only reset")
-  ch_must(present::cj_false(ov3, "claudeTui"), "writable switch-back sees external update")
+  ch_must(present::cj_false(ov3, "schedulingEnforced"), "writable switch-back sees external update")
   ch_must(core.overview_cache.model_overviews.length() == 1, "writable switch-back caches fresh overview")
   dbs.dispose()
 }
 
 test "model_overviews: drop_station invalidates one; drop_stations, clear_entries and invalidate_overview_cache clear all" {
   let (core, dbs, _) = ns_open(3)
+  // (no stream holding the overviews: each read of SQLite, cut)
+  ce_unwarm(core)
   for i in 1..<4 {
     let _ = core.choose_model_overview_or_null(pcs_address(i))
   }
@@ -357,6 +421,8 @@ test "model_overviews: drop_station invalidates one; drop_stations, clear_entrie
 
 test "model_overviews: direct UPDATE station outside rows_account_step triggers safe full reset" {
   let (core, dbs, _) = ns_open(3)
+  // (no stream holding the overviews: each read of SQLite, cut)
+  ce_unwarm(core)
   for i in 1..<4 {
     let _ = core.choose_model_overview_or_null(pcs_address(i))
   }
@@ -369,14 +435,14 @@ test "model_overviews: direct UPDATE station outside rows_account_step triggers 
   // Direct UPDATE on station without rows_account_step advances rows_tables(), triggering reset_borrow().
   mt_run(
     core.db,
-    "UPDATE station SET json = json_set(json, '$.claudeTui', json('false')) WHERE kind = 'overview' AND address = ?",
-    params=[base_codec::json_str(pcs_address(1))],
+    "UPDATE station SET json = json_set(?, '$.schedulingEnforced', json('false')) WHERE kind = 'overview' AND address = ?",
+    params=[outside_overview(core.db, pcs_address(1)), base_codec::json_str(pcs_address(1))],
   )
   let s1 = dbs.ran.length()
   let ov1 = core.choose_model_overview_or_null(pcs_address(1))
   let _ = core.choose_model_overview_or_null(pcs_address(2))
   let _ = core.choose_model_overview_or_null(pcs_address(3))
-  ch_must(present::cj_false(ov1, "claudeTui"), "direct UPDATE observed on st1")
+  ch_must(present::cj_false(ov1, "schedulingEnforced"), "direct UPDATE observed on st1")
   ch_must(ns_station_reads(dbs, s1) == 3, "unaccounted station table bump resets all 3 cached entries")
   dbs.dispose()
 }
@@ -421,39 +487,62 @@ test "model_overviews: transient SqlResult::Err never caches None and recovers o
   // Clear fault: retry succeeds and populates model_overviews.
   sim.fail_sql_contains = ""
   let recovered = core.choose_model_overview_or_null(addr)
-  ch_must(present::cj_true(recovered, "claudeTui"), "retry after transient SQL error succeeds")
+  ch_must(present::cj_arr(recovered, "profiles").length() == 3, "retry after transient SQL error succeeds")
   ch_must(core.overview_cache.model_overviews.contains(addr), "successful retry populates model_overviews")
 }
 
 test "model_overviews: KEPT_TEXT_BUDGET LRU eviction, hot-hit tick bump, and oversized station cap" {
   let (core, dbs, _) = ns_open(3)
-  let ov_len = ns_overview(1, 0).length()
+  ce_unwarm(core)
+  // (what each station's model overview is read cut of)
+  let cut : Array[Int] = []
+  for i in 1..<4 {
+    core.overview_cache.clear_entries()
+    let before = core.overview_cache.model_slim_bytes
+    let _ = core.choose_model_overview_or_null(pcs_address(i))
+    cut.push(core.overview_cache.model_slim_bytes - before)
+  }
+  ch_must(cut[0] > 0 && cut[0] < ns_overview(1, 0).length(), "read cut: " + cut[0].to_string())
 
-  // 1) Budget fits 2 stations; hitting st1 via model_overviews bumps its kept_tick so st2 is evicted on st3 load.
-  core.overview_cache.kept_budget = ov_len * 2 + 128
+  // 1) Budget fits 2 stations; hitting st1 via model_overviews bumps its tick so st2 is evicted on st3 load.
+  core.overview_cache.kept_budget = (if cut[1] > cut[2] { cut[0] + cut[1] } else { cut[0] + cut[2] }) + 64
   core.overview_cache.clear_entries()
+  ch_must(core.overview_cache.model_text == 0, "let go of: none counted")
   let _ = core.choose_model_overview_or_null(pcs_address(1))
   let _ = core.choose_model_overview_or_null(pcs_address(2))
   ch_must(core.overview_cache.model_overviews.contains(pcs_address(1)) && core.overview_cache.model_overviews.contains(pcs_address(2)), "st1 and st2 cached")
+  ch_must(core.overview_cache.model_text == cut[0] + cut[1], "their text counted: " + core.overview_cache.model_text.to_string())
+  ch_must(core.overview_cache.kept.length() == 0, "nothing parsed whole kept")
 
-  // Warm hit on st1 must advance kept_tick so st1 stays hotter than st2.
+  // Warm hit on st1 must advance its tick so st1 stays hotter than st2.
   let s_hit = dbs.ran.length()
   let _ = core.choose_model_overview_or_null(pcs_address(1))
   ch_must(ns_station_reads(dbs, s_hit) == 0, "st1 warm hit does 0 SQL reads")
 
-  // Loading st3 exceeds kept_budget and evicts st2 (LRU) from both kept and model_overviews, keeping st1 and st3.
+  // Loading st3 exceeds kept_budget and evicts st2 (LRU), keeping st1 and st3.
   let _ = core.choose_model_overview_or_null(pcs_address(3))
   ch_must(core.overview_cache.model_overviews.contains(pcs_address(1)), "hot st1 survives LRU eviction")
   ch_must(core.overview_cache.model_overviews.contains(pcs_address(3)), "new st3 cached")
   ch_must(!core.overview_cache.model_overviews.contains(pcs_address(2)), "cold st2 evicted from model_overviews")
-  ch_must(!core.overview_cache.kept.contains(pcs_address(2)), "cold st2 evicted from kept")
+  ch_must(core.overview_cache.model_text == cut[0] + cut[2], "the text counted follows: " + core.overview_cache.model_text.to_string())
+  // (let go of one, then all: the count follows, never below none)
+  core.overview_cache.drop_station(pcs_address(1))
+  ch_must(core.overview_cache.model_text == cut[2], "drop_station: " + core.overview_cache.model_text.to_string())
+  core.overview_cache.drop_stations(fn(_st : String) -> Bool { true })
+  ch_must(core.overview_cache.model_text == 0 && core.overview_cache.model_overviews.length() == 0, "drop_stations: " + core.overview_cache.model_text.to_string())
+  core.overview_cache.drop_station(pcs_address(3))
+  ch_must(core.overview_cache.model_text == 0, "never below none")
+  let _ = core.choose_model_overview_or_null(pcs_address(2))
+  core.invalidate_overview_cache("")
+  ch_must(core.overview_cache.model_text == 0 && core.overview_cache.model_overviews.length() == 0, "invalidate_overview_cache: " + core.overview_cache.model_text.to_string())
 
-  // 2) Single station exceeding kept_budget never stays resident in model_overviews, only in scope-level model.
-  core.overview_cache.kept_budget = ov_len - 10
+  // 2) Single station read cut of more than kept_budget never stays resident in model_overviews, only in scope-level model.
+  core.overview_cache.kept_budget = cut[0] - 10
   core.overview_cache.clear_entries()
   let _ = core.choose_model_overview_or_null(pcs_address(1))
   ch_must(!core.overview_cache.kept.contains(pcs_address(1)), "oversized station not kept")
   ch_must(!core.overview_cache.model_overviews.contains(pcs_address(1)), "oversized station not resident in model_overviews")
+  ch_must(core.overview_cache.model_text == 0, "oversized station not counted")
   let s_sc = dbs.ran.length()
   core.with_overview_read_scope(fn() -> Unit {
     let _ = core.choose_model_overview_or_null(pcs_address(1))
@@ -463,11 +552,22 @@ test "model_overviews: KEPT_TEXT_BUDGET LRU eviction, hot-hit tick bump, and ove
   })
   ch_must(ns_station_reads(dbs, s_sc) == 1, "oversized station reused within scope")
   ch_must(core.overview_cache.model_overviews.length() == 0, "model_overviews stays empty after scope")
+
+  // 3) What a station's stream holds counts no text: kept whatever the budget, it alone shares what it is made of.
+  core.overview_cache.kept_budget = 1
+  core.overview_cache.clear_entries()
+  ce_send(core, pcs_address(2), "overview", ns_overview(2, 7))
+  let s_w = dbs.ran.length()
+  let _ = core.choose_model_overview_or_null(pcs_address(2))
+  ch_must(ns_station_reads(dbs, s_w) == 0 && core.overview_cache.model_overviews.contains(pcs_address(2)) && core.overview_cache.model_text == 0, "of the stream: kept, counted none")
+  core.overview_cache.kept_budget = KEPT_TEXT_BUDGET
   dbs.dispose()
 }
 
 test "model_overviews: unverified station_fit clears model_overviews and falls back to scoped model" {
   let (core, dbs, _) = ns_open(2)
+  // (no stream holding the overviews: each read of SQLite, cut)
+  ce_unwarm(core)
   let addr = pcs_address(1)
   let _ = core.choose_model_overview_or_null(addr)
   ch_must(core.overview_cache.model_overviews.length() == 1, "cached while station_fit verified")
@@ -492,20 +592,22 @@ test "model_overviews: unverified station_fit clears model_overviews and falls b
 test "model_overviews: db.id swap isolates cached entries across databases" {
   let (core, dbs1, _) = ns_open(2)
   let (other, dbs2, _) = ns_open(2)
+  ce_unwarm(core)
+  ce_unwarm(other)
   let addr = pcs_address(1)
   mt_run(
     other.db,
-    "UPDATE station SET json = json_set(json, '$.claudeTui', json('false')) WHERE kind = 'overview' AND address = ?",
-    params=[base_codec::json_str(addr)],
+    "UPDATE station SET json = json_set(?, '$.schedulingEnforced', json('false')) WHERE kind = 'overview' AND address = ?",
+    params=[outside_overview(other.db, addr), base_codec::json_str(addr)],
   )
   let ov1 = core.choose_model_overview_or_null(addr)
-  ch_must(present::cj_true(ov1, "claudeTui"), "db1 has claudeTui=true")
+  ch_must(present::cj_true(ov1, "schedulingEnforced"), "db1 has schedulingEnforced=true")
   ch_must(core.overview_cache.model_overviews.contains(addr), "db1 entry cached")
 
   // Swap core.db to a different database handle (different db.id).
   core.db = other.db
   let ov2 = core.choose_model_overview_or_null(addr)
-  ch_must(present::cj_false(ov2, "claudeTui"), "db.id swap invalidates model_overviews and reads db2")
+  ch_must(present::cj_false(ov2, "schedulingEnforced"), "db.id swap invalidates model_overviews and reads db2")
   dbs1.dispose()
   dbs2.dispose()
 }

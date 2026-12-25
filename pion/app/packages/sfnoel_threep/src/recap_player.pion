@@ -1,0 +1,110 @@
+// `sfnoel`'s native recap player on ThreeP: the registered `Recap3dPlayer` keeps each scene by its
+// handle and answers frames as top-down premultiplied RGBA8 for `ui::ShaderTarget::upload_rgba`.
+
+import "sfnoel"
+
+let players : Map[Int, RecapScene] = Map::new()
+
+///| The size each scene took last (`resize` is asked every frame: the same size again costs nothing).
+let sizes : Map[Int, SizeTaken] = Map::new()
+
+///| A scene's size as its renderer took it: `ok` only after a resize that succeeded, so one refused
+///| is asked again at the same size rather than taken as done.
+struct SizeTaken {
+  mut w : Int
+  mut h : Int
+  mut dpr : Double
+  mut ok : Bool
+}
+
+fn SizeTaken::new() -> SizeTaken {
+  SizeTaken::{ w: 0, h: 0, dpr: 0.0, ok: false }
+}
+
+///| Whether this size is the one taken.
+fn SizeTaken::holds(self : SizeTaken, w : Int, h : Int, dpr : Double) -> Bool {
+  self.ok && self.w == w && self.h == h && self.dpr == dpr
+}
+
+///| Resizes through `apply` unless this size was taken already; what it took is kept only on success.
+fn SizeTaken::ask(self : SizeTaken, w : Int, h : Int, dpr : Double, apply : () -> Bool) -> Bool {
+  if self.holds(w, h, dpr) {
+    return true
+  }
+  self.ok = false
+  if !apply() {
+    return false
+  }
+  self.w = w
+  self.h = h
+  self.dpr = dpr
+  self.ok = true
+  true
+}
+
+let next_handle : Array[Int] = [0]
+
+fn frame_options(t : Double, f : sfnoel::Recap3dFrame) -> RecapDrawOptions {
+  RecapDrawOptions::{
+    ..RecapDrawOptions::at(t),
+    cover: f.cover,
+    embedded: f.embedded,
+    year_view: f.year_view,
+    opacity: f.opacity,
+    wind: f.wind,
+    reduced: f.reduced,
+    entry: if f.has_entry { Some((f.entry_idle, f.entry_start)) } else { None },
+    web: true,
+  }
+}
+
+///| The player `sffilm` registers, and `stillfail_host` where it has no worker (`sfnoel::recap_register_3d_player`).
+pub fn recap_threep_player() -> sfnoel::Recap3dPlayer {
+  sfnoel::Recap3dPlayer::{
+    create: fn(dark) {
+      match RecapScene::new(16, 16, dark~) {
+        Ok(s) => {
+          next_handle[0] = next_handle[0] + 1
+          players.set(next_handle[0], s)
+          sizes.set(next_handle[0], SizeTaken::new())
+          next_handle[0]
+        }
+        Err(_) => 0
+      }
+    },
+    resize: fn(h, w, ht, dpr) {
+      match (players.get(h), sizes.get(h)) {
+        (Some(s), Some(k)) => k.ask(w, ht, dpr, fn() { s.resize(w, ht, dpr~) is Ok(_) })
+        _ => false
+      }
+    },
+    render_to_rgba: fn(h, t, f) {
+      match players.get(h) {
+        Some(s) =>
+        match s.draw(t, frame_options(t, f)) {
+          Ok(_) =>
+          match s.read_rgba() {
+            Ok(px) => {
+              let (bw, bh) = s.drawing_buffer_size()
+              Some((bw, bh, px))
+            }
+            Err(_) => None
+          }
+          Err(_) => None
+        }
+        None => None
+      }
+    },
+    dispose: fn(h) {
+      match players.get(h) {
+        Some(s) => {
+          s.dispose()
+          players.remove(h)
+          sizes.remove(h)
+        }
+        None => ()
+      }
+    },
+    step: None,
+  }
+}

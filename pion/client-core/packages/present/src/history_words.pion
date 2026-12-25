@@ -12,11 +12,11 @@ import "regex"
 
 /// `Array.from(text).slice(0, n).join("")`: its first `n` code points.
 pub fn cp_head(s : String, n : Int) -> String {
-  let bs = s.to_bytes()
+  let len = s.length()
   let mut count = 0
   let mut i = 0
-  while i < bs.length() {
-    let b = bs[i].to_int()
+  while i < len {
+    let b = s.code_unit_at(i)
     if b < 0x80 || b >= 0xC0 {
       if count == n {
         return s.slice(0, i)
@@ -30,10 +30,10 @@ pub fn cp_head(s : String, n : Int) -> String {
 
 /// How many code points `s` is (`Array.from(s).length`).
 pub fn cp_len(s : String) -> Int {
-  let bs = s.to_bytes()
+  let len = s.length()
   let mut n = 0
-  for i in 0..<bs.length() {
-    let b = bs[i].to_int()
+  for i in 0..<len {
+    let b = s.code_unit_at(i)
     if b < 0x80 || b >= 0xC0 {
       n += 1
     }
@@ -46,37 +46,69 @@ pub fn hw_replace(s : String, needle : String, repl : String) -> String {
   if needle.length() == 0 {
     return s
   }
+  let first = s.index_of(needle)
+  if first < 0 {
+    return s
+  }
   let sb = StringBuilder::new()
   let mut at = 0
-  while at <= s.length() {
-    let rel = hw_index_from(s, needle, at)
-    if rel < 0 {
-      break
-    }
-    sb.write_string(s.slice(at, rel))
+  let mut rel = first
+  while rel >= 0 {
+    sb.write_substring(s, at, rel)
     sb.write_string(repl)
     at = rel + needle.length()
+    rel = hw_index_from(s, needle, at)
   }
-  sb.write_string(s.slice(at, s.length()))
+  sb.write_substring(s, at, s.length())
   sb.to_string()
 }
 
-/// `s.indexOf(needle, from)`: -1 where it is not there.
-pub fn hw_index_from(s : String, needle : String, from : Int) -> Int {
-  if from > s.length() {
+/// `s.indexOf(needle, from)`: -1 where it is not there. Read where it stands, never copying what follows `from`.
+pub fn hw_index_from(s : String, needle : String, at : Int) -> Int {
+  // (JavaScript reads a negative position as 0)
+  let from = if at < 0 { 0 } else { at }
+  let n = s.length()
+  if from > n {
     return -1
   }
-  let rel = s.slice(from, s.length()).index_of(needle)
-  if rel < 0 { -1 } else { from + rel }
+  let m = needle.length()
+  if from == 0 || m == 0 {
+    let rel = (if from == 0 { s } else { s.slice(from, n) }).index_of(needle)
+    return if rel < 0 { -1 } else { from + rel }
+  }
+  let first = needle.code_unit_at(0)
+  let last = n - m
+  let mut i = from
+  while i <= last {
+    if s.code_unit_at(i) == first {
+      let mut k = 1
+      while k < m && s.code_unit_at(i + k) == needle.code_unit_at(k) {
+        k += 1
+      }
+      if k == m {
+        return i
+      }
+    }
+    i += 1
+  }
+  -1
 }
 
 /// `s.lastIndexOf(needle)`.
 pub fn hw_last_index(s : String, needle : String) -> Int {
   let n = needle.length()
-  let mut i = s.length() - n
+  let sl = s.length()
+  if n == 0 { return sl }
+  if n > sl { return -1 }
+  let first = needle.code_unit_at(0)
+  let mut i = sl - n
   while i >= 0 {
-    if s.slice(i, i + n) == needle {
-      return i
+    if s.code_unit_at(i) == first {
+      let mut k = 1
+      while k < n && s.code_unit_at(i + k) == needle.code_unit_at(k) {
+        k += 1
+      }
+      if k == n { return i }
     }
     i -= 1
   }
@@ -182,7 +214,7 @@ fn HistNames::get(self : HistNames, key : String) -> Option[String] {
   }
 }
 
-// Input arrays can contain duplicates. As in hw_lookup, the first match wins.
+// Input arrays can contain duplicates: the first match wins.
 fn hw_names(rows : Array[(String, String)]) -> HistNames {
   let index : Map[String, Int] = Map::new()
   for i in 0..<rows.length() {
@@ -192,50 +224,25 @@ fn hw_names(rows : Array[(String, String)]) -> HistNames {
   HistNames::{ rows, index }
 }
 
-/// Single access to a caller-owned pair list (e.g. the parity driver's callbacks).
-pub fn hw_lookup(xs : Array[(String, String)], k : String) -> Option[String] {
-  for i in 0..<xs.length() {
-    if xs[i].0 == k {
-      return Some(xs[i].1)
-    }
-  }
-  None
-}
-
-/// Single update of a caller-owned pair list. Repeated updates use HistNames.
-pub fn hw_map_set(xs : Array[(String, String)], k : String, v : String) -> Unit {
-  for i in 0..<xs.length() {
-    if xs[i].0 == k {
-      xs[i] = (k, v)
-      return
-    }
-  }
-  xs.push((k, v))
-}
-
 // ── epochMs ──
 
 fn hw_digits(at : String, a : Int, b : Int) -> Option[Int] {
-  if b > at.length() {
+  if b > at.length() || a >= b {
     return None
   }
-  let s = at.slice(a, b)
-  if s.length() == 0 {
-    return None
-  }
-  let mut i = 0
+  let mut i = a
   let mut neg = false
-  let first = s.code_unit_at(0)
+  let first = at.code_unit_at(a)
   if first == 43 || first == 45 {
     neg = first == 45
-    i = 1
+    i = a + 1
   }
-  if i >= s.length() {
+  if i >= b {
     return None
   }
   let mut v = 0
-  while i < s.length() {
-    let c = s.code_unit_at(i)
+  while i < b {
+    let c = at.code_unit_at(i)
     if c < 48 || c > 57 {
       return None
     }
@@ -267,7 +274,7 @@ pub fn epoch_ms(at : String) -> Option[Double] {
       j += 1
     }
     if j > 20 {
-      ms = hw_frac(at.slice(20, j)) * 1000.0
+      ms = hw_frac_range(at, 20, j) * 1000.0
     }
   }
   let y = if m <= 2 { y0 - 1 } else { y0 }
@@ -279,9 +286,18 @@ pub fn epoch_ms(at : String) -> Option[Double] {
   Some((((days * 24.0 + hh.to_double()) * 60.0 + mm.to_double()) * 60.0 + ss.to_double()) * 1000.0 + ms)
 }
 
-/// `Number("0." + digits)`.
-fn hw_frac(digits : String) -> Double {
-  match base_codec::json_parse("0." + digits) {
+/// `Number("0." + digits)` without allocating or invoking the JSON parser.
+fn hw_frac_range(s : String, a : Int, b : Int) -> Double {
+  if b - a <= 15 {
+    let mut v = 0L
+    let mut scale = 1.0
+    for i in a..<b {
+      v = v * 10L + (s.code_unit_at(i) - 48).to_int64()
+      scale = scale * 10.0
+    }
+    return v.to_double() / scale
+  }
+  match base_codec::json_parse("0." + s.slice(a, b)) {
     base_codec::JsonParseResult::Ok(base_codec::Json::Num(n, _)) => n
     _ => 0.0
   }
@@ -290,10 +306,11 @@ fn hw_frac(digits : String) -> Double {
 // ── a station's notices ──
 
 /// What a station notice told its agent (`history.ts` `Notice`): a job's own words, or an event in a line with what
-/// more it carried.
+/// more it carried; an event of a remote task that ended well names that task's key last, so that right after the call
+/// starting it the line says only `core-logic.history.notice.remoteOutput`.
 pub enum HistNotice {
   Said(String, String)
-  Event(String, Bool, Bool, Option[String], Bool)
+  Event(String, Bool, Bool, Option[String], Bool, Option[String])
 }
 
 let g_hw_remote : regex::Regex = ts_re("^Remote task (" + TS_NS + "+) on (" + TS_NS + "+): ((?s:.)*)$")
@@ -351,38 +368,41 @@ fn hw_notice_key(k : String) -> String {
   }
 }
 
-/// `history.ts` `readNotice`: what a station notice told its agent; none for words of any other kind.
-pub fn read_notice(text : String, stations : Array[(String, String)], lang : String) -> Option[HistNotice] {
-  hw_notice(text, fn(id : String) -> Option[String] { hw_lookup(stations, id) }, lang)
-}
-
 fn hw_notice(text : String, station_name : (String) -> Option[String], lang : String) -> Option[HistNotice] {
-  match g_hw_remote.captures(text) {
-    Some(c) => {
-      let key = hw_cap(c, 1).unwrap_or("")
-      let id = hw_cap(c, 2).unwrap_or("")
-      let station = match station_name(id) {
-        Some(n) => n
-        None => js_head(id, 8)
+  if text.starts_with("Remote task ") {
+    match g_hw_remote.captures(text) {
+      Some(c) => {
+        let key = hw_cap(c, 1).unwrap_or("")
+        let id = hw_cap(c, 2).unwrap_or("")
+        let station = match station_name(id) {
+          Some(n) => n
+          None => js_head(id, 8)
+        }
+        return remote_notice(key, station, hw_cap(c, 3).unwrap_or(""), lang)
       }
-      return remote_notice(key, station, hw_cap(c, 3).unwrap_or(""), lang)
+      None => ()
     }
-    None => ()
   }
-  match g_hw_chat.captures(text) {
-    Some(c) => {
-      let (key, failed) = hw_chat_end(hw_cap(c, 2).unwrap_or(""))
-      let more = match hw_cap(c, 3) {
-        Some(m) => if m.length() > 0 { Some(m) } else { None }
-        None => None
+  if text.starts_with("The chat you opened, \"") {
+    match g_hw_chat.captures(text) {
+      Some(c) => {
+        let (key, failed) = hw_chat_end(hw_cap(c, 2).unwrap_or(""))
+        let more = match hw_cap(c, 3) {
+          Some(m) => if m.length() > 0 { Some(m) } else { None }
+          None => None
+        }
+        return Some(HistNotice::Event(i18n::tr(lang, key, args=[("name", hw_cap(c, 1).unwrap_or(""))]), failed, true, more, false, None))
       }
-      return Some(HistNotice::Event(i18n::tr(lang, key, args=[("name", hw_cap(c, 1).unwrap_or(""))]), failed, true, more, false))
+      None => ()
     }
-    None => ()
   }
   let prefix = "The station restarted; "
   let restarted = text.starts_with(prefix)
-  let c = match g_hw_job.captures(if restarted { text.slice(prefix.length(), text.length()) } else { text }) {
+  let body = if restarted { text.slice(prefix.length(), text.length()) } else { text }
+  if !body.starts_with("Job \"") && !body.starts_with("Service \"") {
+    return None
+  }
+  let c = match g_hw_job.captures(body) {
     Some(c) => c
     None => return None
   }
@@ -396,7 +416,7 @@ fn hw_notice(text : String, station_name : (String) -> Option[String], lang : St
     for a in args {
       all.push(a)
     }
-    HistNotice::Event(i18n::tr(lang, hw_notice_key(k), args=all), failed, false, more, output)
+    HistNotice::Event(i18n::tr(lang, hw_notice_key(k), args=all), failed, false, more, output, None)
   }
   if !restarted && rest.starts_with("says: ") {
     return Some(HistNotice::Said(name, rest.slice(6, rest.length())))
@@ -444,7 +464,8 @@ fn remote_notice(key : String, station : String, rest : String, lang : String) -
     for a in args {
       all.push(a)
     }
-    HistNotice::Event(i18n::tr(lang, hw_notice_key(k), args=all), failed, false, more, more.is_some())
+    let done = if k == "exited" && !failed { Some(key) } else { None }
+    HistNotice::Event(i18n::tr(lang, hw_notice_key(k), args=all), failed, false, more, more.is_some(), done)
   }
   if !rest.starts_with("{") {
     return if g_hw_lost.is_match(rest) { Some(event("lost", true, key, None, [])) } else { None }
@@ -592,89 +613,103 @@ pub fn is_station_author(kind : Option[String]) -> Bool {
 /// words around them.
 pub fn parse_prompt(text : String) -> (Array[Sourced], String) {
   let messages : Array[Sourced] = []
-  let rest = StringBuilder::new()
-  let mut at = 0
-  while true {
-    let open = hw_index_from(text, "<message ", at)
-    if open < 0 {
-      break
-    }
-    let told = hw_index_from(text, "<stillfail-instructions>", at)
-    if told >= 0 && told < open {
-      let end = hw_index_from(text, "</stillfail-instructions>", told)
-      let past = if end < 0 { text.length() } else { end + "</stillfail-instructions>".length() }
-      rest.write_string(text.slice(at, past))
-      at = past
-      continue
-    }
-    let head_end = match hw_tag_end(text, open) {
-      Some(e) => e
-      None => break
-    }
-    let b = match hw_body(text, head_end + 1, "</message>") {
-      Some(b) => b
-      None => break
-    }
-    let attrs = text.slice(open + 9, head_end)
-    let from = hw_unescape(hw_attr(attrs, "from").unwrap_or(""))
-    let mut named : Option[(String, String)] = None
-    if from.ends_with(")") {
-      let inner = from.slice(0, from.length() - 1)
-      let cut = hw_last_index(inner, " (")
-      if cut >= 0 {
-        let id = inner.slice(cut + 2, inner.length())
-        if id.length() > 0 && !g_hw_id_chars.is_match(id) {
-          named = Some((inner.slice(0, cut), id))
+  let second = if text.contains("<message ") {
+    let rest = StringBuilder::new()
+    let mut at = 0
+    while true {
+      let open = hw_index_from(text, "<message ", at)
+      if open < 0 {
+        break
+      }
+      let told = hw_index_from(text, "<stillfail-instructions>", at)
+      if told >= 0 && told < open {
+        let end = hw_index_from(text, "</stillfail-instructions>", told)
+        let past = if end < 0 { text.length() } else { end + "</stillfail-instructions>".length() }
+        rest.write_string(text.slice(at, past))
+        at = past
+        continue
+      }
+      let head_end = match hw_tag_end(text, open) {
+        Some(e) => e
+        None => break
+      }
+      let b = match hw_body(text, head_end + 1, "</message>") {
+        Some(b) => b
+        None => break
+      }
+      let attrs = text.slice(open + 9, head_end)
+      let from = hw_unescape(hw_attr(attrs, "from").unwrap_or(""))
+      let mut named : Option[(String, String)] = None
+      if from.ends_with(")") {
+        let inner = from.slice(0, from.length() - 1)
+        let cut = hw_last_index(inner, " (")
+        if cut >= 0 {
+          let id = inner.slice(cut + 2, inner.length())
+          if id.length() > 0 && !g_hw_id_chars.is_match(id) {
+            named = Some((inner.slice(0, cut), id))
+          }
         }
       }
+      let via = hw_attr(attrs, "via")
+      messages.push(Sourced::{
+        user: match named { Some((_, id)) => id; None => from },
+        name: match named { Some((n, _)) => Some(n); None => None },
+        ts: hw_attr(attrs, "ts").unwrap_or(""),
+        text: b.0,
+        thread: hw_attr(attrs, "thread"),
+        slack: via == Some("slack") || via == Some("feishu") || via == Some("weixin") || via == Some("telegram") || via == Some("group") || via == Some("comma"),
+        station: is_station_author(via),
+        agent: hw_bare(attrs, "bot"),
+      })
+      rest.write_string(text.slice(at, open))
+      at = b.1
     }
-    let via = hw_attr(attrs, "via")
-    messages.push(Sourced::{
-      user: match named { Some((_, id)) => id; None => from },
-      name: match named { Some((n, _)) => Some(n); None => None },
-      ts: hw_attr(attrs, "ts").unwrap_or(""),
-      text: b.0,
-      thread: hw_attr(attrs, "thread"),
-      slack: via == Some("slack") || via == Some("feishu") || via == Some("weixin") || via == Some("telegram") || via == Some("group") || via == Some("comma"),
-      station: is_station_author(via),
-      agent: hw_bare(attrs, "bot"),
-    })
-    rest.write_string(text.slice(at, open))
-    at = b.1
+    rest.write_string(text.slice(at, text.length()))
+    rest.to_string()
+  } else {
+    text
   }
-  rest.write_string(text.slice(at, text.length()))
-  let second = rest.to_string()
-  let rest2 = StringBuilder::new()
-  at = 0
-  while true {
-    let open = hw_index_from(second, "<slack user=\"", at)
-    if open < 0 {
-      break
+  let raw_note = if second.contains("<slack user=\"") {
+    let rest2 = StringBuilder::new()
+    let mut at = 0
+    while true {
+      let open = hw_index_from(second, "<slack user=\"", at)
+      if open < 0 {
+        break
+      }
+      let head_end = match hw_tag_end(second, open) {
+        Some(e) => e
+        None => break
+      }
+      let b = match hw_body(second, head_end + 1, "</slack>") {
+        Some(b) => b
+        None => break
+      }
+      let attrs = second.slice(open + 7, head_end)
+      messages.push(Sourced::{
+        user: hw_attr(attrs, "user").unwrap_or(""),
+        name: None,
+        ts: hw_attr(attrs, "ts").unwrap_or(""),
+        text: b.0,
+        thread: None,
+        slack: true,
+        station: false,
+        agent: hw_bare(attrs, "bot"),
+      })
+      rest2.write_string(second.slice(at, open))
+      at = b.1
     }
-    let head_end = match hw_tag_end(second, open) {
-      Some(e) => e
-      None => break
-    }
-    let b = match hw_body(second, head_end + 1, "</slack>") {
-      Some(b) => b
-      None => break
-    }
-    let attrs = second.slice(open + 7, head_end)
-    messages.push(Sourced::{
-      user: hw_attr(attrs, "user").unwrap_or(""),
-      name: None,
-      ts: hw_attr(attrs, "ts").unwrap_or(""),
-      text: b.0,
-      thread: None,
-      slack: true,
-      station: false,
-      agent: hw_bare(attrs, "bot"),
-    })
-    rest2.write_string(second.slice(at, open))
-    at = b.1
+    rest2.write_string(second.slice(at, second.length()))
+    rest2.to_string()
+  } else {
+    second
   }
-  rest2.write_string(second.slice(at, second.length()))
-  let note0 = g_hw_delivered.replace_all(g_hw_workspace_projects.replace_all(g_hw_card_state.replace_all(rest2.to_string(), ""), "$1"), "")
+  let n1 = if raw_note.contains("<card-state") { g_hw_card_state.replace_all(raw_note, "") } else { raw_note }
+  let n2 = if n1.contains("<workspace-projects>") { g_hw_workspace_projects.replace_all(n1, "$1") } else { n1 }
+  let note0 = if n2.contains("[Delivered at ") { g_hw_delivered.replace_all(n2, "") } else { n2 }
+  if !note0.contains(" had messages before you were brought in;") {
+    return (messages, js_trim(note0))
+  }
   let kept : Array[String] = []
   for l in note0.split("\n") {
     if !(l.starts_with("(Thread ") && l.ends_with(")") && l.contains(" had messages before you were brought in;")) {
@@ -723,6 +758,9 @@ let g_hw_task_code : regex::Regex = ts_re("exit code ([0-9]+)\\)?$")
 
 /// `history.ts` `parseTasks`: the task notifications taken out of still.fail's words to the agent, and the words left.
 pub fn parse_tasks(note : String) -> (Array[HistTask], String) {
+  if !note.contains("<task-notification>") {
+    return ([], js_trim(note))
+  }
   let tasks : Array[HistTask] = []
   let rest = StringBuilder::new()
   let mut at = 0
@@ -806,6 +844,9 @@ pub fn clean_thought_text(raw : String) -> String {
   while i < lines.length() && (js_trim(lines[i]).length() == 0 || g_hw_thought_boilerplate.is_match(js_trim(lines[i]))) {
     i += 1
   }
+  if i == 0 && !raw.contains("\r") {
+    return js_trim(raw)
+  }
   let kept : Array[String] = []
   while i < lines.length() {
     kept.push(lines[i])
@@ -830,6 +871,9 @@ fn hw_is_upper_digit(c : Int) -> Bool {
 
 /// `present.ts` `mentions`: Slack's `<@U…>` mentions by name, the names known by Slack id first, else a member's.
 pub fn mentions(text : String, named : Array[(String, String)], members : views::Members) -> String {
+  if !text.contains("<@") {
+    return text
+  }
   let out = StringBuilder::new()
   let mut rest = text
   while true {
@@ -869,6 +913,9 @@ pub fn mentions(text : String, named : Array[(String, String)], members : views:
 
 /// `titles.ts` `withoutMentions`: words without Slack's `<@U…>` mentions.
 pub fn without_mentions(text : String) -> String {
+  if !text.contains("<@") {
+    return text
+  }
   let out = StringBuilder::new()
   let mut rest = text
   while true {

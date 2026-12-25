@@ -16,6 +16,7 @@ test "duplex task: screen DuplexWriter runs suspending write_k in an effect task
   let closed : Array[Bool] = [false]
   let open_ks : Array[(effect::Exit[StationDuplex]) -> Unit] = []
   let streams = StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(_m, _p, _h, _b, _oh, _op, _k) -> Unit { () },
     duplex_k: Some(fn(_m, _p, _h, _more, k) -> Unit { open_ks.push(k) }),
@@ -87,6 +88,7 @@ test "duplex task: suspending screen tap_k runs inside an effect task on open an
   let tap_interrupted : Array[Int] = [0]
   let reads_started : Array[Int] = [0]
   let streams = StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(_m, _p, _h, _b, _oh, _op, _k) -> Unit { () },
     duplex_k: None,
@@ -162,6 +164,7 @@ test "duplex task: farview.send, terminal.input, and preview.socket.send run sus
   let wrote : Array[(String, Bytes)] = []
   let pending : Array[effect::Deferred[Unit]] = []
   let streams = StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(_m, _p, _h, _b, _oh, _op, _k) -> Unit { () },
     duplex_k: Some(fn(_m, path, _h, _more, k) -> Unit { open_ks.push((path, k)) }),

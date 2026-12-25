@@ -11,17 +11,23 @@ import "station_sys"
 fn events_db(dir : String) -> sql_db::Db {
   let st = match station_store::Store::open(dir + "/s.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = st.db
-  ds_must(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('home','chat','c1','claude','cc','/w/h','t1',1,1,NULL),('there','chat','c2','claude','cc','/w/t','t2',1,1,'w2')", []).is_ok(), "seed sessions")
-  ds_must(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT','1','home',1),(2,'chat','CHAT','2','there',1)", []).is_ok(), "seed threads")
-  ds_must(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'home','chat',1),(2,'there','chat',1)", []).is_ok(), "seed thread_sessions")
-  ds_must(db.run("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j1','there','j','true','/w','tj','running',1,'/tmp/j.log')", []).is_ok(), "seed jobs")
+  let _ = db.exec("PRAGMA synchronous = OFF;")
+  ds_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    t.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('home','chat','c1','claude','cc','/w/h','t1',1,1,NULL),('there','chat','c2','claude','cc','/w/t','t2',1,1,'w2');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT','1','home',1),(2,'chat','CHAT','2','there',1);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'home','chat',1),(2,'there','chat',1);" +
+      "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j1','there','j','true','/w','tj','running',1,'/tmp/j.log');",
+    )
+  }).is_ok(), "seed events_db")
   db
 }
 
 fn to(fields : Array[(String, base_codec::Json)]) -> base_codec::Json { base_codec::json_obj(fields) }
 fn sees(k : String, v : base_codec::Json) -> base_codec::Json { to([("sees", to([(k, v)]))]) }
 
-test "what is told reaches a member's stream only within their workspace, as its target says" {
+test "what is told reaches a member's stream only within their workspace, as its target says" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("events")
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)
@@ -36,18 +42,56 @@ test "what is told reaches a member's stream only within their workspace, as its
   debug_assert(ev.reaches(home, "zh", to([("email", base_codec::json_str("ALICE@example.com"))])) && !ev.reaches(home, "zh", to([("email", base_codec::json_str("bob@example.com"))])), "a person's own, by email in any case")
   debug_assert(!ev.reaches(joined, "zh", to([("readOnly", base_codec::json_bool(false))])) && ev.reaches(joined, "zh", to([("readOnly", base_codec::json_bool(true))])), "read-only or not")
   debug_assert(!ev.reaches(home, "zh", to([("managers", base_codec::json_bool(true))])), "managers alone")
-  debug_assert(!ev.reaches(home, "zh", to([("vault", base_codec::json_str("v1"))])) && !ev.reaches(home, "zh", to([("what", base_codec::json_str("x"))])), "what cannot be decided here reaches nobody")
+  debug_assert(!ev.reaches(home, "zh", to([("vault", base_codec::json_str("v1"))])) && !ev.reaches(home, "zh", to([("what", base_codec::json_str("x"))])), "a vault no store here keeps, or a field not known, reaches nobody")
   debug_assert(!ev.reaches(home, "zh", base_codec::json_str("everyone")), "a target that is no object reaches nobody")
   debug_assert(ev.reaches(home, "zh", to([("lang", base_codec::json_str("zh"))])) && !ev.reaches(home, "en", to([("lang", base_codec::json_str("zh"))])), "a language's alone")
   db.close()
 }
 
-test "Node's handed over log goes on here, numbered on, and is handed on with what this station does not make" {
+test "a vault's events reach its members alone, as the store says them now (secrets.ts inVault)" (w : World) {
+  host_shim::set_world(w)
+  let dir = scratch("events-vault")
+  let db = events_db(dir)
+  let ev = open_member_events(dir, db, None)
+  let alice = viewer_of("w1", true, "member")
+  let bob = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "bob", email: "bob@example.com", name: "Bob", role: "member", workspace: "w1", device: "d2", home: true, lock_base: None, lock_proof: None }
+  let other_ws = viewer_of("w2", false, "member")
+  let vault_to = fn(vid : String) -> base_codec::Json { to([("workspace", base_codec::json_str("w1")), ("vault", base_codec::json_str(vid))]) }
+  debug_assert(!ev.in_vault(alice, "v1") && !ev.reaches(alice, "zh", vault_to("v1")), "no vaults table: fails closed")
+  ds_must(db.run("CREATE TABLE IF NOT EXISTS vaults (ws TEXT NOT NULL,id TEXT NOT NULL,seq INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(ws,id))", []).is_ok(), "vaults table")
+  ds_must(db.run("INSERT INTO vaults(ws,id,seq,body) VALUES('w1','v1',1,?1),('w1','gone',1,?2),('w2','v2',1,?3),('w1','bad',1,'not json'),('w1','nomembers',1,'{}')", [
+    base_codec::json_str("{\"id\":\"v1\",\"members\":[\"alice\",\"carol\"]}"),
+    base_codec::json_str("{\"id\":\"gone\",\"members\":[\"alice\"],\"deleted\":true}"),
+    base_codec::json_str("{\"id\":\"v2\",\"members\":[\"alice\"]}"),
+  ]).is_ok(), "seed vaults")
+  ds_must(db.run("INSERT INTO vaults(ws,id,seq,body) VALUES('w1','odd',1,?1),('w1','live',1,?2),('w1','nulled',1,?3)", [
+    base_codec::json_str("{\"id\":\"odd\",\"members\":[\"alice\"],\"deleted\":\"yes\"}"),
+    base_codec::json_str("{\"id\":\"live\",\"members\":[\"alice\"],\"deleted\":false}"),
+    base_codec::json_str("{\"id\":\"nulled\",\"members\":[\"alice\"],\"deleted\":null}"),
+  ]).is_ok(), "seed odd vaults")
+  debug_assert(!ev.reaches(alice, "zh", vault_to("odd")), "a deleted mark not false or null: nobody")
+  debug_assert(ev.reaches(alice, "zh", vault_to("live")) && ev.reaches(alice, "zh", vault_to("nulled")), "deleted false or null: active")
+  debug_assert(ev.reaches(alice, "zh", vault_to("v1")), "an active vault's member")
+  debug_assert(!ev.reaches(bob, "zh", vault_to("v1")), "not a member: nobody")
+  debug_assert(!ev.reaches(alice, "zh", vault_to("gone")), "a deleted vault: nobody")
+  debug_assert(!ev.in_vault(alice, "v2"), "another workspace's vault is not read for this one")
+  debug_assert(!ev.reaches(other_ws, "zh", vault_to("v2")), "a vault's event of w1 never reaches w2, whatever its vault")
+  debug_assert(ev.in_vault(other_ws, "v2"), "w2's own vault, its member")
+  debug_assert(!ev.reaches(alice, "zh", vault_to("missing")), "a vault not kept: nobody")
+  debug_assert(!ev.reaches(alice, "zh", vault_to("bad")) && !ev.reaches(alice, "zh", vault_to("nomembers")), "a body not JSON or with no members: nobody")
+  debug_assert(!ev.reaches(alice, "zh", to([("what", base_codec::json_str("x"))])), "an unknown field still reaches nobody")
+  let e = host_http::Logged::{ n: 1L, to: vault_to("v1"), text: "id: r.1\nevent: vault-request\ndata: {\"id\":\"q1\"}\n\n", at: 0L, of: None }
+  debug_assert(ev.replays(alice, "zh", e) && !ev.replays(bob, "zh", e), "a vault's event is scoped: replayed to its members alone")
+  db.close()
+}
+
+test "Node's handed over log goes on here, numbered on, and is handed on with what this station does not make" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("events-handover")
   let db = events_db(dir)
   debug_assert(station_sys::mkdir_p(dir + "/run"), "run made")
   let now = host_shim::wall_ms()
-  let shared = to([("rowVersion", base_codec::json_int(1)), ("rows", base_codec::json_arr([base_codec::json_arr([base_codec::json_str("1"), base_codec::json_str("{}")])])), ("until", base_codec::json_int64(now + 60000L))])
+  let shared = to([("rowVersion", base_codec::json_int(SHARED_ROW_VERSION)), ("rows", base_codec::json_arr([base_codec::json_arr([base_codec::json_str("1"), base_codec::json_str("{}")])])), ("until", base_codec::json_int64(now + 60000L))])
   let log = to([("run", base_codec::json_str("ab12")), ("seq", base_codec::json_int(3)), ("forgotten", base_codec::json_int(1)), ("events", base_codec::json_arr([to([("n", base_codec::json_int(2)), ("to", to([])), ("text", base_codec::json_str("id: ab12.2\nevent: x\ndata: {}\n\n")), ("at", base_codec::json_int64(now))]), to([("n", base_codec::json_int(3)), ("to", sees("ws", base_codec::json_str("w2"))), ("text", base_codec::json_str("id: ab12.3\nevent: y\ndata: {}\n\n")), ("at", base_codec::json_int64(now))])]))])
   let handed = to([("pid", base_codec::json_int(4242)), ("at", base_codec::json_int64(now)), ("log", log), ("overviews", base_codec::json_arr([])), ("last", base_codec::json_null()), ("shared", shared)])
   debug_assert(station_sys::write_file_atomic(dir + "/run/events.json", base_codec::json_stringify(handed).to_bytes()), "handed")
@@ -73,7 +117,8 @@ test "Node's handed over log goes on here, numbered on, and is handed on with wh
   db.close()
 }
 
-test "the overviews Node had told are handed back as none told, its other words handed on as they came" {
+test "the overviews Node had told are handed back as none told, its other words handed on as they came" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("events-handover-overviews")
   let db = events_db(dir)
   debug_assert(station_sys::mkdir_p(dir + "/run"), "run made")
@@ -96,7 +141,8 @@ test "the overviews Node had told are handed back as none told, its other words 
   db.close()
 }
 
-test "a stream coming back is told again only what was for its workspace; what was told to no workspace only if it says nothing" {
+test "a stream coming back is told again only what was for its workspace; what was told to no workspace only if it says nothing" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("events-replay")
   let db = events_db(dir)
   debug_assert(station_sys::mkdir_p(dir + "/run"), "run made")
@@ -123,7 +169,8 @@ test "a stream coming back is told again only what was for its workspace; what w
 
 fn to2(fields : Array[(String, base_codec::Json)]) -> base_codec::Json { base_codec::json_obj(fields) }
 
-test "R12 P1: terminals SSE event is workspace-scoped and never leaks across workspaces" {
+test "R12 P1: terminals SSE event is workspace-scoped and never leaks across workspaces" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("events-terminals")
   let db = events_db(dir)
   let m = open_member_events(dir, db, None)
@@ -145,7 +192,8 @@ test "R12 P1: terminals SSE event is workspace-scoped and never leaks across wor
   db.close()
 }
 
-test "a member's stream coming back is told its viewer's overview as it is now; a fresh one is not" {
+test "a member's stream coming back is told its viewer's overview as it is now; a fresh one is not" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("events-overview")
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)
@@ -159,7 +207,7 @@ test "a member's stream coming back is told its viewer's overview as it is now; 
   ev.tell("chat-changed", to([("thread", base_codec::json_int(1))]), sees("thread", base_codec::json_int(1)), None)
   let (back, again) = ev.first_told_ready(joined, "zh", Some(at), true, of)
   debug_assert(again && back.contains("event: overview\ndata: {\"of\":\"w2\"}\n\n") && !back.contains("w1"), "coming back: told its own workspace's overview: " + back)
-  debug_assert(ev.told_overviews.get(overview_key(joined, "zh")) == Some("{\"of\":\"w2\"}"), "and taken as told it")
+  debug_assert(ev.told_overviews[overview_key(joined, "zh")].text() == "{\"of\":\"w2\"}", "and taken as told it")
   let (lost, gone_on) = ev.first_told_ready(home, "zh", Some("nope.1"), true, of)
   debug_assert(!gone_on && lost.contains("event: missed"), "from where the log no longer goes: told it missed something")
   db.close()
@@ -171,7 +219,8 @@ test "an overview follows the connection's admitted role when the same device re
   debug_assert(overview_key(member,"en") != overview_key(watcher,"en"),"overview request privileges follow the connection")
 }
 
-test "lock and person SSE events enforce workspace and sub isolation including ?since= replay" {
+test "lock and person SSE events enforce workspace and sub isolation including ?since= replay" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("events-lock-person")
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)
@@ -198,7 +247,8 @@ test "lock and person SSE events enforce workspace and sub isolation including ?
   db.close()
 }
 
-test "ToldTo fails closed on malformed or non-object to_json (never broadcasts)" {
+test "ToldTo fails closed on malformed or non-object to_json (never broadcasts)" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("events-told-to-fail-closed")
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)
@@ -216,14 +266,15 @@ test "ToldTo fails closed on malformed or non-object to_json (never broadcasts)"
   db.close()
 }
 
-test "parity(event-log): MemberEvents idle linger clears EventLog after EVENTS_KEPT_MS with no listeners" {
+test "parity(event-log): MemberEvents idle linger clears EventLog after EVENTS_KEPT_MS with no listeners" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("events-idle-linger")
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)
   let e1 = ev.log.append("thread", "{\"id\":1}", base_codec::json_str("all"), 1000L, None)
   let id1 = ev.log.run + "." + e1.n.to_string()
   ev.listened = 1000L
-  ev.told_overviews.set("dev1", "{\"ok\":true}")
+  ev.set_told_overview("dev1", OverviewDoc::read("{\"ok\":true}"))
   // Before EVENTS_KEPT_MS: delay is remaining ms, tick keeps log intact.
   debug_assert(ev.delay(1000L + 5000L) == host_http::EVENTS_KEPT_MS - 5000L, "delay schedules linger expiry")
   ev.tick(1000L + host_http::EVENTS_KEPT_MS - 1L)
@@ -233,6 +284,7 @@ test "parity(event-log): MemberEvents idle linger clears EventLog after EVENTS_K
   ev.tick(1000L + host_http::EVENTS_KEPT_MS)
   debug_assert(ev.log.seq_of(id1).is_none(), "id1 invalidated after idle linger clear")
   debug_assert(ev.told_overviews.length() == 0, "told_overviews cleared on idle linger")
+  debug_assert(ev.overviews.told_bytes == 0, "their bytes cleared with them")
   debug_assert(ev.delay(1000L + host_http::EVENTS_KEPT_MS + 1000L) == -1L, "no further timer armed once cleared")
   db.close()
 }
@@ -255,7 +307,8 @@ fn pop_shared_job(ev : MemberEvents) -> SharedOfJob {
   panic("expected queued SharedOfJob")
 }
 
-test "shared chat moving between workspaces emits removal to old workspace and addition to new workspace on replay" {
+test "shared chat moving between workspaces emits removal to old workspace and addition to new workspace on replay" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("events-shared-ws-move")
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)
@@ -270,12 +323,12 @@ test "shared chat moving between workspaces emits removal to old workspace and a
   }
   debug_assert(ev.submit_shared_job([], [], true, true), "submit initial baseline")
   let j1 = pop_shared_job(ev)
-  ev.shared_read_done(SharedOfDone::{ seq: j1.seq, is_baseline: true, ok: true, body: row_json("w1") }, fn(_) { None }, fn(_) { () })
+  ev.shared_read_done(SharedOfDone::{ dirty_gen: j1.dirty_gen, seq: j1.seq, is_baseline: true, ok: true, body: row_json("w1") }, fn(_) { None }, fn(_) { () })
   let heard = ev.log.at()
   ev.changed([to([("type", base_codec::json_str("session")), ("key", base_codec::json_str("chat-1"))])])
   ev.flush_shared()
   let j2 = pop_shared_job(ev)
-  ev.shared_read_done(SharedOfDone::{ seq: j2.seq, is_baseline: false, ok: true, body: row_json("w2") }, fn(_) { None }, fn(_) { () })
+  ev.shared_read_done(SharedOfDone::{ dirty_gen: j2.dirty_gen, seq: j2.seq, is_baseline: false, ok: true, body: row_json("w2") }, fn(_) { None }, fn(_) { () })
   let w1_events : Array[String] = []
   let w2_events : Array[String] = []
   for e in ev.log.after(heard) {
@@ -287,7 +340,8 @@ test "shared chat moving between workspaces emits removal to old workspace and a
   db.close()
 }
 
-test "old handover without shared baseline and failed shared update both refuse resume with missed" {
+test "old handover without shared baseline and failed shared update both refuse resume with missed" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("events-shared-missed")
   let db = events_db(dir)
   debug_assert(station_sys::mkdir_p(dir + "/run"), "run dir")
@@ -309,7 +363,7 @@ test "old handover without shared baseline and failed shared update both refuse 
   let ask1 = host_mesh::MemberAsk::new(home, "GET", "/events?since=ef99.1&noping=1", "{}", "", 1L, inbox)
   ev.open(ask1, fn(_) { None })
   let j1 = pop_shared_job(ev)
-  ev.shared_read_done(SharedOfDone::{ seq: j1.seq, is_baseline: true, ok: true, body: "{\"rows\":[],\"scope\":null}" }, fn(_) { None }, fn(_) { () })
+  ev.shared_read_done(SharedOfDone::{ dirty_gen: j1.dirty_gen, seq: j1.seq, is_baseline: true, ok: true, body: "{\"rows\":[],\"scope\":null}" }, fn(_) { None }, fn(_) { () })
   match inbox.input.try_recv() {
     Ok(Some(Streamed(tok, status, hdrs, body, _))) => {
       debug_assert(tok == 1L && status == 200, "stream opened")
@@ -323,14 +377,14 @@ test "old handover without shared baseline and failed shared update both refuse 
   ev.changed([to([("type", base_codec::json_str("session")), ("key", base_codec::json_str("home"))])])
   ev.flush_shared()
   let j2 = pop_shared_job(ev)
-  ev.shared_read_done(SharedOfDone::{ seq: j2.seq, is_baseline: false, ok: false, body: "reader failed" }, fn(_) { None }, fn(_) { () })
+  ev.shared_read_done(SharedOfDone::{ dirty_gen: j2.dirty_gen, seq: j2.seq, is_baseline: false, ok: false, body: "reader failed" }, fn(_) { None }, fn(_) { () })
   debug_assert(ev.shared.told.is_none(), "failed shared update drops baseline")
   // Drain prior More/EOF frames from inbox before opening second stream.
   while match inbox.input.try_recv() { Ok(Some(_)) => true; _ => false } {}
   let ask2 = host_mesh::MemberAsk::new(home, "GET", "/events?since=" + heard + "&noping=1", "{}", "", 2L, inbox)
   ev.open(ask2, fn(_) { None })
   let j3 = pop_shared_job(ev)
-  ev.shared_read_done(SharedOfDone::{ seq: j3.seq, is_baseline: true, ok: true, body: "{\"rows\":[],\"scope\":null}" }, fn(_) { None }, fn(_) { () })
+  ev.shared_read_done(SharedOfDone::{ dirty_gen: j3.dirty_gen, seq: j3.seq, is_baseline: true, ok: true, body: "{\"rows\":[],\"scope\":null}" }, fn(_) { None }, fn(_) { () })
   match inbox.input.try_recv() {
     Ok(Some(Streamed(tok, status, hdrs, body, _))) => {
       debug_assert(tok == 2L && status == 200, "second stream opened")
@@ -341,7 +395,8 @@ test "old handover without shared baseline and failed shared update both refuse 
   db.close()
 }
 
-test "station handover preserves viewer display names so shared chats do not replay" {
+test "station handover preserves viewer display names so shared chats do not replay" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("events-handover-names")
   let db = events_db(dir)
   debug_assert(station_sys::mkdir_p(dir + "/run"), "run dir")
@@ -360,7 +415,7 @@ test "station handover preserves viewer display names so shared chats do not rep
   }
   debug_assert(before.submit_shared_job([], [], true, true), "before baseline")
   let j1 = pop_shared_job(before)
-  before.shared_read_done(SharedOfDone::{ seq: j1.seq, is_baseline: true, ok: true, body: row_for(j1.names) }, fn(_) { None }, fn(_) { () })
+  before.shared_read_done(SharedOfDone::{ dirty_gen: j1.dirty_gen, seq: j1.seq, is_baseline: true, ok: true, body: row_for(j1.names) }, fn(_) { None }, fn(_) { () })
   before.tell("chat-changed", to([("thread", base_codec::json_int(1))]), sees("thread", base_codec::json_int(1)), None)
   let heard = before.log.at()
   before.hand_over()
@@ -371,7 +426,7 @@ test "station handover preserves viewer display names so shared chats do not rep
   after.changed([to([("type", base_codec::json_str("session")), ("key", base_codec::json_str("1"))])])
   after.flush_shared()
   let j2 = pop_shared_job(after)
-  after.shared_read_done(SharedOfDone::{ seq: j2.seq, is_baseline: false, ok: true, body: row_for(j2.names) }, fn(_) { None }, fn(_) { () })
+  after.shared_read_done(SharedOfDone::{ dirty_gen: j2.dirty_gen, seq: j2.seq, is_baseline: false, ok: true, body: row_for(j2.names) }, fn(_) { None }, fn(_) { () })
   let mut replayed_shared = 0
   for e in after.log.after(heard) {
     if e.text.contains("event: chat-shared\n") { replayed_shared += 1 }
@@ -383,7 +438,8 @@ test "station handover preserves viewer display names so shared chats do not rep
   db.close()
 }
 
-test "viewer-scoped marks (read, muted, hidden, pin, dismiss, kept), chat-mark, and monotonic delta ordering" {
+test "viewer-scoped marks (read, muted, hidden, pin, dismiss, kept), chat-mark, and monotonic delta ordering" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("events-viewer-marks")
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)
@@ -437,7 +493,8 @@ test "viewer-scoped marks (read, muted, hidden, pin, dismiss, kept), chat-mark, 
   db.close()
 }
 
-test "open fails closed with 503 when async sharedOf baseline read fails" {
+test "open fails closed with 503 when async sharedOf baseline read fails" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("events-baseline-fail-closed")
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)
@@ -448,7 +505,7 @@ test "open fails closed with 503 when async sharedOf baseline read fails" {
   let ask = host_mesh::MemberAsk::new(home, "GET", "/events?noping=1", "{}", "", 7L, inbox)
   ev.open(ask, fn(_) { None })
   let j1 = pop_shared_job(ev)
-  ev.shared_read_done(SharedOfDone::{ seq: j1.seq, is_baseline: true, ok: false, body: "db unavailable" }, fn(_) { None }, fn(_) { () })
+  ev.shared_read_done(SharedOfDone::{ dirty_gen: j1.dirty_gen, seq: j1.seq, is_baseline: true, ok: false, body: "db unavailable" }, fn(_) { None }, fn(_) { () })
   match inbox.input.try_recv() {
     Ok(Some(Told(tok, status, _, _))) => debug_assert(tok == 7L && status == 503, "failed baseline read returns 503")
     _ => panic("expected 503 Told refusal when sharedOf baseline fails")
@@ -458,7 +515,8 @@ test "open fails closed with 503 when async sharedOf baseline read fails" {
   db.close()
 }
 
-test "idle tick past EVENTS_KEPT_MS resets in-flight shared reading so stale done never wedges subsequent open" {
+test "idle tick past EVENTS_KEPT_MS resets in-flight shared reading so stale done never wedges subsequent open" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("events-idle-reset-reading")
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)
@@ -483,7 +541,7 @@ test "idle tick past EVENTS_KEPT_MS resets in-flight shared reading so stale don
   debug_assert(!ev.shared.reading && ev.shared.told.is_none(), "idle tick resets reading and told when pending_opens is empty")
 
   // Delivering the stale done from j1 must be ignored and leave reading == false.
-  ev.shared_read_done(SharedOfDone::{ seq: j1.seq, is_baseline: true, ok: true, body: "{\"rows\":[],\"scope\":null}" }, fn(_) { None }, fn(_) { () })
+  ev.shared_read_done(SharedOfDone::{ dirty_gen: j1.dirty_gen, seq: j1.seq, is_baseline: true, ok: true, body: "{\"rows\":[],\"scope\":null}" }, fn(_) { None }, fn(_) { () })
   debug_assert(!ev.shared.reading && ev.shared.told.is_none(), "stale done ignored without wedging state")
 
   // Subsequent open must submit a fresh baseline job instead of hanging in pending_opens.
@@ -491,7 +549,7 @@ test "idle tick past EVENTS_KEPT_MS resets in-flight shared reading so stale don
   ev.open(ask2, fn(_) { None })
   let j2 = pop_shared_job(ev)
   debug_assert(j2.seq > j1.seq && ev.shared.reading, "subsequent open submits a fresh baseline SharedOfJob")
-  ev.shared_read_done(SharedOfDone::{ seq: j2.seq, is_baseline: true, ok: true, body: "{\"rows\":[],\"scope\":null}" }, fn(_) { None }, fn(_) { () })
+  ev.shared_read_done(SharedOfDone::{ dirty_gen: j2.dirty_gen, seq: j2.seq, is_baseline: true, ok: true, body: "{\"rows\":[],\"scope\":null}" }, fn(_) { None }, fn(_) { () })
   match inbox.input.try_recv() {
     Ok(Some(Streamed(tok, status, _, _, _))) => debug_assert(tok == 12L && status == 200, "second open streams 200")
     _ => panic("expected Streamed 200 for second open")
@@ -499,7 +557,8 @@ test "idle tick past EVENTS_KEPT_MS resets in-flight shared reading so stale don
   db.close()
 }
 
-test "async WaitPool sharedOf drops idle changes, coalesces off-actor, and drains baseline-race dirty queue" {
+test "async WaitPool sharedOf drops idle changes, coalesces off-actor, and drains baseline-race dirty queue" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("events-async-waitpool")
   let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = st.db
@@ -559,7 +618,8 @@ test "async WaitPool sharedOf drops idle changes, coalesces off-actor, and drain
   db.close()
 }
 
-test "open_local_async prepares shared baseline off-actor and hands over shared in events.json" {
+test "open_local_async prepares shared baseline off-actor and hands over shared in events.json" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("events-local-handover")
   let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = st.db
@@ -598,7 +658,8 @@ test "open_local_async prepares shared baseline off-actor and hands over shared 
   db.close()
 }
 
-test "P1-3: handover with in-flight shared refresh discards resume baseline so reconnecting cursor gets missed instead of silent drop" {
+test "P1-3: handover with in-flight shared refresh discards resume baseline so reconnecting cursor gets missed instead of silent drop" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("events-p1-3-handover-inflight")
   let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = st.db
@@ -651,7 +712,8 @@ test "P1-3: handover with in-flight shared refresh discards resume baseline so r
   db.close()
 }
 
-test "P2-10: unknown workspace or failed thread lookup on delete fails closed with resync instead of broadcasting to home" {
+test "P2-10: unknown workspace or failed thread lookup on delete fails closed with resync instead of broadcasting to home" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("events-p2-10-delete-isolation")
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)
@@ -683,7 +745,8 @@ test "P2-10: unknown workspace or failed thread lookup on delete fails closed wi
   db.close()
 }
 
-test "drain_shared_for_handover drains completed SharedOfJob so hand_over writes updated events.json" {
+test "drain_shared_for_handover drains completed SharedOfJob so hand_over writes updated events.json" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("events-drain-handover")
   let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = st.db
@@ -722,7 +785,8 @@ test "drain_shared_for_handover drains completed SharedOfJob so hand_over writes
   db.close()
 }
 
-test "resumed filtered tail ends its replay with replay-end and no bare cursor; a fresh stream is told the bare cursor" {
+test "resumed filtered tail ends its replay with replay-end and no bare cursor; a fresh stream is told the bare cursor" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("events-filtered-tail")
   let db = events_db(dir)
 
@@ -754,7 +818,8 @@ test "resumed filtered tail ends its replay with replay-end and no bare cursor; 
   db.close()
 }
 
-test "parity(served-programs): MemberEvents automatically coalesces 4 interleaved live event streams into MoreMany/More preserving per-stream order" {
+test "parity(served-programs): MemberEvents automatically coalesces 4 interleaved live event streams into MoreMany/More preserving per-stream order" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("events-auto-coalesce")
   let db = events_db(dir)
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('sess-a','chat','sa','claude','cc','/w/a','ta',1,1,NULL),('sess-b','chat','sb','claude','cc','/w/b','tb',1,1,NULL),('sess-c','chat','sc','claude','cc','/w/c','tc',1,1,NULL)", []).is_ok(), "seed sess-a/b/c")
@@ -768,13 +833,12 @@ test "parity(served-programs): MemberEvents automatically coalesces 4 interleave
       lang: "en",
       noping: true,
       running: false,
-      spare: false,
+      spare: false, rates: false,
       live,
       live_subs: [],
       host: false,
       logs: [],
       logins: Map::new(),
-      overview_patch: false,
       profile_patch: false,
       compat: runtime_compat_from_headers("{}"),
     })
@@ -829,7 +893,8 @@ test "parity(served-programs): MemberEvents automatically coalesces 4 interleave
   db.close()
 }
 
-test "a changed session is told as its summary off the actor while a stream may come back for it, replayed to its workspace on ?since=" {
+test "a changed session is told as its summary off the actor while a stream may come back for it, replayed to its workspace on ?since=" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("events-session-summary")
   let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = st.db
@@ -898,7 +963,8 @@ fn session_changed(key : String) -> Array[base_codec::Json] {
   [to([("type", base_codec::json_str("session")), ("key", base_codec::json_str(key))])]
 }
 
-test "a reset of the shared state cancels the session read out and drops what it brings back" {
+test "a reset of the shared state cancels the session read out and drops what it brings back" (w : World) {
+  host_shim::set_world(w)
   debug_assert(host_native::acquire_shell(scratch("events-session-reset-shell")), "acquire_shell")
   let (ev, pool, box, db, _) = session_events("events-session-reset")
   ev.changed(session_changed("home"))
@@ -914,7 +980,8 @@ test "a reset of the shared state cancels the session read out and drops what it
   db.close()
 }
 
-test "a station handing over with a session read out or waiting writes no events.json to go on from" {
+test "a station handing over with a session read out or waiting writes no events.json to go on from" (w : World) {
+  host_shim::set_world(w)
   debug_assert(host_native::acquire_shell(scratch("events-session-handover-shell")), "acquire_shell")
   let (ev, pool, _, db, dir) = session_events("events-session-handover")
   let file = dir + "/run/events.json"
@@ -928,7 +995,8 @@ test "a station handing over with a session read out or waiting writes no events
   db.close()
 }
 
-test "a session removed while its read is out keeps its session-removed: what the read brings back is dropped" {
+test "a session removed while its read is out keeps its session-removed: what the read brings back is dropped" (w : World) {
+  host_shim::set_world(w)
   debug_assert(host_native::acquire_shell(scratch("events-session-removed-shell")), "acquire_shell")
   let (ev, pool, box, db, _) = session_events("events-session-removed")
   ev.changed(session_changed("home"))
@@ -945,7 +1013,8 @@ test "a session removed while its read is out keeps its session-removed: what th
   db.close()
 }
 
-test "a session read the read lane refuses fails the shared state closed: every stream read afresh, nothing let drift" {
+test "a session read the read lane refuses fails the shared state closed: every stream read afresh, nothing let drift" (w : World) {
+  host_shim::set_world(w)
   debug_assert(host_native::acquire_shell(scratch("events-session-refused-shell")), "acquire_shell")
   let (ev, _, _, db, _) = session_events("events-session-refused")
   // (the read lane stopping: it takes no read)
@@ -958,7 +1027,8 @@ test "a session read the read lane refuses fails the shared state closed: every 
   db.close()
 }
 
-test "a thread change saying its entries is told as `thread` with them; one saying none as `chat-changed`" {
+test "a thread change saying its entries is told as `thread` with them; one saying none as `chat-changed`" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("events-thread-entries")
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)
@@ -971,4 +1041,212 @@ test "a thread change saying its entries is told as `thread` with them; one sayi
   debug_assert(told[0].text.contains("event: thread\ndata: {\"id\":1,\"entries\":[{") && told[0].text.contains("\"text\":\"posted\"") && !told[0].text.contains("chat-changed"), "entries said: `thread` with them: " + told[0].text)
   debug_assert(told[1].text.contains("event: chat-changed\ndata: {\"thread\":1}"), "none said: `chat-changed`: " + told[1].text)
   db.close()
+}
+
+test "member events: the bytes of the overviews told follow each set, overwrite, removal and clear" (w : World) {
+  host_shim::set_world(w)
+  let dir = scratch("events-told-bytes")
+  let db = events_db(dir)
+  let ev = open_member_events(dir, db, None)
+  debug_assert(ev.overviews.told_bytes == 0, "none at first")
+  ev.set_told_overview("a", OverviewDoc::read("12345"))
+  ev.set_told_overview("b", OverviewDoc::read("123"))
+  debug_assert(ev.overviews.told_bytes == 8, "set: " + ev.overviews.told_bytes.to_string())
+  ev.set_told_overview("a", OverviewDoc::read("1234567890"))
+  debug_assert(ev.overviews.told_bytes == 13, "longer over the same key: " + ev.overviews.told_bytes.to_string())
+  ev.set_told_overview("a", OverviewDoc::read("1"))
+  debug_assert(ev.overviews.told_bytes == 4, "shorter over the same key: " + ev.overviews.told_bytes.to_string())
+  ev.set_told_overview("c", OverviewDoc::read("\u{4E2D}\u{1F600}"))
+  debug_assert(ev.overviews.told_bytes == 4 + "\u{4E2D}\u{1F600}".length(), "other scripts counted as the payload's length")
+  ev.remove_told_overview("c")
+  ev.remove_told_overview("none")
+  debug_assert(ev.overviews.told_bytes == 4, "removed, and one never kept takes nothing off")
+  ev.remove_told_overview("a")
+  debug_assert(ev.overviews.told_bytes == 3 && ev.told_overviews.length() == 1, "removed")
+  ev.clear_told_overviews()
+  debug_assert(ev.overviews.told_bytes == 0 && ev.told_overviews.length() == 0, "cleared")
+  db.close()
+}
+
+test "thread events share one workspace read across viewers and unrelated writes" (w : World) {
+  host_shim::set_world(w)
+  let dir = scratch("events-thread-ws")
+  let db = events_db(dir)
+  let ev = open_member_events(dir, db, None)
+  let home = viewer_of("w1", true, "member")
+  let joined = viewer_of("w2", false, "viewer")
+  let target = sees("thread", base_codec::json_int(2))
+  let ran = w15c_ran(db, fn() {
+    for i in 0..<50 {
+      debug_assert(ev.reaches(joined, "zh", target), "joined")
+      debug_assert(!ev.reaches(home, "zh", target), "home")
+      ds_must(db.run("INSERT INTO entries(thread,n,kind,author_kind,author,at) VALUES(2,?1,'message','person','a',1)", [base_codec::json_int(i + 1)]).is_ok(), "entry")
+      ds_must(db.run("INSERT INTO turns(id,session_key,kind,started_at) VALUES(?1,'there','chat',1)", [base_codec::json_str(i.to_string())]).is_ok(), "turn")
+      ds_must(db.run("UPDATE jobs SET started_at=?1 WHERE id='j1'", [base_codec::json_int(i)]).is_ok(), "job")
+    }
+  })
+  debug_assert(w15c_calls(ran, "FROM thread_sessions t JOIN sessions") == 1, "one join" + w15c_list(ran))
+  ev.changed([to([("type", base_codec::json_str("thread")), ("id", base_codec::json_int(2))])])
+  debug_assert(w15c_ran(db, fn() { debug_assert(ev.reaches(joined, "zh", target), "still joined") }).length() == 0, "ordinary messages keep the cache")
+  db.close()
+}
+
+test "member event joins follow local and committed peer writes and explicit invalidation" (w : World) {
+  host_shim::set_world(w)
+  let dir = scratch("events-join-ws")
+  let db = events_db(dir)
+  let ev = open_member_events(dir, db, None)
+  let home = viewer_of("w1", true, "member")
+  let joined = viewer_of("w2", false, "viewer")
+  let thread = sees("thread", base_codec::json_int(2))
+  let job = sees("job", base_codec::json_str("j1"))
+  let check = fn(target : base_codec::Json, w1 : Bool, w2 : Bool) -> Unit {
+    debug_assert(ev.reaches(home, "zh", target) == w1 && ev.reaches(joined, "zh", target) == w2, "visibility " + base_codec::json_stringify(target))
+  }
+  check(thread, false, true)
+  check(job, false, true)
+  let tg = sql_db::thread_ws_write_gen()
+  let jg = sql_db::job_ws_write_gen()
+  let attach = fn() -> sql_db::Db { match sql_db::Db::attach(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) } }
+  let reader = attach()
+  ds_must(reader.first("SELECT ws FROM sessions", []).is_ok(), "read")
+  reader.close()
+  debug_assert(tg == sql_db::thread_ws_write_gen() && jg == sql_db::job_ws_write_gen(), "attach and close publish nothing")
+  ds_must(db.run("UPDATE sessions SET ws='w1' WHERE key='there'", []).is_ok(), "move")
+  check(thread, true, false)
+  check(job, true, false)
+  let writer = attach()
+  let before = sql_db::thread_ws_write_gen()
+  let moved = writer.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run("UPDATE sessions SET ws='w2' WHERE key='there'", [])?
+    debug_assert(before == sql_db::thread_ws_write_gen(), "not yet committed")
+    Ok(())
+  })
+  ds_must(moved.is_ok(), "peer commit")
+  check(thread, false, true)
+  check(job, false, true)
+  ds_must(writer.run("DELETE FROM thread_sessions WHERE thread=2", []).is_ok(), "unbind")
+  check(thread, true, false)
+  ds_must(writer.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(2,'there','chat',1)", []).is_ok(), "bind")
+  check(thread, false, true)
+  ds_must(writer.run("UPDATE jobs SET session_key='home' WHERE id='j1'", []).is_ok(), "move job")
+  check(job, true, false)
+  ds_must(writer.run("DELETE FROM jobs WHERE id='j1'", []).is_ok(), "delete job")
+  check(job, false, false)
+  writer.close()
+  let refill = fn() -> Unit {
+    let ran = w15c_ran(db, fn() { check(thread, false, true); check(job, false, false) })
+    debug_assert(w15c_total(ran) == 2, "both targets read once" + w15c_list(ran))
+  }
+  ev.invalidate_session_ws("there")
+  refill()
+  ev.invalidate_all_session_ws()
+  refill()
+  ev.changed([to([("type", base_codec::json_str("threadRemoved")), ("id", base_codec::json_int(2))])])
+  refill()
+  ds_must(db.exec("DROP TABLE thread_sessions; DROP TABLE jobs").is_ok(), "remove tables")
+  check(thread, false, false)
+  check(job, false, false)
+  debug_assert(ev.samples.thread_ws.length() == 0 && ev.samples.job_ws.length() == 0, "errors leave both caches empty")
+  db.close()
+}
+
+test "member event joins keep across the busiest writes to sessions, threads and jobs, not across a column they read" (w : World) {
+  host_shim::set_world(w)
+  let dir = scratch("events-join-columns")
+  let db = events_db(dir)
+  let ev = open_member_events(dir, db, None)
+  let home = viewer_of("w1", true, "member")
+  let joined = viewer_of("w2", false, "viewer")
+  let thread = sees("thread", base_codec::json_int(2))
+  let job = sees("job", base_codec::json_str("j1"))
+  let check = fn(target : base_codec::Json, w1 : Bool, w2 : Bool) -> Unit {
+    debug_assert(ev.reaches(home, "zh", target) == w1 && ev.reaches(joined, "zh", target) == w2, "visibility " + base_codec::json_stringify(target))
+  }
+  let ran = w15c_ran(db, fn() {
+    for i in 0..<50 {
+      check(thread, false, true)
+      check(job, false, true)
+      let n = base_codec::json_int(i)
+      ds_must(db.run("UPDATE sessions SET last_active_at=?1, running=1, context=?1, context_before=?1 WHERE key='there'", [n]).is_ok(), "session")
+      ds_must(db.run("UPDATE sessions SET runtime_session_id='r', shown_at=?1, profile='cc', effort='high', title='t' WHERE key='home'", [n]).is_ok(), "session")
+      ds_must(db.run("UPDATE jobs SET state='exited', exit_code=0, ended_at=?1, pgid=NULL WHERE id='j1'", [n]).is_ok(), "job")
+      ds_must(db.run("UPDATE threads SET project='p', tags='[]', archived_at=NULL WHERE id=2", []).is_ok(), "thread")
+    }
+  })
+  debug_assert(w15c_calls(ran, "FROM thread_sessions t JOIN sessions") == 1, "one thread join" + w15c_list(ran))
+  debug_assert(w15c_calls(ran, "FROM jobs j JOIN sessions") == 1, "one job join" + w15c_list(ran))
+  ds_must(db.run("UPDATE sessions SET ws='w1', last_active_at=99 WHERE key='there'", []).is_ok(), "move")
+  check(thread, true, false)
+  check(job, true, false)
+  ds_must(db.run("UPDATE jobs SET session_key='home', state='running' WHERE id='j1'", []).is_ok(), "move job")
+  check(job, true, false)
+  ds_must(db.run("UPDATE sessions SET ws='w2' WHERE key='home'", []).is_ok(), "move home")
+  check(job, false, true)
+  check(thread, true, false)
+  db.close()
+}
+
+test "shared slim live and replay keep the log full" (w : World) {
+  station_sys::set_world(w)
+  let ev = lr_events("shared-slim")
+  let inbox = host_mesh::PlaneInbox::new()
+  let open_stream = fn(token : Int64, query : String) -> String {
+    let ask = host_mesh::MemberAsk::new(viewer_of("w2", true, "member"), "GET", "/events?noping=1" + query, "{\"Stillfail-Shared-Slim\":\"1\"}", "", token, inbox)
+    ds_must(ev.open_ready(ask, true, fn(_) { None }), "stream")
+    match inbox.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::Streamed(_, 200, _, body, _))) => body
+      _ => panic("stream response")
+    }
+  }
+  let _ = open_stream(1L, "")
+  ev.tell("muted", to([]), to([]), None)
+  let _ = inbox.input.try_recv()
+  let at = ev.log.at()
+  let row = to([("id", base_codec::json_str("p")), ("opened", base_codec::json_arr([to([])]))])
+  ev.tell("chat-shared", row, sees("ws", base_codec::json_str("w2")), None)
+  let live = match inbox.input.try_recv() {
+    Ok(Some(host_mesh::PlaneMessage::More(_, text, _))) => text
+    _ => panic("live frame")
+  }
+  let replay = open_stream(2L, "&since=" + at)
+  ds_must(ev.log.after(at)[0].text.contains(base_codec::json_stringify(row)), "full log")
+  ds_must(live.contains("\"openedCounts\":[1,0,0]") && live.contains("\"openedDigest\""), "projected live: " + live)
+  ds_must(replay.contains(live), "same event and id on replay: " + replay)
+}
+
+test "link_rooms tells the person whose AI it is that the rooms are to be read again, and no other member" (w : World) {
+  let s = lk_station(w, "events")
+  let ev = open_member_events(s.dir, s.db, None)
+  s.owner.told = Some(fn(rows : Array[base_codec::Json]) -> Unit { ev.changed(rows) })
+  let of = fn(ws : String, sub : String, email : String) -> host_mesh::Viewer { host_mesh::Viewer::{ ..viewer_of(ws, ws == "w1", "member"), sub, email } }
+  let lin = of("w1", "u-lin", "lin@example.com")
+  let su = of("w1", "u-su", "su@example.com")
+  let none = fn(_ : host_mesh::Viewer) -> Option[String] { None }
+  // What each hears coming back after `act`, as a stream that stayed does.
+  let heard = fn(act : () -> Unit) -> String {
+    let at = ev.log.at()
+    act()
+    let mut out = ""
+    for v in [(lin, "lin "), (su, "su "), (of("w1", "u-new", ""), "new "), (of("w2", "u-lin", "lin@example.com"), "elsewhere ")] {
+      let (back, on) = ev.first_told_ready(v.0, "zh", Some(at), true, none)
+      debug_assert(on, "resumed")
+      if back.contains("link_rooms") { debug_assert(back.contains("\nevent: link_rooms\ndata: {}\n\n"), "it says nothing more: " + back); out = out + v.1 }
+    }
+    out
+  }
+  debug_assert(heard(fn() -> Unit { let _ = s.prepare(w, lk_body("req-000001", "guest")) }) == "lin ", "made")
+  let room = s.room("req-000001")
+  debug_assert(heard(fn() -> Unit { let _ = s.hear(room, host_link::RoomWord::Stands(host_link::Standing::Connected)) }) == "lin ", "how it stands")
+  let said = "{\"waiting\":[\"旧行留不留\"],\"done\":[],\"open\":[]}"
+  debug_assert(heard(fn() -> Unit { let _ = s.hear(room, host_link::RoomWord::Status(host_link::RoomStatus::{ said, at: 5L, up_to: 7L })) }) == "lin ", "a status")
+  // (what they read then)
+  let (mine, other) = (link_list(s.db, s.owner, lin).body, link_list(s.db, s.owner, su).body)
+  debug_assert(mine.contains("旧行留不留"), mine)
+  debug_assert(other.contains(room.session) && !other.contains("status") && !other.contains("旧行"), other)
+  debug_assert(heard(fn() -> Unit { link_dropped(s.owner, room.session, LK_NOW) }) == "lin ", "gone")
+  // A member with no email is known by their sub.
+  let row = base_codec::json_obj([("type", base_codec::json_str("linkRooms")), ("ws", base_codec::json_str("w1")), ("person", base_codec::json_str("u-new"))])
+  debug_assert(heard(fn() -> Unit { ev.changed([row]) }) == "new ", "by their sub")
+  s.over(w)
 }

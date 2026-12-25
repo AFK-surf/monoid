@@ -2,6 +2,7 @@ import "base_codec"
 import "host_http"
 import "host_mesh"
 import "sql_db"
+import "sqlite_ffi"
 
 // What a shared profile's host knows of its account, its check and allowance, between the stations sharing it
 // (share/index.ts `status`, `statusUpdated`, `share.status`): a borrower asks its host as a person asks or as its copy
@@ -29,20 +30,20 @@ pub fn ShareSeen::shown(self : ShareSeen, peer : String, ws : Option[String]) ->
 
 // (kept as text, each station's workspaces one a line, this station's own id under ""; a copy taken each time)
 pub fn ShareHandle::seen(self : ShareHandle) -> ShareSeen {
-  let kept = self.seen.lock()
   let of : Map[String,Array[String]] = Map::new()
-  for k in kept.keys() { if k != "" { of.set(k,kept[k].split("\n")) } }
-  let out = ShareSeen::{station:kept.get("").unwrap_or(""),of:of}
-  self.seen.unlock()
-  out
+  let station = self.seen.with_lock(fn(kept) {
+    for k in kept.keys() { if k != "" { of.set(k,kept[k].split("\n")) } }
+    kept.get("").unwrap_or("")
+  })
+  ShareSeen::{station,of}
 }
 
 fn Sharing::keep_seen(self : Sharing) -> Unit {
-  let kept = self.seen.lock()
-  kept.clear()
-  kept.set("",self.rosters.station)
-  for k in self.rosters.of.keys() { if k != "" { kept.set(k,self.rosters.of[k].join("\n")) } }
-  self.seen.unlock()
+  self.seen.with_lock(fn(kept) {
+    kept.clear()
+    kept.set("",self.rosters.station)
+    for k in self.rosters.of.keys() { if k != "" { kept.set(k,self.rosters.of[k].join("\n")) } }
+  })
 }
 
 // Async events emitted by the Sharing actor to the sessions actor (`host_sessions`),
@@ -53,25 +54,35 @@ pub enum ShareEvent {
   BorrowUnavailable(String, Bool)
   // Previously unreachable host answered a share RPC again (`note_host_reachability_seq`): host station id.
   HostRecovered(String)
-  // Incoming peer `share.status` for a hosted profile: (profile_id, recheck, restricted_reason, peer_request).
-  HostStatusAsk(String, Bool, String, host_mesh::PeerRequest)
+  // Incoming peer `share.status` for a hosted profile: (profile_id, recheck, restricted_reason, verify_restricted, peer_request).
+  HostStatusAsk(String, Bool, String, Bool, host_mesh::PeerRequest)
+  // A borrower's person asks for the Gemini Team account of hosted profile (id) to be tried now (share_team_limits.pion).
+  TeamTryAsk(String, host_mesh::PeerRequest)
   // Pool configs put since the last, in the order they were taken (share_pool_login.pion `PoolConfigOp`).
   PoolConfigured(Array[PoolConfigOp])
+  // Profiles of config.json made or changed here with no placement to say so (an account handed over): shown again.
+  ProfilesChanged
+  // Local pool profile added by an incoming `share.poolTake` move (`share_pool_move.pion`).
+  PoolProfileAdded(String)
+  // Local pool profile removed after an outgoing `share.poolTake` move completed (`share_pool_move.pion`).
+  PoolProfileRemoved(String)
 }
 
 pub fn ShareHandle::is_host_unreachable(self : ShareHandle, host : String) -> Bool {
   if host == "" { return false }
-  let view = self.slots_view.lock()
-  let down = view.get("unreachable:" + host) == Some("1")
-  self.slots_view.unlock()
+  let down = self.slots_view.with_lock(fn(view) {
+    let down = view.get("unreachable:" + host) == Some("1")
+    down
+  })
   down
 }
 
 fn Sharing::is_host_unreachable_now(self : Sharing, host : String) -> Bool {
   if host == "" { return false }
-  let view = self.slots_view.lock()
-  let down = view.get("unreachable:" + host) == Some("1")
-  self.slots_view.unlock()
+  let down = self.slots_view.with_lock(fn(view) {
+    let down = view.get("unreachable:" + host) == Some("1")
+    down
+  })
   down
 }
 
@@ -80,18 +91,22 @@ let SHARE_STATUS_ASK_CAP : Int = 64
 pub struct ShareEventState {
   borrow_unavailable : Map[String, Bool]
   host_recovered : Map[String, Bool]
-  status_asks : Array[(String, Bool, String, host_mesh::PeerRequest)]
-  // The account pool's sign-ins (share_pool_login.pion): whether this station is a pool now, each config's `login`
-  // handed on, and the sign-in as the sessions actor says it, with when it ended (-1: under way).
+  mut profiles_changed : Bool
+  status_asks : Array[(String, Bool, String, Bool, host_mesh::PeerRequest)]
+  team_asks : Array[(String, host_mesh::PeerRequest)]
+  // The account pool's sign-ins (share_pool_login.pion): whether this station is a pool now, each config's `login` /
+  // `logins` + `profile_ops` handed on, and the sign-ins as the sessions actor says them (each with ended_at, -1 while under way).
   mut pool_is : Bool
   mut pool_left_gen : Int64
   pool_ops : Array[PoolConfigOp]
-  mut pool_said : String
-  mut pool_said_ended : Int64
+  mut pool_said_entries : Array[(String, Int64)]
+  pool_applied_ops : Array[String]
+  pool_profiles_added : Map[String, Bool]
+  pool_profiles_removed : Map[String, Bool]
 }
 
 // Non-blocking coalescing queue from Sharing actor to sessions actor (prevents bidirectional channel deadlock).
-// `BorrowUnavailable` and `HostRecovered` coalesce in sets and are never dropped; `HostStatusAsk` is bounded
+// `BorrowUnavailable`, `HostRecovered` and `ProfilesChanged` coalesce in sets and are never dropped; `HostStatusAsk` is bounded
 // by `SHARE_STATUS_ASK_CAP` and fails open to cached `status_answer` when full.
 pub struct ShareEventQueue {
   inner : Mutex[ShareEventState]
@@ -102,29 +117,51 @@ pub fn ShareEventQueue::new() -> ShareEventQueue {
     inner: Mutex::new(ShareEventState::{
       borrow_unavailable: Map::new(),
       host_recovered: Map::new(),
+      profiles_changed: false,
       status_asks: [],
+      team_asks: [],
       pool_is: false,
       pool_left_gen: 0L,
       pool_ops: [],
-      pool_said: "",
-      pool_said_ended: -1L,
+      pool_said_entries: [],
+      pool_applied_ops: [],
+      pool_profiles_added: Map::new(),
+      pool_profiles_removed: Map::new(),
     }),
   }
 }
 
+pub fn ShareEventQueue::push_pool_profile_added(self : ShareEventQueue, id : String) -> Unit {
+  if id == "" { return }
+  self.inner.with_lock(fn(st) {
+    let _ = st.pool_profiles_removed.remove(id)
+    st.pool_profiles_added.set(id, true)
+  })
+}
+
+pub fn ShareEventQueue::push_pool_profile_removed(self : ShareEventQueue, id : String) -> Unit {
+  if id == "" { return }
+  self.inner.with_lock(fn(st) {
+    let _ = st.pool_profiles_added.remove(id)
+    st.pool_profiles_removed.set(id, true)
+  })
+}
+
 pub fn ShareEventQueue::push_borrow_unavailable(self : ShareEventQueue, id : String, not_renewed~ : Bool = false) -> Unit {
   if id == "" { return }
-  let st = self.inner.lock()
-  st.borrow_unavailable.set(id, not_renewed)
-  self.inner.unlock()
+  self.inner.with_lock(fn(st) {
+    st.borrow_unavailable.set(id, not_renewed)
+  })
 }
 
 pub fn ShareEventQueue::push_host_recovered(self : ShareEventQueue, host : String) -> Unit {
   if host == "" { return }
-  let st = self.inner.lock()
-  st.host_recovered.set(host, true)
-  self.inner.unlock()
+  self.inner.with_lock(fn(st) {
+    st.host_recovered.set(host, true)
+  })
 }
+
+pub fn ShareEventQueue::push_profiles_changed(self : ShareEventQueue) -> Unit { self.inner.with_lock(fn(st) { st.profiles_changed = true }) }
 
 pub fn ShareEventQueue::try_push_status_ask(
   self : ShareEventQueue,
@@ -132,36 +169,44 @@ pub fn ShareEventQueue::try_push_status_ask(
   recheck : Bool,
   restricted : String,
   req : host_mesh::PeerRequest,
+  verify_restricted~ : Bool = false,
 ) -> Bool {
-  let st = self.inner.lock()
-  if st.status_asks.length() >= SHARE_STATUS_ASK_CAP {
-    self.inner.unlock()
-    return false
-  }
-  st.status_asks.push((pid, recheck, restricted, req))
-  self.inner.unlock()
-  true
+  self.inner.with_lock(fn(st) {
+    if st.status_asks.length() >= SHARE_STATUS_ASK_CAP {
+      false
+    } else {
+      st.status_asks.push((pid, recheck, restricted, verify_restricted, req))
+      true
+    }
+  })
 }
 
 pub fn ShareEventQueue::drain(self : ShareEventQueue) -> Array[ShareEvent] {
   let out : Array[ShareEvent] = []
-  let st = self.inner.lock()
-  for id in st.borrow_unavailable.keys() { out.push(ShareEvent::BorrowUnavailable(id, st.borrow_unavailable.get(id).unwrap_or(false))) }
-  st.borrow_unavailable.clear()
-  for h in st.host_recovered.keys() { out.push(ShareEvent::HostRecovered(h)) }
-  st.host_recovered.clear()
-  for item in st.status_asks {
-    let (pid, recheck, restricted, req) = item
-    out.push(ShareEvent::HostStatusAsk(pid, recheck, restricted, req))
-  }
-  st.status_asks.clear()
-  if st.pool_ops.length() > 0 {
-    let ops : Array[PoolConfigOp] = []
-    for o in st.pool_ops { ops.push(o) }
-    out.push(ShareEvent::PoolConfigured(ops))
-    st.pool_ops.clear()
-  }
-  self.inner.unlock()
+  self.inner.with_lock(fn(st) {
+    for id in st.borrow_unavailable.keys() { out.push(ShareEvent::BorrowUnavailable(id, st.borrow_unavailable.get(id).unwrap_or(false))) }
+    st.borrow_unavailable.clear()
+    for h in st.host_recovered.keys() { out.push(ShareEvent::HostRecovered(h)) }
+    st.host_recovered.clear()
+    if st.profiles_changed { st.profiles_changed = false; out.push(ShareEvent::ProfilesChanged) }
+    for item in st.status_asks {
+      let (pid, recheck, restricted, verify_restricted, req) = item
+      out.push(ShareEvent::HostStatusAsk(pid, recheck, restricted, verify_restricted, req))
+    }
+    st.status_asks.clear()
+    for item in st.team_asks { out.push(ShareEvent::TeamTryAsk(item.0, item.1)) }
+    st.team_asks.clear()
+    if st.pool_ops.length() > 0 {
+      let ops : Array[PoolConfigOp] = []
+      for o in st.pool_ops { ops.push(o) }
+      out.push(ShareEvent::PoolConfigured(ops))
+      st.pool_ops.clear()
+    }
+    for id in st.pool_profiles_added.keys() { out.push(ShareEvent::PoolProfileAdded(id)) }
+    st.pool_profiles_added.clear()
+    for id in st.pool_profiles_removed.keys() { out.push(ShareEvent::PoolProfileRemoved(id)) }
+    st.pool_profiles_removed.clear()
+  })
   out
 }
 
@@ -169,6 +214,16 @@ fn Sharing::emit_borrow_unavailable(self : Sharing, id : String, not_renewed~ : 
   match self.lending.events {
     Some(q) => {
       q.push_borrow_unavailable(id, not_renewed=not_renewed)
+      self.wake_sessions()
+    }
+    None => ()
+  }
+}
+
+fn Sharing::emit_profiles_changed(self : Sharing) -> Unit {
+  match self.lending.events {
+    Some(q) => {
+      q.push_profiles_changed()
       self.wake_sessions()
     }
     None => ()
@@ -203,6 +258,34 @@ fn Sharing::note_host_reachability_seq(self : Sharing, host : String, down : Boo
   self.view_set("unreachable:" + host, Some("1"))
 }
 
+fn Sharing::note_host_reply_seq(
+  self : Sharing,
+  host : String,
+  result : Result[host_mesh::PeerAnswer, String],
+  unreached : Bool,
+  refused : Bool,
+  started_seq : Int64,
+  already_reached~ : Bool = false,
+) -> Bool {
+  if host == "" { return false }
+  if result.is_ok() || refused {
+    if !already_reached && direct_peer_replied(result, refused) {
+      self.note_host_reachability_seq(host, false, started_seq)
+    }
+    return false
+  }
+  if unreached {
+    match result {
+      Err(e) if host_mesh::is_local_unsent_peer_error(e) => return true
+      _ => ()
+    }
+    let stale = started_seq < self.slots.host_last_reached.get(host).unwrap_or(0L)
+    if !stale { self.note_host_reachability_seq(host, true, started_seq) }
+    return stale
+  }
+  false
+}
+
 // Copy `profile`'s check and allowance asked of its host (`share.status`): its answer's JSON text, told to `reply`.
 fn Sharing::status_asked(self : Sharing, w : Option[World], profile : String, reply : Channel[Result[String,String]], recheck~ : Bool = false, restricted~ : String = "") -> Unit {
   let p = match profile_by_id_disk(self.data,profile) { Some(p) if borrowed_profile(p) => p; _ => { let _ = reply.send(Err("not a borrowed profile " + profile)); return } }
@@ -225,10 +308,10 @@ fn Sharing::status_asked(self : Sharing, w : Option[World], profile : String, re
   }
 }
 
-fn Sharing::serve_status(self : Sharing, p : base_codec::Json, req : host_mesh::PeerRequest, recheck : Bool, restricted : String) -> Unit {
+fn Sharing::serve_status(self : Sharing, p : base_codec::Json, req : host_mesh::PeerRequest, recheck : Bool, restricted : String, verify_restricted~ : Bool = false) -> Unit {
   match self.lending.events {
     Some(q) => {
-      if q.try_push_status_ask(jstr(p,"id"),recheck,restricted,req) {
+      if q.try_push_status_ask(jstr(p,"id"),recheck,restricted,req,verify_restricted=verify_restricted) {
         self.wake_sessions()
         return
       }
@@ -238,6 +321,58 @@ fn Sharing::serve_status(self : Sharing, p : base_codec::Json, req : host_mesh::
   answer_json(req,self.status_answer(p,recheck=recheck))
 }
 
+// Lazy read-only handle to `<data>/stillfail.db` owned exclusively by the single `Sharing` actor thread.
+struct StatusDb {
+  path : String
+  fid : Option[String]
+  db : sql_db::Db
+}
+
+fn Sharing::close_status_db(self : Sharing) -> Unit {
+  match self.status_db {
+    Some(s) => s.db.close()
+    None => ()
+  }
+  self.status_db = None
+}
+
+fn Sharing::status_conn(self : Sharing) -> Option[sql_db::Db] {
+  if self.data == "" {
+    self.close_status_db()
+    return None
+  }
+  let path = self.data + "/stillfail.db"
+  let pre_fid = sqlite_ffi::file_id(path)
+  match self.status_db {
+    Some(cur) => {
+      let same_fid = match (cur.fid, pre_fid) {
+        (Some(a), Some(b)) => a == b
+        _ => false
+      }
+      if cur.path == path && !cur.db.is_closed() && cur.db.autocommit() && !cur.db.preempted() && same_fid {
+        return Some(cur.db)
+      }
+      self.close_status_db()
+    }
+    None => ()
+  }
+  let db = match sql_db::Db::attach(path, wait_ms=2000) {
+    Ok(d) => d
+    Err(_) => return None
+  }
+  if db.set_query_only(true).is_err() {
+    db.close()
+    return None
+  }
+  let post_fid = sqlite_ffi::file_id(path)
+  let fid = match (pre_fid, post_fid) {
+    (Some(a), Some(b)) if a == b => Some(a)
+    _ => None
+  }
+  self.status_db = Some(StatusDb::{ path, fid, db })
+  Some(db)
+}
+
 // `share.status` of profile `p`, this station's own: its check and allowance as kept now (null where none is).
 // Safe fail-open approximation for `recheck: true`: the share actor answers from cached `profile_status` and
 // stamps `quotaUnanswered: true` when `state == "ok"` instead of triggering a live upstream OAuth/quota probe
@@ -245,9 +380,8 @@ fn Sharing::serve_status(self : Sharing, p : base_codec::Json, req : host_mesh::
 // host `CheckAny` wiring can replace this approximation later).
 fn Sharing::status_answer(self : Sharing, p : base_codec::Json, recheck~ : Bool = false) -> base_codec::Json {
   let none = base_codec::json_obj([("check",base_codec::json_null()),("quota",base_codec::json_null())])
-  let db = match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=2000) { Ok(d) => d; Err(_) => return none }
+  let db = match self.status_conn() { Some(d) => d; None => return none }
   let row = db.first("SELECT check_json,quota_json FROM profile_status WHERE profile=?1",[base_codec::json_str(jstr(p,"id"))])
-  db.close()
   let parsed = fn(r : Map[String,base_codec::Json], k : String) -> base_codec::Json {
     match r.get(k) { Some(Str(t)) => match base_codec::json_parse(t) { Ok(j) => j; Err(_) => base_codec::json_null() }; _ => base_codec::json_null() }
   }
@@ -261,36 +395,76 @@ fn Sharing::status_answer(self : Sharing, p : base_codec::Json, recheck~ : Bool 
       }
       base_codec::json_obj(fields)
     }
-    _ => none
+    Ok(None) => none
+    Err(_) => {
+      self.close_status_db()
+      none
+    }
   }
+}
+
+fn Sharing::hosted_models_hashes(self : Sharing, profile_ids : Array[String]) -> Map[String, String] {
+  let hashes : Map[String, String] = Map::new()
+  if profile_ids.length() == 0 { return hashes }
+  let db = match self.status_conn() { Some(d) => d; None => return hashes }
+  let params : Array[String] = []
+  let args : Array[base_codec::Json] = []
+  for id in profile_ids {
+    args.push(base_codec::json_str(id))
+    params.push("?" + args.length().to_string())
+  }
+  let rows = db.all("SELECT profile, check_json FROM profile_status WHERE profile IN (" + params.join(",") + ")", args)
+  let records = match rows {
+    Ok(rs) => rs
+    Err(_) => {
+      self.close_status_db()
+      return hashes
+    }
+  }
+  for row in records {
+    if row.get("profile") is Some(Str(id)) && row.get("check_json") is Some(Str(raw)) && base_codec::json_parse(raw) is Ok(check) {
+      let hash = check_models_hash(check)
+      if hash != "" { hashes.set(id, hash) }
+    }
+  }
+  hashes
 }
 
 // Profile `profile` (this station's own) changed so that its copies are to ask its host again: its share's version
 // raised and its borrowers told (index.ts `statusUpdated`, `loginUpdated`).
 fn Sharing::status_updated(self : Sharing, w : Option[World], profile : String) -> Unit {
+  let _ = self.lending.keep_refused.remove(profile)
   let p = match profile_by_id_disk(self.data,profile) { Some(p) => p; None => return }
-  let id = jstr(jget(p,"share"),"id")
-  if id == "" || borrowed_profile(p) { return }
+  let id = self.share_id_of(p)
+  if id == "" { return }
   match self.state.hosted.get(id) {
     Some(h) => {
       let v = match version_of(h) { Num(n,_) => n; _ => 0.0 }
       base_codec::json_obj_set(h,"version",base_codec::json_int((v + 1.0).to_int()))
+      if self.hosted_models_hashes([profile]).get(profile) is Some(hash) {
+        base_codec::json_obj_set(h, "modelsHash", base_codec::json_str(hash))
+      }
       match self.state.save(w,self.data) { Err(e) => sh_log(w,"share: " + e); Ok(_) => () }
-      self.pass(w)
     }
     None => ()
   }
-}
-
-// A copy placed anew from its host: the sessions actor asks the host what it knows of the account again.
-fn Sharing::copy_placed(self : Sharing, w : Option[World], share : String) -> Unit {
-  let id = match profile_by_share(w,self.data,share,true) { Some(p) => jstr(p,"id"); None => return }
-  match (self.statuses,self.sessions) {
-    (Some(queue),Some((_,_,wake))) => { if queue.send(id) && wake != 0L { sth_push_sys(wake,ptr_null(),0L) } }
-    _ => ()
-  }
+  self.pass(w)
 }
 
 fn status_told(reply : Channel[Result[String,String]], result : Result[host_mesh::PeerAnswer,String]) -> Unit {
   let _ = reply.send(match result { Ok(a) => Ok(base_codec::json_stringify(a.json())); Err(e) => Err(e) })
+}
+
+// A request can take the snapshot between the config rename and the wake. While the write is
+// pending, only a new copy that is already visible on disk proves the rename succeeded.
+pub struct PlacedStatus {
+  pub id : String
+  pub status : String
+  pub fresh : Bool
+  pub quota_reset : Bool
+  pub written : AtomicInt
+}
+
+pub fn PlacedStatus::ready(id : String, status : String, quota_reset~ : Bool = false) -> PlacedStatus {
+  PlacedStatus::{ id, status, fresh: false, quota_reset, written: AtomicInt::new(1) }
 }

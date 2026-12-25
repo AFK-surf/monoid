@@ -12,17 +12,27 @@ import "station_sys"
 // alone, sent signed (cloud/signed.ts `signedPost`) off the sessions actor's thread. The team's replies are never read here.
 
 // What a report is about, as still.fail cloud takes it (cloud/src/feedback.ts).
-let FEEDBACK_AREAS : Array[String] = ["station","web","android","desktop","slack","cloud","unknown"]
+let FEEDBACK_AREAS : ImmArray[String] = ["station","web","android","desktop","slack","cloud","unknown"]
 
 // Whether this station takes the tools (feedback/module.ts: `updates.channel() === "stable" && plane.spec().feedback`):
 // its channel as config.json, else its release's CHANNEL, says it (updates/versions.ts `channelFrom`), and its cloud
 // still.fail's, not Comma's.
+fn feedback_channel_stable(cfg : base_codec::Json, app : String) -> Bool {
+  let given = field(cfg,"updateChannel")
+  if given == "beta" { return false }
+  if given == "stable" { return true }
+  let release = if app == "" { "" } else { match station_sys::read_file_strict(app + "/CHANNEL") { Ok(b) => b.to_string().trim(); Err(_) => "" } }
+  let channel = if release == "beta" || release == "stable" { release } else { "stable" }
+  channel == "stable"
+}
+
+fn feedback_offered_from(cfg : base_codec::Json, cloud : base_codec::Json, app : String) -> Bool {
+  feedback_channel_stable(cfg, app) && field(cloud,"provider") != "comma"
+}
+
 fn feedback_offered(w : World, data : String, app : String) -> Bool {
   let cfg = match disk_json(w,data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
-  let given = field(cfg,"updateChannel")
-  let release = if app == "" { "" } else { match station_sys::read_file_strict(app + "/CHANNEL") { Ok(b) => b.to_string().trim(); Err(_) => "" } }
-  let channel = if given == "beta" || given == "stable" { given } else if release == "beta" || release == "stable" { release } else { "stable" }
-  if channel != "stable" { return false }
+  if !feedback_channel_stable(cfg, app) { return false }
   match disk_json(w,data + "/mesh/cloud.json") { Ok(c) => field(c,"provider") != "comma"; Err(_) => true }
 }
 
@@ -41,7 +51,7 @@ fn feedback_report(session : Map[String,base_codec::Json], args : base_codec::Js
   let title = text("title")
   let body = text("body")
   if title == "" || body == "" { return Err("title and body are required") }
-  let area = if FEEDBACK_AREAS.contains(text("area")) { text("area") } else { "unknown" }
+  let area = if base_codec::string_in(FEEDBACK_AREAS, text("area")) { text("area") } else { "unknown" }
   let key = text_column(session,"key")
   let digest = crypto::sha256((key + "\n" + title + "\n" + body).to_bytes())
   let id = base_codec::hex_encode(digest).slice(0,32)
@@ -62,9 +72,36 @@ fn feedback_report(session : Map[String,base_codec::Json], args : base_codec::Js
   Ok(base_codec::json_obj(out))
 }
 
+fn parse_retry_after_ms(raw : String) -> Option[Int64] {
+  let s = raw.trim()
+  if s.length() == 0 { return None }
+  let mut seconds = 0
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c < 48 || c > 57 { return None }
+    if seconds < 120 { seconds = seconds * 10 + c - 48 }
+  }
+  if seconds < 1 { return Some(1000L) }
+  if seconds >= 120 { return Some(120000L) }
+  Some(seconds.to_int64() * 1000L)
+}
+
 // A signed POST to the station's cloud (cloud/signed.ts `signedPost`): its answer's JSON, or why not.
-fn signed_cloud_post(w : World, stop : host_runtime::CancelToken, data : String, path : String, tag : String, value : base_codec::Json) -> Result[base_codec::Json,String] {
+fn signed_cloud_post(
+  w : World, stop : host_runtime::CancelToken, data : String, path : String, tag : String,
+  value : base_codec::Json,
+  on_retry_after~ : (Int64) -> Unit = fn(_ : Int64) -> Unit { () },
+) -> Result[base_codec::Json, String] {
   let cloud = match disk_json(w,data + "/mesh/cloud.json") { Ok(c) => c; Err(_) => return Err("this station is not in still.fail cloud") }
+  signed_cloud_post_with_cloud(w,stop,data,cloud,path,tag,value,on_retry_after=on_retry_after)
+}
+
+// `signed_cloud_post` over a cloud.json already read: a caller sending several posts that must all go where the first did
+// (the notifier's batches) signs and posts each by the one snapshot it checked, never by a second read of the file.
+fn signed_cloud_post_with_cloud(
+  w : World, stop : host_runtime::CancelToken, data : String, cloud : base_codec::Json, path : String, tag : String, value : base_codec::Json,
+  on_retry_after~ : (Int64) -> Unit = fn(_ : Int64) -> Unit { () },
+) -> Result[base_codec::Json,String] {
   if !matches_null(prop(cloud,"removed_at")) { return Err("this station was removed from its workspace") }
   let origin = field(cloud,"origin")
   let station = field(cloud,"station")
@@ -73,8 +110,14 @@ fn signed_cloud_post(w : World, stop : host_runtime::CancelToken, data : String,
   let key = station_cloud::StationKey::from_seed(seed)?
   let body = base_codec::json_stringify(value)
   let headers = station_cloud::signed_post_headers(origin,station,tag,body,host_shim::wall_ms() / 1000L,key)?
-  let (status,text,_) = host_connects::http_request_cancel(w,stop,"POST",origin + path,headers,body,30000)?
-  if status < 200 || status > 299 { return Err("still.fail cloud answered " + status.to_string() + ": " + text) }
+  let (status,text,head) = host_connects::http_request_head_cancel(w,stop,"POST",origin + path,headers,body,30000)?
+  if status < 200 || status > 299 {
+    match parse_retry_after_ms(host_connects::http_header_value(head, "retry-after")) {
+      Some(ms) => on_retry_after(ms)
+      None => ()
+    }
+    return Err("still.fail cloud answered " + status.to_string() + ": " + text)
+  }
   if text == "" { return Ok(base_codec::json_null()) }
   match base_codec::json_parse(text) { Ok(v) => Ok(v); Err(e) => Err(e) }
 }

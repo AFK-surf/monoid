@@ -1,0 +1,191 @@
+import "base_codec"
+import "host_shim"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+// The writers' pragmas (store.ts `open`) and the checkpoint worker's step (read/pool.ts `checkpointSoon`) on a real
+// WAL store on disk.
+
+fn wck_dir(name : String) -> String {
+  let dir = station_sys::tmpdir() + "/wal-checkpoint-" + name + "-" + host_shim::pid().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+fn wck_clean(dir : String) -> Unit {
+  let path = dir + "/stillfail.db"
+  let _ = station_sys::unlink(path)
+  let _ = station_sys::unlink(path + "-wal")
+  let _ = station_sys::unlink(path + "-shm")
+  let _ = station_sys::rmdir(dir)
+}
+
+fn wck_store(dir : String) -> String {
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic("create: " + e.message) }
+  wck_exec(db, "PRAGMA journal_mode = WAL; CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT);")
+  db.close()
+  path
+}
+
+fn wck_exec(db : sql_db::Db, sql : String) -> Unit {
+  match db.exec(sql) { Ok(_) => (); Err(e) => panic(sql + ": " + e.message) }
+}
+
+fn wck_pragma(db : sql_db::Db, name : String) -> Int {
+  match db.first("PRAGMA " + name, []) {
+    Ok(Some(r)) => sql_db::row_int(r, name)
+    Ok(None) => panic("PRAGMA " + name + ": no row")
+    Err(e) => panic("PRAGMA " + name + ": " + e.message)
+  }
+}
+
+fn wck_write(db : sql_db::Db, rows : Int) -> Unit {
+  let r = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<rows {
+      let _ = t.run("INSERT INTO t (v) VALUES (?)", [base_codec::json_str("row " + i.to_string())])?
+    }
+    Ok(())
+  })
+  match r { Ok(_) => (); Err(e) => panic("write: " + e.message) }
+}
+
+fn wck_dv(db : sql_db::Db) -> Int64 {
+  match stats_age_data_version(db) { Ok(v) => v; Err(e) => panic("data_version: " + e) }
+}
+
+test "wal checkpoint: the resident writer and short writers open with store.ts' pragmas" (w : World) {
+  station_sys::set_world(w)
+  let dir = wck_dir("pragmas")
+  let path = wck_store(dir)
+  let primary = match attach_primary_host_db(path) { Ok(d) => d; Err(e) => panic("primary: " + e.message) }
+  debug_assert(wck_pragma(primary, "cache_size") == -32768, "primary cache_size 32 MiB")
+  debug_assert(wck_pragma(primary, "temp_store") == 2, "primary temp_store MEMORY")
+  debug_assert(wck_pragma(primary, "wal_autocheckpoint") == 10000, "primary wal_autocheckpoint 10000")
+  debug_assert(wck_pragma(primary, "journal_size_limit") == 67108864, "primary journal_size_limit 64 MiB")
+  let short = match attach_host_db(path) { Ok(d) => d; Err(e) => panic("short: " + e.message) }
+  debug_assert(wck_pragma(short, "wal_autocheckpoint") == 10000, "short wal_autocheckpoint 10000")
+  debug_assert(wck_pragma(short, "journal_size_limit") == 67108864, "short journal_size_limit 64 MiB")
+  debug_assert(wck_pragma(short, "cache_size") != -32768, "short writer keeps SQLite's cache")
+  short.close()
+  primary.close()
+  wck_clean(dir)
+}
+
+test "wal checkpoint: a step writes nothing unless another connection committed, and the whole log once one did" (w : World) {
+  station_sys::set_world(w)
+  let dir = wck_dir("step")
+  let path = wck_store(dir)
+  let writer = match attach_primary_host_db(path) { Ok(d) => d; Err(e) => panic("writer: " + e.message) }
+  let ckpt = match sql_db::Db::attach(path, wait_ms=250) { Ok(d) => d; Err(e) => panic("ckpt: " + e.message) }
+  let dv0 = wck_dv(ckpt)
+  let (same, ran0, _, _) = wal_checkpoint_step(ckpt, dv0)
+  debug_assert(!ran0 && same == dv0, "no commit since: no checkpoint")
+  wck_write(writer, 50)
+  let (dv1, ran1, log1, done1) = wal_checkpoint_step(ckpt, dv0)
+  debug_assert(ran1, "a commit since: checkpoint runs")
+  debug_assert(log1 > 0 && done1 == log1, "whole log written: log=" + log1.to_string() + " done=" + done1.to_string())
+  debug_assert(dv1 != dv0 && dv1 == wck_dv(ckpt), "version moves to what was read")
+  let (dv2, ran2, _, _) = wal_checkpoint_step(ckpt, dv1)
+  debug_assert(!ran2 && dv2 == dv1, "nothing committed since the last: no checkpoint")
+  ckpt.close()
+  writer.close()
+  wck_clean(dir)
+}
+
+test "wal checkpoint: frames a reader's snapshot holds are written at the next step once it ends" (w : World) {
+  station_sys::set_world(w)
+  let dir = wck_dir("reader")
+  let path = wck_store(dir)
+  let writer = match attach_primary_host_db(path) { Ok(d) => d; Err(e) => panic("writer: " + e.message) }
+  let ckpt = match sql_db::Db::attach(path, wait_ms=250) { Ok(d) => d; Err(e) => panic("ckpt: " + e.message) }
+  let reader = match sql_db::Db::attach(path, wait_ms=250) { Ok(d) => d; Err(e) => panic("reader: " + e.message) }
+  let dv0 = wck_dv(ckpt)
+  wck_write(writer, 20)
+  let held = reader.deferred_tx_err(fn(e : sql_db::SqlError) -> sql_db::SqlError { e }, fn() -> Result[(Int64, Bool, Int, Int), sql_db::SqlError] {
+    // (the snapshot taken here, before the second write)
+    let _ = reader.first("SELECT COUNT(*) AS n FROM t", [])?
+    wck_write(writer, 200)
+    Ok(wal_checkpoint_step(ckpt, dv0))
+  })
+  let (dv1, ran1, log1, done1) = match held { Ok(v) => v; Err(e) => panic("reader snapshot: " + e.message) }
+  debug_assert(ran1, "a commit since: checkpoint runs")
+  debug_assert(log1 > 0 && done1 < log1, "a reader holds frames back: log=" + log1.to_string() + " done=" + done1.to_string())
+  debug_assert(dv1 == dv0, "version kept while frames are left")
+  let (dv2, ran2, log2, done2) = wal_checkpoint_step(ckpt, dv1)
+  debug_assert(ran2 && log2 > 0 && done2 == log2, "the rest written once the reader ended: log=" + log2.to_string() + " done=" + done2.to_string())
+  debug_assert(dv2 != dv0 && dv2 == wck_dv(ckpt), "version moves once the whole log was written")
+  reader.close()
+  ckpt.close()
+  writer.close()
+  wck_clean(dir)
+}
+
+fn wck_size(path : String) -> Int {
+  match station_sys::read_file_strict(path) { Ok(b) => b.length(); Err(_) => panic("read " + path) }
+}
+
+test "wal checkpoint: worker close leaves committed frames for a normal connection" (w : World) {
+  station_sys::set_world(w)
+  let dir = wck_dir("close")
+  let path = wck_store(dir)
+  let before = wck_size(path)
+  let worker = match wal_checkpoint_db(w, path, host_runtime::CancelToken::new()) {
+    Some(db) => db
+    None => panic("open worker")
+  }
+  wck_exec(worker, "INSERT INTO t(v) VALUES(hex(zeroblob(65536)))")
+  worker.close()
+  debug_assert(wck_size(path) == before && wck_size(path + "-wal") > 32, "no backfill")
+  let reader = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(reader.first("SELECT 1 FROM t WHERE v=hex(zeroblob(65536))", []) is Ok(Some(_)), "read full value")
+  reader.close()
+  debug_assert(wck_size(path) > before && station_sys::stat_raw(path + "-wal").is_none(), "normal close checkpoints")
+  wck_clean(dir)
+}
+
+test "wal checkpoint: handover skips the first wait and a completed step clears in_flight" (w : World) {
+  station_sys::set_world(w)
+  let dir = wck_dir("handover")
+  let path = wck_store(dir)
+  let worker = match wal_checkpoint_db(w, path, host_runtime::CancelToken::new()) {
+    Some(db) => db
+    None => panic("open worker")
+  }
+  let before = wck_size(path)
+  wck_exec(worker, "INSERT INTO t(v) VALUES(hex(zeroblob(65536)))")
+  let flag = AtomicInt::new(0)
+  run_wal_checkpoint_worker(w, path, host_runtime::CancelToken::new(), handover=Some(AtomicInt::new(1)), in_flight=Some(flag))
+  debug_assert(flag.load() == 0 && wck_size(path) == before, "handover skipped checkpoint")
+  flag.store(1)
+  let dv = tracked_checkpoint_step(worker, -1L, Some(flag))
+  debug_assert(dv >= 0L && flag.load() == 0 && wck_size(path) > before, "step completed")
+  worker.close()
+  wck_clean(dir)
+}
+
+test "wal checkpoint: handover skips backfill on the last actor connection and resets" (w : World) {
+  station_sys::set_world(w)
+  let dir = wck_dir("last-actor")
+  let path = wck_store(dir)
+  let before = wck_size(path)
+  let c1 = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let c2 = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  // Have the second connection read the WAL before the writer closes.
+  wck_exec(c1, "INSERT INTO t(v) VALUES(zeroblob(65536))")
+  let committed = c2.first("SELECT 1 FROM t WHERE v=zeroblob(65536)", [])
+  // Tests in a pionc batch share a process. Restore the flag before any assertion.
+  sql_db::set_no_ckpt_on_close_all(true)
+  c1.close()
+  c2.close()
+  sql_db::set_no_ckpt_on_close_all(false)
+  sql_db::set_brief_refused(false)
+  debug_assert(committed is Ok(Some(_)), "committed data")
+  debug_assert(wck_size(path) == before && wck_size(path + "-wal") > 32, "last actor left frames in WAL")
+  let reader = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(reader.first("SELECT 1 FROM t WHERE v=zeroblob(65536)", []) is Ok(Some(_)), "reopened full value")
+  reader.close()
+  debug_assert(wck_size(path) > before && station_sys::stat_raw(path + "-wal").is_none(), "normal close restored")
+  wck_clean(dir)
+}

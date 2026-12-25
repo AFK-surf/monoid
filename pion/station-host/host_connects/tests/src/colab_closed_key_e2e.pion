@@ -104,6 +104,10 @@ fn test_colab_closed_key_e2e(w : World, base : String) -> Result[Unit, String] {
   "          res = {'targetId': tid}\n" +
   "          if auto_attach:\n" +
   "            ws_send(conn, {'method': 'Target.attachedToTarget', 'params': {'sessionId': 'sid-' + tid, 'targetInfo': targets[tid], 'waitingForDebugger': True}})\n" +
+  "          if ctx == 'ctx-3':\n" +
+  "            # Before the reply: opening the pool tab handles what came by then, so closing the login cannot come first.\n" +
+  "            service = {'targetId': '3'*32, 'type': 'service_worker', 'url': 'https://login.example.com/service.js', 'browserContextId': ctx}\n" +
+  "            ws_send(conn, {'method': 'Target.attachedToTarget', 'params': {'sessionId': 'service-3', 'targetInfo': service, 'waitingForDebugger': True}})\n" +
   "      elif m == 'Target.getTargets':\n" +
   "        with lock:\n" +
   "          res = {'targetInfos': list(targets.values())}\n" +
@@ -111,9 +115,6 @@ fn test_colab_closed_key_e2e(w : World, base : String) -> Result[Unit, String] {
   "        res = {'sessionId': 'sid-' + p.get('targetId', '')}\n" +
   "      elif m == 'WebAuthn.addVirtualAuthenticator':\n" +
   "        res = {'authenticatorId': 'auth-1'}\n" +
-  "      elif m == 'Page.navigate' and sid == 'sid-' + '1'*30 + '33':\n" +
-  "        service = {'targetId': '33333333333333333333333333333333', 'type': 'service_worker', 'url': 'https://login.example.com/service.js', 'browserContextId': 'ctx-3'}\n" +
-  "        ws_send(conn, {'method': 'Target.attachedToTarget', 'params': {'sessionId': 'service-3', 'targetInfo': service, 'waitingForDebugger': True}})\n" +
   "      elif m == 'Target.closeTarget':\n" +
   "        res = {'success': True}\n" +
   "      elif m == 'Storage.getCookies':\n" +
@@ -162,11 +163,11 @@ fn test_colab_closed_key_e2e(w : World, base : String) -> Result[Unit, String] {
     let life_other = host_connects::LoginPageLife::new()
     let ask_colab = host_connects::LoginPageAsk::{
       id: "profile:p-colab", generation: 1L, workspace: "ws1", home: data + "/homes/p-colab",
-      url: "https://accounts.google.com/o/oauth2/auth?state=st-colab", life: life_colab, pool: false, pool_port: None,
+      url: "https://accounts.google.com/o/oauth2/auth?state=st-colab", life: life_colab, pool: false, pool_port: None, own: false, egress_source_ip: None, egress_dns: None, egress_proxy_url: None, egress_timezone: None, egress_lang: None, egress_expected_ip: None, egress_strict: false,
     }
     let ask_other = host_connects::LoginPageAsk::{
       id: "profile:p-other", generation: 2L, workspace: "ws1", home: data + "/homes/p-other",
-      url: "https://accounts.google.com/o/oauth2/auth?state=st-other", life: life_other, pool: false, pool_port: None,
+      url: "https://accounts.google.com/o/oauth2/auth?state=st-other", life: life_other, pool: false, pool_port: None, own: false, egress_source_ip: None, egress_dns: None, egress_proxy_url: None, egress_timezone: None, egress_lang: None, egress_expected_ip: None, egress_strict: false,
     }
     let screen_colab = match h.open_login_page(ask_colab) {
       Ok(s) => s
@@ -232,7 +233,7 @@ fn test_colab_closed_key_e2e(w : World, base : String) -> Result[Unit, String] {
 
 fn check_pool_screen_isolation(w : World, data : String, h : host_connects::ConnectsHandle) -> Result[Unit,String] {
   let life = host_connects::LoginPageLife::new()
-  let ask = host_connects::LoginPageAsk::{id:"pool:fixture",generation:3L,workspace:"",home:"",url:"https://login.example.com/",life,pool:true,pool_port:None}
+  let ask = host_connects::LoginPageAsk::{id:"pool:fixture",generation:3L,workspace:"",home:"",url:"https://login.example.com/",life,pool:true,pool_port:None,own:false,egress_source_ip:None,egress_dns:None,egress_proxy_url:None,egress_timezone:None,egress_lang:None,egress_expected_ip:None,egress_strict:false}
   let screen = h.open_login_page(ask)?
   let result = fn() -> Result[Unit,String] {
     if life.pool_browser().is_none() || life.visible(screen) || life.screen().is_some() { return Err("pool login did not open privately") }

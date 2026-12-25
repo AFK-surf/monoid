@@ -81,14 +81,14 @@ fn suite_multi_account(w : World) -> Unit {
     let pin_body = base_codec::json_stringify(base_codec::json_obj([
       ("profiles", base_codec::json_arr([base_codec::json_str("cc3")])),
     ]))
-    let pin_rep = rig.http(host_sessions::Command::Settings(key, pin_body))
+    let pin_rep = rig.http(host_sessions::Command::Settings(key, pin_body, ""))
     rig_assert(pin_rep.status == 200, "Settings pin cc3 status=" + pin_rep.status.to_string() + " body=" + pin_rep.body)
     rig_assert(rig.session_field(key, "profile") == "cc3" && rig.session_field(key, "profile_pinned") == "1", "narrowing to 1 pins cc3")
 
     let unpin_body = base_codec::json_stringify(base_codec::json_obj([
       ("profiles", base_codec::json_null()),
     ]))
-    let unpin_rep = rig.http(host_sessions::Command::Settings(key, unpin_body))
+    let unpin_rep = rig.http(host_sessions::Command::Settings(key, unpin_body, ""))
     rig_assert(unpin_rep.status == 200, "Settings profiles null status=" + unpin_rep.status.to_string())
     rig_assert(rig.session_field(key, "profile_pinned") == "0", "profiles null unpins")
     rig.close()
@@ -163,7 +163,7 @@ fn suite_pool_repick(w : World) -> Unit {
     rig_assert(rig.session_field(key, "profile") == "cc2", "final profile cc2")
 
     // Pin explicitly to cc2, mark cc2 failed -> pinned session STILL runs on cc2!
-    let pin_rep = rig.http(host_sessions::Command::Settings(key, base_codec::json_stringify(base_codec::json_obj([("profile", base_codec::json_str("cc2"))]))))
+    let pin_rep = rig.http(host_sessions::Command::Settings(key, base_codec::json_stringify(base_codec::json_obj([("profile", base_codec::json_str("cc2"))])), ""))
     rig_assert(pin_rep.status == 200, "pin cc2 200")
     rig.set_profile_status("cc", fo_check_json("ok"), fo_quota_json("ok", 10))
     rig.set_profile_status("cc2", fo_check_json("failed"), fo_quota_json("ok", 20))
@@ -250,7 +250,7 @@ fn suite_fb44_accounts_revoked(w : World) -> Unit {
     t1.mark_written()
     // 1st refusal with no backup available: suspends waiting for Checked (launch count strictly == 1)!
     t1.fail_typed(host_sessions::TurnFailKind::Auth, "OAuth token revoked")
-    let _ = rig.http(host_sessions::Command::ListChats)
+    rig.list_barrier()
     rig_assert(rig.turn_count() == 1, "1st refusal with no backup must wait for Checked before retry")
     // Check returns ok -> resumes same turn on cc-429 for 2nd attempt!
     rig_assert(

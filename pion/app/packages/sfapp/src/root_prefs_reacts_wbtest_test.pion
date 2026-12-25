@@ -42,7 +42,7 @@ fn rpr_json(raw : String) -> codec::Json {
 ///|
 fn rpr_base_prefs() -> collections::OrderedMap[String, codec::Json] {
   match rpr_json(
-    "{\"appearance\":\"light\",\"accent\":\"orange\",\"groundTint\":\"on\",\"glass\":\"\",\"glassFrost\":\"0\",\"motion\":\"\",\"haptics\":\"on\",\"lang\":\"zh\",\"product\":\"still.fail\",\"testChannel\":false,\"staleBuild\":false,\"features\":{\"board\":false,\"cmdQuote\":false,\"rateOverlay\":false,\"commaLook\":false,\"plugins\":false},\"fonts\":{},\"faces\":{\"list\":[]},\"typography\":{\"textSize\":100,\"codeScale\":100,\"lineHeight\":\"normal\",\"cjkAutoSpace\":true,\"codeLigatures\":true},\"keymap\":{\"actions\":[{\"action\":\"nav.search\",\"group\":\"global\",\"typing\":\"always\",\"keys\":[\"Mod+K\"],\"labels\":[\"⌘K\"],\"text\":\"⌘K\",\"name\":\"Search\",\"listed\":true}]},\"webPartitions\":{}}",
+    "{\"appearance\":\"light\",\"accent\":\"orange\",\"groundTint\":\"on\",\"glass\":\"\",\"motion\":\"\",\"haptics\":\"on\",\"lang\":\"zh\",\"product\":\"still.fail\",\"testChannel\":false,\"staleBuild\":false,\"features\":{\"board\":false,\"cmdQuote\":false,\"commaLook\":false,\"plugins\":false},\"fonts\":{},\"faces\":{\"list\":[]},\"typography\":{\"textSize\":100,\"codeScale\":100,\"lineHeight\":\"normal\",\"cjkAutoSpace\":true,\"codeLigatures\":true},\"keymap\":{\"actions\":[{\"action\":\"nav.search\",\"group\":\"global\",\"typing\":\"always\",\"keys\":[\"Mod+K\"],\"labels\":[\"⌘K\"],\"text\":\"⌘K\",\"name\":\"Search\",\"listed\":true}]},\"webPartitions\":{}}",
   ) {
     codec::Json::Object(m) => m
     _ => panic("root_prefs_reacts_wbtest: base prefs must be object")
@@ -255,7 +255,7 @@ test "root prefs reactions: unrelated prefs updates trigger zero re-runs; releva
     "lang/staleBuild changes must not trigger other reactions",
   )
 
-  // 11. features: board, cmdQuote, rateOverlay, commaLook, plugins
+  // 11. features: board, cmdQuote, commaLook, plugins
   cur = rpr_with_feature(cur, "board", true)
   push(cur)
   t.frame()
@@ -268,22 +268,16 @@ test "root prefs reactions: unrelated prefs updates trigger zero re-runs; releva
   rpr_must(root_prefs_features_runs.v == x0 + 2, "features.cmdQuote triggers features reaction")
   rpr_must(sfbase::cmd_quote_feature.untracked(), "features.cmdQuote took effect")
 
-  cur = rpr_with_feature(cur, "rateOverlay", true)
-  push(cur)
-  t.frame()
-  rpr_must(root_prefs_features_runs.v == x0 + 3, "features.rateOverlay triggers features reaction")
-  rpr_must(sfbase::rate_overlay_feature.untracked(), "features.rateOverlay took effect")
-
   cur = rpr_with_feature(cur, "commaLook", true)
   push(cur)
   t.frame()
-  rpr_must(root_prefs_features_runs.v == x0 + 4, "features.commaLook triggers features reaction")
+  rpr_must(root_prefs_features_runs.v == x0 + 3, "features.commaLook triggers features reaction")
   rpr_must(sf::comma_look_now(), "features.commaLook took effect")
 
   cur = rpr_with_feature(cur, "plugins", true)
   push(cur)
   t.frame()
-  rpr_must(root_prefs_features_runs.v == x0 + 5, "features.plugins triggers features reaction")
+  rpr_must(root_prefs_features_runs.v == x0 + 4, "features.plugins triggers features reaction")
   rpr_must(sfbase::plugins_feature.untracked(), "features.plugins took effect")
   rpr_must(
     root_prefs_web_runs.v == w0 &&
@@ -308,7 +302,7 @@ test "root prefs reactions: unrelated prefs updates trigger zero re-runs; releva
     root_prefs_web_runs.v == w0 &&
     root_prefs_faces_runs.v == f0 + 3 &&
     root_prefs_lang_runs.v == l0 + 2 &&
-    root_prefs_features_runs.v == x0 + 5,
+    root_prefs_features_runs.v == x0 + 4,
     "keymap change must not trigger other reactions",
   )
 
@@ -321,7 +315,7 @@ test "root prefs reactions: unrelated prefs updates trigger zero re-runs; releva
     root_prefs_appearance_runs.v == a_after_features &&
     root_prefs_faces_runs.v == f0 + 3 &&
     root_prefs_lang_runs.v == l0 + 2 &&
-    root_prefs_features_runs.v == x0 + 5 &&
+    root_prefs_features_runs.v == x0 + 4 &&
     root_prefs_keymap_runs.v == k0 + 1,
     "webPartitions change must not trigger other reactions",
   )
@@ -383,4 +377,103 @@ test "lone_window_tree prefs reactions: unrelated prefs updates trigger zero re-
   t.frame()
   rpr_must(root_prefs_lone_keymap_runs.v == k0 + 1, "lone_window_tree keymap change triggers keymap reaction")
   rpr_must(root_prefs_lone_lang_runs.v == l0 + 1, "lone_window_tree keymap change must not re-run lang")
+}
+
+test "Comma Studio appearance follows prefs and owner previews at every frame rate" {
+  for fps in [60.0, 120.0, 24.0, 7.0] {
+    new_run()
+    settings::reset()
+    let mut cur = rpr_base_prefs()
+    cur.set("appearance", codec::Json::String("dark"))
+    cur.set("accent", codec::Json::String("purple"))
+    cur.set("groundTint", codec::Json::String("off"))
+    let (src, push) = rpr_make_source(cur)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/root_prefs_reacts_wbtest_test.pion:300@stillfail")
+    t.set_frame_period(1000.0 / fps)
+    t.draw()
+    t.frame()
+    let old = sf::theme().p
+    cur = rpr_with_feature(cur, "commaLook", true)
+    push(cur)
+    t.frame()
+    rpr_must(sf::theme().dark && sf::comma_look(), "unset theme keeps dark")
+    cur = rpr_with_field(cur, "commaTheme", codec::Json::String("custom"))
+    cur.set("commaCustomScheme", codec::Json::String("light"))
+    cur.set("commaCustomChroma", codec::Json::String("0.08"))
+    cur.set("commaCustomHue", codec::Json::String("145"))
+    push(cur)
+    t.frame()
+    let green = sf::theme().p
+    rpr_must(!sf::theme().dark && green.accent == 0x205BFFFFL, "custom light")
+    let draft = sf::CommaStudio::{ ..sf::comma_studio_default, hue: 48.0, chroma: 0.08, scheme: .Light }
+    sfbase::comma_theme_preview_by(1, Some(draft))
+    sfbase::comma_theme_preview_by(2, Some(draft))
+    sfbase::comma_theme_preview_by(1, None)
+    t.frame()
+    rpr_must(sf::theme().p.sidebar != green.sidebar, "new preview survives previous owner")
+    sfbase::comma_theme_preview_by(2, None)
+    t.frame()
+    rpr_must(sf::theme().p.sidebar == green.sidebar, "cancel restores")
+    cur = rpr_with_field(cur, "commaCustomHue", codec::Json::String("48"))
+    push(cur)
+    t.frame()
+    rpr_must(sf::theme().p.sidebar != green.sidebar, "hue alone recolors the window")
+    cur = rpr_with_feature(cur, "commaLook", false)
+    push(cur)
+    t.frame()
+    rpr_must(sf::theme().dark && sf::theme().p.accent == old.accent && sf::theme().p.bg == old.bg, "original appearance restored")
+  }
+}
+
+///|
+test "Comma host theme cache follows the saved mode and ignores Studio previews" {
+  for sample in [
+    ("dark", "system", "system", "dark"),
+    ("signal-dark", "system", "system", "dark"),
+    ("default", "dark", "system", "light"),
+    ("light", "dark", "system", "light"),
+    ("signal-light", "dark", "system", "light"),
+    ("custom", "light", "dark", "dark"),
+    ("custom", "dark", "light", "light"),
+    ("custom", "dark", "system", "system"),
+    ("", "dark", "system", "dark"),
+  ] {
+    fresh_app()
+    let (choice, original, scheme, expected) = sample
+    let prefs = rpr_with_feature(rpr_base_prefs(), "commaLook", true)
+    prefs.set("appearance", codec::Json::String(original))
+    if choice != "" { prefs.set("commaTheme", codec::Json::String(choice)) }
+    prefs.set("commaCustomScheme", codec::Json::String(scheme))
+    let saved : Array[String] = []
+    sfbase::on_theme_pref.v = Some(fn(mode) { saved.push(mode) })
+    let apply = fn() { sfbase::appearance_from_prefs(Some(codec::Json::Object(prefs)), false) }
+    rpr_must(apply() == (expected == "dark"), choice + " rendered mode")
+    rpr_must(saved == [expected] && sfbase::cached_theme_pref.v == expected, choice + " host mode " + scheme)
+    if choice == "custom" {
+      let draft = sf::CommaStudio::{ ..sf::comma_studio_default, scheme: if expected == "dark" { .Light } else { .Dark } }
+      sfbase::comma_theme_preview_by(1, Some(draft))
+      rpr_must(apply() == (expected != "dark"), "preview changes the window")
+      sfbase::comma_theme_preview_by(1, None)
+      apply() |> ignore
+      rpr_must(saved == [expected] && sfbase::cached_theme_pref.v == expected, "preview changed host mode")
+    }
+    let off = rpr_with_feature(prefs, "commaLook", false)
+    sfbase::appearance_from_prefs(Some(codec::Json::Object(off)), false) |> ignore
+    rpr_must(sfbase::cached_theme_pref.v == original && saved == (if expected == original { [expected] } else { [expected, original] }), "restore original host preference")
+  }
+  fresh_app()
+  let saved : Array[String] = []
+  sfbase::cached_comma_look.v = true
+  sfbase::cached_theme_pref.v = "dark"
+  sfbase::on_theme_pref.v = Some(fn(mode) { saved.push(mode) })
+  rpr_must(sfbase::appearance_from_prefs(None, false) && sf::theme().dark && sf::comma_look_now(), "cold start must use cached Comma dark on a light system")
+  rpr_must(saved.is_empty(), "cold start must not write before prefs arrive")
+  // (and its glass solid from that first frame: no frame of liquid glass before the prefs say Comma's look; the look
+  // kept off, the glass as chosen)
+  rpr_must(ui::glass_material() is .Solid, "cold start in Comma's look: solid glass")
+  fresh_app()
+  sfbase::cached_comma_look.v = false
+  sfbase::appearance_from_prefs(None, false) |> ignore
+  rpr_must(!(ui::glass_material() is .Solid) && !sf::comma_look_now(), "cold start kept off: the glass chosen")
+  fresh_app()
 }

@@ -1,6 +1,7 @@
 // Replace the viewer's marks by key, using the old marks to find which rows need to be made again.
 import "base_codec"
 import "sql"
+import "store"
 
 struct MarkTargets {
   sessions : Array[String]
@@ -12,7 +13,7 @@ fn whole_marks(payload : base_codec::Json) -> Map[String, SharedMarkChange] {
   let add = fn(kind : String, key : String, value : String) -> Unit {
     marks.set(kind + ":" + key, SharedMarkChange::{ kind, key, value: Some(value) })
   }
-  for field in [("reads", "read"), ("pins", "pin")] {
+  for field in [("reads", "read"), ("pins", "pin"), ("mentioned", "mentioned")] {
     match shared_field(payload, field.0) {
       base_codec::Json::Obj(items) => {
         for item in items {
@@ -26,6 +27,11 @@ fn whole_marks(payload : base_codec::Json) -> Map[String, SharedMarkChange] {
         }
       }
       _ => ()
+    }
+  }
+  if shared_field(payload, "pinFolders") is base_codec::Json::Obj(entries) {
+    for item in entries {
+      if folder_mark_value(item.1) is Some(value) && !marks.contains("pin:" + item.0) { add("pinFolder",item.0,value) }
     }
   }
   for kind in ["kept", "hidden", "muted", "dismissed"] {
@@ -46,16 +52,30 @@ fn StationEvents::apply_whole_marks_in_burst(
   payload : base_codec::Json,
   affected : Array[String],
   seen : Map[String, Bool],
+  kept_gen : Option[Int64] = None,
 ) -> sql::SqlResult[MarkTargets] {
+  // (an answer that is what is kept, `shared_mark` unwritten since it was read so: nothing to write or make again)
+  if kept_gen is Some(g) && g == burst.db.table_generation("shared_mark") {
+    return sql::SqlResult::Ok(MarkTargets::{ sessions: [], threads: [] })
+  }
   let wanted = whole_marks(payload)
   let previous = match shared_marks_in_burst(burst, self.station) {
     sql::SqlResult::Ok(marks) => marks
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
+  let mentioned_known = shared_field(payload, "mentioned") is base_codec::Json::Obj(_)
   let changes : Array[SharedMarkChange] = []
   for key in wanted.keys() {
     match wanted.get(key) {
-      Some(mark) if previous.get(key) != mark.value => changes.push(mark)
+      Some(mark) if previous.get(key) != mark.value => {
+        if mark.kind == "mentioned" {
+          let prev_n = base_codec::parse_int64_str(previous.get(key).unwrap_or("")).unwrap_or(0L)
+          let next_n = base_codec::parse_int64_str(mark.value.unwrap_or("")).unwrap_or(0L)
+          if next_n > prev_n { changes.push(mark) }
+        } else {
+          changes.push(mark)
+        }
+      }
       _ => ()
     }
   }
@@ -64,18 +84,21 @@ fn StationEvents::apply_whole_marks_in_burst(
       let sep = key.index_of(":")
       let kind = key.slice(0, sep)
       let id = key.slice(sep + 1, key.length())
+      if kind == "mentioned" && !mentioned_known { continue }
       changes.push(SharedMarkChange::{ kind, key: id, value: None })
     }
   }
   let sessions : Array[String] = []
   let threads : Array[Int] = []
   let thread_seen : Map[Int, Bool] = Map::new()
+  let prior = match write_whole_changes(burst, self.station, changes) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => rows
+  }
+  // Distinct wire keys may parse to the same thread. Read it again after its first change.
+  let read_seen : Map[Int, Bool] = Map::new()
   for change in changes {
-    match upsert_shared_mark_in_burst(burst, self.station, change.kind, change.key, change.value) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
-    if change.kind == "pin" {
+    if change.kind == "pin" || change.kind == "pinFolder" {
       sessions.push(change.key)
       push_unique_str(affected, seen, change.key)
       continue
@@ -88,8 +111,10 @@ fn StationEvents::apply_whole_marks_in_burst(
       push_unique_str(affected, seen, "thread:" + thread_key)
     }
     if change.kind == "read" {
+      let held = if read_seen.contains(th) { None } else { prior }
+      read_seen.set(th, true)
       match base_codec::parse_int64_str(change.value.unwrap_or("")) {
-        Some(n) => match set_read_in_burst(burst, self.station, th, n.to_int()) {
+        Some(n) => match self.set_read_in_burst(burst, self.station, th, n.to_int(), prior=held) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           _ => ()
         }
@@ -106,4 +131,76 @@ fn StationEvents::apply_whole_marks_in_burst(
     }
   }
   sql::SqlResult::Ok(MarkTargets::{ sessions, threads })
+}
+
+struct ReadPositions {
+  values : Map[Int, (Option[Int64], Option[Int64])]
+}
+
+let whole_read_positions : String = "SELECT id, read, last FROM thread WHERE station = ? AND id IN (SELECT value FROM json_each(?))"
+let whole_delete : String = "DELETE FROM shared_mark WHERE station = ? AND kind = ? AND k IN ("
+
+// Each key occurs once. Group deletes by the first two primary key columns so
+// SQLite can seek the third for every key even on older engines.
+fn write_whole_changes(b : sql::Burst, station : String, changes : Array[SharedMarkChange]) -> sql::SqlResult[Option[ReadPositions]] {
+  let removed : Map[String, Array[String]] = Map::new()
+  let reads : Array[base_codec::Json] = []
+  let mut inserts = 0
+  let params : Array[sql::SqlParam] = []
+  for i in 0..<changes.length() {
+    let change = changes[i]
+    match change.value {
+      Some(value) => {
+        inserts += 1
+        for v in [station, change.kind, change.key, value] { params.push(sql::SqlParam::Text(v)) }
+        if change.kind == "read" && base_codec::parse_int64_str(change.key) is Some(th) {
+          reads.push(base_codec::json_int(th.to_int()))
+        }
+      }
+      None => {
+        let keys = removed.get(change.kind).unwrap_or([])
+        keys.push(change.key)
+        removed.set(change.kind, keys)
+      }
+    }
+    if inserts == 64 || (i + 1 == changes.length() && inserts > 0) {
+      match b.run_typed(store::sql_shared_mark_put_many(inserts), params~) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+      inserts = 0
+      params.clear()
+    }
+  }
+  let gone : Array[String] = []
+  for kind in removed.keys() {
+    let keys = removed.get(kind).unwrap_or([])
+    for i in 0..<keys.length() {
+      if gone.length() == 0 {
+        params.push(sql::SqlParam::Text(station))
+        params.push(sql::SqlParam::Text(kind))
+      }
+      params.push(sql::SqlParam::Text(keys[i]))
+      gone.push("?")
+      if gone.length() == 64 || i + 1 == keys.length() {
+        match b.run_typed(whole_delete + gone.join(", ") + ")", params~) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+        gone.clear()
+        params.clear()
+      }
+    }
+  }
+  if reads.length() < 2 { return sql::SqlResult::Ok(None) }
+  let rows = ReadPositions::{ values: Map::new() }
+  match b.query_each(whole_read_positions, [
+    sql::SqlParam::Text(station), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(reads))),
+  ], fn(r : sql::SqlRow) -> Bool {
+    rows.values.set(r.col_int(0), (r.col_opt_int64(1), r.col_opt_int64(2)))
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    _ => sql::SqlResult::Ok(Some(rows))
+  }
 }

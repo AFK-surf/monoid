@@ -1,0 +1,104 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "station_sessions_host"
+import "station_sys"
+
+test "upkeep walk heartbeat protects a live pass and abandonment cancels only its work" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("upkeep-walk")
+  let st = ds_open_station("room", root + "/data", [1700000000000L], 0L, 1L)
+  let remote = st.remoting
+  let old = watchdog_active(remote)
+  remote.upkeep_walk = Some(UpkeepWalk::new(remote.stop_tok))
+  let path = root + "/room"
+  ds_write(path + "/file", "keep")
+  let pool = remote.trees.pool
+  let replies : Array[Bool] = []
+  remote.remote_node("removeMirror", [base_codec::json_str(path), base_codec::json_bool(true)], fn(r : Result[base_codec::Json, station_sessions_host::RpcError]) { replies.push(r.is_err()) })
+  let job = match pool.queue.try_recv() {
+    Ok(Some(Job::RemoteTree(j))) => { let _ = pool.held.fetch_add(-1); j }
+    _ => panic("missing worker")
+  }
+  let pass = match job.walk { Some(v) => v; None => panic("missing walk") }
+  pass.beat()
+  remote.remote_upkeep(rig_pressure(host_upkeep::ReliefDone::new()))
+  ds_must(old.result().is_none() && !host_runtime::cancelled(job.stop), "walk progress prevents timeout")
+  remote.abandon_upkeep()
+  ds_must(old.result() == Some(false) && host_runtime::cancelled(job.stop), "old worker cancelled")
+  job.run(pool.stop_tok)
+  remote.drain_place_checks()
+  ds_must(replies == [true] && ds_read(path + "/file") == Some("keep"), "cancelled without deletion")
+  let fresh = host_upkeep::ReliefDone::new()
+  remote.remote_upkeep(rig_pressure(fresh))
+  let _ = DsHarness::pump_waits(st)
+  ds_must(fresh.result() == Some(true), "new pass completes")
+  st.close()
+  ds_rm_rf(root)
+}
+
+test "remote upkeep ignores user deletions and leaves them running on abandonment" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("upkeep-user-delete")
+  let st = ds_open_station("room", root + "/data", [1700000000000L], 0L, 1L)
+  let remote = st.remoting
+  let _ = watchdog_active(remote)
+  let stale = remote.upkeep_progress_at
+  let pass = UpkeepWalk::new(remote.stop_tok)
+  remote.upkeep_walk = Some(pass)
+  let pool = remote.trees.pool
+  let jobs : Array[RemoteTreeJob] = []
+  let replies : Array[Bool] = []
+  for op in ["removeMirror", "removeTask"] {
+    let path = root + "/" + op
+    ds_write(path + "/file", "delete")
+    remote.remote_node(op, [base_codec::json_str(path)], fn(r) { replies.push(r.is_ok()) })
+    let job = match pool.queue.try_recv() {
+      Ok(Some(Job::RemoteTree(j))) => { let _ = pool.held.fetch_add(-1); j }
+      _ => panic("missing worker")
+    }
+    ds_must(job.walk.is_none() && !job.upkeep_op, "ordinary deletion must not count as upkeep")
+    jobs.push(job)
+  }
+  remote.abandon_upkeep()
+  let _ = watchdog_active(remote)
+  remote.upkeep_progress_at = stale
+  for job in jobs {
+    ds_must(!host_runtime::cancelled(job.stop), "ordinary deletion remains live")
+    job.run(pool.stop_tok)
+    ds_must(ds_read(job.path + "/file").is_none(), "file deleted")
+  }
+  remote.drain_place_checks()
+  ds_must(replies == [true, true] && remote.upkeep_progress_at == stale, "no progress for the next pass")
+  remote.abandon_upkeep()
+  st.close()
+  ds_rm_rf(root)
+}
+
+test "upkeep watchdog distinguishes a missing heartbeat from progress early after boot" {
+  let started = 50000L
+  let stale = started - REMOTE_UPKEEP_TIMEOUT_MS
+  debug_assert(upkeep_stalled(started, stale, None), "no heartbeat at timeout")
+  debug_assert(!upkeep_stalled(started, stale, Some(started - 1000L)), "recent heartbeat")
+}
+
+test "upkeep deletes a large mirror and keeps the active pass alive across worker yields" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("upkeep-large-tree")
+  let st = ds_open_station("room", root + "/data", [1700000000000L], 0L, 1L)
+  let remote = st.remoting
+  let old = watchdog_active(remote)
+  let walk = UpkeepWalk::new(remote.stop_tok)
+  remote.upkeep_walk = Some(walk)
+  let path = root + "/room"
+  for i in 0..<2048 { ds_write(path + "/f" + i.to_string(), "data") }
+  watchdog_op(st, "removeMirror", path, true, upkeep=true)
+  ds_must(walk.progress.with_lock(fn(at) { at[0].is_some() }), "worker reported progress")
+  ds_must(ds_read(path + "/f2047").is_none(), "mirror removed")
+  remote.upkeep_progress_at = remote.upkeep_active_since
+  remote.remote_upkeep(rig_pressure(host_upkeep::ReliefDone::new()))
+  ds_must(old.result().is_none(), "the walk heartbeat protected the pass")
+  remote.abandon_upkeep()
+  st.close()
+  ds_rm_rf(root)
+}

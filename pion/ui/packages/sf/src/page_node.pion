@@ -1,4 +1,5 @@
 import "collections"
+import "comma_ui"
 import "dmath"
 import "glass"
 import "headless"
@@ -21,7 +22,7 @@ import "view"
 /// Whether the hand is on `v` as the theme answers it: a mouse over it or pressing it, a finger pressing it; the
 /// keyboard's focus shown on it (what lights a row, a button: c.lit's).
 pub fn lit_node(v : view::View) -> Bool {
-  v.focus_shown() ||
+  v.opener_active() || v.focus_shown() ||
   (match ui::pointing() {
     .Mouse => v.pointed() || v.press_shown()
     .Finger => v.press_shown()
@@ -29,7 +30,8 @@ pub fn lit_node(v : view::View) -> Bool {
 }
 
 ///|
-/// Whether a mouse is over `v` (an old view's `hovered`: a pointer's alone, no finger's).
+/// Whether a mouse is over `v` itself as the topmost hit target (`v.pointed()`; an old view's `hovered`: a pointer's
+/// alone, no finger's). Containers wrapping interactive children must use `hovered_in_node` or `lit_in_node` instead.
 pub fn hovered_node(v : view::View) -> Bool {
   ui::pointing() is .Mouse && v.pointed()
 }
@@ -38,7 +40,7 @@ pub fn hovered_node(v : view::View) -> Bool {
 /// Whether the hand is on `v` or on what it holds (lit_node's, a mouse over any of it: as an old view's row is hovered
 /// by any of its parts, its keys among them).
 pub fn lit_in_node(v : view::View) -> Bool {
-  lit_node(v) || (ui::pointing() is .Mouse && v.pointed_in())
+  v.opener_active_in() || lit_node(v) || (ui::pointing() is .Mouse && v.pointed_in())
 }
 
 ///|
@@ -76,12 +78,18 @@ pub fn hover_ground_node(target : view::View, by? : view::View, on? : () -> Bool
 
   let src = by.unwrap_or(target)
   let lit_fn = lit.unwrap_or(fn() { lit_node(src) })
-  let active = fn() { on() && (lit_fn() || extra()) }
+  let labels = if comma_look_set.untracked() { target.lent(popover_labels_lent) } else { None }
+  let morphs = fn() {
+    if labels is Some(l) && l.morph_target.get() is Some(id) { id == src.id() || id == target.id() } else { false }
+  }
+  let active = fn() { on() && (src.opener_active() || lit_fn() || extra()) && !morphs() }
   let fade = motion::hover_fade(target, active, duration_ms=dur_ms, instant_off=fn() { ui::pointing() is .Finger }, loc="src/controls/page_node.pion@ui")
   target.ground_over(.By(fn() {
     // (read as it was before the fade, untracked: View::ground_over still learns it follows the hand and the focus,
     // its corners' and focus's checks, with no further subscription)
     signals::untracked(active) |> ignore
+    // The expanding pill carries the menu. Hide the key's wash even on the first frame of its fade.
+    if morphs() { return 0L }
     let p = fade()
     if p <= 0.0 {
       0L
@@ -100,38 +108,52 @@ pub fn hover_ground_node(target : view::View, by? : view::View, on? : () -> Bool
 
 ///|
 /// `v` pressed as presses_node's is, and held: `held` once a finger or the pointer has been down on it `held_ms`
-/// without leaving it (a row's menu), `down` as one goes down on it (where, in the window: its Drag), `up` as it is let
-/// go however it ends (after `press` where it is pressed).
+/// without leaving it (a row's menu), `down` as one goes down on it (where, in the window: its Drag), `up` once, as its
+/// press ends however it does (after `press` where it is pressed): let go, called off, or a finger's drag begun before
+/// `held`, which presses nothing any more. Once `held`, a drag ends nothing: what it asked for may yet come.
 pub fn presses_held_node(v : view::View, press : () -> Unit, held_ms : Double, held : (view::Drag) -> Unit, down? : (view::Drag) -> Unit, up? : () -> Unit) -> Unit {
   let down = match down { Some(x) => x, None => fn(_) { } }
   let up = match up { Some(x) => x, None => fn() { } }
 
   v.presses(.Is(true)).focusable(.Is(true)).focus_ring_theme(loc="src/controls/page_node.pion@ui").on_press(press) |> ignore
   let on_it = fn(d : view::Drag) { v.finger_target(d.wx, d.wy) }
-  v.gesture(ui::touch_slop(), press=fn(d) { down(d) }, tap=fn(d) {
+  let pressing = signals::ref_new(false)
+  let was_held = signals::ref_new(false)
+  let ended = fn() { if pressing.v { pressing.v = false; up() } }
+  v.gesture(ui::touch_slop(), press=fn(d) { pressing.v = true; was_held.v = false; down(d) }, tap=fn(d) {
     if on_it(d) {
       press()
     }
-    up()
-  }, hold=(held_ms, held), drag=fn(d) {
+    ended()
+  }, hold=(held_ms, fn(d) { was_held.v = true; held(d) }), drag=fn(d) {
     match d.kind {
       view::DragIs::Up => {
         if ui::pointing() is .Mouse && on_it(d) {
           press()
         }
-        up()
+        ended()
       }
       // (called off: taken by what scrolls under it, say)
-      // (called off: taken by what scrolls under it, say)
-      view::DragIs::Off => up()
-      _ => ()
+      view::DragIs::Off => ended()
+      // (a drag begun: a mouse's is still a press as it is let go on it)
+      view::DragIs::Down => if !(ui::pointing() is .Mouse) && !was_held.v { ended() }
+      view::DragIs::Moved => ()
     }
   })
   |> ignore
 }
 
+///|
+/// The ink a press lays over a ground where none is asked for: a light theme's black at Material's pressed alpha
+/// (@motion.ripple_ink), a dark theme's the words' ink at press_share_dark (black shows nothing over a dark ground),
+/// followed as the theme changes.
+pub fn press_ink() -> Int64 {
+  let th = theme()
+  if th.dark { alpha(th.p.text, press_share_dark) } else { motion::ripple_ink }
+}
+
 fn rippled_look(v : view::View, corner : view::Live[Double], press : () -> Unit, ink? : () -> Int64, pointer? : Bool, loc~ : String = "") -> Unit {
-  let ink = match ink { Some(x) => x, None => fn() { motion::ripple_ink } }
+  let ink = match ink { Some(x) => x, None => fn() { press_ink() } }
   let pointer = match pointer { Some(x) => x, None => false }
 
   // (a pointer's press lights its ground: press_ripple's)
@@ -185,7 +207,7 @@ pub fn rippled_node(v : view::View, press : () -> Unit, corner : Double, label :
 }
 
 ///|
-/// A search whose list is a page's list of its own (⌘K's, the search page's): mbui's headless combobox
+/// A search whose list is a page's list of its own (⌘K's, the search page's): Invar's headless combobox
 /// (`@headless.combobox`) in the node that holds its field, its options made by `ripple_option_node` in that list's
 /// rows, its list by `SearchCombo::list_node`.
 pub struct SearchCombo {
@@ -229,7 +251,7 @@ pub fn ripple_option_node(v : view::View, combo : SearchCombo, key : () -> Strin
 }
 
 ///|
-/// A button in `parent` of mbui's headless button (`@headless.button`: read out a button named `label()`, `press` done
+/// A button in `parent` of Invar's headless button (`@headless.button`: read out a button named `label()`, `press` done
 /// as it is pressed, however it came), rippling as a finger or the pointer presses it (press_look's, heard through its
 /// `Hold`, as media_key_node's): `look` lays it out and draws it as it is made, saying how round it is (the ripple's
 /// corner, one following where it stands, as its ground's does). The node.
@@ -254,11 +276,41 @@ pub fn styled_words(w : view::View, words : () -> String, style : () -> ui::Text
 /// Node `w`'s words (plain or in pieces), said already, set in `style` as styled_words sets them: `w`.
 fn styled_look(w : view::View, style : () -> ui::TextStyle) -> view::View {
   w.words_look(.By(fn() { ui::style_words(style()) }), loc="src/controls/page_node.pion@ui").ink(.By(fn() { ui::style_ink(style()) }), loc="src/controls/page_node.pion@ui") |> ignore
-  let (cut, ellipsis, tabular) = signals::untracked(fn() {
+  let (cut, ellipsis, tabular, center_dyn, center_static) = signals::untracked(fn() {
     let said = style()
     let cut = ui::style_cut(said)
-    (cut, !cut && ui::style_fills(said) && !ui::style_words(said).wrap, ui::style_tabular(said))
+    let narrow_center = match said.narrow {
+      Some(p) => p.center is Some(_)
+      Option::None => false
+    }
+    let dark_center = match said.dark {
+      Some(p) => p.center is Some(_)
+      Option::None => false
+    }
+    (cut, !cut && ui::style_fills(said) && !ui::style_words(said).wrap, ui::style_tabular(said), narrow_center || dark_center, said.base.center)
   })
+  // Fast path avoids +1 reactive binding per text node (a single .By regresses 14/102 sfapp_realsize budget checks).
+  if center_dyn {
+    w.words_centered(.By(fn() {
+      let said = style()
+      let mut c = said.base.center
+      if ui::tree_narrow() {
+        match said.narrow {
+          Some(p) if p.center is Some(_) => c = p.center
+          _ => ()
+        }
+      }
+      if ui::tree_theme().dark {
+        match said.dark {
+          Some(p) if p.center is Some(_) => c = p.center
+          _ => ()
+        }
+      }
+      c.unwrap_or(false)
+    }), loc="src/controls/page_node.pion@ui") |> ignore
+  } else if center_static is Some(c) {
+    w.words_centered(.Is(c), loc="src/controls/page_node.pion@ui") |> ignore
+  }
   if tabular is Some(_) {
     w.words_tabular(.Is(tabular), loc="src/controls/page_node.pion@ui") |> ignore
   }
@@ -327,8 +379,12 @@ impl collections::MapKey for PageItem {
 /// asked as its list is scrolled near its foot while it has more (View::scrolls_window's). `small`: what the page is
 /// of, over its large title, narrow (page's `small`: LargeTitle's small line). `back_as`: back, where the frame gives
 /// it, said so ("": as the frame says it), the page knowing what it goes back to by name (a station's profiles: that
-/// station's), told the frame's bar that names it as well (PageSaid's `back`).
-pub fn page_node(v : view::View, title : () -> String, blocks : () -> Array[String], block : (view::View, String) -> Unit, on_back~ : () -> Unit, frame? : () -> PageFrame, lead? : () -> String, about? : () -> String, actions? : (view::View) -> Unit, said? : (PageSaid) -> Unit, width? : () -> Double, scroll? : view::Scroll, tips? : TipLayer, head? : (view::View) -> Unit, near_foot? : (Double, () -> Bool, () -> Unit), small? : () -> String, back_as? : () -> String, reused? : (String) -> Option[Int], make_reused? : (view::View, Int, () -> String) -> Unit) -> Unit {
+/// station's), told the frame's bar that names it as well (PageSaid's `back`). `keep_alive`: the keys of blocks to keep
+/// made as they are scrolled out of sight (View::scrolls_window's `keep_alive`): a block so kept stays in the tree, its
+/// drawing skipped while it is out of sight, and shows again as it is scrolled back with nothing of it made again; one
+/// gone from `keep_alive()` or from `blocks()` goes as any other. A key `keep_alive()` gives is made at once, even out of
+/// sight (as the page opens too): a page that makes a block only as it is scrolled to gives its key only once made.
+pub fn page_node(v : view::View, title : () -> String, blocks : () -> Array[String], block : (view::View, String) -> Unit, on_back~ : () -> Unit, frame? : () -> PageFrame, lead? : () -> String, about? : () -> String, actions? : (view::View) -> Unit, said? : (PageSaid) -> Unit, width? : () -> Double, scroll? : view::Scroll, tips? : TipLayer, head? : (view::View) -> Unit, near_foot? : (Double, () -> Bool, () -> Unit), small? : () -> String, back_as? : () -> String, reused? : (String) -> Option[Int], make_reused? : (view::View, Int, () -> String) -> Unit, curtain? : (String) -> Bool, reorders? : (String) -> Bool, keep_alive? : () -> Array[String]) -> Unit {
   let frame = match frame { Some(x) => x, None => fn() { no_frame } }
   let lead = match lead { Some(x) => x, None => fn() { "" } }
   let about = match about { Some(x) => x, None => fn() { "" } }
@@ -375,9 +431,9 @@ pub fn page_node(v : view::View, title : () -> String, blocks : () -> Array[Stri
     }
     match l {
       .Narrow =>
-      narrow_page_node(p, title, blocks, block, on_back, frame, lead, actions, scroll, head, near_foot, small, reused, make_reused, loc="src/controls/page_node.pion@ui")
+      narrow_page_node(p, title, blocks, block, on_back, frame, lead, actions, scroll, head, near_foot, small, reused, make_reused, curtain?=curtain, reorders?=reorders, keep_alive?=keep_alive, loc="src/controls/page_node.pion@ui")
       Look::Wide =>
-      wide_page_node(p, title, blocks, block, on_back, frame, lead, actions, scroll, about, tips, head, near_foot, reused, make_reused, loc="src/controls/page_node.pion@ui")
+      wide_page_node(p, title, blocks, block, on_back, frame, lead, actions, scroll, about, tips, head, near_foot, reused, make_reused, curtain?=curtain, reorders?=reorders, keep_alive?=keep_alive, loc="src/controls/page_node.pion@ui")
     }
   }, loc="src/controls/page_node.pion@ui")
   // (its own layer only where it has what is for by a mark to say: nothing over a page that has none)
@@ -497,7 +553,7 @@ pub fn ground_row_node(parent : view::View, make : (view::View) -> Unit, loc~ : 
 /// frame's room at its foot; each part made only while it shows (as narrow_list's old list builds only the rows in
 /// view).
 
-fn narrow_page_node(v : view::View, title : () -> String, blocks : () -> Array[String], block : (view::View, String) -> Unit, on_back : () -> Unit, frame : () -> PageFrame, lead : () -> String, actions : Option[(view::View) -> Unit], scroll : view::Scroll, head : Option[(view::View) -> Unit], near_foot : Option[(Double, () -> Bool, () -> Unit)], small : () -> String, reused : Option[(String) -> Option[Int]], make_reused : Option[(view::View, Int, () -> String) -> Unit], loc~ : String = "") -> Unit {
+fn narrow_page_node(v : view::View, title : () -> String, blocks : () -> Array[String], block : (view::View, String) -> Unit, on_back : () -> Unit, frame : () -> PageFrame, lead : () -> String, actions : Option[(view::View) -> Unit], scroll : view::Scroll, head : Option[(view::View) -> Unit], near_foot : Option[(Double, () -> Bool, () -> Unit)], small : () -> String, reused : Option[(String) -> Option[Int]], make_reused : Option[(view::View, Int, () -> String) -> Unit], curtain? : (String) -> Bool, reorders? : (String) -> Bool, keep_alive? : () -> Array[String], loc~ : String = "") -> Unit {
   // (a head of its own under back: back's line its first, what the page does at that line's end, own_head's)
   let pushed_narrow = fn() {
     let f = frame()
@@ -523,7 +579,7 @@ fn narrow_page_node(v : view::View, title : () -> String, blocks : () -> Array[S
       main_h + sub_h
     }
     let (top_pad, _) = narrow_back_bar_pads(frame().top)
-    top_pad + dmax(pg_back_pill_h, title_h) + pg_back_foot
+    top_pad + dmax(nav_pill_h(), title_h) + pg_back_foot
   }
   let top_h = fn(node : view::View) -> Double {
     let f = frame()
@@ -551,6 +607,9 @@ fn narrow_page_node(v : view::View, title : () -> String, blocks : () -> Array[S
   }
   v.box(made_for=loc, fn(sc) {
     sc.grow(.Is(1.0), loc="src/controls/page_node.pion@ui") |> ignore
+    // (this window's toasts' cover, as the page is made: its end kept clear of them, toast_foot_room)
+    let cover_sig = toast_cover_room.v
+    let foot_room = toast_foot_room(sc, scroll, cover_sig)
     // (a block of the page's come or gone by data makes its way, the list's (View::comes); what the frame keeps over it
     // (a status bar's room, a back line, a title as the frame names it or not) there and gone at once, as the window
     // and the frame are no cause of a way)
@@ -566,7 +625,10 @@ fn narrow_page_node(v : view::View, title : () -> String, blocks : () -> Array[S
         }
       }
     })
-    sc.scrolls_window(scroll, items, bar=ui::tree_scroll_bar(), est=pg_block_est, comes=fn(k) { !other.v && k is .Block(_) }, goes=fn(k) { !other.v && k is .Block(_) }, near_foot?=near_foot, place=place, end_room=fn() { page_foot(sc) + frame().foot }, reused?=collections::opt_map(reused, fn(r) {
+    if curtain is Some(pred) {
+      place.set_curtain(fn(item) { match item { .Block(k) => pred(k), _ => false } }, blur=fold_blur, zoom=fold_zoom)
+    }
+    sc.scrolls_window(scroll, items, reorders?=collections::opt_map(reorders, fn(r) { fn(item) { match item { .Block(k) => !other.v && r(k), _ => false } } }), bar=ui::tree_scroll_bar(), est=pg_block_est, comes=fn(k) { !other.v && k is .Block(_) }, goes=fn(k) { !other.v && k is .Block(_) }, near_foot?=near_foot, place=place, end_room=fn() { foot_room(page_foot(sc) + frame().foot) }, keep_alive?=collections::opt_map(keep_alive, fn(ka) { fn() { collections::arr_map(ka(), fn(k) { PageItem::Block(k) }) } }), reused?=collections::opt_map(reused, fn(r) {
       fn(item) {
         match item {
           .Block(k) => r(k)
@@ -640,7 +702,7 @@ fn narrow_page_node(v : view::View, title : () -> String, blocks : () -> Array[S
                 // (as wide as its words, sharing the line's lack with what is at its end by their widths, 80 at least:
                 // pg_title_words' in a row; alone in its line, all of it)
                 w.grow(.Is(1.0), loc="src/controls/page_node.pion@ui").shrink(.Is(1.0), loc="src/controls/page_node.pion@ui").min_width(.Is(Some(pg_title_least)), loc="src/controls/page_node.pion@ui") |> ignore
-                w.box(fn(t) { styled_words(t, title, fn() { pg_title }) |> ignore }, loc="src/controls/page_node.pion@ui") |> ignore
+                w.box(fn(t) { styled_words(t, title, fn() { if touch_input() { pg_title } else { desk_title } }) |> ignore }, loc="src/controls/page_node.pion@ui") |> ignore
               }, loc="src/controls/page_node.pion@ui")
               |> ignore
               // what it does at its line's end (head_end's: a row of them each 10 apart, as the title's line has them),
@@ -727,7 +789,7 @@ fn narrow_page_node(v : view::View, title : () -> String, blocks : () -> Array[S
               .lies_along(.Is(view::Lies::Start), loc="src/controls/page_node.pion@ui")
               .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.pion@ui")
               .shrink(.Is(pg_balance_yields), loc="src/controls/page_node.pion@ui")
-              .min_width(.Is(Some(pg_back_pill_h)), loc="src/controls/page_node.pion@ui")
+              .min_width(.Is(Some(nav_pill_h())), loc="src/controls/page_node.pion@ui")
               |> ignore
               nav_back_circle_node(left, fn() { frame().back.unwrap_or("") }, on_back, loc="src/controls/page_node.pion@ui")
               left.box(fn(bal) {
@@ -758,7 +820,7 @@ fn narrow_page_node(v : view::View, title : () -> String, blocks : () -> Array[S
               right
               .row(.Is(true), loc="src/controls/page_node.pion@ui")
               .shrink(.Is(1.0), loc="src/controls/page_node.pion@ui")
-              .min_width(.Is(Some(pg_back_pill_h)), loc="src/controls/page_node.pion@ui")
+              .min_width(.Is(Some(nav_pill_h())), loc="src/controls/page_node.pion@ui")
               .lies_along(.Is(view::Lies::End), loc="src/controls/page_node.pion@ui")
               .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.pion@ui")
               |> ignore
@@ -846,7 +908,7 @@ fn narrow_page_node(v : view::View, title : () -> String, blocks : () -> Array[S
 /// window-controls capsule width on the right.
 fn narrow_back_bar_pads(top : Double) -> (Double, Double) {
   if top == 0.0 && ui::window_keys_own_now() {
-    (7.0, window_keys_room(roots=ui::tree_corner_roots_now()) + pg_back_pill_x)
+    ((54.0 - nav_pill_h()) / 2.0, window_keys_room(roots=ui::tree_corner_roots_now()) + pg_back_pill_x)
   } else {
     (pg_back_top, pg_back_pill_x)
   }
@@ -914,13 +976,14 @@ fn page_foot(foot : view::View) -> Double {
 
 fn nav_back_circle_node(parent : view::View, label : () -> String, back : () -> Unit, dismiss? : Bool, loc~ : String = "") -> Unit {
   let dismiss = match dismiss { Some(v) => v, None => false }
-  let corner = if comma_look_set.untracked() { comma_control_corner } else { pg_back_pill_h / 2.0 }
+  let pill_h = nav_pill_h()
+  let corner = control_corner_for(fn() { pill_h / 2.0 })
 
-  bar_pill_group_node(loc=loc, parent, height=pg_back_pill_h, pad=0.0, gap=0.0, adaptive=true, fn(pill) {
+  bar_pill_group_node(loc=loc, parent, height=pill_h, pad=0.0, gap=0.0, adaptive=true, fn(pill) {
     pill.box(made_for=loc, fn(b) {
       b
-      .width(.Is(Some(pg_back_pill_h)), loc="src/controls/page_node.pion@ui")
-      .height(.Is(Some(pg_back_pill_h)), loc="src/controls/page_node.pion@ui")
+      .width(.Is(Some(pill_h)), loc="src/controls/page_node.pion@ui")
+      .height(.Is(Some(pill_h)), loc="src/controls/page_node.pion@ui")
       .radius(.Is(corner), loc="src/controls/page_node.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.pion@ui")
       .lies_along(.Is(.Middle), loc="src/controls/page_node.pion@ui")
@@ -935,7 +998,7 @@ fn nav_back_circle_node(parent : view::View, label : () -> String, back : () -> 
       pressed_node(b, back, .Is(corner), view::Role::Link, label, loc="src/controls/page_node.pion@ui")
       b.focus_ring(.Is(Some((-1.5, -1.5, 0L))), loc="src/controls/page_node.pion@ui") |> ignore
       bind_pill_press(b)
-      icon_node(b, if dismiss { "close" } else { "chevron-left" }, if dismiss { nav_dismiss_icon } else { nav_back_icon }, .By(fn() { theme().p.text }), weighed=true, loc="src/controls/page_node.pion@ui")
+      icon_node(b, if dismiss { "close" } else { "chevron-left" }, nav_back_icon_size(dismiss=dismiss), .By(fn() { theme().p.text }), weighed=true, loc="src/controls/page_node.pion@ui")
       |> ignore
     }, loc="src/controls/page_node.pion@ui")
     |> ignore
@@ -954,9 +1017,10 @@ fn nav_back_circle_node(parent : view::View, label : () -> String, back : () -> 
 /// what is done on its title's line, at its end, 8 apart across the line's middle and no taller than it (heading's
 /// `actions`: their room for a finger past it into the heading's own over and under it); where the two have not the
 /// room for both whole, on a line of its own under the title, at its end, 8 under it. `lead`: what stands before its
-/// title on its line (a kind's mark), 6 from it across the line's middle.
+/// title on its line (a kind's mark), 6 from it across the line's middle. `after`: what follows its title on its line
+/// (a quieter word of what it is of), 6 from it across the line's middle, the title giving way first.
 
-pub fn heading_node(parent : view::View, title : () -> String, ends? : (view::View) -> Unit, lead? : (view::View) -> Unit, loc~ : String = "") -> Unit {
+pub fn heading_node(parent : view::View, title : () -> String, ends? : (view::View) -> Unit, lead? : (view::View) -> Unit, after? : (view::View) -> Unit, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(l) {
     // (what is at its end on its title's first line, as high as that line: never across a title gone on in lines)
     l.row(.Is(true), loc="src/controls/page_node.pion@ui").padding(.Is((12.0, 14.0, 8.0, title_card_narrow)), loc="src/controls/page_node.pion@ui").gap(.Is(8.0), loc="src/controls/page_node.pion@ui").lines_up(.Is(Some(view::Along::Start)), loc="src/controls/page_node.pion@ui") |> ignore
@@ -982,8 +1046,25 @@ pub fn heading_node(parent : view::View, title : () -> String, ends? : (view::Vi
             styled_words(t, title, fn() { pg_heading }) |> ignore
           }, loc="src/controls/page_node.pion@ui")
           |> ignore
+          // (what is after its words, on their line after them, as without a lead)
+          match after {
+            Some(make) => make(w)
+            Option::None => ()
+          }
         }
-        Option::None => styled_words(w, title, fn() { pg_heading }) |> ignore
+        Option::None =>
+        match after {
+          Some(make) => {
+            w.row(.Is(true), loc="src/controls/page_node.pion@ui").gap(.Is(heading_lead_gap), loc="src/controls/page_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.pion@ui") |> ignore
+            w.box(fn(t) {
+              t.shrink(.Is(1.0), loc="src/controls/page_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.pion@ui") |> ignore
+              styled_words(t, title, fn() { pg_heading }) |> ignore
+            }, loc="src/controls/page_node.pion@ui")
+            |> ignore
+            make(w)
+          }
+          Option::None => styled_words(w, title, fn() { pg_heading }) |> ignore
+        }
       }
     }, loc="src/controls/page_node.pion@ui")
     |> ignore
@@ -1075,10 +1156,12 @@ pub fn group_node(parent : view::View, rows : (view::View) -> Unit, card? : Bool
 
   let at = part_of(parent)
   if parent.lent(panel_in_lent) is Some(p) && !p.small {
+    let over = panel_part_over(parent)
     parent.box(made_for=loc, fn(k) {
-      style_node(k, fn() { panel_card_group().then(panel_card_rows()).then(panel_card_out_node(k)) }, loc="src/controls/page_node.pion@ui")
+      style_node(k, fn() { panel_card_group().then(panel_card_rows()).then(panel_card_out_node(k)).then(ui::style(mt=room(over))) }, loc="src/controls/page_node.pion@ui")
       k.lends(on_card_lent, true).lends(part_at, PartAt::{ ..at, list: at.look is Look::Wide, card: false }) |> ignore
       corner_card_node(k, fn() { look_corner(dialog_card_corner) }, inset=fn() { corner_inset })
+      settings_rows_rule_node(k, corner_inset)
       rows(k)
     }, loc="src/controls/page_node.pion@ui")
     |> ignore
@@ -1094,20 +1177,23 @@ pub fn group_node(parent : view::View, rows : (view::View) -> Unit, card? : Bool
     room.padding(.Is((0.0, 0.0, 0.0, 10.0)), loc="src/controls/page_node.pion@ui") |> ignore
     room.box(fn(card) {
       let comma_made = comma_look_set.untracked()
+      let flush = flush_list_card(card)
+      let inset = if flush { 0.0 } else { pad }
       card
-      .padding(.Is((pad, pad, pad, pad)), loc="src/controls/page_node.pion@ui")
-      .radius(.Is(look_corner(corner)), loc="src/controls/page_node.pion@ui")
-      .ground(.By(fn() { if comma_made && comma_look() { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }), loc="src/controls/page_node.pion@ui")
+      .padding(.Is((inset, inset, inset, inset)), loc="src/controls/page_node.pion@ui")
+      .radius(.Is(page_list_corner(card, corner)), loc="src/controls/page_node.pion@ui")
+      .ground(.By(card_fill_by(comma_made)), loc="src/controls/page_node.pion@ui")
       .clips(.Is(true), loc="src/controls/page_node.pion@ui")
       .lends(on_card_lent, true)
       |> ignore
+      if flush { card.lends(flush_list_lent, true) |> ignore }
       if comma_made {
         card
-        .edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/page_node.pion@ui")
-        .shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/page_node.pion@ui")
+        .edge(.By(fn() { surface_outline() }), loc="src/controls/page_node.pion@ui")
         |> ignore
       }
-      corner_card_node(card, fn() { look_corner(corner) }, inset=fn() { pad })
+      corner_card_node(card, fn() { page_list_corner(card, corner) }, inset=fn() { pad })
+      settings_rows_rule_node(card, inset)
       rows(card)
     }, loc="src/controls/page_node.pion@ui")
     |> ignore
@@ -1161,8 +1247,9 @@ pub fn row_tag_node(parent : view::View, words : () -> String, loc~ : String = "
 /// says what is not as it should be. `control`: what is done at its end, last (a button, a switch: what is done here, no
 /// chevron), on its first line where lines are under it, as high as that line (wide under a finger, by the whole row's
 /// side: a wide row's first line is too low for a finger's least room, and the row is wide enough for its lines beside
-/// it); `face`: its `lead` a round picture (a person's), which stands across the row's middle, in no corner of the row
-/// (on its first line it would stand in the row's top corner, not concentric with it: the corner rule's).
+/// it), or with `by_side` by the whole row's side in every frame, so rows with and without one are as high (a list of
+/// what is allowed, a button at some rows' ends); `face`: its `lead` a round picture (a person's), which stands across
+/// the row's middle, in no corner of the row (on its first line it would stand in the row's top corner, not concentric with it: the corner rule's).
 /// `title_cut`, `value_cut`: its title, what it says, a summary cut short on its line where it has less room;
 /// `value_wraps`: what it says, where it goes under its title and has not the room even on a line of its own there,
 /// taking more lines under it, never cut (a narrow row's: what a moved item waits for, its whole name);
@@ -1172,7 +1259,7 @@ pub fn row_tag_node(parent : view::View, words : () -> String, loc~ : String = "
 /// note, what is wrong, below) starts where the lead does, not where its title does: the room of the lead's line more
 /// for them (an account's row: its allowance's chips each said whole, as #6417 laid it out).
 
-pub fn link_row_node(parent : view::View, title : () -> String, press : () -> Unit, value? : () -> String, value_bad? : () -> Bool, value_warn? : () -> Bool, value_dot? : () -> Bool, value_lit? : Bool, note? : () -> String, wide_note? : () -> String, trouble? : () -> String, strong? : Bool, danger? : Bool, lacks? : Bool, lead? : RowLead, face? : Bool, goes? : Bool, chevron? : Bool, out? : Bool, acts? : Bool, below? : (view::View) -> Unit, below_open? : () -> Double, note_cut? : Bool, note_own_width? : Bool, title_after? : (view::View) -> Unit, title_after_shown? : () -> Bool, folds? : () -> Bool, tail? : (view::View) -> Unit, tail_shown? : () -> Bool, control? : (view::View) -> Unit, adds? : Bool, wide_title? : () -> ui::TextStyle, title_cut? : Bool, value_cut? : Bool, value_wraps? : Bool, chevron_room? : Bool, lines_from_lead? : Bool, title_masked? : () -> Bool, busy? : () -> Bool, loc~ : String = "") -> Unit {
+pub fn link_row_node(parent : view::View, title : () -> String, press : () -> Unit, value? : () -> String, value_bad? : () -> Bool, value_warn? : () -> Bool, value_dot? : () -> Bool, value_lit? : Bool, note? : () -> String, wide_note? : () -> String, trouble? : () -> String, strong? : Bool, danger? : Bool, lacks? : Bool, lead? : RowLead, face? : Bool, goes? : Bool, chevron? : Bool, out? : Bool, acts? : Bool, below? : (view::View) -> Unit, below_open? : () -> Double, note_cut? : Bool, note_own_width? : Bool, title_after? : (view::View) -> Unit, title_after_shown? : () -> Bool, title_after_baseline? : Bool, title_after_cuts? : Bool, folds? : () -> Bool, tail? : (view::View) -> Unit, tail_shown? : () -> Bool, control? : (view::View) -> Unit, by_side? : Bool, adds? : Bool, wide_title? : () -> ui::TextStyle, title_cut? : Bool, value_cut? : Bool, value_wraps? : Bool, chevron_room? : Bool, lines_from_lead? : Bool, title_masked? : () -> Bool, busy? : () -> Bool, said_role? : view::Role, loc~ : String = "") -> Unit {
   let value = match value { Some(v) => v, None => fn() { "" } }
   let value_bad = match value_bad { Some(v) => v, None => fn() { false } }
   let value_warn = match value_warn { Some(v) => v, None => fn() { false } }
@@ -1201,7 +1288,7 @@ pub fn link_row_node(parent : view::View, title : () -> String, press : () -> Un
   let chevron_room = match chevron_room { Some(v) => v, None => false }
   let lines_from_lead = match lines_from_lead { Some(v) => v, None => false }
 
-  link_row_made(loc=loc, parent, title, fn(_) { press }, value=value, value_bad=value_bad, value_warn=value_warn, value_dot=value_dot, value_lit=value_lit, note=note, wide_note?=wide_note, trouble=trouble, strong=strong, danger=danger, lacks=lacks, lead=lead, face=face, goes=goes, chevron=chevron, out=out, acts=acts, below?=below, below_open=below_open, note_cut=note_cut, note_own_width=note_own_width, title_after?=title_after, title_after_shown=title_after_shown, folds?=folds, tail?=tail, tail_shown=tail_shown, control?=control, adds=adds, wide_title?=wide_title, title_cut=title_cut, value_cut=value_cut, value_wraps=value_wraps, chevron_room=chevron_room, lines_from_lead=lines_from_lead, title_masked?=title_masked, busy?=busy)
+  link_row_made(loc=loc, parent, title, fn(_) { press }, value=value, value_bad=value_bad, value_warn=value_warn, value_dot=value_dot, value_lit=value_lit, note=note, wide_note?=wide_note, trouble=trouble, strong=strong, danger=danger, lacks=lacks, lead=lead, face=face, goes=goes, chevron=chevron, out=out, acts=acts, below?=below, below_open=below_open, note_cut=note_cut, note_own_width=note_own_width, title_after?=title_after, title_after_shown=title_after_shown, title_after_baseline?=title_after_baseline, title_after_cuts?=title_after_cuts, folds?=folds, tail?=tail, tail_shown=tail_shown, control?=control, by_side?=by_side, adds=adds, wide_title?=wide_title, title_cut=title_cut, value_cut=value_cut, value_wraps=value_wraps, chevron_room=chevron_room, lines_from_lead=lines_from_lead, title_masked?=title_masked, busy?=busy, said_role?=said_role)
 }
 
 ///|
@@ -1244,7 +1331,7 @@ pub fn link_row_opens_node(parent : view::View, title : () -> String, opens : (v
 ///|
 /// link_row_node's and link_row_opens_node's one making: `pressed_by`, what is done as the row (given it) is pressed.
 
-fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::View) -> () -> Unit, value? : () -> String, value_bad? : () -> Bool, value_warn? : () -> Bool, value_dot? : () -> Bool, value_lit? : Bool, note? : () -> String, wide_note? : () -> String, trouble? : () -> String, strong? : Bool, danger? : Bool, lacks? : Bool, lead? : RowLead, face? : Bool, goes? : Bool, chevron? : Bool, out? : Bool, acts? : Bool, below? : (view::View) -> Unit, below_open? : () -> Double, note_cut? : Bool, note_own_width? : Bool, title_after? : (view::View) -> Unit, title_after_shown? : () -> Bool, title_after_baseline? : Bool, folds? : () -> Bool, tail? : (view::View) -> Unit, tail_shown? : () -> Bool, control? : (view::View) -> Unit, adds? : Bool, wide_title? : () -> ui::TextStyle, title_cut? : Bool, value_cut? : Bool, value_wraps? : Bool, chevron_room? : Bool, lines_from_lead? : Bool, title_masked? : () -> Bool, busy? : () -> Bool, disabled? : () -> Bool, said_role? : view::Role, said_value? : Bool, loc~ : String = "") -> Unit {
+fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::View) -> () -> Unit, value? : () -> String, value_bad? : () -> Bool, value_warn? : () -> Bool, value_dot? : () -> Bool, value_lit? : Bool, note? : () -> String, wide_note? : () -> String, trouble? : () -> String, strong? : Bool, danger? : Bool, lacks? : Bool, lead? : RowLead, face? : Bool, goes? : Bool, chevron? : Bool, out? : Bool, acts? : Bool, below? : (view::View) -> Unit, below_open? : () -> Double, note_cut? : Bool, note_own_width? : Bool, title_after? : (view::View) -> Unit, title_after_shown? : () -> Bool, title_after_baseline? : Bool, title_after_cuts? : Bool, folds? : () -> Bool, tail? : (view::View) -> Unit, tail_shown? : () -> Bool, control? : (view::View) -> Unit, by_side? : Bool, adds? : Bool, wide_title? : () -> ui::TextStyle, title_cut? : Bool, value_cut? : Bool, value_wraps? : Bool, chevron_room? : Bool, lines_from_lead? : Bool, title_masked? : () -> Bool, busy? : () -> Bool, disabled? : () -> Bool, said_role? : view::Role, said_value? : Bool, loc~ : String = "") -> Unit {
   let said_role = said_role.unwrap_or(view::Role::Link)
   let said_value = said_value.unwrap_or(false)
   let value = match value { Some(v) => v, None => fn() { "" } }
@@ -1268,6 +1355,7 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
   let note_own_width = match note_own_width { Some(v) => v, None => false }
   let title_after_shown = match title_after_shown { Some(v) => v, None => fn() { true } }
   let title_after_baseline = match title_after_baseline { Some(v) => v, None => false }
+  let title_after_cuts = title_after_cuts.unwrap_or(false)
   let tail_shown = match tail_shown { Some(v) => v, None => fn() { true } }
   let adds = match adds { Some(v) => v, None => false }
   let title_cut = match title_cut { Some(v) => v, None => false }
@@ -1276,6 +1364,8 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
   let chevron_room = match chevron_room { Some(v) => v, None => false }
   let lines_from_lead = match lines_from_lead { Some(v) => v, None => false }
 
+  // (`by_side`: its control across the whole row's middle in every frame)
+  let by_row = by_side.unwrap_or(false) && control is Some(_) && !lines_from_lead
   // (`busy` / `disabled`: a spinner for `busy` where nothing else is there, pressed none, lit none)
   let off = match (busy, disabled) {
     (Some(b), Some(d)) => fn() { b() || d() }
@@ -1323,9 +1413,10 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
     // (wide under a finger, a control with lines under its first by the whole row's side: a wide row's first line is
     // too low for a finger's least room, and the row is wide enough for its lines beside it; its words cut short where
     // the control leaves them less, and the row laid out across its middle, as a face's)
-    let by_side = control is Some(_) && native_input() is .Finger
-    let note_cut = fn() { note_cut || (by_side && under()) }
-    wide_link_row_node(parent, title, pressed_by, value, value_bad, value_dot, note, trouble, strong, danger, value_look, note_look, lead, face || by_side, by_side, lead_ink, goes, ends, mark, acts, below, below_open, note_cut, title_after, title_after_shown, folds, tail, tail_shown, control, wide_title, title_cut, value_cut, chevron_room, lines_from_lead=lines_from_lead, title_masked?=title_masked, title_after_baseline=title_after_baseline, busy=off, said_role=said_role, said_value=said_value, loc="src/controls/page_node.pion@ui")
+    let fingered = control is Some(_) && native_input() is .Finger
+    let by_side = fingered || by_row
+    let note_cut = fn() { note_cut || (fingered && !by_row && under()) }
+    wide_link_row_node(parent, title, pressed_by, value, value_bad, value_dot, note, trouble, strong, danger, value_look, note_look, lead, face || (fingered && !by_row), by_side, lead_ink, goes, ends, mark, acts, below, below_open, note_cut, title_after, title_after_shown, folds, tail, tail_shown, control, wide_title, title_cut, value_cut, chevron_room, lines_from_lead=lines_from_lead, title_masked?=title_masked, title_after_baseline=title_after_baseline, title_after_cuts=title_after_cuts, busy=off, said_role=said_role, said_value=said_value, loc="src/controls/page_node.pion@ui")
     return
   }
   let note_cut_now = fn() { note_cut }
@@ -1336,31 +1427,60 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
   let at = panel_in_of(parent)
   let card = on_card_node(parent)
   let in_panel_card = card && parent.lent(panel_in_lent) is Some(p) && !p.small
-  let in_panel = panel_row_at(at, own=card_pad - corner_inset, card=card)
+  let in_panel = panel_row_at(at, own=card_pad_now() - corner_inset, card=card)
   let (out, side) = match in_panel {
     Some(p) => (p.out, p.side)
     Option::None => (0.0, text_in)
   }
-  let corner = if in_panel is Option::None {
-    if in_panel_card { dialog_row_corner } else { paint::concentric(group_corner, list_pad) }
+  // (on a card, concentric with the card's corner as it is drawn: in Comma's look the step of Comma's scale for the
+  // card's (look_corner) less how far in the row stands, not the step for the row's own, which stands off its curve)
+  let corner = if list_row_flush(parent) {
+    0.0
+  } else if in_panel is Option::None {
+    if in_panel_card && comma_look_now() { dmax(corner_fit.least, look_concentric(dialog_card_corner, corner_inset)) } else if in_panel_card { look_concentric(dialog_card_corner, corner_inset) } else if comma_look_now() && card && in_pane_node(parent) { look_concentric(card_corner, corner_inset) } else { paint::concentric(page_list_corner(parent, group_corner), list_pad) }
   } else if at.small {
-    small_panel_inner(r_menu)
+    menu_item_corner()
   } else {
     panel_row_corner(at, out)
+  }
+  // (the corner it is drawn with, its press's too: one place)
+  let drawn = if in_panel is Option::None { corner } else { look_corner(corner) }
+  // (on a card drawn as Comma's, a button taller than the first line it stands on is over that line's top by half of
+  // what it is taller: as much more room over the line, so the button stands text_in under the row's top as it does in
+  // from its end, its lead and its title across its middle still and its note as near under them)
+  let stands_off = control is Some(_) && !by_row && list_row_flush(parent) && !face && !(lead is .LeadTile(_))
+  let tall = signals::signal(0.0)
+  let tall_held : signals::Ref[Array[Double]] = signals::ref_new([])
+  let control_over = fn(v : view::View) {
+    let line = node_sp(v, ui::tree_theme().text_size(.Body).1)
+    if under() { dmax(0.0, (tall.get() - line) / 2.0) } else { 0.0 }
   }
   parent.box(made_for=loc, fn(r) {
     r
     .row(.Is(true), loc="src/controls/page_node.pion@ui")
     .gap(.Is(12.0), loc="src/controls/page_node.pion@ui")
     .margin(.Is((-out, 0.0, -out, 0.0)), loc="src/controls/page_node.pion@ui")
-    // (a tile leading it: the row as tall as the tile and the ladder's inset over and under it, or its words and theirs,
-    // both across its middle; at its top, a tile shorter than its words stood off the row's middle, the user,
-    // 2026-11-08: 「workspace 怎么不居中」)
-    .padding(.Is(if lead is .LeadTile(_) { (side, corner_inset, side, corner_inset) } else { (side, text_in, side, text_in) }), loc="src/controls/page_node.pion@ui")
-    .radius(.Is(look_corner(corner)), loc="src/controls/page_node.pion@ui")
+    .radius(.Is(drawn), loc="src/controls/page_node.pion@ui")
     .min_height(.By(fn() { Some(theme().items.least) }), loc="src/controls/page_node.pion@ui")
-    .lines_up(.By(fn() { Some(if under() && !(lead is .LeadTile(_)) && !face { view::Along::Start } else { .Middle }) }), loc="src/controls/page_node.pion@ui")
+    .lines_up(.By(fn() {
+      if !under() || lead is .LeadTile(_) || face {
+        Some(view::Along::Middle)
+      } else if by_row {
+        // (as high as the row, its control across its middle: its lead and its words from the top still)
+        Option::None
+      } else {
+        Some(.Start)
+      }
+    }), loc="src/controls/page_node.pion@ui")
     |> ignore
+    if stands_off {
+      r.padding(.By(fn() { (side, text_in + control_over(r), side, text_in) }), loc="src/controls/page_node.pion@ui") |> ignore
+    } else {
+      // (a tile leading it: the row as tall as the tile and the ladder's inset over and under it, or its words and theirs,
+      // both across its middle; at its top, a tile shorter than its words stood off the row's middle, the user,
+      // 2026-11-08: 「workspace 怎么不居中」)
+      r.padding(.Is(if lead is .LeadTile(_) { (side, corner_inset, side, corner_inset) } else { (side, text_in, side, text_in) }), loc="src/controls/page_node.pion@ui") |> ignore
+    }
     if disabled is Some(d) {
       r.alpha(.By(fn() { if d() { select_disabled_alpha } else { 1.0 } }), loc="src/controls/page_node.pion@ui") |> ignore
     }
@@ -1369,7 +1489,7 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
       // (busy / disabled: pressed none)
       // Install the row's tap and ripple before an opener sets its drag handler.
       let mut pressed = fn() { }
-      pressed_node(r, fn() { if !off() { pressed() } }, .Is(corner), said_role, fn() { said_with(title(), if said_value { value() } else { "" }) }, loc="src/controls/page_node.pion@ui")
+      pressed_node(r, fn() { if !off() { pressed() } }, .Is(drawn), said_role, fn() { said_with(title(), if said_value { value() } else { "" }) }, loc="src/controls/page_node.pion@ui")
       pressed = pressed_by(r)
       // (bound only where it can be busy or disabled: every other row's press as pressed_node's, nothing more bound)
       if busy is Some(_) || disabled is Some(_) {
@@ -1406,7 +1526,12 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
     }
     match lead {
       .NoLead => ()
-      .LeadIcon(_) | .LeadLine(_) => if !lines_from_lead { lead_line(r) }
+      .LeadIcon(_) | .LeadLine(_) =>
+      if by_row {
+        r.box(fn(at) { lead_line(at) }, loc="src/controls/page_node.pion@ui") |> ignore
+      } else if !lines_from_lead {
+        lead_line(r)
+      }
       .LeadMade(f) => r.box(fn(l) { f(l) }, loc="src/controls/page_node.pion@ui") |> ignore
       .LeadTile(f) => r.box(fn(l) { l.margin(.Is((corner_inset - text_in, 0.0, 0.0, 0.0)), loc="src/controls/page_node.pion@ui") |> ignore; f(l) }, loc="src/controls/page_node.pion@ui") |> ignore
     }
@@ -1417,7 +1542,8 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
       words.grow(.Is(1.0), loc="src/controls/page_node.pion@ui").shrink(.Is(1.0), loc="src/controls/page_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.pion@ui") |> ignore
       // (`lines_from_lead`: its lead and the lines under it out to the ladder's inset from the row's side, one edge with
       // what is below them, small blocks concentric in its corner: #6417's mark_out, the user, 2026-11-14)
-      if lines_from_lead && (match lead { .LeadIcon(_) | .LeadLine(_) => true, _ => false }) {
+      // (not on a Comma card's flush rows, whose lines stand at its words' in as every row's on it: list_row_flush)
+      if lines_from_lead && !(comma_look_set.untracked() && list_row_flush(parent)) && (match lead { .LeadIcon(_) | .LeadLine(_) => true, _ => false }) {
         words.margin(.Is((corner_inset - side, 0.0, 0.0, 0.0)), loc="src/controls/page_node.pion@ui") |> ignore
       }
       words.box(fn(first) {
@@ -1465,7 +1591,7 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
               masked_words_box(t, title_masked, fn(w) {
                 w.shrink(.Is(1.0), loc="src/controls/page_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.pion@ui") |> ignore
                 styled_words(w, title, fn() {
-                  if after_now() || (note_cut_now() && value() == "") || title_cut { plain().then(cut_words) } else { plain() }
+                  if after_now() || (note_cut_now() && value() == "") || title_cut || title_after_cuts { plain().then(cut_words) } else { plain() }
                 })
                 |> ignore
                 if acts {
@@ -1476,6 +1602,11 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
                 Some(after) =>
                 t.show(title_after_shown, fn(a) {
                   a.margin(.Is((8.0, 0.0, 0.0, 0.0)), loc="src/controls/page_node.pion@ui") |> ignore
+                  // (`title_after_cuts`: it gives way first, cut down to nothing before the title, which gives way as
+                  // any cut words do, loses a letter)
+                  if title_after_cuts {
+                    a.shrink(.Is(title_after_gives_first), loc="src/controls/page_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.pion@ui") |> ignore
+                  }
                   after(a)
                 }, loc="src/controls/page_node.pion@ui")
                 Option::None => ()
@@ -1537,7 +1668,10 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
           |> ignore
         }
         // (what is done here, at its end: on its first line where lines are under it, as high as that line)
-        row_control_node(first, control, under, false, false)
+        let on_line : Option[(view::View) -> Unit] = if stands_off { Some(fn(e) {
+          e.lends(control_tall_lent, (tall, tall_held)) |> ignore
+        }) } else { None }
+        row_control_node(first, control, under, by_row, false, on_line?=on_line)
       }, loc="src/controls/page_node.pion@ui")
       |> ignore
       words.show(fn() { note() != "" }, fn(n) {
@@ -1563,6 +1697,7 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
       }
     }, loc="src/controls/page_node.pion@ui")
     |> ignore
+    if by_row { row_control_node(r, control, under, true, true) }
   }, loc="src/controls/page_node.pion@ui")
   |> ignore
 }
@@ -1572,8 +1707,9 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
 // moved to 00_init_order.pion: value_wrapped
 
 ///|
-/// What follows what a row says on its first line (link_row's `tail`: a spinner, a mark), across its middle, while
-/// `shown` says: none of its room else.
+/// What follows what a row says on its first line (link_row's `tail`: a spinner, a mark, an age beside a ghost
+/// action), laid out in a row with an 8 pt default gap across its middle so adjacent text and button hover grounds
+/// stay clear of each other (callers may override `e.gap(...)`), while `shown` says: none of its room else.
 fn row_tail_node(first : view::View, tail : Option[(view::View) -> Unit], shown : () -> Bool, tall? : () -> Option[Double]) -> Unit {
   let tall = match tall { Some(v) => v, None => fn() { Option::None } }
 
@@ -1581,7 +1717,7 @@ fn row_tail_node(first : view::View, tail : Option[(view::View) -> Unit], shown 
     Some(f) =>
     first.show(shown, fn(e) {
       // (`tall`: as tall as its line at least, where it stands on the first of two)
-      e.row(.Is(true), loc="src/controls/page_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.pion@ui").min_height(.By(tall), loc="src/controls/page_node.pion@ui") |> ignore
+      e.row(.Is(true), loc="src/controls/page_node.pion@ui").gap(.Is(8.0), loc="src/controls/page_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.pion@ui").min_height(.By(tall), loc="src/controls/page_node.pion@ui") |> ignore
       f(e)
     }, loc="src/controls/page_node.pion@ui")
     Option::None => ()
@@ -1589,11 +1725,35 @@ fn row_tail_node(first : view::View, tail : Option[(view::View) -> Unit], shown 
 }
 
 ///|
+/// A button drawn with an edge, `height` tall, made in `parent`: told to the row whose control it is in
+/// (control_tall_lent), if any, till `parent` is let go.
+fn control_tall_said(parent : view::View, height : Double) -> Unit {
+  guard parent.lent(control_tall_lent) is Some((tall, held)) else { return }
+  let say = fn() {
+    let mut most = 0.0
+    for h in held.v { most = dmax(most, h) }
+    tall.set(most, loc="src/controls/page_node.pion@ui")
+  }
+  held.v.push(height)
+  say()
+  parent.owns(fn() {
+    let kept : Array[Double] = []
+    let mut gone = false
+    for h in held.v {
+      if !gone && h == height { gone = true } else { kept.push(h) }
+    }
+    held.v = kept
+    say()
+  })
+  |> ignore
+}
+
+///|
 /// What is done at a row's end (link_row's `control`), made in `at`: on its first line (`by_row` false) where it does not
 /// stand `by_side`, as high as that line where lines are under it (line_end_node), else as it is; by the whole row's
 /// side, across its middle (`by_row`), where it stands `by_side` with lines under it (wide under a finger). Each while
-/// that says.
-fn row_control_node(at : view::View, control : Option[(view::View) -> Unit], under : () -> Bool, by_side : Bool, by_row : Bool) -> Unit {
+/// that says. `on_line`: given what holds it on that first line, before it is made.
+fn row_control_node(at : view::View, control : Option[(view::View) -> Unit], under : () -> Bool, by_side : Bool, by_row : Bool, on_line? : (view::View) -> Unit) -> Unit {
   guard control is Some(make) else { return }
   if by_row {
     at.show(fn() { by_side && under() }, fn(e) {
@@ -1605,7 +1765,10 @@ fn row_control_node(at : view::View, control : Option[(view::View) -> Unit], und
   at.pick(fn() { if by_side && under() { 0 } else if under() { 1 } else { 2 } }, fn(e, k) {
     e.row(.Is(true), loc="src/controls/page_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.pion@ui") |> ignore
     match k {
-      1 => line_end_node(e, make, loc="src/controls/page_node.pion@ui")
+      1 => {
+        if on_line is Some(f) { f(e) }
+        line_end_node(e, make, loc="src/controls/page_node.pion@ui")
+      }
       2 => make(e)
       _ => ()
     }
@@ -1673,6 +1836,10 @@ fn corner_step(corner : Double, t : Double, ladder? : Array[Double]) -> Option[(
 /// ground grown to the ladder's step nearest at or above it; wide under a finger, by the whole row's side, it is only
 /// as high as that line. How round it is, as it changes.
 pub fn row_corner_key_look(k : view::View, w : Double) -> () -> Double {
+  if comma_look_set.untracked() {
+    k.width(.Is(Some(w))).height(.Is(Some(w))).radius(.Is(comma_control_corner)) |> ignore
+    return fn() { comma_control_corner }
+  }
   let narrow = look_node(k) is .Narrow
   let th = fn() { ui::tree_theme() }
   let line = fn() {
@@ -1692,7 +1859,7 @@ pub fn row_corner_key_look(k : view::View, w : Double) -> () -> Double {
       return (0.0, 0.0, line() / 2.0)
     }
     let (pad, corner) = list_card_in(k)
-    let ends = if in_pane_node(k) { card_pad - wide_row_over } else { pad }
+    let ends = if in_pane_node(k) { card_pad_now() - wide_row_over } else { pad }
     let top = ends + wide_row_over
     let ladder = if k.lent(panel_in_lent) is Some(p) && !p.small { dialog_corner_ladder } else { corner_ladder }
     match corner_step(corner, top, ladder=ladder) {
@@ -1728,13 +1895,14 @@ pub fn row_corner_button_node(parent : view::View, label : () -> String, press :
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
   let b = row_end_button_node(loc=loc, parent, label, press, tone=tone, busy=busy, disabled=disabled)
+  if comma_look_set.untracked() { return b }
   let narrow = look_node(parent) is .Narrow
   if !narrow && signals::untracked(native_input) is .Finger {
     return b
   }
   // (the card's room round its rows and its corner (list_card_in); over the first row, a wide one's ends in a panel)
   let (pad, corner) = list_card_in(parent)
-  let ends = if !narrow && in_pane_node(parent) { card_pad - wide_row_over } else { pad }
+  let ends = if !narrow && in_pane_node(parent) { card_pad_now() - wide_row_over } else { pad }
   // (how far the button's top stands under the card's: the row's room over its first line (a narrow row's text_in, a
   // wide one's wide_row_over), less the half the button is taller than that line (line_end_node's))
   let top = fn() {
@@ -1843,15 +2011,18 @@ pub fn row_lead_mark_node(parent : view::View, name : String, color? : () -> Int
 /// knob springs to its side (@motion.knob_spring) and its track's colour with it, from where it is at that moment, the knob
 /// drawn longer as fast as it goes (@motion.velocity_capsule), a capsule at rest;
 /// held by a finger or a mouse, the knob grows into a lens. The press takes the room around it, up and down.
-/// Its size is its look's (switch_size's), the same for every switch, unless `size` says another (small_switch: one
-/// beside a list's heading, as high as its words). While `disabled()`, at half (@kit.switch's look's), taking no press nor the focus.
+/// Its size is its look's (switch_size's), the same for every switch. While `disabled()`, at half (@kit.switch's look's), taking no press nor the focus.
 /// What the keys' focus and a screen reader find is one node, its room: a switch by its name, on or off.
 
-pub fn switch_node(parent : view::View, on : () -> Bool, turn : (Bool) -> Unit, label : () -> String, disabled? : () -> Bool, controlled? : Bool, size? : (Double, Double), loc~ : String = "") -> Unit {
+pub fn switch_node(parent : view::View, on : () -> Bool, turn : (Bool) -> Unit, label : () -> String, disabled? : () -> Bool, controlled? : Bool, loc~ : String = "") -> Unit {
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
   let controlled = match controlled { Some(v) => v, None => false }
 
-  let (sw_w, sw_h) = match size { Some(v) => v, None => switch_size(look_node(parent)) }
+  let look = look_node(parent)
+  let comma = comma_look_set.untracked()
+  let (sw_w, sw_h) = if comma {
+    if look is Look::Wide { (36.0, 20.0) } else { (44.0, 24.0) }
+  } else { switch_size(look) }
   parent.box(made_for=loc, fn(at) {
     let out = fn() { dmax(0.0, (theme().items.least - sw_w) / 2.0) }
     at
@@ -1866,6 +2037,11 @@ pub fn switch_node(parent : view::View, on : () -> Bool, turn : (Bool) -> Unit, 
         ui::haptic(.TextHandleMove)
       }
       turn(to)
+    }
+    if comma {
+      let size = if look is Look::Wide { comma_ui::ControlSize::ControlSm } else { comma_ui::ControlSize::ControlMd }
+      comma_ui::toggle_node(at, on, felt, label, size=size, disabled=disabled, under=fn() { theme().p.raised }) |> ignore
+      return
     }
     glass::liquid_toggle_node(at, on, felt, label, disabled=disabled, width=sw_w, height=sw_h, track_color=track_glass_ink, on_color=fn() { theme().p.accent }, controlled=controlled, loc=loc)
     |> ignore
@@ -1886,6 +2062,10 @@ pub fn control_row_node(parent : view::View, title : () -> String, control : (vi
   let noted = fn() { note() != "" }
   let in_overlay = parent.lent(floating_host_lent) is Some(_)
   if look_node(parent) is Look::Wide {
+    // (on a list's card a row of a title alone is as high as every such row there, never as its switch's room for the
+    // hand: its control held on its line too)
+    let held = part_of(parent).list
+    let noted = fn() { held || noted() }
     // (among a card's words, its title as strong as a setting's: switch_row's wide)
     if in_words {
       wide_control_row_node(parent, title, note, lead, control, looks=(fn() { setting_title() }, fn() { if in_overlay { field_hint_overlay } else { theme().rows.note } }), first_line=true, first_line_while=noted, loc="src/controls/page_node.pion@ui")
@@ -1900,12 +2080,22 @@ pub fn control_row_node(parent : view::View, title : () -> String, control : (vi
     wide_control_row_node(parent, title, note, lead, control, looks=(fn() { pg_switch_title }, fn() { (if in_overlay { field_hint_overlay } else { meta }).then(full_words) }), first_line=true, first_line_while=noted, loc="src/controls/page_node.pion@ui")
     return
   }
-  parent.box(made_for=loc, fn(r) {
-    r
+  // (in a panel's body, on no card of it: on its rows' line, as panel_row_at says of every row of a panel's, its ground
+  // out across what the panel leaves at its sides; else a group card's row)
+  let at = panel_in_of(parent)
+  let in_panel = panel_row_at(at, own=card_pad_now() - corner_inset, card=on_card_node(parent))
+  let (out, start, end, corner) = match in_panel {
+    Some(p) => (p.out, p.side, p.side, panel_row_corner(at, p.out))
     // (at its end as far in as holds a switch on its title's line out of the row's and the card's corners, every
     // switch of a card at one edge)
-    .padding(.Is((text_in, text_in, dmax(text_in, group_corner - list_pad), text_in)), loc="src/controls/page_node.pion@ui")
-    .radius(.Is(paint::concentric(group_corner, list_pad)), loc="src/controls/page_node.pion@ui")
+    Option::None =>
+    (0.0, text_in, if list_row_flush(parent) { text_in } else { dmax(text_in, group_corner - list_pad) }, if list_row_flush(parent) { 0.0 } else { look_concentric(group_corner, list_pad) })
+  }
+  parent.box(made_for=loc, fn(r) {
+    r
+    .margin(.Is((-out, 0.0, -out, 0.0)), loc="src/controls/page_node.pion@ui")
+    .padding(.Is((start, text_in, end, text_in)), loc="src/controls/page_node.pion@ui")
+    .radius(.Is(corner), loc="src/controls/page_node.pion@ui")
     .min_height(.By(fn() { Some(theme().items.least) }), loc="src/controls/page_node.pion@ui")
     .lies_along(.Is(.Middle), loc="src/controls/page_node.pion@ui")
     |> ignore
@@ -1925,7 +2115,8 @@ pub fn control_row_node(parent : view::View, title : () -> String, control : (vi
         .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.pion@ui")
         .shrink(.Is(0.0), loc="src/controls/page_node.pion@ui")
         .height(.By(fn() {
-          guard noted() else { return Option::None }
+          // (with a note or without: a row of a title alone is as high as the card's other such rows, never as its
+          // switch's room for the hand, which reaches past the line)
           end.words_redone() |> ignore
           let line = node_sp(end, ui::tree_theme().text_size(.Body).1)
           let track = switch_size(.Narrow).1
@@ -2038,7 +2229,8 @@ pub fn page_block(parent : view::View, make : (view::View) -> Unit, loc~ : Strin
 ///|
 /// What the part over it does, in a line or two (page_note's), as `words` says it now: narrow, mSegNote (12 in, 8 over
 /// and 4 under, the meta's muted); wide, desk_hint (8 over, 624 at most, the meta's muted); in red where it says what is
-/// wrong, `bad`.
+/// wrong, `bad`. In a dialog's body a part of it as its cards are: as far from what is over it as they are (the body's
+/// gap, panel_part_over), nothing over it of its own.
 
 pub fn page_note_node(parent : view::View, words : () -> String, bad? : () -> Bool, loc~ : String = "") -> Unit {
   let bad = match bad { Some(v) => v, None => fn() { false } }
@@ -2046,17 +2238,26 @@ pub fn page_note_node(parent : view::View, words : () -> String, bad? : () -> Bo
   match look_node(parent) {
     .Narrow =>
     parent.box(made_for=loc, fn(n) {
-      n.padding(.Is((pg_note_x, pg_note_top, pg_note_x, pg_note_foot)), loc="src/controls/page_node.pion@ui") |> ignore
+      // (in a dialog or a sheet, on its description's line and as far from what is over it as a card is, as wide:
+      // panel_part_over; on a page, in from its rows' edge as its group's head is)
+      let in_panel = match parent.lent(panel_in_lent) {
+        Some(p) => !p.small
+        None => false
+      }
+      let room_of = if in_panel { (0.0, panel_part_over(parent), 0.0, 0.0) } else { (pg_note_x, pg_note_top, pg_note_x, pg_note_foot) }
+      n.padding(.Is(room_of), loc="src/controls/page_node.pion@ui") |> ignore
       n.box(fn(w) { styled_words(w, words, fn() { if bad() { pg_note_bad } else { pg_note } }) |> ignore }, loc="src/controls/page_node.pion@ui") |> ignore
     }, loc="src/controls/page_node.pion@ui")
     |> ignore
-    Look::Wide =>
-    parent.box(fn(n) {
-      n.padding(.Is((0.0, pg_note_top, 0.0, 0.0)), loc="src/controls/page_node.pion@ui").max_width(.Is(Some(desk_hint_most)), loc="src/controls/page_node.pion@ui") |> ignore
-      n.box(fn(w) { styled_words(w, words, fn() { if bad() { desk_note_bad } else { desk_hint_words } }) |> ignore }, loc="src/controls/page_node.pion@ui")
+    Look::Wide => {
+      let top = if in_dialog_node(parent) { panel_part_over(parent) } else { pg_note_top }
+      parent.box(fn(n) {
+        n.padding(.Is((0.0, top, 0.0, 0.0)), loc="src/controls/page_node.pion@ui").max_width(.Is(Some(desk_hint_most)), loc="src/controls/page_node.pion@ui") |> ignore
+        n.box(fn(w) { styled_words(w, words, fn() { if bad() { desk_note_bad } else { desk_hint_words } }) |> ignore }, loc="src/controls/page_node.pion@ui")
+        |> ignore
+      }, loc="src/controls/page_node.pion@ui")
       |> ignore
-    }, loc="src/controls/page_node.pion@ui")
-    |> ignore
+    }
   }
 }
 
@@ -2178,9 +2379,10 @@ pub fn page_card_node(parent : view::View, body : (view::View) -> Unit, footed? 
   let card = fn(v : view::View) {
     v.box(fn(k) {
       k
-      .padding(.Is((card_pad, card_pad, card_pad, if footed { card_foot_in(button_height()) } else { card_pad })), loc="src/controls/page_node.pion@ui")
+      // (in Comma's look a group's words' room all round, its foot's buttons on its words' line: card_foot_node)
+      .padding(.Is((card_pad_now(), card_pad_now(), card_pad_now(), if footed && !comma_look_set.untracked() { card_foot_in(button_height()) } else { card_pad_now() })), loc="src/controls/page_node.pion@ui")
       .gap(.Is(page_card_gap), loc="src/controls/page_node.pion@ui")
-      .radius(.By(fn() { ui::tree_theme().corner(.Xl3) }), loc="src/controls/page_node.pion@ui")
+      .radius(.By(page_card_corner), loc="src/controls/page_node.pion@ui")
       .lends(part_at, PartAt::{ ..at, list: false, card: true })
       |> ignore
       if glass {
@@ -2188,15 +2390,13 @@ pub fn page_card_node(parent : view::View, body : (view::View) -> Unit, footed? 
         floating_host_lend(k)
       } else {
         let comma_made = comma_look_set.untracked()
-        k.ground(.By(fn() { if comma_made && comma_look() { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }), loc="src/controls/page_node.pion@ui") |> ignore
+        k.ground(.By(card_fill_by(comma_made)), loc="src/controls/page_node.pion@ui") |> ignore
+        // (Comma's settings card: a surface's half-point line, no shadow)
         if comma_made {
-          k
-          .edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/page_node.pion@ui")
-          .shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/page_node.pion@ui")
-          |> ignore
+          k.edge(.By(fn() { surface_outline() }), loc="src/controls/page_node.pion@ui") |> ignore
         }
       }
-      corner_card_node(k, fn() { ui::tree_theme().corner(.Xl3) }, inset=fn() { card_pad })
+      corner_card_node(k, page_card_corner, inset=fn() { card_pad_now() })
       body(k)
     }, loc="src/controls/page_node.pion@ui")
     |> ignore
@@ -2246,7 +2446,8 @@ pub fn card_foot_node(parent : view::View, make : (view::View) -> Unit, at_end? 
   let at_end = match at_end { Some(v) => v, None => false }
 
   parent.box(made_for=loc, fn(f) {
-    let out = card_foot_in(button_height()) - card_pad
+    // (in Comma's look on the card's words' line)
+    let out = if comma_look_set.untracked() { 0.0 } else { card_foot_in(button_height()) - card_pad_now() }
     f
     .row(.Is(true), loc="src/controls/page_node.pion@ui")
     .gap(.Is(card_foot_gap), loc="src/controls/page_node.pion@ui")
@@ -2282,6 +2483,13 @@ pub fn words_node(parent : view::View, words : () -> String, style : () -> ui::T
 }
 
 ///|
+/// words_node's, its words in pieces (`runs`, as they are now: links, marks drawn inline) set in `style` as
+/// styled_words sets them. The node.
+pub fn runs_node(parent : view::View, runs : () -> Array[text::Run], style : () -> ui::TextStyle, loc~ : String = "") -> view::View {
+  parent.box(made_for=loc, fn(w) { styled_look(w.words_runs(.By(runs), loc="src/controls/page_node.pion@ui"), style) |> ignore }, loc="src/controls/page_node.pion@ui")
+}
+
+///|
 /// words_node's, its words picked with the pointer where what holds it has its words picked (@ui.words_picked): what is
 /// read rather than pressed. The node.
 
@@ -2290,8 +2498,9 @@ pub fn read_words_node(parent : view::View, words : () -> String, style : () -> 
 }
 
 ///|
-fn round_key_node_by(parent : view::View, icon : String, label : () -> String, press : (view::View) -> Unit, side : Double, icon_size : Double, ink : () -> Int64, opener : Option[Opener], icon_now : Option[() -> String], loc : String) -> view::View {
-  let corner = if comma_look_set.untracked() { if side >= pg_back_pill_h { comma_control_corner } else { 6.0 } } else { side / 2.0 }
+fn round_key_node_by(parent : view::View, icon : String, label : () -> String, press : (view::View) -> Unit, side : Double, icon_size : Double, ink : () -> Int64, opener : Option[Opener], icon_now : Option[() -> String], loc : String, comma_corner? : Double) -> view::View {
+  // (in Comma's look a key of an icon, any size: radius-sm, Button's iconOnly)
+  let corner = if comma_look_set.untracked() { comma_corner.unwrap_or(comma_icon_key_corner) } else { side / 2.0 }
   let look = fn(k : view::View, go : () -> Unit) {
     k
     .width(.Is(Some(side)), loc="src/controls/page_node.pion@ui")
@@ -2327,12 +2536,13 @@ fn round_key_node_by(parent : view::View, icon : String, label : () -> String, p
 /// ink (or `ink`) in its middle, no disc behind it (a ground while pressed: its ripple), read out a button named
 /// `label`; `press` done as it is pressed.
 
-pub fn round_key_node(parent : view::View, icon : String, label : () -> String, press : () -> Unit, side? : Double, icon_size? : Double, ink? : () -> Int64, opener? : Opener, icon_now? : () -> String, loc~ : String = "") -> Unit {
-  let side = match side { Some(v) => v, None => 34.0 }
-  let icon_size = match icon_size { Some(v) => v, None => 22.0 }
+pub fn round_key_node(parent : view::View, icon : String, label : () -> String, press : () -> Unit, side? : Double, icon_size? : Double, ink? : () -> Int64, opener? : Opener, icon_now? : () -> String, comma_corner? : Double, loc~ : String = "") -> Unit {
+  let lent_key = parent.lent(bar_keys_lent)
+  let side = match side { Some(v) => v, None => lent_key.unwrap_or(34.0) }
+  let icon_size = match icon_size { Some(v) => v, None => if lent_key is Some(_) && !touch_input() { 16.0 } else { 22.0 } }
   let ink = match ink { Some(v) => v, None => fn() { theme().p.text } }
 
-  round_key_node_by(parent, icon, label, fn(_) { press() }, side, icon_size, ink, opener, icon_now, loc) |> ignore
+  round_key_node_by(parent, icon, label, fn(_) { press() }, side, icon_size, ink, opener, icon_now, loc, comma_corner?=comma_corner) |> ignore
 }
 
 ///|
@@ -2340,8 +2550,9 @@ pub fn round_key_node(parent : view::View, icon : String, label : () -> String, 
 /// and `menu_drag_button` attach directly to the button without an extra interactive wrapper that would clamp hit room.
 
 pub fn round_key_opens_node(parent : view::View, icon : String, label : () -> String, open : (view::View) -> Unit, side? : Double, icon_size? : Double, ink? : () -> Int64, opener? : Opener, loc~ : String = "") -> view::View {
-  let side = match side { Some(v) => v, None => 34.0 }
-  let icon_size = match icon_size { Some(v) => v, None => 22.0 }
+  let lent_key = parent.lent(bar_keys_lent)
+  let side = match side { Some(v) => v, None => lent_key.unwrap_or(34.0) }
+  let icon_size = match icon_size { Some(v) => v, None => if lent_key is Some(_) && !touch_input() { 16.0 } else { 22.0 } }
   let ink = match ink { Some(v) => v, None => fn() { theme().p.text } }
 
   round_key_node_by(parent, icon, label, open, side, icon_size, ink, opener, Option::None, loc)
@@ -2358,12 +2569,12 @@ pub fn disc_key_node(parent : view::View, label : () -> String, press : () -> Un
     k
     .width(.Is(Some(side)), loc="src/controls/page_node.pion@ui")
     .height(.Is(Some(side)), loc="src/controls/page_node.pion@ui")
-    .radius(.Is(side / 2.0), loc="src/controls/page_node.pion@ui")
+    .radius(.Is(icon_key_corner(side / 2.0)), loc="src/controls/page_node.pion@ui")
     .ground(.By(ground), loc="src/controls/page_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.pion@ui")
     .lies_along(.Is(.Middle), loc="src/controls/page_node.pion@ui")
     |> ignore
-    rippled_look(loc=loc, k, .Is(side / 2.0), fn() { b.press() })
+    rippled_look(loc=loc, k, .Is(icon_key_corner(side / 2.0)), fn() { b.press() })
     inside(k)
   }, loc="src/controls/page_node.pion@ui")
   |> ignore
@@ -2374,7 +2585,7 @@ pub fn disc_key_node(parent : view::View, label : () -> String, press : () -> Un
 /// giving way in its row where it has not the room (the line then ends in an ellipsis, as every one-line words' do).
 
 pub fn top_bar_title_node(parent : view::View, words : () -> String, look? : view::WordsLook, loc~ : String = "") -> view::View {
-  let look = match look { Some(v) => v, None => top_bar_title_look }
+  let look = match look { Some(v) => v, None => if touch_input() { top_bar_title_look } else { top_bar_title_desktop_look } }
 
   parent.box(made_for=loc, fn(w) {
     w
@@ -2400,8 +2611,9 @@ pub fn corner_row_node(parent : view::View, words : () -> String, end : (view::V
   let pad = if pane { corner_inset } else { list_pad }
   let corner = if pane { card_corner } else { list_card_corner }
   let want = paint::capsule_in(corner, button_height())
-  let extra = dmax(0.0, want - pad)
-  let ends = if wide && pane { card_pad - wide_row_over } else { pad }
+  let flush = list_row_flush(parent)
+  let extra = if flush { corner_inset } else { dmax(0.0, want - pad) }
+  let ends = if wide && pane { card_pad_now() - wide_row_over } else { pad }
   parent.box(made_for=loc, fn(row) {
     row
     .row(.Is(true), loc="src/controls/page_node.pion@ui")
@@ -2412,7 +2624,7 @@ pub fn corner_row_node(parent : view::View, words : () -> String, end : (view::V
     |> ignore
     words_node(row, words, fn() { pg_row_title }, loc="src/controls/page_node.pion@ui").grow(.Is(1.0), loc="src/controls/page_node.pion@ui").shrink(.Is(1.0), loc="src/controls/page_node.pion@ui") |> ignore
     row.box(fn(e) {
-      e.margin(.Is((0.0, 0.0, want - ends, 0.0)), loc="src/controls/page_node.pion@ui") |> ignore
+      e.margin(.Is((0.0, 0.0, if flush { text_in } else { want - ends }, 0.0)), loc="src/controls/page_node.pion@ui") |> ignore
       end(e)
     }, loc="src/controls/page_node.pion@ui")
     |> ignore

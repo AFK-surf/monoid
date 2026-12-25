@@ -1,0 +1,118 @@
+import "station_sys"
+
+// A conversation partly back (its chat read, its sessions and receipt still evicted) whose disk holds what its archive
+// does not (station/test/cloud-archive.test.ts "partly back ..."): the evicted receipt is marked stale so the next round
+// brings it back whole, seals it anew and lets it go once; a missing object never marks an evicted receipt.
+
+fn d265_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic(msg) }
+}
+
+fn d265_upkeep(cloud : CloudArchive, rig : CaRig, now : Int64) -> (Int, Int) {
+  match cloud.upkeep(rig.db, now) {
+    Ok(v) => (v.sealed, v.evicted)
+    Err(e) => panic(e)
+  }
+}
+
+fn d265_has_transcripts(rig : CaRig) -> Int {
+  cb_count(rig.db, "SELECT has_transcripts AS c FROM cloud_archives WHERE conversation_key = 's1'")
+}
+
+/// Sealed and let go, then only its chat read back. Returns the transcript, the upload, the workspace and when it was read.
+fn d265_partly_back(rig : CaRig, cloud : CloudArchive) -> (String, String, String, Int64) {
+  let (tr, up, ws) = rig.add_archived("s1", 1L, 1000L, "rt-d265")
+  let back = 1000L + 16L * CLOUD_DAY_MS
+  rig.now_ref[0] = back
+  let (sealed, evicted) = d265_upkeep(cloud, rig, back)
+  d265_must(sealed == 1 && evicted == 1, "d265: sealed and let go")
+  d265_must(station_sys::lstat_raw(tr).is_none(), "d265: transcript let go")
+  let targets = ca_backup_cfg(true, true, 15, "kept").s3
+  d265_must(cloud_bring_back(rig.root, CA_ORIGIN, rig.db, targets, rig.bucket.send("kept"), back, "s1", true, false).is_ok(), "d265: chat back")
+  d265_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM threads WHERE id = 1 AND cloud_evicted_at IS NULL") == 1, "d265: its chat is back")
+  d265_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM sessions WHERE key = 's1' AND cloud_evicted_at IS NOT NULL") == 1, "d265: its session is not")
+  d265_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM cloud_archives WHERE evicted_at IS NOT NULL") == 1, "d265: its receipt stays evicted")
+  d265_must(d265_has_transcripts(rig) == 1, "d265: receipt whole")
+  (tr, up, ws, back)
+}
+
+test "d265: partly back with a transcript its archive does not hold: marked stale, then brought back whole, sealed anew and let go once" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let cloud = rig.cloud()
+  let (tr, _, _, back) = d265_partly_back(rig, cloud)
+  let first = ca_receipt(rig, "s1")
+  d265_must(station_sys::write_file_atomic(tr, "{\"type\":\"user\",\"text\":\"written since\"}\n".to_bytes()), "d265: write transcript")
+  let (s1, e1) = d265_upkeep(cloud, rig, back + 11L * CLOUD_DAY_MS / 10L)
+  d265_must(s1 == 0 && e1 == 0, "d265: round 1 lets nothing go")
+  d265_must(station_sys::lstat_raw(tr).is_some(), "d265: it stays on the disk")
+  d265_must(d265_has_transcripts(rig) == 0, "d265: its evicted receipt no longer counts")
+  let (s2, e2) = d265_upkeep(cloud, rig, back + 12L * CLOUD_DAY_MS / 10L)
+  d265_must(s2 == 1 && e2 == 1, "d265: round 2 brings it back whole, seals anew, lets go: " + s2.to_string() + "/" + e2.to_string())
+  d265_must(station_sys::lstat_raw(tr).is_none() && station_sys::lstat_raw(tr + ".zst").is_none(), "d265: transcript let go")
+  let now = ca_receipt(rig, "s1")
+  d265_must(now.archive_id != first.archive_id, "d265: a new archive")
+  d265_must(d265_has_transcripts(rig) == 1, "d265: the new receipt is whole")
+  let (s3, e3) = d265_upkeep(cloud, rig, back + 13L * CLOUD_DAY_MS / 10L)
+  d265_must(s3 == 0 && e3 == 0, "d265: round 3 has nothing to do: " + s3.to_string() + "/" + e3.to_string())
+  // (what round 3 puts is the old archive's cleanup; after it, nothing more is sent)
+  let puts = rig.bucket.puts
+  let (s4, e4) = d265_upkeep(cloud, rig, back + 14L * CLOUD_DAY_MS / 10L)
+  d265_must(s4 == 0 && e4 == 0 && rig.bucket.puts == puts, "d265: round 4 sends nothing: " + s4.to_string() + "/" + e4.to_string() + " puts +" + (rig.bucket.puts - puts).to_string())
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "d265: partly back with a file sent in its chat its archive does not hold: marked stale, then sealed anew and let go once" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let cloud = rig.cloud()
+  let (_, _, ws, back) = d265_partly_back(rig, cloud)
+  let first = ca_receipt(rig, "s1")
+  let later = ws + "/uploads/later.png"
+  d265_must(station_sys::mkdir_p(ws + "/uploads"), "d265: mkdir uploads")
+  d265_must(station_sys::write_file_atomic(later, "another picture".to_bytes()), "d265: write upload")
+  let (s1, e1) = d265_upkeep(cloud, rig, back + 11L * CLOUD_DAY_MS / 10L)
+  d265_must(s1 == 0 && e1 == 0, "d265: round 1 lets nothing go")
+  d265_must(station_sys::lstat_raw(later).is_some(), "d265: it stays on the disk")
+  d265_must(d265_has_transcripts(rig) == 0, "d265: its evicted receipt no longer counts")
+  let (s2, e2) = d265_upkeep(cloud, rig, back + 12L * CLOUD_DAY_MS / 10L)
+  d265_must(s2 == 1 && e2 == 1, "d265: round 2 seals anew, lets go: " + s2.to_string() + "/" + e2.to_string())
+  d265_must(station_sys::lstat_raw(later).is_none(), "d265: upload let go")
+  d265_must(ca_receipt(rig, "s1").archive_id != first.archive_id, "d265: a new archive")
+  let (s3, e3) = d265_upkeep(cloud, rig, back + 13L * CLOUD_DAY_MS / 10L)
+  d265_must(s3 == 0 && e3 == 0, "d265: round 3 has nothing to do")
+  let targets = ca_backup_cfg(true, true, 15, "kept").s3
+  d265_must(cloud_bring_back(rig.root, CA_ORIGIN, rig.db, targets, rig.bucket.send("kept"), back, "s1", false, true).is_ok(), "d265: files back")
+  match station_sys::read_file_strict(later) {
+    Ok(b) => d265_must(b.to_string() == "another picture", "d265: what was sent since comes back")
+    Err(_) => panic("d265: later.png not back")
+  }
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "d265: a piece of a let go conversation's archive gone from the bucket: its evicted receipt still counts; one not evicted is sealed again" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let cloud = rig.cloud()
+  let (_, _, _, back) = d265_partly_back(rig, cloud)
+  let receipt = ca_receipt(rig, "s1")
+  let (cat, text) = ca_published(cloud, receipt)
+  let manifest = match cat.manifest(receipt.manifest_key, text) { Ok(m) => m; Err(e) => panic(e) }
+  let chunk = ca_archived_object(cat, manifest.transcripts[0].chunks[0].key)
+  rig.bucket.missing.set(chunk, true)
+  let (s1, e1) = d265_upkeep(cloud, rig, back + 11L * CLOUD_DAY_MS / 10L)
+  d265_must(s1 == 0 && e1 == 0, "d265: nothing let go on a miss")
+  d265_must(d265_has_transcripts(rig) == 1, "d265: the only archive of what was let go is not given up for a miss")
+  // Wholly back, not evicted: a miss marks it to be sealed again.
+  let _ = rig.bucket.missing.remove(chunk)
+  let targets = ca_backup_cfg(true, true, 15, "kept").s3
+  d265_must(cloud_bring_back(rig.root, CA_ORIGIN, rig.db, targets, rig.bucket.send("kept"), back, "s1", false, true).is_ok(), "d265: files back")
+  d265_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM cloud_archives WHERE evicted_at IS NULL") == 1, "d265: receipt no longer evicted")
+  rig.bucket.missing.set(chunk, true)
+  match cloud.evict_now(rig.db, "s1") { Ok(v) => d265_must(!v, "d265: kept on a miss"); Err(e) => panic(e) }
+  d265_must(d265_has_transcripts(rig) == 0, "d265: a receipt not evicted is marked on a miss")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}

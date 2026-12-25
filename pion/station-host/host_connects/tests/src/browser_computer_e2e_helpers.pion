@@ -1,0 +1,135 @@
+// Shared helpers for Farview & Chrome computer parity E2E tests.
+
+import "base_codec"
+import "host_connects"
+import "host_http"
+import "host_runtime"
+import "host_sessions"
+import "station_common"
+import "station_store"
+import "station_sys"
+
+fn bf_real_jpeg_640x360_b64() -> String {
+  let sb = StringBuilder()
+  sb.write_string("/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYxLjE5LjEwMQD/2wBDAAg+Pkk+SVVVVVVVVWRdZGhoaGRkZGRoaGhwcHCDg4NwcHBoaHBwfHyDg4+Tj4eHg4eTk5ubm7q6srLZ2eD/////xABNAAEBAAAAAAAAAAAAAAAAAAAABgEBAQEAAAAAAAAAAAAAAAAAAAUGEAEAAAAAAAAAAAAAAAAAAAAAEQEAAAAAAAAAAAAAAAAAAAAA/8AAEQgBaAKAAwEiAAIRAAMRAP/aAAwDAQACEQMRAD8AgAGoSA")
+  for _ in 0..<1837 { sb.write_string("A") }
+  sb.write_string("H/9k=")
+  sb.to_string()
+}
+
+/// Verifies member `serve_browser_screen` rejects a truncated-after-SOF JPEG (valid 640x360 SOF0 header, truncated scan).
+fn bf_check_member_rejects_trunc_jpeg(
+  w : World,
+  data : String,
+  connects : host_connects::ConnectsHandle,
+  tab_id : String,
+  corrupt_flag : String,
+) -> Result[Unit, String] {
+  let _ = fs_write(w, corrupt_flag, "2")
+  let (sfd, cfd) = host_runtime::socketpair(false)?
+  let reply_ch : Channel[String] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let raw = ldm_read_all(w, cfd)
+      tcp_close(w, cfd)
+      let _ = reply_ch.send(raw)
+    })
+    let reader = host_connects::ScreenReader::{ name: "Lin", device: "d_trunc", client: "web", app: "still.fail", self_id: "" }
+    host_connects::serve_browser_screen(w, host_runtime::CancelToken::new(), sfd, data, connects, reader, "browser:" + tab_id, "{\"codecs\":[\"jpeg\"]}", false, "ws1", fn(_ : String) -> Bool { true })
+  })
+  let reply_raw = reply_ch.recv_timeout(2000L).unwrap_or(None).unwrap_or("")
+  let _ = station_sys::unlink(corrupt_flag)
+  if !reply_raw.contains("\"status\":503") || !reply_raw.contains("Farview did not return a JPEG picture") {
+    return Err("member serve_browser_screen must reject truncated-after-SOF JPEG, got: " + reply_raw)
+  }
+  Ok(())
+}
+
+fn bf_int(doc : base_codec::Json, key : String) -> Int {
+  station_common::json_int_field(doc, key).unwrap_or(-999)
+}
+
+fn bf_str(doc : base_codec::Json, key : String) -> String {
+  station_common::json_str_field(doc, key).unwrap_or("")
+}
+
+fn bf_read_heard(path : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let raw = match station_sys::read_file_strict(path) { Ok(bs) => bs.to_string(); Err(_) => return out }
+  for line in raw.split("\n") {
+    let s = line.trim()
+    if s != "" { if let Ok(doc) = base_codec::json_parse(s) { out.push(doc) } }
+  }
+  out
+}
+
+fn bf_line_count(path : String) -> Int {
+  let raw = match station_sys::read_file_strict(path) { Ok(bs) => bs.to_string(); Err(_) => return 0 }
+  let mut n = 0
+  for line in raw.split("\n") { if line.trim() != "" { n += 1 } }
+  n
+}
+
+fn bf_wait_until(w : World, stop : host_runtime::CancelToken, budget_ms : Int, check : () -> Bool) -> Bool {
+  if check() { return true }
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
+  let r = match opened { Ok(r) => r; Err(_) => return check() }
+  let end = clock_monotonic_us() + budget_ms.to_int64() * 1000L
+  let mut ok = false
+  while clock_monotonic_us() < end {
+    if check() { ok = true; break }
+    let _ = r.wait(w, 25)
+  }
+  r.close(w)
+  ok || check()
+}
+
+fn bf_mcp_call(
+  box : host_runtime::Mailbox[host_sessions::Request],
+  token : String,
+  tool : String,
+  args : base_codec::Json,
+) -> Result[base_codec::Json, String] {
+  let body = base_codec::json_stringify(base_codec::json_obj([
+    ("jsonrpc", base_codec::json_str("2.0")),
+    ("id", base_codec::json_int(1)),
+    ("method", base_codec::json_str("tools/call")),
+    ("params", base_codec::json_obj([("name", base_codec::json_str(tool)), ("arguments", args)])),
+  ]))
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  if !box.try_send(host_sessions::Request::Http(host_sessions::Command::Mcp("Bearer " + token, body), host_http::Pending::waiting(ch))) {
+    return Err("sessions mailbox full")
+  }
+  host_sessions::wake()
+  let reply = match ch.recv_timeout(10000L) {
+    Ok(Some(r)) => r
+    _ => return Err("MCP call timed out")
+  }
+  let parsed = match base_codec::json_parse(reply.body) { Ok(d) => d; Err(e) => return Err("bad rpc json: " + e) }
+  match base_codec::json_get(parsed, "result") { Some(res) => Ok(res); None => Err("missing rpc result: " + reply.body) }
+}
+
+fn bf_first_text(res : base_codec::Json) -> String {
+  match base_codec::json_get(res, "content") {
+    Some(Arr(items)) if items.length() > 0 => bf_str(items[0], "text")
+    _ => ""
+  }
+}
+
+fn bf_seed_db(data : String, sessions : Array[(String, String, String)]) -> Result[Unit, String] {
+  match station_store::Store::open(data + "/stillfail.db") {
+    Ok(st) => {
+      let ins = "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,created_by,ws) VALUES(?1,'ember',?1,'claude','cc','m',?2,?3,0,100,100,'lin@example.com',?4)"
+      for row in sessions {
+        let (key, tok, ws) = row
+        if let Err(e) = st.db.run(ins, [base_codec::json_str(key), base_codec::json_str(data + "/ws_" + tok), base_codec::json_str(tok), base_codec::json_str(ws)]) {
+          st.close()
+          return Err("insert session: " + e.message)
+        }
+      }
+      st.close()
+      Ok(())
+    }
+    Err(e) => Err("open db: " + e.message)
+  }
+}

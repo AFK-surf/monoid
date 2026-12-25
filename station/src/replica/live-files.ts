@@ -155,10 +155,34 @@ export async function importLegacyFile(view: LiveView, inventory: Inventory,
   }
 }
 
+// A transcript chunk's file is a cache entry the exporter can evict before it is read, or before the bundle
+// commit reads it again. `resolve` asks the exporter to make the chunk again from its transcript.
+function missingFile(e: unknown) {
+  const code = (e as { code?: unknown } | null)?.code;
+  return code === "ENOENT" || (e instanceof Error && e.message.startsWith("ENOENT:"));
+}
+
+const missingChunk = () => new Error("Missing local transcript chunk");
+
 export async function sendLiveFile(view: LiveView, inventory: Inventory,
-    path: string, hash: string, size: number, attachment: boolean, packChunks = false): Promise<FileMeta> {
+    path: string, hash: string, size: number, attachment: boolean, packChunks = false,
+    resolve?: () => Promise<string | undefined>): Promise<FileMeta> {
   const { cat, client } = view;
-  const compact = attachment && size <= 16 << 20 ? await packAttachment(await readAttachmentInput(path, hash, size).catch(localError)) : null;
+  let from = path;
+  // Read from the chunk's file, or from where the exporter makes it again once it is gone.
+  const fromChunk = async <T>(read: (p: string) => Promise<T>): Promise<T> => {
+    try {
+      return await read(from);
+    } catch (e) {
+      if (!resolve || !missingFile(e)) throw e;
+      const again = await resolve();
+      if (!again) throw missingChunk();
+      from = again;
+      return read(from).catch((e2) => { throw missingFile(e2) ? missingChunk() : e2; });
+    }
+  };
+  const compact = attachment && size <= 16 << 20
+    ? await packAttachment(await fromChunk((p) => readAttachmentInput(p, hash, size)).catch(localError)) : null;
   const meta: FileMeta = compact?.meta ?? rawMeta(hash, size);
   const stored = meta.storedSha256;
   if (inventory.present.has(stored)) return meta;
@@ -185,10 +209,23 @@ export async function sendLiveFile(view: LiveView, inventory: Inventory,
       await cat.retire(liveKey(cat, "cas", prior));
       await cat.set("c:" + stored, null);
     }
-    await cat.stageSmall(stored, size, "", cat.bundles.attachmentLoader(path, meta, compact?.bytes));
+    const load = cat.bundles.attachmentLoader(from, meta, compact?.bytes);
+    await cat.stageSmall(stored, size, "", !resolve ? load : async () => {
+      try {
+        return await load();
+      } catch (e) {
+        if (!missingFile(e)) throw e;
+        const again = await resolve();
+        if (!again) throw missingChunk();
+        return cat.bundles.attachmentLoader(again, meta, undefined)()
+          .catch((e2) => { throw missingFile(e2) ? missingChunk() : e2; });
+      }
+    });
   } else {
-    const file = compact ? null : await openVerifiedFile(path, hash).catch(attachment ? localError : undefined);
+    const file = compact ? null : await fromChunk((p) => openVerifiedFile(p, hash)).catch(attachment ? localError : undefined);
     try {
+      // (a chunk is the length the head says, or it is not that chunk)
+      if (file && !attachment && file.size !== size) throw missingChunk();
       await writeCas(view, stored, compact ? one(compact.bytes) : file!.stream(), prior);
     } finally {
       await file?.close();

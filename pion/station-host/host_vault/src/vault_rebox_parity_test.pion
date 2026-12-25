@@ -88,7 +88,7 @@ fn rb_new_actor(path : String) -> VaultActor {
     stop: host_runtime::CancelToken::new(),
     held: Mutex::new(Map::new()),
     unsaved: Mutex::new(Map::new()),
-    browser_changes: Mutex::new(Map::new()), handover: VaultHandover::new(),
+    browser_changes: Mutex::new(Map::new()), request_changes: Mutex::new(Map::new()), card_outbox_dirty: AtomicInt::new(0), handover: VaultHandover::new(),
   }
 }
 
@@ -184,15 +184,15 @@ fn rb_measure_rebox_vm(others : Int) -> Int {
   debug_assert(reboxed.length() == 1 && reboxed[0].id == "waiting", "one pending box reboxed")
   let new_box = rb_body_box(db, "w", "waiting")
   debug_assert(new_box != "old-box" && new_box.starts_with("x25519:"), "box updated to fresh x25519 key")
-  let held = actor.held.lock()
-  let held_pub = match held.get(held_key("w", "waiting")) {
-    Some(Pending(priv_str, _)) => match crypto::x25519_public_key(priv_str.to_bytes()) {
-      Ok(b) => "x25519:" + crypto::bytes_to_hex(b)
-      Err(_) => panic("x25519 public key failed")
+  let held_pub = actor.held.with_lock(fn(held) {
+    match held.get(held_key("w", "waiting")) {
+      Some(Pending(priv_str, _)) => match crypto::x25519_public_key(priv_str.to_bytes()) {
+        Ok(b) => "x25519:" + crypto::bytes_to_hex(b)
+        Err(_) => panic("x25519 public key failed")
+      }
+      _ => panic("missing held pending key")
     }
-    _ => panic("missing held pending key")
-  }
-  actor.held.unlock()
+  })
   debug_assert(held_pub == new_box, "held private key matches DB public box")
   rb_close_actor(actor)
   db.close()
@@ -207,13 +207,13 @@ test "parity(vault-reboxed-bounded): recovering pending boxes does not read deci
   // Verify exact tells(r) event routing for all 4 categories:
   // 1) ordinary locked vault -> {workspace, vault}
   // 2) plain with owner -> {workspace, email} (preserving exact owner casing)
-  // 3) save with owner -> {workspace, email}
-  // 4) missing owner (plain/save/browse/cross) or empty vault -> 0 events (NEVER broadcast {workspace})
+  // 3) save with its account -> {workspace, subs}
+  // 4) missing owner (plain) or account (save/browse/cross) or empty vault -> 0 events (NEVER broadcast {workspace})
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   rb_ok_exec(ensure_vault_use_index_schema(db), "schema")
   rb_put(db, "w", "r_vault", "pending", body="{\"ws\":\"w\",\"id\":\"r_vault\",\"vault\":\"v1\",\"status\":\"pending\",\"box\":\"old\"}")
   rb_put(db, "w", "r_plain", "pending", body="{\"ws\":\"w\",\"id\":\"r_plain\",\"vault\":\"plain\",\"owner\":\"Alice@Example.Test\",\"status\":\"pending\",\"box\":\"old\"}")
-  rb_put(db, "w", "r_save", "pending", body="{\"ws\":\"w\",\"id\":\"r_save\",\"vault\":\"v1\",\"owner\":\"Bob@Example.Test\",\"save\":{\"kind\":\"token\"},\"status\":\"pending\",\"box\":\"old\"}")
+  rb_put(db, "w", "r_save", "pending", body="{\"ws\":\"w\",\"id\":\"r_save\",\"vault\":\"v1\",\"owner\":\"Bob@Example.Test\",\"ownerSub\":\"sub_bob\",\"save\":{\"kind\":\"token\"},\"status\":\"pending\",\"box\":\"old\"}")
   rb_put(db, "w", "r_no_owner_save", "pending", body="{\"ws\":\"w\",\"id\":\"r_no_owner_save\",\"vault\":\"v1\",\"save\":{\"kind\":\"token\"},\"status\":\"pending\",\"box\":\"old\"}")
   rb_put(db, "w", "r_no_owner_plain", "pending", body="{\"ws\":\"w\",\"id\":\"r_no_owner_plain\",\"vault\":\"plain\",\"status\":\"pending\",\"box\":\"old\"}")
   rb_put(db, "w", "r_no_owner_browse", "pending", body="{\"ws\":\"w\",\"id\":\"r_no_owner_browse\",\"vault\":\"v1\",\"browse\":null,\"status\":\"pending\",\"box\":\"old\"}")
@@ -238,7 +238,7 @@ test "parity(vault-reboxed-bounded): recovering pending boxes does not read deci
     None => panic("missing r_plain event")
   }
   match by_key.get("vault-request\x00r_save") {
-    Some(ev) => debug_assert(base_codec::json_stringify(ev.to) == "{\"workspace\":\"w\",\"email\":\"Bob@Example.Test\"}", "save target: " + base_codec::json_stringify(ev.to))
+    Some(ev) => debug_assert(base_codec::json_stringify(ev.to) == "{\"workspace\":\"w\",\"subs\":[\"sub_bob\"]}", "save target: " + base_codec::json_stringify(ev.to))
     None => panic("missing r_save event")
   }
   debug_assert(!by_key.contains("vault-request\x00r_no_owner_save"), "ownerless save must emit 0 events")
@@ -352,9 +352,7 @@ test "parity(vault-reboxed-bounded): recovering boxes preserves 64-bit rowid ord
   debug_assert(snap_reboxed.length() == 1 && snap_reboxed[0].id == "first", "only uncontested first row reboxed")
   debug_assert(rb_body_box(db1, "b", "later") == "old", "later row outside snapshot untouched")
   debug_assert(rb_body_box(db1, "b", "second") == "x25519:concurrent-save-pubkey", "CAS preserved concurrent writer pubkey")
-  let held2 = actor2.held.lock()
-  let leaked_second = held2.contains(held_key("b", "second"))
-  actor2.held.unlock()
+  let leaked_second = actor2.held.with_lock(fn(held2) { held2.contains(held_key("b", "second")) })
   debug_assert(!leaked_second, "failed CAS did not pollute actor.held with mismatched private key")
   rb_close_actor(actor2)
   writer.close()

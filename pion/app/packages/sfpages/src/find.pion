@@ -83,7 +83,9 @@ fn find_step_hits(hits : Array[(Double, Int)], at : Int, by : Int) -> Array[(Dou
 ///|
 /// What the find keeps of its own: the chat its bar is open in (its key, "" closed), its field, what is typed and what
 /// was last asked of the core, what the core found (None nothing asked yet), the time the reader is at (which of its
-/// messages, which time in it), whether what is not on the device is being read.
+/// messages, which time in it), whether what is not on the device is being read; the message a search opened the chat at
+/// with its words typed in the bar (its seq, -1 none: find_open_found), the reader put at it as the core first answers;
+/// how many times words were typed in for the bar (what it asks again for, find_open_found).
 pub struct Finding {
   pub chat : signals::Signal[String]
   pub field : ui::Field
@@ -98,6 +100,9 @@ pub struct Finding {
   priv mut search : Int
   pub mut moves : Int
   pub bringing : signals::Signal[Bool]
+  pub mut start : Double
+  pub mut start_words : Array[String]
+  pub typed_in : signals::Signal[Int]
 }
 
 ///|
@@ -117,6 +122,9 @@ fn new_finding() -> Finding {
     search: 0,
     moves: 0,
     bringing: signals::signal(false, same=fn(a, b) { a == b }),
+    start: -1.0,
+    start_words: [],
+    typed_in: signals::signal(0, same=fn(a, b) { a == b }),
   }
 }
 
@@ -178,6 +186,26 @@ pub fn find_open(key : String) -> Unit {
 }
 
 ///|
+/// ⌘F's bar open in chat `key` with a search's `words` typed in it, the reader at message `seq` of what it finds (a
+/// chat opened from a search at that message: sfbase's open_chat_found, the outline's). What was looked for before is
+/// forgotten; the keyboard is left where it is. What the bar finds is the one way a search's words are marked in the
+/// chat, so closing the bar (×, Esc, another chat shown) lets them go.
+pub fn find_open_found(key : String, words : Array[String], seq : Double) -> Unit {
+  let finding = findings.untracked()
+  if finding.chat.untracked() != key {
+    find_close_now(finding)
+  } else {
+    find_found_forget(finding)
+  }
+  finding.start = seq
+  finding.start_words = words
+  finding.query = words.join(" ")
+  finding.field.set(finding.query)
+  finding.chat.set(key)
+  finding.typed_in.set(finding.typed_in.untracked() + 1)
+}
+
+///|
 /// ⌘F's bar closed: what it looked for forgotten (what the list marked for it is the page's to let go: FindList), the
 /// keyboard let go of. Its field's words are left as they were for the bar as it leaves (it fades out showing what it
 /// showed: find_bar_node), and emptied as it is opened again (find_open).
@@ -192,6 +220,12 @@ pub fn find_close() -> Unit {
 fn find_close_now(finding : Finding) -> Unit {
   finding.field.let_go()
   finding.chat.set("")
+  find_found_forget(finding)
+}
+
+///|
+/// What the find looked for and found forgotten, its bar left as it is.
+fn find_found_forget(finding : Finding) -> Unit {
   finding.query = ""
   finding.asked.set("")
   finding.found.set(Option::None)
@@ -203,6 +237,8 @@ fn find_close_now(finding : Finding) -> Unit {
   finding.search += 1
   finding.moves = 0
   finding.bringing.set(false)
+  finding.start = -1.0
+  finding.start_words = []
 }
 
 ///|
@@ -226,6 +262,9 @@ pub fn find_words_in(key : String) -> Array[String] {
   let finding = findings.untracked()
   match finding.found.get() {
     Some(f) if finding.chat.get() == key => f.words
+    // (a search's words typed in for it, the core not answered yet: those, so the message gone to is marked as it is
+    // brought: find_open_found)
+    Option::None if finding.chat.get() == key => finding.start_words
     _ => []
   }
 }
@@ -238,6 +277,7 @@ pub fn find_at_in(key : String, seq : Double) -> Int {
   let at = finding.at.get()
   match finding.found.get() {
     Some(f) if finding.chat.get() == key && at >= 0 && at < f.hits.length() && f.hits[at].0 == seq => finding.k.get()
+    Option::None if finding.chat.get() == key && finding.start >= 0.0 && finding.start == seq => 0
     _ => -1
   }
 }
@@ -406,10 +446,30 @@ fn find_ask(finding : Finding, src : sfbase::Source, station : String, thread : 
         Some(o) if bring && finding.at.get() >= 0 && finding.at.get() < o.hits.length() => o.hits[finding.at.get()].0
         _ => -1.0
       }
+      let start = finding.start
+      finding.start = -1.0
+      finding.start_words = []
       let index = find_index(f.hits)
       finding.index = Some(index)
       finding.found.set(Some(f))
       finding.bringing.set(false)
+      // (a search's go-to: the list is at its message already, so the reader is put there, at its first time, and the
+      // list not moved; where the find has it not, at none of them, the list left where the search put it)
+      if start >= 0.0 {
+        match index.first.get(start) {
+          Some(i) => {
+            finding.at.set(i)
+            finding.position.set(index.before[i] + 1)
+          }
+          None => {
+            finding.at.set(-1)
+            finding.position.set(0)
+          }
+        }
+        finding.k.set(0)
+        finding.total.set(index.total)
+        return
+      }
       finding.at.set(index.first.get(was).unwrap_or(-1))
       if finding.at.get() < 0 {
         finding.k.set(0)

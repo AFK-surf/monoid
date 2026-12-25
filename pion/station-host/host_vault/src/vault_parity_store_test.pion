@@ -62,9 +62,22 @@ fn p_box_pub(seed_byte : Int) -> String {
 }
 
 fn p_rep(s : String, n : Int) -> String {
-  let mut out = ""
-  for _i in 0..<n { out = out + s }
-  out
+  if n <= 0 || s.length() == 0 {
+    return ""
+  }
+  let mut chunk = s
+  let mut rem = n
+  let sb = StringBuilder::new()
+  while rem > 0 {
+    if (rem & 1) == 1 {
+      sb.write_string(chunk)
+    }
+    rem = rem >> 1
+    if rem > 0 {
+      chunk = chunk + chunk
+    }
+  }
+  sb.to_string()
 }
 
 fn p_hex64(prefix : String, n : Int) -> String {
@@ -225,7 +238,7 @@ test "parity(vault-delete-atomic): failed deletion rolls back vault, items, and 
   ])
   debug_assert(store.put_vault(v_raw).is_ok(), "put vault")
   debug_assert(store.put_item_if(item_raw, form::json_stringify(v_raw), None) is station_vault::VaultWriteResult::Saved, "put item")
-  debug_assert(store.backfill_vault_members("w") == Ok(true), "backfill members")
+  debug_assert(mi_backfill(db, "w") == Ok(true), "backfill members")
   debug_assert(db.exec("CREATE TRIGGER reject_item_deletion BEFORE DELETE ON vault_items BEGIN SELECT RAISE(ABORT, 'cannot delete'); END").is_ok(), "trigger")
   match store.put_vault(del_raw) {
     Err(msg) => debug_assert(msg.contains("cannot delete"), msg)
@@ -405,7 +418,7 @@ test "parity(vault-boxes-growth): GET /vault/boxes filters 120 removed devices, 
     let _ = st.devices.remove(kv.0)
   }
   let re = station_vault::handle_get_boxes(ctx, viewer)
-  debug_assert(re.status == 200 && form::json_stringify(re.body) == "{\"boxes\":[]}", "empty lock has no boxes")
+  debug_assert(re.status == 200 && form::json_stringify(re.body) == "{\"boxes\":[],\"serves\":[\"vault-reset\"]}", "empty lock has no boxes")
   db.close()
 }
 
@@ -647,15 +660,21 @@ test "parity(vault-joins-bounded): dismisses past a spent scan budget still give
   let wbody = form::json_stringify(wv)
   // 10b. Dismisses all refused by `accept`, the scan budget spent (10 asked, the page's 64 at least): none given, a cursor
   //      to go on from.
-  for i in 0..<80 {
-    let sub = "user_" + (100 + i).to_string()
-    let dm = p_sign(
-      form::Json::Obj([("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("vault", form::Json::Str(wid)), ("sub", form::Json::Str(sub)), ("upTo", form::Json::Num((500 + i).to_double())), ("at", form::Json::Num((500 + i).to_double()))]),
-      station_vault::TAG_JOIN_DISMISS,
-      seed,
-    )
-    match store.put_join_dismiss_if(dm, wbody, None) { Ok(true) => (); Ok(false) => panic("dismiss not kept"); Err(e) => panic(e) }
-  }
+  let noise_key = match crypto::ed25519_public_key(seed) { Ok(k) => "ed25519:" + base_codec::hex_encode(k); Err(_) => panic("pk") }
+  let noise_sig = p_rep("0", 128)
+  let noise_sig_obj = form::Json::Obj([("alg", form::Json::Str("Ed25519")), ("key", form::Json::Str(noise_key)), ("sig", form::Json::Str(noise_sig))])
+  let _ = match db.tx(fn(_t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<80 {
+      let sub = "user_" + (100 + i).to_string()
+      let dm = form::Json::Obj([
+        ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("vault", form::Json::Str(wid)),
+        ("sub", form::Json::Str(sub)), ("upTo", form::Json::Num((500 + i).to_double())),
+        ("at", form::Json::Num((500 + i).to_double())), ("sig", noise_sig_obj),
+      ])
+      match store.put_join_dismiss_if(dm, wbody, None) { Ok(true) => (); Ok(false) => panic("dismiss not kept"); Err(e) => panic(e) }
+    }
+    Ok(())
+  }) { Ok(_) => (); Err(e) => panic(e.message) }
   let spent = match store.join_dismisses_for_vaults(ws, [wid], 64, max_scan=10, accept=Some(fn(_d : form::Json) -> Bool { false })) { Ok(p) => p; Err(e) => panic(e) }
   if spent.dismisses.length() != 0 { panic("refused dismisses given") }
   if spent.next_cursor is None { panic("a spent scan budget on refused dismisses must still give a cursor") }
@@ -664,24 +683,33 @@ test "parity(vault-joins-bounded): dismisses past a spent scan budget still give
   let vids = ["v_01JSTARVE00000000000000000", "v_01JSTARVE00000000000000001", "v_01JSTARVE00000000000000002", "v_01JSTARVE00000000000000003"]
   let dev = p_rep("22", 32)
   let mut first_body = ""
-  for vid in vids {
-    let sv = p_make_vault(ws, vid, 0.0, "alice", "V" + vid, ["alice"], 0.0, 100.0, seed, vscope="workspace")
-    let _ = store.put_vault(sv)
-    let body = form::json_stringify(sv)
-    if first_body == "" { first_body = body }
-    for i in 0..<128 {
-      match store.put_join_if(p_join(ws, vid, "pend_" + i.to_string(), dev, box_pub, "pending", (5000 + i).to_double(), seed), body, None, false) {
+  let _ = match db.tx(fn(_t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for vid in vids {
+      let sv = p_make_vault(ws, vid, 0.0, "alice", "V" + vid, ["alice"], 0.0, 100.0, seed, vscope="workspace")
+      let _ = store.put_vault(sv)
+      let body = form::json_stringify(sv)
+      if first_body == "" { first_body = body }
+      for i in 0..<128 {
+        let j = form::Json::Obj([
+          ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("vault", form::Json::Str(vid)),
+          ("sub", form::Json::Str("pend_" + i.to_string())), ("device", form::Json::Str(dev)),
+          ("box", form::Json::Str(box_pub)), ("state", form::Json::Str("pending")),
+          ("at", form::Json::Num((5000 + i).to_double())), ("sig", noise_sig_obj),
+        ])
+        match store.put_join_if(j, body, None, false) {
+          Ok(_) => ()
+          Err(e) => panic(e)
+        }
+      }
+    }
+    for i in 0..<3 {
+      match store.put_join_if(p_join(ws, vids[0], "canc_ok_" + i.to_string(), dev, box_pub, "cancelled", (8000 + i).to_double(), seed), first_body, None, false) {
         Ok(_) => ()
         Err(e) => panic(e)
       }
     }
-  }
-  for i in 0..<3 {
-    match store.put_join_if(p_join(ws, vids[0], "canc_ok_" + i.to_string(), dev, box_pub, "cancelled", (8000 + i).to_double(), seed), first_body, None, false) {
-      Ok(_) => ()
-      Err(e) => panic(e)
-    }
-  }
+    Ok(())
+  }) { Ok(_) => (); Err(e) => panic(e.message) }
   let only_cancelled = Some(fn(a : form::Json, _at : Int64, _d : Option[form::Json]) -> Bool {
     match form::json_field(Some(a), "state") { Some(form::Json::Str(s)) => s == "cancelled"; _ => false }
   })

@@ -1,0 +1,372 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_ops"
+import "station_sys"
+
+// What Cursor, GitHub Copilot, DeepSeek Harness and Pi do with a message given mid-turn, a conversation that is gone and
+// the station's tools out of reach (cursor.ts, copilot.ts, dsh.ts, pi.ts).
+
+// An agent whose every line given is answered by the lines `answer` says; gone once it has said all.
+fn bs_io(given : Array[String], answer : (String) -> Array[String]) -> AgentIo {
+  let said : Array[String] = []
+  let at : Array[Int] = [0]
+  AgentIo::{
+    write: fn(line : String) -> Result[Unit, String] { given.push(line); for l in answer(line) { said.push(l) }; Ok(()) },
+    read: fn() -> Result[AgentOutput, String] {
+      if at[0] >= said.length() { return Ok(Closed) }
+      at[0] += 1
+      Ok(Out((said[at[0] - 1] + "\n").to_bytes()))
+    },
+    consumed: fn(_ : Int64) -> Unit { () },
+    pid: 0,
+  }
+}
+
+fn bs_op(line : String) -> String {
+  match base_codec::json_parse(line) { Ok(j) => { let op = field(j, "op"); if op != "" { op } else { field(j, "type") } }; Err(_) => "" }
+}
+
+fn bs_id(line : String) -> String { match base_codec::json_parse(line) { Ok(j) => field(j, "id"); Err(_) => "" } }
+
+fn bs_kinds() -> Array[station_drivers::RuntimeKind] {
+  [station_drivers::RuntimeKind::Cursor, station_drivers::RuntimeKind::Copilot, station_drivers::RuntimeKind::Dsh, station_drivers::RuntimeKind::Pi]
+}
+
+fn bs_spec(kind : station_drivers::RuntimeKind, resume : String) -> station_drivers::DriverLaunchSpec {
+  if kind is Pi {
+    let id = if resume == "" { "fresh" } else { resume }
+    return station_drivers::DriverLaunchSpec::{ ..warm_spec(kind), args: ["--session", "/h/pi/sessions/" + id + ".jsonl"], opening_meta_json: Some("{\"sessionId\":\"" + id + "\",\"sessionFile\":\"/h/pi/sessions/" + id + ".jsonl\"}") }
+  }
+  station_drivers::DriverLaunchSpec::{ ..warm_spec(kind), setup_json: Some(if resume == "" { "{\"model\":\"m\"}" } else { "{\"model\":\"m\",\"resume\":\"" + resume + "\"}" }) }
+}
+
+fn bs_open(kind : station_drivers::RuntimeKind, session : String) -> String {
+  if kind is Pi { "{\"type\":\"response\",\"id\":\"open\",\"command\":\"get_state\",\"success\":true}" } else { "{\"id\":\"open\",\"session\":\"" + session + "\"}" }
+}
+
+fn bs_end(kind : station_drivers::RuntimeKind) -> String {
+  match kind {
+    Pi => "{\"type\":\"agent_settled\",\"aborted\":false}"
+    Dsh => "{\"ev\":\"event\",\"type\":\"turn/end\",\"data\":{\"reason\":{\"kind\":\"completed\"}}}"
+    _ => "{\"ev\":\"end\",\"status\":\"finished\"}"
+  }
+}
+
+fn bs_turn(kind : station_drivers::RuntimeKind, io : AgentIo, spec : station_drivers::DriverLaunchSpec, input : RunnerInput) -> Result[Unit, String] {
+  let p = BridgeProcess::new(io, false)
+  if kind is Dsh { dsh_exchange(p, spec, user_line("carry on"), input.stop, input) } else { bridge_exchange(p, spec, user_line("carry on"), input.stop, input) }
+}
+
+fn bs_name(kind : station_drivers::RuntimeKind) -> String { station_drivers::runtime_kind_to_str(kind) }
+
+fn bs_lost_words() -> String {
+  let said = station_drivers::resume_lost("chat:k", [])
+  let end = said.index_of(". ")
+  if end > 0 { said.slice(0, end) } else { said }
+}
+
+test "bridges: a message Cursor or Copilot did not take into its turn is the next turn's; one it took is read" (w : World) {
+  station_sys::set_world(w)
+  for kind in [station_drivers::RuntimeKind::Cursor, station_drivers::RuntimeKind::Copilot] {
+    for took in [false, true] {
+      let name = bs_name(kind) + "-" + took.to_string()
+      let (dir, engine, db) = ctm_setup(w, "steer-" + name, 0L)
+      let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+      let launched : Channel[String] = Channel::new(8)
+      let owner = ctm_owner(dir, launches)
+      scope(w, fn(s : Scope) -> Unit {
+        bpr_launcher(s, launches, launched)
+        r2_seed_turn(db, "print", "t-1", "cc", "message", 1L)
+        match start_runner(w, s, engine, db, owner, ctm_row(db, "print"), "print", "t-1", user_line("begin"), false) { Err(e) => panic(e); Ok(_) => () }
+        let run = owner.active["print"]
+        run.opening = false
+        run.thread_id = 2L
+        debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,2,'message','2.1','person','lin@example.com','one more thing',2);INSERT INTO deliveries(thread,n,session) VALUES(2,2,'print')").is_ok(), "message")
+        match deliver_pending(w, s, engine, db, owner) { Err(e) => panic(e); Ok(_) => () }
+        let batch = match run.input.try_recv() { Ok(Some(l)) => l; _ => panic("no message for the running turn") }
+        let given : Array[String] = []
+        let io = bs_io(given, fn(line : String) -> Array[String] {
+          match bs_op(line) {
+            "open" => [bs_open(kind, "s-1")]
+            "prompt" => ["{\"ev\":\"message\",\"message\":{\"type\":\"assistant\",\"message\":{\"content\":[]}}}"]
+            "steer" => ["{\"id\":\"" + bs_id(line) + "\",\"delivered\":" + took.to_string() + "}", bs_end(kind)]
+            _ => []
+          }
+        })
+        let input = RunnerInput::{ ..warm_input(""), key: "print", turn: "t-1" }
+        debug_assert(input.inbox.send(batch), "queued")
+        debug_assert(bs_turn(kind, io, bs_spec(kind, ""), input).is_ok(), "ended")
+        debug_assert(given.length() == 3 && given[2].contains("one more thing"), "written into the turn: " + given.join(""))
+        for r in rdl_drain_requests(input.sessions) {
+          match r {
+            SteerReceipt(k, t, seq, receipt) => { let _ = batch_receipt(db, owner, k, t, seq, receipt, 5L) }
+            _ => ()
+          }
+        }
+        let waits = int_column(ma_row(db, "SELECT COUNT(*) AS n FROM deliveries WHERE session='print' AND delivered_at IS NULL"), "n")
+        debug_assert(waits == (if took { 0L } else { 1L }), name + ": still to give: " + waits.to_string())
+        launches.close()
+      })
+      engine.close()
+    }
+  }
+}
+
+test "bridges: a conversation that is gone goes on in a new one, its agent told so before the words" (w : World) {
+  station_sys::set_world(w)
+  for kind in bs_kinds() {
+    let prompt_of = fn(had : String, asked : String) -> String {
+      let given : Array[String] = []
+      let io = bs_io(given, fn(line : String) -> Array[String] {
+        match bs_op(line) { "open" | "get_state" => [bs_open(kind, if asked == "" { "fresh" } else { asked })]; "prompt" => [bs_end(kind)]; _ => [] }
+      })
+      debug_assert(bs_turn(kind, io, bs_spec(kind, asked), warm_input(had)).is_ok(), bs_name(kind) + " ended")
+      given[given.length() - 1]
+    }
+    let lost = prompt_of("s-old", "")
+    debug_assert(lost.contains(bs_lost_words()) && lost.contains("carry on"), bs_name(kind) + " told nothing: " + lost)
+    for case_ in [("s-old", "s-old"), ("", "")] {
+      let (had, asked) = case_
+      let whole = prompt_of(had, asked)
+      debug_assert(!whole.contains(bs_lost_words()) && whole.contains("carry on"), bs_name(kind) + " lost nothing: " + whole)
+    }
+  }
+}
+
+// The line a runtime ends a turn by that failed with `why`.
+fn bs_failed(kind : station_drivers::RuntimeKind, why : String) -> String {
+  if kind is Dsh { "{\"ev\":\"event\",\"type\":\"turn/end\",\"data\":{\"reason\":{\"kind\":\"error\",\"error\":{\"message\":\"" + why + "\"}}}}" } else { "{\"ev\":\"end\",\"status\":\"error\",\"error\":{\"message\":\"" + why + "\"}}" }
+}
+
+// A session's turn on processes started one after another, the first refusing its opening with `refused`: what each was
+// opened with, what the last was prompted, how the turn ended.
+fn bs_reopened(kind : station_drivers::RuntimeKind, refused : String, compact~ : Bool = false, ended_by~ : String = "", leaving~ : RenewalStop = RenewalStop::new(), at_first~ : () -> Unit = fn() { () }) -> (Array[String], String, Result[Unit, String]) {
+  let opened : Array[String] = []
+  let prompted : Array[String] = [""]
+  let input = RunnerInput::{ ..warm_input("s-old"), compact }
+  let first = WarmTurn::{ mar: None, prompt: user_line("carry on"), input, warm_only: false }
+  let (res, _, _) = run_agy_spawn_retries(
+    bs_spec(kind, "s-old"), "", "chat:k", first,
+    fn() -> Bool { false }, fn() -> Bool { false }, fn() -> String { "s-new" }, fn(_ : Int) -> Bool { true },
+    fn(_ : Int, _ : String, _ : Int, _ : station_drivers::DriverLaunchSpec, _ : Bool) -> Unit { () },
+    fn(_ : Int, turn : WarmTurn, spec : station_drivers::DriverLaunchSpec, _ : Bool) -> (WarmSessionResult, Bool) {
+      opened.push(spec.setup_json.unwrap_or("") + spec.args.to_array().join(" ") + spec.opening_meta_json.unwrap_or(""))
+      let nth = opened.length()
+      let io = bs_io([], fn(line : String) -> Array[String] {
+        match bs_op(line) {
+          "open" | "get_state" => if nth == 1 && refused != "" { at_first(); ["{\"id\":\"open\",\"error\":\"" + refused + "\"}"] } else { [bs_open(kind, if nth == 1 { "s-old" } else { "s-new" })] }
+          "prompt" => { prompted[0] = prompted[0] + line; [if ended_by == "" { bs_end(kind) } else { bs_failed(kind, ended_by) }] }
+          _ => []
+        }
+      })
+      let agent = bs_agent(kind, io, spec)
+      let told : Channel[String] = Channel::new(1)
+      let (said, _, exited) = warm_session_run(turn.input.stop, host_runtime::CancelToken::new(), turn, agent, told, fn() -> Bool { false }, fn() -> Option[WarmTurn] { None }, fn() -> Unit { () }, fn(_ : host_runtime::Mailbox[String]) -> Unit { () }, fn() -> Unit { () }, fn() -> Bool { true }, leaving~)
+      (said, exited)
+    },
+    fn() -> Option[String] { None },
+    leaving~,
+  )
+  let mut ended = res
+  for r in rdl_drain_requests(input.sessions) { match r { Ended(_, _, Some(e), _) => ended = Err(e); _ => () } }
+  (opened, prompted[0], ended)
+}
+
+fn bs_agent(kind : station_drivers::RuntimeKind, io : AgentIo, spec : station_drivers::DriverLaunchSpec) -> WarmAgent {
+  let p = BridgeProcess::new(io, false)
+  WarmAgent::{
+    idle: None, bg: None,
+    turn: fn(t : WarmTurn, fk : Array[TurnFailKind]) -> Result[Unit, String] {
+      if kind is Dsh { dsh_exchange(p, spec, t.prompt, t.input.stop, t.input, fail_kind=fk) } else { bridge_exchange(p, spec, t.prompt, t.input.stop, t.input, fail_kind=fk) }
+    },
+    leavable: fn() -> Bool { p.prompted() },
+    close: fn(_ : Bool) -> String { "" },
+    outlived: None, sign_in_expired: None, credential_lease: None,
+  }
+}
+
+test "bridges: a conversation its runtime will not open begins anew in a process of its own, told so" (w : World) {
+  station_sys::set_world(w)
+  for kind in bs_kinds() {
+    let (opened, prompt, ended) = bs_reopened(kind, "session s-old not found")
+    debug_assert(ended.is_ok(), bs_name(kind) + " failed: " + match ended { Err(e) => e; Ok(_) => "" })
+    debug_assert(opened.length() == 2 && opened[0].contains("s-old") && !opened[1].contains("s-old"), bs_name(kind) + " opened: " + opened.join(" | "))
+    debug_assert(prompt.contains(bs_lost_words()) && prompt.contains("carry on"), bs_name(kind) + " prompted: " + prompt)
+  }
+}
+
+// (its agent gone with the machine and one that refused look alike here: neither may take the conversation's place)
+test "bridges: as the station stops a conversation that will not open is not begun anew, its failure said as it was" (w : World) {
+  station_sys::set_world(w)
+  for kind in bs_kinds() {
+    let leaving = RenewalStop::new()
+    let why = "session s-old not found"
+    let (opened, prompt, ended) = bs_reopened(kind, why, leaving~, at_first=fn() { leaving.begin(1L) })
+    debug_assert(opened.length() == 1 && prompt == "", bs_name(kind) + " opened again: " + opened.join(" | "))
+    debug_assert(match ended { Err(e) => e == why; Ok(_) => false }, bs_name(kind) + " says what failed: " + match ended { Err(e) => e; Ok(_) => "ok" })
+  }
+  // (the stop begun once the first process was let go of, before the next)
+  let input = warm_input("s-old")
+  let leaving = RenewalStop::new()
+  let mut runs = 0
+  let (res, _, _) = run_agy_spawn_retries(
+    bs_spec(station_drivers::RuntimeKind::Cursor, "s-old"), "", "chat:k", WarmTurn::{ mar: None, prompt: user_line("carry on"), input, warm_only: false },
+    fn() -> Bool { false }, fn() -> Bool { false }, fn() -> String { "s-new" }, fn(_ : Int) -> Bool { true },
+    fn(_ : Int, _ : String, _ : Int, _ : station_drivers::DriverLaunchSpec, _ : Bool) -> Unit { () },
+    fn(_ : Int, turn : WarmTurn, _ : station_drivers::DriverLaunchSpec, _ : Bool) -> (WarmSessionResult, Bool) {
+      runs = runs + 1
+      if runs > 1 { return (WarmSessionResult::Done(Ok(())), true) }
+      leaving.begin(1L)
+      (WarmSessionResult::RetryOpen(BRIDGE_SESSION_LOST + "Cursor disconnected before opening session", turn), true)
+    },
+    fn() -> Option[String] { None },
+    leaving~,
+  )
+  debug_assert(runs == 1 && res is Err("Cursor disconnected before opening session"), "between two processes")
+  // (a turn on a process of its own, which goes as it opens)
+  if station_sys::os_name() == "win32" { return }
+  for stops in [true, false] {
+    for kind in [station_drivers::RuntimeKind::Cursor, station_drivers::RuntimeKind::Dsh] {
+      let dir = rl_temp_dir("bridge-stop")
+      let spec = station_drivers::DriverLaunchSpec::{ ..bs_spec(kind, "s-old"), program: "/bin/sh", args: ["-c", "echo up >> '" + dir + "/in'; read -r line"], cwd: dir }
+      let own = warm_input("s-old")
+      let leaving = RenewalStop::new()
+      if stops { leaving.begin(1L) }
+      let ran = run_bridge_runtime(w, spec, user_line("carry on"), own.stop, own, leaving~)
+      let ups = bgw_file(dir, "in").length()
+      debug_assert(ups == (if stops { 1 } else { 2 }), bs_name(kind) + " started " + ups.to_string())
+      debug_assert(match ran { Err((k, e)) => agent_gone(e, k); Ok(_) => false }, bs_name(kind) + ": " + match ran { Err((_, e)) => e; Ok(_) => "ok" })
+      rl_rm_tree(dir)
+    }
+  }
+}
+
+test "bridges: an opening that failed for the sign-in or the network keeps the conversation" (w : World) {
+  station_sys::set_world(w)
+  for kind in bs_kinds() {
+    for why in ["not signed in", "fetch failed: ECONNREFUSED"] {
+      let (opened, prompt, ended) = bs_reopened(kind, why)
+      debug_assert(opened.length() == 1 && prompt == "", bs_name(kind) + " opened again: " + opened.join(" | "))
+      debug_assert(match ended { Err(e) => e == why; Ok(_) => false }, bs_name(kind) + " says what failed: " + match ended { Err(e) => e; Ok(_) => "ok" })
+    }
+  }
+}
+
+test "bridges: a message its agent was given is given to no other process, whatever its turn failed with" (w : World) {
+  station_sys::set_world(w)
+  let why = BRIDGE_SESSION_LOST + "the run is gone"
+  for kind in [station_drivers::RuntimeKind::Cursor, station_drivers::RuntimeKind::Copilot, station_drivers::RuntimeKind::Dsh] {
+    let (opened, prompt, ended) = bs_reopened(kind, "", ended_by=why)
+    debug_assert(opened.length() == 1 && prompt.split("carry on").length() == 2, bs_name(kind) + " given again: " + prompt)
+    debug_assert(ended.is_err(), bs_name(kind) + " failed")
+  }
+  // (the same of a turn on a process of its own)
+  if station_sys::os_name() == "win32" { return }
+  for kind in [station_drivers::RuntimeKind::Cursor, station_drivers::RuntimeKind::Dsh] {
+    let dir = rl_temp_dir("bridge-given-once")
+    let script = "while IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> '" + dir + "/in'\n  case \"$line\" in\n    *'\"op\":\"open\"'*) echo '" + bs_open(kind, "s-old") + "' ;;\n    *carry*) echo '" + bs_failed(kind, why) + "' ;;\n  esac\ndone\n"
+    let spec = station_drivers::DriverLaunchSpec::{ ..bs_spec(kind, "s-old"), program: "/bin/sh", args: ["-c", script], cwd: dir }
+    let input = warm_input("s-old")
+    let ran = run_bridge_runtime(w, spec, user_line("carry on"), input.stop, input)
+    let given = bgw_file(dir, "in").join("\n")
+    debug_assert(given.split("carry on").length() == 2, bs_name(kind) + " given again: " + given)
+    debug_assert(match ran { Err((_, e)) => e.contains("the run is gone"); Ok(_) => false }, bs_name(kind) + " says why")
+    rl_rm_tree(dir)
+  }
+}
+
+test "bridges: Copilot is asked to compact its own conversation, and refuses one that is gone" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = ctm_setup(w, "copilot-compact", 0L)
+  let owner = ctm_owner(dir, Channel::new(8))
+  debug_assert(db.exec("UPDATE sessions SET runtime='copilot' WHERE key='print';UPDATE sessions SET runtime='cursor' WHERE key='tui'").is_ok(), "runtimes")
+  debug_assert(match compact_chat_preflight(db, owner, "print") { Ok(_) => true; Err(_) => false }, "Copilot compacts")
+  debug_assert(match compact_chat_preflight(db, owner, "tui") { Err(CannotCompact(_)) => true; _ => false }, "Cursor does not")
+  debug_assert(steered_runtime(db, "tui") == station_drivers::runtime_label(station_drivers::RuntimeKind::Cursor), "the log names what did not take a message")
+  engine.close()
+  let kind = station_drivers::RuntimeKind::Copilot
+  let given : Array[String] = []
+  let io = bs_io(given, fn(line : String) -> Array[String] {
+    match bs_op(line) { "open" => [bs_open(kind, "s-old")]; "compact" => ["{\"note\":\"compacted\"}", bs_end(kind)]; _ => [] }
+  })
+  let input = RunnerInput::{ ..warm_input("s-old"), compact: true }
+  debug_assert(bs_turn(kind, io, bs_spec(kind, "s-old"), input).is_ok(), "compacted")
+  debug_assert(given.length() == 2 && bs_op(given[1]) == "compact", "asked: " + given.join(""))
+  let mut said = false
+  for r in rdl_drain_requests(input.sessions) { match r { Compacted(_, _) => said = true; _ => () } }
+  debug_assert(said, "told compacted")
+  let (opened, prompt, ended) = bs_reopened(kind, "session s-old not found", compact=true)
+  debug_assert(opened.length() == 1 && prompt == "" && ended.is_err(), "nothing to compact in a new one")
+  let anew : Array[String] = []
+  let fresh = bs_io(anew, fn(line : String) -> Array[String] { if bs_op(line) == "open" { [bs_open(kind, "s-new")] } else { [bs_end(kind)] } })
+  debug_assert(bs_turn(kind, fresh, bs_spec(kind, ""), RunnerInput::{ ..warm_input("s-old"), compact: true }).is_err() && anew.length() == 1, "its file gone: " + anew.join(""))
+}
+
+// The lines a runtime says as its call of a station's tool finds no station.
+fn bs_unreached(kind : station_drivers::RuntimeKind) -> Array[String] {
+  let why = "fetch failed: connect ECONNREFUSED 127.0.0.1:4750"
+  match kind {
+    Pi => ["{\"type\":\"tool_execution_start\",\"toolCallId\":\"c1\",\"toolName\":\"mcp__stillfail__chat_post\",\"args\":{}}", "{\"type\":\"tool_execution_end\",\"toolCallId\":\"c1\",\"toolName\":\"mcp__stillfail__chat_post\",\"isError\":true,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"" + why + "\"}]}}"]
+    Dsh => ["{\"ev\":\"event\",\"type\":\"tool/call\",\"data\":{\"callId\":\"c1\",\"name\":\"mcp__stillfail__chat_post\",\"arguments\":\"{}\"}}", "{\"ev\":\"event\",\"type\":\"tool/result\",\"data\":{\"message\":{\"toolCallId\":\"c1\",\"isError\":true,\"content\":[{\"text\":\"" + why + "\"}]}}}"]
+    _ => ["{\"ev\":\"message\",\"message\":{\"type\":\"tool_call\",\"call_id\":\"c1\",\"name\":\"mcp\",\"status\":\"running\",\"args\":{\"providerIdentifier\":\"stillfail\",\"toolName\":\"chat_post\"}}}", "{\"ev\":\"message\",\"message\":{\"type\":\"tool_call\",\"call_id\":\"c1\",\"name\":\"mcp\",\"status\":\"error\",\"result\":{\"status\":\"error\",\"error\":\"" + why + "\"}}}"]
+  }
+}
+
+// What the session's next turn is told once `lost` ended a turn that declared no state; `again`: its agent reached the
+// station's tools after they failed.
+fn bs_told_next(w : World, name : String, lost : Array[Request], again : Bool) -> String {
+  let (dir, engine, db) = ctm_setup(w, "lost-" + name, 0L)
+  let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+  let launched : Channel[String] = Channel::new(8)
+  let owner = ctm_owner(dir, launches)
+  r2_seed_turn(db, "print", "t-1", "cc", "message", 1L)
+  let run = r2_make_run("cc", "t-1", [])
+  run.thread_id = 2L
+  owner.active.set("print", run)
+  mcp_note_method_heard(owner, "print", "tools/list")
+  for r in lost { match r { ToolsLost(_, _, why) => heard_tools_lost(owner, "print", "t-1", why); _ => () } }
+  if again { mcp_note_method_heard(owner, "print", "tools/call") }
+  let _ = owner.active.remove("print")
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches, launched)
+    let _ = nudge_undeclared(w, s, engine, db, owner, "print", run)
+    launches.close()
+  })
+  engine.close()
+  bpr_launched(launched).join("\n")
+}
+
+test "tools lost: an agent whose call found no station is asked to say it again, unless it reached the station since" (w : World) {
+  station_sys::set_world(w)
+  let is_resume = fn(said : String) -> Bool { said.contains(station_drivers::TOOLS_LOST.slice(0, 40)) }
+  for kind in bs_kinds() {
+    let input = warm_input("")
+    let io = bs_io([], fn(line : String) -> Array[String] {
+      match bs_op(line) { "open" | "get_state" => [bs_open(kind, "fresh")]; "prompt" => { let out = bs_unreached(kind); out.push(bs_end(kind)); out }; _ => [] }
+    })
+    debug_assert(bs_turn(kind, io, bs_spec(kind, ""), input).is_ok(), "ended")
+    let said = bs_told_next(w, bs_name(kind), rdl_drain_requests(input.sessions), false)
+    debug_assert(is_resume(said), bs_name(kind) + " told: " + said)
+  }
+  let input = warm_input("")
+  let frames = ["{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"mcp__stillfail__chat_post\",\"input\":{}}]}}", "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"c1\",\"is_error\":true,\"content\":\"fetch failed: connect ECONNREFUSED 127.0.0.1:4750\"}]}}", "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"\"}"]
+  let io = bs_io([], fn(_ : String) -> Array[String] { frames })
+  let ran = stream_turn_with(None, user_line("hi"), input, ActiveCredential::{ token: None, known: true }, "", io.write, io.read, BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), fn(_ : Int64) -> Unit { () })
+  debug_assert(ran.is_ok(), "Claude's turn ended")
+  let requests = rdl_drain_requests(input.sessions)
+  debug_assert(is_resume(bs_told_next(w, "claude", requests, false)), "Claude Code told")
+  let kept = bs_told_next(w, "claude-again", requests, true)
+  debug_assert(kept != "" && !is_resume(kept), "reached again: " + kept)
+}
+
+test "tools lost: a DeepSeek Harness that cannot mount the station's tools is said in the config's language" {
+  let msg = match parse_direct_open_reply(station_drivers::RuntimeKind::Dsh, "{\"id\":\"open\",\"error\":\"fetch failed: plugin stillfail-tools\",\"lacks\":\"tools\"}") { Some(Err(e)) => e; _ => panic("opened") }
+  let ws = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  let (text, _) = failed_turn_notice_payload(msg, words=Some(ws))
+  let want = ws.tr("station.notice.cannotStartWhy", [("why", ws.tr("station.dsh.noTools", []))])
+  debug_assert(text == "⚠️ " + want && !text.contains("dsh could not"), text)
+  debug_assert(station_drivers::is_non_session_open_error(msg), "its conversation kept")
+}

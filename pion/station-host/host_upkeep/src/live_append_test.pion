@@ -4,7 +4,8 @@ import "host_runtime"
 import "station_replica"
 import "station_sys"
 
-test "Live checks only log objects that the catalog can reuse" {
+test "Live checks only log objects that the catalog can reuse" (w : World) {
+  station_sys::set_world(w)
   let (_,root) = rw3_tmp("live-logs")
   let path = root+"/replica/own/w1/"+GEN+"/log/"
   debug_assert(station_sys::mkdir_p(path),"create log")
@@ -20,7 +21,7 @@ test "Live checks only log objects that the catalog can reuse" {
     send(method,url,headers,body)
   })
   let key = live_ok(ca_key_bytes(t))
-  let level = S3Level::{client:client,key:key,base:station_replica::s3_known_base(t.prefix,key,"w1",ORIGIN),stop:host_runtime::CancelToken::new()}
+  let level = S3Level::{client:client,key:key,base:station_replica::s3_known_base(t.prefix,key,"w1",ORIGIN),stop:host_runtime::CancelToken::new(),sink:None}
   let open = fn() {
     let access = CatalogAccess::{owner:ORIGIN,formerly:false,pin:None,check:fn(){ Ok(()) },save:fn(_,_){ Ok(()) },replay:empty_catalog_replay}
     Catalog::open(client,"w1",ORIGIN,Some(access))
@@ -71,7 +72,8 @@ test "Live checks only log objects that the catalog can reuse" {
   brd_rm_rf(root)
 }
 
-test "Live reuses only a complete consecutive publication and verifies a fold" {
+test "Live reuses only a complete consecutive publication and verifies a fold" (w : World) {
+  station_sys::set_world(w)
   let (_,root) = rw3_tmp("live-append")
   let path = root+"/replica/own/w1/"+GEN+"/log/"
   debug_assert(station_sys::mkdir_p(path),"create log")
@@ -100,7 +102,7 @@ test "Live reuses only a complete consecutive publication and verifies a fold" {
     send(method,url,h,b)
   })
   let key = base_codec::hex_decode(t.encryption_key).unwrap_or(Bytes::new(0))
-  let level = S3Level::{client:client,key:key,base:station_replica::s3_known_base(t.prefix,key,"w1",ORIGIN),stop:host_runtime::CancelToken::new()}
+  let level = S3Level::{client:client,key:key,base:station_replica::s3_known_base(t.prefix,key,"w1",ORIGIN),stop:host_runtime::CancelToken::new(),sink:None}
   let mut pin : Option[station_replica::FencePin] = None
   let open = fn() -> Result[Catalog,String] {
     let access = CatalogAccess::{
@@ -226,7 +228,8 @@ test "Live reuses only a complete consecutive publication and verifies a fold" {
   brd_rm_rf(root)
 }
 
-test "Live keeps active logs across a catalog split and retries missing delete acknowledgements" {
+test "Live keeps active logs across a catalog split and retries missing delete acknowledgements" (w : World) {
+  station_sys::set_world(w)
   let bucket = CaBucket::new()
   let t = test_s3_target()
   let objects = bucket.objects_in(t.bucket)
@@ -344,7 +347,7 @@ test "Live keeps active logs across a catalog split and retries missing delete a
   let h = heads[GEN]
   debug_assert(live_ok(reader.read(heads[KT_OLD_GEN],KT_OLD_GEN,S3_BATCH)) == Some(KT_OLD_GEN.to_bytes()),"retain the other generation")
   debug_assert(live_ok(reader.read(h,GEN,S3_BATCH)) == Some(S3_BATCH.to_bytes()),"read the retained log")
-  let level = S3Level::{client:client,key:reader.key,base:reader.base,stop:host_runtime::CancelToken::new()}
+  let level = S3Level::{client:client,key:reader.key,base:reader.base,stop:host_runtime::CancelToken::new(),sink:None}
   let partial = station_replica::Head::{..test_head(3L,[S3_BATCH],Map::new()),partial:true}
   debug_assert(live_ok(live_publish(level,"",partial,fn(){Ok(open())},fn(_){Ok(Map::new())},fn(_){()},true,
     fn(_){()},None,"",fn(_){panic("partial head receipt")})) == 0,"publish a partial head")

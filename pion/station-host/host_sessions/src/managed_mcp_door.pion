@@ -5,6 +5,7 @@ import "host_plugins"
 import "host_upkeep"
 import "sql_db"
 import "station_store"
+import "station_sys"
 import "station_common"
 import "station_tools"
 
@@ -13,15 +14,587 @@ import "station_tools"
 // stations of its workspace share, looked up off the actor on the wait pool), the `mcp_servers` tool's confirmation
 // cards decided by a workspace owner or admin (`cardChoice("mcpServer")`), and `GET`/`PUT /mcp-servers`.
 
+struct McpAskPendingWrite {
+  ask_id : String
+  session : String
+  replaced : Array[station_tools::McpAsk]
+  thread : Int
+  ts : String
+  done : host_http::Pending
+  rid : String
+  result_json : base_codec::Json
+}
+
+struct McpAsksWriteReq {
+  data : String
+  seq : Int64
+  snap_seq : Int64
+  content : String
+  done : Channel[Option[String]]
+}
+
+struct McpAsksWriter {
+  w : World
+  mut data : String
+  mut req_tx : Option[Channel[McpAsksWriteReq]]
+  mut box : Option[host_runtime::Mailbox[Request]]
+  mut worker_stopped : Bool
+  mut next_seq : Int64
+  mut mutation_seq : Int64
+  mut persisted_seq : Int64
+  mut queued : Option[(Int64, Int64, String)]
+  mut inflight : Bool
+  mut inflight_seq : Int64
+  mut inflight_snap : Int64
+  mut inflight_done : Option[Channel[Option[String]]]
+  mut storage_blocked : Bool
+  mut dirty : Bool
+  mut needs_reconcile : Bool
+  completed : Mutex[Array[(Int64, Option[String])]]
+  has_completed : AtomicInt
+  uncommitted : Map[String, Bool]
+  pending : Map[Int64, McpAskPendingWrite]
+}
+
+fn McpAsksWriter::new(w : World, data : String) -> McpAsksWriter {
+  McpAsksWriter::{
+    w: w,
+    data: data,
+    req_tx: None,
+    box: None,
+    worker_stopped: false,
+    next_seq: 0L,
+    mutation_seq: 0L,
+    persisted_seq: 0L,
+    queued: None,
+    inflight: false,
+    inflight_seq: 0L,
+    inflight_snap: 0L,
+    inflight_done: None,
+    storage_blocked: false,
+    dirty: false,
+    needs_reconcile: false,
+    completed: Mutex::new([]),
+    has_completed: AtomicInt::new(0),
+    uncommitted: Map::new(),
+    pending: Map::new(),
+  }
+}
+
 struct McpServers {
   managed : host_upkeep::ManagedMcp
   asks : station_tools::ManagedMcpAsks
+  writer : McpAsksWriter
   // The workspaces' plugins' tools (plugin_tools_door.pion).
   plugins : Option[host_plugins::PluginTools]
 }
 
-fn McpServers::new(managed : host_upkeep::ManagedMcp, plugins : Option[host_plugins::PluginTools] = None) -> McpServers {
-  McpServers::{ managed: managed, asks: station_tools::ManagedMcpAsks::new_with_rng(fn(n : Int) -> String { random_hex(n) }), plugins }
+fn mcp_asks_file(data : String) -> String { data + "/mcp-asks.json" }
+
+fn set_aside_mcp_asks(w : World, data : String, reason : String, writer : McpAsksWriter) -> Unit {
+  let path = mcp_asks_file(data)
+  if station_sys::rename(path, path + ".corrupt") {
+    writer.storage_blocked = false
+    writer.dirty = false
+    writer.persisted_seq = writer.mutation_seq
+    writer.needs_reconcile = false
+    io_eprintln(w, "mcp-asks: set aside unreadable file reason=" + reason)
+  } else {
+    writer.storage_blocked = true
+    io_eprintln(w, "mcp-asks: failed to set aside unreadable file reason=" + reason)
+  }
+}
+
+fn load_mcp_asks(w : World, data : String, asks : station_tools::ManagedMcpAsks, writer : McpAsksWriter) -> Bool {
+  match station_sys::read_file_strict_capped(mcp_asks_file(data), station_tools::MAX_MCP_ASKS_BYTES) {
+    Err(station_sys::StrictReadErr::NotFound) => {
+      asks.asks = []
+      writer.storage_blocked = false
+      writer.dirty = false
+      writer.persisted_seq = writer.mutation_seq
+      writer.needs_reconcile = false
+      false
+    }
+    Err(station_sys::StrictReadErr::PermissionDenied) => {
+      asks.asks = []
+      writer.storage_blocked = true
+      io_eprintln(w, "mcp-asks: failed to load reason=permission_denied")
+      false
+    }
+    Err(station_sys::StrictReadErr::Other) => {
+      asks.asks = []
+      writer.storage_blocked = true
+      io_eprintln(w, "mcp-asks: failed to load reason=read_failed")
+      false
+    }
+    Err(station_sys::StrictReadErr::TooLarge) => {
+      asks.asks = []
+      set_aside_mcp_asks(w, data, "oversized", writer)
+      false
+    }
+    Ok(bytes) => {
+      let raw = bytes.to_string()
+      match base_codec::json_parse(raw) {
+        Err(_) => {
+          asks.asks = []
+          set_aside_mcp_asks(w, data, "invalid_json", writer)
+          false
+        }
+        Ok(j) => match asks.load_json_strict(j) {
+          Err(_) => {
+            asks.asks = []
+            set_aside_mcp_asks(w, data, "invalid_json", writer)
+            false
+          }
+          Ok(changed) => {
+            writer.storage_blocked = false
+            writer.needs_reconcile = false
+            if changed {
+              writer.mark_dirty()
+            } else {
+              writer.dirty = false
+              writer.persisted_seq = writer.mutation_seq
+            }
+            changed
+          }
+        }
+      }
+    }
+  }
+}
+
+fn McpAsksWriter::mark_dirty(self : McpAsksWriter) -> Unit {
+  self.mutation_seq = self.mutation_seq + 1L
+  self.dirty = true
+}
+
+fn save_mcp_asks_sync(w : World, data : String, asks : station_tools::ManagedMcpAsks, writer : McpAsksWriter) -> Result[Unit, String] {
+  if data == "" { return Ok(()) }
+  if !asks.refit_decided() {
+    writer.dirty = true
+    io_eprintln(w, "mcp-asks: write failed reason=oversized")
+    return Err("MCP confirmation card store exceeded size limit")
+  }
+  let snap_seq = writer.mutation_seq
+  let raw = asks.to_json_string()
+  if raw.to_bytes().length().to_int64() > station_tools::MAX_MCP_ASKS_BYTES {
+    writer.dirty = true
+    io_eprintln(w, "mcp-asks: write failed reason=oversized")
+    return Err("MCP confirmation card store exceeded size limit")
+  }
+  match host_upkeep::write_private(mcp_asks_file(data), raw) {
+    Ok(_) => {
+      if snap_seq > writer.persisted_seq { writer.persisted_seq = snap_seq }
+      writer.dirty = writer.persisted_seq < writer.mutation_seq
+      Ok(())
+    }
+    Err(_) => {
+      writer.dirty = true
+      io_eprintln(w, "mcp-asks: write failed reason=write_failed")
+      Err("cannot persist MCP confirmation card")
+    }
+  }
+}
+
+fn McpServers::new(w : World, managed : host_upkeep::ManagedMcp, data : String = "", plugins : Option[host_plugins::PluginTools] = None) -> McpServers {
+  let asks = station_tools::ManagedMcpAsks::new_with_rng(fn(n : Int) -> String { random_hex(n) })
+  let writer = McpAsksWriter::new(w, data)
+  if data != "" {
+    let _ = load_mcp_asks(w, data, asks, writer)
+  }
+  McpServers::{ managed: managed, asks: asks, writer: writer, plugins }
+}
+
+// Dedicated single-thread off-actor writer: never shares `waits` and never blocks on `box.send`,
+// so full worker pools or a saturated actor mailbox cannot deadlock handover drain.
+fn McpServers::start_writer(self : McpServers, s : Scope, box : host_runtime::Mailbox[Request]) -> Unit {
+  if self.writer.req_tx.is_some() { return }
+  let ch : Channel[McpAsksWriteReq] = Channel::new(2)
+  self.writer.req_tx = Some(ch)
+  self.writer.box = Some(box)
+  self.writer.worker_stopped = false
+  let completed = self.writer.completed
+  let has_completed = self.writer.has_completed
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("mcp_asks_writer", fn() -> Unit {
+    while true {
+      match ch.recv() {
+        None => break
+        Some(req) => {
+          let err_opt : Option[String] = match host_upkeep::write_private(mcp_asks_file(req.data), req.content) {
+            Ok(_) => None
+            Err(_) => Some("write_failed")
+          }
+          completed.with_lock(fn(q) {
+            q.push((req.seq, err_opt))
+            has_completed.store(1)
+          })
+          let _ = req.done.send(err_opt)
+          let _ = box.try_send(Request::McpAsksWritten)
+          wake()
+        }
+      }
+    }
+  }) })
+}
+
+fn McpServers::poll_completed(self : McpServers, w : World, db : sql_db::Db, data : String) -> Unit {
+  if self.writer.has_completed.load() == 0 { return }
+  let items : Array[(Int64, Option[String])] = []
+  self.writer.completed.with_lock(fn(q) {
+    for item in q { items.push(item) }
+    q.clear()
+    self.writer.has_completed.store(0)
+  })
+  for item in items {
+    self.on_asks_written(w, db, data, item.0, item.1)
+  }
+}
+
+fn McpServers::submit_queued_locked(self : McpServers) -> Result[Unit, String] {
+  if self.writer.inflight { return Ok(()) }
+  let (seq, snap_seq, content) = match self.writer.queued {
+    Some(q) => q
+    None => return Ok(())
+  }
+  if self.writer.worker_stopped { return Err("station stopping") }
+  if content.to_bytes().length().to_int64() > station_tools::MAX_MCP_ASKS_BYTES {
+    self.writer.queued = None
+    self.writer.dirty = true
+    return Err("oversized")
+  }
+  let tx = match self.writer.req_tx {
+    Some(c) => c
+    None => return Err("writer unavailable")
+  }
+  let done_ch : Channel[Option[String]] = Channel::new(1)
+  self.writer.queued = None
+  self.writer.inflight = true
+  self.writer.inflight_seq = seq
+  self.writer.inflight_snap = snap_seq
+  self.writer.inflight_done = Some(done_ch)
+  let req = McpAsksWriteReq::{
+    data: self.writer.data,
+    seq: seq,
+    snap_seq: snap_seq,
+    content: content,
+    done: done_ch,
+  }
+  if !tx.send(req) {
+    self.writer.inflight = false
+    self.writer.inflight_done = None
+    return Err("station stopping")
+  }
+  Ok(())
+}
+
+fn McpServers::enqueue_write(
+  self : McpServers,
+  data : String,
+  content : String,
+  snap_seq : Int64,
+  pending_opt : Option[McpAskPendingWrite],
+) -> Result[Int64, String] {
+  self.writer.next_seq = self.writer.next_seq + 1L
+  let seq = self.writer.next_seq
+  self.writer.data = data
+  match pending_opt {
+    Some(p) => self.writer.pending.set(seq, p)
+    None => ()
+  }
+  self.writer.queued = Some((seq, snap_seq, content))
+  if !self.writer.inflight {
+    match self.submit_queued_locked() {
+      Ok(_) => Ok(seq)
+      Err(e) => {
+        if pending_opt.is_some() { let _ = self.writer.pending.remove(seq) }
+        self.writer.queued = None
+        Err(e)
+      }
+    }
+  } else {
+    Ok(seq)
+  }
+}
+
+fn McpServers::save_best_effort(self : McpServers, w : World, data : String) -> Unit {
+  if data == "" || self.writer.storage_blocked { return }
+  if !self.asks.refit_decided() {
+    self.writer.dirty = true
+    io_eprintln(w, "mcp-asks: write failed reason=oversized")
+    return
+  }
+  let snap_seq = self.writer.mutation_seq
+  let raw = self.asks.to_json_string()
+  if raw.to_bytes().length().to_int64() > station_tools::MAX_MCP_ASKS_BYTES {
+    self.writer.dirty = true
+    io_eprintln(w, "mcp-asks: write failed reason=oversized")
+    return
+  }
+  if !self.writer.worker_stopped && self.writer.req_tx.is_some() {
+    match self.enqueue_write(data, raw, snap_seq, None) {
+      Ok(_) => ()
+      Err(e) => {
+        self.writer.dirty = true
+        io_eprintln(w, "mcp-asks: write failed reason=" + e)
+      }
+    }
+  } else {
+    let _ = save_mcp_asks_sync(w, data, self.asks, self.writer)
+  }
+}
+
+fn send_mcp_rpc_result(rid : String, body : base_codec::Json, done : host_http::Pending) -> Unit {
+  let rpc = RpcResult::{
+    jsonrpc: "2.0",
+    id: match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },
+    result: body,
+  }
+  let _ = done.send(reply(200, rpc.to_json()))
+}
+
+fn McpServers::fail_all_pending(self : McpServers, w : World, db : sql_db::Db, reason : String) -> Unit {
+  io_eprintln(w, "mcp-asks: write failed reason=" + reason)
+  let keys = self.writer.pending.keys()
+  let now = clock_now_ms(w)
+  for k in keys {
+    match self.writer.pending.get(k) {
+      Some(p) => {
+        let _ = self.writer.pending.remove(k)
+        let _ = self.writer.uncommitted.remove(p.ask_id)
+        self.asks.rollback_posted(p.ask_id, p.session, p.thread, p.replaced)
+        self.writer.mark_dirty()
+        withdraw_mcp_card(db, p.session, p.thread.to_int64(), p.ts, now)
+        send_mcp_rpc_result(p.rid, text_result("cannot persist MCP confirmation card", true), p.done)
+      }
+      None => ()
+    }
+  }
+  self.writer.queued = None
+}
+
+fn McpServers::resnapshot_queued(self : McpServers, w : World, db : sql_db::Db) -> Unit {
+  let qseq = match self.writer.queued {
+    Some((s, _, _)) => s
+    None => return
+  }
+  let now = clock_now_ms(w)
+  while !self.asks.refit_decided() {
+    let mut newest_k : Option[Int64] = None
+    for k in self.writer.pending.keys() {
+      newest_k = match newest_k {
+        Some(cur) if cur >= k => Some(cur)
+        _ => Some(k)
+      }
+    }
+    let k = match newest_k {
+      Some(v) => v
+      None => break
+    }
+    match self.writer.pending.get(k) {
+      Some(p) => {
+        let _ = self.writer.pending.remove(k)
+        let _ = self.writer.uncommitted.remove(p.ask_id)
+        self.asks.rollback_posted(p.ask_id, p.session, p.thread, p.replaced)
+        self.writer.mark_dirty()
+        withdraw_mcp_card(db, p.session, p.thread.to_int64(), p.ts, now)
+        send_mcp_rpc_result(p.rid, text_result("MCP confirmation card store is full; decide existing pending cards first", true), p.done)
+      }
+      None => ()
+    }
+  }
+  if !self.asks.refit_decided() {
+    self.writer.queued = None
+    self.writer.dirty = true
+    io_eprintln(w, "mcp-asks: write failed reason=oversized")
+    return
+  }
+  let raw = self.asks.to_json_string()
+  if raw.to_bytes().length().to_int64() > station_tools::MAX_MCP_ASKS_BYTES {
+    self.writer.queued = None
+    self.writer.dirty = true
+    io_eprintln(w, "mcp-asks: write failed reason=oversized")
+    return
+  }
+  self.writer.queued = Some((qseq, self.writer.mutation_seq, raw))
+}
+
+fn McpServers::on_asks_written(
+  self : McpServers,
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  seq : Int64,
+  err_opt : Option[String],
+  pump_next~ : Bool = true,
+) -> Unit {
+  if !self.writer.inflight || self.writer.inflight_seq != seq { return }
+  let snap_seq = self.writer.inflight_snap
+  self.writer.inflight = false
+  self.writer.inflight_done = None
+  self.writer.data = data
+  let settled : Array[Int64] = []
+  for k in self.writer.pending.keys() {
+    if k <= seq { settled.push(k) }
+  }
+  match err_opt {
+    None => {
+      if snap_seq > self.writer.persisted_seq { self.writer.persisted_seq = snap_seq }
+      self.writer.dirty = self.writer.persisted_seq < self.writer.mutation_seq
+      let committed_threads : Array[Int] = []
+      for k in settled {
+        match self.writer.pending.get(k) {
+          Some(p) => {
+            let _ = self.writer.pending.remove(k)
+            let _ = self.writer.uncommitted.remove(p.ask_id)
+            committed_threads.push(p.thread)
+            send_mcp_rpc_result(p.rid, p.result_json, p.done)
+          }
+          None => ()
+        }
+      }
+      let mut reconciled_any = false
+      for th in committed_threads {
+        if self.reconcile_entries(db, Some(th)) {
+          reconciled_any = true
+        }
+      }
+      if reconciled_any && !self.writer.storage_blocked && data != "" {
+        if self.writer.queued.is_some() {
+          self.resnapshot_queued(w, db)
+        } else if pump_next {
+          self.save_best_effort(w, data)
+        }
+      }
+    }
+    Some(reason) => {
+      self.writer.dirty = true
+      io_eprintln(w, "mcp-asks: write failed reason=" + reason)
+      let now = clock_now_ms(w)
+      for k in settled {
+        match self.writer.pending.get(k) {
+          Some(p) => {
+            let _ = self.writer.pending.remove(k)
+            let _ = self.writer.uncommitted.remove(p.ask_id)
+            self.asks.rollback_posted(p.ask_id, p.session, p.thread, p.replaced)
+            self.writer.mark_dirty()
+            withdraw_mcp_card(db, p.session, p.thread.to_int64(), p.ts, now)
+            send_mcp_rpc_result(p.rid, text_result("cannot persist MCP confirmation card", true), p.done)
+          }
+          None => ()
+        }
+      }
+      self.resnapshot_queued(w, db)
+    }
+  }
+  if pump_next && self.writer.queued.is_some() {
+    match self.submit_queued_locked() {
+      Ok(_) => ()
+      Err(reason) => self.fail_all_pending(w, db, reason)
+    }
+  }
+}
+
+fn McpServers::drain_writes(self : McpServers, w : World, db : sql_db::Db, data : String) -> Unit {
+  self.writer.worker_stopped = true
+  if self.writer.inflight {
+    let err_opt = match self.writer.inflight_done {
+      Some(ch) => match ch.recv() {
+        Some(e) => e
+        None => Some("closed")
+      }
+      None => None
+    }
+    self.writer.completed.with_lock(fn(q) {
+      q.clear()
+      self.writer.has_completed.store(0)
+    })
+    self.on_asks_written(w, db, data, self.writer.inflight_seq, err_opt, pump_next=false)
+  }
+  match self.writer.req_tx {
+    Some(ch) => {
+      ch.close()
+      self.writer.req_tx = None
+    }
+    None => ()
+  }
+  if self.writer.needs_reconcile && !self.writer.storage_blocked && data != "" {
+    let _ = self.reconcile_entries(db, None)
+  }
+  let mut any_failed = false
+  let mut steps = self.writer.pending.length() + 1
+  while steps > 0 {
+    steps = steps - 1
+    if self.writer.queued.is_none() { break }
+    self.resnapshot_queued(w, db)
+    match self.writer.queued {
+      Some((qseq, snap_seq, content)) => {
+        self.writer.queued = None
+        self.writer.inflight = true
+        self.writer.inflight_seq = qseq
+        self.writer.inflight_snap = snap_seq
+        self.writer.inflight_done = None
+        let err_opt : Option[String] = if content.to_bytes().length().to_int64() > station_tools::MAX_MCP_ASKS_BYTES {
+          Some("oversized")
+        } else {
+          match host_upkeep::write_private(mcp_asks_file(data), content) {
+            Ok(_) => None
+            Err(_) => Some("write_failed")
+          }
+        }
+        if err_opt.is_some() { any_failed = true }
+        self.on_asks_written(w, db, data, qseq, err_opt, pump_next=false)
+      }
+      None => break
+    }
+  }
+  if !any_failed && self.writer.dirty && !self.writer.storage_blocked && data != "" {
+    let _ = save_mcp_asks_sync(w, data, self.asks, self.writer)
+  }
+}
+
+fn McpServers::reconcile_entries(self : McpServers, db : sql_db::Db, thread_opt : Option[Int]) -> Bool {
+  let (pruned, had_unknown) = self.asks.prune_ended(thread_opt, fn(tid : Int, ts : String, ask_id : String) -> station_tools::McpCardCheck {
+    if self.writer.uncommitted.contains(ask_id) {
+      station_tools::McpCardCheck::Pending
+    } else {
+      mcp_card_still_pending(db, tid.to_int64(), ts, ask_id)
+    }
+  })
+  if had_unknown {
+    self.writer.needs_reconcile = true
+  } else if thread_opt.is_none() {
+    self.writer.needs_reconcile = false
+  }
+  if pruned {
+    self.writer.mark_dirty()
+  }
+  pruned
+}
+
+fn McpServers::reconcile_startup(self : McpServers, w : World, db : sql_db::Db, data : String) -> Unit {
+  if data == "" || self.writer.storage_blocked { return }
+  let pruned = self.reconcile_entries(db, None)
+  if pruned || self.writer.dirty {
+    self.save_best_effort(w, data)
+  }
+}
+
+fn McpServers::prune_ended_in_thread(self : McpServers, w : World, db : sql_db::Db, data : String, thread_opt : Option[Int]) -> Unit {
+  if data == "" || self.writer.storage_blocked { return }
+  let eff_thread = if self.writer.needs_reconcile { None } else { thread_opt }
+  let has_target = match eff_thread {
+    Some(th) => self.asks.has_pending_in_thread(th)
+    None => self.asks.has_any_pending()
+  }
+  if !has_target {
+    if eff_thread.is_none() { self.writer.needs_reconcile = false }
+    if self.writer.dirty && !self.writer.inflight { self.save_best_effort(w, data) }
+    return
+  }
+  let pruned = self.reconcile_entries(db, eff_thread)
+  if pruned || (self.writer.dirty && !self.writer.inflight) {
+    self.save_best_effort(w, data)
+  }
 }
 
 fn random_hex(n : Int) -> String {
@@ -83,6 +656,9 @@ struct McpListJob {
   visible : String
   // Session-scoped CMFT MCP server names (JSON array) whose `<server>__*` global tools are shadowed.
   shadowed : String
+  // A CMFT session whose own servers could not be read, none mounted (`CmftState::hides_global_managed`): which global
+  // tools they shadow is unknown, so the managed servers' are left out (the workspace's plugins kept).
+  hide_managed : Bool
   rid : String
   done : host_http::Pending
 }
@@ -104,17 +680,28 @@ fn McpListJob::run(self : McpListJob, w : World) -> Unit {
   } else { [] }
   let seen : Map[String, Bool] = Map::new()
   for d in visible { seen.set(d.name, true) }
-  if self.mcp_scope != "core" && self.mcp_scope != "plugins" {
-    for d in self.managed.exposed_for(w, self.ws) {
-      if !seen.contains(d.name) && !cmft_tool_shadowed(d.name, shadowed) { seen.set(d.name, true); visible.push(d) }
-    }
-  }
+  mcp_list_job_merge(visible, seen, self.mcp_scope, self.hide_managed, shadowed, fn() { self.managed.exposed_for(w, self.ws) })
   match self.plugins { Some(t) if plugin_tools_listed(self.mcp_scope) => { match plugin_install_listed(w, t, self.ws, seen) { Some(d) => visible.push(d); None => () }; for d in plugin_decls(w, t, self.ws, seen) { visible.push(d) } }; _ => () }
   // (the plugins' own mount, as a server's, within no budget: Antigravity mounts it apart too, and its `station_tool`
   // would reach none of them there)
   let runtime = if self.mcp_scope == "plugins" { "" } else { self.runtime }
   let rpc = RpcResult::{ jsonrpc: "2.0", id: match base_codec::json_parse(self.rid) { Ok(v) => v; Err(_) => base_codec::json_null() }, result: listed_tools(visible, runtime) }
   let _ = self.done.send(reply(200, rpc.to_json()))
+}
+
+// The managed servers' tools merged into a chat's `/mcp` list after the station's own (and a CMFT session's own,
+// in `visible`): each name once, none of a global server a CMFT session mounts one of the same name of (`shadowed`).
+fn mcp_list_merge_managed(visible : Array[station_tools::ToolDecl], seen : Map[String, Bool], exposed : Array[station_tools::ToolDecl], shadowed : Array[String]) -> Unit {
+  for d in exposed {
+    if !seen.contains(d.name) && !cmft_tool_shadowed(d.name, shadowed) { seen.set(d.name, true); visible.push(d) }
+  }
+}
+
+// What a list job merges of the managed servers' (`exposed`, asked only where any is): on merged `/mcp` alone, none for a
+// CMFT session whose own servers cannot be read (`hide_managed`).
+fn mcp_list_job_merge(visible : Array[station_tools::ToolDecl], seen : Map[String, Bool], mcp_scope : String, hide_managed : Bool, shadowed : Array[String], exposed : () -> Array[station_tools::ToolDecl]) -> Unit {
+  if mcp_scope == "core" || mcp_scope == "plugins" || hide_managed { return }
+  mcp_list_merge_managed(visible, seen, exposed(), shadowed)
 }
 
 // Where the workspace's plugin tools are listed: merged `/mcp` (every runtime but Claude Code) and their own mount
@@ -131,103 +718,294 @@ struct McpCallJob {
   args : String
   rid : String
   done : host_http::Pending
+  // Reached through `station_tool`: a refusal says what the tool takes.
+  indirect : Bool
 }
 
-fn McpCallJob::run(self : McpCallJob, w : World) -> Unit {
+// `stop`: its pool's own end. A call its agent no longer waits for has no other (message_first.pion).
+fn McpCallJob::run(self : McpCallJob, w : World, stop : host_runtime::CancelToken) -> Unit {
+  let caller = Some(match self.done.cancel_token() { Some(c) => host_runtime::CancelToken::any(stop, c); None => stop })
   let args = match base_codec::json_parse(self.args) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
   let call_res = if self.server != "" {
-    self.managed.call_server(w, self.ws, self.server, self.name, args, caller=self.done.cancel_token())
+    self.managed.call_server(w, self.ws, self.server, self.name, args, caller=caller)
   } else {
-    self.managed.call(w, self.ws, self.name, args, caller=self.done.cancel_token())
+    self.managed.call(w, self.ws, self.name, args, caller=caller)
   }
   let result = match call_res {
     Some(r) => r
-    None => text_result("unknown tool: " + self.name, true)
+    None => {
+      let msg = if self.server != "" {
+        self.managed.missing_server_message(w, self.ws, self.server, self.name).unwrap_or("unknown tool: " + self.name)
+      } else {
+        "unknown tool: " + self.name
+      }
+      text_result(msg, true)
+    }
   }
   let rpc = RpcResult::{ jsonrpc: "2.0", id: match base_codec::json_parse(self.rid) { Ok(v) => v; Err(_) => base_codec::json_null() }, result: result }
-  let _ = self.done.send(reply(200, rpc.to_json()))
+  let done = if self.indirect && prop(result, "isError") is Bool(true) {
+    match managed_tool_named(self.managed.exposed_for(w, self.ws), self.name) {
+      Some(d) => self.done.takes(station_tools::parameters_said(d.name, d.input_schema))
+      None => self.done
+    }
+  } else { self.done }
+  let _ = done.send(reply(200, rpc.to_json()))
 }
 
-fn McpServers::list_later(self : McpServers, waits : WaitPool, ws : String, runtime : String, visible : Array[station_tools::ToolDecl], id : base_codec::Json, done : host_http::Pending, plugins_too : Bool = true, shadowed : Array[String] = [], mcp_scope : String = "") -> Bool {
+fn managed_tool_named(tools : Array[station_tools::ToolDecl], name : String) -> Option[station_tools::ToolDecl] {
+  for d in tools { if d.name == name { return Some(d) } }
+  None
+}
+
+fn McpServers::list_later(self : McpServers, waits : WaitPool, ws : String, runtime : String, visible : Array[station_tools::ToolDecl], id : base_codec::Json, done : host_http::Pending, plugins_too : Bool = true, shadowed : Array[String] = [], mcp_scope : String = "", hide_managed : Bool = false) -> Bool {
   let wire : Array[base_codec::Json] = []
   for d in visible { wire.push(decl_wire(d)) }
   let shad = if shadowed.length() > 0 { base_codec::json_stringify(strs_json(shadowed)) } else { "" }
-  waits.submit(Job::McpList(McpListJob::{ managed: self.managed, plugins: if plugins_too { self.plugins } else { None }, ws: ws, runtime: runtime, mcp_scope: mcp_scope, visible: base_codec::json_stringify(base_codec::json_arr(wire)), shadowed: shad, rid: base_codec::json_stringify(id), done: done }))
+  waits.submit(Job::McpList(McpListJob::{ managed: self.managed, plugins: if plugins_too { self.plugins } else { None }, ws: ws, runtime: runtime, mcp_scope: mcp_scope, visible: base_codec::json_stringify(base_codec::json_arr(wire)), shadowed: shad, hide_managed, rid: base_codec::json_stringify(id), done: done }))
 }
 
-fn McpServers::call_later(self : McpServers, grants : WaitPool, ws : String, name : String, args : base_codec::Json, id : base_codec::Json, done : host_http::Pending, server : String = "") -> Bool {
-  grants.submit(Job::McpCall(McpCallJob::{ managed: self.managed, ws: ws, server: server, name: name, args: base_codec::json_stringify(args), rid: base_codec::json_stringify(id), done: done }))
+fn McpServers::call_later(self : McpServers, grants : WaitPool, ws : String, name : String, args : base_codec::Json, id : base_codec::Json, done : host_http::Pending, server : String = "", indirect : Bool = false) -> Bool {
+  grants.submit(Job::McpCall(McpCallJob::{ managed: self.managed, ws: ws, server: server, name: name, args: base_codec::json_stringify(args), rid: base_codec::json_stringify(id), done: done, indirect: indirect }))
+}
+
+enum PostMcpCardTx {
+  Posted(Int, Int64, String)
+  NeedPrepare(Int64)
 }
 
 // The session's latest thread of the station's own chats, where an `mcp_servers` card goes (agents.ts: a still.fail
-// chat of the workspace alone); the card's (thread, ts).
-fn post_mcp_card(w : World, db : sql_db::Db, session : String, text : String, card : base_codec::Json) -> Result[Option[(Int, String)], String] {
+// chat of the workspace alone); checks pending-card occupancy atomically inside the insert transaction.
+fn post_mcp_card(w : World, db : sql_db::Db, session : String, text : String, card : base_codec::Json, box~ : Option[host_runtime::Mailbox[Request]] = None) -> Result[Option[(Int, String)], String] {
   let now = clock_now_ms(w)
-  let res = db.tx(fn(t : sql_db::Db) -> Result[Option[(Int, String)], sql_db::SqlError] {
-    let th = match t.first("SELECT t.id, t.surface FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL ORDER BY t.id DESC LIMIT 1", [base_codec::json_str(session)])? {
-      Some(r) => r
-      None => return Err(reject("this session has no chat to ask in"))
+  let mut prepared_once = false
+  for _ in 0..<2 {
+    let res = db.tx(fn(t : sql_db::Db) -> Result[PostMcpCardTx, sql_db::SqlError] {
+      let th = match t.first("SELECT t.id, t.surface FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL ORDER BY t.id DESC LIMIT 1", [base_codec::json_str(session)])? {
+        Some(r) => r
+        None => return Err(reject("this session has no chat to ask in"))
+      }
+      if text_column(th, "surface") != "chat" { return Err(reject("MCP server changes must be confirmed by a card in a still.fail chat of this workspace")) }
+      let tid = row_id(th, "id")?
+      match station_store::pending_card_header_if_ready(t, tid)? {
+        station_store::PendingCardHeader::NotReady => if prepared_once {
+          if !t.has_schema("table", "card_post_meta")? {
+            if station_store::pending_card_header(t, tid)?.is_some() {
+              return Err(reject(CARD_PLACE_OCCUPIED))
+            }
+          } else {
+            return Err(reject("card lookup is not ready"))
+          }
+        } else {
+          return Ok(PostMcpCardTx::NeedPrepare(tid))
+        }
+        station_store::PendingCardHeader::Ready(Some(_)) => return Err(reject(CARD_PLACE_OCCUPIED))
+        station_store::PendingCardHeader::Ready(None) => ()
+      }
+      let msg = station_store::NewMessage::{ thread: tid, ts: None, author_kind: "agent", author: session, agent_identity: None, text: Some(text), attachments: None, quotes: None, declared: None, client: None, card: Some(base_codec::json_stringify(card)), options: None, proposal: None, at: now }
+      let (n, _) = station_store::insert_agent_message_in_tx(t, msg)?
+      Ok(PostMcpCardTx::Posted(tid.to_int(), n, station_store::format_message_ts(now, n)))
+    })
+    match res {
+      Ok(PostMcpCardTx::Posted(tid, n, ts)) => {
+        thread_told(box, tid.to_int64(), [card_thread_entry(tid.to_int64(), n, ts, session, text, card, now)])
+        return Ok(Some((tid, ts)))
+      }
+      Ok(PostMcpCardTx::NeedPrepare(tid)) => {
+        prepared_once = true
+        if match db.has_schema("table", "card_post_meta") { Ok(true) => true; _ => false } {
+          match prepare_card_posts_for_thread(db, tid) {
+            Ok(_) => ()
+            Err(e) => return Err(e)
+          }
+        }
+      }
+      Err(e) => return Err(e.message)
     }
-    if text_column(th, "surface") != "chat" { return Err(reject("MCP server changes must be confirmed by a card in a still.fail chat of this workspace")) }
-    let tid = row_id(th, "id")?
-    let msg = station_store::NewMessage::{ thread: tid, ts: None, author_kind: "agent", author: session, agent_identity: None, text: Some(text), attachments: None, quotes: None, declared: None, client: None, card: Some(base_codec::json_stringify(card)), options: None, proposal: None, at: now }
-    let (n, _) = station_store::insert_message_in_tx(t, msg)?
-    Ok(Some((tid.to_int(), station_store::format_message_ts(now, n))))
-  })
-  match res { Ok(p) => Ok(p); Err(e) => Err(e.message) }
+  }
+  Err("card lookup is not ready")
+}
+
+// Recover blocked storage, reconcile against SQLite before fitting, and gate the prepared `PostCard` plan
+// so nested `args.args.action` overrides cannot bypass storage checks.
+fn McpServers::prepare_for_tool(
+  self : McpServers,
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  session : String,
+  ws : Option[String],
+  args : base_codec::Json,
+) -> Result[station_tools::McpToolPlan, String] {
+  let cfg = host_upkeep::managed_mcp_config(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_obj([])))
+  let views = self.managed.view(w)
+  if self.writer.storage_blocked && data != "" {
+    let _ = load_mcp_asks(w, data, self.asks, self.writer)
+    if !self.writer.storage_blocked {
+      let _ = self.reconcile_entries(db, None)
+    }
+  } else if self.writer.needs_reconcile && !self.writer.storage_blocked && data != "" {
+    let _ = self.reconcile_entries(db, None)
+  }
+  match self.asks.prepare_tool(session, ws, args, cfg, views) {
+    Ok(station_tools::McpToolPlan::Immediate(v)) => {
+      if self.writer.dirty && !self.writer.storage_blocked && !self.writer.inflight && data != "" {
+        self.save_best_effort(w, data)
+      }
+      Ok(station_tools::McpToolPlan::Immediate(v))
+    }
+    Ok(station_tools::McpToolPlan::PostCard(p)) => {
+      if self.writer.storage_blocked {
+        return Err("cannot persist MCP confirmation cards: storage is unavailable")
+      }
+      Ok(station_tools::McpToolPlan::PostCard(p))
+    }
+    Err(e) => Err(e)
+  }
 }
 
 // `mcp_servers` (managed-mcp-tool.ts `tool`): `list` at once, a change asked of an owner or admin on a card.
 fn McpServers::tool(self : McpServers, w : World, db : sql_db::Db, data : String, session : String, ws : Option[String], args : base_codec::Json) -> base_codec::Json {
-  let cfg = host_upkeep::managed_mcp_config(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_obj([])))
-  let views = self.managed.view(w)
-  let mut failed = ""
-  let posted = self.asks.tool(session, ws, args, cfg, views, fn(s : String, text : String, card : base_codec::Json) -> Option[(Int, String)] {
-    match post_mcp_card(w, db, s, text, card) { Ok(p) => p; Err(e) => { failed = e; None } }
-  })
-  if failed != "" { return text_result(failed, true) }
-  match posted {
-    Ok(v) => text_result(base_codec::json_stringify(v), false)
-    Err(e) => text_result(e, true)
+  let prepared = match self.prepare_for_tool(w, db, data, session, ws, args) {
+    Ok(station_tools::McpToolPlan::Immediate(v)) => return text_result(base_codec::json_stringify(v), false)
+    Ok(station_tools::McpToolPlan::PostCard(p)) => p
+    Err(e) => return text_result(e, true)
+  }
+  let (thread, ts) = match post_mcp_card(w, db, session, prepared.text, prepared.card, box=self.writer.box) {
+    Ok(Some(p)) => p
+    Ok(None) => return text_result("cannot post confirmation card", true)
+    Err(e) => return text_result(e, true)
+  }
+  let (replaced, _, reply_val) = match self.asks.commit_posted(prepared, thread, ts) {
+    Ok(res) => res
+    Err(e) => {
+      withdraw_mcp_card(db, session, thread.to_int64(), ts, clock_now_ms(w))
+      return text_result(e, true)
+    }
+  }
+  self.writer.mark_dirty()
+  match save_mcp_asks_sync(w, data, self.asks, self.writer) {
+    Ok(_) => text_result(base_codec::json_stringify(reply_val), false)
+    Err(e) => {
+      self.asks.rollback_posted(prepared.ask.id, session, thread, replaced)
+      self.writer.mark_dirty()
+      withdraw_mcp_card(db, session, thread.to_int64(), ts, clock_now_ms(w))
+      text_result(e, true)
+    }
   }
 }
 
-// A word from the station for a session's agent (hub.ts `notify`): a station message in its latest thread, delivered.
-fn notify_session(w : World, db : sql_db::Db, session : String, text : String) -> Unit {
-  let now = clock_now_ms(w)
-  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let thread = match t.first("SELECT th.id FROM thread_sessions m JOIN threads th ON th.id=m.thread JOIN sessions s ON s.key=m.session WHERE m.session=?1 AND m.left_at IS NULL AND s.archived_at IS NULL ORDER BY th.id DESC LIMIT 1", [base_codec::json_str(session)])? {
-      Some(r) => row_id(r, "id")?
-      None => return Ok(())
+// Non-blocking actor path for `mcp_servers`: returns `Some(result)` immediately, or `None` when persisted on the dedicated writer.
+fn McpServers::tool_later(
+  self : McpServers,
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  session : String,
+  ws : Option[String],
+  args : base_codec::Json,
+  id : base_codec::Json,
+  done : host_http::Pending,
+) -> Option[base_codec::Json] {
+  if self.writer.worker_stopped || self.writer.req_tx.is_none() || data == "" {
+    return Some(self.tool(w, db, data, session, ws, args))
+  }
+  let prepared = match self.prepare_for_tool(w, db, data, session, ws, args) {
+    Ok(station_tools::McpToolPlan::Immediate(v)) => return Some(text_result(base_codec::json_stringify(v), false))
+    Ok(station_tools::McpToolPlan::PostCard(p)) => p
+    Err(e) => return Some(text_result(e, true))
+  }
+  let (thread, ts) = match post_mcp_card(w, db, session, prepared.text, prepared.card, box=self.writer.box) {
+    Ok(Some(p)) => p
+    Ok(None) => return Some(text_result("cannot post confirmation card", true))
+    Err(e) => return Some(text_result(e, true))
+  }
+  let (replaced, raw, reply_val) = match self.asks.commit_posted(prepared, thread, ts) {
+    Ok(res) => res
+    Err(e) => {
+      withdraw_mcp_card(db, session, thread.to_int64(), ts, clock_now_ms(w))
+      return Some(text_result(e, true))
     }
-    let msg = station_store::NewMessage::{ thread: thread, ts: None, author_kind: "station", author: "station", agent_identity: None, text: Some(text), attachments: None, quotes: None, declared: None, client: None, card: None, options: None, proposal: None, at: now }
-    let _ = station_store::insert_message_in_tx(t, msg, deliver_to=[session])?
-    Ok(())
-  })
+  }
+  self.writer.uncommitted.set(prepared.ask.id, true)
+  self.writer.mark_dirty()
+  let snap_seq = self.writer.mutation_seq
+  let pending = McpAskPendingWrite::{
+    ask_id: prepared.ask.id,
+    session: session,
+    replaced: replaced,
+    thread: thread,
+    ts: ts,
+    done: done,
+    rid: base_codec::json_stringify(id),
+    result_json: text_result(base_codec::json_stringify(reply_val), false),
+  }
+  match self.enqueue_write(data, raw, snap_seq, Some(pending)) {
+    Ok(_) => None
+    Err(reason) => {
+      let _ = self.writer.uncommitted.remove(prepared.ask.id)
+      self.asks.rollback_posted(prepared.ask.id, session, thread, replaced)
+      self.writer.mark_dirty()
+      withdraw_mcp_card(db, session, thread.to_int64(), ts, clock_now_ms(w))
+      io_eprintln(w, "mcp-asks: write failed reason=" + reason)
+      Some(text_result("cannot persist MCP confirmation card", true))
+    }
+  }
+}
+
+// A word from the station for a session's agent (hub.ts `notify`: mb-actor.ts `notify`, the actor's notices alone):
+// its station notice (`InboxNotices`), never an entry of its chat. On the sessions actor.
+// Whether it was queued (not for a session archived or handed on, which mb-actor.ts `notify` tells nothing either).
+fn tell_agent(db : sql_db::Db, owner : TurnOwner, session : String, text : String) -> Bool {
+  match owner.notices.push(db, session, text, host_shim::wall_ms()) {
+    Ok(true) => { owner.inbox_changed = true; true }
+    _ => false
+  }
 }
 
 // Who may choose on an `mcpServer` card (`may`): None, or why not.
 fn McpServers::may(self : McpServers, card : base_codec::Json, role : String, ws : Option[String], thread : Int64, ts : String) -> Option[(String, String)] {
   let ask = field(base_codec::json_get(card, "mcpServer").unwrap_or(base_codec::json_null()), "ask")
+  if self.writer.uncommitted.contains(ask) {
+    return Some(("This MCP confirmation card is no longer pending.", "station.refused.mcp.askGone"))
+  }
   self.asks.may_decide(role, ws, ask, thread.to_int(), ts)
 }
 
 // What a choice on an `mcpServer` card does (`chosen`): a reload or config.json's servers changed, its chat told.
-fn McpServers::chosen(self : McpServers, w : World, db : sql_db::Db, data : String, card : base_codec::Json, email : String, option : String, thread : Int64, ts : String, option_id : Option[String]) -> Unit {
+fn McpServers::chosen(self : McpServers, w : World, db : sql_db::Db, owner : TurnOwner, card : base_codec::Json, email : String, option : String, thread : Int64, ts : String, option_id : Option[String]) -> Unit {
   let ask = field(base_codec::json_get(card, "mcpServer").unwrap_or(base_codec::json_null()), "ask")
+  if self.writer.uncommitted.contains(ask) { return }
+  let data = owner.data
   let cfg = host_upkeep::managed_mcp_config(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_obj([])))
   match self.asks.choose(email, ask, option, thread.to_int(), ts, cfg, option_id=option_id) {
     Ignored => ()
-    Declined(session, text) | ApplyFailed(session, text) => notify_session(w, db, session, text)
-    ApprovedReload(session, name, text) => { self.managed.reload(w, name.unwrap_or("")); notify_session(w, db, session, text) }
+    Declined(session, text) | ApplyFailed(session, text) => {
+      self.writer.mark_dirty()
+      self.save_best_effort(w, data)
+      let _ = tell_agent(db, owner, session, text)
+    }
+    ApprovedReload(session, name, text) => {
+      self.writer.mark_dirty()
+      self.save_best_effort(w, data)
+      self.managed.reload(w, name.unwrap_or(""))
+      overview_changed(owner)
+      let _ = tell_agent(db, owner, session, text)
+    }
     ApprovedPatch(session, next, text) => {
-      let what = "MCP server change"
+      self.writer.mark_dirty()
+      self.save_best_effort(w, data)
       match write_mcp_servers(w, data, next) {
-        Ok(_) => { self.managed.config_changed(); notify_session(w, db, session, text) }
-        Err(e) => notify_session(w, db, session, email + " approved " + what + ", but applying it failed: " + e)
+        Ok(_) => { self.managed.config_changed(); overview_changed(owner); let _ = tell_agent(db, owner, session, text) }
+        Err(e) => { let _ = tell_agent(db, owner, session, mcp_apply_failed_said(text, e)) }
       }
     }
   }
+}
+
+// What an approved change that could not be written says (managed-mcp-tool.ts: "<email> approved MCP server change
+// (<action> "<name>"), but applying it failed: <why>"), of what it would have said once applied.
+fn mcp_apply_failed_said(applied : String, why : String) -> String {
+  (if applied.ends_with(": applied.") { applied.slice(0, applied.length() - ": applied.".length()) } else { applied }) + ", but applying it failed: " + why
 }
 
 // config.json's `mcpServers` as `next` says (none: the key gone), through the one writer of config.json.
@@ -253,8 +1031,9 @@ fn mcp_view(w : World, managed : host_upkeep::ManagedMcp) -> host_http::Reply {
 }
 
 // `GET`, `PUT /mcp-servers`, `POST /mcp-servers/reload` and `/mcp-servers/:name/reload` (mcp-servers.ts) for a viewer
-// who `manages` (owners and admins) or not; None for another route.
-pub fn mcp_servers_route(w : World, data : String, managed : host_upkeep::ManagedMcp, manages : Bool, method : String, path : String, body : String, email : String) -> Option[host_http::Reply] {
+// who `manages` (owners and admins) or not; None for another route. `mcp_told` is told once a server was written or reloaded:
+// the overview shows them.
+pub fn mcp_servers_route(w : World, data : String, managed : host_upkeep::ManagedMcp, manages : Bool, method : String, path : String, body : String, email : String, mcp_told~ : () -> Unit) -> Option[host_http::Reply] {
   if path != "/mcp-servers" && !path.starts_with("/mcp-servers/") { return None }
   let parts = path.split("/")
   match (method, parts.length()) {
@@ -268,11 +1047,13 @@ pub fn mcp_servers_route(w : World, data : String, managed : host_upkeep::Manage
       match write_mcp_servers(w, data, next) { Ok(_) => (); Err(e) => return Some(mcp_said(400, e)) }
       let _ = email
       managed.config_changed()
+      mcp_told()
       Some(mcp_view(w, managed))
     }
     ("POST", 3) if parts[2] == "reload" => {
       if !manages { return Some(coded(403, "Only workspace owners and admins can reload MCP servers.", "station.refused.mcp.managersOnly")) }
       managed.reload(w, "")
+      mcp_told()
       Some(mcp_view(w, managed))
     }
     ("POST", 4) if parts[3] == "reload" => {
@@ -283,6 +1064,7 @@ pub fn mcp_servers_route(w : World, data : String, managed : host_upkeep::Manage
       for kv in cfg { if kv.0 == name { known = true } }
       if !known { return Some(mcp_said(404, "unknown MCP server " + name)) }
       managed.reload(w, name)
+      mcp_told()
       Some(mcp_view(w, managed))
     }
     _ => None

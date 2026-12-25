@@ -31,6 +31,7 @@ fn ow_run(mode : String, entries_first : Bool, direct_stream : Bool, lifecycle :
     asks=Some(fn(op, args) { base.sh.ask(op, args) }),
     calls=Some(fn(id, op, args, b) { base.held.push(HeldCall::{ id, op, args, bytes: b, taken: false }) }))
   let h = Harness::{ ..base, sh: sqlite.sh }
+  sqlite.seed_empty_account("account-u-a")
   let db = match store::open_account_db(h.sh, "account-u-a") {
     sql::SqlResult::Ok(opened) => opened.db
     sql::SqlResult::Err(e) => panic(e.message)
@@ -53,10 +54,10 @@ fn ow_run(mode : String, entries_first : Bool, direct_stream : Bool, lifecycle :
       headers_seen.push(m + " " + p + " " + parent)
       paths_seen.push(m + " " + p)
       (raw.request_k)(m,p,hs,b,k)
-    } else if lifecycle == "f2a" && (p == "/threads" || p == "/sessions") {
+    } else if lifecycle == "f2a" && (p == "/threads?archived=0&page=" || p == "/sessions") {
       (raw.request_k)(m,p,hs,b,k)
     } else {
-      let body = if p == "/threads" || p == "/sessions" || p.starts_with("/chats?shared") { "[]" }
+      let body = if p == "/threads?archived=0&page=" || p == "/sessions" || p.starts_with("/chats?shared") { "[]" }
       else if p.starts_with("/lock?") { "{\"head\":null,\"entries\":[],\"serves\":[\"told\"]}" }
       else { "{}" }
       k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
@@ -97,7 +98,7 @@ fn ow_run(mode : String, entries_first : Bool, direct_stream : Bool, lifecycle :
   let settle = fn() {
     let _ = h.rt.run_ready()
     let mut due = drain_and_emit(sess)
-    sess.station_online.set(st, lifecycle != "offline")
+    sess.station_online.set(st, lifecycle != "offline" && lifecycle != "connecting")
     let mut turns = 0
     while due == Some(h.rt.now()) && frame_refreshes_left([sess]) {
       ct_must(turns < 32, "same-clock drain did not settle")
@@ -115,13 +116,33 @@ fn ow_run(mode : String, entries_first : Bool, direct_stream : Bool, lifecycle :
     core.note_station_link(st, sync::ConnectionState::Disconnected("stopped"))
     sess.station_online.set(st,false)
   }
+  if lifecycle == "connecting" {
+    match core.station_events(st) {
+      Some(ev) => {
+        ev.link.forget()
+        ev.link.begun()
+      }
+      None => ()
+    }
+    core.note_station_link(st, sync::ConnectionState::Connecting)
+    sess.station_online.set(st, false)
+  }
   if lifecycle == "f2a" { ct_must(core.history_catching(st).is_some(), "snapshot lists still pending") }
   subscribe(7301)
   settle()
 
   if lifecycle == "offline" {
     ow_require_reads(paths_seen, [])
-    ct_must(emitted("\"id\":7301,\"waiting\":true") == 1, "offline cold subscription waits without HTTP")
+    ct_must(emitted("\"id\":7301,\"waiting\":true") == 0, "confirmed offline cold subscription must not stay waiting: " + emitted_text())
+    ct_must(emitted("\"id\":7301,\"value\"") == 1 && emitted_text().contains("\"offline\":true"), "confirmed offline cold subscription emits offline value: " + emitted_text())
+    stop_runtime_session(sess)
+    set_current_session(None)
+    sqlite.dispose()
+    return
+  }
+  if lifecycle == "connecting" {
+    ow_require_reads(paths_seen, [])
+    ct_must(emitted("\"id\":7301,\"waiting\":true") == 1 && emitted("\"id\":7301,\"value\"") == 0, "connecting grace cold subscription waits without HTTP: " + emitted_text())
     stop_runtime_session(sess)
     set_current_session(None)
     sqlite.dispose()
@@ -288,6 +309,7 @@ test "open wait lifecycle: one of two waiting subscribers leaves" { ow_run("fall
 test "open wait lifecycle: cancelled batch refuses late" { ow_run("fallback",false,false,lifecycle="cancel") }
 test "open wait lifecycle: resubscribe before old refusal" { ow_run("fallback",false,false,lifecycle="resub") }
 test "open wait lifecycle: first error retires shared opening" { ow_run("batch",true,true,lifecycle="error") }
-test "open wait lifecycle: offline cold read waits without a request" { ow_run("batch",false,true,lifecycle="offline") }
+test "open wait lifecycle: offline cold read shows offline value without a request" { ow_run("batch",false,true,lifecycle="offline") }
+test "open wait lifecycle: connecting grace cold read waits without a request" { ow_run("batch",false,true,lifecycle="connecting") }
 test "open wait lifecycle: catching summary remains independent of waiting range" { ow_run("behind",false,true,lifecycle="f2a") }
 test "open wait lifecycle: existing in-flight slot outlives its original subscription" { ow_run("fallback",false,false,lifecycle="inflight") }

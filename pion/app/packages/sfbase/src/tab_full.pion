@@ -8,8 +8,9 @@ import "ui"
 // the same nodes as in the panel (sfdesk's tab_full_layer_node), what it holds (a file's viewer, a service's page and
 // its native view, kept past its node) the tab's, so it moves between the two as it is; the panel shows nothing of it
 // meanwhile. Asked by a press without the command key (full_asked), the panel's 全屏, or what opens a page saying so
-// (open_page_full). One put in the panel only to go over the whole window (`lone`) goes with it as it is closed
-// (back, Escape), and stays in the panel only by 移到侧边 (tab_full_beside).
+// (open_page_full). One not in the panel as it goes there (`lone`) is over the whole window alone: never written in
+// the panel's tabs (the core's `chat.tabs`) nor drawn there, let go of as it is closed (back, Escape), and put in the
+// panel only by 移到侧边 (sfdesk's side_put_beside).
 
 ///|
 /// A tab of a chat's side panel shown over the whole window: the chat and the tab.
@@ -26,14 +27,14 @@ pub struct TabFull {
 // moved to 00_init_order.pion: tab_full
 
 ///|
-/// Whether the tab over the whole window was put in its chat's panel only to go there (`lone`: not in the panel before,
-/// nor sent there by 移到侧边): closed, it leaves the panel too (tab_full_close).
+/// Whether the tab over the whole window is there alone (`lone`: not in its chat's panel, never put there unless by
+/// 移到侧边): closed, it is let go of (tab_full_close).
 // kept across runs: put back by pages.mbt's reset
 // moved to 00_init_order.pion: full_lone
 
 ///|
-/// What takes tab `f` out of its chat's panel at once, the panel not sliding (sfdesk's, set as its layer is made): a
-/// `lone` tab closed over the whole window.
+/// What lets tab `f` go (sfdesk's, set as its layer is made): a `lone` tab closed over the whole window, or replaced
+/// there by another.
 // kept across runs: a function set once by sfdesk
 // moved to 00_init_order.pion: tab_full_drop
 
@@ -51,7 +52,7 @@ pub fn full_asked() -> Bool {
 }
 
 ///|
-/// Tab `tab` of chat `r`'s side panel over the whole window; `lone`: put in the panel only to go there (full_lone).
+/// Tab `tab` of chat `r` over the whole window; `lone`: there alone, not in its panel (full_lone).
 /// `drop_prev`: drop an active `lone` tab being replaced by a different tab (false when the caller already replaced it).
 pub fn tab_full_open(r : ChatRef, tab : String, lone? : Bool, drop_prev? : Bool) -> Unit {
   let lone = match lone { Some(x) => x, None => false }
@@ -85,7 +86,7 @@ pub fn tab_full_lone() -> Bool {
 
 ///|
 /// The tab over the whole window closed (back, Escape, its chat left): back in its chat's side panel where it was there
-/// before, else out of it too (full_lone).
+/// before, else let go of (full_lone).
 pub fn tab_full_close() -> Unit {
   match tab_full.untracked() {
     Some(f) => {
@@ -144,6 +145,13 @@ pub fn open_page_full(p : Page) -> Unit {
 }
 
 ///|
+/// Page `p` opened beside its chat in the side panel where the layout puts it as a tab (never promoted to full-window
+/// by `full_page_noted`), else where the layout has it.
+pub fn open_page_beside(p : Page) -> Unit {
+  open_page_inner(p, false)
+}
+
+///|
 /// Whether page `p`, put beside a chat as a tab now, was asked over the whole window (open_page_full, or opened without
 /// the command key held): taken, once.
 pub fn page_full_taken(p : Page) -> Bool {
@@ -172,5 +180,5 @@ fn tab_full_reset() -> Unit {
   tab_full.set(Option::None)
   full_lone.v = false
   full_page.v = Option::None
-  viewer_offer_toast_reset()
+  toast_keeps_off_reset()
 }

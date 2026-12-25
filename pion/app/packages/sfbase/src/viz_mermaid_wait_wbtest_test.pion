@@ -18,7 +18,7 @@ test "a mermaid chart's place breathes by its look alone while its picture comes
         b.offset(.By(fn() { (x.get(), 0.0) })) |> ignore
         viz_mermaid_node(b, src, "st", fn() { "graph TD; A-->B" }, fn() { 0L }, tips)
       }) |> ignore
-    }, w=320.0, h=320.0, time=0.0, env=if reduced { [("MBUI_REDUCE_MOTION", "1")] } else { [] })
+    }, w=320.0, h=320.0, time=0.0, env=if reduced { [("INVAR_REDUCE_MOTION", "1")] } else { [] })
     t.run_for(50.0)
     t.check_looks(false)
     let opacities = fn() {

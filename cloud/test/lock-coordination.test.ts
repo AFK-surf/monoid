@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import test from "node:test";
-import { PERSON_RECOVERY_GENESIS_TAG, entryHash, fold, lockResetMessage, personRecoveryGenesisDigest, signedBytes, type Entry } from "../../shared/lock.ts";
+import { PERSON_RECOVERY_GENESIS_TAG, bodyHash, entryHash, fold, lockResetMessage, personRecoveryGenesisDigest, signedBytes, wsTag, type Entry } from "../../shared/lock.ts";
 import type { PersonalEntry } from "../src/personal-lock.ts";
 import { harness } from "./harness.ts";
 import { signer } from "./lock-signer.ts";
@@ -408,8 +408,8 @@ test("workspace rejects keep forks without cas and preserves the chain across mi
     assert.equal(forkAfterMove.status, 409);
     assert.equal(((await forkAfterMove.json()) as any).error, "lock_fork");
 
-    // Conditional automatic DELETE on a moved workspace lock is refused with 409 lock_exists (until station reset
-    // receipts land in Wave 3), while explicit unconditional owner DELETE still clears cleanly.
+    // Both conditional and unconditional DELETE on a moved workspace lock require verified fresh station reset
+    // receipts (omitting genesis/head never bypasses receipt enforcement).
     const aliceSub = aliceTok.subject;
     const pKey = edKey();
     const pGen = pEntry(aliceSub, pKey, 0, null, "genesis", { sub: aliceSub, device: pDevice(pKey) });
@@ -421,9 +421,20 @@ test("workspace rejects keep forks without cas and preserves the chain across mi
     const movedConditional = await alice("DELETE", `/v1/workspaces/${ws1}/lock?genesis=${encodeURIComponent(gHash)}&head=${encodeURIComponent(movedHash)}`);
     assert.equal(movedConditional.status, 409);
     assert.equal(((await movedConditional.json()) as any).entries.length, 4);
-    const movedExplicit = await alice("DELETE", `/v1/workspaces/${ws1}/lock`);
-    assert.equal(movedExplicit.status, 200);
-    assert.equal(((await (await alice("GET", `/v1/workspaces/${ws1}/lock`)).json()) as any).head, null);
+    const movedUnconditionalNoReceipt = await alice("DELETE", `/v1/workspaces/${ws1}/lock`);
+    assert.equal(movedUnconditionalNoReceipt.status, 409);
+    assert.equal(((await movedUnconditionalNoReceipt.json()) as any).entries.length, 4);
+    // With a fresh signed station reset receipt, unconditional DELETE clears the moved lock cleanly.
+    const { st: movedSt, socket: movedSock } = await enrollAndConnectStation(h, alice, ws1, "moved-st");
+    try {
+      const freshAt = Math.floor(Date.UTC(2030, 0, 1, 12, 0, 30) / 1000);
+      const movedReceipt = { ws: ws1, station: movedSt.id, genesis: gHash, at: freshAt, sig: await movedSt.sign(lockResetMessage(ws1, movedSt.id, gHash, freshAt)) };
+      const movedExplicit = await alice("DELETE", `/v1/workspaces/${ws1}/lock`, { resets: [movedReceipt] });
+      assert.equal(movedExplicit.status, 200);
+      assert.equal(((await (await alice("GET", `/v1/workspaces/${ws1}/lock`)).json()) as any).head, null);
+    } finally {
+      movedSock.close();
+    }
   } finally {
     await h.close();
   }
@@ -681,7 +692,8 @@ test("moved workspace lock conditional DELETE verifies signed station reset rece
     assert.equal(postRes.status, 200);
 
     const delUrl = `/v1/workspaces/${wsId}/lock?genesis=${g0Hash}&head=${movedHash}`;
-    const makeReceipt = async (st: Awaited<ReturnType<typeof stationKey>>, ws = wsId, genesis = g0Hash, at = 1_800_000_000) => ({
+    const freshAt = Math.floor(Date.UTC(2030, 0, 1, 12, 0, 30) / 1000);
+    const makeReceipt = async (st: Awaited<ReturnType<typeof stationKey>>, ws = wsId, genesis = g0Hash, at = freshAt) => ({
       ws,
       station: st.id,
       genesis,
@@ -689,13 +701,19 @@ test("moved workspace lock conditional DELETE verifies signed station reset rece
       sig: await st.sign(lockResetMessage(ws, st.id, genesis, at)),
     });
 
-    // 1. Conditional DELETE without resets body -> 409 lock_exists, chain preserved.
+    // 1. Conditional and unconditional DELETE without resets body -> 409 lock_exists, chain preserved.
     const noBody = await asOwner("DELETE", delUrl);
     assert.equal(noBody.status, 409);
+    assert.equal((await asOwner("DELETE", `/v1/workspaces/${wsId}/lock`)).status, 409);
 
     // 2. Empty resets array -> 409.
     const emptyResets = await asOwner("DELETE", delUrl, { resets: [] });
     assert.equal(emptyResets.status, 409);
+
+    // 2b. Older receipt signed >24h earlier (e.g. staggered multi-station CLI reset) is still accepted.
+    const olderReceipt = await makeReceipt(st1, wsId, g0Hash, freshAt - 7 * 24 * 60 * 60);
+    assert.equal((await asOwner("DELETE", delUrl, { resets: [olderReceipt] })).status, 200);
+    assert.equal((await asOwner("POST", `/v1/workspaces/${wsId}/lock`, { entries: [g0, moved], cas: true })).status, 200);
 
     // 3. Forged signature -> 409.
     const valid1 = await makeReceipt(st1);
@@ -840,7 +858,8 @@ test("linear workspace lock conditional DELETE with resets verifies signed stati
     assert.equal((await asOwner("POST", `/v1/workspaces/${wsId}/lock`, { entries: [g0, e1], cas: true })).status, 200);
 
     const delUrl = `/v1/workspaces/${wsId}/lock?genesis=${g0Hash}&head=${e1Hash}`;
-    const receipt = async (st: Awaited<ReturnType<typeof stationKey>>, ws = wsId, genesis = g0Hash, at = 1_800_000_000) => ({
+    const freshAt = Math.floor(Date.UTC(2030, 0, 1, 12, 0, 30) / 1000);
+    const receipt = async (st: Awaited<ReturnType<typeof stationKey>>, ws = wsId, genesis = g0Hash, at = freshAt) => ({
       ws, station: st.id, genesis, at, sig: await st.sign(lockResetMessage(ws, st.id, genesis, at)),
     });
     const refused = async (body: unknown) => {
@@ -1005,8 +1024,8 @@ test("no new handover: a `moved` the cloud does not keep is refused 403 handover
     const other = await s.entry(was, g3, "moved", { root: "55".repeat(32) });
     assert.equal((await asOwner("POST", `/v1/workspaces/${was}/lock`, { entries: [other], keep: true })).status, 409);
     assert.equal((await lockOf(was)).head?.hash, m3Hash);
-    // (its reset by a station's signed receipt, as before)
-    const at = 1_800_000_000;
+    // (its reset by a station's signed fresh receipt, as before)
+    const at = Math.floor(Date.UTC(2030, 0, 1, 12, 0, 30) / 1000);
     const receipt = { ws: was, station: st1.id, genesis: g3Hash, at, sig: await st1.sign(lockResetMessage(was, st1.id, g3Hash, at)) };
     const delUrl = `/v1/workspaces/${was}/lock?genesis=${g3Hash}&head=${m3Hash}`;
     assert.equal((await asOwner("DELETE", delUrl)).status, 409, "none without a receipt");
@@ -1190,6 +1209,179 @@ test("Account DO external retired tombstones: accepts up to 32 unseen retired ro
     assert.equal(archivedAfter.entries[1].kind, "chain.retire");
     const activeAfter = (await (await bob("GET", "/v1/me/personal-lock")).json()) as any;
     assert.equal(activeAfter.head.genesis, newRoot);
+  } finally {
+    await h.close();
+  }
+});
+
+test("a moved lock goes back to a linear chain: only an owner, only from the moved genesis it names, on a succeed body of the two; the return is said with the chain, archived and counted linear, and the linear lock's roster gates hold at once", async () => {
+  const h = await harness();
+  try {
+    const aliceTok = await h.login("alice");
+    const alice = h.as(aliceTok);
+    const admin = h.as(aliceTok, "admin");
+    const bobTok = await h.login("bob");
+    const bob = h.as(bobTok);
+    const create = async (name: string) => ((await (await alice("POST", "/v1/workspaces", { name })).json()) as { id: string }).id;
+    const ws = await create("Moved");
+    assert.equal((await alice("POST", `/v1/workspaces/${ws}/members`, { role: "member", emails: ["bob@example.test"] })).status, 200);
+    const station = await enrollAndConnectStation(h, alice, ws, "st1");
+    const s = signer(aliceTok.subject);
+    const g = await s.genesis(ws, { stations: [{ key: station.st.id, name: "st1" }] });
+    const m = await s.entry(ws, g, "moved", { root: "44".repeat(32) });
+    const gHash = entryHash(g as unknown as Entry);
+    await (await h.object("DIRECTORY", "primary")).plantLock(ws, [g, m].map((e) => ({ seq: e.seq, hash: entryHash(e as unknown as Entry), entry: JSON.stringify(e) })));
+    const inventory = async () => (await (await admin("GET", "/v1/admin/locks")).json()) as { linear: number; moved: number };
+    assert.deepEqual([(await inventory()).linear, (await inventory()).moved], [0, 1]);
+    // (a moved lock holds no roster in the cloud: a role changes there freely)
+    assert.equal((await alice("PATCH", `/v1/workspaces/${ws}/members/${bobTok.subject}`, { role: "admin" })).status, 200);
+    assert.equal((await alice("PATCH", `/v1/workspaces/${ws}/members/${bobTok.subject}`, { role: "member" })).status, 200);
+
+    const s2 = signer(aliceTok.subject);
+    const n0 = await s2.genesis(ws, {
+      stations: [{ key: station.st.id, name: "st1" }],
+      members: [{ sub: aliceTok.subject, email: "alice@example.test", role: "owner" }, { sub: bobTok.subject, email: "bob@example.test", role: "member" }],
+    });
+    const n1 = await s2.entry(ws, n0, "member", { sub: "pending:carol@example.test", email: "", role: "member" });
+    const nHash = entryHash(n0 as unknown as Entry);
+    const body = { ws, kind: "succeed", from: gHash, successor: nHash, prev: null, salt: "ab".repeat(16) };
+    // (alice's own person log committing to a body under the workspace's tag: what a device reaching no station checks by)
+    const aliceKey = edKey();
+    const pGen = pEntry(aliceTok.subject, aliceKey, 0, null, "genesis", { sub: aliceTok.subject, device: pDevice(aliceKey) });
+    const logFor = (b: unknown, who = aliceTok.subject, key = aliceKey) => {
+      const g = who === aliceTok.subject && key === aliceKey ? pGen : pEntry(who, key, 0, null, "genesis", { sub: who, device: pDevice(key) });
+      return [g, pEntry(who, key, 1, pHash(g), "ws", { t: wsTag(ws, pHash(g)), h: bodyHash(b)! })];
+    };
+    const log = logFor(body);
+    const post = (as: typeof alice, entries: unknown[], replaceMoved: unknown) =>
+      as("POST", `/v1/workspaces/${ws}/lock`, { entries, replaceMoved: replaceMoved !== null && typeof replaceMoved === "object" && !("log" in replaceMoved) ? { ...replaceMoved, log: logFor((replaceMoved as { body?: unknown }).body ?? null) } : replaceMoved });
+    const said = async (res: { status: number; json(): Promise<unknown> }) => [res.status, ((await res.json()) as { error?: string }).error];
+
+    // Not an owner; a body that is no succession of these two; entries that are no whole new linear chain.
+    assert.deepEqual(await said(await post(bob, [n0, n1], { fromGenesis: gHash, body })), [403, "forbidden"]);
+    for (const bad of [
+      { ...body, successor: "cd".repeat(32) },
+      { ...body, from: "cd".repeat(32) },
+      { ...body, ws: "other" },
+      { ...body, kind: "member" },
+      { ...body, email: "alice@example.test" },
+      { ...body, salt: "x".repeat(2100) },
+      null,
+    ]) assert.deepEqual(await said(await post(alice, [n0, n1], { fromGenesis: gHash, body: bad })), [400, "invalid_moved_return"], JSON.stringify(bad)?.slice(0, 60));
+    assert.deepEqual(await said(await post(alice, [n0, n1], { fromGenesis: "nope", body })), [400, "invalid_moved_return"]);
+    // The writer's own log committing to the body: none, someone else's, one committing to another body, one forged.
+    const forgedLog = [log[0], { ...log[1]!, sig: { ...(log[1]!.sig as object), sig: "00".repeat(64) } }];
+    for (const bad of [null, [], [log[0]], logFor(body, "u-someone-else", edKey()), logFor({ ...body, salt: "cd".repeat(16) }), forgedLog]) {
+      assert.deepEqual(await said(await post(alice, [n0, n1], { fromGenesis: gHash, body, log: bad })), [400, "invalid_moved_return"], JSON.stringify(bad)?.slice(0, 60));
+    }
+    assert.deepEqual(await said(await post(alice, [n1], { fromGenesis: gHash, body })), [400, "invalid_lock_entries"]);
+    const nOff = await s2.entry(ws, n0, "disable", {});
+    assert.deepEqual(await said(await post(alice, [n0, nOff], { fromGenesis: gHash, body })), [409, "lock_refused"]);
+    const nMoved = await s2.entry(ws, n0, "moved", { root: "55".repeat(32) });
+    assert.deepEqual(await said(await post(alice, [n0, nMoved], { fromGenesis: gHash, body })), [409, "lock_refused"]);
+    const forged = { ...n1, sig: { ...(n1.sig as object), sig: "00".repeat(64) } };
+    assert.deepEqual(await said(await post(alice, [n0, forged], { fromGenesis: gHash, body })), [409, "lock_refused"]);
+    // Another moved genesis than the one kept: 409 with the chain as it is.
+    const otherFrom = { ...body, from: "cd".repeat(32) };
+    const conflict = await post(alice, [n0, n1], { fromGenesis: "cd".repeat(32), body: otherFrom });
+    assert.equal(conflict.status, 409);
+    const c = (await conflict.json()) as { error: string; head: { genesis: string }; entries: unknown[] };
+    assert.deepEqual([c.error, c.head.genesis, c.entries.length], ["lock_exists", gHash, 2]);
+    assert.equal(((await (await alice("GET", `/v1/workspaces/${ws}/lock`)).json()) as { head: { genesis: string } }).head.genesis, gHash, "nothing written");
+
+    // The owner's: taken whole, the return said with the chain to devices and to a station's lock.get.
+    await station.drain();
+    const ok = await post(alice, [n0, n1], { fromGenesis: gHash, body });
+    assert.equal(ok.status, 200, await ok.clone().text());
+    assert.equal(((await ok.json()) as { head: { genesis: string; seq: number } }).head.genesis, nHash);
+    const got = (await (await alice("GET", `/v1/workspaces/${ws}/lock`)).json()) as { head: { genesis: string }; entries: unknown[]; movedReturn?: { from: string; body: unknown } };
+    assert.equal(got.head.genesis, nHash);
+    assert.equal(got.entries.length, 2);
+    assert.deepEqual(got.movedReturn, { from: gHash, body, log });
+    const told = await station.drain();
+    assert.ok(told.some((f) => f.type === "state" && f.lock?.genesis === nHash), "the station is told the new head");
+    station.socket.send(JSON.stringify({ type: "lock.get", after: -1 }));
+    const frame = await station.next((f) => f.type === "lock");
+    assert.deepEqual([frame.entries.length, frame.movedReturn], [2, { from: gHash, body, log }]);
+    // (a station that asks after the moved chain it holds gets the rest of that chain, archived: no return said with it)
+    station.socket.send(JSON.stringify({ type: "lock.get", after: 0, genesis: gHash }));
+    const offFrame = await station.next((f) => f.type === "lock");
+    assert.deepEqual([offFrame.entries.length, offFrame.entries[0].kind, offFrame.movedReturn], [1, "moved", undefined]);
+    // The same replacement again finds a linear chain: 409, nothing changed.
+    assert.deepEqual(await said(await post(alice, [n0, n1], { fromGenesis: gHash, body })), [409, "lock_exists"]);
+    // Counted linear; the linear lock's roster gates hold at once.
+    assert.deepEqual([(await inventory()).linear, (await inventory()).moved], [1, 0]);
+    assert.deepEqual(await said(await alice("PATCH", `/v1/workspaces/${ws}/members/${bobTok.subject}`, { role: "admin" })), [409, "lock_role_required"]);
+    assert.deepEqual(await said(await alice("DELETE", `/v1/workspaces/${ws}/members/${bobTok.subject}`)), [409, "lock_member_required"]);
+    // Kept across a move of the cloud.
+    const exported = (await (await h.object("DIRECTORY", "primary")).moveExport()) as { lock_moved_returns: { workspace: string; old_genesis: string; new_genesis: string; body: string; log: string }[] };
+    assert.deepEqual(exported.lock_moved_returns.map((r) => [r.workspace, r.old_genesis, r.new_genesis, JSON.parse(r.body), JSON.parse(r.log)]), [[ws, gHash, nHash, body, log]]);
+
+    // A linear lock is never replaced this way.
+    const lin = await create("Linear");
+    const lg = await s.genesis(lin);
+    assert.equal((await alice("POST", `/v1/workspaces/${lin}/lock`, { entries: [lg], cas: true })).status, 200);
+    const lg2 = await s2.genesis(lin);
+    const lbody = { ws: lin, kind: "succeed", from: entryHash(lg as unknown as Entry), successor: entryHash(lg2 as unknown as Entry), prev: null, salt: "ab".repeat(16) };
+    assert.deepEqual(await said(await alice("POST", `/v1/workspaces/${lin}/lock`, { entries: [lg2], replaceMoved: { fromGenesis: lbody.from, body: lbody, log: [pGen, pEntry(aliceTok.subject, aliceKey, 1, pHash(pGen), "ws", { t: wsTag(lin, pHash(pGen)), h: bodyHash(lbody)! })] } })), [409, "lock_exists"]);
+    station.socket.close();
+  } finally {
+    await h.close();
+  }
+});
+
+test("a moved lock's return carries its owner's long log whole (257 and 1024 entries, as the cloud keeps a person's lock), not one longer", async () => {
+  const h = await harness();
+  try {
+    const aliceTok = await h.login("alice");
+    const alice = h.as(aliceTok);
+    const sub = aliceTok.subject;
+    const key = edKey();
+    const s = signer(sub);
+    const run = async (length: number) => {
+      const ws = ((await (await alice("POST", "/v1/workspaces", { name: `Long ${length}` })).json()) as { id: string }).id;
+      const g = await s.genesis(ws);
+      const m = await s.entry(ws, g, "moved", { root: "44".repeat(32) });
+      await (await h.object("DIRECTORY", "primary")).plantLock(ws, [g, m].map((e) => ({ seq: e.seq, hash: entryHash(e as unknown as Entry), entry: JSON.stringify(e) })));
+      const n0 = await signer(sub).genesis(ws);
+      const body = { ws, kind: "succeed", from: entryHash(g as unknown as Entry), successor: entryHash(n0 as unknown as Entry), prev: null, salt: "ab".repeat(16) };
+      const pGen = pEntry(sub, key, 0, null, "genesis", { sub, device: pDevice(key) });
+      const t = wsTag(ws, pHash(pGen));
+      const log: PersonalEntry[] = [pGen];
+      // (statements of another workspace's tag before it: a long person's log)
+      while (log.length < length - 1) log.push(pEntry(sub, key, log.length, pHash(log.at(-1)!), "ws", { t: "77".repeat(32), h: randomBytes(32).toString("hex") }));
+      log.push(pEntry(sub, key, log.length, pHash(log.at(-1)!), "ws", { t, h: bodyHash(body)! }));
+      const res = await alice("POST", `/v1/workspaces/${ws}/lock`, { entries: [n0], replaceMoved: { fromGenesis: body.from, body, log } });
+      return [res.status, ((await res.json()) as { error?: string }).error];
+    };
+    assert.deepEqual(await run(257), [200, undefined]);
+    assert.deepEqual(await run(1024), [200, undefined]);
+    assert.deepEqual(await run(1025), [400, "invalid_moved_return"]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("a workspace lock write is held to the bytes it came as, in UTF-8, not its characters", async () => {
+  const h = await harness();
+  try {
+    const aliceTok = await h.login("alice");
+    const alice = h.as(aliceTok);
+    const ws = ((await (await alice("POST", "/v1/workspaces", { name: "Bytes" })).json()) as { id: string }).id;
+    const g = await signer(aliceTok.subject).genesis(ws);
+    // (each "中" is 3 bytes: 100 Ki of them, under 256 KiB as characters, over it as bytes)
+    const over = await alice("POST", `/v1/workspaces/${ws}/lock`, { entries: [g], note: "中".repeat(100 * 1024) });
+    assert.deepEqual([over.status, ((await over.json()) as { error?: string }).error], [400, "invalid_request"]);
+    // (its bytes as they came: one padded with whitespace past 256 KiB refused, however small its JSON written again)
+    const padded = await h.fetch(`/v1/workspaces/${ws}/lock`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${aliceTok.access_token}`, "content-type": "application/json" },
+      body: JSON.stringify({ entries: [g] }) + " ".repeat(256 * 1024),
+    });
+    assert.deepEqual([padded.status, ((await padded.json()) as { error?: string }).error], [400, "invalid_request"]);
+    // (80 Ki of them, 240 KiB: within it, the write taken)
+    const within = await alice("POST", `/v1/workspaces/${ws}/lock`, { entries: [g], note: "中".repeat(80 * 1024) });
+    assert.equal(within.status, 200, await within.clone().text());
   } finally {
     await h.close();
   }

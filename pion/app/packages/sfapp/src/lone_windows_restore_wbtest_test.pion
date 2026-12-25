@@ -1,0 +1,335 @@
+import "codec"
+import "collections"
+import "hostapi"
+import "settings"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+
+///|
+fn lone_entry(p : sfbase::Page, ws? : String, owner? : String, notice? : Bool) -> codec::Json {
+  let what = collections::opt_unwrap(sfbase::window_text(p, notice?=notice))
+  settings::obj([("workspace", settings::str(ws.unwrap_or("ws1"))), ("owner", settings::str(owner.unwrap_or("u1"))), ("what", settings::str(what))])
+}
+
+///|
+fn lone_prefs(entries : Array[codec::Json]) -> codec::Json {
+  settings::obj([("loneWindows", codec::Json::Array(entries))])
+}
+
+///|
+fn lone_writes(calls : Array[(String, String)]) -> Array[codec::Json] {
+  let out : Array[codec::Json] = []
+  for c in calls {
+    if c.0 == "prefs.set" && codec::parse_json(c.1) is Ok(v) && settings::has(Some(v), "loneWindows") {
+      out.push(v)
+    }
+  }
+  out
+}
+
+///|
+fn lone_last(calls : Array[(String, String)]) -> codec::Json {
+  collections::opt_unwrap(collections::arr_last(lone_writes(calls)))
+}
+
+///|
+test "desktop lone windows survive restart in opening order and explicit closes remove them" {
+  new_run()
+  let calls : Array[(String, String)] = []
+  let t = wsw_tester(ws_calls(sffixture::fixture("home"), calls), 60.0)
+  let station = "ws1/st1"
+  let r = sfbase::chat_ref(station, "s-c1")
+  let drive = sfbase::DriveAt::{ station: station, root: Some("docs"), path: "notes.txt" }
+  let film = sfbase::TabFull::{ chat: r, tab: "view:clip.mp4" }
+  let spec = settings::obj([("sideTab", settings::obj([("station", settings::str(station)), ("session", settings::str(r.session)), ("tab", settings::str(film.tab)), ("viewer", codec::Json::True)]))])
+  sfbase::window_page(spec.stringify()) |> ignore
+  let pages : Array[sfbase::Page] = [
+    .Service(station, "job"),
+    .PreviewFile(station, "key", "dir/file.md", "file.md"),
+    .Chat(r),
+    .SideTab(sfbase::TabFull::{ chat: r, tab: "service:job" }),
+    .SideTab(sfbase::TabFull::{ chat: r, tab: "file:notes.txt" }),
+    .SideTab(film),
+    .DriveRead(drive),
+    .DrivePlay(sfbase::DriveAt::{ ..drive, path: "clip.mp4" }),
+  ]
+  for p in pages {
+    if !sfbase::open_window(p) { panic("content window did not open") }
+  }
+  t.run_for(ui::move_most_ms)
+  let saved = lone_last(calls)
+  let entries = settings::items(Some(saved), "loneWindows")
+  if entries.length() != pages.length() { panic(saved.stringify()) }
+  for i in 0..<pages.length() {
+    if entries[i] != lone_entry(pages[i]) { panic(entries[i].stringify()) }
+  }
+  new_run()
+  let writes : Array[(String, String)] = []
+  let next = wsw_tester(ws_calls(sffixture::fixture("home"), writes, said=saved), 60.0)
+  if next.windows_beside().length() != pages.length() || !sfbase::window_tab_viewing(film) { panic("lost content or viewer state") }
+  if !lone_writes(writes).is_empty() { panic("unchanged snapshot rewritten") }
+  for p in pages {
+    let wid = collections::opt_unwrap(sfbase::window_showing(p))
+    if sfbase::window_here_page(wid) != Some(p) { panic("restored another page") }
+    next.close_window_beside(wid)
+    next.run_for(ui::move_most_ms)
+    if sfbase::window_shows(p) { panic("closed window still registered") }
+    if p == pages[0] {
+      let remaining = settings::items(Some(lone_last(writes)), "loneWindows")
+      if remaining.length() != pages.length() - 1 || remaining[0] != entries[1] { panic("first close lost another window") }
+    }
+  }
+  if lone_last(writes) != lone_prefs([]) { panic("last close did not clear saved windows") }
+}
+
+///|
+test "desktop lone windows never keep or restore notices, web pages, side chats or transient windows" {
+  new_run()
+  let calls : Array[(String, String)] = []
+  let t = wsw_tester(ws_calls(sffixture::fixture("home"), calls), 60.0)
+  let station = "ws1/st1"
+  let r = sfbase::chat_ref(station, "s-c2")
+  let pages : Array[sfbase::Page] = [
+    .Chat(r),
+    .WebPage(sfbase::WebPageAt::{ id: "web1", url: "https://example.com/", owner: "u1", epoch: 0 }),
+    .Screen(sfbase::ScreenAt::{ station: station, screen: "screen", title: "", until_gone: false }),
+    .Screen(sfbase::ScreenAt::{ station: station, screen: "login", title: "", until_gone: true }),
+    .Terminal(sfbase::TerminalAt::{ station: station, terminal: "term", watch: false, cwd: "" }),
+  ]
+  for tab in ["web:https://example.com/", "side:s-c1", "terminal:term", "screen:screen", "unknown:test"] {
+    pages.push(.SideTab(sfbase::TabFull::{ chat: r, tab: tab }))
+  }
+  let entries : Array[codec::Json] = []
+  for p in pages {
+    let notice = p is .Chat(_)
+    entries.push(lone_entry(p, notice=notice))
+    if !sfbase::open_window(p, notice=notice) { panic("excluded window did not open") }
+  }
+  let keep = sfbase::Page::Service(station, "kept")
+  if !sfbase::open_window(keep) { panic("service did not open") }
+  t.run_for(ui::move_most_ms)
+  if lone_writes(calls) != [lone_prefs([lone_entry(keep)])] { panic("a transient page reached prefs") }
+  new_run()
+  let writes : Array[(String, String)] = []
+  let next = wsw_tester(ws_calls(sffixture::fixture("home"), writes, said=lone_prefs(entries)), 60.0)
+  if !next.windows_beside().is_empty() || lone_writes(writes) != [lone_prefs([])] { panic("invalid entries survived startup") }
+}
+
+///|
+test "desktop lone windows wait for both topics before restoring and inherit the workspace shell" {
+  for waiting in ["prefs", "workspaces"] {
+    new_run()
+    let calls : Array[(String, String)] = []
+    let service = sfbase::Page::Service("ws2/st1", "job")
+    let chat = sfbase::Page::Chat(sfbase::chat_ref("ws2/st1", "s-w2"))
+    let saved = settings::obj([("workspaceWindows", codec::Json::Array([settings::str("ws2")])), ("loneWindows", codec::Json::Array([lone_entry(service, ws="ws2"), lone_entry(chat, ws="ws2")]))])
+    let base = ws_calls(sffixture::fixture("home"), calls, said=saved)
+    let ready = signals::signal(false)
+    let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == waiting && !ready.get() {
+        let pending = settings::obj([("loaded", codec::Json::False)])
+        return sfbase::Topic::{ value: if name == "prefs" { None } else { Some(codec::Json::Array([pending])) }, error: None, version: 0 }
+      }
+      (base.topic_read)(name, params)
+    } }
+    let t = wsw_tester(src, 60.0)
+    if !t.windows_beside().is_empty() || !lone_writes(calls).is_empty() { panic("restored or wrote before " + waiting) }
+    t.in_window(0, fn() { ready.set(true) })
+    t.run_for(ui::move_most_ms)
+    let shell = collections::opt_unwrap(sfbase::workspace_window_of("ws2"))
+    let wid = collections::opt_unwrap(sfbase::window_showing(service))
+    if shell == 0 || sfbase::window_shell_of(wid) != shell { panic("service restored outside its workspace") }
+    let chat_wid = collections::opt_unwrap(sfbase::window_showing(chat))
+    if sfbase::window_shell_of(chat_wid) != shell { panic("chat restored outside its workspace") }
+    if !lone_writes(calls).is_empty() { panic("overwrote saved windows") }
+  }
+}
+
+///|
+test "desktop lone windows reject foreign records and limit distinct windows to sixteen on save and restore" {
+  new_run()
+  let entries = [
+    lone_entry(.Service("gone/st1", "missing"), ws="gone"),
+    lone_entry(.Service("ws1/st1", "foreign"), owner="other"),
+    lone_entry(.Service("ws2/st1", "mismatch")),
+    lone_entry(.Service("ws1/st1", "empty"), ws=""),
+  ]
+  let expected : Array[codec::Json] = []
+  for i in 0..<18 {
+    let entry = lone_entry(.Service("ws1/st1", i.to_string()))
+    entries.push(entry)
+    entries.push(entry)
+    if i < 16 { expected.push(entry) }
+  }
+  let calls : Array[(String, String)] = []
+  let t = wsw_tester(ws_calls(sffixture::fixture("home"), calls, said=lone_prefs(entries)), 60.0)
+  if t.windows_beside().length() != 16 || lone_writes(calls) != [lone_prefs(expected)] { panic("wrong windows after restore") }
+  if !sfbase::open_window(.Service("ws1/st1", "extra")) { panic("manual open refused") }
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside().length() != 17 || lone_writes(calls) != [lone_prefs(expected)] { panic("save limit or equality guard failed") }
+}
+
+///|
+test "desktop lone windows reject a missing account even in a workspace the user still belongs to" {
+  new_run()
+  let service = sfbase::Page::Service("ws1/st1", "ownerless")
+  let calls : Array[(String, String)] = []
+  let saved = lone_prefs([lone_entry(service, owner="")])
+  let t = wsw_tester(ws_calls(sffixture::fixture("home"), calls, said=saved), 60.0)
+  if !t.windows_beside().is_empty() || lone_writes(calls) != [lone_prefs([])] { panic("ownerless window survived startup") }
+}
+
+///|
+fn lone_two_accounts(base : sfbase::Source, calls : Array[(String, String)], saved : codec::Json) -> sfbase::Source {
+  sfbase::accounts_subs_sync(["u1", "u2"])
+  let account = fn(sub : String, ws : String) {
+    let place = settings::obj([("id", settings::str(ws)), ("name", settings::str(ws))])
+    settings::obj([("account", settings::obj([("sub", settings::str(sub))])), ("loaded", codec::Json::True), ("workspaces", codec::Json::Array([place]))])
+  }
+  let both = codec::Json::Array([account("u1", "ws1"), account("u2", "ws2")])
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "workspaces" { return sfbase::Topic::{ value: Some(both), error: None, version: 1 } }
+    (base.topic_read)(name, params)
+  } }
+  ws_calls(src, calls, said=saved)
+}
+
+///|
+test "desktop lone windows save a secondary account's service under its workspace owner and forget it on sign-out" {
+  let base = sffixture::fixture("home")
+  new_run()
+  let calls : Array[(String, String)] = []
+  let shells = codec::Json::Array([settings::str("ws2")])
+  let t = wsw_tester(lone_two_accounts(base, calls, settings::obj([("workspaceWindows", shells)])), 60.0)
+  let shell = collections::opt_unwrap(sfbase::workspace_window_of("ws2"))
+  if sfbase::account_principal_now() != "u1" || sfbase::workspace_explicit_owner_of("ws2") != Some("u2") { panic("wrong account setup") }
+  let service = sfbase::Page::Service("ws2/st1", "secondary")
+  t.in_window(shell, fn() {
+    if !sfbase::open_window(service) { panic("service did not open") }
+  })
+  t.run_for(ui::move_most_ms)
+  let saved = lone_last(calls)
+  if saved != lone_prefs([lone_entry(service, ws="ws2", owner="u2")]) { panic(saved.stringify()) }
+  let restart = sffixture::fixture("home")
+  new_run()
+  let writes : Array[(String, String)] = []
+  let prefs = settings::obj([("workspaceWindows", shells), ("loneWindows", collections::opt_unwrap(settings::field(Some(saved), "loneWindows")))])
+  let next = wsw_tester(lone_two_accounts(restart, writes, prefs), 60.0)
+  let restored = collections::opt_unwrap(sfbase::window_showing(service))
+  let target = collections::opt_unwrap(sfbase::workspace_window_of("ws2"))
+  if target == 0 || sfbase::window_shell_of(restored) != target || !lone_writes(writes).is_empty() { panic("secondary account service lost") }
+  next.in_window(0, fn() { sfbase::accounts_subs_sync(["u1"]) })
+  next.run_for(ui::move_most_ms)
+  if lone_last(writes) != lone_prefs([]) { panic("signed-out service still saved") }
+}
+
+///|
+test "desktop lone windows set restoreScreen only during startup restore and never persist it" {
+  new_run()
+  let calls : Array[(String, String)] = []
+  let src = ws_calls(sffixture::fixture("home"), calls)
+  let t = wsw_tester(src, 60.0)
+  let station = "ws1/st1"
+  let r = sfbase::chat_ref(station, "s-c1")
+  let notice_chat = sfbase::chat_ref(station, "s-c2")
+  let drive = sfbase::DriveAt::{ station: station, root: Some("docs"), path: "notes.txt" }
+  let film = sfbase::TabFull::{ chat: r, tab: "view:clip.mp4" }
+  let film_spec = settings::obj([("sideTab", settings::obj([("station", settings::str(station)), ("session", settings::str(r.session)), ("tab", settings::str(film.tab)), ("viewer", codec::Json::True)]))])
+  sfbase::window_page(film_spec.stringify()) |> ignore
+  // Defensive window_text checks: notice or at_cursor must suppress restoreScreen.
+  for raw in [
+    sfbase::window_text(.Chat(r), notice=true, restore_screen=true),
+    sfbase::window_text(.Chat(r), at_cursor=true, restore_screen=true),
+    sfbase::window_text(.Chat(r), notice=true, at_cursor=true, restore_screen=true),
+    sfbase::window_text(.Service(station, "job"), at_cursor=true, restore_screen=true),
+    sfbase::window_text(.Chat(r)),
+  ] {
+    let text = collections::opt_unwrap(raw)
+    guard codec::parse_json(text) is Ok(v) else { panic("invalid window_text json: \{text}") }
+    if !(settings::field(Some(v), "restoreScreen") is None) { panic("unexpected restoreScreen in window_text: \{text}") }
+  }
+  let host = hostapi::host()
+  let interactive_specs : Array[String] = []
+  hostapi::set_host(hostapi::Host::{ ..host,
+    window_open_id: fn(spec) {
+      interactive_specs.push(spec)
+      (host.window_open_id)(spec)
+    },
+  })
+  let pages : Array[sfbase::Page] = [
+    .Service(station, "job"),
+    .PreviewFile(station, "key", "dir/file.md", "file.md"),
+    .Chat(r),
+    .SideTab(sfbase::TabFull::{ chat: r, tab: "service:job" }),
+    .SideTab(sfbase::TabFull::{ chat: r, tab: "file:notes.txt" }),
+    .SideTab(film),
+    .DriveRead(drive),
+    .DrivePlay(sfbase::DriveAt::{ ..drive, path: "clip.mp4" }),
+  ]
+  let transient_pages : Array[sfbase::Page] = [
+    .WebPage(sfbase::WebPageAt::{ id: "web1", url: "https://example.com/", owner: "u1", epoch: 0 }),
+    .Screen(sfbase::ScreenAt::{ station: station, screen: "screen", title: "", until_gone: false }),
+    .Screen(sfbase::ScreenAt::{ station: station, screen: "login", title: "", until_gone: true }),
+    .Terminal(sfbase::TerminalAt::{ station: station, terminal: "term", watch: false, cwd: "" }),
+  ]
+  let mut all_opened = true
+  for p in pages {
+    let ok = if p is .Chat(cr) { sfbase::chat_window_open(src, cr) } else { sfbase::open_window(p) }
+    if !ok { all_opened = false }
+  }
+  for p in transient_pages {
+    if !sfbase::open_window(p) { all_opened = false }
+  }
+  let notice_ok = sfbase::chat_window_open(src, notice_chat, notice=true, restore_screen=true)
+  t.run_for(ui::move_most_ms)
+  hostapi::set_host(host)
+  if !all_opened { panic("content window did not open") }
+  if !notice_ok { panic("notice window did not open") }
+  if interactive_specs.length() != pages.length() + transient_pages.length() + 1 { panic("expected \{pages.length() + transient_pages.length() + 1} interactive specs, got \{interactive_specs.length()}") }
+  for raw in interactive_specs {
+    guard codec::parse_json(raw) is Ok(spec) else { panic("invalid interactive spec: \{raw}") }
+    if !(settings::field(Some(spec), "restoreScreen") is None) { panic("interactive or notice open set restoreScreen: \{raw}") }
+  }
+  // Persisted prefs.loneWindows must never carry restoreScreen.
+  let saved = lone_last(calls)
+  let saved_entries = settings::items(Some(saved), "loneWindows")
+  if saved_entries.length() != pages.length() { panic("unexpected saved count: \{saved.stringify()}") }
+  for entry in saved_entries {
+    let what_raw = settings::text(Some(entry), "what")
+    guard codec::parse_json(what_raw) is Ok(what) else { panic("invalid saved what: \{what_raw}") }
+    if !(settings::field(Some(what), "restoreScreen") is None) { panic("persisted loneWindows entry carried restoreScreen: \{what_raw}") }
+  }
+  // Startup restore must pass restoreScreen: true for every restored page and not rewrite prefs.
+  new_run()
+  let writes : Array[(String, String)] = []
+  let ready = signals::signal(false)
+  let base = ws_calls(sffixture::fixture("home"), writes, said=saved)
+  let rsrc = sfbase::Source::{ ..base,
+    topic_read: fn(name, params) {
+      if name == "prefs" && !ready.get() {
+        return sfbase::Topic::{ value: None, error: None, version: 0 }
+      }
+      (base.topic_read)(name, params)
+    },
+  }
+  let next = wsw_tester(rsrc, 60.0)
+  let rhost = hostapi::host()
+  let restored_specs : Array[String] = []
+  hostapi::set_host(hostapi::Host::{ ..rhost,
+    window_open_id: fn(spec) {
+      restored_specs.push(spec)
+      (rhost.window_open_id)(spec)
+    },
+  })
+  next.in_window(0, fn() { ready.set(true) })
+  next.run_for(ui::move_most_ms)
+  hostapi::set_host(rhost)
+  if restored_specs.length() != pages.length() { panic("expected \{pages.length()} restored specs, got \{restored_specs.length()}") }
+  for raw in restored_specs {
+    guard codec::parse_json(raw) is Ok(spec) else { panic("invalid restored spec: \{raw}") }
+    if !(settings::field(Some(spec), "restoreScreen") is Some(codec::Json::True)) { panic("restored lone window missing restoreScreen: true: \{raw}") }
+  }
+  if !lone_writes(writes).is_empty() { panic("unchanged snapshot rewritten after restore") }
+}

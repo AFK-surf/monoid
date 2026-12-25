@@ -1,0 +1,32 @@
+// A Slack direct message with no first line, as search finds it (station/test/search.test.ts).
+import "builders_search"
+import "host_native"
+import "host_shim"
+import "station_sys"
+
+test "parity(search): a Slack DM with no first line has an empty title and says its channel, on its chat and its messages" (w : World) {
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  let dir = spd_tmp("dm-channel")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db = spd_open_mem()
+  spd_add_session(db, "d1", None)
+  debug_assert(db.exec(
+    "UPDATE sessions SET model='opus-dm' WHERE key='d1';" +
+    "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'slack','D123','1.0',1);" +
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'d1','slack',1);" +
+    "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,1,'1','message','agent','d1','<@U1>',1),(1,2,'2','message','agent','d1','dm needle',2)"
+  ).is_ok(), "a DM")
+  let home = builders_search::Asker::{ workspace: "W1", home: true, scopes: ["write"] }
+  debug_assert(spd_run_reading(db, dir, None, home, false, builders_search::terms("私信"), 5, 0).length() == 0, "a client's word for it finds nothing")
+  match bsw_hit(spd_run_reading(db, dir, Some(["chat"]), home, false, builders_search::terms("opus-dm"), 5, 0), "c:1") {
+    Some(h) => debug_assert(bsw_field(h, "title") == "\"\"" && bsw_field(h, "channel") == "\"D123\"", "its chat: " + bsw_field(h, "title") + " " + bsw_field(h, "channel"))
+    None => panic("the DM's chat is not found")
+  }
+  match bsw_hit(spd_run_reading(db, dir, Some(["message"]), home, false, builders_search::terms("needle"), 5, 0), "m:1:2") {
+    Some(h) => debug_assert(bsw_field(h, "chatTitle") == "\"\"" && bsw_field(h, "channel") == "\"D123\"", "its message: " + bsw_field(h, "chatTitle") + " " + bsw_field(h, "channel"))
+    None => panic("the DM's message is not found")
+  }
+  db.close()
+  host_native::release_shell()
+}

@@ -1,7 +1,7 @@
 import "collections"
 
 fn test_link_to(chat : Bool, card : String, bare : Bool) -> LinkTo {
-  LinkTo::{ chat, card, station: "st", screen: "sc", job: "j", peek: "", bare }
+  LinkTo::{ chat, member: false, card, station: "st", screen: "sc", job: "j", peek: "", bare }
 }
 
 test "bare_screens deduplicates in order, handles nested styles, ignores images and pre-filled entries" {

@@ -139,10 +139,11 @@ fn dec_new(w : Double, view : () -> sfbase::ChatView, draw : (view::View, Messag
 
 ///|
 /// An agent's post as the nodes draw it in its row (message_others_node, message_decision_node under them), `m` as it changes.
-fn dec_new_row(w : Double, src : sfbase::Source, m : () -> sfbase::Message, platform? : Int) -> ui::Tester {
+fn dec_new_row(w : Double, src : sfbase::Source, m : () -> sfbase::Message, platform? : Int, comma? : Bool) -> ui::Tester {
   let platform = match platform { Some(v) => v, None => 0 }
 
   dec_new(w, fn() { dec_view() }, platform=platform, fn(f, here) {
+    sf::set_comma_look(comma.unwrap_or(false))
     message_row_frame_node(f, fn() { "m:ts8" }, fn() { row_side(w) }, fn() { 0.0 }, fn(r) {
       message_others_node(r, here, fn() { m().time }, fn(av) { agent_avatar_node(av, fn() { m().by.maker }, fn() { m().by.runtime }) |> ignore }, fn(h) {
         message_name_node(h, src, here, fn() { m().by.name }, fn() { message_agent_of(here, m().by.agent) }, fn() {
@@ -628,7 +629,7 @@ fn dec_multi_msg(state : String, asked? : Bool, assignee? : String, multiple? : 
 
 ///|
 fn dec_doing_multi() -> codec::Json {
-  codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String("decision.answer")), ("stage", codec::Json::String("sent")), ("params", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("thread", codec::Json::String("7")), ("seq", codec::Json::String("8")), ("options", codec::Json::Array([codec::Json::String("跑全量单测"), codec::Json::String("同步更新文档")]))])))]))]))]))
+  codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String("decision.answer")), ("stage", codec::Json::String("sent")), ("params", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("thread", codec::Json::String("7")), ("seq", codec::Json::String("8"))])))]))]))]))
 }
 
 ///|
@@ -776,7 +777,396 @@ test "multi-select options card at 320w and 390w with 1.3x font scale: zero trun
   t_multi.run_for(ui::move_most_ms)
   let n_multi = collections::opt_unwrap(ui::view_tree()).alive()
   let delta = n_multi - n_single
-  halt::println("MULTI_VS_SINGLE_NODES single=\{n_single} multi=\{n_multi} delta=\{delta}")
+  ui::log("MULTI_VS_SINGLE_NODES single=\{n_single} multi=\{n_multi} delta=\{delta}")
   if delta > 8 { panic("multi-select node delta \{delta} exceeded 8 (single=\{n_single}, multi=\{n_multi})") }
+  decision_reply_reset()
+}
+
+///|
+test "Comma reply buttons sit eight points from the end and foot of text and multiple-choice cards" {
+  for post in [dec_msg("text"), dec_multi_msg("asked")] {
+    rows_reset()
+    decision_reply_reset()
+    let t = dec_new_row(760.0, dec_src(signals::signal(Option::None), []), fn() { post }, comma=true)
+    t.run_for(ui::move_most_ms)
+    let (x, y, w, h) = t.get(.Button, label="回复").rect
+    let shells = collections::arr_filter(t.boxes_held(), fn(b) {
+      b.radius == 16.0 && (b.x + b.w - x - w - 8.0).abs() < 0.5 && (b.y + b.h - y - h - 8.0).abs() < 0.5
+    })
+    let faults = t.corner_faults()
+    sf::set_comma_look(false)
+    if shells.is_empty() || w < 72.0 || h != 32.0 || !faults.is_empty() {
+      panic("reply button failed its card geometry: " + faults.join(", "))
+    }
+  }
+}
+
+///|
+fn dec_plugin_msg(status : String, asked : Bool, dismissed : Bool) -> sfbase::Message {
+  let ask : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+    ("request", codec::Json::String("pa_test")),
+    ("ws", codec::Json::String("ws1")),
+    ("kind", codec::Json::String("install")),
+    ("pluginId", codec::Json::String("com.example.sync")),
+    ("version", codec::Json::String("0.1.0")),
+    ("name", codec::Json::String("Issue 同步")),
+    ("wasmSize", codec::Json::Number(1024.0, Option::None)),
+  ])
+  if status != "" {
+    ask.set("status", codec::Json::String(status))
+  }
+  let card = collections::ordered_map_from_array([
+    ("type", codec::Json::String("plugin")),
+    ("assignee", codec::Json::String("lin@example.com")),
+    ("assigneeText", codec::Json::String("待你决策")),
+    ("pluginAsk", codec::Json::Object(ask)),
+  ])
+  let raw : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+    ("seq", codec::Json::Number(8.0, Option::None)),
+    ("thread", codec::Json::Number(7.0, Option::None)),
+    ("ts", codec::Json::String("ts8")),
+    ("authorKind", codec::Json::String("agent")),
+    ("author", codec::Json::String("s-c1")),
+    ("text", codec::Json::String("Plugin install request")),
+    ("attachments", codec::Json::Array([])),
+    ("quotes", codec::Json::Array([])),
+    ("createdAt", codec::Json::Number(8.0, Option::None)),
+    ("mine", codec::Json::False),
+    ("system", codec::Json::False),
+    ("card", codec::Json::Object(card)),
+    ("asked", if asked { codec::Json::True } else { codec::Json::False }),
+  ])
+  if dismissed {
+    raw.set("decision", codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False), ("dismissed", codec::Json::True), ("text", codec::Json::String("已忽略"))])))
+  }
+  sfbase::message_of(codec::Json::Object(raw))
+}
+
+///|
+test "plugin ask with plugins_feature off: pending shows guidance card plus 忽略 (never 待你决策); dismissed or settled shows nothing" {
+  rows_reset()
+  let prev = sfbase::plugins_feature.get()
+  sfbase::plugins_feature.set(false)
+  let pending_asked = dec_plugin_msg("", true, false)
+  let dismissed = dec_plugin_msg("", false, true)
+  let ended = dec_plugin_msg("approved", false, false)
+  if decision_asks(pending_asked) != .PluginOff { panic("pending plugin ask with feature off must return PluginOff") }
+  if decision_asks(dismissed) != .Nothing { panic("dismissed plugin ask with feature off must return Nothing") }
+  if decision_asks(ended) != .Nothing { panic("settled plugin ask with feature off must return Nothing") }
+  let msg_sig = signals::signal(pending_asked)
+  let t = dec_new_row(390.0, dec_src(signals::signal(Option::None), []), fn() { msg_sig.get() }, platform=2)
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-pages.plugins.ask.featureOffTitle")) is Option::None { panic("missing off-switch title") }
+  if t.find(sf::t("web-pages.plugins.ask.featureOffNote")) is Option::None { panic("missing off-switch note") }
+  if t.find("忽略") is Option::None { panic("missing 忽略 while asked") }
+  if t.find("待你决策") is Some(_) { panic("must not fall through to empty options room with 待你决策") }
+  (match dec_audit(t, "plugin off") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  msg_sig.set(dismissed)
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-pages.plugins.ask.featureOffTitle")) is Some(_) { panic("dismissed plugin ask must hide off-switch card") }
+  if t.find("忽略") is Some(_) { panic("dismissed plugin ask must hide 忽略") }
+  sfbase::plugins_feature.set(true)
+  if decision_asks(pending_asked) != .Alone { panic("pending plugin ask with feature on and asked must return Alone") }
+  if decision_asks(dec_plugin_msg("", false, false)) != .Nothing { panic("pending plugin ask with feature on and not asked must return Nothing") }
+  sfbase::plugins_feature.set(prev)
+  rows_reset()
+}
+
+///|
+test "Comma reply card's choices at 320w and 390w at 1.3 and at 760: whole, no corner fault, each row's checkbox space-lg (12) in from its start, its words as far from its top and foot, the checkbox on their first line's middle" {
+  let faults : Array[String] = []
+  for at in [(320.0, 1.3, 2), (390.0, 1.3, 2), (760.0, 1.0, 0)] {
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let (w, scale, platform) = at
+    let name = "comma multi \{dmath::format_double_shortest(w)} at \{dmath::format_double_shortest(scale)}"
+    let t = dec_new_row(w, dec_src(signals::signal(Option::None), []), fn() { dec_multi_msg("asked") }, platform=platform, comma=true)
+    t.set_font_scale(scale)
+    t.run_for(ui::move_most_ms)
+    if collections::arr_iter(t.words()).any(fn(x) { x.0.ends_with("…") }) {
+      faults.push(name + ": cut")
+    }
+    let corners = t.corner_faults()
+    if !corners.is_empty() {
+      faults.push(name + ": " + corners.join(" | "))
+    }
+    for o in [("跑全量单测", "包含 sfpages 与 sfapp 白盒测试"), ("构建发布包", "跳过签名与公证步骤"), ("同步更新文档", "补齐五语言词表与说明")] {
+      let (lx, ly, _, lh) = collections::opt_unwrap(t.rect_of(o.0))
+      let (_, dy, _, dh) = collections::opt_unwrap(t.rect_of(o.1))
+      // (its row: the least 8pt-cornered box round its label; its checkbox: the square box at its start)
+      let mut row = (0.0, 0.0, 0.0, 0.0)
+      for b in t.boxes_held() {
+        if b.radius == 8.0 && b.w > 100.0 && lx >= b.x && lx <= b.x + b.w && ly >= b.y && ly <= b.y + b.h && (row.2 == 0.0 || b.w * b.h < row.2 * row.3) {
+          row = (b.x, b.y, b.w, b.h)
+        }
+      }
+      let mut disc = (0.0, 0.0, 0.0, 0.0)
+      for b in t.boxes_held() {
+        if b.w == b.h && b.w >= 16.0 && b.w <= 28.0 && b.x >= row.0 && b.x + b.w < lx && b.y >= row.1 && b.y + b.h <= row.1 + row.3 {
+          disc = (b.x, b.y, b.w, b.h)
+        }
+      }
+      let start = disc.0 - row.0
+      let top = ly - row.1
+      let foot = row.1 + row.3 - (dy + dh)
+      let off_line = disc.1 + disc.3 / 2.0 - (ly + lh / 2.0)
+      if row.2 == 0.0 || disc.2 == 0.0 || (start - 12.0).abs() > 0.5 || (top - 12.0).abs() > 0.5 || (foot - 12.0).abs() > 0.5 || off_line.abs() > 0.5 {
+        faults.push("\{name} \{o.0}: row \{row.2}x\{row.3}, checkbox \{disc.2} at start \{start} \{off_line} off its line, words top \{top} foot \{foot}")
+      }
+    }
+    t.dispose()
+  }
+  sf::set_comma_look(false)
+  decision_reply_reset()
+  if !faults.is_empty() {
+    panic(faults.join(", "))
+  }
+}
+
+///|
+fn dec_src_with_send_key(doing : signals::Signal[Option[codec::Json]], calls : Array[(String, codec::Json)], send_key : signals::Signal[String], hold? : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]]) -> sfbase::Source {
+  let base = dec_src(doing, calls)
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "prefs" {
+      let by = if send_key.get() == "mod" { "mod" } else { "enter" }
+      let send = codec::Json::Object(collections::ordered_map_from_array([("by", codec::Json::String(by))]))
+      let keymap = codec::Json::Object(collections::ordered_map_from_array([("send", send)]))
+      sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("keymap", keymap)]))), error: Option::None, version: 1 }
+    } else {
+      (base.topic_read)(name, params)
+    }
+  }, call: fn(name, params, done) {
+    match hold {
+      Some(slot) if name == "decision.reply" => {
+        calls.push((name, params))
+        slot.v = Some(done)
+      }
+      _ => (base.call)(name, params, done)
+    }
+  } }
+}
+
+///|
+fn dec_reply_field_value(t : ui::Tester) -> String {
+  t.get(.TextField, label="比如：对话页更顺滑了").value
+}
+
+///|
+fn dec_offline_view() -> sfbase::ChatView {
+  sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_from_array([
+    ("title", codec::Json::String("发布")),
+    ("messages", codec::Json::Array([])),
+    ("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None))]))),
+    ("offline", codec::Json::True),
+  ])))
+}
+
+///|
+fn dec_new_text_card(src : sfbase::Source, view : () -> sfbase::ChatView, platform? : Int) -> ui::Tester {
+  let platform = match platform { Some(v) => v, None => 0 }
+  dec_new(760.0, view, platform=platform, fn(f, here) {
+    sf::set_comma_look(false)
+    message_row_frame_node(f, fn() { "m:ts8" }, fn() { row_side(760.0) }, fn() { 0.0 }, fn(r) {
+      message_others_node(r, here, fn() { dec_msg("text").time }, fn(av) { agent_avatar_node(av, fn() { "anthropic" }, fn() { "claude" }) |> ignore }, fn(h) {
+        message_name_node(h, src, here, fn() { "Claude" }, fn() { message_agent_of(here, "s-c1") }, fn() { "" })
+      }, Option::None, fn(b) {
+        sf::words_node(b, fn() { "请回复" }, fn() { dec_words }, loc="src/sfpages/message_decision_node_wbtest.mbt:reply_shortcut@stillfail") |> ignore
+        message_decision_node(b, src, here, fn() { dec_msg("text") })
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+}
+
+///|
+test "text reply card submit shortcuts: enter mode submits on Enter/Cmd+Enter/Ctrl+Enter, Shift+Enter inserts newline, blank ignored" {
+  // Default enter mode: Enter, Cmd+Enter, and Ctrl+Enter each submit; Shift+Enter inserts newline.
+  for case_mods in [(0, "Enter"), (ui::mod_cmd, "Cmd+Enter"), (ui::mod_ctrl, "Ctrl+Enter")] {
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let calls : Array[(String, codec::Json)] = []
+    let send_key = signals::signal("enter")
+    let t = dec_new_text_card(dec_src_with_send_key(signals::signal(Option::None), calls, send_key), fn() { dec_view() }, platform=0)
+    t.run_for(ui::move_most_ms)
+    let replies = fn() { collections::arr_filter(calls, fn(c) { c.0 == "decision.reply" }) }
+    t.tap_text("比如：对话页更顺滑了")
+    t.type_text("  第一行")
+    t.key(ui::key_code_enter, mods=ui::mod_shift_key)
+    t.type_text("第二行  ")
+    t.draw()
+    if replies().length() != 0 {
+      panic(case_mods.1 + ": Shift+Enter must not submit")
+    }
+    if dec_reply_field_value(t) != "  第一行\n第二行  " {
+      panic(case_mods.1 + ": Shift+Enter must insert newline")
+    }
+    let felt = t.haptics().length()
+    t.key(ui::key_code_enter, mods=case_mods.0)
+    t.run_for(ui::move_most_ms)
+    if replies().length() != 1 {
+      panic(case_mods.1 + ": expected 1 decision.reply, got \{replies().length()}")
+    }
+    if settings::text(Some(replies()[0].1), "text") != "第一行\n第二行" {
+      panic(case_mods.1 + ": unexpected submitted text: " + settings::text(Some(replies()[0].1), "text"))
+    }
+    if ({ let xs = t.haptics(); collections::array_slice_clamp(xs, felt, xs.length()) }) != [ui::Confirm] {
+      panic(case_mods.1 + ": expected Confirm haptic")
+    }
+    t.dispose()
+  }
+
+  // Empty and whitespace-only content never submits and never inserts a newline.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let send_key = signals::signal("enter")
+  let t = dec_new_text_card(dec_src_with_send_key(signals::signal(Option::None), calls, send_key), fn() { dec_view() }, platform=0)
+  t.run_for(ui::move_most_ms)
+  let replies = fn() { collections::arr_filter(calls, fn(c) { c.0 == "decision.reply" }) }
+  t.tap_text("比如：对话页更顺滑了")
+  t.key(ui::key_code_enter)
+  t.key(ui::key_code_enter, mods=ui::mod_cmd)
+  t.type_text("  \t  ")
+  t.key(ui::key_code_enter)
+  t.key(ui::key_code_enter, mods=ui::mod_cmd)
+  t.draw()
+  if replies().length() != 0 {
+    panic("blank input must not submit")
+  }
+  if dec_reply_field_value(t) != "  \t  " {
+    panic("blank input Enter/Cmd+Enter must not insert newline, got: " + dec_reply_field_value(t))
+  }
+  t.dispose()
+  decision_reply_reset()
+}
+
+///|
+test "text reply card submit shortcuts: command mode, soft keyboard, IME composing, shut, and busy guards" {
+  // Command mode (sendKey = "mod") on macOS (Cmd+Enter) and Windows (Ctrl+Enter), plus reactive switch.
+  for one in [(0, ui::mod_cmd, "macOS"), (3, ui::mod_ctrl, "Windows")] {
+    let (platform, command_mod, label) = one
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let calls : Array[(String, codec::Json)] = []
+    let send_key = signals::signal("enter")
+    let t = dec_new_text_card(dec_src_with_send_key(signals::signal(Option::None), calls, send_key), fn() { dec_view() }, platform=platform)
+    t.run_for(ui::move_most_ms)
+    send_key.set("mod")
+    t.draw()
+    let replies = fn() { collections::arr_filter(calls, fn(c) { c.0 == "decision.reply" }) }
+    t.tap_text("比如：对话页更顺滑了")
+    t.type_text("第一行")
+    t.key(ui::key_code_enter)
+    t.type_text("第二行")
+    t.draw()
+    if replies().length() != 0 {
+      panic(label + " command mode: Enter must not submit")
+    }
+    if dec_reply_field_value(t) != "第一行\n第二行" {
+      panic(label + " command mode: Enter must insert newline")
+    }
+    t.key(ui::key_code_enter, mods=command_mod)
+    t.run_for(ui::move_most_ms)
+    if replies().length() != 1 || settings::text(Some(replies()[0].1), "text") != "第一行\n第二行" {
+      panic(label + " command mode: command+Enter must submit")
+    }
+    t.dispose()
+  }
+
+  // Soft keyboard (platform=2, !sf::keys_at_hand()): Enter inserts newline and does not submit.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let send_key = signals::signal("enter")
+  let t = dec_new_text_card(dec_src_with_send_key(signals::signal(Option::None), calls, send_key), fn() { dec_view() }, platform=2)
+  t.run_for(ui::move_most_ms)
+  let replies = fn() { collections::arr_filter(calls, fn(c) { c.0 == "decision.reply" }) }
+  t.tap_text("比如：对话页更顺滑了")
+  t.type_text("手机")
+  t.key(ui::key_code_enter)
+  t.type_text("换行")
+  t.draw()
+  if replies().length() != 0 || dec_reply_field_value(t) != "手机\n换行" {
+    panic("soft keyboard: Enter must insert newline without submitting")
+  }
+  t.dispose()
+
+  // IME composing: Enter commits composition without submitting; a second Enter submits.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let send_key = signals::signal("enter")
+  let t = dec_new_text_card(dec_src_with_send_key(signals::signal(Option::None), calls, send_key), fn() { dec_view() }, platform=0)
+  t.run_for(ui::move_most_ms)
+  let replies = fn() { collections::arr_filter(calls, fn(c) { c.0 == "decision.reply" }) }
+  t.tap_text("比如：对话页更顺滑了")
+  t.ime_state("stillfail", 9, 9, ca=0, cb=9)
+  t.key(ui::key_code_enter)
+  t.run_for(ui::move_most_ms)
+  if replies().length() != 0 {
+    panic("IME composing: Enter must commit composition without submitting")
+  }
+  t.key(ui::key_code_enter)
+  t.run_for(ui::move_most_ms)
+  if replies().length() != 1 || settings::text(Some(replies()[0].1), "text") != "stillfail" {
+    panic("IME composing: Enter after commit must submit stillfail")
+  }
+  t.dispose()
+
+  // shut() guard: once offline, shortcuts do not submit.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let send_key = signals::signal("enter")
+  let view = signals::signal(dec_view())
+  let t = dec_new_text_card(dec_src_with_send_key(signals::signal(Option::None), calls, send_key), fn() { view.get() }, platform=0)
+  t.run_for(ui::move_most_ms)
+  let replies = fn() { collections::arr_filter(calls, fn(c) { c.0 == "decision.reply" }) }
+  t.tap_text("比如：对话页更顺滑了")
+  t.type_text("离线草稿")
+  view.set(dec_offline_view())
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_code_enter)
+  t.key(ui::key_code_enter, mods=ui::mod_cmd)
+  t.key(ui::key_code_enter, mods=ui::mod_ctrl)
+  t.run_for(ui::move_most_ms)
+  if replies().length() != 0 {
+    panic("shut state: shortcuts must not submit while offline")
+  }
+  t.dispose()
+
+  // busy() guard: while a reply is in flight, repeated shortcuts do not submit again.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let send_key = signals::signal("enter")
+  let pending : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]] = signals::ref_new(Option::None)
+  let t = dec_new_text_card(dec_src_with_send_key(signals::signal(Option::None), calls, send_key, hold=pending), fn() { dec_view() }, platform=0)
+  t.run_for(ui::move_most_ms)
+  let replies = fn() { collections::arr_filter(calls, fn(c) { c.0 == "decision.reply" }) }
+  t.tap_text("比如：对话页更顺滑了")
+  t.type_text("只发一次")
+  t.key(ui::key_code_enter)
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_code_enter)
+  t.key(ui::key_code_enter, mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  if replies().length() != 1 {
+    panic("busy state: expected 1 decision.reply, got \{replies().length()}")
+  }
+  match pending.v {
+    Some(done) => done(Ok(codec::Json::Object(collections::ordered_map_new())))
+    Option::None => ()
+  }
+  t.dispose()
   decision_reply_reset()
 }

@@ -50,6 +50,7 @@ pub enum Entry {
   Working(Agent)
   CacheCold(String, String, String, Bool)
   MoveFailed(String, String, String, Double)
+  SwitchStation(ChatSwitchStation)
   Archived
   /// Its station is not reached (and is not updating): said at the foot of its list, with the way on from there.
   Away
@@ -73,6 +74,7 @@ pub fn Entry::id(self : Entry) -> String {
     .Working(a) => "act:" + a.key
     .CacheCold(_, _, _, _) => "cache_cold"
     .MoveFailed(_, _, _, _) => "move_failed"
+    .SwitchStation(_) => "switch_station"
     Entry::Archived => "archived"
     Entry::Away => "away"
     .Feedback => "feedback"
@@ -498,8 +500,8 @@ fn chat_entries(v : ChatView) -> (Array[Entry], Int) {
     out.push(.Older(if v.older == "failed" { v.older_failed } else { "" }))
   }
   // (nothing in it: not a window showing none of it, what it shows before being brought, `more`; nor one an agent
-  // works in, whose messages are on their way)
-  if v.messages.length() == 0 && v.outbox.length() == 0 && v.elsewhere.length() == 0 && !v.more && !collections::arr_iter(v.agents).any(at_work) {
+  // works in, whose messages are on their way; nor a chat whose offline/updating/archived/moving state stands in its place)
+  if v.messages.length() == 0 && v.outbox.length() == 0 && v.elsewhere.length() == 0 && !v.more && !chat_hides_empty(v) && !collections::arr_iter(v.agents).any(at_work) {
     out.push(Entry::Empty)
   }
   for e in v.elsewhere {
@@ -612,6 +614,39 @@ fn chat_entry_message(out : Array[Entry], m : Message, unread : Option[Double]) 
 }
 
 ///|
+/// How far back from a chat's end the notice that says why its agent is stuck is looked for (switch_carried).
+fn switch_carried_within() -> Int { 20 }
+
+///|
+/// Whether notice `m` is the one of the turn `sw` says is stuck (it offers something of that turn's session): it is
+/// drawn as a card, the switch to another station one of its ways on.
+pub fn notice_carries_switch(m : Message, sw : ChatSwitchStation) -> Bool {
+  m.system && m.notice_failed && sw.session != "" && (m.notice_retry_session == sw.session || m.notice_continue_session == sw.session || m.notice_again_session == sw.session || m.notice_reassign_session == sw.session)
+}
+
+///|
+/// Whether one of a chat's latest messages (`count` of them, the `i`th by `at`) carries the switch `sw`: no card of its
+/// own at the chat's end then.
+pub fn switch_carried(sw : ChatSwitchStation, count : Int, at : (Int) -> Option[Message]) -> Bool {
+  let mut i = count - 1
+  while i >= 0 && i >= count - switch_carried_within() {
+    match at(i) {
+      Some(m) if notice_carries_switch(m, sw) => return true
+      _ => ()
+    }
+    i -= 1
+  }
+  false
+}
+
+///|
+/// Whether a trailing failed retry notice already represents agent `a`'s indeterminate wait, so the duplicate working row
+/// right beneath it stays hidden until a newer message arrives (the notice pill renders the live elapsed clock).
+pub fn retry_notice_hides_working(m : Message, a : Agent) -> Bool {
+  m.system && m.notice_failed && m.notice_retry_session == a.key && a.wait is Some((_, Option::None, _))
+}
+
+///|
 fn chat_entry_tail(out : Array[Entry], v : ChatView) -> Unit {
   if v.newer {
     out.push(Entry::Newer)
@@ -626,9 +661,17 @@ fn chat_entry_tail(out : Array[Entry], v : ChatView) -> Unit {
     }
   }
   if !v.newer {
+    let trailing = if v.outbox.is_empty() && v.messages.length() > 0 {
+      Some(v.messages[v.messages.length() - 1])
+    } else {
+      Option::None
+    }
     for a in v.agents {
       if at_work(a) {
-        out.push(.Working(a))
+        match trailing {
+          Some(m) if retry_notice_hides_working(m, a) => continue
+          _ => out.push(.Working(a))
+        }
       }
     }
   }
@@ -642,6 +685,12 @@ fn chat_entry_tail(out : Array[Entry], v : ChatView) -> Unit {
     match v.move_failed {
       Some((to_id, to_name, err, at)) => out.push(Entry::MoveFailed(to_id, to_name, err, at))
       Option::None => ()
+    }
+  }
+  if !v.newer && !v.archived && !v.offline && v.moving is Option::None {
+    match v.switch_station {
+      Some(sw) if !switch_carried(sw, v.messages.length(), fn(i) { Some(v.messages[i]) }) => out.push(Entry::SwitchStation(sw))
+      _ => ()
     }
   }
   if !v.newer && v.archived {
@@ -718,7 +767,22 @@ struct ChatInput {
 ///|
 /// A distinct key for each pair, without relying on a separator being absent from a station or session.
 fn chat_inputs_key(r : ChatRef) -> String {
-  utf16::len(r.station).to_string() + ":" + r.station + r.session
+  chat_key_of(r.station, r.session)
+}
+
+///|
+/// The key of the chat of `station` and `session` (chat_inputs_key's): the station's length first, so no other pair of
+/// them makes it.
+fn chat_key_of(station : String, session : String) -> String {
+  utf16::len(station).to_string() + ":" + station + session
+}
+
+///|
+/// The key of the chat a `chat` topic's `params` (chat_params') ask for (chat_inputs_key's): what chat_seeds_put keeps
+/// what was read of it by.
+fn chat_params_key(params : collections::OrderedMap[String, codec::Json]) -> String {
+  let p = Some(codec::Json::Object(params))
+  chat_key_of(settings::text(p, "station"), settings::text(p, "session"))
 }
 
 ///|
@@ -786,9 +850,14 @@ pub fn chat_inputs_left_from(src : Source, r : ChatRef) -> Unit {
 // moved to 00_init_order.pion: chat_read_seeds
 
 ///|
-/// The read kept of the chat whose value `v` (its messages `message_json`) is (chat_read_seeds): one whose value is it,
-/// or of whose messages one is the same JSON, as the core's client keeps them (the newest first); none else.
-fn chat_read_seed(v : codec::Json, message_json : Array[codec::Json]) -> Option[ChatRead] {
+/// The read kept of the chat whose value `v` (its messages `message_json`) is (chat_read_seeds): the one kept by its
+/// key (`key`, chat_params_key's: a value come whole anew, none of its JSON the same), never another chat's, though it
+/// shares JSON with it; with no key, one whose value is it, or of whose messages one is the same JSON, as the core's
+/// client keeps them (the newest first); none else.
+fn chat_read_seed(key : String, v : codec::Json, message_json : Array[codec::Json]) -> Option[ChatRead] {
+  if key != "" {
+    return seeds_peek(chat_read_seeds, key)
+  }
   let m = message_json.length()
   let mut i = chat_read_seeds.length() - 1
   while i >= 0 {
@@ -862,8 +931,10 @@ fn same_chat_messages(jsons : Array[codec::Json], read : Array[(codec::Json, Mes
 fn chat_entries_same(a : ChatView, b : ChatView) -> Bool {
   physical_equal(a.messages, b.messages) &&
   a.more == b.more &&
+  (!a.more || (a.older == b.older && a.older_failed == b.older_failed)) &&
   a.newer == b.newer &&
   a.unread_line == b.unread_line &&
+  chat_away(a) == chat_away(b) &&
   a.state == b.state &&
   a.cache_cold == b.cache_cold &&
   a.moving == b.moving &&
@@ -955,14 +1026,23 @@ fn chat_read_again(message_json : Array[codec::Json], was : ChatRead) -> Option[
   guard n > 0 && message_json.length() >= n && was.view.messages.length() == n else { return Option::None }
   let read = was.read.copy()
   let messages = was.view.messages.copy()
+  // (whether any message is read anew: none, the messages before kept as they were, so the list's entries are too)
+  let mut anew = message_json.length() > n
   for i in 0..<n {
     let j = message_json[i]
-    let (wj, _) = was.read[i]
+    let (wj, wm) = was.read[i]
     guard !physical_equal(j, wj) else { continue }
     guard message_key(j) == message_key(wj) else { return Option::None }
+    // (a whole value come anew, its message the same as before but not the same JSON: what was read of it kept,
+    // with the JSON it is now, so the next value's same JSON finds it)
+    if json_exact(j, wj) {
+      read[i] = (j, wm)
+      continue
+    }
     let m = message_read(j)
     read[i] = (j, m)
     messages[i] = m
+    anew = true
   }
   for i in n..<message_json.length() {
     let j = message_json[i]
@@ -970,7 +1050,61 @@ fn chat_read_again(message_json : Array[codec::Json], was : ChatRead) -> Option[
     read.push((j, m))
     messages.push(m)
   }
-  Some((read, messages))
+  Some((read, if anew { messages } else { was.view.messages }))
+}
+
+///|
+/// Whether `a` and `b` say exactly the same, written alike: an object's keys in the same order, a number's value and
+/// the text it kept (a large integer's) the same, `-0` apart from `0`. What is one JSON is the same at once, nothing
+/// under it looked at; nothing is made.
+fn json_exact(a : codec::Json, b : codec::Json) -> Bool {
+  if physical_equal(a, b) {
+    return true
+  }
+  match (a, b) {
+    (.Null, .Null) | (.True, .True) | (.False, .False) => true
+    (.Number(x, xs), .Number(y, ys)) => x == y && xs == ys && (x != 0.0 || 1.0 / x == 1.0 / y)
+    (.String(x), .String(y)) => physical_equal(x, y) || x == y
+    (.Array(x), .Array(y)) => {
+      if x.length() != y.length() {
+        return false
+      }
+      for i in 0..<x.length() {
+        if !json_exact(x[i], y[i]) {
+          return false
+        }
+      }
+      true
+    }
+    (.Object(x), .Object(y)) => {
+      if collections::ordered_map_size(x) != collections::ordered_map_size(y) {
+        return false
+      }
+      // (their live slots side by side, in their order: nothing made to walk them)
+      let n = x.slot_len()
+      let m = y.slot_len()
+      let mut i = 0
+      let mut j = 0
+      while true {
+        while i < n && !x.slot_live(i) {
+          i += 1
+        }
+        while j < m && !y.slot_live(j) {
+          j += 1
+        }
+        if i >= n || j >= m {
+          return i >= n && j >= m
+        }
+        if x.slot_key(i) != y.slot_key(j) || !json_exact(x.slot_val(i), y.slot_val(j)) {
+          return false
+        }
+        i += 1
+        j += 1
+      }
+      true
+    }
+    _ => false
+  }
 }
 
 ///|
@@ -1042,15 +1176,15 @@ pub fn linger_tick(c : ui::Ctx, src : Source, in_front~ : Bool) -> Unit {
 }
 
 ///|
-/// Chat view `v`'s messages (those kept by key, `ms`, where it holds none: its head's) from the newest back, each
-/// given to `go` till it says no more.
-fn said_back(v : ChatView, ms : Option[ChatMessages], go : (Message) -> Bool) -> Unit {
+/// Chat view `v`'s messages (those kept by key, `ms`, where it holds none: its head's) from the newest back, what the
+/// list reads of each (ChatSaid, none read whole) given to `go` till it says no more.
+fn said_back(v : ChatView, ms : Option[ChatMessages], go : (ChatSaid) -> Bool) -> Unit {
   match ms {
     Some(ms) if v.messages.is_empty() => {
       let keys = ms.peek_keys()
       let mut i = keys.length() - 1
       while i >= 0 {
-        match ms.peek(keys[i]) {
+        match ms.peek_said(keys[i]) {
           Some(m) => if !go(m) { return }
           Option::None => ()
         }
@@ -1060,7 +1194,7 @@ fn said_back(v : ChatView, ms : Option[ChatMessages], go : (Message) -> Bool) ->
     _ => {
       let mut i = v.messages.length() - 1
       while i >= 0 {
-        if !go(v.messages[i]) {
+        if !go(chat_said_of_message(v.messages[i])) {
           return
         }
         i = i - 1
@@ -1088,7 +1222,7 @@ fn chat_tick_lingering(rk : String, rd : Reading, v : ChatView, ms? : ChatMessag
   let keeps = emit_keeps(em)
   let here = match ms {
     Some(ms) if v.messages.is_empty() =>
-    match collections::opt_bind(collections::arr_last(ms.peek_keys()), fn(k) { ms.peek(k) }) {
+    match collections::opt_bind(collections::arr_last(ms.peek_keys()), fn(k) { ms.peek_said(k) }) {
       Some(m) => m.notice_last_seq
       None => -1.0
     }
@@ -1142,7 +1276,7 @@ fn chat_tick_lingering(rk : String, rd : Reading, v : ChatView, ms? : ChatMessag
       let idle = collections::ordered_map_get_mapkey(rd.idle_here, k).unwrap_or(-1.0)
       let from = signals::ref_new(-1.0)
       said_back(v, ms, fn(m) {
-        if !(m.author_kind == "agent" && m.by.agent == k && m.said && m.seq > idle) {
+        if !(m.author_kind == "agent" && m.by_agent == k && m.said && m.seq > idle) {
           from.v = m.seq
           false
         } else {
@@ -1159,7 +1293,7 @@ fn chat_tick_lingering(rk : String, rd : Reading, v : ChatView, ms? : ChatMessag
     said_back(v, ms, fn(m) {
       guard m.seq > from else { return false }
       if m.author_kind == "agent" &&
-      m.by.agent == k &&
+      m.by_agent == k &&
       !m.mine &&
       !m.system &&
       m.ending != "" &&
@@ -1536,13 +1670,13 @@ pub fn flash_rest() -> Double {
 // moved to 00_init_order.pion: flash_rest_nodes
 
 ///|
-/// MBUI_CHAT_AT_END=1: a chat opens at its end, whatever the core says of where it was left (scripted runs).
+/// STILLFAIL_CHAT_AT_END=1: a chat opens at its end, whatever the core says of where it was left (scripted runs).
 // moved to 00_init_order.pion: at_end_env
 
 ///|
 pub fn at_end_asked() -> Bool {
   if at_end_env.v < 0 {
-    { let r = at_end_env; r.v = (if ui::env("MBUI_CHAT_AT_END") == "1" { 1 } else { 0 }) }
+    { let r = at_end_env; r.v = (if ui::env("STILLFAIL_CHAT_AT_END") == "1" { 1 } else { 0 }) }
   }
   at_end_env.v == 1
 }
@@ -1670,8 +1804,32 @@ pub fn ask_clears(v : ChatView) -> Bool {
 }
 
 ///|
-/// Whether chat view `v`'s station is away for good as far as this device knows: not reached and not updating, the
-/// chat one of a thread and not archived (an archived one says its own line). What its list's foot says so for.
+/// Whether chat view `v`'s station is away for good as far as this device knows: not reached past the core's grace
+/// (a link still being opened, or coming back, is not offline) and not updating, not a pending `new:` chat and not
+/// archived (an archived one says its own line). Cold deep links to existing chats (`thread` absent, `pending` false)
+/// still show the offline card (with no handoff button).
 pub fn chat_away(v : ChatView) -> Bool {
-  v.offline && !v.updating && !v.archived && v.moving is Option::None && v.thread is Some(_)
+  v.offline && !v.updating && !v.archived && v.moving is Option::None && (v.thread is Some(_) || !v.pending)
+}
+
+///|
+/// Whether `Entry::Empty` must be suppressed because the chat is already showing an offline card (`chat_away`),
+/// updating notice, archived line, or move-in-progress state. Pending `new:` chats without those states keep
+/// `Entry::Empty`.
+pub fn chat_hides_empty(v : ChatView) -> Bool {
+  chat_away(v) || v.updating || v.archived || v.moving is Some(_)
+}
+
+///|
+/// What chat view `v` says of its station not back since its update (the core's `link.cause` `update_late`): for how
+/// long, and what to look at. None of one away for anything else.
+pub fn chat_away_late(v : ChatView) -> Option[String] {
+  if v.link_cause == Some("update_late") { v.offline_note } else { Option::None }
+}
+
+///|
+/// Whether chat view `v`'s station is taken for down because this device is off the network (the core's
+/// `link.cause` `network`): every station is then, so its list's foot says so quietly and offers no other station.
+pub fn chat_away_network(v : ChatView) -> Bool {
+  v.link_cause == Some("network")
 }

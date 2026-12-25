@@ -194,8 +194,32 @@ test "model_triple_node releases a pending pick when a move starts before the pa
     released.v += 1
     triple_let_go("ws/s1\u{1}" + of)
   })
-  if sf::presenting() || triple.open != "" || triple_ahead.lease is Some(_) || released.v != 1 { panic("moving chat opened or retained its pick") }
+  if sf::presenting() || triple.open.length() > 0 || triple_ahead.lease is Some(_) || released.v != 1 { panic("moving chat opened or retained its pick") }
   sfbase::acting.doing.remove(key)
+  triple_reset()
+  sfbase::reset()
+}
+
+///|
+test "session picker at a fixed rectangle keeps its opener until dismissal" {
+  sfbase::reset()
+  triple_reset()
+  let pick = settings::field(Some(new_sample_view()), "pick")
+  let src = sfbase::made_source(topic=fn(topic, _) { if topic == "pick" { pick } else { None } })
+  let trigger : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = triple_motion_tester(fn(root) {
+    trigger.v = Some(sf::icon_button_node(root, "more", fn() { "Model" }, fn() { }))
+    sf::presented_nodes(root)
+  })
+  let v = collections::opt_unwrap(trigger.v)
+  let (x, y, w, h) = v.placed_window_now()
+  open_session_model_picker(src, agent_ref(), agent_at, .At(x, y, w, h), opener=.Node(v))
+  t.run_for(ui::move_most_ms)
+  if !sf::presenting() { panic("model picker did not open") }
+  if !v.opener_active() { panic("model picker lost its opener") }
+  sf::close_all_presented()
+  t.run_for(ui::move_most_ms)
+  if v.opener_active() { panic("model picker kept its opener") }
   triple_reset()
   sfbase::reset()
 }

@@ -1,0 +1,58 @@
+// A workspace's archive by day (`archive`), as the core makes it and the app reads it, whole (`view_pipe.pion`). The
+// names are `shared/shapes/search.ts`' own, and so is what each field says.
+
+import "json"
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedArchiveItem {
+  pub station : String
+  pub id : String
+  pub session : String
+  pub thread : Option[Int64]
+  pub title : String
+  pub last : String
+  pub at : Int64
+  pub clock : String
+  pub how : String
+  pub deletable : Bool
+  #json(default = false)
+  pub has_opened : Bool
+  pub place : Option[String]
+  pub station_emoji : Option[String]
+  pub station_icon : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedArchiveDay {
+  pub label : String
+  pub items : Rows[TypedArchiveItem]
+}
+
+#derive(Eq, Json)
+pub struct TypedArchiveError {
+  pub station : String
+  pub text : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedArchiveView {
+  pub days : Rows[TypedArchiveDay]
+  pub errors : Rows[TypedArchiveError]
+  pub wait : TypedUsageWait
+  pub note : Option[String]
+  #json(default = 0)
+  pub total : Int
+  #json(default = false)
+  pub more : Bool
+  pub projects : Option[Rows[String]]
+  #json(default = false)
+  pub unclassified : Bool
+  pub tags : Option[Rows[String]]
+  #json(default = false)
+  pub more_filters : Bool
+  pub filters_version : Option[String]
+  #json(default = 0)
+  pub subchats_hidden : Int
+}

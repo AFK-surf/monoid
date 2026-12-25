@@ -12,6 +12,7 @@ import { grokHome } from "../agents/grok.ts";
 import { hermesHome } from "../agents/hermes.ts";
 import { kiroHome } from "../agents/kiro.ts";
 import { fxHome } from "../agents/fx.ts";
+import { vibeHome } from "../agents/vibe.ts";
 import { isMachine } from "../agents/profiles.ts";
 import { runtimeKind, type Profile, type RuntimeKind } from "../agents/runtime.ts";
 import { BUILTIN_SKILLS, FEEDBACK_SKILL, MOVE_SKILL, SKILL_HOMES, agentHomePaths, siteSkills, workspaceAgentHomePath } from "./agent-home.ts";
@@ -427,6 +428,9 @@ export async function collectSkills(opts: CollectSkillsOptions): Promise<Resolve
       } else if (runtime === "fx") {
         await scanSkillDir(c, join(cwd, ".fx", "skills"), "session", canonicalCached, { skipInside: skipShared });
         await scanSkillDir(c, join(cwd, ".agents", "skills"), "session", canonicalCached, { skipInside: skipShared });
+      } else if (runtime === "vibe") {
+        await scanSkillDir(c, join(cwd, ".vibe", "skills"), "session", canonicalCached, { skipInside: skipShared });
+        await scanSkillDir(c, join(cwd, ".agents", "skills"), "session", canonicalCached, { skipInside: skipShared });
       } else {
         await scanSkillDir(c, join(cwd, ".agents", "skills"), "session", canonicalCached, { skipInside: skipShared });
       }
@@ -492,6 +496,8 @@ export async function collectSkills(opts: CollectSkillsOptions): Promise<Resolve
     await scanSkillDir(c, join(kiroHome(profileHome), "skills"), "agent", canonicalCached, { skipInside: skipShared });
   } else if (runtime === "fx" && profileHome !== null) {
     await scanSkillDir(c, join(fxHome(profileHome), "skills"), "agent", canonicalCached, { skipInside: skipShared });
+  } else if (runtime === "vibe" && profileHome !== null) {
+    await scanSkillDir(c, join(vibeHome(profileHome), "skills"), "agent", canonicalCached, { skipInside: skipShared });
   } else if (runtime === "dsh" && profileHome !== null) {
     await scanSkillDir(c, join(profileHome, "agents", "skills"), "agent", canonicalCached, { skipInside: skipShared });
   }

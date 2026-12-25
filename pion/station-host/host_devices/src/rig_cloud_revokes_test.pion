@@ -1,0 +1,598 @@
+// Zero-sleep tests for Pion Station A durable `rig_cloud_revokes` SQLite queue and Rig cloud mailbox sync/push/batch.
+import "base_codec"
+import "crypto"
+import "rig_proto"
+import "sqlite_ffi"
+import "station_rig"
+import "station_sys"
+
+fn rcr_sign_revoke(seed : Bytes, key_id : String, ws : String, rig_id : String, req_id : String, at : Int64) -> base_codec::Json {
+  let body = base_codec::json_obj([
+    ("v", base_codec::json_int(1)),
+    ("sub", base_codec::json_str("user-lin")),
+    ("ws", base_codec::json_str(ws)),
+    ("rig", base_codec::json_str(rig_id)),
+    ("request", base_codec::json_str(req_id)),
+    ("at", base_codec::json_int64(at)),
+  ])
+  let msg = match rig_signed_bytes("revoke", body) { Ok(b) => b; Err(e) => panic("rig_signed_bytes: " + e) }
+  let sig = match crypto::ed25519_sign(seed, msg) { Ok(b) => crypto::bytes_to_hex(b); Err(_) => panic("ed25519_sign failed") }
+  base_codec::json_obj([
+    ("body", body),
+    ("sig", base_codec::json_obj([("key", base_codec::json_str(key_id)), ("sig", base_codec::json_str(sig))])),
+  ])
+}
+
+fn rcr_tmp_db(tag : String) -> String {
+  station_sys::tmpdir() + "/sf-rcr-" + tag + "-" + station_sys::random_hex(6).unwrap_or("1") + ".db"
+}
+
+fn rcr_rm_db(path : String) -> Unit {
+  let _ = station_sys::unlink(path)
+  let _ = station_sys::unlink(path + "-wal")
+  let _ = station_sys::unlink(path + "-shm")
+}
+
+fn rcr_row_count(db : sqlite_ffi::Db) -> Int {
+  match rig_cloud_revoke_load_all(db) {
+    Ok(rows) => rows.length()
+    Err(e) => panic("load_all failed: " + e)
+  }
+}
+
+test "rig_cloud_revokes persists across restart, replays on open, retries transient & ACK timeout, deletes permanent & expired" (w : World) {
+  station_sys::set_world(w)
+  let db_path = rcr_tmp_db("station-a")
+  let seed = Bytes::new(32)
+  for i in 0..<32 { seed[i] = 17.to_byte() }
+  let key_id = "ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737"
+  let rig_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let t0 = 1700000000000L
+  let at = t0 / 1000L
+
+  let mk_body = fn(req : String) -> String {
+    base_codec::json_stringify(base_codec::json_obj([("signed", rcr_sign_revoke(seed, key_id, "ws-mixed", rig_id, req, at))]))
+  }
+
+  let store1 = match DevicesStore::open(db_path, "ws-mixed", station_id="st-a") { Ok(v) => v; Err(e) => panic(e) }
+  let state1 = RigCloudRevokeState::new()
+  let sent1 : Array[String] = []
+  let send1 = fn(f : String) -> Bool { sent1.push(f); true }
+
+  // Queue while cloud WS is offline -> persisted in SQLite, nothing sent yet.
+  rig_cloud_revoke_queue_with(store1, state1, "ws-mixed", rig_id, mk_body("rq-ok"), t0, send1)
+  rig_cloud_revoke_queue_with(store1, state1, "ws-mixed", rig_id, mk_body("rq-perm"), t0, send1)
+  rig_cloud_revoke_queue_with(store1, state1, "ws-mixed", rig_id, mk_body("rq-retry"), t0, send1)
+  debug_assert(sent1.length() == 0, "offline queue does not send")
+  debug_assert(rcr_row_count(store1.db) == 3, "3 rows persisted")
+  store1.close()
+
+  // Reopen DB (simulating restart) and open cloud WS -> replays all 3 rows with `id` matching request.
+  let store2 = match DevicesStore::open(db_path, "ws-mixed", station_id="st-a") { Ok(v) => v; Err(e) => panic(e) }
+  let state2 = RigCloudRevokeState::new()
+  let rigs : Map[String, RigState] = Map::new()
+  let rig_mod = make_r4_test_rig_mod(rigs, rig_id, "0000000000000000000000000000000000000000000000000000000000000000", [""], [false], [], [t0])
+  let sent2 : Array[String] = []
+  let send2 = fn(f : String) -> Bool { sent2.push(f); true }
+
+  rig_cloud_revoke_on_open_with(store2, rigs, rig_mod, state2, t0 + 1000L, send2)
+  debug_assert(sent2.length() == 3, "replayed 3 rows on open")
+  debug_assert(sent2[0].contains("\"id\":\"rq-ok\""), "put frame carries id field")
+
+  // ok:true and retryable:false delete rows; retryable:true keeps row and schedules retry.
+  rig_cloud_revoke_on_ack_with(store2, state2, "{\"type\":\"rig_revoke.put.ack\",\"workspace\":\"ws-mixed\",\"rig\":\"" + rig_id + "\",\"request\":\"rq-ok\",\"ok\":true,\"seq\":1}", t0 + 1100L)
+  rig_cloud_revoke_on_ack_with(store2, state2, "{\"type\":\"rig_revoke.put.ack\",\"workspace\":\"ws-mixed\",\"rig\":\"" + rig_id + "\",\"request\":\"rq-perm\",\"ok\":false,\"error\":\"unauthorized\",\"retryable\":false}", t0 + 1100L)
+  rig_cloud_revoke_on_ack_with(store2, state2, "{\"type\":\"rig_revoke.put.ack\",\"workspace\":\"ws-mixed\",\"rig\":\"" + rig_id + "\",\"request\":\"rq-retry\",\"ok\":false,\"error\":\"mailbox_full\",\"retryable\":true}", t0 + 1100L)
+  debug_assert(rcr_row_count(store2.db) == 1, "only retryable row remains")
+
+  // Tick after 5s retry delay (step 0) -> resends rq-retry.
+  sent2.clear()
+  rig_cloud_revoke_tick_with(store2, rigs, rig_mod, state2, t0 + 6200L, send2)
+  debug_assert(sent2.length() == 1 && sent2[0].contains("\"request\":\"rq-retry\""), "retried after backoff")
+
+  // No ACK -> after 15s ACK timeout + 10s backoff (step 1), resends rq-retry again.
+  sent2.clear()
+  rig_cloud_revoke_tick_with(store2, rigs, rig_mod, state2, t0 + 21500L, send2)
+  debug_assert(sent2.length() == 0, "ACK timeout schedules retry rather than immediate resend")
+  rig_cloud_revoke_tick_with(store2, rigs, rig_mod, state2, t0 + 32000L, send2)
+  debug_assert(sent2.length() == 1 && sent2[0].contains("\"request\":\"rq-retry\""), "resent after ACK timeout backoff")
+
+  // Disconnect and reopen past expiry -> pruned without sending.
+  rig_cloud_revoke_on_close(rigs, rig_mod, state2, t0 + 33000L)
+  sent2.clear()
+  let after_exp = t0 + (RIG_CLOUD_REVOKE_EXPIRY_SECS + 10L) * 1000L
+  rig_cloud_revoke_on_open_with(store2, rigs, rig_mod, state2, after_exp, send2)
+  debug_assert(sent2.length() == 0 && rcr_row_count(store2.db) == 0, "expired row pruned on open")
+
+  store2.close()
+  rcr_rm_db(db_path)
+}
+
+test "rig cloud mailbox syncs on open, revokes active grant on live push, resyncs on gap, paginates batch, and skips expired gap" (w : World) {
+  station_sys::set_world(w)
+  let seed = Bytes::new(32)
+  for i in 0..<32 { seed[i] = 17.to_byte() }
+  let genesis = "0c7b6ddc65633400036f001d57f17c3ffef75226a370574a107323588f798ce4"
+  let key_id = "ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737"
+  let chain_json = "[{\"v\":1,\"ws\":\"person:user-lin\",\"seq\":0,\"prev\":null,\"at\":1700000000,\"kind\":\"genesis\",\"body\":{\"sub\":\"user-lin\",\"device\":{\"key\":\"ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737\",\"id\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"label\":\"Lin Phone\"}},\"sig\":{\"key\":\"ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737\",\"alg\":\"Ed25519\",\"sig\":\"893362cdf4e6c93e2dea712766329604e1a816d231c433bf5630c5e1be0baa42b7471256f71e6339eebe1726b1b96ed1b66bc0c311e7b841593eda8a74a8c70e\"}}]"
+  let rig_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let st_a = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let t0 = 1700000000000L
+  let at = t0 / 1000L
+
+  let db_path = rcr_tmp_db("rig-recv")
+  let store = match DevicesStore::open(db_path, "ws-mixed", station_id=rig_id) { Ok(v) => v; Err(e) => panic(e) }
+  let cfg = DevicesConfig::{ db_path: db_path, home_workspace: "ws-mixed", self_pid: 0 }
+  let rigs : Map[String, RigState] = Map::new()
+  rigs.set(rig_map_key("ws-mixed", rig_id), RigState::new(rig_id, "ws-mixed", "user-lin", genesis, rig_proto::StationMode::Tasks, false))
+  let rig_tunnels : Map[Int64, ActiveRigTunnel] = Map::new()
+  let event_subs : Array[DeviceEventsQueue] = []
+  let grants_buf = [""]
+  let clock_ms = [t0]
+  let rig_mod = make_r4_test_rig_mod(rigs, rig_id, genesis, grants_buf, [false], event_subs, clock_ms)
+  let state = RigCloudRevokeState::new()
+
+  let chain_arr = parse_chain_form_array(chain_json)
+  let (g1, _) = sign_test_rig_grant(seed, key_id, "ws-mixed", rig_id, st_a, "rq-1", "fixed", 3600L, at, at + 3600L)
+  let (g2, _) = sign_test_rig_grant(seed, key_id, "ws-mixed", rig_id, st_a, "rq-2", "fixed", 3600L, at, at + 3600L)
+  let (g3, _) = sign_test_rig_grant(seed, key_id, "ws-mixed", rig_id, st_a, "rq-3", "fixed", 3600L, at, at + 3600L)
+  match rig_mod.grants.grant("ws-mixed", st_a, host_base_to_form(g1), chain_arr) { Ok(_) => (); Err(r) => panic(r.message) }
+  match rig_mod.grants.grant("ws-mixed", st_a, host_base_to_form(g2), None) { Ok(_) => (); Err(r) => panic(r.message) }
+  match rig_mod.grants.grant("ws-mixed", st_a, host_base_to_form(g3), None) { Ok(_) => (); Err(r) => panic(r.message) }
+  debug_assert(rig_mod.grants.refusal("ws-mixed", st_a, "sess-r4") is None, "grant active initially")
+
+  // Cloud WS opens -> Rig sends rig_revoke.sync { after: 0 }.
+  let sent : Array[String] = []
+  let send = fn(f : String) -> Bool { sent.push(f); true }
+  rig_cloud_revoke_on_open_with(store, rigs, rig_mod, state, t0, send)
+  debug_assert(sent.length() == 1 && sent[0].contains("\"type\":\"rig_revoke.sync\"") && sent[0].contains("\"after\":0"), "sent initial sync: " + sent[0])
+  // Complete initial cold-start full sync handshake (P2-1 keeps full sync active until batch arrives).
+  let init_batch = base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("rig_revoke.batch")),
+    ("after", base_codec::json_int(0)),
+    ("head_seq", base_codec::json_int(0)),
+    ("more", base_codec::json_bool(false)),
+    ("entries", base_codec::json_arr([])),
+  ]))
+  rig_cloud_revoke_on_batch_with(cfg, store, rigs, rig_tunnels, rig_mod, state, event_subs, init_batch, t0 + 5L, at, send)
+
+  // 1. Live push seq=1 revokes rq-1 and advances rev_seq to 1.
+  sent.clear()
+  let rev1 = rcr_sign_revoke(seed, key_id, "ws-mixed", rig_id, "rq-1", at)
+  let push1 = base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("rig_revoke")),
+    ("seq", base_codec::json_int(1)),
+    ("head_seq", base_codec::json_int(1)),
+    ("workspace", base_codec::json_str("ws-mixed")),
+    ("signed", rev1),
+  ]))
+  rig_cloud_revoke_on_push_with(cfg, store, rigs, rig_tunnels, rig_mod, state, event_subs, push1, t0 + 10L, at, send)
+  debug_assert(rig_mod.grants.rev_seq() == 1L, "rev_seq advanced to 1")
+  debug_assert(sent.length() == 0, "no resync needed when seq == cur+1")
+
+  // 2. Gap push seq=3 applies rq-3 and triggers sync after 1 without skipping seq 2.
+  let rev3 = rcr_sign_revoke(seed, key_id, "ws-mixed", rig_id, "rq-3", at)
+  let push3 = base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("rig_revoke")),
+    ("seq", base_codec::json_int(3)),
+    ("head_seq", base_codec::json_int(3)),
+    ("workspace", base_codec::json_str("ws-mixed")),
+    ("signed", rev3),
+  ]))
+  rig_cloud_revoke_on_push_with(cfg, store, rigs, rig_tunnels, rig_mod, state, event_subs, push3, t0 + 20L, at, send)
+  debug_assert(rig_mod.grants.rev_seq() == 1L, "gap push must not advance rev_seq past missing seq 2")
+  debug_assert(sent.length() == 1 && sent[0].contains("\"after\":1"), "gap push triggers resync from 1")
+
+  // 3. Paginated batch: page 1 (more:true) revokes rq-2, advances rev_seq to 2, requests after:2; page 2 advances to head_seq=10.
+  sent.clear()
+  let rev2 = rcr_sign_revoke(seed, key_id, "ws-mixed", rig_id, "rq-2", at)
+  let batch1 = base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("rig_revoke.batch")),
+    ("after", base_codec::json_int(1)),
+    ("head_seq", base_codec::json_int(10)),
+    ("more", base_codec::json_bool(true)),
+    ("entries", base_codec::json_arr([
+      base_codec::json_obj([
+        ("seq", base_codec::json_int(2)),
+        ("workspace", base_codec::json_str("ws-mixed")),
+        ("signed", rev2),
+      ]),
+    ])),
+  ]))
+  rig_cloud_revoke_on_batch_with(cfg, store, rigs, rig_tunnels, rig_mod, state, event_subs, batch1, t0 + 30L, at, send)
+  debug_assert(rig_mod.grants.refusal("ws-mixed", st_a, "sess-r4") is Some(_), "all 3 grants now revoked")
+  debug_assert(rig_mod.grants.rev_seq() == 2L, "page 1 advanced rev_seq to 2")
+  debug_assert(sent.length() == 1 && sent[0].contains("\"after\":2"), "page 1 requested next page after 2")
+
+  sent.clear()
+  let batch2 = base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("rig_revoke.batch")),
+    ("after", base_codec::json_int(2)),
+    ("head_seq", base_codec::json_int(10)),
+    ("more", base_codec::json_bool(false)),
+    ("entries", base_codec::json_arr([])),
+  ]))
+  rig_cloud_revoke_on_batch_with(cfg, store, rigs, rig_tunnels, rig_mod, state, event_subs, batch2, t0 + 40L, at, send)
+  debug_assert(rig_mod.grants.rev_seq() == 10L, "page 2 advanced rev_seq past expired gap to head_seq 10")
+  debug_assert(sent.length() == 0, "done syncing")
+
+  store.close()
+  rcr_rm_db(db_path)
+}
+
+test "rig multi-workspace late registration forces after:0 and paginates after:64 (never skipping 65..100), plus load_failed/send/timeout/overflow recovery" (w : World) {
+  station_sys::set_world(w)
+  let seed = Bytes::new(32)
+  for i in 0..<32 { seed[i] = 17.to_byte() }
+  let genesis = "0c7b6ddc65633400036f001d57f17c3ffef75226a370574a107323588f798ce4"
+  let key_id = "ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737"
+  let chain_json = "[{\"v\":1,\"ws\":\"person:user-lin\",\"seq\":0,\"prev\":null,\"at\":1700000000,\"kind\":\"genesis\",\"body\":{\"sub\":\"user-lin\",\"device\":{\"key\":\"ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737\",\"id\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"label\":\"Lin Phone\"}},\"sig\":{\"key\":\"ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737\",\"alg\":\"Ed25519\",\"sig\":\"893362cdf4e6c93e2dea712766329604e1a816d231c433bf5630c5e1be0baa42b7471256f71e6339eebe1726b1b96ed1b66bc0c311e7b841593eda8a74a8c70e\"}}]"
+  let rig_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let st_a = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let t0 = 1700000000000L
+  let at = t0 / 1000L
+
+  let db_path = rcr_tmp_db("rig-multiws")
+  let store = match DevicesStore::open(db_path, "ws-1", station_id=rig_id) { Ok(v) => v; Err(e) => panic(e) }
+  let cfg = DevicesConfig::{ db_path: db_path, home_workspace: "ws-1", self_pid: 0 }
+  let rigs : Map[String, RigState] = Map::new()
+  rigs.set(rig_map_key("ws-1", rig_id), RigState::new(rig_id, "ws-1", "user-lin", genesis, rig_proto::StationMode::Tasks, false))
+  let rig_tunnels : Map[Int64, ActiveRigTunnel] = Map::new()
+  let event_subs : Array[DeviceEventsQueue] = []
+  let grants_buf = [""]
+  let clock_ms = [t0]
+  let rig_mod = make_r4_test_rig_mod(rigs, rig_id, genesis, grants_buf, [false], event_subs, clock_ms)
+  let state = RigCloudRevokeState::new()
+
+  let sent : Array[String] = []
+  let allow_send = [false]
+  let send = fn(f : String) -> Bool {
+    if !allow_send[0] { return false }
+    sent.push(f)
+    true
+  }
+
+  // 1. send_fn == false on open schedules 5s sync retry.
+  rig_cloud_revoke_on_open_with(store, rigs, rig_mod, state, t0, send)
+  debug_assert(sent.length() == 0, "send=false emitted nothing yet")
+  debug_assert(rig_cloud_revoke_next_wait_ms(state, t0) == Some(5000L), "sync retry armed at 5s")
+  allow_send[0] = true
+  rig_cloud_revoke_tick_with(store, rigs, rig_mod, state, t0 + 5000L, send)
+  debug_assert(sent.length() == 1 && sent[0].contains("\"after\":0"), "retried sync after 5s")
+
+  // 2. No batch within 15s -> sync timeout schedules 5s retry -> resends after:0.
+  sent.clear()
+  rig_cloud_revoke_tick_with(store, rigs, rig_mod, state, t0 + 20000L, send)
+  debug_assert(sent.length() == 0, "sync timeout schedules backoff first")
+  rig_cloud_revoke_tick_with(store, rigs, rig_mod, state, t0 + 25000L, send)
+  debug_assert(sent.length() == 1 && sent[0].contains("\"after\":0"), "sync resent after timeout backoff")
+
+  // Advance ws-1 to rev_seq=100.
+  sent.clear()
+  let b100 = base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("rig_revoke.batch")),
+    ("after", base_codec::json_int(0)),
+    ("head_seq", base_codec::json_int(100)),
+    ("more", base_codec::json_bool(false)),
+    ("entries", base_codec::json_arr([])),
+  ]))
+  rig_cloud_revoke_on_batch_with(cfg, store, rigs, rig_tunnels, rig_mod, state, event_subs, b100, t0 + 25100L, at, send)
+  debug_assert(rig_mod.grants.rev_seq() == 100L, "ws-1 rev_seq at 100")
+
+  // 3. Unregistered ws-2 live push seq=101 must NOT advance rev_seq.
+  let rev_ws2_live = rcr_sign_revoke(seed, key_id, "ws-2", rig_id, "rq-ws2-live", at)
+  let push101 = base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("rig_revoke")),
+    ("seq", base_codec::json_int(101)),
+    ("head_seq", base_codec::json_int(101)),
+    ("workspace", base_codec::json_str("ws-2")),
+    ("signed", rev_ws2_live),
+  ]))
+  rig_cloud_revoke_on_push_with(cfg, store, rigs, rig_tunnels, rig_mod, state, event_subs, push101, t0 + 25200L, at, send)
+  debug_assert(rig_mod.grants.rev_seq() == 100L, "unregistered ws live push must not advance rev_seq")
+
+  // 4. Register ws-2 -> resync MUST force after:0.
+  rigs.set(rig_map_key("ws-2", rig_id), RigState::new(rig_id, "ws-2", "user-lin", genesis, rig_proto::StationMode::Tasks, false))
+  let chain_arr = parse_chain_form_array(chain_json)
+  let (g_ws2, _) = sign_test_rig_grant(seed, key_id, "ws-2", rig_id, st_a, "rq-ws2-70", "fixed", 3600L, at, at + 3600L)
+  match rig_mod.grants.grant("ws-2", st_a, host_base_to_form(g_ws2), chain_arr) { Ok(_) => (); Err(r) => panic(r.message) }
+  debug_assert(rig_mod.grants.refusal("ws-2", st_a, "sess-r4") is None, "ws-2 grant active")
+
+  sent.clear()
+  rig_cloud_revoke_resync_with(rigs, rig_mod, state, t0 + 25300L, send)
+  debug_assert(sent.length() == 1 && sent[0].contains("\"after\":0"), "late ws registration forced after:0")
+
+  // 5. Page 1 returns seq=64 (more:true) while rev_seq==100 -> next page MUST be after:64 (NEVER after:100!).
+  sent.clear()
+  let rev_ws1_64 = rcr_sign_revoke(seed, key_id, "ws-1", rig_id, "rq-ws1-64", at)
+  let page1 = base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("rig_revoke.batch")),
+    ("after", base_codec::json_int(0)),
+    ("head_seq", base_codec::json_int(101)),
+    ("more", base_codec::json_bool(true)),
+    ("entries", base_codec::json_arr([
+      base_codec::json_obj([
+        ("seq", base_codec::json_int(64)),
+        ("workspace", base_codec::json_str("ws-1")),
+        ("signed", rev_ws1_64),
+      ]),
+    ])),
+  ]))
+  rig_cloud_revoke_on_batch_with(cfg, store, rigs, rig_tunnels, rig_mod, state, event_subs, page1, t0 + 25400L, at, send)
+  debug_assert(sent.length() == 1 && sent[0].contains("\"after\":64"), "pagination requested after:64, got: " + sent[0])
+
+  // 6. Page 2 returns seq=70 for ws-2 (more:false) -> revokes ws-2 grant and advances rev_seq to 101.
+  sent.clear()
+  let rev_ws2_70 = rcr_sign_revoke(seed, key_id, "ws-2", rig_id, "rq-ws2-70", at)
+  let page2 = base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("rig_revoke.batch")),
+    ("after", base_codec::json_int(64)),
+    ("head_seq", base_codec::json_int(101)),
+    ("more", base_codec::json_bool(false)),
+    ("entries", base_codec::json_arr([
+      base_codec::json_obj([
+        ("seq", base_codec::json_int(70)),
+        ("workspace", base_codec::json_str("ws-2")),
+        ("signed", rev_ws2_70),
+      ]),
+    ])),
+  ]))
+  rig_cloud_revoke_on_batch_with(cfg, store, rigs, rig_tunnels, rig_mod, state, event_subs, page2, t0 + 25500L, at, send)
+  debug_assert(rig_mod.grants.refusal("ws-2", st_a, "sess-r4") is Some(_), "ws-2 grant revoked in 65..100 page")
+  debug_assert(rig_mod.grants.rev_seq() == 101L, "rev_seq advanced to 101")
+
+  // 7. load_failed is NOT skipped silently on push/batch: invokes try_recover_from_load_failure.
+  //    First test when grants.json on disk is empty (rev_seq resets to 0 -> gap push 102 triggers resync after:0),
+  //    then test advance_rev_seq(101) + push 102 advancing rev_seq to 102 cleanly.
+  rig_mod.grants.load_failed = true
+  sent.clear()
+  let rev102 = rcr_sign_revoke(seed, key_id, "ws-1", rig_id, "rq-102", at)
+  let push102 = base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("rig_revoke")),
+    ("seq", base_codec::json_int(102)),
+    ("head_seq", base_codec::json_int(102)),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("signed", rev102),
+  ]))
+  rig_cloud_revoke_on_push_with(cfg, store, rigs, rig_tunnels, rig_mod, state, event_subs, push102, t0 + 25600L, at, send)
+  debug_assert(!rig_mod.grants.load_failed, "load_failed recovered during push")
+  debug_assert(sent.length() == 1 && sent[0].contains("\"after\":0"), "recovered empty grants triggered resync after:0")
+  let _ = rig_mod.grants.advance_rev_seq(101L)
+  sent.clear()
+  rig_cloud_revoke_on_push_with(cfg, store, rigs, rig_tunnels, rig_mod, state, event_subs, push102, t0 + 25650L, at, send)
+  debug_assert(rig_mod.grants.rev_seq() == 102L, "rev_seq advanced to 102 after recovery")
+
+  // 8. Overflow triggers replay + sync.
+  sent.clear()
+  rig_cloud_revoke_on_overflow_with(store, rigs, rig_mod, state, t0 + 25700L, send)
+  debug_assert(sent.length() == 1 && sent[0].contains("\"after\":102"), "Overflow triggered rig_revoke.sync")
+
+  // 9. ws-3 registered while offline -> reconnect forces after:0.
+  rig_cloud_revoke_on_close(rigs, rig_mod, state, t0 + 25750L)
+  rigs.set(rig_map_key("ws-3", rig_id), RigState::new(rig_id, "ws-3", "user-lin", genesis, rig_proto::StationMode::Tasks, false))
+  rig_cloud_revoke_resync_with(rigs, rig_mod, state, t0 + 25800L, send)
+  sent.clear()
+  rig_cloud_revoke_on_open_with(store, rigs, rig_mod, state, t0 + 25900L, send)
+  debug_assert(sent.length() == 1 && sent[0].contains("\"after\":0"), "offline ws-3 registration forced after:0 on reconnect")
+
+  store.close()
+  rcr_rm_db(db_path)
+}
+
+test "rig_cloud_revokes SQLITE_BUSY on queue, on_open, and tick preserves retries and replays once unlocked" (w : World) {
+  station_sys::set_world(w)
+  let db_path = rcr_tmp_db("busy")
+  let seed = Bytes::new(32)
+  for i in 0..<32 { seed[i] = 17.to_byte() }
+  let key_id = "ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737"
+  let rig_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let t0 = 1700000000000L
+  let at = t0 / 1000L
+  let mk_body = fn(req : String) -> String {
+    base_codec::json_stringify(base_codec::json_obj([("signed", rcr_sign_revoke(seed, key_id, "ws-mixed", rig_id, req, at))]))
+  }
+
+  let store = match DevicesStore::open(db_path, "ws-mixed", station_id="st-a") { Ok(v) => v; Err(e) => panic(e) }
+  let _ = store.db.exec("PRAGMA journal_mode = DELETE; PRAGMA busy_timeout = 0;")
+  let state = RigCloudRevokeState::new()
+  let rigs : Map[String, RigState] = Map::new()
+  let rig_mod = make_r4_test_rig_mod(rigs, rig_id, "0000000000000000000000000000000000000000000000000000000000000000", [""], [false], [], [t0])
+  let sent : Array[String] = []
+  let send = fn(f : String) -> Bool { sent.push(f); true }
+
+  // Persist one row before locking the DB.
+  rig_cloud_revoke_queue_with(store, state, "ws-mixed", rig_id, mk_body("rq-persisted"), t0, send)
+  debug_assert(rcr_row_count(store.db) == 1, "1 row persisted before lock")
+
+  // Hold EXCLUSIVE lock on a second connection so every read/write on `store.db` fails with SQLITE_BUSY.
+  let locker = match sqlite_ffi::Db::open(db_path, sqlite_ffi::default_rw_flags()) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = locker.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE;")
+
+  // 1. queue_with under SQLITE_BUSY retains item in mem_fallback (not dropped).
+  rig_cloud_revoke_queue_with(store, state, "ws-mixed", rig_id, mk_body("rq-fallback"), t0 + 10L, send)
+  debug_assert(state.mem_fallback.length() == 1, "fallback item kept in memory under SQLITE_BUSY")
+
+  // 2. on_open_with under SQLITE_BUSY fails load_all -> arms open_replay retry (does not silently treat as empty),
+  //    while still sending mem_fallback immediately.
+  sent.clear()
+  rig_cloud_revoke_on_open_with(store, rigs, rig_mod, state, t0 + 100L, send)
+  debug_assert(state.open_replay is Some(_), "open_replay retry armed when load_all hits SQLITE_BUSY")
+  debug_assert(sent.length() == 1 && sent[0].contains("\"request\":\"rq-fallback\""), "fallback item sent even while DB locked")
+
+  // 3. Schedule retries on both rq-persisted and rq-fallback while STILL locked:
+  //    - rq-persisted (DB-only) hits SQLITE_BUSY and preserves retry
+  //    - rq-fallback (in mem_fallback) falls back to mem_fallback and STILL sends even while DB locked!
+  let fb_key = rig_cloud_revoke_key("ws-mixed", rig_id, "rq-fallback")
+  let _ = state.inflight.remove(fb_key)
+  rig_cloud_revoke_schedule_retry(state, "ws-mixed", rig_id, "rq-fallback", t0 + 200L)
+  rig_cloud_revoke_schedule_retry(state, "ws-mixed", rig_id, "rq-persisted", t0 + 200L)
+  sent.clear()
+  rig_cloud_revoke_tick_with(store, rigs, rig_mod, state, t0 + 5300L, send)
+  debug_assert(state.retries.contains(rig_cloud_revoke_key("ws-mixed", rig_id, "rq-persisted")), "DB-only retry preserved under SQLITE_BUSY")
+  debug_assert(sent.length() == 1 && sent[0].contains("\"request\":\"rq-fallback\""), "mem_fallback row still sent when load_one hits SQLITE_BUSY")
+
+  // 4. Release EXCLUSIVE lock -> next tick replays SQLite row AND persists mem_fallback into SQLite.
+  let _ = locker.exec("ROLLBACK;")
+  let _ = locker.close()
+  sent.clear()
+  rig_cloud_revoke_tick_with(store, rigs, rig_mod, state, t0 + 20000L, send)
+  debug_assert(sent.length() >= 1, "persisted row sent after SQLITE_BUSY cleared")
+  debug_assert(state.open_replay is None, "open_replay cleared after successful load_all")
+  debug_assert(rcr_row_count(store.db) == 2, "fallback row promoted into SQLite once unlocked")
+
+  // 5. Offline mem_fallback expiry pruning runs even when cloud_ws_open == false.
+  rig_cloud_revoke_on_close(rigs, rig_mod, state, t0 + 21000L)
+  let exp_k = rig_cloud_revoke_key("ws-mixed", rig_id, "rq-expired-fb")
+  state.mem_fallback.set(exp_k, RigCloudRevokeFallback::{
+    ws: "ws-mixed",
+    rig: rig_id,
+    req_id: "rq-expired-fb",
+    frame_json: mk_body("rq-expired-fb"),
+  })
+  debug_assert(state.mem_fallback.length() == 1, "offline fallback populated")
+  rig_cloud_revoke_tick_with(store, rigs, rig_mod, state, t0 + (RIG_CLOUD_REVOKE_EXPIRY_SECS + 10L) * 1000L, send)
+  debug_assert(state.mem_fallback.length() == 0, "expired fallback pruned even while offline")
+
+  store.close()
+  rcr_rm_db(db_path)
+}
+
+test "rig full sync after:0 is not hijacked by gap push or IoFailed during send=false retry or in-flight pagination" (w : World) {
+  station_sys::set_world(w)
+  let seed = Bytes::new(32)
+  for i in 0..<32 { seed[i] = 17.to_byte() }
+  let genesis = "0c7b6ddc65633400036f001d57f17c3ffef75226a370574a107323588f798ce4"
+  let key_id = "ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737"
+  let chain_json = "[{\"v\":1,\"ws\":\"person:user-lin\",\"seq\":0,\"prev\":null,\"at\":1700000000,\"kind\":\"genesis\",\"body\":{\"sub\":\"user-lin\",\"device\":{\"key\":\"ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737\",\"id\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"label\":\"Lin Phone\"}},\"sig\":{\"key\":\"ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737\",\"alg\":\"Ed25519\",\"sig\":\"893362cdf4e6c93e2dea712766329604e1a816d231c433bf5630c5e1be0baa42b7471256f71e6339eebe1726b1b96ed1b66bc0c311e7b841593eda8a74a8c70e\"}}]"
+  let rig_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let st_a = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let t0 = 1700000000000L
+  let at = t0 / 1000L
+
+  let db_path = rcr_tmp_db("rig-fullsync-guard")
+  let store = match DevicesStore::open(db_path, "ws-1", station_id=rig_id) { Ok(v) => v; Err(e) => panic(e) }
+  let cfg = DevicesConfig::{ db_path: db_path, home_workspace: "ws-1", self_pid: 0 }
+  let rigs : Map[String, RigState] = Map::new()
+  let ws1_state = RigState::new(rig_id, "ws-1", "user-lin", genesis, rig_proto::StationMode::Tasks, false)
+  rigs.set(rig_map_key("ws-1", rig_id), ws1_state)
+  let rig_tunnels : Map[Int64, ActiveRigTunnel] = Map::new()
+  let event_subs : Array[DeviceEventsQueue] = []
+  let rig_mod = make_r4_test_rig_mod(rigs, rig_id, genesis, [""], [false], event_subs, [t0])
+  let state = RigCloudRevokeState::new()
+
+  let sent : Array[String] = []
+  let allow_send = [true]
+  let send = fn(f : String) -> Bool {
+    if !allow_send[0] { return false }
+    sent.push(f)
+    true
+  }
+
+  // Advance ws-1 to rev_seq=100.
+  rig_cloud_revoke_on_open_with(store, rigs, rig_mod, state, t0, send)
+  let b100 = base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("rig_revoke.batch")),
+    ("after", base_codec::json_int(0)),
+    ("head_seq", base_codec::json_int(100)),
+    ("more", base_codec::json_bool(false)),
+    ("entries", base_codec::json_arr([])),
+  ]))
+  rig_cloud_revoke_on_batch_with(cfg, store, rigs, rig_tunnels, rig_mod, state, event_subs, b100, t0 + 10L, at, send)
+  debug_assert(rig_mod.grants.rev_seq() == 100L, "ws-1 at rev_seq 100")
+
+  // 1. Register ws-2 while send() returns false -> arms retry (after: 0, full: true).
+  rigs.set(rig_map_key("ws-2", rig_id), RigState::new(rig_id, "ws-2", "user-lin", genesis, rig_proto::StationMode::Tasks, false))
+  let chain_arr = parse_chain_form_array(chain_json)
+  let (g_ws2, _) = sign_test_rig_grant(seed, key_id, "ws-2", rig_id, st_a, "rq-ws2-70", "fixed", 3600L, at, at + 3600L)
+  match rig_mod.grants.grant("ws-2", st_a, host_base_to_form(g_ws2), chain_arr) { Ok(_) => (); Err(r) => panic(r.message) }
+  sent.clear()
+  allow_send[0] = false
+  rig_cloud_revoke_resync_with(rigs, rig_mod, state, t0 + 100L, send)
+  debug_assert(sent.length() == 0 && state.needs_full_sync, "send=false armed full sync retry")
+
+  // During the retry window, both IoFailed (ws1 held) and gap push (seq=105) must NOT overwrite the after:0 retry!
+  allow_send[0] = true
+  ws1_state.held = true
+  let push_io = base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("rig_revoke")),
+    ("seq", base_codec::json_int(101)),
+    ("head_seq", base_codec::json_int(101)),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("signed", rcr_sign_revoke(seed, key_id, "ws-1", rig_id, "rq-io1", at)),
+  ]))
+  rig_cloud_revoke_on_push_with(cfg, store, rigs, rig_tunnels, rig_mod, state, event_subs, push_io, t0 + 200L, at, send)
+  ws1_state.held = false
+  let push_gap = base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("rig_revoke")),
+    ("seq", base_codec::json_int(105)),
+    ("head_seq", base_codec::json_int(105)),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("signed", rcr_sign_revoke(seed, key_id, "ws-1", rig_id, "rq-gap1", at)),
+  ]))
+  rig_cloud_revoke_on_push_with(cfg, store, rigs, rig_tunnels, rig_mod, state, event_subs, push_gap, t0 + 300L, at, send)
+  debug_assert(sent.length() == 0, "neither IoFailed nor gap push hijacked pending after:0 retry")
+
+  // Retry fires at +5s -> MUST send after:0!
+  rig_cloud_revoke_tick_with(store, rigs, rig_mod, state, t0 + 5100L, send)
+  debug_assert(sent.length() == 1 && sent[0].contains("\"after\":0"), "retry still sent after:0")
+
+  // 2. While after:0 is in flight, IoFailed, gap push, and stray batch(after:100, more:false) must NOT hijack or clear needs_full_sync.
+  sent.clear()
+  ws1_state.held = true
+  rig_cloud_revoke_on_push_with(cfg, store, rigs, rig_tunnels, rig_mod, state, event_subs, push_io, t0 + 5200L, at, send)
+  ws1_state.held = false
+  rig_cloud_revoke_on_push_with(cfg, store, rigs, rig_tunnels, rig_mod, state, event_subs, push_gap, t0 + 5300L, at, send)
+  let stray100 = base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("rig_revoke.batch")),
+    ("after", base_codec::json_int(100)),
+    ("head_seq", base_codec::json_int(105)),
+    ("more", base_codec::json_bool(false)),
+    ("entries", base_codec::json_arr([])),
+  ]))
+  rig_cloud_revoke_on_batch_with(cfg, store, rigs, rig_tunnels, rig_mod, state, event_subs, stray100, t0 + 5400L, at, send)
+  debug_assert(sent.length() == 0 && state.needs_full_sync, "in-flight after:0 preserved and needs_full_sync not cleared")
+
+  // Completing real after:0 -> after:64 -> more:false revokes ws-2 and clears needs_full_sync.
+  let page1 = base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("rig_revoke.batch")),
+    ("after", base_codec::json_int(0)),
+    ("head_seq", base_codec::json_int(105)),
+    ("more", base_codec::json_bool(true)),
+    ("entries", base_codec::json_arr([
+      base_codec::json_obj([
+        ("seq", base_codec::json_int(64)),
+        ("workspace", base_codec::json_str("ws-1")),
+        ("signed", rcr_sign_revoke(seed, key_id, "ws-1", rig_id, "rq-64", at)),
+      ]),
+    ])),
+  ]))
+  rig_cloud_revoke_on_batch_with(cfg, store, rigs, rig_tunnels, rig_mod, state, event_subs, page1, t0 + 5500L, at, send)
+  debug_assert(sent.length() == 1 && sent[0].contains("\"after\":64"), "continued full sync at after:64")
+
+  sent.clear()
+  let page2 = base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("rig_revoke.batch")),
+    ("after", base_codec::json_int(64)),
+    ("head_seq", base_codec::json_int(105)),
+    ("more", base_codec::json_bool(false)),
+    ("entries", base_codec::json_arr([
+      base_codec::json_obj([
+        ("seq", base_codec::json_int(70)),
+        ("workspace", base_codec::json_str("ws-2")),
+        ("signed", rcr_sign_revoke(seed, key_id, "ws-2", rig_id, "rq-ws2-70", at)),
+      ]),
+    ])),
+  ]))
+  rig_cloud_revoke_on_batch_with(cfg, store, rigs, rig_tunnels, rig_mod, state, event_subs, page2, t0 + 5600L, at, send)
+  debug_assert(rig_mod.grants.refusal("ws-2", st_a, "sess-r4") is Some(_), "ws-2 grant revoked")
+  debug_assert(!state.needs_full_sync && rig_mod.grants.rev_seq() == 105L, "needs_full_sync cleared only after full chain finished")
+
+  // Reconnect without new workspaces uses incremental after:105.
+  sent.clear()
+  rig_cloud_revoke_on_close(rigs, rig_mod, state, t0 + 5650L)
+  rig_cloud_revoke_on_open_with(store, rigs, rig_mod, state, t0 + 5700L, send)
+  debug_assert(sent.length() == 1 && sent[0].contains("\"after\":105"), "subsequent reconnect incremental at after:105")
+
+  store.close()
+  rcr_rm_db(db_path)
+}

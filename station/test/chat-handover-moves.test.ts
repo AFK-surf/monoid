@@ -8,11 +8,12 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, 
 import { join, relative } from "node:path";
 import { test } from "node:test";
 import { newSession, say } from "../src/sessions/lifecycle.ts";
+import { moveResults } from "../src/move/result.ts";
 import { Moves } from "../src/move/station.ts";
 import { MoveAsks } from "../src/tools/move.ts";
 import { plainStore } from "../src/vault/plain.ts";
 import { given, message } from "./hub-fakes.ts";
-import { PeerGone, PeerStopped } from "../src/mesh/peer.ts";
+import { markMayHaveRun, PeerGone, PeerStopped } from "../src/mesh/peer.ts";
 import { Refused } from "../src/mesh/bus.ts";
 import { stationLang, tr } from "../src/ops/i18n.ts";
 import { hearLines } from "../src/ops/log.ts";
@@ -279,6 +280,62 @@ test("a chat's station_move that is not answered soon says it is under way, and 
   assert.equal(told.length, 2);
 });
 
+for (const result of ["delivered", "lost"] as const) {
+  test(`a chat moves itself: the ${result} result and the original wait start one turn on the destination`, async () => {
+    const w = world();
+    const a = w.get(A);
+    const b = w.get(B);
+    const { key, thread } = await stillfailChat(a);
+    await w.t.adjust(1000);
+    say(a.rig.hub, thread, "p@x", "move this chat");
+    await a.rig.quiet();
+    const notify = moveResults(a.bus, a.rig.store, a.rig.hub, () => true);
+    moveResults(b.bus, b.rig.store, b.rig.hub, (peer, ws) => peer === A && ws === WS);
+    let sent: Json;
+    let duplicate: Promise<Json> | undefined;
+    w.tamper((to, req) => {
+      if (to === B && req.method === "move.result") {
+        sent = req;
+        if (result === "lost") throw new PeerGone("offline");
+        duplicate = b.bus.handle(WS, A, req);
+      }
+      return req;
+    });
+    const asks = new MoveAsks({
+      data: a.rig.dir, scheduler: a.moves.scheduler, here: () => A, wsOf: () => WS, roster: () => [{ id: A, name: "A" }, { id: B, name: "B" }],
+      cards: { post: async () => null }, refusal: (ws, s) => a.moves.refusal(ws, s), soon: async () => null,
+      notify,
+    });
+    const said = await asks.toolIn(WS, key, { action: "move", to: "B", module: "chats", item: key, history: "with", withNeeds: true });
+    assert.equal(said.underWay, true);
+    await a.rig.call(key, "chat_state", { kind: "waiting", seconds: 90, for: "move" });
+    a.rig.claude.sessions.find((s) => s.options.key === key)!.complete();
+    await asks.settle();
+    await w.quiet();
+    assert.equal(a.rig.store.handedTo(key)?.station, B);
+    await duplicate;
+    assert.equal(sent?.session, key);
+    await assert.rejects(b.bus.handle(WS, C, sent), Refused);
+    await assert.rejects(b.bus.handle("other", A, sent), Refused);
+    const prompts = () => b.rig.claude.sessions.flatMap((s) => [...s.prompts, ...s.steers]);
+    if (result === "delivered") {
+      assert.equal(prompts()[0]?.match(/station_move .*? ended: Moved to B/g)?.length, 1);
+      await endTurn(b, key);
+    } else {
+      assert.equal(prompts().length, 0);
+    }
+    await w.t.adjust(91000);
+    await w.quiet();
+    assert.equal(prompts().length, 1);
+    assert.equal(b.rig.store.untoldMovedNote(key), null);
+    assert.equal(a.rig.hub.busy(key), false);
+    if (result === "lost") await endTurn(b, key);
+    await b.bus.handle(WS, A, sent);
+    await w.quiet();
+    assert.equal(prompts().length, 1, "a late result cannot start a second turn");
+  });
+}
+
 test("what moves nothing is asked first, and what moved for an item that then did not go comes back: a chat in a turn (wait false) is refused before its login moves; a chat refused there has its login, moved for it, brought back in the same turn, said so", async () => {
   const w = world();
   const a = w.get(A);
@@ -287,29 +344,32 @@ test("what moves nothing is asked first, and what moved for an item that then di
   const [key, t] = await newSession(a.rig.hub, { runtime: "claude", profile: "solo", createdBy: "p@x" });
   const account = `own:solo@${A}`;
   const solo = (st: Station) => st.rig.raw.profiles.some((p: Json) => p.id === "solo");
-  // In a turn, not to be waited for: refused, its login not moved.
+  // In a turn, not to be waited for (and unshared login refused under withNeeds): refused, its login not moved.
   say(a.rig.hub, t.id, "p@x", "busy now");
   await a.rig.quiet();
   a.moves.wait = false;
   const busy = await a.moves.scheduler.move(WS, B, { module: "chats", item: key, withNeeds: true });
-  assert.match(busy.refused.find((r) => r.item.id === key)?.why ?? "", /in a turn now|正在进行一轮/);
+  assert.match(busy.refused.find((r) => r.item.id === key)?.why ?? "", /in a turn now|正在进行一轮|not shared with that station|未共享给目标/);
   assert.deepEqual(busy.done, [], "nothing moved for it");
   assert.ok(solo(a) && !solo(b), "its login here");
   a.moves.wait = true;
   await endTurn(a, key);
-  // Refused there once its login moved for it: the login comes back.
+  // Refused under withNeeds without moving the unshared login.
+  const denied = await a.moves.scheduler.move(WS, B, { module: "chats", item: key, withNeeds: true });
+  assert.deepEqual(denied.done, []);
+  assert.match(denied.refused.find((r) => r.item.id === key)?.why ?? "", /not shared with that station|未共享给目标/);
+  assert.ok(solo(a) && !solo(b), "its login stayed here");
+  // Under an owner/admin-confirmed full move, accounts move as requested while the failing chat is named without blocking them.
   w.tamper((to, r) => {
     if (to === B && r.method === "handover.begin") throw new Error("not taken there");
     return r;
   });
-  const out = await a.moves.scheduler.move(WS, B, { module: "chats", item: key, withNeeds: true });
+  const out = await a.moves.scheduler.move(WS, B, { all: true });
   await w.quiet();
   assert.deepEqual((out.failures ?? []).map((f) => f.item.id), [key], "the chat failed, named");
-  assert.deepEqual(out.returned, [{ module: "accounts", id: account }], "its login brought back, said so");
-  assert.deepEqual(out.done, [], "nothing left moved");
-  assert.ok(solo(a) && !solo(b), "its login here again");
-  assert.equal(a.rig.hub.chatHeld(key), null, "the chat goes on here");
-  assert.deepEqual(a.moves.scheduler.stopped(), []);
+  assert.ok(out.done.some((d) => d.module === "accounts" && d.id === account), "full move moved the account independently");
+  assert.ok(!solo(a) && solo(b), "its login moved under all: true");
+  assert.equal(a.moves.scheduler.stopped().length, 1, "the failed chat waits for its login on B");
 });
 
 test("a chat held as what it needs moved away says so as its process ends, not that the station is in no workspace", async () => {
@@ -361,7 +421,7 @@ test("an account that cannot be borrowed moved first: its chats here stop, namin
   await a.moves.start();
   const plan = await a.moves.scheduler.plan(WS, B);
   assert.equal(plan.items.find((x) => x.id === one.key)!.state, "stopped");
-  assert.deepEqual(plan.items.find((x) => x.id === one.key)!.waitsFor, { module: "accounts", id: `own:solo@${A}`, label: "solo", at: B }, "what it waits for, and the station that is on");
+  assert.deepEqual(plan.items.find((x) => x.id === one.key)!.waitsFor, { module: "accounts", id: `own:solo@${A}`, label: "Claude Code · solo", at: B }, "what it waits for, and the station that is on");
   assert.ok(plan.items.find((x) => x.id === one.key)!.needs.some((n) => n.id === `own:solo@${A}`), "named as it was known, not as this machine's own");
   // a message to one waits, and is delivered once, there
   say(a.rig.hub, one.thread, "p@x", "for one");
@@ -389,7 +449,7 @@ test("a chat stopped as its account moved away says once what it waits for, as a
   await w.quiet();
   assert.equal(a.rig.hub.chatHeld(key), `stopped: waits for accounts own:solo@${A}, moved away`);
   // (the catalog's words, the stations' names whatever they are: move/chats.ts `holdChat`'s notice)
-  const shapeOf = (k: string) => tr(stationLang(), k, { here: "\u0000", item: "solo", there: "\u0000" }).replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replaceAll("\u0000", ".+");
+  const shapeOf = (k: string) => tr(stationLang(), k, { here: "\u0000", item: "Claude Code · solo", there: "\u0000" }).replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replaceAll("\u0000", ".+");
   const shape = new RegExp(`^station:⚠️ (${shapeOf("station.move.stoppedChat")}|${shapeOf("station.move.stoppedChatHere")})$`);
   const said = () => entries(a, t.id).filter((e) => e.startsWith("station:"));
   assert.deepEqual(said(), [], "the stop itself says nothing");
@@ -398,7 +458,7 @@ test("a chat stopped as its account moved away says once what it waits for, as a
   assert.equal(said().length, 1, `said once as a person spoke: ${JSON.stringify(said())}`);
   assert.match(said()[0]!, shape, "what it waits for, in the station's words");
   const stopped = a.rig.store.entriesBefore(t.id, null, 5).find((e) => e.authorKind === "station")!;
-  assert.deepEqual(stopped.noticeCode, { key: "station.move.stoppedChat", args: { here: "A", item: "solo", there: "B" }, failed: true });
+  assert.deepEqual(stopped.noticeCode, { key: "station.move.stoppedChat", args: { here: "A", item: "Claude Code · solo", there: "B" }, failed: true });
   assert.deepEqual(codeProblems(stopped.noticeCode, stopped.text!), []);
   say(a.rig.hub, t.id, "p@x", "still there?");
   await w.quiet();
@@ -435,10 +495,12 @@ test("an account that cannot be borrowed and its chat, both moved: the chat come
   say(a.rig.hub, t.id, "p@x", "hi");
   await endTurn(a, key);
   const account = `own:solo@${A}`;
-  const there = await a.moves.scheduler.move(WS, B, { module: "chats", item: key, withNeeds: true });
+  const acct = await a.moves.scheduler.move(WS, B, { module: "accounts", item: account });
+  assert.equal(acct.failed, null, JSON.stringify(acct));
+  const there = await a.moves.scheduler.move(WS, B, { module: "chats", item: key });
   await w.quiet();
   assert.equal(there.failed, null, JSON.stringify(there));
-  assert.deepEqual(there.done.map((d) => d.module), ["accounts", "chats"]);
+  assert.deepEqual(there.done.map((d) => d.module), ["chats"]);
   // the chat first: it comes back stopped, waiting for its account
   const chat = await a.moves.scheduler.back(WS, B, { module: "chats", item: key });
   await w.quiet();
@@ -1202,4 +1264,269 @@ test("Moves.failedChats reports failed/refused chat moves with sessions and toNa
   await w.quiet();
   assert.equal(out.failed, null, JSON.stringify(out.failed));
   assert.deepEqual(a.moves.failedChats(WS), []);
+});
+
+test("a job whose start there timed out, perhaps run there, through the move's own asking stays stopped here, never on both", async () => {
+  const w = world();
+  const a = w.get(A);
+  const b = w.get(B);
+  const chat = await stillfailChat(a);
+  a.jobs.push({ id: "a-dev", session: chat.key, name: "dev", command: "npm run dev", cwd: a.rig.session(chat.key).workspace, port: 3000, watch: false });
+  w.tamper((to, r) => {
+    if (to === B && r.method === "move.job.start") {
+      // (it ran there, its answer lost: as mesh/peer.ts says a request written with no answer in time)
+      b.jobs.push({ ...r.job, id: "b-dev" });
+      throw markMayHaveRun(new Error("peer request timed out; execution may have happened"));
+    }
+    return r;
+  });
+  const out = await a.moves.scheduler.move(WS, B, { all: true, follow: ["jobs"] });
+  await w.quiet();
+  assert.ok((out.failures ?? []).some((f) => f.item.id === `${chat.key}#dev`), `the job's move failed: ${JSON.stringify(out.failures)}`);
+  assert.ok(!a.jobs.some((j) => j.name === "dev"), "not run here again");
+  assert.ok(b.jobs.some((j) => j.name === "dev"), "it runs there");
+  const item = (await a.moves.scheduler.plan(WS, B)).items.find((x) => x.id === `${chat.key}#dev`);
+  assert.notEqual(item?.state, "here", `kept, not said here: ${JSON.stringify(item)}`);
+});
+
+test("a job's start that may have run there, then refused as it is asked again, stays stopped here and kept, never on both", async () => {
+  const w = world();
+  const a = w.get(A);
+  const b = w.get(B);
+  const chat = await stillfailChat(a);
+  a.jobs.push({ id: "a-dev", session: chat.key, name: "dev", command: "npm run dev", cwd: a.rig.session(chat.key).workspace, port: 3000, watch: false });
+  let starts = 0;
+  w.tamper((to, r) => {
+    if (to === B && r.method === "move.job.start") {
+      starts += 1;
+      // (taken there, its connection gone before it answered; asked again, refused: it is there already)
+      if (starts === 1) {
+        b.jobs.push({ ...r.job, id: "b-dev" });
+        throw markMayHaveRun(new PeerGone());
+      }
+      throw new Refused("a job of that name runs here");
+    }
+    return r;
+  });
+  const out = await a.moves.scheduler.move(WS, B, { all: true, follow: ["jobs"] });
+  await w.quiet();
+  assert.ok(starts >= 2, `asked again: ${starts}`);
+  assert.ok((out.failures ?? []).some((f) => f.item.id === `${chat.key}#dev`), `the job's move failed: ${JSON.stringify(out.failures)}`);
+  assert.ok(!a.jobs.some((j) => j.name === "dev"), "not run here again");
+  assert.ok(b.jobs.some((j) => j.name === "dev"), "it runs there");
+  const item = (await a.moves.scheduler.plan(WS, B)).items.find((x) => x.id === `${chat.key}#dev`);
+  assert.equal(item?.state, "stopped", `kept: ${JSON.stringify(item)}`);
+});
+
+test("round 11: handover failing in jobs.stop releases chat hold, restores stopped jobs, and allows retry without handingAlready", async () => {
+  const w = world();
+  const a = w.get(A);
+  const b = w.get(B);
+  const chat = await stillfailChat(a);
+  a.jobs.push({ id: "a-j1", session: chat.key, name: "j1", command: "sleep 60", cwd: a.rig.session(chat.key).workspace, port: null, watch: false });
+  const origKeep = a.moves.jobs.keep.bind(a.moves.jobs);
+  let failOnce = true;
+  a.moves.jobs.keep = async (keys, why) => {
+    if (failOnce) {
+      failOnce = false;
+      throw new Error("schedule process group still running after SIGKILL");
+    }
+    return await origKeep(keys, why);
+  };
+  await assert.rejects(a.moves.handover.handOver(chat.key, B), /没有迁到|stayed|not moved/i);
+  await w.quiet();
+  assert.equal(a.rig.store.handedTo(chat.key), null, "chat stays here after jobs.stop failure");
+  assert.ok(a.jobs.some((j) => j.name === "j1"), "stopped job restored on failure");
+  // Retry must NOT fail with handingAlready and must hand over cleanly to B.
+  await a.moves.handover.handOver(chat.key, B);
+  await w.quiet();
+  assert.equal(a.rig.store.handedTo(chat.key)?.station, B, "retry handover succeeded");
+  assert.ok(b.rig.store.getSession(chat.key) !== null, "chat arrived on B");
+});
+
+test("round 12: partial jobs.stop failure with plain job + schedule restores plain job exactly once (no duplicate) and allows retry", async () => {
+  const w = world();
+  const a = w.get(A);
+  const b = w.get(B);
+  const chat = await stillfailChat(a);
+  const cwd = a.rig.session(chat.key).workspace;
+  a.jobs.push(
+    { id: "a-plain", session: chat.key, name: "plain0", command: "sleep 60", cwd, port: null, watch: false },
+    { id: "a-sched", session: chat.key, name: "sched1", command: "sleep 60", cwd, port: null, watch: false, schedule: { json: '{"type":"interval","everySec":3600,"atMs":0,"tz":"UTC","mode":"command"}', prompt: "p", paused: false, lastSlot: null, summary: "", id: "a-sched" } },
+  );
+  // Intercept underlying JobsModule stop: plain0 stops ok, sched1 fails on first attempt, succeeds on retry.
+  // Use real JobsModule.keep + real Handover.#fail -> startKeptOne without mocking keep itself!
+  let failSched = true;
+  const origStart = a.moves.jobs.startKeptOne.bind(a.moves.jobs);
+  let plainRestores = 0;
+  a.moves.jobs.startKeptOne = async (job) => {
+    const before = a.started.length;
+    await origStart(job);
+    if (job.name === "plain0" && a.started.length > before) plainRestores += 1;
+  };
+  const origKeep = a.moves.jobs.keep.bind(a.moves.jobs);
+  a.moves.jobs.keep = async (keys, why) => {
+    if (failSched) {
+      failSched = false;
+      // Stop & keep plain0 via real keep on just plain0, then throw when stopping sched1 (leaving sched1 running).
+      const saved = a.jobs.splice(1, 1);
+      try {
+        await origKeep(keys, why);
+      } finally {
+        a.jobs.push(...saved);
+      }
+      throw new Error("schedule process group still running after SIGKILL");
+    }
+    return await origKeep(keys, why);
+  };
+  await assert.rejects(a.moves.handover.handOver(chat.key, B), /没有迁到|stayed|not moved/i);
+  await w.quiet();
+  assert.equal(a.rig.store.handedTo(chat.key), null, "chat not handed over on partial stop failure");
+  assert.equal(b.rig.store.getSession(chat.key), null, "chat never arrived on B");
+  assert.equal(plainRestores, 1, "plain0 restored exactly once, never duplicated");
+  assert.equal(a.jobs.filter((j) => j.name === "plain0").length, 1, "exactly one plain0 instance running on A");
+  assert.equal(a.jobs.filter((j) => j.name === "sched1").length, 1, "sched1 still has exactly one instance (not duplicated)");
+  // Retry handover now succeeds cleanly.
+  await a.moves.handover.handOver(chat.key, B);
+  await w.quiet();
+  assert.equal(a.rig.store.handedTo(chat.key)?.station, B, "retry handover succeeded");
+  assert.ok(b.rig.store.getSession(chat.key) !== null, "chat arrived on B on retry");
+});
+
+test("isSessionLiveHere treats committed moves as ended across restart, keeps failed moves live, and restores liveness when returned", async () => {
+  const w = world();
+  const a = w.get(A);
+  const b = w.get(B);
+  const { key } = await stillfailChat(a);
+  assert.equal(a.rig.store.isSessionLiveHere(key), true, "live before move");
+
+  // Failed move before commit keeps session live here.
+  const prev = a.moves.handover;
+  assert.ok(prev !== null);
+  a.rig.store.goneTo([], B, {});
+  assert.equal(a.rig.store.isSessionLiveHere(key), true, "still live when nothing committed");
+
+  // Committed move emits moved and marks session ended on source.
+  const movedEvents: string[] = [];
+  const unsub = a.rig.store.subscribe((c) => {
+    if (c.type === "moved") movedEvents.push(c.key);
+  });
+  const out = await a.moves.scheduler.move(WS, B, { module: "chats", item: key });
+  await w.quiet();
+  unsub();
+  assert.equal(out.failed, null);
+  assert.ok(movedEvents.includes(key), "moved event emitted after commit");
+  assert.equal(a.rig.store.isSessionLiveHere(key), false, "source marks moved chat ended");
+  assert.equal(b.rig.store.isSessionLiveHere(key), true, "target marks arrived chat live");
+
+  // Move back to A: chat returns and becomes live on A again.
+  const back = await b.moves.scheduler.move(WS, A, { module: "chats", item: key });
+  await w.quiet();
+  assert.equal(back.failed, null);
+  assert.equal(a.rig.store.isSessionLiveHere(key), true, "returned chat is live on A again");
+  assert.equal(b.rig.store.isSessionLiveHere(key), false, "B now marks moved-back chat ended");
+});
+
+test("handed_over.vault_owners preserves moved chat vault needs after source vault_grants are revoked and clears on return", async () => {
+  const w = world();
+  const a = w.get(A);
+  const b = w.get(B);
+  const { key } = await stillfailChat(a);
+  a.rig.store.db.exec("CREATE TABLE IF NOT EXISTS vault_grants (ws TEXT NOT NULL, id TEXT NOT NULL, session TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws, id))");
+  a.rig.store.db.prepare("INSERT INTO vault_grants(ws, id, session, body) VALUES(?, ?, ?, ?)").run(
+    WS,
+    "vg-move-1",
+    key,
+    JSON.stringify({ id: "vg-move-1", ws: WS, session: key, request: { owner: "alice@example.com", kind: "plain" } }),
+  );
+  // Commit move A -> B: goneTo snapshots vault_owners inside the commit transaction.
+  const moved = await a.moves.scheduler.move(WS, B, { module: "chats", item: key });
+  await w.quiet();
+  assert.equal(moved.failed, null);
+  // Revoke source vault_grants (simulating post-move cleanup & source restart).
+  a.rig.store.db.prepare("DELETE FROM vault_grants WHERE session = ?").run(key);
+  const row = a.rig.store.db.prepare("SELECT vault_owners FROM handed_over WHERE session = ?").get(key) as { vault_owners: string | null } | undefined;
+  assert.equal(row?.vault_owners, JSON.stringify(["alice@example.com"]), "handed_over.vault_owners recorded before grant revocation");
+  // Idempotent replay of goneTo after grant deletion preserves vault_owners.
+  a.rig.store.goneTo([key], B, { [key]: { thread: 1, there: 10 } });
+  const rowReplay = a.rig.store.db.prepare("SELECT vault_owners FROM handed_over WHERE session = ?").get(key) as { vault_owners: string | null } | undefined;
+  assert.equal(rowReplay?.vault_owners, JSON.stringify(["alice@example.com"]), "goneTo replay preserves vault_owners");
+  // Returning the chat removes its handed_over row and clears saved vault_owners.
+  const back = await b.moves.scheduler.move(WS, A, { module: "chats", item: key });
+  await w.quiet();
+  assert.equal(back.failed, null);
+  assert.equal(a.rig.store.db.prepare("SELECT vault_owners FROM handed_over WHERE session = ?").get(key), undefined, "handed_over cleared on return");
+});
+
+test("Store.goneTo refuses overwriting an existing handed_over row for a different station while staying idempotent for the same station", async () => {
+  const w = world();
+  const a = w.get(A);
+  const { key } = await stillfailChat(a);
+  a.rig.store.goneTo([key], B, { [key]: { thread: 1, there: 10 } });
+  assert.equal(a.rig.store.handedTo(key)?.station, B);
+  // Same-station recovery replay remains idempotent.
+  a.rig.store.goneTo([key], B, { [key]: { thread: 1, there: 10 } });
+  assert.equal(a.rig.store.handedTo(key)?.station, B);
+  // Different target station must throw instead of overwriting B.
+  assert.throws(() => a.rig.store.goneTo([key], "station-c", { [key]: { thread: 1, there: 20 } }), /already handed over/);
+  assert.equal(a.rig.store.handedTo(key)?.station, B, "original target B preserved");
+});
+
+test("restart on source A while a moved chat is returning from B (ws=coming:) skips stale goneTo without rejecting start()", async () => {
+  const w = world();
+  const a = w.get(A);
+  const b = w.get(B);
+  const { key } = await stillfailChat(a);
+  const other = await stillfailChat(a);
+  // 1. Move chat A -> B so A has an outgoing `done` record.
+  await a.moves.handover.handOver(key, B);
+  await w.quiet();
+  assert.equal(a.rig.store.handedTo(key)?.station, B);
+  assert.equal(a.moves.handover.outs().find((o) => o.keys.includes(key))?.step, "done");
+
+  // 2. Move chat B -> A, failing handover.show so B's rows arrive on A (ws="coming:...") before it is shown.
+  let holdShow = true;
+  w.tamper((to, r) => {
+    if (to === A && r.method === "handover.show" && holdShow) throw new Error("station unreachable");
+    return r;
+  });
+  await b.moves.handover.handOver(key, A);
+  await w.quiet();
+  assert.ok(a.rig.store.sessionWs(key)?.startsWith("coming:"), `expected coming: ws on A, got ${a.rig.store.sessionWs(key)}`);
+
+  // 3. Restart A before handover.show completes: start() must NOT throw and must preserve coming: ws.
+  await a.moves.close();
+  const next = nextProcess(a, Promise.resolve());
+  await next.started;
+  a.moves = next.next;
+  assert.ok(a.rig.store.sessionWs(key)?.startsWith("coming:"), "restart preserved returning chat's coming: ws");
+
+  // Unblock show and confirm both returning chat and other moves continue working cleanly.
+  holdShow = false;
+  b.moves.handover.reached(A);
+  await w.quiet();
+  assert.equal(a.rig.store.handedTo(key), null, "chat finished returning to A");
+  assert.equal(a.rig.store.liveOf([key]).length, 1, "returning chat is live on A");
+  const movedOther = await a.moves.scheduler.move(WS, B, { module: "chats", item: other.key });
+  await w.quiet();
+  assert.equal(movedOther.failed, null, `other move after restart succeeded: ${JSON.stringify(movedOther.failed)}`);
+  assert.equal(a.rig.store.handedTo(other.key)?.station, B);
+});
+
+test("conflict detected before decided() fails the handover cleanly and drops the target copy without overwriting handed_over", async () => {
+  const w = world([A, B, C]);
+  const a = w.get(A);
+  const c = w.get(C);
+  const { key } = await stillfailChat(a);
+  // Simulate another move committing handed_over -> B right before A -> C decides.
+  a.onFail = (step) => {
+    if (step === "decide") a.rig.store.goneTo([key], B, { [key]: { thread: 1, there: 10 } });
+  };
+  await assert.rejects(a.moves.handover.handOver(key, C), /没有迁到|stayed|not moved|already handed over/i);
+  a.onFail = null;
+  await w.quiet();
+  const recToC = a.moves.handover.outs().find((o) => o.to === C && o.keys.includes(key));
+  assert.equal(recToC?.step, "failed", `handover to C must be marked failed, got ${recToC?.step}`);
+  assert.equal(a.rig.store.handedTo(key)?.station, B, "handed_over must remain B");
+  assert.equal(c.rig.store.getSession(key), null, "target copy on C must be dropped");
 });

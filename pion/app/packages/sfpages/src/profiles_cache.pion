@@ -7,10 +7,12 @@
 
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "paint"
 import "settings"
 import "sf"
+import "sfbase"
 import "signals"
 import "ui"
 import "view"
@@ -129,28 +131,11 @@ fn ov_cache_drops(s : String) -> Array[OvCacheDrop] {
 }
 
 ///|
-fn ov_cache_row_of(j : codec::Json) -> OvCacheRow {
-  let v = Some(j)
-  let n = collections::arr_map(settings::items(v, "n"), fn(x) {
-    match x {
-      codec::Json::Number(d, _) => d
-      _ => -1.0
-    }
-  })
-  let at = fn(i : Int) -> Double { collections::arr_get(n, i).unwrap_or(-1.0) }
+fn ov_cache_row_of(r : core_bus::TypedModelCacheRow) -> OvCacheRow {
+  let at = fn(i : Int) -> Double { if i < r.n.items.length() { r.n.items[i] } else { -1.0 } }
   OvCacheRow::{
-    key: settings::text(v, "key"),
-    model: settings::text(v, "model"),
-    runtime_text: settings::text(v, "runtimeText"),
-    hit: at(0),
-    drop: at(1),
-    lost_k: at(3),
-    hot: at(5).to_int(),
-    ttl: at(6).to_int(),
-    switched: at(7).to_int(),
-    penalty: at(8),
-    trend: ov_cache_trend(settings::text(v, "trend")),
-    drops: ov_cache_drops(settings::text(v, "drops")),
+    key: r.key, model: r.model, runtime_text: r.runtime_text, hit: at(0), drop: at(1), lost_k: at(3), hot: at(5).to_int(),
+    ttl: at(6).to_int(), switched: at(7).to_int(), penalty: at(8), trend: ov_cache_trend(r.trend), drops: ov_cache_drops(r.drops),
   }
 }
 
@@ -365,10 +350,10 @@ fn ov_cache_row_node(r : view::View, row : () -> OvCacheRow, plot_w : () -> Doub
   r.box(fn(figs) {
     figs.row(.Is(true)).gap(.Is(12.0)).lines_up(.Is(Some(.Start))) |> ignore
     let t = fn() { sf::theme() }
-    ov_cache_figure_node(figs, fn() { ov_pick("缓存率", "快取命中率", "Cache hit", "キャッシュ率", "캐시 적중률") }, fn() { ov_cache_pct(row().hit) }, fn() { t().p.text })
-    ov_cache_figure_node(figs, fn() { ov_pick("丢弃率", "丟棄率", "Prefix lost", "破棄率", "폐기율") }, fn() { ov_cache_pct(row().drop) }, fn() { ov_cache_drop_ink(row().drop) })
-    ov_cache_figure_node(figs, fn() { ov_pick("重算", "重算", "Re-sent", "再計算", "재계산") }, fn() { ov_cache_tokens(row().lost_k) }, fn() { t().p.text })
-    ov_cache_figure_node(figs, fn() { ov_pick("多花", "多花", "Extra cost", "追加コスト", "추가 비용") }, fn() { ov_cache_money(row().penalty) }, fn() {
+    ov_cache_figure_node(figs, fn() { sf::t("web-pages.profiles.overview.cacheHit") }, fn() { ov_cache_pct(row().hit) }, fn() { t().p.text })
+    ov_cache_figure_node(figs, fn() { sf::t("web-pages.profiles.overview.prefixLost") }, fn() { ov_cache_pct(row().drop) }, fn() { ov_cache_drop_ink(row().drop) })
+    ov_cache_figure_node(figs, fn() { sf::t("web-pages.profiles.overview.resent") }, fn() { ov_cache_tokens(row().lost_k) }, fn() { t().p.text })
+    ov_cache_figure_node(figs, fn() { sf::t("web-pages.profiles.overview.extraCost") }, fn() { ov_cache_money(row().penalty) }, fn() {
       if row().penalty > 0.0 { t().p.warn_ink } else { t().p.text }
     })
   })
@@ -377,13 +362,13 @@ fn ov_cache_row_node(r : view::View, row : () -> OvCacheRow, plot_w : () -> Doub
   r.show(fn() { row().hot + row().ttl + row().switched > 0 }, at_once=true, fn(why) {
     why.row(.Is(true)).gap(.Is(6.0)).lines_up(.Is(Some(.Middle))).wraps(.Is(Some(6.0))) |> ignore
     why.show(fn() { row().hot > 0 }, at_once=true, fn(b) {
-      sf::badge_node(b, fn() { ov_pick("热驱逐 ", "熱驅逐 ", "Evicted ", "退避 ", "축출 ") + row().hot.to_string() }, tone=.Red) |> ignore
+      sf::badge_node(b, fn() { sf::t("web-pages.profiles.overview.evicted", args=[("count", row().hot.to_string())]) }, tone=.Red) |> ignore
     })
     why.show(fn() { row().ttl > 0 }, at_once=true, fn(b) {
-      sf::badge_node(b, fn() { ov_pick("超时 ", "逾時 ", "Expired ", "期限切れ ", "만료 ") + row().ttl.to_string() }, tone=.Amber) |> ignore
+      sf::badge_node(b, fn() { sf::t("web-pages.profiles.overview.expired", args=[("count", row().ttl.to_string())]) }, tone=.Amber) |> ignore
     })
     why.show(fn() { row().switched > 0 }, at_once=true, fn(b) {
-      sf::badge_node(b, fn() { ov_pick("切号 ", "切換帳號 ", "Switched ", "切替 ", "계정 전환 ") + row().switched.to_string() }, tone=.Blue) |> ignore
+      sf::badge_node(b, fn() { sf::t("web-pages.profiles.overview.switched", args=[("count", row().switched.to_string())]) }, tone=.Blue) |> ignore
     })
   })
   r.show(fn() { row().trend.length() > 1 }, at_once=true, fn(tr) {
@@ -391,7 +376,7 @@ fn ov_cache_row_node(r : view::View, row : () -> OvCacheRow, plot_w : () -> Doub
     tr.box(fn(cv) {
       cv
       .height(.Is(Some(40.0)))
-      .says(.Is(Some(view::said(.Image, label=ov_pick("缓存率走势", "快取命中率走勢", "Cache hit trend", "キャッシュ率の推移", "캐시 적중률 추이")))))
+      .says(.By(fn() { Some(view::said(.Image, label=sf::t("web-pages.profiles.overview.cacheTrend"))) }))
       .rects(.By(fn() { plot.get().0 }))
       .shapes(.By(fn() { plot.get().1 }))
       .lines(.By(fn() { plot.get().2 }))
@@ -404,7 +389,7 @@ fn ov_cache_row_node(r : view::View, row : () -> OvCacheRow, plot_w : () -> Doub
 ///|
 /// `模型缓存`'s heading.
 pub fn ov_cache_heading_node(parent : view::View) -> Unit {
-  sf::section_heading_node(parent, fn() { ov_pick("模型缓存", "模型快取", "Model cache", "モデルキャッシュ", "모델 캐시") })
+  sf::section_heading_node(parent, fn() { sf::t("web-pages.profiles.overview.modelCache") })
 }
 
 ///|
@@ -439,7 +424,7 @@ pub fn ov_cache_piece_node(b : view::View, rows : () -> Array[OvCacheRow], key :
       ov_cache_row_node(inner, fn() {
         match now.get() {
           Some((r, _)) => r
-          None => ov_cache_row_of(codec::Json::Null)
+          None => OvCacheRow::{ key: "", model: "", runtime_text: "", hit: -1.0, drop: -1.0, lost_k: -1.0, hot: -1, ttl: -1, switched: -1, penalty: -1.0, trend: [], drops: [] }
         }
       }, fn() { collections::cmp_maximum(0.0, room.width() - (if sf::look_node(inner) is .Narrow { 24.0 } else { 0.0 })) })
     })
@@ -451,7 +436,7 @@ pub fn ov_cache_piece_node(b : view::View, rows : () -> Array[OvCacheRow], key :
 pub fn ov_cache_none_node(b : view::View) -> Unit {
   sf::card_piece_node(b, fn() { sf::CardPiece::CardWhole }, wide_card=true, fn(card) {
     sf::words_node(card, fn() {
-      ov_pick("这段时间里没有缓存数据", "這段時間內沒有快取資料", "No cache data in this span", "この期間のキャッシュデータはありません", "이 기간의 캐시 데이터가 없습니다")
+      sf::t("web-pages.profiles.overview.cacheNone")
     }, fn() { ui::text_style(size=.Meta, leading=.L5, wrap=true, w=ui::Len::Full, color=.Data(sf::theme().p.subtle)) })
     |> ignore
   })
@@ -462,34 +447,25 @@ pub fn ov_cache_none_node(b : view::View) -> Unit {
 pub fn ov_cache_more_node(b : view::View, hidden : () -> Int) -> Unit {
   b.padding(.By(fn() { if sf::look_node(b) is .Narrow { (12.0, 0.0, 12.0, 12.0) } else { (16.0, 0.0, 0.0, 12.0) } })) |> ignore
   sf::words_node(b, fn() {
-    let n = hidden().to_string()
-    ov_pick("另有 " + n + " 个模型", "另有 " + n + " 個模型", "+" + n + " more", "ほか " + n + " モデル", "외 " + n + "개 모델")
+    sf::t("web-pages.profiles.overview.cacheMore", args=[("count", hidden().to_string())])
   }, fn() { ui::text_style(size=.Meta, leading=.L5, wrap=true, w=ui::Len::Full, color=.Data(sf::theme().p.subtle), tabular=true) })
   |> ignore
 }
 
 ///|
-/// How many more models `modelCache` had of `workspace` over `span` than its rows show.
-pub fn ov_cache_hidden(core : settings::Core, workspace : () -> String, span : () -> String) -> () -> Int {
-  let topic = fn() {
-    (core.topic)("modelCache", collections::ordered_map_from_array([
+/// What `modelCache` says of `workspace` over `span`, told only as it comes out otherwise.
+pub fn ov_cache_view(core : settings::Core, workspace : () -> String, span : () -> String) -> () -> Option[core_bus::TypedModelCacheView] {
+  let made = signals::computed(fn(_) {
+    sfbase::model_cache_of((core.topic)("modelCache", collections::ordered_map_from_array([
       ("scope", codec::Json::String(workspace())),
       ("span", codec::Json::String(span())),
-    ])).get()
-  }
-  let made = signals::computed(fn(_) { settings::number(topic().value, "hidden").to_int() }, same=fn(a, b) { a == b })
+    ])).get().value)
+  }, same=fn(a, b) { a == b })
   fn() { made.get() }
 }
 
 ///|
-/// The rows `modelCache` says of `workspace` over `span`, made again only where a row's JSON changed.
-pub fn ov_cache_rows(core : settings::Core, workspace : () -> String, span : () -> String) -> () -> Array[OvCacheRow] {
-  let topic = fn() {
-    (core.topic)("modelCache", collections::ordered_map_from_array([
-      ("scope", codec::Json::String(workspace())),
-      ("span", codec::Json::String(span())),
-    ])).get()
-  }
-  let made = signals::computed(fn(_) { collections::arr_map(settings::items(topic().value, "rows"), ov_cache_row_of) }, same=fn(a, b) { a == b })
-  fn() { made.get() }
+/// The view's rows as they are drawn, none while not answered.
+pub fn ov_cache_rows(v : Option[core_bus::TypedModelCacheView]) -> Array[OvCacheRow] {
+  match v { Some(view) => collections::arr_map(view.rows.items.to_array(), ov_cache_row_of); Option::None => [] }
 }

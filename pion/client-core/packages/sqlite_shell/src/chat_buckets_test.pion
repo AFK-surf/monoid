@@ -1,0 +1,153 @@
+// The list's counts and project groups of `chat_counts` (`read_chat_counts`, `read_chat_group_sums_by_station`) with
+// rows read apart taken down, on real SQLite: each as the rows of `chat` left would count them, a project of none and
+// one of "" two groups till they are put together (their latest each read again without the rows apart).
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+fn cb_ok[T](result : sql::SqlResult[T]) -> T {
+  match result {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("chat buckets: " + e.message)
+  }
+}
+
+fn cb_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("chat buckets: " + what) }
+}
+
+/// The rows of `chat` the list counts under `q` and `f`, those read apart left out, counted whole: by station its
+/// count and running; by station and project (none and "" together, as the groups are told) each group's sums.
+fn cb_reference(db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter) -> (String, String) {
+  let keep = "c.archived = 0 AND coalesce(c.led, 0) = 0 AND c.station IN (SELECT value FROM json_each(?1)) AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) AND (?4 = 0 OR c.watched = 1) AND (?7 = 0 OR c.unread = 1) AND (?5 = 0 OR (?5 = 1 AND coalesce(c.project, '') = '') OR (?5 = 2 AND c.project = ?6))" +
+  " AND (c.thread IS NULL OR c.station || char(1) || c.thread NOT IN (SELECT value FROM json_each(?8)))" +
+  " AND (c.session IS NULL OR c.station || char(1) || c.session NOT IN (SELECT value FROM json_each(?9)))"
+  let strs = fn(xs : Array[String]) -> base_codec::Json {
+    let out : Array[base_codec::Json] = []
+    for x in xs { out.push(base_codec::json_str(x)) }
+    base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(out)))
+  }
+  let b = fn(v : Bool) -> base_codec::Json { base_codec::json_int(if v { 1 } else { 0 }) }
+  let ps = [strs(q.stations), b(q.mine), base_codec::json_int(q.hidden), b(q.watching), base_codec::json_int(f.project_mode), base_codec::json_str(f.project), b(f.unread), strs(q.apart_threads), strs(q.apart_sessions)]
+  let list = cb_ok(db.all("SELECT c.station, count(*), sum(c.state IS 'run') FROM chat c WHERE " + keep + " GROUP BY c.station ORDER BY c.station", params=ps))
+  let groups = cb_ok(db.all(
+    "SELECT c.station, coalesce(c.project, ''), count(*), sum(CASE WHEN c.state IS NOT NULL THEN c.state IS 'run' ELSE coalesce(c.running, 0) = 1 END), sum(coalesce(c.asks = 1, 0)), sum(c.tone IS 'done'), max(c.last_active), sum(c.tone IS 'alert'), " +
+    "sum(CASE WHEN c.state IS NOT NULL OR coalesce(c.asks, 0) = 1 OR c.pinned_at IS NOT NULL OR (c.mine = 1 AND c.unread = 1) THEN 1 ELSE 0 END) FROM chat c WHERE " + keep +
+    " GROUP BY c.station, coalesce(c.project, '') ORDER BY c.station, coalesce(c.project, '')", params=ps))
+  let said = fn(rows : Array[Array[base_codec::Json]]) -> String {
+    let out : Array[String] = []
+    for r in rows {
+      let cols : Array[String] = []
+      for i in 0..<r.length() { cols.push(sql::col_text(r, i)) }
+      out.push(cols.join("|"))
+    }
+    out.sort()
+    out.join(";")
+  }
+  (said(list), said(groups))
+}
+
+/// What the reads say, in the reference's order and shape (stations with none left out).
+fn cb_read(db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter) -> (String, String) {
+  let counts : Map[String, (Int, Int)] = Map::new()
+  cb_ok(store::read_chat_counts(db, q, f, counts))
+  let stations = q.stations.copy()
+  stations.sort()
+  let list : Array[String] = []
+  for st in stations {
+    match counts.get(st) {
+      Some((n, run)) if n > 0 => list.push(st + "|" + n.to_string() + "|" + run.to_string())
+      _ => ()
+    }
+  }
+  let into : Map[String, Array[store::ChatGroupSum]] = Map::new()
+  cb_ok(store::read_chat_group_sums_by_station(db, q, f, into))
+  let groups : Array[String] = []
+  for st in stations {
+    let sums = into.get(st).unwrap_or([])
+    let lines : Array[String] = []
+    for g in sums {
+      if g.chat_count == 0 { continue }
+      lines.push(st + "|" + g.project + "|" + g.chat_count.to_string() + "|" + g.running.to_string() + "|" + g.asking.to_string() + "|" + g.unread.to_string() + "|" + g.latest.to_string() + "|" + g.alert.to_string() + "|" + g.active.to_string())
+    }
+    for l in lines { groups.push(l) }
+  }
+  list.sort()
+  groups.sort()
+  (list.join(";"), groups.join(";"))
+}
+
+test "chat buckets: counts and groups with rows read apart count as the rows left, none and \"\" apart till put together" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("buckets")
+  let db = cb_ok(store::open_account_db(s.sh, "buckets")).db
+  cb_must(db.verified_tables.contains("chat_counts"), "chat_counts kept")
+  // (ws/a: a project of none whose latest row is read apart, one of "" whose latest is not, a group emptied by the
+  // rows apart, and one named; ws/b beside it)
+  let rows = [
+    "('ws/a','n1',0,1,10,'n1',500,1,NULL,NULL,'run',1,0,'alert',NULL,0,0,0,'{}')",
+    "('ws/a','n2',0,2,11,'n2',300,1,NULL,NULL,NULL,0,1,NULL,1,0,0,1,'{}')",
+    "('ws/a','n3',0,3,12,'n3',250,0,NULL,NULL,'block',0,0,'done',NULL,0,1,1,'{}')",
+    "('ws/a','e1',0,4,20,'e1',400,1,'',NULL,'run',1,0,NULL,NULL,0,0,0,'{}')",
+    "('ws/a','e2',0,5,21,'e2',350,1,'',NULL,NULL,1,1,'done',NULL,0,0,1,'{}')",
+    "('ws/a','g1',0,6,30,'g1',600,1,'gone',NULL,'run',1,0,NULL,NULL,0,0,0,'{}')",
+    "('ws/a','p1',0,7,40,'p1',700,1,'P',NULL,NULL,0,0,'alert',5,0,0,0,'{}')",
+    "('ws/a','p2',0,8,41,'s-p2',650,0,'P',NULL,'run',1,1,NULL,NULL,0,1,0,'{}')",
+    "('ws/b','b1',0,9,50,'b1',800,1,NULL,NULL,'run',1,0,NULL,NULL,0,0,0,'{}')",
+    "('ws/b','b2',0,10,51,'b2',810,1,'',NULL,NULL,0,0,'done',NULL,0,0,1,'{}')",
+    "('ws/b','b3',0,11,52,'b3',820,1,'P',NULL,NULL,0,1,NULL,NULL,0,0,0,'{}')",
+  ]
+  cb_ok(db.exec("INSERT INTO chat (station,id,archived,ord,thread,session,last_active,mine,project,led,state,running,asks,tone,pinned_at,hidden,watched,unread,json) VALUES " + rows.join(",")))
+  let all = ["ws/a", "ws/b"]
+  let none = store::chat_list_filter_none()
+  let filters = [
+    none,
+    store::ChatListFilter::{ ..none, unread: true },
+    store::ChatListFilter::{ ..none, project_mode: 1 },
+    store::ChatListFilter::{ ..none, project_mode: 2, project: "P" },
+  ]
+  let aparts : Array[(Array[String], Array[String])] = [
+    ([], []),
+    (["ws/a\u{01}10"], []),
+    (["ws/a\u{01}10", "ws/a\u{01}30"], ["ws/a\u{01}s-p2"]),
+    (["ws/a\u{01}10", "ws/a\u{01}11", "ws/a\u{01}12"], ["ws/a\u{01}e2", "ws/b\u{01}b2"]),
+    (["ws/a\u{01}10", "ws/b\u{01}51"], ["ws/a\u{01}n1", "ws/a\u{01}e1"]),
+  ]
+  let mut checked = 0
+  for f in filters {
+    for apart in aparts {
+      for mine in [false, true] {
+        for hidden in [0, 2] {
+          let q = store::ChatWindowQuery::{ stations: all, mine, hidden, watching: false, apart_threads: apart.0, apart_sessions: apart.1, limit: 50 }
+          let want = cb_reference(db, q, f)
+          let got = cb_read(db, q, f)
+          cb_must(got.0 == want.0, "counts " + apart.0.join(",") + " / " + apart.1.join(",") + ": " + got.0 + " vs " + want.0)
+          cb_must(got.1 == want.1, "groups " + apart.0.join(",") + " / " + apart.1.join(",") + " mine " + mine.to_string() + " hidden " + hidden.to_string() + " project " + f.project_mode.to_string() + ": " + got.1 + " vs " + want.1)
+          checked += 1
+        }
+      }
+    }
+  }
+  cb_must(checked == 80, "every case")
+  // (the project of none's latest read apart: its group read again, 300; "" keeps 400; put together, 400)
+  let q = store::ChatWindowQuery::{ stations: all, mine: false, hidden: 0, watching: false, apart_threads: ["ws/a\u{01}10"], apart_sessions: [], limit: 50 }
+  let into : Map[String, Array[store::ChatGroupSum]] = Map::new()
+  cb_ok(store::read_chat_group_sums_by_station(db, q, none, into))
+  let mut seen = false
+  for g in into.get("ws/a").unwrap_or([]) {
+    if g.unclassified {
+      seen = true
+      cb_must(g.latest == 400L && g.chat_count == 4 && g.running == 2 && g.alert == 0, "none and \"\" put together after the apart: " + g.latest.to_string() + " " + g.chat_count.to_string())
+    }
+    cb_must(g.project != "gone" || g.chat_count == 1, "a group with a row left")
+  }
+  cb_must(seen, "unclassified told")
+  // (a group whose rows are all read apart is left out)
+  let q2 = store::ChatWindowQuery::{ ..q, apart_threads: ["ws/a\u{01}30"] }
+  let into2 : Map[String, Array[store::ChatGroupSum]] = Map::new()
+  cb_ok(store::read_chat_group_sums_by_station(db, q2, none, into2))
+  for g in into2.get("ws/a").unwrap_or([]) { cb_must(g.project != "gone", "an emptied group left out") }
+  db.close()
+  s.dispose()
+}

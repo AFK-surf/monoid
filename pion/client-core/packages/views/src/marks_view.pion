@@ -3,6 +3,7 @@
 // using the SQLite partial index `chat_marked` (zero N+1 reads, zero 200-row cap) + `prefs` (`badgeKinds`, `failsGone`) + failed `outbox`.
 
 import "base_codec"
+import "session_state"
 import "i18n"
 import "sql"
 import "store"
@@ -66,29 +67,11 @@ fn parse_fails_gone(prefs_opt : Option[base_codec::Json], ws_id : String) -> Map
 
 /// Match `client/core-ts/src/views/marks.ts` `failureOf(station, row)`.
 pub fn failure_key_of(station : String, row : base_codec::Json) -> String {
-  let mut at : Int64 = 0L
-  let agents = j_arr(row, "agents")
-  for i in 0..<agents.length() {
-    let a = agents[i]
-    let status = shown_status(a)
-    if status != "failed" && status != "unexpected" && status != "aborted" {
-      continue
-    }
-    let when_opt : Option[Int64] = match base_codec::json_get(a, "lastTurn") {
-      Some(lt) => match j_opt_int64(lt, "endedAt") {
-        Some(v) => Some(v)
-        None => match j_opt_int64(lt, "startedAt") {
-          Some(v) => Some(v)
-          None => j_opt_int64(a, "lastActiveAt")
-        }
-      }
-      None => j_opt_int64(a, "lastActiveAt")
-    }
-    match when_opt {
-      Some(v) => if v > at { at = v }
-      None => ()
-    }
-  }
+  failure_key_at(station, row, failure_at_of(session_state::raw_sessions_of_row(row)))
+}
+
+/// `failure_key_of` with its agents' failure time (`failure_at_of`) in hand.
+fn failure_key_at(station : String, row : base_codec::Json, at : Int64) -> String {
   let id_part = match j_opt_str(row, "id") {
     Some(s) => s
     None => match j_opt_int(row, "thread") {
@@ -199,7 +182,7 @@ fn marks_chat_eq(a : Option[(String, String)], b : Option[(String, String)]) -> 
 }
 
 /// Bottom-up iterative stable merge sort: urgency ascending, then `at` descending (`O(N log N)`).
-fn sort_marks_items(items : Array[(Int, Int64, base_codec::Json)]) -> Unit {
+pub fn sort_marks_items(items : Array[(Int, Int64, base_codec::Json)]) -> Unit {
   let n = items.length()
   if n <= 1 { return }
   let buf : Array[(Int, Int64, base_codec::Json)] = items.copy()
@@ -319,6 +302,7 @@ fn build_station_mark_summary(
   c.add_scaled(memo.overlay_summary_delta(st, st_fg, changing, ob_threads, outbox_rev, ob_moved), 1)
   let (item_count, item_tone) = marks_item_summary(c)
   MarksStationSlice::{
+    ask_settled_rev: memo.ask_settled_rev,
     station_rev: st.rev,
     rows: [],
     station_name: sname,
@@ -344,6 +328,8 @@ fn build_station_mark_summary(
     has_items: false,
     marked_items: [],
     unsent_items: [],
+    row_items: memo.empty_row_items,
+    unsent_item_cache: memo.empty_unsent_items,
   }
 }
 
@@ -364,10 +350,21 @@ fn build_station_mark_slice(
   changing : MarksChanging,
   unsent_chats : Map[Int, MarksUnsentChat],
   unsent_rev : Int,
+  memo : MarksMemo,
+  prev_slice : Option[MarksStationSlice],
+  st_reach : Map[Int, Int],
 ) -> MarksStationSlice {
   let c = MarksStationBase::new()
   let marked_items : Array[(Int, Int64, base_codec::Json)] = []
   let unsent_items : Array[(Int, Int64, base_codec::Json)] = []
+  let row_items : Map[String, MarksRowItemCache] = Map::new()
+  let unsent_item_cache : Map[Int, MarksUnsentItemCache] = Map::new()
+  // (the items this station's slice made last, of the same station named the same: each row's taken again while
+  // what it is made of is the same, so one chat moved makes one item; words are the memo's, cleared as they change)
+  let (prev_rows, prev_unsent) = match prev_slice {
+    Some(p) if p.station_name == sname => (p.row_items, p.unsent_item_cache)
+    _ => (row_items, unsent_item_cache)
+  }
   let fails_gone : Map[String, Bool] = Map::new()
   for fk in st_fg { fails_gone.set(fk, true) }
   let seen_unsent : Map[Int, Bool] = Map::new()
@@ -377,34 +374,10 @@ fn build_station_mark_slice(
   for row in marked {
     // (one being archived from here: `marks.ts` `local.beingArchived`)
     if changing.being_archived(row.id, row.session, row.change_thread) { continue }
-    let thread_opt = row.thread
-    let unsent_opt : Option[base_codec::Json] = match thread_opt {
-      Some(th) => match st_unsent.get(th) {
-        Some(um) => {
-          seen_unsent.set(th, true)
-          Some(um)
-        }
-        None => None
-      }
-      None => None
-    }
-    let has_active_outbox = match thread_opt {
-      Some(th) => {
-        if st_active.contains(th) {
-          true
-        } else {
-          match row.decision_seq {
-            Some(cseq) => st_sent_in.get(th).unwrap_or(0) > cseq
-            None => false
-          }
-        }
-      }
-      None => false
-    }
-    let settled = changing.card_settled(row.id, row.session, row.change_thread, row.decision_seq)
-    let is_fg = match row.failure {
-      Some(fk) => fails_gone.contains(fk)
-      None => false
+    let (unsent_opt, has_active_outbox, settled, is_fg) = marks_row_inputs(memo, row, st_unsent, st_active, st_sent_in, changing, fails_gone, st_reach)
+    match unsent_opt {
+      Some(_) => match row.thread { Some(th) => seen_unsent.set(th, true); None => () }
+      None => ()
     }
     let (tone_opt, failure_opt) = row_contrib(c, row, unsent_opt.is_some(), has_active_outbox, settled, is_fg, 1)
     match tone_opt {
@@ -420,6 +393,22 @@ fn build_station_mark_slice(
           Some(id) => login_map.get(id).unwrap_or(("", None))
           None => ("", None)
         }
+        // (listed when it was told: a message of theirs that did not go as it was written, what waits on them or
+        // their failure as it was asked or failed, where after its last activity: `marks_at.pion`)
+        let at_ms = match unsent_opt {
+          Some(um) => outbox_item_at(row.at, um)
+          None => if tone == "wait" { row.wait_at } else if tone == "alert" { row.alert_at } else { row.at }
+        }
+        let urgency = if login.is_some() { -1 } else { marks_item_urgency(tone) }
+        match prev_rows.get(row.id) {
+          Some(p) if physical_equal(p.row, row) && p.tone == tone && p.failure == failure_opt &&
+          marks_same_unsent(p.unsent, unsent_opt) && p.login == login && p.program == program && p.login_ends == login_ends => {
+            row_items.set(row.id, p)
+            marked_items.push((urgency, at_ms, p.item))
+            continue
+          }
+          _ => ()
+        }
         let what_out = match unsent_opt {
           Some(um) => {
             let preview = plain_text_preview(j_str(um, "text"), lang=lang)
@@ -432,9 +421,8 @@ fn build_station_mark_slice(
               i18n::tr(lang, "core-views.marks.loginAny")
             }
           }
-          None => row.what
+          None => row.what_of(lang)
         }
-        let at_ms = row.at
         // Canonical `MarkItem` field order matching `shapes_gen.pion` (`MarkItem`):
         // kind, workspace, station, stationName, session?, thread?, title, what, seq?, failure?, login?, loginEnds?, options?,
         // optionDetails?, at
@@ -445,14 +433,13 @@ fn build_station_mark_slice(
           ("stationName", base_codec::json_str(sname)),
           ("session", base_codec::json_str(row.id)),
         ]
-        match thread_opt {
+        match row.thread {
           Some(th) if th >= 0 => item_fields.push(("thread", base_codec::json_int(th)))
           _ => ()
         }
         item_fields.push(("title", base_codec::json_str(row.title)))
         item_fields.push(("what", base_codec::json_str(what_out)))
-        let seq = if tone == "wait" { row.decision_seq } else if tone == "done" { row.last_seq } else { None }
-        match seq {
+        match marks_item_seq(tone, row) {
           Some(sq) if sq >= 0 => item_fields.push(("seq", base_codec::json_int(sq)))
           _ => ()
         }
@@ -485,8 +472,11 @@ fn build_station_mark_slice(
           _ => ()
         }
         item_fields.push(("at", base_codec::json_int64(at_ms)))
-        let urgency = if login.is_some() { -1 } else { marks_item_urgency(tone) }
-        marked_items.push((urgency, at_ms, base_codec::json_obj(item_fields)))
+        let item = base_codec::json_obj(item_fields)
+        row_items.set(row.id, MarksRowItemCache::{
+          row, tone, failure: failure_opt, unsent: unsent_opt, login, program, login_ends, item,
+        })
+        marked_items.push((urgency, at_ms, item))
       }
     }
   }
@@ -510,9 +500,17 @@ fn build_station_mark_slice(
     if chat.mine { c.mine_alert += 1 }
     if chat.watch { c.watch_alert += 1 }
     c.item_alert += 1
+    let at_ms = outbox_item_at(chat.at, m)
+    match prev_unsent.get(ob_th) {
+      Some(p) if physical_equal(p.chat, chat) && physical_equal(p.message, m) => {
+        unsent_item_cache.set(ob_th, p)
+        unsent_items.push((0, at_ms, p.item))
+        continue
+      }
+      _ => ()
+    }
     let preview = plain_text_preview(j_str(m, "text"), lang=lang)
     let what = if preview.length() > 0 { preview } else { i18n::tr(lang, "core-views.file") }
-    let at_ms = chat.at
     let u_fields : Array[(String, base_codec::Json)] = [
       ("kind", base_codec::json_str("alert")),
       ("workspace", base_codec::json_str(ws_id)),
@@ -524,11 +522,14 @@ fn build_station_mark_slice(
     u_fields.push(("title", base_codec::json_str(chat.title)))
     u_fields.push(("what", base_codec::json_str(what)))
     u_fields.push(("at", base_codec::json_int64(at_ms)))
-    unsent_items.push((0, at_ms, base_codec::json_obj(u_fields)))
+    let item = base_codec::json_obj(u_fields)
+    unsent_item_cache.set(ob_th, MarksUnsentItemCache::{ chat, message: m, item })
+    unsent_items.push((0, at_ms, item))
   }
 
   let (item_count, item_tone) = marks_item_summary(c)
   MarksStationSlice::{
+    ask_settled_rev: memo.ask_settled_rev,
     station_rev,
     rows: marked,
     station_name: sname,
@@ -554,6 +555,16 @@ fn build_station_mark_slice(
     has_items: true,
     marked_items,
     unsent_items,
+    row_items,
+    unsent_item_cache,
+  }
+}
+
+fn marks_same_unsent(a : Option[base_codec::Json], b : Option[base_codec::Json]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => physical_equal(x, y)
+    _ => false
   }
 }
 
@@ -590,7 +601,7 @@ fn build_workspace_mark_json(
   push_opt_str(mf, "workspaceEmoji", built.ws_emoji)
   push_opt_str(mf, "workspaceIcon", built.ws_icon)
   if summary {
-    mf.push(("items", base_codec::json_arr([])))
+    mf.push(("items", if built.has_items { built.items } else { base_codec::json_arr([]) }))
     mf.push(("itemCount", base_codec::json_int(built.item_count)))
     if built.item_count > 0 {
       match built.item_tone {
@@ -628,6 +639,7 @@ fn build_workspace_mark_json(
 /// Project `workspaceMarks` topic across all workspaces in `db`.
 /// Uses the `chat_marks` SQLite partial index (`archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)`) — 1:1 with `client/core-ts/src/db/schema.ts` and `chat-reads.ts`,
 /// emitting canonical `WorkspaceMarksView` JSON with per-station slice memoization and zero N+1 `outbox` queries.
+/// In a summary, the workspaces `summary_need_items` names are made with their items (the inbox's overlay takes from them).
 pub fn project_workspace_marks(
   db : sql::Sql,
   viewer_email : String,
@@ -640,15 +652,9 @@ pub fn project_workspace_marks(
   login_at : (String, String) -> (String, Option[Int64]) = fn(_ : String, _ : String) -> (String, Option[Int64]) { ("", None) },
   summary : Bool = false,
   muted : Array[String] = [],
+  summary_need_items : Option[(String) -> Bool] = None,
+  summary_keys : Option[(String) -> Array[String]] = None,
 ) -> sql::SqlResult[base_codec::Json] {
-  let ws_rows = match store::list_workspaces(db) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rs) => rs
-  }
-  let all_ov_rows = match store::station_page_documents(db, "", "marks") {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rs) => rs
-  }
   let bk = parse_badge_kinds(prefs)
   let me_fields : Array[(String, base_codec::Json)] = []
   if viewer_id.length() > 0 {
@@ -661,6 +667,10 @@ pub fn project_workspace_marks(
 
   let kept = if db.is_read_only() { MarksMemo::new() } else { memo.unwrap_or(MarksMemo::new()) }
   kept.set_db_and_viewer(db.id, viewer_id, viewer_email, lang)
+  let topology = match kept.marks_topology(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(t) => t
+  }
   let outbox_map = match kept.failed_outbox_map(db) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(m) => m
@@ -669,28 +679,27 @@ pub fn project_workspace_marks(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(m) => m
   }
+  // (each allowed workspace selected for this read, the marked chats of those kept of none yet read at once: `marks_preload.pion`)
+  let merged = match kept.preload_cold(db, topology.rows, allow_workspace, allow_station, summary, summary_need_items, me_json, lang, prefs, summary_keys) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(m) => m
+  }
   let ws_built : Array[(String, MarksWorkspace)] = []
   let active : Map[String, Bool] = Map::new()
   let mut total_badge = 0
 
-  for wi in 0..<ws_rows.length() {
-    let wr = ws_rows[wi]
-    let wj = parse_json_or_null(wr.json)
+  for wr in merged {
+    let st_rows = wr.stations
     let ws_id = wr.id
-    match allow_workspace {
-      Some(pred) => if !pred(ws_id) { continue }
-      None => ()
-    }
-    let ws_name = match j_opt_str(wj, "name") {
-      Some(nm) => nm
-      None => ws_id
-    }
-    let ws_emoji = j_opt_str(wj, "emoji")
-    let ws_icon = j_opt_str(wj, "icon")
+    // (a workspace whose items the caller still reads in a summary, as `marks.ts` `needDetails` says: made whole, the
+    // same kept as its full mark's, and said in the summary's shape with its items)
+    let ws_summary = marks_ws_summary(summary, summary_need_items, ws_id)
+    let ws_name = wr.name
+    let ws_emoji = wr.emoji
+    let ws_icon = wr.icon
     let fails_gone = parse_fails_gone(prefs, ws_id)
     // (a workspace turned off on the notifications page adds nothing to the app's badge, and says so: `marks.ts` `marks`)
     let ws_muted = muted.contains(ws_id)
-    let st_rows = store::merge_workspace_stations_rows(ws_id, Some(wr), all_ov_rows)
     let st_addrs : Array[String] = []
     let st_names : Map[String, String] = Map::new()
     for si in 0..<st_rows.length() {
@@ -700,16 +709,12 @@ pub fn project_workspace_marks(
         None => ()
       }
       st_addrs.push(sr.address)
-      let sj = parse_json_or_null(sr.json)
-      let sname = match j_opt_str(sj, "name") {
-        Some(nm) => if nm.length() > 0 { nm } else { sr.address }
-        None => match j_opt_str(sj, "id") {
-          Some(sid) => if sid.length() > 0 { sid } else { sr.address }
-          None => sr.address
-        }
-      }
-      st_names.set(sr.address, sname)
+      st_names.set(sr.address, sr.name)
     }
+    kept.station_names.set(ws_id, st_names)
+    let st_rank : Map[String, Int] = Map::new()
+    for i, a in st_addrs { st_rank.set(a, i) }
+    kept.station_rank.set(ws_id, st_rank)
 
     let st_states : Array[MarksStation] = []
     let station_revs : Array[Int] = []
@@ -732,6 +737,7 @@ pub fn project_workspace_marks(
       marks_badge_kinds_json(bk),
       base_codec::json_bool(ws_muted),
     ]
+    if kept.ask_settled_rev != 0 { inputs.push(base_codec::json_int(kept.ask_settled_rev)) }
     for st in st_addrs {
       let name = st_names.get(st).unwrap_or(st)
       inputs.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_str(name)]))
@@ -759,14 +765,14 @@ pub fn project_workspace_marks(
       if unsent_chats.1 != 0 {
         inputs.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_int(unsent_chats.1)]))
       }
-      match kept.of_station_state(db, st, me_json, lang, !summary) {
+      match kept.refresh_station_state(db, st, me_json, lang, !ws_summary) {
         sql::SqlResult::Ok(st_state) => {
           st_states.push(st_state)
           station_revs.push(st_state.rev)
           let st_logins : Array[(String, String, Option[Int64])] = []
           // Login metadata only populates `MarkItem.what`/`loginEnds`: summary mode skips it completely,
           // and full mode iterates only the sparse `login_counts` keys (0 iterations when no login cards exist).
-          if !summary && st_state.login_counts.length() > 0 {
+          if !ws_summary && st_state.login_counts.length() > 0 {
             let login_ids = st_state.login_counts.keys()
             login_ids.sort()
             for id in login_ids {
@@ -786,7 +792,7 @@ pub fn project_workspace_marks(
     }
     let inputs_json = base_codec::json_arr(inputs)
     active.set(ws_id, true)
-    let ws_key = if summary { ws_id + "\u{1}s" } else { ws_id }
+    let ws_key = if ws_summary { ws_id + "\u{1}s" } else { ws_id }
     match kept.workspaces.get(ws_key) {
       Some(was) if marks_same_revs(was.station_revs, station_revs) && base_codec::json_eq(was.inputs, inputs_json) => {
         if !ws_muted { total_badge += was.badge }
@@ -828,18 +834,19 @@ pub fn project_workspace_marks(
       for fk in fg_keys {
         if fk.starts_with(prefix) { st_fg.push(fk) }
       }
-      let slice_key = ws_id + "\u{0}" + st_addr + (if summary { "\u{0}s" } else { "" })
-      let slice = match kept.slices.get(slice_key) {
-        Some(prev) if prev.station_rev == st_state.rev && prev.station_name == sname &&
+      let slice_key = ws_id + "\u{0}" + st_addr + (if ws_summary { "\u{0}s" } else { "" })
+      let prev_slice = kept.slices.get(slice_key)
+      let slice = match prev_slice {
+        Some(prev) if prev.ask_settled_rev == kept.ask_settled_rev && prev.station_rev == st_state.rev && prev.station_name == sname &&
         marks_bk_eq(prev.bk, bk) && marks_strings_eq(prev.fails_gone, st_fg) &&
         prev.outbox_rev == st_ob_rev &&
-        (summary || marks_logins_eq(prev.logins, st_logins)) &&
+        (ws_summary || marks_logins_eq(prev.logins, st_logins)) &&
         prev.changing_rev == st_changing.rev && prev.unsent_rev == unsent_rev => prev
         _ => {
-          let built_slice = if summary {
+          let built_slice = if ws_summary {
             build_station_mark_summary(st_addr, st_state, sname, bk, st_fg, st_unsent, st_active, st_sent_in, st_ob_rev, st_changing, unsent_chats, unsent_rev, kept)
           } else {
-            build_station_mark_slice(ws_id, st_addr, sname, st_state.rev, st_state.ordered, bk, st_fg, st_unsent, st_active, st_sent_in, st_ob_rev, st_logins, lang, st_changing, unsent_chats, unsent_rev)
+            build_station_mark_slice(ws_id, st_addr, sname, st_state.rev, st_state.ordered, bk, st_fg, st_unsent, st_active, st_sent_in, st_ob_rev, st_logins, lang, st_changing, unsent_chats, unsent_rev, kept, prev_slice, kept.active_reach_by_station.get(st_addr).unwrap_or(kept.empty_reach))
           }
           kept.slices.set(slice_key, built_slice)
           built_slice
@@ -861,12 +868,21 @@ pub fn project_workspace_marks(
         Some(t) => item_tone = marks_merge_item_tone(item_tone, t)
         None => ()
       }
-      if !summary {
+      if !ws_summary {
         for it in slice.marked_items { items_list.push(it) }
         for it in slice.unsent_items { unsent_tail.push(it) }
       }
     }
-    let items_json = if summary {
+    // (the items listed without their answers as this workspace's were last made: each taken again while the one it
+    // was made of is the same object)
+    let (was_bare_in, was_bare_out) = match kept.workspaces.get(ws_key) {
+      Some(was) => (was.bare_in, was.bare_out)
+      None => (kept.empty_jsons, kept.empty_jsons)
+    }
+    let bare_in = if ws_summary { kept.empty_jsons } else { [] }
+    let bare_out = if ws_summary { kept.empty_jsons } else { [] }
+    let mut bare_at = 0
+    let items_json = if ws_summary {
       base_codec::json_arr([])
     } else {
       for it in unsent_tail { items_list.push(it) }
@@ -883,11 +899,22 @@ pub fn project_workspace_marks(
               quick += 1
               items_arr.push(it)
             } else {
-              let rest : Array[(String, base_codec::Json)] = []
-              for f in fields {
-                if f.0 != "options" && f.0 != "optionDetails" { rest.push(f) }
+              let bare = match marks_reuse_at(was_bare_in, was_bare_out, bare_at, it) {
+                Some((next_at, made)) => {
+                  bare_at = next_at
+                  made
+                }
+                None => {
+                  let rest : Array[(String, base_codec::Json)] = []
+                  for f in fields {
+                    if f.0 != "options" && f.0 != "optionDetails" { rest.push(f) }
+                  }
+                  base_codec::json_obj(rest)
+                }
               }
-              items_arr.push(base_codec::json_obj(rest))
+              bare_in.push(it)
+              bare_out.push(bare)
+              items_arr.push(bare)
             }
           }
           _ => items_arr.push(it)
@@ -921,8 +948,10 @@ pub fn project_workspace_marks(
       item_count,
       item_tone,
       muted: ws_muted,
-      has_items: !summary,
+      has_items: !ws_summary,
       items: items_json,
+      bare_in,
+      bare_out,
       cached_out: None,
       cached_summary_out: None,
     }
@@ -1014,13 +1043,24 @@ pub fn merge_workspace_marks(parts : Array[(String, base_codec::Json)], badge_ki
       None => ()
     }
     if muted { mf.push(("muted", base_codec::json_bool(true))) }
-    ws_entries.push((ws_id, base_codec::json_obj(mf)))
+    // (one that comes out as it went in is handed on as it is, so a page's change walk stops at it)
+    ws_entries.push((ws_id, if marks_fields_same(fs, mf) { m } else { base_codec::json_obj(mf) }))
   }
   base_codec::json_obj([
     ("workspaces", base_codec::json_obj(ws_entries)),
     ("badge", base_codec::json_int(total_badge)),
     ("badgeKinds", badge_kinds),
   ])
+}
+
+// Whether `made` holds the fields of `was`, in order, the same: by reference, or by value for the words made again.
+fn marks_fields_same(was : Array[(String, base_codec::Json)], made : Array[(String, base_codec::Json)]) -> Bool {
+  if was.length() != made.length() { return false }
+  for i in 0..<was.length() {
+    if was[i].0 != made[i].0 { return false }
+    if !physical_equal(was[i].1, made[i].1) && !base_codec::json_eq(was[i].1, made[i].1) { return false }
+  }
+  true
 }
 
 fn marks_badge_kinds_json(bk : MarksBadgeKinds) -> base_codec::Json {

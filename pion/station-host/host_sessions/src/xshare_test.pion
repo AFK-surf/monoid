@@ -8,7 +8,7 @@ import "station_sys"
 // `chat_shares` (station_store `chat_shares.pion`) on the real schema (station/test/xshare*.test.ts' assertions).
 
 fn xs_test_db(name : String) -> sql_db::Db {
-  let dir = "/tmp/sf-xshare-" + name + "-" + host_shim::wall_ms().to_string()
+  let dir = station_sys::tmpdir() + "/sf-xshare-" + name + "-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
@@ -33,7 +33,8 @@ fn xs_thread(db : sql_db::Db, ts : String, home : Option[String], agents : Array
   id
 }
 
-test "xshare: a chat shared with workspaces, used, lapsing after six hours unused, and the one chat its share gives" {
+test "xshare: a chat shared with workspaces, used, lapsing after six hours unused, and the one chat its share gives" (w : World) {
+  station_sys::set_world(w)
   let db = xs_test_db("store")
   xs_session(db, "s1", None, "lin@example.com")
   let home = xs_thread(db, "1.0", Some("s1"), ["s1"])
@@ -119,6 +120,44 @@ test "xshare: a reply grant lets that station answer for that workspace alone, f
   debug_assert(s.replies.length() == 2000 && !s.replies.has("s1") && s.replies.has("k2000"), "the oldest let go past 2000")
 }
 
+test "xshare: a message's grant is on disk before it goes, and one refused leaves the grants as they were" (w : World) {
+  station_sys::set_world(w)
+  let (dir, x, plane, box) = xs_harness("going")
+  let on_disk = fn(session : String, grant : String) -> Int64 { read_xstate(dir, host_shim::wall_ms()).grant_at(session, grant) }
+  // (a process killed from here on: the next one still takes the answer)
+  x.going("s1", "w2/st-a")
+  debug_assert(on_disk("s1", "w2/st-a") >= 0L, "on disk before the message goes")
+  x.sent("s1", "w2/st-a", false)
+  debug_assert(on_disk("s1", "w2/st-a") == -1L && !x.state.replies.has("s1") && !x.state.answered.has("s1"), "refused: nothing of it stays")
+  debug_assert(!x.can_answer("s1", "st-a", "w2"), "refused: it may not answer")
+
+  // One kept before: a refusal gives it no new six hours, and takes no other station's.
+  let before = host_shim::wall_ms() - 1000000L
+  x.state.keep_grant("s1", "w2/st-a", before)
+  x.going("s1", "w2/st-b")
+  x.going("s1", "w2/st-a")
+  debug_assert(on_disk("s1", "w2/st-a") > before, "renewed as it goes")
+  x.sent("s1", "w2/st-a", false)
+  debug_assert(on_disk("s1", "w2/st-a") == before, "refused: the time it had")
+  x.sent("s1", "w2/st-b", false)
+  debug_assert(on_disk("s1", "w2/st-b") == -1L && on_disk("s1", "w2/st-a") == before, "the other's stays")
+
+  // One taken, or answered, before another at the same time is refused: it stays.
+  x.going("s2", "w2/st-a")
+  x.going("s2", "w2/st-a")
+  x.sent("s2", "w2/st-a", true)
+  x.sent("s2", "w2/st-a", false)
+  debug_assert(on_disk("s2", "w2/st-a") >= 0L, "taken once: kept")
+  x.going("s3", "w2/st-a")
+  x.answered_from("s3", "w2/st-a")
+  x.sent("s3", "w2/st-a", false)
+  debug_assert(on_disk("s3", "w2/st-a") >= 0L, "answered: it was taken")
+  debug_assert(x.before.length() == 0 && x.sending.length() == 0, "nothing left of them")
+  x.db.close()
+  let _ = (plane, box)
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
 test "xshare: a chat's link and how its host describes it are checked to be of that host and workspace" {
   debug_assert(xs_link_parts("https://app.still.fail/o/w1/st-a/chat%3Ac-1?x=1") == Some(("w1", "st-a", "chat:c-1")), "a link")
   debug_assert(xs_link_parts("https://app.still.fail/chats/k").is_none(), "not a still.fail link")
@@ -134,7 +173,7 @@ test "xshare: a chat's link and how its host describes it are checked to be of t
 }
 
 fn xs_harness(name : String) -> (String, XShares, host_mesh::PlaneInbox, host_runtime::Mailbox[Request]) {
-  let dir = "/tmp/sf-xshare-h-" + name + "-" + host_shim::wall_ms().to_string()
+  let dir = station_sys::tmpdir() + "/sf-xshare-h-" + name + "-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
@@ -147,16 +186,17 @@ fn xs_harness(name : String) -> (String, XShares, host_mesh::PlaneInbox, host_ru
   let names : Map[String, String] = Map::new()
   names.set("w1", "Home")
   names.set("w2", "Local2")
-  let world = XWorld::{ station: "st-here", home: "w1", current: true, origin: "https://still.fail", names: names, peers: peers }
+  let world = XWorld::{ share_workspaces: None, station: "st-here", home: "w1", current: true, origin: "https://still.fail", names: names, peers: peers }
   let x = XShares::{
     w: None, data: dir, plane: plane, box: box, answers: host_mesh::ReplyQueue::new(32), db: db, state: XState::new(), world: world,
     asks: Map::new(), trusts: Map::new(), next: 0L, round: false, outstanding: 0, again: false, pending: false, retry_at: -1L, retry_ms: XSHARE_RETRY_MS,
-    listed: Map::new(), heard: Map::new(), authorized: Map::new(), lapsed: 0L, lapse_at: -1L, sending: Map::new(), listed_now: Mutex::new(Map::new()), dirty: false, jobs: Channel::new(16),
+    listed: Map::new(), heard: Map::new(), authorized: Map::new(), lapsed: 0L, lapse_at: -1L, sending: Map::new(), before: Map::new(), listed_now: Mutex::new(Map::new()), dirty: false, jobs: Channel::new(16),
   }
   (dir, x, plane, box)
 }
 
-test "xshare security: sharing chat A with fake station X never grants access to chat B shared with the same workspace" {
+test "xshare security: sharing chat A with fake station X never grants access to chat B shared with the same workspace" (w : World) {
+  station_sys::set_world(w)
   let (_, x, _, box) = xs_harness("iso")
   xs_session(x.db, "chatA", None, "alice@example.com")
   xs_session(x.db, "chatB", None, "bob@example.com")
@@ -217,7 +257,8 @@ test "xshare security: sharing chat A with fake station X never grants access to
   x.db.close()
 }
 
-test "xshare security: rejected session.put discards spool, revoke invalidates in-flight xwork, and untrusted gone is a no-op" {
+test "xshare security: rejected session.put discards spool, revoke invalidates in-flight xwork, and untrusted gone is a no-op" (w : World) {
+  station_sys::set_world(w)
   let (dir, x, plane, _) = xs_harness("spool")
   xs_session(x.db, "s1", None, "lin@example.com")
   let th1 = xs_thread(x.db, "30.0", Some("s1"), ["s1"])
@@ -252,7 +293,8 @@ test "xshare security: rejected session.put discards spool, revoke invalidates i
   x.db.close()
 }
 
-test "xshare local multi-workspace: chat_read and session_send respect local chat_shares" {
+test "xshare local multi-workspace: chat_read and session_send respect local chat_shares" (w : World) {
+  station_sys::set_world(w)
   let (_, x, _, _) = xs_harness("local-multi")
   xs_session(x.db, "s1", None, "lin@example.com")
   xs_session(x.db, "s2", Some("w2"), "lin@example.com")
@@ -290,7 +332,8 @@ test "xshare local multi-workspace: chat_read and session_send respect local cha
   x.db.close()
 }
 
-test "xshare R3: locked thread delivery never falls into unshared home thread, worker checks per-chat read_grants, and save failure rolls back" {
+test "xshare R3: locked thread delivery never falls into unshared home thread, worker checks per-chat read_grants, and save failure rolls back" (w : World) {
+  station_sys::set_world(w)
   let (dir, x, plane, _) = xs_harness("r3-sec")
   xs_session(x.db, "s_multi", None, "lin@example.com")
   let th_home = xs_thread(x.db, "50.0", Some("s_multi"), ["s_multi"])
@@ -330,7 +373,8 @@ test "xshare R3: locked thread delivery never falls into unshared home thread, w
   x.db.close()
 }
 
-test "xshare R4: roster_of rolls back on save failure, ignores stale legacy guests, and share tightens SQLite before state write" {
+test "xshare R4: roster_of rolls back on save failure, ignores stale legacy guests, and share tightens SQLite before state write" (w : World) {
+  station_sys::set_world(w)
   let (dir, x, _, _) = xs_harness("r4-p2")
   xs_session(x.db, "c1", None, "lin@example.com")
   let th_c1 = xs_thread(x.db, "70.0", Some("c1"), ["c1"])
@@ -380,7 +424,8 @@ test "xshare R4: roster_of rolls back on save failure, ignores stale legacy gues
   x.db.close()
 }
 
-test "xshare: unresponsive peer in flight never head-of-line blocks other peers on re-entrant reconcile" {
+test "xshare: unresponsive peer in flight never head-of-line blocks other peers on re-entrant reconcile" (w : World) {
+  station_sys::set_world(w)
   let (_, x, plane, _) = xs_harness("hol-reconcile")
   xs_session(x.db, "c1", None, "lin@example.com")
   let th_c1 = xs_thread(x.db, "80.0", Some("c1"), ["c1"])
@@ -411,7 +456,7 @@ test "xshare: unresponsive peer in flight never head-of-line blocks other peers 
     match x.asks.get(tok) {
       Some(a) => {
         let _ = x.asks.remove(tok)
-        x.answered(a, host_mesh::PeerReply::{ token: tok, result: Err("not trusted"), unreached: false, stopped: false, stopping: false, no_bytes: false })
+        x.answered(a, host_mesh::PeerReply::{ token: tok, result: Err("not trusted"), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
       }
       None => panic("missing XTell ask")
     }
@@ -469,7 +514,7 @@ test "xshare: unresponsive peer in flight never head-of-line blocks other peers 
   match x.asks.get(tok_trust) {
     Some(a) => {
       let _ = x.asks.remove(tok_trust)
-      x.answered(a, host_mesh::PeerReply::{ token: tok_trust, result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("trusted", base_codec::json_bool(false))]), None)), unreached: false, stopped: false, stopping: false, no_bytes: false })
+      x.answered(a, host_mesh::PeerReply::{ token: tok_trust, result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("trusted", base_codec::json_bool(false))]), None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
     }
     None => panic("missing XTrusts ask")
   }
@@ -477,7 +522,8 @@ test "xshare: unresponsive peer in flight never head-of-line blocks other peers 
   x.db.close()
 }
 
-test "xshare: updating recipients with empty stations preserves existing workspace roster and still rejects new empty workspace" {
+test "xshare: updating recipients with empty stations preserves existing workspace roster and still rejects new empty workspace" (w : World) {
+  station_sys::set_world(w)
   let (_, x, _, _) = xs_harness("preserve-roster")
   xs_session(x.db, "c-keep", None, "lin@example.com")
   let th = xs_thread(x.db, "90.0", Some("c-keep"), ["c-keep"])
@@ -501,4 +547,64 @@ test "xshare: updating recipients with empty stations preserves existing workspa
     Err(e) => debug_assert(e.contains("stations"), "rejected empty stations for new workspace: " + e)
   }
   x.db.close()
+}
+
+test "organization policy blocks external share, add and trust but permits internal shares and stopping" (w : World) {
+  station_sys::set_world(w)
+  let (_, x, _, _) = xs_harness("org-xshare")
+  xs_session(x.db, "chat", None, "lin@example.com")
+  let _ = xs_thread(x.db, "10.0", Some("chat"), ["chat"])
+  let who = XViewer::{ sub: "acct-lin", email: "lin@example.com", role: "owner", workspace: "w1", home: true }
+  let ext = "{\"workspace\":\"external\",\"station\":\"other\",\"stations\":[{\"id\":\"other\"}]}"
+  let inside = "{\"to\":[{\"workspace\":\"internal\",\"name\":\"Team\",\"stations\":[{\"id\":\"peer\",\"name\":\"Peer\"}]}]}"
+  x.world = XWorld::{ ..x.world, share_workspaces: Some(["w1", "internal"]) }
+  for page in [XPage::XShareChat(who, "chat", "{\"to\":[" + ext + "]}"), XPage::XShareChat(who, "chat", "{\"add\":" + ext + "}"), XPage::XTrustHost(who, ext)] {
+    let (status, body) = x.page(page)
+    debug_assert(status == 403 && body.contains("station.refused.xshare.orgDisabled"), body)
+  }
+  let (code, result) = x.page(XPage::XShareChat(who, "chat", inside))
+  debug_assert(code == 200 && x.read_grants().length() == 1, result)
+  x.world = XWorld::{ ..x.world, share_workspaces: Some(["w1"]) }
+  debug_assert(x.read_grants().length() == 0 && x.world.allowed_pairs(x.state.reach_pairs()).length() == 0, "cut grants")
+  debug_assert(x.page(XPage::XShareChat(who, "chat", "{\"to\":[]}")).0 == 200, "stop")
+  x.db.close()
+}
+
+test "organization policy excludes historical external hosts and settles trust requests" (w : World) {
+  station_sys::set_world(w)
+  let (_, x, plane, _) = xs_harness("org-history")
+  x.world.peers.set("w1", [("st-here", "Here"), ("st-peer", "Peer")])
+  x.state.hosts.set("w1/st-peer/w-other", Host::{ workspace: "w-other", name: "Other", station_name: "p", as_ws: "w1" })
+  x.world = XWorld::{ ..x.world, share_workspaces: Some(["w1"]) }
+  x.round = true
+  x.outstanding = 2
+  x.ask_hosts()
+  debug_assert(x.outstanding == 2 && x.asks.length() == 0, "no stale list")
+  x.ask_trust("st-peer", "w1", "w-other", XListAfter("w1/st-peer/w-other", "w1", "st-peer", "w-other"))
+  debug_assert(x.outstanding == 1 && x.trusts.length() == 0 && x.asks.length() == 0, "blocked request settled")
+  let raw = "{\"workspace\":\"w1\",\"method\":\"session.message\",\"toWorkspace\":\"w-other\"}"
+  debug_assert(x.address("st-peer", raw).1 == "", "same peer cannot be addressed externally")
+  let key = "w1/st-peer/w-other/c-rem"
+  x.state.borrowed.set(key, Borrowed::{ workspace: "w-other", workspace_name: "Other", station: "st-peer", chat: "c-rem", title: "Remote", link: "link", write: false, version: 1L, as_ws: "w1" })
+  x.world = XWorld::{ ..x.world, share_workspaces: Some(["w-other"]) }
+  debug_assert(x.borrowed_json("w1") == "[]", "a removed recipient cannot read an internal host")
+  x.world = XWorld::{ ..x.world, share_workspaces: Some(["w1"]) }
+  let gone = host_mesh::PeerRequest::local("w1", "st-peer", "{\"method\":\"xshare.changed\",\"from\":\"w-other\",\"chat\":\"c-rem\",\"gone\":true}", plane)
+  x.serve(host_mesh::PeerRequest::{ ..gone, outside: true })
+  debug_assert(!x.state.borrowed.has(key), "cleanup remains available")
+  x.db.close()
+}
+
+test "xshare: explicit roster policy takes precedence and missing policy uses the local organization" {
+  let empty = base_codec::json_obj([])
+  let org = base_codec::json_obj([("managed", base_codec::json_bool(true)), ("workspaces", base_codec::json_arr([base_codec::json_str("local")]))])
+  let cloud = base_codec::json_obj([("org", org)])
+  let live = base_codec::json_obj([("share_workspaces", base_codec::json_arr([base_codec::json_str("live")]))])
+  debug_assert(share_workspaces_of(live, cloud) == Some(["live"]), "use the live list")
+  debug_assert(share_workspaces_of(base_codec::json_obj([("share_workspaces", base_codec::json_arr([]))]), cloud) == Some([]), "an empty list denies all")
+  debug_assert(share_workspaces_of(base_codec::json_obj([("share_workspaces", base_codec::json_null())]), cloud) == None, "explicit null permits external shares")
+  debug_assert(share_workspaces_of(empty, cloud) == Some(["local"]), "retain local restrictions without a roster policy")
+  debug_assert(share_workspaces_of(empty, empty) == None, "an unmanaged station needs no policy")
+  let open_org = base_codec::json_obj([("managed", base_codec::json_bool(true)), ("allow_external_xshare", base_codec::json_bool(true))])
+  debug_assert(share_workspaces_of(empty, base_codec::json_obj([("org", open_org)])) == None, "respect local permission for external shares")
 }

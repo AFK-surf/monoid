@@ -8,7 +8,11 @@ import "i18n"
 
 /// `downWords`: a station taken for down, in words, as its link says why (`link.ts` `DownCause`).
 pub fn down_words(link : base_codec::Json, name : String, lang : String) -> String {
-  let key = match cl_str(link, "cause") {
+  let cause = cl_str(link, "cause")
+  if cause == Some("update_late") {
+    return i18n::tr(lang, "core-views.station.update_late", [("name", name), ("n", link_late(link))])
+  }
+  let key = match cause {
     Some("updating") => "core-views.station.updating"
     Some("network") => "core-views.station.offline_network"
     Some("unreached") => "core-views.station.unreachable"
@@ -23,20 +27,24 @@ pub fn down_words(link : base_codec::Json, name : String, lang : String) -> Stri
 pub struct RowWords {
   pub offline : Option[String]
   pub updating : Bool
+  pub late : Bool
   pub reconnecting : Option[String]
 }
 
 /// `rowWords` of a station named `name` taken for up or down (`online`) whose link is `link`.
 pub fn row_words(online : Bool, name : String, link : base_codec::Json, lang : String) -> RowWords {
   if !online {
-    return RowWords::{ offline: Some(down_words(link, name, lang)), updating: cl_str(link, "cause") == Some("updating"), reconnecting: None }
+    // (said without its name where it is the row's second line for minutes: a narrow list cuts what it is from its end)
+    let late = cl_str(link, "cause") == Some("update_late")
+    let offline = if late { i18n::tr(lang, "core-views.station.update_late_short", [("n", link_late(link))]) } else { down_words(link, name, lang) }
+    return RowWords::{ offline: Some(offline), updating: cl_str(link, "cause") == Some("updating"), late, reconnecting: None }
   }
   let reconnecting = match cl_str(link, "state") {
     Some("error") => Some(i18n::tr(lang, "core-views.station.retrying", [("name", name)]))
     Some("reconnecting") => Some(i18n::tr(lang, "core-views.station.reconnecting_now", [("name", name)]))
     _ => None
   }
-  RowWords::{ offline: None, updating: false, reconnecting }
+  RowWords::{ offline: None, updating: false, late: false, reconnecting }
 }
 
 /// `#moveFailedRow`: a row of a station whose overview's move part is `moves`, with its chat going to another station
@@ -77,6 +85,8 @@ pub struct StationTroubleIn {
   pub online : Bool
   pub link : base_codec::Json
   pub read : Bool
+  /// Safe mode on and this station (a whole one, not a rig) not named by it (`stationsGuard`'s `protects`).
+  pub unprotected : Bool
 }
 
 pub fn StationTroubleIn::list_state(s : StationTroubleIn) -> String {
@@ -86,7 +96,8 @@ pub fn StationTroubleIn::list_state(s : StationTroubleIn) -> String {
   } else if link_state == "error" {
     "error"
   } else if s.read {
-    if link_state == "reconnecting" { "connecting" } else { "online" }
+    // (rows read, its link coming back or still being opened: connecting, never counted up)
+    if link_state == "reconnecting" || link_state == "connecting" { "connecting" } else { "online" }
   } else {
     "connecting"
   }
@@ -134,10 +145,11 @@ pub fn chats_header_status(stations : Array[StationTroubleIn], briefs : Array[St
       else if cause == Some("network") { "core-logic.looks.failing.network" }
       else if cause == Some("lock") { "core-logic.looks.failing.lock" }
       else if cause == Some("updating") { "core-logic.looks.failing.updating" }
+      else if cause == Some("update_late") { "core-logic.looks.failing.updateLate" }
       else { "core-logic.looks.failing.offline" }
       failing.push(base_codec::json_obj([
         ("station", base_codec::json_str(st.address)),
-        ("text", base_codec::json_str(i18n::tr(lang, key, [("name", st.name)]))),
+        ("text", base_codec::json_str(i18n::tr(lang, key, if cause == Some("update_late") { [("name", st.name), ("n", link_late(st.link))] } else { [("name", st.name)] }))),
         ("message", base_codec::json_get(st.link, "message").unwrap_or(base_codec::Json::Null)),
       ]))
     }
@@ -214,8 +226,10 @@ pub fn chats_trouble(stations : Array[StationTroubleIn], lang : String, app_keys
         Some("station") => troubles.push(("incompatible", i18n::tr(lang, "core-views.station.incompatible_named", [("name", s.name)]), None, s.address))
         _ => troubles.push(("error", i18n::tr(lang, "core-views.station.unreachable", [("name", s.name)]), None, s.address))
       }
-    } else if state == "connecting" && s.read {
+    } else if state == "connecting" && s.read && cl_str(s.link, "state") == Some("reconnecting") {
       troubles.push(("reconnecting", i18n::tr(lang, "core-views.station.reconnecting", [("name", s.name)]), None, s.address))
+    } else if state == "online" && s.unprotected {
+      troubles.push(("unprotected", i18n::tr(lang, "core-views.station.unprotected", [("name", s.name)]), None, s.address))
     }
   }
   if unknown_runtimes.length() > 0 {
@@ -240,7 +254,7 @@ pub fn chats_trouble(stations : Array[StationTroubleIn], lang : String, app_keys
     return Some(base_codec::json_obj(fs))
   }
   let mut worst = "offline"
-  for w in ["error", "offline", "reconnecting", "incompatible"] {
+  for w in ["error", "offline", "reconnecting", "incompatible", "unprotected"] {
     let mut found = false
     for t in troubles {
       if t.0 == w {

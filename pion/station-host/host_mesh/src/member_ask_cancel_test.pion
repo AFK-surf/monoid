@@ -2,6 +2,7 @@
 // Per-stream reset (`stream.reset(0)`) cancels an in-flight read (`GET`, `POST /batch`, `POST /changed/*`)
 // via `istream.stopped` in `host_mesh/src/member.pion` + `member_reply.pion` while keeping the parent
 // connection open, and never cancels writes.
+// A reply already told as it goes is let go the same way once its device resets the stream.
 
 import "base_codec"
 import "host_runtime"
@@ -11,7 +12,7 @@ import "station_common"
 import "station_sys"
 
 fn mac_viewer() -> Viewer {
-  Viewer::{
+  Viewer::{ managed_by_org: false, org_mode: "",
     sub: "usr_a",
     email: "lin@example.com",
     name: "Lin",
@@ -32,7 +33,7 @@ fn mac_setup_door(p : Plane, conn : Int64) -> (Door, MemberQueue) {
     state: mesh_door::DoorConn::new(conn),
     control: 0L,
     writing: false,
-    queue: [],
+    queue: station_common::FifoQueue::new(),
     viewer: Some(viewer),
     lock_id: None,
     named: "owner",
@@ -95,8 +96,11 @@ fn mac_wait_one(pending : Map[Int64, host_shim::ShellDone], want_id : Int64) -> 
     Some(d) => { let _ = pending.remove(want_id); return d }
     None => ()
   }
-  for _ in 0..<50 {
-    match host_shim::wait(100L) {
+  let deadline = host_shim::now_ms() + 5000L
+  while host_shim::now_ms() < deadline {
+    let left = deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 100L { left } else { 100L }) {
       Some(ShellDone(d)) => {
         if d.id == want_id { return d }
         pending.set(d.id, d)
@@ -112,7 +116,8 @@ fn mac_call_sync(pending : Map[Int64, host_shim::ShellDone], id : Int64, op : St
   mac_wait_one(pending, id)
 }
 
-test "parity(reader-cancel): AskStopped cancels in-flight GET and POST /batch reads while parent door stays open, and ignores writes" {
+test "parity(reader-cancel): AskStopped cancels in-flight GET and POST /batch reads while parent door stays open, and ignores writes" (w : World) {
+  station_sys::set_world(w)
   debug_assert(is_member_read("GET", "/chats"), "GET is read")
   debug_assert(is_member_read("GET", "/threads/1/entries?limit=50"), "GET with query is read")
   debug_assert(is_member_read("POST", "/batch"), "POST /batch is read")
@@ -207,7 +212,8 @@ fn mac_drain_streamed(p : Plane) -> Unit {
   }
 }
 
-test "parity(reader-cancel): late stream_open after AskStopped or ask deadline emits MemberNote::Gone only once" {
+test "parity(reader-cancel): late stream_open after AskStopped or ask deadline emits MemberNote::Gone only once" (w : World) {
+  station_sys::set_world(w)
   let p = stream_test_plane("/member-ask-late-stream", "", false)
   let (door, q) = mac_setup_door(p, 78L)
 
@@ -253,7 +259,8 @@ test "parity(reader-cancel): late stream_open after AskStopped or ask deadline e
   debug_assert(q.try_take() is None, "unknown stream_open emits exactly one Gone")
 }
 
-test "parity(reader-cancel): live QUIC stream.reset(0) cancels in-flight GET and POST /batch via istream.stopped while connection stays open" {
+test "parity(reader-cancel): live QUIC stream.reset(0) cancels in-flight GET and POST /batch via istream.stopped while connection stays open" (w : World) {
+  station_sys::set_world(w)
   if !host_shim::shell_active() {
     let _ = host_shim::start(station_sys::tmpdir(), false)
   }
@@ -371,7 +378,8 @@ test "parity(reader-cancel): live QUIC stream.reset(0) cancels in-flight GET and
   let mut dev_read_id = next_id()
   host_shim::shell_call(dev_read_id, "istream.read", base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(dev_sid2))])), None)
   let mut got_resp = ""
-  for _ in 0..<50 {
+  let deadline = host_shim::now_ms() + 5000L
+  while host_shim::now_ms() < deadline {
     if got_resp.contains("stillOpen") { break }
     let keys = pending.keys()
     for k in keys {
@@ -393,7 +401,9 @@ test "parity(reader-cancel): live QUIC stream.reset(0) cancels in-flight GET and
       }
     }
     if got_resp.contains("stillOpen") { break }
-    match host_shim::wait(100L) {
+    let left = deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 100L { left } else { 100L }) {
       Some(ShellDone(d)) => {
         if d.id == dev_read_id {
           match d.bytes {
@@ -418,4 +428,172 @@ test "parity(reader-cancel): live QUIC stream.reset(0) cancels in-flight GET and
   let _ = mac_call_sync(pending, next_id(), "conn.close", base_codec::json_obj([("id", base_codec::json_int64(dev_conn)), ("code", base_codec::json_int(0)), ("reason", base_codec::json_str(""))]), None)
   let _ = mac_call_sync(pending, next_id(), "iroh.close", base_codec::json_obj([("id", base_codec::json_int64(ep_dev))]), None)
   let _ = mac_call_sync(pending, next_id(), "iroh.close", base_codec::json_obj([("id", base_codec::json_int64(ep_srv))]), None)
+}
+
+test "reader-cancel: a reply told as it goes is let go once, as its device resets the stream" (w : World) {
+  station_sys::set_world(w)
+  let p = stream_test_plane("/member-ask-stream-reset", "", false)
+  let (door, q) = mac_setup_door(p, 79L)
+  let begin = fn(sid : Int64) -> (Int64, Int64) {
+    p.member_ask(door, sid, mac_frame("GET", "/admin/api/events"), 1000L)
+    let ask = mac_take_ask(q)
+    p.stream_open(ask.token(), 200, "{\"content-type\":\"text/event-stream\"}", "data: a\n\n", gone=Some(ask.gone))
+    match mac_find_ask_stopped(p, ask.token()) {
+      Some(id) => (ask.token(), id)
+      None => panic("a read is watched for its stream's reset")
+    }
+  }
+  let answer = fn(id : Int64, error : String, json : String) -> Unit {
+    let _ = p.member_completed(None, host_shim::ShellDone::{ id, error, json, bytes: None }, 1001L, 10L)
+  }
+
+  // Reset while there is nothing more to write: nothing else would ever end it.
+  let (cut, cut_id) = begin(301L)
+  let serial = p.serial
+  answer(cut_id, "", "{\"code\":0}")
+  debug_assert(!p.members.streams.contains(cut), "a reset reply is no longer kept")
+  debug_assert(p.serial < serial, "the station's own end of the stream is reset")
+  mac_take_gone(q, cut)
+  p.stream_more(cut, "data: b\n\n", true)
+  p.member_ask_stopped(cut, code=Some(0L))
+  debug_assert(q.try_take() is None, "told gone once, whatever comes after")
+
+  // Taken whole (no code), or its connection failed (its door's end says that): neither is a reset.
+  let (whole, whole_id) = begin(302L)
+  answer(whole_id, "", "{\"code\":null}")
+  let (failed, failed_id) = begin(303L)
+  answer(failed_id, "connection lost", "{\"code\":0}")
+  debug_assert(p.members.streams.contains(whole) && p.members.streams.contains(failed), "a reply nobody reset goes on")
+
+  // Reset while its finish is on its way: let go once, the finish answered after it heard as nothing.
+  let (late, late_id) = begin(304L)
+  let st = p.members.streams[late]
+  st.writing = false
+  p.stream_more(late, "", true)
+  answer(late_id, "", "{\"code\":0}")
+  mac_take_gone(q, late)
+  for id in p.members.calls.keys() {
+    match p.members.calls[id].step {
+      StreamEnd(t) if t == late => answer(id, "the stream was reset", "{}")
+      _ => ()
+    }
+  }
+  debug_assert(!p.members.streams.contains(late) && q.try_take() is None, "told gone once")
+  debug_assert(p.members.doors.contains(door.conn), "the connection stays open")
+}
+
+// Requests whose replies have begun and then say nothing, over one real QUIC connection: what a phone leaves behind as
+// it closes a page of previews. 32 is all the station serves at once (host_sessions `PreviewPool`).
+test "reader-cancel: live QUIC resets free every reply that had begun, and a reply taken whole is told nothing" (w : World) {
+  station_sys::set_world(w)
+  if !host_shim::shell_active() { let _ = host_shim::start(station_sys::tmpdir(), false) }
+  let mut seq = 840001L
+  let next_id = fn() -> Int64 { let v = seq; seq += 1L; v }
+  let pending : Map[Int64, host_shim::ShellDone] = Map::new()
+  let of = fn(id : Int64) -> base_codec::Json { base_codec::json_obj([("id", base_codec::json_int64(id))]) }
+  let id_in = fn(d : host_shim::ShellDone) -> Int64 {
+    debug_assert(d.error == "", "shell call failed: " + d.error)
+    station_common::json_int64_field(decoded(d.json), "id").unwrap_or(-1L)
+  }
+  let bind = fn(alpns : Array[base_codec::Json], key : Int) -> Int64 {
+    id_in(mac_call_sync(pending, next_id(), "iroh.bind", base_codec::json_obj([
+      ("alpns", base_codec::json_arr(alpns)),
+      ("relayUrls", base_codec::json_arr([])),
+      ("discovery", base_codec::json_bool(false)),
+      ("bindAddr", base_codec::json_str("127.0.0.1:0")),
+    ]), Some(mac_key(key))))
+  }
+  let ep_srv = bind([base_codec::json_str(base_codec::hex_encode("stillfail/admin/1".to_bytes()))], 43)
+  let ep_dev = bind([], 44)
+  let srv_id = station_common::json_str_field(decoded(host_shim::shell_sync("iroh.endpointId", base_codec::json_stringify(of(ep_srv)))), "value").unwrap_or("")
+  let socks = base_codec::json_get(decoded(host_shim::shell_sync("iroh.sockets", base_codec::json_stringify(of(ep_srv)))), "value").unwrap_or(base_codec::json_arr([]))
+  let acc_id = next_id()
+  let conn_id = next_id()
+  host_shim::shell_call(acc_id, "iroh.accept", base_codec::json_stringify(of(ep_srv)), None)
+  host_shim::shell_call(conn_id, "iroh.connect", base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_int64(ep_dev)),
+    ("addr", base_codec::json_obj([("id", base_codec::json_str(srv_id)), ("ips", socks)])),
+    ("additional", base_codec::json_arr([])),
+  ])), Some("stillfail/admin/1".to_bytes()))
+  let srv_conn = id_in(mac_wait_one(pending, acc_id))
+  let dev_conn = id_in(mac_wait_one(pending, conn_id))
+  let p = Plane::{ ..stream_test_plane("/member-ask-stream-live", "", false), front: None }
+  let (door, q) = mac_setup_door(p, srv_conn)
+
+  // The device's own calls are waited for by id; every other answer kept meanwhile is the plane's.
+  let feed = fn() -> Unit {
+    for id in pending.keys() {
+      if !p.members.calls.contains(id) { continue }
+      let d = pending[id]
+      let _ = pending.remove(id)
+      let _ = p.member_completed(None, d, 2001L, 10L)
+    }
+  }
+  let until = fn(done : () -> Bool, what : String) -> Unit {
+    let deadline = host_shim::now_ms() + 5000L
+    feed()
+    while !done() {
+      if host_shim::now_ms() >= deadline { panic("timed out: " + what + ", replies kept: " + p.members.streams.length().to_string()) }
+      match host_shim::wait(100L) {
+        Some(ShellDone(d)) => pending.set(d.id, d)
+        _ => ()
+      }
+      feed()
+    }
+  }
+  let begin = fn() -> (Int64, Int64) {
+    let accept_id = next_id()
+    host_shim::shell_call(accept_id, "conn.acceptBi", base_codec::json_stringify(of(srv_conn)), None)
+    let dev_sid = id_in(mac_call_sync(pending, next_id(), "conn.openBi", of(dev_conn), None))
+    let _ = mac_call_sync(pending, next_id(), "istream.write", of(dev_sid), Some("{\"method\":\"GET\",\"path\":\"/admin/api/preview/5173/events\",\"headers\":{}}\n".to_bytes()))
+    let _ = mac_call_sync(pending, next_id(), "istream.finish", of(dev_sid), None)
+    let srv_sid = id_in(mac_wait_one(pending, accept_id))
+    p.member_ask(door, srv_sid, mac_frame("GET", "/admin/api/preview/5173/events"), 2000L)
+    let ask = mac_take_ask(q)
+    p.stream_open(ask.token(), 200, "{\"content-type\":\"text/event-stream\"}", "data: a\n\n", gone=Some(ask.gone))
+    // The device has the reply's beginning before it does anything about it.
+    let read = mac_call_sync(pending, next_id(), "istream.read", of(dev_sid), None)
+    debug_assert(read.bytes.is_some(), "the reply has begun: " + read.error)
+    (ask.token(), dev_sid)
+  }
+
+  // One the device takes whole: it ends as it would have, and the part that serves it is told nothing.
+  let (whole, whole_sid) = begin()
+  p.stream_more(whole, "data: end\n\n", true)
+  let mut more = true
+  while more {
+    feed()
+    let read_id = next_id()
+    host_shim::shell_call(read_id, "istream.read", base_codec::json_stringify(of(whole_sid)), None)
+    until(fn() -> Bool { pending.contains(read_id) }, "the rest of the reply")
+    more = mac_wait_one(pending, read_id).bytes.is_some()
+  }
+  until(fn() -> Bool { mac_find_ask_stopped(p, whole).is_none() && !p.members.streams.contains(whole) }, "a reply taken whole")
+  debug_assert(q.try_take() is None, "a reply taken whole is told nothing")
+
+  let begun : Array[(Int64, Int64)] = []
+  for _ in 0..<32 { begun.push(begin()) }
+  feed()
+  debug_assert(p.members.streams.length() == 32, "32 replies have begun")
+  for b in begun {
+    let args = base_codec::json_obj([("id", base_codec::json_int64(b.1)), ("code", base_codec::json_int(0))])
+    let _ = mac_call_sync(pending, next_id(), "istream.reset", args, None)
+  }
+  until(fn() -> Bool { p.members.streams.length() == 0 }, "the 32 reset replies let go")
+  let gone : Map[Int64, Int] = Map::new()
+  while true {
+    match q.try_take() {
+      Some(MemberNote::Gone(t)) => gone.set(t, gone.get(t).unwrap_or(0) + 1)
+      Some(_) => ()
+      None => break
+    }
+  }
+  for b in begun { debug_assert(gone.get(b.0).unwrap_or(0) == 1, "each reset reply is told gone once") }
+  debug_assert(gone.length() == 32, "no other reply is told gone")
+  debug_assert(p.members.doors.contains(srv_conn), "the connection stays open")
+  let _ = begin()
+
+  let _ = mac_call_sync(pending, next_id(), "conn.close", base_codec::json_obj([("id", base_codec::json_int64(dev_conn)), ("code", base_codec::json_int(0)), ("reason", base_codec::json_str(""))]), None)
+  let _ = mac_call_sync(pending, next_id(), "iroh.close", of(ep_dev), None)
+  let _ = mac_call_sync(pending, next_id(), "iroh.close", of(ep_srv), None)
 }

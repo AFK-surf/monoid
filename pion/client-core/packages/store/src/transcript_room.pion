@@ -99,6 +99,14 @@ fn room_rows(db : sql::Sql, stmt : String, params : Array[base_codec::Json]) -> 
   }
 }
 
+/// Whether `stmt` reads any row (only its first is read).
+fn room_any(db : sql::Sql, stmt : String, params : Array[sql::SqlParam]) -> sql::SqlResult[Bool] {
+  match row_typed(db, stmt, params, fn(_r : sql::SqlRow) -> Bool { true }) {
+    sql::SqlResult::Ok(found) => sql::SqlResult::Ok(found.is_some())
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
 fn room_int(db : sql::Sql, stmt : String, params : Array[base_codec::Json]) -> Int64 {
   let rows = room_rows(db, stmt, params)
   if rows.length() == 0 || rows[0].length() == 0 {
@@ -133,10 +141,20 @@ fn log_tables_ddl() -> String {
   "CREATE TABLE IF NOT EXISTS log_bytes_done (tbl TEXT NOT NULL, station TEXT NOT NULL, PRIMARY KEY (tbl, station)) WITHOUT ROWID;"
 }
 
-// Cursor cleanup needs trigger names. Only definitions we compare need to cross the SQL bridge.
+// Cursor cleanup needs trigger names. Only definitions we compare need to cross the SQL bridge: SQLite compares each
+// with the statement this core makes (`log_trigger_match_defs`, each naming its own trigger) and answers 'match' for one
+// kept as made, else its statement, compared `room_spaced` as before (an older core's spacing kept as it made it).
 fn sql_log_trigger_inventory() -> String {
-  "SELECT type, name, CASE WHEN type = 'trigger' AND (name GLOB 'log_bytes_*' OR name GLOB 'entry_preview_*') THEN sql END " +
+  "SELECT type, name, CASE WHEN type = 'trigger' AND (name GLOB 'log_bytes_*' OR name GLOB 'entry_preview_*') THEN CASE WHEN sql IN (" +
+  sql_marks(log_trigger_match_defs().length()) + ") THEN 'match' ELSE sql END END " +
   "FROM sqlite_master WHERE (type = 'trigger' AND tbl_name IN ('entry', 'entry_preview', 'transcript', 'md_kept')) OR (type = 'table' AND name = 'md_kept')"
+}
+
+/// What `sql_log_trigger_inventory` binds, in order: the logs' triggers and the trees', by name.
+fn log_trigger_match_defs() -> Array[(String, String)] {
+  let out = log_triggers()
+  for t in md_kept_triggers() { out.push(t) }
+  out
 }
 
 /// Install the log tables and triggers where missing. Adding the originals alone keeps existing counts.
@@ -149,12 +167,19 @@ pub fn ensure_log_bytes(db : sql::Sql, tables_present : Option[Bool] = None) -> 
   // (the logs' triggers and the trees', and whether the trees are kept at all, in one read: an open's statements are few)
   let had : Map[String, String] = Map::new()
   let mut md = false
-  for r in room_rows(db, sql_log_trigger_inventory(), []) {
+  let match_defs = log_trigger_match_defs()
+  let params : Array[base_codec::Json] = []
+  for pair in match_defs { params.push(base_codec::json_str(pair.1)) }
+  for r in room_rows(db, sql_log_trigger_inventory(), params) {
     if sql::col_text(r, 0) == "table" {
       md = true
     } else {
       had.set(sql::col_text(r, 1), sql::col_text(r, 2))
     }
+  }
+  // ('match': the statement this core makes, read as it is kept)
+  for pair in match_defs {
+    if had.get(pair.0) == Some("match") { had.set(pair.0, pair.1) }
   }
   let checked : Array[(String, String)] = []
   for t in triggers { checked.push(t) }
@@ -310,7 +335,7 @@ pub fn log_count_cursor_triggers(table : String) -> Array[(String, String)] {
 
 /// What counts a station a part at a time let go of: its cursor and its triggers (each where it stands).
 fn log_count_cursor_drop(db : sql::Sql, table : String) -> sql::SqlResult[Unit] {
-  match db.run("DELETE FROM pc_log_count WHERE tbl = ?", params=[base_codec::json_str(table)]) {
+  match db.run_typed("DELETE FROM pc_log_count WHERE tbl = ?", params=[sql::SqlParam::Text(table)]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
@@ -325,10 +350,7 @@ fn log_count_cursor_drop(db : sql::Sql, table : String) -> sql::SqlResult[Unit] 
 
 /// Whether this core counts a station of a log a part at a time now (`pc_log_count` made).
 fn log_count_cursor_made(db : sql::Sql) -> sql::SqlResult[Bool] {
-  match db.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pc_log_count'") {
-    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(rows.length() > 0)
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-  }
+  room_any(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pc_log_count'", [])
 }
 
 /// Every count let go of (`ensure_log_bytes` making a trigger again): a station counted in parts let go of with it,
@@ -498,8 +520,8 @@ pub let LOG_RECOUNT : String = "log_bytes_recount"
 /// only read or cannot be read.
 pub fn logs_to_recount(db : sql::Sql) -> Bool {
   if db.is_read_only() { return false }
-  match db.all("SELECT 1 FROM meta WHERE key = ?", params=[base_codec::json_str(LOG_RECOUNT)]) {
-    sql::SqlResult::Ok(rows) => rows.length() == 0
+  match room_any(db, "SELECT 1 FROM meta WHERE key = ?", [sql::SqlParam::Text(LOG_RECOUNT)]) {
+    sql::SqlResult::Ok(found) => !found
     sql::SqlResult::Err(_) => false
   }
 }
@@ -511,8 +533,8 @@ pub fn logs_to_recount(db : sql::Sql) -> Bool {
 /// `imported` 'former records': only core_runtime's import writes them) has every count let go of (`reset_log_counts`),
 /// to be counted anew a step at a time (`count_logs_part`); any other is only marked.
 pub fn recount_logs(db : sql::Sql) -> sql::SqlResult[Unit] {
-  let put = match db.all("SELECT 1 FROM meta WHERE key = 'formerRows' OR (key = 'imported' AND value = 'former records') LIMIT 1") {
-    sql::SqlResult::Ok(rows) => rows.length() > 0
+  let put = match room_any(db, "SELECT 1 FROM meta WHERE key = 'formerRows' OR (key = 'imported' AND value = 'former records') LIMIT 1", []) {
+    sql::SqlResult::Ok(found) => found
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
   if put {
@@ -521,7 +543,7 @@ pub fn recount_logs(db : sql::Sql) -> sql::SqlResult[Unit] {
       sql::SqlResult::Ok(_) => ()
     }
   }
-  match db.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, 'done')", params=[base_codec::json_str(LOG_RECOUNT)]) {
+  match db.run_typed("INSERT OR REPLACE INTO meta (key, value) VALUES (?, 'done')", params=[sql::SqlParam::Text(LOG_RECOUNT)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
   }
@@ -603,51 +625,92 @@ pub fn transcripts_by_use(db : sql::Sql, limit : Int) -> Array[(String, String)]
   out
 }
 
-/// `evict`: a transcript's items let go for room, read again as its history is opened; its session stays.
-pub fn transcript_evict(db : sql::Sql, st : String, key : String) -> Unit {
-  let _ = transcript_evict_in(db, st, key)
-}
+/// The most of a transcript's items let go of in one step of `room.keep` (`transcript_evict_chunk_in`).
+pub let TRANSCRIPT_EVICT_CHUNK : Int = 256
 
-/// A transcript's items deleted and it marked let go of, in the caller's transaction (logs.ts `evictIn`): how many went.
-pub fn transcript_evict_in(db : sql::Sql, st : String, key : String) -> sql::SqlResult[Int] {
-  let p = [base_codec::json_str(st), base_codec::json_str(key)]
-  let n = match db.run("DELETE FROM transcript WHERE station = ? AND session = ?", params=p) {
+/// At most `limit` of a transcript's items deleted, lowest first, and it marked let go of first, in the caller's
+/// transaction: whether any is left. The TypeScript core lets a transcript go whole in one step (logs.ts `evictIn`); a
+/// transcript too long for one step's budget was rolled back whole each time and never let go of, so this core lets it
+/// go a bounded part a step. Marked first, a transcript left part let go of is never read as whole: opening its chat
+/// reads it again (`noteOpened` clears the mark).
+pub fn transcript_evict_chunk_in(db : sql::Sql, st : String, key : String, limit : Int = TRANSCRIPT_EVICT_CHUNK) -> sql::SqlResult[Bool] {
+  let cap = if limit < 1 { 1 } else { limit }
+  let p = [sql::SqlParam::Text(st), sql::SqlParam::Text(key)]
+  match db.run_typed("INSERT INTO log_use (kind, station, id, evicted) VALUES ('transcript', ?, ?, 1) ON CONFLICT (kind, station, id) DO UPDATE SET evicted = 1 WHERE log_use.evicted IS NOT 1", params=p) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Ok(_) => ()
   }
-  match db.run("INSERT INTO log_use (kind, station, id, evicted) VALUES ('transcript', ?, ?, 1) ON CONFLICT (kind, station, id) DO UPDATE SET evicted = 1", params=p) {
+  // (by the primary key alone: `(station, session, i)`)
+  // (each number as its column says it: the one bound back is the one read)
+  let rows = match rows_typed(db, "SELECT i FROM transcript WHERE station = ? AND session = ? ORDER BY i LIMIT ?", [p[0], p[1], sql::SqlParam::Int(cap + 1)], fn(r : sql::SqlRow) -> sql::SqlParam {
+    match r.col_opt_text(0) {
+      Some(t) => sql::SqlParam::Text(t)
+      None =>
+      if r.col_is_null(0) {
+        sql::SqlParam::Null
+      } else if r.col_double(0) == r.col_int64(0).to_double() {
+        sql::SqlParam::Int64(r.col_int64(0))
+      } else {
+        sql::SqlParam::Double(r.col_double(0))
+      }
+    }
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(r) => r
+  }
+  if rows.length() == 0 {
+    return sql::SqlResult::Ok(false)
+  }
+  let more = rows.length() > cap
+  let hi = if more { rows[cap - 1] } else { rows[rows.length() - 1] }
+  match db.run_typed("DELETE FROM transcript WHERE station = ? AND session = ? AND i <= ?", params=[p[0], p[1], hi]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(n)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(more)
   }
 }
 
-/// A transcript let go of in a step of the register's own under `b` (account.ts `evictStep`), never in the burst.
-pub fn transcript_evict_step(db : sql::Sql, b : Option[sql::Budget], st : String, key : String) -> MaintStepped {
-  maint_stepped_of(maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Int] { transcript_evict_in(d, st, key) }), fn(_ : Int) -> Bool { true })
+/// A part of a transcript let go of in a step of the register's own under `b` (`transcript_evict_chunk_in`): `More`
+/// says whether any of it is left.
+pub fn transcript_evict_chunk_step(db : sql::Sql, b : Option[sql::Budget], st : String, key : String, limit : Int = TRANSCRIPT_EVICT_CHUNK) -> MaintStepped {
+  maint_stepped_of(maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] { transcript_evict_chunk_in(d, st, key, limit=limit) }), fn(more : Bool) -> Bool { more })
+}
+
+let SQL_TRANSCRIPT_NOTE_OPENED : String = "INSERT INTO log_use (kind, station, id, opened, evicted) VALUES (?, ?, ?, ?, 0) ON CONFLICT (kind, station, id) DO UPDATE SET opened = excluded.opened, evicted = 0 WHERE log_use.opened IS NOT excluded.opened OR log_use.evicted IS NOT 0"
+
+/// Record the last showing in the caller's burst, keeping the transcript again.
+pub fn transcript_note_opened_in_burst(b : sql::Burst, st : String, key : String, at : Int64) -> sql::SqlResult[Unit] {
+  match b.run_typed(
+    SQL_TRANSCRIPT_NOTE_OPENED,
+    params=[sql::SqlParam::Text("transcript"), sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Int64(at)],
+  ) {
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
 }
 
 /// `noteOpened` of a transcript: when it was last shown here, kept (its items no longer let go).
 pub fn transcript_note_opened(db : sql::Sql, st : String, key : String, at : Int64) -> Unit {
-  let _ = db.run(
-    "INSERT INTO log_use (kind, station, id, opened, evicted) VALUES (?, ?, ?, ?, 0) ON CONFLICT (kind, station, id) DO UPDATE SET opened = excluded.opened, evicted = 0",
-    params=[base_codec::json_str("transcript"), base_codec::json_str(st), base_codec::json_str(key), base_codec::json_int64(at)],
-  )
+  let _ = db.run_typed(
+    SQL_TRANSCRIPT_NOTE_OPENED,
+    params=[sql::SqlParam::Text("transcript"), sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Int64(at)])
 }
 
-/// `openEvicted`: the transcripts let go of for room as the database keeps them; a chat's messages an older core let go
-/// of are no longer let go of (the sync's to bring again), marked so.
-pub fn load_evicted_transcripts(db : sql::Sql) -> Array[(String, String)] {
-  let out : Array[(String, String)] = []
-  let mut had_entry = false
-  for r in room_rows(db, "SELECT kind, station, id FROM log_use WHERE evicted = 1", []) {
-    if sql::col_text(r, 0) == "entry" {
-      had_entry = true
-    } else if sql::col_text(r, 0) == "transcript" {
-      out.push((sql::col_text(r, 1), sql::col_text(r, 2)))
+/// `evicted` of one transcript as the database keeps it (`log_use`): read by its key alone (`log_use_evicted`), never
+/// every one let go of.
+pub fn is_transcript_evicted(db : sql::Sql, station : String, id : String) -> Bool {
+  match room_any(db, "SELECT 1 FROM log_use WHERE kind = 'transcript' AND station = ? AND id = ? AND evicted = 1 LIMIT 1", [sql::SqlParam::Text(station), sql::SqlParam::Text(id)]) {
+    sql::SqlResult::Ok(found) => found
+    sql::SqlResult::Err(_) => false
+  }
+}
+
+/// A chat's messages an older core let go of are no longer let go of (the sync's to bring again), marked so; written
+/// only where one is.
+pub fn clear_legacy_evicted_entries(db : sql::Sql) -> Unit {
+  match room_any(db, "SELECT 1 FROM log_use WHERE kind = 'entry' AND evicted = 1 LIMIT 1", []) {
+    sql::SqlResult::Ok(true) => {
+      let _ = db.run_typed("UPDATE log_use SET evicted = 0 WHERE kind = 'entry' AND evicted = 1")
     }
+    _ => ()
   }
-  if had_entry {
-    let _ = db.run("UPDATE log_use SET evicted = 0 WHERE kind = 'entry' AND evicted = 1")
-  }
-  out
 }

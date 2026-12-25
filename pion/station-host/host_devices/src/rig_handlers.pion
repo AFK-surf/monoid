@@ -89,6 +89,7 @@ fn reload_one_rig(
 ) -> Result[Unit, String] {
   let rig_id = rig.rig_id
   let was_open = rig.open
+  let was_offline = rig.offline
   let was_owner_retired = rig.owner_retired
   let was_held = rig.held
   let was_grant_keys = rig.verified_grants.keys()
@@ -203,6 +204,7 @@ fn reload_one_rig(
     }
   }
   rig.open = rebuilt.open
+  rig.offline = rebuilt.offline
   rig.owner_retired = has_verified_chain && auth_keys.length() == 0
   rig.settings_seq = rebuilt.settings_seq
   for rid in rig.revoked_grants.keys() { let _ = rig.revoked_grants.remove(rid) }
@@ -235,7 +237,7 @@ fn reload_one_rig(
   }
   for tid in dead_ids { let _ = rig_tunnels.remove(tid) }
   for tid in cut_ids { let _ = rig_tunnels.remove(tid) }
-  let mut state_changed = was_open != rig.open || was_owner_retired != rig.owner_retired || was_held != rig.held || cut_ids.length() > 0 ||
+  let mut state_changed = was_open != rig.open || was_offline != rig.offline || was_owner_retired != rig.owner_retired || was_held != rig.held || cut_ids.length() > 0 ||
   was_grant_keys.length() != rig.verified_grants.length() ||
   was_dev_keys.length() != rig.devices.length() ||
   changed_targets.length() > 0
@@ -466,92 +468,14 @@ fn handle_decide_station_use(
   }
 }
 
-// Re-authorizes affected tunnels against remaining valid grants (`station/src/rig/module.ts:218`):
-// does NOT kill a tunnel if the same session still holds another valid grant (e.g. whole-rig grant).
-fn handle_revoke_station_use(
-  store : DevicesStore,
-  rigs : Map[String, RigState],
-  rig_tunnels : Map[Int64, ActiveRigTunnel],
-  now_secs : Int64,
-  request_id : String,
-  workspace : String,
-  _owner : String,
-  reply : Channel[Result[Int, String]],
-) -> Unit {
-  let existing = match store.get_rig_request(request_id) {
-    Ok(Some(r)) => r
-    Ok(None) => { let _ = reply.send(Err("no such station_use request")); return }
-    Err(e) => { let _ = reply.send(Err(e)); return }
-  }
-  if existing.ws != workspace {
-    let _ = reply.send(Err("cross-workspace revoke denied"))
-    return
-  }
-  let ended = rig_use_proto::StationUseRecord::{
-    id: existing.id,
-    ws: existing.ws,
-    session: existing.session,
-    chat: existing.chat,
-    station: existing.station,
-    rig: existing.rig,
-    rig_name: existing.rig_name,
-    owner: existing.owner,
-    owner_email: existing.owner_email,
-    reason: existing.reason,
-    timeout: existing.timeout,
-    status: rig_use_proto::UseStatus::Ended,
-    at: existing.at,
-    exp: existing.exp,
-    until: existing.until,
-    delivered: existing.delivered,
-    device: existing.device,
-    why: Some("revoked"),
-    signed: existing.signed,
-    chain: existing.chain,
-  }
-  match store.end_rig_request_atomic(ended) {
-    Err(e) => { let _ = reply.send(Err(e)) }
-    Ok(_) => {
-      match rigs.get(rig_map_key(existing.ws, existing.rig)) {
-        Some(rig) => rig.revoke_grant_id(request_id, existing.exp.unwrap_or(now_secs + 3600L))
-        None => ()
-      }
-      let cut_ids : Array[Int64] = []
-      let dead_ids : Array[Int64] = []
-      for tid in rig_tunnels.keys() {
-        match rig_tunnels.get(tid) {
-          Some(t) => {
-            if is_rig_tunnel_dead(t) {
-              dead_ids.push(tid)
-              continue
-            }
-            if t.workspace != workspace || t.rig_id != existing.rig || t.session != existing.session {
-              continue
-            }
-            let still_allowed = match rigs.get(rig_map_key(t.workspace, t.rig_id)) {
-              Some(rig) => rig_check_device_access(rig, t.workspace, t.station, t.session, t.device_id, now_secs, false, for_dial=false).is_ok()
-              None => false
-            }
-            if !still_allowed {
-              host_runtime::cancel(t.token)
-              cut_ids.push(tid)
-            }
-          }
-          None => ()
-        }
-      }
-      for tid in dead_ids { let _ = rig_tunnels.remove(tid) }
-      for tid in cut_ids { let _ = rig_tunnels.remove(tid) }
-      let _ = reply.send(Ok(cut_ids.length()))
-    }
-  }
-}
-
 fn handle_prepare_rig_tunnel(
   w : World,
   cfg : DevicesConfig,
   store : DevicesStore,
   rigs : Map[String, RigState],
+  rig_mod : station_rig::Rig,
+  cloud_revokes : RigCloudRevokeState,
+  now_ms : Int64,
   now_secs : Int64,
   workspace : String,
   rig_id : String,
@@ -568,6 +492,20 @@ fn handle_prepare_rig_tunnel(
     }
   }
   let adb_port = resolve_adb_server_port(w)
+  match rig_check_device_access(rig, workspace, station, session, device_id, now_secs, false, for_dial=true, adb_port=adb_port) {
+    Err(e) => {
+      let _ = reply.send(Err(e))
+      return
+    }
+    Ok(_) => ()
+  }
+  match rig_freshness_check_device(store, rigs, rig, device_id, rig_mod, cloud_revokes, now_ms) {
+    Some(err) => {
+      let _ = reply.send(Err(err))
+      return
+    }
+    None => ()
+  }
   match rig_check_device_access(rig, workspace, station, session, device_id, now_secs, true, for_dial=true, adb_port=adb_port) {
     Err(e) => { let _ = reply.send(Err(e)) }
     Ok((host, port, ver, req_opt)) => {
@@ -717,7 +655,10 @@ fn handle_attach_rig_tunnel(
   actor_mailbox : host_runtime::Mailbox[DeviceCommand],
   rigs : Map[String, RigState],
   rig_tunnels : Map[Int64, ActiveRigTunnel],
+  rig_mod : station_rig::Rig,
+  cloud_revokes : RigCloudRevokeState,
   seq : Int64,
+  now_ms : Int64,
   now_secs : Int64,
   workspace : String,
   rig_id : String,
@@ -750,6 +691,22 @@ fn handle_attach_rig_tunnel(
     }
   }
   let adb_port = resolve_adb_server_port(w)
+  match rig_check_device_access(rig, workspace, station, session, device_id, now_secs, false, for_dial=true, adb_port=adb_port) {
+    Err(e) => {
+      tcp_close(w, client_fd)
+      let _ = reply.send(Err(e))
+      return
+    }
+    Ok(_) => ()
+  }
+  match rig_freshness_check_device(store, rigs, rig, device_id, rig_mod, cloud_revokes, now_ms) {
+    Some(err) => {
+      tcp_close(w, client_fd)
+      let _ = reply.send(Err(err))
+      return
+    }
+    None => ()
+  }
   let (cur_host, cur_port, cur_ver, req_opt) = match rig_check_device_access(rig, workspace, station, session, device_id, now_secs, true, for_dial=true, adb_port=adb_port) {
     Err(e) => {
       tcp_close(w, client_fd)
@@ -796,42 +753,4 @@ fn handle_attach_rig_tunnel(
     alive.store(0)
     let _ = actor_mailbox.send(DeviceCommand::ReleaseRigTunnel(tid))
   })
-}
-
-fn handle_post_mode(
-  rigs : Map[String, RigState],
-  rig_tunnels : Map[Int64, ActiveRigTunnel],
-  req : rig_proto::ModeSwitchRequest,
-  reply : Channel[Result[String, String]],
-) -> Unit {
-  for k in rigs.keys() {
-    match rigs.get(k) {
-      Some(rig) => {
-        if rig.workspace == req.workspace {
-          rig.mode = req.mode
-          rig.rev = rig.rev + 1L
-        }
-      }
-      None => ()
-    }
-  }
-  let cut_ids : Array[Int64] = []
-  let dead_ids : Array[Int64] = []
-  for tid in rig_tunnels.keys() {
-    match rig_tunnels.get(tid) {
-      Some(t) => {
-        if is_rig_tunnel_dead(t) {
-          dead_ids.push(tid)
-        } else if t.workspace == req.workspace {
-          host_runtime::cancel(t.token)
-          cut_ids.push(tid)
-        }
-      }
-      None => ()
-    }
-  }
-  for tid in dead_ids { let _ = rig_tunnels.remove(tid) }
-  for tid in cut_ids { let _ = rig_tunnels.remove(tid) }
-  let resp = rig_proto::ModeSwitchResponse::{ workspace: req.workspace, mode: req.mode, tunnels_cut: cut_ids.length() }
-  let _ = reply.send(Ok(resp.to_json()))
 }

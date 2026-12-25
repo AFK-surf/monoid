@@ -16,7 +16,8 @@ let REPLAY_T_FILE : String = "/pion/sched/packages/sched_cli/testdata/station_sh
 // Lin's chats kept to node-b by a rule naming her, the rest anywhere; her account's priority by its profile id.
 let REPLAY_T_POLICY : String = "{\"version\":1,\"mode\":\"shadow\",\"pools\":[{\"name\":\"edge\",\"members\":[\"node-b\"]},{\"name\":\"all\",\"members\":[\"node-a\",\"node-b\"]}],\"rules\":[{\"id\":\"lin\",\"match\":{\"requester\":[\"lin@example.com\"]},\"tiers\":[{\"name\":\"edge\",\"pool\":\"edge\"}]},{\"id\":\"rest\",\"tiers\":[{\"name\":\"all\",\"pool\":\"all\"}]}],\"fairShare\":{\"perRequesterMaxShare\":0.5},\"accountPolicies\":[{\"profileId\":\"pool-claude-lin\",\"priority\":3}]}"
 
-test "replay samples: each placement judged in shadow as stillfail-sched replay reads it, decided again the same, with no one's address or account id" {
+test "replay samples: each placement judged in shadow as stillfail-sched replay reads it, decided again the same, with no one's address or account id" (w : World) {
+  station_sys::set_world(w)
   let book = SchedShadow::new(salt="replay-test")
   let kept = sched_kept(REPLAY_T_POLICY)
   let lin = fair_share_key("w1", "lin@example.com")
@@ -38,7 +39,7 @@ test "replay samples: each placement judged in shadow as stillfail-sched replay 
   let box = match box_r { Ok(b) => b; Err(e) => panic(e) }
   // (a task saying what pion/sched does not read, and a repository it would find cached: neither said as given)
   let call = task_call("\"require\":{\"os\":\"linux\",\"vaultPath\":\"/home/lin/secret\"},\"prefer\":{\"cacheRepo\":\"git.example.com/lin/private\",\"note\":\"lin\"}")
-  let task = SchedTaskJob::{ box: box, plugins: None, ws: "w1", session: "chat:c1", rid: "7", args: base_codec::json_stringify(call), policy: base_codec::json_stringify(default_policy()), source: "builtin", input: base_codec::json_stringify(input), request: base_codec::json_stringify(sched_task_request(call, "chat:c1", "lin@example.com")), now_ms: TASK_T_NOW, done: host_http::Pending::waiting(Channel::new(1)), shadow_policy: kept.text, shadow_mark: kept.mark(), shadow: book }
+  let task = SchedTaskJob::{ box: box, plugins: None, ws: "w1", session: "chat:c1", rid: "7", args: base_codec::json_stringify(call), policy: base_codec::json_stringify(default_policy()), source: "builtin", input: base_codec::json_stringify(input), request: base_codec::json_stringify(sched_task_request(call, "chat:c1", "lin@example.com")), now_ms: TASK_T_NOW, done: host_http::Pending::waiting(Channel::new(1)), call: 0L, shadow_policy: kept.text, shadow_mark: kept.mark(), shadow: book }
   task.run_with(None)
   let lines = book.replay_lines("w1", kept.mark(), kept.policy())
   let said = lines.split("\n")

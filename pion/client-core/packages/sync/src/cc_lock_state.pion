@@ -124,6 +124,7 @@ fn ClientCore::persist_lock_state_for_workspace(
   drop_safe : Bool = false,
   kept : Option[MovedKept] = None,
   clear_pending : Bool = false,
+  tx_auth_epoch : Int64 = 0L,
 ) -> Result[Unit, String] {
   let raw0 = match serialize_lock_pref_json(state, root, kept_entries, kept_aside, seen) {
     Some(s) => s
@@ -139,9 +140,9 @@ fn ClientCore::persist_lock_state_for_workspace(
   } else {
     raw0
   }
-  let wrote = if drop_safe || kept.is_some() || clear_pending {
+  let wrote = if drop_safe || kept.is_some() || clear_pending || tx_auth_epoch > 0L {
     sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-      match b.run(store::sql_pref_put(), params=[base_codec::json_str(target_ws), base_codec::json_str("lock"), base_codec::json_str(raw)]) {
+      match store::put_workspace_pref_in_burst(b, target_ws, "lock", raw) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
@@ -149,18 +150,18 @@ fn ClientCore::persist_lock_state_for_workspace(
       match kept {
         Some(kk) => {
           let logs = if kk.logs.length() > 0 {
-            b.run(store::sql_pref_put(), params=[base_codec::json_str(target_ws), base_codec::json_str("lockLogs"), base_codec::json_str(mv_logs_json(kk.logs))])
+            store::put_workspace_pref_in_burst(b, target_ws, "lockLogs", mv_logs_json(kk.logs))
           } else {
-            b.run(store::sql_pref_delete(), params=[base_codec::json_str(target_ws), base_codec::json_str("lockLogs")])
+            store::delete_workspace_pref_in_burst(b, target_ws, "lockLogs")
           }
           match logs {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             _ => ()
           }
           let bodies = if kk.bodies.length() > 0 {
-            b.run(store::sql_pref_put(), params=[base_codec::json_str(target_ws), base_codec::json_str("lockBodies"), base_codec::json_str(mv_bodies_json(kk.bodies))])
+            store::put_workspace_pref_in_burst(b, target_ws, "lockBodies", mv_bodies_json(kk.bodies))
           } else {
-            b.run(store::sql_pref_delete(), params=[base_codec::json_str(target_ws), base_codec::json_str("lockBodies")])
+            store::delete_workspace_pref_in_burst(b, target_ws, "lockBodies")
           }
           match bodies {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -170,15 +171,21 @@ fn ClientCore::persist_lock_state_for_workspace(
         None => ()
       }
       if clear_pending {
-        match b.run(store::sql_pref_delete(), params=[base_codec::json_str(target_ws), base_codec::json_str("lockPending")]) {
+        match store::delete_workspace_pref_in_burst(b, target_ws, "lockPending") {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           _ => ()
+        }
+      }
+      if tx_auth_epoch > 0L {
+        match store::put_account_doc_in_burst(b, "auth_epoch", tx_auth_epoch.to_string()) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
         }
       }
       if !drop_safe {
         return sql::SqlResult::Ok(())
       }
-      match b.run(store::sql_pref_delete(), params=[base_codec::json_str(target_ws), base_codec::json_str("lockSafe")]) {
+      match store::delete_workspace_pref_in_burst(b, target_ws, "lockSafe") {
         sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
         _ => sql::SqlResult::Ok(())
       }
@@ -188,7 +195,14 @@ fn ClientCore::persist_lock_state_for_workspace(
   }
   match wrote {
     sql::SqlResult::Ok(_) => {
+      if tx_auth_epoch > 0L {
+        self.auth.note_tx_auth_epoch_committed(tx_auth_epoch)
+      }
       self.lock_writes.cloud_only.set(target_ws, keep_mark)
+      // (a database only read takes the write as done and keeps nothing: the disk still says what it said)
+      if !self.db.is_read_only() {
+        self.lock_writes.note_seen_put(target_ws, seen)
+      }
       Ok(())
     }
     sql::SqlResult::Err(e) => {
@@ -211,8 +225,10 @@ fn ClientCore::load_lock_slot_from_db(self : ClientCore, target_ws : String) -> 
   let slot = empty_lock_slot()
   let mark_corrupt = fn(detail : String) -> Unit {
     slot.lock_corrupt = true
+    self.lock_writes.note_seen_put(target_ws, None)
     self.outbox.tell(CoreEvent::LockRejected(target_ws, "corrupt persisted lock state; refusing TOFU reset (" + detail + ")"))
   }
+  self.lock_writes.note_seen_put(target_ws, None)
   let raw = match store::get_workspace_pref(self.db, target_ws, "lock") {
     sql::SqlResult::Ok(Some(s)) => if s.length() > 0 { s } else { return Ok(slot) }
     sql::SqlResult::Ok(None) => return Ok(slot)
@@ -238,11 +254,13 @@ fn ClientCore::load_lock_slot_from_db(self : ClientCore, target_ws : String) -> 
       match base_codec::json_get(doc, "entries") {
         None => {
           slot.lock_seen = base_codec::json_get(doc, "seen")
+          self.lock_writes.note_seen_put(target_ws, slot.lock_seen)
           return Ok(slot)
         }
         Some(base_codec::Json::Arr(xs)) => {
           if xs.length() == 0 {
             slot.lock_seen = base_codec::json_get(doc, "seen")
+            self.lock_writes.note_seen_put(target_ws, slot.lock_seen)
             return Ok(slot)
           }
           mark_corrupt("head is null with non-empty entries")
@@ -297,6 +315,7 @@ fn ClientCore::load_lock_slot_from_db(self : ClientCore, target_ws : String) -> 
     }
   }
   slot.lock_seen = base_codec::json_get(doc, "seen")
+  self.lock_writes.note_seen_put(target_ws, slot.lock_seen)
   if kept_entries.length() == 0 {
     slot.lock_root = Some(root)
     return Ok(slot)
@@ -308,7 +327,7 @@ fn ClientCore::load_lock_slot_from_db(self : ClientCore, target_ws : String) -> 
   for i in 0..<kept_aside.length() {
     all.push(kept_aside[i])
   }
-  match verify_workspace_lock(all, root, votes=lock::Votes::Roles, now=None) {
+  match verify_workspace_lock(all, root, votes=lock::Votes::Roles, now=None, c=self.verified_lock_crypto()) {
     Ok(v) => {
       if v.state.ws != target_ws || v.state.genesis != root {
         mark_corrupt("persisted chain workspace/genesis mismatch")
@@ -574,7 +593,7 @@ fn ClientCore::load_person_lock_json_inner(
     match init_opt {
       None => return (false, false)
       Some(validated) => {
-        self.person_lock_entries = validated
+        self.person_lock_entries = clone_codec_json_array(validated)
         self.person_lock_aside = []
         self.refresh_all_moved_effective()
         self.wake_paused_stations_on_lock_change("")
@@ -738,7 +757,7 @@ pub fn ClientCore::load_person_lock_json(
 
 /// Return the validated personal lock chain entries kept for `hello.lock.person`.
 pub fn ClientCore::person_lock_kept_entries(self : ClientCore) -> Array[base_codec::Json] {
-  self.person_lock_entries
+  clone_codec_json_array(self.person_lock_entries)
 }
 
 /// Verify and apply a workspace lock chain natively via `pion/rules` (0 JSON boundary),

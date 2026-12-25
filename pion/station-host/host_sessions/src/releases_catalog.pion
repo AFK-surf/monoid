@@ -6,8 +6,10 @@ import "host_connects"
 import "host_http"
 import "host_mesh"
 import "host_runtime"
+import "host_upkeep"
 import "readops_local"
 import "sql_db"
+import "station_cli"
 import "station_sys"
 
 fn cloud_origin(w : World, data : String) -> String {
@@ -24,17 +26,21 @@ fn cloud_origin(w : World, data : String) -> String {
   }
 }
 
-fn current_update_channel(w : World, data : String) -> String {
-  match host_native::station_text(w, data + "/config.json") {
-    Ok(text) => match base_codec::json_parse(text) {
-      Ok(j) => {
-        let ch = field(j, "updateChannel").trim()
-        if ch == "beta" || ch == "stable" { ch } else { "stable" }
-      }
-      Err(_) => "stable"
-    }
-    Err(_) => "stable"
+/// The channel config.json names, else the release's own (`<app>/CHANNEL`, as host_main's `Updates::channel` reads
+/// it), else stable.
+fn current_update_channel(w : World, data : String, app~ : String = "") -> String {
+  let set = match host_native::station_text(w, data + "/config.json") {
+    Ok(text) => match base_codec::json_parse(text) { Ok(j) => field(j, "updateChannel"); Err(_) => "" }
+    Err(_) => ""
   }
+  if set == "beta" || set == "stable" { return set }
+  release_channel(w, app).unwrap_or("stable")
+}
+
+/// The channel the release in `app` came from (its CHANNEL), None where it names none.
+fn release_channel(w : World, app : String) -> Option[String] {
+  if app == "" { return None }
+  match fs_read(w, app + "/CHANNEL") { Ok(t) if t.trim() == "beta" || t.trim() == "stable" => Some(t.trim()); _ => None }
 }
 
 fn current_station_version(w : World, data : String) -> String {
@@ -55,7 +61,7 @@ fn current_station_version(w : World, data : String) -> String {
 }
 
 // Trusted release signing keys (1:1 with pion/station-main/packages/station_cli/src/update_signed.pion).
-let BUILTIN_RELEASE_KEYS : Array[String] = [
+let BUILTIN_RELEASE_KEYS : ImmArray[String] = [
   "vJeYSXYJW04ANrn49w+I7nzS/8NFsh1MKwRCiJ8PVPI=",
   "pvYJzkDfZGPRIPSLQ0jQDTXwhkwfbMsUtXxdVavugxc=",
 ]
@@ -127,10 +133,10 @@ fn verify_and_extract_release_feed(trusted : Map[String, Bytes], doc : base_code
   }
 }
 
-fn fetch_release_feed(w : World, data : String, stop : host_runtime::CancelToken) -> Option[base_codec::Json] {
+fn fetch_release_feed(w : World, data : String, stop : host_runtime::CancelToken, app~ : String = "") -> Option[base_codec::Json] {
   let origin = cloud_origin(w, data)
   if origin == "" { return None }
-  let ch = current_update_channel(w, data)
+  let ch = current_update_channel(w, data, app=app)
   let path = if ch == "beta" { "/releases/station-beta.json" } else { "/releases/station.json" }
   let (st, body, _) = match host_connects::http_request_cancel(w, stop, "GET", origin + path, [], "", 10000) {
     Ok(r) => r
@@ -160,50 +166,19 @@ fn read_cached_release(w : World, data : String) -> Option[base_codec::Json] {
   }
 }
 
+/// `station_version` `wait`'s words read as override.ts `parseWaitSpec` reads them, in their kept JSON form.
 fn parse_wait_spec_json(spec : String) -> Result[base_codec::Json, String] {
-  let s = spec.trim()
-  if s.starts_with("pr:") {
-    let rest = s.slice(3, s.length())
-    match base_codec::parse_int64_str(rest) {
-      Some(n) if n > 0L => return Ok(base_codec::json_obj([("kind", base_codec::json_str("pr")), ("value", base_codec::json_int64(n))]))
-      _ => return Err("invalid wait condition: " + s)
-    }
+  match station_cli::parse_wait_spec(spec) {
+    Ok(c) => Ok(station_cli::wait_condition_to_json(c))
+    Err(e) => Err(e)
   }
-  if s.starts_with("fix:FB-") || s.starts_with("fix:fb-") {
-    let rest = s.slice(7, s.length())
-    match base_codec::parse_int64_str(rest) {
-      Some(n) if n > 0L => return Ok(base_codec::json_obj([("kind", base_codec::json_str("fix")), ("value", base_codec::json_int64(n))]))
-      _ => return Err("invalid wait condition: " + s)
-    }
-  }
-  if s.starts_with("commit:") {
-    let h = station_common::ascii_lower(s.slice(7, s.length()))
-    if h.length() >= 7 && h.length() <= 40 {
-      return Ok(base_codec::json_obj([("kind", base_codec::json_str("commit")), ("value", base_codec::json_str(h))]))
-    }
-    return Err("invalid wait condition: " + s)
-  }
-  if s.starts_with("version:") {
-    let v = s.slice(8, s.length())
-    if v.starts_with("0.") {
-      return Ok(base_codec::json_obj([("kind", base_codec::json_str("version")), ("value", base_codec::json_str(v))]))
-    }
-    return Err("invalid wait condition: " + s)
-  }
-  if s.starts_with("after:") {
-    let v = s.slice(6, s.length())
-    if v.starts_with("0.") {
-      return Ok(base_codec::json_obj([("kind", base_codec::json_str("after")), ("value", base_codec::json_str(v))]))
-    }
-    return Err("invalid wait condition: " + s)
-  }
-  Err("invalid wait condition: " + s + " (expected pr:N, fix:FB-N, commit:SHA, version:0.x.y, or after:0.x.y)")
 }
 
+/// `autoWhen` as `station_version` `list` says it: each kept condition worded as `formatWaitCondition` words it.
 fn format_auto_when_labels(aw : base_codec::Json) -> Option[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   match base_codec::json_get(aw, "wait") {
-    Some(Arr(ws)) => { for w in ws { let (k, v) = (field(w, "kind"), match base_codec::json_get(w, "value") { Some(Str(s)) => s; Some(Num(n, _)) => n.to_int64().to_string(); _ => "" }); if v != "" { out.push(base_codec::json_str(if k == "pr" { "#" + v } else if k == "fix" { "FB-" + v } else if k == "commit" { "commit " + (if v.length() > 12 { v.slice(0, 12) } else { v }) } else if k == "version" { ">= " + v } else if k == "after" { "> " + v } else { v })) } } }
+    Some(Arr(ws)) => { for w in ws { match station_cli::parse_wait_condition(w) { Some(c) => out.push(base_codec::json_str(station_cli::format_wait_condition(c))); None => () } } }
     _ => ()
   }
   if out.length() > 0 { Some(base_codec::json_arr(out)) } else { None }
@@ -286,20 +261,27 @@ fn apply_station_version_wait(
   }
 }
 
-fn validate_station_version_back(args : base_codec::Json) -> Result[String, String] {
-  let to = field(args, "to").trim()
-  if to == "" {
-    return Err("to: a version list names in earlier")
+/// version.ts's `action`: left out, null or "" lists; anything but one of the four (another type, words with spaces
+/// around them) is refused.
+fn station_version_action(args : base_codec::Json) -> Result[String, String] {
+  match base_codec::json_get(args, "action") {
+    None | Some(Null) => Ok("list")
+    Some(Str(a)) if a == "" => Ok("list")
+    Some(Str(a)) if a == "list" || a == "update" || a == "back" || a == "wait" => Ok(a)
+    _ => Err("action: list, update, back or wait")
   }
-  Ok(to)
+}
+
+/// version.ts's `to`: a non-empty string, passed on as given (release.ts matches it exactly).
+fn validate_station_version_back(args : base_codec::Json) -> Result[String, String] {
+  match base_codec::json_get(args, "to") {
+    Some(Str(t)) if t != "" => Ok(t)
+    _ => Err("to: a version list names in earlier")
+  }
 }
 
 fn handle_station_version_mcp(w : World, data : String, app_dir : String, args : base_codec::Json) -> base_codec::Json {
-  let act = field(args, "action").trim()
-  let effective = if act == "" { "list" } else { act }
-  if effective != "list" && effective != "update" && effective != "back" && effective != "wait" {
-    return text_result("action: list, update, back or wait", true)
-  }
+  let effective = match station_version_action(args) { Ok(a) => a; Err(e) => return text_result(e, true) }
   if effective == "wait" {
     let clear = match base_codec::json_get(args, "clear") { Some(Bool(true)) => true; _ => false }
     let has_ov = has_release_override(app_dir)
@@ -343,8 +325,12 @@ fn handle_station_version_mcp(w : World, data : String, app_dir : String, args :
     return text_result("release updates require the release launcher", true)
   }
   let ver = current_station_version(w, data)
-  let ch = current_update_channel(w, data)
-  let cached = read_cached_release(w, data)
+  let ch = current_update_channel(w, data, app=app_dir)
+  // (a release read from another channel's feed is no latest of this one)
+  let cached = match read_cached_release(w, data) {
+    Some(c) if field(c, "channel") != "" && field(c, "channel") != ch => None
+    other => other
+  }
   let latest_v = match cached {
     Some(c) => {
       let v = field(c, "version")
@@ -434,6 +420,10 @@ fn catalog_models_in(data : String) -> Option[base_codec::Json] {
   if data == "" {
     return None
   }
+  merge_catalog_with_provider_models(cloud_catalog_in(data), provider_models_in(data))
+}
+
+fn cloud_catalog_in(data : String) -> Option[base_codec::Json] {
   match station_sys::read_file_strict(data + "/model-catalog.json") {
     Ok(raw) => match base_codec::json_parse(raw.to_string()) {
       Ok(doc) => base_codec::json_get(doc, "models")
@@ -443,28 +433,38 @@ fn catalog_models_in(data : String) -> Option[base_codec::Json] {
   }
 }
 
-// The catalog watcher replaces the file atomically. Reuse the parsed snapshot until its file identity changes.
-let COLD_CATALOG : Mutex[Array[(String,String,Option[base_codec::Json])]] = Mutex::new([])
+// The catalog watcher replaces the file atomically. Reuse what was read (its models as JSON text, so no `Json` is kept
+// under a lock other threads take) until its file identity changes.
+struct ColdCatalog {
+  data : String
+  stamp : String
+  models : Option[String]
+}
+
+let COLD_CATALOG : Mutex[Array[ColdCatalog]] = Mutex::new([])
 
 fn cold_catalog_models(data : String) -> Option[base_codec::Json] {
   let stamp = match station_sys::stat_raw(data + "/model-catalog.json") { Some(s) => s; None => return None }
-  let saved = COLD_CATALOG.lock()
-  for entry in saved {
-    if entry.0 == data && entry.1 == stamp {
-      let models = entry.2
-      COLD_CATALOG.unlock()
-      return models
+  let mut cached : Option[Option[String]] = None
+  COLD_CATALOG.with_lock(fn(saved) {
+    for entry in saved {
+      if entry.data == data && entry.stamp == stamp { cached = Some(entry.models); break }
     }
+  })
+  match cached {
+    Some(Some(text)) => match base_codec::json_parse(text) { Ok(j) => return Some(j); Err(_) => () }
+    Some(None) => return None
+    None => ()
   }
-  COLD_CATALOG.unlock()
   let models = catalog_models_in(data)
   // A transient read failure must not hide an unchanged catalog forever.
   if models.is_none() { return None }
-  let next = COLD_CATALOG.lock()
-  // Keep the identity read before the file: a replacement during the read will invalidate it next time.
-  next.clear()
-  next.push((data,stamp,models))
-  COLD_CATALOG.unlock()
+  let text = match models { Some(j) => Some(base_codec::json_stringify(j)); None => None }
+  COLD_CATALOG.with_lock(fn(next) {
+    // Keep the identity read before the file: a replacement during the read will invalidate it next time.
+    next.clear()
+    next.push(ColdCatalog::{ data: data, stamp: stamp, models: text })
+  })
   models
 }
 
@@ -537,38 +537,10 @@ fn catalog_cost_of(ms : base_codec::Json, n : String) -> Option[(Double, Double,
 
 /// The built-in list's price of a model's key (usage.ts `PRICES`: the key itself, or it with a context in brackets).
 fn builtin_price4(model : String) -> Option[(Double, Double, Double, Double)] {
-  // 2. Fallback to built-in default price table.
-  let built_in : Array[(String, Double, Double, Double)] = [
-    ("gpt-6-astra", 10.0, 50.0, 1.0),
-    ("gpt-6.1-sol", 2.0, 10.0, 0.1),
-    ("gpt-6.1-terra", 1.0, 5.0, 0.05),
-    ("gpt-6-sol", 2.0, 10.0, 0.2),
-    ("gpt-6-luna", 0.1, 0.5, 0.01),
-    ("gpt-5.6-sol", 4.0, 20.0, 0.4),
-    ("claude-fable-5-2", 8.0, 40.0, 0.2),
-    ("claude-fable-5-1", 10.0, 50.0, 0.25),
-    ("claude-mythos-5-1", 10.0, 50.0, 0.25),
-    ("claude-fable-5", 10.0, 50.0, 1.0),
-    ("claude-mythos-5", 10.0, 50.0, 1.0),
-    ("claude-opus-5-5", 4.0, 20.0, 0.2),
-    ("claude-opus-5", 5.0, 25.0, 0.5),
-    ("claude-opus-4-8", 5.0, 25.0, 0.5),
-    ("claude-opus-4-7", 5.0, 25.0, 0.5),
-    ("claude-opus-4-6", 5.0, 25.0, 0.5),
-    ("claude-opus-4-5", 5.0, 25.0, 0.5),
-    ("claude-sonnet-5-5", 2.0, 10.0, 0.1),
-    ("claude-sonnet-5", 2.0, 10.0, 0.2),
-    ("claude-sonnet-4-6", 3.0, 15.0, 0.3),
-    ("claude-sonnet-4-5", 3.0, 15.0, 0.3),
-    ("claude-haiku-4-5", 1.0, 5.0, 0.1),
-  ]
-  for row in built_in {
-    if model == row.0 || model.starts_with(row.0 + "[") {
-      let p = readops_local::Price::{input:row.1, output:row.2, cache_read:row.3, cache_write:None}
-      return Some((p.input, p.output, p.cache_read, readops_local::cache_write_price(p)))
-    }
+  match readops_local::default_price(model) {
+    Some(p) => Some((p.input, p.output, p.cache_read, readops_local::cache_write_price(p)))
+    None => None
   }
-  None
 }
 
 fn catalog_entry_sees_images(entry : base_codec::Json) -> Bool {
@@ -611,13 +583,18 @@ fn catalog_lookup(find : (String) -> Option[base_codec::Json], model : String) -
   None
 }
 
-fn catalog_model_makers_from(models : base_codec::Json, profiles : Array[base_codec::Json]) -> base_codec::Json {
-  // json_get scans the catalog. Index it once for all the models this viewer may see.
+// json_get scans the catalog. Index it once for all the models asked of it.
+fn catalog_by_id(models : base_codec::Json) -> Map[String, base_codec::Json] {
   let by_id : Map[String, base_codec::Json] = Map::new()
   match models {
     Obj(fields) => { for pair in fields { if !by_id.contains(pair.0) { by_id.set(pair.0, pair.1) } } }
-    _ => return base_codec::json_obj([])
+    _ => ()
   }
+  by_id
+}
+
+fn catalog_model_makers_from(models : base_codec::Json, profiles : Array[base_codec::Json], index~ : Option[Map[String, base_codec::Json]] = None) -> base_codec::Json {
+  let by_id = match index { Some(m) => m; None => catalog_by_id(models) }
   let find = fn(id : String) -> Option[base_codec::Json] { by_id.get(id) }
   let out : Array[(String, base_codec::Json)] = []
   let seen : Map[String, Bool] = Map::new()
@@ -674,8 +651,31 @@ fn catalog_sees_images_for(data : String, model : String) -> Option[Bool] {
 // a Pi or DeepSeek Harness provider is given for a model it has no entry of its own for (pi.ts `piProvider`, dsh.ts
 // `capacity`).
 fn catalog_capacity_for(data : String, model : String) -> (Option[Int], Option[Int]) {
-  let entry = match catalog_models_in(data) {
-    Some(models) => match catalog_entry_for(models, model) { Some(e) => e; None => return (None, None) }
+  capacity_in(catalog_models_in(data), model)
+}
+
+/// A model's window and most output at one provider (its route's address): the smaller of what the provider lists and
+/// the cloud's catalog says (catalog.ts `limitsAt`). Why: a provider may serve a model with less context than its maker
+/// does (Featherless's Kimi K3.1 Pro takes 262144 tokens, Kimi's 1048576), and refuses a request past its own. Another
+/// provider's list never counts against one that lists the model itself.
+fn capacity_at(data : String, model : String, base_url : Option[String]) -> (Option[Int], Option[Int]) {
+  let known = catalog_capacity_for(data, model)
+  let own = match base_url { Some(u) => provider_limits_for(data, u, model); None => return known }
+  if own.0.is_none() && own.1.is_none() { return known }
+  let cloud = capacity_in(cloud_catalog_in(data), model)
+  let least = fn(listed : Option[Int], said : Option[Int], other : Option[Int]) -> Option[Int] {
+    match (listed, said) {
+      (Some(a), Some(b)) => Some(if a < b { a } else { b })
+      (Some(a), None) => Some(a)
+      (None, _) => other
+    }
+  }
+  (least(own.0, cloud.0, known.0), least(own.1, cloud.1, known.1))
+}
+
+fn capacity_in(models : Option[base_codec::Json], model : String) -> (Option[Int], Option[Int]) {
+  let entry = match models {
+    Some(all) => match catalog_entry_for(all, model) { Some(e) => e; None => return (None, None) }
     None => return (None, None)
   }
   let whole = fn(k : String) -> Option[Int] {
@@ -802,18 +802,45 @@ fn submit_tell_fixed(box : Option[host_runtime::Mailbox[Request]]) -> Unit {
 fn run_catalog_and_feed_watcher(
   w : World,
   data : String,
-  on_change : Channel[Bool],
+  on_change : host_runtime::BoundedChan[Bool],
   stop : host_runtime::CancelToken,
   plane_said : Option[host_mesh::PlaneSaidLatch] = None,
   box : Option[host_runtime::Mailbox[Request]] = None,
   plane : Option[host_mesh::PlaneInbox] = None,
   on_rig_yield : Option[host_runtime::CancelToken] = None,
   app : String = "",
+  garden_chat : Option[host_upkeep::GardenChatSync] = None,
 ) -> Unit {
   if host_runtime::cancelled(stop) { return }
-  let _ = fetch_release_feed(w, data, stop)
+  let init_cloud = host_native::station_text(w, data + "/mesh/cloud.json").unwrap_or("")
+  let mut last_membership = full_membership_view(w, data)
+  let mut pending_binding : Option[Bool] = None
+  let mut pending_home_change = false
+  let mut home_retry_at : Int64 = 0L
+  let mut home_backoff_ms : Int64 = 500L
+  // Always reconcile persisted `station_home_ws` BEFORE publishing initial Garden bindings from the
+  // exact same `cloud.json` snapshot so a promotion can never leak old home chats into the new home.
+  if box.is_some() || garden_chat.is_some() {
+    let init_state = parse_cloud_state_opt(init_cloud)
+    let (init_home, init_move_from, init_move_kind) = cloud_home_and_move(init_state)
+    match request_reconcile_home_workspace(init_home, init_move_from, init_move_kind, box) {
+      ReconcileHomeOutcome::Reconciled(_) => publish_garden_chat_from_state(data, garden_chat, init_state)
+      ReconcileHomeOutcome::Busy => {
+        pending_home_change = true
+        home_retry_at = clock_monotonic_us() / 1000L + 100L
+        match garden_chat { Some(gc) => gc.sync_bindings("", []); None => () }
+      }
+      ReconcileHomeOutcome::Failed(msg) => {
+        io_eprintln(w, "WARN: startup home workspace reconcile failed: " + msg)
+        pending_home_change = true
+        home_retry_at = clock_monotonic_us() / 1000L + home_backoff_ms
+        match garden_chat { Some(gc) => gc.sync_bindings("", []); None => () }
+      }
+    }
+  }
+  let _ = fetch_release_feed(w, data, stop, app=app)
   if host_runtime::cancelled(stop) { return }
-  let mut last_channel = current_update_channel(w, data)
+  let mut last_channel = current_update_channel(w, data, app=app)
   let notify_repriced = fn(keys : Array[String]) -> Unit {
     match box { Some(b) => if b.try_send(Request::CatalogRepriced(keys.join("\n"))) { wake() }; None => () }
   }
@@ -826,10 +853,17 @@ fn run_catalog_and_feed_watcher(
   let mut last_etag = fetch_model_catalog_once(w, data, saved_etag, stop, on_new_models=Some(notify_new_models), on_repriced=Some(notify_repriced))
   if host_runtime::cancelled(stop) { return }
   if maybe_refresh_model_servers_bg(w, stop, clock_monotonic_us() / 1000L) {
-    let _ = on_change.send(true)
+    let _ = on_change.try_send(true)
   }
   if host_runtime::cancelled(stop) { return }
   let mut last_cfg = host_native::station_text(w, data + "/config.json").unwrap_or("")
+  let colab_state_path = host_upkeep::colab_pool(data) + "/state.json"
+  let mut last_colab_stat = station_sys::stat_raw(colab_state_path).unwrap_or("")
+  let init_colab = colab_pool_snapshot(data, colab_holder_alive)
+  let mut last_colab_sig = init_colab.sig
+  let mut last_colab_ids = init_colab.ids
+  let mut last_colab_holders = init_colab.holder_pids
+  let mut last_colab_pid_check_ms = clock_monotonic_us() / 1000L
   let mut feedback_startup_due_ms : Int64 = if feedback_offered(w, data, app) {
     clock_monotonic_us() / 1000L + 300000L
   } else {
@@ -837,12 +871,11 @@ fn run_catalog_and_feed_watcher(
   }
   let rig_watch = RigWatchState::{
     checked_initial: false,
-    last_cloud: host_native::station_text(w, data + "/mesh/cloud.json").unwrap_or(""),
+    last_cloud: init_cloud,
     pending_rig_due: false,
     retry_at: 0L,
     backoff_ms: 500L,
   }
-  let mut last_membership = full_membership_view(w, data)
   let mut pending_back : Array[String] = []
   let mut pending_left : Array[String] = []
   while !host_runtime::cancelled(stop) {
@@ -855,7 +888,7 @@ fn run_catalog_and_feed_watcher(
     }
     if host_runtime::cancelled(stop) { break }
     if batch.release {
-      let _ = fetch_release_feed(w, data, stop)
+      let _ = fetch_release_feed(w, data, stop, app=app)
       if feedback_offered(w, data, app) {
         submit_tell_fixed(box)
       }
@@ -872,9 +905,10 @@ fn run_catalog_and_feed_watcher(
       }
     }
     if maybe_refresh_model_servers_bg(w, stop, now_ms) {
-      let _ = on_change.send(true)
+      let _ = on_change.try_send(true)
     }
-    let mcp_ready = fs_read(w, data + "/run/mcp.json").is_ok()
+    // (its presence alone: a look a round, never an open and read of it)
+    let mcp_ready = station_sys::lstat_raw(data + "/run/mcp.json").is_some()
     let cloud_now = host_native::station_text(w, data + "/mesh/cloud.json").unwrap_or("")
     let (should_yield, cloud_changed) = step_rig_watch(
       rig_watch,
@@ -889,50 +923,102 @@ fn run_catalog_and_feed_watcher(
       match on_rig_yield { Some(tok) => host_runtime::cancel(tok); None => () }
       return
     }
-    if cloud_changed {
-      let now_membership = full_membership_view(w, data)
-      let (next_back, next_left) = reconcile_joined_workspace_queues(last_membership, now_membership, pending_back, pending_left)
-      pending_back = next_back
-      pending_left = next_left
-      last_membership = now_membership
-      let _ = on_change.send(true)
+    if cloud_changed || (pending_home_change && now_ms >= home_retry_at) {
+      let snap_state = parse_cloud_state_opt(rig_watch.last_cloud)
+      let (snap_home, snap_move_from, snap_move_kind) = cloud_home_and_move(snap_state)
+      match request_reconcile_home_workspace(snap_home, snap_move_from, snap_move_kind, box) {
+        ReconcileHomeOutcome::Reconciled(_) => {
+          pending_home_change = false
+          home_backoff_ms = 500L
+          home_retry_at = 0L
+          let now_membership = full_membership_view(w, data)
+          let (next_back, next_left) = reconcile_joined_workspace_queues(last_membership, now_membership, pending_back, pending_left)
+          pending_back = next_back
+          pending_left = next_left
+          pending_binding = binding_change(last_membership, now_membership, pending_binding)
+          last_membership = now_membership
+          publish_garden_chat_from_state(data, garden_chat, snap_state)
+          let _ = on_change.try_send(true)
+        }
+        ReconcileHomeOutcome::Busy => {
+          pending_home_change = true
+          home_retry_at = now_ms + home_backoff_ms
+          home_backoff_ms = if home_backoff_ms * 2L > 15000L { 15000L } else { home_backoff_ms * 2L }
+          match garden_chat { Some(gc) => gc.sync_bindings("", []); None => () }
+        }
+        ReconcileHomeOutcome::Failed(msg) => {
+          io_eprintln(w, "WARN: home workspace reconcile failed: " + msg)
+          pending_home_change = true
+          home_retry_at = now_ms + home_backoff_ms
+          home_backoff_ms = if home_backoff_ms * 2L > 15000L { 15000L } else { home_backoff_ms * 2L }
+          match garden_chat { Some(gc) => gc.sync_bindings("", []); None => () }
+        }
+      }
     }
+    if pending_binding.is_some() { pending_binding = flush_binding_change(pending_binding, box) }
     if pending_left.length() > 0 {
       pending_left = flush_pending_workspace_left(pending_left, box)
     }
     if pending_back.length() > 0 {
       pending_back = flush_pending_workspace_back(pending_back, box)
     }
-    let ch = current_update_channel(w, data)
+    let ch = current_update_channel(w, data, app=app)
     if ch != last_channel {
       last_channel = ch
-      let _ = fetch_release_feed(w, data, stop)
+      let _ = fetch_release_feed(w, data, stop, app=app)
       if host_runtime::cancelled(stop) { break }
-      let _ = on_change.send(true)
+      let _ = on_change.try_send(true)
     }
     let cfg_now = host_native::station_text(w, data + "/config.json").unwrap_or("")
     if cfg_now != last_cfg {
       last_cfg = cfg_now
-      let _ = on_change.send(true)
+      let _ = on_change.try_send(true)
+    }
+    let colab_stat = station_sys::stat_raw(colab_state_path).unwrap_or("")
+    let (colab_rescan, next_colab_pid_check_ms) = colab_should_rescan_pool(
+      colab_stat != last_colab_stat,
+      last_colab_holders,
+      now_ms,
+      last_colab_pid_check_ms,
+      colab_holder_alive,
+    )
+    last_colab_pid_check_ms = next_colab_pid_check_ms
+    if colab_rescan {
+      last_colab_stat = colab_stat
+      let next_colab = colab_pool_snapshot(data, colab_holder_alive)
+      last_colab_holders = next_colab.holder_pids
+      if next_colab.sig != last_colab_sig {
+        last_colab_sig = next_colab.sig
+        let _ = on_change.try_send(true)
+      }
+      let changed_accounts = colab_changed_accounts(last_colab_ids, next_colab.ids)
+      last_colab_ids = next_colab.ids
+      if changed_accounts.length() > 0 {
+        match box {
+          Some(b) => if b.try_send(Request::ColabQuotaRefresh(changed_accounts.join(","))) { wake() }
+          None => ()
+        }
+      }
     }
   }
 }
 
 // overview.ts modelWindows. Resolve aliases against the same catalog used at launch.
-fn catalog_context_caps(data : String, profiles : Array[base_codec::Json]) -> base_codec::Json {
+fn catalog_context_caps_from(models : Option[base_codec::Json], profiles : Array[base_codec::Json], index~ : Option[Map[String, base_codec::Json]] = None) -> base_codec::Json {
+  let by_id = match (index, models) { (Some(m), _) => m; (None, Some(all)) => catalog_by_id(all); (None, None) => Map::new() }
+  let find = fn(id : String) -> Option[base_codec::Json] { by_id.get(id) }
   let windows : Array[(String,base_codec::Json)] = []
   let seen : Map[String,Bool] = Map::new()
-  if catalog_models_in(data) is Some(models) {
-    for p in profiles {
-      for m in string_items(prop(p,"models")) {
-        if seen.contains(m) { continue }
-        seen.set(m,true)
-        if catalog_entry_for(models,m) is Some(entry) {
-          let cap = prop(entry,"context")
-          if cap is Num(n,_) && n > 0.0 { windows.push((m,cap)) }
-        }
-      }
+  for p in profiles {
+    for m in string_items(prop(p,"models")) {
+      if seen.contains(m) { continue }
+      seen.set(m,true)
+      if model_window_by(find,m) is Some(n) { windows.push((m,base_codec::json_int(n))) }
     }
   }
-  base_codec::json_obj([("runtimes",strs_json(CONTEXT_RUNTIMES)),("least",base_codec::json_int(100000)),("windows",base_codec::json_obj(windows))])
+  base_codec::json_obj([("runtimes",strs_json(CONTEXT_RUNTIMES.to_array())),("least",base_codec::json_int(100000)),("windows",base_codec::json_obj(windows))])
+}
+
+fn catalog_context_caps(data : String, profiles : Array[base_codec::Json]) -> base_codec::Json {
+  catalog_context_caps_from(catalog_models_in(data), profiles)
 }

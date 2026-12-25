@@ -25,6 +25,7 @@ import { type Run, type Sums, dropOneFails, held, judge, pagesOver, said, wouldB
 import { wall } from "../src/ops/fibers.ts";
 import type { Ask } from "../src/read/mb-reader.ts";
 import { ARGS_ONLY, READ_OPS, Readers } from "../src/read/pool.ts";
+import { CMFT_OPEN_TURN_ID_SQL, CMFT_PENDING_DELIVERIES_SQL } from "../src/comma/cmft.ts";
 import { Store } from "../src/store/store.ts";
 import { SERVED_ROUTES } from "../src/mesh/served.ts";
 import { fixtureOf } from "./scale-fixture-file.ts";
@@ -133,7 +134,6 @@ function asks(size: ScaleSize, thread: number, mid = ""): [string, string, Recor
     ["chatHistoryMessages", "chatHistoryMessages", { thread, limit: 10 }],
     ["openedChatSaid", "openedChatSaid", { thread, author: key, agentOnly: false }],
     ["sessionsAtWork", "sessionsAtWork", { processes: [key] }],
-    ["policyChecks", "policyChecks", { since, viewer }],
     ["recentConnectPeople", "recentConnectPeople", { connect: "cl", limit: 10 }],
     ["usageTurns", "usageTurns", { session: key, from: 0, until: now }],
     ["usageCalls", "usageCalls", { session: key, from: "0", to: String(now), beforeAt: String(now), beforeSeq: "0", limit: 10, viewer }],
@@ -151,6 +151,9 @@ function asks(size: ScaleSize, thread: number, mid = ""): [string, string, Recor
     ["sessions", "sessions", { connect: null, archived: false, viewer, lang: "en" }],
     ["session", "session", { key, viewer }],
     ["threads", "threads", { viewer, session: null, lang: "en" }],
+    ["threads active", "threads", { viewer, session: null, lang: "en", archived: false }],
+    ["threads active page", "threads", { viewer, session: null, lang: "en", archived: false, page: "" }],
+    ["threads active page mid", "threads", { viewer, session: null, lang: "en", archived: false, page: String(thread) }],
     ["thread", "thread", { id: String(thread), viewer }],
     ["turnNotices", "turnNotices", { key, since: 0, ended: null, lang: "en", now }],
     ["saidNotices", "saidNotices", { thread, entries: [{ n: 1, kind: "message", authorKind: "person", author: "pat@example.com", text: "hello", at: now }], since: 0, lang: "en", now }],
@@ -162,6 +165,7 @@ function asks(size: ScaleSize, thread: number, mid = ""): [string, string, Recor
     ["outflowChats", "outflowChats", { ws: { workspace: SCALE_WS, home: false }, since, limit: 1000 }],
     ["openJobs", "openJobs", { viewer }],
     ["usage", "usage", { from: now - DAY, to: now, tz: 0, viewer }],
+    ["usageRecap", "usageRecap", { year: String(new Date(now).getUTCFullYear()), tz: "0", reading: false, viewer: { ...viewer, email: "pat@example.com" } }],
     ["usageWorkload", "usageWorkload", { from: String(now - DAY), to: String(now), stepMs: String(15 * 60_000), asOf: String(now), viewer }],
     ["outflowUsage", "outflowUsage", { from: now - DAY, to: now, tz: 0, viewer }],
     ["internalCardEditPage", "internalCardEditPage", { thread, target: "1", before: null }],
@@ -171,6 +175,7 @@ function asks(size: ScaleSize, thread: number, mid = ""): [string, string, Recor
     ["changed sharedChats", "changed", { op: "sharedChats", args: { viewer, sessions: null, threads: null }, id: "id", held: {} }],
     ["changed sessions", "changed", { op: "sessions", args: { connect: null, archived: false, viewer, lang: "en" }, id: "key", held: {} }],
     ["changed threads", "changed", { op: "threads", args: { viewer, session: null, lang: "en" }, id: "id", held: {} }],
+    ["changed threads active", "changed", { op: "threads", args: { viewer, session: null, lang: "en", archived: false }, id: "id", held: {} }],
   ];
 }
 
@@ -207,8 +212,9 @@ function outOf(text: string): number {
   return Buffer.byteLength(text);
 }
 
-// The same entries read with a reference attached to a gap. Its whole ask is charged once by the original
-// entries journey at this size. Only the parameters and request number may differ. Gate all SQL and pages anew.
+// The same entries read with a reference attached to a gap, or one message with its latest edit. Its whole ask is
+// charged once by the original entries journey at this size. Only the parameters and request number may differ. Gate all
+// SQL and pages anew.
 async function around(readers: Readers, name: string, text: Map<string, string>, original: Ask, bytes: number, answer: string) {
   const page = JSON.parse(answer);
   assert.deepEqual(original.args.params, {});
@@ -219,8 +225,12 @@ async function around(readers: Readers, name: string, text: Map<string, string>,
   assert.equal(target.n, 5);
   assert.ok(typeof target.ts === "string" && target.ts.length > 0);
   const runs: Record<string, Run & { pages: number }> = {};
-  for (const [label, ts, seq] of [["entries around hit", target.ts, 5], ["entries around miss", "missing", null]] as const) {
-    const params = [["from", "1"], ["to", "2"], ["aroundTs", ts]];
+  const last = page.last;
+  for (const [label, params, expected] of [
+    ["entries around hit", [["from", "1"], ["to", "2"], ["aroundTs", target.ts]], { last, entries: page.entries, seq: 5 }],
+    ["entries around miss", [["from", "1"], ["to", "2"], ["aroundTs", "missing"]], { last, entries: [], seq: null }],
+    ["entry merged", [["from", "5"], ["to", "5"], ["merged", "1"]], { last, entries: [target] }],
+  ] as const) {
     const given: Ask[] = [];
     await readers.meterAll({ take: true, cold: true });
     readers.onGive = (ask) => void given.push(ask);
@@ -229,7 +239,7 @@ async function around(readers: Readers, name: string, text: Map<string, string>,
     const what = `${name} ${label}`;
     const { sql, pages } = summed(await readers.meterAll({ take: true }), text, what);
     assert.ok(Object.keys(sql).length > 0, what);
-    assert.deepEqual(JSON.parse(reply), { last: page.last, entries: seq === null ? [] : page.entries, seq }, what);
+    assert.deepEqual(JSON.parse(reply), expected, what);
     assert.equal(given.length, 1, what);
     const ask = given[0]!;
     assert.deepEqual({ ...ask, catalog: undefined }, { ...original, catalog: undefined, id: ask.id, args: { ...original.args, params } }, what);
@@ -336,7 +346,11 @@ async function measured(name: string, size: ScaleSize, text: Map<string, string>
     const listed = JSON.parse(await readers.read("sessions", { connect: null, archived: false, viewer, lang: "en" }, "en"));
     const keys = (Array.isArray(listed) ? listed : listed.sessions ?? []).map((x: { key: string }) => x.key);
     let first = "";
-    for (const k of keys) first ||= await readers.read("session", { key: k, viewer }, "en");
+    // (every key read: `first ||= await read(...)` stopped at the first, leaving the list's own N+1s all it measured)
+    for (const k of keys) {
+      const one = await readers.read("session", { key: k, viewer }, "en");
+      first ||= one;
+    }
     out[INJECTED] = { ...summed(await readers.meterAll({ take: true }), text, `${name} injected`), out: Math.min(1, first.length) };
     assert.equal(usage.length, 1);
     Object.assign(out, await dailyUsage(readers, name, text, usage[0]!, out.usage.sql[CROSSED][1]));
@@ -386,8 +400,8 @@ test("Pion reads that get empty context maps never use the full ask", () => {
         seen.add(op);
         assert.doesNotMatch(arm, /\bask\b/, `${name} ${op} needs the full ask`);
       }
-      // The two lossless reads also have arms in the outer dispatch.
-      for (const op of name === "answer_in" ? ARGS_ONLY : ["policyChecks", "internalProfileHours"]) {
+      // The lossless read also has an arm in the outer dispatch.
+      for (const op of name === "answer_in" ? ARGS_ONLY : ["internalProfileHours"]) {
         assert.ok(seen.has(op), `missing ${name} arm for ${op}`);
       }
     }
@@ -445,6 +459,57 @@ test("revised entries and letters seek past earlier corrections", async () => {
     assert.deepEqual(judge(op, "corrections", one[op]!, big[op]!), []);
     assert.equal(pagesOver(op, "corrections", one[op]!, big[op]!), null);
   }
+});
+
+// New CMFT connect SQLite reads must use their named indexes (`deliveries_pending`, `turns_by_end`)
+// and return bounded results regardless of total sessions, delivered history, or closed turns.
+test("cmft pending deliveries and open turn reads use named indexes and stay bounded at scale", () => {
+  const measure = (count: number) => {
+    const data = mkdtempSync(join(tmpdir(), "scale-cmft-reads-"));
+    dirs.push(data);
+    const store = Store.open(join(data, "stillfail.db"));
+    try {
+      const target = "channel:c:comma-scale:cmft:router:target";
+      store.db.exec(`
+        INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','1',1);
+        WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<${count})
+          INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,running,created_at,last_active_at,ws)
+          SELECT 'channel:c:comma-scale:cmft:router:s-'||i,'channel','all','S','pat@example.com','claude','p1','/tmp','tok-'||i,0,i,i,'ws-1' FROM seq;
+        INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,running,created_at,last_active_at,ws)
+        VALUES('${target}','channel','all','T','pat@example.com','claude','p1','/tmp','tok-t',1,1,1,'ws-1');
+        WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<${count})
+          INSERT INTO deliveries(thread,n,session,delivered_at) SELECT 1,i,'${target}',i FROM seq;
+        WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<${count})
+          INSERT INTO deliveries(thread,n,session,delivered_at) SELECT 1,${count}+i,'channel:c:comma-scale:cmft:router:s-'||i,NULL FROM seq;
+        WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<600)
+          INSERT INTO deliveries(thread,n,session,delivered_at) SELECT 1,${count * 2}+i,'${target}',NULL FROM seq;
+        WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<${count})
+          INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome) SELECT 'closed-'||i,'${target}','message',i,i+1,'done' FROM seq;
+        INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome) VALUES('open-older','${target}','message',${count + 10},NULL,NULL);
+        INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome) VALUES('open-newest','${target}','message',${count + 20},NULL,NULL);
+      `);
+      const pendingPlan = (store.db.prepare(`EXPLAIN QUERY PLAN ${CMFT_PENDING_DELIVERIES_SQL}`).all(target) as { detail: string }[])
+        .map((r) => r.detail)
+        .join(" | ");
+      assert.match(pendingPlan, /SEARCH deliveries USING INDEX deliveries_pending \(session=\?\)/, pendingPlan);
+      assert.doesNotMatch(pendingPlan, /\bSCAN\b|\bAUTOMATIC\b/, pendingPlan);
+
+      const turnPlan = (store.db.prepare(`EXPLAIN QUERY PLAN ${CMFT_OPEN_TURN_ID_SQL}`).all(target) as { detail: string }[])
+        .map((r) => r.detail)
+        .join(" | ");
+      assert.match(turnPlan, /SEARCH turns USING INDEX turns_by_end \(session_key=\? AND ended_at=\?\)/, turnPlan);
+      assert.doesNotMatch(turnPlan, /\bSCAN\b|\bAUTOMATIC\b/, turnPlan);
+
+      const pendingRows = store.db.prepare(CMFT_PENDING_DELIVERIES_SQL).all(target) as { thread: number; n: number }[];
+      assert.equal(pendingRows.length, 512, "pending deliveries read stays capped at 512");
+      const openTurn = store.db.prepare(CMFT_OPEN_TURN_ID_SQL).get(target) as { id?: string } | undefined;
+      assert.equal(openTurn?.id, "open-newest", "open turn read returns single newest open turn");
+    } finally {
+      store.close();
+    }
+  };
+  measure(SIZES.one.chats);
+  measure(BIG.chats);
 });
 
 test("what each read runs and touches follows what it answers, not how large the station is", async () => {

@@ -108,8 +108,8 @@ fn suite_wave8_reclaim_rebuildable_orphans(w : World) -> Unit {
 
   let visited : Array[String] = []
   let owner = host_upkeep::SessionMaintenance::{
-    with_archived: fn(_k : String, _at : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(true) },
-    with_idle: fn(k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] {
+    with_archived: fn(_db : sql_db::Db, _k : String, _at : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(true) },
+    with_idle: fn(_db : sql_db::Db, k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] {
       visited.push(k)
       if k == "s-job" { return Ok(false) }
       f()?
@@ -153,7 +153,7 @@ fn suite_wave8_reclaim_rebuildable_orphans(w : World) -> Unit {
   let cancel_tok = host_runtime::CancelToken::new()
   let cancel_owner = host_upkeep::SessionMaintenance::{
     ..owner,
-    with_idle: fn(_k : String, _at : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] {
+    with_idle: fn(_db : sql_db::Db, _k : String, _at : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] {
       host_runtime::cancel(cancel_tok)
       Err("interrupted")
     },
@@ -346,7 +346,7 @@ fn suite_wave8_repo_branch_cleanup(w : World) -> Unit {
   rig_assert(exp_res.length() == 2 && station_sys::lstat_raw(old_b).is_none() && station_sys::lstat_raw(new_b).is_none(), "31d bundles pruned")
 
   // (3) D120: bare partial clone (--filter=blob:none --no-checkout + core.bare=true) + linked worktree
-  //     compacts cleanly with keep_shared_clone_packs and repack.writeBitmaps=false.
+  //     compacts cleanly with keep_all_shared_clone_packs and repack.writeBitmaps=false.
   let d120_rem = remotes + "/d120.git"
   let d120_seed = remotes + "/d120-seed"
   w8_init_repo_with_origin(w, stop, d120_seed, d120_rem)
@@ -375,7 +375,9 @@ fn suite_wave8_repo_branch_cleanup(w : World) -> Unit {
     let _ = station_sys::unlink(in_file)
     res
   }
-  rig_assert(station_jobs::keep_shared_clone_packs(station_jobs::sys_fs(), "d120", d120_repo, true, real_git, now), "D120 partial clone keep_shared_clone_packs succeeds")
+  let pack_failures : Map[String, station_jobs::RepoGcFailure] = Map::new()
+  station_jobs::keep_all_shared_clone_packs(station_jobs::sys_fs(), data, true, now, pack_failures, fn() -> Bool { false }, real_git)
+  rig_assert(!pack_failures.contains(d120_repo), "D120 partial clone's maintenance succeeds")
   rig_assert(w8_git(w, stop, d120_repo, ["config", "--local", "--get", "repack.writeBitmaps"]).trim() == "false", "D120 repack.writeBitmaps=false set")
 
   // (4) relieve_repos_now: nested clone (`AFK-surf/nested-evict`), bundles >14d stale branch BEFORE reclaiming,

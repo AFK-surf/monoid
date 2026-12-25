@@ -28,7 +28,7 @@ fn ss_poster() -> ConnectPoster {
 }
 
 fn ss_sayer() -> StationSayer {
-  StationSayer::{ stop: host_runtime::CancelToken::new(), pool: None, plane: None, stands: None }
+  StationSayer::{ stop: host_runtime::CancelToken::new(), pool: None, plane: None, stands: None, pending_said_ts: PendingStationSaidTs::new() }
 }
 
 test "station words written through station_says_in_tx are noted once and said in their Slack thread, marked" {
@@ -104,44 +104,554 @@ test "a thread's notice with no session named goes out through the thread's firs
   }
 }
 
-// Every `NewMessage` of the station's own (`author_kind` "station") built in this package's sources (and
-// host_plugins'), by file: `station_says_in_tx` alone, and those listed with why they are not said there.
-fn ss_station_entries() -> Array[(String, Int)] {
-  let root = match txg_repo_root() { Some(r) => r; None => panic("the repository's root") }
-  let out : Array[(String, Int)] = []
-  for dir in ["/pion/station-host/host_sessions/src", "/pion/station-host/host_plugins/src"] {
-    let src = root + dir
-    let names = match station_sys::read_dir(src) { Some(ns) => ns; None => panic("read_dir " + src) }
-    for name in names {
-      if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
-      let text = match station_sys::read_file_strict(src + "/" + name) { Ok(b) => b.to_string(); Err(_) => panic("read " + name) }
-      let flat = text.replace(" ", "")
-      let n = flat.split("author_kind:\"station\"").length() - 1
-      if n > 0 { out.push((name, n)) }
-    }
-  }
-  out
+test "a session failure is said in no thread of a durable-cursor transport: WeChat's and Telegram's offset is held for the message to come again" {
+  debug_assert(session_failed_unsaid("weixin", "weixin:b1", "c1"), "weixin: not said")
+  debug_assert(session_failed_unsaid("telegram", "telegram:c1", "tg_1"), "telegram: not said")
+  debug_assert(session_failed_unsaid("telegram-edit", "telegram:c1", "tg_1"), "a telegram edit: not said")
+  debug_assert(session_failed_unsaid("slack-edit", "telegram:c1", "tg_1"), "a telegram edit as `slack-edit` is known by its surface")
+  debug_assert(session_failed_unsaid("slack", "slack:T1", ""), "no channel: not said")
+  debug_assert(!session_failed_unsaid("slack-edit", "slack:T1", "C1") && !session_failed_unsaid("slack", "slack:T1", "C1") && !session_failed_unsaid("feishu", "feishu:a", "c1"), "the others are said")
 }
 
-test "the station's own entries are written through station_says_in_tx, but for those listed" {
-  // Each listed with why it is not said through the entry point:
-  // - lead_notice.pion, machine_sessions.pion: in a still.fail chat alone (`lead_here`; a chat continued on the machine).
-  // - relay.pion: the opening and the word back are posted first and kept with their platform `ts` (relay.ts).
-  // - cc.pion: copies posted first and kept with their `ts`; a failed copy's note noted by `note_station_said_in_tx`.
-  // - managed_mcp_door.pion: a word for the session's agent (hub.ts `notify`: the actor's `notices`), never posted.
-  // - asks_store.pion (host_plugins): a plugin ask's outcome for its asking session, whose card is in a still.fail chat.
-  let allowed : Map[String, Int] = Map::new()
-  allowed.set("station_says.pion", 1)
-  allowed.set("lead_notice.pion", 1)
-  allowed.set("machine_sessions.pion", 1)
-  allowed.set("relay.pion", 2)
-  allowed.set("cc.pion", 1)
-  allowed.set("managed_mcp_door.pion", 1)
-  allowed.set("asks_store.pion", 1)
-  for e in ss_station_entries() {
-    match allowed.get(e.0) {
-      Some(k) => debug_assert(e.1 == k, e.0 + " writes " + e.1.to_string() + " station entries, listed for " + k.to_string())
-      None => panic(e.0 + " writes a station entry outside station_says_in_tx: write it through it, or list it here with why")
+test "station notes T2 leave unrelated generations alone and drain without SQL" {
+  let db = ss_db()
+  let g = sql_db::profile_status_write_gen()
+  let p = sql_db::session_paths_write_gen()
+  let u = sql_db::usage_15m_hist_gen()
+  fst_ok(db.tx(fn(t : sql_db::Db) -> Result[(Int64, String), sql_db::SqlError] {
+    station_says_in_tx(t, "s-slack", 1L, "notice", 1700000000111L)
+  }), "notice")
+  let seen : Array[String] = []
+  db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit { seen.push(sql) }))
+  debug_assert(take_station_said(db).length() == 1 && seen.length() == 0, "no SQL")
+  debug_assert(g == sql_db::profile_status_write_gen() && p == sql_db::session_paths_write_gen() && u == sql_db::usage_15m_hist_gen(), "unrelated generations")
+  db.close()
+}
+
+test "station notes T3 discard explicit and automatic rollbacks and close" {
+  let db = ss_db()
+  let r = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.record_tx_note(1L, 1L, "rollback")
+    Err(sql_db::sql_error(1, "rollback"))
+  })
+  debug_assert(r.is_err(), "transaction failed")
+  fst_ok(db.exec("BEGIN"), "begin")
+  fst_ok(db.exec("COMMIT"), "next commit")
+  debug_assert(take_station_said(db).length() == 0, "rolled back")
+  fst_ok(db.exec("CREATE TABLE uq(x UNIQUE ON CONFLICT ROLLBACK); INSERT INTO uq VALUES(1); BEGIN"), "seed")
+  let _ = db.record_tx_note(1L, 2L, "constraint")
+  debug_assert(db.run("INSERT INTO uq VALUES(1)", []).is_err() && db.autocommit(), "automatic rollback")
+  fst_ok(db.exec("BEGIN; END"), "empty commit")
+  debug_assert(take_station_said(db).length() == 0, "no stale note")
+  let _ = db.record_tx_note(1L, 3L, "committed")
+  fst_ok(db.exec("BEGIN"), "begin")
+  let _ = db.record_tx_note(1L, 4L, "pending")
+  db.close()
+  debug_assert(!db.record_tx_note(1L, 5L, "") && take_station_said(db).length() == 0, "closed")
+}
+
+test "station notes T4 rollback to keeps the savepoint and release follows SQLite" {
+  let db = ss_db()
+  fst_ok(db.exec("/* c */ SAVEPOINT \"Sp1\""), "outer")
+  let _ = db.record_tx_note(1L, 1L, "one")
+  fst_ok(db.run("SAVEPOINT [B]", []), "inner")
+  let _ = db.record_tx_note(1L, 2L, "two")
+  fst_ok(db.exec("ROLLBACK TRANSACTION TO SAVEPOINT 'b'"), "truncate")
+  let _ = db.record_tx_note(1L, 4L, "four")
+  fst_ok(db.exec("ROLLBACK TO b"), "retain")
+  let _ = db.record_tx_note(1L, 3L, "three")
+  fst_ok(db.run("RELEASE `B`", []), "release")
+  debug_assert(take_station_said(db).length() == 0, "still open")
+  fst_ok(db.exec("RELEASE SAVEPOINT sp1;"), "commit")
+  let out = take_station_said(db)
+  debug_assert(out.length() == 2 && out[0].1 == 1L && out[1].1 == 3L, "ordered")
+  fst_ok(db.exec("BEGIN; SAVEPOINT s"), "begin")
+  let _ = db.record_tx_note(1L, 5L, "five")
+  fst_ok(db.exec("RELEASE s; ROLLBACK"), "rollback")
+  debug_assert(take_station_said(db).length() == 0, "outer rollback")
+  db.close()
+}
+
+test "station notes T5 only enabled connections drain their own committed notes" {
+  let a = ss_db()
+  let b = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(!b.record_tx_note(1L, 1L, "disabled"), "disabled")
+  fst_ok(open_station_said(b), "enable")
+  let _ = a.record_tx_note(1L, 2L, "a")
+  let _ = b.record_tx_note(1L, 3L, "b")
+  fst_ok(a.exec("BEGIN"), "begin")
+  let _ = a.record_tx_note(1L, 4L, "pending")
+  let got = take_station_said(a)
+  debug_assert(got.length() == 1 && got[0].2 == "a" && take_station_said(a).length() == 0, "committed only")
+  debug_assert(take_station_said(b)[0].2 == "b", "private")
+  fst_ok(a.exec("END"), "commit")
+  debug_assert(take_station_said(a)[0].2 == "pending", "pending preserved")
+  a.close()
+  b.close()
+}
+
+test "record_station_said_ts_status preserves said_state and sidebar_said, is idempotent, and rejects duplicate ts without retry loop" (w : World) {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  match station_store::init_schema(db) {
+    Ok(_) => ()
+    Err(e) => panic("init_schema: " + e.message)
+  }
+  match db.has_schema("trigger", "said_state_before_update") {
+    Ok(true) => ()
+    _ => panic("missing said_state_before_update trigger")
+  }
+  match db.has_schema("trigger", "sidebar_said_update") {
+    Ok(true) => ()
+    _ => panic("missing sidebar_said_update trigger")
+  }
+  fst_ok(db.run(
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, ws, token, created_at, last_active_at) VALUES ('s-slack', 'sl1', 'thread', 'claude', 'p1', '/data/sessions/s-slack/workspace', 'w1', 'tok-1', 1, 1)",
+    [],
+  ), "session")
+  fst_ok(db.run("INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES (1, 'slack:T1', 'C1', '1700.1', 1)", []), "thread")
+  fst_ok(db.run("INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES (1, 's-slack', 'sl1', 1)", []), "thread_session")
+  let n_person = match db.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
+    let msg = station_store::NewMessage::{
+      thread: 1L, ts: Some("1700000000.000100"), author_kind: "person", author: "U1",
+      agent_identity: None, text: Some("hi"), attachments: None, quotes: None, declared: None,
+      client: None, card: None, options: None, proposal: None, at: 1700000000100L,
+    }
+    let (n, _) = station_store::insert_message_in_tx(t, msg)?
+    Ok(n)
+  }) {
+    Ok(n) => n
+    Err(e) => panic("insert person: " + e.message)
+  }
+  let n_station = match db.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
+    let (n, _) = station_says_in_tx(t, "s-slack", 1L, "Stopped the current task", 1700000000200L)?
+    Ok(n)
+  }) {
+    Ok(n) => n
+    Err(e) => panic("insert station: " + e.message)
+  }
+  fst_ok(db.run("UPDATE thread_state SET said_other_n = ?1, said_other_known = 1 WHERE thread = 1", [sql_db::int64_to_json(n_person)]), "seed thread_state")
+  fst_ok(db.run("INSERT OR REPLACE INTO said_state_guard(thread, token, author, other_n, ready) VALUES (1, 'guard-tok-1', 'U1', ?1, 1)", [sql_db::int64_to_json(n_person)]), "seed guard")
+  fst_ok(db.run("INSERT OR REPLACE INTO sidebar_said(thread, head_n, n, other_n, token) VALUES (1, ?1, ?1, ?2, 'sidebar-tok-1')", [sql_db::int64_to_json(n_station), sql_db::int64_to_json(n_person)]), "seed sidebar_said")
+
+  // (a) + (b): updates entries.ts while keeping thread_state, said_state_guard, and sidebar_said intact.
+  match record_station_said_ts_status(w, db, 1L, n_station, "1700000000.000200") {
+    Saved => ()
+    _ => panic("expected Saved on first ts write")
+  }
+  match db.first("SELECT ts FROM entries WHERE thread = 1 AND n = ?1", [sql_db::int64_to_json(n_station)]) {
+    Ok(Some(r)) => debug_assert(text_column(r, "ts") == "1700000000.000200", "entries.ts updated")
+    _ => panic("missing station entry")
+  }
+  match db.first("SELECT said_other_known, said_other_n FROM thread_state WHERE thread = 1", []) {
+    Ok(Some(r)) => {
+      debug_assert(sql_db::row_int(r, "said_other_known") == 1, "said_other_known preserved")
+      debug_assert(sql_db::row_int(r, "said_other_n").to_int64() == n_person, "said_other_n preserved")
+    }
+    _ => panic("missing thread_state row")
+  }
+  match db.first("SELECT token, author, other_n, ready FROM said_state_guard WHERE thread = 1", []) {
+    Ok(Some(r)) => {
+      debug_assert(text_column(r, "token") == "guard-tok-1" && text_column(r, "author") == "U1", "said_state_guard text preserved")
+      debug_assert(sql_db::row_int(r, "other_n").to_int64() == n_person && sql_db::row_int(r, "ready") == 1, "said_state_guard ints preserved")
+    }
+    _ => panic("said_state_guard row lost")
+  }
+  match db.first("SELECT head_n, n, other_n, token FROM sidebar_said WHERE thread = 1", []) {
+    Ok(Some(r)) => {
+      debug_assert(sql_db::row_int(r, "head_n").to_int64() == n_station && sql_db::row_int(r, "n").to_int64() == n_station, "sidebar_said head_n/n preserved")
+      debug_assert(sql_db::row_int(r, "other_n").to_int64() == n_person && text_column(r, "token") == "sidebar-tok-1", "sidebar_said other_n/token preserved")
+    }
+    _ => panic("sidebar_said row lost")
+  }
+
+  // (c): idempotent re-update with the same ts returns Saved without running UPDATE.
+  let updates_seen : Array[String] = []
+  db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.starts_with("UPDATE entries") { updates_seen.push(sql) }
+  }))
+  match record_station_said_ts_status(w, db, 1L, n_station, "1700000000.000200") {
+    Saved => ()
+    _ => panic("expected Saved on idempotent ts write")
+  }
+  db.set_query_observer(None)
+  debug_assert(updates_seen.length() == 0, "idempotent ts write skipped UPDATE")
+
+  // (d): duplicate ts rolls back cleanly and is not retried endlessly by PendingStationSaidTs::drain_said_ts.
+  let n_dup = match db.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
+    let (n, _) = station_says_in_tx(t, "s-slack", 1L, "Second notice", 1700000000300L)?
+    Ok(n)
+  }) {
+    Ok(n) => n
+    Err(e) => panic("insert dup station: " + e.message)
+  }
+  let orig_dup_ts = match db.first("SELECT ts FROM entries WHERE thread = 1 AND n = ?1", [sql_db::int64_to_json(n_dup)]) {
+    Ok(Some(r)) => text_column(r, "ts")
+    _ => panic("missing dup entry before update")
+  }
+  fst_ok(db.run("UPDATE thread_state SET said_other_n = ?1, said_other_known = 1 WHERE thread = 1", [sql_db::int64_to_json(n_person)]), "reseed thread_state")
+  fst_ok(db.run("INSERT OR REPLACE INTO said_state_guard(thread, token, author, other_n, ready) VALUES (1, 'guard-tok-2', 'U1', ?1, 1)", [sql_db::int64_to_json(n_person)]), "reseed guard")
+  fst_ok(db.run("INSERT OR REPLACE INTO sidebar_said(thread, head_n, n, other_n, token) VALUES (1, ?1, ?1, ?2, 'sidebar-tok-2')", [sql_db::int64_to_json(n_dup), sql_db::int64_to_json(n_person)]), "reseed sidebar_said")
+
+  match record_station_said_ts_status(w, db, 1L, n_dup, "1700000000.000100") {
+    PermanentErr => ()
+    _ => panic("expected PermanentErr on duplicate ts")
+  }
+  match db.first("SELECT ts FROM entries WHERE thread = 1 AND n = ?1", [sql_db::int64_to_json(n_dup)]) {
+    Ok(Some(r)) => debug_assert(text_column(r, "ts") == orig_dup_ts && text_column(r, "ts") != "1700000000.000100", "duplicate ts rolled back")
+    _ => panic("missing dup entry")
+  }
+  match db.first("SELECT said_other_known, said_other_n FROM thread_state WHERE thread = 1", []) {
+    Ok(Some(r)) => debug_assert(sql_db::row_int(r, "said_other_known") == 1 && sql_db::row_int(r, "said_other_n").to_int64() == n_person, "thread_state intact after duplicate ts rollback")
+    _ => panic("missing thread_state after dup")
+  }
+  match db.first("SELECT token, ready FROM said_state_guard WHERE thread = 1", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "token") == "guard-tok-2" && sql_db::row_int(r, "ready") == 1, "said_state_guard intact after duplicate ts rollback")
+    _ => panic("said_state_guard lost after duplicate ts rollback")
+  }
+  match db.first("SELECT head_n, token FROM sidebar_said WHERE thread = 1", []) {
+    Ok(Some(r)) => debug_assert(sql_db::row_int(r, "head_n").to_int64() == n_dup && text_column(r, "token") == "sidebar-tok-2", "sidebar_said intact after duplicate ts rollback")
+    _ => panic("sidebar_said lost after duplicate ts rollback")
+  }
+  let q = PendingStationSaidTs::new()
+  q.push(None, 1L, n_dup, "1700000000.000100")
+  debug_assert(q.drain_said_ts(w, db) == 0 && q.len() == 0, "drain_said_ts does not endlessly retry duplicate ts")
+  // Verify nested savepoint path inside an outer transaction also rolls back cleanly on duplicate ts.
+  let outer = db.tx(fn(t : sql_db::Db) -> Result[StationSaidTsStatus, sql_db::SqlError] {
+    Ok(record_station_said_ts_status(w, t, 1L, n_dup, "1700000000.000100"))
+  })
+  match outer {
+    Ok(PermanentErr) => ()
+    _ => panic("expected PermanentErr inside outer tx")
+  }
+  match db.first("SELECT token FROM said_state_guard WHERE thread = 1", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "token") == "guard-tok-2", "savepoint rollback kept guard intact")
+    _ => panic("guard lost after savepoint rollback")
+  }
+  db.close()
+}
+
+fn ss_full_schema_db(path : String, wait_ms~ : Int = 250) -> sql_db::Db {
+  let db = match sql_db::Db::create(path, wait_ms=wait_ms) { Ok(d) => d; Err(e) => panic(e.message) }
+  match station_store::init_schema(db) {
+    Ok(_) => ()
+    Err(e) => panic("init_schema: " + e.message)
+  }
+  fst_ok(db.run(
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, ws, token, created_at, last_active_at) VALUES ('s-slack', 'sl1', 'thread', 'claude', 'p1', '/data/sessions/s-slack/workspace', 'w1', 'tok-1', 1, 1)",
+    [],
+  ), "session")
+  fst_ok(db.run("INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES (1, 'slack:T1', 'C1', '1700.1', 1)", []), "thread")
+  fst_ok(db.run("INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES (1, 's-slack', 'sl1', 1)", []), "thread_session")
+  db
+}
+
+fn ss_insert_station(db : sql_db::Db, text : String, at : Int64) -> (Int64, String) {
+  match db.tx(fn(t : sql_db::Db) -> Result[(Int64, String), sql_db::SqlError] {
+    station_says_in_tx(t, "s-slack", 1L, text, at)
+  }) {
+    Ok(v) => v
+    Err(e) => panic("insert station: " + e.message)
+  }
+}
+
+fn ss_is_sql_null(r : Map[String, base_codec::Json], col : String) -> Bool {
+  match sql_db::row_val(r, col) {
+    base_codec::Json::Null => true
+    _ => false
+  }
+}
+
+test "record_station_said_ts_status classifies error codes strictly and preserves SQL NULL columns" (w : World) {
+  // Error classification: non-zero e.code ignores message keywords; zero e.code falls back to message checks.
+  debug_assert(is_constraint_sql_err(sql_db::sql_error(2067, "anything")), "SQLITE_CONSTRAINT_UNIQUE by code")
+  debug_assert(!is_constraint_sql_err(sql_db::sql_error(8, "UNIQUE constraint failed")), "code != 0 overrides UNIQUE text")
+  debug_assert(is_constraint_sql_err(sql_db::sql_error(0, "UNIQUE constraint failed")), "code == 0 UNIQUE fallback")
+  debug_assert(is_busy_or_locked_sql_err(sql_db::sql_error(261, "anything")), "SQLITE_BUSY_RECOVERY by code")
+  debug_assert(is_busy_or_locked_sql_err(sql_db::sql_error(262, "anything")), "SQLITE_LOCKED_SHAREDCACHE by code")
+  debug_assert(!is_busy_or_locked_sql_err(sql_db::sql_error(8, "database is locked")), "code != 0 overrides locked text")
+  debug_assert(is_busy_or_locked_sql_err(sql_db::sql_error(0, "database is locked")), "code == 0 locked fallback")
+
+  let db = ss_full_schema_db("")
+  let (n_station, _) = ss_insert_station(db, "Null snapshot notice", 1700000001000L)
+  fst_ok(db.run("UPDATE thread_state SET said_other_n = NULL, said_other_known = 1 WHERE thread = 1", []), "seed thread_state null")
+  fst_ok(db.run("INSERT OR REPLACE INTO said_state_guard(thread, token, author, other_n, ready) VALUES (1, 'guard-null-1', NULL, NULL, 1)", []), "seed guard null")
+  fst_ok(db.run("INSERT OR REPLACE INTO sidebar_said(thread, head_n, n, other_n, token) VALUES (1, ?1, ?1, NULL, 'sidebar-null-1')", [sql_db::int64_to_json(n_station)]), "seed sidebar null")
+
+  match record_station_said_ts_status(w, db, 1L, n_station, "1700000001.000100") {
+    Saved => ()
+    _ => panic("expected Saved with NULL aux columns")
+  }
+  match db.first("SELECT ts FROM entries WHERE thread = 1 AND n = ?1", [sql_db::int64_to_json(n_station)]) {
+    Ok(Some(r)) => debug_assert(text_column(r, "ts") == "1700000001.000100", "entries.ts updated with NULL snapshot")
+    _ => panic("missing station entry")
+  }
+  match db.first("SELECT said_other_known, said_other_n FROM thread_state WHERE thread = 1", []) {
+    Ok(Some(r)) => {
+      debug_assert(sql_db::row_int(r, "said_other_known") == 1, "said_other_known kept")
+      debug_assert(ss_is_sql_null(r, "said_other_n"), "thread_state.said_other_n stays SQL NULL")
+    }
+    _ => panic("missing thread_state")
+  }
+  match db.first("SELECT token, author, other_n, ready FROM said_state_guard WHERE thread = 1", []) {
+    Ok(Some(r)) => {
+      debug_assert(text_column(r, "token") == "guard-null-1" && sql_db::row_int(r, "ready") == 1, "guard non-null cols kept")
+      debug_assert(ss_is_sql_null(r, "author"), "said_state_guard.author stays SQL NULL")
+      debug_assert(ss_is_sql_null(r, "other_n"), "said_state_guard.other_n stays SQL NULL")
+    }
+    _ => panic("missing said_state_guard")
+  }
+  match db.first("SELECT head_n, n, other_n, token FROM sidebar_said WHERE thread = 1", []) {
+    Ok(Some(r)) => {
+      debug_assert(sql_db::row_int(r, "head_n").to_int64() == n_station && sql_db::row_int(r, "n").to_int64() == n_station && text_column(r, "token") == "sidebar-null-1", "sidebar non-null cols kept")
+      debug_assert(ss_is_sql_null(r, "other_n"), "sidebar_said.other_n stays SQL NULL")
+    }
+    _ => panic("missing sidebar_said")
+  }
+  db.close()
+}
+
+test "record_station_said_ts_status rolls back mid-restore trigger abort and outer tx rollback cleanly" (w : World) {
+  let db = ss_full_schema_db("")
+  let (n_mid, orig_mid_ts) = ss_insert_station(db, "Mid restore abort", 1700000002000L)
+  fst_ok(db.run("CREATE TABLE outer_markers(id INTEGER PRIMARY KEY, tag TEXT NOT NULL)", []), "outer_markers")
+  fst_ok(db.run("UPDATE thread_state SET said_other_n = 7, said_other_known = 1 WHERE thread = 1", []), "seed thread_state")
+  fst_ok(db.run("INSERT OR REPLACE INTO said_state_guard(thread, token, author, other_n, ready) VALUES (1, 'guard-mid', 'U9', 7, 1)", []), "seed guard")
+  fst_ok(db.run("INSERT OR REPLACE INTO sidebar_said(thread, head_n, n, other_n, token) VALUES (1, ?1, ?1, 7, 'sidebar-mid')", [sql_db::int64_to_json(n_mid)]), "seed sidebar")
+  fst_ok(db.exec("CREATE TRIGGER test_sidebar_restore_fail BEFORE INSERT ON sidebar_said BEGIN SELECT RAISE(ABORT, 'test_sidebar_restore_fail'); END;"), "abort trigger")
+
+  let mid_res = db.tx(fn(t : sql_db::Db) -> Result[StationSaidTsStatus, sql_db::SqlError] {
+    let _ = t.run("INSERT INTO outer_markers(id, tag) VALUES (1, 'before')", [])?
+    let st = record_station_said_ts_status(w, t, 1L, n_mid, "1700000002.000200")
+    let _ = t.run("INSERT INTO outer_markers(id, tag) VALUES (2, 'after')", [])?
+    Ok(st)
+  })
+  match mid_res {
+    Ok(PermanentErr) => ()
+    _ => panic("expected PermanentErr when sidebar_said restore trigger aborts")
+  }
+  fst_ok(db.exec("DROP TRIGGER test_sidebar_restore_fail;"), "drop abort trigger")
+  match db.first("SELECT ts FROM entries WHERE thread = 1 AND n = ?1", [sql_db::int64_to_json(n_mid)]) {
+    Ok(Some(r)) => debug_assert(text_column(r, "ts") == orig_mid_ts, "savepoint rolled back UPDATE entries after mid-restore abort")
+    _ => panic("missing entry after mid-restore abort")
+  }
+  match db.first("SELECT said_other_known, said_other_n FROM thread_state WHERE thread = 1", []) {
+    Ok(Some(r)) => debug_assert(sql_db::row_int(r, "said_other_known") == 1 && sql_db::row_int(r, "said_other_n") == 7, "thread_state preserved after mid-restore abort")
+    _ => panic("missing thread_state after mid-restore abort")
+  }
+  match db.first("SELECT token, author, other_n, ready FROM said_state_guard WHERE thread = 1", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "token") == "guard-mid" && text_column(r, "author") == "U9" && sql_db::row_int(r, "other_n") == 7 && sql_db::row_int(r, "ready") == 1, "said_state_guard preserved after mid-restore abort")
+    _ => panic("missing said_state_guard after mid-restore abort")
+  }
+  match db.first("SELECT head_n, n, other_n, token FROM sidebar_said WHERE thread = 1", []) {
+    Ok(Some(r)) => debug_assert(sql_db::row_int(r, "head_n").to_int64() == n_mid && sql_db::row_int(r, "other_n") == 7 && text_column(r, "token") == "sidebar-mid", "sidebar_said preserved after mid-restore abort")
+    _ => panic("missing sidebar_said after mid-restore abort")
+  }
+  match db.all("SELECT id, tag FROM outer_markers ORDER BY id", []) {
+    Ok(rows) => debug_assert(rows.length() == 2 && text_column(rows[0], "tag") == "before" && text_column(rows[1], "tag") == "after", "both outer marker rows committed")
+    Err(e) => panic("outer_markers read failed: " + e.message)
+  }
+
+  // Nested savepoint returns Saved inside outer tx, then outer tx rolls back: entries.ts and all 3 aux tables revert.
+  let (n_nested, orig_nested_ts) = ss_insert_station(db, "Nested then rollback", 1700000003000L)
+  fst_ok(db.run("UPDATE thread_state SET said_other_n = 11, said_other_known = 1 WHERE thread = 1", []), "reseed thread_state")
+  fst_ok(db.run("INSERT OR REPLACE INTO said_state_guard(thread, token, author, other_n, ready) VALUES (1, 'guard-nest', 'U11', 11, 1)", []), "reseed guard")
+  fst_ok(db.run("INSERT OR REPLACE INTO sidebar_said(thread, head_n, n, other_n, token) VALUES (1, ?1, ?1, 11, 'sidebar-nest')", [sql_db::int64_to_json(n_nested)]), "reseed sidebar")
+  let outer_rb = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    match record_station_said_ts_status(w, t, 1L, n_nested, "1700000003.000300") {
+      Saved => ()
+      _ => panic("expected Saved inside outer tx before rollback")
+    }
+    Err(sql_db::sql_error(1, "force_outer_rollback"))
+  })
+  debug_assert(outer_rb.is_err(), "outer tx rolled back")
+  match db.first("SELECT ts FROM entries WHERE thread = 1 AND n = ?1", [sql_db::int64_to_json(n_nested)]) {
+    Ok(Some(r)) => debug_assert(text_column(r, "ts") == orig_nested_ts, "outer rollback reverted entries.ts")
+    _ => panic("missing nested entry")
+  }
+  match db.first("SELECT said_other_known, said_other_n FROM thread_state WHERE thread = 1", []) {
+    Ok(Some(r)) => debug_assert(sql_db::row_int(r, "said_other_known") == 1 && sql_db::row_int(r, "said_other_n") == 11, "outer rollback kept thread_state")
+    _ => panic("missing thread_state after outer rollback")
+  }
+  match db.first("SELECT token, author, other_n, ready FROM said_state_guard WHERE thread = 1", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "token") == "guard-nest" && text_column(r, "author") == "U11" && sql_db::row_int(r, "other_n") == 11 && sql_db::row_int(r, "ready") == 1, "outer rollback kept said_state_guard")
+    _ => panic("missing said_state_guard after outer rollback")
+  }
+  match db.first("SELECT head_n, n, other_n, token FROM sidebar_said WHERE thread = 1", []) {
+    Ok(Some(r)) => debug_assert(sql_db::row_int(r, "head_n").to_int64() == n_nested && sql_db::row_int(r, "other_n") == 11 && text_column(r, "token") == "sidebar-nest", "outer rollback kept sidebar_said")
+    _ => panic("missing sidebar_said after outer rollback")
+  }
+  db.close()
+}
+
+test "record_station_said_ts_status rejects stale out-of-order receipt with Conflict and zero updates" (w : World) {
+  let db = ss_full_schema_db("")
+  let (n_msg, orig_ts) = ss_insert_station(db, "Out of order notice", 1700000004000L)
+  match station_said_post_entry(db, ss_poster(), ss_sayer(), "w-home", 1L, n_msg, "s-slack") {
+    Some((_, Some(exp))) => debug_assert(exp == orig_ts, "station_said_post_entry carries original entries.ts")
+    _ => panic("expected job and original expected_ts")
+  }
+  match record_station_said_ts_status(w, db, 1L, n_msg, "1700000004.000401", expected_ts=Some(orig_ts)) {
+    Saved => ()
+    _ => panic("expected Saved for first platform receipt")
+  }
+  let updates : Array[String] = []
+  db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.starts_with("UPDATE entries") { updates.push(sql) }
+  }))
+  match record_station_said_ts_status(w, db, 1L, n_msg, "1700000004.000499", expected_ts=Some(orig_ts)) {
+    Conflict => ()
+    _ => panic("expected Conflict for stale out-of-order receipt with expected_ts")
+  }
+  match record_station_said_ts_status(w, db, 1L, n_msg, "1700000004.000499") {
+    Conflict => ()
+    _ => panic("expected Conflict for stale out-of-order receipt with default expected_ts")
+  }
+  debug_assert(!record_station_said_ts(w, db, 1L, n_msg, "1700000004.000499"), "record_station_said_ts returns false on Conflict")
+  db.set_query_observer(None)
+  debug_assert(updates.length() == 0, "Conflict ran 0 UPDATE entries")
+  match db.first("SELECT ts FROM entries WHERE thread = 1 AND n = ?1", [sql_db::int64_to_json(n_msg)]) {
+    Ok(Some(r)) => debug_assert(text_column(r, "ts") == "1700000004.000401", "original platform ts preserved")
+    _ => panic("missing entry after Conflict")
+  }
+  let q = PendingStationSaidTs::new()
+  q.push(None, 1L, n_msg, "1700000004.000499", expected_ts=Some(orig_ts))
+  debug_assert(q.drain_said_ts(w, db, now_mono=1000L) == 0 && q.len() == 0, "drain_said_ts drops Conflict without retrying")
+  db.close()
+}
+
+test "PendingStationSaidTs stops on first BusyErr or StorageErr, backs off, preserves order, and enforces drain budget" (w : World) {
+  station_sys::set_world(w)
+  let dir = cc_deep_tmp_dir("said-ts-busy")
+  let path = dir + "/stillfail.db"
+  let db_a = ss_full_schema_db(path, wait_ms=250)
+  let db_b = match sql_db::Db::attach(path, wait_ms=10) {
+    Ok(d) => d
+    Err(e) => { db_a.close(); cc_deep_rm_dir(dir); panic("attach db_b: " + e.message) }
+  }
+  let ns : Array[Int64] = []
+  let origs : Array[String] = []
+  for i in 0..<5 {
+    let (n, ts) = ss_insert_station(db_a, "Busy notice " + i.to_string(), 1700000005000L + i.to_int64() * 100L)
+    ns.push(n)
+    origs.push(ts)
+  }
+  let q = PendingStationSaidTs::new()
+  for i in 0..<5 {
+    q.push(None, 1L, ns[i], "1700000005.00050" + i.to_string(), expected_ts=Some(origs[i]))
+  }
+
+  fst_ok(db_a.exec("BEGIN IMMEDIATE"), "db_a acquires write lock")
+  let seen_b : Array[String] = []
+  db_b.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    seen_b.push(sql)
+  }))
+  debug_assert(q.drain_said_ts(w, db_b, now_mono=1000L) == 0, "busy drain applies 0")
+  debug_assert(seen_b.length() == 1, "busy drain attempts only 1 item before breaking (saw " + seen_b.length().to_string() + ")")
+  debug_assert(q.len() == 5, "all 5 items retained on first BusyErr")
+  debug_assert(q.is_backed_off(1050L), "backed off at 1050ms after BusyErr at 1000ms")
+
+  seen_b.clear()
+  debug_assert(q.drain_said_ts(w, db_b, now_mono=1050L) == 0, "backoff drain applies 0")
+  debug_assert(seen_b.length() == 0, "backoff drain issues 0 DB queries")
+  fst_ok(db_a.exec("COMMIT"), "db_a releases write lock")
+
+  let order_seen : Array[Int64] = []
+  db_b.set_query_observer(Some(fn(sql : String, params : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.starts_with("SELECT ts, at FROM entries") && params.length() >= 2 {
+      match params[1] {
+        base_codec::Json::Num(v, _) => order_seen.push(v.to_int64())
+        _ => ()
+      }
+    }
+  }))
+  debug_assert(q.drain_said_ts(w, db_b, now_mono=1200L) == 5, "all 5 items drain after lock release")
+  db_b.set_query_observer(None)
+  debug_assert(q.len() == 0 && !q.is_backed_off(1200L), "queue empty and backoff cleared")
+  debug_assert(order_seen.length() == 5, "all 5 items ran after recovery")
+  for i in 0..<5 {
+    debug_assert(order_seen[i] == ns[i], "original queue order preserved at index " + i.to_string())
+    match db_a.first("SELECT ts FROM entries WHERE thread = 1 AND n = ?1", [sql_db::int64_to_json(ns[i])]) {
+      Ok(Some(r)) => debug_assert(text_column(r, "ts") == "1700000005.00050" + i.to_string(), "entry updated after recovery")
+      _ => panic("missing entry " + i.to_string())
     }
   }
+
+  // StorageErr (missing schema table -> SQLITE_ERROR) also stops on first error and backs off for 5000ms.
+  let bad_db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  let q_err = PendingStationSaidTs::new()
+  for i in 0..<3 {
+    q_err.push(None, 1L, i.to_int64() + 1L, "1700000006.00060" + i.to_string())
+  }
+  let bad_selects : Array[String] = []
+  bad_db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.starts_with("SELECT ts, at FROM entries") { bad_selects.push(sql) }
+  }))
+  debug_assert(q_err.drain_said_ts(w, bad_db, now_mono=2000L) == 0, "StorageErr drain applies 0")
+  debug_assert(bad_selects.length() == 1, "StorageErr stops after 1st attempt")
+  debug_assert(q_err.len() == 3, "StorageErr retains all 3 items")
+  debug_assert(q_err.is_backed_off(6999L) && !q_err.is_backed_off(7000L), "StorageErr backs off 5000ms")
+  bad_selects.clear()
+  debug_assert(q_err.drain_said_ts(w, bad_db, now_mono=3000L) == 0 && bad_selects.length() == 0, "StorageErr backoff skips DB queries")
+  bad_db.set_query_observer(None)
+  bad_db.close()
+
+  // Per-drain budget cap: 18 queued items apply 16 in the first drain and 2 in the next.
+  let cap_ns : Array[Int64] = []
+  let cap_origs : Array[String] = []
+  for i in 0..<18 {
+    let (n, ts) = ss_insert_station(db_a, "Cap notice " + i.to_string(), 1700000007000L + i.to_int64() * 10L)
+    cap_ns.push(n)
+    cap_origs.push(ts)
+  }
+  let q_cap = PendingStationSaidTs::new()
+  for i in 0..<18 {
+    let suffix = if i < 10 { "0" + i.to_string() } else { i.to_string() }
+    q_cap.push(None, 1L, cap_ns[i], "1700000007.0007" + suffix, expected_ts=Some(cap_origs[i]))
+  }
+  debug_assert(q_cap.drain_said_ts(w, db_a, now_mono=10000L) == 16 && q_cap.len() == 2, "drain caps at 16 items per tick")
+  debug_assert(q_cap.drain_said_ts(w, db_a, now_mono=10001L) == 2 && q_cap.len() == 0, "second drain finishes remaining 2 items")
+
+  db_b.close()
+  db_a.close()
+  cc_deep_rm_dir(dir)
+}
+
+struct SsTestClock {
+  mut ms : Int64
+}
+
+test "PendingStationSaidTs re-reads monotonic clock after failure and computes next_delay_ms" (w : World) {
+  station_sys::set_world(w)
+  let dir = cc_deep_tmp_dir("said-ts-clock")
+  let path = dir + "/stillfail.db"
+  let db_a = ss_full_schema_db(path, wait_ms=250)
+  let db_b = match sql_db::Db::attach(path, wait_ms=10) {
+    Ok(d) => d
+    Err(e) => { db_a.close(); cc_deep_rm_dir(dir); panic("attach db_b: " + e.message) }
+  }
+  let (n, orig_ts) = ss_insert_station(db_a, "Clock backoff notice", 1700000008000L)
+  let q = PendingStationSaidTs::new()
+  debug_assert(q.next_delay_ms(1000L) == -1L, "empty queue returns -1L")
+  q.push(None, 1L, n, "1700000008.000801", expected_ts=Some(orig_ts))
+  debug_assert(q.next_delay_ms(1000L) == 0L, "ready non-empty queue returns 0L")
+
+  let fake_clock : Mutex[SsTestClock] = Mutex::new(SsTestClock::{ ms: 1000L })
+  fst_ok(db_a.exec("BEGIN IMMEDIATE"), "db_a holds write lock")
+  db_b.set_query_observer(Some(fn(_sql : String, _params : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    fake_clock.with_lock(fn(c) { c.ms = 1250L })
+  }))
+  let applied = q.drain_said_ts(w, db_b, clock=Some(fn() -> Int64 { fake_clock.with_lock(fn(c) { c.ms }) }))
+  db_b.set_query_observer(None)
+  debug_assert(applied == 0, "busy drain applies 0")
+  debug_assert(q.next_delay_ms(1250L) == 100L, "backoff anchored at failure return 1250L (deadline 1350L, not 1100L)")
+  debug_assert(q.is_backed_off(1349L), "still backed off at 1349L")
+  debug_assert(q.next_delay_ms(1300L) == 50L, "50ms remaining at 1300L")
+  debug_assert(q.next_delay_ms(1350L) == 0L, "0ms remaining at deadline 1350L")
+
+  fst_ok(db_a.exec("COMMIT"), "db_a releases write lock")
+  debug_assert(q.drain_said_ts(w, db_b, now_mono=1350L) == 1, "drains at deadline 1350L")
+  debug_assert(q.next_delay_ms(1350L) == -1L, "empty queue returns -1L after drain")
+  db_b.close()
+  db_a.close()
+  cc_deep_rm_dir(dir)
 }

@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "paint"
 import "settings"
@@ -23,81 +24,16 @@ import "view"
 // last 6 hours, 24 hours or week, as chosen.
 
 ///|
-/// A model's pool as the core makes it (`profilesOverview`: client/core-ts views/profiles-overview.ts).
-
-#derive(Eq)
-struct ModelPool {
-  title : String
-  ready : Int
-  total : Int
-  now_pct : Int
-  exhaust_hours : Option[Int]
-  net_now : Double
-  over_pace : Bool
-  traj : Array[Double]
-  will_starve : Array[Bool]
-  hourly_net : Array[Double]
-  needed_accounts : Int
-  needed_plan : String
-  speed : Array[Array[Double]]
-}
-
-///|
-fn ov_num(v : Option[codec::Json], key : String) -> Double {
-  match settings::field(v, key) {
-    Some(codec::Json::Number(n, _)) => n
-    _ => 0.0
+/// Which of the 168 hours on `pool` goes without, of the pairs the core says (`starve_spans`).
+fn ov_starve_hours(pool : core_bus::TypedOverviewPool) -> Array[Bool] {
+  let starve = Array::make(168, false)
+  let spans = pool.starve_spans.items
+  for let mut i = 0; i + 1 < spans.length(); i = i + 2 {
+    for let mut h = spans[i]; h < spans[i + 1] && h < 168; h = h + 1 {
+      starve[h] = true
+    }
   }
-}
-
-///|
-fn ov_pool_of(j : codec::Json) -> ModelPool {
-  let v = Some(j)
-  let nums = fn(key : String) -> Array[Double] {
-    collections::arr_map(settings::items(v, key), fn(x) {
-      match x {
-        codec::Json::Number(n, _) => n
-        _ => 0.0
-      }
-    })
-  }
-  ModelPool::{
-    title: settings::text(v, "title"),
-    ready: sfbase::count(v, "ready"),
-    total: sfbase::count(v, "total"),
-    now_pct: sfbase::count(v, "nowPct"),
-    exhaust_hours: match settings::field(v, "exhaustHours") {
-      Some(codec::Json::Number(n, _)) => Some(n.to_int())
-      _ => Option::None
-    },
-    net_now: ov_num(v, "netPerHour"),
-    over_pace: settings::flag(v, "overPace"),
-    traj: nums("traj"),
-    will_starve: {
-      let starve = Array::make(168, false)
-      let spans = nums("starveSpans")
-      for let mut i = 0; i + 1 < spans.length(); i = i + 2 {
-        for let mut h = spans[i].to_int(); h < spans[i + 1].to_int() && h < 168; h = h + 1 {
-          starve[h] = true
-        }
-      }
-      starve
-    },
-    hourly_net: nums("hourlyNet"),
-    needed_accounts: sfbase::count(v, "neededAccounts"),
-    needed_plan: settings::text(v, "neededPlan"),
-    speed: match settings::field(v, "speed") {
-      sp if (match sp { Some(codec::Json::Object(_)) => true, _ => false }) => collections::arr_map(["quarters", "hours", "days"], fn(k) {
-        collections::arr_map(settings::items(sp, k), fn(x) {
-          match x {
-            codec::Json::Number(n, _) => n
-            _ => -1.0
-          }
-        })
-      })
-      _ => []
-    },
-  }
+  starve
 }
 
 ///|
@@ -106,19 +42,18 @@ fn ov_pool_of(j : codec::Json) -> ModelPool {
 
 ///|
 fn ov_speed_spans() -> Array[String] {
-  match sf::language() {
-    "zh" => ["6小时", "24小时", "7天"]
-    "zh-TW" => ["6小時", "24小時", "7天"]
-    "ja" => ["6時間", "24時間", "7日間"]
-    "ko" => ["6시간", "24시간", "7일"]
-    _ => ["6 hours", "24 hours", "7 days"]
-  }
+  [sf::t("web-pages.profiles.overview.span6h"), sf::t("web-pages.profiles.overview.span24h"), sf::t("web-pages.profiles.overview.span7d")]
 }
 
 ///|
 /// The span's points as the core said them, none where nothing of the pool's was timed.
-fn ov_speed_points(pool : ModelPool) -> Array[Double] {
-  collections::arr_get(pool.speed, ov_speed_span.get()).unwrap_or([])
+fn ov_speed_points(pool : core_bus::TypedOverviewPool) -> Array[Double] {
+  match (pool.speed, ov_speed_span.get()) {
+    (Some(speed), 0) => speed.quarters.items.to_array()
+    (Some(speed), 1) => speed.hours.items.to_array()
+    (Some(speed), 2) => speed.days.items.to_array()
+    _ => []
+  }
 }
 
 ///|
@@ -294,12 +229,7 @@ fn ov_speed_hours() -> Array[String] {
   match ov_speed_span.get() {
     0 => ["-6h", "-4.5h", "-3h", "-1.5h", now]
     2 =>
-    match sf::language() {
-      "zh" | "zh-TW" => ["-7天", "", "-3.5天", "", now]
-      "ja" => ["-7日", "", "-3.5日", "", now]
-      "ko" => ["-7일", "", "-3.5일", "", now]
-      _ => ["-7d", "", "-3.5d", "", now]
-    }
+    ["-" + sf::t("web-pages.profiles.overview.daysShort", args=[("d", "7")]), "", "-" + sf::t("web-pages.profiles.overview.daysShort", args=[("d", "3.5")]), "", now]
     _ => ["-24h", "-18h", "-12h", "-6h", now]
   }
 }
@@ -310,21 +240,9 @@ fn ov_speed_hours() -> Array[String] {
 fn ov_needed_words(n : Int, plan : String) -> String {
   let s = n.to_string()
   if plan != "" {
-    match sf::language() {
-      "zh" => "按当前消耗速度，还需约 " + s + " 个 " + plan + " 账号才能不断档"
-      "zh-TW" => "依目前消耗速度，還需約 " + s + " 個 " + plan + " 帳號才能不斷檔"
-      "ja" => "現在の消費ペースでは " + plan + " アカウントがあと約 " + s + " 件必要です"
-      "ko" => "현재 소모 속도 기준 " + plan + " 계정이 약 " + s + "개 더 필요합니다"
-      _ => "Needs ~" + s + " more " + plan + (if n == 1 { " account" } else { " accounts" }) + " at current pace"
-    }
+    sf::t("web-pages.profiles.overview.neededPlan", args=[("n", s), ("plan", plan)])
   } else {
-    match sf::language() {
-      "zh" => "按当前消耗速度，还需约 " + s + " 个同档账号才能不断档"
-      "zh-TW" => "依目前消耗速度，還需約 " + s + " 個同級帳號才能不斷檔"
-      "ja" => "現在の消費ペースでは同プランのアカウントがあと約 " + s + " 件必要です"
-      "ko" => "현재 소모 속도 기준 동일 요금제 계정이 약 " + s + "개 더 필요합니다"
-      _ => "Needs ~" + s + (if n == 1 { " more account" } else { " more accounts" }) + " of this plan at current pace"
-    }
+    sf::t("web-pages.profiles.overview.neededSame", args=[("n", s)])
   }
 }
 
@@ -341,19 +259,8 @@ fn profiles_overview_reset() -> Unit {
 // moved to 00_init_order.pion: ov_chart_h
 
 ///|
-fn ov_pick(zh : String, zh_tw : String, en : String, ja : String, ko : String) -> String {
-  match sf::language() {
-    "zh" => zh
-    "zh-TW" => zh_tw
-    "ja" => ja
-    "ko" => ko
-    _ => en
-  }
-}
-
-///|
 fn ov_now_word() -> String {
-  ov_pick("现在", "現在", "Now", "現在", "지금")
+  sf::t("web-pages.profiles.overview.now")
 }
 
 ///|
@@ -409,12 +316,28 @@ fn ov_hours_short(h : Int) -> String {
     h.to_string() + "h"
   } else {
     let d = ((h + 12) / 24).to_string()
-    match sf::language() {
-      "zh" | "zh-TW" => d + "天"
-      "ja" => d + "日"
-      "ko" => d + "일"
-      _ => d + "d"
+    sf::t("web-pages.profiles.overview.daysShort", args=[("d", d)])
+  }
+}
+
+///|
+/// When the pool's five hours' windows pause it before its weeks run out, and when they let it go again (none: they do
+/// not); a pause, never said as the pool run out.
+fn ov_short_words(p : core_bus::TypedOverviewPool) -> String {
+  match (p.short_full_hours, p.short_back_hours) {
+    (Some(full), Some(back)) =>
+    if full <= 0 {
+      sf::t("web-pages.profiles.overview.shortNow", args=[("back", ov_hours_short(back))])
+    } else {
+      sf::t("web-pages.profiles.overview.shortIn", args=[("full", ov_hours_short(full)), ("back", ov_hours_short(back))])
     }
+    (Some(full), Option::None) =>
+    if full <= 0 {
+      sf::t("web-pages.profiles.overview.shortNowOnly")
+    } else {
+      sf::t("web-pages.profiles.overview.shortInOnly", args=[("full", ov_hours_short(full))])
+    }
+    _ => ""
   }
 }
 
@@ -436,7 +359,7 @@ fn ov_issue_short(e : Option[codec::Json]) -> String {
     if ck != "" && settings::text(p, "checkTone") != "green" {
       ck
     } else {
-      ov_pick("需处理", "需處理", "Needs attention", "要対応", "조치 필요")
+      sf::t("web-pages.profiles.overview.needsAttention")
     }
   }
 }
@@ -444,12 +367,12 @@ fn ov_issue_short(e : Option[codec::Json]) -> String {
 ///|
 fn ov_issue_action_label(e : Option[codec::Json]) -> String {
   let p = settings::field(e, "profile")
-  let open_word = fn() { ov_pick("查看", "檢視", "Open", "開く", "열기") }
+  let open_word = fn() { sf::t("web-pages.profiles.overview.open") }
   // (nobody can use it now: its station is away, a page to look at, not a sign-in; a local model's, its server's page)
   if !settings::flag(e, "usable") || settings::text(e, "group") == "local" {
     open_word()
   } else if settings::text(e, "group") == "key" || settings::text(settings::field(p, "access"), "kind") != "subscription" {
-    ov_pick("更换 key", "更換 key", "Update key", "キーを更新", "키 변경")
+    sf::t("web-pages.profiles.overview.updateKey")
   } else if !settings::flag(e, "machine") && settings::text(p, "checkTone") != "green" {
     // (a subscription whose check is not fine signs in again; the machine's own login is signed in in its terminal)
     sf::t("web-pages.signIn.again")
@@ -526,14 +449,7 @@ pub fn profiles_side_summary(list : Array[codec::Json], now : Double) -> (String
   }
   let total = broken + waste
   if total > 0 {
-    let s = total.to_string()
-    let words = match sf::language() {
-      "zh" => s + " 项需处理"
-      "zh-TW" => s + " 項需處理"
-      "ja" => s + " 件の要対応"
-      "ko" => s + "건 조치 필요"
-      _ => s + " need attention"
-    }
+    let words = sf::t("web-pages.profiles.overview.issues", args=[("n", total.to_string())])
     (words, if broken > 0 { "red" } else { "amber" })
   } else {
     ("", "")
@@ -561,10 +477,28 @@ fn ov_open_account(core : settings::Core, open_profile : Option[(String, String)
 }
 
 ///|
-fn ov_trajectory_plot(pool : ModelPool, w : Double, h : Double) -> (Array[paint::Rect], Array[paint::Shape], Array[paint::Line]) {
-  if w <= 10.0 || pool.traj.length() < 217 {
+/// The ink of an hour foreseen in `额度与恢复`: a refill's jump green (the quota comes back there), an hour it goes
+/// without red, any other hour's fall green while the pool lasts the week at its pace and amber (the theme's warning
+/// ink) while it runs over it (`over_pace`), so a pool already short never draws its falls in the healthy green.
+fn ov_traj_ink(t : sf::Theme, over_pace : Bool, is_jump : Bool, starve : Bool) -> Int64 {
+  if is_jump {
+    t.p.green
+  } else if starve {
+    t.p.red
+  } else if over_pace {
+    t.p.warn_ink
+  } else {
+    t.p.green
+  }
+}
+
+///|
+fn ov_trajectory_plot(pool : core_bus::TypedOverviewPool, w : Double, h : Double) -> (Array[paint::Rect], Array[paint::Shape], Array[paint::Line]) {
+  if w <= 10.0 || pool.traj.items.length() < 217 {
     return ([], [], [])
   }
+  let traj = fn(idx : Int) -> Double { pool.traj.items[idx].to_double() }
+  let will_starve = ov_starve_hours(pool)
   let t = sf::theme()
   let pad_top = 6.0
   let pad_bot = 6.0
@@ -587,9 +521,9 @@ fn ov_trajectory_plot(pool : ModelPool, w : Double, h : Double) -> (Array[paint:
 
   let mut idx = 48
   while idx < 216 {
-    if pool.traj[idx] <= 0.4 && pool.traj[idx + 1] <= 0.4 {
+    if traj(idx) <= 0.4 && traj(idx + 1) <= 0.4 {
       let start_i = idx
-      while idx < 216 && pool.traj[idx + 1] <= 0.4 {
+      while idx < 216 && traj(idx + 1) <= 0.4 {
         idx += 1
       }
       let x0 = x_of(start_i)
@@ -606,7 +540,7 @@ fn ov_trajectory_plot(pool : ModelPool, w : Double, h : Double) -> (Array[paint:
   let past_line : Array[Double] = []
   for i in 0..=48 {
     past_line.push(x_of(i))
-    past_line.push(y_of(pool.traj[i]))
+    past_line.push(y_of(traj(i)))
   }
   let past_simp = ov_simplify_polyline(past_line, 0.25)
   let past_area = past_simp.copy()
@@ -638,20 +572,21 @@ fn ov_trajectory_plot(pool : ModelPool, w : Double, h : Double) -> (Array[paint:
   for step in 0..<168 {
     let i0 = 48 + step
     let i1 = i0 + 1
-    let v0 = pool.traj[i0]
-    let v1 = pool.traj[i1]
+    let v0 = traj(i0)
+    let v1 = traj(i1)
     let x0 = x_of(i0)
     let x1 = x_of(i1)
     let y0 = y_of(v0)
     let y1 = y_of(v1)
     let is_jump = v1 > v0 + 1.8
-    let starve = pool.will_starve[step]
-    let seg_ink = if is_jump || !starve { t.p.green } else { t.p.red }
+    let starve = will_starve[step]
+    let seg_ink = ov_traj_ink(t, pool.over_pace, is_jump, starve)
 
     if v0 > 0.2 || v1 > 0.2 {
-      if run_pts.is_empty() || run_ink != seg_ink || run_starve != starve {
+      let area_ink = if is_jump { ov_traj_ink(t, pool.over_pace, false, false) } else { seg_ink }
+      if run_pts.is_empty() || run_ink != area_ink || run_starve != starve {
         flush_run()
-        run_ink = seg_ink
+        run_ink = area_ink
         run_starve = starve
         run_x0 = x0
         run_pts.push(x0)
@@ -673,12 +608,12 @@ fn ov_trajectory_plot(pool : ModelPool, w : Double, h : Double) -> (Array[paint:
     } else if !(v0 <= 0.4 && v1 <= 0.4) && step % 3 != 2 {
       if step % 3 == 1 && skip_next_dash {
         skip_next_dash = false
-      } else if step % 3 == 0 && step + 1 < 168 && i1 + 1 < pool.traj.length() {
+      } else if step % 3 == 0 && step + 1 < 168 && i1 + 1 < pool.traj.items.length() {
         let i2 = i1 + 1
-        let v2 = pool.traj[i2]
+        let v2 = traj(i2)
         let is_jump2 = v2 > v1 + 1.8
-        let starve2 = pool.will_starve[step + 1]
-        let seg_ink2 = if is_jump2 || !starve2 { t.p.green } else { t.p.red }
+        let starve2 = will_starve[step + 1]
+        let seg_ink2 = ov_traj_ink(t, pool.over_pace, is_jump2, starve2)
         if !is_jump2 && !(v1 <= 0.4 && v2 <= 0.4) && seg_ink2 == seg_ink {
           let x2 = x_of(i2)
           let y2 = y_of(v2)
@@ -715,7 +650,7 @@ fn ov_trajectory_plot(pool : ModelPool, w : Double, h : Double) -> (Array[paint:
   flush_run()
 
   let x_now = x_of(48)
-  let y_now = y_of(pool.traj[48])
+  let y_now = y_of(traj(48))
   ov_push_v_dash_lines(lines, x_now, y_top, y_bot, 3.5, 3.0, sf::alpha(t.p.text, 0.28), 1.0)
 
   if !refill_dots.is_empty() {
@@ -756,9 +691,9 @@ fn ov_rate(v : Double, signed? : Bool) -> String {
 
 ///|
 /// The pace chart's reach each way from 0: the next round rate over what it shows.
-fn ov_net_top(p : ModelPool) -> Double {
+fn ov_net_top(p : core_bus::TypedOverviewPool) -> Double {
   let mut most = 0.0
-  for n in p.hourly_net {
+  for n in p.hourly_net.items {
     if n.abs() > most {
       most = n.abs()
     }
@@ -775,8 +710,8 @@ fn ov_net_top(p : ModelPool) -> Double {
 /// Each hour against the pace the pool could keep up all week (0, the line through the middle): the last 24 left of
 /// now, the next 24 as foreseen right of it (lighter); above it green where it spent less than that, under it red where
 /// it spent more or goes without, each bar from 0 rounded at its far end.
-fn ov_net_plot(pool : ModelPool, scale_top : Double, w : Double, h : Double) -> (Array[paint::Rect], Array[paint::Line]) {
-  if w <= 10.0 || pool.hourly_net.length() < 48 || scale_top <= 0.0 {
+fn ov_net_plot(pool : core_bus::TypedOverviewPool, scale_top : Double, w : Double, h : Double) -> (Array[paint::Rect], Array[paint::Line]) {
+  if w <= 10.0 || pool.hourly_net.items.length() < 48 || scale_top <= 0.0 {
     return ([], [])
   }
   let t = sf::theme()
@@ -794,7 +729,7 @@ fn ov_net_plot(pool : ModelPool, scale_top : Double, w : Double, h : Double) -> 
   let slot_w = w / 48.0
   let bar_w = collections::cmp_minimum(9.0, collections::cmp_maximum(1.5, slot_w * 0.64))
   for i in 0..<48 {
-    let v = pool.hourly_net[i]
+    let v = pool.hourly_net.items[i]
     if v.abs() < 0.05 {
       continue
     }
@@ -831,12 +766,8 @@ fn ov_time_axis_node(parent : view::View, lead : Double, labels : () -> Array[St
 ///|
 fn ov_quota_hours() -> Array[String] {
   let now = ov_now_word()
-  match sf::language() {
-    "zh" | "zh-TW" => ["-2天", now, "+2天", "+4天", "+7天"]
-    "ja" => ["-2日", now, "+2日", "+4日", "+7日"]
-    "ko" => ["-2일", now, "+2일", "+4일", "+7일"]
-    _ => ["-2d", now, "+2d", "+4d", "+7d"]
-  }
+  let days = fn(d : String) { sf::t("web-pages.profiles.overview.daysShort", args=[("d", d)]) }
+  ["-" + days("2"), now, "+" + days("2"), "+" + days("4"), "+" + days("7")]
 }
 
 ///|
@@ -864,10 +795,10 @@ fn ov_pool_pill_node(parent : view::View, title : () -> String, count_txt : () -
 }
 
 ///|
-fn ov_pools_card_node(parent : view::View, core : settings::Core, open_profile : Option[(String, String) -> Unit], pools : () -> Array[ModelPool], api_keys : () -> Array[(codec::Json, String)], share : () -> Unit, tips : Option[sf::TipLayer]) -> Unit {
+fn ov_pools_card_node(parent : view::View, core : settings::Core, open_profile : Option[(String, String) -> Unit], pools : () -> Array[core_bus::TypedOverviewPool], api_keys : () -> Array[(codec::Json, String)], share : () -> Unit, tips : Option[sf::TipLayer]) -> Unit {
   // (the pool shown: the one picked, else the one running down fastest; worked out once for all that shows it, told
   // only as it comes out otherwise, never as another pool changes)
-  let active_now = signals::computed(fn(_) -> Option[ModelPool] {
+  let active_now = signals::computed(fn(_) -> Option[core_bus::TypedOverviewPool] {
     let ps = pools()
     if ps.length() == 0 {
       Option::None
@@ -889,7 +820,7 @@ fn ov_pools_card_node(parent : view::View, core : settings::Core, open_profile :
           for i in 1..<ps.length() {
             let a = ps[i]
             let b = ps[worst]
-            let soon = fn(p : ModelPool) { p.exhaust_hours.unwrap_or(100000) }
+            let soon = fn(p : core_bus::TypedOverviewPool) { p.exhaust_hours.unwrap_or(100000) }
             if soon(a) < soon(b) || (soon(a) == soon(b) && a.over_pace && !b.over_pace) {
               worst = i
             }
@@ -905,7 +836,7 @@ fn ov_pools_card_node(parent : view::View, core : settings::Core, open_profile :
     card
     .padding(.Is((sf::corner_inset, sf::corner_inset, sf::corner_inset, sf::corner_inset)), loc="src/sfpages/profiles_overview.pion@stillfail")
     .gap(.Is(4.0), loc="src/sfpages/profiles_overview.pion@stillfail")
-    .radius(.By(fn() { ui::tree_theme().corner(.Xl3) }), loc="src/sfpages/profiles_overview.pion@stillfail")
+    .radius(.By(fn() { sf::float_corner_for(fn() { ui::tree_theme().corner(.Xl3) }) }), loc="src/sfpages/profiles_overview.pion@stillfail")
     .ground(.By(fn() { ui::tree_theme().color(.Card) }), loc="src/sfpages/profiles_overview.pion@stillfail")
     |> ignore
 
@@ -922,7 +853,7 @@ fn ov_pools_card_node(parent : view::View, core : settings::Core, open_profile :
             slot.row(.Is(true), loc="src/sfpages/profiles_overview.pion@stillfail") |> ignore
             // (its pool's title, count and whether it runs short, each worked out once of the pools, told only as that comes
             // out otherwise: another pool's change runs none of this pill)
-            let pool_at = fn() -> Option[ModelPool] { collections::arr_get(pools(), idx) }
+            let pool_at = fn() -> Option[core_bus::TypedOverviewPool] { collections::arr_get(pools(), idx) }
             let title = signals::computed(fn(_) { collections::opt_map(pool_at(), fn(p) { p.title }).unwrap_or("") }, loc="src/sfpages/profiles_overview.pion@stillfail")
             let count = signals::computed(fn(_) {
               match pool_at() {
@@ -986,7 +917,7 @@ fn ov_pools_card_node(parent : view::View, core : settings::Core, open_profile :
 /// they draw as it is now, what it would take more under them; `share` at the first's head (the page's, the pool
 /// shown; none in the picture shared of them all, share_quota.mbt). When `room_w` is supplied by the enclosing card's
 /// `by_room`, no nested `by_room` is created here.
-fn ov_charts_node(parent : view::View, active_pool : () -> Option[ModelPool], share : Option[() -> Unit], tips : Option[sf::TipLayer], show_speed? : Bool, room_w? : () -> Double) -> Unit {
+fn ov_charts_node(parent : view::View, active_pool : () -> Option[core_bus::TypedOverviewPool], share : Option[() -> Unit], tips : Option[sf::TipLayer], show_speed? : Bool, room_w? : () -> Double) -> Unit {
   let show_speed = match show_speed { Some(v) => v, None => true }
 
   parent.box(fn(body) {
@@ -1004,7 +935,7 @@ fn ov_charts_node(parent : view::View, active_pool : () -> Option[ModelPool], sh
 }
 
 ///|
-fn ov_charts_body_node(body : view::View, active_pool : () -> Option[ModelPool], share : Option[() -> Unit], tips : Option[sf::TipLayer], show_speed : Bool, body_w : () -> Double) -> Unit {
+fn ov_charts_body_node(body : view::View, active_pool : () -> Option[core_bus::TypedOverviewPool], share : Option[() -> Unit], tips : Option[sf::TipLayer], show_speed : Bool, body_w : () -> Double) -> Unit {
   let col_w = fn() { view::grid_columns(body_w(), 270.0, 24.0, max_cols=2).1 }
   let cv1_w = fn() { collections::cmp_maximum(0.0, col_w() - ov_axis_w - 6.0) }
   let cv2_w = fn() { collections::cmp_maximum(0.0, col_w() - ov_burn_axis_w - 6.0) }
@@ -1014,17 +945,10 @@ fn ov_charts_body_node(body : view::View, active_pool : () -> Option[ModelPool],
       Some(active) =>
       match active.exhaust_hours {
         Some(eh) if eh <= 0 =>
-        active.now_pct.to_string() + ov_pick("% · 已断档", "% · 已斷檔", "% · out now", "% · 枯渇", "% · 소진됨")
+        sf::t("web-pages.profiles.overview.outNow", args=[("pct", active.now_pct.to_string())])
         Some(eh) => {
           let dur = ov_hours_short(eh)
-          let p = active.now_pct.to_string()
-          match sf::language() {
-            "zh" => p + "% · " + dur + "后断档"
-            "zh-TW" => p + "% · " + dur + "後斷檔"
-            "ja" => p + "% · " + dur + "後に枯渇"
-            "ko" => p + "% · " + dur + " 후 소진"
-            _ => p + "% · out in " + dur
-          }
+          sf::t("web-pages.profiles.overview.outIn", args=[("pct", active.now_pct.to_string()), ("dur", dur)])
         }
         Option::None => active.now_pct.to_string() + "%"
       }
@@ -1038,7 +962,7 @@ fn ov_charts_body_node(body : view::View, active_pool : () -> Option[ModelPool],
         // Chart 1: 额度与恢复
         col.gap(.Is(6.0), loc="src/sfpages/profiles_overview.pion@stillfail") |> ignore
         ug_line_node(col, fn(h1) {
-          sf::words_node(h1, fn() { ov_pick("额度与恢复", "額度與恢復", "Quota", "利用枠と回復", "한도 및 회복") }, fn() { ug_named_title }, loc="src/sfpages/profiles_overview.pion@stillfail")
+          sf::words_node(h1, fn() { sf::t("web-pages.profiles.overview.quotaTitle") }, fn() { ug_named_title }, loc="src/sfpages/profiles_overview.pion@stillfail")
           .grow(.Is(1.0), loc="src/sfpages/profiles_overview.pion@stillfail")
           .basis(.Is(Some(0.0)), loc="src/sfpages/profiles_overview.pion@stillfail")
           .shrink(.Is(1.0), loc="src/sfpages/profiles_overview.pion@stillfail")
@@ -1066,6 +990,16 @@ fn ov_charts_body_node(body : view::View, active_pool : () -> Option[ModelPool],
           }
         })
 
+        // (a five hours' window filling: a pause, said under the title in plain ink, never in the badge's red)
+        col.show(fn() { collections::opt_map(active_pool(), fn(p) { p.short_full_hours is Some(_) }).unwrap_or(false) }, at_once=true, fn(note) {
+          sf::words_node(note, fn() {
+            match active_pool() {
+              Some(p) => ov_short_words(p)
+              Option::None => ""
+            }
+          }, fn() { ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=true, w=ui::Len::Full) }, loc="src/sfpages/profiles_overview.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/profiles_overview.pion@stillfail")
         let traj_plot = signals::computed(fn(_) {
           match active_pool() {
             Some(ap) => ov_trajectory_plot(ap, cv1_w(), ov_chart_h)
@@ -1087,7 +1021,7 @@ fn ov_charts_body_node(body : view::View, active_pool : () -> Option[ModelPool],
             .basis(.Is(Some(0.0)), loc="src/sfpages/profiles_overview.pion@stillfail")
             .min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_overview.pion@stillfail")
             .height(.Is(Some(ov_chart_h)), loc="src/sfpages/profiles_overview.pion@stillfail")
-            .says(.By(fn() { Some(view::said(.Image, label=ov_pick("额度与恢复", "額度與恢復", "Quota", "利用枠と回復", "한도 및 회복"))) }), loc="src/sfpages/profiles_overview.pion@stillfail")
+            .says(.By(fn() { Some(view::said(.Image, label=sf::t("web-pages.profiles.overview.quotaTitle"))) }), loc="src/sfpages/profiles_overview.pion@stillfail")
             .rects(.By(fn() { traj_plot.get().0 }), loc="src/sfpages/profiles_overview.pion@stillfail")
             .shapes(.By(fn() { traj_plot.get().1 }), loc="src/sfpages/profiles_overview.pion@stillfail")
             .lines(.By(fn() { traj_plot.get().2 }), loc="src/sfpages/profiles_overview.pion@stillfail")
@@ -1104,7 +1038,7 @@ fn ov_charts_body_node(body : view::View, active_pool : () -> Option[ModelPool],
           if share is Some(_) {
             h2.min_height(.Is(Some(sf::icon_button_side)), loc="src/sfpages/profiles_overview.pion@stillfail") |> ignore
           }
-          sf::words_node(h2, fn() { ov_pick("消耗速度", "消耗速度", "Net Pace", "消費ペース", "소모 속도") }, fn() { ug_named_title }, loc="src/sfpages/profiles_overview.pion@stillfail")
+          sf::words_node(h2, fn() { sf::t("web-pages.profiles.overview.netPace") }, fn() { ug_named_title }, loc="src/sfpages/profiles_overview.pion@stillfail")
           .grow(.Is(1.0), loc="src/sfpages/profiles_overview.pion@stillfail")
           .basis(.Is(Some(0.0)), loc="src/sfpages/profiles_overview.pion@stillfail")
           .shrink(.Is(1.0), loc="src/sfpages/profiles_overview.pion@stillfail")
@@ -1113,13 +1047,13 @@ fn ov_charts_body_node(body : view::View, active_pool : () -> Option[ModelPool],
           |> ignore
           sf::words_node(h2, fn() {
             match active_pool() {
-              Some(ap) => ov_rate(ap.net_now, signed=true)
+              Some(ap) => ov_rate(ap.net_per_hour, signed=true)
               Option::None => ""
             }
           }, fn() {
             let t = sf::theme()
             let is_bad = match active_pool() {
-              Some(ap) => ap.net_now < 0.0
+              Some(ap) => ap.net_per_hour < 0.0
               Option::None => false
             }
             ug_peak.then(ui::text_style(color=.Data(if is_bad { t.p.red } else { t.p.green_ink })))
@@ -1155,7 +1089,7 @@ fn ov_charts_body_node(body : view::View, active_pool : () -> Option[ModelPool],
             .basis(.Is(Some(0.0)), loc="src/sfpages/profiles_overview.pion@stillfail")
             .min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_overview.pion@stillfail")
             .height(.Is(Some(ov_chart_h)), loc="src/sfpages/profiles_overview.pion@stillfail")
-            .says(.By(fn() { Some(view::said(.Image, label=ov_pick("消耗速度", "消耗速度", "Net Pace", "消費ペース", "소모 속도"))) }), loc="src/sfpages/profiles_overview.pion@stillfail")
+            .says(.By(fn() { Some(view::said(.Image, label=sf::t("web-pages.profiles.overview.netPace"))) }), loc="src/sfpages/profiles_overview.pion@stillfail")
             .rects(.By(fn() { net_plot.get().0 }), loc="src/sfpages/profiles_overview.pion@stillfail")
             .lines(.By(fn() { net_plot.get().1 }), loc="src/sfpages/profiles_overview.pion@stillfail")
             |> ignore
@@ -1171,11 +1105,11 @@ fn ov_charts_body_node(body : view::View, active_pool : () -> Option[ModelPool],
   |> ignore
   // (how many more accounts would keep it going, under both charts: only where it does not keep up as it is; at once
   // as another pool is picked, as the charts over it are)
-  body.show(fn() { collections::opt_map(active_pool(), fn(p) { p.needed_accounts > 0 }).unwrap_or(false) }, at_once=true, fn(hint) {
+  body.show(fn() { collections::opt_map(active_pool(), fn(p) { p.needed_accounts.unwrap_or(0) > 0 }).unwrap_or(false) }, at_once=true, fn(hint) {
     hint.padding(.Is((0.0, 8.0, 0.0, 0.0)), loc="src/sfpages/profiles_overview.pion@stillfail") |> ignore
     sf::words_node(hint, fn() {
       match active_pool() {
-        Some(p) => ov_needed_words(p.needed_accounts, p.needed_plan)
+        Some(p) => ov_needed_words(p.needed_accounts.unwrap_or(0), p.needed_plan.unwrap_or(""))
         Option::None => ""
       }
     }, fn() { ui::text_style(size=.Meta, leading=.L5, wrap=true, w=ui::Len::Full, color=.Data(sf::theme().p.red)) }, loc="src/sfpages/profiles_overview.pion@stillfail")
@@ -1190,18 +1124,14 @@ fn ov_charts_body_node(body : view::View, active_pool : () -> Option[ModelPool],
 /// `输出速度`, under the pool's two charts: its title and the speed now, the span to show, and each window's speed over
 /// it; where none of the pool's calls was timed in the span, says so in the chart's place. A pool none of whose calls
 /// was timed in any span shows none of it, title and spans too: nothing to choose between.
-fn ov_speed_node(parent : view::View, active_pool : () -> Option[ModelPool], speed_w : () -> Double) -> Unit {
+fn ov_speed_node(parent : view::View, active_pool : () -> Option[core_bus::TypedOverviewPool], speed_w : () -> Double) -> Unit {
   let points_now = signals::computed(fn(_) { collections::opt_map(active_pool(), ov_speed_points).unwrap_or([]) }, same=fn(a, b) { a == b }, loc="src/sfpages/profiles_overview.pion@stillfail")
   let points = fn() { points_now.get() }
   let any_timed = signals::computed(fn(_) {
     match active_pool() {
-      Some(p) => {
-        for points in p.speed {
-          if ov_speed_known(points) {
-            return true
-          }
-        }
-        false
+      Some(p) => match p.speed {
+        Some(speed) => ov_speed_known(speed.quarters.items.to_array()) || ov_speed_known(speed.hours.items.to_array()) || ov_speed_known(speed.days.items.to_array())
+        Option::None => false
       }
       Option::None => false
     }
@@ -1214,7 +1144,7 @@ fn ov_speed_section_node(parent : view::View, points : () -> Array[Double], spee
   parent.box(fn(col) {
     col.gap(.Is(6.0), loc="src/sfpages/profiles_overview.pion@stillfail").padding(.Is((0.0, 16.0, 0.0, 0.0)), loc="src/sfpages/profiles_overview.pion@stillfail") |> ignore
     ug_line_node(col, fn(h) {
-      sf::words_node(h, fn() { ov_pick("输出速度", "輸出速度", "Output speed", "出力速度", "출력 속도") }, fn() { ug_named_title }, loc="src/sfpages/profiles_overview.pion@stillfail")
+      sf::words_node(h, fn() { sf::t("web-pages.profiles.overview.outputSpeed") }, fn() { ug_named_title }, loc="src/sfpages/profiles_overview.pion@stillfail")
       .grow(.Is(1.0), loc="src/sfpages/profiles_overview.pion@stillfail")
       .basis(.Is(Some(0.0)), loc="src/sfpages/profiles_overview.pion@stillfail")
       .shrink(.Is(1.0), loc="src/sfpages/profiles_overview.pion@stillfail")
@@ -1256,7 +1186,7 @@ fn ov_speed_section_node(parent : view::View, points : () -> Array[Double], spee
           .basis(.Is(Some(0.0)), loc="src/sfpages/profiles_overview.pion@stillfail")
           .min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_overview.pion@stillfail")
           .height(.Is(Some(ov_chart_h)), loc="src/sfpages/profiles_overview.pion@stillfail")
-          .says(.By(fn() { Some(view::said(.Image, label=ov_pick("输出速度", "輸出速度", "Output speed", "出力速度", "출력 속도"))) }), loc="src/sfpages/profiles_overview.pion@stillfail")
+          .says(.By(fn() { Some(view::said(.Image, label=sf::t("web-pages.profiles.overview.outputSpeed"))) }), loc="src/sfpages/profiles_overview.pion@stillfail")
           .shapes(.By(fn() { speed_plot.get().0 }), loc="src/sfpages/profiles_overview.pion@stillfail")
           .lines(.By(fn() { speed_plot.get().1 }), loc="src/sfpages/profiles_overview.pion@stillfail")
           |> ignore
@@ -1268,7 +1198,7 @@ fn ov_speed_section_node(parent : view::View, points : () -> Array[Double], spee
     }, loc="src/sfpages/profiles_overview.pion@stillfail")
     col.show(fn() { !ov_speed_known(points()) }, at_once=true, fn(none) {
       sf::words_node(none, fn() {
-        ov_pick("这段时间里没有这类模型的计时调用", "這段時間內沒有此類模型的計時呼叫", "No timed calls of these models in this span", "この期間に該当モデルの計測済み呼び出しはありません", "이 기간에 해당 모델의 측정된 호출이 없습니다")
+        sf::t("web-pages.profiles.overview.noTimedCalls")
       }, fn() { ui::text_style(size=.Meta, leading=.L5, wrap=true, w=ui::Len::Full, color=.Data(sf::theme().p.subtle)) }, loc="src/sfpages/profiles_overview.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/profiles_overview.pion@stillfail")
@@ -1354,14 +1284,7 @@ fn ov_alert_block(b : view::View, core : settings::Core, open_profile : Option[(
         r.note(fn() {
           match now.get() {
             Option::Some((OvWaste(_, left, dur), _)) => {
-              let l = left.to_string()
-              match sf::language() {
-                "zh" => "周额度剩 " + l + "% 未用 · " + dur + "后重置清零"
-                "zh-TW" => "週額度剩 " + l + "% 未用 · " + dur + "後重置歸零"
-                "ja" => "週間枠の " + l + "% が未使用 · " + dur + "後にリセット"
-                "ko" => "주간 한도 " + l + "% 미사용 · " + dur + " 후 초기화"
-                _ => l + "% weekly unused · resets to zero in " + dur
-              }
+              sf::t("web-pages.profiles.overview.weeklyUnused", args=[("left", left.to_string()), ("dur", dur)])
             }
             _ => ""
           }
@@ -1378,41 +1301,15 @@ pub fn profiles_overview_node(v : view::View, core : settings::Core, here : () -
   let list_now = signals::computed(fn(_) { settings::items(topic().value, "items") }, same=jsons_same, loc="src/sfpages/profiles_overview.pion@stillfail")
   let list = fn() { list_now.get() }
   let overview = fn() { (core.topic)("profilesOverview", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(here().workspace))]; collections::ordered_map_from_array(pairs) })).get() }
-  let prev_pool_jsons : signals::Ref[Array[codec::Json]] = signals::ref_new([])
-  let prev_pools : signals::Ref[Array[ModelPool]] = signals::ref_new([])
-  let pools_now = signals::computed(fn(_) {
-    let raw = settings::items(overview().value, "pools")
-    let old_js = prev_pool_jsons.v
-    let old_ps = prev_pools.v
-    let out : Array[ModelPool] = Array::with_capacity(raw.length())
-    for i, j in raw {
-      if i < old_js.length() && json_same(old_js[i], j) {
-        out.push(old_ps[i])
-      } else {
-        let title = settings::text(Some(j), "title")
-        let mut found : Option[ModelPool] = Option::None
-        for k, oj in old_js {
-          if k != i && old_ps[k].title == title && json_same(oj, j) {
-            found = Some(old_ps[k])
-            break
-          }
-        }
-        match found {
-          Some(p) => out.push(p)
-          Option::None => out.push(ov_pool_of(j))
-        }
-      }
-    }
-    prev_pool_jsons.v = raw
-    prev_pools.v = out
-    out
-  }, same=fn(a, b) { a == b }, loc="src/sfpages/profiles_overview.pion@stillfail")
+  let pools_now = signals::computed(fn(_) { sfbase::overview_pools_of(overview().value) }, same=fn(a, b) { a == b }, loc="src/sfpages/profiles_overview.pion@stillfail")
   let pools = fn() { pools_now.get() }
   // (the models' caching over the span shown, and over the week, which says whether there is any to show)
-  let cache_rows = ov_cache_rows(core, fn() { here().workspace }, ov_cache_span)
-  let cache_hidden = ov_cache_hidden(core, fn() { here().workspace }, ov_cache_span)
-  let cache_week = ov_cache_rows(core, fn() { here().workspace }, fn() { "d7" })
-  let cache_any = signals::computed(fn(_) { !cache_week().is_empty() }, same=fn(a, b) { a == b })
+  let cache = ov_cache_view(core, fn() { here().workspace }, ov_cache_span)
+  let cache_rows_now = signals::computed(fn(_) { ov_cache_rows(cache()) }, same=fn(a, b) { a == b })
+  let cache_rows = fn() { cache_rows_now.get() }
+  let cache_hidden = fn() { collections::opt_map(cache(), fn(v) { v.hidden }).unwrap_or(0) }
+  let cache_week = ov_cache_view(core, fn() { here().workspace }, fn() { "d7" })
+  let cache_any = signals::computed(fn(_) { collections::opt_map(cache_week(), fn(v) { v.rows.items.length() > 0 }).unwrap_or(false) }, same=fn(a, b) { a == b })
   // (what it lists, each worked out once of the accounts for all that reads it, told only as it comes out otherwise: an
   // account's change that leaves a list as it was runs none of what shows it)
   let balance_now = signals::computed(fn(_) { ov_balance_keys(list()) }, loc="src/sfpages/profiles_overview.pion@stillfail")
@@ -1518,7 +1415,7 @@ pub fn profiles_overview_node(v : view::View, core : settings::Core, here : () -
       }, loc="src/sfpages/profiles_overview.pion@stillfail")
       |> ignore
     } else if key == "alerts_head" {
-      sf::section_heading_node(b, fn() { ov_pick("需处理", "需處理", "Needs attention", "要対応", "조치 필요") }, loc="src/sfpages/profiles_overview.pion@stillfail")
+      sf::section_heading_node(b, fn() { sf::t("web-pages.profiles.overview.needsAttention") }, loc="src/sfpages/profiles_overview.pion@stillfail")
     } else if key.starts_with("ab/") {
       ov_alert_block(b, core, open_profile, alerts, 0, fn() { key })
     } else if key.starts_with("aw/") {

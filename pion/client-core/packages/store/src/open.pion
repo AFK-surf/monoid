@@ -5,10 +5,6 @@
 import "base_codec"
 import "sql"
 
-pub fn window_read_most(rows : Int) -> Int {
-  rows * 3
-}
-
 pub fn sql_window_end() -> String {
   "SELECT n, json FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT ?"
 }
@@ -39,6 +35,98 @@ fn reversed_page[T](page : Array[T]) -> Array[T] {
   out
 }
 
+/// The window's rows as `(n, json text)`, each read where it stands.
+fn entry_rows(db : sql::Sql, stmt : String, params : Array[sql::SqlParam]) -> sql::SqlResult[Array[(Int, String)]] {
+  let out : Array[(Int, String)] = []
+  match db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+    out.push((r.col_int(0), r.col_text(1)))
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+  }
+}
+
+/// What a window read has taken so far, row by row from its last (`chat_window`): each row a step of its own, so a
+/// read handed its rows where they stand (`Sql::query_each`) stops SQLite as soon as the window is whole or a hole
+/// ends it, never reading the text of a row past it.
+struct WindowWalk {
+  entries : Array[Entry]
+  raw : Array[(Int, base_codec::Json)]
+  /// The number the next row must have (one less each row), 0 before the first of a read from the end.
+  mut expected : Int
+  /// Rows of the read now going taken or found past a hole (`page.length()` of a page read whole).
+  mut fetched : Int
+  mut shown : Int
+  mut weight : Int
+  mut done : Bool
+  rows : Int
+  weighted : Bool
+  older : Bool
+}
+
+fn WindowWalk::push(self : WindowWalk, n : Int, text : String) -> Entry {
+  let parsed = match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+  }
+  let e = Entry::of_json(n, parsed)
+  self.entries.push(e)
+  self.raw.push((n, parsed))
+  e
+}
+
+/// Row `n` taken where it follows the last one; whether to read on (false: the window is whole, or `n` is past a hole).
+fn WindowWalk::step(self : WindowWalk, n : Int, text : String) -> Bool {
+  if n != self.expected {
+    self.done = true
+    return false
+  }
+  self.expected -= 1
+  let e = self.push(n, text)
+  if e.shown() {
+    self.shown += 1
+    if self.weighted && !self.older { self.weight += entry_min_rows(e) }
+    if self.weighted && (if self.older { self.shown >= self.rows } else { first_shown_reached(self.rows, self.shown, self.weight) }) {
+      self.done = true
+      return false
+    }
+  }
+  true
+}
+
+/// A row of the read from the chat's end, its text read only where it is taken: the first sets the number the rest
+/// follow down from.
+fn WindowWalk::step_row(self : WindowWalk, r : sql::SqlRow) -> Bool {
+  let n = r.col_int(0)
+  if self.fetched == 0 { self.expected = n }
+  self.fetched += 1
+  if n != self.expected {
+    self.done = true
+    return false
+  }
+  self.step(n, r.col_text(1))
+}
+
+/// A row of the descending read before an explicit boundary, where `expected` starts at `before - 1`: a missing
+/// boundary stops immediately without reading the row's text.
+fn WindowWalk::step_before_row(self : WindowWalk, r : sql::SqlRow) -> Bool {
+  let n = r.col_int(0)
+  self.fetched += 1
+  if n != self.expected {
+    self.done = true
+    return false
+  }
+  self.step(n, r.col_text(1))
+}
+
+fn WindowWalk::page(self : WindowWalk, page : Array[(Int, String)]) -> Unit {
+  self.fetched = page.length()
+  for r in page {
+    if !self.step(r.0, r.1) { break }
+  }
+}
+
 fn chat_window(
   store : MdStore,
   thread : Int,
@@ -47,182 +135,332 @@ fn chat_window(
   before : Option[Int] = None,
   limit : Int = 150,
   weighted : Bool = true,
-) -> sql::SqlResult[(Array[Entry], Array[(Int, base_codec::Json)], Bool)] {
-  let station = base_codec::json_str(store.station)
-  let id = base_codec::json_int(thread)
-  let entries : Array[Entry] = []
-  let mut has_edits = false
-  let raw_entries : Array[(Int, base_codec::Json)] = []
-  let append = fn(r : Array[base_codec::Json]) -> Entry {
-    let n = sql::col_int(r, 0)
-    let parsed = match base_codec::json_parse(sql::col_text(r, 1)) {
-      base_codec::JsonParseResult::Ok(j) => j
-      base_codec::JsonParseResult::Err(_) => base_codec::json_null()
-    }
-    let e = Entry::of_json(n, parsed)
-    entries.push(e)
-    raw_entries.push((n, parsed))
-    e
+) -> sql::SqlResult[(Array[Entry], Array[(Int, base_codec::Json)])] {
+  let station = sql::SqlParam::Text(store.station)
+  let id = sql::SqlParam::Int(thread)
+  let w = WindowWalk::{
+    entries: [], raw: [], expected: match before { Some(n) => n - 1; None => 0 }, fetched: 0, shown: 0,
+    weight: 0, done: false, rows, weighted, older: before.is_some(),
   }
   match at {
     Some(a) => {
-      match store.db.all(sql_window_at(), params=[station, id, base_codec::json_int(a - rows), base_codec::json_int(a + rows - 1)]) {
+      match entry_rows(store.db, sql_window_at(), [station, id, sql::SqlParam::Int(a - rows), sql::SqlParam::Int(a + rows - 1)]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(rs) => {
-          for r in rs { if append(r).kind == "edit" { has_edits = true } }
+          for r in rs { let _ = w.push(r.0, r.1) }
         }
       }
     }
     None => {
-      // topics.ts #firstShown: ask for one screen at a time. Edits and letters can
+      // topics.ts #firstShown: older pages take one screen at a time. Edits and letters can
       // require another chunk. A hole terminates the contiguous window.
       let chunk = if rows < limit { rows } else { limit }
-      let mut page = match before {
-        Some(n) => match store.db.all(sql_window_at(), params=[station, id, base_codec::json_int(n - chunk), base_codec::json_int(n - 1)]) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(rs) => reversed_page(rs)
-        }
-        None => match store.db.all(sql_window_end(), params=[station, id, base_codec::json_int(chunk)]) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(rs) => rs
-        }
-      }
-      let mut shown = 0
-      let mut weight = 0
-      let mut expected = match before { Some(n) => n - 1; None => if page.length() > 0 { sql::col_int(page[0], 0) } else { 0 } }
-      while page.length() > 0 {
-        let mut done = false
-        for r in page {
-          if sql::col_int(r, 0) != expected {
-            done = true
-            break
-          }
-          expected -= 1
-          let e = append(r)
-          if e.kind == "edit" { has_edits = true }
-          if e.shown() {
-            shown += 1
-            weight += entry_min_rows(e)
-            if weighted && (if before.is_some() { shown >= rows } else { first_shown_reached(rows, shown, weight) }) {
-              done = true
-              break
-            }
+      // The shell materializes the whole LIMIT. Only the native driver stops SQLite on the last row needed.
+      let single_stream = store.db.use_native
+      let first_limit = if single_stream && weighted && chunk > 0 { limit } else { chunk }
+      match before {
+        Some(n) if single_stream => {
+          let lo_chunk = n - chunk
+          let lo_wide = if n - first_limit < 1 { 1 } else { n - first_limit }
+          let lo = if lo_chunk < lo_wide { lo_chunk } else { lo_wide }
+          match store.db.query_each(SQL_WINDOW_AT_DESC, [station, id, sql::SqlParam::Int(lo), sql::SqlParam::Int(n - 1)], fn(r : sql::SqlRow) -> Bool { w.step_before_row(r) }) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => ()
           }
         }
-        if done || expected < 1 || page.length() < chunk || entries.length() >= limit || !weighted { break }
-        let next = if chunk < limit - entries.length() { chunk } else { limit - entries.length() }
-        let first = if expected < next { 1 } else { expected - next + 1 }
-        page = match store.db.all(sql_window_at(), params=[station, id, base_codec::json_int(first), base_codec::json_int(expected)]) {
+        Some(n) => match entry_rows(store.db, sql_window_at(), [station, id, sql::SqlParam::Int(n - chunk), sql::SqlParam::Int(n - 1)]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(rs) => reversed_page(rs)
+          sql::SqlResult::Ok(rs) => w.page(reversed_page(rs))
+        }
+        // (the latest rows stepped as SQLite hands them: the window whole or a hole met, it reads no row more)
+        None => match store.db.query_each(sql_window_end(), [station, id, sql::SqlParam::Int(first_limit)], fn(r : sql::SqlRow) -> Bool { w.step_row(r) }) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
         }
       }
-      return sql::SqlResult::Ok((reversed_page(entries), reversed_page(raw_entries), has_edits))
+      while !single_stream && !(w.fetched == 0 || w.done || w.expected < 1 || w.fetched < chunk || w.entries.length() >= limit || !weighted) {
+        let next = if chunk < limit - w.entries.length() { chunk } else { limit - w.entries.length() }
+        let first = if w.expected < next { 1 } else { w.expected - next + 1 }
+        match entry_rows(store.db, sql_window_at(), [station, id, sql::SqlParam::Int(first), sql::SqlParam::Int(w.expected)]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(rs) => w.page(reversed_page(rs))
+        }
+      }
+      return sql::SqlResult::Ok((reversed_page(w.entries), reversed_page(w.raw)))
     }
   }
-  sql::SqlResult::Ok((entries, raw_entries, has_edits))
+  sql::SqlResult::Ok((w.entries, w.raw))
 }
 
-// Only an explicit text on an edit of a message in this batch can replace its words.
-// A card without text leaves the preceding text in place (views/chat_messages.pion).
-fn plain_agent_text(e : Entry, raw : base_codec::Json) -> Bool {
-  e.author_kind == "agent" && e.author != "" && !e.letter && e.notice.is_none() &&
-  base_codec::json_get(raw, "noticeCode").is_none() && base_codec::json_get(raw, "text") is Some(base_codec::Json::Str(_))
+pub let SQL_WINDOW_AT_DESC : String = "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n DESC"
+/// The last edit in `(?5, ?6]` of an entry numbered `?3..?4`, searched by `entry_edit`: only those entries' edits looked at.
+pub let SQL_WINDOW_EDIT_MAX : String = "SELECT COALESCE(MAX(n), 0) FROM entry INDEXED BY entry_edit WHERE station = ? AND thread = ? AND json_extract(json, '$.kind') = 'edit' AND json_extract(json, '$.target') BETWEEN ? AND ? AND n > ? AND n <= ?"
+
+/// The edits past entry `?5` of the entries numbered `?3..?4`, searched by `entry_edit`: only those entries' edits looked at.
+pub let SQL_EDITS_PAST : String = "SELECT n, json FROM entry INDEXED BY entry_edit WHERE station = ? AND thread = ? AND json_extract(json, '$.kind') = 'edit' AND json_extract(json, '$.target') BETWEEN ? AND ? AND n > ?"
+
+/// Shown messages, and their rows, a window opened at a place keeps above it once what follows fills the screen.
+let AT_ABOVE_SHOWN : Int = 3
+let AT_ABOVE_ROWS : Int = 6
+
+/// A window opened at `n` by its weight (`chat_window_at_weighted`), ascending: the last entry read from `n` on, whether
+/// that read filled the screen or met a hole with an entry held past it, and whether the read above `n` met a hole.
+pub struct WeightedAtWindow {
+  pub entries : Array[Entry]
+  pub raw : Array[(Int, base_codec::Json)]
+  pub fwd_last : Int
+  pub fwd_complete : Bool
+  pub fwd_gap : Bool
+  pub back_gap : Bool
 }
 
-/// Map each superseded row to the edit replacing it. The message's slot always points
-/// at its latest text edit, so a further edit also retires the intermediate draft.
-/// Use row positions, not text: another message can still need the same words.
-fn replaced_chat_rows(entries : Array[Entry], raw : Array[(Int, base_codec::Json)]) -> Map[Int, Int] {
-  let replaced : Map[Int, Int] = Map::new()
-  let first = entries[0].n
-  for i in 0..<entries.length() {
-    let edit = entries[i]
-    if edit.kind != "edit" || !plain_agent_text(edit, raw[i].1) { continue }
-    let target = match base_codec::json_get(raw[i].1, "target") {
-      Some(base_codec::Json::Num(n, _)) if n >= 1.0 && n < edit.n.to_double() && n == n.floor() => n.to_int()
-      _ => continue
+/// One direction of `chat_window_at_weighted` (`step` 1 from `n` on, -1 above it, where one ended short is a hole).
+struct AtWalk {
+  w : WindowWalk
+  step : Int
+  before : (Int, Int)
+  mut gap : Bool
+  mut whole : Bool
+}
+
+fn AtWalk::row(self : AtWalk, r : sql::SqlRow) -> Bool {
+  let n = r.col_int(0)
+  if n != self.w.expected {
+    self.gap = true
+    return false
+  }
+  self.w.expected += self.step
+  let e = self.w.push(n, r.col_text(1))
+  // (read on past a whole screen for the edits of what it shows: taken, not counted)
+  if self.whole || !e.shown() { return true }
+  self.w.shown += 1
+  self.w.weight += entry_min_rows(e)
+  let (rows, shown, weight) = (self.w.rows, self.w.shown, self.w.weight)
+  self.whole = first_shown_reached(rows, shown, weight) || (self.step < 0 && shown >= AT_ABOVE_SHOWN && weight >= AT_ABOVE_ROWS &&
+    first_shown_reached(rows, self.before.0 + shown, self.before.1 + weight))
+  !self.whole
+}
+
+fn at_walk(store : MdStore, thread : Int, lo : Int, hi : Int, step : Int, rows : Int, before : (Int, Int)) -> sql::SqlResult[AtWalk] {
+  let w = WindowWalk::{ entries: [], raw: [], expected: if step > 0 { lo } else { hi }, fetched: 0, shown: 0, weight: 0, done: false, rows, weighted: true, older: false }
+  let a = AtWalk::{ w, step, before, gap: false, whole: false }
+  let params = [sql::SqlParam::Text(store.station), sql::SqlParam::Int(thread), sql::SqlParam::Int(lo), sql::SqlParam::Int(hi)]
+  if lo <= hi && store.db.query_each(if step > 0 { sql_window_at() } else { SQL_WINDOW_AT_DESC }, params, fn(r : sql::SqlRow) -> Bool { a.row(r) }) is sql::SqlResult::Err(e) {
+    return sql::SqlResult::Err(e)
+  }
+  if step < 0 && !a.whole && !a.gap && a.w.expected >= lo { a.gap = true }
+  sql::SqlResult::Ok(a)
+}
+
+/// A weighted window (`chat.window`) at `n`: from `n` to `to` till `rows` are shown or a hole, then above `n` to `from` till
+/// both fill the screen with `AT_ABOVE_SHOWN` messages of `AT_ABOVE_ROWS` rows above `n`, or those alone fill it; each
+/// read stopped at its last row (`Sql::query_each`), no tree read. `raw` is empty where `n` is not held.
+pub fn chat_window_at_weighted(store : MdStore, thread : Int, n : Int, rows : Int, from : Int, to : Int) -> sql::SqlResult[WeightedAtWindow] {
+  let fwd = match at_walk(store, thread, n, to, 1, rows, (0, 0)) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(a) => a
+  }
+  let back = match at_walk(store, thread, from, if fwd.w.entries.length() == 0 { from - 1 } else { n - 1 }, -1, rows, (fwd.w.shown, fwd.w.weight)) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(a) => a
+  }
+  // (a screen whole before `to`: read on to the last edit of the window's entries there, and of what that brings, as
+  // the window read whole would fold them; never where `entry_edit` is not made yet, read as before then)
+  let mut lo = from
+  while fwd.whole && fwd.w.expected <= to {
+    if store.db.indexes_later.contains("entry_edit") { return sql::SqlResult::Ok(WeightedAtWindow::{ entries: [], raw: [], fwd_last: n - 1, fwd_complete: false, fwd_gap: false, back_gap: false }) }
+    let (station, id, hi) = (sql::SqlParam::Text(store.station), sql::SqlParam::Int(thread), fwd.w.expected - 1)
+    let top = match row_typed(store.db, SQL_WINDOW_EDIT_MAX, [station, id, sql::SqlParam::Int(lo), sql::SqlParam::Int(hi), sql::SqlParam::Int(hi), sql::SqlParam::Int(to)], fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(t) => t.unwrap_or(0)
     }
-    // A window read about an entry can have gaps. Only accept a proven local match.
-    let pos = target - first
-    if pos < 0 || pos >= i { continue }
-    let msg = entries[pos]
-    if msg.n != target || msg.kind != "message" || msg.author != edit.author || !plain_agent_text(msg, raw[pos].1) { continue }
-    match replaced.get(pos) {
-      Some(previous) => replaced.set(previous, i)
+    if top <= hi { break }
+    if store.db.query_each(sql_window_at(), [station, id, sql::SqlParam::Int(hi + 1), sql::SqlParam::Int(top)], fn(r : sql::SqlRow) -> Bool { fwd.row(r) }) is sql::SqlResult::Err(e) {
+      return sql::SqlResult::Err(e)
+    }
+    if fwd.gap { fwd.whole = false }
+    lo = hi + 1
+  }
+  let entries = reversed_page(back.w.entries)
+  let raw = reversed_page(back.w.raw)
+  for e in fwd.w.entries { entries.push(e) }
+  for r in fwd.w.raw { raw.push(r) }
+  sql::SqlResult::Ok(WeightedAtWindow::{ entries, raw, fwd_last: fwd.w.expected - 1, fwd_complete: fwd.whole, fwd_gap: fwd.gap, back_gap: back.gap })
+}
+
+// Match the target conversion in the chat view, including its fallback for numeric JSON.
+fn chat_target(row : base_codec::Json) -> Option[Int] {
+  guard base_codec::json_get(row, "target") is Some(base_codec::Json::Num(n, repr)) else { return None }
+  Some(base_codec::parse_int64_str(repr).unwrap_or(n.to_int64()).to_int())
+}
+
+fn is_system_author(author_kind : String) -> Bool {
+  author_kind == "system" || author_kind == "station" || author_kind == "ember" || author_kind == "stillfail"
+}
+
+/// A message's words once its edits in the page are taken in order, and whether a code says them, as the chat view
+/// merges them (`views` `merge_edits`): a card leaves the words standing where the edit says the same or nothing, and
+/// an edit changing the words brings its own code, or none.
+fn edited_words(text : String, coded : Bool, steps : Array[base_codec::Json]) -> (String, Bool) {
+  let mut words = text
+  let mut code = coded
+  for e in steps {
+    let said = match base_codec::json_get(e, "text") {
+      Some(base_codec::Json::Str(s)) => Some(s)
+      _ => None
+    }
+    if base_codec::json_get(e, "card") is Some(base_codec::Json::Obj(_)) && said.unwrap_or("") == words { continue }
+    match said {
+      Some(next) => if next != words {
+        code = base_codec::json_get(e, "noticeCode") is Some(base_codec::Json::Obj(_))
+        words = next
+      }
       None => ()
     }
-    replaced.set(pos, i)
   }
-  replaced
+  (words, code)
+}
+
+/// The words of the page's Markdown the chat view draws (`views` `project_chat`): each message shown (not a letter, not
+/// deleted in the page) as its edits in the page leave it, an agent's where it says something, still.fail's where no
+/// code says it (its pill's words read of its text). Nothing else of the page is drawn as Markdown: letters, tool rows,
+/// deletes, a person's words, the drafts an edit replaced, an edit whose message is not in the page.
+fn drawn_chat_words(entries : Array[Entry], raw : Array[(Int, base_codec::Json)]) -> Array[String] {
+  let deleted : Map[Int, Bool] = Map::new()
+  let edits : Map[Int, Array[base_codec::Json]] = Map::new()
+  for i in 0..<entries.length() {
+    let e = entries[i]
+    if e.kind == "delete" {
+      match chat_target(raw[i].1) { Some(t) => deleted.set(t, true); None => () }
+    } else if e.kind == "edit" {
+      match chat_target(raw[i].1) {
+        Some(t) if t < e.n => match edits.get(t) {
+          Some(steps) => steps.push(raw[i].1)
+          None => edits.set(t, [raw[i].1])
+        }
+        _ => ()
+      }
+    }
+  }
+  let out : Array[String] = []
+  for i in 0..<entries.length() {
+    let e = entries[i]
+    if !e.shown() || deleted.contains(e.n) { continue }
+    let agent = e.author_kind == "agent"
+    if !agent && !is_system_author(e.author_kind) { continue }
+    let coded = base_codec::json_get(raw[i].1, "noticeCode") is Some(base_codec::Json::Obj(_))
+    let (words, coded) = match edits.get(e.n) {
+      Some(steps) => edited_words(e.text, coded, steps)
+      None => (e.text, coded)
+    }
+    if words.length() == 0 || (!agent && coded) { continue }
+    out.push(words)
+  }
+  out
 }
 
 /// The keys of the page's Markdown, their rows read in one statement: of those not read this run alone, or with `every`
 /// of them all, each answered by its key's row (`open_chat`'s `trees`, whatever this run read before).
-fn preload_chat_markdown(
+pub fn preload_chat_markdown(
   store : MdStore,
   entries : Array[Entry],
   raw : Array[(Int, base_codec::Json)],
-  has_edits : Bool,
   every : Bool = false,
 ) -> Array[String] {
-  let replaced = if has_edits && !every { Some(replaced_chat_rows(entries, raw)) } else { None }
+  let words : Array[String] = []
+  if every {
+    for e in entries { match e.md_words() { Some(text) => words.push(text); None => () } }
+  } else {
+    for text in drawn_chat_words(entries, raw) { words.push(text) }
+  }
+  let older = every || store.on_stale.is_some()
   let keyed : Map[String, String] = Map::new()
   let keys : Array[String] = []
   // (none of those read this run: they are taken by their words, no key made nor row read, `views.ts` `markdownHere`)
   let trees = store.trees()
-  for i in 0..<entries.length() {
-    if replaced is Some(skip) && skip.contains(i) { continue }
-    match entries[i].md_words() {
-      Some(text) => {
-        if keyed.get(text).is_none() {
-          let here = trees.has(text)
-          if every || !here {
-            let k = md_key(text)
-            keyed.set(text, k)
-            keys.push(k)
-          }
-        }
-      }
-      None => ()
-    }
+  for text in words {
+    if !every && (trees.has(text) || store.key_preloaded(text, older)) { continue }
+    if keyed.contains(text) { continue }
+    let k = store.take_key_for(text)
+    keyed.set(text, k)
+    store.remember_key(text, k)
+    keys.push(k)
   }
-  store.preload(keys)
+  if keys.length() > 0 { store.preload(keys, older=older) }
   keys
+}
+
+/// The edits held past the end of `raw` (a page's entries, unbroken) of what it shows, those of one entry ascending (as
+/// `entry_edit` keeps them), the Markdown of the words they leave read with them. `None` where `entry_edit` is not made
+/// yet: not looked for (a search without it reads the thread's log), so nothing a caller may keep.
+pub fn chat_edits_past(store : MdStore, thread : Int, raw : Array[(Int, base_codec::Json)]) -> sql::SqlResult[Option[Array[(Int, base_codec::Json)]]] {
+  let edits : Array[(Int, base_codec::Json)] = []
+  if raw.length() == 0 { return sql::SqlResult::Ok(Some(edits)) }
+  if store.db.indexes_later.contains("entry_edit") { return sql::SqlResult::Ok(None) }
+  let (first, last) = (sql::SqlParam::Int(raw[0].0), sql::SqlParam::Int(raw[raw.length() - 1].0))
+  match store.db.query_each(SQL_EDITS_PAST, [sql::SqlParam::Text(store.station), sql::SqlParam::Int(thread), first, last, last], fn(r : sql::SqlRow) -> Bool {
+    if base_codec::json_parse(r.col_text(1)) is base_codec::JsonParseResult::Ok(j) { edits.push((r.col_int(0), j)) }
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  if edits.length() == 0 { return sql::SqlResult::Ok(Some(edits)) }
+  let edited : Map[Int, Bool] = Map::new()
+  for e in edits { if chat_target(e.1) is Some(t) { edited.set(t, true) } }
+  // (each with its edits in the page too, as the view merges them)
+  let of_them : Array[(Int, base_codec::Json)] = []
+  for e in raw { if edited.contains(e.0) || (chat_target(e.1) is Some(t) && edited.contains(t)) { of_them.push(e) } }
+  for e in edits { of_them.push(e) }
+  let entries : Array[Entry] = []
+  for e in of_them { entries.push(Entry::of_json(e.0, e.1)) }
+  let _ = preload_chat_markdown(store, entries, of_them)
+  sql::SqlResult::Ok(Some(edits))
 }
 
 /// Entries read at once by `chat_entry_range`: a window held unbroken past it is read a chunk more at a time, never what
 /// is held past a gap (a chat of `1..38` and `5001..10000` reads 38 entries, not 5000 more).
 let ENTRY_RANGE_CHUNK : Int = 512
 
+/// What `chat_entry_range` has read: the entries from its first on, unbroken, and whether a row past a gap was met.
+struct RangeWalk {
+  first : Int
+  raw : Array[(Int, base_codec::Json)]
+  entries : Array[Entry]
+  mut past_gap : Bool
+}
+
+/// A row as SQLite hands it: taken where it follows the last, else the gap noted and the read stopped, its text unread.
+fn RangeWalk::step(self : RangeWalk, r : sql::SqlRow) -> Bool {
+  let n = r.col_int(0)
+  if n != self.first + self.raw.length() {
+    self.past_gap = true
+    return false
+  }
+  let item = match base_codec::json_parse(r.col_text(1)) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => base_codec::json_null()
+  }
+  self.raw.push((n, item))
+  self.entries.push(Entry::of_json(n, item))
+  true
+}
+
 /// Read the consecutive entries from an explicit boundary. A missing entry ends the page.
 /// The flag says that an entry is held past the gap, up to `last`.
-pub fn chat_entry_range(store : MdStore, thread : Int, first : Int, last : Int) -> sql::SqlResult[(Array[(Int, base_codec::Json)], Bool)] {
-  let raw : Array[(Int, base_codec::Json)] = []
-  let entries : Array[Entry] = []
-  let mut has_edits = false
+pub fn chat_entry_range(store : MdStore, thread : Int, first : Int, last : Int, known_max : Option[Int] = None) -> sql::SqlResult[(Array[(Int, base_codec::Json)], Bool)] {
+  let w = RangeWalk::{ first, raw: [], entries: [], past_gap: false }
+  let raw = w.raw
   let mut lo = first
   let mut gap = false
   while lo <= last {
     let hi = if last - lo >= ENTRY_RANGE_CHUNK { lo + ENTRY_RANGE_CHUNK - 1 } else { last }
-    let rs = match store.db.all(sql_window_at(), params=[base_codec::json_str(store.station), base_codec::json_int(thread), base_codec::json_int(lo), base_codec::json_int(hi)]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rs) => rs
-    }
     let before = raw.length()
-    for r in rs {
-      let n = sql::col_int(r, 0)
-      if n != first + raw.length() { break }
-      let item = match base_codec::json_parse(sql::col_text(r, 1)) {
-        base_codec::JsonParseResult::Ok(j) => j
-        _ => base_codec::json_null()
-      }
-      raw.push((n, item))
-      let e = Entry::of_json(n, item)
-      if e.kind == "edit" { has_edits = true }
-      entries.push(e)
+    match store.db.query_each(sql_window_at(), [sql::SqlParam::Text(store.station), sql::SqlParam::Int(thread), sql::SqlParam::Int(lo), sql::SqlParam::Int(hi)], fn(r : sql::SqlRow) -> Bool { w.step(r) }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
     }
-    if raw.length() - before < rs.length() {
+    if w.past_gap {
       // (a later one of this chunk past the gap)
       gap = true
       break
@@ -232,13 +470,17 @@ pub fn chat_entry_range(store : MdStore, thread : Int, first : Int, last : Int) 
       // a window to the chat's end, by the highest held, the key's last)
       if hi < last {
         if last == 2147483647 {
-          match log_max_n(store.db, "entry", store.station, thread) {
-            sql::SqlResult::Ok(top) => gap = top > hi
-            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          if known_max is Some(top) {
+            gap = top > hi
+          } else {
+            match log_max_n(store.db, "entry", store.station, thread) {
+              sql::SqlResult::Ok(top) => gap = top > hi
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            }
           }
         } else {
-          match store.db.all(sql_entry_between_any(), params=[base_codec::json_str(store.station), base_codec::json_int(thread), base_codec::json_int(hi), base_codec::json_int(last)]) {
-            sql::SqlResult::Ok(rows) => gap = rows.length() > 0
+          match row_typed(store.db, sql_entry_between_any(), [sql::SqlParam::Text(store.station), sql::SqlParam::Int(thread), sql::SqlParam::Int(hi), sql::SqlParam::Int(last)], fn(_ : sql::SqlRow) -> Bool { true }) {
+            sql::SqlResult::Ok(found) => gap = found.is_some()
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           }
         }
@@ -250,17 +492,25 @@ pub fn chat_entry_range(store : MdStore, thread : Int, first : Int, last : Int) 
     }
     lo = hi + 1
   }
-  let _ = preload_chat_markdown(store, entries, raw, has_edits)
+  let _ = preload_chat_markdown(store, w.entries, raw)
   sql::SqlResult::Ok((raw, gap))
 }
 
-pub fn older_chat_entries(store : MdStore, thread : Int, before : Int, rows : Option[Int]) -> sql::SqlResult[(Array[(Int, base_codec::Json)], Bool)] {
+pub fn older_chat_entries(
+  store : MdStore,
+  thread : Int,
+  before : Int,
+  rows : Option[Int],
+  preload_md~ : Bool = true,
+) -> sql::SqlResult[(Array[(Int, base_codec::Json)], Bool)] {
   let size = rows.unwrap_or(50)
   let limit = if rows.is_some() { 150 } else { 50 }
   match chat_window(store, thread, size, None, before=Some(before), limit=limit, weighted=rows.is_some()) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok((entries, raw, has_edits)) => {
-      let _ = preload_chat_markdown(store, entries, raw, has_edits)
+    sql::SqlResult::Ok((entries, raw)) => {
+      if preload_md {
+        let _ = preload_chat_markdown(store, entries, raw)
+      }
       let mut shown = 0
       for e in entries { if e.shown() { shown += 1 } }
       sql::SqlResult::Ok((raw, raw.length() == before - 1 || raw.length() >= limit || (rows.is_some() && shown >= size)))
@@ -275,12 +525,13 @@ pub fn read_chat_entries(
   rows : Int = 30,
   at : Option[Int] = None,
   weighted : Bool = true,
+  opened : Bool = true,
 ) -> sql::SqlResult[Array[(Int, base_codec::Json)]] {
   match chat_window(store, thread, rows, at, limit=if rows > 150 { rows } else { 150 }, weighted=weighted) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok((entries, raw, has_edits)) => {
-      let _ = preload_chat_markdown(store, entries, raw, has_edits)
-      store.note_opened("entry", thread.to_string(), now)
+    sql::SqlResult::Ok((entries, raw)) => {
+      let _ = preload_chat_markdown(store, entries, raw)
+      if opened { store.note_opened("entry", thread.to_string(), now) }
       sql::SqlResult::Ok(raw)
     }
   }
@@ -295,11 +546,11 @@ pub fn open_chat(
   rows : Int = 30,
   at : Option[Int] = None,
 ) -> sql::SqlResult[ChatOpenView] {
-  let (entries, raw_entries, has_edits) = match chat_window(store, thread, rows, at) {
+  let (entries, raw_entries) = match chat_window(store, thread, rows, at) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(v) => v
   }
-  let keys = preload_chat_markdown(store, entries, raw_entries, has_edits, every=true)
+  let keys = preload_chat_markdown(store, entries, raw_entries, every=true)
   let trees : Map[String, String] = Map::new()
   let tree_keys : Array[String] = []
   let unread : Array[String] = []

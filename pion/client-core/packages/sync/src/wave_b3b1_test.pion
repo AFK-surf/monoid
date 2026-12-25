@@ -130,13 +130,13 @@ test "b3b1: a station's models made once while its overview, workspace, joining 
   let moved = core.choose_models_of(addr, fewer, CH_WS, Some(false))
   b3_must(base_codec::json_stringify(base_codec::json_arr(moved)) == base_codec::json_stringify(base_codec::json_arr(present::station_models(present::serving_in(fewer, CH_WS, false), 1000000L, core.lang))), "made again of the overview moved")
   b3_must(moved.length() != first.length(), "not the list kept")
-  // another workspace, joining or none: each its own
+  // another workspace or unserved joining keeps its own entry; all-serving Some(false) shares None ("-")
   let _ = core.choose_models_of(addr, raw, "other", Some(false))
   let _ = core.choose_models_of(addr, raw, CH_WS, Some(true))
   let _ = core.choose_models_of(addr, raw, CH_WS, None)
-  b3_must(core.choose.models_made.length() == 4, "one a station, workspace and joining: " + core.choose.models_made.length().to_string())
+  b3_must(core.choose.models_made.length() == 3, "one a station, workspace and distinct serving filter: " + core.choose.models_made.length().to_string())
   // the next minute: made again
-  let k = addr + "\u{1}" + CH_WS + "\u{1}0"
+  let k = addr + "\u{1}" + CH_WS + "\u{1}-"
   let m0 = match core.choose.models_made.get(k) { Some(m) => m.minute; None => -1L }
   core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1000000L + 60000L })
   let _ = core.choose_models_of(addr, raw, CH_WS, Some(false))

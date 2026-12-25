@@ -8,18 +8,16 @@ import "sql_db"
 import "station_jobs"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn conv_db() -> sql_db::Db {
-  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
-  debug_assert(read_indexes(db).is_ok(), "read_indexes")
-  db
+  mb_c_db()
 }
 
 fn conv_read(db : sql_db::Db, op : String, args : Array[(String, base_codec::Json)], now : Int64 = 10000L) -> base_codec::Json {
-  let dir = "/tmp/sf-conv-read-" + station_sys::random_hex(4).unwrap_or("1")
+  let dir = station_sys::tmpdir() + "/sf-conv-read-" + station_sys::random_hex(4).unwrap_or("1")
   let _ = station_sys::mkdir_p(dir)
-  let _ = station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[]}".to_bytes())
+  let _ = station_sys::write_file_mode(dir + "/config.json", "{\"connects\":[]}".to_bytes(), 420, false)
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   let fields = args
   base_codec::json_obj_set(fields, "now", base_codec::json_int64(now))
@@ -267,7 +265,8 @@ test "parity(conversation-chat): active_conversation_members excludes left membe
   db.close()
 }
 
-test "parity(conversation-list-marks): merged unchatted row, summary conv field, legacy pin folding, and archived single row" {
+test "parity(conversation-list-marks): merged unchatted row, summary conv field, legacy pin folding, and archived single row" (w : World) {
+  host_shim::set_world(w)
   let db = conv_db()
   debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(1,'slack:T1','C1','100.1','Team thread',1000)", []).is_ok(), "t1")
   mk_sess(db, "bot1:C1:100.1", "bot1", 1000L, last_active=1000L)
@@ -324,7 +323,8 @@ test "parity(conversation-list-marks): merged unchatted row, summary conv field,
   db.close()
 }
 
-test "parity(conversation-review-fixes): dangling home fallback, stable agents order, archived pagination dedup, scoped chatMarks folding, and threads_at O(1) plan" {
+test "parity(conversation-review-fixes): dangling home fallback, stable agents order, archived pagination dedup, scoped chatMarks folding, and threads_at O(1) plan" (w : World) {
+  host_shim::set_world(w)
   let db = conv_db()
   // #5: Dangling threads.home -> falls back to survivor.
   mk_sess(db, "survivor", "ember", 100L, sc="all", last_active=500L)
@@ -456,7 +456,8 @@ test "parity(conversation-handover): chat_page preserves conv; tolerant import d
   dst.close()
 }
 
-test "parity(conversation-extra): two-agent decider attribution (card assignee vs thread person) and cc thread deduplication" {
+test "parity(conversation-extra): two-agent decider attribution (card assignee vs thread person) and cc thread deduplication" (w : World) {
+  host_shim::set_world(w)
   let db = conv_db()
   debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(1,'slack:T1','C1','10.1','Shared',100),(2,'chat','CHAT','cl:C1:10.1','Shared',100),(3,'slack:T1','C2','10.9','Other',100)", []).is_ok(), "threads")
   mk_sess(db, "cl:C1:10.1", "cl", 100L)

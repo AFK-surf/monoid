@@ -1,0 +1,124 @@
+import "base_codec"
+import "host_shim"
+import "host_upkeep"
+import "station_sys"
+
+// A borrowed Copilot account's model requests go out as its chats' programs do: through the proxy the station's owners
+// set for its agents (config.json's `agentEnv`), its own over that. A fake proxy, and an upstream no name server knows.
+test "copilot-door: a borrowed account's requests go through its own proxy, else agentEnv's" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-copilot-proxy-" + station_sys::random_hex(6).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(root), "root")
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen")
+  let port = tcp_local_port(w, lfd).to_string()
+  let asked : Channel[String] = Channel::new(8)
+  scope(w, fn(s) {
+    spawn(s, fn(w2 : World) -> Unit {
+      // (until a connection says nothing: the test's own, once it asked all)
+      while true {
+        let cfd = tcp_accept(w2, lfd)
+        if cfd < 0 { return }
+        let head = tcp_read(w2, cfd, 4096)
+        if head == "" { let _ = tcp_close(w2, cfd); return }
+        let _ = asked.send(head.split("\r\n")[0])
+        let _ = tcp_write(w2, cfd, "HTTP/1.1 418 Seen\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        let _ = tcp_close(w2, cfd)
+      }
+    })
+    for own in [false, true] {
+      let here = "{\"HTTPS_PROXY\":\"http://127.0.0.1:" + port + "\"}"
+      let closed = "{\"HTTPS_PROXY\":\"http://127.0.0.1:1\"}"
+      let cfg = "{\"agentEnv\":" + (if own { closed } else { here }) + ",\"profiles\":[{\"id\":\"p\",\"runtime\":\"copilot\",\"env\":" + (if own { here } else { "{}" }) + "}]}"
+      debug_assert(station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes()), "config.json")
+      let lease = host_upkeep::CopilotLease::{ api: "https://copilot.invalid", token: "lent", expires_at: 9999999999999L }
+      let parsed = CopilotDoorRoute::{ key: "k", profile: "p", rest: "/models" }
+      let said = send_copilot_once(w, root, -1, -1, "GET", parsed, [], lease, Bytes::new(0), 0)
+      debug_assert(said == -1, "not reached: " + said.to_string())
+    }
+    let _ = tcp_close(w, tcp_connect(w, "127.0.0.1", tcp_local_port(w, lfd)))
+  })
+  let _ = tcp_close(w, lfd)
+  asked.close()
+  let lines : Array[String] = []
+  while true { match asked.recv() { Some(l) => lines.push(l); None => break } }
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+  debug_assert(lines.length() == 2, "asked twice: " + lines.join("; "))
+  for l in lines { debug_assert(l.starts_with("CONNECT copilot.invalid:443 "), l) }
+}
+
+// An account a pool bound to a way out has its model requests go out by it, over the station's proxy; one whose way out
+// cannot be taken sends nothing, and the agent is told why. (The proxy a bound address is dialed by is the hub's: a made
+// one here.)
+test "copilot-door: a bound account's requests go out by its pool's way out, or not at all" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-copilot-egress-" + station_sys::random_hex(6).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(root + "/share"), "root")
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", "{\"agentEnv\":{\"HTTPS_PROXY\":\"http://127.0.0.1:1\"},\"profiles\":[{\"id\":\"p\",\"runtime\":\"copilot\"}]}".to_bytes()), "config.json")
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen")
+  let port = tcp_local_port(w, lfd).to_string()
+  let asked : Channel[String] = Channel::new(8)
+  let hub : Channel[host_upkeep::PoolEgressTcpHubCmd] = Channel::new(8)
+  host_upkeep::pool_egress_register_tcp_hub(hub)
+  let lease = host_upkeep::CopilotLease::{ api: "https://copilot.invalid", token: "lent", expires_at: 9999999999999L }
+  let parsed = CopilotDoorRoute::{ key: "k", profile: "p", rest: "/models" }
+  let said : Array[(String, Int, String)] = []
+  scope(w, fn(s) {
+    spawn(s, fn(w2 : World) -> Unit {
+      // (until a connection says nothing: the test's own, once it asked all)
+      while true {
+        let cfd = tcp_accept(w2, lfd)
+        if cfd < 0 { return }
+        let head = tcp_read(w2, cfd, 4096)
+        if head == "" { let _ = tcp_close(w2, cfd); return }
+        let _ = asked.send(head.split("\r\n")[0])
+        let _ = tcp_write(w2, cfd, "HTTP/1.1 418 Seen\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        let _ = tcp_close(w2, cfd)
+      }
+    })
+    spawn(s, fn() -> Unit {
+      while true {
+        match hub.recv() {
+          Some(host_upkeep::PoolEgressTcpHubCmd::EnsureBind(ip, _, reply)) => { let _ = reply.send(if ip == "192.0.2.7" { Ok("http://u:p@127.0.0.1:" + port) } else { Err("another address") }) }
+          Some(_) => ()
+          None => return
+        }
+      }
+    })
+    for c in [
+      ("proxy", "{\"p\":{\"proxy_url\":\"http://u:p@127.0.0.1:" + port + "\"}}"),
+      ("bind", "{\"p\":{\"source_ip\":\"192.0.2.7\"}}"),
+      ("cgroup", "{\"p\":{\"cgroup_path\":\"/sys/fs/cgroup/pool/p\"}}"),
+      ("refused", "{}"),
+    ] {
+      debug_assert(station_sys::write_file_atomic(root + "/share/pool.json", ("{\"revision\":1,\"role\":\"pool\",\"egress_strict\":true,\"account_egress\":" + c.1 + "}").to_bytes()), "pool.json")
+      // (what the agent is answered, read at the other end of a connection of this test's own)
+      let door = tcp_listen(w, "127.0.0.1", 0)
+      let agent = tcp_connect(w, "127.0.0.1", tcp_local_port(w, door))
+      let fd = tcp_accept(w, door)
+      let rc = send_copilot_once(w, root, fd, -1, "GET", parsed, [], lease, Bytes::new(0), 0)
+      let _ = tcp_close(w, fd)
+      said.push((c.0, rc, tcp_read(w, agent, 4096)))
+      let _ = tcp_close(w, agent)
+      let _ = tcp_close(w, door)
+    }
+    let _ = tcp_close(w, tcp_connect(w, "127.0.0.1", tcp_local_port(w, lfd)))
+    host_upkeep::pool_egress_clear_tcp_hub()
+    hub.close()
+  })
+  let _ = tcp_close(w, lfd)
+  asked.close()
+  let lines : Array[String] = []
+  while true { match asked.recv() { Some(l) => lines.push(l); None => break } }
+  let cgroup_words = host_upkeep::words_at(root).tr("station.egress.cgroupOnly", [])
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+  debug_assert(lines.length() == 2, "only the two with a way out asked: " + lines.join("; "))
+  for l in lines { debug_assert(l.starts_with("CONNECT copilot.invalid:443 "), l) }
+  for x in said {
+    if x.0 == "proxy" || x.0 == "bind" { debug_assert(x.1 == -1, x.0 + " went out: " + x.1.to_string()); continue }
+    debug_assert(x.1 == 0 && x.2.starts_with("HTTP/1.1 502 ") && x.2.contains(if x.0 == "cgroup" { cgroup_words } else { "egress_strict" }), x.0 + " is told why: " + x.2)
+  }
+}

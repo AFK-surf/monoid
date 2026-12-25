@@ -18,7 +18,8 @@ import "ui"
 ///|
 test "stage-b: async press_wait and shell_answer from child window route back to child and drop after close" {
   let calls : Array[Made] = []
-  let (t, _src) = cw_desk(calls, 60.0)
+  let (t, src) = cw_desk(calls, 60.0)
+  enable_notice_window(src)
   tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
   t.run_for(ui::move_most_ms)
   let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
@@ -105,7 +106,8 @@ test "stage-b: non-chat standalone windows (Terminal and WebPage) receive indepe
 test "stage-b: composer morph 0->1 and 1->0 has zero apart overlaps in standalone 440x640 and main 1280x800 windows" {
   // 1. Standalone 440x640 chat window (wid=1)
   let calls : Array[Made] = []
-  let (t, _src) = cw_desk(calls, 60.0)
+  let (t, src) = cw_desk(calls, 60.0)
+  enable_notice_window(src)
   t.set_window_beside_size(1, 440.0, 640.0)
   tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
   t.run_for(ui::move_most_ms)
@@ -152,5 +154,78 @@ test "stage-b: composer morph 0->1 and 1->0 has zero apart overlaps in standalon
     if !apart.is_empty() {
       panic("main 1280x800 collapse frame \{f} apart faults: \{apart.join(" | ")}")
     }
+  }
+}
+
+///|
+/// How wide the ground under the words an input method composes is drawn in window `wid`'s terminal (0: none shown).
+fn window_composed_w(t : ui::Tester, wid : Int) -> Double {
+  let near = fn(a : Double, b : Int) { (a - b.to_double() / 255.0).abs() < 0.002 }
+  let out = signals::ref_new(0.0)
+  t.in_window(wid, fn() {
+    for d in t.drawn_instances() {
+      if d[5] == 0.0 && near(d[8], 0x25) && near(d[9], 0x28) && near(d[10], 0x30) && near(d[11], 0xF8) { out.v = d[2] }
+    }
+  })
+  out.v
+}
+
+///|
+// (what is drawn alone: a terminal reads the words composed each time it is drawn, so this says nothing of what follows
+// them by a subscription. The station's answer come after the window's first build, or during it)
+test "a terminal in a window of its own draws the words an input method composes right: shown, as wide as they are, gone" {
+  for at_once in [false, true] {
+    new_run()
+    let base = sffixture::fixture("home")
+    let told : Array[(codec::Json, Option[Bytes]) -> Unit] = []
+    let live = codec::Json::Object(collections::ordered_map_from_array([
+      ("terminal", codec::Json::String("t-1")),
+      ("state", codec::Json::Object(collections::ordered_map_from_array([
+        ("phase", codec::Json::String("live")),
+        ("cols", codec::Json::Number(80.0, Option::None)),
+        ("rows", codec::Json::Number(24.0, Option::None)),
+        ("may", codec::Json::True),
+        ("types", codec::Json::True),
+      ]))),
+    ]))
+    let src = sfbase::Source::{
+      ..base,
+      stream: fn(name, params, bytes, value, done) {
+        if name == "terminal.view" {
+          told.push(value)
+          if at_once { value(live, Option::None) }
+          9000 + told.length()
+        } else {
+          (base.stream)(name, params, bytes, value, done)
+        }
+      },
+    }
+    let t = wsw_tester(src, 60.0)
+    if !sfbase::open_window(sfbase::Page::Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "t-1", watch: false, cwd: "" })) { panic("at once \{at_once}: no window for the terminal") }
+    t.run_for(ui::move_most_ms)
+    if t.windows_beside().length() != 1 || told.length() != 1 { panic("at once \{at_once}: \{t.windows_beside().length()} windows, \{told.length()} streams") }
+    let wid = t.windows_beside()[0].0
+    if !at_once { t.in_window(wid, fn() { told[0](live, Option::None) }) }
+    t.set_window_state(wid, true, true)
+    t.run_for(ui::move_most_ms)
+    // (pressed first, round a known fault: the station's answer come during the window's first build, the terminal is not
+    // given the keyboard's focus, as ui::key_catcher_focus_set does nothing till the window's tree is in place)
+    if at_once { t.in_window(wid, fn() { t.tap(640.0, 400.0) }) }
+    let has = signals::ref_new("")
+    t.in_window(wid, fn() { if t.focused() is Some(n) { has.v = n.label } })
+    if has.v != sf::t("web-pages.terminal.title") { panic("at once \{at_once}: the keyboard's focus is not the terminal's but \"\{has.v}\"") }
+    if window_composed_w(t, wid) != 0.0 { panic("at once \{at_once}: words shown as composed before any are") }
+    t.in_window(wid, fn() { t.compose("n") })
+    let one = window_composed_w(t, wid)
+    if one <= 0.0 { panic("at once \{at_once}: the first word composed is not shown") }
+    t.in_window(wid, fn() { t.compose("nih") })
+    let three = window_composed_w(t, wid)
+    if (three - 3.0 * one).abs() > 0.5 { panic("at once \{at_once}: three letters composed are shown \{three} wide, one \{one}") }
+    // (let go of by the input method, and the frames the app then asks for drawn)
+    t.in_window(wid, fn() { t.text_told("", t.time()) })
+    t.run_as_host(100.0, skip_unasked=true)
+    if window_composed_w(t, wid) != 0.0 { panic("at once \{at_once}: the words composed stay once they are gone") }
+    t.close_window_beside(wid)
+    t.run_for(ui::move_most_ms)
   }
 }

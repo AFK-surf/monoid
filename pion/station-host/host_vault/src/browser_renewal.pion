@@ -3,30 +3,51 @@ import "sql_db"
 
 extern "C" fn sth_push_sys(id : Int64, bytes : Ptr, length : Int64) -> Unit
 
-pub fn VaultActor::take_browser_changes(self : VaultActor) -> Array[VaultTold] {
-  let changes = self.browser_changes.lock()
+// `db`: the connection the requests changed are read on (the sessions actor's own); none: one of its own, waiting
+// on nothing.
+pub fn VaultActor::take_browser_changes(self : VaultActor, db : Option[sql_db::Db] = None) -> Array[VaultTold] {
   let items : Array[VaultTold] = []
-  for key in changes.keys() {
-    let (name,data,to,key) = changes[key]
-    if let (Ok(data),Ok(to)) = (base_codec::json_parse(data),base_codec::json_parse(to)) {
-      items.push(VaultTold::{name,data,to,key})
+  self.browser_changes.with_lock(fn(changes) {
+    for key in changes.keys() {
+      let (name,data,to,key) = changes[key]
+      if let (Ok(data),Ok(to)) = (base_codec::json_parse(data),base_codec::json_parse(to)) {
+        items.push(VaultTold::{name,data,to,key})
+      }
     }
-  }
-  changes.clear()
-  self.browser_changes.unlock()
+    changes.clear()
+  })
+  self.take_request_changes(items, db)
   items
 }
 
-fn VaultActor::publish_browser_change(self : VaultActor, item : base_codec::Json) -> Unit {
-  let event = plain_written(item)
+// Workspace `ws`'s grants here changed where no route was asked (a one-use grant spent, a chat's reused from the
+// station's shared one, one run out): told with nothing in it, as keeper.ts `changed` tells `vault-grants-changed`,
+// once per workspace however often before it is said.
+pub fn VaultActor::grants_changed(self : VaultActor, ws : String) -> Unit {
+  let key = "vault-grants-changed\x00" + ws
+  let to = base_codec::json_stringify(base_codec::json_obj([("workspace", text(ws))]))
+  let wake = self.browser_changes.with_lock(fn(changes) {
+    let wake = changes.length() == 0
+    if changes.length() >= 256 && !changes.contains(key) {
+      let _ = changes.remove(changes.keys()[0])
+    }
+    changes.set(key, ("vault-grants-changed", "{}", to, key))
+    wake
+  })
+  if wake { sth_push_sys(1L, ptr_null(), 0L) }
+}
+
+fn VaultActor::publish_browser_change(self : VaultActor, db : sql_db::Db, item : base_codec::Json) -> Unit {
+  let event = plain_written(db, item)
   let key = field(item,"ws")+"\x00"+field(item,"owner")+"\x00"+event.key
-  let changes = self.browser_changes.lock()
-  let wake = changes.length() == 0
-  if changes.length() >= 256 && !changes.contains(key) {
-    let _ = changes.remove(changes.keys()[0])
-  }
-  changes.set(key,(event.name,base_codec::json_stringify(event.data),base_codec::json_stringify(event.to),event.key))
-  self.browser_changes.unlock()
+  let wake = self.browser_changes.with_lock(fn(changes) {
+    let wake = changes.length() == 0
+    if changes.length() >= 256 && !changes.contains(key) {
+      let _ = changes.remove(changes.keys()[0])
+    }
+    changes.set(key,(event.name,base_codec::json_stringify(event.data),base_codec::json_stringify(event.to),event.key))
+    wake
+  })
   if wake { sth_push_sys(1L,ptr_null(),0L) }
 }
 
@@ -43,7 +64,8 @@ pub fn VaultDoor::keep_browser_renewal(self : VaultDoor, w : World, use : Browse
   let now = clock_now_ms(w)/1000L
   if now < until || !self.active(w,use.caller,use.home,use.use,at=until-1L,grant_ws=use.grant_ws) { return }
   if use.use.locked {
-    if let Some(lock) = workspace_lock(w,self.data,self.station,use.caller.workspace) {
+    // (sealed to the lock its vault goes by: security mode's, else its members' own)
+    if let Locked(lock) = self.access(w,use.caller.workspace) {
       let _ = self.actor.keep_sealed_browser_renewal(use,until,state,lock,now*1000L)
     }
     return
@@ -65,7 +87,7 @@ fn VaultDoor::keep_plain_browser_renewal_on(self : VaultDoor, db : sql_db::Db, u
     let ws = if use.grant_ws != "" { use.grant_ws } else { use.caller.workspace }
     let row = grant_row(tx,ws,use.use.id,session)?
     let grant = base_codec::json_get(row,"grant").unwrap_or(base_codec::json_null())
-    if base_codec::json_stringify(grant) != use.use.version ||
+    if plain_version(grant) != use.use.version ||
     integer(row,"until").unwrap_or(integer(grant,"exp").unwrap_or(0L)) != until { return Ok(None) }
     let id = field(grant,"item")
     let found = tx.first("SELECT body FROM vault_plain WHERE ws=? AND id=?",[text(ws),text(id)])
@@ -96,5 +118,5 @@ fn VaultDoor::keep_plain_browser_renewal_on(self : VaultDoor, db : sql_db::Db, u
     }
     Ok(None)
   },storage)
-  if let Ok(Some(item)) = changed { self.actor.publish_browser_change(item) }
+  if let Ok(Some(item)) = changed { self.actor.publish_browser_change(db, item) }
 }

@@ -25,31 +25,80 @@ import "view"
 // far the row has gone, so its way back is its way out run backwards: nothing fades, nothing is put in another's place.
 
 ///|
+/// What the second line of `item`'s row is (chat_row_node's `switch_by`): none (its last message), or the kind
+/// state_line_kind gives its state as it is now (going to another station: its words, led by nothing).
+fn row_line_kind(item : sfbase::ChatItem) -> Option[String] {
+  if sfbase::chat_move_shown(item.station, item.session, item.moving) is Some(_) {
+    return Some("")
+  }
+  let text = match (item.state_text, item.decision_text) {
+    (Some(s), _) => s
+    (_, Some(d)) => d
+    _ => return Option::None
+  }
+  Some(state_line_kind(fn() { text }, fn() { sfbase::row_lead(item) }, fn() { item.state_lead_text }))
+}
+
+///|
 /// The row of the chat `item` says as it is now (chat_row's) in `parent`: `lead` whose pictures lead, `on` its chat the
 /// page in view, `list_ground` the list's ground (round its faces), `more` another row under it, `at` where its list
 /// stands; tips in `tips`, pictures asked for on `stint`. `kept`: in a list made once, whether its chat is gone from that
 /// list, its line kept (its tray offering 撤销 there, then closing): its archive said there (archive_row's `here`). The
-/// row's node.
-pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, item : () -> sfbase::ChatItem, lead : String, on : () -> Bool, at : sf::ListAt, stint : () -> Int, list_ground? : () -> Int64, more? : Bool, kept? : () -> Bool, show_project? : () -> Bool) -> view::View {
+/// row's node. `compact` (as it is as the row is made: its list made again as it changes): its title alone, its mark
+/// before it, in a row as high as that line and room round it (sf's list_row_compact_h): nothing under it, nothing at
+/// its end but 归档 pointed at. `in_folder`: whether it is under a folder's heading (a list grouped by folder): its words
+/// one step past the folder's name. A top pin reserves the mark column without that step.
+pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, item : () -> sfbase::ChatItem, lead : String, on : () -> Bool, at : sf::ListAt, stint : () -> Int, list_ground? : () -> Int64, more? : Bool, kept? : () -> Bool, drags? : (view::View) -> Unit, compact? : () -> Bool, in_folder? : () -> Bool, row_width~ : () -> Double = fn() { 0.0 }, top_pin? : () -> Bool, order_from? : () -> (String) -> Unit) -> view::View {
+  let arc = top_pin is Some(_)
+  let compact = match compact { Some(c) => signals::untracked(c), None => false }
   let list_ground = match list_ground { Some(v2) => v2, None => fn() { sf::theme().p.bg } }
   let more = match more { Some(v2) => v2, None => false }
 
   let t = fn() { sf::theme() }
-  // (a finger rests on nothing: a press reads ahead, a hold shows the time; a pointer's over it shows them)
-  let finger = !sf::pointer_rests()
+  // (a finger rests on nothing: a press reads ahead, a hold shows the time; a pointer's over it shows them. The hand as
+  // the row is made, its line taken for another's (View::scrolls_window's reused) too)
+  let finger = !signals::untracked(sf::pointer_rests)
   let first = signals::untracked(item)
   // (which chat it is: another's as the row is taken for another, a list's rows not made and let go as it is scrolled
   // (View::scrolls_window's reused))
-  let key = fn() { sfbase::row_name(item()) }
+  let key = row_part(fn() { sfbase::row_name(item()) })
   // (made again for its chat, asked back say: whatever swiped it off before is over)
   rows.swiped_off.remove(swiped_key(first))
   let r = fn() { row_ref(item()) }
-  let offline = fn() { item().offline is Some(_) }
-  let menu_ok = fn() { row_menu_offered(item()) }
-  let menu_on = fn() { row_menu_open(item()) }
+  let offline = row_part(fn() { item().offline is Some(_) })
+  let menu_ok = row_part(fn() { row_menu_offered(item()) })
+  let sorting = signals::signal(false)
+  // (rows.menu_for is a signal of the row whose menu is open; "" while none is open)
+  let menu_on_c = signals::computed(fn(_) {
+    let target = rows.menu_for.get()
+    target != "" && rows.menu_serial >= 0 && !sorting.get() && target == key() && sf::presented_drawn_of(rows.menu_serial)
+  }, loc="src/sfpages/chat_row_node.pion@stillfail")
+  let menu_on = fn() { menu_on_c.get() }
   // (its title a field in its place, from a mouse's 重命名: rename_node)
-  let renaming = fn() { row_renaming.get() == key() }
-  let failed = fn() { row_failed(src, item()) }
+  let renaming = fn() { let target = row_renaming.get(); target != "" && target == key() }
+  // (each part of the row reads only what it shows of its chat: row_part; what is kept outside signals (a move asked,
+  // a call's failure, the windows, the menu's row) read as ever where it is used, by the chat's fields it goes by)
+  let where_at = row_part(fn() { (item().station, item().session) })
+  let move_of = row_part(fn() { item().moving })
+  let failed = fn() {
+    let (station, session) = where_at()
+    sfbase::core_failed(src, row_calls, [("station", station), ("session", session)])
+  }
+  let moving_now = fn() {
+    let (station, session) = where_at()
+    move_of() is Some(_) || sfbase::chat_move_asked(station, session)
+  }
+  let move_shown = fn() {
+    let (station, session) = where_at()
+    sfbase::chat_move_shown(station, session, move_of())
+  }
+  let state_text = row_part(fn() { item().state_text })
+  let decision_text = row_part(fn() { item().decision_text })
+  let lead_of = row_part(fn() { sfbase::row_lead(item()) })
+  let unsent = row_part(fn() { item().unsent })
+  let aside_shows = row_part(fn() { row_aside_shows(item(), lead) })
+  let mentioned = row_part(fn() { item().mentioned_seq.unwrap_or(0L) > 0L })
+  let title = row_part(fn() { item().title })
   // (held by a finger a while: its time shows)
   let held : signals::Signal[Bool] = signals::signal(false)
   // (pressed by a finger, shown so once it has stayed tap_indication_ms: one going on to scroll lights nothing)
@@ -57,6 +106,22 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
   let press_due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   // (what a finger pressing it read ahead, let go as it is let go without opening it: a hold)
   let primed : signals::Ref[Option[sfbase::TopicLease]] = signals::ref_new(Option::None)
+  // (when the press went down, and when it began to read its chat ahead: -1.0 not)
+  let pressed_at = signals::ref_new(-1.0)
+  let primed_at = signals::ref_new(-1.0)
+  // (a press's read ahead still to begin, and when: none once begun, or called off)
+  let ahead_owed = signals::ref_new(false)
+  let ahead_due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let let_ahead_go = fn() {
+    ahead_owed.v = false
+    (ahead_due.v)()
+    ahead_due.v = fn() { }
+    primed_at.v = -1.0
+    match primed.v {
+      Some(reader) => { primed.v = Option::None; reader.cancel() }
+      Option::None => ()
+    }
+  }
   let opened = signals::ref_new(false)
   // (its chat's whole row, asked as the hand comes to it: held while the hand is on it, pointed at, its menu open, or
   // a press waits for it)
@@ -74,13 +139,18 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
     let i = signals::untracked(item)
     opened.v = true
     let r = row_ref(i)
-    // A quick tap has no prefetch yet. Keep a reader from the open event until the page has its own, even if the
-    // graph that first read the chat changes in a core reply before that page's first frame.
-    let early = match primed.v {
-      Some(reader) => Some(reader)
-      Option::None if !src.read_only => Some(src.lease_topic("chat", sfbase::chat_params(r)))
-      Option::None => Option::None
+    if chat_open_timing.v is Some(_) {
+      let at = parent.cause_at()
+      let since = fn(t : Double) { if t >= 0.0 && at >= t { at - t } else { -1.0 } }
+      let ready = primed.v is Some(reader) && reader.read() is Some(st) && st.value is Some(_)
+      chat_pressed.v = Some(ChatPress::{
+        chat: r, at: at, press_ms: since(pressed_at.v), ahead_ms: if primed.v is Some(_) { since(primed_at.v) } else { -1.0 }, ahead_ready: ready,
+      })
     }
+    // Keep a reader from the open event until the page has its own, even if the graph that first read the chat changes in
+    // a core reply before that page's first frame. One the press read ahead shows from here, a frame before its page.
+    let early = if src.read_only { Option::None } else { Some(src.lease_topic("chat", sfbase::chat_params(r))) }
+    match primed.v { Some(ahead) => ahead.release(); Option::None => () }
     primed.v = Option::None
     let reader = match early { Some(reader) => sfbase::prepare_chat_handoff(reader); Option::None => Option::None }
     let on_line = match (down_at.v, state_at.v) {
@@ -110,12 +180,23 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         } else {
           row_last
         }
+      } else if compact && at != .Whole {
+        // (a line each: a hair under it, a pointer's ground apart from the next's)
+        let base = sf::list_row_slot(at).then(compact_side_corners())
+        if more { base.then(compact_row_apart) } else { base }
       } else if more {
         sf::list_row_slot(at).then(ui::style(mb?=sf::list_more(at).base.pb))
       } else {
         sf::list_row_slot(at)
       }
     }, loc="src/sfpages/chat_row_node.pion@stillfail")
+    // (a mouse's: what drags it elsewhere, a folder's (sidebar_node's), its own row's box)
+    if !finger {
+      match drags {
+        Some(d) => d(slot)
+        Option::None => ()
+      }
+    }
     let swipes = finger && sf::more_held()
     let holder = if finger {
       slot.box(fn(sw) { sf::style_node(sw, fn() { sf::list_row_slot(at) }, loc="src/sfpages/chat_row_node.pion@stillfail") }, loc="src/sfpages/chat_row_node.pion@stillfail")
@@ -123,34 +204,46 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
       slot
     }
     let row = holder.box(fn(_) { }, loc="src/sfpages/chat_row_node.pion@stillfail")
-    row.owns(fn() {
-      match primed.v {
-        Some(reader) => { primed.v = Option::None; reader.cancel() }
-        Option::None => ()
-      }
-    }) |> ignore
+    row.owns(let_ahead_go) |> ignore
     // held by a finger, it lifts off the list toward the finger (iOS's context menu): a little as its time shows, all
     // the way once its menu opens, back down as the menu goes (@sf.lift_of's), a card of the raised ground over the
     // menu's scrim, drawn in from the screen's sides (row_lifted, @sf.lift_over's)
     let lift = motion::NodeWay::new(0.0)
     let lifted = fn() { if finger { sf::dmin(1.0, sf::dmax(0.0, lift.shown(slot))) } else { 0.0 } }
+    let lift_armed = signals::ref_new(false)
+    let arm_lift = fn() {
+      if finger && !lift_armed.v && slot.alive() {
+        lift_armed.v = true
+        // Keep the backing opaque through the last frame the sheet can displace this row.
+        sf::glass_lift_surface(slot, fn() { if menu_on() { 1.0 } else { lifted() } }, loc="src/sfpages/chat_row_node.pion@stillfail")
+        slot
+        .scale(.By(fn() { 1.0 - row_lift_inset * lifted() }), loc="src/sfpages/chat_row_node.pion@stillfail")
+        .over_scrim(.By(fn() { !sorting.get() && lifted() > 0.0 }), loc="src/sfpages/chat_row_node.pion@stillfail")
+        |> ignore
+      }
+    }
     if finger {
-      slot.reacts(fn() {
-        if row_menu_lifting(item()) {
+      let lift_target = fn() {
+        if menu_on() {
           1.0
         } else if held.get() {
           sf::lift_held
         } else {
           0.0
         }
-      }, fn(to) { lift.go(slot, to, motion::tactile_bounce, loc="src/sfpages/chat_row_node.pion@stillfail") })
-      sf::glass_lift_surface(slot, lifted, loc="src/sfpages/chat_row_node.pion@stillfail")
-      slot
-      .scale(.By(fn() { 1.0 - row_lift_inset * lifted() }), loc="src/sfpages/chat_row_node.pion@stillfail")
-      .over_scrim(.By(fn() { lifted() > 0.0 }), loc="src/sfpages/chat_row_node.pion@stillfail")
-      |> ignore
+      }
+      if signals::untracked(lift_target) > 0.0 {
+        arm_lift()
+      }
+      slot.reacts(lift_target, fn(to) {
+        if to > 0.0 {
+          arm_lift()
+        }
+        lift.go(slot, to, motion::tactile_bounce, loc="src/sfpages/chat_row_node.pion@stillfail")
+      })
     }
     let menu_now = fn(i : sfbase::ChatItem, x : Double, y : Double, from_row : Bool) {
+      sorting.set(false)
       let from = if from_row {
         let (x, y, w, h) = row.placed_window_now()
         sf::Beside::At(x, y, w, h)
@@ -161,9 +254,16 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
       if from_row {
         sf::menu_held_node()
       }
-      sf::menu(chat_menu_items(src, i, share_from=fn() { from }, here=kept is Some(_)), from=from)
-      rows.menu_for = sfbase::row_name(i)
+      // The list can keep a locally created chat's clientKey even when chatRow omits it.
+      let row_key = signals::untracked(key)
+      sf::menu(chat_menu_items(src, i, share_from=fn() { from }, here=kept is Some(_), inline_row=row_key, open_order=fn() {
+        // A replacement sheet keeps its predecessor drawn. Sorting has its own selection.
+        sorting.set(true)
+        folder_order_sheet(src, i, order_from.unwrap_or(fn() { fn(_) { } }))
+      }), from=from, opener=row)
       rows.menu_serial = sf::last_presented()
+      rows.menu_for.set(row_key)
+      arm_lift()
     }
     // (its menu is its whole row's: opened once that is answered, whole)
     let open_menu = fn(x : Double, y : Double, from_row : Bool) {
@@ -175,10 +275,12 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
     let tray = Tray::new()
     // (a mouse's: pointed at in its slot, its 归档 key there too, beside the row in what its tray is made in)
     let hover_in = if finger { row } else { holder }
-    let hover = fn() { !finger && (sf::lit_in_node(hover_in) || menu_on()) }
+    let hoverable = fn() { !finger && (!arc || !fdrag_actions_hidden()) }
+    let pointed = fn() { hoverable() && sf::lit_in_node(hover_in) }
+    let hover = fn() { hoverable() && (sf::lit_in_node(hover_in) || menu_on()) }
     // (said by its whole row: shown once that is answered, held meanwhile by what reads it here)
     let shows_time = fn() { (hover() || held.get() || (finger && menu_on())) && sfbase::whole_answered(src, item()) }
-    let archive_key = fn() { !finger && menu_ok() && !row_moving(item()) && hover() && !renaming() && !tray.parked.get() }
+    let archive_key = fn() { !finger && menu_ok() && !moving_now() && hover() && !renaming() && !tray.parked.get() }
     // its ground: a finger's, held or its menu open the ink at 5%, its chat in view the selected one's; a mouse's, the
     // pointer's eased in and out, the selected one's while its chat is in view (nav_ground_by's)
     // a finger's: its chat's page in view, its ground on; gone back from it, the ground stays while the page slides off
@@ -190,11 +292,15 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
     let pressed = motion::NodeWay::new(0.0)
     let off = tray.off
     let hand = if !finger {
-      motion::hover_fade_keyed(row, key, fn() { sf::lit_in_node(hover_in) }, duration_ms=sf::dur_ms, loc="src/sfpages/chat_row_node.pion@stillfail")
+      motion::hover_fade_keyed(row, key, pointed, duration_ms=if arc { 80.0 } else { sf::dur_ms }, loc="src/sfpages/chat_row_node.pion@stillfail")
     } else {
       fn() { 0.0 }
     }
-    let chosen = motion::hover_fade_keyed(row, key, on, duration_ms=sf::dur_ms, loc="src/sfpages/chat_row_node.pion@stillfail")
+    let chosen = if finger && at == .Whole {
+      fn() { 0.0 }
+    } else {
+      motion::hover_fade_keyed(row, key, on, duration_ms=sf::dur_ms, loc="src/sfpages/chat_row_node.pion@stillfail")
+    }
     let ground = fn() {
       let p = t().p
       if finger {
@@ -225,84 +331,219 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         if h <= 0.0 && o <= 0.0 {
           0L
         } else {
-          sf::over(sf::alpha(p.hover, h * (1.0 - o)), sf::alpha(p.selected, o))
+          let light = arc && !t().dark
+          let hovered = if light { sf::alpha(p.text, 0.032) } else { p.hover }
+          let selected = if light { sf::alpha(p.text, 0.10) } else { p.selected }
+          sf::over(sf::alpha(hovered, h * (1.0 - o)), sf::alpha(selected, o))
         }
       }
     }
     // (in a side column who is in it stands in the row's foot's end corner, placed there by the corner rule; across the
     // whole screen at its second line's end; the row pointed at says when instead)
-    let cornered = fn() { at != .Whole && !shows_time() && row_aside_shows(item(), lead) }
+    let cornered = fn() { at != .Whole && !shows_time() && aside_shows() }
     let face_ground = fn() { sf::over(list_ground(), if lifted() > 0.0 { t().p.raised } else { ground() }) }
-    sf::list_row_node(row, at, ground=ground, high=true, end_room=fn() { if archive_key() { sf::row_keys_room(1) } else { 0.0 } }, corner?=if at != .Whole {
+    // Indent the content once. Compact rows keep their mark column inside it.
+    let kid = in_folder.unwrap_or(fn() { false })
+    // Two-line rows draw both marks in the space before their words.
+    let mark_column = fn() { kid() || (top_pin is Some(pin) && pin()) }
+    let indent = match in_folder {
+      Some(_) => Some(fn() {
+        let (step, mark, gap) = row_content_columns(compact, finger, kid(), mark_column())
+        if !compact && mark_column() { step + mark + gap } else { step }
+      })
+      _ => Option::None
+    }
+    let swap = compact && arc && !finger
+    let key_room = fn() {
+      if swap {
+        if aside_shows() { 0.0 } else { sf::row_keys_room(1) }
+      } else if archive_key() {
+        sf::row_keys_room(1)
+      } else {
+        0.0
+      }
+    }
+    let corner_w = if at != .Whole && !compact {
+      row_part(fn() { row_aside_w_node(row, item(), lead) })
+    } else {
+      fn() { row_aside_w_node(row, item(), lead) }
+    }
+    let corner_end = if at != .Whole && !compact {
+      row_part(fn() { row_aside_end_w_node(row, item(), lead) })
+    } else {
+      fn() { row_aside_end_w_node(row, item(), lead) }
+    }
+    sf::list_row_node(row, at, ground=ground, high=true, compact=compact, indent?=indent, end_room=key_room, corner?=if at != .Whole && !compact {
       Some(fn(k : view::View) { row_aside_node(k, src, tips, item, lead, face_ground, stint) })
     } else {
       Option::None
-    }, corner_shown=cornered, corner_w=fn() { row_aside_w_node(row, item(), lead) }, slotted=true, end_slot=kind_slot_w, corner_end=fn() { row_aside_end_w_node(row, item(), lead) }, fn(h) {
+    }, corner_shown=cornered, corner_w=corner_w, slotted=true, end_slot=kind_slot_w, corner_end=corner_end, fn(h) {
+      let away = row_part(fn() {
+        match (item().offline, item().reconnecting) {
+          (Some(why), _) | (None, Some(why)) => why
+          _ => ""
+        }
+      })
       // (at work on a station gone offline: a still mark, not one turning)
-      let tone = fn() {
+      let tone = row_part(fn() {
         let t = sfbase::row_tone(item())
         if t == "busy" && item().offline is Some(_) { "stalled" } else { t }
-      }
+      })
       // (the show's own box its slot: a box a part, no box round one)
-      h.show(fn() { tone() != "" && !renaming() }, along_row=true, fn(m) {
-        sf::style_node(m, fn() { mark_slot() }, in_row=true, loc="src/sfpages/chat_row_node.pion@stillfail")
-        // (its second line led by the waiting arc says it waits already: the ring beside the title stands still, unread)
-        chat_mark_node(m, tone, echoed=fn() {
-          let x = item()
-          sfbase::row_lead(x) == "wait" && (x.state_text is Some(_) || x.decision_text is Some(_))
-        })
-      }, loc="src/sfpages/chat_row_node.pion@stillfail")
-      h.pick(renaming, fn(n, on) {
+      let echoed = row_part(fn() {
+        let x = item()
+        sfbase::row_lead(x) == "wait" && (x.state_text is Some(_) || x.decision_text is Some(_))
+      })
+      if compact {
+        // (a line each: its mark's column there whether it has one or not, so every title of a folder starts in one
+        // line, one step past the folder's name)
+        h.box(fn(col) {
+          // (a finger's line 8 from its mark (the theme's), a pointer's 6: the title where it is either way, the mark's
+          // middle where a folder's mark's is)
+          if finger {
+            col.margin(.Is((0.0, 0.0, -4.0, 0.0)), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+          }
+          col.width(.Is(Some(compact_mark_w_of(finger))), loc="src/sfpages/chat_row_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/chat_row_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_row_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+          // The compact row has no trailing station mark. Give the update its
+          // usual column instead of showing a stalled ring or an empty slot.
+          let updating_now = row_part(fn() { item().updating })
+          let updating = fn() { updating_now() && away() != "" }
+          col.show(fn() { updating() && !renaming() }, at_once=true, fn(m) {
+            m.says(.By(fn() { Some(view::said(.Image, label=away())) })) |> ignore
+            sf::updating_mark_node(m, if finger { 15.0 } else if signals::untracked(sf::comma_look) { compact_mark_w } else { 12.0 }, fn() { sf::quiet_state_ink(t().p.subtle) }, loc="src/sfpages/chat_row_node.pion@stillfail")
+            if !finger {
+              sf::tip_node(tips, m, away, within=true) |> ignore
+            }
+          }, loc="src/sfpages/chat_row_node.pion@stillfail")
+          // (no second line here: its ring breathes as its own)
+          col.show(at_once=true, fn() { !updating() && tone() != "" && !renaming() }, fn(m) { chat_mark_node(m, tone, key=key, echoed=fn() { false }, touch_row=finger, task_icon=true) }, loc="src/sfpages/chat_row_node.pion@stillfail")
+          // (no mark of its own: what its second line would lead with (watched, waiting, asking, archived) in its
+          // place, as that line has it)
+          let lead_now = fn() {
+            if move_shown() is Some(_) || (state_text() is None && decision_text() is None) {
+              ""
+            } else {
+              match lead_of() {
+                "watch" | "wait" | "need" | "archive" => lead_of()
+                _ => ""
+              }
+            }
+          }
+          col.show(at_once=true, fn() { !updating() && tone() == "" && !renaming() && lead_now() != "" }, fn(m) {
+            lead_mark_node(m, tips, lead_now, row_part(fn() { item().state_text.unwrap_or("") }), fn() { unsent() && move_shown() is None })
+          }, loc="src/sfpages/chat_row_node.pion@stillfail")
+        }, loc="src/sfpages/chat_row_node.pion@stillfail")
+        |> ignore
+      } else {
+        h.show(fn() { tone() != "" && !renaming() }, along_row=true, fn(m) {
+          // (under a folder's heading: out before its words, in the reserved mark column, taking none of the line)
+          sf::style_node(m, fn() { if !mark_column() { mark_slot() } else if finger { folder_row_mark_finger } else { folder_row_mark } }, in_row=true, loc="src/sfpages/chat_row_node.pion@stillfail")
+          // (its second line led by the waiting arc says it waits already: the ring beside the title stands still, unread)
+          chat_mark_in(m, tone, key=key, echoed~, touch_row=finger, task_icon=true)
+        }, loc="src/sfpages/chat_row_node.pion@stillfail")
+      }
+      h.pick(renaming, fn(n, editing) {
         // (what is left of the line, from none: its title cut short in it, what stands at its end kept whole)
         n.grow(.Is(1.0), loc="src/sfpages/chat_row_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/chat_row_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/chat_row_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+        let on = editing
         if on {
           rename_node(n, src, item, at)
           return
         }
-        sf::styled_words(n, fn() {
+        let said = row_part(fn() {
           if item().hidden == Some(true) { item().title + " · " + sf::t("web-main.filter.hidden") } else { item().title }
-        }, fn() {
+        })
+        let unread = row_part(fn() { item().unread })
+        let settled = row_part(fn() { item().settled })
+        let words = sf::styled_words(n, said, fn() {
           let look = t().chat_list
-          let title = if item().unread { look.title_unread } else { look.title }
-          if offline() || item().settled {
+          let title = if unread() { look.title_unread } else { look.title }
+          if offline() || settled() {
             title.then(title_dim)
           } else {
             title
           }
         })
-        |> ignore
+        if compact { words.words_optical_ink(.Is(true)) |> ignore }
+        // (a mouse's pointer resting on it while it shows cut short: all of it in a tip, gone as the row is pressed;
+        // none for a finger's row, which has no pointer to rest. Pointed at for its tip, it shows the pointer the row's
+        // shape, as what it presses is the row's: one only pointed at shows the arrow, Tree::cursor_of)
+        if !finger {
+          sf::tip_node(tips, words, said, within=true, repeats=true, pressed=fn() { row.pressed() }) |> ignore
+          words.cursor(.By(fn() { Some(words.tree.pressed_shape()) }), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+        }
       }, loc="src/sfpages/chat_row_node.pion@stillfail")
       // All marks after the title share one list slot. Only marks that show have
       // nodes. Each key denotes a fixed drawing, with its label and ink bound live.
-      let away = fn() {
-        match (item().offline, item().reconnecting) {
-          (Some(why), _) | (None, Some(why)) => why
-          _ => ""
-        }
+      // (a line each: at its end who is in it, as a row of two shows it in its corner, but while 归档 is offered there)
+      if compact {
+        h.show(fn() { mentioned() }, along_row=true, fn(s) {
+          let said = fn() { sf::t("web-main.chatMark.mentioned") }
+          sf::style_node_and(s, fn() { kind_slot }, said, fn(label) {
+            s.says(.Is(Some(view::said(.Image, label=label))), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+          }, in_row=true, loc="src/sfpages/chat_row_node.pion@stillfail")
+          sf::words_node(s, fn() { "@" }, fn() { t().chat_list.state_lead }, loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+          if !finger {
+            sf::tip_node(tips, s, said, within=true) |> ignore
+          }
+        }, loc="src/sfpages/chat_row_node.pion@stillfail")
+        h.show(fn() { !renaming() && (swap || !archive_key()) && aside_shows() }, along_row=true, fn(a) {
+          a.shrink(.Is(0.0), loc="src/sfpages/chat_row_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+          // Only the last mark yields its place to the archive button. Neither state changes layout.
+          let crowded = fn() {
+            let it = item()
+            if !arc || it.people.length() < 3 { return false }
+            let w = row_width()
+            let reserve = if it.mentioned_seq.unwrap_or(0L) > 0L { 152.0 + kind_slot_w } else { 152.0 }
+            // Reserve 152pt (plus @ slot when shown) for the title and the columns on either side of it.
+            w > 0.0 && w - row_aside_w_node(row, it, lead) < reserve
+          }
+          row_aside_node(a, src, tips, item, lead, face_ground, stint, replace?=if swap { Some(archive_key) } else { None }, crowded?=if arc { Some(crowded) } else { None })
+        }, loc="src/sfpages/chat_row_node.pion@stillfail")
+        return
       }
       let windows = ui::windows_here()
+      // (the chat's own of its marks: updating, its connect's, muted, opened by another, its station's)
+      let own_marks = row_part(fn() {
+        let i = item()
+        let station_mark = if !sf::has_station_mark(i.station_emoji, i.station_icon) {
+          ""
+        } else if kind_mark_of(i.station_icon) == kind_glyph {
+          "glyph"
+        } else {
+          "station"
+        }
+        (i.updating, if i.connect { if i.origin_kind == "comma" { "comma" } else { "origin" } } else { "" }, i.muted == Some(true), i.opener is Some(_), station_mark)
+      })
       h.each(fn() {
         let marks : Array[String] = []
         if failed() is Some(_) {
           marks.push("failure")
         }
-        let i = item()
+        if mentioned() {
+          marks.push("mentioned")
+        }
+        let (updating, connect, muted, opener, station_mark) = own_marks()
         if away() != "" {
-          marks.push(if i.updating { "updating" } else { "offline" })
-        } else if i.connect {
-          marks.push(if i.origin_kind == "comma" { "comma" } else { "origin" })
-        } else if i.muted == Some(true) {
+          if updating {
+            marks.push("updating")
+          } else if !(sf::comma_look() && tone() == "stalled") {
+            marks.push("offline")
+          }
+        } else if connect != "" {
+          marks.push(connect)
+        } else if muted {
           marks.push("muted")
         }
         if !renaming() {
-          if i.opener is Some(_) {
+          if opener {
             marks.push("opener")
           }
-          if windows && sfbase::window_has_chat(i.station, i.session) {
+          if windows && sfbase::window_has_chat(where_at().0, where_at().1) {
             marks.push("window")
           }
-          if sf::has_station_mark(i.station_emoji, i.station_icon) {
-            marks.push(if kind_mark_of(i.station_icon) == kind_glyph { "glyph" } else { "station" })
+          if station_mark != "" {
+            marks.push(station_mark)
           }
         }
         marks
@@ -311,6 +552,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         let said = fn() {
           match which {
             "failure" => failed().unwrap_or("")
+            "mentioned" => sf::t("web-main.chatMark.mentioned")
             "offline" | "updating" => away()
             "muted" => sf::t("web-main.chat.mutedMark")
             "origin" | "comma" => if item().origin_text != "" { item().origin_text } else { "Slack" }
@@ -328,81 +570,52 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         }, in_row=true, loc="src/sfpages/chat_row_node.pion@stillfail")
         let ink = fn() { t().p.subtle }
         match which {
-          "failure" => chat_mark_node(s, fn() { "alert" })
+          "failure" => chat_mark_node(s, fn() { "alert" }, task_icon=true)
+          "mentioned" => sf::words_node(s, fn() { "@" }, fn() { t().chat_list.state_lead }, loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
           "updating" => sf::updating_mark_node(s, kind_glyph, ink, loc="src/sfpages/chat_row_node.pion@stillfail")
-          "offline" => sf::icon_node(s, "unplug", kind_glyph, .By(ink), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+          "offline" => sf::icon_node(s, "unplug", kind_glyph, .By(ink), name_now=fn() { sf::state_icon_name("offline", "unplug") }, loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
           "muted" => sf::icon_node(s, "bell-off", kind_glyph, .By(ink), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
           "comma" => sf::drawable_node(s, "comma", kind_mark, tint=fn() { Some(t().p.text) }, loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
-          "origin" => sf::origin_mark_node(s, fn() { item().origin_kind }, kind_mark, loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+          "origin" => sf::origin_mark_node(s, row_part(fn() { item().origin_kind }), kind_mark, loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
           "opener" => sf::icon_node(s, "spawned", kind_glyph, .By(ink), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
           "window" => sf::icon_node(s, "external", kind_glyph, .By(ink), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
           _ => {
             s.gone_empty(.Is(true), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
             let size = if which == "glyph" { kind_glyph } else { kind_mark }
-            sf::station_mark_node(s, fn() { item().station_emoji }, fn() { item().station_icon }, size, fn() { if offline() { t().p.subtle } else { t().p.muted } }, stint, visible_only=true, loc="src/sfpages/chat_row_node.pion@stillfail")
+            sf::station_mark_node(s, row_part(fn() { item().station_emoji }), row_part(fn() { item().station_icon }), size, fn() { if offline() { t().p.subtle } else { t().p.muted } }, stint, visible_only=true, loc="src/sfpages/chat_row_node.pion@stillfail")
           }
         }
-        sf::tip_node(tips, s, said, within=true) |> ignore
+        if !finger {
+          sf::tip_node(tips, s, said, within=true) |> ignore
+        }
       }, loc="src/sfpages/chat_row_node.pion@stillfail")
     }, fn(u) {
       sf::list_row_line_node(u, fn(m) {
-        let moving = fn() {
-          let row = item()
-          sfbase::chat_move_shown(row.station, row.session, row.moving)
-        }
+        let moving = move_shown
         let state = fn() {
-          match (moving(), item().state_text) {
+          match (moving(), state_text()) {
             // (going to another station: that, small, how far it is with it; read only till it is there)
             (Some(m), _) => Some(moving_row_words(m))
             (_, Some(s)) => Some(s)
-            _ => item().decision_text
+            _ => decision_text()
           }
-        }
-        if show_project is Some(_) {
-          m.fits(.Is(true), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
         }
         // (its state or its last message: the one in the other's place at once, the row's line no way of its own)
         let text = fn() { state().unwrap_or("") }
-        let state_lead = fn() { if moving() is Some(_) { "" } else { sfbase::row_lead(item()) } }
-        let prefix = fn() { item().state_lead_text }
+        let state_lead = fn() { if moving() is Some(_) { "" } else { lead_of() } }
+        let prefix = row_part(fn() { item().state_lead_text })
         m.switch_by(fn() {
           if state() is Some(_) { Some(state_line_kind(text, state_lead, prefix)) } else { Option::None }
         }, fn(s, kind) {
-          // (its project's name beside it only while it keeps 140 of the line (a basis of its own would cap that);
-          // gone, it comes to what is left, the line never under what stands in the row's corner)
-          if show_project is Some(_) {
-            s.grow(.Is(1.0), loc="src/sfpages/chat_row_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/chat_row_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/chat_row_node.pion@stillfail").fit_keeps(.By(fn() { Some(sf::node_sp(row, 140.0)) }), loc="src/sfpages/chat_row_node.pion@stillfail")
-            |> ignore
-          } else {
-            s.grow(.Is(1.0), loc="src/sfpages/chat_row_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/chat_row_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
-          }
+          s.grow(.Is(1.0), loc="src/sfpages/chat_row_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/chat_row_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
           match kind {
             Some(which) => {
               state_at.v = Some(s)
-              state_line_content(s, which, tips, text, state_lead, prefix, fn() { item().state_rest }, fn() { item().unsent && moving() is Option::None }, fill_w=false)
+              state_line_content(s, which, tips, text, state_lead, prefix, row_part(fn() { item().state_rest }), fn() { unsent() && moving() is Option::None }, fill_w=false, out_mark=mark_column)
             }
-            Option::None => sf::styled_words(s, fn() { item().last.unwrap_or("") }, fn() { t().chat_list.last }) |> ignore
+            Option::None => sf::styled_words(s, row_part(fn() { item().last.unwrap_or("") }), fn() { t().chat_list.last }) |> ignore
           }
         }, loc="src/sfpages/chat_row_node.pion@stillfail")
-        // Featherweight project micro-badge (ONLY added when workspace has projects enabled; 0 nodes/bindings when off).
-        match show_project {
-          Some(sp) =>
-          m.show(fn() {
-            sp() &&
-            !shows_time() &&
-            (match item().project {
-              Some(p) if p != "" => true
-              _ => false
-            })
-          }, along_row=true, fn(pb) {
-            pb.max_width(view::Live::By(fn() { Some(sf::node_sp(row, 84.0)) }), loc="src/sfpages/chat_row_node.pion@stillfail").shrink(view::Live::Is(0.0), loc="src/sfpages/chat_row_node.pion@stillfail").min_width(view::Live::Is(Some(0.0)), loc="src/sfpages/chat_row_node.pion@stillfail").drops(view::Live::Is(1), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
-            sf::words_node(pb, fn() { item().project.unwrap_or("") }, fn() { row_time }, loc="src/sfpages/chat_row_node.pion@stillfail")
-            .cuts(view::Live::Is(true), loc="src/sfpages/chat_row_node.pion@stillfail")
-            .allow_ellipsis(view::Live::Is(true), loc="src/sfpages/chat_row_node.pion@stillfail")
-            |> ignore
-          }, loc="src/sfpages/chat_row_node.pion@stillfail")
-          Option::None => ()
-        }
         // (its day and time while pointed at, held or its menu open; else, across the whole screen, who is in it)
         m.pick(fn() { if shows_time() { 1 } else if at == .Whole { 2 } else { 0 } }, fn(e, which) {
           match which {
@@ -410,13 +623,15 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
             e.box(fn(time) {
               let said = fn() { sfbase::whole_row(src, item()).unwrap_or(item()) }
               sf::words_node(time, fn() { said().ago }, fn() { row_time }, loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
-              sf::tip_node(tips, time, fn() { said().full }, within=true) |> ignore
+              if !finger {
+                sf::tip_node(tips, time, fn() { said().full }, within=true) |> ignore
+              }
             }, loc="src/sfpages/chat_row_node.pion@stillfail")
             |> ignore
             2 => {
               // Across the whole screen the aside is in the second line, but its last part still uses the same
               // column as the first line and the archive action (set with its own style, no binding of its own)
-              let reach = fn() { sf::phone_row_in.px() + row_aside_end_w_node(row, item(), lead) / 2.0 - sf::list_end_column(.Whole) }
+              let reach = row_part(fn() { sf::phone_row_in.px() + row_aside_end_w_node(row, item(), lead) / 2.0 - sf::list_end_column(.Whole) })
               row_aside_node(e, src, tips, item, lead, face_ground, stint, reach=reach)
             }
             _ => ()
@@ -496,16 +711,21 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         o
         .over(.Is(true), loc="src/sfpages/chat_row_node.pion@stillfail")
         .lines_up(.Is(Some(.End)), loc="src/sfpages/chat_row_node.pion@stillfail")
-        .padding(.Is((0.0, paint::capsule_in(sf::row_corner, row_key_side), sf::list_end_column(at) - row_key_side / 2.0, 0.0)), loc="src/sfpages/chat_row_node.pion@stillfail")
         .offset(.By(fn() { (off.shown(o), 0.0) }), loc="src/sfpages/chat_row_node.pion@stillfail")
         |> ignore
-        sf::action_box_node(o, fn() { sf::t("web-main.chat.archiveNamed", args=[("title", item().title)]) }, fn(_) {
+        // (in a row of its title alone, in its middle)
+        if compact {
+          o.padding(.By(fn() { let inset = sf::dmax(0.0, (sf::list_row_compact_h(o) - row_key_side) / 2.0); (0.0, inset, sf::list_end_column_compact(o, at) - row_key_side / 2.0, 0.0) }), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+        } else {
+          o.padding(.Is((0.0, paint::capsule_in(sf::row_corner, row_key_side), sf::list_end_column(at) - row_key_side / 2.0, 0.0)), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+        }
+        sf::action_box_node(o, fn() { sf::t("web-main.chat.archiveNamed", args=[("title", title())]) }, fn(_) {
           then_whole(fn(w) { archive_row(src, w, here=kept is Some(_)) }, fn() { })
         }, fn(k) {
           k
           .width(.Is(Some(row_key_side)), loc="src/sfpages/chat_row_node.pion@stillfail")
           .height(.Is(Some(row_key_side)), loc="src/sfpages/chat_row_node.pion@stillfail")
-          .radius(.Is(1.0e6), loc="src/sfpages/chat_row_node.pion@stillfail")
+          .radius(if compact && at != .Whole { .By(compact_inner_corner) } else { .Is(sf::icon_key_corner(row_key_side / 2.0)) }, loc="src/sfpages/chat_row_node.pion@stillfail")
           .lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_row_node.pion@stillfail")
           .lies_along(.Is(.Middle), loc="src/sfpages/chat_row_node.pion@stillfail")
           |> ignore
@@ -518,13 +738,13 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         |> ignore
       }))
     }
-    tray_node(holder, tray, at, here, mine, undo_now, keys?=archive_keys)
+    tray_node(holder, tray, at, compact, finger, here, mine, undo_now, kid, mark_column, keys?=archive_keys)
     if swipes {
       swipe_node(holder, src, item, tray, here, ask_whole, then_whole, come_back)
     }
     // (a pointer come to rest over it: its whole row asked for its time, its 归档 and its menu; gone, let go of)
     if !finger {
-      row.reacts(fn() { sf::lit_in_node(hover_in) }, fn(h) {
+      row.reacts(pointed, fn(h) {
         hovering.v = h
         if h {
           ask_whole()
@@ -534,7 +754,21 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
       })
     }
     // (its menu gone, what waited answered: let go of where nothing else holds it)
-    row.reacts(fn() { menu_on() }, fn(on) { if !on { whole_idle() } })
+    let had_menu = signals::ref_new(false)
+    row.reacts(fn() { menu_on() }, fn(on) {
+      if on {
+        had_menu.v = true
+      } else {
+        whole_idle()
+        if had_menu.v {
+          had_menu.v = false
+          if !signals::untracked(fn() { sf::presented_drawn_of(rows.menu_serial) }) && rows.menu_for.untracked() == signals::untracked(key) {
+            rows.menu_serial = -1
+            rows.menu_for.set("")
+          }
+        }
+      }
+    })
     row.owns(fn() { whole.drop() }) |> ignore
     // (taken for another chat: what was the one before's let go, as it would be were it made anew for this one)
     let made_for = signals::ref_new(sfbase::row_name(first))
@@ -551,13 +785,8 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
       (press_due.v)()
       press_due.v = fn() { }
       press_lit.set(false)
-      match primed.v {
-        Some(reader) => {
-          primed.v = Option::None
-          reader.cancel()
-        }
-        Option::None => ()
-      }
+      let_ahead_go()
+      pressed_at.v = -1.0
       opened.v = false
       down_at.v = Option::None
       pressing.v = false
@@ -566,8 +795,9 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
       // as the list scrolls), what a frame found, no cause; what it shows is put back as it would be were it made anew
       // for that chat, as a list's reused row's looks always are (a way said here was the frame's, at 60 a second and
       // 120 at other moments and other times over: tape_wbtest's ways, 2026-11-11))
-      for w in [left, pressed] {
-        w.put(0.0, loc="src/sfpages/chat_row_node.pion@stillfail")
+      left.put(0.0, loc="src/sfpages/chat_row_node.pion@stillfail")
+      if at != .Whole {
+        pressed.put(0.0, loc="src/sfpages/chat_row_node.pion@stillfail")
       }
       lift.put(0.0, loc="src/sfpages/chat_row_node.pion@stillfail")
     })
@@ -607,14 +837,16 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
       })
     }
     // pressed: its chat; right clicked, its menu at the pointer; held long by a finger, its menu from the row (its
-    // time shown meanwhile); a finger that stays down as long as it takes to show pressed reads its chat ahead then
+    // time shown meanwhile); a finger that stays down on it a moment reads its chat ahead (chat_ahead_ms)
     row
-    .says(.By(fn() { if tray.parked.get() { Option::None } else { Some(view::said(view::Role::Link, label=item().title)) } }), loc="src/sfpages/chat_row_node.pion@stillfail")
+    .says(.By(fn() { if tray.parked.get() { Option::None } else { Some(view::said(view::Role::Link, label=title())) } }), loc="src/sfpages/chat_row_node.pion@stillfail")
     .on_menu(fn(m) { open_menu(m.wx, m.wy, false) })
     |> ignore
     sf::presses_held_node(row, press, ui::long_press_ms, fn(d) {
       if finger {
         held.set(true)
+        // (its menu's, not its chat's: nothing reads the chat under it)
+        let_ahead_go()
         open_menu(d.wx, d.wy, true)
       }
     }, down=fn(d) {
@@ -622,18 +854,33 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
       pressing.v = true
       ask_whole()
       down_at.v = Some((d.wx, d.wy))
+      pressed_at.v = row.cause_at()
       opened.v = false
       (press_due.v)()
-      // (not as it goes down: each finger that scrolls the list goes down on a row, and would have its chat read,
-      // the core's whole answer taken in as the drag begins, and let go again; a tap quicker than that opens its
-      // chat as it is let go)
+      let read_ahead = fn() {
+        guard ahead_owed.v else { return }
+        ahead_owed.v = false
+        primed_at.v = row.cause_at()
+        primed.v = Some(src.lease_ahead("chat", sfbase::chat_params(signals::untracked(r))))
+      }
       press_due.v = row.at_moment(row.cause_at() + ui::tap_indication_ms, fn() {
         press_lit.set(true)
-        if finger && !src.read_only {
-          match primed.v { Some(reader) => { primed.v = Option::None; reader.cancel() }; Option::None => () }
-          primed.v = Some(src.lease_topic("chat", sfbase::chat_params(signals::untracked(r))))
-        }
+        read_ahead()
       }, loc="src/sfpages/chat_row_node.pion@stillfail")
+      // (not as it goes down: each finger that scrolls the list goes down on a row, and would have its chat read,
+      // the core's whole answer taken in as the drag begins, and let go again. One that has moved by then, not yet as
+      // far as a scroll takes, waits till it shows pressed (where it is at that moment alone is looked at: one gone and
+      // come back by then reads as one that stayed); a tap quicker than that opens its chat as it is let go.
+      // One chat at a time in the app: a press lets go of what the one before it read and did not open)
+      if finger && !src.read_only {
+        chat_ahead_let_go()
+        ahead_owed.v = true
+        chat_ahead_now.v = let_ahead_go
+        ahead_due.v = row.at_moment(row.cause_at() + chat_ahead_ms, fn() {
+          let (x, y) = row.tree.pointer_said()
+          if (x - d.wx).abs() <= chat_ahead_still && (y - d.wy).abs() <= chat_ahead_still { read_ahead() }
+        }, loc="src/sfpages/chat_row_node.pion@stillfail")
+      }
     }, up=fn() {
       held.set(false)
       (press_due.v)()
@@ -643,7 +890,8 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         primed.v = Option::None
         unprime(src, signals::untracked(r), reader)
       }
-      primed.v = Option::None
+      let_ahead_go()
+      pressed_at.v = -1.0
       pressing.v = false
       whole_idle()
     })
@@ -798,10 +1046,32 @@ fn row_mark_gap() -> Double {
 }
 
 ///|
+fn compact_mark_w_of(touch : Bool) -> Double {
+  if touch { 18.0 } else { compact_mark_w }
+}
+
+///|
+fn compact_mark_gap(touch : Bool) -> Double {
+  if touch { 4.0 } else { folder_head_gap }
+}
+
+///|
+/// Where a chat row's words start past its own inset (`in_folder`: under a folder's heading; `mark_column`: its mark in
+/// a folder's row's column, as compact rows always have it): its folder's step, its mark's column and the gap after
+/// it. One source for the row's indent and its tray's 归档, so the two never drift apart.
+fn row_content_columns(compact : Bool, finger : Bool, in_folder : Bool, mark_column : Bool) -> (Double, Double, Double) {
+  let step = if in_folder { folder_row_in } else { 0.0 }
+  let folder_col = compact || mark_column
+  let mark = if folder_col { compact_mark_w_of(finger) } else { row_mark_w() }
+  let gap = if folder_col { compact_mark_gap(finger) } else { row_mark_gap() }
+  (step, mark, gap)
+}
+
+///|
 /// How far 归档's words are after the check before them: the check in the middle of the row's mark's column, the words
 /// where a marked row's title starts.
-fn tray_check_to_words() -> Double {
-  (row_mark_w() - tray_check) / 2.0 + row_mark_gap()
+fn tray_check_to_words(mark : Double, gap : Double, check : Double) -> Double {
+  (mark - check) / 2.0 + gap
 }
 
 ///|
@@ -811,10 +1081,9 @@ fn tray_check_to_words() -> Double {
 /// a marked row's title starts, the check in the row's mark's column, the row going on. They come into the dock
 /// slowing down evenly over the last `k` before it (no corner where they meet it: a row springing back on its way past
 /// it brings them to rest there, not to a stop in one frame), at `dock` exactly once the row's end is at 0.
-fn tray_words_x(w : Double, edge : Double, words : Double, pad : Double) -> Double {
+fn tray_words_x(w : Double, edge : Double, words : Double, pad : Double, dock : Double, check_gap : Double) -> Double {
   let rest = w - pad - words
-  let dock = pad + row_mark_w() + row_mark_gap()
-  let reach = tray_check_to_words() - 1.0
+  let reach = check_gap - 1.0
   // (stopping at the slot's end as softly as it docks: a hard min there stopped it dead mid-spring, a frame's jump)
   // (over as much of the way as the row's rest leaves it: at rest it stands at the end all the same)
   let rk = sf::dmin(24.0, sf::dmax(1.0, pad + words + reach))
@@ -846,9 +1115,8 @@ fn tray_words_x(w : Double, edge : Double, words : Double, pad : Double) -> Doub
 /// once), 撤销 at its end come in from past it with the row's way out, pressed while `undo_on` (`undo`), and 已归档
 /// said. Nothing while the row is where it rests. `keys`: what else is made in it while its own says (a mouse's 归档
 /// key on the row, a structure for both).
-fn tray_node(holder : view::View, tray : Tray, at : sf::ListAt, here : Bool, undo_on : () -> Bool, undo : () -> Unit, keys? : (() -> Bool, (view::View) -> Unit)) -> Unit {
-  let fill = motion::NodeWay::new(0.0)
-  holder.reacts(fn() { tray.past.get() }, fn(p) { fill.go_ms(holder, if p { 1.0 } else { 0.0 }, swipe_fill_ms, loc="src/sfpages/chat_row_node.pion@stillfail") })
+fn tray_node(holder : view::View, tray : Tray, at : sf::ListAt, compact : Bool, finger : Bool, here : Bool, undo_on : () -> Bool, undo : () -> Unit, in_folder : () -> Bool, mark_column : () -> Bool, keys? : (() -> Bool, (view::View) -> Unit)) -> Unit {
+  let dense = compact && at != .Whole && !finger
   // (the row's own inset where its list stands: where its mark and title start, list_row_in's)
   let pad = fn() {
     match at {
@@ -862,7 +1130,7 @@ fn tray_node(holder : view::View, tray : Tray, at : sf::ListAt, here : Bool, und
   let end_in = fn() {
     match at {
       sf::ListAt::Whole => pad() - side()
-      .Side | sf::ListAt::Tape => paint::capsule_in(sf::row_corner, row_key_side)
+      .Side | sf::ListAt::Tape => if dense { compact_row_gap } else { paint::capsule_in(sf::row_corner, row_key_side) }
     }
   }
   let key_shows = match keys {
@@ -877,6 +1145,8 @@ fn tray_node(holder : view::View, tray : Tray, at : sf::ListAt, here : Bool, und
       Option::None => ()
     }
     o.show(fn() { tray.out.get() }, fn(u) {
+      let fill = motion::NodeWay::new(if tray.past.untracked() { 1.0 } else { 0.0 })
+      u.reacts(fn() { tray.past.get() }, fn(p) { fill.go_ms(u, if p { 1.0 } else { 0.0 }, swipe_fill_ms, loc="src/sfpages/chat_row_node.pion@stillfail") }, at_start=false)
       let ink = fn(n : view::View, of : (sf::Palette) -> Int64) {
         let p = sf::theme().p
         sf::mix(p.bg, fill.shown(n), of(p))
@@ -898,6 +1168,12 @@ fn tray_node(holder : view::View, tray : Tray, at : sf::ListAt, here : Bool, und
       }), loc="src/sfpages/chat_row_node.pion@stillfail")
       .moved_by(fn(w, _, _) { (tray.edge(u, w), 0.0) }, fn(_, _) { 0.0 }, loc="src/sfpages/chat_row_node.pion@stillfail")
       |> ignore
+      let check_size = if !compact { tray_check } else if finger { compact_mark_w_of(true) } else { folder_mark }
+      let cols = fn() { row_content_columns(compact, finger, in_folder(), mark_column()) }
+      let check_gap = fn() {
+        let (_, mark, gap) = cols()
+        tray_check_to_words(mark, gap, check_size)
+      }
       // (what it holds the slot across, standing still in it, laid out by its width)
       let held = u.by_room(fn(h, room) {
         h.grow(.Is(1.0), loc="src/sfpages/chat_row_node.pion@stillfail").row(.Is(true), loc="src/sfpages/chat_row_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
@@ -909,16 +1185,19 @@ fn tray_node(holder : view::View, tray : Tray, at : sf::ListAt, here : Bool, und
           .shrink(.Is(0.0), loc="src/sfpages/chat_row_node.pion@stillfail")
           .moved_by(fn(lw, _, _) {
             let w = room.width()
-            let words = lw - tray_check - tray_check_to_words()
-            (tray_words_x(w, tray.edge(l, w), words, pad()) - tray_check - tray_check_to_words(), 0.0)
+            let (step, mark, gap) = cols()
+            let cg = tray_check_to_words(mark, gap, check_size)
+            let before = check_size + cg
+            let dock = pad() + step + mark + gap
+            (tray_words_x(w, tray.edge(l, w), lw - before, pad(), dock, cg) - before, 0.0)
           }, fn(_, _) { 0.0 }, loc="src/sfpages/chat_row_node.pion@stillfail")
           |> ignore
-          sf::icon_node(l, "check", tray_check, .By(fn() { ink(l, fn(p) { p.muted }) }), loc="src/sfpages/chat_row_node.pion@stillfail")
-          .margin(.By(fn() { (0.0, 0.0, tray_check_to_words(), 0.0) }), loc="src/sfpages/chat_row_node.pion@stillfail")
+          sf::icon_node(l, "check-circle", check_size, .By(fn() { ink(l, fn(p) { p.muted }) }), loc="src/sfpages/chat_row_node.pion@stillfail")
+          .margin(.By(fn() { (0.0, 0.0, check_gap(), 0.0) }), loc="src/sfpages/chat_row_node.pion@stillfail")
           |> ignore
           sf::words_node(l, fn() { sf::t("android-chat.archive") }, fn() {
             swipe_words.then(ui::text_style(color=.Data(ink(l, fn(p) { p.muted }))))
-          }, loc="src/sfpages/chat_row_node.pion@stillfail")
+          }, loc="src/sfpages/chat_row_node.pion@stillfail").words_optical_ink(.Is(true))
           |> ignore
         }, loc="src/sfpages/chat_row_node.pion@stillfail")
         |> ignore
@@ -929,7 +1208,7 @@ fn tray_node(holder : view::View, tray : Tray, at : sf::ListAt, here : Bool, und
           .row(.Is(true), loc="src/sfpages/chat_row_node.pion@stillfail")
           .lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_row_node.pion@stillfail")
           .shrink(.Is(0.0), loc="src/sfpages/chat_row_node.pion@stillfail")
-          .min_height(.Is(Some(undo_reach)), loc="src/sfpages/chat_row_node.pion@stillfail")
+          .min_height(.Is(Some(if dense { row_key_side } else { undo_reach })), loc="src/sfpages/chat_row_node.pion@stillfail")
           .moved_by(fn(kw, _, _) {
             let w = room.width()
             let q = if here { tray.undo_in(k, w) } else { 0.0 }
@@ -941,13 +1220,13 @@ fn tray_node(holder : view::View, tray : Tray, at : sf::ListAt, here : Bool, und
             .row(.Is(true), loc="src/sfpages/chat_row_node.pion@stillfail")
             .lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_row_node.pion@stillfail")
             .height(.Is(Some(row_key_side)), loc="src/sfpages/chat_row_node.pion@stillfail")
-            .radius(.Is(row_key_side / 2.0), loc="src/sfpages/chat_row_node.pion@stillfail")
+            .radius(if dense { .By(compact_inner_corner) } else { .Is(sf::word_key_corner(row_key_side)) }, loc="src/sfpages/chat_row_node.pion@stillfail")
             .padding(.By(fn() { (side(), 0.0, side(), 0.0) }), loc="src/sfpages/chat_row_node.pion@stillfail")
             |> ignore
-            sf::hover_ground_node(c, by=k, on=undo_on, color=fn() { sf::alpha(sf::theme().p.text, 0.08) })
+            sf::hover_ground_node(c, by=k, on=undo_on, color=fn() { sf::theme().p.hover })
             sf::words_node(c, fn() { sf::t("android-chat.archived.undo") }, fn() {
               swipe_words.then(ui::text_style(color=.Data(ink(c, fn(p) { p.text }))))
-            }, loc="src/sfpages/chat_row_node.pion@stillfail")
+            }, loc="src/sfpages/chat_row_node.pion@stillfail").words_optical_ink(.Is(true))
             |> ignore
           }, loc="src/sfpages/chat_row_node.pion@stillfail")
           |> ignore
@@ -1041,7 +1320,11 @@ fn swipe_node(sw : view::View, src : sfbase::Source, item : () -> sfbase::ChatIt
             back(vx)
           } else {
             then_whole(fn(i) {
-              if i.swipe_ask is Some(_) {
+              let release = swipe_release_of(i)
+              if release == SwipeRelease::Back {
+                // (its whole row takes the swipe away: back where it rests, nothing archived)
+                back(vx)
+              } else if release == SwipeRelease::Ask {
                 // (one keeping watch, or at work: springs back and asks first, in the core's words: swipeAsk)
                 back(vx)
                 archive_row(src, i, ask=i.swipe_ask, here=here)
@@ -1199,3 +1482,49 @@ fn rename_node(n : view::View, src : sfbase::Source, item : () -> sfbase::ChatIt
 /// The row last gone back from by a finger (its name: row_name), the one whose ground stays a while.
 // kept across runs: put back by chat_rows_reset
 // moved to 00_init_order.pion: row_left_said
+
+///|
+/// What a row let go of past its line does, as its whole row says: back where it rests where that takes the swipe away
+/// (its station not reached, or within a first dial's grace), back and asked first where it asks (`swipeAsk`), else
+/// off and archived.
+#derive(Eq)
+pub enum SwipeRelease {
+  Back
+  Ask
+  Away
+}
+
+///|
+pub fn swipe_release_of(i : sfbase::ChatItem) -> SwipeRelease {
+  if !i.swipe_archive {
+    SwipeRelease::Back
+  } else if i.swipe_ask is Some(_) {
+    SwipeRelease::Ask
+  } else {
+    SwipeRelease::Away
+  }
+}
+
+/// Short desktop rows share a smaller corner with folder headings.
+fn compact_side_corners() -> ui::Style {
+  ui::style(radius=.Exact(compact_outer_corner()))
+}
+
+///|
+fn compact_outer_corner() -> Double {
+  if sf::comma_look_now() { sf::comma_control_corner } else { sf::small_corner }
+}
+
+///|
+fn compact_inner_corner() -> Double {
+  compact_outer_corner() - compact_row_gap
+}
+
+///|
+/// What `f` works out of the row's chat, as a value of its own: worked out again as the chat changes, what reads it told
+/// only where it comes out otherwise, so a change of the chat's last words runs only the line that shows them, not every
+/// binding of the row (sfapp_realsize's scroll_scale_test).
+fn row_part[T : Eq](f : () -> T) -> () -> T {
+  let c = signals::computed(fn(_) { f() }, loc="src/sfpages/chat_row_node.pion@stillfail")
+  fn() { c.get() }
+}

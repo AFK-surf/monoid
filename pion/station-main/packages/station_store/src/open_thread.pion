@@ -1,0 +1,183 @@
+import "base_codec"
+import "sql_db"
+import "sqlite_ffi"
+
+// Where every thread is made (store.ts `openThread` / `openThreadOf`, `THREAD_INSERT_IF_ABSENT`): the one at an address,
+// made if new, never changed if there. A platform's (Slack, Feishu, a group, Comma, a relay's) is `open_thread`: no
+// session's own chat and no title, as Node never gives one either; a still.fail chat is `open_thread_of`, its `home`
+// session's own. No other code writes `INSERT INTO threads` (host_sessions `thread_writers_test.pion`).
+
+let THREAD_INSERT_IF_ABSENT : String = "INSERT OR IGNORE INTO threads (surface, channel, thread_ts, title, created_by, created_at, home)" +
+" SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE NOT EXISTS" +
+" (SELECT 1 FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3)"
+
+let THREAD_AT : String = "SELECT id FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3"
+
+fn open_thread_in(
+  t : sql_db::Db,
+  surface : String,
+  channel : String,
+  thread_ts : String,
+  title : Option[String],
+  created_by : Option[String],
+  at : Int64,
+  home : Option[String],
+) -> Result[Int64, sql_db::SqlError] {
+  let surf = own_name(surface)
+  let inserted = t.all_outflow_threads(THREAD_INSERT_IF_ABSENT + " RETURNING id", [
+    base_codec::json_str(surf),
+    base_codec::json_str(channel),
+    base_codec::json_str(thread_ts),
+    opt_str_to_json(title),
+    opt_str_to_json(created_by),
+    sql_db::int64_to_json(at),
+    opt_str_to_json(home),
+  ])?
+  if inserted.length() == 1 { return Ok(row_i64(inserted[0], "id", 0L)) }
+  match t.first(THREAD_AT, [base_codec::json_str(surf), base_codec::json_str(channel), base_codec::json_str(thread_ts)])? {
+    Some(r) => Ok(row_i64(r, "id", 0L))
+    None => Err(sql_db::sql_error(1, "thread " + surf + " " + channel + "/" + thread_ts + " not made"))
+  }
+}
+
+/// A platform's thread at this address, made if new (store.ts `openThread`): no home, no title.
+pub fn open_thread(t : sql_db::Db, surface : String, channel : String, thread_ts : String, created_by : Option[String], at : Int64) -> Result[Int64, sql_db::SqlError] {
+  open_thread_in(t, surface, channel, thread_ts, None, created_by, at, None)
+}
+
+/// A still.fail chat at this address, made if new as `home`'s own (store.ts `openThreadOf`, lifecycle.ts `homeChat`).
+pub fn open_thread_of(t : sql_db::Db, channel : String, thread_ts : String, title : Option[String], created_by : Option[String], at : Int64, home : String) -> Result[Int64, sql_db::SqlError] {
+  open_thread_in(t, STILLFAIL_SURFACE, channel, thread_ts, title, created_by, at, Some(home))
+}
+
+/// `open_thread_of` on a connection opened without `sql_db` (host_devices'), the same statements.
+pub fn open_thread_of_raw(db : sqlite_ffi::Db, channel : String, thread_ts : String, title : Option[String], created_by : Option[String], at : Int64, home : String) -> Result[Int64, String] {
+  let ins = match db.prepare(THREAD_INSERT_IF_ABSENT) { Ok(s) => s; Err(e) => return Err(e.message) }
+  let _ = ins.bind_text(1, STILLFAIL_SURFACE)
+  let _ = ins.bind_text(2, channel)
+  let _ = ins.bind_text(3, thread_ts)
+  let _ = match title { Some(v) => ins.bind_text(4, v); None => ins.bind_null(4) }
+  let _ = match created_by { Some(v) => ins.bind_text(5, v); None => ins.bind_null(5) }
+  let _ = ins.bind_int64(6, at)
+  let _ = ins.bind_text(7, home)
+  // (a write refused as it ends, SQLITE_BUSY while another connection reads, comes as its finalize: nothing written)
+  if ins.step() != sqlite_ffi::SQLITE_DONE {
+    let why = db.errmsg()
+    let _ = ins.finalize()
+    return Err(why)
+  }
+  if ins.finalize() != sqlite_ffi::SQLITE_OK { return Err(db.errmsg()) }
+  let sel = match db.prepare(THREAD_AT) { Ok(s) => s; Err(e) => return Err(e.message) }
+  let _ = sel.bind_text(1, STILLFAIL_SURFACE)
+  let _ = sel.bind_text(2, channel)
+  let _ = sel.bind_text(3, thread_ts)
+  let got = if sel.step() == sqlite_ffi::SQLITE_ROW { Ok(sel.column_int64(0)) } else { Err("thread " + channel + "/" + thread_ts + " not made") }
+  let _ = sel.finalize()
+  got
+}
+
+fn links_last_nonempty_str(obj : base_codec::Json, key : String) -> String {
+  let mut found = ""
+  match obj {
+    base_codec::Json::Obj(fs) => {
+      for kv in fs {
+        let (k, v) = kv
+        if k == key {
+          found = match v { base_codec::Json::Str(s) => s; _ => "" }
+        }
+      }
+    }
+    _ => ()
+  }
+  found
+}
+
+fn links_last_pos_str(obj : base_codec::Json) -> String {
+  let mut found = ""
+  match obj {
+    base_codec::Json::Obj(fs) => {
+      for kv in fs {
+        let (k, v) = kv
+        if k == "messagePosition" {
+          found = match v {
+            base_codec::Json::Str(s) => s.trim()
+            base_codec::Json::Num(n, _) => {
+              if n == n && n >= 0.0 && n <= 9007199254740991.0 && n == n.to_int64().to_double() {
+                n.to_int64().to_string()
+              } else {
+                ""
+              }
+            }
+            _ => ""
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  found
+}
+
+/// Non-destructively merges whitelisted `threads.links` fields (`web`, `app`, `openThreadId`, `messagePosition`),
+/// keeping existing non-empty values whenever the patch omits or leaves a field blank, except a changed
+/// `openThreadId` drops any stale `messagePosition` when the patch supplies none.
+pub fn merge_thread_links_json(prev_raw : String, patch_raw : String) -> String {
+  let prev_obj : Option[base_codec::Json] = if prev_raw == "" {
+    None
+  } else {
+    match base_codec::json_parse(prev_raw) {
+      Ok(base_codec::Json::Obj(fs)) => Some(base_codec::Json::Obj(fs))
+      _ => None
+    }
+  }
+  let patch_obj : Option[base_codec::Json] = if patch_raw == "" {
+    None
+  } else {
+    match base_codec::json_parse(patch_raw) {
+      Ok(base_codec::Json::Obj(fs)) => Some(base_codec::Json::Obj(fs))
+      _ => None
+    }
+  }
+  let prev_web = match prev_obj { Some(o) => links_last_nonempty_str(o, "web"); None => "" }
+  let prev_app = match prev_obj { Some(o) => links_last_nonempty_str(o, "app"); None => "" }
+  let prev_tid = match prev_obj { Some(o) => links_last_nonempty_str(o, "openThreadId").trim(); None => "" }
+  let prev_pos = match prev_obj { Some(o) => links_last_pos_str(o); None => "" }
+  let patch_web = match patch_obj { Some(o) => links_last_nonempty_str(o, "web"); None => "" }
+  let patch_app = match patch_obj { Some(o) => links_last_nonempty_str(o, "app"); None => "" }
+  let patch_tid = match patch_obj { Some(o) => links_last_nonempty_str(o, "openThreadId").trim(); None => "" }
+  let patch_pos = match patch_obj { Some(o) => links_last_pos_str(o); None => "" }
+  let web = if patch_web != "" { patch_web } else { prev_web }
+  let app = if patch_app != "" { patch_app } else { prev_app }
+  let tid = if patch_tid != "" { patch_tid } else { prev_tid }
+  let tid_changed = prev_tid != "" && patch_tid != "" && patch_tid != prev_tid
+  let pos = if patch_pos != "" { patch_pos } else if tid_changed { "" } else { prev_pos }
+  let out : Array[(String, base_codec::Json)] = []
+  if web != "" { out.push(("web", base_codec::json_str(web))) }
+  if app != "" { out.push(("app", base_codec::json_str(app))) }
+  if tid != "" { out.push(("openThreadId", base_codec::json_str(tid))) }
+  if pos != "" { out.push(("messagePosition", base_codec::json_str(pos))) }
+  if out.length() == 0 { "" } else { base_codec::json_stringify(base_codec::json_obj(out)) }
+}
+
+/// Builds a JSON patch for Feishu topic coordinates (`openThreadId`, optional `messagePosition`), or `""` when both are blank.
+pub fn thread_links_patch_json(open_thread_id : String, message_position : String) -> String {
+  let tid = open_thread_id.trim()
+  let pos = message_position.trim()
+  let out : Array[(String, base_codec::Json)] = []
+  if tid != "" { out.push(("openThreadId", base_codec::json_str(tid))) }
+  if pos != "" { out.push(("messagePosition", base_codec::json_str(pos))) }
+  if out.length() == 0 { "" } else { base_codec::json_stringify(base_codec::json_obj(out)) }
+}
+
+/// Merges `patch_raw` into `threads.links` inside transaction `t`; no-op when empty or unchanged.
+pub fn merge_thread_links_in_tx(t : sql_db::Db, tid : Int64, patch_raw : String) -> Result[Bool, sql_db::SqlError] {
+  if patch_raw == "" { return Ok(false) }
+  let prev = match t.first("SELECT links FROM threads WHERE id=?1 LIMIT 1", [sql_db::int64_to_json(tid)])? {
+    Some(r) => match sql_db::row_val(r, "links") { base_codec::Json::Str(s) => s; _ => "" }
+    None => return Ok(false)
+  }
+  let merged = merge_thread_links_json(prev, patch_raw)
+  if merged == "" || merged == prev { return Ok(false) }
+  let _ = t.run("UPDATE threads SET links=?1 WHERE id=?2", [base_codec::json_str(merged), sql_db::int64_to_json(tid)])?
+  Ok(true)
+}

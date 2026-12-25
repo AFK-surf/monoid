@@ -3,7 +3,8 @@ import "station_replica"
 
 // The caller has authenticated the legacy physical keys. Keep the same
 // catalog snapshot and consume the same plaintext a restore would write.
-fn CloudSource::verify_legacy(self : CloudSource, refs : Map[String,Bool], yield_asks : () -> Unit) -> Result[Unit,String] {
+fn CloudSource::verify_legacy(self : CloudSource, refs : Map[String,Bool], yield_asks : () -> Unit,
+  cancelled : () -> Bool = fn() -> Bool { false }) -> Result[Unit,String] {
   let m = self.manifest
   let seen : Map[String,Bool] = Map::new()
   self.check_read()?
@@ -11,6 +12,7 @@ fn CloudSource::verify_legacy(self : CloudSource, refs : Map[String,Bool], yield
     let ctx = station_replica::Sfb1Context::{ ws:m.ws, origin:self.origin, logical_path:station_replica::cloud_chat_logical(m.archive_id) }
     cloud_chat_read(self, ctx, CLOUD_RANGE_BYTES, true, fn(_offset, _plain) {
       yield_asks()
+      if cancelled() { return Err(CLOUD_STOPPED) }
       self.check_read()
     })?
     seen.set(m.chat_key,true)
@@ -22,6 +24,7 @@ fn CloudSource::verify_legacy(self : CloudSource, refs : Map[String,Bool], yield
     // blob verifies the SHA-256 over the entire original after SFB1 finishes.
     self.blob(a,CLOUD_RANGE_BYTES,false,fn(piece) {
       yield_asks()
+      if cancelled() { return Err(CLOUD_STOPPED) }
       if piece.length().to_int64() > left[0] { return Err(catalog_bad) }
       left[0] -= piece.length().to_int64()
       self.check_read()
@@ -37,6 +40,7 @@ fn CloudSource::verify_legacy(self : CloudSource, refs : Map[String,Bool], yield
     let mut left = t.size
     for c in t.chunks {
       yield_asks()
+      if cancelled() { return Err(CLOUD_STOPPED) }
       self.check_read()?
       if c.raw_size <= 0L || c.raw_size > 4194304L || c.raw_size > left { return Err(catalog_bad) }
       if refs.contains(c.key) {

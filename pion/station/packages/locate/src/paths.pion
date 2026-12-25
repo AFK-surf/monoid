@@ -22,11 +22,6 @@ pub struct Source {
   pub profile : Option[String]
 }
 
-struct SaidEntry {
-  dir : String
-  said : Said
-}
-
 struct SaidById {
   id : String
   dirs : Map[String, Said]
@@ -239,13 +234,6 @@ fn Finder::is_file_with(
   }
 }
 
-fn Finder::is_file(self : Finder, path : String) -> Bool {
-  match self.stat(path) {
-    Some("file") => true
-    _ => false
-  }
-}
-
 fn Finder::is_dir_with(
   self : Finder,
   path : String,
@@ -264,19 +252,12 @@ fn Finder::is_dir(self : Finder, path : String) -> Bool {
   }
 }
 
-fn Finder::storage(self : Finder, path : String) -> String {
-  match self.stat(path) {
-    Some(_) => path
-    None => path + ".zst"
-  }
-}
-
 fn Finder::kept(self : Finder, path : String) -> Bool {
-  self.is_file(self.storage(path))
+  self.kept_direct_with(path, fn(op, args) { self.client.shell_sync_json(op, args) })
 }
 
-/// Semantically identical to `kept(path)` (a non-file at `path` shadows `path + ".zst"`),
-/// using 1 `stat` instead of 2 when `path` exists.
+/// Whether the transcript at `path` is kept, as a file there or, with nothing there, as `path + ".zst"` (a non-file at
+/// `path` shadows `path + ".zst"`): one `stat` when `path` exists.
 fn Finder::kept_direct_with(
   self : Finder,
   path : String,
@@ -394,6 +375,8 @@ pub fn transcript_dir(runtime : String) -> String {
     "acp/sessions"
   } else if runtime == "fx" {
     "fx/sessions"
+  } else if runtime == "vibe" {
+    "vibe/sessions"
   } else {
     "dsh-sessions"
   }
@@ -413,6 +396,7 @@ pub fn runtime_kind(runtime : String) -> Bool {
   runtime == "copilot" ||
   runtime == "kiro" ||
   runtime == "fx" ||
+  runtime == "vibe" ||
   runtime == "acp" || runtime == "mar"
 }
 
@@ -442,37 +426,61 @@ fn Finder::placed_in(
   id : String,
   places : Array[String],
 ) -> Option[String] {
+  self.placed_in_with(runtime, dir, id, places, fn(op, args) { self.client.shell_sync_json(op, args) })
+}
+
+/// A place itself first, then where it really is: its real path is asked only when the place itself holds nothing.
+fn Finder::placed_in_with(
+  self : Finder,
+  runtime : String,
+  dir : String,
+  id : String,
+  places : Array[String],
+  sync_fn : (String, base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError],
+) -> Option[String] {
   if runtime != "claude" {
     return None
   }
+  let kept_in = fn(at : String) -> Option[String] {
+    match claude_project(at) {
+      Some(project) => {
+        let path = self.join([dir, project, id + ".jsonl"])
+        if self.kept_direct_with(path, sync_fn) { Some(path) } else { None }
+      }
+      None => None
+    }
+  }
   for i in 0..<places.length() {
     let place = places[i]
-    let ways : Array[String] = match self.real(place) {
-      Some(at) => if at == place { [place] } else { [place, at] }
-      None => [place]
+    match kept_in(place) {
+      Some(path) => return Some(path)
+      None => ()
     }
-    for j in 0..<ways.length() {
-      match claude_project(ways[j]) {
-        Some(project) => {
-          let path = self.join([dir, project, id + ".jsonl"])
-          if self.kept(path) {
-            return Some(path)
+    match self.real_with(place, sync_fn) {
+      Some(at) => {
+        if at != place {
+          match kept_in(at) {
+            Some(path) => return Some(path)
+            None => ()
           }
         }
-        None => ()
       }
+      None => ()
     }
   }
   None
 }
 
-fn dsh_version(name : String) -> Option[Double] {
-  if !name.starts_with("session.v") || !name.ends_with(".jsonl") {
+// Exact DSH version transcript filename: `session.v<digits>.jsonl` or `session.v<digits>.jsonl.zst`.
+// Returns `(version, is_zst)` so packed transcripts remain discoverable by their logical `.jsonl` path.
+fn dsh_version(name : String) -> Option[(Double, Bool)] {
+  let is_zst = name.ends_with(".jsonl.zst")
+  if !name.starts_with("session.v") || (!is_zst && !name.ends_with(".jsonl")) {
     return None
   }
   let raw = name.to_bytes()
   let start = 9
-  let end = raw.length() - 6
+  let end = raw.length() - (if is_zst { 10 } else { 6 })
   if end <= start {
     return None
   }
@@ -484,7 +492,7 @@ fn dsh_version(name : String) -> Option[Double] {
     }
     n = n * 10.0 + (c - 48).to_double()
   }
-  Some(n)
+  Some((n, is_zst))
 }
 
 /// A root's names for `dsh` and `grok`, read once when the finder keeps what directories hold.
@@ -508,6 +516,28 @@ fn Finder::root_entries(self : Finder, root : String) -> Option[Array[String]] {
   }
 }
 
+fn dsh_pick(names : Array[String]) -> Option[String] {
+  let mut best_name = ""
+  let mut best_ver = -1.0
+  let mut best_zst = true
+  let mut has_best = false
+  for j in 0..<names.length() {
+    let name = names[j]
+    match dsh_version(name) {
+      Some((v, is_zst)) => {
+        if !has_best || v > best_ver || (v == best_ver && !is_zst && best_zst) {
+          best_name = if is_zst { name.slice(0, name.length() - 4) } else { name }
+          best_ver = v
+          best_zst = is_zst
+          has_best = true
+        }
+      }
+      None => ()
+    }
+  }
+  if has_best { Some(best_name) } else { None }
+}
+
 fn Finder::dsh(self : Finder, root : String, id : String) -> Option[String] {
   let dirs = match self.root_entries(root) {
     Some(ds) => ds
@@ -519,24 +549,9 @@ fn Finder::dsh(self : Finder, root : String, id : String) -> Option[String] {
       Some(ns) => ns
       None => continue
     }
-    let mut best_name = ""
-    let mut best_ver = -1.0
-    let mut has_best = false
-    for j in 0..<names.length() {
-      let name = names[j]
-      match dsh_version(name) {
-        Some(v) => {
-          if !has_best || v > best_ver {
-            best_name = name
-            best_ver = v
-            has_best = true
-          }
-        }
-        None => ()
-      }
-    }
-    if has_best {
-      return Some(self.join([root, dir, id, best_name]))
+    match dsh_pick(names) {
+      Some(best_name) => return Some(self.join([root, dir, id, best_name]))
+      None => ()
     }
   }
   None
@@ -797,7 +812,7 @@ fn Finder::transcript_in(
   if runtime == "grok" {
     return self.grok(dir, id)
   }
-  if runtime == "cursor" || runtime == "devin" || runtime == "hermes" || runtime == "agy" || runtime == "pi" || runtime == "copilot" || runtime == "kiro" || runtime == "fx" {
+  if runtime == "cursor" || runtime == "devin" || runtime == "hermes" || runtime == "agy" || runtime == "pi" || runtime == "copilot" || runtime == "kiro" || runtime == "fx" || runtime == "vibe" {
     let path = self.join([dir, id + ".jsonl"])
     return if self.kept(path) { Some(path) } else { None }
   }

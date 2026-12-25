@@ -1,0 +1,194 @@
+// Photos a Telegram post sends (station/src/telegram/surface.ts `sendPhotos`): one photo as a message, more as an album,
+// the first photo carrying the post's short words as its caption (shown above the photos): as MarkdownV2, as plain words
+// when Telegram cannot read its markup; to the supergroup a group became when Telegram says so; an album Telegram refuses for
+// a reason of its own (a bad photo) as its photos one by one, the caption on the first. Only a caption answers under the
+// post's `reply_to`.
+
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "station_connects"
+
+/// A photo's name and bytes.
+pub struct TgPhoto {
+  pub name : String
+  pub data : Bytes
+}
+
+/// The form fields of a photo or an album: chat, topic, and with a caption its reply, so the caption's words answer.
+fn tg_media_fields(chat : String, topic : Option[String], captioned : Bool, reply_to : Option[String]) -> Array[(String, String)] {
+  let fields : Array[(String, String)] = [("chat_id", chat)]
+  match topic {
+    Some(t) => fields.push(("message_thread_id", t))
+    None => ()
+  }
+  match reply_to {
+    Some(r) if captioned && tg_is_message_id(r) => {
+      fields.push(("reply_parameters", base_codec::json_stringify(base_codec::json_obj([
+        ("message_id", tg_id_json(r)),
+        ("allow_sending_without_reply", base_codec::json_bool(true)),
+      ]))))
+    }
+    _ => ()
+  }
+  fields
+}
+
+/// The id of the first message a send gave (an album gives them all).
+fn tg_first_id(sent : base_codec::Json) -> String {
+  match sent {
+    base_codec::Json::Arr(xs) => if xs.length() > 0 { tg_message_id(xs[0]) } else { "" }
+    _ => tg_message_id(sent)
+  }
+}
+
+/// One request with a stop's cancel fd, as Telegram's refusals are told; its answer, or why not.
+fn tg_media_call(
+  w : World,
+  stop : host_runtime::CancelToken,
+  words : host_upkeep::Words,
+  call : (Int) -> Result[base_codec::Json, TgApiError],
+) -> Result[base_codec::Json, TgFail] {
+  if tg_stop_gate(stop) is Err(e) { return Err(TgFail::Said(e)) }
+  let cancel_fd = host_runtime::subscribe(stop)
+  let res = tg_sending(w, stop, words, fn() { call(cancel_fd) }, false)
+  if cancel_fd >= 0 { host_runtime::unsubscribe(w, stop, cancel_fd) }
+  res
+}
+
+fn tg_media_failed(f : TgFail) -> TgPostError {
+  match f {
+    Said(s) => tg_post_said(s)
+    Never(s) => TgPostError::{ text: s, never: true }
+    Api(e) => tg_fail_error(TgFail::Api(e))
+  }
+}
+
+/// One photo as a message. Gives its message id and the chat it went to.
+fn tg_photo_one(
+  w : World,
+  stop : host_runtime::CancelToken,
+  words : host_upkeep::Words,
+  token : String,
+  chat : String,
+  topic : Option[String],
+  file : TgPhoto,
+  caption : Option[station_connects::TgChunk],
+  plain : Bool,
+  reply_to : Option[String],
+  moved : Bool,
+) -> Result[(String, String), TgPostError] {
+  let fields = tg_media_fields(chat, topic, caption.is_some(), reply_to)
+  match caption {
+    Some(c) => {
+      fields.push(("caption", if plain { c.md } else { c.v2 }))
+      if !plain { fields.push(("parse_mode", "MarkdownV2")) }
+      fields.push(("show_caption_above_media", "true"))
+    }
+    None => ()
+  }
+  match tg_media_call(w, stop, words, fn(fd) { tg_send_multipart(token, "sendPhoto", fields, [("photo", file.name, file.data)], cancel_fd=fd, stop=Some(stop)) }) {
+    Ok(sent) => Ok((tg_first_id(sent), chat))
+    Err(Api(e)) => match station_connects::tg_send_action(e.status, e.description, e.retry_after, e.migrate_to, true, caption.is_some() && !plain, false, false, chat) {
+      PlainRetry => tg_photo_one(w, stop, words, token, chat, topic, file, caption, true, reply_to, moved)
+      // (a post goes to the supergroup a group became once)
+      Migrate(to) => if moved { Err(tg_fail_error(TgFail::Api(e))) } else { tg_photo_one(w, stop, words, token, to, topic, file, caption, plain, reply_to, true) }
+      _ => Err(tg_fail_error(TgFail::Api(e)))
+    }
+    Err(f) => Err(tg_media_failed(f))
+  }
+}
+
+/// `files` (one or more) as a message or an album, `caption` the words of the first. Gives the first message's id and the
+/// chat it went to.
+pub fn tg_send_photos(
+  w : World,
+  stop : host_runtime::CancelToken,
+  words : host_upkeep::Words,
+  token : String,
+  chat : String,
+  topic : Option[String],
+  files : Array[TgPhoto],
+  caption : Option[station_connects::TgChunk],
+  reply_to : Option[String],
+  moved : Bool,
+) -> Result[(String, String), TgPostError] {
+  if files.length() == 1 { return tg_photo_one(w, stop, words, token, chat, topic, files[0], caption, false, reply_to, moved) }
+  tg_album(w, stop, words, token, chat, topic, files, caption, false, reply_to, moved)
+}
+
+fn tg_album(
+  w : World,
+  stop : host_runtime::CancelToken,
+  words : host_upkeep::Words,
+  token : String,
+  chat : String,
+  topic : Option[String],
+  files : Array[TgPhoto],
+  caption : Option[station_connects::TgChunk],
+  plain : Bool,
+  reply_to : Option[String],
+  moved : Bool,
+) -> Result[(String, String), TgPostError] {
+  let said = match caption {
+    Some(c) => Some(if plain { c.md } else { c.v2 })
+    None => None
+  }
+  let fields = tg_media_fields(chat, topic, caption.is_some(), reply_to)
+  fields.push(("media", station_connects::tg_media_group_json(files.length(), said, plain, true)))
+  let parts : Array[(String, String, Bytes)] = []
+  for i in 0..<files.length() { parts.push(("photo" + i.to_string(), files[i].name, files[i].data)) }
+  match tg_media_call(w, stop, words, fn(fd) { tg_send_multipart(token, "sendMediaGroup", fields, parts, cancel_fd=fd, stop=Some(stop)) }) {
+    Ok(sent) => Ok((tg_first_id(sent), chat))
+    Err(Api(e)) => match station_connects::tg_send_action(e.status, e.description, e.retry_after, e.migrate_to, true, caption.is_some() && !plain, false, false, chat) {
+      PlainRetry => tg_album(w, stop, words, token, chat, topic, files, caption, true, reply_to, moved)
+      Migrate(to) => if moved { Err(tg_fail_error(TgFail::Api(e))) } else { tg_album(w, stop, words, token, to, topic, files, caption, plain, reply_to, true) }
+      _ => {
+        // (a chat or topic that is gone, or a move already made, is no album's own fault: its photos one by one would fail the same)
+        if e.status != 400 || e.migrate_to.is_some() || tg_undeliverable_400(e.status, e.description) { return Err(tg_fail_error(TgFail::Api(e))) }
+        // (an album is taken whole or not at all: nothing of it is sent twice)
+        let mut first_id : Option[String] = None
+        let mut at = chat
+        for i in 0..<files.length() {
+          if host_runtime::cancelled(stop) { return Err(tg_post_said(tg_stopped_error())) }
+          match tg_photo_one(w, stop, words, token, at, topic, files[i], if i == 0 { caption } else { None }, plain, reply_to, moved || at != chat) {
+            Ok((id, to)) => {
+              at = to
+              if first_id.is_none() { first_id = Some(id) }
+            }
+            Err(err) => return Err(err)
+          }
+        }
+        match first_id {
+          Some(id) => Ok((id, at))
+          None => Err(tg_post_said("nothing to post"))
+        }
+      }
+    }
+    Err(f) => Err(tg_media_failed(f))
+  }
+}
+
+/// A file as a document, to the supergroup a group became where Telegram says so (once: `moved`). Gives its message id and
+/// the chat it went to.
+pub fn tg_send_document(
+  w : World,
+  stop : host_runtime::CancelToken,
+  words : host_upkeep::Words,
+  token : String,
+  chat : String,
+  topic : Option[String],
+  name : String,
+  data : Bytes,
+  moved : Bool,
+) -> Result[(String, String), TgPostError] {
+  let fields = tg_media_fields(chat, topic, false, None)
+  match tg_media_call(w, stop, words, fn(fd) { tg_send_multipart(token, "sendDocument", fields, [("document", name, data)], cancel_fd=fd, stop=Some(stop)) }) {
+    Ok(sent) => Ok((tg_first_id(sent), chat))
+    Err(Api(e)) => match station_connects::tg_send_action(e.status, e.description, e.retry_after, e.migrate_to, true, false, false, false, chat) {
+      Migrate(to) => if moved { Err(tg_fail_error(TgFail::Api(e))) } else { tg_send_document(w, stop, words, token, to, topic, name, data, true) }
+      _ => Err(tg_fail_error(TgFail::Api(e)))
+    }
+    Err(f) => Err(tg_media_failed(f))
+  }
+}

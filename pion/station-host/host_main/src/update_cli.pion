@@ -15,6 +15,8 @@ import "station_sys"
 extern "C" fn usleep(us : Int) -> Int
 extern "C" fn host_touch_file(path : Ptr, mtime_ms : Int64) -> Int
 extern "C" fn host_proc_exe_basename(pid : Int, buf : Ptr, cap : Int) -> Int
+extern "C" fn host_forget_env(name : Ptr) -> Int
+extern "C" fn host_say_as_written() -> Int
 extern "C" fn host_cli_fetch(method : Ptr, url : Ptr, headers : Ptr, body : Ptr, body_len : Int64, timeout_ms : Int, follow : Int, proxy : Ptr, ca_pem : Ptr, connect_to : Ptr, wake : Int, most : Int64, len : Ptr, code : Ptr, head : Ptr, head_len : Ptr) -> Ptr
 
 // The largest answer the command takes whole where station_cli names no bound of its own (`max_bytes`: a feed's
@@ -139,12 +141,14 @@ fn build_host_ops_fs(w : World) -> station_ops::OpsFs {
       if !fs_exists(w, p) { return Err(station_ops::FsErr::NotFound) }
       Ok(fs_list_dir(w, p))
     },
+    read_range: fn(p : String, at : Int64, len : Int64) -> Result[Bytes, station_ops::FsErr] { station_ops::ops_read_range_native(p, at, len) },
+    append_bytes: fn(p : String, data : Bytes, mode : Int) -> Result[Unit, station_ops::FsErr] { station_ops::ops_append_native(p, data, mode) },
     rotate_in_place_native: None,
   }
 }
 
 fn cli_fetch_error_is_local(err_why : String) -> Bool {
-  err_why == "the answer is too large" || err_why == "the answer could not be kept" || err_why == "the CA file SSL_CERT_FILE or NODE_EXTRA_CA_CERTS names cannot be read" || err_why == "unsupported URL" || err_why == "too many redirects" || err_why == "unsupported redirect" || err_why == "out of memory" || err_why == "the network shell did not start" || err_why == "no stream"
+  err_why == "the answer is too large" || err_why == "the answer could not be kept" || err_why == "the CA file SSL_CERT_FILE or NODE_EXTRA_CA_CERTS names cannot be read" || err_why.starts_with("invalid caPem:") || err_why == "unsupported URL" || err_why == "too many redirects" || err_why == "unsupported redirect" || err_why == "out of memory" || err_why == "the network shell did not start" || err_why == "no stream"
 }
 
 fn cli_fetch_error_outcome(url : String, err_why : String, cancelled : Bool) -> (String, Bool) {
@@ -189,6 +193,10 @@ fn cli_http_via_curl(w : World, entry : Result[Option[host_mesh::CloudEntry], St
     let stopped = match stop { Some(tok) => host_runtime::cancelled(tok); None => false }
     let (msg, is_local) = cli_fetch_error_outcome(req.url, err_why, stopped)
     if local_err.length() > 0 { local_err[0] = is_local }
+    if req.say_why && !stopped && err_why != "" {
+      // (never the proxy's address: a vault's holds its password)
+      return Err(match req.proxy { Some(p) if p != "" => station_cli::cli_replace_all(err_why, p, "the proxy"); _ => err_why })
+    }
     return Err(msg)
   }
   let headers : Array[(String, String)] = []
@@ -333,7 +341,7 @@ fn build_host_cli_ports(w : World, data : String, default_app : String, process_
   let tmp = station_sys::tmpdir()
   let entry = host_mesh::cloud_entry_in(w, data)
   let start_ms = if process_start_ms > 0L { process_start_ms } else { clock_now_ms(w) }
-  station_cli::CliPorts::{
+  let base = station_cli::CliPorts::{
     fs: ops_fs,
     cloud_fs: cloud_fs,
     key_fs: key_fs,
@@ -431,7 +439,7 @@ fn build_host_cli_ports(w : World, data : String, default_app : String, process_
     }),
     heap_stats: Some(fn() -> station_cli::HeapDiagSnapshot {
       let pid = getpid()
-      let (rss, cpu_ns) = host_parse_process_usage_entry(station_sys::process_usage_json([pid]), host_rss_bytes())
+      let (rss, cpu_ns) = host_parse_process_usage_entry(station_sys::process_usage_json([pid]), host_rss_bytes(w))
       let up = clock_now_ms(w) - start_ms
       station_cli::HeapDiagSnapshot::{
         pid: pid,
@@ -463,29 +471,13 @@ fn build_host_cli_ports(w : World, data : String, default_app : String, process_
       }
     }),
     is_executable: Some(station_sys::is_executable),
-    warm_os: Some(station_cli::WarmOsOps::{
-      run_warm: fn(repo : String, from : String, clear : Bool) -> (Int, String, String) {
-        let req = base_codec::json_stringify(base_codec::json_obj([("repo", base_codec::json_str(repo)), ("from", base_codec::json_str(from)), ("clear", base_codec::json_bool(clear))]))
-        match station_sys::worktree_warm_json(req) {
-          Some(raw) => match base_codec::json_parse(raw) {
-            base_codec::JsonParseResult::Ok(j) => (station_common::json_int_field(j, "code").unwrap_or(1), station_common::json_str_field(j, "stdout").unwrap_or(""), station_common::json_str_field(j, "stderr").unwrap_or(""))
-            _ => (1, "", "stillfail worktree warm: bad native response\n")
-          }
-          None => (1, "", "stillfail worktree warm: native call failed\n")
-        }
-      },
-      apply_warm: fn(common_dir : String, abs_path : String) -> (Int, String) {
-        let req = base_codec::json_stringify(base_codec::json_obj([("commonDir", base_codec::json_str(common_dir)), ("absPath", base_codec::json_str(abs_path))]))
-        match station_sys::worktree_warm_apply_json(req) {
-          Some(raw) => match base_codec::json_parse(raw) {
-            base_codec::JsonParseResult::Ok(j) => (station_common::json_int_field(j, "applied").unwrap_or(0), station_common::json_str_field(j, "stderr").unwrap_or(""))
-            _ => (0, "")
-          }
-          None => (0, "")
-        }
-      },
+    with_worktree_lock: Some(fn(path : String, f : () -> Result[Unit, String]) -> Result[Unit, String] {
+      // Several agents may add worktrees of one repository at once: wait up to 15 s (1500 x 10 ms) in turn.
+      station_ops::with_file_lock(path, f, attempts=1500)
     }),
+    warm_os: None,
   }
+  station_cli::CliPorts::{ ..base, warm_os: Some(station_cli::worktree_warm_ops(base)) }
 }
 
 fn collect_full_env() -> Map[String, String] {
@@ -510,23 +502,6 @@ fn is_cli_command(cmd : String) -> Bool {
 fn is_launcher_exe_basename(base : String) -> Bool {
   let b = station_common::ascii_lower(station_common::trim_ascii(base))
   b == "stillfail-station" || b == "stillfail-station-w" || b == "stillfail-station.exe"
-}
-
-fn is_launcher_command_line(out : String) -> Bool {
-  let trimmed = station_common::trim_ascii(out)
-  if trimmed.length() == 0 { return false }
-  let mut end = trimmed.length()
-  for i in 0..<trimmed.length() {
-    let c = trimmed.code_unit_at(i)
-    if c == 32 || c == 9 || c == 10 || c == 13 { end = i; break }
-  }
-  let argv0 = trimmed.slice(0, end)
-  let mut last_sep = -1
-  for i in 0..<argv0.length() {
-    let c = argv0.code_unit_at(i)
-    if c == 47 || c == 92 { last_sep = i }
-  }
-  is_launcher_exe_basename(if last_sep >= 0 { argv0.slice(last_sep + 1, argv0.length()) } else { argv0 })
 }
 
 fn is_value_flag(flag : String) -> Bool {
@@ -633,6 +608,10 @@ fn run_station_cli(w : World, args : Array[String], cmd : String, cli_args : Arr
     let _ = host_local_mode()
   }
   let env = collect_full_env()
+  if cmd == "admin" {
+    // It names the proxy of each request itself, an https one's alone: the network's own lookup finds none.
+    for name in ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] { let _ = host_forget_env(name.as_cstr()) }
+  }
   let home = env.get("HOME").unwrap_or("")
   let data = station_ops::data_dir(cli_args, env.get("STILLFAIL_DATA"), home, sep="/")
   let default_app = opt(args, "--app").unwrap_or(resolve_default_app(args))
@@ -651,11 +630,16 @@ fn run_station_cli(w : World, args : Array[String], cmd : String, cli_args : Arr
       host_mesh::verify_cli_signature(alg, pk, sig, msg)
     }),
   }
-  let res = station_cli::dispatch_cli(cli_args, env, ports)
+  let dispatched = fn(argv : Array[String]) -> station_cli::CliResult { station_cli::dispatch_cli(argv, env, ports) }
+  let res = match (if cmd == "enroll" { pair_code_in(cli_args) } else { None }) {
+    Some(at) => enroll_by_code(w, cli_args, env, data, ports, at, dispatched)
+    None => dispatched(cli_args)
+  }
   if started[0] {
     host_shim::stop()
     let _ = station_sys::rmdir(shell_dir)
   }
+  if cmd == "admin" { let _ = host_say_as_written() }
   if res.stdout.length() > 0 { io_println(w, strip_trailing_nl(res.stdout)) }
   if res.stderr.length() > 0 { io_eprintln(w, strip_trailing_nl(res.stderr)) }
   res.exit_code

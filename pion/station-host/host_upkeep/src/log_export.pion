@@ -512,64 +512,31 @@ pub fn format_log_stderr_line(line : LogLine) -> String {
   sb.to_string()
 }
 
-pub fn is_closed_stream_error(code : String) -> Bool {
-  code == "EIO" ||
-  code == "EPIPE" ||
-  code == "EBADF" ||
-  code == "ERR_STREAM_DESTROYED" ||
-  code == "ERR_STREAM_WRITE_AFTER_END"
+/// The record saying how many lines were dropped before these; None where none was.
+fn dropped_record(dropped : Int, now_ms : Int64, home : String) -> Option[base_codec::Json] {
+  if dropped <= 0 { return None }
+  Some(log_record(
+    LogLine::{
+      ms: now_ms,
+      level: LogLevel::Warn,
+      at: "telemetry",
+      message: "log lines dropped before they could be sent",
+      fields: [("dropped", base_codec::json_int(dropped))],
+    },
+    home,
+  ))
 }
 
-/// Safe stderr writer matching Node `writeStderr` (station/src/ops/log.ts:30-45):
-/// swallows closed-stream errors (`EIO`, `EPIPE`, `EBADF`, ...) and marks the stream broken so
-/// subsequent writes stop pounding it, while transient errors (e.g. `ENOSPC`) do not silence it.
-pub struct StderrWriter {
-  mut broken : Bool
-  write_fn : (String) -> Result[Unit, String]
-}
+fn otlp_logs_scope() -> base_codec::Json { base_codec::json_obj([("name", base_codec::json_str("stillfail-station"))]) }
 
-pub fn StderrWriter::new(write_fn : (String) -> Result[Unit, String]) -> StderrWriter {
-  StderrWriter::{ broken: false, write_fn }
-}
-
-pub fn StderrWriter::write(self : StderrWriter, text : String) -> Unit {
-  if self.broken { return }
-  match (self.write_fn)(text) {
-    Ok(_) => ()
-    Err(code) => if is_closed_stream_error(code) { self.broken = true }
-  }
-}
-
-pub fn StderrWriter::is_broken(self : StderrWriter) -> Bool {
-  self.broken
-}
-
-pub fn build_otlp_logs_body(
-  lines : Array[LogLine],
+fn otlp_logs_resource(
   station : String,
-  dropped : Int,
-  home : String,
-  now_ms : Int64,
   version : String,
   os : Option[String],
   arch : Option[String],
   runtime : Option[String],
   role : Option[String],
-) -> String {
-  let records : Array[base_codec::Json] = []
-  for l in lines { records.push(log_record(l, home)) }
-  if dropped > 0 {
-    records.push(log_record(
-      LogLine::{
-        ms: now_ms,
-        level: LogLevel::Warn,
-        at: "telemetry",
-        message: "log lines dropped before they could be sent",
-        fields: [("dropped", base_codec::json_int(dropped))],
-      },
-      home,
-    ))
-  }
+) -> base_codec::Json {
   let resource : Array[base_codec::Json] = [
     otlp_log_attribute("service.name", base_codec::json_str("stillfail-station")),
     otlp_log_attribute("service.version", base_codec::json_str(version)),
@@ -579,24 +546,5 @@ pub fn build_otlp_logs_body(
   match arch { Some(v) => resource.push(otlp_log_attribute("host.arch", base_codec::json_str(v))); None => () }
   match runtime { Some(v) => resource.push(otlp_log_attribute("process.runtime.name", base_codec::json_str(v))); None => () }
   match role { Some(v) => resource.push(otlp_log_attribute("stillfail.role", base_codec::json_str(v))); None => () }
-  let payload = base_codec::json_obj([
-    (
-      "resourceLogs",
-      base_codec::json_arr([
-        base_codec::json_obj([
-          ("resource", base_codec::json_obj([("attributes", base_codec::json_arr(resource))])),
-          (
-            "scopeLogs",
-            base_codec::json_arr([
-              base_codec::json_obj([
-                ("scope", base_codec::json_obj([("name", base_codec::json_str("stillfail-station"))])),
-                ("logRecords", base_codec::json_arr(records)),
-              ]),
-            ]),
-          ),
-        ]),
-      ]),
-    ),
-  ])
-  base_codec::json_stringify(payload)
+  base_codec::json_obj([("attributes", base_codec::json_arr(resource))])
 }

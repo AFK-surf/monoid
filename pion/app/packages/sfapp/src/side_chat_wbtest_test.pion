@@ -106,22 +106,28 @@ test "大屏: the side NewChat sent makes a chat as NewChat does, the panel then
 }
 
 ///|
-test "/btw opens the side NewChat with the mark and its question, nothing sent" {
+test "/btw with question opens the side panel and sends it into a new side chat" {
   let calls : Array[Made] = []
   let (t, src) = btw_app_tester(calls, 1280.0, 800.0, 0)
   desk_field_tap(t)
   t.type_text("/btw 截图放在哪个目录？")
   t.draw()
-  tap_send(t)
+  t.key(ui::key_code_enter)
+  t.run_for(ui::move_most_ms)
   t.run_for(ui::move_most_ms)
   if !(sfbase::app.nav.top() is .Chat(_)) { panic("left the chat") }
-  if !(side_tabs_now(src) == ([sfpages::side_new_tab()], sfpages::side_new_tab())) { panic("the side NewChat's tab is not open") }
-  if !(sfbase::writing(src, sfpages::side_draft_key(side_parent())).field.text() == "@整理发布清单 截图放在哪个目录？") { panic("the side NewChat's draft not filled") }
-  if !(named(calls, "chat.send").length() == 0 && named(calls, "newChat.create").length() == 0) { panic("sent something") }
+  let made = named(calls, "newChat.create")
+  if !(made.length() == 1) { panic("newChat.create called \{made.length()} times") }
+  let key = settings::text(Some(made[0].params), "key")
+  let station = settings::text(Some(made[0].params), "station")
+  let sent = collections::arr_filter(named(calls, "chat.send"), fn(m) { m.params.stringify().contains(key) })
+  if !(sent.length() == 1) { panic("its message sent \{sent.length()} times into \{key}") }
+  let tab = sfpages::side_tab_of(sfbase::ChatRef::{ station, session: key, title: "", station_name: "" })
+  if !(side_tabs_now(src) == ([tab], tab)) { panic("the panel is not the chat made: " + side_tabs_now(src).0.join(",")) }
 }
 
 ///|
-test "小屏: the side NewChat opens in a sheet over the chat" {
+test "小屏: /btw with question opens in a sheet over the chat and sends" {
   let calls : Array[Made] = []
   let (t, src) = btw_app_tester(calls, 390.0, 844.0, 2)
   desk_field_tap(t)
@@ -129,10 +135,15 @@ test "小屏: the side NewChat opens in a sheet over the chat" {
   t.draw()
   tap_send(t)
   t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
   if !(sfbase::app.nav.top() is .Chat(_)) { panic("left the chat") }
   if !(t.find("侧边对话") is Some(_)) { panic("no side chat's sheet") }
   if !(side_tabs_now(src).0.is_empty()) { panic("a side panel's tab opened on a phone") }
-  if !(sfbase::writing(src, sfpages::side_draft_key(side_parent())).field.text() == "@整理发布清单 截图放在哪个目录？") { panic("the side NewChat's draft not filled") }
+  let made = named(calls, "newChat.create")
+  if !(made.length() == 1) { panic("newChat.create called \{made.length()} times") }
+  let key = settings::text(Some(made[0].params), "key")
+  let sent = collections::arr_filter(named(calls, "chat.send"), fn(m) { m.params.stringify().contains(key) })
+  if !(sent.length() == 1) { panic("its message sent \{sent.length()} times into \{key}") }
 }
 
 ///|
@@ -361,12 +372,20 @@ fn side_placed(station : String, name : String) -> Result[codec::Json, codec::Js
 }
 
 ///|
+/// How many times a send asked where its chat goes: not the askings ahead, as the words are put in (`ahead`).
+fn side_sends_placed(calls : Array[Made]) -> Int {
+  collections::arr_filter(named(calls, "newChat.place"), fn(m) { !settings::flag(Some(m.params), "ahead") }).length()
+}
+
+///|
 test "automatic assignment: the side NewChat's asking where and the NewChat page's never wait on, drop nor let go of each other's" {
   let calls : Array[Made] = []
   let places : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
   let became : Array[sfbase::ChatRef] = []
-  let (t, src) = side_beside_page(calls, fn(name, _, done) {
+  let (t, src) = side_beside_page(calls, fn(name, params, done) {
     if name != "newChat.place" { return false }
+    // (asked ahead as the words are put in, its answer read by no one)
+    if settings::flag(Some(params), "ahead") { done(Ok(codec::Json::Null)); return true }
     places.push(done)
     true
   }, became)
@@ -377,7 +396,7 @@ test "automatic assignment: the side NewChat's asking where and the NewChat page
   if places.length() != 1 { panic("the side NewChat did not ask where its chat goes: " + collections::arr_map(calls, fn(m) { m.name }).join(",")) }
   // (the page sends while the side NewChat's asking is out: asked too, never held for the side's)
   side_beside_send(t, false)
-  if places.length() != 2 { panic("the NewChat page's send waited on the side NewChat's asking: \{named(calls, "newChat.place").length()} asked") }
+  if places.length() != 2 { panic("the NewChat page's send waited on the side NewChat's asking: \{side_sends_placed(calls)} asked") }
   // (the page's answered first: its chat made and sent, the page let go of as it becomes it)
   places[1](side_placed("ws1/st1", "Willow"))
   t.run_for(ui::move_most_ms)
@@ -398,12 +417,14 @@ test "automatic assignment: the side NewChat's chat made never takes the NewChat
   let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
   let became : Array[sfbase::ChatRef] = []
   let (t, src) = side_beside_page(calls, fn(name, params, done) {
+    // (asked ahead as the words are put in, its answer read by no one)
+    if name == "newChat.place" && settings::flag(Some(params), "ahead") { done(Ok(codec::Json::Null)); return true }
     if name == "newChat.place" || name == "composer.take" || name == "newChat.create" || name == "chat.send" {
       seen.push(name + " " + settings::text(Some(params), "station"))
     }
     if name == "newChat.place" {
       // (the page's put on Maple, the side's on Willow)
-      done(if named(calls, "newChat.place").length() == 1 { side_placed("ws1/st2", "Maple") } else { side_placed("ws1/st1", "Willow") })
+      done(if side_sends_placed(calls) == 1 { side_placed("ws1/st2", "Maple") } else { side_placed("ws1/st1", "Willow") })
       return true
     }
     // (the page's first taking held till its chat is made, then refused: its chat made, its words not gone)
@@ -633,8 +654,8 @@ test "大屏: Comma look side chat keeps a full-height 1px divider painted above
         }
       }
       let env_list : Array[(String, String)] = [
-        ("MBUI_LOOK", "comma"),
-        ("MBUI_DARK", if dark { "1" } else { "0" }),
+        ("STILLFAIL_LOOK", "comma"),
+        ("STILLFAIL_DARK", if dark { "1" } else { "0" }),
       ]
       let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=800.0, dark=dark, platform=0, corners_held=false, env=env_list, loc="src/sfapp/side_chat_wbtest_test.pion:639:15-639:230@stillfail")
       t.run_for(ui::move_most_ms)
@@ -648,13 +669,13 @@ test "大屏: Comma look side chat keeps a full-height 1px divider painted above
         let mut divider_x = 0.0
         for i, r in rects {
           let (rx, ry, rw, rh, color) = r
-          if rx > 600.0 && ry <= 0.5 && (rw - 1.0).abs() < 0.01 && rh >= 799.0 && color == line_ink {
+          if rx > 600.0 && ry <= 0.5 && (rw - sf::comma_surface_edge_w).abs() < 0.01 && rh >= 799.0 && color == line_ink {
             divider_idx = i
             divider_x = rx
           }
         }
         if divider_idx < 0 {
-          fail = "\{mode} dark=\{dark}: missing full-height 1px Comma divider in side panel"
+          fail = "\{mode} dark=\{dark}: missing full-height hairline Comma divider in side panel"
         } else {
           for i in (divider_idx + 1)..<rects.length() {
             let (rx, ry, rw, rh, color) = rects[i]
@@ -673,4 +694,279 @@ test "大屏: Comma look side chat keeps a full-height 1px divider painted above
       }
     }
   }
+}
+
+///|
+test "/btw with question restores base side draft after isolated send and disarms on local edit while waiting" {
+  // 1. Existing unsent base draft: /btw <q> sends via isolated key, preserves base draft, and restores side:new to base.
+  let calls : Array[Made] = []
+  let (t, src) = btw_app_tester(calls, 1280.0, 800.0, 0)
+  let base_key = sfpages::side_draft_key(side_parent())
+  sfbase::writing_set_text(src, base_key, "保留的未发送草稿")
+  desk_field_tap(t)
+  t.type_text("/btw 查一下日志")
+  t.draw()
+  t.key(ui::key_code_enter)
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  if !(named(calls, "newChat.create").length() == 1) { panic("expected 1 newChat.create for isolated /btw send") }
+  if !(sfbase::writing(src, base_key).field.text() == "保留的未发送草稿") {
+    panic("base side draft was clobbered: " + sfbase::writing(src, base_key).field.text())
+  }
+  // Reopening side:new via bare side_ask must show the restored base draft (not a stale -btw-* draft).
+  sfpages::side_ask(src, side_parent(), Option::None, "", Option::None, 1280.0)
+  t.run_for(ui::move_most_ms)
+  let base_text = sfbase::writing(src, base_key).field.text()
+  if !base_text.contains("保留的未发送草稿") {
+    panic("base draft missing after reopening side:new: " + base_text)
+  }
+  if !(collections::arr_iter(t.semantics()).any(fn(n) { n.value.contains("保留的未发送草稿") })) {
+    panic("restored base draft is not visible in reopened side:new")
+  }
+
+  // 2. User edits composer while station/newChat is waiting -> auto-send is disarmed and does not fire once ready.
+  new_run()
+  let calls2 : Array[Made] = []
+  let waiting_sig = signals::signal(true, same=fn(a, b) { a == b })
+  let base_src = sffixture::fixture("chat")
+  let src2 : sfbase::Source = sfbase::Source::{
+    ..base_src,
+    topic_read: fn(name, params) {
+      let tp = base_src.topic(name, params).get().snapshot()
+      if name == "newChat" {
+        match tp.value {
+          Some(codec::Json::Object(m)) => {
+            let o = m.copy()
+            let w_now = waiting_sig.get()
+            o.set("waiting", if w_now { codec::Json::True } else { codec::Json::False })
+            sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(o)), version: tp.version + (if w_now { 1 } else { 2 }) }
+          }
+          _ => tp
+        }
+      } else {
+        tp
+      }
+    },
+    call: fn(name, params, done) {
+      calls2.push(Made::{ name, params, bytes: Option::None, done })
+      (base_src.call)(name, params, done)
+    },
+  }
+  sfbase::open_chat(side_parent())
+  let t2 = ui::Tester::new(fn(c) { view(c, src2) }, tree=app_tree(src2), w=1280.0, h=800.0, platform=0, loc="src/sfapp/side_chat_wbtest_test.pion@stillfail")
+  t2.run_for(ui::move_most_ms)
+  desk_field_tap(t2)
+  t2.type_text("/btw 等会再发")
+  t2.draw()
+  t2.key(ui::key_code_enter)
+  t2.run_for(ui::move_most_ms)
+  if !(named(calls2, "newChat.create").length() == 0) { panic("must not send while waiting=true") }
+  // User modifies the side composer locally while still waiting (tap the side TextField holding the /btw text and type).
+  let fields2 = collections::arr_filter(t2.semantics(), fn(n) { n.value.contains("等会再发") })
+  if !(fields2.length() == 1) { panic("expected 1 side TextField holding /btw text, got " + fields2.length().to_string()) }
+  let fx = fields2[0].rect.0 + fields2[0].rect.2 / 2.0
+  let fy = fields2[0].rect.1 + fields2[0].rect.3 / 2.0
+  t2.tap(fx, fy)
+  t2.type_text("（补充中")
+  t2.draw()
+  t2.run_for(ui::move_most_ms)
+  // Now station becomes ready: auto-send must stay disarmed so half-typed edits are never sent.
+  waiting_sig.set(false)
+  t2.run_for(ui::move_most_ms)
+  t2.run_for(ui::move_most_ms)
+  if !(named(calls2, "newChat.create").length() == 0) { panic("auto-send fired after user edited draft while waiting") }
+  // 2b. Positive control: identical waiting=true -> false flow WITHOUT user edit must drive auto-send to fire.
+  new_run()
+  let calls_pos : Array[Made] = []
+  let waiting_pos = signals::signal(true, same=fn(a, b) { a == b })
+  let base_pos = sffixture::fixture("chat")
+  let src_pos : sfbase::Source = sfbase::Source::{
+    ..base_pos,
+    topic_read: fn(name, params) {
+      let tp = base_pos.topic(name, params).get().snapshot()
+      if name == "newChat" {
+        match tp.value {
+          Some(codec::Json::Object(m)) => {
+            let o = m.copy()
+            let w_now = waiting_pos.get()
+            o.set("waiting", if w_now { codec::Json::True } else { codec::Json::False })
+            sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(o)), version: tp.version + (if w_now { 1 } else { 2 }) }
+          }
+          _ => tp
+        }
+      } else {
+        tp
+      }
+    },
+    call: fn(name, params, done) {
+      calls_pos.push(Made::{ name, params, bytes: Option::None, done })
+      (base_pos.call)(name, params, done)
+    },
+  }
+  sfbase::open_chat(side_parent())
+  let t_pos = ui::Tester::new(fn(c) { view(c, src_pos) }, tree=app_tree(src_pos), w=1280.0, h=800.0, platform=0, loc="src/sfapp/side_chat_wbtest_test.pion@stillfail")
+  t_pos.run_for(ui::move_most_ms)
+  desk_field_tap(t_pos)
+  t_pos.type_text("/btw 马上就发")
+  t_pos.draw()
+  t_pos.key(ui::key_code_enter)
+  t_pos.run_for(ui::move_most_ms)
+  if !(named(calls_pos, "newChat.create").length() == 0) { panic("positive control must not send while waiting=true") }
+  waiting_pos.set(false)
+  t_pos.run_for(ui::move_most_ms)
+  t_pos.run_for(ui::move_most_ms)
+  if !(named(calls_pos, "newChat.create").length() == 1) { panic("positive control: auto-send did not fire once waiting flipped false") }
+
+  // 3. User-edited isolated -btw-* draft survives unmount (tab switch / close) and subsequent bare /btw without losing edits.
+  new_run()
+  let calls3 : Array[Made] = []
+  let waiting3 = signals::signal(true, same=fn(a, b) { a == b })
+  let base_src3 = sffixture::fixture("chat")
+  let src3 : sfbase::Source = sfbase::Source::{
+    ..base_src3,
+    topic_read: fn(name, params) {
+      let tp = base_src3.topic(name, params).get().snapshot()
+      if name == "newChat" {
+        match tp.value {
+          Some(codec::Json::Object(m)) => {
+            let o = m.copy()
+            let w_now = waiting3.get()
+            o.set("waiting", if w_now { codec::Json::True } else { codec::Json::False })
+            sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(o)), version: tp.version + (if w_now { 1 } else { 2 }) }
+          }
+          _ => tp
+        }
+      } else {
+        tp
+      }
+    },
+    call: fn(name, params, done) {
+      calls3.push(Made::{ name, params, bytes: Option::None, done })
+      (base_src3.call)(name, params, done)
+    },
+  }
+  sfbase::open_chat(side_parent())
+  let t3 = ui::Tester::new(fn(c) { view(c, src3) }, tree=app_tree(src3), w=1280.0, h=800.0, platform=0, loc="src/sfapp/side_chat_wbtest_test.pion@stillfail")
+  t3.run_for(ui::move_most_ms)
+  let base_key3 = sfpages::side_draft_key(side_parent())
+  sfbase::writing_set_text(src3, base_key3, "原侧边草稿")
+  desk_field_tap(t3)
+  t3.type_text("/btw 用户会改它")
+  t3.draw()
+  t3.key(ui::key_code_enter)
+  t3.run_for(ui::move_most_ms)
+  let fields3 = collections::arr_filter(t3.semantics(), fn(n) { n.value.contains("用户会改它") })
+  if !(fields3.length() == 1) { panic("expected 1 isolated -btw-* field, got " + fields3.length().to_string()) }
+  t3.tap(fields3[0].rect.0 + fields3[0].rect.2 / 2.0, fields3[0].rect.1 + fields3[0].rect.3 / 2.0)
+  // (its words' end: its middle falls within them now its reference leads with its chat's marks, wider than an `@`)
+  t3.key(ui::key_code_text_end)
+  t3.type_text("已编辑")
+  t3.draw()
+  t3.run_for(ui::move_most_ms)
+  // Leave chat (unmounts side_new_node and runs holder.owns) then return and reopen via bare side_ask: user edit must survive!
+  sfbase::app.nav.replace(.Place("chats"))
+  t3.run_for(ui::move_most_ms)
+  sfbase::open_chat(side_parent())
+  t3.run_for(ui::move_most_ms)
+  sfpages::side_ask(src3, side_parent(), Option::None, "", Option::None, 1280.0)
+  t3.run_for(ui::move_most_ms)
+  if !(collections::arr_iter(t3.semantics()).any(fn(n) { n.value.contains("用户会改它已编辑") })) {
+    panic("edited isolated -btw-* draft was wiped after close + bare side_ask")
+  }
+  if !(sfbase::writing(src3, base_key3).field.text() == "原侧边草稿") {
+    panic("base side draft was altered while preserving edited -btw-* draft")
+  }
+
+  // 4. newChat.create failure on isolated -btw-* draft keeps the failed question visible in side:new (not hidden behind base),
+  //    and retrying successfully then commits and restores the original base side draft.
+  new_run()
+  let calls4 : Array[Made] = []
+  let (t4, src4) = side_app_tester(calls4, true)
+  let base_key4 = sfpages::side_draft_key(side_parent())
+  sfbase::writing_set_text(src4, base_key4, "失败时保留的原草稿")
+  desk_field_tap(t4)
+  t4.type_text("/btw 会失败的问题")
+  t4.draw()
+  t4.key(ui::key_code_enter)
+  t4.run_for(ui::move_most_ms)
+  t4.run_for(ui::move_most_ms)
+  let made4 = named(calls4, "newChat.create")
+  guard made4.length() == 1 else { panic("expected 1 held newChat.create, got " + made4.length().to_string()) }
+  (made4[0].done)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("station 不在线"))]))))
+  t4.run_for(ui::move_most_ms)
+  t4.run_for(ui::move_most_ms)
+  if !(side_tabs_now(src4) == ([sfpages::side_new_tab()], sfpages::side_new_tab())) {
+    panic("side tab did not return to side:new on newChat.create failure")
+  }
+  if !(collections::arr_iter(t4.semantics()).any(fn(n) { n.value.contains("会失败的问题") })) {
+    panic("failed isolated /btw question is hidden instead of visible in reopened side:new")
+  }
+  if !(sfbase::writing(src4, base_key4).field.text() == "失败时保留的原草稿") {
+    panic("base draft was clobbered on newChat.create failure")
+  }
+  // Retry send on the failed -btw-* draft and let newChat.create succeed: once committed, base draft is restored.
+  side_tap_send(t4)
+  t4.run_for(ui::move_most_ms)
+  let made4_retry = named(calls4, "newChat.create")
+  guard made4_retry.length() == 2 else { panic("expected retry newChat.create, got " + made4_retry.length().to_string()) }
+  (made4_retry[1].done)(Ok(codec::Json::Object(collections::ordered_map_new())))
+  t4.run_for(ui::move_most_ms)
+  t4.run_for(ui::move_most_ms)
+  sfpages::side_ask(src4, side_parent(), Option::None, "", Option::None, 1280.0)
+  t4.run_for(ui::move_most_ms)
+  if !(collections::arr_iter(t4.semantics()).any(fn(n) { n.value.contains("失败时保留的原草稿") })) {
+    panic("base draft was not restored after retried -btw-* send committed")
+  }
+}
+
+///|
+test "大屏: a chat of another station beside the chat has its own station and model over its composer, none of the window's own popovers; its list's scroll bar ends over them" {
+  let calls : Array[Made] = []
+  new_run()
+  // (the chats with a led sub-chat and services, their agent on a model of its own)
+  let base = sffixture::fixture("chat")
+  let over = wide_bar_neon_over(with_subchats=true, with_jobs=true)
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+    (base.call)(name, params, done)
+  }, topic_read: fn(name, params) { over(name, base.topic(name, params).get().snapshot()) } }
+  // (a chat of another station, Maple's, open; the long chat on Willow beside it)
+  let page = sfbase::ChatRef::{ station: "ws1/st2", session: "s-c3", title: "夜里的构建又失败了", station_name: "Maple" }
+  sfbase::open_chat(page)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/side_chat_wbtest_test.pion:1@stillfail")
+  t.run_for(ui::move_most_ms)
+  let other = side_parent()
+  sfdesk::side_chat_became(page, other)
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  if !(sfdesk::side_now(src, page).1 == sfpages::side_tab_of(other)) { panic("the side chat's tab not in front") }
+  let side_x = 900.0
+  let in_side = fn(x : Double) { x > side_x }
+  // (its own station and its agent's model, in the panel)
+  let words_in_side = fn(word : String) { collections::arr_iter(t.words()).any(fn(w) { w.0 == word && in_side(w.1) && w.2 > 600.0 }) }
+  if !words_in_side("Willow") { panic("the side chat's own station not over its composer") }
+  if !words_in_side("Gemini 4 Neon") { panic("the side chat's agent's model not over its composer") }
+  if collections::arr_iter(t.words()).any(fn(w) { w.0 == "Maple" && in_side(w.1) && w.2 > 600.0 }) { panic("the page's station in the side panel") }
+  // (the window's own popovers the page's alone: its services and sub-chats over the page's composer, none in the panel)
+  let services = sf::t("web-main.jobs.services")
+  if !collections::arr_iter(t.all(.Button)).any(fn(b) { b.label == services && !in_side(b.rect.0) }) { panic("no services over the page's composer to compare with: " + collections::arr_map(collections::arr_filter(t.all(.Button), fn(b) { b.rect.1 > 600.0 }), fn(b) { "\{b.label}@\{b.rect.0},\{b.rect.1}" }).join(" | ")) }
+  if collections::arr_iter(t.all(.Button)).any(fn(b) { b.label == services && in_side(b.rect.0) }) { panic("the window's services in the side panel") }
+  let faults = t.corner_faults()
+  if !faults.is_empty() { panic("corner faults \{faults.join(" | ")}") }
+  // (its list's scroll bar, at its end, stops just over the capsule over its composer: the list keeps the capsule's
+  // room at its foot, as the page's does, so the bar leaves no capsule-high gap over it)
+  let capsules = collections::arr_filter(t.all(.Button), fn(b) { in_side(b.rect.0) && b.label.contains("Gemini 4 Neon") })
+  if capsules.is_empty() { panic("no model capsule in the side panel") }
+  let capsule = capsules[0].rect
+  t.wheel(1000.0, 400.0, -4000.0)
+  t.run_for(ui::move_most_ms)
+  t.wheel(1000.0, 400.0, 8000.0)
+  t.run_for(ui::move_most_ms)
+  t.move_to(1280.0 - ui::scroll_bar_near + 1.0, 400.0)
+  t.run_for(ui::move_most_ms)
+  let thumbs = collections::arr_filter(t.drawn_order(), fn(d) { d.0 == 0 && d.3 == ui::scroll_bar_size && d.1 > 1200.0 && d.5 > 0.0 })
+  if thumbs.is_empty() { panic("no scroll bar in the side panel") }
+  let foot = thumbs[0].2 + thumbs[0].4
+  if foot > capsule.1 { panic("the side chat's scroll bar ends at \{foot}, under its capsule's top \{capsule.1}") }
+  if capsule.1 - foot >= capsule.3 { panic("the side chat's scroll bar ends at \{foot}, a capsule's room (\{capsule.3}) over its capsule at \{capsule.1}") }
 }

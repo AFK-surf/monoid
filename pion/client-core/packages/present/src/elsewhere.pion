@@ -77,7 +77,7 @@ pub struct Heard {
 // ── markdownOf ──
 
 fn el_at(s : String, i : Int) -> Int {
-  if i < 0 || i >= s.length() { -1 } else { s.to_bytes()[i].to_int() }
+  if i < 0 || i >= s.length() { -1 } else { s.code_unit_at(i) }
 }
 
 fn el_word(b : Int) -> Bool {
@@ -86,9 +86,8 @@ fn el_word(b : Int) -> Bool {
 
 /// Where the code point ending just before byte `i` begins.
 fn el_prev_start(s : String, i : Int) -> Int {
-  let bs = s.to_bytes()
   let mut j = i - 1
-  while j > 0 && bs[j].to_int() >= 0x80 && bs[j].to_int() < 0xC0 {
+  while j > 0 && s.code_unit_at(j) >= 0x80 && s.code_unit_at(j) < 0xC0 {
     j -= 1
   }
   j
@@ -137,14 +136,17 @@ fn el_marked(s : String, m : Int, mm : String) -> String {
       j += 1
       continue
     }
-    out.write_string(s.slice(pos, j))
+    out.write_substring(s, pos, j)
     out.write_string(mm)
-    out.write_string(s.slice(j + 1, e))
+    out.write_substring(s, j + 1, e)
     out.write_string(mm)
     pos = e + 1
     j = e + 1
   }
-  out.write_string(s.slice(pos, n))
+  if pos == 0 {
+    return s
+  }
+  out.write_substring(s, pos, n)
   out.to_string()
 }
 
@@ -160,17 +162,21 @@ fn el_bullets(s : String) -> String {
       while el_at(s, q) == 32 || el_at(s, q) == 9 {
         q += 1
       }
-      if s.slice(q, n).starts_with("• ") {
-        out.write_string(s.slice(pos, q))
+      // (`• ` is the bytes E2 80 A2 20)
+      if q + 3 < n && s.code_unit_at(q) == 0xE2 && s.code_unit_at(q + 1) == 0x80 && s.code_unit_at(q + 2) == 0xA2 && s.code_unit_at(q + 3) == 32 {
+        out.write_substring(s, pos, q)
         out.write_string("- ")
-        pos = q + "• ".length()
+        pos = q + 4
         i = pos
         continue
       }
     }
     i += 1
   }
-  out.write_string(s.slice(pos, n))
+  if pos == 0 {
+    return s
+  }
+  out.write_substring(s, pos, n)
   out.to_string()
 }
 
@@ -179,10 +185,11 @@ let g_el_link_named : regex::Regex = ts_re("<((?:https?|mailto):[^|>" + TS_S_IN 
 let g_el_channel : regex::Regex = ts_re("<#[A-Z0-9]+\\|([^>]+)>")
 
 fn el_prose(part : String) -> String {
-  let a = g_el_link_named.replace_all(part, "[$2]($1)")
+  // (both patterns begin with `<`, the channel's with `<#`: where it is not there, neither matches)
+  let a = if part.contains("<") { g_el_link_named.replace_all(part, "[$2]($1)") } else { part }
   // (`<url>` stays as it is: the TypeScript core writes it back the same)
   let c = el_bullets(a)
-  let d = g_el_channel.replace_all(c, "#$1")
+  let d = if c.contains("<#") { g_el_channel.replace_all(c, "#$1") } else { c }
   let e = el_marked(d, 42, "**")
   let f = el_marked(e, 126, "~~")
   hw_replace(hw_replace(hw_replace(f, "&lt;", "\\<"), "&gt;", ">"), "&amp;", "&")
@@ -201,7 +208,7 @@ pub fn markdown_of(mrkdwn : String) -> String {
       continue
     }
     let mut end = -1
-    if mrkdwn.slice(p, n).starts_with("```") {
+    if p + 2 < n && el_at(mrkdwn, p + 1) == 96 && el_at(mrkdwn, p + 2) == 96 {
       let close = hw_index_from(mrkdwn, "```", p + 3)
       if close >= 0 {
         end = close + 3
@@ -301,12 +308,15 @@ fn el_clean(s : String) -> String {
   for i in 0..<n {
     let b = el_at(s, i)
     if b == 92 || b == 47 || b < 32 {
-      out.write_string(s.slice(start, i))
+      out.write_substring(s, start, i)
       out.write_string("_")
       start = i + 1
     }
   }
-  out.write_string(s.slice(start, n))
+  if start == 0 {
+    return s
+  }
+  out.write_substring(s, start, n)
   out.to_string()
 }
 
@@ -330,10 +340,10 @@ pub fn safe_upload_name(id : String, name : String) -> String {
   let base = if dot > 0 { safe.slice(0, dot) } else { safe }
   // (whole code points while they fit)
   let mut cut = 0
-  let bs = base.to_bytes()
+  let base_n = base.length()
   let mut i = 0
-  while i < bs.length() {
-    let b = bs[i].to_int()
+  while i < base_n {
+    let b = base.code_unit_at(i)
     let len = if b >= 0xF0 { 4 } else if b >= 0xE0 { 3 } else if b >= 0xC0 { 2 } else { 1 }
     if i + len > room {
       break
@@ -470,26 +480,26 @@ pub fn js_number(raw : String) -> Option[Double] {
   if s == "" {
     return Some(0.0)
   }
-  let bs = s.to_bytes()
+  let len = s.length()
   let mut i = 0
-  if bs[0].to_int() == 43 || bs[0].to_int() == 45 {
+  if s.code_unit_at(0) == 43 || s.code_unit_at(0) == 45 {
     i = 1
   }
   let mut digits = 0
   let mut dot = false
   let mut exp = false
-  while i < bs.length() {
-    let c = bs[i].to_int()
+  while i < len {
+    let c = s.code_unit_at(i)
     if c >= 48 && c <= 57 {
       digits += 1
     } else if c == 46 && !dot && !exp {
       dot = true
     } else if (c == 101 || c == 69) && !exp && digits > 0 {
       exp = true
-      if i + 1 < bs.length() && (bs[i + 1].to_int() == 43 || bs[i + 1].to_int() == 45) {
+      if i + 1 < len && (s.code_unit_at(i + 1) == 43 || s.code_unit_at(i + 1) == 45) {
         i += 1
       }
-      if i + 1 >= bs.length() {
+      if i + 1 >= len {
         return None
       }
     } else {

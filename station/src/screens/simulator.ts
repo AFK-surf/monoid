@@ -14,13 +14,14 @@ import { join } from "node:path";
 import type { HelperApp } from "../helper/app.ts";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
-import { HelperView } from "./desktop.ts";
+import { type HelperError, HelperView } from "./desktop.ts";
+import { CaptureStrikes } from "./capture-strikes.ts";
 import { ScreenRefused } from "./hub.ts";
 import { SimDebug } from "./sim-debug.ts";
 import { SimInput } from "./sim-input.ts";
 import { type ChromeSource, chromeOf, displaysOf } from "./sim-chrome.ts";
 import { type Panel, panelOf } from "./sim-mask.ts";
-import { type ScreenSource, type ScreenView, type Screens, type ViewOptions, codecFor } from "./source.ts";
+import { type EndVerdict, type ScreenSource, type ScreenView, type Screens, type ViewOptions, codecFor } from "./source.ts";
 
 /// A booted device as simctl lists it: `bootedAt` its `lastUsedAt` (ms), which CoreSimulator sets as it boots.
 export type Booted = { udid: string; name: string; runtime: string; type: string; bootedAt?: number };
@@ -28,7 +29,7 @@ export type Booted = { udid: string; name: string; runtime: string; type: string
 /// The booted devices of `simctl list -j devices`: each with its runtime's name ("iOS 26.2", from its identifier).
 export function bootedOf(listed: unknown): Booted[] {
   const devices = (listed as { devices?: Record<string, unknown> } | null)?.devices;
-  if (devices === null || typeof devices !== "object") return [];
+  if (devices === null || typeof devices !== "object" || Array.isArray(devices)) throw new Error("missing devices object");
   const out: Booted[] = [];
   for (const [runtime, list] of Object.entries(devices)) {
     if (!Array.isArray(list)) continue;
@@ -85,19 +86,30 @@ export type SimulatorsOptions = {
   /// Where CoreSimulator keeps the devices (default ~/Library/Developer/CoreSimulator/Devices).
   devices?: string;
   run?: Run;
+  /// Deadline timer for the one simctl check after a capture ends (`wall.after`; a test's own).
+  after?: After;
 };
+
+/// How long a simulator's capture-end check waits for a fresh `simctl` list.
+export const END_CHECK_MS = 5_000;
+
+export type SimulatorCheck = (signal: AbortSignal) => Promise<"gone" | "booted" | { failed: string }>;
 
 /// The booted simulators, each a source in `screens` while it is booted.
 export class Simulators {
   readonly #o: SimulatorsOptions;
   readonly #run: Run;
   readonly #devices: string;
+  readonly #after: After;
   readonly #listed = new Map<string, { source: Simulator; remove: () => void }>();
   /// A device type's screen and panels (`#typed`), by its identifier.
   readonly #types = new Map<string, Typed>();
   readonly #watchers = new Map<string, FSWatcher>();
   #looking: Promise<void> | null = null;
   #again = false;
+  /// The reads of simctl's list in the order they were asked, and the last look that set the list.
+  #asks = 0;
+  #good = 0;
   /// Calls off the look armed after a change on disk.
   #soon: (() => void) | null = null;
   #closed = false;
@@ -107,6 +119,7 @@ export class Simulators {
     this.#o = options;
     this.#run = options.run ?? run;
     this.#devices = options.devices ?? join(homedir(), "Library/Developer/CoreSimulator/Devices");
+    this.#after = options.after ?? wall.after;
   }
 
   /// Follows the devices' changes (none where there are no simulators), and looks once.
@@ -132,7 +145,56 @@ export class Simulators {
     return this.#looking;
   }
 
+  #drop(udid: string) {
+    const listed = this.#listed.get(udid);
+    if (listed === undefined) return;
+    this.#listed.delete(udid);
+    listed.remove();
+    listed.source.gone();
+  }
+
+  async #check(udid: string, signal: AbortSignal): Promise<"gone" | "booted" | { failed: string }> {
+    if (signal.aborted || this.#closed) return { failed: "aborted" };
+    const listed = this.#listed.get(udid);
+    if (listed === undefined) return "gone";
+    const asked = ++this.#asks;
+    let stopTimer = () => {};
+    let onAbort = () => {};
+    try {
+      const wait = new Promise<"timeout" | "abort">((resolve) => {
+        // timer: deadline for the one simctl check after a simulator's capture ends.
+        stopTimer = this.#after(END_CHECK_MS, () => resolve("timeout"));
+        onAbort = () => resolve("abort");
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+      const probe = this.#run(SIMCTL, ["list", "-j", "devices"]).then(
+        (raw) => {
+          try {
+            return { ok: true as const, booted: bootedOf(JSON.parse(raw)) };
+          } catch {
+            return { ok: false as const };
+          }
+        },
+        () => ({ ok: false as const }),
+      );
+      const got = await Promise.race([probe, wait]);
+      if (signal.aborted || this.#closed || got === "abort") return { failed: "aborted" };
+      // (shut down meanwhile, or started anew as another source: this answer is not that one's)
+      if (this.#listed.get(udid) !== listed) return "gone";
+      if (got === "timeout") return { failed: "simctl did not list the simulators in time" };
+      if (!got.ok) return { failed: "simctl did not list the simulators" };
+      // (a look asked later that still lists it knows better: it may have started again)
+      if (this.#good > asked || got.booted.some((b) => b.udid === udid)) return "booted";
+      this.#drop(udid);
+      return "gone";
+    } finally {
+      stopTimer();
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+
   async #look() {
+    const asked = ++this.#asks;
     let booted: Booted[];
     try {
       booted = bootedOf(JSON.parse(await this.#run(SIMCTL, ["list", "-j", "devices"])));
@@ -143,17 +205,15 @@ export class Simulators {
       return;
     }
     if (this.#closed) return;
+    this.#good = asked;
     const now = new Set(booted.map((b) => b.udid));
-    for (const [udid, listed] of this.#listed) {
-      if (now.has(udid)) continue;
-      this.#listed.delete(udid);
-      listed.remove();
-      listed.source.gone();
+    for (const udid of [...this.#listed.keys()]) {
+      if (!now.has(udid)) this.#drop(udid);
     }
     for (const b of booted) {
       if (this.#listed.has(b.udid)) continue;
       const { model, size, panels, chrome } = await this.#typed(b.type);
-      const source = new Simulator(b, this.#o.helper!, size, this.#run, panels, chrome, undefined, model);
+      const source = new Simulator(b, this.#o.helper!, size, this.#run, panels, chrome, undefined, model, (signal) => this.#check(b.udid, signal));
       if (this.#closed || this.#listed.has(b.udid)) continue;
       this.#listed.set(b.udid, { source, remove: this.#o.screens.add(source) });
     }
@@ -271,8 +331,10 @@ export class Simulator implements ScreenSource {
   #size: { width: number; height: number };
   readonly #views = new Set<HelperView>();
   readonly #opening: { ms: number; after: After };
+  readonly #strikes = new CaptureStrikes();
+  readonly #check?: SimulatorCheck;
 
-  constructor(device: Booted, helper: HelperApp, size: { width: number; height: number }, simctl: Run = run, panels: Panel[] = [], chrome: ChromeSource[] = [], opening: { ms: number; after: After } = { ms: OPEN_TIMEOUT_MS, after: wall.after }, model = "") {
+  constructor(device: Booted, helper: HelperApp, size: { width: number; height: number }, simctl: Run = run, panels: Panel[] = [], chrome: ChromeSource[] = [], opening: { ms: number; after: After } = { ms: OPEN_TIMEOUT_MS, after: wall.after }, model = "", check?: SimulatorCheck) {
     this.id = `simulator:${device.udid}`;
     this.debug = new SimDebug(SIMCTL, device.udid, simctl, () => this.#picture());
     this.poses = device.type.endsWith(".iPhone-Duo");
@@ -284,6 +346,16 @@ export class Simulator implements ScreenSource {
     this.#simctl = simctl;
     this.#size = size;
     this.#opening = opening;
+    this.#check = check;
+  }
+
+  async reopenAfter(endedAt: number, openedAt: number, signal: AbortSignal): Promise<EndVerdict> {
+    if (this.#check === undefined) return "gone";
+    const status = await this.#check(signal);
+    if (signal.aborted) return { failed: "aborted" };
+    if (status === "gone") return "gone";
+    if (status !== "booted") return status;
+    return this.#strikes.strike(endedAt, openedAt, endedAt - openedAt) ? "reopen" : { failed: "" };
   }
 
   title(): string {
@@ -309,21 +381,27 @@ export class Simulator implements ScreenSource {
     // preview: a card that also takes a video still gets JPEGs).
     const codec = codecFor(options, ["h265", "h264", "jpeg"]);
     if (codec === undefined) throw new ScreenRefused(415, "station.screen.codec", { codec: "H.264, JPEG" });
-    const socket = await this.#helper.connect({ op: "simulator.view", udid: this.#device.udid, codec, maxWidth: options.maxWidth, maxHeight: options.maxHeight, ...(options.bitrate ? { bitrate: Math.round(options.bitrate) } : {}), ...(options.fps ? { fps: options.fps } : {}) });
-    const view = new HelperView(codec, socket, () => this.#views.delete(view), new SimInput(), "CoreSimulator");
-    this.#views.add(view);
-    let stop = () => {};
-    try {
-      // (the helper's own wait on the device, given up on: the view closed below, its socket with it)
-      const late = new Promise<never>((_, reject) => (stop = this.#opening.after(this.#opening.ms, () => reject(new Error(`the simulator's view did not open in ${this.#opening.ms} ms`)))));
-      await Promise.race([view.ready, late]);
-      return view;
-    } catch (error) {
-      view.close();
-      log.warn("screens", "a simulator's view did not open", { udid: this.#device.udid, error: (error as Error).message });
-      throw new ScreenRefused(503, "station.screen.failed", { said: (error as Error).message });
-    } finally {
-      stop();
+    for (let attempt = 0; ; attempt++) {
+      const socket = await this.#helper.connect({ op: "simulator.view", udid: this.#device.udid, codec, maxWidth: options.maxWidth, maxHeight: options.maxHeight, ...(options.bitrate ? { bitrate: Math.round(options.bitrate) } : {}), ...(options.fps ? { fps: options.fps } : {}), ...(options.chroma ? { chroma: options.chroma } : {}) });
+      const view = new HelperView(codec, socket, () => this.#views.delete(view), new SimInput(), "CoreSimulator");
+      this.#views.add(view);
+      let stop = () => {};
+      try {
+        // (the helper's own wait on the device, given up on: the view closed below, its socket with it)
+        const late = new Promise<never>((_, reject) => (stop = this.#opening.after(this.#opening.ms, () => reject(new Error(`the simulator's view did not open in ${this.#opening.ms} ms`)))));
+        await Promise.race([view.ready, late]);
+        return view;
+      } catch (error) {
+        view.close();
+        stop();
+        // The helper starts itself again (as a newer version): asked once more as it is back, as a desktop's view is.
+        const { code, pid } = error as HelperError;
+        if (code === "restart" && attempt === 0 && (await this.#helper.again(pid))) continue;
+        log.warn("screens", "a simulator's view did not open", { udid: this.#device.udid, error: (error as Error).message });
+        throw new ScreenRefused(503, "station.screen.failed", { said: (error as Error).message });
+      } finally {
+        stop();
+      }
     }
   }
 

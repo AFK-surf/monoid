@@ -10,7 +10,7 @@ import "transcript_io"
 
 pub let remote_key : String = "#remote"
 
-pub let IDLE_MS : Double = 14.0 * 24.0 * 3600.0 * 1000.0
+pub let IDLE_MS : Double = 3.0 * 24.0 * 3600.0 * 1000.0
 pub let GIVE_UP_MS : Double = 600000.0
 pub let MIRROR_IDLE_MS : Double = 24.0 * 3600.0 * 1000.0
 pub let MIRROR_RECENT_MS : Double = 3600000.0
@@ -21,7 +21,6 @@ pub let CLEAN_ANSWER_MS : Double = 1000.0
 pub let CLEAN_KEPT_MS : Double = 600000.0
 pub let GETS_MAX : Int = 200
 pub let MAX_FILE : Double = 1073741824.0
-pub let CHUNK_BYTES : Int = 262144
 pub let SWEEP_EVERY_MS : Double = 3600000.0
 
 pub struct SyncRun {
@@ -131,13 +130,10 @@ pub struct RemoteState {
   pub mut dedup_unsupported : Bool
   pub mut dedup_running : Bool
   pub mut dedup_preempted : Bool
+  mut relief_gen : Int
   pub mut dedup_preempt_gen : Int
   pub mut next_gen : Int64
   pub json_text : (base_codec::Json) -> String
-}
-
-pub fn RemoteState::new() -> RemoteState {
-  RemoteState::new_with_json_text(sessions_core::js_text)
 }
 
 /// Pure-Pion constructor with injectable number formatter (for unit tests without C FFI).
@@ -174,6 +170,7 @@ pub fn RemoteState::new_with_json_text(json_text : (base_codec::Json) -> String)
     dedup_unsupported: false,
     dedup_running: false,
     dedup_preempted: false,
+    relief_gen: 0,
     dedup_preempt_gen: 0,
     next_gen: 0.to_int64(),
     json_text: json_text,
@@ -1465,6 +1462,11 @@ pub fn RemoteCtx::remote_called_k(
     })
     return
   }
+  if method == "cancelRelief" {
+    self.state.relief_gen += 1
+    k(effect::Exit::Succeeded(base_codec::json_null()))
+    return
+  }
   if method == "relieve" {
     self.relieve_call_k(args, k)
     return
@@ -1505,4 +1507,8 @@ pub fn RemoteCtx::remote_called_k(
     return
   }
   k(effect::Exit::Failed(refusal("no remote method " + method)))
+}
+
+test "remote session idle TTL is three days" {
+  debug_assert(IDLE_MS == 259200000.0)
 }

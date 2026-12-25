@@ -1,0 +1,67 @@
+import "base_codec"
+import "core_bus"
+import "protocol"
+
+/// A station's move whose one target has `free` room.
+fn rsm_view(free : String) -> core_bus::TypedView {
+  let text = "{\"to\":\"willow\",\"toName\":\"Willow\",\"targets\":[{\"station\":\"willow\",\"name\":\"Willow\",\"free\":\"" + free + "\",\"why\":\"\"}],\"canMove\":true,\"active\":false,\"title\":\"T\",\"count\":\"0 / 0\",\"note\":\"\",\"allThere\":false,\"modules\":[],\"nothing\":\"\"}"
+  match core_bus::view_read("stationMove", text) { Some(v) => v; None => panic("made-up move") }
+}
+
+/// What the bus was handed of it: the struct itself (its target's room), never a JSON tree of it.
+fn rsm_frames(stage : String) -> String {
+  let out = StringBuilder::new()
+  for f in rtc_frames() {
+    if core_bus::frame_id(f) != 48L { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::StationMove(v)) => out.write_string(v.targets.items[0].free)
+      core_bus::CoreFrameKind::Same(_) => out.write_string("same")
+      _ => panic(stage + ": another frame")
+    }
+  }
+  out.to_string()
+}
+
+test "runtime: a station's move crosses the bus as the struct it was made as, and as text where the app takes none" {
+  let h = Harness::new()
+  let sess = rtc_session(h, 1)
+  let now = [rsm_view("1 GB")]
+  sess.core.router.set_topic_evaluator(fn(id, topic) {
+    if topic.name == "stationMove" { Some(protocol::CoreEvent::View(id, now[0])) } else { None }
+  })
+  let ask = fn() {
+    pion_rt_test_emitted_clear()
+    send(h, sess, "{\"id\":48,\"subscribe\":{\"topic\":\"stationMove\",\"workspace\":\"" + IT_WS1 + "\",\"station\":\"" + IT_WS1 + "/st\",\"to\":\"willow\",\"module\":\"chats\"},\"keyed\":true}")
+    let _ = drain_and_emit(sess)
+  }
+  let refresh = fn(free : String) {
+    now[0] = rsm_view(free)
+    pion_rt_test_emitted_clear()
+    emit_topic_refresh(sess, "stationMove")
+    let _ = drain_and_emit(sess)
+  }
+  let _ = core_bus::enable(typed=true)
+  ask()
+  if rsm_frames("first") != "1 GB" { panic("first: " + emitted_text()) }
+  refresh("1 GB")
+  if rsm_frames("alike") != "" { panic("said again alike") }
+  refresh("2 GB")
+  if rsm_frames("changed") != "2 GB" { panic("changed") }
+  // (no struct taken: its text)
+  let _ = core_bus::enable(typed=false)
+  refresh("3 GB")
+  if emitted("\"id\":48,\"value\":{\"to\":") != 1 || emitted("\"3 GB\"") != 1 || emitted("\"view\":\"stationMove\"") != 1 { panic("typed off: " + emitted_text()) }
+  let _ = core_bus::enable(typed=true)
+  refresh("4 GB")
+  if rsm_frames("typed on") != "4 GB" { panic("typed on") }
+  send(h, sess, "{\"id\":48,\"unsubscribe\":true}")
+  let _ = drain_and_emit(sess)
+  ask()
+  if rsm_frames("asked again") != "4 GB" { panic("asked again") }
+  sess.core.router.switch_db(sess.core.db)
+  refresh("5 GB")
+  if rsm_frames("another database") != "5 GB" { panic("another database") }
+  core_bus::disable()
+  refresh("6 GB")
+  if emitted("\"id\":48,") != 1 || emitted("\"6 GB\"") != 1 { panic("bus off: " + emitted_text()) }
+}

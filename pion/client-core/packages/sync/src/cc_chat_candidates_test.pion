@@ -116,11 +116,11 @@ test "chat dispatch: runtime ownership follows targets before and after registra
   ch_must(c.chat_frame_candidates(keys, Some(allow)) == Some([3L,1L]), "waiting whitelist and moved target")
   let tally = ChatTally::new()
   tally.chat = true
-  tally.scopes.push(ChatsChangedScope::{ canon_st: a, st_ws: CH_WS, all_dirty: false, has_unfound_ids: false, batch_threads: Map::new(), batch_sessions: Map::new(), row_ids: None, drawn_pages: Map::new() })
+  tally.scopes.push(ChatsChangedScope::{ canon_st: a, st_ws: CH_WS, all_dirty: false, has_unfound_ids: false, batch_threads: Map::new(), batch_sessions: Map::new(), row_ids: None, drawn_pages: Map::new(), drawn_seq: -1L, known_sessions: None })
   ch_must(c.chat_tally_candidates(tally) == Some([2L,3L]), "only unresolved")
   tally.non_row_touch = true
   ch_must(c.chat_tally_candidates(tally) == Some([]), "no scope filtering")
-  tally.scopes.push(ChatsChangedScope::{ canon_st: a, st_ws: CH_WS, all_dirty: false, has_unfound_ids: true, batch_threads: Map::new(), batch_sessions: Map::new(), row_ids: None, drawn_pages: Map::new() })
+  tally.scopes.push(ChatsChangedScope::{ canon_st: a, st_ws: CH_WS, all_dirty: false, has_unfound_ids: true, batch_threads: Map::new(), batch_sessions: Map::new(), row_ids: None, drawn_pages: Map::new(), drawn_seq: -1L, known_sessions: None })
   ch_must(c.chat_tally_candidates(tally).is_none(), "unfound includes resolved")
   c.runtime_chat_held(1L, Some(lifetime_topic("decisions", a, 7)))
   ch_must(c.chat_frame_candidates(keys, Some(allow)) == Some([3L]), "transferred")

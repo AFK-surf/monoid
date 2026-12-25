@@ -1,5 +1,4 @@
 import "collections"
-import "halt"
 import "settings"
 import "sf"
 import "sfapp"
@@ -41,7 +40,7 @@ fn wide_cold_open_init(w : Double, h : Double, platform : Int, a11y? : Bool) -> 
       }
     }
   }
-  let t = ui::Tester::new(fn(x) { sfapp::view(x, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=sfapptest::test_window_corner(platform), corners_held=false, words_over_held=false, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_realsize/wide_cold_open_budget_test.mbt:46:11-56:4@stillfail")
+  let t = ui::Tester::new(fn(x) { sfapp::view(x, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=sfapptest::test_window_corner(platform), corners_held=false, words_over_held=true, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_realsize/wide_cold_open_budget_test.mbt:46:11-56:4@stillfail")
   t.motion_unjudged(true)
   if a11y {
     t.set_a11y(true)
@@ -101,7 +100,7 @@ fn wide_cold_record(label : String, m : (Int, Int, Int, Int, Int), t : ui::Teste
   let delta_alive = alive - alive_before
   let (ls_n, ls_b) = sfbase::last_said_stats()
   let (ways_n, cum_b) = wide_cumulative_fixture_bytes(c)
-  halt::println(("cold-open | \{label} | made=\{m.0} let_go=\{m.1} laid=\{m.2} measured=\{m.3} bindings=\{m.4} | alive=\{alive} (\{wide_fmt_pct(alive, redline_nodes)}) delta=\{delta_alive} | last_said=\{ls_n}/\{wide_fmt_kb_mb(ls_b)} (\{wide_fmt_pct(ls_b, redline_ls)}) | cum_fixture=\{ways_n}/\{wide_fmt_kb_mb(cum_b)} (\{wide_fmt_pct(cum_b, redline_cum)})").to_string())
+  ui::log(("cold-open | \{label} | made=\{m.0} let_go=\{m.1} laid=\{m.2} measured=\{m.3} bindings=\{m.4} | alive=\{alive} (\{wide_fmt_pct(alive, redline_nodes)}) delta=\{delta_alive} | last_said=\{ls_n}/\{wide_fmt_kb_mb(ls_b)} (\{wide_fmt_pct(ls_b, redline_ls)}) | cum_fixture=\{ways_n}/\{wide_fmt_kb_mb(cum_b)} (\{wide_fmt_pct(cum_b, redline_cum)})").to_string())
   if !(t.at_rest()) { panic("assertion failed at wide_cold_open_budget_test.mbt:187: \{label}: expected at_rest() == true, why=\{t.rest_why()}") }
   if !(t.unasked_faults() == []) { panic("assert_eq failed at wide_cold_open_budget_test.mbt:188: \{label}: unasked faults") }
   if !(tree.due_count() == t.subtree_timeline_count(tree.root())) { panic("assert_eq failed at wide_cold_open_budget_test.mbt:189: \{label}: parked subtrees must own 0 timeline entries (total=\{tree.due_count()}, mounted=\{t.subtree_timeline_count(tree.root())})") }
@@ -245,10 +244,9 @@ test "wide cold-open budget: Large (1280x800) full Place and key sub-page cold-o
   let alive_pre_prof = collections::opt_unwrap(ui::view_tree()).alive()
   let m_prof = wide_go_place(t_prof, "profiles", chat_prof)
   wide_cold_record("large/profiles(overview)", m_prof, t_prof, c_prof, alive_pre_prof)
-  // Hotspot #2's shared QuotaMeasCache, where anything on real-size Profiles still measures quota chips (the
-  // accounts' one-line cards measure none): never missing more than it hits.
+  // Hard-verify Hotspot #2 shared QuotaMeasCache is actively hitting across accounts on real-size Profiles.
   let (q_hits, q_misses) = sfbase::quota_meas_cache_stats()
-  if !(q_hits >= q_misses) { panic("assertion failed at wide_cold_open_budget_test.mbt:336: large/profiles(overview): expected QuotaMeasCache hits >= misses (hits=\{q_hits}, misses=\{q_misses})") }
+  if !(q_hits > 0 && q_hits >= q_misses) { panic("assertion failed at wide_cold_open_budget_test.mbt:336: large/profiles(overview): expected QuotaMeasCache hits >= misses (hits=\{q_hits}, misses=\{q_misses})") }
   if !(collections::arr_filter(t_prof.audit(), non_pane_seam) == []) { panic("assert_eq failed at wide_cold_open_budget_test.mbt:337") }
   let alive_pre_p1 = collections::opt_unwrap(ui::view_tree()).alive()
   let m_p1 = wide_pick_profile(t_prof, src_prof, ws_prof, settings::Route::Profile(profiles[0].0, profiles[0].1))
@@ -276,7 +274,7 @@ test "wide cold-open budget: Large (1280x800) full Place and key sub-page cold-o
   let m_set = wide_budget_step(t_set, fn() { sfbase::open_page(.Settings) })
   wide_cold_record("large/settings(home/Me)", m_set, t_set, c_set, alive_pre_set)
 
-  let subpages : Array[(String, settings::Route)] = [("large/settings/appearance", .Appearance), ("large/settings/workspace", .Workspace), ("large/settings/security", .Security), ("large/settings/memories", .Memories), ("large/settings/mcp", .McpServers), ("large/settings/projects", .Projects), ("large/settings/changelog", .Changelog), ("large/settings/notifications", .Notifications), ("large/settings/shortcuts", .Shortcuts), ("large/settings/about", .About)]
+  let subpages : Array[(String, settings::Route)] = [("large/settings/appearance", .Appearance), ("large/settings/workspace", .Workspace), ("large/settings/security", .Security), ("large/settings/memories", .Memories), ("large/settings/mcp", .McpServers), ("large/settings/tags", .Tags), ("large/settings/changelog", .Changelog), ("large/settings/notifications", .Notifications), ("large/settings/shortcuts", .Shortcuts), ("large/settings/about", .About)]
   for sub in subpages {
     let alive_pre = collections::opt_unwrap(ui::view_tree()).alive()
     let m_sub = wide_budget_step(t_set, fn() { sfbase::app.nav.replace_above(1, [sfbase::Page::Setting(sub.1)]) })

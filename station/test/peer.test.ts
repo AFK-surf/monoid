@@ -95,6 +95,52 @@ test("a station is said connected while a connection to it is open, before its p
   }
 });
 
+test("a connection direct to the local network gives the backups' pace no round trip; a relayed or public one does", async () => {
+  const mesh = memoryMesh();
+  const bind = () => mesh.bind({ secretKey: randomBytes(32), alpns: [PEER_BYTES_ALPN, PEER_ALPN], relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0" });
+  const [source, target] = await Promise.all([bind(), bind()]);
+  const targetCloud = cloudOf(target.id(), [source.id()]);
+  const remote: any = { handle: async (_w: string, _p: string, request: any) => ({ ok: request.method }) };
+  void (async () => {
+    for (;;) {
+      const conn = await target.accept();
+      if (!conn) return;
+      void servePeer(conn, targetCloud, remote).catch(() => {});
+    }
+  })();
+  let path: { selected: boolean; relay?: string | null; ip?: string | null; rttMs?: number | null } = { selected: true, ip: "192.168.1.5:1234", rttMs: 5 };
+  // (the in-memory connection said on the path given here, as iroh says a real one's)
+  const withPaths: any = new Proxy(source, {
+    get(t, key) {
+      if (key === "connect") {
+        return async (...args: any[]) => Object.assign(await (t as any).connect(...args), { paths: () => [{ ...path, txPackets: 0, lostPackets: 0 }] });
+      }
+      const v = (t as any)[key];
+      return typeof v === "function" ? v.bind(t) : v;
+    },
+  });
+  const port = target.sockets()[0]!.split(":").at(-1);
+  const call = peerCall(withPaths, cloudOf(source.id(), [target.id()]), (id) => ({ id, ips: [`127.0.0.1:${port}`] }));
+  const bus = new PeerBus({ sleep: async () => {} });
+  bus.attach(call);
+  try {
+    assert.deepEqual(await call(target.id(), "ws", { method: "describe" }), { ok: "describe" });
+    assert.equal(bus.connected(target.id()), true);
+    assert.deepEqual(bus.rtts(), [], "a LAN path is left out");
+    path = { selected: true, ip: "[fe80::1]:5", rttMs: 5 };
+    assert.deepEqual(bus.rtts(), [], "a link-local one too");
+    path = { selected: true, relay: "https://relay.example/", ip: "10.0.0.2:443", rttMs: 80 };
+    assert.deepEqual(bus.rtts(), [{ key: target.id(), ms: 80 }], "a relayed path crosses the uplink");
+    path = { selected: true, ip: "203.0.113.1:5000", rttMs: 90 };
+    assert.deepEqual(bus.rtts(), [{ key: target.id(), ms: 90 }], "a public address too");
+    path = { selected: true, ip: "100.64.1.2:7000", rttMs: 95 };
+    assert.deepEqual(bus.rtts(), [{ key: target.id(), ms: 95 }], "and shared address space");
+  } finally {
+    call.close?.();
+    await Promise.all([source.close(), target.close()]);
+  }
+});
+
 test("a slow request holds up no other on the same connection", async () => {
   // Answered one after another, one slow request (a sync on a loaded station) held up all the caller's others: every
   // chat of a station asking another shares one connection, and each timed out (2026-10-20, a station to another station).

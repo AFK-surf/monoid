@@ -9,8 +9,12 @@ export type Told = {
   removedSessions: { key: string; ws: string | null; tails?: { entries: number; letters: number } }[];
   removedThreads: { id: number; ws: string | null }[];
   marks: { table: string; key: Row }[];
+  /// A whole sweep of the transcripts: every file of every session looked at, those gone let go of.
   transcripts?: boolean;
-  /// No place wants the transcripts (no S3 target with `includeTranscripts`; keepers hold the chats alone): the export
+  /// The sessions whose transcripts changed (a `session` or `conversation` change) between whole sweeps: only their
+  /// files are looked at (`transcripts` says nothing then).
+  transcriptSessions?: string[];
+  /// No enabled target requests transcripts. The export
   /// packs none and lets go of what it packed. Said each pass; a pass that does not say it keeps the last word.
   noTranscripts?: boolean;
 };
@@ -20,5 +24,10 @@ export const nothingTold = (): Told => ({ sessions: [], threads: [], removedSess
 export type Places = { home: string | null; workspaces: { workspace: string; name: string }[] };
 
 /// What a pass did: each workspace's head now, whether there is more for the next, how many batches it wrote, how many
-/// rows it read of stillfail.db.
-export type Passed = { heads: Record<string, Head>; more: boolean; wrote: number; read: number };
+/// rows it read of stillfail.db, and how long ago the last whole transcript sweep ended (`fullTranscriptsAgeMs`, kept in
+/// export.db across restarts; none while one is owed or the transcripts are not wanted).
+export type Passed = {
+  heads: Record<string, Head>; more: boolean; wrote: number; read: number; fullTranscriptsAgeMs?: number | null;
+  /// This pass ended a whole transcript sweep (the run's first one too, ended in one pass).
+  sweptTranscripts?: boolean;
+};

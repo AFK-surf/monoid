@@ -31,13 +31,13 @@ fn maintenance(w : World,data : String,now : Int64,orphan : Bool) -> Result[Int,
     match gone { Ok(g) => Ok(g.length()); Err(e) => Err(e) }
   } else {
     let owner = host_upkeep::SessionMaintenance::{
-      with_archived:fn(key : String,at : Int64,run : () -> Result[Unit,String]) -> Result[Bool,String] { guarded(db,key,at,true,run) },
-      with_idle:fn(key : String,at : Int64,run : () -> Result[Unit,String]) -> Result[Bool,String] { guarded(db,key,at,false,run) },
+      with_archived:fn(db : sql_db::Db, key : String,at : Int64,run : () -> Result[Unit,String]) -> Result[Bool,String] { guarded(db,key,at,true,run) },
+      with_idle:fn(db : sql_db::Db, key : String,at : Int64,run : () -> Result[Unit,String]) -> Result[Bool,String] { guarded(db,key,at,false,run) },
       pack_history:fn(key : String,_token : host_runtime::CancelToken) -> Result[Unit,String] {
         let row = match db.first("SELECT runtime_session_id FROM sessions WHERE key=?",[base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return Err("missing session") }
         match row.get("runtime_session_id") { Some(Null) => Ok(()); _ => Err("runtime still owns a transcript") }
     }}
-    host_upkeep::ArchiveCadence::new(0L).run_archive_upkeep_if_due(w,token,db,data,now,0L,owner)
+    host_upkeep::ArchiveCadence::new(0L).run_archive_upkeep_if_due(w,token,db,data,now,Some(0L),owner)
   }
   db.close()
   result
@@ -69,11 +69,11 @@ fn archive_upkeep_left_segments_case(w : World, data : String) -> Result[Unit, S
   }
   let token = host_runtime::CancelToken::new()
   let owner = host_upkeep::SessionMaintenance::{
-    with_archived: fn(_ : String, _ : Int64, _ : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
-    with_idle: fn(_ : String, _ : Int64, _ : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
+    with_archived: fn(_db : sql_db::Db, _ : String, _ : Int64, _ : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
+    with_idle: fn(_db : sql_db::Db, _ : String, _ : Int64, _ : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
     pack_history: fn(_ : String, _ : host_runtime::CancelToken) -> Result[Unit, String] { Ok(()) },
   }
-  let res = host_upkeep::ArchiveCadence::new(0L).run_archive_upkeep_if_due(w, token, db, data, 700000L, 0L, owner)
+  let res = host_upkeep::ArchiveCadence::new(0L).run_archive_upkeep_if_due(w, token, db, data, 700000L, Some(0L), owner)
   db.close()
   match res {
     Ok(_) => ()

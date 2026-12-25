@@ -391,7 +391,7 @@ test "liquid glass menu interrupted mid-entrance reverses C0-continuously with b
 }
 
 ///|
-test "MBUI_GLASS=solid menu keeps ground_first pop_out fallback" {
+test "INVAR_GLASS=solid menu keeps ground_first pop_out fallback" {
   let cleanup = fn() -> Unit {
     { ui::set_glass_solid(Option::None) }
     ()

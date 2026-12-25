@@ -9,6 +9,7 @@ import "vault"
 import "vault_core"
 
 fn vjm_open(rt : effect::Runtime, s : sqlite_shell::SqliteShell, st : VtStation) -> ClientCore {
+  seed_empty_account(s, "vault-joins")
   let db = match store::open_account_db(s.sh, "vault-joins") {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic(e.message)

@@ -41,7 +41,7 @@ fn mda_lock_state(
 }
 
 fn mda_state4(st : lock::LockState) -> lock::State4 {
-  lock::State4::{ on: "on", lock: st, root_in: true, off_statement: None }
+  lock::State4::{ on: "on", lock: st, root_in: true, off_statement: None, successors: [] }
 }
 
 // ── F114: hand_over_differs ──
@@ -156,7 +156,7 @@ test "F113 purge_workspace_memory: 200 stations clear all 9 tables + chat_pages 
     core.viewer_marks.quoted_threads.set(st + ":1", true)
     core.chat_windows.set(st + ":t:1", 50)
     core.chat_windows.set(st + ":s:k1", 60)
-    core.chat_places.set(st + "\u{01}1", Some((10, None)))
+    core.chat_places.seen.set(st + "\u{01}1", true)
     core.chat_pages.set(st + "\u{01}1", ChatPage::new(false))
   }
 
@@ -174,7 +174,7 @@ test "F113 purge_workspace_memory: 200 stations clear all 9 tables + chat_pages 
     core.viewer_marks.quoted_threads.set(st + ":9", true)
     core.chat_windows.set(st + ":t:9", 70)
     core.chat_windows.set(st + ":s:k9", 80)
-    core.chat_places.set(st + "\u{01}9", Some((20, None)))
+    core.chat_places.seen.set(st + "\u{01}9", true)
   }
   core.chat_pages.set("ws2/st1\u{01}9", ChatPage::new(false))
   core.chat_pages.set("ws10/st1\u{01}9", ChatPage::new(false))
@@ -190,7 +190,7 @@ test "F113 purge_workspace_memory: 200 stations clear all 9 tables + chat_pages 
   mda_must(core.viewer_marks.dismissed.length() == 3, "dismissed survivors == 3")
   mda_must(core.viewer_marks.quoted_threads.length() == 3, "quoted_threads survivors == 3")
   mda_must(core.chat_windows.length() == 6, "chat_windows survivors == 6, got " + core.chat_windows.length().to_string())
-  mda_must(core.chat_places.length() == 3, "chat_places survivors == 3, got " + core.chat_places.length().to_string())
+  mda_must(core.chat_places.seen.length() == 3, "chat_places survivors == 3, got " + core.chat_places.seen.length().to_string())
   mda_must(core.chat_pages.length() == 2, "chat_pages survivors == 2, got " + core.chat_pages.length().to_string())
   mda_must(core.viewer_marks.reads.get("ws1/st1000:9") == Some(99), "prefix-adjacent ws1/st1000 preserved")
   mda_must(core.viewer_marks.reads.get("ws10/st1:9") == Some(99), "prefix-adjacent ws10/st1 preserved")
@@ -272,10 +272,10 @@ test "N02+N04 PcState: forget_parsed evicts only target workspace caches and PcT
     pc.note_cached_station("ws2", a2)
   }
   let pmap1 : Map[String, PcParsed] = Map::new()
-  pmap1.set("ws1/st0\np1", PcParsed::{ sum: "s1", p: base_codec::Json::Null, lang: "", row: None })
+  pmap1.set("ws1/st0\np1", PcParsed::{ sum: "s1", seen: 0L, p: base_codec::Json::Null, lang: "", row: None })
   pc.parsed.set("ws1", pmap1)
   let pmap2 : Map[String, PcParsed] = Map::new()
-  pmap2.set("ws2/st0\np2", PcParsed::{ sum: "s2", p: base_codec::Json::Null, lang: "", row: None })
+  pmap2.set("ws2/st0\np2", PcParsed::{ sum: "s2", seen: 0L, p: base_codec::Json::Null, lang: "", row: None })
   pc.parsed.set("ws2", pmap2)
 
   pc.forget_parsed("ws1")

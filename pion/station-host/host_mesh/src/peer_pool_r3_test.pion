@@ -1,14 +1,17 @@
+import "station_sys"
 import "base_codec"
 import "host_runtime"
 import "host_shim"
 import "mesh_door"
 import "station_mesh"
 
-test "R3 P1-2: grant revocation marks queued Handle outside request in net.waiting cancelled while granted peer proceeds" {
+test "R3 P1-2: grant revocation marks queued Handle outside request in net.waiting cancelled while granted peer proceeds" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("r3-p1-2-waiting")
   let p = h.plane
   let out_q = PeerQueue::new()
   p.net.outside = Some((out_q, 0L))
+  p.inbox.reach.said.store(1)
   let _ = p.inbox.reach.set([("st-revoked", "w9"), ("st-kept", "w8")])
   let _ = p.inbox.reach.set_put_grants([
     ("st-revoked", "w9", "w1", "chat-1", PP_SECS * 1000L + 60000L),
@@ -47,7 +50,8 @@ test "R3 P1-2: grant revocation marks queued Handle outside request in net.waiti
   debug_assert(r2.peer == "st-kept" && r2.cancelled.load() == 0, "R3 P1-2: still-granted queued Handle request must remain uncancelled")
 }
 
-test "R3 P2-3: duplex body request sets stopped=true identically whether completion or timer arrives first at deadline" {
+test "R3 P2-3: duplex body request sets stopped=true identically whether completion or timer arrives first at deadline" (w : World) {
+  station_sys::set_world(w)
   // Order A: duplex read completion arrives at/past deadline (`now >= q.deadline`).
   let h1 = pp_make("r3-p2-3-done-first"); let p1 = h1.plane; let rq1 = ReplyQueue::new(4)
   match p1.ask_start(Some("w1"), PP_PEER, pp_req("file.put"), Some("payload".to_bytes()), None, Reply::{ queue: rq1, token: 1L, wake: 0L }, 1000L, PP_SECS) {
@@ -96,7 +100,8 @@ test "R3 P2-3: duplex body request sets stopped=true identically whether complet
   }
 }
 
-test "R3 P2-5: inbound pooled connection cap bounds idle connections per-peer (8) and globally (24)" {
+test "R3 P2-5: inbound pooled connection cap bounds idle connections per-peer (8) and globally (24)" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("r3-p2-5-inbound-cap"); let p = h.plane
   for i in 0..<MAX_INBOUND_CONNS_PER_PEER {
     debug_assert(p.net.pool.below_inbound_conn_cap(PP_PEER), "under per-peer inbound cap at i=" + i.to_string())
@@ -114,7 +119,8 @@ test "R3 P2-5: inbound pooled connection cap bounds idle connections per-peer (8
   debug_assert(p.net.load_for(PP_PEER, false).same_peer == 0, "idle pooled conns do not starve active RPC slots")
 }
 
-test "R3 P2-6: late /2 dial error after all waiters timed out clears mux_capable, but stale gen never wipes newer capability" {
+test "R3 P2-6: late /2 dial error after all waiters timed out clears mux_capable, but stale gen never wipes newer capability" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("r3-p2-6-mux-gen"); let p = h.plane; let rq = ReplyQueue::new(8)
   debug_assert(p.net.pool.can_mux(PP_PEER), "initially mux_capable=true")
   zz_ask(p, rq, 1L, 1000L)
@@ -141,7 +147,8 @@ test "R3 P2-6: late /2 dial error after all waiters timed out clears mux_capable
   debug_assert(p.net.pool.can_mux(PP_PEER), "R3 P2-6: stale error from older mux_gen must not wipe newer peerPool=true")
 }
 
-test "R3 P2-7: stale WaitAsk relay callback from abandoned DialState is discarded and never overwrites newer DialState" {
+test "R3 P2-7: stale WaitAsk relay callback from abandoned DialState is discarded and never overwrites newer DialState" (w : World) {
+  station_sys::set_world(w)
   let h = pp_make("r3-p2-7-dial-id"); let p = h.plane; let rq = ReplyQueue::new(8)
   // Start dial 1, abandon it via timeout, then start dial 2 for the same key.
   zz_ask(p, rq, 1L, 1000L)
@@ -163,7 +170,8 @@ test "R3 P2-7: stale WaitAsk relay callback from abandoned DialState is discarde
   debug_assert(dial2_after.call_id == dial2_cid, "R3 P2-7: stale relay callback must not overwrite newer DialState.call_id")
 }
 
-test "R3 P2-8: default POOL_IDLE_MS (50000ms) protects active RPC then idle-closes at exact boundary" {
+test "R3 P2-8: default POOL_IDLE_MS (50000ms) protects active RPC then idle-closes at exact boundary" (w : World) {
+  station_sys::set_world(w)
   debug_assert(POOL_IDLE_MS == 50000L, "default POOL_IDLE_MS=50000")
   // Virtual-clock verification at full default 50000ms idle timeout:
   let h = pp_make("r3-p2-8-default-idle"); let p = h.plane; let rq = ReplyQueue::new(4)
@@ -198,7 +206,8 @@ test "R3 P2-9: peer_late_words matches Node lateWords prefix/suffix classificati
   debug_assert(peer_late_words("session.message") == df, "default mutation")
 }
 
-test "R4 P1: direct-shell recv drain tracker cleans on EOF and resets on timeout or flood" {
+test "R4 P1: direct-shell recv drain tracker cleans on EOF and resets on timeout or flood" (w : World) {
+  station_sys::set_world(w)
   let root = spool_scratch("r4-p1-drain-unit")
   let p = Plane::{ ..stream_test_plane(root, PP_PEER, true), front: None }
   debug_assert(p.front.is_none(), "direct shell mode")
@@ -218,7 +227,8 @@ test "R4 P1: direct-shell recv drain tracker cleans on EOF and resets on timeout
   debug_assert(p.net.pool.draining_reads.length() == 0, "flood cap clears draining_reads")
 }
 
-test "R4 P1: direct-shell real QUIC conn reclaims native stream handles across normal, busy, early-body-refusal, and follow-up RPC" {
+test "R4 P1: direct-shell real QUIC conn reclaims native stream handles across normal, busy, early-body-refusal, and follow-up RPC" (w : World) {
+  station_sys::set_world(w)
   if !host_shim::shell_active() {
     let _ = host_shim::start(station_sys::tmpdir(), false)
   }
@@ -258,9 +268,12 @@ test "R4 P1: direct-shell real QUIC conn reclaims native stream handles across n
   p.net.accepting = p.issue(mesh_door::ShellEnvelope::{ op: "iroh.accept", args: base_codec::json_obj([("id", base_codec::json_int64(ep_srv))]), bytes: None })
 
   let pump = fn(until_ok : () -> Bool, label : String) -> Unit {
-    for _ in 0..<400 {
+    let deadline = host_shim::now_ms() + 10000L
+    while host_shim::now_ms() < deadline {
       if until_ok() { return }
-      match host_shim::wait(25L) {
+      let left = deadline - host_shim::now_ms()
+      if left <= 0L { break }
+      match host_shim::wait(if left < 25L { left } else { 25L }) {
         Some(ShellDone(d)) => {
           if d.id < 0L {
             match p.net.active.get(d.id) {

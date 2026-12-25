@@ -320,7 +320,7 @@ test "lock-forks: independent keeper model batched delivery full-chain compariso
 
     // Deliver seq > 0 entries in topological order (parents before children) with randomized permutation & batch sizes 1..8.
     for seed in 1..<7 {
-      let rng : Array[Int64] = [(seed * 1315423911 + (wi + 1) * 2654435761).to_int64()]
+      let rng : Array[Int64] = [(seed * 1315423911 + (wi + 1) * 2654435761L.to_int()).to_int64()]
       let ordered : Array[form::Json] = []
       for seq in 1..<4 {
         let bucket : Array[form::Json] = []

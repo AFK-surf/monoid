@@ -11,6 +11,7 @@ import { boxPublic, certOk, grantContext, seal, signedBytes, TAG, type BoxCert, 
 import { Secrets } from "../src/vault/secrets.ts";
 import { VaultStore } from "../src/vault/store.ts";
 import { vaultWriteGate } from "../src/vault/write-gate.ts";
+import { noPlain } from "./vault-no-plain.ts";
 
 function fixture() {
   const v = JSON.parse(readFileSync(new URL("./fixtures/vault-vectors.json", import.meta.url), "utf8")) as {
@@ -200,7 +201,7 @@ test("R7 P1-1: Node encrypted grants attribute signer to authenticated viewer an
   const secrets = new Secrets({
     db: memDb, data: ".", now: () => nowSec * 1000, home: () => f.v.ws, lock: () => curLock,
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-    proxy: {} as never, vaults: memVaults, plain: {} as never,
+    proxy: {} as never, vaults: memVaults, plain: noPlain,
   });
   try {
     const reqPub = secrets.keeper.open("r1");
@@ -246,7 +247,7 @@ test("Secrets.carry drops unattributed legacy encrypted leases fail-closed while
   const secrets = new Secrets({
     db: memDb, data: "/tmp", now: () => nowSec * 1000, home: () => f.v.ws, lock: () => f.state,
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-    proxy: {} as never, vaults: memVaults, plain: {} as never,
+    proxy: {} as never, vaults: memVaults, plain: noPlain,
   });
   try {
     const vaultId = "v_01ARZ3NDEKTSV4RRFFQ69G5FAV";
@@ -303,7 +304,7 @@ test("Secrets.carry recovers unique verified signer for pre-Wave-6C-1 encrypted 
   const secrets = new Secrets({
     db: memDb, data: "/tmp", now: () => nowSec * 1000, home: () => f.v.ws, lock: () => f.state,
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-    proxy: {} as never, vaults: memVaults, plain: {} as never,
+    proxy: {} as never, vaults: memVaults, plain: noPlain,
   });
   try {
     const vaultId = "v_01ARZ3NDEKTSV4RRFFQ69G5FAV";
@@ -397,7 +398,7 @@ test("Secrets.carry still drops unattributed legacy grants fail-closed when sign
   const secrets = new Secrets({
     db: memDb, data: "/tmp", now: () => nowSec * 1000, home: () => f.v.ws, lock: () => f.state,
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-    proxy: {} as never, vaults: memVaults, plain: {} as never,
+    proxy: {} as never, vaults: memVaults, plain: noPlain,
   });
   try {
     const vaultId = "v_01ARZ3NDEKTSV4RRFFQ69G5FAV";

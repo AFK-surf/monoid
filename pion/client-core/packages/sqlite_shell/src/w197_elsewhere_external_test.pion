@@ -1,0 +1,428 @@
+// Real-SQLite tests and optional ABBA benchmark (W197_BENCH=1) for
+// store::session_detail_threads_many(..., external_only=true) and
+// CACHE_ELSEWHERE_THREAD pre-screening/backfill.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "store"
+
+extern "C" fn w197_getenv(name : Ptr) -> Ptr = "getenv"
+extern "C" fn w197_puts(line : Ptr) -> Int = "puts"
+
+fn w197_say(line : String) -> Unit {
+  let held = line + "\u{0}"
+  let _ = w197_puts(str_data_ptr(held))
+}
+
+fn w197_bench_on() -> Bool {
+  let p = w197_getenv(str_data_ptr("W197_BENCH\u{0}"))
+  !ptr_is_null(p) && cstr_to_str(p) == "1"
+}
+
+fn w197_ok[T](res : sql::SqlResult[T]) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("w197 sql error: " + e.message)
+  }
+}
+
+fn w197_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("w197_elsewhere_external_test failed: " + msg) }
+}
+
+fn w197_open(name : String) -> (SqliteShell, sql::Sql) {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account(name)
+  let db = w197_ok(store::open_account_db(s.sh, name)).db
+  (s, db)
+}
+
+fn w197_session(db : sql::Sql, st : String, key : String, detail : String) -> Unit {
+  let _ = w197_ok(db.run_typed(
+    "INSERT INTO session (station, key, listed, ord, summary, detail) VALUES (?, ?, 1, 0, '{}', NULL)",
+    params=[sql::SqlParam::Text(st), sql::SqlParam::Text(key)],
+  ))
+  let _ = w197_ok(db.run_typed(
+    "INSERT INTO session_detail (station, key, detail) VALUES (?, ?, ?)",
+    params=[sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Text(detail)],
+  ))
+}
+
+fn w197_thread_row(
+  db : sql::Sql,
+  st : String,
+  id : Int64,
+  sort_at : Int64,
+  created_at : Int64,
+  surface : Option[String],
+  json : String,
+  last : Option[Int64],
+  read : Option[Int64],
+  unread : Option[Int64],
+) -> Unit {
+  let s_param = match surface { Some(v) => sql::SqlParam::Text(v); None => sql::SqlParam::Null }
+  let l_param = match last { Some(v) => sql::SqlParam::Int64(v); None => sql::SqlParam::Null }
+  let r_param = match read { Some(v) => sql::SqlParam::Int64(v); None => sql::SqlParam::Null }
+  let u_param = match unread { Some(v) => sql::SqlParam::Int64(v); None => sql::SqlParam::Null }
+  let _ = w197_ok(db.run_typed(
+    "INSERT INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, json) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?)",
+    params=[
+      sql::SqlParam::Text(st),
+      sql::SqlParam::Int64(id),
+      l_param,
+      r_param,
+      u_param,
+      sql::SqlParam::Int64(sort_at),
+      sql::SqlParam::Int64(created_at),
+      s_param,
+      sql::SqlParam::Text(json),
+    ],
+  ))
+}
+
+fn w197_member(db : sql::Sql, st : String, session : String, thread : Int) -> Unit {
+  let _ = w197_ok(db.run_typed(
+    "INSERT INTO thread_member (station, session, thread) VALUES (?, ?, ?)",
+    params=[sql::SqlParam::Text(st), sql::SqlParam::Text(session), sql::SqlParam::Int(thread)],
+  ))
+}
+
+fn w197_ids_sig(xs : Array[base_codec::Json]) -> String {
+  let out : Array[String] = []
+  for x in xs {
+    match base_codec::json_get(x, "id") {
+      Some(base_codec::Json::Num(n, raw)) => out.push(if raw.length() > 0 { raw } else { n.to_int64().to_string() })
+      _ => ()
+    }
+  }
+  out.join(",")
+}
+
+fn w197_thread_sql_stats(s : SqliteShell, from : Int) -> (Int, Int64, Int) {
+  let mut q_count = 0
+  let mut steps = 0L
+  let mut ids_sent = 0
+  for i in from..<s.ran.length() {
+    let q = s.ran[i]
+    if i < s.ran_steps.length() { steps += s.ran_steps[i] }
+    if q.contains("FROM json_each(?1) AS k CROSS JOIN thread AS t") {
+      q_count += 1
+      if i < s.ran_params.length() && s.ran_params[i].length() > 0 {
+        match s.ran_params[i][0] {
+          base_codec::Json::Str(raw) => match base_codec::json_parse(raw) {
+            base_codec::JsonParseResult::Ok(base_codec::Json::Arr(arr)) => ids_sent += arr.length()
+            _ => ()
+          }
+          _ => ()
+        }
+      }
+    }
+  }
+  (q_count, steps, ids_sent)
+}
+
+fn w197_json_each_param(s : SqliteShell, from : Int) -> String {
+  for i in from..<s.ran.length() {
+    if s.ran[i].contains("FROM json_each(?1) AS k CROSS JOIN thread AS t") {
+      if i < s.ran_params.length() && s.ran_params[i].length() > 0 {
+        match s.ran_params[i][0] {
+          base_codec::Json::Str(raw) => return raw
+          _ => ()
+        }
+      }
+    }
+  }
+  ""
+}
+
+fn w197_has_thread_cache_entry(db : sql::Sql, st : String, id : Int) -> (Bool, Bool, String) {
+  match db.row_caches.get("elsewhere_thread") {
+    Some((_, map)) => {
+      let key = st.length().to_string() + ":" + st + ":" + id.to_string()
+      match map.get(key) {
+        Some((Some(_), s)) => (true, true, s)
+        Some((None, _)) => (true, false, "")
+        None => (false, false, "")
+      }
+    }
+    None => (false, false, "")
+  }
+}
+
+test "w197 external_only filters own surfaces, preserves external order, omits marks, and keeps column surface on corrupt JSON" {
+  let (s, db) = w197_open("w197-filter")
+  let st = "ws/a"
+  // Own surfaces (column + legacy NULL + JSON)
+  w197_thread_row(db, st, 1L, 100L, 1L, Some("chat"), "{\"id\":1,\"surface\":\"chat\"}", Some(9L), Some(4L), Some(5L))
+  w197_thread_row(db, st, 2L, 99L, 1L, Some("ember"), "{\"id\":2,\"surface\":\"ember\"}", Some(9L), Some(4L), Some(5L))
+  w197_thread_row(db, st, 3L, 98L, 1L, Some("stillfail"), "{\"id\":3,\"surface\":\"stillfail\"}", Some(9L), Some(4L), Some(5L))
+  w197_thread_row(db, st, 4L, 97L, 1L, None, "{\"id\":4,\"surface\":\"chat\"}", Some(9L), Some(4L), Some(5L))
+  w197_thread_row(db, st, 5L, 96L, 1L, None, "{\"id\":5,\"surface\":\"ember\"}", Some(9L), Some(4L), Some(5L))
+  w197_thread_row(db, st, 6L, 95L, 1L, None, "{\"id\":6,\"surface\":\"stillfail\"}", Some(9L), Some(4L), Some(5L))
+  // External surfaces in controlled (sort_at, created_at, id) tie-breaking order
+  w197_thread_row(db, st, 10L, 50L, 10L, Some("slack"), "{\"id\":10,\"surface\":\"slack\"}", Some(77L), Some(11L), Some(66L))
+  w197_thread_row(db, st, 11L, 50L, 20L, Some("feishu"), "{\"id\":11,\"surface\":\"feishu\"}", Some(88L), Some(22L), Some(66L))
+  w197_thread_row(db, st, 12L, 50L, 20L, Some("comma"), "{\"id\":12,\"surface\":\"comma\"}", None, None, None)
+  w197_thread_row(db, st, 13L, 40L, 5L, Some("group"), "{\"id\":13,\"surface\":\"group\"}", None, None, None)
+  w197_thread_row(db, st, 14L, 30L, 5L, Some(""), "{\"id\":14,\"surface\":\"\"}", None, None, None)
+  w197_thread_row(db, st, 15L, 20L, 5L, None, "{\"id\":15,\"surface\":\"slack:legacy\"}", Some(5L), Some(3L), Some(2L))
+  w197_thread_row(db, st, 16L, 10L, 5L, None, "{\"id\":16}", None, None, None)
+  // Corrupt JSON with valid column surface='slack' must still be cached as Some("slack")
+  w197_thread_row(db, st, 17L, 5L, 5L, Some("slack"), "{broken-json", None, None, None)
+  w197_session(db, st, "k", "{\"threadIds\":[17]}")
+  for tid in [1, 2, 3, 4, 5, 6, 10, 11, 12, 13, 14, 15, 16] {
+    w197_member(db, st, "k", tid)
+  }
+  let from = s.ran.length()
+  let got = store::session_detail_threads_many(db, st, [("k", [17])], external_only=true)
+  let list = got.get("k").unwrap_or([])
+  let sig = w197_ids_sig(list)
+  w197_must(sig == "12,11,10,13,14,15,16", "expected 12,11,10,13,14,15,16 got " + sig)
+  // Marks are omitted in external_only=true
+  let mut saw_no_marks_sql = false
+  for i in from..<s.ran.length() {
+    if s.ran[i].contains("CASE WHEN t.surface IN ('chat', 'ember', 'stillfail') THEN NULL ELSE t.json END") {
+      saw_no_marks_sql = true
+      w197_must(!s.ran[i].contains("t.last"), "external_only SQL must not select t.last")
+      w197_must(!s.ran[i].contains("t.read"), "external_only SQL must not select t.read")
+      w197_must(!s.ran[i].contains("t.unread"), "external_only SQL must not select t.unread")
+    }
+  }
+  w197_must(saw_no_marks_sql, "expected external_only CASE SQL")
+  for item in list {
+    w197_must(base_codec::json_get(item, "last").is_none(), "external_only must not attach last")
+    w197_must(base_codec::json_get(item, "read").is_none(), "external_only must not attach read")
+    w197_must(base_codec::json_get(item, "unread").is_none(), "external_only must not attach unread")
+  }
+  // Corrupt JSON row 17 retained column surface='slack' in cache
+  let (hit17, present17, s17) = w197_has_thread_cache_entry(db, st, 17)
+  w197_must(hit17 && present17 && s17 == "slack", "corrupt JSON row 17 must cache Some(slack)")
+  // Default external_only=false still returns all rows with marks
+  let full = store::session_detail_threads_many(db, st, [("k", [17])]).get("k").unwrap_or([])
+  let full_sig = w197_ids_sig(full)
+  w197_must(full_sig == "1,2,3,4,5,6,12,11,10,13,14,15,16", "default mode got " + full_sig)
+  w197_must(base_codec::json_get(full[0], "last") is Some(base_codec::Json::Num(n, _)) && n == 9.0, "default mode attaches last")
+  db.close()
+  s.dispose()
+}
+
+test "w197 cold backfill populates CACHE_ELSEWHERE_THREAD accurately without turning chat into None" {
+  let (s, db) = w197_open("w197-backfill")
+  let st = "ws/a"
+  w197_thread_row(db, st, 1L, 10L, 1L, Some("chat"), "{\"id\":1,\"surface\":\"chat\"}", None, None, None)
+  w197_thread_row(db, st, 2L, 9L, 1L, Some("ember"), "{\"id\":2,\"surface\":\"ember\"}", None, None, None)
+  w197_thread_row(db, st, 3L, 8L, 1L, Some("stillfail"), "{\"id\":3,\"surface\":\"stillfail\"}", None, None, None)
+  w197_thread_row(db, st, 4L, 7L, 1L, None, "{\"id\":4,\"surface\":\"chat\"}", None, None, None)
+  w197_thread_row(db, st, 5L, 6L, 1L, Some("slack"), "{\"id\":5,\"surface\":\"slack\"}", None, None, None)
+  w197_thread_row(db, st, 6L, 5L, 1L, None, "{\"id\":6}", None, None, None)
+  w197_session(db, st, "k_chat", "{\"threadIds\":[]}")
+  w197_session(db, st, "k_ember", "{\"threadIds\":[]}")
+  w197_session(db, st, "k_slack", "{\"threadIds\":[]}")
+  w197_session(db, st, "k_orphan", "{\"threadIds\":[999]}")
+  w197_member(db, st, "k_chat", 1)
+  w197_member(db, st, "k_chat", 4)
+  w197_member(db, st, "k_ember", 2)
+  w197_member(db, st, "k_ember", 3)
+  w197_member(db, st, "k_slack", 5)
+  w197_member(db, st, "k_slack", 6)
+  let got = store::session_detail_threads_many(db, st, [("k_chat", []), ("k_ember", []), ("k_slack", []), ("k_orphan", [999])], external_only=true)
+  w197_must(w197_ids_sig(got.get("k_slack").unwrap_or([])) == "5,6", "k_slack keeps 5,6")
+  w197_must(got.get("k_chat").unwrap_or([]).length() == 0, "k_chat empty")
+  let (h1, p1, s1) = w197_has_thread_cache_entry(db, st, 1)
+  let (h2, p2, s2) = w197_has_thread_cache_entry(db, st, 2)
+  let (h3, p3, s3) = w197_has_thread_cache_entry(db, st, 3)
+  let (h4, p4, s4) = w197_has_thread_cache_entry(db, st, 4)
+  let (h5, p5, s5) = w197_has_thread_cache_entry(db, st, 5)
+  let (h6, p6, _) = w197_has_thread_cache_entry(db, st, 6)
+  let (h999, p999, _) = w197_has_thread_cache_entry(db, st, 999)
+  w197_must(h1 && p1 && s1 == "chat", "thread 1 cached as Some(chat)")
+  w197_must(h2 && p2 && s2 == "ember", "thread 2 cached as Some(ember)")
+  w197_must(h3 && p3 && s3 == "stillfail", "thread 3 cached as Some(stillfail)")
+  w197_must(h4 && p4 && s4 == "chat", "legacy thread 4 cached as Some(chat)")
+  w197_must(h5 && p5 && s5 == "slack", "thread 5 cached as Some(slack)")
+  w197_must(h6 && !p6, "thread 6 without surface cached as None")
+  w197_must(h999 && !p999, "orphan 999 cached as None")
+  // Warm call must still retain legacy thread 6 (surface=NULL, no JSON surface) even though cached as None.
+  let warm_slack = store::session_detail_threads_many(db, st, [("k_slack", [])], external_only=true).get("k_slack").unwrap_or([])
+  w197_must(w197_ids_sig(warm_slack) == "5,6", "warm k_slack must retain legacy thread 6, got " + w197_ids_sig(warm_slack))
+  let warm_orphan = store::session_detail_threads_many(db, st, [("k_orphan", [999])], external_only=true).get("k_orphan").unwrap_or([])
+  w197_must(warm_orphan.length() == 0, "warm k_orphan stays empty")
+  // Custom predicate treating ONLY 'slack' as own: 'chat' MUST count as heard with 0 thread SQL!
+  let from = s.ran.length()
+  let probes = store::elsewhere_probes_many(db, st, ["k_chat", "k_ember", "k_slack", "k_orphan"], true, fn(v : String) -> Bool { v == "slack" })
+  let (_, _, t_sql) = w197_thread_sql_stats(s, from)
+  w197_must(t_sql == 0, "custom predicate probe must hit 0 thread SQL, got " + t_sql.to_string())
+  w197_must(probes.get("k_chat").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: false, thread_ids: [] }).heard, "k_chat heard when own=slack")
+  w197_must(probes.get("k_ember").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: false, thread_ids: [] }).heard, "k_ember heard when own=slack")
+  w197_must(!probes.get("k_slack").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: true, thread_ids: [] }).heard, "k_slack not heard when own=slack")
+  w197_must(!probes.get("k_orphan").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: true, thread_ids: [] }).heard, "k_orphan not heard")
+  db.close()
+  s.dispose()
+}
+
+test "w197 warm pre-screening, water preservation, row flip invalidation, and ROLLBACK" {
+  let (s, db) = w197_open("w197-warm")
+  let st = "ws/a"
+  w197_thread_row(db, st, 1L, 30L, 1L, Some("chat"), "{\"id\":1,\"surface\":\"chat\"}", None, None, None)
+  w197_thread_row(db, st, 2L, 20L, 1L, Some("ember"), "{\"id\":2,\"surface\":\"ember\"}", None, None, None)
+  w197_thread_row(db, st, 3L, 10L, 1L, Some("slack"), "{\"id\":3,\"surface\":\"slack\"}", None, None, None)
+  w197_session(db, st, "k_own", "{\"threadIds\":[]}")
+  w197_member(db, st, "k_own", 1)
+  w197_member(db, st, "k_own", 2)
+  w197_session(db, st, "k_mix", "{\"threadIds\":[]}")
+  w197_member(db, st, "k_mix", 1)
+  w197_member(db, st, "k_mix", 3)
+  // Cold warm-up
+  let _ = store::session_detail_threads_many(db, st, [("k_own", []), ("k_mix", [])], external_only=true)
+  // Warm pure own -> 0 thread SQL
+  let f0 = s.ran.length()
+  let own0 = store::session_detail_threads_many(db, st, [("k_own", [])], external_only=true).get("k_own").unwrap_or([])
+  let (tq0, _, _) = w197_thread_sql_stats(s, f0)
+  w197_must(own0.length() == 0 && tq0 == 0, "warm pure own must run 0 thread SQL")
+  // Warm mixed -> json_each receives strictly [3]
+  let f1 = s.ran.length()
+  let mix1 = store::session_detail_threads_many(db, st, [("k_mix", [])], external_only=true).get("k_mix").unwrap_or([])
+  let (tq1, _, ids1) = w197_thread_sql_stats(s, f1)
+  let raw1 = w197_json_each_param(s, f1)
+  w197_must(w197_ids_sig(mix1) == "3" && tq1 == 1 && ids1 == 1 && raw1 == "[3]", "mixed warm expected [3], got " + raw1)
+  // Water write preserves cache
+  let _ = w197_ok(store::history_raise_last(db, st, 1, 42))
+  let f2 = s.ran.length()
+  let own2 = store::session_detail_threads_many(db, st, [("k_own", [])], external_only=true).get("k_own").unwrap_or([])
+  let (tq2, _, _) = w197_thread_sql_stats(s, f2)
+  w197_must(own2.length() == 0 && tq2 == 0, "water write preserves warm 0-SQL pure own cache")
+  // Row write flipping thread 1 chat -> slack invalidates thread 1
+  let _ = w197_ok(store::thread_run(sql::Burst::in_step(db), st, 1, "row", "UPDATE thread SET surface = 'slack', json = '{\"id\":1,\"surface\":\"slack\"}' WHERE station = ? AND id = 1", params=[base_codec::json_str(st)]))
+  let mix3 = store::session_detail_threads_many(db, st, [("k_mix", [])], external_only=true).get("k_mix").unwrap_or([])
+  w197_must(w197_ids_sig(mix3) == "1,3", "flip chat->slack expected 1,3 got " + w197_ids_sig(mix3))
+  // Row write flipping thread 1 back slack -> chat invalidates thread 1
+  let _ = w197_ok(store::thread_run(sql::Burst::in_step(db), st, 1, "row", "UPDATE thread SET surface = 'chat', json = '{\"id\":1,\"surface\":\"chat\"}' WHERE station = ? AND id = 1", params=[base_codec::json_str(st)]))
+  let mix4 = store::session_detail_threads_many(db, st, [("k_mix", [])], external_only=true).get("k_mix").unwrap_or([])
+  w197_must(w197_ids_sig(mix4) == "3", "flip slack->chat expected 3 got " + w197_ids_sig(mix4))
+  // Raw SQL flip inside transaction + ROLLBACK must leave cache consistent with committed DB ('chat')
+  let _ = w197_ok(db.exec("BEGIN"))
+  let _ = w197_ok(db.run("UPDATE thread SET surface = 'slack', json = '{\"id\":1,\"surface\":\"slack\"}' WHERE station = 'ws/a' AND id = 1"))
+  let mix_tx = store::session_detail_threads_many(db, st, [("k_mix", [])], external_only=true).get("k_mix").unwrap_or([])
+  w197_must(w197_ids_sig(mix_tx) == "1,3", "inside tx expected 1,3")
+  let _ = w197_ok(db.exec("ROLLBACK"))
+  let mix_rb = store::session_detail_threads_many(db, st, [("k_mix", [])], external_only=true).get("k_mix").unwrap_or([])
+  w197_must(w197_ids_sig(mix_rb) == "3", "after ROLLBACK expected 3 got " + w197_ids_sig(mix_rb))
+  db.close()
+  s.dispose()
+}
+
+test "w197 put_thread_json_soon staged edits on external thread are visible to external_only" {
+  let (s, db) = w197_open("w197-staged")
+  let st = "ws/a"
+  w197_thread_row(db, st, 20L, 10L, 1L, Some("slack"), "{\"id\":20,\"surface\":\"slack\",\"channelName\":\"old\"}", None, None, None)
+  w197_session(db, st, "k", "{\"threadIds\":[]}")
+  w197_member(db, st, "k", 20)
+  let _ = w197_ok(db.in_soon_tx(fn(_f : () -> Unit) -> () -> Unit { fn() -> Unit { } }, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::put_thread_json_soon(b, st, 20, "{\"id\":20,\"surface\":\"slack\",\"channelName\":\"staged\"}")
+  }))
+  let got = store::session_detail_threads_many(db, st, [("k", [])], external_only=true).get("k").unwrap_or([])
+  w197_must(got.length() == 1, "staged external thread returned")
+  let ch_name = match base_codec::json_get(got[0], "channelName") { Some(base_codec::Json::Str(v)) => v; _ => "" }
+  w197_must(ch_name == "staged", "expected staged channelName, got " + ch_name)
+  w197_ok(db.flush_soon())
+  db.close()
+  s.dispose()
+}
+
+test "w197 non-exact 64-bit and TEXT thread_member rows filter own surfaces and keep external order" {
+  let (s, db) = w197_open("w197-unexact")
+  let st = "ws/a"
+  w197_thread_row(db, st, 1L, 100L, 1L, Some("slack"), "{\"id\":1,\"surface\":\"slack\"}", None, None, None)
+  w197_thread_row(db, st, 2L, 50L, 5L, Some("slack"), "{\"id\":2,\"surface\":\"slack\"}", None, None, None)
+  w197_thread_row(db, st, 9007199254740993L, 80L, 1L, Some("chat"), "{\"id\":9007199254740993,\"surface\":\"chat\"}", None, None, None)
+  w197_thread_row(db, st, 9007199254740994L, 50L, 5L, Some("slack"), "{\"id\":9007199254740994,\"surface\":\"slack\"}", None, None, None)
+  w197_thread_row(db, st, -2147483649L, 70L, 1L, None, "{\"id\":-2147483649,\"surface\":\"stillfail\"}", None, None, None)
+  w197_session(db, st, "k_unx", "{\"threadIds\":[]}")
+  w197_member(db, st, "k_unx", 2)
+  let _ = w197_ok(db.run("INSERT INTO thread_member (station, session, thread) VALUES ('ws/a', 'k_unx', 9007199254740993)"))
+  let _ = w197_ok(db.run("INSERT INTO thread_member (station, session, thread) VALUES ('ws/a', 'k_unx', 9007199254740994)"))
+  let _ = w197_ok(db.run("INSERT INTO thread_member (station, session, thread) VALUES ('ws/a', 'k_unx', -2147483649)"))
+  let _ = w197_ok(db.run("INSERT INTO thread_member (station, session, thread) VALUES ('ws/a', 'k_unx', '1x')"))
+  let _ = w197_ok(db.run("INSERT INTO thread_member (station, session, thread) VALUES ('ws/a', 'k_unx', 1.5)"))
+  let got = store::session_detail_threads_many(db, st, [("k_unx", [])], external_only=true).get("k_unx").unwrap_or([])
+  let sig = w197_ids_sig(got)
+  w197_must(sig == "9007199254740994,2", "expected 9007199254740994,2 got " + sig)
+  db.close()
+  s.dispose()
+}
+
+fn w197_realistic_json(id : Int, surface : String, channel : String, ts : String) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("{\"id\":" + id.to_string() + ",\"surface\":\"" + surface + "\",\"channel\":\"" + channel + "\",\"channelName\":\"eng-perf-" + (id % 12).to_string() + "\",\"threadTs\":\"" + ts + "\",\"creator\":{\"id\":\"slack:U00001\",\"name\":\"Alice Chen\",\"picture\":\"https://example.com/avatars/alice.png\"},\"people\":[")
+  for p in 0..<4 {
+    if p > 0 { sb.write_string(",") }
+    sb.write_string("{\"id\":\"slack:U0" + id.to_string() + p.to_string() + "\",\"name\":\"Member " + p.to_string() + " Example\",\"picture\":\"https://example.com/avatars/member-" + p.to_string() + "-example-portrait.png\"}")
+  }
+  sb.write_string("],\"title\":\"Performance thread investigation #" + id.to_string() + "\",\"summary\":\"")
+  while sb.to_string().length() < 1500 {
+    sb.write_string("Trace span breakdown and caching benchmark metadata payload for thread replay. ")
+  }
+  sb.write_string("\"}")
+  sb.to_string()
+}
+
+fn w197_seed_bench(db : sql::Sql, st : String, total : Int, ext_count : Int) -> Unit {
+  let _ = w197_ok(db.exec("BEGIN"))
+  w197_session(db, st, "agent0", "{\"threadIds\":[]}")
+  for idx in 0..<total {
+    let i = idx + 1
+    let is_ext = i <= ext_count
+    let surface = if is_ext { "slack:c1" } else { "chat" }
+    let channel = if is_ext { "C100" + (i % 5).to_string() } else { "CHAT" }
+    let json = w197_realistic_json(i, surface, channel, "1700000" + i.to_string() + ".0001")
+    w197_thread_row(db, st, i.to_int64(), i.to_int64(), i.to_int64(), Some(surface), json, Some(10L), Some(5L), Some(5L))
+    w197_member(db, st, "agent0", i)
+  }
+  let _ = w197_ok(db.exec("COMMIT"))
+}
+
+fn w197_run_abba(s : SqliteShell, db : sql::Sql, st : String, scene : String, cold_thread : Bool, expect_ext : Int) -> Unit {
+  // Ensure CACHE_ELSEWHERE_MEMBERS is warm first (matching cc_elsewhere.pion after elsewhere_probes_many).
+  let _ = store::session_detail_threads_many(db, st, [("agent0", [])], external_only=true)
+  if !cold_thread {
+    let _ = w197_ok(store::history_raise_last(db, st, 1, 99))
+  }
+  for round in 0..<5 {
+    let order = [false, true, true, false]
+    for pos in 0..<order.length() {
+      let ext_only = order[pos]
+      if cold_thread {
+        db.row_caches.remove("elsewhere_thread")
+      }
+      let from = s.ran.length()
+      let t0 = store::md_now_us()
+      let res = store::session_detail_threads_many(db, st, [("agent0", [])], external_only=ext_only)
+      let elapsed = store::md_now_us() - t0
+      let got_len = res.get("agent0").unwrap_or([]).length()
+      let expected = if ext_only { expect_ext } else { 500 }
+      w197_must(got_len == expected, scene + " unexpected len=" + got_len.to_string() + " expected=" + expected.to_string())
+      let (q_cnt, steps, ids_sent) = w197_thread_sql_stats(s, from)
+      let variant = if ext_only { "opt" } else { "base" }
+      w197_say("W197CSV," + scene + "," + round.to_string() + "," + pos.to_string() + "," + variant + "," + elapsed.to_string() + "," + q_cnt.to_string() + "," + steps.to_string() + "," + ids_sent.to_string())
+    }
+  }
+}
+
+test "w197 ABBA benchmark (W197_BENCH=1)" {
+  if !w197_bench_on() { return }
+  let st = "ws/a"
+  let (s1, db1) = w197_open("w197-bench-mix")
+  w197_seed_bench(db1, st, 500, 10)
+  w197_say("W197CSV,scene,round,pos,variant,wall_us,sql_count,sql_steps,json_each_ids")
+  w197_run_abba(s1, db1, st, "W_mix_500_cold", true, 10)
+  w197_run_abba(s1, db1, st, "W_mix_500_warm", false, 10)
+  db1.close()
+  s1.dispose()
+  let (s2, db2) = w197_open("w197-bench-ext")
+  w197_seed_bench(db2, st, 500, 500)
+  w197_run_abba(s2, db2, st, "W_ext_500_slack", false, 500)
+  db2.close()
+  s2.dispose()
+}

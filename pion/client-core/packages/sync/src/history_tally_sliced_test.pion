@@ -41,7 +41,7 @@ test "history tally skips all SQL when the stream resumes on an idle lane" {
   core.stop()
 }
 
-test "history tally matches the old query synchronously for pinned, latest, unread and uncounted spans" {
+test "history tally matches the old query for pinned, latest, unread and uncounted spans, a batch a turn" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = dk_open(rt, sh, FileStation::new())
@@ -57,11 +57,15 @@ test "history tally matches the old query synchronously for pinned, latest, unre
   core.history_link(DL_ST).queued = 1
   sh.ran.clear()
   core.history_stream_resumed(DL_ST)
+  hrb_must(ht_current(core).tallying && core.history.entry_spans.length() == 24, "the first batch in this turn")
+  let _ = rt.run_ready()
   ht_check(core, expected)
-  hrb_must(hrb_count_batch_queries(sh.ran) == 2, "split the combined IDs into two batches")
-  hrb_must(core.entry_span_cached(DL_ST, 7) == Some(Some((-1, -1, -1))) && core.entry_span_cached(DL_ST, 8) == Some(Some((1, 513, -1))), "uncounted spans cached")
+  // (21 pinned or latest and 46 unread: batches of 24, 24 and 19, one a turn)
+  hrb_must(hrb_count_batch_queries(sh.ran) == 3, "split the combined IDs into three batches")
+  hrb_must(core.entry_span_cached(DL_ST, 7) == Some(Some((-1, -1, -1))) && core.entry_span_cached(DL_ST, 8) == Some(Some((1, 513, 513))), "uncounted and long unbroken spans cached")
   sh.ran.clear()
   core.history_stream_resumed(DL_ST)
+  let _ = rt.run_ready()
   ht_check(core, expected)
   hrb_must(hrb_count_batch_queries(sh.ran) == 0, "warm tally skips history_entries_batch for uncounted spans")
   core.stop()
@@ -76,13 +80,14 @@ test "history tally yields between pages and warms the restored history planner"
   hrb_must(expected.length() == 250, "unread fixture")
   sh.ran.clear()
   core.history_stream_resumed(DL_ST, restored=true)
-  hrb_must(core.history_catching(DL_ST) == Some(-1) && core.history.entry_spans.length() == 64, "first page")
+  hrb_must(core.history_catching(DL_ST) == Some(-1) && core.history.entry_spans.length() == 24, "first batch")
   let first = sh.ran.length()
   core.history_tally(DL_ST)
   hrb_must(sh.ran.length() == first, "no duplicate tally")
   let _ = rt.run_ready()
   ht_check(core, expected)
-  hrb_must(hrb_count_batch_queries(sh.ran) == 4 && core.history.entry_spans.length() == 250, "one cold read per page")
+  // (the restored planner's batches of 64 and the tally's of 24 read in turns, each span read cold once by either)
+  hrb_must(hrb_count_batch_queries(sh.ran) == 6 && core.history.entry_spans.length() == 250, "each span read cold once")
   sh.ran.clear()
   let _ = rt.fork_quiet_named("warm history", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
     core.history_layer_k(DL_ST, store::history_priority_threads(core.db, DL_ST, PRIORITY_THREADS), [], fn() -> Bool { true }, fn(res : Option[Array[HistoryRead]]) -> Unit {
@@ -103,7 +108,7 @@ test "history tally limits each turn and keeps concurrent completions and boosts
   core.history_link(DL_ST).queued = 1
   core.history_stream_resumed(DL_ST)
   let start = ht_current(core)
-  hrb_must(start.tallying && core.history.entry_spans.length() == 64, "first slice")
+  hrb_must(start.tallying && core.history.entry_spans.length() == 24, "first slice")
   start.boosted.set(246, true)
   core.history_caught_up(DL_ST, 250, true)
   core.history_caught_up(DL_ST, 1, true)
@@ -127,7 +132,8 @@ test "history tally limits each turn and keeps concurrent completions and boosts
     if rt.last_task_name() == "history-tally" { sizes.push(core.history.entry_spans.length()) }
     true
   })
-  hrb_must(sizes == [64, 128, 192, 250], "one batch per turn")
+  // (pages of 64 unread, the first beside the 20 latest: 24 threads a turn, a page's last batch its rest)
+  hrb_must(sizes == [24, 48, 64, 88, 112, 128, 152, 176, 192, 216, 240, 250], "one batch per turn")
   core.stop()
 }
 
@@ -144,15 +150,19 @@ test "history tally yields for many pins even with only one unread thread" {
     hrb_must(expected.length() == n, "all pins behind")
     core.history_link(DL_ST).queued = 1
     core.history_stream_resumed(DL_ST)
-    if n > 128 {
-      hrb_must(core.history_catching(DL_ST) == Some(-1), "large pin set yields")
-      let sizes = [core.history.entry_spans.length()]
-      let _ = rt.run_ready_while(fn() -> Bool {
-        if rt.last_task_name() == "history-tally" { sizes.push(core.history.entry_spans.length()) }
-        true
-      })
-      hrb_must(sizes == [64, 128, 192, 256, 257], "one batch of pins per turn")
+    hrb_must(core.history_catching(DL_ST) == Some(-1), "a pin set past one batch yields")
+    let sizes = [core.history.entry_spans.length()]
+    let _ = rt.run_ready_while(fn() -> Bool {
+      if rt.last_task_name() == "history-tally" { sizes.push(core.history.entry_spans.length()) }
+      true
+    })
+    let want : Array[Int] = []
+    let mut at = 0
+    while at < n {
+      at = if at + 24 < n { at + 24 } else { n }
+      want.push(at)
     }
+    hrb_must(sizes == want, "one batch of pins per turn")
     ht_check(core, expected)
     core.stop()
   }
@@ -240,7 +250,7 @@ test "history tally clears checking after a priority, page, cold or warm read fa
       let hit = match failure {
         "priority" => stmt.starts_with("SELECT t.id, t.sort_at, t.created_at")
         "cold" => stmt == store::sql_history_entries_batch()
-        "warm" => stmt.starts_with("SELECT k.value, COALESCE(t.last, 0) FROM json_each")
+        "warm" => stmt.starts_with("SELECT k.value, COALESCE(t.last, 0), CASE WHEN instr(t.json")
         _ => stmt.starts_with("SELECT id FROM thread WHERE station = ? AND listed = 1 AND unread")
       }
       if armed[0] && hit {
@@ -251,7 +261,11 @@ test "history tally clears checking after a priority, page, cold or warm read fa
     })
     ht_seed(core, 130)
     core.history_link(DL_ST).queued = 1
-    if failure == "warm" { let _ = hs_paths(core, [130]) }
+    if failure == "warm" {
+      let _ = hs_paths(core, [130])
+      // Spans held, positions not: the warm slice reads `thread.last` alone.
+      core.history.thread_lasts.clear()
+    }
     armed[0] = failure != "next"
     core.history_stream_resumed(DL_ST)
     if failure == "next" {
@@ -262,4 +276,30 @@ test "history tally clears checking after a priority, page, cold or warm read fa
     hrb_must(!armed[0] && core.history_catching(DL_ST).is_none(), "failed " + failure)
     core.stop()
   }
+}
+
+test "history tally of 48 unread threads yields a batch a turn and finds what the old query finds" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = dk_open(rt, sh, FileStation::new())
+  ht_seed(core, 80)
+  let st = [base_codec::json_str(DL_ST)]
+  // (48 unread, besides the 20 latest; the evens behind, the odds read to their last)
+  hrb_must(core.db.run("UPDATE thread SET unread = (id <= 48) WHERE station = ?", params=st) is sql::SqlResult::Ok(80), "unread")
+  hrb_must(core.db.run("INSERT INTO entry (station, thread, n, json) SELECT station, id, last, '{}' FROM thread WHERE station = ? AND id % 2 = 1", params=st) is sql::SqlResult::Ok(_), "odds held")
+  let expected = store::history_threads_behind(core.db, DL_ST, PRIORITY_THREADS)
+  hrb_must(expected.length() == 34, "fixture: " + expected.length().to_string())
+  core.history_link(DL_ST).queued = 1
+  sh.ran.clear()
+  core.history_stream_resumed(DL_ST)
+  hrb_must(ht_current(core).tallying, "yields")
+  let sizes = [core.history.entry_spans.length()]
+  let _ = rt.run_ready_while(fn() -> Bool {
+    if rt.last_task_name() == "history-tally" { sizes.push(core.history.entry_spans.length()) }
+    true
+  })
+  hrb_must(sizes == [24, 48, 68], "a batch a turn")
+  hrb_must(hrb_count_batch_queries(sh.ran) == 3, "three batches")
+  ht_check(core, expected)
+  core.stop()
 }

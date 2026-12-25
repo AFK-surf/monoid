@@ -20,8 +20,8 @@ import "ui"
 // 8. A round mark hung on another's corner (a picture's remove button): its centre on that corner's curve, reaching
 //    past both its edges alike (`on_corner`); on the corner, not in it, so no corner of its own to keep concentric.
 //
-// still.fail's corner rule (mbui's ui/corners.mbt): what lies in a rounded container's corner stands as
-// far from its two edges, and its own corner is concentric with the container's. Corners here are mbui's smooth ones
+// still.fail's corner rule (Invar's ui/corners.pion): what lies in a rounded container's corner stands as
+// far from its two edges, and its own corner is concentric with the container's. Corners here are Invar's smooth ones
 // (paint/smooth.mbt), laid out by the radius they are given and smoothed only
 // as they are drawn (the user, 2026-11-03: 「平滑圆角只是在原有圆角的描述上做平滑」「边距应该是整数」): the web's
 // `calc(inner + pad)` is `inner + pad` here and its `calc(outer - pad)` is `@ui.concentric(outer, pad)`, `outer - pad`;

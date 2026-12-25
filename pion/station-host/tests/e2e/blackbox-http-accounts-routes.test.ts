@@ -448,9 +448,11 @@ const case2 = lane(async () => {
     // "automatic archiving is for a workspace manager to change"
     assert.deepEqual(said(await ask(homeMember, "PUT", "/archiving", { days: 2, slackDays: 3, reviewed: true })), [403, { error: "只有 workspace 管理员能修改自动归档" }]);
     assert.deepEqual(said(await ask(homeOwner, "PUT", "/archiving", { days: -1, slackDays: 3, reviewed: true })), [400, { error: "自动归档的设置不正确：天数要在 0 到 365 之间" }]);
-    assert.deepEqual(said(await ask(homeOwner, "PUT", "/archiving", { days: 2, slackDays: 3 })), [400, { error: "自动归档的设置不正确：天数要在 0 到 365 之间" }]);
+    assert.deepEqual(said(await ask(homeOwner, "PUT", "/archiving", { days: 2 })), [400, { error: "自动归档的设置不正确：天数要在 0 到 365 之间" }]);
+    // An app from before still says `reviewed`: let be, and what an older station kept of it dropped.
     assert.equal((await ask(homeOwner, "PUT", "/archiving", { days: 2, slackDays: 5, reviewed: true }))[0], 200);
-    assert.deepEqual([raw().autoArchiveDays, raw().slackArchiveDays, raw().autoArchiveReviewed], [2, 5, true]);
+    assert.deepEqual([raw().autoArchiveDays, raw().slackArchiveDays, "autoArchiveReviewed" in raw()], [2, 5, false]);
+    assert.equal((await ask(homeOwner, "PUT", "/archiving", { days: 3, slackDays: 4 }))[0], 200);
 
     // "automatic chat allowlist is opt-in and for a workspace manager to change"
     assert.deepEqual(said(await ask(homeMember, "PUT", "/auto-chats", { enabled: true })), [403, { error: "只有 workspace 管理员能修改自动分配白名单" }]);
@@ -524,6 +526,7 @@ const case2 = lane(async () => {
     assert.equal((await ask(joinedAdmin, "PUT", "/profiles/sh-cue", { withheld: ["w2"] }))[0], 409);
     assert.equal(profile("sh-cue").withheld, undefined);
     assert.equal((await view(joinedAdmin, "sh-cue")).serves, true);
+    assert.deepEqual(await ask(homeOwner, "DELETE", "/profiles/sh-cue"), [409, { error: "此 Profile 由其他 station 分享，请在其所在的 station 上修改", errorCode: { key: "station.refused.profile.borrowedDelete" } }]);
     assert.equal((await view(homeOwner, "sh-cue")).serves, true);
     assert.equal((await ask(homeOwner, "PUT", "/profiles/wh", { withheld: ["w1", "w2"] }))[0], 200);
     assert.notEqual(profile("wh").enabled, false);
@@ -546,12 +549,12 @@ const case2 = lane(async () => {
     assert.equal((await view(homeOwner, "wh")).serves, true);
     assert.equal((await view(joinedAdmin, "wh")).serves, true);
 
-    // An Antigravity CLI subscription's directQuota and agyFastReset, and a Claude Code profile's backgroundOnMessage and
+    // An Antigravity CLI subscription's directQuota, and a Claude Code profile's backgroundOnMessage and
     // claudeArtifacts, as the two Antigravity cases and the machine-login case switch them (on a profile config.json
     // has, not one PUT makes): only the default's opposite written, kept through other edits, anything but a boolean
     // refused where Node refuses it.
     assert.equal((await view(homeOwner, "cx")).directQuota, undefined, "no other profile says it");
-    for (const flag of ["directQuota", "agyFastReset"]) {
+    for (const flag of ["directQuota"]) {
       assert.equal(profile("ag")[flag], undefined);
       assert.equal((await view(homeOwner, "ag"))[flag], false);
       assert.equal((await ask(homeOwner, "PUT", "/profiles/ag", { [flag]: true }))[0], 200);
@@ -864,9 +867,8 @@ const case3 = lane(async () => {
     assert.equal((await view("p1")).disabledModels, undefined);
 
     // "an Antigravity CLI subscription asks Google's API for its quota only when turned on; no other profile says it"
-    // "an Antigravity CLI subscription enables agyFastReset only when turned on; no other profile says it"
     assert.equal((await owner("PUT", "/profiles/ag", { runtime: "agy", access: { kind: "subscription" } }))[0], 200);
-    for (const flag of ["directQuota", "agyFastReset"]) {
+    for (const flag of ["directQuota"]) {
       assert.equal((await view("cx"))[flag], undefined);
       assert.equal(profile("ag")[flag], undefined);
       assert.equal((await view("ag"))[flag], false);
@@ -879,20 +881,19 @@ const case3 = lane(async () => {
       assert.equal((await view("ag"))[flag], false);
       assert.deepEqual(said(await owner("PUT", "/profiles/ag", { [flag]: "no" })), [400, { error: `${flag} must be a boolean` }]);
     }
-    // A machine-login agy subscription profile also allows toggling agyFastReset.
+    // Legacy settings in config and edits disappear on the next write.
     // (one config.json names, written while the station is stopped)
     await s.restart(() => {
       const raw = s.raw();
-      raw.profiles.push({ id: "ag-m", runtime: "agy", home: "homes/ag-m", machine: true, access: { kind: "subscription" } });
+      raw.profiles.push({ id: "ag-m", runtime: "agy", home: "homes/ag-m", machine: true, access: { kind: "subscription" }, agyFastReset: true });
       writeFileSync(join(s.data, "config.json"), JSON.stringify(raw));
     });
-    assert.equal((await view("ag-m")).agyFastReset, false);
-    assert.equal((await owner("PUT", "/profiles/ag-m", { agyFastReset: true }))[0], 200);
-    assert.equal(profile("ag-m").agyFastReset, true);
-    assert.equal((await view("ag-m")).agyFastReset, true);
-    await owner("PUT", "/profiles/ag-m", { agyFastReset: false });
-    assert.equal(profile("ag-m").agyFastReset, undefined);
-    assert.equal((await view("ag-m")).agyFastReset, false);
+    assert.equal((await view("ag-m")).agyFastReset, undefined);
+    for (const input of [{ directQuota: true }, { agyFastReset: true }, { agyFastReset: false }]) {
+      assert.equal((await owner("PUT", "/profiles/ag-m", input))[0], 200);
+      assert.equal(profile("ag-m").agyFastReset, undefined);
+      assert.equal((await view("ag-m")).agyFastReset, undefined);
+    }
 
     // What a chat's agent is opened with (actor.ts `openOptions`, claude.ts): its runtime's temporary files in its own
     // room beside its workspace, its requests kept together by its key, the owners' variables, and IS_SANDBOX only as root.
@@ -921,7 +922,7 @@ test("blackbox HTTP: API keys against a stand-in Anthropic: one PUT makes turned
 /// Stand-in login commands (accounts-fakes.ts `fakeLogin`, the Node rig's): Claude's prints a link and reads a code
 /// (`good-code#y` or its page's address signs in, one with no `#` it would not take, any other fails); Codex's prints a
 /// device link and code and signs in once `$FAKE_OUT/approve` is there (taken), writing its home's auth.json. Each
-/// `claude auth login` is kept in `$FAKE_OUT/args.log`. `codex login status` says signed out where its home has
+/// `claude auth login` is kept in `$FAKE_OUT/args.log`, each `claude auth status` in `$FAKE_OUT/claude-status.log`. `codex login status` says signed out where its home has
 /// `signed-out`; its app-server refuses a renewal (`account/read`); `claude --version` says 2.1.321.
 function signInCommands(): string {
   const path = binOf("a-reply");
@@ -931,6 +932,7 @@ case "$(basename "$0")" in
 claude)
   if [ "$1" = "--version" ]; then [ -e "$FAKE_OUT/no-claude" ] && exit 127; echo "2.1.321 (Claude Code)"; exit 0; fi
   if [ "$1" = "auth" ] && [ "$2" = "status" ]; then
+    echo "$(/bin/date +%s%3N) [$*] ppid=$PPID $CLAUDE_CONFIG_DIR" >> "$FAKE_OUT/claude-status.log"
     if [ -f "$CLAUDE_CONFIG_DIR/.credentials.json" ]; then echo '{"loggedIn":true,"authMethod":"claude.ai"}'; exit 0; fi
     echo '{"loggedIn":false}'; exit 1
   fi
@@ -1070,11 +1072,11 @@ const case4 = lane(async () => {
     // cancellation" (the command's words and the sign-in's own home; the page in the station's browser is not asked)
     await owner("PUT", "/profiles/sub1", { name: "Claude 1", runtime: "claude", access: { kind: "subscription" } });
     mkdirSync(join(s.data, "homes/sub1"), { recursive: true });
-    writeFileSync(join(s.data, "homes/sub1/.claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "cuesurf1@proton.me" } }));
+    writeFileSync(join(s.data, "homes/sub1/.claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "sub1@example.com" } }));
     await owner("POST", "/profiles/sub1/login");
     await wait("sub1", "needs_code");
     await owner("DELETE", "/profiles/sub1/login");
-    await owner("PUT", "/profiles/sub2", { name: "cuesurf2@proton.me", runtime: "claude", access: { kind: "subscription" } });
+    await owner("PUT", "/profiles/sub2", { name: "sub2@example.com", runtime: "claude", access: { kind: "subscription" } });
     await owner("POST", "/profiles/sub2/login");
     await wait("sub2", "needs_code");
     await owner("DELETE", "/profiles/sub2/login");
@@ -1084,8 +1086,8 @@ const case4 = lane(async () => {
     await owner("DELETE", "/profiles/sub3/login");
     const lines = readFileSync(join(s.out, "args.log"), "utf8").trim().split("\n");
     assert.deepEqual(lines.slice(-3), [
-      "auth login --claudeai --email cuesurf1@proton.me",
-      "auth login --claudeai --email cuesurf2@proton.me",
+      "auth login --claudeai --email sub1@example.com",
+      "auth login --claudeai --email sub2@example.com",
       "auth login --claudeai",
     ]);
     const loginOf = async (id: string) => ((await owner("GET", "/overview"))[1].logins ?? []).find((l: any) => l.id === id);
@@ -1112,7 +1114,11 @@ const case5 = lane(async () => {
   const chatgpt = await upstream((req) => (req.url.startsWith("/backend-api/wham/usage") ? usage : [404, {}]));
   let extra: boolean | undefined;
   let grantLeft = 1;
+  // (Anthropic refusing `cc-over`'s token alone, once its login is over: `cc` and `cf` are read as before)
+  let claudeOver = false;
   const anthropic = await upstream((req) => {
+    const over = claudeOver && req.headers.authorization === "Bearer claude-over-token";
+    if (over && (req.url.startsWith("/api/oauth/usage") || req.url.startsWith("/v1/models"))) return [401, { error: { type: "authentication_error" } }];
     if (req.url.startsWith("/api/oauth/usage")) {
       return [200, {
         seven_day: { utilization: grantLeft > 0 ? 100 : 3, resets_at: null },
@@ -1132,21 +1138,25 @@ const case5 = lane(async () => {
   });
   const codexAuth = JSON.stringify({ tokens: { access_token: "fake-access", account_id: "acct" } });
   const claudeCredentials = JSON.stringify({ claudeAiOauth: { accessToken: "claude-token", refreshToken: "r", expiresAt: 4102444800000 } });
+  // (no refresh token: a refused token is not renewed, so its login is over)
+  const claudeOverCredentials = JSON.stringify({ claudeAiOauth: { accessToken: "claude-over-token", refreshToken: "", expiresAt: 4102444800000 } });
   const s = await station({
     language: "zh",
     profiles: [
       { id: "cx", runtime: "codex", home: "homes/cx", access: { kind: "subscription" } },
       { id: "cc", runtime: "claude", home: "homes/cc", access: { kind: "subscription" } },
       { id: "cf", runtime: "claude", home: "homes/cf", access: { kind: "subscription" } },
+      { id: "cc-over", runtime: "claude", home: "homes/cc-over", access: { kind: "subscription" } },
     ],
   }, { path: signInCommands(), env: { HOME: fresh("home"), STILLFAIL_CHATGPT_API: chatgpt.base, STILLFAIL_ANTHROPIC_API: anthropic.base } });
-  for (const [home, file, text] of [["cx", "auth.json", codexAuth], ["linked", "auth.json", codexAuth], ["cc", ".credentials.json", claudeCredentials], ["cf", ".credentials.json", claudeCredentials]]) {
+  for (const [home, file, text] of [["cx", "auth.json", codexAuth], ["linked", "auth.json", codexAuth], ["cc", ".credentials.json", claudeCredentials], ["cf", ".credentials.json", claudeCredentials], ["cc-over", ".credentials.json", claudeOverCredentials]]) {
     mkdirSync(join(s.data, "homes", home!), { recursive: true });
     writeFileSync(join(s.data, "homes", home!, file!), text!);
   }
   try {
     const { owner, view } = s;
     const checks = () => (existsSync(join(s.out, "codex-status.log")) ? readFileSync(join(s.out, "codex-status.log"), "utf8").split("\n").filter((l) => l.endsWith("/homes/cx")).length : 0);
+    const claudeChecks = () => (existsSync(join(s.out, "claude-status.log")) ? readFileSync(join(s.out, "claude-status.log"), "utf8").split("\n").filter((l) => l.endsWith("/homes/cc-over")).length : 0);
     const usageAsked = () => chatgpt.count((u) => u.startsWith("/backend-api/wham/usage"));
     // (what a count that fails says: each status command run, when and as what, the station's last words, the allowance
     // reads asked)
@@ -1156,18 +1166,36 @@ const case5 = lane(async () => {
       JSON.stringify(chatgpt.asked.map((x) => x.url)),
     ].join("\n---\n");
 
-    // "a login its allowance's reading finds over is checked again, once, and the check says to sign in"
+    // "a login its allowance's reading finds over is checked again, once, and the check says to sign in" (a Claude
+    // subscription, as the Node case's `cc`)
+    const claudeSaid = async () => [
+      existsSync(join(s.out, "claude-status.log")) ? readFileSync(join(s.out, "claude-status.log"), "utf8") : "(no status run)",
+      String(await s.run().err()).slice(-4000),
+      JSON.stringify(anthropic.asked.map((x) => x.url)),
+    ].join("\n---\n");
+    assert.equal((await owner("POST", "/profiles/cc-over/check"))[0], 200);
+    assert.equal((await owner("POST", "/profiles/cc-over/quota"))[0], 200);
+    assert.equal(claudeChecks(), 1, await claudeSaid());
+    claudeOver = true;
+    await owner("POST", "/profiles/cc-over/quota");
+    await given("checked again", async () => (await view("cc-over")).check?.state === "login", async () => JSON.stringify([await view("cc-over"), claudeChecks()]));
+    await given("checked again, once", () => claudeChecks() === 2, claudeSaid);
+    assert.ok(!("signedOut" in (await view("cc-over")).quota), "not kept");
+    assert.equal((await owner("POST", "/profiles/cc-over/quota"))[0], 200);
+    assert.equal(claudeChecks(), 2, `said already: reading it again does not check it again\n${await claudeSaid()}`);
+
+    // A Codex subscription's login found over is said to sign in at once (`codexRevoked`) and never checked again
+    // (accounts/index.ts `readQuota`: `codexLogin`, no `check`), so no app-server is started for a revoked login.
     assert.equal((await owner("POST", "/profiles/cx/check"))[0], 200);
     assert.equal((await owner("POST", "/profiles/cx/quota"))[0], 200);
     assert.equal(checks(), 1, await said());
     usage = [401, { error: { code: "token_revoked" } }];
     await owner("POST", "/profiles/cx/quota");
-    await given("checked again", async () => (await view("cx")).check?.state === "login", async () => JSON.stringify([await view("cx"), checks(), chatgpt.asked.map((a) => a.url)]));
-    await given("checked again, once", () => checks() === 2, said);
+    await given("said to sign in", async () => (await view("cx")).check?.state === "login", async () => JSON.stringify([await view("cx"), checks(), chatgpt.asked.map((a) => a.url)]));
     assert.ok(!("signedOut" in (await view("cx")).quota), "not kept");
-    await owner("POST", "/profiles/cx/quota");
+    assert.equal(checks(), 1, `a revoked Codex login is not checked again\n${await said()}`);
     assert.equal((await owner("POST", "/profiles/cx/quota"))[0], 200);
-    assert.equal(checks(), 2, `said already: reading it again does not check it again\n${await said()}`);
+    assert.equal(checks(), 1, `said already: reading it again does not check it again\n${await said()}`);
 
     // "a revoked Codex login stays in the account check until the provider accepts it again" (all but the models its
     // check read, which a Codex subscription's check here reads of no app-server)
@@ -1221,6 +1249,11 @@ const case5 = lane(async () => {
 
     // "a Claude subscription's limit reset is used as the installed Claude Code uses it, and wakes its account" (all
     // but the account's chats woken, which hub.allowanceReset is told)
+    const beforeReset = (await s.owner("POST", "/profiles/cc/quota"))[1];
+    assert.equal(beforeReset.resetCount, 1);
+    assert.deepEqual(beforeReset.resetExpiries, [Date.parse("2027-03-09T07:59:00+00:00")]);
+    assert.deepEqual(beforeReset.resets, [{ id: "full", kind: "full", left: 1, expiries: [Date.parse("2027-03-09T07:59:00+00:00")], usable: true }]);
+    assert.ok(anthropic.asked.some((a) => a.url === "/api/oauth/usage?at_wall=1"), "usage read asks ?at_wall=1 when Claude Code version is known");
     const redeem = (key: string, reset?: string) => s.owner("POST", "/profiles/cc/reset-quota", reset !== undefined ? { reset } : undefined, { "idempotency-key": key });
     const posts = () => anthropic.asked.filter((a) => a.method === "POST");
     const weekly = await redeem("weekly", "weekly");
@@ -1231,6 +1264,9 @@ const case5 = lane(async () => {
     assert.deepEqual(JSON.parse(claim.body), { program: "cedar_ember", grant_id: "launch-fable", request_id: createHash("sha256").update("first").digest("hex") });
     assert.equal(claim.headers.authorization, "Bearer claude-token");
     assert.equal(claim.headers["user-agent"], "claude-cli/2.1.321 (external, cli)");
+    const afterReset = (await view("cc")).quota;
+    assert.equal(afterReset.resetCount, undefined);
+    assert.equal(afterReset.resets, undefined);
     assert.equal((await redeem("second"))[0], 409, "none left now: said so");
     assert.equal(posts().length, 1, "nothing claimed");
 
@@ -1454,3 +1490,105 @@ const case8 = lane(async () => {
   }
 });
 test("blackbox HTTP: a copy of another station's profile is listed only to the workspaces that station lends it in", { skip, timeout: 60000 }, async () => { await case8; });
+
+test("blackbox HTTP: only a manager's manual profile check retries an unavailable decision model", { skip, timeout: 60000 }, async () => {
+  let online = false;
+  const started = gate();
+  const release = gate();
+  const provider = await upstream(async ({ url }) => {
+    if (url === "/v1/models") return [200, { data: [{ id: "gpt-6-luna" }] }];
+    if (url !== "/v1/chat/completions") return [404, {}];
+    if (!online) return [503, {}];
+    started.open();
+    await release.opened;
+    const top_logprobs = ["A", "B", "C", "D"].map((token) => ({ token, logprob: Math.log(token === "B" ? 0.97 : 0.01) }));
+    return [200, { choices: [{ logprobs: { content: [{ top_logprobs }] } }] }];
+  });
+  const s = await station({ profiles: [
+    { id: "retry", name: "retry", home: "homes/retry", access: { kind: "api-provider", provider: "custom", endpoint: `${provider.base}/v1`, protocol: "chat_completions", key: "retry-key" } },
+  ] });
+  try {
+    const check = async (body: object, by = s.owner) => {
+      const [status, reply] = await by("POST", "/profiles/retry/check", body);
+      assert.equal(status, 200, JSON.stringify(reply));
+      const { state, reason } = (await s.view("retry")).check.decision;
+      return [state, reason, provider.count((url) => url === "/v1/chat/completions")];
+    };
+    const failed = ["unavailable", "none_verified", 1];
+    assert.deepEqual(await check({}), failed);
+    online = true;
+    assert.deepEqual(await check({}), failed);
+    const member = s.as("w1", "member");
+    assert.deepEqual(await check({ byPerson: true }, member), failed);
+    assert.deepEqual(await check({ recheck: true }, member), failed);
+    assert.deepEqual(await check({ byPerson: true, recheck: true }, member), failed);
+    const manager = check({ byPerson: true });
+    await started.opened;
+    const follower = check({ byPerson: true }, member);
+    await s.view("retry", member);
+    release.open();
+    assert.deepEqual(await manager, ["ready", "found", 2]);
+    assert.deepEqual(await follower, ["ready", "found", 2]);
+    assert.deepEqual(await check({ recheck: true }), ["ready", "found", 2]);
+    assert.deepEqual(await check({ byPerson: true }), ["ready", "found", 2]);
+    assert.deepEqual(await check({ byPerson: true, recheck: true }), ["ready", "found", 2]);
+  } finally {
+    release.open();
+    await s.close();
+    await provider.close();
+  }
+  await checkClaudeJev();
+});
+
+async function checkClaudeJev() {
+  const started = gate();
+  const release = gate();
+  let online = false;
+  const provider = await upstream(async ({ url }) => {
+    if (url.startsWith("/v1/models")) return [200, { data: [{ id: "jev-latest" }] }];
+    if (url !== "/v1/systemone") return [404, {}];
+    if (!online) return [503, {}];
+    started.open();
+    await release.opened;
+    const probabilities = { complete: 0.97, agent_work: 0.01, human_needed: 0.01, uncertain: 0.01 };
+    return [200, { answers: { decision: { type: "choice", probabilities } } }];
+  });
+  const s = await station({ profiles: [
+    { id: "sub", name: "Subscription", runtime: "claude", home: "homes/sub", access: { kind: "subscription" },
+      env: { JEV_API_KEY: "test-key", TYPESAFE_BASE_URL: `${provider.base}/v1` } },
+  ] }, { path: signInCommands(), env: { HOME: fresh("home"), STILLFAIL_ANTHROPIC_API: provider.base } });
+  try {
+    const home = join(s.data, "homes/sub");
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(home, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "fake-access", expiresAt: 4102444800000 } }));
+    const member = s.as("w1", "member");
+    const probes = () => provider.count((url) => url === "/v1/systemone");
+    const check = async (by: Ask, body: object) => {
+      const [status, reply] = await by("POST", "/profiles/sub/check", body);
+      assert.equal(status, 200);
+      assert.equal(reply.state, "ok");
+      return reply.decision.reason;
+    };
+    assert.equal(await check(s.owner, {}), "none_verified");
+    assert.equal(probes(), 1);
+    online = true;
+    assert.equal(await check(s.owner, {}), "none_verified");
+    assert.equal(await check(member, { byPerson: true, recheck: true }), "none_verified");
+    assert.equal(probes(), 1);
+    const retry = check(s.owner, { byPerson: true });
+    await started.opened;
+    const follower = check(member, {});
+    await s.view("sub", member);
+    release.open();
+    assert.deepEqual(await Promise.all([retry, follower]), ["found", "found"]);
+    assert.equal(probes(), 2);
+    assert.equal(await check(s.owner, {}), "found");
+    assert.deepEqual(await Promise.all([check(s.owner, { byPerson: true }), check(member, {})]), ["found", "found"]);
+    assert.equal((await s.view("sub")).check.decision.state, "ready");
+    assert.equal(probes(), 2);
+  } finally {
+    release.open();
+    await s.close();
+    await provider.close();
+  }
+}

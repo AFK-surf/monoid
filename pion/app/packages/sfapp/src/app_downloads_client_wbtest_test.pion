@@ -3,6 +3,7 @@ import "collections"
 import "core"
 import "settings"
 import "sfbase"
+import "sffixture"
 import "signals"
 import "ui"
 
@@ -47,9 +48,9 @@ fn app_downloads_lifetime(legacy : Bool) -> Unit {
       t.run_for(ui::move_most_ms)
       if !(client.peek_topic("downloads") is Some(s) && physical_equal(s, sub)) { panic("assertion failed at app_downloads_client_wbtest.mbt:45: opening a page must keep the app's original downloads reader") }
       if !(lease_ended(sent, sub.id) == 0) { panic("assert_eq failed at app_downloads_client_wbtest.mbt:46") }
-      client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(sub.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("downloads", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ready-one")), ("state", codec::Json::String("ready")), ("title", codec::Json::String("file.txt"))]))]))])))])))
+      client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(sub.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("downloads", codec::Json::Array([listed("file.txt", "ready", 4.0, 4.0, "")]))])))])))
       t.frame()
-      if !(taken == ["ready-one"]) { panic("assert_eq failed at app_downloads_client_wbtest.mbt:49: the app handles a completed download while a chat is shown") }
+      if !(taken == ["ws1/st1|s-c1|file.txt"]) { panic("assert_eq failed at app_downloads_client_wbtest.mbt:49: the app handles a completed download while a chat is shown") }
       home()
       t.run_for(ui::move_most_ms)
       if !(client.peek_topic("downloads") is Some(s) && physical_equal(s, sub)) { panic("assertion failed at app_downloads_client_wbtest.mbt:52: returning home must keep the app's original downloads reader") }
@@ -81,4 +82,107 @@ test "the app keeps downloads across pages until its host ends" {
 ///|
 test "the app releases downloads without ending an independent legacy reader" {
   app_downloads_lifetime(true)
+}
+
+test "APK download: save joins before or during an install without repeating the install" {
+  for late in [false, true] {
+    let h = held_apk("安装")
+    let v = collections::opt_unwrap(sfbase::viewer.get())
+    if late {
+      h.ready()
+      h.chunk(0)
+    }
+    v.ask_save()
+    h.t.frame()
+    if h.starts != ["install", ""] { panic("save must use default purpose") }
+    if !late {
+      h.ready()
+      h.chunk(0)
+    }
+    h.chunk(1)
+    if late {
+      h.chunk(2)
+      h.chunk(3)
+    }
+    h.t.frame()
+    h.t.frame()
+    let offsets = if late { [0, 4, 0, 4] } else { [0, 4] }
+    if h.offsets != offsets || h.t.installs() != ["测试版.apk"] || h.t.kept().length() != 1 || h.t.kept()[0].2.length() != 8 {
+      panic("one install and one save, replay only for a late save")
+    }
+  }
+}
+
+test "APK downloads_reset drops unfinished outputs and pending share before another download" {
+  let h = held_apk("分享")
+  h.ready()
+  h.chunk(0)
+  sfbase::downloads_reset()
+  sffixture::fix_now(fn() { sffixture::fix_downloads.clear() })
+  h.chunk(1)
+  h.t.frame()
+  if !h.t.shared_out().is_empty() || !h.t.kept().is_empty() { panic("a late reply survived reset") }
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  v.ask_install()
+  h.t.frame()
+  if h.starts != ["share", "install"] { panic("new action missing") }
+  if !h.t.installs().is_empty() { panic("started before ready") }
+  let d = sffixture::fix_downloads[0]
+  sffixture::fix_now(fn() { d.state = "ready" })
+  h.t.frame()
+  h.t.frame()
+  h.chunk(2)
+  h.chunk(3)
+  h.t.frame()
+  if h.t.installs() != ["测试版.apk"] || !h.t.shared_out().is_empty() { panic("old share intent survived reset") }
+}
+
+test "APK download.start after failure replaces the requested action" {
+  for first in ["install", "save"] {
+    let h = held_apk(if first == "install" { "安装" } else { "下载" })
+    let d = sffixture::fix_downloads[0]
+    sffixture::fix_now(fn() { d.state = "failed" })
+    h.t.frame()
+    let next = if first == "install" { "save" } else { "install" }
+    sfbase::download_start(h.src, d.station, d.key, d.name, d.size, purpose=next)
+    h.t.frame()
+    if d.purpose != next || d.state != "going" { panic("start retained the failed purpose") }
+    h.ready()
+    h.chunk(0)
+    h.chunk(1)
+    h.t.frame()
+    if h.t.installs().length() != (if next == "install" { 1 } else { 0 }) ||
+    h.t.kept().length() != (if next == "save" { 1 } else { 0 }) { panic("unexpected action after failure") }
+  }
+}
+
+test "APK drive viewer starts share and install with the drive path" {
+  for purpose in ["share", "install"] {
+    new_run()
+    let base = sffixture::fixture("home")
+    let starts : Array[String] = []
+    let src = sfbase::Source::{ ..base, call: fn(name, p, done) {
+      if name == "download.start" {
+        starts.push(settings::text(Some(p), "purpose"))
+        if settings::text(Some(p), "root") != "r1" || settings::text(Some(p), "path") != "docs/a.apk" { panic("drive identity") }
+      }
+      (base.call)(name, p, done)
+    }, read_bytes: fn(name, p, done) {
+      if name == "drive.read" {
+        let head = codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("application/vnd.android.package-archive")), ("total", codec::Json::Number(5.0, None))]))
+        done(Ok((head, "PK\x03\x04\x00".to_bytes())))
+      } else {
+        (base.read_bytes)(name, p, done)
+      }
+    } }
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/app_downloads_client_wbtest_test.pion@stillfail")
+    t.draw()
+    sfbase::open_drive_file(sfbase::DriveFile::{ station: "ws1/st1", root: "r1", path: "docs/a.apk", name: "a.apk", size: 5.0, mtime: 100.0, kind: "file", mime: "application/vnd.android.package-archive" }, [])
+    t.frame()
+    let v = collections::opt_unwrap(sfbase::viewer.get())
+    if !(v.bytes.get() is Option::None) { panic("APK sniff retained the whole file") }
+    if purpose == "share" { v.ask_share() } else { v.ask_install() }
+    t.frame()
+    if starts != [purpose] { panic("missing drive action") }
+  }
 }

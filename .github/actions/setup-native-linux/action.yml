@@ -53,6 +53,10 @@ runs:
           fi
           ln -sf "$zb" "$tools/cargo-zigbuild"
         fi
+        if [[ "$PARTS" == *screen-linux:linux-x64* ]] && ! command -v nasm >/dev/null 2>&1; then
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends nasm
+        fi
         if [[ "$PARTS" == *:wasm32* ]]; then
           llvm=/usr/lib/llvm-18/bin
           if [ ! -x "$llvm/clang" ] || [ ! -x "$llvm/llvm-ar" ]; then

@@ -3,16 +3,24 @@
 // chat's agent reaches them, and they go when the chat is archived. A person can see and drive its tabs from their app
 // (the `screen` tool gives the link), which is how an agent asks for a sign-in or a captcha. The session reaches it at
 // its own address on the door (browser/proxy.ts).
+import { fileURLToPath } from "node:url";
+import { hookNode, shellQuote } from "../agents/repo-rules.ts";
 import type { BrowserStatus } from "./browser.ts";
+import { proxyOf } from "./chat-proxy.ts";
 import { sessionPath } from "./proxy.ts";
 import type { TabInfo } from "./tabs.ts";
 import type { Tool } from "../tools/mcp.ts";
 import { type FarviewConfig, type FarviewTab, type FarviewTabs, farviewHowTo } from "./farview.ts";
 
+export const BROWSER_RUN = fileURLToPath(
+  import.meta.url.endsWith(".ts") ? new URL("../../assets/agents/browser-run.mjs", import.meta.url) : new URL("./browser-run.mjs", import.meta.url),
+);
+const BROWSER_NODE = hookNode(BROWSER_RUN);
+
 export const BROWSER = {
   name: "browser",
   description:
-    "This chat's own browser (Chrome, or Farview where the station has it), its sign-ins this chat's alone until it is archived. action endpoint (default) starts it and says how to drive it; tabs lists its tabs; status says whether it runs; stop closes it (sign-ins stay). Skill stillfail-browser. Sign in to a site with `sign_in` on its sign-in page; a captcha or consent: give a person the tab with `screen`.",
+    "This chat's own browser (Chrome, or Farview where the station has it), its sign-ins this chat's alone until it is archived. action endpoint (default) starts it and says how to drive it; tabs lists its tabs; status says whether it runs; stop closes it (sign-ins stay). Skill stillfail-browser. Sign in to a site with `sign_in` on its sign-in page; to let a person act on a tab directly, share it with `screen`.",
   inputSchema: {
     type: "object",
     properties: {
@@ -20,6 +28,7 @@ export const BROWSER = {
       tab: { type: "string", description: "Farview tab id (default: first)." },
       url: { type: "string" },
       engine: { type: "string", enum: ["chrome", "farview"], description: "This chat's browser from now on." },
+      proxy: { type: "string", description: "This chat's Chrome proxy (scheme://host:port, no password), \"\" for none. Closes its tabs." },
     },
     additionalProperties: false,
   },
@@ -31,22 +40,24 @@ export function sessionWs(doorUrl: string | null, session: string): string | nul
 }
 
 /// What `endpoint` tells the agent: where (`ws`, this session's address), how to connect, and how to share it.
-export function howTo(s: BrowserStatus, ws: string | null): string {
+export function howTo(s: BrowserStatus, ws: string | null, proxy = ""): string {
   const at = ws ?? s.http;
   return [
     `This chat's browser runs (${s.binary || "Chrome"}${s.headless ? ", headless" : ""}).`,
     `DevTools for this chat: ${at}`,
+    ...(proxy === "" ? [] : [`Its pages go through the proxy ${proxy} (this machine's own addresses go direct).`]),
     "",
     "Connect with your own client at this address:",
+    `- Fast Code-Act CLI (recommended, zero deps, batch steps in one shell call): \`${shellQuote(BROWSER_NODE)} ${shellQuote(BROWSER_RUN)} --ws ${at} <<'JS' ... JS\``,
     ws !== null
       ? `- chrome-devtools-mcp: \`npx -y chrome-devtools-mcp@latest --wsEndpoint ${ws}\``
       : `- chrome-devtools-mcp: \`npx -y chrome-devtools-mcp@latest --browserUrl ${s.http}\``,
     `- Playwright: \`const browser = await chromium.connectOverCDP("${at}"); const page = await browser.contexts()[0].newPage();\` — the default context holds the sign-ins; a new context has none.`,
     "",
     "It is this chat's alone: its sign-ins are the ones made in it (none of another chat's). Close the tabs you are done with.",
-    "Never launch another Chrome for work that needs a login: this one keeps them.",
-    "To be signed in to a site, open its sign-in page here and call `sign_in {site, reason}`: it asks for the sign-in the vault keeps, or has the person sign in from a card with their own password manager. Never ask for a password in the chat.",
-    "When a page needs a person for anything else (a captcha, a consent), give them that tab with the `screen` tool (a link to see and drive it from their app), ask in the chat (need_human), and end your turn; carry on when they say it is done.",
+    "Vault sign-ins are injected only into this browser.",
+    "To sign in to a site, open its sign-in page here and call `sign_in {site, reason}` to reuse a vault sign-in or send a sign-in card backed by the person's password manager.",
+    "When a page needs a person to act directly (such as consent or a captcha), the `screen` tool gives a link to open that tab in their app; post it with `need_human` and continue once they reply.",
     ws !== null
       ? "If the connection drops (the browser was restarted or closed after a long idle, the station restarted), connect again to the same address: it starts the browser if needed."
       : "If the connection drops (the browser was restarted or closed after a long idle), call browser again: the address usually stays the same.",
@@ -62,6 +73,9 @@ export type ToolBrowsers = {
   tabs(session: string): TabInfo[];
   status(session: string): BrowserStatus;
   stop(session: string): Promise<void>;
+  /// "" for none; refused while what is kept cannot be read.
+  proxy(session: string): Promise<string>;
+  setProxy(session: string, proxy: string): Promise<void>;
 };
 
 /// `doorUrl`: the agents' door's MCP URL once it is open (parts.ts `doorUrl`), where each session is given its address.
@@ -72,25 +86,37 @@ export function browserTools(browser: ToolBrowsers, doorUrl: () => string | null
       ...BROWSER,
       async run(session, args) {
         const action = typeof args.action === "string" ? args.action : "endpoint";
+        const proxy = typeof args.proxy === "string" ? proxyOf(args.proxy) : undefined;
+        // (said before anything changes: Farview's pages would go direct. What is kept unreadable is not no proxy, but what
+        // starts no page, `stop` or `status`, does not wait for it)
+        const toFarview = args.engine === "farview" || (args.engine !== "chrome" && farview !== null && farview.active() !== null && farview.activeFor(session));
+        const starts = args.engine !== undefined || action === "endpoint" || action === "open";
+        const kept = async () => browser.proxy(session).catch((e) => { if (starts) throw e; return ""; });
+        if (toFarview && (proxy ?? (await kept())) !== "") throw new Error('A proxy is Chrome\'s only: use `engine: "chrome"` with it, or `proxy: ""` to go without.');
         if (args.engine === "chrome" || args.engine === "farview") {
-          if (farview === null || farview.active() === null) throw new Error("This station has no Farview (config.json `browser.farview` is false, or no release for this system): this chat's browser is Chrome.");
+          const config = farview?.active() ?? null;
+          if (farview === null || config === null) throw new Error("This station has no Farview (config.json `browser.farview` is false, or no release for this system): this chat's browser is Chrome.");
+          if (args.engine === "farview") await farview.ready(config);
+          // (before the engine is saved: a proxy that could not be changed leaves the chat where it was)
+          if (proxy !== undefined) await browser.setProxy(session, proxy);
           await farview.choose(session, args.engine);
           // (Farview chosen: the chat's Chrome closed, as choosing Chrome ends its Farview; its sign-ins stay)
           if (args.engine === "farview") await browser.stop(session);
-        }
+        } else if (proxy !== undefined) await browser.setProxy(session, proxy);
         const fv = farview?.active() ?? null;
         if (farview !== null && fv !== null && farview.activeFor(session)) {
           return farviewRun(farview, fv, session, action, typeof args.tab === "string" ? args.tab : "", typeof args.url === "string" ? args.url : "");
         }
         switch (action) {
           case "endpoint":
-            return howTo(await browser.endpoint(session), sessionWs(doorUrl(), session));
+            return howTo(await browser.endpoint(session), sessionWs(doorUrl(), session), await browser.proxy(session));
           case "tabs":
             return tabsText(browser.tabs(session));
           case "status": {
             const s = browser.status(session);
+            const by = s.running ? await browser.proxy(session) : "";
             return s.running
-              ? `Running: ${sessionWs(doorUrl(), session) ?? s.http}, ${s.tabs} tab(s), ${s.viewing} view(s) by people${s.headless ? ", headless" : ""}.`
+              ? `Running: ${sessionWs(doorUrl(), session) ?? s.http}, ${s.tabs} tab(s), ${s.viewing} view(s) by people${s.headless ? ", headless" : ""}${by === "" ? "" : `, proxy ${by}`}.`
               : "Not running: `browser` (action endpoint) starts it.";
           }
           case "stop":

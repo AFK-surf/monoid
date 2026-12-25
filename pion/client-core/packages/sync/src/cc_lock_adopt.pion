@@ -254,11 +254,18 @@ fn adopt_refusal_head(j : base_codec::Json) -> Option[LockHeadSaid] {
 }
 
 /// A chain of `ws` that holds, begins at `expected` and ends at `h` (`validWorkspaceEntriesForRoot`).
-fn adopt_valid_entries(ws : String, expected : String, h : LockHeadSaid, es : Array[form::Json], now : Double) -> Bool {
+fn adopt_valid_entries(
+  ws : String,
+  expected : String,
+  h : LockHeadSaid,
+  es : Array[form::Json],
+  now : Double,
+  vc : lock::Crypto = native_lock_crypto(),
+) -> Bool {
   if es.length() == 0 || es.length() != h.seq + 1 || h.genesis != expected {
     return false
   }
-  match verified_workspace_chain(ws, es, now) {
+  match verified_workspace_chain(ws, es, now, c=vc) {
     Some(_) => ()
     None => return false
   }
@@ -301,7 +308,7 @@ fn ClientCore::adopt_cloud_k(self : ClientCore, ws : String, expected : String, 
       Ok(st) => st.disabled
       Err(_) => true
     }
-    if h.genesis != expected || !adopt_valid_entries(ws, expected, h, entries, now) || off {
+    if h.genesis != expected || !adopt_valid_entries(ws, expected, h, entries, now, vc=self.verified_lock_crypto()) || off {
       k(Err(self.adopt_mismatch()))
       return
     }
@@ -496,6 +503,9 @@ fn ClientCore::adopt_begin_k(
     personal: Some(PairTryPersonal::{ subs: [], elsewhere: None, told: [], unverified: Map::new(), later: Some(base_codec::json_obj([("label", base_codec::json_str(self.lock_device_name())), ("sub", base_codec::json_str(sub))])) }),
     bound_personal: None,
     adopt: Some(a),
+    dup_key_retried: false,
+    dup_key_retry_fn: None,
+    sign_key: None,
   }
   self.pair.trying = Some(y)
   self.pair_changed()
@@ -537,7 +547,7 @@ fn ClientCore::adopt_root_asked(self : ClientCore, hello : base_codec::Json, me 
   if !is_hex64(genesis) || self.device_kind != "app" {
     return None
   }
-  let signer = match self.device_sign_key {
+  let signer = match self.lock_effective_sign_key_for_ws(ws) {
     Some(s) => s
     None => return None
   }
@@ -579,7 +589,7 @@ fn ClientCore::adopt_root_later_of(self : ClientCore, a : PairAsking, later : Op
     None => return false
   }
   match proto_str(l, "label") {
-    Some(s) => a.label = if s.length() > 120 { s.slice(0, 120) } else { s }
+    Some(s) => a.label = cap_utf8_bytes(s, 120)
     None => ()
   }
   if self.adopt_root_asked(base_codec::json_obj([("adoptRoot", base_codec::json_obj([("ws", base_codec::json_str(ws)), ("genesis", base_codec::json_str(genesis))]))]), me).is_none() {
@@ -778,7 +788,7 @@ fn ClientCore::adopt_commit_k(
       let mut best = cloud_entries
       for i in 0..<probed.length() {
         match probed[i] {
-          AdoptProbe::Head(_, h, Some(es), _) => if es.length() > 0 && adopt_valid_entries(ws, ad.expected, h, es, now) {
+          AdoptProbe::Head(_, h, Some(es), _) => if es.length() > 0 && adopt_valid_entries(ws, ad.expected, h, es, now, vc=self.verified_lock_crypto()) {
             let off = match lock::fold(es, None, c) { Ok(s) => s.disabled; Err(_) => true }
             if off {
               k(Err(self.adopt_conflict()))

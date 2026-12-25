@@ -20,7 +20,7 @@ let SCHED_PLACE_BODY_MOST : Int = 65536
 
 // What of a member's request pion/sched takes: what names the chat to place, never what would loosen the policy
 // for it (tolerations, a station or account named or left out) nor who asked (the viewer, `requester`).
-let SCHED_PLACE_FIELDS : Array[String] = ["key","source","connectId","presetId","project","channel","runtime","model"]
+let SCHED_PLACE_FIELDS : ImmArray[String] = ["key","source","connectId","presetId","project","channel","runtime","model","speed"]
 
 // Whether workspace `ws` keeps a scheduling policy in force (members' overviews say it: `schedulingEnforced`, so a
 // new chat by automatic assignment is asked of a station though none took itself on the allowlist). One that cannot be
@@ -41,21 +41,57 @@ fn sched_place_kept(p : SchedPolicy, mode : String, more : Array[(String,base_co
   sched_reply(200,fields)
 }
 
-// `{request: {kind?, runtime?, model?, stickyStation?, …}}` as pion/sched's chat placement for `v`: `kind` "chat"
-// (or none) is `chat_placement`, the only kind a member places here; `stickyStation` is its `prefer.stickyStation`.
+// `{request: {kind?, runtime?, model?, stickyStation?, avoidStation?, stationOrder?, …}}` as pion/sched's chat
+// placement for `v`: `kind` "chat" (or none) is `chat_placement`, the only kind a member places here; `stickyStation`,
+// `avoidStation`, and `stationOrder` (deduped, capped) are forwarded into `prefer`.
+let SCHED_PLACE_STATION_ORDER_MOST : Int = 256
 fn sched_place_request(body : base_codec::Json, v : host_mesh::Viewer) -> Result[base_codec::Json,String] {
   let asked = match prop(body,"request") { Obj(_) => prop(body,"request"); Null => base_codec::json_obj([]); _ => return Err("expected {request}") }
   match prop(asked,"kind") {
     Null | Str("chat") | Str("chat_placement") => ()
     _ => return Err("only a chat is placed here: request.kind is \"chat\"")
   }
-  let out : Array[(String,base_codec::Json)] = [("kind",base_codec::json_str("chat_placement")),("requester",base_codec::json_str(v.email))]
+  let out : Array[(String,base_codec::Json)] = [("kind",base_codec::json_str("chat_placement")),("event",base_codec::json_str("place")),("requester",base_codec::json_str(v.email))]
   for f in SCHED_PLACE_FIELDS {
-    match prop(asked,f) { Str(s) if s != "" => out.push((f,base_codec::json_str(s))); _ => () }
+    match prop(asked,f) {
+      Str(s) => {
+        let value = if f == "speed" { s.trim() } else { s }
+        if value == "" { continue }
+        if f == "speed" && !["standard","fast","ultrafast"].contains(value) { return Err("speed must be standard, fast or ultrafast") }
+        out.push((f,base_codec::json_str(value)))
+      }
+      _ => ()
+    }
   }
-  match prop(asked,"stickyStation") {
-    Str(s) if s != "" => out.push(("prefer",base_codec::json_obj([("stickyStation",base_codec::json_str(s))])))
+  let prefer : Array[(String,base_codec::Json)] = []
+  for pf in ["stickyStation","avoidStation"] {
+    match prop(asked,pf) {
+      Str(s) if s != "" => prefer.push((pf,base_codec::json_str(s)))
+      _ => ()
+    }
+  }
+  match prop(asked,"stationOrder") {
+    Arr(items) => {
+      let seen : Map[String,Bool] = Map::new()
+      let order : Array[base_codec::Json] = []
+      for item in items {
+        if order.length() >= SCHED_PLACE_STATION_ORDER_MOST { break }
+        match item {
+          Str(s) if s != "" && !seen.contains(s) => {
+            seen.set(s,true)
+            order.push(base_codec::json_str(s))
+          }
+          _ => ()
+        }
+      }
+      if order.length() > 0 {
+        prefer.push(("stationOrder",base_codec::json_arr(order)))
+      }
+    }
     _ => ()
+  }
+  if prefer.length() > 0 {
+    out.push(("prefer",base_codec::json_obj(prefer)))
   }
   Ok(base_codec::json_obj(out))
 }
@@ -153,13 +189,14 @@ fn SchedPlaceJob::run_with(self : SchedPlaceJob, request : base_codec::Json, plu
   let world = fn(given : base_codec::Json) -> base_codec::Json { sched_fair_world(sched_projected(given,runtime=field(request,"runtime")),self.kept.policy(),input,self.ws,request) }
   let r = if mode == "enforce" {
     let book = self.shadow.chats_of(self.ws)
-    let chats = book.lock()
-    let r = sched_place_answer(self.kept,world(chats.held_input(key,input,self.now_ms)),request,self.now_ms,plugins~)
-    let decision = prop(j(r.body),"decision")
-    if r.status == 200 && field(decision,"action") == "admit_now" {
-      chats.hold(key,field(prop(decision,"selected"),"targetId"),field(prop(decision,"selected"),"accountId"),input,self.now_ms)
-    }
-    book.unlock()
+    let r = book.with_lock(fn(chats) {
+      let r = sched_place_answer(self.kept,world(chats.held_input(key,input,self.now_ms)),request,self.now_ms,plugins~)
+      let decision = prop(j(r.body),"decision")
+      if r.status == 200 && field(decision,"action") == "admit_now" {
+        chats.hold(key,field(prop(decision,"selected"),"targetId"),field(prop(decision,"selected"),"accountId"),input,self.now_ms)
+      }
+      r
+    })
     r
   } else {
     let judged = world(input)

@@ -1,0 +1,83 @@
+// The folder picker's asks of the desktop Helper (`station/test/drive-helper.test.ts`, "folders() deduplicates concurrent
+// access lookups, retries on helper restart, and confirms home grants without files.access").
+
+import "base_codec"
+import "host_upkeep"
+import "station_common"
+import "station_ops"
+import "station_sys"
+
+fn picker_entry(answer : Result[base_codec::Json, DriveErr], name : String) -> Option[Bool] {
+  let folders = match answer { Ok(v) => v; Err(e) => panic(e.message) }
+  match base_codec::json_get(folders, "entries") {
+    Some(Arr(es)) => {
+      for e in es {
+        if station_common::json_str_field(e, "name") == Some(name) { return station_common::json_bool_field(e, "unreadable") }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+test "parity(drive-helper): two folder pickers opened at once share one ask, a Helper starting again is waited for, a folder opened says its grant" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let made = station_sys::tmpdir() + "/helper-pickers-" + station_sys::random_hex(6).unwrap_or("000000")
+  debug_assert(station_sys::mkdir_p(made + "/home/Documents/project"), "mkdir")
+  let base = path_realpath_opt(made).unwrap_or(made)
+  let home = base + "/home"
+  let docs = home + "/Documents"
+  let data = base + "/data"
+  debug_assert(station_sys::mkdir_p(data), "mkdir")
+  let app = make_release_bundle_fs(base + "/release", "bin-v1", "<plist/>", "sig-v1")
+  let prot = protected_dirs_in_data(data, "")
+  let viewer = DriveViewer::member("ws1", true, true, true, "lin@example.com", "en")
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  let helper = DesktopHelper::with_hooks(data, app, test_now=Some(1000000L))
+  let hf = HelperFiles::new(helper, home)
+  let rig = FakeHelperRig::new(home, helper)
+  let real = rig.backend()
+  let asks = AtomicInt::new(0)
+  let second : Channel[Option[Bool]] = Channel::new(1)
+
+  // The first picker's ask is answered only once the second picker waits for it (or, were it not shared, asked too).
+  scope(w, fn(s : Scope) -> Unit {
+    let inner = real.request
+    let held = HelperBackend::{ ..real, request: fn(fields : Array[(String, base_codec::Json)], timeout : Int) -> Result[base_codec::Json, HelperRefusal] {
+      let _ = asks.fetch_add(1)
+      // (its own thread has a Helper of its own to ask, which it does not)
+      spawn(s, fn() -> Unit {
+        let other = FakeHelperRig::new(home, helper).backend()
+        let ask = other.request
+        let counted = HelperBackend::{ ..other, request: fn(f : Array[(String, base_codec::Json)], t : Int) -> Result[base_codec::Json, HelperRefusal] {
+          let _ = asks.fetch_add(1)
+          ask(f, t)
+        } }
+        let _ = second.send(picker_entry(drive_folders_with_backend(protected_dirs_in_data(data, ""), home, words, viewer, "", Some(hf), Some(counted)), "Documents"))
+      })
+      while asks.load() < 2 && hf.in_flight.with_lock(fn(m) { match m.get(docs) { Some(chs) => chs.length(); None => 0 } }) == 0 { }
+      inner(fields, timeout)
+    } }
+    let first = picker_entry(drive_folders_with_backend(prot, home, words, viewer, "", Some(hf), Some(held)), "Documents")
+    debug_assert(first == Some(false), "the first picker reads Documents")
+    debug_assert(second.recv() == Some(Some(false)), "and so does the second")
+  })
+  debug_assert(asks.load() == 1, "one ask for both, got " + asks.load().to_string())
+
+  // A Helper starting again (an older one, updated) is waited for: Documents opens in that one call.
+  rig.restart_once = true
+  let inside = drive_folders_with_backend(prot, home, words, viewer, docs, Some(hf), Some(real))
+  debug_assert(!rig.restart_once, "the Helper did start again")
+  debug_assert(picker_entry(inside, "project") == Some(false), "its folder is listed and readable")
+
+  // A home folder read says its grant, with no ask for it.
+  let fresh_helper = DesktopHelper::with_hooks(data, app, test_now=Some(1000000L))
+  let fresh = HelperFiles::new(fresh_helper, home)
+  let fresh_rig = FakeHelperRig::new(home, fresh_helper)
+  debug_assert(fresh.known(docs).is_none(), "nothing known before")
+  debug_assert(fresh.fs_list(fresh_rig.backend(), docs + "/project", DRIVE_MOST_ENTRIES, [docs + "/project"], prot, words).is_ok(), "the folder is listed")
+  debug_assert(fresh.known(docs) == Some(("documents", "granted")), "its grant is known by that")
+  debug_assert(fresh_rig.count_op("files.access") == 0, "never asked for")
+  helper_rm_tree(base)
+}

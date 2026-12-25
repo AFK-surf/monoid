@@ -28,10 +28,11 @@ fn shared_home(routes : Option[station_store::DeleteRoutes]) -> String {
 
 fn shared_dir(data : String, key : String, workspace : String) -> String {
   if workspace == "" || data == "" { return "" }
-  let ws = nodepath::join("/", [workspace])
-  if ws.starts_with(data + "/sessions/") { return ws + "/uploads" }
-  if within_or_at(ws, data) { return "" }
-  data + "/session-uploads/" + session_upload_tag(key)
+  let ws = local_slashes(nodepath::join(peer_path_sep(), [workspace]))
+  let root = local_slashes(data)
+  if ws.starts_with(root + "/sessions/") { return ws + "/uploads" }
+  if within_or_at(ws, root) { return "" }
+  root + "/session-uploads/" + session_upload_tag(key)
 }
 
 fn shared_identity(db : sql_db::Db, key : String, home : String) -> Result[String, sql_db::SqlError] {
@@ -110,7 +111,8 @@ fn visit_shared(db : sql_db::Db, data : String, key : String, home : String, app
             let mut found = false
             for i in 0..<items.length() {
               let item = items[i]
-              let from = match base_codec::json_get(item,"path") { Some(Str(p)) => p; _ => continue }
+              let stored = match base_codec::json_get(item,"path") { Some(Str(p)) => p; _ => continue }
+              let from = local_slashes(stored)
               if from.contains("\x00") { continue }
               let name = nodepath::basename("/",from)
               if from != src + "/" + name || name == "" || name == "." || name == ".." { continue }
@@ -123,12 +125,12 @@ fn visit_shared(db : sql_db::Db, data : String, key : String, home : String, app
                     base_codec::json_obj_set(kept,"path",base_codec::json_str(""))
                     items[i] = base_codec::json_obj(kept)
                   }
-                  paths.set(from,true)
+                  paths.set(stored,true)
                 }
                 continue
               }
               if src == dest || dest == "" { return Err(shared_changed()) }
-              let token = last.to_string()+":"+from
+              let token = last.to_string()+":"+stored
               if apply.is_some() {
                 let to = match targets.get(token) { Some(p) => p; None => return Err(shared_changed()) }
                 if let Obj(fields) = item { base_codec::json_obj_set(fields,"path",base_codec::json_str(to)) }
@@ -136,7 +138,7 @@ fn visit_shared(db : sql_db::Db, data : String, key : String, home : String, app
                 let nonce = match station_sys::random_hex(16) { Ok(v) => v; Err(_) => return Err(shared_changed()) }
                 let to = dest + "/" + nonce + "-" + (if name.length() <= 180 { name } else { "upload" })
                 targets.set(token,to)
-                files.push(station_store::UploadTransfer::{ thread:last, from:from, to:to, owner:owner })
+                files.push(station_store::UploadTransfer::{ thread:last, from:stored, to:to, owner:owner })
               }
             }
             if found {
@@ -167,7 +169,7 @@ fn rollback_shared(data : String, files : Array[station_store::UploadTransfer]) 
 
 fn shared_room(data : String, path : String) -> Result[Option[String],sql_db::SqlError] {
   let ws = del_dirname(del_dirname(path))
-  if !ws.starts_with(data+"/sessions/") { return Ok(None) }
+  if !ws.starts_with(local_slashes(data)+"/sessions/") { return Ok(None) }
   let root = real_dir(data)
   let sessions = root+"/sessions"
   match room_of(data,ws) {
@@ -185,7 +187,7 @@ fn unlock_shared(locks : Array[station_sys::FlockHandle]) -> Unit {
 fn lock_shared(data : String, transfers : Array[station_store::UploadTransfer]) -> Result[Array[station_sys::FlockHandle],sql_db::SqlError] {
   let rooms : Map[String,Bool] = Map::new()
   for f in transfers {
-    for path in [f.from,f.to] {
+    for path in [local_slashes(f.from),f.to] {
       if let Some(room) = shared_room(data,path)? { rooms.set(room,true) }
     }
   }
@@ -240,9 +242,10 @@ fn copy_shared(data : String, f : station_store::UploadTransfer) -> Bool {
   let root = real_dir(data)
   let dest = f.to.slice(data.length()+1,f.to.length())
   if station_sys::ensure_dir_mode_under_nofollow(root,del_dirname(dest),448).is_err() { return false }
-  let ro = match station_sys::file_open_ro_under_nofollow(root,f.from.slice(data.length()+1,f.from.length())) {
+  let from = local_slashes(f.from)
+  let ro = match station_sys::file_open_ro_under_nofollow(root,from.slice(data.length()+1,from.length())) {
     Ok(file) => file
-    Err(_) => return copy_packed_upload(data,f.from,dest)
+    Err(_) => return copy_packed_upload(data,from,dest)
   }
   let result = stream_copy_handle_new(ro,root,dest)
   let _ = ro.close()
@@ -276,7 +279,8 @@ fn copy_shared_plan(data : String, transfers : Array[station_store::UploadTransf
   let copied : Array[station_store::UploadTransfer] = []
   let stamps : Map[String,String] = Map::new()
   for f in transfers {
-    let path = if station_sys::lstat_raw(f.from).is_some() { f.from } else { del_dirname(del_dirname(del_dirname(f.from)))+"/workspace.tar.zst" }
+    let from = local_slashes(f.from)
+    let path = if station_sys::lstat_raw(from).is_some() { from } else { del_dirname(del_dirname(del_dirname(from)))+"/workspace.tar.zst" }
     stamps.set(path,station_sys::lstat_raw(path).unwrap_or(""))
     if host_runtime::cancelled(stop) || !copy_shared(data,f) {
       rollback_shared(data,copied)

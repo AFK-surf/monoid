@@ -7,9 +7,10 @@
 // value, which the station's store holds anyway, and gives them back after a restart).
 // Whether a grant may be taken is decided here, from the grant itself: who signed it (a member of the vault, by a
 // device in the lock), that it answers the request as asked, and that it stays within what the item allows.
+import * as attribution from "./attribution.ts";
 import type { LockState } from "../../../shared/lock.ts";
 import { wall } from "../ops/fibers.ts";
-import { type CrossListing, type Grant, type Item, type Mode, type Request, type Scope, type Vault, TAG, allows, grantContext, newBoxPair, openSeal, signedOk, signersOf } from "./crypto.ts";
+import { type CrossListing, type Grant, type Item, type Mode, type Request, type Scope, type Timeout, type Vault, TAG, allows, grantContext, newBoxPair, openSeal, signedOk, signersOf } from "./crypto.ts";
 
 /// The longest a grant may last, by its scope (seconds), with a minute's slack for the clocks of phone and station. A
 /// chat's ends when the chat is archived; 30 days at most, should it never be.
@@ -23,7 +24,9 @@ export type Secret = { kind: string; name: string; fields: Record<string, string
 /// `vault_mine_ended` there was as it was approved (store.ts MINE_ENDED_SCHEMA); none: shared with no other chat.
 /// `mineEnd`: of such a grant, when the approval it comes from ends at the latest (its `at` and LASTS.chat): no use
 /// carries it or a grant reused from it past then.
-export type Held = { request: Request; grant: Grant; secret: Secret; uses: number; until?: number; signer?: { sub: string; device: string; signKey: string }; mineRev?: number; mineEnd?: number };
+/// `amendAt`: when the last change of its end its approver signed was made (授权管理 `GrantAmend.at`): one signed no
+/// later is refused, so an old change cannot be sent again.
+export type Held = { request: Request; grant: Grant; secret: Secret; uses: number; until?: number; signer?: { sub: string; device: string; signKey: string }; mineRev?: number; mineEnd?: number; amendAt?: number };
 
 /// What a keeper holds, as it goes over to the next station process at a handover: the boxes of the requests still
 /// waiting (their private halves, base64), the grants held and the station's shared ones (`pool`; none from before).
@@ -32,8 +35,12 @@ export type Carried = { boxes: [string, string][]; held: Held[]; pool?: Held[] }
 /// What a keeper is told of: whether a session's chat is over (archived or gone), where its grants are kept
 /// across restarts (`save` each grant taken or used, `forget` each one gone), and when a held grant is actively
 /// revoked (failed `current` check or session ended on recheck, distinct from normal expiry); whether the station's
-/// shared grant `h` is still given by its item as listed now (`fits`: its modes, hosts and lasts; not so, it ends for good).
-export type KeeperDeps = { ended?(session: string): boolean; revoked?(h: Held): void; mineRev?(): number | null; fits?(h: Held): boolean; kept?: {
+/// shared grant `h` is still given by its item as listed now (`fits`: its modes, hosts and lasts; not so, it ends for good);
+/// `changed`: what `ws`'s grants here are changed (one taken, ended, given another end), told no more than that.
+export type KeeperDeps = {
+  missing?(session: string, id: string): string;
+  lostBox?(at: number): string;
+  ended?(session: string): boolean; revoked?(h: Held): void; mineRev?(): number | null; fits?(h: Held): boolean; changed?(ws: string): void; kept?: {
   save(h: Held): void; forget(h: Held): void; spendOnce?(h: Held): boolean | null;
   spendAgain?(h: Held): boolean | null; renew?(h: Held, until: number): number | false | null;
   current?(h: Held): { uses: number; until?: number } | false | null;
@@ -41,6 +48,7 @@ export type KeeperDeps = { ended?(session: string): boolean; revoked?(h: Held): 
 } };
 
 import { hostAllowed } from "../secret-run/host.ts";
+import { PLAIN } from "./plain.ts";
 export { hostAllowed };
 
 /// The value a grant's secret is used as: a token's value, a login's password, an SSH key's private key, a file's
@@ -109,6 +117,7 @@ export class Keeper {
     this.#put(h);
     this.#schedule(h);
     this.#d.kept?.save(h);
+    this.#d.changed?.(h.request.ws);
   }
 
   // A replacement keeps its position in #held, including when it moves to another session.
@@ -160,16 +169,25 @@ export class Keeper {
     this.#timers.set(id, timer);
   }
 
-  #forget(id: string, persisted = true) {
+  readonly #ended = new Map<string, { session: string; reason: string }>();
+
+  #forget(id: string, persisted = true, reason = "") {
     const timer = this.#timers.get(id);
     if (timer !== undefined) timer();
     this.#timers.delete(id);
     const h = this.#held.get(id);
     if (h !== undefined) {
+      if (!reason && h.grant.scope === "once" && h.uses > 0) reason = attribution.spent;
+      if (reason) {
+        this.#ended.delete(id);
+        this.#ended.set(id, { session: h.request.session, reason });
+        if (this.#ended.size > 1024) this.#ended.delete(this.#ended.keys().next().value!);
+      }
       this.#held.delete(id);
       this.#removeFromSession(h.request.session, id);
       this.#heldOrder.delete(id);
       if (persisted) this.#d.kept?.forget(h);
+      this.#d.changed?.(h.request.ws);
     }
   }
 
@@ -197,8 +215,8 @@ export class Keeper {
     const id = h.request.id;
     for (let attempt = 0; attempt < 3; attempt++) {
       const removed = this.#d.kept?.expire?.(h, this.#now());
-      if (removed === null || removed === undefined) { this.#forget(id); return true; }
-      if (removed) { this.#forget(id, false); return true; }
+      if (removed === null || removed === undefined) { this.#forget(id, true, attribution.expired(h.grant.timeout)); return true; }
+      if (removed) { this.#forget(id, false, attribution.expired(h.grant.timeout)); return true; }
       if (!this.#refresh(h)) return true;
       if ((h.until ?? h.grant.exp) > this.#now()) { this.#schedule(h); return false; }
     }
@@ -217,7 +235,7 @@ export class Keeper {
   /// Check and open a grant without changing the keeper. The returned operation takes it once, provided the box
   /// still belongs to this request and the grant has not expired. This lets callers verify the decision's database
   /// state under a write transaction without holding that writer during signature verification and decryption.
-  prepareAccept(lock: LockState, vault: Vault, item: Item, request: Request, grant: Grant, expectedSub?: string): string | (() => string | null) {
+  prepareAccept(lock: LockState, vault: Vault, item: Item, request: Request, grant: Grant, expectedSub?: string, expectedDevice?: string): string | (() => string | null) {
     const g = grant as any;
     if (g === null || typeof g !== "object" || g.v !== 1) return "a grant is {v: 1, …}";
     // (approved for all its owner's chats: shared from the revocations there are before its item is read on, so one
@@ -240,9 +258,11 @@ export class Keeper {
     if (g.mode === "proxy" && g.hosts.length === 0) return "a grant through the proxy names its hosts";
     if (g.mode === "browser" && g.hosts.length === 0) return "a sign-in's grant names its sites (an app from before sign-ins sends none: update it)";
     const by = typeof g.sig?.key === "string" ? signersOf(lock, g.sig.key) : [];
+    const devOk = (s: { sub: string; device: string }) =>
+      expectedDevice === undefined || (expectedDevice !== "" && s.device === expectedDevice);
     const matched = expectedSub !== undefined
-      ? (vault.members.includes(expectedSub) ? by.find((s) => s.sub === expectedSub) : undefined)
-      : by.find((s) => vault.members.includes(s.sub));
+      ? (vault.members.includes(expectedSub) ? by.find((s) => s.sub === expectedSub && devOk(s)) : undefined)
+      : by.find((s) => vault.members.includes(s.sub) && devOk(s));
     if (matched === undefined) return "a grant is signed by a vault member's device in the lock";
     // For all its owner's chats on this station (`mine`): only as the station offered it (`mine`, or `mineAsk` once the
     // app has shared the item), for the item its owner shares so now, for the chat with a timeout, and approved by the vault's owner.
@@ -255,7 +275,7 @@ export class Keeper {
     }
     if (!signedOk(g, TAG.grant)) return "the grant's signature is invalid";
     const box = this.#boxes.get(request.id);
-    if (box === undefined) return "this station no longer holds the request's box (it restarted): ask again";
+    if (box === undefined) return this.#d.lostBox?.(request.at) ?? attribution.lost("station_cold", "box");
     let secret: Secret;
     try {
       secret = JSON.parse(Buffer.from(openSeal(box, g.secret, grantContext(request.ws, request.id))).toString("utf8"));
@@ -266,7 +286,7 @@ export class Keeper {
     const checked = structuredClone(grant);
     const signer = { sub: matched.sub, device: matched.device, signKey: g.sig.key as string };
     return () => {
-      if (this.#boxes.get(request.id) !== box) return "this station no longer holds the request's box (it restarted): ask again";
+      if (this.#boxes.get(request.id) !== box) return this.#d.lostBox?.(request.at) ?? attribution.lost("station_cold", "box");
       if (checked.exp <= this.#now()) return "the grant's expiry is out of range for its scope";
       this.#boxes.delete(request.id);
       const held: Held = { request: { ...request, status: "granted" }, grant: checked, secret, uses: 0, signer, ...(rev !== null ? { mineRev: rev } : {}) };
@@ -292,12 +312,15 @@ export class Keeper {
     if (there !== undefined && (there.until ?? there.grant.exp) >= shared.grant.exp && this.#poolLive(key, there)) return;
     this.#pool.set(key, shared);
     this.#poolSchedule(key, shared);
+    this.#d.changed?.(shared.request.ws);
   }
 
   #poolForget(key: string) {
     this.#poolTimers.get(key)?.();
     this.#poolTimers.delete(key);
+    const p = this.#pool.get(key);
     this.#pool.delete(key);
+    if (p !== undefined) this.#d.changed?.(p.request.ws);
   }
 
   #poolSchedule(key: string, p: Held) {
@@ -346,19 +369,20 @@ export class Keeper {
     const exp = Math.min(end, mineEnd);
     if (exp <= now) return "the grant ran out";
     const grant = { v: 1, ws: request.ws, request: request.id, vault: request.vault, item: request.item, mode: s.mode, hosts: request.hosts ?? [], scope: "chat", exp, timeout: { ...s.timeout }, mine: true, secret: "", at: now } as unknown as Grant;
+    Object.assign(request, attribution.timing(grant));
     this.#hold({ request: { ...request, status: "granted" }, grant, secret: structuredClone(source.secret), uses: 0, signer: { ...source.signer }, ...(source.mineRev !== undefined ? { mineRev: source.mineRev } : {}), mineEnd });
     return null;
   }
 
   /// Takes `grant` for `request` (of `item` in `vault`, as the lock has it now); why not, or null when taken.
-  accept(lock: LockState, vault: Vault, item: Item, request: Request, grant: Grant, expectedSub?: string): string | null {
-    const prepared = this.prepareAccept(lock, vault, item, request, grant, expectedSub);
+  accept(lock: LockState, vault: Vault, item: Item, request: Request, grant: Grant, expectedSub?: string, expectedDevice?: string): string | null {
+    const prepared = this.prepareAccept(lock, vault, item, request, grant, expectedSub, expectedDevice);
     return typeof prepared === "string" ? prepared : prepared();
   }
 
   /// Check and open a cross-workspace personal secret grant without changing the keeper.
   /// `expectedSub` is the authenticated viewer's sub (whose email matches `request.owner`).
-  prepareAcceptCross(lock: LockState, entry: CrossListing, request: Request, grant: Grant, expectedSub: string): string | (() => string | null) {
+  prepareAcceptCross(lock: LockState, entry: CrossListing, request: Request, grant: Grant, expectedSub: string, expectedDevice?: string): string | (() => string | null) {
     const g = grant as any;
     if (g === null || typeof g !== "object" || g.v !== 1) return "a grant is {v: 1, …}";
     // (never for all its owner's chats across workspaces: refused here, as the Pion station does (host_vault locked.pion
@@ -389,11 +413,11 @@ export class Keeper {
     if (g.mode === "proxy" && g.hosts.length === 0) return "a grant through the proxy names its hosts";
     if (g.mode === "browser" && g.hosts.length === 0) return "a sign-in's grant names its sites (an app from before sign-ins sends none: update it)";
     const by = typeof g.sig?.key === "string" ? signersOf(lock, g.sig.key) : [];
-    const matched = by.find((s) => s.sub === expectedSub);
+    const matched = by.find((s) => s.sub === expectedSub && (expectedDevice === undefined || (expectedDevice !== "" && s.device === expectedDevice)));
     if (matched === undefined) return "a cross-workspace grant is signed by its owner's device in the lock";
     if (!signedOk(g, TAG.grant)) return "the grant's signature is invalid";
     const box = this.#boxes.get(request.id);
-    if (box === undefined) return "this station no longer holds the request's box (it restarted): ask again";
+    if (box === undefined) return this.#d.lostBox?.(request.at) ?? attribution.lost("station_cold", "box");
     let secret: Secret;
     try {
       secret = JSON.parse(Buffer.from(openSeal(box, g.secret, grantContext(request.ws, request.id))).toString("utf8"));
@@ -404,7 +428,7 @@ export class Keeper {
     const checked = structuredClone(grant);
     const signer = { sub: matched.sub, device: matched.device, signKey: g.sig.key as string };
     return () => {
-      if (this.#boxes.get(request.id) !== box) return "this station no longer holds the request's box (it restarted): ask again";
+      if (this.#boxes.get(request.id) !== box) return this.#d.lostBox?.(request.at) ?? attribution.lost("station_cold", "box");
       if (checked.exp <= this.#now()) return "the grant's expiry is out of range for its scope";
       this.#boxes.delete(request.id);
       this.#hold({ request: { ...request, status: "granted" }, grant: checked, secret, uses: 0, signer });
@@ -433,6 +457,12 @@ export class Keeper {
     return null;
   }
 
+  /// The plain library kept under `from` in `ws` stands under `to` now, its rows too: what is held of it goes along,
+  /// before anything here is held against those rows.
+  libraryMoved(ws: string, from: string, to: string) {
+    for (const h of this.#held.values()) if (h.request.ws === ws && h.request.vault === PLAIN && h.request.owner === from) h.request.owner = to;
+  }
+
   /// A grant kept from before a restart, given back.
   restore(h: Held) {
     this.#put(h);
@@ -442,6 +472,33 @@ export class Keeper {
   /// All it holds, for the next process (a handover).
   carried(): Carried {
     return { boxes: [...this.#boxes].map(([id, priv]) => [id, Buffer.from(priv).toString("base64")]), held: [...this.#held.values()], pool: [...this.#pool.values()] };
+  }
+
+  /// Drop all active grants, pooled shared grants, and pending request boxes for `(ws, sub)` on `PUT /vault/reset`.
+  revokeForSub(ws: string, sub: string, cancelledIds: ReadonlySet<string>): void {
+    const dropIds: string[] = [];
+    for (const [id, h] of this.#held) {
+      if (h.request.ws !== ws && h.request.cross?.workspace !== ws) continue;
+      if ((h.request.ws === ws && cancelledIds.has(id)) || h.signer?.sub === sub) dropIds.push(id);
+    }
+    for (const id of dropIds) {
+      this.#timers.get(id)?.();
+      this.#timers.delete(id);
+      const cur = this.#held.get(id);
+      if (cur !== undefined) {
+        this.#held.delete(id);
+        this.#removeFromSession(cur.request.session, id);
+        this.#heldOrder.delete(id);
+        this.#d.revoked?.(cur);
+      }
+    }
+    for (const id of cancelledIds) this.#boxes.delete(id);
+    const dropPool: string[] = [];
+    for (const [k, p] of this.#pool) {
+      if (p.request.ws === ws && p.signer?.sub === sub) dropPool.push(k);
+    }
+    for (const k of dropPool) this.#poolForget(k);
+    this.#d.changed?.(ws);
   }
 
   /// What the process before held (`carried`), held here too: what runs out or ends with its chat goes as ever.
@@ -472,14 +529,18 @@ export class Keeper {
   /// The grant `id` as `session` may use it now; else why not.
   usable(session: string, id: string): Held | string {
     const h = this.#held.get(id);
-    if (h === undefined) return "no such grant here: secret_list shows the grants you hold (a restart of the station forgets them; ask again)";
+    if (h === undefined) {
+      const ended = this.#ended.get(id);
+      if (ended) return ended.session === session ? ended.reason : attribution.another;
+      return this.#d.missing?.(session, id) ?? attribution.unknown;
+    }
     if (h.request.session !== session) return "this grant is another session's";
     if (!this.#refresh(h)) return "this grant was ended or changed: ask again";
     if ((h.until ?? h.grant.exp) <= this.#now()) {
-      if (this.#expire(h)) return "this grant ran out: ask again";
+      if (this.#expire(h)) return attribution.expired(h.grant.timeout);
     }
     if (this.#d.ended?.(session)) {
-      this.#forget(id);
+      this.#forget(id, true, attribution.archived);
       return "this grant ended with its chat (archived): ask again";
     }
     if (h.grant.scope === "once" && h.uses > 0) return "this grant was for one use and is used: ask again";
@@ -492,7 +553,7 @@ export class Keeper {
     if (h === undefined || h.request.session !== session) return false;
     if (!this.#refresh(h)) return false;
     if ((h.until ?? h.grant.exp) <= this.#now() && this.#expire(h)) return false;
-    if (this.#d.ended?.(session)) { this.#forget(id); return false; }
+    if (this.#d.ended?.(session)) { this.#forget(id, true, attribution.archived); return false; }
     return true;
   }
 
@@ -507,6 +568,8 @@ export class Keeper {
     h.uses++;
     if (saved !== true) this.#d.kept?.save(h);
     if (h.until !== previousUntil) this.#schedule(h);
+    // (one use spent: it is no longer one people may still see in use)
+    if (h.grant.scope === "once") this.#d.changed?.(h.request.ws);
     return true;
   }
 
@@ -555,7 +618,7 @@ export class Keeper {
 
   /// `session`'s chat archived or gone: its grants end.
   end(session: string) {
-    for (const id of [...(this.#heldBySession.get(session) ?? [])]) this.#forget(id);
+    for (const id of [...(this.#heldBySession.get(session) ?? [])]) this.#forget(id, true, attribution.archived);
   }
 
   /// The grants `session` holds that may still be used.
@@ -577,7 +640,7 @@ export class Keeper {
       if (h === undefined || h.request.session !== session) continue;
       if (!this.#refresh(h)) continue;
       if (this.#d.ended?.(session)) {
-        this.#forget(id);
+        this.#forget(id, true, attribution.archived);
         continue;
       }
       if ((h.until ?? h.grant.exp) <= this.#now()) {
@@ -605,7 +668,7 @@ export class Keeper {
         continue;
       }
       if (this.#d.ended?.(h.request.session)) {
-        this.#forget(h.request.id);
+        this.#forget(h.request.id, true, attribution.archived);
         this.#d.revoked?.(h);
         evicted.push(h);
         continue;
@@ -618,5 +681,99 @@ export class Keeper {
   /// Whether request `id` still has its box here.
   waiting(id: string): boolean {
     return this.#boxes.has(id);
+  }
+
+  // ── what people see and change of the grants held here (授权管理) ──
+
+  /// Every grant held here that may still be used: the chats' and the station's shared ones (`pool`), each looked at as
+  /// a use would look at it first (run out, revoked or its chat ended: let go, not listed).
+  grants(): { held: Held; pool: boolean }[] {
+    const out: { held: Held; pool: boolean }[] = [];
+    for (const h of [...this.#held.values()]) {
+      if (this.#held.get(h.request.id) !== h) continue;
+      if (!this.#refresh(h)) continue;
+      if (this.#d.ended?.(h.request.session)) {
+        this.#forget(h.request.id, true, attribution.archived);
+        this.#d.revoked?.(h);
+        continue;
+      }
+      if ((h.until ?? h.grant.exp) <= this.#now() && this.#expire(h)) continue;
+      if (h.grant.scope === "once" && h.uses > 0) continue;
+      out.push({ held: h, pool: false });
+    }
+    for (const [key, p] of [...this.#pool]) if (this.#poolLive(key, p)) out.push({ held: p, pool: true });
+    return out;
+  }
+
+  /// The grant a chat holds as request `id` (`pool`: the station's shared one approved as it), still good; else null.
+  find(id: string, pool: boolean): Held | null {
+    return this.grants().find((g) => g.pool === pool && g.held.request.id === id)?.held ?? null;
+  }
+
+  /// The grants held for `session`'s chat, still good.
+  inSession(session: string): Held[] {
+    return this.grants().filter((g) => !g.pool && g.held.request.session === session).map((g) => g.held);
+  }
+
+  /// The grants chats took from the station's shared one approved as request `id` (`reused`), still good.
+  reusedFrom(ws: string, id: string): Held[] {
+    return this.grants().filter((g) => !g.pool && g.held.request.ws === ws && g.held.request.reused === id).map((g) => g.held);
+  }
+
+  /// Takes back the grant a chat holds as request `id`, as one revoked (its sign-in out of the chat's browser at once).
+  take(id: string): Held | null {
+    const h = this.#held.get(id);
+    if (h === undefined) return null;
+    this.#forget(id, true, attribution.revoked);
+    this.#d.revoked?.(h);
+    return h;
+  }
+
+  /// Takes back the station's shared grant approved as request `id`; the chats' taken from it stay (see `reusedFrom`).
+  takePool(id: string): Held | null {
+    for (const [key, p] of this.#pool) {
+      if (p.request.id !== id) continue;
+      this.#poolForget(key);
+      return p;
+    }
+    return null;
+  }
+
+  /// Gives grant `h` (`pool`: the station's shared one) another end as its approver signed it (`d`, `lasts` the longest
+  /// its item is given for now): never longer than its item allows, a one-use grant never, one taken from a shared one
+  /// never past that approval's end, the station's shared one with a timeout for the chat alone. Why not, or null.
+  amend(h: Held, pool: boolean, d: { scope: Scope; exp: number; timeout?: Timeout; at: number }, lasts: Scope | null, saveTiming: () => boolean): string | null {
+    const now = this.#now();
+    if (h.grant.scope === "once") return "a grant for one use is not changed: approve another";
+    if (!Object.hasOwn(LASTS, d.scope) || d.scope === "once") return "a grant is changed to last an hour or the chat";
+    if (!allows(lasts, d.scope)) return `the item is granted for ${lasts} at most`;
+    if (!Number.isSafeInteger(d.at) || d.at < h.grant.at || (h.amendAt !== undefined && d.at <= h.amendAt)) return "this change is older than the grant as it is now";
+    if (d.at > now + SLACK || d.at < now - LASTS.hour) return "this change was not signed just now: try again";
+    if (h.request.timeout && d.timeout === undefined) return "this grant keeps a timeout";
+    if (d.timeout !== undefined && (d.timeout === null || typeof d.timeout !== "object" || !["idle", "fixed"].includes(d.timeout.kind) || !Number.isSafeInteger(d.timeout.seconds) || d.timeout.seconds < 1 || d.timeout.seconds > LASTS[d.scope] || d.exp !== d.at + d.timeout.seconds)) return "invalid grant timeout";
+    if (!Number.isSafeInteger(d.exp) || d.exp <= now || d.exp > now + LASTS[d.scope] + SLACK) return "the grant's expiry is out of range for its scope";
+    if (pool && (d.scope !== "chat" || d.timeout === undefined)) return "a grant for all your chats is for the chat, with a timeout";
+    if (!pool && h.mineEnd !== undefined && d.exp > h.mineEnd) return "a grant taken from one for all your chats ends with it at the latest";
+    if (!pool && !saveTiming()) return "this grant was ended or changed: ask again";
+    h.grant.scope = d.scope;
+    h.grant.exp = d.exp;
+    if (d.timeout === undefined) delete h.grant.timeout;
+    else h.grant.timeout = { kind: d.timeout.kind, seconds: d.timeout.seconds };
+    h.amendAt = d.at;
+    if (pool) {
+      h.grant.at = d.at;
+      h.mineEnd = d.at + LASTS.chat;
+    }
+    if (h.mineEnd !== undefined) h.until = Math.min(d.exp, h.mineEnd);
+    else delete h.until;
+    if (pool) {
+      const key = this.#poolKey(h.request.ws, h.request.vault, h.request.item, h.signer?.sub ?? "", h.grant.mode);
+      if (this.#pool.get(key) === h) this.#poolSchedule(key, h);
+    } else {
+      this.#schedule(h);
+      this.#d.kept?.save(h);
+    }
+    this.#d.changed?.(h.request.ws);
+    return null;
   }
 }

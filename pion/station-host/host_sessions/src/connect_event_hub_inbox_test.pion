@@ -1,0 +1,2411 @@
+// End-to-end deterministic tests for `connect.event` SQLite same-tx deduplication:
+// - Inbound `message` via `handle_connect_event_db` -> `handle_connect_inbound_in_db`
+// - Inbound `changed` (`slack-edit`) via `handle_connect_event_db` -> `edit_inbound_in_db`
+// - Action `stop` via `stop_remote_connect_sessions` + `post_session_notice(..., hub_inbox_key=...)`
+// Covers atomic commit + pending delete, pre-commit trigger rollback, post-commit replay
+// skipping duplicate writes & actor wakeups (`on_rows`), and real two-connection concurrency.
+
+import "base_codec"
+import "host_mesh"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_mesh"
+import "station_store"
+import "station_sys"
+
+fn cei_dir(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/host-sessions-cei-" + tag + "-" + host_shim::pid().to_string()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir cei dir")
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}]}".to_bytes(), 384), "seed cei profile config")
+  dir
+}
+
+fn cei_open_db(data : String) -> sql_db::Db {
+  let db = match sql_db::Db::create(data + "/stillfail.db") {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  let _ = db.set_journal_wal()
+  let _ = db.exec("PRAGMA synchronous = FULL;")
+  match station_store::init_schema(db) {
+    Ok(_) => ()
+    Err(e) => panic("init_schema: " + e.message)
+  }
+  match station_store::hub_inbox_ensure(db) {
+    Ok(_) => ()
+    Err(e) => panic("hub_inbox_ensure: " + e.message)
+  }
+  db
+}
+
+fn cei_count(db : sql_db::Db, sql : String) -> Int {
+  match db.first(sql, []) {
+    Ok(Some(row)) => match row.get("n") {
+      Some(Num(v, _)) => v.to_int()
+      _ => 0
+    }
+    Ok(None) => 0
+    Err(e) => panic("count failed: " + e.message)
+  }
+}
+
+fn cei_msg_request(ws : String, connect_id : String, channel : String, thread_ts : String, msg_ts : String, text : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("connect", base_codec::json_str(connect_id + "@hub")),
+    ("described", base_codec::json_obj([
+      ("kind", base_codec::json_str("slack")),
+      ("team", base_codec::json_str("T1")),
+      ("workspace", base_codec::json_str(ws)),
+      ("requireMention", base_codec::json_bool(false)),
+      ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("profile", base_codec::json_str("cc"))])),
+    ])),
+    ("event", base_codec::json_obj([
+      ("type", base_codec::json_str("message")),
+      ("message", base_codec::json_obj([
+        ("channel", base_codec::json_str(channel)),
+        ("threadTs", base_codec::json_str(thread_ts)),
+        ("ts", base_codec::json_str(msg_ts)),
+        ("user", base_codec::json_str("U1")),
+        ("text", base_codec::json_str(text)),
+        ("addressed", base_codec::json_bool(true)),
+      ])),
+    ])),
+  ])
+}
+
+fn cei_edit_request(ws : String, connect_id : String, channel : String, thread_ts : String, msg_ts : String, text : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("connect", base_codec::json_str(connect_id + "@hub")),
+    ("described", base_codec::json_obj([
+      ("kind", base_codec::json_str("slack")),
+      ("team", base_codec::json_str("T1")),
+      ("workspace", base_codec::json_str(ws)),
+      ("requireMention", base_codec::json_bool(false)),
+      ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("profile", base_codec::json_str("cc"))])),
+    ])),
+    ("event", base_codec::json_obj([
+      ("type", base_codec::json_str("changed")),
+      ("channel", base_codec::json_str(channel)),
+      ("threadTs", base_codec::json_str(thread_ts)),
+      ("ts", base_codec::json_str(msg_ts)),
+      ("text", base_codec::json_str(text)),
+    ])),
+  ])
+}
+
+test "connect.event hub inbox: inbound message same-tx commit, rollback, replay skip, and two-connection concurrency" (w : World) {
+  station_sys::set_world(w)
+  let data = cei_dir("inbound")
+  let ws = "01HAAAAAAAAAAAAAAAAAAAAAAA"
+  let hub_id = "ws://hub-cei.example/v1/hub/ws"
+  let st = "st-cei-1"
+  let db = cei_open_db(data)
+
+  // 1) Same-tx commit + atomic pending delete.
+  let k1 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 10L, msg_id: "cei-msg-1" }
+  let req1 = cei_msg_request(ws, "c1", "C1", "T1", "100.1", "first inbound")
+  let dup1 : Array[Bool] = []
+  let rows1 = AtomicInt::new(0)
+  match handle_connect_event_db(db, data, st, Some(ws), 1000L, station_mesh::HUB_PEER, ws, req1, on_rows=Some(fn(_rs) { let _ = rows1.fetch_add(1) }), hub_inbox_key=Some(k1), hub_dup=dup1) {
+    Ok(true) => ()
+    Ok(false) => panic("expected deliverable inbound message")
+    Err(e) => panic("inbound failed: " + e)
+  }
+  debug_assert(dup1.length() == 1 && !dup1[0], "first delivery is not duplicate")
+  debug_assert(rows1.load() > 0, "first delivery notifies on_rows")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE kind='message'") == 1, "1 message inserted")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts WHERE dedup_id='cei-msg-1' AND outcome='applied'") == 1, "1 applied receipt")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_pending WHERE seq=10") == 0, "pending 10 atomically deleted")
+
+  // 2) Pre-commit fault: receipt trigger fails -> BOTH message and receipt roll back atomically.
+  debug_assert(db.exec("CREATE TRIGGER fail_cei_rec BEFORE INSERT ON hub_inbox_receipts BEGIN SELECT RAISE(ABORT, 'disk full'); END;").is_ok(), "install trigger")
+  let k2 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 11L, msg_id: "cei-msg-2" }
+  let req2 = cei_msg_request(ws, "c1", "C1", "T1", "100.2", "must rollback")
+  let dup2 : Array[Bool] = []
+  let rows2 = AtomicInt::new(0)
+  debug_assert(handle_connect_event_db(db, data, st, Some(ws), 1001L, station_mesh::HUB_PEER, ws, req2, on_rows=Some(fn(_rs) { let _ = rows2.fetch_add(1) }), hub_inbox_key=Some(k2), hub_dup=dup2).is_err(), "trigger must fail tx")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE kind='message'") == 1, "message rolled back with failed receipt")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts") == 1, "no partial receipt")
+  debug_assert(rows2.load() == 0, "failed tx must not notify on_rows")
+  debug_assert(db.exec("DROP TRIGGER fail_cei_rec;").is_ok(), "drop trigger")
+
+  // 3) Post-commit replay of same msg_id under newer seq=12 -> duplicate short-circuit, zero second write or wakeup.
+  let k1_re = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 12L, msg_id: "cei-msg-1" }
+  let dup_re : Array[Bool] = []
+  let rows_re = AtomicInt::new(0)
+  match handle_connect_event_db(db, data, st, Some(ws), 1002L, station_mesh::HUB_PEER, ws, req1, on_rows=Some(fn(_rs) { let _ = rows_re.fetch_add(1) }), hub_inbox_key=Some(k1_re), hub_dup=dup_re) {
+    Ok(false) => ()
+    _ => panic("replay must return Ok(false)")
+  }
+  debug_assert(dup_re.length() == 1 && dup_re[0], "replay marked duplicate")
+  debug_assert(rows_re.load() == 0, "replay must NOT wake actor / invoke on_rows")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE kind='message'") == 1, "replay wrote zero duplicate messages")
+
+  // 4) Real two-connection concurrent delivery of same (scope, msg_id) -> strictly 1 message + 1 receipt.
+  let kc_a = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 20L, msg_id: "cei-conc" }
+  let kc_b = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 21L, msg_id: "cei-conc" }
+  let ok_cnt = AtomicInt::new(0)
+  let wake_cnt = AtomicInt::new(0)
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      let cdb = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+      let d : Array[Bool] = []
+      let req_c = cei_msg_request(ws, "c1", "C1", "T1", "100.3", "concurrent message")
+      if handle_connect_event_db(cdb, data, st, Some(ws), 2000L, station_mesh::HUB_PEER, ws, req_c, on_rows=Some(fn(_rs) { let _ = wake_cnt.fetch_add(1) }), hub_inbox_key=Some(kc_a), hub_dup=d).is_ok() {
+        let _ = ok_cnt.fetch_add(1)
+      }
+      cdb.close()
+    })
+    spawn(sc, fn() -> Unit {
+      let cdb = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+      let d : Array[Bool] = []
+      let req_c = cei_msg_request(ws, "c1", "C1", "T1", "100.3", "concurrent message")
+      if handle_connect_event_db(cdb, data, st, Some(ws), 2000L, station_mesh::HUB_PEER, ws, req_c, on_rows=Some(fn(_rs) { let _ = wake_cnt.fetch_add(1) }), hub_inbox_key=Some(kc_b), hub_dup=d).is_ok() {
+        let _ = ok_cnt.fetch_add(1)
+      }
+      cdb.close()
+    })
+  })
+  debug_assert(ok_cnt.load() == 2, "both concurrent inbound calls succeeded")
+  debug_assert(wake_cnt.load() == 1, "only winning concurrent delivery invokes on_rows")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE kind='message' AND ts='100.3'") == 1, "strictly 1 message written concurrently")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts WHERE dedup_id='cei-conc'") == 1, "strictly 1 receipt written concurrently")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "connect.event hub inbox: edit (changed) same-tx commit, rollback, replay skip, and two-connection concurrency" (w : World) {
+  station_sys::set_world(w)
+  let data = cei_dir("edit")
+  let ws = "01HBBBBBBBBBBBBBBBBBBBBBBB"
+  let hub_id = "ws://hub-cei-edit.example/v1/hub/ws"
+  let st = "st-cei-2"
+  let db = cei_open_db(data)
+
+  // Seed initial inbound message to edit.
+  let req0 = cei_msg_request(ws, "c1", "C1", "T1", "200.1", "original text")
+  match handle_connect_event_db(db, data, st, Some(ws), 1000L, station_mesh::HUB_PEER, ws, req0) {
+    Ok(true) => ()
+    _ => panic("seed message failed")
+  }
+
+  // 1) Same-tx edit commit + atomic pending delete.
+  let ke1 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 30L, msg_id: "cei-edit-1" }
+  let ed1 = cei_edit_request(ws, "c1", "C1", "T1", "200.1", "edited v1")
+  let dup1 : Array[Bool] = []
+  let rows1 = AtomicInt::new(0)
+  debug_assert(handle_connect_event_db(db, data, st, Some(ws), 1100L, station_mesh::HUB_PEER, ws, ed1, on_rows=Some(fn(_rs) { let _ = rows1.fetch_add(1) }), hub_inbox_key=Some(ke1), hub_dup=dup1).is_ok(), "edit 1 ok")
+  debug_assert(dup1.length() == 1 && !dup1[0], "edit 1 is not duplicate")
+  debug_assert(rows1.load() > 0, "edit 1 notifies on_rows")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE kind='edit'") == 1, "1 edit row inserted")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts WHERE dedup_id='cei-edit-1'") == 1, "1 edit receipt committed")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_pending WHERE seq=30") == 0, "pending 30 atomically deleted")
+
+  // 2) Pre-commit rollback on receipt trigger failure.
+  debug_assert(db.exec("CREATE TRIGGER fail_cei_edit BEFORE INSERT ON hub_inbox_receipts BEGIN SELECT RAISE(ABORT, 'disk full'); END;").is_ok(), "install edit trigger")
+  let ke2 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 31L, msg_id: "cei-edit-2" }
+  let ed2 = cei_edit_request(ws, "c1", "C1", "T1", "200.1", "edited rollback")
+  let dup2 : Array[Bool] = []
+  let rows2 = AtomicInt::new(0)
+  debug_assert(handle_connect_event_db(db, data, st, Some(ws), 1200L, station_mesh::HUB_PEER, ws, ed2, on_rows=Some(fn(_rs) { let _ = rows2.fetch_add(1) }), hub_inbox_key=Some(ke2), hub_dup=dup2).is_err(), "edit trigger must fail tx")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE kind='edit'") == 1, "edit row rolled back")
+  debug_assert(rows2.load() == 0, "rolled back edit must not notify on_rows")
+  debug_assert(db.exec("DROP TRIGGER fail_cei_edit;").is_ok(), "drop edit trigger")
+
+  // 3) Post-commit replay skips edit write and on_rows.
+  let ke1_re = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 32L, msg_id: "cei-edit-1" }
+  let dup_re : Array[Bool] = []
+  let rows_re = AtomicInt::new(0)
+  debug_assert(handle_connect_event_db(db, data, st, Some(ws), 1300L, station_mesh::HUB_PEER, ws, ed1, on_rows=Some(fn(_rs) { let _ = rows_re.fetch_add(1) }), hub_inbox_key=Some(ke1_re), hub_dup=dup_re).is_ok(), "edit replay ok")
+  debug_assert(dup_re.length() == 1 && dup_re[0], "edit replay marked duplicate")
+  debug_assert(rows_re.load() == 0, "edit replay must not notify on_rows")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE kind='edit'") == 1, "edit replay wrote zero duplicate rows")
+
+  // 4) Real two-connection concurrent edit delivery.
+  let kec_a = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 35L, msg_id: "cei-edit-conc" }
+  let kec_b = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 36L, msg_id: "cei-edit-conc" }
+  let ok_cnt = AtomicInt::new(0)
+  let wake_cnt = AtomicInt::new(0)
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      let cdb = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+      let d : Array[Bool] = []
+      let ed_c = cei_edit_request(ws, "c1", "C1", "T1", "200.1", "edited concurrent")
+      if handle_connect_event_db(cdb, data, st, Some(ws), 1400L, station_mesh::HUB_PEER, ws, ed_c, on_rows=Some(fn(_rs) { let _ = wake_cnt.fetch_add(1) }), hub_inbox_key=Some(kec_a), hub_dup=d).is_ok() {
+        let _ = ok_cnt.fetch_add(1)
+      }
+      cdb.close()
+    })
+    spawn(sc, fn() -> Unit {
+      let cdb = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+      let d : Array[Bool] = []
+      let ed_c = cei_edit_request(ws, "c1", "C1", "T1", "200.1", "edited concurrent")
+      if handle_connect_event_db(cdb, data, st, Some(ws), 1400L, station_mesh::HUB_PEER, ws, ed_c, on_rows=Some(fn(_rs) { let _ = wake_cnt.fetch_add(1) }), hub_inbox_key=Some(kec_b), hub_dup=d).is_ok() {
+        let _ = ok_cnt.fetch_add(1)
+      }
+      cdb.close()
+    })
+  })
+  debug_assert(ok_cnt.load() == 2, "both concurrent edit calls succeeded")
+  debug_assert(wake_cnt.load() == 1, "only winning concurrent edit invokes on_rows")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE kind='edit' AND text='edited concurrent'") == 1, "strictly 1 concurrent edit row")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts WHERE dedup_id='cei-edit-conc'") == 1, "strictly 1 concurrent edit receipt")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "connect.event hub inbox: multi-session stop atomic rollback, exact same-key replay, and duplicate skip" (w : World) {
+  station_sys::set_world(w)
+  let data = cei_dir("stop")
+  let ws = "01HCCCCCCCCCCCCCCCCCCCCCCC"
+  let hub_id = "ws://hub-cei-stop.example/v1/hub/ws"
+  let st = "st-cei-3"
+  let db = cei_open_db(data)
+  let owner = wt_test_owner(data)
+  let jobs = station_jobs::JobManager::new(data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s-stop-1','c1@hub','thread','claude','cc','/w','tok1',1,1,?1)", [base_codec::json_str(ws)]).is_ok(), "seed session 1")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s-stop-2','c1@hub','thread','claude','cc','/w','tok2',1,1,?1)", [base_codec::json_str(ws)]).is_ok(), "seed session 2")
+  debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'slack:T1','C1','T1','s-stop-1',1)").is_ok(), "seed thread")
+  debug_assert(db.exec("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-stop-1','c1@hub',1)").is_ok(), "seed thread_sessions 1")
+  debug_assert(db.exec("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-stop-2','c1@hub',1)").is_ok(), "seed thread_sessions 2")
+  debug_assert(db.exec("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,declared,wait_seconds) VALUES('turn-stop-1','s-stop-1',1,'message',100,200,'completed','waiting',60)").is_ok(), "seed waiting turn 1")
+  debug_assert(db.exec("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,declared,wait_seconds) VALUES('turn-stop-2','s-stop-2',1,'message',100,200,'completed','waiting',60)").is_ok(), "seed waiting turn 2")
+
+  let ks1 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 41L, msg_id: "cei-stop-1" }
+  debug_assert(db.exec("CREATE TRIGGER fail_cei_stop BEFORE INSERT ON hub_inbox_receipts BEGIN SELECT RAISE(ABORT, 'disk full'); END;").is_ok(), "install stop trigger")
+  let dup_fail : Array[Bool] = []
+  let res_fail = stop_remote_connect_sessions(
+    db, owner, jobs, "c1@hub", "C1", "T1", ws, 2000L,
+    fn(_k : String) -> Result[Unit, (Int, String)] { Ok(()) },
+    hub_inbox_key=Some(ks1),
+    hub_dup=dup_fail,
+    notice_text="Stopped.",
+  )
+  debug_assert(res_fail is Err(_), "stop fails when receipt trigger fails")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM turns WHERE declared='waiting'") == 2, "BOTH sessions remain waiting after rollback")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE author_kind='station'") == 0, "zero stop notices committed after rollback")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts") == 0, "zero receipts committed after rollback")
+  debug_assert(db.exec("DROP TRIGGER fail_cei_stop;").is_ok(), "drop stop trigger")
+
+  // Replay with the EXACT SAME msg_id and state (NO manual re-arming of turns!).
+  let dup1 : Array[Bool] = []
+  let res1 = stop_remote_connect_sessions(
+    db, owner, jobs, "c1@hub", "C1", "T1", ws, 2001L,
+    fn(_k : String) -> Result[Unit, (Int, String)] { Ok(()) },
+    hub_inbox_key=Some(ks1),
+    hub_dup=dup1,
+    notice_text="Stopped.",
+  )
+  debug_assert(res1 is Ok(()), "stop replay succeeds atomically")
+  debug_assert(dup1.length() == 1 && !dup1[0], "first committed stop is not duplicate")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM turns WHERE outcome='aborted' AND declared IS NULL") == 2, "BOTH sessions stopped atomically")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE author_kind='station'") == 2, "both sessions posted stop notice in-tx")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts WHERE dedup_id='cei-stop-1'") == 1, "stop receipt committed")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_pending WHERE seq=41") == 0, "pending 41 atomically deleted")
+
+  // Replay under newer seq=42 with same msg_id skips duplicate writes completely.
+  let ks_re = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 42L, msg_id: "cei-stop-1" }
+  let dup_re : Array[Bool] = []
+  let res_re = stop_remote_connect_sessions(
+    db, owner, jobs, "c1@hub", "C1", "T1", ws, 2002L,
+    fn(_k : String) -> Result[Unit, (Int, String)] { panic("must not call post_notice on duplicate") },
+    hub_inbox_key=Some(ks_re),
+    hub_dup=dup_re,
+    notice_text="Stopped.",
+  )
+  debug_assert(res_re is Ok(()), "stop replay succeeds")
+  debug_assert(dup_re.length() == 1 && dup_re[0], "stop replay marked duplicate")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE author_kind='station'") == 2, "still 2 stop notices")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "connect.event hub inbox: capAction DB error returns err (not stale) and intent commits atomically with receipt" (w : World) {
+  station_sys::set_world(w)
+  let data = cei_dir("cap-action")
+  let ws = "01HDDDDDDDDDDDDDDDDDDDDDDD"
+  let hub_id = "ws://hub-cei-cap.example/v1/hub/ws"
+  let st = "st-cei-cap"
+  let db = cei_open_db(data)
+  let owner = wt_test_owner(data)
+
+  // Break threads table -> cap_action_validate must return Err (NOT Ok(None) / stale).
+  debug_assert(db.exec("ALTER TABLE threads RENAME TO threads_bak; CREATE TABLE threads (broken INT);").is_ok(), "break threads")
+  debug_assert(
+    cap_action_apply_core(db, owner, "c1@hub", "slack:T1", "C1", "T1", "reassign", "s1", "t1", workspace=ws, home_ws=ws) == "err",
+    "DB query error in capAction MUST return err, not stale",
+  )
+  debug_assert(db.exec("DROP TABLE threads; ALTER TABLE threads_bak RENAME TO threads;").is_ok(), "restore threads")
+
+  // Atomic intent + receipt commit and rollback.
+  let kc_fail = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 50L, msg_id: "cei-cap-fail" }
+  debug_assert(db.exec("CREATE TRIGGER fail_cei_cap BEFORE INSERT ON hub_inbox_receipts BEGIN SELECT RAISE(ABORT, 'disk full'); END;").is_ok(), "install cap trigger")
+  debug_assert(cap_action_commit_intent_tx(db, Some(kc_fail), None, "reassign", "s1", 1L, 2L, "t-cap-1", 1000L).is_err(), "intent tx fails with receipt trigger")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_actions") == 0, "intent rolled back with failed receipt")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts") == 0, "receipt rolled back")
+  debug_assert(db.exec("DROP TRIGGER fail_cei_cap;").is_ok(), "drop cap trigger")
+
+  let kc_ok = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 51L, msg_id: "cei-cap-ok" }
+  debug_assert(cap_action_commit_intent_tx(db, Some(kc_ok), None, "retry", "s1", 1L, 2L, "t-cap-2", 1001L) is Ok(true), "first intent+receipt commits")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_actions WHERE status='pending'") == 1, "1 pending intent committed")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts WHERE dedup_id='cei-cap-ok'") == 1, "1 receipt committed")
+  debug_assert(cap_action_commit_intent_tx(db, Some(kc_ok), None, "retry", "s1", 1L, 2L, "t-cap-2", 1002L) is Ok(false), "replay deduplicates")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_actions") == 1, "still 1 intent")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "connect.event hub inbox: ownNotice commits receipt in-tx, rolls back on trigger, and skips replay" (w : World) {
+  station_sys::set_world(w)
+  let data = cei_dir("own-notice")
+  let ws = "01HEEEEEEEEEEEEEEEEEEEEEEE"
+  let hub_id = "ws://hub-cei-own.example/v1/hub/ws"
+  let st = "st-cei-own"
+  let db = cei_open_db(data)
+  debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'slack:T1','C1','T1','s1',1)").is_ok(), "seed thread")
+  let ev = base_codec::json_obj([
+    ("type", base_codec::json_str("ownNotice")),
+    ("message", base_codec::json_obj([
+      ("channel", base_codec::json_str("C1")),
+      ("threadTs", base_codec::json_str("T1")),
+      ("ts", base_codec::json_str("100.1")),
+      ("user", base_codec::json_str("U_BOT")),
+      ("text", base_codec::json_str("Proposal" + NOTICE_MARK)),
+    ])),
+  ])
+  let desc = base_codec::json_obj([("kind", base_codec::json_str("slack")), ("team", base_codec::json_str("T1"))])
+  let ko_fail = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 60L, msg_id: "cei-own-fail" }
+  debug_assert(db.exec("CREATE TRIGGER fail_cei_own BEFORE INSERT ON hub_inbox_receipts BEGIN SELECT RAISE(ABORT, 'disk full'); END;").is_ok(), "install own trigger")
+  let df : Array[Bool] = []
+  debug_assert(reconcile_own_notice_from_remote(db, "c1@hub", ev, desc, 1000L, hub_inbox_key=Some(ko_fail), hub_dup=df).is_err(), "ownNotice fails on receipt trigger")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts") == 0, "no receipt on rollback")
+  debug_assert(db.exec("DROP TRIGGER fail_cei_own;").is_ok(), "drop own trigger")
+
+  let ko_ok = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 61L, msg_id: "cei-own-ok" }
+  let d1 : Array[Bool] = []
+  debug_assert(reconcile_own_notice_from_remote(db, "c1@hub", ev, desc, 1001L, hub_inbox_key=Some(ko_ok), hub_dup=d1).is_ok(), "ownNotice commits in-tx")
+  debug_assert(d1.length() == 1 && !d1[0], "first ownNotice not dup")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts WHERE dedup_id='cei-own-ok'") == 1, "ownNotice receipt committed")
+
+  let d2 : Array[Bool] = []
+  debug_assert(reconcile_own_notice_from_remote(db, "c1@hub", ev, desc, 1002L, hub_inbox_key=Some(ko_ok), hub_dup=d2).is_ok(), "ownNotice replay ok")
+  debug_assert(d2.length() == 1 && d2[0], "ownNotice replay dup")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "connect.event hub inbox: permanent vs transient error classification" (_w : World) {
+  let transient = [
+    "database or disk is full",
+    "disk I/O error",
+    "attempt to write a readonly database",
+    "out of memory",
+    "legacy edits still pending",
+    "legacy edits preparation failed",
+    "could not create connect workspace",
+    "Imported connector is not available yet",
+    "reconcile ownNotice failed: disk full",
+  ]
+  for e in transient {
+    debug_assert(!is_permanent_hub_connect_event_err(e), "must treat as transient: " + e)
+  }
+
+  let permanent = [
+    "no such connect",
+    CONNECT_REFUSED + "bad payload",
+    "failed: " + ACP_REFUSED,
+    "Hub connector handover not found",
+    "that connect runs on this station",
+    "remote connect belongs to another workspace",
+    "a stop event of another station's connect is not taken on this station",
+  ]
+  for e in permanent {
+    debug_assert(is_permanent_hub_connect_event_err(e), "must treat as permanent: " + e)
+  }
+}
+
+test "connect.event hub inbox P0-3: startup replay marks executed/stale actions, keeps active pending, and skips repeat" (w : World) {
+  station_sys::set_world(w)
+  let (store, owner) = cap_example()
+  debug_assert(station_sys::mkdir_p(owner.data + "/mesh") && station_sys::write_file_atomic(owner.data + "/mesh/cloud.json", "{\"station\":\"st-cei-p03\",\"workspace\":\"W1\"}".to_bytes(), 384), "cloud.json")
+  let db = store.db
+  let ws = "W1"
+  let hub_id = "ws://hub-cei-replay.example/v1/hub/ws"
+  let st = "st-cei-replay"
+  // Produce a real cap-paused turn with an offered notice for `chat` via `nac_run_deliver`.
+  debug_assert(nac_run_deliver(db, owner, 100L).length() == 0, "existing conversation stays queued on cap")
+  debug_assert(station_store::hub_inbox_ensure(db).is_ok(), "ensure hub inbox tables")
+
+  let jobs = station_jobs::JobManager::new(owner.data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  // 1. Pending reassign for valid cap-paused session `chat` -> executed once on replay.
+  let k_ok = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 70L, msg_id: "cei-rep-ok" }
+  debug_assert(cap_action_commit_intent_tx(db, Some(k_ok), None, "reassign", "chat", 1L, 2L, "", 1000L) is Ok(true), "commit pending reassign")
+
+  // 2. Pending retry for missing session -> marked stale.
+  let k_stale = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 71L, msg_id: "cei-rep-stale" }
+  debug_assert(cap_action_commit_intent_tx(db, Some(k_stale), None, "retry", "no-such-chat", 1L, 2L, "", 1001L) is Ok(true), "commit stale retry")
+
+  // 3. Pending retry for currently active session `busy` -> left pending & marks dirty.
+  let k_active = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 72L, msg_id: "cei-rep-active" }
+  debug_assert(db.exec(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES('busy','ember','chat','claude','cc',0,'opus','/w','tok-b',1,1,'W1');" +
+    "INSERT INTO turns(id,session_key,kind,outcome,detail,profile,about_thread,about_n,started_at,ended_at) VALUES('t-busy-cap','busy','message','failed','other: session_cap','cc',1,2,100,100);",
+  ).is_ok(), "seed busy session row and matching cap-paused turn")
+  debug_assert(cap_action_commit_intent_tx(db, Some(k_active), None, "retry", "busy", 1L, 2L, "", 1002L) is Ok(true), "commit active retry")
+
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(owner.data, admin)
+  scope(w, fn(s : Scope) -> Unit {
+    replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
+  })
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_actions WHERE dedup_id='cei-rep-ok' AND status='done'") == 1, "valid reassign marked done after replay")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_actions WHERE dedup_id='cei-rep-stale' AND status='stale'") == 1, "missing session marked stale after replay")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_actions WHERE dedup_id='cei-rep-active' AND status='pending'") == 1, "active session stays pending")
+  debug_assert(hub_actions_next_retry_ms(owner.data).is_some(), "busy pending row keeps data dir dirty for actor re-drive")
+
+  // Second replay skips done and stale rows completely (still only 1 pending row: busy).
+  let pending_after = match station_store::hub_inbox_load_pending_actions(db) {
+    Ok(rows) => rows
+    Err(e) => panic("load pending after replay: " + e.message)
+  }
+  debug_assert(pending_after.length() == 1 && pending_after[0].key.msg_id == "cei-rep-active", "only active row remains pending")
+  let _ = owner.active.remove("chat")
+  scope(w, fn(s : Scope) -> Unit {
+    replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
+  })
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_actions WHERE dedup_id='cei-rep-ok' AND status='done'") == 1, "done row untouched on repeat")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_actions WHERE dedup_id='cei-rep-stale' AND status='stale'") == 1, "stale row untouched on repeat")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_actions WHERE dedup_id='cei-rep-active' AND status='pending'") == 1, "active row still pending on repeat")
+
+  hub_actions_clear_dirty(owner.data)
+  engine.close()
+  cap_close(store, owner)
+}
+
+test "connect.event hub inbox Fix 2: suspended auth turn stop rolls back atomically on trigger and aborts on replay" (w : World) {
+  station_sys::set_world(w)
+  let data = cei_dir("fix2-susp")
+  let ws = "01HFFFFFFFFFFFFFFFFFFFFFFF"
+  let hub_id = "ws://hub-cei-susp.example/v1/hub/ws"
+  let st = "st-cei-susp"
+  let db = cei_open_db(data)
+  let owner = wt_test_owner(data)
+  let jobs = station_jobs::JobManager::new(data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  debug_assert(db.exec(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,running,ws) VALUES('s-susp','ember','thread','claude','p1','" + data + "/ws-susp','tok-s',1,1,1,'" + ws + "');" +
+    "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'slack:T1','C1','T1','s-susp',1);" +
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-susp','c1@hub',1);" +
+    "INSERT INTO turns(id,session_key,kind,profile,started_at) VALUES('t-s-susp','s-susp','message','p1',100);",
+  ).is_ok(), "seed suspended session")
+  owner.failover.auth_recheck_waiters.set("p1", [SuspendedAuthTurn::{
+    key: "s-susp",
+    run: nac_fake_running("p1", "s-susp", 1L),
+    error_msg: "auth expired",
+    fail_kind: TurnFailKind::Auth,
+    login_gen: 1L,
+    suspended_at_mono_ms: 100L,
+  }])
+  debug_assert(has_suspended_turn(owner, "s-susp"), "seeded suspended auth turn")
+
+  let k_susp = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 80L, msg_id: "cei-susp-1" }
+  debug_assert(db.exec("CREATE TRIGGER fail_cei_susp BEFORE INSERT ON hub_inbox_receipts BEGIN SELECT RAISE(ABORT, 'disk full'); END;").is_ok(), "install trigger")
+  let dup_f : Array[Bool] = []
+  let res_f = stop_remote_connect_sessions(
+    db, owner, jobs, "c1@hub", "C1", "T1", ws, 2000L,
+    fn(_k : String) -> Result[Unit, (Int, String)] { panic("must not call post_notice in hub_inbox mode") },
+    hub_inbox_key=Some(k_susp),
+    hub_dup=dup_f,
+    notice_text="Stopped.",
+  )
+  debug_assert(res_f.is_err(), "stop fails when receipt trigger fires")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM turns WHERE id='t-s-susp' AND ended_at IS NULL") == 1, "suspended turn stayed open on rollback")
+  debug_assert(has_suspended_turn(owner, "s-susp"), "owner suspended turn untouched on rollback")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE author_kind='station'") == 0, "no stop notice on rollback")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts") == 0, "no receipt on rollback")
+
+  debug_assert(db.exec("DROP TRIGGER fail_cei_susp;").is_ok(), "drop trigger")
+  let dup_ok : Array[Bool] = []
+  let res_ok = stop_remote_connect_sessions(
+    db, owner, jobs, "c1@hub", "C1", "T1", ws, 2001L,
+    fn(_k : String) -> Result[Unit, (Int, String)] { panic("must not call post_notice in hub_inbox mode") },
+    hub_inbox_key=Some(k_susp),
+    hub_dup=dup_ok,
+    notice_text="Stopped.",
+  )
+  debug_assert(res_ok is Ok(()), "stop succeeds on replay")
+  debug_assert(dup_ok.length() == 1 && !dup_ok[0], "first committed stop not dup")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM turns WHERE id='t-s-susp' AND outcome='aborted' AND detail='other: stopped' AND ended_at IS NOT NULL") == 1, "suspended turn aborted atomically")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM sessions WHERE key='s-susp' AND running=0") == 1, "session running cleared atomically")
+  debug_assert(!has_suspended_turn(owner, "s-susp"), "suspended turn removed from owner post-commit")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE author_kind='station'") == 1, "stop notice committed in-tx")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts WHERE dedup_id='cei-susp-1'") == 1, "stop receipt committed in-tx")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "connect.event hub inbox Contract 3a: stop rollback keeps schedule job running; post-commit replay stops only target turn" (w : World) {
+  station_sys::set_world(w)
+  let data = cei_dir("c3a-stop")
+  let ws = "01HGGGGGGGGGGGGGGGGGGGGGGG"
+  let hub_id = "ws://hub-cei-c3a.example/v1/hub/ws"
+  let st = "st-cei-c3a"
+  let db = cei_open_db(data)
+  let owner = wt_test_owner(data)
+  let jobs = station_jobs::JobManager::new(data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  debug_assert(station_store::ensure_job_runs(db).is_ok(), "ensure_job_runs")
+  debug_assert(db.exec(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,running,ws) VALUES('s-sched','ember','thread','claude','p1','" + data + "/ws-s','tok-sc',1,1,0,'" + ws + "');" +
+    "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'slack:T1','C1','T1','s-sched',1);" +
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-sched','c1@hub',1);" +
+    "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log,kind) VALUES('j-sched-1','s-sched','sched','echo hi','" + data + "','tok-j1','running',100,'" + data + "/j1.log','schedule');" +
+    "INSERT INTO turns(id,session_key,kind,profile,started_at) VALUES('t-old-1','s-sched','message','p1',100);" +
+    "INSERT INTO turns(id,session_key,kind,profile,started_at) VALUES('t-new-2','s-sched','message','p1',200);",
+  ).is_ok(), "seed schedule job and turns")
+  owner.waiting.set("s-sched", WaitingTimer::{ due_mono_ms: 999999L, seconds: 60L })
+
+  // (a) Trigger rolls back entire stop tx -> schedule job stays running!
+  let k_sched = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 90L, msg_id: "cei-c3a-sched" }
+  debug_assert(db.exec("CREATE TRIGGER fail_cei_c3a BEFORE INSERT ON hub_inbox_receipts BEGIN SELECT RAISE(ABORT, 'disk full'); END;").is_ok(), "install trigger")
+  let r_fail = stop_remote_connect_sessions(
+    db, owner, jobs, "c1@hub", "C1", "T1", ws, 2000L,
+    fn(_k : String) -> Result[Unit, (Int, String)] { panic("must not call post_notice") },
+    hub_inbox_key=Some(k_sched),
+    notice_text="Stopped.",
+  )
+  debug_assert(r_fail.is_err(), "stop rolls back on receipt trigger")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM jobs WHERE id='j-sched-1' AND state='running'") == 1, "schedule job MUST stay running on rollback")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_actions") == 0, "stop_job intent rolled back")
+
+  // Drop trigger and replay -> schedule job stopped atomically and action marked done.
+  debug_assert(db.exec("DROP TRIGGER fail_cei_c3a;").is_ok(), "drop trigger")
+  let r_ok = stop_remote_connect_sessions(
+    db, owner, jobs, "c1@hub", "C1", "T1", ws, 2001L,
+    fn(_k : String) -> Result[Unit, (Int, String)] { panic("must not call post_notice") },
+    hub_inbox_key=Some(k_sched),
+    notice_text="Stopped.",
+  )
+  debug_assert(r_ok is Ok(()), "stop succeeds on replay")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM jobs WHERE id='j-sched-1' AND state='stopped'") == 1, "schedule job stopped on replay")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_actions WHERE action='stop_job' AND target_id='j-sched-1' AND status='done'") == 1, "stop_job intent marked done")
+
+  // (b) Simulated crash right after db.tx commit of stop_turn intent targeting 't-old-1'
+  // while a newer turn 't-new-2' is now active in owner: replay aborts ONLY 't-old-1', NEVER cancels 't-new-2'!
+  let k_turn = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 91L, msg_id: "cei-c3a-turn" }
+  debug_assert(cap_action_commit_intent_tx(db, Some(k_turn), None, "stop_turn", "s-sched", 0L, 0L, "t-old-1", 2002L) is Ok(true), "seed pending stop_turn for t-old-1")
+  let newer_run = nac_fake_running("p1", "new-2", 2L)
+  owner.active.set("s-sched", newer_run)
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(data, admin)
+  scope(w, fn(s : Scope) -> Unit {
+    replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
+  })
+  debug_assert(!host_runtime::cancelled(newer_run.stop), "replay stop_turn for t-old-1 MUST NOT cancel newer active turn")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM turns WHERE id='t-old-1' AND outcome='aborted' AND detail='other: stopped'") == 1, "old turn aborted in DB")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM turns WHERE id='t-new-2' AND ended_at IS NULL") == 1, "newer turn untouched in DB")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_actions WHERE dedup_id='cei-c3a-turn' AND status='done'") == 1, "stop_turn intent marked done")
+
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "connect.event hub inbox Contract 3b: 2nd-layer cap_choice DB error returns err, ParkedHubRetry checks turn_id" (w : World) {
+  station_sys::set_world(w)
+  let (store, owner) = cap_example()
+  let db = store.db
+  let ws = "W1"
+  let hub_id = "ws://hub-cei-c3b.example/v1/hub/ws"
+  let st = "st-cei-c3b"
+  debug_assert(nac_run_deliver(db, owner, 100L).length() == 0, "seed cap-paused turn")
+  debug_assert(station_store::hub_inbox_ensure(db).is_ok(), "ensure hub inbox tables")
+
+  // (a) Break `deliveries` (2nd-layer query inside has_pending_delivery_checked) -> MUST return DbErr / "err", NOT "stale".
+  let srow = match db.first("SELECT * FROM sessions WHERE key='chat'", []) {
+    Ok(Some(r)) => r
+    _ => panic("missing chat session")
+  }
+  let _ = owner.active.remove("chat")
+  debug_assert(db.exec("ALTER TABLE deliveries RENAME TO deliveries_bak; CREATE TABLE deliveries (broken INT);").is_ok(), "break deliveries")
+  match request_cap_choice_checked(db, owner, srow, "chat", 1L, 2L) {
+    CapChoiceRequestResult::DbErr(_) => ()
+    CapChoiceRequestResult::Stale => panic("2nd-layer DB error MUST NOT be swallowed as Stale")
+    _ => panic("expected CapChoiceRequestResult::DbErr")
+  }
+  debug_assert(db.exec("DROP TABLE deliveries; ALTER TABLE deliveries_bak RENAME TO deliveries;").is_ok(), "restore deliveries")
+
+  // (b) ParkedHubRetry with mismatched target_turn_id marks action 'stale' without replaying.
+  let k_mismatch = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 95L, msg_id: "cei-parked-mismatch" }
+  debug_assert(cap_action_commit_intent_tx(db, Some(k_mismatch), None, "retry", "chat", 1L, 2L, "wrong-turn-id", 1000L) is Ok(true), "commit mismatched ParkedHubRetry intent")
+  let body = base_codec::json_stringify(base_codec::json_obj([("thread", sql_db::int64_to_json(1L)), ("seq", sql_db::int64_to_json(2L))]))
+  owner.borrow.park("cc", ParkedHubRetry("chat", body, k_mismatch, 0, "wrong-turn-id"))
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(owner.data, admin)
+  scope(w, fn(s : Scope) -> Unit {
+    replay_parked(w, s, engine, db, owner, "cc")
+  })
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_actions WHERE dedup_id='cei-parked-mismatch' AND status='stale'") == 1, "mismatched ParkedHubRetry marked stale without replaying")
+
+  engine.close()
+  cap_close(store, owner)
+}
+
+test "connect.event hub inbox R4-1: relayed capAction with no hub_inbox_key persists durable action without touching receipts/pending" (w : World) {
+  station_sys::set_world(w)
+  let (store, owner) = cap_example()
+  debug_assert(station_sys::mkdir_p(owner.data + "/mesh") && station_sys::write_file_atomic(owner.data + "/mesh/cloud.json", "{\"station\":\"st-cei-r41\",\"workspace\":\"W1\"}".to_bytes(), 384), "cloud.json")
+  let db = store.db
+  let ws = "W1"
+  debug_assert(nac_run_deliver(db, owner, 100L).length() == 0, "existing conversation stays queued on cap")
+  debug_assert(station_store::hub_inbox_ensure(db).is_ok(), "ensure hub inbox tables")
+  let rk = station_store::HubRelayDedupKey::{
+    source_peer: "st-relay-src",
+    workspace_id: ws,
+    method: "connect.event",
+    target: "c1@hub/C1/T1",
+    relay_key: "hub:relay-action-1",
+  }
+  // Commit relayed capAction intent with hub_inbox_key=None and hub_relay_key=Some(rk).
+  debug_assert(cap_action_commit_intent_tx(db, None, Some(rk), "reassign", "chat", 1L, 2L, "", 1000L) is Ok(true), "commit relayed capAction intent")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_relay_dedup WHERE source_peer='st-relay-src' AND target='c1@hub/C1/T1' AND relay_key='hub:relay-action-1'") == 1, "relay dedup row committed")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_actions WHERE hub_id='relay:st-relay-src' AND station_id='connect.event\nc1@hub/C1/T1' AND workspace_id='W1' AND dedup_id='hub:relay-action-1' AND status='pending'") == 1, "relayed action intent persisted under relay:* scope")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts") == 0, "relayed action MUST NOT write hub_inbox_receipts")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_pending") == 0, "relayed action MUST NOT write hub_inbox_pending")
+
+  // Duplicate relayed delivery short-circuits via hub_relay_dedup and writes zero extra rows.
+  debug_assert(cap_action_commit_intent_tx(db, None, Some(rk), "reassign", "chat", 1L, 2L, "", 1001L) is Ok(false), "relayed capAction duplicate skipped")
+
+  // Replay runs pending relayed action cleanly and marks it done without touching receipts/pending.
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(owner.data, admin)
+  let jobs = station_jobs::JobManager::new(owner.data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  scope(w, fn(s : Scope) -> Unit {
+    replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
+  })
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_actions WHERE hub_id='relay:st-relay-src' AND dedup_id='hub:relay-action-1' AND status='done'") == 1, "relayed action replayed and marked done")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts") == 0, "receipts remain empty after replay")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_pending") == 0, "pending remains empty after replay")
+
+  // Verify `hub_inbox_check_dup_tx` records `at = now` (not `0L`) when a relay hit writes a local receipt.
+  let hk_local = station_store::HubInboxScope::{ hub_id: "ws://hub-r4.example/v1/hub/ws", station_id: "st-r4", workspace_id: ws, seq: 77L, msg_id: "r4-local-hit" }
+  let hit = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    hub_inbox_check_dup_tx(t, Some(hk_local), 123456L, relay_key=Some(rk))
+  })
+  debug_assert(hit is Ok(true), "relay hit returned true")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts WHERE dedup_id='r4-local-hit' AND at=123456") == 1, "relay hit local receipt records at=now (123456)")
+
+  engine.close()
+  cap_close(store, owner)
+}
+
+test "connect.event hub inbox R4 P0-2: stop_turn stays pending until turn ends and replay respects owner.left" (w : World) {
+  station_sys::set_world(w)
+  let data = cei_dir("r4-p02-stop")
+  let ws = "01HGGGGGGGGGGGGGGGGGGGGGGG"
+  let hub_id = "ws://hub-cei-r4p02.example/v1/hub/ws"
+  let st = "st-cei-r4p02"
+  let db = cei_open_db(data)
+  let owner = wt_test_owner(data)
+  let jobs = station_jobs::JobManager::new(data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  debug_assert(station_store::ensure_job_runs(db).is_ok(), "ensure_job_runs")
+  debug_assert(db.exec(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,running,ws) VALUES('s-act','ember','thread','claude','p1','" + data + "/ws-s','tok-sa',1,1,1,'" + ws + "');" +
+    "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'slack:T1','C1','T1','s-act',1);" +
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-act','c1@hub',1);" +
+    "INSERT INTO turns(id,session_key,kind,profile,started_at) VALUES('t-act-1','s-act','message','p1',100);",
+  ).is_ok(), "seed active session and turn")
+
+  // (a) Active runner exists with exact turn id `t-act-1`: stop cancels runner, keeps `stop_turn` pending!
+  let active_run = nac_fake_running("p1", "act-1", 1L)
+  debug_assert(active_run.turn == "t-act-1", "fixture turn id matches seeded DB turn")
+  owner.active.set("s-act", active_run)
+  let k_stop = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 110L, msg_id: "r4-p02-stop-1" }
+  debug_assert(stop_remote_connect_sessions(
+    db, owner, jobs, "c1@hub", "C1", "T1", ws, 2000L,
+    fn(_k : String) -> Result[Unit, (Int, String)] { Ok(()) },
+    hub_inbox_key=Some(k_stop),
+    notice_text="Stopped.",
+  ) is Ok(()), "stop_remote_connect_sessions succeeds")
+  debug_assert(host_runtime::cancelled(active_run.stop), "active runner cancelled")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_actions WHERE dedup_id='r4-p02-stop-1' AND action='stop_turn' AND target_id='t-act-1' AND status='pending'") == 1, "stop_turn MUST stay pending while active turn has not ended")
+  debug_assert(hub_actions_next_retry_ms(owner.data).is_some(), "owner marked dirty for stop_turn completion")
+
+  // Replay while active runner is still in `owner.active` MUST keep `stop_turn` pending!
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(data, admin)
+  scope(w, fn(s : Scope) -> Unit {
+    replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
+  })
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_actions WHERE dedup_id='r4-p02-stop-1' AND status='pending'") == 1, "replay MUST NOT mark stop_turn done while runner still active")
+
+  // (b) Simulate restart with surviving un-adopted runner in `owner.left`:
+  // replay MUST NOT write `ended_at` in SQLite and MUST NOT mark `stop_turn` done!
+  let _ = owner.active.remove("s-act")
+  owner.left.set("lr-1", LeftRunner::{
+    due: 0L,
+    key: "s-act",
+    agent: "agent-1",
+  })
+  scope(w, fn(s : Scope) -> Unit {
+    replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
+  })
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM turns WHERE id='t-act-1' AND ended_at IS NULL") == 1, "replay MUST NOT abort turn while un-adopted runner exists in owner.left")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_actions WHERE dedup_id='r4-p02-stop-1' AND status='pending'") == 1, "replay MUST keep stop_turn pending while owner.left has runner")
+
+  // Once runner is adopted and ended (`ended_at` set, removed from `owner.left`), replay marks `stop_turn` done.
+  let _ = owner.left.remove("lr-1")
+  debug_assert(db.exec("UPDATE turns SET ended_at=2500, outcome='aborted', detail='other: stopped' WHERE id='t-act-1';").is_ok(), "mark turn ended")
+  scope(w, fn(s : Scope) -> Unit {
+    replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
+  })
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_actions WHERE dedup_id='r4-p02-stop-1' AND status='done'") == 1, "stop_turn marked done after turn ended and left runner gone")
+
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "connect.event hub inbox R4 P0-3: retry_failed_checked propagates Transient for turns/has_pending DB errors" (w : World) {
+  station_sys::set_world(w)
+  let (store, owner) = cap_example()
+  let db = store.db
+  debug_assert(nac_run_deliver(db, owner, 100L).length() == 0, "seed cap-paused turn")
+  let body = base_codec::json_stringify(base_codec::json_obj([
+    ("thread", sql_db::int64_to_json(1L)),
+    ("seq", sql_db::int64_to_json(2L)),
+  ]))
+
+  // (a) `turns` table query failure -> RetryFailedErr::RetryTransient (NOT Stale!).
+  debug_assert(db.exec("ALTER TABLE turns RENAME TO turns_r4_bak;").is_ok(), "hide turns")
+  match retry_failed_preflight_checked(db, owner, "chat", body) {
+    Err(RetryFailedErr::RetryTransient(_, _)) => ()
+    Err(RetryFailedErr::RetryStale(_, msg)) => panic("turns SQL failure MUST NOT be mapped to Stale: " + msg)
+    Err(RetryFailedErr::RetryBusy(_, msg)) => panic("turns SQL failure expected Transient, got Busy: " + msg)
+    Ok(_) => panic("expected Transient error when turns table missing")
+  }
+  debug_assert(db.exec("ALTER TABLE turns_r4_bak RENAME TO turns;").is_ok(), "restore turns")
+
+  // (b) `has_pending_db` SQL failure (`deliveries` table missing) -> RetryFailedErr::RetryTransient (NOT Stale!).
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(owner.data, admin)
+  debug_assert(db.exec("ALTER TABLE deliveries RENAME TO deliveries_r4_bak;").is_ok(), "hide deliveries")
+  scope(w, fn(s : Scope) -> Unit {
+    match retry_failed_checked(w, s, engine, db, owner, "chat", body) {
+      Err(RetryFailedErr::RetryTransient(_, _)) => ()
+      Err(RetryFailedErr::RetryStale(_, msg)) => panic("has_pending_db SQL failure MUST NOT be swallowed as Stale: " + msg)
+      Err(RetryFailedErr::RetryBusy(_, msg)) => panic("has_pending_db SQL failure expected Transient, got Busy: " + msg)
+      Ok(_) => panic("expected Transient error when deliveries table missing")
+    }
+  })
+  debug_assert(db.exec("ALTER TABLE deliveries_r4_bak RENAME TO deliveries;").is_ok(), "restore deliveries")
+
+  // (c) Busy session (`owner.active`) -> RetryFailedErr::RetryBusy (NOT Stale!).
+  owner.active.set("chat", nac_fake_running("cc", "t-busy", 1L))
+  match retry_failed_preflight_checked(db, owner, "chat", body) {
+    Err(RetryFailedErr::RetryBusy(_, _)) => ()
+    Err(RetryFailedErr::RetryStale(_, msg)) => panic("busy session MUST NOT be mapped to Stale: " + msg)
+    _ => panic("expected RetryFailedErr::RetryBusy")
+  }
+
+  engine.close()
+  cap_close(store, owner)
+}
+
+test "connect.event hub inbox R5 P0-1: Remoting::connect_event keeps capAction retry and reassign retryable when room is busy" (w : World) {
+  station_sys::set_world(w)
+  let hub_id = "ws://hub-cei-r5p01.example/v1/hub/ws"
+  let st = "st-cei-r5p01"
+  let ws = "W1"
+  let desc = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("team", base_codec::json_str("T1")),
+    ("workspace", base_codec::json_str(ws)),
+  ])
+  let make_cap_req = fn(action : String, turn_id : String, seq : Int64, msg_id : String, plane : host_mesh::PlaneInbox) -> (host_mesh::PeerRequest, base_codec::Json) {
+    let body = base_codec::json_obj([
+      ("method", base_codec::json_str("connect.event")),
+      ("connect", base_codec::json_str("c1@hub")),
+      ("described", desc),
+      ("event", base_codec::json_obj([
+        ("type", base_codec::json_str("capAction")),
+        ("channel", base_codec::json_str("C")),
+        ("threadTs", base_codec::json_str("100.1")),
+        ("ts", base_codec::json_str("100.2")),
+        ("action", base_codec::json_str(action)),
+        ("session", base_codec::json_str("chat")),
+        ("turn", base_codec::json_str(turn_id)),
+      ])),
+    ])
+    let hk = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq, msg_id }
+    let req = host_mesh::PeerRequest::{
+      ..host_mesh::PeerRequest::local(ws, station_mesh::HUB_PEER, base_codec::json_stringify(body), plane),
+      hub_inbox_scope: Some(hk),
+      hub_inbox_required: true,
+    }
+    (req, body)
+  }
+  let take_reply = fn(plane : host_mesh::PlaneInbox) -> Result[host_mesh::PeerAnswer, String] {
+    match plane.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::Answered(_, res, _))) => res
+      Ok(Some(host_mesh::PlaneMessage::ConnectorRetry(_, why))) => panic("expected Answered, got ConnectorRetry: " + why)
+      Ok(Some(_)) => panic("expected Answered, got other PlaneMessage")
+      Ok(None) => panic("expected Answered, got None (empty channel)")
+      Err(_) => panic("expected Answered, got channel Err")
+    }
+  }
+
+  // Test both `reassign` and `retry` through `Remoting::connect_event` while `owner.rooms.held("chat")` is true.
+  let actions = ["reassign", "retry"]
+  for i in 0..<actions.length() {
+    let act = actions[i]
+    let (store, owner) = cap_example()
+    let db = store.db
+    debug_assert(nac_run_deliver(db, owner, 100L).length() == 0, "seed cap-paused turn for " + act)
+    debug_assert(db.run("UPDATE threads SET surface='slack:T1' WHERE id=1", []).is_ok(), "set slack surface")
+    debug_assert(db.run("UPDATE thread_sessions SET connect='c1@hub' WHERE thread=1 AND session='chat'", []).is_ok(), "bind connect")
+    debug_assert(db.run("UPDATE sessions SET workspace=?1 WHERE key='chat'", [base_codec::json_str(owner.data + "/ws")]).is_ok(), "set workspace")
+    let _ = station_sys::mkdir_p(owner.data + "/ws")
+    let turn_id = match db.first("SELECT id FROM turns WHERE session_key='chat' ORDER BY started_at DESC, rowid DESC LIMIT 1", []) {
+      Ok(Some(r)) => text_column(r, "id")
+      _ => panic("missing cap-paused turn")
+    }
+    debug_assert(remote_connect_learn(owner.data, "c1@hub", station_mesh::HUB_PEER, desc, wire_id="c1").is_ok(), "learn alias")
+    debug_assert(owner.rooms.start("chat", true), "hold exclusive room lock")
+
+    let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+    let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+    let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+    let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+    let engine = r2_test_engine(owner.data, admin)
+    let jobs = station_jobs::JobManager::new(owner.data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+    let plane = host_mesh::PlaneInbox::new()
+    let remoting = open_remoting(w, engine, owner.data, owner.data, 0, db, jobs, owner.notices, Some(plane), box, admin, None)
+
+    let seq = 300L + i.to_int64()
+    let msg_id = "r5-p01-" + act
+    let (req_busy, body) = make_cap_req(act, turn_id, seq, msg_id, plane)
+    while plane.input.try_recv() is Ok(Some(_)) {}
+    scope(w, fn(s : Scope) -> Unit {
+      remoting.connect_event(w, s, engine, owner, req_busy, body)
+    })
+    match take_reply(plane) {
+      Err(_) => ()
+      Ok(ans) => panic(act + " while room busy MUST return Err, got Ok: " + base_codec::json_stringify(ans.json()))
+    }
+    debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts") == 0, act + " busy MUST NOT write receipt")
+    debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_actions") == 0, act + " busy MUST NOT write action")
+
+    // Release room lock and replay EXACT same `hub_inbox_scope` -> succeeds, writes receipt & executes!
+    owner.rooms.end("chat")
+    let (req_ok, body2) = make_cap_req(act, turn_id, seq, msg_id, plane)
+    scope(w, fn(s : Scope) -> Unit {
+      remoting.connect_event(w, s, engine, owner, req_ok, body2)
+    })
+    match take_reply(plane) {
+      Ok(ans) => {
+        let j = ans.json()
+        debug_assert(prop(j, "ok") is Bool(true) && field(j, "status") == "ok", act + " replay must return ok:true status:ok")
+      }
+      Err(e) => panic(act + " replay after room release failed: " + e)
+    }
+    debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts WHERE dedup_id='" + msg_id + "'") == 1, act + " replay committed receipt")
+    debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_actions WHERE dedup_id='" + msg_id + "' AND action='" + act + "'") == 1, act + " replay committed action")
+
+    engine.close()
+    cap_close(store, owner)
+  }
+}
+
+test "connect.event hub inbox R5 P0-2: prepare_adopt_stop_intents fails closed on DB error and preserves resume on pre-migration DB" (w : World) {
+  station_sys::set_world(w)
+  let data = cei_dir("r5-p02-adopt")
+  let ws = "01HIIIIIIIIIIIIIIIIIIIIIII"
+  let hub_id = "ws://hub-cei-r5p02.example/v1/hub/ws"
+  let st = "st-cei-r5p02"
+  let db = cei_open_db(data)
+  let owner = wt_test_owner(data)
+  let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+  let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(data, admin)
+  debug_assert(db.exec(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,running,ws) VALUES('s-cut','ember','thread','claude','p1','" + data + "/ws-c','tok-c',1,1,1,'" + ws + "');" +
+    "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'web','CHAT','ts-c','s-cut',1);" +
+    "INSERT INTO turns(id,session_key,kind,profile,thread,started_at) VALUES('t-cut-1','s-cut','message','p1',1,100);",
+  ).is_ok(), "seed cut-off session and turn")
+
+  // (1) Normal DB with pending `stop_turn` -> merged into `merged_stop_requested`, auto-resume 0 times, turn aborted.
+  let k_stop = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 10L, msg_id: "r5-p02-stop" }
+  debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    station_store::hub_inbox_put_action_tx(t, k_stop, "stop_turn", "s-cut", 0L, 0L, 100L, target_id="t-cut-1")
+  }).is_ok(), "seed pending stop_turn")
+  let (merged, eff_auto, eff_crash, loaded_ok) = prepare_adopt_stop_intents(db, Map::new(), true, true, fn(_m : String) -> Unit {})
+  debug_assert(loaded_ok && eff_auto && eff_crash, "normal DB loads pending stop_turn cleanly")
+  debug_assert(merged.get("s-cut") == Some("t-cut-1"), "merged_stop_requested contains pending stop_turn")
+  finish_unadopted_stop_requested_with(Some(w), engine, db, owner, merged, 200L, fn(_m : String) -> Unit {})
+  let mut resumed_1 = 0
+  adopt_cut_off_turns_with(
+    engine, db, owner, Map::new(), eff_auto, 200L,
+    fn(_k : String, _t : String, _tid : Int64) -> Unit { resumed_1 += 1 },
+    fn(_k : String, _t : String) -> Unit {},
+    fn(_m : String) -> Unit {},
+    crash_resume=eff_crash,
+  )
+  debug_assert(resumed_1 == 0, "stop_turn prevents auto-resume")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM turns WHERE id='t-cut-1' AND outcome='aborted'") == 1, "turn aborted by stop_requested")
+
+  // (2) Re-open cut-off turn and break `hub_inbox_actions` with a broken view -> fail closed (0 auto-resumes).
+  debug_assert(db.exec(
+    "UPDATE turns SET ended_at=NULL, outcome=NULL, detail=NULL WHERE id='t-cut-1';" +
+    "UPDATE sessions SET running=1 WHERE key='s-cut';" +
+    "DROP TABLE hub_inbox_actions;" +
+    "CREATE TABLE hub_inbox_actions (broken INT);",
+  ).is_ok(), "break hub_inbox_actions")
+  let mut logged = 0
+  let (_m2, eff_auto2, eff_crash2, ok2) = prepare_adopt_stop_intents(db, Map::new(), true, true, fn(_m : String) -> Unit { logged += 1 })
+  debug_assert(!ok2 && !eff_auto2 && !eff_crash2 && logged == 1, "broken hub_inbox_actions MUST disable auto_resume and crash_resume")
+  let mut resumed_2 = 0
+  adopt_cut_off_turns_with(
+    engine, db, owner, Map::new(), eff_auto2, 300L,
+    fn(_k : String, _t : String, _tid : Int64) -> Unit { resumed_2 += 1 },
+    fn(_k : String, _t : String) -> Unit {},
+    fn(_m : String) -> Unit {},
+    crash_resume=eff_crash2,
+  )
+  debug_assert(resumed_2 == 0, "failed stop_turn load MUST NOT trigger on_auto_resume")
+
+  // (3) Pre-migration DB with NO `hub_inbox_actions` table -> preserves auto_resume & crash_resume.
+  debug_assert(db.exec("DROP TABLE hub_inbox_actions;").is_ok(), "drop broken table")
+  let (_m3, eff_auto3, eff_crash3, ok3) = prepare_adopt_stop_intents(db, Map::new(), true, true, fn(_m : String) -> Unit {})
+  debug_assert(ok3 && eff_auto3 && eff_crash3, "pre-migration DB without hub_inbox_actions preserves resume flags")
+
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "connect.event hub inbox R5 P1-3: relayed connect.event rejects unverified peer handover provenance" (w : World) {
+  station_sys::set_world(w)
+  let data = cei_dir("r5-p13-relay")
+  let ws = "01HJJJJJJJJJJJJJJJJJJJJJJJ"
+  let db = cei_open_db(data)
+  let owner = wt_test_owner(data)
+  let desc = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("team", base_codec::json_str("T1")),
+    ("workspace", base_codec::json_str(ws)),
+  ])
+  debug_assert(remote_connect_learn(data, "c1@hub", station_mesh::HUB_PEER, desc, wire_id="c1").is_ok(), "learn alias")
+  debug_assert(db.exec(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,came_from) VALUES('s-rel','ember','thread','claude','p1','" + data + "/ws-r','tok-r',1,1,'" + ws + "','st-real-origin');" +
+    "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'slack:T1','C1','T1','s-rel',1);" +
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-rel','c1@hub',1);",
+  ).is_ok(), "seed session handed from different peer")
+  let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+  let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(data, admin)
+  let jobs = station_jobs::JobManager::new(data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let plane = host_mesh::PlaneInbox::new()
+  let remoting = open_remoting(w, engine, data, data, 0, db, jobs, owner.notices, Some(plane), box, admin, None)
+
+  let body = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.event")),
+    ("connect", base_codec::json_str("c1@hub")),
+    ("described", desc),
+    ("hubRelay", base_codec::json_bool(true)),
+    ("hubRelayId", base_codec::json_str("hub:spoof-relayed-event")),
+    ("event", base_codec::json_obj([
+      ("type", base_codec::json_str("message")),
+      ("message", base_codec::json_obj([
+        ("channel", base_codec::json_str("C1")),
+        ("threadTs", base_codec::json_str("T1")),
+        ("ts", base_codec::json_str("100.5")),
+        ("user", base_codec::json_str("u1")),
+        ("text", base_codec::json_str("spoofed relay")),
+      ])),
+    ])),
+  ])
+  let req = host_mesh::PeerRequest::local(ws, "st-impostor", base_codec::json_stringify(body), plane)
+  while plane.input.try_recv() is Ok(Some(_)) {}
+  scope(w, fn(s : Scope) -> Unit {
+    remoting.connect_event(w, s, engine, owner, req, body)
+  })
+  match plane.input.try_recv() {
+    Ok(Some(host_mesh::PlaneMessage::Answered(_, Err(why), _))) => {
+      debug_assert(why == "Hub connector handover not found", "expected exact rejection, got: " + why)
+    }
+    Ok(Some(host_mesh::PlaneMessage::Answered(_, Ok(a), _))) => panic("expected rejection, got Ok: " + base_codec::json_stringify(a.json()))
+    Ok(Some(host_mesh::PlaneMessage::ConnectorRetry(_, why))) => panic("expected rejection, got ConnectorRetry: " + why)
+    Ok(Some(_)) => panic("expected rejection, got other PlaneMessage")
+    Ok(None) => panic("expected rejection, got None")
+    Err(_) => panic("expected rejection, got channel Err")
+  }
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_relay_dedup") == 0, "0 hub_relay_dedup rows on unverified relay")
+
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "connect.event hub inbox R7 P0: tiers.holds keeps capAction retry and reassign pending until replay lands" (w : World) {
+  station_sys::set_world(w)
+  let hub_id = "ws://hub-cei-r7p0-tier.example/v1/hub/ws"
+  let st = "st-cei-r7p0-tier"
+  let ws = "W1"
+  let desc = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("team", base_codec::json_str("T1")),
+    ("workspace", base_codec::json_str(ws)),
+  ])
+  let actions = ["retry", "reassign"]
+  for i in 0..<actions.length() {
+    let act = actions[i]
+    let (store, base_owner) = cap_example()
+    let db = store.db
+    debug_assert(station_store::hub_inbox_ensure(db).is_ok(), "ensure hub inbox tables")
+    debug_assert(station_sys::mkdir_p(base_owner.data + "/sessions/chat"), "mkdir ws")
+    debug_assert(station_sys::mkdir_p(base_owner.data + "/cc"), "mkdir cc home")
+    debug_assert(station_sys::mkdir_p(base_owner.data + "/cc2"), "mkdir cc2 home")
+    debug_assert(station_sys::mkdir_p(base_owner.data + "/mesh") && station_sys::write_file_atomic(base_owner.data + "/mesh/cloud.json", "{\"station\":\"st-cei-r7p0-tier\",\"workspace\":\"W1\"}".to_bytes(), 384), "cloud.json")
+    let launches1 : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told1 : Channel[String] = Channel::new(8)
+    let owner = TurnOwner::{ ..base_owner, port: 39999, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches1), suppress_host_daemons: false }) }
+    debug_assert(nac_run_deliver(db, owner, 100L).length() == 0, "seed cap-paused turn for " + act)
+    debug_assert(db.run("UPDATE threads SET surface='slack:T1' WHERE id=1", []).is_ok(), "set slack surface")
+    debug_assert(db.run("UPDATE thread_sessions SET connect='c1@hub' WHERE thread=1 AND session='chat'", []).is_ok(), "bind connect")
+    debug_assert(db.run("UPDATE sessions SET workspace=?1 WHERE key='chat'", [base_codec::json_str(owner.data + "/sessions/chat")]).is_ok(), "set workspace")
+    let turn_id = match db.first("SELECT id FROM turns WHERE session_key='chat' ORDER BY started_at DESC, rowid DESC LIMIT 1", []) {
+      Ok(Some(r)) => text_column(r, "id")
+      _ => panic("missing cap-paused turn")
+    }
+    debug_assert(remote_connect_learn(owner.data, "c1@hub", station_mesh::HUB_PEER, desc, wire_id="c1").is_ok(), "learn alias")
+    // Free the busy slot so only tiers.holds blocks deliver_pending.
+    let _ = owner.active.remove("busy")
+    let _ = owner.tiers.hold("chat", owner.mono_ms())
+
+    let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+    let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+    let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+    let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+    let engine = r2_test_engine(owner.data, admin)
+    let jobs = station_jobs::JobManager::new(owner.data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+    let plane = host_mesh::PlaneInbox::new()
+    let remoting = open_remoting(w, engine, owner.data, owner.data, 0, db, jobs, owner.notices, Some(plane), box, admin, None)
+
+    let msg_id = "r7-p0-tier-" + act
+    let body = base_codec::json_obj([
+      ("method", base_codec::json_str("connect.event")),
+      ("connect", base_codec::json_str("c1@hub")),
+      ("described", desc),
+      ("event", base_codec::json_obj([
+        ("type", base_codec::json_str("capAction")),
+        ("channel", base_codec::json_str("C")),
+        ("threadTs", base_codec::json_str("100.1")),
+        ("ts", base_codec::json_str("100.2")),
+        ("action", base_codec::json_str(act)),
+        ("session", base_codec::json_str("chat")),
+        ("turn", base_codec::json_str(turn_id)),
+      ])),
+    ])
+    let hk = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 400L + i.to_int64(), msg_id }
+    let req = host_mesh::PeerRequest::{
+      ..host_mesh::PeerRequest::local(ws, station_mesh::HUB_PEER, base_codec::json_stringify(body), plane),
+      hub_inbox_scope: Some(hk),
+      hub_inbox_required: true,
+    }
+    while plane.input.try_recv() is Ok(Some(_)) {}
+    scope(w, fn(s : Scope) -> Unit {
+      bpr_launcher(s, launches1, told1)
+      remoting.connect_event(w, s, engine, owner, req, body)
+      launches1.close()
+    })
+    match plane.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::Answered(_, Ok(ans), _))) => {
+        debug_assert(prop(ans.json(), "ok") is Bool(true), act + " returns ok:true")
+      }
+      Ok(Some(host_mesh::PlaneMessage::Answered(_, Err(e), _))) => panic(act + " unexpected Err: " + e)
+      _ => panic(act + " expected Answered Ok")
+    }
+    debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts WHERE dedup_id='" + msg_id + "'") == 1, act + " receipt committed")
+    debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_actions WHERE dedup_id='" + msg_id + "' AND status='pending'") == 1, act + " blocked by tiers.holds MUST stay pending")
+    match told1.try_recv() {
+      Ok(Some(msg)) => panic(act + " MUST NOT launch while held by tiers.holds, got: " + msg)
+      _ => ()
+    }
+    debug_assert(text_column(cap_row(db), "profile") == "cc", act + " profile unchanged while held")
+    debug_assert(cap_admitted(db, "chat") == "", act + " cap_admitted unchanged while held")
+
+    // Simulate crash & restart with a fresh TurnOwner (empty tiers/cap_queue) reusing the same SQLite DB.
+    let launches2 : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told2 : Channel[String] = Channel::new(8)
+    let restarted_base = wt_test_owner(owner.data)
+    let restarted = TurnOwner::{ ..restarted_base, port: 39999, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches2), suppress_host_daemons: false }) }
+    if act == "reassign" {
+      restarted.active.set("busy", nac_fake_running("cc", "busy", 1L))
+    }
+    scope(w, fn(s : Scope) -> Unit {
+      bpr_launcher(s, launches2, told2)
+      replay_pending_hub_inbox_actions(w, s, engine, db, jobs, restarted)
+      // Second replay must be a no-op.
+      replay_pending_hub_inbox_actions(w, s, engine, db, jobs, restarted)
+      launches2.close()
+    })
+    debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_actions WHERE dedup_id='" + msg_id + "' AND status='done'") == 1, act + " marked done after restart replay landed")
+    let mut launch_count = 0
+    while true {
+      match told2.try_recv() {
+        Ok(Some(_)) => launch_count += 1
+        _ => break
+      }
+    }
+    let t3 = match db.first("SELECT outcome, detail FROM turns WHERE session_key='chat' ORDER BY started_at DESC, rowid DESC LIMIT 1", []) {
+      Ok(Some(r)) => text_column(r, "outcome") + ":" + text_column(r, "detail")
+      _ => "<none>"
+    }
+    debug_assert(launch_count == 1, act + " launched strictly 1 turn across replay + duplicate replay, got " + launch_count.to_string() + " last=" + t3)
+    if act == "retry" {
+      debug_assert(cap_admitted(db, "chat") == "cc", "retry replay wrote cap_admitted='cc'")
+    } else {
+      debug_assert(text_column(cap_row(db), "profile") == "cc2", "reassign replay switched profile to 'cc2'")
+    }
+
+    engine.close()
+    cap_close(store, owner)
+  }
+}
+
+test "connect.event hub inbox R7 P0: SlotWaiting keeps reassign pending across InFlight replay until restart grants slot" (w : World) {
+  station_sys::set_world(w)
+  let hub_id = "ws://hub-cei-r7p0-slot.example/v1/hub/ws"
+  let st = "st-cei-r7p0-slot"
+  let ws = "W1"
+  let desc = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("team", base_codec::json_str("T1")),
+    ("workspace", base_codec::json_str(ws)),
+  ])
+  let (store, base_owner) = cap_example(borrowed="cc2")
+  let db = store.db
+  debug_assert(station_store::hub_inbox_ensure(db).is_ok(), "ensure hub inbox tables")
+  debug_assert(station_sys::mkdir_p(base_owner.data + "/sessions/chat"), "mkdir ws")
+  debug_assert(station_sys::mkdir_p(base_owner.data + "/cc"), "mkdir cc home")
+  debug_assert(station_sys::mkdir_p(base_owner.data + "/cc2"), "mkdir cc2 home")
+  debug_assert(station_sys::mkdir_p(base_owner.data + "/mesh") && station_sys::write_file_atomic(base_owner.data + "/mesh/cloud.json", "{\"station\":\"st-cei-r7p0-slot\",\"workspace\":\"W1\"}".to_bytes(), 384), "cloud.json")
+  let launches1 : Channel[ActorRunnerRequest] = Channel::new(8)
+  let told1 : Channel[String] = Channel::new(8)
+  let owner = TurnOwner::{ ..base_owner, port: 39999, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches1), suppress_host_daemons: false }) }
+  debug_assert(nac_run_deliver(db, owner, 100L).length() == 0, "seed cap-paused turn")
+  debug_assert(db.run("UPDATE threads SET surface='slack:T1' WHERE id=1", []).is_ok(), "set slack surface")
+  debug_assert(db.run("UPDATE thread_sessions SET connect='c1@hub' WHERE thread=1 AND session='chat'", []).is_ok(), "bind connect")
+  debug_assert(db.run("UPDATE sessions SET workspace=?1 WHERE key='chat'", [base_codec::json_str(owner.data + "/sessions/chat")]).is_ok(), "set workspace")
+  let turn_id = match db.first("SELECT id FROM turns WHERE session_key='chat' ORDER BY started_at DESC, rowid DESC LIMIT 1", []) {
+    Ok(Some(r)) => text_column(r, "id")
+    _ => panic("missing cap-paused turn")
+  }
+  debug_assert(remote_connect_learn(owner.data, "c1@hub", station_mesh::HUB_PEER, desc, wire_id="c1").is_ok(), "learn alias")
+  // Keep `busy` occupying `cc` so `apply_cap_choice` selects borrowed `cc2` and waits in `SlotWaiting`.
+  owner.borrow.lent.set(lend_key("cc2", ws), Ok(""))
+  let slot_ch : Channel[Result[String, String]] = Channel::new(1)
+  owner.borrow.slot_asking.set("chat", ("cc2", slot_ch))
+
+  let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+  let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(owner.data, admin)
+  let jobs = station_jobs::JobManager::new(owner.data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let plane = host_mesh::PlaneInbox::new()
+  let remoting = open_remoting(w, engine, owner.data, owner.data, 0, db, jobs, owner.notices, Some(plane), box, admin, None)
+
+  let msg_id = "r7-p0-slot-reassign"
+  let body = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.event")),
+    ("connect", base_codec::json_str("c1@hub")),
+    ("described", desc),
+    ("event", base_codec::json_obj([
+      ("type", base_codec::json_str("capAction")),
+      ("channel", base_codec::json_str("C")),
+      ("threadTs", base_codec::json_str("100.1")),
+      ("ts", base_codec::json_str("100.2")),
+      ("action", base_codec::json_str("reassign")),
+      ("session", base_codec::json_str("chat")),
+      ("turn", base_codec::json_str(turn_id)),
+    ])),
+  ])
+  let hk = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 410L, msg_id }
+  let req = host_mesh::PeerRequest::{
+    ..host_mesh::PeerRequest::local(ws, station_mesh::HUB_PEER, base_codec::json_stringify(body), plane),
+    hub_inbox_scope: Some(hk),
+    hub_inbox_required: true,
+  }
+  while plane.input.try_recv() is Ok(Some(_)) {}
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches1, told1)
+    remoting.connect_event(w, s, engine, owner, req, body)
+    // In-process replay while choice is still in-flight (SlotWaiting) MUST hit InFlight and stay pending (NOT stale).
+    replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
+    launches1.close()
+  })
+  let act_status = match db.first("SELECT status FROM hub_inbox_actions WHERE dedup_id='" + msg_id + "'", []) {
+    Ok(Some(r)) => text_column(r, "status")
+    Ok(None) => "<missing>"
+    Err(e) => "<err:" + e.message + ">"
+  }
+  let rcpt_cnt = cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts WHERE dedup_id='" + msg_id + "'")
+  debug_assert(act_status == "pending", "SlotWaiting reassign stays pending across InFlight replay, got status=" + act_status + " rcpts=" + rcpt_cnt.to_string() + " prof=" + text_column(cap_row(db), "profile"))
+  debug_assert(text_column(cap_row(db), "profile") == "cc", "profile still cc while SlotWaiting")
+  match told1.try_recv() {
+    Ok(Some(msg)) => panic("no launch while SlotWaiting, got: " + msg)
+    _ => ()
+  }
+
+  // Simulate restart with cc2 configured as a non-borrowed grantable account -> replay completes switch once.
+  let cfg_ok = "{\"profiles\":[{\"id\":\"cc\",\"name\":\"A\",\"runtime\":\"claude\",\"home\":\"cc\",\"models\":[\"opus\"],\"maxConcurrentSessions\":1,\"newAccountProtection\":true,\"access\":{\"kind\":\"subscription\"}},{\"id\":\"cc2\",\"name\":\"B\",\"runtime\":\"claude\",\"home\":\"cc2\",\"models\":[\"opus\"],\"maxConcurrentSessions\":1,\"access\":{\"kind\":\"subscription\"}}]}"
+  debug_assert(station_sys::write_file_mode(owner.data + "/config.json", cfg_ok.to_bytes(), 420, false), "rewrite config with grantable cc2")
+  let launches2 : Channel[ActorRunnerRequest] = Channel::new(8)
+  let told2 : Channel[String] = Channel::new(8)
+  let restarted_base = wt_test_owner(owner.data)
+  let restarted = TurnOwner::{ ..restarted_base, port: 39999, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches2), suppress_host_daemons: false }) }
+  restarted.active.set("busy", nac_fake_running("cc", "busy", 1L))
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches2, told2)
+    replay_pending_hub_inbox_actions(w, s, engine, db, jobs, restarted)
+    replay_pending_hub_inbox_actions(w, s, engine, db, jobs, restarted)
+    launches2.close()
+  })
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_actions WHERE dedup_id='" + msg_id + "' AND status='done'") == 1, "reassign marked done once slot granted after restart")
+  debug_assert(text_column(cap_row(db), "profile") == "cc2", "profile switched to cc2")
+  let mut launch_count = 0
+  while true {
+    match told2.try_recv() {
+      Ok(Some(_)) => launch_count += 1
+      _ => break
+    }
+  }
+  debug_assert(launch_count == 1, "strictly 1 launch after restart, got " + launch_count.to_string())
+
+  engine.close()
+  cap_close(store, owner)
+}
+
+test "connect.event hub inbox R7 P1-1: round-trip A -> B -> A accepts relayed connect.event from B via hub_handover_peers and rejects X" (w : World) {
+  station_sys::set_world(w)
+  let data = cei_dir("r7-p11-rt")
+  let ws = "01HKKKKKKKKKKKKKKKKKKKKKKK"
+  let db = cei_open_db(data)
+  let owner = wt_test_owner(data)
+  let desc = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("team", base_codec::json_str("T1")),
+    ("workspace", base_codec::json_str(ws)),
+  ])
+  debug_assert(station_store::hub_inbox_ensure(db).is_ok(), "ensure hub inbox tables")
+  debug_assert(remote_connect_learn(data, "c1@hub", station_mesh::HUB_PEER, desc, wire_id="c1").is_ok(), "learn alias")
+  debug_assert(db.exec(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,came_from,began_on) VALUES('s-rt','ember','thread','claude','p1','" + data + "/ws-rt','tok-rt',1,1,'" + ws + "',NULL,NULL);" +
+    "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'slack:T1','C1','T1','s-rt',1);" +
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-rt','c1@hub',1);",
+  ).is_ok(), "seed round-trip session with NULL came_from/began_on")
+  debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    station_store::hub_handover_record_peer_tx(t, "s-rt", "st-b", 5000L)
+  }).is_ok(), "record peer st-b in hub_handover_peers")
+  let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+  let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(data, admin)
+  let jobs = station_jobs::JobManager::new(data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let plane = host_mesh::PlaneInbox::new()
+  let remoting = open_remoting(w, engine, data, data, 0, db, jobs, owner.notices, Some(plane), box, admin, None)
+
+  let mk_body = fn(rid : String, ts : String, text : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("method", base_codec::json_str("connect.event")),
+      ("connect", base_codec::json_str("c1@hub")),
+      ("described", desc),
+      ("hubRelay", base_codec::json_bool(true)),
+      ("hubRelayId", base_codec::json_str(rid)),
+      ("event", base_codec::json_obj([
+        ("type", base_codec::json_str("message")),
+        ("message", base_codec::json_obj([
+          ("channel", base_codec::json_str("C1")),
+          ("threadTs", base_codec::json_str("T1")),
+          ("ts", base_codec::json_str(ts)),
+          ("user", base_codec::json_str("u1")),
+          ("text", base_codec::json_str(text)),
+        ])),
+      ])),
+    ])
+  }
+  while plane.input.try_recv() is Ok(Some(_)) {}
+  // Unrelated peer X MUST be rejected.
+  let body_x = mk_body("hub:r7-rt-ce-x", "100.1", "from X")
+  let req_x = host_mesh::PeerRequest::local(ws, "st-x", base_codec::json_stringify(body_x), plane)
+  scope(w, fn(s : Scope) -> Unit { remoting.connect_event(w, s, engine, owner, req_x, body_x) })
+  match plane.input.try_recv() {
+    Ok(Some(host_mesh::PlaneMessage::Answered(_, Err(why), _))) => {
+      debug_assert(why == "Hub connector handover not found", "expected exact rejection for X, got: " + why)
+    }
+    _ => panic("expected rejection for unrelated peer X")
+  }
+  // Authorized peer B is accepted and deduped on replay.
+  let body_b = mk_body("hub:r7-rt-ce-b", "100.2", "from B")
+  let req_b1 = host_mesh::PeerRequest::local(ws, "st-b", base_codec::json_stringify(body_b), plane)
+  scope(w, fn(s : Scope) -> Unit { remoting.connect_event(w, s, engine, owner, req_b1, body_b) })
+  match plane.input.try_recv() {
+    Ok(Some(host_mesh::PlaneMessage::Answered(_, Ok(_), _))) => ()
+    _ => panic("expected Ok for authorized peer B")
+  }
+  let req_b2 = host_mesh::PeerRequest::local(ws, "st-b", base_codec::json_stringify(body_b), plane)
+  scope(w, fn(s : Scope) -> Unit { remoting.connect_event(w, s, engine, owner, req_b2, body_b) })
+  match plane.input.try_recv() {
+    Ok(Some(host_mesh::PlaneMessage::Answered(_, Ok(ans), _))) => {
+      debug_assert(prop(ans.json(), "duplicate") is Bool(true), "replayed B connect.event deduped")
+    }
+    _ => panic("expected duplicate Ok on replay from B")
+  }
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_relay_dedup WHERE source_peer='st-b'") == 1, "1 relay row for st-b")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE thread=1 AND text='from B'") == 1, "1 entry written for st-b")
+
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "connect.event hub inbox R8 P1-2(a): blocked failure notice keeps retry action pending until replay persists notice once" (w : World) {
+  station_sys::set_world(w)
+  let hub_id = "ws://hub-cei-r8-p12a.example/v1/hub/ws"
+  let st = "st-cei-r8-p12a"
+  let ws = "W1"
+  let desc = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("team", base_codec::json_str("T1")),
+    ("workspace", base_codec::json_str(ws)),
+  ])
+  let (store, base_owner) = cap_example()
+  let db = store.db
+  debug_assert(station_store::hub_inbox_ensure(db).is_ok(), "ensure hub inbox tables")
+  // Do not create session workspace dir so plan() fails deterministically into post_retry_failure_notice_checked.
+  debug_assert(station_sys::mkdir_p(base_owner.data + "/mesh") && station_sys::write_file_atomic(base_owner.data + "/mesh/cloud.json", "{\"station\":\"st-cei-r8-p12a\",\"workspace\":\"W1\"}".to_bytes(), 384), "cloud.json")
+  let owner = TurnOwner::{ ..base_owner, port: 39999 }
+  debug_assert(nac_run_deliver(db, owner, 100L).length() == 0, "seed cap-paused turn")
+  debug_assert(db.run("DELETE FROM deliveries WHERE session='chat'", []).is_ok(), "clear pending deliveries for no-pending retry")
+  debug_assert(db.run("UPDATE threads SET surface='slack:T1' WHERE id=1", []).is_ok(), "set slack surface")
+  debug_assert(db.run("UPDATE thread_sessions SET connect='c1@hub' WHERE thread=1 AND session='chat'", []).is_ok(), "bind connect")
+  let turn_id = match db.first("SELECT id FROM turns WHERE session_key='chat' ORDER BY started_at DESC, rowid DESC LIMIT 1", []) {
+    Ok(Some(r)) => text_column(r, "id")
+    _ => panic("missing cap-paused turn")
+  }
+  let _ = owner.failover.cap_queue.remove("chat")
+  debug_assert(remote_connect_learn(owner.data, "c1@hub", station_mesh::HUB_PEER, desc, wire_id="c1").is_ok(), "learn alias")
+  let before_notices = cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE author_kind='station'")
+  let before_turns = cei_count(db, "SELECT COUNT(*) AS n FROM turns WHERE session_key='chat'")
+  debug_assert(db.exec(
+    "CREATE TRIGGER r8_block_station_notice BEFORE INSERT ON entries " +
+    "WHEN NEW.author_kind = 'station' " +
+    "BEGIN SELECT RAISE(ABORT, 'simulated notice insert failure'); END;",
+  ).is_ok(), "install notice insert trigger")
+
+  let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+  let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(owner.data, admin)
+  let jobs = station_jobs::JobManager::new(owner.data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let plane = host_mesh::PlaneInbox::new()
+  let remoting = open_remoting(w, engine, owner.data, owner.data, 0, db, jobs, owner.notices, Some(plane), box, admin, None)
+
+  let msg_id = "r8-p12a-blocked-notice"
+  let body = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.event")),
+    ("connect", base_codec::json_str("c1@hub")),
+    ("described", desc),
+    ("event", base_codec::json_obj([
+      ("type", base_codec::json_str("capAction")),
+      ("channel", base_codec::json_str("C")),
+      ("threadTs", base_codec::json_str("100.1")),
+      ("ts", base_codec::json_str("100.2")),
+      ("action", base_codec::json_str("retry")),
+      ("session", base_codec::json_str("chat")),
+      ("turn", base_codec::json_str(turn_id)),
+    ])),
+  ])
+  let hk = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 510L, msg_id }
+  let req = host_mesh::PeerRequest::{
+    ..host_mesh::PeerRequest::local(ws, station_mesh::HUB_PEER, base_codec::json_stringify(body), plane),
+    hub_inbox_scope: Some(hk),
+    hub_inbox_required: true,
+  }
+  while plane.input.try_recv() is Ok(Some(_)) {}
+  scope(w, fn(s : Scope) -> Unit {
+    remoting.connect_event(w, s, engine, owner, req, body)
+  })
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts WHERE dedup_id='" + msg_id + "'") == 1, "receipt committed")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_actions WHERE dedup_id='" + msg_id + "' AND status='pending'") == 1, "action MUST stay pending when failure notice insert fails")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM turns WHERE session_key='chat'") == before_turns, "0 new turns while notice blocked")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE author_kind='station'") == before_notices, "0 new notices while notice blocked")
+
+  debug_assert(db.exec("DROP TRIGGER r8_block_station_notice;").is_ok(), "drop notice trigger")
+  scope(w, fn(s : Scope) -> Unit {
+    replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
+  })
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE author_kind='station'") == before_notices + 1, "failure notice persisted after replay")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM turns WHERE session_key='chat'") == before_turns, "still 0 new turns on plan failure notice")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_actions WHERE dedup_id='" + msg_id + "' AND status='done'") == 1, "action marked done after notice persisted")
+
+  // Second replay is a no-op (still 1 failure notice).
+  scope(w, fn(s : Scope) -> Unit {
+    replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
+  })
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE author_kind='station'") == before_notices + 1, "second replay is no-op")
+
+  engine.close()
+  cap_close(store, owner)
+}
+
+test "connect.event hub inbox R8 P1-2(b): blocked cap_admitted keeps no-pending cap_paused retry pending and queued until replay" (w : World) {
+  station_sys::set_world(w)
+  let hub_id = "ws://hub-cei-r8-p12b.example/v1/hub/ws"
+  let st = "st-cei-r8-p12b"
+  let ws = "W1"
+  let desc = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("team", base_codec::json_str("T1")),
+    ("workspace", base_codec::json_str(ws)),
+  ])
+  let (store, base_owner) = cap_example()
+  let db = store.db
+  debug_assert(station_store::hub_inbox_ensure(db).is_ok(), "ensure hub inbox tables")
+  debug_assert(station_sys::mkdir_p(base_owner.data + "/sessions/chat"), "mkdir ws")
+  debug_assert(station_sys::mkdir_p(base_owner.data + "/cc"), "mkdir cc home")
+  debug_assert(station_sys::mkdir_p(base_owner.data + "/mesh") && station_sys::write_file_atomic(base_owner.data + "/mesh/cloud.json", "{\"station\":\"st-cei-r8-p12b\",\"workspace\":\"W1\"}".to_bytes(), 384), "cloud.json")
+  let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+  let told : Channel[String] = Channel::new(8)
+  let owner = TurnOwner::{ ..base_owner, port: 39999, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches), suppress_host_daemons: false }) }
+  debug_assert(nac_run_deliver(db, owner, 100L).length() == 0, "seed cap-paused turn")
+  debug_assert(db.run("DELETE FROM deliveries WHERE session='chat'", []).is_ok(), "clear pending deliveries for no-pending retry")
+  debug_assert(db.run("UPDATE threads SET surface='slack:T1' WHERE id=1", []).is_ok(), "set slack surface")
+  debug_assert(db.run("UPDATE thread_sessions SET connect='c1@hub' WHERE thread=1 AND session='chat'", []).is_ok(), "bind connect")
+  debug_assert(db.run("UPDATE sessions SET workspace=?1 WHERE key='chat'", [base_codec::json_str(owner.data + "/sessions/chat")]).is_ok(), "set workspace")
+  let turn_id = match db.first("SELECT id FROM turns WHERE session_key='chat' ORDER BY started_at DESC, rowid DESC LIMIT 1", []) {
+    Ok(Some(r)) => text_column(r, "id")
+    _ => panic("missing cap-paused turn")
+  }
+  debug_assert(owner.failover.cap_queue.is_queued("chat"), "chat initially queued in cap_queue")
+  debug_assert(remote_connect_learn(owner.data, "c1@hub", station_mesh::HUB_PEER, desc, wire_id="c1").is_ok(), "learn alias")
+  debug_assert(db.exec(
+    "CREATE TRIGGER r8_block_cap_admitted BEFORE INSERT ON cap_admitted " +
+    "BEGIN SELECT RAISE(ABORT, 'simulated cap_admitted insert failure'); END;",
+  ).is_ok(), "install cap_admitted trigger")
+
+  let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+  let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(owner.data, admin)
+  let jobs = station_jobs::JobManager::new(owner.data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let plane = host_mesh::PlaneInbox::new()
+  let remoting = open_remoting(w, engine, owner.data, owner.data, 0, db, jobs, owner.notices, Some(plane), box, admin, None)
+
+  let msg_id = "r8-p12b-blocked-admit"
+  let body = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.event")),
+    ("connect", base_codec::json_str("c1@hub")),
+    ("described", desc),
+    ("event", base_codec::json_obj([
+      ("type", base_codec::json_str("capAction")),
+      ("channel", base_codec::json_str("C")),
+      ("threadTs", base_codec::json_str("100.1")),
+      ("ts", base_codec::json_str("100.2")),
+      ("action", base_codec::json_str("retry")),
+      ("session", base_codec::json_str("chat")),
+      ("turn", base_codec::json_str(turn_id)),
+    ])),
+  ])
+  let hk = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 520L, msg_id }
+  let req = host_mesh::PeerRequest::{
+    ..host_mesh::PeerRequest::local(ws, station_mesh::HUB_PEER, base_codec::json_stringify(body), plane),
+    hub_inbox_scope: Some(hk),
+    hub_inbox_required: true,
+  }
+  while plane.input.try_recv() is Ok(Some(_)) {}
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches, told)
+    remoting.connect_event(w, s, engine, owner, req, body)
+    debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts WHERE dedup_id='" + msg_id + "'") == 1, "receipt committed")
+    debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_actions WHERE dedup_id='" + msg_id + "' AND status='pending'") == 1, "action MUST stay pending when cap_admitted insert fails")
+    debug_assert(owner.failover.cap_queue.is_queued("chat"), "chat MUST stay in cap_queue when cap_admitted insert fails")
+    debug_assert(cap_admitted(db, "chat") == "", "cap_admitted still empty while blocked")
+
+    debug_assert(db.exec("DROP TRIGGER r8_block_cap_admitted;").is_ok(), "drop cap_admitted trigger")
+    replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
+    launches.close()
+  })
+  debug_assert(cap_admitted(db, "chat") == "cc", "cap_admitted written after replay")
+  debug_assert(!owner.failover.cap_queue.is_queued("chat"), "chat removed from cap_queue after replay")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_actions WHERE dedup_id='" + msg_id + "' AND status='done'") == 1, "action marked done after replay")
+
+  engine.close()
+  cap_close(store, owner)
+}
+
+test "connect.event hub inbox R9 P1-1(a): cleanup action keeps unstarted turn out of Landed until delete trigger lifts" (w : World) {
+  station_sys::set_world(w)
+  let hub_id = "ws://hub-cei-r9-p11a.example/v1/hub/ws"
+  let st = "st-cei-r9-p11a"
+  let ws = "W1"
+  let desc = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("team", base_codec::json_str("T1")),
+    ("workspace", base_codec::json_str(ws)),
+  ])
+  let (store, base_owner) = cap_example()
+  let db = store.db
+  debug_assert(station_store::hub_inbox_ensure(db).is_ok(), "ensure hub inbox tables")
+  debug_assert(station_sys::mkdir_p(base_owner.data + "/sessions/chat"), "mkdir ws")
+  debug_assert(station_sys::mkdir_p(base_owner.data + "/cc"), "mkdir cc home")
+  debug_assert(station_sys::mkdir_p(base_owner.data + "/mesh") && station_sys::write_file_atomic(base_owner.data + "/mesh/cloud.json", "{\"station\":\"st-cei-r9-p11a\",\"workspace\":\"W1\"}".to_bytes(), 384), "cloud.json")
+  let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+  let told : Channel[String] = Channel::new(8)
+  let owner = TurnOwner::{ ..base_owner, port: 39999, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches), suppress_host_daemons: false }) }
+  debug_assert(nac_run_deliver(db, owner, 100L).length() == 0, "seed cap-paused turn")
+  debug_assert(db.run("DELETE FROM deliveries WHERE session='chat'", []).is_ok(), "clear pending deliveries")
+  debug_assert(db.run("UPDATE threads SET surface='slack:T1' WHERE id=1", []).is_ok(), "set slack surface")
+  debug_assert(db.run("UPDATE thread_sessions SET connect='c1@hub' WHERE thread=1 AND session='chat'", []).is_ok(), "bind connect")
+  debug_assert(db.run("UPDATE sessions SET workspace=?1 WHERE key='chat'", [base_codec::json_str(owner.data + "/sessions/chat")]).is_ok(), "set workspace")
+  let turn_id = match db.first("SELECT id FROM turns WHERE session_key='chat' ORDER BY started_at DESC, rowid DESC LIMIT 1", []) {
+    Ok(Some(r)) => text_column(r, "id")
+    _ => panic("missing cap-paused turn")
+  }
+  let _ = owner.failover.cap_queue.remove("chat")
+  debug_assert(remote_connect_learn(owner.data, "c1@hub", station_mesh::HUB_PEER, desc, wire_id="c1").is_ok(), "learn alias")
+  // Valid plan(), but start_runner fails at take_slot() after inserting the unstarted resume turn.
+  owner.borrow.slot_ready.set("chat", ("cc", Err("slot denied by owner")))
+  let before_notices = cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE author_kind='station'")
+  debug_assert(db.exec(
+    "CREATE TRIGGER r9_block_turns_delete BEFORE DELETE ON turns " +
+    "BEGIN SELECT RAISE(ABORT, 'simulated delete failure'); END;",
+  ).is_ok(), "install turns delete trigger")
+
+  let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+  let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(owner.data, admin)
+  let jobs = station_jobs::JobManager::new(owner.data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let plane = host_mesh::PlaneInbox::new()
+  let remoting = open_remoting(w, engine, owner.data, owner.data, 0, db, jobs, owner.notices, Some(plane), box, admin, None)
+
+  let msg_id = "r9-p11a-cleanup"
+  let body = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.event")),
+    ("connect", base_codec::json_str("c1@hub")),
+    ("described", desc),
+    ("event", base_codec::json_obj([
+      ("type", base_codec::json_str("capAction")),
+      ("channel", base_codec::json_str("C")),
+      ("threadTs", base_codec::json_str("100.1")),
+      ("ts", base_codec::json_str("100.2")),
+      ("action", base_codec::json_str("retry")),
+      ("session", base_codec::json_str("chat")),
+      ("turn", base_codec::json_str(turn_id)),
+    ])),
+  ])
+  let hk = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 610L, msg_id }
+  let req = host_mesh::PeerRequest::{
+    ..host_mesh::PeerRequest::local(ws, station_mesh::HUB_PEER, base_codec::json_stringify(body), plane),
+    hub_inbox_scope: Some(hk),
+    hub_inbox_required: true,
+  }
+  while plane.input.try_recv() is Ok(Some(_)) {}
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches, told)
+    remoting.connect_event(w, s, engine, owner, req, body)
+
+    let orphan_id = match db.first("SELECT id FROM turns WHERE session_key='chat' AND kind='resume' AND ended_at IS NULL", []) {
+      Ok(Some(r)) => text_column(r, "id")
+      _ => panic("expected unstarted resume turn row while DELETE blocked")
+    }
+    debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE author_kind='station'") == before_notices, "0 leaked notices when cleanup tx rolled back")
+    match station_store::hub_inbox_get_action(db, hk) {
+      Ok(Some(a)) => {
+        debug_assert(a.status == "cleanup", "action marked cleanup, got " + a.status)
+        debug_assert(a.result_turn_id == orphan_id, "result_turn_id matches orphan turn")
+        debug_assert(a.fail_reason != "", "fail_reason preserved")
+      }
+      _ => panic("expected cleanup action row")
+    }
+
+    // Replay while trigger still blocks DELETE MUST stay cleanup (NEVER Landed/done).
+    replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
+    match station_store::hub_inbox_get_action(db, hk) {
+      Ok(Some(a)) => debug_assert(a.status == "cleanup", "still cleanup while DELETE blocked, got " + a.status)
+      _ => panic("missing cleanup action row after blocked replay")
+    }
+    debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE author_kind='station'") == before_notices, "still 0 leaked notices")
+    debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM turns WHERE id='" + orphan_id + "'") == 1, "orphan turn still present while blocked")
+
+    // Lift trigger and replay: deletes orphan, posts 1 failure notice, marks done atomically.
+    debug_assert(db.exec("DROP TRIGGER r9_block_turns_delete;").is_ok(), "drop delete trigger")
+    replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
+    debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM turns WHERE id='" + orphan_id + "'") == 0, "orphan turn deleted")
+    debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE author_kind='station'") == before_notices + 1, "failure notice written once")
+    match station_store::hub_inbox_get_action(db, hk) {
+      Ok(Some(a)) => debug_assert(a.status == "done", "action marked done after cleanup, got " + a.status)
+      _ => panic("missing action row after cleanup")
+    }
+
+    // Second replay is a no-op.
+    replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
+    debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE author_kind='station'") == before_notices + 1, "second replay is no-op")
+    launches.close()
+  })
+  match told.try_recv() {
+    Ok(Some(msg)) => panic("0 runner launches expected on slot denial, got " + msg)
+    _ => ()
+  }
+  engine.close()
+  cap_close(store, owner)
+}
+
+test "connect.event hub inbox R9 P1-1(b): starting orphan turn resets cleanly and prepare_adopt_stop_intents handles cleanup/starting fail-closed" (w : World) {
+  station_sys::set_world(w)
+  let hub_id = "ws://hub-cei-r9-p11b.example/v1/hub/ws"
+  let st = "st-cei-r9-p11b"
+  let ws = "W1"
+  let (store, base_owner) = cap_example()
+  let db = store.db
+  debug_assert(station_store::hub_inbox_ensure(db).is_ok(), "ensure hub inbox tables")
+  debug_assert(station_sys::mkdir_p(base_owner.data + "/sessions/chat"), "mkdir ws")
+  debug_assert(station_sys::mkdir_p(base_owner.data + "/cc"), "mkdir cc home")
+  debug_assert(station_sys::mkdir_p(base_owner.data + "/mesh") && station_sys::write_file_atomic(base_owner.data + "/mesh/cloud.json", "{\"station\":\"st-cei-r9-p11b\",\"workspace\":\"W1\"}".to_bytes(), 384), "cloud.json")
+  let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+  let told : Channel[String] = Channel::new(8)
+  let owner = TurnOwner::{ ..base_owner, port: 39999, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches), suppress_host_daemons: false }) }
+  debug_assert(nac_run_deliver(db, owner, 100L).length() == 0, "seed cap-paused turn")
+  debug_assert(db.run("DELETE FROM deliveries WHERE session='chat'", []).is_ok(), "clear pending deliveries")
+  debug_assert(db.run("UPDATE sessions SET workspace=?1, running=0 WHERE key='chat'", [base_codec::json_str(owner.data + "/sessions/chat")]).is_ok(), "set workspace")
+  let orig_turn = match db.first("SELECT id FROM turns WHERE session_key='chat' ORDER BY started_at DESC, rowid DESC LIMIT 1", []) {
+    Ok(Some(r)) => text_column(r, "id")
+    _ => panic("missing cap-paused turn")
+  }
+  let (about_thread, about_n) = match db.first("SELECT about_thread, about_n FROM turns WHERE id=?1", [base_codec::json_str(orig_turn)]) {
+    Ok(Some(r)) => (int_column(r, "about_thread"), int_column(r, "about_n"))
+    _ => panic("missing about coords")
+  }
+  let _ = owner.failover.cap_queue.remove("chat")
+
+  // Sub-part 1: status='starting' orphan turn in replay_pending_hub_inbox_actions MUST NOT be treated as Landed.
+  let hk1 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 620L, msg_id: "r9-p11b-start" }
+  debug_assert(db.run(
+    "INSERT INTO turns(id, session_key, kind, started_at, profile) VALUES('r9-orphan-start', 'chat', 'resume', 200, 'cc')",
+    [],
+  ).is_ok(), "seed orphan starting turn")
+  debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    station_store::hub_inbox_put_action_tx(t, hk1, "retry", "chat", about_thread, about_n, 200L, target_id=orig_turn)
+  }).is_ok(), "put action")
+  debug_assert(station_store::hub_inbox_mark_action_starting(db, hk1, "r9-orphan-start", 210L).is_ok(), "mark starting")
+  debug_assert(cap_action_check_landed(db, owner, "retry", "chat", about_thread, about_n, orig_turn, "cc", action_status="starting", result_turn_id="r9-orphan-start") is CapActionLanded::StillPending, "starting orphan must be StillPending, never Landed")
+
+  let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+  let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(owner.data, admin)
+  let jobs = station_jobs::JobManager::new(owner.data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches, told)
+    replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
+    launches.close()
+  })
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM turns WHERE id='r9-orphan-start'") == 0, "starting orphan deleted")
+  match station_store::hub_inbox_get_action(db, hk1) {
+    Ok(Some(a)) => debug_assert(a.status == "done", "starting replay reset and ran retry to done, got " + a.status)
+    _ => panic("missing hk1 after replay")
+  }
+  let mut launch_count = 0
+  while true {
+    match told.try_recv() {
+      Ok(Some(_)) => launch_count += 1
+      _ => break
+    }
+  }
+  debug_assert(launch_count == 1, "expected 1 runner launch after starting orphan reset, got " + launch_count.to_string())
+
+  // Sub-part 2: prepare_adopt_stop_intents settles cleanup, resets starting (running==0, not in handed_turns), and fails closed on DB error.
+  let before_notices = cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE author_kind='station'")
+  let hk2 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 621L, msg_id: "r9-p11b-adopt-cleanup" }
+  debug_assert(db.run(
+    "INSERT INTO turns(id, session_key, kind, started_at, profile) VALUES('r9-orphan-clean', 'chat', 'resume', 300, 'cc')",
+    [],
+  ).is_ok(), "seed orphan cleanup turn")
+  debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    station_store::hub_inbox_put_action_tx(t, hk2, "retry", "chat", about_thread, about_n, 300L, target_id=orig_turn)
+  }).is_ok(), "put cleanup action")
+  debug_assert(station_store::hub_inbox_mark_action_cleanup(db, hk2, "r9-orphan-clean", "adopt cleanup err", 310L).is_ok(), "mark cleanup")
+  let (_, auto_c, crash_c, ok_c) = prepare_adopt_stop_intents(db, Map::new(), true, true, fn(_m : String) -> Unit {}, handed_turns=Map::new(), now=320L)
+  debug_assert(ok_c && auto_c && crash_c, "cleanup adopt ok")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM turns WHERE id='r9-orphan-clean'") == 0, "adopt deleted cleanup orphan")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE author_kind='station'") == before_notices + 1, "adopt posted cleanup notice")
+  match station_store::hub_inbox_get_action(db, hk2) {
+    Ok(Some(a)) => debug_assert(a.status == "done", "adopt marked cleanup done")
+    _ => panic("missing hk2")
+  }
+
+  let hk3 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 622L, msg_id: "r9-p11b-adopt-start" }
+  debug_assert(db.run("UPDATE sessions SET running=0 WHERE key='chat'", []).is_ok(), "running=0")
+  debug_assert(db.run(
+    "INSERT INTO turns(id, session_key, kind, started_at, profile) VALUES('r9-orphan-as', 'chat', 'resume', 400, 'cc')",
+    [],
+  ).is_ok(), "seed orphan adopt starting turn")
+  debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    station_store::hub_inbox_put_action_tx(t, hk3, "retry", "chat", about_thread, about_n, 400L, target_id=orig_turn)
+  }).is_ok(), "put starting adopt action")
+  debug_assert(station_store::hub_inbox_mark_action_starting(db, hk3, "r9-orphan-as", 410L).is_ok(), "mark starting adopt")
+  let (_, auto_s, crash_s, ok_s) = prepare_adopt_stop_intents(db, Map::new(), true, true, fn(_m : String) -> Unit {}, handed_turns=Map::new(), now=420L)
+  debug_assert(ok_s && auto_s && crash_s, "starting adopt ok")
+  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM turns WHERE id='r9-orphan-as'") == 0, "adopt deleted starting orphan")
+  match station_store::hub_inbox_get_action(db, hk3) {
+    Ok(Some(a)) => debug_assert(a.status == "pending" && a.result_turn_id == "", "adopt reset starting to pending")
+    _ => panic("missing hk3")
+  }
+
+  // DB error during cleanup before adopt MUST fail closed AND still collect later stop_turn intents.
+  let hk4 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 623L, msg_id: "r9-p11b-adopt-fail" }
+  debug_assert(db.run(
+    "INSERT INTO turns(id, session_key, kind, started_at, profile) VALUES('r9-orphan-fail', 'chat', 'resume', 500, 'cc')",
+    [],
+  ).is_ok(), "seed fail orphan")
+  debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    station_store::hub_inbox_put_action_tx(t, hk4, "retry", "chat", about_thread, about_n, 500L, target_id=orig_turn)
+  }).is_ok(), "put fail action")
+  debug_assert(station_store::hub_inbox_mark_action_cleanup(db, hk4, "r9-orphan-fail", "blocked", 510L).is_ok(), "mark cleanup fail")
+  let hk5 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 624L, msg_id: "r9-p11b-adopt-stop-after" }
+  debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    station_store::hub_inbox_put_action_tx(t, hk5, "stop_turn", "chat-stop-after", about_thread, about_n, 600L, target_id="t-stop-after")
+  }).is_ok(), "put later stop_turn action")
+  debug_assert(db.exec("CREATE TRIGGER r9_block_adopt_del BEFORE DELETE ON turns BEGIN SELECT RAISE(ABORT, 'blocked'); END;").is_ok(), "install trigger")
+  let (merged_f, auto_f, crash_f, ok_f) = prepare_adopt_stop_intents(db, Map::new(), true, true, fn(_m : String) -> Unit {}, handed_turns=Map::new(), now=620L)
+  debug_assert(!ok_f && !auto_f && !crash_f, "cleanup DB error before adopt MUST fail closed")
+  debug_assert(merged_f.get("chat-stop-after") == Some("t-stop-after"), "later stop_turn intent MUST still be collected despite earlier cleanup DB error")
+  debug_assert(db.exec("DROP TRIGGER r9_block_adopt_del;").is_ok(), "drop trigger")
+
+  engine.close()
+  cap_close(store, owner)
+}
+
+test "connect.event hub inbox R9 P1-2: notice and action done commit atomically with rollback on blocked done update" (w : World) {
+  station_sys::set_world(w)
+  let ws = "W1"
+  let desc = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("team", base_codec::json_str("T1")),
+    ("workspace", base_codec::json_str(ws)),
+  ])
+  for mirror in [false, true] {
+    let tag = if mirror { "mirror" } else { "notice" }
+    let hub_id = "ws://hub-cei-r9-p12-" + tag + ".example/v1/hub/ws"
+    let st = "st-cei-r9-p12-" + tag
+    let (store, base_owner) = cap_example()
+    let db = store.db
+    debug_assert(station_store::hub_inbox_ensure(db).is_ok(), "ensure hub inbox tables")
+    // Intentionally omit sessions/chat so plan() fails initially.
+    debug_assert(station_sys::mkdir_p(base_owner.data + "/mesh") && station_sys::write_file_atomic(base_owner.data + "/mesh/cloud.json", ("{\"station\":\"" + st + "\",\"workspace\":\"W1\"}").to_bytes(), 384), "cloud.json")
+    let owner = TurnOwner::{ ..base_owner, port: 39999 }
+    debug_assert(nac_run_deliver(db, owner, 100L).length() == 0, "seed cap-paused turn")
+    debug_assert(db.run("DELETE FROM deliveries WHERE session='chat'", []).is_ok(), "clear pending deliveries")
+    debug_assert(db.run("UPDATE threads SET surface='slack:T1' WHERE id=1", []).is_ok(), "set slack surface")
+    debug_assert(db.run("UPDATE thread_sessions SET connect='c1@hub' WHERE thread=1 AND session='chat'", []).is_ok(), "bind connect")
+    let turn_id = match db.first("SELECT id FROM turns WHERE session_key='chat' ORDER BY started_at DESC, rowid DESC LIMIT 1", []) {
+      Ok(Some(r)) => text_column(r, "id")
+      _ => panic("missing cap-paused turn")
+    }
+    let _ = owner.failover.cap_queue.remove("chat")
+    debug_assert(remote_connect_learn(owner.data, "c1@hub", station_mesh::HUB_PEER, desc, wire_id="c1").is_ok(), "learn alias")
+    let before_notices = cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE author_kind='station'")
+    let before_turns = cei_count(db, "SELECT COUNT(*) AS n FROM turns WHERE session_key='chat'")
+    debug_assert(db.exec(
+      "CREATE TRIGGER r9_block_action_done BEFORE UPDATE ON hub_inbox_actions " +
+      "WHEN NEW.status = 'done' " +
+      "BEGIN SELECT RAISE(ABORT, 'simulated done update failure'); END;",
+    ).is_ok(), "install done update trigger")
+
+    let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+    let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+    let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+    let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+    let engine = r2_test_engine(owner.data, admin)
+    let jobs = station_jobs::JobManager::new(owner.data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+    let plane = host_mesh::PlaneInbox::new()
+    let remoting = open_remoting(w, engine, owner.data, owner.data, 0, db, jobs, owner.notices, Some(plane), box, admin, None)
+
+    let msg_id = "r9-p12-" + tag
+    let body = base_codec::json_obj([
+      ("method", base_codec::json_str("connect.event")),
+      ("connect", base_codec::json_str("c1@hub")),
+      ("described", desc),
+      ("event", base_codec::json_obj([
+        ("type", base_codec::json_str("capAction")),
+        ("channel", base_codec::json_str("C")),
+        ("threadTs", base_codec::json_str("100.1")),
+        ("ts", base_codec::json_str("100.2")),
+        ("action", base_codec::json_str("retry")),
+        ("session", base_codec::json_str("chat")),
+        ("turn", base_codec::json_str(turn_id)),
+      ])),
+    ])
+    let hk = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 630L, msg_id }
+    let req = host_mesh::PeerRequest::{
+      ..host_mesh::PeerRequest::local(ws, station_mesh::HUB_PEER, base_codec::json_stringify(body), plane),
+      hub_inbox_scope: Some(hk),
+      hub_inbox_required: true,
+    }
+    while plane.input.try_recv() is Ok(Some(_)) {}
+    scope(w, fn(s : Scope) -> Unit {
+      remoting.connect_event(w, s, engine, owner, req, body)
+    })
+    debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE author_kind='station'") == before_notices, tag + ": whole tx rolled back, 0 leaked notices")
+    match station_store::hub_inbox_get_action(db, hk) {
+      Ok(Some(a)) => debug_assert(a.status == "pending", tag + ": action stays pending on rollback, got " + a.status)
+      _ => panic(tag + ": missing action row")
+    }
+
+    if !mirror {
+      // Scenario (i): drop trigger while workspace dir is still missing -> notice + done commit atomically.
+      debug_assert(db.exec("DROP TRIGGER r9_block_action_done;").is_ok(), "drop done trigger")
+      scope(w, fn(s : Scope) -> Unit {
+        replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
+      })
+      debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE author_kind='station'") == before_notices + 1, "notice committed")
+      match station_store::hub_inbox_get_action(db, hk) {
+        Ok(Some(a)) => debug_assert(a.status == "done", "action committed done with notice")
+        _ => panic("missing done action")
+      }
+      // Now restore workspace dir and attach runner launcher: replay MUST NOT start a runner!
+      debug_assert(station_sys::mkdir_p(owner.data + "/sessions/chat") && station_sys::mkdir_p(owner.data + "/cc"), "restore dirs")
+      debug_assert(db.run("UPDATE sessions SET workspace=?1 WHERE key='chat'", [base_codec::json_str(owner.data + "/sessions/chat")]).is_ok(), "set workspace")
+      let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+      let told : Channel[String] = Channel::new(8)
+      let owner_ok = TurnOwner::{ ..owner, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches), suppress_host_daemons: false }) }
+      scope(w, fn(s : Scope) -> Unit {
+        bpr_launcher(s, launches, told)
+        replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner_ok)
+        launches.close()
+      })
+      match told.try_recv() {
+        Ok(Some(msg)) => panic("0 runner launches expected after terminal notice done, got " + msg)
+        _ => ()
+      }
+      debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM turns WHERE session_key='chat'") == before_turns, "0 new turns after terminal notice done")
+      debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE author_kind='station'") == before_notices + 1, "still +1 notice")
+    } else {
+      // Scenario (ii): restore workspace dir BEFORE lifting trigger -> previous notice rolled back, so replay launches once and marks done.
+      debug_assert(station_sys::mkdir_p(owner.data + "/sessions/chat") && station_sys::mkdir_p(owner.data + "/cc"), "restore dirs")
+      debug_assert(db.run("UPDATE sessions SET workspace=?1 WHERE key='chat'", [base_codec::json_str(owner.data + "/sessions/chat")]).is_ok(), "set workspace")
+      debug_assert(db.exec("DROP TRIGGER r9_block_action_done;").is_ok(), "drop done trigger")
+      let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+      let told : Channel[String] = Channel::new(8)
+      let owner_ok = TurnOwner::{ ..owner, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches), suppress_host_daemons: false }) }
+      scope(w, fn(s : Scope) -> Unit {
+        bpr_launcher(s, launches, told)
+        replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner_ok)
+        launches.close()
+      })
+      let mut launch_count = 0
+      while true {
+        match told.try_recv() {
+          Ok(Some(_)) => launch_count += 1
+          _ => break
+        }
+      }
+      debug_assert(launch_count == 1, "mirror: expected 1 runner launch after rollback + recovery, got " + launch_count.to_string())
+      match station_store::hub_inbox_get_action(db, hk) {
+        Ok(Some(a)) => debug_assert(a.status == "done", "mirror: action marked done after launch")
+        _ => panic("mirror: missing done action")
+      }
+    }
+
+    engine.close()
+    cap_close(store, owner)
+  }
+}
+
+test "connect.event hub inbox R10 P1: old reassign unavailable notice never marks newer reassign done; unavailable tx rolls back atomically" (w : World) {
+  station_sys::set_world(w)
+  let hub_id = "ws://hub-cei-r10-p1.example/v1/hub/ws"
+  let st = "st-cei-r10-p1"
+  let ws = "W1"
+  let desc = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("team", base_codec::json_str("T1")),
+    ("workspace", base_codec::json_str(ws)),
+  ])
+  let unavail_sql = "SELECT COUNT(*) AS n FROM entries WHERE author_kind='station' AND notice LIKE '%accountCapChoiceUnavailable%'"
+
+  // Sub-case (a): trigger blocking hub_inbox_actions UPDATE to 'done' rolls back cap_choice_unavailable atomically.
+  {
+    let (store, base_owner) = cap_example()
+    let db = store.db
+    debug_assert(station_store::hub_inbox_ensure(db).is_ok(), "ensure hub inbox tables")
+    debug_assert(station_sys::mkdir_p(base_owner.data + "/sessions/chat"), "mkdir ws")
+    debug_assert(station_sys::mkdir_p(base_owner.data + "/cc"), "mkdir cc home")
+    debug_assert(station_sys::mkdir_p(base_owner.data + "/cc2"), "mkdir cc2 home")
+    debug_assert(station_sys::mkdir_p(base_owner.data + "/mesh") && station_sys::write_file_atomic(base_owner.data + "/mesh/cloud.json", "{\"station\":\"st-cei-r10-p1\",\"workspace\":\"W1\"}".to_bytes(), 384), "cloud.json")
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[String] = Channel::new(8)
+    let owner = TurnOwner::{ ..base_owner, port: 39999, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches), suppress_host_daemons: false }) }
+    debug_assert(nac_run_deliver(db, owner, 100L).length() == 0, "seed cap-paused turn")
+    debug_assert(db.run("UPDATE threads SET surface='slack:T1' WHERE id=1", []).is_ok(), "set slack surface")
+    debug_assert(db.run("UPDATE thread_sessions SET connect='c1@hub' WHERE thread=1 AND session='chat'", []).is_ok(), "bind connect")
+    debug_assert(db.run("UPDATE sessions SET workspace=?1 WHERE key='chat'", [base_codec::json_str(owner.data + "/sessions/chat")]).is_ok(), "set workspace")
+    let turn_id = match db.first("SELECT id FROM turns WHERE session_key='chat' ORDER BY started_at DESC, rowid DESC LIMIT 1", []) {
+      Ok(Some(r)) => text_column(r, "id")
+      _ => panic("missing cap-paused turn")
+    }
+    debug_assert(remote_connect_learn(owner.data, "c1@hub", station_mesh::HUB_PEER, desc, wire_id="c1").is_ok(), "learn alias")
+    // Occupy cc2 so no alternative account is available.
+    owner.active.set("busy2", nac_fake_running("cc2", "busy2", 1L))
+    debug_assert(db.exec(
+      "CREATE TRIGGER r10_block_done BEFORE UPDATE ON hub_inbox_actions WHEN NEW.status = 'done' BEGIN SELECT RAISE(ABORT, 'blocked done update'); END;",
+    ).is_ok(), "install done trigger")
+
+    let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+    let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+    let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+    let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+    let engine = r2_test_engine(owner.data, admin)
+    let jobs = station_jobs::JobManager::new(owner.data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+    let plane = host_mesh::PlaneInbox::new()
+    let remoting = open_remoting(w, engine, owner.data, owner.data, 0, db, jobs, owner.notices, Some(plane), box, admin, None)
+
+    let msg_id = "r10-reassign-trig"
+    let body = base_codec::json_obj([
+      ("method", base_codec::json_str("connect.event")),
+      ("connect", base_codec::json_str("c1@hub")),
+      ("described", desc),
+      ("event", base_codec::json_obj([
+        ("type", base_codec::json_str("capAction")),
+        ("channel", base_codec::json_str("C")),
+        ("threadTs", base_codec::json_str("100.1")),
+        ("ts", base_codec::json_str("100.2")),
+        ("action", base_codec::json_str("reassign")),
+        ("session", base_codec::json_str("chat")),
+        ("turn", base_codec::json_str(turn_id)),
+      ])),
+    ])
+    let hk = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 510L, msg_id }
+    let req = host_mesh::PeerRequest::{
+      ..host_mesh::PeerRequest::local(ws, station_mesh::HUB_PEER, base_codec::json_stringify(body), plane),
+      hub_inbox_scope: Some(hk),
+      hub_inbox_required: true,
+    }
+    while plane.input.try_recv() is Ok(Some(_)) {}
+    scope(w, fn(s : Scope) -> Unit {
+      bpr_launcher(s, launches, told)
+      remoting.connect_event(w, s, engine, owner, req, body)
+      launches.close()
+    })
+    debug_assert(cei_count(db, unavail_sql) == 0, "blocked done update must roll back unavailable notice")
+    match station_store::hub_inbox_get_action(db, hk) {
+      Ok(Some(a)) => debug_assert(a.status == "pending", "blocked done update keeps action pending, got " + a.status)
+      _ => panic("missing pending action after trigger rollback")
+    }
+
+    // Drop trigger and replay: unavailable notice and action='done' commit atomically together.
+    debug_assert(db.exec("DROP TRIGGER r10_block_done;").is_ok(), "drop done trigger")
+    let launches2 : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told2 : Channel[String] = Channel::new(8)
+    let owner2 = TurnOwner::{ ..owner, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches2), suppress_host_daemons: false }) }
+    scope(w, fn(s : Scope) -> Unit {
+      bpr_launcher(s, launches2, told2)
+      replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner2)
+      launches2.close()
+    })
+    debug_assert(cei_count(db, unavail_sql) == 1, "unavailable notice committed after trigger dropped")
+    match station_store::hub_inbox_get_action(db, hk) {
+      Ok(Some(a)) => debug_assert(a.status == "done", "action committed done atomically with unavailable notice, got " + a.status)
+      _ => panic("missing done action after replay")
+    }
+    engine.close()
+    cap_close(store, owner)
+  }
+
+  // Sub-case (b): older reassign A's unavailable notice must NOT falsely mark newer reassign B done on the same offer.
+  {
+    let (store, base_owner) = cap_example()
+    let db = store.db
+    debug_assert(station_store::hub_inbox_ensure(db).is_ok(), "ensure hub inbox tables")
+    debug_assert(station_sys::mkdir_p(base_owner.data + "/sessions/chat"), "mkdir ws")
+    debug_assert(station_sys::mkdir_p(base_owner.data + "/cc"), "mkdir cc home")
+    debug_assert(station_sys::mkdir_p(base_owner.data + "/cc2"), "mkdir cc2 home")
+    debug_assert(station_sys::mkdir_p(base_owner.data + "/mesh") && station_sys::write_file_atomic(base_owner.data + "/mesh/cloud.json", "{\"station\":\"st-cei-r10-p1\",\"workspace\":\"W1\"}".to_bytes(), 384), "cloud.json")
+    let launches1 : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told1 : Channel[String] = Channel::new(8)
+    let owner = TurnOwner::{ ..base_owner, port: 39999, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches1), suppress_host_daemons: false }) }
+    debug_assert(nac_run_deliver(db, owner, 100L).length() == 0, "seed cap-paused turn")
+    debug_assert(db.run("UPDATE threads SET surface='slack:T1' WHERE id=1", []).is_ok(), "set slack surface")
+    debug_assert(db.run("UPDATE thread_sessions SET connect='c1@hub' WHERE thread=1 AND session='chat'", []).is_ok(), "bind connect")
+    debug_assert(db.run("UPDATE sessions SET workspace=?1 WHERE key='chat'", [base_codec::json_str(owner.data + "/sessions/chat")]).is_ok(), "set workspace")
+    let turn_id = match db.first("SELECT id FROM turns WHERE session_key='chat' ORDER BY started_at DESC, rowid DESC LIMIT 1", []) {
+      Ok(Some(r)) => text_column(r, "id")
+      _ => panic("missing cap-paused turn")
+    }
+    debug_assert(remote_connect_learn(owner.data, "c1@hub", station_mesh::HUB_PEER, desc, wire_id="c1").is_ok(), "learn alias")
+    // Step 1: no alternative account available -> intent A posts unavailable notice and marks A done in same tx.
+    owner.active.set("busy2", nac_fake_running("cc2", "busy2", 1L))
+
+    let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+    let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+    let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+    let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+    let engine = r2_test_engine(owner.data, admin)
+    let jobs = station_jobs::JobManager::new(owner.data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+    let plane = host_mesh::PlaneInbox::new()
+    let remoting = open_remoting(w, engine, owner.data, owner.data, 0, db, jobs, owner.notices, Some(plane), box, admin, None)
+
+    let body = base_codec::json_obj([
+      ("method", base_codec::json_str("connect.event")),
+      ("connect", base_codec::json_str("c1@hub")),
+      ("described", desc),
+      ("event", base_codec::json_obj([
+        ("type", base_codec::json_str("capAction")),
+        ("channel", base_codec::json_str("C")),
+        ("threadTs", base_codec::json_str("100.1")),
+        ("ts", base_codec::json_str("100.2")),
+        ("action", base_codec::json_str("reassign")),
+        ("session", base_codec::json_str("chat")),
+        ("turn", base_codec::json_str(turn_id)),
+      ])),
+    ])
+    let hk_a = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 520L, msg_id: "r10-reassign-a" }
+    let req_a = host_mesh::PeerRequest::{
+      ..host_mesh::PeerRequest::local(ws, station_mesh::HUB_PEER, base_codec::json_stringify(body), plane),
+      hub_inbox_scope: Some(hk_a),
+      hub_inbox_required: true,
+    }
+    let hk_b = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 521L, msg_id: "r10-reassign-b" }
+    let req_b = host_mesh::PeerRequest::{
+      ..host_mesh::PeerRequest::local(ws, station_mesh::HUB_PEER, base_codec::json_stringify(body), plane),
+      hub_inbox_scope: Some(hk_b),
+      hub_inbox_required: true,
+    }
+    while plane.input.try_recv() is Ok(Some(_)) {}
+    scope(w, fn(s : Scope) -> Unit {
+      bpr_launcher(s, launches1, told1)
+      remoting.connect_event(w, s, engine, owner, req_a, body)
+      // Step 2: block with tiers.holds and send intent B on the exact same offer.
+      let _ = owner.tiers.hold("chat", owner.mono_ms())
+      remoting.connect_event(w, s, engine, owner, req_b, body)
+      launches1.close()
+    })
+    debug_assert(cei_count(db, unavail_sql) == 1, "intent A posted exactly 1 unavailable notice")
+    match station_store::hub_inbox_get_action(db, hk_a) {
+      Ok(Some(a)) => debug_assert(a.status == "done", "intent A marked done atomically, got " + a.status)
+      _ => panic("missing intent A")
+    }
+    match station_store::hub_inbox_get_action(db, hk_b) {
+      Ok(Some(b)) => debug_assert(b.status == "pending", "intent B must stay pending while held, got " + b.status)
+      _ => panic("missing intent B")
+    }
+    debug_assert(text_column(cap_row(db), "profile") == "cc", "profile still cc before restart replay")
+    match told1.try_recv() {
+      Ok(Some(msg)) => panic("no launches expected before restart replay, got " + msg)
+      _ => ()
+    }
+
+    // Step 3: simulate restart (fresh TurnOwner with empty cap_queue => info_opt == None) and free cc2.
+    let launches2 : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told2 : Channel[String] = Channel::new(8)
+    let restarted_base = wt_test_owner(owner.data)
+    let restarted = TurnOwner::{ ..restarted_base, port: 39999, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches2), suppress_host_daemons: false }) }
+    restarted.active.set("busy", nac_fake_running("cc", "busy", 1L))
+    scope(w, fn(s : Scope) -> Unit {
+      bpr_launcher(s, launches2, told2)
+      replay_pending_hub_inbox_actions(w, s, engine, db, jobs, restarted)
+      // Second replay must be a no-op.
+      replay_pending_hub_inbox_actions(w, s, engine, db, jobs, restarted)
+      launches2.close()
+    })
+    match station_store::hub_inbox_get_action(db, hk_a) {
+      Ok(Some(a)) => debug_assert(a.status == "done", "intent A stays done after replay")
+      _ => panic("missing intent A after replay")
+    }
+    debug_assert(cei_count(db, unavail_sql) == 1, "intent A never re-ran (still 1 unavailable notice)")
+    debug_assert(text_column(cap_row(db), "profile") == "cc2", "intent B must NOT be falsely marked done by A's unavailable notice; expected profile='cc2', got " + text_column(cap_row(db), "profile"))
+    match station_store::hub_inbox_get_action(db, hk_b) {
+      Ok(Some(b)) => debug_assert(b.status == "done", "intent B marked done after switching to cc2, got " + b.status)
+      _ => panic("missing intent B after replay")
+    }
+    let mut launch_count = 0
+    while true {
+      match told2.try_recv() {
+        Ok(Some(_)) => launch_count += 1
+        _ => break
+      }
+    }
+    debug_assert(launch_count == 1, "intent B launched strictly 1 runner across replay + duplicate replay, got " + launch_count.to_string())
+
+    engine.close()
+    cap_close(store, owner)
+  }
+}
+
+test "connect.event hub inbox R11 P1: switch tx db error keeps action pending across restart; silent retry coalesces explicit reassign" (w : World) {
+  station_sys::set_world(w)
+  let hub_id = "ws://hub-cei-r11-p1.example/v1/hub/ws"
+  let st = "st-cei-r11-p1"
+  let ws = "W1"
+  let desc = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("team", base_codec::json_str("T1")),
+    ("workspace", base_codec::json_str(ws)),
+  ])
+  let unavail_sql = "SELECT COUNT(*) AS n FROM entries WHERE author_kind='station' AND notice LIKE '%accountCapChoiceUnavailable%'"
+
+  // Sub-case (a): trigger blocking only sessions.profile UPDATE must NOT fall into cap_choice_unavailable or mark action done.
+  {
+    let (store, base_owner) = cap_example()
+    let db = store.db
+    debug_assert(station_store::hub_inbox_ensure(db).is_ok(), "ensure hub inbox tables")
+    debug_assert(station_sys::mkdir_p(base_owner.data + "/sessions/chat"), "mkdir ws")
+    debug_assert(station_sys::mkdir_p(base_owner.data + "/cc"), "mkdir cc home")
+    debug_assert(station_sys::mkdir_p(base_owner.data + "/cc2"), "mkdir cc2 home")
+    debug_assert(station_sys::mkdir_p(base_owner.data + "/mesh") && station_sys::write_file_atomic(base_owner.data + "/mesh/cloud.json", "{\"station\":\"st-cei-r11-p1\",\"workspace\":\"W1\"}".to_bytes(), 384), "cloud.json")
+    let launches1 : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told1 : Channel[String] = Channel::new(8)
+    let owner = TurnOwner::{ ..base_owner, port: 39999, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches1), suppress_host_daemons: false }) }
+    debug_assert(nac_run_deliver(db, owner, 100L).length() == 0, "seed cap-paused turn")
+    debug_assert(db.run("UPDATE threads SET surface='slack:T1' WHERE id=1", []).is_ok(), "set slack surface")
+    debug_assert(db.run("UPDATE thread_sessions SET connect='c1@hub' WHERE thread=1 AND session='chat'", []).is_ok(), "bind connect")
+    debug_assert(db.run("UPDATE sessions SET workspace=?1 WHERE key='chat'", [base_codec::json_str(owner.data + "/sessions/chat")]).is_ok(), "set workspace")
+    let turn_id = match db.first("SELECT id FROM turns WHERE session_key='chat' ORDER BY started_at DESC, rowid DESC LIMIT 1", []) {
+      Ok(Some(r)) => text_column(r, "id")
+      _ => panic("missing cap-paused turn")
+    }
+    debug_assert(remote_connect_learn(owner.data, "c1@hub", station_mesh::HUB_PEER, desc, wire_id="c1").is_ok(), "learn alias")
+    // Allow entries & hub_inbox_actions writes; block only sessions.profile UPDATE.
+    debug_assert(db.exec(
+      "CREATE TRIGGER r11_block_profile_switch BEFORE UPDATE OF profile ON sessions BEGIN SELECT RAISE(ABORT, 'blocked profile switch'); END;",
+    ).is_ok(), "install profile switch trigger")
+
+    let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+    let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+    let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+    let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+    let engine = r2_test_engine(owner.data, admin)
+    let jobs = station_jobs::JobManager::new(owner.data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+    let plane = host_mesh::PlaneInbox::new()
+    let remoting = open_remoting(w, engine, owner.data, owner.data, 0, db, jobs, owner.notices, Some(plane), box, admin, None)
+
+    let body = base_codec::json_obj([
+      ("method", base_codec::json_str("connect.event")),
+      ("connect", base_codec::json_str("c1@hub")),
+      ("described", desc),
+      ("event", base_codec::json_obj([
+        ("type", base_codec::json_str("capAction")),
+        ("channel", base_codec::json_str("C")),
+        ("threadTs", base_codec::json_str("100.1")),
+        ("ts", base_codec::json_str("100.2")),
+        ("action", base_codec::json_str("reassign")),
+        ("session", base_codec::json_str("chat")),
+        ("turn", base_codec::json_str(turn_id)),
+      ])),
+    ])
+    let hk_r11 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 610L, msg_id: "r11-switch-db-err" }
+    let req = host_mesh::PeerRequest::{
+      ..host_mesh::PeerRequest::local(ws, station_mesh::HUB_PEER, base_codec::json_stringify(body), plane),
+      hub_inbox_scope: Some(hk_r11),
+      hub_inbox_required: true,
+    }
+    while plane.input.try_recv() is Ok(Some(_)) {}
+    scope(w, fn(s : Scope) -> Unit {
+      bpr_launcher(s, launches1, told1)
+      remoting.connect_event(w, s, engine, owner, req, body)
+      launches1.close()
+    })
+    debug_assert(cei_count(db, unavail_sql) == 0, "switch db error must NOT post unavailable notice")
+    match station_store::hub_inbox_get_action(db, hk_r11) {
+      Ok(Some(a)) => debug_assert(a.status == "pending", "switch db error must keep hk_r11 pending, got " + a.status)
+      _ => panic("missing hk_r11 after switch db error")
+    }
+    debug_assert(text_column(cap_row(db), "profile") == "cc", "profile still cc after switch db error")
+    match told1.try_recv() {
+      Ok(Some(msg)) => panic("no launches expected while switch trigger active, got " + msg)
+      _ => ()
+    }
+
+    // Drop trigger, construct fresh TurnOwner (simulate restart), and replay twice.
+    debug_assert(db.exec("DROP TRIGGER r11_block_profile_switch;").is_ok(), "drop profile switch trigger")
+    let launches2 : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told2 : Channel[String] = Channel::new(8)
+    let restarted_base = wt_test_owner(owner.data)
+    let restarted = TurnOwner::{ ..restarted_base, port: 39999, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches2), suppress_host_daemons: false }) }
+    restarted.active.set("busy", nac_fake_running("cc", "busy", 1L))
+    scope(w, fn(s : Scope) -> Unit {
+      bpr_launcher(s, launches2, told2)
+      replay_pending_hub_inbox_actions(w, s, engine, db, jobs, restarted)
+      replay_pending_hub_inbox_actions(w, s, engine, db, jobs, restarted)
+      launches2.close()
+    })
+    debug_assert(text_column(cap_row(db), "profile") == "cc2", "profile switched to cc2 after trigger dropped + restart replay, got " + text_column(cap_row(db), "profile"))
+    match station_store::hub_inbox_get_action(db, hk_r11) {
+      Ok(Some(a)) => debug_assert(a.status == "done", "hk_r11 marked done after switch landed, got " + a.status)
+      _ => panic("missing hk_r11 after replay")
+    }
+    debug_assert(cei_count(db, unavail_sql) == 0, "still 0 unavailable notices after switch landed")
+    let mut launch_count = 0
+    while true {
+      match told2.try_recv() {
+        Ok(Some(_)) => launch_count += 1
+        _ => break
+      }
+    }
+    debug_assert(launch_count == 1, "strictly 1 runner launch across double replay, got " + launch_count.to_string())
+
+    engine.close()
+    cap_close(store, owner)
+  }
+
+  // Sub-case (b): in-flight silent retry (silent_unavailable=true) coalesces explicit hub reassign and upgrades to non-silent.
+  {
+    let (store, base_owner) = cap_example()
+    let db = store.db
+    debug_assert(station_store::hub_inbox_ensure(db).is_ok(), "ensure hub inbox tables")
+    debug_assert(station_sys::mkdir_p(base_owner.data + "/sessions/chat"), "mkdir ws")
+    debug_assert(station_sys::mkdir_p(base_owner.data + "/cc"), "mkdir cc home")
+    debug_assert(station_sys::mkdir_p(base_owner.data + "/cc2"), "mkdir cc2 home")
+    debug_assert(station_sys::mkdir_p(base_owner.data + "/mesh") && station_sys::write_file_atomic(base_owner.data + "/mesh/cloud.json", "{\"station\":\"st-cei-r11-p1\",\"workspace\":\"W1\"}".to_bytes(), 384), "cloud.json")
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[String] = Channel::new(8)
+    let owner = TurnOwner::{ ..base_owner, port: 39999, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches), suppress_host_daemons: false }) }
+    debug_assert(nac_run_deliver(db, owner, 100L).length() == 0, "seed cap-paused turn")
+    debug_assert(db.run("UPDATE threads SET surface='slack:T1' WHERE id=1", []).is_ok(), "set slack surface")
+    debug_assert(db.run("UPDATE thread_sessions SET connect='c1@hub' WHERE thread=1 AND session='chat'", []).is_ok(), "bind connect")
+    debug_assert(db.run("UPDATE sessions SET workspace=?1 WHERE key='chat'", [base_codec::json_str(owner.data + "/sessions/chat")]).is_ok(), "set workspace")
+    let turn_id = match db.first("SELECT id FROM turns WHERE session_key='chat' ORDER BY started_at DESC, rowid DESC LIMIT 1", []) {
+      Ok(Some(r)) => text_column(r, "id")
+      _ => panic("missing cap-paused turn")
+    }
+    debug_assert(remote_connect_learn(owner.data, "c1@hub", station_mesh::HUB_PEER, desc, wire_id="c1").is_ok(), "learn alias")
+    // Occupy cc2 so coalesced explicit reassign hits cap_choice_unavailable.
+    owner.active.set("busy2", nac_fake_running("cc2", "busy2", 1L))
+    match owner.failover.cap_queue.get("chat") {
+      Some(info) => {
+        info.choice = Some(CapChoice::{
+          thread: 1L,
+          seq: 2L,
+          target: "",
+          account: "",
+          failed: Map::new(),
+          silent_unavailable: true,
+          hub_actions: [],
+        })
+      }
+      None => panic("missing CapPausedInfo in cap_queue")
+    }
+
+    let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+    let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+    let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+    let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+    let engine = r2_test_engine(owner.data, admin)
+    let jobs = station_jobs::JobManager::new(owner.data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+    let plane = host_mesh::PlaneInbox::new()
+    let remoting = open_remoting(w, engine, owner.data, owner.data, 0, db, jobs, owner.notices, Some(plane), box, admin, None)
+
+    let body = base_codec::json_obj([
+      ("method", base_codec::json_str("connect.event")),
+      ("connect", base_codec::json_str("c1@hub")),
+      ("described", desc),
+      ("event", base_codec::json_obj([
+        ("type", base_codec::json_str("capAction")),
+        ("channel", base_codec::json_str("C")),
+        ("threadTs", base_codec::json_str("100.1")),
+        ("ts", base_codec::json_str("100.2")),
+        ("action", base_codec::json_str("reassign")),
+        ("session", base_codec::json_str("chat")),
+        ("turn", base_codec::json_str(turn_id)),
+      ])),
+    ])
+    let hk_coalesce = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 620L, msg_id: "r11-silent-coalesce" }
+    let req = host_mesh::PeerRequest::{
+      ..host_mesh::PeerRequest::local(ws, station_mesh::HUB_PEER, base_codec::json_stringify(body), plane),
+      hub_inbox_scope: Some(hk_coalesce),
+      hub_inbox_required: true,
+    }
+    while plane.input.try_recv() is Ok(Some(_)) {}
+    scope(w, fn(s : Scope) -> Unit {
+      bpr_launcher(s, launches, told)
+      remoting.connect_event(w, s, engine, owner, req, body)
+      launches.close()
+    })
+    debug_assert(cei_count(db, unavail_sql) == 1, "coalesced explicit reassign must upgrade silent retry and post 1 unavailable notice")
+    match station_store::hub_inbox_get_action(db, hk_coalesce) {
+      Ok(Some(a)) => debug_assert(a.status == "done", "hk_coalesce marked done atomically with unavailable notice, got " + a.status)
+      _ => panic("missing hk_coalesce after coalesced unavailable")
+    }
+
+    engine.close()
+    cap_close(store, owner)
+  }
+}
+
+test "connect.event hub inbox: startup replay never creates hub tables on fresh db and fails closed on schema check error" (w : World) {
+  station_sys::set_world(w)
+  let dir = cei_dir("ci-lazy-schema")
+  let store = match station_store::Store::open(dir + "/stillfail.db") {
+    Ok(v) => v
+    Err(e) => panic("open fresh db: " + e.message)
+  }
+  let db = store.db
+  let owner = wt_test_owner(dir)
+  let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+  let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(owner.data, admin)
+  let jobs = station_jobs::JobManager::new(owner.data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+
+  // (a) Fresh DB without hub_inbox_ensure: dirty flag is cleared and zero Hub tables are created.
+  hub_actions_mark_dirty(owner.data, clock_now_ms(w) + 500L)
+  let (merged, auto_ok, crash_ok, intent_ok) = prepare_adopt_stop_intents(db, Map::new(), true, true, fn(msg : String) -> Unit { panic("unexpected prepare_adopt_stop_intents error: " + msg) })
+  debug_assert(merged.length() == 0 && auto_ok && crash_ok && intent_ok, "prepare_adopt_stop_intents succeeds cleanly on fresh db")
+  scope(w, fn(s : Scope) -> Unit {
+    replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
+  })
+  let hub_tables = [
+    "hub_inbox_receipts",
+    "hub_inbox_pending",
+    "hub_inbox_cursor",
+    "hub_relay_dedup",
+    "hub_inbox_actions",
+    "hub_handover_peers",
+  ]
+  for tbl in hub_tables {
+    debug_assert(
+      cei_count(db, "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='" + tbl + "'") == 0,
+      "startup replay must not create table " + tbl,
+    )
+  }
+  debug_assert(hub_actions_next_retry_ms(owner.data).is_none(), "dirty flag cleared when hub_inbox_actions table does not exist")
+
+  // (b) Closed DB handle makes db.has_schema fail -> replay fails closed and arms retry.
+  store.close()
+  scope(w, fn(s : Scope) -> Unit {
+    replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
+  })
+  debug_assert(hub_actions_next_retry_ms(owner.data).is_some(), "schema check error must arm dirty retry")
+  hub_actions_clear_dirty(owner.data)
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

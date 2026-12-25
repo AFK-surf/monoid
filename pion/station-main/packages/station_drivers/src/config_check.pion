@@ -239,7 +239,7 @@ fn cfg_opt_nonneg_int(obj : base_codec::Json, key : String, profile_id : String)
 }
 
 fn cfg_runtimes() -> Array[String] {
-  ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp", "mar"]
+  ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "vibe", "acp", "mar"]
 }
 
 fn cfg_access_kinds() -> Array[String] {
@@ -258,7 +258,7 @@ fn cfg_runtime_access_allowed(rt : RuntimeKind, kind : String) -> Bool {
     RuntimeKind::Claude => kind == "subscription" || kind == "opencode-go" || kind == "anthropic-api" || kind == "env" || kind == "api-provider"
     RuntimeKind::Codex => kind == "subscription" || kind == "opencode-go" || kind == "env" || kind == "api-provider"
     RuntimeKind::Dsh | RuntimeKind::Pi => kind == "opencode-go" || kind == "anthropic-api" || kind == "env" || kind == "api-provider"
-    RuntimeKind::Grok | RuntimeKind::Agy => kind == "subscription" || kind == "env" || kind == "api-provider"
+    RuntimeKind::Grok | RuntimeKind::Agy | RuntimeKind::Vibe => kind == "subscription" || kind == "env" || kind == "api-provider"
     RuntimeKind::Hermes | RuntimeKind::Fx | RuntimeKind::Acp => kind == "env"
     RuntimeKind::Cursor | RuntimeKind::Devin | RuntimeKind::Copilot | RuntimeKind::Kiro => kind == "subscription" || kind == "env"
   }
@@ -287,6 +287,7 @@ fn cfg_allowed_efforts(rt : String) -> Array[String] {
     "claude" | "devin" | "pi" | "copilot" => ["low", "medium", "high", "xhigh", "max"]
     "dsh" => ["low", "medium", "high", "max"]
     "grok" => ["low", "medium", "high", "xhigh"]
+    "mar" => ["low", "medium", "high"]
     "agy" => ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
     _ => []
   }
@@ -349,6 +350,12 @@ fn check_backup_cfg(value : base_codec::Json) -> Result[Unit, String] {
         match t {
           Obj(_) => ()
           _ => return Err(p + " must be an object")
+        }
+        // Another kind of target (a Cloud Broker's, or a newer build's) is checked where it is used and left as it is.
+        match base_codec::json_get(t, "kind") {
+          None | Some(Null) => ()
+          Some(Str(s)) if station_common::trim_ascii(s) == "" || station_common::trim_ascii(s) == "s3" => ()
+          _ => continue
         }
         let id = match base_codec::json_get(t, "id") {
           Some(Str(s)) if cfg_is_s3_id(s) => s
@@ -490,38 +497,6 @@ fn check_drive_cfg(value : base_codec::Json) -> Result[Unit, String] {
   Ok(())
 }
 
-fn check_automatic_decisions(value : base_codec::Json) -> Result[Unit, String] {
-  let fields = match value {
-    Obj(fs) => fs
-    _ => return Err("invalid type: " + cfg_describe(value) + ", expected struct AutomaticDecisions")
-  }
-  for kv in fields {
-    if kv.0 != "completion" {
-      return Err("unknown field `" + kv.0 + "`, expected `completion`")
-    }
-  }
-  match base_codec::json_get(value, "completion") {
-    None => Ok(())
-    Some(rule) => {
-      let rfields = match rule {
-        Obj(fs) => fs
-        _ => return Err("invalid type: " + cfg_describe(rule) + ", expected struct DecisionRule")
-      }
-      for kv in rfields {
-        if kv.0 != "enabled" && kv.0 != "model" {
-          return Err("unknown field `" + kv.0 + "`, expected `enabled` or `model`")
-        }
-      }
-      match base_codec::json_get(rule, "enabled") {
-        None | Some(Bool(_)) => ()
-        Some(v) => return Err("invalid type: " + cfg_describe(v) + ", expected a boolean")
-      }
-      let _ = cfg_opt_str(rule, "model")?
-      Ok(())
-    }
-  }
-}
-
 /// Validates a parsed `config.json` document (`station/src/accounts/check.ts` `checkConfig`).
 /// Unknown top-level keys (e.g. `admin`, `future`, `maxConcurrentTurns`, `readers`) pass through.
 pub fn check_config(raw : base_codec::Json, services : Array[String] = ["colab"]) -> Result[Unit, String] {
@@ -630,7 +605,7 @@ pub fn check_config(raw : base_codec::Json, services : Array[String] = ["colab"]
         _ => return Err("invalid type: " + cfg_describe(acc) + ", expected struct RawProfileAccess")
       }
     }
-    for f in ["machine", "backgroundOnMessage", "claudeArtifacts", "fast", "enabled", "newAccountProtection", "directQuota", "agyFastReset"] {
+    for f in ["machine", "backgroundOnMessage", "claudeArtifacts", "fast", "enabled", "newAccountProtection", "directQuota"] {
       let _ = cfg_opt_bool(p, f)?
     }
     let _ = cfg_opt_str(p, "name")?
@@ -743,7 +718,7 @@ pub fn check_config(raw : base_codec::Json, services : Array[String] = ["colab"]
       }
       None => ()
     }
-    let kimi_login = kind == "api-provider" && provider_opt == Some("kimi-code") && is_login
+    let kimi_login = kind == "api-provider" && is_kimi_code(provider_opt) && is_login
     if cfg_needs_key(kind, provider_opt) && key == "" && !kimi_login {
       return Err("profile " + id + ": access " + kind + " needs a key")
     }
@@ -832,10 +807,6 @@ pub fn check_config(raw : base_codec::Json, services : Array[String] = ["colab"]
     seen_connects.set(id, true)
   }
 
-  match base_codec::json_get(raw, "automaticDecisions") {
-    None | Some(Null) => ()
-    Some(v) => check_automatic_decisions(v)?
-  }
   Ok(())
 }
 

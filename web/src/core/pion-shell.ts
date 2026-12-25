@@ -36,6 +36,10 @@ export type Database = {
   all(sql: string, params: Value[]): Value[][];
   runWithin(budget: Budget, sql: string, params: Value[]): Within<number>;
   allWithin(budget: Budget, sql: string, params: Value[]): Within<Value[][]>;
+  /// `sql.all.bin`'s frame of `all`'s rows (wasm-sql.ts `BinFrame`), where the database can make one (`binRows`).
+  allBin?(sql: string, params: Value[]): Uint8Array;
+  allBinWithin?(budget: Budget, sql: string, params: Value[]): Within<Uint8Array>;
+  readonly binRows?: boolean;
   inTransaction(): boolean;
   close(): void;
 };
@@ -93,7 +97,7 @@ async function verifiedFrame(id: bigint, value: Uint8Array, sha256: string, subt
 
 export type PionShellOptions = {
   loadIroh?: LoadIroh;
-  deleteDatabase?: (mem: PionMemory, dir: string, name: string) => void;
+  deleteDatabase?: (mem: PionMemory, dir: string, name: string) => Result<void>;
   crypto?: ShellCrypto;
   zstd?: ShellZstd;
 };
@@ -179,8 +183,18 @@ export function pionShell(
         }
       }
       if (op === "sql.delete") {
-        deleteDatabase!(mem, dir, name);
-        return { value: null };
+        const result = deleteDatabase!(mem, dir, name);
+        if (!(result instanceof Promise)) return { value: null };
+        if (!mem.suspending) throw new Error("Asynchronous database deletes require JSPI");
+        const ticket = generation;
+        opening = true;
+        return result.then(() => {
+          if (ticket === generation) opening = false;
+          return { value: null };
+        }, error => {
+          if (ticket === generation) opening = false;
+          throw error;
+        });
       }
       function keep(db: Database) {
         dbs.set(++next, { name, db });
@@ -206,10 +220,14 @@ export function pionShell(
         throw error;
       });
     }
-    if (op === "sql.all.bin") throw new Error("no operation sql.all.bin");
     const id = args.id;
     if (typeof id !== "number" || !dbs.has(id)) throw new Error("Invalid database handle");
     const { db, name } = dbs.get(id)!;
+    if (op === "sql.all.bin") {
+      // (a database that cannot frame rows says so as an old host does: the core reads JSON rows from then on)
+      if (!db.allBin || !db.allBinWithin || db.binRows === false) throw new Error("no operation sql.all.bin");
+      if (args.named === true) return { refused: "named" };
+    }
     if (op === "sql.close") {
       dbs.delete(id);
       try { db.close() } catch (error) {
@@ -251,6 +269,11 @@ export function pionShell(
         const result = budget ? db.allWithin(budget, sql, params) : { done: db.all(sql, params) };
         if (!("done" in result)) return result;
         return { value: result.done.map(row => row.map(v => v instanceof Uint8Array ? [...v] : v)) };
+      }
+      case "sql.all.bin": {
+        // (the frame alone, its first byte 0, where a JSON answer's is '{': shell_native.pion `native_asks_bin`)
+        const result = budget ? db.allBinWithin!(budget, sql, params) : { done: db.allBin!(sql, params) };
+        return "done" in result ? result.done : result;
       }
       default: throw new Error("no operation " + op);
     }
@@ -369,7 +392,7 @@ export function pionShell(
       const ticket = generation;
       // Do not retain a view into Wasm across reserve(). A stopped shell no longer owns out.
       const answer = (reply: unknown) => ticket === generation
-        ? mem.answer(encoder.encode(JSON.stringify(reply)), out) : 0n;
+        ? mem.answer(reply instanceof Uint8Array ? reply : encoder.encode(JSON.stringify(reply)), out) : 0n;
       const failed = (error: unknown) => answer({ error: message(error) });
       let reply;
       try {

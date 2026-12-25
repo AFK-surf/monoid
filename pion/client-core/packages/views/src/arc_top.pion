@@ -1,0 +1,404 @@
+// The top of a workspace's Arc sidebar (`groupBy: "arc"`), 1:1 with
+// `client/core-ts/src/views/arc-top.ts`: its unclassified pins and its folders in one order put by hand, kept in the
+// account's own database (its `choice:arcTopOrder` pref, as the folders' order is) as `["pin:<station>/<id>",
+// "project:<name>", ...]`. A chat pinned goes first (`chat.pin`), one unpinned leaves it; `project.reorder` with `top`
+// moves one among the others; a folder renamed, merged or let go of takes its place along. What the list shows
+// (`arc_groups`): the pinned no order names first (pinned elsewhere meanwhile), newest pinned first; then those it
+// names, as it names them; then the folders it does not name, by name; then what is not sorted yet.
+
+import "base_codec"
+
+/// At most this many places, in at most this many UTF-8 bytes written out.
+pub let ARC_TOP_MOST : Int = 400
+pub let ARC_TOP_BYTES_MAX : Int = 65536
+
+/// The order of `raw` (the pref as kept, "" none): none where it is not a list of keys.
+pub fn arc_top_of(raw : String) -> Array[String] {
+  let out : Array[String] = []
+  match parse_json_or_null(raw) {
+    base_codec::Json::Arr(xs) => {
+      for x in xs { match x { base_codec::Json::Str(k) => out.push(k); _ => () } }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// The order of `raw` (a row's text: one there is) to write over: `Err` where it is anything but a list of keys, so
+/// nothing is written over what could not be read (`arcTopForWrite`).
+pub fn arc_top_strict(raw : String) -> Result[Array[String], String] {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
+      let out : Array[String] = []
+      for x in xs { match x { base_codec::Json::Str(k) => out.push(k); _ => return Err("arcTopOrder") } }
+      Ok(out)
+    }
+    _ => Err("arcTopOrder")
+  }
+}
+
+/// `list` as kept (`keepArcTop`): its text, "" for none; None where it is more than may be kept.
+pub fn arc_top_written(list : Array[String]) -> Option[String] {
+  if list.length() == 0 { return Some("") }
+  if list.length() > ARC_TOP_MOST { return None }
+  let out : Array[base_codec::Json] = []
+  for k in list { out.push(base_codec::json_str(k)) }
+  let text = base_codec::json_stringify(base_codec::json_arr(out))
+  if text.to_bytes().length() > ARC_TOP_BYTES_MAX { None } else { Some(text) }
+}
+
+/// The keys a chat is put under at the top (`pin:<station>/<key>`, `pinKeysOf`): its id first, then the client key and
+/// session it was asked under.
+pub fn pin_keys_of(station : String, row : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  for f in ["id", "clientKey", "session"] {
+    match base_codec::json_get(row, f) {
+      Some(base_codec::Json::Str(k)) if k.length() > 0 => {
+        let key = "pin:" + station + "/" + k
+        if !out.contains(key) { out.push(key) }
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+/// `list` with a chat pinned (`keys`, its first the one kept) first; None where it is first already; `Err("full")` where
+/// it holds as many as are kept but it (none of them let go of for it).
+pub fn arc_top_pinned(list : Array[String], keys : Array[String]) -> Result[Option[Array[String]], String] {
+  if keys.length() == 0 { return Ok(None) }
+  let mut again = false
+  for i in 1..<list.length() { if keys.contains(list[i]) { again = true } }
+  if list.length() > 0 && list[0] == keys[0] && !again { return Ok(None) }
+  let out : Array[String] = [keys[0]]
+  for k in list { if !keys.contains(k) { out.push(k) } }
+  // (as many as are kept: none let go of for it, `full`)
+  if out.length() > ARC_TOP_MOST { return Err("full") }
+  Ok(Some(out))
+}
+
+/// `list` with a chat (`keys`) taken out; None where it was not in it.
+pub fn arc_top_unpinned(list : Array[String], keys : Array[String]) -> Option[Array[String]] {
+  let out : Array[String] = []
+  for k in list { if !keys.contains(k) { out.push(k) } }
+  if out.length() == list.length() { None } else { Some(out) }
+}
+
+/// `list` with folder `from` renamed or merged into `to` (`arcTopRenamed`): put where `from` was, once; taken out where
+/// `to` is there already or "" (put in none). None where `from` is not in it.
+pub fn arc_top_renamed(list : Array[String], from : String, to : String) -> Option[Array[String]] {
+  let f = "project:" + from
+  if !list.contains(f) || from == to { return None }
+  let k = "project:" + to
+  let out : Array[String] = []
+  let drop = to.length() == 0 || list.contains(k)
+  for x in list {
+    if x != f { out.push(x) } else if !drop { out.push(k) }
+  }
+  Some(out)
+}
+
+/// `list` with folder `name` let go of (`project.delete`).
+pub fn arc_top_dropped(list : Array[String], name : String) -> Option[Array[String]] {
+  arc_top_renamed(list, name, "")
+}
+
+/// `list` with `ask` made (`project.reorder` `top`: `move` a `pin:` or `project:` key put before `before`, else after
+/// `after`, else first), and where it was (`prev`); refused as `reordered` refuses. `natural` is the top in the order
+/// the list shows it, read only where it is put beside one in no order; `live` whether a key still names something.
+pub fn arc_top_reordered(list : Array[String], ask : ReorderAsk, natural : () -> Array[String], live : (String) -> Bool) -> Result[(Array[String], base_codec::Json), String] {
+  // (taken out of where it was: its place given back)
+  let mut idx = -1
+  for i in 0..<list.length() { if idx < 0 && (list[i] == ask.moved || ask.aliases.contains(list[i])) { idx = i } }
+  let fields : Array[(String, base_codec::Json)] = [("inFrom", base_codec::json_bool(idx >= 0))]
+  if idx >= 0 {
+    if idx == 0 { fields.push(("at", base_codec::json_str("first"))) } else { fields.push(("after", base_codec::json_str(list[idx - 1]))) }
+    if idx + 1 < list.length() { fields.push(("before", base_codec::json_str(list[idx + 1]))) }
+  }
+  let one = ReorderAsk::{ ..ask, folder: "top", remove_from: "" }
+  match reordered(FolderOrders::{ pairs: [("top", list)] }, one, fn(_f : String) -> Array[String] { natural() }, live=fn(_f : String, k : String) -> Bool { live(k) }, most=ARC_TOP_MOST) {
+    Ok((made, _)) => Ok((made.get("top").unwrap_or([]), base_codec::json_obj(fields)))
+    Err(e) => Err(e)
+  }
+}
+
+/// An Arc sidebar's pinned chat as a group of its own (`kind: "pin"`, `pinGroupOf`), its counts its row's.
+pub fn pin_group_of(row : base_codec::Json) -> base_codec::Json {
+  let (running, alert, asks, unread) = row_group_flags(row, None, None)
+  let at = match base_codec::json_get(row, "lastActiveAt") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
+  base_codec::json_obj([
+    ("key", base_codec::json_str("pin:" + j_str(row, "station") + "/" + j_str(row, "id"))),
+    ("kind", base_codec::json_str("pin")),
+    ("label", base_codec::json_str("")),
+    ("chatCount", base_codec::json_int(1)),
+    ("runningCount", base_codec::json_int(if running { 1 } else { 0 })),
+    ("alertCount", base_codec::json_int(if alert { 1 } else { 0 })),
+    ("askingCount", base_codec::json_int(if asks { 1 } else { 0 })),
+    ("unreadCount", base_codec::json_int(if unread { 1 } else { 0 })),
+    ("latestActiveAt", base_codec::json_int64(at)),
+    ("items", base_codec::json_arr([row])),
+  ])
+}
+
+/// The top's groups as the list shows them (`arcGroups`): each pinned chat (`pins`, the list's rows of them in their
+/// order: newest pinned first) a group of its own, the folders' groups (`groups`, by name, the unclassified after them)
+/// put among them as `top` says, first; then the pinned it does not name (pinned elsewhere, or before an order was put
+/// by hand), then the folders it does not name, then the unclassified.
+pub fn arc_groups(pins : Array[base_codec::Json], groups : Array[base_codec::Json], top : Array[String]) -> Array[base_codec::Json] {
+  let by_key : Map[String, Int] = Map::new()
+  let made : Array[base_codec::Json] = []
+  for row in pins {
+    made.push(pin_group_of(row))
+    for k in pin_keys_of(j_str(row, "station"), row) { if by_key.get(k).is_none() { by_key.set(k, made.length() - 1) } }
+  }
+  let pin_n = made.length()
+  for g in groups {
+    if j_str(g, "kind") == "project" || j_str(g,"kind") == "folder" {
+      made.push(g)
+      by_key.set(j_str(g, "key"), made.length() - 1)
+    }
+  }
+  let placed : Array[Bool] = []
+  for _ in made { placed.push(false) }
+  let named : Array[base_codec::Json] = []
+  for k in top {
+    match by_key.get(k) {
+      Some(i) if !placed[i] => {
+        placed[i] = true
+        named.push(made[i])
+      }
+      _ => ()
+    }
+  }
+  let out : Array[base_codec::Json] = []
+  for g in named { out.push(g) }
+  for i in 0..<pin_n { if !placed[i] { out.push(made[i]) } }
+  for i in pin_n..<made.length() { if !placed[i] { out.push(made[i]) } }
+  for g in groups { if j_str(g, "kind") != "project" && j_str(g,"kind") != "folder" { out.push(g) } }
+  out
+}
+
+/// The keys of an Arc list's folder groups in the order its window reads them (`arcGroupOrder`): those `top` names, as
+/// it names them, then the others in their order (`by_name`, the folders by name and the unclassified last).
+pub fn arc_group_order(by_name : Array[String], top : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for k in top { if k.starts_with("project:") && by_name.contains(k) && !out.contains(k) { out.push(k) } }
+  for k in by_name { if !out.contains(k) { out.push(k) } }
+  out
+}
+
+/// `rows` with unclassified pins taken out (an Arc sidebar's: each a group of its own, `withoutPinned`), and `totals` with
+/// each of `pins` taken out of its group (`takeRowFromGroupTotals`: its latest activity left).
+fn arc_without_pinned(rows : Array[DayRow], totals : Map[String, GroupCounts], pins : Array[base_codec::Json]) -> Array[DayRow] {
+  for row in pins {
+    if group_key_of_row(row) != "unclassified" { continue }
+    match totals.get("unclassified") {
+      Some(g) => {
+        let (running, alert, asks, unread) = row_group_flags(row, None, None)
+        let less = fn(n : Int, by : Bool) -> Int { if by && n > 0 { n - 1 } else { n } }
+        g.chat_count = less(g.chat_count, true)
+        g.running_count = less(g.running_count, running)
+        g.alert_count = less(g.alert_count, alert)
+        g.asking_count = less(g.asking_count, asks)
+        g.unread_count = less(g.unread_count, unread)
+        g.active_count = less(g.active_count, row_is_priority(row))
+      }
+      None => ()
+    }
+  }
+  let out : Array[DayRow] = []
+  for r in rows { if !j_bool(r.row, "pinned") || group_key_of_row(r.row) != "unclassified" { out.push(r) } }
+  out
+}
+
+/// An Arc list's window read (`#chatsMade`'s `read`): each folder's past as many rows as its pinned take of it, in its
+/// window (`window`, its pinned taking their place of it); the window as it is.
+fn arc_read(pg : GroupPaging, pins : Option[Array[base_codec::Json]], window : Int) -> Int {
+  let rows = match pins { Some(p) => p; None => return window }
+  pg.extra = Map::new()
+  for row in rows {
+    let k = group_key_of_row(row)
+    if k != "unclassified" { continue }
+    pg.extra.set(k, pg.extra.get(k).unwrap_or(0) + 1)
+  }
+  window
+}
+
+/// An Arc list's groups (`arc_groups`' order) to its window of `first` rows (`arcPaged`): a pinned one a row, a folder
+/// with none shown where the window has not stopped, one that does not fit cut to what is left of it (its day breaks
+/// within it alone); all past it, and `more` past what was read, its more. A narrower window shows what a wider one
+/// begins with.
+pub fn arc_paged(groups : Array[base_codec::Json], first : Int, more : Int) -> (Array[base_codec::Json], Int) {
+  let out : Array[base_codec::Json] = []
+  let mut rem = first
+  let mut stopped = false
+  let mut past = more
+  for g in groups {
+    let items = match base_codec::json_get(g, "items") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+    if j_str(g, "kind") == "pin" {
+      if !stopped && rem > 0 {
+        out.push(g)
+        rem -= 1
+      } else {
+        stopped = true
+        past += 1
+      }
+      continue
+    }
+    if items.length() == 0 {
+      if !stopped { out.push(g) }
+      continue
+    }
+    if stopped || rem <= 0 {
+      stopped = true
+      past += items.length()
+      continue
+    }
+    if items.length() <= rem {
+      out.push(g)
+      rem -= items.length()
+      continue
+    }
+    let breaks : Array[base_codec::Json] = []
+    match base_codec::json_get(g, "dayBreaks") {
+      Some(base_codec::Json::Arr(bs)) => {
+        for b in bs {
+          match base_codec::json_get(b, "at") { Some(base_codec::Json::Num(at, _)) => if at.to_int() < rem { breaks.push(b) }; _ => () }
+        }
+      }
+      _ => ()
+    }
+    let fields : Array[(String, base_codec::Json)] = []
+    match g {
+      base_codec::Json::Obj(fs) => { for f in fs { if f.0 != "dayBreaks" && f.0 != "items" { fields.push(f) } } }
+      _ => ()
+    }
+    if breaks.length() > 0 { fields.push(("dayBreaks", base_codec::json_arr(breaks))) }
+    let cut : Array[base_codec::Json] = []
+    for i in 0..<rem { cut.push(items[i]) }
+    fields.push(("items", base_codec::json_arr(cut)))
+    out.push(base_codec::json_obj(fields))
+    past += items.length() - rem
+    rem = 0
+    stopped = true
+  }
+  (out, past)
+}
+
+/// An Arc list's rows as its groups are made of them: its top pins out of unclassified, counted there no more
+/// (`arc_without_pinned`), each folder's rows as many as it shows of its own again.
+fn arc_shown(rows : Array[DayRow], totals : Map[String, GroupCounts], paging : Option[GroupPaging], pins : Option[Array[base_codec::Json]]) -> Array[DayRow] {
+  match paging { Some(pg) => pg.extra = Map::new(); None => () }
+  match pins { Some(p) => arc_without_pinned(rows, totals, p); None => rows }
+}
+
+/// Folders `names`' group keys by name (`group_order_of`'s: by their code points).
+pub fn project_keys_by_name(names : Array[String]) -> Array[String] {
+  let keys : Array[String] = []
+  for n in names { keys.push("project:" + n) }
+  group_order_of(keys)
+}
+
+fn arc_apart_sig(apart : (Array[String], Array[String])) -> String {
+  if apart.0.length() == 0 && apart.1.length() == 0 { return "" }
+  "\u{2}" + apart.0.join("\u{3}") + "\u{2}" + apart.1.join("\u{3}")
+}
+
+/// The Arc list's pinned named past its window (`apart`: `station\u{1}thread`, `station\u{1}session` keys) read apart
+/// as those overlaid here are (`#window`): kept from its window's read, read by their keys.
+fn arc_apart_in(apart : (Array[String], Array[String]), stations : Array[String], threads : Array[String], sessions : Array[String], changed : Array[String]) -> Unit {
+  if apart.0.length() == 0 && apart.1.length() == 0 { return }
+  let here = arc_key_set(stations)
+  let seen_threads = arc_key_set(threads)
+  let seen_sessions = arc_key_set(sessions)
+  let seen_changed = arc_key_set(changed)
+  for k in apart.0 {
+    if arc_apart_here(k, here) && !seen_threads.contains(k) { threads.push(k); seen_threads.set(k, true) }
+  }
+  for k in apart.1 {
+    if !arc_apart_here(k, here) { continue }
+    if !seen_sessions.contains(k) { sessions.push(k); seen_sessions.set(k, true) }
+    if !seen_changed.contains(k) { changed.push(k); seen_changed.set(k, true) }
+  }
+}
+
+fn arc_apart_here(key : String, stations : Map[String, Bool]) -> Bool {
+  let at = key.index_of("\u{1}")
+  at >= 0 && stations.contains(key.slice(0, at))
+}
+
+fn arc_key_set(keys : Array[String]) -> Map[String, Bool] {
+  let seen : Map[String, Bool] = Map::new()
+  for k in keys { seen.set(k, true) }
+  seen
+}
+
+fn arc_apart_sets(apart : (Array[String], Array[String])) -> (Map[String, Bool], Map[String, Bool]) {
+  (arc_key_set(apart.0), arc_key_set(apart.1))
+}
+
+/// Whether a row read apart is one of the Arc list's pinned named past its window (its thread's key, else its id's or,
+/// with no thread, its session's: a row's `id` may be another than its session).
+fn arc_extra_in(threads : Map[String, Bool], sessions : Map[String, Bool], station : String, id : String, row : base_codec::Json) -> Bool {
+  if sessions.contains(station + "\u{1}" + id) { return true }
+  match j_opt_int(row, "thread") {
+    Some(t) => threads.contains(station + "\u{1}" + t.to_string())
+    None => match j_opt_str(row, "session") { Some(s) => sessions.contains(station + "\u{1}" + s); None => false }
+  }
+}
+
+/// `rows` (in the list's order) cut to a window of `limit`, and whether any was past it. The window bounds the rows read
+/// by time alone. A row read beside it (one shown in one of the personal Arc list's folders, or a pinned one its top
+/// names, `arc`) takes no place in it and is never cut. Which a row is goes by what it shows now, so a chat filed or
+/// taken out here stands where it will once its station takes that. The chat open in the Arc list (`reader`) takes none
+/// either where it is past the window: its groups put it at the end of its own (`personal_arc_made`). Where pinned
+/// chats fill the window no group follows them, so it is cut as any other.
+fn window_cut(rows : Array[ProjectedItem], limit : Int, arc : (Map[String, Bool], Map[String, Bool]), reader : Option[GroupPaging]) -> Bool {
+  if rows.length() <= limit { return false }
+  let pg = match reader { Some(p) if p.arc => Some(p); _ => None }
+  let folders = match pg { Some(p) => p.folders; None => None }
+  // (made only as a first row is past the window)
+  let mut kept : Option[Array[ProjectedItem]] = None
+  let mut placed = 0
+  let mut loose = false
+  let mut open = false
+  for i in 0..<rows.length() {
+    let item = rows[i]
+    let filed = match folders { Some(fs) => j_opt_str(live_pin_row(item.row, fs), "pinFolder").is_some(); None => false }
+    let is_open = match pg { Some(p) => p.is_open(item.row); None => false }
+    if !filed && !(item.pinned_at.is_some() && arc_extra_in(arc.0, arc.1, item.station, item.id, item.row)) {
+      if placed < limit {
+        placed += 1
+        if item.pinned_at.is_none() { loose = true }
+      } else {
+        if kept.is_none() {
+          let first : Array[ProjectedItem] = []
+          for j in 0..<i { first.push(rows[j]) }
+          kept = Some(first)
+        }
+        if !is_open || open || !loose { continue }
+      }
+    }
+    if is_open { open = true }
+    match kept { Some(ks) => ks.push(item); None => () }
+  }
+  match kept {
+    Some(ks) => { rows.clear(); for item in ks { rows.push(item) }; true }
+    None => false
+  }
+}
+
+/// Whether a row read apart is one of the Arc list's pinned named past its window (its thread's key, else its id's).
+fn arc_extra_of(apart : (Array[String], Array[String]), station : String, id : String, thread : Option[Int]) -> Bool {
+  match thread { Some(t) => if apart.0.contains(station + "\u{1}" + t.to_string()) { return true }; None => () }
+  apart.1.contains(station + "\u{1}" + id)
+}
+
+/// Whether a window read with `q`'s keys apart read those of the Arc list's `arc` alone (`arc_apart_in`'s over
+/// `stations`), as a window grown of it reads them.
+fn arc_apart_holds(arc : (Array[String], Array[String]), stations : Array[String], q : store::ChatWindowQuery) -> Bool {
+  let threads : Array[String] = []
+  let sessions : Array[String] = []
+  arc_apart_in(arc, stations, threads, sessions, [])
+  same_list_args(threads, q.apart_threads) && same_list_args(sessions, q.apart_sessions)
+}

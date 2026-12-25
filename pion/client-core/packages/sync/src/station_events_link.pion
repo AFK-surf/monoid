@@ -1,17 +1,17 @@
 // A station's link as its stream says it, 1:1 with `client/core-ts/src/station/link.ts` `Link.state` as `setLink`
-// keeps it: connecting until the stream first opens, online while it is, and as it ends or fails to open coming back
-// (`reconnecting`), down (`offline`) or answered no (`error`), with why in words (`message`); refused for a security
-// mode down with that refusal's words (`cause` `lock`); a 426 incompatibility (`old`: `"app"` or `"station"`); a wake
-// taking it out of its wait tried again (`#retrying`: one down still down, `retrying`; one answered no coming back).
-// Opening again says nothing new: the link stays as its last end left it till it opens or fails again. Not here: the
-// device's network or the cloud's word on why it is down (`#cause`), a way beside the one gone still standing
-// (`standing`).
+// keeps it: connecting until the stream first opens (its first misses too, unlike `link.ts`: `ended`), online while
+// it is, and as it ends or fails to open coming back (`reconnecting`), down (`offline`) or answered no (`error`), with
+// why in words (`message`); refused for a security mode down with that refusal's words (`cause` `lock`); a 426
+// incompatibility (`old`: `"app"` or `"station"`); a wake taking it out of its wait tried again (`#retrying`: one down
+// still down, `retrying`; one answered no coming back). Opening again says nothing new: the link stays as its last end
+// left it till it opens or fails again. Not here: the device's network or the cloud's word on why it is down
+// (`#cause`), a way beside the one gone still standing (`standing`).
 
 import "base_codec"
 import "effect"
 import "i18n"
 
-/// `link.ts` `MISSES`: tries not reached in a row after which a station reached before is taken for down.
+/// `link.ts` `MISSES`: tries not reached in a row after which a station is taken for down (reached before or not).
 let LINK_MISSES : Int = 3
 
 /// Why the link is as it is, as its words are said (`message`).
@@ -39,10 +39,12 @@ pub struct StreamLink {
   /// Whether a stream opened on this link, ever (`reached`), and the tries since that did not (`misses`).
   mut reached : Bool
   mut misses : Int
+  /// Its first stream begun and nothing said yet (`begun`): being opened.
+  pub mut opening : Bool
 }
 
 pub fn StreamLink::new() -> StreamLink {
-  StreamLink::{ said: false, state: "connecting", why: LinkWhy::Nothing, lock: false, retrying: false, last: None, old: None, reached: false, misses: 0 }
+  StreamLink::{ said: false, state: "connecting", why: LinkWhy::Nothing, lock: false, retrying: false, last: None, old: None, reached: false, misses: 0, opening: false }
 }
 
 /// Everything said let go of (a stop, a reset): the link is as a new one is.
@@ -56,16 +58,27 @@ pub fn StreamLink::forget(self : StreamLink) -> Unit {
   self.old = None
   self.reached = false
   self.misses = 0
+  self.opening = false
 }
 
 fn StreamLink::put(self : StreamLink, state : String, why : LinkWhy, lock : Bool, old : Option[String] = None) -> Unit {
   self.said = true
+  self.opening = false
   self.state = state
   self.why = why
   self.lock = lock
   self.retrying = false
   self.last = None
   self.old = old
+}
+
+/// Its first stream begun, the link never said anything yet (new, or let go of): being opened (`opening`, as
+/// `link.ts`'s link begins `connecting`), which a page takes as not down, though nothing is said of it yet. One said
+/// before stays as its last end left it.
+pub fn StreamLink::begun(self : StreamLink) -> Unit {
+  if !self.said {
+    self.opening = true
+  }
 }
 
 /// The stream opened (`setLink(online)`).
@@ -124,9 +137,12 @@ fn link_answered(e : effect::EffectError) -> Bool {
 }
 
 /// A stream ended: one that `opened` coming back, with why (`setLink(reconnecting, endMessage)`); one that did not,
-/// one more miss, refused for a security mode down for it, answered no `error`, else coming back while reached and
-/// missed fewer than `LINK_MISSES` times, down otherwise (the open's failure and `slow`).
-pub fn StreamLink::ended(self : StreamLink, opened : Bool, silent : Bool, replaced : Bool, err : Option[effect::EffectError]) -> Unit {
+/// one more miss, refused for a security mode down for it, answered no `error`, else, missed fewer than `LINK_MISSES`
+/// times, coming back where reached and still being opened where never reached (unlike `link.ts`, which took a link
+/// never reached for down at its first miss: a dial a switch of workspace or a blip of the way failed for a few
+/// milliseconds is not the station down), down otherwise (the open's failure and `slow`). A link never reached that
+/// the cloud says is offline (`cloud_offline`) is down at its first miss, as the cloud's word is not waited out.
+pub fn StreamLink::ended(self : StreamLink, opened : Bool, silent : Bool, replaced : Bool, err : Option[effect::EffectError], cloud_offline : Bool = false) -> Unit {
   if opened {
     let why = if replaced {
       LinkWhy::Replaced
@@ -145,17 +161,34 @@ pub fn StreamLink::ended(self : StreamLink, opened : Bool, silent : Bool, replac
   if silent && self.lock {
     return
   }
+  // (found down before and not reached since: a miss within the grace keeps it down, never says it up)
+  let was_down = self.state == "offline" || (self.state == "connecting" && self.last == Some("offline"))
   self.misses += 1
-  let back = self.reached && self.misses < LINK_MISSES
+  let back = !station_sleeping(err) && self.misses < LINK_MISSES && (self.reached || !cloud_offline)
+  // (missed within the grace: coming back where it was reached, still being opened where it never was)
+  let grace = if self.reached { "reconnecting" } else { "connecting" }
   match err {
     Some(e) if !silent => {
       let lock = link_lock_refusal(e)
-      let state = if lock { "offline" } else if link_answered(e) { "error" } else if back { "reconnecting" } else { "offline" }
+      let state = if lock { "offline" } else if link_answered(e) { "error" } else if back { grace } else { "offline" }
       let old = if state == "error" { link_426_old(e) } else { None }
       self.put(state, LinkWhy::Failed(e), lock, old=old)
     }
-    _ => self.put(if back { "reconnecting" } else { "offline" }, if silent { LinkWhy::Silent } else { LinkWhy::Ended }, false)
+    _ => self.put(if back { grace } else { "offline" }, if silent { LinkWhy::Silent } else { LinkWhy::Ended }, false)
   }
+  if was_down && self.said && self.state == grace {
+    self.state = "connecting"
+    self.last = Some("offline")
+  }
+}
+
+/// Its grace anew (`StationEvents::note_network_back`, which decides whether it is given one): being opened, nothing
+/// missed yet.
+fn StreamLink::network_back(self : StreamLink) -> Unit {
+  self.state = "connecting"
+  self.last = None
+  self.retrying = false
+  self.misses = 0
 }
 
 /// Held till the station lets this device in (`awaiting_admission`): down for its lock, with the refusal's words where
@@ -166,6 +199,14 @@ pub fn StreamLink::held_for_lock(self : StreamLink, err : Option[effect::EffectE
     _ => if self.lock { self.why } else { LinkWhy::Nothing }
   }
   self.put("offline", why, true)
+}
+
+/// Whether it already says that it is down for its lock with `err`'s words, no wake trying it again.
+fn StreamLink::says_refusal(self : StreamLink, err : effect::EffectError) -> Bool {
+  self.said && self.lock && !self.retrying && self.state == "offline" && (match self.why {
+    LinkWhy::Failed(e) => effect_error_text(e) == effect_error_text(err)
+    _ => false
+  })
 }
 
 /// A wake took it out of its wait (`#retrying`): one down tried again, still down (`retrying`), with what it said;
@@ -331,8 +372,29 @@ pub fn StationEvents::link_said(self : StationEvents) -> Option[StreamLink] {
   if self.link.said { Some(self.link) } else { None }
 }
 
+/// The refusal its stream waits out, said: never up, whatever the stream before it left (one opened again at once ends
+/// with its state still `Connected`), coming back where a retry is due in `wait_ms`, else held till the lock moves, as
+/// one awaiting admission is. Nothing where that refusal and state are what it says already.
+fn StationEvents::refused_for_lock(self : StationEvents, err : effect::EffectError, wait_ms : Option[Int]) -> Unit {
+  // (no stream is up for the next to take over from, or to open again quietly in the place of)
+  self.clear_handover()
+  let same = match (self.state, wait_ms) {
+    (ConnectionState::Reconnecting(was), Some(ms)) => was == ms
+    (ConnectionState::Disconnected("awaiting_admission"), None) => true
+    _ => false
+  }
+  if same && self.link.says_refusal(err) {
+    return
+  }
+  self.link.held_for_lock(Some(err))
+  self.set_state(match wait_ms {
+    Some(ms) => ConnectionState::Reconnecting(ms)
+    None => ConnectionState::Disconnected("awaiting_admission")
+  })
+}
+
 /// A stream over the Hub is established (its first event): the Hub's backoff of handing streams back to it begins anew
-/// (`HubWrappedStation::note_events_established`, `link.ts` `established`).
+/// (`Transport::note_events_established`, `link.ts` `established`).
 fn StationEvents::note_hub_established(self : StationEvents) -> Unit {
   match self.hub_established {
     Some(tell) => tell()

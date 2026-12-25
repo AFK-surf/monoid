@@ -14,17 +14,18 @@ import { SessionsProgram, sessionsBinaryAvailable, type ProgramUser } from "../a
 import type { HostedProcess, Router } from "../agents/mb-agents.ts";
 import { CommandMissing } from "../agents/runner.ts";
 import { RenewRefused, ShareNotLent } from "../accounts/console.ts";
-import { modelLimitOf, ModelUnsupportedError, runtimeKind, runtimeLabel, type AgentSession, type RuntimeEvent, type RuntimeKind } from "../agents/runtime.ts";
+import { failureOf, modelLimitOf, ModelUnsupportedError, runtimeKind, runtimeLabel, type AgentSession, type RuntimeEvent, type RuntimeKind } from "../agents/runtime.ts";
 import * as instructions from "../agents/instructions.ts";
 import { handedOf, type MessageRow, type PendingMessage, type RunChange } from "../store/rows.ts";
 import { runChangeWords } from "./run-change.ts";
 import {
-  SPENT_BEFORE, cannotStartWords, cannotStartWordsCoded, codexStillOldCoded, codexTooOld, compactFailed, compactFailedCoded, compactFailedNotice,
+  SPENT_BEFORE, afreshSettle, cannotStartWords, cannotStartWordsCoded, codexStillOldCoded, codexTooOld, compactFailed, compactFailedCoded, compactFailedNotice,
   compactFailedNoticeCoded, failureNotice, failureNoticeCoded, formatDelivery, OpenAborted, handedWithChoices, lastStationSaid, limitShownNotice,
   limitShownNoticeCoded, openAgent, personRef, postNotice, promptFor, quoted, retuneAgent, shownLimitOf, t, timed,
   type DeclaredState, type SessionDeps, type Snapshot,
 } from "./actor.ts";
 import { code, validCode } from "../ops/notice-code.ts";
+import { normalizeMcpMounts } from "../tools/mcp-mounts.ts";
 
 type Json = any;
 
@@ -51,6 +52,10 @@ type Mirror = {
   identity: { model: string | null; effort: string | null; runtime: RuntimeKind } | null;
   runtime: RuntimeKind;
   closed: boolean;
+  /// An afresh owed: its context could not be rotated as its turn ended (said only when so).
+  afreshPending?: boolean;
+  /// Whether this turn emitted ordinary assistant text without posting to the chat (said only when so).
+  unpostedText?: boolean;
 };
 
 /// What the program asks of the station that is no session's, and tells it, under a key of its own (`shell`).
@@ -561,7 +566,8 @@ function errorOf(error: unknown, runtime: RuntimeKind): Json {
   errors.set(id, error);
   // (those never given back: the oldest let go)
   if (errors.size > 256) errors.delete(errors.keys().next().value!);
-  const cap = (error as any)?.sessionCap === true
+  const isCap = (error as any)?.sessionCap === true;
+  const cap = isCap
     ? {
         sessionCap: true,
         profile: (error as any).profile,
@@ -572,6 +578,17 @@ function errorOf(error: unknown, runtime: RuntimeKind): Json {
         wait: (error as any).wait && { ...(error as any).wait, profileId: (error as any).profileId },
       }
     : {};
+  const unreached = (error as { unreached?: unknown } | null)?.unreached === true;
+  const openNetwork =
+    !(error instanceof Said) &&
+    !(error instanceof CommandMissing) &&
+    !(error instanceof OpenAborted) &&
+    !(error instanceof RenewRefused) &&
+    !(error instanceof ShareNotLent) &&
+    !(error instanceof ModelUnsupportedError) &&
+    !isCap &&
+    !unreached &&
+    failureOf(message) === "network";
   return {
     id,
     message,
@@ -586,7 +603,12 @@ function errorOf(error: unknown, runtime: RuntimeKind): Json {
     ...(error instanceof OpenAborted ? { openAbort: error.why } : {}),
     // (its process did not reach its model service as it opened, agy.ts `AgyUnreached`: the program waits on that
     // service as for a turn that could not reach it, `rpc_open_k` `unreached`)
-    ...((error as { unreached?: unknown } | null)?.unreached === true ? { unreached: true } : {}),
+    ...(unreached ? { unreached: true } : {}),
+    // (its app-server did not answer in time, codex.ts `CodexUnanswered`: tried again as a startup past its deadline)
+    ...((error as { openTimeout?: unknown } | null)?.openTimeout === true ? { openTimeout: true } : {}),
+    // (a startup failure in the network's words, e.g. agy.ts `AgyNoCatalog`: retried `START_RETRY_MOST` times by
+    // `rpc_open_k` / `after_open_timeout` before being left for a person with its original message)
+    ...(openNetwork ? { openNetwork: true } : {}),
     // (a login over, and on which profile where known: the program goes on on another profile, as after a turn
     // refused `open_over`)
     ...(error instanceof RenewRefused || error instanceof ShareNotLent ? { auth: true, ...(error.profileId ? { authProfile: error.profileId } : {}) } : {}),
@@ -627,7 +649,7 @@ export class MbActor {
   /// Its runtime sessions, by the number the program knows each by.
   /// `heard`: how many requests its token had made of the station's tools as it was opened (none for one taken up).
   /// `nudgeHeard`: how many requests its token had made when the previous undeclared turn ended (checked after a nudge).
-  readonly #agents = new Map<number, { generation: number; session: AgentSession; profile: string; model: string | null; turnStartedAt?: number; heard?: number; nudgeHeard?: number }>();
+  readonly #agents = new Map<number, { generation: number; session: AgentSession; profile: string; model: string | null; turnStartedAt?: number; heard?: number; nudgeHeard?: number; mcpMounts?: string[] }>();
   #turnStartedAt?: number;
   #generation = 0;
   #closed = false;
@@ -642,6 +664,7 @@ export class MbActor {
   #compacting = 0;
   /// What is being read and formatted for it (`pendingAndFormat`): given up at once on a stop or a suspension.
   #formatAbort: AbortController | null = null;
+  #formattedBatches: Array<{ text: string; frames: string[] }> = [];
   /// Its runtime sessions being opened (`open`), by the program's number for the ask: each given up as the program gives
   /// it up (`node.cancelOpen`: a stop, a suspension, a close, its deadline), never here before it has (a stop's failure
   /// read there before its stop, as a start that failed), but for its close (`#closing`) or handover (`beginHandover`).
@@ -687,6 +710,11 @@ export class MbActor {
 
   mirrored(state: Mirror) {
     if (state.seen < this.#readAt) state = { ...state, unread: [] };
+    // Clear stale formatted batches whenever an active turn ends or rotates; preserve a batch formatted while idle
+    // (`this.#mirror.turn === null`) right before `begin_turn_k` mirrors the new turn id and sends `agent.prompt`.
+    if (this.#mirror.turn !== null && state.turn !== this.#mirror.turn) {
+      this.#formattedBatches = [];
+    }
     const prev = this.processState();
     const prevSettled = this.settled();
     this.#mirror = state;
@@ -736,8 +764,12 @@ export class MbActor {
     return session && !session.busy() && !this.#mirror.turn && !this.#mirror.warm && !this.#mirror.deferredEnd ? now - this.#mirror.idleSince : null;
   }
 
+  awaitsRefill(): boolean {
+    return this.#mirror.refill;
+  }
+
   holdsState(): boolean {
-    return this.#mirror.codexUpdate || this.#mirror.notices > 0 || this.#mirror.waiting || this.#mirror.refill || this.#mirror.toolsRetry || this.#mirror.warm || this.#mirror.deferredEnd;
+    return this.#mirror.codexUpdate || this.#mirror.notices > 0 || this.#mirror.waiting || this.#mirror.refill || this.#mirror.toolsRetry || this.#mirror.warm || this.#mirror.deferredEnd || this.#mirror.afreshPending === true;
   }
 
   unreadIn(thread: number, before: number): PendingMessage[] {
@@ -747,6 +779,11 @@ export class MbActor {
   /// Whether a message was given to its running turn and its model has not read it yet.
   hasUnread(): boolean {
     return this.#mirror.unread.length > 0;
+  }
+
+  /// Whether this turn emitted ordinary assistant text without posting to the chat.
+  hasUnpostedText(): boolean {
+    return this.#mirror.unpostedText === true;
   }
 
   currentTurnId(): string | null {
@@ -772,9 +809,9 @@ export class MbActor {
   flushed() { return this.#call("flushed").then(() => undefined); }
   cleanArchive() { return this.#call("cleanArchive").then(() => undefined); }
   kick() { return this.#call("kick").then(() => undefined); }
-  notify(text: string): Promise<void> {
+  notify(text: string, run?: string): Promise<void> {
     if ((this.#deps.store.getSession(this.key)?.archivedAt ?? null) !== null) return Promise.resolve();
-    return this.#call("notify", [text]).then(() => undefined);
+    return this.#call("notify", run !== undefined && run !== "" ? [text, run] : [text]).then(() => undefined);
   }
   putAway() { return this.#call("putAway").then(() => undefined); }
   postedNow() { return this.#call("postedNow").then(() => undefined); }
@@ -808,6 +845,8 @@ export class MbActor {
   }
   goOn() { return this.#call("goOn").then(() => undefined); }
   allowanceReset() { return this.#call("allowanceReset").then(() => undefined); }
+  /// An account it could go on with was read with room: a wait for a refill is asked again.
+  quotaRead() { return this.#call("quotaRead").then(() => undefined); }
   recover() { return this.#call("recover").then(() => undefined); }
   cutOffByRestart(): Promise<boolean> { return this.#call("cutOffByRestart").then((v) => v === true); }
   takeWait() { return this.#call("takeWait").then(() => undefined); }
@@ -859,7 +898,7 @@ export class MbActor {
     }
     // Hand over a switching session until its interrupted turn ends. With no thread, recover
     // on the new settings. Only the actor sees the internal switching flag.
-    const { switching, ...rest } = snap as Snapshot & { switching?: boolean };
+    const { switching, afreshing, ...rest } = snap as Snapshot & { switching?: boolean; afreshing?: boolean };
     const agent = held?.snapshot() ?? null;
     const agentRuntime = runtimeKind((agent as { runtime?: unknown } | null)?.runtime);
     held?.detach();
@@ -870,6 +909,18 @@ export class MbActor {
     if (switching && rest.turn) {
       if (agent === null) return { ...handed, turn: null, stopRequested: false };
       return { ...handed, stopRequested: false, switchAfter: rest.turn.id };
+    }
+    // (a person's afresh, as a switch: with no process taken over, settled now as its end would be, `afreshSettle`:
+    // one that said no state is taken up again by the next station's recovery in a new conversation)
+    if (afreshing && rest.turn) {
+      if (agent === null) {
+        const settled = await afreshSettle(this.#deps, this.key, rest.turn.id);
+        // (a wait it said goes on from what was left of it on the next station, not anew; an afresh not done owed there)
+        const left = settled.declared === "waiting" && typeof rest.midWaitingMs === "number" ? { waitingMs: rest.midWaitingMs, waitingSeconds: rest.midWaitingSeconds ?? 0, midWaitingMs: null } : {};
+        const owed = settled.owed ? { afreshPending: true } : {};
+        return { ...handed, ...left, ...owed, turn: null, stopRequested: false };
+      }
+      return { ...handed, stopRequested: false, afreshAfter: rest.turn.id };
     }
     return handed;
   }
@@ -957,6 +1008,7 @@ export class MbActor {
     this.#adopting = null;
     for (const then of after) then();
     this.#formatAbort?.abort();
+    this.#formattedBatches = [];
     this.#abortOpens();
     this.#program.forget(this.key, this, retainIfIdle);
     this.#onStateChange?.();
@@ -1039,7 +1091,7 @@ export class MbActor {
       // take of it, its unread cleared and a turn's outcome)
       if (event.type === "live") {
         // (cleared whether or not the program's mirror saying it unread has come yet: one coming later is from before)
-        if (event.event.kind === "phase" && event.event.phase === "requesting") {
+        if (this.runtime !== "vibe" && event.event.kind === "phase" && event.event.phase === "requesting") {
           this.#mirror = { ...this.#mirror, unread: [] };
           this.#routing.cleared = true;
         }
@@ -1060,7 +1112,7 @@ export class MbActor {
       }
       if (e.kind === "plan" || (e.kind === "delta" && e.field !== "text")) return;
       if (e.kind === "start" && e.step === "thinking") return;
-      if (e.kind === "phase" && e.phase === "requesting") {
+      if (this.runtime !== "vibe" && e.kind === "phase" && e.phase === "requesting") {
         this.#mirror = { ...this.#mirror, unread: [] };
         this.#readAt = this.#sent + 1;
       }
@@ -1159,13 +1211,34 @@ export class MbActor {
           this.#unroute(session);
           await session.dispose();
           return null;
-        default:
+        default: {
           if (typeof session[name] !== "function") return null;
           if (name === "send" || name === "compact") {
             const entry = this.#agents.get(handle);
             if (entry) entry.turnStartedAt = this.#turnStartedAt ?? this.#program.now();
           }
+          if (name === "prompt" || name === "steer") {
+            const startTurnId = this.#mirror.turn;
+            const payload = typeof rest[0] === "string" ? rest[0] : "";
+            let batch: { text: string; frames: string[] } | null = null;
+            if (payload !== "") {
+              for (const b of this.#formattedBatches) {
+                if (payload.includes(b.text) && (batch === null || b.text.length > batch.text.length)) batch = b;
+              }
+            }
+            const res = (await session[name](...rest)) ?? null;
+            if (batch && (name === "prompt" || Boolean(res))) {
+              const curIdx = this.#formattedBatches.indexOf(batch);
+              if (curIdx >= 0) this.#formattedBatches.splice(curIdx, 1);
+              // `begin_turn_k` (`actor_run_turn.pion:3838-3859`) mirrors `a.turn = Some(id)` before `agent.prompt` / `agent.steer`.
+              if (startTurnId !== null && startTurnId !== "" && this.#mirror.turn === startTurnId) {
+                deps.onTurnFrames?.(this.key, startTurnId, batch.frames);
+              }
+            }
+            return res;
+          }
           return (await session[name](...rest)) ?? null;
+        }
       }
     }
     if (f === "t") return t(args[0], args[1] ?? undefined);
@@ -1281,9 +1354,9 @@ export class MbActor {
         const runtime = opened.identity.runtime;
         this.runtime = runtime;
         const handle = this.#program.allocHandle(this);
-        this.#agents.set(handle, { generation, session: opened.session, profile: opened.profile, model: opened.identity.model, ...(heard === undefined ? {} : { heard }) });
+        this.#agents.set(handle, { generation, session: opened.session, profile: opened.profile, model: opened.identity.model, ...(heard === undefined ? {} : { heard }), ...(opened.mcpMounts === undefined ? {} : { mcpMounts: opened.mcpMounts }) });
         this.#route(opened.session, generation);
-        const { session: _, ...rest } = opened;
+        const { session: _, mcpMounts: _m, ...rest } = opened;
         return { ...rest, handle, runtime };
       }
       case "retune": {
@@ -1318,13 +1391,18 @@ export class MbActor {
         return null;
       }
       case "outlived": {
-        const session = this.#agents.get(args[0])?.session;
-        return session?.outlived?.() === true;
+        const entry = this.#agents.get(args[0]);
+        if (entry?.session?.outlived?.() === true) return true;
+        if (entry?.mcpMounts !== undefined && deps.mcpServersFor !== undefined) {
+          const current = normalizeMcpMounts(await Promise.resolve(deps.mcpServersFor(this.key)).catch(() => []));
+          if (current.length !== entry.mcpMounts.length || current.some((v, i) => v !== entry.mcpMounts![i])) return true;
+        }
+        return false;
       }
       case "notice": {
         const [text, profile, runtime, change, about, quiet, notice] = args;
         const recorded = typeof about === "string" ? (where: [number, number, string]) => { deps.store.setAbout(about, where); if (!quiet) deps.store.notify(this.key); } : undefined;
-        await postNotice(deps, this.key, text, profile ?? null, runtime ?? null, recorded, change ?? undefined, validCode(notice) ? notice : null);
+        await postNotice(deps, this.key, text, profile ?? null, runtime ?? null, recorded, change ?? undefined, validCode(notice) ? notice : null, typeof about === "string" ? about : null);
         return null;
       }
       case "saidLast": return lastStationSaid(deps, this.key);
@@ -1386,8 +1464,8 @@ export class MbActor {
   /// What instructions.ts and actor.ts say, by name.
   #words(name: string, args: Json[]): Json | Promise<Json> {
     switch (name) {
-      case "GO_ON_AFTER_AUTH": case "GO_ON_AFTER_CODEX_UPDATE": case "GO_ON_AFTER_FAILED": case "GO_ON_AFTER_CONTINUE": case "GO_ON_AFTER_OVERLOADED": case "GO_ON_AFTER_NETWORK":
-      case "GO_ON_AFTER_UNANSWERED": case "GO_ON_AFTER_REFILL": case "GO_ON_AFTER_SPENT": case "GO_ON_AFTER_STALL": case "GO_ON_AFTER_SWITCH": case "NUDGE": case "RESUME_AFTER_RESTART":
+      case "GO_ON_AFTER_AUTH": case "GO_ON_AFTER_CODEX_UPDATE": case "GO_ON_AFTER_FAILED": case "GO_ON_AFTER_FAILOVER": case "GO_ON_AFTER_CONTINUE": case "GO_ON_AFTER_OVERLOADED": case "GO_ON_AFTER_NETWORK":
+      case "GO_ON_AFTER_UNANSWERED": case "GO_ON_AFTER_REFILL": case "GO_ON_AFTER_SPENT": case "GO_ON_AFTER_SWITCH": case "GO_ON_AFTER_AFRESH": case "NUDGE": case "RESUME_AFTER_RESTART":
       case "TOOLS_LOST": case "BACKGROUND_STOPPED_WAITING":
         return (instructions as Json)[name];
       case "nameUntitled": return instructions.nameUntitled(args[0]);
@@ -1460,6 +1538,11 @@ export class MbActor {
         ts: m.message.ts, thread: m.message.thread, n: m.message.n, apart: m.message.apart === true,
         authorKind: m.message.authorKind, person: m.message.authorKind === "person" ? personRef(m) : null, handed: handedOf(m),
       }));
+      const frames = light.filter((m: Json) => !m.apart && typeof m.ts === "string" && m.ts !== "").map((m: Json) => m.ts as string);
+      if (this.key.startsWith("channel:c:") && frames.length > 0 && text !== "") {
+        this.#formattedBatches.push({ text, frames });
+        if (this.#formattedBatches.length > 32) this.#formattedBatches.shift();
+      }
       return { pending: light, text, widgets };
     } finally { if (this.#formatAbort === abort) this.#formatAbort = null; }
   }

@@ -1,0 +1,89 @@
+import "codec"
+import "collections"
+import "signals"
+
+///|
+test "vault.revealPendingRecovery and vault.reset late ok replies are rejected after vault lock or sign-out" {
+  for call_name in ["vault.revealPendingRecovery", "vault.reset"] {
+    let (c, _sent) = auth_client()
+    if !(c.receive("{\"auth\":{\"conn\":1,\"global\":1,\"aggregate\":1,\"vaultGlobal\":1,\"scopes\":{\"wsA\":1},\"vaults\":{\"wsA\":1,\"wsA/v1\":1}}}")) {
+      panic("vault recovery auth test: initial handshake failed for " + call_name)
+    }
+
+    // 1. Vault lock (`VaultAll`) invalidates in-flight recovery call and drops late Ok recovery words.
+    let lock_got : signals::Ref[String] = signals::ref_new("")
+    let lock_id = c.call(
+      call_name,
+      params=codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("wsA"))])),
+      on_done=fn(r) {
+        match r {
+          Ok(v) => lock_got.v = "OK:" + v.stringify()
+          Err(e) => lock_got.v = "ERR:" + e.stringify()
+        }
+      },
+    )
+    let undo_lock = c.mask_scope(AuthScope::VaultAll)
+    if !lock_got.v.contains("auth_stale") {
+      panic("vault recovery auth test: " + call_name + " must fail auth_stale on vault lock, got " + lock_got.v)
+    }
+    let before_late_lock = lock_got.v
+    if !(c.receive("{\"id\":" + lock_id.to_string() + ",\"ok\":{\"words\":[\"alpha\",\"beta\",\"gamma\"]},\"conn\":1,\"authGen\":1,\"vaultGen\":1}")) {
+      panic("vault recovery auth test: receive failed for late lock reply of " + call_name)
+    }
+    if lock_got.v != before_late_lock || lock_got.v.contains("alpha") {
+      panic("vault recovery auth test: late ok reply must never deliver recovery words after vault lock for " + call_name)
+    }
+    undo_lock()
+
+    // 2. Sign-out (`Global`) invalidates in-flight recovery call and drops late Ok recovery words.
+    let signout_got : signals::Ref[String] = signals::ref_new("")
+    let signout_id = c.call(
+      call_name,
+      params=codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("wsA"))])),
+      on_done=fn(r) {
+        match r {
+          Ok(v) => signout_got.v = "OK:" + v.stringify()
+          Err(e) => signout_got.v = "ERR:" + e.stringify()
+        }
+      },
+    )
+    let undo_global = c.mask_scope(AuthScope::Global)
+    if !signout_got.v.contains("auth_stale") {
+      panic("vault recovery auth test: " + call_name + " must fail auth_stale on sign-out, got " + signout_got.v)
+    }
+    let before_late_signout = signout_got.v
+    if !(c.receive("{\"id\":" + signout_id.to_string() + ",\"ok\":{\"words\":[\"delta\",\"epsilon\"]},\"conn\":1,\"authGen\":1,\"vaultGen\":1}")) {
+      panic("vault recovery auth test: receive failed for late sign-out reply of " + call_name)
+    }
+    if signout_got.v != before_late_signout || signout_got.v.contains("delta") {
+      panic("vault recovery auth test: late ok reply must never deliver recovery words after sign-out for " + call_name)
+    }
+    undo_global()
+
+    // 3. Server-pushed vaultGlobal boundary invalidates in-flight recovery call and rejects late Ok reply.
+    let gen_got : signals::Ref[String] = signals::ref_new("")
+    let gen_id = c.call(
+      call_name,
+      params=codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("wsA"))])),
+      on_done=fn(r) {
+        match r {
+          Ok(v) => gen_got.v = "OK:" + v.stringify()
+          Err(e) => gen_got.v = "ERR:" + e.stringify()
+        }
+      },
+    )
+    if !(c.receive("{\"auth\":{\"conn\":1,\"global\":1,\"vaultGlobal\":2}}")) {
+      panic("vault recovery auth test: vaultGlobal boundary failed for " + call_name)
+    }
+    if !gen_got.v.contains("auth_stale") {
+      panic("vault recovery auth test: " + call_name + " must fail auth_stale on vaultGlobal boundary, got " + gen_got.v)
+    }
+    let before_late_gen = gen_got.v
+    if !(c.receive("{\"id\":" + gen_id.to_string() + ",\"ok\":{\"words\":[\"zeta\",\"eta\"]},\"conn\":1,\"authGen\":1,\"vaultGen\":1}")) {
+      panic("vault recovery auth test: receive failed for late boundary reply of " + call_name)
+    }
+    if gen_got.v != before_late_gen || gen_got.v.contains("zeta") {
+      panic("vault recovery auth test: late ok reply must never deliver recovery words after vaultGlobal boundary for " + call_name)
+    }
+  }
+}

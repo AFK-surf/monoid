@@ -36,9 +36,7 @@ let pace_splits_known : collections::OrderedMap[String, Array[Int]] = collection
   // (after Flow::reached brings the view tree to press time before hit-testing, the first tap on Home's row lands,
   // and the flow reaches step 11 `tap icon:web`: at 7 a second the preview request goes out before the frame that
   // releases the chat page's `chatJobs`)
-  "service-page", [7]), (// (two sends 67 ms apart, under a frame at 7 a second (142.86 ms): the second's composer.take goes out before the
-  // frame that sends the first's chat.send; the trace recorded again with its frames, 120 a second the same)
-  "send-flying", [7]), (// 6: sub {"topic":"workspace","workspace":…} | strict sub {"topic":"doing"}
+  "service-page", [7]), (// 6: sub {"topic":"workspace","workspace":…} | strict sub {"topic":"doing"}
   "drive-lend", [7]), (// 7 fps: step 7 unsub driveBrowse | strict cancel;
   // 120 fps: unframed trace (frames_unrecorded_known), open_page(Files)'s slide-in starts on a different frame phase
   // than 60 fps strict, so at 1565.96 ms `=e2e-105609` (barely inside the 390 pt viewport at x=363.05 in strict) is
@@ -53,14 +51,14 @@ let pace_splits_known : collections::OrderedMap[String, Array[Int]] = collection
   // machineSessions.list; gone with what a page reads said as it is made
   "wide-answer-reply", [7]), (// 7 fps: step 2 `端到端测试` still at (180, 105) instead of strict's (180, 144) at 1138.56 ms
   "wide-send", [7]), (// 3: sub {"query":…,"scope":…,"topic":"shareIn","source":…} | strict sub {"topic":"notify"}
-  "share", [7]), ("share-files", [7]), ("share-new-chat", [7]), (// 7 fps: step 2 `icon:folder` not drawn yet at 1205.29 ms (bar-glass) / 1214.95 ms (places) when the recorded press arrives
-  "bar-glass", [7]), ("places", [7]), (// 1: sub {"mine":false,"scope":…,"topic":"connects"} | strict call notify.permission {"state":"unknown"}
+  "share", [7]), ("share-files", [7]), ("share-new-chat", [7]), (// 7 fps: step 2 `icon:folder` not drawn yet at 1205.29 ms when the recorded press arrives
+  "bar-glass", [7]), (// 1: sub {"mine":false,"scope":…,"topic":"connects"} | strict call notify.permission {"state":"unknown"}
   // (both: notify.permission is sent once notify's values are in (sfbase notices.pion:192), connects as 设置's list is built
   // (sfpages settings_list.pion:84): 668 and 1014 ms in settings-device-pages' run, its frames 16.7 ms apart; at 7 a
   // second the frame that builds the list comes before the one that takes notify's values. The traces before them
   // (#10247, #11061) kept no frames (frames_unrecorded_known): their strict pass drew on a grid of its own, as even as a
   // pace pass, so never split here)
-  "settings-device-pages", [7]), ("settings-decisions", [7]), (// 1: - | strict call drive.remove {"path":"照片-082940.jpg",...,"permanent":true}
+  "settings-device-pages", [7]), (// 1: - | strict call drive.remove {"path":"照片-082940.jpg",...,"permanent":true}
   // (Menu -> Confirm now slides horizontally inside the same 390pt sheet over move_ms(390)=350ms; the old trace taps
   // `=删除` 176.9ms after `icon:trash` mid-slide, so at 7fps two frames = 285.7ms moves the right-aligned button ~45pt
   // left of strict's mid-slide kept_point; 60fps strict and 120fps pace both pass)
@@ -73,7 +71,11 @@ let pace_splits_known : collections::OrderedMap[String, Array[Int]] = collection
   "wide-newline", [7]), (// 1: unsub {"topic":"doing"} | strict sub {"scope":…,"topic":"newChat"}
   "wide-places", [7]), (// 1: sub {"topic":"workspaceMarks","workspace":…} | strict sub {"scope":…,"topic":"longJobs"}
   "wide-resize", [7]), (// 1: sub {"query":…,"scope":…,"topic":"search"} | strict call notify.permission {"state":"unknown"}
-  "wide-switcher", [7])])
+  "wide-switcher", [7]), (// 2: sub {"scope":…,"topic":"profiles"} have | strict call picture {"url":…}
+  // (the same messages: the account's picture is asked as its row shows, before or after what the list takes over of
+  // Home (profiles, stations, workspace), by which frame shows it; the run's device asked it after, as 7 a second does.
+  // The trace before kept no frames, as settings-device-pages')
+  "workspace-members", [7])])
 
 // origin: pace_known.mbt:84:1:54:73
 let pace_splits_untraced : collections::OrderedMap[String, Array[Int]] = collections::ordered_map_new()
@@ -102,13 +104,14 @@ let strict_diverged_known : collections::OrderedMap[String, Array[(Double, Strin
   // it, so nothing was let go. Gone with #5135 (what is read kept by its topic while a page is covered), whose merge
   // takes this out.
   // (timestamps shifted +5.6108ms with lazy moves_for settlement: non-transition messages no longer lay out between frames)
-  "lock-wait", [(23102.5849609375, "{\"id\":14,\"unsubscribe\":true}"), (23116.666666666668, "{\"id\":24,\"subscribe\":{\"topic\":\"doing\"},\"keyed\":true}")])])
+  // (ids sooner since Home no longer subscribes to the changelog's news, #13840)
+  "lock-wait", [(23102.5849609375, "{\"id\":13,\"unsubscribe\":true}"), (23116.666666666668, "{\"id\":22,\"subscribe\":{\"topic\":\"doing\"},\"keyed\":true}")])])
 
 // origin: pace_known.mbt:118:1:55:74
 let first_screen_known : collections::OrderedMap[String, (Double, Int)] = collections::ordered_map_new()
 
 // origin: pace_known.mbt:127:1:47:47
-let frames_unrecorded_known : Array[String] = ["answer-option", "appearance-kept", "archive-restore", "bar-archive", "bar-going-down", "chat-audio", "chinese-enter", "delete-failed", "dismiss", "drive-delete", "drive-lend", "drive-list", "drive-play", "drive-read", "drive-rename", "drive-sheet-closing", "drive-upload", "drive-zip", "glass", "home-new-chat", "lock-wait", "markdown", "new-chat", "notice-cancel", "notify-off", "offline-retry", "pin", "reader", "send-card-paced", "settings-appearance", "settings-connect", "settings-sheet-sinking", "settings-station-mark", "settings-station-settings", "settings-vault-item", "settings-workspace-people", "station-file-sent", "station-rename", "workspace-members"]
+let frames_unrecorded_known : Array[String] = ["answer-option", "appearance-kept", "archive-restore", "bar-archive", "bar-going-down", "chat-audio", "chinese-enter", "delete-failed", "dismiss", "drive-delete", "drive-lend", "drive-list", "drive-play", "drive-read", "drive-rename", "drive-sheet-closing", "drive-upload", "drive-zip", "glass", "home-new-chat", "lock-wait", "markdown", "new-chat", "notice-cancel", "offline-retry", "pin", "reader", "send-card-paced", "settings-appearance", "settings-connect", "settings-sheet-sinking", "settings-station-mark", "settings-station-settings", "settings-vault-item", "station-file-sent", "station-rename"]
 
 // origin: pace_known.mbt:183:1:52:71
 let strict_known : collections::OrderedMap[String, (String, String)] = collections::ordered_map_from_array([
@@ -144,6 +147,8 @@ let legacy_chat_jobs : signals::Ref[Bool] = signals::ref_new(false)
 let legacy_workspace_marks : signals::Ref[Bool] = signals::ref_new(false)
 
 let legacy_account_pages : signals::Ref[Bool] = signals::ref_new(false)
+let legacy_chat_gpus : signals::Ref[Bool] = signals::ref_new(false)
+let legacy_chats_arc : signals::Ref[Bool] = signals::ref_new(false)
 
 // origin: source.mbt:265:1:48:86
 let holders : collections::OrderedMap[String, collections::OrderedMap[String, Bool]] = collections::ordered_map_new()
@@ -179,6 +184,9 @@ let init_source_3 : Unit = {
     match scope_ {
       .Global => {
         (sfbase::clear_vault_secrets.v)("", "")
+        (sfbase::clear_account_ui_secrets.v)()
+        sfbase::board_reset()
+        sfbase::writings_reset()
         sfbase::kept_left_invalidate_global()
       }
       .VaultAll => (sfbase::clear_vault_secrets.v)("", "")
@@ -194,16 +202,23 @@ let init_source_3 : Unit = {
     })
   })
   |> ignore
+  core::client.on_topic_delivered(fn(name, value, has_err) {
+    if name == "workspaces" && !has_err {
+      sfbase::workspace_owners_sync_json(value)
+    }
+  })
+  |> ignore
   core::auth_stale_message.v = fn() { sf::t("core-misc.auth.stale") }
   sfbase::mask_vault_all.v = fn() { core::client.mask_scope(core::AuthScope::VaultAll) }
   sfbase::mask_global.v = fn() { core::client.mask_scope(core::AuthScope::Global) }
-  sfbase::topic_policy_enabled.v = fn() { sfcore::trace_switch("MBUI_TOPIC_POLICY") }
-  sfbase::usage_workload_enabled.v = fn() { sfcore::trace_switch("MBUI_USAGE_WORKLOAD") }
-  sfbase::passwords_plugin_enabled.v = fn() { sfcore::trace_switch("MBUI_PASSWORDS_PLUGIN") }
-  sfbase::places_seed_enabled.v = fn() { sfcore::trace_switch("MBUI_PLACES_SEED") }
-  sfbase::covered_park_enabled.v = fn() { sfcore::trace_switch("MBUI_COVERED_PARK") }
-  sfbase::hub_enabled.v = fn() { sfcore::trace_switch("MBUI_HUB") }
-  sfbase::lock_live_enabled.v = fn() { sfcore::trace_switch("MBUI_LOCK_LIVE") }
+  sfbase::topic_policy_enabled.v = fn() { sfcore::trace_switch("STILLFAIL_TOPIC_POLICY") }
+  sfbase::usage_workload_enabled.v = fn() { sfcore::trace_switch("STILLFAIL_USAGE_WORKLOAD") }
+  sfbase::passwords_plugin_enabled.v = fn() { sfcore::trace_switch("STILLFAIL_PASSWORDS_PLUGIN") }
+  sfbase::suggests_on.v = false
+  sfbase::places_seed_enabled.v = fn() { sfcore::trace_switch("STILLFAIL_PLACES_SEED") }
+  sfbase::covered_park_enabled.v = fn() { sfcore::trace_switch("STILLFAIL_COVERED_PARK") }
+  sfbase::hub_enabled.v = fn() { sfcore::trace_switch("STILLFAIL_HUB") }
+  sfbase::lock_live_enabled.v = fn() { sfcore::trace_switch("STILLFAIL_LOCK_LIVE") }
   core::client.keep(replay_kept, most=replay_kept_most)
   core::client.show_kept_params(replay_shown_kept_params)
   core::client.tells_before(replay_tells)

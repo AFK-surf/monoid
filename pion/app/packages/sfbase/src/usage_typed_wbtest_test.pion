@@ -1,0 +1,50 @@
+import "codec"
+import "core_bus"
+
+test "usage said as JSON is read whole, a part it does not say as none" {
+  let value = "{\"split\":\"models\",\"only\":{\"list\":\"models\",\"key\":\"opus\",\"title\":\"Opus\"},\"wait\":{\"reading\":false,\"failing\":[{\"station\":\"ws/a\",\"text\":\"down\",\"message\":\"err\"}],\"empty\":false},\"empty\":false,\"tiles\":[{\"label\":\"Cost\",\"value\":\"$12\",\"change\":\"+5%\",\"sub\":\"API\",\"trend\":\"up\"}],\"versus\":\"vs 7d\",\"period\":\"7 days\",\"series\":[{\"key\":\"opus\",\"name\":\"Opus\",\"costText\":\"$10\"}],\"daily\":[{\"day\":\"2026-12-20\",\"label\":\"12/20\",\"cost\":10.5,\"costText\":\"$10.50\",\"calls\":42,\"callsText\":\"42\",\"name\":\"12/20\",\"tick\":\"12/20\",\"shares\":[0.8,0.2],\"partsText\":[\"$8\",\"$2\"]}],\"many\":false,\"top\":20,\"lists\":[{\"key\":\"chats\",\"title\":\"Chats\",\"items\":[{\"key\":\"c1\",\"title\":\"Chat 1\",\"sub\":\"Ana\",\"costText\":\"$10\",\"share\":0.5,\"shareText\":\"50%\",\"tokensText\":\"1K\",\"chat\":{\"station\":\"ws/a\",\"session\":\"s1\"},\"topModel\":\"Opus\",\"billing\":\"api\",\"deleted\":false}],\"total\":12,\"parts\":[{\"key\":\"c1\"}]}],\"notes\":[\"Note\"],\"basis\":\"List price\",\"prices\":[{\"station\":\"a\",\"note\":\"USD\",\"rows\":[{\"model\":\"Opus\",\"rates\":[{\"label\":\"In\",\"value\":\"$5\"}]}]}],\"summary\":{\"title\":\"Year\",\"figures\":[{\"label\":\"Total\",\"value\":\"10M\"}],\"activity\":{\"title\":\"Act\",\"sub\":\"12m\",\"views\":[\"Day\"],\"weekdays\":[\"S\"],\"months\":[{\"week\":0,\"label\":\"Jan\"}],\"cells\":[1],\"weekly\":[1],\"cumulative\":[1],\"tips\":[\"t\"],\"weekTips\":[\"wt\"],\"runningTips\":[\"rt\"],\"dates\":[{\"at\":0,\"day\":5,\"date\":\"10月{day}日\"}],\"said\":[\"{date} · {tokens}\",\"w\",\"r\",\"{n} token\",\"none\",\"unknown\"],\"less\":\"L\",\"more\":\"M\",\"captions\":[\"\"]},\"stations\":{\"title\":\"St\",\"items\":[{\"name\":\"a\",\"value\":\"10M\"}]},\"places\":{\"title\":\"Pl\",\"items\":[{\"name\":\"Web\",\"value\":\"2\"}]},\"asOf\":\"12/24\",\"partial\":\"Part\"},\"detailsPreparing\":false,\"historyReading\":true,\"partial\":true,\"hasAutoOwner\":true,\"costSplit\":{\"api\":{\"cost\":8,\"costText\":\"$8\",\"calls\":30},\"subscription\":{\"cost\":2.5,\"costText\":\"$2.50\",\"calls\":12}}}"
+  guard usage_view_of(Some(tt_codec(value))) is Some(v) else { panic("not read") }
+  // (its text again: nothing of it lost)
+  guard usage_view_of(Some(tt_codec(core_bus::view_text(core_bus::TypedView::Usage(v)).1))) is Some(again) && again == v else { panic("lost of it") }
+  if v.lists.items[0].items.items[0].title != "Chat 1" || v.daily.items[0].shares.items.length() != 2 || v.summary is Option::None || v.prices is Option::None || !v.partial { panic("its parts") }
+  let failing = usage_wait_failing(v.wait)
+  if failing.length() != 1 || failing[0] != "down" { panic("wait failing") }
+  if usage_view_of(Some(tt_codec("{\"split\":\"models\"}"))) is Some(_) { panic("half a view read") }
+}
+
+test "two views alike are one another's only where they are one" {
+  let made = fn() { core_bus::TypedUsageView::prices_alone(core_bus::TypedUsageWait::{ reading: false, text: Option::None, failing: core_bus::Rows::of([]), empty: false }, []) }
+  let v = made()
+  if !opt_usage_same(Some(v), Some(v)) || opt_usage_same(Some(v), Some(made())) || opt_usage_same(Some(v), Option::None) || !opt_usage_same(Option::None, Option::None) { panic("which is the same") }
+}
+
+test "a year said as JSON is read whole, and none is read of a part of one" {
+  let value = "{\"year\":2026,\"startDay\":\"2026-01-01\",\"endDay\":\"2026-12-22\",\"startWeekday\":4,\"yearDays\":365,\"endsToday\":true,\"costText\":\"$14,820\",\"callsText\":\"112K calls\",\"tokensText\":\"16.8B\",\"activeDays\":268,\"streakDays\":42,\"busiestLabel\":\"11/24\",\"busiestValue\":\"$248\",\"earliestPrompt\":\"05:12\",\"latestPrompt\":null,\"dailyBars\":[0.0,0.5,1.0],\"monthlyBars\":[0.25,1.0],\"models\":[{\"title\":\"Opus 5.5\",\"share\":0.48,\"costText\":\"$7,114\",\"tokensText\":\"8.1B\"}],\"topChats\":[{\"title\":\"GPU Layout Engine\",\"valueText\":\"$1,420\",\"tokensText\":\"1.6B\",\"costText\":\"$1,421\"}],\"reading\":false,\"partial\":false,\"empty\":false}"
+  guard usage_recap_of(Some(tt_codec(value))) is Some(r) else { panic("not read") }
+  if r.models.items[0].title != "Opus 5.5" || r.earliest_prompt != Some("05:12") || r.latest_prompt is Some(_) || r.daily_bars.items.length() != 3 { panic("read otherwise") }
+  if usage_recap_of(Some(tt_codec("{\"year\":2026}"))) is Some(_) { panic("a part read") }
+}
+
+test "usage kept as it was last said is read once nothing else finds it, and let go of with it" {
+  let head = codec::Json::String("view 7")
+  let view = core_bus::TypedView::Usage(core_bus::TypedUsageView::prices_alone(core_bus::TypedUsageWait::{ reading: false, text: Option::None, failing: core_bus::Rows::of([]), empty: false }, []))
+  let was = chats_typed_lookup.v
+  let last = last_said.v
+  last_said.v = []
+  core_bus::enable() |> ignore
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(view) } else { Option::None } }
+  let src = made_source()
+  last_put(src, "usage", collections::ordered_map_new(), "usage", head)
+  // (its subscription gone, and the struct found by it with it)
+  chats_typed_lookup.v = fn(_) { Option::None }
+  let kept = usage_view_of(Some(head)) is Some(_)
+  last_said_set([])
+  let released = core_bus::released()
+  let left = usage_view_of(Some(head)) is Some(_)
+  core_bus::drain_trash()
+  core_bus::disable()
+  chats_typed_lookup.v = was
+  last_said.v = last
+  if !kept { panic("not kept") }
+  if released != 1 || left { panic("not let go of") }
+}

@@ -70,8 +70,18 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 5
     steps:
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
-        with: { sparse-checkout: .github, sparse-checkout-cone-mode: false }
+        with:
+          sparse-checkout: |
+            /.github/
+            /station/native/helper/entitlements.plist
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v8
         with: { name: 'station-sign-parity-${{ github.run_id }}', path: '${{ runner.temp }}/new' }
       - name: The signed parts against the released beta's
@@ -90,6 +100,12 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 5
     steps:
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/download-artifact@v8
         with: { name: 'station-sign-parity-${{ github.run_id }}', path: '${{ runner.temp }}/new' }
       - name: stillfail-duo-hid in the iOS simulator

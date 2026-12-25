@@ -116,7 +116,7 @@ test "a connect's new chat is placed by the policy in force among its stations, 
   }
   // The edge connect's chats go to the edge pool alone: station-b (station-c is tainted).
   let edge = connect_placement_request("connect-edge", "connect-edge/chan-1/100.1", "chan-1", "claude", "")
-  sched_must(base_codec::json_stringify(edge) == "{\"kind\":\"chat_placement\",\"source\":\"connect\",\"connectId\":\"connect-edge\",\"key\":\"connect-edge/chan-1/100.1\",\"channel\":\"chan-1\",\"runtime\":\"claude\"}", "the request: " + base_codec::json_stringify(edge))
+  sched_must(base_codec::json_stringify(edge) == "{\"kind\":\"chat_placement\",\"event\":\"place\",\"source\":\"connect\",\"connectId\":\"connect-edge\",\"key\":\"connect-edge/chan-1/100.1\",\"channel\":\"chan-1\",\"runtime\":\"claude\"}", "the request: " + base_codec::json_stringify(edge))
   sched_must(wire_place(policy, all(0), edge) == "station-b", "the edge pool's station: " + wire_place(policy, all(0), edge))
   // station-b did not take it: asked again without it, the policy has none left (no spillover) and refuses, never
   // handing it to the tainted station nor to one outside the pool.
@@ -168,7 +168,7 @@ test "a station that does not answer stays in the policy's world as offline, kno
 let WIRE_MAIN_POLICY : String = "{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\"name\":\"main\",\"labels\":{\"role\":\"main\"}},{\"name\":\"standby\",\"labels\":{\"role\":\"standby\"}}],\"rules\":[{\"id\":\"main-first\",\"match\":{\"kind\":\"chat_placement\"},\"tiers\":[{\"name\":\"main\",\"pool\":\"main\"},{\"name\":\"standby\",\"pool\":\"standby\"}],\"spilloverOn\":[\"any\"]}]}"
 
 fn wire_subscription(egress : String, active : Int, cap : Int = 8) -> SummaryAccount {
-  SummaryAccount::{ runtime: "claude", egress: egress, billing: "prepaid", labels: base_codec::json_null(), taints: base_codec::json_null(), priority: base_codec::json_null(), models: [], disabled: [], cap: Some(cap), active: active, circuit: CIRCUIT_CLOSED }
+  SummaryAccount::{ runtime: "claude", egress: egress, billing: "prepaid", labels: base_codec::json_null(), taints: base_codec::json_null(), priority: base_codec::json_null(), models: [], disabled: [], ultrafast: [], cap: Some(cap), active: active, circuit: CIRCUIT_CLOSED }
 }
 
 test "a chat stays on the main station while its accounts have a free session, and goes to the standby once they are full, it is away, or its accounts are of another egress group" {
@@ -242,7 +242,8 @@ fn wire_legacy_pick(db : sql_db::Db, dir : String, cfg : base_codec::Json, ids :
   match station_drivers::pick_profile(wire_candidates(cfg, dir, ids), None, wire_signals(db, Map::new()), false) { Ok(p) => Ok(p.id); Err(e) => Err(e) }
 }
 
-test "a session's account is picked by the policy in force: never across egress groups, and as before with none in force" {
+test "a session's account is picked by the policy in force: never across egress groups, and as before with none in force" (w : World) {
+  station_sys::set_world(w)
   let db = sched_db()
   let dir = sched_scratch("wire-route")
   sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-a\",\"workspace\":\"w1\"}".to_bytes(), 384), "this station's cloud.json")

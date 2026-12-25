@@ -89,7 +89,7 @@ struct ChatSendTrace {
 
 fn ClientCore::start_send_trace(self : ClientCore, st : String, key : String, thread : Option[Int], session : Option[String]) -> Unit {
   let reports = self.client_reports
-  if reports.on == Some(false) {
+  if reports.consent() == Some(false) {
     return
   }
   let rt = self.rt
@@ -98,6 +98,7 @@ fn ClientCore::start_send_trace(self : ClientCore, st : String, key : String, th
     _ => match thread { Some(n) => self.lookup_session_for_thread(st, n); None => None }
   }
   reports.supersede_sends(st, session, thread, rt.now())
+  if self.local_outbox.late_key_shared(key) { reports.late_shared(key) }
   reports.send_seq += 1
   let id = reports.send_seq
   let trace = ChatSendTrace::{ key, station: st, session, thread, began: rt.now(), span: reports.start_span("chat.send.e2e", 1), ack: None, deadline: None }
@@ -229,6 +230,7 @@ fn ClientReports::send_at(self : ClientReports, st : String, thread : Option[Int
 }
 
 fn ClientReports::pending_discarded(self : ClientReports, st : String, session : String, key : String) -> Unit {
+  self.late_end(key, "discarded")
   match self.send_at(st, None, Some(session), key) {
     Some(id) => self.finish_send(id, SendEnd::Failed(SendFailure::Discarded), self.clock.now())
     None => ()
@@ -264,7 +266,7 @@ fn LocalOutbox::send_post_headers(
 ) -> Array[(String, String)] {
   let r = match self.send_reports { Some(reports) => reports; None => return headers }
   let id = match send { Some(i) => i; None => return headers }
-  if !traced || !r.enabled || r.on == Some(false) || r.send_at(st, Some(thread), None, key) != Some(id) {
+  if !traced || !r.enabled || r.consent() == Some(false) || r.send_at(st, Some(thread), None, key) != Some(id) {
     return headers
   }
   match r.sends.get(id) {

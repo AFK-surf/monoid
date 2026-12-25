@@ -271,22 +271,42 @@ test "CloudSync /v1/events WebSocket event refresh and virtual-clock exponential
   let (open_id1, open_op1, open_args1) = calls[0]
   cloud_sync_must(open_op1 == "ws.open" && j_str(open_args1, "url") == "ws://127.0.0.1:8080/v1/events", "ws url")
 
-  // First connect fails -> sleeps 1000ms before retry
+  // First connect fails -> triggers cold-start /v1/me fallback AND sleeps 1000ms before WS retry
   sh.refuse(open_id1, "connection refused")
   let _ = rt.run_ready()
-  cloud_sync_must(calls.length() == 1, "waiting for 1000ms backoff")
+  let mut ws_opens = 0
+  let mut fallback_me_id = 0.to_int64()
+  for i in 0..<calls.length() {
+    let (cid, cop, cargs) = calls[i]
+    if cop == "ws.open" {
+      ws_opens += 1
+    }
+    if cop == "fetch" && j_str(cargs, "url") == "http://127.0.0.1:8080/v1/me" {
+      fallback_me_id = cid
+    }
+  }
+  cloud_sync_must(ws_opens == 1 && fallback_me_id > 0.to_int64(), "waiting for 1000ms backoff with first-open-fail /v1/me fallback")
+  // Settle the fallback /v1/me before the second WS connect opens
+  sh.answer(
+    fallback_me_id,
+    base_codec::json_obj([("status", base_codec::json_int(200)), ("headers", base_codec::json_arr([])), ("redirected", base_codec::json_bool(false))]),
+    bytes=Some("{\"user\":{\"sub\":\"u-ws\",\"email\":\"ws@example.com\"},\"workspaces\":[],\"invitations\":[]}".to_bytes()),
+  )
+  let _ = rt.run_ready()
+  let calls_before_retry = calls.length()
   rt.advance(999)
-  cloud_sync_must(calls.length() == 1, "not yet at 999ms")
+  cloud_sync_must(calls.length() == calls_before_retry, "not yet at 999ms")
   rt.advance(1)
-  cloud_sync_must(calls.length() == 2, "retried ws.open at 1000ms")
+  cloud_sync_must(calls.length() == calls_before_retry + 1 && calls[calls_before_retry].1 == "ws.open", "retried ws.open at 1000ms")
 
   // Second connect succeeds -> triggers initial `/v1/me` reconcile AND enters ws.next loop
-  let (open_id2, _, _) = calls[1]
+  let (open_id2, _, _) = calls[calls_before_retry]
+  let calls_after_open2 = calls.length()
   sh.answer(open_id2, base_codec::json_obj([("id", base_codec::json_int(55))]))
   let _ = rt.run_ready()
   let mut saw_initial_me = false
   let mut next_id1 = 0.to_int64()
-  for i in 2..<calls.length() {
+  for i in calls_after_open2..<calls.length() {
     let (cid, cop, cargs) = calls[i]
     if cop == "fetch" && j_str(cargs, "url") == "http://127.0.0.1:8080/v1/me" {
       saw_initial_me = true
@@ -354,7 +374,7 @@ test "shell_http_transport streams real SSE chunks into StationEvents and closes
 
   cloud_sync_must(calls.length() == 1, "stream.open issued")
   let (open_id, open_op, open_args) = calls[0]
-  cloud_sync_must(open_op == "stream.open" && j_str(open_args, "url") == "http://127.0.0.1:9999/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&profilePatch=1&spare=1", "SSE stream.open url")
+  cloud_sync_must(open_op == "stream.open" && j_str(open_args, "url") == "http://127.0.0.1:9999/events?running=1&overviewPatch=1&profilePatch=1&spare=1", "SSE stream.open url")
 
   // Answer stream.open -> stream.read #1
   sh.answer(

@@ -4,6 +4,7 @@
 # cloud/src/install.ts's install.ps1):
 #   stillfail start [--port N]                    runs the station in this window (the installed one runs at logon)
 #   stillfail status                              where the station is: its workspace and cloud, whether it is online
+#   stillfail engine                              which engine the station runs on, why, and when that ends
 #   stillfail update [--beta|--stable]            updates this station to its cloud's latest release, on its channel
 #   stillfail station enroll <cloud-origin> <token> [--provider comma]
 #   stillfail station id
@@ -147,11 +148,37 @@ function Uninstall([bool] $purge) {
     [Console]::Error.WriteLine("stillfail uninstall: some runner processes did not exit in time: $rpids")
   }
   if ($left.Count -gt 0 -or $rLeft.Count -gt 0) { exit 1 }
-  # its command (install.ps1's WriteCmd): where it runs this release
+  # its command (install.ps1's InstallCli / legacy WriteCmd): where it runs this release
   $cmd = Join-Path $bin "$product.cmd"
   if (Test-Path -LiteralPath $cmd) {
     $runs = Get-Content -Raw -LiteralPath $cmd -ErrorAction SilentlyContinue
     if ($runs -and ($runs.Contains($app) -or $runs.Contains("%USERPROFILE%\.$product\app"))) { Remove-Item -LiteralPath $cmd -Force -ErrorAction SilentlyContinue }
+  }
+  $exe = Join-Path $bin "$product.exe"
+  $sidecar = Join-Path $bin "$product.app"
+  $ownsExe = $false
+  if (Test-Path -LiteralPath $sidecar) {
+    $target = Get-Content -Raw -LiteralPath $sidecar -ErrorAction SilentlyContinue
+    if ($target -and $target.Trim().TrimEnd('\', '/').Equals($app.TrimEnd('\', '/'), [StringComparison]::OrdinalIgnoreCase)) { $ownsExe = $true }
+  } elseif (-not $apart) {
+    $ownsExe = $true
+  }
+  if ($ownsExe) {
+    Remove-Item -LiteralPath $sidecar -Force -ErrorAction SilentlyContinue
+    Get-ChildItem -LiteralPath $bin -Filter "$product.exe.old*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $exe) {
+      Remove-Item -LiteralPath $exe -Force -ErrorAction SilentlyContinue
+      if (Test-Path -LiteralPath $exe) {
+        $moved = Join-Path $env:TEMP "$product-uninstalled-$PID.exe"
+        try { Move-Item -LiteralPath $exe -Destination $moved -Force -ErrorAction Stop } catch { $moved = "$exe.old-$PID"; Move-Item -LiteralPath $exe -Destination $moved -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $moved) {
+          $q = $moved.Replace("'", "''")
+          $rm = 'for ($i = 0; $i -lt 50; $i++) { Remove-Item -LiteralPath ''' + $q + ''' -Force -ErrorAction SilentlyContinue; if (-not (Test-Path -LiteralPath ''' + $q + ''')) { break }; Start-Sleep -Milliseconds 100 }'
+          $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($rm))
+          Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -ArgumentList '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $enc -WindowStyle Hidden -ErrorAction SilentlyContinue | Out-Null
+        }
+      }
+    }
   }
   if (-not $kept.bin -and (Test-Path -LiteralPath $bin) -and -not (Get-ChildItem -Force -LiteralPath $bin)) {
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
@@ -166,7 +193,7 @@ function Uninstall([bool] $purge) {
     Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction SilentlyContinue
     Write-Host "stillfail: uninstalled, $full removed"
   } else {
-    foreach ($part in @('app', 'app.failed', 'app.before-replace', 'node', 'helper', 'run', 'windows.json')) {
+    foreach ($part in @('app', 'app.failed', 'app.before-replace', 'bundled', 'node', 'helper', 'run', 'windows.json')) {
       Remove-Item -LiteralPath (Join-Path $full $part) -Recurse -Force -ErrorAction SilentlyContinue
     }
     Get-ChildItem -LiteralPath $full -Directory -Filter 'app.old*' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue

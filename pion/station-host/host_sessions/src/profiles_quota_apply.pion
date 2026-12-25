@@ -5,6 +5,266 @@ import "sql_db"
 // An account's allowance read or reset taken in (accounts/index.ts `refreshQuota`, `resetQuota`): kept, told and
 // acted on as the read says.
 
+// Whether a rate-limit waiting session `srow` can go on once profile `id`'s allowance is reset
+// (mirroring Node `sessions/accounts.ts:719-725, 1532-1545, 1602-1604` `goesOnWith`, reusing
+// `failover.pion:1198-1271` workspace/model/cross-runtime candidate rules and `ProfileStatusSnapshot`
+// account-key normalization). When `cfg_opt` is `None`, fails closed to same profile / same account key only.
+fn session_goes_on_with(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  snap : ProfileStatusSnapshot,
+  cfg_opt : Option[base_codec::Json],
+  home : Option[String],
+  id : String,
+  reset_acc : String,
+  srow : Map[String, base_codec::Json],
+  now_ms : Int64,
+) -> Bool {
+  let s_prof = text_column(srow, "profile")
+  let own_runtime = text_column(srow, "runtime")
+  let same_account = fn(cand_id : String, cand_prof : Option[station_drivers::Profile]) -> Bool {
+    if cand_id == id { return true }
+    if reset_acc == "" { return false }
+    let cand_acc = match cand_prof {
+      Some(p) => snap.resolve_account_key(p)
+      None => stored_account_key(db, cand_id).unwrap_or("")
+    }
+    cand_acc != "" && cand_acc == reset_acc
+  }
+  let raw_profs = match cfg_opt {
+    Some(cfg) => match prop(cfg, "profiles") { Arr(ps) => ps; _ => [] }
+    None => []
+  }
+  let mut own_prof_opt : Option[station_drivers::Profile] = None
+  match cfg_opt {
+    Some(cfg) => {
+      for entry in raw_profs {
+        if field(entry, "id") == s_prof {
+          own_prof_opt = config_profile_for_refill(cfg, entry, owner.data, own_runtime)
+          break
+        }
+      }
+    }
+    None => ()
+  }
+  if same_account(s_prof, own_prof_opt) { return true }
+  let pinned = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
+  if pinned { return false }
+  let cfg = match cfg_opt { Some(c) => c; None => return false }
+  let model = optional(text_column(srow, "model"))
+  let ws = optional(text_column(srow, "ws"))
+  let listed = parse_session_profiles(srow)
+  let disabled = string_items(prop(cfg, "disabledRuntimes"))
+  let console_only = is_console_only_mode(owner.borrow.share)
+  for entry in raw_profs {
+    let cid = field(entry, "id")
+    if cid == "" || cid == s_prof { continue }
+    if listed.length() > 0 && !has_name(listed, cid) { continue }
+    let prof_raw = match config_profile_for_refill(cfg, entry, owner.data, own_runtime) {
+      Some(p) => p
+      None => continue
+    }
+    if !profile_allowed_in(entry, prof_raw, ws, home, console_only~) { continue }
+    if !copy_serves(entry, ws, home) { continue }
+    if !same_account(cid, Some(prof_raw)) { continue }
+    let mut rts = string_items(prop(entry, "runtimes"))
+    if rts.length() == 0 {
+      let rt_s = field(entry, "runtime")
+      if rt_s != "" { rts = [rt_s] } else {
+        let resolved = resolved_profile_runtimes(entry)
+        rts = if resolved.length() > 0 { resolved } else { [own_runtime] }
+      }
+    }
+    let live = snap.live_catalog(prof_raw)
+    let has_agy = has_name(rts, "agy")
+    let mut agy_ok = false
+    if has_agy {
+      let health = snap.health_at(cid, Some(owner), now_ms, account_key=snap.resolve_account_key(prof_raw))
+      let agy_prof = snap.live_catalog(station_drivers::Profile::{ ..prof_raw, runtime: Some(station_drivers::RuntimeKind::Agy) })
+      agy_ok = station_drivers::profile_serves_model(agy_prof, model) && !live_check_omits_model(agy_prof, "agy", health.check, model)
+    }
+    let has_non_agy = rts.length() > (if has_agy { 1 } else { 0 })
+    let non_agy_ok = if has_non_agy { station_drivers::profile_serves_model(live, model) } else { false }
+    if !agy_ok && !non_agy_ok { continue }
+    let kept_rts : Array[String] = []
+    for r in rts {
+      if r == "agy" {
+        if agy_ok { kept_rts.push(r) }
+      } else if non_agy_ok {
+        kept_rts.push(r)
+      }
+    }
+    if kept_rts.length() == 0 { continue }
+    if has_name(kept_rts, own_runtime) {
+      return true
+    } else if listed.length() == 0 && own_runtime != "acp" && model.is_some() && text_column(srow, "speed") != "ultrafast" {
+      for r in kept_rts {
+        if r != own_runtime && r != "acp" && !has_name(disabled, r) { return true }
+      }
+    }
+  }
+  false
+}
+
+// Resolves the canonical account key for `id` using the same path as `failover.pion:832,857`
+// (`resolve_account_key_by_id`, which falls back to Codex auth.json when `check.account` is absent).
+fn resolve_reset_account_key(w_opt : Option[World], db : sql_db::Db, data : String, id : String) -> String {
+  match failover_disk_json(w_opt, data + "/config.json") {
+    Ok(cfg) => {
+      let rt = match profile_entry_of(cfg, id) { Some(e) => field(e, "runtime"); None => "" }
+      resolve_account_key_by_id(w_opt, db, cfg, data, id, rt)
+    }
+    Err(_) => stored_account_key(db, id).unwrap_or("")
+  }
+}
+
+// The account key profile `id` is judged by among the accounts of `cfg_opt`, else `known`.
+fn reading_account_key(snap : ProfileStatusSnapshot, cfg_opt : Option[base_codec::Json], data : String, id : String, known : String) -> String {
+  let entry = match cfg_opt { Some(cfg) => profile_entry_of(cfg, id); None => None }
+  match (cfg_opt, entry) {
+    (Some(cfg), Some(p)) => match config_profile_for_refill(cfg, p, data, field(p, "runtime")) {
+      Some(pr) => {
+        let resolved = snap.resolve_account_key(pr)
+        if resolved != "" { resolved } else { known }
+      }
+      None => known
+    }
+    _ => known
+  }
+}
+
+// The turn whose allowance ran out that `key` waits on, which a pause for a slot's notice may stand after.
+fn refill_waited(db : sql_db::Db, owner : TurnOwner, key : String) -> Option[Map[String, base_codec::Json]] {
+  let last = match owner.failover.cap_queue.get(key) {
+    Some(info) => match info.queued_auto {
+      Some(WaitingWake(turn, _)) => Some(turn)
+      _ => None
+    }
+    None => None
+  }
+  let row = match last {
+    Some(turn) => turn
+    None => match db.first("SELECT id, outcome, detail, ended_at FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
+      Ok(Some(r)) => r
+      _ => return None
+    }
+  }
+  if is_rate_limit_refill(row) { Some(row) } else { None }
+}
+
+// When the allowance kept in `quota` was read; 0: none was.
+fn quota_checked_at(quota : Option[base_codec::Json]) -> Int64 {
+  match quota {
+    Some(q) => match prop(q, "checkedAt") { Num(n, _) => n.to_int64(); _ => 0L }
+    None => 0L
+  }
+}
+
+// An answer about profile `id`'s allowance came, on its own or with a check of its login, whatever way: only where it
+// left a newer reading than `before` (what was kept until then), one that worked, are the waiting looked at
+// (`quota_read_wake_waiting`). One that failed or was dropped leaves the reading before it and asks nothing of them.
+fn ProfileDoor::wake_for_reading(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, id : String, before : Option[base_codec::Json]) -> Unit {
+  if owner.waiting.length() == 0 { return }
+  match self.status_of_with_pending(db, id).1 {
+    Some(q) if field(q, "state") == "ok" && quota_checked_at(Some(q)) > quota_checked_at(before) => {
+      let _ = quota_read_wake_waiting(Some(w), db, owner, id, owner.wall_ms(w), owner.mono_ms(), flush=fn() { let _ = self.flush_status_writes(db, owner.mono_ms()) })
+    }
+    _ => ()
+  }
+}
+
+// Profile `id`'s allowance was read (hub.ts `quotaRead`): a session waiting for a refill that could go on with it,
+// where a reading made after its limit has room for its model, is judged again now (`resolve_due_refill`), never sooner
+// after its failure than the backoff its failures ask for, which stands. `flush` keeps the reading first, only where a
+// session waits.
+fn quota_read_wake_waiting(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, id : String, now_ms : Int64, now_mono_ms : Int64, flush~ : () -> Unit) -> Int {
+  let waits : Array[(String, Int64)] = []
+  for key in owner.waiting.keys() {
+    if owner.active.contains(key) || has_suspended_turn(owner, key) || owner.waiting[key].due_mono_ms <= now_mono_ms { continue }
+    match refill_waited(db, owner, key) {
+      Some(last) => waits.push((key, int_column(last, "ended_at")))
+      None => ()
+    }
+  }
+  if waits.length() == 0 { return 0 }
+  flush()
+  let cfg_opt = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => Some(c); Err(_) => None }
+  let home = failover_home_ws(w_opt, owner.data)
+  let snap = ProfileStatusSnapshot::load(db)
+  let account = reading_account_key(snap, cfg_opt, owner.data, id, "")
+  let quota = snap.health_at(id, Some(owner), now_ms, account_key=account).quota
+  let read_at = match quota { Some(q) if q.state == "ok" => q.checked_at; _ => return 0 }
+  // (the model a session that names none runs on it)
+  let default_model = match cfg_opt { Some(cfg) => match profile_entry_of(cfg, id) { Some(p) => optional(field(p, "model")); None => None }; None => None }
+  let mut woken = 0
+  for item in waits {
+    let (key, ended_at) = item
+    if read_at <= ended_at { continue }
+    let srow = match db.first("SELECT runtime, profile, profile_pinned, profiles, model, ws, speed FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+      Ok(Some(r)) => r
+      _ => continue
+    }
+    let model = match optional(text_column(srow, "model")) { Some(m) => Some(m); None => default_model }
+    if !station_drivers::quota_within_windows(station_drivers::quota_for_model(quota, model), now_ms) { continue }
+    if !session_goes_on_with(db, owner, snap, cfg_opt, home, id, account, srow, now_ms) { continue }
+    // (the count was moved on as this wait was armed)
+    let failures = owner.failover.refill_failures.get(key).unwrap_or(0)
+    let floor = ended_at + refill_failure_backoff_ms(if failures > 0 && failures < 6 { failures - 1 } else { failures })
+    let wait_ms = if floor > now_ms { floor - now_ms } else { 0L }
+    let timer = owner.waiting[key]
+    if now_mono_ms + wait_ms >= timer.due_mono_ms { continue }
+    owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + wait_ms, seconds: timer.seconds })
+    woken += 1
+  }
+  woken
+}
+
+// Wakes rate-limit waiting sessions (`owner.waiting`) and cap-queued sessions (`owner.failover.cap_queue`)
+// that can go on with `id` after an allowance reset (mirroring Node hub.ts `allowanceReset` + `drainCapQueue`):
+// clears refill failure backoff, records the one-shot confirmed-reset turn signal so `fire_due_waiting` skips
+// stale 300s backoff while preserving start/capacity checks, sets matching waiting timers due now, and marks
+// `cap_redeliver_pending` when `cap_queue` is non-empty so the actor runs `deliver_pending`.
+fn allowance_reset_wake_waiting(
+  w_opt : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  id : String,
+  account_key~ : String = "",
+  on_wake~ : () -> Unit = wake,
+) -> Int {
+  let mut woken = 0
+  if owner.waiting.length() > 0 {
+    let cfg_opt = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => Some(c); Err(_) => None }
+    let home = failover_home_ws(w_opt, owner.data)
+    let snap = ProfileStatusSnapshot::load(db)
+    let now_ms = match w_opt { Some(w) => owner.wall_ms(w); None => 0L }
+    let reset_acc = reading_account_key(snap, cfg_opt, owner.data, id, account_key)
+    let now_mono = owner.mono_ms()
+    for key in owner.waiting.keys() {
+      let k = base_codec::json_str(key)
+      let srow = match db.first("SELECT runtime, profile, profile_pinned, profiles, model, ws, speed FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)", [k]) {
+        Ok(Some(r)) => r
+        _ => continue
+      }
+      let last = match db.first("SELECT id, outcome, detail FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [k]) {
+        Ok(Some(r)) => r
+        _ => continue
+      }
+      if !is_rate_limit_refill(last) { continue }
+      if session_goes_on_with(db, owner, snap, cfg_opt, home, id, reset_acc, srow, now_ms) {
+        let _ = owner.failover.refill_failures.remove(key)
+        owner.failover.allowance_reset_turns.set(key, text_column(last, "id"))
+        owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono, seconds: 1L })
+        woken += 1
+      }
+    }
+  }
+  let has_cap = owner.failover.cap_queue.len() > 0
+  if has_cap { owner.failover.cap_redeliver_pending = true }
+  if woken > 0 || has_cap { on_wake() }
+  woken
+}
+
 fn ProfileDoor::apply_quota_reset_done(
   self : ProfileDoor,
   w_opt : Option[World],
@@ -17,26 +277,33 @@ fn ProfileDoor::apply_quota_reset_done(
   body_text : String,
   quota_text : String,
   notify_share : Bool,
+  on_wake~ : () -> Unit = wake,
 ) -> Bool {
   let ask = self.asker(token)
   // Only clear spent/credit strikes when the provider confirmed an actual reset or re-read open headroom (`notify_share == true`, accounts/index.ts:2870).
-  if status >= 200 && status < 300 && notify_share {
-    let acc_key = stored_account_key(db, id).unwrap_or("")
+  let reset_ok = status >= 200 && status < 300 && notify_share
+  let mut acc_key = ""
+  if reset_ok {
+    acc_key = resolve_reset_account_key(w_opt, db, owner.data, id)
     owner.failover.reset_allowance(db, id, account_key=acc_key)
   }
   if quota_text != "" {
+    if self.tokens.status_writes.rows.contains(id) { let _ = self.flush_status_writes(db, owner.mono_ms()) }
     match base_codec::json_parse(quota_text) {
       Ok(q) => match w_opt {
         Some(w) => keep_quota(w, db, id, q)
         None => {
-          let _ = db.run(
+          let _ = db.run_profile_status_profile(
             "INSERT INTO profile_status(profile,quota_json,quota_at) VALUES(?1,?2,0) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json",
-            [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(q))],
+            [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(q))], id
           )
         }
       }
       Err(_) => ()
     }
+  }
+  if reset_ok {
+    let _ = allowance_reset_wake_waiting(w_opt, db, owner, id, account_key=acc_key, on_wake~)
   }
   if notify_share {
     match self.share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::QuotaReset(id, key)) }; None => () }
@@ -46,6 +313,25 @@ fn ProfileDoor::apply_quota_reset_done(
     None => ()
   }
   notify_share
+}
+
+fn ProfileDoor::take_round_wrote_status(self : ProfileDoor) -> Bool {
+  let wrote = self.tokens.round_wrote_status
+  self.tokens.round_wrote_status = false
+  wrote
+}
+
+fn quota_urgent_transition(before : Option[base_codec::Json], after : Option[base_codec::Json]) -> Bool {
+  match (before, after) {
+    (Some(b), Some(a)) => {
+      if quota_moved(before, a) || field(b, "state") != field(a, "state") { return true }
+      for key in ["restricted", "signedOut", "unanswered", "plan"] {
+        if base_codec::json_stringify(prop(b, key)) != base_codec::json_stringify(prop(a, key)) { return true }
+      }
+      false
+    }
+    _ => true
+  }
 }
 
 fn same_profile_quota(before : Option[base_codec::Json], after : base_codec::Json, prev_check : Option[base_codec::Json], now : Int64) -> Bool {
@@ -78,11 +364,14 @@ fn ProfileDoor::quota_answer_current(self : ProfileDoor, id : String, ticket : I
   self.tokens.quota_current(id, ticket) && login_gen == self.tokens.login_generation_of(id)
 }
 
-// A login its allowance's reading finds over is checked again, once (accounts/index.ts `readQuota` :2923-2957: the
-// answer applied first, `codexLogin` saying sign in, then `signedOut && state !== "login"` checks again): only an answer
-// `apply_quota_checked` applied asks it (`applied`, its first answer: a signed-out one applied is always so). One it
-// left as it was (a newer reading or a sign-in passed it by, a restricted block standing) asks nothing, as it changed
-// nothing. `prev_check` is the check kept before the answer was applied. Whether a check was asked.
+// A login its allowance's reading finds over is checked again, once (accounts/index.ts `readQuota` :3214-3237: the
+// answer applied first, then `signedOut && state !== "login"` checks again): only an answer `apply_quota_checked`
+// applied asks it (`applied`, its first answer: a signed-out one applied is always so). One it left as it was (a newer
+// reading or a sign-in passed it by, a restricted block standing) asks nothing, as it changed nothing. A Codex or Agy
+// subscription is never checked again: `apply_quota_checked` already said it signed out (Codex `codexRevoked`, as
+// `codexLogin` does, so no `codex app-server` is started for a revoked login; Agy as Node keeps it, since `agy acp`
+// cannot renew it and answers an empty catalog). `prev_check` is the check kept before the answer was applied. Whether
+// a check was asked.
 fn ProfileDoor::recheck_quota_over(
   self : ProfileDoor,
   db : sql_db::Db,
@@ -97,8 +386,10 @@ fn ProfileDoor::recheck_quota_over(
   let said_login = match prev_check { Some(c) => field(c, "state") == "login"; None => false }
   match profile {
     Some(p) if over && !said_login && !is_borrowed(p) => {
+      let rt = field(p, "runtime")
+      if field(prop(p, "access"), "kind") == "subscription" && (rt == "codex" || rt == "agy") { return false }
       // (the one way a check is asked: profiles_member.pion `submit_check_any`)
-      self.submit_check_any(id, base_codec::json_stringify(p), true, "", prev_check_json_of(db, id), from="profiles_quota_apply:100")
+      self.submit_check_any(id, base_codec::json_stringify(p), true, "", prev_check_json_of(db, id), from="profiles_quota_apply:105")
     }
     _ => false
   }
@@ -116,9 +407,14 @@ fn ProfileDoor::apply_quota_checked(
   cloud : Option[base_codec::Json],
   words : host_upkeep::Words,
   stands~ : Bool = true,
+  coalesce~ : Bool = false,
+  now_mono~ : Int64 = 0L,
+  background~ : Bool = false,
+  random~ : () -> Double = fn() -> Double { crypto_rand_unit() },
+  outdated~ : Bool = false,
 ) -> (Bool, base_codec::Json, Option[String]) {
-  let (prev_check, stored) = status_of(db, id)
-  if !self.quota_answer_current(id, ticket, login_gen) {
+  let (prev_check, stored) = self.status_of_with_pending(db, id)
+  if outdated || !self.quota_answer_current(id, ticket, login_gen) {
     return (false, stored.unwrap_or(base_codec::json_null()), None)
   }
   if stands && stored_is_restricted_blocked(stored) {
@@ -127,30 +423,50 @@ fn ProfileDoor::apply_quota_checked(
   let quota = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() }
   let unanswered = prop(quota, "unanswered") is Bool(true)
   let signed_out = prop(quota, "signedOut") is Bool(true)
-  let clean_quota = strip_quota_internal(quota)
-  let keep_standing = quota_keep_standing(stored, signed_out, unanswered, now)
+  let retry_after_ms = match prop(quota, "retryAfterMs") { Num(n, _) => Some(n.to_int64()); _ => None }
+  let is_claude = match profile { Some(p) => local_claude_subscription(p); None => false }
+  if unanswered {
+    let _ = self.tokens.note_quota_unanswered(id, now, retry_after_ms=retry_after_ms, is_claude=is_claude, unit=random())
+  } else {
+    self.tokens.clear_quota_backoff(id)
+  }
+  let clean_quota = with_last_reading(stored, strip_quota_internal(quota), signed_out, now)
+  // (accounts/index.ts `check` `planAtStart`: a list asked before this is of the plan it was asked under)
+  let plan_was = tier_of_plan(match stored { Some(q) => field(q, "plan"); None => "" })
+  if self.tokens.checks.contains(id) && !self.tokens.plan_at_start.contains(id) && plan_was != tier_of_plan(field(clean_quota, "plan")) { self.tokens.plan_at_start.set(id, plan_was) }
+  let stands_ms = if is_claude { CLAUDE_QUOTA_STANDS_MS } else { QUOTA_STANDS_MS }
+  let keep_standing = quota_keep_standing(stored, signed_out, unanswered, now, stands_ms=stands_ms)
   let quota_unchanged = stands && same_profile_quota(stored, clean_quota, prev_check, now)
   let mut notify_err : Option[String] = None
+  let clears_revoked = !unanswered && field(clean_quota, "state") == "ok" && match prev_check { Some(c) => prop(c, "codexRevoked") is Bool(true); None => false }
+  let defer_write = coalesce && !signed_out && !clears_revoked
+  if !defer_write && self.tokens.status_writes.rows.contains(id) {
+    match self.flush_status_writes(db, now_mono) {
+      Err(e) => return (false, stored.unwrap_or(base_codec::json_null()), Some(e.message))
+      Ok(_) => ()
+    }
+  }
   if signed_out {
     let prev_state = match prev_check { Some(c) => field(c, "state"); None => "" }
-    let detail = field(clean_quota, "detail")
+    let codex = match profile { Some(p) => field(p, "runtime") == "codex"; None => false }
+    let detail = if codex { words.tr("station.quota.codexLogin", []) } else { field(clean_quota, "detail") }
     // (accounts/index.ts `revoke`: the check before kept, its models too, said to sign in; a Codex subscription's
     // marked `codexRevoked`, which outlives its CLI's status and a restart)
     let rf : Array[(String, base_codec::Json)] = match prev_check { Some(Obj(f)) => f.copy(); _ => [("models", base_codec::json_null())] }
     base_codec::json_obj_set(rf, "state", base_codec::json_str("login"))
     base_codec::json_obj_set(rf, "detail", base_codec::json_str(detail))
     base_codec::json_obj_set(rf, "checkedAt", sql_db::int64_to_json(now))
-    match profile { Some(p) if field(p, "runtime") == "codex" => base_codec::json_obj_set(rf, "codexRevoked", base_codec::json_bool(true)); _ => () }
-    let revoked = base_codec::json_obj(rf)
-    let _ = db.run(
+    if codex { base_codec::json_obj_set(rf, "codexRevoked", base_codec::json_bool(true)) }
+    let revoked = without_key(base_codec::json_obj(rf), "reason")
+    let _ = db.run_profile_status_profile(
       "INSERT INTO profile_status(profile,check_json) VALUES(?1,?2) ON CONFLICT(profile) DO UPDATE SET check_json=excluded.check_json",
-      [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(revoked))],
+      [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(revoked))], id
     )
     match self.on_checked_transition(id, prev_state, stored.is_some(), "login", profile, cloud, words, now) {
       Ok(_) => ()
       Err(e) => notify_err = Some(e)
     }
-  } else if !unanswered && field(clean_quota, "state") == "ok" {
+  } else if clears_revoked {
     // (accounts/index.ts `codexLogin`: the provider taking the login again clears what its refusal kept)
     match prev_check {
       Some(Obj(f)) if prop(base_codec::json_obj(f), "codexRevoked") is Bool(true) => {
@@ -158,22 +474,36 @@ fn ProfileDoor::apply_quota_checked(
         for kv in f { if kv.0 != "codexRevoked" { kept.push(kv) } }
         base_codec::json_obj_set(kept, "state", base_codec::json_str("ok"))
         base_codec::json_obj_set(kept, "detail", base_codec::json_str(words.tr("station.profile.signedIn", [])))
-        let _ = db.run("UPDATE profile_status SET check_json=?2 WHERE profile=?1", [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(kept)))])
+        let _ = db.run_profile_status_profile("UPDATE profile_status SET check_json=?2 WHERE profile=?1", [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(kept)))], id)
       }
       _ => ()
     }
   }
   if !keep_standing {
     let was_blocked = match stored { Some(q) => field(q, "state") == "blocked"; None => false }
-    let _ = db.run(
-      "INSERT INTO profile_status(profile,quota_json) VALUES(?1,?2) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json",
-      [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(clean_quota))],
-    )
+    if defer_write {
+      self.tokens.status_writes.queue(id, None, Some((base_codec::json_stringify(clean_quota), None)), now_mono)
+    } else {
+      let _ = db.run_profile_status_profile(
+        "INSERT INTO profile_status(profile,quota_json) VALUES(?1,?2) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json",
+        [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(clean_quota))], id
+      )
+    }
     if was_blocked && field(clean_quota, "state") == "ok" { self.login_cooldown.clear(id) }
-    if quota_moved(stored, clean_quota) { self.status_moved(id) }
+    if self.share.is_some() && quota_moved(stored, clean_quota) {
+      if defer_write { let _ = self.flush_status_writes(db, now_mono, only=Some(id)) }
+      self.status_moved(id)
+    }
   }
   self.sync_auth_revoked_on_quota(id, clean_quota, unanswered, signed_out)
+  if is_claude {
+    self.tokens.reschedule_claude_quota(id, now, self.quota_polling_paused(db, id), random=random)
+  }
   let _ = self.on_quota_checked_followups(id, profile, prev_check, clean_quota, prop(quota, "recheck") is Bool(true), signed_out)
   let out = if keep_standing { stored.unwrap_or(clean_quota) } else { clean_quota }
+  // Internal flags are stripped from out. Classify here while they are still available.
+  if background && !signed_out && !unanswered && !(prop(quota, "recheck") is Bool(true)) && !clears_revoked && !keep_standing && notify_err.is_none() {
+    self.tokens.last_done_urgent = quota_urgent_transition(stored, Some(out))
+  }
   ((!keep_standing && !quota_unchanged) || signed_out, out, notify_err)
 }

@@ -42,14 +42,15 @@ async function bootSingleStation(extraConfig: Record<string, unknown> = {}) {
   });
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const bound = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
-  const eps = [await bound(), await bound(), await bound()];
+  const eps = [await bound(), await bound(), await bound(), await bound()];
   const port = await given("mesh listening", () => station.meshPort(), station.err);
   await given("online at the plane", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
   const at = `127.0.0.1:${port}`;
   const owner = await openAdminConn(eps[0]!, a.id, at, signMemberJwt("w1", eps[0]!.id(), "owner", { sub: "user-lin", email: "lin@example.com" }));
   const admin = await openAdminConn(eps[1]!, a.id, at, signMemberJwt("w1", eps[1]!.id(), "admin", { sub: "user-ana", email: "ana@example.com" }));
   const member = await openAdminConn(eps[2]!, a.id, at, signMemberJwt("w1", eps[2]!.id(), "member", { sub: "user-kai", email: "kai@example.com" }));
-  assert.ok(owner.helloReply.ok && admin.helloReply.ok && member.helloReply.ok);
+  const joined = await openAdminConn(eps[3]!, a.id, at, signMemberJwt("w2", eps[3]!.id(), "admin", { sub: "user-bob", email: "bob@example.com" }));
+  assert.ok(owner.helloReply.ok && admin.helloReply.ok && member.helloReply.ok && joined.helloReply.ok);
 
   const ask = async (c: typeof owner, method: string, path: string, body?: unknown, lang = "zh") => {
     const bytes = body === undefined ? undefined : Buffer.from(typeof body === "string" ? body : JSON.stringify(body));
@@ -70,7 +71,7 @@ async function bootSingleStation(extraConfig: Record<string, unknown> = {}) {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();
   };
-  return { a, owner, admin, member, ask, config, close };
+  return { a, owner, admin, member, joined, ask, config, close };
 }
 
 test("blackbox HTTP: context-settings (PUT /context/settings RBAC, validation, config persistence)", { skip, timeout: 60000 }, async () => {
@@ -114,9 +115,14 @@ test("blackbox HTTP: network-settings (PUT /network/settings & POST /station/res
       assert.equal(cfg.network.other, 1);
       assert.equal(cfg.unrelated, true);
     }
-    // POST /station/restart with launcher control fd: member 403, owner 202.
+    // Cursor's and GitHub Copilot's sign-in on this machine is the home workspace's, and a joined one is told that.
+    for (const runtime of ["cursor", "copilot"]) {
+      const r = await s.ask(s.joined, "POST", "/profiles/machine", { runtime });
+      assert.deepEqual([r.status, r.json?.errorCode?.key], [400, "station.profile.machineHomeOnly"], r.text);
+    }
+    // POST /station/restart with launcher control fd: member 403, any workspace's admin 202.
     assert.equal((await s.ask(s.member, "POST", "/station/restart")).status, 403);
-    assert.equal((await s.ask(s.owner, "POST", "/station/restart")).status, 202);
+    assert.equal((await s.ask(s.joined, "POST", "/station/restart")).status, 202);
   } finally {
     await s.close();
   }

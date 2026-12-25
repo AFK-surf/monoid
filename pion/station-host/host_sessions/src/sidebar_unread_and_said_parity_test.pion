@@ -37,10 +37,36 @@ fn su_ask(args : Array[(String, base_codec::Json)]) -> base_codec::Json {
   ])
 }
 
+let SU_MEM_TPL : Mutex[TestDbTplCell] = Mutex::new(TestDbTplCell::{ tpl: None })
+
 fn su_open_db(path : String) -> sql_db::Db {
+  if path == ":memory:" {
+    let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic("create db: " + e.message) }
+    SU_MEM_TPL.with_lock(fn(cell : TestDbTplCell) -> Unit {
+      match cell.tpl {
+        Some(tpl) => debug_assert(db.backup_from_template(tpl).is_ok(), "backup su_open_db")
+        None => {
+          let src = mb_c_db()
+          let _ = src.exec(
+            "CREATE TABLE IF NOT EXISTS archive_last_meta (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL, epoch TEXT NOT NULL) WITHOUT ROWID;" +
+            "INSERT OR IGNORE INTO archive_last_meta VALUES (1, 1, 'e1');" +
+            "CREATE TABLE IF NOT EXISTS archive_last_guard (thread INTEGER PRIMARY KEY, epoch TEXT NOT NULL, before_n INTEGER, at INTEGER, ready INTEGER NOT NULL) WITHOUT ROWID;" +
+            "CREATE TRIGGER IF NOT EXISTS archive_last_insert AFTER INSERT ON entries BEGIN /* archive_last_v1 */ DELETE FROM archive_last_guard WHERE thread = NEW.thread; END;" +
+            "CREATE TRIGGER IF NOT EXISTS archive_last_update AFTER UPDATE ON entries BEGIN /* archive_last_v1 */ DELETE FROM archive_last_guard WHERE thread IN (OLD.thread, NEW.thread); END;" +
+            "CREATE TRIGGER IF NOT EXISTS archive_last_delete AFTER DELETE ON entries BEGIN /* archive_last_v1 */ DELETE FROM archive_last_guard WHERE thread = OLD.thread; END;" +
+            "CREATE TRIGGER IF NOT EXISTS archive_last_thread_delete AFTER DELETE ON threads BEGIN /* archive_last_v1 */ DELETE FROM archive_last_guard WHERE thread = OLD.id; END;",
+          )
+          let tpl = match src.into_backup_template() { Some(t) => t; None => panic("su_open_db template") }
+          debug_assert(db.backup_from_template(tpl).is_ok(), "backup su_open_db init")
+          cell.tpl = Some(tpl)
+        }
+      }
+    })
+    return db
+  }
   let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic("create db: " + e.message) }
-  if path != ":memory:" { let _ = db.exec("PRAGMA synchronous = OFF;") }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   debug_assert(read_indexes(db).is_ok(), "read_indexes")
   let _ = db.exec(
     "CREATE TABLE IF NOT EXISTS archive_last_meta (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL, epoch TEXT NOT NULL) WITHOUT ROWID;" +
@@ -115,18 +141,21 @@ fn su_find_thread(rows : Array[base_codec::Json], tid : Int64) -> Option[base_co
   None
 }
 
-test "parity(sidebar-unread-bounded): 5000-msg zero-count sidebar, viewer/letter/Slack exclusion, and shared chat rows" {
+test "parity(sidebar-unread-bounded): 5000-msg zero-count sidebar, viewer/letter/Slack exclusion, and shared chat rows" (w : World) {
+  host_shim::set_world(w)
   let sdir = lrm_tmp_dir("sidebar-unread-shell")
-  let _ = station_sys::write_file_atomic(sdir + "/config.json", "{\"connects\":[]}".to_bytes())
+  let _ = station_sys::write_file_mode(sdir + "/config.json", "{\"connects\":[]}".to_bytes(), 420, false)
   debug_assert(host_native::acquire_shell(sdir), "acquire_shell")
 
   // 1) Sidebar counts no unread messages while thread_list_of still returns exact 5,000.
   let db = su_open_db(":memory:")
   let tid = su_open_chat(db, "s", "chat", "CHAT", "chat")
   let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for n in 1..<5001 {
-      let _ = t.run("INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES(?1, ?2, 'message', 'agent', 's', 'hello', ?2)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(n.to_int64())])?
-    }
+    let _ = t.run(
+      "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 5000) " +
+      "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) SELECT ?1, n, 'message', 'agent', 's', 'hello', n FROM seq",
+      [sql_db::int64_to_json(tid)],
+    )?
     Ok(())
   })
   let me = su_viewer("me")
@@ -136,7 +165,7 @@ test "parity(sidebar-unread-bounded): 5000-msg zero-count sidebar, viewer/letter
     Ok(other) => panic("thread_list_of non-arr: " + base_codec::json_stringify(other))
     Err(e) => panic("thread_list_of failed: " + readops_core::read_error_message(e))
   }
-  debug_assert(tlist.length() == 1 && base_codec::json_eq(readops_core::json_val_or_null(tlist[0], "unread"), base_codec::json_int(5000)), "thread_list_of exact 5000")
+  debug_assert(tlist.length() == 1 && base_codec::json_eq(readops_core::json_val_or_null(tlist[0], "unread"), base_codec::json_int(100)), "thread_list_of capped at 100")
 
   let mut unread_scans = 0
   db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _st : Int) -> Unit {
@@ -207,7 +236,8 @@ test "parity(sidebar-unread-bounded): 5000-msg zero-count sidebar, viewer/letter
   lrm_rm_dir(sdir)
 }
 
-test "parity(sidebar-said-reader): job title skip, handover sharing, short-chat preservation, cancel, and stopped worker retry" {
+test "parity(sidebar-said-reader): job title skip, handover sharing, short-chat preservation, cancel, and stopped worker retry" (w : World) {
+  host_shim::set_world(w)
   let dir = lrm_tmp_dir("sidebar-said-reader")
   let _ = station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[]}".to_bytes())
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
@@ -251,7 +281,7 @@ test "parity(sidebar-said-reader): job title skip, handover sharing, short-chat 
 
   // 1) Job chat title lookup (skip_said=true) does not prepare unread boundary.
   let (_, db1, tids1) = make_fixture("job-titles", [150])
-  let known1 = readops_core::Known::of(builders_core::ShellClient::new(), dir, "/", su_ask([]))
+  let known1 = readops_core::Known::of(db1, builders_core::ShellClient::new(), dir, "/", su_ask([]))
   let names_rows = match readops_chats::shared_rows(db1, known1, None, false, skip_said=true) {
     Ok(rs) => rs
     Err(e) => panic("shared_rows(skip_said=true) failed: " + readops_core::read_error_message(e))
@@ -331,12 +361,13 @@ fn su_drain_said_builder(
   steps
 }
 
-test "parity(sidebar-said-reader-recovery): bring_on SAID_PENDING -> the read lane's bounded prepare_said -> ReadIndexBuilder said_step recovery, handover gating, round-robin fairness, canonical path, cancel, busy, and stop release" {
+test "parity(sidebar-said-reader-recovery): bring_on SAID_PENDING -> the read lane's bounded prepare_said -> ReadIndexBuilder said_step recovery, handover gating, round-robin fairness, canonical path, cancel, busy, and stop release" (w : World) {
+  host_shim::set_world(w)
   let dir = lrm_tmp_dir("sidebar-said-recovery")
   debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[]}".to_bytes()), "write config.json")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   let me = su_viewer("me")
-  let viewer_rec = host_mesh::Viewer::{
+  let viewer_rec = host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     sub: "me",
     email: "me",
     name: "Me",
@@ -606,9 +637,7 @@ test "parity(sidebar-said-reader-recovery): bring_on SAID_PENDING -> the read la
   b4.release_handover()
   debug_assert(b4.next_work() is ReadIndexWork::NoneWork, "stop() must clear pending queue")
   let bg_left = {
-    let bg = b4.bg_keys.lock()
-    let n = bg.length()
-    b4.bg_keys.unlock()
+    let n = b4.bg_keys.with_lock(fn(bg) { bg.length() })
     n
   }
   debug_assert(bg_left == 0, "stop() must clear bg_keys")

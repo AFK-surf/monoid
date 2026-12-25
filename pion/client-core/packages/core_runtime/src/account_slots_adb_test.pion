@@ -166,7 +166,7 @@ test "multi-account B8c: each account's own lock by its own slot; a station's gr
     physical_equal(call("password.signinFill", signin_fill), cs),
     "password.signinFill routes by workspace/station even when params.account is a third-party username",
   )
-  for name in ["workspace.create", "account.referral"] {
+  for name in ["workspace.create", "account.referral", "org.provisionTargets", "org.createProvisionKey"] {
     sl_must(
       physical_equal(call(name, base_codec::json_obj([("account", base_codec::json_str(c.sub))])), cs),
       name + " with account sub still routes to company slot",

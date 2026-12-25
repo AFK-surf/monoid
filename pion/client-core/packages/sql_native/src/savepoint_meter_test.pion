@@ -1,0 +1,733 @@
+import "base_codec"
+import "shell"
+import "sql"
+import "sqlite_ffi"
+
+fn sp_parse_meter(json : String) -> (Int64, Array[base_codec::Json]) {
+  let root = match base_codec::json_parse(json) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("sql_native: bad meter json: " + e)
+  }
+  let other_calls = match base_codec::json_get(root, "other") {
+    Some(o) => match base_codec::json_get(o, "calls") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int64()
+      _ => -1L
+    }
+    None => -1L
+  }
+  let entries = match base_codec::json_get(root, "entries") {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => panic("sql_native: missing meter entries: " + json)
+  }
+  (other_calls, entries)
+}
+
+fn sp_entry_calls(entries : Array[base_codec::Json], text : String) -> (Int, Int64) {
+  let mut count = 0
+  let mut calls = 0L
+  for e in entries {
+    match base_codec::json_get(e, "text") {
+      Some(base_codec::Json::Str(t)) if t == text => {
+        count += 1
+        match base_codec::json_get(e, "calls") {
+          Some(base_codec::Json::Num(n, _)) => calls += n.to_int64()
+          _ => panic("sql_native: missing calls for " + text)
+        }
+      }
+      _ => ()
+    }
+  }
+  (count, calls)
+}
+
+test "600 sequential soon + Burst writes keep prints bounded and zero meter_spill" {
+  let r = rig("-sp-meter")
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (k INTEGER PRIMARY KEY, n INTEGER NOT NULL)"))
+  let _ = ok(db.run("INSERT INTO t (k, n) VALUES (?, ?)", params=[base_codec::json_int(1), base_codec::json_int(0)]))
+  let _ = sqlite_ffi::take_meter_json()
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let _ = ok(db.run_soon("INSERT OR REPLACE INTO t (k, n) VALUES (?, ?)", [base_codec::json_int(2), base_codec::json_int(1)], schedule))
+  let _ = ok(db.in_soon_tx(schedule, fn(_outer : sql::Burst) -> sql::SqlResult[Unit] {
+    for i in 0..<600 {
+      let b = sql::Burst::new(db)
+      if i % 10 == 9 {
+        match b.in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+          let _ = ok(tx.run("UPDATE t SET n = n + 1 WHERE k = ?", params=[base_codec::json_int(1)]))
+          sql::SqlResult::Err(shell::ShellError::{ message: "intentional savepoint rollback" })
+        }) {
+          sql::SqlResult::Err(_) => ()
+          sql::SqlResult::Ok(_) => panic("sql_native: expected rollback error at " + i.to_string())
+        }
+      } else {
+        let _ = ok(b.in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+          tx.run("UPDATE t SET n = n + 1 WHERE k = ?", params=[base_codec::json_int(1)])
+        }))
+      }
+    }
+    sql::SqlResult::Ok(())
+  }))
+  let _ = ok(db.flush_soon())
+  let rows = ok(db.all("SELECT n FROM t WHERE k = 1"))
+  must(sql::col_int(rows[0], 0) == 540, "expected 540 committed updates, got " + sql::col_int(rows[0], 0).to_string())
+  let c = match conn_of(db.id) { Ok(v) => v; Err(e) => panic("sql_native: " + e.message) }
+  must(c.prints.length() < 32, "expected prints < 32, got " + c.prints.length().to_string())
+  let meter_json = sqlite_ffi::take_meter_json()
+  let (other_calls, entries) = sp_parse_meter(meter_json)
+  must(other_calls == 0L, "expected zero meter spill (other.calls == 0), got " + other_calls.to_string() + " in " + meter_json)
+  let (sp_n, sp_calls) = sp_entry_calls(entries, "SAVEPOINT ?")
+  must(sp_n == 1 && sp_calls == 600L, "expected 1 SAVEPOINT ? entry with 600 calls, got " + sp_n.to_string() + "/" + sp_calls.to_string())
+  let (rel_n, rel_calls) = sp_entry_calls(entries, "RELEASE SAVEPOINT ?")
+  must(rel_n == 1 && rel_calls == 600L, "expected 1 RELEASE SAVEPOINT ? entry with 600 calls, got " + rel_n.to_string() + "/" + rel_calls.to_string())
+  let (rb_n, rb_calls) = sp_entry_calls(entries, "ROLLBACK TO SAVEPOINT ?")
+  must(rb_n == 1 && rb_calls == 60L, "expected 1 ROLLBACK TO SAVEPOINT ? entry with 60 calls, got " + rb_n.to_string() + "/" + rb_calls.to_string())
+  let (upd_n, upd_calls) = sp_entry_calls(entries, "UPDATE t SET n = n + ? WHERE k = ?")
+  must(upd_n == 1 && upd_calls == 600L, "expected 1 UPDATE entry with 600 calls, got " + upd_n.to_string() + "/" + upd_calls.to_string())
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+test "600 dynamic SAVEPOINT names via db.exec aggregate into one meter entry with zero spill" {
+  let r = rig("-sp-dyn-meter")
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  let _ = sqlite_ffi::take_meter_json()
+  for i in 0..<600 {
+    let sp = "sp_" + i.to_string()
+    let _ = ok(db.exec("SAVEPOINT " + sp))
+    let _ = ok(db.exec("RELEASE SAVEPOINT " + sp))
+  }
+  let _ = ok(db.exec("COMMIT"))
+  let meter_json = sqlite_ffi::take_meter_json()
+  let (other_calls, entries) = sp_parse_meter(meter_json)
+  must(other_calls == 0L, "expected zero meter spill (other.calls == 0), got " + other_calls.to_string() + " in " + meter_json)
+  let (sp_n, sp_calls) = sp_entry_calls(entries, "SAVEPOINT ?")
+  must(sp_n == 1 && sp_calls == 600L, "expected 1 SAVEPOINT ? entry with 600 calls, got " + sp_n.to_string() + "/" + sp_calls.to_string())
+  let (rel_n, rel_calls) = sp_entry_calls(entries, "RELEASE SAVEPOINT ?")
+  must(rel_n == 1 && rel_calls == 600L, "expected 1 RELEASE SAVEPOINT ? entry with 600 calls, got " + rel_n.to_string() + "/" + rel_calls.to_string())
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+fn sp_has_row(db : sql::Sql, key : String) -> Bool {
+  let rows = ok(db.all("SELECT COUNT(*) FROM kvs WHERE k = ?", params=[base_codec::json_str(key)]))
+  sql::col_int(rows[0], 0) > 0
+}
+
+test "out-of-order Burst commit and rollback protect reused savepoints on real SQLite" {
+  let r = rig("-sp-ooo")
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE kvs (k TEXT PRIMARY KEY)"))
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+
+  // Path 1: O, A, B open -> A & B write -> out-of-order A.commit() -> C (burst_2) & D (burst_3) write -> stale B.rollback() must not roll back C or D.
+  let _ = ok(db.run_soon("INSERT INTO kvs (k) VALUES (?)", [base_codec::json_str("seed1")], schedule))
+  let o1 = sql::Burst::new(db)
+  let a1 = sql::Burst::new(db)
+  let b1 = sql::Burst::new(db)
+  let c1 = sql::Burst::new(db)
+  let d1 = sql::Burst::new(db)
+  let _ = ok(o1.begin())
+  let _ = ok(a1.begin())
+  let _ = ok(a1.run("INSERT INTO kvs (k) VALUES (?)", params=[base_codec::json_str("a_row")]))
+  let _ = ok(b1.begin())
+  let _ = ok(b1.run("INSERT INTO kvs (k) VALUES (?)", params=[base_codec::json_str("b_row")]))
+  let _ = ok(a1.commit())
+  let _ = ok(c1.begin())
+  let _ = ok(c1.run("INSERT INTO kvs (k) VALUES (?)", params=[base_codec::json_str("c_row")]))
+  let _ = ok(d1.begin())
+  let _ = ok(d1.run("INSERT INTO kvs (k) VALUES (?)", params=[base_codec::json_str("d_row")]))
+  b1.rollback()
+  let _ = ok(d1.commit())
+  let _ = ok(c1.commit())
+  let _ = ok(o1.commit())
+  must(!db.in_savepoint(), "Path 1 must leave savepoint_depth == 0")
+  must(sp_has_row(db, "a_row") && sp_has_row(db, "b_row") && sp_has_row(db, "c_row") && sp_has_row(db, "d_row"), "Path 1 must persist a_row, b_row, c_row, d_row")
+
+  // Path 2: O, A, B open -> out-of-order A.commit() -> C (burst_2) writes c_row_2 & D (burst_3) writes d_row_2 -> stale B.commit() errors and does not release C/D.
+  let _ = ok(db.run_soon("INSERT INTO kvs (k) VALUES (?)", [base_codec::json_str("seed2")], schedule))
+  let o2 = sql::Burst::new(db)
+  let a2 = sql::Burst::new(db)
+  let b2 = sql::Burst::new(db)
+  let c2 = sql::Burst::new(db)
+  let d2 = sql::Burst::new(db)
+  let _ = ok(o2.begin())
+  let _ = ok(a2.begin())
+  let _ = ok(b2.begin())
+  let _ = ok(a2.commit())
+  let _ = ok(c2.begin())
+  let _ = ok(c2.run("INSERT INTO kvs (k) VALUES (?)", params=[base_codec::json_str("c_row_2")]))
+  let _ = ok(d2.begin())
+  let _ = ok(d2.run("INSERT INTO kvs (k) VALUES (?)", params=[base_codec::json_str("d_row_2")]))
+  match b2.commit() {
+    sql::SqlResult::Ok(_) => panic("sql_native: stale B.commit() must return Err")
+    sql::SqlResult::Err(_) => ()
+  }
+  d2.rollback()
+  c2.rollback()
+  let _ = ok(o2.commit())
+  must(!db.in_savepoint(), "Path 2 must leave savepoint_depth == 0")
+  must(!sp_has_row(db, "c_row_2") && !sp_has_row(db, "d_row_2"), "Path 2 must roll back c_row_2 and d_row_2")
+
+  // Path 3: O, A, B open -> A & B write -> out-of-order A.rollback() -> C (burst_2) writes c_row_3 & D (burst_3) writes d_row_3 -> stale B.rollback() preserves C & D.
+  let _ = ok(db.run_soon("INSERT INTO kvs (k) VALUES (?)", [base_codec::json_str("seed3")], schedule))
+  let o3 = sql::Burst::new(db)
+  let a3 = sql::Burst::new(db)
+  let b3 = sql::Burst::new(db)
+  let c3 = sql::Burst::new(db)
+  let d3 = sql::Burst::new(db)
+  let _ = ok(o3.begin())
+  let _ = ok(a3.begin())
+  let _ = ok(a3.run("INSERT INTO kvs (k) VALUES (?)", params=[base_codec::json_str("a_row_3")]))
+  let _ = ok(b3.begin())
+  let _ = ok(b3.run("INSERT INTO kvs (k) VALUES (?)", params=[base_codec::json_str("b_row_3")]))
+  a3.rollback()
+  let _ = ok(c3.begin())
+  let _ = ok(c3.run("INSERT INTO kvs (k) VALUES (?)", params=[base_codec::json_str("c_row_3")]))
+  let _ = ok(d3.begin())
+  let _ = ok(d3.run("INSERT INTO kvs (k) VALUES (?)", params=[base_codec::json_str("d_row_3")]))
+  b3.rollback()
+  let _ = ok(d3.commit())
+  let _ = ok(c3.commit())
+  let _ = ok(o3.commit())
+  must(!db.in_savepoint(), "Path 3 must leave savepoint_depth == 0")
+  must(!sp_has_row(db, "a_row_3") && !sp_has_row(db, "b_row_3") && sp_has_row(db, "c_row_3") && sp_has_row(db, "d_row_3"), "Path 3 must undo A/B and persist C/D")
+
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+test "stale Burst handles reject run and exec before writing into reused savepoints on real SQLite" {
+  let r = rig("-sp-stale-write")
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE kvs (k TEXT PRIMARY KEY)"))
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let _ = ok(db.run_soon("INSERT INTO kvs (k) VALUES (?)", [base_codec::json_str("seed")], schedule))
+  let o = sql::Burst::new(db)
+  let a = sql::Burst::new(db)
+  let b = sql::Burst::new(db)
+  let b2 = sql::Burst::new(db)
+  let c = sql::Burst::new(db)
+  let d = sql::Burst::new(db)
+  let _ = ok(o.begin())
+  let _ = ok(a.begin())
+  let _ = ok(b.begin())
+  let _ = ok(b2.begin())
+  let _ = ok(a.commit())
+  let _ = ok(c.begin())
+  let _ = ok(d.begin())
+  match b.run("INSERT INTO kvs (k) VALUES (?)", params=[base_codec::json_str("stale_b_run")]) {
+    sql::SqlResult::Ok(_) => panic("sql_native: stale B.run() must return Err")
+    sql::SqlResult::Err(_) => ()
+  }
+  match b2.exec("INSERT INTO kvs (k) VALUES ('stale_b_exec')") {
+    sql::SqlResult::Ok(_) => panic("sql_native: stale B2.exec() must return Err")
+    sql::SqlResult::Err(_) => ()
+  }
+  let _ = ok(c.run("INSERT INTO kvs (k) VALUES (?)", params=[base_codec::json_str("c_ok")]))
+  let _ = ok(d.commit())
+  let _ = ok(c.commit())
+  let _ = ok(o.commit())
+  must(!db.in_savepoint(), "stale write test must leave savepoint_depth == 0")
+  must(sp_has_row(db, "c_ok") && !sp_has_row(db, "stale_b_run") && !sp_has_row(db, "stale_b_exec"), "DB must contain c_ok and reject stale_b_run and stale_b_exec")
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+test "tx_kept caches fixed tx control statements without polluting kept_count, dynamic names, DDL or handle counts" {
+  let r = rig("-tx-kept")
+  let (_, _, stmts_before, _) = sqlite_ffi::table_use()
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (k INTEGER PRIMARY KEY, n INTEGER NOT NULL)"))
+  let _ = ok(db.run("INSERT INTO t (k, n) VALUES (?, ?)", params=[base_codec::json_int(1), base_codec::json_int(0)]))
+  let _ = ok(db.all("SELECT n FROM t WHERE k = 1"))
+  let _ = ok(db.run("UPDATE t SET n = n + 1 WHERE k = ?", params=[base_codec::json_int(1)]))
+  let kept_before = kept_count(db.id)
+  must(kept_before == 3, "expected 3 cached SQL statements, got " + kept_before.to_string())
+  let c = match conn_of(db.id) { Ok(v) => v; Err(e) => panic("sql_native: " + e.message) }
+  must(c.tx_kept.length() == 0, "tx_kept starts empty")
+  let _ = sqlite_ffi::take_meter_json()
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  // 1) One first-opener Burst::in_soon_tx + 5 follow-up Burst::in_soon_tx (6 savepoint pairs), matching Android 17288 ratio.
+  let _ = ok(sql::Burst::new(db).in_soon_tx(schedule, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("UPDATE t SET n = n + 1 WHERE k = ?", params=[base_codec::json_int(1)])
+  }))
+  for i in 0..<5 {
+    let _ = i
+    let _ = ok(sql::Burst::new(db).in_soon_tx(schedule, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+      tx.run("UPDATE t SET n = n + 1 WHERE k = ?", params=[base_codec::json_int(1)])
+    }))
+  }
+  let _ = ok(db.flush_soon())
+  must(kept_count(db.id) == kept_before, "tx_kept must not change kept_count")
+  let tx_len_after_bursts = c.tx_kept.length()
+  must(tx_len_after_bursts == 4, "expected BEGIN IMMEDIATE, COMMIT, SAVEPOINT burst_1, RELEASE SAVEPOINT burst_1 in tx_kept, got " + tx_len_after_bursts.to_string())
+  // Verify metering keeps exact fingerprints and zero spill.
+  let m1 = sqlite_ffi::take_meter_json()
+  let (other1, entries1) = sp_parse_meter(m1)
+  must(other1 == 0L, "expected zero meter spill, got " + other1.to_string() + " in " + m1)
+  let (sp_n, sp_calls) = sp_entry_calls(entries1, "SAVEPOINT ?")
+  must(sp_n == 1 && sp_calls == 6L, "expected 6 SAVEPOINT ? calls for 6 bursts, got " + sp_n.to_string() + "/" + sp_calls.to_string())
+  let (rel_n, rel_calls) = sp_entry_calls(entries1, "RELEASE SAVEPOINT ?")
+  must(rel_n == 1 && rel_calls == 6L, "expected 6 RELEASE SAVEPOINT ? calls for 6 bursts, got " + rel_n.to_string() + "/" + rel_calls.to_string())
+  let (com_n, com_calls) = sp_entry_calls(entries1, "COMMIT")
+  must(com_n == 1 && com_calls == 1L, "expected 1 COMMIT call, got " + com_n.to_string() + "/" + com_calls.to_string())
+  // 2) Repeat with 600 dynamic SAVEPOINT names: tx_kept stays bounded (<= 15) and kept_count unchanged.
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  for i in 0..<600 {
+    let sp = "sp_" + i.to_string()
+    let _ = ok(db.exec("SAVEPOINT " + sp))
+    let _ = ok(db.exec("RELEASE SAVEPOINT " + sp))
+  }
+  let _ = ok(db.exec("COMMIT"))
+  must(c.tx_kept.length() == tx_len_after_bursts && c.tx_kept.length() <= 15, "dynamic savepoints must not enter tx_kept: " + c.tx_kept.length().to_string())
+  must(kept_count(db.id) == kept_before, "dynamic savepoints must not change kept_count")
+  // 3) Cache hits reuse prepared handles without increasing table_use().2.
+  let (_, _, stmts_warm, _) = sqlite_ffi::table_use()
+  for i in 0..<10 {
+    let _ = i
+    let _ = ok(db.exec("BEGIN IMMEDIATE"))
+    let _ = ok(db.exec("SAVEPOINT burst_1"))
+    let _ = ok(db.exec("RELEASE SAVEPOINT burst_1"))
+    let _ = ok(db.exec("COMMIT"))
+  }
+  let (_, _, stmts_after_reuse, _) = sqlite_ffi::table_use()
+  must(stmts_after_reuse == stmts_warm, "tx_kept reuse must allocate zero new stmt slots: " + stmts_warm.to_string() + " -> " + stmts_after_reuse.to_string())
+  // 4) DDL clears both kept and tx_kept; subsequent tx rebuilds tx_kept cleanly.
+  let _ = ok(db.exec("CREATE TABLE u (x INTEGER)"))
+  must(kept_count(db.id) == 0 && c.tx_kept.length() == 0, "DDL must drop both kept and tx_kept")
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  let _ = ok(db.exec("ROLLBACK"))
+  must(c.tx_kept.length() == 2, "tx_kept must rebuild after DDL")
+  // 5) Closing connection finalizes all tx_kept handles (zero leaks).
+  db.close()
+  let (_, _, stmts_after_close, _) = sqlite_ffi::table_use()
+  must(stmts_after_close == stmts_before, "Conn::close must finalize all tx_kept handles: " + stmts_before.to_string() + " -> " + stmts_after_close.to_string())
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+test "real WAL SQLite batch of 6 Burst::in_soon_tx preserves exact savepoint and tx counts" {
+  let r = rig("-sp-wal-6burst")
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (k INTEGER PRIMARY KEY, n INTEGER NOT NULL)"))
+  let _ = ok(db.run("INSERT INTO t (k, n) VALUES (?, ?)", params=[base_codec::json_int(1), base_codec::json_int(0)]))
+  let _ = sqlite_ffi::take_meter_json()
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let rounds = 200
+  let t0 = clock_monotonic_us()
+  for _round in 0..<rounds {
+    for _j in 0..<6 {
+      let _ = ok(sql::Burst::new(db).in_soon_tx(schedule, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+        tx.run("UPDATE t SET n = n + 1 WHERE k = ?", params=[base_codec::json_int(1)])
+      }))
+    }
+    let _ = ok(db.flush_soon())
+  }
+  let elapsed_us = clock_monotonic_us() - t0
+  let rows = ok(db.all("SELECT n FROM t WHERE k = 1"))
+  must(sql::col_int(rows[0], 0) == rounds * 6, "expected all 6-burst updates committed")
+  let meter_json = sqlite_ffi::take_meter_json()
+  let (other_calls, entries) = sp_parse_meter(meter_json)
+  must(other_calls == 0L, "expected zero meter spill, got " + other_calls.to_string())
+  let (sp_n, sp_calls) = sp_entry_calls(entries, "SAVEPOINT ?")
+  let (rel_n, rel_calls) = sp_entry_calls(entries, "RELEASE SAVEPOINT ?")
+  let (beg_n, beg_calls) = sp_entry_calls(entries, "BEGIN IMMEDIATE")
+  let (com_n, com_calls) = sp_entry_calls(entries, "COMMIT")
+  must(sp_n == 1 && sp_calls == (rounds * 6).to_int64(), "expected 6 savepoints per 6-burst batch, got " + sp_calls.to_string())
+  must(rel_n == 1 && rel_calls == (rounds * 6).to_int64(), "expected 6 releases per 6-burst batch, got " + rel_calls.to_string())
+  must(beg_n == 1 && beg_calls == rounds.to_int64(), "expected 1 BEGIN IMMEDIATE per batch, got " + beg_calls.to_string())
+  must(com_n == 1 && com_calls == rounds.to_int64(), "expected 1 COMMIT per batch, got " + com_calls.to_string())
+  let _ = elapsed_us
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+test "tx_kept falls back to db.exec when global STQ_MAX_STMTS (4096) slots are full" {
+  let r = rig("-tx-kept-full")
+  let (_, _, stmts_before, _) = sqlite_ffi::table_use()
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (k INTEGER PRIMARY KEY, n INTEGER NOT NULL)"))
+  let heavy = "INSERT INTO t (k, n) WITH RECURSIVE c(x) AS (SELECT 1000 UNION ALL SELECT x + 1 FROM c WHERE x < 100000) SELECT x, 1 FROM c"
+  // Warm data statements in c.kept while keeping tx_kept cold (no BEGIN/COMMIT/ROLLBACK yet).
+  let _ = ok(db.run("INSERT INTO t (k, n) VALUES (?, ?)", params=[base_codec::json_int(0), base_codec::json_int(0)]))
+  let _ = ok(db.all("SELECT COUNT(*) FROM t WHERE k = ?", params=[base_codec::json_int(0)]))
+  match db.run_within(sql::budget(steps=Some(500L)), heavy) {
+    sql::Within::Out(_) => ()
+    sql::Within::Done(n) => panic("sql_native: expected heavy statement warmup to preempt, got Done(" + n.to_string() + ")")
+    sql::Within::Refused(w) => panic("sql_native: expected heavy statement warmup to preempt, got Refused(" + w + ")")
+    sql::Within::Failed(e) => panic("sql_native: expected heavy statement warmup to preempt, got Failed(" + e.message + ")")
+  }
+  let c = match conn_of(db.id) { Ok(v) => v; Err(e) => panic("sql_native: " + e.message) }
+  must(c.tx_kept.length() == 0, "tx_kept must stay cold before filling stmt table")
+
+  // Saturate all 4096 global statement slots on a helper connection.
+  let helper = match sqlite_ffi::Db::open(":memory:", sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE) {
+    Ok(h) => h
+    Err(e) => panic("sql_native: helper open failed: " + e.message)
+  }
+  let fillers : Array[sqlite_ffi::Stmt] = []
+  let mut used = sqlite_ffi::table_use().2
+  while used < 4096L {
+    match helper.prepare("SELECT 1") {
+      Ok(s) => {
+        fillers.push(s)
+        used += 1L
+      }
+      Err(e) => panic("sql_native: helper prepare failed at used=" + used.to_string() + ": " + e.message)
+    }
+  }
+  must(sqlite_ffi::table_use().2 == 4096L, "expected global stmt table saturated at 4096")
+
+  // (a) Full slots: sql.begin + write + sql.end(commit=true) succeeds via db.exec fallback.
+  match begin(db.id, sql::budget(steps=Some(100000L))) {
+    Ok(_) => ()
+    Err(e) => panic("sql_native: begin failed under full slots: " + e.message)
+  }
+  let _ = ok(db.run("INSERT INTO t (k, n) VALUES (?, ?)", params=[base_codec::json_int(1), base_codec::json_int(11)]))
+  match end(db.id, true) {
+    Ok(_) => ()
+    Err(e) => panic("sql_native: end(commit=true) failed under full slots: " + e.message)
+  }
+  must(c.db.autocommit(), "autocommit must be true after full-slot commit")
+  must(c.tx_kept.length() == 0, "tx_kept must stay empty while stmt table is full")
+  let r1 = ok(db.all("SELECT COUNT(*) FROM t WHERE k = ?", params=[base_codec::json_int(1)]))
+  must(sql::col_int(r1[0], 0) == 1, "row 1 must be committed and readable")
+
+  // (b1) Full slots: sql.begin + write + sql.end(commit=false) reliably rolls back.
+  match begin(db.id, sql::budget(steps=Some(100000L))) {
+    Ok(_) => ()
+    Err(e) => panic("sql_native: begin (rollback) failed under full slots: " + e.message)
+  }
+  let _ = ok(db.run("INSERT INTO t (k, n) VALUES (?, ?)", params=[base_codec::json_int(2), base_codec::json_int(22)]))
+  match end(db.id, false) {
+    Ok(_) => ()
+    Err(e) => panic("sql_native: end(commit=false) failed under full slots: " + e.message)
+  }
+  must(c.db.autocommit(), "autocommit must be true after full-slot rollback")
+  let r2 = ok(db.all("SELECT COUNT(*) FROM t WHERE k = ?", params=[base_codec::json_int(2)]))
+  must(sql::col_int(r2[0], 0) == 0, "row 2 must be rolled back")
+
+  // (b2) Full slots: budget preemption rolls back via direct db.exec("ROLLBACK") and leaves later tx clean.
+  match begin(db.id, sql::budget(steps=Some(2000L))) {
+    Ok(_) => ()
+    Err(e) => panic("sql_native: begin (preempt) failed under full slots: " + e.message)
+  }
+  let _ = ok(db.run("INSERT INTO t (k, n) VALUES (?, ?)", params=[base_codec::json_int(3), base_codec::json_int(33)]))
+  match db.run(heavy) {
+    sql::SqlResult::Ok(_) => panic("sql_native: heavy write should preempt under full slots")
+    sql::SqlResult::Err(e) => must(e.message.starts_with(shell::ASK_PREEMPTED), e.message)
+  }
+  match end(db.id, true) {
+    Ok(j) => must(base_codec::json_get(j, "preempted").is_some(), "end must report preempted")
+    Err(e) => panic("sql_native: end after preempt failed under full slots: " + e.message)
+  }
+  must(c.db.autocommit(), "autocommit must be true after full-slot preempt rollback")
+  let r3 = ok(db.all("SELECT COUNT(*) FROM t WHERE k = ?", params=[base_codec::json_int(3)]))
+  must(sql::col_int(r3[0], 0) == 0, "row 3 must not be visible after preempt rollback")
+
+  // Subsequent tx commits only row 4; rows 2 and 3 remain invisible.
+  match begin(db.id, sql::budget(steps=Some(100000L))) {
+    Ok(_) => ()
+    Err(e) => panic("sql_native: follow-up begin failed: " + e.message)
+  }
+  let _ = ok(db.run("INSERT INTO t (k, n) VALUES (?, ?)", params=[base_codec::json_int(4), base_codec::json_int(44)]))
+  match end(db.id, true) {
+    Ok(_) => ()
+    Err(e) => panic("sql_native: follow-up commit failed: " + e.message)
+  }
+  let r2b = ok(db.all("SELECT COUNT(*) FROM t WHERE k = ?", params=[base_codec::json_int(2)]))
+  let r3b = ok(db.all("SELECT COUNT(*) FROM t WHERE k = ?", params=[base_codec::json_int(3)]))
+  let r4b = ok(db.all("SELECT COUNT(*) FROM t WHERE k = ?", params=[base_codec::json_int(4)]))
+  must(sql::col_int(r2b[0], 0) == 0 && sql::col_int(r3b[0], 0) == 0 && sql::col_int(r4b[0], 0) == 1, "only row 4 should commit after rollbacks")
+
+  // Release helper slots and verify tx_kept resumes caching and closes with zero leak.
+  for s in fillers {
+    let _ = s.finalize()
+  }
+  let _ = helper.close()
+  match begin(db.id, sql::budget(steps=Some(100000L))) {
+    Ok(_) => ()
+    Err(e) => panic("sql_native: post-release begin failed: " + e.message)
+  }
+  match end(db.id, true) {
+    Ok(_) => ()
+    Err(e) => panic("sql_native: post-release commit failed: " + e.message)
+  }
+  match begin(db.id, sql::budget(steps=Some(100000L))) {
+    Ok(_) => ()
+    Err(e) => panic("sql_native: post-release rollback begin failed: " + e.message)
+  }
+  match end(db.id, false) {
+    Ok(_) => ()
+    Err(e) => panic("sql_native: post-release rollback failed: " + e.message)
+  }
+  must(c.tx_kept.length() == 3, "expected BEGIN IMMEDIATE, COMMIT, ROLLBACK cached after release, got " + c.tx_kept.length().to_string())
+  let stmts_warm = sqlite_ffi::table_use().2
+  for _i in 0..<5 {
+    match begin(db.id, sql::budget(steps=Some(100000L))) {
+      Ok(_) => ()
+      Err(e) => panic("sql_native: warm begin failed: " + e.message)
+    }
+    match end(db.id, true) {
+      Ok(_) => ()
+      Err(e) => panic("sql_native: warm commit failed: " + e.message)
+    }
+  }
+  must(sqlite_ffi::table_use().2 == stmts_warm, "tx_kept reuse must not grow stmt slots after release")
+  db.close()
+  let (_, _, stmts_after_close, _) = sqlite_ffi::table_use()
+  must(stmts_after_close == stmts_before, "Conn::close must leak zero stmt slots: " + stmts_before.to_string() + " -> " + stmts_after_close.to_string())
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+test "sql.run/all ATTACH and DETACH invalidate tx_kept so BEGIN IMMEDIATE locks the attached database" {
+  let r = rig("-tx-kept-attach")
+  let (_, _, stmts_before, _) = sqlite_ffi::table_use()
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let aux_path = r.dir + "/aux.db"
+  let peer = match sqlite_ffi::Db::open(aux_path, sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE, busy_timeout_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("sql_native: peer open aux failed: " + e.message)
+  }
+  match peer.exec("CREATE TABLE x (id INTEGER PRIMARY KEY)") {
+    Ok(_) => ()
+    Err(e) => panic("sql_native: peer create table failed: " + e.message)
+  }
+  let c = match conn_of(db.id) { Ok(v) => v; Err(e) => panic("sql_native: " + e.message) }
+  // Warm BEGIN IMMEDIATE + ROLLBACK in tx_kept.
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  let _ = ok(db.exec("ROLLBACK"))
+  must(c.tx_kept.length() == 2, "expected BEGIN IMMEDIATE and ROLLBACK cached before ATTACH")
+
+  // Attach with leading whitespace, line comment, block comment, and mixed case via sql.run.
+  let _ = ok(db.run("  -- note\n /* c */ aTtAcH DATABASE '" + aux_path + "' AS aux"))
+  must(c.tx_kept.length() == 0, "ATTACH via sql.run must invalidate tx_kept")
+
+  // First check db.exec("BEGIN IMMEDIATE") acquires write lock on aux.db.
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  match peer.exec("BEGIN IMMEDIATE") {
+    Ok(_) => {
+      let _ = peer.exec("ROLLBACK")
+      panic("sql_native: peer BEGIN IMMEDIATE must fail with SQLITE_BUSY after ATTACH + exec BEGIN IMMEDIATE")
+    }
+    Err(e) => must(e.code == sqlite_ffi::SQLITE_BUSY, "expected SQLITE_BUSY after exec BEGIN IMMEDIATE, got " + e.code.to_string() + ": " + e.message)
+  }
+  let _ = ok(db.exec("ROLLBACK"))
+  must(c.tx_kept.length() == 2, "expected BEGIN IMMEDIATE and ROLLBACK re-cached after ATTACH")
+
+  // Also check begin(db.id, ...) path acquires write lock on aux.db.
+  match begin(db.id, sql::budget(steps=Some(100000L))) {
+    Ok(_) => ()
+    Err(e) => panic("sql_native: begin after ATTACH failed: " + e.message)
+  }
+  match peer.exec("BEGIN IMMEDIATE") {
+    Ok(_) => {
+      let _ = peer.exec("ROLLBACK")
+      panic("sql_native: peer BEGIN IMMEDIATE must fail with SQLITE_BUSY after ATTACH + sql.begin")
+    }
+    Err(e) => must(e.code == sqlite_ffi::SQLITE_BUSY, "expected SQLITE_BUSY after sql.begin, got " + e.code.to_string() + ": " + e.message)
+  }
+  match end(db.id, false) {
+    Ok(_) => ()
+    Err(e) => panic("sql_native: end(false) after ATTACH failed: " + e.message)
+  }
+
+  // Detach via sql.all with block comment and mixed case.
+  let _ = ok(db.all("/* d */ DeTaCh DATABASE aux"))
+  must(c.tx_kept.length() == 0, "DETACH via sql.all must invalidate tx_kept")
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  match peer.exec("BEGIN IMMEDIATE") {
+    Ok(_) => { let _ = peer.exec("ROLLBACK") }
+    Err(e) => panic("sql_native: peer BEGIN IMMEDIATE must succeed after DETACH, got " + e.code.to_string() + ": " + e.message)
+  }
+  let _ = ok(db.exec("ROLLBACK"))
+
+  // Also cover tight ATTACH'path'AS aux without spaces around quotes.
+  must(c.tx_kept.length() == 2, "expected BEGIN IMMEDIATE and ROLLBACK cached before tight ATTACH")
+  let _ = ok(db.run("ATTACH'" + aux_path + "'AS aux"))
+  must(c.tx_kept.length() == 0, "tight ATTACH'...'AS aux via sql.run must invalidate tx_kept")
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  match peer.exec("BEGIN IMMEDIATE") {
+    Ok(_) => {
+      let _ = peer.exec("ROLLBACK")
+      panic("sql_native: peer BEGIN IMMEDIATE must fail with SQLITE_BUSY after tight ATTACH")
+    }
+    Err(e) => must(e.code == sqlite_ffi::SQLITE_BUSY, "expected SQLITE_BUSY after tight ATTACH, got " + e.code.to_string() + ": " + e.message)
+  }
+  let _ = ok(db.exec("ROLLBACK"))
+  let _ = ok(db.exec("DETACH DATABASE aux"))
+
+  // Leading semicolon before ATTACH via sql.run must invalidate tx_kept and lock aux.db.
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  let _ = ok(db.exec("ROLLBACK"))
+  must(c.tx_kept.length() == 2, "expected BEGIN IMMEDIATE and ROLLBACK cached before semicolon ATTACH")
+  let _ = ok(db.run("; ATTACH '" + aux_path + "' AS aux"))
+  must(c.tx_kept.length() == 0, "semicolon-prefixed ATTACH via sql.run must invalidate tx_kept")
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  match peer.exec("BEGIN IMMEDIATE") {
+    Ok(_) => {
+      let _ = peer.exec("ROLLBACK")
+      panic("sql_native: peer BEGIN IMMEDIATE must fail with SQLITE_BUSY after semicolon ATTACH")
+    }
+    Err(e) => must(e.code == sqlite_ffi::SQLITE_BUSY, "expected SQLITE_BUSY after semicolon ATTACH, got " + e.code.to_string() + ": " + e.message)
+  }
+  let _ = ok(db.exec("ROLLBACK"))
+  let _ = ok(db.exec("DETACH DATABASE aux"))
+
+  // Leading UTF-8 BOM (0xEF 0xBB 0xBF) before ATTACH via sql.run must invalidate tx_kept and lock aux.db.
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  let _ = ok(db.exec("ROLLBACK"))
+  must(c.tx_kept.length() == 2, "expected BEGIN IMMEDIATE and ROLLBACK cached before BOM ATTACH")
+  let bom_b = Bytes::new(3)
+  bom_b[0] = 0xEF as Byte
+  bom_b[1] = 0xBB as Byte
+  bom_b[2] = 0xBF as Byte
+  let bom = bom_b.to_string()
+  let _ = ok(db.run(bom + "ATTACH '" + aux_path + "' AS aux"))
+  must(c.tx_kept.length() == 0, "BOM-prefixed ATTACH via sql.run must invalidate tx_kept")
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  match peer.exec("BEGIN IMMEDIATE") {
+    Ok(_) => {
+      let _ = peer.exec("ROLLBACK")
+      panic("sql_native: peer BEGIN IMMEDIATE must fail with SQLITE_BUSY after BOM ATTACH")
+    }
+    Err(e) => must(e.code == sqlite_ffi::SQLITE_BUSY, "expected SQLITE_BUSY after BOM ATTACH, got " + e.code.to_string() + ": " + e.message)
+  }
+  let _ = ok(db.exec("ROLLBACK"))
+  let _ = ok(db.exec("DETACH DATABASE aux"))
+
+  // Positive allowlist must keep tx_kept warm across plain DML and SELECT statements.
+  let _ = ok(db.exec("CREATE TABLE dml_keep (id INTEGER PRIMARY KEY)"))
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  let _ = ok(db.exec("ROLLBACK"))
+  must(c.tx_kept.length() == 2, "expected BEGIN IMMEDIATE and ROLLBACK cached before DML/SELECT")
+  let _ = ok(db.run("INSERT INTO dml_keep (id) VALUES (1)"))
+  must(c.tx_kept.length() == 2, "plain INSERT via sql.run must keep tx_kept")
+  let rows = ok(db.all("SELECT id FROM dml_keep"))
+  must(rows.length() == 1 && c.tx_kept.length() == 2, "plain SELECT via sql.all must keep tx_kept")
+  let _ = ok(db.run("UPDATE dml_keep SET id = 2 WHERE id = 1"))
+  must(c.tx_kept.length() == 2, "plain UPDATE via sql.run must keep tx_kept")
+  let _ = ok(db.run("DELETE FROM dml_keep WHERE id = 2"))
+  must(c.tx_kept.length() == 2, "plain DELETE via sql.run must keep tx_kept")
+
+  let _ = peer.close()
+  db.close()
+  let (_, _, stmts_after_close, _) = sqlite_ffi::table_use()
+  must(stmts_after_close == stmts_before, "ATTACH test must leak zero stmt slots: " + stmts_before.to_string() + " -> " + stmts_after_close.to_string())
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+test "tx_kept yields its 4096th slot to cross-conn, same-conn and open prepares and closes cleanly while full" {
+  let r = rig("-tx-kept-reclaim")
+  let (_, _, stmts_before, _) = sqlite_ffi::table_use()
+  let db_a = ok(sql::Sql::open(r.sh, "acct_a"))
+  let db_b = ok(sql::Sql::open(r.sh, "acct_b"))
+  let c_a = match conn_of(db_a.id) { Ok(v) => v; Err(e) => panic("sql_native: " + e.message) }
+  let helper = match sqlite_ffi::Db::open(":memory:", sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE) {
+    Ok(h) => h
+    Err(e) => panic("sql_native: helper open failed: " + e.message)
+  }
+  let fillers : Array[sqlite_ffi::Stmt] = []
+  let mut used = sqlite_ffi::table_use().2
+  while used < 4095L {
+    match helper.prepare("SELECT 1") {
+      Ok(s) => {
+        fillers.push(s)
+        used += 1L
+      }
+      Err(e) => panic("sql_native: helper prepare failed at used=" + used.to_string() + ": " + e.message)
+    }
+  }
+  must(sqlite_ffi::table_use().2 == 4095L, "expected 4095 stmt slots occupied")
+
+  // Cross-connection reclaim: db_a takes slot 4096 with BEGIN IMMEDIATE; db_b's SELECT 42 reclaims it.
+  let _ = ok(db_a.exec("BEGIN IMMEDIATE"))
+  must(c_a.tx_kept.length() == 1 && sqlite_ffi::table_use().2 == 4096L, "expected db_a BEGIN IMMEDIATE on slot 4096")
+  let r42 = ok(db_b.all("SELECT 42"))
+  must(sql::col_int(r42[0], 0) == 42, "db_b SELECT 42 must succeed by reclaiming db_a tx_kept")
+  must(c_a.tx_kept.length() == 0, "db_a tx_kept must be reclaimed for db_b SELECT 42")
+  let _ = ok(db_a.exec("COMMIT"))
+  must(c_a.db.autocommit(), "db_a COMMIT must succeed via SQLITE_NOMEM fallback after reclaim")
+
+  // Re-adjust to 4095 occupied slots (SELECT 42 now occupies one slot in db_b.kept).
+  while sqlite_ffi::table_use().2 > 4095L && fillers.length() > 0 {
+    match fillers.pop() {
+      Some(s) => { let _ = s.finalize() }
+      None => ()
+    }
+  }
+  must(sqlite_ffi::table_use().2 == 4095L, "expected 4095 stmt slots before same-conn check")
+
+  // Same-connection reclaim: db_a takes slot 4096 with BEGIN IMMEDIATE; db_a's SELECT 43 reclaims it.
+  let _ = ok(db_a.exec("BEGIN IMMEDIATE"))
+  must(c_a.tx_kept.length() == 1 && sqlite_ffi::table_use().2 == 4096L, "expected db_a BEGIN IMMEDIATE on slot 4096 (same-conn)")
+  let r43 = ok(db_a.all("SELECT 43"))
+  must(sql::col_int(r43[0], 0) == 43, "db_a SELECT 43 must succeed by reclaiming own tx_kept")
+  must(c_a.tx_kept.length() == 0, "db_a tx_kept must be reclaimed for own SELECT 43")
+  let _ = ok(db_a.exec("COMMIT"))
+  must(c_a.db.autocommit(), "db_a COMMIT must succeed via SQLITE_NOMEM fallback (same-conn)")
+
+  // Open pragma reclaim: close db_b, fill back to 4095, hold 1 tx_kept on db_a, then Sql::open succeeds.
+  db_b.close()
+  while sqlite_ffi::table_use().2 < 4095L {
+    match helper.prepare("SELECT 1") {
+      Ok(s) => fillers.push(s)
+      Err(e) => panic("sql_native: helper refill failed: " + e.message)
+    }
+  }
+  while sqlite_ffi::table_use().2 > 4095L && fillers.length() > 0 {
+    match fillers.pop() {
+      Some(s) => { let _ = s.finalize() }
+      None => ()
+    }
+  }
+  must(sqlite_ffi::table_use().2 == 4095L, "expected 4095 stmt slots before open check")
+  let _ = ok(db_a.exec("BEGIN IMMEDIATE"))
+  must(c_a.tx_kept.length() == 1 && sqlite_ffi::table_use().2 == 4096L, "expected db_a BEGIN IMMEDIATE on slot 4096 (open check)")
+  let db_open = ok(sql::Sql::open(r.sh, "acct_open"))
+  must(c_a.tx_kept.length() == 0, "Sql::open pragma_int/pragma_text must reclaim db_a tx_kept")
+  let _ = ok(db_a.exec("ROLLBACK"))
+  must(c_a.db.autocommit(), "db_a ROLLBACK must succeed via SQLITE_NOMEM fallback after open reclaim")
+
+  // Close while table is saturated at 4096 (without freeing fillers first): slots drop cleanly and hit baseline after filler cleanup.
+  while sqlite_ffi::table_use().2 > 4094L && fillers.length() > 0 {
+    match fillers.pop() {
+      Some(s) => { let _ = s.finalize() }
+      None => ()
+    }
+  }
+  let _ = ok(db_open.exec("BEGIN IMMEDIATE"))
+  let _ = ok(db_open.exec("ROLLBACK"))
+  let c_open = match conn_of(db_open.id) { Ok(v) => v; Err(e) => panic("sql_native: " + e.message) }
+  let open_held = (kept_count(db_open.id) + c_open.tx_kept.length()).to_int64()
+  must(c_open.tx_kept.length() == 2, "expected db_open to hold 2 tx_kept handles before full close")
+  while sqlite_ffi::table_use().2 < 4096L {
+    match helper.prepare("SELECT 1") {
+      Ok(s) => fillers.push(s)
+      Err(e) => panic("sql_native: helper saturate failed: " + e.message)
+    }
+  }
+  let used_before_close = sqlite_ffi::table_use().2
+  must(used_before_close == 4096L, "expected saturated 4096 before db_open.close()")
+  db_open.close()
+  must(sqlite_ffi::table_use().2 == used_before_close - open_held, "closing db_open while full must free exactly its kept+tx_kept slots")
+  db_a.close()
+  for s in fillers {
+    let _ = s.finalize()
+  }
+  let _ = helper.close()
+  let (_, _, stmts_after_close, _) = sqlite_ffi::table_use()
+  must(stmts_after_close == stmts_before, "reclaim test must leak zero stmt slots: " + stmts_before.to_string() + " -> " + stmts_after_close.to_string())
+  let _ = ok(sql::delete_db(r.sh, "acct_a"))
+  let _ = ok(sql::delete_db(r.sh, "acct_b"))
+  let _ = ok(sql::delete_db(r.sh, "acct_open"))
+  r.done()
+}

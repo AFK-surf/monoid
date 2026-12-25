@@ -15,6 +15,7 @@ import { commaConnects, makeComma } from "./index.ts";
 import { CmftConnectRuntime } from "./cmft.ts";
 import { type CommaChats, CommaSurface, OwnerActivity, workspaceMetaOf } from "./surface.ts";
 import { CHANGED, type ChangedKeys, READ, READ_FILE, SAY, TASK, TASK_BACK, type WorkspaceReads, answerText, peerChangeNotifier, peerRead, workspaceRead } from "./peer.ts";
+import { CommaReadCache } from "./read-cache.ts";
 import { RelayedTasks } from "./relayed.ts";
 import { candidates as modelsRun } from "../sessions/model-choice.ts";
 import { routerReadFile, routerReads, routerSaysAfter } from "./chats.ts";
@@ -106,11 +107,20 @@ export const CommaLive = Layer.effectDiscard(
     // (on the origin of the workspace read, `ws`: outflow.ts `Of`)
     const linked = (op: string, args: Json) => (op === "outflowChats" ? { ...args, pages: agents.pages(wsOfArgs(args)) } : args);
     // Another station of the workspace reading this one's statistics, for the Comma connect there.
-    bus.on(READ, peerRead((op, args, lang) => readers.read(op, linked(op, args), lang), () => cloud.home(), stationLang,
-      () => scopeVersion, (peer, workspace) => { member(cloud, peer, workspace); }));
+    // (every station of the workspace reads the same answer of this one within a second or two of it moving: one read
+    // serves them all, and this station's own: read-cache.ts)
+    const readCache = new CommaReadCache(store.db, data);
+    bus.on(READ, peerRead((op, args, lang) => {
+      const asked = linked(op, args);
+      return readCache.answer(op, asked, lang, () => readers.read(op, asked, lang));
+    }, () => cloud.home(), stationLang, () => scopeVersion, (peer, workspace) => { member(cloud, peer, workspace); }));
     const readsFor = (workspace: string): WorkspaceReads => ({
       of: () => ({ workspace, home: workspace === cloud.home() }),
-      here: (op, args) => readers.read(op, linked(op, { ...args, lang: stationLang() }), stationLang(), { background: true }),
+      here: (op, args) => {
+        const lang = stationLang();
+        const asked = linked(op, { ...args, lang });
+        return readCache.answer(op, asked, lang, () => readers.read(op, asked, lang, { background: true }));
+      },
       others: async () => {
         const roster = await bus.ask("", { method: "peers", workspace });
         if (roster?.current !== true) throw new Error("the roster is not current");
@@ -317,20 +327,34 @@ export const CommaLive = Layer.effectDiscard(
           dataDir: data,
           sendNotification: (connectId, method, params) => sendCommaNotification(connectId, method, params),
           connectServerUrl: (connectId) => commaConnects(config.raw()).find((c) => c.id === connectId && c.enabled)?.server ?? null,
+          // (what the process before left taken up once it is gone, never in the overlap: cmft.ts `takeUpAfterHandover`)
+          previousGone: previous.gone,
         });
         rt.start();
         agents.hub.setExtraInstructions((key) => rt.extraInstructions(key));
         agents.hub.setHostIsolated((key) => rt.hostIsolated(key));
-        agents.mcp.setSessionTools((session) => rt.resolveSessionToolsFor(session), (session) => rt.withheldFor(session));
-        return rt;
-      }),
-      (rt) =>
-        Effect.promise(async () => {
+        agents.hub.setHandoverReopen((key) => rt.handoverReopen(key));
+        agents.hub.setTurnFramesHook((k, t, ids) => rt.confirmTurnFrames(k, t, ids));
+        agents.mcp.setSessionTools((session, server) => rt.resolveSessionToolsFor(session, server), (session) => rt.withheldFor(session));
+        // Let go once the agents' door took its last request, before the sessions are handed over (agents.ts
+        // `closeDoor`): an agent's `/mcp` call meanwhile still finds its session's servers, never none.
+        let detached = false;
+        agents.onDoorClosed(async () => {
+          if (detached) return;
+          detached = true;
+          // (what is owed a reopen kept for the handover written after this: `close` lets the servers go)
+          const handoverReopen = rt.handoverReopenSnapshot();
+          agents.hub.setHandoverReopen(handoverReopen.size > 0 ? (key) => handoverReopen.has(key) : null);
           agents.hub.setExtraInstructions(null);
           agents.hub.setHostIsolated(null);
+          agents.hub.setTurnFramesHook(null);
           agents.mcp.setSessionTools(undefined);
           await rt.close();
-        }),
+        });
+        return rt;
+      }),
+      // (let go after the agents' door closed, above: this part stops first, while the door still takes requests)
+      () => Effect.void,
     );
     const comma = yield* connectsPart((options) => makeComma({ ...options, scope, empty, home: () => cloud.home(), within,
       scopeVersion: () => scopeVersion, onScopeChange, previousExited: previous.exited,

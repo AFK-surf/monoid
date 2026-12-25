@@ -32,6 +32,7 @@ enum Asks {
   Options
   Text
   Login
+  PluginOff
 }
 
 ///|
@@ -47,7 +48,15 @@ fn decision_asks(m : sfbase::Message) -> Asks {
     Option::Some(at2) if (match at2.signin { Some(_) => true, _ => false }) => card_asks(m)
     Option::Some(at3) if (match at3.rig { Some(_) => true, _ => false }) => card_asks(m)
     Option::Some(at4) if (match at4.password { Some(_) => true, _ => false }) => card_asks(m)
-    Option::Some(at6) if (match at6.plugin { Some(_) => true, _ => false }) && sfbase::plugins_feature.get() => card_asks(m)
+    Option::Some(at6) if (match at6.plugin { Some(_) => true, _ => false }) =>
+    if sfbase::plugins_feature.get() {
+      card_asks(m)
+    } else {
+      match at6.plugin {
+        Some(pa) if pa.status == "" && !decision_settled(m) => .PluginOff
+        _ => card_asks(m)
+      }
+    }
     Option::Some(at5) if at5.kind == "text" && at5.vault == "" => Asks::Text
     _ => .Options
   }
@@ -144,6 +153,9 @@ fn decision_shut(here : MessageNodeHere) -> String {
     sf::t("web-main.decisions.shutArchived")
   } else if view.updating {
     sf::t("web-main.decisions.shutUpdating")
+  } else if view.offline && sfbase::chat_away_network(view) {
+    // (this device off the network, not the station: said as the chat's foot says it)
+    sf::t("web-main.decisions.shutNetwork")
   } else if view.offline {
     sf::t("web-main.decisions.shutOffline")
   } else {
@@ -186,9 +198,28 @@ fn message_decision_node(v : view::View, src : sfbase::Source, here : MessageNod
       |> ignore
       (Options, _) | (.Text, _) | (Login, None) => decision_rooms_node(p, src, here, m, actions)
       (Login, Some(core)) => decision_login_node(p, src, here, core, m, locked)
+      (PluginOff, _) => decision_plugin_off_node(p, src, here, m, core)
       _ => ()
     }
   }, loc="src/sfpages/message_decision_node.pion@stillfail")
+}
+
+///|
+/// Under a post whose plugin ask waits while 实验性功能 › 工作区插件 is off on this device: a quiet step card telling
+/// the viewer why no approval card is shown and opening 设置 › 实验性功能, with 忽略 under it while asked.
+fn decision_plugin_off_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, core : Option[settings::Core]) -> Unit {
+  v.box(fn(b) {
+    sf::style_node(b, fn() { decision_box() }, loc="src/sfpages/message_decision_node.pion@stillfail")
+    sfbase::step_card_node(b, fn() { sf::t("web-pages.plugins.ask.featureOffTitle") }, fn() { sf::t("web-pages.plugins.ask.featureOffNote") }, fn() {
+      if here.picture is Option::None && core is Some(_) {
+        Some(fn() { sfbase::open_page(.Setting(.Experimental)) })
+      } else {
+        Option::None
+      }
+    }, loc="src/sfpages/message_decision_node.pion@stillfail")
+    ask_dismiss_node(b, src, here, fn() { m().seq }, fn() { m().asked }, fn() { false }, fn() { true }, false)
+  }, loc="src/sfpages/message_decision_node.pion@stillfail")
+  |> ignore
 }
 
 ///|
@@ -253,7 +284,7 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
     }
   }
   // open, then settled: one place under the post with one thing in it at a time, the open card fading where it is
-  // while its room gives way to how it went (a pick said `leave`, mbui's pick_leave.mbt). The card answered is the same
+  // while its room gives way to how it went (a pick said `leave`, Invar's view/pick_leave.pion). The card answered is the same
   // thing changing look, never the card closing and its line coming as two things beside each other (the user,
   // 2026-11-09). What the open side shows does not ask again whether it is settled: it leaves as it was at the press.
   v.box(fn(rooms) {
@@ -394,33 +425,11 @@ fn decision_options_node(v : view::View, src : sfbase::Source, here : MessageNod
       ("thread", thread.to_int().to_string()),
       ("seq", m().seq.to_int().to_string()),
     ]
-    let mut busy : Option[Int] = Option::None
-    for d in settings::items(src.topic("doing", collections::ordered_map_new()).get().value, "doing") {
-      let dv = Some(d)
-      if settings::text(dv, "call") == "decision.answer" && settings::text(dv, "stage") != "failed" {
-        let params = settings::field(dv, "params")
-        let mut all_match = true
-        for let mut i = 0; i < on.length(); i = i + 1 {
-          if settings::text(params, on[i].0) != on[i].1 {
-            all_match = false
-            break
-          }
-        }
-        if all_match {
-          let opt_label = settings::text(params, "option")
-          let opts = list()
-          let mut found : Option[Int] = Option::None
-          for let mut i = 0; i < opts.length(); i = i + 1 {
-            if opts[i].label == opt_label {
-              found = Some(i)
-              break
-            }
-          }
-          busy = found
-        }
-      }
+    guard settings::doing_among(sfbase::doing_now(src), fn(d) { settings::doing_matches(d, ["decision.answer"], on) }) is Some(d) else { return Option::None }
+    for i, o in list() {
+      if o.label == d.params.get("option") { return Some(i) }
     }
-    busy
+    Option::None
   }
   let chosen = fn() -> Array[Int] {
     guard settled() else { return [] }
@@ -435,8 +444,7 @@ fn decision_options_node(v : view::View, src : sfbase::Source, here : MessageNod
       guard !here_moving_refused(here) else { return }
       // picked, felt as something done (a no as something refused: act)
       ui::haptic(.Confirm)
-      // (answered while 待处理 is gone through on a phone: on to the next of it, sfbase's review.pion)
-      sfbase::act(src, sf::t("web-main.decisions.answerWhat", args=[("option", o.label)]), "", "decision.answer", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(now.seq, Option::None)), ("option", codec::Json::String(o.label)), ("serialized", codec::Json::True)])), ok=fn(_) { sfbase::review_answered(here.station, here.session, now.seq) })
+      sfbase::act(src, sf::t("web-main.decisions.answerWhat", args=[("option", o.label)]), "", "decision.answer", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(now.seq, Option::None)), ("option", codec::Json::String(o.label)), ("serialized", codec::Json::True)])))
       // (its answer said in the chat, sent from here: the list goes to its end, as for words sent; one that closes
       // the card says nothing there)
       if !o.closes {
@@ -509,21 +517,7 @@ fn decision_picks_node(v : view::View, src : sfbase::Source, here : MessageNodeH
       ("thread", thread.to_int().to_string()),
       ("seq", m().seq.to_int().to_string()),
     ]
-    for d in settings::items(src.topic("doing", collections::ordered_map_new()).get().value, "doing") {
-      let dv = Some(d)
-      if settings::text(dv, "call") == "decision.answer" && settings::text(dv, "stage") != "failed" {
-        let params = settings::field(dv, "params")
-        let mut all_match = true
-        for let mut i = 0; i < on.length(); i = i + 1 {
-          if settings::text(params, on[i].0) != on[i].1 {
-            all_match = false
-            break
-          }
-        }
-        if all_match { return true }
-      }
-    }
-    false
+    sfbase::core_doing(src, ["decision.answer"], on)
   }
   let shut = fn() { decision_shut(here) != "" || here_moving(here) }
   let enabled = fn() { !settled() && !shut() && !busy() }
@@ -573,7 +567,6 @@ fn decision_picks_node(v : view::View, src : sfbase::Source, here : MessageNodeH
           ("options", options_json),
           ("serialized", codec::Json::True),
         ])),
-        ok=fn(_) { sfbase::review_answered(here.station, here.session, now.seq) },
       )
       sfbase::sent_here_told(here.station + "\u{1}" + here.session, flies=false)
     })
@@ -582,7 +575,9 @@ fn decision_picks_node(v : view::View, src : sfbase::Source, here : MessageNodeH
   v.box(fn(r) {
     sf::style_node(r, fn() { ui::style(max_w=.Fixed(sf::options_most_width(tuples(), true))) }, loc="src/sfpages/message_decision_node.pion@stillfail")
     r.width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
-    sf::ask_glass_card_node(r, fn(k) {
+    // (Comma's look: its QuestionCard's 16pt card, 回复 at its foot's end, its tray's 8pt concentric with it)
+    let comma = sf::comma_look_now()
+    let body = fn(k : view::View) {
       k.on_key(fn(ev) {
         if ev.code == ui::key_code_enter && (ev.mods & (ui::mod_cmd | ui::mod_ctrl)) != 0 && !shut() {
           send()
@@ -594,9 +589,9 @@ fn decision_picks_node(v : view::View, src : sfbase::Source, here : MessageNodeH
       |> ignore
       sf::options_card_node(k, tuples, enabled, fn() { Option::None }, multiple=true, picked=picked_indices, on_toggle=on_toggle, loc="src/sfpages/message_decision_node.pion@stillfail")
       |> ignore
-      settings::ask_tray_node(k, fn(tray) {
+      settings::ask_tray_node(k, words_in=comma, fn(tray) {
         tray.box(fn(f) {
-          sf::style_node(f, fn() { sf::ask_foot.then(ui::css("w=Full")) }, loc="src/sfpages/message_decision_node.pion@stillfail")
+          sf::style_node(f, fn() { sf::ask_foot.then(ui::css(if comma { "w=Full justify=JEnd" } else { "w=Full" })) }, loc="src/sfpages/message_decision_node.pion@stillfail")
           f.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
           sf::button_node(f, fn() {
             let n = picked_indices().length()
@@ -605,13 +600,17 @@ fn decision_picks_node(v : view::View, src : sfbase::Source, here : MessageNodeH
             } else {
               sf::t("web-main.decisions.replyCount", args=[("n", n.to_string())])
             }
-          }, send, tone=.Primary, busy=busy, disabled=fn() { busy() || shut() || settled() || picked_indices().length() == 0 }, card_words=true, loc="src/sfpages/message_decision_node.pion@stillfail")
+          }, send, tone=.Primary, busy=busy, disabled=fn() { busy() || shut() || settled() || picked_indices().length() == 0 }, card_words=!comma, pad_x?=if comma { Some(16.0) } else { Option::None }, min_width?=if comma { Some(72.0) } else { Option::None }, loc="src/sfpages/message_decision_node.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/message_decision_node.pion@stillfail")
         |> ignore
       })
-    }, loc="src/sfpages/message_decision_node.pion@stillfail")
-    |> ignore
+    }
+    if comma {
+      sf::ask_glass_card_node(r, body, radius=sf::comma_card_corner, inset=16.0, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+    } else {
+      sf::ask_glass_card_node(r, body, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+    }
   }, loc="src/sfpages/message_decision_node.pion@stillfail")
   |> ignore
 }
@@ -619,6 +618,7 @@ fn decision_picks_node(v : view::View, src : sfbase::Source, here : MessageNodeH
 ///|
 fn decision_reply_reset() -> Unit {
   reply_fields.clear()
+  reply_cards.clear()
   option_picks.clear()
 }
 
@@ -638,6 +638,16 @@ fn decision_reply_node(v : view::View, src : sfbase::Source, here : MessageNodeH
     decision_reply_card_node(r, src, here, m)
   }, loc="src/sfpages/message_decision_node.pion@stillfail")
   |> ignore
+}
+
+///|
+/// Whether a text card of chat `r` drawn now holds an answer not sent (sfbase's chat_answer_written).
+fn reply_written(r : sfbase::ChatRef) -> Bool {
+  for k in reply_cards.keys() {
+    if reply_cards.get(k) is Some((chat, card, shut)) && chat == r.station + "\u{1}" + r.session && card.alive() && !shut() &&
+    reply_fields.get(k) is Some(f) && f.text().trim() != "" { return true }
+  }
+  false
 }
 
 ///|
@@ -666,14 +676,21 @@ fn decision_reply_card_node(v : view::View, src : sfbase::Source, here : Message
       guard !here_moving_refused(here) else { return }
       // sent, felt as something done (a no as something refused: act)
       ui::haptic(.Confirm)
-      sfbase::act(src, sf::t("web-main.decisions.reply"), doing, "decision.reply", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(now.seq, Option::None)), ("text", codec::Json::String(words)), ("serialized", codec::Json::True)])), ok=fn(_) { sfbase::review_answered(here.station, here.session, now.seq) })
+      sfbase::act(src, sf::t("web-main.decisions.reply"), doing, "decision.reply", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(now.seq, Option::None)), ("text", codec::Json::String(words)), ("serialized", codec::Json::True)])))
       // (its answer said in the chat, sent from here: the list goes to its end, as for words sent)
       sfbase::sent_here_told(here.station + "\u{1}" + here.session, flies=false)
     })
   }
   let shut = fn() { decision_shut(here) != "" || here_moving(here) }
+  for k in reply_cards.keys() {
+    if reply_cards.get(k) is Some((_, card, _)) && !card.alive() { reply_cards.remove(k) }
+  }
+  reply_cards.set(key, (here.station + "\u{1}" + here.session, v, shut))
   v.reacts(shut, fn(off) { if off && field.focused() { field.let_go() } })
-  sf::ask_glass_card_node(v, fn(k) {
+  // (Comma's look: its QuestionCard's 16pt card, the field's 8pt corners corner_inset in concentric with it, 回复 at its
+  // foot's end)
+  let comma = sf::comma_look_now()
+  let body = fn(k : view::View) {
     // Top zone: recessed multiline field concentric with the 26pt card corner (`corner_inset = 8`, `row_corner = 18`),
     // its inner text inset `S4` (16pt) aligning its placeholder to the exact 24pt left rail of `回复` below.
     k.box(fn(b) {
@@ -681,7 +698,7 @@ fn decision_reply_card_node(v : view::View, src : sfbase::Source, here : Message
       .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
       .padding(.Is((sf::corner_inset, sf::corner_inset, sf::corner_inset, 12.0)), loc="src/sfpages/message_decision_node.pion@stillfail")
       |> ignore
-      sf::textarea_node(b, field, rows=2, most=8, corner=sf::row_corner, placeholder_by=fn() {
+      let typed = sf::textarea_node(b, field, rows=2, most=8, corner=sf::row_corner, placeholder_by=fn() {
         match m().card {
           Option::Some(at) => match at.placeholder { placeholder => if utf16::trim(placeholder, chars=" \n\t") != "" {
             placeholder
@@ -690,31 +707,34 @@ fn decision_reply_card_node(v : view::View, src : sfbase::Source, here : Message
           }, _ => panic("unreachable") }
           _ => sf::t("web-main.decisions.replyPlaceholder")
         }
-      }, disabled=fn() { busy() || shut() }, solid=true, card_words=false)
-      // (⌘Enter, Ctrl+Enter elsewhere: sent from the field, as 回复 pressed)
-      .on_key(fn(k) {
-        if k.code == ui::key_code_enter && (k.mods & (ui::mod_cmd | ui::mod_ctrl)) != 0 && !shut() {
+      }, disabled=fn() { busy() || shut() }, solid=true, card_words=false, submitted=fn(_) {
+        if !shut() {
           send()
-          true
-        } else {
-          false
         }
       })
-      |> ignore
+      // Follow 快捷键's 发送 setting (prefs sendKey) just like composer_field_node.
+      ui::field_sends_by(typed, fn() {
+        let command = settings::sends_by_command(src.topic("prefs", collections::ordered_map_new()).get().value)
+        (sf::enter_sends(command=command), sf::command_sends(command))
+      })
     }, loc="src/sfpages/message_decision_node.pion@stillfail")
     |> ignore
     // Bottom zone: hairline-separated action tray (`ask_tray_node`) with concentric `回复` button.
-    settings::ask_tray_node(k, fn(tray) {
+    settings::ask_tray_node(k, words_in=comma, fn(tray) {
       tray.box(fn(f) {
-        sf::style_node(f, fn() { sf::ask_foot.then(ui::css("w=Full")) }, loc="src/sfpages/message_decision_node.pion@stillfail")
+        sf::style_node(f, fn() { sf::ask_foot.then(ui::css(if comma { "w=Full justify=JEnd" } else { "w=Full" })) }, loc="src/sfpages/message_decision_node.pion@stillfail")
         f.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
-        sf::button_node(f, fn() { sf::t("web-main.decisions.reply") }, send, tone=.Primary, busy=busy, disabled=fn() { busy() || shut() || utf16::trim(field.composed_said(), chars=" \n\t") == "" }, card_words=true, loc="src/sfpages/message_decision_node.pion@stillfail")
+        sf::button_node(f, fn() { sf::t("web-main.decisions.reply") }, send, tone=.Primary, busy=busy, disabled=fn() { busy() || shut() || utf16::trim(field.composed_said(), chars=" \n\t") == "" }, card_words=!comma, pad_x?=if comma { Some(16.0) } else { Option::None }, min_width?=if comma { Some(72.0) } else { Option::None }, loc="src/sfpages/message_decision_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/message_decision_node.pion@stillfail")
       |> ignore
     })
-  }, loc="src/sfpages/message_decision_node.pion@stillfail")
-  |> ignore
+  }
+  if comma {
+    sf::ask_glass_card_node(v, body, radius=sf::comma_card_corner, inset=16.0, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+  } else {
+    sf::ask_glass_card_node(v, body, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+  }
 }
 
 ///|
@@ -862,6 +882,7 @@ fn need_card_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
 /// Its agent's prompt cache over, at the foot of the chat's list (in a message_row_frame_node, as need_card_node is):
 /// what going on would read again and the choice of how it goes on (接着聊 / 换新上下文).
 fn chat_cache_cold_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, cold : () -> Option[(String, String, String, Bool)]) -> Unit {
+  let row = chat_row_view(v, here)
   let key = here.station + ":" + here.session
   let doing = fn() {
     match cold() {
@@ -869,7 +890,7 @@ fn chat_cache_cold_node(v : view::View, src : sfbase::Source, here : MessageNode
       Option::None => ""
     }
   }
-  let held = fn() { sfbase::doing(doing()) || (here.view)().offline || here_moving(here) }
+  let held = fn() { sfbase::doing(doing()) || (row.offline)() || (row.moving)() }
   let status = fn() { collections::opt_map(cold(), fn(c) { c.1 }).unwrap_or("") }
   let detail = fn() { collections::opt_map(cold(), fn(c) { c.2 }).unwrap_or("") }
   let chooser_h = fn(b : view::View) {
@@ -935,6 +956,9 @@ fn chat_cache_cold_node(v : view::View, src : sfbase::Source, here : MessageNode
         .row(.Is(true), loc="src/sfpages/message_decision_node.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfpages/message_decision_node.pion@stillfail")
         |> ignore
+        // (its change on its way to the station: a ring before it)
+        at.show(fn() { sfbase::doing(doing()) }, fn(r) { sf::spinner_node(r, size=sf::spinner_size, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore }, loc="src/sfpages/message_decision_node.pion@stillfail")
+        let cn = composing_node.untracked()
         sf::capsule_chooser_node(at, fn() {
           if collections::opt_map(cold(), fn(c) { c.3 }).unwrap_or(false) {
             sf::t("web-main.chat.afresh")
@@ -951,9 +975,9 @@ fn chat_cache_cold_node(v : view::View, src : sfbase::Source, here : MessageNode
           }
         }, side=view::Side::Top, disabled=held, on_open=fn(on) {
           if on {
-            composing_node.choosing_cache.set(key, true)
-          } else if composing_node.choosing_cache.contains(key) {
-            composing_node.choosing_cache.remove(key, loc="src/sfpages/message_decision_node.pion@stillfail")
+            cn.choosing_cache.set(key, true)
+          } else if cn.choosing_cache.contains(key) {
+            cn.choosing_cache.remove(key, loc="src/sfpages/message_decision_node.pion@stillfail")
           }
         }, loc="src/sfpages/message_decision_node.pion@stillfail")
         |> ignore
@@ -996,8 +1020,9 @@ fn chat_cache_cold_node(v : view::View, src : sfbase::Source, here : MessageNode
 ///|
 /// A chat's failed or refused migration to another station, as a dismissible inline card at the foot of its list
 /// (in a message_row_frame_node, matching chat_feedback_node): alert icon aligned to the first line, title + wrapped
-/// reason, Retry and × dismiss.
+/// reason, moving it there again light or whole, and × dismiss.
 fn chat_move_failed_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, failed : () -> Option[(String, String, String, Double)]) -> Unit {
+  let row = chat_row_view(v, here)
   let meta_line = fn(b : view::View) { ui::sp_at(b.words_scale(), sf::theme().t.meta_line) }
   let head = fn(b : view::View) { sf::dmax(meta_line(b), 28.0) }
   let title = fn() {
@@ -1058,14 +1083,6 @@ fn chat_move_failed_node(v : view::View, src : sfbase::Source, here : MessageNod
         .gap(.Is(ui::Space::S1.px()), loc="src/sfpages/message_decision_node.pion@stillfail")
         .shrink(.Is(0.0), loc="src/sfpages/message_decision_node.pion@stillfail")
         |> ignore
-        acts.show(fn() { !src.read_only && !(here.view)().offline && !here_moving(here) }, at_once=true, fn(r) {
-          sf::link_node(r, fn() { sf::t("web-main.chat.moveRetry") }, fn() {
-            guard signals::untracked(failed) is Some((to_id, to_name, _, at)) else { return }
-            guard to_id != "" else { return }
-            chat_move_retry(src, here.station, here.session, to_id, to_name, at)
-          }, style=fn() { feedback_open_words }, ink=fn() { sf::theme().p.text }, loc="src/sfpages/message_decision_node.pion@stillfail")
-          |> ignore
-        }, loc="src/sfpages/message_decision_node.pion@stillfail")
         sf::icon_button_node(acts, "close", fn() { sf::t("web-main.chat.moveFailedDismiss") }, fn() {
           guard !here_moving_refused(here) else { return }
           guard signals::untracked(failed) is Some((_, _, _, at)) else { return }
@@ -1084,6 +1101,27 @@ fn chat_move_failed_node(v : view::View, src : sfbase::Source, here : MessageNod
       d.padding(.By(fn() { (sf::theme().items.mark + ui::Space::S2.px(), ui::Space::S1.px(), 6.0, sf::dmax(0.0, (head(d) - meta_line(d)) / 2.0)) }), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
       sf::words_node(d, detail, fn() { cache_cold_detail }, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/message_decision_node.pion@stillfail")
+    // (a line of their own under the reason: beside the title they leave it no room on a phone)
+    card.show(fn() { !src.read_only && !(row.offline)() && !(row.moving)() }, at_once=true, fn(r) {
+      r
+      .row(.Is(true), loc="src/sfpages/message_decision_node.pion@stillfail")
+      .gap(.Is(ui::Space::S4.px()), loc="src/sfpages/message_decision_node.pion@stillfail")
+      .padding(.By(fn() { (sf::theme().items.mark + ui::Space::S2.px(), 0.0, 6.0, sf::dmax(0.0, (head(r) - meta_line(r)) / 2.0)) }), loc="src/sfpages/message_decision_node.pion@stillfail")
+      |> ignore
+      // (light not offered from a station too old for it: it would only be refused)
+      let light = fn() { !chat_move_full_only(src.topic("stationMove", chat_move_params(here.station)).get()) }
+      let link = fn(r : view::View, full : Bool) {
+        sf::link_node(r, fn() { sf::t(if full { "web-main.chat.moveFull" } else { "web-main.chat.moveLight" }) }, fn() {
+          guard signals::untracked(failed) is Some((to_id, to_name, _, at)) else { return }
+          guard to_id != "" else { return }
+          chat_move_retry(src, here.station, here.session, to_id, to_name, at, full=full)
+        }, style=fn() { feedback_open_words }, ink=fn() { sf::theme().p.text }, loc="src/sfpages/message_decision_node.pion@stillfail")
+        |> ignore
+      }
+      r.show(light, at_once=true, fn(l) { link(l, false) }, loc="src/sfpages/message_decision_node.pion@stillfail")
+      link(r, true)
+    }, loc="src/sfpages/message_decision_node.pion@stillfail")
+    sfbase::toast_keeps_off(card, chat=Some((here.station, here.session)))
   }, loc="src/sfpages/message_decision_node.pion@stillfail")
   |> ignore
 }
@@ -1092,11 +1130,12 @@ fn chat_move_failed_node(v : view::View, src : sfbase::Source, here : MessageNod
 /// An archived chat's inline card at the foot of its list (in a message_row_frame_node, matching chat_cache_cold_node):
 /// says sending restores it, offers 还原对话, and shows any restore error below in red.
 fn chat_archived_node(v : view::View, src : sfbase::Source, here : MessageNodeHere) -> Unit {
+  let row = chat_row_view(v, here)
   let key = here.station + ":" + here.session
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: here.station, session: here.session, title: "", station_name: "" }
   let busy = fn() { composing.restoring.get(key).unwrap_or(false) }
   // The core can undo an archive that is still queued, as it does from the archive list.
-  let off = fn() { busy() || here_moving(here) || src.read_only }
+  let off = fn() { busy() || (row.moving)() || src.read_only }
   let failed = fn() { composing.restore_errors.get(key).unwrap_or("") }
   let meta_line = fn(b : view::View) { ui::sp_at(b.words_scale(), sf::theme().t.meta_line) }
   let line_h = fn(b : view::View) { sf::dmax(meta_line(b), sf::theme().items.mark) }
@@ -1172,7 +1211,7 @@ fn chat_feedback_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
     if l == "" {
       h
     } else {
-      h + "：" + l
+      sf::t("web-main.feedback.line", args=[("heading", h), ("latest", l)])
     }
   }
   v.box(fn(card) {
@@ -1280,7 +1319,7 @@ fn ends_on_way(v : view::View, ended : () -> Bool) -> Unit {
   v.reacts(ended, at_start=false, fn(now) {
     let before = was.v
     was.v = now
-    if now && !before && signals::untracked(ui::app_visible) {
+    if now && !before && signals::untracked(ui::this_window_visible) {
       view::transition(within=v.transitions_root(), fn() { })
     }
   })

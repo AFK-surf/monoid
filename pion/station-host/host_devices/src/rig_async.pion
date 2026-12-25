@@ -1,0 +1,163 @@
+import "base_codec"
+import "host_runtime"
+
+// Workers take immutable inputs. Only the actor updates SQLite and the rig cache.
+enum RigWork {
+  Flush(ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant])
+  Describe
+}
+
+fn spawn_rig_work(s : Scope, mailbox : host_runtime::Mailbox[DeviceCommand], bridge : Channel[RigHostOp], ws : String, rig : String, work : RigWork) -> Unit {
+  spawn(s, fn() -> Unit {
+    match move work {
+      RigWork::Flush(rows, grants) => {
+        let res = run_rig_outbox_worker_batch(bridge, ws, rig, rows, grants)
+        let _ = mailbox.send(DeviceCommand::RigOutboxAsyncDone(ws, rig, res.accepted, res.refused, res.carry_transient, res.outcomes, res.had_transient))
+      }
+      RigWork::Describe => {
+        let res = match forward_rig_rpc_raw(Some(bridge), ws, rig, [
+          ("method", base_codec::json_str("rig.describe")),
+          ("workspace", base_codec::json_str(ws)),
+        ]) {
+          Ok(desc) => Ok(base_codec::json_stringify(desc))
+          Err(e) => Err(e.message)
+        }
+        let _ = mailbox.send(DeviceCommand::RigDescribeDone(ws, rig, res))
+      }
+    }
+  })
+}
+
+fn install_async_rig_release(s : Scope, mailbox : host_runtime::Mailbox[DeviceCommand], store : DevicesStore, rig_reqs : RigReqHostState, now_ms_fn : () -> Int64) -> Unit {
+  rig_reqs.outbox.async_flush = Some(fn(ws : String, rig : String) -> Unit {
+    let _ = dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig, now_ms_fn(), spawn_rig_outbox_dispatch(s, mailbox))
+  })
+}
+
+fn finish_rig_flush(store : DevicesStore, outbox : RigOutboxState, k : String, result : Result[Bool, String]) -> Unit {
+  match outbox.flush_waiters.get(k) {
+    Some(waiters) => {
+      let _ = outbox.flush_waiters.remove(k)
+      for reply in waiters { let _ = reply.send(result) }
+    }
+    None => ()
+  }
+  match outbox.bring_asked.get(k) {
+    Some((ws, rig, asked)) => {
+      let _ = outbox.bring_asked.remove(k)
+      let _ = store.rig_unsent.tell(host_runtime::RigNote::Tried(ws, rig, asked))
+    }
+    None => ()
+  }
+}
+
+fn handle_rig_outbox_enqueue_async_with(
+  store : DevicesStore,
+  rig_reqs : RigReqHostState,
+  ws : String,
+  rig_id : String,
+  kind : String,
+  body_json : String,
+  now_ms : Int64,
+  reply : Channel[Result[Bool, String]],
+  dispatch_fn : (String, String, ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant], Channel[RigHostOp]) -> Unit,
+) -> Unit {
+  if !rig_change_queue(store, ws, rig_id, kind, body_json, carry_first_failed_ms=Some(rig_reqs.outbox.carry_first_failed_ms)) {
+    let _ = reply.send(Err("failed to persist rig_outbox item"))
+    return
+  }
+  if kind == "revoke" {
+    rig_cloud_revoke_queue_with(store, rig_reqs.cloud_revokes, ws, rig_id, body_json, now_ms, fn(f) { rig_cloud_send_frame(store, f) })
+  }
+  let outbox = rig_reqs.outbox
+  if store.rig_host_bridge.is_none() {
+    rig_carry_schedule_later(outbox, ws, rig_id, now_ms)
+    let _ = reply.send(Ok(false))
+    return
+  }
+  let k = rig_pair_key(ws, rig_id)
+  match outbox.carry.get(k) {
+    Some(e) if e.over => { let _ = outbox.carry.remove(k) }
+    _ => ()
+  }
+  match outbox.flush_waiters.get(k) {
+    Some(waiters) => waiters.push(reply)
+    None => outbox.flush_waiters.set(k, [reply])
+  }
+  let ok = dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig_id, now_ms, dispatch_fn)
+  if !outbox.in_flight.contains(k) { finish_rig_flush(store, outbox, k, Ok(ok)) }
+}
+
+fn spawn_rig_describe_dispatch(s : Scope, mailbox : host_runtime::Mailbox[DeviceCommand]) -> (String, String, Channel[RigHostOp]) -> Unit {
+  fn(ws : String, rig : String, bridge : Channel[RigHostOp]) -> Unit {
+    spawn_rig_work(s, mailbox, bridge, ws, rig, RigWork::Describe)
+  }
+}
+
+fn handle_rig_workspace_snapshot_async_with(
+  store : DevicesStore,
+  rig_reqs : RigReqHostState,
+  outbox : RigOutboxState,
+  ws : String,
+  rig_ids_csv : String,
+  now_ms : Int64,
+  reply : Channel[Result[String, String]],
+  describe_fn : (String, String, Channel[RigHostOp]) -> Unit,
+  dispatch_fn : (String, String, ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant], Channel[RigHostOp]) -> Unit,
+) -> Unit {
+  let out : Array[(String, base_codec::Json)] = []
+  for rid in rig_ids_csv.split(",") {
+    if rid == "" { continue }
+    let k = rig_pair_key(ws, rid)
+    if !outbox.heard.contains(k) {
+      if !outbox.describe_in_flight.contains(k) && store.rig_host_bridge is Some(bridge) {
+        outbox.describe_in_flight.set(k, true)
+        describe_fn(own_str(ws), own_str(rid), bridge)
+      }
+    } else if rig_outbox_rows(store.db, ws, rid).length() > 0 || rig_reqs.reqs.undelivered(ws, rid).length() > 0 {
+      match outbox.carry.get(k) {
+        Some(e) if e.over => { let _ = outbox.carry.remove(k) }
+        _ => ()
+      }
+      let _ = dispatch_rig_outbox_async_with(store, rig_reqs, ws, rid, now_ms, dispatch_fn)
+    }
+    out.push((rid, rig_snapshot_item(store, rig_reqs, outbox, ws, rid)))
+  }
+  let _ = reply.send(Ok(base_codec::json_stringify(base_codec::json_obj(out))))
+}
+
+fn handle_rig_describe_done_with(
+  store : DevicesStore,
+  rig_reqs : RigReqHostState,
+  ws : String,
+  rig_id : String,
+  res : Result[String, String],
+  now_ms : Int64,
+  event_subs : Array[DeviceEventsQueue],
+  dispatch_fn : (String, String, ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant], Channel[RigHostOp]) -> Unit,
+) -> Unit {
+  let outbox = rig_reqs.outbox
+  let k = rig_pair_key(ws, rig_id)
+  let _ = outbox.describe_in_flight.remove(k)
+  match res {
+    Ok(raw) => {
+      match base_codec::json_parse(raw) {
+        Ok(snap) if rig_snapshot_order_accept(outbox, ws, rig_id, snap) => {
+          record_rig_heard(outbox, ws, rig_id, true, raw, now_ms)
+          reconcile_rig_snapshot(store, rig_reqs, ws, rig_id, snap)
+          maybe_heal_missing_proof_on_heard(store, outbox, ws, rig_id, snap)
+        }
+        _ => ()
+      }
+      push_rig_device_event(event_subs, ws, "rig.changed", now_ms)
+      let _ = dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig_id, now_ms, dispatch_fn)
+    }
+    Err(_) => {
+      // A hello may have arrived while the worker waited for the peer.
+      if !outbox.heard.contains(k) {
+        record_rig_heard(outbox, ws, rig_id, false, "", now_ms)
+        push_rig_device_event(event_subs, ws, "rig.changed", now_ms)
+      }
+    }
+  }
+}

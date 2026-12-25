@@ -59,7 +59,8 @@ test "member session files: strict offset/length range validation for /parts" {
   }
 }
 
-test "member session files: binary fidelity, segmented parts, past-EOF, symlink and dir rejection" {
+test "member session files: binary fidelity, segmented parts, past-EOF, symlink and dir rejection" (w : World) {
+  station_sys::set_world(w)
   let root = scratch("member-files")
   let uploads = root + "/uploads"
   let outside = root + "/outside"
@@ -134,7 +135,8 @@ test "member session files: query param decoding via http::query_params" {
   debug_assert(p.get("flag") == Some(""), "bare flag parsed as empty")
 }
 
-test "member session files: workspace and handed-over isolation via session_seen" {
+test "member session files: workspace and handed-over isolation via session_seen" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("member-files-unseen")
   let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
   let _ = db.run("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, workspace TEXT)", [])
@@ -180,4 +182,179 @@ test "a cloud display part names its actual type, total and stable preview versi
   let version = hdr_val(h1,"stillfail-preview")
   debug_assert(version.is_some() && version != Some("0") && version == hdr_val(h2,"stillfail-preview"),"stable version")
   debug_assert(hdr_val(h1,"stillfail-total") == Some("16"),"display length")
+}
+
+fn mf_u32_be(out : Array[Byte], v : Int) -> Unit {
+  out.push(((v >> 24) & 0xff).to_byte())
+  out.push(((v >> 16) & 0xff).to_byte())
+  out.push(((v >> 8) & 0xff).to_byte())
+  out.push((v & 0xff).to_byte())
+}
+
+fn mf_crc32(data : Array[Byte], start : Int, len : Int) -> Int {
+  let mut crc : Int64 = 0xffffffffL
+  for i in 0..<len {
+    crc = crc ^ (data[start + i].to_int().to_int64() & 0xffL)
+    for _ in 0..<8 {
+      if (crc & 1L) != 0L {
+        crc = (crc >> 1) ^ 0xedb88320L
+      } else {
+        crc = crc >> 1
+      }
+    }
+  }
+  ((crc ^ 0xffffffffL) & 0xffffffffL).to_int()
+}
+
+fn mf_png_chunk(out : Array[Byte], t : String, payload : Array[Byte]) -> Unit {
+  mf_u32_be(out, payload.length())
+  let start = out.length()
+  for i in 0..<4 { out.push(t.code_unit_at(i).to_byte()) }
+  for b in payload { out.push(b) }
+  mf_u32_be(out, mf_crc32(out, start, 4 + payload.length()))
+}
+
+// Builds a valid uncompressed RGB PNG (> 300 KiB for preview generation tests).
+fn mf_stored_png(w : Int, h : Int) -> Bytes {
+  let out : Array[Byte] = [0x89.to_byte(), 0x50.to_byte(), 0x4e.to_byte(), 0x47.to_byte(), 0x0d.to_byte(), 0x0a.to_byte(), 0x1a.to_byte(), 0x0a.to_byte()]
+  let ihdr : Array[Byte] = []
+  mf_u32_be(ihdr, w)
+  mf_u32_be(ihdr, h)
+  ihdr.push(8.to_byte()) // bit depth
+  ihdr.push(2.to_byte()) // RGB
+  ihdr.push(0.to_byte())
+  ihdr.push(0.to_byte())
+  ihdr.push(0.to_byte())
+  mf_png_chunk(out, "IHDR", ihdr)
+
+  let stride = 1 + w * 3
+  let raw_len = h * stride
+  let z : Array[Byte] = [0x78.to_byte(), 0x01.to_byte()]
+  let mut pos = 0
+  let mut s1 = 1
+  let mut s2 = 0
+  while pos < raw_len {
+    let rem = raw_len - pos
+    let n = if rem > 65535 { 65535 } else { rem }
+    let last = if pos + n >= raw_len { 1 } else { 0 }
+    z.push(last.to_byte())
+    z.push((n & 0xff).to_byte())
+    z.push(((n >> 8) & 0xff).to_byte())
+    let inv = n ^ 0xffff
+    z.push((inv & 0xff).to_byte())
+    z.push(((inv >> 8) & 0xff).to_byte())
+    for i in 0..<n {
+      let idx = pos + i
+      let x = idx % stride
+      let y = idx / stride
+      let b = if x == 0 {
+        0
+      } else {
+        let ch = (x - 1) % 3
+        let px = (x - 1) / 3
+        if ch == 0 {
+          ((px * 255) / w) & 0xff
+        } else if ch == 1 {
+          ((y * 255) / h) & 0xff
+        } else {
+          (((px + y) * 255) / (w + h)) & 0xff
+        }
+      }
+      z.push(b.to_byte())
+      s1 = (s1 + b) % 65521
+      s2 = (s2 + s1) % 65521
+    }
+    pos = pos + n
+  }
+  mf_u32_be(z, (s2 << 16) | s1)
+  mf_png_chunk(out, "IDAT", z)
+  mf_png_chunk(out, "IEND", [])
+  let res = Bytes::new(out.length())
+  for i in 0..<out.length() { res[i] = out[i] }
+  res
+}
+
+test "member session files: thumb=1 and thumb=2 serve shell thumbnails/previews with version and safe fallbacks" (w : World) {
+  station_sys::set_world(w)
+  let root = scratch("member-files-thumbs")
+  let uploads = root + "/uploads"
+  let thumbs = root + "/thumbs"
+  let outside = root + "/outside"
+  debug_assert(station_sys::mkdir_p(uploads) && station_sys::mkdir_p(thumbs) && station_sys::mkdir_p(outside), "dirs")
+
+  let big_png = mf_stored_png(360, 320)
+  debug_assert(big_png.length() > 300 * 1024, "big png exceeds preview small threshold: " + big_png.length().to_string())
+  debug_assert(station_sys::write_file_atomic(uploads + "/big.png", big_png), "write big.png")
+  debug_assert(station_sys::write_file_atomic(outside + "/secret.png", big_png), "write secret.png")
+  debug_assert(station_sys::symlink(outside + "/secret.png", uploads + "/escape.png"), "symlink escape.png")
+  let tiny_png = mf_stored_png(32, 32)
+  debug_assert(station_sys::write_file_atomic(uploads + "/tiny.png", tiny_png), "write tiny.png")
+
+  // Symlinked image is still strictly refused even with thumb=1 or thumb=2.
+  for th in ["1", "2"] {
+    let (st_sym, _, _) = read_session_upload_disk(uploads, "escape.png", "escape.png", SessionFileKind::Whole, thumb=th, thumbs_dir=thumbs)
+    debug_assert(st_sym == 404, "symlink rejected for thumb=" + th)
+  }
+
+  // Whole /files?thumb=1 serves a smaller generated thumbnail without stillfail-preview.
+  let (st_t1, h_t1, b_t1) = read_session_upload_disk(uploads, "big.png", "big.png", SessionFileKind::Whole, thumb="1", thumbs_dir=thumbs)
+  debug_assert(st_t1 == 200, "thumb=1 200")
+  debug_assert(hdr_val(h_t1, "content-type") == Some("image/jpeg"), "thumb=1 jpeg")
+  debug_assert(hdr_val(h_t1, "stillfail-preview").is_none(), "thumb=1 whole has no preview header")
+  debug_assert(b_t1.length() > 0 && b_t1.length() < big_png.length(), "thumb=1 smaller than source")
+
+  // /parts?thumb=2 generates and caches a viewer preview with a stable non-zero stillfail-preview version.
+  let (st_p1, h_p1, b_p1) = read_session_upload_disk(uploads, "big.png", "big.png", SessionFileKind::Part(0L, 1048576L, true), thumb="2", thumbs_dir=thumbs)
+  let (st_p2, h_p2, b_p2) = read_session_upload_disk(uploads, "big.png", "big.png", SessionFileKind::Part(0L, 1048576L, true), thumb="2", thumbs_dir=thumbs)
+  debug_assert(st_p1 == 200 && st_p2 == 200, "parts thumb=2 200")
+  let pv1 = hdr_val(h_p1, "stillfail-preview")
+  let pv2 = hdr_val(h_p2, "stillfail-preview")
+  debug_assert(pv1.is_some() && pv1 != Some("0") && pv1 == pv2, "parts thumb=2 stable non-zero version")
+  let ct1 = hdr_val(h_p1, "content-type").unwrap_or("")
+  debug_assert(ct1 == "image/jpeg" || ct1 == "image/webp", "parts thumb=2 compressed preview mime: " + ct1)
+  debug_assert(b_p1.length() > 0 && b_p1.length() * 2 < big_png.length() && b_p1 == b_p2, "parts thumb=2 preview smaller and cached")
+  debug_assert(hdr_val(h_p1, "stillfail-total") == Some(b_p1.length().to_string()), "parts thumb=2 total matches preview")
+
+  // Whole /files?thumb=2 returns the same preview bytes without stillfail-preview.
+  let (st_w2, h_w2, b_w2) = read_session_upload_disk(uploads, "big.png", "big.png", SessionFileKind::Whole, thumb="2", thumbs_dir=thumbs)
+  debug_assert(st_w2 == 200 && hdr_val(h_w2, "stillfail-preview").is_none() && b_w2 == b_p1, "whole thumb=2 matches preview")
+
+  // Small image below PREVIEW_SMALL falls back to the original with stillfail-preview: 0.
+  let (st_sm, h_sm, b_sm) = read_session_upload_disk(uploads, "tiny.png", "tiny.png", SessionFileKind::Part(0L, 1048576L, true), thumb="2", thumbs_dir=thumbs)
+  debug_assert(st_sm == 200 && hdr_val(h_sm, "stillfail-preview") == Some("0"), "small image fallback version 0")
+  debug_assert(hdr_val(h_sm, "content-type") == Some("image/png") && b_sm.to_bytes() == tiny_png, "small image serves original bytes")
+
+  // Query helper picks preview only for thumb=2 on /parts and thumb=1|2 on /files.
+  debug_assert(thumb_mode_for(SessionFileKind::Whole, "1") == "thumb", "whole thumb=1")
+  debug_assert(thumb_mode_for(SessionFileKind::Whole, "2") == "preview", "whole thumb=2")
+  debug_assert(thumb_mode_for(SessionFileKind::Whole, "") == "", "whole raw")
+  debug_assert(thumb_mode_for(SessionFileKind::Part(0L, 10L, true), "2") == "preview", "part thumb=2")
+  debug_assert(thumb_mode_for(SessionFileKind::Part(0L, 10L, false), "1") == "", "part ignores thumb=1")
+}
+
+test "member session files: archived temp file serves in-memory thumbnails/previews with deterministic version" (w : World) {
+  station_sys::set_world(w)
+  let root = scratch("member-files-archive-thumbs")
+  debug_assert(station_sys::mkdir_p(root), "root")
+  let big_png = mf_stored_png(360, 320)
+  let tmp_name = "workspace.tar.zst.reading-deadbeef"
+  debug_assert(station_sys::write_file_atomic(root + "/" + tmp_name, big_png), "write archive temp")
+  let tiny_png = mf_stored_png(32, 32)
+  let tiny_tmp = "workspace.tar.zst.reading-cafebabe"
+  debug_assert(station_sys::write_file_atomic(root + "/" + tiny_tmp, tiny_png), "write tiny archive temp")
+
+  let (st_t1, h_t1, b_t1) = read_session_archive_disk(root, tmp_name, "big.png", SessionFileKind::Whole, thumb="1")
+  debug_assert(st_t1 == 200 && hdr_val(h_t1, "content-type") == Some("image/jpeg") && hdr_val(h_t1, "stillfail-preview").is_none(), "archive thumb=1")
+  debug_assert(b_t1.length() > 0 && b_t1.length() < big_png.length(), "archive thumb=1 smaller")
+
+  let (st_p1, h_p1, b_p1) = read_session_archive_disk(root, tmp_name, "big.png", SessionFileKind::Part(0L, 1048576L, true), thumb="2")
+  let (st_p2, h_p2, b_p2) = read_session_archive_disk(root, tmp_name, "big.png", SessionFileKind::Part(0L, 1048576L, true), thumb="2")
+  debug_assert(st_p1 == 200 && st_p2 == 200, "archive parts thumb=2 200")
+  let pv1 = hdr_val(h_p1, "stillfail-preview")
+  debug_assert(pv1.is_some() && pv1 != Some("0") && pv1 == hdr_val(h_p2, "stillfail-preview"), "archive parts thumb=2 deterministic non-zero version")
+  debug_assert(b_p1.length() > 0 && b_p1.length() * 2 < big_png.length() && b_p1 == b_p2, "archive parts thumb=2 compressed and stable")
+  debug_assert(hdr_val(h_p1, "stillfail-total") == Some(b_p1.length().to_string()), "archive parts thumb=2 total matches preview")
+
+  let (st_sm, h_sm, b_sm) = read_session_archive_disk(root, tiny_tmp, "tiny.png", SessionFileKind::Part(0L, 1048576L, true), thumb="2")
+  debug_assert(st_sm == 200 && hdr_val(h_sm, "stillfail-preview") == Some("0") && b_sm.to_bytes() == tiny_png, "archive small fallback")
 }

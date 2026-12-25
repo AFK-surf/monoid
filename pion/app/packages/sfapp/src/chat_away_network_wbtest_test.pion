@@ -1,0 +1,119 @@
+import "collections"
+import "dmath"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "ui"
+import "utf16"
+
+// A chat whose station is taken for down (sfpages chat_handoff.pion chat_away_node): where this device is off the
+// network (the core's `link.cause` `network`), its foot says so and offers no other station; where the station is the
+// one not reached, 在其他 station 接着做 there.
+
+///|
+test "a chat down as this device is off the network says so at its foot, offering no other station, across locales, looks and narrow phones" {
+  for comma in [false, true] {
+    for win in [(1280.0, 800.0), (466.0, 678.0), (320.0, 568.0)] {
+      let (w, h) = win
+      for lang in ["en", "ko", "zh", "zh-TW", "ja"] {
+        let env = if comma { [("STILLFAIL_LOCALE", lang), ("STILLFAIL_LOOK", "comma")] } else { [("STILLFAIL_LOCALE", lang)] }
+        let src = sffixture::fixture("chat-handoff-network")
+        let t = ui::Tester::new(fn(c) { view(c, src) }, tree=fn(root) {
+          new_run()
+          sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+          app_tree(src)(root)
+        }, w=w, h=h, platform=if w > 1000.0 { 0 } else { 2 }, corners_held=!comma, env=env, loc="src/sfapp/chat_handoff_wbtest.pion:network@stillfail")
+        t.set_font_scale(if w < 400.0 { 1.3 } else { 1.0 })
+        t.run_for(ui::move_most_ms)
+        let said = sf::t("web-main.chat.away.network")
+        if !(t.find(said) is Some(_)) {
+          panic("network words not said (comma=\{comma}, lang=\{lang}, w=\{dmath::format_double_shortest(w)}): \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}")
+        }
+        if t.find(sf::t("web-main.chat.away.text")) is Some(_) { panic("said the station offline while it is this device off the network (lang=\{lang})") }
+        if t.find(sf::t("web-pages.chat.handoff.menu")) is Some(_) { panic("offered another station while off the network (comma=\{comma}, lang=\{lang})") }
+        let sq = t.squeeze_faults()
+        let wo = t.words_over_now()
+        // (audited as the handoff card's phones are: the wide frame's pane edge is the frame's own)
+        let au = if comma || w > 1000.0 { [] } else { t.audit() }
+        if !(sq == [] && wo == [] && au == []) {
+          panic("network card faults (comma=\{comma}, lang=\{lang}, w=\{dmath::format_double_shortest(w)}): squeeze=" + sq.join("; ") + " over=" + wo.join("; ") + " audit=" + au.join("; "))
+        }
+      }
+    }
+  }
+}
+
+///|
+test "a chat whose station is not reached, the device on the network, offers 在其他 station 接着做 at its foot" {
+  let src = sffixture::fixture("chat-handoff-away")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=fn(root) {
+    new_run()
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    app_tree(src)(root)
+  }, w=1280.0, h=800.0, platform=0, loc="src/sfapp/chat_handoff_wbtest.pion:away@stillfail")
+  t.run_for(ui::move_most_ms)
+  if !(t.find(sf::t("web-main.chat.away.text")) is Some(_)) { panic("the station's away words not said") }
+  if !(t.find(sf::t("web-pages.chat.handoff.menu")) is Some(_)) { panic("no other station offered") }
+  if t.find(sf::t("web-main.chat.away.network")) is Some(_) { panic("said off the network while on it") }
+}
+
+///|
+test "one chat's foot and its cards' line follow why its station is down as it changes, on one tree: off the network, not reached, off it again" {
+  let src = sffixture::fixture("chat-handoff-network")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=fn(root) {
+    new_run()
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    app_tree(src)(root)
+  }, w=1280.0, h=800.0, platform=0, loc="src/sfapp/chat_away_network_wbtest.pion:switch@stillfail")
+  t.run_for(ui::move_most_ms)
+  let said = fn(key : String) -> Bool { t.find(sf::t(key)) is Some(_) }
+  let network = fn(at : String) {
+    if !said("web-main.chat.away.network") || said("web-main.chat.away.text") { panic(at + ": the foot not said as off the network") }
+    if !said("web-main.decisions.shutNetwork") || said("web-main.decisions.shutOffline") { panic(at + ": the cards' line not said as off the network") }
+    if said("web-pages.chat.handoff.menu") { panic(at + ": another station offered while off the network") }
+  }
+  let unreached = fn(at : String) {
+    if !said("web-main.chat.away.text") { panic(at + ": the foot not said as the station not reached") }
+    if said("web-main.chat.away.network") { panic(at + ": the foot still said as off the network") }
+    if !said("web-main.decisions.shutOffline") || said("web-main.decisions.shutNetwork") { panic(at + ": the cards' line not said as the station not reached") }
+    if !said("web-pages.chat.handoff.menu") { panic(at + ": no other station offered") }
+  }
+  network("first")
+  sffixture::fix_now(fn() { sffixture::fix_away_cause.v = "unreached" })
+  t.run_for(ui::move_most_ms)
+  unreached("then not reached")
+  sffixture::fix_now(fn() { sffixture::fix_away_cause.v = "network" })
+  t.run_for(ui::move_most_ms)
+  network("off the network again")
+}
+
+///|
+test "a chat whose station is not back since its update says for how long at its foot and offers another station, and its plain foot comes back with the cause" {
+  for comma in [false, true] {
+    for win in [(1280.0, 800.0), (390.0, 844.0), (320.0, 568.0)] {
+      let (w, h) = win
+      let src = sffixture::fixture("chat-handoff-away")
+      let t = ui::Tester::new(fn(c) { view(c, src) }, tree=fn(root) {
+        new_run()
+        sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+        app_tree(src)(root)
+      }, w=w, h=h, platform=if w > 1000.0 { 0 } else { 2 }, corners_held=!comma, env=if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }, loc="src/sfapp/chat_away_network_wbtest.pion:late@stillfail")
+      t.set_font_scale(if w < 330.0 { 1.3 } else { 1.0 })
+      let at = " (comma=\{comma}, w=\{dmath::format_double_shortest(w)})"
+      sffixture::fix_now(fn() { sffixture::fix_away_cause.v = "update_late" })
+      t.run_for(ui::move_most_ms)
+      if !(t.find(sffixture::away_late_note) is Some(_)) {
+        panic("not said for how long" + at + ": " + collections::arr_map(t.words(), fn(w) { w.0 }).join(" | "))
+      }
+      if t.find(sf::t("web-main.chat.away.text")) is Some(_) || t.find(sf::t("web-main.chat.away.network")) is Some(_) { panic("said twice, or as something else" + at) }
+      if !(t.find(sf::t("web-pages.chat.handoff.menu")) is Some(_)) { panic("no other station offered" + at) }
+      let sq = t.squeeze_faults()
+      let over = t.words_over_now()
+      if !(sq == [] && over == []) { panic("faults" + at + ": " + sq.join("; ") + " " + over.join("; ")) }
+      sffixture::fix_now(fn() { sffixture::fix_away_cause.v = "unreached" })
+      t.run_for(ui::move_most_ms)
+      if t.find(sffixture::away_late_note) is Some(_) { panic("still said as not back since its update" + at) }
+      if !(t.find(sf::t("web-main.chat.away.text")) is Some(_)) { panic("the station's away words not said" + at) }
+    }
+  }
+}

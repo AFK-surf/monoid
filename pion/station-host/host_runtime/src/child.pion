@@ -2,7 +2,7 @@ import "proc"
 
 extern "C" fn host_macos_pgrp_is_empty(pgid : Int) -> Int
 extern "C" fn host_macos_pgrp_list_is_empty(count : Int, err : Int) -> Int
-extern "C" fn host_tree_open(proc : Ptr, pid : Int) -> Int64
+extern "C" fn host_tree_open(proc : Int64, pid : Int) -> Int64
 extern "C" fn host_tree_kill(tree : Int64, pid : Int) -> Int
 extern "C" fn host_tree_close(tree : Int64) -> Unit
 
@@ -21,6 +21,95 @@ pub fn child_tree(child : proc::Child) -> ChildTree { ChildTree::{tree:host_tree
 pub fn ChildTree::kill(self : ChildTree) -> Unit { let _ = host_tree_kill(self.tree,self.pid) }
 
 pub fn ChildTree::close(self : ChildTree) -> Unit { host_tree_close(self.tree) }
+
+// The children whose starter waits for them, each ended with what it started where the process ends without joining the
+// thread that has it (`end_children`; host_main loose.pion). A child is taken out in one step with being reaped, or
+// before, so its id is never another process's here.
+struct HeldTrees {
+  trees : Map[Int64, ChildTree]
+  mut next : Int64
+  mut starting : Int
+  mut ended : Bool
+}
+
+struct HeldChildren {
+  state : Mutex[HeldTrees]
+  // Told as a start under way is over once the children are being ended.
+  started : Channel[Unit]
+}
+
+fn HeldChildren::new() -> HeldChildren {
+  HeldChildren::{ state: Mutex::new(HeldTrees::{ trees: Map::new(), next: 0L, starting: 0, ended: false }), started: Channel::new(1) }
+}
+
+let HELD_CHILDREN : HeldChildren = HeldChildren::new()
+// How long a start under way is waited for as the children are ended.
+let CHILD_START_MS : Int64 = 200L
+
+pub struct HeldChild {
+  priv id : Int64
+  priv of : HeldChildren
+}
+
+/// A child started and held until its starter reaps it (`HeldChild::reaping`, `HeldChild::try_wait`): refused once the
+/// children were ended.
+pub fn spawn_held(w : World, argv : Array[String], options : proc::SpawnOptions) -> Result[(proc::Child, HeldChild), String] {
+  HELD_CHILDREN.start(w, argv, options)
+}
+
+fn HeldChildren::start(self : HeldChildren, w : World, argv : Array[String], options : proc::SpawnOptions) -> Result[(proc::Child, HeldChild), String] {
+  let refused = self.state.with_lock(fn(h) { if !h.ended { h.starting = h.starting + 1 }; h.ended })
+  if refused { return Err("the station is ending") }
+  let started = proc::child_spawn(w, argv, options)
+  let tree = match started { Ok(child) => Some(child_tree(child)); Err(_) => None }
+  let (id, ended) = self.state.with_lock(fn(h) {
+    h.starting = h.starting - 1
+    h.next = h.next + 1L
+    if let Some(t) = tree {
+      h.trees.set(h.next, t)
+      // (`end` looked before it was here)
+      if h.ended { t.kill() }
+    }
+    (h.next, h.ended)
+  })
+  if ended { let _ = self.started.try_send(()) }
+  match started { Ok(child) => Ok((child, HeldChild::{ id: id, of: self })); Err(e) => Err(e.to_string()) }
+}
+
+// (under the lock: no thread is ending the tree as it is closed)
+fn HeldTrees::let_go(self : HeldTrees, id : Int64) -> Unit {
+  if let Some(t) = self.trees.get(id) { t.close() }
+  self.trees.remove(id)
+}
+
+/// Said by its starter as it is about to reap the child, having killed what is left of it.
+pub fn HeldChild::reaping(self : HeldChild) -> Unit { self.of.state.with_lock(fn(h) { h.let_go(self.id) }) }
+
+/// `proc::child_try_wait`, the child let go of where that reaped it.
+pub fn HeldChild::try_wait(self : HeldChild, w : World, child : proc::Child) -> Result[Option[proc::ExitStatus], String] {
+  self.of.state.with_lock(fn(h) {
+    match proc::child_try_wait(w, child) {
+      Ok(None) => Ok(None)
+      Ok(Some(status)) => { h.let_go(self.id); Ok(Some(status)) }
+      Err(e) => { h.let_go(self.id); Err(e.to_string()) }
+    }
+  })
+}
+
+/// Every held child ended with all it started, and none started after: the process ends next.
+pub fn end_children() -> Unit { HELD_CHILDREN.end() }
+
+fn HeldChildren::end(self : HeldChildren) -> Unit {
+  let until = clock_monotonic_us() + CHILD_START_MS * 1000L
+  self.state.with_lock(fn(h) {
+    h.ended = true
+    for id in h.trees.keys() { if let Some(t) = h.trees.get(id) { t.kill() } }
+  })
+  while self.state.with_lock(fn(h) { h.starting }) > 0 {
+    let left = (until - clock_monotonic_us()) / 1000L
+    if left <= 0L || self.started.recv_timeout(left).is_err() { break }
+  }
+}
 
 // On macOS (XNU), `kill(-pgid, SIGKILL)` against a process group whose leader has
 // already exited (zombie) and has no live signalable members returns `EPERM`
@@ -51,11 +140,12 @@ fn finish_child(
 // before it reaps the leader and releases the pipes, returning the leader's
 // exit status. Long-lived jobs that survive station handover require a different owner.
 pub fn with_child_status(w : World, argv : Array[String], options : proc::SpawnOptions, use : (proc::Child) -> Result[Unit, String]) -> Result[proc::ExitStatus, String] {
-  let child = proc::child_spawn(w, argv, options)?
+  let (child, held) = spawn_held(w, argv, options)?
   let pgid = child.pid
   let result = use(child)
-  let killed = proc::child_kill_tree(w, child)
-  let waited = proc::child_wait(w, child)
+  let killed = match proc::child_kill_tree(w, child) { Ok(()) => Ok(()); Err(e) => Err(e.to_string()) }
+  held.reaping()
+  let waited = match proc::child_wait(w, child) { Ok(status) => Ok(status); Err(e) => Err(e.to_string()) }
   proc::child_close(w, child)
   let macos_pgrp_empty = match (killed, waited) {
     (Err(e), Ok(_)) if is_exited_pgrp_eperm(e) => host_macos_pgrp_is_empty(pgid) != 0

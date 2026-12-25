@@ -1,0 +1,125 @@
+import "codec"
+import "hostapi"
+import "sf"
+import "sfbase"
+import "ui"
+
+// 外观's 主题 (appearance.pion): a pick drawn as the window is now (跟随系统 where the system's is the one shown, the one
+// shown picked again) is set (prefs.set) but asks no reveal, so one spreading goes on untouched; one drawn in the other
+// theme spreads from where it was picked and is let go as it ends. (A reveal asked again while one spreads is let go
+// at once where the old frame is drawn again as instances, the host here: what a pick drawn as the window is would do
+// were it asked one. How a host keeping pictures on the GPU keeps one of them however often it is asked is invar's
+// reveal_retrigger_test's.)
+
+///|
+/// The host keeps no pictures on the GPU (the old frame drawn again, as instances); what it was given back by the
+/// function returned.
+fn trv_no_layers() -> () -> Unit {
+  let ext = hostapi::host_ext()
+  let was = ext.layer_supported
+  ext.layer_supported = fn() { false }
+  fn() { ext.layer_supported = was }
+}
+
+///|
+/// 主题's choice `label` pressed (跟随系统 is 动画's too).
+/// invar#2480 no longer concatenates child labels into RadioGroup.label, so match the group by its Radio children.
+fn trv_pick(t : ui::Tester, label : String) -> Unit {
+  let nodes = t.semantics()
+  let mut group : Option[ui::SemNode] = Option::None
+  for i, n in nodes {
+    if n.role is .RadioGroup {
+      let mut has_light = false
+      let mut has_dark = false
+      let mut j = i + 1
+      while j < nodes.length() && nodes[j].depth > n.depth {
+        if nodes[j].role is .Radio {
+          if nodes[j].label == "浅色" {
+            has_light = true
+          } else if nodes[j].label == "深色" {
+            has_dark = true
+          }
+        }
+        j = j + 1
+      }
+      if has_light && has_dark {
+        group = Some(n)
+      }
+    }
+  }
+  match group {
+    Some(g) => t.click(.Radio, label=label, within=g)
+    Option::None => panic("theme_reveal: 主题 RadioGroup not found")
+  }
+}
+
+///|
+fn trv_check(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic("theme_reveal: " + what)
+  }
+}
+
+///|
+test "外观's 主题: a pick drawn as the window is now asks no reveal; another theme spreads till it ends" {
+  let sets : Array[String] = []
+  // (the theme follows what is set, as the app's tree has it follow the prefs: sfbase's appearance_from_prefs)
+  let t = setting_tester(.Appearance, 1280.0, platform=0, h=1200.0, over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "prefs.set" {
+        sets.push(params.stringify())
+        match params {
+          codec::Json::Object(m) =>
+          match m.get("appearance") {
+            Some(codec::Json::String(v)) => sf::set_dark(Some(if v == "system" { ui::system_dark() } else { v == "dark" }))
+            _ => ()
+          }
+          _ => ()
+        }
+      }
+      (s.call)(name, params, done)
+    } }
+  })
+  // (the host the Tester runs on, as it is now: setting_tester installs its own)
+  let restore = trv_no_layers()
+  trv_check(!hostapi::layer_supported(), "the old frame drawn again as instances")
+  sf::set_dark(Some(false))
+  t.draw()
+  t.run_for(100.0)
+  trv_check(!sf::theme().dark && !ui::reveal_spreading(), "light, nothing spreading")
+  // 跟随系统 with the system light, then 浅色: each set, nothing spread
+  trv_pick(t, "跟随系统")
+  t.draw()
+  t.run_for(100.0)
+  trv_check(sets.length() == 1 && sets[0] == "{\"appearance\":\"system\"}", "跟随系统 set: \{sets.join(" ")}")
+  trv_check(!sf::theme().dark && !ui::reveal_spreading(), "跟随系统 as it shows: nothing spreading")
+  trv_pick(t, "浅色")
+  t.draw()
+  t.run_for(100.0)
+  trv_check(sets.length() == 2 && sets[1] == "{\"appearance\":\"light\"}", "浅色 set: \{sets.join(" ")}")
+  trv_check(!ui::reveal_spreading(), "浅色 as it shows: nothing spreading")
+  // 深色: spreads from the pick
+  trv_pick(t, "深色")
+  t.draw()
+  t.run_for(50.0)
+  trv_check(sf::theme().dark && ui::reveal_spreading(), "深色 spreads")
+  t.run_for(ui::reveal_ms + 100.0)
+  trv_check(!ui::reveal_spreading(), "深色 over")
+  // 浅色: spreads back
+  trv_pick(t, "浅色")
+  t.draw()
+  t.run_for(50.0)
+  trv_check(!sf::theme().dark && ui::reveal_spreading(), "浅色 spreads")
+  // 跟随系统 (light) picked while 浅色 spreads: set, the spread going on untouched
+  trv_pick(t, "跟随系统")
+  t.draw()
+  trv_check(sets[sets.length() - 1] == "{\"appearance\":\"system\"}", "跟随系统 set while it spreads: \{sets.join(" ")}")
+  trv_check(ui::reveal_spreading(), "跟随系统 as it shows keeps the spread")
+  t.run_for(100.0)
+  trv_check(ui::reveal_spreading(), "still spreading 150 ms in")
+  // over: the window alone
+  t.run_for(ui::reveal_ms)
+  trv_check(!ui::reveal_spreading(), "over")
+  sf::set_dark(Option::None)
+  restore()
+}

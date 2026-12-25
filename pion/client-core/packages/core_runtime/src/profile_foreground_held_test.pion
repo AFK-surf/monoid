@@ -35,27 +35,11 @@ fn pfh_lines() -> Int {
 /// The kinds of list 71's frames from the `from`th frame on, read by their JSON `id`.
 fn pfh_kinds_from(from : Int) -> Array[String] {
   let out : Array[String] = []
-  let mut i = 0
-  for l in emitted_text().split("\n") {
-    if l.length() == 0 {
+  for said in pf_said_of(71L) {
+    if said.0 <= from {
       continue
     }
-    i += 1
-    if i <= from {
-      continue
-    }
-    let fr = match base_codec::json_parse(l) {
-      base_codec::JsonParseResult::Ok(j) => j
-      base_codec::JsonParseResult::Err(e) => panic("profile foreground: a frame is not JSON: " + e)
-    }
-    match base_codec::json_get(fr, "id") {
-      Some(base_codec::Json::Num(d, _)) => {
-        if d.to_int64() != 71L {
-          continue
-        }
-      }
-      _ => continue
-    }
+    let fr = said.1
     let kind = if base_codec::json_get(fr, "value").is_some() {
       "value"
     } else if base_codec::json_get(fr, "delta").is_some() {
@@ -215,11 +199,11 @@ fn pfh_run(n : Int) -> Unit {
   // is kept, the list told what is kept)
   pf_set(f, 1, pfh_with_team(1, 2))
   pf_must(pfh_marked(f, 1) == 1, what + ": rolled back: station 1 marked as its overview is written")
-  pf_must(pf_int(f.sess, "SELECT count(*) FROM station WHERE address = '" + pf_address(1) + "' AND kind = 'overview' AND json LIKE '%Claude 1-0 r2%'") == 1, what + ": rolled back: the new name kept in station 1's overview")
+  pf_must(pf_int(f.sess, "SELECT count(*) FROM station_profile WHERE address = '" + pf_address(1) + "' AND json LIKE '%Claude 1-0 r2%'") == 1, what + ": rolled back: the new name kept in station 1's overview")
   pf_must(f.sess.core.db.flush_soon() is sql::SqlResult::Ok(_), what + ": rolled back: flush overview")
   f.s.fail_commits = 1
   pfh_drain(f, what + ": rolled back", true)
-  let _ = f.h.rt.advance(1000)
+  let _ = f.h.rt.advance(2000)
   pfh_drain(f, what + ": rolled back", true)
   pf_must(f.s.fail_commits == 0, what + ": rolled back: the failure was not met")
   pf_must(pfh_marked(f, 1) == 0, what + ": rolled back: made again")
@@ -249,9 +233,14 @@ fn pfh_run(n : Int) -> Unit {
   let _ = f.h.rt.advance(3600000)
   pfh_drain(f, what + ": an hour on", false)
   pf_must(pfh_kinds_from(at).length() == 0, what + ": an hour on: 71 told " + pfh_kinds_from(at).join(","))
+  // (but the log checkpointed once, the app quiet and the makings having written: `wal_checkpoint.pion`, no read)
   let read : Array[String] = []
-  for i in ran..<f.s.ran.length() { read.push(f.s.ran[i]) }
+  let mut checkpoints = 0
+  for i in ran..<f.s.ran.length() {
+    if f.s.ran[i] == "PRAGMA wal_checkpoint(PASSIVE)" { checkpoints += 1 } else { read.push(f.s.ran[i]) }
+  }
   pf_must(read.length() == 0, what + ": an hour on: read " + read.join(" | "))
+  pf_must(checkpoints <= 1, what + ": an hour on: checkpointed " + checkpoints.to_string())
   pf_must(f.sess.core.pc.made.get(IT_WS1) == made, what + ": an hour on: made")
   pf_must(pf_int(f.sess, "SELECT count(*) FROM pc_dirty") == 0, what + ": an hour on: marked")
   pfh_check(f, ids, what + ": an hour on")
@@ -271,10 +260,11 @@ fn pfh_run(n : Int) -> Unit {
   pfh_drain(f, what + ": under 2", false)
   pf_must(f.sess.core.can_read_workspace(IT_WS1) && f.sess.core.auth.workspace_auth_gen(IT_WS1) == gen, what + ": under 2: the workspace let go of")
   pf_must(pfh_kinds_from(at).length() == 0, what + ": under 2: 71 told " + pfh_kinds_from(at).join(","))
-  // (lost under a new sequence: 71 told an error or a wait)
+  // (lost under a new sequence: 71 told an error or a wait; skipping removal under 2
+  // legitimately scheduled exactly 1 follow-up `/v1/me` reconcile via `on_me_reconcile_needed` consuming seq 3)
   let at = pfh_lines()
   let seq = m.next_cloud_seq()
-  pf_must(seq == 3L, what + ": lost: sequence " + seq.to_string())
+  pf_must(seq == 4L, what + ": lost: sequence " + seq.to_string())
   match pfh_me(f, [], seq) {
     Ok(true) => ()
     _ => panic("profile foreground: lost: /v1/me not taken")
@@ -286,9 +276,9 @@ fn pfh_run(n : Int) -> Unit {
   // (given back under the next: the workspace read whole, each station linked again and its overview told by its own
   // stream; 71's first frame after is a value)
   let at = pfh_lines()
-  let seq = m.next_cloud_seq()
-  pf_must(seq == 4L, what + ": given back: sequence " + seq.to_string())
-  match pfh_me(f, [IT_WS1], seq) {
+  let seq2 = m.next_cloud_seq()
+  pf_must(seq2 == 5L, what + ": given back: sequence " + seq2.to_string())
+  match pfh_me(f, [IT_WS1], seq2) {
     Ok(true) => ()
     _ => panic("profile foreground: given back: /v1/me not taken")
   }

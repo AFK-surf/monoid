@@ -33,7 +33,7 @@
 
 - On the Node station, `/lock*`, `/ways` and `/station-mark(s)` answers go through `serve.ts` `sentOf` like every other admin answer: compressed for a client that asks so, as they were for one that does not. Devices read them at every reconnect.
 - `GET /lock/person` carries an `ETag` and answers `304` with no body to a matching `If-None-Match` (Node `serve.ts` `tagged`, Pion `whole_daemon_lock_http.pion` `lock_http_tagged`). A device that sends none is answered whole.
-- `seen-devices.json` keeps one row a device by `(workspace, sub, base)`, by endpoint only for a client that says no base key, and merges a file's older per-endpoint rows on load (Node `seen-devices.ts`, Pion `seen_devices.pion`): an app's endpoint changes at every start.
+- `seen-devices.json` keeps one row a device by `(workspace, sub, base)`, by endpoint only for a client that says no base key, and merges a file's older per-endpoint rows on load (Node `seen-devices.ts`, Pion `seen_devices.pion`): an app's endpoint changes at every start. A file that cannot be read is read again at the next use and never written over. A damaged one is set aside as `.corrupt`, which stays: it tells the vault that accounts may have come that no row names. `emails_before` is for the vault alone and is told to no device.
 
 ## Station name and icon
 
@@ -41,6 +41,12 @@
 - Owners and admins set it via `PUT /station-mark`. Peer stations keep and sync copies, devices read `GET /station-marks`, and changes push via `stationMarks`.
 - Unset stations fall back to the cloud listing. Devices still mirror updates to the cloud for older apps. Images stay in the cloud image store while the record holds the address.
 - A rig (task-only station) keeps no station-mark record and keeps its cloud name.
+
+## A workspace's records
+
+- `<data>/mesh/ws-records.db` (`station/src/mesh/ws-records.ts`, Pion `host_mesh` `ws_records_store.pion`) is its own SQLite file, opened by both engines with the same statements (WAL, `user_version` 1): never move it into `stillfail.db`, whose writer and schema version it must not wait on. Rows settle by `shared/ws-records.ts` (Pion `pion/rules/packages/ws_records`) alone: the later `updatedAt`, then the greater `updatedBy`; a deletion is a tombstone later than what it deletes, never a removed row.
+- A personal row's owner is the station's to say from the viewer (`recordOwnerOf`), never the device's; a bookmark never keeps `until_gone` or a terminal's `term-…` id, refused on a member's write and on a peer's row alike.
+- Stations bring rows level by `wsRecords.*` over the mesh, and through a hub only where its `welcome` says `records` (`HUB_RECORDS`): a hub from before is never asked a kind it does not know.
 
 ## Screen frames as datagrams
 

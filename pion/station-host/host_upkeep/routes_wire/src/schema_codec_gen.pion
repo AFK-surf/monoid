@@ -62,140 +62,6 @@ pub fn BuilderAsk::from_json(raw : String) -> Result[BuilderAsk, String] {
   }
 }
 
-pub fn LoginCreated::to_json_value(self : LoginCreated) -> base_codec::Json {
-  let _fields : Array[(String, base_codec::Json)] = []
-  _fields.push(("id", base_codec::json_str(self.id)))
-  _fields.push(("job", self.job))
-  base_codec::json_obj(_fields)
-}
-
-pub fn LoginCreated::to_json(self : LoginCreated) -> String {
-  base_codec::json_stringify(self.to_json_value())
-}
-
-fn LoginCreated::_from_json_at(v : base_codec::Json, path : String) -> Result[LoginCreated, String] {
-  let _fs = match codecgen_rt::as_obj(v, path) {
-    Ok(x) => x
-    Err(e) => return Err(e)
-  }
-  let f_id = match base_codec::json_obj_get(_fs, "id") {
-    None => return Err(path + "." + "id" + ": missing required field")
-    Some(_raw) =>
-    match codecgen_rt::as_str(_raw, path + "." + "id") {
-      Ok(_x) => _x
-      Err(e) => return Err(e)
-    }
-  }
-  let f_job = match base_codec::json_obj_get(_fs, "job") {
-    None => return Err(path + "." + "job" + ": missing required field")
-    Some(_raw) =>
-    match Ok(_raw) {
-      Ok(_x) => _x
-      Err(e) => return Err(e)
-    }
-  }
-  Ok(LoginCreated::{
-    id: f_id,
-    job: f_job,
-  })
-}
-
-pub fn LoginCreated::from_json_value(v : base_codec::Json) -> Result[LoginCreated, String] {
-  LoginCreated::_from_json_at(v, "$")
-}
-
-pub fn LoginCreated::from_json(raw : String) -> Result[LoginCreated, String] {
-  match base_codec::json_parse(raw) {
-    base_codec::JsonParseResult::Ok(j) => LoginCreated::from_json_value(j)
-    base_codec::JsonParseResult::Err(e) => Err("invalid JSON: " + e)
-  }
-}
-
-pub fn LoginRequest::to_json_value(self : LoginRequest) -> base_codec::Json {
-  let _fields : Array[(String, base_codec::Json)] = []
-  match self.service {
-    Some(_v) => _fields.push(("service", base_codec::json_str(_v)))
-    None => ()
-  }
-  match self.access {
-    Some(_v) => _fields.push(("access", base_codec::json_str(_v)))
-    None => ()
-  }
-  match self.runtime {
-    Some(_v) => _fields.push(("runtime", base_codec::json_str(_v)))
-    None => ()
-  }
-  match self.kiro {
-    Some(_v) => _fields.push(("kiro", base_codec::json_str(_v)))
-    None => ()
-  }
-  base_codec::json_obj(_fields)
-}
-
-pub fn LoginRequest::to_json(self : LoginRequest) -> String {
-  base_codec::json_stringify(self.to_json_value())
-}
-
-fn LoginRequest::_from_json_at(v : base_codec::Json, path : String) -> Result[LoginRequest, String] {
-  let _fs = match codecgen_rt::as_obj(v, path) {
-    Ok(x) => x
-    Err(e) => return Err(e)
-  }
-  let f_service = match base_codec::json_obj_get(_fs, "service") {
-    None => None
-    Some(base_codec::Json::Null) => None
-    Some(_raw) =>
-    match codecgen_rt::as_str(_raw, path + "." + "service") {
-      Ok(_x) => Some(_x)
-      Err(e) => return Err(e)
-    }
-  }
-  let f_access = match base_codec::json_obj_get(_fs, "access") {
-    None => None
-    Some(base_codec::Json::Null) => None
-    Some(_raw) =>
-    match codecgen_rt::as_str(_raw, path + "." + "access") {
-      Ok(_x) => Some(_x)
-      Err(e) => return Err(e)
-    }
-  }
-  let f_runtime = match base_codec::json_obj_get(_fs, "runtime") {
-    None => None
-    Some(base_codec::Json::Null) => None
-    Some(_raw) =>
-    match codecgen_rt::as_str(_raw, path + "." + "runtime") {
-      Ok(_x) => Some(_x)
-      Err(e) => return Err(e)
-    }
-  }
-  let f_kiro = match base_codec::json_obj_get(_fs, "kiro") {
-    None => None
-    Some(base_codec::Json::Null) => None
-    Some(_raw) =>
-    match codecgen_rt::as_str(_raw, path + "." + "kiro") {
-      Ok(_x) => Some(_x)
-      Err(e) => return Err(e)
-    }
-  }
-  Ok(LoginRequest::{
-    service: f_service,
-    access: f_access,
-    runtime: f_runtime,
-    kiro: f_kiro,
-  })
-}
-
-pub fn LoginRequest::from_json_value(v : base_codec::Json) -> Result[LoginRequest, String] {
-  LoginRequest::_from_json_at(v, "$")
-}
-
-pub fn LoginRequest::from_json(raw : String) -> Result[LoginRequest, String] {
-  match base_codec::json_parse(raw) {
-    base_codec::JsonParseResult::Ok(j) => LoginRequest::from_json_value(j)
-    base_codec::JsonParseResult::Err(e) => Err("invalid JSON: " + e)
-  }
-}
-
 pub fn RollbackRequest::to_json_value(self : RollbackRequest) -> base_codec::Json {
   let _fields : Array[(String, base_codec::Json)] = []
   _fields.push(("to", base_codec::json_str(self.to)))
@@ -414,6 +280,7 @@ pub fn UpdateStarted::to_json_value(self : UpdateStarted) -> base_codec::Json {
   let _fields : Array[(String, base_codec::Json)] = []
   _fields.push(("at", base_codec::json_int64(self.at)))
   _fields.push(("from", base_codec::json_str(self.from)))
+  _fields.push(("run", base_codec::json_str(self.run)))
   base_codec::json_obj(_fields)
 }
 
@@ -442,9 +309,18 @@ fn UpdateStarted::_from_json_at(v : base_codec::Json, path : String) -> Result[U
       Err(e) => return Err(e)
     }
   }
+  let f_run = match base_codec::json_obj_get(_fs, "run") {
+    None => return Err(path + "." + "run" + ": missing required field")
+    Some(_raw) =>
+    match codecgen_rt::as_str(_raw, path + "." + "run") {
+      Ok(_x) => _x
+      Err(e) => return Err(e)
+    }
+  }
   Ok(UpdateStarted::{
     at: f_at,
     from: f_from,
+    run: f_run,
   })
 }
 

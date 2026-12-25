@@ -75,8 +75,10 @@ export type NewChat = {
   createdBy: string;
   /// The creator's account `sub` (for reading per-person carried preset project preferences).
   createdBySub?: string | null;
+  folder?: string;
   /// Explicit project override (`""` or `null` unclassified, non-empty project name); undefined defers to preset preference / agent.
   project?: string | null;
+  autoProject?: boolean;
   /// The key the asking client knows it by until it is made (`clientKey`): the sidebar's rows say it for a while.
   clientKey?: string | null;
   /// The workspace its chat is in (the asker's, or the opening session's); absent: the station's home one.
@@ -153,7 +155,9 @@ export function ensureConversationChat(hub: Hub, session: string, createdBy: str
 }
 
 /// Opens a chat on the station's pages with a session in it. More sessions can join it later (addToThread).
-export function openChat(hub: Hub, session: string, createdBy: string, title: string | null, initialProject?: string | null): ThreadRow {
+/// `lockProject`: the project was named by whoever opened it (`POST /sessions` `project`), kept from agents as a member's
+/// own choice is (`project_locked`).
+export function openChat(hub: Hub, session: string, createdBy: string, title: string | null, initialProject?: string | null, lockProject = false, autoProject = true): ThreadRow {
   if (!hub.internal) throw new Error("still.fail chat is not available");
   const row = hub.store.getSession(session);
   if (!row) throw new Error(`unknown session ${session}`);
@@ -161,7 +165,7 @@ export function openChat(hub: Hub, session: string, createdBy: string, title: st
   const home = hub.store.homeChat(session) !== null ? null : session;
   // Its own chat keeps the name the session was given before it had one.
   const name = title ?? (home !== null ? row.title : null);
-  return hub.store.openChatAtomic(STILLFAIL_SURFACE, INTERNAL_CHANNEL, hub.nextTs(), name, createdBy, home, session, INTERNAL_CONNECT, initialProject);
+  return hub.store.openChatAtomic(STILLFAIL_SURFACE, INTERNAL_CHANNEL, hub.nextTs(), name, createdBy, home, session, INTERNAL_CONNECT, initialProject, lockProject, autoProject);
 }
 
 function stillfailChat(hub: Hub, thread: number): ThreadRow {
@@ -192,7 +196,7 @@ export function say(hub: Hub, thread: number, user: string, text: string, attach
   };
   checkChat();
   const before = once === undefined ? undefined : () => { once.before(); checkChat(); };
-  const [n, fresh] = hub.store.insertMessage({ thread, ts: hub.nextTs(), authorKind: "person", author: user, text, attachments, quotes, client }, before, once?.inserted);
+  const [n, fresh] = hub.store.insertMessage({ thread, ts: hub.nextTs(), authorKind: "person", author: user, text, attachments, quotes, client, recordMentions: true }, before, once?.inserted);
   // A different process may have used the same timestamp. It is not this keyed write and must not be delivered as it.
   if (once !== undefined && !fresh) throw new Error("message timestamp already used; retry the write");
   const sessions = once?.targets() ?? hub.store.threadSessions(thread).map((m) => m.session);
@@ -235,11 +239,13 @@ function oneByKey<T>(hub: Hub, key: string, f: () => Promise<T>): Promise<T> {
   return run;
 }
 
-function resolveInitialProject(hub: Hub, options: NewChat, preset: string | null): string | null | undefined {
+function resolveInitialProject(hub: Hub, options: NewChat, preset: string | null, useFolder: (id: string) => void): string | null | undefined {
+  if (options.folder && options.project === undefined) return undefined;
   if (!hub.projectsOn()) return undefined;
   if (options.project !== undefined) {
     return options.project === null ? null : normalizeProject(options.project);
   }
+  if (options.autoProject === false) return undefined;
   const presetId = preset ?? trimmed(options.presetCopy?.id);
   const sub = trimmed(options.createdBySub);
   if (presetId !== null && sub !== null) {
@@ -256,6 +262,13 @@ function resolveInitialProject(hub: Hub, options: NewChat, preset: string | null
           isActiveProject: (name) => hub.store.hasLocalProject(wsKey, name, hub.homeWorkspace()),
         });
         const pref = map[presetId];
+        if (pref?.folder) {
+          const folder = hub.store.userFolders(wsKey, sub).folders[pref.folder];
+          if (folder && !("gone" in folder)) {
+            useFolder(pref.folder);
+          }
+          return undefined;
+        }
         if (pref !== undefined && pref.project !== null) return pref.project;
       } catch {
         // Corrupt preset_projects JSON: leave thread unclassified.
@@ -263,6 +276,11 @@ function resolveInitialProject(hub: Hub, options: NewChat, preset: string | null
     }
   }
   return undefined;
+}
+
+/// A project the opener named (not a preset's default) is theirs: agents' `chat_configure` cannot move the chat away.
+function lockedByOpener(options: NewChat, project: string | null | undefined): boolean {
+  return typeof options.project === "string" && typeof project === "string" && project !== "";
 }
 
 function registerInitialProjectSoon(hub: Hub, ws: string | null, project: string | null | undefined): void {
@@ -283,14 +301,15 @@ function registerInitialProjectSoon(hub: Hub, ws: string | null, project: string
 async function sessionMade(hub: Hub, key: string, client: string | null, options: NewChat, lang: Lang): Promise<[string, ThreadRow]> {
   const config = hub.config();
   const preset = trimmed(options.preset);
-  const initialProject = resolveInitialProject(hub, options, preset);
+  let initialFolder = options.folder;
+  const initialProject = resolveInitialProject(hub, options, preset, id => { initialFolder = id; });
   const made = (): [string, ThreadRow] | null => {
     const existing = hub.store.getSession(key);
     if (existing === null) return null;
     if (client !== null) hub.clientKeysMade.set(key, [client, hub.now()]);
     let thread = hub.store.homeChat(key);
     if (thread === null) {
-      thread = openChat(hub, key, options.createdBy, existing.title, initialProject);
+      thread = openChat(hub, key, options.createdBy, existing.title, initialProject, lockedByOpener(options, initialProject), options.autoProject);
       registerInitialProjectSoon(hub, options.ws ?? null, initialProject);
     } else if (thread.project !== undefined && thread.project !== "") {
       // Strictly idempotent retry: never mutate an already-created thread's classification; only ensure PROJECTS.jsonl registration.
@@ -364,7 +383,8 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
   } else profile = pickAccount(profiles);
   const effort = options.effort ? options.effort : null;
   checkSpeed(runtime, options.speed, options.speed === "ultrafast" && hub.accounts.supportsUltrafast(profile, model), lang);
-  checkContext(runtime, options.context, lang);
+  const context = options.context ?? null;
+  checkContext(runtime, context, lang, model ?? profile.model);
   if (effort !== null) {
     const allowed = hub.accounts.modelEfforts(runtime, model, wantedProfiles, (p) => here.has(p.id));
     if (!allowed.includes(effort)) throw new Error(`effort must be one of ${allowed.join(", ")}`);
@@ -389,6 +409,7 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
     title,
     createdBy: options.createdBy,
     createdBySub: trimmed(options.createdBySub),
+    initialFolder,
     runtime,
     profile: profile.id,
     profilePinned: wantedProfiles?.length === 1,
@@ -398,7 +419,7 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
     fast: FAST_RUNTIMES.includes(runtime) ? (options.speed ? options.speed !== "standard" : options.fast ?? null) : null,
     tui: runtime === "claude" && options.tui === true,
     speed: options.speed ?? null,
-    context: options.context ?? null,
+    context,
     workspace,
     cwd: null,
     runtimeSessionId: null,
@@ -412,7 +433,7 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
   if (wantedProfiles?.length !== 1 && billedPerUse(profile) && candidatePool.some((p) => !billedPerUse(p))) {
     hub.noteBilledFallback({ session: key, workspace: options.ws ?? null, runtime, profile });
   }
-  const thread = openChat(hub, key, options.createdBy, title, initialProject);
+  const thread = openChat(hub, key, options.createdBy, title, initialProject, lockedByOpener(options, initialProject), options.autoProject);
   registerInitialProjectSoon(hub, options.ws ?? null, initialProject);
   return [key, thread];
 }
@@ -427,12 +448,12 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
 /// over (`afresh`, null: as the station is set) is read as its next turn starts: its process goes on.
 /// `now` (a person's change from the app): a turn under way when its runtime, model, effort or speed changed is
 /// stopped and taken up again on the new run at once (GO_ON_AFTER_SWITCH), as the person who changed it waits on it.
-export async function configure(hub: Hub, key: string, change: SessionChange, lang: Lang = stationLang(), now = false) {
+export async function configure(hub: Hub, key: string, change: SessionChange, lang: Lang = stationLang(), now = false, by?: string) {
   const { afresh, ...rest } = change;
   if (afresh !== undefined) {
     if (!hub.store.getSession(key)) throw new Error(`unknown session ${key}`);
     hub.store.setSessionAfresh(key, afresh);
-    log.info("hub", "going on afresh once its cache is over set", { session: key, afresh: afresh ?? "station's" });
+    log.info("hub", "going on afresh once its cache is over set", { session: key, afresh: afresh ?? "station's", ...(by ? { by } : {}) });
     if (Object.keys(rest).length === 0) return;
   }
   const { row, runtime, model, effort, profile, profiles, pinned, repick } = hub.accounts.change(key, change, lang);
@@ -448,13 +469,15 @@ export async function configure(hub: Hub, key: string, change: SessionChange, la
   checkSpeed(runtime, speed, supportsUltrafast, lang);
   const switchedAcp = runtime === "acp" && row.runtime === "acp" && typeof profile === "string" && profile !== row.profile;
   const movedRuntime = typeof profile === "string" && (runtime !== row.runtime || switchedAcp);
-  const recapped = change.context !== undefined && change.context !== row.context;
+  const modelChanged = model !== row.model;
+  const nextContext = change.context !== undefined ? change.context : (movedRuntime || modelChanged ? null : row.context);
+  const recapped = nextContext !== row.context;
   // Its runtime compacts on its own only some calls into a new process: what it holds over a lower most is compacted
   // once this turn is over, not sent whole again first.
-  const over = !movedRuntime && typeof change.context === "number" && (usageNow(hub.store, key)?.contextTokens ?? 0) > change.context;
+  const over = !movedRuntime && typeof nextContext === "number" && (usageNow(hub.store, key)?.contextTokens ?? 0) > nextContext;
   if (movedRuntime) {
     if (row.runtimeSessionId) hub.store.ranIn(key, row.runtimeSessionId, row.profile);
-    hub.store.setSessionRuntime(key, runtime, profile, pinned === true, model, effort, change.fast ?? null, change.context ?? null, profiles ?? null, switchedAcp);
+    hub.store.setSessionRuntime(key, runtime, profile, pinned === true, model, effort, change.fast ?? null, nextContext, profiles ?? null, switchedAcp);
     if (!switchedAcp) hub.store.setSessionContextBefore(key, null);
   } else {
     const leftPool = profiles !== undefined && profiles !== null && profiles.length > 1 && !profiles.includes(row.profile);
@@ -462,7 +485,7 @@ export async function configure(hub: Hub, key: string, change: SessionChange, la
     if (model !== row.model || effort !== row.effort) hub.store.setSessionModel(key, model, effort);
     if (change.fast !== undefined) hub.store.setSessionFast(key, change.fast);
     if (recapped) {
-      hub.store.setSessionContext(key, change.context ?? null);
+      hub.store.setSessionContext(key, nextContext);
       hub.store.setSessionContextBefore(key, over ? (row.contextBefore ?? row.context ?? 0) : null);
     }
     if (change.speed !== undefined || (change.fast === undefined && (row.speed ?? null) !== speed)) hub.store.setSessionSpeed(key, speed);
@@ -489,13 +512,24 @@ export async function configure(hub: Hub, key: string, change: SessionChange, la
   await hub.changed(key, movedRuntime || recapped || modeChanged, switching);
   if (!switching && after && shown && ranAnew) await hub.actor(after).runChanged(shown);
   if (recapped && over) await hub.actor(hub.store.getSession(key) ?? row).compactToCap();
-  log.info("hub", "session changed", { session: key, profile: hub.store.getSession(key)?.profile ?? "", model, effort, context: hub.store.getSession(key)?.context ?? "" });
+  const hadWakeWork = (hub.store.getSession(key)?.running ?? false) || hub.store.hasPending(key);
+  const released = (await hub.onSessionConfigured?.(key)) === true;
+  const current = hub.store.getSession(key);
+  log.info("hub", "session changed", {
+    session: key,
+    profile: current?.profile ?? "",
+    pinned: current?.profilePinned ?? false,
+    model,
+    effort,
+    context: current?.context ?? "",
+    ...(by ? { by } : {}),
+  });
   // Its last turn stopped at the allowance, or waits to be tried again on a model at capacity or one it could not reach:
   // changed, it goes on by itself (at once).
   const last = hub.store.lastTurn(key);
   const detail = last?.outcome === "failed" ? (last.detail ?? "") : "";
-  const retrying = (detail.startsWith("overloaded") || detail.startsWith("network:")) && last?.declared === "waiting";
-  if (detail.startsWith("rate_limit") || retrying) void hub.actor(hub.store.getSession(key) ?? row).goOn();
+  const retrying = (detail.startsWith("overloaded") || detail.startsWith("network:") || detail.startsWith("borrow_not_lent:")) && last?.declared === "waiting";
+  if (!(released && hadWakeWork) && (detail.startsWith("rate_limit") || retrying)) void hub.actor(hub.store.getSession(key) ?? row).goOn();
 }
 
 /// Where an archived session's transcript copy is.
@@ -926,11 +960,12 @@ export async function runArchiveUpkeepIfDue(
   } catch (error) {
     log.warn("hub", "letting go of Antigravity conversations no session names failed", { error: (error as Error).message });
   }
-  // Members' keyed messages a Pion station kept in the store past their ten minutes (store.ts \`dropKeptSendsPast\`).
+  // Members' keyed writes past their ten minutes (store.ts \`dropKeptWritesPast\`); a message's key stays as long as its
+  // chat.
   try {
-    hub.store.dropKeptSendsPast(now);
+    hub.store.dropKeptWritesPast(now);
   } catch (error) {
-    log.warn("hub", "letting go of kept sends past their time failed", { error: (error as Error).message });
+    log.warn("hub", "letting go of kept writes past their time failed", { error: (error as Error).message });
   }
   // Archived conversations sealed into their cloud archive, and those archived long enough let go of the disk
   // (replica/cloud-archive.ts), each round bounded.
@@ -1280,14 +1315,13 @@ export const AUTO_ARCHIVE_CONTINUE_MS = 5_000;
 /// auto-archiving off): what is idle but not done by now is not on a clock, so it is looked at again after a while.
 /// A session heard only in Slack goes after slackArchiveMs even when stopped at a block: nobody answers it from here.
 /// The autoArchiveKeep most lately active conversations of each workspace never go this way
-/// (`recentConversations`). With autoArchiveReviewed, the rest goes only once the archive review recommended each of its
-/// chats. Of a session, its recent chats (store `recentSessionThreads`) are what is looked at, as the review looks at them,
-/// however many it joined.
+/// (`recentConversations`). Of a session, its recent chats (store `recentSessionThreads`) are what is looked at, however
+/// many it joined.
 export function autoArchive(hub: Hub, now: number, prepareUnread?: (thread: number) => void, prepareBindings?: () => void,
   prepareJobs?: (session: string) => void, prepareMarks?: () => void, prepareLast?: (thread: number) => void,
   look?: ArchiveLook, limit = Infinity): number | null {
   const { store } = hub;
-  const { autoArchiveMs: after, slackArchiveMs, autoArchiveReviewed, autoArchiveKeep, automaticDecisions } = hub.config();
+  const { autoArchiveMs: after, slackArchiveMs, autoArchiveKeep } = hub.config();
   if (after <= 0 && slackArchiveMs <= 0) return null;
   let next: number | null = null;
   const idle = (at: (number | null | undefined)[], wait = after) => {
@@ -1335,7 +1369,7 @@ export function autoArchive(hub: Hub, now: number, prepareUnread?: (thread: numb
   const jobsRead = new Map<string, boolean>();
   const hasUpJob = (key: string) => {
     if (jobsRead.has(key)) return jobsRead.get(key)!;
-    const found = store.sessionHasUpJob(key);
+    const found = store.sessionHasPausedSchedule(key) || store.sessionHasUpJob(key);
     let answer = found;
     if (answer === null && prepareJobs !== undefined) { prepareJobs(key); answer = true; }
     if (answer === null) { oldJobs ??= new Set(store.jobsUp().map((j) => j.sessionKey)); answer = oldJobs.has(key); }
@@ -1355,8 +1389,6 @@ export function autoArchive(hub: Hub, now: number, prepareUnread?: (thread: numb
   let marks: ReturnType<typeof store.archiveMarks> | null = null;
   const pinned = (key: string) => (marks ??= store.archiveMarks()).pinned(key);
   const kept = (thread: number) => (marks ??= store.archiveMarks()).kept(thread);
-  // Where only what the archive review recommended goes (`autoArchiveReviewed`): none while the review is off.
-  const recommended = (thread: number) => !autoArchiveReviewed || (automaticDecisions.completion.enabled && store.archiveSuggested(thread));
   // Those the look found idle long enough, with what the reader read of each (null: its index not built yet).
   const lookPassed = new Map<string, { row: SessionRow; convMembers?: string[] }>();
   for (const { row: s, quiet, quietLong, facts: f } of look?.sessions ?? []) {
@@ -1373,7 +1405,6 @@ export function autoArchive(hub: Hub, now: number, prepareUnread?: (thread: numb
     const done = quiet && !busyNow;
     const lingering = slack && quietLong && !workingNow;
     if (!done && !lingering) continue;
-    if (!lingering && !threads.every((t) => recommended(t.thread.id))) continue;
     if (threads.some((t) => f.kept!.includes(t.thread.id) || unread(t.thread, () => [s.lastActiveAt, s.shownAt]))) continue;
     lookPassed.set(s.key, { row: s, convMembers: f.convMembers });
   }
@@ -1407,7 +1438,6 @@ export function autoArchive(hub: Hub, now: number, prepareUnread?: (thread: numb
     const done = quiet && !busy(s.key);
     const lingering = slack && quietLong && !working(s.key);
     if (!done && !lingering) continue;
-    if (!lingering && !threads.every((t) => recommended(t.thread.id))) continue;
     if (threads.some((t) => kept(t.thread.id) || unread(t.thread, () => [s.lastActiveAt, s.shownAt]))) continue;
     livePassed.set(s.key, s);
   }
@@ -1438,7 +1468,7 @@ export function autoArchive(hub: Hub, now: number, prepareUnread?: (thread: numb
         said ??= store.lastMessageAtForArchive(t.id);
         return said.known ? [t.createdAt, said.at, t.shownAt] : null;
       };
-      if (unread(t, quietSince) || !recommended(t.id)) continue;
+      if (unread(t, quietSince)) continue;
       if (store.threadSessions(t.id).some((m) => pinned(m.session) || busy(m.session))) continue;
       if (archived >= limit) { more = true; break; }
       log.info("hub", "archiving an idle chat", { thread: t.id });
@@ -1688,7 +1718,7 @@ export async function deleteSessionDbAndCollect(
           const logical = join(parent, basename(found));
           if (runtime === "agy") addAgyExclusive(source.id, logical);
           else exclusiveFiles.push(logical);
-          if (runtime === "fx") exclusiveFiles.push(join(parent, `${source.id}.instructions`));
+          if (runtime === "fx" || runtime === "vibe") exclusiveFiles.push(join(parent, `${source.id}.instructions`));
           if (runtime === "claude") {
             const subDir = join(parent, basename(found, ".jsonl"));
             await jsonlFilesSoon(subDir, exclusiveFiles);
@@ -1732,8 +1762,8 @@ export async function deleteSessionDbAndCollect(
       }
     }
   }
+  hub.clearTagsTold(key);
   const peerCall = remoteUnbind.length > 0 ? peersOf(hub, key) : null;
-  hub.clearProjectsTold(key);
   const anchor = hub.store.conversationOf(key);
   let removedAttachments: string[];
   await hub.cloudArchive?.cancelConversation(anchor);

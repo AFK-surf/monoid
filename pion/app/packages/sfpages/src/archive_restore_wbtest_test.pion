@@ -27,7 +27,7 @@ fn restore_page() -> (ui::Tester, Array[(String, codec::Json, (Result[codec::Jso
     if name != "archive" {
       return Option::None
     }
-    let item = restore_obj([("station", codec::Json::String("ws-a/st")), ("id", codec::Json::String("a1")), ("session", codec::Json::String("a1")), ("thread", codec::Json::Null), ("title", codec::Json::String("发布前检查")), ("deletable", codec::Json::False)])
+    let item = restore_obj([("station", codec::Json::String("ws-a/st")), ("id", codec::Json::String("a1")), ("session", codec::Json::String("a1")), ("thread", codec::Json::Null), ("title", codec::Json::String("发布前检查")), ("last", codec::Json::String("")), ("at", codec::Json::Number(0.0, Option::None)), ("clock", codec::Json::String("")), ("how", codec::Json::String("")), ("deletable", codec::Json::False)])
     Some(restore_obj([
       ("days", codec::Json::Array([restore_obj([("label", codec::Json::String("今天")), ("items", codec::Json::Array([item]))])])),
       ("errors", codec::Json::Array([])),

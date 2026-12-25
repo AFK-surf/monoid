@@ -1,0 +1,364 @@
+// The shared list's event head (`stillfail-event`): a station says on `GET /chats?shared=1` (its `304` and `check=1`
+// too) and `POST /changed/shared` the head of its log taken before its read began (station/src/api/routes/chats.ts
+// `wholeShared`, host_sessions `shared_read_whole`). Every `chat-shared` / `chat-shared-removed` at or before it was
+// told of a read that ended first, so the answer holds what each said: those heard while it was read are no reason to
+// drop its validator or to tell them again over it, and a frame at or before it heard once it is written is old.
+// A station from before says none: then each is a reason, as it always was.
+//
+// What an event wrote here while a read was out is known by its chat and its head (`shared_dirty_ids`): a whole list
+// writes every row again, but what changed of it only those whose digest moved, so a row an event changed here and the
+// station changed back (ABA) is left out of its answer: what changed of it keeps its validator, and moves the head
+// kept, only where each such chat is among what it wrote again.
+import "base_codec"
+import "store"
+
+/// What a shared list read heard: the head its answer says, and for what changed of it the chats it wrote again.
+struct SharedReadHeard {
+  mut at : Option[String]
+  mut healed : Option[Map[String, Bool]]
+}
+
+fn SharedReadHeard::none() -> SharedReadHeard {
+  SharedReadHeard::{ at: None, healed: None }
+}
+
+/// The chats what changed of the list wrote again: its rows and those gone.
+fn healed_ids(ids : Array[String], gone : Array[String]) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  for id in ids { out.set(id, true) }
+  for id in gone { out.set(id, true) }
+  out
+}
+
+fn healed_raw(rows : Array[RawSharedRow], gone : Array[String]) -> Map[String, Bool] {
+  let ids : Array[String] = []
+  for r in rows { ids.push(r.id) }
+  healed_ids(ids, gone)
+}
+
+/// What a list read's answer holds of the events heard while it was read: those at or before its head (`filter`) and,
+/// where an event wrote a row it left out (what changed of the list), only of the rows it wrote again (`rows`; none:
+/// all); and the head kept once it is written (`advance`: none where its validator does not stand). Every question of
+/// what an answer covers is `shared_wm_covers`'s.
+struct SharedWm {
+  filter : Option[String]
+  advance : Option[String]
+  rows : Option[Map[String, Bool]]
+}
+
+fn SharedWm::none() -> SharedWm {
+  SharedWm::{ filter: None, advance: None, rows: None }
+}
+
+fn SharedWm::all(f : Option[String]) -> SharedWm {
+  SharedWm::{ filter: f, advance: f, rows: None }
+}
+
+/// What it covers, its validator no longer standing: the head kept is not moved by it.
+fn SharedWm::without_advance(self : SharedWm) -> SharedWm {
+  SharedWm::{ filter: self.filter, advance: None, rows: self.rows }
+}
+
+/// Whether an event of chat `id` (`eid`) is in the answer `wm` says.
+fn shared_wm_covers(wm : SharedWm, id : String, eid : Option[String]) -> Bool {
+  if !shared_event_covered(eid, wm.filter) { return false }
+  match wm.rows {
+    Some(ids) => ids.contains(id)
+    None => true
+  }
+}
+
+/// What an answer may do: tell only the events `wm` does not cover over it, keep its validator.
+struct SharedReadCover {
+  wm : SharedWm
+  keep_tag : Bool
+}
+
+/// Whether an event (`eid`) is in a read taken under `wm`: both said, in one run, at or before it.
+fn shared_event_covered(eid : Option[String], wm : Option[String]) -> Bool {
+  match (eid, wm) {
+    (Some(e), Some(w)) => store::cursor_up_to(e, w)
+    _ => false
+  }
+}
+
+/// The later of two writes' heads in one run; none where either has none or their runs differ.
+fn later_shared_head(a : Option[String], b : Option[String]) -> Option[String] {
+  match (a, b) {
+    (Some(x), Some(y)) => if store::cursor_up_to(x, y) { Some(y) } else if store::cursor_up_to(y, x) { Some(x) } else { None }
+    _ => None
+  }
+}
+
+fn StationEvents::shared_event_id(self : StationEvents, id : String) -> Option[String] {
+  self.shared_event_ids.get(id).unwrap_or(None)
+}
+
+/// An event held for a read or for marks, and the head it came with (none: a card's row, an event without one). What
+/// is held is what is still to write of a chat's row: a write or removal of that row committed here since lets go of it
+/// (`forget_shared_event`), so it is never told over what came after it.
+fn StationEvents::hold_shared_event(self : StationEvents, id : String, row : Option[base_codec::Json], eid : Option[String]) -> Unit {
+  self.shared_events.set(id, row)
+  self.shared_event_ids.set(id, eid)
+}
+
+/// An event held let go of: what it says is written, or a later write of its row committed.
+fn StationEvents::forget_shared_event(self : StationEvents, id : String) -> Unit {
+  self.shared_events.remove(id)
+  self.shared_event_ids.remove(id)
+}
+
+/// What a burst does to the events held once it is committed (never where it is rolled back), in its order: holds one,
+/// or lets go of those its writes stand over (a chat, a session's chats, a thread's).
+enum BurstSharedOp {
+  Hold(String, Option[base_codec::Json], Option[String])
+  Forget(String)
+  ForgetSession(String)
+  ForgetThread(Int)
+}
+
+fn StationEvents::apply_burst_shared_op(self : StationEvents, op : BurstSharedOp) -> Unit {
+  match op {
+    BurstSharedOp::Hold(id, row, eid) => self.hold_shared_event(id, row, eid)
+    BurstSharedOp::Forget(id) => self.forget_shared_event(id)
+    BurstSharedOp::ForgetSession(key) => self.forget_shared_events_for_session(key)
+    BurstSharedOp::ForgetThread(th) => self.forget_shared_events_for_thread(th)
+  }
+}
+
+/// A session's chat moved away or gone: what is held of it, and of chats of it, let go of; those a slice would write
+/// are marked touched.
+fn StationEvents::forget_shared_events_for_session(self : StationEvents, key : String) -> Unit {
+  if key.length() == 0 { return }
+  self.forget_shared_event(key)
+  let drop : Array[String] = []
+  for id in self.shared_events.keys() {
+    match self.shared_events.get(id) {
+      Some(Some(row)) => if j_str(row, "session") == key { drop.push(id) }
+      _ => ()
+    }
+  }
+  for id in drop {
+    self.touch_shared_slice(id)
+    self.forget_shared_event(id)
+  }
+}
+
+/// A thread gone: what is held of chats of it let go of, each marked touched.
+fn StationEvents::forget_shared_events_for_thread(self : StationEvents, thread : Int) -> Unit {
+  let drop : Array[String] = []
+  for id in self.shared_events.keys() {
+    match self.shared_events.get(id) {
+      Some(Some(row)) => if j_opt_u64(row, "thread") == Some(thread.to_int64()) { drop.push(id) }
+      _ => ()
+    }
+  }
+  for id in drop {
+    self.touch_shared_slice(id)
+    self.forget_shared_event(id)
+  }
+}
+
+/// What is held let go of, and what a read was told was written meanwhile.
+fn StationEvents::clear_shared_events(self : StationEvents) -> Unit {
+  self.shared_events.clear()
+  self.shared_event_ids.clear()
+  self.woke.shared_dirty_ids.clear()
+  self.woke.shared_dirty_untracked = false
+}
+
+/// What of the shared rows heard is not written yet, and what writes it: nothing (`Unheld`; variant names are the
+/// package's, `None` and `Written` taken); frames held in `shared_events`, which a list read or marks written tell
+/// (`InEvents`); frames a list a slice at a time covered, or held ones a read let go of, which only a list read begun at
+/// or after the read named (`NeedsList`, its `shared_list_read_gen`) holds once written. Where the stream is is not
+/// written down past them (`heard_held`).
+enum SharedUnwritten {
+  Unheld
+  InEvents
+  NeedsList(Int64)
+}
+
+/// Whether where the stream is may not be written down now (`heard_write`).
+fn StationEvents::heard_held(self : StationEvents) -> Bool {
+  !(self.woke.shared_unwritten is SharedUnwritten::Unheld)
+}
+
+/// Frames heard and held unwritten: what a write must bring of them joined with what was owed (a list read owed wins
+/// over held frames, the later read of two owed).
+fn StationEvents::note_shared_unwritten(self : StationEvents, level : SharedUnwritten) -> Unit {
+  match (self.woke.shared_unwritten, level) {
+    (_, SharedUnwritten::Unheld) => ()
+    (SharedUnwritten::Unheld, _) => self.woke.shared_unwritten = level
+    (SharedUnwritten::InEvents, SharedUnwritten::InEvents) => ()
+    (SharedUnwritten::InEvents, SharedUnwritten::NeedsList(g)) => self.woke.shared_unwritten = SharedUnwritten::NeedsList(g)
+    (SharedUnwritten::NeedsList(_), SharedUnwritten::InEvents) => ()
+    (SharedUnwritten::NeedsList(cur), SharedUnwritten::NeedsList(g)) => if g > cur { self.woke.shared_unwritten = SharedUnwritten::NeedsList(g) }
+  }
+}
+
+/// Whether an answer of list read `read_gen` written brings what is owed (a read begun before the one owed does not).
+fn StationEvents::read_gen_settles_unwritten(self : StationEvents, read_gen : Int64) -> Bool {
+  match self.woke.shared_unwritten {
+    SharedUnwritten::NeedsList(need) => read_gen >= need
+    _ => true
+  }
+}
+
+/// What is held let go of as list read `read_gen` begins: what only those events, or an answer staged before it, would
+/// have told is now that read's to bring.
+fn StationEvents::clear_shared_events_for_read(self : StationEvents, read_gen : Int64) -> Unit {
+  if self.heard_held() {
+    self.note_shared_unwritten(SharedUnwritten::NeedsList(read_gen))
+  }
+  self.clear_staged_shared()
+  self.clear_staged_delta()
+  self.clear_shared_events()
+}
+
+/// An answer of list read `read_gen` written whole (committed): every frame held unwritten that read owes is in it;
+/// where the stream is is written down now. Never as a read begins.
+fn StationEvents::settle_shared_unwritten(self : StationEvents, read_gen : Int64) -> Unit {
+  match self.woke.shared_unwritten {
+    SharedUnwritten::Unheld => ()
+    SharedUnwritten::InEvents => self.woke.shared_unwritten = SharedUnwritten::Unheld
+    SharedUnwritten::NeedsList(need) => if read_gen >= need { self.woke.shared_unwritten = SharedUnwritten::Unheld }
+  }
+  self.keep_heard_now()
+  self.notify_cursor_committed()
+}
+
+/// The frames held in `shared_events` told (marks written with them): what only a list read brings still holds.
+fn StationEvents::settle_shared_in_events(self : StationEvents) -> Unit {
+  if self.woke.shared_unwritten is SharedUnwritten::InEvents { self.woke.shared_unwritten = SharedUnwritten::Unheld }
+  self.keep_heard_now()
+  self.notify_cursor_committed()
+}
+
+/// A chat's row written here by an event (`shared_dirty_gen` moved): kept by its head while a read is out, a later
+/// write's of one run over an earlier, none over all; one written while none is out is not known by its chat.
+fn StationEvents::note_shared_dirty(self : StationEvents, cid : String) -> Unit {
+  if !self.shared_list_read || cid == "" {
+    self.woke.shared_dirty_untracked = true
+    return
+  }
+  let eid = self.woke.sse_event_id
+  match self.woke.shared_dirty_ids.get(cid) {
+    Some(prev) => self.woke.shared_dirty_ids.set(cid, later_shared_head(prev, eid))
+    None => self.woke.shared_dirty_ids.set(cid, eid)
+  }
+}
+
+fn StationEvents::shared_event_live(self : StationEvents, id : String, wm : SharedWm) -> Bool {
+  self.shared_events.contains(id) && !shared_wm_covers(wm, id, self.shared_event_id(id))
+}
+
+fn StationEvents::has_uncovered_shared_events(self : StationEvents, wm : SharedWm) -> Bool {
+  for id in self.shared_events.keys() {
+    if !shared_wm_covers(wm, id, self.shared_event_id(id)) { return true }
+  }
+  false
+}
+
+/// The events held that an answer under `wm` does not hold, to tell over it; what is held is let go of only once written.
+fn StationEvents::uncovered_shared_events(self : StationEvents, wm : SharedWm) -> Map[String, Option[base_codec::Json]] {
+  if wm.filter.is_none() { return self.shared_events }
+  let out : Map[String, Option[base_codec::Json]] = Map::new()
+  for id in self.shared_events.keys() {
+    if !shared_wm_covers(wm, id, self.shared_event_id(id)) {
+      if let Some(row) = self.shared_events.get(id) { out.set(id, row) }
+    }
+  }
+  if out.length() == self.shared_events.length() { self.shared_events } else { out }
+}
+
+/// What a read begun at `start_dirty` and answered as `heard` says may be kept (see the head of this file).
+fn StationEvents::shared_read_cover(self : StationEvents, start_dirty : Int, heard : SharedReadHeard) -> SharedReadCover {
+  let wm = heard.at
+  let mut dirty_ok = self.woke.shared_dirty_gen == start_dirty
+  if !dirty_ok && !self.woke.shared_dirty_untracked && self.woke.shared_dirty_ids.length() > 0 {
+    dirty_ok = true
+    for cid in self.woke.shared_dirty_ids.keys() {
+      let eid = match self.woke.shared_dirty_ids.get(cid) { Some(e) => e; None => None }
+      let healed = match heard.healed { Some(ids) => ids.contains(cid); None => true }
+      if !shared_event_covered(eid, wm) || !healed {
+        dirty_ok = false
+        break
+      }
+    }
+  }
+  // (where a row it left out may stand as an event made it, not as the station has it, it covers only the rows it wrote
+  // again: an event of another is told over it, and no validator is kept nor head moved, so that row's next frame is too)
+  let rows = if dirty_ok { None } else { heard.healed }
+  let keep = dirty_ok && !self.has_uncovered_shared_events(SharedWm::{ filter: wm, advance: None, rows })
+  SharedReadCover::{ wm: SharedWm::{ filter: wm, advance: if keep { wm } else { None }, rows }, keep_tag: keep }
+}
+
+/// The head a written answer holds, kept for the stream's frames after it (`shared_frame_stale`): never back in a run.
+/// Called only once its write is committed.
+fn StationEvents::advance_shared_watermark(self : StationEvents, wm : Option[String]) -> Unit {
+  guard wm is Some(w) else { return }
+  match self.woke.shared_watermark {
+    // (a run's later head stands; another run's, an answer of the station as it runs now, takes its place)
+    Some((old, ep)) if ep == self.shared_epoch && store::cursor_up_to(w, old) => ()
+    _ => self.woke.shared_watermark = Some((w, self.shared_epoch))
+  }
+}
+
+/// A shared row's frame the list written holds already (at or before the head kept): heard, never told over it.
+fn StationEvents::shared_frame_stale(self : StationEvents, name : String, payload : base_codec::Json, eid : Option[String]) -> Bool {
+  if !((name == "chat-shared" && is_shared_chat_row(payload)) || name == "chat-shared-removed") { return false }
+  match self.woke.shared_watermark {
+    Some((wm, ep)) => ep == self.shared_epoch && shared_event_covered(eid, Some(wm))
+    None => false
+  }
+}
+
+/// A shared row's frame the list being written a slice at a time covers (`shared_slice_wm`): held for
+/// it, never written under it, let go of once it is written whole (`station_shared_slice.pion`).
+fn StationEvents::shared_slice_covers(self : StationEvents, name : String, payload : base_codec::Json, eid : Option[String]) -> Bool {
+  if !((name == "chat-shared" && is_shared_chat_row(payload)) || name == "chat-shared-removed") || self.woke.shared_slice_touched.is_none() {
+    return false
+  }
+  match j_opt_str(payload, "id") {
+    Some(id) => shared_wm_covers(self.woke.shared_slice_wm, id, eid)
+    None => false
+  }
+}
+
+/// What a burst may change of what reads judge their answers by (`shared_read_cover`, a slice's `touched`), as it was
+/// before the burst, put back where the burst is rolled back, as nothing it wrote stands: its counts (`gen`,
+/// `untracked`, kept by the burst) and the chats each names, held only where any does (none in the common case).
+struct SharedDirtyMark {
+  ids : Array[(String, Option[String])]
+  touched : Array[String]
+}
+
+fn StationEvents::shared_dirty_mark(self : StationEvents) -> Option[SharedDirtyMark] {
+  let touched = match self.woke.shared_slice_touched { Some(m) => m.length(); None => 0 }
+  if self.woke.shared_dirty_ids.length() == 0 && touched == 0 { return None }
+  let ids : Array[(String, Option[String])] = []
+  for id in self.woke.shared_dirty_ids.keys() {
+    if let Some(e) = self.woke.shared_dirty_ids.get(id) { ids.push((id, e)) }
+  }
+  Some(SharedDirtyMark::{ ids, touched: match self.woke.shared_slice_touched { Some(m) => m.keys(); None => [] } })
+}
+
+fn StationEvents::shared_dirty_restore(self : StationEvents, gen : Int, untracked : Bool, m : Option[SharedDirtyMark]) -> Unit {
+  self.woke.shared_dirty_gen = gen
+  self.woke.shared_dirty_untracked = untracked
+  self.woke.shared_dirty_ids.clear()
+  let kept : Map[String, Bool] = Map::new()
+  if let Some(was) = m {
+    for p in was.ids { self.woke.shared_dirty_ids.set(p.0, p.1) }
+    for id in was.touched { kept.set(id, true) }
+  }
+  if let Some(now) = self.woke.shared_slice_touched {
+    for id in now.keys() { if !kept.contains(id) { now.remove(id) } }
+  }
+}
+
+/// Where the stream is, written down now, unless frames are held unwritten (`heard_held`); one not written is offered again.
+fn StationEvents::keep_heard_now(self : StationEvents) -> Unit {
+  if self.heard_held() { return }
+  self.heard_write(self.cursor.to_keep())
+}

@@ -1,0 +1,1126 @@
+import "base_codec"
+import "sql_db"
+import "station_common"
+
+// Safe, idempotent, transactional merge of split Feishu threads sharing the same `(channel, thread_ts)`.
+//
+// Historical stores or mismatched write paths can split one logical Feishu conversation across
+// multiple `threads` rows (e.g. `feishu:<connect>` / `feishu:<connect>@<origin>` / bare `feishu`
+// alongside `feishu:<tenant_key>`). Merging them into a single canonical row restores complete
+// history, `reply_to` validation, and unified member views while strictly preserving workspace
+// and multi-tenant isolation.
+
+let FEISHU_MERGE_BATCH_PAIRS : Int = 16
+let FEISHU_MERGE_SQL_CHUNK : Int = 200
+
+struct FeishuMergeCandidate {
+  id : Int64
+  surface : String
+  title : String
+  auto_title : String
+  created_by : String
+  created_at : Int64
+  sessions : Array[String]
+  connects : Array[String]
+  workspaces : Array[String]
+  entry_count : Int64
+}
+
+struct FeishuMergePlan {
+  cluster : Array[FeishuMergeCandidate]
+  cluster_ids : Array[Int64]
+  keep_idx : Int
+  keep_id : Int64
+  canonical_surface : String
+  donor_ids : Array[Int64]
+  mut pending_card_max_n : Option[Int64]
+}
+
+fn fm_str(row : Map[String, base_codec::Json], key : String) -> String {
+  match sql_db::row_val(row, key) {
+    Str(s) => s
+    _ => ""
+  }
+}
+
+fn fm_i64(row : Map[String, base_codec::Json], key : String) -> Int64 {
+  json_i64(sql_db::row_val(row, key)).unwrap_or(0L)
+}
+
+fn fm_norm_ws(raw : String) -> String {
+  if raw.starts_with("handed:") {
+    raw.slice(7, raw.length())
+  } else if raw.starts_with("coming:") {
+    raw.slice(7, raw.length())
+  } else {
+    raw
+  }
+}
+
+fn fm_is_bare_feishu(surface : String) -> Bool {
+  surface == "feishu" || surface.starts_with("feishu@")
+}
+
+/// Extracts a real Feishu `tenant_key` from `surface` if present.
+/// Returns `None` for bare `feishu` / `feishu@<ws>...` and for connect-ID surfaces like
+/// `feishu:<connect>` or `feishu:<connect>@<origin>` matching any connect ID in `connects`.
+fn fm_surface_tenant(surface : String, connects : Array[String]) -> Option[String] {
+  if !surface.starts_with("feishu:") {
+    return None
+  }
+  let rest = surface.slice(7, surface.length())
+  if rest == "" {
+    return None
+  }
+  let at = rest.index_of("@")
+  let head = if at >= 0 { rest.slice(0, at) } else { rest }
+  for c in connects {
+    if c == "" {
+      continue
+    }
+    if rest == c || rest.starts_with(c + "@") || c.starts_with(rest + "@") || head == c {
+      return None
+    }
+    let c_at = c.index_of("@")
+    if c_at > 0 {
+      let c_head = c.slice(0, c_at)
+      if head == c_head || rest == c_head {
+        return None
+      }
+    }
+  }
+  if head == "" { None } else { Some(head) }
+}
+
+fn fm_connect_head(c : String) -> String {
+  let at = c.index_of("@")
+  if at > 0 { c.slice(0, at) } else { c }
+}
+
+fn fm_has_overlap(a : Array[String], b : Array[String]) -> Bool {
+  for x in a {
+    if x != "" && b.contains(x) {
+      return true
+    }
+  }
+  false
+}
+
+/// Returns true if `a` and `b` share an exact connect ID or the same connect head
+/// (e.g. `bot`, `bot@old_station`, `bot@hub.<ws>` within the same workspace).
+fn fm_has_connect_alias_overlap(a : Array[String], b : Array[String]) -> Bool {
+  for ca in a {
+    if ca == "" { continue }
+    let ha = fm_connect_head(ca)
+    for cb in b {
+      if cb == "" { continue }
+      if ca == cb || (ha != "" && ha == fm_connect_head(cb)) {
+        return true
+      }
+    }
+  }
+  false
+}
+
+fn fm_union_strs(a : Array[String], b : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for x in a {
+    if x != "" && !out.contains(x) { out.push(x) }
+  }
+  for x in b {
+    if x != "" && !out.contains(x) { out.push(x) }
+  }
+  out
+}
+
+fn fm_same_ws_allowed(a : FeishuMergeCandidate, b : FeishuMergeCandidate) -> Bool {
+  if a.workspaces.length() > 1 || b.workspaces.length() > 1 {
+    return false
+  }
+  if a.workspaces.length() == 1 && b.workspaces.length() == 1 {
+    return a.workspaces[0] == b.workspaces[0]
+  }
+  true
+}
+
+fn fm_find_root(parent : Array[Int], i : Int) -> Int {
+  let mut r = i
+  while parent[r] != r {
+    r = parent[r]
+  }
+  let mut cur = i
+  while parent[cur] != r {
+    let next = parent[cur]
+    parent[cur] = r
+    cur = next
+  }
+  r
+}
+
+fn fm_in_clause(ids : Array[Int64]) -> String {
+  let parts : Array[String] = []
+  for id in ids {
+    parts.push(id.to_string())
+  }
+  parts.join(",")
+}
+
+fn fm_surface_claim_key(channel : String, thread_ts : String, surface : String) -> String {
+  channel.length().to_string() + ":" + channel + ":" + thread_ts.length().to_string() + ":" + thread_ts + ":" + surface
+}
+
+fn fm_id_in_params(ids : Array[Int64], start : Int, end : Int) -> (String, Array[base_codec::Json]) {
+  let ins : Array[String] = []
+  let params : Array[base_codec::Json] = []
+  let mut pi = 1
+  for j in start..<end {
+    ins.push("?" + pi.to_string())
+    params.push(sql_db::int64_to_json(ids[j]))
+    pi = pi + 1
+  }
+  (ins.join(","), params)
+}
+
+fn fm_id_where_sql(column : String, min_idx : Int, max_idx : Int, in_sql : String, count : Int) -> String {
+  if count == 1 {
+    column + " = " + in_sql
+  } else {
+    column + " BETWEEN ?" + min_idx.to_string() + " AND ?" + max_idx.to_string() + " AND " + column + " IN (" + in_sql + ")"
+  }
+}
+
+fn fm_id_where_params(column : String, ids : Array[Int64], start : Int, end : Int) -> (String, Array[base_codec::Json]) {
+  let (in_sql, params) = fm_id_in_params(ids, start, end)
+  let mut min_v = ids[start]
+  let mut max_v = ids[start]
+  let mut min_idx = 1
+  let mut max_idx = 1
+  for j in (start + 1)..<end {
+    let v = ids[j]
+    let pi = (j - start) + 1
+    if v < min_v { min_v = v; min_idx = pi }
+    if v > max_v { max_v = v; max_idx = pi }
+  }
+  (fm_id_where_sql(column, min_idx, max_idx, in_sql, end - start), params)
+}
+
+fn fm_case_params(pairs : Array[(Int64, Int64)], start : Int, end : Int) -> (String, String, Int, Int, Array[base_codec::Json]) {
+  let cases : Array[String] = []
+  let ins : Array[String] = []
+  let params : Array[base_codec::Json] = []
+  let mut min_v = pairs[start].0
+  let mut max_v = pairs[start].0
+  let mut min_idx = 1
+  let mut max_idx = 1
+  let mut pi = 1
+  for j in start..<end {
+    let (donor, keep) = pairs[j]
+    if donor < min_v { min_v = donor; min_idx = pi }
+    if donor > max_v { max_v = donor; max_idx = pi }
+    let d_idx = pi.to_string()
+    let k_idx = (pi + 1).to_string()
+    cases.push("WHEN ?" + d_idx + " THEN ?" + k_idx)
+    ins.push("?" + d_idx)
+    params.push(sql_db::int64_to_json(donor))
+    params.push(sql_db::int64_to_json(keep))
+    pi = pi + 2
+  }
+  (cases.join(" "), ins.join(","), min_idx, max_idx, params)
+}
+
+fn fm_build_case_update_sql(table : String, column : String, case_sql : String, in_sql : String, min_idx : Int, max_idx : Int, count : Int) -> String {
+  if count == 1 {
+    "UPDATE " + table + " SET " + column + " = ?2 WHERE " + column + " = ?1"
+  } else {
+    "UPDATE " + table + " SET " + column + " = CASE " + column + " " + case_sql + " ELSE " + column + " END WHERE " + fm_id_where_sql(column, min_idx, max_idx, in_sql, count)
+  }
+}
+
+fn fm_batch_remap_column(
+  t : sql_db::Db,
+  table : String,
+  column : String,
+  pairs : Array[(Int64, Int64)],
+) -> Result[Unit, sql_db::SqlError] {
+  if pairs.length() == 0 || !t.has_schema("table", table)? {
+    return Ok(())
+  }
+  let mut i = 0
+  while i < pairs.length() {
+    let end = if i + FEISHU_MERGE_SQL_CHUNK < pairs.length() { i + FEISHU_MERGE_SQL_CHUNK } else { pairs.length() }
+    let (case_sql, in_sql, min_idx, max_idx, params) = fm_case_params(pairs, i, end)
+    let _ = t.run(fm_build_case_update_sql(table, column, case_sql, in_sql, min_idx, max_idx, end - i), params)?
+    i = end
+  }
+  Ok(())
+}
+
+fn fm_batch_delete_by_thread(
+  t : sql_db::Db,
+  table : String,
+  ids : Array[Int64],
+) -> Result[Unit, sql_db::SqlError] {
+  if ids.length() == 0 || !t.has_schema("table", table)? {
+    return Ok(())
+  }
+  let mut i = 0
+  while i < ids.length() {
+    let end = if i + FEISHU_MERGE_SQL_CHUNK < ids.length() { i + FEISHU_MERGE_SQL_CHUNK } else { ids.length() }
+    let (in_sql, params) = fm_id_in_params(ids, i, end)
+    let _ = t.run("DELETE FROM " + table + " WHERE thread IN (" + in_sql + ")", params)?
+    i = end
+  }
+  Ok(())
+}
+
+fn fm_batch_remap_viewer_thread(
+  t : sql_db::Db,
+  table : String,
+  pairs : Array[(Int64, Int64)],
+  donor_ids : Array[Int64],
+) -> Result[Unit, sql_db::SqlError] {
+  if pairs.length() == 0 || !t.has_schema("table", table)? {
+    return Ok(())
+  }
+  let mut i = 0
+  while i < pairs.length() {
+    let end = if i + FEISHU_MERGE_SQL_CHUNK < pairs.length() { i + FEISHU_MERGE_SQL_CHUNK } else { pairs.length() }
+    let (case_sql, in_sql, min_idx, max_idx, params) = fm_case_params(pairs, i, end)
+    let where_sql = fm_id_where_sql("thread", min_idx, max_idx, in_sql, end - i)
+    let _ = t.run(
+      "INSERT OR IGNORE INTO " + table + "(viewer, thread) SELECT viewer, CASE thread " + case_sql + " ELSE thread END FROM " + table + " WHERE " + where_sql,
+      params,
+    )?
+    let (del_in, del_params) = fm_id_in_params(donor_ids, i, end)
+    let _ = t.run("DELETE FROM " + table + " WHERE thread IN (" + del_in + ")", del_params)?
+    i = end
+  }
+  Ok(())
+}
+
+fn fm_batch_remap_reads(
+  t : sql_db::Db,
+  donor_ids : Array[Int64],
+  donor_to_keep : Map[Int64, Int64],
+  n_map : Map[String, Int64],
+) -> Result[Unit, sql_db::SqlError] {
+  if donor_ids.length() == 0 || !t.has_schema("table", "reads")? {
+    return Ok(())
+  }
+  let merged : Map[String, (String, Int64, Int64, Int64)] = Map::new()
+  let mut saw_rows = false
+  let mut i = 0
+  while i < donor_ids.length() {
+    let end = if i + FEISHU_MERGE_SQL_CHUNK < donor_ids.length() { i + FEISHU_MERGE_SQL_CHUNK } else { donor_ids.length() }
+    let (where_sql, params) = fm_id_where_params("thread", donor_ids, i, end)
+    let rrows = t.all("SELECT viewer, thread, n, at FROM reads WHERE " + where_sql, params)?
+    for rr in rrows {
+      saw_rows = true
+      let viewer = fm_str(rr, "viewer")
+      let old_th = fm_i64(rr, "thread")
+      let old_n = fm_i64(rr, "n")
+      let at_v = fm_i64(rr, "at")
+      match donor_to_keep.get(old_th) {
+        Some(keep_id) => {
+          let mapped_n = n_map.get(old_th.to_string() + ":" + old_n.to_string()).unwrap_or(old_n)
+          let key = keep_id.to_string() + ":" + viewer.length().to_string() + ":" + viewer
+          match merged.get(key) {
+            None => merged.set(key, (viewer, keep_id, mapped_n, at_v))
+            Some((_, _, prev_n, prev_at)) => {
+              let best_n = if mapped_n > prev_n { mapped_n } else { prev_n }
+              let best_at = if at_v > prev_at { at_v } else { prev_at }
+              merged.set(key, (viewer, keep_id, best_n, best_at))
+            }
+          }
+        }
+        None => ()
+      }
+    }
+    i = end
+  }
+  if !saw_rows {
+    return Ok(())
+  }
+  for key in merged.keys() {
+    let (viewer, keep_id, mapped_n, at_v) = merged[key]
+    let _ = t.run(
+      "INSERT INTO reads(viewer, thread, n, at) VALUES(?1,?2,?3,?4) ON CONFLICT(viewer, thread) DO UPDATE SET n=MAX(n, excluded.n), at=MAX(at, excluded.at)",
+      [base_codec::json_str(viewer), sql_db::int64_to_json(keep_id), sql_db::int64_to_json(mapped_n), sql_db::int64_to_json(at_v)],
+    )?
+  }
+  fm_batch_delete_by_thread(t, "reads", donor_ids)
+}
+
+fn fm_batch_remap_turns(
+  t : sql_db::Db,
+  pairs : Array[(Int64, Int64)],
+  all_ids : Array[Int64],
+  id_to_keep : Map[Int64, Int64],
+  n_map : Map[String, Int64],
+) -> Result[Unit, sql_db::SqlError] {
+  if !t.has_schema("table", "turns")? {
+    return Ok(())
+  }
+  fm_batch_remap_column(t, "turns", "thread", pairs)?
+  let mut i = 0
+  while i < all_ids.length() {
+    let end = if i + FEISHU_MERGE_SQL_CHUNK < all_ids.length() { i + FEISHU_MERGE_SQL_CHUNK } else { all_ids.length() }
+    let (where_sql, params) = fm_id_where_params("about_thread", all_ids, i, end)
+    let at_rows = t.all("SELECT id, about_thread, about_n FROM turns WHERE " + where_sql, params)?
+    for ar in at_rows {
+      let turn_id = fm_str(ar, "id")
+      let old_th = fm_i64(ar, "about_thread")
+      let old_n_opt = json_i64(sql_db::row_val(ar, "about_n"))
+      let keep_id = id_to_keep.get(old_th).unwrap_or(old_th)
+      let (new_n_j, n_changed) = match old_n_opt {
+        Some(old_n) => match n_map.get(old_th.to_string() + ":" + old_n.to_string()) {
+          Some(nn) => (sql_db::int64_to_json(nn), nn != old_n)
+          None => (sql_db::int64_to_json(old_n), false)
+        }
+        None => (base_codec::json_null(), false)
+      }
+      if keep_id != old_th || n_changed {
+        let _ = t.run(
+          "UPDATE turns SET about_thread=?1, about_n=?2 WHERE id=?3",
+          [sql_db::int64_to_json(keep_id), new_n_j, base_codec::json_str(turn_id)],
+        )?
+      }
+    }
+    i = end
+  }
+  Ok(())
+}
+
+fn fm_pick_canonical(
+  t : sql_db::Db,
+  channel : String,
+  thread_ts : String,
+  cluster : Array[FeishuMergeCandidate],
+  cluster_ids : Array[Int64],
+  claimed_surfaces : Map[String, Bool],
+) -> Result[(Int, String), sql_db::SqlError] {
+  let all_connects : Array[String] = []
+  for c in cluster {
+    for cid in c.connects {
+      if cid != "" && !all_connects.contains(cid) {
+        all_connects.push(cid)
+      }
+    }
+  }
+  let mut chosen_surface = ""
+  let mut chosen_is_tenant = false
+  let mut chosen_unscoped = false
+  for c in cluster {
+    let tenant = fm_surface_tenant(c.surface, all_connects)
+    let is_tenant = tenant.is_some()
+    let unscoped = !c.surface.contains("@")
+    if chosen_surface == "" {
+      chosen_surface = c.surface
+      chosen_is_tenant = is_tenant
+      chosen_unscoped = unscoped
+    } else if is_tenant && !chosen_is_tenant {
+      chosen_surface = c.surface
+      chosen_is_tenant = true
+      chosen_unscoped = unscoped
+    } else if is_tenant == chosen_is_tenant && unscoped && !chosen_unscoped {
+      chosen_surface = c.surface
+      chosen_unscoped = true
+    } else if !is_tenant && !chosen_is_tenant && fm_is_bare_feishu(chosen_surface) && !fm_is_bare_feishu(c.surface) {
+      chosen_surface = c.surface
+      chosen_unscoped = unscoped
+    }
+  }
+  // If we picked a tenant surface with a workspace suffix (`feishu:<tk>@<ws>`), check if unscoped
+  // `feishu:<tk>` is free outside this cluster; if not, keep the scoped surface.
+  if chosen_is_tenant && !chosen_unscoped {
+    match fm_surface_tenant(chosen_surface, all_connects) {
+      Some(tk) => {
+        let bare_tk = "feishu:" + tk
+        let claim_key = fm_surface_claim_key(channel, thread_ts, bare_tk)
+        if !claimed_surfaces.contains(claim_key) {
+          let occ = t.first(
+            "SELECT 1 FROM threads WHERE surface=?1 AND channel=?2 AND thread_ts=?3 AND id NOT IN (" + fm_in_clause(cluster_ids) + ") LIMIT 1",
+            [base_codec::json_str(bare_tk), base_codec::json_str(channel), base_codec::json_str(thread_ts)],
+          )?
+          if occ.is_none() {
+            chosen_surface = bare_tk
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  // Pick survivor index: prefer candidate already carrying `chosen_surface`, then highest entry_count, then lowest id.
+  let mut best_idx = 0
+  for i in 1..<cluster.length() {
+    let cur = cluster[i]
+    let best = cluster[best_idx]
+    let cur_match = cur.surface == chosen_surface
+    let best_match = best.surface == chosen_surface
+    if cur_match && !best_match {
+      best_idx = i
+    } else if cur_match == best_match {
+      if cur.entry_count > best.entry_count || (cur.entry_count == best.entry_count && cur.id < best.id) {
+        best_idx = i
+      }
+    }
+  }
+  Ok((best_idx, chosen_surface))
+}
+
+fn fm_remap_thread_n_simple(
+  t : sql_db::Db,
+  table : String,
+  keep_id : Int64,
+  donor_ids : Array[Int64],
+  n_map : Map[String, Int64],
+) -> Result[Unit, sql_db::SqlError] {
+  if !t.has_schema("table", table)? {
+    return Ok(())
+  }
+  let all_ids : Array[Int64] = [keep_id]
+  for d in donor_ids { all_ids.push(d) }
+  let rows = t.all("SELECT thread, n FROM " + table + " WHERE thread IN (" + fm_in_clause(all_ids) + ")", [])?
+  if rows.length() == 0 {
+    return Ok(())
+  }
+  let seen_new : Map[Int64, Bool] = Map::new()
+  for r in rows {
+    let old_th = fm_i64(r, "thread")
+    let old_n = fm_i64(r, "n")
+    let key = old_th.to_string() + ":" + old_n.to_string()
+    match n_map.get(key) {
+      Some(new_n) => {
+        if seen_new.contains(new_n) {
+          let _ = t.run("DELETE FROM " + table + " WHERE thread=?1 AND n=?2", [sql_db::int64_to_json(old_th), sql_db::int64_to_json(old_n)])?
+        } else {
+          seen_new.set(new_n, true)
+          let _ = t.run(
+            "UPDATE " + table + " SET thread=?1, n=?2 WHERE thread=?3 AND n=?4",
+            [sql_db::int64_to_json(keep_id), sql_db::int64_to_json(-new_n), sql_db::int64_to_json(old_th), sql_db::int64_to_json(old_n)],
+          )?
+        }
+      }
+      None => {
+        if old_th != keep_id {
+          let _ = t.run("DELETE FROM " + table + " WHERE thread=?1 AND n=?2", [sql_db::int64_to_json(old_th), sql_db::int64_to_json(old_n)])?
+        }
+      }
+    }
+  }
+  let _ = t.run("UPDATE " + table + " SET n=-n WHERE thread=?1 AND n<0", [sql_db::int64_to_json(keep_id)])?
+  Ok(())
+}
+
+fn fm_remap_cluster_indexed_tables(
+  t : sql_db::Db,
+  plan : FeishuMergePlan,
+  batch_n_map : Map[String, Int64],
+) -> Result[Unit, sql_db::SqlError] {
+  let keep_id = plan.keep_id
+  let keep_j = sql_db::int64_to_json(keep_id)
+  let donor_ids = plan.donor_ids
+  let all_clause = fm_in_clause(plan.cluster_ids)
+
+  // 1. Load all entries across the cluster in chronological order and deduplicate message ts.
+  let erows = t.all(
+    "SELECT thread, n, ts, kind, target, at FROM entries WHERE thread IN (" + all_clause + ") ORDER BY at ASC, CASE WHEN thread=" + keep_id.to_string() + " THEN 0 ELSE 1 END ASC, thread ASC, n ASC",
+    [],
+  )?
+  let kept_entries : Array[(Int64, Int64, Option[Int64], Int64)] = []
+  let dup_entries : Array[(Int64, Int64)] = []
+  let ts_to_new_n : Map[String, Int64] = Map::new()
+  let n_map : Map[String, Int64] = Map::new()
+  let mut next_n = 1L
+  for r in erows {
+    let old_th = fm_i64(r, "thread")
+    let old_n = fm_i64(r, "n")
+    let ts = fm_str(r, "ts")
+    let kind = fm_str(r, "kind")
+    let target_opt = json_i64(sql_db::row_val(r, "target"))
+    let key = old_th.to_string() + ":" + old_n.to_string()
+    if kind == "message" && ts != "" {
+      match ts_to_new_n.get(ts) {
+        Some(existing_new_n) => {
+          n_map.set(key, existing_new_n)
+          dup_entries.push((old_th, old_n))
+          continue
+        }
+        None => ()
+      }
+    }
+    let assigned = next_n
+    next_n = next_n + 1L
+    n_map.set(key, assigned)
+    if kind == "message" && ts != "" {
+      ts_to_new_n.set(ts, assigned)
+    }
+    kept_entries.push((old_th, old_n, target_opt, assigned))
+  }
+
+  // Delete duplicate entries first so moving remaining rows onto keep_id cannot violate entries_ts.
+  for dup in dup_entries {
+    let _ = t.run("DELETE FROM entries WHERE thread=?1 AND n=?2", [sql_db::int64_to_json(dup.0), sql_db::int64_to_json(dup.1)])?
+  }
+  // Two-phase negative-n shift on entries (including remapping target).
+  for item in kept_entries {
+    let (old_th, old_n, target_opt, new_n) = item
+    let new_target_j = match target_opt {
+      Some(old_t) => match n_map.get(old_th.to_string() + ":" + old_t.to_string()) {
+        Some(nt) => sql_db::int64_to_json(nt)
+        None => sql_db::int64_to_json(old_t)
+      }
+      None => base_codec::json_null()
+    }
+    let _ = t.run(
+      "UPDATE entries SET thread=?1, n=?2, target=?3 WHERE thread=?4 AND n=?5",
+      [keep_j, sql_db::int64_to_json(-new_n), new_target_j, sql_db::int64_to_json(old_th), sql_db::int64_to_json(old_n)],
+    )?
+  }
+  let _ = t.run("UPDATE entries SET n=-n WHERE thread=?1 AND n<0", [keep_j])?
+
+  // 2. Remap deliveries (preserving delivered_at; preferring non-null / earliest delivered_at on duplicate).
+  if t.has_schema("table", "deliveries")? {
+    let drows = t.all("SELECT thread, n, session, delivered_at FROM deliveries WHERE thread IN (" + all_clause + ")", [])?
+    if drows.length() > 0 {
+      let merged_deliv : Map[String, (Int64, String, Option[Int64])] = Map::new()
+      for dr in drows {
+        let old_th = fm_i64(dr, "thread")
+        let old_n = fm_i64(dr, "n")
+        let sess = fm_str(dr, "session")
+        let del_at = json_i64(sql_db::row_val(dr, "delivered_at"))
+        match n_map.get(old_th.to_string() + ":" + old_n.to_string()) {
+          Some(new_n) => {
+            let dk = new_n.to_string() + "\n" + sess
+            match merged_deliv.get(dk) {
+              None => merged_deliv.set(dk, (new_n, sess, del_at))
+              Some((_, _, prev_at)) => {
+                let best_at = match (prev_at, del_at) {
+                  (Some(a), Some(b)) => Some(if a < b { a } else { b })
+                  (Some(a), None) => Some(a)
+                  (None, Some(b)) => Some(b)
+                  (None, None) => None
+                }
+                merged_deliv.set(dk, (new_n, sess, best_at))
+              }
+            }
+          }
+          None => ()
+        }
+      }
+      let _ = t.run("DELETE FROM deliveries WHERE thread IN (" + all_clause + ")", [])?
+      for dk in merged_deliv.keys() {
+        let (new_n, sess, del_at) = merged_deliv[dk]
+        let del_j = match del_at { Some(v) => sql_db::int64_to_json(v); None => base_codec::json_null() }
+        let _ = t.run(
+          "INSERT OR IGNORE INTO deliveries(thread, n, session, delivered_at) VALUES(?1,?2,?3,?4)",
+          [keep_j, sql_db::int64_to_json(new_n), base_codec::json_str(sess), del_j],
+        )?
+      }
+    }
+  }
+
+  // 3. Remap deferred_files (PK: thread, n, file_id).
+  if t.has_schema("table", "deferred_files")? {
+    let frows = t.all("SELECT thread, n, file_id FROM deferred_files WHERE thread IN (" + all_clause + ")", [])?
+    if frows.length() > 0 {
+      let seen_df : Map[String, Bool] = Map::new()
+      for fr in frows {
+        let old_th = fm_i64(fr, "thread")
+        let old_n = fm_i64(fr, "n")
+        let fid = fm_str(fr, "file_id")
+        match n_map.get(old_th.to_string() + ":" + old_n.to_string()) {
+          Some(new_n) => {
+            let fk = new_n.to_string() + "\n" + fid
+            if seen_df.contains(fk) {
+              let _ = t.run("DELETE FROM deferred_files WHERE thread=?1 AND n=?2 AND file_id=?3", [sql_db::int64_to_json(old_th), sql_db::int64_to_json(old_n), base_codec::json_str(fid)])?
+            } else {
+              seen_df.set(fk, true)
+              let _ = t.run(
+                "UPDATE deferred_files SET thread=?1, n=?2 WHERE thread=?3 AND n=?4 AND file_id=?5",
+                [keep_j, sql_db::int64_to_json(-new_n), sql_db::int64_to_json(old_th), sql_db::int64_to_json(old_n), base_codec::json_str(fid)],
+              )?
+            }
+          }
+          None => {
+            let _ = t.run("DELETE FROM deferred_files WHERE thread=?1 AND n=?2 AND file_id=?3", [sql_db::int64_to_json(old_th), sql_db::int64_to_json(old_n), base_codec::json_str(fid)])?
+          }
+        }
+      }
+      let _ = t.run("UPDATE deferred_files SET n=-n WHERE thread=?1 AND n<0", [keep_j])?
+    }
+  }
+
+  // 4. Remap entry-keyed proposal and card tables if present.
+  fm_remap_thread_n_simple(t, "proposal_outcomes", keep_id, donor_ids, n_map)?
+  fm_remap_thread_n_simple(t, "entry_proposals", keep_id, donor_ids, n_map)?
+  fm_remap_thread_n_simple(t, "closed_cards", keep_id, donor_ids, n_map)?
+  fm_remap_thread_n_simple(t, "card_choices", keep_id, donor_ids, n_map)?
+  fm_remap_thread_n_simple(t, "card_posts", keep_id, donor_ids, n_map)?
+  fm_remap_thread_n_simple(t, "card_outcomes", keep_id, donor_ids, n_map)?
+  fm_remap_thread_n_simple(t, "pending_system_cards", keep_id, donor_ids, n_map)?
+  if t.has_schema("table", "pending_system_cards")? && t.has_schema("table", "closed_cards")? {
+    let _ = t.run(
+      "DELETE FROM pending_system_cards WHERE thread=?1 AND EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread=pending_system_cards.thread AND c.n=pending_system_cards.n)",
+      [keep_j],
+    )?
+  }
+  // Capture active pending_cards across cluster before donor threads are deleted (pending_cards_gone trigger).
+  let mut pending_card_max_n : Option[Int64] = None
+  if t.has_schema("table", "pending_cards")? {
+    let pc_rows = t.all("SELECT thread, n FROM pending_cards WHERE thread IN (" + all_clause + ")", [])?
+    for pcr in pc_rows {
+      let old_th = fm_i64(pcr, "thread")
+      let old_n = fm_i64(pcr, "n")
+      match n_map.get(old_th.to_string() + ":" + old_n.to_string()) {
+        Some(new_n) => match pending_card_max_n {
+          Some(prev) if prev >= new_n => ()
+          _ => pending_card_max_n = Some(new_n)
+        }
+        None => ()
+      }
+    }
+    let _ = t.run("DELETE FROM pending_cards WHERE thread IN (" + all_clause + ")", [])?
+  }
+  // Remap dismissed (PK: viewer, thread, n).
+  if t.has_schema("table", "dismissed")? {
+    let dm_rows = t.all("SELECT viewer, thread, n, at FROM dismissed WHERE thread IN (" + all_clause + ")", [])?
+    if dm_rows.length() > 0 {
+      let _ = t.run("DELETE FROM dismissed WHERE thread IN (" + all_clause + ")", [])?
+      for dmr in dm_rows {
+        let old_th = fm_i64(dmr, "thread")
+        let old_n = fm_i64(dmr, "n")
+        match n_map.get(old_th.to_string() + ":" + old_n.to_string()) {
+          Some(new_n) => {
+            let _ = t.run(
+              "INSERT OR IGNORE INTO dismissed(viewer, thread, n, at) VALUES(?1,?2,?3,?4)",
+              [sql_db::row_val(dmr, "viewer"), keep_j, sql_db::int64_to_json(new_n), sql_db::row_val(dmr, "at")],
+            )?
+          }
+          None => ()
+        }
+      }
+    }
+  }
+
+  for k in n_map.keys() {
+    batch_n_map.set(k, n_map[k])
+  }
+  plan.pending_card_max_n = pending_card_max_n
+
+  // 5. Remap letters & letter_deliveries if any donor has letters.
+  if t.has_schema("table", "letters")? {
+    let lrows = t.all(
+      "SELECT thread, n, at FROM letters WHERE thread IN (" + all_clause + ") ORDER BY at ASC, CASE WHEN thread=" + keep_id.to_string() + " THEN 0 ELSE 1 END ASC, thread ASC, n ASC",
+      [],
+    )?
+    let mut has_donor_letters = false
+    for lr in lrows {
+      if fm_i64(lr, "thread") != keep_id { has_donor_letters = true; break }
+    }
+    if has_donor_letters {
+      let l_map : Map[String, Int64] = Map::new()
+      let mut ln = 1L
+      for lr in lrows {
+        let old_th = fm_i64(lr, "thread")
+        let old_n = fm_i64(lr, "n")
+        l_map.set(old_th.to_string() + ":" + old_n.to_string(), ln)
+        let _ = t.run(
+          "UPDATE letters SET thread=?1, n=?2 WHERE thread=?3 AND n=?4",
+          [keep_j, sql_db::int64_to_json(-ln), sql_db::int64_to_json(old_th), sql_db::int64_to_json(old_n)],
+        )?
+        ln = ln + 1L
+      }
+      let _ = t.run("UPDATE letters SET n=-n WHERE thread=?1 AND n<0", [keep_j])?
+      if t.has_schema("table", "letter_deliveries")? {
+        let ldrows = t.all("SELECT thread, n, session, delivered_at FROM letter_deliveries WHERE thread IN (" + all_clause + ")", [])?
+        let _ = t.run("DELETE FROM letter_deliveries WHERE thread IN (" + all_clause + ")", [])?
+        for ldr in ldrows {
+          let old_th = fm_i64(ldr, "thread")
+          let old_n = fm_i64(ldr, "n")
+          match l_map.get(old_th.to_string() + ":" + old_n.to_string()) {
+            Some(new_ln) => {
+              let _ = t.run(
+                "INSERT OR IGNORE INTO letter_deliveries(thread, n, session, delivered_at) VALUES(?1,?2,?3,?4)",
+                [keep_j, sql_db::int64_to_json(new_ln), sql_db::row_val(ldr, "session"), sql_db::row_val(ldr, "delivered_at")],
+              )?
+            }
+            None => ()
+          }
+        }
+      }
+    }
+  }
+
+  // 6. Merge thread_sessions before batch `turns` remapping so `turn_sync_seq_upd` sees canonical memberships.
+  for d in donor_ids {
+    let d_j = sql_db::int64_to_json(d)
+    let mrows = t.all("SELECT session, connect, joined_at, left_at FROM thread_sessions WHERE thread=?1", [d_j])?
+    for mr in mrows {
+      let sess = fm_str(mr, "session")
+      let d_conn = fm_str(mr, "connect")
+      let d_joined = fm_i64(mr, "joined_at")
+      let d_left = json_i64(sql_db::row_val(mr, "left_at"))
+      match t.first("SELECT connect, joined_at, left_at FROM thread_sessions WHERE thread=?1 AND session=?2 LIMIT 1", [keep_j, base_codec::json_str(sess)])? {
+        Some(kr) => {
+          let k_conn = fm_str(kr, "connect")
+          let k_joined = fm_i64(kr, "joined_at")
+          let k_left = json_i64(sql_db::row_val(kr, "left_at"))
+          let eff_conn = if k_conn != "" { k_conn } else { d_conn }
+          let eff_joined = if d_joined < k_joined { d_joined } else { k_joined }
+          let eff_left_j = match (k_left, d_left) {
+            (None, _) | (_, None) => base_codec::json_null()
+            (Some(a), Some(b)) => sql_db::int64_to_json(if a > b { a } else { b })
+          }
+          let _ = t.run(
+            "UPDATE thread_sessions SET connect=?1, joined_at=?2, left_at=?3 WHERE thread=?4 AND session=?5",
+            [base_codec::json_str(eff_conn), sql_db::int64_to_json(eff_joined), eff_left_j, keep_j, base_codec::json_str(sess)],
+          )?
+          let _ = t.run("DELETE FROM thread_sessions WHERE thread=?1 AND session=?2", [d_j, base_codec::json_str(sess)])?
+        }
+        None => {
+          let _ = t.run("UPDATE thread_sessions SET thread=?1 WHERE thread=?2 AND session=?3", [keep_j, d_j, base_codec::json_str(sess)])?
+        }
+      }
+    }
+  }
+
+  // 7. Merge indexed per-donor pending_proposals (PK leads with thread).
+  if t.has_schema("table", "pending_proposals")? {
+    for d in donor_ids {
+      let d_j = sql_db::int64_to_json(d)
+      let _ = t.run("UPDATE OR IGNORE pending_proposals SET thread=?1 WHERE thread=?2", [keep_j, d_j])?
+      let _ = t.run("DELETE FROM pending_proposals WHERE thread=?1", [d_j])?
+    }
+  }
+  Ok(())
+}
+
+fn fm_finalize_cluster_in_tx(t : sql_db::Db, plan : FeishuMergePlan) -> Result[Int, sql_db::SqlError] {
+  let cluster = plan.cluster
+  let keep_idx = plan.keep_idx
+  let keep = cluster[keep_idx]
+  let keep_id = plan.keep_id
+  let keep_j = sql_db::int64_to_json(keep_id)
+  let donor_ids = plan.donor_ids
+  let all_clause = fm_in_clause(plan.cluster_ids)
+  let pending_card_max_n = plan.pending_card_max_n
+
+  // 9. Preserve metadata from donors if missing on keep_id, delete donor threads, set canonical surface.
+  let mut eff_title = keep.title
+  let mut eff_auto_title = keep.auto_title
+  let mut eff_created_by = keep.created_by
+  let mut eff_created_at = keep.created_at
+  for i in 0..<cluster.length() {
+    if i == keep_idx { continue }
+    let c = cluster[i]
+    if eff_title == "" && c.title != "" { eff_title = c.title }
+    if eff_auto_title == "" && c.auto_title != "" { eff_auto_title = c.auto_title }
+    if eff_created_by == "" && c.created_by != "" { eff_created_by = c.created_by }
+    if c.created_at > 0L && (eff_created_at == 0L || c.created_at < eff_created_at) { eff_created_at = c.created_at }
+  }
+  for d in donor_ids {
+    let _ = t.run("DELETE FROM threads WHERE id=?1", [sql_db::int64_to_json(d)])?
+  }
+  let _ = t.run(
+    "UPDATE threads SET surface=?1, title=COALESCE(NULLIF(title,''), NULLIF(?2,'')), auto_title=COALESCE(NULLIF(auto_title,''), NULLIF(?3,'')), created_by=COALESCE(NULLIF(created_by,''), NULLIF(?4,'')), created_at=?5 WHERE id=?6",
+    [
+      base_codec::json_str(plan.canonical_surface),
+      base_codec::json_str(eff_title),
+      base_codec::json_str(eff_auto_title),
+      base_codec::json_str(eff_created_by),
+      sql_db::int64_to_json(eff_created_at),
+      keep_j,
+    ],
+  )?
+
+  // 10. Rebuild derived state tables from merged rows (never blind-delete active state).
+  if t.has_schema("table", "thread_state")? {
+    let _ = t.run("DELETE FROM thread_state WHERE thread IN (" + all_clause + ")", [])?
+    let _ = t.run(
+      "INSERT INTO thread_state (thread, last_n, said_n, person_n, letters) " +
+      "SELECT thread, MAX(n), MAX(CASE WHEN kind = 'message' AND letter IS NULL THEN n END), " +
+      "MIN(CASE WHEN kind = 'message' AND author_kind = 'person' THEN n END), " +
+      "SUM(CASE WHEN kind = 'message' AND letter IS NOT NULL THEN 1 ELSE 0 END) " +
+      "FROM entries WHERE thread=?1 GROUP BY thread",
+      [keep_j],
+    )?
+  }
+  if t.has_schema("table", "thread_people")? {
+    let _ = t.run("DELETE FROM thread_people WHERE thread IN (" + all_clause + ")", [])?
+    let _ = t.run(
+      "INSERT INTO thread_people SELECT thread, author, MIN(n) FROM entries WHERE thread=?1 AND kind='message' AND author_kind='person' GROUP BY thread, author",
+      [keep_j],
+    )?
+  }
+  if t.has_schema("table", "pending_cards")? {
+    match pending_card_max_n {
+      Some(pc_n) => {
+        let closed = if t.has_schema("table", "closed_cards")? {
+          t.first("SELECT 1 FROM closed_cards WHERE thread=?1 AND n=?2 LIMIT 1", [keep_j, sql_db::int64_to_json(pc_n)])?.is_some()
+        } else {
+          false
+        }
+        let answered = if !closed && t.has_schema("table", "deliveries")? {
+          t.first(
+            "SELECT 1 FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.thread=?1 AND e.kind='message' AND e.author_kind='person' AND e.n>?2 LIMIT 1",
+            [keep_j, sql_db::int64_to_json(pc_n)],
+          )?.is_some()
+        } else {
+          false
+        }
+        if !closed && !answered {
+          let _ = t.run("INSERT OR REPLACE INTO pending_cards(thread, n) VALUES(?1, ?2)", [keep_j, sql_db::int64_to_json(pc_n)])?
+        }
+      }
+      None => ()
+    }
+  }
+  if t.has_schema("table", "session_first")? {
+    let sf_sessions : Array[String] = []
+    for c in cluster {
+      for sk in c.sessions {
+        if sk != "" && !sf_sessions.contains(sk) { sf_sessions.push(sk) }
+      }
+    }
+    let sf_rows = t.all("SELECT session FROM session_first WHERE thread IN (" + all_clause + ")", [])?
+    for sfr in sf_rows {
+      let sk = fm_str(sfr, "session")
+      if sk != "" && !sf_sessions.contains(sk) { sf_sessions.push(sk) }
+    }
+    let _ = t.run("DELETE FROM session_first WHERE thread IN (" + all_clause + ")", [])?
+    if t.has_schema("table", "deliveries")? {
+      for sk in sf_sessions {
+        let sk_j = base_codec::json_str(sk)
+        let _ = t.run("DELETE FROM session_first WHERE session=?1", [sk_j])?
+        let _ = t.run(
+          "INSERT INTO session_first(session, thread, n) SELECT ?1, thread, n FROM deliveries WHERE session=?1 ORDER BY rowid ASC LIMIT 1",
+          [sk_j],
+        )?
+      }
+    }
+  }
+  Ok(donor_ids.length())
+}
+
+/// Safely and idempotently merges split Feishu thread rows (`feishu`, `feishu:<connect>`,
+/// `feishu:<tenant_key>`) that belong to the same `(channel, thread_ts)` and same workspace/connect
+/// into one canonical `threads` row. Returns the number of donor thread rows merged away.
+///
+/// Fast-path read-only when no duplicate Feishu `(channel, thread_ts)` pairs exist (zero write lock).
+/// Stops cleanly between committed batches once `budget_ms` elapses (`<= 0L` disables the limit)
+/// so large stores persist progress across startups instead of hitting the launcher timeout.
+pub fn merge_split_feishu_threads(
+  db : sql_db::Db,
+  home_ws~ : String = "",
+  budget_ms~ : Int64 = 20000L,
+) -> Result[Int, sql_db::SqlError] {
+  let dups = db.all(
+    "SELECT channel, thread_ts FROM threads WHERE home IS NULL AND channel <> '' AND thread_ts <> '' AND (surface = 'feishu' OR surface LIKE 'feishu:%' OR surface LIKE 'feishu@%') GROUP BY channel, thread_ts HAVING COUNT(*) > 1",
+    [],
+  )?
+  if dups.length() == 0 {
+    return Ok(0)
+  }
+  let start_us = if budget_ms > 0L { clock_monotonic_us() } else { 0L }
+  let mut merged_total = 0
+  let mut offset = 0
+  while offset < dups.length() {
+    let end = if offset + FEISHU_MERGE_BATCH_PAIRS < dups.length() { offset + FEISHU_MERGE_BATCH_PAIRS } else { dups.length() }
+    let batch_merged = db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+      let claimed_surfaces : Map[String, Bool] = Map::new()
+      let plans : Array[FeishuMergePlan] = []
+      for idx in offset..<end {
+        let pair = dups[idx]
+        let channel = fm_str(pair, "channel")
+        let thread_ts = fm_str(pair, "thread_ts")
+        let trows = t.all(
+          "SELECT id, surface, title, auto_title, created_by, created_at FROM threads WHERE home IS NULL AND channel=?1 AND thread_ts=?2 AND (surface='feishu' OR surface LIKE 'feishu:%' OR surface LIKE 'feishu@%') ORDER BY id ASC",
+          [base_codec::json_str(channel), base_codec::json_str(thread_ts)],
+        )?
+        if trows.length() < 2 {
+          continue
+        }
+        let cands : Array[FeishuMergeCandidate] = []
+        for tr in trows {
+          let tid = fm_i64(tr, "id")
+          let tid_j = sql_db::int64_to_json(tid)
+          let mrows = t.all(
+            "SELECT m.session, m.connect, s.connect AS s_connect, COALESCE(NULLIF(s.ws,''), ?2) AS eff_ws FROM thread_sessions m LEFT JOIN sessions s ON s.key=m.session WHERE m.thread=?1",
+            [tid_j, base_codec::json_str(home_ws)],
+          )?
+          let sessions : Array[String] = []
+          let connects : Array[String] = []
+          let workspaces : Array[String] = []
+          for mr in mrows {
+            let sk = fm_str(mr, "session")
+            if sk != "" && !sessions.contains(sk) { sessions.push(sk) }
+            let mc = fm_str(mr, "connect")
+            let sc = fm_str(mr, "s_connect")
+            let eff_c = if mc != "" { mc } else if sc != "" && sc != "chat" && sc != "ember" && sc != "stillfail" { sc } else { "" }
+            if eff_c != "" && !connects.contains(eff_c) { connects.push(eff_c) }
+            let ws = fm_norm_ws(fm_str(mr, "eff_ws"))
+            if ws != "" && !workspaces.contains(ws) { workspaces.push(ws) }
+          }
+          let ec = match t.first("SELECT COUNT(*) AS n FROM entries WHERE thread=?1", [tid_j])? {
+            Some(r) => fm_i64(r, "n")
+            None => 0L
+          }
+          cands.push(FeishuMergeCandidate::{
+            id: tid,
+            surface: fm_str(tr, "surface"),
+            title: fm_str(tr, "title"),
+            auto_title: fm_str(tr, "auto_title"),
+            created_by: fm_str(tr, "created_by"),
+            created_at: fm_i64(tr, "created_at"),
+            sessions,
+            connects,
+            workspaces,
+            entry_count: ec,
+          })
+        }
+        let n = cands.length()
+        let parent : Array[Int] = []
+        for i in 0..<n { parent.push(i) }
+        // Count distinct non-empty tenant keys per workspace to guard bare empty-connect merge.
+        for i in 0..<n {
+          for j in (i + 1)..<n {
+            let a = cands[i]
+            let b = cands[j]
+            if !fm_same_ws_allowed(a, b) {
+              continue
+            }
+            let union_conn = fm_union_strs(a.connects, b.connects)
+            let ta = fm_surface_tenant(a.surface, union_conn)
+            let tb = fm_surface_tenant(b.surface, union_conn)
+            match (ta, tb) {
+              (Some(xa), Some(xb)) if xa != xb => continue
+              _ => ()
+            }
+            let linked = if fm_has_overlap(a.sessions, b.sessions) || fm_has_connect_alias_overlap(a.connects, b.connects) {
+              true
+            } else {
+              // Bare feishu with empty connect in the same workspace: merge only if that workspace
+              // has at most one distinct real tenant across all candidates for this (channel, thread_ts).
+              let a_bare_empty = fm_is_bare_feishu(a.surface) && a.connects.length() == 0
+              let b_bare_empty = fm_is_bare_feishu(b.surface) && b.connects.length() == 0
+              if (a_bare_empty || b_bare_empty) && a.workspaces.length() == 1 && b.workspaces.length() == 1 && a.workspaces[0] == b.workspaces[0] {
+                let ws = a.workspaces[0]
+                let ws_tenants : Array[String] = []
+                for k in 0..<n {
+                  if cands[k].workspaces.length() == 1 && cands[k].workspaces[0] == ws {
+                    match fm_surface_tenant(cands[k].surface, cands[k].connects) {
+                      Some(tk) if !ws_tenants.contains(tk) => ws_tenants.push(tk)
+                      _ => ()
+                    }
+                  }
+                }
+                ws_tenants.length() <= 1
+              } else {
+                false
+              }
+            }
+            if linked {
+              let ri = fm_find_root(parent, i)
+              let rj = fm_find_root(parent, j)
+              if ri != rj { parent[rj] = ri }
+            }
+          }
+        }
+        // Group indices by Union-Find root and validate whole-cluster tenant/workspace safety.
+        let groups : Map[Int, Array[FeishuMergeCandidate]] = Map::new()
+        for i in 0..<n {
+          let r = fm_find_root(parent, i)
+          match groups.get(r) {
+            Some(xs) => xs.push(cands[i])
+            None => groups.set(r, [cands[i]])
+          }
+        }
+        for r in groups.keys() {
+          let cluster = groups[r]
+          if cluster.length() < 2 {
+            continue
+          }
+          // Final cluster-wide invariant: never merge if cluster spans >1 workspace or >1 distinct real tenant.
+          let c_ws : Array[String] = []
+          let c_conn : Array[String] = []
+          for c in cluster {
+            for w in c.workspaces { if w != "" && !c_ws.contains(w) { c_ws.push(w) } }
+            for cid in c.connects { if cid != "" && !c_conn.contains(cid) { c_conn.push(cid) } }
+          }
+          if c_ws.length() > 1 { continue }
+          let c_tenants : Array[String] = []
+          for c in cluster {
+            match fm_surface_tenant(c.surface, c_conn) {
+              Some(tk) if !c_tenants.contains(tk) => c_tenants.push(tk)
+              _ => ()
+            }
+          }
+          if c_tenants.length() > 1 { continue }
+          let cluster_ids : Array[Int64] = []
+          for c in cluster { cluster_ids.push(c.id) }
+          let (keep_idx, canonical_surface) = fm_pick_canonical(t, channel, thread_ts, cluster, cluster_ids, claimed_surfaces)?
+          claimed_surfaces.set(fm_surface_claim_key(channel, thread_ts, canonical_surface), true)
+          let keep_id = cluster[keep_idx].id
+          let donor_ids : Array[Int64] = []
+          for i in 0..<cluster.length() {
+            if i != keep_idx { donor_ids.push(cluster[i].id) }
+          }
+          if donor_ids.length() == 0 { continue }
+          plans.push(FeishuMergePlan::{
+            cluster,
+            cluster_ids,
+            keep_idx,
+            keep_id,
+            canonical_surface,
+            donor_ids,
+            pending_card_max_n: None,
+          })
+        }
+      }
+      if plans.length() == 0 {
+        return Ok(0)
+      }
+      let batch_n_map : Map[String, Int64] = Map::new()
+      let batch_pairs : Array[(Int64, Int64)] = []
+      let batch_donor_ids : Array[Int64] = []
+      let batch_all_ids : Array[Int64] = []
+      let donor_to_keep : Map[Int64, Int64] = Map::new()
+      let id_to_keep : Map[Int64, Int64] = Map::new()
+      for plan in plans {
+        fm_remap_cluster_indexed_tables(t, plan, batch_n_map)?
+        batch_all_ids.push(plan.keep_id)
+        id_to_keep.set(plan.keep_id, plan.keep_id)
+        for d in plan.donor_ids {
+          batch_pairs.push((d, plan.keep_id))
+          batch_donor_ids.push(d)
+          batch_all_ids.push(d)
+          donor_to_keep.set(d, plan.keep_id)
+          id_to_keep.set(d, plan.keep_id)
+        }
+      }
+      // Single-pass batch rewrites for unindexed/thread-keyed tables before deleting donor threads.
+      fm_batch_remap_turns(t, batch_pairs, batch_all_ids, id_to_keep, batch_n_map)?
+      fm_batch_remap_reads(t, batch_donor_ids, donor_to_keep, batch_n_map)?
+      for tbl in ["hidden_chats", "shown_chats", "muted_chats", "kept_chats"] {
+        fm_batch_remap_viewer_thread(t, tbl, batch_pairs, batch_donor_ids)?
+      }
+      fm_batch_remap_column(t, "usage", "thread", batch_pairs)?
+      fm_batch_remap_column(t, "chat_shares", "thread", batch_pairs)?
+      fm_batch_delete_by_thread(t, "open_proposals", batch_donor_ids)?
+      fm_batch_remap_column(t, "comma_router_once", "thread", batch_pairs)?
+
+      let mut batch_count = 0
+      for plan in plans {
+        batch_count = batch_count + fm_finalize_cluster_in_tx(t, plan)?
+      }
+      Ok(batch_count)
+    })?
+    merged_total = merged_total + batch_merged
+    offset = end
+    if budget_ms > 0L && offset < dups.length() && (clock_monotonic_us() - start_us) / 1000L >= budget_ms {
+      break
+    }
+  }
+  Ok(merged_total)
+}

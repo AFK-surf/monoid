@@ -38,7 +38,7 @@ fn seq_v1(rig : CaRig, names : Array[String], bound : Bool, adopted : Bool, shar
   let text = station_replica::cloud_manifest_to_json(m).to_bytes()
   let path = station_replica::cloud_manifest_key(cat.base,id)
   put(path,station_replica::cloud_manifest_logical(id),text)
-  let r = station_store::CloudReceipt::{target_id:"r2",ws:"ws",origin:CA_ORIGIN,conversation_key:"a",archive_id:id,manifest_key:path,
+  let r = station_store::CloudReceipt::{target_scope:"",target_id:"r2",ws:"ws",origin:CA_ORIGIN,conversation_key:"a",archive_id:id,manifest_key:path,
     manifest_sha256:crypto::sha256_hex(text),max_archived_at:conv.max_archived_at,max_n:conv.max_n,has_chat:true,has_transcripts:shared,
     uploaded_at:rig.now_ref[0],evicted_at:None,touched_at:None,bytes_chat:m.chat_raw_size,bytes_transcripts:0L,bytes_uploads:7L*files.length().to_int64()}
   let binding = if bound { delete_target_scope(cat.client.target) } else { "" }
@@ -52,7 +52,7 @@ fn seq_v1(rig : CaRig, names : Array[String], bound : Bool, adopted : Bool, shar
 }
 
 fn sequence_archive(rig : CaRig,names : Array[String],current : Bool = false,adopted : Bool = false,bound : Bool = true) -> station_store::CloudReceipt {
-  rig.now_ref[0]=1000L+14L*CLOUD_DAY_MS
+  rig.now_ref[0]=1000L+6L*CLOUD_DAY_MS
   for i in 0..<names.length() {
     let key = names[i]
     let (_,file,_) = rig.add_archived(key,(i+1).to_int64(),1000L,"rt-"+key)
@@ -103,19 +103,22 @@ fn sequence_hot(names : Array[String],adopted : Bool,bound : Bool = true) -> Uni
   ca_cleanup(rig.root)
 }
 
-test "archive members withdraw the original hot archive on consecutive deletions" {
+test "archive members withdraw the original hot archive on consecutive deletions" (w : World) {
+  station_sys::set_world(w)
   sequence_hot(["a","b"],false)
   sequence_hot(["a","b","c"],false)
   sequence_hot(["a","b","c"],false,bound=false)
 }
 
-test "archive members withdraw the adopted hot archive on consecutive deletions" {
+test "archive members withdraw the adopted hot archive on consecutive deletions" (w : World) {
+  station_sys::set_world(w)
   sequence_hot(["a","b"],true)
   sequence_hot(["a","b","c"],true)
   sequence_hot(["a","b","c"],true,bound=false)
 }
 
-test "archive members retire a missing private chat without reading it" {
+test "archive members retire a missing private chat without reading it" (w : World) {
+  station_sys::set_world(w)
   for adopted in [false,true] {
     let rig = CaRig::new()
     let r = sequence_archive(rig,["a"],adopted=adopted,bound=false)
@@ -130,7 +133,8 @@ test "archive members retire a missing private chat without reading it" {
   }
 }
 
-test "archive members match both deletions in an adopted chat without a local receipt" {
+test "archive members match both deletions in an adopted chat without a local receipt" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let r = sequence_archive(rig,["a","b","c"],adopted=true)
   cb_run(rig.db,"DELETE FROM cloud_archives")
@@ -149,7 +153,8 @@ test "archive members match both deletions in an adopted chat without a local re
   ca_cleanup(rig.root)
 }
 
-test "archive members index the old instance without deleting it or reading unrelated chats" {
+test "archive members index the old instance without deleting it or reading unrelated chats" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let r = sequence_archive(rig,["a","b"],adopted=true)
   cb_run(rig.db,"DELETE FROM cloud_archives")
@@ -169,7 +174,8 @@ test "archive members index the old instance without deleting it or reading unre
   ca_cleanup(rig.root)
 }
 
-test "archive members keep the restored receipt when the first deletion retries" {
+test "archive members keep the restored receipt when the first deletion retries" (w : World) {
+  station_sys::set_world(w)
   for current in [false,true] {
     let rig = CaRig::new()
     let db = rig.db
@@ -208,7 +214,8 @@ test "archive members keep the restored receipt when the first deletion retries"
   }
 }
 
-test "archive members keep other sessions when a tag has no survivor" {
+test "archive members keep other sessions when a tag has no survivor" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let r = sequence_archive(rig,["a","b"],adopted=true)
   cb_run(rig.db,"DELETE FROM cloud_archives; UPDATE sessions SET conv='b' WHERE key='b'")
@@ -224,7 +231,8 @@ test "archive members keep other sessions when a tag has no survivor" {
   ca_cleanup(rig.root)
 }
 
-test "archive members keep a cold receipt and update it after two deletions" {
+test "archive members keep a cold receipt and update it after two deletions" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let r = sequence_archive(rig,["a","b","c"],adopted=true,bound=false)
   cb_run(rig.db,"UPDATE cloud_archives SET evicted_at=1001")
@@ -241,13 +249,14 @@ test "archive members keep a cold receipt and update it after two deletions" {
   ca_cleanup(rig.root)
 }
 
-test "archive members check each old target ID before grouping aliases" {
+test "archive members check each old target ID before grouping aliases" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let cat = old_catalog(rig)
   let (cloud,count) = old_meter(rig)
   let cfg = (cloud.cfg.backup)()
   let alias = station_replica::NormalizedS3Target::{..cfg.s3[0],id:"alias"}
-  let two = CloudArchive::new(CloudArchiveConfig::{..cloud.cfg,backup:fn(){ station_replica::NormalizedBackupConfig::{..cfg,s3:[cfg.s3[0],alias]} }})
+  let two = ca_archive(CloudArchiveConfig::{..cloud.cfg,backup:fn(){ station_replica::NormalizedBackupConfig::{..cfg,s3:[cfg.s3[0],alias]} }})
   for id in ["r2","alias","missing"] {
     let r = old_fixture(rig,cat,id,[])
     live_ok(catalog_sql(station_store::cloud_delete_queue_enqueue_one(rig.db,id,r.ws,r.origin,r.conversation_key,

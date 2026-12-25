@@ -35,6 +35,8 @@ struct MiScan {
   mut tok : Int
   /// How deep rules are tried within one another (markdown-it's `state.level`, held under `MI_MAX_NESTING`).
   mut level : Int
+  /// Index of the last `]` in `b` (`-2` uncomputed, `-1` none): lets `mi_label` reject unmatched openers in O(1).
+  mut last_rbracket : Int
 }
 
 /// markdown-it's `maxNesting` (its `default` preset's): past it a token read ahead takes the rest of the words.
@@ -42,7 +44,7 @@ let MI_MAX_NESTING : Int = 100
 
 fn mi_new(b : Array[Int], out : Array[(Int, Int, Int, Int, Int)]) -> MiScan {
   let first : Array[MiDelim] = []
-  MiScan::{ b: b, max: b.length(), backticks: Map::new(), scanned: false, cache: Map::new(), out: out, delims: first, lists: [first], tok: 0, level: 0 }
+  MiScan::{ b: b, max: b.length(), backticks: Map::new(), scanned: false, cache: Map::new(), out: out, delims: first, lists: [first], tok: 0, level: 0, last_rbracket: -2 }
 }
 
 /// Everything found in `b` (one paragraph's, a heading's or a table cell's words), in order.
@@ -124,6 +126,19 @@ fn mi_sort(found : Array[(Int, Int, Int, Int, Int)]) -> Array[(Int, Int, Int, In
 fn mi_merge_sort(xs : Array[(Int, Int, Int, Int, Int)]) -> Unit {
   let n = xs.length()
   if n < 2 {
+    return
+  }
+  let mut sorted = true
+  let mut prev = xs[0].1
+  for i in 1..<n {
+    let cur = xs[i].1
+    if cur < prev {
+      sorted = false
+      break
+    }
+    prev = cur
+  }
+  if sorted {
     return
   }
   let mut src = xs.copy()
@@ -505,6 +520,21 @@ fn mi_backticks(st : MiScan, p : Int, silent : Bool) -> Int {
 /// `disable_nested`, -1 where a link stands within it.
 fn mi_label(st : MiScan, start : Int, disable_nested : Bool) -> Int {
   let max = st.max
+  if st.last_rbracket == -2 {
+    let mut lr = -1
+    let mut k = st.b.length() - 1
+    while k >= 0 {
+      if st.b[k] == 0x5d {
+        lr = k
+        break
+      }
+      k -= 1
+    }
+    st.last_rbracket = lr
+  }
+  if start + 1 > st.last_rbracket {
+    return -1
+  }
   let mut level = 1
   let mut pos = start + 1
   while pos < max {

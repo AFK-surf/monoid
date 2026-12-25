@@ -182,6 +182,18 @@ fn composer_cover_backdrop(t : ui::Tester) -> Array[Array[Double]] {
 }
 
 ///|
+/// The progressive blur behind the composer with a soft keyboard (kind 5, its top ramp in `a[53]`): over the composer's
+/// glass, or (`visible`) anywhere above its foot.
+fn composer_cover_blur(t : ui::Tester, visible? : Bool) -> Array[Array[Double]] {
+  let visible = visible.unwrap_or(false)
+  let (gx, gy, gw, gh) = composer_cover_glass_box(t)
+  collections::arr_filter(t.drawn_instances(), fn(a) {
+    a[5] == 5.0 && a[22] < -0.5 && a[53] != 0.0 && a[0] <= gx && a[2] >= gw &&
+    a[1] < (if visible { gy + gh } else { gy }) && (visible || a[1] + a[3] > gy + gh / 2.0)
+  })
+}
+
+///|
 fn composer_cover_visible_fade(t : ui::Tester) -> Array[Array[Double]] {
   let (gx, gy, gw, gh) = composer_cover_glass_box(t)
   collections::arr_filter(t.drawn_instances(), fn(a) {
@@ -332,45 +344,39 @@ test "composer backdrop fade stays off when compact and tight above the composer
 }
 
 ///|
-test "the messages fade behind the composer only while the soft keyboard is up, eased in and out" {
+test "with a soft keyboard the messages blur behind the composer only while the keyboard is up, eased in and out" {
   for width in [600.0, 900.0] {
     let t = composer_cover_tester(pointing=.Finger, platform=2, w=width)
-    let assert_clear = fn() {
-      let (gx, gy, gw, gh) = composer_cover_glass_box(t)
-      for piece in t.drawn_instances() {
-        if (piece[5] == 5.0 || piece[5] == 6.0) && piece[0] < gx + gw &&
-        piece[0] + piece[2] > gx && piece[1] + piece[3] > gy + gh + 0.5 {
-          panic("unexpected backdrop capture below the composer")
-        }
-      }
-      if !composer_cover_visible_fade(t).is_empty() { panic("the resting foot drew a fade") }
-    }
-    let fade = fn() {
-      let pieces = composer_cover_backdrop(t)
-      if pieces.length() != 1 { panic("expected one solid foot fade, got \{pieces.length()}") }
-      let band = pieces[0]
-      let (_, gy, _, _) = composer_cover_glass_box(t)
-      if band[53] != -64.0 || (gy - band[1] - 16.0).abs() >= 2.0 { panic("foot fade misplaced") }
+    // (none behind the resting single-line capsule: its liquid glass is an island over the chat)
+    let assert_clear = fn(phase : String) {
+      if !composer_cover_blur(t, visible=true).is_empty() { panic("\{phase}: the resting foot drew a blur") }
       for g in t.drawn_glass() {
-        if g.4 == 5 && g.1 > 100.0 { panic("expanded foot captured a backdrop") }
+        if g.4 == 5 && g.1 > 100.0 { panic("\{phase}: the resting foot captured a backdrop") }
       }
-      band[11]
     }
-    assert_clear()
+    let blur = fn(phase : String) -> Double {
+      let pieces = composer_cover_blur(t)
+      if pieces.length() != 1 { panic("\{phase}: expected one progressive blur behind the composer, got \{pieces.length()}") }
+      let a = pieces[0]
+      let (_, gy, _, _) = composer_cover_glass_box(t)
+      if a[53].abs() != 64.0 || (gy - a[1] - 16.0).abs() >= 2.0 { panic("\{phase}: blur misplaced (gy=\{gy}, top=\{a[1]}, fade=\{a[53]})") }
+      a[15]
+    }
+    assert_clear("closed")
     t.set_ime_inset(300.0)
     t.frame()
     t.run_for(sfpages::composer_backdrop_in_ms / 2.0)
-    let entering = fade()
-    if entering <= 0.0 || entering >= 1.0 { panic("foot did not fade in") }
+    let entering = blur("keyboard coming")
+    if entering <= 0.0 || entering >= 1.0 { panic("the blur did not ease in: \{entering}") }
     t.run_for(ui::move_most_ms)
-    if fade() < 0.99 { panic("foot did not finish fading in") }
+    if blur("keyboard up") < 0.99 { panic("the blur did not finish easing in") }
     t.set_ime_inset(0.0)
     t.frame()
     t.run_for(sfpages::composer_backdrop_out_ms / 2.0)
-    let leaving = fade()
-    if leaving <= 0.0 || leaving >= 1.0 { panic("foot did not fade out") }
+    let leaving = blur("keyboard going")
+    if leaving <= 0.0 || leaving >= 1.0 { panic("the blur did not ease out: \{leaving}") }
     t.run_for(ui::move_most_ms)
-    assert_clear()
+    assert_clear("closed again")
     t.dispose()
   }
 }
@@ -427,43 +433,73 @@ fn check_send_fade(keyboard_up~ : Bool = false, interrupt_open~ : Bool = false) 
   tap_send(t)
   t.ctx().blur()
   if keyboard_up { t.set_ime_inset(0.0) }
-  // Sample the same pixel at the foot on every frame. On black, the page-color
-  // contribution is its luminance times the fade ramp and the fill opacity.
+  // Follow the blur behind the composer on every frame: at most one band, its opacity never stepping as the draft
+  // flies out, and gone once the single-line capsule rests.
   let mut previous = -1.0
   let mut brightest = 0.0
   for i in 0..<120 {
     t.frame_at(t.time() + 1000.0 / 120.0)
-    let mut luma = 0.0
-    for a in t.drawn_instances() {
-      if a[5] == 0.0 && a[53] == -64.0 && a[0] <= 300.5 && a[0] + a[2] > 300.5 &&
-      a[1] <= 498.5 && a[1] + a[3] > 498.5 {
-        let ramp = bar_smoothstep(0.0, 1.0, (498.5 - a[52]) / a[53].abs())
-        luma = (0.2126 * a[8] + 0.7152 * a[9] + 0.0722 * a[10]) * a[11] * ramp
-      }
+    let bands = collections::arr_filter(t.drawn_instances(), fn(a) { a[5] == 5.0 && a[22] < -0.5 && a[53].abs() == 64.0 && a[1] > 100.0 })
+    if bands.length() > 1 { panic("foot (keyboard=\{keyboard_up}, interrupted=\{interrupt_open}) drew \{bands.length()} blurs on frame \{i}") }
+    let shown = if bands.is_empty() { 0.0 } else { bands[0][15] }
+    // (at 120 Hz the eases move it a few hundredths a frame; the old step was the whole of it)
+    if previous >= 0.0 && (shown - previous).abs() > 0.18 {
+      panic("foot blur (keyboard=\{keyboard_up}, interrupted=\{interrupt_open}) stepped on frame \{i}: \{previous} to \{shown}")
     }
-    // At 120 Hz this 64 pt fade peaks at 0.0751 per frame in all three
-    // gestures. The 0.18 limit leaves headroom and catches the old step (>0.91).
-    if previous >= 0.0 && (luma - previous).abs() > 0.18 {
-      panic("foot pixel (keyboard=\{keyboard_up}, interrupted=\{interrupt_open}) stepped on frame \{i}: \{previous} to \{luma}")
-    }
-    brightest = sf::dmax(brightest, luma)
-    previous = luma
+    brightest = sf::dmax(brightest, shown)
+    previous = shown
   }
-  if brightest < 0.05 || previous > 0.01 { panic("foot did not fade from visible to clear: \{brightest}, \{previous}") }
+  if brightest < 0.05 || previous > 0.01 { panic("foot blur did not go from shown to gone: \{brightest}, \{previous}") }
   t.dispose()
 }
 
 ///|
-test "multiline send fades continuously with the keyboard down" {
+test "multiline send keeps the foot blur continuous with the keyboard down" {
   check_send_fade()
 }
 
 ///|
-test "multiline send fades continuously as the keyboard closes" {
+test "multiline send keeps the foot blur continuous as the keyboard closes" {
   check_send_fade(keyboard_up=true)
 }
 
 ///|
-test "multiline send fades continuously during an interrupted opening" {
+test "multiline send keeps the foot blur continuous during an interrupted opening" {
   check_send_fade(interrupt_open=true)
+}
+
+///|
+test "a chat's composer over its messages, on 大屏 and 小屏: a drag from its edge picks none of the words under it" {
+  for size in [(1280.0, 800.0), (390.0, 844.0)] {
+    let (w, h) = size
+    new_run()
+    let src = sffixture::fixture("chat")
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=0, loc="src/sfapp/composer_cover_wbtest_test.pion:1:1@stillfail")
+    t.run_for(ui::move_most_ms)
+    t.ctx().blur()
+    let mut over_words = 0
+    for _ in 0..<14 {
+      t.wheel(w / 2.0 + 100.0, 300.0, -37.0)
+      t.run_for(ui::wheel_ease_ms + ui::move_most_ms)
+      let (gx, gy, gw, gh) = collections::opt_unwrap(sfpages::composer_node_shown(t.time()))
+      for dy in [2.0, gh - 2.0] {
+        let y = gy + dy
+        // (a message's words lying under its edge there)
+        let under = collections::arr_filter(t.words(), fn(x) { x.2 <= y && x.2 + x.4 >= y && x.1 >= gx && x.3 > 60.0 && x.1 < gx + gw })
+        if under.length() == 0 { continue }
+        over_words += 1
+        let x = under[0].1 + 12.0
+        t.press_at(x, y)
+        t.move_to(x + 60.0, y)
+        t.frame()
+        let picked = t.ctx().selected_text()
+        t.release(x + 60.0, y)
+        if picked != "" { panic("\{w} wide: 「\{picked}」 picked from the composer's edge at \{dy}") }
+        t.ctx().blur()
+        t.frame()
+      }
+    }
+    if over_words < 3 { panic("\{w} wide: words under its edge \{over_words} times alone") }
+  }
 }

@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "station_sessions_host"
 
@@ -11,7 +12,8 @@ fn ask_workspace_size(st : DsStation, path : String, limit : Int64) -> base_code
   answers[0]
 }
 
-test "remote walk: answer pending and share one workspace reader until the measured size is ready" {
+test "remote walk: answer pending and share one workspace reader until the measured size is ready" (w : World) {
+  station_sys::set_world(w)
   let root = ds_tmp("workspace-size")
   let st = ds_open_station("disk", root + "/data", [1700000000000L], 0L, 1L)
   let a = root + "/a"
@@ -40,7 +42,8 @@ test "remote walk: answer pending and share one workspace reader until the measu
   ds_rm_rf(root)
 }
 
-test "remote walk: room information uses the last sighting when the worker answers" {
+test "remote walk: room information uses the last sighting when the worker answers" (w : World) {
+  station_sys::set_world(w)
   let root = ds_tmp("room-info")
   let st = ds_open_station("room", root + "/data", [1700000000000L], 0L, 1L)
   let path = root + "/room"
@@ -57,7 +60,8 @@ test "remote walk: room information uses the last sighting when the worker answe
   ds_rm_rf(root)
 }
 
-test "remote walk: closing the remote host replies once and cancels queued removals" {
+test "remote walk: closing the remote host replies once and cancels queued removals" (w : World) {
+  station_sys::set_world(w)
   let root = ds_tmp("cancel-remove")
   let st = ds_open_station("room", root + "/data", [1700000000000L], 0L, 1L)
   let path = root + "/room"
@@ -82,7 +86,8 @@ test "remote walk: closing the remote host replies once and cancels queued remov
   ds_rm_rf(root)
 }
 
-test "remote walk: a full pool keeps no tree callback or pending measurement" {
+test "remote walk: a full pool keeps no tree callback or pending measurement" (w : World) {
+  station_sys::set_world(w)
   let root = ds_tmp("busy-size")
   let st = ds_open_station("room", root + "/data", [1700000000000L], 0L, 1L)
   let path = root + "/room"

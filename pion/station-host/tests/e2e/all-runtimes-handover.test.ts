@@ -10,7 +10,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSy
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { MAR_WIRE } from "../../../../station/test/runtime-cases.ts";
+import { MAR_WIRE } from "../../../../station/test/mar-wire.ts";
 import { Station, Twins, mcp, script, skip, until, type Made } from "./cross-engine-harness.ts";
 
 /// What every fake shares (CommonJS: a fake SDK, an ES module, makes `require` first): its lines logged in
@@ -145,7 +145,9 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", as
 });
 `;
 
-/// Cursor's SDK (@cursor/sdk), as the station's cursor-bridge.mjs drives it: an agent a session, a run a prompt.
+/// Cursor's SDK (@cursor/sdk), as the station's cursor-bridge.mjs drives it: an agent a session, a run a prompt. As the
+/// real one, it keeps the run under way on the disk, and refuses a prompt beside one whoever began it, unless told to
+/// put it aside (`local.force`).
 const fakeCursorSdk = `import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 ${agentCommon}
@@ -155,21 +157,30 @@ export class Agent {
   static async resume(id, o) { return new Agent(o, id); }
   constructor(o, id) {
     this.agentId = id;
+    this.active = out + "/cursor-active-" + id;
     const srv = (o.mcpServers && o.mcpServers.stillfail) || {};
     this.url = srv.url || "";
     this.token = ${tokenOf("(srv.headers || {}).Authorization")};
   }
-  async send(text) {
+  async send(text, o) {
+    const name = named(text), force = !!(o && o.local && o.local.force), active = this.active;
+    if (fs.existsSync(active) && !force) {
+      log("cursor", "refused " + name + " pid=" + process.pid);
+      throw new Error("Agent " + this.agentId + " already has active run");
+    }
+    if (force) log("cursor", "replaced " + fs.readFileSync(active, "utf8") + " by " + name + " pid=" + process.pid);
+    fs.writeFileSync(active, name);
+    const over = () => { if (fs.existsSync(active) && fs.readFileSync(active, "utf8") === name) fs.unlinkSync(active); };
     // (a held turn says nothing, not even that its prompt was taken, until let go: handed over with its prompt written
     // and nothing read of it)
-    log("cursor", "sent " + named(text) + " pid=" + process.pid);
-    await released(named(text));
-    const done = act("cursor", this.url, this.token, text);
+    log("cursor", "sent " + name + " pid=" + process.pid);
+    await released(name);
+    const done = act("cursor", this.url, this.token, text).then(over);
     return {
       id: "run-" + Date.now(),
       async *stream() { await done; yield { type: "assistant", message: { content: [{ type: "text", text: "done" }] } }; },
       async wait() { await done; return { status: "finished" }; },
-      async cancel() {},
+      async cancel() { over(); log("cursor", "cancelled " + name + " pid=" + process.pid); },
     };
   }
   close() {}
@@ -328,9 +339,14 @@ test("every runtime's turn under way handed Node → Pion → Pion → Node goes
       assert.equal(said.status, 200, `${rt}: ${said.text}`);
       made.set(rt, { key: said.json.key, thread: said.json.thread?.id ?? said.json.thread?.thread?.id });
     }
+    // (the turn whose process the test killed, which ends with no state)
+    let killed = "";
     const settledAll = (rt: Runtime | "claude") => {
-      const t = turnsOf(s, made.get(rt)!.key);
+      const t = turnsOf(s, made.get(rt)!.key).filter((x) => x.id !== killed);
       return t.length > 0 && t.every((x) => x.ended_at !== null && x.declared !== null);
+    };
+    const allSettled = async (what: string, of: Iterable<Runtime | "claude"> = made.keys(), more: (rt: Runtime | "claude") => boolean = () => true) => {
+      for (const rt of of) await until(`${what}: ${rt}'s turn ended with its state`, () => more(rt) && settledAll(rt), s.tail, 60_000, s.exited);
     };
     // (Claude Code's fake runs a script a prompt names: it posts and ends with its state, held until let go)
     const claudeHeld = (name: string) => {
@@ -344,7 +360,7 @@ test("every runtime's turn under way handed Node → Pion → Pion → Node goes
       const sent = await s.ask("POST", `/threads/${m.thread}/messages`, { text: "do: first" });
       assert.ok(sent.status >= 200 && sent.status < 300, `${rt}: ${sent.text}`);
     }
-    for (const rt of made.keys()) await until(`${rt}: the first turn ended with its state`, () => settledAll(rt), s.tail, 60_000, s.exited);
+    await allSettled("the first turns");
     const sessionIds = new Map([...made].map(([rt, m]) => [rt, runtimeSession(s, m.key)]));
     const hops: { to: "node" | "pion"; name: string }[] = [
       { to: "pion", name: "Node → Pion" },
@@ -371,7 +387,7 @@ test("every runtime's turn under way handed Node → Pion → Pion → Node goes
       assert.deepEqual(cut, [], `${h.name}: every turn still under way under the next process`);
       at = `${h.name}: the turns' ends`;
       writeFileSync(join(s.out, `release-${name}`), "");
-      for (const rt of made.keys()) await until(`${h.name}: ${rt}'s turn ended with its state`, () => settledAll(rt), s.tail, 60_000, s.exited);
+      await allSettled(h.name);
       for (const [rt, m] of made) {
         const turns = turnsOf(s, m.key);
         const t = turns.find((x) => x.id === held.get(rt))!;
@@ -414,7 +430,9 @@ test("every runtime's turn under way handed Node → Pion → Pion → Node goes
         const thread = started.json.thread?.id ?? started.json.thread?.thread?.id;
         const posted = await s.ask("POST", `/threads/${thread}/messages`, { text: "Call the station tools." });
         assert.ok(posted.status >= 200 && posted.status < 300, posted.text);
-        await until("Pion ACP stdio declared its turn", () => turnsOf(s, key).find((turn) => turn.declared === "all_done"), s.tail, 30_000, s.exited);
+        // (the station keeps `chat_state`'s declaration before it answers the call, so the fixture's trace of that answer is
+        // only written once the turn has ended: the fixture writes it before it ends the turn, so a turn ended is one traced)
+        await until("Pion ACP stdio ended its turn with its state", () => turnsOf(s, key).find((turn) => turn.declared === "all_done" && turn.ended_at !== null), s.tail, 30_000, s.exited);
         const frames = readFileSync(trace, "utf8").trim().split("\n").map((line) => JSON.parse(line));
         const bridged = frames.findLast((frame) => frame.method === "session/new");
         assert.equal(bridged.params.mcpServers[0].args[0], "mcp-stdio");
@@ -443,6 +461,31 @@ test("every runtime's turn under way handed Node → Pion → Pion → Node goes
         assert.equal(gone.status, 200, gone.text);
         assert.ok(existsSync(aPath) && !existsSync(bPath), "the other profile keeps its transcript when this chat is deleted");
       }
+      if (i === 1) {
+        // On the Pion station, Cursor's process killed during a turn: its run is left in the SDK's store, and the next
+        // process's prompt takes its place, given once, in the same conversation.
+        at = "Pion: Cursor's process killed";
+        assert.deepEqual(lines(s, "cursor").filter((l) => /^(refused|replaced) /.test(l)), [], "a process handed over keeps its run");
+        const { key, thread } = made.get("cursor")!;
+        const say = async (name: string) => {
+          const sent = await s.ask("POST", `/threads/${thread}/messages`, { text: `do: ${name}` });
+          assert.ok(sent.status >= 200 && sent.status < 300, sent.text);
+        };
+        const had = turnsOf(s, key).length;
+        await say("held-killed");
+        const sees = (what: string, look: () => boolean) => until(`${at}: ${what}`, look, s.tail, 60_000, s.exited);
+        await sees("the turn under way", () => lines(s, "cursor").some((l) => l.startsWith("sent held-killed ")));
+        process.kill(Number(/pid=(\d+)/.exec(lines(s, "cursor").find((l) => l.startsWith("sent held-killed "))!)![1]), "SIGKILL");
+        await sees("the turn ended", () => turnsOf(s, key).length === had + 1 && turnsOf(s, key).at(-1)!.ended_at !== null);
+        killed = turnsOf(s, key).at(-1)!.id;
+        await say("back");
+        await allSettled(at, ["cursor"], () => turnsOf(s, key).length > had + 1);
+        const since = lines(s, "cursor");
+        assert.deepEqual(since.slice(since.findIndex((l) => l.startsWith("sent held-killed "))).map((l) => l.replace(/ (pid|cwd)=.*/, "")),
+          ["sent held-killed", "start", "refused back", "replaced held-killed by back", "sent back", "prompt back", "done back"]);
+        assert.equal(turnsOf(s, key).at(-1)!.declared, "all_done");
+        assert.equal(runtimeSession(s, key), sessionIds.get("cursor"), "the same conversation of Cursor's");
+      }
     }
     // (each goes on on Node after the hops: the same conversation of its runtime's, Codex's one app-server throughout)
     at = "after the hops";
@@ -454,7 +497,7 @@ test("every runtime's turn under way handed Node → Pion → Pion → Node goes
       assert.ok(sent.status >= 200 && sent.status < 300, `${rt}: ${sent.text}`);
     }
     for (const [rt, m] of made) {
-      await until(`after: ${rt}'s turn ended with its state`, () => turnsOf(s, m.key).length > before.get(rt)! && settledAll(rt), s.tail, 60_000, s.exited);
+      await allSettled("after", [rt], () => turnsOf(s, m.key).length > before.get(rt)!);
       const last = turnsOf(s, m.key).at(-1)!;
       assert.deepEqual({ outcome: last.outcome, declared: last.declared }, { outcome: "completed", declared: "all_done" }, `after: ${rt}: ${JSON.stringify(last)}`);
       if (rt === "cursor" || rt === "copilot" || rt === "pi" || rt === "codex" || rt === "acp" || rt === "mar") assert.equal(runtimeSession(s, m.key), sessionIds.get(rt), `after: ${rt}: its runtime's conversation kept through the hops`);

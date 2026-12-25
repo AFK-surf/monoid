@@ -8,10 +8,22 @@ const encode = new TextEncoder();
 
 export function pionCapabilities(mem: PionMemory) {
   return {
+    pion_core_log_open: (_ptr: bigint, _len: bigint) => 0,
+    pion_core_log_close() {},
     pion_core_log_warn(ptr: bigint, len: bigint) {
       if (ptr && len > 0n) console.warn("[pion-core] " + decode.decode(mem.view(ptr, len)));
     },
     pion_core_thread_cpu_us: () => -1n,
+    pion_core_open_sample: () => 0n,
+    pion_core_thread_csw: () => -1n,
+    pion_core_thread_faults: () => -1n,
+    pion_core_thread_sched_wait_us: () => -1n,
+    pion_core_thread_nice: () => 1000,
+    pion_core_process_cpu_us: () => -1n,
+    pion_core_asleep_us: () => -1n,
+    pion_core_turn_begin() {},
+    pion_core_turn_end() {},
+    pion_core_turn_seen: (_out: bigint, _cap: bigint) => 0n,
     pion_core_dscp_supported: () => 0,
     // Non-Apple and non-E2E branches of core_runtime_bridge.c.
     pion_core_perf_on: () => 0,
@@ -21,6 +33,7 @@ export function pionCapabilities(mem: PionMemory) {
     pion_core_e2e_trace_requests: () => 0,
     pion_core_e2e_use_mesh: () => 0,
     pion_core_e2e_hub_timeout_ms: (_which: number) => 0,
+    pion_core_e2e_trace_export_ms: () => 0,
     pion_core_e2e_emit_trace_line(_ptr: bigint, _len: bigint) {},
     pion_core_secure_test_asked: () => 0,
     // The web host cannot create native TCP listeners (core_app_calls.h).

@@ -2,9 +2,8 @@
 // this station's chats, accounts, jobs and connects, the scheduler over them, and what another station asks of them
 // (`move.*`: which accounts it has, an item moved back to the station asking, a job started or stopped here). Made by
 // the composition root (move/live.ts) and by the tests, given what it needs.
-import { createHash } from "node:crypto";
 import { Refused, bytesOf } from "../mesh/bus.ts";
-import { PeerGone, PeerStopped } from "../mesh/peer.ts";
+import { markMayHaveRun, mayHaveRun, PeerGone, PeerStopped } from "../mesh/peer.ts";
 import type { Fibers } from "../ops/fibers.ts";
 import { type CarriedJob, SIZED_TRANSCRIPTS, type Sized, type SizedPlaces, type Sizing, sizesSoon } from "../replica/carry.ts";
 import { type AccountOf, Handover, type HandoverDeps, type MovingChat, floorOf, roomHere } from "../replica/handover.ts";
@@ -33,6 +32,34 @@ import { log } from "../ops/log.ts";
 import { hold as holdUpdates } from "../updates/holds.ts";
 import { profileRuntimes } from "../agents/profiles.ts";
 import { allowedIn } from "../sessions/config.ts";
+import {
+  accountOf,
+  consolePoolExactMatch,
+  consolePoolProfileForRuntime,
+  consolePoolProfiles,
+  consolePoolRuntimes,
+  formatRuntimeLabel,
+  formatRuntimesList,
+  isPoolBorrowedProfile,
+  parseRuntimesJson,
+  poolProfileRuntimes,
+  poolProfileServesWs,
+  profileRuntimesOf,
+} from "./console-pool.ts";
+export {
+  accountOf,
+  consolePoolExactMatch,
+  consolePoolProfileForRuntime,
+  consolePoolProfiles,
+  consolePoolRuntimes,
+  formatRuntimeLabel,
+  formatRuntimesList,
+  isPoolBorrowedProfile,
+  parseRuntimesJson,
+  poolProfileRuntimes,
+  poolProfileServesWs,
+  profileRuntimesOf,
+};
 
 /// A JSON file written whole (beside, then renamed).
 async function writeJsonFile(path: string, v: unknown): Promise<void> {
@@ -54,7 +81,7 @@ export type MovesDeps = {
   hub: HandoverDeps["hub"];
   /// The workspace's connects (connects/workspace.ts), and this station's own of a workspace with their kind and mode.
   connects: (HandoverDeps["connects"] & {
-    ownIn(ws: string): { id: string; name: string; kind: string; mode: string }[];
+    ownIn(ws: string): { id: string; name: string; kind: string; mode: string; boundProfiles?: string[] }[];
     /// This station's connects of `ws` (added here) that run on another station now.
     movedAway?(ws: string): { id: string; name: string; kind: string; mode: string }[];
     move(id: string, to: string, awaiting?: string[]): Promise<void>;
@@ -62,9 +89,13 @@ export type MovesDeps = {
     arrived?(keys: string[]): Promise<void>;
   }) | null;
   /// The jobs (jobs.ts): those up (of sessions `keys`, or of `ws`'s chats), one stopped, one started.
-  jobs: { up(keys: string[] | null, ws?: string): (CarriedJob & { id: string })[]; stop(id: string, why: string): Promise<void>; start(job: CarriedJob): Promise<void> | void; stopNamed(session: string, name: string): Promise<void> };
+  jobs: { up(keys: string[] | null, ws?: string): (CarriedJob & { id: string })[]; stop(id: string, why: string): Promise<void>; start(job: CarriedJob): Promise<void> | void; /// A job of `session` named `name` stopped there (`move.job.stop`); a schedule by its `id` alone: what it was before
+  /// (`job`), or `gone` where it is not up there.
+  stopNamed(session: string, name: string, id?: string, op?: string): Promise<{ job?: CarriedJob; gone?: boolean; state?: string }> };
   /// config.json's profiles as written; one's login moved to another station (share/index.ts `moveProfile`).
   profiles: () => Json[];
+  /// Whether this station is in `console_only` profile mode (share/index.ts `isConsoleOnly`).
+  consoleOnly?: () => boolean;
   /// Whether this machine's own login of `runtime` is signed in (accounts/machine.ts); none: as its profile says (a
   /// test's).
   machineSignedIn?: (runtime: string) => boolean;
@@ -116,19 +147,6 @@ export type MovesDeps = {
   hold?: () => () => void;
 };
 
-/// What a profile of config.json is known by across the workspace (handover.ts `AccountOf`): the share it is or is a
-/// copy of; the key it runs with; one moved here keeps its id (`own`); this machine's login: none.
-export function accountOf(p: Json, station: string): AccountOf | null {
-  if (p === undefined || p === null || p.machine === true) return null;
-  const name = typeof p.name === "string" && p.name !== "" ? p.name : String(p.id);
-  if (p.share !== null && typeof p.share === "object" && typeof p.share.id === "string") return { share: p.share.id, name };
-  if (p.access?.kind !== "subscription" && p.env !== null && typeof p.env === "object" && Object.keys(p.env).length > 0) {
-    const env = Object.fromEntries(Object.entries(p.env).sort(([a], [b]) => a.localeCompare(b)));
-    return { key: createHash("sha256").update(JSON.stringify([p.runtime ?? "", env])).digest("hex").slice(0, 32), name };
-  }
-  return { own: `${p.id}@${station}`, name };
-}
-
 export class Moves {
   readonly handover: Handover;
   readonly jobs: JobsModule;
@@ -171,7 +189,9 @@ export class Moves {
   /// every step toward it failing at once with the same words (drill 23's 185 s of asks of a station killed).
   readonly #ask: Ask = (station, request) => this.#asked(station, request, false);
 
-  async #asked(station: string, request: Json, again: boolean): Promise<Json> {
+  /// `ran`: an attempt of this very request before may have run there (`mayHaveRun`), which whatever this one throws
+  /// says too, never the turn's shared `#gone`.
+  async #asked(station: string, request: Json, again: boolean, ran = false): Promise<Json> {
     if (!this.#inTurn) return await this.#d.ask(station, request);
     const gone = this.#gone.get(station);
     // (what undoes a hand-over there is asked all the same, once a turn a station: a station only slow to answer, not
@@ -183,9 +203,12 @@ export class Moves {
       this.#suspect.delete(station);
       return answer;
     } catch (e) {
+      const mayRun = ran || mayHaveRun(e);
+      const said = <E extends object>(error: E): E => (mayRun ? markMayHaveRun(error) : error);
       if (e instanceof Refused) {
         this.#suspect.delete(station);
-        throw e;
+        // (refused as asked again: an attempt before may still have run there, which it says too)
+        throw said(e);
       }
       // (the other station's process stopped or handed over to its next as it was asked, closing its connection with no
       // answer: the station is there. Each request is asked again once, on a connection dialed anew, whatever the turn
@@ -194,8 +217,8 @@ export class Moves {
       // stopped took it is not known; one with bytes by its caller from its start (`AskAgain`))
       if (e instanceof PeerStopped && !again) {
         log.info("move", "a request met the other station's process stopping or handing over: asked again once, dialed anew", { station: station.slice(0, 12), method: String(request?.method ?? "") });
-        if (bytesOf(request) !== null) throw new AskAgain(code("station.move.noAnswer", { station: this.#d.roster(this.#d.home() ?? "")?.find((r) => r.id === station)?.name || station.slice(0, 12) }));
-        return await this.#asked(station, request, true);
+        if (bytesOf(request) !== null) throw said(new AskAgain(code("station.move.noAnswer", { station: this.#d.roster(this.#d.home() ?? "")?.find((r) => r.id === station)?.name || station.slice(0, 12) })));
+        return await this.#asked(station, request, true, mayRun);
       }
       // (its connection found gone: a stream ended with no answer is that too, mesh/peer.ts having let the connection go,
       // so the next request dials anew. Once a turn a station the request is sent again on it: one with no bytes here,
@@ -207,16 +230,17 @@ export class Moves {
         this.#sentAgain.add(station);
         this.#suspect.add(station);
         log.info("move", "a request met the other station's connection gone: sent again once, dialed anew", { station: station.slice(0, 12), error: (e as Error).message });
-        if (bytesOf(request) !== null) throw new AskAgain(code("station.move.noAnswer", { station: name }));
-        return await this.#asked(station, request, again);
+        if (bytesOf(request) !== null) throw said(new AskAgain(code("station.move.noAnswer", { station: name })));
+        return await this.#asked(station, request, again, mayRun);
       }
       if (unanswered || timedOut || this.#suspect.has(station)) {
         const gone = new Gone(code("station.move.gone", { station: name }));
         this.#gone.set(station, gone);
         log.warn("move", "a station found gone in a turn: asked nothing more of it till it ends", { station: station.slice(0, 12), error: (e as Error).message });
-        throw gone;
+        // (this request's own, saying it may have run there; the turn's shared one says nothing of any request)
+        throw mayRun ? said(new Gone(code("station.move.gone", { station: name }))) : gone;
       }
-      throw e;
+      throw e !== null && typeof e === "object" ? said(e) : e;
     }
   }
 
@@ -272,7 +296,7 @@ export class Moves {
       jobs: {
         of: (keys) => d.jobs.up(keys).map(({ id: _, ...j }) => j),
         stop: async (keys, why) => void (await this.jobs.keep(keys, why)),
-        start: (job) => this.jobs.startKept([job.session]),
+        start: (job) => this.jobs.startKeptOne(job),
       },
       accounts: {
         of: (id) => {
@@ -295,6 +319,8 @@ export class Moves {
         },
         machineHere: (runtime) => this.machineHere(runtime),
       },
+      consoleOnly: d.consoleOnly,
+      profiles: d.profiles,
       reposDir: d.reposDir, room: d.room, hasGit: d.hasGit, flush: d.flush, boot: d.boot, git: d.git, lackMost: d.lackMost, hashMost: d.hashMost, packMost: d.packMost, work: d.work, told: this.told, fail: d.fail, previous: d.previous, previousPid: d.previousPid,
       changed: () => d.changed?.(),
       arrivedStopped: (keys, need, ws) => this.scheduler.noteStopped({ module: "chats", id: keys[0]! }, need, ws),
@@ -317,10 +343,10 @@ export class Moves {
     });
     this.#accounts = accountsModule({
       // (the accounts module plans without waiting: the pages the plan under way read before its modules, `#planning`)
-      used: (ws) => {
+      used: (ws, reads) => {
         const out = new Map<string, AccountOf | null>();
-        const reads = this.#planning.get(ws);
-        const pages = reads !== undefined && reads.loaded().length > 0 ? reads.loaded() : this.#pagesNow(ws);
+        const active = reads ?? this.#planning.get(ws);
+        const pages = active !== undefined && active.loaded().length > 0 ? active.loaded() : this.#pagesNow(ws);
         for (const page of pages) for (const k of page.keys) for (const [id, a] of this.handover.accountsOf([k], page)) out.set(id, a);
         const home = d.home();
         for (const p of d.profiles()) {
@@ -332,6 +358,43 @@ export class Moves {
         }
         return out;
       },
+      usedRuntimes: (ws, reads) => {
+        const out = new Map<string, string[]>();
+        const active = reads ?? this.#planning.get(ws);
+        const pages = active !== undefined && active.loaded().length > 0 ? active.loaded() : this.#pagesNow(ws);
+        const addRt = (pid: string, rt: string) => {
+          if (pid === "" || rt === "") return;
+          const list = out.get(pid) ?? [];
+          if (!list.includes(rt)) {
+            list.push(rt);
+            out.set(pid, list);
+          }
+        };
+        for (const page of pages) {
+          for (const row of page.rows()) {
+            if (row.ws?.startsWith("handed:") || row.ws?.startsWith("coming:")) continue;
+            const rt = typeof row.runtime === "string" ? row.runtime : "";
+            if (rt === "") continue;
+            if (typeof row.profile === "string" && row.profile !== "") addRt(row.profile, rt);
+            if (Array.isArray(row.profiles)) {
+              for (const p of row.profiles) if (typeof p === "string" && p !== "") addRt(p, rt);
+            }
+          }
+        }
+        return out;
+      },
+      hasActiveRuntimes: (ws, reads) => {
+        const active = reads ?? this.#planning.get(ws);
+        const pages = active !== undefined && active.loaded().length > 0 ? active.loaded() : this.#pagesNow(ws);
+        for (const page of pages) {
+          for (const row of page.rows()) {
+            if (row.ws?.startsWith("handed:") || row.ws?.startsWith("coming:")) continue;
+            if (typeof row.runtime === "string" && row.runtime !== "") return true;
+          }
+        }
+        return false;
+      },
+      hasBoundConnects: (ws) => (d.connects?.ownIn(ws) ?? []).some((c) => (c.boundProfiles?.length ?? 0) > 0),
       shared: (id) => {
         const p = d.profiles().find((x) => x?.id === id);
         return p?.share !== null && typeof p?.share === "object";
@@ -361,10 +424,20 @@ export class Moves {
         name: (id) => d.roster(d.home() ?? "")?.find((r) => r.id === id)?.name || id.slice(0, 12),
         vaultsOf: (keys, ws) => new Map([...v.grantOwners(keys)].map(([k, owners]) => [k, owners.map((o) => `${vaultItemId(o)}@${ws}`)])),
         jobs: { keep: async (keys, why) => void (await this.jobs.keep(keys, why)), startKept: (keys) => this.jobs.startKept(keys) },
+        profilePresent: (pid, ws) => {
+          const home = d.home();
+          const p = d.profiles().find((x) => x?.id === pid);
+          return p !== undefined && p.enabled !== false && (ws === undefined || allowedIn(p, ws === home ? null : ws, home));
+        },
+        consolePoolTarget: (ws, to, reads) => this.#accounts.consolePoolTarget(ws, to, reads),
+        accountsProbeError: (ws, to, reads) => this.#accounts.accountsProbeError(ws, to, reads),
       }),
       this.jobs,
       connectsModule({
         own: (ws) => [...(d.connects?.ownIn(ws) ?? []), ...(d.connects?.movedAway?.(ws) ?? [])],
+        accountsProbed: (ws, to, reads) => this.#accounts.accountsProbed(ws, to, reads),
+        consoleOnly: (ws, to, reads) => this.#accounts.consolePoolTarget(ws, to, reads) !== null,
+        accountsProbeError: (ws, to, reads) => this.#accounts.accountsProbeError(ws, to, reads),
         chatsOf: (id) => this.#chatsOfConnect(id),
         runsOn: (id) => d.connects?.runsOn(id) ?? null,
         kindOf: (id) => d.connects?.kindOf(id) ?? null,
@@ -598,8 +671,8 @@ export class Moves {
   }
 
   /// The profile here of an account known so (handover.ts `AccountOf`; null: none).
-  accountHere(a: AccountOf): string | null {
-    for (const p of this.#d.profiles()) {
+  accountHere(a: AccountOf, profiles: readonly Json[] = this.#d.profiles()): string | null {
+    for (const p of profiles) {
       if (typeof p?.id !== "string" || p.machine === true) continue;
       const it = accountOf(p, this.#d.here() ?? "");
       if (it === null) continue;
@@ -847,6 +920,18 @@ export class Moves {
     })();
   }
   #looking = false;
+  /// Called after `configure()` updates a session's runtime/profile: if its chat was stopped waiting on an account it
+  /// no longer needs (and its active account(s) are locally present), immediately clears `stopped.log` and resumes it.
+  async sessionConfigured(key: string): Promise<boolean> {
+    if (!this.scheduler.waitsOn("accounts")) return false;
+    const chatId = this.handover.chatOf(key);
+    let released = await this.scheduler.settleItem({ module: "chats", id: chatId });
+    if (!released && chatId !== key) {
+      released = await this.scheduler.settleItem({ module: "chats", id: key });
+    }
+    return released;
+  }
+
   /// This station's logins changed (config.json's profiles, as live.ts hears it): what is stopped here for a login is
   /// looked at again, as one may have come by no move of the other's (a third station sharing it with this one too), a
   /// burst as one: while one look goes on, one more after it.
@@ -925,12 +1010,43 @@ export class Moves {
           // (`hosts`: whether the login is this station's, its own or a share it hosts; else it borrows it)
           const out: Record<string, string | null> = {};
           const hosts: Record<string, boolean> = {};
+          const machines: Record<string, string> = {};
+          if (this.#d.consoleOnly?.() === true) {
+            const ws = typeof workspace === "string" ? workspace : "";
+            const home = this.#d.home() ?? "";
+            const hereId = this.#d.here() ?? "";
+            const effProfiles = consolePoolProfiles(this.#d.profiles(), ws, home);
+            const runtimesMap = (request.runtimes !== null && typeof request.runtimes === "object" ? request.runtimes : {}) as Record<string, unknown>;
+            for (const [id, a] of Object.entries((request.accounts ?? {}) as Record<string, AccountOf>)) {
+              const rts = parseRuntimesJson(runtimesMap[id]);
+              let pid = consolePoolExactMatch(effProfiles, hereId, a, rts);
+              if (pid === null && rts.length > 0) {
+                let first: string | null = null;
+                let allOk = true;
+                for (const rt of rts) {
+                  const matched = consolePoolProfileForRuntime(effProfiles, ws, home, rt);
+                  if (matched === null) {
+                    allOk = false;
+                    break;
+                  }
+                  if (first === null) first = matched;
+                }
+                if (allOk && first !== null) pid = first;
+              }
+              out[id] = pid;
+              if (pid !== null) hosts[id] = false;
+            }
+            for (const [id, runtime] of Object.entries((request.machines ?? {}) as Record<string, unknown>)) {
+              const pid = typeof runtime === "string" ? consolePoolProfileForRuntime(effProfiles, ws, home, runtime) : null;
+              if (pid !== null) machines[id] = pid;
+            }
+            return { here: out, hosts, machines, consoleOnly: true, consolePoolRuntimes: consolePoolRuntimes(effProfiles, ws, home) };
+          }
           for (const [id, a] of Object.entries((request.accounts ?? {}) as Record<string, AccountOf>)) {
             const pid = (out[id] = this.accountHere(a));
             if (pid !== null) hosts[id] = this.#d.profiles().find((p) => p?.id === pid)?.share?.borrowed !== true;
           }
           // (the asker's own machine logins, by their tool: this station's own login of it, which a chat on one goes on)
-          const machines: Record<string, string> = {};
           for (const [id, runtime] of Object.entries((request.machines ?? {}) as Record<string, unknown>)) {
             const pid = typeof runtime === "string" ? this.machineHere(runtime) : null;
             if (pid !== null) machines[id] = pid;
@@ -991,7 +1107,9 @@ export class Moves {
           if (row === null) throw new Refused("its chat is not here");
           // (in its chat's directory as it is here: what was under the other's data directory is under this one's)
           const cwd = typeof j.cwd === "string" ? moved(j.cwd, String(request.fromData ?? ""), this.#d.data) : row.workspace;
-          if (this.#d.store.jobsUpOf([j.session]).some((x) => x.name === j.name && x.command === j.command)) return { ok: true };
+          // (a schedule by its id, its store's to say as it keeps it: jobs.ts `adoptSchedule`; another job up of its name and
+          // command already here taken as it is)
+          if (j.schedule?.id === undefined && this.#d.store.jobsUpOf([j.session]).some((x) => x.name === j.name && x.command === j.command)) return { ok: true };
           await this.#d.jobs.start({ ...j, cwd });
           return { ok: true };
         }
@@ -1006,9 +1124,11 @@ export class Moves {
           const keys = Array.isArray(request.keys) ? request.keys.filter((k: unknown): k is string => typeof k === "string").slice(0, PLAN_PAGE * 4) : [];
           return { live: this.#d.store.liveOf(keys), name: this.#d.roster(String(workspace ?? ""))?.find((r) => r.id === this.#d.here())?.name || "" };
         }
-        case "move.job.stop":
-          await this.#d.jobs.stopNamed(String(request.session ?? ""), String(request.name ?? ""));
-          return { ok: true };
+        case "move.job.stop": {
+          const id = typeof request.id === "string" && request.id !== "" ? request.id : undefined;
+          const op = typeof request.op === "string" && request.op !== "" ? request.op : undefined;
+          return { ok: true, ...(await this.#d.jobs.stopNamed(String(request.session ?? ""), String(request.name ?? ""), id, op)) };
+        }
       }
       throw new Refused("no such move request");
     };

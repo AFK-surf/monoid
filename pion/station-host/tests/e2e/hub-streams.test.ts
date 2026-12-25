@@ -112,7 +112,7 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
   const detail = () => `controls=${controls.map((f) => f.type)} frames=${frames.map((f) => `${f.kind}:${f.id}`)} requests=${JSON.stringify(tokenRequests)} ${running.err()}`;
   const hello = await given("Hub hello", () => controls.find((f) => f.type === "hello"), detail);
   const ws = await given("Hub socket", () => conn, detail);
-  assert.deepEqual(hello.caps, ["streams-v1", "connectors"]);
+  assert.deepEqual(hello.caps, ["streams-v1", "duplex-v1", "connectors", "records"]);
   assert.deepEqual(hello.workspaces, ["w1"]);
   assert.equal(hello.token, "test-hub-token");
   assert.ok(verifyHubPqSignature(hello.publicKey, hubHelloSignMessage(nonces.get(ws)!, station.id, hello.epoch, ["w1"]), hello.signature));
@@ -175,7 +175,7 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
       event: { type: "message", message: { channel: "C-fixture", threadTs: "100.2", ts: "100.2", addressed: true, user: "U-fixture", text: "Hub fixture" } } } });
   await given("connector mailbox acknowledgement", () => controls.some((f) => f.type === "inbox.ack" && f.seq === 2), detail);
   // R18 P1 + R20 P2: Hub connector advertising `working` receives `working` -> `post` -> `working("")` with non-empty `page_url` (`params[3]`).
-  await given("Hub received working start with page_url", () => controls.some((f) => f.type === "connect.call" && f.method === "working" && f.params?.[2] === "working" && typeof f.params?.[3] === "string" && f.params[3].includes(`/o/w1/${station.id}/`)), detail);
+  await given("Hub received working start with page_url", () => controls.some((f) => f.type === "connect.call" && f.method === "working" && f.params?.[2] === "Thinking…" && typeof f.params?.[3] === "string" && f.params[3].includes(`/o/w1/${station.id}/`)), detail);
   const hubSess = (() => {
     const d = new DatabaseSync(join(station.data, "stillfail.db"), { readOnly: true });
     try { return d.prepare("SELECT s.token FROM threads t JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session WHERE t.channel='C-fixture'").get() as { token: string }; }
@@ -189,7 +189,7 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
   writeFileSync(finishFlag, "1");
   await given("Hub received working -> post -> working('') with page_url", () => {
     const seq = controls.filter((f) => f.type === "connect.call" && f.connectId === "support").map((f) => [f.method, f.method === "working" ? f.params?.[2] : null, f.method === "working" ? f.params?.[3] : null]);
-    return seq.some(([m, s, p]) => m === "working" && s === "working" && typeof p === "string" && p.includes(`/o/w1/${station.id}/`)) &&
+    return seq.some(([m, s, p]) => m === "working" && s === "Thinking…" && typeof p === "string" && p.includes(`/o/w1/${station.id}/`)) &&
       seq.some(([m]) => m === "post") &&
       seq.some(([m, s, p]) => m === "working" && s === "" && typeof p === "string" && p.includes(`/o/w1/${station.id}/`));
   }, detail);
@@ -265,7 +265,8 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
   const db = new DatabaseSync(join(station.data, "stillfail.db"), { timeout: 5000 });
   const thread = (() => {
     try {
-      db.prepare("INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('batch','chat','batch','Batch','lin','claude','cc',?,'test',1,1,'w1')").run(station.data);
+      const now = Date.now();
+      db.prepare("INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('batch','chat','batch','Batch','lin','claude','cc',?,'test',?,?,'w1')").run(station.data, now, now);
       const row = db.prepare("INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES('chat','CHAT','999.000001','Batch','lin',1,'batch') RETURNING id").get()!;
       const id = Number(row.id);
       db.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?,'batch','chat',1)").run(id);
@@ -279,6 +280,7 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
     ["/threads/" + thread + "/muted", { muted: true }, "muted"],
     ["/sessions/batch/pin", {}, "pin"],
     ["/stars", { stars: { model: { rev: 1, at: 10, on: true } } }, "stars"],
+    ["/sidebar-order", { orders: { top: { keys: ["pin:s/a"], rev: 1, at: 10 } } }, "sidebarOrder"],
     ["/board/drafts", { drafts: [{ id: "draft", owner: "user-lin", rev: 1, gone: true, updatedAt: 1 }] }, "boardDrafts"],
   ] as const;
   for (const [i, [path, body, event]] of writes.entries()) {
@@ -291,10 +293,10 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
     await given("private " + event, () => text(1).includes("event: " + event), detail);
   }
   for (const [, , event] of writes) assert.ok(!text(2).includes("event: " + event));
-  send({ id: 16, kind: "OPEN", workspace: "w1", station: station.id, flags: FLAG_FIN,
+  send({ id: 17, kind: "OPEN", workspace: "w1", station: station.id, flags: FLAG_FIN,
     meta: { method: "PUT", path: "/admin/api/threads/" + thread + "/read", headers: [], credential: cam, sse: false },
     body: Buffer.from('{"n":2}') });
-  const viewerWrite = await head(16);
+  const viewerWrite = await head(17);
   assert.ok(viewerWrite.kind === "RES" && viewerWrite.meta.status === 200);
   await given("viewer read mark", () => text(2).includes("cam@example.com"), detail);
   assert.ok(!text(1).includes("cam@example.com"));

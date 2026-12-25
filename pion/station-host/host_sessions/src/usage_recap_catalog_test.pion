@@ -1,0 +1,200 @@
+// Regression tests verifying that `usageRecap` and `session_usage_tool` load `model-catalog.json`
+// and that `usageRecap` falls back to `default_prices()` for built-in Gemini models offline.
+
+import "base_codec"
+import "builders_core"
+import "host_runtime"
+import "readops_core"
+import "readops_local"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn urc_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("usage_recap_catalog_test failed: " + msg)
+  }
+}
+
+fn urc_find_model(models : Array[base_codec::Json], name : String) -> Option[base_codec::Json] {
+  for m in models {
+    if field(m, "model") == name {
+      return Some(m)
+    }
+  }
+  None
+}
+
+fn urc_seed_recap_db(data : String, model : String, input : Int, cache_read : Int, output : Int) -> sql_db::Db {
+  let db = match sql_db::Db::create(data + "/stillfail.db") {
+    Ok(d) => d
+    Err(e) => panic("create db failed: " + e.message)
+  }
+  urc_must(station_store::init_schema(db, now_ms=1767225600000L).is_ok(), "init_schema")
+  urc_must(db.exec(
+    "INSERT INTO threads (id, surface, channel, thread_ts, title, created_by, created_at) VALUES " +
+    "(10, 'chat', 'chat', 't10', 'Catalog Test', 'lin@example.com', 1767225600000)"
+  ).is_ok(), "seed thread")
+  urc_must(db.exec(
+    "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_by, created_at, last_active_at, ws) VALUES " +
+    "('s-lin', 'chat', 's-lin', 'agy', 'p1', '/w', 't-lin', 'lin@example.com', 1767225600000, 1767225600000, 'ws1')"
+  ).is_ok(), "seed session")
+  // 2026-01-02T00:00:00Z = 1767312000000 (quarter = 1963680)
+  urc_must(db.exec(
+    "INSERT INTO usage_15m (scope, quarter, session, thread, person, profile, runtime, model, fast, records, calls, input, cache_read, cache_write, cache_write_long, output) VALUES " +
+    "('ws1', 1963680, 's-lin', 10, 'lin@example.com', 'p1', 'agy', '" + model + "', 0, 1, 1, " +
+    input.to_string() + ", " + cache_read.to_string() + ", 0, 0, " + output.to_string() + ")"
+  ).is_ok(), "seed usage_15m")
+  db
+}
+
+fn urc_recap_fields() -> Array[(String, base_codec::Json)] {
+  let viewer = base_codec::json_obj([
+    ("sub", base_codec::json_str("u-lin")),
+    ("email", base_codec::json_str("lin@example.com")),
+    ("workspace", base_codec::json_str("ws1")),
+    ("home", base_codec::json_bool(false)),
+  ])
+  [
+    ("year", base_codec::json_str("2026")),
+    ("tz", base_codec::json_str("0")),
+    ("reading", base_codec::json_bool(false)),
+    ("viewer", viewer),
+  ]
+}
+
+test "usage_recap_catalog: answer_read_at_with_cancel loads model-catalog.json for usageRecap" (w : World) {
+  station_sys::set_world(w)
+  let empty_state = readops_core::ReaderState::new(builders_core::ShellClient::new(), "/")
+  urc_must(readops_local::price(empty_state, "custom-catalog-model") is None, "custom model must not be in default_prices")
+
+  let data = scratch("usage-recap-catalog-custom")
+  let db = urc_seed_recap_db(data, "custom-catalog-model", 1000000, 0, 500000)
+  let cat = "{\"models\":{\"custom-catalog-model\":{\"cost\":{\"input\":5.0,\"output\":20.0,\"cacheRead\":0.5}}}}"
+  urc_must(station_sys::write_file_atomic(data + "/model-catalog.json", cat.to_bytes()), "write model-catalog.json")
+
+  let rep = answer_read_at_with_cancel(
+    ReadConn::of(db),
+    data,
+    Map::new(),
+    "en",
+    "usageRecap",
+    urc_recap_fields(),
+    1767312000000L,
+    host_runtime::CancelToken::new(),
+  )
+  db.close()
+  lrm_rm_dir(data)
+
+  urc_must(rep.status == 200, "usageRecap status 200, got " + rep.status.to_string() + ": " + rep.body)
+  let body = match base_codec::json_parse(rep.body) { Ok(j) => j; Err(e) => panic("parse body: " + e) }
+  let models = match prop(body, "models") { Arr(xs) => xs; _ => panic("models array") }
+  let row = match urc_find_model(models, "custom-catalog-model") {
+    Some(r) => r
+    None => panic("missing custom-catalog-model in recap: " + rep.body)
+  }
+  urc_must(prop(row, "priced") is Bool(true) && prop(row, "unpriced") is Bool(false), "custom model priced")
+  // 1M * $5 + 0.5M * $20 = $15.0 (costNano = 15_000_000_000)
+  match prop(row, "cost") {
+    Num(c, _) => urc_must((c - 15.0).abs() < 1e-9, "expected model cost 15.0, got " + c.to_string())
+    _ => panic("expected numeric model cost")
+  }
+  match prop(prop(body, "total"), "cost") {
+    Num(tc, _) => urc_must((tc - 15.0).abs() < 1e-9, "expected total cost 15.0, got " + tc.to_string())
+    _ => panic("expected numeric total cost")
+  }
+}
+
+test "usage_recap_catalog: answer_read_at_with_cancel prices gemini-4-neon offline without model-catalog.json" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("usage-recap-catalog-offline")
+  let db = urc_seed_recap_db(data, "gemini-4-neon", 1000000, 1000000, 1000000)
+
+  let rep = answer_read_at_with_cancel(
+    ReadConn::of(db),
+    data,
+    Map::new(),
+    "en",
+    "usageRecap",
+    urc_recap_fields(),
+    1767312000000L,
+    host_runtime::CancelToken::new(),
+  )
+  db.close()
+  lrm_rm_dir(data)
+
+  urc_must(rep.status == 200, "usageRecap offline status 200, got " + rep.status.to_string() + ": " + rep.body)
+  let body = match base_codec::json_parse(rep.body) { Ok(j) => j; Err(e) => panic("parse body: " + e) }
+  let models = match prop(body, "models") { Arr(xs) => xs; _ => panic("models array") }
+  let row = match urc_find_model(models, "gemini-4-neon") {
+    Some(r) => r
+    None => panic("missing gemini-4-neon in recap: " + rep.body)
+  }
+  urc_must(prop(row, "priced") is Bool(true) && prop(row, "unpriced") is Bool(false), "gemini-4-neon priced offline")
+  // 1M * $3.0 + 1M * $0.15 + 1M * $15.0 = $18.15 (costNano = 18_150_000_000)
+  match prop(row, "cost") {
+    Num(c, _) => urc_must((c - 18.15).abs() < 1e-9, "expected model cost 18.15, got " + c.to_string())
+    _ => panic("expected numeric model cost")
+  }
+  match prop(prop(body, "total"), "cost") {
+    Num(tc, _) => urc_must((tc - 18.15).abs() < 1e-9, "expected total cost 18.15, got " + tc.to_string())
+    _ => panic("expected numeric total cost")
+  }
+}
+
+test "session_usage_catalog: session_usage_tool loads model-catalog.json" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("session-usage-catalog")
+  let db = match sql_db::Db::create(data + "/stillfail.db") {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  urc_must(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  urc_must(db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','ember','s','agy','p','.','t1',1,1,'ws1')").is_ok(), "session")
+  urc_must(db.exec("INSERT INTO usage(id,at,session,person,profile,runtime,model,fast,input,cache_read,cache_write,cache_write_long,output) VALUES('c1',100,'s1','slack:cl:U1','ag','agy','custom-catalog-model',0,1000000,0,0,0,500000)").is_ok(), "usage")
+  db.close()
+
+  let cat = "{\"models\":{\"custom-catalog-model\":{\"cost\":{\"input\":5.0,\"output\":20.0,\"cacheRead\":0.5}}}}"
+  urc_must(station_sys::write_file_atomic(data + "/model-catalog.json", cat.to_bytes()), "write model-catalog.json")
+
+  let text = match session_usage_tool(data, "s1") {
+    Ok(t) => t
+    Err(e) => panic("session_usage_tool: " + e)
+  }
+  lrm_rm_dir(data)
+
+  let out = match base_codec::json_parse(text) { Ok(v) => v; Err(e) => panic(e) }
+  let total = prop(out, "total")
+  urc_must(base_codec::json_eq(prop(total, "unpricedCalls"), base_codec::json_num(0.0)), "0 unpricedCalls: " + text)
+  match prop(total, "cost") {
+    Num(tc, _) => urc_must((tc - 15.0).abs() < 1e-9, "expected total cost 15.0, got " + tc.to_string())
+    _ => panic("expected numeric total.cost")
+  }
+}
+
+test "usage_recap_catalog: builtin_price4 delegates to readops_local::default_price" {
+  let cases : Array[(String, Double, Double, Double)] = [
+    ("gpt-6.3-astra", 8.0, 40.0, 0.4),
+    ("gpt-6.2-astra", 8.0, 40.0, 0.4),
+    ("gemini-3.1-pro-preview", 2.0, 12.0, 0.2),
+    ("gemini-4-hydrogen", 1.5, 7.5, 0.075),
+    ("gemini-2.5-flash", 0.3, 2.5, 0.03),
+    ("gemini-4-carbon", 4.0, 20.0, 0.2),
+    ("gemini-4-argon", 4.0, 20.0, 0.2),
+    ("gemini-2.5-pro", 1.5, 7.5, 0.15),
+    ("gemini-4-neon", 3.0, 15.0, 0.15),
+    ("gemini-helium", 1.5, 7.5, 0.075),
+  ]
+  for c in cases {
+    let (id, inp, outp, cr) = c
+    let got = match builtin_price4(id) {
+      Some(v) => v
+      None => panic("missing builtin_price4 for " + id)
+    }
+    urc_must(got.0 == inp && got.1 == outp && got.2 == cr && got.3 == inp * 1.25, "builtin_price4 mismatch for " + id)
+  }
+  urc_must(builtin_price4("gemini-4-neon[1m]") == Some((3.0, 15.0, 0.15, 3.75)), "builtin_price4 bracketed context")
+  urc_must(catalog_price4_in(None, "google/gemini-4-neon-high") == Some((3.0, 15.0, 0.15, 3.75)), "catalog_price4_in tiered gemini-4-neon-high")
+  urc_must(builtin_price4("gemini-pro-orchestrator-neon") is None, "orchestrator neon unpriced")
+  urc_must(builtin_price4("gpt-6.3-astra-unknown") is None, "unknown variant unpriced")
+}

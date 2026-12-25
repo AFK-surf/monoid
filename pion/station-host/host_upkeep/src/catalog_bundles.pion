@@ -84,6 +84,17 @@ fn Catalog::forget_pack_item(self : Catalog,id : String) -> Result[Unit,String] 
   self.retire(self.base+"/objects/bundle/"+parts[0]+".enc")
 }
 
+/// Reads a bundle's ranges at one ETag, holding the sink and the object's name and size alone.
+fn catalog_pack_range(sink : station_replica::ReplicaSink, path : String, size : Int64) -> (Int,Int) -> Result[Bytes,String] {
+  let mut etag : Option[String] = None
+  fn(offset : Int, length : Int) -> Result[Bytes,String] {
+    let r = catalog_s3((sink.get_range)(path,Some(offset.to_int64()),length,etag))?
+    if r.total != size || r.etag != etag.unwrap_or(r.etag) { return Err(catalog_bad) }
+    if r.etag != "" { etag = Some(r.etag) }
+    Ok(r.body)
+  }
+}
+
 fn Catalog::open_pack(self : Catalog, locator : String, eviction : Bool = false) -> Result[CatalogPack,String] {
   if !eviction { match self.opened.get(locator) { Some(pack) => return Ok(pack); None => () } }
   let fields = locator.split(" ")
@@ -93,14 +104,10 @@ fn Catalog::open_pack(self : Catalog, locator : String, eviction : Bool = false)
   let toc = base_codec::parse_int64_str(fields[3]).unwrap_or(-1L)
   if size < 0L || size >= 16777216L || toc <= 0L || toc > 196608L { return Err(catalog_bad) }
   let descriptor = station_replica::BundleRef::{ id:fields[1], size:size.to_int(), toc_bytes:Some(toc.to_int()) }
-  let mut etag : Option[String] = None
-  let range = fn(offset : Int, length : Int) -> Result[Bytes,String] {
-    if eviction { return self.verified_tail(path,size,offset,length) }
-    let r = catalog_s3(self.client.get_range(path,Some(offset.to_int64()),length,etag))?
-    if r.total != size || r.etag != etag.unwrap_or(r.etag) { return Err(catalog_bad) }
-    if r.etag != "" { etag = Some(r.etag) }
-    Ok(r.body)
-  }
+  // (a pack kept in `opened` reads through the client alone: one capturing the catalog would keep it forever)
+  let range = if eviction {
+    fn(offset : Int, length : Int) -> Result[Bytes,String] { self.verified_tail(path,size,offset,length) }
+  } else { catalog_pack_range(self.sink,path,size) }
   let dir = station_replica::open_bundle(self.key,self.ctx("bundles/v1"),descriptor,range)?
   let pack = CatalogPack::{ path:path, dir:dir, range:range }
   if eviction { return Ok(pack) }
@@ -138,7 +145,8 @@ fn Catalog::read_entry(self : Catalog, pack : CatalogPack, e : station_replica::
   return Ok(slice_bytes(self.plain,e.offset,e.length))
 }
 
-fn Catalog::verify_small(self : Catalog, ids : Array[String], eviction : Bool = false) -> Result[Unit,String] {
+fn Catalog::verify_small(self : Catalog, ids : Array[String], eviction : Bool = false,
+  cancelled : () -> Bool = fn() -> Bool { false }) -> Result[Unit,String] {
   let groups : Map[String,Map[String,Bool]] = Map::new()
   for id in ids {
     let locator = self.get(id)?.unwrap_or("")
@@ -147,6 +155,7 @@ fn Catalog::verify_small(self : Catalog, ids : Array[String], eviction : Bool = 
     groups.set(locator,group)
   }
   for locator in groups.keys() {
+    if cancelled() { return Err(CLOUD_STOPPED) }
     let pack = self.open_pack(locator,eviction)?
     let group = groups.get(locator).unwrap_or(Map::new())
     for e in pack.dir.entries { let _ = group.remove(catalog_logical(e.hash,e.stored)) }

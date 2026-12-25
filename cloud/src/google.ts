@@ -44,9 +44,11 @@ export function accessToken(account: ServiceAccount, scope: string): Promise<str
   return token;
 }
 
-/** Forget the account's token for `scope` (Google answered 401 with it). */
-export function dropToken(account: ServiceAccount, scope: string): void {
-  cached.delete(`${account.client_email} ${scope}`);
+/** Forget the account's token for `scope` (Google answered 401 with it). When `ifToken` is given, only evict if it is still the cached promise. */
+export function dropToken(account: ServiceAccount, scope: string, ifToken?: Promise<string | null>): void {
+  const key = `${account.client_email} ${scope}`;
+  if (ifToken !== undefined && cached.get(key)?.token !== ifToken) return;
+  cached.delete(key);
 }
 
 async function newToken(account: ServiceAccount, scope: string, key: string, now: number): Promise<string | null> {

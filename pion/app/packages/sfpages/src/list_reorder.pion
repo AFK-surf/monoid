@@ -18,7 +18,8 @@ import "view"
 //     went down: up and down its list only, never above its first slot nor below its last, never out of what scrolls it
 //     (scrolled on at the hand's speed past that edge while it is held there, Scroll::edge_toward), drawn whole there,
 //     clear of what scrolls it fading it out toward that edge (View::drawn_clear_while);
-//   - the slot it would land in is how far it went (a pitch a slot, the nearest), clamped to the list: those between its
+//   - the slot it would land in is how far it went (a pitch a slot, the nearest once it is past the half-way to it by
+//     `reorder_seam_past`, else the one it was aimed at: `slot_kept`), clamped to the list: those between its
 //     own and that one make way for it, a pitch up or down (@motion.move_damped, the spring what makes way moves by),
 //     each set off as that slot changes (by the hand, or by what scrolls it going on under a still hand: `edge_next`);
 //   - let go, it glides into that slot from where it is drawn and the order is kept (`save`); as the new order comes
@@ -52,6 +53,11 @@ import "view"
 // moved to 00_init_order.pion: reorder_edge_past
 
 ///|
+/// How far past the half-way to the next slot (a share of a pitch) the held key goes before the rows make way for it
+/// there, and back before they go back: the seam between two slots is no place a resting hand flips them across.
+// moved to 00_init_order.pion: reorder_seam_past
+
+///|
 /// A row of a list a hand reorders (ListReorder): its node (moved, lifted), its key (pressed, asked for its menu), and
 /// how far it is drawn off its slot as it makes way or glides into a slot (points down).
 struct ListMovedRow {
@@ -77,6 +83,7 @@ pub struct ListReorder {
   mut side : Double
   measured : Bool
   gap : Double
+  edge_speed : Double
   save : (String, Int, (Bool) -> Unit) -> Unit
   scope_ : () -> String
   lifted_by : signals::Signal[String]
@@ -91,6 +98,7 @@ pub struct ListReorder {
   mut order0 : Array[String]
   mut scope0 : String
   mut from : Int
+  aimed : signals::Signal[Int]
   mut top0 : Double
   mut k0 : Double
   mut lead : Double
@@ -103,7 +111,7 @@ pub struct ListReorder {
 ///|
 /// A list a hand reorders, made with its column `host` (what holds its rows), its `viewport` and its
 /// `scroll`: ListReorder's.
-pub fn ListReorder::new(host : view::View, viewport : view::View, scroll : view::Scroll, order : () -> Array[String], pitch~ : Double, side~ : Double, save~ : (String, Int, (Bool) -> Unit) -> Unit, scope_? : () -> String, measured? : Bool, lifted_by? : signals::Signal[String], gap? : Double) -> ListReorder {
+pub fn ListReorder::new(host : view::View, viewport : view::View, scroll : view::Scroll, order : () -> Array[String], pitch~ : Double, side~ : Double, save~ : (String, Int, (Bool) -> Unit) -> Unit, scope_? : () -> String, measured? : Bool, lifted_by? : signals::Signal[String], gap? : Double, edge_speed? : Double, aimed? : signals::Signal[Int]) -> ListReorder {
   let scope_ = match scope_ { Some(v) => v, None => fn() { "" } }
   let lifted_by = match lifted_by { Some(v) => v, None => signals::signal("", same=fn(a, b) { a == b }) }
 
@@ -116,6 +124,7 @@ pub fn ListReorder::new(host : view::View, viewport : view::View, scroll : view:
     side: side,
     measured: measured.unwrap_or(false),
     gap: gap.unwrap_or(0.0),
+    edge_speed: edge_speed.unwrap_or(reorder_edge_speed),
     save: save,
     scope_: scope_,
     lifted_by: lifted_by,
@@ -130,6 +139,7 @@ pub fn ListReorder::new(host : view::View, viewport : view::View, scroll : view:
     order0: signals::untracked(order),
     scope0: signals::untracked(scope_),
     from: 0,
+    aimed: aimed.unwrap_or(signals::signal(0)),
     top0: 0.0,
     k0: 0.0,
     lead: 0.0,
@@ -237,6 +247,19 @@ pub fn ListReorder::row(self : ListReorder, id : String, row : view::View, key :
   |> ignore
   row.offset(.By(fn() { (0.0, if self.held.get() == id { self.follow(row) } else { way.shown(row) }) }), loc="src/sfpages/list_reorder.pion@stillfail") |> ignore
   sf::lift_node(row, fn() { false }, fn() { self.held.get() == id }, reorder_lift_scale, loc="src/sfpages/list_reorder.pion@stillfail") |> ignore
+  // (while another is held, none of it takes the hand: the rows the held one passes over light no hover, tip or hover's
+  // key under it, and the pointer stays the drag's, never a link's hand; each takes it again as the held one is let go)
+  row.presses(.By(fn() {
+    let h = self.held.get()
+    h == "" || h == id
+  }))
+  |> ignore
+  // (held, the hand's pointer the drag's, grabbing, over the row and its key alike, never a link's hand)
+  let grabbing = fn() { if self.held.get() == id && !self.finger { Some(view::Cursor::Grabbing) } else { Option::None } }
+  row.cursor(.By(grabbing), loc="src/sfpages/list_reorder.pion@stillfail") |> ignore
+  if !physical_equal(key, row) {
+    key.cursor(.By(grabbing), loc="src/sfpages/list_reorder.pion@stillfail") |> ignore
+  }
   // (drawn over the rest of its list, and whole where what scrolls it fades its ends, while held, or gliding to its
   // slot once let go)
   let lifted = fn() { self.held.get() == id || (self.dropped.get() == id && way.goes(row)) }
@@ -299,6 +322,7 @@ fn ListReorder::take(self : ListReorder, id : String, finger : Bool) -> Unit {
   self.moving = false
   self.order0 = order
   self.from = from
+  self.aimed.set(from)
   self.s0 = self.scroll.at(r.row.tree)
   let (_, ky, _, kh) = r.row.laid_window_now()
   self.k0 = ky
@@ -361,21 +385,37 @@ fn ListReorder::slot_of(self : ListReorder, off : Double) -> Int {
 }
 
 ///|
+/// The slot the held key, `off` off its own, is aimed at now: the one it was aimed at (`aimed`) till it is past the
+/// half-way to another by `reorder_seam_past` of a pitch, then the nearest. A hand resting on the seam between two
+/// slots (a trackpad's finger trembling a few points across it) moves no row: with the nearest alone each crossing
+/// sent the row it passes there and back, a spring's glide each way.
+fn ListReorder::slot_kept(self : ListReorder, off : Double) -> Int {
+  let near = self.slot_of(off)
+  let last = self.order0.length() - 1
+  let aimed = self.aimed.untracked()
+  let at = if aimed < 0 { 0 } else if aimed > last { last } else { aimed }
+  let rel = off / self.pitch - (at - self.from).to_double()
+  let to = if near != at && rel.abs() > 0.5 + reorder_seam_past { near } else { at }
+  self.aimed.set(to)
+  to
+}
+
+///|
 /// The hand moved the held key (row `row`): those between its slot and the one it would land in making way for it
 /// from now; what scrolls it scrolled on while the hand is past its edge, as fast as it is past it.
 fn ListReorder::aim(self : ListReorder, row : view::View) -> Unit {
   let s = self.scroll.at(row.tree)
   let off = self.offset_at(s)
-  self.make_way(self.held.untracked(), self.slot_of(off))
+  self.make_way(self.held.untracked(), self.slot_kept(off))
   // (past the edge of what scrolls it: scrolled on toward it, the further past the faster)
   let want = self.k0 + self.lead + self.ptr.untracked()
   let inset = self.side * (reorder_lift_scale - 1.0)
   let past_top = self.vy + inset - want
   let past_foot = want + self.side - (self.vy + self.vh - inset)
   let speed = if past_top > 0.0 && s > 0.0 {
-    -reorder_edge_speed * sf::dmin(1.0, past_top / self.pitch)
+    -self.edge_speed * sf::dmin(1.0, past_top / self.pitch)
   } else if past_foot > 0.0 && s < self.scroll.most() {
-    reorder_edge_speed * sf::dmin(1.0, past_foot / self.pitch)
+    self.edge_speed * sf::dmin(1.0, past_foot / self.pitch)
   } else {
     0.0
   }
@@ -393,15 +433,16 @@ fn ListReorder::edge_next(self : ListReorder, row : view::View, speed : Double) 
   guard speed != 0.0 else { return }
   let s = self.scroll.at(row.tree)
   let v = self.offset_at(s)
-  let slot = self.slot_of(v)
+  let slot = self.slot_kept(v)
   let last = self.order0.length() - 1
   guard (speed > 0.0 && slot < last) || (speed < 0.0 && slot > 0) else { return }
-  // (how far it has to go to be nearer the next slot than its own: past the half-way between them)
+  // (how far it has to go to be aimed at the next slot: past the half-way between them, and the seam's margin)
   let k = (slot - self.from).to_double()
+  let past_half = 0.5 + reorder_seam_past
   let left = if speed > 0.0 {
-    (k + 0.5) * self.pitch - v
+    (k + past_half) * self.pitch - v
   } else {
-    v - (k - 0.5) * self.pitch
+    v - (k - past_half) * self.pitch
   }
   let past = sf::dmax(0.0, left) + reorder_edge_past
   self.edge_off = self.scroll.edge_reaches(row, if speed > 0.0 { s + past } else { s - past }, fn() {
@@ -472,9 +513,9 @@ fn ListReorder::drop(self : ListReorder, id : String, row : view::View, kept : B
     match release {
       Some(p) => {
         self.ptr.set(p)
-        self.slot_of(self.offset_at(s))
+        self.slot_kept(self.offset_at(s))
       }
-      Option::None => self.slot_of(off)
+      Option::None => self.slot_kept(off)
     }
   }
   let from = self.from
@@ -498,7 +539,7 @@ fn ListReorder::drop(self : ListReorder, id : String, row : view::View, kept : B
         match collections::ordered_map_get_mapkey(self.rows, self.held.untracked()) {
           Some(h) => {
             let s = self.scroll.at(h.row.tree)
-            self.make_way(self.held.untracked(), self.slot_of(self.offset_at(s)))
+            self.make_way(self.held.untracked(), self.slot_kept(self.offset_at(s)))
           }
           Option::None =>
           { { let it = collections::ordered_map_iter_lazy(self.rows); while true { match (it.next)() { Some((_, r)) => {
@@ -555,6 +596,7 @@ fn ListReorder::rebase(self : ListReorder, now : Array[String]) -> Unit {
       if id == held {
         self.k0 = self.k0 + shift
         self.lead = self.lead - shift
+        self.aimed.set(self.aimed.untracked() + (j - i))
         self.from = j
         continue
       }
@@ -588,7 +630,7 @@ fn ListReorder::rebase(self : ListReorder, now : Array[String]) -> Unit {
     self.based.set(self.based.untracked() + 1)
     match collections::ordered_map_get_mapkey(self.rows, held) {
       Some(r) => {
-        let to = signals::untracked(fn() { self.slot_of(self.offset_at(self.scroll.at(r.row.tree))) })
+        let to = signals::untracked(fn() { self.slot_kept(self.offset_at(self.scroll.at(r.row.tree))) })
         self.make_way(held, to)
       }
       Option::None => ()
@@ -613,6 +655,7 @@ fn ListReorder::relaid(self : ListReorder, row : view::View, j : Int) -> Unit {
   self.lead = at - self.k0
   self.vy = vy
   self.vh = vh
+  self.aimed.set(self.aimed.untracked() + (j - self.from))
   self.from = j
 }
 

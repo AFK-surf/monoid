@@ -67,7 +67,7 @@ fn copies_chat(w : World, root : String) -> Result[Unit, String] {
   cc_ask(reads, kept, plane, 1)
   let (t0, said0) = cc_answer(plane)?
   cc_want(t0 == -1L && said0.contains("\"kept\":false"), "nothing kept, nothing read: " + said0)?
-  let head = station_replica::Head::{ v: 1, origin: CC_ORIGIN, workspace: "w1", gen: CC_GEN, name: "alpha", data_dir: "/d", made: 5L, to: 5L, batches: [CC_BATCH], files: Map::new(), transcript_files: None, transcript_manifest: None, partial: false, chats: 1, messages: 1, bytes: 0L, runs: [] }
+  let head = station_replica::Head::{ light_files: None, v: 1, origin: CC_ORIGIN, workspace: "w1", gen: CC_GEN, name: "alpha", data_dir: "/d", made: 5L, to: 5L, batches: [CC_BATCH], files: Map::new(), transcript_files: None, transcript_manifest: None, partial: false, chats: 1, messages: 1, bytes: 0L, runs: [] }
   host_upkeep::kept_put(kept, "w1", CC_ORIGIN, CC_GEN, "batch", CC_BATCH, "rows".to_bytes())?
   host_upkeep::kept_put(kept, "w1", CC_ORIGIN, CC_GEN, "head", "head.json", station_replica::head_to_bytes(head))?
   let errors : Channel[String] = Channel::new(1)
@@ -154,7 +154,7 @@ fn cc_cancel_and_timeout(w : World, root : String, data : String, kept : String,
       let _ = proc::child_wait(w, mk)
       proc::child_close(w, mk)
     }
-    Err(e) => return Err("replica chat timeout: mkfifo failed: " + e)
+    Err(e) => return Err("replica chat timeout: mkfifo failed: " + e.to_string())
   }
   fs_write(
     w,
@@ -164,7 +164,7 @@ fn cc_cancel_and_timeout(w : World, root : String, data : String, kept : String,
   cc_want(station_sys::chmod(reader, 493), "make timeout script executable")?
   let fifo_rd = match proc::child_spawn(w, ["cat", ready_fifo], opts) {
     Ok(c) => c
-    Err(e) => return Err("replica chat timeout: spawn fifo reader failed: " + e)
+    Err(e) => return Err("replica chat timeout: spawn fifo reader failed: " + e.to_string())
   }
   let fake_ms : AtomicInt = AtomicInt::new(10000)
   let plane_t = host_mesh::PlaneInbox::new()

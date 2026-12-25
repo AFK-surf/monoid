@@ -1,0 +1,111 @@
+import "nodepath"
+import "base64"
+import "base_codec"
+import "crypto"
+import "station_ops"
+import "station_sys"
+
+test "Windows release staging uses TMPDIR, TEMP, TMP, then the system directory" {
+  let temp = "C:\\Users\\alice\\AppData\\Local\\Temp"
+  let tmp = "C:\\Temp"
+  debug_assert(staging_temp_root_of("win32", None, Some(temp), Some(tmp), "/tmp") == temp, "TEMP overrides TMP")
+  debug_assert(staging_temp_root_of("win32", None, None, Some(tmp), "C:\\Windows\\Temp") == tmp, "TMP overrides the system directory")
+  debug_assert(staging_temp_root_of("win32", None, None, None, temp) == temp, "system directory")
+  debug_assert(staging_temp_root_of("win32", None, None, None, "/tmp") == ".", "ignore the POSIX fallback")
+  debug_assert(staging_temp_root_of("win32", Some("D:\\custom"), Some(temp), Some(tmp), temp) == "D:\\custom", "explicit TMPDIR")
+  debug_assert(staging_temp_root_of("win32", Some(" "), Some(""), Some(" C:\\Temp "), "") == tmp, "skip blank values and trim paths")
+  debug_assert(staging_temp_root_of("win32", None, None, Some(" "), " ") == ".", "no system directory")
+}
+
+test "POSIX release staging ignores TEMP and TMP" {
+  for os in ["linux", "darwin"] {
+    debug_assert(staging_temp_root_of(os, None, Some("/ignored"), Some("/ignored"), "/var/tmp") == "/var/tmp", "system directory")
+    debug_assert(staging_temp_root_of(os, None, Some("/ignored"), None, "") == "/tmp", "POSIX fallback")
+    debug_assert(staging_temp_root_of(os, Some(" /custom "), None, None, "/var/tmp") == "/custom", "explicit TMPDIR")
+  }
+}
+
+test "release staging creates and removes a private directory" (w : World) {
+  station_sys::set_world(w)
+  let dir = match staging_dir(w) { Ok(d) => d; Err(e) => panic(e) }
+  let removed = station_sys::rmdir(dir)
+  debug_assert(removed && !fs_exists(w, dir), "remove staging directory")
+}
+
+fn back_fixture(platform~ : String = "linux-x64") -> (base_codec::Json, Map[String, String]) {
+  let seed = "0123456789abcdef0123456789abcdef".to_bytes()
+  let pair = match crypto::Ed25519KeyPair::from_seed(seed) { Ok(k) => k; Err(_) => panic("seed") }
+  let id = crypto::sha256_hex(pair.public_key()).slice(0, 16)
+  let trusted : Map[String, String] = Map::new()
+  trusted.set(id, base64::encode(pair.public_key()))
+  let build = base_codec::json_obj([
+    ("nodeSha256", base_codec::json_str("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")),
+    ("size", base_codec::json_int64(1000L)),
+    ("sha256", base_codec::json_str("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")),
+  ])
+  let words = base_codec::json_stringify(base_codec::json_obj([
+    ("kind", base_codec::json_str("stillfail-station-release")),
+    ("version", base_codec::json_str("0.1.7")),
+    ("build", base_codec::json_int64(7L)),
+    ("builds", base_codec::json_obj([(platform, build)])),
+  ])).to_bytes()
+  let sig = match crypto::ed25519_sign(seed, words) { Ok(s) => s; Err(_) => panic("sign") }
+  let fields = [
+    ("key", base_codec::json_str(id)),
+    ("release", base_codec::json_str(base64::encode(words))),
+    ("signature", base_codec::json_str(base64::encode(sig))),
+  ]
+  let earlier = base_codec::json_obj(fields.copy())
+  fields.push(("earlier", base_codec::json_arr([earlier])))
+  (base_codec::json_obj(fields), trusted)
+}
+
+fn back_refusal(plan : Result[BackPlan, (String, Option[base_codec::Json])], expected : String) -> Unit {
+  match plan {
+    Err((text, None)) => debug_assert(text == expected, text + " != " + expected)
+    _ => panic("expected refusal: " + expected)
+  }
+}
+
+test "signed earlier releases use the display language for refusals and the installer language for the script" (w : World) {
+  station_sys::set_world(w)
+  let app = match staging_dir(w) { Ok(d) => d; Err(e) => panic(e) }
+  let (feed, trusted) = back_fixture()
+  let source = ReleaseSource::{ origin: "https://example.com", channel: "beta", platform: "linux-x64", trusted: trusted, entry: Ok(None) }
+  let other = ReleaseSource::{ origin: source.origin, channel: source.channel, platform: "darwin-arm64", trusted: trusted, entry: Ok(None) }
+  back_refusal(plan_back_from_feed(w, source, app, "0.1.5", "en", 8L, feed),
+    "0.1.5 is not one of the releases to go back to (only about the 10 latest of this channel)")
+  back_refusal(plan_back_from_feed(w, source, app, "0.1.7", "en", 6L, feed),
+    "0.1.7 is not older than 0.1.6; to go newer, update instead")
+  back_refusal(plan_back_from_feed(w, other, app, "0.1.7", "en", 8L, feed),
+    "0.1.7 has no build for this machine")
+  back_refusal(plan_back_from_feed(w, source, app, "0.1.7", "en", 8L, feed),
+    "This release has no installer; reinstall with the install command")
+
+  back_refusal(plan_back_from_feed(w, source, app, "0.1.5", "zh", 8L, feed),
+    "0.1.5 不在可退回的版本里（只能退回到当前渠道最近发布的约 10 个版本）")
+  back_refusal(plan_back_from_feed(w, source, app, "0.1.7", "zh", 6L, feed),
+    "0.1.7 不早于当前的 0.1.6，不用退回；要升级请用「更新」")
+  back_refusal(plan_back_from_feed(w, other, app, "0.1.7", "zh", 8L, feed),
+    "0.1.7 没有适用于本机的版本")
+  back_refusal(plan_back_from_feed(w, source, app, "0.1.7", "zh", 8L, feed),
+    "当前版本不含安装脚本，请使用安装命令重新安装")
+
+  back_refusal(plan_back_from_feed(w, source, app, "0.1.5", "en", 8L, feed, display_lang=Some(station_ops::Lang::Ja)),
+    "0.1.5 はロールバック可能なバージョンに含まれていません（現在のチャンネルの直近約 10 バージョンのみ戻せます）")
+  back_refusal(plan_back_from_feed(w, source, app, "0.1.7", "en", 6L, feed, display_lang=Some(station_ops::Lang::Ja)),
+    "0.1.7 は現在の 0.1.6 より前のバージョンではありません。新しいバージョンにするには「更新」を使用してください")
+  back_refusal(plan_back_from_feed(w, other, app, "0.1.7", "en", 8L, feed, display_lang=Some(station_ops::Lang::Ja)),
+    "0.1.7 にはこのマシン向けのビルドがありません")
+  back_refusal(plan_back_from_feed(w, source, app, "0.1.7", "en", 8L, feed, display_lang=Some(station_ops::Lang::Ja)),
+    "現在のバージョンにはインストーラが含まれていません。インストールコマンドで再インストールしてください")
+
+  let script = nodepath::join(staging_sep(), [app, "bin", "install.en.sh"])
+  debug_assert(station_sys::mkdir_p(app + "/bin"), "create bin")
+  debug_assert(station_sys::write_file_atomic(script, "#!/bin/sh\n".to_bytes()), "write installer")
+  match plan_back_from_feed(w, source, app, "0.1.7", "en", 8L, feed, display_lang=Some(station_ops::Lang::Ja)) {
+    Ok(plan) => debug_assert(plan.version == "0.1.7" && plan.current == 8L && plan.script == script && plan.lang == "en", "rollback plan")
+    Err((e, _)) => panic(e)
+  }
+  debug_assert(station_sys::unlink(script) && station_sys::rmdir(app + "/bin") && station_sys::rmdir(app), "remove test installer and directories")
+}

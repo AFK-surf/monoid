@@ -13,7 +13,6 @@ import "base_codec"
 import "present"
 import "protocol"
 import "sql"
-import "store"
 
 /// What one station said of one list, and the `authGen` of its workspace it was said in.
 struct RdHeld {
@@ -36,6 +35,8 @@ struct RigsDevicesStore {
   station_epochs : Map[String, Int64]
   /// The number of the settings signed here last, by rig (and by `<rig>\n<device>` of a device: `Rigs.#numbered`).
   numbered : Map[String, Int64]
+  /// Last accepted rig-level settings `(seq, open, offline)` by `<ws>\n<rig>` so back-to-back toggles preserve the other flag before the next station push.
+  rig_settings_last : Map[String, (Int64, Bool, Bool)]
 }
 
 fn RigsDevicesStore::new() -> RigsDevicesStore {
@@ -48,6 +49,7 @@ fn RigsDevicesStore::new() -> RigsDevicesStore {
     epoch: 0L,
     station_epochs: Map::new(),
     numbered: Map::new(),
+    rig_settings_last: Map::new(),
   }
 }
 
@@ -59,6 +61,7 @@ fn RigsDevicesStore::clear(self : RigsDevicesStore) -> Unit {
   self.reading.clear()
   self.again.clear()
   self.numbered.clear()
+  self.rig_settings_last.clear()
   self.epoch += 1L
 }
 
@@ -99,6 +102,41 @@ fn rd_parts(st : String) -> Option[(String, String)] {
   }
 }
 
+/// Exact JSON structural, key-order, and number-repr equality: `rd_phone_grant` keeps `Obj` field order and `1`/`1.0`
+/// keep distinct `repr`, so 304 replies match cached payloads without swallowing key-order or repr changes.
+fn rd_json_exact_eq(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  match (a, b) {
+    (base_codec::Json::Null, base_codec::Json::Null) => true
+    (base_codec::Json::Bool(x), base_codec::Json::Bool(y)) => x == y
+    (base_codec::Json::Str(x), base_codec::Json::Str(y)) => x == y
+    (base_codec::Json::Num(na, ra), base_codec::Json::Num(nb, rb)) =>
+    ra == rb && (na == nb || (na != na && nb != nb))
+    (base_codec::Json::Arr(xs), base_codec::Json::Arr(ys)) => {
+      if xs.length() != ys.length() {
+        return false
+      }
+      for i in 0..<xs.length() {
+        if !rd_json_exact_eq(xs[i], ys[i]) {
+          return false
+        }
+      }
+      true
+    }
+    (base_codec::Json::Obj(xs), base_codec::Json::Obj(ys)) => {
+      if xs.length() != ys.length() {
+        return false
+      }
+      for i in 0..<xs.length() {
+        if xs[i].0 != ys[i].0 || !rd_json_exact_eq(xs[i].1, ys[i].1) {
+          return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
 /// What station `st` said of `list`, held as said (`#take`): only where it names the station's own workspace.
 fn ClientCore::rd_take(self : ClientCore, list : String, st : String, data : base_codec::Json) -> Unit {
   let ws = match rd_parts(st) {
@@ -110,10 +148,12 @@ fn ClientCore::rd_take(self : ClientCore, list : String, st : String, data : bas
     _ => return
   }
   let k = rd_key(list, st)
-  if self.rigs_devices.held.get(k).is_none() {
-    self.rigs_devices.order.push(k)
+  let gen = self.station_gen(st)
+  match self.rigs_devices.held.get(k) {
+    Some(prev) => if prev.gen == gen && rd_json_exact_eq(prev.said, data) { return }
+    None => self.rigs_devices.order.push(k)
   }
-  self.rigs_devices.held.set(k, RdHeld::{ said: data, gen: self.station_gen(st) })
+  self.rigs_devices.held.set(k, RdHeld::{ said: data, gen })
   // (a rig's devices are the `devices` topic's too: devices.ts)
   if list == "rigs" {
     self.push_rigs_devices(ws, "rigs")
@@ -196,7 +236,10 @@ fn ClientCore::rigs_devices_shown(self : ClientCore, topic : protocol::Topic) ->
   if ws.length() == 0 {
     return
   }
-  let stations = list_workspace_stations(self.db, ws)
+  let stations = match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(doc)) => stations_from_workspace_doc(ws, doc).unwrap_or([])
+    _ => []
+  }
   for i in 0..<stations.length() {
     if stations[i].id.length() == 0 {
       continue
@@ -293,12 +336,8 @@ fn ClientCore::rigs_viewer(self : ClientCore, ws : String) -> present::RigsViewe
 
 /// The workspace's view as the cloud lists it, as kept here (none: an empty one).
 fn ClientCore::rigs_view_of(self : ClientCore, ws : String) -> base_codec::Json {
-  match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(v) => v
-      base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
-    }
+  match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(v)) => v
     _ => base_codec::json_obj([])
   }
 }
@@ -326,7 +365,7 @@ fn ClientCore::rigs_devices_value(self : ClientCore, ws : String, rigs : Bool) -
     rigs_said.push(present::RigsSaid::{ address: rs[i].0, station: rs[i].1, rigs: rd_list_of(rs[i].2, "rigs") })
   }
   if rigs {
-    return present::rigs_value(viewer, view, rigs_said, own_device_count=self.own_device_count())
+    return present::rigs_value(viewer, view, rigs_said, own_device_count=self.own_device_count(), lang=self.lang, name=self.host_brand())
   }
   let devices_said : Array[present::DevicesSaid] = []
   let ds = self.rigs_devices_said("devices", ws)

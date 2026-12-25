@@ -7,17 +7,13 @@ description: Move chats, accounts, jobs and connects to another still.fail stati
 
 A move is made of items, each of one module, each moved and moved back on its own while both stations keep working:
 
-- `accounts`: one account's login (`share:<id>`, `key:<hash>`, `own:<id>@<station>`). A shared one stays usable here
-  (this station borrows it). One that is not shared, or cannot be (Grok, Cursor, Devin, Antigravity, Kimi sign-ins), is
-  gone from here: the chats here that run on it are **stopped** (held, nothing lost: what is said to them waits) until
-  they move too or the account comes back. This machine's own login (`machine:`) never moves: sign in there with the
-  login tool.
-- `chats`: one chat, by its session key (those sharing a still.fail chat go together). It needs its accounts there.
-  Moving it pauses it for seconds: its turn is waited for, it is held, its files and rows go, the other station shows
+- `accounts`: one account's login (`share:<id>`, `key:<hash>`, `own:<id>@<station>`). Moves never enable sharing on an unshared login or widen `share.allow` / `allowAuto`. Only an already-shared login whose allow list includes the target is lent for a chat move; moving or returning an account directly (`module: "accounts"`) posts a confirmation card for an owner or admin in a chat on that station (not allowed via `station: <other>`). An unshared login (or one that cannot be shared: Grok, Cursor, Devin, Antigravity, Kimi sign-ins) leaves the source station when moved: chats here that run on it are **stopped** (held, nothing lost: what is said to them waits) until they move too or the account comes back. This machine's own login (`machine:`) never moves: sign in there with the login tool.
+- `chats`: one chat, by its session key (those sharing a still.fail chat go together). A full move needs its accounts there.
+  Moving it pauses it for seconds: its turn is waited for, it is held, its rows go (and in a full move its files), the other station shows
   it, its Slack or Feishu threads are re-pointed there. Nothing is posted in the chat or its threads; its agent is told
   once there, as its next turn starts. A failure before the switch leaves it working here as before.
 - `jobs`: one job or service a chat had running. Stopped as its chat is held, started there once the chat is there
-  (moving one chat moves its jobs right after). A job runs on one station at a time.
+  (a full move of one chat moves its jobs right after). A job runs on one station at a time.
 - `connects`: one Slack or Feishu connect, once the chats that came through it are there. A Comma or single-session
   connect goes first: its chats here stop, and each goes on there as it moves.
 - `repos`: a repository a chat's git worktree hangs on (cloned there, what no remote has sent along); a chat with such
@@ -42,18 +38,26 @@ How to go about it:
    of its disk) free is a reminder, not a limit: `room` says so (`belowFloor`) and the move still goes; only one that
    would fill its disk (under 1 GB left, counting only what it lacks: a room it has already is not sent again) is
    refused. Tell the person what you found before moving anything big.
-2. One chat (try an unimportant one first on real stations): `move {to, module: "chats", item: "<session key>"}`. An
-   account it needs that is not there yet is named in the answer: move it first (`withNeeds: true` does it in order).
+2. One chat: `move {to, module: "chats", item: "<session key>"}` moves it light, the default. Only the chat goes: its
+   files, execution history and jobs stay here, and it goes on there at once, on an account of that station, with its
+   messages to read back and told where its old files are. Push or commit what it must have there first. A chat with
+   jobs running, or sharing its thread with other chats, is refused, saying why.
+   (Where station_move takes no `files`, every move is a full one.)
+   A full move, only when the person asks for it or the chat needs its files there (try an unimportant one first on real
+   stations): the same with `files: "with"`; `history`, `withNeeds` or `arriveStopped` mean a full move too. An account
+   it needs that is already shared with the target can be lent (`withNeeds: true`); an unshared or non-shareable account
+   is never auto-shared or moved by `withNeeds: true` (share it first, move it explicitly with `module: "accounts"` so
+   an owner/admin confirms the card, or use a local account there).
    A chat whose execution history (its runtimes' transcripts, an Antigravity CLI's own store) is over 1 GB is refused
    until the person chose: ask them, with an options card, whether it goes alone (`history: "without"`: its history
    stays here and it goes on there afresh, reading its chat back) or with its history (`history: "with"`: slower, and
-   it takes that much of the other's disk), then move it again with their choice. Never choose for them.
+   it takes that much of the other's disk), then move it again once they approve their choice.
 3. A batch: one `move` per item, or `withNeeds`. A whole station: `move {to, all: true}` posts a card in this chat that
    an owner or admin confirms in the still.fail app; then every item moves in order, those that cannot are listed with
    why, and it stops at the first failure and says which. Connects and logins go last by their needs. `history` holds
    for every chat of it; without it, the chats over 1 GB of history are refused, named: ask, then move those again.
 4. `status {to}` says where each stands, as `plan` does (a summary; a module's items a page at a time).
-5. `station: <another station>` has that station do any of these with its own items (`all` excepted: ask from a
+5. `station: <another station>` has that station do any of these with its own items (`all` and `module: "accounts"` `move`/`back` excepted: ask from a
    chat there). `wait: false` refuses a chat that is in a turn rather than waiting for it.
 6. `back {to: <the station it is on>, module, item}` moves it back here; an item something there still needs is
    refused, naming it: move that back first, or ask with `all`.

@@ -14,18 +14,15 @@ import { platform } from "../platform/index.ts";
 import type { Lang } from "../ops/i18n.ts";
 import type { Hub } from "../sessions/hub.ts";
 import type { Store } from "../store/store.ts";
-import { DecisionSessionsUnavailable } from "../store/legacy-decision-session.ts";
 import { sessionChatReadable } from "../store/session-chat-index.ts";
 import type { Updates } from "../updates/updates.ts";
 import { type RootView, rootView, rootsOf } from "../drive/drive.ts";
 import { sees } from "../store/rows.ts";
-import { titleOf } from "../read/views.ts";
-import { type PolicyChecks, policySince, policyView } from "../sessions/archive-policy.ts";
 import { agentEnvView } from "./routes/agent-env.ts";
 import { type ManagedMcpServerView, managedMcpConfigView } from "../tools/managed-mcp-config.ts";
 import { networkView } from "../mesh/settings.ts";
 import { contextView } from "./routes/context.ts";
-import { CONTEXT_LEAST, CONTEXT_RUNTIMES } from "../sessions/context-cap.ts";
+import { CONTEXT_LEAST, CONTEXT_RUNTIMES, windowOf } from "../sessions/context-cap.ts";
 import { diagnosticsView } from "./routes/diagnostics.ts";
 import type { ConnectKind } from "../connects/connections.ts";
 import { defaultVisibilityOf, TIERS } from "../sessions/config.ts";
@@ -52,6 +49,12 @@ export type OverviewDeps = {
   /// The workspace's connect directory (connects/directory.ts): every connect of it not removed, on whichever station
   /// holds it, up or not, none of its secrets.
   connectDirectory?: (ws: string) => unknown[];
+  /// Current profile management mode ("standard" or "console_only").
+  profileMode?: () => "standard" | "console_only";
+  /// Whether this station has applied a Console-pushed pool config (`revision > 0`).
+  hasConsolePoolConfig?: () => boolean;
+  /// Whether this station runs on a Monoid Machine station VM.
+  isConsoleVm?: () => Promise<boolean> | boolean;
 };
 
 /// This station's link to still.fail cloud, as the pages show it (server.rs MeshFile::status): in the viewer's workspace
@@ -258,16 +261,20 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
   });
   const built = roundCached(round, "st:built", () => d.builtAt?.());
   const interrupted = roundCached(round, `ws:interrupted:${wsScope}`, () => d.hub.interruptedIn?.(viewer));
-  const decScope = `${viewer.role === "owner" || viewer.role === "admin" ? "1" : "0"}\0${viewer.home}\0${viewer.workspace ?? ""}`;
-  const automaticDecisions = d.accounts ? await roundCached(round, `dec:${decScope}`, () => decisionsView(d, viewer)) : null;
   const driveScope = viewer.home === false ? viewer.workspace : null;
   const driveRoots = await roundCached(round, `drv:roots:${driveScope ?? ""}`, () => Promise.all(rootsOf(raw, driveScope).map((p) => (d.rootView ?? rootView)(p))));
   const drive = roundCached(round, `drv:view:${driveScope ?? ""}\0${roScope}`, () => ({ roots: driveRoots, ...(readOnly(viewer) ? {} : { anywhere: true, home: homedir() }) }));
   const permScope = `${roScope}\0${viewer.role}\0${wsScope}`;
+  const consoleOnly = d.profileMode?.() === "console_only" || d.accounts?.isConsoleOnly?.() === true;
+  const consoleManaged =
+    consoleOnly ||
+    d.hasConsolePoolConfig?.() === true ||
+    (await d.isConsoleVm?.()) === true;
   return {
+    ...(consoleOnly ? { profileMode: "console_only" as const } : {}),
+    ...(consoleManaged ? { consoleManaged: true as const } : {}),
     ...(typeof built === "number" && Number.isSafeInteger(built) && built > 0 ? { builtAt: built } : {}),
     ...(interrupted && interrupted.count > 0 ? { interrupted } : {}),
-    automaticDecisions,
     archiving: roundCached(round, `mgr:archiving:${mgrScope}`, () => archivingView(raw, viewer)),
     autoChats: roundCached(round, `mgr:autoChats:${mgrScope}`, () => autoChatsView(raw, viewer)),
     disabledRuntimes: roundCached(round, "st:disabledRuntimes", () => disabledRuntimesView(raw)),
@@ -283,6 +290,7 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
     modelSpeeds: true,
     claudeTui: true,
     continueFailed: true,
+    cancelRefill: true,
     modelMakers: profileBundle.modelMakers,
     contextCaps: profileBundle.contextCaps,
     processes,
@@ -295,12 +303,13 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
     // The runtimes this station can sign in to the Google AI Ultra plan (`accounts/ultra.ts`): a station from before
     // says none, so clients do not send `login.new` with `plan` to a station that ignores it.
     ultraRuntimes: roundCached(round, "st:ultraRuntimes", () => (d.accounts !== undefined ? Object.keys(ULTRA) : [])),
-    machineLogins: roundCached(round, "st:machineLogins", () => d.accounts?.machineLogins() ?? []),
+    machineLogins: consoleOnly ? [] : roundCached(round, "st:machineLogins", () => d.accounts?.machineLogins() ?? []),
     // An OpenCode Go profile can be signed in to the OpenCode Console (accounts/console.ts) rather than given a key.
     consoleSignIn: d.accounts !== undefined,
     // A Claude subscription can be given a token `claude setup-token` made rather than signed in (accounts/claude-token.ts:
     // POST /profiles/claude-token, POST /profiles/:id/login-token).
     claudeTokenSignIn: d.accounts !== undefined,
+    qoderProfiles: d.accounts !== undefined,
     canManageAcp: isHomeManager(viewer, d.cloud.state?.workspace ?? null),
     // It shares profiles and skills with its workspaces' other stations (share/index.ts).
     sharing: d.accounts !== undefined,
@@ -331,7 +340,7 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
     context: roundCached(round, "st:context", () => contextView(raw)),
     // Whether it sends its log to still.fail (routes/diagnostics.ts).
     diagnostics: roundCached(round, "st:diagnostics", () => diagnosticsView(raw)),
-    network: roundCached(round, "st:network", () => networkView(raw)),
+    network: roundCached(round, "st:network", () => networkView(raw, d.cloud.state, process.env.STILLFAIL_NO_DHT === "1")),
     drive,
     // What its search finds of the machine: its files through Spotlight (macOS) or walked as asked, and
     // whether the person's own mail, messages and the like too.
@@ -351,23 +360,22 @@ export function modelMakers(profiles: { models?: unknown }[]): Record<string, { 
   return out;
 }
 
-/// Each model its profiles run (as they spell it) with its context window, as the model catalog says it; those it does
-/// not say left out.
+/// Each model's known window, including a larger window in its name.
 export function modelWindows(profiles: { models?: unknown }[]): Record<string, number> {
   const out: Record<string, number> = {};
   for (const m of profiles.flatMap((p) => (Array.isArray(p.models) ? p.models : []))) {
-    const window = typeof m === "string" && !(m in out) ? facts(m)?.context : undefined;
+    const window = typeof m === "string" && !(m in out) ? windowOf(m) : undefined;
     if (window !== undefined && window > 0) out[m as string] = window;
   }
   return out;
 }
 
 /// How its chats go to the archive on their own (sessions/lifecycle.ts autoArchive): after so many days idle (0: never),
-/// Slack's sessions stopped at a block after theirs, and whether only those the archive review recommended. Everyone
-/// sees it (why their chats went); its managers change it (PUT /archiving).
+/// and Slack's sessions stopped at a block after theirs. Everyone sees it (why their chats went); its managers change it
+/// (PUT /archiving). `reviewed` is always false: archiving by a model's review is gone, and apps from before require it.
 function archivingView(raw: any, viewer: Viewer) {
   const days = (v: unknown, fallback: number) => (typeof v === "number" && Number.isFinite(v) ? Math.max(0, v) : fallback);
-  return { days: days(raw?.autoArchiveDays, 1), slackDays: days(raw?.slackArchiveDays, 3), reviewed: raw?.autoArchiveReviewed === true, canEdit: managesStation(viewer) };
+  return { days: days(raw?.autoArchiveDays, 1), slackDays: days(raw?.slackArchiveDays, 3), reviewed: false, canEdit: managesStation(viewer) };
 }
 
 /// Whether this station is opted into automatic assignment for new chats and presets (`acceptAutoChats`, default false).
@@ -391,150 +399,4 @@ function disabledRuntimesView(raw: any): RuntimeKind[] {
 function withPermissions(d: OverviewDeps, viewer: Viewer): { permissions?: unknown } {
   const permissions = d.permissions?.(viewer);
   return permissions === null || permissions === undefined ? {} : { permissions };
-}
-
-/// The automatic decisions as the viewer sees them: the checks of their workspace's chats only, and the archive policy of
-/// their workspace (one each), which its owners and admins edit (`canEditPolicy`). The rest
-/// (the rule, its model) is the station's, its workspaces' managers' alike.
-async function decisionsView(d: OverviewDeps, viewer: Viewer): Promise<unknown> {
-  // Made again only once a check or the policy is written, the rule or its models change, or DECISIONS_KEPT_MS on (the
-  // last days' window moves, a chat is renamed): each making reads the checks of the last days and names their chats.
-  const stamp = decisionsStamp(d);
-  // Kept by what the view is made of: whether the viewer manages the station, its home flag and its workspace (never
-  // who it is, so a workspace's managers share one).
-  const manages = viewer.role === "owner" || viewer.role === "admin";
-  const whose = `${manages ? "1" : "0"}\0${viewer.home}\0${viewer.workspace ?? ""}`;
-  let kept = decisionsKept.get(d.store);
-  if (kept === undefined) decisionsKept.set(d.store, (kept = new Map()));
-  const was = kept.get(whose);
-  if (was !== undefined && was.stamp === stamp && d.store.now() - was.at < DECISIONS_KEPT_MS) return structuredClone(was.view);
-  // Overviews that miss it at once (every device told the same change) share the one making under way for this stamp.
-  let pending = decisionsPending.get(d.store);
-  if (pending === undefined) decisionsPending.set(d.store, (pending = new Map()));
-  const making = pending.get(whose);
-  if (making !== undefined && making.stamp === stamp) return structuredClone(await making.promise);
-  const promise = makeDecisionsView(d, viewer, manages, whose, kept);
-  pending.set(whose, { stamp, promise });
-  const shared = pending;
-  try { return structuredClone(await promise); }
-  finally { if (shared.get(whose)?.promise === promise) shared.delete(whose); }
-}
-
-function decisionsStamp(d: OverviewDeps): string {
-  return JSON.stringify([d.store.decisionsVersion(), d.config()?.automaticDecisions ?? null, d.accounts!.decisionModels()]);
-}
-
-/// Makes the decisions' view and keeps it for `whose`, making it again (never waiting on another making) where old data
-/// had to be prepared first, the viewer's chats moved or the stamp changed meanwhile.
-async function makeDecisionsView(d: OverviewDeps, viewer: Viewer, manages: boolean, whose: string,
-  kept: Map<string, { at: number; stamp: string; view: unknown }>): Promise<unknown> {
-  const notReady = Symbol("decision sessions not ready");
-  for (;;) {
-    const stamp = decisionsStamp(d);
-    // The policy's checks counted by a reader, before the view is made (none: counted as it is made).
-    const checks = manages && d.hub.policyChecks != null ? await d.hub.policyChecks(policySince(d.store.now()), viewer) : null;
-    const make = (name: (session: string) => string, visible?: Map<string, boolean>) => {
-      try { return madeDecisionsView(d, viewer, name, visible, checks ?? undefined); }
-      catch (error) { if (error instanceof DecisionSessionsUnavailable) return notReady; throw error; }
-    };
-    let view: unknown;
-    if (d.hub.prepareSessionChatNames == null) {
-      view = make((session) => chatTitleOf(d.store, session));
-      if (view === notReady) { await d.store.prepareDecisionSessions(); continue; }
-    }
-    else {
-      // The policy and checks already select the names they show. Collect those names as placeholders while making the
-      // view once, prepare them together, and replace only the placeholders after their bounded reads are ready.
-      const placeholders = new Map<string, object>();
-      const sessions = new WeakMap<object, string>();
-      const pendingTitle = (session: string): string => {
-        let placeholder = placeholders.get(session);
-        if (placeholder === undefined) {
-          placeholder = {};
-          placeholders.set(session, placeholder);
-          sessions.set(placeholder, session);
-        }
-        return placeholder as unknown as string;
-      };
-      const visible = new Map<string, boolean>();
-      view = make(pendingTitle, visible);
-      if (view === notReady) { await d.store.prepareDecisionSessions(); continue; }
-      const names = new Map<string, string>();
-      let waited = false;
-      let moved = false;
-      for (;;) {
-        const missing: string[] = [];
-        names.clear();
-        // Read readiness and all names in one snapshot; a writer cannot make a name fall back to the old scan between
-        // the readiness check and sessionChat(). Do not hold a database snapshot while waiting for the worker.
-        d.store.db.exec("SAVEPOINT overview_chat_names"); // deferred: only reads (names and readiness)
-        try {
-          if (waited) for (const [session, was] of visible) {
-            if (sees(viewer, d.store.sessionWs(session) ?? null) !== was) { moved = true; break; }
-          }
-          if (!moved) for (const session of placeholders.keys()) {
-            // A historical check can name a session deleted while the worker was preparing it. It has no scope to
-            // prepare; retain the original title fallback rather than waiting for that scope forever.
-            if (d.store.getSession(session) === null) names.set(session, chatTitleOf(d.store, session));
-            else if (!sessionChatReadable(d.store.db, session)) missing.push(session);
-            else names.set(session, chatTitleOf(d.store, session));
-          }
-        } finally { d.store.db.exec("RELEASE overview_chat_names"); }
-        if (moved || missing.length === 0) break;
-        await d.hub.prepareSessionChatNames(missing);
-        waited = true;
-      }
-      if (moved) continue;
-      const fill = (value: any): any => {
-        if (value === null || typeof value !== "object") return value;
-        const session = sessions.get(value);
-        if (session !== undefined) return names.get(session)!;
-        if (Array.isArray(value)) return value.map(fill);
-        for (const key of Object.keys(value)) value[key] = fill(value[key]);
-        return value;
-      };
-      view = fill(view);
-      // Checks or policy may have changed during old-data preparation. Build their view again instead of caching an
-      // obsolete selection with the old stamp.
-      if (decisionsStamp(d) !== stamp) continue;
-    }
-    kept.set(whose, { at: d.store.now(), stamp, view: structuredClone(view) });
-    return view;
-  }
-}
-
-/// How long the automatic decisions are kept as they were made at most (decisionsView).
-const DECISIONS_KEPT_MS = 60_000;
-const decisionsKept = new WeakMap<object, Map<string, { at: number; stamp: string; view: unknown }>>();
-/// The making of each kept view under way, with the stamp it was started at (decisionsView).
-const decisionsPending = new WeakMap<object, Map<string, { stamp: string; promise: Promise<unknown> }>>();
-
-function madeDecisionsView(d: OverviewDeps, viewer: Viewer, name: (session: string) => string,
-  visible = new Map<string, boolean>(), checks?: PolicyChecks): unknown {
-  const mine = (session: unknown) => {
-    if (typeof session !== "string") return false;
-    let isMine = visible.get(session);
-    if (isMine === undefined) visible.set(session, (isMine = sees(viewer, d.store.sessionWs(session) ?? null)));
-    return isMine;
-  };
-  const titles = new Map<string, string>();
-  const title = (session: string) => {
-    let named = titles.get(session);
-    if (named === undefined) titles.set(session, (named = name(session)));
-    return named;
-  };
-  const view = d.accounts!.automaticDecisionsView(viewer, { includePolicy: false, visible: mine, title });
-  const manages = viewer.role === "owner" || viewer.role === "admin";
-  if (manages) {
-    view.policy = policyView(d.store, viewer.home === false ? viewer.workspace : null, mine, title, viewer, checks);
-    view.canEditPolicy = manages;
-  }
-  return view;
-}
-
-/// What a session's chat is called in the chat list; its key only where it has no chat.
-function chatTitleOf(store: Store, session: string): string {
-  const chat = store.sessionChat(session);
-  if (chat) return titleOf(chat.thread, chat.firstText, null);
-  return store.getSession(session)?.title ?? session;
 }

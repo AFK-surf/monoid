@@ -1,0 +1,959 @@
+// Regression tests for B7 in `host_sessions`:
+// - F-06: `whole_refusal` allows non-routed connects (Comma/Telegram/Weixin/Group) and `connect_session_keys` collects bindings + thread_sessions.
+// - F-36: `PUT /sessions/:key/xshare` is guarded by `admit_member_write` and `member_request` (409 `station.refused.chat.moving`);
+//         all 7 `back_item` rollback callbacks in `build_scheduled_move_modules` perform real rollback instead of returning fake `Ok(())`.
+// - F-19: `host_json_of` with real `station_sys::machine_stats_json()` emits non-null integer `swapUsedBytes`.
+
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "sql_db"
+import "station_jobs"
+import "station_replica"
+import "station_store"
+import "station_sys"
+
+fn b7s_check(ok : Bool, why : String) -> Unit {
+  if !ok { panic(why) }
+}
+
+fn b7s_j(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) { Ok(j) => j; Err(e) => panic(e) }
+}
+
+test "B7 F-06: whole_refusal and platform_refusal allow non-routed connects and connect_session_keys filters local sessions" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/b7-whole-connects-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  b7s_check(station_sys::mkdir_p(dir), "mkdir")
+  let cfg = "{\"connects\":[{\"id\":\"cm1\",\"kind\":\"comma\",\"workspace\":\"ws1\"},{\"id\":\"tg1\",\"kind\":\"telegram\",\"workspace\":\"ws1\"},{\"id\":\"wx1\",\"kind\":\"weixin\",\"workspace\":\"ws1\"},{\"id\":\"gp1\",\"kind\":\"group\",\"workspace\":\"ws1\"}]}"
+  b7s_check(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "config")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  b7s_check(station_store::init_schema(db, wait_ms=1).is_ok(), "schema")
+  b7s_check(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s0','tg1','s0','claude','p1','/w','t0',1,1,'ws1'),('s1','other','s1','claude','p1','/w','t1',1,1,'ws1'),('s2','other','s2','claude','p1','/w','t2',1,1,'ws1'),('s-gone','tg1','sg','claude','p1','/w','tg',1,1,'ws1'),('s-other-ws','tg1','sow','claude','p1','/w','tow',1,1,'ws-other')", []).is_ok(), "sessions")
+  b7s_check(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,archived_at,ws) VALUES('s-arch','tg1','sa','claude','p1','/w','ta',1,1,500,'ws1')", []).is_ok(), "archived session")
+  b7s_check(db.run("INSERT INTO bindings(connect,session_key) VALUES('tg1','s1'),('tg-dangling','s-dangling'),('tg-arch','s-arch')", []).is_ok(), "binding")
+  b7s_check(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'telegram','C1','1',1)", []).is_ok(), "thread")
+  b7s_check(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s2','tg1',1)", []).is_ok(), "thread_sessions")
+  b7s_check(db.run("INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('s-gone','st-dst','ws1',1,1,100)", []).is_ok(), "handed_over")
+  db.close()
+
+  let inbox = host_mesh::PlaneInbox::new()
+  inbox.input.close()
+  let refusal = whole_refusal(w, dir, inbox, "ws1")
+  b7s_check(refusal is Null, "non-routed connects must not block whole move: " + base_codec::json_stringify(refusal))
+  let plat_ref = platform_refusal(w, dir, "st-here", "ws1", "ws1", "st-dst")
+  b7s_check(plat_ref is Null, "platform_refusal must allow local non-routed Telegram chat in whole move: " + base_codec::json_stringify(plat_ref))
+
+  let keys = match connect_session_keys(dir, "ws1", "ws1", "tg1") { Ok(ks) => ks; Err(e) => panic(e) }
+  b7s_check(keys.length() == 3 && keys.contains("s0") && keys.contains("s1") && keys.contains("s2") && !keys.contains("s-gone") && !keys.contains("s-arch") && !keys.contains("s-other-ws") && !keys.contains("s-dangling"), "connect_session_keys includes only active movable ws1 sessions and excludes archived/cross-ws/dangling/handed_over: " + keys.join(","))
+  let keys_dangling = match connect_session_keys(dir, "ws1", "ws1", "tg-dangling") { Ok(ks) => ks; Err(e) => panic(e) }
+  b7s_check(keys_dangling.length() == 0, "connect_session_keys excludes dangling binding with no session row: " + keys_dangling.join(","))
+  let keys_arch = match connect_session_keys(dir, "ws1", "ws1", "tg-arch") { Ok(ks) => ks; Err(e) => panic(e) }
+  b7s_check(keys_arch.length() == 0, "connect_session_keys excludes binding to archived session: " + keys_arch.join(","))
+  // DB error must propagate instead of silently returning empty.
+  b7s_check(connect_session_keys(dir + "/missing-subdir", "ws1", "ws1", "tg1").is_err(), "connect_session_keys must propagate DB open error")
+  b7s_check(chats_here(dir + "/missing-subdir", "ws1", "ws1").is_err(), "chats_here must propagate DB open error")
+
+  // Whole-move non-routed connect step sends awaiting=[s0,s1,s2] (excluding s-gone) before chats move.
+  let h = MoveHandle::new_inert(dir)
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box = match box_res { Ok(b) => b; Err(e) => panic(e) }
+  let seen_awaiting : Array[String] = []
+  let done_nr : Array[base_codec::Json] = []
+  let mock_ask = fn(req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] {
+    let m = field(req, "method")
+    if m == "connect.take" && field(prop(req, "connect"), "id") == "tg1" {
+      match base_codec::json_get(req, "awaiting") {
+        Some(Arr(xs)) => { for x in xs { match x { Str(k) => seen_awaiting.push(k); _ => () } } }
+        _ => ()
+      }
+    }
+    Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+  }
+  let stopped_fps : Map[String, String] = Map::new()
+  for cid in ["cm1", "tg1", "wx1", "gp1"] {
+    stopped_fps.set(cid, host_upkeep::connect_fingerprint(w, dir, cid))
+  }
+  let (nr_err, nr_acct_done) = h.move_non_routed_connects(w, dir, inbox, box, "st-dst", "ws1", stopped_fps, done_nr, peer_accounts=Some(base_codec::json_obj([])), peer_ask=Some(mock_ask))
+  b7s_check(nr_err is Null && nr_acct_done, "move_non_routed_connects succeeds: " + base_codec::json_stringify(nr_err))
+  b7s_check(seen_awaiting.length() == 3 && seen_awaiting.contains("s0") && seen_awaiting.contains("s1") && seen_awaiting.contains("s2") && !seen_awaiting.contains("s-gone"), "move_non_routed_connects sent exact awaiting keys: " + seen_awaiting.join(","))
+}
+
+test "B7 F-06: whole move migrates bound local account before non-routed connect, console_only refuses once, and move_forward Err preserves extra_done/extra_refused" (w : World) {
+  station_sys::set_world(w)
+  let base = station_sys::tmpdir() + "/b7-whole-order-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+
+  // 1) Bound local account (`p-local`) must migrate BEFORE non-routed connect (`tg-bound`),
+  //    remapping `entry.bind.profile` to `p-dst`, and `move_rest` must not duplicate account/connect moves.
+  let dir1 = base + "-1"
+  b7s_check(station_sys::mkdir_p(dir1), "mkdir dir1")
+  let cfg1 = "{\"profiles\":[{\"id\":\"p-local\",\"name\":\"Local\"}],\"connects\":[{\"id\":\"tg-bound\",\"kind\":\"telegram\",\"workspace\":\"ws1\",\"bind\":{\"profile\":\"p-local\"}}]}"
+  b7s_check(station_sys::write_file_atomic(dir1 + "/config.json", cfg1.to_bytes()), "cfg1")
+  let db1 = match sql_db::Db::create(dir1 + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  b7s_check(station_store::init_schema(db1, wait_ms=1).is_ok(), "schema1")
+  db1.close()
+  let inbox1 = host_mesh::PlaneInbox::new()
+  inbox1.input.close()
+  let h1 = MoveHandle::new_inert(dir1)
+  let box1_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box1 = match box1_res { Ok(b) => b; Err(e) => panic(e) }
+  let order : Array[String] = []
+  let seen_bound_profiles : Array[String] = []
+  let mock_share = fn(m : host_upkeep::ShareMsg) -> Bool {
+    match m {
+      host_upkeep::ShareMsg::MoveHost(pid, to, ws, ch, _) => {
+        order.push("account:" + pid)
+        let _ = host_upkeep::mapped_set(w, dir1, ws, to, pid, "p-dst")
+        let _ = ch.send(Ok((pid, "p-dst")))
+        true
+      }
+      _ => true
+    }
+  }
+  let mock_ask1 = fn(req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] {
+    if field(req, "method") == "connect.take" {
+      order.push("connect:" + field(prop(req, "connect"), "id"))
+      seen_bound_profiles.push(field(prop(prop(req, "entry"), "bind"), "profile"))
+    }
+    Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+  }
+  let stopped1 : Map[String, String] = Map::new()
+  stopped1.set("tg-bound", host_upkeep::connect_fingerprint(w, dir1, "tg-bound"))
+  // Wave 4 P1-1: Seed a stale `acct_back_pending` marker for `own:p-local@` BEFORE real whole-move account migration.
+  let whole_item_id = "own:p-local@"
+  let stale_pkey = "acct_back_pending:ws1\u{0}st-dst\u{0}" + whole_item_id + "\u{0}"
+  h1.state.with_lock(fn(m) { m.set(stale_pkey, "1") })
+  let done1 : Array[base_codec::Json] = []
+  let refused1 : Array[base_codec::Json] = []
+  let handled1 : Array[String] = []
+  let (nr_err1, acct_done1) = h1.move_non_routed_connects(
+    w, dir1, inbox1, box1, "st-dst", "ws1", stopped1, done1,
+    peer_accounts=Some(base_codec::json_obj([])), refused=refused1,
+    peer_ask=Some(mock_ask1), share_send=Some(mock_share), handled_connects=handled1,
+  )
+  b7s_check(nr_err1 is Null && acct_done1, "bound non-routed connect whole move must succeed: " + base_codec::json_stringify(nr_err1))
+  b7s_check(order.length() == 2 && order[0] == "account:p-local" && order[1] == "connect:tg-bound", "account must move before non-routed connect: " + order.join(","))
+  b7s_check(seen_bound_profiles.length() == 1 && seen_bound_profiles[0] == "p-dst", "connect.take must carry remapped profile p-dst: " + seen_bound_profiles.join(","))
+  // Real whole-move forward account migration MUST have cleared the stale `acct_back_pending` marker!
+  let still_pending = h1.state.with_lock(fn(m) { m.get(stale_pkey) })
+  b7s_check(still_pending.is_none(), "whole-move move_whole_accounts must clear stale acct_back_pending marker")
+  let whole_back_calls = AtomicInt::new(0)
+  let _ = h1.back_account_with_cleanup(w, dir1, "", "", "ws1", "st-dst", whole_item_id, box1, fn() -> Result[Unit, String] {
+    let _ = whole_back_calls.fetch_add(1)
+    Ok(())
+  })
+  b7s_check(whole_back_calls.load() == 1, "rollback after whole-move forward migration must send remote move.back RPC, got calls=" + whole_back_calls.load().to_string())
+  let rest_err1 = h1.move_rest(
+    w, dir1, inbox1, box1, "st-dst", "ws1", stopped1, done1,
+    peer_accounts=Some(base_codec::json_obj([])), refused=refused1,
+    share_send=Some(mock_share), peer_ask=Some(mock_ask1),
+    skip_accounts=acct_done1, skip_connects=handled1,
+  )
+  b7s_check(rest_err1 is Null, "move_rest succeeds after non-routed connects: " + base_codec::json_stringify(rest_err1))
+  b7s_check(order.length() == 2, "move_rest must not re-move account or non-routed connect: " + order.join(","))
+
+  // 2) `console_only` target: bound account & bound non-routed connect each refused ONCE (no duplicate in move_rest).
+  let dir2 = base + "-2"
+  b7s_check(station_sys::mkdir_p(dir2), "mkdir dir2")
+  b7s_check(station_sys::write_file_atomic(dir2 + "/config.json", cfg1.to_bytes()), "cfg2")
+  let db2 = match sql_db::Db::create(dir2 + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  b7s_check(station_store::init_schema(db2, wait_ms=1).is_ok(), "schema2")
+  db2.close()
+  let h2 = MoveHandle::new_inert(dir2)
+  let box2_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box2 = match box2_res { Ok(b) => b; Err(e) => panic(e) }
+  let stopped2 : Map[String, String] = Map::new()
+  stopped2.set("tg-bound", host_upkeep::connect_fingerprint(w, dir2, "tg-bound"))
+  let done2 : Array[base_codec::Json] = []
+  let refused2 : Array[base_codec::Json] = []
+  let handled2 : Array[String] = []
+  let co_pa = Some(base_codec::json_obj([("consoleOnly", base_codec::json_bool(true))]))
+  let (nr_err2, acct_done2) = h2.move_non_routed_connects(
+    w, dir2, inbox1, box2, "st-dst", "ws1", stopped2, done2,
+    peer_accounts=co_pa, refused=refused2, handled_connects=handled2,
+  )
+  b7s_check(nr_err2 is Null && acct_done2, "console_only move_non_routed_connects refuses cleanly")
+  let rest_err2 = h2.move_rest(
+    w, dir2, inbox1, box2, "st-dst", "ws1", stopped2, done2,
+    peer_accounts=co_pa, refused=refused2,
+    skip_accounts=acct_done2, skip_connects=handled2,
+  )
+  b7s_check(rest_err2 is Null, "console_only move_rest succeeds")
+  let mut acct_refs = 0
+  let mut conn_refs = 0
+  for r in refused2 {
+    let m = field(prop(r, "item"), "module")
+    if m == "accounts" { acct_refs = acct_refs + 1 }
+    if m == "connects" { conn_refs = conn_refs + 1 }
+  }
+  b7s_check(acct_refs == 1 && conn_refs == 1, "console_only must record exactly 1 account refusal and 1 connect refusal, got acct=" + acct_refs.to_string() + " conn=" + conn_refs.to_string())
+
+  // 3) `run_scheduled_go` when `sched.move_forward` returns `Err` must preserve `extra_done` and `extra_refused`.
+  let dir3 = base + "-3"
+  b7s_check(station_sys::mkdir_p(dir3), "mkdir dir3")
+  let cfg3 = "{\"profiles\":[{\"id\":\"p-local\",\"name\":\"Local\"}],\"connects\":[{\"id\":\"tg-free\",\"kind\":\"telegram\",\"workspace\":\"ws1\"},{\"id\":\"tg-bound\",\"kind\":\"telegram\",\"workspace\":\"ws1\",\"bind\":{\"profile\":\"p-local\"}}]}"
+  b7s_check(station_sys::write_file_atomic(dir3 + "/config.json", cfg3.to_bytes()), "cfg3")
+  let db3 = match sql_db::Db::create(dir3 + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  b7s_check(station_store::init_schema(db3, wait_ms=1).is_ok(), "schema3")
+  b7s_check(db3.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','web','s1','claude','p-local','/w','t1',1,1,'ws1')", []).is_ok(), "seed chat s1")
+  db3.close()
+  let h3 = MoveHandle::new_inert(dir3)
+  let lang3 = host_upkeep::config_lang(w, dir3)
+  let plane3 = host_mesh::PlaneInbox::new()
+  let box3_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
+  let box3 = match box3_res { Ok(b) => b; Err(e) => panic(e) }
+  let stop3 : Channel[String] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while true {
+        match box3.recv_timeout(5000L) {
+          Ok(Some(Request::ConnectsPause(_, ch))) => { let _ = ch.send(true) }
+          Ok(Some(_)) => ()
+          _ => break
+        }
+      }
+    })
+    spawn(s, fn() -> Unit {
+      while true {
+        match plane3.input.recv() {
+          Some(host_mesh::PlaneMessage::Rosters(reply)) => {
+            reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("station", base_codec::json_str("st-here")), ("home", base_codec::json_str("ws1"))]), None)))
+          }
+          Some(host_mesh::PlaneMessage::Roster(_, reply)) => {
+            reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("stations", base_codec::json_arr([]))]), None)))
+          }
+          Some(host_mesh::PlaneMessage::Ask(_, _, req_str, _, _, reply)) => {
+            // Once `tg-free` reaches `connect.take`, rename `sessions.runtime` so `chats_here` (which only
+            // selects `key`) still finds `s1`, while `sched.move_forward` -> `build_chat_move_items` (which
+            // selects `s.runtime, s.profile`) deterministically returns `Err`.
+            if req_str.contains("\"connect.take\"") {
+              match sql_db::Db::attach(dir3 + "/stillfail.db", wait_ms=5000) {
+                Ok(d) => { let _ = d.run("ALTER TABLE sessions RENAME COLUMN runtime TO runtime_gone", []); d.close() }
+                Err(_) => ()
+              }
+            }
+            reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))
+          }
+          Some(_) => ()
+          None => break
+        }
+      }
+    })
+    h3.run_scheduled_go(
+      w, dir3, lang3, plane3, box3, "st-dst", "Dst", "ws1", "", "", "alice",
+      false, false, Some(stop3), peer_accounts=co_pa,
+    )
+    plane3.input.close()
+    box3.stop()
+  })
+  let last3 = h3.get("last:ws1")
+  let done3 = match prop(last3, "done") { Arr(xs) => xs; _ => [] }
+  let ref3 = match prop(last3, "refused") { Arr(xs) => xs; _ => [] }
+  let failed3 = prop(last3, "failed")
+  b7s_check(!(failed3 is Null), "sched.move_forward Err must record failed: " + base_codec::json_stringify(last3))
+  b7s_check(done3.length() == 1 && match done3[0] { Str(s) => s.contains("connects tg-free"); _ => false }, "sched.move_forward Err must preserve extra_done: " + base_codec::json_stringify(last3))
+  b7s_check(ref3.length() >= 2, "sched.move_forward Err must preserve extra_refused (account + bound connect): " + base_codec::json_stringify(last3))
+
+  // 4) P2-3: missing account mover (`self.share == None` and `share_send == None`) must fail explicitly when plan is non-empty.
+  let h_no_share = MoveHandle::new_inert(dir2)
+  let box_ns_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box_ns = match box_ns_res { Ok(b) => b; Err(e) => panic(e) }
+  let (ns_err, _) = h_no_share.move_non_routed_connects(
+    w, dir2, inbox1, box_ns, "st-dst", "ws1", stopped2, [],
+    peer_accounts=Some(base_codec::json_obj([])),
+  )
+  b7s_check(!(ns_err is Null) && field(ns_err, "error").contains("account mover is not available"), "missing share mover must fail explicitly when local accounts are planned: " + base_codec::json_stringify(ns_err))
+
+  // 5) P1-2: `run_scheduled_go` with broken DB aborts in `chats_here` BEFORE moving any connect.
+  let dir4 = base + "-4"
+  b7s_check(station_sys::mkdir_p(dir4), "mkdir dir4")
+  b7s_check(station_sys::write_file_atomic(dir4 + "/config.json", "{\"connects\":[{\"id\":\"tg-early\",\"kind\":\"telegram\",\"workspace\":\"ws1\"}]}".to_bytes()), "cfg4")
+  let db4 = match sql_db::Db::create(dir4 + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  // Intentionally omit `init_schema` so `live_sessions_page_of_ws` fails with `no such table: sessions`.
+  db4.close()
+  let h4 = MoveHandle::new_inert(dir4)
+  let lang4 = host_upkeep::config_lang(w, dir4)
+  let plane4 = host_mesh::PlaneInbox::new()
+  let box4_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box4 = match box4_res { Ok(b) => b; Err(e) => panic(e) }
+  let stop4 : Channel[String] = Channel::new(1)
+  let saw_connect_take4 = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while true {
+        match box4.recv_timeout(5000L) {
+          Ok(Some(Request::ConnectsPause(_, ch))) => { let _ = ch.send(true) }
+          Ok(Some(_)) => ()
+          _ => break
+        }
+      }
+    })
+    spawn(s, fn() -> Unit {
+      while true {
+        match plane4.input.recv() {
+          Some(host_mesh::PlaneMessage::Rosters(reply)) => {
+            reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("station", base_codec::json_str("st-here")), ("home", base_codec::json_str("ws1"))]), None)))
+          }
+          Some(host_mesh::PlaneMessage::Ask(_, _, req_str, _, _, reply)) => {
+            if req_str.contains("\"connect.take\"") { saw_connect_take4.store(1) }
+            reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))
+          }
+          Some(_) => ()
+          None => break
+        }
+      }
+    })
+    h4.run_scheduled_go(w, dir4, lang4, plane4, box4, "st-dst", "Dst", "ws1", "", "", "alice", false, false, Some(stop4))
+    plane4.input.close()
+    box4.stop()
+  })
+  b7s_check(saw_connect_take4.load() == 0, "run_scheduled_go must abort on chats_here DB error BEFORE moving any connect")
+  b7s_check(!(prop(h4.get("last:ws1"), "failed") is Null), "run_scheduled_go records failed on chats_here error")
+}
+
+test "B7 F-06: e2e Telegram connect moves before chat, pack_chat_connects_described allows it and retry, handover.show releases awaiting" (w : World) {
+  station_sys::set_world(w)
+  let base = station_sys::tmpdir() + "/b7-e2e-tg-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  let src_dir = base + "-src"
+  let dst_dir = base + "-dst"
+  b7s_check(station_sys::mkdir_p(src_dir) && station_sys::mkdir_p(dst_dir), "mkdir src/dst")
+  let src_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let dst_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  b7s_check(station_sys::write_file_atomic(src_dir + "/config.json", "{\"connects\":[{\"id\":\"tg-e2e\",\"kind\":\"telegram\",\"workspace\":\"ws1\"}]}".to_bytes()), "src cfg")
+  b7s_check(station_sys::write_file_atomic(dst_dir + "/config.json", "{\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"share\":{\"id\":\"S-P1\"}}],\"connects\":[]}".to_bytes()), "dst cfg")
+  let src_db = match sql_db::Db::create(src_dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let dst_db = match sql_db::Db::create(dst_dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  b7s_check(station_store::init_schema(src_db, wait_ms=1).is_ok() && station_store::init_schema(dst_db, wait_ms=1).is_ok(), "init schemas")
+  b7s_check(src_db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s-tg','tg-e2e','s-tg','claude','p1','/w','t1',1,1,'ws1')", []).is_ok(), "seed src session")
+  b7s_check(src_db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'telegram','TG1','10',1)", []).is_ok(), "seed src thread")
+  b7s_check(src_db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-tg','tg-e2e',1)", []).is_ok(), "seed src thread_sessions")
+  b7s_check(src_db.run("INSERT INTO bindings(connect,session_key) VALUES('tg-e2e','s-tg')", []).is_ok(), "seed src binding")
+  src_db.close()
+  dst_db.close()
+
+  // 1) Move Telegram connect from src -> dst using real `move_non_routed_connects` + real `host_upkeep::connect_take`.
+  let h_src = MoveHandle::new_inert(src_dir)
+  let box_src_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box_src = match box_src_res { Ok(b) => b; Err(e) => panic(e) }
+  let plane_src = host_mesh::PlaneInbox::new()
+  let moved_c : Array[String] = []
+  let stopped_src : Map[String, String] = Map::new()
+  stopped_src.set("tg-e2e", host_upkeep::connect_fingerprint(w, src_dir, "tg-e2e"))
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while true {
+        match plane_src.input.recv() {
+          Some(host_mesh::PlaneMessage::Rosters(reply)) => {
+            reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("station", base_codec::json_str(src_id)), ("home", base_codec::json_str("ws1"))]), None)))
+          }
+          Some(host_mesh::PlaneMessage::Roster(_, reply)) => {
+            reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("stations", base_codec::json_arr([]))]), None)))
+          }
+          Some(_) => ()
+          None => break
+        }
+      }
+    })
+    let peer_take = fn(req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] {
+      if field(req, "method") == "connect.take" {
+        match host_upkeep::connect_take(w, dst_dir, dst_id, "ws1", src_id, "ws1", req) {
+          Ok(ans) => Ok(ans)
+          Err(e) => Err(host_upkeep::PeerFail::Refused(e))
+        }
+      } else {
+        Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+      }
+    }
+    let (nr_err, _) = h_src.move_non_routed_connects(
+      w, src_dir, plane_src, box_src, dst_id, "ws1", stopped_src, [],
+      peer_accounts=Some(base_codec::json_obj([])), peer_ask=Some(peer_take), moved_connects=moved_c,
+    )
+    b7s_check(nr_err is Null, "e2e move_non_routed_connects failed: " + base_codec::json_stringify(nr_err))
+    plane_src.input.close()
+  })
+  b7s_check(moved_c.contains("tg-e2e"), "tg-e2e recorded in moved_connects")
+
+  // 2) Queue an incoming Telegram message on destination while `s-tg` is awaiting.
+  let dst_local = "tg-e2e@" + src_id
+  let queued = host_upkeep::awaiting_keep_event(dst_dir, dst_local, base_codec::json_obj([("text", base_codec::json_str("hello while moving"))]))
+  b7s_check(queued == Ok(true), "destination must buffer Telegram message while s-tg is awaiting")
+
+  // 3) `pack_chat_connects_described` must NOT refuse `s-tg` with connectFirst (both with `moved_connects` AND on retry with `[]`).
+  let lang_src = host_upkeep::config_lang(w, src_dir)
+  match pack_chat_connects_described(src_dir, src_id, "ws1", "ws1", lang_src, "s-tg", [("tg-e2e", "telegram")], to=dst_id, moved_connects=moved_c) {
+    Ok(desc) => b7s_check(desc.length() == 0, "moved non-routed connect needs no remote described entry")
+    Err(e) => panic("pack_chat_connects_described must allow moved Telegram connect, got: " + e)
+  }
+  match pack_chat_connects_described(src_dir, src_id, "ws1", "ws1", lang_src, "s-tg", [("tg-e2e", "telegram")], to=dst_id, moved_connects=[]) {
+    Ok(desc) => b7s_check(desc.length() == 0, "retry path must also allow moved Telegram connect via directory")
+    Err(e) => panic("retry pack_chat_connects_described must allow moved Telegram connect, got: " + e)
+  }
+
+  // 4) Run real `HandIns::answer_from` (`handover.begin` -> `handover.rows` -> `handover.show`) on destination and verify `shown` + `awaiting_arrived` releases the queued Telegram message.
+  let released_holder : Mutex[Array[(String, Array[String])]] = Mutex::new([])
+  let ins = host_upkeep::HandIns::{
+    data: dst_dir,
+    here: dst_id,
+    home: "ws1",
+    lang: host_upkeep::config_lang(w, dst_dir),
+    shown: fn(keys) {
+      let rel = host_upkeep::awaiting_arrived(dst_dir, keys)
+      released_holder.with_lock(fn(acc) {
+        for r in rel { acc.push(r) }
+      })
+    },
+    hold: fn(_k) { true },
+    release: fn(_k) { () },
+    machines: fn() { Map::new() },
+    update_holds: Mutex::new(Map::new()),
+    in_index: Mutex::new(host_upkeep::HandInIndex::new()),
+    stop: host_runtime::CancelToken::new(),
+  }
+  let hid = "h-e2e-tg"
+  let begin_req = base_codec::json_obj([
+    ("method", base_codec::json_str("handover.begin")),
+    ("id", base_codec::json_str(hid)),
+    ("workspace", base_codec::json_str("ws1")),
+    ("origin", base_codec::json_str(src_id)),
+    ("fromData", base_codec::json_str(src_dir)),
+    ("keys", base_codec::json_arr([base_codec::json_str("s-tg")])),
+    ("accounts", base_codec::json_obj([("p1", base_codec::json_obj([("share", base_codec::json_str("S-P1")), ("name", base_codec::json_str("P1"))]))])),
+    ("connects", base_codec::json_obj([("tg-e2e", base_codec::json_str(dst_local))])),
+    ("bindings", base_codec::json_obj([("tg-e2e", base_codec::json_str("s-tg"))])),
+    ("threads", base_codec::json_arr([])),
+    ("runtimeSessions", base_codec::json_arr([])),
+  ])
+  match ins.answer_from(w, src_id, "ws1", base_codec::json_stringify(begin_req), None) {
+    Ok(_) => ()
+    Err(e) => panic("handover.begin failed: " + e)
+  }
+  let rows_req = base_codec::json_obj([
+    ("method", base_codec::json_str("handover.rows")),
+    ("id", base_codec::json_str(hid)),
+    ("workspace", base_codec::json_str("ws1")),
+    ("origin", base_codec::json_str(src_id)),
+    ("page", base_codec::json_str("p1")),
+    ("tables", base_codec::json_arr([
+      base_codec::json_obj([
+        ("table", base_codec::json_str("sessions")),
+        ("rows", base_codec::json_arr([
+          base_codec::json_obj([
+            ("key", base_codec::json_str("s-tg")), ("connect", base_codec::json_str("tg-e2e")),
+            ("scope", base_codec::json_str("s-tg")), ("runtime", base_codec::json_str("claude")),
+            ("profile", base_codec::json_str("p1")), ("workspace", base_codec::json_str("/w")),
+            ("token", base_codec::json_str("t1")), ("created_at", base_codec::json_int(1)),
+            ("last_active_at", base_codec::json_int(1)), ("ws", base_codec::json_str("ws1")),
+          ]),
+        ])),
+      ]),
+    ])),
+  ])
+  match ins.answer_from(w, src_id, "ws1", base_codec::json_stringify(rows_req), None) {
+    Ok(_) => ()
+    Err(e) => panic("handover.rows failed: " + e)
+  }
+  let show_req = base_codec::json_obj([
+    ("method", base_codec::json_str("handover.show")),
+    ("id", base_codec::json_str(hid)),
+    ("workspace", base_codec::json_str("ws1")),
+    ("origin", base_codec::json_str(src_id)),
+    ("counts", base_codec::json_obj([
+      ("sessions", base_codec::json_int(1)),
+      ("entries", base_codec::json_obj([])),
+      ("letters", base_codec::json_obj([])),
+      ("rows", base_codec::json_obj([])),
+    ])),
+  ])
+  match ins.answer_from(w, src_id, "ws1", base_codec::json_stringify(show_req), None) {
+    Ok(_) => ()
+    Err(e) => panic("handover.show failed: " + e)
+  }
+  let released_ok = released_holder.with_lock(fn(acc) {
+    acc.length() == 1 && acc[0].0 == dst_local && acc[0].1.length() == 1 && acc[0].1[0].contains("hello while moving")
+  })
+  b7s_check(released_ok, "handover.show + awaiting_arrived must release queued Telegram message")
+
+  // 5) Wave 3 P1-1: After Telegram `connect.take` deleted `tg-e2e` from `src_dir/config.json`,
+  //    re-entering `platform_refusal` and `run_scheduled_go` (`all:true`) to the same target `dst_id`
+  //    must NOT return `PLATFORM_STAYS`.
+  let src_cfg_after = match station_sys::read_file_strict(src_dir + "/config.json") { Ok(b) => b.to_string(); Err(_) => panic("read src cfg") }
+  b7s_check(!src_cfg_after.contains("\"tg-e2e\""), "tg-e2e must be deleted from src config.json after connect.take")
+  let retry_ref = platform_refusal(w, src_dir, src_id, "ws1", "ws1", dst_id)
+  b7s_check(retry_ref is Null, "retry platform_refusal after Telegram connect.take must not return PLATFORM_STAYS: " + base_codec::json_stringify(retry_ref))
+  let h_retry = MoveHandle::new_inert(src_dir)
+  let box_retry_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box_retry = match box_retry_res { Ok(b) => b; Err(e) => panic(e) }
+  let plane_retry = host_mesh::PlaneInbox::new()
+  let stop_retry : Channel[String] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while true {
+        match box_retry.recv_timeout(5000L) {
+          Ok(Some(Request::ConnectsPause(_, ch))) => { let _ = ch.send(true) }
+          Ok(Some(_)) => ()
+          _ => break
+        }
+      }
+    })
+    spawn(s, fn() -> Unit {
+      while true {
+        match plane_retry.input.recv() {
+          Some(host_mesh::PlaneMessage::Rosters(reply)) => {
+            reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("station", base_codec::json_str(src_id)), ("home", base_codec::json_str("ws1"))]), None)))
+          }
+          Some(host_mesh::PlaneMessage::Ask(_, _, _, _, _, reply)) => {
+            reply.tell(Err("simulated transport stop after preflight"))
+          }
+          Some(_) => ()
+          None => break
+        }
+      }
+    })
+    h_retry.run_scheduled_go(w, src_dir, lang_src, plane_retry, box_retry, dst_id, "Dst", "ws1", "", "", "alice", false, false, Some(stop_retry))
+    plane_retry.input.close()
+    box_retry.stop()
+  })
+  let last_retry = h_retry.get("last:ws1")
+  let failed_str = base_codec::json_stringify(prop(last_retry, "failed"))
+  b7s_check(!failed_str.contains("stays with its connect"), "retry run_scheduled_go (all:true) must not refuse with PLATFORM_STAYS, got: " + failed_str)
+
+  // 6) Wave 4 P2-2: When BOTH `remote-connects.json` (written when yielding a connect) AND `connect-directory.json`
+  //    record `tg-e2e` as held by `dst_id` in `ws1`, preflight (`platform_refusal`) and packing (`pack_chat_connects_described`)
+  //    must agree: allow when `to == dst_id`, and refuse when `to == other_id`.
+  let remote_cfg = base_codec::json_obj([
+    ("tg-e2e", base_codec::json_obj([
+      ("station", base_codec::json_str(dst_id)),
+      ("described", base_codec::json_obj([
+        ("kind", base_codec::json_str("telegram")),
+        ("workspace", base_codec::json_str("ws1")),
+        ("name", base_codec::json_str("TG E2E")),
+        ("mode", base_codec::json_str("multi-session")),
+      ])),
+    ])),
+  ])
+  b7s_check(station_sys::write_file_atomic(src_dir + "/remote-connects.json", base_codec::json_stringify(remote_cfg).to_bytes()), "write remote-connects.json")
+  let other_id = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  b7s_check(platform_refusal(w, src_dir, src_id, "ws1", "ws1", dst_id) is Null, "preflight allows same-target remote-connects + directory")
+  b7s_check(pack_chat_connects_described(src_dir, src_id, "ws1", "ws1", lang_src, "s-tg", [("tg-e2e", "telegram")], to=dst_id).is_ok(), "pack allows same-target remote-connects + directory")
+  b7s_check(!(platform_refusal(w, src_dir, src_id, "ws1", "ws1", other_id) is Null), "preflight refuses different target when held by dst_id")
+  b7s_check(pack_chat_connects_described(src_dir, src_id, "ws1", "ws1", lang_src, "s-tg", [("tg-e2e", "telegram")], to=other_id).is_err(), "pack refuses different target when held by dst_id")
+
+  // Wave 6: Mismatched `remote-connects.json` (station != directory holder, or cross-workspace)
+  // must be refused consistently by BOTH preflight and packing even when directory holder == dst_id.
+  let remote_mismatch_station = base_codec::json_obj([
+    ("tg-e2e", base_codec::json_obj([
+      ("station", base_codec::json_str(other_id)),
+      ("described", base_codec::json_obj([
+        ("kind", base_codec::json_str("telegram")),
+        ("workspace", base_codec::json_str("ws1")),
+        ("name", base_codec::json_str("TG E2E")),
+        ("mode", base_codec::json_str("multi-session")),
+      ])),
+    ])),
+  ])
+  b7s_check(station_sys::write_file_atomic(src_dir + "/remote-connects.json", base_codec::json_stringify(remote_mismatch_station).to_bytes()), "write mismatched-station remote-connects.json")
+  b7s_check(!(platform_refusal(w, src_dir, src_id, "ws1", "ws1", dst_id) is Null), "preflight refuses when remote-connects station disagrees with directory holder")
+  b7s_check(pack_chat_connects_described(src_dir, src_id, "ws1", "ws1", lang_src, "s-tg", [("tg-e2e", "telegram")], to=dst_id).is_err(), "pack refuses when remote-connects station disagrees with directory holder")
+
+  let remote_mismatch_ws = base_codec::json_obj([
+    ("tg-e2e", base_codec::json_obj([
+      ("station", base_codec::json_str(dst_id)),
+      ("described", base_codec::json_obj([
+        ("kind", base_codec::json_str("telegram")),
+        ("workspace", base_codec::json_str("ws-other")),
+        ("name", base_codec::json_str("TG E2E")),
+        ("mode", base_codec::json_str("multi-session")),
+      ])),
+    ])),
+  ])
+  b7s_check(station_sys::write_file_atomic(src_dir + "/remote-connects.json", base_codec::json_stringify(remote_mismatch_ws).to_bytes()), "write mismatched-ws remote-connects.json")
+  b7s_check(!(platform_refusal(w, src_dir, src_id, "ws1", "ws1", dst_id) is Null), "preflight refuses when remote-connects workspace disagrees")
+  b7s_check(pack_chat_connects_described(src_dir, src_id, "ws1", "ws1", lang_src, "s-tg", [("tg-e2e", "telegram")], to=dst_id).is_err(), "pack refuses when remote-connects workspace disagrees")
+}
+
+test "B7 F-06: scheduled connects plan refuses bound non-routed connect on console_only target or probe error" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/b7-connects-plan-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  b7s_check(station_sys::mkdir_p(dir), "mkdir")
+  let cfg = "{\"connects\":[{\"id\":\"tg-bound\",\"kind\":\"telegram\",\"bind\":{\"profile\":\"p1\"}}]}"
+  b7s_check(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "config")
+  let h = MoveHandle::new_inert(dir)
+  let lang = host_upkeep::config_lang(w, dir)
+  let plane = host_mesh::PlaneInbox::new()
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box = match box_res { Ok(b) => b; Err(e) => panic(e) }
+  let moved_state : Map[String, Bool] = Map::new()
+
+  // 1) console_only target: bound non-routed connect must have cannot != None and again == false.
+  let co_peer = Some(base_codec::json_obj([("consoleOnly", base_codec::json_bool(true))]))
+  let mods_co = h.build_scheduled_move_modules(
+    w, dir, lang, plane, box, "st-dst", "Dst", "ws1", "st-here", "ws1",
+    false, "connects", "tg-bound", false, false, false, "", false,
+    co_peer, "", [], moved_state, [], [], [], [],
+  )
+  let items_co = match (mods_co[2].plan)("ws1", "st-dst") { Ok(xs) => xs; Err(e) => panic(e) }
+  b7s_check(items_co.length() == 1 && items_co[0].cannot.is_some() && !items_co[0].again, "bound non-routed connect refused on console_only target")
+
+  // 2) peer probe error: bound non-routed connect must have cannot != None and again == true.
+  let mods_err = h.build_scheduled_move_modules(
+    w, dir, lang, plane, box, "st-dst", "Dst", "ws1", "st-here", "ws1",
+    false, "connects", "tg-bound", false, false, false, "", false,
+    None, "peer unreachable", [], moved_state, [], [], [], [],
+  )
+  let items_err = match (mods_err[2].plan)("ws1", "st-dst") { Ok(xs) => xs; Err(e) => panic(e) }
+  b7s_check(items_err.length() == 1 && items_err[0].cannot.is_some() && items_err[0].again, "bound non-routed connect refused with again=true on probe error")
+}
+
+test "B7 F-36: PUT /sessions/:key/xshare is refused with 409 station.refused.chat.moving while moving" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, key, _tid) = tc_chat([])
+  let h = MoveHandle::new_inert(dir)
+  let owner = TurnOwner::{ ..wt_test_owner(dir), moves: Some(h) }
+  let inbox = host_mesh::PlaneInbox::new()
+  let path = "/sessions/" + key + "/xshare"
+
+  // 0) Admitted PUT xshare holds the member write admission lock across async execution until answered:
+  let admitted = match admit_member_write(w, db, owner, move_ask(inbox, 10L, path, method="PUT", body="{\"enabled\":true}")) {
+    Some(a) => a
+    None => panic("expected PUT xshare to be admitted when not moving")
+  }
+  b7s_check(owner.rooms.writing(key), "admitted PUT xshare holds member write admission lock")
+  let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let hold_ch : Channel[HoldOutcome] = Channel::new(1)
+  handle_hold_all_or_wait(db, jobs, owner, [key], hold_ch)
+  let wait_ch = match hold_ch.recv() { Some(WaitWrite(_, _, c)) => c; _ => panic("mover must wait for in-flight xshare write") }
+  admitted.answer(200, "application/json", "{\"ok\":true}")
+  b7s_check(!owner.rooms.writing(key), "xshare answer releases member write admission lock")
+  b7s_check(wait_ch.recv() == Some(true), "mover woken after xshare settles")
+  let _ = move_answer(inbox, 10L, 200)
+
+  // 1) Zero-file handoff probe (`handoff_in_flight`) must NOT trigger 409 on PUT xshare:
+  owner.failover.handoff_in_flight.set(key, 1L)
+  let st = ds_open_station("station-A", dir, [1000L], 0L, 0L)
+  let pool = WaitPool::new(1, 16)
+  scope(w, fn(s : Scope) -> Unit {
+    let ask_probe = move_ask(inbox, 110L, path, method="PUT", body="{\"enabled\":true}")
+    match member_request(w, s, st.engine, db, st.remoting.jobs, owner, pool, st.remoting, None, None, Some(h), ask_probe) {
+      Some(resp) => b7s_check(resp.status != 409, "handoff_in_flight alone must not 409 PUT xshare, got 409: " + resp.body)
+      None => ()
+    }
+  })
+  let _ = owner.failover.handoff_in_flight.remove(key)
+
+  // 2) Guard in `admit_member_write` while moving:
+  h.shown.begin("one", "ws1", "B", "Office", [key])
+  b7s_check(admit_member_write(w, db, owner, move_ask(inbox, 11L, path, method="PUT", body="{\"enabled\":true}")).is_none(), "admit_member_write blocks PUT xshare while moving")
+  moving_answer(inbox, 11L)
+
+  // 3) Independent defense-in-depth guard in `member_request` when `handed_over` row exists and chat is NOT moving:
+  let h_idle = MoveHandle::new_inert(dir)
+  let owner_idle = TurnOwner::{ ..wt_test_owner(dir), moves: Some(h_idle) }
+  b7s_check(!station_moving_here(owner_idle, key), "chat must not be in moving state for independent handed_over test")
+  b7s_check(db.run("INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES(?1,'st-b','ws1',1,2,2000)", [base_codec::json_str(key)]).is_ok(), "insert handed_over")
+  let ask2 = move_ask(inbox, 12L, path, method="PUT", body="{\"enabled\":true}")
+  scope(w, fn(s : Scope) -> Unit {
+    match member_request(w, s, st.engine, db, st.remoting.jobs, owner_idle, pool, st.remoting, None, None, Some(h_idle), ask2) {
+      Some(resp) => {
+        b7s_check(resp.status == 409, "member_request returns 409 for handed_over xshare, got " + resp.status.to_string())
+        let j = b7s_j(resp.body)
+        b7s_check(field(prop(j, "errorCode"), "key") == "station.refused.chat.moving", "errorCode key: " + resp.body)
+      }
+      None => panic("expected direct 409 reply from member_request for handed_over xshare")
+    }
+  })
+  // 4) DB error on `handed_over` lookup in `member_request` must return HTTP 503 (not silently allow):
+  let dir_err = station_sys::tmpdir() + "/b7-xshare-dberr-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  b7s_check(station_sys::mkdir_p(dir_err), "mkdir dir_err")
+  let db_err = match sql_db::Db::create(dir_err + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let ask3 = move_ask(inbox, 13L, path, method="PUT", body="{\"enabled\":true}")
+  scope(w, fn(s : Scope) -> Unit {
+    match member_request(w, s, st.engine, db_err, st.remoting.jobs, owner_idle, pool, st.remoting, None, None, Some(h_idle), ask3) {
+      Some(resp) => b7s_check(resp.status == 503, "member_request must return 503 on handed_over DB error, got " + resp.status.to_string() + ": " + resp.body)
+      None => panic("expected direct 503 reply from member_request on DB error")
+    }
+  })
+  db_err.close()
+  st.db.close()
+  db.close()
+}
+
+test "B7 F-36: all 7 scheduled move modules execute real back_item rollback instead of fake Ok(())" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/b7-sched-back-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  b7s_check(station_sys::mkdir_p(dir), "mkdir")
+  b7s_check(station_sys::write_file_atomic(dir + "/config.json", "{\"profiles\":[],\"connects\":[]}".to_bytes()), "config")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  b7s_check(station_store::init_schema(db, wait_ms=1).is_ok(), "schema")
+  db.close()
+
+  let h = MoveHandle::new_inert(dir)
+  let lang = host_upkeep::config_lang(w, dir)
+  // A closed PlaneInbox returns an immediate "station mesh stopped" peer error instead of waiting
+  // 75s per timeout, proving back_item actually invokes rollback rather than returning fake Ok(()).
+  let plane = host_mesh::PlaneInbox::new()
+  plane.input.close()
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box = match box_res { Ok(b) => b; Err(e) => panic(e) }
+  let moved_state : Map[String, Bool] = Map::new()
+  let lent : Array[String] = []
+  let extra_done : Array[base_codec::Json] = []
+  let extra_stopped : Array[base_codec::Json] = []
+  let extra_failures : Array[base_codec::Json] = []
+  let mods = h.build_scheduled_move_modules(
+    w, dir, lang, plane, box, "st-dst", "Dst", "ws1", "st-here", "ws1",
+    false, "chats", "item-1", false, false, false, "", false,
+    None, "", [], moved_state, lent, extra_done, extra_stopped, extra_failures,
+  )
+  b7s_check(mods.length() == 7, "expected 7 scheduled move modules, got " + mods.length().to_string())
+  let expected = ["accounts", "chats", "connects", "repos", "jobs", "settings", "vault"]
+  for i in 0..<expected.length() {
+    let m = mods[i]
+    b7s_check(m.id == expected[i], "module order " + m.id)
+    let item_id = if m.id == "vault" { "vault:alice@ws1" } else { "id-" + m.id }
+    let it = station_replica::MoveItem::{
+      module_id: m.id, id: item_id, label: m.id,
+      needs: [], cannot: None, again: false, size: None, leaves: None,
+    }
+    moved_state.set(m.id + " " + it.id, true)
+    let res = (m.back_item)(it, "st-dst", None)
+    match res {
+      Err(e) => {
+        if m.id == "vault" {
+          b7s_check(!e.contains("invalid vault item"), "vault back_item must pass parsing and hit remote peer rollback, got: " + e)
+        }
+      }
+      Ok(_) => panic("module " + m.id + " back_item must not return fake Ok(()) when peer is offline")
+    }
+    b7s_check(moved_state.get(m.id + " " + it.id) == Some(true), "failed back_item must not clear moved_state for " + m.id)
+  }
+}
+
+test "B7 F-36: back_peer_step sends move.back wire payload matching peer_back and clears moved_state on Ok" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/b7-sched-back-ok-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  b7s_check(station_sys::mkdir_p(dir), "mkdir")
+  b7s_check(station_sys::write_file_atomic(dir + "/config.json", "{\"profiles\":[],\"connects\":[]}".to_bytes()), "config")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  b7s_check(station_store::init_schema(db, wait_ms=1).is_ok(), "schema")
+  db.close()
+
+  let h = MoveHandle::new_inert(dir)
+  let lang = host_upkeep::config_lang(w, dir)
+  let plane = host_mesh::PlaneInbox::new()
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box = match box_res { Ok(b) => b; Err(e) => panic(e) }
+  let moved_state : Map[String, Bool] = Map::new()
+  let mods = h.build_scheduled_move_modules(
+    w, dir, lang, plane, box, "st-dst", "Dst", "ws1", "st-here", "ws1",
+    false, "connects", "tg-1", false, false, false, "", false,
+    None, "", [], moved_state, [], [], [], [],
+  )
+  let seen_payloads : Channel[String] = Channel::new(3)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let mut asks = 0
+      while asks < 3 {
+        match plane.input.recv() {
+          Some(host_mesh::PlaneMessage::Rosters(reply)) => {
+            reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("station", base_codec::json_str("st-here")), ("home", base_codec::json_str("ws1"))]), None)))
+          }
+          Some(host_mesh::PlaneMessage::Ask(_ws, _peer, req_str, _, _, reply)) => {
+            asks = asks + 1
+            let _ = seen_payloads.send(req_str)
+            reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))
+          }
+          Some(_) => ()
+          None => break
+        }
+      }
+    })
+    // 1) connects back_item
+    let c_it = station_replica::MoveItem::{ module_id: "connects", id: "tg-1", label: "tg-1", needs: [], cannot: None, again: false, size: None, leaves: None }
+    moved_state.set("connects tg-1", true)
+    match (mods[2].back_item)(c_it, "st-dst", None) {
+      Ok(_) => ()
+      Err(e) => panic("connects back_item failed: " + e)
+    }
+    b7s_check(moved_state.get("connects tg-1").is_none(), "connects back_item cleared moved_state on Ok")
+
+    // 2) accounts back_item with own:<id>@<here> -> includes restoreId
+    let a_it = station_replica::MoveItem::{ module_id: "accounts", id: "own:p1@st-here", label: "p1", needs: [], cannot: None, again: false, size: None, leaves: None }
+    moved_state.set("accounts own:p1@st-here", true)
+    match (mods[0].back_item)(a_it, "st-dst", None) {
+      Ok(_) => ()
+      Err(e) => panic("accounts back_item failed: " + e)
+    }
+    b7s_check(moved_state.get("accounts own:p1@st-here").is_none(), "accounts back_item cleared moved_state on Ok")
+
+    // 3) vault back_item with valid vault:<owner>@ws1 -> sends remote move.vault.back and clears moved_state
+    let v_it = station_replica::MoveItem::{ module_id: "vault", id: "vault:alice@ws1", label: "alice", needs: [], cannot: None, again: false, size: None, leaves: None }
+    moved_state.set("vault vault:alice@ws1", true)
+    match (mods[6].back_item)(v_it, "st-dst", None) {
+      Ok(_) => ()
+      Err(e) => panic("vault back_item failed: " + e)
+    }
+    b7s_check(moved_state.get("vault vault:alice@ws1").is_none(), "vault back_item cleared moved_state on Ok")
+  })
+
+  let p1 = b7s_j(seen_payloads.recv().unwrap_or("{}"))
+  b7s_check(field(p1, "method") == "move.back" && field(p1, "workspace") == "ws1" && field(p1, "module") == "connects" && field(p1, "id") == "tg-1" && field(p1, "to") == "st-here" && field(p1, "told").starts_with("back:connects:tg-1:"), "connects move.back payload: " + base_codec::json_stringify(p1))
+  let p2 = b7s_j(seen_payloads.recv().unwrap_or("{}"))
+  b7s_check(field(p2, "method") == "move.back" && field(p2, "module") == "accounts" && field(p2, "restoreId") == "p1" && field(p2, "to") == "st-here", "accounts move.back payload with restoreId: " + base_codec::json_stringify(p2))
+  let p3 = b7s_j(seen_payloads.recv().unwrap_or("{}"))
+  b7s_check(field(p3, "method") == "move.vault.back" && field(p3, "workspace") == "ws1" && field(p3, "owner") == "alice", "vault move.vault.back payload: " + base_codec::json_stringify(p3))
+
+  // P2-1: Cross-request account `back_item` local cleanup failure keeps shared pending cleanup state on `MoveHandle`,
+  // so a SECOND independent request (fresh `build_scheduled_move_modules` + fresh `moved_r2`, NOT reusing `mods_r1`)
+  // skips repeating the remote `move.back` RPC and succeeds once local cleanup completes.
+  let dir_retry = station_sys::tmpdir() + "/b7-acct-back-retry-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  b7s_check(station_sys::mkdir_p(dir_retry + "/move/accounts-mapped.json"), "make move/accounts-mapped.json a directory so mapped_drop fails")
+  b7s_check(station_sys::write_file_atomic(dir_retry + "/config.json", "{\"profiles\":[],\"connects\":[]}".to_bytes()), "cfg retry")
+  let h_r = MoveHandle::new_inert(dir_retry)
+  let lang_r = host_upkeep::config_lang(w, dir_retry)
+  let plane_r = host_mesh::PlaneInbox::new()
+  let box_r_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box_r = match box_r_res { Ok(b) => b; Err(e) => panic(e) }
+  let moved_r1 : Map[String, Bool] = Map::new()
+  let mods_r1 = h_r.build_scheduled_move_modules(
+    w, dir_retry, lang_r, plane_r, box_r, "st-dst", "Dst", "ws1", "st-here", "ws1",
+    false, "accounts", "own:p1@st-here", false, false, false, "", false,
+    None, "", [], moved_r1, [], [], [], [],
+  )
+  let remote_calls = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while true {
+        match plane_r.input.recv() {
+          Some(host_mesh::PlaneMessage::Ask(_, _, _, _, _, reply)) => {
+            let _ = remote_calls.fetch_add(1)
+            reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))
+          }
+          Some(_) => ()
+          None => break
+        }
+      }
+    })
+    let a_it = station_replica::MoveItem::{ module_id: "accounts", id: "own:p1@st-here", label: "p1", needs: [], cannot: None, again: false, size: None, leaves: None }
+    moved_r1.set("accounts own:p1@st-here", true)
+    // Request 1: remote succeeds (remote_calls == 1), local `mapped_drop` fails -> returns Err, keeps shared pending state.
+    b7s_check((mods_r1[0].back_item)(a_it, "st-dst", None).is_err(), "accounts back_item must return Err when mapped_drop fails")
+    b7s_check(moved_r1.get("accounts own:p1@st-here") == Some(true), "moved_state must remain set after local cleanup failure")
+    // Unblock accounts-mapped.json and issue Request 2 with BRAND NEW `build_scheduled_move_modules` & `moved_r2`:
+    let _ = station_sys::rmdir(dir_retry + "/move/accounts-mapped.json")
+    let moved_r2 : Map[String, Bool] = Map::new()
+    let mods_r2 = h_r.build_scheduled_move_modules(
+      w, dir_retry, lang_r, plane_r, box_r, "st-dst", "Dst", "ws1", "st-here", "ws1",
+      false, "accounts", "own:p1@st-here", false, false, false, "", false,
+      None, "", [], moved_r2, [], [], [], [],
+    )
+    moved_r2.set("accounts own:p1@st-here", true)
+    match (mods_r2[0].back_item)(a_it, "st-dst", None) {
+      Ok(_) => ()
+      Err(e) => panic("cross-request retry of accounts back_item should succeed after local blocker cleared: " + e)
+    }
+    b7s_check(remote_calls.load() == 1, "cross-request retry after local cleanup failure must not repeat remote move.back, got calls=" + remote_calls.load().to_string())
+    b7s_check(moved_r2.get("accounts own:p1@st-here").is_none(), "cross-request retry clears moved_state on Ok")
+    // Verify forward move clears stale `acct_back_pending` so a subsequent rollback DOES send `move.back` again:
+    h_r.state.with_lock(fn(m) { m.set("acct_back_pending:ws1\u{0}st-dst\u{0}own:p1@st-here\u{0}", "1") })
+    h_r.clear_account_back_pending("ws1", "st-dst", "own:p1@st-here")
+    b7s_check((mods_r2[0].back_item)(a_it, "st-dst", None).is_ok(), "subsequent back_item succeeds after clear_account_back_pending")
+    b7s_check(remote_calls.load() == 2, "clearing pending marker ensures next rollback sends remote move.back, got calls=" + remote_calls.load().to_string())
+    plane_r.input.close()
+  })
+}
+
+test "B7 F-19: real machine_stats_json populates swapUsedBytes per platform contract in host_json_of" {
+  let stats = b7s_j(station_sys::machine_stats_json())
+  let swap_raw = prop(stats, "swapused")
+  let os = station_sys::os_name()
+  let total = match prop(stats, "totalmem") { Num(d, _) => d.to_int64(); _ => panic("totalmem") }
+  let host = host_json_of(HostRead::{
+    host_name: "h", stats, mem_total: total, cpu_busy: None,
+    data: station_sys::tmpdir(), disk: (100L, 200L), rss: 50L, checked_at: 1000L,
+  })
+  let mem_swap = prop(prop(host, "memory"), "swapUsedBytes")
+  let top_swap = prop(host, "swapUsedBytes")
+  if os == "win32" {
+    b7s_check(swap_raw is Null && mem_swap is Null && top_swap is Null, "Windows (win32) must emit null swapUsedBytes (aligned with Node windows.ts:468)")
+  } else {
+    b7s_check(match swap_raw { Num(n, _) => n == n.floor() && n >= 0.0; _ => false }, "Linux/macOS machine_stats_json must include non-negative integer swapused: " + base_codec::json_stringify(stats))
+    b7s_check(match mem_swap { Num(n, _) => n == n.floor() && n >= 0.0; _ => false }, "memory.swapUsedBytes must be non-null integer on Linux/macOS: " + base_codec::json_stringify(host))
+    b7s_check(match top_swap { Num(n, _) => n == n.floor() && n >= 0.0; _ => false }, "swapUsedBytes must be non-null integer on Linux/macOS: " + base_codec::json_stringify(host))
+  }
+}
+
+test "B7 F-06: pause_connects sends ConnectsResume once and fails move when connect_fingerprint is empty after pause" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/b7-pause-fp-fail-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  b7s_check(station_sys::mkdir_p(dir), "mkdir")
+  b7s_check(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[{\"id\":\"tg-fp\",\"kind\":\"telegram\",\"workspace\":\"ws1\"}]}".to_bytes()), "cfg")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  b7s_check(station_store::init_schema(db, wait_ms=1).is_ok(), "init_schema")
+  db.close()
+
+  let h = MoveHandle::new_inert(dir)
+  let lang = host_upkeep::config_lang(w, dir)
+  let plane = host_mesh::PlaneInbox::new()
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box = match box_res { Ok(b) => b; Err(e) => panic(e) }
+  let stop : Channel[String] = Channel::new(1)
+  let pauses = AtomicInt::new(0)
+  let resumes = AtomicInt::new(0)
+  let saw_connect_take = AtomicInt::new(0)
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while true {
+        match box.recv_timeout(5000L) {
+          Ok(Some(Request::ConnectsPause(_, ch))) => {
+            let _ = pauses.fetch_add(1)
+            // Corrupt config.json before acknowledging pause so connect_fingerprint returns "".
+            b7s_check(station_sys::write_file_atomic(dir + "/config.json", "{bad json".to_bytes()), "corrupt cfg")
+            let _ = ch.send(true)
+          }
+          Ok(Some(Request::ConnectsResume)) => {
+            let _ = resumes.fetch_add(1)
+          }
+          Ok(Some(_)) => ()
+          _ => break
+        }
+      }
+      while true {
+        match box.try_recv() {
+          Ok(Some(Request::ConnectsResume)) => { let _ = resumes.fetch_add(1) }
+          Ok(Some(_)) => ()
+          _ => break
+        }
+      }
+    })
+    spawn(s, fn() -> Unit {
+      while true {
+        match plane.input.recv() {
+          Some(host_mesh::PlaneMessage::Rosters(reply)) => {
+            reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("station", base_codec::json_str("st-here")), ("home", base_codec::json_str("ws1"))]), None)))
+          }
+          Some(host_mesh::PlaneMessage::Ask(_, _, req_str, _, _, reply)) => {
+            if req_str.contains("\"connect.take\"") { saw_connect_take.store(1) }
+            reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))
+          }
+          Some(_) => ()
+          None => break
+        }
+      }
+    })
+    h.run_scheduled_go(w, dir, lang, plane, box, "st-dst", "Dst", "ws1", "", "", "alice", false, false, Some(stop))
+    plane.input.close()
+    box.stop()
+  })
+
+  b7s_check(pauses.load() == 1, "expected 1 ConnectsPause, got " + pauses.load().to_string())
+  b7s_check(resumes.load() == 1, "expected exactly 1 ConnectsResume when connect_fingerprint is empty after pause, got " + resumes.load().to_string())
+  b7s_check(saw_connect_take.load() == 0, "must not send connect.take when connect_fingerprint fails after pause")
+  let last = h.get("last:ws1")
+  let failed = prop(last, "failed")
+  b7s_check(!(failed is Null), "run_scheduled_go must record failed: " + base_codec::json_stringify(last))
+  b7s_check(field(failed, "error").contains("cannot read connect tg-fp after pausing"), "expected fingerprint read failure error: " + base_codec::json_stringify(failed))
+  let _ = station_sys::unlink(dir + "/config.json")
+}

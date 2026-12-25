@@ -16,7 +16,7 @@ done
 [[ $IOS_SIGNING_SHA1 =~ ^[0-9A-Fa-f]{40}$ ]] || fail 'IOS_SIGNING_SHA1 must identify the Apple Distribution certificate'
 [[ $ASC_KEY_ID =~ ^[A-Z0-9]{10}$ ]] || fail 'invalid ASC key ID'
 umask 077
-T=$(mktemp -d "$RUNNER_TEMP/mbui-testflight.XXXXXX")
+T=$(mktemp -d "$RUNNER_TEMP/testflight.XXXXXX")
 KEYCHAIN=$T/signing.keychain-db
 TESTFLIGHT_UPLOADED=no
 trap testflight_cleanup EXIT
@@ -30,7 +30,7 @@ asc_preflight
 printf %s "$IOS_DISTRIBUTION_P12_B64" | base64 --decode > "$T/certificate.p12"
 printf %s "$IOS_APP_PROFILE_B64" | base64 --decode > "$T/app.mobileprovision"
 printf %s "$IOS_SHARE_PROFILE_B64" | base64 --decode > "$T/share.mobileprovision"
-# Verify both profiles before building/importing any key. Exact IDs, not wildcard profiles.
+# Verify all profiles before building/importing any key. Exact IDs, not wildcard profiles.
 profile() {
   local kind=$1 bid=$2 p=$T/$1.plist expires i cert found=no
   security cms -D -i "$T/$kind.mobileprovision" > "$p"
@@ -44,7 +44,9 @@ profile() {
   # PlistBuddy handles entitlement keys containing dots without key-path ambiguity.
   /usr/libexec/PlistBuddy -x -c 'Print :Entitlements' "$p" > "$T/profile-entitlements.plist"
   plutil -convert json -o "$T/entitlements.json" "$T/profile-entitlements.plist"
-  jq -e --arg group "$IOS_APP_GROUP" '."com.apple.security.application-groups" | index($group) != null' "$T/entitlements.json" >/dev/null || fail "$kind profile lacks existing app group"
+  if [ "$kind" != activity ]; then
+    jq -e --arg group "$IOS_APP_GROUP" '."com.apple.security.application-groups" | index($group) != null' "$T/entitlements.json" >/dev/null || fail "$kind profile lacks existing app group"
+  fi
   expires=$(plutil -extract ExpirationDate raw "$p")
   [ "$(date -j -u -f '%Y-%m-%dT%H:%M:%SZ' "$expires" +%s)" -gt "$(date +%s)" ] || fail "$kind profile expired"
   i=0
@@ -62,28 +64,57 @@ profile() {
   else
     aps='{}'
   fi
-  jq -n --arg app "$IOS_TEAM_ID.$bid" --arg team "$IOS_TEAM_ID" --arg group "$IOS_APP_GROUP" --argjson aps "$aps" \
-    '{"application-identifier":$app,"com.apple.developer.team-identifier":$team,"com.apple.security.application-groups":[$group],"get-task-allow":false,"beta-reports-active":true} + $aps' > "$T/$kind.entitlements"
+  jq -n --arg app "$IOS_TEAM_ID.$bid" --arg team "$IOS_TEAM_ID" --arg group "$IOS_APP_GROUP" --arg kind "$kind" --argjson aps "$aps" \
+    '{"application-identifier":$app,"com.apple.developer.team-identifier":$team,"get-task-allow":false,"beta-reports-active":true} + $aps
+     + (if $kind == "activity" then {} else {"com.apple.security.application-groups":[$group]} end)' > "$T/$kind.entitlements"
   plutil -convert xml1 "$T/$kind.entitlements"
 }
 profile app "$IOS_BUNDLE_ID"
 profile share "$IOS_BUNDLE_ID.share"
-export APP=stillfail MBUI_IOS_SDK=iphoneos MBUI_IOS_ID=$IOS_BUNDLE_ID MBUI_IOS_PRODUCT=$RELEASE_PRODUCT
-export MBUI_BUILD=$RELEASE_BUILD MBUI_IOS_BUILD=$RELEASE_BUILD MBUI_IOS_VERSION=$RELEASE_VERSION SF_SRC=$PWD
+export STILLFAIL_IOS_ACTIVITY=0
+kinds=(app share)
+if [ -n "${IOS_ACTIVITY_PROFILE_B64:-}" ]; then
+  printf %s "$IOS_ACTIVITY_PROFILE_B64" | base64 --decode > "$T/activity.mobileprovision"
+  profile activity "$IOS_BUNDLE_ID.activity"
+  export STILLFAIL_IOS_ACTIVITY=1
+  kinds+=(activity)
+else
+  echo "::warning::No $IOS_BUNDLE_ID.activity profile. Building without Live Activities."
+fi
+# (the notification service extension, as optional: without its profile the push shows the cloud's text, in its language)
+export STILLFAIL_IOS_NOTIFY=0
+if [ -n "${IOS_NOTIFY_PROFILE_B64:-}" ]; then
+  printf %s "$IOS_NOTIFY_PROFILE_B64" | base64 --decode > "$T/notify.mobileprovision"
+  profile notify "$IOS_BUNDLE_ID.notify"
+  export STILLFAIL_IOS_NOTIFY=1
+  kinds+=(notify)
+else
+  echo "::warning::No $IOS_BUNDLE_ID.notify profile. Building without localized station notices."
+fi
+export APP=stillfail STILLFAIL_IOS_SDK=iphoneos STILLFAIL_IOS_ID=$IOS_BUNDLE_ID STILLFAIL_IOS_PRODUCT=$RELEASE_PRODUCT
+export INVAR_BUILD=$RELEASE_BUILD STILLFAIL_IOS_BUILD=$RELEASE_BUILD STILLFAIL_IOS_VERSION=$RELEASE_VERSION SF_SRC=$PWD
 bash "$D/ios.sh" build
 APPDIR=$PWD/pion/app/out/ios-device/MBUI.app
 SHARE=$APPDIR/PlugIns/Share.appex
-for kind in app share; do
+ACTIVITY=$APPDIR/PlugIns/ChatActivity.appex
+NOTIFY=$APPDIR/PlugIns/Notify.appex
+for kind in "${kinds[@]}"; do
   bundle=$APPDIR; bid=$IOS_BUNDLE_ID
   if [ "$kind" = share ]; then bundle=$SHARE; bid=$bid.share; fi
-  for pair in "CFBundleIdentifier=$bid" "CFBundleName=$IOS_APP_NAME" "CFBundleDisplayName=$IOS_APP_NAME" "CFBundleVersion=$RELEASE_BUILD" "CFBundleShortVersionString=$RELEASE_VERSION" "MBUIAppGroup=$IOS_APP_GROUP"; do
+  if [ "$kind" = activity ]; then bundle=$ACTIVITY; bid=$bid.activity; fi
+  if [ "$kind" = notify ]; then bundle=$NOTIFY; bid=$bid.notify; fi
+  for pair in "CFBundleIdentifier=$bid" "CFBundleName=$IOS_APP_NAME" "CFBundleDisplayName=$IOS_APP_NAME" "CFBundleVersion=$RELEASE_BUILD" "CFBundleShortVersionString=$RELEASE_VERSION" "InvarAppGroup=$IOS_APP_GROUP"; do
+    if [ "$kind" = activity ] && [ "${pair%%=*}" = InvarAppGroup ]; then continue; fi
     [ "$(/usr/libexec/PlistBuddy -c "Print :${pair%%=*}" "$bundle/Info.plist")" = "${pair#*=}" ] || fail "built $kind ${pair%%=*} mismatch"
   done
   cp "$T/$kind.mobileprovision" "$bundle/embedded.mobileprovision"
 done
 if [ "$RELEASE_PRODUCT" = monoid ]; then
-  [ "$(/usr/libexec/PlistBuddy -c 'Print :MBUIEnvironment:MBUI_CLOUD' "$APPDIR/Info.plist")" = https://app.monoid.build ] || fail 'monoid cloud mismatch'
-  [ "$(/usr/libexec/PlistBuddy -c 'Print :MBUIEnvironment:MBUI_PRODUCT' "$APPDIR/Info.plist")" = monoid ] || fail 'monoid product mismatch'
+  [ "$(/usr/libexec/PlistBuddy -c 'Print :StillfailEnvironment:STILLFAIL_APP_CLOUD' "$APPDIR/Info.plist")" = https://app.monoid.build ] || fail 'monoid cloud mismatch'
+  [ "$(/usr/libexec/PlistBuddy -c 'Print :StillfailEnvironment:STILLFAIL_PRODUCT' "$APPDIR/Info.plist")" = monoid ] || fail 'monoid product mismatch'
+  if [ "$STILLFAIL_IOS_NOTIFY" = 1 ]; then
+    [ "$(/usr/libexec/PlistBuddy -c 'Print :StillfailEnvironment:STILLFAIL_APP_CLOUD' "$NOTIFY/Info.plist")" = https://app.monoid.build ] || fail 'monoid notify cloud mismatch'
+  fi
 fi
 password=$(openssl rand -hex 32)
 security create-keychain -p "$password" "$KEYCHAIN"
@@ -93,13 +124,12 @@ security import "$T/certificate.p12" -P "$IOS_DISTRIBUTION_P12_PASSWORD" -T /usr
 security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$password" "$KEYCHAIN" >/dev/null
 security find-identity -v -p codesigning "$KEYCHAIN" | grep -i "$IOS_SIGNING_SHA1.*Apple Distribution:" >/dev/null || fail 'not an available Apple Distribution identity'
 # Known native bundle layout: fail on unexpected nested code rather than silently omit signing it.
-[ "$(find "$APPDIR" -type d -name '*.appex' | wc -l | tr -d ' ')" = 1 ] || fail 'unexpected extensions'
-[ "$(find "$APPDIR" -type d -name '*.framework' | wc -l | tr -d ' ')" = 1 ] || fail 'unexpected frameworks'
-[ -d "$APPDIR/Frameworks/hermes.framework" ] || fail 'missing Hermes'
-testflight_sign_bundles
-mkdir "$T/Payload"
-cp -R "$APPDIR" "$T/Payload/"
-(cd "$T" && zip -qry app.ipa Payload)
+[ "$(find "$APPDIR" -type d -name '*.appex' | wc -l | tr -d ' ')" = "$((1 + STILLFAIL_IOS_ACTIVITY + STILLFAIL_IOS_NOTIFY))" ] || fail 'unexpected extensions'
+[ "$(find "$APPDIR" -type d -name '*.framework' | wc -l | tr -d ' ')" = 0 ] || fail 'unexpected frameworks'
+# (the Pion core alone: nothing of Hermes)
+[ ! -e "$APPDIR/core.hbc" ] || fail 'unexpected core.hbc'
+[ ! -e "$APPDIR/Frameworks/hermes.framework" ] || fail 'unexpected Hermes'
+TESTFLIGHT_SYMBOLS_DIR="$RUNNER_TEMP/testflight-symbols" testflight_package "$APPDIR"
 # Check again after build/sign, and after environment approval; no automatic retry of upload.
 bash "$D/testflight-guard.sh" checkout
 # The workflow waits for the tests before building. Check them again before upload, unless the dispatch allows failures.
@@ -121,5 +151,5 @@ else
   fail 'unsupported altool authentication syntax'
 fi
 echo "Upload accepted for $RELEASE_PRODUCT ($IOS_ASC_APP_ID): $RELEASE_VERSION ($RELEASE_BUILD), $RELEASE_SHA. Processing/tester availability is NOT confirmed." >> "$GITHUB_STEP_SUMMARY"
-printf '%s\n' "$RELEASE_SHA" > "$RUNNER_TEMP/mbui-testflight-uploaded"
+printf '%s\n' "$RELEASE_SHA" > "$RUNNER_TEMP/testflight-uploaded"
 TESTFLIGHT_UPLOADED=yes

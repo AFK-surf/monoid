@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -50,8 +51,8 @@ fn transfer_list(src : sfbase::Source, ws : String) -> Array[codec::Json] {
 /// brought after everything else (its `keeping`: client/core-ts fill.ts).
 struct Coming {
   transfers : Array[codec::Json]
-  downloads : Array[codec::Json]
-  keeping : Array[codec::Json]
+  downloads : Array[core_bus::TypedDownload]
+  keeping : Array[core_bus::TypedKeeping]
 }
 
 ///|
@@ -81,32 +82,32 @@ struct Going {
 /// fast, and whether one failed.
 fn Coming::going(self : Coming) -> Going {
   let going = collections::arr_filter(self.transfers, fn(x) { settings::flag(Some(x), "active") })
-  let coming = collections::arr_filter(self.downloads, fn(d) { settings::flag(Some(d), "active") })
-  let mut failed = false
-  for x in self.transfers {
-    if settings::text(Some(x), "state") == "failed" {
-      failed = true
-      break
-    }
+  let coming = collections::arr_filter(self.downloads, fn(d) { d.active })
+  let failed = collections::arr_iter(self.transfers).any(fn(x) { settings::text(Some(x), "state") == "failed" }) || collections::arr_iter(self.downloads).any(fn(d) { d.state == "failed" })
+  let mut total = 0.0
+  let mut copied = 0.0
+  let mut rate = 0.0
+  for x in going {
+    total += settings::number(Some(x), "total")
+    copied += settings::number(Some(x), "copied")
   }
-  if !failed {
-    for d in self.downloads {
-      if settings::text(Some(d), "state") == "failed" {
-        failed = true
-        break
-      }
-    }
+  for d in coming {
+    total += d.size.to_double()
+    copied += d.loaded.to_double()
+    rate += d.rate.unwrap_or(0L).to_double()
   }
-  let sizes = fn(a : Array[codec::Json], field : String) { collections::arr_fold(a, 0.0, fn(n, x) { n + settings::number(Some(x), field) }) }
-  let total = sizes(going, "total") + sizes(coming, "size") + sizes(self.keeping, "size")
-  let copied = sizes(going, "copied") + sizes(coming, "loaded") + sizes(self.keeping, "loaded")
+  for k in self.keeping {
+    total += k.size.to_double()
+    copied += k.loaded.to_double()
+    rate += k.rate.unwrap_or(0L).to_double()
+  }
   let percent = if total > 0.0 { (copied / total * 100.0).floor().to_int() } else { 0 }
   Going::{
     n: going.length() + coming.length() + self.keeping.length(),
     percent: percent,
     failed: failed,
     total: total,
-    rate: sizes(coming, "rate") + sizes(self.keeping, "rate"),
+    rate: rate,
   }
 }
 
@@ -200,7 +201,7 @@ pub fn transfers_key_node(parent : view::View, src : sfbase::Source, ws : () -> 
 }
 
 ///|
-/// The list open over the sidebar's foot (a fixture's: MBUI_FIXTURE=home-transfers).
+/// The list open over the sidebar's foot (a fixture's: STILLFAIL_FIXTURE=home-transfers).
 pub fn open_transfers() -> Unit {
   ftransfers.open.set(true)
 }
@@ -222,13 +223,12 @@ fn transfers_body(v : view::View, src : sfbase::Source, ws : String, go : (sfbas
       }
     }
   }
-  let id = fn(j : codec::Json) { settings::text(Some(j), "station") + "|" + settings::text(Some(j), "id") }
   // (each row in a box of no padding of its own: what comes and goes down a column closes its way to none of what it
   // holds, its padding not (flex's come_*), so a row's 8 over and under would be let go at once at its way's end)
   let rowed = fn(row : view::View, made : (view::View) -> Unit) { row.box(made, loc="src/sfdesk/transfers.pion@stillfail") |> ignore }
-  v.each(fn() { all().keeping }, id, fn(row, k) { rowed(row, fn(r) { keeping_row(r, src, k) }) }, loc="src/sfdesk/transfers.pion@stillfail")
-  v.each(fn() { all().downloads }, id, fn(row, d) { rowed(row, fn(r) { download_row(r, src, d) }) }, loc="src/sfdesk/transfers.pion@stillfail")
-  v.each(fn() { all().transfers }, id, fn(row, x) { rowed(row, fn(r) { transfer_row(r, src, x, go) }) }, loc="src/sfdesk/transfers.pion@stillfail")
+  v.each(fn() { all().keeping }, fn(k) { k.station + "|" + k.id }, fn(row, k) { rowed(row, fn(r) { keeping_row(r, src, k) }) }, loc="src/sfdesk/transfers.pion@stillfail")
+  v.each(fn() { all().downloads }, fn(d) { d.station + "|" + d.id }, fn(row, d) { rowed(row, fn(r) { download_row(r, src, d) }) }, loc="src/sfdesk/transfers.pion@stillfail")
+  v.each(fn() { all().transfers }, fn(x) { settings::text(Some(x), "station") + "|" + settings::text(Some(x), "id") }, fn(row, x) { rowed(row, fn(r) { transfer_row(r, src, x, go) }) }, loc="src/sfdesk/transfers.pion@stillfail")
 }
 
 ///|
@@ -276,21 +276,24 @@ fn transfer_bar(parent : view::View, part : () -> Double) -> Unit {
 /// A file opened and let go, being brought after everything else (fill.ts), in `row` as the core says it (`k`): its
 /// mark, what it is called, how far (a bar), how it stands (后台缓存 …); started at once by its ▶ while it is given way
 /// or waits after the others (已暂停: then one asked to load), stopped by its ✕, what was kept of it let go.
-fn keeping_row(row : view::View, src : sfbase::Source, k : signals::Signal[codec::Json]) -> Unit {
-  let j = fn() { Some(k.get()) }
-  let kid = settings::text(Some(k.untracked()), "id")
+fn keeping_row(row : view::View, src : sfbase::Source, k : signals::Signal[core_bus::TypedKeeping]) -> Unit {
+  let kid = k.untracked().id
   let paused = fn() {
-    let state = settings::text(j(), "state")
-    !settings::flag(j(), "wanted") && (state == "queued" || state == "yielding")
+    let k = k.get()
+    !k.wanted && (k.state == "queued" || k.state == "yielding")
   }
+  let mark = fn() { coming_mark(k.get().name, k.get().title) }
   transfer_row_of(row, fn(m) {
-    sf::icon_node(m, coming_mark(signals::untracked(j)), transfer_icon, .By(fn() { sf::theme().p.muted }), name_now=fn() { coming_mark(j()) }, loc="src/sfdesk/transfers.pion@stillfail")
+    sf::icon_node(m, signals::untracked(mark), transfer_icon, .By(fn() { sf::theme().p.muted }), name_now=mark, loc="src/sfdesk/transfers.pion@stillfail")
     |> ignore
   }, fn(w) {
     // (its words say it is kept here as it comes: 后台缓存 …; pressed, it is opened again where it was)
-    opened_title(w, j, Option::None)
-    transfer_bar(w, fn() { settings::number(j(), "progress") })
-    transfer_words(w, fn() { settings::text(j(), "statusText") }, fn() { ftransfer_status })
+    opened_title(w, fn() { k.get().title }, fn() { opens(k.get().from, k.get().root) }, fn() {
+      let k = k.untracked()
+      open_coming(k.station, k.key, k.root, k.path, k.from)
+    }, Option::None)
+    transfer_bar(w, fn() { k.get().progress })
+    transfer_words(w, fn() { k.get().status_text }, fn() { ftransfer_status })
   }, fn(a) {
     a.show(paused, fn(s) {
       sf::icon_button_node(s, "play", fn() { sf::t("web-pages.files.startKeeping") }, fn() { sfbase::keeping_start(src, kid) }, tips?=sf::panel_tips_of(s), size=transfer_tool_side, icon_size=sf::panel_icon_size, loc="src/sfdesk/transfers.pion@stillfail")
@@ -302,14 +305,14 @@ fn keeping_row(row : view::View, src : sfbase::Source, k : signals::Signal[codec
 }
 
 ///|
-/// What comes, by what it is called (and its `way`, where it says one), in `parent` as `j` says it: pressed, opened
+/// What comes, by what it is called (`title`; and its `way`, where it says one), in `parent`: pressed, opened (`open`)
 /// again where it was opened (its `from`, as what opened it said: a chat's file in the viewer over its chat's files, a
 /// drive's video or song in its player), or a drive's file's folder; only words where there is nowhere to go.
-fn opened_title(parent : view::View, j : () -> Option[codec::Json], way : Option[() -> String]) -> Unit {
+fn opened_title(parent : view::View, title : () -> String, opens : () -> Bool, open : () -> Unit, way : Option[() -> String]) -> Unit {
   // (a button while there is somewhere to open it again, the library's block pressed as a whole; words alone else)
-  sf::action_box_while_node(parent, fn() { opens(j()) }, fn() { settings::text(j(), "title") }, fn(_) { open_coming(signals::untracked(j)) }, fn(b) {
+  sf::action_box_while_node(parent, opens, title, fn(_) { open() }, fn(b) {
     sf::style_node(b, fn() { ftransfer_title() }, loc="src/sfdesk/transfers.pion@stillfail")
-    transfer_words(b, fn() { settings::text(j(), "title") }, fn() { ftransfer_title_words })
+    transfer_words(b, title, fn() { ftransfer_title_words })
     match way {
       Some(w) => transfer_words(b, w, fn() { ftransfer_way })
       Option::None => ()
@@ -320,43 +323,27 @@ fn opened_title(parent : view::View, j : () -> Option[codec::Json], way : Option
 ///|
 /// What comes (a download, a file being brought) marked by what it is (a video's, a sound's, an archive's …), so rows
 /// that all come here tell apart at a glance: a folder zipped is an archive.
-fn coming_mark(j : Option[codec::Json]) -> String {
-  if settings::flag(j, "zip") {
-    "file-zip"
-  } else {
-    let name = settings::text(j, "name")
-    sf::file_mark(if name != "" { name } else { settings::text(j, "title") })
-  }
+fn coming_mark(name : String, title : String, zip? : Bool) -> String {
+  if zip == Some(true) { "file-zip" } else { sf::file_mark(if name != "" { name } else { title }) }
 }
 
 ///|
 /// Whether it can be opened again from the list: where it was opened is known, or it is a drive's file.
-fn opens(j : Option[codec::Json]) -> Bool {
-  let from = settings::field(j, "from")
-  settings::field(from, "file") is Some(_) || settings::text(from, "root") != "" || settings::text(j, "root") != ""
+fn opens(from : Option[core_bus::TypedKeptFrom], root : Option[String]) -> Bool {
+  from is Some(f) && (f.file is Some(_) || f.root.unwrap_or("") != "") || root.unwrap_or("") != ""
 }
 
 ///|
 /// Opened again where it was opened: a chat's file in the viewer over its chat's files (its message's file, as the
 /// core kept it), a drive's video or song in its player; else a drive's download's folder. The list goes.
-fn open_coming(j : Option[codec::Json]) -> Unit {
-  let from = settings::field(j, "from")
-  let station = settings::text(j, "station")
+fn open_coming(station : String, key : Option[String], root : Option[String], path : Option[String], from : Option[core_bus::TypedKeptFrom]) -> Unit {
   ftransfers.open.set(false)
-  match settings::field(from, "file") {
-    Some(f) => {
-      let thread = match settings::field(from, "thread") {
-        Some(codec::Json::Number(n, _)) => Some(n)
-        _ => Option::None
-      }
-      sfbase::open_preview(station, settings::text(j, "key"), sfbase::attachment_of(f), steps=sfbase::Stepping::InChat(thread, settings::text(from, "session")))
-    }
-    Option::None =>
-    if settings::text(from, "root") != "" {
-      sfbase::open_page(.DrivePlay(sfbase::DriveAt::{ station: station, root: Some(settings::text(from, "root")), path: settings::text(from, "path") }))
-    } else {
-      sfbase::open_page(.Drive(sfbase::DriveAt::{ station: station, root: Some(settings::text(j, "root")), path: sfbase::dv_parent(settings::text(j, "path")) }))
-    }
+  match from {
+    Some(o) if o.file is Some(f) =>
+    sfbase::open_preview(station, key.unwrap_or(""), sfbase::attachment_kept(f), steps=sfbase::Stepping::InChat(collections::opt_map(o.thread, fn(n) { n.to_double() }), o.session.unwrap_or("")))
+    Some(o) if o.root is Some(r) && r != "" =>
+    sfbase::open_page(.DrivePlay(sfbase::DriveAt::{ station: station, root: Some(r), path: o.path.unwrap_or("") }))
+    _ => sfbase::open_page(.Drive(sfbase::DriveAt::{ station: station, root: Some(root.unwrap_or("")), path: sfbase::dv_parent(path.unwrap_or("")) }))
   }
 }
 
@@ -379,8 +366,32 @@ fn transfer_row(row : view::View, src : sfbase::Source, x : signals::Signal[code
       way
     }
   }
+  // (which of its tools was pressed and is on its way: a ring in its place till answered)
+  let asking : signals::Signal[String] = signals::signal("")
   let call = fn(name : String) {
-    (src.call)(name, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(tid))])), sfpages::act_said(sf::t("web-pages.files.transferWhat")))
+    if asking.untracked() != "" {
+      return
+    }
+    asking.set(name)
+    let said = sfpages::act_said(sf::t("web-pages.files.transferWhat"))
+    (src.call)(name, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(tid))])), fn(r) {
+      asking.set("")
+      said(r)
+    })
+  }
+  let tool = fn(k : view::View, name : String, icon : String, label : () -> String) {
+    k.pick(fn() { asking.get() == name }, fn(t, on) {
+      if on {
+        t.box(fn(ring) {
+          ring.width(.Is(Some(transfer_tool_side)), loc="src/sfdesk/transfers.pion@stillfail").height(.Is(Some(transfer_tool_side)), loc="src/sfdesk/transfers.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/transfers.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfdesk/transfers.pion@stillfail") |> ignore
+          sf::spinner_node(ring, size=sf::spinner_inline, loc="src/sfdesk/transfers.pion@stillfail") |> ignore
+        }, loc="src/sfdesk/transfers.pion@stillfail")
+        |> ignore
+      } else {
+        sf::icon_button_node(t, icon, label, fn() { call(name) }, tips?=sf::panel_tips_of(t), size=transfer_tool_side, icon_size=sf::panel_icon_size, loc="src/sfdesk/transfers.pion@stillfail")
+        |> ignore
+      }
+    }, loc="src/sfdesk/transfers.pion@stillfail")
   }
   let mark = fn() {
     let t = sf::theme()
@@ -413,12 +424,10 @@ fn transfer_row(row : view::View, src : sfbase::Source, x : signals::Signal[code
     }, fn() { if state() == "failed" { ftransfer_failed } else { ftransfer_status } })
   }, fn(a) {
     a.show(fn() { settings::flag(j(), "active") }, fn(k) {
-      sf::icon_button_node(k, "close", fn() { sf::t("web-pages.files.cancelTransfer") }, fn() { call("drive.transfer.cancel") }, tips?=sf::panel_tips_of(k), size=transfer_tool_side, icon_size=sf::panel_icon_size, loc="src/sfdesk/transfers.pion@stillfail")
-      |> ignore
+      tool(k, "drive.transfer.cancel", "close", fn() { sf::t("web-pages.files.cancelTransfer") })
     }, loc="src/sfdesk/transfers.pion@stillfail")
     a.show(fn() { state() == "failed" }, fn(k) {
-      sf::icon_button_node(k, "retry", fn() { sf::t("web-pages.drive.retry") }, fn() { call("drive.transfer.retry") }, tips?=sf::panel_tips_of(k), size=transfer_tool_side, icon_size=sf::panel_icon_size, loc="src/sfdesk/transfers.pion@stillfail")
-      |> ignore
+      tool(k, "drive.transfer.retry", "retry", fn() { sf::t("web-pages.drive.retry") })
     }, loc="src/sfdesk/transfers.pion@stillfail")
     a.show(fn() { state() == "done" }, fn(k) {
       sf::panel_button_node(k, fn() { sf::t("web-pages.files.show") }, fn() {
@@ -434,18 +443,27 @@ fn transfer_row(row : view::View, src : sfbase::Source, x : signals::Signal[code
 ///|
 /// A file of the drive (a folder zipped) downloaded to this device, in `row` as the core says it (`d`): what, how far
 /// (a bar while it comes), how it stands; stopped while it comes, tried again once failed.
-fn download_row(row : view::View, src : sfbase::Source, d : signals::Signal[codec::Json]) -> Unit {
-  let j = fn() { Some(d.get()) }
-  let failed = fn() { settings::text(j(), "state") == "failed" }
-  let active = fn() { settings::flag(j(), "active") }
-  let did = settings::text(Some(d.untracked()), "id")
+fn download_row(row : view::View, src : sfbase::Source, d : signals::Signal[core_bus::TypedDownload]) -> Unit {
+  let failed = fn() { d.get().state == "failed" }
+  let active = fn() { d.get().active }
+  let did = d.untracked().id
+  let mark = fn() { if failed() { "retry" } else { coming_mark(d.get().name, d.get().title, zip=d.get().zip) } }
   transfer_row_of(row, fn(m) {
-    sf::icon_node(m, if signals::untracked(failed) { "retry" } else { coming_mark(signals::untracked(j)) }, transfer_icon, .By(fn() { if failed() { sf::theme().p.red } else { sf::theme().p.muted } }), name_now=fn() { if failed() { "retry" } else { coming_mark(j()) } }, loc="src/sfdesk/transfers.pion@stillfail")
+    sf::icon_node(m, signals::untracked(mark), transfer_icon, .By(fn() { if failed() { sf::theme().p.red } else { sf::theme().p.muted } }), name_now=mark, loc="src/sfdesk/transfers.pion@stillfail")
     |> ignore
   }, fn(w) {
-    opened_title(w, j, Some(fn() { sf::t("web-pages.files.toDevice") }))
-    w.show(active, fn(p) { transfer_bar(p, fn() { settings::number(j(), "progress") }) }, loc="src/sfdesk/transfers.pion@stillfail")
-    transfer_words(w, fn() { settings::text(j(), "statusText") }, fn() { if failed() { ftransfer_failed } else { ftransfer_status } })
+    opened_title(w, fn() { d.get().title }, fn() { opens(d.get().from, d.get().root) }, fn() {
+      let d = d.untracked()
+      open_coming(d.station, d.key, d.root, d.path, d.from)
+    }, Some(fn() {
+      match d.get().purpose.unwrap_or("") {
+        "install" => sf::t("android-chat.file.install")
+        "share" => sf::t("android-misc.drive.share")
+        _ => sf::t("web-pages.files.toDevice")
+      }
+    }))
+    w.show(active, fn(p) { transfer_bar(p, fn() { d.get().progress }) }, loc="src/sfdesk/transfers.pion@stillfail")
+    transfer_words(w, fn() { d.get().status_text }, fn() { if failed() { ftransfer_failed } else { ftransfer_status } })
   }, fn(a) {
     a.show(active, fn(k) {
       sf::icon_button_node(k, "close", fn() { sf::t("web-main.file.cancelDownload") }, fn() { sfbase::download_cancel(src, did) }, tips?=sf::panel_tips_of(k), size=transfer_tool_side, icon_size=sf::panel_icon_size, loc="src/sfdesk/transfers.pion@stillfail")

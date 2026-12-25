@@ -26,11 +26,20 @@ struct EventSamples {
   mut logs_at : Int64
   login_views : Map[String, String]
   session_ws : Map[String, base_codec::Json]
+  thread_ws : Map[Int64, Option[base_codec::Json]]
+  // (`sql_db::thread_ws_write_gen`, `job_ws_write_gen` as last read: every connection's commit, this one's too)
+  mut thread_ws_gen : Int
+  job_ws : Map[String, Option[base_codec::Json]]
+  mut job_ws_gen : Int
   rate_heap : Array[(Int64, String)]
+  live_deltas : LiveDeltaCoalescer
 }
 
 fn EventSamples::new() -> EventSamples {
-  EventSamples::{ followers: EventFollowers::new(), host_at: 0L, host_body: "", cpu: None, logs_at: 0L, login_views: Map::new(), session_ws: Map::new(), rate_heap: [] }
+  EventSamples::{ followers: EventFollowers::new(), host_at: 0L, host_body: "", cpu: None, logs_at: 0L, login_views: Map::new(), session_ws: Map::new(),
+    thread_ws: Map::new(), thread_ws_gen: -1,
+    job_ws: Map::new(), job_ws_gen: -1,
+    rate_heap: [], live_deltas: LiveDeltaCoalescer::new() }
 }
 
 fn visible_job(events : MemberEvents, ask : host_mesh::MemberAsk, id : String) -> Bool {

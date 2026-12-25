@@ -188,7 +188,7 @@ fn cgl_station(
         k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route POST\"}".to_bytes() }))
         return
       }
-      if path == "/threads" {
+      if path == "/threads?archived=0&page=" {
         k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(base_codec::json_arr([summary])).to_bytes() }))
         return
       }
@@ -465,6 +465,7 @@ fn cgl_read_now(pieces : Array[Int], cap : ReadCap) -> (String, Int) {
   let out : Array[String] = []
   let got = [0]
   let streams = StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(_m, _p, _h, _b, on_head, on_piece, k) -> Unit {
       on_head(200, [])
@@ -508,6 +509,7 @@ test "chat gap: a read past what it may hold ends too_long however its last piec
   let cut = [0]
   let got3 = [0]
   let streams = StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(_m, _p, _h, _b, on_head, on_piece, k) -> Unit {
       on_head(200, [])
@@ -653,7 +655,7 @@ test "chat gap: an unread opening's range had in part asks the rest, and a faile
         k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route POST\"}".to_bytes() }))
         return
       }
-      if path == "/threads" {
+      if path == "/threads?archived=0&page=" {
         // (held: the chat's own reads alone)
         return
       }
@@ -684,8 +686,8 @@ test "chat gap: an older read that failed is asked again after its backoff thoug
   let core = ops_core(rt, sim_db, st)
   core.set_online(true)
   let station = OPS_WS + "/st1"
-  cw_seed(sim_db, station, 7, 140, 200)
-  core.chat_page_moved(station, 7, 150, Some(170))
+  cw_seed(sim_db, station, 7, 151, 200)
+  core.chat_page_moved(station, 7, 151, Some(170))
   cgl_must(cw_call(core, 1, "chat.older", "{\"station\":\"" + station + "\",\"thread\":7}").is_none(), "older read")
   let _ = rt.run_ready()
   st.answer(503, "{}")
@@ -845,7 +847,7 @@ test "chat gap: a catch-up read answered with part or none of what is after it a
         k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route POST\"}".to_bytes() }))
         return
       }
-      if path == "/threads" {
+      if path == "/threads?archived=0&page=" {
         return
       }
       k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
@@ -898,7 +900,7 @@ test "chat gap: a cold open whose fallback entries read hangs gives up past JSON
         k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(b6c2a_cor_entries_range_body(7, 1, 3, 3)).to_bytes() }))
         return
       }
-      if path == "/threads" {
+      if path == "/threads?archived=0&page=" {
         return
       }
       k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
@@ -949,11 +951,12 @@ test "chat gap: an older read let go of after another began never puts that one'
   let core = ops_core(rt, sim_db, st)
   core.set_online(true)
   let station = OPS_WS + "/st1"
-  cw_seed(sim_db, station, 7, 140, 200)
-  core.chat_page_moved(station, 7, 150, Some(170))
+  cw_seed(sim_db, station, 7, 150, 155)
+  cw_seed(sim_db, station, 7, 170, 200)
+  core.chat_page_moved(station, 7, 150, Some(155))
   cgl_must(cw_call(core, 1, "chat.older", "{\"station\":\"" + station + "\",\"thread\":7}").is_none(), "A")
   let _ = rt.run_ready()
-  core.chat_page_moved(station, 7, 160, Some(180))
+  core.chat_page_moved(station, 7, 170, Some(180))
   cgl_must(cw_call(core, 2, "chat.older", "{\"station\":\"" + station + "\",\"thread\":7}").is_none(), "B")
   let _ = rt.run_ready()
   let _ = core.handle_wire("{\"id\":1,\"cancel\":true}")
@@ -1096,7 +1099,7 @@ fn cgl_held_once(top : Int, hold : String, held : Array[(effect::Exit[HttpReply]
         k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route POST\"}".to_bytes() }))
         return
       }
-      if path == "/threads" {
+      if path == "/threads?archived=0&page=" {
         return
       }
       k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))

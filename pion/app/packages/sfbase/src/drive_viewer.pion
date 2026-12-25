@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "hostapi"
 import "player"
 import "settings"
 import "sf"
@@ -20,7 +21,7 @@ pub fn drive_viewer_file(src : Source, at : DriveAt) -> sf::ViewerFile {
   let root = at.root.unwrap_or("")
   let dir = dv_parent(at.path)
   let name = dv_name(at.path)
-  let entry = collections::arr_iter(dv_entries(src, at.station, root, dir).unwrap_or([])).find_first(fn(e) { e.name == name && !e.dir })
+  let entry = dv_entry_first(dv_entries(src, at.station, root, dir).unwrap_or([]), fn(e) { e.name == name && !e.dir })
   let (by_kind, by_name, _) = preview_kind(name)
   let listed = collections::opt_map(entry, fn(e) { (e.mtime, e.size) })
   // what it is played by: kept as played, as the folder lists it (Player.kt: DriveCache.played by its mtime and
@@ -183,9 +184,27 @@ pub fn drive_reader_node(parent : view::View, src : Source, at : DriveAt, back :
   parent.reacts(fn() { dv_entries(src, at.station, at.root.unwrap_or(""), dv_parent(at.path)) is Some(_) }, fn(_) { }) |> ignore
   let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let tips = sf::TipLayer::new(fn() { tips_at.v })
-  sf::reader_node(parent, reader_key(at), file, markdown=sf::reads_as_markdown(file.name), back_label=back_label, on_back=back, window=window, back_to_main=back_to_main, code=viz_mermaid_code(src, at.station, fn() { sf::theme().p.subtle }, tips, ground=fn() { sf::reader_paper((sf::viewer_host().reader_style)().paper).ground }), loc="src/sfbase/drive_viewer.pion@stillfail")
+  let on_share = if shares_out() {
+    Some(fn() { download_start_drive(src, at.station, at.root.unwrap_or(""), at.path, file.name, file.size, file.mtime, purpose="share", mime=file.mime) })
+  } else {
+    Option::None
+  }
+  sf::reader_node(parent, reader_key(at), file, markdown=sf::reads_as_markdown(file.name), back_label=back_label, on_back=back, share=on_share, window=window, back_to_main=back_to_main, code=viz_mermaid_code(src, at.station, fn() { sf::theme().p.subtle }, tips, ground=fn() { sf::reader_paper((sf::viewer_host().reader_style)().paper).ground }), loc="src/sfbase/drive_viewer.pion@stillfail")
   |> ignore
   tips_at.v = Some(parent.box(fn(l) { l.over(.Is(true), loc="src/sfbase/drive_viewer.pion@stillfail") |> ignore }, loc="src/sfbase/drive_viewer.pion@stillfail"))
+}
+
+///|
+/// Horizontal safe-area padding applied by the root shell (`sides_room`): none when turned sideways, leading cutout
+/// always, and trailing cutout unless `sf::native_on` handles it via `sf::native_clear`.
+fn drive_sides() -> (Double, Double) {
+  if hostapi::turned_sideways() {
+    return (0.0, 0.0)
+  }
+  let b = ui::system_bars()
+  let left = sf::dmax(0.0, b.left)
+  let right = if sf::native_on() { 0.0 } else { sf::dmax(0.0, b.right) }
+  (left, right)
 }
 
 ///|
@@ -204,21 +223,39 @@ pub fn drive_player_node(parent : view::View, src : Source, at : DriveAt, back :
   let window = match window { Some(w) => w, None => fn() { Option::None } }
   let file = signals::untracked(fn() { drive_viewer_file(src, at) })
   let siblings = fn() -> Array[sf::ViewerEntry] {
-    collections::arr_map(dv_entries(src, at.station, root, dir)
-      .unwrap_or([]), fn(e) { sf::ViewerEntry::{ name: e.name, size: e.size, mtime: e.mtime, mime: e.mime, kind: e.kind, dir: e.dir } })
-
+    let es = dv_entries(src, at.station, root, dir).unwrap_or([])
+    let out : Array[sf::ViewerEntry] = Array::with_capacity(es.length())
+    for e in es { out.push(sf::ViewerEntry::{ name: e.name, size: e.size, mtime: e.mtime, mime: e.mime, kind: e.kind, dir: e.dir }) }
+    out
   }
   let m = sf::player_opened(parent, reader_key(at), file, siblings)
-  let width = fn() { sf::player_stage_w(parent.window_w()) }
-  drive_player_native(parent, at, file, m, fn() { sf::has_multiple_playlist_for(file, siblings()) }, width, back)
-  // (its stage's ground under all of it, the column's room too)
+  let avail_w = fn() {
+    let (left, right) = drive_sides()
+    sf::dmax(0.0, parent.window_w() - left - right)
+  }
+  let width = fn() { sf::player_stage_w(avail_w()) }
+  let on_share = if shares_out() {
+    Some(fn() { download_start_drive(src, at.station, root, at.path, file.name, file.size, file.mtime, purpose="share", mime=file.mime) })
+  } else {
+    Option::None
+  }
+  drive_player_native(parent, at, file, m, fn() { sf::has_multiple_playlist_for(file, siblings()) }, width, back, on_share)
+  // (its stage's ground edge to edge behind the root's horizontal safe-area padding and the native column)
   let picture = !(file.kind == "audio" || file.mime.starts_with("audio/"))
-  parent.box(fn(g) { g.over(.Is(true), loc="src/sfbase/drive_viewer.pion@stillfail").ground(.By(fn() { sf::media_ink(picture).stage }), loc="src/sfbase/drive_viewer.pion@stillfail") |> ignore }, loc="src/sfbase/drive_viewer.pion@stillfail") |> ignore
+  parent.box(fn(g) {
+    g
+    .over(.Is(true), loc="src/sfbase/drive_viewer.pion@stillfail")
+    .offset(.By(fn() { (-drive_sides().0, 0.0) }), loc="src/sfbase/drive_viewer.pion@stillfail")
+    .width(.By(fn() { Some(parent.window_w()) }), loc="src/sfbase/drive_viewer.pion@stillfail")
+    .ground(.By(fn() { sf::media_ink(picture).stage }), loc="src/sfbase/drive_viewer.pion@stillfail")
+    |> ignore
+  }, loc="src/sfbase/drive_viewer.pion@stillfail")
+  |> ignore
   let room = parent.box(fn(r) {
-    r.over(.Is(true), loc="src/sfbase/drive_viewer.pion@stillfail").row(.Is(true), loc="src/sfbase/drive_viewer.pion@stillfail").padding(.By(fn() { (0.0, 0.0, parent.window_w() - width(), 0.0) }), loc="src/sfbase/drive_viewer.pion@stillfail") |> ignore
+    r.over(.Is(true), loc="src/sfbase/drive_viewer.pion@stillfail").row(.Is(true), loc="src/sfbase/drive_viewer.pion@stillfail").padding(.By(fn() { (0.0, 0.0, sf::dmax(0.0, avail_w() - width()), 0.0) }), loc="src/sfbase/drive_viewer.pion@stillfail") |> ignore
   }, loc="src/sfbase/drive_viewer.pion@stillfail")
   let stage = room.box(fn(s) { s.grow(.Is(1.0), loc="src/sfbase/drive_viewer.pion@stillfail") |> ignore }, loc="src/sfbase/drive_viewer.pion@stillfail")
-  sf::player_node(stage, m, file, fn() { (width(), parent.window_h()) }, back_label=back_label, on_back=back, window=window, back_to_main=back_to_main, still=fn() { "" }, flying=fn() { false }, going=fn() { false }, move_beside=fn() { Option::None }, list=fn() { sf::playlist_for(file, siblings()) }, on_go=fn(other) { go(DriveAt::{ station: at.station, root: at.root, path: dv_join(dir, other) }) }, loc="src/sfbase/drive_viewer.pion@stillfail")
+  sf::player_node(stage, m, file, fn() { (width(), parent.window_h()) }, back_label=back_label, on_back=back, window=window, back_to_main=back_to_main, share?=on_share, still=fn() { "" }, flying=fn() { false }, going=fn() { false }, move_beside=fn() { Option::None }, list=fn() { sf::playlist_for(file, siblings()) }, on_go=fn(other) { go(DriveAt::{ station: at.station, root: at.root, path: dv_join(dir, other) }) }, loc="src/sfbase/drive_viewer.pion@stillfail")
   |> ignore
 }
 
@@ -229,7 +266,7 @@ pub fn drive_player_node(parent : view::View, src : Source, at : DriveAt, back :
 /// player upright again first, as back does), 全屏 a film's, 选集 where its folder has others of its kind (`many`),
 /// 下载; said as any of that changes, kept as said while it is the page on top (@sf.native_over_up). Filling the
 /// window beside them (@sf.player_fills_native), none: the bars put away, its name none either. Elsewhere nothing.
-fn drive_player_native(n : view::View, at : DriveAt, file : sf::ViewerFile, m : player::Media, many : () -> Bool, width : () -> Double, back : () -> Unit) -> Unit {
+fn drive_player_native(n : view::View, at : DriveAt, file : sf::ViewerFile, m : player::Media, many : () -> Bool, width : () -> Double, back : () -> Unit, on_share : Option[() -> Unit]) -> Unit {
   // (its view's, by its player's key: the drive's player is one at a time)
   let key = m.key()
   n.reacts(fn() {
@@ -256,6 +293,9 @@ fn drive_player_native(n : view::View, at : DriveAt, file : sf::ViewerFile, m : 
     }
     if many {
       sf::native_over_act("list", sf::t("web-pages.drive.player.list"), "list", fn() { sf::player_list_toggle(key) }, active=listing)
+    }
+    if on_share is Some(f) {
+      sf::native_over_act("share", sf::t("android-misc.drive.share"), "share", f)
     }
     sf::native_over_act("download", sf::t("web-main.preview.download"), "download", fn() { (file.save)() })
   })

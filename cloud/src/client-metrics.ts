@@ -9,6 +9,7 @@ export const HISTOGRAMS = {
   first_page: LATENCY, chat_open: LATENCY, chat_send: LATENCY, interaction: LATENCY, mesh_connect: LATENCY, mesh_speed: SPEED,
   first_page_ready: SYNC_LATENCY, back_contact: SYNC_LATENCY, station_open: SYNC_LATENCY,
   look_warm: SYNC_LATENCY, look_cold: SYNC_LATENCY, link_connect: SYNC_LATENCY, link_catch: SYNC_LATENCY,
+  push_delivery: SYNC_LATENCY, push_bring: SYNC_LATENCY,
 };
 export type Histogram = keyof typeof HISTOGRAMS;
 
@@ -29,6 +30,7 @@ export const COUNTS = [
   "direct_samples", "direct_bytes", "direct_ms", "relay_samples", "relay_bytes", "relay_ms",
   "round_samples", "round_resumed", "round_cut", "round_cut_bytes", "round_requests", "round_unchanged", "round_bytes",
   "round_sent_bytes", "round_resumed_bytes", "round_events_bytes",
+  "push_received", "push_shown", "push_suppressed", "push_bring_ok", "push_bring_timeout", "push_bring_cancelled", "push_bring_stale", "push_bring_skipped",
 ] as const;
 type Counter = (typeof COUNTS)[number];
 type Maximum = (typeof MAXIMA)[number];
@@ -38,7 +40,9 @@ export type Metrics = {
   histograms: Partial<Record<Histogram, number[]>>;
 };
 
-export const DIM_LIMITS = { platform: 7, version: 10, via: 12, network: 12, error_source: 8 };
+/** What the apps name an error's source as. The console has a word for each (`core-views.admin.metrics.*`). */
+export const ERRORS = new Set(["native_crash", "watchdog_hang", "memory_runaway", "metric_hang", "ui_hang", "ui_fault", "core_failed", "core_pion_fallback", "update_open"]);
+export const DIM_LIMITS = { platform: 7, version: 10, via: 12, network: 12, error_source: ERRORS.size };
 export type Dimension = keyof typeof DIM_LIMITS;
 export type DimMetrics = {
   samples: number; bytes: number; ms: number; speed?: number[];
@@ -121,11 +125,11 @@ const PLATFORMS = new Map([
   ["browser", "web"], ["win32", "windows"], ["windows", "windows"], ["darwin", "macos"], ["macos", "macos"],
   ["ios", "ios"], ["android", "android"], ["linux", "linux"],
 ]);
-const ERRORS = new Set(["native_crash", "watchdog_hang", "memory_runaway", "metric_hang", "ui_hang", "ui_fault", "core_failed", "core_pion_fallback"]);
 const KINDS = new Set([
   "app.first_page", "app.first_page_ready", "app.fresh", "ui.chat_open", "ui.interaction", "ui.hang_summary", "bar.switch", "chat.send.e2e",
   "client.error", "mesh.connect", "mesh.route", "mesh.race", "mesh.speed",
   "station.connect", "station.reconnect", "station.back", "station.fresh", "station.first_round",
+  "push.received", "push.bring",
 ]);
 
 /** The network label comes from the Worker's metadata. The sender's OTLP resource is untrusted. */
@@ -420,6 +424,26 @@ export function extractClientMetrics(
               row.bytes = sum(row.bytes, Math.round(bytes ?? 0));
               row.ms = sum(row.ms, Math.round(ms ?? 0));
             }
+            break;
+          }
+          case "push.received": {
+            count("push_received");
+            const show = get("push.show");
+            if (show === true) count("push_shown");
+            else if (show === false) count("push_suppressed");
+            const deliveryMs = n("push.delivery_ms");
+            if (deliveryMs !== undefined && deliveryMs <= MAX_CLOCK_JUMP_MS) histogram("push_delivery", deliveryMs);
+            break;
+          }
+          case "push.bring": {
+            const outcome = text(get("push.outcome"));
+            if (outcome === "ok") count("push_bring_ok");
+            else if (outcome === "timeout") count("push_bring_timeout");
+            else if (outcome === "cancelled") count("push_bring_cancelled");
+            else if (outcome === "stale") count("push_bring_stale");
+            else if (outcome === "skipped") count("push_bring_skipped");
+            const bringMs = n("push.bring_ms") ?? duration(span);
+            if (outcome === "ok" && bringMs !== undefined && bringMs <= MAX_CLOCK_JUMP_MS) histogram("push_bring", bringMs);
             break;
           }
         }

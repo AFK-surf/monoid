@@ -5,11 +5,9 @@
 
 import "base_codec"
 import "host_http"
-import "host_native"
 import "host_runtime"
 import "host_shim"
 import "sql_db"
-import "station_common"
 import "station_jobs"
 import "station_store"
 import "station_sys"
@@ -56,7 +54,8 @@ fn jp_jobs_extract_text(res : Option[base_codec::Json]) -> (String, Bool) {
   }
 }
 
-test "parity(jobs): live job_start entrypoint enforces bounded JOB_AT_PORT and 20-job running limit" {
+test "parity(jobs): live job_start entrypoint enforces bounded JOB_AT_PORT and 20-job running limit" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("jobs-start-bounds")
   let work = dir + "/work"
   jp_jobs_must(station_sys::mkdir_p(work), "mkdir work")
@@ -173,48 +172,6 @@ test "parity(jobs): live job_start entrypoint enforces bounded JOB_AT_PORT and 2
   jno_rm_dir(dir)
 }
 
-fn jp_jobs_serve_screen_conn(cfd : Int64, jobs : station_jobs::JobManager) -> String {
-  let sb = StringBuilder::new()
-  let mut raw = ""
-  let mut sep = -1
-  let mut reads = 0
-  while reads < 16 {
-    reads = reads + 1
-    match host_native::sock_read(cfd, -1, 200) {
-      Ok(b) if b.length() > 0 => {
-        sb.write_string(b.to_string())
-        raw = sb.to_string()
-        sep = raw.index_of("\r\n\r\n")
-        if sep >= 0 && raw.length() > sep + 4 { break }
-      }
-      _ => break
-    }
-  }
-  if sep < 0 {
-    host_native::sock_close(cfd)
-    return ""
-  }
-  let head = raw.slice(0, sep)
-  let body = raw.slice(sep + 4, raw.length())
-  let mut auth = ""
-  for line in head.split("\r\n") {
-    let low = station_common::ascii_lower(line)
-    if low.starts_with("authorization:") {
-      auth = line.slice(14, line.length()).trim()
-    }
-  }
-  let ans = jobs.handle_screen(auth, body, host_shim::wall_ms())
-  let screen = match base_codec::json_get(ans.body, "screen") {
-    Some(Str(s)) => s
-    _ => ""
-  }
-  let resp_body = base_codec::json_stringify(ans.body)
-  let resp = "HTTP/1.1 " + ans.status.to_string() + " OK\r\nContent-Type: application/json\r\nContent-Length: " + resp_body.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + resp_body
-  let _ = host_native::sock_write(cfd, resp.to_bytes(), -1, 500)
-  host_native::sock_close(cfd)
-  screen
-}
-
 fn jp_jobs_drain_shim(jobs : station_jobs::JobManager, wait_ms : Int64) -> Unit {
   match host_shim::wait(wait_ms) {
     Some(host_shim::HostEvent::Sys(id, payload)) => {
@@ -231,28 +188,6 @@ fn jp_jobs_drain_shim(jobs : station_jobs::JobManager, wait_ms : Int64) -> Unit 
   let _ = jobs.tick_stops(host_shim::wall_ms())
 }
 
-fn jp_jobs_serve_until_released(jobs : station_jobs::JobManager, lfd : Int64, deadline_ms : Int64) -> Bool {
-  let mut saw_yours = false
-  let mut released = false
-  while host_shim::now_ms() < deadline_ms {
-    if released && jobs.screen_claims.length() == 0 { return true }
-    // host_sock_accept closes the listener on timeout, so stop accepting as soon as the waiter has taken and given back the screen.
-    match host_native::sock_accept(lfd, -1, 3000) {
-      Ok(cfd) => {
-        let screen = jp_jobs_serve_screen_conn(cfd, jobs)
-        if screen == "yours" {
-          saw_yours = true
-        } else if screen == "given" && saw_yours {
-          released = true
-        }
-      }
-      Err(_) => return false
-    }
-    jp_jobs_drain_shim(jobs, 0L)
-  }
-  released && jobs.screen_claims.length() == 0
-}
-
 fn jp_jobs_pump_until(jobs : station_jobs::JobManager, pred : () -> Bool, deadline_ms : Int64) -> Bool {
   while host_shim::now_ms() < deadline_ms {
     if pred() { return true }
@@ -262,166 +197,8 @@ fn jp_jobs_pump_until(jobs : station_jobs::JobManager, pred : () -> Bool, deadli
   pred()
 }
 
-test "parity(jobs): stillfail-job screen and show coordinate via POSIX gate and loopback /jobs/screen" {
-  if station_sys::os_name() == "win32" { return }
-  let dir = scratch("jobs-screen-fifo")
-  let work = dir + "/work"
-  jp_jobs_must(station_sys::mkdir_p(work), "mkdir work")
-  jp_jobs_must(host_native::acquire_shell(dir), "acquire_shell")
-
-  let (lfd, port) = match host_native::sock_listen_local() {
-    Ok(p) => p
-    Err(e) => panic("sock_listen_local: " + e)
-  }
-
-  let said : Array[String] = []
-  let jobs = station_jobs::JobManager::new(
-    dir,
-    station_jobs::sys_fs(),
-    station_jobs::real_proc_backend(),
-    "http://127.0.0.1:" + port.to_string() + "/jobs/notify",
-    fn(_s : String, t : String) -> Unit { said.push(t) },
-    fn(_j : station_jobs::JobRecord) -> Unit {},
-  )
-  // Each job's `stillfail-job` is the station's real `stillfail-cli` (pion/cli: `native.ts run cli`).
-  let cli = match station_sys::env_get("STILLFAIL_CLI") {
-    Some(p) if p != "" && station_sys::stat_raw_err(p).is_ok() => p
-    _ => panic("STILLFAIL_CLI does not name the station's stillfail-cli (node scripts/native.ts run cli -- …)")
-  }
-  jp_jobs_must(jobs.install_command(cli, false), "install stillfail-job from " + cli)
-
-  // 1. stillfail-job screen: first holds screen until gate opens; next waits then runs after first finishes
-  let gate1 = dir + "/gate1"
-  let first = match jobs.start(station_jobs::JobStartRequest::{
-    session: "s1", name: "shots",
-    command: "stillfail-job screen sh -c 'touch first.in; while [ ! -e \"" + gate1 + "\" ]; do sleep 0.05; done; touch first.out'; echo \"first $?\"",
-    cwd: work, port: None, watch: false, id: None, queued: false, screen: false, small: false, pipe_stdio: false,
-  }, host_shim::wall_ms()) { Ok(j) => j; Err(e) => panic("start first: " + e) }
-  // Accept first's `take`
-  match host_native::sock_accept(lfd, -1, 5000) {
-    Ok(cfd) => { let _ = jp_jobs_serve_screen_conn(cfd, jobs) }
-    Err(e) => panic("accept first take: " + e)
-  }
-  jp_jobs_must(jp_jobs_pump_until(jobs, fn() -> Bool {
-    (station_jobs::sys_fs().lstat)(work + "/first.in").is_some()
-  }, host_shim::now_ms() + 5000L), "first acquired screen")
-
-  let next = match jobs.start(station_jobs::JobStartRequest::{
-    session: "s2", name: "more shots",
-    command: "stillfail-job screen sh -c '[ -e first.out ] && touch next.after; exit 3'; echo \"next $?\"",
-    cwd: work, port: None, watch: false, id: None, queued: false, screen: false, small: false, pipe_stdio: false,
-  }, host_shim::wall_ms()) { Ok(j) => j; Err(e) => panic("start next: " + e) }
-  // Accept next's initial `take` -> returns `waiting`
-  match host_native::sock_accept(lfd, -1, 5000) {
-    Ok(cfd) => { let _ = jp_jobs_serve_screen_conn(cfd, jobs) }
-    Err(e) => panic("accept next take: " + e)
-  }
-  jp_jobs_must(jp_jobs_pump_until(jobs, fn() -> Bool {
-    match jobs.log(next.id, lines=5) {
-      Ok(txt) => txt.contains("waiting for the screen")
-      Err(_) => false
-    }
-  }, host_shim::now_ms() + 5000L), "next logged waiting for the screen")
-  jp_jobs_must(said.length() == 0, "neither running job reported ended while waiting")
-
-  jp_jobs_must(station_sys::write_file_atomic(gate1, "go".to_bytes()), "open gate1")
-  // Serve `first give`, `next take` (possibly retried), and `next give` without a trailing idle accept.
-  jp_jobs_must(jp_jobs_serve_until_released(jobs, lfd, host_shim::now_ms() + 10000L), "next took and released screen after first finished")
-  jp_jobs_must(jp_jobs_pump_until(jobs, fn() -> Bool {
-    (station_jobs::sys_fs().lstat)(work + "/next.after").is_some() && jobs.screen_claims.length() == 0
-  }, host_shim::now_ms() + 5000L), "next ran after first finished")
-  jp_jobs_must(jp_jobs_pump_until(jobs, fn() -> Bool {
-    let s1 = match jobs.get(first.id) { Some(j) => !station_jobs::job_state_is_up(j.state); None => true }
-    let s2 = match jobs.get(next.id) { Some(j) => !station_jobs::job_state_is_up(j.state); None => true }
-    s1 && s2
-  }, host_shim::now_ms() + 5000L), "both screen jobs finished")
-  let l1 = jobs.log(first.id, lines=5).unwrap_or("")
-  let l2 = jobs.log(next.id, lines=5).unwrap_or("")
-  jp_jobs_must(l1.contains("first 0"), "first exit code 0, got: " + l1)
-  jp_jobs_must(l2.contains("next 3"), "next exit code 3, got: " + l2)
-
-  // Unset STILLFAIL_JOB_SCREEN runs command directly
-  let old_j = match jobs.start(station_jobs::JobStartRequest::{
-    session: "s3", name: "old",
-    command: "STILLFAIL_JOB_SCREEN= stillfail-job screen sh -c 'exit 5'; echo \"old $?\"",
-    cwd: work, port: None, watch: false, id: None, queued: false, screen: false, small: false, pipe_stdio: false,
-  }, host_shim::wall_ms()) { Ok(j) => j; Err(e) => panic("start old: " + e) }
-  jp_jobs_must(jp_jobs_pump_until(jobs, fn() -> Bool {
-    match jobs.get(old_j.id) { Some(j) => !station_jobs::job_state_is_up(j.state); None => true }
-  }, host_shim::now_ms() + 5000L), "old job finished")
-  let l_old = jobs.log(old_j.id, lines=5).unwrap_or("")
-  jp_jobs_must(l_old.contains("old 5"), "unset STILLFAIL_JOB_SCREEN ran command directly, got: " + l_old)
-
-  // 2. stillfail-job show: waits while shots holds screen, then runs holding nothing so more runs immediately
-  let gate2 = dir + "/gate2"
-  let shots = match jobs.start(station_jobs::JobStartRequest::{
-    session: "s1", name: "shots",
-    command: "stillfail-job screen sh -c 'touch shots.in; while [ ! -e \"" + gate2 + "\" ]; do sleep 0.05; done'; echo \"shots $?\"",
-    cwd: work, port: None, watch: false, id: None, queued: false, screen: false, small: false, pipe_stdio: false,
-  }, host_shim::wall_ms()) { Ok(j) => j; Err(e) => panic("start shots: " + e) }
-  match host_native::sock_accept(lfd, -1, 5000) {
-    Ok(cfd) => { let _ = jp_jobs_serve_screen_conn(cfd, jobs) }
-    Err(e) => panic("accept shots take: " + e)
-  }
-  jp_jobs_must(jp_jobs_pump_until(jobs, fn() -> Bool {
-    (station_jobs::sys_fs().lstat)(work + "/shots.in").is_some()
-  }, host_shim::now_ms() + 5000L), "shots acquired screen")
-
-  let vm = match jobs.start(station_jobs::JobStartRequest::{
-    session: "s2", name: "a VM to try",
-    command: "stillfail-job show sh -c 'touch vm.up; sleep 60'",
-    cwd: work, port: None, watch: false, id: None, queued: false, screen: false, small: false, pipe_stdio: false,
-  }, host_shim::wall_ms()) { Ok(j) => j; Err(e) => panic("start vm: " + e) }
-  match host_native::sock_accept(lfd, -1, 5000) {
-    Ok(cfd) => { let _ = jp_jobs_serve_screen_conn(cfd, jobs) }
-    Err(e) => panic("accept vm take: " + e)
-  }
-  jp_jobs_must(jp_jobs_pump_until(jobs, fn() -> Bool {
-    match jobs.log(vm.id, lines=5) {
-      Ok(txt) => txt.contains("waiting for the screen (shots (")
-      Err(_) => false
-    }
-  }, host_shim::now_ms() + 5000L), "show waited naming shots")
-  jp_jobs_must((station_jobs::sys_fs().lstat)(work + "/vm.up").is_none(), "vm not up while shots holds screen")
-
-  jp_jobs_must(station_sys::write_file_atomic(gate2, "go".to_bytes()), "open gate2")
-  // `stillfail-job show` gives back the screen before launching `sh -c 'touch vm.up; sleep 60'`;
-  // stop accepting on `lfd` right after `vm` releases so a slow `touch vm.up` never triggers an idle accept timeout that closes `lfd`.
-  jp_jobs_must(jp_jobs_serve_until_released(jobs, lfd, host_shim::now_ms() + 10000L), "vm took and released screen after shots finished")
-  jp_jobs_must(jp_jobs_pump_until(jobs, fn() -> Bool {
-    (station_jobs::sys_fs().lstat)(work + "/vm.up").is_some() && jobs.screen_claims.length() == 0
-  }, host_shim::now_ms() + 10000L), "vm came up once shots ended and released screen")
-
-  // show holds nothing: another screen command runs immediately while vm stays running
-  let more = match jobs.start(station_jobs::JobStartRequest::{
-    session: "s3", name: "more shots",
-    command: "stillfail-job screen sh -c 'exit 0'; echo \"more $?\"",
-    cwd: work, port: None, watch: false, id: None, queued: false, screen: false, small: false, pipe_stdio: false,
-  }, host_shim::wall_ms()) { Ok(j) => j; Err(e) => panic("start more: " + e) }
-  // Serve more's `take` and `give`
-  match host_native::sock_accept(lfd, -1, 5000) {
-    Ok(cfd) => { let _ = jp_jobs_serve_screen_conn(cfd, jobs) }
-    Err(e) => panic("accept more take: " + e)
-  }
-  match host_native::sock_accept(lfd, -1, 5000) {
-    Ok(cfd) => { let _ = jp_jobs_serve_screen_conn(cfd, jobs) }
-    Err(e) => panic("accept more give: " + e)
-  }
-  jp_jobs_must(jp_jobs_pump_until(jobs, fn() -> Bool {
-    match jobs.get(more.id) { Some(j) => !station_jobs::job_state_is_up(j.state); None => true }
-  }, host_shim::now_ms() + 5000L), "more finished while vm still running")
-  let l_more = jobs.log(more.id, lines=5).unwrap_or("")
-  jp_jobs_must(l_more.contains("more 0"), "more exit code 0, got: " + l_more)
-  jp_jobs_must(match jobs.get(vm.id) { Some(j) => station_jobs::job_state_is_up(j.state); None => false }, "vm still running")
-  let _ = jobs.stop(vm.id, host_shim::wall_ms(), true)
-  let _ = jobs.stop(shots.id, host_shim::wall_ms(), true)
-
-  host_native::sock_listen_close(lfd)
-  host_native::release_shell()
-  jno_rm_dir(dir)
-}
-
-test "parity(jobs): workspace-leave stop_all_live_jobs stops services & earlier-station jobs and appends reason" {
+test "parity(jobs): workspace-leave stop_all_live_jobs stops services & earlier-station jobs and appends reason" (w : World) {
+  host_shim::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = scratch("jobs-stop-all")
   let work = dir + "/work"
@@ -485,6 +262,10 @@ test "parity(jobs): workspace-leave stop_all_live_jobs stops services & earlier-
   )
   let stored_prev = match station_store::get_job(db, j_prev.id) { Ok(Some(r)) => stored_job(r); _ => panic("get_job prev") }
   jp_jobs_must(jobs2.adopt_from_store(stored_prev, host_shim::wall_ms()), "adopt earlier-station job")
+  // (this station is monoid's: its own lines go under its name, the sessions program's among them)
+  jobs2.said_as = fn() -> String { "monoid" }
+  jp_jobs_must(jobs2.note_of_program("[still.fail] could not start: x\n") == "[monoid] could not start: x\n", "the program's line under the product's name")
+  jp_jobs_must(jobs2.note_of_program("[other] still.fail\n") == "[other] still.fail\n", "any other text as it came")
   let stopped2 = match stop_all_live_jobs(db, jobs2, "the station was removed from its workspace") {
     Ok(xs) => xs
     Err(e) => panic("stop_all_live_jobs2 failed: " + e)
@@ -495,7 +276,7 @@ test "parity(jobs): workspace-leave stop_all_live_jobs stops services & earlier-
   let probe = station_sys::proc_kill(prev_pgid, station_sys::SIG_PROBE, true)
   jp_jobs_must(station_sys::proc_kill_is_esrch(probe), "adopted job pgid killed (ESRCH)")
   let log_prev = match (station_jobs::sys_fs().read_file)(j_prev.log_path) { Some(s) => s; None => "" }
-  jp_jobs_must(log_prev.ends_with("[still.fail] stopped: the station was removed from its workspace\n"), "adopted job log ends with stop reason")
+  jp_jobs_must(log_prev.ends_with("[monoid] stopped: the station was removed from its workspace\n"), "adopted job log ends with stop reason")
   jp_jobs_must(said2.length() == 0, "no agent notices on stop_all_live_jobs")
 
   st.close()

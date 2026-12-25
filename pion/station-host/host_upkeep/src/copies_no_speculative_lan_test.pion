@@ -1,0 +1,327 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "station_common"
+import "station_replica"
+import "station_sys"
+
+fn nsl_known(gen : String, to : Int64, made : Int64) -> Known {
+  Known::{
+    gen: gen,
+    batches: Map::new(),
+    files: Map::new(),
+    others: Map::new(),
+    unverified: false,
+    unverified_gens: Map::new(),
+    to: to,
+    made: made,
+    kept: Map::new(),
+    manifest: None,
+    head_digest: "",
+    head: None,
+  }
+}
+
+fn nsl_drain_changes(handle : CopiesHandle) -> Unit {
+  while handle.overview_state.changes.try_recv() is Ok(_) { () }
+  handle.overview_state.change_pending.store(0)
+}
+
+test "copies_no_speculative_lan: off-LAN peer stays out of targets on not_lan_over, 0 notify on re-failure, 1 notify on lan_went" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("nsl-offlan")
+  let ws = "ws-nsl-1"
+  let here = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let handle = rw3_make_handle(data)
+  let plane = host_mesh::PlaneInbox::new()
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(1)
+  let c = cof_make_copies(data, plane, handle, exports)
+  c.here = here
+  c.home = ws
+  c.workspaces = [ws]
+  c.of.set(ws, [here, peer])
+  c.heads.set(ws, cqo_head(ws, here, 10L, 1))
+
+  let t0 = 100000L
+  c.found_not_lan(peer, t0)
+  debug_assert(c.targets(ws).length() == 0, "off-LAN peer excluded")
+  nsl_drain_changes(handle)
+
+  // Expiry moves peer to not_lan_probing without speculative LAN promotion or overview churn.
+  let t1 = t0 + NOT_LAN_FIRST_MS
+  let back = c.not_lan_over(t1)
+  debug_assert(back == [ws], "workspace returned for probing")
+  debug_assert(!c.not_lan.contains(peer), "removed from not_lan")
+  debug_assert(c.not_lan_probing.contains(peer), "held in not_lan_probing")
+  debug_assert(c.targets(ws).length() == 0, "not speculatively promoted to targets")
+  cqo_assert_quiet(handle, "not_lan_over emits 0 notifications")
+
+  // Still off-LAN: found_not_lan clears not_lan_probing, doubles backoff, emits 0 notifications.
+  c.found_not_lan(peer, t1)
+  debug_assert(!c.not_lan_probing.contains(peer), "not_lan_probing cleared on found_not_lan")
+  debug_assert(c.not_lan_tries.get(peer) == Some(1), "tries incremented")
+  debug_assert(c.not_lan.get(peer) == Some(t1 + 2L * NOT_LAN_FIRST_MS), "backoff doubled")
+  debug_assert(c.targets(ws).length() == 0, "still excluded")
+  cqo_assert_quiet(handle, "probing found_not_lan emits 0 notifications")
+
+  // Next expiry followed by lan_went promotes peer into targets and notifies once.
+  let t2 = t1 + 2L * NOT_LAN_FIRST_MS
+  let _ = c.not_lan_over(t2)
+  cqo_assert_quiet(handle, "second not_lan_over emits 0 notifications")
+  c.lan_went(peer)
+  debug_assert(!c.not_lan_probing.contains(peer) && !c.not_lan.contains(peer), "lan_went clears probing/backoff")
+  debug_assert(c.targets(ws) == [peer], "peer promoted to targets on lan_went")
+  cqo_assert_notified(handle, "lan_went emits 1 notification")
+  cqo_assert_quiet(handle, "no extra notifications after lan_went")
+
+  handle.stop()
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "copies_no_speculative_lan: direct/relay peer keeps path and k.known across not_lan_over and same-path probe failure, upgrades on Ok" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("nsl-chatpath")
+  let ws = "ws-nsl-2"
+  let here = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let handle = rw3_make_handle(data)
+  let plane = host_mesh::PlaneInbox::new()
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(1)
+  let c = cof_make_copies(data, plane, handle, exports)
+  c.here = here
+  c.home = ws
+  c.workspaces = [ws]
+  c.of.set(ws, [here, peer])
+  let h = cqo_head(ws, here, 20L, 2)
+  c.heads.set(ws, h)
+
+  // Verify backup_limit probe_lan override for sync.
+  debug_assert(backup_limit("sync", "direct") == "direct", "normal direct")
+  debug_assert(backup_limit("sync", "relay") == "any", "normal relay")
+  debug_assert(backup_limit("sync", "direct", probe_lan=true) == "lan", "probe_lan forces lan on direct")
+  debug_assert(backup_limit("sync", "relay", probe_lan=true) == "lan", "probe_lan forces lan on relay")
+
+  // Seed synced direct peer with k.known and not_lan backoff.
+  let t0 = 200000L
+  c.paths.set(peer, "direct")
+  c.found_not_lan(peer, t0)
+  let k = c.keeping_of(ws + "\n" + peer)
+  k.known = Some(nsl_known(h.gen, h.to, h.made))
+  k.head = head_said(h)
+  k.to = h.to
+  k.at = t0
+  c.publish_overview_snapshot()
+  nsl_drain_changes(handle)
+
+  // not_lan_over must preserve paths[peer] and k.known and emit 0 notifications.
+  let t1 = t0 + NOT_LAN_FIRST_MS
+  let back = c.not_lan_over(t1)
+  debug_assert(back == [ws], "ws returned")
+  debug_assert(c.paths.get(peer) == Some("direct"), "direct path preserved")
+  debug_assert(k.known is Some(_), "k.known preserved on not_lan_over")
+  debug_assert(c.targets(ws) == [peer], "direct peer remains in targets")
+  cqo_assert_quiet(handle, "not_lan_over quiet for direct peer")
+
+  // Probe returns NOT_LAN_WHY with path unchanged ("direct"): sends RPC despite synced k.known,
+  // preserves k.known, does not trigger on_relevel, and emits 0 notifications.
+  let asks : Array[String] = []
+  let relevels : Array[Int] = [0]
+  c.probe_not_lan_peers_on(ws, fn(p : String) -> Unit {
+    c.level_on(
+      ws,
+      p,
+      false,
+      false,
+      fn(_w2 : String, _p2 : String, req : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+        asks.push(jstr(req, "method"))
+        // Simulate ask_counted keeping path = "direct" on NOT_LAN_WHY.
+        c.paths.set(p, "direct")
+        Err(Failed::{ refused: false, why: host_mesh::NOT_LAN_WHY, unreached: false })
+      },
+      fn(_hs : Array[String]) -> Result[Map[String, String], String] { Ok(Map::new()) },
+      fn() -> Int64 { t1 },
+      fn(_msg : String) -> Unit { () },
+      fn(_w2 : String, p2 : String) -> String { p2 },
+      fn() -> Option[Array[String]] { None },
+      fn(_p2 : String, _w2 : String, _f : Failed, _was_away : Bool) -> (String, Bool) {
+        relevels[0] = relevels[0] + 1
+        ("offline", false)
+      },
+      probe_lan=true,
+    )
+  })
+  debug_assert(asks.length() == 1 && asks[0] == "replica.held", "probe sent replica.held despite synced k.known")
+  debug_assert(relevels[0] == 0, "no probe_peer / failover on same-path NOT_LAN_WHY")
+  debug_assert(k.known is Some(_), "k.known preserved after same-path probe NOT_LAN_WHY")
+  debug_assert(c.paths.get(peer) == Some("direct"), "path stays direct")
+  debug_assert(!c.not_lan_probing.contains(peer), "probing cleared")
+  debug_assert(c.not_lan.get(peer) == Some(t1 + 2L * NOT_LAN_FIRST_MS), "backoff doubled")
+  cqo_assert_quiet(handle, "same-path NOT_LAN_WHY probe emits 0 notifications")
+
+  // Next expiry: probe succeeds on LAN -> paths upgrades to "lan", lan_went notifies once.
+  let t2 = t1 + 2L * NOT_LAN_FIRST_MS
+  let _ = c.not_lan_over(t2)
+  cqo_assert_quiet(handle, "second not_lan_over quiet")
+  let held_ok = base_codec::json_obj([
+    ("gens", base_codec::json_arr([
+      base_codec::json_obj([
+        ("gen", base_codec::json_str(h.gen)),
+        ("to", base_codec::json_int64(h.to)),
+        ("made", base_codec::json_int64(h.made)),
+        ("batches", base_codec::json_arr([])),
+        ("files", base_codec::json_arr([])),
+      ]),
+    ])),
+    ("files", base_codec::json_arr([])),
+  ])
+  c.probe_not_lan_peers_on(ws, fn(p : String) -> Unit {
+    c.level_on(
+      ws,
+      p,
+      false,
+      false,
+      fn(_w2 : String, _p2 : String, _req : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+        // Simulate ask_counted Ok(_) with limit == "lan".
+        c.paths.set(p, "lan")
+        c.lan_went(p)
+        Ok(host_mesh::PeerAnswer::{ result: base_codec::json_stringify(held_ok), raw: None })
+      },
+      fn(_hs : Array[String]) -> Result[Map[String, String], String] { Ok(Map::new()) },
+      fn() -> Int64 { t2 },
+      fn(_msg : String) -> Unit { () },
+      fn(_w2 : String, p2 : String) -> String { p2 },
+      fn() -> Option[Array[String]] { None },
+      fn(_p2 : String, _w2 : String, _f : Failed, _was_away : Bool) -> (String, Bool) { ("error", false) },
+      probe_lan=true,
+    )
+  })
+  debug_assert(c.paths.get(peer) == Some("lan"), "upgraded to lan")
+  debug_assert(!c.not_lan_probing.contains(peer) && !c.not_lan.contains(peer), "cleared probing and backoff")
+  cqo_assert_notified(handle, "LAN upgrade emits 1 notification")
+  cqo_assert_quiet(handle, "no extra notifications after LAN upgrade")
+
+  handle.stop()
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "copies_no_speculative_lan: non-NOT_LAN probe error and unpublishable head clear not_lan_probing without deadlock" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("nsl-cleanup")
+  let ws = "ws-nsl-3"
+  let here = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let handle = rw3_make_handle(data)
+  let plane = host_mesh::PlaneInbox::new()
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(1)
+  let c = cof_make_copies(data, plane, handle, exports)
+  c.here = here
+  c.home = ws
+  c.workspaces = [ws]
+  c.of.set(ws, [here, peer])
+  c.publish_overview_snapshot()
+  nsl_drain_changes(handle)
+
+  // Case 1: no publishable head -> clears not_lan_probing with 0 RPC and 0 notifications.
+  let t0 = 300000L
+  c.found_not_lan(peer, t0)
+  nsl_drain_changes(handle)
+  let _ = c.not_lan_over(t0 + NOT_LAN_FIRST_MS)
+  debug_assert(c.not_lan_probing.contains(peer), "in not_lan_probing")
+  let mut probed = 0
+  c.probe_not_lan_peers_on(ws, fn(_p : String) -> Unit { probed += 1 })
+  debug_assert(probed == 0, "0 RPC when no publishable head")
+  debug_assert(!c.not_lan_probing.contains(peer), "not_lan_probing cleared when no publishable head")
+  cqo_assert_quiet(handle, "no overview notification when clearing unpublishable head probe")
+
+  // Case 2: publishable head, probe fails with non-NOT_LAN error (offline/timeout) -> clears not_lan_probing.
+  c.heads.set(ws, cqo_head(ws, here, 5L, 1))
+  c.found_not_lan(peer, t0 + NOT_LAN_FIRST_MS)
+  nsl_drain_changes(handle)
+  let t1 = t0 + NOT_LAN_FIRST_MS + 2L * NOT_LAN_FIRST_MS
+  let _ = c.not_lan_over(t1)
+  debug_assert(c.not_lan_probing.contains(peer), "in not_lan_probing again")
+  c.probe_not_lan_peers_on(ws, fn(p : String) -> Unit {
+    c.level_on(
+      ws,
+      p,
+      false,
+      false,
+      fn(_w2 : String, _p2 : String, _req : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+        Err(Failed::{ refused: false, why: "peer offline", unreached: true })
+      },
+      fn(_hs : Array[String]) -> Result[Map[String, String], String] { Ok(Map::new()) },
+      fn() -> Int64 { t1 },
+      fn(_msg : String) -> Unit { () },
+      fn(_w2 : String, p2 : String) -> String { p2 },
+      fn() -> Option[Array[String]] { None },
+      fn(_p2 : String, _w2 : String, _f : Failed, _was_away : Bool) -> (String, Bool) { ("offline", false) },
+      probe_lan=true,
+    )
+  })
+  debug_assert(!c.not_lan_probing.contains(peer), "not_lan_probing cleared after offline error")
+  debug_assert(!c.not_lan.contains(peer), "not re-added to not_lan on offline error")
+
+  handle.stop()
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "copies_no_speculative_lan: would_target_if_lan false skips probe with 0 RPC, 0 notify, and preserves not_lan_tries" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("nsl-skip")
+  let ws = "ws-nsl-4"
+  let here = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let p1 = "1111111111111111111111111111111111111111111111111111111111111111"
+  let p2 = "2222222222222222222222222222222222222222222222222222222222222222"
+  let p3 = "3333333333333333333333333333333333333333333333333333333333333333"
+  let order = station_replica::ranked(ws, here, [here, p1, p2, p3])
+  debug_assert(order.length() == 3, "three peers ranked")
+  let top0 = order[0]
+  let top1 = order[1]
+  let low = order[2]
+
+  let handle = rw3_make_handle(data)
+  let plane = host_mesh::PlaneInbox::new()
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(1)
+  let c = cof_make_copies(data, plane, handle, exports)
+  c.here = here
+  c.home = ws
+  c.workspaces = [ws]
+  c.of.set(ws, [here, top0, top1, low])
+  c.heads.set(ws, cqo_head(ws, here, 10L, 1))
+  c.paths.set(top0, "lan")
+  c.paths.set(top1, "lan")
+
+  let t0 = 400000L
+  c.found_not_lan(low, t0)
+  debug_assert(c.not_lan_tries.get(low) == Some(0), "initial tries = 0")
+  c.publish_overview_snapshot()
+  nsl_drain_changes(handle)
+
+  // Two healthy LAN keepers already rank ahead of `low`, so would_target_if_lan is false.
+  debug_assert(!c.would_target_if_lan(ws, low), "low would not be targeted even on LAN")
+  let _ = c.not_lan_over(t0 + NOT_LAN_FIRST_MS)
+  let mut probed = 0
+  c.probe_not_lan_peers_on(ws, fn(_p : String) -> Unit { probed += 1 })
+  debug_assert(probed == 0, "0 RPC when would_target_if_lan is false")
+  debug_assert(!c.not_lan_probing.contains(low), "not_lan_probing removed")
+  debug_assert(c.not_lan_tries.get(low) == Some(0), "not_lan_tries preserved")
+  cqo_assert_quiet(handle, "0 overview notifications when skipping probe")
+
+  // Also check manual mode exclusion and accepts == Some(false).
+  c.backup = station_replica::read_backup_config(base_codec::json_obj([
+    ("backup", base_codec::json_obj([
+      ("mode", base_codec::json_str("manual")),
+      ("stations", base_codec::json_arr([base_codec::json_str(top0)])),
+    ])),
+  ]))
+  debug_assert(c.would_target_if_lan(ws, top0), "manual listed peer is eligible")
+  debug_assert(!c.would_target_if_lan(ws, top1), "manual unlisted peer is not eligible")
+  c.backup = station_replica::read_backup_config(base_codec::json_obj([("backup", base_codec::json_obj([("stations", base_codec::json_str("auto")), ("acceptOthers", base_codec::json_bool(true))]))]))
+  c.accepts.set(top0, false)
+  debug_assert(!c.would_target_if_lan(ws, top0), "refusing peer is not eligible")
+  debug_assert(c.would_target_if_lan(ws, low), "low becomes eligible when top0 refuses")
+
+  handle.stop()
+  let _ = remove_tree_under_root(parent, data)
+}

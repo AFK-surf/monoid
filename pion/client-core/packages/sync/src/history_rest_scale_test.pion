@@ -21,6 +21,7 @@ fn hrs_must(cond : Bool, msg : String) -> Unit {
 }
 
 fn hrs_open(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+  seed_empty_account(s, name)
   let h = match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("open: " + e.message)
@@ -174,6 +175,34 @@ test "history rest: HistQueue takes from its head and puts back before it in ord
   hrs_must(q.length() == 0, "taken whole")
 }
 
+test "history rest: a HistQueue never emptied holds what is left, not every read taken off it" {
+  let q = HistQueue::new()
+  for i in 0..<3 {
+    q.push(HistoryRead::Detail("k" + i.to_string(), "/s/" + i.to_string()))
+  }
+  // A thousand rounds of one read put on and one taken: the queue is never empty, and its array stays bounded.
+  let mut most = 0
+  for i in 3..<1003 {
+    q.push(HistoryRead::Detail("k" + i.to_string(), "/s/" + i.to_string()))
+    let r = q.shift()
+    hrs_must(r.path() == "/s/" + (i - 3).to_string(), "taken in order: " + r.path())
+    if q.items.length() > most {
+      most = q.items.length()
+    }
+  }
+  hrs_must(q.length() == 3, "what is left: " + q.length().to_string())
+  hrs_must(most <= 2 * 64 + 4, "held at most: " + most.to_string())
+  // A batch taken and put back after a compaction keeps its order.
+  let a = q.shift()
+  let b = q.shift()
+  q.put_front([a, b])
+  let paths : Array[String] = []
+  for r in q.take_all() {
+    paths.push(r.path())
+  }
+  hrs_must(paths.join(",") == "/s/1000,/s/1001,/s/1002", "in order: " + paths.join(","))
+}
+
 test "busy reads never certify an empty page, a complete log, or a missing hole" {
   let rt = effect::Runtime::new()
   let fail = [""]
@@ -187,7 +216,7 @@ test "busy reads never certify an empty page, a complete log, or a missing hole"
   let summary = base_codec::json_obj([])
   fail[0] = "n <= ? ORDER BY n DESC LIMIT ?"
   hrs_must(core.page_entries_ask(TCC_ST, 7).is_none(), "entry probe error")
-  for marker in ["json_array_length", "CAST(value AS INTEGER)"] {
+  for marker in ["FROM entry_thing AS t", "CAST(value AS INTEGER)"] {
     fail[0] = marker
     hrs_must(core.page_things_merged(TCC_ST, 7, summary, TCC_N).is_none(), "busy " + marker)
     hrs_must(core.chat_page_reads.things_kept.length() == 0, "no partial things cached")
@@ -217,6 +246,7 @@ test "busy reads never certify an empty page, a complete log, or a missing hole"
 fn hrs_sweep(each : Bool) -> Unit {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("hrs-sweep")
   let tops : Array[Int] = []
   let wrapper = shell::Shell::stood_in(
     rt,
@@ -282,7 +312,8 @@ fn hrs_sweep(each : Bool) -> Unit {
     if q.starts_with("SELECT n FROM entry") && q.contains("ORDER BY n DESC LIMIT ?") { windows += 1 }
     hrs_must(!q.contains("SELECT min(n), max(n), count(*) FROM entry"), "no full scan")
   }
-  // Two windows above the gap, one after each of the first two pages, then ceil(18850 / 512).
+  // Two windows above the gap, one after each of the first two pages; the last page leaves it unbroken from 1, which its
+  // span says without a window more.
   let mut previous = 20001
   for n in tops {
     hrs_must(n < previous, "probe went backwards " + previous.to_string() + " -> " + n.to_string() + " legacy=" + link.each_sweep.to_string())
@@ -290,7 +321,7 @@ fn hrs_sweep(each : Bool) -> Unit {
   }
   let trace : Array[String] = []
   for n in tops { trace.push(n.to_string()) }
-  hrs_must(scans == 1 && windows == 41, trace.join(",") + " legacy=" + link.each_sweep.to_string() + " station scans=" + scans.to_string() + " windows=" + windows.to_string())
+  hrs_must(scans == 1 && windows == 4, trace.join(",") + " legacy=" + link.each_sweep.to_string() + " station scans=" + scans.to_string() + " windows=" + windows.to_string())
   core.stop()
 }
 

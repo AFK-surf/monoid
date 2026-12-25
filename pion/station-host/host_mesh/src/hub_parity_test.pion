@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests closing remaining assertions of:
 // - `station/test/hub-serverless-sleep.test.ts`
 // - `station/test/hub-configuration.test.ts`
@@ -10,6 +11,7 @@ import "host_runtime"
 import "host_shim"
 import "station_cloud"
 import "station_mesh"
+import "station_common"
 
 fn hp_must(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -69,11 +71,11 @@ fn hp_make_plane(
     client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: test_seed(9), id }),
     version: "test",
     serial: 0L,
-    stale_open: false,
+    dark_wake_paused: false, stale_open: false,
     opening: 0L,
     reading: 0L,
     sending: 0L,
-    queued: [],
+    queued: station_common::FifoQueue::new(),
     next: 0L,
     last: "",
     said: [],
@@ -132,7 +134,8 @@ fn hp_reply_pop(rq : ReplyQueue) -> Option[PeerReply] {
   }
 }
 
-test "parity(hub-serverless-sleep): wake-on-mailbox-tell spawns later epoch delivering missed msg & replaced kicks without reconnect" {
+test "parity(hub-serverless-sleep): wake-on-mailbox-tell spawns later epoch delivering missed msg & replaced kicks without reconnect" (w : World) {
+  station_sys::set_world(w)
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
   let id_a = hss_hex_id(1)
   let id_b = hss_hex_id(2)
@@ -251,7 +254,8 @@ test "parity(hub-serverless-sleep): wake-on-mailbox-tell spawns later epoch deli
   hp_must(b2.hub.opening == 0L && b2.hub.handle.is_none(), "B2 stayed disconnected after tick")
 }
 
-test "parity(hub-configuration): dynamic Cloud hub announce/remove, unauthorized JWT invalidation, and locked/non-allowlisted refusal" {
+test "parity(hub-configuration): dynamic Cloud hub announce/remove, unauthorized JWT invalidation, and locked/non-allowlisted refusal" (w : World) {
+  station_sys::set_world(w)
   let ws_open = "ws-open"
   let ws_locked = "ws-locked"
   let ws_off = "ws-off"
@@ -358,7 +362,8 @@ test "parity(hub-configuration): dynamic Cloud hub announce/remove, unauthorized
   hp_must(p.hub.settings.is_none(), "admin disable cleared Hub settings")
 }
 
-test "parity(hub-transport): ask/reply round-trip, disconnected iroh fallback vs strict NoLink, deleted cursor epoch floor, and wake list" {
+test "parity(hub-transport): ask/reply round-trip, disconnected iroh fallback vs strict NoLink, deleted cursor epoch floor, and wake list" (w : World) {
+  station_sys::set_world(w)
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
   let id_a = hss_hex_id(21)
   let id_b = hss_hex_id(22)
@@ -450,7 +455,8 @@ test "parity(hub-transport): ask/reply round-trip, disconnected iroh fallback vs
   }
 }
 
-test "parity(hub-sync): roster-becomes-current re-announce, two-station CAS memory conflict merge, and missed-event state.sync head repair" {
+test "parity(hub-sync): roster-becomes-current re-announce, two-station CAS memory conflict merge, and missed-event state.sync head repair" (w : World) {
+  station_sys::set_world(w)
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
   let id_a = hss_hex_id(31)
   let id_b = hss_hex_id(32)
@@ -549,7 +555,8 @@ test "parity(hub-sync): roster-becomes-current re-announce, two-station CAS memo
   hp_must(b.hub.heads.get(ws) == Some(3L), "head advanced to 3 after state.sync.ok")
 }
 
-test "parity(hub-configuration): Hub welcome/disconnect bidirectionally switches MeshDir per-peer <-> HUB_PEER and marks_sync P2P failover" {
+test "parity(hub-configuration): Hub welcome/disconnect bidirectionally switches MeshDir per-peer <-> HUB_PEER and marks_sync P2P failover" (w : World) {
+  station_sys::set_world(w)
   let ws = MD_WS
   let st_dir = md_station(51, "hub_bidir")
   let id_me = st_dir.dir.id
@@ -647,7 +654,8 @@ test "parity(hub-configuration): Hub welcome/disconnect bidirectionally switches
   st_dir.dir.db.close()
 }
 
-test "parity(hub-transport): oversized hub reply emits explicit size error instead of silent drop and triggers iroh fallback" {
+test "parity(hub-transport): oversized hub reply emits typed code too_large and untyped errors never trigger iroh fallback" (w : World) {
+  station_sys::set_world(w)
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
   let id_a = hss_hex_id(31)
   let id_b = hss_hex_id(32)
@@ -675,23 +683,146 @@ test "parity(hub-transport): oversized hub reply emits explicit size error inste
   hp_must(b.hub_peer_answer(got.token, Ok(PeerAnswer::of(base_codec::json_obj([("blob", base_codec::json_str(sb.to_string()))]), None)), 100L), "B handled oversized answer")
   let b_frames = hp_drain_outbox(b)
   hp_must(b_frames.length() == 1 && hub_text(b_frames[0], "type") == "reply", "B emitted explicit error reply instead of dropping silently")
+  let err_code = hub_text(b_frames[0], "code")
   let err_msg = hub_text(b_frames[0], "error")
-  hp_must(station_mesh::hub_is_reply_too_large(err_msg), "B error message reports hub size cap: " + err_msg)
+  hp_must(err_code == "too_large", "B error reply carries typed code too_large, got: " + err_code)
   hp_must(station_common::json_bool_field(b_frames[0], "refused") != Some(true), "oversized reply is not marked refused")
-  // Hub forwards reply.error as ask.err { code: "error", error: err_msg } -> A with fallback=true retries over iroh!
+  // Contract C: Hub forwarding typed `code: "too_large"` -> A with fallback=true retries over iroh!
   a.hub_peer_frame(base_codec::json_obj([
     ("type", base_codec::json_str("ask.err")), ("id", base_codec::json_str(aid)),
-    ("code", base_codec::json_str("error")), ("error", base_codec::json_str(err_msg)),
+    ("code", base_codec::json_str("too_large")), ("error", base_codec::json_str(err_msg)),
   ]), 110L, 100L)
   let mut iroh_retry = false
   for k in a.net.active.keys() {
     let ex = a.net.active[k]
     if ex.peer == id_b && ex.method == "sync.manifest" { iroh_retry = true }
   }
-  hp_must(iroh_retry && hp_reply_pop(rq).is_none(), "A retried sync.manifest over direct iroh on oversized hub reply")
+  hp_must(iroh_retry && hp_reply_pop(rq).is_none(), "A retried sync.manifest over direct iroh on typed code too_large")
+  // Negative check (Contract C): same English error text WITHOUT `code: "too_large"` must return Other
+  // and must NEVER trigger an iroh retry / replay of a potentially already-applied write!
+  let rq2 = ReplyQueue::new(4)
+  let req2 = base_codec::json_obj([("method", base_codec::json_str("task.start")), ("workspace", base_codec::json_str(ws)), ("key", base_codec::json_str("k2"))])
+  a.ask(Some(ws), id_b, req2, None, None, Reply::{ queue: rq2, token: 78L, wake: 0L }, 120L, 100L)
+  let a_frames2 = hp_drain_outbox(a)
+  hp_must(a_frames2.length() == 1 && hub_text(a_frames2[0], "type") == "ask", "A sent second Hub ask")
+  let aid2 = hub_text(a_frames2[0], "id")
+  a.hub_peer_frame(base_codec::json_obj([
+    ("type", base_codec::json_str("ask.err")), ("id", base_codec::json_str(aid2)),
+    ("code", base_codec::json_str("error")), ("error", base_codec::json_str(err_msg)),
+  ]), 125L, 100L)
+  let mut bad_retry = false
+  for k in a.net.active.keys() {
+    let ex = a.net.active[k]
+    if ex.peer == id_b && ex.method == "task.start" { bad_retry = true }
+  }
+  hp_must(!bad_retry, "untyped ask.err with English text must NOT trigger iroh retry")
+  match hp_reply_pop(rq2) {
+    Some(r) if r.result is Err(_) => ()
+    _ => panic("untyped ask.err must surface Err to caller without replaying")
+  }
 }
 
-test "parity(hub-transport): outbound replica.* is strictly iroh-only while inbound Hub still admits legacy replica.hello and replica.drop" {
+test "an answer of bytes to a hub ask is said too_large, never a refusal: its asker asks again by iroh" (w : World) {
+  station_sys::set_world(w)
+  let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
+  let id_a = hss_hex_id(41)
+  let id_b = hss_hex_id(42)
+  let peers_json = "[{\"id\":\"" + id_a + "\",\"name\":\"a\"},{\"id\":\"" + id_b + "\",\"name\":\"b\"}]"
+  let a = hp_make_plane(id_a, ws, peers_json, MemFs::{ files: Map::new() }, "/hub-by-a", "resident", true, true)
+  let b = hp_make_plane(id_b, ws, peers_json, MemFs::{ files: Map::new() }, "/hub-by-b", "resident", true, true)
+  a.net.endpoint = 1L
+  let b_srv = hp_add_sink(b, "session.handoff.file")
+  let req = base_codec::json_obj([("method", base_codec::json_str("session.handoff.file")), ("workspace", base_codec::json_str(ws)), ("session", base_codec::json_str("chat:c1")), ("name", base_codec::json_str("a.png")), ("binary", base_codec::json_bool(true))])
+  // Asked now: by iroh alone, nothing sent the hub.
+  let rq = ReplyQueue::new(4)
+  a.ask(Some(ws), id_b, req, None, None, Reply::{ queue: rq, token: 81L, wake: 0L }, 100L, 100L)
+  hp_must(hp_drain_outbox(a).length() == 0, "a handed chat's file is never asked by the hub")
+  let mut by_iroh = false
+  for k in a.net.active.keys() {
+    let ex = a.net.active[k]
+    if ex.peer == id_b && ex.method == "session.handoff.file" { by_iroh = true }
+  }
+  hp_must(by_iroh, "it is asked by iroh")
+  // Asked by the hub by a station from before: heard, and its bytes said as what no frame carries.
+  b.hub_peer_frame(base_codec::json_obj([
+    ("type", base_codec::json_str("ask.in")), ("id", base_codec::json_str("old-1")),
+    ("workspace", base_codec::json_str(ws)), ("from", base_codec::json_str(id_a)), ("request", req),
+  ]), 105L, 100L)
+  let got = match b_srv.try_take() { Some(r) => r; None => panic("B did not hear a station from before") }
+  hp_must(b.hub_peer_answer(got.token, Ok(PeerAnswer::of(base_codec::json_obj([("found", base_codec::json_bool(true))]), Some("png".to_bytes()))), 100L), "B answered")
+  let said = hp_drain_outbox(b)
+  hp_must(said.length() == 1 && hub_text(said[0], "code") == "too_large", "typed too_large")
+  hp_must(station_common::json_bool_field(said[0], "refused") != Some(true), "not a refusal")
+}
+
+test "parity(hub-transport): Contract C too_large never replays mutating writes and oversized refusals preserve refused=true" (w : World) {
+  station_sys::set_world(w)
+  let ws = "01HZZZZZZZZZZZZZZZZZZZZZZW"
+  let id_a = hss_hex_id(35)
+  let id_b = hss_hex_id(36)
+  let peers_json = "[{\"id\":\"" + id_a + "\",\"name\":\"a\"},{\"id\":\"" + id_b + "\",\"name\":\"b\"}]"
+  let fs_a = MemFs::{ files: Map::new() }
+  let fs_b = MemFs::{ files: Map::new() }
+  let a = hp_make_plane(id_a, ws, peers_json, fs_a, "/hub-c3-a", "resident", true, true)
+  let b = hp_make_plane(id_b, ws, peers_json, fs_b, "/hub-c3-b", "resident", true, true)
+  a.net.endpoint = 1L
+
+  // 1) Mutating write RPCs must NEVER replay over iroh on typed `code: "too_large"`.
+  // (`file.put` is already iroh-only in `hub_outbound`, so check `hub_failure_route` directly too.)
+  hp_must(station_mesh::hub_failure_route("too_large", "file.put", true) is station_mesh::HubFailure::Other, "file.put too_large must return Other")
+  let write_methods = ["session.message", "connect.event", "task.run", "comma.say", "comma.task"]
+  for i in 0..<write_methods.length() {
+    let method = write_methods[i]
+    let rq = ReplyQueue::new(4)
+    let req = base_codec::json_obj([
+      ("method", base_codec::json_str(method)),
+      ("workspace", base_codec::json_str(ws)),
+      ("key", base_codec::json_str("wk-" + i.to_string())),
+    ])
+    a.ask(Some(ws), id_b, req, None, None, Reply::{ queue: rq, token: (200 + i).to_int64(), wake: 0L }, (200 + i).to_int64(), 100L)
+    let frames = hp_drain_outbox(a)
+    hp_must(frames.length() == 1 && hub_text(frames[0], "type") == "ask", "A sent write ask for " + method)
+    let aid = hub_text(frames[0], "id")
+    a.hub_peer_frame(base_codec::json_obj([
+      ("type", base_codec::json_str("ask.err")), ("id", base_codec::json_str(aid)),
+      ("code", base_codec::json_str("too_large")), ("error", base_codec::json_str("too large")),
+    ]), (205 + i).to_int64(), 100L)
+    let mut replayed = false
+    for k in a.net.active.keys() {
+      let ex = a.net.active[k]
+      if ex.peer == id_b && ex.method == method { replayed = true }
+    }
+    hp_must(!replayed, "mutating write RPC " + method + " must NEVER replay over iroh on too_large")
+    match hp_reply_pop(rq) {
+      Some(r) if r.result is Err(_) => ()
+      _ => panic("mutating write RPC " + method + " must surface Err on too_large")
+    }
+  }
+
+  // 2) Oversized refusal (`Err(long_msg, refused=true)`) keeps `refused=true` and is truncated safely without `code: "too_large"`.
+  let b_srv = hp_add_sink(b, "session.read")
+  let req_r = base_codec::json_obj([("method", base_codec::json_str("session.read")), ("workspace", base_codec::json_str(ws))])
+  b.hub_peer_frame(base_codec::json_obj([
+    ("type", base_codec::json_str("ask.in")), ("id", base_codec::json_str("ov-refuse-1")),
+    ("workspace", base_codec::json_str(ws)), ("from", base_codec::json_str(id_a)),
+    ("request", req_r),
+  ]), 300L, 100L)
+  let got = match b_srv.try_take() { Some(r) => r; None => panic("B missed ask.in") }
+  let sb = StringBuilder::new()
+  // Put a 3-byte UTF-8 rune spanning byte 1024 so truncation must back off cleanly.
+  for _ in 0..<341 { sb.write_string("aaa") }
+  for _ in 0..<100000 { sb.write_string("中") }
+  hp_must(b.hub_peer_answer(got.token, Err(sb.to_string()), 100L), "B handled oversized refusal")
+  let b_frames = hp_drain_outbox(b)
+  hp_must(b_frames.length() == 1 && hub_text(b_frames[0], "type") == "reply", "B emitted bounded refusal reply")
+  hp_must(station_common::json_bool_field(b_frames[0], "refused") == Some(true), "oversized refusal preserves refused=true")
+  hp_must(hub_text(b_frames[0], "code") != "too_large", "oversized refusal must NOT be rewritten to code=too_large")
+  let short_err = hub_text(b_frames[0], "error")
+  hp_must(short_err.to_bytes().length() > 0 && short_err.to_bytes().length() <= 1024, "truncated refusal is bounded <= 1024 bytes")
+}
+
+test "parity(hub-transport): outbound replica.* is strictly iroh-only while inbound Hub still admits legacy replica.hello and replica.drop" (w : World) {
+  station_sys::set_world(w)
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZY"
   let id_a = hss_hex_id(33)
   let id_b = hss_hex_id(34)
@@ -760,7 +891,8 @@ test "parity(hub-transport): outbound replica.* is strictly iroh-only while inbo
   hp_must(p_frames.length() == 1 && hub_text(p_frames[0], "error") == "peer not admitted on this Hub", "inbound Hub still rejects replica.put")
 }
 
-test "parity(hub-transport): work asked of a station by name wakes it, though its method alone would not" {
+test "parity(hub-transport): work asked of a station by name wakes it, though its method alone would not" (w : World) {
+  station_sys::set_world(w)
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
   let id_a = hss_hex_id(1)
   let id_b = hss_hex_id(2)

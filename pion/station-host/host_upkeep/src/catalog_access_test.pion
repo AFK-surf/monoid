@@ -1,5 +1,7 @@
+import "station_sys"
 // The local half of archive deletion uses a real SQLite database and no network.
 import "base_codec"
+import "host_runtime"
 import "crypto"
 import "sql_db"
 import "station_replica"
@@ -9,7 +11,8 @@ fn empty_catalog_replay(_ : station_replica::NormalizedS3Target, _ : String, _ :
   CatalogReplay::{sync:fn(_,_,_){ Ok(()) },stage:fn(_){ () }, observe:fn(_) { Ok(()) }, submit:fn() { Ok(()) } }
 }
 
-test "backup removal: a stale replay cannot advance a pin or remove a new session" {
+test "backup removal: a stale replay cannot advance a pin or remove a new session" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let cfg = ca_backup_cfg(true, false, 15, "kept")
@@ -54,7 +57,8 @@ test "backup removal: a stale replay cannot advance a pin or remove a new sessio
   ca_cleanup(rig.root)
 }
 
-test "backup removal: legacy station names allow only the original manifest read" {
+test "backup removal: legacy station names allow only the original manifest read" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let t = ca_backup_cfg(true, true, 15, "kept").s3[0]
@@ -83,7 +87,8 @@ test "backup removal: legacy station names allow only the original manifest read
   ca_cleanup(rig.root)
 }
 
-test "backup removal: process more than one page even if the first batch fails" {
+test "backup removal: process more than one page even if the first batch fails" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   cb_run(db, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<513) " +
@@ -111,12 +116,13 @@ test "backup removal: process more than one page even if the first batch fails" 
   ca_cleanup(rig.root)
 }
 
-test "backup removal: drain 513 queued deletions in two bounded passes over live archives" {
+test "backup removal: drain 513 queued deletions in two bounded passes over live archives" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let send = rig.bucket.send("kept")
   let mut reads = 0
-  let archive = CloudArchive::new(CloudArchiveConfig::{..rig.cloud().cfg,
+  let archive = ca_archive(CloudArchiveConfig::{..rig.cloud().cfg,
     send:fn(method,url,headers,body) {
       if method=="GET" { reads += 1 }
       send(method,url,headers,body)
@@ -126,7 +132,7 @@ test "backup removal: drain 513 queued deletions in two bounded passes over live
     let id = i.to_string()
     let _ = rig.add_archived("s"+id,i.to_int64(),1000L,"rt-"+id)
   }
-  let now = 1000L+14L*CLOUD_DAY_MS
+  let now = 1000L+6L*CLOUD_DAY_MS
   rig.now_ref[0] = now
   debug_assert(live_ok(archive.upkeep(db,now)).sealed==8,"eight live manifests")
   let binding = delete_target_scope(archive.targets(true)[0])
@@ -148,15 +154,14 @@ test "backup removal: drain 513 queued deletions in two bounded passes over live
   ca_cleanup(rig.root)
 }
 
-test "backup removal: manual cleanup checks the target again before it runs" {
-  let cfg = ca_backup_cfg(true, true, 15, "kept")
+test "backup removal: manual cleanup checks the target again before it runs" (w : World) {
+  station_sys::set_world(w)
+  let cfg = ca_backup_cfg(true, true, 15, "kept", owner="w")
   let rig = CaRig::new()
   let db = rig.db
   let prior = cloud_delete_routes()
   let wake : Channel[Bool] = Channel::new(4)
-  let wakes = CLOUD_BACK_WAKE.lock()
-  wakes.push(wake)
-  CLOUD_BACK_WAKE.unlock()
+  CLOUD_BACK_WAKE.with_lock(fn(wakes) { wakes.push(wake) })
   let request = fn(ws : String) -> Result[Unit, (Int,String)] { request_compaction(rig.root,ws) }
   publish_delete_routes(Some(delete_routes(CA_ORIGIN, "w", [], cfg)))
   debug_assert(compact_request(true, "w", "{}", request).is_ok(), "request")
@@ -168,9 +173,7 @@ test "backup removal: manual cleanup checks the target again before it runs" {
   debug_assert(count() == 1, "a stopped worker cannot finish the request")
   live_ok(manual_compactions(db,rig.cloud()))
   debug_assert(count() == 0, "complete only on the original domain")
-  let done = CLOUD_BACK_WAKE.lock()
-  done.clear()
-  CLOUD_BACK_WAKE.unlock()
+  CLOUD_BACK_WAKE.with_lock(fn(done) { done.clear() })
   publish_delete_routes(prior)
   db.close()
   ca_cleanup(rig.root)
@@ -181,13 +184,17 @@ test "backup removal: manual cleanup checks the target again before it runs" {
 
 fn renamed_target(t : station_replica::NormalizedS3Target) -> station_replica::NormalizedS3Target {
   station_replica::NormalizedS3Target::{
-    id: "alias", name: t.name, endpoint: t.endpoint, region: t.region, bucket: t.bucket, prefix: t.prefix,
+    ws: "w", legacy: true,
+    include_attachments: true,
+    id: "alias", name: t.name, kind: t.kind, endpoint: t.endpoint, region: t.region, bucket: t.bucket,
+    broker_domain: t.broker_domain, broker_token: t.broker_token, prefix: t.prefix,
     encryption_key: t.encryption_key, force_path_style: t.force_path_style, include_transcripts: t.include_transcripts,
     access_key_id: t.access_key_id, secret_access_key: t.secret_access_key,
   }
 }
 
-test "backup removal: keep a removed Live destination and reject a new bucket with its name" {
+test "backup removal: keep a removed Live destination and reject a new bucket with its name" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let cfg = ca_backup_cfg(true, false, 15, "original")
@@ -230,7 +237,8 @@ test "backup removal: keep a removed Live destination and reject a new bucket wi
   ca_cleanup(rig.root)
 }
 
-test "backup removal: only an eligible short conversation gets an expiry bucket" {
+test "backup removal: only an eligible short conversation gets an expiry bucket" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   debug_assert(db.exec(
@@ -252,7 +260,8 @@ test "backup removal: only an eligible short conversation gets an expiry bucket"
   ca_cleanup(rig.root)
 }
 
-test "backup removal: only an authenticated ledger page schedules session cleanup" {
+test "backup removal: only an authenticated ledger page schedules session cleanup" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let objects : Map[String, Bytes] = Map::new()
@@ -274,11 +283,13 @@ test "backup removal: only an authenticated ledger page schedules session cleanu
   debug_assert(original.length() > 0, "published deletion")
   cb_run(db, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('a','ember','a','claude','cc','/a','a',1,1,'w')")
   let tasks : Array[station_store::CloudReplay] = []
-  let unbind = live_ok(bind_cloud_replay(db, fn(item : station_store::CloudReplay) -> Bool { tasks.push(item); true }))
+  let replay_in : host_runtime::BoundedChan[station_store::CloudReplay] = host_runtime::BoundedChan::new(64)
+  let took = fn() -> Array[station_store::CloudReplay] { while true { match replay_in.try_recv() { Ok(Some(i)) => tasks.push(i); _ => break } }; tasks }
+  let unbind = live_ok(bind_cloud_replay(db, replay_in))
   objects.set(page, "broken".to_bytes())
-  debug_assert(Catalog::open(client, "w", owner, Some(access())).is_err() && tasks.length() == 0, "no unverified cleanup")
+  debug_assert(Catalog::open(client, "w", owner, Some(access())).is_err() && took().length() == 0, "no unverified cleanup")
   objects.set(page, original)
-  debug_assert(Catalog::open(client, "w", owner, Some(access())).is_err() && tasks.length() == 1, "authenticated deletion")
+  debug_assert(Catalog::open(client, "w", owner, Some(access())).is_err() && took().length() == 1, "authenticated deletion")
   debug_assert(tasks[0].key == "a" && tasks[0].created == 1L && access().pin.is_none(), "no pin advance")
   unbind()
   publish_delete_routes(previous)
@@ -286,7 +297,8 @@ test "backup removal: only an authenticated ledger page schedules session cleanu
   ca_cleanup(rig.root)
 }
 
-test "backup removal: read a cold upload from the same target during pending replay" {
+test "backup removal: read a cold upload from the same target during pending replay" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let cloud = rig.cloud()
@@ -307,8 +319,10 @@ test "backup removal: read a cold upload from the same target during pending rep
   }
   let _ = live_ok(catalog_s3(fence.commit(prior, CA_ORIGIN, prior.root, [event])))
   let tasks : Array[station_store::CloudReplay] = []
-  let unbind = live_ok(bind_cloud_replay(db, fn(item : station_store::CloudReplay) -> Bool { tasks.push(item); true }))
-  debug_assert(cloud.catalog(db, t, "ws", CA_ORIGIN).is_err() && tasks.length() == 1, "session pending")
+  let replay_in : host_runtime::BoundedChan[station_store::CloudReplay] = host_runtime::BoundedChan::new(64)
+  let took = fn() -> Array[station_store::CloudReplay] { while true { match replay_in.try_recv() { Ok(Some(i)) => tasks.push(i); _ => break } }; tasks }
+  let unbind = live_ok(bind_cloud_replay(db, replay_in))
+  debug_assert(cloud.catalog(db, t, "ws", CA_ORIGIN).is_err() && took().length() == 1, "session pending")
   let binding = delete_target_scope(t)
   debug_assert(pending_cloud_replay(db,"ws",binding,CA_ORIGIN,"s1").is_some(), "pending owner")
   debug_assert(pending_cloud_replay(db,"ws","other",CA_ORIGIN,"s1").is_none(), "different target")
@@ -317,7 +331,7 @@ test "backup removal: read a cold upload from the same target during pending rep
   debug_assert(cloud_bring_back(rig.root, CA_ORIGIN, db, cfg.s3, rig.bucket.send("kept"), now, "s1", true, true).is_err(),"ordinary restore cannot use pending deletion")
   live_ok(cloud_bring_back(rig.root, CA_ORIGIN, db, cfg.s3, rig.bucket.send("kept"), now, "s1", true, true,replay_key="s1"))
   debug_assert(station_sys::lstat_raw(upload).is_some(), "file available to the transfer")
-  debug_assert(cloud.catalog(db, t, "ws", CA_ORIGIN).is_err() && tasks.length() == 1, "no duplicate")
+  debug_assert(cloud.catalog(db, t, "ws", CA_ORIGIN).is_err() && took().length() == 1, "no duplicate")
   let a = live_ok(catalog_access(db, t, "ws", CA_ORIGIN, CA_ORIGIN, [], cloud.cfg.backup))
   debug_assert(match a.pin { Some(p) => p.hash == prior.pin.hash; None => false }, "keep the old pin")
   cb_run(db, "UPDATE sessions SET created_at=2 WHERE key='s1'")
@@ -328,7 +342,8 @@ test "backup removal: read a cold upload from the same target during pending rep
   ca_cleanup(rig.root)
 }
 
-test "backup removal: offline upload transfers survive queue migration and reopening" {
+test "backup removal: offline upload transfers survive queue migration and reopening" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let path = rig.root+"/stillfail.db"
   let (_,old_file,_) = rig.add_archived("first",1L,1000L,"rt-first")
@@ -369,7 +384,8 @@ test "backup removal: offline upload transfers survive queue migration and reope
   ca_cleanup(rig.root)
 }
 
-test "backup removal: an admin request waits for deletion, retirement and receipt recovery" {
+test "backup removal: an admin request waits for deletion, retirement and receipt recovery" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let archive = rig.cloud()
@@ -385,9 +401,7 @@ test "backup removal: an admin request waits for deletion, retirement and receip
   let routes = delete_routes(CA_ORIGIN,"ws",[],(archive.cfg.backup)())
   publish_delete_routes(Some(routes))
   let wake : Channel[Bool] = Channel::new(4)
-  let wakes = CLOUD_BACK_WAKE.lock()
-  wakes.push(wake)
-  CLOUD_BACK_WAKE.unlock()
+  CLOUD_BACK_WAKE.with_lock(fn(wakes) { wakes.push(wake) })
   let st = station_store::Store::{ db: db, path: rig.root + "/stillfail.db", schema_version: 0, tracker: station_store::TimedTracker::new(), efforts_index: false }
   debug_assert(st.delete_session("a", routes=Some(routes), now=now).unwrap_or(false), "deleted")
   let _ = take_manual_wake()
@@ -395,7 +409,7 @@ test "backup removal: an admin request waits for deletion, retirement and receip
   debug_assert(compact_request(true,"ws","{}",submit).is_ok(), "accepted immediately")
   let count = fn(open_db : sql_db::Db) { live_ok(catalog_sql(open_db.all("SELECT 1 FROM cloud_compactions",[]))).length() }
   let mut asked = false
-  let blocked = CloudArchive::new(CloudArchiveConfig::{ ..archive.cfg,
+  let blocked = ca_archive(CloudArchiveConfig::{ ..archive.cfg,
     send: fn(_method : String, _url : String, _headers : Map[String,String], _body : Bytes) -> Result[station_replica::S3HttpResponse,String] {
       if !asked {
         asked = true
@@ -434,7 +448,7 @@ test "backup removal: an admin request waits for deletion, retirement and receip
   let actor = live_ok(catalog_sql(station_store::Store::open(st.path)))
   let send = rig.bucket.send("kept")
   let mut queued = false
-  let racing = CloudArchive::new(CloudArchiveConfig::{..restarted.cfg,
+  let racing = ca_archive(CloudArchiveConfig::{..restarted.cfg,
     send:fn(method,url,headers,body) {
       let response = send(method,url,headers,body)?
       if !queued && method=="PUT" && url.ends_with("/fence.enc") && response.status==200 {
@@ -470,15 +484,14 @@ test "backup removal: an admin request waits for deletion, retirement and receip
   live_ok(cloud_bring_back(rig.root, CA_ORIGIN, resumed, archive.targets(false), rig.bucket.send("kept"), now, "b", true, true))
   debug_assert(station_sys::lstat_raw(upload).is_some(), "surviving attachment")
   let _ = take_manual_wake()
-  let done = CLOUD_BACK_WAKE.lock()
-  done.clear()
-  CLOUD_BACK_WAKE.unlock()
+  CLOUD_BACK_WAKE.with_lock(fn(done) { done.clear() })
   publish_delete_routes(previous)
   reopened.close()
   ca_cleanup(rig.root)
 }
 
-test "backup removal: verify two pages before a bounded replay and retry after an interruption" {
+test "backup removal: verify two pages before a bounded replay and retry after an interruption" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let store = station_store::Store::{db:db, path:rig.root + "/stillfail.db", schema_version:0, tracker:station_store::TimedTracker::new(), efforts_index:false}
@@ -520,33 +533,35 @@ test "backup removal: verify two pages before a bounded replay and retry after a
   let page = fence.base + "/" + old.pin.ledger.unwrap_or("") + "/tombstones.enc"
   let original = objects.get(page).unwrap_or(Bytes::new(0))
   let tasks : Array[station_store::CloudReplay] = []
+  let replay_in : host_runtime::BoundedChan[station_store::CloudReplay] = host_runtime::BoundedChan::new(64)
+  let took = fn() -> Array[station_store::CloudReplay] { while true { match replay_in.try_recv() { Ok(Some(i)) => tasks.push(i); _ => break } }; tasks }
   let bind = fn() -> () -> Unit {
-    live_ok(bind_cloud_replay(db,fn(item : station_store::CloudReplay) -> Bool { tasks.push(item); true }))
+    live_ok(bind_cloud_replay(db, replay_in))
   }
   let stop = bind()
   let observer = live_ok(catalog_read(Some(db),client.target,"w",CA_ORIGIN))
   debug_assert(Catalog::open(client,"w",CA_ORIGIN,Some(access()),read=Some(observer)).is_err(), "reader and writer are exclusive")
   debug_assert(Catalog::open(client,"w",CA_ORIGIN,None,read=Some(observer)).is_ok() && !observer.allowed(["s0"]), "read filters a match")
-  debug_assert(tasks.length() == 0 && same_catalog_pin(access().pin,Some(base.pin)), "read cannot submit or save")
+  debug_assert(took().length() == 0 && same_catalog_pin(access().pin,Some(base.pin)), "read cannot submit or save")
   let _ = objects.remove(page)
-  debug_assert(read().is_err() && tasks.length() == 0, "missing older page")
+  debug_assert(read().is_err() && took().length() == 0, "missing older page")
   objects.set(page,"broken".to_bytes())
-  debug_assert(read().is_err() && tasks.length() == 0, "corrupt older page")
+  debug_assert(read().is_err() && took().length() == 0, "corrupt older page")
   objects.set(page,original)
   change_pin = page
-  debug_assert(read().is_err() && tasks.length() == 0, "pin changed during read")
+  debug_assert(read().is_err() && took().length() == 0, "pin changed during read")
   change_pin = ""
   cb_run(db,"UPDATE cloud_fence_pins SET revision=revision-1")
-  debug_assert(read().is_err() && tasks.length() == 8 && same_catalog_pin(access().pin,Some(base.pin)), "first eight")
+  debug_assert(read().is_err() && took().length() == 8 && same_catalog_pin(access().pin,Some(base.pin)), "first eight")
   // Eight failed groups must not block the next independent conversation.
   for item in tasks { finish_cloud_replay(item) }
   tasks.clear()
-  debug_assert(read().is_err() && tasks.length() == 8 && tasks[7].key == "s8", "rotate after failure")
+  debug_assert(read().is_err() && took().length() == 8 && tasks[7].key == "s8", "rotate after failure")
   stop()
   tasks.clear()
   let unbind = bind()
   for count in [8,3] {
-    debug_assert(read().is_err() && tasks.length() == count && same_catalog_pin(access().pin,Some(base.pin)), "resume")
+    debug_assert(read().is_err() && took().length() == count && same_catalog_pin(access().pin,Some(base.pin)), "resume")
     let groups : Map[String,Bool] = Map::new()
     for item in tasks {
       debug_assert(!groups.contains(item.group), "only one deletion can restore a conversation")
@@ -556,7 +571,7 @@ test "backup removal: verify two pages before a bounded replay and retry after a
     }
     tasks.clear()
   }
-  debug_assert(read().is_ok() && tasks.length() == 0 && same_catalog_pin(access().pin,Some(head.pin)), "advance after cleanup")
+  debug_assert(read().is_ok() && took().length() == 0 && same_catalog_pin(access().pin,Some(head.pin)), "advance after cleanup")
   debug_assert(db.first("SELECT 1 FROM sessions LIMIT 1",[]) is Ok(None), "all sessions removed")
   unbind()
   publish_delete_routes(previous)

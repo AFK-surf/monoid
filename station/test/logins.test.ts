@@ -418,13 +418,13 @@ echo "You are now logged in as [a@x.com]."
     // The station does not decide it waits for the page's code: its agent, from the screen.
     const asks = m.logins.get(id)!;
     assert.deepEqual([asks.step, asks.url, asks.waiting, asks.paste], ["open", page, true, undefined]);
-    assert.match(first, /unless it asks for what the page it gave hands out \(a code to paste back\): then do not answer it; login \{id, paste: true\}/);
+    assert.match(first, /unless it asks for what the page it gave hands out \(a code to paste back\): then call login \{id, paste: true\}/);
     // Not before its agent says so: nothing is to be entered on the card yet.
     assert.throws(() => m.logins.answer(id, "4/abc"), /does not wait for a code/);
     const told = await tool!.run("chat:c-1", { id, paste: true });
     assert.equal(m.logins.get(id)!.paste, true);
     assert.match(told, /enter what it gives \(a code\) in the login card's field/);
-    assert.match(told, /do not answer its prompt yourself/);
+    assert.match(told, /let the person submit the code from the card/);
     assert.throws(() => m.logins.answer(id, "  "), /text/);
     assert.throws(() => m.logins.answer(id, "a\nb"), /one line/);
     const answered = m.logins.answer(id, " 4/0AXlq-code ", { email: "b@x.com", name: "李四" });
@@ -1296,7 +1296,7 @@ test("what a Slack login card shows: a device code's page and code, or a page th
 test("its agent told when a login's page is the command's own on the station and the station has no browser to open it: log in another way", () => {
   const logins = { screen: () => null } as unknown as Logins;
   const base: Login = { id: "l", name: "rclone", command: ["rclone", "config", "create", "gdrive", "drive"], state: "browser", step: "open", url: "http://127.0.0.1:53682/auth?state=x", waiting: false, by: { email: "", name: "" }, startedAt: 0, expiresAt: 1 };
-  assert.match(told(logins, base, null), /no device opens it, and there is no browser on this station to open it in[^]*log in another way, one that gives a link or a code[^]*or tell the person this tool cannot be logged in this way/);
+  assert.match(told(logins, base, null), /no device opens it, and there is no browser on this station to open it in[^]*log in another way, one that gives a link or a code[^]*or ask the person to use an alternative sign-in method/);
   assert.match(told(logins, base, null, { station: "st2", name: "willow" }), /Its page is the command's own on willow [^]*no browser on willow/);
   // Nor told to give its card a field for a code from a page no device opens.
   assert.doesNotMatch(told(logins, { ...base, browser: true }, null), /paste: true/);

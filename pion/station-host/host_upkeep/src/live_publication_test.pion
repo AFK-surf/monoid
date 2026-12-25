@@ -3,14 +3,15 @@ import "host_runtime"
 import "station_replica"
 import "station_sys"
 
-test "Live publishes the first chat in two steps and removes all logs after the last deletion" {
+test "Live publishes the first chat in two steps and removes all logs after the last deletion" (w : World) {
+  station_sys::set_world(w)
   let f = kt_fixture()
   let bucket = CaBucket::new()
   let t = test_s3_target()
   let objects = bucket.objects_in(t.bucket)
   let client = station_replica::S3Client::new(t,fn() { 1700000000000L },bucket.send(t.bucket))
   let key = live_ok(ca_key_bytes(t))
-  let level = S3Level::{client:client,key:key,base:station_replica::s3_known_base(t.prefix,key,"w1",ORIGIN),stop:host_runtime::CancelToken::new()}
+  let level = S3Level::{client:client,key:key,base:station_replica::s3_known_base(t.prefix,key,"w1",ORIGIN),stop:host_runtime::CancelToken::new(),sink:None}
   let open = fn() {
     let access = CatalogAccess::{owner:ORIGIN,formerly:false,pin:None,check:fn(){ Ok(()) },save:fn(_,_){ Ok(()) },replay:empty_catalog_replay}
     Catalog::open(client,"w1",ORIGIN,Some(access))
@@ -64,7 +65,8 @@ test "Live publishes the first chat in two steps and removes all logs after the 
   kt_clean(f)
 }
 
-test "Live refuses an unknown legacy head and fences a paused owner after takeover" {
+test "Live refuses an unknown legacy head and fences a paused owner after takeover" (w : World) {
+  station_sys::set_world(w)
   let bucket = CaBucket::new()
   let t = test_s3_target()
   let objects = bucket.objects_in(t.bucket)

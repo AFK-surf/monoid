@@ -19,7 +19,8 @@ fn ses_count_shared_mark_selects(sh : sqlite_shell::SqliteShell, from : Int) -> 
   let mut n = 0
   for i in from..<sh.ran.length() {
     let s = sh.ran[i]
-    if s.contains("SELECT") && s.contains("FROM shared_mark") {
+    // (the station's marks read whole, or a burst's rows' marks read by key: `shared_mark_points_sql`)
+    if s.contains("SELECT") && (s.contains("FROM shared_mark") || s.contains("JOIN shared_mark")) {
       n += 1
     }
   }
@@ -62,7 +63,7 @@ fn ses_marks_payload(extra_pin : Option[(String, Int)] = None) -> base_codec::Js
   ])
 }
 
-test "real SQLite: SSE + overview + snapshot + thread_list coalesce into 1 COMMIT within 250ms, and local_outbox flushes immediately" {
+test "real SQLite: SSE + overview + snapshot + thread_list coalesce into 1 COMMIT within 2000ms, and local_outbox flushes immediately" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "ses-coalesce")
@@ -94,11 +95,11 @@ test "real SQLite: SSE + overview + snapshot + thread_list coalesce into 1 COMMI
     base_codec::json_obj([("id", base_codec::json_int(42)), ("last", base_codec::json_int(1)), ("read", base_codec::json_int(1)), ("unread", base_codec::json_int(0))]),
   ]), "put_threads_listed ok")
 
-  ses_must(sbs_count(sh, start, "COMMIT") == 0, "all 4 bursts within 250ms must emit 0 immediate COMMITs, got " + sbs_count(sh, start, "COMMIT").to_string())
+  ses_must(sbs_count(sh, start, "COMMIT") == 0, "all 4 bursts within 2000ms must emit 0 immediate COMMITs, got " + sbs_count(sh, start, "COMMIT").to_string())
 
-  // Advance 250ms -> timer fires -> drain_station_observations commits everything in 1 COMMIT.
-  heard_elapsed(core, 250)
-  ses_must(sbs_count(sh, start, "COMMIT") == 1, "250ms flush must emit exactly 1 COMMIT, got " + sbs_count(sh, start, "COMMIT").to_string())
+  // Advance 2000ms -> timer fires -> drain_station_observations commits everything in 1 COMMIT.
+  heard_elapsed(core, 2000)
+  ses_must(sbs_count(sh, start, "COMMIT") == 1, "2000ms flush must emit exactly 1 COMMIT, got " + sbs_count(sh, start, "COMMIT").to_string())
 
   // Verify durability on a second connection.
   let other = prb_open(sh, "ses-coalesce")
@@ -154,14 +155,14 @@ test "real SQLite: deferred COMMIT failure rolls back, bumps soon_rollback_count
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  heard_elapsed(core, 250)
+  heard_elapsed(core, 2000)
   ses_must(store::history_entry_numbers(core.db, OR_ST, 7) == [1], "first entry committed")
 
   let replayed = [0]
   ev.woke.on_sql_replay = Some(fn() -> Unit { replayed[0] += 1 })
   let losses0 = core.db.soon_rollback_count()
 
-  // Write a second SSE burst (deferred), then fail the 250ms COMMIT.
+  // Write a second SSE burst (deferred), then fail the 2000ms COMMIT.
   match ev.apply_sse_batch([
     wire::Event::{ id: Some("ab.2"), name: "thread", data: "{\"id\":7,\"entries\":[{\"n\":2,\"thread\":7,\"kind\":\"message\",\"text\":\"second\"}]}" },
   ]) {
@@ -170,7 +171,7 @@ test "real SQLite: deferred COMMIT failure rolls back, bumps soon_rollback_count
   }
   let gen_before_fail = core.db.table_generation("entry")
   sh.fail_commits = 1
-  heard_elapsed(core, 250)
+  heard_elapsed(core, 2000)
 
   ses_must(core.db.soon_rollback_count() == losses0 + 1L, "deferred COMMIT failure must bump soon_rollback_count")
   ses_must(core.db.table_generation("entry") > gen_before_fail, "rollback must advance table_generation")
@@ -186,7 +187,7 @@ test "real SQLite: deferred COMMIT failure rolls back, bumps soon_rollback_count
     sql::SqlResult::Err(e) => panic(e.message)
   }
   ses_must(replayed[0] == 1, "no duplicate replay_reset_from_sqlite on next mirror_in_tx")
-  heard_elapsed(core, 250)
+  heard_elapsed(core, 2000)
   ses_must(store::history_entry_numbers(core.db, OR_ST, 7) == [1, 2], "replayed entry 2 committed cleanly")
   sh.dispose()
 }
@@ -233,7 +234,7 @@ test "real SQLite: apply_shared_delta_in_burst (81 rows) and multi-event chat-sh
   // 3) Same SSE burst mutates shared_mark (pin on sh-2) between two chat-shared events -> cache MUST invalidate and see the new pin!
   let mut_batch : Array[wire::Event] = [
     wire::Event::{ id: Some("m.1"), name: "chat-shared", data: base_codec::json_stringify(ses_shared_row(2, rev=3)) },
-    wire::Event::{ id: Some("m.2"), name: "pin", data: "{\"session\":\"sh-2\",\"pinned\":true,\"at\":9999}" },
+    wire::Event::{ id: Some("m.2"), name: "pin", data: "{\"session\":\"sh-2\",\"pinned\":false,\"at\":null,\"folderAt\":9999,\"folder\":\"abc\"}" },
     wire::Event::{ id: Some("m.3"), name: "chat-shared", data: base_codec::json_stringify(ses_shared_row(2, rev=4)) },
   ]
   let start_mut = sh.ran.length()
@@ -242,10 +243,12 @@ test "real SQLite: apply_shared_delta_in_burst (81 rows) and multi-event chat-sh
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let mut_selects = ses_count_shared_mark_selects(sh, start_mut)
-  ses_must(mut_selects == 2, "mid-burst shared_mark mutation must invalidate cache and reload once (expected 2, got " + mut_selects.to_string() + ")")
+  // (the first `chat-shared` answered of the marks held across bursts since step 2: none read; the pin writes
+  // `shared_mark`, so the second reads them again, once)
+  ses_must(mut_selects == 1, "mid-burst shared_mark mutation must invalidate held marks and reload once (expected 1, got " + mut_selects.to_string() + ")")
   // Verify sh-2 row in SQLite reflects the new pin!
-  match core.db.all("SELECT pinned_at FROM chat WHERE station = 'ws/a' AND id = 'sh-2'") {
-    sql::SqlResult::Ok(rs) if rs.length() == 1 => ses_must(sql::col_int64(rs[0], 0) == 9999L, "sh-2 must reflect mid-burst pin 9999")
+  match core.db.all("SELECT pinned_at IS NULL,pin_folder,json_extract(json,'$.pinFolderAt') FROM chat WHERE station = 'ws/a' AND id = 'sh-2'") {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => ses_must(sql::col_int64(rs[0], 0) == 1L && sql::col_int64(rs[0],2) == 9999L && sql::col_text(rs[0],1) == "abc", "sh-2 must reflect mid-burst pin 9999")
     _ => panic("sh-2 chat row missing")
   }
   let _ = core.db.flush_soon()

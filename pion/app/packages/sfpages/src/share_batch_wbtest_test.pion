@@ -70,11 +70,11 @@ test "批量管理 a delayed reply cannot send the next write to a moved profile
   let base = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
   let here = settings::Here::{ workspace: "ws1", name: "", sub: "", email: "", person: "", picture: "" }
   let make = fn(id : String, host : String) {
-    settings::obj([("key", settings::str(id)), ("station", settings::str(host)), ("profile", settings::obj([("id", settings::str(id))]))])
+    ProfileRow::{ ..no_profile_row, key: id, station: host, id }
   }
   for stop in [false, true] {
     let calls : Array[(String, String, codec::Json)] = []
-    let rows : Array[codec::Json] = []
+    let rows : Array[ProfileRow] = []
     for id in ["a", "b", "c", "d"] {
       rows.push(make(id, "ws1/host"))
       calls.push((id, "profile.put", settings::obj([("station", settings::str("ws1/host")), ("id", settings::str(id))])))
@@ -108,13 +108,13 @@ test "批量管理 a delayed lane waits for fresh settings and releases reads af
   t.run_for(ui::move_most_ms)
   let base = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
   let here = settings::Here::{ workspace: "ws1", name: "", sub: "", email: "", person: "", picture: "" }
-  let rows : Array[codec::Json] = []
+  let rows : Array[ProfileRow] = []
   let calls : Array[(String, String, codec::Json)] = []
-  let frozen : Array[(codec::Json, ProfileChange)] = []
+  let frozen : Array[(ProfileRow, ProfileChange)] = []
   let input = settings::obj([("fast", codec::Json::True)])
   for i in 0..<20 {
     let id = i.to_string()
-    let row = settings::obj([("key", settings::str(id)), ("station", settings::str("ws1/home")), ("profile", settings::obj([("id", settings::str(id))]))])
+    let row = ProfileRow::{ ..no_profile_row, key: id, station: "ws1/home", id }
     rows.push(row)
     calls.push((id, "profile.put", settings::obj([("station", settings::str("ws1/home")), ("id", settings::str(id)), ("input", input)])))
     frozen.push((row, .Put(input)))
@@ -122,13 +122,13 @@ test "批量管理 a delayed lane waits for fresh settings and releases reads af
   let stale = signals::signal(false)
   let reads = signals::computed(fn(_) { stale.get() })
   let follow = pb_follow(frozen, fn(r) {
-    if reads.get() && pb_key(r) == "3" { return ProfileChange::Unconfirmed }
+    if reads.get() && r.key == "3" { return ProfileChange::Unconfirmed }
     .Put(input)
   })
   let replies : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
   let core = settings::Core::{ ..base, call: fn(_, _, reply) { replies.push(reply) } }
   let edit = ProfileEdit::{ core, here, rows, batch: ProfilesBatch::new(), valid: fn() { true }, stations: fn() { [] }, done: fn(_) {}, current: fn(id) {
-    for r in rows { if pb_key(r) == id { return Some(r) } }
+    for r in rows { if r.key == id { return Some(r) } }
     None
   } }
   let watch = ProfileWatch::{ ..pb_watch(edit), verify: follow.0, release: follow.1 }
@@ -159,7 +159,7 @@ test "批量管理 a failed check remains a failure after stopping quota even if
   sf::set_words(sfbase::fill)
   let base = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
   let here = settings::Here::{ workspace: "ws1", name: "", sub: "", email: "", person: "", picture: "" }
-  let row = settings::obj([("key", settings::str("a")), ("station", settings::str("home")), ("profile", settings::obj([("id", settings::str("a"))]))])
+  let row = ProfileRow::{ ..no_profile_row, key: "a", station: "home", id: "a" }
   let params = settings::obj([("station", settings::str("home")), ("id", settings::str("a"))])
   let fail = sf::t("web-pages.profiles.bulk.failed")
   let replies : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
@@ -206,4 +206,60 @@ test "批量管理 a background wait releases its reader on the deadline and res
   reset()
   settings::reset()
   sffixture::fixture_reset()
+}
+
+test "批量管理 deletions of one station all asked in one turn, each refused one said with its reason" {
+  settings::reset()
+  sffixture::fixture_reset()
+  let sent : Array[String] = []
+  let replies : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let base = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+  let core = settings::Core::{ ..base, call: fn(name, params, done) {
+    sent.push(settings::text(Some(params), "id") + " " + name)
+    replies.push(done)
+  } }
+  let requests : Array[(String, String, codec::Json)] = []
+  for id in ["a", "b", "c", "d", "e"] {
+    requests.push((id, "profile.delete", settings::obj([("station", settings::str("home")), ("id", settings::str(id))])))
+  }
+  // (a check of the same profile after its share still waits on the share's answer)
+  let f_params = settings::obj([("station", settings::str("home")), ("id", settings::str("f"))])
+  requests.push(("f", "profile.share", f_params))
+  requests.push(("f", "profile.check", f_params))
+  let results : Array[Array[(String, String)]] = []
+  batch_each(core, requests, fn(failures) { results.push(failures) })
+  for id in ["a", "b", "c", "d", "e"] {
+    if !sent.contains(id + " profile.delete") { panic(id + " asked in the turn confirmed, before any answer: " + sent.length().to_string()) }
+  }
+  if !sent.contains("f profile.share") || sent.contains("f profile.check") { panic("the check waits on its profile's share") }
+  for i in 0..<replies.length() {
+    if i == 2 {
+      (replies[i])(Err(settings::obj([("message", settings::str("still used by a chat"))])))
+    } else {
+      (replies[i])(Ok(settings::obj([])))
+    }
+  }
+  if !sent.contains("f profile.check") { panic("the check sent once its share is answered") }
+  (replies[replies.length() - 1])(Ok(settings::obj([])))
+  if results.length() != 1 || results[0].length() != 1 || results[0][0].1 != "still used by a chat" { panic("one failure, its reason kept: " + results.length().to_string()) }
+}
+
+test "批量管理 shares chosen among stations all asked in one turn; ones following the whitelist go three at a time" {
+  settings::reset()
+  sffixture::fixture_reset()
+  let sent : Array[String] = []
+  let base = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+  let core = settings::Core::{ ..base, call: fn(name, params, _done) { sent.push(settings::text(Some(params), "id") + " " + name) } }
+  let among = fn(id : String) -> (String, String, codec::Json) {
+    (id, "profile.share", settings::obj([("station", settings::str("ws1/st1")), ("id", settings::str(id)), ("on", codec::Json::True), ("among", codec::Json::Array([settings::str("st2")])), ("allow", codec::Json::Array([settings::str("st1")]))]))
+  }
+  let follow = fn(id : String) -> (String, String, codec::Json) {
+    (id, "profile.share", settings::obj([("station", settings::str("ws1/st1")), ("id", settings::str(id)), ("on", codec::Json::True), ("allowAuto", codec::Json::True)]))
+  }
+  let ids = ["a", "b", "c", "d", "e", "f", "g", "h"]
+  batch_each(core, collections::arr_map(ids, among), fn(_) { () })
+  if sent.length() != 8 { panic("chosen among: all asked in one turn: " + sent.length().to_string()) }
+  sent.clear()
+  batch_each(core, collections::arr_map(ids, follow), fn(_) { () })
+  if sent.length() != 3 { panic("following the whitelist: three at a time: " + sent.length().to_string()) }
 }

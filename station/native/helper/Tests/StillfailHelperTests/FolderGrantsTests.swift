@@ -148,3 +148,198 @@ func appProtectionOffReadsAmfiBootArgAsXnuDoes() {
   #expect(!Files.appProtectionOff(bootArgs: "amfi_get_out_of_my_way=1 amfi_get_out_of_my_way=0"))
   #expect(!Files.appProtectionOff(bootArgs: "amfi_get_out_of_my_way_not=1 xamfi_get_out_of_my_way=1"))
 }
+
+@Test
+func filesLocationDistinguishesInternalExternalAndNetworkVolumes() {
+  let home = "/Users/lin"
+  let internalFixed = Files.VolumeFlags(isInternal: true, isRemovable: false, isEjectable: false)
+  let internalSdReader = Files.VolumeFlags(isInternal: true, isRemovable: true, isEjectable: true)
+  let internalRemovableOnly = Files.VolumeFlags(isInternal: true, isRemovable: true, isEjectable: false)
+  let internalEjectableOnly = Files.VolumeFlags(isInternal: true, isRemovable: false, isEjectable: true)
+  let externalSsd = Files.VolumeFlags(isInternal: false, isRemovable: false, isEjectable: true)
+  let externalUsb = Files.VolumeFlags(isInternal: false, isRemovable: true, isEjectable: true)
+  let diskImage = Files.VolumeFlags(isInternal: nil, isRemovable: false, isEjectable: true)
+  let incomplete = Files.VolumeFlags(isInternal: true, isRemovable: nil, isEjectable: false)
+  #expect(internalFixed.isComplete)
+  #expect(!diskImage.isComplete)
+  #expect(!incomplete.isComplete)
+
+  // Internal fixed APFS volumes (e.g. /Volumes/DATA, /Volumes/Recovery) are not removable TCC volumes.
+  #expect(Files.location("/Volumes/DATA", home: home, volumeInfo: { _ in .local(internalFixed) }) == nil)
+  #expect(Files.location("/Volumes/DATA/projects/app", home: home, volumeInfo: { _ in .local(internalFixed) }) == nil)
+  #expect(Files.location("/Volumes/Recovery", home: home, volumeInfo: { _ in .local(internalFixed) }) == nil)
+
+  // Symlinked system disk (or missing path) still returns nil.
+  #expect(Files.location("/Volumes/Macintosh HD", home: home, volumeInfo: { _ in nil }) == nil)
+  #expect(Files.location("/Volumes", home: home, volumeInfo: { _ in .local(externalUsb) }) == nil)
+
+  // Real external, removable, ejectable, disk-image, or unknown-flag local volumes stay protected as .removable.
+  for (path, flags) in [
+    ("/Volumes/ExternalSSD/work", externalSsd),
+    ("/Volumes/USB/photos", externalUsb),
+    ("/Volumes/SDCard", internalSdReader),
+    ("/Volumes/RemovableOnly", internalRemovableOnly),
+    ("/Volumes/EjectableOnly", internalEjectableOnly),
+    ("/Volumes/Installer", diskImage),
+    ("/Volumes/UnknownFlags", incomplete),
+  ] {
+    let found = Files.location(path, home: home, volumeInfo: { _ in .local(flags) })
+    let expectedTop = "/Volumes/" + Files.components(path)[1]
+    #expect(found?.top == expectedTop)
+    #expect(found?.grant == .removable)
+  }
+  let nilFlags = Files.location("/Volumes/StatfsFailed/a", home: home, volumeInfo: { _ in .local(nil) })
+  #expect(nilFlags?.top == "/Volumes/StatfsFailed")
+  #expect(nilFlags?.grant == .removable)
+
+  // Non-local mounts remain protected as .network.
+  let nas = Files.location("/Volumes/NAS/share", home: home, volumeInfo: { _ in .network })
+  #expect(nas?.top == "/Volumes/NAS")
+  #expect(nas?.grant == .network)
+
+  // Home protected folders stay intact.
+  let docs = Files.location("/Users/lin/Documents/notes.md", home: home, volumeInfo: { _ in nil })
+  #expect(docs?.top == "/Users/lin/Documents")
+  #expect(docs?.grant == .documents)
+}
+
+@Test
+func filesPerformAskFallsBackToSettingsWhenGrantDoesNotComplete() {
+  let home = "/Users/lin"
+  let locate: (String) -> (top: String, grant: FileGrant)? = { path in
+    switch path {
+    case "/Volumes/USB/dir": return ("/Volumes/USB", .removable)
+    case "/Volumes/NAS/share": return ("/Volumes/NAS", .network)
+    default: return nil
+    }
+  }
+
+  // 1. Nil path or non-removable path (/Volumes/DATA, /Volumes, network volume) skips opendir and opens Settings.
+  for badPath in [nil, "/Volumes", "/Volumes/DATA", "/Volumes/NAS/share"] {
+    var openedDirs: [String] = []
+    var settingsCalls = 0
+    let fellBack = Files.performAsk(
+      .removable,
+      path: badPath,
+      home: home,
+      locate: locate,
+      liveState: { _ in "unknown" },
+      freshFiles: { ["all": "unknown", "removable": "unknown"] },
+      openFolder: { openedDirs.append($0) },
+      openSettings: { settingsCalls += 1 }
+    )
+    #expect(fellBack)
+    #expect(openedDirs.isEmpty)
+    #expect(settingsCalls == 1)
+  }
+
+  // 2. Valid removable volume where opendir returns without granting TCC state falls back to Settings.
+  var stayedUnknownDirs: [String] = []
+  var stayedUnknownSettings = 0
+  let unknownAfter = Files.performAsk(
+    .removable,
+    path: "/Volumes/USB/dir",
+    home: home,
+    locate: locate,
+    liveState: { _ in "unknown" },
+    freshFiles: { ["all": "unknown", "removable": "unknown"] },
+    openFolder: { stayedUnknownDirs.append($0) },
+    openSettings: { stayedUnknownSettings += 1 }
+  )
+  #expect(unknownAfter)
+  #expect(stayedUnknownDirs == ["/Volumes/USB"])
+  #expect(stayedUnknownSettings == 1)
+
+  // 3. Valid network volume where user declines the prompt (unknown -> denied) stays in the window instead of opening Settings.
+  var deniedLookups = 0
+  var deniedDirs: [String] = []
+  var deniedSettings = 0
+  let deniedAfter = Files.performAsk(
+    .network,
+    path: "/Volumes/NAS/share",
+    home: home,
+    locate: locate,
+    liveState: { _ in "unknown" },
+    freshFiles: {
+      deniedLookups += 1
+      return ["all": "unknown", "network": deniedLookups == 1 ? "unknown" : "denied"]
+    },
+    openFolder: { deniedDirs.append($0) },
+    openSettings: { deniedSettings += 1 }
+  )
+  #expect(!deniedAfter)
+  #expect(deniedDirs == ["/Volumes/NAS"])
+  #expect(deniedSettings == 0)
+
+  // 4. Valid removable volume where opendir triggers authorization does not open Settings.
+  var grantedLookups = 0
+  var grantedDirs: [String] = []
+  var grantedSettings = 0
+  let grantedAfter = Files.performAsk(
+    .removable,
+    path: "/Volumes/USB/dir",
+    home: home,
+    locate: locate,
+    liveState: { _ in "unknown" },
+    freshFiles: {
+      grantedLookups += 1
+      return ["all": "unknown", "removable": grantedLookups == 1 ? "unknown" : "granted"]
+    },
+    openFolder: { grantedDirs.append($0) },
+    openSettings: { grantedSettings += 1 }
+  )
+  #expect(!grantedAfter)
+  #expect(grantedDirs == ["/Volumes/USB"])
+  #expect(grantedSettings == 0)
+
+  // 5. Previously denied opens Settings directly without calling opendir.
+  var preDeniedDirs: [String] = []
+  var preDeniedSettings = 0
+  let preDenied = Files.performAsk(
+    .removable,
+    path: "/Volumes/USB/dir",
+    home: home,
+    locate: locate,
+    liveState: { _ in "denied" },
+    freshFiles: { ["all": "unknown", "removable": "denied"] },
+    openFolder: { preDeniedDirs.append($0) },
+    openSettings: { preDeniedSettings += 1 }
+  )
+  #expect(preDenied)
+  #expect(preDeniedDirs.isEmpty)
+  #expect(preDeniedSettings == 1)
+
+  // 6. Already granted returns immediately without calling opendir or Settings.
+  var preGrantedDirs: [String] = []
+  var preGrantedSettings = 0
+  let preGranted = Files.performAsk(
+    .removable,
+    path: "/Volumes/USB/dir",
+    home: home,
+    locate: locate,
+    liveState: { _ in "granted" },
+    freshFiles: { ["all": "unknown", "removable": "granted"] },
+    openFolder: { preGrantedDirs.append($0) },
+    openSettings: { preGrantedSettings += 1 }
+  )
+  #expect(!preGranted)
+  #expect(preGrantedDirs.isEmpty)
+  #expect(preGrantedSettings == 0)
+
+  // 7. Missing fresh lookup falls back to live state and still opens Settings when opendir leaves it unknown.
+  var nilFreshDirs: [String] = []
+  var nilFreshSettings = 0
+  let nilFresh = Files.performAsk(
+    .documents,
+    path: nil,
+    home: home,
+    locate: locate,
+    liveState: { _ in "unknown" },
+    freshFiles: { nil },
+    openFolder: { nilFreshDirs.append($0) },
+    openSettings: { nilFreshSettings += 1 }
+  )
+  #expect(nilFresh)
+  #expect(nilFreshDirs == ["/Users/lin/Documents"])
+  #expect(nilFreshSettings == 1)
+}

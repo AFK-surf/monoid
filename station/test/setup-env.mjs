@@ -1,9 +1,17 @@
 import { afterEach, beforeEach } from "node:test";
 import { chmodSync, lstatSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import Module from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { isMainThread } from "node:worker_threads";
 import { finishLeft, leftRunning, markTestFile, unix } from "./left-running.ts";
 import { UNPINNED_PION } from "./pion-pinned.ts";
+
+// Keep test-created files independent of the host's umask: a 077 machine writes new memory/skill files as 0600,
+// which memory sync intentionally treats as private and refuses to sync. Only set on the main thread because
+// worker_threads inherit --import and forbid process.umask(mask) (umask is already process-wide).
+if (isMainThread && process.platform !== "win32") process.umask(0o022);
 
 // A test that needs a custom CA sets it itself. Host trust overrides must not leak into the fake agents' environments.
 for (const key of ["SSL_CERT_FILE", "SSL_CERT_DIR", "CODEX_CA_CERTIFICATE"]) delete process.env[key];
@@ -12,6 +20,11 @@ delete process.env.STILLFAIL_MESH_FRONT;
 // Nor the deployment's skills (agent-home.ts `siteSkills`: a Monoid Machine's, set for the station that runs the
 // tests there): a test's agent homes get the station's own skills alone.
 delete process.env.STILLFAIL_SITE_SKILLS;
+// Nor what else that machine sets for its own station: its instructions (instructions.ts `readSiteInstructions`), its
+// data directory (ops/files.ts `dataDir`, the default of a test that names none: the live station's), and the DSCP its
+// mesh marks packets with (mesh/native.ts `meshDscpOf`: a test's mesh then dials as only an addon with `dialTcpDscp`
+// can, and without one stops and starts again until the test times out). A test of them gives its own.
+for (const key of ["STILLFAIL_SITE_INSTRUCTIONS", "STILLFAIL_DATA", "STILLFAIL_MESH_DSCP"]) delete process.env[key];
 // Nor a Pion reader it was not given (`native.ts run pion-reader` gives one): a path where nothing is, which
 // mb-reader.ts `pionBinary()` takes as the only one, so a developer's `pion/station/_build/` build is never picked up
 // (pion-pinned.ts); an empty one too, which mb-reader.ts reads as none set. A test that removes it looks for one as a
@@ -23,7 +36,21 @@ process.env.STILLFAIL_STRICT_CODES = "1";
 
 // Each run its own temporary directory, named to every test file's process (they inherit it from the runner, which
 // makes it) and removed when the run ends: leftover files in a shared directory slow tests that list its parent. Short,
-// under /tmp, for the sockets made in it (104 bytes on macOS).
+// for the sockets made in it (104 bytes on macOS). On Linux ci-node-tmp.sh provides a short, executable tmpfs
+// directory for SQLite. Give each run its own child there, leaving the parent for the job to remove.
+function makeTestTmp() {
+  if (process.platform === "win32") return mkdtempSync(join(tmpdir(), "sft-"));
+  const base = process.env.TMPDIR;
+  if (process.platform === "linux" && base?.startsWith("/") && Buffer.byteLength(base) <= 32) {
+    try {
+      return mkdtempSync(join(base, "sft-"));
+    } catch {
+      // A stale or unwritable TMPDIR must not keep the tests from starting.
+    }
+  }
+  return mkdtempSync("/tmp/sft-");
+}
+
 function makeWritableTree(p) {
   let st;
   try { st = lstatSync(p); } catch { return; }
@@ -39,7 +66,7 @@ function makeWritableTree(p) {
 }
 
 if (!process.env.STILLFAIL_TEST_TMP) {
-  const own = mkdtempSync(process.platform === "win32" ? join(tmpdir(), "sft-") : "/tmp/sft-");
+  const own = makeTestTmp();
   process.env.STILLFAIL_TEST_TMP = own;
   process.env.TMPDIR = process.env.TMP = process.env.TEMP = own;
   process.on("exit", () => {
@@ -48,11 +75,47 @@ if (!process.env.STILLFAIL_TEST_TMP) {
   });
 }
 
+// A test's store made fresh is copied from one this run made at the same clock time (store-template.ts): store.ts is
+// given that wrapper of its `Store.open` as it loads, so a test file that never opens one loads none of it.
+const storeUrl = pathToFileURL(join(import.meta.dirname, "../src/store/store.ts")).href;
+const templateUrl = pathToFileURL(join(import.meta.dirname, "store-template.ts")).href;
+Module.registerHooks({
+  load(url, context, nextLoad) {
+    const loaded = nextLoad(url, context);
+    if (url !== storeUrl || loaded.source == null) return loaded;
+    const tail = `
+import { templated as __storeTemplated } from ${JSON.stringify(templateUrl)};
+const __openTemplatedStore = (rawDb, path, archive, clock = liveClock) => {
+  const memory = path === ":memory:";
+  const priority = new Int32Array(new SharedArrayBuffer(8));
+  const db = timed(rawDb, undefined, undefined, priority);
+  try {
+    db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
+    db.exec(\`PRAGMA cache_size = -\${CACHE_KIB}; PRAGMA wal_autocheckpoint = \${WAL_PAGES};\`);
+    db.exec(\`PRAGMA journal_size_limit = \${WAL_KEEP_BYTES};\`);
+  } catch (e) {
+    db.close();
+    throw e;
+  }
+  if (archive !== null) return new Store(db, archive, null, clock, priority.buffer);
+  if (memory) {
+    const dir = join(tmpdir(), \`stillfail-archive-\${randomBytes(8).toString("hex")}\`);
+    mkdirSync(dir, { recursive: true });
+    return new Store(db, dir, dir, clock, priority.buffer);
+  }
+  return new Store(db, join(dirname(path), "archive"), null, clock, priority.buffer);
+};
+Store.open = __storeTemplated(Store.open, __openTemplatedStore);
+`;
+    return { ...loaded, source: `${loaded.source}${tail}` };
+  },
+});
+
 // What a test file started is gone when it ends. The runner waits for the end of each file's output, and a process
 // that file started with its output (a far side in a sandbox, a fake's helper, a `tail -f`) holds it while it lives:
 // the whole run waits on it, past CI's time, every test passed. Each such process carries the file's mark in its
 // environment. Any leak fails the file. Only signal processes we can still verify.
-const mark = process.env.NODE_TEST_CONTEXT === "child-v8" && process.platform !== "win32" ? markTestFile() : undefined;
+const mark = (process.env.NODE_TEST_CONTEXT === "child-v8" || process.env.STILLFAIL_TEST_BATCH === "1") && process.platform !== "win32" ? markTestFile() : undefined;
 if (mark) {
   process.on("exit", () => {
     const left = leftRunning(mark);
@@ -70,14 +133,26 @@ if (mark) {
 // server), to $STILLFAIL_TEST_HUNG/<pid> or stderr. Waits on real processes have no deadline here: without this a hang
 // said nothing but its file (41597210040: test/sandbox.test.ts).
 
+/// The tests begun and not over, by what tells each apart: its name in full, since when, the test it is part of.
 const running = new Map();
-beforeEach((t) => void running.set(t, Date.now()));
+beforeEach((t) => void running.set(t, { name: t.fullName, at: Date.now() }));
 afterEach((t) => void running.delete(t));
+/// The tests of a `run()` in this process (run-files.mjs `--batch`), whose root the hooks above are not on: heard of
+/// from its stream.
+export function hearTests(stream) {
+  stream.on("test:dequeue", ({ testId, parentId, name }) => {
+    const parent = running.get(parentId);
+    running.set(testId, { name: parent ? `${parent.name} > ${name}` : name, at: Date.now(), parentId });
+  });
+  stream.on("test:complete", ({ testId }) => void running.delete(testId));
+}
 // Node writes a diagnostic report on this signal in a test file's process otherwise.
 process.report.reportOnSignal = false;
 process.on("SIGUSR2", () => {
   const now = Date.now();
-  const lines = [...running].map(([t, at]) => `test "${t.fullName}" running ${Math.round((now - at) / 1000)} s`);
+  // (one with a test of its own running is not said beside it)
+  const parents = new Set([...running.values()].map((t) => t.parentId));
+  const lines = [...running].filter(([id]) => !parents.has(id)).map(([, t]) => `test "${t.name}" running ${Math.round((now - t.at) / 1000)} s`);
   if (lines.length === 0) lines.push("no test running: a hook, or what its tests left open");
   for (const h of process._getActiveHandles()) {
     if (h?.constructor?.name === "ChildProcess") lines.push(`  child process ${h.pid}`);

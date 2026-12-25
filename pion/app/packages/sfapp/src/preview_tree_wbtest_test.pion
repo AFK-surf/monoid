@@ -1,7 +1,6 @@
 import "codec"
 import "collections"
 import "dmath"
-import "halt"
 import "hostapi"
 import "motion"
 import "paint"
@@ -1039,15 +1038,17 @@ fn keyed(code : Int, how : Int) -> (Bool, Double, Double) {
 
 ///|
 test "viewer on the tree: Esc closes it and + zooms it at the key's own moment, told then, late or after a frame: the same; a menu over it, Esc closes the menu, it stays, the next Esc closes it" {
-  for code in [ui::key_escape, ui::key_of_char('+')] {
-    let on_time = keyed(code, 0)
-    if !(keyed(code, 1) == on_time) { panic("assert_eq failed at preview_tree_wbtest.mbt:1059: \{code} late") }
-    if !(keyed(code, 2) == on_time) { panic("assert_eq failed at preview_tree_wbtest.mbt:1060: \{code} after a frame") }
-  }
-  if !(keyed(ui::key_escape, 0).0) { panic("assertion failed at preview_tree_wbtest.mbt:1062: expected true") }
+  let esc_on_time = keyed(ui::key_escape, 0)
+  if !(keyed(ui::key_escape, 1) == esc_on_time) { panic("assert_eq failed at preview_tree_wbtest.mbt:1059: \{ui::key_escape} late") }
+  if !(keyed(ui::key_escape, 2) == esc_on_time) { panic("assert_eq failed at preview_tree_wbtest.mbt:1060: \{ui::key_escape} after a frame") }
+  let plus_on_time = keyed(ui::key_of_char('+'), 0)
+  if !(keyed(ui::key_of_char('+'), 1) == plus_on_time) { panic("assert_eq failed at preview_tree_wbtest.mbt:1059: \{ui::key_of_char('+')} late") }
+  if !(keyed(ui::key_of_char('+'), 2) == plus_on_time) { panic("assert_eq failed at preview_tree_wbtest.mbt:1060: \{ui::key_of_char('+')} after a frame") }
+  if !(esc_on_time.0) { panic("assertion failed at preview_tree_wbtest.mbt:1062: expected true") }
   // (+ zoomed in from how it showed then; a key it takes not, nothing)
-  if !(keyed(ui::key_of_char('+'), 0).2 > keyed(ui::key_of_char('q'), 0).2) { panic("assertion failed at preview_tree_wbtest.mbt:1064: expected true") }
-  if !(!keyed(ui::key_of_char('q'), 0).0) { panic("assertion failed at preview_tree_wbtest.mbt:1065: expected true") }
+  let q_on_time = keyed(ui::key_of_char('q'), 0)
+  if !(plus_on_time.2 > q_on_time.2) { panic("assertion failed at preview_tree_wbtest.mbt:1064: expected true") }
+  if !(!q_on_time.0) { panic("assertion failed at preview_tree_wbtest.mbt:1065: expected true") }
   // its picture's menu open over it: Esc the menu's, then the next its
   let t = preview_tester("image", platform=0)
   let v = collections::opt_unwrap(sfbase::viewer.get())
@@ -1754,7 +1755,7 @@ test "viewer on the tree, a wide window, a mouse: its bars hidden, the bar acros
   let drawn = wide_bar_after_click(true, half)
   let none = wide_bar_after_click(false, half)
   match drawn {
-    Some(y) => { if !(y < -1.0 && y > -sf::viewer_bar_h) { panic("assertion failed at preview_tree_wbtest.mbt:1794: under way: \{dmath::format_double_shortest(y)}") } }
+    Some(y) => { if !(y < -1.0 && y > -sf::viewer_bar_h()) { panic("assertion failed at preview_tree_wbtest.mbt:1794: under way: \{dmath::format_double_shortest(y)}") } }
     Option::None => { panic("abort: fail at preview_tree_wbtest.mbt:1795: frames: the bar gone half its way") }
   }
   if !(none == drawn) { panic("assert_eq failed at preview_tree_wbtest.mbt:1797: no frame between: as far up as with them") }
@@ -1789,7 +1790,7 @@ fn held_wide_preview(given : collections::OrderedMap[String, () -> Unit], platfo
 
 ///|
 /// The bar across the top of a wide window, the window told it has none of the system's title bar or has (`inset`),
-/// a frame drawn: where its way back starts (-1: none), whether a press on its blank (between the way back and the name) moved
+/// a frame drawn: where its way back starts (-1: none), whether a press on its blank near the center moved
 /// the window, whether the bars still show after it, the viewer open; how far in from the window's side its last tool (download) ends,
 /// where it has one (-1 none: a picture coming has none).
 fn wide_bar_inset(t : ui::Tester, v : sfbase::Viewer, inset : Bool) -> ((Double, Bool, Bool), Double) {
@@ -1807,7 +1808,7 @@ fn wide_bar_inset(t : ui::Tester, v : sfbase::Viewer, inset : Bool) -> ((Double,
     _ => panic("unreachable")
   }
   let before = t.window_drags()
-  let (x, y) = (sf::dmax(back.0, 0.0) + back.2 + 100.0, sf::viewer_bar_h / 2.0)
+  let (x, y) = (if back.0 > 640.0 { 640.0 } else { sf::dmax(back.0, 0.0) + back.2 + 100.0 }, sf::viewer_bar_h() / 2.0)
   t.touch(0, x, y)
   t.touch(2, x, y)
   t.draw()
@@ -1845,6 +1846,10 @@ test "viewer on the tree, a wide window, the bar across the top the same coming 
       } else {
         sf::window_corner_past(sf::viewer_bar_in) + 2.0
       }
+      let want = if platform == 0 && inset {
+        if (1280.0 - n.0 - 36.0 - (want - 2.0)).abs() > 0.001 { panic("close must sit at the right inset") }
+        want + 36.0 + ui::Space::px(.S2)
+      } else { want }
       if !((l - want).abs() < 0.001) { panic("assertion failed at preview_tree_wbtest.mbt:1887: \{platform}, inset \{inset}: its last tool \{dmath::format_double_shortest(l)} in, want \{dmath::format_double_shortest(want)}") }
     }
     if !(collections::opt_map(sfbase::viewer.get(), fn(now) { physical_equal(now, v) }).unwrap_or(false)) { panic("assertion failed at preview_tree_wbtest.mbt:1889: \{platform}: the same viewer") }
@@ -1863,7 +1868,7 @@ test "viewer on the tree, a wide window, the bar across the top the same coming 
 fn wide_bar_out(t : ui::Tester) -> Bool {
   match wide_bar_top(t) {
     Option::None => true
-    Some(y) => y <= -sf::viewer_bar_h
+    Some(y) => y <= -sf::viewer_bar_h()
   }
 }
 
@@ -1997,12 +2002,10 @@ test "viewer on the tree, an Android tablet 840 wide, a picture whose name is fa
 }
 
 ///|
-/// A picture `what` (the fixture's chat-preview-…) opened in a wide window `w` wide on `platform` (0 a Mac, 3 Windows),
-/// the window's buttons in the app's top row (inset), the system's words `fs`; held coming while `hold` (how much has
-/// come said once: 1 KB of 4 KB); else whole. Where the bar across the top has its way back, each of its tools, its
-/// progress bar and the words beside it (each x, w; none: (-1, 0)), and whether it is as `hold` says and the bar its
-/// nodes ("nodes" 1, else 0).
-fn wide_bar_room(what : String, w : Double, platform : Int, fs : Double, hold : Bool) -> collections::OrderedMap[String, (Double, Double)] {
+/// Measure the viewer's top bar across every `(fs, w)` pair on one open viewer for `(what, platform, hold)`.
+/// Reusing the open viewer across font scales and window widths preserves every layout assertion while avoiding
+/// repeating full app + viewer open animations 48 times.
+fn wide_bar_rooms(what : String, platform : Int, hold : Bool, fss : Array[Double], ws : Array[Double]) -> Array[Array[collections::OrderedMap[String, (Double, Double)]]] {
   new_run()
   let base = sffixture::fixture("chat-preview-" + what)
   let said : collections::OrderedMap[String, (codec::Json) -> Unit] = collections::ordered_map_new()
@@ -2014,61 +2017,86 @@ fn wide_bar_room(what : String, w : Double, platform : Int, fs : Double, hold : 
     }
   } }
   preview_src.v = Some(src)
-  // (opened 1280 wide, then the window made `w` wide: the chat under it opening the picture at 840 on a Mac, its
+  // (opened 1280 wide, then resized to each `w`: the chat under it opening the picture at 840 on a Mac, its
   // buttons in it, draws a message over the field's hint for a frame (words_over), as on main: no part of the bar's)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=844.0, platform=platform, window_corner=if platform == 0 { 16.0 } else { 8.0 }, loc="src/sfapp/preview_tree_wbtest.mbt:2062:11-2062:154@stillfail")
   t.set_window_inset(true)
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   t.draw()
   t.run_for(ui::move_most_ms)
-  t.resize(w, 844.0)
-  t.draw()
-  // (the system's words said once it is open: the bar measured again by them, nothing under it moving meanwhile)
-  t.set_font_scale(fs)
-  t.draw()
   let v = collections::opt_unwrap(sfbase::viewer.get())
   if hold {
     (collections::opt_unwrap(collections::ordered_map_get_mapkey(said, v.file.name)))(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::Number(Double::from_bits(0x4090000000000000UL.reinterpret_as_int64()), Option::None)), ("total", codec::Json::Number(Double::from_bits(0x40B0000000000000UL.reinterpret_as_int64()), Option::None))])))
     t.draw()
   }
   t.run_for(motion::progress_known_ms)
-  let out : collections::OrderedMap[String, (Double, Double)] = collections::ordered_map_new()
-  // (coming and the bar its nodes: 1; else 0)
-  out.set("nodes", (if v.coming() == hold && sfbase::bar_as_nodes(v, w) { 1.0 } else { 0.0 }, 0.0))
-  let at = fn(k : String, l : String) {
-    out.set(k, match t.all(.Button, label=l) {
-      xs if xs.length() >= 1 && (match xs[0] { b => true, _ => false }) => match xs[0] { b => (b.rect.0, b.rect.2), _ => panic("unreachable") }
-      arr if arr.length() == 0 => (-1.0, 0.0)
-      _ => panic("unreachable")
-    })
+  let results : Array[Array[collections::OrderedMap[String, (Double, Double)]]] = []
+  for _ in fss {
+    let row : Array[collections::OrderedMap[String, (Double, Double)]] = []
+    for _ in ws { row.push(collections::ordered_map_new()) }
+    results.push(row)
   }
-  at("back", v.desk_back(src))
-  at("mark", sf::t("web-main.annotate.image"))
-  at("copy", sf::t("common.copy"))
-  at("download", sf::t("web-main.preview.download"))
-  out.set("bar", match t.all(.ProgressBar) {
-    xs if xs.length() >= 1 && (match xs[0] { b => true, _ => false }) => match xs[0] { b => (b.rect.0, b.rect.2), _ => panic("unreachable") }
-    arr if arr.length() == 0 => (-1.0, 0.0)
-    _ => panic("unreachable")
-  })
-  out.set("words", (-1.0, 0.0))
-  for d in collections::opt_unwrap(ui::view_tree()).drawn() {
-    if d.words.starts_with("正在读取") && d.alpha > 0.0 {
-      out.set("words", (d.x, d.w))
+  let ws_order : Array[Int] = []
+  for wi, w in ws {
+    if w == 1280.0 { ws_order.push(wi) }
+  }
+  for wi, w in ws {
+    if w != 1280.0 { ws_order.push(wi) }
+  }
+  let mut cur_w = 1280.0
+  for wi in ws_order {
+    let w = ws[wi]
+    if w != cur_w {
+      t.resize(w, 844.0)
+      cur_w = w
+    }
+    for fi, fs in fss {
+      t.set_font_scale(fs)
+      t.draw()
+      let out : collections::OrderedMap[String, (Double, Double)] = collections::ordered_map_new()
+      // (coming and the bar its nodes: 1; else 0)
+      out.set("nodes", (if v.coming() == hold && sfbase::bar_as_nodes(v, w) { 1.0 } else { 0.0 }, 0.0))
+      let at = fn(k : String, l : String) {
+        out.set(k, match t.all(.Button, label=l) {
+          xs if xs.length() >= 1 && (match xs[0] { b => true, _ => false }) => match xs[0] { b => (b.rect.0, b.rect.2), _ => panic("unreachable") }
+          arr if arr.length() == 0 => (-1.0, 0.0)
+          _ => panic("unreachable")
+        })
+      }
+      at("back", v.desk_back(src))
+      at("mark", sf::t("web-main.annotate.image"))
+      at("copy", sf::t("common.copy"))
+      at("download", sf::t("web-main.preview.download"))
+      out.set("bar", match t.all(.ProgressBar) {
+        xs if xs.length() >= 1 && (match xs[0] { b => true, _ => false }) => match xs[0] { b => (b.rect.0, b.rect.2), _ => panic("unreachable") }
+        arr if arr.length() == 0 => (-1.0, 0.0)
+        _ => panic("unreachable")
+      })
+      out.set("words", (-1.0, 0.0))
+      for d in collections::opt_unwrap(ui::view_tree()).drawn() {
+        if d.words.starts_with("正在读取") && d.alpha > 0.0 {
+          out.set("words", (d.x, d.w))
+        }
+      }
+      results[fi][wi] = out
     }
   }
-  out
+  results
 }
 
 ///|
 test "viewer on the tree, the bar across the top, a name far longer than its middle, on a Mac and on Windows with the window's buttons in it, the system's words 1 and 1.3, 700, 840 and 1280 wide: whole, its tools whole inside the full-capsule pill clear of window buttons and rounded corners, the way back clear of them and where it is with a short name; coming, how much has come in words and its bar as whole as with a short name, clear of the window's buttons" {
   let seen = []
+  let fss = [1.0, 1.3]
+  let ws = [700.0, 840.0, 1280.0]
   for platform in [0, 3] {
-    for fs in [1.0, 1.3] {
-      for w in [700.0, 840.0, 1280.0] {
-        for hold in [false, true] {
-          let short = wide_bar_room("image", w, platform, fs, hold)
-          let long = wide_bar_room("long", w, platform, fs, hold)
+    for hold in [false, true] {
+      let shorts = wide_bar_rooms("image", platform, hold, fss, ws)
+      let longs = wide_bar_rooms("long", platform, hold, fss, ws)
+      for fi, fs in fss {
+        for wi, w in ws {
+          let short = shorts[fi][wi]
+          let long = longs[fi][wi]
           // (tools live inside a 2pt-padded full-capsule liquid glass pill: 12pt left of the window controls pill on
           // Windows, otherwise clear of rounded window corners via window_corner_past)
           let end_in = if platform == 3 {
@@ -2076,6 +2104,7 @@ test "viewer on the tree, the bar across the top, a name far longer than its mid
           } else {
             sf::window_corner_past(sf::viewer_bar_in) + 2.0
           }
+          let end_in = if platform == 0 { end_in + 36.0 + ui::Space::px(.S2) } else { end_in }
           let at = "platform \{platform}, words \{dmath::format_double_shortest(fs)}, \{dmath::format_double_shortest(w)} wide, \{if hold { "coming" } else { "whole" }}"
           let get = fn(m : collections::OrderedMap[String, (Double, Double)], k : String) { collections::ordered_map_get_mapkey(m, k).unwrap_or((-1.0, 0.0)) }
           if get(short, "nodes").0 != 1.0 || get(long, "nodes").0 != 1.0 {
@@ -2108,7 +2137,11 @@ test "viewer on the tree, the bar across the top, a name far longer than its mid
             if (w - (dx + dw) - end_in).abs() > 0.001 {
               panic("abort: fail at preview_tree_wbtest.mbt:2152: \{at}: its last not at full-capsule pill inset (\{dmath::format_double_shortest(end_in)}): \{match (collections::arr_last(seen)) { Some(v) => repr_some(utf16::debug_quote(v)), None => "None" }}")
             }
-            if kx + kw > mx + 0.001 || kx != get(short, "back").0 {
+            let overlaps = if platform == 0 {
+              if kw != 36.0 || (w - kx - kw - sf::window_corner_past(sf::viewer_bar_in)).abs() > 0.001 { panic("close must sit at the right inset") }
+              dx + dw > kx + 0.001
+            } else { kx + kw > mx + 0.001 }
+            if overlaps || kx != get(short, "back").0 {
               panic("abort: fail at preview_tree_wbtest.mbt:2155: \{at}: the way back over the tools or moved: \{match (collections::arr_last(seen)) { Some(v) => repr_some(utf16::debug_quote(v)), None => "None" }}")
             }
           }
@@ -3943,7 +3976,7 @@ fn check_zoom_decode(large : Bool) -> Unit {
   if !(drawn == before) { panic("the previous decode must stay on screen at zoom") }
   if !large {
     if !sharper.is_empty() || t.image_loads().length() != loads { panic("zoom requested a second decode of a whole picture") }
-    halt::println("whole picture: request \{first}, drawn \{before[0]} -> \{drawn[0]}")
+    ui::log("whole picture: request \{first}, drawn \{before[0]} -> \{drawn[0]}")
     return
   }
   if !(sharper.length() == 1) { panic("assert_eq failed at preview_tree_wbtest.mbt:3948: a sharper decode asked for, one") }
@@ -3955,7 +3988,7 @@ fn check_zoom_decode(large : Bool) -> Unit {
   t.finish(1, sharper[0].1)
   t.draw()
   if !(decodes_drawn(t, 300.0) == [sharper[0].1]) { panic("assert_eq failed at preview_tree_wbtest.mbt:3954: drawn from the sharper one in the frame after") }
-  halt::println("large picture: width \{width}, requests \{first} -> \{next_px}, drawn \{before[0]} -> \{drawn[0]} -> \{sharper[0].1}")
+  ui::log("large picture: width \{width}, requests \{first} -> \{next_px}, drawn \{before[0]} -> \{drawn[0]} -> \{sharper[0].1}")
 }
 
 ///|
@@ -4047,14 +4080,15 @@ fn chat_glass(t : ui::Tester) -> Int {
 }
 
 ///|
-test "viewer on the tree: its picture flying in, as it grows: over the viewer's ground coming in, under the viewer's own bar; the chat's bar under that ground" {
+test "viewer on the tree: its picture flying in, as it grows: over the viewer's ground coming in, its own bar not drawn over the flight till its ground is nearly whole, then over it; the chat's bar under that ground" {
   let t = (match opening() { Ok(x) => x, Err(err) => panic((err).to_string()) })
   let v = collections::opt_unwrap(sfbase::viewer.get())
   let main = "mem:preview/" + v.id()
   let src = preview_src.v.unwrap_or(sffixture::fixture("chat-preview-named"))
   let start = t.time()
   let end = pic_flight_end(t, v)
-  for share in [0.4, 0.6] {
+  let mut barred = false
+  for share in [0.4, 0.6, 0.99] {
     t.frame_at(start + (end - start) * share)
     if !(pic_flies(t, v)) { panic("assertion failed at preview_tree_wbtest.mbt:4059: \{dmath::format_double_shortest(share)}: growing") }
     let thumb = v.stand_in(src)
@@ -4072,6 +4106,17 @@ test "viewer on the tree: its picture flying in, as it grows: over the viewer's 
     }
     let head = viewer_glass(t)
     let chat = chat_glass(t)
+    // (its bars as its ground is whole, as the player's: none of their glass over the flight before, sfbase::bars_share)
+    let bars = v.fade.value_at(t.time()) >= sfbase::bars_from
+    if !bars {
+      // (the chat's own way back, under the ground, may be what is found of a chevron's glass: none over the ground)
+      if !(pic >= 0 && ground >= 0 && chat >= 0) { panic("\{dmath::format_double_shortest(share)}: found: picture \{pic}, ground \{ground}, the chat's \{chat}") }
+      if !(head < ground) { panic("\{dmath::format_double_shortest(share)}: its bar's glass drawn over the flight at \{head} (ground \{ground}) before its ground is nearly whole") }
+      if !(ground < pic) { panic("\{dmath::format_double_shortest(share)}: over the ground: \{ground} \{pic}") }
+      if !(chat < ground) { panic("\{dmath::format_double_shortest(share)}: the chat's bar under the ground: \{chat} \{ground}") }
+      continue
+    }
+    barred = true
     if !(pic >= 0 && ground >= 0 && head >= 0 && chat >= 0) { panic("assertion failed at preview_tree_wbtest.mbt:4075: \{dmath::format_double_shortest(share)}: found: picture \{pic}, ground \{ground}, its bar \{head}, the chat's \{chat}") }
     if !(ground < pic) { panic("assertion failed at preview_tree_wbtest.mbt:4076: \{dmath::format_double_shortest(share)}: over the ground: \{ground} \{pic}") }
     let titles = collections::arr_filter(t.words(), fn(w) { w.0 == "compare.png" })
@@ -4079,6 +4124,7 @@ test "viewer on the tree: its picture flying in, as it grows: over the viewer's 
     if !(pic < head) { panic("assertion failed at preview_tree_wbtest.mbt:4079: \{dmath::format_double_shortest(share)}: under its bar: \{pic} \{head}; titles \{repr_array(collections::arr_map(titles, fn(x) { repr_tuple([utf16::debug_quote(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), dmath::format_double_shortest(x.4), dmath::format_double_shortest(x.5)]) }))}; glass \{""}") }
     if !(chat < ground) { panic("assertion failed at preview_tree_wbtest.mbt:4080: \{dmath::format_double_shortest(share)}: the chat's bar under the ground: \{chat} \{ground}") }
   }
+  if !barred { panic("its bar never over the flight") }
 }
 
 ///|
@@ -4866,4 +4912,49 @@ test "viewer on the tree: drive image streams live byte progress via drive.read 
   t.draw()
   t.run_for(ui::move_most_ms)
   if !(vw.bytes.get() is Some(_)) { panic("drive image must finish loading") }
+}
+
+test "viewer on the tree: reopening an APK follows the same download as progress changes" {
+  let h = held_apk("安装")
+  let first = collections::opt_unwrap(sfbase::viewer.get())
+  h.t.run_for(5.0 * sffixture::fix_download_step_ms)
+  if h.t.find("取消下载") is None { panic("missing cancel") }
+  sfbase::close_now()
+  h.t.draw()
+  h.reopen()
+  let next = collections::opt_unwrap(sfbase::viewer.get())
+  if physical_equal(first, next) || !sfbase::downloading(next.download(h.src)) || h.t.find("取消下载") is None {
+    panic("the new viewer must resume the pending install")
+  }
+  h.report(75.0)
+  if h.t.find("正在下载 75% · 8 KB") is None { panic("missing updated progress") }
+  h.finish()
+  if h.t.installs() != ["测试版.apk"] { panic("install once") }
+}
+
+test "viewer download: a reopened video plays before its pending share finishes" {
+  let h = held_preview("分享", true)
+  sfbase::close_now()
+  h.t.draw()
+  sfbase::open_preview("ws1/st1", "s-c1", h.file, beside=false)
+  h.t.draw()
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  if v.media is None || !sfbase::downloading(v.download(h.src)) || !h.t.shared_out().is_empty() {
+    panic("the player must open while sharing still waits for bytes")
+  }
+  h.finish()
+  if h.t.shared_out().length() != 1 { panic("one share") }
+}
+
+test "viewer download: an APK reopened during fade installs once" {
+  let h = held_apk("安装")
+  h.t.back()
+  let leaving = collections::opt_unwrap(sfbase::pv_leaving.get())
+  if !leaving.closing || !leaving.in_tree { panic("the first viewer must be fading out") }
+  sfbase::open_preview("ws1/st1", "s-c1", h.file, beside=false)
+  h.t.draw()
+  let current = collections::opt_unwrap(sfbase::viewer.get())
+  if physical_equal(current, leaving) || !sfbase::downloading(current.download(h.src)) { panic("missing install") }
+  h.finish()
+  if current.bytes.get() is Some(_) || h.t.installs() != ["测试版.apk"] { panic("install once without caching the APK in the viewer") }
 }

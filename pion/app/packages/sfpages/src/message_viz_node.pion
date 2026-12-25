@@ -68,7 +68,7 @@ fn viz_resize(slot : view::View, replace : () -> Unit) -> Unit {
 
 ///|
 /// The loaded preview and the actions beneath it.
-fn viz_shown_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, station : String, session : String, key : String, ts : String, a : sfbase::Attachment, html : String, widget : Option[sfbase::VizMbuiWidget], file : sfbase::VizLoad, origin : String) -> Unit {
+fn viz_shown_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, station : String, session : String, key : String, ts : String, a : sfbase::Attachment, html : String, widget : Option[sfbase::VizWidget], file : sfbase::VizLoad, origin : String) -> Unit {
   parent.box(fn(b) {
     sf::style_node(b, fn() { sfbase::viz_file_box }, loc="src/sfpages/message_viz_node.pion@stillfail")
     let place = "chat/" + station + ":" + session + "/" + ts + "/" + (if key == session { "" } else { key + "/" }) + a.path
@@ -79,7 +79,7 @@ fn viz_shown_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer
       follow_up: Some(sfbase::viz_follow_up(station, session)),
     }
     match widget {
-      Some(w) => sfbase::viz_mbui_node(b, place, w, fn() { file.state.get().unwrap_or(codec::Json::Null) }, hears, inline_load=file)
+      Some(w) => sfbase::viz_widget_node(b, place, w, fn() { file.state.get().unwrap_or(codec::Json::Null) }, hears, inline_load=file)
       None => viz_page_node(b, place, html, file.state.untracked(), hears, in_chat=true) |> ignore
     }
     // under the page, out of its way: the ways to open it on its own
@@ -89,7 +89,7 @@ fn viz_shown_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer
       |> ignore
       if !sfbase::chat_display() {
         sf::icon_button_node(ways, "panel-open", fn() { sfbase::viz_tr("android-misc.viz.openAside") }, fn() {
-          if sfbase::is_mbui_viz(a.name) {
+          if sfbase::is_widget_viz(a.name) {
             sfbase::open_preview(station, key, a, steps=sfbase::Stepping::InChat(Option::None, session), beside=true, at=origin)
           } else {
             sfbase::viz_open_side(station, key, a.path, a.name, origin, false)

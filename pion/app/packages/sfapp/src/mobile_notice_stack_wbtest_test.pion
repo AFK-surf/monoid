@@ -307,14 +307,12 @@ test "mobile: same chat already on top does not open drawer; open drawer updates
       sfbase::app.menu = true
       t.draw()
 
-      let logs : Array[String] = []
-      let prev_host = hostapi::host()
-      hostapi::set_host(hostapi::Host::{ ..prev_host, log: fn(msg) {
-        logs.push(msg)
-        (prev_host.log)(msg)
-      } })
+      // (what the host was told to log meanwhile: the host's test log capture)
+      hostapi::set_test_log_capture(true)
+      hostapi::clear_test_logs()
       mns_tap_notice(t, "mns-same-top", "同对话跳转", opens)
-      hostapi::set_host(prev_host)
+      let logs = hostapi::take_test_logs()
+      hostapi::set_test_log_capture(false)
 
       if notice_drawer_open.v is Some(_) {
         panic("platform \{platform} \{opens}: expected NO drawer when same chat already on top")
@@ -1117,14 +1115,12 @@ test "mobile: Chat Y on top with drawer X open -> chat notice for Y closes drawe
       }
 
       // Now receive a notice for Chat Y while drawer X is open
-      let logs : Array[String] = []
-      let prev_host = hostapi::host()
-      hostapi::set_host(hostapi::Host::{ ..prev_host, log: fn(msg) {
-        logs.push(msg)
-        (prev_host.log)(msg)
-      } })
+      // (what the host was told to log meanwhile: the host's test log capture)
+      hostapi::set_test_log_capture(true)
+      hostapi::clear_test_logs()
       mns_tap_notice(t, "mns-y", "底层对话Y通知", opens)
-      hostapi::set_host(prev_host)
+      let logs = hostapi::take_test_logs()
+      hostapi::set_test_log_capture(false)
 
       if notice_drawer_open.v is Some(_) {
         panic("platform \{platform} \{opens}: expected drawer X closed when receiving notice for top Chat Y")
@@ -1144,5 +1140,785 @@ test "mobile: Chat Y on top with drawer X open -> chat notice for Y closes drawe
         panic("platform \{platform} \{opens}: expected jump log 'notice opens ws1/st1|s-c1 at 1'")
       }
     }
+  }
+}
+
+///|
+/// The notice drawer's solid ground (docked across the window's width, `w` wide, its edge bled past the window's sides)
+/// in the last frame: (x, y, w, h).
+fn mns_drawer_ground(t : ui::Tester, w : Double) -> (Double, Double, Double, Double) {
+  let found = collections::arr_filter(t.drawn_rects(), fn(r) { r.0 < 0.0 && r.2 > w && r.3 > 300.0 && (r.4 & 0xFFL) == 0xFFL })
+  if found.length() != 1 {
+    let rs = collections::arr_map(collections::arr_filter(t.drawn_rects(), fn(r) { r.2 > 300.0 && r.3 > 300.0 }), fn(r) { "(\{r.0}, \{r.1}, \{r.2}, \{r.3})" }).join(" ")
+    panic("expected the notice drawer's one ground across the window, found \{found.length()}: \{rs}")
+  }
+  (found[0].0, found[0].1, found[0].2, found[0].3)
+}
+
+///|
+test "mobile: notice drawer -> image held -> its menu sheet over the drawer leaves the drawer docked in place, its foot past the window's, the picture lifted over the drawer's veil and clear of the menu" {
+  for platform in [1, 2] {
+    new_run()
+    let src = sffixture::fixture("home")
+    let t = mns_tester(src, platform)
+    mns_tap_notice(t, "mns-img-menu", "带图消息", "/o/ws1/st1/s-c1\n4")
+    if !(notice_drawer_open.v is Some(_)) {
+      panic("platform \{platform}: expected notice drawer open")
+    }
+    let before = mns_drawer_ground(t, 390.0)
+    // (a picture in the drawer's upper half, then a tall one in its lower half, under where the menu rises)
+    for name in ["插画参考.png", "home-after.png"] {
+      let at = t.locate("img:" + name)
+      if at.is_empty() {
+        panic("platform \{platform}: expected \{name} drawn in the drawer")
+      }
+      let (x, y) = at[0]
+      t.press_at(x, y)
+      t.run_for(ui::long_press_ms + 20.0)
+      t.release(x, y)
+      t.draw()
+      t.run_for(sf::presented_rest() - t.time())
+      t.run_for(ui::move_most_ms)
+      if t.all(.Button, label="引用").is_empty() {
+        panic("platform \{platform}: expected \{name}'s menu with 引用")
+      }
+      let covered = mns_drawer_ground(t, 390.0)
+      if (covered.1 - before.1).abs() > 0.5 || covered.1 < 0.0 {
+        panic("platform \{platform}: drawer pushed off its place under \{name}'s menu: \{before.1} -> \{covered.1}")
+      }
+      if covered.1 + covered.3 < 844.0 {
+        panic("platform \{platform}: drawer's foot drawn up off the window's, what is under it showing: \{covered.1 + covered.3}")
+      }
+      mns_held_picture_lifted(t, platform, name, covered.1)
+      t.back()
+      t.run_for(ui::move_most_ms)
+      if !t.all(.Button, label="引用").is_empty() || !(notice_drawer_open.v is Some(_)) {
+        panic("platform \{platform}: expected back to close \{name}'s menu and keep the drawer")
+      }
+      let after = mns_drawer_ground(t, 390.0)
+      if (after.1 - before.1).abs() > 0.5 || after.1 + after.3 < 844.0 {
+        panic("platform \{platform}: drawer not back in its place: \{before.1} -> \{after.1}")
+      }
+    }
+  }
+}
+
+///|
+/// The picture held in the drawer, its menu up over it: drawn after the drawer's veil (the drawer dimmed under it, the
+/// picture not) and before the menu's glass, whole over the menu's top and under the drawer's.
+fn mns_held_picture_lifted(t : ui::Tester, platform : Int, name : String, drawer_top : Double) -> Unit {
+  let inst = t.drawn_instances()
+  let mut veil = -1
+  let mut menu = -1
+  for i, d in inst {
+    if d[5] == 0.0 && d[0] <= 0.0 && d[2] >= 389.0 && (d[1] - drawer_top).abs() <= 0.5 && d[11] > 0.05 && d[11] < 0.95 {
+      veil = i
+    } else if veil >= 0 && menu < 0 && d[5] == 6.0 {
+      menu = i
+    }
+  }
+  if veil < 0 || menu < 0 {
+    panic("platform \{platform}: \{name}: expected the drawer's veil (\{veil}) then the menu's glass (\{menu}) drawn")
+  }
+  let menu_top = inst[menu][1]
+  let lifted = collections::arr_filter(collections::array_slice_clamp(inst, veil + 1, menu), fn(d) { d[5] == 4.0 && d[11] >= 0.99 })
+  if lifted.length() != 1 {
+    panic("platform \{platform}: \{name}: expected the held picture alone drawn between the drawer's veil and the menu, found \{lifted.length()}")
+  }
+  let p = lifted[0]
+  if p[1] < drawer_top || p[1] + p[3] > menu_top + 0.5 {
+    panic("platform \{platform}: \{name}: lifted picture (\{p[1]}..\{p[1] + p[3]}) not between the drawer's top \{drawer_top} and the menu's \{menu_top}")
+  }
+}
+
+///|
+/// The button labelled `label` whole in the last frame below `y` (in a drawer or sheet over the page): its rect.
+fn mns_button_below(t : ui::Tester, label : String, y : Double) -> Option[(Double, Double, Double, Double)] {
+  match collections::arr_iter(t.all(.Button, label=label)).find_first(fn(b) { b.rect.1 > y }) {
+    Some(b) => Some(b.rect)
+    Option::None => Option::None
+  }
+}
+
+///|
+test "mobile: a notice drawer's and a side chat sheet's composer have the chat's station and its agent's model over them, as its page has; each pressed opens its own card's sheet over the drawer, the drawer in place" {
+  for platform in [1, 2] {
+    new_run()
+    // (the chat's agent on a model of its own, its name apart from the agent's)
+    let base = sffixture::fixture("home")
+    let neon = wide_bar_neon_over()
+    let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) { neon(name, base.topic(name, params).get().snapshot()) } }
+    let t = mns_tester(src, platform)
+    let depth = sfbase::app.nav.depth()
+    mns_tap_notice(t, "mns-bar", "带站点的通知", "/o/ws1/st1/s-c1\n4")
+    if !(notice_drawer_open.v is Some(_)) { panic("platform \{platform}: no notice drawer") }
+    let drawer = mns_drawer_ground(t, 390.0)
+    let send = match mns_button_below(t, sf::t("web-main.composer.send"), drawer.1) {
+      Some(r) => r
+      Option::None => panic("platform \{platform}: no composer in the drawer")
+    }
+    let station_label = "Willow"
+    let agent_label = "Gemini 4 Neon · high"
+    for label in [station_label, agent_label] {
+      let b = match mns_button_below(t, label, drawer.1) {
+        Some(r) => r
+        Option::None => panic("platform \{platform}: no \{label} over the drawer's composer")
+      }
+      // (over the composer, whole in the window)
+      if !(b.1 + b.3 <= send.1 && b.1 + b.3 > send.1 - 60.0 && b.0 >= 0.0 && b.0 + b.2 <= 390.0) { panic("platform \{platform}: \{label} at \{b.0},\{b.1} not over the composer at \{send.1}") }
+    }
+    // (the model's own words in it, not the agent's name)
+    if !collections::arr_iter(t.words()).any(fn(w) { w.0 == "Gemini 4 Neon" && w.2 > send.1 - 60.0 && w.2 < send.1 }) { panic("platform \{platform}: the agent's model not over the composer") }
+    let faults = t.corner_faults()
+    if !faults.is_empty() { panic("platform \{platform}: corner faults \{faults.join(" | ")}") }
+    // (each pressed: its own card's sheet over the drawer (the agent's its account and history, the station's its
+    // files and the machine's details), the drawer where it was, the page stack as it was)
+    let shows = fn(words : Array[String], below : Double) {
+      collections::arr_iter(words).all(fn(word) { collections::arr_iter(t.words()).any(fn(w) { w.0 == word && w.2 > below }) })
+    }
+    for item in [(agent_label, ["账号", "历史"], ["机器详情"]), (station_label, ["机器详情", "文件"], ["账号"])] {
+      let (label, own, other) = item
+      let b = collections::opt_unwrap(mns_button_below(t, label, drawer.1))
+      let before = sf::last_presented()
+      t.tap(b.0 + b.2 / 2.0, b.1 + b.3 / 2.0)
+      t.run_for(ui::move_most_ms)
+      if !(sf::last_presented() > before && sf::presented_open_of(sf::last_presented())) { panic("platform \{platform}: \{label} opened nothing over the drawer") }
+      if !shows(own, 300.0) { panic("platform \{platform}: \{label} opened no card of its own (\{own.join(", ")})") }
+      if collections::arr_iter(other).any(fn(word) { shows([word], 300.0) }) { panic("platform \{platform}: \{label} opened the other's card") }
+      let over = mns_drawer_ground(t, 390.0)
+      if (over.1 - drawer.1).abs() > 0.5 || over.1 + over.3 < 844.0 { panic("platform \{platform}: the drawer moved under \{label}'s sheet: \{drawer.1} -> \{over.1}") }
+      if sfbase::app.nav.depth() != depth { panic("platform \{platform}: \{label} pushed a page") }
+      t.back()
+      t.run_for(ui::move_most_ms)
+      if !(notice_drawer_open.v is Some(_)) { panic("platform \{platform}: back closed the drawer with \{label}'s sheet") }
+    }
+    // (a side chat's sheet: the same over its composer)
+    t.back()
+    t.run_for(ui::move_most_ms)
+    let chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    open_side_sheet(src, chat, sfpages::side_tab_of(chat))
+    t.run_for(ui::move_most_ms)
+    for label in [station_label, agent_label] {
+      if mns_button_below(t, label, 100.0) is Option::None { panic("platform \{platform}: no \{label} over the side chat sheet's composer") }
+    }
+    let side_faults = t.corner_faults()
+    if !side_faults.is_empty() { panic("platform \{platform}: side sheet corner faults \{side_faults.join(" | ")}") }
+  }
+}
+
+///|
+test "mobile: the notice drawer's composer let go as the soft keyboard is put away: back to one line, 发消息 shown" {
+  new_run()
+  let src = sffixture::fixture("home")
+  let t = mns_tester(src, 2)
+  mns_tap_notice(t, "mns-ime", "键盘收起通知", "/o/ws1/st1/s-c1\n2")
+  if !(notice_drawer_open.v is Some(_)) {
+    panic("expected notice drawer open")
+  }
+  // (opened, nothing takes the keyboard: its composer a capsule saying 发消息)
+  if t.ime().0 {
+    panic("opening the drawer must not bring up the keyboard")
+  }
+  mns_assert_composer_opaque(t, "drawer opened")
+  let rest = mns_composer_rows(t)
+  t.tap_text("发消息")
+  t.run_for(ui::move_most_ms)
+  if !t.ime().0 {
+    panic("tapping the drawer's composer brings up the keyboard")
+  }
+  let open = mns_composer_rows(t)
+  if rest.abs() > 4.0 || open < 16.0 {
+    panic("the drawer's composer opens to two rows as it takes the keyboard, its send under its words: \{rest}pt then \{open}pt")
+  }
+  // (what the app does as the keyboard is put away, Tester::keyboard_gone; whether Android's host says so as it hides
+  // after a send, ImeRequest.shouldBlurOnImeHide, is the device's to show)
+  t.keyboard_gone()
+  t.run_for(ui::move_most_ms)
+  let back = mns_composer_rows(t)
+  if (back - rest).abs() > 0.5 {
+    panic("the drawer's composer back to one line as the keyboard goes: \{rest}pt then \{back}pt")
+  }
+  if t.ime().0 {
+    panic("the keyboard put away lets the drawer's composer go")
+  }
+  if !(notice_drawer_open.v is Some(_)) {
+    panic("putting the keyboard away keeps the drawer open")
+  }
+  mns_assert_composer_opaque(t, "keyboard put away")
+}
+
+///|
+/// The lowest text field's rect (a composer's, the only one at the foot).
+fn mns_foot_field(t : ui::Tester) -> (Double, Double, Double, Double) {
+  let mut best : (Double, Double, Double, Double) = (0.0, -1.0, 0.0, 0.0)
+  for s in t.semantics() {
+    if s.role == view::Role::TextField && s.rect.1 > best.1 {
+      best = s.rect
+    }
+  }
+  best
+}
+
+///|
+/// How far under the lowest text field's middle the composer's right-most button's middle stands (its send): about none
+/// on one line, a row under it where the composer opens to two.
+fn mns_composer_rows(t : ui::Tester) -> Double {
+  let f = mns_foot_field(t)
+  let mut best : Option[(Double, Double, Double, Double)] = Option::None
+  for s in t.semantics() {
+    if s.role == view::Role::Button && s.rect.1 > f.1 - 40.0 && s.rect.1 < f.1 + 80.0 {
+      match best {
+        Some(b) if b.0 >= s.rect.0 => ()
+        _ => best = Some(s.rect)
+      }
+    }
+  }
+  match best {
+    Some(b) => b.1 + b.3 / 2.0 - (f.1 + f.3 / 2.0)
+    Option::None => -1000.0
+  }
+}
+
+///|
+test "mobile: the notice drawer's composer stands where the chat page's does over a gesture bar of 0, 24 or 48pt" {
+  for bottom in [0.0, 24.0, 48.0] {
+    ui::set_system_bars(0.0, bottom, 0.0, 0.0)
+    new_run()
+    let src = sffixture::fixture("home")
+    let t = mns_tester(src, 2)
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    t.run_for(ui::move_most_ms)
+    let page = mns_foot_field(t)
+    new_run()
+    let src2 = sffixture::fixture("home")
+    let t2 = mns_tester(src2, 2)
+    mns_tap_notice(t2, "mns-bars", "手势条通知", "/o/ws1/st1/s-c1\n2")
+    let drawer = mns_foot_field(t2)
+    ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+    if page.1 < 0.0 || drawer.1 < 0.0 {
+      panic("bars \{bottom}: no composer field found (page \{page.1}, drawer \{drawer.1})")
+    }
+    if (page.1 + page.3 - (drawer.1 + drawer.3)).abs() > 0.5 || (page.0 - drawer.0).abs() > 0.5 || (page.2 - drawer.2).abs() > 0.5 {
+      panic("bars \{bottom}: the drawer's composer field \{ui::rect_text(drawer)} stands apart from the chat page's \{ui::rect_text(page)}")
+    }
+  }
+}
+
+///|
+test "mobile: the notice drawer's head is compact: its title one line on the ↗'s middle, the ↗ as far in as the title" {
+  for long in [false, true] {
+    new_run()
+    let src = sffixture::fixture("home")
+    let t = mns_tester(src, 2)
+    let title = if long { "完善 Monoid Comma 风格 UI 贯彻与跨端视觉核对清单" } else { "整理发布清单" }
+    open_notice_chat_sheet(src, sfbase::ChatRef::{ station: "ws1/st1", session: if long { "s-notice" } else { "s-c1" }, title: title, station_name: "Willow" })
+    |> ignore
+    t.run_for(ui::move_most_ms)
+    let heads = collections::arr_filter(t.words(), fn(w) { w.0.starts_with(if long { "完善" } else { "整理" }) && w.2 > 60.0 && w.2 < 200.0 })
+    let ends = t.all(.Button, label=sf::t("web-main.board.full"))
+    if heads.length() == 0 || ends.length() != 1 {
+      panic("long=\{long}: expected the title and one ↗ in the drawer's head, got \{heads.length()} and \{ends.length()}")
+    }
+    let (ex, ey, ew, eh) = ends[0].rect
+    // (the title on the ↗'s line: the one whose middle is nearest its; what the drawer's chat says of itself under it
+    // starts with the same words)
+    let mut head = heads[0]
+    for w in heads {
+      if (w.2 + w.4 / 2.0 - (ey + eh / 2.0)).abs() < (head.2 + head.4 / 2.0 - (ey + eh / 2.0)).abs() {
+        head = w
+      }
+    }
+    let (_, tx, ty, _, th, _) = head
+    if th > 20.5 {
+      panic("long=\{long}: the title runs to one line only, \{th}pt tall")
+    }
+    if (ty + th / 2.0 - (ey + eh / 2.0)).abs() > 0.5 {
+      panic("long=\{long}: the title's middle \{ty + th / 2.0} and the ↗'s \{ey + eh / 2.0} apart")
+    }
+    if (tx - 24.0).abs() > 0.5 || (390.0 - (ex + ew) - 14.0).abs() > 0.5 {
+      panic("long=\{long}: the title at \{tx} and the ↗'s box ending \{390.0 - (ex + ew)} from the side (its glyph's ink 24pt in)")
+    }
+    // (drawn up under the grabber: the title's line 21pt under the sheet's top where a sheet's own head has it 27pt
+    // under, the ↗ ending 47pt under it where that head ends 73pt under)
+    match mns_sheet_grounds(t) {
+      Some((top, _)) => if ty - top > 22.0 || ey + eh - top > 48.0 {
+        panic("long=\{long}: the head is compact: its title \{ty - top}pt and the ↗'s foot \{ey + eh - top}pt under the sheet's top")
+      }
+      Option::None => panic("long=\{long}: the drawer drawn with its grabber")
+    }
+  }
+}
+
+///|
+/// The top of the sheet over `t` (its 58x4pt grabber's, 6pt under it) and the colours of what is drawn the sheet's
+/// width across from there, or Option::None where no grabber is drawn.
+fn mns_sheet_grounds(t : ui::Tester) -> Option[(Double, Array[Int64])] {
+  let rects = t.drawn_rect_corners()
+  let grab = collections::arr_filter(rects, fn(r) { (r.2 - 58.0).abs() <= 0.5 && (r.3 - 4.0).abs() <= 0.5 })
+  guard grab.length() >= 1 else { return Option::None }
+  let top = grab[0].1 - 6.0
+  Some((top, collections::arr_map(collections::arr_filter(rects, fn(r) { (r.1 - top).abs() <= 2.0 && r.2 >= 350.0 }), fn(r) { r.4 })))
+}
+
+///|
+test "mobile: only a chat's drawers take the page's ground and the compact head: a chat's things keeps the glass's and its own head" {
+  // (the notice drawer: the page's ground)
+  new_run()
+  let src = sffixture::fixture("home")
+  let t = mns_tester(src, 2)
+  mns_tap_notice(t, "mns-ground", "底色通知", "/o/ws1/st1/s-c1\n2")
+  let bg = sf::theme().p.bg
+  match mns_sheet_grounds(t) {
+    Some((_, grounds)) => if !collections::arr_iter(grounds).any(fn(c) { c == bg }) {
+      panic("the notice drawer's ground is the chat page's")
+    }
+    Option::None => panic("the notice drawer drawn with its grabber")
+  }
+  // (a side chat's drawer: the page's ground, its head (侧边对话, centred) drawn up under the grabber where a sheet's
+  // own has its title 27pt under its top)
+  new_run()
+  let src1 = sffixture::fixture("chat")
+  let r1 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfbase::open_chat(r1)
+  let t1 = mns_tester(src1, 2)
+  open_side_sheet(src1, r1, sfpages::side_tab_of(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "Willow" }))
+  t1.run_for(ui::move_most_ms)
+  match mns_sheet_grounds(t1) {
+    Some((top, grounds)) => {
+      if !collections::arr_iter(grounds).any(fn(c) { c == sf::theme().p.bg }) {
+        panic("the side chat's drawer's ground is the chat page's")
+      }
+      let heads = collections::arr_filter(t1.words(), fn(w) { w.0 == sfbase::tr("web-pages.chat.side") && w.2 > top })
+      if heads.length() != 1 || heads[0].2 - top > 20.0 {
+        panic("the side chat's drawer's head is compact: its title \{if heads.length() == 1 { heads[0].2 - top } else { -1.0 }}pt under its top")
+      }
+    }
+    Option::None => panic("the side chat's drawer drawn with its grabber")
+  }
+  // (a chat's things, a sheet of its own: the glass's mix, its head where it was)
+  new_run()
+  let src2 = sffixture::fixture("chat")
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfbase::open_chat(r)
+  let t2 = mns_tester(src2, 2)
+  open_things(src2, r, 7.0)
+  t2.run_for(ui::move_most_ms)
+  match mns_sheet_grounds(t2) {
+    Some((top, grounds)) => {
+      if grounds.length() == 0 || collections::arr_iter(grounds).any(fn(c) { c == sf::theme().p.bg }) {
+        panic("the things' sheet keeps the glass's ground, never the chat page's")
+      }
+      let heads = collections::arr_filter(t2.words(), fn(w) { w.0 == "图片、文件和链接" })
+      if heads.length() != 1 || (heads[0].2 - top - 27.0).abs() > 0.5 {
+        panic("the things' sheet keeps its head: its title 27pt under its top")
+      }
+    }
+    Option::None => panic("the things' sheet drawn with its grabber")
+  }
+}
+
+///|
+test "mobile: the notice drawer's head stands on a progressive blur from the sheet's top, its chat scrolling on up to it under the grabber, its top dragging the drawer, in either look" {
+  for look in [(false, false), (false, true), (true, false), (true, true)] {
+    let (comma, dark) = look
+    new_run()
+    let src = sffixture::fixture("home")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, dark=dark, env=if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }, loc="src/sfapp/mobile_notice_stack_wbtest_test.pion@stillfail")
+    t.check_looks(false)
+    t.run_for(ui::move_most_ms)
+    mns_tap_notice(t, "mns-blur", "模糊通知", "/o/ws1/st1/s-c1\n2")
+    if !(notice_drawer_open.v is Some(_)) {
+      panic("comma=\{comma} dark=\{dark}: expected the notice drawer open")
+    }
+    let top = match mns_sheet_grounds(t) {
+      Some((y, _)) => y
+      Option::None => panic("comma=\{comma} dark=\{dark}: the drawer drawn with its grabber")
+    }
+    // (a progressive blur from the sheet's very top, under the grabber, down past the head (its ↗ 47pt under the
+    // sheet's top), as wide as the sheet: none starting under the grabber, where it would end in a line across)
+    let blur = collections::arr_filter(t.drawn_glass(), fn(g) { g.4 == 5 && g.1 >= top - 0.5 && g.1 <= top + 20.0 && g.2 >= 350.0 })
+    if blur.length() == 0 {
+      panic("comma=\{comma} dark=\{dark}: no progressive blur at the drawer's top (\{top})")
+    }
+    let (bx, by, bw, bh, _, _) = blur[0]
+    if (by - top).abs() >= 0.5 {
+      panic("comma=\{comma} dark=\{dark}: the blur starts \{by - top}pt under the sheet's top, not at it")
+    }
+    // (that glass is the progressive blur, not plain frost: its instance marks progressive (a[22] < -0.5) and fades out
+    // over a smooth band at its foot (a[55] its length, negative for a smoothstep ramp; a[54] where it ends))
+    let progressive = fn(x : Double, y : Double, w : Double) -> Array[Array[Double]] {
+      collections::arr_filter(t.drawn_instances(), fn(a) {
+        a[5] == 5.0 && (a[0] - x).abs() < 0.5 && (a[1] - y).abs() < 0.5 && (a[2] - w).abs() < 0.5
+      })
+    }
+    let insts = progressive(bx, by, bw)
+    if insts.length() == 0 || !(insts[0][22] < -0.5) || !(-insts[0][55] > 0.0) {
+      let seen = if insts.length() == 0 { "none" } else { "a[22] \{insts[0][22]} a[54] \{insts[0][54]} a[55] \{insts[0][55]}" }
+      panic("comma=\{comma} dark=\{dark}: the drawer's head blur is progressive with a fading foot (\{seen})")
+    }
+    let ends = t.all(.Button, label=sf::t("web-main.board.full"))
+    if ends.length() != 1 {
+      panic("comma=\{comma} dark=\{dark}: one ↗ in the head")
+    }
+    let (ex, ey, ew, eh) = ends[0].rect
+    if by + bh < ey + eh + 8.0 || by + bh > ey + eh + 30.0 {
+      panic("comma=\{comma} dark=\{dark}: the blur \{by}..\{by + bh} reaches a little past the head's ↗ ending \{ey + eh}")
+    }
+    // (the head where it stood: its title's line 21pt under the sheet's top, the ↗ ending 47pt under it)
+    // (the title: the one on the ↗'s line, the page under the sheet saying the same words)
+    let titles = collections::arr_filter(t.words(), fn(w) { w.0 == "整理发布清单" && (w.2 + w.4 / 2.0 - (ey + eh / 2.0)).abs() <= 0.5 })
+    if titles.length() != 1 || (titles[0].2 - top - 21.0).abs() > 0.5 || (ey + eh - top - 47.0).abs() > 0.5 {
+      panic("comma=\{comma} dark=\{dark}: the head moved: its title \{if titles.length() == 1 { titles[0].2 - top } else { -1.0 }}pt and the ↗'s foot \{ey + eh - top}pt under the sheet's top")
+    }
+    if mns_large_live_glass(t, 390.0, 844.0) != 0 {
+      panic("comma=\{comma} dark=\{dark}: no live glass over 40% of the window")
+    }
+    if !(t.corner_faults() == []) {
+      panic("comma=\{comma} dark=\{dark}: corner faults: " + t.corner_faults().join("; "))
+    }
+    if !(t.audit() == []) {
+      panic("comma=\{comma} dark=\{dark}: audit faults: " + t.audit().join("; "))
+    }
+    // (the chat scrolls on under the head: the blur stays put and whole over it)
+    let below = fn() { collections::arr_filter(t.words(), fn(w) { w.2 > top + 80.0 && w.2 < 800.0 }) }
+    let before = below()
+    t.wheel(195.0, 500.0, -240.0)
+    t.run_for(ui::move_most_ms)
+    let after = below()
+    if before.length() == 0 || collections::arr_iter(before).all(fn(w) { collections::arr_iter(after).any(fn(v) { v.0 == w.0 && v.1 == w.1 && v.2 == w.2 }) }) {
+      panic("comma=\{comma} dark=\{dark}: the drawer's chat did not scroll under the wheel")
+    }
+    // (what scrolls goes on up to the sheet's top under the blur and the grabber, cut there by the sheet alone: its
+    // words drawn under the grabber, before the blur, never cut off 14 or 25pt under the sheet's top; the grabber drawn
+    // over the blur)
+    let insts = t.drawn_instances()
+    let at_of = fn(f : (Array[Double]) -> Bool) -> Int {
+      let mut i = 0
+      while i < insts.length() {
+        if f(insts[i]) {
+          return i
+        }
+        i += 1
+      }
+      -1
+    }
+    let ground_at = at_of(fn(a) { a[5] == 0.0 && (a[1] - top).abs() < 0.5 && a[2] >= 390.0 })
+    let blur_at = at_of(fn(a) { a[5] == 5.0 && (a[1] - by).abs() < 0.5 && (a[2] - bw).abs() < 0.5 })
+    let grab_at = at_of(fn(a) { a[5] == 0.0 && (a[2] - 58.0).abs() <= 0.5 && (a[3] - 4.0).abs() <= 0.5 && (a[1] - top - 6.0).abs() < 0.5 })
+    if ground_at < 0 || blur_at <= ground_at || grab_at <= blur_at {
+      panic("comma=\{comma} dark=\{dark}: the sheet's ground (\{ground_at}), its head's blur (\{blur_at}) and its grabber (\{grab_at}) drawn in that order")
+    }
+    let mut cut_top = 1.0e9
+    let mut i = ground_at + 1
+    while i < blur_at {
+      let a = insts[i]
+      if a[5] == 1.0 && a[1] < top + 14.0 && a[1] + a[3] > top {
+        cut_top = if a[17] < cut_top { a[17] } else { cut_top }
+      }
+      i += 1
+    }
+    if cut_top > top + 0.5 {
+      panic("comma=\{comma} dark=\{dark}: the chat's words cut off \{cut_top - top}pt under the sheet's top, not drawn on up under the grabber")
+    }
+    // (a press on the head's room, the grabber's to its foot, is the sheet's top's to drag, never what scrolls under
+    // the blur; its ↗ its own)
+    let grip = match t.press_target_at(250.0, top + 8.0) {
+      ui::PressTarget::TreeDragged(id) => id
+      _ => panic("comma=\{comma} dark=\{dark}: a press on the grabber's line is not the sheet's top's to drag")
+    }
+    for dy in [28.0, 44.0, 60.0] {
+      if !(t.press_target_at(250.0, top + dy) is ui::PressTarget::TreeDragged(id) && id == grip) {
+        panic("comma=\{comma} dark=\{dark}: a press \{dy}pt under the sheet's top lands on what scrolls under the blur, not the sheet's top")
+      }
+    }
+    match t.press_target_at(ex + ew / 2.0, ey + eh / 2.0) {
+      ui::PressTarget::TreePressed(id) | ui::PressTarget::TreeDragged(id) if id != grip => ()
+      _ => panic("comma=\{comma} dark=\{dark}: the ↗ takes its own press, not the sheet's top")
+    }
+    t.tap(250.0, top + 28.0)
+    t.run_for(ui::move_most_ms)
+    let stays = match mns_sheet_grounds(t) {
+      Some((y, _)) => (y - top).abs() < 0.5
+      Option::None => false
+    }
+    if !(notice_drawer_open.v is Some(_)) || !stays {
+      panic("comma=\{comma} dark=\{dark}: a tap on the head's room left the drawer where it was")
+    }
+    let kept = progressive(bx, by, bw)
+    if kept.length() == 0 || !(kept[0][22] < -0.5) || !(-kept[0][55] > 0.0) {
+      panic("comma=\{comma} dark=\{dark}: the progressive blur left the drawer's head as its chat scrolled")
+    }
+    if !(t.corner_faults() == []) {
+      panic("comma=\{comma} dark=\{dark}: corner faults after scrolling: " + t.corner_faults().join("; "))
+    }
+    if !(t.audit() == []) {
+      panic("comma=\{comma} dark=\{dark}: audit faults after scrolling: " + t.audit().join("; "))
+    }
+    // (dragged down from its grabber, or from its title's line under the blur, the drawer goes down with the finger
+    // and, let go past sheet_drag_close, closes)
+    for from in [8.0, 28.0] {
+      if !(notice_drawer_open.v is Some(_)) {
+        mns_tap_notice(t, "mns-blur-\{from}", "模糊通知 \{from}", "/o/ws1/st1/s-c1\n2")
+      }
+      let t0 = match mns_sheet_grounds(t) {
+        Some((y, _)) => y
+        Option::None => panic("comma=\{comma} dark=\{dark}: the drawer drawn with its grabber again")
+      }
+      t.press_at(250.0, t0 + from)
+      t.draw()
+      let mut y = t0 + from
+      for _ in 0..<10 {
+        y = y + 24.0
+        t.hold_move(250.0, y)
+        t.draw()
+      }
+      let mid = match mns_sheet_grounds(t) {
+        Some((y, _)) => y
+        Option::None => t0
+      }
+      if mid - t0 < 200.0 {
+        panic("comma=\{comma} dark=\{dark}: dragged 240pt down from \{from}pt under its top, the drawer went \{mid - t0}pt")
+      }
+      t.release(250.0, y)
+      t.run_for(ui::move_most_ms)
+      if notice_drawer_open.v is Some(_) {
+        panic("comma=\{comma} dark=\{dark}: let go 240pt down from \{from}pt under its top, the drawer stayed open")
+      }
+    }
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+test "mobile: notice drawer over NewChat with draft -> failed in-drawer service link promotes drawer chat -> Back returns to drawer chat then NewChat with draft" {
+  for platform in [1, 2] {
+    new_run()
+    let base = sffixture::fixture("home")
+    let err_json = codec::Json::Object(collections::ordered_map_from_array([
+      ("code", codec::Json::String("not_found")),
+      ("message", codec::Json::String("此 station 不在列表中")),
+    ]))
+    let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "job" {
+        return sfbase::Topic::{ value: Option::None, error: Some(err_json), version: 1 }
+      }
+      (base.topic_read)(name, params)
+    }, call: fn(name, params, done) {
+      if name == "link.parse" {
+        done(Ok(sffixture::fixture_link_parse(settings::text(Some(params), "url"))))
+      } else {
+        (base.call)(name, params, done)
+      }
+    } }
+    let t = mns_tester(src, platform)
+    sfbase::open_page(.NewChat)
+    t.run_for(ui::move_most_ms)
+    sfbase::writing_set_text(src, "new:ws1", "保留的新对话草稿")
+    t.draw()
+
+    mns_tap_notice(t, "mns-svc", "服务通知对话", "/o/ws1/st1/s-c2\n2")
+    match mns_drawer_chat() {
+      Some(r) if r.station == "ws1/st1" && r.session == "s-c2" => ()
+      _ => panic("platform \{platform}: expected notice drawer open on s-c2")
+    }
+
+    sfbase::open_link("https://app.still.fail/w/ws1/s/st1/services/j-fail")
+    t.run_for(ui::move_most_ms)
+    if notice_drawer_open.v is Some(_) {
+      panic("platform \{platform}: expected notice drawer closed after opening service page")
+    }
+    if !(sfbase::app.nav.top() == sfbase::Page::Service("ws1/st1", "j-fail")) {
+      panic("platform \{platform}: expected failed Service page on top, got " + sfbase::page_kind(sfbase::app.nav.top()))
+    }
+
+    t.back()
+    t.run_for(ui::move_most_ms)
+    match sfbase::app.nav.top() {
+      .Chat(r) if r.station == "ws1/st1" && r.session == "s-c2" => ()
+      p => panic("platform \{platform}: expected drawer chat s-c2 after back from failed service, got " + sfbase::page_kind(p))
+    }
+
+    t.back()
+    t.run_for(ui::move_most_ms)
+    if !(sfbase::app.nav.top() == .NewChat) {
+      panic("platform \{platform}: expected NewChat after second back, got " + sfbase::page_kind(sfbase::app.nav.top()))
+    }
+    if sfbase::writing(src, "new:ws1").text.get() != "保留的新对话草稿" {
+      panic("platform \{platform}: expected NewChat draft preserved")
+    }
+  }
+}
+
+///|
+test "mobile: notice drawer over NewChat with draft -> in-drawer screen link / open_screen / open_detail promotes drawer chat; outside link does not" {
+  for platform in [1, 2] {
+    for kind in ["link", "direct_screen", "detail"] {
+      new_run()
+      let base = sffixture::fixture("home")
+      let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+        if name == "link.parse" {
+          done(Ok(sffixture::fixture_link_parse(settings::text(Some(params), "url"))))
+        } else {
+          (base.call)(name, params, done)
+        }
+      } }
+      let t = mns_tester(src, platform)
+      sfbase::open_page(.NewChat)
+      t.run_for(ui::move_most_ms)
+      sfbase::writing_set_text(src, "new:ws1", "屏幕草稿")
+      t.draw()
+
+      mns_tap_notice(t, "mns-scr-" + kind, "屏幕通知对话", "/o/ws1/st1/s-c2\n2")
+      let drawer = sfbase::chat_ref("ws1/st1", "s-c2")
+      match kind {
+        "link" => sfbase::open_link("https://app.still.fail/w/ws1/s/st1/screen/main")
+        "direct_screen" => sfbase::open_screen("ws1/st1", "main", Option::None)
+        _ => sfbase::open_detail(src, drawer, "jobs")
+      }
+      t.run_for(ui::move_most_ms)
+      if notice_drawer_open.v is Some(_) {
+        panic("platform \{platform} \{kind}: expected notice drawer closed")
+      }
+
+      t.back()
+      t.run_for(ui::move_most_ms)
+      match sfbase::app.nav.top() {
+        .Chat(r) if r.station == "ws1/st1" && r.session == "s-c2" => ()
+        p => panic("platform \{platform} \{kind}: expected drawer chat s-c2 after back, got " + sfbase::page_kind(p))
+      }
+
+      t.back()
+      t.run_for(ui::move_most_ms)
+      if !(sfbase::app.nav.top() == .NewChat) {
+        panic("platform \{platform} \{kind}: expected NewChat after second back, got " + sfbase::page_kind(sfbase::app.nav.top()))
+      }
+      if sfbase::writing(src, "new:ws1").text.get() != "屏幕草稿" {
+        panic("platform \{platform} \{kind}: expected NewChat draft preserved")
+      }
+    }
+
+    // Outside deep link (service / screen) arriving while drawer is open must NOT promote the old drawer chat.
+    for path in ["/w/ws1/s/st1/services/j-ext", "/w/ws1/s/st1/screen/ext"] {
+      new_run()
+      let base = sffixture::fixture("home")
+      let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+        if name == "link.parse" {
+          done(Ok(sffixture::fixture_link_parse(settings::text(Some(params), "url"))))
+        } else {
+          (base.call)(name, params, done)
+        }
+      } }
+      let t = mns_tester(src, platform)
+      sfbase::open_page(.NewChat)
+      t.run_for(ui::move_most_ms)
+
+      mns_tap_notice(t, "mns-ext-" + path, "外部深链通知", "/o/ws1/st1/s-c2\n2")
+      sfbase::open_link_in(src, "https://app.still.fail" + path, outside=true)
+      t.run_for(ui::move_most_ms)
+      if notice_drawer_open.v is Some(_) {
+        panic("platform \{platform} \{path}: expected notice drawer closed by outside link")
+      }
+      let promoted = collections::arr_iter(sfbase::app.nav.pages()).any(fn(p) {
+        match p {
+          .Chat(r) => r.station == "ws1/st1" && r.session == "s-c2"
+          _ => false
+        }
+      })
+      if promoted {
+        panic("platform \{platform} \{path}: outside link must NOT promote old notice drawer chat s-c2")
+      }
+    }
+  }
+}
+
+///|
+test "mobile: notice_drawer_open and side_sheet_open are isolated per window so another window's close_overlays never wedges window 0" {
+  new_run()
+  let src = sffixture::fixture("home")
+  let t = mns_tester(src, 1)
+  sfbase::open_page(.NewChat)
+  t.run_for(ui::move_most_ms)
+
+  mns_tap_notice(t, "mns-win-iso", "多窗隔离", "/o/ws1/st1/s-c2\n2")
+  side_sheet_open.v = 1
+  match notice_drawer_chat.get() {
+    Some(r) if r.station == "ws1/st1" && r.session == "s-c2" => ()
+    _ => panic("window 0 setup expected notice_drawer_chat on ws1/st1 s-c2")
+  }
+
+  ui::as_window(1, fn() {
+    if notice_drawer_open.v is Some(_) {
+      panic("window 1 expected notice_drawer_open None")
+    }
+    if side_sheet_open.v != 0 {
+      panic("window 1 expected side_sheet_open 0, got \{side_sheet_open.v}")
+    }
+    close_overlays()
+  })
+
+  if !(notice_drawer_open.v is Some(_)) {
+    panic("window 0 expected notice_drawer_open preserved after window 1 close_overlays")
+  }
+  if side_sheet_open.v != 1 {
+    panic("window 0 expected side_sheet_open preserved (1), got \{side_sheet_open.v}")
+  }
+  match notice_drawer_chat.get() {
+    Some(r) if r.station == "ws1/st1" && r.session == "s-c2" => ()
+    _ => panic("window 0 expected notice_drawer_chat preserved after window 1 close_overlays")
+  }
+
+  side_sheet_open.v = 0
+  t.back()
+  t.run_for(ui::move_most_ms)
+  if !(notice_drawer_open.v is Option::None) {
+    panic("window 0 expected notice_drawer_open cleared on back")
+  }
+  if !(notice_drawer_chat.get() is Option::None) {
+    panic("window 0 expected notice_drawer_chat cleared on back")
+  }
+}
+
+///|
+test "mobile: job_press opening an up service from notice drawer records history before promoting drawer chat" {
+  new_run()
+  let src = sffixture::fixture("home")
+  let t = mns_tester(src, 1)
+  sfbase::open_page(.NewChat)
+  t.run_for(ui::move_most_ms)
+
+  mns_tap_notice(t, "mns-job-press", "服务按钮", "/o/ws1/st1/s-c2\n2")
+  let j = codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String("j-up")),
+    ("service", codec::Json::True),
+    ("tone", codec::Json::String("up")),
+  ]))
+  job_press(src, sfbase::chat_ref("ws1/st1", "s-c2"), Some(j), fn() { })
+  t.run_for(ui::move_most_ms)
+
+  if !(notice_drawer_open.v is Option::None) {
+    panic("expected notice drawer closed after job_press")
+  }
+  if sfbase::app.nav.top() != .Service("ws1/st1", "j-up") {
+    panic("expected Service j-up on top after job_press, got " + sfbase::page_kind(sfbase::app.nav.top()))
+  }
+  let (back_tops, now_top) = sfbase::history_tops()
+  if back_tops.length() != 2 || back_tops[0] != .Home || back_tops[1] != .NewChat {
+    panic("expected history_back tops [Home, NewChat], got length \{back_tops.length()}")
+  }
+  if now_top != Some(.Service("ws1/st1", "j-up")) {
+    panic("expected history_now top Service j-up")
+  }
+
+  t.back()
+  t.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    .Chat(r) if r.station == "ws1/st1" && r.session == "s-c2" => ()
+    p => panic("expected drawer chat s-c2 after first back, got " + sfbase::page_kind(p))
+  }
+
+  t.back()
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.top() != .NewChat {
+    panic("expected NewChat after second back, got " + sfbase::page_kind(sfbase::app.nav.top()))
   }
 }

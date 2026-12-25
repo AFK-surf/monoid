@@ -1,8 +1,6 @@
 // Milestone 1 tests for mention rendering:
 // - serialized flag on send entries and chat.outsideRefs / chat.outsideShare
-// - draft encoding version (0 legacy vs 1 serialized), read-only legacy projection, conditional migration write-back,
-//   and old-app-save-then-upgrade
-// - composer.take & chat.outsideShare atomic (draftId, contentRev) verification
+// - legacy projection and expansion on take
 // - board draft encoding version + visible < 4000 UTF-16 but serialized > 4000 UTF-16 refusal
 
 import "base_codec"
@@ -13,19 +11,6 @@ import "store"
 fn md_must(cond : Bool, msg : String) -> Unit {
   if !cond {
     panic("mention_draft_test failed: " + msg)
-  }
-}
-
-fn md_err_code(resp : Option[base_codec::Json]) -> String {
-  match resp {
-    Some(j) => match base_codec::json_get(j, "error") {
-      Some(e) => match base_codec::json_get(e, "code") {
-        Some(base_codec::Json::Str(s)) => s
-        _ => ""
-      }
-      None => ""
-    }
-    None => ""
   }
 }
 
@@ -95,9 +80,36 @@ test "mention_draft: serialized flag skips legacy expansion on chat.send and use
     }
     None => md_must(false, "outsideRefs failed")
   }
+
+  // 4) chat.outsideRefs with serialized:true also takes bare chat links (a copied link pasted and sent before it was
+  //    read into a mention), deduplicated with mentions by (station, id); a bare ?service=, one in code, one escaped,
+  //    and one of this workspace are not
+  let link_a = "https://app.monoid.build/o/" + OPS_WS + "/st1/chat-a1"
+  let txt4 = "[Real](" + link_b + ") " + link_b + " https://app.monoid.build/o/" + XS_B + "/sb1/chat-b3 " + svc_b +
+  " `https://app.monoid.build/o/" + XS_B + "/sb1/chat-b4` \\https://app.monoid.build/o/" + XS_B + "/sb1/chat-b5 " + link_a
+  let r4 = ok_value(xs_call(core, 4, "chat.outsideRefs", base_codec::json_stringify(base_codec::json_obj([
+    ("station", base_codec::json_str(st_a)),
+    ("text", base_codec::json_str(txt4)),
+    ("serialized", base_codec::json_bool(true)),
+  ]))))
+  match r4 {
+    Some(v) => match base_codec::json_get(v, "chats") {
+      Some(base_codec::Json::Arr(xs)) => {
+        let ids : Array[String] = []
+        for x in xs {
+          ids.push(md_str(x, "id"))
+        }
+        md_must(xs.length() == 2, "expected chat-b1 and bare chat-b3, got " + ids.join(","))
+        md_must(md_str(xs[0], "station") == st_b && md_str(xs[0], "id") == "chat-b1", "first is the mention's chat-b1")
+        md_must(md_str(xs[1], "station") == st_b && md_str(xs[1], "id") == "chat-b3", "second is the bare chat-b3")
+      }
+      _ => md_must(false, "missing chats array (bare)")
+    }
+    None => md_must(false, "outsideRefs failed (bare)")
+  }
 }
 
-test "mention_draft: contentRev, composer.take and chat.outsideShare atomic revision checks" {
+test "mention_draft: content revisions track edits without blocking take" {
   let rt = effect::Runtime::new()
   let st = XsStation::new()
   let (core, _sim) = xs_core_sim(rt, st, b_role="owner")
@@ -128,40 +140,18 @@ test "mention_draft: contentRev, composer.take and chat.outsideShare atomic revi
   let rev2 = md_int(core.composers.value(key), "contentRev")
   md_must(rev2 == rev1 + 1, "quote must advance contentRev")
 
-  // Stale chat.outsideShare with old contentRev must fail draft_changed with zero network side effects
-  let stale_share = xs_call(core, 6, "chat.outsideShare", base_codec::json_stringify(base_codec::json_obj([
-    ("station", base_codec::json_str(st_a)),
-    ("text", base_codec::json_str("check [Ext](" + link_b + ")")),
-    ("serialized", base_codec::json_bool(true)),
-    ("draftKey", base_codec::json_str(key)),
-    ("draftId", base_codec::json_str(draft_id)),
-    ("contentRev", base_codec::json_int(rev1)),
-  ])))
-  md_must(md_err_code(stale_share) == "draft_changed", "stale outsideShare must fail draft_changed")
-  md_must(st.asked.length() == 0, "stale outsideShare must trigger zero station requests")
-
-  // Stale composer.take with old contentRev must fail draft_changed and preserve draft intact
   let stale_take = xs_call(core, 7, "composer.take", base_codec::json_stringify(base_codec::json_obj([
     ("key", base_codec::json_str(key)),
     ("station", base_codec::json_str(st_a)),
     ("draftId", base_codec::json_str(draft_id)),
     ("contentRev", base_codec::json_int(rev1)),
   ])))
-  md_must(md_err_code(stale_take) == "draft_changed", "stale take must fail draft_changed")
-  md_must(md_str(core.composers.value(key), "text").contains("check [Ext]"), "draft preserved after stale take")
-
-  // Matching (draftId, contentRev) composer.take succeeds
-  let good_take = ok_value(xs_call(core, 8, "composer.take", base_codec::json_stringify(base_codec::json_obj([
-    ("key", base_codec::json_str(key)),
-    ("station", base_codec::json_str(st_a)),
-    ("draftId", base_codec::json_str(draft_id)),
-    ("contentRev", base_codec::json_int(rev2)),
-  ]))))
-  md_must(good_take.is_some(), "matching take must succeed")
-  md_must(md_str(core.composers.value(key), "text") == "", "draft cleared after matching take")
+  guard ok_value(stale_take) is Some(taken) else { panic("old revision blocked take") }
+  md_must(md_str(taken, "text").contains("check [Ext]"), "take returns current words")
+  md_must(md_str(core.composers.value(key), "text") == "", "draft cleared")
 }
 
-test "mention_draft: legacy draft read-only projection, conditional migration, and old-app-save-then-upgrade" {
+test "mention_draft: legacy drafts expand only on take and serialized drafts keep literals" {
   let rt = effect::Runtime::new()
   let st = XsStation::new()
   let (core, _sim) = xs_core_sim(rt, st, b_role="owner")
@@ -183,26 +173,24 @@ test "mention_draft: legacy draft read-only projection, conditional migration, a
   let disk_before = match store::get_draft(core.db, st_a, chat) { sql::SqlResult::Ok(Some(row)) => row.json; _ => "" }
   md_must(disk_before == legacy_raw, "opening legacy draft must not mutate SQLite")
 
-  let did = md_str(view1, "draftId")
-  let crev = md_int(view1, "contentRev")
+  // Resending history takes its own words and leaves the original draft in its legacy encoding.
+  guard core.composers.take(key, words=Some("history @[Alpha]")) is Some(history) else { panic("history take failed") }
+  md_must(md_str(history, "text") == "history @[Alpha]", "history uses its own words")
+  guard core.composers.try_state_for(key) is Some(legacy) && legacy.taken is Some(recalled) else { panic("missing history take") }
+  md_must(recalled.encoding == 0 && legacy.encoding == 0 && legacy.text == "see @[Alpha] and @[Missing]", "history changed legacy draft")
+  guard core.composers.restore(key, None, false) is Some(back) else { panic("history restore failed") }
+  md_must(base_codec::json_get(back, "back") is Some(base_codec::Json::Bool(true)), "history restored")
+  md_must(legacy.taken.is_none() && legacy.encoding == 0 && legacy.text == "see @[Alpha] and @[Missing]", "restore changed legacy draft")
 
-  // Simulate concurrent edit before conditional migration arrives
+  guard core.composers.take(key) is Some(taken) else { panic("legacy take failed") }
+  md_must(md_str(taken, "text") == md_str(view1, "text"), "send the projected link")
+  guard core.composers.try_state_for(key) is Some(s) && s.taken is Some(saved) else { panic("missing taken draft") }
+  md_must(saved.encoding == DRAFT_ENCODING_SERIALIZED, "restore as serialized")
   let _ = xs_call(core, 10, "composer.text", base_codec::json_stringify(base_codec::json_obj([
     ("key", base_codec::json_str(key)),
     ("text", base_codec::json_str("new window edit literal @[Alpha]")),
     ("encoding", base_codec::json_int(1)),
   ])))
-
-  // Stale conditional migration must be rejected and must NOT overwrite the concurrent edit
-  let stale_mig = xs_call(core, 11, "composer.text", base_codec::json_stringify(base_codec::json_obj([
-    ("key", base_codec::json_str(key)),
-    ("text", base_codec::json_str("see [Alpha](" + link_a + ") and @[Missing]")),
-    ("encoding", base_codec::json_int(1)),
-    ("ifDraftId", base_codec::json_str(did)),
-    ("ifContentRev", base_codec::json_int(crev)),
-    ("ifLegacy", base_codec::json_bool(true)),
-  ])))
-  md_must(md_err_code(stale_mig) == "draft_changed", "concurrent edit rejects stale conditional migration")
   // And the new encoding:1 draft keeps literal @[Alpha] unexpanded
   md_must(md_str(core.composers.value(key), "text") == "new window edit literal @[Alpha]", "encoding:1 draft never touches legacy table")
 

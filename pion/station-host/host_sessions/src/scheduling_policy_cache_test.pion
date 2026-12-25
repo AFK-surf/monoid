@@ -1,0 +1,262 @@
+// `scheduling_policy` kept by connection (scheduling_policy_kept.pion): every read of a workspace's policy (the row
+// whole, a pick's mark, the overview's and a placement's) asks the table once while nothing may change it; this
+// connection's writes, DDL and rollbacks and another connection's commits are seen at the next read; nothing is read
+// from or kept inside a transaction; a read that fails is never kept.
+
+import "base_codec"
+import "sql_db"
+import "station_sys"
+
+let SPC_POLICY : String = "{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\"name\":\"edge\",\"labels\":{\"zone\":\"edge\"}},{\"name\":\"core\",\"labels\":{\"zone\":\"core\"}}],\"rules\":[{\"id\":\"edge-connect\",\"match\":{\"kind\":\"chat_placement\",\"connectId\":\"connect-edge\"},\"tiers\":[{\"name\":\"edge\",\"pool\":\"edge\"}],\"spilloverOn\":[]},{\"id\":\"rest\",\"match\":{\"kind\":\"chat_placement\"},\"tiers\":[{\"name\":\"core\",\"pool\":\"core\"},{\"name\":\"any\"}],\"spilloverOn\":[\"any\"]}],\"accountPolicies\":[{\"profileId\":\"acct-a\",\"billing\":\"metered\",\"priority\":5,\"noBorrow\":true},{\"profileId\":\"acct-b\",\"noBorrow\":true}]}"
+
+// Statements on `scheduling_policy` that `body` ran on `db`.
+fn spc_count(db : sql_db::Db, body : () -> Unit) -> Int {
+  let mut n = 0
+  db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+    if sql.contains("scheduling_policy") { n += 1 }
+  }))
+  body()
+  db.set_query_observer(None)
+  n
+}
+
+fn spc_policy(epoch : Int64, mode : String) -> SchedPolicy {
+  SchedPolicy::{ ..sched_kept(SPC_POLICY.replace("\"mode\":\"enforce\"", "\"mode\":\"" + mode + "\"")), epoch: epoch }
+}
+
+fn spc_keep(db : sql_db::Db, ws : String, p : SchedPolicy) -> Unit {
+  sched_must(sched_policy_keep(db, ws, p).is_ok(), "kept " + ws)
+}
+
+// What every reader says of `ws`: the row (`epoch:hash`), what stands, whether in force, the pick's policy and the
+// account policies said.
+fn spc_say(db : sql_db::Db, ws : String) -> String {
+  let read = match sched_policy_read(db, ws) { Ok(p) => p.mark(); Err(e) => "err:" + e }
+  let standing = match sched_policy_standing(db, ws) { Ok(p) => p.mark(); Err(e) => "err:" + e }
+  let route = match sched_route_policy(db, ws) {
+    Ok(Some(r)) => "rules=" + r.rules.length().to_string()
+    Ok(None) => "none"
+    Err(e) => "err:" + e
+  }
+  let said = match sched_said_account_policies(db, ws) { Ok(a) => a.length().to_string(); Err(e) => "err:" + e }
+  read + "|" + standing + "|" + sched_in_force(db, ws).to_string() + "|" + route + "|" + said
+}
+
+// What the store says straight, without anything kept.
+fn spc_straight(db : sql_db::Db, ws : String) -> String {
+  match db.first("SELECT epoch, policy_hash FROM scheduling_policy WHERE ws=?1", [base_codec::json_str(ws)]) {
+    Ok(Some(r)) => (match sql_db::row_val(r, "epoch") { Num(n, _) => n.to_int64(); _ => 0L }).to_string() + ":" + text_column(r, "policy_hash")
+    Ok(None) => "0:"
+    Err(e) => "err:" + e.message
+  }
+}
+
+fn spc_file_db(name : String) -> (sql_db::Db, String) {
+  let file = sched_scratch(name) + "/store.db"
+  let db = match sql_db::Db::create(file) { Ok(d) => d; Err(e) => panic(e.message) }
+  sched_must(db.exec("PRAGMA journal_mode=WAL").is_ok(), "wal")
+  sched_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
+  (db, file)
+}
+
+fn spc_session(db : sql_db::Db, key : String) -> Unit {
+  sched_must(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES(?1,'ember',?1,'codex','a',0,'gpt-6','/w',?1,1,1,'w1')", [base_codec::json_str(key)]).is_ok(), "session " + key)
+}
+
+test "scheduling_policy cache: a policy's every reader asks the table once, other tables' writes leave it" {
+  let db = sched_db()
+  let p = spc_policy(3L, "enforce")
+  spc_keep(db, "w1", p)
+  let mut said = ""
+  sched_must(spc_count(db, fn() { said = spc_say(db, "w1") }) == 1, "cold: one read for every reader")
+  sched_must(said == p.mark() + "|" + p.mark() + "|true|rules=2|2", "as kept: " + said)
+  let n = spc_count(db, fn() {
+    for i in 0..<10 {
+      sched_must(spc_say(db, "w1") == said, "warm " + i.to_string())
+      spc_session(db, "s-" + i.to_string())
+      sched_must(db.run("UPDATE sessions SET last_active_at=?2 WHERE key=?1", [base_codec::json_str("s-" + i.to_string()), base_codec::json_int(i)]).is_ok(), "touch")
+    }
+  })
+  sched_must(n == 0, "warm, sessions written between: no statement, " + n.to_string())
+  db.close()
+}
+
+test "scheduling_policy cache: a workspace with no policy is kept as none, read once" {
+  let db = sched_db()
+  let mut said = ""
+  sched_must(spc_count(db, fn() { said = spc_say(db, "w-none") }) == 1, "cold: one read")
+  sched_must(said == "0:|0:|false|none|0", "none: " + said)
+  sched_must(spc_count(db, fn() { for _ in 0..<20 { sched_must(spc_say(db, "w-none") == said, "warm none") } }) == 0, "warm none: no statement")
+  // A pick asking first reads the row whole, once, for every reader after it.
+  let db2 = sched_db()
+  sched_must(spc_count(db2, fn() { sched_must(sched_route_policy(db2, "w-none") is Ok(None), "pick first") }) == 1, "pick first: one read")
+  sched_must(spc_count(db2, fn() { said = spc_say(db2, "w-none") }) == 0, "then every reader from memory")
+  db2.close()
+  db.close()
+}
+
+test "scheduling_policy cache: this connection's writes, merges and deletes are read at once" {
+  let db = sched_db()
+  spc_keep(db, "w1", spc_policy(1L, "enforce"))
+  let _ = spc_say(db, "w1")
+  // A keep outside a merge (as PUT /scheduling/policy's transaction does), with no route forgetting.
+  let shadow = spc_policy(2L, "shadow")
+  spc_keep(db, "w1", shadow)
+  let mut said = ""
+  sched_must(spc_count(db, fn() { said = spc_say(db, "w1") }) >= 1, "keep: read again")
+  sched_must(said == shadow.mark() + "|" + shadow.mark() + "|false|none|2", "keep seen: " + said)
+  let off = spc_policy(3L, "off")
+  sched_must(sched_policy_merge(db, "w1", off) is Ok((_, true)), "merged")
+  sched_must(spc_say(db, "w1") == off.mark() + "|" + off.mark() + "|false|none|0", "merge seen: " + spc_say(db, "w1"))
+  sched_must(db.run("DELETE FROM scheduling_policy WHERE ws='w1'", []).is_ok(), "deleted")
+  sched_must(spc_say(db, "w1") == "0:|0:|false|none|0", "delete seen: " + spc_say(db, "w1"))
+  sched_must(db.run("INSERT INTO scheduling_policy (ws, epoch, policy_hash, json) VALUES ('w1', 9, ?1, ?2)", [base_codec::json_str(shadow.hash), base_codec::json_str(shadow.text)]).is_ok(), "raw insert")
+  sched_must(spc_say(db, "w1").starts_with("9:" + shadow.hash + "|"), "raw insert seen: " + spc_say(db, "w1"))
+  sched_must(spc_count(db, fn() { let _ = spc_say(db, "w1") }) == 0, "then kept")
+  db.close()
+}
+
+test "scheduling_policy cache: another connection's commit is read at once" (w : World) {
+  station_sys::set_world(w)
+  let (db, file) = spc_file_db("spc-other")
+  let one = spc_policy(1L, "enforce")
+  spc_keep(db, "w1", one)
+  let mut said = ""
+  let _ = spc_say(db, "w1")
+  sched_must(spc_count(db, fn() { said = spc_say(db, "w1") }) == 0 && said.starts_with(one.mark()), "kept")
+  let other = match sql_db::Db::attach(file) { Ok(d) => d; Err(e) => panic(e.message) }
+  let two = spc_policy(2L, "shadow")
+  spc_keep(other, "w1", two)
+  sched_must(spc_count(db, fn() { said = spc_say(db, "w1") }) >= 1, "read again after another's commit")
+  sched_must(said == two.mark() + "|" + two.mark() + "|false|none|2", "another's policy: " + said)
+  sched_must(spc_count(db, fn() { said = spc_say(db, "w1") }) == 0, "then kept")
+  // Its delete too, and a policy kept for a workspace kept as none.
+  let _ = spc_say(db, "w2")
+  sched_must(other.run("DELETE FROM scheduling_policy WHERE ws='w1'", []).is_ok(), "other deletes")
+  spc_keep(other, "w2", one)
+  sched_must(spc_say(db, "w1") == "0:|0:|false|none|0", "another's delete seen: " + spc_say(db, "w1"))
+  sched_must(spc_say(db, "w2") == one.mark() + "|" + one.mark() + "|true|rules=2|2", "none no more: " + spc_say(db, "w2"))
+  // Another connection's mark alone, where the pick's kept policy is the same: a pick keeps reading what stands.
+  spc_keep(other, "w2", two)
+  sched_must(sched_route_policy(db, "w2") is Ok(None), "a pick reads the shadowed policy at once")
+  other.close()
+  db.close()
+}
+
+test "scheduling_policy cache: a pick whose kept policy still stands keeps its mark alone, never a row without text" (w : World) {
+  station_sys::set_world(w)
+  let (db, file) = spc_file_db("spc-mark")
+  let one = spc_policy(4L, "enforce")
+  spc_keep(db, "w1", one)
+  sched_must(sched_route_policy(db, "w1") is Ok(Some(_)), "read")
+  let other = match sql_db::Db::attach(file) { Ok(d) => d; Err(e) => panic(e.message) }
+  // Another connection commits elsewhere: the file moved, the pick reads the mark alone, once.
+  spc_session(other, "s-other")
+  sched_must(spc_count(db, fn() { for _ in 0..<5 { sched_must(sched_route_policy(db, "w1") is Ok(Some(_)), "pick") } }) == 1, "one mark read for five picks")
+  sched_must(sched_policy_try_cached(db, "w1") is None, "no row kept from a read of the mark alone")
+  sched_must(sched_policy_try_mark(db, "w1") == Some(one.mark()), "the mark kept")
+  // The row's reader still reads it whole, once, and keeps it.
+  sched_must(spc_count(db, fn() { sched_must(sched_policy_read(db, "w1") is Ok(p) && p.text == one.text, "whole") }) == 1, "the row read once")
+  sched_must(spc_count(db, fn() { let _ = spc_say(db, "w1") }) == 0, "then every reader from memory")
+  other.close()
+  db.close()
+}
+
+test "scheduling_policy cache: the table renamed, dropped or without its text is an error at once, never kept" {
+  let db = sched_db()
+  let one = spc_policy(2L, "enforce")
+  spc_keep(db, "w1", one)
+  let _ = spc_say(db, "w1")
+  let _ = spc_say(db, "w-none")
+  sched_must(db.exec("ALTER TABLE scheduling_policy RENAME TO scheduling_policy_gone").is_ok(), "renamed")
+  sched_must(sched_policy_read(db, "w1") is Err(_) && sched_policy_read(db, "w-none") is Err(_), "renamed: an error, not what was kept")
+  sched_must(sched_in_force(db, "w1") == false, "renamed: in force says nothing")
+  // (the query observer is told statements that ran: one that failed is seen by nothing kept)
+  sched_must(sched_policy_read(db, "w1") is Err(_) && sched_policy_read(db, "w1") is Err(_), "again: an error each time")
+  sched_must(sched_policy_try_cached(db, "w1") is None && sched_policy_try_cached(db, "w-none") is None, "an error is never kept")
+  // What stands for a judgment is what was last read (sched_policy_standing's own rule), the pick's too.
+  sched_must(sched_policy_standing(db, "w1") is Ok(p) && p.same(one), "standing: what was last read")
+  sched_must(sched_route_policy(db, "w1") is Ok(Some(_)), "a pick keeps what it read")
+  sched_must(db.exec("ALTER TABLE scheduling_policy_gone RENAME TO scheduling_policy").is_ok(), "back")
+  sched_must(spc_say(db, "w1") == one.mark() + "|" + one.mark() + "|true|rules=2|2", "back at once: " + spc_say(db, "w1"))
+  sched_must(spc_say(db, "w-none") == "0:|0:|false|none|0", "none back at once")
+  sched_must(db.exec("DROP TABLE scheduling_policy").is_ok(), "dropped")
+  sched_must(sched_policy_read(db, "w1") is Err(_) && sched_policy_read(db, "w-none") is Err(_) && sched_route_policy(db, "w-none") is Err(_), "dropped: an error")
+  sched_must(db.exec("CREATE TABLE scheduling_policy (ws TEXT PRIMARY KEY, epoch INTEGER NOT NULL, policy_hash TEXT NOT NULL)").is_ok() && db.run("INSERT INTO scheduling_policy (ws, epoch, policy_hash) VALUES ('w1', 5, 'ffff')", []) is Ok(_), "made again without its text")
+  sched_must(sched_policy_read(db, "w1") is Err(_), "no text: an error")
+  sched_must(sched_route_policy(db, "w1") is Err(_), "another mark, no text: the pick's error")
+  sched_must(db.exec("DROP TABLE scheduling_policy").is_ok() && sched_policy_ensure(db) is Ok(_), "made again")
+  sched_must(spc_say(db, "w1") == "0:|0:|false|none|0", "made again: none at once, " + spc_say(db, "w1"))
+  spc_keep(db, "w1", one)
+  sched_must(spc_say(db, "w1") == one.mark() + "|" + one.mark() + "|true|rules=2|2", "kept again")
+  sched_must(spc_count(db, fn() { let _ = spc_say(db, "w1") }) == 0, "and kept")
+  db.close()
+}
+
+test "scheduling_policy cache: a transaction reads its own writes, keeps nothing, and its rollback is not seen after" {
+  let db = sched_db()
+  let one = spc_policy(1L, "enforce")
+  spc_keep(db, "w1", one)
+  let _ = spc_say(db, "w1")
+  let two = spc_policy(2L, "off")
+  let mut inside = ""
+  let mut inside_reads = 0
+  let mut before_write_reads = 0
+  let r = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    before_write_reads = spc_count(t, fn() { sched_must(sched_policy_read(t, "w1") is Ok(p) && p.same(one), "in the transaction, before its write") })
+    spc_keep(t, "w1", two)
+    inside_reads = spc_count(t, fn() {
+      inside = match sched_policy_read(t, "w1") { Ok(p) => p.mark(); Err(e) => e }
+      let _ = sched_policy_read(t, "w1")
+      let _ = sched_in_force(t, "w1")
+    })
+    Err(sql_db::sql_error(1, "roll back"))
+  })
+  sched_must(r.is_err() && db.autocommit(), "rolled back")
+  sched_must(before_write_reads == 1, "a transaction asks the store, never what was kept: " + before_write_reads.to_string())
+  sched_must(inside == two.mark() && inside_reads == 3, "its own write read each time, nothing kept: " + inside + " " + inside_reads.to_string())
+  sched_must(sched_policy_try_cached(db, "w1") is None, "nothing kept of the transaction")
+  let mut said = ""
+  sched_must(spc_count(db, fn() { said = spc_say(db, "w1") }) == 1, "read again after the rollback")
+  sched_must(said == one.mark() + "|" + one.mark() + "|true|rules=2|2", "no dirty read after the rollback: " + said)
+  sched_must(spc_count(db, fn() { said = spc_say(db, "w1") }) == 0, "kept again after it")
+  // A merge reads inside its own transaction, never what was kept.
+  sched_must(spc_count(db, fn() { sched_must(sched_policy_merge(db, "w1", two) is Ok((_, true)), "merged") }) == 3, "a merge: its read, the one before put by and its write")
+  sched_must(spc_say(db, "w1") == two.mark() + "|" + two.mark() + "|false|none|0", "merged seen")
+  db.close()
+}
+
+test "scheduling_policy cache: more workspaces than are kept, and more connections, stay right" {
+  let db = sched_db()
+  let one = spc_policy(1L, "enforce")
+  for i in 0..<10 { spc_keep(db, "wp-" + i.to_string(), one) }
+  let total = SCHED_POLICY_KEPT_WS_MOST + 16
+  let ws_of = fn(i : Int) -> String { if i < 10 { "wp-" + i.to_string() } else { "wn-" + i.to_string() } }
+  let want = fn(i : Int) -> String { if i < 10 { one.mark() + "|" + one.mark() + "|true|rules=2|2" } else { "0:|0:|false|none|0" } }
+  sched_must(spc_count(db, fn() { for i in 0..<total { sched_must(spc_say(db, ws_of(i)) == want(i), "cold " + i.to_string()) } }) == SCHED_POLICY_KEPT_WS_MOST + 16 * 5, "those kept read once, those past the bound by each reader")
+  let warm = spc_count(db, fn() { for i in 0..<total { sched_must(spc_say(db, ws_of(i)) == want(i), "again " + i.to_string()) } })
+  sched_must(warm == 16 * 5, "those past the bound read again, the rest kept: " + warm.to_string())
+  let mut kept_ws = -1
+  let id = db.conn_token()
+  SCHED_POLICY_KEPT.with_lock(fn(book) { kept_ws = match book.kept.get(id) { Some(e) => e.by_ws.length(); None => 0 } })
+  sched_must(kept_ws == SCHED_POLICY_KEPT_WS_MOST, "bounded: " + kept_ws.to_string())
+  // More connections than are kept: the one asked longest ago let go, every read still right.
+  let dbs : Array[sql_db::Db] = []
+  for i in 0..<(SCHED_POLICY_KEPT_MOST + 4) {
+    let d = sched_db()
+    spc_keep(d, "w1", spc_policy(i.to_int64() + 1L, "enforce"))
+    sched_must(sched_policy_read(d, "w1") is Ok(p) && p.epoch == i.to_int64() + 1L, "conn " + i.to_string())
+    dbs.push(d)
+  }
+  let mut conns = -1
+  SCHED_POLICY_KEPT.with_lock(fn(book) { conns = book.kept.length() })
+  sched_must(conns <= SCHED_POLICY_KEPT_MOST, "connections bounded: " + conns.to_string())
+  for i in 0..<dbs.length() {
+    sched_must(sched_policy_read(dbs[i], "w1") is Ok(p) && p.epoch == i.to_int64() + 1L && spc_straight(dbs[i], "w1") == p.mark(), "conn " + i.to_string() + " right")
+    sched_policy_let_go(dbs[i])
+    dbs[i].close()
+  }
+  sched_policy_let_go(db)
+  sched_must(sched_policy_try_cached(db, "wp-0") is None, "let go")
+  db.close()
+}

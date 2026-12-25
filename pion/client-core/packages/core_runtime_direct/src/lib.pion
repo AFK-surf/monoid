@@ -1,0 +1,8 @@
+// Keep both sets of C exports in the static library. The bridge installs the driver after package initialization.
+import "core_runtime"
+import "sql_native"
+
+pub fn linked() -> Unit {
+  let _ = core_runtime::pion_core_runtime_on_wake
+  let _ = sql_native::pion_sql_native_install
+}

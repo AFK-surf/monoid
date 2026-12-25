@@ -1,11 +1,8 @@
 import { existsSync, readdirSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { promisify } from "node:util";
-import { brotliCompress, constants } from "node:zlib";
+import { brotliQ11Cached, pruneBrotliCache } from "../shared/brotli-cache.ts";
 import { hasBrotliCopy } from "./src/web-assets.ts";
-
-const compress = promisify(brotliCompress);
 
 /** Compress the boot files in parallel after Vite writes the core and copies the app. */
 export async function packWeb(dir: string): Promise<void> {
@@ -16,12 +13,8 @@ export async function packWeb(dir: string): Promise<void> {
   });
   await Promise.all(paths.map(async (path) => {
     const bytes = await readFile(path);
-    const packed = await compress(bytes, {
-      params: {
-        [constants.BROTLI_PARAM_QUALITY]: 10,
-        [constants.BROTLI_PARAM_SIZE_HINT]: bytes.length,
-      },
-    });
+    const packed = await brotliQ11Cached(bytes);
     await writeFile(path + ".br", packed);
   }));
+  pruneBrotliCache();
 }

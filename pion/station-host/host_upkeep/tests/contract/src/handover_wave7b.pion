@@ -72,76 +72,84 @@ fn w7b_run_handover(
     fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
       ins.answer_from(w, from_id, "w1", base_codec::json_stringify(req), bytes, flushing=flushing)
     },
-    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       ins.answer_from(w, from_id, "w1", base_codec::json_stringify(req), None, spool=spooled(to_dir, f), flushing=flushing)
-    },
+    }),
   )
   ins.release_all_update_holds()
   r
 }
 
-fn w7b_handover_history_case(w : World, root : String) -> Result[Unit, String] {
+fn w7b_sample_transcript() -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<40 { sb.write_string("{\"type\":\"user\",\"text\":\"a long run\"}\n") }
+  sb.to_string()
+}
+
+fn w7b_handover_history_pair1(w : World, root : String) -> Result[Unit, String] {
   // Pair 1: ask_history refuses -> history="without" succeeds, transcript stays on A and is absent on B.
   let a1 = root + "/hist-a1"
   let b1 = root + "/hist-b1"
   station_dir(w, a1, true)?
   station_dir(w, b1, false)?
+  let held1 = hold_stores([a1, b1])?
   let ws_a1 = a1 + "/sessions/chat/c-1/workspace"
   let tr_dir_a1 = a1 + "/transcripts/claude/" + claude_dir(ws_a1)
-  if !fs_mkdir_p(w, tr_dir_a1) { return Err("mkdir " + tr_dir_a1) }
+  if !fs_mkdir_p(w, tr_dir_a1) { let_go(held1); return Err("mkdir " + tr_dir_a1) }
   let tr_a1 = tr_dir_a1 + "/claude-1.jsonl"
   let tr_b1 = b1 + "/transcripts/claude/" + claude_dir(b1 + "/sessions/chat/c-1/workspace") + "/claude-1.jsonl"
-  let sb = StringBuilder::new()
-  for _ in 0..<40 { sb.write_string("{\"type\":\"user\",\"text\":\"a long run\"}\n") }
-  fs_write(w, tr_a1, sb.to_string())?
+  fs_write(w, tr_a1, w7b_sample_transcript())?
   match sql_db::Db::attach(a1 + "/stillfail.db", wait_ms=5000) {
     Ok(db) => {
       debug_assert(db.run("UPDATE sessions SET runtime_session_id='claude-1' WHERE key=?1", [base_codec::json_str(KEY)]).is_ok(), "set runtime_session_id")
       db.close()
     }
-    Err(e) => return Err(e.message)
+    Err(e) => { let_go(held1); return Err(e.message) }
   }
-
   let sizes = host_upkeep::MoveSizes::open(a1)
   let lang = host_upkeep::config_lang(w, a1)
   match host_upkeep::history_asked(sizes, a1 + "/stillfail.db", "w1", "w1", [KEY], KEY, 100.0, true, "", lang, fresh=true) {
     Some(msg) => debug_assert(msg.contains("history") || msg.contains("历史"), "ask_history refusal: " + msg)
-    None => return Err("expected history_asked refusal above 100 bytes")
+    None => { let_go(held1); return Err("expected history_asked refusal above 100 bytes") }
   }
   debug_assert(host_upkeep::history_asked(sizes, a1 + "/stillfail.db", "w1", "w1", [KEY], KEY, 100.0, true, "without", lang, fresh=true).is_none(), "history=without allowed")
-
   w7b_run_handover(w, a1, "A", b1, "B", "beta", "h-hist-without", [KEY], true)?
   debug_assert(said(one(a1, "SELECT station AS v FROM handed_over WHERE session=?1")) == "\"B\"", "handed to B")
   debug_assert(w7b_file_exists(tr_a1), "transcript stays on A when history=without")
   debug_assert(!w7b_file_exists(tr_b1), "no transcript on B when history=without")
+  let_go(held1)
+  Ok(())
+}
 
+fn w7b_handover_history_pair2(w : World, root : String) -> Result[Unit, String] {
   // Pair 2: history="with" (and default app press) carries transcript to B; then move.back with askHistory refuses,
   // and move.back with history="without" returns chat to A while leaving B's transcript on B.
   let a2 = root + "/hist-a2"
   let b2 = root + "/hist-b2"
   station_dir(w, a2, true)?
   station_dir(w, b2, false)?
+  let held2 = hold_stores([a2, b2])?
   let ws_a2 = a2 + "/sessions/chat/c-1/workspace"
   let tr_dir_a2 = a2 + "/transcripts/claude/" + claude_dir(ws_a2)
-  if !fs_mkdir_p(w, tr_dir_a2) { return Err("mkdir " + tr_dir_a2) }
+  if !fs_mkdir_p(w, tr_dir_a2) { let_go(held2); return Err("mkdir " + tr_dir_a2) }
   let tr_a2 = tr_dir_a2 + "/claude-1.jsonl"
   let tr_b2 = b2 + "/transcripts/claude/" + claude_dir(b2 + "/sessions/chat/c-1/workspace") + "/claude-1.jsonl"
-  fs_write(w, tr_a2, sb.to_string())?
+  fs_write(w, tr_a2, w7b_sample_transcript())?
   match sql_db::Db::attach(a2 + "/stillfail.db", wait_ms=5000) {
     Ok(db) => {
       debug_assert(db.run("UPDATE sessions SET runtime_session_id='claude-1' WHERE key=?1", [base_codec::json_str(KEY)]).is_ok(), "set runtime_session_id a2")
       db.close()
     }
-    Err(e) => return Err(e.message)
+    Err(e) => { let_go(held2); return Err(e.message) }
   }
   w7b_run_handover(w, a2, "A", b2, "B", "beta", "h-hist-with", [KEY], false)?
   debug_assert(w7b_file_exists(tr_b2), "transcript went to B when history=with")
-
   // Reverse move (B -> A): askHistory=true refuses; history="without" returns chat without carrying B's transcript back.
   let sizes_b = host_upkeep::MoveSizes::open(b2)
+  let lang = host_upkeep::config_lang(w, a2)
   match host_upkeep::history_asked(sizes_b, b2 + "/stillfail.db", "w1", "w1", [KEY], KEY, 100.0, true, "", lang, fresh=true) {
     Some(msg) => debug_assert(msg.contains("history") || msg.contains("历史"), "move.back ask_history refusal: " + msg)
-    None => return Err("expected move.back history_asked refusal on B")
+    None => { let_go(held2); return Err("expected move.back history_asked refusal on B") }
   }
   debug_assert(said(one(b2, "SELECT station AS v FROM handed_over WHERE session=?1")) == "\"<none>\"", "still on B after refusal")
   // Remove A's old transcript copy before returning so we prove B's transcript did not come back.
@@ -151,7 +159,13 @@ fn w7b_handover_history_case(w : World, root : String) -> Result[Unit, String] {
   debug_assert(said(one(b2, "SELECT station AS v FROM handed_over WHERE session=?1")) == "\"A\"", "handed back to A")
   debug_assert(w7b_file_exists(tr_b2), "transcript stays on B on move.back without")
   debug_assert(!w7b_file_exists(tr_a2), "no transcript returned to A on move.back without")
+  let_go(held2)
   Ok(())
+}
+
+fn w7b_handover_history_case(w : World, root : String) -> Result[Unit, String] {
+  w7b_handover_history_pair1(w, root)?
+  w7b_handover_history_pair2(w, root)
 }
 
 fn w7b_handover_conversation_case(w : World, root : String) -> Result[Unit, String] {
@@ -159,6 +173,7 @@ fn w7b_handover_conversation_case(w : World, root : String) -> Result[Unit, Stri
   let b = root + "/conv-b"
   station_dir(w, a, false)?
   station_dir(w, b, false)?
+  let held = hold_stores([a, b])?
 
   let cl = "chat:cl-1"
   let gpt = "chat:gpt-1"
@@ -217,66 +232,67 @@ fn w7b_handover_conversation_case(w : World, root : String) -> Result[Unit, Stri
     }
     Err(e) => return Err(e.message)
   }
+  let_go(held)
   Ok(())
 }
 
-fn w7b_handover_flush_case(w : World, root : String) -> Result[Unit, String] {
-  // 1. 30 and 60 files: packed puts (puts >= 1 && puts < n / 5), each placing flushes once after files are placed
-  //    and before handover.place returns (matching station/test/chat-handover-flush.test.ts controllable flush hook;
-  //    real OS flush_once/syncfs/flushed marker is covered in chat_handover_upkeep_parity_test.pion).
-  for n in [30, 60] {
-    let tag = n.to_string()
-    let a1 = root + "/flush-a-" + tag
-    let b1 = root + "/flush-b-" + tag
-    station_dir(w, a1, true)?
-    station_dir(w, b1, false)?
-    let ws_a1 = a1 + "/sessions/chat/c-1/workspace"
-    let ws_b1 = b1 + "/sessions/chat/c-1/workspace"
-    for i in 0..<n {
-      fs_write(w, ws_a1 + "/f" + i.to_string() + ".md", "file " + i.to_string() + " of " + tag)?
-    }
-    let ins1 = w7b_mk_ins(w, b1, "B")
-    let order : Array[String] = []
-    let mut put_count = 0
-    let hid = "h-flush-ok-" + tag
-    let flush1 = Some(fn(dir : String) -> Result[Unit, String] {
-      debug_assert(dir.contains("/replica/handover/in/" + hid), "flush dir in handover/in: " + dir)
-      debug_assert(w7b_file_exists(ws_b1 + "/f" + (n - 1).to_string() + ".md"), "placed files present before flush runs")
-      order.push("flush")
-      Ok(())
-    })
-    let o1 = host_upkeep::HandOut::{
-      data: a1, here: "A", home: "w1", id: hid, to: "B", to_name: "beta",
-      ws: "w1", keys: [KEY], lang: host_upkeep::config_lang(w, a1), stopped_for: "", no_history: false,
-    }
-    let r1 = host_upkeep::hand_over(
-      w, o1, w7b_mk_hooks(),
-      fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
-        let m = match base_codec::json_get(req, "method") { Some(Str(x)) => x; _ => "" }
-        if m == "handover.put" { put_count = put_count + 1 }
-        let ans = ins1.answer_from(w, "A", "w1", base_codec::json_stringify(req), bytes, flushing=flush1)?
-        if m == "handover.place" {
-          order.push("placed")
-        }
-        Ok(ans)
-      },
-      fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
-        let m = match base_codec::json_get(req, "method") { Some(Str(x)) => x; _ => "" }
-        if m == "handover.put" { put_count = put_count + 1 }
-        ins1.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b1, f), flushing=flush1)
-      },
-    )
-    ins1.release_all_update_holds()
-    r1?
-    debug_assert(order.join(",") == "flush,placed,flush,placed", "flush before place return for n=" + tag + ", got " + order.join(","))
-    debug_assert(put_count >= 1 && put_count < n / 5, "packed puts for n=" + tag + ": got " + put_count.to_string())
+fn w7b_flush_packed_case(w : World, root : String, n : Int) -> Result[Unit, String] {
+  let tag = n.to_string()
+  let a1 = root + "/flush-a-" + tag
+  let b1 = root + "/flush-b-" + tag
+  station_dir(w, a1, true)?
+  station_dir(w, b1, false)?
+  let held1 = hold_stores([a1, b1])?
+  let ws_a1 = a1 + "/sessions/chat/c-1/workspace"
+  let ws_b1 = b1 + "/sessions/chat/c-1/workspace"
+  for i in 0..<n {
+    fs_write(w, ws_a1 + "/f" + i.to_string() + ".md", "file " + i.to_string() + " of " + tag)?
   }
+  let ins1 = w7b_mk_ins(w, b1, "B")
+  let order : Array[String] = []
+  let mut put_count = 0
+  let hid = "h-flush-ok-" + tag
+  let flush1 = Some(fn(dir : String) -> Result[Unit, String] {
+    debug_assert(dir.contains("/replica/handover/in/" + hid), "flush dir in handover/in: " + dir)
+    debug_assert(w7b_file_exists(ws_b1 + "/f" + (n - 1).to_string() + ".md"), "placed files present before flush runs")
+    order.push("flush")
+    Ok(())
+  })
+  let o1 = host_upkeep::HandOut::{
+    data: a1, here: "A", home: "w1", id: hid, to: "B", to_name: "beta",
+    ws: "w1", keys: [KEY], lang: host_upkeep::config_lang(w, a1), stopped_for: "", no_history: false,
+  }
+  let r1 = host_upkeep::hand_over(
+    w, o1, w7b_mk_hooks(),
+    fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+      let m = match base_codec::json_get(req, "method") { Some(Str(x)) => x; _ => "" }
+      if m == "handover.put" { put_count = put_count + 1 }
+      let ans = ins1.answer_from(w, "A", "w1", base_codec::json_stringify(req), bytes, flushing=flush1)?
+      if m == "handover.place" {
+        order.push("placed")
+      }
+      Ok(ans)
+    },
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+      let m = match base_codec::json_get(req, "method") { Some(Str(x)) => x; _ => "" }
+      if m == "handover.put" { put_count = put_count + 1 }
+      ins1.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b1, f), flushing=flush1)
+    }),
+  )
+  ins1.release_all_update_holds()
+  let_go(held1)
+  r1?
+  debug_assert(order.join(",") == "flush,placed,flush,placed", "flush before place return for n=" + tag + ", got " + order.join(","))
+  debug_assert(put_count >= 1 && put_count < n / 5, "packed puts for n=" + tag + ": got " + put_count.to_string())
+  Ok(())
+}
 
-  // 2. Flush failure fails the handover: chat stays on A (can still take messages), nothing on B, meta=dropped.
+fn w7b_flush_fail_case(w : World, root : String) -> Result[Unit, String] {
   let a2 = root + "/flush-a2"
   let b2 = root + "/flush-b2"
   station_dir(w, a2, true)?
   station_dir(w, b2, false)?
+  let held2 = hold_stores([a2, b2])?
   let ins2 = w7b_mk_ins(w, b2, "B")
   let mut fail_flushes = 0
   let flush_fail = Some(fn(_dir : String) -> Result[Unit, String] {
@@ -292,9 +308,9 @@ fn w7b_handover_flush_case(w : World, root : String) -> Result[Unit, String] {
     fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
       ins2.answer_from(w, "A", "w1", base_codec::json_stringify(req), bytes, flushing=flush_fail)
     },
-    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       ins2.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b2, f), flushing=flush_fail)
-    },
+    }),
   )
   ins2.release_all_update_holds()
   debug_assert(fail_flushes == 1, "first placing invoked flush once, got " + fail_flushes.to_string())
@@ -312,15 +328,18 @@ fn w7b_handover_flush_case(w : World, root : String) -> Result[Unit, String] {
       debug_assert(appended.is_ok(), "chat on A continues accepting messages after flush failure")
       db.close()
     }
-    Err(e) => return Err(e.message)
+    Err(e) => { let_go(held2); return Err(e.message) }
   }
+  let_go(held2)
+  Ok(())
+}
 
-  // 3. Receiver reboot mid-handover (after first placing, while step=coming): HandIns::settle drops it,
-  // removes B's workspace, sender gets dropped refusal, chat stays on A, and retry handover arrives whole.
+fn w7b_flush_reboot_case(w : World, root : String) -> Result[Unit, String] {
   let a3 = root + "/flush-a3"
   let b3 = root + "/flush-b3"
   station_dir(w, a3, true)?
   station_dir(w, b3, false)?
+  let held3 = hold_stores([a3, b3])?
   let ws_a3 = a3 + "/sessions/chat/c-1/workspace"
   let ws_b3 = b3 + "/sessions/chat/c-1/workspace"
   for i in 0..<5 { fs_write(w, ws_a3 + "/f" + i.to_string() + ".md", "file " + i.to_string())? }
@@ -349,15 +368,15 @@ fn w7b_handover_flush_case(w : World, root : String) -> Result[Unit, String] {
       }
       Ok(ans)
     },
-    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       ins3.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b3, f), flushing=flush_reboot)
-    },
+    }),
   )
   ins3.release_all_update_holds()
   debug_assert(reboot_flushes == 1, "reboot handover flushed once before drop, got " + reboot_flushes.to_string())
   match r3 {
     Err(msg) => debug_assert(msg.contains("dropped") || msg.contains("撤回") || msg.contains("stayed"), "reboot refusal: " + msg)
-    Ok(_) => return Err("handover must fail after receiver reboot drop")
+    Ok(_) => { let_go(held3); return Err("handover must fail after receiver reboot drop") }
   }
   debug_assert(fs_read(w, b3 + "/replica/handover/in/h-flush-reboot.json").unwrap_or("").contains("\"dropped\""), "B meta dropped on reboot")
   debug_assert(!w7b_file_exists(ws_b3 + "/f4.md"), "B workspace removed on reboot drop")
@@ -375,5 +394,13 @@ fn w7b_handover_flush_case(w : World, root : String) -> Result[Unit, String] {
   debug_assert(retry_flushes == 2, "retry handover flushed twice (first + held), got " + retry_flushes.to_string())
   debug_assert(w7b_file_exists(ws_b3 + "/f4.md"), "retry handover placed all files whole")
   debug_assert(said(one(a3, "SELECT station AS v FROM handed_over WHERE session=?1")) == "\"B\"", "handed to B on retry")
+  let_go(held3)
   Ok(())
+}
+
+fn w7b_handover_flush_case(w : World, root : String) -> Result[Unit, String] {
+  w7b_flush_packed_case(w, root, 30)?
+  w7b_flush_packed_case(w, root, 60)?
+  w7b_flush_fail_case(w, root)?
+  w7b_flush_reboot_case(w, root)
 }

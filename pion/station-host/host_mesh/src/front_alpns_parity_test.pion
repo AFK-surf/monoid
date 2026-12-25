@@ -9,11 +9,14 @@ import "station_sys"
 
 fn fa_wait_for(ids : Array[Int64]) -> Map[Int64, host_shim::ShellDone] {
   let out : Map[Int64, host_shim::ShellDone] = Map::new()
-  for _ in 0..<400 {
+  let deadline = host_shim::now_ms() + 40000L
+  while host_shim::now_ms() < deadline {
     if out.length() >= ids.length() {
       break
     }
-    match host_shim::wait(100L) {
+    let left = deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 100L { left } else { 100L }) {
       Some(ShellDone(d)) => {
         for id in ids {
           if d.id == id {

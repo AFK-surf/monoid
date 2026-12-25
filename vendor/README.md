@@ -11,20 +11,44 @@ the same.
   with `renameat2(RENAME_NOREPLACE)` there, so the complete key appears atomically without overwriting an existing
   identity that may already be trusted. Other platforms keep upstream's hard-link publication. `src/keys/cert.rs` also
   builds the Android TV Remote v2 client identity and reads the paired TV's RSA key using the same X.509 library.
+  Its rustls runs on aws-lc-rs, not ring (Cargo.toml, src/tls/config.rs, tests/tls.rs, tests/tls_device/tls_device.rs):
+  the provider the rest of client/ links, so Android's app and the station carry one TLS crypto library.
+  `TlsClientConfig::adb` keeps ring's classical key exchange group order (X25519, P-256, P-384) and initial X25519 key
+  share (signature schemes additionally advertise AWS-LC's P-521 and ML-DSA); the tests' device offers X25519 and P-256
+  alone, so it takes the host's X25519 share as adbd's BoringSSL does. AWS-LC accepts an identity key with public
+  exponent 3 (ring refused below 65537); adb's keys use 65537. `curve25519-dalek` is bumped from 4 to 5 (Cargo.toml) to
+  share one copy with iroh's `ed25519-dalek`.
 
-- **PermissionFlow** (Swift, EYHN/PermissionFlow at 9b02967, as Cue's Computer Use pins it; only SystemSettingsKit and
-  PermissionFlow; station/native/screen uses it for its permission window)
-  - Cue's patches (Cue `systems/connector/salix-connect/native/macos/patches/`): the panel lists the steps
+- **PermissionFlow** (Swift, jaywcjlove/PermissionFlow v3.1.0; only SystemSettingsKit and PermissionFlow;
+  station/native/helper uses it for its permission window). Up to macOS 27.2 the app is dragged into System Settings'
+  list; from 27.3, whose lists take no drops, the panel says how to add it with the list's + (upstream's `pickerGuide`).
+  - From Cue's patches (Cue `systems/connector/salix-connect/native/macos/patches/`): the panel lists the steps
     (`guidanceSteps`) with a header that keeps its width, the drag card says the app's display name, its "Drag" label
     is the localizer's.
   - The floating panel takes any file to drag, not only an `.app` (PermissionFlowController.swift).
   - Its words are the host's (`PermissionFlowLocalizer.words`, the station's language), not a resource bundle: the
-    helper ships as one app with nothing beside its executable. PermissionFlowButton (unused, its words a bundle's)
-    is left out.
-  - The floating drop panel stays hidden until System Settings' window frame is tracked (falling back to screen bottom
-    after 1.5 s if tracking stalls, never centered over System Settings) and moves beside or above System Settings when
-    space below is too short, so it never covers the System Settings permission list (PermissionFlowController.swift,
-    FloatingDropPanel.swift, PermissionFlowPanelView.swift).
+    helper ships as one app with nothing beside its executable (PermissionFlowResources.swift keeps only the page names'
+    keys). A host without a word for 27's Accessibility pages has its word for Accessibility there.
+  - Left out: PermissionFlowButton (unused, its words a bundle's), the Calendars and Reminders status providers and the
+    extended-status products (they would link EventKit and others into the helper).
+  - The floating drop panel stays hidden until System Settings' window frame is tracked (falling back, if tracking
+    stalls for 1.5 s, to the bottom of the screen, or for the 27.3 steps to its top right corner, never centered over
+    System Settings) and moves beside or above System Settings when space below is too short, so it never covers the
+    System Settings permission list. Upstream's waiting panel shows only when it is started from a source frame
+    (PermissionFlowController.swift, FloatingDropPanel.swift, PermissionFlowPanelView.swift).
+  - The 27.3 guide is a title, numbered steps of a line each and a copy of the app's path for an app not in the list, in
+    place of upstream's text and card (PermissionFlowPane.swift, UI/PickerGuideView.swift; its look, Comma's on
+    frosted glass, in UI/GuideLook.swift). Its panel is beside System Settings, level with its top, or on a narrow screen
+    over its sidebar above the dialogs' buttons, never over what the steps have a person press (FloatingDropPanel.swift).
+  - The 27.3 steps follow what System Settings has up (Tracking/GuideProgress.swift, from SettingsWindowTracker.swift's
+    list of windows: owner, level and size, which need no grant). The way it works is after egoist/mygo #4168 (a step for
+    what is up, a step picked by hand kept) and AccessGuide's `Flow.swift` (the step held between two dialogs), both MIT;
+    no code of theirs is copied. That the grant was given is only ever the host's word (`grantsLooked`), and the last
+    step is shown done for a beat before the panel goes on (`isFinishing`).
+  - The host may ask macOS for the screen 1.5 s after its 27.3 steps are first shown (`requestAccess`), wherever they
+    are shown: macOS then lists the app with a switch. Let go as the panel closes or goes on to another pane.
+    `saysSteps` tells the host they are up, `isGuiding` that the panel is, which the person may have closed
+    (PermissionFlowController.swift).
 
 - **serve-sim** (Swift, EvanBacon/serve-sim at 0193e65, `packages/serve-sim/Sources`, Apache-2.0; still.fail Helper's
   `simulator.view` uses it, docs/remote-screens.md "Simulators"): only the iOS Simulator's capture and input,
@@ -52,12 +76,21 @@ the same.
   - src/socket.rs: a failed send on one interface (a VM bridge that takes no multicast) is logged at debug, not
     error, and failing on every interface is said once when it starts (and once when it ends), not with every
     announcement: both recur with each one (twice a second on a Mac that denies the process the local network).
+  - src/guardian.rs, src/receiver.rs: receivers exit on `NoMoreSenders` so `RemoveInterface` actually stops the
+    per-interface task and drops its UDP 5353 socket instead of leaking it; `guardian` holds the main v4/v6 receiver
+    handles, ignores duplicate `AddInterface` requests, and keeps running when a dynamic interface receiver exits.
+- **iroh-mainline-address-lookup 0.5.0** (src/lib.rs; client/ only)
+  - The task that publishes holds the DHT, not the lookup, which holds that task: letting the lookup go ends both, and
+    the DHT's actor and UDP socket with them. Upstream's went on for as long as the process, publishing every hour.
+
 - **iroh-mdns-address-lookup 0.4.0** (src/lib.rs)
   - Multicast goes out on, and is received from, every local IPv4 interface (swarm-discovery's `add_interface_v4`),
     not only the default route's. A machine on two networks was only announced on the first.
   - Without advertising (still.fail's devices: they only look stations up), the interfaces are still joined.
   - A republish (same addresses and TXT) is not a new discovery: `Peer`'s equality includes when it was seen, so
     every mDNS packet reached the endpoint as new addresses (also reported upstream-side in rayfish/rayfish#161).
+  - (Cargo.toml) iroh without its default features: they turn on `tls-ring`, which linked ring into every app beside
+    the aws-lc-rs its users choose (`libs/mesh-transport`'s provider); each user names the iroh features it needs.
 
 
 
@@ -73,12 +106,16 @@ the same.
     anew, reads back; each lookup of an endpoint asked, first answered, done), lines per DHT kept for the app's
     performance record while it is on (client/shell's `dht.said`), bounded and rate-limited. Ours alone.
 
-- **netwatch 0.19.3** (Cargo.toml, src/interfaces/windows.rs, src/interfaces/netdev_impl.rs): on Windows, look up the
-  default-route interface via `netdev::interface::get_default_interface()` (Win32 IP Helper API `GetAdaptersAddresses`
-  and UDP route lookup, reusing `iface.default` from `get_state()`) instead of out-of-process WMI/COM
-  (`Win32_IP4RouteTable`). Under Windows WMI/memory pressure, `WMIConnection::new()` / `Win32_IP4RouteTable` hung for
-  10–33+ minutes across every `iroh::Endpoint::bind()` (`bindStation`, `Scopes::configure`, `keep::probe`, `keep::hold`),
-  and returned `"0.0.0.0"` rather than the adapter GUID key stored in `State.interfaces`.
+- **netwatch 0.19.3** (Cargo.toml, src/interfaces/windows.rs, src/interfaces/netdev_impl.rs): on Windows, the
+  default-route interface and the home router come from the routing table (`GetBestRoute2`, a local lookup that sends
+  nothing) and interfaces from `netdev` built without its `gateway` feature. Upstream asked WMI/COM
+  (`Win32_IP4RouteTable`), which under WMI/memory pressure hung for 10–33+ minutes across every
+  `iroh::Endpoint::bind()` and named `"0.0.0.0"` rather than the adapter GUID `State.interfaces` keys. `netdev`'s
+  `gateway` lookup calls `SendARP` for each gateway on every enumeration, and tcpip.sys answers it by resetting the
+  gateway's neighbor entry and resolving it again (ETW TCPIP 1592), dropping the machine's outbound packets meanwhile;
+  never turn that feature on for Windows. On Linux and Android (`Cargo.toml`), the netlink crates are aligned to
+  upstream 0.20.0 (`netlink-packet-core 0.9`, `netlink-packet-route 0.33`, `netlink-proto 0.13`, `netlink-sys 0.9`,
+  matching `netdev 0.46`) so only one copy is linked.
 
 - **noq-udp 1.3.0** (src/linux.rs): no UDP segmentation offload (GSO) on Android, each datagram sent on its own. An
   Android emulator's network accepts a segmented burst and drops all of it; QUIC on a direct path then got nothing

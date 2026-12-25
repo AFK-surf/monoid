@@ -2,6 +2,7 @@
 // macOS grants (Screen Recording, Accessibility) is granted to this app, which LaunchServices starts as its own
 // process: a grant that takes effect only once the process starts again restarts this app, never the station.
 //
+//   stillfail-helper install   puts this copy in the place all of a person's programs share (Install.swift)
 //   stillfail-helper status    one JSON line: what this process may do, which process macOS asks about, the display
 //   (started by `open -n -g <app>`, or by macOS itself: its Quit & Reopen after a grant): the helper, listening on
 //   helper.sock beside the app (the station's <data>/helper) for requests with the token in `token` there, until it
@@ -10,8 +11,10 @@
 //   one starting itself again (STILLFAIL_HELPER_TAKEOVER), which waits for the lock.
 //
 // Each connection to the socket is one request: a JSON line `{token, op, …}`, the token the station gave it at start.
-//   hello               → {ok, v: 1, pid, app, capabilities: ["screen", "files", "simulator", "ui", "resolution", "encode", "curtain"]}
-//   status              → {capture, control, display, responsible, files, live: {capture, control}, asking, asked}:
+//   hello               → {ok, v: 1, pid, app, version, capabilities: ["screen", "files", "simulator", "ui", "resolution", "encode", "curtain", "qcc"]}
+//   status              → {capture, control, controlChosen, microphone, display, responsible, files, live: {capture,
+//                         control}, asking, asked}: `control` whether input reaches every app, `controlChosen` whether
+//                         only those a person chose (Control.swift; `control` is then false);
 //                         `live` what this very process may do (macOS gives a running process a new grant only once it
 //                         starts again); `files` the folder grants (Files.swift); `asked` what the window shows
 //   permissions.show    {words, grants?, paths?}: the window that asks for the grants (Permissions.swift; `grants` the
@@ -26,7 +29,7 @@
 //                       → {ok, status, out}: its exit status and its JSON envelope
 //   watch               → {ok}, then held open for as long as this process is (the station's supervision); a grant
 //                         changing while the window is up, and the window closing, are told on it as a line
-//                         {event: "grants"}
+//                         {event: "grants"} (the window closed: with asking: false)
 //   resolution          {display?, width?, height?, modeID?, hz?}: the display's resolution read, or set (Resolution.swift;
 //                       `hz` 60 or 120 for a display of the helper's own, VirtualDisplay.swift)
 //   curtain             {on?, words?, owner?, lock?}: the privacy curtain (Curtain.swift) set (`owner`: who holds it, and
@@ -34,8 +37,13 @@
 //                       lock), or read → {ok, on, owner} (`owner`: who holds it, null none) or {error, on}; its
 //                       going by itself (the Mac's Esc twice, the last view's end) told on `watch` as
 //                       {event: "curtain", on: false, reason: "escape" | "ended"}
-//   restart             → {ok}, then this app starts again (a grant to take effect)
-//   quit                → {ok}, then it ends
+//   qcc.run             QCC's program for the still.fail app alone (Qcc.swift)
+//                       A view or QCC asked while this app is about to start again is not begun: {error, code:
+//                       "restart", pid}, to be asked again of the next process (a `pid` other than that)
+//   restart             → {ok}, then this app starts again (a grant to take effect), once QCC is over
+//   update              → {ok}, then this app starts again as the version waiting beside it, once QCC is over and nobody
+//                         watches a screen through it (Install.swift)
+//   quit                → {ok}, then it ends (a helper of one station alone, as that station stops; never the shared one)
 // Capabilities to come (the camera) are ops of their own namespace in this one app, as `screen.*` and `files.*` are, so
 // they share its one grant identity.
 import AppKit
@@ -47,6 +55,7 @@ if arguments.first == "status" {
   Channel(fd: 1).line(Status.now())
   exit(0)
 }
+if arguments.first == "install" { Install.command() }
 
 let environment = ProcessInfo.processInfo.environment
 /// Where the station put this app: its socket and token beside it.
@@ -60,14 +69,14 @@ guard !token.isEmpty else {
 }
 // One helper here: the lock is held for as long as this process is.
 let lockPath = (home as NSString).appendingPathComponent("helper.lock")
-let lock = open(lockPath, O_CREAT | O_RDWR, 0o600)
+let lock = open(lockPath, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+let startedAs = Install.file(Bundle.main.executablePath)
 var locked = lock >= 0 && flock(lock, LOCK_EX | LOCK_NB) == 0
-if !locked && environment["STILLFAIL_HELPER_TAKEOVER"] == "1" {
-  // This app starting itself again: the one before ends in a moment.
-  for _ in 0..<100 where !locked {
-    usleep(100_000)
-    locked = flock(lock, LOCK_EX | LOCK_NB) == 0
-  }
+// This app starting itself again: the one before ends in a moment. Any other: a version being put in its place holds
+// the lock for that long (Install.put).
+for _ in 0..<(environment["STILLFAIL_HELPER_TAKEOVER"] == "1" ? 100 : 10) where !locked {
+  usleep(100_000)
+  locked = flock(lock, LOCK_EX | LOCK_NB) == 0
 }
 guard locked else { exit(0) }
 // Who holds it, said in it: a helper whose socket went can be found and ended by the station starting the next.
@@ -79,8 +88,11 @@ _ = write(lock, pidBytes, pidBytes.count)
 let application = NSApplication.shared
 _ = application.setActivationPolicy(.accessory)
 let daemon = Daemon(socketPath: socketPath, token: token)
+daemon.lockHeld = lock
+daemon.tokenGiven = environment["STILLFAIL_HELPER_TOKEN"]
 do {
-  try daemon.start()
+  // (put in its place while this one waited for the lock: macOS lets a process whose app was replaced do nothing)
+  if Install.file(Bundle.main.executablePath) != startedAs { daemon.reopen() } else { try daemon.start() }
 } catch {
   FileHandle.standardError.write(Data("stillfail-helper: \(error)\n".utf8))
   exit(1)

@@ -1,0 +1,84 @@
+import "base_codec"
+
+fn no_env(_k : String) -> Option[String] {
+  None
+}
+
+fn fixed_env(value : String) -> (String) -> Option[String] {
+  fn(k : String) -> Option[String] { if k == "STILLFAIL_BROWSER_HEADLESS" { Some(value) } else { None } }
+}
+
+test "parse_headless_env handles booleans, case, whitespace, and invalid values" {
+  debug_assert(parse_headless_env("") == None, "empty")
+  debug_assert(parse_headless_env("   ") == None, "spaces")
+  debug_assert(parse_headless_env("maybe") == None, "invalid")
+  debug_assert(parse_headless_env("2") == None, "numeric invalid")
+
+  debug_assert(parse_headless_env("0") == Some(false), "0")
+  debug_assert(parse_headless_env("false") == Some(false), "false")
+  debug_assert(parse_headless_env("no") == Some(false), "no")
+  debug_assert(parse_headless_env(" FALSE ") == Some(false), "trimmed uppercase false")
+  debug_assert(parse_headless_env("No") == Some(false), "mixed case no")
+
+  debug_assert(parse_headless_env("1") == Some(true), "1")
+  debug_assert(parse_headless_env("true") == Some(true), "true")
+  debug_assert(parse_headless_env("yes") == Some(true), "yes")
+  debug_assert(parse_headless_env(" TRUE ") == Some(true), "trimmed uppercase true")
+  debug_assert(parse_headless_env("Yes") == Some(true), "mixed case yes")
+}
+
+test "chrome_headless_for prioritizes explicit config over STILLFAIL_BROWSER_HEADLESS and defaults to true" {
+  let empty = base_codec::json_obj([])
+  let cfg_false = base_codec::json_obj([("headless",base_codec::json_bool(false))])
+  let cfg_true = base_codec::json_obj([("headless",base_codec::json_bool(true))])
+  let cfg_non_bool = base_codec::json_obj([("headless",base_codec::json_str("false"))])
+
+  // Default when neither config nor env is set.
+  debug_assert(chrome_headless_for(empty,no_env), "default true")
+  debug_assert(chrome_headless_for(base_codec::json_null(),no_env), "null config default true")
+
+  // Explicit config boolean wins over env.
+  debug_assert(!chrome_headless_for(cfg_false,fixed_env("true")), "config false overrides env true")
+  debug_assert(chrome_headless_for(cfg_true,fixed_env("0")), "config true overrides env 0")
+
+  // Env applies when config.headless is absent or not a boolean.
+  debug_assert(!chrome_headless_for(empty,fixed_env("false")), "env false")
+  debug_assert(!chrome_headless_for(cfg_non_bool,fixed_env(" NO ")), "non-bool config falls back to env")
+  debug_assert(chrome_headless_for(empty,fixed_env("1")), "env 1")
+
+  // Blank or invalid env falls back to default true.
+  debug_assert(chrome_headless_for(empty,fixed_env("")), "blank env falls back to true")
+  debug_assert(chrome_headless_for(empty,fixed_env("invalid")), "invalid env falls back to true")
+}
+
+test "chrome_binary_for trims explicit binary and ignores blank values" {
+  let cfg = base_codec::json_obj([("binary",base_codec::json_str("  /opt/chrome/google-chrome  "))])
+  let picked = chrome_binary_for("linux",cfg,no_env,fn(p : String) -> Bool { p == "/opt/chrome/google-chrome" })
+  debug_assert(picked == Some("/opt/chrome/google-chrome"), "trimmed explicit binary")
+
+  let blank = base_codec::json_obj([("binary",base_codec::json_str("   "))])
+  let auto = chrome_binary_for("linux",blank,no_env,fn(p : String) -> Bool { p == "/usr/bin/google-chrome-stable" })
+  debug_assert(auto == Some("/usr/bin/google-chrome-stable"), "blank binary falls back to platform lookup")
+}
+
+test "chrome_arguments headful includes --no-startup-window and --window-size=1280,900 without headless flags" {
+  let headful = chrome_arguments("/tmp/profile",false)
+  debug_assert(headful.contains("--no-startup-window"), "headful no-startup-window")
+  debug_assert(headful.contains("--window-size=1280,900"), "headful window-size 1280x900")
+  debug_assert(!headful.contains("--headless=new"), "headful no --headless=new")
+  debug_assert(!headful.contains("--force-device-scale-factor=2"), "headful no forced DPR")
+  debug_assert(!headful.contains("--screen-info={2880x1800}"), "headful no virtual screen-info")
+
+  let headless = chrome_arguments("/tmp/profile",true)
+  debug_assert(headless.contains("--headless=new"), "headless flag")
+  debug_assert(headless.contains("--window-size=1280,900"), "headless window-size 1280x900")
+  debug_assert(headless.contains("--force-device-scale-factor=2"), "headless DPR 2")
+  debug_assert(headless.contains("--screen-info={2880x1800}"), "headless screen-info")
+  debug_assert(!headless.contains("--no-startup-window"), "headless no --no-startup-window")
+
+  // Both headful and headless launches suppress browser automation indicators.
+  debug_assert(headful.contains("--disable-blink-features=AutomationControlled"), "headful keeps AutomationControlled disabled")
+  debug_assert(headless.contains("--disable-blink-features=AutomationControlled"), "headless keeps AutomationControlled disabled")
+  debug_assert(!headful.contains("--enable-automation") && !headless.contains("--enable-automation"), "no --enable-automation")
+  debug_assert(!headful.contains("--remote-debugging-pipe") && !headless.contains("--remote-debugging-pipe"), "no --remote-debugging-pipe")
+}

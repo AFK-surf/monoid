@@ -46,3 +46,43 @@ fn Plane::retire_tick(self : Plane, now : Int64, secs : Int64) -> Bool {
   if self.opening == 0L { self.next = now + station_cloud::BACKOFF_MAX_MS }
   true
 }
+
+pub fn PlaneInbox::set_dark_wake(self : PlaneInbox, paused : Bool) -> Unit {
+  if self.is_dark_wake() == paused { return }
+  self.dark_wake.store(if paused { 1 } else { 0 })
+  let _ = self.input.try_send(PlaneMessage::ProbeWake)
+}
+
+pub fn PlaneInbox::is_dark_wake(self : PlaneInbox) -> Bool { self.dark_wake.load() != 0 }
+
+fn Plane::dark_wake_tick(self : Plane, now : Int64, secs : Int64) -> Bool {
+  let paused = self.inbox.is_dark_wake()
+  if paused != self.dark_wake_paused {
+    self.dark_wake_paused = paused
+    if paused {
+      for id in self.members.doors.keys() {
+        self.member_close(self.members.doors[id], 0, "station_sleeping")
+      }
+      if self.client.ws_handle.is_some() {
+        self.disconnect(None, "station paused during macOS dark wake", now, secs)
+      } else {
+        self.client.last_presence_json = station_cloud::format_presence_json(false, secs, Some("station paused during macOS dark wake"), false)
+      }
+      if self.opening != 0L {
+        self.stale_open = true
+        cancel_cloud_call(self.opening)
+      }
+      if self.hub.handle.is_some() { self.hub_disconnect(now, secs, "station_sleeping") }
+      if self.hub.opening != 0L {
+        self.hub.stale_open = true
+        cancel_cloud_call(self.hub.opening)
+      }
+    } else {
+      self.next = now
+      self.hub.retry = now
+      self.hub.backoff = 0L
+    }
+  }
+  if paused { self.next = now + station_cloud::BACKOFF_MAX_MS }
+  paused
+}

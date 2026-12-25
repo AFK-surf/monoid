@@ -114,6 +114,64 @@ test "client telemetry rejects invalid W3C parents and propagates the sampled bi
   core.stop()
 }
 
+test "client telemetry says a slow stream open by its time, its streams and a known word alone" {
+  let core = dp_core(effect::Runtime::new(), HeldStation::new())
+  core.init_client_reporting(base_codec::json_obj([]))
+  let _ = dl_call(core, 1, "client.reports", "{\"on\":true}")
+  let s = (core.client_mesh_trace().start_fn)("mesh.open", None)
+  (s.own_fn)("ms", mesh::SpanValue::Int(5000L))
+  (s.own_fn)("streams", mesh::SpanValue::Int(3L))
+  (s.own_fn)("outcome", mesh::SpanValue::Str("replaced"))
+  (s.own_fn)("outcome", mesh::SpanValue::Str("GET /private"))
+  (s.end_fn)()
+  let said = base_codec::json_stringify(core.take_client_spans()[0])
+  for part in ["stillfail.ms", "5000", "stillfail.streams", "stillfail.outcome", "replaced"] {
+    dl_must(said.contains(part), "said: " + part)
+  }
+  dl_must(!said.contains("private"), "no other word")
+  core.stop()
+}
+
+test "client telemetry says a race by its known words, flags and times alone, never an address" {
+  let core = dp_core(effect::Runtime::new(), HeldStation::new())
+  core.init_client_reporting(base_codec::json_obj([]))
+  let _ = dl_call(core, 1, "client.reports", "{\"on\":true}")
+  let private = "https://private-relay.example.test/"
+  let race = (core.client_mesh_trace().start_fn)("mesh.race", None)
+  (race.own_fn)("race", mesh::SpanValue::Str("new"))
+  // (a word of the other's, or none known: not said)
+  (race.own_fn)("race", mesh::SpanValue::Str("answered"))
+  (race.own_fn)("replaced", mesh::SpanValue::Str("new"))
+  for key in ["race", "replaced", "via", "target", "relay", "peer", "wake", "pinned", "main_timed_out", "reconnect_relays", "reconnect_ms", "answered_ms", "relayed", "lost"] {
+    (race.own_fn)(key, mesh::SpanValue::Str(private))
+  }
+  for key in ["wake", "pinned", "main_timed_out", "reconnect_relays"] {
+    (race.own_fn)(key, mesh::SpanValue::Flag(true))
+  }
+  (race.own_fn)("reconnect_ms", mesh::SpanValue::Int(300L))
+  (race.end_fn)()
+  let replaced = (core.client_mesh_trace().start_fn)("mesh.replaced", None)
+  (replaced.own_fn)("replaced", mesh::SpanValue::Str("answered"))
+  (replaced.own_fn)("answered_ms", mesh::SpanValue::Int(1234L))
+  (replaced.own_fn)("relayed", mesh::SpanValue::Flag(true))
+  (replaced.own_fn)("lost", mesh::SpanValue::Flag(false))
+  (replaced.end_fn)()
+  let spans = core.take_client_spans()
+  let said = base_codec::json_stringify(base_codec::json_arr(spans))
+  dl_must(!said.contains("private-relay") && !said.contains("stillfail.via") && !said.contains("stillfail.target") &&
+    !said.contains("stillfail.relay\"") && !said.contains("stillfail.peer"), "no address, relay or station: " + said)
+  let attrs = span_attrs(spans[0])
+  dl_must(j_str(attrs, "stillfail.race") == "new" && j_str(attrs, "stillfail.replaced") == "", "each word under its own key")
+  for key in ["wake", "pinned", "main_timed_out", "reconnect_relays"] {
+    dl_must(present::hw_is(attrs, "stillfail." + key, true), "said: " + key)
+  }
+  dl_must(present::hw_num(attrs, "stillfail.reconnect_ms") == Some(300.0), "when the relays were reconnected")
+  let after = span_attrs(spans[1])
+  dl_must(j_str(after, "stillfail.replaced") == "answered" && present::hw_num(after, "stillfail.answered_ms") == Some(1234.0) &&
+    present::hw_is(after, "stillfail.relayed", true) && present::hw_is(after, "stillfail.lost", false), "the replaced link")
+  core.stop()
+}
+
 test "client telemetry demand dial inherits the request and reevaluates sampling before it writes" {
   for revoke in [false, true] {
     let relay = "https://relay.example.test/"

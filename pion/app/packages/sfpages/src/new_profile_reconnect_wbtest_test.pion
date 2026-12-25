@@ -1,0 +1,97 @@
+import "codec"
+import "settings"
+import "sfbase"
+import "signals"
+import "ui"
+
+///|
+fn npr_json(raw : String) -> codec::Json {
+  match codec::parse_json(raw) {
+    Ok(v) => v
+    Err(_) => panic("invalid new-profile reconnect fixture")
+  }
+}
+
+///|
+test "new_profile keeps active sign-in mounted across transient offline and finishes navigation on created" {
+  let online = signals::signal(true)
+  let logins : signals::Signal[Array[codec::Json]] = signals::signal([])
+  let login_new_calls : signals::Ref[Int] = signals::ref_new(0)
+  let login_drop_calls : signals::Ref[Int] = signals::ref_new(0)
+  let st_on = npr_json("{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"online\":true}")
+  let st_off = npr_json("{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"online\":false}")
+  let flow = npr_json("{\"step\":\"connect\",\"method\":\"plan\",\"title\":\"Claude\",\"signIn\":{\"runtime\":\"claude\",\"access\":\"\",\"service\":\"\",\"plan\":\"\",\"provider\":\"Claude\",\"kind\":\"browser\"}}")
+  let t = setting_tester(.NewProfile("ws1/st1"), 390.0, platform=2, h=844.0, over_pages=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let r = (s.topic_read)(name, params)
+      match name {
+        "stations" => sfbase::Topic::{ ..r, value: Some(codec::Json::Array([if online.get() { st_on } else { st_off }])) }
+        "station" => sfbase::Topic::{ ..r, value: Some(if online.get() { st_on } else { st_off }) }
+        "profileFlow" => sfbase::Topic::{ ..r, value: Some(flow) }
+        "stationPart" if settings::text(Some(codec::Json::Object(params)), "part") == "logins" => sfbase::Topic::{ ..r, value: Some(codec::Json::Array(logins.get())) }
+        _ => r
+      }
+    }, call: fn(name, params, done) {
+      match name {
+        "login.new" => {
+          login_new_calls.v += 1
+          done(Ok(settings::str("login-1")))
+        }
+        "login.drop" => {
+          login_drop_calls.v += 1
+          done(Ok(settings::obj([])))
+        }
+        "profile.flow.open" | "profile.flow.edit" | "profile.flow.drop" => done(Ok(settings::obj([])))
+        _ => (s.call)(name, params, done)
+      }
+    } }
+  })
+  if login_new_calls.v != 1 {
+    panic("expected one login.new call on connect step, got " + login_new_calls.v.to_string())
+  }
+  if t.find("没有在线的 Station") is Some(_) {
+    panic("active sign-in should not show noOnline before disconnect")
+  }
+
+  // Transient disconnect: all stations report offline while OAuth sign-in is in progress.
+  online.set(false)
+  t.run_for(ui::move_most_ms)
+  if t.find("没有在线的 Station") is Some(_) {
+    panic("active sign-in must stay mounted and not show noOnline when stations transiently go offline")
+  }
+  if login_drop_calls.v != 0 || login_new_calls.v != 1 {
+    panic("transient offline must not drop or restart the active login")
+  }
+
+  // Station reconnects and delivers created profile on stationPart("logins").
+  online.set(true)
+  logins.set([npr_json("{\"id\":\"login-1\",\"created\":\"p-new\"}")])
+  t.run_for(ui::move_most_ms)
+  if login_drop_calls.v != 0 || login_new_calls.v != 1 {
+    panic("reconnect and created login must not restart login.new")
+  }
+  match sfbase::app.nav.top() {
+    sfbase::Page::Setting(.Profile(st, id)) if st == "ws1/st1" && id == "p-new" => ()
+    _ => panic("expected in_place navigation to Route::Profile(\"ws1/st1\", \"p-new\") after login created")
+  }
+}
+
+///|
+test "new_profile still shows noOnline when not signing in and all stations are offline" {
+  let st_off = npr_json("{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"online\":false}")
+  let t = setting_tester(.NewProfile(""), 390.0, platform=2, h=844.0, over_pages=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let r = (s.topic_read)(name, params)
+      match name {
+        "stations" => sfbase::Topic::{ ..r, value: Some(codec::Json::Array([st_off])) }
+        _ => r
+      }
+    } }
+  })
+  if t.find("没有在线的 Station") is None {
+    panic("NewProfile without an active sign-in must still show noOnline when all stations are offline")
+  }
+  if t.audit() != [] {
+    panic("noOnline NewProfile audit: " + t.audit().join("; "))
+  }
+}

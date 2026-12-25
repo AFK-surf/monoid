@@ -38,17 +38,39 @@ struct PluginsStore {
   turn : Map[String, Int64]
   /// The account's turn (moved as it is let go of).
   mut epoch : Int64
+  /// The speech-to-text sessions begun here (cc_plugin_stt.pion).
+  stt : SttStore
+  /// What runs a speech-to-text provider on this device, where the host gives one (cc_plugin_stt_device.pion).
+  mut stt_device : Option[SttDeviceHost]
+  /// Each device session's last audio piece (`seq`), each piece after the one before it.
+  stt_device_seq : Map[String, Int64]
 }
 
 fn PluginsStore::new() -> PluginsStore {
-  PluginsStore::{ held: Map::new(), reading: Map::new(), again: Map::new(), turn: Map::new(), epoch: 0L }
+  PluginsStore::{ held: Map::new(), reading: Map::new(), again: Map::new(), turn: Map::new(), epoch: 0L, stt: SttStore::new(), stt_device: None, stt_device_seq: Map::new() }
 }
 
 fn PluginsStore::clear(self : PluginsStore) -> Unit {
+  // (a session on this device under way ends with the account's turn: cancelled, nothing more heard of it)
+  match self.stt_device {
+    Some(host) => {
+      for k in self.stt.held.keys() {
+        match self.stt.held.get(k) {
+          Some(kept) if kept.ended is None && k == stt_key(kept.ws + "/", kept.session) => {
+            let _ = (host.end)(kept.session, "cancel", "")
+          }
+          _ => ()
+        }
+      }
+    }
+    None => ()
+  }
+  self.stt_device_seq.clear()
   self.held.clear()
   self.reading.clear()
   self.again.clear()
   self.turn.clear()
+  self.stt.held.clear()
   self.epoch += 1L
 }
 
@@ -200,10 +222,6 @@ fn ClientCore::plugins_owner_signer(self : ClientCore, ws : String) -> Option[(S
     return None
   }
   let sub = self.membership.effective_sub()
-  let key = match self.device_sign_key {
-    Some(k) => k
-    None => return None
-  }
   match self.held_lock_state(ws) {
     Some(h) => if h.head.length() == 0 { return None }
     None => return None
@@ -212,10 +230,14 @@ fn ClientCore::plugins_owner_signer(self : ClientCore, ws : String) -> Option[(S
     Some(s) => s
     None => return None
   }
+  let key = match self.lock_sign_key_for_state(f) {
+    Some(k) => k
+    None => return None
+  }
   if f.disabled || sub.length() == 0 {
     return None
   }
-  match lock::signer(f, key, Some((self.rt.now() / 1000L).to_double())) {
+  match self.lock_device_signer(f, key, (self.rt.now() / 1000L).to_double(), prefer_sub=sub) {
     Some(by) => if by.sub == sub && by.role == "owner" && by.own && !by.passkey { Some((sub, key)) } else { None }
     None => None
   }
@@ -611,9 +633,13 @@ fn ClientCore::plugins_sign_k(self : ClientCore, id : Int64, a : PluginAsk, f : 
     if !self.plugins_vouched(a, again.registry) {
       return refuse(self.plugin_untrusted())
     }
-    let (key, sign) = match (self.device_sign_key, self.lock_writes.sign) {
-      (Some(k), Some(s)) => (k, s)
-      _ => return refuse(self.plugin_not_signer())
+    let key = match self.lock_effective_sign_key_for_ws(a.ws) {
+      Some(k) => k
+      None => return refuse(self.plugin_not_signer())
+    }
+    let sign = match self.signer_for_key(key) {
+      Some(s) => s
+      None => return refuse(self.plugin_not_signer())
     }
     let now_key = match self.plugins_owner_signer(a.ws) {
       Some(n) => n.1

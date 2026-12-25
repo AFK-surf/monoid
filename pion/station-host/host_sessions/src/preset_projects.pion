@@ -14,6 +14,7 @@ let PRESET_PROJECT_MOST : Int = 80
 
 // One preset's preference (`PresetProject`): `project` none for auto, "" for no project.
 struct PProject {
+  folder : Option[String]
   project : Option[String]
   rev : Int64
   at : Int64
@@ -23,6 +24,7 @@ struct PProject {
 fn pproject_json(p : PProject) -> base_codec::Json {
   let fs : Array[(String,base_codec::Json)] = [("project",match p.project { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }),("rev",base_codec::json_int64(p.rev)),("at",base_codec::json_int64(p.at))]
   match p.ren { Some(r) => fs.push(("ren",base_codec::json_int64(r))); None => () }
+  if let Some(fid) = p.folder { fs.push(("folder",base_codec::json_str(fid))) }
   base_codec::json_obj(fs)
 }
 
@@ -33,10 +35,6 @@ fn pprojects_json(m : Array[(String,PProject)]) -> base_codec::Json {
 }
 
 fn pp_get(m : Array[(String,PProject)], k : String) -> Option[PProject] { for x in m { if x.0 == k { return Some(x.1) } }; None }
-
-fn pp_at(m : Array[(String,PProject)], k : String) -> PProject {
-  match pp_get(m,k) { Some(p) => p; None => PProject::{project:None,rev:0L,at:0L,ren:None} }
-}
 
 fn pp_set(m : Array[(String,PProject)], k : String, v : PProject) -> Unit {
   for i in 0..<m.length() { if m[i].0 == k { m[i] = (k,v); return } }
@@ -88,7 +86,12 @@ fn preset_projects_of(raw : base_codec::Json) -> Result[Array[(String,PProject)]
       }
       _ => return Err("presetProjects: " + k + ".project must be a string or null")
     }
-    pp_set(out,k,PProject::{project,rev,at,ren})
+    let folder = match base_codec::json_get(v,"folder") {
+      None => None
+      Some(Str(fid)) if preset_id_ok(fid) => Some(fid)
+      _ => return Err("presetProjects: " + k + ".folder must be a folder id")
+    }
+    pp_set(out,k,PProject::{folder,project,rev,at,ren})
   }
   Ok(out)
 }
@@ -113,7 +116,7 @@ fn merge_preset_projects(kept : Array[(String,PProject)], given : Array[(String,
   let mut live = 0
   let gone_keys : Array[String] = []
   for k in keys {
-    if all[k].project.is_none() { gone_keys.push(k) } else { live += 1 }
+    if all[k].project.is_none() && all[k].folder.is_none() { gone_keys.push(k) } else { live += 1 }
   }
   if live > PRESET_PROJECTS_MOST {
     return Err("presetProjects: " + PRESET_PROJECTS_MOST.to_string() + " presets at most")
@@ -262,7 +265,7 @@ fn migrate_preset_projects(map : Array[(String,PProject)], events : Array[PRenam
     }
     match final_wm { Some(w) => next_meta.push((pid,w)); None => () }
     if moved || bumped {
-      out.push((pid,PProject::{project:Some(cur),rev:entry.rev,at:entry.at,ren:match cur_ren { Some(r) => Some(r.to_int64()); None => None }}))
+      out.push((pid,PProject::{folder:entry.folder,project:Some(cur),rev:entry.rev,at:entry.at,ren:match cur_ren { Some(r) => Some(r.to_int64()); None => None }}))
       changed = true
     } else {
       out.push(x)
@@ -289,5 +292,8 @@ fn has_local_project(db : sql_db::Db, ws : String, name : String, home : Option[
   let is_home = ws == "" || home == Some(ws)
   let cond = if ws == "" { "s.ws IS NULL" } else if is_home { "(s.ws IS NULL OR s.ws = ?2)" } else { "s.ws = ?2" }
   let args = if ws == "" { [base_codec::json_str(norm)] } else { [base_codec::json_str(norm),base_codec::json_str(ws)] }
-  Ok(db.first("SELECT 1 AS ok FROM threads t INDEXED BY threads_project WHERE t.project = ?1 AND t.project IS NOT NULL AND t.project != '' AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = t.id AND " + cond + ") LIMIT 1",args)?.is_some())
+  // (the home workspace's: a thread with no session too, as `thread_in_workspace` sees it)
+  let member = "EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = t.id AND " + cond + ")"
+  let seen = if is_home { "(NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = t.id) OR " + member + ")" } else { member }
+  Ok(db.first("SELECT 1 AS ok FROM threads t INDEXED BY threads_project WHERE t.project = ?1 AND t.project IS NOT NULL AND t.project != '' AND " + seen + " LIMIT 1",args)?.is_some())
 }

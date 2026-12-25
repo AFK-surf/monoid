@@ -8,12 +8,13 @@ import "reader_serve"
 import "readops_core"
 import "station_sys"
 
-test "poster: local chat_post stores header facts for files and Markdown links even without a maker" {
+test "poster: local chat_post stores header facts for files and Markdown links even without a maker" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("video-post")
   let room = data + "/room"
   debug_assert(station_sys::mkdir_p(room), "room")
   for name in ["clip.mp4", "link.MOV"] {
-    debug_assert(station_sys::write_file_atomic(room + "/" + name, ut_mp4(720, 1652, 4200L, 126L)), "write " + name)
+    debug_assert(station_sys::write_file_mode(room + "/" + name, ut_mp4(720, 1652, 4200L, 126L), 420, false), "write " + name)
   }
   let (text, files) = match prepare_post_payload_with(data, room, ["clip.mp4"], "[film](" + room + "/link.MOV)", host_connects::Places::new(false, ""), session_key="a") {
     Ok(res) => res
@@ -46,7 +47,8 @@ test "poster: local chat_post stores header facts for files and Markdown links e
   clone_rm_rf(data)
 }
 
-test "poster: deleting an attachment removes just the Node and Pion poster paths" {
+test "poster: deleting an attachment removes just the Node and Pion poster paths" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("video-cache")
   let root = real_dir(data)
   let thumbs = root + "/thumbs"
@@ -57,7 +59,7 @@ test "poster: deleting an attachment removes just the Node and Pion poster paths
   let drop = [poster_path_for(path, thumbs), thumbs + "/" + hash.slice(0, 32) + ".poster.jpg"]
   let keep = [drop[0] + ".keep", drop[1] + ".tmp", thumbs + "/" + hash.slice(0, 16) + ".jpg", poster_path_for(path + ".mp4", thumbs)]
   for paths in [drop, keep] {
-    for p in paths { debug_assert(station_sys::write_file_atomic(p, "cache".to_bytes()), p) }
+    for p in paths { debug_assert(station_sys::write_file_mode(p, "cache".to_bytes(), 420, false), p) }
   }
   clean_attachment_derivative_caches(root, [path], [(root + "/uploads", root + "/uploads")])
   for p in drop { debug_assert(station_sys::lstat_raw(p).is_none(), "left behind " + p) }
@@ -76,13 +78,14 @@ fn video_fixture_work(run : (Array[String], Int) -> Result[String, String]) -> P
   }
 }
 
-test "poster: one cached JPEG supplies the hash, a failed maker can retry, and an expired batch keeps every header" {
+test "poster: one cached JPEG supplies the hash, a failed maker can retry, and an expired batch keeps every header" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("video-batch")
   let room = data + "/room"
   debug_assert(station_sys::mkdir_p(room), "room")
   let film = ut_mp4(320, 240, 2200L, 66L)
-  debug_assert(station_sys::write_file_atomic(room + "/a.mp4", film), "film")
-  debug_assert(station_sys::write_file_atomic(room + "/b.txt", "hello".to_bytes()), "note")
+  debug_assert(station_sys::write_file_mode(room + "/a.mp4", film, 420, false), "film")
+  debug_assert(station_sys::write_file_mode(room + "/b.txt", "hello".to_bytes(), 420, false), "note")
   let places = host_connects::Places::new(false, "")
   let mut runs = 0
   let work = video_fixture_work(fn(args : Array[String], _ms : Int) -> Result[String, String] {
@@ -90,7 +93,7 @@ test "poster: one cached JPEG supplies the hash, a failed maker can retry, and a
     runs += 1
     let tmp = args[args.length() - 1]
     if runs == 1 {
-      debug_assert(station_sys::write_file_atomic(tmp, "partial".to_bytes()), "partial")
+      debug_assert(station_sys::write_file_mode(tmp, "partial".to_bytes(), 420, false), "partial")
       return Err("failed")
     }
     let jpg = match th_fixture_path("photo-small.jpg") { Some(p) => p; None => panic("photo-small.jpg") }
@@ -127,7 +130,8 @@ test "poster: one cached JPEG supplies the hash, a failed maker can retry, and a
   clone_rm_rf(data)
 }
 
-test "poster: member preparation uses a validated upload, rechecks it and ignores client hash" {
+test "poster: member preparation uses a validated upload, rechecks it and ignores client hash" (w : World) {
+  station_sys::set_world(w)
   let data = real_dir(scratch("member-film"))
   let room = data + "/room"
   let db = letter_store()
@@ -135,7 +139,7 @@ test "poster: member preparation uses a validated upload, rechecks it and ignore
   debug_assert(station_sys::mkdir_p(room + "/uploads"), "uploads")
   debug_assert(db.run("UPDATE sessions SET workspace=?1 WHERE key='a'", [base_codec::json_str(room)]).is_ok(), "workspace")
   let (_, src) = match upload_place(data, "clip.webm", 123456789L) { Ok(pair) => pair; Err(e) => panic(e) }
-  debug_assert(station_sys::write_file_atomic(src, "movie".to_bytes()), "staged upload")
+  debug_assert(station_sys::write_file_mode(src, "movie".to_bytes(), 420, false), "staged upload")
   let given = base_codec::json_arr([base_codec::json_obj([
     ("name", base_codec::json_str("clip.webm")),
     ("path", base_codec::json_str(src)),
@@ -193,13 +197,14 @@ test "poster: member preparation uses a validated upload, rechecks it and ignore
   clone_rm_rf(data)
 }
 
-test "poster: held chat_post restages from the original files and drops copies when held again" {
+test "poster: held chat_post restages from the original files and drops copies when held again" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("held-film")
   let room = data + "/room"
   let db = letter_store()
   let owner = wt_test_owner(data)
   debug_assert(station_sys::mkdir_p(room), "room")
-  debug_assert(station_sys::write_file_atomic(room + "/clip.mp4", ut_mp4(360, 720, 880L, 20L)), "clip")
+  debug_assert(station_sys::write_file_mode(room + "/clip.mp4", ut_mp4(360, 720, 880L, 20L), 420, false), "clip")
   debug_assert(db.run("UPDATE sessions SET workspace=?1 WHERE key='a'", [base_codec::json_str(room)]).is_ok(), "workspace")
   debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at) VALUES('t','a','input',100)", []).is_ok(), "turn")
   let running = hr_mk_running("t", 1L, None)
@@ -220,8 +225,8 @@ test "poster: held chat_post restages from the original files and drops copies w
     }
     let path = match base_codec::json_parse(files) { Ok(Arr(xs)) => field(xs[0], "path"); _ => panic(files) }
     let jpg = poster_path_for(path, data + "/thumbs")
-    debug_assert(station_sys::mkdir_p(data + "/thumbs") && station_sys::write_file_atomic(jpg, "cache".to_bytes()), "poster")
-    if hold { running.unread = true; running.unread_threads.set(1L, true) }
+    debug_assert(station_sys::mkdir_p(data + "/thumbs") && station_sys::write_file_mode(jpg, "cache".to_bytes(), 420, false), "poster")
+    if hold { running.unread = true; running.unread_threads.set(1L, []) }
     finish_post_filed_at(db, owner, PostFiled::{
       session: job.session, send_id: job.send_id, args_json: job.args_json, expected_turn: job.expected_turn,
       staged_text: text, staged_json: files, why: "", rid: "1", done: job.done,
@@ -237,20 +242,21 @@ test "poster: held chat_post restages from the original files and drops copies w
   clone_rm_rf(data)
 }
 
-test "poster: empty output retries, a busy maker never blocks a send, JPEG dimensions are not movie dimensions" {
+test "poster: empty output retries, a busy maker never blocks a send, JPEG dimensions are not movie dimensions" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("poster-empty")
   let thumbs = data + "/thumbs"
   let path = data + "/movie.mkv"
   let cache = poster_path_for(path, thumbs)
-  debug_assert(station_sys::mkdir_p(thumbs) && station_sys::write_file_atomic(path, "movie".to_bytes()), "movie")
-  debug_assert(station_sys::write_file_atomic(cache, Bytes::new(0)), "empty cache")
+  debug_assert(station_sys::mkdir_p(thumbs) && station_sys::write_file_mode(path, "movie".to_bytes(), 420, false), "movie")
+  debug_assert(station_sys::write_file_mode(cache, Bytes::new(0), 420, false), "empty cache")
   let mut attempts = 0
   let work = video_fixture_work(fn(args : Array[String], _ms : Int) -> Result[String, String] {
     if args[0] != "ffmpeg" { return Err("no tool") }
     attempts += 1
     let tmp = args[args.length() - 1]
     if attempts == 1 {
-      debug_assert(station_sys::write_file_atomic(tmp, Bytes::new(0)), "empty output")
+      debug_assert(station_sys::write_file_mode(tmp, Bytes::new(0), 420, false), "empty output")
     } else {
       let jpg = match th_fixture_path("photo-small.jpg") { Some(p) => p; None => panic("photo-small.jpg") }
       debug_assert(station_sys::clone_file(jpg, tmp, true).is_ok(), "jpeg")
@@ -262,20 +268,21 @@ test "poster: empty output retries, a busy maker never blocks a send, JPEG dimen
   work.flight.release(cache, leader)
   debug_assert(ensure_session_poster(work, path, thumbs).is_none() && attempts == 1, "empty")
   debug_assert(station_sys::read_dir(thumbs).unwrap_or([]).length() == 1, "temp removed")
-  debug_assert(station_sys::write_file_atomic(cache, "wrong type".to_bytes()) && !poster_ready(cache), "not JPEG")
+  debug_assert(station_sys::write_file_mode(cache, "wrong type".to_bytes(), 420, false) && !poster_ready(cache), "not JPEG")
   let jpg = match th_fixture_path("photo-small.jpg") { Some(p) => p; None => panic("photo-small.jpg") }
   let jpeg = match station_sys::read_file_strict(jpg) { Ok(b) => b; Err(_) => panic("read jpeg") }
   let markers = (jpeg.to_string().slice(0, 2) + jpeg.to_string().slice(jpeg.length() - 2, jpeg.length())).to_bytes()
-  debug_assert(station_sys::write_file_atomic(cache, markers) && !poster_ready(cache), "SOI and EOI alone")
+  debug_assert(station_sys::write_file_mode(cache, markers, 420, false) && !poster_ready(cache), "SOI and EOI alone")
   let truncated = jpeg.to_string().slice(0, jpeg.length() - 2).to_bytes()
-  debug_assert(station_sys::write_file_atomic(cache, truncated) && !poster_ready(cache), "missing EOI")
+  debug_assert(station_sys::write_file_mode(cache, truncated, 420, false) && !poster_ready(cache), "missing EOI")
   let file = base_codec::json_obj([("path", base_codec::json_str(path))])
   prepare_video_posts(data, [file], Some(work), false)
   debug_assert(attempts == 2 && field(file, "thumbhash") != "" && num_of(file, "width") == 0L, "hash alone")
   clone_rm_rf(data)
 }
 
-test "poster: agent and member share GET's verified upload directory through a data alias, cleanup drops both keys" {
+test "poster: agent and member share GET's verified upload directory through a data alias, cleanup drops both keys" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let root = scratch("poster-alias")
   let real = real_dir(root) + "/real"
@@ -296,7 +303,7 @@ test "poster: agent and member share GET's verified upload directory through a d
     made += 1
     Ok("")
   })
-  debug_assert(station_sys::write_file_atomic(ws + "/agent.mp4", film), "movie")
+  debug_assert(station_sys::write_file_mode(ws + "/agent.mp4", film, 420, false), "movie")
   let (_, raw) = match prepare_post_payload_with(data, ws, ["agent.mp4"], "", host_connects::Places::new(false, ""), session_key="a", previews=Some(work)) {
     Ok(pair) => pair
     Err(e) => panic(e)
@@ -304,7 +311,7 @@ test "poster: agent and member share GET's verified upload directory through a d
   let agent = match base_codec::json_parse(raw) { Ok(Arr(xs)) => field(xs[0], "path"); _ => panic(raw) }
   debug_assert(agent.starts_with(actual + "/"), "agent copy")
   let (_, src) = match upload_place(data, "member.mp4", 123456789L) { Ok(pair) => pair; Err(e) => panic(e) }
-  debug_assert(station_sys::write_file_atomic(src, film), "staged")
+  debug_assert(station_sys::write_file_mode(src, film, 420, false), "staged")
   let given = base_codec::json_arr([base_codec::json_obj([("path", base_codec::json_str(src)), ("source", base_codec::json_str(agent))])])
   let jobs = match base_codec::json_parse(message_video_files(db, data, 1L, given)) { Ok(Arr(xs)) => xs; _ => panic("stage") }
   prepare_video_posts(data, jobs, Some(work), false)
@@ -323,16 +330,52 @@ test "poster: agent and member share GET's verified upload directory through a d
       let hash = crypto::sha256_hex((parent + "/" + base).to_bytes())
       for len in [16, 32] {
         let cache = thumbs + "/" + hash.slice(0, len) + ".poster.jpg"
-        debug_assert(station_sys::write_file_atomic(cache, "old".to_bytes()), "seed aliases")
+        debug_assert(station_sys::write_file_mode(cache, "old".to_bytes(), 420, false), "seed aliases")
       }
     }
   }
   let other = real + "/another/uploads/other.mp4"
   let keep = poster_path_for(other, thumbs)
-  debug_assert(station_sys::write_file_atomic(keep, "keep".to_bytes()), "other session")
+  debug_assert(station_sys::write_file_mode(keep, "keep".to_bytes(), 420, false), "other session")
   paths.push(other)
   clean_attachment_derivative_caches(real, paths, session_upload_search_dirs(data, "a", ws))
   debug_assert(station_sys::lstat_raw(keep).is_some() && station_sys::read_dir(thumbs).unwrap_or([]).length() == 1, "only other poster remains")
   db.close()
   clone_rm_rf(root)
+}
+
+test "poster: one no maker can make is told apart from one cut off, stopped or left to another's making" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("poster-known")
+  let film = data + "/a.mp4"
+  if !station_sys::write_file_mode(film, "film".to_bytes()) { panic("film") }
+  let known = fn(e : Result[String, String]) -> Result[Option[String], String] {
+    session_poster_known(video_fixture_work(fn(_args : Array[String], _ms : Int) -> Result[String, String] { e }), film, data + "/thumbs")
+  }
+  for e in [Err("exit 1"), Err("ENOENT: ffmpeg"), Ok("")] {
+    if !(known(e) is Ok(None)) { panic("the maker ended, no poster comes of it") }
+  }
+  if !(known(Err("ffmpeg failed or was cancelled")) is Err(_)) { panic("cut off by its time, told as none") }
+  // One maker cut off, the next not here; and one made whole that could not be put in its place (a directory is there).
+  let both = video_fixture_work(fn(args : Array[String], _ms : Int) -> Result[String, String] {
+    if args[0] == "qlmanage" { Err("qlmanage failed or was cancelled") } else { Err("ENOENT: " + args[0]) }
+  })
+  if (session_poster_known(both, film, data + "/thumbs") is Ok(None)) == (station_sys::os_name() == "darwin") { panic("the first maker cut off, told by the second alone") }
+  if !station_sys::mkdir_p(poster_path_for(film, data + "/thumbs") + "/taken") { panic("in its place") }
+  let jpg = match th_fixture_path("photo-small.jpg") { Some(p) => p; None => panic("photo-small.jpg") }
+  let unkept = video_fixture_work(fn(args : Array[String], _ms : Int) -> Result[String, String] {
+    if args[0] != "ffmpeg" { return Err("ENOENT: " + args[0]) }
+    if station_sys::clone_file(jpg, args[args.length() - 1], true).is_err() { panic("jpeg") }
+    Ok("")
+  })
+  if !(session_poster_known(unkept, film, data + "/thumbs") is Err(_)) { panic("made but not kept, told as none") }
+  // A movie that is a JPEG by its bytes: what a maker read is not what it made.
+  let photo = data + "/b.mp4"
+  if station_sys::clone_file(jpg, photo, true).is_err() { panic("a photo's movie") }
+  let nothing = video_fixture_work(fn(args : Array[String], _ms : Int) -> Result[String, String] { if args[0] == "qlmanage" { Ok("") } else { Err("ENOENT: " + args[0]) } })
+  if !(session_poster_known(nothing, photo, data + "/thumbs") is Ok(None)) { panic("what was read is taken as made") }
+  let stopped = video_fixture_work(fn(_args : Array[String], _ms : Int) -> Result[String, String] { Err("exit 255") })
+  host_runtime::cancel(stopped.stop)
+  if !(session_poster_known(stopped, film, data + "/thumbs") is Err(_)) { panic("stopped, told as none") }
+  clone_rm_rf(data)
 }

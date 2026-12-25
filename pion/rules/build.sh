@@ -24,6 +24,6 @@ if ! grep -q '^// CLI Runner:' "$PION_WASM_RT"; then
 fi
 
 # Disable host wasm-opt so rules.wasm is byte-deterministic across dev machines and CI (which lacks wasm-opt).
-PION_NO_WASM_OPT=1 "$PIONC" build --release --target wasm32 -p wasm_entry -o "$DIR/js/rules.wasm" "$DIR"
+PION_NO_WASM_OPT=1 "$PIONC" build --release --no-provenance --target wasm32 -p wasm_entry -o "$DIR/js/rules.wasm" "$DIR"
 sed '/^\/\/ CLI Runner:/,$d' "$PION_WASM_RT" | sed '${/^$/d;}' > "$DIR/js/pion_wasm_rt.mjs"
 ls -lh "$DIR/js/rules.wasm"

@@ -101,10 +101,10 @@ fn plugin_claim_due(until : Int64) -> Unit {
 // The connects are being drained: no wait or ask of a first claim goes on.
 fn plugin_claims_stop() -> Unit {
   PLUGIN_CLAIM_DUE_STOP.close()
-  let asking = PLUGIN_CLAIM_ASKING.lock()
-  for q in asking { q.close() }
-  asking.clear()
-  PLUGIN_CLAIM_ASKING.unlock()
+  PLUGIN_CLAIM_ASKING.with_lock(fn(asking) {
+    for q in asking { q.close() }
+    asking.clear()
+  })
 }
 
 fn plugin_claim_key(ws : String, id : String) -> String { ws + "\n" + id + "\n" }
@@ -499,18 +499,19 @@ fn plugin_reply_of(r : host_mesh::PeerReply) -> Option[Option[base_codec::Json]]
 
 // An ask of a first claim begun (none once the connects are drained): closed as they are.
 fn plugin_ask_begin(q : host_mesh::ReplyQueue) -> Bool {
-  let asking = PLUGIN_CLAIM_ASKING.lock()
-  let stopping = host_runtime::cancelled(PLUGIN_CONNECTS_STOP)
-  if !stopping { asking.push(q) }
-  PLUGIN_CLAIM_ASKING.unlock()
+  let stopping = PLUGIN_CLAIM_ASKING.with_lock(fn(asking) {
+    let stopping = host_runtime::cancelled(PLUGIN_CONNECTS_STOP)
+    if !stopping { asking.push(q) }
+    stopping
+  })
   !stopping
 }
 
 // (one at a time: what was begun is done)
 fn plugin_ask_end() -> Unit {
-  let asking = PLUGIN_CLAIM_ASKING.lock()
-  asking.clear()
-  PLUGIN_CLAIM_ASKING.unlock()
+  PLUGIN_CLAIM_ASKING.with_lock(fn(asking) {
+    asking.clear()
+  })
 }
 
 // What the plane says, `FENCE_MS` at most (`roster`: of `ws`; else of this station): None where it said nothing in

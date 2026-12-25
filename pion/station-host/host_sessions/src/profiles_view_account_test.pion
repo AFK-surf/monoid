@@ -1,0 +1,79 @@
+import "station_sys"
+import "base_codec"
+import "station_drivers"
+
+// The overview marks which account of an address a Codex subscription is signed in to (accounts/index.ts
+// `profileAccountMark`, FB-170): its digest as the Node station makes it, never its ids, none for a gateway.
+
+fn pva_auth(account : String, user : String) -> base_codec::Json {
+  let claims = if user == "user-lin" { "eyJzdWIiOiJ1c2VyLWxpbiIsImVtYWlsIjoibGluQGV4YW1wbGUuY29tIn0" } else { "e30" }
+  match base_codec::json_parse("{\"tokens\":{\"account_id\":\"" + account + "\",\"id_token\":\"header." + claims + ".signature\"}}") {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+}
+
+fn pva_view(kind : String, account : String, more~ : String = "") -> base_codec::Json {
+  let p = match base_codec::json_parse("{\"id\":\"cx\",\"name\":\"cx\",\"runtime\":\"codex\",\"access\":{\"kind\":\"" + kind + "\"},\"home\":\"homes/cx\",\"env\":{}" + more + "}") {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  let read_fn = fn(path : String) -> Result[base_codec::Json, String] {
+    if path.ends_with("/homes/cx/auth.json") { Ok(pva_auth(account, "user-lin")) } else { Err("missing") }
+  }
+  profile_view_with("/data", p, base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), [], None, None, read_fn, fn(_path : String) -> Bool { true })
+}
+
+fn pva_must(v : base_codec::Json, email : String, account : String, what : String) -> Unit {
+  let said = base_codec::json_stringify(v)
+  if field(v, "email") != email || field(v, "account") != account || said.contains("acct-team") || said.contains("user-lin") {
+    panic(what + ": " + said)
+  }
+}
+
+test "profiles view: a Codex subscription's account is marked as the Node station marks it" {
+  if station_drivers::codex_account_mark("[\"acct-team\",\"user-lin\"]") != "63be6231364b78aa" {
+    panic("the mark differs from accounts/index.ts `profileAccountMark`")
+  }
+  pva_must(pva_view("subscription", "acct-team"), "lin@example.com", "63be6231364b78aa", "its own login: its address and account, never its ids")
+  if field(pva_view("subscription", "acct-personal"), "account") == "63be6231364b78aa" { panic("another workspace of the address marked alike") }
+  if prop(pva_view("env", "acct-team"), "account") is Str(_) { panic("a gateway marked") }
+  // (a copy: its address as its host told it, its account as the login lent it says)
+  let copy = pva_view("subscription", "acct-team", more=",\"share\":{\"borrowed\":true,\"id\":\"s1\",\"host\":\"st-a\",\"email\":\"host@example.com\"}")
+  pva_must(copy, "host@example.com", "63be6231364b78aa", "a borrowed copy")
+  // (the machine's own login: its home's address and account here, the machine's address put over it after)
+  let machine = pva_view("subscription", "acct-team", more=",\"machine\":true")
+  pva_must(machine, "lin@example.com", "63be6231364b78aa", "the machine's login")
+  let logins = [base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("email", base_codec::json_str("box@example.com"))])]
+  pva_must(with_machine_email(machine, "codex", logins), "box@example.com", "63be6231364b78aa", "the machine's address first")
+  pva_must(with_machine_email(machine, "codex", [base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("email", base_codec::json_str(""))])]), "lin@example.com", "63be6231364b78aa", "its home's address where the machine says none")
+}
+
+test "profiles view: a login file's account and address are kept apart, each read once while the file stands" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("account-mark")
+  let path = root + "/auth.json"
+  let reads : Array[String] = []
+  let read = fn(p : String) -> Result[base_codec::Json, String] {
+    reads.push(p)
+    match base_codec::json_parse(ds_read(p).unwrap_or("")) { Ok(j) => Ok(j); Err(_) => Err("bad file") }
+  }
+  let login = fn(account : String) -> String {
+    "{\"email\":\"lin@example.com\",\"tokens\":{\"account_id\":\"" + account + "\",\"id_token\":\"header.eyJzdWIiOiJ1c2VyLWxpbiIsImVtYWlsIjoibGluQGV4YW1wbGUuY29tIn0.signature\"}}"
+  }
+  ds_write(path, login("acct-team"))
+  let first = ProfileEmails::new(Map::new())
+  debug_assert(read_profile_account(Some(first), path, read) is Str("63be6231364b78aa"), "the account marked cold")
+  debug_assert(read_profile_email(Some(first), path, false, read) is Str("lin@example.com"), "the address of the same file is its own")
+  debug_assert(read_profile_account(Some(first), path, read) is Str("63be6231364b78aa"), "the account again, not the address")
+  let next = ProfileEmails::new(first.current)
+  debug_assert(read_profile_account(Some(next), path, read) is Str("63be6231364b78aa") && read_profile_email(Some(next), path, false, read) is Str("lin@example.com"), "both kept across views")
+  debug_assert(reads.length() == 2, "each read once while the file stands: " + reads.length().to_string())
+  ds_write(path, login("acct-personal"))
+  let moved = ProfileEmails::new(next.current)
+  match read_profile_account(Some(moved), path, read) {
+    Str(m) => debug_assert(m != "63be6231364b78aa" && m.length() == 16, "a login moved to another workspace is read again")
+    _ => panic("no account read after the login moved")
+  }
+  ds_rm_rf(root)
+}

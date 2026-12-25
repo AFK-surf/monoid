@@ -162,11 +162,11 @@ fn ChatReads::record_op(self : ChatReads, elapsed_ms : Int64, ok : Bool) -> Unit
     Some(prev) => if ms > prev { Some(ms) } else { Some(prev) }
     None => Some(ms)
   }
-  let s = self.telemetry_samples.lock()
-  if s.length() < CHAT_TELEMETRY_MAX_SAMPLES {
-    s.push(ms)
-  }
-  self.telemetry_samples.unlock()
+  self.telemetry_samples.with_lock(fn(s) {
+    if s.length() < CHAT_TELEMETRY_MAX_SAMPLES {
+      s.push(ms)
+    }
+  })
   self.telemetry.set(ChatReadTelemetryWindow::{
     window_start_ms: w.window_start_ms,
     spawns: w.spawns,
@@ -233,10 +233,11 @@ fn empty_telemetry_window(now_ms : Int64) -> ChatReadTelemetryWindow {
 /// Flushes and resets per-window reader telemetry counters (`window_sec`, `spawns`, `ops`, `errors`, `p50_ms`, `p95_ms`, `max_ms`, `avg_ms`).
 pub fn ChatReads::flush_telemetry(self : ChatReads, now_ms~ : Int64 = 0L) -> ChatReadTelemetry {
   let w = self.telemetry.lock()
-  let s = self.telemetry_samples.lock()
-  let tel = summarize_telemetry(w, s, now_ms)
-  s.clear()
-  self.telemetry_samples.unlock()
+  let tel = self.telemetry_samples.with_lock(fn(s) {
+    let tel = summarize_telemetry(w, s, now_ms)
+    s.clear()
+    tel
+  })
   self.telemetry.set(empty_telemetry_window(now_ms))
   self.telemetry.unlock()
   tel
@@ -268,10 +269,11 @@ pub fn ChatReads::emit_telemetry_if_due(
     self.telemetry.unlock()
     return false
   }
-  let s = self.telemetry_samples.lock()
-  let tel = summarize_telemetry(w, s, now_ms)
-  s.clear()
-  self.telemetry_samples.unlock()
+  let tel = self.telemetry_samples.with_lock(fn(s) {
+    let tel = summarize_telemetry(w, s, now_ms)
+    s.clear()
+    tel
+  })
   self.telemetry.set(empty_telemetry_window(now_ms))
   self.telemetry.unlock()
   if tel.spawns == 0 && tel.ops == 0 && tel.errors == 0 { return false }
@@ -303,9 +305,10 @@ fn not_kept(req : host_mesh::PeerRequest, newer : Bool) -> Unit {
 }
 
 fn ChatReads::kept(self : ChatReads, key : String) -> Option[String] {
-  let m = self.done.lock()
-  let v = m.get(key)
-  self.done.unlock()
+  let v = self.done.with_lock(fn(m) {
+    let v = m.get(key)
+    v
+  })
   v
 }
 
@@ -330,9 +333,7 @@ fn newest_kept(root : String, ws : String, origin : String) -> Result[(String, s
   for g in held.gens {
     match g.head {
       Some(h) if h.gen == g.gen && h.origin == origin && h.workspace == ws => {
-        let mut whole = true
-        for b in h.batches { if !g.batches.contains(b) { whole = false } }
-        if whole { newest = Some((g.gen, h)) }
+        if Comparing::new().whole(h, g) { newest = Some((g.gen, h)) }
       }
       _ => ()
     }
@@ -371,20 +372,19 @@ pub fn ChatReads::asked(self : ChatReads, root : String, ws : String, origin : S
   let (gen, head) = match newest_kept(root, ws, origin) { Ok(n) => n; Err(newer) => { not_kept(req, newer); return } }
   let key = chat_key(ws, origin, gen, head, thread)
   match self.kept(key) { Some(text) => { answer_chat(req, text); return }; None => () }
-  let r = self.reading.lock()
-  match r.get(key) {
-    Some(others) => { others.push(req); r.set(key, others); self.reading.unlock(); return }
-    None => ()
-  }
-  self.reading.unlock()
+  let joined = self.reading.with_lock(fn(r) {
+    match r.get(key) {
+      Some(others) => { others.push(req); r.set(key, others); true }
+      None => false
+    }
+  })
+  if joined { return }
   if self.waiting.fetch_add(1) >= CHAT_READS_WAITING {
     let _ = self.waiting.fetch_add(-1)
     req.answer(Err("busy reading other chats from copies: try again in a minute"))
     return
   }
-  let r2 = self.reading.lock()
-  r2.set(key, [])
-  self.reading.unlock()
+  self.reading.with_lock(fn(r2) { r2.set(key, []) })
   let job = ChatJob::{ req: Some(req), back: None, key: key, dir: root + "/" + ws + "/" + origin + "/" + gen, origin: origin, gen: gen, thread: thread }
   if !self.jobs.send(move job) { let _ = self.waiting.fetch_add(-1); let _ = self.sharing(key) }
 }
@@ -400,8 +400,11 @@ pub fn ChatReads::serve(self : ChatReads, w : World, data : String) -> Unit {
   let leftover = station_sys::read_dir(data + "/replica").unwrap_or([])
   // (the scratch databases of readings a station ended in the middle of, let go as it starts)
   for name in leftover { if name.starts_with("chat-") && name.contains(".db") { let _ = station_sys::unlink(data + "/replica/" + name) } }
+  let mut trimmed_idle = true
   while true {
-    let job = match self.jobs.recv() { Some(j) => j; None => break }
+    let (next, idle) = host_runtime::recv_trim_idle(trimmed_idle, fn() -> Option[ChatJob] { self.jobs.recv() }, fn(ms : Int64) -> Result[Option[ChatJob], Unit] { self.jobs.recv_timeout(ms) })
+    trimmed_idle = idle
+    let job = match next { Some(j) => j; None => break }
     let answer : Result[String, String] = if host_runtime::cancelled(self.stop) {
       Err("called off")
     } else {
@@ -440,31 +443,33 @@ pub fn ChatReads::serve(self : ChatReads, w : World, data : String) -> Unit {
     for q in asks { match answer { Ok(text) => answer_chat(q, text); Err(e) => q.answer(Err(e)) } }
     match job.back { Some(b) => { let _ = b.send(answer) }; None => () }
     let _ = self.waiting.fetch_add(-1)
+    host_runtime::trim_thread_if_due()
   }
 }
 
 // The asks that shared the reading of `key`, no longer under way.
 fn ChatReads::sharing(self : ChatReads, key : String) -> Array[host_mesh::PeerRequest] {
-  let r = self.reading.lock()
-  let out = r.get(key).unwrap_or([])
-  let _ = r.remove(key)
-  self.reading.unlock()
+  let out : Array[host_mesh::PeerRequest] = []
+  self.reading.with_lock(fn(r) {
+    for req in r.get(key).unwrap_or([]) { out.push(req) }
+    let _ = r.remove(key)
+  })
   out
 }
 
 fn ChatReads::keep(self : ChatReads, key : String, text : String) -> Unit {
-  let m = self.done.lock()
-  m.set(key, text)
-  let o = self.order.lock()
-  o.push(key)
-  if o.length() > CHATS_KEPT {
-    let kept : Array[String] = []
-    for i in 0..<o.length() { if i < o.length() - CHATS_KEPT { let _ = m.remove(o[i]) } else { kept.push(o[i]) } }
-    o.clear()
-    for k in kept { o.push(k) }
-  }
-  self.order.unlock()
-  self.done.unlock()
+  self.done.with_lock(fn(m) {
+    m.set(key, text)
+    self.order.with_lock(fn(o) {
+      o.push(key)
+      if o.length() > CHATS_KEPT {
+        let kept : Array[String] = []
+        for i in 0..<o.length() { if i < o.length() - CHATS_KEPT { let _ = m.remove(o[i]) } else { kept.push(o[i]) } }
+        o.clear()
+        for k in kept { o.push(k) }
+      }
+    })
+  })
 }
 
 // The program a reading runs in: the reader a run names, else this program, which links the same builders
@@ -474,7 +479,7 @@ fn chat_program(w : World) -> String {
     match env_get(w, name) { Some(p) if p != "" && fs_exists(w, p) => return p; _ => () }
   }
   let args = world_args(w)
-  if args.length() > 0 && args[0].starts_with("/") { return args[0] }
+  if args.length() > 0 && station_sys::is_abs_path(args[0]) { return args[0] }
   station_sys::readlink("/proc/self/exe").unwrap_or(if args.length() > 0 { args[0] } else { "" })
 }
 
@@ -525,10 +530,10 @@ fn read_chat_copy(
           out.write_string(b.to_string())
           let text = out.to_string()
           let nl = text.index_of("\n")
-          if nl >= 0 { let m = line.lock(); m.set("line", text.slice(0, nl)); line.unlock(); return Ok(()) }
+          if nl >= 0 { line.with_lock(fn(m) { m.set("line", text.slice(0, nl)) }); return Ok(()) }
         }
         Timeout => ()
-        Eof => { let m = line.lock(); m.set("line", out.to_string()); line.unlock(); return Ok(()) }
+        Eof => { line.with_lock(fn(m) { m.set("line", out.to_string()) }); return Ok(()) }
       }
     }
     Ok(())
@@ -545,9 +550,10 @@ fn read_chat_copy(
       return Err(ChatReadError::Failed(e, elapsed_ms))
     }
   }
-  let m = line.lock()
-  let said = m.get("line").unwrap_or("")
-  line.unlock()
+  let said = line.with_lock(fn(m) {
+    let said = m.get("line").unwrap_or("")
+    said
+  })
   match base_codec::json_parse(said) {
     // (its reading as the program wrote it, byte for byte)
     Ok(j) => match base_codec::json_get(j, "chat") {

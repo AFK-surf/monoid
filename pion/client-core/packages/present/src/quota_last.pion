@@ -1,0 +1,41 @@
+import "base_codec"
+import "views"
+
+// What was last read of an allowance its station cannot read now (`last` of a quota, `station-host`'s
+// `quota_last.pion`): shown greyed with its age. It stands beside `windows`, which stay empty, so nothing that picks an
+// account or warns of a limit reads it. A station from before tells none.
+
+/// `last` as drawn at `c`, its windows drawn already: how long ago it was read (`ago`), each window's refill said of
+/// now, one whose time to refill has come left out; `Null` where none is left.
+pub fn quota_last_said(last : base_codec::Json, c : PresentClock) -> base_codec::Json {
+  let checked = match cj_num(last, "checkedAt") {
+    Some(at) if at > 0.0 => at
+    _ => return base_codec::Json::Null
+  }
+  let now = c.now.to_double()
+  let shown : Array[base_codec::Json] = []
+  for w in cj_arr(last, "windows") {
+    let ends = match (cj_num(w, "resetsAt"), cj_num(w, "minutes")) {
+      (Some(at), _) => Some(at)
+      (None, Some(m)) => Some(checked + m * 60000.0)
+      _ => None
+    }
+    match ends {
+      Some(at) if at <= now => ()
+      _ => shown.push(kept_window_refills(w, c))
+    }
+  }
+  if shown.length() == 0 { return base_codec::Json::Null }
+  let ago = views::format_relative_time(checked.floor().to_int64(), c.now, c.offset_min, c.lang)
+  cj_with(cj_with(last, "windows", base_codec::json_arr(shown)), "ago", base_codec::json_str(ago))
+}
+
+/// A kept row's `quota` with its `last` said of now, and `sig` given the words of it that move with the clock.
+pub fn quota_row_last_said(quota : base_codec::Json, c : PresentClock, sig : Array[String]) -> base_codec::Json {
+  let last = cj_at(quota, "last")
+  if !cj_is_obj(last) { return quota }
+  let said = quota_last_said(last, c)
+  sig.push(cj_string(said, "ago").unwrap_or(""))
+  for w in cj_arr(said, "windows") { sig.push(cj_string(w, "refills").unwrap_or("")) }
+  cj_with(quota, "last", said)
+}

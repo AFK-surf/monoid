@@ -200,6 +200,7 @@ pub struct SettingsBody {
   pub rig : String
   pub seq : Int64
   pub open : Bool
+  pub offline : Option[Bool]
   pub at : Int64
   pub device : Option[String]
 }
@@ -231,6 +232,27 @@ pub struct JoinBody {
   pub at : Int64
 }
 
+pub struct SoftwareBody {
+  pub v : Int
+  pub sub : String
+  pub ws : String
+  pub rig : String
+  pub action : String
+  pub auto : Option[Bool]
+  pub seq : Int64
+  pub at : Int64
+}
+
+pub struct NetworkBody {
+  pub v : Int
+  pub sub : String
+  pub ws : String
+  pub rig : String
+  pub dht : Bool
+  pub seq : Int64
+  pub at : Int64
+}
+
 pub struct DeviceBody {
   pub v : Int
   pub sub : String
@@ -254,6 +276,8 @@ pub enum Kind {
   Full
   Device
   Join
+  Software
+  Network
 }
 
 pub fn kind_tag(kind : Kind) -> String {
@@ -265,6 +289,8 @@ pub fn kind_tag(kind : Kind) -> String {
     Kind::Full => "stillfail-rig-full/1"
     Kind::Device => "stillfail-rig-device/1"
     Kind::Join => "stillfail-rig-join/1"
+    Kind::Software => "stillfail-rig-software/1"
+    Kind::Network => "stillfail-rig-network/1"
   }
 }
 
@@ -756,7 +782,12 @@ pub fn parse_signed_settings(signed : form::Json) -> Option[Signed[SettingsBody]
   let seq = match safe_nonneg_int(form::json_obj_get(b, "seq")) { Some(n) => n; None => return None }
   let open = match form::json_obj_get(b, "open") { Some(form::Json::Bool(v)) => v; _ => return None }
   let device = match opt_hex_field(b, "device", is_device_id) { Ok(d) => d; Err(_) => return None }
-  Some(Signed::{ body: SettingsBody::{ v: 1, sub: sub, ws: ws, rig: rig, seq: seq, open: open, at: at, device: device }, sig: sig })
+  let offline = match form::json_obj_get(b, "offline") {
+    None => None
+    Some(form::Json::Bool(v)) => if device is Some(_) { return None } else { Some(v) }
+    _ => return None
+  }
+  Some(Signed::{ body: SettingsBody::{ v: 1, sub: sub, ws: ws, rig: rig, seq: seq, open: open, offline: offline, at: at, device: device }, sig: sig })
 }
 
 pub fn parse_signed_device(signed : form::Json) -> Option[Signed[DeviceBody]] {
@@ -785,6 +816,43 @@ pub fn parse_signed_join(signed : form::Json) -> Option[Signed[JoinBody]] {
   let token = match nonempty_text_field(b, "token", 256) { Some(s) => s; None => return None }
   let lk = match opt_hex_field(b, "lock", is_hex32) { Ok(v) => v; Err(_) => return None }
   Some(Signed::{ body: JoinBody::{ v: 1, sub: sub, ws: ws, rig: rig, token: token, lock: lk, at: at }, sig: sig })
+}
+
+pub fn parse_signed_software(signed : form::Json) -> Option[Signed[SoftwareBody]] {
+  let (b, sig, sub, ws, rig, at) = match parse_sig_common(signed) { Some(x) => x; None => return None }
+  let action = match form::json_obj_get(b, "action") {
+    Some(form::Json::Str(s)) if s == "auto" || s == "update" || s == "check" => s
+    _ => return None
+  }
+  let auto : Option[Bool] = if action == "auto" {
+    match form::json_obj_get(b, "auto") {
+      Some(form::Json::Bool(v)) => Some(v)
+      _ => return None
+    }
+  } else {
+    match form::json_obj_get(b, "auto") {
+      None => None
+      Some(_) => return None
+    }
+  }
+  let seq = match safe_nonneg_int(form::json_obj_get(b, "seq")) { Some(n) => n; None => return None }
+  Some(Signed::{
+    body: SoftwareBody::{ v: 1, sub: sub, ws: ws, rig: rig, action: action, auto: auto, seq: seq, at: at },
+    sig: sig,
+  })
+}
+
+pub fn parse_signed_network(signed : form::Json) -> Option[Signed[NetworkBody]] {
+  let (b, sig, sub, ws, rig, at) = match parse_sig_common(signed) { Some(x) => x; None => return None }
+  let dht = match form::json_obj_get(b, "dht") {
+    Some(form::Json::Bool(v)) => v
+    _ => return None
+  }
+  let seq = match safe_nonneg_int(form::json_obj_get(b, "seq")) { Some(n) => n; None => return None }
+  Some(Signed::{
+    body: NetworkBody::{ v: 1, sub: sub, ws: ws, rig: rig, dht: dht, seq: seq, at: at },
+    sig: sig,
+  })
 }
 
 ///| Abstract cryptographic operations for rig & lock verification.
@@ -982,30 +1050,6 @@ pub enum RefusalCode {
   IoError
 }
 
-pub fn refusal_code_str(c : RefusalCode) -> String {
-  match c {
-    RefusalCode::WrongWorkspace => "wrong-workspace"
-    RefusalCode::Expired => "expired"
-    RefusalCode::Revoked => "revoked"
-    RefusalCode::MethodNotAllowed => "method-not-allowed"
-    RefusalCode::SignatureInvalid => "signature-invalid"
-    RefusalCode::KeyNotOnLock => "key-not-on-lock"
-    RefusalCode::WrongPeer => "wrong-peer"
-    RefusalCode::WrongOwner => "wrong-owner"
-    RefusalCode::Malformed => "malformed"
-    RefusalCode::NoDevice => "no-device"
-    RefusalCode::StaleSettings => "stale-settings"
-    RefusalCode::StaleDevice => "stale-device"
-    RefusalCode::NoGrant => "no-grant"
-    RefusalCode::Held => "held"
-    RefusalCode::AlreadyInWorkspace => "already-in-workspace"
-    RefusalCode::PinNoLock => "pin-no-lock"
-    RefusalCode::LockChainInvalid => "lock-chain-invalid"
-    RefusalCode::Frozen => "frozen"
-    RefusalCode::IoError => "io-error"
-  }
-}
-
 pub struct Refusal {
   pub code : RefusalCode
   pub message : String
@@ -1086,7 +1130,11 @@ pub struct RigView {
   pub owner : String
   pub person : String
   pub open : Bool
+  pub offline : Bool
   pub settings : Int64
+  pub software_seq : Int64
+  pub network_seq : Int64
+  pub rev_seq : Int64
   pub grants : Array[ViewGrant]
   pub devices : Array[ViewDevice]
 }

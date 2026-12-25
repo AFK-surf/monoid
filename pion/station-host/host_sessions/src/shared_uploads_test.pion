@@ -8,8 +8,8 @@ import "sql_db"
 import "station_store"
 import "station_sys"
 
-test "shared upload revisions follow the transfer transaction at the original message numbers" {
-  let dir = lw_temp_dir("revisions")
+test "shared upload revisions follow the transfer transaction at the original message numbers" (w : World) {
+  let dir = lw_temp_dir(w, "revisions")
   let db = cold_ok(sql_db::Db::create(dir+"/stillfail.db"),"open")
   let _ = cold_ok(station_store::init_schema(db),"schema")
   cold_ok(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'ember','CHAT','shared',1)"),"thread")
@@ -59,10 +59,10 @@ test "shared upload revisions follow the transfer transaction at the original me
   lw_rm(dir)
 }
 
-test "shared uploads follow surviving members without changing the writer" {
+test "shared uploads follow surviving members without changing the writer" (w : World) {
   for external in [false,true] {
-    let dir = lw_temp_dir("shared")
-    let repo = lw_temp_dir("external")
+    let dir = lw_temp_dir(w, "shared")
+    let repo = lw_temp_dir(w, "external")
     let db = match sql_db::Db::create(dir+"/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
     debug_assert(station_store::init_schema(db).is_ok(),"schema")
     let a = if external { repo } else { lw_mk_room(dir,"a") }
@@ -161,10 +161,10 @@ test "shared uploads follow surviving members without changing the writer" {
   }
 }
 
-test "shared upload paths are cleared for a surviving Slack member in another workspace" {
+test "shared upload paths are cleared for a surviving Slack member in another workspace" (w : World) {
   for pooled in [false,true] {
-    let dir = lw_temp_dir("shared-slack")
-    let repo = lw_temp_dir("shared-slack-repo")
+    let dir = lw_temp_dir(w, "shared-slack")
+    let repo = lw_temp_dir(w, "shared-slack-repo")
     let db = cold_ok(sql_db::Db::create(dir+"/stillfail.db"),"database")
     cold_ok(station_store::init_schema(db),"schema")
     let a = if pooled { repo } else { lw_mk_room(dir,"a") }
@@ -178,7 +178,7 @@ test "shared upload paths are cleared for a surviving Slack member in another wo
       debug_assert(station_sys::mkdir_p(del_dirname(file)) && station_sys::write_file_atomic(file,"picture".to_bytes()),"write attachment")
     }
     let previous = host_upkeep::cloud_delete_routes()
-    host_upkeep::publish_delete_routes(Some(station_store::DeleteRoutes::{home:"home",owner:"here",destinations:"[[\"r\",\"physical\",\"here\"]]"}))
+    host_upkeep::publish_delete_routes(Some(station_store::DeleteRoutes::{home:"home",owner:"here",destinations:"[[\"r\",\"physical\",\"here\",\"home\"]]"}))
     let owner = wt_test_owner(dir)
     let jobs = abp_jobs(dir)
     lw_insert_session(db,"a","codex",a,a,"sid-a")
@@ -295,14 +295,14 @@ test "shared upload paths are cleared for a surviving Slack member in another wo
   }
 }
 
-test "stale shared upload plans leave the new reference and the winning copy intact" {
-  let dir = lw_temp_dir("shared-race")
+test "stale shared upload plans leave the new reference and the winning copy intact" (w : World) {
+  let dir = lw_temp_dir(w, "shared-race")
   let db = cold_ok(sql_db::Db::create(dir + "/stillfail.db"), "database")
   cold_ok(station_store::init_schema(db), "schema")
   // External workspaces use separate station upload directories and can stage
   // two competing copies without contending for a room lock.
-  let a = lw_temp_dir("shared-external-a")
-  let b = lw_temp_dir("shared-external-b")
+  let a = lw_temp_dir(w, "shared-external-a")
+  let b = lw_temp_dir(w, "shared-external-b")
   let owner = wt_test_owner(dir)
   let jobs = abp_jobs(dir)
   lw_insert_session(db, "a", "codex", a, a, "sid-a")

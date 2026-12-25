@@ -1,0 +1,805 @@
+// A station added by a code of six characters (`station.pair`): this device shows the code, the machine is given it, and
+// the two prove it to each other through a mailbox of the cloud's (`cloud/src/pairing.ts`), by the CPace a new device is
+// approved with (`pion/rules/packages/pair` station_pair.pion; the machine's end is `pion/station-host` host_main's
+// enroll_pair.pion). The cloud is told the code's first two characters and never the rest, so what it passes on is
+// believed only under the key the two came to: the machine's own key, which a workspace in safe mode is signed for by.
+//
+// Then the enrollment is the one-time token there always was (`workspace.enroll`, `rig.add`), given to the machine alone
+// with the lock to pin. The person sees which machine it is and says yes once, naming it and saying what it is for: only
+// then is the token made; in safe mode, on a device that signs, that yes signs it into the lock as it joined too.
+//
+// This machine is added the same way with nothing shown (`here`): the code goes to the installer run here, and the person
+// is asked as they press, not once it is installed.
+//
+// One pairing shown at a time a workspace, in its `joinable` topic's `pairing`, however many windows show it (each its
+// `holder`; the last to go ends it), and one of this machine. The cloud tells what the machine said on `/v1/events`;
+// what was missed while that was closed is read as it opens again.
+
+import "base_codec"
+import "form"
+import "i18n"
+import "lock"
+import "pair"
+import "present"
+import "protocol"
+
+/// Where a pairing is: its code being made, waiting for a machine, one come and installing, one that proved the code
+/// waiting for the person's yes, joining, joined; or over (too old, or too many wrong codes), or not to be had.
+enum StationPairStage {
+  Making
+  Waiting
+  Arrived
+  Asking
+  Joining
+  Joined
+  Over
+  Failed
+}
+
+/// A machine that proved the code: its connection, its key, what it says of itself, and the key the two came to.
+struct PairedMachine {
+  conn : Int
+  station : String
+  host : String
+  os : String
+  about : String
+  user : String
+  version : String
+  key : Bytes
+  mut proved : Bool
+}
+
+struct StationPairing {
+  uid : Int
+  epoch : Int64
+  sub : String
+  ws : String
+  mut tasks : Bool
+  /// This machine's own, its code given to the installer run here.
+  here : Bool
+  secret : String
+  mut stage : StationPairStage
+  mut id : String
+  mut slot : String
+  mut install : String
+  mut install_windows : String
+  mut install_docker : String
+  mut host : String
+  mut os : String
+  mut about : String
+  mut user : String
+  /// How far the mailbox's events were taken (`n`), and whether those missed are being read.
+  mut heard : Int
+  mut reading : Bool
+  mut tries : Int
+  /// The last machine had another code: said until the next one comes.
+  mut wrong : Bool
+  mut machine : Option[PairedMachine]
+  mut name : String
+  /// The machine joined and is to be signed for once the workspace lists it.
+  mut to_sign : Bool
+  mut error : String
+  /// The windows showing it.
+  holders : Map[String, Bool]
+}
+
+struct StationPairState {
+  shown : Map[String, StationPairing]
+  mut local : Option[StationPairing]
+  mut serial : Int
+  touched : Map[String, Bool]
+}
+
+fn StationPairState::new() -> StationPairState {
+  StationPairState::{ shown: Map::new(), local: None, serial: 0, touched: Map::new() }
+}
+
+fn station_pair_stage_said(s : StationPairStage) -> String {
+  match s {
+    Making => "making"
+    Waiting => "waiting"
+    Arrived => "arrived"
+    Asking => "asking"
+    Joining => "joining"
+    Joined => "joined"
+    Over => "over"
+    Failed => "failed"
+  }
+}
+
+fn station_pair_text(kind : String, fields : Array[(String, String)]) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = [("t", base_codec::json_str(kind))]
+  for f in fields {
+    out.push((f.0, base_codec::json_str(f.1)))
+  }
+  base_codec::json_obj(out)
+}
+
+/// `text` with the code where the cloud left its place (`{code}`).
+fn station_pair_command(text : String, code : String) -> String {
+  match text.index_of("{code}") {
+    at if at >= 0 => text.slice(0, at) + code + text.slice(at + 6, text.length())
+    _ => text
+  }
+}
+
+/// `text` as a station's name may be (`cleanName`: one line, 64 characters at most), "station" where nothing is left.
+fn station_pair_name(text : String, taken : Array[String]) -> String {
+  let sb = StringBuilder::new()
+  let kept = [true]
+  for i in 0..<text.length() {
+    let c = text.code_unit_at(i)
+    // (cut between characters, never in one)
+    let inside = c >= 0x80 && c < 0xc0
+    if kept[0] && !inside && sb.length() >= 56 { kept[0] = false }
+    if kept[0] && c >= 0x20 && c != 0x7f {
+      sb.write_byte(c.to_byte())
+    }
+  }
+  let base = match present::js_trim(sb.to_string()) { "" => "station"; s => s }
+  let used = fn(name : String) -> Bool {
+    for t in taken {
+      if ascii_upper(t) == ascii_upper(name) { return true }
+    }
+    false
+  }
+  let mut name = base
+  let mut n = 2
+  while used(name) {
+    name = base + "-" + n.to_string()
+    n = n + 1
+  }
+  name
+}
+
+/// What a machine says of itself, as a line shows it: no control characters, 80 bytes at most.
+fn station_pair_line(text : String) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<text.length() {
+    let c = text.code_unit_at(i)
+    // (cut between characters, never in one)
+    if sb.length() >= 80 && !(c >= 0x80 && c < 0xc0) { break }
+    if c >= 0x20 && c != 0x7f { sb.write_byte(c.to_byte()) }
+  }
+  present::js_trim(sb.to_string())
+}
+
+/// The workspaces whose pairing moved since this was last asked (`touched_refresh` says their `joinable` again).
+fn ClientCore::take_station_pair_touched(self : ClientCore) -> Array[String] {
+  let out = self.station_pair.touched.keys()
+  self.station_pair.touched.clear()
+  out
+}
+
+fn ClientCore::station_pair_touch(self : ClientCore, p : StationPairing) -> Unit {
+  self.station_pair.touched.set(p.ws, true)
+}
+
+/// The pairings under way: each workspace's shown, and this machine's.
+fn ClientCore::station_pairs(self : ClientCore) -> Array[StationPairing] {
+  let out : Array[StationPairing] = []
+  for ws in self.station_pair.shown.keys() {
+    match self.station_pair.shown.get(ws) {
+      Some(p) => out.push(p)
+      None => ()
+    }
+  }
+  match self.station_pair.local {
+    Some(p) => out.push(p)
+    None => ()
+  }
+  out
+}
+
+/// Whether `p` is still one of them, under the account it was begun by.
+fn ClientCore::station_pair_stands(self : ClientCore, p : StationPairing) -> Bool {
+  for q in self.station_pairs() {
+    if q.uid == p.uid {
+      return self.account_epoch == p.epoch && self.membership.effective_sub() == p.sub && self.can_read_workspace(p.ws)
+    }
+  }
+  false
+}
+
+/// `joinable`'s `pairing` for workspace `ws`: Null while there is none.
+fn ClientCore::station_pair_value(self : ClientCore, ws : String) -> base_codec::Json {
+  let p = match self.station_pair.shown.get(ws) {
+    Some(p) if self.station_pair_stands(p) => p
+    _ => return base_codec::Json::Null
+  }
+  let out : Array[(String, base_codec::Json)] = [
+    ("stage", base_codec::json_str(station_pair_stage_said(p.stage))),
+    ("tasks", base_codec::json_bool(p.tasks)),
+  ]
+  let shown = p.stage is StationPairStage::Waiting || p.stage is StationPairStage::Arrived
+  if shown {
+    let code = pair::station_code_shown(p.slot, p.secret)
+    out.push(("code", base_codec::json_str(code)))
+    out.push(("install", base_codec::json_str(station_pair_command(p.install, code))))
+    out.push(("installWindows", base_codec::json_str(station_pair_command(p.install_windows, code))))
+    out.push(("installDocker", base_codec::json_str(station_pair_command(p.install_docker, code))))
+  }
+  if p.host.length() > 0 { out.push(("host", base_codec::json_str(p.host))) }
+  if p.os.length() > 0 { out.push(("os", base_codec::json_str(p.os))) }
+  if p.about.length() > 0 { out.push(("about", base_codec::json_str(p.about))) }
+  if p.user.length() > 0 { out.push(("user", base_codec::json_str(p.user))) }
+  if p.wrong { out.push(("wrong", base_codec::json_bool(true))) }
+  if p.name.length() > 0 { out.push(("name", base_codec::json_str(p.name))) }
+  match p.machine {
+    Some(m) if m.proved => out.push(("station", base_codec::json_str(m.station)))
+    _ => ()
+  }
+  if p.error.length() > 0 { out.push(("error", base_codec::json_str(p.error))) }
+  // (in safe mode, on a device that signs for no station: said before a machine is asked to come)
+  if self.vault_safe(ws) && !self.station_pair_signs(p) { out.push(("unsigned", base_codec::json_bool(true))) }
+  base_codec::json_obj(out)
+}
+
+/// Whether this device can sign the machine into safe mode: a rig its person's own word, a station an owner's.
+fn ClientCore::station_pair_signs(self : ClientCore, p : StationPairing) -> Bool {
+  if p.tasks {
+    return self.rig_signs_as(p.ws).1.is_some()
+  }
+  if self.choose_role(p.ws) != "owner" {
+    return false
+  }
+  match self.held_lock_state(p.ws) {
+    Some(st) if st.moved.is_some() => self.moved_says_here()
+    Some(st) => match (self.lock_sign_key_for_state(st), self.choose_guard(p.ws)) {
+      (Some(k), Some(_)) =>
+      match self.lock_device_signer(st, k, (self.choose_now() / 1000L).to_double(), prefer_sub=self.membership.effective_sub()) {
+        Some(by) => by.sub == self.membership.effective_sub() && by.own && by.role == "owner"
+        None => false
+      }
+      _ => false
+    }
+    None => false
+  }
+}
+
+/// `station.pair` (answered with its code), `station.pairConfirm` and `station.pairEnd`, each with `workspace`; the first
+/// and last with the window's `holder`.
+fn ClientCore::call_station_pair(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let ws = match self.rig_need(params, "workspace", false) {
+    Ok(v) => v
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+  }
+  let done = Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([]), None))
+  match name {
+    "station.pair" => {
+      let tasks = present::cj_true(params, "tasks")
+      let here = present::cj_true(params, "here")
+      self.station_pair_begin(ws, tasks, here, rig_text(params, "name", true), rig_text(params, "holder", true), fn(r : Result[String, protocol::CoreError]) -> Unit {
+        match r {
+          Ok(code) => self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("code", base_codec::json_str(code))]), None))
+          Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+        }
+      })
+      None
+    }
+    "station.pairConfirm" =>
+    match self.station_pair.shown.get(ws) {
+      Some(p) if self.station_pair_stands(p) && p.stage is StationPairStage::Asking => {
+        // (called what the person typed, where they changed it)
+        let typed = rig_text(params, "name", true)
+        if typed.length() > 0 && typed != p.name { p.name = station_pair_name(typed, self.station_pair_names(p.ws)) }
+        // (what it is for, theirs to say as they see it: one that only runs tasks, or a whole station)
+        match base_codec::json_get(params, "tasks") {
+          Some(base_codec::Json::Bool(t)) => p.tasks = t
+          _ => ()
+        }
+        self.station_pair_confirm(p, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+          match r {
+            Ok(_) => self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([]), None))
+            Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+          }
+        })
+        None
+      }
+      _ => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "pair_ended", message: i18n::tr(self.lang, "core-misc.stationPair.gone") }))
+    }
+    _ => {
+      match self.station_pair.shown.get(ws) {
+        Some(p) => {
+          p.holders.remove(rig_text(params, "holder", true))
+          if p.holders.is_empty() { self.station_pair_end(p) }
+        }
+        None => ()
+      }
+      done
+    }
+  }
+}
+
+/// A code asked for: the mailbox opened, the secret made here; answered with the code. One another window shows of the
+/// workspace is taken as it is; else one before it is ended.
+fn ClientCore::station_pair_begin(self : ClientCore, ws : String, tasks : Bool, here : Bool, name : String, holder : String, k : (Result[String, protocol::CoreError]) -> Unit) -> Unit {
+  let holders : Map[String, Bool] = Map::new()
+  match if here { self.station_pair.local } else { self.station_pair.shown.get(ws) } {
+    Some(p) => {
+      if !here && self.station_pair_stands(p) {
+        for h in p.holders.keys() { holders.set(h, true) }
+        let goes_on = match p.stage {
+          StationPairStage::Waiting | StationPairStage::Arrived | StationPairStage::Asking => p.tasks == tasks
+          StationPairStage::Joining => true
+          _ => false
+        }
+        if goes_on {
+          p.holders.set(holder, true)
+          k(Ok(pair::station_code_shown(p.slot, p.secret)))
+          return
+        }
+      }
+      self.station_pair_end(p)
+    }
+    None => ()
+  }
+  holders.set(holder, true)
+  let random = match self.pair.random {
+    Some(r) => r
+    None => {
+      k(Err(protocol::CoreError::{ code: "pair_unavailable", message: "no random bytes" }))
+      return
+    }
+  }
+  self.station_pair.serial = self.station_pair.serial + 1
+  let p = StationPairing::{
+    uid: self.station_pair.serial,
+    epoch: self.account_epoch,
+    sub: self.membership.effective_sub(),
+    ws,
+    tasks,
+    here,
+    secret: pair::station_secret(random),
+    stage: StationPairStage::Making,
+    id: "",
+    slot: "",
+    install: "",
+    install_windows: "",
+    install_docker: "",
+    host: "",
+    os: "",
+    about: "",
+    user: "",
+    heard: 0,
+    reading: false,
+    tries: 0,
+    wrong: false,
+    machine: None,
+    name: "",
+    to_sign: false,
+    error: "",
+    holders,
+  }
+  if here {
+    self.station_pair.local = Some(p)
+  } else {
+    self.station_pair.shown.set(ws, p)
+  }
+  self.station_pair_touch(p)
+  let gone = protocol::CoreError::{ code: "pair_ended", message: i18n::tr(self.lang, "core-misc.stationPair.gone") }
+  let open = fn() -> Unit {
+    let body = base_codec::json_obj([("rig", base_codec::json_bool(tasks)), ("lang", base_codec::json_str(self.lang))])
+    self.station_pair_cloud_k(ws, "POST", "/v1/workspaces/" + present::encode_uri_component(ws) + "/pairings", Some(body), fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+      if !self.station_pair_stands(p) {
+        k(Err(gone))
+        return
+      }
+      match r {
+        Ok(v) => {
+          p.id = j_str(v, "id")
+          p.slot = j_str(v, "slot")
+          p.install = j_str(v, "install")
+          p.install_windows = j_str(v, "installWindows")
+          p.install_docker = j_str(v, "installDocker")
+          p.stage = StationPairStage::Waiting
+          self.station_pair_touch(p)
+          k(Ok(pair::station_code_shown(p.slot, p.secret)))
+        }
+        Err(e) => {
+          // (a cloud from before codes: its "not found" says nothing to a person; the asker, told the code, has the words)
+          self.station_pair_failed(p, if e.code == "not_found" { "" } else { e.message })
+          k(Err(e))
+        }
+      }
+    })
+  }
+  // (this machine: the person who pressed is asked now, not minutes later as it is installed)
+  if here && self.vault_safe(ws) && self.station_pair_signs(p) && !self.station_pair_in_log(p) {
+    self.ask_linear_k(ws, "station", form::Json::Obj([("name", form::Json::Str(name))]), fn(asked : Result[Unit, protocol::CoreError]) -> Unit {
+      match asked {
+        Ok(_) => if self.station_pair_stands(p) { open() } else { k(Err(gone)) }
+        Err(e) => {
+          self.station_pair_failed(p, e.message)
+          k(Err(e))
+        }
+      }
+    })
+    return
+  }
+  open()
+}
+
+/// Whether the machine is signed for in the person's own log, which asks them as it signs: a rig, or a station where
+/// the chain moved.
+fn ClientCore::station_pair_in_log(self : ClientCore, p : StationPairing) -> Bool {
+  p.tasks || match self.held_lock_state(p.ws) {
+    Some(st) => st.moved.is_some()
+    None => false
+  }
+}
+
+fn ClientCore::station_pair_failed(self : ClientCore, p : StationPairing, why : String) -> Unit {
+  p.stage = StationPairStage::Failed
+  p.error = why
+  self.station_pair_touch(p)
+}
+
+fn station_pair_path(p : StationPairing) -> String {
+  "/v1/workspaces/" + present::encode_uri_component(p.ws) + "/pairings/" + p.slot + "/" + p.id
+}
+
+/// One request about the mailbox: it changes no workspace, so nothing is read again after it.
+fn ClientCore::station_pair_cloud_k(self : ClientCore, ws : String, method : String, path : String, body : Option[base_codec::Json], k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  let f = self.rig_fence_unsigned(ws)
+  match self.cloud_op_exec {
+    Some(exec) => exec(f.sub, method, path, body, false, fn() -> Bool { self.rig_fence_err(f).is_none() }, k)
+    None => k(Err(protocol::CoreError::{ code: "cloud_transport_required", message: method + " " + path }))
+  }
+}
+
+/// The mailbox given back: nothing more is heard of it.
+fn ClientCore::station_pair_drop(self : ClientCore, p : StationPairing) -> Unit {
+  match p.machine {
+    Some(m) => pair::forget_key(m.key)
+    None => ()
+  }
+  if p.id.length() > 0 {
+    self.station_pair_cloud_k(p.ws, "DELETE", station_pair_path(p), None, fn(_ : Result[base_codec::Json, protocol::CoreError]) -> Unit { () })
+    p.id = ""
+  }
+}
+
+/// The person is done with it (the panel closed, another begun): a machine still waiting is told no.
+fn ClientCore::station_pair_end(self : ClientCore, p : StationPairing) -> Unit {
+  let refused = fn() -> Unit {
+    self.station_pair_drop(p)
+  }
+  match (p.machine, p.stage) {
+    // (joining goes on: the machine has its token, and is signed for as it says it joined)
+    (_, StationPairStage::Joining) => return
+    (Some(m), StationPairStage::Asking) => self.station_pair_say(p, m.conn, station_pair_text("refused", []), fn(_ : Bool) -> Unit { refused() })
+    _ => refused()
+  }
+  if p.here {
+    self.station_pair.local = None
+  } else {
+    self.station_pair.shown.remove(p.ws)
+  }
+  self.station_pair_touch(p)
+}
+
+/// One message to the machine's connection `conn`; `k` whether it was there to hear it.
+fn ClientCore::station_pair_say(self : ClientCore, p : StationPairing, conn : Int, data : base_codec::Json, k : (Bool) -> Unit) -> Unit {
+  let body = base_codec::json_obj([("conn", base_codec::json_int(conn)), ("data", data)])
+  self.station_pair_cloud_k(p.ws, "POST", station_pair_path(p), Some(body), fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    k(match r { Ok(v) => present::cj_true(v, "sent"); Err(_) => false })
+  })
+}
+
+/// `/v1/events`' `station_pairing`: what the mailbox tells, taken in its order; one missed has them all read.
+fn ClientCore::station_pair_told(self : ClientCore, sub : String, ev : base_codec::Json) -> Unit {
+  for p in self.station_pairs() {
+    if p.id.length() > 0 && p.sub == sub && p.id == j_str(ev, "id") && self.station_pair_stands(p) {
+      let n = j_int(ev, "n")
+      if n == p.heard + 1 {
+        self.station_pair_event(p, ev)
+      } else if n > p.heard {
+        self.station_pair_read(p)
+      }
+    }
+  }
+}
+
+/// `/v1/events` opened again: what was told meanwhile is read.
+pub fn ClientCore::station_pair_opened(self : ClientCore) -> Unit {
+  for p in self.station_pairs() {
+    if p.id.length() > 0 && self.station_pair_stands(p) {
+      self.station_pair_read(p)
+    }
+  }
+}
+
+fn ClientCore::station_pair_read(self : ClientCore, p : StationPairing) -> Unit {
+  if p.reading {
+    return
+  }
+  p.reading = true
+  self.station_pair_cloud_k(p.ws, "GET", station_pair_path(p), None, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    p.reading = false
+    if !self.station_pair_stands(p) || p.id.length() == 0 {
+      return
+    }
+    match r {
+      Ok(v) => {
+        for ev in present::cj_arr(v, "events") {
+          // (gone on past what the mailbox keeps: taken from where it stands)
+          if j_int(ev, "n") > p.heard && p.id.length() > 0 {
+            self.station_pair_event(p, ev)
+          }
+        }
+      }
+      Err(e) => if e.code == "pairing_not_found" { self.station_pair_over(p) }
+    }
+  })
+}
+
+/// Too old, or too many wrong codes: another code is a press away.
+fn ClientCore::station_pair_over(self : ClientCore, p : StationPairing) -> Unit {
+  if p.stage is StationPairStage::Joined {
+    return
+  }
+  self.station_pair_drop(p)
+  p.machine = None
+  p.stage = StationPairStage::Over
+  self.station_pair_touch(p)
+}
+
+fn ClientCore::station_pair_event(self : ClientCore, p : StationPairing, ev : base_codec::Json) -> Unit {
+  p.heard = j_int(ev, "n")
+  match j_str(ev, "event") {
+    "arrived" => if p.stage is StationPairStage::Waiting {
+      p.host = j_str(ev, "host")
+      p.os = j_str(ev, "os")
+      p.wrong = false
+      p.stage = StationPairStage::Arrived
+      self.station_pair_touch(p)
+    }
+    "said" => match base_codec::json_get(ev, "data") {
+      Some(d) => self.station_pair_said(p, j_int(ev, "conn"), d)
+      None => ()
+    }
+    "left" => match p.machine {
+      Some(m) if m.conn == j_int(ev, "conn") => self.station_pair_left(p, m)
+      _ => ()
+    }
+    "expired" => self.station_pair_over(p)
+    _ => ()
+  }
+}
+
+/// The machine's connection closed before it joined: the code waits for it again; one that had its token did not join.
+fn ClientCore::station_pair_left(self : ClientCore, p : StationPairing, m : PairedMachine) -> Unit {
+  match p.stage {
+    Joined => ()
+    Joining => {
+      self.station_pair_failed(p, i18n::tr(self.lang, "core-misc.stationPair.notJoined", [("name", p.name)]))
+      self.station_pair_drop(p)
+    }
+    _ => {
+      pair::forget_key(m.key)
+      p.machine = None
+      p.stage = StationPairStage::Waiting
+      self.station_pair_touch(p)
+    }
+  }
+}
+
+fn ClientCore::station_pair_said(self : ClientCore, p : StationPairing, conn : Int, d : base_codec::Json) -> Unit {
+  match (j_str(d, "t"), p.machine) {
+    ("start", None) => self.station_pair_start(p, conn, d)
+    ("wrong", Some(m)) if m.conn == conn && !m.proved => self.station_pair_wrong(p, m)
+    ("proof", Some(m)) if m.conn == conn && !m.proved =>
+    if pair::station_pair_said(m.key, "proof", [m.host, m.os, m.about, m.user, m.version], j_str(d, "mac")) {
+      m.proved = true
+      p.wrong = false
+      p.host = m.host
+      p.os = station_pair_line(m.os)
+      p.about = station_pair_line(m.about)
+      p.user = station_pair_line(m.user)
+      p.name = station_pair_name(m.host, self.station_pair_names(p.ws))
+      // (a person sees which machine it is, names it and says what it is for; one added here was asked about as it was pressed)
+      if !p.here {
+        p.stage = StationPairStage::Asking
+        self.station_pair_touch(p)
+        self.station_pair_say(p, conn, station_pair_text("wait", []), fn(_ : Bool) -> Unit { () })
+      } else {
+        self.station_pair_enroll(p, m, fn(_ : Result[Unit, protocol::CoreError]) -> Unit { () })
+      }
+    } else {
+      self.station_pair_wrong(p, m)
+    }
+    ("done", Some(m)) if m.conn == conn && m.proved && p.stage is StationPairStage::Joining && pair::station_pair_said(m.key, "done", [], j_str(d, "mac")) => {
+      p.to_sign = self.vault_safe(p.ws) && self.station_pair_signs(p)
+      self.station_pair_drop(p)
+      if p.to_sign {
+        self.station_pair_sign(p, m)
+      } else {
+        self.station_pair_joined(p)
+      }
+    }
+    ("failed", Some(m)) if m.conn == conn && m.proved && p.stage is StationPairStage::Joining => self.station_pair_left(p, m)
+    _ => ()
+  }
+}
+
+/// The names the workspace's stations and rigs have.
+fn ClientCore::station_pair_names(self : ClientCore, ws : String) -> Array[String] {
+  let out : Array[String] = []
+  for list in ["stations", "rigs"] {
+    for s in self.joinable_listed(ws, list).unwrap_or([]) {
+      out.push(j_str(s, "name"))
+    }
+  }
+  out
+}
+
+/// A machine begins: its share answered with this end's and the proof of the code, which counts as a try whatever
+/// comes of it (`pair_tries` of them, counted here and never on the cloud's word).
+fn ClientCore::station_pair_start(self : ClientCore, p : StationPairing, conn : Int, d : base_codec::Json) -> Unit {
+  let station = j_str(d, "station")
+  let random = match self.pair.random { Some(r) => r; None => return }
+  let theirs = match pair::share_of_hex(j_str(d, "share")) { Some(b) => b; None => return }
+  if !is_hex64(station) {
+    return
+  }
+  p.tries = p.tries + 1
+  if p.tries > pair::pair_tries() {
+    self.station_pair_over(p)
+    return
+  }
+  let mine = pair::pake_start(p.secret, pair::station_pair_session(station, p.slot), random)
+  let key = match pair::pake_key_v2(mine, theirs, pair::Side::Trusted) {
+    Some(k) => k
+    None => {
+      mine.forget()
+      return
+    }
+  }
+  let share = pair::share_hex(mine.share())
+  mine.forget()
+  p.machine = Some(PairedMachine::{ conn, station, host: j_str(d, "host"), os: j_str(d, "os"), about: j_str(d, "about"), user: j_str(d, "user"), version: j_str(d, "version"), key, proved: false })
+  self.station_pair_say(p, conn, station_pair_text("share", [("share", share), ("mac", pair::station_pair_mac(key, "share", []))]), fn(_ : Bool) -> Unit { () })
+}
+
+/// The machine had another code: said, and the code waits on, until the tries are used up.
+fn ClientCore::station_pair_wrong(self : ClientCore, p : StationPairing, m : PairedMachine) -> Unit {
+  pair::forget_key(m.key)
+  p.machine = None
+  if p.tries >= pair::pair_tries() {
+    self.station_pair_over(p)
+    return
+  }
+  p.wrong = true
+  p.stage = StationPairStage::Waiting
+  self.station_pair_touch(p)
+}
+
+/// The person's yes: in safe mode they are asked as for any station protected (`askLinear`), then the machine joins.
+fn ClientCore::station_pair_confirm(self : ClientCore, p : StationPairing, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+  let m = match p.machine {
+    Some(m) => m
+    None => return k(Ok(()))
+  }
+  let go = fn() -> Unit {
+    if self.station_pair_stands(p) && p.stage is StationPairStage::Asking {
+      self.station_pair_enroll(p, m, k)
+    } else {
+      k(Ok(()))
+    }
+  }
+  if self.station_pair_in_log(p) || !self.vault_safe(p.ws) || !self.station_pair_signs(p) {
+    go()
+    return
+  }
+  self.ask_linear_k(p.ws, "station", station_pair_body(p, m), fn(asked : Result[Unit, protocol::CoreError]) -> Unit {
+    match asked {
+      Ok(_) => go()
+      Err(e) => k(Err(e))
+    }
+  })
+}
+
+fn station_pair_body(p : StationPairing, m : PairedMachine) -> form::Json {
+  form::Json::Obj([("key", form::Json::Str(m.station)), ("name", form::Json::Str(p.name))])
+}
+
+/// The one-time token made and given to the machine, with the lock it is to pin and, for a rig, its person's root; `k` as
+/// it is given. None to be had, the machine waits on as it did and the person may say yes again; one added here fails.
+fn ClientCore::station_pair_enroll(self : ClientCore, p : StationPairing, m : PairedMachine, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+  p.stage = StationPairStage::Joining
+  self.station_pair_touch(p)
+  let given = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    if !self.station_pair_stands(p) || !(p.stage is StationPairStage::Joining) {
+      k(Ok(()))
+      return
+    }
+    match r {
+      Err(e) => {
+        k(Err(e))
+        if !p.here {
+          p.stage = StationPairStage::Asking
+          self.station_pair_touch(p)
+          return
+        }
+        self.station_pair_failed(p, e.message)
+        self.station_pair_say(p, m.conn, station_pair_text("refused", [("why", e.message), ("mac", pair::station_pair_mac(m.key, "refused", [e.message]))]), fn(_ : Bool) -> Unit { self.station_pair_drop(p) })
+      }
+      Ok(made) => {
+        k(Ok(()))
+        let token = j_str(made, "token")
+        let lock = j_str(made, "lock")
+        let rig = if p.tasks { j_str(made, "person") } else { "" }
+        let mac = pair::station_pair_mac(m.key, "grant", [token, lock, rig])
+        self.station_pair_say(p, m.conn, station_pair_text("grant", [("token", token), ("lock", lock), ("rig", rig), ("mac", mac)]), fn(sent : Bool) -> Unit {
+          if !sent && self.station_pair_stands(p) && p.stage is StationPairStage::Joining {
+            self.station_pair_left(p, m)
+          }
+        })
+      }
+    }
+  }
+  if p.tasks {
+    self.rig_add_k(self.rig_fence(p.ws), p.name, fn(r : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
+      given(match r { Ok(v) => Ok(v); Err((e, _)) => Err(e) })
+    })
+    return
+  }
+  let body = base_codec::json_obj([("name", base_codec::json_str(p.name)), ("lang", base_codec::json_str(self.lang))])
+  self.rig_cloud_k(self.rig_fence_unsigned(p.ws), "POST", "/v1/workspaces/" + present::encode_uri_component(p.ws) + "/enrollments", body, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    match r {
+      Err(e) => given(Err(e))
+      Ok(got) => self.enroll_lock_read_k(p.ws, fn() -> Unit { given(Ok(self.enrolled_with_head(p.ws, got))) })
+    }
+  })
+}
+
+fn ClientCore::station_pair_joined(self : ClientCore, p : StationPairing) -> Unit {
+  p.to_sign = false
+  if self.station_pair_stands(p) {
+    p.stage = StationPairStage::Joined
+    self.station_pair_touch(p)
+  }
+}
+
+/// The workspace's list came anew: a machine joined and waiting to be in it is signed for.
+fn ClientCore::station_pair_listed(self : ClientCore, ws : String) -> Unit {
+  for p in self.station_pairs() {
+    match p.machine {
+      Some(m) if p.to_sign && p.ws == ws && self.station_pair_stands(p) => self.station_pair_sign(p, m)
+      _ => ()
+    }
+  }
+}
+
+/// The machine signed into safe mode by the yes already given. Not signed (refused, no station to carry it), it is a
+/// station of the workspace all the same, unprotected, which its page and the panel offer to protect as ever.
+fn ClientCore::station_pair_sign(self : ClientCore, p : StationPairing, m : PairedMachine) -> Unit {
+  let ended = fn(why : Option[protocol::CoreError]) -> Unit {
+    match why { Some(e) => p.error = e.message; None => () }
+    self.station_pair_joined(p)
+  }
+  if !self.station_pair_in_log(p) {
+    p.to_sign = false
+    let body = station_pair_body(p, m)
+    self.lock_append_k(self.lock_fence(p.ws, p.sub), "station", fn(_s : lock::LockState) -> Result[form::Json, protocol::CoreError] { Ok(body) }, [], fn(
+      r : Result[base_codec::Json, protocol::CoreError],
+    ) -> Unit { ended(match r { Ok(_) => None; Err(e) => Some(e) }) })
+    return
+  }
+  // (both need the workspace to list it: tried again as its list comes, `station_pair_listed`)
+  let listed = self.joinable_listed(p.ws, if p.tasks { "rigs" } else { "stations" }).unwrap_or([])
+  let mut found = false
+  for s in listed {
+    if j_str(s, "id") == m.station { found = true }
+  }
+  if !found {
+    return
+  }
+  p.to_sign = false
+  if p.tasks {
+    self.rig_vouch_k(p.ws, m.station, lock_short_code(m.station), fn(r : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit { ended(match r { Ok(_) => None; Err((e, _)) => Some(e) }) })
+  } else {
+    self.station_moved_k(p.ws, m.station, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { ended(match r { Ok(_) => None; Err(e) => Some(e) }) })
+  }
+}

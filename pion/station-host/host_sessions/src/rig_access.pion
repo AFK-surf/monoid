@@ -1,0 +1,164 @@
+// station_list's `open` and `thisChat` of each task-only station (rigs/module.ts `setRigs`): whether the asking chat may
+// use it now, or how it asks.
+import "base_codec"
+import "host_devices"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+
+// The ids of the rows whose access the devices actor knows: not this workspace's own computers of its organization, nor
+// one whose security code nobody checked yet.
+fn access_rig_ids(listed : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  for row in access_rows(listed) {
+    if is_rig_row(row) && field(row, "managed") != "org" && !(prop(row, "waiting") is Bool(true)) { out.push(field(row, "id")) }
+  }
+  out
+}
+
+fn is_rig_row(row : base_codec::Json) -> Bool {
+  field(row, "mode") == "tasks" && field(row, "id") != ""
+}
+
+// The whole list's rows, or the one station asked for.
+fn access_rows(listed : base_codec::Json) -> Array[base_codec::Json] {
+  match prop(listed, "stations") { Arr(rows) => rows; _ => [listed] }
+}
+
+fn has_rig_row(listed : base_codec::Json) -> Bool {
+  for row in access_rows(listed) { if is_rig_row(row) { return true } }
+  false
+}
+
+// `access` as `rig_access_now` gives it, null where it was not read.
+fn say_rig_access(listed : base_codec::Json, access : base_codec::Json) -> Unit {
+  for row in access_rows(listed) {
+    if !is_rig_row(row) { continue }
+    let fields = match row { Obj(fs) => fs; _ => continue }
+    let name = if field(row, "name") != "" { field(row, "name") } else { field(row, "id") }
+    let owner = if field(row, "owner_email") != "" { field(row, "owner_email") } else if field(row, "owner_name") != "" { field(row, "owner_name") } else { field(row, "owner") }
+    if field(row, "managed") == "org" {
+      base_codec::json_obj_set(fields, "open", base_codec::json_bool(true))
+      base_codec::json_obj_set(fields, "thisChat", base_codec::json_str("open to every chat of the workspace, by its organization: use it as a station, by its name"))
+      continue
+    }
+    if prop(row, "waiting") is Bool(true) {
+      base_codec::json_obj_set(fields, "thisChat", base_codec::json_str("not taken into this workspace yet: its owner " + owner + " has to check its security code in the app first"))
+      continue
+    }
+    if access is Null {
+      base_codec::json_obj_set(fields, "thisChat", base_codec::json_str("not read this time: list it again"))
+      continue
+    }
+    let said = prop(access, field(row, "id"))
+    // (one that does not answer now is not vouched for by what it said before)
+    let open = if field(row, "unanswered") != "" { base_codec::json_null() } else { prop(said, "open") }
+    let ask = "ask with station_use {station: \"" + name + "\", reason}; "
+    let words = match open {
+      // non-ui: tool text an agent reads (the app's setting name)
+      Bool(true) => "open to every chat of the workspace (免批准): use it as a station, by its name"
+      _ => if field(said, "grant") != "" {
+        field(said, "grant")
+      } else if open is Bool(false) {
+        "no grant: " + ask + "its card goes to " + owner
+      } else {
+        "no grant, and it does not say now whether it takes every chat: " + ask + "if it does not, its card goes to " + owner
+      }
+    }
+    match open { Bool(v) => base_codec::json_obj_set(fields, "open", base_codec::json_bool(v)); _ => () }
+    base_codec::json_obj_set(fields, "thisChat", base_codec::json_str(words))
+  }
+}
+
+// Asks each of `ids` how it is now, all under one deadline: whether it takes every chat, none where it did not say in
+// time. The devices actor is told what they answer (its later answers see it: its inbox keeps the order).
+fn hear_rigs(plane : host_mesh::PlaneInbox, svc : host_devices::DevicesService, stop : host_runtime::CancelToken, ws : String, ids : Array[String]) -> Array[Option[Bool]] {
+  let open : Array[Option[Bool]] = Array::make(ids.length(), None)
+  if ids.length() == 0 { return open }
+  let ask = base_codec::json_obj([("method", base_codec::json_str("rig.describe")), ("workspace", base_codec::json_str(ws))])
+  let q = host_mesh::ReplyQueue::new(ids.length())
+  let mut left = 0
+  for i in 0..<ids.length() {
+    if plane.ask_to(Some(ws), ids[i], ask, None, host_mesh::Reply::{ queue: q, token: i.to_int64(), wake: 0L }, allow_rig=true) { left += 1 }
+  }
+  let deadline = clock_monotonic_us() + PEER_DEVICES_ASK_MS * 1000L
+  while left > 0 {
+    let ms = (deadline - clock_monotonic_us() + 999L) / 1000L
+    if ms <= 0L { return open }
+    match q.recv_until(stop, ms) {
+      Got(r) => {
+        left -= 1
+        match r.result {
+          Ok(a) => {
+            let said = a.json()
+            let i = r.token.to_int()
+            open[i] = host_devices::rig_describe_open(said)
+            svc.on_rig_heard(ws, ids[i], base_codec::json_stringify(said))
+          }
+          Err(_) => ()
+        }
+      }
+      _ => return open
+    }
+  }
+  open
+}
+
+// `{<rig>: {open?, grant?}}` of `ids`; null where the devices actor does not say. `silent` ones just did not answer the
+// station's list: not asked again.
+fn rig_access_now(plane : host_mesh::PlaneInbox, svc : host_devices::DevicesService, stop : host_runtime::CancelToken, ws : String, session : String, ids : Array[String], silent : Array[String]) -> base_codec::Json {
+  let read = fn() -> base_codec::Json {
+    match svc.rig_access(ws, session, ids) {
+      Ok(raw) => match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_null() }
+      Err(_) => base_codec::json_null()
+    }
+  }
+  let first = read()
+  let unheard : Array[String] = []
+  for id in ids { if !(prop(prop(first, id), "open") is Bool(_)) && !silent.contains(id) { unheard.push(id) } }
+  if unheard.length() == 0 { return first }
+  let _ = hear_rigs(plane, svc, stop, ws, unheard)
+  read()
+}
+
+// What station_use answers with no card (`ask`'s 免批准 answer), for a rig that says now it takes every chat and where
+// `session` has no request of its own; none where a card is needed as ever. Asked anew each time: its owner may have
+// turned that off since it was last heard from.
+fn open_rig_words(plane : host_mesh::PlaneInbox, svc : host_devices::DevicesService, stop : host_runtime::CancelToken, ws : String, session : String, rig_id : String, name : String, target_station : Option[String] = None, for_child : Bool = false) -> Option[String] {
+  let own = match svc.rig_access(ws, session, [rig_id], target_station=target_station) {
+    Ok(raw) => match base_codec::json_parse(raw) { Ok(j) => prop(j, rig_id); Err(_) => return None }
+    Err(_) => return None
+  }
+  if field(own, "grant") != "" || hear_rigs(plane, svc, stop, ws, [rig_id])[0] != Some(true) { return None }
+  Some(if for_child {
+    "The station " + name + " takes every chat of this workspace with no grant (open access is on): your child chat can use it directly by its name."
+  } else {
+    // non-ui: tool text an agent reads (the app's setting name)
+    "The station " + name + " takes every chat of this workspace with no grant (免批准 is on): use it as any station, by its name, with station_task, station_file, peer_forward and secret_use's station."
+  })
+}
+
+struct RigAccessJob {
+  stop : host_runtime::CancelToken
+  svc : host_devices::DevicesService
+  plane : host_mesh::PlaneInbox
+  ws : String
+  session : String
+  listed : String
+  rid : String
+  done : host_http::Pending
+}
+
+fn RigAccessJob::run(self : RigAccessJob) -> Unit {
+  if host_runtime::cancelled(self.stop) { self.refuse(); return }
+  let listed = match base_codec::json_parse(self.listed) { Ok(j) => j; Err(_) => { answer(self.rid, Ok(self.listed), self.done); return } }
+  let ids = access_rig_ids(listed)
+  let silent : Array[String] = []
+  for row in access_rows(listed) { if field(row, "unanswered") != "" { silent.push(field(row, "id")) } }
+  say_rig_access(listed, if ids.length() == 0 { base_codec::json_null() } else { rig_access_now(self.plane, self.svc, self.stop, self.ws, self.session, ids, silent) })
+  answer(self.rid, Ok(base_codec::json_stringify(listed)), self.done)
+}
+
+fn RigAccessJob::refuse(self : RigAccessJob) -> Unit {
+  answer(self.rid, Err("station stopping"), self.done)
+}

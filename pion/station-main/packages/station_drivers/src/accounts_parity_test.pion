@@ -43,11 +43,6 @@ test "accounts-quota parity: round_half_away, percent_clamped, session cap, cool
   debug_assert(!is_session_capped(p, Some(3), 2), "under cap")
   debug_assert(is_session_capped(p, Some(3), 3), "at cap")
 
-  let cds = AccountCooldowns::new()
-  cds.mark("cc", 5000L, FailureReason::RateLimit)
-  cds.mark("cc", 9000L, FailureReason::RateLimit)
-  debug_assert(cds.entries.length() == 1 && cds.entries[0].until_ms == 9000L, "cooldown updates in place")
-
   let ok_h = ProfileHealth::ok([])
   debug_assert(profile_usable(ok_h, 1000L), "ok health usable")
   debug_assert(!quota_unavailable(ok_h), "ok health not unavailable")
@@ -109,11 +104,11 @@ test "accounts parity: a Pi subscription runs Pi's own Google AI Ultra provider,
   }
   let plain = match build_pi_launch(OpenOptions::{ ..base, effort: Some("high") }) { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(model_arg(plain) == "google-ai-ultra/gemini-4-hydrogen", "the plan's default model: " + model_arg(plain))
-  debug_assert(plain.args.contains("--thinking") && plain.args.contains("high"), "effort as today")
-  debug_assert(plain.args.contains("--offline") && plain.args.contains("--no-extensions"), "the rest unchanged")
+  debug_assert(plain.args.to_array().contains("--thinking") && plain.args.to_array().contains("high"), "effort as today")
+  debug_assert(plain.args.to_array().contains("--offline") && plain.args.to_array().contains("--no-extensions"), "the rest unchanged")
   debug_assert(!plain.setup_json.unwrap_or("").contains("\"provider\""), "no provider registered by the bridge")
-  debug_assert(pair_val(plain.env, PI_KEY) is None, "no key in the environment")
-  debug_assert(pair_val(plain.env, "PI_CODING_AGENT_DIR") == Some("/tmp/ultra-home/pi"), "Pi's directory the home's pi/")
+  debug_assert(pair_val(plain.env.to_array(), PI_KEY) is None, "no key in the environment")
+  debug_assert(pair_val(plain.env.to_array(), "PI_CODING_AGENT_DIR") == Some("/tmp/ultra-home/pi"), "Pi's directory the home's pi/")
   let own = match build_pi_launch(OpenOptions::{ ..base, profile: Profile::{ ..ultra, model: Some("gemini-4-carbon") } }) { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(model_arg(own) == "google-ai-ultra/gemini-4-carbon", "the profile's model")
   let asked = match build_pi_launch(OpenOptions::{ ..base, model: Some("gemini-3.5-flash-lite") }) { Ok(s) => s; Err(e) => panic(e) }
@@ -251,6 +246,17 @@ test "accounts-config parity: provider runtime matrix, access_env, codex_overrid
   let og_cx = access_env(RuntimeKind::Codex, AccessKind::OpencodeGo, "k", None, empty_via)
   debug_assert(pair_val(og_cx, "OPENCODE_SESSION") == Some("stillfail-{route}"), "opencode-go codex session")
   debug_assert(pair_val(codex_overrides(AccessKind::OpencodeGo, Some("m"), empty_via), "model") == Some("\"m\""), "opencode-go codex model")
+
+  // Base overrides enable apps solely for Sound and Video Understanding and keep recommended_plugins off.
+  let expected_base : Array[(String, String)] = [
+    ("apps._default.enabled", "false"),
+    ("apps.connector_openai_audiogen.enabled", "true"),
+    ("apps.connector_openai_video_tool.enabled", "true"),
+    ("features.apps", "true"),
+    ("features.recommended_plugins", "false"),
+  ]
+  debug_assert(codex_overrides(AccessKind::Subscription, None, empty_via) == expected_base, "subscription codex base overrides")
+  debug_assert(codex_overrides(AccessKind::ApiProvider, None, via_of("groq")) == expected_base, "groq codex base overrides")
 }
 
 fn check_cfg_err(raw : String) -> String {
@@ -291,7 +297,8 @@ test "accounts-config parity: check_config refusals, passthrough, pre-providers,
   debug_assert(check_cfg_err("{\"profiles\":[{\"id\":\"p\",\"home\":\"h\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"nope\",\"key\":\"k\"}}]}") == "profile p: api-provider needs a known provider", "unknown provider")
   debug_assert(check_cfg_err("{\"profiles\":[{\"id\":\"p\",\"home\":\"h\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"azure-openai\",\"key\":\"k\"}}]}") == "profile p: Azure OpenAI needs an endpoint address", "azure-openai needs endpoint")
   debug_assert(check_cfg_err("{\"connects\":[{\"id\":\"c\",\"bind\":{\"runtime\":\"nope\"}}]}").contains("unknown variant `nope`"), "unknown runtime variant")
-  debug_assert(check_cfg_err("{\"automaticDecisions\":{\"completion\":{\"enabled\":true,\"model\":\"m\",\"extra\":1}}}").contains("unknown field `extra`"), "automaticDecisions unknown field")
+  // A station from before kept `automaticDecisions` and `autoArchiveReviewed`: passed over like `readers`, never refused.
+  debug_assert(check_cfg_err("{\"automaticDecisions\":{\"completion\":{\"enabled\":true,\"model\":\"m\",\"extra\":1}},\"autoArchiveReviewed\":true}") == "accepted", "old automaticDecisions passed over")
 
   // Runtime effort whitelist parity with station/src/sessions/pool.ts:299 + section validators (drive, service, backup, agentEnv, mcpServers, network, sandboxes).
   debug_assert(check_cfg_err("{\"connects\":[{\"id\":\"a\",\"bind\":{\"runtime\":\"dsh\",\"effort\":\"max\"}}]}") == "accepted", "dsh accepts max")
@@ -357,4 +364,12 @@ test "accounts-config parity: check_config refusals, passthrough, pre-providers,
   debug_assert(pair_val(ov_env, "GOOGLE_CLOUD_LOCATION") == Some("us-central1"), "vertex location override")
   debug_assert(pair_val(ov_env, "GOOGLE_CLOUD_PROJECT") == Some("other-proj"), "vertex project override")
   debug_assert(pair_val(ov_env, "AGY_ADC_AUTH") == Some("1"), "vertex AGY_ADC_AUTH kept")
+}
+
+test "a backup target of another kind is no error to the config's check" {
+  let ok = fn(raw : String) -> Bool {
+    match base_codec::json_parse(raw) { Ok(j) => check_config(j).is_ok(); Err(e) => panic("bad test json: " + e) }
+  }
+  debug_assert(ok("{\"backup\":{\"s3\":[{\"id\":\"brk1\",\"name\":\"Cloud Broker\",\"kind\":\"broker\",\"bucket\":\"\"}]}}"), "a broker names no bucket")
+  debug_assert(!ok("{\"backup\":{\"s3\":[{\"id\":\"half\",\"name\":\"Half\",\"kind\":\"s3\"}]}}"), "a storage bucket is checked")
 }

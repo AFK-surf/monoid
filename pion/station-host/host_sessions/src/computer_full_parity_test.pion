@@ -46,21 +46,24 @@ test "parity(computer): point_in, point_unit scaling/bounds, desktop_button, des
   debug_assert(key_modifier("enter") is None, "non-modifier returns None")
 }
 
-test "parity(computer): screen_tool_list shapes screen views/links and ScreenViews enforces human takeover vs watch_only" {
+test "parity(computer): screen_tool_list shapes screen views/links and ScreenViews enforces human takeover vs watch_only" (w : World) {
+  station_sys::set_world(w)
   let views = host_connects::ScreenViews::new()
   // Open a human controlling view on desktop.
   let reader = host_connects::ScreenReader::{ name: "Alice", device: "d1", client: "desktop", app: "still.fail", self_id: "" }
   let human = views.join("desktop", reader, true, false, 1000L)
   let snap1 = views.screen("desktop", "desktop", "mac-studio")
-  let shaped = screen_tool_view(snap1, base_codec::json_str("https://app.example/w/ws1/s/st1/screen/desktop"))
+  let shaped = screen_tool_view(snap1, base_codec::json_str("https://app.example/w/ws1/s/st1/screen/desktop"), 121000L)
   let on_arr = values(prop(shaped, "on"))
   debug_assert(on_arr.length() == 1 && field(on_arr[0], "who") == "Alice" && (prop(on_arr[0], "controlling") is Bool(true)), "human controller listed")
+  let at = field(on_arr[0], "where")
+  debug_assert(at == "desktop, device d1, opened 2 min ago", "where the view is: "+at)
 
   // Agent take_control demotes human view to watch-only (op="watch").
   let demoted = views.change_view("desktop", "", "watch", "agent: chat-1")
   debug_assert(demoted == Ok(1), "take_control demoted 1 human controller")
   let snap2 = views.screen("desktop", "desktop", "mac-studio")
-  let shaped2 = screen_tool_view(snap2, base_codec::json_null())
+  let shaped2 = screen_tool_view(snap2, base_codec::json_null(), 1000L)
   let on_arr2 = values(prop(shaped2, "on"))
   debug_assert(on_arr2.length() == 1 && (prop(on_arr2[0], "controlling") is Bool(false)), "human demoted to watch-only")
 

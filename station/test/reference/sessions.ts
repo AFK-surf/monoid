@@ -117,7 +117,54 @@ function sessionRow(s: Store, key: string): SessionRow {
   return row;
 }
 
-type Lists = { stats: Map<string, store.SessionStats>; bindings: Map<string, string[]>; participants: Map<string, string[]>; watches: Map<string, Json>; lengths: Map<string, number>; usages: Map<string, Json> };
+function stationAutoBare(raw: string): string {
+  const t = raw.trim();
+  const slash = t.lastIndexOf("/");
+  return slash >= 0 ? t.slice(slash + 1) : t;
+}
+
+function stationAutosOf(s: Store, keys: string[]): Map<string, boolean> {
+  const out = new Map<string, boolean>();
+  if (keys.length === 0) return out;
+  const hasTable = s.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_stations'").get() !== undefined;
+  if (!hasTable) return out;
+  for (const k of keys) out.set(k, false);
+  const rows = s.db.prepare(
+    "SELECT ss.session, ss.auto, ss.stations FROM json_each(?) j CROSS JOIN session_stations ss ON ss.session = j.value",
+  ).all(JSON.stringify(keys)) as Array<{ session: string; auto: number; stations: string | null }>;
+  for (const r of rows) {
+    const sk = typeof r.session === "string" ? r.session : "";
+    if (sk === "") continue;
+    if (Number(r.auto) !== 0) {
+      out.set(sk, true);
+      continue;
+    }
+    let distinct = 0;
+    const seen = new Set<string>();
+    if (typeof r.stations === "string" && r.stations !== "") {
+      try {
+        const xs = JSON.parse(r.stations);
+        if (Array.isArray(xs)) {
+          for (const item of xs) {
+            if (typeof item === "string") {
+              const id = stationAutoBare(item);
+              if (id !== "" && !seen.has(id)) {
+                seen.add(id);
+                distinct++;
+              }
+            }
+          }
+        }
+      } catch {
+        // malformed JSON leaves distinct at 0
+      }
+    }
+    out.set(sk, distinct >= 2);
+  }
+  return out;
+}
+
+type Lists = { stats: Map<string, store.SessionStats>; bindings: Map<string, string[]>; participants: Map<string, string[]>; watches: Map<string, Json>; lengths: Map<string, number>; usages: Map<string, Json>; stationAuto: Map<string, boolean> };
 
 /// views.rs `summary_with`: a session for lists and events: its row (without the token), process state, counts and people.
 function summaryWith(s: Store, key: string, l: Lists): Json {
@@ -142,7 +189,7 @@ function summaryWith(s: Store, key: string, l: Lists): Json {
   v.participants = people(s, l.participants.get(key) ?? []);
   // What can be done to its context by hand (POST /sessions/:key/compact, /clear): its runtime's (agents/runtime.ts
   // `compact`). None from a station from before.
-  v.contextActions = row.runtime === "claude" || row.runtime === "codex" ? ["compact", "clear"] : ["clear"];
+  v.contextActions = row.runtime === "claude" || row.runtime === "codex" ? ["compact", "clear", "afresh"] : ["clear", "afresh"];
   // Keeping watch (jobs::watching): the pages say so.
   const watch = l.watches.get(key);
   if (watch !== undefined) v.watch = watch;
@@ -154,13 +201,17 @@ function summaryWith(s: Store, key: string, l: Lists): Json {
   // knows it of one at rest. None before a call.
   const usage = l.usages.get(key);
   if (usage !== undefined) v.usage = usage;
+  const autoOk = l.stationAuto.get(key);
+  if (autoOk !== undefined && (row.connect === "chat" || row.connect === "stillfail" || row.connect === "ember")) {
+    v.stationAuto = autoOk;
+  }
   return v;
 }
 
 /// views.rs `summary`: one session's.
 export function summary(s: Store, key: string): Json {
   const bindings = store.listBindings(s, [key]);
-  return summaryWith(s, key, { stats: store.sessionStats(s, key), bindings, participants: store.participants(s, key), watches: watching(s, [key]), lengths: store.transcriptLengths(s, key), usages: store.sessionUsages(s, key) });
+  return summaryWith(s, key, { stats: store.sessionStats(s, key), bindings, participants: store.participants(s, key), watches: watching(s, [key]), lengths: store.transcriptLengths(s, key), usages: store.sessionUsages(s, key), stationAuto: stationAutosOf(s, [key]) });
 }
 
 /// GET /sessions: the sessions shown in lists, or only the archived ones; those of one connect;
@@ -169,7 +220,7 @@ export function sessions(s: Store, connect: string | null, archived: boolean, la
   const rows = store.listedSessions(s, connect, archived, viewer);
   const keys = rows.map((row) => row.key);
   const bindings = store.listBindings(s, keys);
-  const l: Lists = { stats: store.sessionStats(s, keys), bindings, participants: store.participants(s, keys), watches: watching(s, keys), lengths: store.transcriptLengths(s, keys), usages: store.sessionUsages(s, keys) };
+  const l: Lists = { stats: store.sessionStats(s, keys), bindings, participants: store.participants(s, keys), watches: watching(s, keys), lengths: store.transcriptLengths(s, keys), usages: store.sessionUsages(s, keys), stationAuto: stationAutosOf(s, keys) };
   return rows.map((x) => summaryWith(s, x.key, l));
 }
 
@@ -202,6 +253,7 @@ function threadJson(t: ThreadRow): Json {
   if (t.project !== undefined) v.project = t.project;
   if (t.projectLocked === true) v.projectLocked = true;
   if (t.tags !== undefined && t.tags.length > 0) v.tags = t.tags;
+  if (t.cloudEvicted === true) v.cloudEvicted = true;
   return v;
 }
 
@@ -285,9 +337,9 @@ function threadView(
   return v;
 }
 
-/// The threads of the viewer's workspace (of one session).
-function threadViews(s: Store, viewer: Viewer, session: string | null): Json[] {
-  const visible = store.listThreads(s, viewer.email, session, null, "count", viewer);
+/// The threads of the viewer's workspace (of one session; without `includeArchived`, only live chats').
+function threadViews(s: Store, viewer: Viewer, session: string | null, includeArchived = true): Json[] {
+  const visible = store.listThreads(s, viewer.email, session, null, "count", viewer, undefined, includeArchived);
   // A pending chat would otherwise make the reader rebuild this whole list once for each unprepared session.
   store.requireCcSessions(s, visible.flatMap((t) => t.thread.surface === store.STILLFAIL_SURFACE
     ? t.sessions.map((m) => m.session) : []));
@@ -297,9 +349,42 @@ function threadViews(s: Store, viewer: Viewer, session: string | null): Json[] {
   return visible.map((t) => threadView(s, t, shares, openers));
 }
 
-/// GET /threads?session=: the threads (of one session).
-export function threads(s: Store, viewer: Viewer, session: string | null, lang: Lang): Json[] {
-  return threadViews(s, viewer, session);
+/// GET /threads?session=&archived=0: the threads (of one session; `archived=0` only live chats').
+export function threads(s: Store, viewer: Viewer, session: string | null, lang: Lang, includeArchived = true): Json[] {
+  return threadViews(s, viewer, session, includeArchived);
+}
+
+/// The most threads a page holds, and the bytes of its rows' JSON it stops at (readops_views `THREAD_PAGE_*`).
+export const THREAD_PAGE_MAX_ROWS = 200;
+export const THREAD_PAGE_TARGET_BYTES = 512 * 1024;
+
+/// GET /threads?page=&archived=0 (no `session`): the threads below the cursor (a positive integer, the last id a page
+/// gave; anything else, the empty first page's too, from the newest), by their id, at most `THREAD_PAGE_MAX_ROWS` and
+/// cut before the one that would pass `THREAD_PAGE_TARGET_BYTES` (one at least); `next`, the last id given while any
+/// is left.
+export function threadsPage(s: Store, viewer: Viewer, page: string, includeArchived = true): { rows: Json[]; next: string | null } {
+  const before = /^[0-9]{1,19}$/.test(page) && BigInt(page) > 0n && BigInt(page) <= 9223372036854775807n ? Number(page) : null;
+  const read = store.listThreads(s, viewer.email, null, null, "count", viewer, undefined, includeArchived)
+    .filter((t) => before === null || t.thread.id < before)
+    .sort((a, b) => b.thread.id - a.thread.id);
+  const more = read.length > THREAD_PAGE_MAX_ROWS;
+  const visible = read.slice(0, THREAD_PAGE_MAX_ROWS);
+  if (visible.length === 0) return { rows: [], next: null };
+  store.requireCcSessions(s, visible.flatMap((t) => t.thread.surface === store.STILLFAIL_SURFACE
+    ? t.sessions.map((m) => m.session) : []));
+  const shares = store.chatShares(s, visible.map((t) => t.thread.home ?? t.sessions[0]?.session ?? ""));
+  const openerKeys = [...new Set(visible.flatMap(threadKeys))];
+  const openers = openerKeys.length > 0 ? store.openers(s, openerKeys) : new Map();
+  const rows: Json[] = [];
+  let bytes = 0, cut = more;
+  for (const t of visible) {
+    const view = threadView(s, t, shares, openers);
+    const size = Buffer.byteLength(JSON.stringify(view));
+    if (rows.length > 0 && bytes + size > THREAD_PAGE_TARGET_BYTES) { cut = true; break; }
+    bytes += size;
+    rows.push(view);
+  }
+  return { rows, next: cut ? String(visible[rows.length - 1]!.thread.id) : null };
 }
 
 /// GET /threads/:id (admin/mod.rs): the id an i64, the thread there.

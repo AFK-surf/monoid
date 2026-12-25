@@ -10,7 +10,7 @@
 //    handover `movedError` workspace scoping without leaking destination to unauthorized workspaces.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -97,7 +97,7 @@ const openStore = (data: string) => {
 };
 const tokenOf = (s: Store, key: string) => (s.getSession(key) as any).token as string;
 const borrowedOf = (data: string) => Object.values(readJson(join(data, "xshare", "state.json"))?.borrowed ?? {}) as any[];
-const lettersOf = (data: string) => rows<{ thread: number; author: string; text: string }>(data, "SELECT thread, author, text FROM letters ORDER BY rowid");
+const lettersOf = (data: string) => rows<{ thread: number; author: string; text: string; way: string }>(data, "SELECT thread, author, text, json_extract(letter, '$.way') AS way FROM letters ORDER BY rowid");
 
 test("xshare live multi-station: multi-workspace host, untrusted rejection, guest roster update and offline catchup", { skip, timeout: 150_000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
@@ -337,7 +337,10 @@ test("xshare-caller live multi-station: multi-ws caller isolation, wire headers,
     const linkSW4 = linkOf("w4", a.id, sW4.key);
     const badReply = await tool(sh.door, tokenOf(storeH, cW3.key), "session_send", { to: linkSW4, text: "wrong ws w3" });
     assert.equal(badReply.error, true, badReply.text);
-    assert.equal(lettersOf(a.data).filter((l) => l.thread === sW4.thread).length, 0);
+    // (what s_w4 wrote c_rw is kept in its own chat, going out: Node's keptOut)
+    const keptAtSW4 = lettersOf(a.data).filter((l) => l.thread === sW4.thread);
+    assert.equal(keptAtSW4.filter((l) => l.way === "in").length, 0, "nothing from w3 reaches s_w4");
+    assert.ok(keptAtSW4.every((l) => !l.text.includes("wrong ws w3")));
 
     const okReply = await tool(sh.door, tokenOf(storeH, cRw.key), "session_send", { to: linkSW4, text: "answer as w1" });
     assert.equal(okReply.error, false, okReply.text);
@@ -382,5 +385,115 @@ test("xshare-caller live multi-station: multi-ws caller isolation, wire headers,
     await adminEp.close();
     await sh.stop();
     await sa.stop();
+  }
+});
+
+test("xshare live dual-workspace host: shared chat_read + session.file download, same-ws read, private refusal, and session_history error", { skip, timeout: 150_000 }, async () => {
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const profiles = [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-xshare-test" }, models: ["claude-opus-5-5"] }];
+  const config = { language: "en", profiles, maxNudges: 0 };
+  const [a, b] = [stationDir(config), stationDir(config)];
+  const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
+  const adminEp = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  closers.push(() => void adminEp.close());
+
+  const peer = (id: string, name: string) => ({ id, name, ips: [] as string[] });
+  const [pa, pb] = [peer(a.id, "a"), peer(b.id, "b")];
+  // Station A is in w1 (home) AND w2 (joined); Station B is ONLY in w2 (so A is in B's w2 peer list!).
+  const placeOf = (st: string) =>
+    st === a.id
+      ? {
+          workspace: "w1", workspace_name: "Alpha", name: "a", peers: [pa], grant_keys: grantKeys,
+          workspaces: [{ workspace: "w2", workspace_name: "Beta", name: "a", peers: [pa, pb], revocations: [], grant_keys: grantKeys }],
+        }
+      : { workspace: "w2", workspace_name: "Beta", name: "b", peers: [pa, pb], grant_keys: grantKeys, workspaces: [] };
+
+  const p = await plane(placeOf);
+  for (const s of [a, b]) {
+    mkdirSync(join(s.data, "mesh"), { recursive: true });
+    const { workspaces, ...home } = placeOf(s.id);
+    writeFileSync(join(s.data, "mesh", "cloud.json"), JSON.stringify({ origin: p.origin, station: s.id, relay_url: "", relay_urls: [], revocations: [], ...home, joined: workspaces }));
+  }
+
+  const out = fresh("out");
+  const env = (name: string) => ({ PATH: binOf(`${name}-reply`), FAKE_OUT: out, FAKE_STATION: name, STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+  const [sa, sb] = [await launch(a.data, a.app, env("a")), await launch(b.data, b.app, env("b"))];
+  const detail = () => `A ${sa.err()}\nB ${sb.err()}`;
+
+  try {
+    pa.ips = [`127.0.0.1:${await given("A mesh listening", () => sa.meshPort(), detail)}`];
+    pb.ips = [`127.0.0.1:${await given("B mesh listening", () => sb.meshPort(), detail)}`];
+    p.push();
+    for (const s of [a, b]) {
+      await given("online", () => readJson(join(s.data, "run", "presence.json"))?.online === true, detail);
+    }
+    await given("B has A's address in w2", () => (readJson(join(b.data, "mesh", "cloud.json"))?.peers ?? []).every((q: any) => q.ips?.length === 1), detail);
+
+    const [storeA, storeB] = [openStore(a.data), openStore(b.data)];
+    const atA = pa.ips[0]!;
+    const linkOf = (ws: string, st: string, key: string) => `${p.origin}/o/${ws}/${st}/${encodeURIComponent(key)}`;
+
+    // A creates c_shared and c_private in w1, attaches a real file to c_shared, and creates c_w2 in w2.
+    const cShared = await chat(sa.door, storeA, "cc", "shared dual-ws content", detail);
+    const attPath = join(fresh("dual-att"), "spec.txt");
+    writeFileSync(attPath, "dual-ws-attachment-body");
+    const thShared = rows<{ channel: string; thread_ts: string }>(a.data, "SELECT channel, thread_ts FROM threads WHERE id = ?", cShared.thread)[0]!;
+    const posted = await tool(sa.door, tokenOf(storeA, cShared.key), "chat_post", {
+      to: `${thShared.channel}/${thShared.thread_ts}`,
+      text: "see attached spec",
+      files: [attPath],
+    });
+    assert.equal(posted.error, false, posted.text);
+
+    const cPrivate = await chat(sa.door, storeA, "cc", "private w1 secret", detail);
+    const aW2 = await openAdminConn(adminEp, a.id, atA, signMemberJwt("w2", adminEp.id(), "owner", { sub: "u-own", email: "alice@example.com" }));
+    assert.ok(aW2.helloReply.ok);
+    const cW2 = await memberChat(aW2.conn, storeA, "cc", "same workspace w2 chat", detail);
+    aW2.conn.close(0, "");
+
+    // Share ONLY c_shared with w2; B trusts A for w1.
+    assert.equal((await http(sa.door, `/admin-api/sessions/${cShared.key}/xshare`, {
+      method: "PUT",
+      body: { to: [{ workspace: "w2", name: "Beta", stations: [{ id: b.id, name: "b" }] }], write: false },
+    })).status, 200);
+    assert.equal((await http(sb.door, "/admin-api/xshare/hosts", {
+      method: "PUT",
+      body: { workspace: "w1", name: "Alpha", station: a.id, stationName: "a" },
+    })).status, 200);
+    await given("B borrows c_shared from A/w1", () => borrowedOf(b.data).some((r) => r.workspace === "w1" && r.chat === cShared.key), detail, 30_000);
+
+    const callerB = await chat(sb.door, storeB, "cc", "reader in w2", detail);
+    const tokB = tokenOf(storeB, callerB.key);
+    const linkShared = linkOf("w1", a.id, cShared.key);
+    const linkPrivate = linkOf("w1", a.id, cPrivate.key);
+    const linkW2 = linkOf("w2", a.id, cW2.key);
+
+    // 1. chat_read on c_shared's w1 link succeeds and downloads attachment via session.file!
+    const readShared = await tool(sb.door, tokB, "chat_read", { chat: linkShared });
+    assert.equal(readShared.error, false, readShared.text);
+    assert.match(readShared.text, /shared dual-ws content/);
+    assert.match(readShared.text, /see attached spec/);
+    const localAttMatch = readShared.text.match(new RegExp(`${b.data.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[^\\s\\])"']*spec\\.txt`));
+    assert.ok(localAttMatch, `expected attachment downloaded under B's data dir, got:\n${readShared.text}`);
+    assert.equal(readFileSync(localAttMatch[0], "utf8"), "dual-ws-attachment-body");
+
+    // 2. chat_read on c_w2's w2 link succeeds via same-workspace path!
+    const readW2 = await tool(sb.door, tokB, "chat_read", { chat: linkW2 });
+    assert.equal(readW2.error, false, readW2.text);
+    assert.match(readW2.text, /same workspace w2 chat/);
+
+    // 3. chat_read on c_private's w1 link is refused!
+    const readPrivate = await tool(sb.door, tokB, "chat_read", { chat: linkPrivate });
+    assert.equal(readPrivate.error, true, readPrivate.text);
+    assert.match(readPrivate.text, /not shared with your workspace/);
+
+    // 4. session_history on c_shared's w1 link explains execution history is not shared!
+    const histShared = await tool(sb.door, tokB, "session_history", { chat: linkShared });
+    assert.equal(histShared.error, true, histShared.text);
+    assert.match(histShared.text, /execution history is not shared with other workspaces/);
+  } finally {
+    await adminEp.close();
+    await sa.stop();
+    await sb.stop();
   }
 });

@@ -176,8 +176,8 @@ fn rh_db(h : Harness) -> RhDb {
       }
       return Some(ints(d.first))
     }
-    let last_only = stmt.starts_with("SELECT k.value, COALESCE(t.last, 0) FROM json_each")
-    if last_only || stmt == store::sql_history_entries_batch() {
+    let last_only = stmt.starts_with("SELECT k.value, COALESCE(t.last, 0), CASE WHEN instr(t.json")
+    if last_only || stmt == store::sql_history_entries_batch() || stmt == store::sql_history_entries_batch_scan() {
       let station = param_text(p, 1)
       let rows : Array[base_codec::Json] = []
       match base_codec::json_parse(param_text(p, 0)) {
@@ -227,15 +227,18 @@ fn rh_db(h : Harness) -> RhDb {
     if stmt == "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n" {
       return Some(ints(held(st, sql::col_int(p, 1))))
     }
-    if stmt == "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)" {
-      let key = st + "\n" + sql::col_int(p, 1).to_string()
-      let ns = d.entries.get(key).unwrap_or([])
-      let n = sql::col_int(p, 2)
-      if !ns.contains(n) {
-        ns.push(n)
-        ns.sort()
+    if stmt == sync::sql_entry_put() || stmt.starts_with("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES ") {
+      for row in 0..<(p.length() / 4) {
+        let at = row * 4
+        let key = sql::col_text(p, at) + "\n" + sql::col_int(p, at + 1).to_string()
+        let ns = d.entries.get(key).unwrap_or([])
+        let n = sql::col_int(p, at + 2)
+        if !ns.contains(n) {
+          ns.push(n)
+          ns.sort()
+        }
+        d.entries.set(key, ns)
       }
-      d.entries.set(key, ns)
       return Some([base_codec::Json::Null])
     }
     // (every thread and session paged by its key, as the rest is prepared: `history_listed_thread_page`, `history_listed_session_page`)
@@ -357,7 +360,7 @@ fn rh_session(h : Harness, streams : Option[sync::StationStreams] = None, hold_j
 }
 
 fn rh_lists(h : Harness, st : RhStation) -> Unit {
-  st.answer("GET", "/threads", 200, RH_THREADS)
+  st.answer("GET", "/threads?archived=0&page=", 200, RH_THREADS)
   st.answer("GET", "/sessions", 200, RH_SESSIONS)
   let _ = h.rt.run_ready()
 }
@@ -365,7 +368,7 @@ fn rh_lists(h : Harness, st : RhStation) -> Unit {
 test "runtime: a station's history comes in two layers, the first in one batch, the rest only once its lane is idle, never a transcript" {
   let h = Harness::new()
   let (sess, st, d, station) = rh_session(h)
-  rh_must(st.count("GET", "/threads") == 1 && st.count("GET", "/sessions") == 1, "its lists asked as its stream opened")
+  rh_must(st.count("GET", "/threads?archived=0&page=") == 1 && st.count("GET", "/sessions") == 1, "its lists asked as its stream opened")
   rh_must(st.batches().length() == 0, "nothing of its history before its lists came")
   rh_must(sess.core.history_catching(station) == Some(-1), "caught up on, what is behind not known yet")
   rh_must(sess.core.history_syncing([station]) == Some("正在同步"), "a station yet to say what changed")
@@ -491,7 +494,7 @@ test "runtime: a page that brought some asks for the next, down to what its summ
 test "runtime: no history swept where neither list came, and a lane left idle by a failed batch is caught up on no longer" {
   let h = Harness::new()
   let (sess, st, _d, station) = rh_session(h)
-  st.answer("GET", "/threads", 500, "{}")
+  st.answer("GET", "/threads?archived=0&page=", 500, "{}")
   st.answer("GET", "/sessions", 503, "{}")
   let _ = h.rt.run_ready()
   rh_must(st.batches().length() == 0, "nothing swept of lists that did not come")
@@ -534,6 +537,7 @@ fn rh_streams() -> RhStreams {
 
 fn RhStreams::streams(self : RhStreams) -> sync::StationStreams {
   sync::StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(_m : String, p : String, headers : Array[(String, String)], _b : Bytes, on_head : (Int, Array[(String, String)]) -> Unit, on_piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
       let d : effect::Deferred[Unit] = effect::Deferred::new()
@@ -622,8 +626,8 @@ test "runtime: a station's sessions read before its turn ended tells nothing to 
   // the old read lands first: it says nothing to the new lists
   st.answer("GET", "/sessions", 200, RH_SESSIONS)
   let _ = h.rt.run_ready()
-  st.answer("GET", "/threads", 500, "{}")
-  st.answer("GET", "/threads", 500, "{}")
+  st.answer("GET", "/threads?archived=0&page=", 500, "{}")
+  st.answer("GET", "/threads?archived=0&page=", 500, "{}")
   let _ = h.rt.run_ready()
   rh_must(st.batches().length() == 0, "nothing swept before the new sessions read came")
   st.answer("GET", "/sessions", 200, RH_SESSIONS)
@@ -691,7 +695,7 @@ test "runtime: a stream that missed what changed has the station's lists and his
   let say = st.says[st.says.length() - 1]
   say("event: missed\ndata: {}\n\n".to_bytes())
   let _ = h.rt.run_ready()
-  rh_must(st.count("GET", "/threads") == 2 && st.count("GET", "/sessions") == 2, "its lists read again")
+  rh_must(st.count("GET", "/threads?archived=0&page=") == 2 && st.count("GET", "/sessions") == 2, "its lists read again")
   rh_must(sess.core.history_catching(station) == Some(-1), "caught up on again")
   rh_lists(h, st)
   rh_must(st.batches().length() == 3, "its history swept again")
@@ -711,7 +715,7 @@ test "runtime: a delayed archive thread resolves its existing notification subsc
     if stmt == "SELECT summary FROM session WHERE station = ? AND key = ?" && param_text(p, 1) == "retired" {
       return Some([base_codec::json_arr([base_codec::json_str("{\"key\":\"retired\",\"runtime\":\"claude\",\"archivedAt\":42}")])])
     }
-    if stmt == sync::sql_thread_upsert() && sql::col_int(p, 1) == 29 {
+    if sync::sql_is_thread_put(stmt) && sql::col_int(p, 1) == 29 {
       saved[0] = p[10]
       return Some([])
     }
@@ -731,14 +735,22 @@ test "runtime: a delayed archive thread resolves its existing notification subsc
   send(h, sess, "{\"id\":290,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"session\":\"retired\"}}")
   rh_must(emitted("\"id\":290,\"waiting\":true") == 1, "an existing notification waits for the thread index")
   rh_must(sess.core.chat_sub_resolved_target(290L) == Some((station, None)), "the notification is registered as unresolved")
-  rh_must(st.count("GET", "/threads") == 1, "the station was asked for its threads")
+  rh_must(st.count("GET", "/threads?archived=0&page=") == 1, "the station was asked for its live chats' threads")
+  rh_must(st.count("GET", "/sessions/retired?turns=0&jobs=now") == 1, "the archived chat's detail asked as it is opened")
+  // (the live list names no archived thread: the chat waits on its detail, never an empty chat)
   st.answer("GET", "/sessions", 200, "[]")
-  st.answer("GET", "/threads", 200, "[" + archived + "]")
+  st.answer("GET", "/threads?archived=0&page=", 200, "[]")
   let _ = h.rt.run_ready()
   let _ = drain_and_emit(sess)
-  rh_must(saved[0] is base_codec::Json::Str(_), "the station thread committed")
-  rh_must(sess.core.chat_sub_resolved_target(290L) == Some((station, Some(29))), "the archive notification target is resolved after the commit")
-  rh_must(emitted("\"id\":290,\"value\"") == 1 && emitted("\"archived\":true") == 1, "the same subscription opens its archived thread after the list commits: " + emitted_text())
+  rh_must(saved[0] is base_codec::Json::Null, "no thread from the live list")
+  rh_must(emitted("\"id\":290,\"value\"") == 0, "still waiting on its detail: " + emitted_text())
+  rh_must(sess.core.chat_sub_resolved_target(290L) == Some((station, None)), "still unresolved before its detail")
+  st.answer("GET", "/sessions/retired?turns=0&jobs=now", 200, "{\"session\":{\"key\":\"retired\",\"runtime\":\"claude\",\"archivedAt\":42},\"turns\":[],\"jobs\":[],\"threads\":[" + archived + "]}")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  rh_must(saved[0] is base_codec::Json::Str(_), "the detail's thread committed")
+  rh_must(sess.core.chat_sub_resolved_target(290L) == Some((station, Some(29))), "the archive notification target is resolved after the detail")
+  rh_must(emitted("\"id\":290,\"value\"") == 1 && emitted("\"archived\":true") == 1, "the same subscription opens its archived thread after the detail commits: " + emitted_text())
 }
 
 test "runtime: an open chat keeps its messages across its station's archive and restore" {
@@ -755,7 +767,7 @@ test "runtime: an open chat keeps its messages across its station's archive and 
     if stmt == "SELECT n, json FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT ?" && sql::col_int(p, 1) == 11 {
       return Some([base_codec::json_arr([base_codec::json_int(1), base_codec::json_str(entry)])])
     }
-    if stmt == sync::sql_thread_upsert() && sql::col_int(p, 1) == 11 {
+    if sync::sql_is_thread_put(stmt) && sql::col_int(p, 1) == 11 {
       saved[0] = p[10]
       return Some([])
     }
@@ -769,7 +781,7 @@ test "runtime: an open chat keeps its messages across its station's archive and 
   })
   let thread = "{\"id\":11,\"title\":\"Kept\",\"surface\":\"chat\",\"last\":1"
   let listed = fn(fields : String) -> Unit {
-    st.answer("GET", "/threads", 200, "[" + thread + fields + "}]")
+    st.answer("GET", "/threads?archived=0&page=", 200, "[" + thread + fields + "}]")
     st.answer("GET", "/sessions", 200, "[]")
     let _ = h.rt.run_ready()
     let _ = drain_and_emit(sess)

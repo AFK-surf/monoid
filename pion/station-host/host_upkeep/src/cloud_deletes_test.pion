@@ -1,11 +1,15 @@
+import "station_sys"
 // station/test/catalog-access.test.ts. Run the second pass inside the first
-// request so the first row stays in flight for the entire interleaving.
+// request so the first row stays in flight for the entire interleaving: the second
+// row waits behind the first's catalog (one writer of a fence at a time) and gives
+// up on a stop, never reaching the fence before the first lets it go.
 import "host_runtime"
 import "sql_db"
 import "station_replica"
 import "station_store"
 
-test "backup removal: a wake advances another deletion while the first request waits" {
+test "backup removal: a wake queues another deletion behind the first request's fence" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let stop = host_runtime::CancelToken::new()
   let worker = rig.cloud(is_stopping=fn() { host_runtime::cancelled(stop) })
@@ -34,30 +38,43 @@ test "backup removal: a wake advances another deletion while the first request w
   remove("first")
   debug_assert(DELETE_WAKE.try_recv() is Ok(Some(true)),"first wake")
   let first = live_ok(catalog_sql(station_store::cloud_delete_queue_list(rig.db)))[0]
-  let stalled = CloudArchive::new(CloudArchiveConfig::{..worker.cfg,
+  let stalled = ca_archive(CloudArchiveConfig::{..worker.cfg,
     send:fn(method,url,_,_) {
       debug_assert(method == "GET" && url.ends_with("/fence.enc"),"first request held at the fence")
       remove("second")
       debug_assert(DELETE_WAKE.try_recv() is Ok(Some(true)),"second wake")
-      let _ = live_ok(drain_cloud_deletes(rig.root,worker,1000L))
+      // (another thread's pass: it waits for the fence the first holds, and stops once seen waiting)
+      let t = worker.targets(false)[0]
+      let told = host_runtime::CancelToken::new()
+      let queued = ca_archive(CloudArchiveConfig::{..worker.cfg,is_stopping:fn() {
+        if cwl_waiting(t,"ws",CA_ORIGIN) { host_runtime::cancel(told) }
+        host_runtime::cancelled(told)
+      }})
+      let _ = live_ok(drain_cloud_deletes(queued,1000L))
       let pending = live_ok(catalog_sql(station_store::cloud_delete_queue_list(rig.db)))
-      debug_assert(pending.length() == 1 && pending[0].id == first.id && pending[0].attempts == 0,"only the first request is still in flight")
-      debug_assert(ledger() == [b],"only the second deletion reached the fence")
+      debug_assert(pending.length() == 2 && pending[0].id == first.id && pending[0].attempts == 0,"the first request is still in flight")
+      debug_assert(pending[1].attempts == 0 && pending[1].last_error == "","the second waited for the fence and gave up on a stop, no attempt of it counted")
+      debug_assert(ledger().length() == 0,"no deletion reached the fence while the first held it")
       Err("offline")
     },
   })
-  debug_assert(live_ok(drain_cloud_deletes(rig.root,stalled,1000L)) == 1000L,"failed request has a retry")
+  debug_assert(live_ok(drain_cloud_deletes(stalled,1000L)) == 0L,"the second, never tried, is next at once")
   let failed = live_ok(catalog_sql(station_store::cloud_delete_queue_list(rig.db)))
-  debug_assert(failed.length() == 1 && failed[0].id == first.id && failed[0].attempts == 1 && failed[0].last_error != "","failed deletion stays queued")
+  debug_assert(failed.length() == 2 && failed[0].attempts == 0 && failed[1].id == first.id && failed[1].attempts == 1 && failed[1].last_error != "","the failed one stays queued, behind the one never tried")
   host_runtime::cancel(stop)
-  debug_assert(live_ok(drain_cloud_deletes(rig.root,worker,1000L)) == 1000L,"cancelled pass cannot finish")
+  let before = live_ok(catalog_sql(station_store::cloud_delete_queue_list(rig.db)))
+  debug_assert(live_ok(drain_cloud_deletes(worker,1000L)) == 1000L,"cancelled pass cannot finish")
   rig.db.close()
   let db = live_ok(catalog_sql(sql_db::Db::attach(store.path,5000)))
   let saved = live_ok(catalog_sql(station_store::cloud_delete_queue_list(db)))
-  debug_assert(saved.length() == 1 && saved[0].id == first.id && saved[0].last_error == "Archive cancelled","handover keeps the same row")
-  debug_assert(live_ok(drain_cloud_deletes(rig.root,rig.cloud(),1000L)) == -1L,"new worker drained the queue")
+  debug_assert(saved.length() == 2 && saved.length() == before.length(),"handover keeps the same rows")
+  for i in 0..<saved.length() {
+    debug_assert(saved[i].id == before[i].id && saved[i].attempts == before[i].attempts && saved[i].last_error == before[i].last_error,"as the stop found them, in their order")
+  }
+  debug_assert(live_ok(drain_cloud_deletes(rig.cloud(),1000L)) == -1L,"new worker drained the queue")
   debug_assert(live_ok(catalog_sql(station_store::cloud_delete_queue_list(db))).length() == 0,"empty after restart")
-  debug_assert(ledger() == [a,b],"both deletions committed once")
+  let kept = ledger()
+  debug_assert(kept.length() == 2 && kept.contains(a) && kept.contains(b),"both deletions committed once")
   db.close()
   ca_cleanup(rig.root)
 }

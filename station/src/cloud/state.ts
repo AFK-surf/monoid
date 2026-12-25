@@ -12,23 +12,46 @@ import { log } from "../ops/log.ts";
 import { setStationCloud } from "../ops/i18n.ts";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { type Entry, type LockResetReceipt, type LockState, apply, asEntry, bodyHash, canonical, entryHash, fold, genesis, linearState, lockChain, lockResetMessage, parseLockResetReceipt, roster4Moved, sayWord, state4, state4Moved, wsTag } from "../../../shared/lock.ts";
+import { type Entry, type LockResetReceipt, type LockState, apply, asEntry, bodyHash, canonical, entryHash, fold, genesis, linearState, lockChain, lockResetMessage, chainsWithLog, movedReturnOk, parseLockResetReceipt, roster4Moved, sayWord, state4, state4Moved, succeedBodyOk, wsTag } from "../../../shared/lock.ts";
 import { loadKey } from "./key.ts";
 import { type BodyRefused, LockBodies } from "./lock-bodies.ts";
 import { type Kept, type LogRules, type OffChain, hashOf, keep, rechoose } from "../../../shared/log-keep.ts";
 import { PersonChains, isRetiredChain, subOf as personSubOf } from "../mesh/person-chains.ts";
+import type { RigWait } from "../mesh/rig-gate.ts";
 import { SeenDevices } from "../mesh/seen-devices.ts";
 import { PreRegDeviceKeys } from "../mesh/device-keys.ts";
-import { type VaultsHeld, personalOwnVaultChains, personalVaultChainPaths, personalVaultChains, personalVaultLock } from "./vault-lock.ts";
+import { type VaultsHeld, lockOffSafeRoots, personalOwnVaultChains, personalVaultChainPaths, personalVaultChains, personalVaultLock } from "./vault-lock.ts";
 import { type Provider, providerOf } from "./provider.ts";
+import { parseCloudGarden } from "../garden/index.ts";
 
 export type Revocation = { kind: string; id: string; at: number };
+
+/// Decrypted Monoid Garden binding pushed by still.fail cloud for a full workspace membership.
+export type CloudGarden = { origin: string; tenant_slug: string; handle: string; token: string };
+
+/// Authoritative home workspace transition written atomically into `cloud.json` by the writer
+/// (`presence` / `joinWorkspace` write `"promote"`; explicit `enroll` writes `"enroll"`).
+export type CloudHomeMove = { from: string; to: string; kind: "promote" | "enroll" };
+
+export function cloudHomeMoveOf(raw: unknown): CloudHomeMove | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const from = typeof obj.from === "string" ? obj.from : "";
+  const to = typeof obj.to === "string" ? obj.to : "";
+  const kind = obj.kind === "promote" || obj.kind === "enroll" ? obj.kind : null;
+  if (from === "" || to === "" || kind === null) return null;
+  return { from, to, kind };
+}
+
+export function cloudGardenOf(raw: unknown): CloudGarden | null {
+  return parseCloudGarden(raw);
+}
 
 /// A workspace the station is in besides its home one: what it is called there, the other
 /// stations there and what that workspace takes back.
 /// `locked`: that workspace is in security mode, as the control plane says (its lock is pinned here before any of its
 /// members is taken).
-export type Joined = { workspace: string; workspace_name: string; workspace_emoji?: string; workspace_icon?: string; name: string; peers: any[]; revocations: Revocation[]; locked?: true; rigs?: Rig[]; ways?: WaysSaid; rig?: RigSelf };
+export type Joined = { workspace: string; workspace_name: string; workspace_emoji?: string; workspace_icon?: string; name: string; peers: any[]; revocations: Revocation[]; locked?: true; rigs?: Rig[]; ways?: WaysSaid; rig?: RigSelf; garden?: CloudGarden };
 
 /// A workspace's own relays and the ways its members' devices do not take to its stations (`lan`, `tailnet`, `direct`,
 /// a relay's URL), as still.fail cloud kept them before the stations did: what a station takes as its first of them
@@ -47,6 +70,31 @@ export function cloudHubOf(raw: unknown): CloudHub | null {
   const workspaces = [...new Set(obj.workspaces.filter((w): w is string => typeof w === "string" && w.trim() !== ""))];
   if (workspaces.length === 0) return null;
   return { url, workspaces };
+}
+
+/// Organization policy summary announced by still.fail cloud in the station's `state` frame.
+export type CloudOrg = {
+  id: string;
+  name: string;
+  managed: true;
+  mode: "agent" | "compute" | "";
+  allow_external_xshare?: boolean;
+  workspaces?: string[];
+};
+
+export function cloudOrgOf(raw: unknown): CloudOrg | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.managed !== true) return null;
+  const id = typeof obj.id === "string" ? obj.id : "";
+  const name = typeof obj.name === "string" ? obj.name : "";
+  const mode = obj.mode === "agent" || obj.mode === "compute" ? obj.mode : "";
+  const out: CloudOrg = { id, name, managed: true, mode };
+  if (typeof obj.allow_external_xshare === "boolean") out.allow_external_xshare = obj.allow_external_xshare;
+  if (Array.isArray(obj.workspaces)) {
+    out.workspaces = obj.workspaces.filter((w): w is string => typeof w === "string" && w.length > 0);
+  }
+  return out;
 }
 
 /// A rig of a workspace (a station that only runs tasks): a machine that only runs what the workspace's stations send it, its person's
@@ -116,6 +164,12 @@ export type CloudState = {
   full_pending?: Record<string, { at: number }>;
   /// Monoid Hub endpoint & allowed workspaces pushed by still.fail cloud (admin-managed; absent when off).
   hub?: CloudHub;
+  /// Home workspace's Monoid Garden binding (full stations only; absent on rigs or when disconnected).
+  garden?: CloudGarden;
+  /// Organization ownership & mode pushed by still.fail cloud (absent on standalone/personal stations).
+  org?: CloudOrg;
+  /// Authoritative home workspace transition (`"promote"` vs explicit local `"enroll"`).
+  home_move?: CloudHomeMove;
 };
 
 /// How long a change of a station's mode asked of the machine waits for the control plane to list it so.
@@ -330,7 +384,9 @@ type Linear = { lock: KeptLock; ver: number; from: number; until: number; out: {
 
 /// A pinned lock as kept: its active chain (`entries`, from its genesis), the entries the rules take that are off it
 /// (`aside`), and the state of the chain (null: its file is broken, nobody is admitted).
-export type KeptLock = { entries: Entry[]; aside?: Entry[]; state: LockState | null };
+/// `returnedFrom`: the moved genesis this chain went back from (`acceptMovedReturn`), kept in lock.json with it so a
+/// `.off` that was not written then is written as it is next read (`readLock`): never pinned again.
+export type KeptLock = { entries: Entry[]; aside?: Entry[]; state: LockState | null; returnedFrom?: string };
 
 /// The pinned lock as lock.json has it (a joined workspace's: its own file): null without one. `entries` is its active
 /// chain in order, as every reader from before reads it; `aside`, absent from files of before 2026-11-12 and while none
@@ -341,25 +397,48 @@ export function readLock(data: string, ws: string | null = null): KeptLock | nul
   const path = ws === null ? lockPath(data) : joinedLockPath(data, ws);
   if (!existsSync(path)) return null;
   let read: { entries: Entry[]; aside: Entry[]; state: LockState };
+  let returnedFrom: string | undefined;
   try {
     const raw = JSON.parse(readFileSync(path, "utf8"));
     const entries = (Array.isArray(raw?.entries) ? raw.entries : []).map(asEntry);
     if (entries.some((e: Entry | null) => e === null)) throw new Error("an entry is malformed");
     const aside = (Array.isArray(raw?.aside) ? raw.aside : []).map(asEntry).filter((e: Entry | null): e is Entry => e !== null);
     read = { entries, aside, state: fold(entries, null) };
+    if (typeof raw?.returnedFrom === "string" && /^[0-9a-f]{64}$/.test(raw.returnedFrom)) returnedFrom = raw.returnedFrom;
   } catch (e) {
     log.warn("lock", "lock.json holds no valid lock; nobody is admitted until `stillfail lock reset`", { error: (e as Error).message });
     return { entries: [], state: null };
   }
-  if (read.aside.length === 0) return { entries: read.entries, state: read.state };
+  if (returnedFrom !== undefined) archiveReturned(path, returnedFrom);
+  const rf = returnedFrom === undefined ? {} : { returnedFrom };
+  if (read.aside.length === 0) return { entries: read.entries, state: read.state, ...rf };
   try {
     const { kept } = rechoose(read, lockRules(read.state, null, new Map()));
     const same = kept.entries.length === read.entries.length && kept.entries.every((e, i) => hashOf(e) === hashOf(read.entries[i]!));
-    return { entries: kept.entries, aside: kept.aside, state: same ? read.state : fold(kept.entries, null) };
+    return { entries: kept.entries, aside: kept.aside, state: same ? read.state : fold(kept.entries, null), ...rf };
   } catch (e) {
     log.warn("lock", "the entries kept off the lock's chain could not be read; it goes by its chain", { error: (e as Error).message });
-    return { entries: read.entries, state: read.state };
+    return { entries: read.entries, state: read.state, ...rf };
   }
+}
+
+/// The moved genesis a lock went back from (`returnedFrom`) among those turned off beside `path` (`.off`), its reset
+/// receipt gone: written where it is not yet (a write that failed as it went back, or a stop between the two). Whether
+/// it is there now; one that fails is said and written again as the lock is next read.
+function archiveReturned(path: string, genesis: string): boolean {
+  try {
+    const off = readOff(path);
+    if (!off.genesis.includes(genesis)) writeOff(path, { genesis: [...off.genesis, genesis], logs: off.logs });
+  } catch (error) {
+    log.warn("lock", "the moved chain this lock went back from could not be turned off here yet", { error: (error as Error).message });
+    return false;
+  }
+  try {
+    rmSync(resetReceiptPath(path), { force: true }); // sync: one step with the record beside it
+  } catch (error) {
+    log.warn("lock", "a reset receipt beside the lock could not be removed", { error: (error as Error).message });
+  }
+  return true;
 }
 
 /// The workspace lock's rules for keeping (cloud/log-keep.ts), of the lock whose chain's state is `s`: entries of its
@@ -469,6 +548,9 @@ export function readState(data: string): CloudState | null {
   const hub = cloudHubOf(raw.hub);
   if (hub !== null) state.hub = hub;
   else delete state.hub;
+  const org = cloudOrgOf(raw.org);
+  if (org !== null) state.org = org;
+  else delete state.org;
   if (typeof raw.workspace_emoji === "string" && raw.workspace_emoji !== "") state.workspace_emoji = raw.workspace_emoji;
   else delete state.workspace_emoji;
   if (typeof raw.workspace_icon === "string" && raw.workspace_icon !== "") state.workspace_icon = raw.workspace_icon;
@@ -491,6 +573,12 @@ export function readState(data: string): CloudState | null {
   const rig = rigSelfOf(raw.rig);
   if (rig !== null) state.rig = rig;
   else delete state.rig;
+  const garden = state.rig === undefined ? cloudGardenOf(raw.garden) : null;
+  if (garden !== null) state.garden = garden;
+  else delete state.garden;
+  const homeMove = cloudHomeMoveOf(raw.home_move);
+  if (homeMove !== null) state.home_move = homeMove;
+  else delete state.home_move;
   const at = (v: any) => Number.isSafeInteger(v?.at);
   const rigPending: Record<string, RigSelf & { at: number }> = {};
   const legacyPending = rigSelfOf(raw.rig_pending);
@@ -548,6 +636,13 @@ function rigSelfOf(raw: any): RigSelf | null {
 /// Pretty JSON, field order as the Rust struct's, the removal only while there is one; the provider and the gateways
 /// only when there are (a still.fail station's file is as it always was).
 export function writeState(data: string, s: CloudState) {
+  const prev = readState(data);
+  if (prev !== null && prev.workspace !== "" && prev.workspace !== s.workspace) {
+    const validExplicit = s.home_move !== undefined && s.home_move.to === s.workspace && s.home_move.from !== "";
+    if (!validExplicit) s.home_move = { from: prev.workspace, to: s.workspace, kind: "promote" };
+  } else if (prev !== null && prev.workspace === s.workspace && s.home_move === undefined && prev.home_move?.to === s.workspace) {
+    s.home_move = prev.home_move;
+  }
   writePrivate(statePath(data), stateText(s));
 }
 
@@ -576,6 +671,9 @@ function stateText(s: CloudState): string {
   if (s.rig_due !== undefined && s.rig_due.length > 0) out.rig_due = s.rig_due;
   if (s.full_pending !== undefined && Object.keys(s.full_pending).length > 0) out.full_pending = s.full_pending;
   if (s.hub !== undefined && cloudHubOf(s.hub) !== null) out.hub = s.hub;
+  if (s.garden !== undefined && s.rig === undefined && cloudGardenOf(s.garden) !== null) out.garden = s.garden;
+  if (s.org !== undefined && cloudOrgOf(s.org) !== null) out.org = s.org;
+  if (s.home_move !== undefined && cloudHomeMoveOf(s.home_move) !== null) out.home_move = s.home_move;
   return JSON.stringify(out, null, 2);
 }
 
@@ -596,6 +694,7 @@ export function joinedOf(raw: unknown): Joined[] {
           ...(Array.isArray(j.rigs) && j.rigs.length > 0 ? { rigs: rigsOf(j.rigs) } : {}),
           ...(waysSaidOf(j.ways) !== null ? { ways: waysSaidOf(j.ways)! } : {}),
           ...(rigSelfOf(j.rig) !== null ? { rig: rigSelfOf(j.rig)! } : {}),
+          ...(rigSelfOf(j.rig) === null && j.access !== "oneway" && cloudGardenOf(j.garden) !== null ? { garden: cloudGardenOf(j.garden)! } : {}),
         }]
       : [],
   );
@@ -643,6 +742,22 @@ export class Cloud {
   /// Runs a device tool request that came over the presence socket (mesh/tools.ts `presenceTools`), while the mesh
   /// is up; null before it.
   toolCalls: ((request: unknown) => Promise<unknown>) | null = null;
+  /// Runs an allowlisted org_rpc request that came over the presence socket (accounts/org-rpc.ts), while the mesh is up.
+  orgRpcCalls: ((frame: { method: string; params?: unknown; actor?: unknown }) => Promise<{ status: number; body: unknown }>) | null = null;
+  /// Sends a JSON frame over the active still.fail cloud presence socket while open; null when disconnected or non-stillfail.
+  presenceSend: ((frame: unknown) => boolean) | null = null;
+  /// Station-A sender hook for `rig_revoke.put` / `rig_revoke.put.ack` over the still.fail presence socket.
+  rigRevokeSender: {
+    onOpen: (send: (frame: unknown) => boolean) => void;
+    onClose: () => void;
+    onAck: (frame: any) => void;
+  } | null = null;
+  /// Rig-side receiver hook for `rig_revoke.sync`, `rig_revoke`, and `rig_revoke.batch` over the still.fail presence socket.
+  rigRevokeReceiver: {
+    onOpen: (send: (frame: unknown) => boolean) => void;
+    onClose: () => void;
+    onFrame: (frame: any, send: (frame: unknown) => boolean) => void;
+  } | null = null;
   /// The workspace's lock, once pinned (null: none, the control plane is trusted as before). Its state null: lock.json
   /// is broken, nobody is admitted.
   lock: KeptLock | null;
@@ -669,6 +784,11 @@ export class Cloud {
   /// Which of a locked workspace's rigs its person signed for (rigs/adds.ts sets it): until then none of them is
   /// taken, the control plane's word counting for nothing there.
   rigVouched: (workspace: string, rig: Rig) => boolean = () => false;
+  /// What a rig of `workspace` must have before anything under a grant goes to it (rigs/module.ts sets it): null when
+  /// nothing waits for it, else resolved once it got there, rejected with why nothing may be sent.
+  rigFirst: (workspace: string, rig: string, wait: RigWait) => Promise<void> | null = () => null;
+  /// Highest revocation mailbox sequence known by this full station for `rig` (attached on grant-gated RPCs).
+  rigRevSeq: (rig: string) => number = () => 0;
   /// The plane's chain of a workspace this station joined and pins no lock of (`leftOut` "unpinned"), where that chain
   /// moved: what this station may come to keep once the state the logs and bodies make names it (mesh/moved-pin.ts),
   /// never by the plane's word alone (cloud/presence.ts `takeFromPlane`). By workspace; let go once pinned.
@@ -907,7 +1027,7 @@ export class Cloud {
     if (id === "") return null;
     const l = this.locked(at);
     if (l !== null) return l.state;
-    return personalVaultLock(this, id, { chains: personChainsOf(this), members: seenDevicesOf(this) }, held);
+    return personalVaultLock(this, id, { chains: personChainsOf(this), members: seenDevicesOf(this) }, held, lockOffSafeRoots(this.lockOff(at), id));
   }
 
   /// The personal chains selected for each member outside security mode (GET /vault/boxes); empty in security mode.
@@ -915,7 +1035,7 @@ export class Cloud {
     const at = ws === undefined || ws === null || ws === this.home() ? null : ws;
     const id = this.idOf(at);
     if (id === "" || this.locked(at) !== null) return {};
-    return personalVaultChains(id, { chains: personChainsOf(this), members: seenDevicesOf(this) }, held);
+    return personalVaultChains(id, { chains: personChainsOf(this), members: seenDevicesOf(this) }, held, lockOffSafeRoots(this.lockOff(at), id));
   }
 
   /// All valid kept personal-lock chains of `sub` on this station outside security mode (GET /vault/boxes `ownChains`).
@@ -932,7 +1052,15 @@ export class Cloud {
     const at = ws === undefined || ws === null || ws === this.home() ? null : ws;
     const id = this.idOf(at);
     if (id === "" || this.locked(at) !== null) return {};
-    return personalVaultChainPaths(id, { chains: personChainsOf(this), members: seenDevicesOf(this) }, held);
+    return personalVaultChainPaths(id, { chains: personChainsOf(this), members: seenDevicesOf(this) }, held, lockOffSafeRoots(this.lockOff(at), id));
+  }
+
+  /// Security-mode-off `safe_root` boundaries per member outside security mode (`GET /vault/boxes` `safeRoots`).
+  vaultSafeRoots(ws?: string | null): Record<string, string> {
+    const at = ws === undefined || ws === null || ws === this.home() ? null : ws;
+    const id = this.idOf(at);
+    if (id === "" || this.locked(at) !== null) return {};
+    return Object.fromEntries(lockOffSafeRoots(this.lockOff(at), id));
   }
 
   /// What says which of the stations the control plane lists in `ws` are the workspace's: the lock in force, or, where
@@ -1138,6 +1266,79 @@ export class Cloud {
     return this.forceOf(ws, l, root).word;
   }
 
+  /// A moved return this station could not take yet (an owner's latest log or a body it lacks, or its write failed), by
+  /// workspace id: the newest brought of each, tried again as a log or a body comes (`forceChanged`), never on a timer.
+  private pendingMovedReturns = new Map<string, { ws: string | null; entries: Entry[]; body: unknown; log: unknown }>();
+
+  /// `ws`'s pinned chain moved, and `entries` (a whole chain from its own other genesis) follows it as an owner said
+  /// (`movedReturn`: `{from, body, log?}`, the cloud's or a device's, trusted for nothing; pion/rules `moved_return_ok`
+  /// with the logs and bodies kept here, the body brought among them and the owner's log it carries read beside those
+  /// kept for this once, never over one kept: `chainsWithLog`): the old genesis is kept among those turned off here (its
+  /// entries not, so nothing brought later puts it back: `keepLock` refuses its genesis for good), the new chain pinned
+  /// in its place. Where the rules refuse it, or what it writes fails, kept to try again (`pendingMovedReturns`), the
+  /// moved chain still pinned. Whether it was taken.
+  acceptMovedReturn(entries: Entry[], ws: string | null = null, movedReturn?: unknown): boolean {
+    const home = this.isHome(ws);
+    const l = this.lockOf(ws);
+    const st = l?.state;
+    const id = this.idOf(ws);
+    const first = entries[0];
+    if (l === null || l === undefined || !st || st.disabled || st.moved === undefined || first === undefined || first.seq !== 0 || first.kind !== "genesis") {
+      this.pendingMovedReturns?.delete(id);
+      return false;
+    }
+    const next = entryHash(first);
+    if (next === st.genesis) return false;
+    const mr = movedReturn as { from?: unknown; body?: unknown; log?: unknown } | null | undefined;
+    const fits = mr?.from === st.genesis && succeedBodyOk(mr.body, id, st.genesis, next);
+    const was = this.pendingMovedReturns?.get(id);
+    const same = was !== undefined && entryHash(was.entries[0]!) === next;
+    const body = fits ? mr!.body : same ? was!.body : null;
+    const carried = fits ? mr!.log : same ? was!.log : undefined;
+    const kept = [...this.bodies(ws).all().values()];
+    const chains = chainsWithLog(personChainsOf(this).every().map(([, es]) => es), carried);
+    const r = movedReturnOk(id, l.entries, entries, chains, body === null ? kept : [...kept, body], nowSecs());
+    const waiting = { ws, entries, body, log: carried };
+    if ("refusal" in r) {
+      (this.pendingMovedReturns ??= new Map()).set(id, waiting);
+      log.info("lock", "a chain that follows the moved one waits for what proves it here", { why: r.refusal, ...(home ? {} : { workspace: ws }) });
+      return false;
+    }
+    const path = home ? lockPath(this.data) : joinedLockPath(this.data, ws!);
+    this.writing = true;
+    try {
+      mkdirSync(dirname(path), { recursive: true }); // sync: atomic lock return with lock.json
+      // (the new chain with the moved genesis it went back from, in one write: that genesis turned off here after it,
+      // and again as lock.json is next read should that not be written, `readLock`; never the other way round, which a
+      // stop between would leave with nothing pinned)
+      writePrivate(path, JSON.stringify({ entries, returnedFrom: st.genesis }, null, 2));
+    } catch (error) {
+      // (not written: the moved chain stays pinned, the return tried again as the next log or body comes)
+      (this.pendingMovedReturns ??= new Map()).set(id, waiting);
+      this.planeLockSent?.delete("get:" + (ws ?? ""));
+      log.error("lock", "a chain that follows the moved one could not be written", { error: (error as Error).message, ...(home ? {} : { workspace: ws }) });
+      wall.after(100, () => (this.writing = false)); // timer: a debounce of a burst (its own write, which the watch sees a moment later)
+      return false;
+    }
+    this.pendingMovedReturns?.delete(id);
+    if (home) this.lock = { entries, state: r.state, returnedFrom: st.genesis };
+    else this.joinedLocks.set(ws!, { entries, state: r.state, returnedFrom: st.genesis });
+    this.resetReceipts?.set(path, null);
+    archiveReturned(path, st.genesis);
+    (this.offLogs ??= new Map()).delete(path);
+    wall.after(100, () => (this.writing = false)); // timer: a debounce of a burst (its own write, which the watch sees a moment later)
+    this.planeLockSent?.delete("get:" + (ws ?? ""));
+    log.info("lock", "the workspace lock went back from its people's logs to a chain of its own, as an owner said", { from: st.genesis.slice(0, 12), to: next.slice(0, 12), ...(home ? {} : { workspace: ws }) });
+    if (home) this.refilter();
+    else this.tell();
+    return true;
+  }
+
+  /// Each moved return waiting (`pendingMovedReturns`) tried again, at this station's clock now: a log or a body came.
+  private retryMovedReturns() {
+    for (const [, p] of [...(this.pendingMovedReturns ?? new Map())]) this.acceptMovedReturn(p.entries, p.ws, null);
+  }
+
   /// Told by the person logs as they are made (personChainsOf): a change of any log makes every moved state again, and
   /// what each of them now says, said; the logs a state needs count as heard in its workspace.
   heardPersons(chains: PersonChains) {
@@ -1151,6 +1352,7 @@ export class Cloud {
   /// Each moved workspace's state made again where what it is made of changed; where what one says did, told (the
   /// home one's stations through the roster, as a lock's change is).
   private forceChanged() {
+    if ((this.pendingMovedReturns?.size ?? 0) > 0) this.retryMovedReturns();
     let told = false, home = false;
     const locks: [string | null, KeptLock | null][] = [[null, this.lock], ...[...(this.joinedLocks ?? new Map())].map(([ws, l]) => [ws, l] as [string | null, KeptLock | null])];
     for (const [ws, l] of locks) {
@@ -1547,18 +1749,23 @@ export class Cloud {
       this.writing = true;
       try {
         mkdirSync(dirname(path), { recursive: true });
-        writePrivate(path, JSON.stringify(kept.aside.length > 0 ? { entries: kept.entries, aside: kept.aside } : { entries: kept.entries }, null, 2));
+        // (the moved genesis it went back from, kept with it: `.off` written again as it is next read, `readLock`)
+        const rf = had?.returnedFrom === undefined ? {} : { returnedFrom: had.returnedFrom };
+        writePrivate(path, JSON.stringify(kept.aside.length > 0 ? { entries: kept.entries, aside: kept.aside, ...rf } : { entries: kept.entries, ...rf }, null, 2));
         rmSync(resetReceiptPath(path), { force: true }); // sync: clear stale reset receipt atomically on lock write
         this.resetReceipts?.set(path, null);
       } finally {
         wall.after(100, () => (this.writing = false));
       }
-      set({ entries: kept.entries, ...(kept.aside.length > 0 ? { aside: kept.aside } : {}), state });
+      set({ entries: kept.entries, ...(kept.aside.length > 0 ? { aside: kept.aside } : {}), state, ...(had?.returnedFrom === undefined ? {} : { returnedFrom: had.returnedFrom }) });
       const which = home ? {} : { workspace: ws };
       if (state!.disabled) {
         // Off: nothing pinned, the control plane trusted as before (it sends its lists again on the next frame).
         const wasOff = readOff(path);
-        this.offWritten(path, { genesis: [...wasOff.genesis.filter((h) => h !== state!.genesis), state!.genesis], logs: { ...wasOff.logs, [state!.genesis]: kept } });
+        // (and the moved genesis it went back from where `.off` does not name it yet, in the same write: lock.json, the
+        // one place that says it, goes now)
+        const back = had?.returnedFrom !== undefined && had.returnedFrom !== state!.genesis && !wasOff.genesis.includes(had.returnedFrom) ? [had.returnedFrom] : [];
+        this.offWritten(path, { genesis: [...wasOff.genesis.filter((h) => h !== state!.genesis), ...back, state!.genesis], logs: { ...wasOff.logs, [state!.genesis]: kept } });
         rmSync(path, { force: true });
         set(null);
         log.info("lock", "the workspace lock was turned off by its owner", which);
@@ -1765,10 +1972,34 @@ export class Cloud {
     return (s.joined ?? []).find((j) => j.workspace === ws)?.rig ?? null;
   }
 
+  /// Active Monoid Garden binding for full workspace `ws` (defaults to home); null for rigs or when disconnected.
+  gardenFor(ws?: string | null): CloudGarden | null {
+    const s = this.state;
+    if (s === null || !s.workspace || this.removed()) return null;
+    const target = ws ?? s.workspace;
+    if (target === s.workspace) return s.rig === undefined ? (s.garden ?? null) : null;
+    const j = (s.joined ?? []).find((m) => m.workspace === target);
+    return j !== undefined && j.rig === undefined ? (j.garden ?? null) : null;
+  }
+
   /// Whether this machine is in at least one workspace and every workspace it is in is tasks-only (rig).
   isRigOnly(): boolean {
     const all = this.memberships();
     return all.length > 0 && all.every((m) => m.rig !== undefined);
+  }
+
+  /// Every workspace this station is in as a full station, its home one first, those it takes no members of now too
+  /// (`leftOut`), as cloud.json says; none once removed. Whether it left one goes by this, never by `fullMemberships`.
+  joinedWorkspaces(): string[] {
+    const home = this.home();
+    if (home === null) return [];
+    return [...new Set([home, ...(this.state?.joined ?? []).flatMap((j) => (j.rig === undefined ? [j.workspace] : []))])];
+  }
+
+  /// The same, null while it is not known: no cloud.json, none that can be reached, or one that names no workspace (one
+  /// that does not read leaves the state as it was, `reload`). Nothing kept of a workspace is let go of by that.
+  knownWorkspaces(): string[] | null {
+    return this.state === null || (!this.state.workspace && !this.removed()) ? null : this.joinedWorkspaces();
   }
 
   /// The full (non-rig) workspaces this station is in.

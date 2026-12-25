@@ -13,8 +13,7 @@ import { chatCreate } from "../sessions/opened.ts";
 import { chatArchive } from "../sessions/chat-archive.ts";
 import { chatConfigure } from "../sessions/chat-configure.ts";
 import type { Args } from "../sessions/args.ts";
-import { chatList, chatRead, elsewhere, linkedSession, readAfar, scopeOf, sessionHistory } from "../sessions/others.ts";
-import { suggestArchive } from "../sessions/review.ts";
+import { chatList, chatRead, elsewhere, linkedSession, linkedWorkspace, readAfar, scopeOf, sessionHistory } from "../sessions/others.ts";
 import { STILLFAIL_SURFACE } from "../store/store.ts";
 import { sessionUsage } from "../read/usage.ts";
 import type { UsageGroup } from "../store/usage.ts";
@@ -274,7 +273,7 @@ export const CHAT_HISTORY = {
 export const CHAT_LIST = {
   name: "chat_list",
   description:
-    "List chats on this or another/all stations, latest first, with title, agents, project, last message and link. Filter by query/model/created_by/archived/project; paginate with offset; compact for bulk scans.",
+    "List chats on this or another/all stations, latest first, with title, agents, tags, last message and link. Filter by query/model/created_by/archived; paginate with offset; compact for bulk scans.",
   inputSchema: {
     "type": "object",
     "properties": {
@@ -293,10 +292,6 @@ export const CHAT_LIST = {
       "archived": {
         "type": "boolean",
         "description": "false: active; true: archived; omit: both."
-      },
-      "project": {
-        "type": "string",
-        "description": "Project name, or \"\" for unclassified."
       },
       "station": {
         "type": "string",
@@ -420,7 +415,7 @@ export const CHAT_CREATE = {
       "runtime": {
         "type": "string",
         "enum": RUNTIME_KINDS,
-        "description": "Runtime (dsh: DeepSeek Harness, grok, cursor, devin, hermes, agy: Antigravity CLI, pi, copilot, kiro, fx, mar: Monoid Agent Runtime). Model alone uses opener's runtime."
+        "description": "Runtime (dsh: DeepSeek Harness, grok, cursor, devin, hermes, agy: Antigravity CLI, pi, copilot, kiro, fx, vibe: Mistral Vibe, mar: Monoid Agent Runtime). Model alone uses opener's runtime."
       },
       "profile": { "type": "string", "description": "Profile ID or unique name." },
       "model": {
@@ -442,7 +437,8 @@ export const CHAT_CREATE = {
       },
       "context": {
         "type": "integer",
-        "description": "The most context it runs with, in tokens."
+        "minimum": 1,
+        "description": "Max context tokens (omit for full window)."
       },
       "preset": {
         "type": "string",
@@ -496,10 +492,10 @@ export const CHAT_CONFIGURE = {
       preset: { type: "string", description: "Apply a preset's model config from this station by name or id (cannot combine with runtime/model/effort/speed/fast/context)." },
       repick: { type: "boolean", description: "Hand account selection back to the station and repick now." },
       for: { type: "string", enum: ["me", "person"], description: "Change ownership: \"me\" to lead this chat as your sub-chat, \"person\" to hand it back to people." },
-      project: { type: "string", description: "Set chat project name (\"\" for unclassified). Silent; cannot combine with model/for changes." },
       tags: { type: "array", items: { type: "string" }, description: "Replace chat tags (max 3)." },
       tags_add: { type: "array", items: { type: "string" }, description: "Add tags (max 3 total)." },
       tags_remove: { type: "array", items: { type: "string" }, description: "Remove tags." },
+      title: { type: "string", description: "Rename a chat you lead (for: \"me\"), not one people named. Alone; rename your own chat with chat_post's title." },
     },
     additionalProperties: false,
   },
@@ -545,7 +541,16 @@ export const SESSION_HISTORY = {
 /// here.
 function afar(hub: Hub, key: string, tool: "chat_read" | "session_history", args: Args): Promise<string> | null {
   const station = typeof args.chat === "string" ? elsewhere(hub, key, args.chat) : null;
-  if (station !== null) return readAfar(hub, key, station, tool, args);
+  if (station !== null) {
+    if (tool === "session_history" && typeof args.chat === "string") {
+      const ws = scopeOf(hub, key);
+      const there = linkedWorkspace(args.chat);
+      if (there !== null && ws !== null && there !== ws) {
+        return Promise.reject(new Error(`${args.chat} is a chat of another workspace: its execution history is not shared with your workspace; read the chat itself with chat_read`));
+      }
+    }
+    return readAfar(hub, key, station, tool, args);
+  }
   // (a chat handed from here to another station is read where it is now: replica/handover.ts)
   const ref = typeof args.chat === "string" ? (linkedSession(args.chat)?.[0] ?? args.chat.trim()) : "";
   const moved = ref === "" ? null : hub.store.handedTo(ref);
@@ -607,11 +612,20 @@ export function sessionUsageOf(hub: Hub, key: string): string {
   return JSON.stringify({ session: key, total: sessionUsage(hub.store.usageOfSession(key)), byPerson: people, note: USAGE_ESTIMATE });
 }
 
+const CHAT_POST_KEYS = new Set([...Object.keys(CHAT_POST.inputSchema.properties), "edit", "options"]);
+
 export function chatTools(hub: Hub): Tool[] {
   return [
     {
       ...CHAT_POST,
       run: async (key, given) => {
+        const unknown = Object.keys(given).filter((k) => !CHAT_POST_KEYS.has(k)).slice(0, 8);
+        if (unknown.length > 0) {
+          const errs: string[] = [];
+          if (typeof given.to !== "string" || given.to.trim() === "") errs.push('missing required parameter "to"');
+          for (const k of unknown) errs.push(`unknown parameter "${k}"`);
+          throw new Error(`invalid arguments for chat_post: ${errs.join("; ")}`);
+        }
         // (what an agent says never ends as a station's notice does: chat.ts NOTICE_MARK)
         const args = typeof given.text === "string" && given.text.includes(NOTICE_MARK) ? { ...given, text: given.text.replaceAll(NOTICE_MARK, "") } : given;
         // Its files and local links in a folder macOS protects copied first, never touched on the station's thread
@@ -623,8 +637,6 @@ export function chatTools(hub: Hub): Tool[] {
         // A held post sent by its id is staged again, as it was written.
         const held = unheld(hub, key, args);
         const said = await withStaged(hub, key, held.args, stillfail, (a) => chatPost(hub, key, a, held));
-        // A turn ended all_done (or final from before): whether the chat is finished is asked in the background.
-        if ((args.kind === "all_done" || args.kind === "final") && !said.startsWith(NOT_POSTED)) suggestArchive(hub, key);
         return said;
       },
       endsTurn: (key, args, said) => typeof args.kind === "string" && !said.startsWith(NOT_POSTED) && nothingUnread(hub, key),

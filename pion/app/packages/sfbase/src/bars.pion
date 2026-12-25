@@ -181,7 +181,52 @@ pub fn bar_slots_of(flat : Array[String], ws : String, active : Option[String]) 
 /// Workspace `ws`'s bar as it is laid out, `active` the place shown (none: no place of the bars): read again as the
 /// bars kept change (the prefs' `barsBy`, bars_picked) and as another of the menu's places is shown (bar_more_shown).
 pub fn bar_slots(src : Source, ws : String, active : Option[String]) -> BarSlots {
-  bar_slots_of(bars_flat(bars_in(src, ws).0), ws, active)
+  bar_slots_of(bars_shown_flat(src, ws), ws, active)
+}
+
+///|
+/// The places of workspace `ws`'s bars (bars_in's, flattened) that show there: none its org hid from the person
+/// (`workspace_place_allowed`), 对话 where none is left. What the prefs keep is never changed by it, so the bars come
+/// back whole as the org shows those places again or another workspace is in view.
+pub fn bars_shown_flat(src : Source, ws : String) -> Array[String] {
+  let shown = collections::arr_filter(bars_flat(bars_in(src, ws).0), fn(p) { workspace_place_allowed(ws, p) })
+  let out = if shown.is_empty() { ["chats"] } else { shown }
+  if monoid_link_available() && !out.contains("monoid-link") {
+    out.push("monoid-link")
+  }
+  out
+}
+
+///|
+/// Workspace `ws`'s bars as bars_in has them, but of the places that show there alone (bars_shown_flat), packed into
+/// sets as the bars' settings keep them (excluding dynamic built-in plugin entry `"monoid-link"`).
+pub fn bars_shown(src : Source, ws : String) -> (Array[Array[String]], Int) {
+  let (sets, cur) = bars_in(src, ws)
+  let flat = bars_flat(sets)
+  let shown = collections::arr_filter(bars_shown_flat(src, ws), fn(p) { p != "monoid-link" })
+  if shown == flat {
+    return (sets, cur)
+  }
+  (settings::pack_bar_places(shown), 0)
+}
+
+///|
+/// Bars `sets` asked of the places that show in workspace `ws`, with each place kept there that its org hides from the
+/// person put back where it stood: taking a place out or moving one never loses one the person cannot see now.
+pub fn bars_with_hidden(src : Source, ws : String, sets : Array[Array[String]]) -> Array[Array[String]] {
+  let kept = bars_flat(bars_in(src, ws).0)
+  let hidden = collections::arr_filter(kept, fn(p) { !workspace_place_allowed(ws, p) })
+  if hidden.is_empty() {
+    return sets
+  }
+  let flat = collections::arr_filter(bars_flat(sets), fn(p) { workspace_place_allowed(ws, p) })
+  for i in 0..<kept.length() {
+    let p = kept[i]
+    if hidden.contains(p) && !flat.contains(p) {
+      collections::arr_insert(flat, if i <= flat.length() { i } else { flat.length() }, p)
+    }
+  }
+  settings::pack_bar_places(flat)
 }
 
 ///|
@@ -201,12 +246,13 @@ pub fn place_icon(place : String) -> String {
     "chats" => "chats"
     "attention" => "bell"
     "files" => "folder"
-    "remote" => "monitor"
+    "remote" => "laptop"
     "profiles" => "quota"
     "connects" => "plug"
     "usage" => "chart"
     "archive" => "archive"
     "vault" => "key"
+    "monoid-link" => "handshake"
     _ => "server"
   }
 }
@@ -258,7 +304,7 @@ fn place_reads(src : Source, ws : String, scope_ : String, place : String, shown
     // (as their pages ask them with nothing chosen in them: sfpages usage_ask's seven days, the archive's first page)
     "usage" if shown => {
       let asks = [("usage", ({ let pairs = [("scope", of), ("days", codec::Json::Number(7.0, Option::None))]; collections::ordered_map_from_array(pairs) }))]
-      // Replay compatibility for pre-#9289 traces recorded with MBUI_AGENT_RATES on and MBUI_USAGE_WORKLOAD off;
+      // Replay compatibility for pre-#9289 traces recorded with STILLFAIL_AGENT_RATES on and STILLFAIL_USAGE_WORKLOAD off;
       // production keeps usage_workload_enabled() true so agentRates stays unsubscribed on Usage cold open.
       if (src.asks_agent_rates)() && !(usage_workload_enabled.v)() {
         asks.push(("agentRates", ({ let pairs = [("scope", of)]; collections::ordered_map_from_array(pairs) })))
@@ -457,7 +503,7 @@ pub fn places_ahead_node(v : view::View, src : Source, bar : () -> Option[String
     match bar() {
       Some(ws) => {
         // (the bar's slots: the first places kept, in their order; the rest are its menu's, sfapp's bar_menu.mbt)
-        let flat = bars_flat(bars_in(src, ws).0)
+        let flat = bars_shown_flat(src, ws)
         let places = if flat.length() > bar_slots_most { collections::array_slice_clamp(flat, 0, bar_slots_most) } else { flat }
         // (each told once already since what was kept was last forgotten, its value kept: nothing held)
         if (places_seed_enabled.v)() && mine.seeded.get() == ahead_seed_gen.get().to_string() + " " + ws + " " + places.join(",") {

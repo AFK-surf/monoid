@@ -62,3 +62,17 @@ export function parseMount(mount: string): { display: string; server: string; st
   return pinned ? { display, server, station: at[1]!, named } : { display, server, named };
 }
 
+/// Normalizes MCP mount specs (`[<display>=]<server>[@<station>]`) into sorted, deduplicated `(real_server, station)`
+/// keys (`<server>` or `<server>@<station>`), dropping display prefixes so peer online/offline `collides` renames
+/// never flip warm process reuse checks.
+export function normalizeMcpMounts(mounts: readonly string[]): string[] {
+  const keys = new Set<string>();
+  for (const m of mounts) {
+    if (!m) continue;
+    const { server, station } = parseMount(m);
+    if (!server) continue;
+    keys.add(station ? `${server}@${station}` : server);
+  }
+  return [...keys].sort();
+}
+

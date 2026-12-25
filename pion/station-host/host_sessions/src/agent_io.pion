@@ -5,7 +5,7 @@ import "proc"
 // An agent's lines both ways, whoever carries them: its own child's pipes (a process started for the turn) or a runner's
 // socket (a process kept warm, or left running by the process before: warm.pion). `consumed` is told how many bytes of
 // its stdout were taken in, whole lines alone, so a runner acknowledges no more (RunnerSocket::consumed); `pid` is the
-// process whose exit ends a wait on it (agy_state.pion `wait_idle`).
+// process whose exit ends a wait on it (warm.pion `warm_session`).
 struct AgentIo {
   write : (String) -> Result[Unit,String]
   read : () -> Result[AgentOutput,String]
@@ -72,18 +72,24 @@ fn child_io(w : World, child : proc::Child, wait_ms : Int, stop : host_runtime::
   child_io_from(
     child.pid,
     fn(line : String) -> Result[Unit,String] { write_line(w,child,line) },
-    fn(limit : Int, ms : Int) -> Result[proc::ReadChunk,String] { proc::child_read_stdout_timeout(w,child,limit,ms) },
-    fn(limit : Int, ms : Int) -> Result[proc::ReadChunk,String] { proc::child_read_stderr_timeout(w,child,limit,ms) },
+    fn(limit : Int, ms : Int) -> Result[proc::ReadChunk,String] { Ok(proc::child_read_stdout_timeout(w,child,limit,ms)?) },
+    fn(limit : Int, ms : Int) -> Result[proc::ReadChunk,String] { Ok(proc::child_read_stderr_timeout(w,child,limit,ms)?) },
     wait_ms,
     stop,
   )
+}
+
+// What was read of an agent, or that it is heard no more (`unheard`): said only once all its runner still had was read,
+// so a turn whose end was kept still ends as it did.
+fn heard(unheard : Bool, got : AgentOutput) -> Result[AgentOutput,String] {
+  match got { Idle if unheard => Err(AGENT_UNHEARD); _ => Ok(got) }
 }
 
 // The runner `link` serves: each line written through it, what it says read from what was acknowledged on.
 fn link_io(w : World, link : RunnerSocket) -> AgentIo {
   AgentIo::{
     write: fn(line : String) -> Result[Unit,String] { link.send(RunnerWrite::{op:"write",data:base_codec::base64_encode(line.to_bytes())}.to_json()+"\n") },
-    read: fn() -> Result[AgentOutput,String] { link.read(w) },
+    read: fn() -> Result[AgentOutput,String] { heard(link.unheard, link.read(w)?) },
     consumed: fn(n : Int64) -> Unit { link.consumed(n) },
     pid: link.pid,
   }

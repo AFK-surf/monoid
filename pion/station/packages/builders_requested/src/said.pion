@@ -521,9 +521,10 @@ pub fn said_step(
           if !is_person || !same_auth {
             return Ok(SaidPublishOutcome::Restart)
           }
-          let wrote = match tx.run(
+          let wrote = match tx.run_outflow_thread_json(
             "UPDATE thread_state SET said_other_n=?, said_other_known=1 WHERE thread=? AND said_n=?",
             [found, t, sql_db::row_val(c, "n")],
+            t,
           ) {
             Ok(n) => n
             Err(e) => return Err(builders_core::StepError::Sql(e))

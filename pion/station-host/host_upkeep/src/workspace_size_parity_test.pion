@@ -1,3 +1,4 @@
+import "sql_db"
 // Parity tests for `station/test/workspace-size.test.ts`:
 // `WorkspaceWatch` over-limit warning, hourly reminder, partial vs complete cleanup reset,
 // per-(chat, station) restart persistence, concurrent limit-raise retention, `limit` tool validation,
@@ -18,7 +19,8 @@ fn ws_size_dir(tag : String) -> String {
   dir
 }
 
-test "workspace-size parity: over-limit warning, hourly reminder, cleanup reset, and stopped-chat silence" {
+test "workspace-size parity: over-limit warning, hourly reminder, cleanup reset, and stopped-chat silence" (w : World) {
+  station_sys::set_world(w)
   let data = ws_size_dir("hourly")
   let watch = WorkspaceWatch::new(data)
   let told : Array[(String, Int64, Int64, Bool)] = []
@@ -58,7 +60,8 @@ test "workspace-size parity: over-limit warning, hourly reminder, cleanup reset,
   debug_assert(told.length() == 3, "stopped chat not woken")
 }
 
-test "workspace-size parity: per-(chat, station) limits and reminder state survive restart" {
+test "workspace-size parity: per-(chat, station) limits and reminder state survive restart" (w : World) {
+  station_sys::set_world(w)
   let data = ws_size_dir("restart")
   debug_assert(station_sys::mkdir_p(data + "/remote/used"), "mkdir remote/used")
   let hash = crypto::sha256_hex(base_codec::json_stringify(base_codec::json_str("s1")).to_bytes())
@@ -93,7 +96,8 @@ test "workspace-size parity: per-(chat, station) limits and reminder state survi
   debug_assert(told.length() == 3 && told[2].0 == "s1" && told[2].1 == "/remote", "s1 studio warned at 21 GiB")
 }
 
-test "workspace-size parity: concurrent limit raise during notify is kept and limit tool validates input" {
+test "workspace-size parity: concurrent limit raise during notify is kept and limit tool validates input" (w : World) {
+  station_sys::set_world(w)
   let data = ws_size_dir("concurrent")
   let watch = WorkspaceWatch::new(data)
   let working = fn(_s : String) -> Bool { true }
@@ -112,7 +116,8 @@ test "workspace-size parity: concurrent limit raise during notify is kept and li
   debug_assert(watch.limit_sys("s1", "ws1", "unknown-st", base_codec::json_obj([("limit_gib", base_codec::json_int(25))])).is_err(), "reject unknown remote")
 }
 
-test "workspace-size parity: footprint walk stops over limit and ignores symlinks" {
+test "workspace-size parity: footprint walk stops over limit and ignores symlinks" (w : World) {
+  station_sys::set_world(w)
   let root = ws_size_dir("walk")
   let work = root + "/work"
   debug_assert(station_sys::mkdir_p(work), "mkdir work")
@@ -153,7 +158,8 @@ test "workspace-size parity: footprint walk stops over limit and ignores symlink
   let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), root.as_cstr(), -1, 30000)
 }
 
-test "workspace-size parity: 5-minute background sweep schedule warns initially and repeats after 1 hour (12 intervals)" {
+test "workspace-size parity: 5-minute background sweep schedule warns initially and repeats after 1 hour (12 intervals)" (w : World) {
+  station_sys::set_world(w)
   let data = ws_size_dir("schedule")
   let watch = WorkspaceWatch::new(data)
   let told : Array[Int64] = []
@@ -243,7 +249,8 @@ test "workspace-size parity: WorkspaceReader shares single-flight walks, refresh
   reader2.close()
 }
 
-test "workspace-size parity: consider_disk_with enforces WorkspaceReader single-flight, cache reuse, and exact path attribution" {
+test "workspace-size parity: consider_disk_with enforces WorkspaceReader single-flight, cache reuse, and exact path attribution" (w : World) {
+  station_sys::set_world(w)
   let data = ws_size_dir("consider-disk-reader")
   let watch = WorkspaceWatch::new(data)
   let working = fn(_s : String) -> Bool { true }
@@ -289,7 +296,8 @@ test "workspace-size parity: consider_disk_with enforces WorkspaceReader single-
   let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), data.as_cstr(), -1, 30000)
 }
 
-test "workspace-size parity: patrol_sessions_loop schedules first check at 1m, repeats every CHECK_MS (5m), and reminds after 1h" {
+test "workspace-size parity: patrol_sessions_loop schedules first check at 1m, repeats every CHECK_MS (5m), and reminds after 1h" (w : World) {
+  station_sys::set_world(w)
   // Mirrors station/test/workspace-size.test.ts:134-161 through production patrol_sessions_loop.
   let data = ws_size_dir("patrol-loop")
   let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -344,15 +352,16 @@ test "workspace-size parity: patrol_sessions_loop schedules first check at 1m, r
   let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), data.as_cstr(), -1, 30000)
 }
 
-test "workspace-size parity: top-level patrol_sessions invokes real measure callback on real stillfail.db" {
+test "workspace-size parity: top-level patrol_sessions invokes real measure callback on real stillfail.db" (w : World) {
+  station_sys::set_world(w)
   let data = ws_size_dir("patrol-top")
   let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic("create db: " + e.message) }
   db.close()
   let stop = host_runtime::CancelToken::new()
   let calls = [0]
   let owner = SessionMaintenance::{
-    with_idle: fn(_k : String, _t : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
-    with_archived: fn(_k : String, _t : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
+    with_idle: fn(_db : sql_db::Db, _k : String, _t : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
+    with_archived: fn(_db : sql_db::Db, _k : String, _t : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
     pack_history: fn(_k : String, _c : host_runtime::CancelToken) -> Result[Unit, String] { Ok(()) },
   }
   let res = patrol_sessions(
@@ -360,7 +369,7 @@ test "workspace-size parity: top-level patrol_sessions invokes real measure call
     stop,
     data,
     owner,
-    3600000L,
+    fn() -> Option[Int64] { Some(3600000L) },
     fn(_d : sql_db::Db, _now : Int64) -> Result[Unit, String] {
       calls[0] = calls[0] + 1
       host_runtime::cancel(stop)

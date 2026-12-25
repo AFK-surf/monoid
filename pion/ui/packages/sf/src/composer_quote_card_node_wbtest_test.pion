@@ -1,4 +1,6 @@
 import "collections"
+import "dmath"
+import "paint"
 import "signals"
 import "ui"
 import "view"
@@ -29,4 +31,46 @@ test "composer quote card: its words, the line under them the caller's, ✕ taki
   tt.click(.Button, label="移除引用")
   tt.draw()
   if !(removed.v == 1) { panic("assert_eq failed at composer_quote_card_node_wbtest.mbt:35") }
+}
+
+///|
+test "composer quote card: as round as the corner given, the look's ladder not rounding it; its ✕ on that curve as the corner changes" {
+  for comma in [false, true] {
+    let tt = ui::Tester::new(fn(_c) { }, w=360.0, h=240.0, platform=0, corners_held=false, loc="src/controls/composer_quote_card_node_wbtest_test.pion:45@ui")
+    set_dark(Some(false))
+    set_comma_look(comma)
+    ui::set_tree_theme(ui_theme_now)
+    let corner = signals::signal(12.0, same=fn(a, b) { a == b })
+    let tips = TipLayer::new(fn() { Option::None })
+    let comment = ui::Field::new()
+    let card : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    ui::set_view_app(fn(root) {
+      root.box(fn(page) {
+        page.pad(.Is(24.0), loc="src/controls/composer_quote_card_node_wbtest_test.pion:55@ui").width(.Is(Some(300.0)), loc="src/controls/composer_quote_card_node_wbtest_test.pion:55@ui") |> ignore
+        card.v = Some(composer_quote_card_node(page, tips, fn() { "agent" }, fn() { "这段要改" }, fn() { "" }, fn(b) { ui::field(b, comment, placeholder="说点什么", max_lines=1, enter_sends=true) |> ignore }, fn() { }, fn() { "移除引用" }, corner=fn() { corner.get() }, loc="src/controls/composer_quote_card_node_wbtest_test.pion:56@ui"))
+      }, loc="src/controls/composer_quote_card_node_wbtest_test.pion:54@ui")
+      |> ignore
+    })
+    for r in [12.0, 18.0] {
+      corner.set(r)
+      tt.draw()
+      let c = collections::opt_unwrap(card.v)
+      let drawn = collections::opt_unwrap(ui::view_tree()).drawn()
+      let (x, y, w) = match collections::arr_find_first(drawn, fn(d) { d.id == c.id() }) {
+        Some(d) => {
+          if !((d.radius - r).abs() < 0.01) { panic("assertion failed: comma \{comma}: the card \{dmath::format_double_shortest(d.radius)} round, not \{dmath::format_double_shortest(r)}") }
+          (d.x, d.y, d.w)
+        }
+        Option::None => { panic("abort: comma \{comma}: the card not drawn") }
+      }
+      // (what holds it and its ✕, its ground and corners the card's)
+      let rounds = collections::arr_filter(drawn, fn(d) { d.x == x && d.y == y && d.w == w && d.id != c.id() && (d.radius - r).abs() < 0.01 })
+      if rounds.is_empty() { panic("assertion failed: comma \{comma}: what holds the card not \{dmath::format_double_shortest(r)} round") }
+      let m = paint::smooth_middle(r)
+      let (bx, by, bw, bh) = collections::opt_unwrap(tt.query(.Button, label="移除引用")).rect
+      if !((bx + bw / 2.0 - (x + w - m)).abs() < 0.01 && (by + bh / 2.0 - (y + m)).abs() < 0.01) { panic("assertion failed: comma \{comma}, \{dmath::format_double_shortest(r)}: the ✕ at \{dmath::format_double_shortest(bx + bw / 2.0)},\{dmath::format_double_shortest(by + bh / 2.0)} off the curve") }
+    }
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
 }

@@ -1,5 +1,6 @@
 // The register's rules (maint.pion), as `client/core-ts/test/maintenance.test.ts` holds the TypeScript core's: a whole
-// task only in a quiet, forced after tries or opens where readers wait and never while a page is shown where none does;
+// task only in a quiet, forced after tries or opens where readers wait and never while a page is shown where none does
+// (nor natively while none is: a large log's index, `VACUUM`);
 // a step's size halved to its least as it runs out and doubled again after steps that held; a task after those it runs
 // after; the register made of `maintenance.json` (`maint_gen.pion`).
 
@@ -37,10 +38,42 @@ test "a whole task runs only in a quiet, is forced after tries or opens where re
   maint_must(maint_whole_may(vacuum, 99, 99, at(1000L, false, false), 1000L + 10L * MAINT_IDLE_MS) == 1, "vacuum: in a quiet, budgeted")
   maint_must(maint_whole_may(vacuum, 99, 99, at(1000L, false, false), 1000L + MAINT_IDLE_MS - 1L) == 0, "vacuum: never while asked")
   maint_must(maint_whole_may(vacuum, 99, 99, at(1000L, true, false), 1000L + MAINT_IDLE_HIDDEN_MS) == 2, "vacuum: hidden and quiet, no budget")
+  // (where the budget gives way, hidden and quiet it keeps it: coming back interrupts it; an index of readers is forced
+  // natively as on the web)
+  maint_must(maint_whole_may(vacuum, 99, 99, at(1000L, true, false), 1000L + MAINT_IDLE_HIDDEN_MS, web=false) == 1, "vacuum natively: hidden and quiet, budgeted")
+  maint_must(maint_whole_may(vacuum, 99, 99, at(1000L, true, false), 1000L + MAINT_IDLE_HIDDEN_MS - 1L, web=false) == 0, "vacuum natively: not yet quiet")
+  maint_must(maint_whole_may(index, 0, MAINT_OPENS, at(1000L, false, false), 1000L, web=false) == 2, "an index natively: opens force it")
+  maint_must(maint_whole_may(index, MAINT_TRIES, 1, at(1000L, false, false), 1000L + MAINT_IDLE_HIDDEN_MS, web=false) == 2, "an index natively: tries force it")
+}
+
+test "a large log's index is never forced however often interrupted or left, and natively never has its budget taken" {
+  let log = spec_or_panic("log.index")
+  maint_must(log.whole && log.never && log.after.length() == 0, "whole, never forced, after nothing")
+  for name in ["log.index:entry_edit", "log.index:entry_n"] {
+    let s = spec_or_panic(name)
+    maint_must(s.name == "log.index", name)
+    for tries in [0, MAINT_TRIES, 99] {
+      for opens in [1, MAINT_OPENS, 99] {
+        let what = name + " tries " + tries.to_string() + " opens " + opens.to_string()
+        maint_must(maint_whole_may(s, tries, opens, at(1000L, false, false), 1000L + MAINT_IDLE_MS, web=false) == 1, what + ": shown, quiet")
+        maint_must(maint_whole_may(s, tries, opens, at(1000L, true, false), 1000L + MAINT_IDLE_HIDDEN_MS, web=false) == 1, what + ": hidden, quiet")
+        maint_must(maint_whole_may(s, tries, opens, at(1000L, true, false), 1000L + 100L * MAINT_IDLE_MS, web=false) == 1, what + ": hidden long")
+        maint_must(maint_whole_may(s, tries, opens, at(1000L, false, false), 1000L + MAINT_IDLE_MS - 1L, web=false) == 0, what + ": asked")
+        maint_must(maint_whole_may(s, tries, opens, at(1000L, false, false), 1000L, web=false) == 0, what + ": just after the first views")
+        maint_must(maint_whole_may(s, tries, opens, at(1000L, false, false), 1000L + MAINT_IDLE_MS) == 1, what + ": web shown")
+        maint_must(maint_whole_may(s, tries, opens, at(1000L, true, false), 1000L + MAINT_IDLE_HIDDEN_MS) == 2, what + ": web hidden, no budget lest it starve")
+        maint_must(maint_whole_may(s, tries, opens, at(1000L, false, false), 1000L) == 0, what + ": web, just after the first views")
+      }
+    }
+  }
+  maint_must(maint_is_small_index(THREAD_UNREAD_NAME) && maint_is_small_index(THREAD_LISTED_ID_NAME) && maint_is_small_index(SESSION_LISTED_KEY_NAME), "the small tables' indexes")
+  for name in ["entry_n", "entry_edit", "entry_person", "letter_n", "transcript_n", "said_station_at", "said_at", "slack_said_at", "slack_said_user"] {
+    maint_must(!maint_is_small_index(name), "a large log's: " + name)
+  }
 }
 
 test "a step out of its budget is halved to its least and doubled again after steps that held" {
-  let s = MaintSize::new(spec_or_panic("log.bytes"))
+  let s = MaintSize::new(MaintSpec::{ name: "step", whole: false, never: true, recurring: false, after: [], n: 256, least: 8 })
   maint_must(s.n == 256, "first")
   for n in [128, 64, 32, 16, 8, 8] {
     let _ = s.ran_out()
@@ -61,6 +94,17 @@ test "a task runs once those it runs after are done" {
   maint_must(maint_next_of(["room.trim", "jobs.prune"], none) == 1, "the jobs before the room")
   maint_must(maint_next_of(["room.trim"], none) == 0, "the room alone")
   maint_must(maint_next_of([], none) == -1, "none")
+  // A large log's index pending holds back none of what the lists wait on; a small one does.
+  let logs : Map[String, Bool] = Map::new()
+  logs.set("log.index:entry_edit", true)
+  logs.set("log.index:entry_n", true)
+  for name in ["chat.derive", "chat.counts", "chat.remake", "slack.bot"] {
+    maint_must(maint_next_of(["log.index:entry_edit", "log.index:entry_n", name], logs) == 2, name + " not held back")
+  }
+  let small : Map[String, Bool] = Map::new()
+  small.set("log.index:entry_edit", true)
+  small.set("index:thread_unread", true)
+  maint_must(maint_next_of(["log.index:entry_edit", "index:thread_unread", "chat.derive"], small) == -1, "a small index holds them back")
 }
 
 test "the register is maintenance.json's and its kept counts read back" {
@@ -68,9 +112,27 @@ test "the register is maintenance.json's and its kept counts read back" {
   for s in maint_specs() {
     names.push(s.name)
   }
-  maint_must(names == ["jobs.prune", "index", "chat.derive", "chat.counts", "chat.remake", "entry.things", "said.fill", "slack.fill", "slack.who", "slack.identity", "slack.bot", "md.copy", "md.swap", "log.bytes", "room.keep", "md.upgrade", "chat.find", "usage.rollup", "room.vacuum", "room.trim"], "names")
+  maint_must(names == ["jobs.prune", "files.trim", "index", "log.index", "moved.listed", "chat.derive", "chat.folders", "chat.counts", "chat.remake", "chat.tags", "chat.running", "chat.workspace", "index.counted", "session.connect", "session.connect.active", "entry.things", "entry.span", "entry.media", "said.fill", "slack.fill", "slack.who", "slack.identity", "slack.bot", "chat.opened", "opened.layout", "session.detailMeta", "session.jobCols", "shared.reword", "md.copy", "md.swap", "log.bytes", "room.keep", "md.upgrade", "chat.find", "usage.rollup", "room.vacuum", "room.trim"], "names")
+  let job_cols = spec_or_panic("session.jobCols")
+  maint_must(!job_cols.whole && job_cols.never && !job_cols.recurring && job_cols.after == [] && job_cols.n == 16 && job_cols.least == 1, "bounded session.jobCols backfill")
+  let counted = spec_or_panic(maint_chat_index_task("chat_at_work"))
+  maint_must(counted.name == "index.counted" && counted.whole && counted.never && counted.after == ["chat.counts"], "what the list is counted of goes after its counts")
+  maint_must(maint_next_of(["index.counted:chat_group", "chat.counts"], Map::new()) == 1, "the counts first")
+  let moved = spec_or_panic("moved.listed")
+  maint_must(!moved.whole && moved.never && !moved.recurring && moved.after == ["index"] && moved.n == 256 && moved.least == 1, "bounded moves after indexes")
+  for name in ["session.connect", "session.connect.active"] {
+    let connect = spec_or_panic(name)
+    maint_must(!connect.whole && connect.never && !connect.recurring && connect.after == [] && connect.n == 256 && connect.least == 1, "independent bounded connect pages")
+  }
   maint_must(spec_or_panic("room.vacuum").whole && spec_or_panic("room.vacuum").never, "vacuum: whole, never forced")
-  maint_must(spec_or_panic("index:entry_n").whole && !spec_or_panic("index:entry_n").never, "an index: whole, readers wait")
+  maint_must(spec_or_panic("index:thread_unread").whole && !spec_or_panic("index:thread_unread").never, "an index: whole, readers wait")
+  maint_must(spec_or_panic("log.index:entry_n").whole && spec_or_panic("log.index:entry_n").never, "a large log's index: whole, never forced")
+  // (a step's least is one row: a budget too small for a few, the web's, still moves it a row at a time, never stuck)
+  for s in maint_specs() {
+    if !s.whole {
+      maint_must(s.least == 1, s.name + ": least " + s.least.to_string())
+    }
+  }
   maint_must(maint_kept_of(Some(maint_kept_json(2, 3))) == (2, 3), "kept read back")
   maint_must(maint_kept_of(Some("not json")) == (0, 0), "unreadable: none")
   maint_must(maint_kept_key("index:x") == "task index:x", "key")

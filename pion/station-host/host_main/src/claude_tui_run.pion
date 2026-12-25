@@ -1,7 +1,9 @@
 // Production `claude-tui` entrypoint wiring `station_hooks_tui::ClaudeTuiIo` onto `TuiDriver`.
 
 import "builders_core"
+import "host_native"
 import "host_shim"
+import "host_upkeep"
 import "station_hooks_tui"
 import "station_drivers"
 import "station_http"
@@ -168,10 +170,37 @@ fn run_claude_tui_os(argv : Array[String], mcp_stdio~ : Bool = false) -> Int {
       }
     },
     spawn_pty_relay: fn(runner : String, relay_args : Array[String], extra_env : Array[(String, String)]) -> Result[Unit, String] {
+      let ls_sock = station_sys::env_get("STILLFAIL_LAUNCH_SOCKET").unwrap_or("")
+      let ls_key = station_sys::env_get("STILLFAIL_LAUNCH_KEY").unwrap_or("")
+      let base_env : Array[String] = []
+      for entry in station_sys::env_all() {
+        if entry.starts_with("STILLFAIL_LAUNCH_SOCKET=") || entry.starts_with("STILLFAIL_LAUNCH_KEY=") { continue }
+        base_env.push(entry)
+      }
+      let effective_args = if os_name == "linux" && (ls_sock != "" || ls_key != "") {
+        if !host_upkeep::pool_is_launch_socket(ls_sock) || ls_key == "" {
+          return Err("launch_socket: invalid STILLFAIL_LAUNCH_SOCKET or STILLFAIL_LAUNCH_KEY")
+        }
+        let exe = match self_exe {
+          Some(p) if p.length() > 0 => p
+          _ => return Err("launch_socket: failed to resolve current executable for PTY relay")
+        }
+        if !host_native::launch_socket_is_socket(ls_sock) {
+          return Err("launch_socket unavailable (" + ls_sock + "): not a Unix domain socket")
+        }
+        if relay_args.length() < 2 || relay_args[0] != "--relay-pty" {
+          return Err("launch_socket: unexpected PTY relay arguments")
+        }
+        let wrapped : Array[String] = ["--relay-pty", exe, "launch-socket", ls_sock, ls_key]
+        for i in 1..<relay_args.length() { wrapped.push(relay_args[i]) }
+        wrapped
+      } else {
+        relay_args
+      }
       let opts = station_sys::SpawnOptions::{
         program: runner,
-        args: relay_args,
-        env: Some(merge_env_overrides(station_sys::env_all(), extra_env)),
+        args: effective_args,
+        env: Some(merge_env_overrides(base_env, extra_env)),
         cwd: station_sys::getcwd().unwrap_or("."),
         new_pgid: true,
         strip_malloc_space_efficient: true,

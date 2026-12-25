@@ -21,7 +21,8 @@ fn cf_must(cond : Bool, msg : String) -> Unit {
 let CF_WS : String = "ws-find"
 let CF_OTHER : String = "ws-other"
 
-fn cf_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+fn cf_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, fresh_schema : Bool = false) -> ClientCore {
+  if !fresh_schema { seed_empty_account(s, name) }
   let h = match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("chat_find_test: open: " + e.message)
@@ -33,7 +34,7 @@ fn cf_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -
 
 fn cf_brief(address : String, name : String) -> views::StationBrief {
   views::StationBrief::{
-    address, id: address, name, emoji: None, icon: None, online: true, updating: false, offline_text: None,
+    address, id: address, name, emoji: None, icon: None, online: true, updating: false, late: false, offline_text: None,
     reconnecting_text: None, running: 0,
   }
 }
@@ -64,15 +65,22 @@ fn cf_doc(n : Int, id : String, title_n : Int) -> String {
 fn cf_put(core : ClientCore, station : String, n : Int, title_n : Int, doc : Option[String] = None) -> Unit {
   let id = "c-" + n.to_string()
   let json = match doc { Some(value) => value; None => cf_doc(n, id, title_n) }
-  match core.db.run(sql_chat_upsert(), params=[
+  let last_active = 1000L + (n * 7 % 101).to_int64()
+  match core.db.run(SIM_CHAT_UPSERT, params=[
     base_codec::json_str(station), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_int(n),
-    base_codec::json_int(n), base_codec::json_str(id), base_codec::json_null(), base_codec::json_int(1000 + n * 7 % 101),
+    base_codec::json_int(n), base_codec::json_str(id), base_codec::json_null(), base_codec::json_int64(last_active),
     base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(),
     base_codec::json_int(0), base_codec::json_int(0), base_codec::json_str(json),
     base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0),
   ]) {
     sql::SqlResult::Err(e) => panic("chat_find_test: put: " + e.message)
     _ => ()
+  }
+  if core.db.verified_tables.contains("chat_find") {
+    match store::chat_find_mark_one(sql::Burst::in_step(core.db), station, id, last_active) {
+      sql::SqlResult::Err(e) if !e.message.contains("no such table") => panic("chat_find_test: mark: " + e.message)
+      _ => ()
+    }
   }
 }
 
@@ -125,16 +133,36 @@ fn cf_found(core : ClientCore, briefs : Array[views::StationBrief], words : Arra
 
 let CF_QUERIES : Array[String] = ["迁", "迁移", "a", "st", "station", "deploy", "équipe", "slack 重连", "周报 deploy", "maple", "codex", "runner", "新对话", "zzz", "9", "1 st"]
 
+/// The most a search `cf_agree` asks answers.
+let CF_AGREE_MOST : Int = 40
+
+/// The first `limit` ids of a search's ids, as `cf_ids` writes them.
+fn cf_first(ids : Array[String], limit : Int) -> String {
+  let out : Array[String] = []
+  for id in ids {
+    if out.length() < limit && id.length() > 0 { out.push(id) }
+  }
+  out.join(",")
+}
+
 fn cf_agree(core : ClientCore, briefs : Array[views::StationBrief], what : String) -> Unit {
   let opened = [(CF_WS + "/maple", "c-12"), (CF_WS + "/cedar", "sub-c-9"), (CF_WS + "/maple", "c-5")]
   for q in CF_QUERIES {
     let words = present::search_terms(q)
     for picker in [true, false] {
-      for limit in [1, 9, 40] {
+      // (what reading the records answers at the most asked, read once: a smaller limit is its first rows, the
+      // searches asked in the order they always were)
+      let most : Map[String, Array[String]] = Map::new()
+      for exclude in ["", "c-3", "sub-c-6"] {
+        for op in (if picker { [[], opened] } else { [[]] }) {
+          most.set(exclude + "|" + op.length().to_string(), cf_read(core, briefs, words, exclude, CF_AGREE_MOST, picker, op).split(","))
+        }
+      }
+      for limit in [1, 9, CF_AGREE_MOST] {
         for exclude in ["", "c-3", "sub-c-6"] {
           // (⌘K's search orders none by the chats opened: `search_chat_matches`)
           for op in (if picker { [[], opened] } else { [[]] }) {
-            let want = cf_read(core, briefs, words, exclude, limit, picker, op)
+            let want = cf_first(most.get(exclude + "|" + op.length().to_string()).unwrap_or([]), limit)
             let got = cf_found(core, briefs, words, exclude, limit, picker, op)
             cf_must(got == want, what + ": " + q + " picker=" + picker.to_string() + " limit=" + limit.to_string() + " exclude=" + exclude + " opened=" + op.length().to_string() + "\n got  " + got + "\n want " + want)
           }
@@ -218,7 +246,7 @@ test "chat_find: a search reads what it shows, the same at 3x the chats, and a c
 test "chat_find: the rows are made in bounded steps, those already there marked first" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = cf_core(rt, s, "acct-find-steps")
+  let core = cf_core(rt, s, "acct-find-steps", fresh_schema=true)
   // (records written before the rows' table was there: as a database from before opens)
   let _ = core.db.exec("DROP TRIGGER chat_find_put; DROP TRIGGER chat_find_set; DROP TRIGGER chat_find_drop; DROP TABLE chat_find")
   let _ = core.db.exec("BEGIN")
@@ -316,10 +344,10 @@ test "a chat changed in place by this core stays derived: hidden, pinned, a card
   }
   cf_must(made().0.is_none(), "an older core's write in place leaves it to derive again")
   cf_put(core, st, 30, 3)
-  let _ = core.db.run("UPDATE chat SET json = json_set(json, '$.card', json('{\"seq\":3,\"type\":\"options\"}')), made = CASE made WHEN 5 THEN -5 ELSE 5 END WHERE id = 'c-30'")
+  let _ = core.db.run("UPDATE chat SET json = json_set(json, '$.card', json('{\"seq\":3,\"type\":\"options\"}')), made = CASE made WHEN 8 THEN -8 ELSE 8 END WHERE id = 'c-30'")
   let derived = fn(what : String) -> Unit {
     let m = made().0
-    cf_must(m == Some(5L) || m == Some(-5L), what + ": still derived, made=" + (match m { Some(x) => x.to_string(); None => "null" }))
+    cf_must(m == Some(8L) || m == Some(-8L), what + ": still derived, made=" + (match m { Some(x) => x.to_string(); None => "null" }))
   }
   let _ = core.events.apply_sse_batch([wire::Event::{ id: Some("h-1"), name: "hidden", data: "{\"thread\":30,\"hidden\":true}" }])
   derived("hidden")
@@ -395,7 +423,7 @@ test "chat_find: a kept search whose order rests on the chats opened follows an 
 test "chat_find: the rows are a task of the database's register (chat.find), as it is mounted and as a search finds rows left" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = cf_core(rt, s, "acct-find-register")
+  let core = cf_core(rt, s, "acct-find-register", fresh_schema=true)
   // (records written before the rows' table was there: as a database from before opens)
   let _ = core.db.exec("DROP TRIGGER chat_find_put; DROP TRIGGER chat_find_set; DROP TRIGGER chat_find_drop; DROP TABLE chat_find")
   let _ = core.db.exec("BEGIN")
@@ -483,7 +511,7 @@ test "chat_find: batch lookup by ids and links, and shareIn origin/outside flags
 test "chat_find: shareIn shows loading during initial backfill and refreshes automatically when chat.find finishes" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = cf_core(rt, s, "acct-find-share-in-backfill")
+  let core = cf_core(rt, s, "acct-find-share-in-backfill", fresh_schema=true)
   core.set_viewer("lin@example.com", sub="s1", role="owner")
   let _ = core.commit_cloud_me(mt_make_me("s1", "lin@example.com", [(CF_WS, "W", "owner")]), req_seq=1L)
   let _ = store::upsert_workspace(
@@ -550,4 +578,17 @@ test "chat_find: queried shareIn shows loading when index has unrelated rows and
   let pushed = cfp_told(core, 78).join("\n")
   cf_must(pushed.contains("\"loading\":false") && pushed.contains("Unique target"), "queried shareIn refreshes with target once chat.find finishes: " + pushed)
   core.stop()
+}
+
+test "shareIn: a chat no one named is listed as a new chat, never with a blank title" {
+  let doc = fn(title : String) -> base_codec::Json {
+    match base_codec::json_parse("{\"id\":\"c-1\",\"session\":\"s-1\",\"title\":\"" + title + "\"}") {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => panic(e)
+    }
+  }
+  let unnamed = share_in_row("ws/st1", "Maple", "c-1", Some(1), doc(""), "en")
+  cf_must(present::cj_string(unnamed, "title") == Some("New chat"), "untitled: " + base_codec::json_stringify(unnamed))
+  let named = share_in_row("ws/st1", "Maple", "c-1", Some(1), doc(" Plan "), "en")
+  cf_must(present::cj_string(named, "title") == Some("Plan"), "named, as its list shows it: " + base_codec::json_stringify(named))
 }

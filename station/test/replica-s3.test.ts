@@ -6,6 +6,7 @@ import { liveHeld } from "./live-s3-fixture.ts";
 import { liveOrigins } from "../src/replica/live-restore.ts";
 import { LiveView } from "../src/replica/live-roots.ts";
 import { createHash, createHmac } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -18,7 +19,7 @@ import { Fibers } from "../src/ops/fibers.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { checkConfig } from "../src/accounts/check.ts";
 import { Copies, S3_LEVEL_MIN_MS, historyFile, keptDir } from "../src/replica/copies.ts";
-import { catalogAccess, deleteRoutes } from "../src/replica/catalog-access.ts";
+import { catalogAccess, deleteRoutes, deleteTargetScope } from "../src/replica/catalog-access.ts";
 import { CloudArchive } from "../src/replica/cloud-archive.ts";
 import { cloudDeletes } from "../src/replica/cloud-deletes.ts";
 import { ProgramRunner } from "../src/replica/runner.ts";
@@ -28,9 +29,11 @@ import {
   type NormalizedBackupConfig,
   type NormalizedS3Target,
   applyBackupUpdate,
+  buildBackupView,
   checkBackupConfig,
   keyFingerprint,
   readBackupConfig,
+  targetsMoved,
 } from "../src/replica/backup-config.ts";
 import { parseEncryptionKey, sfb1Open, sfb1OpenStream, sfb1Seal, sfb1SealStream } from "../src/replica/crypto.ts";
 import { S3Fence } from "../src/replica/s3-fence.ts";
@@ -39,8 +42,10 @@ import { routes as copiesRoutes } from "../src/api/routes/copies.ts";
 import { takeBack } from "./reference/replica-restore.ts";
 import { InlineRunner } from "./reference/replica-work.ts";
 import { Store } from "../src/store/store.ts";
-import { markRetireOldGensInTx } from "../src/store/cloud-archive.ts";
-import { HOME, attach, chat, dataDir, rowsOf, station } from "./replica-fakes.ts";
+import type { Traces } from "../src/mesh/traces.ts";
+import { cloudPinnedWs, markRetireOldGensInTx } from "../src/store/cloud-archive.ts";
+import { HOME, OTHER, attach, chat, dataDir, rowsOf, station } from "./replica-fakes.ts";
+import { retryGateFile, s3RetryFingerprint } from "../src/replica/retry-gate.ts";
 
 type Json = any;
 const scopes: Scope.Closeable[] = [];
@@ -70,6 +75,11 @@ function escapeXml(s: string): string {
 class MockS3Server {
   ledgerReads = 0;
   denyFenceRead = false;
+  /// While set, every PUT waits for it before it is read: `heldPut` once one waits, `droppedPut` once one waiting was
+  /// dropped by its client.
+  holdPuts: Promise<void> | null = null;
+  readonly heldPut = Promise.withResolvers<void>();
+  readonly droppedPut = Promise.withResolvers<void>();
   readonly objects = new Map<string, Buffer>();
   readonly uploads = new Map<string, { key: string; parts: Map<number, { etag: string; data: Buffer }> }>();
   readonly abortedUploads: string[] = [];
@@ -80,6 +90,12 @@ class MockS3Server {
   readonly failDeleteKeys = new Map<string, { code: string; message: string }>();
   readonly omitDeleteKeys = new Set<string>();
   probeFault = "";
+  /// While set, every request is answered 500 and counted in `failed`, once `holdFails` (if set) resolves: `heldFail`
+  /// once one waits.
+  failAll = false;
+  failed = 0;
+  holdFails: Promise<void> | null = null;
+  readonly heldFail = Promise.withResolvers<void>();
   maxListKeys = 1000;
   failPartNumber: number | null = null;
   requireAuth = true;
@@ -100,11 +116,18 @@ class MockS3Server {
         resolve();
       });
     });
-    closing.push(() => new Promise<void>((resolve) => this.#server.close(() => resolve())));
+    closing.push(() => new Promise<void>((resolve) => {
+      this.#server.close(() => resolve());
+      // After an aborted upload the client can open a replacement socket and send no request.
+      // The test has already checked the disconnect. Do not wait for that socket to time out.
+      this.#server.closeAllConnections();
+    }));
   }
 
   target(overrides: Partial<NormalizedS3Target> = {}): NormalizedS3Target {
     return {
+      ws: HOME,
+      legacy: true,
       id: "r2main",
       name: "Cloudflare R2",
       endpoint: this.endpoint,
@@ -156,7 +179,23 @@ class MockS3Server {
   }
 
   async #handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (this.holdPuts !== null && req.method === "PUT") {
+      res.on("close", () => { if (!res.writableEnded) this.droppedPut.resolve(); });
+      this.heldPut.resolve();
+      await this.holdPuts;
+      if (res.destroyed) return;
+    }
     const body = await this.#readBody(req);
+    if (this.failAll) {
+      if (this.holdFails !== null) {
+        this.heldFail.resolve();
+        await this.holdFails;
+      }
+      this.failed++;
+      res.writeHead(500, { "content-type": "application/xml" });
+      res.end(`<Error><Code>InternalError</Code><Message>injected failure</Message></Error>`);
+      return;
+    }
     const url = new URL(req.url ?? "/", this.endpoint);
     if (this.requireAuth && !this.#verifySigV4(req, url, body)) {
       res.writeHead(403, { "content-type": "application/xml" });
@@ -492,7 +531,7 @@ class Mesh {
   add(
     id: string,
     workspaces: string[],
-    opts: { made?: { data: string; store: Store }; backup?: NormalizedBackupConfig } = {},
+    opts: { made?: { data: string; store: Store }; backup?: NormalizedBackupConfig; traces?: () => Traces | null } = {},
   ): Node {
     const data = opts.made?.data ?? dataDir(id.slice(0, 4));
     const store = opts.made?.store ?? Store.open(join(data, "stillfail.db"), join(data, "archive"));
@@ -534,6 +573,7 @@ class Mesh {
       changed: () => {},
       restart: async () => null,
       backup: () => node.backup,
+      ...(opts.traces ? { traces: opts.traces } : {}),
     });
     bus.on("replica.", node.copies.answers());
     store.subscribe((c) => node.copies.told(c));
@@ -739,13 +779,13 @@ test("HTTP routes: /copies/settings secret redaction, key generation, secret pre
     fibers,
     changed: () => {},
     restart: async () => null,
-    backup: () => readBackupConfig(config.raw()),
+    backup: () => readBackupConfig(config.raw(), HOME),
   });
   closing.push(async () => await copies.close());
   await copies.start();
 
-  const routeList = copiesRoutes({ copies, retire: {} as any, starts: false, config, changed: () => {} });
-  const call = async (method: string, path: string, bodyObj: unknown, role: "owner" | "member" = "owner") => {
+  const routeList = copiesRoutes({ copies, retire: {} as any, starts: false, config, home: () => HOME, changed: () => {} });
+  const call = async (method: string, path: string, bodyObj: unknown, role: "owner" | "member" = "owner", workspace = HOME) => {
     const r = routeList.find((x) => x.method === method && x.pattern.test(path));
     assert.ok(r, `route ${method} ${path} should exist`);
     const m = path.match(r.pattern)!;
@@ -755,7 +795,7 @@ test("HTTP routes: /copies/settings secret redaction, key generation, secret pre
       query: new URLSearchParams(),
       headers: {},
       body: Buffer.from(bodyObj === undefined ? "" : JSON.stringify(bodyObj), "utf8"),
-      viewer: { workspace: HOME, email: "u@example.com", role, device: "dev1" } as any,
+      viewer: { workspace, email: "u@example.com", role, device: "dev1", home: workspace === HOME } as any,
       lang: "en",
     } as any, m);
   };
@@ -767,12 +807,14 @@ test("HTTP routes: /copies/settings secret redaction, key generation, secret pre
 
   // PUT /copies/settings: create new S3 target without encryptionKey -> auto-generated & returned once
   const put1 = await call("PUT", "/copies/settings", {
+    includeAttachments: false, includeTranscripts: true,
     mode: "manual",
     stations: [B],
     acceptOthers: false,
     s3: [
       {
         name: "My R2",
+        includeAttachments: false,
         endpoint: s3.endpoint,
         bucket: s3.bucket,
         prefix: "/custom-prefix/",
@@ -802,8 +844,43 @@ test("HTTP routes: /copies/settings secret redaction, key generation, secret pre
   const get1 = await call("GET", "/copies/settings", undefined);
   assert.equal(get1.status, 200);
   const get1Text = get1.body.toString("utf8");
+  const settings = JSON.parse(get1Text);
+  assert.equal(settings.includeAttachments, false);
+  assert.equal(settings.includeTranscripts, true);
+  assert.equal(settings.s3[0].includeAttachments, false);
+  assert.equal((await call("PUT", "/copies/settings", { includeAttachments: 1 })).status, 400);
   assert.ok(!get1Text.includes(s3.secretAccessKey));
   assert.ok(!get1Text.includes(genKey));
+  assert.equal(settings.canEditS3, true);
+
+  // Another workspace's owner sees and changes the targets of their own alone, and nothing of this one's: not that it is
+  // there, not by its id, and not what it signs with.
+  const joined = async (method: string, path: string, body?: unknown) => {
+    const r = await call(method, path, body, "owner", OTHER);
+    return { status: r.status, text: r.body.toString("utf8"), json: JSON.parse(r.body.toString("utf8")) };
+  };
+  const theirs = (await joined("GET", "/copies/settings"));
+  assert.equal(theirs.json.canEditS3, true);
+  assert.deepEqual(theirs.json.s3, []);
+  assert.ok(!theirs.text.includes(targetId) && !theirs.text.includes(s3.bucket));
+  assert.notEqual(theirs.json.s3Version, settings.s3Version);
+  const ours = () => JSON.stringify(readBackupConfig(config.raw(), HOME).s3.filter((t) => t.ws === HOME));
+  const kept = ours();
+  assert.equal((await joined("POST", "/copies/s3/test", { id: targetId })).status, 400);
+  assert.equal((await joined("PUT", "/copies/settings", { s3: [{ id: targetId, name: "Taken", endpoint: s3.endpoint, bucket: s3.bucket }] })).status, 400);
+  const made = await joined("PUT", "/copies/settings", { acceptOthers: true,
+    s3: [{ name: "Other", endpoint: s3.endpoint, bucket: "other", accessKeyId: "k", secretAccessKey: "s" }] });
+  assert.equal(made.status, 200, made.text);
+  assert.equal(made.json.s3.length, 1);
+  assert.equal(made.json.acceptOthers, true);
+  assert.equal(ours(), kept);
+  assert.deepEqual(JSON.parse((await call("GET", "/copies/settings", undefined)).body.toString("utf8")).s3, settings.s3);
+  // (what a target signs with goes to its own endpoint alone)
+  const away = { id: made.json.s3[0].id, name: "Other", endpoint: "https://elsewhere.example.test", bucket: "other" };
+  assert.equal((await joined("PUT", "/copies/settings", { s3: [away] })).status, 400);
+  assert.equal((await joined("POST", "/copies/s3/test", away)).status, 400);
+  assert.equal((await joined("PUT", "/copies/settings", { s3: [], acceptOthers: false })).status, 200);
+  assert.equal(ours(), kept);
 
   // PUT /copies/settings: update name & prefix while omitting accessKeyId, secretAccessKey & encryptionKey -> preserves all 3!
   const put2 = await call("PUT", "/copies/settings", {
@@ -822,7 +899,7 @@ test("HTTP routes: /copies/settings secret redaction, key generation, secret pre
   assert.deepEqual(put2Body.generatedKeys, {});
   assert.equal(put2Body.s3[0].name, "Renamed R2");
   assert.equal(put2Body.s3[0].keyFingerprint, keyFingerprint(genKey));
-  const persisted = readBackupConfig(config.raw());
+  const persisted = readBackupConfig(config.raw(), HOME);
   assert.equal(persisted.s3[0]!.accessKeyId, s3.accessKeyId);
   assert.equal(persisted.s3[0]!.secretAccessKey, s3.secretAccessKey);
   assert.equal(persisted.s3[0]!.encryptionKey, genKey);
@@ -847,7 +924,7 @@ test("HTTP routes: /copies/settings secret redaction, key generation, secret pre
     400,
   );
   assert.throws(() => checkBackupConfig({ s3: [{ id: "a", name: "x", endpoint: s3.endpoint, bucket: "bkt", accessKeyId: "ak", secretAccessKey: "sk", encryptionKey: TEST_KEY }, { id: "a", name: "y", endpoint: s3.endpoint, bucket: "bkt", accessKeyId: "ak", secretAccessKey: "sk", encryptionKey: TEST_KEY }] }));
-  assert.throws(() => applyBackupUpdate({}, "not-an-object"));
+  assert.throws(() => applyBackupUpdate({}, "not-an-object", HOME, HOME));
 
   assert.equal(s3.puts.length, 0);
   // POST /copies/s3/test: success with saved id (including empty accessKeyId/secretAccessKey fallback), failure with bad secret
@@ -902,14 +979,22 @@ test("HTTP routes: /copies/settings secret redaction, key generation, secret pre
 
   // Verify config.json was written cleanly with backup field
   const rawOnDisk = JSON.parse(readFileSync(config.path, "utf8"));
-  assert.equal(rawOnDisk.backup.s3[0].name, "Renamed R2");
+  // (a new target goes with its workspace's own, where a station from before does not read it)
+  assert.equal(rawOnDisk.workspaceBackups.s3[HOME][0].name, "Renamed R2");
+  assert.deepEqual(rawOnDisk.backup.s3, []);
 
-  // evictArchivedAfterDays: set, said back; a target holding chats' only cloud archive is refused 409 with its code,
-  // the config left as it was
-  const days = await call("PUT", "/copies/settings", { evictArchivedAfterDays: 30 });
-  assert.equal(days.status, 200);
-  assert.equal(JSON.parse(days.body.toString("utf8")).evictArchivedAfterDays, 30);
-  const held = copiesRoutes({ copies, retire: {} as any, starts: false, config, changed: () => {}, cloudStranded: ({ before, after }) => (before.some(([id]) => id === targetId) && !after.length ? 2 : 0) });
+  assert.equal(persisted.evictArchivedAfterDays, 7);
+  for (const days of [15, 0, 30, 7]) {
+    const response = await call("PUT", "/copies/settings", { evictArchivedAfterDays: days });
+    assert.equal(response.status, 200);
+    assert.equal(JSON.parse(response.body.toString("utf8")).evictArchivedAfterDays, days);
+    const saved = JSON.parse(readFileSync(config.path, "utf8"));
+    assert.equal(saved.backup.evictArchivedAfterDays, days === 7 ? undefined : days);
+    assert.equal(readBackupConfig(saved).evictArchivedAfterDays, days);
+  }
+
+  // Refuse removal of the only cloud archive and leave the config unchanged.
+  const held = copiesRoutes({ copies, retire: {} as any, starts: false, config, home: () => HOME, changed: () => {}, cloudStranded: ({ before, after }, not) => (not === undefined && before.some(([id]) => id === targetId) && !after.length ? 2 : 0) });
   const put = held.find((x) => x.method === "PUT" && x.pattern.test("/copies/settings"))!;
   const refused = await put.handle({ method: "PUT", path: "/copies/settings", query: new URLSearchParams(), headers: {}, body: Buffer.from(JSON.stringify({ s3: [] })), viewer: { workspace: HOME, email: "u@example.com", role: "owner", device: "dev1" }, lang: "en" } as any, null as any);
   assert.equal(refused.status, 409);
@@ -917,6 +1002,39 @@ test("HTTP routes: /copies/settings secret redaction, key generation, secret pre
   assert.match(refusedBody.error, /^2 archived conversation\(s\) are kept only in the cloud archive/);
   assert.deepEqual(refusedBody.errorCode, { key: "station.refused.copies.archiveHeld", args: { n: 2 } });
   assert.equal(readBackupConfig(config.raw()).s3.length, 1, "refused: the target stays");
+});
+
+test("Backup settings: a target this build does not read keeps its keys through every save, and is neither used, shown nor refused", () => {
+  const broker = { id: "brk1", name: "Cloud Broker", kind: "broker", endpoint: "https://broker.example.test", brokerDomain: "org-alpha.prod", brokerToken: "synthetic-token", bucket: "", accessKeyId: "", secretAccessKey: "", encryptionKey: TEST_KEY, prefix: "p" };
+  const s3 = { id: "r2", name: "R2", endpoint: "https://s3.example.test", bucket: "kept", accessKeyId: "ak", secretAccessKey: "sk", encryptionKey: TEST_KEY };
+  // (one half written by hand: a save must not take its key either)
+  const partial = { id: "half", name: "Half", encryptionKey: TEST_KEY };
+  const raw = { backup: { s3: [broker, s3, partial] } };
+
+  const read = readBackupConfig(raw, HOME);
+  assert.deepEqual(read.s3.map((t) => t.id), ["r2"]);
+  const shown = JSON.stringify(buildBackupView(read, [], () => ({ to: 0, at: null, error: null, reason: null }), HOME));
+  assert.ok(!shown.includes("brk1") && !shown.includes("synthetic-token"));
+
+  // A switch, the targets given back as shown, and the last target it reads taken out: each keeps both as they were.
+  for (const change of [{ acceptOthers: false }, { s3: [{ id: "r2", name: "Renamed", endpoint: s3.endpoint, bucket: s3.bucket }] }, { s3: [] }]) {
+    const saved = JSON.parse(JSON.stringify(applyBackupUpdate(raw, change, HOME, HOME).backup));
+    const ids = saved.s3.map((t: Json) => t.id);
+    assert.deepEqual(saved.s3.find((t: Json) => t.id === "brk1"), broker, JSON.stringify(change));
+    assert.deepEqual(saved.s3.find((t: Json) => t.id === "half"), partial, JSON.stringify(change));
+    assert.equal(ids.length, new Set(ids).size);
+    assert.deepEqual(targetsMoved(read, readBackupConfig({ backup: saved })), change.s3?.length === 0 ? ["r2"] : []);
+    // Saved again from there, still the same.
+    assert.deepEqual(JSON.parse(JSON.stringify(applyBackupUpdate({ backup: saved }, {}, HOME, HOME).backup)).s3, saved.s3);
+  }
+  // Its id is not given to another target, which would leave two of one id.
+  assert.throws(() => applyBackupUpdate(raw, { s3: [{ ...s3, id: "brk1" }] }, HOME, HOME), /duplicate s3 target id: brk1/);
+
+  checkBackupConfig({ s3: [broker, s3] });
+  assert.throws(() => checkBackupConfig({ s3: [partial] }), /endpoint is required/);
+  // Another kind is no error to the config's own check either (config.json is refused whole where it is).
+  checkConfig({ backup: { s3: [broker, s3] } }, "/data");
+  assert.throws(() => checkConfig({ backup: { s3: [partial] } }, "/data"), /endpoint is required/);
 });
 
 // ── 6. Persistent backup history & GET /copies/history route ──
@@ -1396,11 +1514,141 @@ test("S3 batches exports for a minute and flushes the latest head on close", asy
   assert.equal(heads(), initial + 2);
 });
 
-function shutdownCopies(t: TestContext, targets: NormalizedS3Target[]) {
+for (const handover of [false, true]) test(`S3 close on ${handover ? "a process handover leaves the latest head to the next process" : "a stop flushes the latest head"}`, async () => {
+  const s3 = new MockS3Server();
+  await s3.start();
+  const mesh = new Mesh();
+  const id = sid("a");
+  mesh.rosters.set(HOME, [id]);
+  const made = station();
+  const a = mesh.add(id, [HOME], { made, backup: { mode: "manual", stations: [], acceptOthers: true, s3: [s3.target()] } });
+  await a.copies.start();
+  await mesh.settle();
+  const puts = s3.puts.length;
+  made.store.setRead("p@x", made.store.sessionThreads("chat:a")[0]!.thread.id, 11);
+  await a.copies.settleExport();
+  let archivesStopped = 0;
+  await a.copies.close(async () => { archivesStopped++; }, { handover });
+  assert.equal(archivesStopped, 1, "the archives are stopped either way");
+  if (handover) assert.equal(s3.puts.length, puts, "nothing uploaded while handing over: the next process levels it");
+  else assert.ok(s3.puts.slice(puts).some((key) => key.includes("/head/")), "a stop publishes the latest head");
+});
+
+test("S3 close on a process handover drops an upload under way at once", { timeout: 20_000 }, async () => {
+  const s3 = new MockS3Server();
+  await s3.start();
+  const mesh = new Mesh();
+  const id = sid("a");
+  mesh.rosters.set(HOME, [id]);
+  const made = station();
+  const a = mesh.add(id, [HOME], { made, backup: { mode: "manual", stations: [], acceptOthers: true, s3: [s3.target()] } });
+  await a.copies.start();
+  await mesh.settle();
+  const heads = s3.puts.filter((key) => key.includes("/head/")).length;
+  const hold = Promise.withResolvers<void>();
+  s3.holdPuts = hold.promise;
+  try {
+    made.store.setRead("p@x", made.store.sessionThreads("chat:a")[0]!.thread.id, 11);
+    await a.copies.settleExport();
+    await mesh.clock.move(S3_LEVEL_MIN_MS);
+    await s3.heldPut.promise;
+    // (no clock moves past here: the old 10 s shutdown budget never ends, only the handover's own path returns)
+    await a.copies.close(undefined, { handover: true });
+    await s3.droppedPut.promise;
+    assert.equal(s3.puts.filter((key) => key.includes("/head/")).length, heads, "no head published while handing over");
+  } finally {
+    hold.resolve();
+  }
+});
+
+test("ProgramRunner.close(0) kills the export process at once; a grace still asks it to close", { timeout: 20_000 }, async () => {
+  class FakeThread extends EventEmitter {
+    killed = false;
+    posted: { type: string; id: number }[] = [];
+    postMessage(m: { type: string; id: number }) {
+      this.posted.push(m);
+      if (m.type !== "pass") queueMicrotask(() => this.emit("message", { id: m.id }));
+    }
+    kill() {
+      this.killed = true;
+    }
+  }
+  const options = { db: "/tmp/x.db", replica: "/tmp/r", dataDir: "/tmp/d", origin: sid("a") };
+  const hung = new FakeThread();
+  const handingOver = new ProgramRunner(options, () => hung, 5_000);
+  await handingOver.places({ home: HOME, workspaces: [] });
+  const pending = assert.rejects(handingOver.pass({ rows: [], sessions: [], files: [], transcripts: false } as never), /closed/);
+  await handingOver.close(0);
+  assert.equal(hung.killed, true, "killed without waiting for the grace");
+  assert.equal(hung.posted.some((m) => m.type === "close"), false, "no close asked of it");
+  await pending;
+
+  const idle = new FakeThread();
+  const stopping = new ProgramRunner(options, () => idle, 5_000);
+  await stopping.places({ home: HOME, workspaces: [] });
+  await stopping.close(200);
+  assert.equal(idle.killed, false, "an idle process closes by itself");
+  assert.equal(idle.posted.at(-1)?.type, "close", "asked to close");
+});
+
+test("Copies.close on a process handover kills a pass under way without the runner's grace", { timeout: 20_000 }, async () => {
+  class FakeHungThread extends EventEmitter {
+    killed = false;
+    posted: { type: string }[] = [];
+    postMessage(m: { type: string }) {
+      this.posted.push(m);
+    }
+    kill() {
+      this.killed = true;
+    }
+  }
+  const fake = new FakeHungThread();
+  const data = dataDir("s3-handover-hung");
+  const clock = testClock();
+  const fibers = new Fibers("copies-handover", clock);
+  closing.push(async () => fibers.close());
+  const runner = new ProgramRunner({ db: join(data, "stillfail.db"), replica: join(data, "replica"), dataDir: data, origin: sid("a") }, () => fake, 5_000);
+  const copies = new Copies({
+    data,
+    here: () => sid("a"),
+    places: () => ({ home: HOME, workspaces: [{ workspace: HOME, name: "a" }] }),
+    roster: () => [{ id: sid("a"), name: "a" }],
+    ask: async () => { throw new Error("offline"); },
+    runner,
+    fibers,
+    changed: () => {},
+    restart: async () => null,
+  });
+  copies.told({ type: "session", key: "s-hung" });
+  await clock.move(1_000);
+  assert.ok(fake.posted.some((m) => m.type === "pass"), "a pass is under way");
+  await copies.close(undefined, { handover: true });
+  assert.equal(fake.killed, true);
+  assert.equal(fake.posted.some((m) => m.type === "close"), false, "not asked to close: killed at once");
+});
+
+test("cloud deletions stop at once on a process handover: what is unacknowledged stays queued", async () => {
+  const fibers = new Fibers("deletes-handover", testClock());
+  closing.push(async () => fibers.close());
+  const draining = Promise.withResolvers<void>();
+  const deletes = cloudDeletes(fibers, () => ({ id: 1, attempts: 0 }), async () => {
+    draining.resolve();
+    return await new Promise<number>(() => {});
+  });
+  deletes.kick();
+  await draining.promise;
+  const never = new Promise<void>(() => {});
+  const closed = deletes.close(never, 0).then(() => "closed");
+  // (no clock moves: the stop's 1 s bound never ends; one turn of the loop is all a handover waits)
+  const turned = new Promise<string>((resolve) => setImmediate(() => resolve("waiting")));
+  assert.equal(await Promise.race([closed, turned]), "closed");
+});
+
+function shutdownCopies(t: TestContext, targets: NormalizedS3Target[], clock: Clock.Clock = testClock(), leftCleared?: () => void, within?: () => readonly string[]) {
   const backup: NormalizedBackupConfig = { mode: "manual", stations: [], acceptOthers: true, s3: targets };
   const origin = sid("a"), data = dataDir("s3-close"), db = join(data, "stillfail.db");
   const store = Store.open(db, join(data, "archive"));
-  const fibers = new Fibers("copies", testClock());
+  const fibers = new Fibers("copies", clock);
   const runner = new ProgramRunner({ db, replica: join(data, "replica"), dataDir: data, origin });
   const copies = new Copies({
     data, store, runner, fibers, here: () => origin, backup: () => backup,
@@ -1409,6 +1657,7 @@ function shutdownCopies(t: TestContext, targets: NormalizedS3Target[]) {
     restart: async () => null,
     retireOldGensNeeded: (ws, id) => store.retireOldGensNeeded(ws, id),
     clearRetireOldGens: (ws, id, mark) => store.clearRetireOldGens(ws, id, mark),
+    leftCleared, within,
   });
   t.after(async () => {
     await copies.close();
@@ -1425,10 +1674,10 @@ function shutdownCopies(t: TestContext, targets: NormalizedS3Target[]) {
   return { backup, origin, data, store, fibers, runner, copies, archive };
 }
 
-test("a partial S3 head keeps retirement pending until a full retry at the same cursor", async t => {
+for (const includeAttachments of [false, true]) test(`a partial S3 head keeps retirement pending until a full retry at the same cursor (originals ${includeAttachments})`, async t => {
   const s3 = new MockS3Server();
   await s3.start();
-  const target = s3.target({ includeTranscripts: false });
+  const target = s3.target({ includeTranscripts: false, includeAttachments });
   const { origin, data, store, runner, copies } = shutdownCopies(t, [target]);
   chat(store, data, "chat:stay", null, 1);
   chat(store, data, "chat:gone", null, 1);
@@ -1454,6 +1703,235 @@ test("a partial S3 head keeps retirement pending until a full retry at the same 
   assert.equal(next.gen, first.gen);
   assert.equal(next.to, first.to);
   assert.ok(!next.partial);
+  assert.equal(store.retireOldGensNeeded(HOME, target.id), 0);
+});
+
+test("a Live copy left in the target of a workspace this station left is let go, with nothing deleted here, and only then", async t => {
+  const s3 = new MockS3Server();
+  await s3.start();
+  const target = s3.target();
+  let cleared = 0;
+  let within = [HOME];
+  const { backup, origin, data, store, copies, archive } = shutdownCopies(t, [target], testClock(), () => { cleared++; }, () => within);
+  chat(store, data, "chat:stay", null, 1);
+  await copies.start();
+  await copies.settle();
+  const scope = deleteTargetScope(target);
+  const held = async () => (await liveHeld(new S3Place(target), HOME, origin)).gens.length;
+  const pinned = () => cloudPinnedWs(store.db, scope);
+  assert.equal(await held(), 1);
+  // Its own yet, or another's that is still here: it stays.
+  copies.clearLeft();
+  await copies.levelsSettled();
+  assert.deepEqual([await held(), pinned(), cleared], [1, [HOME], 0]);
+  store.setArchived("chat:stay", true, "p@x");
+  await archive.seal("chat:stay", target.id);
+  backup.s3[0] = { ...target, ws: "left" };
+  // (its archive there goes first)
+  copies.clearLeft();
+  await copies.levelsSettled();
+  assert.deepEqual([await held(), pinned(), cleared], [1, [HOME], 0]);
+  store.deleteSession("chat:stay");
+  assert.equal(await archive.drainDeleteQueue(), 1);
+  // Still in it, though it takes no members of it now (`places` is without it), or not known to be in any: it stays.
+  for (within of [[HOME, "left"], []]) {
+    copies.clearLeft();
+    await copies.levelsSettled();
+    assert.deepEqual([await held(), pinned(), cleared], [1, [HOME], 0]);
+  }
+  within = [HOME];
+  copies.clearLeft();
+  await copies.levelsSettled();
+  assert.deepEqual([pinned(), cleared], [[], 1]);
+  backup.s3[0] = target;
+  assert.equal(await held(), 0);
+});
+
+test("a failing S3 target with old generations to retire keeps its backoff: ordinary exports never cut it short", async t => {
+  const s3 = new MockS3Server();
+  await s3.start();
+  const target = s3.target({ includeTranscripts: false });
+  const clock = testClock();
+  const { data, store, copies } = shutdownCopies(t, [target], clock);
+  const thread = chat(store, data, "chat:stay", null, 1);
+  chat(store, data, "chat:gone", null, 1);
+  await copies.start();
+  await copies.settle();
+  s3.failAll = true;
+  const hold = Promise.withResolvers<void>();
+  s3.holdFails = hold.promise;
+  store.deleteSession("chat:gone");
+  assert.ok(store.retireOldGensNeeded(HOME, target.id) > 0);
+  await copies.settleExport();
+  await s3.heldFail.promise;
+  // (an ordinary export while the deletion's try is under way: once it failed, the next began at once)
+  let read = 10;
+  store.setRead("p@x", thread, ++read);
+  await copies.settleExport();
+  s3.holdFails = null;
+  hold.resolve();
+  await copies.levelsSettled();
+  assert.equal(s3.failed, 1, "the deletion is tried at once, and not again as it fails");
+  // (ordinary exports while the retry waits: each would have retried at once)
+  const ordinary = async (n: number) => {
+    for (let i = 0; i < n; i++) {
+      store.setRead("p@x", thread, ++read);
+      await copies.settleExport();
+      await copies.levelsSettled();
+    }
+  };
+  await ordinary(3);
+  assert.equal(s3.failed, 1, "no retry before the first backoff");
+  await clock.move(5_000 - 1);
+  await copies.levelsSettled();
+  assert.equal(s3.failed, 1);
+  await clock.move(1);
+  await copies.levelsSettled();
+  assert.equal(s3.failed, 2, "retried once the first backoff ended");
+  await ordinary(3);
+  await clock.move(10_000 - 1);
+  await copies.levelsSettled();
+  assert.equal(s3.failed, 2, "no retry before the doubled backoff");
+  await clock.move(1);
+  await copies.levelsSettled();
+  assert.equal(s3.failed, 3, "retried once the doubled backoff ended");
+  assert.ok(store.retireOldGensNeeded(HOME, target.id) > 0, "retirement still pending while the target fails");
+  // (the target answering again: the next retry publishes and retires)
+  s3.failAll = false;
+  await clock.move(20_000);
+  await copies.levelsSettled();
+  assert.equal(store.retireOldGensNeeded(HOME, target.id), 0);
+});
+
+test("a failing S3 target's backoff is kept across restarts, retiring or not, and set anew is tried at once", async t => {
+  const s3 = new MockS3Server();
+  await s3.start();
+  const target = s3.target({ includeTranscripts: false });
+  const clock = testClock();
+  const backup: NormalizedBackupConfig = { mode: "manual", stations: [], acceptOthers: true, s3: [target] };
+  const origin = sid("a"), data = dataDir("s3-gate"), db = join(data, "stillfail.db");
+  const store = Store.open(db, join(data, "archive"));
+  const key = `${HOME}\ns3:${target.id}`;
+  const gate = () => JSON.parse(readFileSync(retryGateFile(data), "utf8")) as { v: number; entries: Record<string, { tries: number; nextAtMs: number; fp: string }> };
+  // (one station process: a restart is a new one on the same data directory, the last handed over)
+  const run = async () => {
+    const fibers = new Fibers("copies", clock);
+    const runner = new ProgramRunner({ db, replica: join(data, "replica"), dataDir: data, origin });
+    const copies = new Copies({
+      data, store, runner, fibers, here: () => origin, backup: () => backup,
+      places: () => ({ home: HOME, workspaces: [{ workspace: HOME, name: "Home" }] }),
+      roster: () => [], ask: async () => { throw new Error("no keepers"); }, changed: () => {},
+      restart: async () => null,
+      retireOldGensNeeded: (ws, id) => store.retireOldGensNeeded(ws, id),
+      clearRetireOldGens: (ws, id, mark) => store.clearRetireOldGens(ws, id, mark),
+    });
+    const unsubscribe = store.subscribe(c => copies.told(c));
+    let closed = false;
+    const close = async () => {
+      if (closed) return;
+      closed = true;
+      unsubscribe();
+      await copies.close(undefined, { handover: true });
+      await fibers.close();
+    };
+    t.after(close);
+    await copies.start();
+    return { copies, close };
+  };
+  t.after(() => store.close());
+  const thread = chat(store, data, "chat:stay", null, 1);
+  chat(store, data, "chat:gone", null, 1);
+  let read = 10;
+  const settled = async (copies: Copies) => {
+    await copies.settleExport();
+    await copies.levelsSettled();
+  };
+
+  let one = await run();
+  await one.copies.settle();
+  assert.equal(existsSync(retryGateFile(data)), false, "a target that goes well writes no backoff");
+
+  // (failing: 5 s, then 10 s, then 20 s, each kept; past the healthy target's coalescing wait)
+  s3.failAll = true;
+  await clock.move(S3_LEVEL_MIN_MS);
+  store.setRead("p@x", thread, ++read);
+  await settled(one.copies);
+  assert.equal(s3.failed, 1);
+  await clock.move(5_000);
+  await settled(one.copies);
+  await clock.move(10_000);
+  await settled(one.copies);
+  assert.equal(s3.failed, 3);
+  const failedAt = clock.currentTimeMillisUnsafe();
+  await one.close();
+  const kept = gate().entries[key]!;
+  assert.deepEqual(kept, { tries: 3, nextAtMs: failedAt + 20_000, fp: s3RetryFingerprint(target) });
+  const text = readFileSync(retryGateFile(data), "utf8");
+  for (const secret of [target.secretAccessKey, target.encryptionKey]) assert.ok(!text.includes(secret), "no secret kept");
+
+  // (a deletion to retire waits too: the next process goes on waiting 20 s, never back to 5 s)
+  store.deleteSession("chat:gone");
+  assert.ok(store.retireOldGensNeeded(HOME, target.id) > 0);
+  const two = await run();
+  store.setRead("p@x", thread, ++read);
+  await settled(two.copies);
+  await clock.move(5_000);
+  await settled(two.copies);
+  assert.equal(s3.failed, 3, "the backoff kept is waited across the restart, retiring or not");
+  await clock.move(15_000 - 1);
+  await settled(two.copies);
+  assert.equal(s3.failed, 3);
+  await clock.move(1);
+  await settled(two.copies);
+  assert.equal(s3.failed, 4, "tried once the kept backoff ended");
+  await two.close();
+  assert.equal(gate().entries[key]!.tries, 4);
+  assert.equal(gate().entries[key]!.nextAtMs, clock.currentTimeMillisUnsafe() + 40_000);
+
+  // (set anew while the next process waits out the 40 s kept: tried at once, its backoff begun again)
+  const three = await run();
+  store.setRead("p@x", thread, ++read);
+  await settled(three.copies);
+  assert.equal(s3.failed, 4, "waiting out the kept backoff");
+  backup.s3 = [{ ...target, includeTranscripts: true }];
+  three.copies.configChanged();
+  await settled(three.copies);
+  assert.equal(s3.failed, 5, "a target set anew is tried at once");
+  await three.close();
+  assert.equal(gate().entries[key]!.tries, 1);
+  assert.equal(gate().entries[key]!.fp, s3RetryFingerprint(backup.s3[0]!));
+
+  // (answering again: brought level once its retry comes, its backoff forgotten)
+  s3.failAll = false;
+  const four = await run();
+  store.setRead("p@x", thread, ++read);
+  await settled(four.copies);
+  assert.equal(s3.failed, 5);
+  await clock.move(5_000);
+  await settled(four.copies);
+  assert.equal(store.retireOldGensNeeded(HOME, target.id), 0);
+  await four.close();
+  assert.deepEqual(gate().entries, {}, "a target that went well keeps no backoff");
+});
+
+test("a healthy S3 target publishes an ordinary export at once while old generations wait to retire", async t => {
+  const s3 = new MockS3Server();
+  await s3.start();
+  const target = s3.target({ includeTranscripts: false });
+  const clock = testClock();
+  const { data, store, copies } = shutdownCopies(t, [target], clock);
+  const thread = chat(store, data, "chat:stay", null, 1);
+  await copies.start();
+  await copies.settle();
+  const heads = () => s3.puts.filter((key) => key.includes("/head/") || key.endsWith("fence.enc")).length;
+  // (a retirement pending, as a deletion an earlier process exported leaves it, inside the coalescing window)
+  markRetireOldGensInTx(store.db, HOME, store.now());
+  assert.ok(store.retireOldGensNeeded(HOME, target.id) > 0);
+  const before = heads();
+  store.setRead("p@x", thread, 11);
+  await copies.settleExport();
+  await copies.levelsSettled();
+  assert.ok(heads() > before, "published without waiting out the coalescing window");
   assert.equal(store.retireOldGensNeeded(HOME, target.id), 0);
 });
 
@@ -1760,6 +2238,56 @@ test("Peer and S3 skip a new station, then publish the first chat and its final 
   assert.deepEqual(readdirSync(join(dir, gen!, "log")), []);
 });
 
+test("the last restore is told to the workspace it was of alone, a target it does not read by its id", async () => {
+  const s3 = new MockS3Server();
+  const s3s: NormalizedS3Target[] = [
+    { ...s3.target(), id: "r2", name: "Everyone's", ws: HOME, legacy: true },
+    { ...s3.target(), id: "own2", name: "Theirs", ws: OTHER, legacy: false },
+  ];
+  const backup: NormalizedBackupConfig = { mode: "manual", stations: [], acceptOthers: true, s3: s3s };
+  const mesh = new Mesh();
+  const A = sid("a");
+  const a = mesh.add(A, [HOME, OTHER], { backup });
+  const station = sid("9");
+  // (where it came from, what else its record says, whose it is, what its target is called)
+  const cases: [string, Json, string, string][] = [
+    ["s3:own2", { workspace: OTHER }, OTHER, "Theirs"],
+    [station, { workspace: OTHER }, OTHER, "99999999"],
+    ["s3:own2", { workspace: HOME }, HOME, "own2"],
+    // (from a station from before, which said no workspace: by its Live copy, by a target one alone reads, else the home's)
+    [station, { liveSource: { workspace: OTHER, key: "where-it-lies" } }, OTHER, "99999999"],
+    ["s3:own2", {}, OTHER, "Theirs"],
+    ["s3:r2", {}, HOME, "Everyone's"],
+    ["s3:gone", { workspace: null }, HOME, "gone"],
+    [station, {}, HOME, "99999999"],
+  ];
+  mkdirSync(join(a.data, "replica"), { recursive: true });
+  for (const [from, more, of, name] of cases) {
+    writeFileSync(outcomeFile(a.data), JSON.stringify({ origin: station, name: "Old", from, ...more, at: 5, rows: { sessions: 7, entries: 90 }, files: 0, missing: 0, error: null, reason: null, pending: false, left: 0 }));
+    const fibers = new Fibers("copies-restored-of", mesh.clock);
+    const copies = new Copies({
+      data: a.data,
+      here: () => A,
+      places: () => ({ home: HOME, workspaces: [{ workspace: HOME, name: "A" }, { workspace: OTHER, name: "A" }] }),
+      roster: () => [{ id: A, name: "A" }],
+      ask: (s, r) => a.bus.ask(s, r),
+      runner: new InlineRunner({ db: join(a.data, "stillfail.db"), replica: join(a.data, "replica"), dataDir: a.data, origin: A, now: () => mesh.clock.currentTimeMillisUnsafe() }),
+      fibers,
+      changed: () => {},
+      restart: async () => null,
+      backup: () => backup,
+    });
+    closing.push(async () => { await copies.close(); await fibers.close(); });
+    for (const ws of [HOME, OTHER]) {
+      const why = `${from} ${JSON.stringify(more)} in ${ws}`;
+      const restored = (copies.overview(ws, true) as Json).restored;
+      assert.deepEqual(copies.history(ws).map((r) => r.targetName), ws === of ? [name] : [], why);
+      assert.equal(restored?.origin ?? null, ws === of ? station : null, `${why}: the overview`);
+      assert.ok(!JSON.stringify(restored).includes("where-it-lies"), why);
+    }
+  }
+});
+
 test("an empty station with a saved pin still filters an old Live head on import", async () => {
   const s3 = new MockS3Server();
   await s3.start();
@@ -1803,10 +2331,94 @@ test("an empty station with a saved pin still filters an old Live head on import
   const path = join(d.data, "stillfail.db");
   const ready = await takeBackSoon(d.data, path, 20);
   assert.equal(ready?.liveFilter?.pages, 2);
-  assert.equal(JSON.parse(readFileSync(outcomeFile(d.data), "utf8")).error, null);
+  const outcome = JSON.parse(readFileSync(outcomeFile(d.data), "utf8")) as Json;
+  assert.deepEqual([outcome.error, outcome.workspace], [null, HOME]);
   const db = new DatabaseSync(path);
   try {
     assert.deepEqual(db.prepare("SELECT key FROM sessions ORDER BY key").all().map(r => r.key), ["chat:neighbor", "chat:reborn"]);
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM entries").get()?.n, 2);
   } finally { db.close(); }
+});
+
+test("replica.level of an S3 place says its reason and error type alone, never its bucket, workspace or station", async () => {
+  const s3 = new MockS3Server();
+  await s3.start();
+  const mesh = new Mesh();
+  const id = sid("a");
+  mesh.rosters.set(HOME, [id]);
+  const ended: { name: string; attributes: [string, unknown][]; failed: boolean; opts: unknown }[] = [];
+  const fakeTraces = {
+    startRoot: () => ({ id: "span", parent: { trace: "trace", span: "" }, started: 0n, wallNs: 0n }),
+    endInternal: (_span: unknown, name: string, attributes: [string, unknown][], failed: boolean, opts: unknown) => {
+      ended.push({ name, attributes, failed, opts });
+    },
+  } as unknown as Traces;
+  const target = s3.target();
+  s3.failAll = true;
+  const a = mesh.add(id, [HOME], { made: station(), backup: { mode: "manual", stations: [], acceptOthers: true, s3: [target] }, traces: () => fakeTraces });
+  await a.copies.start();
+  await mesh.settle();
+  await a.copies.levelsSettled();
+  const failed = ended.filter((s) => s.name === "replica.level" && s.failed);
+  assert.ok(failed.length > 0, "a failing S3 place ends a failed replica.level span");
+  assert.deepEqual(failed[0]!.attributes, [["stillfail.target_kind", "s3"], ["stillfail.reason", "error"], ["error.type", "other"]]);
+  assert.deepEqual(failed[0]!.opts, { alwaysKeep: false, slowMs: 500 });
+  for (const s of ended) {
+    const said = JSON.stringify(s.attributes);
+    for (const secret of [id, HOME, target.bucket, target.endpoint, target.name]) assert.ok(!said.includes(secret), `replica.level says nothing of its place: ${said}`);
+  }
+});
+
+test("peer backup defaults to off and supports explicit opt-in", () => {
+  for (const raw of [{}, { backup: {} }, { backup: { stations: null, acceptOthers: null } }, { backup: { stations: "bogus" } }]) {
+    const cfg = readBackupConfig(raw);
+    assert.equal(cfg.mode, "manual");
+    assert.deepEqual(cfg.stations, []);
+    assert.equal(cfg.acceptOthers, false);
+  }
+  const auto = readBackupConfig({ backup: { stations: "auto", acceptOthers: true } });
+  assert.equal(auto.mode, "auto");
+  assert.deepEqual(auto.stations, []);
+  assert.equal(auto.acceptOthers, true);
+  const manual = readBackupConfig({ backup: { stations: [sid("b")] } });
+  assert.equal(manual.mode, "manual");
+  assert.deepEqual(manual.stations, [sid("b")]);
+  assert.equal(manual.acceptOthers, false);
+});
+
+test("keeper content settings persist across partial edits and reject non-booleans", () => {
+  const config = applyBackupUpdate({}, { includeAttachments: false, includeTranscripts: true }, HOME, HOME);
+  const next = readBackupConfig(applyBackupUpdate(config, { acceptOthers: false }, HOME, HOME));
+  assert.equal(next.includeAttachments, false);
+  assert.equal(next.includeTranscripts, true);
+  for (const key of ["includeAttachments", "includeTranscripts"]) {
+    assert.throws(() => applyBackupUpdate({}, { [key]: 1 }, HOME, HOME), /boolean/);
+  }
+});
+
+test("live S3 with originals disabled keeps small attachments and leaves the large object local", async t => {
+  const s3 = new MockS3Server();
+  await s3.start();
+  const target = s3.target({ includeAttachments: false });
+  const { data, store, origin, copies } = shutdownCopies(t, [target]);
+  const key = "chat:light";
+  const thread = chat(store, data, key, null, 1);
+  const attachments = [attach(data, key, "small.txt", "tiny"), attach(data, key, "large.bin", "x".repeat(262145))];
+  store.insertMessage({ thread, ts: "files", authorKind: "person", author: "lin@example.com", text: "files", attachments });
+  await copies.start();
+  await copies.settle();
+  const client = new S3Place(target).client;
+  const view = new LiveView(client, HOME, origin, await Catalog.open(client, HOME, origin, null));
+  const snapshot = [...(await view.all()).values()][0]!;
+  const head = snapshot.head;
+  const missing = Object.keys(head.files).find(h => !head.lightFiles?.[h])!;
+  await assert.rejects(view.read(snapshot, null, missing), /Missing S3 attachment/);
+  for (const hash of Object.keys(head.lightFiles!)) {
+    const parts = [];
+    for await (const part of await view.read(snapshot, null, hash)) parts.push(part);
+    assert.equal(Buffer.concat(parts).toString(), "tiny");
+  }
+  assert.equal(Object.keys(head.lightFiles ?? {}).length, 1);
+  assert.deepEqual(Object.keys(head.fileMeta ?? {}), Object.keys(head.lightFiles!));
+  await copies.close();
 });

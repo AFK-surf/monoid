@@ -313,19 +313,26 @@ test "A1: bottom bar is hidden and non-interactive while first_page_waits, then 
   t.frame()
   if !(sfbase::app.nav.top() == .Home) { panic("assertion failed at first_page_moment_wbtest.mbt:325: tapping hidden bottom bar must not navigate") }
 
-  // Answer chats: Home and bottom bar must appear on the very same frame.
+  // Answer chats: Home and bottom bar become visible and interactive on the same frame while the root splash
+  // paints above the bottom bar during Android's non-blocking exit (`points(false)`).
   slow.set(false)
   t.frame()
   if !(first_shown.get()) { panic("assertion failed at first_page_moment_wbtest.mbt:330: first_shown true once answered") }
   if sfbase::first_page_waits.get() { panic("assertion failed at first_page_moment_wbtest.mbt:331: first_page_waits false once answered") }
   if !(t.find("整理发布清单") is Some(_)) { panic("assertion failed at first_page_moment_wbtest.mbt:332: Home visible on release frame") }
-  if !(bar_drawn_at(t)) { panic("assertion failed at first_page_moment_wbtest.mbt:333: bottom bar drawn on the same frame as Home: \{t.sources_at(tap_x, tap_y)}") }
+  let release_src = t.sources_at(tap_x, tap_y)
+  if !release_src.contains("app.pion") || release_src.contains("bar_node.pion") || release_src.contains("bar.pion") {
+    panic("root splash must paint above bottom bar on Android release frame: \{release_src}")
+  }
   let bar_visible_now = collections::arr_iter(t.semantics()).any(fn(s) { !s.hidden && s.label.starts_with("Profile") })
   if !(bar_visible_now) { panic("assertion failed at first_page_moment_wbtest.mbt:335: bottom bar visible on the same frame as Home") }
-  // And now tapping Profile switches to the profiles' place.
+  // Tapping Profile works immediately during the non-blocking exit (`points(false)`).
   t.tap(tap_x, tap_y)
   t.frame()
   if !(sfbase::app.nav.top() == sfbase::place_page("profiles")) { panic("assertion failed at first_page_moment_wbtest.mbt:339: bottom bar interactive once shown") }
+  // Once splash exit finishes, the bottom bar is the topmost drawn layer at its tap point.
+  t.run_for(splash_leave_ms + first_short_ms)
+  if !(bar_drawn_at(t)) { panic("bottom bar must be topmost at tap point after splash exit: \{t.sources_at(tap_x, tap_y)}") }
 }
 
 ///|
@@ -569,22 +576,23 @@ test "list_opens asks active filtered query in parallel once prefs answer withou
 
 ///|
 test "D1: cached_list_query pre-subscribes active filter/group on frame 0 and prefs=None never overwrites cache" {
-  // 1) Parsing & allowlist validation
+  // 1) Parsing & allowlist validation (the Arc list the only one: a cache an older app wrote with no grouping is read
+  // as the Arc list of its filter; all's is the list asked anyway, so none)
   fresh_app()
   sfbase::cached_list_query.v = "ws1|mine|"
-  if !(sfbase::cached_list_query_for("ws1") == Some({ filter: "mine", group_by: "", project: sfbase::ProjectFilter::All, tag: None, unread: false })) { panic("assertion failed at first_page_moment_wbtest.mbt:610: expected true") }
+  if !(sfbase::cached_list_query_for("ws1") == Some({ filter: "mine", group_by: "arc", tag: None, unread: false })) { panic("assertion failed at first_page_moment_wbtest.mbt:610: expected true") }
   if !(sfbase::cached_list_query_for("ws2") is Option::None) { panic("assertion failed at first_page_moment_wbtest.mbt:611: expected true") }
-  sfbase::cached_list_query.v = "ws1|all|project"
-  if !(sfbase::cached_list_query_for("ws1") == Some({ filter: "all", group_by: "project", project: sfbase::ProjectFilter::All, tag: None, unread: false })) { panic("assertion failed at first_page_moment_wbtest.mbt:613: expected true") }
+  sfbase::cached_list_query.v = "ws1|all|arc"
+  if !(sfbase::cached_list_query_for("ws1") is Option::None) { panic("assertion failed at first_page_moment_wbtest.mbt:613: expected true") }
   sfbase::cached_list_query.v = "ws1|all|"
   if !(sfbase::cached_list_query_for("ws1") is Option::None) { panic("assertion failed at first_page_moment_wbtest.mbt:615: expected true") }
-  sfbase::cached_list_query.v = "ws1|invalid|project"
+  sfbase::cached_list_query.v = "ws1|invalid|arc"
   if !(sfbase::cached_list_query_for("ws1") is Option::None) { panic("assertion failed at first_page_moment_wbtest.mbt:617: expected true") }
 
   // 2) Frame-0 parallel pre-subscription matches `chats_params_query(ws, active_list_query)` and prefs=None never overwrites cache
   new_run()
   sfbase::cached_workspace.v = "ws1"
-  sfbase::cached_list_query.v = "ws1|mine|project"
+  sfbase::cached_list_query.v = "ws1|mine|arc"
   let saved_lq : Array[String] = []
   sfbase::on_list_query_pref.v = Some(fn(q) { saved_lq.push(q) })
   let prefs_ready = signals::signal(false)
@@ -597,18 +605,18 @@ test "D1: cached_list_query pre-subscribes active filter/group on frame 0 and pr
     }
     base.topic(name, params).get().snapshot()
   } }
-  let expected_params = codec::Json::Object(sfbase::chats_params_query("ws1", sfbase::ListQuery::{ filter: "mine", group_by: "project", project: sfbase::ProjectFilter::All, tag: Option::None, unread: false })).stringify()
+  let expected_params = codec::Json::Object(sfbase::chats_params_query("ws1", sfbase::ListQuery::{ filter: "mine", group_by: "arc", tag: None, unread: false })).stringify()
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:641:11-641:100@stillfail")
   if !(reads.contains("chats:" + expected_params)) { panic("assertion failed at first_page_moment_wbtest.mbt:642: frame-0 pre-sub params must match chats_params_query exactly: want \{expected_params}, got \{repr_array(collections::arr_map(reads, fn(x) { utf16::debug_quote(x) }))}") }
   if collections::arr_iter(reads).any(fn(s) { s.starts_with("longJobs:") }) { panic("assertion failed at first_page_moment_wbtest.mbt:646: D2: frame-0 pre-sub must not subscribe longJobs") }
   if !(saved_lq == []) { panic("assert_eq failed at first_page_moment_wbtest.mbt:650: prefs=None must never overwrite persisted list query") }
-  if !(sfbase::cached_list_query.v == "ws1|mine|project") { panic("assert_eq failed at first_page_moment_wbtest.mbt:651: cached_list_query stays intact while prefs=None") }
+  if !(sfbase::cached_list_query.v == "ws1|mine|arc") { panic("assert_eq failed at first_page_moment_wbtest.mbt:651: cached_list_query stays intact while prefs=None") }
   // Once prefs answers with default "all" + "", host is told "" to clear
   prefs_ready.set(true)
   t.frame()
   if !(saved_lq == [""]) { panic("assert_eq failed at first_page_moment_wbtest.mbt:655: default prefs clears persisted list query") }
 
-  // 3) When projects_cap != On, listGroupBy="project" is NOT persisted; sign-out clears cache
+  // 3) A listGroupBy an older app wrote (project) is persisted as the Arc list it is now; sign-out clears cache
   new_run()
   let saved_cap : Array[String] = []
   sfbase::on_list_query_pref.v = Some(fn(q) { saved_cap.push(q) })
@@ -625,13 +633,12 @@ test "D1: cached_list_query pre-subscribes active filter/group on frame 0 and pr
   } }
   let t2 = ui::Tester::new(fn(c) { view(c, src2) }, tree=app_tree(src2), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:675:12-675:103@stillfail")
   t2.frame()
-  if !(sfbase::projects_cap(src2, "ws1") == .Off) { panic("assertion failed at first_page_moment_wbtest.mbt:677: home fixture has projects_cap Off") }
-  if !(sfbase::cached_list_query.v == "ws1|mine|") { panic("assert_eq failed at first_page_moment_wbtest.mbt:678: projects_cap != On must not persist group_by=project") }
-  if !(saved_cap == ["ws1|mine|"]) { panic("assert_eq failed at first_page_moment_wbtest.mbt:679: host persisted mine without project grouping") }
+  if !(sfbase::cached_list_query.v == "ws1|mine|arc") { panic("assert_eq failed at first_page_moment_wbtest.mbt:678: the Arc list persisted, never group_by=project: \{sfbase::cached_list_query.v}") }
+  if !(saved_cap == ["ws1|mine|arc"]) { panic("assert_eq failed at first_page_moment_wbtest.mbt:679: host persisted mine as the Arc list: \{saved_cap.join(", ")}") }
   signed_out.set(true)
   t2.frame()
   if !(sfbase::cached_list_query.v == "") { panic("assert_eq failed at first_page_moment_wbtest.mbt:682: sign-out clears cached_list_query") }
-  if !(saved_cap == ["ws1|mine|", ""]) { panic("assert_eq failed at first_page_moment_wbtest.mbt:683: host notified to clear cached_list_query on sign-out") }
+  if !(saved_cap == ["ws1|mine|arc", ""]) { panic("assert_eq failed at first_page_moment_wbtest.mbt:683: host notified to clear cached_list_query on sign-out") }
 }
 
 ///|
@@ -661,6 +668,25 @@ test "D2: home_cold_opens releases without longJobs while workspace-switch home_
     }
   })
   if ok_switch { panic("assertion failed at first_page_moment_wbtest.mbt:712: home_opens for workspace switch must still gate on longJobs") }
+
+  // (with `inbox` on nothing of Home reads it: neither asked nor waited for)
+  let on = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let got = base.topic(name, params).get().snapshot()
+    match (name, got.value) {
+      ("prefs", Some(.Object(m))) => {
+        let prefs = m.copy()
+        prefs.set("features", settings::obj([("inbox", codec::Json::True)]))
+        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(prefs)) }
+      }
+      _ => got
+    }
+  } }
+  let ok_inbox = home_opens(on, "ws1", fn(name, params) {
+    if name == "longJobs" { panic("home_opens asks longJobs with `inbox` on") }
+    let s = on.topic(name, params).get().snapshot()
+    sfbase::TopicState::{ value: s.value, error: s.error, version: s.version, waiting: false }
+  })
+  if !ok_inbox { panic("home_opens waits with `inbox` on") }
 }
 
 ///|
@@ -690,8 +716,12 @@ test "D5: whole-icon t=0 gather + geometric scale-up (never loops) into seamless
   .last())
 
   let mark_id = mark0.id
-  // Gather peak (~10% of launch_intro_ms): crisp tactile pull-in (<50pt)
-  t.run_for(launch_intro_ms * 0.10)
+  // During 0..splash_min_ms: brand mark stays motionless at exact 56x56 (0px Android system-splash handoff)
+  t.run_for(splash_min_ms * 0.5)
+  let mark_hold = collections::opt_unwrap(collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.id == mark_id }))
+  if !((mark_hold.w - 56.0).abs() < 0.01 && (mark_hold.h - 56.0).abs() < 0.01) { panic("assertion failed at first_page_moment_wbtest.mbt:744: brand mark must stay motionless 56x56 during splash_min_ms: w=\{dmath::format_double_shortest(mark_hold.w)}") }
+  // Gather peak (~10% of launch_intro_ms after splash_min_ms): crisp tactile pull-in (<50pt)
+  t.run_for(splash_min_ms * 0.5 + launch_intro_ms * 0.10)
   let mark_gather = collections::opt_unwrap(collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.id == mark_id }))
   if !(mark_gather.w < 50.0) { panic("assertion failed at first_page_moment_wbtest.mbt:746: brand mark must gather cleanly before scaling up (<50pt): w=\{dmath::format_double_shortest(mark_gather.w)}") }
   // Mid scale-up (~40% total): whole icon has grown continuously (>160pt)
@@ -781,8 +811,8 @@ test "D5: whole-icon t=0 gather + geometric scale-up (never loops) into seamless
       }
     }
     if !(heavy_frames <= 2) { panic("assertion failed at first_page_moment_wbtest.mbt:854: body ink coverage >50% must be <=2 frames at 60fps (start_scale=\{dmath::format_double_shortest(start_scale)}, got \{heavy_frames})") }
-    if !(splash_hollow_eye_shapes(vw, vh, start_scale, 1.0, 0x141517FFL, "stillfail_mark_dark", true).length() == 0) { panic("assert_eq failed at first_page_moment_wbtest.mbt:858: hollow-eye exit must return 0 shapes at lp=1.0") }
-    if !(splash_hollow_eye_bg_rects(vw, vh, start_scale, 1.0, 0x141517FFL).length() == 0) { panic("assert_eq failed at first_page_moment_wbtest.mbt:863: hollow-eye exit must return 0 bg rects at lp=1.0") }
+    if !(splash_hollow_eye_shapes(vw, vh, start_scale, 1.0, "stillfail_mark_dark", true).length() == 0) { panic("assert_eq failed at first_page_moment_wbtest.mbt:858: hollow-eye exit must return 0 shapes at lp=1.0") }
+    if !(splash_hollow_eye_outer_frame(vw, vh, start_scale, 1.0) is Option::None) { panic("assert_eq failed at first_page_moment_wbtest.mbt:863: hollow-eye exit must return None outer frame at lp=1.0") }
     if !(splash_hollow_eye_cheek_rects(vw, vh, start_scale, 1.0, "stillfail_mark_dark", true).length() == 0) { panic("assert_eq failed at first_page_moment_wbtest.mbt:868: hollow-eye exit must return 0 cheek rects at lp=1.0") }
   }
 }
@@ -837,7 +867,7 @@ test "D5: Android cold-start loading and exit stay locked at full display refres
   chats_ready.set(true)
   t.frame_at(t0 + 111.0 * dt)
   let mut max_exit_insts = t.frame_perf().insts
-  for i in 112..=145 {
+  for i in 112..=160 {
     t.frame_at(t0 + i.to_double() * dt)
     if !(t.frames_paced() == 0.0) { panic("assert_eq failed at first_page_moment_wbtest.mbt:931: splash exit frame \{i} must not be throttled") }
     let insts = t.frame_perf().insts
@@ -861,14 +891,14 @@ test "Android warm-DB Starting->Stacked immediate-ready hands off into hollow-ey
     base.topic(name, params).get().snapshot()
   } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:958:11-958:100@stillfail")
-  if !(launch_intro_active.get()) { panic("assertion failed at first_page_moment_wbtest.mbt:959: Starting kicked off Android launch_intro") }
+  if !(launch_intro_is_active()) { panic("assertion failed at first_page_moment_wbtest.mbt:959: Starting kicked off Android launch_intro") }
   // Let launch_intro advance while Hermes boots, then deliver accounts + workspaces + chats in one burst.
   t.run_for(first_slow_ms * 0.5)
   ready.set(true)
   t.frame()
   if !(first_shown.get()) { panic("assertion failed at first_page_moment_wbtest.mbt:964: warm-DB data already ready on Stacked entry") }
   if sfbase::first_page_waits.get() { panic("assertion failed at first_page_moment_wbtest.mbt:965: warm-DB data does not hold first_page_waits") }
-  if launch_intro_active.get() { panic("assertion failed at first_page_moment_wbtest.mbt:966: one-shot handoff clears launch_intro_active so it never replays") }
+  if launch_intro_is_active() { panic("assertion failed at first_page_moment_wbtest.mbt:966: one-shot handoff clears launch_intro_active so it never replays") }
   if !(sfbase::first_splash_leaving.get()) { panic("assertion failed at first_page_moment_wbtest.mbt:967: immediate handoff enters hollow-eye splash_leave") }
   let exit_shapes = t.drawn_shapes().length()
   if !(exit_shapes > 0) { panic("assertion failed at first_page_moment_wbtest.mbt:969: hollow-eye silhouette shape must be drawn during immediate handoff exit") }
@@ -881,7 +911,7 @@ test "Android warm-DB Starting->Stacked immediate-ready hands off into hollow-ey
   t.run_for(splash_leave_ms * 0.65 + first_short_ms)
   if sfbase::first_splash_leaving.get() { panic("assertion failed at first_page_moment_wbtest.mbt:980: first_splash_leaving clears once exit completes") }
   if !(t.drawn_shapes().length() < exit_shapes) { panic("assertion failed at first_page_moment_wbtest.mbt:981: hollow-eye silhouette unmounts once exit completes: after=\{t.drawn_shapes().length()}, exit=\{exit_shapes}") }
-  if launch_intro_active.get() { panic("assertion failed at first_page_moment_wbtest.mbt:985: launch_intro_active stays false after exit") }
+  if launch_intro_is_active() { panic("assertion failed at first_page_moment_wbtest.mbt:985: launch_intro_active stays false after exit") }
 }
 
 ///|
@@ -932,5 +962,500 @@ test "a first page let in by first_page_ms before what it shows was answered tel
   t.run_for(first_page_ms + 500.0)
   if !first_shown.get() || first_expired.get() || ready_told.length() != 0 {
     panic("a first page answered in time tells no late readiness")
+  }
+}
+
+///|
+test "root splash draws strictly above bar_glass_node during Android exit while remaining non-blocking" {
+  new_run()
+  let ref_src = sffixture::fixture("home")
+  let ref_t = ui::Tester::new(fn(c) { view(c, ref_src) }, tree=app_tree(ref_src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest_test.pion:920:15-920:100@stillfail")
+  ref_t.run_for(ui::move_most_ms)
+  let (bx, by, bw, bh) = tab_named_at(ref_t, "Profile")
+  let (tap_x, tap_y) = (bx + bw / 2.0, by + bh / 2.0)
+
+  new_run()
+  let ready = signals::signal(false, same=fn(a, b) { a == b })
+  let base = sffixture::fixture("home")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if !ready.get() {
+      return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    }
+    base.topic(name, params).get().snapshot()
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest_test.pion:935:11-935:90@stillfail")
+  t.run_for(splash_min_ms)
+  ready.set(true)
+  t.frame()
+  if !sfbase::first_splash_leaving.get() {
+    panic("expected Android exit mask active on release frame")
+  }
+  let drawn = collections::opt_unwrap(ui::view_tree()).drawn()
+  let mut bar_idx = -1
+  let mut splash_idx = -1
+  for i in 0..<drawn.length() {
+    let d = drawn[i]
+    if d.words == "Profile" && d.y > 700.0 {
+      bar_idx = i
+    }
+    if d.shapes.length() > 0 && d.x <= 0.0 && d.w >= 389.0 && d.y <= 0.0 && d.h >= 843.0 {
+      splash_idx = i
+    }
+  }
+  if bar_idx < 0 || splash_idx < 0 || splash_idx <= bar_idx {
+    panic("expected splash mask above bottom bar: bar_idx=\{bar_idx} splash_idx=\{splash_idx}")
+  }
+  let at_tap = t.sources_at(tap_x, tap_y)
+  if !at_tap.contains("app.pion") || at_tap.contains("bar_node.pion") || at_tap.contains("bar.pion") {
+    panic("expected splash to cover bar at tap point on frame 0: \{at_tap}")
+  }
+  t.tap(tap_x, tap_y)
+  t.frame()
+  if sfbase::app.nav.top() != sfbase::place_page("profiles") {
+    panic("expected tap to pass through non-blocking splash exit")
+  }
+}
+
+///|
+test "root splash covers full viewport and centers mark outside root.sides() when system_bars.left > 0" {
+  let left = 48.0
+  // 1) Starting state on narrow phone with left cutout inset
+  new_run()
+  ui::set_system_bars(0.0, 0.0, left, 0.0)
+  let base_start = sffixture::fixture("home")
+  let src_start : sfbase::Source = sfbase::Source::{ ..base_start, topic_read: fn(_name, _params) {
+    sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+  } }
+  let ts = ui::Tester::new(fn(c) { view(c, src_start) }, tree=app_tree(src_start), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest_test.pion:975:11-975:90@stillfail")
+  ts.frame()
+  let start_drawn = collections::opt_unwrap(ui::view_tree()).drawn()
+  let ground_ok = collections::arr_iter(start_drawn).any(fn(d) {
+    d.ground != 0L && d.x <= 0.0 && d.x + d.w >= 390.0 && d.y <= 0.0 && d.y + d.h >= 844.0
+  })
+  let mark_ok = collections::arr_iter(start_drawn).any(fn(d) {
+    d.w >= 40.0 &&
+    d.w <= 80.0 &&
+    (d.w - d.h).abs() < 1.0 &&
+    (d.x + d.w / 2.0 - 195.0).abs() < 1.0
+  })
+  ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+  if !ground_ok || !mark_ok {
+    panic("Starting splash must span full viewport outside sides(): ground_ok=\{ground_ok} mark_ok=\{mark_ok}")
+  }
+
+  // 2) Android splash_leave in both Stacked (390x844) and Paned (1280x800) with left cutout inset
+  for dims in [(390.0, 844.0), (1280.0, 800.0)] {
+    let (win_w, win_h) = dims
+    new_run()
+    ui::set_system_bars(0.0, 0.0, left, 0.0)
+    let ready = signals::signal(false, same=fn(a, b) { a == b })
+    let base = sffixture::fixture("home")
+    let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if !ready.get() {
+        return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+      }
+      base.topic(name, params).get().snapshot()
+    } }
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=win_w, h=win_h, platform=2, loc="src/sfapp/first_page_moment_wbtest_test.pion:1005:11-1005:90@stillfail")
+    t.run_for(splash_min_ms)
+    ready.set(true)
+    t.frame()
+    let exit_drawn = collections::opt_unwrap(ui::view_tree()).drawn()
+    let leaving = sfbase::first_splash_leaving.get()
+    let mask_ok = collections::arr_iter(exit_drawn).any(fn(d) {
+      d.shapes.length() > 0 && d.x <= 0.0 && d.x + d.w >= win_w && d.y <= 0.0 && d.y + d.h >= win_h
+    })
+    ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+    if !leaving || !mask_ok {
+      panic("splash_leave must span full viewport at \{dmath::format_double_shortest(win_w)}x\{dmath::format_double_shortest(win_h)}: leaving=\{leaving} mask_ok=\{mask_ok}")
+    }
+  }
+}
+
+///|
+test "Android warm-DB splash holds solid SDF mark for splash_min_ms before starting hollow-eye exit" {
+  new_run()
+  let ready = signals::signal(false, same=fn(a, b) { a == b })
+  let base = sffixture::fixture("home")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if !ready.get() {
+      return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    }
+    base.topic(name, params).get().snapshot()
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest_test.pion@stillfail")
+  let t0 = t.time()
+  t.run_for(20.0)
+  ready.set(true)
+  t.frame()
+  if !first_shown.get() {
+    panic("expected warm-DB first_shown true at 20ms")
+  }
+  if sfbase::first_splash_leaving.get() {
+    panic("expected splash exit held before splash_min_ms at 20ms")
+  }
+  // During splash_min_ms hold, Home warms invisibly behind the opaque full-viewport root_splash_node
+  // (alpha=1.0 so layout/glyphs/icons build before exit frame 0, visually occluded by opaque splash above it).
+  let row_20 = collections::opt_unwrap(collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.words == "整理发布清单" }))
+  if row_20.alpha != 1.0 {
+    panic("expected Home warmed at alpha=1.0 behind opaque splash at 20ms: \{dmath::format_double_shortest(row_20.alpha)}")
+  }
+  let splash_20 = collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) {
+    d.ground != 0L && d.x <= 0.0 && d.x + d.w >= 390.0 && d.y <= 0.0 && d.y + d.h >= 844.0
+  })
+  match splash_20 {
+    Some(sp) =>
+    if sp.shapes.length() != 0 {
+      panic("expected solid SDF splash node with 0 path shapes while holding at 20ms: \{sp.shapes.length()}")
+    }
+    None => panic("expected opaque full-viewport splash covering Home at 20ms")
+  }
+  let src_20 = t.sources_at(195.0, 200.0)
+  if !src_20.contains("app.pion") {
+    panic("expected opaque splash topmost over Home at 20ms: \{src_20}")
+  }
+  t.run_for(t0 + splash_min_ms - 20.0 - t.time())
+  if sfbase::first_splash_leaving.get() {
+    panic("expected splash exit still held before splash_min_ms")
+  }
+  let splash_280 = collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) {
+    d.ground != 0L && d.x <= 0.0 && d.x + d.w >= 390.0 && d.y <= 0.0 && d.y + d.h >= 844.0
+  })
+  match splash_280 {
+    Some(sp) =>
+    if sp.shapes.length() != 0 {
+      panic("expected 0 path shapes on splash node while holding before splash_min_ms: \{sp.shapes.length()}")
+    }
+    None => panic("expected opaque full-viewport splash covering Home before splash_min_ms")
+  }
+  let src_280 = t.sources_at(195.0, 200.0)
+  if !src_280.contains("app.pion") {
+    panic("expected opaque splash topmost over Home before splash_min_ms: \{src_280}")
+  }
+  let mark_280 = collections::opt_unwrap(collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.alpha > 0.0 && d.w >= 45.0 && d.w <= 200.0 && (d.w - d.h).abs() < 1.0 && (d.x + d.w / 2.0 - 195.0).abs() < 1.0 }))
+  if (mark_280.w - 56.0).abs() >= 0.01 || (mark_280.h - 56.0).abs() >= 0.01 {
+    panic("expected motionless 56x56 brand mark while holding before splash_min_ms: got \{dmath::format_double_shortest(mark_280.w)}x\{dmath::format_double_shortest(mark_280.h)}")
+  }
+  t.run_for(20.0 + first_short_ms)
+  if !sfbase::first_splash_leaving.get() {
+    panic("expected hollow-eye exit started once splash_min_ms elapsed")
+  }
+  let exit_drawn = collections::opt_unwrap(ui::view_tree()).drawn()
+  let has_exit_mask = collections::arr_iter(exit_drawn).any(fn(d) {
+    d.shapes.length() > 0 && d.x <= 0.0 && d.x + d.w >= 390.0 && d.y <= 0.0 && d.y + d.h >= 844.0
+  })
+  if !has_exit_mask {
+    panic("expected hollow-eye exit shapes on full-viewport splash node once splash_min_ms elapsed")
+  }
+  let has_outer_sdf_frame = collections::arr_iter(exit_drawn).any(fn(d) { d.edge.0 > 0.0 })
+  let src_exit = t.sources_at(195.0, 800.0)
+  if !has_outer_sdf_frame && !src_exit.contains("app.pion") {
+    panic("expected analytic SDF outer frame or app.pion splash overlay during exit: \{src_exit}")
+  }
+  let row_exit = collections::opt_unwrap(collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.words == "整理发布清单" }))
+  if row_exit.alpha != 1.0 {
+    panic("expected Home at full alpha=1.0 once exit begins: \{dmath::format_double_shortest(row_exit.alpha)}")
+  }
+  t.run_for(splash_leave_ms + 20.0)
+  if sfbase::first_splash_leaving.get() {
+    panic("expected splash exit finished cleanly after splash_leave_ms")
+  }
+}
+
+///|
+test "Android warm-DB handoff keeps Home reachable without modal barrier and passes taps on exit frame 0" {
+  new_run()
+  let ref_src = sffixture::fixture("home")
+  let ref_t = ui::Tester::new(fn(c) { view(c, ref_src) }, tree=app_tree(ref_src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest_test.pion@stillfail")
+  ref_t.run_for(ui::move_most_ms)
+  let (bx, by, bw, bh) = tab_named_at(ref_t, "Profile")
+  let (tap_x, tap_y) = (bx + bw / 2.0, by + bh / 2.0)
+
+  new_run()
+  let ready = signals::signal(false, same=fn(a, b) { a == b })
+  let base = sffixture::fixture("home")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if !ready.get() {
+      return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    }
+    base.topic(name, params).get().snapshot()
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest_test.pion@stillfail")
+  let t0 = t.time()
+  ready.set(true)
+  t.frame()
+  if !first_shown.get() {
+    panic("expected warm-DB first_shown true on first ready frame")
+  }
+  if sfbase::first_splash_leaving.get() {
+    panic("expected splash exit held before splash_min_ms on first ready frame")
+  }
+  // Home is drawn/warmed behind the opaque full-viewport root_splash_node while holding for splash_min_ms.
+  if t.find("整理发布清单") is Option::None {
+    panic("expected Home drawn/warmed behind opaque splash during solid hold")
+  }
+  let splash_hold = collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) {
+    d.ground != 0L && d.x <= 0.0 && d.x + d.w >= 390.0 && d.y <= 0.0 && d.y + d.h >= 844.0
+  })
+  if splash_hold is Option::None {
+    panic("expected opaque full-viewport splash covering Home during solid hold")
+  }
+  let src_hold = t.sources_at(195.0, 200.0)
+  if !src_hold.contains("app.pion") {
+    panic("expected opaque splash topmost over Home during solid hold: \{src_hold}")
+  }
+  // root_splash_node stays non-modal (matching origin/main first_splash_node) so recorded Android replay flows
+  // can still reach Home and bottom-bar targets during the brief warm-DB hold window.
+  if t.reachable("整理发布清单").is_empty() {
+    panic("expected Home row reachable without modal interference during solid hold")
+  }
+  if t.reachable("Profile").is_empty() {
+    panic("expected Profile tab reachable without modal interference during solid hold")
+  }
+  if sfbase::app.nav.top() != .Home {
+    panic("expected starting route at Home before exit")
+  }
+  // Exit frame 0: hollow-eye exit starts and taps pass straight through to the bottom bar.
+  t.run_for(t0 + splash_min_ms + first_short_ms - t.time())
+  if !sfbase::first_splash_leaving.get() {
+    panic("expected hollow-eye exit started once splash_min_ms elapsed")
+  }
+  t.tap(tap_x, tap_y)
+  t.frame()
+  if sfbase::app.nav.top() != sfbase::place_page("profiles") {
+    panic("expected Profile tap to pass through immediately on exit frame 0")
+  }
+}
+
+///|
+test "Android warm-DB handoff releases opaque hold immediately when a presented overlay opens" {
+  new_run()
+  let ready = signals::signal(false, same=fn(a, b) { a == b })
+  let base = sffixture::fixture("home")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if !ready.get() {
+      return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    }
+    base.topic(name, params).get().snapshot()
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest_test.pion@stillfail")
+  let t0 = t.time()
+  ready.set(true)
+  t.frame()
+  if !first_shown.get() {
+    panic("expected warm-DB first_shown true on first ready frame")
+  }
+  if sfbase::first_splash_leaving.get() {
+    panic("expected splash hold active before splash_min_ms with no presented overlay")
+  }
+  // Open the workspace switcher popover during 0..splash_min_ms while Home is already ready.
+  t.tap_text("星火工作室")
+  if !sf::presenting() {
+    panic("expected workspace switcher popover presented after tapping workspace trigger")
+  }
+  if t.time() >= t0 + splash_min_ms {
+    panic("expected popover tap to complete before splash_min_ms elapsed")
+  }
+  if !sfbase::first_splash_leaving.get() {
+    panic("expected opaque splash hold to release immediately into hollow-eye exit when a presented overlay opens")
+  }
+  let exit_drawn = collections::opt_unwrap(ui::view_tree()).drawn()
+  let has_exit_mask = collections::arr_iter(exit_drawn).any(fn(d) {
+    d.shapes.length() > 0 && d.x <= 0.0 && d.x + d.w >= 390.0 && d.y <= 0.0 && d.y + d.h >= 844.0
+  })
+  if !has_exit_mask {
+    panic("expected hollow-eye exit shapes active instead of opaque solid cover behind presented overlay")
+  }
+  t.run_for(splash_leave_ms + 20.0)
+  if sfbase::first_splash_leaving.get() {
+    panic("expected splash leave to finish cleanly while presented overlay stays open")
+  }
+  if !sf::presenting() {
+    panic("expected presented workspace switcher popover to remain open after splash finishes leaving")
+  }
+}
+
+///|
+test "Android splash_min_ms adds zero delay after slow loads and clears immediately on SignedOut" {
+  // 1) Slow load arriving at 400ms (> splash_min_ms): enters exit on exact arrival frame.
+  new_run()
+  let ready = signals::signal(false, same=fn(a, b) { a == b })
+  let base = sffixture::fixture("home")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if !ready.get() {
+      return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    }
+    base.topic(name, params).get().snapshot()
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest_test.pion@stillfail")
+  t.run_for(splash_min_ms + 100.0)
+  ready.set(true)
+  t.frame()
+  if !sfbase::first_splash_leaving.get() {
+    panic("expected zero extra hold when data arrives after splash_min_ms")
+  }
+
+  // 2) SignedOut at 50ms (< splash_min_ms): exits immediately with zero hold.
+  new_run()
+  let accounts = signals::signal(0, same=fn(a, b) { a == b })
+  let base2 = sffixture::fixture("home")
+  let src2 : sfbase::Source = sfbase::Source::{ ..base2, topic_read: fn(name, params) {
+    if name == "accounts" && accounts.get() == 0 {
+      return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    }
+    if name == "accounts" && accounts.get() == 1 {
+      return sfbase::Topic::{ value: Some(codec::Json::Array([])), error: Option::None, version: 1 }
+    }
+    base2.topic(name, params).get().snapshot()
+  } }
+  let t2 = ui::Tester::new(fn(c) { view(c, src2) }, tree=app_tree(src2), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest_test.pion@stillfail")
+  t2.run_for(50.0)
+  accounts.set(1)
+  t2.frame()
+  if app_is(src2) != SignedOut {
+    panic("expected SignedOut at 50ms")
+  }
+  if launch_intro_is_active() {
+    panic("expected launch_intro spent immediately on SignedOut at 50ms")
+  }
+  if sfbase::first_splash_leaving.get() {
+    panic("expected no hollow-eye exit on SignedOut")
+  }
+}
+
+///|
+test "splash_arc_segs uses sub-pixel tessellation for large zooming mascot arcs" {
+  let c_segs = splash_arc_segs(87.1, splash_pi * 0.5, 16, 32)
+  if c_segs != 32 {
+    panic("expected corner segs == 32 at r=87.1pt, got \{c_segs}")
+  }
+  let small_c_segs = splash_arc_segs(12.0, splash_pi * 0.5, 16, 32)
+  if small_c_segs < 16 || small_c_segs >= 32 {
+    panic("expected small corner segs in [16, 32) at r=12.0pt, got \{small_c_segs}")
+  }
+  let e_segs = splash_arc_segs(200.0, 2.0 * splash_pi, 24, 160)
+  if e_segs != 160 {
+    panic("expected eye union segs == 160 at r=200pt, got \{e_segs}")
+  }
+}
+
+///|
+test "splash_hollow_eye_outer_frame matches exact circular mascot SDF and splash_hollow_eye_shapes uses 4-vertex outer contour strictly on GPU kind 18" {
+  for dims in [(411.0, 914.0), (380.0, 872.0), (856.0, 945.0), (1280.0, 820.0)] {
+    let (vw, vh) = dims
+    for sc in [1.0, 2.0, 4.0] {
+      for step in 0..=200 {
+        let lp = step.to_double() / 200.0
+        let shapes = splash_hollow_eye_shapes(vw, vh, sc, lp, "stillfail_mark", false)
+        for si in 0..<shapes.length() {
+          let sh = shapes[si]
+          if sh.outlines.length() < 1 || sh.outlines[0].0.length() != 8 {
+            panic("expected 4-vertex outer contour in splash_hollow_eye_shapes, got \{sh.outlines[0].0.length() / 2}")
+          }
+          let mut verts = 0
+          for ci in 0..<sh.outlines.length() {
+            verts += sh.outlines[ci].0.length() / 2
+          }
+          if verts > 244 {
+            panic("shape exceeds GPU fill budget: \{dmath::format_double_shortest(vw)}x\{dmath::format_double_shortest(vh)} sc=\{dmath::format_double_shortest(sc)} lp=\{dmath::format_double_shortest(lp)} si=\{si} verts=\{verts}")
+          }
+        }
+        // Verify analytic SDF outer frame algebra: half_size - radius == side/2 - br and border covers all 4 screen corners.
+        let (side, body_x, body_y, _, _, _, _, _) = splash_hollow_eye_geom(vw, vh, sc, lp)
+        let br = 7.2 * (side / 32.0)
+        match splash_hollow_eye_outer_frame(vw, vh, sc, lp) {
+          Some((left, top, sz, bw, r)) => {
+            if ((sz * 0.5 - r) - (side * 0.5 - br)).abs() > 1.0e-6 {
+              panic("outer SDF frame inner corner algebra mismatch")
+            }
+            if (left + bw - body_x).abs() > 1.0e-6 || (top + bw - body_y).abs() > 1.0e-6 {
+              panic("outer SDF frame inner edge alignment mismatch")
+            }
+            if left > -16.0 || top > -16.0 || left + sz < vw + 16.0 || top + sz < vh + 16.0 {
+              panic("outer SDF frame must strictly cover viewport with margin")
+            }
+          }
+          Option::None => ()
+        }
+      }
+    }
+  }
+  for dims in [(411.0, 914.0), (856.0, 945.0)] {
+    let (vw, vh) = dims
+    let lp_sig = signals::signal(0.0, same=fn(a, b) { a == b })
+    let t = ui::Tester::tree(fn(root : view::View) {
+      root.box(fn(b) {
+        b
+        .over(.Is(true), loc="src/sfapp/first_page_moment_wbtest_test.pion@stillfail")
+        .shapes(.By(fn() {
+          splash_hollow_eye_shapes(vw, vh, 1.8, lp_sig.get(), "stillfail_mark", false)
+        }), loc="src/sfapp/first_page_moment_wbtest_test.pion@stillfail")
+        |> ignore
+      }, loc="src/sfapp/first_page_moment_wbtest_test.pion@stillfail")
+      |> ignore
+    }, w=vw, h=vh, scale=2.625)
+    let mut saw_gpu_fill = false
+    for step in 0..=100 {
+      let lp = step.to_double() / 100.0
+      let has_shapes = splash_hollow_eye_shapes(vw, vh, 1.8, lp, "stillfail_mark", false).length() > 0
+      lp_sig.set(lp)
+      t.frame()
+      let mut frame_gpu_fill = false
+      for row in t.drawn_instances() {
+        let k = (row[5] + 0.5).to_int()
+        let area_px = row[2] * 2.625 * row[3] * 2.625
+        // Invar's `shape_should_use_gpu` routes fills >= 65536 px^2 straight to GPU `kind == 18` on frame 0
+        // (smaller fills < 65536 px^2 intentionally use single-tile Skia atlas until motion hysteresis triggers).
+        if k == 11 && area_px >= 65536.0 {
+          panic("unexpected large CPU Skia kind 11 fallback at \{dmath::format_double_shortest(vw)}x\{dmath::format_double_shortest(vh)} lp=\{dmath::format_double_shortest(lp)} area_px=\{dmath::format_double_shortest(area_px)}")
+        }
+        if k == 18 {
+          frame_gpu_fill = true
+          saw_gpu_fill = true
+        }
+      }
+      if has_shapes && !frame_gpu_fill {
+        panic("expected GPU fill kind 18 on non-empty frame at \{dmath::format_double_shortest(vw)}x\{dmath::format_double_shortest(vh)} lp=\{dmath::format_double_shortest(lp)}")
+      }
+    }
+    if !saw_gpu_fill {
+      panic("expected GPU fill kind 18 instances at \{dmath::format_double_shortest(vw)}x\{dmath::format_double_shortest(vh)}")
+    }
+  }
+}
+
+///|
+test "Android splash hollow-eye expansion lasts at least 300ms until all viewport corners clear" {
+  if splash_leave_ms < 300.0 {
+    panic("expected splash_leave_ms >= 300.0, got \{dmath::format_double_shortest(splash_leave_ms)}")
+  }
+  for dims in [(411.0, 914.0), (856.0, 945.0)] {
+    let (vw, vh) = dims
+    let pts = [(0.0, 0.0), (vw, 0.0), (0.0, vh), (vw, vh), (vw * 0.5, 0.0), (vw * 0.5, vh)]
+    for sc in [1.0, 2.5, 5.0] {
+      let mut clear_lp = 1.0
+      for step in 0..=1000 {
+        let lp = step.to_double() / 1000.0
+        let (_, _, _, lx, rx, ly, er, _) = splash_hollow_eye_geom(vw, vh, sc, lp)
+        let mut all_in = true
+        for pt in pts {
+          let (px, py) = pt
+          let dl = ((px - lx) * (px - lx) + (py - ly) * (py - ly)).sqrt()
+          let dr = ((px - rx) * (px - rx) + (py - ly) * (py - ly)).sqrt()
+          if dl > er && dr > er {
+            all_in = false
+            break
+          }
+        }
+        if all_in {
+          clear_lp = lp
+          break
+        }
+      }
+      let clear_ms = clear_lp * splash_leave_ms
+      if clear_ms < 300.0 {
+        panic("expected hollow-eye expansion >= 300ms before clearing \{dmath::format_double_shortest(vw)}x\{dmath::format_double_shortest(vh)} at sc=\{dmath::format_double_shortest(sc)}, got \{dmath::format_double_shortest(clear_ms)}ms (clear_lp=\{dmath::format_double_shortest(clear_lp)})")
+      }
+    }
   }
 }

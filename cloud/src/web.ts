@@ -13,6 +13,7 @@
 import { hasBrotliCopy } from "./web-assets.ts";
 import { betaOrigin, publicOrigins } from "./compat.ts";
 import { productOf, type Product } from "../../client/i18n/brand.ts";
+import { strictTransport } from "./hsts.ts";
 
 /** `CONNECT_CONSOLES`: the consoles a station is connected for (`/connect/station`, below), their origins comma-separated. */
 export type WebEnv = { ASSETS: Fetcher; PUBLIC_ORIGIN: string; PUBLIC_ORIGIN_ALIASES?: string; BETA_ORIGIN?: string; CONNECT_CONSOLES?: string };
@@ -24,6 +25,8 @@ export function moved(request: Request, env: Omit<WebEnv, "ASSETS">): Response |
   // The notifications' service worker stays: a browser checking it for an update follows no redirect, and pushes
   // subscribed on the old host keep coming through it.
   if (url.pathname === "/sw.js") return null;
+  // (and so does the words it says a push in, which it fetches from the host it was registered on: no redirect to follow)
+  if (url.pathname.startsWith("/push-words/")) return null;
   return Response.redirect(`${env.PUBLIC_ORIGIN}${url.pathname}${url.search}`, 302);
 }
 
@@ -61,7 +64,7 @@ function unkept(file: Response): Response {
 }
 
 /**
- * The web's pages of their own, apart from the app (index.html: mbui's, web/vite.config.ts), which web.html answers
+ * The web's pages of their own, apart from the app (index.html: the app's, web/vite.config.ts), which web.html answers
  * (web/src/main.tsx): signing in (/login, and /auth/callback it comes back to), Slack sending back an app a station
  * made, L4ES sending back a manager who connected a workspace's compute, a service sending back a person who signed in to it for their vault, a console asking for a machine's station
  * to be added (/connect/station), and a station's web service on a page of its own. Every other page is the app's.
@@ -75,16 +78,23 @@ function fileOf(request: Request): Request {
   return new Request(new URL(`/web${url.search}`, url), request);
 }
 
-/** The web app's answer to `request`, its files got by `files`: as above, on the test channel's host or the others. */
+/** The web app's answer to `request`, its files got by `files`: as above, on the test channel's host or the others; over HTTPS saying HSTS (hsts.ts), a redirect too. */
 export async function serveWeb(request: Request, env: Omit<WebEnv, "ASSETS">, assets: (request: Request) => Promise<Response> | Response): Promise<Response> {
+  return strictTransport(request, await webAnswer(request, env, assets));
+}
+
+async function webAnswer(request: Request, env: Omit<WebEnv, "ASSETS">, assets: (request: Request) => Promise<Response> | Response): Promise<Response> {
   const redirect = moved(request, env) ?? connectRefused(request, env);
   if (redirect) return redirect;
   const url = new URL(request.url);
   const compressible = hasBrotliCopy(url.pathname);
   const copy = compressible && acceptsBrotli(request) ? await packed(url, assets) : null;
-  const answer = hardened(copy ?? await page(request, env, assets), connectConsole(request, env), copy !== null);
+  // (the words a push is said in are a file or none: never through `page`, whose test channel rewrites the app's page that the single-page fallback answers with)
+  const words = url.pathname.startsWith("/push-words/");
+  const answer = hardened(copy ?? (words ? unkept(await assets(fileOf(request))) : await page(request, env, assets)), connectConsole(request, env), copy !== null);
   if (compressible) answer.headers.append("vary", "accept-encoding");
-  built(url, answer);
+  if (words) return pushWords(answer, url.origin === betaOrigin(env));
+  await built(url, answer, assets);
   if (copy) {
     answer.headers.append("cache-control", "no-transform");
     if (url.origin === betaOrigin(env)) answer.headers.set("x-robots-tag", NOINDEX);
@@ -92,13 +102,80 @@ export async function serveWeb(request: Request, env: Omit<WebEnv, "ASSETS">, as
   return answer;
 }
 
+/**
+ * The words a service worker says a push in (web/vite.config.ts: /push-words/<lang>.json): checked against the build on
+ * each use, so a notification never says what an older build's words say. A file that is not there is a 404, never the
+ * app's page (the single-page fallback), which the worker would take for words.
+ */
+function pushWords(file: Response, beta: boolean): Response {
+  // (a 304 answers a conditional request for the file there is: it stays one, revalidated again next time)
+  const there = file.status === 304 || (file.status === 200 && /^application\/json/i.test(file.headers.get("content-type") ?? ""));
+  if (!there) {
+    void file.body?.cancel();
+    const missing = hardened(new Response("Not found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } }), null, false);
+    if (beta) missing.headers.set("x-robots-tag", NOINDEX);
+    return missing;
+  }
+  file.headers.set("cache-control", "no-cache");
+  if (beta) file.headers.set("x-robots-tag", NOINDEX);
+  return file;
+}
+
 /** Vite names its output with an eight-character hash. The app uses one version for the whole package. */
 const VITE_ASSET = /^\/assets\/[\w.-]+-[\w-]{8}\.(?:m?js|css|wasm|woff2?|ttf|png|svg|webp)$/;
 
-function built(url: URL, answer: Response): void {
-  const versioned = url.pathname.startsWith("/mbui/") && url.searchParams.get("b");
-  if (!versioned && !VITE_ASSET.test(url.pathname)) return;
+type AssetFetcher = (request: Request) => Promise<Response> | Response;
+
+const appVersions = new WeakMap<AssetFetcher, string | null>();
+
+async function deployedAppVersion(url: URL, assets: AssetFetcher): Promise<string | null | undefined> {
+  if (appVersions.has(assets)) return appVersions.get(assets)!;
+  const version = await readAppVersion(url, assets);
+  if (version !== undefined) appVersions.set(assets, version);
+  return version;
+}
+
+async function readAppVersion(url: URL, assets: AssetFetcher): Promise<string | null | undefined> {
+  let file: Response;
+  try {
+    file = await assets(new Request(new URL("/build.json", url)));
+  } catch {
+    return undefined;
+  }
+  if (file.status >= 500 || file.status === 408 || file.status === 429) {
+    void file.body?.cancel();
+    return undefined;
+  }
+  if (file.status !== 200 || /^text\/html/i.test(file.headers.get("content-type") ?? "")) {
+    void file.body?.cancel();
+    return null;
+  }
+  let text: string;
+  try {
+    text = await file.text();
+  } catch {
+    return undefined;
+  }
+  try {
+    const parsed: unknown = JSON.parse(text);
+    const version = typeof parsed === "object" && parsed !== null && "appVersion" in parsed ? (parsed as { appVersion?: unknown }).appVersion : null;
+    return typeof version === "string" && version.length > 0 ? version : null;
+  } catch {
+    return null;
+  }
+}
+
+async function built(url: URL, answer: Response, assets?: AssetFetcher): Promise<void> {
+  const version = url.pathname.startsWith("/mbui/") ? url.searchParams.get("b") : null;
+  if (!version && !VITE_ASSET.test(url.pathname)) return;
   if (answer.status !== 200 || /^text\/html/i.test(answer.headers.get("content-type") ?? "")) return;
+  if (version && assets) {
+    const current = await deployedAppVersion(url, assets);
+    if (current === undefined || (current !== null && version !== current)) {
+      answer.headers.set("cache-control", "no-store");
+      return;
+    }
+  }
   answer.headers.set("cache-control", "public, max-age=31536000, immutable");
 }
 
@@ -213,6 +290,10 @@ function hardened(answer: Response, formTo: string | null, packed: boolean): Res
  * again once a rollback brings the build back.
  */
 export async function serveAdmin(request: Request, assets: (request: Request) => Promise<Response> | Response): Promise<Response> {
+  return strictTransport(request, await adminAnswer(request, assets));
+}
+
+async function adminAnswer(request: Request, assets: (request: Request) => Promise<Response> | Response): Promise<Response> {
   const url = new URL(request.url);
   const file = await assets(request);
   if (url.pathname.startsWith("/assets/") && /^text\/html/i.test(file.headers.get("content-type") ?? "")) {
@@ -220,12 +301,23 @@ export async function serveAdmin(request: Request, assets: (request: Request) =>
     return hardened(new Response("Not found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } }), null, false);
   }
   const answer = hardened(unkept(file), null, false);
-  built(url, answer);
+  await built(url, answer);
   return answer;
+}
+
+const boundAssets = new WeakMap<Fetcher, AssetFetcher>();
+
+function assetsOf(fetcher: Fetcher): AssetFetcher {
+  let fn = boundAssets.get(fetcher);
+  if (!fn) {
+    fn = (r) => fetcher.fetch(r);
+    boundAssets.set(fetcher, fn);
+  }
+  return fn;
 }
 
 export default {
   fetch(request: Request, env: WebEnv): Response | Promise<Response> {
-    return serveWeb(request, env, (r) => env.ASSETS.fetch(r));
+    return serveWeb(request, env, assetsOf(env.ASSETS));
   },
 };

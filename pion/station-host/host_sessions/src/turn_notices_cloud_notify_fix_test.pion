@@ -1,0 +1,635 @@
+import "base_codec"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "sql_db"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+fn b1_notice_key(n : station_store::EntryNotice) -> String {
+  match n.notice {
+    Some(raw) => match base_codec::json_parse(raw) { Ok(v) => field(v, "key"); Err(_) => "" }
+    None => ""
+  }
+}
+
+fn b1_at_ms(j : base_codec::Json) -> Int64 {
+  match prop(j, "at") { Num(n, _) => n.to_int64(); _ => -1L }
+}
+
+test "F-26: failed_turn_notice_payload maps structured failure reasons and preserves profile on auth/refused" {
+  let en = host_upkeep::words_for("en")
+
+  // auth & refused carry EntryNotice.profile for ProfileAction buttons and account names
+  let (t_auth, n_auth) = failed_turn_notice_payload("auth: 401 unauthorized", words=Some(en), kind=TurnFailKind::Auth, profile=Some("prof-auth"))
+  debug_assert(b1_notice_key(n_auth) == "station.notice.auth", "auth key")
+  debug_assert(n_auth.profile == Some("prof-auth"), "auth keeps profile")
+  debug_assert(t_auth.starts_with("⚠️ " + en.tr("station.notice.auth", [])), "auth text")
+
+  let (t_refused, n_refused) = failed_turn_notice_payload("refused: unsupported_country_region_territory", words=Some(en), profile=Some("prof-geo"))
+  debug_assert(b1_notice_key(n_refused) == "station.notice.refused", "refused key")
+  debug_assert(n_refused.profile == Some("prof-geo"), "refused keeps profile")
+  debug_assert(t_refused == "⚠️ " + en.tr("station.notice.refused", []) + "\n\n```\nunsupported_country_region_territory\n```", "refused strips prefix: " + t_refused)
+
+  // structured non-profile reasons do not collapse into station.notice.failedWhy and do not attach profile
+  for pair in [
+    ("blocked: cloudflare challenge", "station.notice.blocked", "cloudflare challenge"),
+    ("denied: 403 forbidden", "station.notice.denied", "403 forbidden"),
+    ("network: ECONNRESET", "station.notice.network", "ECONNRESET"),
+    ("context: prompt is too long", "station.notice.context", "prompt is too long"),
+    ("exited: code 137", "station.notice.exited", "code 137"),
+    ("overloaded: 529 upstream busy", "station.notice.overloaded", "529 upstream busy"),
+  ] {
+    let (raw, key, body) = pair
+    let (txt, entry) = failed_turn_notice_payload(raw, words=Some(en), profile=Some("prof-ignored"))
+    debug_assert(b1_notice_key(entry) == key, raw + " -> " + key + ", got " + b1_notice_key(entry))
+    debug_assert(entry.profile is None, raw + " must not set profile")
+    debug_assert(txt == "⚠️ " + en.tr(key, []) + "\n\n```\n" + body + "\n```", raw + " text: " + txt)
+  }
+
+  // Unprefixed provider messages classify via station_drivers::failure_of
+  let (_, n_geo_raw) = failed_turn_notice_payload("HTTP 403: user location is not supported", words=Some(en), profile=Some("prof-geo2"))
+  debug_assert(b1_notice_key(n_geo_raw) == "station.notice.refused" && n_geo_raw.profile == Some("prof-geo2"), "unprefixed refused keeps profile")
+  let (_, n_blk_raw) = failed_turn_notice_payload("HTTP 403: Cloudflare Attention Required", words=Some(en), profile=Some("prof-x"))
+  debug_assert(b1_notice_key(n_blk_raw) == "station.notice.blocked" && n_blk_raw.profile is None, "unprefixed blocked")
+  let (_, n_net_raw) = failed_turn_notice_payload("ECONNRESET", words=Some(en), profile=Some("prof-x"))
+  debug_assert(b1_notice_key(n_net_raw) == "station.notice.network" && n_net_raw.profile is None, "unprefixed network")
+  let (_, n_ctx_raw) = failed_turn_notice_payload("prompt is too long", words=Some(en), profile=Some("prof-x"))
+  debug_assert(b1_notice_key(n_ctx_raw) == "station.notice.context" && n_ctx_raw.profile is None, "unprefixed context")
+
+  // PR #14632 preservation: RuntimeMissing keeps runtime + station.notice.runtimeMissing
+  let (t_miss, n_miss) = failed_turn_notice_payload("ignored", words=Some(en), kind=TurnFailKind::RuntimeMissing("codex"), profile=Some("prof-x"))
+  debug_assert(b1_notice_key(n_miss) == "station.notice.runtimeMissing" && n_miss.runtime == Some("codex") && n_miss.profile is None && t_miss.contains("Codex"), "PR #14632 runtimeMissing preserved")
+}
+
+test "F-26: finish_turn_core persists entries.profile on auth/refused and structured notice codes" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, _, engine) = nr_setup("b1-f26-finish")
+  let words = host_upkeep::words_for("zh")
+  fo_seed_session(db, "s-f26", "claude", "prof-sess", 0, "NULL", "test")
+
+  // 1) auth failure with explicit turns.profile
+  r2_seed_turn(db, "s-f26", "t-auth", "prof-turn-auth", "message", 100L)
+  debug_assert(finish_turn_core(engine, db, "s-f26", "t-auth", Some("auth: 401 unauthorized"), 101L, fail_kind=TurnFailKind::Auth, words=Some(words)).is_ok(), "finish auth")
+  let r_auth = ma_row(db, "SELECT e.profile, e.notice FROM turns t JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n WHERE t.id='t-auth'")
+  let j_auth = match base_codec::json_parse(text_column(r_auth, "notice")) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(text_column(r_auth, "profile") == "prof-turn-auth", "auth persisted turns.profile")
+  debug_assert(field(j_auth, "key") == "station.notice.auth" && prop(j_auth, "failed") is Bool(true), "auth notice code")
+
+  // 2) refused failure with explicit turns.profile
+  r2_seed_turn(db, "s-f26", "t-refused", "prof-turn-geo", "message", 200L)
+  debug_assert(finish_turn_core(engine, db, "s-f26", "t-refused", Some("refused: unsupported_country"), 201L, fail_kind=TurnFailKind::Other, words=Some(words)).is_ok(), "finish refused")
+  let r_ref = ma_row(db, "SELECT e.profile, e.notice FROM turns t JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n WHERE t.id='t-refused'")
+  let j_ref = match base_codec::json_parse(text_column(r_ref, "notice")) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(text_column(r_ref, "profile") == "prof-turn-geo", "refused persisted turns.profile")
+  debug_assert(field(j_ref, "key") == "station.notice.refused" && prop(j_ref, "failed") is Bool(true), "refused notice code")
+
+  // 3) auth failure when turns.profile is NULL falls back to sessions.profile
+  debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at,profile) VALUES('t-auth-fb','s-f26',(SELECT id FROM threads WHERE home='s-f26' LIMIT 1),'message',300,NULL)", []).is_ok(), "seed null-profile turn")
+  debug_assert(finish_turn_core(engine, db, "s-f26", "t-auth-fb", Some("auth: expired"), 301L, fail_kind=TurnFailKind::Auth, words=Some(words)).is_ok(), "finish auth fallback")
+  let r_fb = ma_row(db, "SELECT e.profile, e.notice FROM turns t JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n WHERE t.id='t-auth-fb'")
+  debug_assert(text_column(r_fb, "profile") == "prof-sess", "auth fallback to sessions.profile")
+
+  // 4) overloaded: prefix persists station.notice.overloaded without profile
+  r2_seed_turn(db, "s-f26", "t-over", "prof-turn-over", "message", 400L)
+  debug_assert(finish_turn_core(engine, db, "s-f26", "t-over", Some("overloaded: 529 busy"), 401L, fail_kind=TurnFailKind::Other, words=Some(words)).is_ok(), "finish overloaded")
+  let r_over = ma_row(db, "SELECT e.profile, e.notice FROM turns t JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n WHERE t.id='t-over'")
+  let j_over = match base_codec::json_parse(text_column(r_over, "notice")) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(sql_db::row_val(r_over, "profile") is Null, "overloaded does not set profile")
+  debug_assert(field(j_over, "key") == "station.notice.overloaded", "overloaded notice code")
+
+  db.close()
+  let _ = dir
+}
+
+test "F-05: cloud_notify passes args.now, args.words, and owner.names to turn_notices and said_notices" (w : World) {
+  host_shim::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-b1-f05-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let db = su_open_db(dir + "/stillfail.db")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws) VALUES('s-untitled','ember','s-untitled','claude','cc',?1,'tok1',1,1,'alice@example.com','ws-home')", [base_codec::json_str(dir)]).is_ok(), "sess")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,title,auto_title,created_by,created_at) VALUES(1,'chat','C1','1.1','s-untitled',NULL,NULL,'alice@example.com',1)", []).is_ok(), "untitled thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-untitled','ember',1)", []).is_ok(), "ts")
+  // Pure-attachment person message (empty text) + finished turn
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,1,'1.1','message','person','bob@example.com','',1700000100000)", []).is_ok(), "e1 attachment")
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,declared) VALUES(1,2,'1.2','message','agent','s-untitled','done',1700000200000,'final')", []).is_ok(), "e2 agent")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared) VALUES('t1','s-untitled','input',1700000150000,1700000200000,'completed','final')", []).is_ok(), "turn")
+
+  let owner = wt_test_owner(dir)
+  owner.failover.cloud_notifier.since = 1700000000000L
+  owner.names.set("bob@example.com", "Bob Lin")
+
+  debug_assert(station_sys::mkdir_p(dir + "/shell"), "mkdir shell")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+
+  let said_now = 1700000123456L
+  cloud_notify_said_entries(None, db, dir, owner, 1L, [
+    cloud_notify_person_entry_json(1L, "bob@example.com", "", 1700000100000L),
+  ], said_now)
+
+  let turn_now = 1700000234567L
+  cloud_notify_turn_ended(None, db, dir, owner, "s-untitled", turn_now)
+
+  let zh = host_upkeep::words_for("zh")
+  let expected_untitled = zh.tr("station.chat.untitled", [])
+  let expected_file = zh.tr("station.notice.file", [])
+
+  let waiting = owner.failover.cloud_notifier.waiting
+  debug_assert(waiting.length() == 2, "expected 2 queued notices (said + turn), got " + waiting.length().to_string())
+
+  let n_said = waiting[0]
+  debug_assert(field(n_said, "kind") == "message", "said notice kind")
+  debug_assert(b1_at_ms(n_said) == said_now, "said notice at == now_ms (not 0), got " + b1_at_ms(n_said).to_string())
+  debug_assert(field(n_said, "title") == expected_untitled, "said untitled title: " + field(n_said, "title"))
+  debug_assert(field(n_said, "text") == expected_file, "said pure-attachment text: " + field(n_said, "text"))
+  debug_assert(field(n_said, "by") == "Bob Lin", "said sender resolved from owner.names: " + field(n_said, "by"))
+
+  let n_turn = waiting[1]
+  debug_assert(field(n_turn, "kind") == "done", "turn notice kind")
+  debug_assert(b1_at_ms(n_turn) == turn_now, "turn notice at == now_ms (not 0), got " + b1_at_ms(n_turn).to_string())
+  debug_assert(field(n_turn, "title") == expected_untitled, "turn untitled title: " + field(n_turn, "title"))
+
+  host_native::release_shell()
+  db.close()
+}
+
+test "F-26: Codex turn/completed frames propagate auth+profile, context, and overloaded to persisted EntryNotice" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, _, engine) = nr_setup("b1-f26-codex-e2e")
+  let words = host_upkeep::words_for("en")
+  fo_seed_session(db, "s-cx", "codex", "prof-cx", 0, "NULL", "test")
+
+  let req_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let sessions = match req_r { Ok(m) => m; Err(e) => panic(e) }
+  let state = CodexState::{ profile: "prof-cx", sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: true, waits: CodexWaits::new() }
+
+  let cases = [
+    ("t-cx-auth", "\"unauthorized\"", "401 token expired", "station.notice.auth", true),
+    ("t-cx-ctx", "\"contextWindowExceeded\"", "Input exceeded context window", "station.notice.context", false),
+    ("t-cx-ovl", "\"serverOverloaded\"", "upstream busy", "station.notice.overloaded", false),
+  ]
+  let mut ts = 1000L
+  for c in cases {
+    let (tid, info_json, err_msg, want_key, want_profile) = c
+    r2_seed_turn(db, "s-cx", tid, "prof-cx", "message", ts)
+    state.turns.set("s-cx", hc_make_turn("s-cx", tid, "thr-1", false, sessions))
+    codex_turn_completed(state, sched_j("{\"threadId\":\"thr-1\",\"turn\":{\"id\":\"" + tid + "\",\"status\":\"failed\",\"error\":{\"message\":\"" + err_msg + "\",\"codexErrorInfo\":" + info_json + "}}}"))
+    let (why_opt, fk) = match sessions.try_recv() {
+      Ok(Some(Request::Ended(_, _, why, kind))) => (why, kind)
+      _ => panic("expected Request::Ended for " + tid)
+    }
+    debug_assert(why_opt == Some(err_msg), tid + " keeps Codex's own words")
+    debug_assert(finish_turn_core(engine, db, "s-cx", tid, why_opt, ts + 1L, fail_kind=fk, words=Some(words)).is_ok(), "finish " + tid)
+    let row = ma_row(db, "SELECT e.profile, e.notice FROM turns t JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n WHERE t.id='" + tid + "'")
+    let j = match base_codec::json_parse(text_column(row, "notice")) { Ok(v) => v; Err(e) => panic(e) }
+    debug_assert(field(j, "key") == want_key, tid + " notice key=" + field(j, "key") + " want=" + want_key)
+    if want_profile {
+      debug_assert(text_column(row, "profile") == "prof-cx", tid + " must persist entries.profile")
+    } else {
+      debug_assert(sql_db::row_val(row, "profile") is Null, tid + " must not set entries.profile")
+    }
+    ts = ts + 100L
+  }
+  db.close()
+  let _ = dir
+}
+
+test "F-26: Claude result frames preserve refused+profile and context without API Error fallback interception" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, _, engine) = nr_setup("b1-f26-claude-e2e")
+  let words = host_upkeep::words_for("en")
+  fo_seed_session(db, "s-cc", "claude", "prof-cc", 0, "NULL", "test")
+
+  let cases = [
+    ("t-cc-refused", "API Error: 403 Request not allowed", "station.notice.refused", true),
+    ("t-cc-ctx", "API Error: 400 prompt is too long", "station.notice.context", false),
+    ("t-cc-model", "API Error: 400 invalid_request_error", "station.notice.modelWhy", false),
+  ]
+  let mut ts = 2000L
+  for c in cases {
+    let (tid, result_text, want_key, want_profile) = c
+    r2_seed_turn(db, "s-cc", tid, "prof-cc", "message", ts)
+    let frame = "{\"type\":\"result\",\"subtype\":\"error\",\"is_error\":true,\"result\":" + base_codec::json_stringify(base_codec::json_str(result_text)) + "}\n"
+    let sent = [false]
+    let read = fn() -> Result[AgentOutput, String] {
+      if !sent[0] {
+        sent[0] = true
+        Ok(AgentOutput::Out(frame.to_bytes()))
+      } else {
+        Ok(AgentOutput::Closed)
+      }
+    }
+    let fk = [TurnFailKind::Other]
+    let res = stream_turn_with(
+      None,
+      "",
+      warm_input("s-cc"),
+      ActiveCredential::{ token: None, known: false },
+      "",
+      fn(_ : String) -> Result[Unit, String] { Ok(()) },
+      read,
+      BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),
+      fn(_ : Int64) -> Unit { () },
+      fail_kind=fk,
+    )
+    let err_msg = match res { Err(m) => m; Ok(_) => panic("expected error for " + tid) }
+    debug_assert(finish_turn_core(engine, db, "s-cc", tid, Some(err_msg), ts + 1L, fail_kind=fk[0], words=Some(words)).is_ok(), "finish " + tid)
+    let row = ma_row(db, "SELECT e.profile, e.notice FROM turns t JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n WHERE t.id='" + tid + "'")
+    let j = match base_codec::json_parse(text_column(row, "notice")) { Ok(v) => v; Err(e) => panic(e) }
+    debug_assert(field(j, "key") == want_key, tid + " notice key=" + field(j, "key") + " want=" + want_key)
+    if want_profile {
+      debug_assert(text_column(row, "profile") == "prof-cc", tid + " must persist entries.profile")
+    } else {
+      debug_assert(sql_db::row_val(row, "profile") is Null, tid + " must not set entries.profile")
+    }
+    ts = ts + 100L
+  }
+  db.close()
+  let _ = dir
+}
+
+test "F-26: child exit, socket disconnect, and cancel are distinguished and exit persists station.notice.exited" (w : World) {
+  station_sys::set_world(w)
+  debug_assert(runner_exit_detail("{\"op\":\"exit\",\"code\":137}") == "code 137", "exit code detail")
+  debug_assert(runner_exit_detail("{\"op\":\"exit\",\"signal\":\"SIGKILL\"}") == "signal SIGKILL", "exit signal detail")
+
+  let (dir, db, _, engine) = nr_setup("b1-f26-exit-vs-disc")
+  let words = host_upkeep::words_for("en")
+  fo_seed_session(db, "s-ex", "claude", "prof-ex", 0, "NULL", "test")
+
+  // 1) Abnormal child process exit -> TurnFailKind::Exited -> station.notice.exited
+  r2_seed_turn(db, "s-ex", "t-exited", "prof-ex", "message", 3000L)
+  let fk_exit = [TurnFailKind::Other]
+  let res_exit = stream_turn_with(
+    None,
+    "",
+    warm_input("s-ex"),
+    ActiveCredential::{ token: None, known: false },
+    "",
+    fn(_ : String) -> Result[Unit, String] { Ok(()) },
+    fn() -> Result[AgentOutput, String] { Ok(AgentOutput::Exited("code 137")) },
+    BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),
+    fn(_ : Int64) -> Unit { () },
+    fail_kind=fk_exit,
+  )
+  let msg_exit = match res_exit { Err(m) => m; Ok(_) => panic("expected exit error") }
+  debug_assert(fk_exit[0] is TurnFailKind::Exited, "abnormal exit sets TurnFailKind::Exited")
+  debug_assert(msg_exit.contains("code 137"), "exit message keeps code detail: " + msg_exit)
+  debug_assert(finish_turn_core(engine, db, "s-ex", "t-exited", Some(msg_exit), 3001L, fail_kind=fk_exit[0], words=Some(words)).is_ok(), "finish exited")
+  let r_ex = ma_row(db, "SELECT e.profile, e.notice FROM turns t JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n WHERE t.id='t-exited'")
+  let j_ex = match base_codec::json_parse(text_column(r_ex, "notice")) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(field(j_ex, "key") == "station.notice.exited", "persisted station.notice.exited, got " + field(j_ex, "key"))
+  debug_assert(sql_db::row_val(r_ex, "profile") is Null, "exited does not attach profile")
+
+  // 2) Socket disconnect (Closed) -> TurnFailKind::Other + "agent disconnected before the turn ended"
+  let fk_disc = [TurnFailKind::Other]
+  let res_disc = stream_turn_with(
+    None,
+    "",
+    warm_input("s-ex"),
+    ActiveCredential::{ token: None, known: false },
+    "",
+    fn(_ : String) -> Result[Unit, String] { Ok(()) },
+    fn() -> Result[AgentOutput, String] { Ok(AgentOutput::Closed) },
+    BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),
+    fn(_ : Int64) -> Unit { () },
+    fail_kind=fk_disc,
+  )
+  debug_assert(res_disc is Err("agent disconnected before the turn ended"), "disconnect stays distinct from exit")
+  debug_assert(fk_disc[0] is TurnFailKind::Other, "disconnect keeps TurnFailKind::Other")
+
+  // 3) Cancelled turn + process exit -> "agent stopped" + TurnFailKind::Other (not Exited)
+  let cancel_input = warm_input("s-ex")
+  let fk_cancel = [TurnFailKind::Other]
+  let res_cancel = stream_turn_with(
+    None,
+    "",
+    cancel_input,
+    ActiveCredential::{ token: None, known: false },
+    "",
+    fn(_ : String) -> Result[Unit, String] { Ok(()) },
+    fn() -> Result[AgentOutput, String] {
+      host_runtime::cancel(cancel_input.stop)
+      Ok(AgentOutput::Exited("signal SIGTERM"))
+    },
+    BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),
+    fn(_ : Int64) -> Unit { () },
+    fail_kind=fk_cancel,
+  )
+  debug_assert(res_cancel is Err("agent stopped"), "cancelled turn reports agent stopped")
+  debug_assert(fk_cancel[0] is TurnFailKind::Other, "cancelled turn does not mark Exited")
+
+  db.close()
+  let _ = dir
+}
+
+test "F-05: GatherTurnNotices and GatherSaidNotices run through real WaitPool with enqueued names/now/words" (w : World) {
+  host_shim::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-b1-f05-pool-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let db = su_open_db(dir + "/stillfail.db")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws) VALUES('s-untitled','ember','s-untitled','claude','cc',?1,'tok1',1,1,'alice@example.com','ws-home')", [base_codec::json_str(dir)]).is_ok(), "sess")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,title,auto_title,created_by,created_at) VALUES(1,'chat','C1','1.1','s-untitled',NULL,NULL,'alice@example.com',1)", []).is_ok(), "untitled thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-untitled','ember',1)", []).is_ok(), "ts")
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,1,'1.1','message','person','bob@example.com','',1700000100000)", []).is_ok(), "e1 attachment")
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,declared) VALUES(1,2,'1.2','message','agent','s-untitled','done',1700000200000,'final')", []).is_ok(), "e2 agent")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared) VALUES('t1','s-untitled','input',1700000150000,1700000200000,'completed','final')", []).is_ok(), "turn")
+
+  let owner = wt_test_owner(dir)
+  let pool = WaitPool::new(1, 16)
+  owner.cmft.pool = Some(pool)
+  owner.failover.cloud_notifier.since = 1700000000000L
+  owner.names.set("bob@example.com", "Bob Lin")
+
+  let said_now = 1700000123456L
+  cloud_notify_said_entries(Some(w), db, dir, owner, 1L, [
+    cloud_notify_person_entry_json(1L, "bob@example.com", "", 1700000100000L),
+  ], said_now)
+  let turn_now = 1700000234567L
+  cloud_notify_turn_ended(Some(w), db, dir, owner, "s-untitled", turn_now)
+
+  // Both tasks were offloaded to WaitPool (nothing queued synchronously)
+  debug_assert(owner.failover.cloud_notifier.waiting.length() == 0, "notices must be gathered asynchronously via WaitPool")
+
+  // Mutate owner.names AFTER enqueue to prove the queued snapshot is used
+  owner.names.set("bob@example.com", "Mutated After Enqueue")
+
+  let got : Array[(String, Int64)] = []
+  scope(w, fn(s : Scope) -> Unit {
+    pool.start(w, s, None)
+    while got.length() < 2 {
+      match owner.box.recv_timeout(10000L) {
+        Ok(Some(Request::Profiled(ProfileDone::CloudNoticesReady(raw, at_ms)))) => got.push((raw, at_ms))
+        Ok(Some(_)) => ()
+        _ => break
+      }
+    }
+    pool.stop()
+  })
+
+  debug_assert(got.length() == 2, "expected 2 CloudNoticesReady from WaitPool, got " + got.length().to_string())
+
+  let zh = host_upkeep::words_for("zh")
+  let expected_untitled = zh.tr("station.chat.untitled", [])
+  let expected_file = zh.tr("station.notice.file", [])
+
+  let mut saw_said = false
+  let mut saw_turn = false
+  for item in got {
+    let (raw, at_ms) = item
+    let arr = match base_codec::json_parse(raw) { Ok(Arr(xs)) => xs; _ => panic("expected notice array: " + raw) }
+    debug_assert(arr.length() == 1, "one notice per job")
+    let n = arr[0]
+    if field(n, "kind") == "message" {
+      saw_said = true
+      debug_assert(at_ms == said_now && b1_at_ms(n) == said_now, "WaitPool said at == said_now, got " + b1_at_ms(n).to_string())
+      debug_assert(field(n, "title") == expected_untitled, "WaitPool said untitled title: " + field(n, "title"))
+      debug_assert(field(n, "text") == expected_file, "WaitPool said pure-attachment text: " + field(n, "text"))
+      debug_assert(field(n, "by") == "Bob Lin", "WaitPool said uses enqueued names snapshot, got " + field(n, "by"))
+    } else if field(n, "kind") == "done" {
+      saw_turn = true
+      debug_assert(at_ms == turn_now && b1_at_ms(n) == turn_now, "WaitPool turn at == turn_now, got " + b1_at_ms(n).to_string())
+      debug_assert(field(n, "title") == expected_untitled, "WaitPool turn untitled title: " + field(n, "title"))
+    }
+  }
+  debug_assert(saw_said && saw_turn, "both GatherSaidNotices and GatherTurnNotices delivered via WaitPool")
+  db.close()
+}
+
+test "F-26: dual-account actor_handle_ended_with does not misclassify Exited/Context/Refused as model_unsupported or switch accounts" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-b1-w2-failover-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let cfg = "{\"profiles\":[{\"id\":\"cc1\",\"name\":\"CC 1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cc1\",\"models\":[\"opus\"]},{\"id\":\"cc2\",\"name\":\"CC 2\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cc2\",\"models\":[\"opus\"]},{\"id\":\"cx1\",\"name\":\"CX 1\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cx1\",\"models\":[\"gpt-5\"]},{\"id\":\"cx2\",\"name\":\"CX 2\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cx2\",\"models\":[\"gpt-5\"]}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write config.json")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let ev_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(256)
+  let ev = match ev_res { Ok(m) => m; Err(e) => panic(e) }
+  let owner = TurnOwner::{ ..wt_test_owner(dir), events: ev }
+  let engine = r2_test_engine(dir, owner.events)
+  let now : Int64 = 1_800_000_000_000L
+  let mono : Int64 = 50_000L
+  cb_quota(db, "cc1", 10, now, account="sub-1")
+  cb_quota(db, "cc2", 10, now, account="sub-2")
+
+  // 1) Codex Context with generic sanitized text ("Codex turn failed") must not mark unsupported or switch cx1 -> cx2
+  fo_seed_session(db, "s-cx-ctx", "codex", "cx1", 0, "NULL", "gpt-5")
+  r2_seed_turn(db, "s-cx-ctx", "t-cx-ctx", "cx1", "message", now)
+  owner.active.set("s-cx-ctx", r2_make_run("cx1", "t-cx-ctx", ["cx1"]))
+  let switched_ctx = actor_handle_ended_with(None, None, engine, db, owner, "s-cx-ctx", "t-cx-ctx", Some("Codex turn failed"), dir, now + 10L, mono + 10L, fail_kind=TurnFailKind::Context)
+  debug_assert(!switched_ctx, "Codex Context must not failover/switch")
+  debug_assert(owner.failover.model_unsupported.length() == 0, "Codex Context must not mark model_unsupported")
+  debug_assert(text_column(ma_row(db, "SELECT profile FROM sessions WHERE key='s-cx-ctx'"), "profile") == "cx1", "Codex Context stays on cx1")
+  let j_cx_ctx = match base_codec::json_parse(text_column(ma_row(db, "SELECT e.notice FROM turns t JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n WHERE t.id='t-cx-ctx'"), "notice")) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(field(j_cx_ctx, "key") == "station.notice.context", "Codex Context persisted station.notice.context")
+
+  // 2) Claude Exited ("claude exited (code 137) during the turn") must not mark unsupported or switch cc1 -> cc2
+  fo_seed_session(db, "s-cc-exit", "claude", "cc1", 0, "NULL", "opus")
+  r2_seed_turn(db, "s-cc-exit", "t-cc-exit", "cc1", "message", now + 20L)
+  owner.active.set("s-cc-exit", r2_make_run("cc1", "t-cc-exit", ["cc1"]))
+  let switched_cc_exit = actor_handle_ended_with(None, None, engine, db, owner, "s-cc-exit", "t-cc-exit", Some("claude exited (code 137) during the turn"), dir, now + 30L, mono + 30L, fail_kind=TurnFailKind::Exited)
+  debug_assert(!switched_cc_exit, "Claude Exited must not failover/switch")
+  debug_assert(owner.failover.model_unsupported.length() == 0, "Claude Exited must not mark model_unsupported")
+  debug_assert(text_column(ma_row(db, "SELECT profile FROM sessions WHERE key='s-cc-exit'"), "profile") == "cc1", "Claude Exited stays on cc1")
+  let j_cc_exit = match base_codec::json_parse(text_column(ma_row(db, "SELECT e.notice FROM turns t JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n WHERE t.id='t-cc-exit'"), "notice")) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(field(j_cc_exit, "key") == "station.notice.exited", "Claude Exited persisted station.notice.exited")
+
+  // 3) Codex app-server abnormal exit via codex_actor_cleanup propagates TurnFailKind::Exited and does not switch cx1 -> cx2
+  let req_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let sessions = match req_r { Ok(m) => m; Err(e) => panic(e) }
+  let cx_box_r : Result[host_runtime::Mailbox[CodexTurn], String] = host_runtime::Mailbox::new(8)
+  let cx_box = match cx_box_r { Ok(m) => m; Err(e) => panic(e) }
+  let acct = AccountRunner::new(cx_box, host_runtime::CancelToken::new(), Channel::new(1), slot=1)
+  let cx_state = CodexState::{ profile: "cx1", sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: true, waits: CodexWaits::new() }
+  cx_state.turns.set("s-cx-exit", hc_make_turn("s-cx-exit", "t-cx-exit", "thr-exit", false, sessions))
+  codex_actor_cleanup(acct, cx_state, result=Err("exited: Codex app-server exited (code 137)"))
+  let (cx_why, cx_fk) = match sessions.try_recv() {
+    Ok(Some(Request::Ended(_, _, why, kind))) => (why, kind)
+    _ => panic("expected Request::Ended from codex_actor_cleanup")
+  }
+  debug_assert(cx_fk is TurnFailKind::Exited, "codex_actor_cleanup propagates TurnFailKind::Exited")
+  fo_seed_session(db, "s-cx-exit", "codex", "cx1", 0, "NULL", "gpt-5")
+  r2_seed_turn(db, "s-cx-exit", "t-cx-exit", "cx1", "message", now + 40L)
+  owner.active.set("s-cx-exit", r2_make_run("cx1", "t-cx-exit", ["cx1"]))
+  let switched_cx_exit = actor_handle_ended_with(None, None, engine, db, owner, "s-cx-exit", "t-cx-exit", cx_why, dir, now + 50L, mono + 50L, fail_kind=cx_fk)
+  debug_assert(!switched_cx_exit, "Codex Exited must not failover/switch")
+  debug_assert(owner.failover.model_unsupported.length() == 0, "Codex Exited must not mark model_unsupported")
+  let j_cx_exit = match base_codec::json_parse(text_column(ma_row(db, "SELECT e.notice FROM turns t JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n WHERE t.id='t-cx-exit'"), "notice")) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(field(j_cx_exit, "key") == "station.notice.exited", "Codex Exited persisted station.notice.exited")
+
+  // 4) Claude api_retry 403 Forbidden -> TurnFailKind::Refused -> stays on cc1, persists station.notice.refused + profile
+  fo_seed_session(db, "s-cc-ref", "claude", "cc1", 0, "NULL", "opus")
+  r2_seed_turn(db, "s-cc-ref", "t-cc-ref", "cc1", "message", now + 60L)
+  owner.active.set("s-cc-ref", r2_make_run("cc1", "t-cc-ref", ["cc1"]))
+  let switched_ref = actor_handle_ended_with(None, None, engine, db, owner, "s-cc-ref", "t-cc-ref", Some("403 Forbidden"), dir, now + 70L, mono + 70L, fail_kind=TurnFailKind::Refused)
+  debug_assert(!switched_ref, "Claude Refused must not failover/switch")
+  debug_assert(owner.failover.model_unsupported.length() == 0, "Claude Refused must not mark model_unsupported")
+  let r_ref = ma_row(db, "SELECT e.profile, e.notice FROM turns t JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n WHERE t.id='t-cc-ref'")
+  let j_ref = match base_codec::json_parse(text_column(r_ref, "notice")) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(field(j_ref, "key") == "station.notice.refused" && text_column(r_ref, "profile") == "cc1", "403 Forbidden with TurnFailKind::Refused persists station.notice.refused + profile")
+
+  db.close()
+}
+
+test "F-26: net_retry treats Codex Network as net_failed and Exited as not-reached without waking peer waiting sessions" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-b1-w2-net-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let cfg = "{\"profiles\":[{\"id\":\"cc1\",\"name\":\"CC 1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cc1\",\"models\":[\"opus\"]},{\"id\":\"cx1\",\"name\":\"CX 1\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cx1\",\"models\":[\"gpt-5\"]}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write config.json")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let ev_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(256)
+  let ev = match ev_res { Ok(m) => m; Err(e) => panic(e) }
+  let owner = TurnOwner::{ ..wt_test_owner(dir), events: ev }
+  let engine = r2_test_engine(dir, owner.events)
+  let now : Int64 = 1_800_000_000_000L
+  let mono : Int64 = 50_000L
+  cb_quota(db, "cc1", 10, now, account="sub-1")
+  cb_quota(db, "cc2", 10, now, account="sub-2")
+
+  // Peer Codex session waiting on a network retry with due = mono + 30_000
+  fo_seed_session(db, "s-cx-wait", "codex", "cx1", 0, "NULL", "gpt-5")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,declared,wait_seconds,detail,profile) VALUES('t-w1','s-cx-wait',(SELECT id FROM threads WHERE home='s-cx-wait' LIMIT 1),'message',?1,?1,'failed','waiting',30,'network: ECONNRESET','cx1')", [sql_db::int64_to_json(now)]).is_ok(), "seed cx waiter")
+  let peer_due = mono + 30_000L
+  owner.waiting.set("s-cx-wait", WaitingTimer::{ due_mono_ms: peer_due, seconds: 30L })
+
+  // Codex Network failure with sanitized text "Codex turn failed" -> enters net_failed and does NOT wake s-cx-wait
+  fo_seed_session(db, "s-cx-net", "codex", "cx1", 0, "NULL", "gpt-5")
+  r2_seed_turn(db, "s-cx-net", "t-cx-net", "cx1", "message", now + 10L)
+  owner.active.set("s-cx-net", r2_make_run("cx1", "t-cx-net", ["cx1"]))
+  let retried = actor_handle_ended_with(None, None, engine, db, owner, "s-cx-net", "t-cx-net", Some("Codex turn failed"), dir, now + 20L, mono + 20L, fail_kind=TurnFailKind::Network)
+  debug_assert(retried, "Codex Network enters net_failed and schedules retry")
+  debug_assert(owner.waiting.get("s-cx-net").is_some(), "s-cx-net armed waiting timer")
+  let peer_after_net = match owner.waiting.get("s-cx-wait") { Some(t) => t.due_mono_ms; None => panic("peer waiter missing") }
+  debug_assert(peer_after_net == peer_due, "Codex Network must not wake peer waiting session")
+
+  // Peer Claude session waiting on a network retry with due = mono + 30_000
+  fo_seed_session(db, "s-cc-wait", "claude", "cc1", 0, "NULL", "opus")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,declared,wait_seconds,detail,profile) VALUES('t-w2','s-cc-wait',(SELECT id FROM threads WHERE home='s-cc-wait' LIMIT 1),'message',?1,?1,'failed','waiting',30,'network: ECONNRESET','cc1')", [sql_db::int64_to_json(now)]).is_ok(), "seed cc waiter")
+  owner.waiting.set("s-cc-wait", WaitingTimer::{ due_mono_ms: peer_due, seconds: 30L })
+
+  // Claude Exited -> does NOT wake s-cc-wait
+  fo_seed_session(db, "s-cc-ex", "claude", "cc1", 0, "NULL", "opus")
+  r2_seed_turn(db, "s-cc-ex", "t-cc-ex", "cc1", "message", now + 30L)
+  owner.active.set("s-cc-ex", r2_make_run("cc1", "t-cc-ex", ["cc1"]))
+  let handled_ex = actor_handle_ended_with(None, None, engine, db, owner, "s-cc-ex", "t-cc-ex", Some("claude exited (code 137) during the turn"), dir, now + 40L, mono + 40L, fail_kind=TurnFailKind::Exited)
+  debug_assert(!handled_ex, "Claude Exited does not retry")
+  let peer_after_ex = match owner.waiting.get("s-cc-wait") { Some(t) => t.due_mono_ms; None => panic("cc peer waiter missing") }
+  debug_assert(peer_after_ex == peer_due, "Claude Exited must not wake peer waiting session")
+
+  db.close()
+}
+
+test "F-26: Claude long (>1000 char) Context result preserves TurnFailKind::Context after truncation" {
+  let pad = StringBuilder::new()
+  pad.write_string("API Error: 400 ")
+  for _ in 0..<1050 { pad.write_string("x") }
+  pad.write_string(" prompt is too long")
+  let frame = base_codec::json_obj([
+    ("type", base_codec::json_str("result")),
+    ("is_error", base_codec::json_bool(true)),
+    ("result", base_codec::json_str(pad.to_string())),
+  ])
+  let (kind, detail) = result_failure_typed(frame)
+  debug_assert(kind is TurnFailKind::Context, "Context preserved even when phrase is past 1000-char truncation")
+  debug_assert(!detail.contains("prompt is too long"), "detail is truncated to 1000 chars")
+  let (_, notice) = failed_turn_notice_payload(detail, words=Some(host_upkeep::words_for("en")), kind=kind)
+  debug_assert(b1_notice_key(notice) == "station.notice.context", "truncated Context still produces station.notice.context (not modelWhy)")
+}
+
+test "F-26: Claude Too many requests (TurnFailKind::Model without 429) routes to rateLimit, not model_unsupported; true ModelUnsupported still switches" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-b1-w3-rl-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let cfg = "{\"profiles\":[{\"id\":\"cc1\",\"name\":\"CC 1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cc1\",\"models\":[\"opus\"]},{\"id\":\"cc2\",\"name\":\"CC 2\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cc2\",\"models\":[\"opus\"]}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write config.json")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let ev_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(256)
+  let ev = match ev_res { Ok(m) => m; Err(e) => panic(e) }
+  let owner = TurnOwner::{ ..wt_test_owner(dir), events: ev }
+  let engine = r2_test_engine(dir, owner.events)
+  let now : Int64 = 1_800_000_000_000L
+  let mono : Int64 = 50_000L
+  cb_quota(db, "cc1", 10, now, account="sub-1")
+  cb_quota(db, "cc2", 10, now, account="sub-2")
+
+  // Verify Claude result frame "Too many requests" (without 429) arrives as TurnFailKind::Model
+  let frame = base_codec::json_obj([
+    ("type", base_codec::json_str("result")),
+    ("is_error", base_codec::json_bool(true)),
+    ("result", base_codec::json_str("Too many requests")),
+  ])
+  let (fk_rl, msg_rl) = result_failure_typed(frame)
+  debug_assert(fk_rl is TurnFailKind::Model && msg_rl == "Too many requests", "Claude Too many requests emits TurnFailKind::Model")
+  debug_assert(turn_fail_reason(TurnFailKind::ModelUnsupported, "Too many requests") is station_drivers::FailureReason::Model, "ModelUnsupported stays Model even for rate-limit text")
+  debug_assert(failure_detail(fk_rl, msg_rl).starts_with("rate_limit:"), "failure_detail classifies Too many requests as rate_limit")
+
+  // 1) Dual-account: Too many requests (TurnFailKind::Model) routes to rate_limit failover (switches cc1 -> cc2) without marking model_unsupported
+  fo_seed_session(db, "s-rl-dual", "claude", "cc1", 0, "NULL", "opus")
+  r2_seed_turn(db, "s-rl-dual", "t-rl-dual", "cc1", "message", now)
+  owner.active.set("s-rl-dual", r2_make_run("cc1", "t-rl-dual", ["cc1"]))
+  let started_rl = [""]
+  let handled_rl = actor_handle_ended_with(
+    None,
+    None,
+    engine,
+    db,
+    owner,
+    "s-rl-dual",
+    "t-rl-dual",
+    Some(msg_rl),
+    dir,
+    now + 10L,
+    mono + 10L,
+    fail_kind=fk_rl,
+    on_start=Some(fn(row : Map[String, base_codec::Json], _ : String, _ : String, _ : Array[String]) -> Result[Unit, String] {
+      started_rl[0] = text_column(row, "profile")
+      Ok(())
+    }),
+  )
+  debug_assert(handled_rl && started_rl[0] == "cc2", "Too many requests triggers rate-limit switch to cc2")
+  debug_assert(owner.failover.model_unsupported.length() == 0, "Too many requests must NOT mark model_unsupported")
+
+  // 2) Pinned session (no switch): Too many requests (TurnFailKind::Model) persists station.notice.rateLimit (not modelWhy) and never marks model_unsupported
+  fo_seed_session(db, "s-rl-pin", "claude", "cc1", 1, "NULL", "opus")
+  r2_seed_turn(db, "s-rl-pin", "t-rl-pin", "cc1", "message", now + 20L)
+  owner.active.set("s-rl-pin", r2_make_run("cc1", "t-rl-pin", ["cc1"]))
+  let handled_pin = actor_handle_ended_with(None, None, engine, db, owner, "s-rl-pin", "t-rl-pin", Some(msg_rl), dir, now + 30L, mono + 30L, fail_kind=fk_rl)
+  debug_assert(!handled_pin, "pinned session does not switch on rate limit")
+  debug_assert(owner.failover.model_unsupported.length() == 0, "pinned Too many requests must NOT mark model_unsupported")
+  let j_rl = match base_codec::json_parse(text_column(ma_row(db, "SELECT e.notice FROM turns t JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n WHERE t.id='t-rl-pin'"), "notice")) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(field(j_rl, "key") == "station.notice.rateLimit", "Too many requests persists station.notice.rateLimit, got " + field(j_rl, "key"))
+
+  // 3) True ModelUnsupported still marks model_unsupported and switches cc1 -> cc2
+  fo_seed_session(db, "s-mu-dual", "claude", "cc1", 0, "NULL", "opus")
+  r2_seed_turn(db, "s-mu-dual", "t-mu-dual", "cc1", "message", now + 40L)
+  owner.active.set("s-mu-dual", r2_make_run("cc1", "t-mu-dual", ["cc1"]))
+  let started_mu = [""]
+  let handled_mu = actor_handle_ended_with(
+    None,
+    None,
+    engine,
+    db,
+    owner,
+    "s-mu-dual",
+    "t-mu-dual",
+    Some("model_unsupported"),
+    dir,
+    now + 50L,
+    mono + 50L,
+    fail_kind=TurnFailKind::ModelUnsupported,
+    on_start=Some(fn(row : Map[String, base_codec::Json], _ : String, _ : String, _ : Array[String]) -> Result[Unit, String] {
+      started_mu[0] = text_column(row, "profile")
+      Ok(())
+    }),
+  )
+  debug_assert(handled_mu && started_mu[0] == "cc2", "true ModelUnsupported switches cc1 -> cc2")
+  debug_assert(owner.failover.model_unsupported.length() > 0, "true ModelUnsupported marks model_unsupported")
+
+  db.close()
+}

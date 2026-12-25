@@ -1,0 +1,113 @@
+// Connection-scoped `workspace_pref` and session summary diff write attribution (privacy allowlisted).
+
+import "sql"
+
+/// Normalize a `workspace_pref` key into a bounded, privacy-safe telemetry bucket.
+pub fn pref_write_bucket(key : String) -> String {
+  if key.starts_with("heard:") { return "heard:*" }
+  if key.starts_with("memberships:") { return "memberships:*" }
+  if key.starts_with("vaultItems:") { return "vaultItems:*" }
+  if key.starts_with("choice:usual:") { return "choice:usual:*" }
+  if key.starts_with("place:") { return "place:*" }
+  match key {
+    "inboxState" | "inbox_item" | "station_heard" | "inboxHandledSystem" | "presetRecords" | "choice:projectsInfo" | "choice:projectsInfoByStation"
+    | "choice:folders" | "choice:last" | "choice:liked" | "choice:arcTopOrder" | "choice:folderOrder"
+    | "boardDrafts" | "noticesHistory" | "stationMarks" | "stationOs" | "station_memberships"
+    | "links" | "opened" | "frecency" | "searchHistory" | "ways" | "workspaceSettings" | "wsRecords"
+    | "gitIdentityPrefs" | "progressPrefs" | "feedback" | "feedbackDismissed"
+    | "lock" | "lockLogs" | "lockBodies" | "lockPending" | "lockSafe" | "lockServes" | "lockAsked" | "lockSignedHere" | "lockAdded" | "rotatedSharedSignKey"
+    | "vault" | "vaultTook" | "xshareOwed" | "sidebarOrder" => key
+    _ => "other"
+  }
+}
+
+fn safe_summary_diff_bucket(key : String) -> String {
+  let bs = key.to_bytes()
+  if bs.length() == 0 || bs.length() > 64 { return "other" }
+  for i in 0..<bs.length() {
+    let c = bs[i].to_int() & 0xFF
+    if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 58 || c == 95 || c == 43 || c == 45) {
+      return "other"
+    }
+  }
+  key
+}
+
+fn note_write_bucket(m : Map[String, (Int, Int64)], db : sql::Sql, bucket : String, max_buckets : Int, bytes : Int64) -> Unit {
+  if db.is_read_only() || db.is_closed() { return }
+  let mut b = bucket
+  if !m.contains(b) && m.length() >= max_buckets - 1 {
+    if m.length() >= max_buckets && !m.contains("other") { return }
+    if !m.contains("other") || m.length() >= max_buckets { b = "other" }
+  }
+  let (rows, total_bytes) = m.get(b).unwrap_or((0, 0L))
+  m.set(b, (rows + 1, total_bytes + bytes))
+}
+
+/// Record one successful `workspace_pref` upsert against `db` (UTF-8 bytes of workspace + key + raw json).
+pub fn note_pref_write(db : sql::Sql, workspace : String, key : String, raw : String) -> Unit { if db.write_stats { note_write_bucket(db.pref_writes, db, pref_write_bucket(key), 64, (workspace.to_bytes().length() + key.to_bytes().length() + raw.to_bytes().length()).to_int64()) } }
+/// Record one row of `inbox_item` written, beside the prefs' (it took the place of `inboxState`, so the two compare).
+pub fn note_inbox_item_write(db : sql::Sql, ws : String, sub : String, r : InboxItemRow) -> Unit {
+  if !db.write_stats { return }
+  let mut bytes = 0
+  for t in [ws, sub, r.kind, r.key, r.json] { bytes += t.to_bytes().length() }
+  note_write_bucket(db.pref_writes, db, INBOX_ITEM_TABLE, 64, bytes.to_int64())
+}
+/// Record one row of `station_heard` written, beside the prefs' (it took the place of `heard:*`, so the two compare).
+pub fn note_station_heard_write(db : sql::Sql, ws : String, station : String, id : String) -> Unit {
+  if db.write_stats { note_write_bucket(db.pref_writes, db, STATION_HEARD_TABLE, 64, (ws.to_bytes().length() + station.to_bytes().length() + id.to_bytes().length()).to_int64()) }
+}
+/// Record one successful `session` summary-only write diff bucket against `db`.
+pub fn note_session_summary_diff(db : sql::Sql, bucket : String, bytes : Int64) -> Unit { if db.write_stats { note_write_bucket(db.session_summary_diffs, db, safe_summary_diff_bucket(bucket), 32, bytes) } }
+
+fn drain_write_top(m : Map[String, (Int, Int64)], norm : (String) -> String, limit : Int, rest~ : String = "") -> String {
+  if m.length() == 0 { return "" }
+  let normalized : Map[String, (Int, Int64)] = Map::new()
+  for raw_key in m.keys() {
+    let bucket = norm(raw_key)
+    let (r, b) = m.get(raw_key).unwrap_or((0, 0L))
+    let (pr, pb) = normalized.get(bucket).unwrap_or((0, 0L))
+    normalized.set(bucket, (pr + r, pb + b))
+  }
+  m.clear()
+  let items : Array[(String, Int, Int64)] = []
+  let mut rest_rows = 0
+  let mut rest_bytes = 0L
+  for key in normalized.keys() {
+    let (rows, bytes) = normalized.get(key).unwrap_or((0, 0L))
+    if rest != "" && key == rest {
+      rest_rows = rows
+      rest_bytes = bytes
+      continue
+    }
+    let mut i = items.length()
+    items.push((key, rows, bytes))
+    while i > 0 {
+      let (pk, pr, pb) = items[i - 1]
+      if pb > bytes || (pb == bytes && (pr > rows || (pr == rows && pk < key))) { break }
+      items[i] = items[i - 1]
+      i -= 1
+    }
+    items[i] = (key, rows, bytes)
+  }
+  let out : Array[String] = []
+  for i in 0..<items.length() {
+    let (key, rows, bytes) = items[i]
+    if i < limit {
+      out.push(key + "=" + rows.to_string() + "/" + bytes.to_string())
+    } else {
+      rest_rows += rows
+      rest_bytes += bytes
+    }
+  }
+  if rest != "" && rest_rows > 0 { out.push(rest + "=" + rest_rows.to_string() + "/" + rest_bytes.to_string()) }
+  out.join(",")
+}
+
+/// Drain `workspace_pref` write attribution (top 6 by bytes), re-normalized on drain.
+pub fn take_pref_writes(db : sql::Sql) -> String { drain_write_top(db.pref_writes, pref_write_bucket, 6) }
+/// Drain `session` summary-only diff attribution (top 6 by bytes), allowlist-checked on drain.
+pub fn take_session_summary_diffs(db : sql::Sql) -> String { drain_write_top(db.session_summary_diffs, safe_summary_diff_bucket, 6) }
+/// Format and clear top `limit` `(rows, bytes)` buckets (bytes desc, rows desc, key asc). With `rest` named, the buckets
+/// past them and the one of that name are summed under it, said last and only where there are any: nothing is left out.
+pub fn format_write_top(m : Map[String, (Int, Int64)], limit : Int, rest~ : String = "") -> String { drain_write_top(m, fn(k) { k }, limit, rest~) }

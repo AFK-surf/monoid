@@ -4,15 +4,20 @@ version = "0.1.0"
 
 [dependencies]
 core_runtime = { workspace = true }
+sql_native = { workspace = true }
 host = { workspace = true }
+hostapi = { workspace = true }
 sf_assets_native = { workspace = true }
 sfapp_assets_native = { path = "../sfapp_assets_native" }
+sflink_native = { path = "../sflink_native" }
+sfnoel = { path = "../sfnoel" }
+sfnoel_threep = { path = "../sfnoel_threep" }
+sfskydive_native = { path = "../sfskydive_native" }
 stillfail = { path = "../stillfail" }
 
 [dev-dependencies]
 codec = { workspace = true }
 collections = { workspace = true }
-hostapi = { workspace = true }
 
 [link.macos]
 c_sources = [
@@ -20,7 +25,11 @@ c_sources = [
   "native/stillfail_host_apple.m",
   "native/stillfail_reports_apple.m",
   "native/stillfail_station_apple.m",
+  "native/stillfail_permissions_apple.m",
+  "native/stillfail_handover_apple.m",
   "native/stillfail_move_applications_mac.m",
+  "native/stillfail_browser_mac.m",
+  "native/stillfail_speech_apple.m",
   "../../../base/packages/shell/native/shell_pion.c",
   "../../../client-core/packages/core_abi/native/core_pion.c",
   "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
@@ -30,14 +39,19 @@ cc_flags = [
   "-O2",
   "-fobjc-arc",
   "-DPION_CORE_IN_PION_APP",
-  "-I../../../../client/hermes-host",
+  "-DSTILLFAIL_WITH_SFLINK",
+  "-I../../../client-core/packages/core_abi/native",
   "-I../../native",
   "-I../core/native",
 ]
 frameworks = [
   "Foundation",
   "AppKit",
+  "ApplicationServices",
+  "CoreGraphics",
   "AuthenticationServices",
+  "AVFoundation",
+  "Speech",
   "MetricKit",
   "SystemConfiguration",
   "Security",
@@ -52,6 +66,7 @@ c_sources = [
   "native/stillfail_host_apple.m",
   "native/stillfail_host_pushed_apple.m",
   "native/stillfail_reports_apple.m",
+  "native/stillfail_speech_apple.m",
   "../../../base/packages/shell/native/shell_pion.c",
   "../../../client-core/packages/core_abi/native/core_pion.c",
   "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
@@ -61,14 +76,18 @@ cc_flags = [
   "-O2",
   "-fobjc-arc",
   "-DPION_CORE_IN_PION_APP",
-  "-I../../../../client/hermes-host",
+  "-DSTILLFAIL_WITH_SFLINK",
+  "-I../../../client-core/packages/core_abi/native",
   "-I../../native",
   "-I../core/native",
 ]
 frameworks = [
   "Foundation",
   "UIKit",
+  "UserNotifications",
   "AuthenticationServices",
+  "AVFoundation",
+  "Speech",
   "MetricKit",
   "Security",
   "LocalAuthentication",
@@ -80,6 +99,7 @@ libs = ["iconv", "resolv", "pthread"]
 c_sources = [
   "native/stillfail_host_glue.c",
   "native/stillfail_station_linux.c",
+  "native/stillfail_speech_linux.c",
   "../../../base/packages/shell/native/shell_pion.c",
   "../../../client-core/packages/core_abi/native/core_pion.c",
   "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
@@ -88,7 +108,8 @@ c_sources = [
 cc_flags = [
   "-O2",
   "-DPION_CORE_IN_PION_APP",
-  "-I../../../../client/hermes-host",
+  "-DSTILLFAIL_WITH_SFLINK",
+  "-I../../../client-core/packages/core_abi/native",
   "-I../../native",
   "-I../core/native",
   "-I/usr/include/gtk-4.0",
@@ -115,6 +136,8 @@ c_sources = [
   "native/stillfail_host_glue.c",
   "native/stillfail_reports_win.c",
   "native/stillfail_station_win.c",
+  "native/stillfail_speech_win.c",
+  "native/stillfail_handover_win.c",
   "../../../base/packages/shell/native/shell_pion.c",
   "../../../client-core/packages/core_abi/native/core_pion.c",
   "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
@@ -123,20 +146,23 @@ c_sources = [
 cc_flags = [
   "-O2",
   "-DPION_CORE_IN_PION_APP",
+  "-DSTILLFAIL_WITH_SFLINK",
   # (the MSVC CRT calls getenv, _wgetenv and _snwprintf unsafe; the station and glue use them as their POSIX twins)
   "-D_CRT_SECURE_NO_WARNINGS",
-  "-I../../../../client/hermes-host",
+  "-I../../../client-core/packages/core_abi/native",
   "-I../../native",
   "-I../core/native",
   "-I../../../base/packages/shell/native",
 ]
-libs = ["kernel32", "advapi32", "ws2_32", "userenv", "bcrypt", "ntdll", "ole32", "oleaut32", "shell32", "taskschd", "crypt32", "winhttp", "user32"]
+libs = ["kernel32", "advapi32", "ws2_32", "userenv", "bcrypt", "ntdll", "ole32", "oleaut32", "shell32", "taskschd", "crypt32", "winhttp", "user32", "winmm"]
 
 [link.android]
 c_sources = [
   "native/stillfail_host_glue.c",
   "native/stillfail_host_android.c",
   "native/stillfail_reports_android.c",
+  "native/stillfail_speech_android.c",
+  "native/stillfail_handover_android.c",
   "../../../base/packages/shell/native/shell_pion.c",
   "../../../client-core/packages/core_abi/native/core_pion.c",
   "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
@@ -146,7 +172,8 @@ cc_flags = [
   "-O2",
   "-fPIC",
   "-DPION_CORE_IN_PION_APP",
-  "-I../../../../client/hermes-host",
+  "-DSTILLFAIL_WITH_SFLINK",
+  "-I../../../client-core/packages/core_abi/native",
   "-I../../native",
   "-I../core/native",
 ]

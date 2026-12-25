@@ -1,0 +1,99 @@
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_drivers"
+import "station_jobs"
+import "station_sys"
+
+// A start that takes too long is timed once, by whoever knows how far it came, and is made again and said once
+// (open_deadline.pion, open_retry.pion, codex_patience.pion).
+
+fn oo_opening(profile : String, turn : String) -> Running {
+  let run = r2_make_run(profile, turn, [profile])
+  run.opening = true
+  run.pending = Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "m-1" })
+  run
+}
+
+fn oo_app_server(assigned : Array[(String, String, String)]) -> AccountRunner {
+  let made : Result[host_runtime::Mailbox[CodexTurn], String] = host_runtime::Mailbox::new(4)
+  AccountRunner::new(match made { Ok(m) => m; Err(e) => panic(e) }, host_runtime::CancelToken::new(), Channel::new(4), assigned~)
+}
+
+fn oo_ends(dir : String, db : sql_db::Db, owner : TurnOwner, engine : SessionEngine, key : String, turn : String, why : String, kind : TurnFailKind, now : Int64, mono : Int64) -> Bool {
+  actor_handle_ended_with(None, None, engine, db, owner, key, turn, Some(why), dir, now, mono, fail_kind=kind)
+}
+
+test "a start too long is made again and said once, on every runtime" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = cp_store("once-each")
+  let now = 1_800_000_000_000L
+  for kind in station_drivers::runtime_kinds() {
+    let runtime = station_drivers::runtime_kind_to_str(kind)
+    let (key, turn) = ("s-" + runtime, "t-" + runtime)
+    fo_seed_session(db, key, runtime, "a", 0, "NULL", "gpt-5")
+    r2_seed_turn(db, key, turn, "a", "message", now)
+    let run = oo_opening("a", turn)
+    owner.active.set(key, run)
+    let limit = open_limit_ms(db, key)
+    debug_assert(open_deadline_delay(db, owner, 0L) > 0L && open_deadlines_due(db, owner, limit - 1L).length() == 0, runtime + ": not before its deadline")
+    let due = open_deadlines_due(db, owner, limit)
+    debug_assert(due.length() == 1 && due[0] == (key, turn) && host_runtime::cancelled(run.stop), runtime + ": let go of")
+    debug_assert(oo_ends(dir, db, owner, engine, key, turn, OPEN_TIMED_OUT, TurnFailKind::OpenTimeout, now + limit, limit), runtime + ": tried again by itself")
+    debug_assert(!owner.active.contains(key) && open_deadlines_due(db, owner, limit * 2L).length() == 0, runtime + ": timed once")
+    debug_assert(net_redeliver_delay_ms(owner, limit) == 30_000L && owner.retries.count_of(RetryCountKind::NetStarts, key) == 1, runtime + ": one try, in 30 s")
+    debug_assert(cp_notices(db, key, "station.notice.openTimedOutRetrying") == 1 && cp_notices(db, key, "station.notice.networkRetrying") == 0, runtime + ": said once")
+    debug_assert(net_redeliver_due(owner, limit + 30_000L) == [key] && net_redeliver_due(owner, limit + 90_000L).length() == 0, runtime + ": given again once")
+  }
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "a Codex start is timed by its app-server's loop alone once it was given one" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = cp_store("once-codex")
+  let now = 1_800_000_000_000L
+  fo_seed_session(db, "chat:a", "codex", "a", 0, "NULL", "gpt-5")
+  r2_seed_turn(db, "chat:a", "turn-a", "a", "message", now)
+  let run = oo_opening("a", "turn-a")
+  owner.active.set("chat:a", run)
+  // given none yet: it waits for the runner's program, which no loop times
+  debug_assert(open_deadline_delay(db, owner, 0L) == 120_000L, "timed here until then")
+  // given one that is replaced since: still its loop's. Its `opening` stays while `turn/start` is not answered, so timed
+  // here too it would be given its message again.
+  for at in ["a", codex_drain_key("a", "slot-1")] {
+    owner.accounts.set(at, oo_app_server([("chat:a", "turn-a", "")]))
+    debug_assert(open_deadline_delay(db, owner, 240_000L) == -1L && open_deadlines_due(db, owner, 240_000L).length() == 0, "not timed here: " + at)
+    let _ = owner.accounts.remove(at)
+  }
+  owner.accounts.set("a", oo_app_server([("chat:a", "turn-a", "")]))
+  let loop_run = cns_run(cns_all_but("thread/start"), cns_silent)
+  debug_assert(loop_run.ended.length() == 1 && loop_run.ended[0].2 is OpenTimeout, "its loop ends it, once")
+  debug_assert(oo_ends(dir, db, owner, engine, "chat:a", "turn-a", loop_run.ended[0].1.unwrap_or(""), loop_run.ended[0].2, now + 121_000L, 121_000L), "tried again by itself")
+  debug_assert(open_deadline_delay(db, owner, 360_000L) == -1L && open_deadlines_due(db, owner, 360_000L).length() == 0, "and by nobody else")
+  debug_assert(cp_notices(db, "chat:a", "station.notice.openTimedOutRetrying") == 1 && owner.retries.count_of(RetryCountKind::NetStarts, "chat:a") == 1, "said and counted once")
+  // the same turn gone on with on another account is no longer that loop's, nor one whose app-server is gone
+  owner.active.set("chat:a", oo_opening("b", "turn-a"))
+  debug_assert(open_deadline_delay(db, owner, 400_000L) == 120_000L, "another account's start is timed")
+  owner.active.set("chat:a", oo_opening("a", "turn-a"))
+  debug_assert(open_deadline_delay(db, owner, 500_000L) == -1L, "back on it")
+  let _ = owner.accounts.remove("a")
+  debug_assert(open_deadline_delay(db, owner, 500_000L) == 120_000L, "one its app-server left behind is not waited on without end")
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "a start too long, a turn unanswered and one gone silent end at once, whatever they say" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("limit-kinds")
+  let owner = wt_test_owner(dir)
+  for kind in [TurnFailKind::OpenTimeout, TurnFailKind::Unanswered, TurnFailKind::Silent] {
+    for said in [CODEX_NO_ANSWER, "model: something odd came back", "You've hit your usage limit."] {
+      owner.active.set("s1", Running::{ ..hr_mk_running("t1", 1L, None, opening=false), profile: "p1", steerable: true })
+      debug_assert(!limit_asked(owner, "s1", "t1", Some(said), kind, 1000L, fn(_id : String) -> Option[Bool] { panic("its allowance is asked") }), said)
+    }
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

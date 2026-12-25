@@ -104,11 +104,23 @@ pub fn main(world : World) -> Int {
   let run_mode = if mode == "gpu" { "native" } else { mode }
   let opts = RunOptions::{ mode: run_mode, dump_fbuf_dir: effective_dump, trace_frames: trace_frames }
 
-  for name in every_scenario_name() {
+  for name in scenario_names_for(filter) {
     if filter != "" && !name.contains(filter) {
       continue
     }
     match run_any_scenario(name, opts) {
+      Some((r, parts)) => {
+        results.push(r)
+        for x in parts {
+          results.push(x)
+        }
+      }
+      Option::None => ()
+    }
+  }
+  // (a scenario run by name alone, none of every run's: S1's grouped Home on a wider phone, or with a project collapsed)
+  if results.is_empty() && filter != "" {
+    match run_any_scenario(filter, opts) {
       Some((r, parts)) => {
         results.push(r)
         for x in parts {

@@ -5,7 +5,7 @@
 // - DELETE /telegram/connects/:id/users/:user: a Telegram user unbound
 // - PUT /telegram/connects/:id/token: the same bot's new token
 // - telegramEntry: config merge for PUT /connects/:id (a bot's identity, token and users are read-only there)
-import { type Answer, type Request, error, percentDecode } from "../request.ts";
+import { type Answer, type Request, error, percentDecode, refusedAnswer, saidRefusal } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { log } from "../../ops/log.ts";
 import { tr } from "../../ops/i18n.ts";
@@ -63,7 +63,7 @@ export const telegramRoutes = (deps: TelegramRoutesDeps): Route[] => {
     try {
       return await f(r, args);
     } catch (e) {
-      if (e instanceof Refused) return error(e.status, e.message);
+      if (e instanceof Refused) return refusedAnswer(e);
       log.error("admin", "admin request failed", { path: r.path, error: (e as Error).message });
       return error(500, (e as Error).message);
     }
@@ -71,13 +71,13 @@ export const telegramRoutes = (deps: TelegramRoutesDeps): Route[] => {
 
   /// Who a token's bot is, and its webhook's address ("" for none); throws what a person is told when Telegram refuses it.
   const looked = async (r: Request, token: string) => {
-    if (!TOKEN_RE.test(token)) throw new Refused(400, tr(r.lang, "station.telegram.badToken"));
+    if (!TOKEN_RE.test(token)) throw saidRefusal(r.lang, 400, "station.telegram.badToken");
     const client = telegram.client(token);
     let me: Json;
     try {
       me = await client.getMe();
     } catch (e) {
-      if (e instanceof TelegramApiError && (e.status === 401 || e.status === 404)) throw new Refused(400, tr(r.lang, "station.telegram.badToken"));
+      if (e instanceof TelegramApiError && (e.status === 401 || e.status === 404)) throw saidRefusal(r.lang, 400, "station.telegram.badToken");
       throw new Refused(502, (e as Error).message);
     }
     const info = await client.getWebhookInfo().catch((e) => {
@@ -98,11 +98,11 @@ export const telegramRoutes = (deps: TelegramRoutesDeps): Route[] => {
     // (the connect was looked at before that wait: it may be gone, moving or full by now)
     const c = telegramConnects({ connects: [existing(r, id)] })[0]!;
     busy(id);
-    if (c.users.length >= MAX_USERS) throw new Refused(400, tr(r.lang, "station.telegram.tooManyUsers"));
+    if (c.users.length >= MAX_USERS) throw saidRefusal(r.lang, 400, "station.telegram.tooManyUsers");
     try {
       return await telegram.pairings.start(id, r.viewer.workspace || null, idOf(r.viewer), nameOf(r.viewer));
     } catch (e) {
-      if (e instanceof PairingNotKept) throw new Refused(503, tr(r.lang, "station.telegram.pairingNotKept"));
+      if (e instanceof PairingNotKept) throw saidRefusal(r.lang, 503, "station.telegram.pairingNotKept");
       if (e instanceof UnknownConnect) throw new Refused(404, e.message);
       throw e;
     }
@@ -145,7 +145,7 @@ export const telegramRoutes = (deps: TelegramRoutesDeps): Route[] => {
         // paired, and one with all its people takes no more).
         const reuse = async (had: Json) => {
           busy(had.id);
-          if (telegramConnects({ connects: [had] })[0]!.users.length >= MAX_USERS) throw new Refused(400, tr(r.lang, "station.telegram.tooManyUsers"));
+          if (telegramConnects({ connects: [had] })[0]!.users.length >= MAX_USERS) throw saidRefusal(r.lang, 400, "station.telegram.tooManyUsers");
           return ok({ id: had.id, pairing: await pair(had.id), overview: await deps.overview(r.viewer, r.lang) });
         };
         // A bot already connected here: that connect (a second request, or one whose answer was lost), with a new code.
@@ -154,11 +154,11 @@ export const telegramRoutes = (deps: TelegramRoutesDeps): Route[] => {
         // A bot one Bot API reader serves: another workspace of this station connected it already, and two would read the
         // same updates. Said without naming that workspace, its connect or its people (a person here may not see them).
         const inUse = (doc: Json) => connectsRaw(doc).some((c: Json) => c?.kind === "telegram" && c?.telegram?.botId === botId && !ofViewer(r, c));
-        if (inUse(raw())) throw new Refused(409, tr(r.lang, "station.telegram.botInUse"));
+        if (inUse(raw())) throw saidRefusal(r.lang, 409, "station.telegram.botInUse");
         const held = await deps.heldBy?.(r.viewer.workspace || home(), "telegram", { botId }, false);
-        if (held != null) throw new Refused(409, tr(r.lang, "station.connect.heldElsewhere", { station: held }));
+        if (held != null) throw saidRefusal(r.lang, 409, "station.connect.heldElsewhere", { station: held });
         if (webhook !== "") {
-          if (given.takeOverWebhook !== true) throw new Refused(409, tr(r.lang, "station.telegram.webhookSet", { url: webhook }));
+          if (given.takeOverWebhook !== true) throw saidRefusal(r.lang, 409, "station.telegram.webhookSet", { url: webhook });
           await client.deleteWebhook(false).catch((e) => {
             throw new Refused(502, (e as Error).message);
           });
@@ -176,7 +176,7 @@ export const telegramRoutes = (deps: TelegramRoutesDeps): Route[] => {
             // (this workspace connected the bot meanwhile, a second request of the same person: that connect is reused, nothing is written)
             const same = connectsRaw(doc).find((c: Json) => c?.kind === "telegram" && c?.telegram?.botId === botId && ofViewer(r, c));
             if (same !== undefined) throw new TelegramReuse(same.id);
-            if (inUse(doc)) throw new Refused(409, tr(r.lang, "station.telegram.botInUse"));
+            if (inUse(doc)) throw saidRefusal(r.lang, 409, "station.telegram.botInUse");
             // (this route only adds: another connect that took the id meanwhile is never taken for an edit and written over, as the Pion station's put_new_connect)
             if (connectsRaw(doc).some((c: Json) => c?.id === id)) throw new Refused(409, `connect ${id} is there already`);
           });
@@ -198,7 +198,7 @@ export const telegramRoutes = (deps: TelegramRoutesDeps): Route[] => {
         const id = mine(r, percentDecode(rawId!));
         busy(id);
         const c = telegramConnects({ connects: [existing(r, id)] })[0]!;
-        if (c.users.length >= MAX_USERS) throw new Refused(400, tr(r.lang, "station.telegram.tooManyUsers"));
+        if (c.users.length >= MAX_USERS) throw saidRefusal(r.lang, 400, "station.telegram.tooManyUsers");
         const pairing = await start(r, id);
         return ok({ ...pairing, overview: await deps.overview(r.viewer, r.lang) });
       }),
@@ -209,7 +209,7 @@ export const telegramRoutes = (deps: TelegramRoutesDeps): Route[] => {
       handle: answer(async (r, [rawId]) => {
         const id = mine(r, percentDecode(rawId!));
         existing(r, id);
-        if (!telegram.pairings.cancel(id, idOf(r.viewer))) throw new Refused(404, tr(r.lang, "station.telegram.pairingNotFound"));
+        if (!telegram.pairings.cancel(id, idOf(r.viewer))) throw saidRefusal(r.lang, 404, "station.telegram.pairingNotFound");
         return ok(await deps.overview(r.viewer, r.lang));
       }),
     },
@@ -240,14 +240,14 @@ export const telegramRoutes = (deps: TelegramRoutesDeps): Route[] => {
         const had = existing(r, id);
         const token = (str(input(r).botToken) ?? "").trim();
         const { me } = await looked(r, token);
-        if (String(me.id) !== String(had.telegram?.botId)) throw new Refused(400, tr(r.lang, "station.telegram.otherBot", { username: String(me.username ?? "") }));
+        if (String(me.id) !== String(had.telegram?.botId)) throw saidRefusal(r.lang, 400, "station.telegram.otherBot", { username: String(me.username ?? "") });
         return ok(
           await save(r, `telegram token of ${id}`, (doc) => {
             // (a move may have begun, the connect gone or become another bot's while Telegram was asked)
             busy(id);
             const entry = connectsRaw(doc).find((c: Json) => c?.id === id && c?.kind === "telegram");
             if (entry === undefined) throw new Refused(404, `unknown connect ${id}`);
-            if (String(me.id) !== String(entry.telegram?.botId)) throw new Refused(400, tr(r.lang, "station.telegram.otherBot", { username: String(me.username ?? "") }));
+            if (String(me.id) !== String(entry.telegram?.botId)) throw saidRefusal(r.lang, 400, "station.telegram.otherBot", { username: String(me.username ?? "") });
             entry.telegram = { ...entry.telegram, botToken: token, username: String(me.username ?? entry.telegram.username), botName: String(me.first_name ?? entry.telegram.botName) };
           }),
         );

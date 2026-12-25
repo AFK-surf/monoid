@@ -84,7 +84,7 @@ fn ClientCore::vault_prev_lock(self : ClientCore, ws : String, roots : Array[(St
     if self.vault_trusted(x.1, bv) {
       return Some((x.1, x.1))
     }
-    match vault_core::signed_by_current(x.1, fv) {
+    match vault_core::signed_by_current(x.1, fv, checks=self.vault_verify_crypto()) {
       Some(aug) => return Some((aug, x.1))
       None => ()
     }
@@ -101,6 +101,14 @@ fn ClientCore::vault_reanchor_target(self : ClientCore, ws : String, lock : vaul
     vault_members(v).contains(sub) && vj_field(v, "recovery").is_some() && !self.vault_trusted(lock, v) && self.vault_waiting_as(ws, lock, v).is_none()
     None => false
   }
+}
+
+/// Whether `v` is one's own personal vault the lock trusts, or one waiting to be keyed anew this device would be keyed
+/// into, that recovery words may open (`isRecoverableOwnVault`).
+fn ClientCore::vault_recoverable_own(self : ClientCore, ws : String, lock : vault::LockView, sub : String, v : base_codec::Json) -> Bool {
+  !vj_true(v, "deleted") && !vault_is_ws(v) && vj_text(v, "owner") == sub && vault_members(v).contains(sub) &&
+  (match base_codec::json_get(v, "recovery") { Some(base_codec::Json::Str(_)) => true; _ => false }) &&
+  (self.vault_trusted(lock, v) || self.vault_waiting_as(ws, lock, v).is_some())
 }
 
 /// Whether `v`, re-anchored on the root pinned, has versions from before that check out or a read left to finish
@@ -126,7 +134,7 @@ fn ClientCore::vault_rec_fence(self : ClientCore, r : VaultRecovering, cap : Vau
   if !self.vault_cap_ok(cap, r.epoch) || self.membership.effective_sub() != r.sub || self.vault_person_root(r.ws, r.sub) != r.root {
     return Some(self.vault_stale())
   }
-  if self.membership.has_pending_auth_confirm(r.ws) {
+  if self.workspace_cloud_confirm_pending(r.ws) {
     return Some(ClientCore::pending_confirm_err())
   }
   None
@@ -740,7 +748,7 @@ fn ClientCore::vault_reanchor_put_k(
       match p {
         Ok(committed) => self.vault_reanchored_k(r, v, key, committed, new_key, failed, item_lock, v_cap, next, k)
         Err(e) => {
-          if e.code == "vault_invalid" && (e.message.contains("not an app device in the lock") || e.message.contains("signed by one of its owner's devices in the lock") || e.message.contains("lock is retired") || e.message.contains("this personal lock has been retired") || self.said_as(e, ["station.refused.vault.keyDeviceGone", "station.refused.vault.signerGone", "station.refused.vault.personalKeyDeviceGone", "station.refused.vault.personalSignerGone", "station.refused.vault.personalLockRetired"])) {
+          if e.code == "vault_invalid" && self.said_as(e, ["station.refused.vault.keyDeviceGone", "station.refused.vault.signerGone", "station.refused.vault.personalKeyDeviceGone", "station.refused.vault.personalSignerGone", "station.refused.vault.personalLockRetired"]) {
             // (the station has not the root pinned yet: said once the others are gone over)
             vault_core::zero_bytes(key)
             vault_core::zero_bytes(new_key)
@@ -828,7 +836,9 @@ fn ClientCore::vault_reanchored_k(
   let cert = match r.cert { Some(c) => c; None => base_codec::json_null() }
   let fence = fn() -> Option[protocol::CoreError] { self.vault_rec_fence(r, v_cap) }
   let may = fn() -> Bool { fence().is_none() }
-  self.vault_publish_box_k(r.ws, cert, may, fn(_took : Result[Array[String], protocol::CoreError]) -> Unit {
+  // (one made here for it: a refusal said, left to publish on the next try; this device's own, published as ever)
+  let made = !r.cert_published
+  self.vault_publish_box_k(r.ws, cert, may, fn(took : Result[Array[String], protocol::CoreError]) -> Unit {
     match fence() {
       Some(e) => {
         k(Err(e))
@@ -836,6 +846,14 @@ fn ClientCore::vault_reanchored_k(
       }
       None => ()
     }
+    match took {
+      Err(e) if made => {
+        k(Err(e))
+        return
+      }
+      _ => ()
+    }
+    r.cert_published = true
     let id = vj_text(committed, "id")
     self.vault_flush_pending_cert_soon(r.ws, r.sub, Some(r.rpub), Some(vj_text(v, "id")))
     let old = [(vj_num(v, "epoch"), v, key, item_lock)]

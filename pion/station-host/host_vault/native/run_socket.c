@@ -374,18 +374,29 @@ void vault_listener_done(int fd) {
 #else
 #define _GNU_SOURCE
 #include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
 
+char *vault_private_base(const char *tmpdir);
+
+// Under TMPDIR as Node's os.tmpdir() reads it (station/src/platform/unix.ts `sf-ssh-`), else /tmp
+// (vault_private_base); 0700, this process's alone.
 char *vault_private_directory(void) {
-    char path[] = "/tmp/sf-vault-XXXXXX";
-    if (!mkdtemp(path)) return NULL;
-    char *result = strdup(path);
-    if (!result) rmdir(path);
-    return result;
+    char *base = vault_private_base(getenv("TMPDIR"));
+    if (!base) return NULL;
+    size_t n = strlen(base) + sizeof "/sf-vault-XXXXXX";
+    char *path = malloc(n);
+    if (path) snprintf(path, n, "%s/sf-vault-XXXXXX", base);
+    free(base);
+    if (path && !mkdtemp(path)) {
+        free(path);
+        return NULL;
+    }
+    return path;
 }
 
 int vault_remove_directory(const char *path) { return rmdir(path); }
@@ -422,3 +433,20 @@ char *vault_ssh_endpoint(int fd) {
 
 void vault_listener_done(int fd) { (void)fd; }
 #endif
+
+// The directory a POSIX grant's private directory is made under, given TMPDIR (NULL: unset): TMPDIR, its trailing
+// slashes dropped, when it is absolute and at most VAULT_TMPDIR_MOST bytes, so `<it>/sf-vault-XXXXXX/agent.sock` stays
+// well inside sun_path (104 bytes on macOS); otherwise /tmp. A string to free; NULL only when out of memory.
+#define VAULT_TMPDIR_MOST 48
+char *vault_private_base(const char *tmpdir) {
+    size_t n = tmpdir ? strlen(tmpdir) : 0;
+    while (n > 1 && tmpdir[n - 1] == '/') n -= 1;
+    const char *base = "/tmp";
+    if (n > 1 && n <= VAULT_TMPDIR_MOST && tmpdir[0] == '/') base = tmpdir;
+    else n = 4;
+    char *out = malloc(n + 1);
+    if (!out) return NULL;
+    memcpy(out, base, n);
+    out[n] = '\0';
+    return out;
+}

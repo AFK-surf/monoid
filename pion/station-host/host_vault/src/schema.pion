@@ -77,14 +77,22 @@ fn pending_schema() -> String {
 
 fn schema() -> String {
   "CREATE TABLE IF NOT EXISTS vault_plain (ws TEXT NOT NULL,id TEXT NOT NULL,owner TEXT NOT NULL,version INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(ws,id));" +
+  // (an owner's items read by their lowered email, in id order: plain.ts' index)
+  "CREATE INDEX IF NOT EXISTS vault_plain_by_ws_owner_lc ON vault_plain (ws, lower(owner), id);" +
   "CREATE TABLE IF NOT EXISTS vault_plain_lasts (ws TEXT NOT NULL,owner TEXT NOT NULL,lasts TEXT NOT NULL,at INTEGER NOT NULL,PRIMARY KEY(ws,owner));" +
+  // (which account each of them belongs to: plain_accounts.pion)
+  PLAIN_ACCOUNTS_DDL +
   "CREATE TABLE IF NOT EXISTS vaults (ws TEXT NOT NULL,id TEXT NOT NULL,seq INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(ws,id));" +
   "CREATE TABLE IF NOT EXISTS vault_items (ws TEXT NOT NULL,vault TEXT NOT NULL,id TEXT NOT NULL,version INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(ws,vault,id));" +
+  "CREATE TABLE IF NOT EXISTS vault_resets (ws TEXT NOT NULL,sub TEXT NOT NULL,gen INTEGER NOT NULL,hash TEXT NOT NULL,prev TEXT NOT NULL,from_root TEXT NOT NULL,to_root TEXT NOT NULL,device TEXT NOT NULL,at INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(ws,sub,gen,hash)) WITHOUT ROWID;" +
   "CREATE TABLE IF NOT EXISTS vault_requests (ws TEXT NOT NULL, id TEXT NOT NULL, session TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL, thread INTEGER, card_ts TEXT, PRIMARY KEY (ws,id));" +
   "CREATE TABLE IF NOT EXISTS vault_grants (ws TEXT NOT NULL, id TEXT NOT NULL, session TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws,id));" +
   "CREATE INDEX IF NOT EXISTS vault_grants_session ON vault_grants (session);" +
   "CREATE TABLE IF NOT EXISTS vault_renewals (ws TEXT NOT NULL, item TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws,item));" +
+  "CREATE TABLE IF NOT EXISTS vault_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);" +
   "CREATE TABLE IF NOT EXISTS vault_audit (ws TEXT NOT NULL, at INTEGER NOT NULL, request TEXT NOT NULL, vault TEXT NOT NULL, item TEXT NOT NULL, session TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL);" +
+  "CREATE TABLE IF NOT EXISTS vault_revocations (ws TEXT NOT NULL, request TEXT NOT NULL, PRIMARY KEY(ws,request)) WITHOUT ROWID;" +
+  "CREATE TRIGGER IF NOT EXISTS vault_revocation_add AFTER INSERT ON vault_audit WHEN NEW.kind IN ('revoke','revoked') AND NEW.detail NOT LIKE 'shared grant%' BEGIN INSERT OR IGNORE INTO vault_revocations(ws,request) VALUES(NEW.ws,NEW.request); END;" +
   "CREATE TABLE IF NOT EXISTS vault_use_lookup (ws TEXT NOT NULL, id TEXT NOT NULL, vault TEXT, owner TEXT, at INTEGER, PRIMARY KEY (ws, id)) WITHOUT ROWID;" +
   "CREATE INDEX IF NOT EXISTS vault_use_lookup_vault ON vault_use_lookup (ws, vault, at DESC, id DESC);" +
   "CREATE INDEX IF NOT EXISTS vault_use_lookup_owner ON vault_use_lookup (ws, vault, owner, at DESC, id DESC);" +

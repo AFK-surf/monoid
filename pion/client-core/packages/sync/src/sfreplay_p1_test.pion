@@ -1,9 +1,9 @@
 // Unit tests covering Direction 2B Phase 1 real SQLite / state-machine / view implementations:
-// - Unshadowed topics: accounts (mbui array), workspaces (account-grouped array), prefs
+// - Unshadowed topics: accounts (the app's array), workspaces (account-grouped array), prefs
 // - Real P1 topics: workspaceMarks (via exact TS chat_marks partial index), composer,
 //                   chatRow (changing overlays + views.ts menu rules), chats (filters and project groups)
 // - Real P1 calls: prefs.get/set, client.device (string build + prefs.device), notify.permission/set
-//                  (workspaces patch + restart persistence), chat.place (256 LRU + SQLite account_doc persistence),
+//                  (workspaces patch + restart persistence), chat.place (workspace_pref persistence and migration LRU),
 //                  chat.window (required rows clamped [1, 200]), draft.get/put ({key} and {station, chat}),
 //                  markdown (with md_kept cache), link.parse (with moved + copies.formerly resolution),
 //                  account.switch (same-account ok, unknown not_found, cross-account unsupported),
@@ -135,7 +135,7 @@ fn sf_insert_changing(
   )
 }
 
-test "sfreplay_p1: accounts & workspaces mbui wire shapes + account.switch validation" {
+test "sfreplay_p1: accounts & workspaces app wire shapes + account.switch validation" {
   let (core, db, _) = open_sf_p1_core("sf-p1-accounts")
   core.auth_store.register_account(views::StoredAccount::{
     sub: "sub-alice",
@@ -153,7 +153,7 @@ test "sfreplay_p1: accounts & workspaces mbui wire shapes + account.switch valid
     confirmed=Some(1730000000000L),
   )
 
-  // `accounts` MUST be a JSON array matching `apps/mbui/src/sfbase/model.mbt:654`
+  // `accounts` MUST be a JSON array matching `sfbase/model.mbt:654`
   let accs = sf_sub_val(core, 1L, "accounts", [])
   match accs {
     base_codec::Json::Arr(xs) => {
@@ -164,7 +164,7 @@ test "sfreplay_p1: accounts & workspaces mbui wire shapes + account.switch valid
     _ => sfreplay_p1_must(false, "accounts must be a JSON array")
   }
 
-  // `workspaces` MUST be an account-grouped array matching `apps/mbui/src/sfbase/source.mbt:853`
+  // `workspaces` MUST be an account-grouped array matching `sfbase/source.mbt:853`
   let wss = sf_sub_val(core, 2L, "workspaces", [])
   match wss {
     base_codec::Json::Arr(groups) => {
@@ -596,10 +596,10 @@ test "sfreplay_p1: chatRow overlays & menu rules, chat.place DB persistence & re
   // 2. `chat.place` persists to SQLite `workspace_pref(ws, "place:<station>/<thread>")` (matching TS `data.ts:1776`),
   //    caches `None` misses to avoid redundant SQL reads, short-circuits unchanged writes,
   //    survives restart in a brand new `ClientCore`, and deletes the row on `seq: null`!
-  // Negative-cache check: repeated lookups for a thread without a saved place hit memory cache after 1 SQL read.
+  // A missing place also enters the migration LRU.
   let (miss_a, _) = core.chat_place_for("ws-1/st-1", Some(10))
   sfreplay_p1_must(miss_a.is_none(), "expected no initial place for thread 10")
-  sfreplay_p1_must(core.chat_places.get("ws-1/st-1\u{01}10").is_some(), "missing place must be cached as None in LRU")
+  sfreplay_p1_must(core.chat_places.seen.get("ws-1/st-1\u{01}10").is_some(), "a missing place is checked for migration once")
 
   let _ = sf_call_ok(core, 40L, "chat.place", base_codec::json_obj([
     ("station", base_codec::json_str("ws-1/st-1")),
@@ -611,18 +611,17 @@ test "sfreplay_p1: chatRow overlays & menu rules, chat.place DB persistence & re
     sql::SqlResult::Ok(Some(raw)) => sfreplay_p1_must(raw.contains("\"at\":4"), "expected persisted place pref: " + raw)
     _ => sfreplay_p1_must(false, "chat.place must persist to SQLite workspace_pref!")
   }
-  // Unchanged `chat.place` short-circuits without touching SQLite: delete underlying row directly and re-send identical place.
-  let _ = store::delete_workspace_pref(db, "ws-1", "place:ws-1/st-1/10")
+  // Compare generations directly. Deleting the row would make the place change.
+  let before_place = db.table_generation("workspace_pref")
   let _ = sf_call_ok(core, 401L, "chat.place", base_codec::json_obj([
     ("station", base_codec::json_str("ws-1/st-1")),
     ("thread", base_codec::json_int(10)),
     ("seq", base_codec::json_int(4)),
     ("offset", base_codec::json_num(12.5)),
   ]))
-  match store::get_workspace_pref(db, "ws-1", "place:ws-1/st-1/10") {
-    sql::SqlResult::Ok(None) => ()
-    _ => sfreplay_p1_must(false, "identical chat.place must short-circuit without writing SQLite")
-  }
+  sfreplay_p1_must(db.table_generation("workspace_pref") == before_place, "identical chat.place must short-circuit without writing SQLite")
+  let _ = store::delete_workspace_pref(db, "ws-1", "place:ws-1/st-1/10")
+  sfreplay_p1_must(core.chat_place_for("ws-1/st-1", Some(10)).0.is_none(), "external delete invalidates the place")
   // Re-persist with an actual offset change so restart recovery test below reads from workspace_pref.
   let _ = sf_call_ok(core, 402L, "chat.place", base_codec::json_obj([
     ("station", base_codec::json_str("ws-1/st-1")),
@@ -749,38 +748,15 @@ test "sfreplay_p1: chatRow overlays & menu rules, chat.place DB persistence & re
   sfreplay_p1_must(unclassified.contains("chat-empty") && unclassified.contains("chat-2") && !unclassified.contains("chat-alpha") && !unclassified.contains("chat-beta"), "unclassified keeps no project and \"\": " + unclassified.join(","))
   let empty = filtered(423L, ("project", base_codec::json_str("")))
   sfreplay_p1_must(empty.join(",") == unclassified.join(","), "project \"\" is the unclassified: " + empty.join(",") + " vs " + unclassified.join(","))
-  let _ = sf_call_ok(core_restarted, 4240L, "chats.window", base_codec::json_obj([
-    ("scope", base_codec::json_str("ws-1")),
-    ("groupBy", base_codec::json_str("project")),
-    ("rows", base_codec::json_int(20)),
-    ("group", base_codec::json_str("unclassified")),
-    ("groupRows", base_codec::json_int(20)),
-  ]))
-  let _ = sf_call_ok(core_restarted, 4241L, "chats.window", base_codec::json_obj([
-    ("scope", base_codec::json_str("ws-1")),
-    ("groupBy", base_codec::json_str("project")),
-    ("rows", base_codec::json_int(20)),
-    ("group", base_codec::json_str("project:proj-alpha")),
-    ("groupRows", base_codec::json_int(20)),
-  ]))
-  let grouped = sf_sub_val(core_restarted, 424L, "chats", [("scope", base_codec::json_str("ws-1")), ("groupBy", base_codec::json_str("project"))])
-  sfreplay_p1_must(arr_of(grouped, "days").length() == 0, "groupBy project leaves no days")
-  let groups = arr_of(grouped, "groups")
-  let keys : Array[String] = []
-  for g in groups {
-    match base_codec::json_get(g, "key") {
-      Some(base_codec::Json::Str(k)) => keys.push(k)
-      _ => ()
-    }
+  // (the Arc sidebar the one list grouped: `project` and `time` retired with the lists they made, none asked flat)
+  for g in ["day", "project", "time", ""] {
+    let bogus = base_codec::json_obj([("topic", base_codec::json_str("chats")), ("scope", base_codec::json_str("ws-1")), ("groupBy", base_codec::json_str(g))])
+    sfreplay_p1_must(protocol::parse_topic(bogus).is_none(), "groupBy " + g + " refused by the protocol")
   }
-  sfreplay_p1_must(keys.join(",") == "unclassified,project:proj-alpha,project:proj-beta", "groups: unclassified first, then projects by name: " + keys.join(","))
-  sfreplay_p1_must(ids_of([groups[1]]).join(",") == "chat-alpha", "proj-alpha's group holds its row")
-  match base_codec::json_get(groups[0], "chatCount") {
-    Some(base_codec::Json::Num(n, _)) => sfreplay_p1_must(n.to_int() == ids_of([groups[0]]).length(), "unclassified header counts its rows")
-    _ => sfreplay_p1_must(false, "unclassified group without chatCount")
-  }
-  let bogus = base_codec::json_obj([("topic", base_codec::json_str("chats")), ("scope", base_codec::json_str("ws-1")), ("groupBy", base_codec::json_str("day"))])
-  sfreplay_p1_must(protocol::parse_topic(bogus).is_none(), "groupBy other than time or project refused by the protocol")
+  let arc = base_codec::json_obj([("topic", base_codec::json_str("chats")), ("scope", base_codec::json_str("ws-1")), ("groupBy", base_codec::json_str("arc"))])
+  sfreplay_p1_must(protocol::parse_topic(arc).is_some(), "groupBy arc taken")
+  let flat = base_codec::json_obj([("topic", base_codec::json_str("chats")), ("scope", base_codec::json_str("ws-1"))])
+  sfreplay_p1_must(protocol::parse_topic(flat).is_some(), "no groupBy taken: the flat list")
   // Clearing via `seq: null` deletes the persisted place row.
   let _ = sf_call_ok(core_restarted, 412L, "chat.place", base_codec::json_obj([
     ("station", base_codec::json_str("ws-1/st-1")),
@@ -793,7 +769,7 @@ test "sfreplay_p1: chatRow overlays & menu rules, chat.place DB persistence & re
   }
 
   // P2-3: Sensitive topics (`accounts`, `lock`, `vaults`) MUST emit `{id, v: null}` on `Unsubscribe(keep=true)`
-  // (never leaving mbui `ending` stalled), NEVER cache in `kept`, and ignore `have`!
+  // (never leaving the app's `ending` stalled), NEVER cache in `kept`, and ignore `have`!
   let _ = sf_sub_val(core, 430L, "accounts", [])
   match core.handle_request(protocol::CoreRequest::Unsubscribe(430L, true, true)) {
     Some(protocol::CoreEvent::Unsubscribed(uid, None)) => {
@@ -828,7 +804,11 @@ test "sfreplay_p1: chatRow overlays & menu rules, chat.place DB persistence & re
   // 5. `markdown` + `md_kept` cache
   let md1 = sf_call_ok(core, 44L, "markdown", base_codec::json_obj([("text", base_codec::json_str("# Hello **world**"))]))
   sfreplay_p1_must(base_codec::json_get(md1, "md").is_some(), "markdown returns md AST")
-  let _ = core.md_store.flush_turn()
+  match core.md_store.flush_turn() {
+    sql::SqlResult::Err(e) => panic(e.to_string())
+    sql::SqlResult::Ok(wrote) => sfreplay_p1_must(wrote, "flushed markdown")
+  }
+  core.md_store.clear()
   sfreplay_p1_must(core.md_store.has(store::md_key("# Hello **world**")), "md_kept cached parsed markdown")
   // `code.ink`: a code block's colours as `highlight.ts` writes them, null for plain text, `code` and `lang` asked for
   let ink1 = sf_call_ok(core, 51L, "code.ink", base_codec::json_obj([("code", base_codec::json_str("const x = 1")), ("lang", base_codec::json_str("ts"))]))
@@ -956,7 +936,7 @@ test "sfreplay_p1: settings progressPrefs nested sub check & profiles canBatchSh
   }
 }
 
-test "filtered empty chats list stays empty when another station is unreachable, and grouped non-empty sets any" {
+test "filtered empty chats list stays empty when another station is unreachable, and a non-empty list sets any" {
   let (core, db, _) = open_sf_p1_core("sf-p1-filtered-empty-note")
   let _ = store::upsert_workspace(
     db,
@@ -983,13 +963,13 @@ test "filtered empty chats list stays empty when another station is unreachable,
   let trouble_s = base_codec::json_stringify(base_codec::json_get(unread_v, "trouble").unwrap_or(base_codec::Json::Null))
   sfreplay_p1_must(trouble_s.contains("Station 2"), "trouble must still report Station 2: " + trouble_s)
 
-  // Project-grouped non-empty list with no `more` still counts as having rows (`any == true`).
-  let grouped_v = sf_sub_val(core, 511L, "chats", [("scope", base_codec::json_str("ws-1")), ("groupBy", base_codec::json_str("project"))])
+  // A non-empty list with no `more` still counts as having rows (`any == true`).
+  let grouped_v = sf_sub_val(core, 511L, "chats", [("scope", base_codec::json_str("ws-1"))])
   let grouped_note = base_codec::json_get(grouped_v, "note").unwrap_or(base_codec::Json::Null)
   sf_expect_bool(grouped_note, "empty", false)
   sf_expect_bool(grouped_note, "reading", false)
   match base_codec::json_get(grouped_note, "failing") {
-    Some(base_codec::Json::Arr(xs)) => sfreplay_p1_must(xs.length() == 0, "grouped non-empty note must have no failing peers")
+    Some(base_codec::Json::Arr(xs)) => sfreplay_p1_must(xs.length() == 0, "non-empty note must have no failing peers")
     _ => sfreplay_p1_must(false, "expected failing array")
   }
 }

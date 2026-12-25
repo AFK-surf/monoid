@@ -51,19 +51,23 @@ fn settle_shared_case(label : String, reports : Bool, moved : Bool = false) -> U
   db.close()
 }
 
-test "settle shared Codex: take a blocked worker's last write before waiting for its report" {
+test "settle shared Codex: take a blocked worker's last write before waiting for its report" (w : World) {
+  station_sys::set_world(w)
   settle_shared_case("write", true)
 }
 
-test "settle shared Codex: an expired deadline leaves written turns to the next station" {
+test "settle shared Codex: an expired deadline leaves written turns to the next station" (w : World) {
+  station_sys::set_world(w)
   settle_shared_case("timeout", false)
 }
 
-test "settle shared Codex: an adopted turn keeps its host after the session changes runtime" {
+test "settle shared Codex: an adopted turn keeps its host after the session changes runtime" (w : World) {
+  station_sys::set_world(w)
   settle_shared_case("moved", false, true)
 }
 
-test "settle shared Codex: a refilled mailbox cannot extend the deadline" {
+test "settle shared Codex: a refilled mailbox cannot extend the deadline" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("settle-refill")
   let owner = wt_test_owner(dir)
   let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(2)
@@ -75,6 +79,73 @@ test "settle shared Codex: a refilled mailbox cannot extend the deadline" {
     if taken[0] < 8 { debug_assert(box.try_send(Request::Written("b", "u")), "refill the slot") }
   })
   debug_assert(taken[0] == 4 && box.waiting(), "one batch before checking reports and one final batch")
+}
+
+test "settle shared Codex: more live steps left than the mailbox has places are all taken, those told meanwhile too, a turn's end last" (w : World) {
+  station_sys::set_world(w)
+  let owner = wt_test_owner(scratch("settle-line"))
+  let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::with_lines(2, 2)
+  let box = match made { Ok(m) => m; Err(e) => panic(e) }
+  let steps = 9
+  let tell = fn(turn : String) -> Unit {
+    for i in 0..<steps { debug_assert(tell_in_order(box, "k", turn, Request::LiveEvent("k", "{\"n\":" + i.to_string() + "}")), "told") }
+    debug_assert(tell_in_order(box, "k", turn, Request::Ended("k", turn, None, TurnFailKind::Other)), "ended")
+  }
+  tell("t")
+  let mut taken = 0
+  let mut said = ""
+  let _ = settle_runner_reports(owner, box, 0L, fn(req : Request) -> Unit {
+    match req {
+      LiveEvent(_, _) => { taken = taken + 1 }
+      Ended(_, turn, _, _) => {
+        said = said + turn + " after " + taken.to_string() + ";"
+        // The next turn is told of once the first batch is nearly over: the final one takes the rest.
+        if turn == "t" { tell("u") }
+      }
+      _ => ()
+    }
+  })
+  debug_assert(said == "t after 9;u after 18;" && !box.waiting(), said)
+}
+
+test "settle: the runners a stop waited its whole time for are said by runtime, and nothing where all were let go" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("settle-late")
+  let db = hr_open_db(dir)
+  debug_assert(db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at) VALUES('a','chat','CHAT/a','claude','cc','/tmp','ta',0,1000,1000),('b','chat','CHAT/b','claude','cc','/tmp','tb',0,1000,1000),('c','chat','CHAT/c','private-name','cc','/tmp','tc',0,1000,1000)").is_ok(), "sessions")
+  let run = fn(let_go : Bool) -> String {
+    let owner = wt_test_owner(dir)
+    let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(2)
+    let box = match made { Ok(m) => m; Err(e) => panic(e) }
+    for key in ["a", "b", "c", "gone"] {
+      let turns : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(1)
+      let joined : Channel[Bool] = Channel::new(1)
+      if let_go { let _ = joined.send(true) }
+      owner.warm.set(key, WarmRunner::{
+        id: "r", stamp: "t", signature: "sig", box: match turns { Ok(m) => m; Err(e) => panic(e) },
+        stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(),
+        joined, told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease: None,
+      })
+    }
+    let mut said = ""
+    let _ = settle_runner_reports(owner, box, 0L, fn(_ : Request) -> Unit { () }, late=fn(keys : Array[String], hosts : Int) -> Unit {
+      said = said + base_codec::json_stringify(base_codec::json_obj(settle_late_fields(db, keys, hosts)))
+    })
+    said
+  }
+  let said = run(false)
+  debug_assert(said == "{\"runners\":4,\"runtimes\":{\"claude\":2,\"other\":2},\"codexHosts\":0}", said)
+  debug_assert(run(true) == "", "said of runners let go in time")
+}
+
+test "mcp call kind: a log names a call by the station's own tool alone" {
+  let none = base_codec::json_obj([])
+  let of = fn(name : String) -> base_codec::Json { base_codec::json_obj([("name", base_codec::json_str(name))]) }
+  debug_assert(mcp_call_kind("", "chat_read", none) == "chat_read", "own")
+  debug_assert(mcp_call_kind("core", "station_tool", of("search")) == "search", "run through station_tool")
+  debug_assert(mcp_call_kind("", "station_tool", of("private__name")) == "other", "another's, through station_tool")
+  debug_assert(mcp_call_kind("", "private__name", none) == "other", "another server's")
+  debug_assert(mcp_call_kind("x:private", "search", none) == "other", "another server's of the same name")
 }
 
 // A next-turn choice does not move a prompt already written to the old
@@ -133,19 +204,23 @@ fn settle_changed_runtime(mode : String) -> Unit {
   let _ = station_sys::unlink(runners + "/" + id + ".json")
 }
 
-test "Codex handover: a newly written turn outlives its next runtime choice at the deadline" {
+test "Codex handover: a newly written turn outlives its next runtime choice at the deadline" (w : World) {
+  station_sys::set_world(w)
   settle_changed_runtime("fresh")
 }
 
-test "Codex handover: the worker's report wins over the new session runtime" {
+test "Codex handover: the worker's report wins over the new session runtime" (w : World) {
+  station_sys::set_world(w)
   settle_changed_runtime("report")
 }
 
-test "Codex handover: a second handover follows the original app-server" {
+test "Codex handover: a second handover follows the original app-server" (w : World) {
+  station_sys::set_world(w)
   settle_changed_runtime("second")
 }
 
-test "Codex handover: keep the named thread when the new runtime cleared it, but discard a conflicting turn id" {
+test "Codex handover: keep the named thread when the new runtime cleared it, but discard a conflicting turn id" (w : World) {
+  station_sys::set_world(w)
   let db = hr_open_db(scratch("settle-cleared-thread"))
   afb_seed_session(db, "a", "claude", "next", None)
   debug_assert(db.exec("UPDATE sessions SET running=1 WHERE key='a'").is_ok(), "running")
@@ -168,7 +243,8 @@ test "Codex handover: keep the named thread when the new runtime cleared it, but
   db.close()
 }
 
-test "settle shared Codex: late worker keeps stopping turn as CODEX_LEFT_PENDING while skipping switching and clearing" {
+test "settle shared Codex: late worker keeps stopping turn as CODEX_LEFT_PENDING while skipping switching and clearing" (w : World) {
+  station_sys::set_world(w)
   let owner = wt_test_owner(scratch("settle-late-stopping"))
   let id = station_drivers::runner_id(station_drivers::RuntimeKind::Codex, "cc") + ".9"
   let assigned : Array[(String, String, String)] = [
@@ -198,7 +274,8 @@ test "settle shared Codex: late worker keeps stopping turn as CODEX_LEFT_PENDING
   debug_assert(!left.contains("s-clear") && !told.contains("s-clear"), "clearing turn still skipped")
 }
 
-test "Codex handover: top-level agent.profile fallback selects matching profile when host.profile is absent" {
+test "Codex handover: top-level agent.profile fallback selects matching profile when host.profile is absent" (w : World) {
+  station_sys::set_world(w)
   let db = hr_open_db(scratch("codex-top-profile"))
   afb_seed_session(db, "a", "claude", "next", None)
   debug_assert(db.exec("UPDATE sessions SET running=1 WHERE key='a'").is_ok(), "running")

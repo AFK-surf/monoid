@@ -177,6 +177,26 @@ fn Asked::typed_in(self : Asked) -> Option[Typed] {
 // kept across runs: an immutable style
 // moved to 00_init_order.pion: vault_timeout_panel
 
+fn vault_timeout_rule() -> ui::Style {
+  style_kept("vault_timeout_rule", fn() { ui::style(w=.Full, h=.Fixed(0.5), bg=.Line) })
+}
+
+fn vault_timeout_duration() -> ui::Style {
+  css_kept("row w=Full align=ACenter justify=JBetween gap=S3 pt=S3")
+}
+
+fn vault_timeout_custom() -> ui::Style {
+  css_kept("row w=Full align=ACenter gap=S2 pt=S2")
+}
+
+fn vault_timeout_note() -> ui::Style {
+  css_kept("row w=Full gap=S2 align=AFirstLine")
+}
+
+fn vault_timeout_grow() -> ui::Style {
+  css_kept("w=Grow(1.0) min_w=S0")
+}
+
 ///|
 /// What was tapped on each request while the core has it (`true`: the yes, `false`: the no), till it answers
 /// (VaultActions' pending: the core's doing comes a frame later); put back by `reset`.
@@ -314,7 +334,7 @@ fn vault_bw_taken(core : Core, ws : String, typed : String) -> String {
 }
 
 ///|
-fn vault_ask_reset() -> Unit {
+pub fn vault_ask_reset() -> Unit {
   vault_timeout_minutes.clear(loc="src/sfapp/settings/vault_ask.pion@stillfail")
   vault_picked.clear(loc="src/sfapp/settings/vault_ask.pion@stillfail")
   vault_target_picked.clear(loc="src/sfapp/settings/vault_ask.pion@stillfail")
@@ -323,6 +343,9 @@ fn vault_ask_reset() -> Unit {
   vault_browse_picked.clear(loc="src/sfapp/settings/vault_ask.pion@stillfail")
   vault_browse_seq.v = 0
   vault_pending.clear(loc="src/sfapp/settings/vault_ask.pion@stillfail")
+  for f in signals::untracked(fn() { vault_typed.values().collect() }) {
+    f.set("")
+  }
   vault_typed.clear(loc="src/sfapp/settings/vault_ask.pion@stillfail")
   vault_files.clear(loc="src/sfapp/settings/vault_ask.pion@stillfail")
   plugin_reads.clear(loc="src/sfapp/settings/vault_ask.pion@stillfail")
@@ -569,21 +592,14 @@ fn vaults_of(core : Core, ws : String) -> Option[codec::Json] {
 // moved to 00_init_order.pion: ask_over
 
 ///|
-/// The length of use of request `request` chosen in a panel (授权时限, a form: in the window's middle, a sheet with a
-/// finger), as `minutes` (at most `max_minutes`) and `scope` (once, idle, fixed) say it now: 时长, one of the presets or
-/// 自定义 (its minutes or hours typed, the unit at the head's end: a choice of the two, what is typed turned into the
-/// other as it is chosen); 失效方式 (idle or fixed) where it is not once. 完成 keeps them for the card (vault_picked,
-/// vault_timeout_minutes), not pressed while what is typed is out of bounds. What it holds nodes of the window's tree,
-/// made once as it opens (@sf.panel_nodes), its choices signals of its own: what it shows as 完成 closes it is what it
-/// shows on its way out.
+/// The selected timed card owns the controls, but both read the same draft so switching cards
+/// keeps the duration, custom text and unit. Only Done changes the request.
 fn vault_timeout_open(request : String, minutes : Int, max_minutes : Int, scope_ : String) -> Unit {
   let same = fn(a : String, b : String) { a == b }
   let unit = signals::signal(if minutes % 60 == 0 { "hours" } else { "minutes" }, same=same)
-  let field = ui::Field::new(text=(if minutes % 60 == 0 { minutes / 60 } else { minutes }).to_string())
-  // (what the field holds, as it is typed and as it is put in it here: what binds reads this)
-  let typed = signals::signal(field.text(), same=same)
-  let chosen = signals::signal(if scope_ == "fixed" { "fixed" } else { "idle" }, same=same)
-  let duration = signals::signal(if scope_ == "once" { "once" } else { minutes.to_string() }, same=same)
+  let typed = signals::signal((if minutes % 60 == 0 { minutes / 60 } else { minutes }).to_string(), same=same)
+  let mode = signals::signal(if scope_ == "once" { "once" } else if scope_ == "fixed" { "fixed" } else { "idle" }, same=same)
+  let duration = signals::signal(minutes.to_string(), same=same)
   let duration_words = fn(n : Int) -> String {
     let days = n % 1440 == 0
     let hours = n % 60 == 0
@@ -593,59 +609,94 @@ fn vault_timeout_open(request : String, minutes : Int, max_minutes : Int, scope_
   let values = collections::arr_filter(presets, fn(n) { n <= max_minutes && n != minutes && (presets.contains(minutes) || n != 2160) })
   values.push(minutes)
   values.sort()
-  let options = [("once", tr("android-settings.vault.scope.once"))]
+  let options : Array[(String, String)] = []
   for n in values {
     options.push((n.to_string(), duration_words(n)))
   }
-  options.push(("custom", tr("android-settings.vault.timeout.custom")))
+  let custom = tr("android-settings.vault.timeout.custom")
+  options.push(("custom", custom))
   // (what is typed in minutes, as the unit it is in says: none where it is longer than five figures)
   let typed_minutes = fn(words : String, u : String) {
     if utf16::len(words) > 5 { 0 } else { int_of(words, 0) * (if u == "hours" { 60 } else { 1 }) }
   }
+  let n = fn() { if duration.get() == "custom" { typed_minutes(typed.get(), unit.get()) } else { int_of(duration.get(), 0) } }
+  let once = fn() { mode.get() == "once" }
+  let summary = fn() {
+    let length = n()
+    if length < 1 || length > max_minutes {
+      tr("android-settings.vault.timeout.memoryNote")
+    } else {
+      fill(if mode.get() == "idle" { "android-settings.vault.timeout.summary.idle" } else { "android-settings.vault.timeout.summary.fixed" }, [("time", duration_words(length))])
+    }
+  }
   sf::panel_nodes(tr("android-settings.vault.timeout.title"), from=.Unanchored, form=true, fn(v, _) {
     v.box(fn(b) {
       sf::style_node(b, fn() { sf::panel_words_in_node(b).then(vault_timeout_panel()) }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
-      sf::field_node(b, fn() { tr("android-settings.vault.timeout.duration") }, fn(f) {
-        sf::select_node(f, fn() { duration.get() }, fn() { options }, fn(x) { duration.set(x) }, label=fn() {
-          tr("android-settings.vault.timeout.duration")
-        }, search=false, loc="src/sfapp/settings/vault_ask.pion@stillfail")
-      }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
-      b.show(fn() { duration.get() == "custom" }, fn(s) {
-        sf::field_node(s, fn() { tr("android-settings.vault.timeout.custom") }, fn(f) {
-          sf::input_node(f, field, label=tr("android-settings.vault.timeout.custom"), solid=true, edited=fn(w) {
-            typed.set(w)
+      sf::choices_node(b, fn() { mode.get() }, fn() {
+        [
+          ("idle", tr("android-settings.vault.timeout.idle"), tr("android-settings.vault.timeout.detail.idle")),
+          ("fixed", tr("android-settings.vault.timeout.fixed"), tr("android-settings.vault.timeout.detail.fixed")),
+          ("once", tr("android-settings.vault.scope.once"), tr("android-settings.vault.timeout.detail.once")),
+        ]
+      }, fn(k) { mode.set(k) }, label=fn() { tr("android-settings.vault.timeout.method") }, extra=fn(k) {
+        if k == "once" { Option::None } else {
+          Some(fn(x) {
+            x.box(fn(line) {
+              sf::style_node(line, fn() { vault_timeout_rule() }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
+            }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
+            |> ignore
+            x.box(fn(r) {
+              sf::style_node(r, fn() { vault_timeout_duration() }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
+              sf::words_node(r, fn() { tr("android-settings.vault.timeout.duration") }, fn() { ui::text_style(size=.Ui, leading=.L6, color=.Muted) }, loc="src/sfapp/settings/vault_ask.pion@stillfail") |> ignore
+              sf::select_node(r, fn() { duration.get() }, fn() { options }, fn(v) { duration.set(v) }, label=fn() { tr("android-settings.vault.timeout.duration") }, whole=true, search=false, row_end=true, loc="src/sfapp/settings/vault_ask.pion@stillfail")
+            }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
+            |> ignore
+            x.show(fn() { duration.get() == "custom" }, fn(a) {
+              // Cards can coexist during a transition. Each editor owns its field and starts with the shared draft.
+              let field = ui::Field::new(text=typed.untracked())
+              sf::style_node(a, fn() { vault_timeout_custom() }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
+              a.box(fn(f) {
+                sf::style_node(f, fn() { vault_timeout_grow() }, in_row=true, loc="src/sfapp/settings/vault_ask.pion@stillfail")
+                sf::input_node(f, field, label=custom, solid=true, edited=fn(w) { typed.set(w) }) |> ignore
+              }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
+              |> ignore
+              sf::chooser_node(a, fn() { tr("android-settings.vault.timeout." + unit.get()) }, fn() { collections::arr_map(["hours", "minutes"], fn(u) { (u, tr("android-settings.vault.timeout." + u)) }) }, fn() { unit.get() }, fn(u) {
+                let was = unit.untracked()
+                if u != was {
+                  let current = typed_minutes(field.text(), was)
+                  field.set(if u == "hours" && current % 60 != 0 { "" } else { (if u == "hours" { current / 60 } else { current }).to_string() })
+                  typed.set(field.text())
+                  unit.set(u)
+                }
+              }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
+              |> ignore
+            }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
           })
-          |> ignore
-        }, aside=fn(a) {
-          sf::chooser_node(a, fn() { tr("android-settings.vault.timeout." + unit.get()) }, fn() { collections::arr_map(["hours", "minutes"], fn(u) { (u, tr("android-settings.vault.timeout." + u)) }) }, fn() { unit.get() }, fn(u) {
-            let was = unit.untracked()
-            if u != was {
-              let current = typed_minutes(field.text(), was)
-              field.set(if u == "hours" && current % 60 != 0 { "" } else { (if u == "hours" { current / 60 } else { current }).to_string() })
-              typed.set(field.text())
-              unit.set(u)
-            }
-          }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
-          |> ignore
-        }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
+        }
       }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
-      b.show(fn() { duration.get() != "once" }, fn(s) {
-        sf::field_node(s, fn() { tr("android-settings.vault.timeout.method") }, fn(f) {
-          let method_row = fn(k : String) {
-            sf::choice_row_node(f, fn() { tr("android-settings.vault.timeout." + k) }, fn() { chosen.get() == k }, note=fn() { tr("android-settings.vault.timeout.detail." + k) }, press=fn() { chosen.set(k) }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
-          }
-          method_row("idle")
-          method_row("fixed")
+      b.show(fn() { !once() }, fn(n) {
+        sf::style_node(n, fn() {
+          // Follow the dialog title on desktop and the choice titles in a sheet.
+          let row = vault_timeout_note()
+          if sf::look_node(n) is .Wide { row } else { row.then(sf::panel_card_out_node(n)).then(ui::style(px=sf::room_of(sf::card_pad))) }
         }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
+        let note_ink = fn() {
+          let t = sf::theme()
+          if t.dark { sf::mix(t.p.text, 0.58, t.p.muted) } else { t.p.muted }
+        }
+        sf::icon_node(n, "info", 14.0, .By(note_ink), loc="src/sfapp/settings/vault_ask.pion@stillfail") |> ignore
+        n.box(fn(c) {
+          sf::style_node(c, fn() { vault_timeout_grow() }, in_row=true, loc="src/sfapp/settings/vault_ask.pion@stillfail")
+          sf::words_node(c, summary, fn() { sf::pg_note.then(ui::text_style(color=.Data(note_ink()), balance=true)) }, loc="src/sfapp/settings/vault_ask.pion@stillfail") |> ignore
+        }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
+        |> ignore
       }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
     }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
     |> ignore
   }, foot=fn(v, close) {
-    let n = fn() { if duration.get() == "custom" { typed_minutes(typed.get(), unit.get()) } else { int_of(duration.get(), 0) } }
-    let once = fn() { duration.get() == "once" }
     sf::button_node(v, fn() { tr("android-settings.vault.timeout.done") }, fn() {
       let o = signals::untracked(once)
-      vault_picked.put(request, if o { "once" } else { chosen.untracked() })
+      vault_picked.put(request, mode.untracked())
       // (one use is no grant to share: the card's row for all the person's chats unticked with it)
       if o {
         vault_picked.put(request + "#mine", "0")
@@ -815,7 +866,7 @@ fn vault_browse_picker_show(request : String, v : codec::Json) -> Unit {
         b.box(fn(g) {
           sf::style_node(g, fn() { vault_browse_group() }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
           g.box(fn(head) {
-            sf::style_node(head, fn() { vault_browse_head() }, in_row=true, loc="src/sfapp/settings/vault_ask.pion@stillfail")
+            sf::style_node(head, fn() { vault_browse_head().then(ui::style(min_h=.Fixed(sf::theme().items.least))) }, in_row=true, loc="src/sfapp/settings/vault_ask.pion@stillfail")
             sf::check_node(head, all_on, fn(on) {
               for it in ws_items {
                 picked.put(item_key(ws_id, it), on)
@@ -828,7 +879,7 @@ fn vault_browse_picker_show(request : String, v : codec::Json) -> Unit {
             }, is_open, toggle_open, side=18.0, icon_size=14.0, loc="src/sfapp/settings/vault_ask.pion@stillfail")
           }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
           |> ignore
-          g.show(is_open, fn(list) {
+          sf::fold_part_node(g, is_open, fn(list) {
             sf::style_node(list, fn() { vault_browse_items() }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
             list.each(fn() { collections::arr_mapi(ws_items, fn(i, _) { i }) }, fn(i) { i }, fn(row, idx) {
               let it = ws_items[idx.untracked()]

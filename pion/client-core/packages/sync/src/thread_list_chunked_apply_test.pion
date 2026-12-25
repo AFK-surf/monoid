@@ -1,13 +1,13 @@
 // Chunked whole GET /threads apply (`station_thread_list.pion` + `cc_thread_list.pion`):
 // replaces the full listed-thread table scan (`SELECT id, last, read, unread, json FROM thread WHERE station = ? AND listed = 1`)
-// with bounded 64-row PK lookups (`SQL_THREAD_LIST_SLICE`) yielded via `effect::pause_k`.
+// with bounded 32-row PK lookups (`SQL_THREAD_LIST_SLICE`) yielded via `effect::pause_k`.
 import "base_codec"
 import "effect"
 import "sqlite_shell"
 import "sql"
 import "store"
 
-test "thread list chunked apply: 200 rows use PK slice lookups, yield in 4 slices, preserve mid-flight SSE and revisions, and build ThreadHeld" {
+test "thread list chunked apply: 200 rows use PK slice lookups, yield in 7 slices, preserve mid-flight SSE and revisions, and build ThreadHeld" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let fs = FileStation::new()
@@ -60,13 +60,13 @@ test "thread list chunked apply: 200 rows use PK slice lookups, yield in 4 slice
   let body = base_codec::json_stringify(base_codec::json_arr(incoming)).to_bytes()
   link.lists_turn += 1
   let _ = core.events.heard_reading()
-  let answers = tl_ask(core, rt, fs, path="GET /threads")
+  let answers = tl_ask(core, rt, fs, path="GET /threads?archived=0&page=")
 
   sh.ran.clear()
   sh.ran_steps.clear()
   fs.reply(200, [], body)
 
-  // Step through 1st slice (rows 0..64) only: must not have published or marked list('threads') yet.
+  // Step through 1st slice (rows 0..32) only: must not have published or marked list('threads') yet.
   let slice1 = [0]
   let _ = rt.run_ready_while(fn() -> Bool {
     if rt.last_task_name().starts_with("thread-list-apply:") { slice1[0] += 1 }
@@ -88,7 +88,7 @@ test "thread list chunked apply: 200 rows use PK slice lookups, yield in 4 slice
   let _ = rt.run_ready()
   hrb_must(answers == [true], "chunked GET /threads published")
 
-  // 1. Zero legacy full-table scans; exactly 4 PK slice queries (64+64+64+8); max slice steps << legacy full scan.
+  // 1. Zero legacy full-table scans; exactly 7 PK slice queries (32*6+8); max slice steps << legacy full scan.
   let mut slice_queries = 0
   let mut max_slice_steps = 0L
   for i in 0..<sh.ran.length() {
@@ -98,7 +98,7 @@ test "thread list chunked apply: 200 rows use PK slice lookups, yield in 4 slice
       if sh.ran_steps[i] > max_slice_steps { max_slice_steps = sh.ran_steps[i] }
     }
   }
-  hrb_must(slice_queries == 4, "200 rows split into 4 PK slice queries (64+64+64+8), got " + slice_queries.to_string())
+  hrb_must(slice_queries == 7, "200 rows split into 7 PK slice queries (32*6+8), got " + slice_queries.to_string())
   hrb_must(max_slice_steps > 0L && max_slice_steps < legacy_full_steps, "max slice steps (" + max_slice_steps.to_string() + ") < legacy full scan (" + legacy_full_steps.to_string() + ")")
 
   // 2. Mid-flight SSE update on id=180 preserved (last=99), ahead entryRevision on id=150 preserved, obsolete id=999 unlisted.
@@ -113,7 +113,7 @@ test "thread list chunked apply: 200 rows use PK slice lookups, yield in 4 slice
   hrb_must(link.thread_held.is_some(), "ThreadHeld built after chunked apply")
   link.lists_turn += 1
   let _ = core.events.heard_reading()
-  let _ = tl_ask(core, rt, fs, path="POST /changed/threads")
+  let _ = tl_ask(core, rt, fs, path="POST /changed/threads?archived=0")
   sh.dispose()
 }
 
@@ -138,10 +138,10 @@ test "thread list chunked apply: mid-chunk invalidation aborts cleanly without u
   let body = base_codec::json_stringify(base_codec::json_arr(tl_rows(200, false))).to_bytes()
   link.lists_turn += 1
   let _ = core.events.heard_reading()
-  let answers = tl_ask(core, rt, fs, path="GET /threads")
+  let answers = tl_ask(core, rt, fs, path="GET /threads?archived=0&page=")
   fs.reply(200, [], body)
 
-  // Run only the first slice (64 rows), then invalidate the link (`lists_turn += 1`, simulating reconnect/reset).
+  // Run only the first slice (32 rows), then invalidate the link (`lists_turn += 1`, simulating reconnect/reset).
   let slice1 = [0]
   let _ = rt.run_ready_while(fn() -> Bool {
     if rt.last_task_name().starts_with("thread-list-apply:") { slice1[0] += 1 }
@@ -169,7 +169,7 @@ test "thread list chunked apply: mid-chunk thread_missing_read without generatio
   let body = base_codec::json_stringify(base_codec::json_arr(tl_rows(200, true))).to_bytes()
   link.lists_turn += 1
   let _ = core.events.heard_reading()
-  let answers = tl_ask(core, rt, fs, path="GET /threads")
+  let answers = tl_ask(core, rt, fs, path="GET /threads?archived=0&page=")
   fs.reply(200, [], body)
 
   // Step through slice 1 only, then record a missing-read watermark on id=180 (does NOT bump table_generation).
@@ -222,7 +222,7 @@ test "thread list chunked apply: mid-chunk thread_reads_failed without generatio
     results.push((ok, retry))
   })
   let _ = rt.run_ready()
-  hrb_must(fs.waiting() == 1 && fs.seen[fs.next] == "GET /threads", "GET /threads in flight")
+  hrb_must(fs.waiting() == 1 && fs.seen[fs.next] == "GET /threads?archived=0&page=", "GET /threads in flight")
   fs.reply(200, [], body)
 
   // Step through slice 1 only, then trigger thread_reads_failed (discards watch without bumping table_generation).
@@ -256,7 +256,7 @@ fn tl_changed_body(rows : Array[base_codec::Json]) -> Bytes {
   ])).to_bytes()
 }
 
-test "thread list chunked apply: POST /changed/threads 200 rows yield in 4 PK slices, zero N+1 single-row reads, preserve revisions, and unlist removed" {
+test "thread list chunked apply: POST /changed/threads 200 rows yield in 7 PK slices, zero N+1 single-row reads, preserve revisions, and unlist removed" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let fs = FileStation::new()
@@ -276,7 +276,7 @@ test "thread list chunked apply: POST /changed/threads 200 rows yield in 4 PK sl
   seed_rows.push(obsolete)
   link.lists_turn += 1
   let _ = core.events.heard_reading()
-  let first_answers = tl_ask(core, rt, fs, path="GET /threads")
+  let first_answers = tl_ask(core, rt, fs, path="GET /threads?archived=0&page=")
   fs.reply(200, [], base_codec::json_stringify(base_codec::json_arr(seed_rows)).to_bytes())
   let _ = rt.run_ready()
   hrb_must(first_answers == [true] && link.thread_held.is_some(), "initial GET /threads built ThreadHeld")
@@ -314,18 +314,18 @@ test "thread list chunked apply: POST /changed/threads 200 rows yield in 4 PK sl
   }
   link.lists_turn += 1
   let _ = core.events.heard_reading()
-  let answers = tl_ask(core, rt, fs, path="POST /changed/threads")
+  let answers = tl_ask(core, rt, fs, path="POST /changed/threads?archived=0")
 
   sh.ran.clear()
   sh.ran_steps.clear()
   fs.reply(200, [], tl_changed_body(changed_rows))
 
-  // Verify 4 rounds of effect::pause_k slicing (64+64+64+8) before publish.
+  // Verify 7 rounds of effect::pause_k slicing (32*6+8) before publish.
   let mut apply_steps = 0
   let _ = rt.run_ready_while(fn() -> Bool {
     if rt.last_task_name().starts_with("thread-list-apply:") {
       apply_steps += 1
-      if apply_steps < 4 {
+      if apply_steps < 7 {
         hrb_must(answers.length() == 0, "must not publish before final slice")
       }
     }
@@ -333,9 +333,9 @@ test "thread list chunked apply: POST /changed/threads 200 rows yield in 4 PK sl
   })
   let _ = rt.run_ready()
   hrb_must(answers == [true], "chunked POST /changed/threads published")
-  hrb_must(apply_steps == 4, "200 changed rows must run in 4 chunked apply steps, got " + apply_steps.to_string())
+  hrb_must(apply_steps == 7, "200 changed rows must run in 7 chunked apply steps, got " + apply_steps.to_string())
 
-  // Assert 4 PK slice lookups and ZERO single-row N+1 read_thread_view_in_burst queries.
+  // Assert 7 PK slice lookups and ZERO single-row N+1 read_thread_view_in_burst queries.
   let mut slice_queries = 0
   for q in sh.ran {
     hrb_must(
@@ -346,7 +346,7 @@ test "thread list chunked apply: POST /changed/threads 200 rows yield in 4 PK sl
       slice_queries += 1
     }
   }
-  hrb_must(slice_queries == 4, "200 changed rows split into 4 PK slice queries (64+64+64+8), got " + slice_queries.to_string())
+  hrb_must(slice_queries == 7, "200 changed rows split into 7 PK slice queries (32*6+8), got " + slice_queries.to_string())
 
   // Ahead entryRevision (id=150) & letterRevision (id=160) preserved; deleted thread 999 unlisted.
   let r150 = pcb_ok(core.db.all("SELECT json FROM thread WHERE station = ? AND id = 150", params=[base_codec::json_str(DL_ST)]))
@@ -377,7 +377,7 @@ test "thread list chunked apply: POST /changed/threads preserves mid-chunk concu
   ]))
   link.lists_turn += 1
   let _ = core.events.heard_reading()
-  let init_answers = tl_ask(core, rt, fs, path="GET /threads")
+  let init_answers = tl_ask(core, rt, fs, path="GET /threads?archived=0&page=")
   fs.reply(200, [], base_codec::json_stringify(base_codec::json_arr(seed_rows)).to_bytes())
   let _ = rt.run_ready()
   hrb_must(init_answers == [true] && link.thread_held.is_some(), "initial GET /threads built ThreadHeld")
@@ -402,7 +402,7 @@ test "thread list chunked apply: POST /changed/threads preserves mid-chunk concu
   ]))
   link.lists_turn += 1
   let _ = core.events.heard_reading()
-  let answers_a = tl_ask(core, rt, fs, path="POST /changed/threads")
+  let answers_a = tl_ask(core, rt, fs, path="POST /changed/threads?archived=0")
   fs.reply(200, [], tl_changed_body(changed_a))
 
   let slice_a = [0]
@@ -453,7 +453,7 @@ test "thread list chunked apply: POST /changed/threads preserves mid-chunk concu
     results.push((ok, retry))
   })
   let _ = rt.run_ready()
-  hrb_must(fs.waiting() == 1 && fs.seen[fs.next] == "POST /changed/threads", "POST /changed/threads in flight for Part B")
+  hrb_must(fs.waiting() == 1 && fs.seen[fs.next] == "POST /changed/threads?archived=0", "POST /changed/threads in flight for Part B")
   fs.reply(200, [], tl_changed_body(changed_b))
 
   let slice_b = [0]

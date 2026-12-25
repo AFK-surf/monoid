@@ -17,7 +17,7 @@ fn test_target_json() -> base_codec::Json {
 }
 
 fn test_s3_target() -> station_replica::NormalizedS3Target {
-  match station_replica::normalize_s3_target(test_target_json(),0) { Ok(t) => t; Err(e) => panic(e) }
+  match station_replica::normalize_s3_target(test_target_json(),0) { Ok(t) => station_replica::NormalizedS3Target::{ ..t, ws: "w1", legacy: true }; Err(e) => panic(e) }
 }
 
 fn test_s3_reply(status : Int, body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
@@ -30,10 +30,11 @@ fn test_s3_open(key : Bytes, logical : String, sealed : Bytes) -> Bytes {
   match station_replica::sfb1_open(key,ctx,sealed) { Ok(b) => b; Err(e) => panic(e) }
 }
 
-test "S3 uploads authenticated ciphertext and resumes missing objects after paginated listing" {
+test "S3 uploads authenticated ciphertext and resumes missing objects after paginated listing" (w : World) {
+  station_sys::set_world(w)
   let target = test_s3_target()
   let key = base_codec::hex_decode(target.encryption_key).unwrap_or(Bytes::new(0))
-  let root = "/tmp/host-upkeep-s3-" + station_sys::random_hex(8).unwrap_or(clock_monotonic_us().to_string())
+  let root = station_sys::tmpdir() + "/host-upkeep-s3-" + station_sys::random_hex(8).unwrap_or(clock_monotonic_us().to_string())
   let batch_dir = root + "/replica/own/w1/" + GEN + "/log"
   debug_assert(station_sys::mkdir_p(batch_dir), "create backup fixture")
   let batch = "zstd batch fixture".to_bytes()
@@ -97,7 +98,7 @@ test "S3 uploads authenticated ciphertext and resumes missing objects after pagi
   })
   let known = match list_s3(client,base) { Ok(k) => k; Err(e) => panic(e.why) }
   let stop = host_runtime::CancelToken::new()
-  let level = S3Level::{client:client,key:key,base:base,stop:stop}
+  let level = S3Level::{client:client,key:key,base:base,stop:stop,sink:None}
   let tf : Map[String,Int64] = Map::new()
   let files : Map[String,Int64] = Map::new()
   files.set(hashes[0], contents[0].length().to_int64())
@@ -141,10 +142,11 @@ test "S3 uploads authenticated ciphertext and resumes missing objects after pagi
   }
 }
 
-test "S3 publishes a head with unavailable attachments but requires transcript chunks" {
+test "S3 publishes a head with unavailable attachments but requires transcript chunks" (w : World) {
+  station_sys::set_world(w)
   let target = test_s3_target()
   let key = base_codec::hex_decode(target.encryption_key).unwrap_or(Bytes::new(0))
-  let root = "/tmp/host-upkeep-s3-missing-" + station_sys::random_hex(8).unwrap_or(clock_monotonic_us().to_string())
+  let root = station_sys::tmpdir() + "/host-upkeep-s3-missing-" + station_sys::random_hex(8).unwrap_or(clock_monotonic_us().to_string())
   let batch_dir = root + "/replica/own/w1/" + GEN + "/log"
   let batch_path = batch_dir + "/" + S3_BATCH
   debug_assert(station_sys::mkdir_p(batch_dir), "create backup fixture")
@@ -180,7 +182,7 @@ test "S3 publishes a head with unavailable attachments but requires transcript c
       test_s3_reply(200,Bytes::new(0))
   })
   let known = S3Holding::{meta:Map::new(),files:Map::new(),batches:Map::new(),heads:Map::new(),capped:false,head:None}
-  let level = S3Level::{client:client,key:key,base:base,stop:host_runtime::CancelToken::new()}
+  let level = S3Level::{client:client,key:key,base:base,stop:host_runtime::CancelToken::new(),sink:None}
   let head = test_head(2L,[S3_BATCH],files)
   let source = fn(_ : Array[String]) -> Result[Map[String,String],String] { Ok(paths) }
   let publish = fn(_ : Int64) -> Unit { () }
@@ -222,8 +224,8 @@ test "S3 PUT deadlines allow slow uploads and preserve the fixed non-PUT deadlin
 test "S3 redacts secrets in the settings view" {
   let cfg = station_replica::read_backup_config(base_codec::json_obj([("backup",base_codec::json_obj([
     ("s3",base_codec::json_arr([test_target_json()])),
-  ]))]))
-  let view = station_replica::build_backup_view(cfg,[],fn(_ : String) -> station_replica::S3TargetStatus { s3_status(7L,Some(50L),None) })
+  ]))]),home="w1")
+  let view = station_replica::build_backup_view(cfg,[],fn(_ : String) -> station_replica::S3TargetStatus { s3_status(7L,Some(50L),None) },"w1",fn(_) { 0 })
   let settings = s3_settings_json(view,cfg.s3)
   let version = s3_config_version(cfg.s3)
   debug_assert(station_common::json_str_field(settings,"s3Version")==Some(version),"version from the full config")
@@ -246,7 +248,9 @@ test "S3 resolves absolute source paths on Windows and Unix" {
 
 test "S3 settings version matches Node and covers every target in order" {
   let a = station_replica::NormalizedS3Target::{
-    id:"r2",name:"R2",endpoint:"https://r2.example",region:"auto",bucket:"bkt",prefix:"pfx",
+    ws: "w1", legacy: true,
+    include_attachments: true,
+    id:"r2",name:"R2",kind:"s3",endpoint:"https://r2.example",region:"auto",bucket:"bkt",broker_domain:"",broker_token:"",prefix:"pfx",
     force_path_style:true,include_transcripts:true,access_key_id:"AK",secret_access_key:"SK",encryption_key:rep("1",64),
   }
   let rotated = station_replica::NormalizedS3Target::{..a,encryption_key:rep("2",64)}

@@ -1,0 +1,124 @@
+// Where a chat of a platform thread is followed (`station.slack.viewSession`): said first in the thread of a connect the
+// Hub holds as in one held here, and in a notice whose chat another station handed here.
+
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "station_cloud"
+import "station_jobs"
+import "station_mesh"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+fn slk_drain(box : host_runtime::Mailbox[Request]) -> Array[StationSaysOnly] {
+  let out : Array[StationSaysOnly] = []
+  while true {
+    match box.try_recv() {
+      Ok(Some(Request::StationSaysOnly(p))) => out.push(p)
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  out
+}
+
+fn slk_single_session(ws : String) -> base_codec::Json {
+  let said = base_codec::json_stringify(cei_msg_request(ws, "c2", "C2", "200.1", "200.1", "hello"))
+  match base_codec::json_parse(said.replace("\"kind\":\"slack\"", "\"kind\":\"slack\",\"mode\":\"single-session\"")) {
+    Ok(j) => { debug_assert(field(prop(j, "described"), "mode") == "single-session", "the connect's mode"); j }
+    Err(_) => panic("request")
+  }
+}
+
+test "a chat the Hub's Slack connect begins here says its link in the thread once, and a single-session one none" (w : World) {
+  station_sys::set_world(w)
+  let data = cei_dir("session-link")
+  let db = cei_open_db(data)
+  si_write_cloud(data, "https://app.monoid.zone", None)
+  si_write_signed_lock(station_cloud::lock_path(data), "w1", ["https://app.still.fail"])
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
+  let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+  let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+  let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+  let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+  let told : Channel[String] = Channel::new(8)
+  let owner = TurnOwner::{ ..wt_test_owner(data), box, port: 39999, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches), suppress_host_daemons: false }) }
+  let engine = r2_test_engine(data, admin)
+  let jobs = station_jobs::JobManager::new(data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let plane = host_mesh::PlaneInbox::new()
+  let remoting = open_remoting(w, engine, data, data, 0, db, jobs, owner.notices, Some(plane), box, admin, None)
+  let said : Array[Array[StationSaysOnly]] = []
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches, told)
+    let hear = fn(seq : Int64, id : String, body : base_codec::Json) -> Unit {
+      let req = host_mesh::PeerRequest::{
+        ..host_mesh::PeerRequest::local("w1", station_mesh::HUB_PEER, base_codec::json_stringify(body), plane),
+        hub_inbox_scope: Some(station_store::HubInboxScope::{ hub_id: "ws://hub-link.example/v1/hub/ws", station_id: "s1", workspace_id: "w1", seq, msg_id: id }),
+        hub_inbox_required: true,
+      }
+      remoting.connect_event(w, s, engine, owner, req, body)
+      said.push(slk_drain(box))
+    }
+    let first = cei_msg_request("w1", "c1", "C1", "100.1", "100.1", "hello")
+    hear(1L, "m1", first)
+    // (given again by the Hub, then the thread's next message: its chat is begun already)
+    hear(2L, "m1", first)
+    hear(3L, "m2", cei_msg_request("w1", "c1", "C1", "100.1", "100.2", "again"))
+    hear(4L, "m3", slk_single_session("w1"))
+    launches.close()
+  })
+  let kept = cei_count(db, "SELECT COUNT(*) AS n FROM entries WHERE kind='message' AND author_kind='person'")
+  debug_assert(kept == 3, "each message kept once, got " + kept.to_string())
+  debug_assert(said[0].length() == 1, "the new chat's link said once, got " + said[0].length().to_string())
+  let link = said[0][0]
+  debug_assert(link.connect_id.starts_with("c1@") && link.channel == "C1" && link.thread_ts == "100.1" && link.marked, "said in the thread, as the station's: " + link.connect_id + " " + link.channel + " " + link.thread_ts)
+  debug_assert(link.text.starts_with("<https://app.still.fail/o/w1/s1/") && link.text.contains("|"), "a Slack link to the chat's page: " + link.text)
+  debug_assert(said[1].length() == 0, "none for an event given again")
+  debug_assert(said[2].length() == 0, "none for the thread's next message")
+  debug_assert(said[3].length() == 0, "none of a single-session connect")
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "a queue notice links a chat handed here only where the thread is its alone" (w : World) {
+  station_sys::set_world(w)
+  let (store, owner) = cap_example()
+  let db = store.db
+  si_write_cloud(owner.data, "https://app.monoid.zone", None)
+  si_write_signed_lock(station_cloud::lock_path(owner.data), "w1", ["https://app.still.fail"])
+  let slack = fn(mode : String) -> base_codec::Json {
+    base_codec::json_obj([("kind", base_codec::json_str("slack")), ("team", base_codec::json_str("T1")), ("workspace", base_codec::json_str("w1")), ("mode", base_codec::json_str(mode))])
+  }
+  debug_assert(remote_connect_learn(owner.data, "many@hub", station_mesh::HUB_PEER, slack("multi-session"), wire_id="many").is_ok(), "learn many")
+  debug_assert(remote_connect_learn(owner.data, "one@hub", station_mesh::HUB_PEER, slack("single-session"), wire_id="one").is_ok(), "learn one")
+  debug_assert(db.exec(
+    "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES" +
+    "(10,'slack:T1','C1','10.1','many@hub',1),(11,'slack:T1','C1','11.1','many@hub',1),(12,'slack:T1','C1','12.1','many@hub',1),(13,'slack:T1','C2','13.1','one@hub',1);" +
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES" +
+    "('handoff:a:1','many@hub','thread','claude','cc',0,'opus','/w','t1',1,1,'w1')," +
+    "('handoff:b:1','many@hub','thread','claude','cc',0,'opus','/w','t2',1,1,'w1')," +
+    "('handoff:c:1','one@hub','thread','claude','cc',0,'opus','/w','t3',1,1,'w1');" +
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES" +
+    "(10,'handoff:a:1','many@hub',1),(11,'handoff:b:1','many@hub',1),(12,'handoff:b:1','many@hub',1),(13,'handoff:c:1','one@hub',1);" +
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,notice,at) SELECT id,1,'message','n'||id,'station','station','queued','{\"key\":\"station.notice.accountCapChoice\",\"args\":{\"profile\":\"A\",\"active\":1,\"cap\":1}}',10 FROM threads WHERE id>=10;",
+  ).is_ok(), "seed threads")
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  let sayer = StationSayer::{ stop: owner.stop, pool: None, plane: None, stands: None, pending_said_ts: PendingStationSaidTs::new() }
+  let linked = fn(thread : Int64, session : String) -> Bool {
+    match station_said_post(db, owner.poster(), sayer, "w1", thread, 1L, session, words=Some(words), now_ms=1700000001000L) {
+      Some(job) => {
+        debug_assert(job.text.contains(words.tr("station.slack.viewSession", [])), "the words stand either way: " + job.text)
+        job.text.contains("<https://app.still.fail/o/w1/s1/")
+      }
+      None => panic("expected a post for " + session)
+    }
+  }
+  debug_assert(linked(10L, "handoff:a:1"), "a chat handed here links in its one thread")
+  debug_assert(!linked(11L, "handoff:b:1"), "none where the chat is in another thread too")
+  debug_assert(!linked(13L, "handoff:c:1"), "none on a single-session connect")
+  cap_close(store, owner)
+}

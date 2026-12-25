@@ -318,6 +318,18 @@ test("a station's notice that comes back through another bot's connect wakes not
   await b.connects.receive("gpt", { type: "message", message: reply(first, "1900.2", "<@UGPT> what do you think?", { user: "UBOT", addressed: true }) });
   await w.quiet();
   assert.ok(prompts().includes("what do you think?"), "taken");
+  // An unaddressed non-notice from a told bot (even with fromBot omitted) is recorded with fromBot=true and never wakes a failed turn
+  const threadId = homeThread(b, key);
+  b.rig.store.startTurn("fail-turn-1", key, "message");
+  b.rig.store.endTurn("fail-turn-1", "failed", "model: runner missing", null, null);
+  const promptsBefore = b.rig.codex.sessions.flatMap((s) => s.prompts).length;
+  await b.connects.receive("gpt", { type: "message", message: reply(first, "1900.3", "unaddressed bot chatter", { user: "UBOT" }) });
+  await w.quiet();
+  assert.equal(b.rig.codex.sessions.flatMap((s) => s.prompts).length, promptsBefore, "failed session not woken by unaddressed told bot message");
+  // USLACKBOT marked notice with fromBot omitted is also dropped
+  await b.connects.receive("gpt", { type: "message", message: reply(first, "1900.4", `⚠️ slackbot notice${NOTICE_MARK}`, { user: "USLACKBOT" }) });
+  await w.quiet();
+  assert.ok(!entries(b, threadId).some((e) => e.includes("slackbot notice")), "USLACKBOT notice dropped");
 });
 
 test("a message a device sent here under its key, asked again there after the chat moved, is in the log there once", async () => {

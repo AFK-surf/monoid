@@ -12,3 +12,14 @@ test "MAR rate limits retain model and reset without echoing provider text" {
   let msg = word(failed,"message")
   if !msg.contains("hit your Opus 5.5 limit") || !msg.contains("17:30") || msg.contains("private") { panic("unsafe limit detail") }
 }
+
+test "MAR model failures include HTTP status and redacted detail" {
+  let failed = outcome(frame("{\"outcome\":\"failed\",\"failure_reason\":\"model\",\"status_code\":400,\"detail\":\"invalid_request_error: max_tokens too large\\nAuthorization: Bearer secret_tok_123 sk-live-999\"}"))
+  let msg = word(failed,"message")
+  if !msg.contains("Monoid Agent Runtime failed (model): HTTP 400 — invalid_request_error: max_tokens too large") {
+    panic("missing status/detail: " + msg)
+  }
+  if msg.contains("secret_tok_123") || msg.contains("sk-live-999") || msg.contains("\n") {
+    panic("unredacted or multiline detail: " + msg)
+  }
+}

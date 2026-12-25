@@ -8,6 +8,16 @@
 extern "C" {
 #endif
 
+enum { STH_POWER_FULL, STH_POWER_SLEEP, STH_POWER_DARK };
+enum { STH_PM_CAP_GRAPHICS = 2u };
+enum { STH_PWR_EV_INIT, STH_PWR_EV_WILL_SLEEP, STH_PWR_EV_WILL_NOT_SLEEP,
+       STH_PWR_EV_HAS_POWERED_ON, STH_PWR_EV_PAUSED_RECHECK };
+int sth_power_state_step(int cur, int ev, int caps_ok, uint32_t caps, int prevent_sleep);
+int sth_power_watch_open(void);
+int sth_power_watch_read(int fd);
+void sth_power_watch_close(int fd);
+int sth_power_watch_run_stdio(void);
+
 // Event kinds returned by `sth_wait` in frame byte 0:
 // Frame layout: [kind:1][id:8 little-endian][payload...]
 #define STH_EV_STDIN_DATA 1u
@@ -103,6 +113,7 @@ void sth_sha256_hex(const uint8_t *data, int64_t len, char *out_hex);
 
 // Process & runtime utilities.
 void *sth_args(int64_t *out_len);
+void sth_exit_now(int32_t code);
 int32_t sth_pid(void);
 void sth_exit(int32_t code);
 int64_t sth_now_ms(void);
@@ -119,6 +130,10 @@ int32_t sth_open_thread_count(void);
 void *sth_build_info(int64_t *out_len);
 void sth_disable_thp(void);
 void sth_malloc_trim(void);
+/// The C heap as glibc's `mallinfo2` (2.33 on) counts it, all arenas: bytes its arenas span (`arena`, brk and the
+/// threads' heaps), in use (`uordblks`), free in them (`fordblks`) and held in mmap'd chunks (`hblkhd`). 1 where the
+/// running C library answers; 0, every count 0, elsewhere (macOS, Windows, musl, an older glibc).
+int32_t sth_malloc_stats(int64_t *out_arena, int64_t *out_uordblks, int64_t *out_fordblks, int64_t *out_hblkhd);
 void sth_free(void *ptr);
 
 #ifdef __cplusplus

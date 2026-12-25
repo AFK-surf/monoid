@@ -101,9 +101,18 @@ fn ClientCore::pd_locate(self : ClientCore, topic : protocol::Topic) -> Result[(
   }
 }
 
+/// Whether profile `pid` of `address` is gone as its page shows it: shown deleted (`profile_removed`).
+fn ClientCore::pd_gone(self : ClientCore, address : String, pid : String) -> Bool {
+  self.profile_removed(address, pid)
+}
+
 /// A kept profile as its station's page shows it: its models being saved and what is being put of it shown over it,
-/// decorated (`present.ts` `profile`).
+/// decorated (`present.ts` `profile`); none where it is gone (`pd_gone`). `live_models`: what is kept of the accounts is
+/// behind its stations (`stale`), so what the station's overview committed is read over it.
 fn ClientCore::pd_profile(self : ClientCore, address : String, pid : String, live_models : Bool = false) -> Option[base_codec::Json] {
+  if self.pd_gone(address, pid) {
+    return None
+  }
   let mut profile = match store::pc_profile_raw(self.db, address, pid) {
     sql::SqlResult::Ok(Some(raw)) => pc_parse(raw)
     _ => return None
@@ -117,7 +126,7 @@ fn ClientCore::pd_profile(self : ClientCore, address : String, pid : String, liv
       None => ()
     }
   }
-  Some(present::present_profile(self.profile_shown(address, profile), self.lang))
+  Some(present::present_profile(self.profile_shown(address, profile), self.lang, may_set=self.forms_manages(address)))
 }
 
 /// `views.ts` `#machinesChats`: a profile as an account's page shows it: each Colab machine a chat's task holds names that
@@ -184,14 +193,14 @@ fn ClientCore::pd_machines_chats(self : ClientCore, profile : base_codec::Json, 
 
 /// A roster's station with its head as kept, as `present`'s accounts read it (where safe mode is on and it is not
 /// protected, whether it is too old to be and whether this device protects it).
-fn ClientCore::pd_station(self : ClientCore, ws : String, rs : PcRosterStation, safe : Option[(Array[String], Array[String], Bool)]) -> present::ProfilesStation {
+fn ClientCore::pd_station(self : ClientCore, ws : String, rs : PcRosterStation, safe : Option[(Array[String], Array[String])]) -> present::ProfilesStation {
   let head = match store::pc_head_of(self.db, rs.address) {
     sql::SqlResult::Ok(Some(h)) => pc_parse(h)
     _ => base_codec::Json::Null
   }
   let s = self.pc_profiles_station(rs, head)
   let unprotected = match safe {
-    Some((named, _, _)) => !present::ch_has(named, rs.id)
+    Some((named, _)) => !present::ch_has(named, rs.id)
     None => false
   }
   let _ = ws
@@ -248,7 +257,12 @@ fn ClientCore::pd_station_head(self : ClientCore, ws : String, rs : PcRosterStat
     match u {
       base_codec::Json::Str(cid) =>
       match store::pc_connect_of(self.db, rs.address, cid) {
-        sql::SqlResult::Ok(Some(row)) => connects.push(present::present_connect(pc_parse(row), self.lang))
+        // (as shown while a write of it is on its way: none where it is shown deleted)
+        sql::SqlResult::Ok(Some(row)) =>
+        match self.put_item_shown(rs.address, "connects", pc_parse(row)) {
+          base_codec::Json::Null => ()
+          c => connects.push(present::present_connect(c, self.lang))
+        }
         _ => ()
       }
       _ => ()
@@ -266,7 +280,7 @@ fn ClientCore::pd_station_head(self : ClientCore, ws : String, rs : PcRosterStat
   ]
   let safe = self.choose_guard(ws)
   match safe {
-    Some((named, _, _)) => if !present::ch_has(named, rs.id) {
+    Some((named, _)) => if !present::ch_has(named, rs.id) {
       fs.push(("unprotected", base_codec::json_bool(true)))
       let block = self.choose_safe_mode_block(rs.address, Some(rs.row))
       if present::cj_is_obj(block) {
@@ -311,13 +325,161 @@ fn ClientCore::pd_member_stations(self : ClientCore, roster : PcRoster, rs : PcR
   out
 }
 
+/// Account `a` of workspace `ws` as shown: its members shown deleted (`profiles_removed(ws)`) deducted by O(1) point
+/// lookups, and when its current representative is among them, picks the highest-ranked surviving member directly from
+/// covering index `pc_account_rank_key` (zero `pc_profile_raw` reads, O(|removed|) bounded); none when every member is gone.
+fn ClientCore::pd_account_shown(self : ClientCore, ws : String, roster : PcRoster, a : store::PcAccount) -> Result[Option[store::PcAccount], Unit] {
+  let mut any_dirty = false
+  for s in roster.list {
+    if self.overview_readings.has_reachable_dirty(self.db.id, s.address) {
+      any_dirty = true
+      break
+    }
+  }
+  let removed = self.profiles_removed(ws)
+  if removed.length() == 0 && !any_dirty {
+    return Ok(Some(a))
+  }
+  let gone_map : Map[String, Bool] = Map::new()
+  let mut gone = 0
+  let mut gone_owners = 0
+  for r in removed {
+    match store::pc_key_of(self.db, r.0, r.1) {
+      sql::SqlResult::Ok(Some(k)) if k == a.key => {
+        let mk = r.0 + "\n" + r.1
+        if !gone_map.contains(mk) {
+          match store::pc_member_of(self.db, r.0, r.1) {
+            sql::SqlResult::Ok(Some(m)) => {
+              gone_map.set(mk, true)
+              gone += 1
+              if m.owns {
+                gone_owners += 1
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  if gone == 0 && !any_dirty {
+    return Ok(Some(a))
+  }
+  if gone >= a.members {
+    return Ok(None)
+  }
+  let mut reselected : Option[(String, String)] = None
+  if any_dirty {
+    let surviving : Array[store::PcMember] = []
+    let mut member_dirty = false
+    match store::pc_members_of_keys(self.db, ws, [a.key]) {
+      sql::SqlResult::Ok(by_key) =>
+      match by_key.get(a.key) {
+        Some(ms) => {
+          for m in ms {
+            if !gone_map.contains(m.address + "\n" + m.pid) {
+              surviving.push(m)
+              if self.overview_readings.has_reachable_dirty(self.db.id, m.address) {
+                member_dirty = true
+              }
+            }
+          }
+        }
+        None => ()
+      }
+      sql::SqlResult::Err(_) => return Err(())
+    }
+    if gone == 0 && !member_dirty {
+      return Ok(Some(a))
+    }
+    if member_dirty && surviving.length() > 0 {
+      match self.pc_account_list(roster, surviving, true, ws=ws) {
+        Ok((stations, list)) if list.length() > 0 => {
+          let (item, _) = present::account_item_ranks(stations, a.key, list, self.lang, self.cloud_origin)
+          let rep_addr = present::cj_string(item, "station").unwrap_or(list[0].0.station)
+          let rep_id = present::account_pid(present::cj_at(item, "profile"))
+          reselected = Some((rep_addr, rep_id))
+        }
+        Ok(_) => ()
+        Err(_) => return Err(())
+      }
+    }
+    if gone == 0 {
+      return match reselected {
+        Some((rep_address, rep_pid)) => Ok(Some(store::PcAccount::{ ..a, rep_address, rep_pid }))
+        None => Ok(Some(a))
+      }
+    }
+  }
+  let host = match a.host {
+    Some((ha, hp)) => if gone_map.contains(ha + "\n" + hp) { None } else { a.host }
+    None => None
+  }
+  let (rep_address, rep_pid) = match reselected {
+    Some(pair) => pair
+    None => if !gone_map.contains(a.rep_address + "\n" + a.rep_pid) {
+      (a.rep_address, a.rep_pid)
+    } else {
+      let need = if gone + 1 < store::PC_PAGE_MOST { gone + 1 } else { store::PC_PAGE_MOST }
+      let mut picked : Option[(String, String)] = None
+      let mut after : Option[(Int, Int, String, String)] = None
+      while picked.is_none() {
+        let page = match store::pc_ranked_members_page(self.db, ws, a.key, after, need) {
+          sql::SqlResult::Ok(ms) => ms
+          sql::SqlResult::Err(_) => break
+        }
+        if page.length() == 0 {
+          break
+        }
+        for r in page {
+          if !gone_map.contains(r.0 + "\n" + r.1) {
+            picked = Some((r.0, r.1))
+            break
+          }
+        }
+        if picked.is_some() || page.length() < need {
+          break
+        }
+        let last = page[page.length() - 1]
+        after = Some((last.2, last.3, last.0, last.1))
+      }
+      match picked {
+        Some(pair) => pair
+        None => {
+          // Fallback if `pc_account_rank` has no rows (e.g. hand-seeded test without `pc_settle`).
+          match store::pc_members_page(self.db, ws, a.key, None, need) {
+            sql::SqlResult::Ok(ms) => {
+              let mut fb : Option[(String, String)] = None
+              for m in ms {
+                if !gone_map.contains(m.address + "\n" + m.pid) {
+                  fb = Some((m.address, m.pid))
+                  break
+                }
+              }
+              match fb {
+                Some(pair) => pair
+                None => return Ok(None)
+              }
+            }
+            sql::SqlResult::Err(_) => return Ok(None)
+          }
+        }
+      }
+    }
+  }
+  let members_left = a.members - gone
+  let owners_left = if a.owners - gone_owners > 0 { a.owners - gone_owners } else { 0 }
+  Ok(Some(store::PcAccount::{ ..a, members: members_left, owners: owners_left, rep_address, rep_pid, host }))
+}
+
 /// Member `m`'s row as its account lists it; none where its profile is not kept.
-fn ClientCore::pd_member_row(self : ClientCore, roster : PcRoster, m : store::PcMember) -> Option[base_codec::Json] {
+fn ClientCore::pd_member_row(self : ClientCore, roster : PcRoster, m : store::PcMember, stale : Bool = false) -> Option[base_codec::Json] {
   let rs = match pd_roster_at(roster, m.address) {
     Some(x) => x
     None => return None
   }
-  match self.pd_profile(m.address, m.pid) {
+  match self.pd_profile(m.address, m.pid, live_models=stale) {
     Some(p) => {
       let stations = self.pd_member_stations(roster, rs, p)
       Some(present::account_member_row(stations, stations[0], p, m.twin > 1, self.lang, self.cloud_origin))
@@ -360,7 +522,7 @@ fn pd_member_after(cursor : String) -> Option[(Int, String, String)] {
 
 /// A page of an account's members: `most` of them after `after`, each's own place (what a page cut after it goes on
 /// from), and where the page after begins (none where none is).
-fn ClientCore::pd_members(self : ClientCore, ws : String, roster : PcRoster, key : String, after : Option[(Int, String, String)], most : Int) -> (Array[base_codec::Json], Array[String], base_codec::Json) {
+fn ClientCore::pd_members(self : ClientCore, ws : String, roster : PcRoster, key : String, after : Option[(Int, String, String)], most : Int, stale : Bool = false) -> (Array[base_codec::Json], Array[String], base_codec::Json) {
   let page = match store::pc_members_page(self.db, ws, key, after, most + 1) {
     sql::SqlResult::Ok(p) => p
     sql::SqlResult::Err(_) => []
@@ -371,7 +533,7 @@ fn ClientCore::pd_members(self : ClientCore, ws : String, roster : PcRoster, key
     if i >= most {
       break
     }
-    match self.pd_member_row(roster, page[i]) {
+    match self.pd_member_row(roster, page[i], stale~) {
       Some(r) => {
         items.push(r)
         places.push(pd_member_cursor(page[i]))
@@ -408,12 +570,7 @@ fn pd_texts_cut(v : base_codec::Json, most : Int) -> base_codec::Json {
   match v {
     base_codec::Json::Str(x) =>
     if x.length() > most {
-      // (a byte 10xxxxxx goes on a character begun before it: cut before its start)
-      let mut end = most
-      while end > 0 && (x.code_unit_at(end) & 0xC0) == 0x80 {
-        end -= 1
-      }
-      base_codec::json_str(x.slice(0, end))
+      base_codec::json_str(cap_utf8_bytes(x, most))
     } else {
       v
     }
@@ -427,7 +584,8 @@ fn pd_texts_cut(v : base_codec::Json, most : Int) -> base_codec::Json {
     base_codec::Json::Obj(kvs) => {
       let out : Array[(String, base_codec::Json)] = []
       for kv in kvs {
-        let kept = PD_TEXT_KEPT.contains(kv.0) && !(kv.1 is base_codec::Json::Obj(_))
+        // Labels are edited as a whole. Never give the editor shortened values.
+        let kept = kv.0 == "labels" || (PD_TEXT_KEPT.contains(kv.0) && !(kv.1 is base_codec::Json::Obj(_)))
         out.push((kv.0, if kept { kv.1 } else { pd_texts_cut(kv.1, most) }))
       }
       base_codec::json_obj(out)
@@ -504,7 +662,7 @@ fn pd_bounded(v : base_codec::Json, places : Array[String]) -> base_codec::Json 
     return out
   }
   out = pd_texts_cut(out, PD_TEXT_LEAST)
-  for field_name in ["quota", "env", "usedBy", "decisionModels", "workspaces", "withheld", "login"] {
+  for field_name in ["quota", "env", "usedBy", "decisionModels", "workspaces", "withheld", "login", "labels"] {
     if pd_bytes(out) <= PD_BYTES_MOST { return out }
     let profile = present::cj_at(out, "profile")
     match present::cj_get(profile, field_name) {
@@ -545,8 +703,12 @@ fn ClientCore::evaluate_profile_detail_topic(self : ClientCore, id : Int64, topi
   let account = match key {
     Some(k) =>
     match store::pc_account_of(self.db, ws, k) {
-      sql::SqlResult::Ok(a) => a
-      sql::SqlResult::Err(_) => None
+      sql::SqlResult::Ok(Some(a)) =>
+      match self.pd_account_shown(ws, roster, a) {
+        Ok(x) => x
+        Err(()) => return Some(protocol::CoreEvent::Value(id, pd_value("stale", []), None))
+      }
+      _ => None
     }
     None => None
   }
@@ -604,7 +766,7 @@ fn ClientCore::evaluate_profile_detail_topic(self : ClientCore, id : Int64, topi
   let mut member_places : Array[String] = []
   match account {
     Some(a) => {
-      let rep = if a.rep_address == address && a.rep_pid == pid { Some(p) } else { self.pd_profile(a.rep_address, a.rep_pid) }
+      let rep = if a.rep_address == address && a.rep_pid == pid { Some(p) } else { self.pd_profile(a.rep_address, a.rep_pid, live_models=(state == "stale")) }
       let rp = rep.unwrap_or(p)
       let after = match topic.param("membersAfter") {
         Some(base_codec::Json::Str(c)) =>
@@ -614,7 +776,7 @@ fn ClientCore::evaluate_profile_detail_topic(self : ClientCore, id : Int64, topi
         }
         _ => None
       }
-      let (items, places, cursor) = self.pd_members(ws, roster, a.key, after, PD_MEMBERS)
+      let (items, places, cursor) = self.pd_members(ws, roster, a.key, after, PD_MEMBERS, stale=(state == "stale"))
       member_places = places
       let afs : Array[(String, base_codec::Json)] = [
         ("key", base_codec::json_str(a.key)),
@@ -630,7 +792,7 @@ fn ClientCore::evaluate_profile_detail_topic(self : ClientCore, id : Int64, topi
         Some((ha, hp)) =>
         match store::pc_member_of(self.db, ha, hp) {
           sql::SqlResult::Ok(Some(m)) =>
-          match self.pd_member_row(roster, m) {
+          match self.pd_member_row(roster, m, stale=(state == "stale")) {
             Some(r) => afs.push(("lender", r))
             None => ()
           }
@@ -688,22 +850,28 @@ fn ClientCore::evaluate_profile_places_topic(self : ClientCore, id : Int64, topi
     Ok(x) => x
     Err(why) => return pd_refused(id, why)
   }
-  // (its share: that of the profile standing for its account, else of the one asked)
+  // (its share: that of the profile standing for its account, else of the one asked; none of one shown deleted)
   let at = match key {
     Some(k) =>
     match store::pc_account_of(self.db, ws, k) {
-      sql::SqlResult::Ok(Some(a)) => Some((a.rep_address, a.rep_pid))
+      sql::SqlResult::Ok(Some(a)) =>
+      match self.pd_account_shown(ws, roster, a) {
+        Ok(Some(a)) => Some((a.rep_address, a.rep_pid))
+        Ok(None) => None
+        Err(()) => return Some(protocol::CoreEvent::Value(id, pd_value("stale", []), None))
+      }
       _ => asked
     }
     None => asked
   }
+  // (one gone, as its page shows it, has no places: absent, never a page of none's share)
   let (share_at, share) = match at {
     Some((a, p)) =>
-    match self.pd_profile(a, p) {
+    match self.pd_profile(a, p, live_models=(state == "stale")) {
       Some(x) => ((a, p), present::cj_at(x, "share"))
-      None => ((a, p), base_codec::Json::Null)
+      None => return Some(protocol::CoreEvent::Value(id, pd_value(if state == "fresh" { "absent" } else { state }, []), None))
     }
-    None => return Some(protocol::CoreEvent::Value(id, pd_value(if state == "fresh" { "absent" } else { state }, []), None))
+    _ => return Some(protocol::CoreEvent::Value(id, pd_value(if state == "fresh" { "absent" } else { state }, []), None))
   }
   let listed = present::cj_get(share, "allow") is Some(base_codec::Json::Arr(_))
   // (a list chosen by hand being written: whom it allows is that list as asked, not what is kept of the station's)
@@ -712,10 +880,21 @@ fn ClientCore::evaluate_profile_places_topic(self : ClientCore, id : Int64, topi
     _ => None
   }
   let safe = self.choose_guard(ws)
+  let console_only = match store::pc_console_only_stations(self.db, ws) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(_) => Map::new()
+  }
+  let eligible : Array[PcRosterStation] = []
+  for rs in roster.list {
+    if console_only.get(rs.address).is_none() {
+      eligible.push(rs)
+    }
+  }
   let items : Array[base_codec::Json] = []
   let mut i = from
-  while i < roster.list.length() && items.length() < rows {
-    let rs = roster.list[i]
+  while i < eligible.length() && items.length() < rows {
+    let rs = eligible[i]
+    let st = self.pd_station(ws, rs, safe)
     // (whom it allows by name, of the list kept whole: the one asked of it alone)
     let named = if listed {
       match asked_allow {
@@ -730,10 +909,10 @@ fn ClientCore::evaluate_profile_places_topic(self : ClientCore, id : Int64, topi
       []
     }
     let asked = if listed { present::cj_with(share, "allow", base_codec::json_arr(named)) } else { share }
-    items.push(present::account_place_row(asked, self.pd_station(ws, rs, safe)))
+    items.push(present::account_place_row(asked, st))
     i += 1
   }
-  let cursor = if i < roster.list.length() { base_codec::json_str(i.to_string()) } else { base_codec::Json::Null }
-  let v = pd_value(state, [("items", base_codec::json_arr(items)), ("total", base_codec::json_int(roster.list.length())), ("cursor", cursor)])
+  let cursor = if i < eligible.length() { base_codec::json_str(i.to_string()) } else { base_codec::Json::Null }
+  let v = pd_value(state, [("items", base_codec::json_arr(items)), ("total", base_codec::json_int(eligible.length())), ("cursor", cursor)])
   Some(protocol::CoreEvent::Value(id, present::as_shaped("ProfilePlacesView", v), None))
 }

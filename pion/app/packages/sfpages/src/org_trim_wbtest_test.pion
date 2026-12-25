@@ -1,0 +1,185 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "view"
+
+// An org's workspace in the app (`org`, `ui_config.hidden`, `members[].source`, `stations[].managed`): the settings'
+// groups trimmed of what the org hid, its safe mode, roster and stations the org's console's; a workspace of none as
+// before.
+
+///|
+fn ot_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+///|
+fn ot_row(key : String) -> SettingsRow {
+  SettingsRow::{ route: .General, key, lead: .Icon(""), title: key, line: "", value: "", bad: false, dot: false, words: "" }
+}
+
+///|
+fn ot_hide(ws : String, hidden : Array[String]) -> Unit {
+  let w : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String(ws)), ("name", codec::Json::String("Corp")), ("role", codec::Json::String("member"))])
+  w.set("org", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("acme")), ("name", codec::Json::String("Acme"))])))
+  w.set("ui_config", codec::Json::Object(collections::ordered_map_from_array([("hidden", codec::Json::Array(collections::arr_map(hidden, fn(k) { codec::Json::String(k) })))])))
+  let account : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("loaded", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(w)]))])
+  sfbase::workspaces_of(Some(codec::Json::Array([codec::Json::Object(account)]))) |> ignore
+}
+
+///|
+test "settings' groups: rows of what an org hid left out, a group left with none not shown at all" {
+  sfbase::reset()
+  let rows = collections::arr_map(["me", "workspace", "members", "vault", "stations", "connects", "profiles", "presets", "mcp", "usage", "backup", "general"], ot_row)
+  let keys = fn(ws : String) -> String {
+    let shown = settings_rows_shown(rows, ws)
+    let parts = settings_scoped(shown, false, .Mine, [], false)
+    parts.extend(settings_scoped(shown, false, .Theirs, [], false))
+    collections::arr_map(parts, fn(p) { p.key + ":" + collections::arr_map(p.rows, fn(r) { r.key }).join(",") }).join(" ")
+  }
+  let all = "who:me device:general space:workspace,members run:stations,connects,profiles,usage work:presets,mcp access:vault,backup"
+  ot_must(keys("corp") == all, "nothing hidden: every row, in its scope's order: " + keys("corp"))
+  ot_hide("corp", ["usage", "profiles", "stations", "vault", "remote", "connects", "mcp", "plugins", "archiving", "backup"])
+  let shown = keys("corp")
+  ot_must(shown == "who:me device:general space:workspace,members work:presets", "org defaults: " + shown)
+  ot_must(keys("") == all, "no workspace: as before")
+  ot_must(!settings_row_shown("corp", "usage") && settings_row_shown("corp", "general") && settings_row_shown("corp", "security"), "rows")
+  let own = keys(sfbase::local_workspace)
+  ot_must(!own.contains("who:") && !own.contains("space:") && own.contains("device:general"), "this device's own space, with no account: " + own)
+  sfbase::reset()
+}
+
+///|
+test "an org's workspace page: its members the org's but its guests, leaving a guest's, deleting none's" {
+  let org = so_obj([("id", settings::str("acme")), ("name", settings::str("Acme"))])
+  let w = Some(so_obj([("org", org), ("members", codec::Json::Array([so_obj([("sub", settings::str("u1")), ("source", settings::str("iam"))]), so_obj([("sub", settings::str("g1")), ("source", settings::str("guest"))])]))]))
+  let plain = Some(so_obj([("members", codec::Json::Array([so_obj([("sub", settings::str("u1"))])]))]))
+  ot_must(ws_org(w) && !ws_org(plain), "org")
+  ot_must(ws_member_source(w, "g1") == "guest" && ws_member_source(w, "u1") == "iam" && ws_member_source(w, "x") == "", "source")
+  ot_must(!ws_member_editable(w, Some(so_obj([("source", settings::str("iam"))]))) && ws_member_editable(w, Some(so_obj([("source", settings::str("guest"))]))), "editable in an org")
+  ot_must(ws_member_editable(plain, Some(so_obj([]))), "editable in a workspace of none")
+  ot_must(ws_org_allows(w, "allow_guests") && !ws_org_allows(Some(so_obj([("org", so_obj([("allow_guests", codec::Json::False)]))])), "allow_guests"), "allows")
+  ot_must(!ws_block_keys(false, leave=false).contains("leave") && ws_block_keys(false).contains("leave"), "leave block")
+}
+
+///|
+test "an org's workspace's settings page: name read only, no icon, L4ES, provision keys, delete or leave for its own" {
+  let org = so_obj([("id", settings::str("acme")), ("name", settings::str("Acme")), ("allow_guests", codec::Json::False)])
+  let personal = setting_tester(.Workspace, 390.0, platform=2)
+  ot_must(personal.query(.Button, label=sf::t("android-settings.workspace.icon")) is Some(_), "personal: its mark pressed to change it")
+  let t = setting_tester(.Workspace, 390.0, platform=2, over=so_view_with("org", Some(org)))
+  ot_must(t.query(.Button, label=sf::t("android-settings.workspace.icon")) is None, "org: its mark only shown")
+  ot_must(t.find(sf::t("web-pages.settings.l4es.title")) is None && t.find(sf::t("web-pages.settings.provisionKeys.title")) is None, "org: no L4ES")
+  ot_must(t.find(sf::t("android-settings.workspace.delete")) is None, "org: no delete")
+  ot_must(t.find(sf::t("android-settings.workspace.leaveRow")) is None, "org: an IAM member cannot leave")
+  let people = setting_tester(.Members, 390.0, platform=2, over=so_view_with("org", Some(org)))
+  ot_must(people.find(sf::t("web-pages.settings.members.add")) is None, "org without guests: no add")
+  let open_people = setting_tester(.Members, 390.0, platform=2)
+  ot_must(open_people.find(sf::t("web-pages.settings.members.add")) is Some(_), "personal: people added")
+}
+
+///|
+test "a station page opened before the roster says its org owns the station: renaming goes as the roster comes" {
+  let arrived : signals::Signal[Bool] = signals::signal(false)
+  let over = so_topic_over("workspace", fn(value) {
+    guard arrived.get() else { return value }
+    match value {
+      Some(codec::Json::Object(m)) => {
+        let copy = m.copy()
+        match m.get("stations") {
+          Some(codec::Json::Array(xs)) =>
+          copy.set("stations", codec::Json::Array(collections::arr_map(xs, fn(x) {
+            match x {
+              codec::Json::Object(f) => {
+                let g = f.copy()
+                g.set("managed", settings::str("org"))
+                codec::Json::Object(g)
+              }
+              other => other
+            }
+          })))
+          _ => ()
+        }
+        Some(codec::Json::Object(copy))
+      }
+      other => other
+    }
+  })
+  let t = setting_tester(.Station("ws1/st1"), 1280.0, platform=0, h=900.0, over=over)
+  let rename = sf::t("web-pages.settings.stations.rename")
+  ot_must(t.query(view::Role::Button, label=rename) is Some(_), "before the roster: renamed by its managers")
+  arrived.set(true)
+  t.draw()
+  ot_must(t.query(view::Role::Button, label=rename) is None, "the roster come: the org's, no renaming")
+}
+
+///|
+test "the bars' 添加: offered only while a place that shows is left to add, never an empty picker" {
+  let org_shows = fn(p : String) { ["chats", "attention", "files", "archive"].contains(p) }
+  ot_must(!bar_can_add(["chats", "attention", "files", "archive"], org_shows), "every place that shows on the bars")
+  ot_must(bar_can_add(["chats", "files"], org_shows), "one that shows left")
+  ot_must(bar_can_add(["chats", "attention", "files", "archive"], fn(_) { true }), "a workspace of none: the rest")
+}
+
+///|
+test "this machine is offered as a station only where the workspace's org lets people bring their own" {
+  sfbase::reset()
+  sffixture::fix_org_said("1")
+  let src = sffixture::fixture("settings")
+  sfbase::workspace_in_view(src) |> ignore
+  let core = sfbase::settings_core(src, rig_workspace)
+  let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
+  let org = (settings::station_byod_here(core, here), settings::add_here_offered(core, here), settings::place_action(core, here, "stations") is Some(_))
+  sffixture::fix_org_said("")
+  sfbase::reset()
+  let own_src = sffixture::fixture("settings")
+  sfbase::workspace_in_view(own_src) |> ignore
+  let own_core = sfbase::settings_core(own_src, rig_workspace)
+  let own = settings::station_byod_here(own_core, settings::here_of(own_core, rig_workspace.id, rig_workspace.name))
+  ot_must(org == (false, false, false), "org binding its stations: none offered")
+  ot_must(own, "a workspace of none: people bring their own")
+}
+
+///|
+test "a station's overview: no 屏幕, Profile or 文件 part where the workspace's org hid 远程, Profile or 文件" {
+  let s = typed_station_of(so_obj([
+    ("station", settings::str("ws1/st1")),
+    ("id", settings::str("st1")),
+    ("online", codec::Json::True),
+    ("profileMode", settings::str("console_only")),
+    ("overview", so_obj([("drive", so_obj([("roots", codec::Json::Array([]))]))])),
+  ]))
+  let screens = Some(so_obj([("screens", codec::Json::Array([so_obj([("id", settings::str("s1")), ("name", settings::str("Main"))])]))]))
+  let keys = fn(hidden : Array[String]) { station_overview_keys_by(station_online(s), station_silent(s), station_has_host(s), sfbase::station_console_only_t(s), station_has_drive(s), screens, true, false, false, hidden) }
+  let all = keys([])
+  let trimmed = keys(["remote", "profiles", "files"])
+  ot_must(all.contains("allScreens") && all.contains("profiles") && all.contains("drive"), "as before: " + all.join(","))
+  ot_must(!trimmed.contains("allScreens") && !trimmed.contains("profiles") && !trimmed.contains("drive"), "hidden: " + trimmed.join(","))
+  ot_must(collections::arr_iter(trimmed).all(fn(k) { !k.starts_with("allScreens/") }), "no screen's row: " + trimmed.join(","))
+}
+
+///|
+test "a message's menu: no 多选 to share it as a picture where its workspace's org hid sharing, its words and link kept" {
+  let labels = fn(go : () -> Unit) {
+    collections::arr_map(sfbase::message_items("https://example.com/m/1", "hi", go), fn(i) { match i { Some(m) => m.label; None => "-" } })
+  }
+  let shared = labels(fn() { })
+  let hidden = labels(sfbase::message_pick_none)
+  ot_must(shared.contains(sf::t("web-main.chat.selectMessages")), "as before")
+  ot_must(!hidden.contains(sf::t("web-main.chat.selectMessages")), "hidden: no 多选")
+  ot_must(hidden.contains(sf::t("web-main.chat.copyMessage")) && hidden.contains(sf::t("web-main.chat.copyMessageLink")), "words and link kept")
+}
+
+///|
+test "a chat's 远程 (its screen button, its shortcut, its sheet's) and sharing go with the workspace's org's policy" {
+  sfbase::reset()
+  ot_hide("corp", ["remote", "chat_share"])
+  ot_must(!sfbase::remote_allowed_at("corp/st1") && !sfbase::chat_share_allowed_at("corp/st1"), "hidden")
+  ot_must(sfbase::remote_allowed_at("mine/st1") && sfbase::chat_share_allowed_at("mine/st1"), "a workspace of none")
+  sfbase::reset()
+}

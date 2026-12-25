@@ -18,7 +18,7 @@ final class VirtualDisplays {
   static let heights = 1...4320
   static let shortest = 360
   static let longest = 600
-  static let name = "still.fail Display"
+  static let name = "\(Product.name) Display"
   /// The rates it may be at (`hz` asked of `resolution`); none asked, or another, the first.
   static let rates = [60.0, 120.0]
   /// Points per millimetre at a HiDPI panel's density (about 220 pixels an inch, as a Retina display's).

@@ -29,8 +29,6 @@ let KEY_PEOPLE_SINCE_PREFIX : String = "ps:"
 let KEY_RECENT_CHAT_PREFIX : String = "rc:"
 let KEY_TURN_COUNTS_PREFIX : String = "tc:"
 let KEY_OUTFLOW_CHATS_PREFIX : String = "oc:"
-let KEY_DECISION_TIME : String = "\u{0}decision_time"
-let KEY_DECISION_SESSION : String = "\u{0}decision_session"
 let KEY_CHAT_SHARE : String = "\u{0}chat_share"
 
 fn outflow_chats_key(sc : String) -> String { KEY_OUTFLOW_CHATS_PREFIX + sc }
@@ -273,23 +271,6 @@ fn step_outflow_chats(db : sql_db::Db, sc : String) -> Result[Bool, builders_cor
   builders_index::outflow_step(db, sc, limit=64)
 }
 
-fn step_decision_time(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
-  builders_legacy::decision_time_step(db)
-}
-
-fn step_decision_session(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
-  match db.has_schema("index", "decision_checks_session") {
-    Ok(true) => return Ok(true)
-    Ok(false) => ()
-    Err(e) => return Err(builders_core::StepError::Sql(e))
-  }
-  match builders_legacy::decision_session_repair_step(db) {
-    Ok(true) => builders_legacy::decision_session_step(db)
-    Ok(false) => Ok(false)
-    Err(e) => Err(e)
-  }
-}
-
 fn work_key(work : ReadIndexWork) -> String {
   match work {
     SessionList => KEY_SESSION_LIST
@@ -304,27 +285,29 @@ fn work_key(work : ReadIndexWork) -> String {
     LatestThread(s) => KEY_LATEST_THREAD_PREFIX + s
     SessionDir => KEY_SESSION_DIR
     ProcessJobs => KEY_PROCESS_JOBS
+    SandboxNames => KEY_SANDBOX_NAMES
+    ScheduleSessionIndex => KEY_SCHEDULE_SESSION_INDEX
     JobEnds => KEY_JOB_ENDS
     JobEndedTime => KEY_JOB_ENDED_TIME
     JobWorkloadEnded => KEY_JOB_WORKLOAD_ENDED
     TurnWorkloadEnded => KEY_TURN_WORKLOAD_ENDED
     WorkspaceActivity => KEY_WORKSPACE_ACTIVITY
     AwakeWaits => KEY_AWAKE_WAITS
-    ArchivePolicy => KEY_ARCHIVE_POLICY
     LegacySaid => KEY_LEGACY_SAID
     LegacyAgent => KEY_LEGACY_AGENT
     LegacyLogin => KEY_LEGACY_LOGIN
     LegacyEdits => KEY_LEGACY_EDITS
     SearchScope => KEY_SEARCH_SCOPE
     SessionListAudit => KEY_SESSION_LIST_AUDIT
+    SearchSidecar => KEY_SEARCH_SIDECAR
+    JobsSearchSidecar => KEY_JOBS_SEARCH_SIDECAR
+    HistoryPrefilter => KEY_HISTORY_PREFILTER
     PageLetters(tid) => page_letters_key(tid)
     ClosedCards(tid) => closed_cards_key(tid)
     PeopleSince(tid) => people_since_key(tid)
     RecentChat(raw) => KEY_RECENT_CHAT_PREFIX + raw
     TurnCounts(s) => turn_counts_key(s)
     OutflowChats(sc) => outflow_chats_key(sc)
-    DecisionTime => KEY_DECISION_TIME
-    DecisionSession => KEY_DECISION_SESSION
     ChatShare => KEY_CHAT_SHARE
     ReadIndexes => KEY_READ_INDEXES
     CcSession(k) => KEY_CC_SESSION_PREFIX + k
@@ -335,11 +318,11 @@ fn work_key(work : ReadIndexWork) -> String {
 
 fn ReadIndexBuilder::begin_work_key(self : ReadIndexBuilder, k : String) -> Unit {
   if k == "" { return }
-  let p = self.pending.lock()
-  if p.contains(k) {
-    p.set(k, false)
-  }
-  self.pending.unlock()
+  self.pending.with_lock(fn(p) {
+    if p.contains(k) {
+      p.set(k, false)
+    }
+  })
 }
 
 fn prepare_chat_share_index(data : String) -> Unit {
@@ -448,33 +431,33 @@ enum WorkerStepOutcome {
 /// Fails and clears all currently registered waiters (used when the worker encounters a permanent
 /// non-BUSY attach error so no in-flight request can hang waiting for a future wake).
 fn ReadIndexBuilder::fail_all_waiters(self : ReadIndexBuilder, err_msg : String) -> Unit {
-  let p = self.pending.lock()
-  let bg = self.bg_keys.lock()
-  let ws_map = self.waiters.lock()
-  let q = self.session_up_queue.lock()
-  let sq = self.said_queue.lock()
-  let sc = self.said_cancelled.lock()
-  let _ = self.fatal_error.lock()
-  self.fatal_error.set(Some(err_msg))
   let all_waiters : Array[IndexWaiter] = []
-  for k in ws_map.keys() {
-    for w in ws_map.get(k).unwrap_or([]) {
-      all_waiters.push(w)
-    }
-  }
-  p.clear()
-  bg.clear()
-  ws_map.clear()
-  q.clear()
-  sq.clear()
-  sc.clear()
-  self.fatal_error.unlock()
-  self.said_cancelled.unlock()
-  self.said_queue.unlock()
-  self.session_up_queue.unlock()
-  self.waiters.unlock()
-  self.bg_keys.unlock()
-  self.pending.unlock()
+  self.pending.with_lock(fn(p) {
+    self.bg_keys.with_lock(fn(bg) {
+      self.waiters.with_lock(fn(ws_map) {
+        self.session_up_queue.with_lock(fn(q) {
+          self.said_queue.with_lock(fn(sq) {
+            self.said_cancelled.with_lock(fn(sc) {
+              let _ = self.fatal_error.lock()
+              self.fatal_error.set(Some(err_msg))
+              for k in ws_map.keys() {
+                for w in ws_map.get(k).unwrap_or([]) {
+                  all_waiters.push(w)
+                }
+              }
+              p.clear()
+              bg.clear()
+              ws_map.clear()
+              q.clear()
+              sq.clear()
+              sc.clear()
+              self.fatal_error.unlock()
+            })
+          })
+        })
+      })
+    })
+  })
   self.wake.close()
   for waiter in all_waiters {
     let _ = waiter.done.send(Err(err_msg))
@@ -482,8 +465,8 @@ fn ReadIndexBuilder::fail_all_waiters(self : ReadIndexBuilder, err_msg : String)
 }
 
 /// One worker step for `ReadIndexBuilder::run_worker_loop`:
-/// - Reuses `db_opt[0]` across consecutive requests (`stats.starts == 1`);
-/// - On `SQLITE_BUSY` during attach or step, closes `db_opt[0]`, increments `stats.exits`, preserves
+/// - Reuses `db_opt[0]` except for upjobs steps, which open and close their own connection;
+/// - On `SQLITE_BUSY` during attach or step, drops the affected connection, increments `stats.exits`, preserves
 ///   all pending keys and in-flight waiters, and returns `RecoverableDrop` so the loop re-attaches
 ///   and completes the same in-flight request without needing a second request;
 /// - On permanent non-BUSY attach error, fails all waiters immediately and returns `FatalAttach`.
@@ -495,6 +478,9 @@ fn ReadIndexBuilder::step_worker_session(
   said_scans : Map[Int64, builders_requested::SaidScan],
   turn_scans : Map[String, builders_requested::TurnScan],
   stats : Option[ReadIndexWorkerStats],
+  sidecar_state : Option[SearchSidecarWorkerState] = None,
+  jobs_sidecar_state : Option[JobsSidecarWorkerState] = None,
+  hist_pf_state : Option[HistoryPrefilterWorkerState] = None,
 ) -> WorkerStepOutcome {
   if should_retry_workspace_activity_ready(self.db_path) {
     let _ = flush_workspace_activity_ready(self.db_path)
@@ -505,13 +491,51 @@ fn ReadIndexBuilder::step_worker_session(
     NoneWork if !has_stale => return WorkerStepOutcome::Idle
     _ => ()
   }
-  let db = match db_opt[0] {
+  // Keep history prefilter completely decoupled from `stillfail.db` (never attach it here).
+  match work {
+    HistoryPrefilter if !has_stale => {
+      if self.handover_open.load() == 0 {
+        return WorkerStepOutcome::Idle
+      }
+      self.bg_busy.store(1)
+      if self.fg_writes.load() > 0 {
+        self.bg_busy.store(0)
+        return WorkerStepOutcome::Progressed
+      }
+      self.begin_work_key(KEY_HISTORY_PREFILTER)
+      let st = match hist_pf_state {
+        Some(s) => s
+        None => HistoryPrefilterWorkerState::new()
+      }
+      let stepped = self.step_history_prefilter(st, w_opt=w_opt)
+      self.bg_busy.store(0)
+      match stepped {
+        Ok(true) => self.finish_work_with(work, Ok(()))
+        Ok(false) => ()
+        Err(e) => {
+          let msg = step_error_text(e)
+          match w_opt {
+            Some(w) => io_eprintln(w, "read_index_builder: " + KEY_HISTORY_PREFILTER + " failed: " + msg)
+            None => ()
+          }
+          self.finish_work_with(work, Err(msg))
+        }
+      }
+      return WorkerStepOutcome::Progressed
+    }
+    _ => ()
+  }
+  // upjobs creates temporary tables. Keep those off the worker's long-lived connection.
+  let temporary = match work { WorkspaceUp | JobNameFirst(_, _) => true; _ => false }
+  let slot = if temporary { [None] } else { db_opt }
+  let db = match slot[0] {
     Some(d) => d
     None => {
       match sql_db::Db::attach(self.db_path, wait_ms=50) {
         Ok(d) => {
-          match stats { Some(st) => { let _ = st.starts.fetch_add(1) }; None => () }
-          db_opt[0] = Some(d)
+          let _ = d.set_writer_wal_pragmas()
+          if !temporary { match stats { Some(st) => { let _ = st.starts.fetch_add(1) }; None => () } }
+          slot[0] = Some(d)
           d
         }
         Err(e) => {
@@ -531,12 +555,25 @@ fn ReadIndexBuilder::step_worker_session(
       None => ()
     }
   }
-  match self.run_work_with(db, work, cc, said_scans=Some(said_scans), turn_scans=Some(turn_scans), on_err=Some(log_err)) {
+  let result = self.run_work_with(
+    db,
+    work,
+    cc,
+    said_scans=Some(said_scans),
+    turn_scans=Some(turn_scans),
+    on_err=Some(log_err),
+    sidecar_state=sidecar_state,
+    jobs_sidecar_state=jobs_sidecar_state,
+    hist_pf_state=hist_pf_state,
+    w_opt=w_opt,
+  )
+  if temporary { db.close(); slot[0] = None }
+  match result {
     Ok(_) => WorkerStepOutcome::Progressed
     Err(e) => {
       if is_step_busy(e) {
-        match db_opt[0] {
-          Some(d) => { d.close(); db_opt[0] = None }
+        match slot[0] {
+          Some(d) => { d.close(); slot[0] = None }
           None => ()
         }
         match stats { Some(st) => { let _ = st.exits.fetch_add(1) }; None => () }
@@ -559,10 +596,23 @@ fn ReadIndexBuilder::run_worker_loop(
   let cc = builders_requested::Cc::new()
   let said_scans : Map[Int64, builders_requested::SaidScan] = Map::new()
   let turn_scans : Map[String, builders_requested::TurnScan] = Map::new()
+  let sidecar_state = SearchSidecarWorkerState::new()
+  let jobs_sidecar_state = JobsSidecarWorkerState::new()
+  let hist_pf_state = HistoryPrefilterWorkerState::new()
+  // (no step since this thread last handed its allocator caches back: an idle wait then blocks with no deadline)
+  let mut trimmed_idle = true
   while !host_runtime::cancelled(self.stop) && !host_runtime::cancelled(self.parent_stop) {
-    match self.step_worker_session(w_opt, db_opt, cc, said_scans, turn_scans, stats) {
-      WorkerStepOutcome::Progressed => continue
+    match self.step_worker_session(w_opt, db_opt, cc, said_scans, turn_scans, stats, sidecar_state=Some(sidecar_state), jobs_sidecar_state=Some(jobs_sidecar_state), hist_pf_state=Some(hist_pf_state)) {
+      WorkerStepOutcome::Progressed => {
+        trimmed_idle = false
+        host_runtime::trim_thread_if_due()
+        continue
+      }
       WorkerStepOutcome::RecoverableDrop => {
+        sidecar_state.flush_and_close_db()
+        jobs_sidecar_state.flush_and_close_db()
+        trimmed_idle = false
+        host_runtime::trim_thread_if_due()
         match on_busy_retry {
           Some(f) => f()
           None => ()
@@ -575,7 +625,14 @@ fn ReadIndexBuilder::run_worker_loop(
         continue
       }
       WorkerStepOutcome::FatalAttach(_) => break
-      WorkerStepOutcome::Idle => ()
+      WorkerStepOutcome::Idle => {
+        if !self.sidecar_keep_open_on_idle() {
+          sidecar_state.flush_and_close_db()
+        }
+        if !self.jobs_sidecar_keep_open_on_idle() {
+          jobs_sidecar_state.flush_and_close_db()
+        }
+      }
     }
     if should_retry_workspace_activity_ready(self.db_path) {
       match w_opt {
@@ -585,7 +642,16 @@ fn ReadIndexBuilder::run_worker_loop(
       }
       continue
     }
-    match self.wake.recv() {
+    let (got, next_idle) = host_runtime::recv_trim_idle(
+      trimmed_idle,
+      fn() -> Option[Bool] { self.wake.recv() },
+      fn(ms : Int64) -> Result[Option[Bool], Unit] { self.wake.recv_timeout(ms) },
+      // (its connection let rest on this thread, once a burst: the builder holds it while idle)
+      on_idle=fn() -> Unit { match db_opt[0] { Some(d) => d.rest(); None => () } },
+    )
+    // (a wake before the hand-back was due may have come before the trim: wait once more with the deadline)
+    trimmed_idle = next_idle
+    match got {
       Some(_) => {
         self.woken.store(0)
         continue
@@ -593,6 +659,9 @@ fn ReadIndexBuilder::run_worker_loop(
       None => break
     }
   }
+  sidecar_state.close_db_discard()
+  jobs_sidecar_state.close_db_discard()
+  hist_pf_state.flush_on_stop(self.db_path, w_opt=w_opt)
   match db_opt[0] {
     Some(d) => { d.close(); db_opt[0] = None }
     None => ()
@@ -604,34 +673,34 @@ pub fn ReadIndexBuilder::stop(self : ReadIndexBuilder) -> Unit {
   self.clear_active_if_self()
   unregister_search_index_enqueuer_for(self.db_path)
   host_runtime::cancel(self.stop)
-  let p = self.pending.lock()
-  let bg = self.bg_keys.lock()
-  let ws_map = self.waiters.lock()
-  let q = self.session_up_queue.lock()
-  let sq = self.said_queue.lock()
-  let sc = self.said_cancelled.lock()
-  p.clear()
-  bg.clear()
-  q.clear()
-  sq.clear()
-  sc.clear()
-  for k in ws_map.keys() {
-    match ws_map.get(k) {
-      Some(ws) => {
-        for waiter in ws {
-          let _ = waiter.done.send(Err("station stopping"))
-        }
-      }
-      None => ()
-    }
-  }
-  ws_map.clear()
-  self.said_cancelled.unlock()
-  self.said_queue.unlock()
-  self.session_up_queue.unlock()
-  self.waiters.unlock()
-  self.bg_keys.unlock()
-  self.pending.unlock()
+  self.pending.with_lock(fn(p) {
+    self.bg_keys.with_lock(fn(bg) {
+      self.waiters.with_lock(fn(ws_map) {
+        self.session_up_queue.with_lock(fn(q) {
+          self.said_queue.with_lock(fn(sq) {
+            self.said_cancelled.with_lock(fn(sc) {
+              p.clear()
+              bg.clear()
+              q.clear()
+              sq.clear()
+              sc.clear()
+              for k in ws_map.keys() {
+                match ws_map.get(k) {
+                  Some(ws) => {
+                    for waiter in ws {
+                      let _ = waiter.done.send(Err("station stopping"))
+                    }
+                  }
+                  None => ()
+                }
+              }
+              ws_map.clear()
+            })
+          })
+        })
+      })
+    })
+  })
   self.wake.close()
   flush_archived_job_stops_on_stop(self.db_path)
 }

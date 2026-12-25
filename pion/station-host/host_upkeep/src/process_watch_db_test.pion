@@ -1,0 +1,692 @@
+import "base_codec"
+import "builders_legacy"
+import "sql_db"
+import "station_drivers"
+import "station_store"
+import "station_sys"
+
+// The process watch's kept read connection (`WatchDb`), its look reading only the open processes' command lines, the
+// directory lookup's bounded prefix scans, and every runner's candidates in one statement.
+
+fn pwd_insert(db : sql_db::Db, key : String, workspace : String, last_active : Int64, archived : Option[Int64]) -> Unit {
+  let arch_j = match archived { Some(a) => base_codec::json_int64(a); None => base_codec::json_null() }
+  match db.run(
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, archived_at) VALUES(?1, 'connected', 'thread', 'claude', 'default', ?2, ?1, 0, ?3, ?4)",
+    [base_codec::json_str(key), base_codec::json_str(workspace), base_codec::json_int64(last_active), arch_j],
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("insert session failed: " + e.message)
+  }
+}
+
+fn pwd_settle_dirs(db : sql_db::Db) -> Unit {
+  debug_assert(builders_legacy::directory_install(db).is_ok(), "directory_install")
+  let mut done = false
+  for _i in 0..<256 {
+    match builders_legacy::directory_step(db, limit=64) { Ok(true) => { done = true; break }; Ok(false) => (); Err(_) => panic("directory_step") }
+  }
+  debug_assert(done, "directory index settled")
+}
+
+fn pwd_settle_names(db : sql_db::Db) -> Unit {
+  debug_assert(builders_legacy::sandbox_enable(db).is_ok(), "sandbox_enable")
+  let mut done = false
+  for _i in 0..<256 {
+    match builders_legacy::sandbox_step(db, limit=64) { Ok(true) => { done = true; break }; Ok(false) => (); Err(_) => panic("sandbox_step") }
+  }
+  debug_assert(done, "sandbox_name index settled")
+}
+
+fn pwd_int(db : sql_db::Db, sql : String, col : String) -> Int64 {
+  match db.first(sql, []) {
+    Ok(Some(r)) => match sql_db::row_val(r, col) { Num(d, _) => d.to_int64(); _ => -1L }
+    _ => -1L
+  }
+}
+
+fn pwd_count(wdb : WatchDb, data : String) -> Int64 {
+  match wdb.with_db(data, fn(db : sql_db::Db) -> Result[Int64, sql_db::SqlError] { Ok(pwd_int(db, "SELECT COUNT(*) AS n FROM sessions", "n")) }) {
+    Ok(n) => n
+    Err(_) => -2L
+  }
+}
+
+fn pwd_key(m : Map[Int, Whose], pid : Int) -> String {
+  match m.get(pid) { Some(x) => x.key; None => "-" }
+}
+
+fn pwd_plan(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> String {
+  let rows = match db.all("EXPLAIN QUERY PLAN " + sql, params) { Ok(r) => r; Err(e) => panic("explain: " + e.message) }
+  let mut plan = ""
+  for r in rows { match r.get("detail") { Some(base_codec::Json::Str(s)) => plan = plan + s + "\n"; _ => () } }
+  plan
+}
+
+// A command line naming `n` directories `depth` deep, each a path under `root`: its roots outgrow every bound of the
+// directory lookup on their own.
+fn pwd_long_args(program : String, root : String, n : Int, depth : Int) -> String {
+  let sb = StringBuilder()
+  sb.write_string(program)
+  for i in 0..<n {
+    sb.write_string(" --add-dir ")
+    sb.write_string(root)
+    for d in 0..<depth {
+      sb.write_string("/d")
+      sb.write_string(i.to_string())
+      sb.write_string("-")
+      sb.write_string(d.to_string())
+    }
+  }
+  sb.to_string()
+}
+
+test "process watch: the kept read connection is read-only, reused while its file stays, opened anew past a replace or a failure" (w : World) {
+  station_sys::set_world(w)
+  let parent = station_sys::tmpdir()
+  let data = parent + "/sf-watch-db-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  debug_assert(station_sys::mkdir_p(data), "mkdir data")
+  let st = match station_store::Store::open(data + "/stillfail.db") { Ok(s) => s; Err(e) => panic("open: " + e.message) }
+  pwd_insert(st.db, "first", "/ws/first", 1L, None)
+  let wdb = WatchDb::new()
+  // (a connection's table generation moves on any write it makes, a statement naming no table counting as one to
+  // every table: a fresh connection's is what one that wrote nothing says)
+  let fresh = match sql_db::Db::attach(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic("attach: " + e.message) }
+  let fresh_gen = fresh.table_generation("sessions")
+  fresh.close()
+  for round in 0..<3 {
+    let got = wdb.with_db(data, fn(db : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
+      // (before any statement of the test's own: a PRAGMA read through `first` counts as a write to every table)
+      if round == 0 { debug_assert(db.table_generation("sessions") == fresh_gen, "the settings moved no write generation") }
+      debug_assert(pwd_int(db, "PRAGMA query_only", "query_only") == 1L, "query_only on")
+      debug_assert(pwd_int(db, "PRAGMA cache_size", "cache_size") == -4096L, "4 MiB page cache")
+      debug_assert(pwd_int(db, "PRAGMA temp_store", "temp_store") == 2L, "temporary b-trees in memory")
+      debug_assert(db.run("DELETE FROM sessions", []).is_err(), "a write is refused")
+      Ok(pwd_int(db, "SELECT COUNT(*) AS n FROM sessions", "n"))
+    })
+    debug_assert((match got { Ok(n) => n; Err(_) => -2L }) == 1L, "read the store: round " + round.to_string())
+  }
+  debug_assert(wdb.opened == 1 && wdb.reused == 2, "opened once, then taken again: " + wdb.opened.to_string() + "/" + wdb.reused.to_string())
+  // A write elsewhere is read at the next use (no snapshot held between uses).
+  pwd_insert(st.db, "second", "/ws/second", 2L, None)
+  debug_assert(pwd_count(wdb, data) == 2L, "sees a later commit")
+  debug_assert(wdb.opened == 1 && wdb.reused == 3, "still the same connection")
+  // A file put in its place (another inode) is opened anew, its rows read.
+  st.db.close()
+  let other = match station_store::Store::open(data + "/other.db") { Ok(s) => s; Err(e) => panic("open other: " + e.message) }
+  pwd_insert(other.db, "a", "/ws/a", 1L, None)
+  pwd_insert(other.db, "b", "/ws/b", 1L, None)
+  pwd_insert(other.db, "c", "/ws/c", 1L, None)
+  other.db.close()
+  let _ = station_sys::unlink(data + "/stillfail.db-wal")
+  let _ = station_sys::unlink(data + "/stillfail.db-shm")
+  debug_assert(station_sys::rename(data + "/other.db", data + "/stillfail.db"), "rename over")
+  debug_assert(pwd_count(wdb, data) == 3L, "reads the new file")
+  debug_assert(wdb.opened == 2, "a replaced file is opened anew: " + wdb.opened.to_string())
+  // A use that failed lets the connection go: the next opens one.
+  let failed = wdb.with_db(data, fn(db : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
+    let _ = db.first("SELECT 1", [])?
+    Err(sql_db::SqlError::{ code: 1, message: "made to fail" })
+  })
+  debug_assert(failed.is_err() && wdb.kept.is_none(), "a failed use keeps nothing")
+  debug_assert(pwd_count(wdb, data) == 3L, "opens again")
+  debug_assert(wdb.opened == 3, "opened again after the failure")
+  // A file that cannot be told (none there) is not kept: nothing held, the open fails as before.
+  let gone = data + "/none"
+  debug_assert(station_sys::mkdir_p(gone), "mkdir empty data")
+  let none_kept = WatchDb::new()
+  let _ = none_kept.with_db(gone, fn(_db : sql_db::Db) -> Result[Int64, sql_db::SqlError] { Ok(0L) })
+  debug_assert(none_kept.kept.is_none(), "nothing kept for a file that cannot be told")
+  wdb.close()
+  debug_assert(wdb.kept.is_none(), "closed")
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "process watch: only the open processes' lines are looked up, within the bounds, owners as the live chats' scan gives" {
+  let st = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic("open: " + e.message) }
+  let db = st.db
+  let home = "/home/u"
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<40 { pwd_insert(t, "chat-" + i.to_string(), "/data/sessions/chat-" + i.to_string() + "/workspace", i.to_int64(), None) }
+    pwd_insert(t, "homed", home, 50L, None)
+    pwd_insert(t, "old", "/data/sessions/old/workspace", 1L, Some(5L))
+    Ok(())
+  })
+  pwd_settle_dirs(db)
+  // The station (10), 15 runners (100 + 2i, each with a child naming hundreds of directories), a job's group (300) with
+  // long lines, and what nobody took: a chat's script and its child, a shared clone's git, a sleep, an editor at home,
+  // an archived chat's directory.
+  let table : Array[WatchedProc] = []
+  let args : Map[Int, String] = Map::new()
+  let add = fn(pid : Int, ppid : Int, pgid : Int, line : String) -> Unit {
+    table.push(WatchedProc::{ pid: pid, ppid: ppid, pgid: pgid, bytes: 1L, command: line })
+    args.set(pid, line)
+  }
+  add(10, 1, 10, pwd_long_args("stillfail-station-pion", "/data/run/station", 30, 8))
+  let runners : Array[RunnerSeen] = []
+  for i in 0..<15 {
+    let r = 100 + 2 * i
+    add(r, 10, r, pwd_long_args("stillfail-runner", "/data/run/runners/r" + i.to_string(), 40, 10))
+    add(r + 1, r, r, pwd_long_args("claude", "/data/sessions/chat-" + i.to_string() + "/workspace", 40, 10))
+    runners.push(RunnerSeen::{ runner: r, pid: r + 1, session: Some("chat-" + i.to_string()) })
+  }
+  add(300, 1, 300, pwd_long_args("bash", "/data/jobs/j1", 40, 10))
+  add(301, 300, 300, pwd_long_args("node", "/data/sessions/chat-20/workspace", 40, 10))
+  add(500, 1, 500, "node /data/sessions/chat-33/workspace/app.js --port 3000")
+  add(501, 500, 500, "python /data/sessions/chat-34/workspace/x.py")
+  add(600, 1, 600, "git -C /data/repos/shared status")
+  add(601, 1, 601, "sleep 100")
+  add(602, 1, 602, "vim /home/u/notes.txt")
+  add(603, 1, 603, "tail -f /data/sessions/old/workspace/log")
+  add(604, 1, 604, "node /data/sessions/chat-37/workspace-other/app.js")
+  let jobs = [("chat-21", 300)]
+  let station = [10]
+  let all_lines : Array[String] = []
+  for p in table { match args.get(p.pid) { Some(l) => all_lines.push(l); None => () } }
+  // What the look read before: every line, past the bounds, so the live chats' scan.
+  debug_assert(station_store::session_directory_arguments_with_need(db, all_lines, home) is Ok((None, _)), "every line outgrows the bounds")
+  let seed = whose_seed(table, jobs, runners, station)
+  let lines = seed.open_lines(table, args)
+  debug_assert(lines.length() == 6, "only the open lines naming a directory: " + lines.length().to_string())
+  let mut needed = 0
+  let mut scans = 0
+  let mut statements = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _s : Int) -> Unit {
+    statements += 1
+    if sql.contains("FROM sessions WHERE archived_at IS NULL") && !sql.contains("INDEXED BY") { scans += 1 }
+  }))
+  let owners = match resolve_session_dir_arguments(db, lines, home, fn() -> Unit { needed += 1 }) {
+    Some(o) => o
+    None => panic("the open lines are within the bounds")
+  }
+  db.set_query_observer(None)
+  debug_assert(needed == 0 && scans == 0 && statements <= 8, "no builder woken, no scan of live chats: " + statements.to_string())
+  let got = seed.finish(table, [], args, arg_owners=Some(owners))
+  // The oracle: what the look gave before, by the live chats' own directories over every line.
+  let places : Array[(String, String)] = []
+  match db.all("SELECT key, workspace FROM sessions WHERE archived_at IS NULL", []) {
+    Ok(rows) => {
+      for r in rows {
+        match (sql_db::row_val(r, "key"), sql_db::row_val(r, "workspace")) {
+          (Str(k), Str(ws)) if ws != "" && ws != "/" && ws != home => places.push((ws, k))
+          _ => ()
+        }
+      }
+    }
+    Err(e) => panic("live: " + e.message)
+  }
+  let want = whose_of(table, jobs, runners, station, places, args)
+  for p in table {
+    let a = pwd_key(got, p.pid)
+    let b = pwd_key(want, p.pid)
+    debug_assert(a == b, "pid " + p.pid.to_string() + ": " + a + " vs " + b)
+  }
+  debug_assert(pwd_key(got, 500) == "chat:chat-33", "a chat's script is its chat's")
+  debug_assert(pwd_key(got, 501) == "chat:chat-33", "with all it runs")
+  debug_assert(pwd_key(got, 301) == "chat:chat-21", "a job's group stays the job's")
+  for pid in [600, 601, 602, 603, 604] { debug_assert(!got.contains(pid), "nobody's: " + pid.to_string()) }
+  // All taken: no line is open, none read.
+  let taken_only : Array[WatchedProc] = []
+  for p in table { if p.pid < 500 { taken_only.push(p) } }
+  let all_taken = whose_seed(taken_only, jobs, runners, station)
+  debug_assert(all_taken.open_lines(taken_only, args).length() == 0, "with every process taken no line is looked up")
+  db.close()
+}
+
+test "process watch: a look on the kept connection reads no live chat's scan and wakes no builder, whose as before" (w : World) {
+  station_sys::set_world(w)
+  let parent = station_sys::tmpdir()
+  let data = parent + "/sf-watch-seen-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  debug_assert(station_sys::mkdir_p(data), "mkdir data")
+  let st = match station_store::Store::open(data + "/stillfail.db") { Ok(s) => s; Err(e) => panic("open: " + e.message) }
+  let db = st.db
+  let home = env_get(w, "HOME").unwrap_or("")
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<40 { pwd_insert(t, "chat-" + i.to_string(), "/data/sessions/chat-" + i.to_string() + "/workspace", i.to_int64(), None) }
+    for i in 0..<60 { pwd_insert(t, "old-" + i.to_string(), "/data/sessions/old-" + i.to_string() + "/workspace", 1L, Some(5L)) }
+    let _ = t.run("INSERT INTO jobs(id, session_key, name, command, cwd, port, token, state, pgid, started_at, log) VALUES('j1', 'chat-21', 'dev', 'bash', '/data', NULL, 'jt1', 'running', 300, 1, '')", [])?
+    Ok(())
+  })
+  pwd_settle_dirs(db)
+  pwd_settle_names(db)
+  let table : Array[WatchedProc] = []
+  let args : Map[Int, String] = Map::new()
+  let add = fn(pid : Int, ppid : Int, pgid : Int, line : String) -> Unit {
+    table.push(WatchedProc::{ pid: pid, ppid: ppid, pgid: pgid, bytes: 1L, command: line })
+    args.set(pid, line)
+  }
+  let live_runners : Array[(Int, Int, String)] = []
+  for i in 0..<15 {
+    let r = 100 + 2 * i
+    add(r, 1, r, pwd_long_args("stillfail-runner", "/data/run/runners/r" + i.to_string(), 40, 10))
+    add(r + 1, r, r, pwd_long_args("claude", "/data/sessions/chat-" + i.to_string() + "/workspace", 40, 10))
+    live_runners.push((r, r + 1, station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "chat-" + i.to_string())))
+  }
+  add(300, 1, 300, pwd_long_args("bash", "/data/jobs/j1", 40, 10))
+  add(301, 300, 300, pwd_long_args("node", "/data/sessions/chat-20/workspace", 40, 10))
+  add(500, 1, 500, "node /data/sessions/chat-33/workspace/app.js --port 3000")
+  add(501, 500, 500, "python /data/sessions/chat-34/workspace/x.py")
+  add(600, 1, 600, "git -C /data/repos/shared status")
+  add(601, 1, 601, "sleep 100")
+  add(603, 1, 603, "tail -f /data/sessions/old-3/workspace/log")
+  let mut asked_args = 0
+  let args_of = fn() -> Map[Int, String] { asked_args += 1; args }
+  let wdb = WatchDb::new()
+  let mut needed = 0
+  let _ = seen_of(w, data, table, live_runners, args_of, watch_db=Some(wdb), on_need_dir=fn() -> Unit { needed += 1 })
+  let kept = match wdb.kept { Some(k) => k.db; None => panic("kept after a look") }
+  let mut scans = 0
+  let mut statements = 0
+  kept.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _s : Int) -> Unit {
+    statements += 1
+    if sql == "SELECT key, workspace FROM sessions WHERE archived_at IS NULL" { scans += 1 }
+  }))
+  let seen = seen_of(w, data, table, live_runners, args_of, watch_db=Some(wdb), on_need_dir=fn() -> Unit { needed += 1 })
+  kept.set_query_observer(None)
+  debug_assert(wdb.opened == 1 && wdb.reused == 1, "the second look took the kept connection")
+  debug_assert(scans == 0 && needed == 0 && asked_args == 2, "no live chats' scan, no builder: " + scans.to_string() + "/" + needed.to_string())
+  // The oracle: the jobs, runners and station as read, every line against the live chats' own directories.
+  let runners : Array[RunnerSeen] = []
+  for i in 0..<15 { runners.push(RunnerSeen::{ runner: 100 + 2 * i, pid: 101 + 2 * i, session: Some("chat-" + i.to_string()) }) }
+  let places : Array[(String, String)] = []
+  for i in 0..<40 { places.push(("/data/sessions/chat-" + i.to_string() + "/workspace", "chat-" + i.to_string())) }
+  let want = whose_of(table, [("chat-21", 300)], runners, [getpid()], places, args)
+  for p in table { debug_assert(pwd_key(seen.whose, p.pid) == pwd_key(want, p.pid), "pid " + p.pid.to_string() + ": " + pwd_key(seen.whose, p.pid) + " vs " + pwd_key(want, p.pid)) }
+  debug_assert(pwd_key(seen.whose, 501) == "chat:chat-33" && pwd_key(seen.whose, 301) == "chat:chat-21" && pwd_key(seen.whose, 101) == "chat:chat-0", "owners")
+  debug_assert(statements <= 20, "statements a look, whatever the runners: " + statements.to_string())
+  // Every process taken: no command line read at all.
+  let taken_only : Array[WatchedProc] = []
+  for p in table { if p.pid < 500 { taken_only.push(p) } }
+  let before = asked_args
+  let _ = seen_of(w, data, taken_only, live_runners, args_of, watch_db=Some(wdb))
+  debug_assert(asked_args == before, "no ps for command lines when nothing is left open")
+  wdb.close()
+  db.close()
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "session directory arguments: bounded prefix scans, the dirty journal in one statement, the builder woken only for the index" {
+  let st = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic("open: " + e.message) }
+  let db = st.db
+  let home = "/home/u"
+  // (more than 32 live: past the few's own path; workspaces beginning with characters of every width and the edges
+  // the skip steps over)
+  let firsts = ["/", "中", "\u{1F600}", "\u{D7FF}", "\u{E000}", "a", "\u{10FFFF}", "b"]
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<36 { pwd_insert(t, "fill-" + i.to_string(), "/fill/" + i.to_string() + "/ws", 1L, None) }
+    for i in 0..<firsts.length() { pwd_insert(t, "u-" + i.to_string(), firsts[i] + "dir" + i.to_string() + "/ws", 10L + i.to_int64(), None) }
+    Ok(())
+  })
+  // Unready: wanted.
+  match station_store::session_directory_arguments_with_need(db, ["node /fill/1/ws/a.js"], home) {
+    Ok((None, true)) => ()
+    _ => panic("an index not made wants its builder")
+  }
+  pwd_settle_dirs(db)
+  let firsts_rows = match db.all(station_store::SESSION_DIR_FIRSTS_SQL, [base_codec::json_int(514)]) { Ok(r) => r; Err(e) => panic("firsts: " + e.message) }
+  let seen : Array[String] = []
+  for r in firsts_rows { match sql_db::row_val(r, "ch") { Str(c) => seen.push(c); _ => () } }
+  debug_assert(seen.length() == firsts.length(), "each first character once: " + seen.length().to_string())
+  // (in the index's order: `/` < `a` < CJK < U+D7FF < U+E000 < emoji < U+10FFFF)
+  let order = ["/", "a", "b", "中", "\u{D7FF}", "\u{E000}", "\u{1F600}", "\u{10FFFF}"]
+  for i in 0..<order.length() { debug_assert(seen[i] == order[i], "first " + i.to_string()) }
+  let plan = pwd_plan(db, station_store::SESSION_DIR_FIRSTS_SQL, [base_codec::json_int(514)])
+  debug_assert(plan.contains("USING COVERING INDEX session_dir_root") && !plan.contains("SCAN session_dir_rows") && !plan.contains("SCAN sessions"), "seeks only: " + plan)
+  for sql in [station_store::SESSION_DIR_PREFIXES_SQL, station_store::SESSION_DIR_PREFIXES_D1_SQL] {
+    let prefixes = match db.all(sql, [base_codec::json_int(18)]) {
+      Ok(rows) => rows
+      Err(e) => panic(e.message)
+    }
+    let expected = if sql == station_store::SESSION_DIR_PREFIXES_SQL { 18 } else { 9 }
+    debug_assert(prefixes.length() == expected, "bounded prefix scan")
+    let seeks = pwd_plan(db, sql, [base_codec::json_int(18)])
+    debug_assert(seeks.contains("USING COVERING INDEX session_dir_root") && !seeks.contains("SCAN session_dir_rows") && !seeks.contains("SCAN sessions") && !seeks.contains("TEMP B-TREE"), seeks)
+  }
+  // A session not yet in the index (its first character in none of the rows) is found through the journal.
+  pwd_insert(db, "fresh", "ŝ/new/ws", 99L, None)
+  pwd_insert(db, "fresh-2", "/data/fresh-2/ws", 98L, None)
+  let lines = [
+    "node 中dir1/ws/app.js",
+    "run \u{1F600}dir2/ws/x",
+    "x \u{D7FF}dir3/ws/y",
+    "x \u{E000}dir4/ws/y",
+    "cat adir5/ws/z",
+    "cat bdir7/ws/z",
+    "edit ŝ/new/ws/file",
+    "go /data/fresh-2/ws/main.go",
+    "nothing here",
+  ]
+  let mut shallow_asked = 0
+  let mut prefixes_asked = 0
+  let mut firsts_asked = 0
+  let mut initials_asked = 0
+  let mut dirty_asked = 0
+  let captured : Array[(String, Array[base_codec::Json])] = []
+  db.set_query_observer(Some(fn(sql : String, params : Array[base_codec::Json], _r : Int, _s : Int) -> Unit {
+    if sql == station_store::SESSION_DIR_PREFIXES_D1_SQL { shallow_asked += 1 }
+    if sql == station_store::SESSION_DIR_PREFIXES_SQL { prefixes_asked += 1 }
+    if sql == station_store::SESSION_DIR_FIRSTS_SQL { firsts_asked += 1 }
+    if sql.contains("root >= ?1 AND root < ?2") { initials_asked += 1 }
+    if sql == station_store::SESSION_DIR_DIRTY_WORKSPACES_SQL || sql.contains("FROM sessions WHERE key = ?1") { dirty_asked += 1 }
+    captured.push((sql, params))
+  }))
+  let (owners, wants) = match station_store::session_directory_arguments_with_need(db, lines, home) {
+    Ok((Some(o), w)) => (o, w)
+    _ => panic("expected owners")
+  }
+  db.set_query_observer(None)
+  debug_assert(!wants, "a small journal wants no builder")
+  debug_assert(prefixes_asked == 1 && shallow_asked == 1 && firsts_asked == 0 && initials_asked == 0 && dirty_asked == 1, "two prefix scans and one journal read")
+  for c in captured {
+    let p = pwd_plan(db, c.0, c.1)
+    debug_assert(!(p.contains("SCAN sessions") && !p.contains("USING INDEX")), "no scan of sessions: " + c.0 + " => " + p)
+  }
+  debug_assert(owners.get(lines[0]) == Some("u-1"), "CJK")
+  debug_assert(owners.get(lines[1]) == Some("u-2"), "four-byte")
+  debug_assert(owners.get(lines[2]) == Some("u-3"), "U+D7FF")
+  debug_assert(owners.get(lines[3]) == Some("u-4"), "U+E000")
+  debug_assert(owners.get(lines[4]) == Some("u-5"), "ASCII letter")
+  debug_assert(owners.get(lines[5]) == Some("u-7"), "the letter after another")
+  debug_assert(owners.get(lines[6]) == Some("fresh"), "a journaled session's own first character")
+  debug_assert(owners.get(lines[7]) == Some("fresh-2"), "a journaled session")
+  debug_assert(owners.get(lines[8]) == None, "none")
+  // Lines past the bounds want no builder; a NUL, U+10FFFF in a line, too many characters likewise.
+  debug_assert(station_store::session_directory_arguments_with_need(db, ["a\u{0}/b"], home) is Ok((None, false)), "NUL")
+  debug_assert(station_store::session_directory_arguments_with_need(db, ["x \u{10FFFF}/b"], home) is Ok((None, false)), "U+10FFFF in a line")
+  let wide = StringBuilder()
+  for i in 0..<600 { wide.write_string(utf8_char_of(0x4E00 + i)) }
+  wide.write_string("/x")
+  debug_assert(station_store::session_directory_arguments_with_need(db, [wide.to_string()], home) is Ok((None, false)), "more than 512 characters")
+  let mut queries = 0
+  db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _r : Int, _s : Int) -> Unit {
+    if sql == station_store::SESSION_DIR_ARGUMENTS_SQL { queries += 1 }
+  }))
+  match station_store::session_directory_arguments_with_need(db, ["x /usr/bin/z"], home) {
+    Ok((Some(empty), false)) => debug_assert(empty.length() == 0 && queries == 0, "prune unrelated top-level directory")
+    _ => panic("expected empty result")
+  }
+  db.set_query_observer(None)
+  // A journal past what is read over wants its builder.
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<65 { pwd_insert(t, "burst-" + i.to_string(), "/burst/" + i.to_string(), 1L, None) }
+    Ok(())
+  })
+  debug_assert(station_store::session_directory_arguments_with_need(db, lines, home) is Ok((None, true)), "dirty past 64 wants its builder")
+  db.close()
+}
+
+fn utf8_char_of(cp : Int) -> String {
+  let b = Bytes::new(3)
+  b[0] = (0xE0 | (cp >> 12)).to_byte()
+  b[1] = (0x80 | ((cp >> 6) & 0x3F)).to_byte()
+  b[2] = (0x80 | (cp & 0x3F)).to_byte()
+  b.to_string()
+}
+
+// The lookup as it was, one statement a name (sandbox-index.ts `runnerNameSessions`): the oracle.
+fn pwd_runner_oracle(db : sql_db::Db, runners : Array[(String, String)]) -> Map[String, String] {
+  let one = "SELECT s.key FROM sandbox_name_rows n CROSS JOIN sessions s ON s.key = n.session WHERE n.name = ?1 ORDER BY " + RUNNER_ORDER_SQL
+  let dirty = match db.all("SELECT session FROM sandbox_name_dirty ORDER BY session", []) { Ok(r) => r; Err(e) => panic("dirty: " + e.message) }
+  let changed : Map[String, Array[String]] = Map::new()
+  for r in dirty {
+    match sql_db::row_val(r, "session") {
+      Str(sess) => {
+        let part = builders_legacy::key_part(sess)
+        match changed.get(part) { Some(xs) => xs.push(sess); None => changed.set(part, [sess]) }
+      }
+      _ => ()
+    }
+  }
+  let found : Map[String, String] = Map::new()
+  for pair in runners {
+    let (id, part) = pair
+    let rows = match db.all(one, [base_codec::json_str(builders_legacy::sandbox_name(part))]) { Ok(r) => r; Err(e) => panic("one: " + e.message) }
+    let mut key : Option[String] = None
+    for r in rows { match sql_db::row_val(r, "key") { Str(k) if builders_legacy::key_part(k) == part => { key = Some(k); break }; _ => () } }
+    match changed.get(part) {
+      Some(updates) => {
+        let params : Array[base_codec::Json] = []
+        let seen : Map[String, Bool] = Map::new()
+        match key { Some(k) => { seen.set(k, true); params.push(base_codec::json_str(k)) }; None => () }
+        for u in updates { if !seen.contains(u) { seen.set(u, true); params.push(base_codec::json_str(u)) } }
+        key = match db.first(runner_choice_from_keys_sql(params.length()), params) {
+          Ok(Some(row)) => match sql_db::row_val(row, "key") { Str(k) => Some(k); _ => None }
+          _ => None
+        }
+      }
+      None => ()
+    }
+    match key { Some(k) => found.set(id, k); None => () }
+  }
+  found
+}
+
+test "runner lookup: every runner's candidates in one statement, as one a name gives, across collisions, archives, ties and the journal" {
+  let st = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic("open: " + e.message) }
+  let db = st.db
+  // 16 runners' chats, each part shared by two keys (`t:<i>` and `t-<i>`, one key part): live before archived, the
+  // least recently active first, ties by row order (live ascending, archived descending); a third key of another
+  // part carrying the same shortened name is never taken.
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<16 {
+      let a = "t:" + i.to_string()
+      let b = builders_legacy::key_part(a)
+      match i % 4 {
+        0 => { pwd_insert(t, a, "/w/" + a, 5L, None); pwd_insert(t, b, "/w/" + b, 3L, None) }
+        1 => { pwd_insert(t, a, "/w/" + a, 5L, None); pwd_insert(t, b, "/w/" + b, 5L, None) }
+        2 => { pwd_insert(t, a, "/w/" + a, 5L, Some(9L)); pwd_insert(t, b, "/w/" + b, 7L, None) }
+        _ => { pwd_insert(t, a, "/w/" + a, 5L, Some(9L)); pwd_insert(t, b, "/w/" + b, 5L, Some(9L)) }
+      }
+      pwd_insert(t, "x-" + i.to_string(), "/w/x" + i.to_string(), 0L, None)
+    }
+    Ok(())
+  })
+  pwd_settle_names(db)
+  for i in 0..<16 {
+    let _ = db.run("UPDATE sandbox_name_rows SET name = ?1 WHERE session = ?2", [base_codec::json_str(builders_legacy::sandbox_name(builders_legacy::key_part("t:" + i.to_string()))), base_codec::json_str("x-" + i.to_string())])
+  }
+  let ids : Array[String] = []
+  for i in 0..<16 { ids.push(station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "t:" + i.to_string())) }
+  // (two runners of one part, and one whose chat is gone)
+  ids.push(station_drivers::runner_id(station_drivers::RuntimeKind::Codex, "t:3"))
+  ids.push(station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "gone"))
+  let parts = runner_parts_of(ids)
+  let check = fn(stage : String) -> Unit {
+    let mut batched = 0
+    let mut statements = 0
+    let captured : Array[(String, Array[base_codec::Json])] = []
+    db.set_query_observer(Some(fn(sql : String, params : Array[base_codec::Json], _r : Int, _s : Int) -> Unit {
+      statements += 1
+      if sql == RUNNER_SESSION_CANDIDATES_SQL { batched += 1 }
+      captured.push((sql, params))
+    }))
+    let got = match runner_name_sessions(db, parts) { Ok(Some(m)) => m; _ => panic(stage + ": expected Some") }
+    db.set_query_observer(None)
+    debug_assert(batched == 1, stage + ": one statement for every runner, not one a name: " + batched.to_string())
+    let want = pwd_runner_oracle(db, parts)
+    debug_assert(got.length() == want.length(), stage + ": as many found " + got.length().to_string() + " vs " + want.length().to_string())
+    for id in ids { debug_assert(got.get(id) == want.get(id), stage + ": " + id) }
+    for c in captured {
+      let p = pwd_plan(db, c.0, c.1)
+      debug_assert(!(p.contains("SCAN sessions") && !p.contains("USING INDEX")), stage + ": no scan of sessions: " + c.0 + " => " + p)
+    }
+    debug_assert(statements <= 10, stage + ": statements " + statements.to_string())
+  }
+  check("settled")
+  // Each tie decided as the order says.
+  let got = match runner_name_sessions(db, parts) { Ok(Some(m)) => m; _ => panic("expected Some") }
+  let part_of = fn(i : Int) -> String { builders_legacy::key_part("t:" + i.to_string()) }
+  debug_assert(got.get(ids[0]) == Some(part_of(0)), "less recently active live first")
+  debug_assert(got.get(ids[1]) == Some("t:1"), "a live tie: the earlier row")
+  debug_assert(got.get(ids[2]) == Some(part_of(2)), "live before archived")
+  debug_assert(got.get(ids[3]) == Some(part_of(3)), "an archived tie: the later row")
+  debug_assert(got.get(ids[16]) == Some(part_of(3)), "two runners of one part")
+  debug_assert(got.get(ids[17]) == None, "a gone chat is nobody's")
+  // The journal over it: one deleted, one made again less recently active, one added elsewhere.
+  let _ = db.run("DELETE FROM sessions WHERE key = ?1", [base_codec::json_str(part_of(0))])
+  let _ = db.run("DELETE FROM sessions WHERE key = ?1", [base_codec::json_str(part_of(5))])
+  pwd_insert(db, part_of(5), "/w/again", 1L, None)
+  pwd_insert(db, "unrelated", "/w/u", 1L, None)
+  check("journal")
+  let got2 = match runner_name_sessions(db, parts) { Ok(Some(m)) => m; _ => panic("expected Some") }
+  debug_assert(got2.get(ids[0]) == Some("t:0"), "a deleted chat's runner falls to the other")
+  debug_assert(got2.get(ids[5]) == Some(part_of(5)), "one made again, less recently active, wins")
+  // None asked: nothing read past the index's own checks.
+  let mut none_batched = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _s : Int) -> Unit { if sql == RUNNER_SESSION_CANDIDATES_SQL { none_batched += 1 } }))
+  debug_assert(runner_name_sessions(db, []) is Ok(Some(_)), "no runner")
+  db.set_query_observer(None)
+  debug_assert(none_batched == 0, "no candidates read for no runner")
+  db.close()
+}
+
+test "session directory arguments: bound long lines only for matching prefixes" {
+  let st = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  let home = "/home/u"
+  for i in 0..<36 { pwd_insert(db, i.to_string(), "/fill/1/ws/" + i.to_string(), 1L, None) }
+  pwd_settle_dirs(db)
+  pwd_insert(db, "fresh", "/data/fresh-2/ws", 2L, None)
+  let mut queries = 0
+  db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _r : Int, _s : Int) -> Unit {
+    if sql == station_store::SESSION_DIR_ARGUMENTS_SQL { queries += 1 }
+  }))
+  for path in ["/data/sessions/z", "/fill/1/z"] {
+    match station_store::session_directory_arguments_with_need(db, [pwd_long_args("x", path, 40, 10)], home) {
+      Ok((Some(empty), false)) => debug_assert(empty.length() == 0, path)
+      _ => panic("unrelated directories should be pruned")
+    }
+  }
+  db.set_query_observer(None)
+  debug_assert(queries == 0, "no candidates")
+  debug_assert(station_store::session_directory_arguments_with_need(db, [pwd_long_args("x", "/fill/1/ws/z", 40, 10)], home) is Ok((None, false)), "roots past the bound")
+  db.close()
+}
+
+test "session directory arguments: prefixes preserve boundary and pending workspace owners" {
+  let boundary = [
+    "", "/", "/!", "/.", "//", "//srv/share/x",
+    "///x", "/a", "/a-b", "/a/", "/a/b", "/a/b-c",
+    "/a/b/", "/a/b/c", "/a/b/c-d", "/a/b/c/", "/a/b/c/d", "repo",
+    "repo-2", "repo/", "a/b/c/d", "C:/Users/me/proj", "中/文", "\u{1F600}/文",
+    "\u{D7FF}/x", "\u{E000}/x", "\u{10FFFF}/x", "/data/station/sessions/chat/c-1", "/data/station/sessions/chat/c-2", "/a0",
+    "/a0/b", "/a/b0", "/a/b/c0", "a//b", "/z/./x", "/a//b/",
+    "\u{1F600}/a/b/c", "中文/a/b/c", "/b", "/b!", "/b.", "/b0",
+    "/b/c/d/e", "/b/c/d/ff", "/home/me",
+  ]
+  for shallow in [false, true] {
+    let mut offset = 0
+    while offset < boundary.length() {
+      let roots : Array[String] = []
+      for i in offset..<(offset + 10) {
+        if i < boundary.length() { roots.push(boundary[i]) }
+      }
+      offset += 10
+      check_boundary_owners(roots, shallow)
+    }
+  }
+}
+
+fn check_boundary_owners(roots : Array[String], shallow : Bool) -> Unit {
+  let st = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  let home = "/home/me"
+  for i in 0..<33 {
+    let ws = if shallow && i < 20 { "/sessions/sub-" + i.to_string() + "/ws" } else { "/sessions/pad/ws/" + i.to_string() }
+    pwd_insert(db, "pad-" + i.to_string(), ws, 1L, None)
+  }
+  for i in 0..<roots.length() { pwd_insert(db, i.to_string(), roots[i], i.to_int64(), None) }
+  pwd_settle_dirs(db)
+  for ws in ["/data/station", "/tmp/ws"] {
+    pwd_insert(db, roots.length().to_string(), ws, roots.length().to_int64(), None)
+    roots.push(ws)
+  }
+  let lines : Array[String] = []
+  for r in roots {
+    if r.contains("\u{10FFFF}") { continue }
+    let suffix = if r.ends_with("/") { "file" } else { "/file" }
+    lines.push("cmd=" + r + suffix)
+  }
+  let mut deep = 0
+  let mut top = 0
+  let mut firsts = 0
+  db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _r : Int, _s : Int) -> Unit {
+    if sql == station_store::SESSION_DIR_PREFIXES_SQL { deep += 1 }
+    if sql == station_store::SESSION_DIR_PREFIXES_D1_SQL { top += 1 }
+    if sql == station_store::SESSION_DIR_FIRSTS_SQL { firsts += 1 }
+  }))
+  let owners = match station_store::session_directory_arguments_with_need(db, lines, home) {
+    Ok((Some(o), false)) => o
+    _ => panic("expected indexed owners")
+  }
+  db.set_query_observer(None)
+  let expected_top = if shallow { 1 } else { 0 }
+  debug_assert(deep == 1 && top == expected_top && firsts == 0, "tested the intended depth")
+  for line in lines {
+    let mut best = 0
+    let mut expected : Option[String] = None
+    for i in 0..<roots.length() {
+      let ws = roots[i]
+      if ws == "" || ws == "/" || ws == home { continue }
+      let dir = if ws.ends_with("/") { ws } else { ws + "/" }
+      // Activity increases with i, so a later match wins a tie.
+      if dir.length() >= best && line.contains(dir) {
+        best = dir.length()
+        expected = Some(i.to_string())
+      }
+    }
+    debug_assert(owners.get(line) == expected, "owner for " + line)
+  }
+  db.close()
+}
+
+test "session directory arguments: prune system paths at both depths and fall back to initials" {
+  for depth in [3, 1, 0] {
+    let many = depth == 0
+    let st = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+    let db = st.db
+    let count = if many { 520 } else { 40 }
+    for i in 0..<count {
+      let digits = (1000 + i).to_string().slice(1, 4)
+      let ws = if many {
+        "/p" + digits + "/a/b/c"
+      } else if depth == 1 {
+        "/sessions/other-" + digits + "/workspace"
+      } else {
+        "/data/station/sessions/chat/" + digits
+      }
+      pwd_insert(db, digits, ws, i.to_int64(), None)
+    }
+    pwd_settle_dirs(db)
+    let lines : Array[String] = []
+    if many {
+      lines.push("/p000/a/b/c/x")
+      lines.push("/p519/a/b/c/y")
+    } else {
+      for i in 0..<200 { lines.push("/usr/bin/tool /lib/a /data/station/repos/" + i.to_string() + "/run") }
+    }
+    let mut args = 0
+    let mut firsts = 0
+    let mut top = 0
+    let mut prefixes = 0
+    db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _r : Int, _s : Int) -> Unit {
+      if sql == station_store::SESSION_DIR_ARGUMENTS_SQL { args += 1 }
+      if sql == station_store::SESSION_DIR_FIRSTS_SQL { firsts += 1 }
+      if sql == station_store::SESSION_DIR_PREFIXES_SQL { prefixes += 1 }
+      if sql == station_store::SESSION_DIR_PREFIXES_D1_SQL { top += 1 }
+    }))
+    let owners = match station_store::session_directory_arguments_with_need(db, lines, "/home/me") {
+      Ok((Some(o), false)) => o
+      _ => panic("expected indexed owners")
+    }
+    db.set_query_observer(None)
+    if many {
+      debug_assert(owners.length() == 2 && owners.get(lines[0]) == Some("000") && owners.get(lines[1]) == Some("519"), "both endpoints")
+      debug_assert(args == 1 && firsts == 1, "initials fallback")
+    } else {
+      debug_assert(args == 0 && firsts == 0 && owners.length() == 0, "prune system paths")
+    }
+    let expected_top = if depth == 3 { 0 } else { 1 }
+    debug_assert(prefixes == 1 && top == expected_top, "prefix scan counts")
+    db.close()
+  }
+}

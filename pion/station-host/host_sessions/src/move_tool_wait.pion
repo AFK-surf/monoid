@@ -1,0 +1,88 @@
+// The wait for a `station_move` that takes long: answered within `ANSWER_SOON_MS`, its end told in the chat after
+// (tools/move.ts), and let go of as the station stops, when the move may still go on.
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+
+/// Whether what changes something may be asked still, noted in `asked` first: one told to stop that finds nothing noted
+/// knows that nothing is asked after it.
+fn may_ask(asked : AtomicInt, stop : host_runtime::CancelToken) -> Bool {
+  asked.store(1)
+  !host_runtime::cancelled(stop)
+}
+
+/// What the agent is told of a `station_move` the station's stop let go of: never a failure, which would have it moved
+/// again. `station`: the other one it was asked of ("": this one).
+fn move_let_go(action : String, station : String, asked : Bool) -> base_codec::Json {
+  let what = if station == "" { action } else { action + " on " + station }
+  let status = "station_move status" + (if station == "" { "" } else { " with station: \"" + station + "\"" })
+  let say = "This station is restarting, so the answer of station_move " + what + " was not waited for. " +
+  (if action == "plan" || action == "status" { "It changes nothing: ask again in a moment." }
+    else if !asked { "It was not asked yet and nothing changed: ask again in a moment." }
+    else { "It was asked and has not failed: it may be done or still under way. Do not ask it again: see how it stands with " + status + " in a moment." })
+  base_codec::json_obj([("restarting", base_codec::json_bool(true)), ("say", base_codec::json_str(say))])
+}
+
+// A self move and a remote move must leave the front thread free for status and stop.
+// An empty at_id selects the local scheduler. Both wait for the actual outcome off-thread.
+fn MoveHandle::spawn_move_tool(self : MoveHandle, w : World, s : Scope, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], eff_ws : String, at_id : String, at_name : String, action : String, rest_json : String, session : String, rid : String, done : host_http::Pending, soon_ms~ : Option[Int64] = None) -> Unit {
+  let soon = soon_ms.unwrap_or(move_soon_ms(w))
+  let what = if at_id == "" { action } else { action + " on " + at_name }
+  let stop = self.told_to_leave()
+  let asked = AtomicInt::new(0)
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("move_plan", fn() -> Unit {
+    let ch : Channel[Result[String, String]] = Channel::new(1)
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread("move_tool", fn() -> Unit {
+      let out = self.move_tool_asked(w, lang, data, plane, box, eff_ws, at_id, at_name, action, rest_json, session, asked, stop)
+      // (a failure once told to stop is the stop's own, the mesh's end or this wait's: `move_plan` says what is known)
+      if out.is_ok() || !host_runtime::cancelled(stop) { let _ = ch.send(out) }
+    }) })
+    let let_go = fn() -> base_codec::Json { move_let_go(action, at_name, asked.load() != 0) }
+    match host_runtime::wait_until(ch, stop, soon) {
+      Got(res) => answer(rid, res, done)
+      Closed | Stopped => answer(rid, Ok(base_codec::json_stringify(let_go())), done)
+      Late => {
+        let uw = base_codec::json_stringify(base_codec::json_obj([
+          ("underWay", base_codec::json_bool(true)),
+          ("say", base_codec::json_str("station_move " + what + " is still under way: its answer is told in this chat once it ends. Do not ask again; end your turn waiting (status shows where each item stands meanwhile).")),
+        ]))
+        answer(rid, Ok(uw), done)
+        let text = match host_runtime::wait_unless(ch, stop) {
+          Got(Ok(raw)) => {
+            let say = match base_codec::json_parse(raw) {
+              Ok(j) => { let s2 = field(j, "say"); if s2 != "" { s2 } else { raw } }
+              Err(_) => raw
+            }
+            "station_move " + what + " ended: " + say
+          }
+          Got(Err(e)) => "station_move " + what + " did not go: " + e
+          // (the chat was told that its end comes: told that it does not)
+          _ => field(let_go(), "say")
+        }
+        tell_move_result(w, lang, data, plane, box, eff_ws, session, text, stop=stop)
+      }
+    }
+  }) })
+}
+
+// `spawn_move_tool`'s move, on the thread that waits for it.
+fn MoveHandle::move_tool_asked(self : MoveHandle, w : World, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], eff_ws : String, at_id : String, at_name : String, action : String, rest_json : String, session : String, asked : AtomicInt, stop : host_runtime::CancelToken) -> Result[String, String] {
+  if at_id == "" { return self.tool_in(w,lang,data,plane,session,eff_ws,rest_json,true,box=Some(box),tried=asked) }
+  let rest = match base_codec::json_parse(rest_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+  probe_remote_zero_file_cap(lang, plane, eff_ws, at_id, at_name, rest, stop=stop)?
+  if !may_ask(asked, stop) { return Err(move_words(lang, "station.move.why.stopping", [])) }
+  let caller = { let t = session.trim(); if t.length() > 120 { t.slice(0, 120) } else { t } }
+  let ans = if action == "move" || action == "back" {
+    let told = "tool:" + action + ":" + host_upkeep::random_hex(6)
+    let rfs : Array[(String, base_codec::Json)] = [("method", base_codec::json_str("move.tool")), ("workspace", base_codec::json_str(eff_ws)), ("args", rest), ("told", base_codec::json_str(told)), ("wake", base_codec::json_bool(true))]
+    if caller != "" { rfs.push(("by", base_codec::json_str(caller))) }
+    self.ask_step(lang, plane, eff_ws, at_id, base_codec::json_obj(rfs), told, stop=stop)?
+  } else {
+    let rfs : Array[(String, base_codec::Json)] = [("method", base_codec::json_str("move.tool")), ("workspace", base_codec::json_str(eff_ws)), ("args", rest), ("wake", base_codec::json_bool(true))]
+    if caller != "" { rfs.push(("by", base_codec::json_str(caller))) }
+    ask_station(lang, plane, eff_ws, at_id, base_codec::json_obj(rfs), None, stop=stop)?
+  }
+  Ok(base_codec::json_stringify(ans))
+}

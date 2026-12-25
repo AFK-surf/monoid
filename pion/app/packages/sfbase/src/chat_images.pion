@@ -7,7 +7,7 @@ import "ui"
 // Chats' pictures as their messages show them (`station.file` with `thumb`, `station.poster`), asked of the core once
 // each and kept as images: "" while one comes, "!" when it could not be had. One its station could not be reached for
 // (the network, the station away: any failure but the station saying it has none) is asked again, not kept failed
-// for the app's life (pengxiao, 2026-10-25): when its station is reached again, when its chat is opened again, when it
+// for the app's life (2026-10-25): when its station is reached again, when its chat is opened again, when it
 // is pressed (`again`). How far one has come while it comes, as the core says it (`coming`), for its message to show.
 
 ///|
@@ -26,7 +26,7 @@ pub struct ChatImages {
   priv used : collections::OrderedMap[String, Int]
   priv tick : signals::Ref[Int]
   priv total : signals::Ref[Int]
-  priv budget : Int
+  priv mut budget : Int
 }
 
 ///|
@@ -48,6 +48,24 @@ pub fn ChatImages::new(budget? : Int) -> ChatImages {
     total: signals::ref_new(0),
     budget: budget,
   }
+}
+
+///|
+/// Default byte budget for chats' in-memory images by host platform: desktop platforms (`0` macOS, `3` Windows,
+/// `5` Linux) keep more images resident than mobile and web (`64 MiB`) to avoid ping-pong eviction across
+/// screenshot-heavy chats.
+pub fn chat_images_default_budget(platform : Int) -> Int {
+  match platform {
+    0 | 3 | 5 => chat_images_budget_desktop
+    _ => chat_images_budget
+  }
+}
+
+///|
+/// Updates this cache's byte budget (e.g. once the host platform is known) and trims any excess unwatched images.
+pub fn ChatImages::set_budget(self : ChatImages, budget : Int) -> Unit {
+  self.budget = budget
+  self.trim("")
 }
 
 ///|
@@ -403,13 +421,21 @@ pub fn ChatImages::held(self : ChatImages, id : String) -> Bool {
 pub fn ChatImages::again(self : ChatImages, station : String) -> Unit {
   let ids = collections::ordered_map_iter_lazy(self.unreached).filter(fn(e) { station == "" || e.1 == station }).map(fn(e) { e.0 }).to_array()
   for id in ids {
-    self.unreached.remove(id)
-    self.keys.remove(id)
-    self.coming.remove(id)
-    self.since.remove(id)
-    self.tell(id)
-    self.tell_coming(id)
+    self.retry(id)
   }
+}
+
+///|
+/// Picture `id`, which failed (for want of its station or not), asked again from the next frame on: what a press on it
+/// asks. One coming or here is left as it is.
+pub fn ChatImages::retry(self : ChatImages, id : String) -> Unit {
+  guard self.keys.get(id) == Some("!") else { return }
+  self.unreached.remove(id)
+  self.keys.remove(id)
+  self.coming.remove(id)
+  self.since.remove(id)
+  self.tell(id)
+  self.tell_coming(id)
 }
 
 ///|

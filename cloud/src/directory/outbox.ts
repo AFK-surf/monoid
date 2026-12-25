@@ -1,7 +1,7 @@
 import type { DirectoryDb } from "./db";
-import type { Row } from "./types";
+import type { OutboxKind, Row } from "./types";
 
-export type Target = { kind: "account" | "station"; key: string; ids: number[] };
+export type Target = { kind: OutboxKind; key: string; ids: number[] };
 
 const BIND_LIMIT = 100;
 const byId = (n: number) => n === 1 ? "id = ?" : `id IN (${Array(n).fill("?").join(",")})`;

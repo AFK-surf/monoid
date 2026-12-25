@@ -19,50 +19,103 @@ pub struct Entry {
   pub notice : Option[String]
   pub files : Int
   pub letter : Bool
+  /// The entry it edits; 0 where it is no edit.
+  pub edits : Int
 }
 
-fn json_str_field(j : base_codec::Json, k : String) -> String {
-  match base_codec::json_get(j, k) {
-    Some(base_codec::Json::Str(s)) => s
+fn str_or_empty(j : base_codec::Json) -> String {
+  match j {
+    base_codec::Json::Str(s) => s
     _ => ""
   }
 }
 
+/// The entry that entry `json` edits, as the chat view reads it; 0 where it is no edit.
+pub fn entry_edits(json : base_codec::Json) -> Int {
+  if base_codec::json_get(json, "kind") is Some(base_codec::Json::Str("edit")) { chat_target(json).unwrap_or(0) } else { 0 }
+}
+
+/// One walk of `json`'s fields, each read as `base_codec::json_get` reads it: a key said twice by its first value.
 pub fn Entry::of_json(n : Int, json : base_codec::Json) -> Entry {
-  let notice = match base_codec::json_get(json, "notice") {
-    Some(base_codec::Json::Obj(_)) =>
-    match base_codec::json_get(json, "notice") {
-      Some(no) =>
-      match base_codec::json_get(no, "words") {
-        Some(base_codec::Json::Str(w)) => Some(w)
-        _ => Some("")
+  let mut kind = ""
+  let mut author_kind = ""
+  let mut author = ""
+  let mut text = ""
+  let mut notice : Option[String] = None
+  let mut files = 0
+  let mut letter = false
+  match json {
+    base_codec::Json::Obj(fields) => {
+      let mut seen_kind = false
+      let mut seen_author_kind = false
+      let mut seen_author = false
+      let mut seen_text = false
+      let mut seen_notice = false
+      let mut seen_files = false
+      let mut seen_letter = false
+      for f in fields {
+        match f.0 {
+          "kind" => if !seen_kind { seen_kind = true; kind = str_or_empty(f.1) }
+          "authorKind" => if !seen_author_kind { seen_author_kind = true; author_kind = str_or_empty(f.1) }
+          "author" => if !seen_author { seen_author = true; author = str_or_empty(f.1) }
+          "text" => if !seen_text { seen_text = true; text = str_or_empty(f.1) }
+          "notice" => if !seen_notice {
+            seen_notice = true
+            notice = match f.1 {
+              base_codec::Json::Obj(_) =>
+              match base_codec::json_get(f.1, "words") {
+                Some(base_codec::Json::Str(w)) => Some(w)
+                _ => Some("")
+              }
+              _ => None
+            }
+          }
+          "attachments" => if !seen_files {
+            seen_files = true
+            files = match f.1 { base_codec::Json::Arr(a) => a.length(); _ => 0 }
+          }
+          "letter" => if !seen_letter { seen_letter = true; letter = f.1 is base_codec::Json::Obj(_) }
+          _ => ()
+        }
       }
-      None => None
     }
-    _ => None
+    _ => ()
   }
-  let files = match base_codec::json_get(json, "attachments") {
-    Some(base_codec::Json::Arr(a)) => a.length()
-    _ => 0
-  }
-  let letter = match base_codec::json_get(json, "letter") {
-    Some(base_codec::Json::Obj(_)) => true
-    _ => false
-  }
-  Entry::{
-    n: n,
-    kind: json_str_field(json, "kind"),
-    author_kind: json_str_field(json, "authorKind"),
-    author: json_str_field(json, "author"),
-    text: json_str_field(json, "text"),
-    notice: notice,
-    files: files,
-    letter: letter,
-  }
+  let edits = if kind == "edit" { chat_target(json).unwrap_or(0) } else { 0 }
+  Entry::{ n, kind, author_kind, author, text, notice, files, letter, edits }
 }
 
 pub fn Entry::shown(self : Entry) -> Bool {
   self.kind == "message" && !self.letter
+}
+
+/// Whether `json` represents a shown message (`Entry::of_json(0, json).shown()`), without allocating an `Entry`.
+pub fn entry_json_shown(json : base_codec::Json) -> Bool {
+  match json {
+    base_codec::Json::Obj(fields) => {
+      let mut seen_kind = false
+      let mut seen_letter = false
+      let mut is_msg = false
+      for f in fields {
+        match f.0 {
+          "kind" => if !seen_kind {
+            seen_kind = true
+            is_msg = f.1 is base_codec::Json::Str("message")
+            if !is_msg { return false }
+            if seen_letter { return true }
+          }
+          "letter" => if !seen_letter {
+            seen_letter = true
+            if f.1 is base_codec::Json::Obj(_) { return false }
+            if seen_kind { return true }
+          }
+          _ => ()
+        }
+      }
+      is_msg
+    }
+    _ => false
+  }
 }
 
 pub fn Entry::md_words(self : Entry) -> Option[String] {
@@ -94,6 +147,9 @@ pub fn entry_min_rows(e : Entry) -> Int {
   }
   let text = e.text
   let n = text.length()
+  // At seven lines with files or eleven without, even the trimmed prefix costs six rows.
+  let cap = if e.files > 0 { 7 } else { 11 }
+  let mut remaining = (cap - 1) * 100
   let mut lines = 0
   // (the line's units so far, where its first unit not white space begins, where its last one ends)
   let mut at = 0
@@ -105,10 +161,24 @@ pub fn entry_min_rows(e : Entry) -> Int {
       let length = if lead < 0 { 0 } else { tail - lead }
       if length > 0 {
         lines += 1 + length / 100
+        if lines >= cap { return 6 }
+        remaining = (cap - lines - 1) * 100
       }
       at = 0
       lead = -1
       tail = 0
+      i += 1
+      continue
+    }
+    let b0 = text.code_unit_at(i)
+    if b0 < 0x80 {
+      // (ASCII: one unit, white space only a space or a tab to a carriage return)
+      if b0 != 0x20 && (b0 < 0x09 || b0 > 0x0D) {
+        if lead < 0 { lead = at }
+        tail = at + 1
+        if tail - lead >= remaining { return 6 }
+      }
+      at += 1
       i += 1
       continue
     }
@@ -117,6 +187,7 @@ pub fn entry_min_rows(e : Entry) -> Int {
     if (step & 7) == 4 || !is_js_space(step >> 3) {
       if lead < 0 { lead = at }
       tail = at + units
+      if tail - lead >= remaining { return 6 }
     }
     at += units
     i += step & 7

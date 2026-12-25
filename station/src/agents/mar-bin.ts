@@ -1,15 +1,17 @@
 import { stat } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { platform } from "../platform/index.ts";
 import { run, type Env } from "../updates/runtimes.ts";
 
 const names = ["agent-runtime", "mar"];
 const assets = new URL(import.meta.url.endsWith(".ts") ? "../../assets/agents/" : "./", import.meta.url);
 
-async function programs(env: Env) {
+export async function marPrograms(env: Env, dir = fileURLToPath(assets), os: string = platform.os) {
   const override = env.STILLFAIL_MAR_BIN || env.STILLFAIL_AGENT_RUNTIME_BIN;
   if (override) return [override];
   for (const name of names) {
-    const bundled = fileURLToPath(new URL(name, assets));
+    const bundled = join(dir, os === "windows" ? `${name}.exe` : name);
     if ((await stat(bundled).catch(() => null))?.isFile()) return [bundled];
   }
   return names;
@@ -36,7 +38,7 @@ export function marVersion(output: string) {
 // after a configured one failed the protocol check.
 export async function probeMar(env: Env = process.env) {
   const clean = marEnv(env);
-  for (const program of await programs(env)) {
+  for (const program of await marPrograms(env)) {
     try {
       const [ok, output] = await run(program, ["--version"], clean, 5000);
       const version = ok ? marVersion(output) : null;

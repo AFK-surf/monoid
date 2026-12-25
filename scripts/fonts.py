@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The faces still.fail offers beside the system's (client/core-ts/src/fonts.ts, sf/faces.mbt), made from where each is
+"""The faces still.fail offers beside the system's (pion/client-core/packages/present/src/fonts_files.pion), made from where each is
 published into what the apps take, under fonts/<id>/<version>/ in the releases bucket (served at /releases/fonts/…):
 
 - for pages, font.css and its woff2 files: a Chinese face cut by unicode-range into the slices Google Fonts cuts Noto
@@ -10,12 +10,13 @@ published into what the apps take, under fonts/<id>/<version>/ in the releases b
 
   python3 scripts/fonts.py [--put [--previews]]     (needs fontTools and brotli: pip install fonttools brotli)
   python3 scripts/fonts.py --share                  the share card's face, written into the app (below)
+  python3 scripts/fonts.py --inter-bundled [--fetch]  unmap oversized enclosed glyphs in the app's bundled Inter
 
-Prints the catalogue's files (sizes and hashes) to put in fonts.ts. --put puts what it made in the bucket with wrangler
+Prints the catalogue's files (sizes and hashes) to put in fonts_files.pion. --put puts what it made in the bucket with wrangler
 (cloud/'s, logged in); --previews only the previews (the pages' words changed: each is named by its hash, the
 rest stays). A face's files never change once put: a new version of it is a new <version>."""
+from __future__ import annotations
 import concurrent.futures
-import base64
 import gzip
 import hashlib
 import io
@@ -50,11 +51,41 @@ FACES = [
         (400, "https://github.com/subframe7536/maple-font/releases/download/v7.9/MapleMono-CN-unhinted.zip", "MapleMono-CN-Regular.ttf", ""),
         (600, "https://github.com/subframe7536/maple-font/releases/download/v7.9/MapleMono-CN-unhinted.zip", "MapleMono-CN-SemiBold.ttf", ""),
     ]),
+    ("geist-mono", "1.701", "SF Geist Mono", False, [("var", "google:geistmono/GeistMono%5Bwght%5D.ttf", None, "")]),
 ]
 
 # Where Google Fonts' own CSS for Noto Sans SC says its slices are (asked as a browser that takes woff2).
 SLICES_CSS = "https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400"
 BROWSER = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
+
+# Inter 4.x draws these 78 enclosed circle/square glyphs at 1.318-1.366 em (y=[-654, 2144] at UPM=2048,
+# overflowing hhea ascent/descent; rsms/inter#250, #795) and omits U+2469..U+2473 (⑩..⑳). Unmapping them
+# from cmap lets platforms fall back to normal 1 em system/CJK glyphs without altering any other glyph or
+# OpenType table.
+INTER_OVERSIZED_ENCLOSED: frozenset[int] = frozenset(
+    [0x20DD, 0x20DE]
+    + list(range(0x2295, 0x2299))
+    + [0x2A38]
+    + list(range(0x2460, 0x2469))
+    + [0x24EA]
+    + list(range(0x2780, 0x2789))
+    + list(range(0x24B6, 0x24D0))
+    + list(range(0x1F130, 0x1F14A))
+)
+
+
+def strip_inter_enclosed(ttf_bytes: bytes) -> bytes:
+    """Remove INTER_OVERSIZED_ENCLOSED from every cmap subtable, keeping all other tables intact."""
+    from fontTools.ttLib import TTFont
+
+    font = TTFont(io.BytesIO(ttf_bytes), recalcTimestamp=False)
+    for table in font["cmap"].tables:
+        if hasattr(table, "cmap"):
+            for cp in INTER_OVERSIZED_ENCLOSED:
+                table.cmap.pop(cp, None)
+    out = io.BytesIO()
+    font.save(out)
+    return out.getvalue()
 
 
 def url_of(source: str) -> str:
@@ -184,6 +215,8 @@ def make(face) -> dict:
     ranges = slices() if sliced else []
     for weight, url, member, sha in sources:
         data = source_bytes(url, member, sha)
+        if fid == "inter":
+            data = strip_inter_enclosed(data)
         name = "var" if weight == "var" else str(weight)
         ttf = tmp / f"{name}.ttf"
         ttf.write_bytes(data)
@@ -244,7 +277,7 @@ SHARE_LATIN = list(range(0x20, 0x7F)) + list(range(0xA0, 0x180)) + [0x2013, 0x20
 # 文楷's though under 0x2E80: … as the card's words say it, as Chinese does (「……」, its dots in the middle), not EB
 # Garamond's on the line
 SHARE_FROM_CJK = "…"
-SHARE_OUT = ROOT / "pion/app/packages/sfapp_assets_native/src/share_face.pion"
+SHARE_OUT = ROOT / "pion/app/packages/sfapp_assets_native/src"
 # Looks whose words the app does not carry a face for (千恋＊万花's, pion/app's sfpages share_senren): the face with
 # their characters too is put on still.fail's site beside their pictures (SHARE_SITE/face-<weight>.gz, the drawing's
 # number as share_senren's senren_drawn), had as the card is drawn in one of them (sfbase's share_face_whole)
@@ -315,16 +348,7 @@ def share_one(weight: int, latin_url: str, cjk_url: str, site: bool) -> bytes:
 
 
 def share() -> None:
-    """Writes SHARE_OUT: each weight's file, gzipped, base64 in 16 KB strings (pionc formats and compiles them quickly),
-    what it decodes to said above it (pion/app/scripts/assets checks it); and the site's, each gzipped in SHARE_SITE."""
-    lines = [
-        "// The share card's face: EB Garamond's Latin (grown to stand as tall as 霞鹜文楷's) and 霞鹜文楷's characters of the",
-        "// card's words, one file a weight (SIL Open Font License, both). Made by scripts/fonts.py --share (do not edit: make",
-        "// it again when the card's words change; a character not here is drawn in the system's face).",
-        "",
-        'import "base64"',
-        "",
-    ]
+    """Write the app and site fonts separately. The app embeds the same gzip files it serves on the web."""
     for weight, latin_url, cjk_url in SHARE_FACE:
         site = gzip.compress(share_one(weight, latin_url, cjk_url, True), 9, mtime=0)
         (SHARE_SITE / f"face-{weight}.gz").write_bytes(site)
@@ -332,12 +356,7 @@ def share() -> None:
         data = share_one(weight, latin_url, cjk_url, False)
         gz = gzip.compress(data, 9, mtime=0)
         print(f"share {weight}: {len(data)} bytes, {len(gz)} gzipped, sha256 {hashlib.sha256(data).hexdigest()}", file=sys.stderr)
-        b64 = base64.b64encode(gz).decode()
-        lines += [f"// Decoded length: {len(gz)} bytes | SHA-256: {hashlib.sha256(gz).hexdigest()}",
-                  f"pub fn share_{weight}_gz() -> Bytes {{", "  let sb = StringBuilder::new()"]
-        lines += [f'  sb.write_string("{b64[i:i + 16384]}")' for i in range(0, len(b64), 16384)]
-        lines += ["  match base64::decode(sb.to_string()) {", "    Ok(b) => b", '    Err(_) => "".to_bytes()', "  }", "}", ""]
-    SHARE_OUT.write_text("\n".join(lines))
+        (SHARE_OUT / f"share_{weight}.gz").write_bytes(gz)
 
 
 def put() -> None:
@@ -362,9 +381,32 @@ def put() -> None:
     print(f"put {len(names)} files", file=sys.stderr)
 
 
+def inter_bundled() -> None:
+    """Unmap oversized enclosed glyphs in pion/app's bundled Inter font (`inter.gz`)."""
+    target = SHARE_OUT / "inter.gz"
+    if "--fetch" in sys.argv:
+        _, _, _, _, sources = next(f for f in FACES if f[0] == "inter")
+        _, url, member, sha = sources[0]
+        raw = source_bytes(url, member, sha)
+    else:
+        raw = gzip.decompress(target.read_bytes())
+    patched = strip_inter_enclosed(raw)
+    gz = gzip.compress(patched, 9, mtime=0)
+    target.write_bytes(gz)
+    print(
+        f"inter bundled: {len(patched)} bytes, {len(gz)} gzipped, "
+        f"ttf sha256 {hashlib.sha256(patched).hexdigest()}, "
+        f"gz sha256 {hashlib.sha256(gz).hexdigest()}",
+        file=sys.stderr,
+    )
+
+
 def main() -> None:
     if "--share" in sys.argv:
         share()
+        return
+    if "--inter-bundled" in sys.argv:
+        inter_bundled()
         return
     made = [make(f) for f in FACES]
     print(json.dumps(made, indent=1))

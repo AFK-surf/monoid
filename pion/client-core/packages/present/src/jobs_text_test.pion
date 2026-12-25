@@ -1,0 +1,153 @@
+// `jobs_text`: one service or watch named, more counted, so an agent's card says its jobs in one short line.
+
+import "base_codec"
+
+fn jt_job(name : String, state : String, watch : Bool, port : Bool) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(name)), ("state", base_codec::json_str(state))]
+  if watch {
+    fields.push(("watch", base_codec::json_bool(true)))
+  }
+  if port {
+    fields.push(("port", base_codec::json_int(8080)))
+  }
+  base_codec::json_obj(fields)
+}
+
+fn jt_text(jobs : Array[base_codec::Json], lang : String) -> String {
+  match jobs_text(base_codec::json_arr(jobs), lang) {
+    base_codec::Json::Str(s) => s
+    base_codec::Json::Null => ""
+    _ => panic("jobs_text answers a string or null")
+  }
+}
+
+test "jobs_text: one watch keeps its name" {
+  let got = jt_text([jt_job("pion-ci-watch", "running", true, false)], "zh")
+  if got != "正在监控：pion-ci-watch" {
+    panic("one watch: " + got)
+  }
+}
+
+test "jobs_text: six watches are counted, never listed" {
+  let names = [
+    "beta-latency-watch", "定时 · 每天 10:00 测试版耗时与全量 Pion 仓库 CI 速度日报", "pion-ci-watch", "invar-merge-gate-watch",
+    "定时 · 每日 10:15 第一性原理架构反思", "monoid-ci-watch",
+  ]
+  let jobs : Array[base_codec::Json] = []
+  for n in names {
+    jobs.push(jt_job(n, "running", true, false))
+  }
+  let zh = jt_text(jobs, "zh")
+  if zh != "6 个监控中" {
+    panic("six watches zh: " + zh)
+  }
+  let en = jt_text(jobs, "en")
+  if en != "6 watching" {
+    panic("six watches en: " + en)
+  }
+  if zh.contains("pion-ci-watch") || en.contains("pion-ci-watch") {
+    panic("counted watches name none")
+  }
+}
+
+test "jobs_text: services are named alone and counted together" {
+  if jt_text([jt_job("web-preview", "running", false, true)], "zh") != "服务在线：web-preview" {
+    panic("one service keeps its name")
+  }
+  let two = jt_text([jt_job("web-preview", "running", false, true), jt_job("api", "running", false, true)], "en")
+  if two != "2 services up" {
+    panic("two services en: " + two)
+  }
+}
+
+test "jobs_text: services, watches and running jobs together" {
+  let jobs = [
+    jt_job("web-preview", "running", false, true),
+    jt_job("api", "running", false, true),
+    jt_job("ci-watch", "running", true, false),
+    jt_job("nightly", "running", true, false),
+    jt_job("nightly-2", "running", true, false),
+    jt_job("build", "running", false, false),
+    jt_job("old", "stopped", true, false),
+  ]
+  let zh = jt_text(jobs, "zh")
+  if zh != "2 个服务在线 · 3 个监控中 · 1 个任务运行中" {
+    panic("mixed zh: " + zh)
+  }
+  let mixed_one = jt_text([jt_job("web-preview", "running", false, true), jt_job("ci-watch", "running", true, false)], "en")
+  if mixed_one != "Services up: web-preview · Watching: ci-watch" {
+    panic("mixed one en: " + mixed_one)
+  }
+  if jt_text([jt_job("old", "stopped", true, false)], "zh") != "" {
+    panic("no job at work says nothing")
+  }
+}
+
+fn jr_run(id : String, at : Int64, ended : Option[Int64], outcome : String, summary : String) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(id)), ("triggerKind", base_codec::json_str("notify")), ("at", base_codec::json_int64(at)), ("outcome", base_codec::json_str(outcome)), ("summary", base_codec::json_str(summary))]
+  match ended { Some(e) => fields.push(("endedAt", base_codec::json_int64(e))); None => () }
+  base_codec::json_obj(fields)
+}
+
+test "job_shown: what a job is, from the station or worked out for one from before, its runs dated and timed, its pulse oldest first" {
+  let clock = PresentClock::{ now: 86400000L * 2L, offset_min: 0, lang: "zh", origin: "" }
+  let day = 86400000L
+  let runs = base_codec::json_arr([
+    jr_run("r3", day * 2L - 60000L, None, "running", ""),
+    jr_run("r2", day * 2L - 3600000L, Some(day * 2L - 3600000L + 42000L), "changed", "合入 PR #13428"),
+    jr_run("r1", day + 3600000L, Some(day + 3600000L + 192000L), "noop", ""),
+    jr_run("r0", day + 60000L, Some(day + 61000L), "failed", "rate limited"),
+  ])
+  let watch = base_codec::json_obj([("id", base_codec::json_str("j")), ("name", base_codec::json_str("reflect")), ("state", base_codec::json_str("running")), ("watch", base_codec::json_bool(true)), ("startedAt", base_codec::json_int64(day)), ("summary", base_codec::json_str("每两小时反思一次")), ("runs", runs)])
+  let shown = job_shown(watch, clock)
+  if jb_str(shown, "kind") != "watch" { panic("a watch worked out: " + jb_str(shown, "kind")) }
+  if jb_str(shown, "summary") != "每两小时反思一次" { panic("its summary kept") }
+  if jb_str(shown, "pulse") != "fncr" { panic("pulse: " + jb_str(shown, "pulse")) }
+  let rs = cj_arr(shown, "runs")
+  if rs.length() != 4 { panic("its runs") }
+  if jb_str(rs[0], "clock") != "1/2 23:59" || cj_get(rs[0], "durationText") is Some(_) { panic("a run under way, timed by its start alone: " + jb_str(rs[0], "clock")) }
+  if jb_str(rs[1], "durationText") != "42\u{a0}秒" { panic("how long, one word: " + jb_str(rs[1], "durationText")) }
+  if jb_str(rs[2], "durationText") != "3\u{a0}分\u{a0}12\u{a0}秒" { panic("minutes and seconds, one word: " + jb_str(rs[2], "durationText")) }
+  if cj_num(shown, "runCount") != Some(4.0) { panic("runs counted: those sent where the station says none") }
+  if jb_str(rs[2], "clock") != "1/2 01:00" { panic("another day's: " + jb_str(rs[2], "clock")) }
+  let told = base_codec::json_obj([("id", base_codec::json_str("s")), ("name", base_codec::json_str("web")), ("state", base_codec::json_str("running")), ("port", base_codec::json_int(5173)), ("kind", base_codec::json_str("schedule"))])
+  if jb_str(job_shown(told, clock), "kind") != "schedule" { panic("the station's word stands") }
+  let svc = base_codec::json_obj([("id", base_codec::json_str("s")), ("name", base_codec::json_str("web")), ("state", base_codec::json_str("running")), ("port", base_codec::json_int(5173))])
+  let shown_svc = job_shown(svc, clock)
+  if jb_str(shown_svc, "kind") != "service" || cj_get(shown_svc, "pulse") is Some(_) || cj_get(shown_svc, "runs") is Some(_) { panic("a service from before: no runs, no pulse") }
+  let task = base_codec::json_obj([("id", base_codec::json_str("t")), ("name", base_codec::json_str("build")), ("state", base_codec::json_str("running"))])
+  if jb_str(job_shown(task, clock), "kind") != "task" { panic("a task") }
+  if !conforms_shape("Job", shown) { panic("conforms to Job") }
+}
+
+test "job_shown: how many runs it had in all, past the 20 it was sent" {
+  let clock = PresentClock::{ now: 1000000L, offset_min: 0, lang: "en", origin: "" }
+  let runs : Array[base_codec::Json] = []
+  for i in 0..<20 {
+    runs.push(jr_run("r" + i.to_string(), 1000L, Some(1000L + 90000L), "noop", ""))
+  }
+  let job = base_codec::json_obj([("id", base_codec::json_str("j")), ("name", base_codec::json_str("w")), ("state", base_codec::json_str("running")), ("watch", base_codec::json_bool(true)), ("runs", base_codec::json_arr(runs)), ("runCount", base_codec::json_int(25))])
+  let shown = job_shown(job, clock)
+  if cj_num(shown, "runCount") != Some(25.0) || cj_arr(shown, "runs").length() != 20 { panic("25 in all, 20 sent") }
+  if jb_str(cj_arr(shown, "runs")[0], "durationText") != "1m\u{a0}30s" { panic("in its reader's words, one word: " + jb_str(cj_arr(shown, "runs")[0], "durationText")) }
+}
+
+test "job_pulse keeps the last 20 runs, oldest first" {
+  let runs : Array[base_codec::Json] = []
+  for i in 0..<25 {
+    runs.push(jr_run("r" + i.to_string(), 0L, None, if i == 0 { "changed" } else { "noop" }, ""))
+  }
+  let p = job_pulse(runs)
+  if p.length() != 20 || !p.ends_with("c") || p.starts_with("c") { panic("pulse: " + p) }
+}
+
+test "job_shown: a live job with runs says its newest run's short line, never a notice's words" {
+  let clock = PresentClock::{ now: 1000000L, offset_min: 0, lang: "en", origin: "" }
+  let long = base_codec::json_obj([("at", base_codec::json_int64(900000L)), ("text", base_codec::json_str("定时反思: 读 ledger.md 与 first-principles-reflect 第 2–3 节，用实测审方向"))])
+  let said = base_codec::json_obj([("id", base_codec::json_str("j")), ("name", base_codec::json_str("w")), ("state", base_codec::json_str("running")), ("watch", base_codec::json_bool(true)), ("notices", base_codec::json_arr([long])), ("runs", base_codec::json_arr([jr_run("r1", 950000L, Some(960000L), "changed", "合入 PR #13428")]))])
+  let meta = base_codec::json_stringify(cj_get(job_shown(said, clock), "meta").unwrap_or(base_codec::json_null()))
+  if !meta.contains("合入 PR #13428") || meta.contains("ledger.md") { panic("its run's line: " + meta) }
+  let quiet = base_codec::json_obj([("id", base_codec::json_str("j")), ("name", base_codec::json_str("w")), ("state", base_codec::json_str("running")), ("watch", base_codec::json_bool(true)), ("notices", base_codec::json_arr([long])), ("runs", base_codec::json_arr([jr_run("r1", 950000L, Some(960000L), "noop", "")]))])
+  let quiet_meta = base_codec::json_stringify(cj_get(job_shown(quiet, clock), "meta").unwrap_or(base_codec::json_null()))
+  if quiet_meta.contains("ledger.md") || !quiet_meta.contains("\"word\"") { panic("its word where its run said nothing: " + quiet_meta) }
+}

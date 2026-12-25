@@ -12,11 +12,14 @@ concurrency:
   cancel-in-progress: false
 permissions:
   contents: read
+  deployments: read
   actions: read
 env:
   # Bound stalled Git HTTPS pack transfers so actions/checkout@v5 retries instead of hanging until 5m cancel.
   GIT_HTTP_LOW_SPEED_LIMIT: '1024'
   GIT_HTTP_LOW_SPEED_TIME: '20'
+  # A stable desktop app never goes out without the station it runs with nobody signed in (scripts/app-station.ts).
+  STILLFAIL_STATION_REQUIRED: '1'
 jobs:
   plan:
     if: github.repository_owner == 'AFK-surf' && github.ref == 'refs/heads/main'
@@ -28,6 +31,7 @@ jobs:
       build: ${{ steps.plan.outputs.version }}
       tui: ${{ steps.tui.outputs.made }}
       web: ${{ steps.plan.outputs.web }}
+      pipeline_run: ${{ steps.plan.outputs.pipeline_run }}
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
@@ -38,7 +42,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_REVISION: ${{ inputs.revision }}
-        run: python3 .github/stable-plan.py
+        run: |
+          DEPLOYED_STABLE_SHA=$(python3 scripts/deployed-marker.py get deployed/stable --fallback-tag deployed/stable)
+          if [ -n "$DEPLOYED_STABLE_SHA" ] && ! git cat-file -e "$DEPLOYED_STABLE_SHA^{commit}" 2>/dev/null; then
+            # The version check counts ancestors, including commits on release branches.
+            git fetch --no-tags --filter=blob:none origin "$DEPLOYED_STABLE_SHA"
+          fi
+          export DEPLOYED_STABLE_SHA
+          python3 .github/stable-plan.py
       # (a version on an app's feed already is never built again: its names are written once, scripts/release-put.sh;
       # a release that failed in part is finished by "Re-run failed jobs" in the run that published the rest, FB-138)
       - name: Refuse a version already published
@@ -62,7 +73,7 @@ jobs:
   # on 2026-11-11 still.fail's took 2m09s and monoid's was cut at the job's 5, which skipped the release after.
   android:
     needs: plan
-    runs-on: [self-hosted, macos-ci]
+    runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 10
     outputs:
@@ -75,11 +86,37 @@ jobs:
       - run: echo "JOB_END=$(( $(date +%s) + 10 * 60 - 15 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}', fetch-depth: 0 }
-      - uses: ./.github/actions/setup-mac
+      - uses: ./.github/actions/setup
+        with: { pnpm: 'false' }
       - uses: ./.github/actions/natives
-      # pionc at the pure-Pion UI's pin (pion/app/TOOLCHAIN), bootstrapped once a pin on this machine's disk
-      # as pipeline.yml's beta android has it (pion/station/scripts/ensure-pionc.sh)
-      - name: The pure-Pion UI's pionc
+      # Take only the SDK setup from this workflow's revision. Build with the selected release's scripts.
+      - uses: actions/checkout@v7
+        with:
+          ref: "${{ github.sha }}"
+          path: .ci-workflow
+          sparse-checkout: .github/actions/setup-android-release
+          persist-credentials: false
+      - uses: ./.ci-workflow/.github/actions/setup-android-release
+      - run: rm -rf .ci-workflow
+      - name: Support releases that use BSD lockf
+        run: |
+          if grep -q '^ *lockf -k ' scripts/release.sh; then
+            mkdir -p "$RUNNER_TEMP/bin"
+            cat > "$RUNNER_TEMP/bin/lockf" <<'SH'
+          #!/bin/sh
+          [ "$1" = -k ] || exit 2
+          shift
+          exec flock "$@"
+          SH
+            chmod +x "$RUNNER_TEMP/bin/lockf"
+            echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          fi
+      - if: hashFiles('pion/app/scripts/check-toolchain.sh') != ''
+        uses: ./.github/actions/pion-ui
+        with: { slot: android, seed: pion-ui-cas-host-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
+      - &legacy-pion
+        name: Bootstrap pionc for releases before the pin reader
+        if: hashFiles('pion/app/scripts/check-toolchain.sh') == ''
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
@@ -106,12 +143,11 @@ jobs:
           echo "PIONC=$pionc" >> "$GITHUB_ENV"
       - name: Build and sign the stable Android app with its original signing key
         env:
+          ANDROID_PION_SAVE_JNI: ${{ runner.temp }}/android-jni
           ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
           RELEASE_DIR: ${{ runner.temp }}/release
         run: sh .github/release.sh --stable android
-      # Stage the APK and symbols from Mini1 directly via Cloudflare's API (~15-20 s instead of computing and uploading
-      # ~75 MB of deltas over Mini1's home uplink for ~5-6 minutes, 45502063213). Staging keeps any existing APK of the
-      # same version untouched until android-feeds publishes APK, deltas, and android/latest.json together on ubuntu-24.04.
+      # Stage files until android-feeds publishes the APK, deltas and feed together.
       - name: Stage its files and hand the feed to android-feeds
         id: hand
         env:
@@ -132,6 +168,7 @@ jobs:
         id: monoid-build
         continue-on-error: true
         env:
+          ANDROID_PION_PREBUILT_JNI: ${{ runner.temp }}/android-jni
           ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
           RELEASE_DIR: ${{ runner.temp }}/monoid
         run: |
@@ -196,12 +233,10 @@ jobs:
           sh scripts/release-put.sh --drop $HANDED
 
   # The Mac app (pion/app/scripts/mac-app.sh's `stable` variant: fail.still.desktop, signed by the same team, so an
-  # installed Electron app's updater moves it over, its data and sign-in kept). Built warm on Mini1 and handed to macos-26
-  # (`desktop`) through R2 (`--hand`): Mini1's home uplink aborted Apple's notarytool S3 uploads (45671338999,
-  # 2026-11-25), just as pipeline.yml's beta desktop moved signing and notarization to macos-26.
+  # installed Electron app's updater moves it over, its data and sign-in kept). Pass the unsigned bundle to desktop through R2.
   desktop-build:
     needs: plan
-    runs-on: [self-hosted, macos-ci]
+    runs-on: macos-26
     environment: production
     timeout-minutes: 10
     outputs:
@@ -209,46 +244,86 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
     steps:
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}', fetch-depth: 0 }
-      - uses: ./.github/actions/setup-mac
+      - uses: ./.github/actions/setup
+        with: { pnpm: 'false' }
+      # Keep the native shell fallback on the runner's rustup toolchain, including on older checkouts.
+      - run: |
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
+          echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
       - uses: ./.github/actions/natives
-      # (as android's: pionc at pion/app/TOOLCHAIN, kept on Mini1's disk, for link-stillfail.sh macos)
-      - name: The pure-Pion UI's pionc
+      - if: hashFiles('pion/app/scripts/check-toolchain.sh') != ''
+        uses: ./.github/actions/pion-ui
+        with: { slot: desktop-mac, token: "${{ secrets.PION_TOKEN }}" }
+      - *legacy-pion
+      # Match both paths in the beta cache. Only an exact hit can supply the release binary: any other entry holds another
+      # version's, which the build below replaces.
+      - id: updater
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            pion/app/out/mac/stillfail-updater-darwin-arm64
+            ~/.cache/pion-station-toolchain
+          key: app-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN', 'pion/station/scripts/ensure-pionc.sh') }}
+          restore-keys: app-mac-updater-v2-
+      - if: steps.updater.outputs.cache-hit == 'true'
+        run: |
+          updater="$GITHUB_WORKSPACE/pion/app/out/mac/stillfail-updater-darwin-arm64"
+          chmod +x "$updater"
+          echo "INVAR_UPDATER_BIN=$updater" >> "$GITHUB_ENV"
+      - if: steps.updater.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+          restore-keys: pion-station-toolchain-darwin-arm64-v1-
+      # A release whose updater inputs are not main's finds no exact entry, or main's next save has pruned it. The updater
+      # has its own compiler (pion/station/TOOLCHAIN): pion-ui above exported the app's, which ensure-pionc.sh would take
+      # and which can refuse the updater's native packages, so none of its variables reach this build.
+      - name: Build stillfail-updater (darwin-arm64)
+        if: steps.updater.outputs.cache-hit != 'true'
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          PION_REQUIRE_PINNED: "1"
         run: |
-          # (each pin held to one 40-hex lowercase commit, as pion/app/scripts/check-toolchain.sh --read holds it, which an
-          # older release has not: exactly 40 bytes, or 41 ending in a single LF, bytewise (LC_ALL=C); no blank line, NUL
-          # or CR reaches the file ensure-pionc.sh reads, the outputs or the steps' shell lines)
-          export LC_ALL=C
-          pin() {
-            [ -f "$1" ] || return 1
-            case "$(wc -c < "$1" | tr -d ' ')" in
-              40) ;;
-              41) [ "$(tail -c 1 "$1" | od -An -tx1 | tr -d ' \n')" = 0a ] || return 1 ;;
-              *) return 1 ;;
-            esac
-            [ "$(head -c 40 "$1" | tr -d '0-9a-f' | wc -c | tr -d ' ')" = 0 ] || return 1
-            head -c 40 "$1"
-          }
-          hex40() { case "$1" in *[!0-9a-f]* | '') return 1 ;; esac; [ "${#1}" -eq 40 ]; }
-          sha=$(pin pion/app/TOOLCHAIN) || { echo "::error::pion/app/TOOLCHAIN is not one line of a 40-hex lowercase commit"; exit 1; }
-          hex40 "$sha" || { echo "::error::the pure-Pion UI's pin is not one 40-hex commit"; exit 1; }
-          printf '%s\n' "$sha" > "$RUNNER_TEMP/pion-ui-toolchain"
-          pionc=$(PION_TOOLCHAIN_FILE="$RUNNER_TEMP/pion-ui-toolchain" sh pion/station/scripts/ensure-pionc.sh --print-path)
-          "$pionc" --version
-          echo "PIONC=$pionc" >> "$GITHUB_ENV"
-      - name: Build the unsigned stable Mac app warm on Mini1
+          set -eu
+          unset PIONC PION_QBE PION_RT_SRC PION_RT_DIR PION_RT_LIB PION_TOOLCHAIN_DIR PION_TOOLCHAIN_FILE
+          # (the token for this step's git alone, as pion-ui gives it)
+          if [ -n "${PION_TOKEN:-}" ]; then
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            export GIT_CONFIG_VALUE_0
+          fi
+          updater="$GITHUB_WORKSPACE/pion/app/out/mac/stillfail-updater-darwin-arm64"
+          mkdir -p "${updater%/*}"
+          rm -f "$updater"
+          MACOSX_DEPLOYMENT_TARGET=12.0 bash pion/updater/scripts/build.sh darwin-arm64 "$updater.tmp"
+          minos=$(otool -l "$updater.tmp" | awk '/LC_BUILD_VERSION/ { b = 1 } b && $1 == "minos" && m == "" { m = $2 } END { print m }')
+          [ "$minos" = "12.0" ] || { echo "::error::stillfail-updater minos=$minos (expected 12.0)"; exit 1; }
+          "$updater.tmp" --version
+          mv "$updater.tmp" "$updater"
+          echo "INVAR_UPDATER_BIN=$updater" >> "$GITHUB_ENV"
+      - name: Build the unsigned stable Mac app
         run: |
           set -eu
           build=$(git rev-list --count HEAD)
-          mbui_cache=${MBUI_MAC_CACHE:-$HOME/stillfail-ci/mbui-mac-stable}
+          app_cache=${STILLFAIL_MAC_CACHE:-$HOME/stillfail-ci/mbui-mac-stable}
           rm -rf "$RUNNER_TEMP/unsigned"
           beta=pion/app/scripts/beta.sh
-          MBUI_CACHE="$mbui_cache" bash "$beta" tools mac
-          MBUI_CACHE="$mbui_cache" MBUI_TOOLS="$mbui_cache/tools" MBUI_VARIANT=stable \
-            UNSIGNED=1 MAC_SIGN_IDENTITY=- MBUI_SKIP_DMG=1 RELEASE_DIR="$RUNNER_TEMP/unsigned" \
+          STILLFAIL_CACHE="$app_cache" bash "$beta" tools mac
+          rm -rf "$RUNNER_TEMP/unsigned/symmaps"
+          STILLFAIL_CACHE="$app_cache" STILLFAIL_TOOLS="$app_cache/tools" \
+            STILLFAIL_VARIANT=stable \
+            UNSIGNED=1 MAC_SIGN_IDENTITY=- STILLFAIL_SKIP_DMG=1 RELEASE_DIR="$RUNNER_TEMP/unsigned" \
+            DESKTOP_MAC_SYMMAP_DIR="$RUNNER_TEMP/unsigned/symmaps" \
             bash "$beta" mac
           rm -f "pion/app/out/mac/stillfail-$build-arm64-mac.zip"
           check=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/stillfail-ui.XXXXXX")
@@ -265,8 +340,7 @@ jobs:
         run: |
           set -eu
           set -o pipefail
-          # Keep macos-ci non-shallow (no --depth=1 / --filter) if the release checkout predates this workflow's commit.
-          git cat-file -e "$GITHUB_SHA:scripts/release-put.sh" 2>/dev/null || git fetch origin "$GITHUB_SHA"
+          git cat-file -e "$GITHUB_SHA:scripts/release-put.sh" 2>/dev/null || git fetch --filter=blob:none origin "$GITHUB_SHA"
           git show "$GITHUB_SHA:scripts/release-put.sh" > "$RUNNER_TEMP/release-put.sh"
           STILLFAIL_RELEASE_TOOLS_ROOT="$GITHUB_WORKSPACE" sh "$RUNNER_TEMP/release-put.sh" --hand "$RUNNER_TEMP/unsigned" | tee "$RUNNER_TEMP/hand.out"
           echo "key=$(tail -1 "$RUNNER_TEMP/hand.out")" >> "$GITHUB_OUTPUT"
@@ -280,10 +354,18 @@ jobs:
     environment: production
     timeout-minutes: 10
     env:
-      MBUI_FRESH: 1
+      STILLFAIL_FRESH: 1
       HANDED: ${{ needs.desktop-build.outputs.hand }}
     steps:
-      - run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
+      - run: |
+          echo "JOB_END=$(( $(date +%s) + 10 * 60 - 5 ))" >> "$GITHUB_ENV"
+          sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}' }
       - run: bash scripts/git-history.sh # its build is the commits in the history
@@ -315,7 +397,7 @@ jobs:
           MACOS_DEVELOPER_ID_KEYCHAIN_B64_2: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_2 }}
           KEYCHAIN_PASSWORD_AFK: ${{ secrets.KEYCHAIN_PASSWORD_AFK }}
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-          MBUI_MAC_FROM: ${{ runner.temp }}/mac-unsigned/still.fail.app
+          STILLFAIL_MAC_FROM: ${{ runner.temp }}/mac-unsigned/still.fail.app
         run: sh .github/release-desktop.sh --stable
       - name: Drop the staged unsigned Mac handoff
         continue-on-error: true
@@ -324,6 +406,28 @@ jobs:
         run: |
           # shellcheck disable=SC2086 # names, one word each
           STILLFAIL_RELEASE_TOOLS_ROOT="$GITHUB_WORKSPACE" sh "$RUNNER_TEMP/release-put.sh" --drop $HANDED
+      - id: symmap-budget
+        name: Check remaining job budget for symbol map upload
+        continue-on-error: true
+        run: |
+          left=$(( ${JOB_END:-0} - $(date +%s) ))
+          if [ "$left" -ge 90 ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::skipping desktop-mac symbol map upload: only ${left} s left (< 90 s)"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Upload darwin-arm64 desktop-mac symbol map
+        if: steps.symmap-budget.outputs.run == 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-mac-symmap-stable-darwin-arm64-${{ needs.plan.outputs.sha }}
+          path: ${{ runner.temp }}/unsigned/symmaps
+          if-no-files-found: ignore
+          retention-days: 90
+          compression-level: 0
 
   # The Windows app (pion/app/scripts/win.sh's `stable` variant: fail.still.desktop, its installer run by an installed
   # Electron app's updater, its data and sign-in kept), as the beta's became on 2026-10-26: built as the pipeline's
@@ -353,8 +457,8 @@ jobs:
           path: |
             out/win-updater
             ~/.cache/pion-station-toolchain
-          key: mbui-win-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
-          restore-keys: mbui-win-updater-v2-
+          key: app-win-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN', 'pion/station/scripts/ensure-pionc.sh') }}
+          restore-keys: app-win-updater-v2-
       - if: steps.updater-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6
         with:
@@ -414,6 +518,7 @@ jobs:
     # engine, core.hbc and, for a core.hbc not kept, pnpm and the core's packages; a newer one none of them)
     steps:
       - shell: pwsh
+        if: runner.environment == 'github-hosted'
         run: |
           $t = Get-Date
           $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA, "$env:USERPROFILE\.cache", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup")
@@ -427,12 +532,15 @@ jobs:
               if (Test-Path $vsRoot) { $paths += $vsRoot }
             }
           }
-          Add-MpPreference -ExclusionPath $paths
+          # (a runner whose Defender service is stopped refuses it, 0x800106ba: it scans nothing then, so go on)
           $rt = "exclusions-only"
-          try {
-            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
-            if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
-          } catch {}
+          try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop } catch { $rt = "unavailable" }
+          if ($rt -ne "unavailable") {
+            try {
+              Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+              if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+            } catch {}
+          }
           "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       # (the natives' keys are git's blobs: the checkout as git has it)
       - run: git config --global core.autocrlf false
@@ -454,7 +562,7 @@ jobs:
         with:
           name: stable-updater-win-x64-${{ needs.plan.outputs.sha }}
           path: ${{ runner.temp }}/updater
-      - run: echo "MBUI_UPDATER_BIN=$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-x64.exe" >> "$GITHUB_ENV"
+      - run: p="$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-x64.exe"; echo "INVAR_UPDATER_BIN=$p" >> "$GITHUB_ENV"
       - uses: ./.github/actions/msvc
       # (ghostty-vt's too where the release's checkout names it; win.sh gets it itself otherwise)
       - name: The Windows natives' keys
@@ -493,14 +601,14 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .ci/hbc
-          key: mbui-win-hbc-${{ needs.plan.outputs.sha }}
-          restore-keys: mbui-win-hbc-
+          key: app-win-hbc-${{ needs.plan.outputs.sha }}
+          restore-keys: app-win-hbc-
       - name: The core's bytecode, kept?
         if: steps.core.outputs.legacy == '1'
         id: hbc
         run: |
           # the build's number, as release.sh has it: core.hbc's key says when it was built (core.sh built_at_define), so asked without it no key was the release's
-          export MBUI_BUILD=$(git rev-list --count HEAD)
+          export INVAR_BUILD=$(git rev-list --count HEAD)
           export HERMESC=$(cygpath -m "$(node scripts/native.ts path engine win32-x64)/hermesc.exe")
           bash pion/app/scripts/core.sh hermes-kept || exit 0
           echo "kept=true" >> "$GITHUB_OUTPUT"
@@ -567,7 +675,7 @@ jobs:
           node scripts/release-deltas.ts "$RUNNER_TEMP/release" --deadline 200
           sh scripts/release-put.sh "$RUNNER_TEMP/release"
 
-  # The stable Windows app for Windows on ARM64 (fail.still.desktop's, MBUI_WIN_ARCH=arm64), on win-arm64/latest.json
+  # The stable Windows app for Windows on ARM64 (fail.still.desktop's, STILLFAIL_WIN_ARCH=arm64), on win-arm64/latest.json
   # alone: built as desktop-win builds x64's, cross on x64 Windows (pion/app/scripts/win.sh). The pure-Pion UI's with
   # Visual Studio's x64 clang named aarch64-pc-windows-msvc-clang(++) (pionc's arm64_win) and desktop-win-arm64's CAS
   # slot, as pipeline.yml's desktop-win-arm64. Skip if the revision has no ARM64 release.
@@ -586,9 +694,10 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       MSYS: winsymlinks:nativestrict
       HBC_CACHE: ${{ github.workspace }}/.ci/hbc
-      MBUI_WIN_ARCH: arm64
+      STILLFAIL_WIN_ARCH: arm64
     steps:
       - shell: pwsh
+        if: runner.environment == 'github-hosted'
         run: |
           $t = Get-Date
           $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA, "$env:USERPROFILE\.cache")
@@ -602,12 +711,15 @@ jobs:
               if (Test-Path $vsRoot) { $paths += $vsRoot }
             }
           }
-          Add-MpPreference -ExclusionPath $paths
+          # (a runner whose Defender service is stopped refuses it, 0x800106ba: it scans nothing then, so go on)
           $rt = "exclusions-only"
-          try {
-            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
-            if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
-          } catch {}
+          try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop } catch { $rt = "unavailable" }
+          if ($rt -ne "unavailable") {
+            try {
+              Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+              if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+            } catch {}
+          }
           "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
@@ -646,7 +758,7 @@ jobs:
           name: stable-updater-win-arm64-${{ needs.plan.outputs.sha }}
           path: ${{ runner.temp }}/updater
       - if: steps.made.outputs.made == '1'
-        run: echo "MBUI_UPDATER_BIN=$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-arm64.exe" >> "$GITHUB_ENV"
+        run: p="$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-arm64.exe"; echo "INVAR_UPDATER_BIN=$p" >> "$GITHUB_ENV"
       - name: The ARM64 shell and ghostty-vt, prebuilt (a legacy release's engine too, and x64's hermesc)
         if: steps.made.outputs.made == '1'
         run: |
@@ -681,13 +793,13 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .ci/hbc
-          key: mbui-win-hbc-${{ needs.plan.outputs.sha }}
-          restore-keys: mbui-win-hbc-
+          key: app-win-hbc-${{ needs.plan.outputs.sha }}
+          restore-keys: app-win-hbc-
       - name: The core's bytecode, kept?
         if: steps.made.outputs.made == '1' && steps.made.outputs.legacy == '1'
         id: hbc
         run: |
-          export MBUI_BUILD=$(git rev-list --count HEAD)
+          export INVAR_BUILD=$(git rev-list --count HEAD)
           export HERMESC=$(cygpath -m "$(node scripts/native.ts path engine win32-x64)/hermesc.exe")
           bash pion/app/scripts/core.sh hermes-kept || exit 0
           echo "kept=true" >> "$GITHUB_OUTPUT"
@@ -797,7 +909,7 @@ jobs:
 
   # monoid's Mac app: still.fail's stable one (as the desktop job put it) renamed, not built again: the same program,
   # Hermes, bytecode and icon, its own Info.plist, program name and updater id (pion/app/scripts/mac-app.sh
-  # MBUI_MAC_FROM), signed and notarized as monoid, put in monoid's bucket.
+  # STILLFAIL_MAC_FROM), signed and notarized as monoid, put in monoid's bucket.
   monoid-desktop:
     needs: [plan, desktop]
     if: ${{ !cancelled() && needs.desktop.result == 'success' }}
@@ -805,9 +917,15 @@ jobs:
     environment: production
     timeout-minutes: 5
     env:
-      MBUI_FRESH: 1
+      STILLFAIL_FRESH: 1
     steps:
       - run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}' }
       - run: bash scripts/git-history.sh # its build is the commits in the history
@@ -822,7 +940,7 @@ jobs:
         run: |
           zip="stillfail-0.1.$(git rev-list --count HEAD)-arm64-mac.zip"
           curl -fsS -o "$RUNNER_TEMP/$zip" "https://app.still.fail/releases/desktop/$zip"
-          export MBUI_MAC_FROM="$RUNNER_TEMP/$zip"
+          export STILLFAIL_MAC_FROM="$RUNNER_TEMP/$zip"
           sh .github/release-desktop.sh --product monoid --stable
 
   monoid-desktop-win:
@@ -847,7 +965,7 @@ jobs:
 
   # The app's page for a web built here (plan's web=build: a release branch's commit, never on beta, or a main commit
   # whose run kept no artifact). Build and check the same Pion bundle as beta.
-  mbui-web:
+  app-web:
     needs: plan
     if: needs.plan.outputs.web == 'build'
     runs-on: ubuntu-24.04
@@ -859,7 +977,7 @@ jobs:
       - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}' }
       - uses: ./.github/actions/node
-      # (the toolchain, checkouts and CAS the pipeline's mbui-web keeps on main, read alone here)
+      # (the toolchain, checkouts and CAS the pipeline's app-web keeps on main, read alone here)
       - id: pin
         run: |
           # (each pin held to one 40-hex lowercase commit, as pion/app/scripts/check-toolchain.sh --read holds it, which an
@@ -888,7 +1006,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
       - uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-web-tools
@@ -929,7 +1047,7 @@ jobs:
             git -C "$PION_SRC" checkout -q FETCH_HEAD
             SEED_FLAG=""
             [ "${{ steps.pin.outputs.use_seed }}" != "true" ] || SEED_FLAG="--use-seed"
-            # (the fast linker, lld or else gold, for this build alone, as pipeline.yml's mbui-web builds it)
+            # (the fast linker, lld or else gold, for this build alone, as pipeline.yml's app-web builds it)
             TOOLCHAIN_CC=cc
             for ld_name in lld gold; do
               if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld="$ld_name" -o "$RUNNER_TEMP/ld_probe" 2>/dev/null; then
@@ -956,37 +1074,69 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/client-core/pion.lock') }}
           restore-keys: |
-            pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
+      # (pdf-worker.wasm is folio's worker at the revision pion.lock pins, as build-stillfail.sh looks it up, built by
+      # this pionc and this wasm-opt alone: a new pin, pionc or wasm-opt is a new key, never an old module)
+      - id: pdf-key
+        run: |
+          set -eu
+          folio=$(awk '/^name = "folio_worker"$/ {f=1} f && /^rev = / {gsub(/"/, "", $3); print $3; exit}' pion/app/pion.lock)
+          [ -n "$folio" ] || folio=$(awk '/^name = "folio_text"$/ {f=1} f && /^rev = / {gsub(/"/, "", $3); print $3; exit}' pion/app/pion.lock)
+          [ -n "$folio" ] || { echo "::error::no folio_worker revision in pion/app/pion.lock"; exit 1; }
+          wopt=$("$PION_WASM_OPT" --version)
+          printf 'pdf-worker: pionc %s, folio %s, %s\n' "${{ steps.pin.outputs.pion_sha }}" "$folio" "$wopt"
+          echo "hash=$(printf '%s\n%s\n%s' "${{ steps.pin.outputs.pion_sha }}" "$folio" "$wopt" | sha256sum | cut -c1-64)" >> "$GITHUB_OUTPUT"
+      - id: pdf-worker
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-pdf-worker/${{ steps.pdf-key.outputs.hash }}
+          key: pion-pdf-worker-linux-x64-v1-${{ steps.pdf-key.outputs.hash }}
+      # (pdf-worker.wasm the pipeline's app-web saved under the same key, read alone here; a miss builds it)
       - run: |
-          "$PIONC" fetch pion/app > /dev/null
+          git cat-file -e "$GITHUB_SHA:scripts/pion-fetch-retry.sh" 2>/dev/null || git fetch --depth=1 --filter=blob:none origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:scripts/pion-fetch-retry.sh" > "$RUNNER_TEMP/pion-fetch-retry.sh"
+          bash "$RUNNER_TEMP/pion-fetch-retry.sh" "$PIONC" pion/app > /dev/null
+          PDF_DIR="$HOME/.cache/pion-pdf-worker/${{ steps.pdf-key.outputs.hash }}"
+          if [ -f "$PDF_DIR/pdf-worker.wasm" ]; then export PDF_WASM_DIR="$PDF_DIR"; fi
           bash pion/app/scripts/web-app.sh
-      # (the pure-Pion bundle as it is served, checked as the pipeline's mbui-web checks the beta's: its core round
-      # trips in Node, and a wasm over 20 MiB refused as one wasm-opt did not run on)
       - run: |
           set -eu
           node pion/app/scripts/test-stillfail-web.mjs web/public/mbui
-          wasm=web/public/mbui/stillfail_web.wasm
-          size=$(stat -c %s "$wasm")
           ( cd web/public/mbui && for f in *.wasm *.js *.mjs; do
               printf '%-24s raw %10d  gz9 %10d\n' "$f" "$(wc -c < "$f")" "$(gzip -9 -c "$f" | wc -c)"
             done )
-          if [ "$size" -gt $((20 * 1024 * 1024)) ]; then
-            echo "::error::$wasm is $size bytes: over 20 MiB, wasm-opt did not run on it (PION_WASM_OPT=${PION_WASM_OPT:-})"
-            exit 1
-          fi
+          # Keep 1 MiB below the Cloudflare Pages limit for each file (temporary headroom pending pion 112ad995 + wasm slimming).
+          for wasm in web/public/mbui/stillfail_web.wasm web/public/mbui/core.wasm; do
+            size=$(stat -c %s "$wasm")
+            if [ "$size" -gt $((24 * 1024 * 1024)) ]; then
+              echo "::error::$wasm ($size bytes) exceeds the 24 MiB budget. Cloudflare Pages limits each file to 25 MiB. (PION_WASM_OPT=${PION_WASM_OPT:-})"
+              exit 1
+            fi
+          done
       - uses: actions/upload-artifact@v7
-        with: { name: "mbui-web-stable-${{ needs.plan.outputs.sha }}", path: web/public/mbui, retention-days: 1 }
+        with: { name: "app-web-stable-${{ needs.plan.outputs.sha }}", path: web/public/mbui, retention-days: 1 }
 
   web:
-    needs: [plan, android, desktop, desktop-win, mbui-web]
-    if: ${{ !cancelled() && needs.android.result == 'success' && needs.desktop.result == 'success' && needs.desktop-win.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.mbui-web.result) }}
+    needs: [plan, android, desktop, desktop-win, app-web]
+    if: ${{ !cancelled() && needs.android.result == 'success' && needs.desktop.result == 'success' && needs.desktop-win.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.app-web.result) }}
     runs-on: ubuntu-24.04
     environment: production
-    timeout-minutes: 5
+    timeout-minutes: 8
+    outputs:
+      prev_stillfail_web_hash: ${{ steps.prev-web.outputs.stillfail_web }}
+      prev_core_hash: ${{ steps.prev-web.outputs.core }}
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - name: Record prior stable WASM hashes
+        id: prev-web
+        run: |
+          out=$(curl -fsSL --max-time 10 -H "user-agent: stillfail-deploy" https://app.still.fail/build.json 2>/dev/null || true)
+          app_h=$(printf '%s' "$out" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")||"{}"); const h = d?.wasmHashes?.["stillfail_web.wasm"]; console.log(typeof h === "string" && /^[0-9a-f]{16,}$/.test(h) ? h.slice(0,16) : "");' 2>/dev/null || true)
+          core_h=$(printf '%s' "$out" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")||"{}"); const h = d?.wasmHashes?.["core.wasm"]; console.log(typeof h === "string" && /^[0-9a-f]{16,}$/.test(h) ? h.slice(0,16) : "");' 2>/dev/null || true)
+          echo "stillfail_web=$app_h" >> "$GITHUB_OUTPUT"
+          echo "core=$core_h" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}' }
       - run: bash scripts/git-history.sh main
@@ -994,7 +1144,7 @@ jobs:
       - run: cd cloud && pnpm install --frozen-lockfile --prefer-offline
       - if: needs.plan.outputs.web == 'build'
         uses: actions/download-artifact@v8
-        with: { name: "mbui-web-stable-${{ needs.plan.outputs.sha }}", path: web/public/mbui }
+        with: { name: "app-web-stable-${{ needs.plan.outputs.sha }}", path: web/public/mbui }
       - name: Build the release's web app and deploy it
         if: needs.plan.outputs.web == 'build'
         env:
@@ -1050,6 +1200,68 @@ jobs:
           rm -rf cloud/node_modules/.cache/wrangler
           STILLFAIL_REPO_ROOT="$GITHUB_WORKSPACE" python3 "$RUNNER_TEMP/promote-web.py" --revision "$RELEASE_REVISION"
 
+  deltas-web:
+    needs: [plan, web]
+    if: ${{ !cancelled() && needs.web.result == 'success' && (needs.plan.outputs.web == 'build' || needs.plan.outputs.web == 'artifact') }}
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            /scripts/
+            /shared/brotli-cache.ts
+            /shared/delta.ts
+            /shared/release-signed.ts
+            /shared/release-keys.ts
+            /.node-version
+            /.github/actions/node/
+          sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/node
+      - if: needs.plan.outputs.web == 'build'
+        uses: actions/download-artifact@v8
+        with: { name: "app-web-stable-${{ needs.plan.outputs.sha }}", path: "${{ runner.temp }}/app" }
+      - name: Download promoted web artifact
+        if: needs.plan.outputs.web == 'artifact'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/web-art" "$RUNNER_TEMP/app"
+          run_id=$(gh api "repos/${{ github.repository }}/actions/artifacts?name=cloud-web-pion-$SHA&per_page=10" --jq '.artifacts | map(select(.expired == false)) | .[0].workflow_run.id // empty')
+          if [ -z "$run_id" ]; then
+            echo "::warning::deltas-web: cloud-web-pion-$SHA artifact not found"
+            exit 0
+          fi
+          gh run download "$run_id" -n "cloud-web-pion-$SHA" -D "$RUNNER_TEMP/web-art"
+          if [ -d "$RUNNER_TEMP/web-art/mbui" ]; then
+            cp -a "$RUNNER_TEMP/web-art/mbui/." "$RUNNER_TEMP/app/"
+          fi
+      - uses: actions/cache/restore@v6
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/stillfail-web-br
+          key: web-br-q11-v1-${{ github.sha }}
+          restore-keys: web-br-q11-v1-
+      - name: Web WASM deltas
+        env:
+          STILLFAIL_BROTLI_CACHE_DIR: ${{ runner.temp }}/stillfail-web-br
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          PREV_APP_HASH: ${{ needs.web.outputs.prev_stillfail_web_hash }}
+          PREV_CORE_HASH: ${{ needs.web.outputs.prev_core_hash }}
+        run: |
+          if [ -f "$RUNNER_TEMP/app/stillfail_web.wasm" ] || [ -f "$RUNNER_TEMP/app/core.wasm" ]; then
+            extra=""
+            [ -n "$PREV_APP_HASH" ] && extra="$extra --extra-base stillfail_web:$PREV_APP_HASH"
+            [ -n "$PREV_CORE_HASH" ] && extra="$extra --extra-base core:$PREV_CORE_HASH"
+            # shellcheck disable=SC2086 # extra flags are validated 16-hex hashes
+            node scripts/web-deltas.ts "$RUNNER_TEMP/app" --deadline 180 --no-manifest-write $extra
+          fi
+
   # The station's native parts of the release's revision, each where the release or the store (natives/: main's
   # natives-store copies the release's there, which keeps only 10 of a part, a few hours of main's) has it or else
   # built and published here, beside the apps' builds, so that the station job only fetches them: there, the readers of
@@ -1057,7 +1269,7 @@ jobs:
   # every run (2026-11-19). Seconds when all are there. The release's checkout is older than this workflow, its
   # native.ts maybe one that asks the release alone: what is in either is asked here, and only what neither has is
   # given to its `ensure --publish`. GitHub Linux builds the Linux and Windows targets.
-  # The Apple build runs on Mini1.
+  # GitHub's macos-26 builds Apple parts.
   station-natives-linux:
     needs: plan
     runs-on: ubuntu-24.04
@@ -1065,10 +1277,11 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write # the release native-artifacts' assets
+      actions: read # branch pipeline R2 native manifests
     env:
       WANT: >-
         pion-reader:linux-x64 station-pion:linux-x64 launcher:linux-x64 mesh:linux-x64 runner:linux-x64 screen-linux:linux-x64 launcher:win32-x64
-        mesh:win32-x64 runner:win32-x64 screen:win32-x64 agent-desktop:win32-x64 cli:linux-x64 cli:win32-x64
+        mesh:win32-x64 runner:win32-x64 screen:win32-x64 agent-desktop:win32-x64 cli:linux-x64 updater:linux-x64 cli:win32-x64 updater:win32-x64
     steps: &station-natives-linux-steps
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
@@ -1081,6 +1294,9 @@ jobs:
           missing=""
           for want in $WANT; do
             case "${want%%:*}" in
+              updater)
+                grep -q stillfail-updater scripts/station-bundle.sh || { echo "$want: not bundled by this revision"; continue; }
+                ;;
               station-pion|shell-apple-station)
                 grep -q stillfail-station-pion scripts/station-bundle.sh || { echo "$want: not bundled by this revision"; continue; }
                 ;;
@@ -1101,17 +1317,93 @@ jobs:
             else echo "$name: in neither, built here"; missing="$missing $want"; fi
           done
           echo "list=$missing" >> "$GITHUB_OUTPUT"
-      - if: steps.missing.outputs.list != ''
+      - &station-natives-staged
+        id: staged
+        name: Restore staged native archives from the pipeline run
+        if: steps.missing.outputs.list != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+          PIPELINE_RUN: ${{ needs.plan.outputs.pipeline_run }}
+          MISSING: ${{ steps.missing.outputs.list }}
+        run: |
+          read -ra missing_parts <<< "$MISSING"
+          if [ -z "${PIPELINE_RUN:-}" ]; then
+            echo "need_build=${missing_parts[*]}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          inbox="$RUNNER_TEMP/native-inbox"
+          mkdir -p "$inbox"
+          if ! git cat-file -e "$GITHUB_SHA:scripts/native-handoff.mjs" 2>/dev/null; then
+            git fetch --depth=1 --filter=blob:none origin "$GITHUB_SHA" \
+              || echo "::warning::staged natives: failed to fetch workflow revision $GITHUB_SHA"
+          fi
+          if git show "$GITHUB_SHA:scripts/native-handoff.mjs" > "$RUNNER_TEMP/native-handoff.mjs" 2>/dev/null; then
+            manifest_re="^natives(?:-mac(?:-reader|-shell-station|-station-pion|-(?:shell|mesh|rescue)-(?:darwin-arm64|ios-arm64|ios-sim-arm64))?|-win-reader|-(?:linux-x64|linux-arm64|win32-x64|win32-arm64|android-arm64|wasm32)(?:-(?:shell|mesh|rescue|other|readers))?)?-${RELEASE_SHA}$"
+            artifacts=""
+            if raw=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${PIPELINE_RUN}/artifacts?per_page=100" --jq '.artifacts[] | select(.expired == false) | .name' 2>&1); then
+              artifacts=$(printf '%s\n' "$raw" | node -e '
+                const re = new RegExp(process.argv[1]);
+                const fs = require("node:fs");
+                const lines = fs.readFileSync(0, "utf8").split(/\r?\n/);
+                for (const line of lines) if (re.test(line)) console.log(line);
+              ' "$manifest_re" | sort -u) || artifacts=""
+            else
+              echo "::warning::staged natives: failed to list artifacts for pipeline run ${PIPELINE_RUN}: ${raw}"
+            fi
+            downloaded=0
+            if [ -n "$artifacts" ]; then
+              while IFS= read -r art; do
+                [ -n "$art" ] || continue
+                if gh run download "$PIPELINE_RUN" -R "$GITHUB_REPOSITORY" -n "$art" -D "$inbox"; then
+                  downloaded=1
+                else
+                  echo "::warning::staged natives: failed to download artifact $art from run $PIPELINE_RUN"
+                fi
+              done <<< "$artifacts"
+            else
+              echo "staged natives: no matching native manifests in pipeline run $PIPELINE_RUN"
+            fi
+            if [ "$downloaded" = 1 ]; then
+              targets=$(for want in "${missing_parts[@]}"; do printf '%s\n' "${want#*:}"; done | sort -u | paste -sd, -)
+              if [ -n "$targets" ]; then
+                STILLFAIL_NATIVE_CACHE="" node "$RUNNER_TEMP/native-handoff.mjs" get "$inbox" "$RELEASE_SHA" --targets "$targets" \
+                  || echo "::warning::staged natives: native-handoff.mjs get failed for targets=$targets"
+              fi
+            fi
+          else
+            echo "::warning::staged natives: could not extract scripts/native-handoff.mjs from $GITHUB_SHA"
+          fi
+          restored=0
+          still_missing=""
+          for want in "${missing_parts[@]}"; do
+            part="${want%%:*}"
+            target="${want#*:}"
+            k=$(node scripts/native.ts key "$part" "$target")
+            name="${part}-${target}-${k}.tar.gz"
+            if [ -f "$inbox/$name" ]; then
+              echo "$name: restored from pipeline run $PIPELINE_RUN"
+              restored=1
+            else
+              echo "$name: not staged in pipeline run $PIPELINE_RUN, will build"
+              still_missing="$still_missing $want"
+            fi
+          done
+          if [ "$restored" = 1 ]; then
+            echo "STILLFAIL_NATIVE_INBOX=$inbox" >> "$GITHUB_ENV"
+          fi
+          echo "need_build=${still_missing# }" >> "$GITHUB_OUTPUT"
+      - if: steps.staged.outputs.need_build != ''
         uses: actions/checkout@v7
         with:
           ref: "${{ github.sha }}"
           path: .ci-workflow
           sparse-checkout: .github/actions/setup-native-linux
           persist-credentials: false
-      - if: steps.missing.outputs.list != ''
+      - if: steps.staged.outputs.need_build != ''
         uses: ./.ci-workflow/.github/actions/setup-native-linux
-        with: { parts: "${{ steps.missing.outputs.list }}" }
-      - if: contains(steps.missing.outputs.list, 'pion-reader:') || contains(steps.missing.outputs.list, 'station-pion:') || contains(steps.missing.outputs.list, 'cli:')
+        with: { parts: "${{ steps.staged.outputs.need_build }}" }
+      - if: steps.staged.outputs.need_build != '' && (contains(steps.staged.outputs.need_build, 'pion-reader:') || contains(steps.staged.outputs.need_build, 'station-pion:') || contains(steps.staged.outputs.need_build, 'cli:') || contains(steps.staged.outputs.need_build, 'updater:') || contains(steps.staged.outputs.need_build, 'runner:') || contains(steps.staged.outputs.need_build, 'launcher:'))
         uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
@@ -1126,6 +1418,7 @@ jobs:
         if: steps.missing.outputs.list != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           MISSING: ${{ steps.missing.outputs.list }}
         run: |
@@ -1145,8 +1438,9 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write # the release native-artifacts' assets
+      actions: read # branch pipeline R2 native manifests
     env:
-      WANT: pion-reader:linux-arm64 station-pion:linux-arm64 launcher:linux-arm64 mesh:linux-arm64 runner:linux-arm64 screen-linux:linux-arm64 cli:linux-arm64
+      WANT: pion-reader:linux-arm64 station-pion:linux-arm64 launcher:linux-arm64 mesh:linux-arm64 runner:linux-arm64 screen-linux:linux-arm64 cli:linux-arm64 updater:linux-arm64
     steps: *station-natives-linux-steps
 
   station-natives-win:
@@ -1156,6 +1450,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write # the release native-artifacts' assets
+      actions: read # branch pipeline R2 native manifests
     env:
       WANT: pion-reader:win32-x64 station-pion:win32-x64
     steps: *station-natives-linux-steps
@@ -1168,34 +1463,62 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write # the release native-artifacts' assets
+      actions: read # branch pipeline R2 native manifests
     env:
-      WANT: pion-reader:win32-arm64 station-pion:win32-arm64 launcher:win32-arm64 mesh:win32-arm64 runner:win32-arm64 rescue:win32-arm64 screen:win32-arm64 agent-desktop:win32-arm64 cli:win32-arm64
+      WANT: pion-reader:win32-arm64 station-pion:win32-arm64 launcher:win32-arm64 mesh:win32-arm64 runner:win32-arm64 rescue:win32-arm64 screen:win32-arm64 agent-desktop:win32-arm64 cli:win32-arm64 updater:win32-arm64
     steps: *station-natives-linux-steps
 
   station-natives-mac:
     needs: plan
-    runs-on: [self-hosted, macos-ci]
-    # (the releases bucket's token, for --publish-store: `gh release upload` from Shanghai's self-hosted Macs was cut at
-    # the job's 5 minutes, as main's natives-mac was)
+    runs-on: macos-26
     environment: production
     timeout-minutes: 5
     permissions:
       contents: write # the release native-artifacts' assets
+      actions: read # branch pipeline R2 native manifests
     env:
-      WANT: pion-reader:darwin-arm64 shell-apple-station:darwin-arm64 station-pion:darwin-arm64 launcher:darwin-arm64 mesh:darwin-arm64 runner:darwin-arm64 helper:darwin-arm64 cli:darwin-arm64
+      WANT: pion-reader:darwin-arm64 shell-apple-station:darwin-arm64 station-pion:darwin-arm64 launcher:darwin-arm64 mesh:darwin-arm64 runner:darwin-arm64 helper:darwin-arm64 cli:darwin-arm64 updater:darwin-arm64
     steps:
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         with:
           ref: '${{ needs.plan.outputs.sha }}'
-          fetch-depth: 0
-      - uses: ./.github/actions/setup-mac
+      - uses: ./.github/actions/node
       - *station-natives-missing
+      - *station-natives-staged
+      - if: steps.staged.outputs.need_build != ''
+        run: |
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
+          echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
+      - if: steps.staged.outputs.need_build != ''
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git
+          key: native-cargo-reg-v3-client-mac-${{ hashFiles('client/Cargo.lock') }}
+          restore-keys: native-cargo-reg-v3-client-mac-
+      - if: steps.staged.outputs.need_build != ''
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+          restore-keys: pion-station-toolchain-darwin-arm64-v1-
       - name: Build and publish what neither has
         if: steps.missing.outputs.list != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           MISSING: ${{ steps.missing.outputs.list }}
+          STATION_HOST_SYMMAP_DIR: ${{ runner.temp }}/symmaps
         run: |
           # shellcheck disable=SC2086 # part:target words
           if [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
@@ -1203,6 +1526,144 @@ jobs:
           else
             node scripts/native.ts ensure --publish $MISSING
           fi
+      - name: Upload darwin-arm64 station-pion symbol map
+        if: steps.missing.outputs.list != ''
+        uses: actions/upload-artifact@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          name: station-pion-symmap-darwin-arm64-${{ needs.plan.outputs.sha }}
+          path: ${{ runner.temp }}/symmaps
+          if-no-files-found: ignore
+          retention-days: 90
+          compression-level: 0
+
+  # Best-effort darwin-arm64 station-pion symbol map backfill when the pipeline run lacks one.
+  # Decoupled from station-natives-mac so missing symbol maps never force a rebuild of verified binaries
+  # or hold the stable release. Read-only: never publishes or modifies R2/Release native assets.
+  station-pion-symmap-mac:
+    needs: [plan]
+    runs-on: macos-26
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi </dev/null >/dev/null 2>&1 &
+      - id: symmap
+        name: Check whether pipeline run already has darwin-arm64 symbol map
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PIPELINE_RUN: ${{ needs.plan.outputs.pipeline_run }}
+        run: |
+          if [ -z "${PIPELINE_RUN:-}" ]; then
+            echo "missing=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if sym_arts=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${PIPELINE_RUN}/artifacts?per_page=100" --jq '.artifacts[] | select(.expired == false) | .name' 2>/dev/null); then
+            case "$sym_arts" in
+              *station-pion-symmap-darwin-arm64-*)
+                echo "station-pion-symmap-mac: pipeline run ${PIPELINE_RUN} already has darwin-arm64 symbol map; skipping"
+                echo "missing=false" >> "$GITHUB_OUTPUT"
+                ;;
+              *)
+                echo "station-pion-symmap-mac: pipeline run ${PIPELINE_RUN} lacks darwin-arm64 symbol map"
+                echo "missing=true" >> "$GITHUB_OUTPUT"
+                ;;
+            esac
+          else
+            echo "::warning::station-pion-symmap-mac: failed to list artifacts for pipeline run ${PIPELINE_RUN}; skipping"
+            echo "missing=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.symmap.outputs.missing == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: '${{ needs.plan.outputs.sha }}'
+      - id: support
+        name: Check whether release revision supports station-pion symbol maps
+        if: steps.symmap.outputs.missing == 'true'
+        run: |
+          if [ -f pion/station-host/scripts/build.sh ] \
+            && grep -q 'STATION_HOST_SYMMAP' pion/station-host/scripts/build.sh \
+            && grep -q stillfail-station-pion scripts/station-bundle.sh; then
+            echo "supported=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "station-pion-symmap-mac: release revision does not support STATION_HOST_SYMMAP or stillfail-station-pion; skipping"
+            echo "supported=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.symmap.outputs.missing == 'true' && steps.support.outputs.supported == 'true'
+        uses: ./.github/actions/node
+      - if: steps.symmap.outputs.missing == 'true' && steps.support.outputs.supported == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+          restore-keys: pion-station-toolchain-darwin-arm64-v1-
+      - id: build
+        name: Build station-pion (darwin-arm64) for symbol map only
+        if: steps.symmap.outputs.missing == 'true' && steps.support.outputs.supported == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          STATION_HOST_SYMMAP_DIR: ${{ runner.temp }}/symmaps
+          PIPELINE_RUN: ${{ needs.plan.outputs.pipeline_run }}
+          RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          # Fetch prebuilt shell-apple-station read-only (store, release, or pipeline handoff).
+          # Never compile Rust or publish/modify R2/Release assets here.
+          shell_dir=""
+          if shell_dir="$(node scripts/native.ts fetch shell-apple-station darwin-arm64 2>/dev/null)" \
+            && [ -f "$shell_dir/libstillfail_shell.a" ]; then
+            :
+          elif [ -n "${PIPELINE_RUN:-}" ]; then
+            inbox="$RUNNER_TEMP/native-inbox"
+            mkdir -p "$inbox"
+            if ! git cat-file -e "$GITHUB_SHA:scripts/native-handoff.mjs" 2>/dev/null; then
+              git fetch --depth=1 --filter=blob:none origin "$GITHUB_SHA" || true
+            fi
+            if git show "$GITHUB_SHA:scripts/native-handoff.mjs" > "$RUNNER_TEMP/native-handoff.mjs" 2>/dev/null \
+              && gh run download "$PIPELINE_RUN" -R "$GITHUB_REPOSITORY" -n "natives-mac-shell-station-${RELEASE_SHA}" -D "$inbox" 2>/dev/null; then
+              STILLFAIL_NATIVE_CACHE="" node "$RUNNER_TEMP/native-handoff.mjs" get "$inbox" "$RELEASE_SHA" --targets darwin-arm64 || true
+              shell_dir="$(STILLFAIL_NATIVE_INBOX="$inbox" node scripts/native.ts fetch shell-apple-station darwin-arm64 2>/dev/null || true)"
+            fi
+          fi
+          shell_lib="${shell_dir:+$shell_dir/libstillfail_shell.a}"
+          if [ -z "$shell_lib" ] || [ ! -f "$shell_lib" ]; then
+            echo "::warning::station-pion-symmap-mac: prebuilt shell-apple-station:darwin-arm64 not available; skipping"
+            echo "built=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git_auth=()
+          if [ -n "${PION_TOKEN:-}" ]; then
+            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            git_auth=(
+              GIT_CONFIG_COUNT=1
+              GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+              "GIT_CONFIG_VALUE_0=Authorization: Basic $auth_b64"
+            )
+          fi
+          env ${git_auth[@]+"${git_auth[@]}"} \
+            SHELL_LIB="$shell_lib" \
+            PION_REQUIRE_PINNED=1 \
+            bash pion/station-host/scripts/build.sh darwin-arm64 "$RUNNER_TEMP/stillfail-station-pion"
+          echo "built=true" >> "$GITHUB_OUTPUT"
+      - name: Upload darwin-arm64 station-pion symbol map
+        if: steps.build.outputs.built == 'true'
+        uses: actions/upload-artifact@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          name: station-pion-symmap-darwin-arm64-${{ needs.plan.outputs.sha }}
+          path: ${{ runner.temp }}/symmaps
+          if-no-files-found: ignore
+          retention-days: 90
+          compression-level: 0
 
   # Offer compatible apps before making the station update available. Built and signed as the pipeline's station job
   # builds the beta's, on GitHub's Mac (on Mini1, its uploads over the home line were cut at five minutes, 2026-11-17),
@@ -1213,7 +1674,7 @@ jobs:
   # (station-natives-*).
   station:
     needs: [plan, web, station-natives-linux, station-natives-linux-arm64, station-natives-win, station-natives-win-arm64, station-natives-mac]
-    # web needs mbui-web, skipped when web=artifact; without this, the default success() over a skipped ancestor skips
+    # web needs app-web, skipped when web=artifact; without this, the default success() over a skipped ancestor skips
     # this job and everything after it (0.1.8278, 2026-11-12).
     if: ${{ !cancelled() && needs.web.result == 'success' && needs.station-natives-linux.result == 'success' && needs.station-natives-linux-arm64.result == 'success' && needs.station-natives-win.result == 'success' && needs.station-natives-win-arm64.result == 'success' && needs.station-natives-mac.result == 'success' }}
     runs-on: macos-26
@@ -1223,17 +1684,17 @@ jobs:
       hand: ${{ steps.hand.outputs.key }}
     steps:
       - run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}' }
       - run: bash scripts/git-history.sh # the release's number is the commits in the history
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
-      # (the Node each platform's release names, kept by scripts/node-dist.sh: nodejs.org's tarballs and the packages
-      # made of them)
-      - uses: actions/cache@v6
-        with:
-          path: ~/Library/Caches/stillfail-build/station-ts/node
-          key: station-node-dist-${{ hashFiles('.node-version') }}
       - name: Build the stable station's release (each platform its revision's scripts/release.sh names) into a directory
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1355,13 +1816,13 @@ jobs:
   site:
     needs: [plan, web]
     if: ${{ !cancelled() && needs.web.result == 'success' }}
-    runs-on: [self-hosted, macos-ci]
+    runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}', fetch-depth: 0 }
-      - uses: ./.github/actions/setup-mac
+      - uses: ./.github/actions/setup
       - name: Deploy still.fail
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -1428,6 +1889,12 @@ jobs:
       TUI_BUILD: ${{ needs.plan.outputs.build }}
       TUI_COMMIT: ${{ needs.plan.outputs.sha }}
     steps:
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}' }
       - uses: ./.github/actions/node
@@ -1490,62 +1957,27 @@ jobs:
   done:
     needs: [plan, android, android-feeds, desktop, desktop-win, desktop-win-feeds, desktop-win-arm64, desktop-win-arm64-feeds, web, station, station-put, site, tui-put]
     if: ${{ !cancelled() && needs.web.result == 'success' && needs.station.result == 'success' && needs.station-put.result == 'success' && needs.site.result == 'success' && needs.android-feeds.result == 'success' && needs.desktop-win-feeds.result == 'success' && needs.desktop-win-arm64.result == 'success' && (needs.desktop-win-arm64.outputs.made != '1' || needs.desktop-win-arm64-feeds.result == 'success') && (needs.plan.outputs.tui != 'true' || needs.tui-put.result == 'success') }}
-    runs-on: [self-hosted, macos-ci]
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      contents: write
-      id-token: write # the clouds believe it as it tells them a release is out (scripts/release-told.sh)
+      contents: read
+      deployments: write
+      id-token: write
     steps:
       - uses: actions/checkout@v7
-        with: { persist-credentials: false, ref: '${{ needs.plan.outputs.sha }}', fetch-depth: 0 }
-      - name: Record the fully published stable revision
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/deployed-marker.py
+          sparse-checkout-cone-mode: false
+      - name: Record the published revision
         env:
+          GH_TOKEN: ${{ github.token }}
           RELEASE_REVISION: ${{ needs.plan.outputs.sha }}
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          # Update deployed/stable through GitHub's Git Refs API using macos-ci's own GitHub login (not the run's
-          # token, which lacks `workflows` scope and cannot point a ref at a commit touching `.github/workflows/`,
-          # 2026-10-02 e3ae7c10). Kept consistent with pipeline.yml `done` to avoid HTTPS `git-receive-pack`
-          # connection drops from Shanghai (`stable.yml` uses `fetch-depth: 0`), and kept inline because this
-          # checkout is the older release revision.
-          update_tag_api() {
-            local tag="$1" sha="$2" tok i
-            case "$sha" in ''|*[!0-9a-fA-F]*) return 1 ;; esac
-            tok=$(printf 'protocol=https\nhost=github.com\npath=%s\n\n' "$GITHUB_REPOSITORY" \
-              | env -u GITHUB_TOKEN -u GH_TOKEN GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null \
-              | sed -n 's/^password=//p' | head -n 1 | tr -d '\r' || true)
-            if [ -z "$tok" ] && command -v gh >/dev/null 2>&1; then
-              tok=$(env -u GITHUB_TOKEN -u GH_TOKEN gh auth token 2>/dev/null | head -n 1 | tr -d '\r' || true)
-            fi
-            case "$tok" in ''|*[\"\\]*|*$'\n'*) return 1 ;; esac
-            for i in 1 2 3; do
-              if printf 'header = "Authorization: Bearer %s"\n' "$tok" \
-                | curl -fsS --connect-timeout 10 --max-time 15 -K - \
-                    -X PATCH \
-                    -H "Accept: application/vnd.github+json" \
-                    -H "X-GitHub-Api-Version: 2022-11-28" \
-                    -H "Content-Type: application/json" \
-                    -d "{\"sha\":\"$sha\",\"force\":true}" \
-                    "https://api.github.com/repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" >/dev/null; then
-                echo "Updated tag '$tag' to $sha via GitHub API"
-                return 0
-              fi
-              [ "$i" = 3 ] && return 1
-              sleep 5
-            done
-          }
-          if ! update_tag_api deployed/stable "$RELEASE_REVISION"; then
-            echo "::warning::GitHub API tag update failed; falling back to git push"
-            git tag -f deployed/stable "$RELEASE_REVISION"
-            # (again on a dropped connection: one from macos-ci to github.com failed the tag's push alone, the beta out, main
-            # 30f68adc 41249459343, 2026-11-01)
-            for i in 1 2 3; do
-              git -c http.lowSpeedTime=45 push --no-verify -f "https://github.com/$GITHUB_REPOSITORY" refs/tags/deployed/stable && break
-              [ "$i" = 3 ] && exit 1; sleep 10
-            done
-          fi
+          python3 scripts/deployed-marker.py set deployed/stable "$RELEASE_REVISION"
           echo "Published stable 0.1.$RELEASE_VERSION from $RELEASE_REVISION" >> "$GITHUB_STEP_SUMMARY"
-      # (inline: this checkout is the release's revision, which can be older than scripts/release-told.sh)
       - name: Tell the clouds the release is out (their stations and apps read their feeds then)
         run: |
           for origin in https://app.still.fail https://app.youdid.wtf; do

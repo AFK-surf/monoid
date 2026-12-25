@@ -725,16 +725,16 @@ test("sessions-host-ops.json has 100% bidirectional set parity with Pion --sessi
     manifest.outbound.remote.node.length +
     manifest.outbound.remote.store.length +
     manifest.outbound.remote.tell.length;
-  assert.equal(totalOutboundOps, 176);
+  assert.equal(totalOutboundOps, 178);
   assert.equal(manifest.outbound.envelopes.actors.length, 9);
   assert.equal(manifest.outbound.envelopes.agents.length, 9);
   assert.equal(manifest.outbound.actor.words.length, 31);
   assert.equal(manifest.inbound.posts.actors.length, 9);
   assert.equal(manifest.inbound.posts.agents.length, 24);
-  assert.equal(manifest.inbound.calls.actor.length, 38);
+  assert.equal(manifest.inbound.calls.actor.length, 39);
   assert.equal(manifest.inbound.calls.jobs.length, 12);
   assert.equal(manifest.inbound.calls.live.length, 13);
-  assert.equal(manifest.inbound.calls.remote.length, 17);
+  assert.equal(manifest.inbound.calls.remote.length, 18);
 });
 
 test("every op in sessions-host-ops.json has a real handling path in the Node host", () => {

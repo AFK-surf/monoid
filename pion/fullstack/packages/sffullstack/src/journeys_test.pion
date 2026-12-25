@@ -22,7 +22,6 @@
 
 import "base_codec"
 import "effect"
-import "halt"
 import "sf"
 import "sfbase"
 import "sql_db"
@@ -153,7 +152,7 @@ fn fs_send_journey(seed : Int) -> Option[String] {
 fn fs_read_journey(seed : Int) -> Option[String] {
   let fs = Fs::new(seed)
   let th = fs_chat_of_three(fs)
-  match fs.st.store.set_read(FS_ME, th, 1L, fs.st.now) {
+  match fs.st.mark_read(th, 1L) {
     Ok(_) => ()
     Err(e) => return Some("station: " + e.message)
   }
@@ -221,7 +220,8 @@ fn fs_image_journey(seed : Int) -> Option[String] {
       fs.close()
       return Some("the image was shown failed")
     }
-    if fs.t.drawn_images().length() > 0 {
+    // (the screenshot's own picture: Comma's look draws its icons as pictures too, comma_ui's SVG icons)
+    if fs_drawn_picture(fs.t, "/shot.png") {
       settled = (fs.rt.now() - start).to_int()
     }
   }
@@ -234,6 +234,16 @@ fn fs_image_journey(seed : Int) -> Option[String] {
   None
 }
 
+/// Whether the last frame drew the picture handed over as the file ending `name`.
+fn fs_drawn_picture(t : ui::Tester, name : String) -> Bool {
+  for e in t.drawlist_images() {
+    if e.1.ends_with(name) {
+      return true
+    }
+  }
+  false
+}
+
 /// A chat with two unread messages open in a window shown but not in front (so this device reads none of it), read
 /// on another device of the viewer's (`PUT /threads/:id/read` there, `read` on the station's `/events`): the app's
 /// unread count gone at once with the chat still open, its unread line there all the while (it marks where this visit
@@ -241,7 +251,7 @@ fn fs_image_journey(seed : Int) -> Option[String] {
 fn fs_elsewhere_read_journey(seed : Int) -> Option[String] {
   let fs = Fs::new(seed)
   let th = fs_chat_of_three(fs)
-  match fs.st.store.set_read(FS_ME, th, 1L, fs.st.now) {
+  match fs.st.mark_read(th, 1L) {
     Ok(_) => ()
     Err(e) => return Some("station: " + e.message)
   }
@@ -313,12 +323,12 @@ fn fs_elsewhere_read_journey(seed : Int) -> Option[String] {
 /// it comes, once and in order, never an unread line over any of them nor one gone and back, and read as it comes (the
 /// station's read mark up to the last while the chat stays open); left and opened again, no unread line over them.
 /// With motion (as a person keeps it by default) a message said live comes in moving and is seen whole once in; with
-/// motion reduced (`MBUI_REDUCE_MOTION`) it comes at once, and is seen whole in the frame it comes.
+/// motion reduced (`INVAR_REDUCE_MOTION`) it comes at once, and is seen whole in the frame it comes.
 fn fs_live_journey(seed : Int, motion : Bool) -> Option[String] {
   let journey = if motion { "live" } else { "live_reduced" }
   let fs = Fs::new(seed, motion=motion)
   let th = fs_chat_of_three(fs)
-  match fs.st.store.set_read(FS_ME, th, 3L, fs.st.now) {
+  match fs.st.mark_read(th, 3L) {
     Ok(_) => ()
     Err(e) => return Some("station: " + e.message)
   }
@@ -486,7 +496,7 @@ fn fs_hex(c : Int) -> Int {
 
 /// What a run took, said on the test's output.
 fn fs_told(report : String) -> Unit {
-  halt::println(report)
+  ui::log(report)
 }
 
 /// What `journey` took over its seeds, said on the test's output: the least, mean and most, and how many of them
@@ -513,18 +523,44 @@ fn fs_report(journey : String, varies : Bool = true) -> Unit {
   }
 }
 
-test "fullstack: a message sent while the Hub's upstream is half-dead is sent once and never left sending (20 seeds)" {
-  effect::for_seeds(20, fs_send_journey)
+/// `run` over its seeds 11 to 20: the second half of a journey's 20 seeds, a test of its own so the two halves run side
+/// by side. A failure names the journey's seed, and the seed this test replays it by.
+fn fs_second_ten(run : (Int) -> Option[String]) -> Unit {
+  effect::for_seeds(10, fn(s) {
+    match run(s + 10) {
+      Some(err) => Some("the journey's seed \{s + 10} (this test's \{s}): " + err)
+      None => None
+    }
+  })
+}
+
+test "fullstack: a message sent while the Hub's upstream is half-dead is sent once and never left sending (seeds 1 to 10 of 20)" {
+  effect::for_seeds(10, fs_send_journey)
   fs_report("send")
 }
 
-test "fullstack: a chat's read mark stuck on a half-dead Hub is kept and its unread line steady (20 seeds)" {
-  effect::for_seeds(20, fs_read_journey)
+test "fullstack: a message sent while the Hub's upstream is half-dead is sent once and never left sending (seeds 11 to 20 of 20)" {
+  fs_second_ten(fs_send_journey)
+  fs_report("send")
+}
+
+test "fullstack: a chat's read mark stuck on a half-dead Hub is kept and its unread line steady (seeds 1 to 10 of 20)" {
+  effect::for_seeds(10, fs_read_journey)
   fs_report("read")
 }
 
-test "fullstack: an image comes over the P2P link while the Hub's upstream is half-dead (20 seeds)" {
-  effect::for_seeds(20, fs_image_journey)
+test "fullstack: a chat's read mark stuck on a half-dead Hub is kept and its unread line steady (seeds 11 to 20 of 20)" {
+  fs_second_ten(fs_read_journey)
+  fs_report("read")
+}
+
+test "fullstack: an image comes over the P2P link while the Hub's upstream is half-dead (seeds 1 to 10 of 20)" {
+  effect::for_seeds(10, fs_image_journey)
+  fs_report("image")
+}
+
+test "fullstack: an image comes over the P2P link while the Hub's upstream is half-dead (seeds 11 to 20 of 20)" {
+  fs_second_ten(fs_image_journey)
   fs_report("image")
 }
 

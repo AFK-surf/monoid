@@ -3,7 +3,7 @@
 // with their exact error string until dismissed or retried.
 
 import "base_codec"
-import "i18n"
+import "core_bus"
 import "protocol"
 
 /// How long a failure stays visible where it was asked (`doing.ts FAILED_SHOWN_MS`).
@@ -26,7 +26,7 @@ pub fn doing_is_heavy(name : String) -> Bool {
   name == "push.register"
 }
 
-/// Writes that are not shown as under way: quick and quiet (`ops.ts` `QUIET_WRITES`).
+/// Writes that are not shown as under way: quick and quiet.
 pub fn doing_quiet(name : String) -> Bool {
   name == "session.warm" || name == "widget.setState" || name == "login.drop" || name == "signin.fill"
 }
@@ -138,7 +138,7 @@ pub fn DoingTracker::get(self : DoingTracker, id : Int) -> Option[DoingEntry] {
   self.entries.get(id)
 }
 
-/// Snapshot all active entries (oldest first) for `views::project_doing`.
+/// The entries now, oldest first.
 pub fn DoingTracker::entries_snapshot(self : DoingTracker) -> Array[DoingEntry] {
   let out : Array[DoingEntry] = []
   for id in self.order.ids() {
@@ -150,36 +150,17 @@ pub fn DoingTracker::entries_snapshot(self : DoingTracker) -> Array[DoingEntry] 
   out
 }
 
-/// Project the `doing` topic value (`{ doing: [...] }`), oldest first, 1:1 with `doing.ts Doing.value()`.
-pub fn DoingTracker::value(
-  self : DoingTracker,
-  rechecking : (Array[(String, String)]) -> Bool,
-  lang : String = "zh",
-) -> base_codec::Json {
-  let items : Array[base_codec::Json] = []
+/// What the page is told (`doing`), oldest first.
+pub fn DoingTracker::shown(self : DoingTracker) -> Array[core_bus::TypedDoing] {
+  let out : Array[core_bus::TypedDoing] = []
   for e in self.entries_snapshot() {
-    let p_fields : Array[(String, base_codec::Json)] = []
-    for pi in 0..<e.params.length() {
-      p_fields.push((e.params[pi].0, base_codec::json_str(e.params[pi].1)))
-    }
-    let stage = match e.failed {
-      Some(_) => "failed"
-      None => if rechecking(e.params) { "rechecking" } else { "running" }
-    }
-    let fields : Array[(String, base_codec::Json)] = [
-      ("call", base_codec::json_str(e.call)),
-      ("params", base_codec::json_obj(p_fields)),
-      ("since", base_codec::json_int64(e.since)),
-      ("stage", base_codec::json_str(stage)),
-    ]
-    if stage == "rechecking" {
-      fields.push(("note", base_codec::json_str(i18n::tr(lang, "core-misc.doing.rechecking"))))
-    }
-    match e.failed {
-      Some(err) => fields.push(("error", base_codec::json_str(err)))
-      None => ()
-    }
-    items.push(base_codec::json_obj(fields))
+    out.push(core_bus::TypedDoing::{
+      call: e.call,
+      params: core_bus::TypedWords::{ items: e.params.copy().take_imm() },
+      since: e.since,
+      stage: if e.failed is Some(_) { "failed" } else { "running" },
+      error: e.failed,
+    })
   }
-  base_codec::json_obj([("doing", base_codec::json_arr(items))])
+  out
 }

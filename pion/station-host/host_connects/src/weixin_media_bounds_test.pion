@@ -1,0 +1,51 @@
+// What a WeChat file's download takes and says (weixin.test.ts, "caps streaming media downloads before buffering and
+// omits raw provider error bodies"): a stand-in CDN on this machine answers.
+import "station_connects"
+import "station_sys"
+
+// The download of a file the CDN answers with `answer`, bounded at `most`.
+fn wmb_download(w : World, answer : String, most : Int64) -> Result[Bytes, String] {
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(listener >= 0, "tcp_listen")
+  let cdn = "http://127.0.0.1:" + tcp_local_port(w, listener).to_string()
+  let _ = setenv("STILLFAIL_WEIXIN_CDN_BASE_URL".as_cstr(), cdn.as_cstr(), 1)
+  let url = station_connects::encode_weixin_cdn_descriptor(station_connects::WeixinCdnDescriptor::{
+    full_url: cdn + "/c2c/file",
+    encrypt_query_param: "",
+    aes_key_base64: "",
+    aes_key_hex: "",
+  })
+  let mut got : Result[Bytes, String] = Err("not asked")
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      if hc_watch_wait_readable(listener, 5000) != 1 { return () }
+      let peer = tcp_accept(w, listener)
+      if peer < 0 { return () }
+      let _ = tcp_read(w, peer, 4096)
+      let _ = tcp_write(w, peer, answer)
+      tcp_close(w, peer)
+    })
+    got = weixin_download_media_bounded(test_weixin_cfg("wx-bounds", "u1@im.wechat", "b1"), url, most)
+  })
+  tcp_close(w, listener)
+  let _ = unsetenv("STILLFAIL_WEIXIN_CDN_BASE_URL".as_cstr())
+  got
+}
+
+fn wmb_body(n : Int) -> String {
+  let sb = StringBuilder()
+  for _ in 0..<n { sb.write_string("a") }
+  sb.to_string()
+}
+
+test "parity(weixin): a WeChat file past its bound is refused, whether its size is said or not, and a refusal never says the CDN's own words" (w : World) {
+  station_sys::set_world(w)
+  let ok = "HTTP/1.1 200 OK\r\nConnection: close\r\n"
+  debug_assert(wmb_download(w, ok + "\r\n" + wmb_body(2500), 2500L) is Ok(b) && b.length() == 2500, "one at its bound is taken")
+  debug_assert(wmb_download(w, ok + "\r\n" + wmb_body(2501), 2500L) is Err(_), "one past it is refused, its size not said")
+  debug_assert(wmb_download(w, ok + "Content-Length: 2501\r\n\r\n" + wmb_body(2501), 2500L) is Err(_), "or said")
+  match wmb_download(w, "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\nraw provider words", 2500L) {
+    Err(e) => debug_assert(e.contains("502") && !e.contains("raw provider words"), "the code, never the body: " + e)
+    Ok(_) => panic("a 502 is no file")
+  }
+}

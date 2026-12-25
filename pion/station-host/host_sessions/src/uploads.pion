@@ -92,7 +92,7 @@ pub fn upload_place(data : String, name : String, now : Int64) -> Result[(String
 // `POST /uploads?name=`: the body kept in the uploads under its name, made safe and unique; its name, path and size.
 fn save_upload(data : String, name : String, body : String, now : Int64) -> host_http::Reply {
   let bytes = body.to_bytes()
-  if bytes.length() > MAX_UPLOAD { return reply(413, "the file is too large") }
+  if bytes.length() > MAX_UPLOAD { return reply(413, "station.files.tooLarge") }
   let (shown, path) = match upload_place(data, name, now) { Ok(p) => p; Err(e) => return reply(if e.starts_with("an upload") { 409 } else { 500 }, e) }
   if !station_sys::write_file_atomic(path, bytes, mode=420) { return reply(500, "cannot keep the upload") }
   reply(200, base_codec::json_stringify(base_codec::json_obj([("name",base_codec::json_str(shown)),("path",base_codec::json_str(path)),("size",base_codec::json_int(bytes.length()))])))
@@ -199,43 +199,45 @@ fn part_have_json(have : Int64) -> String {
 }
 
 fn UploadPartsBook::acquire_id_lock(self : UploadPartsBook, id : String) -> Mutex[Unit] {
-  let locks = self.locks.lock()
-  let slot = match locks.get(id) {
-    Some(existing) => UploadIdSlot::{ mu: existing.mu, refs: existing.refs + 1 }
-    None => UploadIdSlot::{ mu: Mutex::new(()), refs: 1 }
-  }
-  locks.set(id, slot)
-  let m = slot.mu
-  self.locks.unlock()
+  let m = self.locks.with_lock(fn(locks) {
+    let slot = match locks.get(id) {
+      Some(existing) => UploadIdSlot::{ mu: existing.mu, refs: existing.refs + 1 }
+      None => UploadIdSlot::{ mu: Mutex::new(()), refs: 1 }
+    }
+    locks.set(id, slot)
+    let m = slot.mu
+    m
+  })
   m
 }
 
 fn UploadPartsBook::release_id_lock(self : UploadPartsBook, id : String) -> Unit {
-  let locks = self.locks.lock()
-  match locks.get(id) {
-    Some(existing) if existing.refs > 1 => locks.set(id, UploadIdSlot::{ mu: existing.mu, refs: existing.refs - 1 })
-    _ => { let _ = locks.remove(id) }
-  }
-  self.locks.unlock()
+  self.locks.with_lock(fn(locks) {
+    match locks.get(id) {
+      Some(existing) if existing.refs > 1 => locks.set(id, UploadIdSlot::{ mu: existing.mu, refs: existing.refs - 1 })
+      _ => { let _ = locks.remove(id) }
+    }
+  })
 }
 
 fn UploadPartsBook::check_assembled(self : UploadPartsBook, id : String, now : Int64) -> Option[AssembledUpload] {
-  let assembled = self.assembled.lock()
-  for k in assembled.keys() {
-    match assembled.get(k) {
-      Some(v) if now - v.at > ASSEMBLED_KEEP_MS => { let _ = assembled.remove(k) }
-      _ => ()
+  let hit = self.assembled.with_lock(fn(assembled) {
+    for k in assembled.keys() {
+      match assembled.get(k) {
+        Some(v) if now - v.at > ASSEMBLED_KEEP_MS => { let _ = assembled.remove(k) }
+        _ => ()
+      }
     }
-  }
-  let hit = assembled.get(id)
-  self.assembled.unlock()
+    let hit = assembled.get(id)
+    hit
+  })
   hit
 }
 
 fn UploadPartsBook::record_assembled(self : UploadPartsBook, id : String, now : Int64, name : String, path : String, size : Int64) -> Unit {
-  let assembled = self.assembled.lock()
-  assembled.set(id, AssembledUpload::{ at: now, name: name, path: path, size: size })
-  self.assembled.unlock()
+  self.assembled.with_lock(fn(assembled) {
+    assembled.set(id, AssembledUpload::{ at: now, name: name, path: path, size: size })
+  })
 }
 
 fn UploadPartsBook::record_known(self : UploadPartsBook, dir_real : String, sha256 : String, path : String) -> Unit {
@@ -244,23 +246,24 @@ fn UploadPartsBook::record_known(self : UploadPartsBook, dir_real : String, sha2
     None => return
   }
   let key = dir_real + "\u{0}" + sha256
-  let contents = self.contents.lock()
-  let _ = contents.remove(key)
-  contents.set(key, KnownUpload::{ path: path, size: fs.size, mtime_ms: fs.mtime_ms })
-  if contents.length() > CONTENTS_KEEP {
-    for old in contents.keys() {
-      if contents.length() <= CONTENTS_KEEP { break }
-      let _ = contents.remove(old)
+  self.contents.with_lock(fn(contents) {
+    let _ = contents.remove(key)
+    contents.set(key, KnownUpload::{ path: path, size: fs.size, mtime_ms: fs.mtime_ms })
+    if contents.length() > CONTENTS_KEEP {
+      for old in contents.keys() {
+        if contents.length() <= CONTENTS_KEEP { break }
+        let _ = contents.remove(old)
+      }
     }
-  }
-  self.contents.unlock()
+  })
 }
 
 fn UploadPartsBook::kept_known(self : UploadPartsBook, dir_real : String, sha256 : String, size : Int64) -> Option[String] {
   let key = dir_real + "\u{0}" + sha256
-  let contents = self.contents.lock()
-  let entry = contents.get(key)
-  self.contents.unlock()
+  let entry = self.contents.with_lock(fn(contents) {
+    let entry = contents.get(key)
+    entry
+  })
   let e = match entry { Some(x) => x; None => return None }
   let valid = match station_sys::stat_raw(e.path) {
     Some(raw) => match station_jobs::parse_lstat_str(raw) {
@@ -272,9 +275,9 @@ fn UploadPartsBook::kept_known(self : UploadPartsBook, dir_real : String, sha256
   if valid {
     Some(e.path)
   } else {
-    let contents2 = self.contents.lock()
-    let _ = contents2.remove(key)
-    self.contents.unlock()
+    self.contents.with_lock(fn(contents2) {
+      let _ = contents2.remove(key)
+    })
     None
   }
 }
@@ -306,7 +309,7 @@ fn sha256_file_under_nofollow(dir_real : String, rel : String) -> Option[String]
 fn UploadPartsBook::save_part(self : UploadPartsBook, data : String, q : UploadPartAsk, body : String, now : Int64) -> host_http::Reply {
   if !valid_upload_id(q.id) { return reply(400, "invalid upload id") }
   if q.size < 0L || q.offset < 0L || q.offset > q.size { return reply(400, "invalid upload size or offset") }
-  if q.size > MAX_PARTS_UPLOAD { return reply(413, "the file is too large") }
+  if q.size > MAX_PARTS_UPLOAD { return reply(413, "station.files.tooLargeParts") }
   let bytes = body.to_bytes()
   let blen = bytes.length().to_int64()
   if blen > MAX_PART || q.offset + blen > q.size { return reply(413, "upload part too large") }
@@ -363,7 +366,7 @@ fn UploadPartsBook::save_part_locked(self : UploadPartsBook, data : String, q : 
   }
   if have == 0L && q.offset == 0L {
     match upload_disk_free(dir_real) {
-      Some(free) if free < q.size + DISK_SPARE => return reply(507, "not enough disk space")
+      Some(free) if free < q.size + DISK_SPARE => return reply(507, "station.files.noRoom")
       _ => ()
     }
   }
@@ -428,8 +431,9 @@ fn within_or_at(path : String, dir : String) -> Bool { path == dir || path.start
 // The room of a chat whose workspace is `ws`, as it really is (path_guard.pion `session_room_of_path`): the
 // `<data>/sessions/<kind>/<id>` it is named in (the data directory as named or as it really is), None for a workspace
 // outside the data directory, which has none.
-fn room_of(data : String, ws : String) -> Option[String] {
-  for root in [data, real_dir(data)] {
+fn room_of(data : String, workspace : String) -> Option[String] {
+  let ws = local_slashes(workspace)
+  for root in [local_slashes(data), real_dir(data)] {
     let sessions = root + "/sessions"
     if !ws.starts_with(sessions + "/") { continue }
     let parts = ws.slice(sessions.length() + 1, ws.length()).split("/")
@@ -447,26 +451,56 @@ fn in_own_room(data : String, ws : String, real : String) -> Bool {
   match room_of(data, ws) { Some(room) => within_or_at(real, room); None => false }
 }
 
+enum UploadDirErr {
+  Policy(String)
+  Io(String)
+}
+
+fn uploads_of_checked(data : String, ws : String) -> Result[String, UploadDirErr] {
+  let up = ws + "/uploads"
+  let staged = match station_sys::realpath_err(staged_dir(data)) {
+    Ok(r) => r
+    Err(-2) => real_dir(data) + "/uploads"
+    Err(code) => return Err(UploadDirErr::Io("cannot resolve staged uploads dir (errno " + code.to_string() + ")"))
+  }
+  let real = match station_sys::lstat_raw_err(up) {
+    // (not made yet: where it would be, its workspace as it really is)
+    Err(-2) => {
+      return if real_dir(ws) + "/uploads" != staged && in_own_room(data, ws, real_dir(ws)) {
+        Ok(up)
+      } else {
+        Err(UploadDirErr::Policy("cannot open the chat's uploads"))
+      }
+    }
+    Err(code) => return Err(UploadDirErr::Io("cannot stat the chat's uploads (errno " + code.to_string() + ")"))
+    Ok(st) if st.starts_with("dir|") || st.starts_with("link|") => match station_sys::realpath_err(up) {
+      Ok(r) => r
+      Err(-2) => return Err(UploadDirErr::Policy("cannot open the chat's uploads"))
+      Err(code) => return Err(UploadDirErr::Io("cannot resolve the chat's uploads (errno " + code.to_string() + ")"))
+    }
+    Ok(_) => return Err(UploadDirErr::Policy("cannot open the chat's uploads"))
+  }
+  match station_sys::lstat_raw_err(real) {
+    Ok(t) if t.starts_with("dir|") => ()
+    Ok(_) => return Err(UploadDirErr::Policy("cannot open the chat's uploads"))
+    Err(-2) => return Err(UploadDirErr::Policy("cannot open the chat's uploads"))
+    Err(code) => return Err(UploadDirErr::Io("cannot stat resolved uploads dir (errno " + code.to_string() + ")"))
+  }
+  // (never the station's own uploads, where files wait for a message and are swept after a day: a file taken "into"
+  // them would be let go of as it is taken)
+  if !same_dir(real, staged) && in_own_room(data, ws, real) {
+    Ok(real)
+  } else {
+    Err(UploadDirErr::Policy("cannot open the chat's uploads"))
+  }
+}
+
 // A chat's uploads directory as it really is, where it may be (path_guard.pion `export_attachment_allowed`, the rule
 // the copies' export holds its files to): a directory, or a link to a directory on another disk, either in no other
 // chat's room (`in_own_room`, a workspace named through a link to another's included); None where it may not be.
 // What is under it is opened from it a part at a time, no link followed (`file_in`).
 fn uploads_of(data : String, ws : String) -> Option[String] {
-  let up = ws + "/uploads"
-  let staged = match station_sys::realpath(staged_dir(data)) {
-    Some(r) => r
-    None => real_dir(data) + "/uploads"
-  }
-  let real = match station_sys::lstat_raw(up) {
-    // (not made yet: where it would be, its workspace as it really is)
-    None => return if real_dir(ws) + "/uploads" != staged && in_own_room(data, ws, real_dir(ws)) { Some(up) } else { None }
-    Some(st) if st.starts_with("dir|") || st.starts_with("link|") => station_sys::realpath(up)?
-    Some(_) => return None
-  }
-  match station_sys::lstat_raw(real) { Some(t) if t.starts_with("dir|") => (); _ => return None }
-  // (never the station's own uploads, where files wait for a message and are swept after a day: a file taken "into"
-  // them would be let go of as it is taken)
-  if !same_dir(real, staged) && in_own_room(data, ws, real) { Some(real) } else { None }
+  match uploads_of_checked(data, ws) { Ok(v) => Some(v); Err(_) => None }
 }
 
 /// Stable 24-hex tag for an external session's managed upload directory (`uploads-dir.ts`).
@@ -474,23 +508,28 @@ fn session_upload_tag(key : String) -> String {
   crypto::sha256_hex(key.to_bytes()).slice(0, 24)
 }
 
+fn is_external_workspace_checked(data : String, ws : String) -> Result[Bool, UploadDirErr] {
+  if data == "" || ws == "" { return Ok(false) }
+  let clean_data = nodepath::join("/", [data])
+  let clean_ws = nodepath::join("/", [ws])
+  if del_within(clean_ws, clean_data) { return Ok(false) }
+  let real_d = real_dir(data)
+  if real_d != "" && del_within(clean_ws, real_d) { return Ok(false) }
+  match station_sys::realpath_err(ws) {
+    Ok(real_ws) => {
+      if del_within(real_ws, clean_data) { return Ok(false) }
+      if real_d != "" && del_within(real_ws, real_d) { return Ok(false) }
+      Ok(true)
+    }
+    Err(-2) => Ok(true)
+    Err(code) => Err(UploadDirErr::Io("cannot resolve workspace path (errno " + code.to_string() + ")"))
+  }
+}
+
 /// True only when `data` and `ws` are non-empty and `ws` (including its realpath when it exists)
 /// lies strictly outside both `<data>` and `real_dir(<data>)`.
 fn is_external_workspace(data : String, ws : String) -> Bool {
-  if data == "" || ws == "" { return false }
-  let clean_data = nodepath::join("/", [data])
-  let clean_ws = nodepath::join("/", [ws])
-  if del_within(clean_ws, clean_data) { return false }
-  let real_d = real_dir(data)
-  if real_d != "" && del_within(clean_ws, real_d) { return false }
-  match station_sys::realpath(ws) {
-    Some(real_ws) => {
-      if del_within(real_ws, clean_data) { return false }
-      if real_d != "" && del_within(real_ws, real_d) { return false }
-      true
-    }
-    None => true
-  }
+  match is_external_workspace_checked(data, ws) { Ok(b) => b; Err(_) => false }
 }
 
 /// Canonical upload directory for new attachments of session `key`:
@@ -504,30 +543,41 @@ fn session_uploads_dir(data : String, key : String, ws : String) -> String {
   }
 }
 
-/// Verified upload directory for writing new attachments of session `key` (`uploads_of` for
-/// workspaces inside `<data>`, or `<real_data>/session-uploads/<tag>` verified symlink-free for
-/// strictly external workspaces).
-fn uploads_of_session(data : String, key : String, ws : String) -> Option[String] {
-  if !is_external_workspace(data, ws) {
-    return uploads_of(data, ws)
+/// Verified upload directory for writing new attachments of session `key`, separating proven
+/// path policy violations (`Policy`) from transient filesystem I/O failures (`Io`).
+fn uploads_of_session_checked(data : String, key : String, ws : String) -> Result[String, UploadDirErr] {
+  if !is_external_workspace_checked(data, ws)? {
+    return uploads_of_checked(data, ws)
   }
   let parent_dir = data + "/session-uploads"
-  match station_sys::lstat_raw(parent_dir) {
-    None => ()
-    Some(st) if st.starts_with("dir|") => ()
-    _ => return None
+  match station_sys::lstat_raw_err(parent_dir) {
+    Err(-2) => ()
+    Err(code) => return Err(UploadDirErr::Io("cannot stat session-uploads dir (errno " + code.to_string() + ")"))
+    Ok(st) if st.starts_with("dir|") => ()
+    Ok(_) => return Err(UploadDirErr::Policy("cannot open the chat's uploads"))
   }
   let dir = parent_dir + "/" + session_upload_tag(key)
   let real_data = real_dir(data)
   let expected_root = real_data + "/session-uploads"
-  match station_sys::lstat_raw(dir) {
-    None => Some(dir)
-    Some(st) if st.starts_with("dir|") => {
-      let r = station_sys::realpath(dir)?
-      if del_within(r, expected_root) && r != expected_root { Some(r) } else { None }
+  match station_sys::lstat_raw_err(dir) {
+    Err(-2) => Ok(dir)
+    Err(code) => Err(UploadDirErr::Io("cannot stat session upload dir (errno " + code.to_string() + ")"))
+    Ok(st) if st.starts_with("dir|") => {
+      match station_sys::realpath_err(dir) {
+        Ok(r) => if del_within(r, expected_root) && r != expected_root { Ok(r) } else { Err(UploadDirErr::Policy("cannot open the chat's uploads")) }
+        Err(-2) => Err(UploadDirErr::Policy("cannot open the chat's uploads"))
+        Err(code) => Err(UploadDirErr::Io("cannot resolve session upload dir (errno " + code.to_string() + ")"))
+      }
     }
-    _ => None
+    Ok(_) => Err(UploadDirErr::Policy("cannot open the chat's uploads"))
   }
+}
+
+/// Verified upload directory for writing new attachments of session `key` (`uploads_of` for
+/// workspaces inside `<data>`, or `<real_data>/session-uploads/<tag>` verified symlink-free for
+/// strictly external workspaces).
+fn uploads_of_session(data : String, key : String, ws : String) -> Option[String] {
+  match uploads_of_session_checked(data, key, ws) { Ok(v) => Some(v); Err(_) => None }
 }
 
 /// Candidate `(named, actual)` upload directories for reading attachments of session `key`:
@@ -616,7 +666,12 @@ fn same_dir(a : String, b : String) -> Bool {
 // plain path inside it. A path named through a link to `real` (macOS's /tmp and /var are links to /private's) is taken
 // by where its directory really is: its last part is never followed, and what is under `real` is opened from there a
 // part at a time (`file_in`), so a link out of it stays refused.
-fn rel_in(path : String, dir : String, real : String) -> Option[String] {
+fn rel_in(raw : String, named_dir : String, real_dir_path : String, sep~ : String = peer_path_sep()) -> Option[String] {
+  // Agent posts use native separators, while member uploads append "/uploads".
+  // Keep dot and empty components visible to inside_dir.
+  let path = local_slashes(raw, sep=sep)
+  let dir = local_slashes(named_dir, sep=sep)
+  let real = local_slashes(real_dir_path, sep=sep)
   if inside_dir(path, dir) { return Some(path.slice(dir.length() + 1, path.length())) }
   if inside_dir(path, real) { return Some(path.slice(real.length() + 1, path.length())) }
   if !inside_dir(path, "") { return None }
@@ -651,7 +706,19 @@ fn same_there(from : String, name : String, dest : String, as_name : String) -> 
 // anything (true): a file of that name there already is the same one sent again (false), or a conflict; Err("") where
 // the disks do not let it be linked there (another disk, or one with no links).
 fn publish_into(from : String, name : String, dest : String, as_name : String) -> Result[Bool, String] {
-  match station_sys::publish_noreplace_under_nofollow("/", from.slice(1, from.length()) + "/" + name, dest.slice(1, dest.length()) + "/" + as_name) {
+  // A Windows volume has no common "/" root. Staged uploads and chat files normally share the data directory.
+  let root = if peer_path_sep() == "\\" { nodepath::dirname("\\", from) } else { "/" }
+  let prefix = if root.ends_with("/") { root } else { root + "/" }
+  let result = if from == dest {
+    station_sys::publish_noreplace_under_nofollow(from, name, as_name)
+  } else if from.starts_with(prefix) && dest.starts_with(prefix) {
+    let src = from.slice(prefix.length(), from.length()) + "/" + name // cap: strip only the matched source root
+    let dst = dest.slice(prefix.length(), dest.length()) + "/" + as_name // cap: strip only the matched destination root
+    station_sys::publish_noreplace_under_nofollow(root, src, dst)
+  } else {
+    Err(-8)
+  }
+  match result {
     Ok(_) => Ok(true)
     Err(_) if station_sys::lstat_raw(dest + "/" + as_name) is Some(_) => same_there(from, name, dest, as_name)
     Err(_) => Err("")
@@ -673,12 +740,13 @@ fn write_new(dir : String, name : String, bytes : Bytes) -> Result[Unit, Int] {
 // A file waiting in the uploads (`name` in `staged`, as it really is) taken into a chat's uploads (`dest`, as it really
 // is), as hub.ts `moveFile` does, never written over another: linked there; where it cannot be (another disk), copied
 // whole beside it under a name of its own and linked into place; where the disk has no links, written as a new file in
-// its place. Then let go of here, an error where it cannot be (the file there kept for a retry).
-fn take_upload(staged : String, name : String, dest : String) -> Result[Unit, String] {
-  let not_taken = Err("the file was not uploaded")
+// its place. Then let go of here, an error where it cannot be (the file there kept for a retry). Another file of that
+// name there is a refusal (`reject`), a disk that failed an error of its own.
+fn take_upload(staged : String, name : String, dest : String) -> Result[Unit, sql_db::SqlError] {
+  let not_taken = Err(upload_io_err("cannot keep the file in the chat's uploads"))
   match publish_into(staged, name, dest, name) {
     Ok(_) => ()
-    Err(e) if e != "" => return Err(e)
+    Err(e) if e != "" => return Err(reject(e))
     Err(_) => {
       let bytes = match bytes_in(staged, name) { Some(b) => b; None => return not_taken }
       let mut part = ""
@@ -701,12 +769,12 @@ fn take_upload(staged : String, name : String, dest : String) -> Result[Unit, St
       }
       // (only the one made here let go of)
       let _ = station_sys::unlink_under_nofollow(dest, part)
-      match published { Ok(_) => (); Err(e) => return if e == "" { not_taken } else { Err(e) } }
+      match published { Ok(_) => (); Err(e) => return if e == "" { not_taken } else { Err(reject(e)) } }
     }
   }
   match station_sys::unlink_under_nofollow(staged, name) {
     Ok(_) | Err(-2) => Ok(())
-    Err(_) => Err("the file was taken in but could not be let go of in the uploads: send it again")
+    Err(_) => Err(upload_io_err("the file was taken in but could not be let go of in the uploads: send it again"))
   }
 }
 
@@ -735,12 +803,12 @@ fn find_archived_message_attachments(
   if items.length() == 0 { return out }
   let wss : Array[String] = []
   match db.all("SELECT s.workspace FROM thread_sessions t JOIN sessions s ON s.key=t.session WHERE t.thread=?1 ORDER BY t.rowid", [sql_db::int64_to_json(thread)]) {
-    Ok(rows) => { for r in rows { match sql_db::row_val(r, "workspace") { Str(ws) if ws != "" => wss.push(ws); _ => () } } }
+    Ok(rows) => { for r in rows { match sql_db::row_val(r, "workspace") { Str(ws) if ws != "" => wss.push(local_slashes(ws)); _ => () } } }
     Err(_) => return out
   }
   let seen : Map[String, Bool] = Map::new()
   for i in 0..<items.length() {
-    let path = match base_codec::json_get(items[i], "path") { Some(Str(p)) => p; _ => "" }
+    let path = match base_codec::json_get(items[i], "path") { Some(Str(p)) => local_slashes(p); _ => "" }
     if path == "" { continue }
     for ws in wss {
       let up = ws + "/uploads"
@@ -867,7 +935,7 @@ fn restore_archived_attachments_async(
   })
   let stop = owner.stop
   let box = owner.box
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("upload_tar_lock", fn() -> Unit {
     let deadline = clock_now_ms(w) + 30000L
     let mut result : Result[station_sys::FlockHandle, String] = Err("station stopping")
     while !host_runtime::cancelled(stop) {
@@ -887,14 +955,26 @@ fn restore_archived_attachments_async(
     } else {
       wake()
     }
-  })
+  }) })
+}
+
+// A disk that failed under a message's files, apart from a refusal of them (`reject`): the same send may go through.
+fn upload_io_err(message : String) -> sql_db::SqlError { sql_db::sql_error(10, message) }
+
+fn uploads_for_message(data : String, key : String, ws : String) -> Result[String, sql_db::SqlError] {
+  match uploads_of_session_checked(data, key, ws) {
+    Ok(dir) => Ok(dir)
+    Err(UploadDirErr::Policy(_)) => Err(reject(NOT_UPLOADED_WORDS))
+    Err(UploadDirErr::Io(e)) => Err(upload_io_err(e))
+  }
 }
 
 // The files a message names (hub.ts `attachments`; only the request body's size bounds them): one waiting in the uploads moves
 // into the uploads of the chat's first session (one sent again has moved already); any other must be in the uploads of
 // one of its sessions, where they may be (`uploads_of`). Each is kept as a path in its chat's uploads as the chat names
-// them (the path the export looks for), however it was named. None where it names none; refused where one is not there.
-fn message_attachments(db : sql_db::Db, data : String, thread : Int64, given : base_codec::Json, previews : String = "", paths_only : Bool = false) -> Result[Option[String], String] {
+// them (the path the export looks for), however it was named. None where it names none; refused
+// where one is not there (`reject`), any other error the store's or the disk's.
+fn message_attachments(db : sql_db::Db, data : String, thread : Int64, given : base_codec::Json, previews : String = "", paths_only : Bool = false) -> Result[Option[String], sql_db::SqlError] {
   let items = match given { Arr(xs) => xs; _ => return Ok(None) }
   if items.length() == 0 { return Ok(None) }
   let prepared : Array[base_codec::Json] = if previews == "" { [] } else {
@@ -910,7 +990,7 @@ fn message_attachments(db : sql_db::Db, data : String, thread : Int64, given : b
         }
       }
     }
-    Err(e) => return Err(e.message)
+    Err(e) => return Err(e)
   }
   let staged = staged_dir(data)
   let staged_real = real_dir(staged)
@@ -920,17 +1000,17 @@ fn message_attachments(db : sql_db::Db, data : String, thread : Int64, given : b
     let mut path = match base_codec::json_get(o, "path") { Some(Str(p)) => p; _ => "" }
     match rel_in(path, staged, staged_real) {
       Some(name) => {
-        if name.contains("/") || name.starts_with(PART_PREFIX) { return Err("the file was not uploaded") }
+        if name.contains("/") || name.starts_with(PART_PREFIX) { return Err(reject(NOT_UPLOADED_WORDS)) }
         if sess_wss.length() > 0 {
           let (first_key, first_ws) = sess_wss[0]
           let up = session_uploads_dir(data, first_key, first_ws)
           // (sent again after the first try got here: moved already)
           if station_sys::lstat_raw(staged_real + "/" + name) is Some(_) {
-            if !file_in(staged_real, name) { return Err("the file was not uploaded") }
+            if !file_in(staged_real, name) { return Err(reject(NOT_UPLOADED_WORDS)) }
             // (where it may be, before anything is made there)
-            if uploads_of_session(data, first_key, first_ws) is None { return Err("the file was not uploaded") }
-            if station_sys::lstat_raw(up) is None && !station_sys::mkdir_p(up) { return Err("the file was not uploaded") }
-            let dest = match uploads_of_session(data, first_key, first_ws) { Some(d) => d; None => return Err("the file was not uploaded") }
+            let _ = uploads_for_message(data, first_key, first_ws)?
+            if station_sys::lstat_raw(up) is None && !station_sys::mkdir_p(up) { return Err(upload_io_err("cannot create the chat's uploads directory")) }
+            let dest = uploads_for_message(data, first_key, first_ws)?
             take_upload(staged_real, name, dest)?
           }
           path = up + "/" + name
@@ -960,7 +1040,7 @@ fn message_attachments(db : sql_db::Db, data : String, thread : Int64, given : b
       }
       if owned.is_some() { break }
     }
-    let (up, real, rel, facts) = match owned { Some(x) => x; None => return Err("the file was not uploaded") }
+    let (up, real, rel, facts) = match owned { Some(x) => x; None => return Err(reject(NOT_UPLOADED_WORDS)) }
     if paths_only {
       // Internal worker input only. The original path still binds the result at commit.
       out.push(base_codec::json_obj([("path", base_codec::json_str(up + "/" + rel)), ("source", base_codec::json_str(real + "/" + rel))]))

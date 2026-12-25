@@ -334,8 +334,11 @@ export function fallbackEfforts(runtime: string): string[] {
   if (runtime === "dsh") return ["low", "medium", "high", "max"];
   // Grok Build's models offer these (grok.ts); a model's own list comes with it.
   if (runtime === "grok") return ["low", "medium", "high", "xhigh"];
+  // MAR passes the level as is to Anthropic (output_config.effort), OpenAI Responses (reasoning.effort) and Chat
+  // Completions (reasoning_effort): only these three are taken by all of them; xhigh and max are refused by some.
+  if (runtime === "mar") return ["low", "medium", "high"];
   // Cursor's models say their effort in the model's own name (id[reasoning=…], agents/cursor.ts): none apart.
-  if (runtime === "cursor" || runtime === "hermes" || runtime === "agy" || runtime === "kiro" || runtime === "fx" || runtime === "acp" || runtime === "mar") return [];
+  if (runtime === "cursor" || runtime === "hermes" || runtime === "agy" || runtime === "kiro" || runtime === "fx" || runtime === "vibe" || runtime === "acp") return [];
   // Devin's are its models' thinking levels (agents/devin.ts); a model's own list comes with it.
   if (runtime === "devin") return ["low", "medium", "high", "xhigh", "max"];
   // Pi's thinking levels (agents/pi.ts): it clamps one to what the model offers.

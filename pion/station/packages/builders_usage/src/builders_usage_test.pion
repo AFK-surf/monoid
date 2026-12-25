@@ -1,3 +1,5 @@
+import "builders_core"
+
 // Pure-Pion unit tests for `builders_usage` (`parse_iso`, `usage_turns` arg coercion,
 // `calls_of`, `speed`, `files` raw-byte line buffering & `sections_of`, and wire formatting).
 
@@ -305,4 +307,20 @@ test "model_key is model-key.ts key: vendors' dotted prefixes however many, Clau
   expect_u(model_key("gemini-3-pro-2026-01-15") == "gemini-3-pro", "a date")
   expect_u(model_key("fusion-gpt-6-sol-max-sidekick-swe-2") == "fusion-gpt-6-sol-sidekick-swe-2", "a Fusion lead's level")
   expect_u(split_agy_tier("gemini-4-hydrogen-high") == Some("gemini-4-hydrogen"), "a tier")
+}
+
+test "usage slices report missing files and forward exact read errors" {
+  match slice_result(Ok(None)) {
+    Err(e) => expect_u(e == "not there", "missing file")
+    _ => panic("missing file")
+  }
+  match slice_result(Ok(Some(Bytes::new(0)))) {
+    Ok(b) => expect_u(b.length() == 0, "empty slice")
+    _ => panic("empty slice")
+  }
+  let msg = "a put-away transcript ended early"
+  match slice_result(Err(builders_core::shell_error(msg))) {
+    Err(e) => expect_u(e == msg, "short read")
+    _ => panic("short read")
+  }
 }

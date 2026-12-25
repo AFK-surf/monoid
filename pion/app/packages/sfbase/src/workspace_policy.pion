@@ -1,0 +1,280 @@
+///|
+/// What an org lets each of its workspaces do (`org`'s guardrails) and the features hidden from the person in each
+/// workspace (`ui_config.hidden`), as the `workspaces` value says them: read by every page that offers one, so a
+/// change the org's console makes shows at once. A workspace of no org, and an org from a cloud from before that says
+/// no guardrail, allows everything, as before there were any.
+
+///|
+/// An org a workspace belongs to, and what its guardrails allow.
+#derive(Eq)
+pub struct WorkspaceOrg {
+  pub id : String
+  pub name : String
+  pub guests : Bool
+  pub byod : Bool
+  pub xshare : Bool
+}
+
+///|
+// kept across runs: cleared in reset
+// monoid-process-global: Each workspace's org and its guardrails belong to workspace IDs across all windows of the account.
+let workspace_org_meta : collections::OrderedMap[String, WorkspaceOrg] = collections::ordered_map_new()
+
+///|
+// kept across runs: cleared in reset
+// monoid-process-global: The features hidden from the person belong to workspace IDs across all windows of the account.
+let workspace_hidden_known : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
+
+///|
+/// Every feature a workspace's org can hide from its people (`ClientFeatureKey`, cloud `types.ts`).
+// monoid-process-global: a table of constants, never written.
+pub let client_feature_keys : Array[String] = [
+  "board", "attention", "archive", "chat_share", "progress", "files", "presets", "memory", "jobs", "tags", "usage",
+  "profiles", "stations", "vault", "remote", "connects", "mcp", "plugins", "archiving", "backup",
+]
+
+fn org_allows(o : Option[codec::Json], key : String) -> Bool {
+  !(settings::field(o, key) is Some(codec::Json::False))
+}
+
+///|
+/// Takes what workspace entry `w` of id `ws` says of its org and hidden features; whether the org and whether the
+/// hidden features changed.
+fn workspace_policy_note(ws : String, w : codec::Json) -> (Bool, Bool) {
+  let o = settings::field(Some(w), "org")
+  let id = settings::text(o, "id")
+  let name = settings::text(o, "name")
+  let org = if id == "" && name == "" {
+    Option::None
+  } else {
+    Some(WorkspaceOrg::{
+      id,
+      name,
+      guests: org_allows(o, "allow_guests"),
+      byod: org_allows(o, "allow_byod_station"),
+      xshare: org_allows(o, "allow_external_xshare"),
+    })
+  }
+  let mut org_moved = false
+  if collections::ordered_map_get_mapkey(workspace_org_meta, ws) != org {
+    match org {
+      Some(x) => workspace_org_meta.set(ws, x)
+      Option::None => workspace_org_meta.remove(ws)
+    }
+    org_moved = true
+  }
+  let hidden : Array[String] = []
+  for k in settings::items(settings::field(Some(w), "ui_config"), "hidden") {
+    match k {
+      codec::Json::String(s) if s != "" && !hidden.contains(s) => hidden.push(s)
+      _ => ()
+    }
+  }
+  let was = collections::ordered_map_get_mapkey(workspace_hidden_known, ws).unwrap_or([])
+  let mut hidden_moved = false
+  if was != hidden {
+    if hidden.is_empty() { workspace_hidden_known.remove(ws) } else { workspace_hidden_known.set(ws, hidden) }
+    hidden_moved = true
+  }
+  (org_moved, hidden_moved)
+}
+
+///|
+/// Lets go of what is held of every workspace not in `seen` (the `workspaces` value answered whole); whether the orgs
+/// and whether the hidden features changed.
+fn workspace_policy_keep(seen : Map[String, Bool]) -> (Bool, Bool) {
+  let orgs = collections::ordered_map_keys_iter(workspace_org_meta).filter(fn(id) { seen.get(id).is_none() }).collect()
+  for id in orgs {
+    workspace_org_meta.remove(id)
+  }
+  let hid = collections::ordered_map_keys_iter(workspace_hidden_known).filter(fn(id) { seen.get(id).is_none() }).collect()
+  for id in hid {
+    workspace_hidden_known.remove(id)
+  }
+  (!orgs.is_empty(), !hid.is_empty())
+}
+
+///|
+/// As at the start: nothing held of any workspace's org or hidden features; whether anything was.
+fn workspace_policy_reset() -> Bool {
+  let had = !workspace_org_meta.is_empty() || !workspace_hidden_known.is_empty()
+  workspace_org_meta.clear()
+  workspace_hidden_known.clear()
+  had
+}
+
+///|
+/// The org workspace `ws` belongs to, if any.
+pub fn workspace_org(ws : String) -> Option[WorkspaceOrg] {
+  let _ = workspace_org_version.get()
+  if ws == "" {
+    return Option::None
+  }
+  collections::ordered_map_get_mapkey(workspace_org_meta, ws)
+}
+
+///|
+/// Whether workspace `ws` is an org's (its roster, stations and safe mode kept by the org's console).
+pub fn workspace_is_org(ws : String) -> Bool {
+  workspace_org(ws).is_some()
+}
+
+///|
+/// The id of the org workspace `ws` belongs to, `""` for none.
+pub fn workspace_org_id(ws : String) -> String {
+  match workspace_org(ws) {
+    Some(o) => o.id
+    Option::None => ""
+  }
+}
+
+///|
+/// Whether workspace `ws`'s org lets guests be added to it (always where it is no org's).
+pub fn workspace_org_allow_guests(ws : String) -> Bool {
+  match workspace_org(ws) {
+    Some(o) => o.guests
+    Option::None => true
+  }
+}
+
+///|
+/// Whether workspace `ws`'s org lets its people bring stations of their own (always where it is no org's).
+pub fn workspace_org_allow_byod_station(ws : String) -> Bool {
+  match workspace_org(ws) {
+    Some(o) => o.byod
+    Option::None => true
+  }
+}
+
+///|
+/// Whether workspace `ws`'s org lets its chats be shared outside the org (always where it is no org's).
+pub fn workspace_org_allow_external_xshare(ws : String) -> Bool {
+  match workspace_org(ws) {
+    Some(o) => o.xshare
+    Option::None => true
+  }
+}
+
+///|
+/// Whether feature `key` (`client_feature_keys`) shows in workspace `ws`: always with no workspace in view, else
+/// unless its org hid it from the person.
+pub fn workspace_feature_allowed(ws : String, key : String) -> Bool {
+  let _ = workspace_ui_config_version.get()
+  if ws == "" {
+    return true
+  }
+  match collections::ordered_map_get_mapkey(workspace_hidden_known, ws) {
+    Some(hidden) => !hidden.contains(key)
+    Option::None => true
+  }
+}
+
+///|
+/// Whether place `place` (a rail's or a bottom bar's: `files`, `usage`, `board`…) shows in workspace `ws`: one that is
+/// a feature its org hid from the person does not (a plugin's applet is of `plugins`); the chats' lists always do.
+pub fn workspace_place_allowed(ws : String, place : String) -> Bool {
+  // (this device's own space: one person's agents on one machine, kept in the settings; no place of its own)
+  if local_space_is(ws) && (place == "profiles" || place == "usage") { return false }
+  if place.starts_with("plugin:") {
+    workspace_feature_allowed(ws, "plugins")
+  } else if client_feature_keys.contains(place) {
+    workspace_feature_allowed(ws, place)
+  } else {
+    true
+  }
+}
+
+///|
+/// Whether 待处理 shows in the workspace in view (`attention`, not hidden from the person by its org).
+pub fn attention_allowed(src : Source) -> Bool {
+  match workspace_in_view(src).0 {
+    Some(w) => workspace_feature_allowed(w.id, "attention")
+    Option::None => true
+  }
+}
+
+///|
+/// The feature settings' page `r` is of (`client_feature_keys`), `""` for one of none an org can hide.
+pub fn route_feature(r : settings::Route) -> String {
+  match r {
+    .Usage | .UsagePrices(_) => "usage"
+    .Stations | .StationsOverview | .Station(_) | .StationMove(_) | .Hub | .Scheduling => "stations"
+    .Archive => "archive"
+    .Profiles(_) | .ProfilesOverview | .ProfilesManage(_) | .Profile(_, _) | .NewProfile(_) | .ProfileAccount(_) => "profiles"
+    .Vault | .VaultItems | .VaultItem(_, _) | .VaultGrants => "vault"
+    .Connects(_) | .Connect(_, _) => "connects"
+    .McpServers => "mcp"
+    .Jobs => "jobs"
+    .Plugin("monoid-link") => ""
+    .Plugins | .Plugin(_) | .WorkspacePluginView(_, _) => "plugins"
+    .Presets => "presets"
+    .Memories | .Memory(_) | .MemoryDoc(_, _, _) => "memory"
+    .Tags => "tags"
+    .Archiving | .StationArchiving(_) => "archiving"
+    .Backup | .StationBackup(_) => "backup"
+    .Progress => "progress"
+    _ => ""
+  }
+}
+
+///|
+/// The feature page `p` is of (`client_feature_keys`), `""` for one of none an org can hide.
+pub fn page_feature(p : Page) -> String {
+  match p {
+    .Place(place) => if place.starts_with("plugin:") { "plugins" } else if client_feature_keys.contains(place) { place } else { "" }
+    .Screen(_) | .Terminal(_) | .RemoteConnect => "remote"
+    .Archived => "archive"
+    .Files | .Drive(_) | .DriveRead(_) | .DrivePlay(_) => "files"
+    .Setting(r) => route_feature(r)
+    _ => ""
+  }
+}
+
+///|
+/// Where the stack must go back to as workspace `ws` in view hides a page on it from the person (its org's
+/// `ui_config.hidden` changed while it showed): the depth of the pages under the first such page (0: none is left,
+/// Home in its place), or None where every page on it shows.
+pub fn pages_hidden_from(ws : String, pages : Array[Page]) -> Option[Int] {
+  for i in 0..<pages.length() {
+    let key = page_feature(pages[i])
+    if key != "" && !workspace_feature_allowed(ws, key) {
+      return Some(i)
+    }
+  }
+  Option::None
+}
+
+///|
+/// The stack gone back off every page workspace `ws` hides from the person now (pages_hidden_from): to the page under
+/// the first, or Home where it was the first of all; never left on a page the org just hid.
+pub fn pages_fall_back(ws : String) -> Unit {
+  match pages_hidden_from(ws, app.nav.pages()) {
+    Some(0) => {
+      app.nav.pop_to(1) |> ignore
+      app.nav.replace(Page::Home)
+    }
+    Some(i) => app.nav.pop_to(i) |> ignore
+    Option::None => ()
+  }
+}
+
+///|
+/// Whether 远程 (a chat's screens, terminals and browsers) shows for a chat of station `station`: not where its
+/// workspace's org hid `remote` from the person.
+pub fn remote_allowed_at(station : String) -> Bool {
+  workspace_feature_allowed(settings::workspace_of(station), "remote")
+}
+
+///|
+/// Whether 后台任务 (a chat's jobs and services, the jobs left up) shows for a chat of station `station`: not where its
+/// workspace's org hid `jobs` from the person.
+pub fn jobs_allowed_at(station : String) -> Bool {
+  workspace_feature_allowed(settings::workspace_of(station), "jobs")
+}
+
+///|
+/// Whether a chat of station `station` may be shared (to other workspaces, as a picture): not where its workspace's
+/// org hid `chat_share` from the person.
+pub fn chat_share_allowed_at(station : String) -> Bool {
+  workspace_feature_allowed(settings::workspace_of(station), "chat_share")
+}

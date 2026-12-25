@@ -1,5 +1,5 @@
-// Single-flight & TTL deduplication for GET /overview's `automaticDecisions` and `processes` memory
-// (1:1 port of `station/src/api/overview.ts` `decisionsView`/`keptMemory`, wired into `overview_admin.pion`).
+// Single-flight & TTL deduplication for GET /overview's `processes` memory
+// (1:1 port of `station/src/api/overview.ts` `keptMemory`, wired into `overview_admin.pion`).
 
 import "base_codec"
 import "host_mesh"
@@ -7,148 +7,12 @@ import "readops_core"
 import "sql_db"
 import "station_sys"
 
-let OVERVIEW_DECISIONS_KEPT_MS : Int64 = 60000L
 let OVERVIEW_MEMORY_KEPT_MS : Int64 = 5000L
 
 enum DedupStart {
   Hit(String)
   Wait(Channel[Result[String, String]])
   Lead(Int64)
-}
-
-fn dedup_parse_json(raw : String) -> Result[base_codec::Json, String] {
-  match base_codec::json_parse(raw) {
-    Ok(j) => Ok(j)
-    Err(_) => Err("invalid overview json")
-  }
-}
-
-struct KeptDecisionsEntry {
-  token : Int64
-  at : Int64
-  stamp : String
-  view_json : String
-}
-
-struct InFlightDecisionsEntry {
-  token : Int64
-  stamp : String
-  waiters : Array[Channel[Result[String, String]]]
-}
-
-struct DecisionsDedupState {
-  kept : Map[String, KeptDecisionsEntry]
-  in_flight : Map[String, InFlightDecisionsEntry]
-  mut next_token : Int64
-}
-
-struct DecisionsDedup {
-  state : Mutex[DecisionsDedupState]
-}
-
-fn DecisionsDedup::new() -> DecisionsDedup {
-  DecisionsDedup::{
-    state: Mutex::new(DecisionsDedupState::{
-      kept: Map::new(),
-      in_flight: Map::new(),
-      next_token: 1L,
-    }),
-  }
-}
-
-/// Scope key matching Node `overview.ts:387`: `${manages}\0${home}\0${workspace}` (plus `data` dir isolation).
-fn overview_decisions_key(data : String, manages : Bool, home : Bool, workspace : String) -> String {
-  data + "\u{0000}" + (if manages { "1" } else { "0" }) + "\u{0000}" + (if home { "1" } else { "0" }) + "\u{0000}" + workspace
-}
-
-fn DecisionsDedup::begin(self : DecisionsDedup, whose : String, stamp : String, now_ms : Int64) -> DedupStart {
-  let st = self.state.lock()
-  match st.kept.get(whose) {
-    Some(k) if k.stamp == stamp && now_ms - k.at < OVERVIEW_DECISIONS_KEPT_MS => {
-      let cached = k.view_json
-      self.state.unlock()
-      return DedupStart::Hit(cached)
-    }
-    _ => ()
-  }
-  let flight_key = whose + "\u{0000}" + stamp
-  match st.in_flight.get(flight_key) {
-    Some(f) => {
-      let ch : Channel[Result[String, String]] = Channel::new(1)
-      f.waiters.push(ch)
-      self.state.unlock()
-      return DedupStart::Wait(ch)
-    }
-    None => ()
-  }
-  let tok = st.next_token
-  st.next_token += 1L
-  st.in_flight.set(flight_key, InFlightDecisionsEntry::{ token: tok, stamp: stamp, waiters: [] })
-  self.state.unlock()
-  DedupStart::Lead(tok)
-}
-
-fn DecisionsDedup::finish(
-  self : DecisionsDedup,
-  whose : String,
-  token : Int64,
-  stamp : String,
-  now_ms : Int64,
-  res : Result[String, String],
-) -> Unit {
-  let flight_key = whose + "\u{0000}" + stamp
-  let waiters : Array[Channel[Result[String, String]]] = []
-  {
-    let st = self.state.lock()
-    match st.in_flight.get(flight_key) {
-      Some(f) if f.token == token => {
-        for ch in f.waiters { waiters.push(ch) }
-        let _ = st.in_flight.remove(flight_key)
-        match res {
-          Ok(raw) => {
-            let keep_ok = match st.kept.get(whose) { Some(prev) => token >= prev.token; None => true }
-            if keep_ok { st.kept.set(whose, KeptDecisionsEntry::{ token: token, at: now_ms, stamp: stamp, view_json: raw }) }
-          }
-          Err(_) => ()
-        }
-      }
-      _ => ()
-    }
-    self.state.unlock()
-  }
-  for ch in waiters {
-    let _ = ch.send(res)
-  }
-}
-
-/// Single-flight + 60s stamp-keyed cache for `automaticDecisions` views.
-/// Returns a freshly parsed `base_codec::Json` per caller (matching Node `structuredClone`).
-fn DecisionsDedup::get_or_compute(
-  self : DecisionsDedup,
-  whose : String,
-  stamp : String,
-  now_ms : Int64,
-  compute : () -> Result[base_codec::Json, String],
-) -> Result[base_codec::Json, String] {
-  match self.begin(whose, stamp, now_ms) {
-    DedupStart::Hit(cached) => dedup_parse_json(cached)
-    DedupStart::Wait(ch) => match ch.recv() {
-      Some(Ok(raw)) => dedup_parse_json(raw)
-      Some(Err(e)) => Err(e)
-      None => Err("decisions dedup waiter closed")
-    }
-    DedupStart::Lead(tok) => {
-      let res = match compute() {
-        Ok(j) => Ok(base_codec::json_stringify(j))
-        Err(e) => Err(e)
-      }
-      self.finish(whose, tok, stamp, now_ms, res)
-      match res {
-        Ok(raw) => dedup_parse_json(raw)
-        Err(e) => Err(e)
-      }
-    }
-  }
 }
 
 struct KeptMemoryEntry {
@@ -214,30 +78,29 @@ fn decode_memory_map(raw : String) -> Map[Int, Int64] {
 }
 
 fn ProcessMemoryDedup::begin(self : ProcessMemoryDedup, data_scope : String, pgids_key : String, now_ms : Int64) -> DedupStart {
-  let st = self.state.lock()
-  match st.kept.get(data_scope) {
-    Some(k) if k.pgids_key == pgids_key && now_ms - k.at < OVERVIEW_MEMORY_KEPT_MS => {
-      let cached = k.encoded
-      self.state.unlock()
-      return DedupStart::Hit(cached)
+  self.state.with_lock(fn(st) {
+    match st.kept.get(data_scope) {
+      Some(k) if k.pgids_key == pgids_key && now_ms - k.at < OVERVIEW_MEMORY_KEPT_MS => {
+        DedupStart::Hit(k.encoded)
+      }
+      _ => {
+        let flight_key = data_scope + "\u{0000}" + pgids_key
+        match st.in_flight.get(flight_key) {
+          Some(f) => {
+            let ch : Channel[Result[String, String]] = Channel::new(1)
+            f.waiters.push(ch)
+            DedupStart::Wait(ch)
+          }
+          None => {
+            let tok = st.next_token
+            st.next_token += 1L
+            st.in_flight.set(flight_key, InFlightMemoryEntry::{ token: tok, pgids_key: pgids_key, waiters: [] })
+            DedupStart::Lead(tok)
+          }
+        }
+      }
     }
-    _ => ()
-  }
-  let flight_key = data_scope + "\u{0000}" + pgids_key
-  match st.in_flight.get(flight_key) {
-    Some(f) => {
-      let ch : Channel[Result[String, String]] = Channel::new(1)
-      f.waiters.push(ch)
-      self.state.unlock()
-      return DedupStart::Wait(ch)
-    }
-    None => ()
-  }
-  let tok = st.next_token
-  st.next_token += 1L
-  st.in_flight.set(flight_key, InFlightMemoryEntry::{ token: tok, pgids_key: pgids_key, waiters: [] })
-  self.state.unlock()
-  DedupStart::Lead(tok)
+  })
 }
 
 fn ProcessMemoryDedup::finish(
@@ -251,22 +114,22 @@ fn ProcessMemoryDedup::finish(
   let flight_key = data_scope + "\u{0000}" + pgids_key
   let waiters : Array[Channel[Result[String, String]]] = []
   {
-    let st = self.state.lock()
-    match st.in_flight.get(flight_key) {
-      Some(f) if f.token == token => {
-        for ch in f.waiters { waiters.push(ch) }
-        let _ = st.in_flight.remove(flight_key)
-        match res {
-          Ok(raw) => {
-            let keep_ok = match st.kept.get(data_scope) { Some(prev) => token >= prev.token; None => true }
-            if keep_ok { st.kept.set(data_scope, KeptMemoryEntry::{ token: token, at: now_ms, pgids_key: pgids_key, encoded: raw }) }
+    self.state.with_lock(fn(st) {
+      match st.in_flight.get(flight_key) {
+        Some(f) if f.token == token => {
+          for ch in f.waiters { waiters.push(ch) }
+          let _ = st.in_flight.remove(flight_key)
+          match res {
+            Ok(raw) => {
+              let keep_ok = match st.kept.get(data_scope) { Some(prev) => token >= prev.token; None => true }
+              if keep_ok { st.kept.set(data_scope, KeptMemoryEntry::{ token: token, at: now_ms, pgids_key: pgids_key, encoded: raw }) }
+            }
+            Err(_) => ()
           }
-          Err(_) => ()
         }
+        _ => ()
       }
-      _ => ()
-    }
-    self.state.unlock()
+    })
   }
   for ch in waiters {
     let _ = ch.send(res)
@@ -302,113 +165,7 @@ fn ProcessMemoryDedup::get_or_measure(
   }
 }
 
-let OVERVIEW_DECISIONS_DEDUP : DecisionsDedup = DecisionsDedup::new()
 let OVERVIEW_MEMORY_DEDUP : ProcessMemoryDedup = ProcessMemoryDedup::new()
-
-// These two extrema can belong to different rows. Separate scalar lookups let SQLite
-// seek both ends in one snapshot. A legacy copy can still be filling when it exists.
-let DECISION_STAMP_SQL : String = "SELECT COALESCE((SELECT MAX(id) FROM decision_checks), 0) AS i, COALESCE((SELECT MAX(created_at) FROM decision_checks), 0) AS m"
-let LEGACY_DECISION_STAMP_SQL : String = "SELECT COALESCE((SELECT MAX(id) FROM decision_checks), 0) AS i, COALESCE(CASE WHEN EXISTS (SELECT 1 FROM legacy_decision_time_meta WHERE id=1 AND version=1 AND complete=1) THEN (SELECT MAX(created_at) FROM legacy_decision_time INDEXED BY legacy_decision_time_at) ELSE (SELECT MAX(created_at) FROM decision_checks) END, 0) AS m"
-
-fn overview_checks_stamp(db : sql_db::Db) -> String {
-  let legacy = readops_core::has_legacy_decision_time(db).unwrap_or(false) && db.has_schema("index", "legacy_decision_time_at").unwrap_or(false)
-  let row = if legacy {
-    match db.first(LEGACY_DECISION_STAMP_SQL, []) {
-      Err(_) => db.first(DECISION_STAMP_SQL, [])
-      ok => ok
-    }
-  } else {
-    db.first(DECISION_STAMP_SQL, [])
-  }
-  match row {
-    Ok(Some(r)) => base_codec::json_stringify(sql_db::row_val(r, "i")) + ":" + base_codec::json_stringify(sql_db::row_val(r, "m"))
-    _ => "0:0"
-  }
-}
-
-// A replacement can keep both id and at. Keep the three text fields framed as JSON
-// in this scope's stamp, including the exact policy and the displayed change.
-fn overview_decisions_stamp_with(db : sql_db::Db, key : Option[String], checks : String, config : String) -> String {
-  let policy = match dec_latest_policy(db, key) {
-    Ok(Some(r)) => {
-      let fields = base_codec::json_arr([sql_db::row_val(r, "policy"), sql_db::row_val(r, "author"), sql_db::row_val(r, "summary")])
-      "1:" + base_codec::json_stringify(sql_db::row_val(r, "at")) + ":" + base_codec::json_stringify(sql_db::row_val(r, "id")) + "|" + base_codec::json_stringify(fields)
-    }
-    _ => "0:0:0"
-  }
-  checks + "|" + policy + "|" + config
-}
-
-fn overview_decisions_stamp(db : sql_db::Db, key : Option[String], config : String) -> String {
-  overview_decisions_stamp_with(db, key, overview_checks_stamp(db), config)
-}
-
-// The config signature, decision checks stamp, and unscoped list of decision models
-// are common to managers in this publication. A hit needs no models and a member needs none.
-struct OverviewDecisions {
-  cfg : base_codec::Json
-  mut signature : Option[String]
-  mut checks_stamp : Option[String]
-  mut models : Option[Array[base_codec::Json]]
-}
-
-fn OverviewDecisions::new(cfg : base_codec::Json) -> OverviewDecisions {
-  OverviewDecisions::{ cfg, signature: None, checks_stamp: None, models: None }
-}
-
-fn OverviewDecisions::config_stamp(self : OverviewDecisions) -> String {
-  if self.signature is Some(sig) { return sig }
-  let sig = base_codec::json_stringify(base_codec::json_arr([prop(self.cfg, "automaticDecisions"), prop(self.cfg, "profiles")]))
-  self.signature = Some(sig)
-  sig
-}
-
-fn OverviewDecisions::checks_stamp(self : OverviewDecisions, db : sql_db::Db) -> String {
-  if self.checks_stamp is Some(st) { return st }
-  let st = overview_checks_stamp(db)
-  self.checks_stamp = Some(st)
-  st
-}
-
-fn overview_decisions_view_cached(
-  db : sql_db::Db,
-  data : String,
-  viewer : Option[host_mesh::Viewer],
-  cloud : base_codec::Json,
-  inputs : OverviewDecisions,
-  now : Int64,
-  load_models : () -> Array[base_codec::Json],
-  report : (String) -> Unit,
-) -> base_codec::Json {
-  let manages = match viewer { Some(v) => v.manages(); None => true }
-  if !manages {
-    return base_codec::json_obj([
-      ("canEdit", base_codec::json_bool(false)),
-      ("settings", base_codec::json_obj([])),
-      ("models", base_codec::json_arr([])),
-      ("recent", base_codec::json_arr([])),
-    ])
-  }
-  let home = match viewer { Some(v) => v.home; None => true }
-  let ws_str = match viewer { Some(v) => v.workspace; None => "" }
-  let home_id = if matches_null(prop(cloud, "removed_at")) { optional(field(cloud, "workspace")) } else { None }
-  let key = if home { None } else { dec_policy_ws_with_home(home_id, ws_str) }
-  let whose = overview_decisions_key(data, true, home, ws_str)
-  let stamp = overview_decisions_stamp_with(db, key, inputs.checks_stamp(db), inputs.config_stamp())
-  let models = fn() -> Array[base_codec::Json] {
-    if inputs.models is Some(rows) { return rows }
-    let rows = load_models()
-    inputs.models = Some(rows)
-    rows
-  }
-  let build = fn() -> base_codec::Json {
-    automatic_decisions_view(db, scope_of(viewer), key, inputs.cfg, now, models, report)
-  }
-  match OVERVIEW_DECISIONS_DEDUP.get_or_compute(whose, stamp, now, fn() -> Result[base_codec::Json, String] { Ok(build()) }) {
-    Ok(j) => j
-    Err(_) => build()
-  }
-}
 
 fn measure_group_memory_kb(pgids : Array[Int]) -> Result[Map[Int, Int64], String] {
   let out : Map[Int, Int64] = Map::new()

@@ -1,0 +1,42 @@
+// Which product's Helper this station runs (Node: station/src/helper/app.ts `helperName`, `helperApp`, `dropOthers`).
+
+import "base_codec"
+import "host_upkeep"
+import "station_common"
+
+/// The Helper's name for `product` (monoid Helper), as System Settings lists it. A release holds the app once for each
+/// product (scripts/native.ts `helper`): one identifier and one signer, which macOS keeps grants by, so a station
+/// that changes product keeps them.
+pub fn helper_name(product : station_ops::Product) -> String { product.name + " Helper" }
+
+/// The app to run: the one of the name of the product whose cloud the station is in now.
+fn DesktopHelper::bundle(self : DesktopHelper, w : World) -> String {
+  if self.release == "" { return self.source }
+  let app = "/" + helper_name(host_upkeep::config_lang(w, self.data).product) + ".app"
+  for dir in [self.release, self.data + "/helper"] {
+    if fs_exists(w, dir + app + "/Contents/Info.plist") { return dir + app }
+  }
+  self.source
+}
+
+/// Each product's Helper's app.
+fn helper_products() -> Array[String] {
+  let apps = [helper_name(station_ops::stillfail_product()) + ".app"]
+  for p in station_ops::branded_products() { apps.push(helper_name(p.product) + ".app") }
+  apps
+}
+
+/// Takes the other products' Helpers out of `dir`, from before the station changed cloud, now that `path` is there. No
+/// other name is ever looked at: what a person keeps there is theirs. One still running says which it is
+/// (`HelloOther`), so nothing depends on its app being there. `dir` is always the station's own: the shared one of each
+/// product is its programs' alone, and nothing of another's is ended or taken away.
+fn helper_drop_others(w : World, dir : String, path : String) -> Unit {
+  for name in helper_products() {
+    let other = dir + "/" + name
+    if other == path || stat_nofollow(other).is_err() { continue }
+    helper_rm_tree(other)
+    if stat_nofollow(other).is_ok() {
+      host_upkeep::station_log_warn(w, "helper", "another product's Helper not taken away", [("app", base_codec::json_str(other))])
+    }
+  }
+}

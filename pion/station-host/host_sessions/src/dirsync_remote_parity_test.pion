@@ -40,7 +40,8 @@ fn ds_raw_b(h : DsHarness, req : base_codec::Json, bytes : Option[Bytes]) -> Res
   }
 }
 
-test "dirsync parity(1,11,13,15,19,25,26): blobId, sync.put piece & .part verification, beforeSafe, pre-dirsync refusal, movePrepared/archived close_session, untracked remove" {
+test "dirsync parity(1,11,13,15,19,25,26): blobId, sync.put piece & .part verification, beforeSafe, pre-dirsync refusal, movePrepared/archived close_session, untracked remove" (w : World) {
+  host_shim::set_world(w)
   let tmp = station_sys::tmpdir() + "/sf-ds-shell-" + host_shim::pid().to_string()
   ds_must(station_sys::mkdir_p(tmp), "mkdir tmp")
   ds_must(host_native::acquire_shell(tmp), "acquire_shell")
@@ -152,7 +153,7 @@ test "dirsync parity(1,11,13,15,19,25,26): blobId, sync.put piece & .part verifi
   ds_must(station_sys::rename(own_prep + "/" + first_pf, prep_root + "/" + first_pf), "move flat")
   let moved : Array[Bool] = [false]
   match h.a.remoting.hosts {
-    Some(ah) => { let _ = ah.actors.call_raw("#remote", "movePrepared", [], None, fn(_ : Result[base_codec::Json, String]) -> Unit { moved[0] = true }) }
+    Some(ah) => { let _ = ah.actors.call_raw("#remote", "movePrepared", [], fn(_ : Result[base_codec::Json, String]) -> Unit { moved[0] = true }) }
     None => panic("a hosts")
   }
   for _ in 0..<100 {
@@ -177,7 +178,8 @@ test "dirsync parity(1,11,13,15,19,25,26): blobId, sync.put piece & .part verifi
   ds_rm_rf(tmp)
 }
 
-test "dirsync parity(8,9,16,17,18): typed NoBytes legacy chunking, bulk serialization most==1 + >8 uploads, syncing join, back hold & failed download release" {
+test "dirsync parity(8,9,16,17,18): typed NoBytes legacy chunking, bulk serialization most==1 + >8 uploads, syncing join, back hold & failed download release" (w : World) {
+  host_shim::set_world(w)
   let tmp = station_sys::tmpdir() + "/sf-ds-shell2-" + host_shim::pid().to_string()
   ds_must(station_sys::mkdir_p(tmp), "mkdir tmp")
   ds_must(host_native::acquire_shell(tmp), "acquire_shell")
@@ -301,7 +303,7 @@ test "dirsync parity(8,9,16,17,18): typed NoBytes legacy chunking, bulk serializ
   h.a.remoting.tool("station_file", "s1", base_codec::json_obj([("station", base_codec::json_str("station-B")), ("key", base_codec::json_str("up-repl")), ("direction", base_codec::json_str("upload")), ("local", base_codec::json_str(repl_in)), ("path", base_codec::json_str("repl.bin"))]), fn(r : Result[base_codec::Json, String]) -> Unit { repl_res.push(r) })
   for _ in 0..<100 { h.drain(); if h.faults.held_no_bytes.length() >= 1 { break }; let _ = h.pump_shell_events(10L) }
   ds_must(h.faults.held_no_bytes.length() == 1, "AskFile held before NoBytes reply (replace)")
-  ds_write(repl_in, "REPLACED-DIFFERENT-FILE\n")
+  ds_must(station_sys::write_file_atomic(repl_in, "REPLACED-DIFFERENT-FILE\n".to_bytes()), "atomic replace repl_in")
   let nb1 = h.faults.held_no_bytes[0]; h.faults.held_no_bytes.clear(); h.faults.hold_ask_file_no_bytes = false
   nb1.tell_no_bytes("that station takes files only in chunks (it is not updated yet)")
   for _ in 0..<100 { h.drain(); if repl_res.length() >= 1 { break }; let _ = h.pump_shell_events(10L) }
@@ -511,6 +513,7 @@ test "dirsync parity(8,9,16,17,18): typed NoBytes legacy chunking, bulk serializ
   let _ = h.release_held()
   for _ in 0..<50 {
     h.drain()
+    if ds_read(home + "/station-back/br1/trace") == Some("first\n") { break }
     let _ = h.pump_shell_events(10L)
   }
   ds_must(ds_read(home + "/station-back/br1/trace") == Some("first\n"), "br1 brought back")
@@ -573,7 +576,8 @@ fn ds_wait_disk_relieve_done(h : DsHarness, after_ms : Int64, label : String) ->
   }
 }
 
-test "dirsync parity(21,22,23,27-cap,29,33): sweep 24h & pool cap, patrol soft & critical relieve + room eviction, commit lease & stale commit" {
+test "dirsync parity(21,22,23,27-cap,29,33): sweep 24h & pool cap, patrol soft & critical relieve + room eviction, commit lease & stale commit" (w : World) {
+  host_shim::set_world(w)
   let tmp = station_sys::tmpdir() + "/sf-ds-shell3-" + host_shim::pid().to_string()
   ds_must(station_sys::mkdir_p(tmp), "mkdir tmp")
   ds_must(host_native::acquire_shell(tmp), "acquire_shell")

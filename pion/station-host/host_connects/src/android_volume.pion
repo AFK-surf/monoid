@@ -21,20 +21,29 @@ fn android_volume_command(args : String) -> String {
 }
 
 fn AndroidScreen::read_volume(self : AndroidScreen, w : World, stop : host_runtime::CancelToken) -> Option[(Int,Int)] {
-  android_volume_of(android_adb_output(w,stop,self.adb,self.serial,["shell",android_volume_command("--get")],timeout=2000L).unwrap_or(""))
+  let (serial,_) = self.here()?
+  android_volume_of(android_adb_output(w,stop,self.adb,serial,["shell",android_volume_command("--get")],timeout=2000L).unwrap_or(""))
 }
 
 fn AndroidScreen::media_volume(self : AndroidScreen, w : World, stop : host_runtime::CancelToken, wanted : Option[Int]) -> Option[base_codec::Json] {
-  if host_runtime::cancelled(self.stop) { return None }
   let before = match self.read_volume(w,stop) { Some(value) => value; None => return None }
   let (level,max) = if let Some(requested) = wanted {
     let next = if requested > before.1 { before.1 } else { requested }
     let value = next.to_string()
     let command = "cmd audio set-volume 3 "+value+" >/dev/null 2>&1; "+android_volume_command("--set "+value)
-    match android_adb_output(w,stop,self.adb,self.serial,["shell",command],timeout=2000L) {
+    // (it left adb meanwhile: nothing is set)
+    let (serial,_) = self.here()?
+    match android_adb_output(w,stop,self.adb,serial,["shell",command],timeout=2000L) {
       Ok(_) => self.read_volume(w,stop).unwrap_or(before)
       Err(_) => return None
     }
   } else { before }
   Some(base_codec::json_obj([input_int("level",level),input_int("max",max)]))
+}
+
+// Turned a quarter, where it is on adb now.
+fn AndroidScreen::rotate(self : AndroidScreen, w : World, stop : host_runtime::CancelToken) -> Unit {
+  if let Some((serial,_)) = self.here() {
+    let _ = android_adb_output(w,stop,self.adb,serial,["shell",ANDROID_ROTATE],timeout=2000L)
+  }
 }

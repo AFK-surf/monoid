@@ -1,0 +1,184 @@
+// Log batches longer than the cloud takes in one request (log_export_fit.pion): sent in several bodies, a line longer than
+// a body cut and marked, none of it lost; and the same for what a stop keeps and what one from before kept.
+import "base_codec"
+import "station_sys"
+
+// What the cloud says of a body, as its `receiveLogs` counts it: the bytes that arrive, and the records in them.
+fn fit_cloud(taken : Array[String], body : String) -> LogSendResult {
+  let records = extract_records(body)
+  if body.to_bytes().length() > 512 * 1024 || records.length() > 1000 { return LogSendResult::Refused(413, "still.fail cloud answered 413") }
+  for r in records { taken.push(record_body(r)) }
+  LogSendResult::Sent
+}
+
+fn fit_round(h : LogExportHandle, taken : Array[String]) -> Bool {
+  drain_handle_with(h, fn() -> Int64 { 9000000L }, 0L, fn(body : String, _now : Int64, _tms : Int) -> LogSendResult { fit_cloud(taken, body) })
+}
+
+// 1 KB of text, in 3-byte characters: the cloud counts bytes, not characters.
+fn fit_kb() -> String {
+  let sb = StringBuilder()
+  for _ in 0..<340 { sb.write_string("界") }
+  sb.to_string()
+}
+
+// A line of some `kb` KB as it is sent: that many fields' worth of what one value may be.
+fn fit_line(name : String, kb : Int) -> LogLine {
+  let fields : Array[(String, base_codec::Json)] = []
+  for i in 0..<kb { fields.push(("f" + i.to_string(), base_codec::json_str(fit_kb()))) }
+  LogLine::{ ms: 1000L, level: LogLevel::Info, at: "station", message: name, fields }
+}
+
+fn fit_names(from : Int, to : Int) -> String {
+  let out : Array[String] = []
+  for i in from..<to { out.push("m" + i.to_string()) }
+  out.join(",")
+}
+
+test "log batches: one longer than the cloud takes goes in several, every line once and in order" (w : World) {
+  station_sys::set_world(w)
+  let root = unsent_test_root("fit-batch")
+  let h = unsent_test_handle(root, "0.1.9")
+  for i in 0..<100 { h.add(fit_line("m" + i.to_string(), 20)) }
+  h.dropped.store(7)
+  let taken : Array[String] = []
+  debug_assert(fit_round(h, taken), "nothing refused")
+  let said = taken.join(",")
+  debug_assert(said.replace("log lines dropped before they could be sent,", "") == fit_names(0, 100), "each once, in order: " + said)
+  debug_assert(taken.length() == 101, "the dropped lines said once")
+  debug_assert(h.dropped.load() == 0 && h.waiting.with_lock(fn(q) { q.length() }) == 0, "nothing left")
+  unsent_test_done(root)
+}
+
+test "log batches: what did not fit waits its turn, and a send that fails or is refused takes only its own lines" (w : World) {
+  station_sys::set_world(w)
+  let root = unsent_test_root("fit-rest")
+  let h = unsent_test_handle(root, "0.1.9")
+  for i in 0..<60 { h.add(fit_line("m" + i.to_string(), 20)) }
+  let taken : Array[String] = []
+  let asks = AtomicInt::new(0)
+  let round = fn(answer : LogSendResult) -> Bool {
+    asks.store(0)
+    drain_handle_with(h, fn() -> Int64 { 9000000L }, 0L, fn(body : String, _now : Int64, _tms : Int) -> LogSendResult {
+      asks.store(asks.load() + 1)
+      if asks.load() == 2 { answer } else { fit_cloud(taken, body) }
+    })
+  }
+  debug_assert(!round(LogSendResult::Retryable("still.fail cloud unreachable")), "the second did not get there")
+  let first = taken.length()
+  debug_assert(first > 0 && first < 60, "the first did: " + first.to_string())
+  debug_assert(h.waiting.with_lock(fn(q) { q.length() }) == 60 - first, "every other line waits")
+  debug_assert(fit_round(h, taken) && taken.join(",") == fit_names(0, 60), "then goes, in order: " + taken.join(","))
+  unsent_test_done(root)
+}
+
+test "log batches: a line longer than a body by itself is cut and says so, its time, message and trace kept" (w : World) {
+  station_sys::set_world(w)
+  let root = unsent_test_root("fit-line")
+  let h = unsent_test_handle(root, "0.1.9")
+  let long = fit_line("long", 700)
+  let trace = "0af7651916cd43dd8448eb211c80319c"
+  let listed : Array[base_codec::Json] = []
+  for _ in 0..<700 { listed.push(base_codec::json_str(fit_kb())) }
+  h.add(unsent_line(1000L, "before"))
+  h.add(LogLine::{ ..long, fields: [("trace", base_codec::json_str(trace)), ("rows", base_codec::json_arr(listed)), ("n", base_codec::json_int(3))] })
+  h.add(long)
+  h.add(unsent_line(1000L, "after"))
+  let taken : Array[String] = []
+  let cut : Array[base_codec::Json] = []
+  let ok = drain_handle_with(h, fn() -> Int64 { 9000000L }, 0L, fn(body : String, _now : Int64, _tms : Int) -> LogSendResult {
+    for r in extract_records(body) { if record_body(r) == "long" { cut.push(r) } }
+    fit_cloud(taken, body)
+  })
+  debug_assert(ok && taken.join(",") == "before,long,long,after", "none lost: " + taken.join(","))
+  let one = record_attrs_map(cut[0])
+  debug_assert(one.get("log.truncated").is_some() && one.get("log.trace") == Some(trace) && one.get("log.n") == Some("3"), "marked, its other fields whole")
+  debug_assert(one.get("log.rows").unwrap_or("").ends_with("…"), "the long field cut")
+  debug_assert(base_codec::json_get(cut[0], "traceId") is Some(_) && base_codec::json_get(cut[0], "timeUnixNano") is Some(_), "its trace and time kept")
+  let many = record_attrs_map(cut[1])
+  debug_assert(many.get("log.truncated").is_some() && many.get("log.f0").is_some() && many.get("log.f699").is_none(), "fields past the end left out")
+  unsent_test_done(root)
+}
+
+test "log batches: what a stop keeps is in files the cloud takes, and none is lost" (w : World) {
+  station_sys::set_world(w)
+  let root = unsent_test_root("fit-stop")
+  let h = unsent_test_handle(root, "0.1.9")
+  for i in 0..<100 { h.add(fit_line("m" + i.to_string(), 20)) }
+  h.dropped.store(7)
+  h.save_unsent(5000L)
+  let mut lines = 0
+  for name in unsent_names(root) {
+    let size = match station_sys::read_file_strict(unsent_dir(root) + "/" + name) { Ok(b) => b.length(); Err(_) => 0 }
+    debug_assert(size > 0 && size <= 512 * 1024, "no longer than the cloud takes: " + size.to_string())
+    lines = lines + unsent_lines_of(name).unwrap_or(0)
+  }
+  debug_assert(lines == 100, "each file named by its own lines: " + lines.to_string())
+  let taken : Array[String] = []
+  debug_assert(fit_round(unsent_test_handle(root, "0.1.10"), taken), "nothing refused")
+  debug_assert(taken.length() == 101, "every line and the dropped ones: " + taken.length().to_string())
+  unsent_test_done(root)
+}
+
+// The file a process from before the limit was known left: every line in one body.
+fn fit_old_file(root : String, name : String, lines : Array[LogLine]) -> Int {
+  let records : Array[base_codec::Json] = []
+  for l in lines { records.push(log_record(l, LOG_TEST_HOME)) }
+  let scope_logs = base_codec::json_obj([("scope", otlp_logs_scope()), ("logRecords", base_codec::json_arr(records))])
+  let resource = otlp_logs_resource("st1", "0.1.9", Some("linux"), Some("x64"), Some("pion"), Some("station"))
+  let body = base_codec::json_stringify(base_codec::json_obj([
+    ("resourceLogs", base_codec::json_arr([base_codec::json_obj([("resource", resource), ("scopeLogs", base_codec::json_arr([scope_logs]))])])),
+  ]))
+  debug_assert(station_sys::mkdir_p(unsent_dir(root)), "mkdir")
+  debug_assert(station_sys::write_file_atomic(unsent_dir(root) + "/" + name, body.to_bytes()), "write " + name)
+  body.length()
+}
+
+test "log batches: a file from before the limit goes in several, one that stops half way going on from there" (w : World) {
+  station_sys::set_world(w)
+  let root = unsent_test_root("fit-old")
+  let lines : Array[LogLine] = []
+  for i in 0..<250 { lines.push(fit_line("m" + i.to_string(), 20)) }
+  debug_assert(fit_old_file(root, "0000000005000-00000000-0-250.json", lines) > 4194304, "a long one")
+  let taken : Array[String] = []
+  let asks = AtomicInt::new(0)
+  let next = unsent_test_handle(root, "0.1.10")
+  // Every round the cloud takes two and is then away.
+  let mut rounds = 0
+  while unsent_names(root).length() > 0 && rounds < 50 {
+    rounds = rounds + 1
+    asks.store(0)
+    let _ = drain_handle_with(next, fn() -> Int64 { 9000000L }, 0L, fn(body : String, _now : Int64, _tms : Int) -> LogSendResult {
+      asks.store(asks.load() + 1)
+      if asks.load() > 2 { return LogSendResult::Retryable("still.fail cloud answered 429") }
+      debug_assert(extract_resource_attrs(body).get("service.version") == Some("0.1.9"), "the version that said them")
+      fit_cloud(taken, body)
+    })
+  }
+  debug_assert(rounds > 2 && rounds < 50, "in some rounds: " + rounds.to_string())
+  debug_assert(taken.join(",") == fit_names(0, 250), "each line once, in order: " + taken.length().to_string())
+  unsent_test_done(root)
+}
+
+test "log batches: a stop between two bodies of a long file keeps the rest, and logs turned off keep none" (w : World) {
+  station_sys::set_world(w)
+  let root = unsent_test_root("fit-old-stop")
+  let lines : Array[LogLine] = []
+  for i in 0..<100 { lines.push(fit_line("m" + i.to_string(), 20)) }
+  let _ = fit_old_file(root, "0000000005000-00000000-0-100.json", lines)
+  let taken : Array[String] = []
+  let stopping = unsent_test_handle(root, "0.1.10")
+  let _ = drain_handle_with(stopping, fn() -> Int64 { 9000000L }, 0L, fn(body : String, _now : Int64, _tms : Int) -> LogSendResult {
+    stopping.closed.store(1)
+    fit_cloud(taken, body)
+  })
+  let first = taken.length()
+  debug_assert(first > 0 && first < 100, "one body, then the stop: " + first.to_string())
+  let _ = drain_handle_with(unsent_test_handle(root, "0.1.11"), fn() -> Int64 { 9000000L }, 0L, fn(body : String, _now : Int64, _tms : Int) -> LogSendResult {
+    debug_assert(station_sys::write_file_atomic(root + "/config.json", "{\"telemetry\":{\"logs\":false}}".to_bytes()), "turned off")
+    fit_cloud(taken, body)
+  })
+  debug_assert(taken.length() > first && taken.length() < 100 && taken.join(",") == fit_names(0, taken.length()), "went on from there, one body more")
+  debug_assert(unsent_names(root).length() == 0, "nothing kept once off")
+  unsent_test_done(root)
+}

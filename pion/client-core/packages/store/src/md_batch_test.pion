@@ -1,0 +1,35 @@
+import "sql"
+
+test "unverified Markdown flush keeps each write and accounts for a key removed and added again" {
+  let fake = FakeDb::new()
+  let db = unwrap_s(sql::Sql::open(fake.shell, "acct"))
+  let md = MdStore::new(db, test_station())
+  for key in ["a", "b", "c", "d"] { md.put_prepared(key, "[]", "1", 1L) }
+  let _ = unwrap_s(md.flush_turn())
+  cold_open_must(md.budget.size == Some(8), "seed")
+  fake.ran.clear()
+  for key in ["c", "d"] { let _ = md.get(key, test_now()) }
+  md.put_prepared("x", "[]", "1", 2L, replaces=Some("a"))
+  md.put_prepared("y", "[3]", "1", 3L, replaces=Some("x"))
+  md.put_prepared("x", "[45]", "2", 4L, replaces=Some("b"))
+  let _ = unwrap_s(md.flush_turn())
+  let writes : Array[String] = []
+  for stmt in fake.ran {
+    if stmt == sql_md_touch() || stmt == sql_md_drop() || is_md_put_sql(stmt) || stmt == sql_md_touch_many() || stmt == sql_md_drop_many() { writes.push(stmt) }
+  }
+  cold_open_must(writes == [sql_md_touch(), sql_md_touch(), sql_md_drop(), sql_md_put(), sql_md_drop(), sql_md_put(), sql_md_drop(), sql_md_put()], "original write order")
+  cold_open_must(md.budget.size == Some(13), "a, c, d, y and x")
+}
+
+test "Markdown conflict boundaries account for the size of each preceding put" {
+  let db = unwrap_s(sql::Sql::open(FakeDb::new().shell, "acct"))
+  let sizes : Map[String, Int] = Map::new()
+  let puts = [
+    MdPut::{ key: "x", of_: "7", json: Some("[]"), tree: None, at: 1L, replaces: None },
+    MdPut::{ key: "y", of_: "7", json: Some("[2]"), tree: None, at: 2L, replaces: Some("x") },
+    MdPut::{ key: "y", of_: "8", json: Some("[33]"), tree: None, at: 3L, replaces: None },
+    MdPut::{ key: "z", of_: "8", json: Some("[444]"), tree: None, at: 4L, replaces: Some("y") },
+  ]
+  let total = unwrap_s(flush_md_puts_in_burst(sql::Burst::new(db), sql::SqlParam::Text(test_station()), puts, sizes, 0, true))
+  cold_open_must(total == 5 && sizes.length() == 1 && sizes.get("z") == Some(5), "only the final key contributes")
+}

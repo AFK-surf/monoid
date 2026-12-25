@@ -30,12 +30,14 @@ struct HookFeed {
   mut home : String
   // How a key is handed to the hooks' pool (None: no plugins here, or the station stopping).
   mut submit : Option[(String) -> Bool]
+  // Where a turn's end ends its span (run_spans.pion).
+  mut spans : Option[RunSpans]
 }
 
 let HOOK_TURNS_MOST : Int = 4096
 
 fn HookFeed::new() -> HookFeed {
-  HookFeed::{ queue: host_plugins::HookQueue::new(), turns: Map::new(), jobs_told: Map::new(), home: "", submit: None }
+  HookFeed::{ queue: host_plugins::HookQueue::new(), turns: Map::new(), jobs_told: Map::new(), home: "", submit: None, spans: None }
 }
 
 // Arms the feed with its pool and the home workspace as the station starts.
@@ -92,6 +94,7 @@ fn HookFeed::made(self : HookFeed, key : String, now_ms : Int64) -> Unit {
 
 // Tells the plugins' hooks of chat `key` made here at `now_ms` (`TurnOwner::chat_made`; nothing where none listens).
 fn chat_made(owner : TurnOwner, key : String, now_ms : Int64) -> Unit {
+  match owner.failover.on_chat_made { Some(f) => f(owner, key, now_ms); None => () }
   match owner.chat_made {
     Some(f) => f(key, now_ms)
     None => ()
@@ -140,7 +143,8 @@ fn HookFeed::close(self : HookFeed) -> Unit {
 }
 
 struct PluginHookJob {
-  feed : HookFeed
+  // (the feed's queue alone: the feed is the sessions actor's)
+  queue : host_plugins::HookQueue
   tools : host_plugins::PluginTools
   data : String
   key : String
@@ -158,7 +162,7 @@ fn hook_text(db : sql_db::Db, sql : String, args : Array[base_codec::Json], col 
 // again), and the chat's workspace; a chat of none is the `home`'s only while that is the home `e` was written under.
 // None: nothing to tell (no chat of this station's, a state that is none, a service started again, the home changed).
 fn hook_found(data : String, e0 : host_plugins::HookEvent, home : String) -> Option[(host_plugins::HookEvent, String, Option[String])] {
-  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=1000) {
+  let db = match sql_db::Db::attach_brief(data + "/stillfail.db", wait_ms=1000) {
     Ok(db) => db
     Err(_) => return None
   }
@@ -205,7 +209,7 @@ fn hook_found_in(db : sql_db::Db, e0 : host_plugins::HookEvent, home : String) -
 }
 
 fn PluginHookJob::run(self : PluginHookJob, w : World, stop : host_runtime::CancelToken) -> Unit {
-  let e = match self.feed.queue.take(self.key) {
+  let e = match self.queue.take(self.key) {
     Some(e) => e
     None => return
   }

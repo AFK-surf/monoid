@@ -1,0 +1,384 @@
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "station_sys"
+
+// The members' side of the Android screens, through the station's own handle: the list an event tells, and what a view's
+// client is answered, and when.
+
+// A handle with `screens` alone in it, for as long as `use` runs.
+fn android_answer_handle(w : World, screens : AndroidScreens, use : (ConnectsHandle) -> Unit) -> Unit {
+  let box_res : Result[host_runtime::Mailbox[ConnectsCmd], String] = host_runtime::Mailbox::new(4)
+  let box = match box_res { Ok(m) => m; Err(e) => panic(e) }
+  let browser_res : Result[host_runtime::Mailbox[BrowserCmd], String] = host_runtime::Mailbox::new(4)
+  let browser = match browser_res { Ok(m) => m; Err(e) => panic(e) }
+  let data = station_sys::tmpdir()+"/android-answer-"+getpid().to_string()+"-"+station_sys::random_hex(4).unwrap_or("0")+"-"+clock_monotonic_us().to_string()
+  let _ = station_sys::mkdir_p(data)
+  let simulator_types : Mutex[Map[String,SimDeviceType]] = Mutex::new(Map::new())
+  use(ConnectsHandle::{
+    box,
+    browser,
+    browser_archives: Mutex::new(Map::new()),
+    running_browsers: Mutex::new([]),
+    data_dir: data,
+    hub_cmds: Channel::new(4),
+    drive: DriveHttpState::open(data, 0L),
+    screen_views: screens.views,
+    simulator_debug: None,
+    simulator_types,
+    simulator_chrome_cache: Mutex::new(Map::new()),
+    simulators: SimulatorScreens::new(screens.views, None, simulator_types),
+    android_screens: Some(screens),
+    user_screens: UserBrowserScreens::load(data, false),
+    open_terminals: AtomicInt::new(0),
+    screen_service: None,
+    desktop_clipboard: false,
+    permission_watch: Mutex::new(None),
+    watches: None,
+    stops: Mutex::new(None),
+    people: PeopleNames::new(),
+  })
+  box.stop()
+  browser.stop()
+}
+
+fn android_answer_until(screens : AndroidScreens) -> Int64 {
+  let until = screens.until.lock()
+  screens.until.unlock()
+  until
+}
+
+test "Android listeners: an event begins a round where none goes on, waits for its first look, and prolongs none" (w : World) {
+  station_sys::set_world(w)
+  let adb = android_asked_adb(w,"")
+  let _ = setenv("STILLFAIL_ADB".as_cstr(),adb.bin.as_cstr(),1)
+  let screens = android_follow_screens()
+  let stop = host_runtime::CancelToken::new()
+  android_answer_handle(w,screens,fn(handle : ConnectsHandle) -> Unit {
+    // Nobody ever asked: the event is told once the round it began is settled, and counts as an ask.
+    let before = clock_monotonic_us()
+    scope(w,fn(s : Scope) -> Unit {
+      spawn(s,fn() -> Unit {
+        // (the follower: rung, it finds the round begun already)
+        screens.wait_for(w,stop,60000L,fn() -> Bool { screens.state_now().on })
+        let look = android_follow_claimed(screens,["USB"])[0]
+        let _ = screens.take(android_test_screen("android:SER","USB"),look.id)
+      })
+      handle.android_going_look(w,stop)
+      debug_assert(handle.android_listing().length() == 1,"the device is in the list the event tells")
+    })
+    let until = android_answer_until(screens)
+    debug_assert(screens.start.try_recv() is Ok(Some(())) && screens.state_now().round == 1 && until >= before+600000000L,"followed for ten minutes from now")
+    // One that goes on: no other round, not a moment longer.
+    handle.android_going_look(w,stop)
+    debug_assert(screens.start.try_recv() is Err(_) && screens.state_now().round == 1 && android_answer_until(screens) == until,"nothing begun, nothing prolonged")
+    // Begun again with a device known (adb restarting): the others' events are not held up by it.
+    screens.lost()
+    screens.begin_round()
+    let known = clock_monotonic_us()
+    handle.android_going_look(w,stop)
+    debug_assert(!screens.state_now().settled && clock_monotonic_us()-known < 2000000L,"told at once")
+    debug_assert(handle.android_listing().length() == 1,"with the device, away for the moment")
+    // One that began with none known is waited for, but no more than 5 s in all.
+    screens.publish([])
+    screens.begin_round()
+    debug_assert(screens.state_now().first_by >= known+ANDROID_FIRST_LOOK_MS*1000L,"5 s from its beginning")
+    screens.change(fn(s : AndroidState) -> AndroidState { AndroidState::{..s,first_by:clock_monotonic_us()} })
+    let late = clock_monotonic_us()
+    handle.android_going_look(w,stop)
+    debug_assert(!screens.state_now().settled && clock_monotonic_us()-late < 2000000L,"its time is over")
+  })
+  let _ = unsetenv("STILLFAIL_ADB".as_cstr())
+  android_follow_close(screens)
+}
+
+test "Android listeners: an event that finds the follower on but wanted by nobody asks for it, before it ends" (w : World) {
+  station_sys::set_world(w)
+  let adb = android_asked_adb(w,"")
+  let _ = setenv("STILLFAIL_ADB".as_cstr(),adb.bin.as_cstr(),1)
+  let screens = android_follow_screens()
+  let stop = host_runtime::CancelToken::new()
+  screens.asked()
+  screens.heard([])
+  let _ = screens.claim(stop,clock_monotonic_us())
+  let _ = screens.until.lock()
+  screens.until.set(clock_monotonic_us()-1L)
+  screens.until.unlock()
+  screens.going_look(w,stop)
+  debug_assert(screens.interested() && screens.state_now().round == 1 && screens.end_or_again(),"it goes on")
+  let _ = unsetenv("STILLFAIL_ADB".as_cstr())
+  android_follow_close(screens)
+}
+
+test "Android listeners: with no adb an event begins nothing, waits for nothing and makes no event" (w : World) {
+  station_sys::set_world(w)
+  let _ = setenv("STILLFAIL_ADB".as_cstr(),"/nonexistent/adb".as_cstr(),1)
+  let screens = android_follow_screens()
+  let stop = host_runtime::CancelToken::new()
+  let version = screens.views.version()
+  for _ in 0..<3 { screens.going_look(w,stop) }
+  let s = screens.state_now()
+  debug_assert(!s.on && s.round == 0 && screens.start.try_recv() is Err(_) && android_answer_until(screens) == 0L,"nothing begun")
+  debug_assert(screens.views.version() == version,"nothing to tell")
+  let _ = unsetenv("STILLFAIL_ADB".as_cstr())
+  android_follow_close(screens)
+}
+
+test "Android listeners: a view's device in the list is not waited for by the looks at others; one away is, till it is back" (w : World) {
+  station_sys::set_world(w)
+  let adb = android_asked_adb(w,"")
+  let _ = setenv("STILLFAIL_ADB".as_cstr(),adb.bin.as_cstr(),1)
+  let screens = android_follow_screens()
+  let stop = host_runtime::CancelToken::new()
+  let far = clock_monotonic_us()+60000000L
+  screens.asked()
+  let looks = android_follow_claimed(screens,["USB","SLOW"])
+  let _ = screens.take(android_test_screen("android:SER","USB"),looks[0].id)
+  let from = clock_monotonic_us()
+  debug_assert(screens.find(w,stop,"android:SER",far) is Some(_),"there")
+  debug_assert(!screens.state_now().settled && clock_monotonic_us()-from < 2000000L,"at once, the other still looked at")
+  // Away: it is waited for longer than a first look would be, until its look finds it again.
+  screens.update(fn(entries : ImmArray[AndroidEntry]) -> Array[AndroidEntry] { [AndroidEntry::{..entries[0],missing_since:clock_monotonic_us()}] })
+  // (`find` rings the follower as it asks)
+  let _ = screens.start.try_recv()
+  scope(w,fn(s : Scope) -> Unit {
+    spawn(s,fn() -> Unit {
+      let _ = screens.start.recv_timeout(5000L)
+      let look = screens.claim(stop,clock_monotonic_us())[0]
+      let _ = screens.take(android_test_screen("android:SER","USB"),look.id)
+    })
+    debug_assert(screens.find(w,stop,"android:SER",far) is Some(_),"back")
+  })
+  debug_assert(!screens.state_now().settled,"the other still looked at")
+  // Its grace is over before the list of a round begun again came: that list is waited for, and has it anew.
+  screens.lost()
+  screens.begin_round()
+  let asked = clock_monotonic_us()
+  screens.first_look(w,stop,ms=50L,id="android:SER")
+  debug_assert(clock_monotonic_us()-asked >= 40000L,"that list is waited for, though the device is in the roster")
+  let _ = screens.start.try_recv()
+  scope(w,fn(s : Scope) -> Unit {
+    spawn(s,fn() -> Unit {
+      let _ = screens.start.recv_timeout(5000L)
+      screens.publish([])
+      let look = android_follow_claimed(screens,["USB","SLOW"])[0]
+      let _ = screens.take(android_test_screen("android:SER","USB"),look.id)
+    })
+    debug_assert(screens.find(w,stop,"android:SER",far) is Some(_),"found in this round's list")
+  })
+  let _ = unsetenv("STILLFAIL_ADB".as_cstr())
+  android_follow_close(screens)
+}
+
+// An adb whose `shell rm`, the last of a view's cleanup, waits until `AndroidAsked::release`, then says it is done.
+let ANDROID_ANSWER_CLEANS : String = "'shell rm') read -r _ < \"$dir/held\"; echo cleaned >> \"$dir/log\" ;;"
+
+fn AndroidAsked::hold(self : AndroidAsked, w : World) -> Unit {
+  let _ = host_upkeep::command(w,host_runtime::CancelToken::new(),["mkfifo",self.dir+"/held",self.dir+"/never"],60000)
+}
+
+fn AndroidAsked::release(self : AndroidAsked, w : World) -> Unit {
+  let _ = host_upkeep::command(w,host_runtime::CancelToken::new(),["sh","-c","echo > \"$1\"","sh",self.dir+"/held"],5000)
+}
+
+// A view of `android:SER` asked for at `asked_at`, and all its client is told, up to its stream's end; then `then`.
+fn android_answer_view(w : World, handle : ConnectsHandle, assets : String, asked_at : Int64, then : () -> Unit) -> String {
+  let (mine,theirs) = match host_mesh::open_duplex_socketpair() { Ok(pair) => pair; Err(e) => panic(e) }
+  let reader = ScreenReader::{name:"Alice",device:"dev",client:"",app:"",self_id:""}
+  let said = StringBuilder()
+  scope(w,fn(s : Scope) -> Unit {
+    spawn(s,fn() -> Unit { handle.serve_android_screen(w,host_runtime::CancelToken::new(),theirs,assets,"android:SER",reader,"{\"codecs\":[\"h264\"]}",false,asked_at=asked_at) })
+    while true {
+      let more = tcp_read(w,mine,65536)
+      if more == "" { break }
+      said.write_string(more)
+    }
+    then()
+  })
+  tcp_close(w,mine)
+  said.to_string()
+}
+
+test "Android answer: a view refused is told so, and its stream ended, before it is cleaned up after" (w : World) {
+  station_sys::set_world(w)
+  let adb = android_asked_adb(w,"case \"$1 $2\" in 'forward tcp:0') echo 1 ;; 'shell CLASSPATH='*) echo 'no encoder'; exit 1 ;; "+ANDROID_ANSWER_CLEANS+" esac")
+  adb.hold(w)
+  let _ = setenv("STILLFAIL_ADB".as_cstr(),adb.bin.as_cstr(),1)
+  let screens = android_follow_screens()
+  screens.publish([android_looks_screen(adb)])
+  screens.change(fn(s : AndroidState) -> AndroidState { AndroidState::{..s,on:true,settled:true} })
+  android_answer_handle(w,screens,fn(handle : ConnectsHandle) -> Unit {
+    let mut cleaned = true
+    let said = android_answer_view(w,handle,android_looks_assets(w,adb),0L,fn() -> Unit {
+      cleaned = adb.log(w).contains("cleaned")
+      adb.release(w)
+    })
+    debug_assert(said.starts_with("{\"status\":503,") && said.contains("no encoder"),"refused with what the program said: "+said)
+    let log = adb.log(w)
+    debug_assert(!cleaned && log[log.length()-1] == "cleaned","told first, cleaned up after all the same")
+    debug_assert(log.contains("USB forward --remove tcp:1"),"its tunnel too")
+  })
+  let _ = unsetenv("STILLFAIL_ADB".as_cstr())
+  android_follow_close(screens)
+}
+
+test "Android answer: the opening's time is counted from when it was asked, and its cleanup is no part of it" (w : World) {
+  station_sys::set_world(w)
+  let adb = android_asked_adb(w,"case \"$1 $2\" in 'push '*) exec cat \"$dir/never\" ;; "+ANDROID_ANSWER_CLEANS+" esac")
+  adb.hold(w)
+  let _ = setenv("STILLFAIL_ADB".as_cstr(),adb.bin.as_cstr(),1)
+  let screens = android_follow_screens()
+  screens.publish([android_looks_screen(adb)])
+  screens.change(fn(s : AndroidState) -> AndroidState { AndroidState::{..s,on:true,settled:true} })
+  android_answer_handle(w,screens,fn(handle : ConnectsHandle) -> Unit {
+    // (asked 24 s ago: what came before it was served, the datagrams' negotiation, was of its 25 s)
+    let from = clock_monotonic_us()
+    let mut at = 0L
+    let said = android_answer_view(w,handle,android_looks_assets(w,adb),from-24000000L,fn() -> Unit {
+      at = clock_monotonic_us()
+      adb.release(w)
+    })
+    debug_assert(said.contains(ANDROID_LATE),"said so: "+said)
+    debug_assert(at-from < 10000000L,"by what was left of its time, not by another 25 s")
+    debug_assert(adb.log(w).contains("cleaned"),"and cleaned up after")
+  })
+  let _ = unsetenv("STILLFAIL_ADB".as_cstr())
+  android_follow_close(screens)
+}
+
+test "Android answer: opened once more as its device is back, a view has the one deadline still" (w : World) {
+  station_sys::set_world(w)
+  // (the first push breaks as the device leaves; the second never ends)
+  let adb = android_asked_adb(w,"case \"$1 $2\" in 'push '*) [ -e \"$dir/again\" ] && exec cat \"$dir/never\"; echo > \"$dir/again\"; echo > \"$dir/began\"; read -r _ < \"$dir/broke\"; exit 1 ;; esac")
+  adb.hold(w)
+  let _ = host_upkeep::command(w,host_runtime::CancelToken::new(),["mkfifo",adb.dir+"/began",adb.dir+"/broke"],60000)
+  let _ = setenv("STILLFAIL_ADB".as_cstr(),adb.bin.as_cstr(),1)
+  let screens = android_follow_screens()
+  screens.publish([android_looks_screen(adb)])
+  screens.change(fn(s : AndroidState) -> AndroidState { AndroidState::{..s,on:true,settled:true} })
+  android_answer_handle(w,screens,fn(handle : ConnectsHandle) -> Unit {
+    let from = clock_monotonic_us()
+    let mut at = 0L
+    let helper_stop = host_runtime::CancelToken::new()
+    scope(w,fn(s : Scope) -> Unit {
+      spawn(s,fn() -> Unit {
+        let _ = host_upkeep::command(w,helper_stop,["cat",adb.dir+"/began"],60000)
+        if host_runtime::cancelled(helper_stop) { return }
+        screens.heard([])
+        let look = android_follow_claimed(screens,["WIFI"])[0]
+        let _ = screens.take(AndroidScreen::{..android_test_screen("android:SER","WIFI"),adb:adb.bin},look.id)
+        let _ = host_upkeep::command(w,helper_stop,["sh","-c","echo > \"$1\"","sh",adb.dir+"/broke"],60000)
+      })
+      let said = android_answer_view(w,handle,android_looks_assets(w,adb),from-21000000L,fn() -> Unit { at = clock_monotonic_us() })
+      host_runtime::cancel(helper_stop)
+      debug_assert(said.contains(ANDROID_LATE),"said so: "+said)
+    })
+    let pushed : Array[String] = []
+    for row in adb.log(w) { if row.contains(" push ") { pushed.push(row.slice(0,row.index_of(" "))) } }
+    debug_assert(pushed == ["USB","WIFI"],"once more, on the serial it is back on")
+    debug_assert(at-from < 15000000L,"by the time of the first")
+  })
+  let _ = unsetenv("STILLFAIL_ADB".as_cstr())
+  android_follow_close(screens)
+}
+
+test "Android answer: a capture that ends by itself is counted, and its stream ended, before it is cleaned up after" (w : World) {
+  station_sys::set_world(w)
+  let listener = tcp_listen(w,"127.0.0.1",0)
+  debug_assert(listener >= 0,"tcp_listen")
+  let port_num = tcp_local_port(w,listener)
+  let port = port_num.to_string()
+  let adb = android_asked_adb(w,"case \"$1 $2\" in 'forward tcp:0') echo "+port+" ;; 'shell CLASSPATH='*) exec cat \"$dir/never\" ;; "+ANDROID_ANSWER_CLEANS+" esac")
+  adb.hold(w)
+  let _ = setenv("STILLFAIL_ADB".as_cstr(),adb.bin.as_cstr(),1)
+  let screens = android_follow_screens()
+  let device = android_looks_screen(adb)
+  screens.publish([device])
+  screens.change(fn(s : AndroidState) -> AndroidState { AndroidState::{..s,on:true,settled:true} })
+  android_answer_handle(w,screens,fn(handle : ConnectsHandle) -> Unit {
+    let done_srv = AtomicInt::new(0)
+    scope(w,fn(s : Scope) -> Unit {
+      spawn(s,fn() -> Unit {
+        // scrcpy: a picture, then its video ends.
+        let config = android_test_sample(64,0L,"\x00\x00\x00\x01\x67\x42\xc0\x1f\xda\x01\x00\x00\x01\x68\xce\x3c\x80".to_bytes())
+        let parts = [android_test_hello(),android_test_session(1080L,1920L),config,android_test_sample(32,41L,"\x00\x00\x01\x65\x66".to_bytes())]
+        while done_srv.load() == 0 {
+          let video = tcp_accept(w,listener)
+          if video < 0 { break }
+          if done_srv.load() != 0 { tcp_close(w,video); break }
+          if hc_watch_wait_readable(video,0) != 0 { tcp_close(w,video); continue }
+          let mut wrote_all = true
+          for part in parts {
+            let wire = part.to_string()
+            if tcp_write(w,video,wire) != wire.length() {
+              wrote_all = false
+              break
+            }
+          }
+          if !wrote_all || hc_watch_wait_readable(video,0) != 0 { tcp_close(w,video); continue }
+          let control = tcp_accept(w,listener)
+          tcp_close(w,video)
+          if control < 0 { break }
+          if done_srv.load() != 0 { tcp_close(w,control); break }
+          // (the other end closes it as the capture is over)
+          while done_srv.load() == 0 && tcp_read(w,control,4096) != "" { }
+          tcp_close(w,control)
+          break
+        }
+      })
+      let mut counted = 0
+      let mut watched = true
+      let mut cleaned = true
+      let said = android_answer_view(w,handle,android_looks_assets(w,adb),0L,fn() -> Unit {
+        let strikes = device.strikes.lock()
+        device.strikes.unlock()
+        counted = strikes.ends.length()
+        watched = screens.views.people_count(["android:SER"]) > 0
+        cleaned = adb.log(w).contains("cleaned")
+        adb.release(w)
+      })
+      done_srv.store(1)
+      let wake = tcp_connect(w,"127.0.0.1",port_num)
+      if wake >= 0 { tcp_close(w,wake) }
+      debug_assert(said.starts_with("{\"status\":200,") && !said.contains("ended"),"ended with no word: its client opens it again")
+      debug_assert(counted == 1 && !cleaned,"counted before the cleanup")
+      debug_assert(!watched,"nobody is on it by then")
+      let log = adb.log(w)
+      debug_assert(log[log.length()-1] == "cleaned" && log.contains("USB forward --remove tcp:"+port),"and cleaned up after all the same")
+    })
+  })
+  tcp_close(w,listener)
+  let _ = unsetenv("STILLFAIL_ADB".as_cstr())
+  android_follow_close(screens)
+}
+
+// The end of a view of `device` whose capture failed at `at` s, `lived` s after it opened.
+fn android_answer_over(device : AndroidScreen, at : Int64, lived : Int64, broken : Bool = false, failed : Bool = true) -> AndroidEnd {
+  let trace = AndroidTrace::new()
+  if failed {
+    trace.fail("the Android video channel closed")
+    trace.why.set(("the Android video channel closed",at*1000000L))
+  }
+  device.view_over(trace,broken,(at-lived)*1000000L)
+}
+
+test "Android view's end: counted as its capture ends, whatever the cleanup of others takes; no other end is counted" {
+  let device = android_test_screen("android:SER","USB")
+  for at in [90L,93L,96L] { debug_assert(android_answer_over(device,at,1L) is Again,"met") }
+  // (a steady one ends at 100: counted then, though its cleanup goes on to 103.9)
+  debug_assert(android_answer_over(device,100L,60L) is Again && android_answer_over(device,103L,1L) is Again,"the count started over at 100")
+  // the client's link, the device's leaving, and a stream that ended with no failure of the capture's
+  for at in [110L,120L,130L,140L] {
+    debug_assert(android_answer_over(device,at,1L,broken=true) is Quiet && android_answer_over(device,at,1L,failed=false) is Quiet,"not the capture's")
+  }
+  debug_assert(android_answer_over(device,150L,1L) is Again && android_answer_over(device,160L,1L) is Again && android_answer_over(device,170L,1L) is Said,"one, and three more")
+  host_runtime::cancel(device.stop)
+  debug_assert(android_answer_over(device,180L,1L) is Gone,"let go of")
+}
+
+test "Android view's end: two views of a device that end together are one end, then quick ones in a row" {
+  let device = android_test_screen("android:SER","USB")
+  let ends : Array[Bool] = []
+  for end in [(100L,5L),(100L,3L),(110L,1L),(120L,1L),(130L,1L)] { ends.push(android_answer_over(device,end.0,end.1) is Again) }
+  debug_assert(ends == [true,true,true,true,false],"the fourth is said")
+}

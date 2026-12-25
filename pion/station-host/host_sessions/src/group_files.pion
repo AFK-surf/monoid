@@ -9,20 +9,27 @@ import "station_sys"
 let GROUP_SHELL_MIN : Int64 = -8999999999999999999L
 let GROUP_SHELL_MAX : Int64 = -8000000000000000000L
 
+// Closing the input still lets the forwarder drain buffered requests. Once the
+// actor stops taking completions, no such request may become a new waiter.
+struct GroupShellState {
+  mut closed : Bool
+  waiters : Map[Int64, Channel[host_connects::GroupShellDone]]
+}
+
 struct GroupShellRouter {
-  waiters : Mutex[Map[Int64, Channel[host_connects::GroupShellDone]]]
+  state : Mutex[GroupShellState]
   next_seq : AtomicInt
 }
 
 fn GroupShellRouter::new() -> GroupShellRouter {
   GroupShellRouter::{
-    waiters: Mutex::new(Map::new()),
+    state: Mutex::new(GroupShellState::{ closed: false, waiters: Map::new() }),
     next_seq: AtomicInt::new(0),
   }
 }
 
 fn GroupShellRouter::clone(self : GroupShellRouter) -> GroupShellRouter {
-  GroupShellRouter::{ waiters: self.waiters, next_seq: self.next_seq }
+  GroupShellRouter::{ state: self.state, next_seq: self.next_seq }
 }
 
 fn GroupShellRouter::alloc_id(self : GroupShellRouter) -> Int64 {
@@ -33,31 +40,38 @@ fn GroupShellRouter::alloc_id(self : GroupShellRouter) -> Int64 {
 fn GroupShellRouter::start_forwarder(self : GroupShellRouter, s : Scope, transport : host_connects::GroupShellTransport) -> Unit {
   let router = self.clone()
   let rx = transport.req_tx
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("group_shell", fn() -> Unit {
     while true {
       match rx.recv() {
         None => break
         Some(req) => {
           let id = router.alloc_id()
-          let m = router.waiters.lock()
-          m.set(id, req.reply)
-          router.waiters.unlock()
           let bytes_opt : Option[Bytes] = match req.bytes_b64 {
             Some(s) => base_codec::base64_decode(s)
             None => None
           }
-          host_shim::shell_call(id, req.op, req.args_json, bytes_opt)
+          router.state.with_lock(fn(state) {
+            if state.closed {
+              group_shell_stopping(req.reply)
+            } else {
+              state.waiters.set(id, req.reply)
+              // iroh.*, conn.* and istream.* queue async work without local file I/O or reentry into this router.
+              host_shim::shell_call(id, req.op, req.args_json, bytes_opt)
+            }
+          })
         }
       }
     }
-  })
+  }) })
 }
 
 fn GroupShellRouter::complete(self : GroupShellRouter, d : host_shim::ShellDone) -> Unit {
-  let m = self.waiters.lock()
-  let ch_opt = m.get(d.id)
-  let _ = m.remove(d.id)
-  self.waiters.unlock()
+  let ch_opt = self.state.with_lock(fn(state) {
+    let m = state.waiters
+    let ch_opt = m.get(d.id)
+    let _ = m.remove(d.id)
+    ch_opt
+  })
   match ch_opt {
     Some(ch) => {
       let b64 = match d.bytes { Some(b) => Some(base_codec::base64_encode(b)); None => None }
@@ -67,18 +81,19 @@ fn GroupShellRouter::complete(self : GroupShellRouter, d : host_shim::ShellDone)
   }
 }
 
+fn group_shell_stopping(ch : Channel[host_connects::GroupShellDone]) -> Unit {
+  let _ = ch.send(host_connects::GroupShellDone::{ error: Some("station stopping"), json: None, bytes_b64: None })
+}
+
 fn GroupShellRouter::close_all(self : GroupShellRouter) -> Unit {
-  let m = self.waiters.lock()
-  for id in m.keys() {
-    match m.get(id) {
-      Some(ch) => {
-        let _ = ch.send(host_connects::GroupShellDone::{ error: Some("station stopping"), json: None, bytes_b64: None })
-      }
-      None => ()
+  self.state.with_lock(fn(state) {
+    state.closed = true
+    let m = state.waiters
+    for id in m.keys() {
+      if let Some(ch) = m.get(id) { group_shell_stopping(ch) }
     }
-  }
-  m.clear()
-  self.waiters.unlock()
+    m.clear()
+  })
 }
 
 fn group_post_message(
@@ -162,6 +177,7 @@ fn group_download_inbound_files(
   session : String,
   to_thread : String,
   file_ids : Array[String],
+  edited~ : Array[Int64] = [],
 ) -> Result[Array[String], String] {
   group_download_inbound_files_with(
     home_workspace(w, data).unwrap_or(""),
@@ -181,9 +197,11 @@ fn group_download_inbound_files(
         _ => Err("group download timed out")
       }
     },
+    edited~,
   )
 }
 
+// The threads a message's late files were written to (an edit kept) are put in `edited`, to be told once taken.
 fn group_download_inbound_files_with(
   home_ws : String,
   now : Int64,
@@ -192,6 +210,7 @@ fn group_download_inbound_files_with(
   to_thread : String,
   file_ids : Array[String],
   fetch_one : (String, String, String, String, String, String, String) -> Result[String, String],
+  edited~ : Array[Int64] = [],
 ) -> Result[Array[String], String] {
   let wdb = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => d
@@ -254,7 +273,9 @@ fn group_download_inbound_files_with(
     }
     let att_obj = attachment_obj_with_facts(fname, saved, fsize)
     // P1-3: strictly propagate DB transaction errors; never claim fetch succeeded if attachment persistence failed.
+    let wrote : Array[Bool] = []
     let tx_res = wdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      wrote.clear()
       let ns = t.all(
         "SELECT DISTINCT n FROM deferred_files WHERE thread=?1 AND file_id=?2 AND resolved_at IS NULL ORDER BY n LIMIT 500",
         [sql_db::int64_to_json(tid), base_codec::json_str(fid)],
@@ -278,13 +299,14 @@ fn group_download_inbound_files_with(
         let mut already = false
         for a in cur_atts { if field(a, "path") == saved { already = true; break } }
         if !already {
+          wrote.push(true)
           cur_atts.push(att_obj)
           let next_n = match t.first("SELECT COALESCE(MAX(n),0)+1 AS next_n FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid)])? {
             Some(r) => match sql_db::row_val(r, "next_n") { Num(d, _) => d.to_int64(); _ => orig_n + 1L }
             None => orig_n + 1L
           }
           let quotes_v = sql_db::row_val(orig, "quotes")
-          let _ = t.run(
+          let _ = t.run_thread_entry(
             "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,attachments,quotes,at,target) VALUES(?1,?2,'edit',NULL,?3,?4,?5,?6,?7,?8,?9)",
             [
               sql_db::int64_to_json(tid),
@@ -297,6 +319,7 @@ fn group_download_inbound_files_with(
               sql_db::int64_to_json(now),
               sql_db::int64_to_json(orig_n),
             ],
+            tid,
           )?
         }
       }
@@ -307,7 +330,10 @@ fn group_download_inbound_files_with(
       Ok(())
     })
     match tx_res {
-      Ok(_) => paths.push(saved)
+      Ok(_) => {
+        paths.push(saved)
+        if wrote.length() > 0 && !edited.contains(tid) { edited.push(tid) }
+      }
       Err(e) => { wdb.close(); return Err("failed to record resolved attachment: " + e.message) }
     }
   }

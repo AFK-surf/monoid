@@ -4,7 +4,7 @@ import "base_codec"
 import "sqlite_ffi"
 import "station_rig"
 
-fn is_transient_rig_rpc_err(msg : String) -> Bool {
+pub fn is_transient_rig_rpc_err(msg : String) -> Bool {
   let lc = ascii_lower(msg)
   lc.contains("timeout") ||
   lc.contains("timed out") ||
@@ -21,6 +21,8 @@ fn is_transient_rig_rpc_err(msg : String) -> Bool {
   lc.contains("starting") ||
   lc.contains("not given") ||
   lc.contains("roster is not current") ||
+  lc.contains("waiting for workspace lock") ||
+  lc.contains("waiting for owner's personal lock") ||
   lc.contains("unreachable") ||
   lc.contains("dial") ||
   lc.contains("bridge") ||
@@ -28,7 +30,20 @@ fn is_transient_rig_rpc_err(msg : String) -> Bool {
   lc.contains("did not answer")
 }
 
-fn rig_outbox_queue(db : sqlite_ffi::Db, ws : String, rig : String, kind : String, body_json : String) -> Bool {
+/// Only a genuine peer refusal whose error is not a transient startup/waiting refusal drops a queued outbox row
+/// (1:1 with Node `carry.ts:264`: `!(error instanceof PeerRefused) || isTransientRigRefusal(error.message)`).
+pub fn is_permanent_rig_rpc_refusal(err : RigRpcError) -> Bool {
+  err.refused && !is_transient_rig_rpc_err(err.message)
+}
+
+fn rig_outbox_queue(
+  db : sqlite_ffi::Db,
+  ws : String,
+  rig : String,
+  kind : String,
+  body_json : String,
+  carry_first_failed_ms~ : Option[Map[Int64, Int64]] = None,
+) -> Bool {
   ensure_rig_outbox_schema(db)
   if kind == "settings" || kind == "added" {
     match db.prepare("DELETE FROM rig_outbox WHERE ws = ?1 AND rig = ?2 AND kind = ?3") {
@@ -40,6 +55,60 @@ fn rig_outbox_queue(db : sqlite_ffi::Db, ws : String, rig : String, kind : Strin
         let _ = del.finalize()
       }
       Err(_) => ()
+    }
+  } else if kind == "revoke" || kind == "revoke.carry" {
+    let (req_id, has_chain) = match base_codec::json_parse(body_json) {
+      Ok(j) => {
+        let rid = match base_codec::json_get(j, "signed") {
+          Some(s) => match base_codec::json_get(s, "body") {
+            Some(b) => json_str_field(b, "request")
+            None => ""
+          }
+          None => ""
+        }
+        let hc = match base_codec::json_get(j, "chain") {
+          Some(Arr(xs)) if xs.length() > 0 => true
+          _ => false
+        }
+        (rid, hc)
+      }
+      Err(_) => ("", false)
+    }
+    if req_id != "" {
+      match db.prepare("SELECT n, body FROM rig_outbox WHERE ws = ?1 AND rig = ?2 AND kind = ?3 AND json_extract(body, '$.signed.body.request') = ?4 LIMIT 1") {
+        Ok(sel) => {
+          let _ = sel.bind_text(1, ws)
+          let _ = sel.bind_text(2, rig)
+          let _ = sel.bind_text(3, kind)
+          let _ = sel.bind_text(4, req_id)
+          if sel.step() == sqlite_ffi::SQLITE_ROW {
+            let existing_n = sel.column_int64(0)
+            let existing_body = sel.column_text(1)
+            let _ = sel.finalize()
+            if has_chain && existing_body != body_json {
+              match db.prepare("UPDATE rig_outbox SET body = ?1 WHERE n = ?2") {
+                Ok(upd) => {
+                  let _ = upd.bind_text(1, body_json)
+                  let _ = upd.bind_int64(2, existing_n)
+                  let ok = upd.step() == sqlite_ffi::SQLITE_DONE
+                  let _ = upd.finalize()
+                  if ok {
+                    match carry_first_failed_ms {
+                      Some(m) => { let _ = m.remove(existing_n) }
+                      None => ()
+                    }
+                  }
+                  return ok
+                }
+                Err(_) => return false
+              }
+            }
+            return true
+          }
+          let _ = sel.finalize()
+        }
+        Err(_) => ()
+      }
     }
   }
   let ins = match db.prepare("INSERT INTO rig_outbox (ws, rig, kind, body) VALUES (?1, ?2, ?3, ?4)") {
@@ -59,6 +128,18 @@ fn rig_outbox_delete(db : sqlite_ffi::Db, n : Int64) -> Unit {
   match db.prepare("DELETE FROM rig_outbox WHERE n = ?1") {
     Ok(s) => {
       let _ = s.bind_int64(1, n)
+      let _ = s.step()
+      s.finalize()
+    }
+    Err(_) => ()
+  }
+}
+
+fn rig_outbox_delete_if_body(db : sqlite_ffi::Db, n : Int64, expected_body : String) -> Unit {
+  match db.prepare("DELETE FROM rig_outbox WHERE n = ?1 AND body = ?2") {
+    Ok(s) => {
+      let _ = s.bind_int64(1, n)
+      let _ = s.bind_text(2, expected_body)
       let _ = s.step()
       s.finalize()
     }
@@ -146,6 +227,7 @@ fn handle_rig_outbox_enqueue_recovery_with(
   ws : String,
   rig_id : String,
   body_json : String,
+  now_ms : Int64,
   dispatch_fn : (String, String, ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant], Channel[RigHostOp]) -> Unit,
   reply : Option[Channel[Result[Bool, String]]],
 ) -> Unit {
@@ -153,11 +235,11 @@ fn handle_rig_outbox_enqueue_recovery_with(
     match reply { Some(ch) => { let _ = ch.send(Ok(false)) }; None => () }
     return
   }
-  if !rig_outbox_queue(store.db, ws, rig_id, "added", body_json) {
+  if !rig_change_queue(store, ws, rig_id, "added", body_json) {
     match reply { Some(ch) => { let _ = ch.send(Err("failed to persist rig_outbox recovery item")) }; None => () }
     return
   }
-  dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig_id, dispatch_fn)
+  let _ = dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig_id, now_ms, dispatch_fn)
   match reply { Some(ch) => { let _ = ch.send(Ok(true)) }; None => () }
 }
 

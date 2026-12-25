@@ -335,13 +335,14 @@ fn FakeHelperRig::backend(self : FakeHelperRig) -> HelperBackend {
   let handle_show_window = fn(grant : String, _words : base_codec::Json, _path : Option[String], user_requested : Bool) -> (String, base_codec::Json) {
     if self.window_up { return ("up", base_codec::json_null()) }
     let now = self.helper.now_ms()
-    let asked = self.helper.requests.lock()
-    let soon = match asked.get(grant) {
-      Some(last) => !user_requested && now - last < HELPER_GRANTS_AGAIN_MS
-      None => false
-    }
-    if !soon { asked.set(grant, now) }
-    self.helper.requests.unlock()
+    let soon = self.helper.requests.with_lock(fn(asked) {
+      let soon = match asked.get(grant) {
+        Some(last) => !user_requested && now - last < HELPER_GRANTS_AGAIN_MS
+        None => false
+      }
+      if !soon { asked.set(grant, now) }
+      soon
+    })
     if soon { return ("closed", base_codec::json_null()) }
     self.shown_count = self.shown_count + 1
     self.window_up = true
@@ -371,11 +372,19 @@ fn test_symlink(target : String, link_path : String) -> Int {
   rc
 }
 
+/// The program of a release's app no team signed, another one for another `code`: asked to `install` it answers as the
+/// Helper's own does (Install.swift), that it stays the station's alone.
+fn fake_helper_program(app : String, code : String) -> Unit {
+  let program = app + "/Contents/MacOS/stillfail-helper"
+  let script = "#!/bin/sh\n# " + code + "\n[ \"$1\" = install ] && echo '{\"shared\":false}'\n"
+  debug_assert(write_atomic_bytes(program, script.to_bytes()) && station_sys::chmod(program, 493), "the fake Helper's program")
+}
+
 fn make_release_bundle_fs(base : String, code : String, plist : String, sig : String) -> String {
   let app = base + "/" + HELPER_APP
   let _ = station_sys::mkdir_p(app + "/Contents/MacOS")
   let _ = station_sys::mkdir_p(app + "/Contents/_CodeSignature")
-  let _ = write_atomic_bytes(app + "/Contents/MacOS/stillfail-helper", code.to_bytes())
+  fake_helper_program(app, code)
   let _ = write_atomic_bytes(app + "/Contents/Info.plist", plist.to_bytes())
   let _ = write_atomic_bytes(app + "/Contents/_CodeSignature/CodeResources", sig.to_bytes())
   app
@@ -388,7 +397,8 @@ fn write_test_roots_cfg(data : String, roots : Array[String]) -> Unit {
   let _ = write_atomic_bytes(data + "/config.json", base_codec::json_stringify(cfg).to_bytes())
 }
 
-test "helper/app: bundle install, CODE diff, symlink deref, atomic swap, token 0600, and win32 guard" {
+test "helper/app: bundle install, CODE diff, symlink deref, atomic swap, token 0600, and win32 guard" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let base = station_sys::tmpdir() + "/helper-app-test-" + station_sys::random_hex(6).unwrap_or("000000")
   let release = base + "/release"
@@ -446,7 +456,8 @@ test "helper/app: bundle install, CODE diff, symlink deref, atomic swap, token 0
   helper_rm_tree(base)
 }
 
-test "helper/files: protected directory proxy for list, read, write, stage, zip, errors, restart, and security" {
+test "helper/files: protected directory proxy for list, read, write, stage, zip, errors, restart, and security" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let base_raw = station_sys::tmpdir() + "/helper-files-test-" + station_sys::random_hex(6).unwrap_or("000000")
   let _ = station_sys::mkdir_p(base_raw)
@@ -616,7 +627,8 @@ test "helper/files: protected directory proxy for list, read, write, stage, zip,
   helper_rm_tree(base)
 }
 
-test "helper/grants: folders() 2s freshness cache, granted stickiness, 30s failure backoff, and grants cache" {
+test "helper/grants: folders() 2s freshness cache, granted stickiness, 30s failure backoff, and grants cache" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let base_raw = station_sys::tmpdir() + "/helper-grants-test-" + station_sys::random_hex(6).unwrap_or("000000")
   let _ = station_sys::mkdir_p(base_raw)
@@ -696,23 +708,28 @@ test "helper/grants: folders() 2s freshness cache, granted stickiness, 30s failu
   let _ = match drive_folders_with_backend(prot, home, words, viewer, "", Some(fail_hf), Some(fail_backend)) { Ok(v) => v; Err(e) => panic(e.message) }
   debug_assert(fail_rig.fail_attempts == 2, "retried once after 30,000ms backoff")
 
-  // Part D: HelperGrants cache freshness, invalidation (preserving status), and 30s failure backoff.
+  // Part D: the grants looked at last stand 2 s, and are asked for at once when invalidated; the last look is kept meanwhile.
+  let mut looks = 0
+  let look = fn(_force : Bool) -> Result[base_codec::Json, String] { looks = looks + 1; Ok(st_sample) }
   let _ = fail_helper.record_grants_ok(st_sample)
-  debug_assert(fail_helper.grants_fresh(), "grants fresh right after ok")
   fail_helper.advance_test_now(1999L)
-  debug_assert(fail_helper.grants_fresh(), "still fresh at 1999ms")
+  let _ = fail_helper.refresh_grants_with(false, look)
+  debug_assert(looks == 0, "still fresh at 1,999 ms")
   fail_helper.advance_test_now(1L)
-  debug_assert(!fail_helper.grants_fresh(), "stale at 2000ms")
-  let _ = fail_helper.record_grants_ok(st_sample)
+  let _ = fail_helper.refresh_grants_with(false, look)
+  debug_assert(looks == 1, "asked again at 2,000 ms")
   fail_helper.invalidate_grants()
-  debug_assert(!fail_helper.grants_fresh() && fail_helper.cached_status().is_some(), "invalidate marks stale without discarding status")
-  let kept = fail_helper.record_grants_err("NSError 0x1234")
-  debug_assert(kept.is_some() && !fail_helper.grants_fresh(), "record_grants_err keeps last status and marks unanswered")
+  debug_assert(fail_helper.cached_status().is_some(), "the last look is kept once invalidated")
+  let _ = fail_helper.refresh_grants_with(false, look)
+  debug_assert(looks == 2, "asked at once when invalidated")
+  let kept = fail_helper.record_grants_err("LSOpenURLsWithRole() failed at 0x7a68c38ff0")
+  debug_assert(kept.is_some(), "a failed look keeps the last one")
 
   helper_rm_tree(base)
 }
 
-test "helper/r2: mixed normal<->protected rename, home-mounted disk table, and mid-zip cancellation" {
+test "helper/r2: mixed normal<->protected rename, home-mounted disk table, and mid-zip cancellation" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let base_raw = station_sys::tmpdir() + "/helper-r2-test-" + station_sys::random_hex(6).unwrap_or("000000")
   let _ = station_sys::mkdir_p(base_raw)
@@ -800,7 +817,8 @@ test "helper/r2: mixed normal<->protected rename, home-mounted disk table, and m
   helper_rm_tree(base)
 }
 
-test "helper/r3: 2s mount table TTL refresh for newly mounted disk and non-blocking overview" {
+test "helper/r3: 2s mount table TTL refresh for newly mounted disk and non-blocking overview" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let base_raw = station_sys::tmpdir() + "/helper-r3-test-" + station_sys::random_hex(6).unwrap_or("000000")
   let _ = station_sys::mkdir_p(base_raw)

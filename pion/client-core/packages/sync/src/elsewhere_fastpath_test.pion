@@ -1,0 +1,174 @@
+import "base_codec"
+import "effect"
+import "present"
+import "sqlite_shell"
+import "store"
+
+test "elsewhere probes agree with detailed reads for listed, missing, invalid and replaced sessions" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ems_core(rt, s, "acct-probes")
+  let db = core.db
+  let keys : Array[String] = []
+  let external = "{\"connect\":\"slack\"}"
+  for listed in 0..<2 {
+    for summary in ["", "broken", "null", "[]", "{}", external, "{\"connect\":1}", "{\"connect\":\"chat\"}"] {
+      for detail in ["", "broken", "[]", "{}", "{\"session\":" + external + "}"] {
+        let key = keys.length().to_string()
+        keys.push(key)
+        let _ = ems_ok(db.run("INSERT INTO session(station,key,listed,summary,detail) VALUES (?,?,?,nullif(?,''),nullif(?,''))", params=[
+          base_codec::json_str(EMS_ST), base_codec::json_str(key), base_codec::json_int(listed), base_codec::json_str(summary), base_codec::json_str(detail),
+        ]))
+      }
+    }
+  }
+  keys.push("missing")
+  let many = store::elsewhere_probes_many(db, EMS_ST, keys, true, present::is_own_surface)
+  for key in keys {
+    let detail = store::session_detail(db, EMS_ST, key)
+    let heard = core.heard_elsewhere(EMS_ST, key, detail)
+    let single = store::elsewhere_probes_many(db, EMS_ST, [key, key], true, present::is_own_surface)
+    for probes in [single, many] {
+      let p = match probes.get(key) { Some(p) => p; None => panic(key) }
+      ems_must(p.has_detail == detail.is_some() && p.heard == heard, "detail and connect " + key)
+    }
+  }
+  s.dispose()
+}
+
+test "elsewhere probes use thread columns, legacy JSON and shared ids absent from membership" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ems_core(rt, s, "acct-members")
+  let db = core.db
+  let _ = ems_ok(db.run("INSERT INTO session(station,key,detail) VALUES (?1,'a','{}'),(?1,'b','{}'),(?1,'c','{}'),(?1,'d','{\"threadIds\":[1,4,4]}'),(?1,'e','{\"threadIds\":[4]}'),(?1,'f','{}')", params=[base_codec::json_str(EMS_ST)]))
+  let _ = ems_ok(db.run("INSERT INTO thread(station,id,surface,json,last,read,unread) VALUES (?1,1,'stillfail','{\"surface\":\"stillfail\"}',9,3,6),(?1,2,'','{\"surface\":\"\"}',0,0,0),(?1,3,NULL,'{\"surface\":\"slack\"}',0,0,0),(?1,4,'slack','{\"surface\":\"slack\",\"last\":1}',7,5,2)", params=[base_codec::json_str(EMS_ST)]))
+  let _ = ems_ok(db.run("INSERT INTO thread_member VALUES (?1,'a',1),(?1,'b',2),(?1,'c',3),(?1,'d',1),(?1,'f',4)", params=[base_codec::json_str(EMS_ST)]))
+  let keys = ["a", "b", "c", "d", "e", "f"]
+  let before = s.ran.length()
+  let probes = store::elsewhere_probes_many(db, EMS_ST, keys, true, present::is_own_surface)
+  ems_must(s.ran.length() == before + 2, "member LEFT JOIN already loaded shared id 4")
+  let pairs : Array[(String, Array[Int])] = []
+  for key in keys {
+    let p = match probes.get(key) { Some(p) => p; None => panic(key) }
+    ems_must(p.heard == (key != "a"), "surface " + key)
+    pairs.push((key, p.thread_ids))
+  }
+  let start = s.ran.length()
+  let threads = store::session_detail_threads_many(db, EMS_ST, pairs)
+  ems_must(s.ran.length() == start + 1 && s.ran[start].contains("t.json, t.last"), "only marks and thread bodies after probes")
+  for key in keys {
+    let detail = store::session_detail(db, EMS_ST, key).unwrap_or(base_codec::Json::Null)
+    let expected = present::hw_arr(detail, "threads")
+    ems_must(base_codec::json_stringify(base_codec::json_arr(threads.get(key).unwrap_or([]))) == base_codec::json_stringify(base_codec::json_arr(expected)), "order and marks " + key)
+  }
+  s.dispose()
+}
+
+test "elsewhere brings after the frame once and discards stale reads" {
+  for mode in ["live", "closed", "station", "run", "offline"] {
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    // Hold the reply so the count stops at dispatch, before transcript_known reads the new bounds.
+    let station = TrStation::new()
+    seed_empty_account(s, "acct-bring-" + mode)
+    let h = ems_ok(store::open_account_db(s.sh, "acct-bring-" + mode))
+    let core = ClientCore::new(TUB_WS, TUB_ST, rt, h.db, station.transport(), fn() -> Unit {})
+    core.membership.set_unauthenticated(false)
+    let _ = core.membership.bind_station(TUB_WS, TUB_ST)
+    let pairs = [(TUB_ST, "k"), (TUB_ST, "k")]
+    let before = s.ran.length()
+    core.chat_reads_now("chat", pairs)
+    ems_must(core.transcript_watched(TUB_ST, "k") && core.transcripts.running.length() == 0, "synchronous watch only")
+    let _ = rt.run_ready()
+    for path in station.waiting() { ems_must(!path.contains("/timeline"), "no request in the frame") }
+    for i in before..<s.ran.length() { ems_must(!s.ran[i].contains("FROM transcript "), "no inline transcript reads") }
+    match mode {
+      "closed" => core.chat_reads_now("chat", [])
+      "station" => {
+        core.transcripts.drop_stations([TUB_ST])
+        core.transcripts.chat_reads.set("chat", pairs)
+      }
+      "run" => core.run_epoch += 1L
+      "offline" => {
+        core.membership.set_unauthenticated(true)
+        let at = s.ran.length()
+        core.transcript_bring(TUB_ST, "k", false)
+        ems_must(s.ran.length() == at, "offline reads nothing")
+      }
+      _ => ()
+    }
+    rt.advance(0)
+    let _ = rt.run_ready()
+    let mut ends = 0
+    for i in before..<s.ran.length() {
+      if s.ran[i].contains("SELECT (SELECT i FROM transcript") { ends += 1 }
+    }
+    let mut timelines = 0
+    for path in station.waiting() { if path.contains("/timeline") { timelines += 1 } }
+    let expected = if mode == "live" { 1 } else { 0 }
+    ems_must(ends == expected && timelines == expected, mode + " ends " + ends.to_string() + " requests " + timelines.to_string())
+    s.dispose()
+  }
+}
+
+test "elsewhere loads marked threads only for agents with messages and never for the outline" {
+  for mode in ["none", "plain", "file"] {
+    let with_said = mode != "none"
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let core = ems_core(rt, s, "acct-elsewhere-show")
+    let shown = ems_agents(core.db, 2)
+    if with_said {
+      let _ = ems_ok(core.db.run("INSERT INTO slack_said(station,session,i,k,out,user,who,at,dest,text) VALUES (?,'a0',1,0,0,'U1','Lee',101,'C/1','hello')", params=[base_codec::json_str(EMS_ST)]))
+    }
+    if mode == "file" {
+      dob_run(core.db, "UPDATE slack_said SET text = 'hello\n\nAttached files:\n- /other/doc (doc, 7 bytes)'")
+      dob_run(core.db, "INSERT INTO session(station,key,listed,ord,summary) VALUES ('ws-ems/st','other',1,9,'{\"key\":\"other\",\"workspace\":\"/other\"}')")
+    }
+    let summary = nr_json("{\"sessions\":[{\"session\":\"a0\"},{\"session\":\"a1\"}]}")
+    let start = s.ran.length()
+    let outline = core.outline_elsewhere(EMS_ST, summary, [])
+    let at = s.ran.length()
+    let own = Some("C2/2")
+    let out = core.sent_elsewhere_of(EMS_ST, "chat", shown, [], own, [], false, false, "en", base_codec::Json::Null)
+    let mut loaded = 0
+    for i in start..<s.ran.length() {
+      if s.ran[i].contains("t.json, t.last") || s.ran[i].contains("THEN NULL ELSE t.json END") || s.ran[i].contains("t.json, NULL, NULL, NULL") {
+        ems_must(i >= at, "outline reads no full thread rows")
+        ems_must(!s.ran[i].contains("t.last"), "sent_elsewhere reads no water marks")
+        loaded += 1
+      }
+    }
+    let expected = if with_said { 1 } else { 0 }
+    ems_must(loaded == expected && outline.length() == expected && out.length() == expected, "message and thread count")
+    if with_said {
+      ems_must(outline[0].agent_key == "a0" && outline[0].said.text == (if mode == "file" { "hello\n\nAttached files:\n- /other/doc (doc, 7 bytes)" } else { "hello" }), "outline source")
+    }
+    ems_must(owner_sql(s, start, store::sql_sessions_listed_owners()) == (if mode == "file" { 1 } else { 0 }), "owners read only for paths")
+    if mode == "file" {
+      let before_hot = s.ran.length()
+      let hot = core.sent_elsewhere_of(EMS_ST, "second", shown, [], own, [], false, false, "en", base_codec::Json::Null)
+      let bytes = base_codec::json_stringify(base_codec::json_arr(out))
+      ems_must(bytes.contains("\"owner\":\"other\"") && bytes == base_codec::json_stringify(base_codec::json_arr(hot)), "same external owner")
+      ems_must(owner_sql(s, before_hot, store::sql_sessions_listed_owners()) == 0, "owners reused")
+    }
+    let agents : Array[present::ElsewhereAgent] = []
+    for a in shown {
+      let session = present::hw_at(a.as_json(), "session")
+      let key = present::hw_str(session, "key").unwrap_or("")
+      let detail = store::session_detail(core.db, EMS_ST, key).unwrap_or(base_codec::Json::Null)
+      let said = core.slack_said_range_of(EMS_ST, key, own, None, None)
+      if said.length() > 0 {
+        agents.push(present::ElsewhereAgent::{ key, session, threads: present::hw_arr(detail, "threads"), said })
+      }
+    }
+    let full = present::sent_elsewhere(agents, present::ElsewhereContext::{
+      own, messages: [], more: false, newer: false, overview: base_codec::Json::Null,
+      sessions: fn() -> Array[base_codec::Json] { store::sessions_listed(core.db, EMS_ST) },
+      bots: core.slack_names_of(EMS_ST), members: core.live_members_index(present::choose_scope_of(EMS_ST)), lang: "en",
+    })
+    ems_must(base_codec::json_stringify(base_codec::json_arr(out)) == base_codec::json_stringify(base_codec::json_arr(full)), "same bytes as full details")
+    s.dispose()
+  }
+}

@@ -121,8 +121,11 @@ pub struct Workbench {
 }
 
 pub fn Workbench::new(client_prefix : String) -> Workbench {
+  let composer = widgets::Composer::new()
+  // The capsule is worded when it is drawn, so a language change shows on the next frame.
+  composer.set_paste_label(fn(id, lines) { tui_words::tr_count("tui.ui.chat.pasted", lines, [("id", id.to_string())]) })
   Workbench::{
-    layout: widgets::LayoutState::new(), composer: widgets::Composer::new(), theme: widgets::Theme::dark(),
+    layout: widgets::LayoutState::new(), composer: composer, theme: widgets::Theme::dark(),
     scroll: widgets::VirtualList::new(), workspace: "", target: None, theme_background: -1, appearance: "", account: "", viewer: "",
     mode: Mode::Loading, overlay: Overlay::None, filter: Filter::All, grouping: Grouping::Time, leader: false, chat_focus: true,
     workspaces: [], workspace_marks: codec::Json::Null, chats: codec::Json::Null, archived: codec::Json::Null, chat: codec::Json::Null,

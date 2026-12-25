@@ -1,0 +1,511 @@
+// Real stations, subscriptions and changes at each combination of shown and held sizes.
+import "base_codec"
+import "protocol"
+import "crypto"
+
+struct ViewRig {
+  s : gate_session::ViewWorkSession
+  first : Array[base_codec::Json]
+  tail : Array[base_codec::Json]
+}
+
+fn vw_db(w : World, path : String, bytes : Bytes) -> Result[gate_session::GateSql, String] {
+  let _ = fs_write_bytes(w, path, bytes)?
+  let gs = gate_session::GateSql::open(path)?
+  gs.exec("PRAGMA synchronous = OFF;PRAGMA temp_store = MEMORY;")?
+  Ok(gs)
+}
+
+fn view_setup(gs : gate_session::GateSql, x : base_codec::Json, r : base_codec::Json) -> Result[ViewRig, String] {
+  let st = j_s(x, "chatStation")
+  let email = j_get(x, "email")
+  let sub = j_get(x, "sub")
+  let ws = j_s(x, "plainWorkspace")
+  let ps = j_s(x, "plainStation")
+  let s = vw_open(gs, jobj([("workspace", js("ws")), ("station", js(st)), ("email", email), ("sub", sub), ("openAccount", jb(true)),
+    ("startMs", ji64(j_i64(x, "base") + 1L)), ("me", j_get(x, "me"))]))?
+  for k in ["up", "offlineStations"] {
+    for a in get_str_arr(x, k) { let _ = s.send("attachStation", attach(a, "ws", k == "up"))? }
+  }
+  let _ = s.send("attachStation", attach(ps, ws, true))?
+  let view = j_get(x, "wsView")
+  let _ = s.send("cloudWorkspace", jobj([("value", view)]))?
+  let plain = jobj([("id", js(ws)), ("name", js("周末项目")), ("rev", ji(1)), ("members", jarr([jobj([("sub", sub), ("email", email), ("role", js("member"))])])), ("stations", jarr([jobj([("id", js("maple")), ("name", js("Maple")), ("online", jb(true))])]))]) // non-ui: fixture
+  let _ = s.send("cloudWorkspace", jobj([("value", plain)]))?
+  for reply in get_arr(x, "initialReplies") { let _ = s.send("stationReply", reply)? }
+  let _ = s.send("changelog", j_get(x, "changelogInitial"))?
+  let reading = jobj([("rttMs", base_codec::json_num(23.4)), ("rxBytes", ji(412331004)), ("txBytes", ji(38120551)), ("sent", ji(40)), ("lost", ji(0))])
+  let _ = s.send("netSample", jobj([("station", js(st)), ("way", js("direct")), ("relay", js("https://relay-bj.still.fail")), ("reading", reading)]))?
+  let _ = s.wire(jobj([("id", ji(1)), ("call", js("client.focus")),
+    ("params", jobj([("visible", jb(true)), ("focused", jb(true)), ("workspace", js("ws"))]))]))?
+  let _ = s.send("start", jobj([("ratesStations", jarr([js(st)]))]))?
+  let init = j_get(r, "initialEntries")
+  let thread = j_get(x, "chatThread")
+  for a in get_str_arr(x, "up") {
+    let reads = if a == st && has(init, "last") { jobj([(encoded(thread), j_get(init, "last"))]) } else { jobj([]) }
+    let body = jobj([("reads", reads), ("pins", jobj([])), ("kept", jarr([])), ("dismissed", jarr([])), ("selves", jarr([]))])
+    let _ = s.send("sharedMarks", jobj([("station", js(a)), ("body", body)]))?
+    let _ = s.send("sharedDelta", delta(a, []))?
+  }
+  let names : Array[base_codec::Json] = []
+  for a in get_arr(view, "stations") { names.push(j_get(a, "name")) }
+  let _ = s.send("lockSeed", jobj([("workspace", js("ws")), ("station", js(st)), ("sub", sub), ("email", email),
+    ("members", j_get(view, "members")), ("stations", jarr(names))]))?
+  let vault = jobj([("workspace", js(ws)), ("station", js(ps)), ("vault", j_get(x, "personalVault"))])
+  let _ = s.send("vaultSeed", patch(vault, [("sub", sub)]))?
+  let _ = s.send("vaultItem", patch(vault, [("id", j_get(x, "vaultItem")), ("name", js("GitHub token")), ("version", ji(0)), ("at", j_get(x, "base"))]))?
+  let entries = get_arr(init, "entries")
+  let mut i = 0
+  while i < entries.length() {
+    let batch : Array[base_codec::Json] = []
+    while i < entries.length() && batch.length() < 50 {
+      batch.push(entries[i])
+      i += 1
+    }
+    let _ = s.send("entries", jobj([("station", js(st)), ("thread", thread), ("last", j_get(init, "last")), ("entries", jarr(batch))]))?
+  }
+  let msgs : Array[base_codec::Json] = []
+  for a in get_arr(r, "asked") {
+    let topic = j_get(a, "subscribe")
+    if !(j_get(a, "windowRows") is base_codec::Json::Null) {
+      msgs.push(jobj([("id", ji(s.id())), ("call", js("chats.window")), ("params", patch(omit(topic, "topic"), [("rows", j_get(a, "windowRows"))]))]))
+    }
+    let id = s.id()
+    s.ids.set(id, j_s(a, "name"))
+    msgs.push(subscribe(id, topic))
+  }
+  if gs.trace.is_some() { gs.trace = Some([]) }
+  let first = s.send("wireBatch", jobj([("msgs", jarr(msgs))]))?
+  if !j_b(r, "long") {
+    let _ = s.send("streamChunk", patch(event(st, "resources", j_get(x, "initialResources")), [("kind", js("resources"))]))?
+    let rate = jobj([("type", js("rate")), ("key", js("live-0")), ("tokensPerSecond", ji(10))])
+    let _ = s.send("streamChunk", patch(event(st, "live", rate), [("kind", js("events"))]))?
+  }
+  let tail = s.advance(299)?
+  Ok(ViewRig::{ s, first, tail })
+}
+
+fn subscribe(id : Int, topic : base_codec::Json) -> base_codec::Json {
+  jobj([("id", ji(id)), ("subscribe", topic), ("keyed", jb(true))])
+}
+
+fn view_step(s : gate_session::ViewWorkSession, step : base_codec::Json) -> Result[Array[base_codec::Json], String] {
+  let op = j_s(step, "op")
+  let args = j_get(step, "args")
+  if op == "viewwork.wire" {
+    let msg = j_get(args, "msg")
+    let id = s.id()
+    return s.wire(if has(msg, "id") { msg } else { patch(msg, [("id", ji(id))]) })
+  }
+  Ok(as_arr(s.call(op, args)?))
+}
+
+fn view_revision(x : base_codec::Json, r : base_codec::Json) -> Result[Unit, String] {
+  let st = j_s(x, "chatStation")
+  let th = j_get(x, "chatThread")
+  let mut summary = jobj([])
+  let mut n = 0
+  for cause in get_arr(r, "causes") {
+    if j_s(cause, "key") == "attachmentRevision" {
+      n += 1
+      let orig = by_field(get_arr(j_get(r, "initialEntries"), "entries"), "n", ji(276))
+      let file = get_arr(orig, "attachments")[0]
+      ensure(j_s(file, "path") == ".stillfail/uploads/276-screenshot.png", "before revision")?
+      let entry = patch(orig, [("attachments", jarr([patch(file, [("path", js(".stillfail/uploads/276-screenshot-corrected.png"))])]))])
+      let path = "/threads/" + encoded(th)
+      let reply = fn(p : String, b : base_codec::Json) -> base_codec::Json {
+        jobj([("op", js("viewwork.stationReply")), ("args", jobj([("station", js(st)), ("path", js(p)), ("body", b)]))])
+      }
+      let expected = jarr([reply(path, patch(summary, [("entryRevision", ji(1))])),
+        reply(path + "/entries?revisedAfter=0&limit=8",
+          jobj([("last", j_get(summary, "last")), ("entries", jarr([entry])), ("revisedThrough", ji(1))])),
+        jobj([("op", js("viewwork.stationEvent")), ("args", event(st, "chat-changed", jobj([("thread", th)])))])])
+      ensure(protocol::json_equal(expected, j_get(cause, "ops")), "revision steps")?
+    }
+    for step in get_arr(cause, "ops") {
+      let a = j_get(step, "args")
+      if j_s(a, "station") == st && j_s(a, "event") == "thread" && base_codec::json_eq(j_get(j_get(a, "body"), "id"), th) { summary = j_get(a, "body") }
+    }
+  }
+  ensure_eq_int(n, if j_b(r, "long") { 0 } else { 1 }, "attachment revisions")
+}
+
+fn check_revision(gs : gate_session::GateSql, ops : Array[base_codec::Json]) -> Result[Unit, String] {
+  let args = j_get(ops[1], "args")
+  let station = j_get(args, "station")
+  let body = j_get(args, "body")
+  for entry in get_arr(body, "entries") {
+    let rows = gs.all("SELECT e.json, p.json FROM entry e LEFT JOIN entry_preview p USING (station, thread, n) WHERE e.station=? AND e.thread=? AND e.n=?", [station, j_get(entry, "thread"), j_get(entry, "n")])?
+    let file = get_arr(entry, "attachments")[0]
+    let mut expected = entry
+    if has(file, "inlinePreview") {
+      let preview = j_s(file, "inlinePreview")
+      let marker = jarr([j_get(entry, "n"), js(crypto::sha256_hex(preview.to_bytes()))])
+      expected = patch(entry, [("attachments", jarr([patch(file, [("inlinePreview", marker)])]))])
+      ensure(protocol::json_equal(decoded(as_text(cell(rows, 0, 1)))?, jobj([("0", js(preview))])), "revision source")?
+    }
+    ensure(protocol::json_equal(decoded(as_text(cell(rows, 0, 0)))?, expected), "revision saved")?
+  }
+  let th = encoded(j_get(j_get(j_get(ops[2], "args"), "body"), "thread"))
+  let sql = "SELECT json FROM station WHERE address=? AND kind=?"
+  let doc = gs.all(sql, [station, js("memory\nattachmentRevision/" + th)])?
+  ensure(protocol::json_equal(decoded(as_text(cell(doc, 0, 0)))?, jarr([j_get(body, "revisedThrough"), ji(0)])), "revision marker")?
+  ensure(gs.all(sql, [station, js("memory\nattachmentPending/" + th)])?.length() == 0, "revision pending")
+}
+
+fn image_path(v : base_codec::Json) -> String {
+  let m = by_field(get_arr(v, "messages"), "seq", ji(276))
+  return j_s(get_arr(m, "attachments")[0], "path")
+}
+
+let VW_REQUIRED_FRAMES : Array[(String, Array[String])] = [
+  ("attachmentRevision", ["chat"]),
+  ("renamed", ["search", "chatSearch", "chats", "chats grouped", "chatSubchats q"]),
+  ("sample", ["resources", "stationNet"]),
+  ("file", ["drive", "driveBrowse phone", "driveBrowse columns"]),
+  ("approved", ["lock"]),
+  ("used", ["vaults", "vaultUses"]),
+  ("item", ["vaults", "vaultItems"]),
+  ("carried", ["presets", "newChat"]),
+  ("rates", ["agentRates"]),
+  ("subchat", ["chatSubchats q"]),
+  ("boardDraft", ["boardDrafts"]),
+  ("member", ["workspace"]),
+  ("release", ["changelog", "changelog station"]),
+  ("message six pages", ["chat six pages", "chat compact six pages"]),
+]
+
+let VW_OVER_SHOWN : Array[(String, Array[String])] = [
+  ("message", ["rows", "bytes"]),
+  ("minute", ["rows"]),
+  ("agent", ["rows", "bytes"]),
+  ("edit", ["rows", "bytes"]),
+  ("said", ["rows", "bytes"]),
+  ("thing", ["rows", "bytes"]),
+  ("card", ["rows", "bytes"]),
+  ("archived", ["rows", "bytes"]),
+  ("renamed", ["rows", "bytes"]),
+  ("approved", ["rows", "bytes", "chatJsonRows"]),
+  ("member", ["rows", "bytes"]),
+  ("attachmentRevision", ["rows", "bytes"]),
+]
+
+let VW_OVER_SHOWN_CEIL : Array[(String, Array[Int])] = [
+  ("approved chatJsonRows", [217, 457]),
+]
+
+let VW_OVER_HELD : Array[(String, Array[String])] = [
+  // With folders first, the held 3x window reads 48 more bytes from the rows it contains.
+  ("renamed", ["rows", "bytes"]),
+  ("approved", ["rows", "bytes"]),
+  ("session", ["rows", "bytes"]),
+  // Reusing list.body_again cuts both 1x (-12.1 KB) and 3x (-4.0 KB) on thread events, leaving 15 B more in 3x.
+  ("message", ["rows", "bytes"]),
+  ("thing", ["rows", "bytes"]),
+]
+
+fn vw_measure(s : gate_session::ViewWorkSession, key : String, frames : Array[base_codec::Json], chat : Array[base_codec::Json]) -> Result[base_codec::Json, String] {
+  let c = s.gs.measured()
+  let sent : Array[String] = []
+  let mut bytes = 0
+  let mut ops = 0
+  for f in frames {
+    let topic = s.ids.get(j_i(f, "id")).unwrap_or("")
+    if topic == "" { continue }
+    if topic == "chat" { chat.push(f) }
+    if !in_list(sent, topic) { sent.push(topic) }
+    bytes += encoded(f).to_bytes().length()
+    ops += if has(f, "delta") { get_arr(f, "delta").length() } else { 1 }
+  }
+  ensure(c.ranked_search_rows == 0 && c.ranked_search_bytes == 0, key + " ranked search scan")?
+  if key == "sharedDelta" {
+    for t in sent { ensure(t.starts_with("chatJobs"), key + " sent " + t)? }
+  } else if key == "host six pages" || key == "quota six pages" {
+    ensure(sent.length() == 0, key + " should be quiet")?
+  } else {
+    ensure(sent.length() > 0, key + " emitted no frames")?
+  }
+  let names : Array[base_codec::Json] = []
+  for t in sent { names.push(js(t)) }
+  Ok(patch(c.to_json(), [("sent", jarr(names)), ("wireBytes", ji(bytes)), ("ops", ji(ops))]))
+}
+
+fn vw_causes(rig : ViewRig, r : base_codec::Json, out : base_codec::Json) -> Result[Unit, String] {
+  let s = rig.s
+  let chat : Array[base_codec::Json] = []
+  for f in rig.first { if s.ids.get(j_i(f, "id")) == Some("chat") { chat.push(f) } }
+  for cause in get_arr(r, "causes") {
+    let key = j_s(cause, "key")
+    let ops = get_arr(cause, "ops")
+    let before = if key == "attachmentRevision" { held_after(base_codec::json_null(), chat) } else { jobj([]) }
+    let frames : Array[base_codec::Json] = []
+    s.gs.measure(key)
+    for step in ops { append_frames(frames, view_step(s, step)?) }
+    if key == "sharedDelta" {
+      let c = s.gs.count.unwrap_or(gate_session::GateCount::new(""))
+      ensure(c.rows == 0 && c.statements == 0 && c.bytes == 0, "sharedDelta SQL")?
+      for f in frames { ensure(!s.ids.contains(j_i(f, "id")), "sharedDelta sent")? }
+    }
+    append_frames(frames, s.advance(j_i(cause, "advanceMs"))?)
+    let value = vw_measure(s, key, frames, chat)?
+    fields(out).push((key, value))
+    if key == "attachmentRevision" {
+      check_revision(s.gs, ops)?
+      ensure(image_path(before) == ".stillfail/uploads/276-screenshot.png", "image before")?
+      ensure(image_path(held_after(base_codec::json_null(), chat)) == ".stillfail/uploads/276-screenshot-corrected.png", "image after")?
+    }
+  }
+  Ok(())
+}
+
+fn vw_menu(s : gate_session::ViewWorkSession, x : base_codec::Json, r : base_codec::Json) -> Result[base_codec::Json, String] {
+  let ask = j_get(by_field(get_arr(r, "asked"), "name", js("chatSearch")), "subscribe")
+  let st = j_s(x, "chatStation")
+  let out = jobj([])
+  let mut prev = 0
+  for q in ["", "迁", "迁移", "迁移方", "a", "ab", "deploy", "slack 重连", "chat changes", "entries committed"] { // non-ui: menu probes
+    let frames : Array[base_codec::Json] = []
+    let typed = q != "chat changes" && q != "entries committed"
+    s.gs.measure(q)
+    if typed {
+      let id = s.id()
+      if prev != 0 { append_frames(frames, s.wire(jobj([("id", ji(prev)), ("unsubscribe", jb(true))]))?) }
+      prev = id
+      append_frames(frames, s.wire(subscribe(id, patch(ask, [("query", js(q))])))?)
+    } else if q == "chat changes" {
+      let row = patch(j_get(x, "renamedRow"), [("title", js("改个名字"))]) // non-ui: changed title
+      append_frames(frames, s.send("sharedDelta", delta(st, [row]))?)
+    } else {
+      let last = j_i(j_get(r, "initialEntries"), "last") + 1
+      let th = j_get(x, "chatThread")
+      let entry = jobj([("thread", th), ("n", ji(last)), ("kind", js("message")), ("ts", js(encoded(th) + ".000" + last.to_string())), ("authorKind", js("person")), ("author", j_get(x, "email")), ("text", js("又一条消息 迁移")), ("at", ji64(j_i64(x, "base") + 5000L))]) // non-ui: menu probe
+      append_frames(frames, s.send("entries", jobj([("station", js(st)), ("thread", th), ("last", ji(last)), ("entries", jarr([entry]))]))?)
+    }
+    append_frames(frames, s.advance(if typed { 50 } else { 1000 })?)
+    let c = s.gs.measured()
+    let fs = frames_of(frames, prev)
+    for f in fs { ensure(!has(f, "error"), q + " menu error")? }
+    if typed { ensure(c.chat_json_rows <= 9 && fs.length() > 0, q + " menu answer")? }
+    if q == "entries committed" { ensure(fs.length() == 0, "menu repeated")? }
+    else { ensure(c.ranked_search_rows == 0, q + " ranked menu")? }
+    fields(out).push((q, patch(c.to_json(), [("menuFrames", ji(fs.length()))])))
+  }
+  Ok(out)
+}
+
+fn vw_scale(w : World, dir : String, x : base_codec::Json, seed : Bytes) -> Result[base_codec::Json, String] {
+  let results = jobj([])
+  let mut asks = 0
+  let mut causes = 0
+  for r in get_arr(x, "runs") {
+    asks += get_arr(r, "asked").length()
+    causes += get_arr(r, "causes").length()
+    view_revision(x, r)?
+    let rig = view_setup(vw_db(w, dir + if j_b(r, "long") { "-long.db" } else { "-short.db" }, seed)?, x, r)?
+    let res = vw_causes(rig, r, results)
+    rig.s.close()
+    res?
+  }
+  ensure(asks == 96 && causes == 49 && fields(results).length() == 49, "96 subscriptions / 49 causes")?
+  let seen : Map[String, Bool] = Map::new()
+  for f in fields(results) {
+    ensure(!seen.contains(f.0), "duplicate cause " + f.0)?
+    seen.set(f.0, true)
+  }
+  for req in VW_REQUIRED_FRAMES {
+    for topic in req.1 { ensure(in_list(get_str_arr(j_get(results, req.0), "sent"), topic), req.0 + " missing " + topic)? }
+  }
+  let short = by_field(get_arr(x, "runs"), "long", jb(false))
+  let ds = view_setup(vw_db(w, dir + "-delta.db", seed)?, x, short)?.s
+  ds.gs.measure("sharedDelta1Row")
+  let fs = ds.send("sharedDelta", delta(j_s(x, "chatStation"), [j_get(x, "renamedRow")]))?
+  append_frames(fs, ds.advance(1000)?)
+  let d = vw_measure(ds, "sharedDelta1Row", fs, [])?
+  ds.close()
+  for topic in ["search", "chatSearch", "chats"] { ensure(in_list(get_str_arr(d, "sent"), topic), "delta missing " + topic)? }
+  let ms = view_setup(vw_db(w, dir + "-menu.db", seed)?, x, short)?.s
+  let menu = vw_menu(ms, x, short)?
+  ms.close()
+  Ok(jobj([("results", results), ("delta", d), ("menu", menu)]))
+}
+
+fn vw_ratchet(base : base_codec::Json, other : base_codec::Json, over : Array[(String, Array[String])], label : String) -> Result[Unit, String] {
+  for f in fields(base) {
+    ensure(has(other, f.0), label + " missing " + f.0)?
+    for k in ["rows", "bytes", "chatJsonRows", "rankedSearchRows"] {
+      let a = j_i(f.1, k)
+      let b = j_i(j_get(other, f.0), k)
+      let mut expected = false
+      for row in over { if row.0 == f.0 { expected = in_list(row.1, k) } }
+      ensure((b > a) == expected, label + " " + f.0 + " " + k + " " + a.to_string() + " -> " + b.to_string())?
+    }
+  }
+  for row in over { ensure(has(base, row.0), "obsolete exception " + row.0)? }
+  Ok(())
+}
+
+fn vw_compare(all : Array[base_codec::Json]) -> Result[Unit, String] {
+  let a = j_get(all[0], "results")
+  let b = j_get(all[1], "results")
+  let c = j_get(all[2], "results")
+  vw_ratchet(a, b, VW_OVER_SHOWN, "shown")?
+  vw_ratchet(a, c, VW_OVER_HELD, "held")?
+  // Both shown sizes reuse the archive window. Bound even a regression common to both.
+  for shown in [a, b] {
+    let minute = j_get(shown, "minute")
+    let rates = j_get(shown, "rates")
+    ensure(j_i(minute, "bytes") <= 203227 && j_i(minute, "chatJsonRows") <= 30, "minute archive reads")?
+    ensure(j_i(rates, "rows") <= 220 && j_i(rates, "bytes") <= 120559 && j_i(rates, "chatJsonRows") <= 18, "rates archive reads")?
+  }
+  for ceil in VW_OVER_SHOWN_CEIL {
+    let parts = ceil.0.split(" ")
+    let x = j_i(j_get(a, parts[0]), parts[1])
+    let y = j_i(j_get(b, parts[0]), parts[1])
+    ensure(x < y && x <= ceil.1[0] && y <= ceil.1[1] && y - x <= ceil.1[1] - ceil.1[0], ceil.0 + " ceiling")?
+  }
+  ensure(j_i(j_get(c, "card"), "rows") - j_i(j_get(a, "card"), "rows") <= 208, "card rows")?
+  let x = j_get(a, "renamed")
+  let y = j_get(c, "renamed")
+  ensure(j_i(y, "rows") - j_i(x, "rows") <= 210 && j_i(y, "chatJsonBytes") <= j_i(x, "chatJsonBytes") + 256, "renamed reads")?
+  for pair in [(x, y), (j_get(all[0], "delta"), j_get(all[2], "delta"))] {
+    ensure(j_i(pair.1, "chatJsonRows") <= j_i(pair.0, "chatJsonRows") && j_i(pair.1, "bytes") - j_i(pair.0, "bytes") < 32768, "renamed or delta reads")?
+  }
+  for f in fields(j_get(all[0], "menu")) {
+    let q = f.0
+    if q == "chat changes" || q == "entries committed" { continue }
+    let other = j_get(j_get(all[2], "menu"), q)
+    ensure(j_i(other, "chatJsonRows") == j_i(f.1, "chatJsonRows"), q + " menu chat rows")?
+    if !in_list(["迁移方", "ab", "deploy"], q) { // non-ui: probes with no title
+      ensure(j_i(other, "statements") == j_i(f.1, "statements") && j_i(other, "rows") <= j_i(f.1, "rows") + 18, q + " menu growth")?
+    }
+  }
+  Ok(())
+}
+
+extern "C" fn vw_fork() -> Int = "fork"
+extern "C" fn vw_waitpid(pid : Int, status : Ptr, options : Int) -> Int = "waitpid"
+extern "C" fn vw_exit(code : Int) -> Unit = "_exit"
+
+fn view_work_parallel(w : World, root : String, dir : String) -> Result[Unit, String] {
+  let out_paths = [dir + "/s0.json", dir + "/s1.json", dir + "/s2.json"]
+  let pids : Array[Int] = []
+  for i in 0..<3 {
+    let pid = vw_fork()
+    if pid < 0 { return Err("fork failed for view-work scale " + i.to_string()) }
+    if pid == 0 {
+      let rc = view_work_scale_one(w, root, i, out_paths[i])
+      vw_exit(rc)
+    }
+    pids.push(pid)
+  }
+  let tail_pid = vw_fork()
+  if tail_pid < 0 { return Err("fork failed for view-work tail") }
+  if tail_pid == 0 {
+    let rc = view_work_tail_only(w, root)
+    vw_exit(rc)
+  }
+  pids.push(tail_pid)
+  let status_buf = Bytes::new(8)
+  let mut bad = false
+  for pid in pids {
+    let r = vw_waitpid(pid, bytes_data_ptr(status_buf), 0)
+    let st = status_buf[0].to_int() | (status_buf[1].to_int() << 8) | (status_buf[2].to_int() << 16) | (status_buf[3].to_int() << 24)
+    if r != pid || st != 0 { bad = true }
+  }
+  let _ = status_buf.length()
+  if bad { return Err("view-work parallel worker failed") }
+  let all : Array[base_codec::Json] = []
+  for p in out_paths {
+    all.push(decoded(fs_read_bytes(w, p)?.to_string())?)
+  }
+  vw_compare(all)?
+  io_println(w, "ok 1 - 3 x 96 subscriptions / 49 causes + sharedDelta1Row")
+  io_println(w, "ok 2 - menu reads")
+  Ok(())
+}
+
+fn view_work(w : World, root : String, dir : String) -> Result[Unit, String] {
+  if env_get(w, "VIEW_WORK_SERIAL") != Some("1") {
+    return view_work_parallel(w, root, dir)
+  }
+  let path = root + "/pion/client-core/test/fixtures/view-work/"
+  let corpus = decoded(arc_asked(fixture_bytes(w, path + "corpus.json.gz")?.to_string()))?
+  let scales = get_arr(corpus, "scales")
+  ensure(j_i(corpus, "version") == 1 && scales.length() == 3, "view-work corpus")?
+  let all : Array[base_codec::Json] = []
+  let seed = fixture_bytes(w, path + "held1.sqlite.gz")?
+  for i in 0..<3 {
+    let x = scales[i]
+    let db = j_s(x, "dbFile")
+    ensure(db == "held1.sqlite.gz" || db == "held3.sqlite.gz", "unexpected view database " + db)?
+    let data = if db == "held1.sqlite.gz" { seed } else { fixture_bytes(w, path + db)? }
+    let m = vw_scale(w, dir + "/" + i.to_string(), x, data)?
+    if env_get(w, "VIEW_WORK_PRINT") == Some("1") { io_println(w, j_s(x, "label") + " " + encoded(m)) }
+    all.push(m)
+  }
+  vw_compare(all)?
+  io_println(w, "ok 1 - 3 x 96 subscriptions / 49 causes + sharedDelta1Row")
+  io_println(w, "ok 2 - menu reads")
+  view_pages(w, dir, scales[0], seed)?
+  view_lists(w, dir, scales[0], seed)
+}
+
+fn view_work_scale_one(w : World, root : String, idx : Int, out_path : String) -> Int {
+  let dir = match temp_dir(w) { Ok(d) => d; Err(e) => { io_eprintln(w, e); return 1 } }
+  let res = (fn() -> Result[Unit, String] {
+    ensure(idx >= 0 && idx < 3, "scale index out of range")?
+    let path = root + "/pion/client-core/test/fixtures/view-work/"
+    let corpus = decoded(arc_asked(fixture_bytes(w, path + "corpus.json.gz")?.to_string()))?
+    let scales = get_arr(corpus, "scales")
+    ensure(j_i(corpus, "version") == 1 && scales.length() == 3, "view-work corpus")?
+    let x = scales[idx]
+    let db = j_s(x, "dbFile")
+    ensure(db == "held1.sqlite.gz" || db == "held3.sqlite.gz", "unexpected view database " + db)?
+    let data = fixture_bytes(w, path + db)?
+    let m = vw_scale(w, dir + "/" + idx.to_string(), x, data)?
+    if env_get(w, "VIEW_WORK_PRINT") == Some("1") { io_println(w, j_s(x, "label") + " " + encoded(m)) }
+    let _ = fs_write_bytes(w, out_path, encoded(m).to_bytes())?
+    Ok(())
+  })()
+  let rc = gate_rm_rf(dir.as_cstr())
+  match res {
+    Err(e) => { io_eprintln(w, "not ok - view-work-scale " + idx.to_string() + ": " + e); return 1 }
+    Ok(_) => if rc == 0 { 0 } else { 1 }
+  }
+}
+
+fn view_work_tail_only(w : World, root : String) -> Int {
+  let dir = match temp_dir(w) { Ok(d) => d; Err(e) => { io_eprintln(w, e); return 1 } }
+  let res = (fn() -> Result[Unit, String] {
+    let path = root + "/pion/client-core/test/fixtures/view-work/"
+    let corpus = decoded(arc_asked(fixture_bytes(w, path + "corpus.json.gz")?.to_string()))?
+    let scales = get_arr(corpus, "scales")
+    ensure(j_i(corpus, "version") == 1 && scales.length() == 3, "view-work corpus")?
+    let seed = fixture_bytes(w, path + "held1.sqlite.gz")?
+    view_pages(w, dir, scales[0], seed)?
+    view_lists(w, dir, scales[0], seed)
+  })()
+  let rc = gate_rm_rf(dir.as_cstr())
+  match res {
+    Err(e) => { io_eprintln(w, "not ok - view-work-tail: " + e); return 1 }
+    Ok(_) => if rc == 0 { 0 } else { 1 }
+  }
+}
+
+fn view_work_compare_files(w : World, p0 : String, p1 : String, p2 : String) -> Int {
+  let res = (fn() -> Result[Unit, String] {
+    let all : Array[base_codec::Json] = []
+    for p in [p0, p1, p2] {
+      let raw = fs_read_bytes(w, p)?.to_string()
+      all.push(decoded(raw)?)
+    }
+    vw_compare(all)?
+    io_println(w, "ok 1 - 3 x 96 subscriptions / 49 causes + sharedDelta1Row")
+    io_println(w, "ok 2 - menu reads")
+    Ok(())
+  })()
+  match res {
+    Err(e) => { io_eprintln(w, "not ok - view-work-compare: " + e); 1 }
+    Ok(_) => 0
+  }
+}

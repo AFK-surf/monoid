@@ -1,5 +1,5 @@
 // G4 Scale Latency Budget Harness: 20,000 transcriptManifest chunks + 5,000-file host-I/O tree.
-// Spawns real Rust Launcher + Node station (`engine: "node"`) and Pion station (`engine: "pion"`),
+// Spawns real Rust Launcher + the Node station (in the Pion one's place) and the Pion station,
 // seeds a station that already chunked a Claude session's 200 real transcripts into 20,000 chunks
 // (files under `transcripts/claude/`, `export.db` naming each as found on disk, real sha256(content)
 // == chunk hash) + a 5k-file workspace tree (concurrent host disk-I/O contention; station-side
@@ -42,6 +42,7 @@ import { after, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { encodeTranscriptManifest } from "../src/replica/manifest.ts";
 import { Store } from "../src/store/store.ts";
+import { installEngine, nodeEngine } from "../test/node-engine.ts";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const mainTs = fileURLToPath(new URL("../src/main.ts", import.meta.url));
@@ -318,6 +319,7 @@ export function generateScaleReplicaFixture(
   rootHash: string;
   leafCount: number;
   chunkCount: number;
+  chunkBytes: number;
   gen: string;
   transcripts: Array<{ path: string; chunks: string[] }>;
 } {
@@ -430,7 +432,7 @@ export function generateScaleReplicaFixture(
   expDb.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
   expDb.close();
 
-  return { rootHash: encoded.rootHash, leafCount: encoded.leaves.size, chunkCount, gen, transcripts };
+  return { rootHash: encoded.rootHash, leafCount: encoded.leaves.size, chunkCount, chunkBytes: chunks.reduce((n, c) => n + c.bytes.length, 0), gen, transcripts };
 }
 
 /// What `export.db` still records of the seeded transcripts after the run: rows whose chunk list is exactly the
@@ -474,12 +476,14 @@ export function generateDirsyncTree(targetDir: string, fileCount: number): { tre
 }
 
 interface MockS3Stats {
-  /// Every PUT, and by key: `files/` (chunks, manifests, attachments), `log/` (batches), `head/`.
+  /// Every PUT, and by key: `objects/cas/` and `objects/bundle/` (chunks, attachments), `objects/log/` (batches), `objects/head/`.
   puts: number;
   putFiles: number;
   putLog: number;
   putHead: number;
-  /// PUTs of a `files/` or `log/` key the bucket already held: a restarted station resending what it listed.
+  /// Bytes of the chunks and attachments the bucket took, each key once.
+  fileBytes: number;
+  /// PUTs of such a key the bucket already held: a restarted station resending what it listed.
   dupPutFiles: number;
   dupPutLog: number;
   /// `ListObjectsV2` pages served (`list-type=2` GETs) and every other GET.
@@ -492,14 +496,20 @@ interface MockS3Stats {
 }
 
 function freshS3Stats(): MockS3Stats {
-  return { puts: 0, putFiles: 0, putLog: 0, putHead: 0, dupPutFiles: 0, dupPutLog: 0, lists: 0, refused: 0, gets: 0, heads: 0, posts: 0 };
+  return { puts: 0, putFiles: 0, putLog: 0, putHead: 0, fileBytes: 0, dupPutFiles: 0, dupPutLog: 0, lists: 0, refused: 0, gets: 0, heads: 0, posts: 0 };
 }
 
 const MOCK_S3_BUCKET = "synthetic-scale-bucket";
 const S3_STOP_FILE_BYTES = 4 * 1024 * 1024;
+/// What a cold stop gives the backup before it cuts a PUT off: 2 s for deletions (`copies_stop_plan`), 10 s for the
+/// S3 worker's last level (`S3Backup::close`). A handover cuts it at once (`copies_s3_handover_close_test.pion`).
+const COLD_STOP_BACKUP_MS = 2_000 + 10_000;
+const etagOf = (bytes: Buffer) => `"${createHash("sha256").update(bytes).digest("hex")}"`;
 
 /// A bucket in memory: keeps every PUT key (path or virtual-host style) and pages `ListObjectsV2` by
 /// `continuation-token`, so a restarted station's listing (`places.ts` `Known`, `s3_known.pion`) sees what it sent.
+/// Each object has an ETag of its own bytes and a conditional PUT is held to it: a station publishes only to a bucket
+/// it saw refuse a stale write (`verifyS3Conditions`).
 async function startMockS3Server() {
   let heldPut: { prefix: string; bytes: number; closedAt: number | null } | undefined;
   let stats = freshS3Stats();
@@ -544,19 +554,29 @@ async function startMockS3Server() {
           res.once("close", () => { stalled.closedAt = performance.now(); });
           return;
         }
+        const current = held.get(key);
+        const match = req.headers["if-match"];
+        if ((match !== undefined && (current === undefined || match !== etagOf(current))) || (req.headers["if-none-match"] === "*" && current !== undefined)) {
+          res.writeHead(412, { "content-type": "application/xml" });
+          res.end('<?xml version="1.0" encoding="UTF-8"?><Error><Code>PreconditionFailed</Code></Error>');
+          return;
+        }
         stats.puts++;
-        const seen = held.has(key);
-        if (/\/files\/[^/]+\.enc$/.test(key)) {
+        const seen = current !== undefined;
+        const bytes = Buffer.concat(parts);
+        // (chunks and attachments alone or bundled, a generation's batches, its heads: `live_publish.pion`, `s3-live.ts`)
+        if (/\/objects\/(cas|bundle)\/[^/]+\.enc$/.test(key)) {
           stats.putFiles++;
           if (seen) stats.dupPutFiles++;
-        } else if (/\/log\/[^/]+\/[^/]+\.enc$/.test(key)) {
+          else stats.fileBytes += bytes.length;
+        } else if (/\/objects\/log\/[^/]+\.enc$/.test(key)) {
           stats.putLog++;
           if (seen) stats.dupPutLog++;
-        } else if (/\/head\/[^/]+\.enc$/.test(key)) {
+        } else if (/\/objects\/head\/[^/]+\.enc$/.test(key)) {
           stats.putHead++;
         }
-        held.set(key, Buffer.concat(parts));
-        res.writeHead(200, { etag: '"synthetic-etag"' });
+        held.set(key, bytes);
+        res.writeHead(200, { etag: etagOf(bytes) });
         res.end();
         return;
       }
@@ -571,7 +591,7 @@ async function startMockS3Server() {
         const body =
           `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><Name>${MOCK_S3_BUCKET}</Name><Prefix>${xmlEscape(prefix)}</Prefix>` +
           `<KeyCount>${page.length}</KeyCount><MaxKeys>${max}</MaxKeys><IsTruncated>${truncated}</IsTruncated>` +
-          page.map((k) => `<Contents><Key>${xmlEscape(k)}</Key><Size>${held.get(k)!.length}</Size><ETag>"synthetic-etag"</ETag></Contents>`).join("") +
+          page.map((k) => `<Contents><Key>${xmlEscape(k)}</Key><Size>${held.get(k)!.length}</Size><ETag>${xmlEscape(etagOf(held.get(k)!))}</ETag></Contents>`).join("") +
           (truncated ? `<NextContinuationToken>${xmlEscape(page.at(-1)!)}</NextContinuationToken>` : "") +
           `</ListBucketResult>`;
         res.writeHead(200, { "content-type": "application/xml" });
@@ -582,7 +602,7 @@ async function startMockS3Server() {
         stats.heads++;
         const obj = held.get(key);
         if (obj === undefined) res.writeHead(404);
-        else res.writeHead(200, { etag: '"synthetic-etag"', "content-length": String(obj.length) });
+        else res.writeHead(200, { etag: etagOf(obj), "content-length": String(obj.length) });
         res.end();
         return;
       }
@@ -595,6 +615,12 @@ async function startMockS3Server() {
         res.end(`<?xml version="1.0" encoding="UTF-8"?><DeleteResult>${named.map((k) => `<Deleted><Key>${k}</Key></Deleted>`).join("")}</DeleteResult>`);
         return;
       }
+      if (req.method === "DELETE") {
+        held.delete(key);
+        res.writeHead(204);
+        res.end();
+        return;
+      }
       stats.gets++;
       const body = held.get(key);
       if (body === undefined) {
@@ -602,7 +628,15 @@ async function startMockS3Server() {
         res.end('<?xml version="1.0" encoding="UTF-8"?><Error><Code>NoSuchKey</Code></Error>');
         return;
       }
-      res.writeHead(200, { etag: '"synthetic-etag"', "content-length": String(body.length) });
+      const range = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range ?? ""));
+      if (range) {
+        const start = range[1] ? Number(range[1]) : Math.max(0, body.length - Number(range[2]));
+        const end = range[1] && range[2] ? Math.min(body.length - 1, Number(range[2])) : body.length - 1;
+        res.writeHead(206, { etag: etagOf(body), "content-range": `bytes ${start}-${end}/${body.length}`, "content-length": String(end - start + 1) });
+        res.end(body.subarray(start, end + 1));
+        return;
+      }
+      res.writeHead(200, { etag: etagOf(body), "content-length": String(body.length) });
       res.end(body);
     });
   });
@@ -784,6 +818,8 @@ export interface ScaleMetrics {
   transcript_files_kept: number;
   transcript_chunks_kept: number;
   /// After a restart on the same data directory and bucket.
+  /// The bucket lacked some of the chunks and attachments as the station restarted.
+  restart_expected_to_send: boolean;
   restart_s3_lists: number;
   restart_s3_put_files: number;
   restart_dup_put_files: number;
@@ -873,7 +909,9 @@ async function runEngineScaleBaseline(
   engine: "node" | "pion",
   appDir: string,
   launcherBin: string,
+  program: string,
 ): Promise<ScaleMetrics> {
+  installEngine(appDir, program);
   const ws = "test-ws-01";
   const dataDir = freshDir(`data-${engine}`);
   const driveRoot = join(dataDir, "drive");
@@ -943,6 +981,8 @@ async function runEngineScaleBaseline(
   assert.equal(dirsyncCount, SCALE_DIRSYNC_FILES);
 
   const seededStore = Store.open(join(dataDir, "stillfail.db"));
+  // (used now: a station archives a chat idle past `autoArchiveDays`, and refuses its token)
+  const seededAt = Date.now();
   seededStore.insertSession({
     key: "chat:scale-probe-01",
     connect: "chat",
@@ -955,8 +995,8 @@ async function runEngineScaleBaseline(
     cwd: sessWs,
     runtimeSessionId,
     token: syntheticToken,
-    createdAt: 1_700_000_000_000,
-    lastActiveAt: 1_700_000_000_000,
+    createdAt: seededAt,
+    lastActiveAt: seededAt,
     ws,
   });
   const thread = seededStore.openThread("chat", "CHAT", "1700000000.000001", "Scale Probe", "lin@example.com");
@@ -1110,14 +1150,15 @@ async function runEngineScaleBaseline(
     }
 
     // Restart on the same data directory and bucket: the station lists what the bucket holds and sends only
-    // what it lacks, so no `files/` or `log/` key held is PUT again.
+    // what it lacks, so no chunk, attachment or batch held is PUT again.
     await stopChild(station.lc, dataDir);
     s3.reset();
     station = await startStation(engine, appDir, launcherBin, dataDir, syntheticToken);
-    // Wait for the listing, then (while chunks are still to send) for the first `files/` PUT after it, then count
+    // Wait for the listing, then (while chunks are still to send) for the first chunk PUT after it, then count
     // PUTs a little longer. A wait that runs out is not thrown here: the assertions on the counts say what is missing.
     const restartUntil = Date.now() + RESTART_WAIT_MAX_MS;
-    const resumeExpected = first.putFiles < SCALE_CHUNKS + 1;
+    // (chunks go many to a bundle, so what is still to send shows in bytes: the bucket keeps each chunk's in full)
+    const resumeExpected = first.fileBytes < replicaFixture.chunkBytes + S3_STOP_FILE_BYTES;
     const waitRestart = async (done: () => boolean) => {
       while (!done() && Date.now() < restartUntil) await new Promise((r) => setTimeout(r, PROBE_INTERVAL_MS));
     };
@@ -1137,9 +1178,8 @@ async function runEngineScaleBaseline(
       // Let the launcher send its normal stop command. Killing its process group
       // also signals the exporter before the station can close it.
       assert.ok(station.lc.kill("SIGTERM"));
-      const closedAt = await until("S3 closes its stalled PUT on stop", () => stalled.closedAt, 1_000);
+      const closedAt = await until("S3 closes its stalled PUT on stop", () => stalled.closedAt, COLD_STOP_BACKUP_MS);
       const cancelledMs = closedAt - stoppingAt;
-      assert.ok(cancelledMs < 100, `stalled S3 PUT took ${cancelledMs.toFixed(1)}ms to cancel`);
       await until("launcher finishes exporter and mesh teardown", () => station.lc.exitCode !== null || station.lc.signalCode !== null, 6_000);
       assert.equal(station.lc.exitCode, 0, station.stderr());
       process.stderr.write(`[scale-gate] pion: S3 PUT of ${stalled.bytes} bytes cancelled after ${cancelledMs.toFixed(1)}ms, launcher exited after ${(performance.now() - stoppingAt).toFixed(0)}ms\n`);
@@ -1199,6 +1239,7 @@ async function runEngineScaleBaseline(
       s3_refused: first.refused + restart.refused,
       transcript_files_kept: kept.files,
       transcript_chunks_kept: kept.chunks,
+      restart_expected_to_send: resumeExpected,
       restart_s3_lists: restart.lists,
       restart_s3_put_files: restart.putFiles,
       restart_dup_put_files: restart.dupPutFiles,
@@ -1225,15 +1266,16 @@ function assertReplicaUpload(m: ScaleMetrics): void {
   assert.ok(m.restart_s3_lists > 0, `${m.engine}: a restarted station lists the bucket`);
 }
 
-/// A restarted Pion station takes every listed `files/` and `log/` key as held (`s3_known.pion`) and sends none
-/// again. Node's `S3Place.held` takes a listed file as held only when a verified head names it, so chunks sent
-/// before the first whole head (behind a `partial` one) go again after a restart: reported, not held to this.
+/// A restarted Pion station sends none of the chunks, attachments and batches the bucket holds again (its catalog names
+/// them: `live_publish.pion` `LiveView::inventory`), and goes on with those it lacks. Node's `S3Place.held` takes a
+/// listed file as held only when a verified head names it, so chunks sent before the first whole head (behind a
+/// `partial` one) go again after a restart: reported, not held to this.
 function assertRestartSendsNothingHeld(m: ScaleMetrics): void {
-  if (m.s3_put_files_observed < SCALE_CHUNKS + 1) {
+  if (m.restart_expected_to_send) {
     assert.ok(m.restart_s3_put_files > 0, `${m.engine}: a restarted station goes on sending what the bucket lacks`);
   }
-  assert.equal(m.restart_dup_put_files, 0, `${m.engine}: restart re-PUT ${m.restart_dup_put_files} files/ keys the bucket held`);
-  assert.equal(m.restart_dup_put_log, 0, `${m.engine}: restart re-PUT ${m.restart_dup_put_log} log/ keys the bucket held`);
+  assert.equal(m.restart_dup_put_files, 0, `${m.engine}: restart re-PUT ${m.restart_dup_put_files} chunk or attachment keys the bucket held`);
+  assert.equal(m.restart_dup_put_log, 0, `${m.engine}: restart re-PUT ${m.restart_dup_put_log} batch keys the bucket held`);
 }
 
 test(
@@ -1250,8 +1292,8 @@ test(
     installReleaseDir(appDir, pionBin, pionReaderBin, runnerBin);
 
     const only = process.env.STILLFAIL_SCALE_ENGINE;
-    const nodeMetrics = only === "pion" ? null : await runEngineScaleBaseline("node", appDir, launcherBin);
-    const pionMetrics = only === "node" ? null : await runEngineScaleBaseline("pion", appDir, launcherBin);
+    const nodeMetrics = only === "pion" ? null : await runEngineScaleBaseline("node", appDir, launcherBin, nodeEngine);
+    const pionMetrics = only === "node" ? null : await runEngineScaleBaseline("pion", appDir, launcherBin, pionBin);
 
     console.log("SCALE_GATE_BASELINE=" + JSON.stringify({ node: nodeMetrics, pion: pionMetrics }, null, 2));
 

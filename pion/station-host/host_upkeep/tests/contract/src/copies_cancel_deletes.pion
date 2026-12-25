@@ -18,11 +18,13 @@ fn hold_delete_fence(w : World, listener : Int, base : String) -> Int {
       panic("missing S3 fence request for " + base)
     }
   }
-  debug_assert(net::poller_add(w, poll, listener, net::EV_READ), "watch the S3 listener")
+  let listening = net::poller_add(w, poll, listener, net::EV_READ)
+  debug_assert(listening, "watch the S3 listener")
   wait()
   let fd = tcp_accept_nb(w, listener)
   debug_assert(fd >= 0 && tcp_set_nonblock(w, fd, true), "accept the S3 request")
-  debug_assert(net::poller_del(w, poll, listener) && net::poller_add(w, poll, fd, net::EV_READ), "watch the request")
+  let reading = net::poller_del(w, poll, listener) && net::poller_add(w, poll, fd, net::EV_READ)
+  debug_assert(reading, "watch the request")
   let mut request = ""
   while !request.contains("\r\n\r\n") {
     wait()
@@ -43,11 +45,15 @@ fn copies_cancel_deletes(w : World, root : String) -> Unit {
   let port = tcp_local_port(w, listener)
   let data = root + "/cancel-deletes"
   debug_assert(station_sys::mkdir_p(data), "create the deletion fixture")
-  let text = "{\"backup\":{\"s3\":[{\"id\":\"r2\",\"name\":\"test\",\"bucket\":\"kept\",\"endpoint\":\"http://127.0.0.1:" +
-  port.to_string() + "\",\"accessKeyId\":\"ak\",\"secretAccessKey\":\"sk\",\"encryptionKey\":\"" + CL_ORIGIN + "\"}]}}"
+  // (each workspace's own target, both in the one bucket)
+  let target = fn(id : String) -> String {
+    "[{\"id\":\"" + id + "\",\"name\":\"test\",\"bucket\":\"kept\",\"endpoint\":\"http://127.0.0.1:" + port.to_string() +
+    "\",\"accessKeyId\":\"ak\",\"secretAccessKey\":\"sk\",\"encryptionKey\":\"" + CL_ORIGIN + "\"}]"
+  }
+  let text = "{\"workspaceBackups\":{\"s3\":{\"one\":" + target("r2") + ",\"two\":" + target("r3") + "}}}"
   debug_assert(station_sys::write_file_atomic(data + "/config.json", text.to_bytes()), "write the S3 settings")
   let cfg = station_replica::read_backup_config(copies_close_json(text))
-  debug_assert(cfg.s3.length() == 1, "configure one S3 target")
+  debug_assert(cfg.s3.length() == 2, "configure one S3 target a workspace")
   let routes = host_upkeep::delete_routes(CL_ORIGIN, CL_HOME, [], cfg)
   let path = data + "/stillfail.db"
   let store = match station_store::Store::open(path) { Ok(st) => st; Err(e) => panic(e.message) }
@@ -57,7 +63,7 @@ fn copies_cancel_deletes(w : World, root : String) -> Unit {
       "VALUES(?1,'ember','thread','claude','cc','/w',?1,11,11,?1)", [base_codec::json_str(ws)],
     ).is_ok(), "add the session")
     debug_assert(store.delete_session(ws, routes=Some(routes), now=25L) is Ok(true), "queue the deletion")
-    let fence = match host_upkeep::local_fence(cfg.s3[0], ws, CL_ORIGIN) { Ok(f) => f; Err(e) => panic(e) }
+    let fence = match host_upkeep::local_fence(station_replica::own_targets(cfg.s3, ws)[0], ws, CL_ORIGIN) { Ok(f) => f; Err(e) => panic(e) }
     fence.base
   }
   let first = remove("one")
@@ -90,5 +96,5 @@ fn copies_cancel_deletes(w : World, root : String) -> Unit {
   let rows = match station_store::cloud_delete_queue_list(db, ready_only=true) { Ok(v) => v; Err(e) => panic(e.message) }
   db.close()
   debug_assert(rows.length() == 2 && rows[0].ws == "one" && rows[1].ws == "two", "both deletions must remain ready after reopen")
-  for row in rows { debug_assert(row.attempts == 1 && row.last_error != "", "keep each failed attempt") }
+  for row in rows { debug_assert(row.attempts == 0 && row.last_error == "", "a stop is no failed attempt") }
 }

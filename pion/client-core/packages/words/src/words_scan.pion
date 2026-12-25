@@ -160,10 +160,6 @@ fn wd_digit(c : Int) -> Bool {
   c >= 48 && c <= 57
 }
 
-fn wd_alnum(c : Int) -> Bool {
-  wd_digit(c) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
-}
-
 /// `[from, to)` of `u` with JavaScript's `trim`.
 pub fn wd_trimmed(u : Array[Int], from : Int, to : Int) -> (Int, Int) {
   let mut a = from
@@ -227,10 +223,10 @@ fn wd_mark_before(u : Array[Int], caret : Int) -> Option[Int] {
   None
 }
 
-/// How many letters of a title (no `]`, no `\n`, 1 to 120) start at `p` and are closed by `]` before `hi`; -1 none.
+/// How many letters of a title (no `[`, no `]`, no `\n`, 1 to 120) start at `p` and are closed by `]` before `hi`; -1 none.
 pub fn words_title_at(u : Array[Int], p : Int, hi : Int) -> Int {
   let mut k = 0
-  while k < 120 && p + k < hi && u[p + k] != 93 && u[p + k] != 10 {
+  while k < 120 && p + k < hi && u[p + k] != 91 && u[p + k] != 93 && u[p + k] != 10 {
     k += 1
   }
   if k >= 1 && p + k < hi && u[p + k] == 93 { k } else { -1 }

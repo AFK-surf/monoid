@@ -1,6 +1,7 @@
 import "station_sys"
 
-test "snapshot: stamp and telemetry_logs_enabled projection" {
+test "snapshot: stamp and telemetry_logs_enabled projection" (w : World) {
+  station_sys::set_world(w)
   let suffix = match station_sys::random_hex(12) { Ok(s) => s; Err(_) => panic("random path") }
   let p = station_sys::tmpdir() + "/snapshot-stamp-" + suffix
   let raw_off = "{\"language\":\"zh\",\"telemetry\":{\"logs\":false}}"

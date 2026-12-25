@@ -5,7 +5,7 @@ export type Ty = string | { opt: Ty } | { vec: Ty } | { map: Ty } | { tuple: Ty[
 /// `client`: the type the clients see where it is not the wire's (`I54`: a whole number a JS number holds). `said`: words
 /// someone outside the app wrote (a person, an agent, a station, a machine: a name, a title, a notice, a command, an
 /// error), or a line the core makes with them in it, shown as they are: any length, any lines. What shows them is
-/// checked with them at their longest (apps/mbui: the squeeze sweep's stretched pass, made of `said_paths`). Never a key
+/// checked with them at their longest (the app's squeeze sweep's stretched pass, made of `said_paths`). Never a key
 /// other data names a thing by, nor Markdown the core reads. `widest`: a figure the core writes (what it cost, its tokens,
 /// a count, a size), as it writes it at its widest that is likely: of a length a fixture's small one never shows. What
 /// shows it is checked with it so (the same stretched pass, made of `widest_paths`).

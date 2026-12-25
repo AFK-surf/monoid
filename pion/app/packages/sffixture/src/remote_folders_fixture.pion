@@ -1,0 +1,297 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+
+// 远程's folders as the made-up core keeps them (shared/ws-records.ts, the core's cc_ws_records.pion): the `wsRecords`
+// topic (the team's folders and the person's own, in order), `wsRecords.batch` (all or none, a sign-in waiting to end or
+// a terminal's one-time id refused as a station refuses them), and `remote.organizePlan` made by the same rules the
+// core's are (`organizeByRules`). The modes place-remote-folders… start with a team's folder and one of the person's
+// own; everything else with none.
+
+///|
+/// The person the made-up core says it is for their own rows.
+let fix_records_viewer : String = "lin@example.com"
+
+///|
+fn frf_obj(pairs : Array[(String, codec::Json)]) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array(pairs))
+}
+
+///|
+fn frf_str(s : String) -> codec::Json {
+  codec::Json::String(s)
+}
+
+///|
+fn frf_row(kind : String, realm : String, id : String, rank : String, body : codec::Json) -> codec::Json {
+  frf_obj([("kind", frf_str(kind)), ("scope", frf_str(realm)), ("owner", frf_str(if realm == "personal" { fix_records_viewer } else { "" })), ("id", frf_str(id)), ("rank", frf_str(rank)), ("body", body), ("updatedAt", codec::Json::Number(1.0, Option::None))])
+}
+
+///|
+fn frf_folder(realm : String, id : String, rank : String, name : String, note : String) -> codec::Json {
+  let body : Array[(String, codec::Json)] = [("name", frf_str(name))]
+  if note != "" {
+    body.push(("note", frf_str(note)))
+  }
+  frf_row("remote_folder", realm, id, rank, frf_obj(body))
+}
+
+///|
+fn frf_item(realm : String, id : String, rank : String, folder : String, title : String, station_name : String, target : codec::Json) -> codec::Json {
+  frf_row("remote_item", realm, id, rank, frf_obj([("folderId", frf_str(folder)), ("title", frf_str(title)), ("stationName", frf_str(station_name)), ("target", target)]))
+}
+
+///|
+/// What the modes start 远程's folders with.
+pub fn fix_records_seed(mode : String) -> Unit {
+  fix_records.clear()
+  if mode.contains("stations-folders") {
+    let big = mode == "place-stations-folders-40"
+    let names = if big { ["生产节点", "GPU 执行集群", "构建节点", "我的调试"] } else { ["生产节点", "GPU 执行集群", "我的调试"] }
+    let add = fn(n : Int, station : String, rank : String) {
+      let realm = if n == names.length() - 1 { "personal" } else { "team" }
+      fix_records.push(frf_row("station_item", realm, station, rank, frf_obj([("folderId", frf_str("sf" + n.to_string())), ("station", frf_str(station))])))
+    }
+    for n, name in names {
+      let realm = if n == names.length() - 1 { "personal" } else { "team" }
+      let fields = [("name", frf_str(name))]
+      if n == 1 { fields.push(("icon", frf_str("🚀"))); fields.push(("note", frf_str("GPU"))) }
+      fix_records.push(frf_row("station_folder", realm, "sf" + n.to_string(), "V" + n.to_string() + "V", frf_obj(fields)))
+    }
+    if big {
+      for i in 1..<41 {
+        let id = "exec-" + (if i < 10 { "0" } else { "" }) + i.to_string()
+        add(if i <= 16 { 0 } else if i <= 28 { 1 } else if i <= 38 { 2 } else { 3 }, id, "V" + (100 + i).to_string() + "V")
+      }
+      add(3, "st1", "A")
+    } else {
+      add(0, "st1", "A")
+      if mode == "newchat-stations-folders" {
+        add(1, "st2", "B")
+        for i in 3..<10 { add(i % 3, "st" + i.to_string(), "V" + i.to_string() + "V") }
+      } else {
+        add(0, "aa11", "B")
+        add(2, "st2", "A")
+      }
+    }
+    return
+  }
+  guard mode.starts_with("place-remote-folders") || mode.starts_with("place-remote-organize") || mode == "place-remote-20-folders" else { return }
+  // (远程 at real size: the same, its machines named as there)
+  let st1 = settings::remote20_name(mode, "ws1/st1", "Willow")
+  let st2 = settings::remote20_name(mode, "ws1/st2", "Maple")
+  fix_records.push(frf_folder("team", "f-team", "V", "发布值守", "发版前后要看的机器"))
+  fix_records.push(frf_item("team", "i-team-desk", "V", "f-team", st1 + " 的桌面", st1, frf_obj([("kind", frf_str("screen")), ("station", frf_str("st1")), ("screen", frf_str("desktop"))])))
+  fix_records.push(frf_item("team", "i-team-term", "k", "f-team", "~/still.fail/station", st1, frf_obj([("kind", frf_str("terminal")), ("station", frf_str("st1")), ("cwd", frf_str("~/still.fail/station"))])))
+  fix_records.push(frf_folder("personal", "f-mine", "V", "我的调试", ""))
+  fix_records.push(frf_item("personal", "i-mine-maple", "V", "f-mine", st2 + " 的屏幕", st2, frf_obj([("kind", frf_str("screen")), ("station", frf_str("st2")), ("screen", frf_str("desktop"))])))
+}
+
+///|
+fn frf_text(j : codec::Json, key : String) -> String {
+  settings::text(Some(j), key)
+}
+
+///|
+/// Row `r` as a page is told of it: whose it is, its place, and each of `fields` as its body or where it goes says it.
+fn frf_told(r : codec::Json, fields : Array[String]) -> codec::Json {
+  let body = settings::field(Some(r), "body")
+  let out = [("realm", frf_str(frf_text(r, "scope"))), ("id", frf_str(frf_text(r, "id"))), ("rank", frf_str(frf_text(r, "rank"))), ("folder", frf_str(settings::text(body, "folderId")))]
+  for k in fields {
+    let said = settings::text(body, k)
+    out.push((k, frf_str(if said != "" { said } else { settings::text(settings::field(body, "target"), k) })))
+  }
+  frf_obj(out)
+}
+
+///|
+/// The `wsRecords` topic: the stations' folders where they are asked for, else 远程's, each list by rank, then id, and
+/// nothing whose folder is not kept. `going`: ops on their way, each row theirs as the core shows it meanwhile.
+pub fn fix_records_topic(params : collections::OrderedMap[String, codec::Json], going? : Array[codec::Json]) -> codec::Json {
+  let mut kept = fix_records
+  for op in going.unwrap_or([]) {
+    let at = fn(o : codec::Json) { [frf_text(o, "kind"), frf_text(o, "scope"), frf_text(o, "id")] }
+    kept = collections::arr_filter(kept, fn(r) { at(r) != at(op) })
+    if frf_text(op, "op") == "upsert" { kept.push(op) }
+  }
+  // (a kind no page knows is let go of; none asked is every kind, whose lists are 远程's)
+  let said = settings::text(Some(codec::Json::Object(params)), "kinds")
+  let asked = collections::arr_filter(said.split(","), fn(k) { ["remote_folder", "remote_item", "station_folder", "station_item"].contains(k) })
+  let of = if asked.is_empty() || collections::arr_any(asked, fn(k) { k.starts_with("remote_") }) { "remote" } else { "station" }
+  let listed = fn(kind : String) {
+    let rows = if said == "" || asked.contains(of + kind) { collections::arr_filter(kept, fn(r) { frf_text(r, "kind") == of + kind }) } else { [] }
+    collections::arr_sort_by(rows, fn(a, b) {
+      let (ka, kb) = (frf_text(a, "rank") + "\u{1f}" + frf_text(a, "id"), frf_text(b, "rank") + "\u{1f}" + frf_text(b, "id"))
+      if ka < kb { -1 } else if ka > kb { 1 } else { 0 }
+    })
+    rows
+  }
+  let folders = listed("_folder")
+  let items = collections::arr_filter(listed("_item"), fn(i) {
+    let folder = settings::text(settings::field(Some(i), "body"), "folderId")
+    (folder == "" && of == "remote") || collections::arr_any(folders, fn(f) { frf_text(f, "id") == folder && frf_text(f, "scope") == frf_text(i, "scope") })
+  })
+  frf_obj([
+    ("folders", codec::Json::Array(collections::arr_map(folders, fn(f) { frf_told(f, ["name", "note", "icon"]) }))),
+    ("items", codec::Json::Array(collections::arr_map(items, fn(i) { frf_told(i, ["title", "stationName", "kind", "station", "screen", "cwd"]) }))),
+  ])
+}
+
+///|
+fn frf_refused(code : String, message : String) -> Result[codec::Json, codec::Json] {
+  Err(frf_obj([("code", frf_str("station.refused.records." + code)), ("message", frf_str(message))]))
+}
+
+///|
+/// `wsRecords.batch`: every op taken, or none (a sign-in waiting to end, a terminal's one-time id, a body with no name
+/// or title refused, as a station refuses them).
+pub fn fix_records_batch(params : codec::Json) -> Result[codec::Json, codec::Json] {
+  let ops = match settings::field(Some(params), "ops") {
+    Some(codec::Json::Array(a)) => a
+    _ => []
+  }
+  for op in ops {
+    let body = settings::field(Some(op), "body")
+    if frf_text(op, "op") == "upsert" {
+      let target = settings::field(body, "target")
+      if settings::flag(body, "until_gone") || settings::flag(target, "until_gone") {
+        return frf_refused("untilGone", "a sign-in waiting to end is not kept as a bookmark")
+      }
+      if frf_text(op, "kind") == "remote_item" && (settings::text(target, "cwd").starts_with("term-") || settings::text(target, "terminal").starts_with("term-")) {
+        return frf_refused("termId", "a terminal is kept by its station and working directory, not its id")
+      }
+      let named = if frf_text(op, "kind") == "station_item" { settings::text(body, "station") } else if frf_text(op, "kind") == "remote_folder" || frf_text(op, "kind") == "station_folder" { settings::text(body, "name") } else { settings::text(body, "title") }
+      if named == "" {
+        return frf_refused("badBody", "body: a name")
+      }
+    }
+  }
+  for op in ops {
+    let kind = frf_text(op, "kind")
+    let realm = frf_text(op, "scope")
+    let id = frf_text(op, "id")
+    let rest = collections::arr_filter(fix_records, fn(r) { !(frf_text(r, "kind") == kind && frf_text(r, "scope") == realm && frf_text(r, "id") == id) })
+    fix_records.clear()
+    for r in rest {
+      fix_records.push(r)
+    }
+    if frf_text(op, "op") == "upsert" {
+      fix_records.push(frf_row(kind, realm, id, frf_text(op, "rank"), settings::field(Some(op), "body").unwrap_or(frf_obj([]))))
+    }
+  }
+  Ok(frf_obj([("ok", codec::Json::True)]))
+}
+
+///|
+fn frf_last_part(path : String) -> String {
+  let parts = collections::arr_filter(path.split("/"), fn(p) { p != "" })
+  if parts.is_empty() { "" } else { parts[parts.length() - 1] }
+}
+
+///|
+/// `remote.organizePlan` by the rules alone (shared/ws-records.ts `organizeByRules`): what goes in a folder of the
+/// person's own named as its station or its working directory goes there; the rest by station, a new folder of the
+/// person's own each (` 桌面` where all are screens, ` 终端` where all are terminals); a team's folder so named offered
+/// beside.
+pub fn fix_records_organize(params : codec::Json) -> Result[codec::Json, codec::Json] {
+  let folders = match settings::field(Some(params), "folders") {
+    Some(codec::Json::Array(a)) => a
+    _ => []
+  }
+  let items = match settings::field(Some(params), "items") {
+    Some(codec::Json::Array(a)) => a
+    _ => []
+  }
+  let en = settings::text(Some(params), "lang") == "en"
+  let names_of = fn(i : codec::Json) {
+    let out : Array[String] = []
+    if frf_text(i, "stationName") != "" {
+      out.push(sf::lower(frf_text(i, "stationName")))
+    }
+    if frf_text(i, "targetKind") == "terminal" && frf_last_part(frf_text(i, "cwd")) != "" {
+      out.push(sf::lower(frf_last_part(frf_text(i, "cwd"))))
+    }
+    out
+  }
+  let of_realm = fn(i : codec::Json, realm : String) -> String {
+    let names = names_of(i)
+    for f in folders {
+      if frf_text(f, "scope") == realm && names.contains(sf::lower(frf_text(f, "name"))) {
+        return frf_text(f, "id")
+      }
+    }
+    ""
+  }
+  let moves : Array[codec::Json] = []
+  let made : Array[(String, String)] = []
+  let order : Array[String] = []
+  let by_station : collections::OrderedMap[String, Array[codec::Json]] = collections::ordered_map_new()
+  let move_of = fn(key : String, folder : String, temp : String, team : String) {
+    let m : Array[(String, codec::Json)] = [("key", frf_str(key))]
+    if folder != "" {
+      m.push(("folderId", frf_str(folder)))
+    }
+    if temp != "" {
+      m.push(("newFolderTempId", frf_str(temp)))
+    }
+    if team != "" {
+      m.push(("teamFolderId", frf_str(team)))
+    }
+    frf_obj(m)
+  }
+  for i in items {
+    let mine = of_realm(i, "personal")
+    if mine != "" {
+      moves.push(move_of(frf_text(i, "key"), mine, "", of_realm(i, "team")))
+      continue
+    }
+    let st = frf_text(i, "station")
+    match collections::ordered_map_get_mapkey(by_station, st) {
+      Some(list) => list.push(i)
+      Option::None => {
+        order.push(st)
+        by_station.set(st, [i])
+      }
+    }
+  }
+  for st in order {
+    let list = collections::ordered_map_get_mapkey(by_station, st).unwrap_or([])
+    let mut label = ""
+    for i in list {
+      if label == "" {
+        label = frf_text(i, "stationName")
+      }
+    }
+    if label == "" {
+      label = (if en { "Station " } else { "机器 " }) + st
+    }
+    let screens = collections::arr_all(list, fn(i) { frf_text(i, "targetKind") == "screen" })
+    let terms = collections::arr_all(list, fn(i) { frf_text(i, "targetKind") == "terminal" })
+    let name = if screens { label + (if en { " Desktops" } else { " 桌面" }) } else if terms { label + (if en { " Terminals" } else { " 终端" }) } else { label }
+    let temp = "new-" + (made.length() + 1).to_string()
+    made.push((temp, name))
+    for i in list {
+      moves.push(move_of(frf_text(i, "key"), "", temp, of_realm(i, "team")))
+    }
+  }
+  let nf = collections::arr_map(made, fn(m) { frf_obj([("tempId", frf_str(m.0)), ("scope", frf_str("personal")), ("name", frf_str(m.1))]) })
+  Ok(frf_obj([("newFolders", codec::Json::Array(nf)), ("moves", codec::Json::Array(moves))]))
+}
+
+///|
+/// 远程's records asked of the made-up core (`wsRecords.batch`, `remote.organizePlan`): answered, and what shows them
+/// told, else None (not one of them).
+pub fn fix_records_call(f : Fixture, name : String, params : codec::Json) -> Option[Result[codec::Json, codec::Json]] {
+  match name {
+    "wsRecords.batch" => {
+      let r = fix_records_batch(params)
+      if r is Ok(_) {
+        f.changed()
+      }
+      Some(r)
+    }
+    "remote.organizePlan" => Some(fix_records_organize(params))
+    _ => Option::None
+  }
+}

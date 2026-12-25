@@ -1,8 +1,10 @@
+import "comma_ui"
 import "collections"
 import "dmath"
 import "sf"
 import "sfbase"
 import "sfdesk"
+import "sffixture"
 import "signals"
 import "ui"
 import "view"
@@ -245,13 +247,13 @@ fn tape_bar_short_of_keys(mode : String, last : String, w : Double) -> Double {
 }
 
 ///|
-test "a Windows window laid out Medium: a settings page's bar made as nodes ends as far before the window's buttons as a chat's bar (连接, 用量, 归档建议)" {
+test "a Windows window laid out Medium: a settings page's bar made as nodes ends as far before the window's buttons as a chat's bar (连接, 用量, 归档)" {
   // (the window's corner its tree's as the bar's node binds its end, not the old views' read where none builds: its
   // last stood against their rule)
   for w in [720.0, 600.0] {
     // (打开侧栏 sits inside a 2pt-padded liquid glass capsule, so compare the capsule's outer right edge)
     let chat = tape_bar_short_of_keys("chat", "打开侧栏", w) - 2.0
-    for page in [("settings-connects", "添加连接"), ("settings-usage", "7 天 30 天 累计"), ("settings-completion", "重新发现模型")] {
+    for page in [("settings-connects", "添加连接"), ("settings-usage", "7 天 30 天 累计")] {
       let short = tape_bar_short_of_keys(page.0, page.1, w)
       if !((short - chat).abs() < 1.0e-9) { panic("assertion failed at window_keys_wbtest.mbt:198: \{page.0} at \{dmath::format_double_shortest(w)}: \{page.1} ends \{dmath::format_double_shortest(short)} before minimize, a chat's bar's last \{dmath::format_double_shortest(chat)}") }
     }
@@ -666,7 +668,7 @@ test "a Windows window's buttons in one liquid glass pill: 104 by 36 round them,
               let rule = collections::arr_filter(t.drawn_rects(), fn(r) { r.2 <= 1.5 && r.3 >= 10.0 && r.1 < 50.0 && r.0 > gx - 20.0 })
               if !(rule.length() == 0) { panic("assert_eq failed at window_keys_wbtest.mbt:566: \{at}: a rule \{repr_array(collections::arr_map(rule, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), (x.4).to_string()]) }))}") }
               if !(window_keys_faults(t) == []) { panic("assert_eq failed at window_keys_wbtest.mbt:567: " + at) }
-              // MBUI_GLASS=solid: the panel's ground and edge, no glass round them
+              // INVAR_GLASS=solid: the panel's ground and edge, no glass round them
               ui::set_glass_solid(Some(true))
               t.frame()
               let solid = window_keys_pill(t)
@@ -833,6 +835,29 @@ test "a Windows window in Light mode: window_keys_node uses adaptive glass and a
               if !(mid_wk.length() == 1) { panic("assert_eq failed at window_keys_wbtest.mbt:716: chat-preview-video mid-close: expected 1 window_keys pill") }
               let mid_lum = 0.2126 * mid_wk[0][8] + 0.7152 * mid_wk[0][9] + 0.0722 * mid_wk[0][10]
               if !(mid_lum < 0.35) { panic("assertion failed at window_keys_wbtest.mbt:718: chat-preview-video mid-close: window_keys stays dark during close fade, luma=\{dmath::format_double_shortest(mid_lum)}") }
+              // Once the black stage fades below 0.5 while pv_leaving is still mounted, window_keys flips back to Light.
+              let mut late_checked = false
+              for _ in 0..<24 {
+                t.run_for(8.0)
+                match sfbase::pv_leaving.get() {
+                  Some(lv) => {
+                    let ga = lv.ground_alpha_at(t.time())
+                    if ga > 0.01 && ga < 0.48 {
+                      let late_wk = collections::arr_filter(t
+                        .drawn_instances(), fn(a) {
+                          a.length() > 14 && a[5] == 6.0 && (a[0] - gx).abs() < 0.5 && (a[1] - gy).abs() < 0.5 && (a[2] - 104.0).abs() < 0.01
+                      })
+                      if !(late_wk.length() == 1) { panic("chat-preview-video late-close: expected 1 window_keys pill") }
+                      let late_lum = 0.2126 * late_wk[0][8] + 0.7152 * late_wk[0][9] + 0.0722 * late_wk[0][10]
+                      if !(late_lum >= 0.35) { panic("chat-preview-video late-close: window_keys must restore Light glass once stage alpha < 0.5 (ga=\{dmath::format_double_shortest(ga)}), luma=\{dmath::format_double_shortest(late_lum)}") }
+                      late_checked = true
+                      break
+                    }
+                  }
+                  Option::None => break
+                }
+              }
+              if !late_checked { panic("chat-preview-video late-close: never observed 0.01 < ground_alpha < 0.48 while pv_leaving was set") }
               t.run_for(ui::move_most_ms)
               let after_wk = collections::arr_filter(t
                 .drawn_instances(), fn(a) {
@@ -855,7 +880,7 @@ test "a Windows window in Light mode: window_keys_node uses adaptive glass and a
 
 ///|
 
-fn wk_mode_tester(mode : String, w~ : Double, h~ : Double, window_inset? : Bool, loc~ : String = "") -> ui::Tester {
+fn wk_mode_tester(mode : String, w~ : Double, h~ : Double, window_inset? : Bool, locale? : String, loc~ : String = "") -> ui::Tester {
   let window_inset = match window_inset { Some(x) => x, None => true }
 
   let src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
@@ -869,11 +894,11 @@ fn wk_mode_tester(mode : String, w~ : Double, h~ : Double, window_inset? : Bool,
       }
     }
   }
-  ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=h, platform=3, window_corner=8.0, window_inset=window_inset, loc=loc)
+  ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=h, platform=3, window_corner=8.0, window_inset=window_inset, env=[("STILLFAIL_LOCALE", locale.unwrap_or(""))], loc=loc)
 }
 
 ///|
-test "window_keys_faults: place-remote (desktop screen, simulator, terminal) on Large and Medium Windows" {
+test "window_keys_faults: place-remote as it was (实验性功能 remoteWorkspace off: desktop screen, simulator, terminal) on Large and Medium Windows" {
   for win in [("Large", 1280.0, 800.0), ("Medium-600", 600.0, 760.0), ("Medium-800", 800.0, 800.0)] {
     let t = wk_mode_tester("place-remote", w=win.1, h=win.2, loc="src/sfapp/window_keys_wbtest.mbt:770:13-770:61@stillfail")
     t.run_for(ui::move_most_ms)
@@ -911,6 +936,48 @@ test "window_keys_faults: place-remote (desktop screen, simulator, terminal) on 
 }
 
 ///|
+test "window_keys_faults: the new 远程 (实验性功能 remoteWorkspace on: its page, a simulator's screen, a new terminal) on Large and Medium Windows" {
+  for win in [("Large", 1280.0, 800.0), ("Medium-600", 600.0, 760.0), ("Medium-800", 800.0, 800.0)] {
+    let t = wk_mode_tester("place-remote-ws", w=win.1, h=win.2, loc="src/sfapp/window_keys_wbtest.mbt:770:13-770:61@stillfail")
+    t.run_for(ui::move_most_ms)
+    if sfdesk::wide.tape.get() && !(sfdesk::wide.tape_at.get() is Page) {
+      page_over(t, win.1)
+    }
+    assert_no_wk_faults(t, "place-remote \{win.0}")
+    // (all of the workspace's views: the simulator's row, pressed, its screen over the page, no window opening here)
+    sfbase::remote_show_all("ws1", true)
+    t.run_for(ui::move_most_ms)
+    // (what runs on the machines is 远程's list's: on the tape, the list brought in to press it)
+    if sfdesk::wide.tape.get() {
+      sfdesk::wide.tape_at.set(sfdesk::TapePane::Side)
+      t.run_for(ui::move_most_ms)
+    }
+    t.tap_text("iPhone 17 Pro")
+    t.run_for(ui::move_most_ms)
+    // (a tab of 远程's workspace on the wide frame, its screen over the page on a phone's)
+    let tabbed = sfbase::remote_space_active("ws1") != ""
+    if !tabbed && !(sfbase::app.nav.top() is sfbase::Page::Screen(_)) { panic("place-remote simulator did not open its screen (\{win.0})") }
+    assert_no_wk_faults(t, "place-remote simulator \{win.0}")
+    if tabbed {
+      sfbase::remote_space_select("ws1", "")
+    } else {
+      sfbase::go_back() |> ignore
+    }
+    t.run_for(ui::move_most_ms)
+    // (与我有关 again; on the tape the machines' page brought over the list)
+    sfbase::remote_show_all("ws1", false)
+    t.run_for(ui::move_most_ms)
+    if sfdesk::wide.tape.get() && !(sfdesk::wide.tape_at.get() is Page) {
+      page_over(t, win.1)
+    }
+    // Willow's line, then its 新建终端 (remote screens intentionally catch Ctrl+T after #8708 once focused)
+    launcher_connect(t, "Willow", "新建终端")
+    if !(named_at(t, "粘贴") is Some(_)) { panic("assertion failed at window_keys_wbtest.mbt:800: place-remote 终端 did not open Terminal (\{win.0})") }
+    assert_no_wk_faults(t, "place-remote terminal \{win.0}")
+  }
+}
+
+///|
 test "window_keys_faults: files-tree on Large and Medium Windows" {
   for win in [("Large", 1280.0, 800.0), ("Medium", 600.0, 760.0)] {
     let t = wk_mode_tester("files-tree", w=win.1, h=win.2, loc="src/sfapp/window_keys_wbtest.mbt:808:13-808:59@stillfail")
@@ -934,11 +1001,19 @@ test "window_keys_faults: board and board_beside on Large Windows" {
 
 ///|
 test "window_keys_faults: Large narrow pane (880x800) settings sub-page aligns back bar and clears window keys" {
-  let t = wk_mode_tester("settings-completion", w=880.0, h=800.0, loc="src/sfapp/window_keys_wbtest.mbt:829:11-829:66@stillfail")
+  let t = wk_mode_tester("settings-archiving:ws1/st1", w=880.0, h=800.0, loc="src/sfapp/window_keys_wbtest.mbt:829:11-829:66@stillfail")
   t.run_for(ui::move_most_ms)
   // Verify the pushed settings sub-page rendered in Narrow look with its back bar and zero window-keys faults
-  if !(t.find("归档建议") is Some(_)) { panic("assertion failed at window_keys_wbtest.mbt:832: expected true") }
-  assert_no_wk_faults(t, "880x800 settings-completion")
+  if !(t.find("自动归档") is Some(_)) { panic("assertion failed at window_keys_wbtest.mbt:832: expected true") }
+  assert_no_wk_faults(t, "880x800 settings-archiving:ws1/st1")
+}
+
+///|
+test "window_keys_faults: a panel of steps as tall as a small Windows window lets it (添加成员, its English words the longer) keeps its close button under the window's" {
+  let t = wk_mode_tester("settings-add-people", w=600.0, h=760.0, locale="en-US", loc="src/sfapp/window_keys_wbtest.mbt:836@stillfail")
+  t.run_for(ui::move_most_ms)
+  if !(t.query(.Button, label="Close") is Some(_)) { panic("no close button on the panel") }
+  assert_no_wk_faults(t, "600x760 settings-add-people")
 }
 
 ///|
@@ -1042,4 +1117,341 @@ test "window_keys_faults: reactive toggle set_window_inset(false) -> true update
   t.run_for(ui::move_most_ms)
   if !(named_at(t, "关闭窗口") is Some(_)) { panic("assertion failed at window_keys_wbtest.mbt:936: expected true") }
   assert_no_wk_faults(t, "inset toggled true")
+}
+
+///|
+test "in Comma's look on Windows' tape the window's buttons keep their room at the bar's end and stand on the bars' keys' line" {
+  let fails : Array[String] = []
+  for w in [760.0, 900.0] {
+    new_run()
+    // (the fixture made under the Tester's env, its prefs Comma's look's)
+    let kept : Array[sfbase::Source] = []
+    let made = fn() -> sfbase::Source {
+      if kept.length() == 0 {
+        kept.push(sffixture::fixture("chat"))
+        sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+      }
+      kept[0]
+    }
+    let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=800.0, platform=3, window_corner=8.0, window_inset=true, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/window_keys_wbtest_test.pion:700@stillfail")
+    t.run_for(ui::move_most_ms)
+    // (on the tape the page in use, its bar's keys at the window's right edge under the window's buttons)
+    let tape = sfdesk::wide.tape.get()
+    if tape {
+      sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+      t.run_for(ui::move_most_ms)
+    }
+    let at = "\{w}\{if tape { " tape" } else { "" }}"
+    if !sf::comma_look_now() { fails.push("\{at}: not in Comma's look") }
+    match (named_at(t, "最小化"), named_at(t, "关闭窗口")) {
+      (Some((mx, my, _, mh)), Some((cx, _, cw, _))) => {
+        // (on the panels' bars' keys' line: the panel window_in under the window's top, its keys bar_keys_top under its bar's)
+        // (off it, the window bar's keys' line)
+        let line = if tape { sf::window_in + sf::tape_bar_over() + sf::bar_keys_top() + sf::bar_key_side() / 2.0 } else { sf::bar_keys_top() + sf::bar_key_side() / 2.0 }
+        let mid = my + mh / 2.0
+        if (mid - line).abs() > 0.5 { fails.push("\{at}: the window's buttons' middle \{mid}, the bars' keys' line \{line}") }
+        // (nothing else pressed where they stand, over the window's top band: what scrolls under the bar and is covered
+        // there, a press on it landing on the bar or the window's buttons, is not pressed; a bar's key always is)
+        let keys_left = mx
+        let keys_right = cx + cw
+        let mid_of = fn(r : (Double, Double, Double, Double)) { (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0) }
+        let win_names = ["最小化", "最大化", "还原", "关闭窗口", "移回主窗口"]
+        // (what a press on the window's own buttons lands on)
+        let win_take : Array[String] = []
+        for s in t.semantics() {
+          if !s.hidden && s.role is view::Role::Button && win_names.contains(s.label) {
+            let (x, y) = mid_of(s.rect)
+            win_take.push(t.press_target_at(x, y).to_string())
+          }
+        }
+        let over = collections::arr_filter(t.semantics(), fn(s) {
+          if s.hidden || !(s.role is view::Role::Button) || win_names.contains(s.label) {
+            return false
+          }
+          if !(s.rect.2 < 100.0 && s.rect.1 + s.rect.3 / 2.0 > my && s.rect.1 + s.rect.3 / 2.0 < my + mh && s.rect.0 < keys_right && s.rect.0 + s.rect.2 > keys_left - 2.0) {
+            return false
+          }
+          // (a bar's key there is a fault whatever covers it; content under the solid bar, covered by it or by the
+          // window's buttons, is not)
+          let is_bar_key = (s.rect.3 - sf::bar_key_side()).abs() < 0.5 || (s.rect.3 - 28.0).abs() < 0.5
+          if is_bar_key {
+            return true
+          }
+          let (x, y) = mid_of(s.rect)
+          let lands = t.press_target_at(x, y)
+          !(lands is ui::PressTarget::TreeTopRow(_, _) || win_take.contains(lands.to_string()))
+        })
+        if over.length() > 0 { fails.push("\{at}: under the window's buttons: " + collections::arr_map(over, fn(s) { "\{s.label} \{s.rect.0},\{s.rect.1} \{s.rect.2}" }).join(", ")) }
+        // (a bar's key beside them on the same line)
+        let keys = collections::arr_filter(t.semantics(), fn(s) { !s.hidden && s.role is view::Role::Button && s.rect.1 < 60.0 && s.rect.3 == sf::bar_key_side() && s.rect.0 + s.rect.2 <= keys_left })
+        if keys.length() == 0 { fails.push("\{at}: no bar key beside the window's buttons") }
+        for k in keys {
+          let km = k.rect.1 + k.rect.3 / 2.0
+          if (km - line).abs() > 0.5 { fails.push("\{at}: \{k.label}'s middle \{km}, the line \{line}") }
+        }
+      }
+      _ => fails.push("\{at}: no window buttons")
+    }
+    sf::set_comma_look(false)
+  }
+  if fails.length() > 0 { panic("comma tape window keys: " + fails.join("; ")) }
+}
+
+///|
+test "in Comma's look the side panel's first tab stands as far in from the panel's line as from the bar's top" {
+  let fails : Array[String] = []
+  for pf in [0, 3] {
+    new_run()
+    let kept : Array[sfbase::Source] = []
+    let made = fn() -> sfbase::Source {
+      if kept.length() == 0 { kept.push(fixture_app("chat-jobs-side")) }
+      kept[0]
+    }
+    let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=800.0, platform=pf, window_corner=if pf == 0 { 16.0 } else { 8.0 }, window_inset=true, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/window_keys_wbtest_test.pion:1100@stillfail")
+    t.run_for(3000.0)
+    if !sf::comma_look_now() { fails.push("pf \{pf}: not in Comma's look") }
+    let boxes = t.boxes_held()
+    let tabs = collections::arr_filter(boxes, fn(b) { b.kind != "text" && b.y < sf::wide_bar_h() && b.h == sf::side_tab_side && b.radius == sf::comma_tab_corner && b.x > 600.0 })
+    let lines = collections::arr_filter(boxes, fn(b) { b.kind != "text" && b.w == sf::comma_surface_edge_w && b.h >= 700.0 && b.y <= 0.5 && b.x > 600.0 })
+    if tabs.length() == 0 || lines.length() == 0 {
+      fails.push("pf \{pf}: tab \{tabs.length()}, panel line \{lines.length()}")
+    } else {
+      let tab = tabs[0]
+      let line = lines[0]
+      let side = tab.x - (line.x + line.w)
+      if (side - tab.y).abs() > 0.01 { fails.push("pf \{pf}: in from the line \{side}, from the top \{tab.y}") }
+    }
+    sf::set_comma_look(false)
+  }
+  if fails.length() > 0 { panic("comma panel tab: " + fails.join("; ")) }
+}
+
+///|
+test "in Comma's look a viewer's floating bar's keys are a bar's keys: 28, radius-sm, on the bars' keys' line" {
+  let fails : Array[String] = []
+  let windows = ["最小化", "最大化", "还原", "关闭窗口"]
+  for pf in [0, 3] {
+    for mode in ["terminal", "chat-preview-image"] {
+      new_run()
+      let kept : Array[sfbase::Source] = []
+      let made = fn() -> sfbase::Source {
+        if kept.length() == 0 { kept.push(fixture_app(mode)) }
+        kept[0]
+      }
+      let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=800.0, platform=pf, window_corner=if pf == 0 { 16.0 } else { 8.0 }, window_inset=true, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/window_keys_wbtest_test.pion:1140@stillfail")
+      t.run_for(3000.0)
+      let at = "\{mode} pf \{pf}"
+      let line = sf::bar_keys_top() + sf::bar_key_side() / 2.0
+      let boxes = t.boxes_held()
+      // (the floating bar's: its glass groups, drawn last over the page's own bar)
+      let glass = collections::arr_filter(boxes, fn(b) { b.glass && b.y < sf::wide_bar_h() && b.h > 20.0 && b.h < 50.0 })
+      if glass.length() == 0 { fails.push("\{at}: no floating bar") }
+      // (on Windows its way back as far in from the window's left as under its top, the window's keys' at the right)
+      if pf == 3 && glass.length() > 0 {
+        let mut first = glass[0]
+        for g in glass {
+          if g.x < first.x { first = g }
+        }
+        if (first.x - first.y).abs() > 0.01 { fails.push("\{at}: the way back \{first.x} in from the left, \{first.y} under the top") }
+      }
+      for g in glass {
+        if g.h != sf::bar_group_h() || g.radius != sf::comma_control_corner { fails.push("\{at}: a group \{g.w}x\{g.h} round by \{g.radius}") }
+        if (g.y + g.h / 2.0 - line).abs() > 0.5 { fails.push("\{at}: a group's middle \{g.y + g.h / 2.0}, the keys' line \{line}") }
+      }
+      for s in t.semantics() {
+        if !s.hidden && s.role is view::Role::Button && s.rect.1 < sf::wide_bar_h() && s.rect.3 > 20.0 && !windows.contains(s.label) {
+          let (x, y, w, h) = s.rect
+          let inside = collections::arr_filter(glass, fn(g) { x >= g.x - 0.5 && x + w <= g.x + g.w + 0.5 && y >= g.y - 0.5 && y + h <= g.y + g.h + 0.5 })
+          if inside.length() > 0 {
+            // (a key, or the way back holding one: a key's ground radius-sm, bar_key_side across, on it)
+            let keys = collections::arr_filter(boxes, fn(b) { b.w == sf::bar_key_side() && b.h == sf::bar_key_side() && b.radius == sf::comma_icon_key_corner && b.x >= x - 0.5 && b.x + b.w <= x + w + 0.5 && b.y >= y - 0.5 && b.y + b.h <= y + h + 0.5 })
+            if keys.length() == 0 { fails.push("\{at}: \{s.label} \{w}x\{h} holds no 28 key round by 6") }
+          }
+        }
+      }
+      sf::set_comma_look(false)
+    }
+  }
+  if fails.length() > 0 { panic("comma viewer bar: " + fails.join("; ")) }
+}
+
+///|
+test "in Comma's look on Windows laid out Small the window's buttons stand as far under the window's top as in from its side" {
+  let fails : Array[String] = []
+  new_run()
+  let kept : Array[sfbase::Source] = []
+  let made = fn() -> sfbase::Source {
+    if kept.length() == 0 { kept.push(fixture_app("home")) }
+    kept[0]
+  }
+  let w = 480.0
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=800.0, platform=3, window_corner=8.0, window_inset=true, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/window_keys_wbtest_test.pion:1200@stillfail")
+  t.run_for(3000.0)
+  if !sf::comma_look_now() { fails.push("not in Comma's look") }
+  match named_at(t, "关闭窗口") {
+    Some((x, y, kw, _)) => {
+      let side = w - (x + kw)
+      if (side - y).abs() > 0.01 { fails.push("in from the side \{side}, under the top \{y}") }
+      if (y - sf::bar_keys_top()).abs() > 0.01 { fails.push("under the top \{y}, the bars' keys' \{sf::bar_keys_top()}") }
+    }
+    Option::None => fails.push("no 关闭窗口")
+  }
+  sf::set_comma_look(false)
+  if fails.length() > 0 { panic("comma small band: " + fails.join("; ")) }
+}
+
+///|
+/// The ground of the window's own buttons' pill round `关闭窗口` in Comma's look, in the window in place: the
+/// colour of the smallest box drawn round all of the close key and more (its 0xRRGGBBAA, as the drawing has it).
+fn comma_keys_ground(t : ui::Tester, label : String) -> Int64 {
+  guard named_at(t, "关闭窗口") is Some((cx, cy, cw, ch)) else { panic("\{label}: no 关闭窗口") }
+  let round = collections::arr_filter(t.drawn_instances(), fn(a) {
+    a.length() > 11 && a[0] <= cx && a[0] + a[2] >= cx + cw && a[1] <= cy && a[1] + a[3] >= cy + ch && a[2] > cw * 2.0 && a[3] < ch * 2.0 && a[11] > 0.5
+  })
+  guard round.length() > 0 else {
+    let all = collections::arr_filter(t.drawn_instances(), fn(a) { a[0] <= cx + cw && a[0] + a[2] >= cx && a[1] <= cy + ch && a[1] + a[3] >= cy })
+    let said = collections::arr_map(all, fn(a) { "k\{a[5]} \{a[0]},\{a[1]} \{a[2]}x\{a[3]} a\{a[11]}" })
+    panic("\{label}: no pill drawn round 关闭窗口 \{cx},\{cy} \{cw}x\{ch}: \{said.join(" | ")}")
+  }
+  let mut best = round[0]
+  for a in round {
+    if a[2] * a[3] < best[2] * best[3] {
+      best = a
+    }
+  }
+  let ch = fn(v : Double) { (v * 255.0 + 0.5).floor().to_int64() }
+  (ch(best[8]) << 24) | (ch(best[9]) << 16) | (ch(best[10]) << 8) | ch(best[11])
+}
+
+///|
+///|
+/// The made-up chat on a 1280 by 800 Windows window in Comma's look (its prefs' as the fixture is made under the
+/// Tester's env), light.
+fn comma_light_tester() -> ui::Tester {
+  new_run()
+  let kept : Array[sfbase::Source] = []
+  let made = fn() -> sfbase::Source {
+    if kept.length() == 0 {
+      kept.push(sffixture::fixture("chat"))
+      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    }
+    kept[0]
+  }
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=800.0, platform=3, window_corner=8.0, window_inset=true, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/window_keys_wbtest_test.pion:1290@stillfail")
+  t.set_dark(false)
+  t.run_for(ui::move_most_ms)
+  if !sf::comma_look_now() {
+    panic("not in Comma's look")
+  }
+  t
+}
+
+test "in Comma's look, Light mode: a window of its own's buttons stand on the dark stage's pill over a film previewed in it or played from the drive, on the page's ground over a film's tab" {
+  let clip = sfbase::Attachment::{ ..flight_photo(), name: "clip.mp4", path: "uploads/fx/clip.mp4", duration: 12.0 }
+  let chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let film_tab = sfbase::TabFull::{ chat, tab: sfbase::view_tab_key("ws1/st1", "s-c1", clip, Option::None, false) }
+  let stage = comma_ui::dark_stage_surface_bg
+  let near = fn(a : Int64, b : Int64) {
+    let d = fn(s : Int) { (((a >> s) & 0xFFL) - ((b >> s) & 0xFFL)).abs() <= 2L }
+    d(24) && d(16) && d(8) && d(0)
+  }
+  // (what the window shows, whether a film is previewed over it there, whether its keys stand on the dark stage)
+  let cases : Array[(String, sfbase::Page, Bool, Bool)] = [
+    ("a chat's window", .Chat(chat), false, false),
+    ("a film previewed in a chat's window", .Chat(chat), true, true),
+    ("a drive film played in a window", .DrivePlay(sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "clip.mp4" }), false, true),
+    ("a film's tab in a window", .SideTab(film_tab), false, false),
+  ]
+  for c in cases {
+    let t = comma_light_tester()
+    t.set_window_opens(true)
+    t.set_windows_in_process(true)
+    t.run_for(ui::move_most_ms)
+    if !sfbase::open_window(c.1) {
+      panic("\{c.0}: no window opened")
+    }
+    t.run_for(ui::move_most_ms)
+    let (wid, _) = t.windows_beside()[0]
+    if c.2 {
+      t.in_window(wid, fn() { sfbase::open_preview("ws1/st1", "s-c1", clip) })
+      t.run_for(ui::move_most_ms)
+    }
+    let ground : signals::Ref[Int64] = signals::ref_new(0L)
+    t.in_window(wid, fn() { ground.v = comma_keys_ground(t, c.0) })
+    if near(ground.v, stage) != c.3 {
+      panic("\{c.0}: the window's buttons on \{ground.v}, the dark stage's \{stage} wanted \{c.3}")
+    }
+  }
+}
+
+test "in Comma's look, Light mode: video preview window buttons follow ground_alpha_at(t) on open and close instead of snapping at open or waiting for pv_leaving" {
+  let clip = sfbase::Attachment::{ ..flight_photo(), name: "clip.mp4", path: "uploads/fx/clip.mp4", duration: 12.0 }
+  let stage = comma_ui::dark_stage_surface_bg
+  let near = fn(a : Int64, b : Int64) {
+    let d = fn(s : Int) { (((a >> s) & 0xFFL) - ((b >> s) & 0xFFL)).abs() <= 2L }
+    d(24) && d(16) && d(8) && d(0)
+  }
+  let t = comma_light_tester()
+  // Open video preview: frame 0 has ground_alpha == 0.0, so buttons must stay light.
+  sfbase::open_preview("ws1/st1", "s-c1", clip)
+  t.draw()
+  match sfbase::viewer.get() {
+    Some(v) => {
+      let ga0 = v.ground_alpha_at(t.time())
+      if ga0 < 0.5 && near(comma_keys_ground(t, "open-frame-0"), stage) {
+        panic("open frame 0: ground_alpha=\{ga0} < 0.5 but window_keys already switched dark")
+      }
+      // Simulate tree_way linear fade (as film_shared does when flying from a chat thumbnail).
+      v.tree_way.set(true)
+      v.fade.put(0.49)
+      t.draw()
+      if near(comma_keys_ground(t, "open-0.49"), stage) {
+        panic("open fade 0.49: window_keys switched dark before backdrop reached 0.5")
+      }
+      v.fade.put(0.51)
+      t.draw()
+      if !near(comma_keys_ground(t, "open-0.51"), stage) {
+        panic("open fade 0.51: window_keys stayed light after backdrop crossed 0.5")
+      }
+      v.tree_way.set(false)
+    }
+    Option::None => panic("expected open video viewer")
+  }
+  t.run_for(ui::move_most_ms)
+  if !near(comma_keys_ground(t, "open-rest"), stage) {
+    panic("open rest: window_keys must be dark over settled video stage")
+  }
+  // Close video preview: stays dark while ground_alpha >= 0.5, flips back to light once < 0.5 even while pv_leaving is set.
+  t.key(ui::key_escape)
+  t.draw()
+  let mut saw_mid_dark = false
+  let mut saw_late_light = false
+  for _ in 0..<24 {
+    t.run_for(8.0)
+    match sfbase::pv_leaving.get() {
+      Some(lv) => {
+        let ga = lv.ground_alpha_at(t.time())
+        let is_dark = near(comma_keys_ground(t, "closing"), stage)
+        if ga >= 0.52 {
+          if !is_dark {
+            panic("closing ga=\{ga} >= 0.52: window_keys switched light too early")
+          }
+          saw_mid_dark = true
+        } else if ga > 0.01 && ga < 0.48 {
+          if is_dark {
+            panic("closing ga=\{ga} < 0.48: window_keys stayed dark after backdrop faded light")
+          }
+          saw_late_light = true
+        }
+      }
+      Option::None => break
+    }
+  }
+  if !saw_mid_dark || !saw_late_light {
+    panic("closing sweep incomplete: saw_mid_dark=\{saw_mid_dark} saw_late_light=\{saw_late_light}")
+  }
+  t.run_for(ui::move_most_ms)
+  if near(comma_keys_ground(t, "after-close"), stage) {
+    panic("after close: window_keys stayed dark")
+  }
 }

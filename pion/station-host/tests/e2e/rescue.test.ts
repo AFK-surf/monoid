@@ -16,7 +16,7 @@ import { test } from "node:test";
 import type { WebSocket } from "ws";
 import { verifyRescueBinding } from "../../../../station/src/rescue/trust.ts";
 import { makeGrantKeysAndSigner } from "./member-door.ts";
-import { children, closers, given, launch, readJson, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
+import { children, closers, createMeshPortScanner, given, launch, readJson, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
 
 const { WebSocketServer } = createRequire(new URL("../../../../station/package.json", import.meta.url))("ws") as typeof import("ws");
 setupRetireHarness();
@@ -48,8 +48,23 @@ function tool(port: number, token: string, name: string, args: object): Promise<
       const chunks: Buffer[] = [];
       res.on("data", (d) => chunks.push(d as Buffer));
       res.on("end", () => {
-        const j = JSON.parse(Buffer.concat(chunks).toString());
-        resolve({ text: (j.result?.content ?? []).map((c: any) => c.text ?? "").join("\n"), error: j.result?.isError === true });
+        const raw = Buffer.concat(chunks).toString();
+        if (res.statusCode !== 200) {
+          reject(new Error(`POST /mcp (${name}) failed with HTTP ${res.statusCode}: ${raw}`));
+          return;
+        }
+        let j: any;
+        try {
+          j = JSON.parse(raw);
+        } catch (err) {
+          reject(new Error(`POST /mcp (${name}) returned invalid JSON (HTTP ${res.statusCode}): ${raw}`, { cause: err }));
+          return;
+        }
+        if (j?.result == null) {
+          reject(new Error(`POST /mcp (${name}) missing result (HTTP ${res.statusCode}): ${raw}`));
+          return;
+        }
+        resolve({ text: (j.result.content ?? []).map((c: any) => c.text ?? "").join("\n"), error: j.result.isError === true });
       });
     });
     req.on("error", reject);
@@ -76,9 +91,8 @@ test("an agent calls another station's rescue through the binding its station si
   const [sa, sb] = [await launch(a.data, a.app, env), await launch(b.data, b.app, env)];
   const detail = () => `A ${sa.err()}\nB ${sb.err()}`;
   try {
-    // (bound on every address, so the rescue's private ones are reached: the port said beside 0.0.0.0)
-    const portOf = (err: () => string) => () => { const m = /mesh listening\b[^\n]*?sockets=[^\n]*?"0\.0\.0\.0:(\d+)"/.exec(err()); return m ? Number(m[1]) : null; };
-    const [pa, pb] = [await given("A's mesh", portOf(sa.err), detail), await given("B's mesh", portOf(sb.err), detail)];
+    // (bound on every address, so the rescue's private ones are reached: meshPort() reads the full stream before err() truncates)
+    const [pa, pb] = [await given("A's mesh", () => sa.meshPort(), detail), await given("B's mesh", () => sb.meshPort(), detail)];
     peers[0]!.ips = [`127.0.0.1:${pa}`];
     peers[1]!.ips = [`127.0.0.1:${pb}`];
     p.push();
@@ -90,8 +104,9 @@ test("an agent calls another station's rescue through the binding its station si
     }, detail);
     assert.deepEqual([trust.v, trust.stationId, trust.workspaces[0].id, trust.workspaces[0].rig], [1, b.id, "w1", false]);
     const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
+    const now = Date.now();
     try {
-      db.prepare("INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('rescue-chat','chat','rescue-chat','Rescue','lin','claude','cc',?,'rescue-token',1,1,'w1')").run(a.data);
+      db.prepare("INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('rescue-chat','chat','rescue-chat','Rescue','lin','claude','cc',?,'rescue-token',?,?,'w1')").run(a.data, now, now);
     } finally { db.close(); }
     // Before A heard B describe itself there is no binding to go by.
     const early = await tool(sa.door, "rescue-token", "station_rescue", { station: "b", action: "ping" });
@@ -124,4 +139,62 @@ test("an agent calls another station's rescue through the binding its station si
     await sb.stop();
     rescue.kill("SIGTERM");
   }
+});
+
+test("createMeshPortScanner captures all bind addresses across split and interleaved streams", () => {
+  const cases: Array<[string, number]> = [
+    [`mesh listening station=a sockets=["127.0.0.1:41001"]\n`, 41001],
+    [`mesh listening station=a sockets=["0.0.0.0:42001"]\n`, 42001],
+    [`mesh listening station=a sockets=["[::1]:43001"]\n`, 43001],
+    [`mesh listening station=a sockets=["[::]:44001"]\n`, 44001],
+    [`mesh listening station=a sockets=["127.0.0.1:41001","[::]:41002"]\n`, 41001],
+    [`mesh listening station=a sockets=["[::]:41002","127.0.0.1:41001"]\n`, 41001],
+    [`mesh listening station=a sockets=["0.0.0.0:42001","[::]:42002"]\n`, 42001],
+    [`mesh listening station=a sockets=["[::]:42002","0.0.0.0:42001"]\n`, 42001],
+    [`mesh listening station=a sockets=["[::]:43002","[::1]:43001"]\n`, 43001],
+    // Written before another thread's line had its own end.
+    [`agents' door open url=http://127.0.0.1:39707/mcpmesh listening station=a sockets=["127.0.0.1:41003","[::]:41004"]\n\n`, 41003],
+  ];
+  for (const [line, expected] of cases) {
+    const s = createMeshPortScanner();
+    assert.equal(s.port(), null);
+    s.stderr(line);
+    assert.equal(s.port(), expected, line);
+  }
+
+  // Split across every single byte boundary on a multi-socket line with IPv6 brackets.
+  const splitLine = `mesh listening station=abc123 sockets=["[::]:45002","0.0.0.0:45001"]\n`;
+  const byByte = createMeshPortScanner();
+  for (const ch of splitLine) byByte.stderr(ch);
+  assert.equal(byByte.port(), 45001);
+
+  // Interleave stdout and stderr mid-line so neither stream clobbers the other's tail buffer.
+  const interleaved = createMeshPortScanner();
+  interleaved.stdout(`mesh listening station=a sockets=["0.0.0.0:46001",`);
+  assert.equal(interleaved.port(), null);
+  interleaved.stderr(`mesh listening station=a sockets=["[::`);
+  assert.equal(interleaved.port(), null);
+  interleaved.stderr(`1]:46002"]\n`);
+  assert.equal(interleaved.port(), 46002);
+  interleaved.stdout(`"127.0.0.1:46003"]\n`);
+  assert.equal(interleaved.port(), 46003);
+
+  // Appending >10 KB after mesh listening (simulating WARN store: sql steps pushing it out of err()'s 3000B tail) keeps the port,
+  // and a non-matching sockets list does not clear it.
+  const flooded = createMeshPortScanner();
+  flooded.stderr(`mesh listening station=a sockets=["0.0.0.0:47001"]`);
+  assert.equal(flooded.port(), 47001);
+  // A newer match on stdout must not be reverted when stderr finishes its earlier line.
+  flooded.stdout(`mesh listening station=a sockets=["[::]:47002"]\n`);
+  assert.equal(flooded.port(), 47002);
+  flooded.stderr(` trailing\n`);
+  assert.equal(flooded.port(), 47002);
+  flooded.stderr("WARN store: sql steps " + "x".repeat(12_000) + "\n");
+  flooded.stderr(`mesh listening station=a sockets=["[fe80::1]:47003"]\n`);
+  flooded.stderr(`mesh listening station=a sockets=[]\n`);
+  assert.equal(flooded.port(), 47002);
+
+  // A subsequent mesh listening line updates to the newest port.
+  flooded.stdout(`mesh listening station=a sockets=["0.0.0.0:48001"]\n`);
+  assert.equal(flooded.port(), 48001);
 });

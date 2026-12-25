@@ -1,0 +1,346 @@
+// A run on a station shown under way from the press (`cc_put_specs.pion` `BEGUN_OPS`, `begun_plan`): an install, an
+// update or a removal of a piece of its software, which its station answers once it has begun and shows under way in
+// its overview as it goes. The write itself goes as any write does (under way on `doing` till it is answered,
+// `TrackInFlight`); only what its overview shows is put over it at once, through `cc_puts.pion`'s fields shown (a
+// `PUT_BEGUN` field: the item's `state` as `updating`, its last run's progress, percent and failure taken out), so
+// every page made of the overview (a station's, its parts, the stations' updates) shows it the same:
+//
+// - Asked: shown at once, in the turn of the press.
+// - Refused (the station or this core said no): let go of at once, the item as its station says it.
+// - Answered: settled by what its stream said of it while the write was on its way, else its item in the answer kept
+//   at once (that item alone, `keep_software_item`), so what it says under way (its own progress) shows without waiting
+//   for its stream; known once its overview says it under way, or a read of the overview begun after the answer is
+//   answered (a run done or failed before the answer came), never a read begun before it (`begun_ok`).
+// - A read it waits on failed for good: let go of, never held (`puts_overview_failed`); so is an item shown deleted
+//   (`PUT_REMOVED`), whose reads are kept asked the same way.
+// - Its answer never came (it may have been sent): shown till a read begun now is answered, never sent again.
+//
+// A batch of updates (`software.updateAll`, `cc_calls_software.pion`) shows each item it updates so as it sends it,
+// and the first it will update as it is pressed.
+
+import "base_codec"
+import "present"
+import "protocol"
+
+/// A run shown begun: its station, its thing (the software item `item`, as it was shown as it was asked: `before`), the
+/// write's number among the fields shown, and what its station's overview said of it while its write was on its way:
+/// under way, done after (or changed past what it was before, a run too quick to be seen under way), or anything else
+/// of the overview, after which an answer cannot be told from a read begun before it.
+struct PutBegun {
+  station : String
+  key : String
+  at : PutAt
+  seq : Int
+  item : String
+  before : base_codec::Json
+  mut saw_updating : Bool
+  mut saw_done : Bool
+  mut saw_other : Bool
+}
+
+/// Write `name` with `params` shown begun at once, where `begun_plan` names it: what settles it, or none.
+fn ClientCore::begun_show(self : ClientCore, name : String, params : base_codec::Json) -> Option[PutBegun] {
+  let station = match self.call_station_param(params) {
+    Ok(station) => self.membership.canonicalize(station, fallback_ws=self.workspace)
+    Err(_) => return None
+  }
+  if self.write_refused(station).is_some() {
+    return None
+  }
+  let plan = match begun_plan(name, params, self.lang, fn(at : PutAt) -> base_codec::Json { self.put_thing_shown(station, at) }) {
+    Some(p) => p
+    None => return None
+  }
+  let key = puts_key(station, plan.at)
+  let before = self.put_thing_shown(station, plan.at)
+  let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
+  let gen = self.auth.workspace_auth_gen(ws)
+  self.puts.seq += 1
+  let seq = self.puts.seq
+  let sh = match self.puts.shown.get(key) {
+    Some(s) if s.gen == gen => s
+    _ => {
+      let s = PutShown::{ at: plan.at, ws, gen, fields: Map::new() }
+      self.puts.shown.set(key, s)
+      s
+    }
+  }
+  for s in plan.sets {
+    let x = PutField::{ value: s.value, how: s.how, seq, state: 0, known_by: 0 }
+    match sh.fields.get(s.field) {
+      Some(xs) => xs.push(x)
+      None => sh.fields.set(s.field, [x])
+    }
+  }
+  self.puts_told(station)
+  let item = match plan.at {
+    PutAt::Item(_, id) => id
+    _ => ""
+  }
+  Some(PutBegun::{ station, key, at: plan.at, seq, item, before, saw_updating: false, saw_done: false, saw_other: false })
+}
+
+/// Call `id` of write `name` asked: shown begun at once where `begun_plan` names it, settled as the call is answered
+/// (`begun_answered`). It goes on as any write.
+fn ClientCore::begun_asked(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Unit {
+  if !BEGUN_OPS.contains(name) {
+    return
+  }
+  match (self.call_station_param(params), present::cj_text(params, "id")) {
+    (Ok(station), Some(item_id)) if item_id.length() > 0 && self.write_refused(station).is_none() => {
+      let _ = self.next_software_item_gen(station, item_id)
+    }
+    _ => ()
+  }
+  match self.begun_show(name, params) {
+    Some(b) => self.puts.begun.set(id, b)
+    None => ()
+  }
+}
+
+/// A call answered (`finish_call`, every way an answer goes out): what it showed begun settled by its answer.
+fn ClientCore::begun_answered(self : ClientCore, ev : protocol::CoreEvent) -> Unit {
+  if self.puts.begun.length() == 0 {
+    return
+  }
+  let (id, got) = match ev {
+    protocol::CoreEvent::Ok(id, v, _) => (id, Ok(v))
+    protocol::CoreEvent::Err(id, e) | protocol::CoreEvent::CodedErr(id, e, _, _) => (id, Err(e))
+    _ => return
+  }
+  match self.puts.begun.get(id) {
+    Some(b) => {
+      self.puts.begun.remove(id)
+      match got {
+        Ok(v) => self.begun_ok(b, v)
+        Err(e) => if put_refused(e) { self.begun_drop(b) } else { self.begun_known(b, false) }
+      }
+    }
+    None => ()
+  }
+}
+
+/// A run shown begun answered: settled by what its station said of it meanwhile, else by its answer.
+///
+/// - Its stream said it done (or changed past what it was): that word stands, the older answer kept nowhere.
+/// - Its stream said it under way: that is kept already; known at once.
+/// - Anything else of its overview came meanwhile, or a read of it is out now (begun before the answer, it may say the
+///   item as it was before the write): the answer's order against them is not known, so nothing of it is kept, and it
+///   is known by a read begun now; that read's answer alone lets it go, the run shown over what an older read says.
+/// - Else: the answer's own item is kept (that item alone, never the station's other software, which another answer
+///   or the stream may have said later), and it is known as `begun_known` says.
+fn ClientCore::begun_ok(self : ClientCore, b : PutBegun, v : base_codec::Json) -> Unit {
+  if b.saw_done {
+    self.begun_drop(b)
+    return
+  }
+  if b.saw_updating {
+    self.begun_known(b, true)
+    return
+  }
+  let read_out = match self.station_events(b.station) {
+    Some(ev) => ev.overview_read_in_flight()
+    None => false
+  }
+  if b.saw_other || read_out {
+    self.begun_known(b, true, fresh=true)
+    return
+  }
+  self.keep_software_item(b.station, b.item, v)
+  self.begun_known(b, true)
+}
+
+/// Station `st`'s overview written (its stream, a read answered): what it said of each run shown begun while its write
+/// is on its way (`updates`, each list of its software it told).
+fn ClientCore::begun_observe(self : ClientCore, st : String, updates : Array[base_codec::Json]) -> Unit {
+  if updates.length() == 0 || self.puts.begun.length() == 0 {
+    return
+  }
+  for id in self.puts.begun.keys() {
+    match self.puts.begun.get(id) {
+      Some(b) if b.station == st => {
+        b.saw_other = true
+        for list in updates {
+          match software_item_of(list, b.item) {
+            Some(item) =>
+            if j_str(item, "state") == "updating" {
+              b.saw_updating = true
+              b.saw_done = false
+            } else if b.saw_updating || begun_moved(item, b.before) {
+              b.saw_done = true
+            }
+            None => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+}
+
+/// Whether software item `item` says a run ended since it was `before`: its state, version, whether it is installed,
+/// its failure or what it says done moved (what is read of it alone, a check's time aside).
+fn begun_moved(item : base_codec::Json, before : base_codec::Json) -> Bool {
+  for f in ["state", "version", "installed", "message", "done"] {
+    let a = present::cj_get(item, f).unwrap_or(base_codec::Json::Null)
+    let b = present::cj_get(before, f).unwrap_or(base_codec::Json::Null)
+    if !put_eq(a, b) {
+      return true
+    }
+  }
+  false
+}
+
+/// Item `id` of station `st`'s software as `updates` (an answer's list) says it, kept over that item alone.
+fn ClientCore::keep_software_item(self : ClientCore, st : String, id : String, updates : base_codec::Json) -> Unit {
+  let item = match software_item_of(updates, id) {
+    Some(x) => x
+    None => return
+  }
+  let held = match self.overview_held_now(st) {
+    Some(o) => present::cj_arr(o, "updates")
+    None => return
+  }
+  let next : Array[base_codec::Json] = []
+  let mut found = false
+  for x in held {
+    if j_str(x, "id") == id {
+      next.push(item)
+      found = true
+    } else {
+      next.push(x)
+    }
+  }
+  if !found {
+    next.push(item)
+  }
+  self.keep_software_updates(st, base_codec::json_arr(next))
+}
+
+/// Station `st`'s overview read failed for good (`up_to` the last read it gives up on): what waited on those reads
+/// alone is let go of, never held for good; what is shown is what its station said last, the run asked again if wanted.
+/// Nothing is sent again.
+fn ClientCore::puts_overview_failed(self : ClientCore, st : String, up_to : Int) -> Unit {
+  if self.puts_begun_waiting(st, up_to, release=true) {
+    self.puts_told(st)
+  }
+}
+
+/// Does a settled run, or an item shown deleted (`PUT_REMOVED`), still need confirmation from this overview read or an
+/// earlier one?
+fn ClientCore::puts_begun_needs_confirmation(self : ClientCore, st : String, seq : Int) -> Bool {
+  self.puts_begun_waiting(st, seq, release=false)
+}
+
+/// Find the first matching run or item shown deleted, or release all matching fields when the read failed for good: an
+/// item shown deleted is then shown as its station said it last, never hidden for good.
+fn ClientCore::puts_begun_waiting(self : ClientCore, st : String, up_to : Int, release~ : Bool) -> Bool {
+  if self.puts.shown.length() == 0 {
+    return false
+  }
+  let prefix = st + "\n"
+  let mut found = false
+  for key in self.puts.shown.keys() {
+    if !key.starts_with(prefix) {
+      continue
+    }
+    let sh = match self.puts.shown.get(key) {
+      Some(s) => s
+      None => continue
+    }
+    if sh.at.of_memory() {
+      continue
+    }
+    for f in sh.fields.keys() {
+      match sh.fields.get(f) {
+        Some(xs) if xs.length() > 0 => {
+          let x = xs[xs.length() - 1]
+          let match_field = if x.how == PUT_BEGUN {
+            x.state != 0
+          } else if x.how == PUT_REMOVED {
+            // (a confirmed deletion `state == 1` is never dropped on a failed confirmation GET; only an unknown
+            // outcome `state == 2` is released so it cannot hide an item forever)
+            if release { x.state == 2 } else { x.state != 0 }
+          } else if xs.length() > 1 {
+            // (one asked after others of it not yet known waits on that read alone: `puts_known`)
+            x.state != 0
+          } else {
+            false
+          }
+          if match_field && x.known_by > 0 && x.known_by <= up_to {
+            if !release { return true }
+            sh.fields.remove(f)
+            found = true
+          }
+        }
+        _ => ()
+      }
+    }
+    if release && sh.fields.length() == 0 {
+      self.puts.shown.remove(key)
+    }
+  }
+  found
+}
+
+/// A run shown begun let go of: never sent, or refused.
+fn ClientCore::begun_drop(self : ClientCore, b : PutBegun) -> Unit {
+  self.put_drop(b.key, b.seq)
+  self.puts_told(b.station)
+  self.puts_known(b.station)
+}
+
+/// A run shown begun answered (`answered`) or whose answer never came: known once its station's overview says it
+/// under way, else once a read of that overview begun now is answered.
+fn ClientCore::begun_known(self : ClientCore, b : PutBegun, answered : Bool, fresh~ : Bool = false) -> Unit {
+  let state = if answered { 1 } else { 2 }
+  if !fresh {
+    match self.put_read_after(b.station, b.at, false) {
+      Some(after) => self.put_mark(b.key, b.seq, state, after)
+      None => ()
+    }
+    self.puts_known(b.station)
+    if !self.put_still(b.key, b.seq) {
+      return
+    }
+  }
+  // (not said under way, done or failed already, or not yet heard: what its overview says now is read; a station
+  // with no stream to read it of is shown as it says, never held for good)
+  match self.put_read_after(b.station, b.at, true) {
+    Some(after) if after > 0 => self.put_mark(b.key, b.seq, state, after)
+    _ => self.begun_drop(b)
+  }
+}
+
+/// Whether write `seq` still shows a field of thing `key`.
+fn ClientCore::put_still(self : ClientCore, key : String, seq : Int) -> Bool {
+  match self.puts.shown.get(key) {
+    Some(sh) => {
+      for f in sh.fields.keys() {
+        match sh.fields.get(f) {
+          Some(xs) => {
+            for x in xs {
+              if x.seq == seq {
+                return true
+              }
+            }
+          }
+          None => ()
+        }
+      }
+      false
+    }
+    None => false
+  }
+}
+
+/// Thing `v` (what `at` names of `station`) as shown, what is put of it over it.
+fn ClientCore::put_over(self : ClientCore, station : String, at : PutAt, v : base_codec::Json) -> base_codec::Json {
+  if self.puts.shown.length() == 0 {
+    return v
+  }
+  match self.put_shown_now(puts_key(self.membership.canonicalize(station, fallback_ws=self.workspace), at)) {
+    Some(sh) => put_fields_over(sh, v)
+    None => v
+  }
+}

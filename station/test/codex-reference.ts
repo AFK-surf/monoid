@@ -209,6 +209,24 @@ export function codexEvents(live: LiveFromCodex, method: string, params: Json): 
   const lost = codexToolsLost(method, params);
   if (lost !== null) out.push({ type: "toolsLost", why: lost });
   if (codexCompacted(method, params)) out.push({ type: "compacted" });
+  const kind = params?.item?.type;
+  if ((method === "item/started" || method === "item/completed") && typeof kind === "string" && kind !== "" && typeof params.item.id === "string") {
+    const open = method === "item/started";
+    const said = kind === "agentMessage" || kind === "userMessage";
+    const by = said ? "said" : ["reasoning", "webSearch", "imageGeneration", "plan"].includes(kind) ? "model" : "codex";
+    if (open) out.push({ type: "item", id: params.item.id, open, by });
+    else if (!said) out.push({ type: "item", id: params.item.id, open });
+  }
+  if (method === "error" && params?.willRetry === true) out.push({ type: "streamLost" });
+  if (method === "item/completed" && params?.item?.type === "userMessage") {
+    const turnId = typeof params?.turnId === "string" && params.turnId !== "" ? params.turnId : null;
+    const content = params?.item?.content;
+    const text =
+      Array.isArray(content) && content.length === 1 && typeof content[0]?.text === "string" && content[0].text !== ""
+        ? content[0].text
+        : null;
+    if (turnId !== null && text !== null) out.push({ type: "userMessage", turnId, text });
+  }
   if (method === "turn/started") out.push(typeof params?.turn?.id === "string" ? { type: "turnStarted", turnId: params.turn.id } : { type: "turnStarted" });
   else if (method === "turn/completed") out.push({ type: "turnEnded", outcome: codexOutcome(params) });
   return out;

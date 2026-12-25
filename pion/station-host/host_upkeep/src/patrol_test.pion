@@ -1,68 +1,8 @@
-// Each periodic step of the station has one caller (patrol.pion and the threads beside it), so none runs twice.
-
-import "station_sys"
+// PassGate shares an in-flight upkeep pass result and releases the gate on failure.
+// The static caller-uniqueness source guard lives in zero-dependency `host_static_guards/src/upkeep_source_guards_test.pion`.
 
 fn pt_assert(cond : Bool, msg : String) -> Unit {
   if !cond { panic("patrol: " + msg) }
-}
-
-// Calls of `name(` in the station's own sources (no tests), definitions left out: the files they are in.
-fn pt_callers(root : String, name : String) -> Array[String] {
-  let out : Array[String] = []
-  pt_scan(root + "/pion/station-host", root, name, out)
-  out
-}
-
-fn pt_scan(dir : String, root : String, name : String, out : Array[String]) -> Unit {
-  for entry in station_sys::read_dir(dir).unwrap_or([]) {
-    if entry == "tests" || entry == "target" || entry == "native" || entry.starts_with(".") { continue }
-    let full = dir + "/" + entry
-    match station_sys::lstat_raw(full) {
-      Some(st) if st.starts_with("dir|") => pt_scan(full, root, name, out)
-      Some(st) if st.starts_with("file|") && entry.ends_with(".pion") && !entry.ends_with("_test.pion") => {
-        let text = match station_sys::read_file_strict(full) { Ok(b) => b.to_string(); Err(_) => panic("read " + full) }
-        let calls = text.replace("fn " + name + "(", "").replace("::" + name + "(", " " + name + "(")
-        if calls.contains(" " + name + "(") || calls.contains("(" + name + "(") || calls.contains("{ " + name + "(") || calls.contains("." + name + "(") {
-          out.push(full.slice(root.length() + 1, full.length()))
-        }
-      }
-      _ => ()
-    }
-  }
-}
-
-test "each periodic step has one caller in the station, so none runs twice" {
-  let root = sm_find_repo_root()
-  let one = fn(name : String, want : Array[String]) -> Unit {
-    let got = pt_callers(root, name)
-    let mut same = got.length() == want.length()
-    for f in want { if !got.contains(f) { same = false } }
-    let mut seen = ""
-    for f in got { seen = seen + f + " " }
-    pt_assert(same, name + " called from " + seen)
-  }
-  let patrol = "pion/station-host/host_upkeep/src/patrol.pion"
-  let actor = "pion/station-host/host_upkeep/src/actor.pion"
-  let admin = "pion/station-host/host_main/src/admin_async.pion"
-  let main = "pion/station-host/host_main/src/main.pion"
-  // (a task-only rig runs in a process of its own: its patrol stands for the station's forewarn patrol's runners)
-  let rig = "pion/station-host/host_main/src/rig.pion"
-  one("rotate_in_place", [patrol])
-  one("cap_by_age", [patrol])
-  one("run_upkeep_pass", [patrol, admin])
-  one("prune_orphan_rooms_now", [patrol, admin])
-  one("run_repo_packs_upkeep", [patrol])
-  one("relieve_low_disk_full", [patrol])
-  one("start_patrol", [actor, main, rig])
-  one("patrol_tick", [actor])
-  one("relieve_if_low", [actor])
-  one("patrol_runner_sweep", [actor, patrol])
-  one("wal_checkpoint_patrol_step", [actor])
-  one("forewarn_patrol_tick", [actor])
-  one("reap_colab", [actor])
-  one("run_archive_upkeep_if_due", ["pion/station-host/host_upkeep/src/maintenance.pion"])
-  one("ask_job_upkeep", [admin, main, rig])
-  one("ask_remote_upkeep", [main, rig])
 }
 
 test "scheduled and manual passes share a result and a failed pass releases the gate" {
@@ -79,4 +19,60 @@ test "scheduled and manual passes share a result and a failed pass releases the 
   gate.finish(again, Err("failed"))
   let (_, retry) = gate.enter()
   pt_assert(retry, "a failed pass also releases the gate")
+}
+
+fn pt_dir(name : String) -> String {
+  let dir = station_sys::tmpdir() + "/patrol-" + name + "-" + clock_monotonic_us().to_string()
+  pt_assert(station_sys::mkdir_p(dir), "mkdir " + name)
+  real(dir).unwrap_or(dir)
+}
+
+fn pt_write(path : String, text : String) -> Unit {
+  pt_assert(station_sys::write_file_atomic(path, text.to_bytes()), "write " + path)
+}
+
+fn pt_there(path : String) -> Bool {
+  station_sys::lstat_raw(path).is_some()
+}
+
+test "readings of transcripts gone go, and one that does not read; those there or put away stay" (w : World) {
+  station_sys::set_world(w)
+  let dir = pt_dir("marks")
+  let marks = dir + "/transcript-marks"
+  pt_assert(station_sys::mkdir_p(marks), "mkdir marks")
+  pt_write(dir + "/t.jsonl", "{}\n")
+  pt_write(dir + "/p.jsonl.zst", "")
+  let reading = fn(path : String) -> String { "{\"reading\":1,\"state\":{\"path\":\"" + dir + "/" + path + "\"},\"marks\":[]}" }
+  pt_write(marks + "/a.json", reading("t.jsonl"))
+  pt_write(marks + "/b.json", reading("gone.jsonl"))
+  pt_write(marks + "/c.json", "not json")
+  pt_write(marks + "/d.json", reading("p.jsonl"))
+  clean_orphan_marks(w, host_runtime::CancelToken::new(), marks)
+  pt_assert(pt_there(marks + "/a.json") && pt_there(marks + "/d.json"), "there or put away: stays")
+  pt_assert(!pt_there(marks + "/b.json") && !pt_there(marks + "/c.json"), "gone or unreadable: goes")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "a draft's files put aside go once a day old, and an unfinished Node release's; nothing else" (w : World) {
+  station_sys::set_world(w)
+  let dir = pt_dir("aside")
+  let draft = dir + "/board-files/p1/.gone/d1"
+  let kept = dir + "/board-files/p1/d2"
+  let node = dir + "/node"
+  for d in [draft, kept, node + "/v24.22.1", node + "/.part-v24.23.0.1"] { pt_assert(station_sys::mkdir_p(d), "mkdir " + d) }
+  pt_write(draft + "/a.png", "a")
+  pt_write(kept + "/b.png", "b")
+  pt_write(node + "/.part-v24.23.0.1/x", "x")
+  let stop = host_runtime::CancelToken::new()
+  let now = clock_now_ms(w)
+  let clean = fn(at : Int64) -> Unit {
+    clean_gone_board_files(w, stop, dir, dir + "/board-files", station_jobs::DAY_MS, at)
+    remove_stale_entries(w, stop, dir, node, ".part-", station_jobs::HOUR_MS, at)
+  }
+  clean(now)
+  pt_assert(pt_there(draft + "/a.png") && pt_there(node + "/.part-v24.23.0.1"), "fresh ones stay")
+  clean(now + 2L * station_jobs::DAY_MS)
+  pt_assert(!pt_there(draft) && !pt_there(node + "/.part-v24.23.0.1"), "old ones go, and the folder left empty")
+  pt_assert(pt_there(kept + "/b.png") && pt_there(node + "/v24.22.1"), "a draft's own files and a release stay")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

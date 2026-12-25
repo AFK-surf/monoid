@@ -6,6 +6,7 @@ import "host_http"
 import "host_mesh"
 import "host_shim"
 import "sql_db"
+import "station_sys"
 
 fn s1a_take_reply(inbox : host_mesh::PlaneInbox) -> (Int, String, String) {
   match inbox.input.try_recv() {
@@ -21,7 +22,7 @@ fn s1a_take_reply(inbox : host_mesh::PlaneInbox) -> (Int, String, String) {
 }
 
 fn s1a_viewer(sub : String, email : String, role : String = "member") -> host_mesh::Viewer {
-  host_mesh::Viewer::{
+  host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     sub: sub,
     email: email,
     name: "User",
@@ -70,7 +71,8 @@ test "parity(s1a-conditional): GET /overview emits ETag after runtime/viewer pro
   debug_assert(st_leg == 200 && etag_leg == etag1 && body_leg == body1, "legacy caller gets full 200 + ETag")
 }
 
-test "parity(s1a-conditional): GET /chats?marks=1&own=1 returns 304 on unchanged marks and invalidates on mark/viewer/scope change" {
+test "parity(s1a-conditional): GET /chats?marks=1&own=1 returns 304 on unchanged marks and invalidates on mark/viewer/scope change" (w : World) {
+  station_sys::set_world(w)
   let db = si_open_store()
   let _ = read_indexes(db)
   debug_assert(db.exec(
@@ -120,7 +122,8 @@ test "parity(s1a-conditional): GET /chats?marks=1&own=1 returns 304 on unchanged
   db.close()
 }
 
-test "parity(s1a-conditional): GET /chats?shared=1, check=1, and POST /changed/shared share ETags and 0B 304" {
+test "parity(s1a-conditional): GET /chats?shared=1, check=1, and POST /changed/shared share ETags and 0B 304" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("s1a-shared")
   let started = host_shim::start(dir, true)
   let db = si_open_store()
@@ -181,4 +184,50 @@ test "parity(s1a-conditional): GET /chats?shared=1, check=1, and POST /changed/s
   debug_assert(st_rt == 200 && body_rt == "{\"changed\":true}" && etag_rt != etag2, "runtime change invalidates check=1")
   db.close()
   if started { host_shim::stop() }
+}
+
+test "parity(s1a-conditional): PUT /inbox-state is tagged as its GET, so the echo read is answered 304 with no body" {
+  let inbox = host_mesh::PlaneInbox::new()
+  let alice = s1a_viewer("u-alice", "alice@example.com")
+  let body = "{\"state\":{\"v\":1,\"dismissed\":{\"fail:ws-a/st/s1@1\":{\"at\":1}},\"snoozed\":{}}}"
+  let h = "{\"stillfail-lang\":\"en\"}"
+  answer_member_s1a_or_projected(host_mesh::MemberAsk::new(alice, "PUT", "/inbox-state", h, body, 1L, inbox), host_http::Reply::{ status: 200, body }, None)
+  let (st_put, tag_put, body_put) = s1a_take_reply(inbox)
+  debug_assert(st_put == 200 && tag_put.starts_with("\"") && body_put == body, "a written inbox state is tagged: " + tag_put)
+  answer_member_s1a_or_projected(host_mesh::MemberAsk::new(alice, "GET", "/inbox-state", h, "", 2L, inbox), host_http::Reply::{ status: 200, body }, None)
+  let (st_get, tag_get, _) = s1a_take_reply(inbox)
+  debug_assert(st_get == 200 && tag_get == tag_put, "the read is tagged as the write was: " + tag_get)
+  let h_hit = "{\"stillfail-lang\":\"en\",\"if-none-match\":\"" + tag_put.replace("\"", "\\\"") + "\"}"
+  answer_member_s1a_or_projected(host_mesh::MemberAsk::new(alice, "GET", "/inbox-state", h_hit, "", 3L, inbox), host_http::Reply::{ status: 200, body }, None)
+  let (st_echo, _, body_echo) = s1a_take_reply(inbox)
+  debug_assert(st_echo == 304 && body_echo == "", "the echo read is a 304 with no body")
+}
+
+fn s1a_telemetry(free : Int64, tick : Int = 10, sessions : Int = 1, used : Int = 42) -> String {
+  let t = tick.to_string()
+  let copies = "{\"to\":" + t + ",\"chats\":3,\"keepers\":[{\"id\":\"k\",\"to\":" + t + ",\"at\":6000" + t + "}]}"
+  let raw = oc_overview(free * OC_GIB, 1000L * OC_GIB, rss=tick, machine=t, copies=copies, sessions=sessions)
+  let profiles = rc_json("[{\"id\":\"p\",\"runtime\":\"claude\",\"check\":{\"checkedAt\":" + t + "},\"quota\":{\"windows\":[{\"usedPercent\":" + used.to_string() + "}]}}]")
+  base_codec::json_stringify(with_key(rc_json(raw), "profiles", profiles))
+}
+
+test "parity(s1a-conditional): overview telemetry keeps validators but warnings and data invalidate them" {
+  let viewer = s1a_viewer("u", "lin@example.com")
+  let inbox = host_mesh::PlaneInbox::new()
+  let get = fn(raw : String, tag : String) -> (Int, String, String) {
+    let headers = "{\"stillfail-runtimes\":\"claude\",\"if-none-match\":" + base_codec::json_stringify(base_codec::json_str(tag)) + "}"
+    answer_overview_compat(host_mesh::MemberAsk::new(viewer, "GET", "/overview", headers, "", 1L, inbox), Direct, rc_json(raw))
+    s1a_take_reply(inbox)
+  }
+  let (status, tag, body) = get(s1a_telemetry(500L), "")
+  orz_assert(status == 200 && tag != "" && body.contains("536870912000") && body.contains("\"rssMb\":10"), "exact telemetry")
+  let (hit, same, empty) = get(s1a_telemetry(499L, tick=11), tag)
+  orz_assert(hit == 304 && same == tag && empty == "", "telemetry drift should return 304")
+  for raw in [s1a_telemetry(500L, sessions=2), s1a_telemetry(500L, used=43)] {
+    let (changed, next, payload) = get(raw, tag)
+    orz_assert(changed == 200 && next != "" && next != tag && payload != "", "data changed")
+  }
+  let (_, before, _) = get(s1a_telemetry(11L), "")
+  let (low, after, exact) = get(s1a_telemetry(9L), before)
+  orz_assert(low == 200 && after != before && after != "" && exact.contains("9663676416"), "low space")
 }

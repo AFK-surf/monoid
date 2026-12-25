@@ -29,6 +29,19 @@ struct VersionsState {
 // moved to 00_init_order.pion: versions_state
 
 ///|
+/// Whether station `s` (a `StationRow` or `StationView`) runs in `console_only` profile isolation mode.
+pub fn station_console_only(s : Option[codec::Json]) -> Bool {
+  text(s, "profileMode") == "console_only" || text(field(s, "overview"), "profileMode") == "console_only"
+}
+
+///|
+/// Whether station `s` (a `StationRow`, `StationView`, or `NewChatStation`) runs on a Monoid Machine VM
+/// or is managed by Monoid Console.
+pub fn station_console_managed(s : Option[codec::Json]) -> Bool {
+  flag(s, "consoleManaged") || flag(field(s, "overview"), "consoleManaged")
+}
+
+///|
 /// A moment (ms since 1970) as Android's short date and time say it in Chinese (DateFormat.SHORT, SHORT: 2026/9/21
 /// 22:13), in the device's local time.
 pub fn short_date_time(ms : Double) -> String {
@@ -350,7 +363,7 @@ pub fn station_of(core : Core, here : Here, address : String) -> Option[codec::J
 }
 
 ///|
-/// One part of station `address`'s overview (`stationPart`: `archiving`, `automaticDecisions`, `profiles`,
+/// One part of station `address`'s overview (`stationPart`: `archiving`, `profiles`,
 /// `machineLogins`, `logins`, `updates`), for a page that shows that part of every station, each station's row asking
 /// its own, or that part of one station that is not its page (关于's 本机 Station, its `updates`): None while not
 /// answered, null while its overview is not read or has none.
@@ -374,29 +387,8 @@ pub fn connect_read(core : Core, here : Here, address : String, id : String) -> 
 }
 
 ///|
-/// Connect `id` of station `address` whole (connect_read), None while not known or where there is none.
-pub fn connect_of(core : Core, here : Here, address : String, id : String) -> Option[codec::Json] {
-  match connect_read(core, here, address, id).value {
-    c if (match c { Some(codec::Json::Object(_)) => true, _ => false }) => c
-    _ => Option::None
-  }
-}
-
-///|
-/// The sessions connect `id` of station `address` could deliver into (`connectCandidates`: each its key, title,
-/// description and whether it is the one now, the latest first), for its choice of one alone: None while not answered
-/// or where there is no such connect. Held ahead by a single-session connect's page while its 更换 row shows
-/// (connect_candidates_asked), so the choice opens on them whole.
-pub fn connect_candidates(core : Core, here : Here, address : String, id : String) -> Option[Array[codec::Json]] {
-  match (core.topic)("connectCandidates", connect_candidates_asked(here, address, id)).get().value {
-    v if (match v { Some(.Object(_)) => true, _ => false }) => Some(items(v, "candidates"))
-    _ => Option::None
-  }
-}
-
-///|
-/// What `connectCandidates` is asked with for connect `id` of station `address` (connect_candidates'), for what holds it
-/// ahead of the choice that reads it.
+/// What `connectCandidates` is asked with for connect `id` of station `address` , for its choice of the session it delivers into and what
+/// holds it ahead of that choice.
 pub fn connect_candidates_asked(here : Here, address : String, id : String) -> collections::OrderedMap[String, codec::Json] {
   ({ let pairs : Array[(String, codec::Json)] = [("scope", str(station_scope(here, address))), ("station", str(address)), ("id", str(id))]; collections::ordered_map_from_array(pairs) })
 }

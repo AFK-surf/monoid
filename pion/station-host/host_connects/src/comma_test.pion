@@ -1,4 +1,5 @@
 import "base_codec"
+import "station_sys"
 
 test "comma_thread_ts_of and comma_connect_url match Node station/src/comma" {
   let ts1 = comma_thread_ts_of("cnv_1")
@@ -7,7 +8,6 @@ test "comma_thread_ts_of and comma_connect_url match Node station/src/comma" {
   debug_assert(ts1.contains("."), "slack-style dot separator")
   let parts = ts1.split(".")
   debug_assert(parts.length() == 2 && parts[1].length() == 6, "6-digit microsecond suffix")
-  debug_assert(comma_session_key("cm", "cnv_1") == "cm:TASK:" + ts1, "session key format")
   debug_assert(comma_seq_ts(11L) == "11.000000", "seq ts format")
 
   // P2-2: subpath on server URL is stripped to root /v1/connect (surface.ts:269)
@@ -111,7 +111,7 @@ test "comma_valid_memory, comma_valid_links, and identity helpers match Node" {
 }
 
 test "CommaTasksStore Node format round-trip, unknown field preservation, through Option, active re-invite, and fail-closed" {
-  let dir = "/tmp/comma_tasks_test_" + random_hex_str(6)
+  let dir = station_sys::tmpdir() + "/comma_tasks_test_" + random_hex_str(6)
   let _ = hc_mkdir_p(dir.as_cstr())
   let path = dir + "/comma-tasks.json"
 
@@ -175,11 +175,74 @@ test "CommaTasksStore Node format round-trip, unknown field preservation, throug
   debug_assert(CommaTasksStore::load_strict_path(dir).is_err(), "directory path fails closed")
 }
 
+test "a lookup of one Comma Task gives what the whole file gives, and reads the file again only once it changed" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/comma_task_lookup_" + random_hex_str(6)
+  let _ = hc_mkdir_p(dir.as_cstr())
+  let path = dir + "/comma-tasks.json"
+  let reads = AtomicInt::new(0)
+  let read = fn(p : String) -> Result[Map[String, Map[String, KeptTask]], String] { let _ = reads.fetch_add(1); read_kept_tasks(p) }
+  let title = fn(connect : String, task : String) -> String {
+    match find_task(path, connect, fn(tasks) { tasks.get(task) }, read=read) { Ok(Some(r)) => r.start.title; Ok(None) => "none"; Err(e) => e }
+  }
+  // A lookup till the file is old enough for its fingerprint to be kept by: what it says never waits for that.
+  let settled = fn(want : String) -> Unit {
+    let mut kept = false
+    let by = clock_monotonic_us() + 10000000L
+    while !kept {
+      debug_assert(clock_monotonic_us() < by, "kept within 10 s: " + want)
+      debug_assert(title("cm", "a") == want, "said at once: " + want)
+      let n = reads.load()
+      debug_assert(title("cm", "a") == want, "said again: " + want)
+      kept = reads.load() == n
+    }
+  }
+  debug_assert(title("cm", "a") == "none", "no file, no Task")
+
+  // The same Task and connect twice (the last stands), one with no `threadTs`, two on one thread, a number past a double.
+  let one = fn(name : String) -> String { "{\"task\":\"a\",\"threadTs\":\"1.1\",\"start\":{\"title\":\"" + name + "\",\"memory\":{\"mode\":\"comma\",\"content\":\" m \"},\"n\":9007199254740993},\"fetched\":5,\"x\":1.50}" }
+  let file = fn(name : String) -> String {
+    "{\"cm\":{\"gone\":{\"start\":{}}},\"cm\":{\"b\":{\"start\":{\"title\":\"B\"}},\"a\":" + one("old") + ",\"c\":{\"threadTs\":\"1.1\",\"start\":{}},\"a\":" + one(name) + "},\"other\":{}}"
+  }
+  debug_assert(write_atomic_bytes(path, file("one").to_bytes()), "written")
+  settled("one")
+  let whole = match CommaTasksStore::load_strict_path(path) { Ok(st) => st; Err(e) => panic(e) }
+  let text = fn(r : Option[CommaTaskRecord]) -> String { match r { Some(x) => x.task + base_codec::json_stringify(task_record_to_json(x)); None => "none" } }
+  let n = reads.load()
+  for connect in ["cm", "other", "no"] {
+    for task in ["a", "b", "c", "gone", ""] {
+      match find_task(path, connect, fn(tasks) { tasks.get(task) }, read=read) {
+        Ok(r) => debug_assert(text(r) == text(whole.get(connect, task)), "as the whole file gives " + connect + "/" + task)
+        Err(e) => panic(e)
+      }
+    }
+  }
+  for thread in ["1.1", comma_thread_ts_of("b"), "2.2"] {
+    let mut first : Option[CommaTaskRecord] = None
+    for r in whole.taking("cm") { if first.is_none() && r.thread_ts == thread { first = Some(r) } }
+    match find_task(path, "cm", on_thread(thread), read=read) { Ok(r) => debug_assert(text(r) == text(first), "the first on thread " + thread); Err(e) => panic(e) }
+  }
+  debug_assert(reads.load() == n, "a file that did not change is not read again")
+
+  // Whoever changed it: this process, another one's rename, a write in place of as many bytes.
+  debug_assert(comma_tasks_given(path, "cm", "a", Some(42L), None, None).is_ok(), "given")
+  match comma_task(path, "cm", "a") { Ok(Some(r)) => debug_assert(r.fetched == 42L, "this process's own write is read"); _ => debug_assert(false, "own write") }
+  debug_assert(write_atomic_bytes(path, file("two").to_bytes()), "renamed over")
+  settled("two")
+  debug_assert(station_sys::write_file_mode(path, file("tre").to_bytes(), 384), "written in place")
+  settled("tre")
+  // A file that cannot be read as one says so each time, and keeps nothing.
+  debug_assert(write_atomic_bytes(path, "{bad json".to_bytes()), "written corrupt")
+  let bad = title("cm", "a")
+  debug_assert(bad.starts_with("corrupt ") && title("cm", "a") == bad && title("cm", "a") == bad, "corrupt")
+  debug_assert(station_sys::unlink(path) && title("cm", "a") == "none", "removed")
+}
+
 test "an index page Comma never answers ends its sending at 30 s; an index Comma holds whole waits for a change" {
   let bridge = CommaBridge::new()
   let follows = [
-    IndexFollow::{ method: "stats.index", token: 1L, pending_follow: None, pending_next: None, page: "{}", held_epoch: None, held_through: 0L, step: IndexStep::Asked("st-1", 31000L), seen: 0, last_refusal: "", busy_tries: 0 },
-    IndexFollow::{ method: "task.index", token: 2L, pending_follow: None, pending_next: None, page: "", held_epoch: None, held_through: 0L, step: IndexStep::Idle, seen: bridge.index_ver.load(), last_refusal: "", busy_tries: 0 },
+    IndexFollow::{ method: "stats.index", token: 1L, pending_follow: None, pending_next: None, page: "{}", held_epoch: None, held_through: 0L, step: IndexStep::Asked("st-1", 31000L), seen: 0, last_refusal: "", busy_tries: 0, stalled: 0 },
+    IndexFollow::{ method: "task.index", token: 2L, pending_follow: None, pending_next: None, page: "", held_epoch: None, held_through: 0L, step: IndexStep::Idle, seen: bridge.index_ver.load(), last_refusal: "", busy_tries: 0, stalled: 0 },
   ]
   let (_, ok) = index_tick(-1L, bridge, "w1", "cm", follows, 30999L, 1)
   debug_assert(ok && follows[0].step is Asked(_, _) && follows[1].step is Idle, "before 30 s: still asked; nothing changed: idle")
@@ -211,7 +274,7 @@ test "index_follow_all timeout reuses pending Follow registration, retries INDEX
   // 2. P1-3 & P1-2: INDEX_NEXT timeout after page ACK schedules bounded RetryAt(..., INDEX_NEXT) AND
   // reuses the original in-flight reply channel so a slow reset=true page is never skipped by a duplicate Next.
   let ack_follows = [
-    IndexFollow::{ method: "stats.index", token: 7L, pending_follow: None, pending_next: None, page: "{}", held_epoch: None, held_through: 0L, step: IndexStep::Asked("st-9", 31000L), seen: 0, last_refusal: "", busy_tries: 0 },
+    IndexFollow::{ method: "stats.index", token: 7L, pending_follow: None, pending_next: None, page: "{}", held_epoch: None, held_through: 0L, step: IndexStep::Asked("st-9", 31000L), seen: 0, last_refusal: "", busy_tries: 0, stalled: 0 },
   ]
   let ack_msg = base_codec::json_obj([
     ("id", base_codec::json_str("st-9")),
@@ -230,7 +293,7 @@ test "index_follow_all timeout reuses pending Follow registration, retries INDEX
 
   // 3. Bounded retries: after INDEX_PROBE_RETRY_MAX timeouts, stops retrying and transitions to Ended.
   let bounded = [
-    IndexFollow::{ method: "stats.index", token: 9L, pending_follow: None, pending_next: None, page: "", held_epoch: None, held_through: 0L, step: IndexStep::RetryAt(2000L, INDEX_PROBE_RETRY_MAX, INDEX_NEXT), seen: 0, last_refusal: "", busy_tries: 0 },
+    IndexFollow::{ method: "stats.index", token: 9L, pending_follow: None, pending_next: None, page: "", held_epoch: None, held_through: 0L, step: IndexStep::RetryAt(2000L, INDEX_PROBE_RETRY_MAX, INDEX_NEXT), seen: 0, last_refusal: "", busy_tries: 0, stalled: 0 },
   ]
   let _ = index_tick(-1L, bridge, "w1", "cm", bounded, 2000L, 1, wait_ms=5L)
   debug_assert(bounded[0].step is Ended, "must stop retrying after INDEX_PROBE_RETRY_MAX")
@@ -239,15 +302,16 @@ test "index_follow_all timeout reuses pending Follow registration, retries INDEX
 
   // 4. Shutdown exit: closed index_in transitions immediately to Ended without retrying.
   let closed_follows = [
-    IndexFollow::{ method: "stats.index", token: 10L, pending_follow: None, pending_next: None, page: "", held_epoch: None, held_through: 0L, step: IndexStep::RetryAt(2000L, 1, INDEX_NEXT), seen: 0, last_refusal: "", busy_tries: 0 },
+    IndexFollow::{ method: "stats.index", token: 10L, pending_follow: None, pending_next: None, page: "", held_epoch: None, held_through: 0L, step: IndexStep::RetryAt(2000L, 1, INDEX_NEXT), seen: 0, last_refusal: "", busy_tries: 0, stalled: 0 },
   ]
   bridge.index_in.close()
   let _ = index_tick(-1L, bridge, "w1", "cm", closed_follows, 2000L, 1, wait_ms=5L)
   debug_assert(closed_follows[0].step is Ended, "closed keeper must end retries immediately")
 }
 
-test "a Task run on another station keeps where it runs, invited anew takes where it is invited now, and its connect's asks go to the relayed queue" {
-  let dir = "/tmp/comma_relay_test_" + random_hex_str(6)
+test "a Task run on another station keeps where it runs, invited anew takes where it is invited now, and its connect's asks go to the relayed queue" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/comma_relay_test_" + random_hex_str(6)
   let _ = hc_mkdir_p(dir.as_cstr())
   let path = dir + "/comma-tasks.json"
   // As Node keeps it (tasks.ts `TaskPlace`).

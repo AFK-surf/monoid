@@ -46,6 +46,7 @@ struct SummaryAccount {
   models : Array[String]
   // (the models one that keeps to none turned off; none where it keeps to some: those are left out of `models`)
   disabled : Array[String]
+  ultrafast : Array[String]
   cap : Option[Int]
   active : Int
   circuit : AccountCircuit
@@ -90,7 +91,7 @@ fn summary_models(models : Array[String]) -> base_codec::Json {
 // it turned off, its labels, taints and priority as JSON text, and its circuit. Its cap is no part of it.
 fn summary_key(a : SummaryAccount) -> String {
   let priority = match a.priority { Num(_,_) => a.priority; _ => base_codec::json_null() }
-  a.runtime + "\u{0}" + a.egress + "\u{0}" + a.billing + "\u{0}" + base_codec::json_stringify(summary_models(a.models)) + "\u{0}" + base_codec::json_stringify(summary_models(a.disabled)) + "\u{0}" + base_codec::json_stringify(summary_labels(a.labels)) + "\u{0}" + base_codec::json_stringify(summary_taints(a.taints)) + "\u{0}" + base_codec::json_stringify(priority) + (if a.circuit.word == "closed" { "" } else { "\u{0}" + base_codec::json_stringify(base_codec::json_obj(a.circuit.fields())) })
+  a.runtime + "\u{0}" + a.egress + "\u{0}" + a.billing + "\u{0}" + base_codec::json_stringify(summary_models(a.models)) + "\u{0}" + base_codec::json_stringify(summary_models(a.disabled)) + "\u{0}" + base_codec::json_stringify(summary_models(a.ultrafast)) + "\u{0}" + base_codec::json_stringify(summary_labels(a.labels)) + "\u{0}" + base_codec::json_stringify(summary_taints(a.taints)) + "\u{0}" + base_codec::json_stringify(priority) + (if a.circuit.word == "closed" { "" } else { "\u{0}" + base_codec::json_stringify(base_codec::json_obj(a.circuit.fields())) })
 }
 
 // The buckets of `accounts`, in a fixed order (by runtime, egress group, billing, then models, models turned off,
@@ -105,6 +106,7 @@ fn account_summary_of(accounts : Array[SummaryAccount]) -> base_codec::Json {
     let priority = match a.priority { Num(_,_) => a.priority; _ => base_codec::json_null() }
     let models = summary_models(a.models)
     let disabled = summary_models(a.disabled)
+    let ultrafast = summary_models(a.ultrafast)
     let key = summary_key(a)
     let bucket = match at.get(key) {
       Some(i) => buckets[i]
@@ -113,6 +115,7 @@ fn account_summary_of(accounts : Array[SummaryAccount]) -> base_codec::Json {
         if a.egress != "" { head.push(("egressGroup",base_codec::json_str(a.egress))) }
         if !(models is Null) { head.push(("models",models)) }
         if !(disabled is Null) { head.push(("disabledModels",disabled)) }
+        if !(ultrafast is Null) { head.push(("ultrafastModels",ultrafast)) }
         if !(labels is Null) { head.push(("labels",labels)) }
         if !(taints is Null) { head.push(("taints",taints)) }
         if !(priority is Null) { head.push(("priority",priority)) }
@@ -153,12 +156,31 @@ let ACCOUNT_SUMMARY_DUE : AtomicInt = AtomicInt::new(1)
 
 fn account_summary_due() -> Unit { ACCOUNT_SUMMARY_DUE.store(1) }
 
+// Raised for what may have changed it but is no session or account of this station's (the overview's changes, sessions
+// other stations run on a shared account): said at once too, but while requests wait for the actor at most once in
+// `ACCOUNT_SUMMARY_REST_MS`, so a station catching up (after a restart above all) answers them instead of counting the
+// same accounts again each round. Never lost: it stays raised, and a request that waits brings another round.
+// (another thread's edit of this station's own `config.json` comes with the overview too: while requests wait, it is
+// said up to a second late.)
+let ACCOUNT_SUMMARY_SOON : AtomicInt = AtomicInt::new(0)
+let ACCOUNT_SUMMARY_REST_MS : Int64 = 1000L
+
+fn account_summary_soon() -> Unit { ACCOUNT_SUMMARY_SOON.store(1) }
+
+// Whether to say it this round, taking what was raised. `rests`: requests wait and it was said a moment ago.
+fn account_summary_take(rests : Bool) -> Bool {
+  if ACCOUNT_SUMMARY_DUE.load() == 0 && (rests || ACCOUNT_SUMMARY_SOON.load() == 0) { return false }
+  ACCOUNT_SUMMARY_DUE.store(0)
+  ACCOUNT_SUMMARY_SOON.store(0)
+  true
+}
+
 // The sessions on each account of this station's now, by `account_of(runtime, account)`: the turns under way here on
 // every profile of it (a profile once, whichever workspace it serves, one turned off since its turns began too), and
 // those the other stations sharing it run, which the share says of the account under each of its shares (the same
 // number under each: the largest, never their sum). `active`: the turns under way by profile id; `view`:
 // `Borrowing::slots_snapshot`.
-fn account_loads(db : sql_db::Db, cfg : base_codec::Json, data : String, active : Map[String,Int], view : Map[String,String], caps~ : Option[Map[String,Int]] = None) -> Map[String,Int] {
+fn account_loads(snap : ProfileStatusSnapshot, cfg : base_codec::Json, data : String, active : Map[String,Int], view : Map[String,String], caps~ : Option[Map[String,Int]] = None) -> Map[String,Int] {
   let here : Map[String,Int] = Map::new()
   let elsewhere : Map[String,Int] = Map::new()
   for entry in values(prop(cfg,"profiles")) {
@@ -166,11 +188,11 @@ fn account_loads(db : sql_db::Db, cfg : base_codec::Json, data : String, active 
     if id == "" { continue }
     let remote = host_upkeep::remote_active_in(view,entry)
     for runtime in resolved_profile_runtimes(entry) {
-      let of = account_of(runtime,entry_account(db,data,entry,runtime))
+      let of = account_of(runtime,entry_account(snap,data,entry,runtime))
       // A cap move needs the tightest limit across all aliases, including ones
       // outside its allowed list. Fold it here alongside the same account count.
       if let Some(limits) = caps {
-        let local = match prop(entry, "maxConcurrentSessions") { Num(n, _) => Some(n.to_int()); _ => None }
+        let local = match prop(host_upkeep::pool_run_profile(entry), "maxConcurrentSessions") { Num(n, _) => Some(n.to_int()); _ => None }
         for limit in [local, host_upkeep::remote_cap_in(view, entry)] {
           match limit {
             Some(n) if n > 0 && n < limits.get(of).unwrap_or(2147483647) => limits.set(of, n)
@@ -191,13 +213,13 @@ fn account_of(runtime : String, account : String) -> String { runtime + "\u{0}" 
 
 // Which account a profile of config.json's is of, as the pick tells accounts apart (failover.pion
 // `resolve_account_key`), read of the entry itself so one turned off is still of its account.
-fn entry_account(db : sql_db::Db, data : String, entry : base_codec::Json, runtime : String) -> String {
+fn entry_account(snap : ProfileStatusSnapshot, data : String, entry : base_codec::Json, runtime : String) -> String {
   let id = field(entry,"id")
-  match stored_account_key(db,id) { Some(key) => return key; None => () }
+  match snap.account_key(id) { Some(key) => return key; None => () }
   let on : Array[(String,base_codec::Json)] = []
   match entry { Obj(fields) => { for kv in fields { if kv.0 != "enabled" { on.push(kv) } } }; _ => () }
   match parse_profile_config(base_codec::json_obj([("profiles",base_codec::json_arr([base_codec::json_obj(on)]))]),data,id,runtime) {
-    Ok(prof) => resolve_account_key(db,prof)
+    Ok(prof) => snap.resolve_account_key(prof)
     Err(_) => id
   }
 }
@@ -224,7 +246,50 @@ struct UsableAccount {
   active : Int
   models : Option[Array[String]]
   disabled : Array[String]
+  ultrafast : Array[String]
   circuit : AccountCircuit
+  // (the models it lists whose own quota is spent, left out of `models`: `usable_profiles`)
+  spent_models : Array[String]
+}
+
+// Whether an account's quota is told apart by model: Antigravity's model groups (`gemini`, `3p`) or windows scoped to
+// one model, so one model's may be spent while another's is not (`station_drivers::quota_for_model`).
+fn quota_split_by_model(quota : Option[station_drivers::ProfileQuota]) -> Bool {
+  match quota {
+    Some(q) => {
+      if q.scoped.length() > 0 { return true }
+      for w in q.windows {
+        if w.model_scope == Some("gemini") || w.model_scope == Some("3p") { return true }
+      }
+      false
+    }
+    None => false
+  }
+}
+
+// Whether `model`'s own quota keeps an account from running it now: blocked, or used up with no credits past it (an
+// open circuit's account is said with its circuit, never left out for what opened it).
+fn model_quota_out(quota : Option[station_drivers::ProfileQuota], model : Option[String], open : Bool, now_ms : Int64) -> Bool {
+  let own = station_drivers::quota_for_model(quota, model)
+  match own { Some(q) if q.state == "blocked" => return true; _ => () }
+  !open && station_drivers::quota_used_max(own, now_ms) >= 100 && !station_drivers::quota_overage_credits(own)
+}
+
+// Advertise only checked capabilities. The legacy fallback is local to admission and account routing.
+fn profile_ultrafast_models(prof : station_drivers::Profile, runtime : String, reported : Option[Array[String]], models : Option[Array[String]], spent_models : Array[String]) -> Array[String] {
+  if runtime != "codex" || !(prof.access_kind is station_drivers::AccessKind::Subscription) { return [] }
+  let xs = match reported { Some(xs) => xs; None => return [] }
+  let out : Array[String] = []
+  match models {
+    Some(ms) => { for m in ms {
+      if supports_reported_ultrafast(Some(xs),prof,Some(m)) { out.push(m) }
+    } }
+    None => { for raw_m in xs {
+      let m = raw_m.trim()
+      if m != "" && !station_drivers::profile_refuses_model(prof,Some(m)) && !spent_models.contains(m) && !out.contains(m) { out.push(m) }
+    } }
+  }
+  out
 }
 
 // The models a profile runs of those it lists (its own among them), none it turned off (`disabledModels`, as
@@ -255,43 +320,64 @@ fn profile_models_off(prof : station_drivers::Profile) -> Array[String] {
 // `select_profile` asks of a candidate, whatever the model) or could but for an open circuit, whatever the workspace,
 // each read once from `cfg` and
 // one snapshot of the share's slots (`view`), never from the file again.
-fn usable_profiles(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, active : Map[String,Int], view : Map[String,String], now_ms : Int64) -> Array[UsableAccount] {
+// An account whose check failed (not one signed out) is left out too, but with `allow_failed_check`: a check that
+// did not go through says nothing of the account, and the pick still runs on it (`select_profile`).
+fn usable_profiles(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, active : Map[String,Int], view : Map[String,String], now_ms : Int64, allow_failed_check~ : Bool = false) -> Array[UsableAccount] {
   let off = string_items(prop(cfg,"disabledRuntimes"))
-  let loads = account_loads(db,cfg,owner.data,active,view)
+  let snap = ProfileStatusSnapshot::load(db)
+  let loads = account_loads(snap,cfg,owner.data,active,view)
   let out : Array[UsableAccount] = []
-  for entry in values(prop(cfg,"profiles")) {
+  let console_only = view.get("pool:profile_mode") == Some("console_only") || is_console_only_mode(owner.borrow.share)
+  let profiles = values(prop(cfg,"profiles"))
+  let positions = Some(first_profile_positions(profiles))
+  for entry in profiles {
     let id = field(entry,"id")
     if id == "" || prop(entry,"enabled") is Bool(false) || host_upkeep::host_unreachable_in(view,borrowed_host_of(entry)) { continue }
+    if console_only && !is_pool_borrowed_profile(entry) { continue }
     let explicit_rt = field(entry,"runtime")
     let explicit_rts = string_items(prop(entry,"runtimes"))
     for runtime in resolved_profile_runtimes(entry) {
       if has_name(off,runtime) { continue }
-      if (explicit_rt != "" || explicit_rts.length() > 0) && explicit_rt != runtime && !has_name(explicit_rts,runtime) { continue }
-      let prof = match parse_profile_config(cfg,owner.data,id,runtime) { Ok(p) => p; Err(_) => continue }
-      let account = resolve_account_key(db,prof)
-      let health = candidate_health_at(db,id,Some(owner),now_ms,account_key=account)
+      if runtime != "mar" && (explicit_rt != "" || explicit_rts.length() > 0) && explicit_rt != runtime && !has_name(explicit_rts,runtime) { continue }
+      let prof = match parse_profile_config(cfg,owner.data,id,runtime,positions~) { Ok(p) => p; Err(_) => continue }
+      let account = snap.resolve_account_key(prof)
+      let health = snap.health_at(id,Some(owner),now_ms,account_key=account)
       if station_drivers::quota_unavailable(health) { continue }
       let circuit = account_circuit(owner,id,account,health.quota,now_ms)
-      match health.check { Some(check) if check.state == "login" || check.state == "failed" => continue; _ => () }
-      let eff_prof = live_catalog(db, prof)
+      match health.check { Some(check) if check.state == "login" || (!allow_failed_check && check.state == "failed") => continue; _ => () }
+      let eff_prof = snap.live_catalog(prof)
       if ((eff_prof.allowed_models is Some(_)) && eff_prof.models.length() == 0) || agy_all_live_models_disabled(eff_prof, runtime, health.check) { continue }
-      let quota = station_drivers::quota_for_model(health.quota, eff_prof.model)
-      match quota { Some(q) if q.state == "blocked" => continue; _ => () }
-      if !circuit.open() && station_drivers::quota_used_max(quota,now_ms) >= 100 && !station_drivers::quota_overage_credits(quota) { continue }
       // (one that listed its models, or whose check did, and runs none of them now, each turned off or its catalog's no
       // more, runs nothing)
-      let listed_any = prof.models.length() > 0 || station_sessions::check_listed_models(stored_check_json(db, id)).length() > 0
+      let listed_any = prof.models.length() > 0 || station_sessions::check_listed_models(snap.check_json(id)).length() > 0
       let models = if eff_prof.allowed_models is Some(_) { Some(eff_prof.models) } else if listed_any && eff_prof.models.length() == 0 { Some([]) } else { profile_models_kept(eff_prof) }
       match models { Some(ms) if ms.length() == 0 => continue; _ => () }
+      // (an account that lists its models and whose quota is told apart by model runs those with quota left: one
+      // whose own model is spent still runs another group's, and says no model whose quota is spent; any other is
+      // judged by its own model's quota alone)
+      let spent_models : Array[String] = []
+      let models = match models {
+        Some(ms) if quota_split_by_model(health.quota) => {
+          let left : Array[String] = []
+          for m in ms { if model_quota_out(health.quota,Some(m),circuit.open(),now_ms) { spent_models.push(m) } else { left.push(m) } }
+          if left.length() == 0 { continue }
+          Some(left)
+        }
+        _ => {
+          if model_quota_out(health.quota,eff_prof.model,circuit.open(),now_ms) { continue }
+          models
+        }
+      }
       let cap = match (eff_prof.max_concurrent_sessions,host_upkeep::remote_cap_in(view,entry)) {
         (Some(a),Some(b)) => Some(if a < b { a } else { b })
         (Some(a),None) => Some(a)
         (None,Some(b)) => Some(b)
         (None,None) => None
       }
+      let ultrafast = profile_ultrafast_models(eff_prof,runtime,snap.status(id).ultrafast,models,spent_models)
       out.push(UsableAccount::{
         entry:entry,prof:eff_prof,runtime:runtime,account:account,cap:if station_drivers::billed_per_use(eff_prof) { None } else { cap },
-        active:loads.get(account_of(runtime,account)).unwrap_or(0),models:models,disabled:profile_models_off(eff_prof),circuit:circuit,
+        active:loads.get(account_of(runtime,account)).unwrap_or(0),models:models,disabled:profile_models_off(eff_prof),ultrafast:ultrafast,circuit:circuit,spent_models:spent_models,
       })
     }
   }
@@ -299,24 +385,38 @@ fn usable_profiles(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, a
 }
 
 // Those of `usable` that serve workspace `ws`.
-fn usable_in(usable : Array[UsableAccount], cfg : base_codec::Json, data : String, home : Option[String], ws : String) -> Array[UsableAccount] {
+fn usable_in(usable : Array[UsableAccount], cfg : base_codec::Json, data : String, home : Option[String], ws : String, console_only~ : Bool = false) -> Array[UsableAccount] {
   let out : Array[UsableAccount] = []
   for a in usable {
-    if profile_allowed_in(a.entry,a.prof,Some(ws),home) && failover_borrowed_serves(None,cfg,data,a.prof.id,Some(ws),home) { out.push(a) }
+    if profile_allowed_in(a.entry,a.prof,Some(ws),home,console_only~) && failover_borrowed_serves(None,cfg,data,a.prof.id,Some(ws),home) { out.push(a) }
   }
   out
 }
 
 // The usable accounts of workspace `ws` on this station now.
-fn usable_accounts(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, home : Option[String], ws : String, active : Map[String,Int], now_ms : Int64) -> Array[UsableAccount] {
-  usable_in(usable_profiles(db,owner,cfg,active,owner.borrow.slots_snapshot(),now_ms),cfg,owner.data,home,ws)
+fn usable_accounts(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, home : Option[String], ws : String, active : Map[String,Int], now_ms : Int64, allow_failed_check~ : Bool = false) -> Array[UsableAccount] {
+  let console_only = is_console_only_mode(owner.borrow.share)
+  usable_in(usable_profiles(db,owner,cfg,active,owner.borrow.slots_snapshot(),now_ms,allow_failed_check~),cfg,owner.data,home,ws,console_only~)
 }
 
 // The sessions under way here by account (config.json's profile id).
 fn active_by_account(owner : TurnOwner) -> Map[String,Int] {
-  let active : Map[String,Int] = Map::new()
-  for key in owner.active.keys() { let id = owner.active[key].profile; active.set(id,active.get(id).unwrap_or(0) + 1) }
-  active
+  collect_active_profile_counts(owner)
+}
+
+// The sessions each account holds as another station placing a chat should read it: those under way, those given a
+// message whose turn has not started (`connect_pending_starts`) and those waiting in the queue for its session
+// (`CapQueue::counts`), none counted twice; and all those waiting in the queue. A chat admitted a moment ago or
+// waiting its turn takes the room a count of turns alone would still promise.
+// Return the pending total too, so a station and its accounts use the same snapshot.
+fn backlog_by_account(db : sql_db::Db, owner : TurnOwner) -> (Map[String,Int], Int, Int) {
+  let pending = connect_pending_starts(db,owner)
+  let held = active_by_account(owner)
+  let (queued_total,queued) = owner.failover.cap_queue.counts()
+  for more in [pending.1,queued] {
+    for id in more.keys() { held.set(id,held.get(id).unwrap_or(0) + more[id]) }
+  }
+  (held,queued_total,pending.0)
 }
 
 // The usable accounts as the summary counts them, each as the workspace's policy says it is where one is in force or
@@ -340,7 +440,7 @@ fn summary_accounts(usable : Array[UsableAccount], policies : Array[sched_core::
     if prop(prop(a.entry,"share"),"borrowed") is Bool(true) && (sched_core::account_no_borrow(judged,now_ms.to_double()) || (egress != "" && egress != here_egress)) { continue }
     let mine = SummaryAccount::{
       runtime:a.runtime,egress:egress,billing:field(effective,"billing"),labels:summary_labels(prop(a.entry,"labels")),taints:summary_taints(prop(effective,"taints")),
-      priority:prop(effective,"priority"),models:a.models.unwrap_or([]),disabled:a.disabled,cap:a.cap,active:a.active,circuit:a.circuit,
+      priority:prop(effective,"priority"),models:a.models.unwrap_or([]),disabled:a.disabled,ultrafast:a.ultrafast,cap:a.cap,active:a.active,circuit:a.circuit,
     }
     let key = account_of(a.runtime,a.account) + "\u{0}" + summary_key(mine)
     match at.get(key) {
@@ -354,27 +454,78 @@ fn summary_accounts(usable : Array[UsableAccount], policies : Array[sched_core::
   out
 }
 
-// What the plane is told (`PlaneInbox::set_host_account_summary`): each of this station's workspaces' summary, the
+// Sorted, deduplicated runtimes with at least one enabled, non-login-expired profile allowed in `ws`
+// (matching Node `station/src/sessions/config.ts` `allowedIn` and `hubConfig`, excluding terminal `check=login`).
+fn enabled_runtimes_in(cfg : base_codec::Json, home : Option[String], ws : String, snap~ : Option[ProfileStatusSnapshot] = None) -> Array[String] {
+  let off = string_items(prop(cfg,"disabledRuntimes"))
+  let at = if ws != "" { ws } else { home.unwrap_or("") }
+  let out : Array[String] = []
+  for entry in values(prop(cfg,"profiles")) {
+    if prop(entry,"enabled") is Bool(false) || kept_local(entry,at) { continue }
+    let pid = field(entry, "id")
+    match snap {
+      Some(s) if pid != "" => match s.status(pid).check {
+        Some(c) if c.state == "login" => continue
+        _ => ()
+      }
+      _ => ()
+    }
+    let share = prop(entry,"share")
+    let allowed = if prop(share,"borrowed") is Bool(true) {
+      if at == "" { true } else {
+        match prop(share,"workspaces") {
+          Arr(_) => has_name(string_items(prop(share,"workspaces")),at)
+          _ => true
+        }
+      }
+    } else {
+      at == "" || !has_name(string_items(prop(entry,"withheld")),at)
+    }
+    if !allowed { continue }
+    for rt in resolved_profile_runtimes(entry) {
+      if has_name(off,rt) { continue }
+      if rt == "acp" && at != "" && !acp_at_home(at,home) && station_drivers::custom_acp(entry) { continue }
+      if !out.contains(rt) { out.push(rt) }
+    }
+  }
+  sched_core::stable_sort(out,fn(a : String, b : String) -> Int { sched_core::str_cmp(a,b) })
+  out
+}
+
+// What the plane is told (`PlaneInbox::set_host_account_summary`): each of this station's workspaces' summary (an
+// account's sessions there with those about to start and waiting for it: `backlog_by_account`), the
 // turns under way here where config.json's `scheduling` caps the station's sessions (`maxSessions`: said only
 // then, so a station with no cap tells nobody of every turn), and each workspace's turns where its policy holds people
 // to a fair share (`fairShare`). None where config.json, a workspace's policy or its turns' chats cannot be read: what
 // was said stands.
-fn account_summaries_text(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, now_ms : Int64) -> Option[String] {
+fn account_summaries_text(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, now_ms : Int64, phase~ : (Int) -> Unit = fn(_ : Int) -> Unit { }) -> Option[String] {
+  phase(PHASE_SUMMARY_CONFIG)
   let cfg = match failover_disk_json(w_opt,owner.data + "/config.json") { Ok(c) => c; Err(_) => return None }
   let home = failover_home_ws(w_opt,owner.data)
   let (here,workspaces) = sched_here(owner.data)
-  let usable = usable_profiles(db,owner,cfg,active_by_account(owner),owner.borrow.slots_snapshot(),now_ms)
+  phase(PHASE_SUMMARY_ACCOUNTS)
+  let (held,queued_total,_) = backlog_by_account(db,owner)
+  let snap = ProfileStatusSnapshot::load(db)
+  let usable = usable_profiles(db,owner,cfg,held,owner.borrow.slots_snapshot(),now_ms)
   let egress = station_egress_of(cfg)
   let summaries : Array[(String,base_codec::Json)] = []
+  let runtimes_by_ws : Array[(String,base_codec::Json)] = []
   let fair : Array[String] = []
+  phase(PHASE_SUMMARY_WORKSPACES)
   for ws in workspaces {
     let kept = match sched_route_kept(db,ws) { Ok(k) => k; Err(_) => return None }
     let policies = match kept { Some(k) => k.said; None => [] }
     summaries.push((ws,account_summary_of(summary_accounts(usable_in(usable,cfg,owner.data,home,ws),policies,here,egress,now_ms))))
+    let rts : Array[base_codec::Json] = []
+    for rt in enabled_runtimes_in(cfg,home,ws,snap=Some(snap)) { rts.push(base_codec::json_str(rt)) }
+    runtimes_by_ws.push((ws,base_codec::json_arr(rts)))
     match kept { Some(k) if k.fair => fair.push(ws); _ => () }
   }
-  let fields : Array[(String,base_codec::Json)] = [("summaries",base_codec::json_obj(summaries))]
+  let fields : Array[(String,base_codec::Json)] = [("summaries",base_codec::json_obj(summaries)),("runtimes",base_codec::json_obj(runtimes_by_ws))]
   match prop(host_upkeep::station_scheduling_of(cfg),"maxSessions") { Num(_,_) => fields.push(("activeSessions",base_codec::json_int(owner.active.length()))); _ => () }
+  // (the sessions waiting here for an account's session, said only while any waits: a placement with no policy reads
+  // it beside the station's load, connect_peer_routing.pion)
+  if queued_total > 0 { fields.push(("queuedSessions",base_codec::json_int(queued_total))) }
   // (the turns here of each workspace whose policy holds people to a fair share, and whose they are, by key alone:
   // scheduling_fair_share.pion; none for another, so its stations are told of no turn that changes nothing)
   match fair_share_summary(db,owner.active.keys(),home.unwrap_or(""),fair) {
@@ -388,11 +539,12 @@ fn account_summaries_text(w_opt : Option[World], db : sql_db::Db, owner : TurnOw
 // Said again where anything raised it since the last round, an open circuit came to let a turn through
 // (circuit_breaker.pion), or the sessions other stations run on a shared account
 // (or its host's cap, or whether its host can be reached) changed: the plane tells the workspaces' stations and the
-// hub only where the bytes changed.
-fn Remoting::account_summary_tick(self : Remoting, w : World, owner : TurnOwner) -> Unit {
-  if owner.failover.circuits_turned(owner.wall_ms(w)) || owner.borrow.slots_changed() { ACCOUNT_SUMMARY_DUE.store(1) }
-  if ACCOUNT_SUMMARY_DUE.load() == 0 { return }
-  ACCOUNT_SUMMARY_DUE.store(0)
-  let plane = match self.plane { Some(p) => p; None => return }
-  match account_summaries_text(Some(w),self.db,owner,owner.wall_ms(w)) { Some(said) => { let _ = plane.set_host_account_summary(said) }; None => account_summary_due() }
+// hub only where the bytes changed. True where it was counted (`rests`: `account_summary_take`).
+fn Remoting::account_summary_tick(self : Remoting, w : World, owner : TurnOwner, rests : Bool, phase~ : (Int) -> Unit = fn(_ : Int) -> Unit { }) -> Bool {
+  if owner.failover.circuits_turned(owner.wall_ms(w)) { account_summary_due() }
+  if owner.borrow.slots_changed() { account_summary_soon() }
+  if !account_summary_take(rests) { return false }
+  let plane = match self.plane { Some(p) => p; None => return true }
+  match account_summaries_text(Some(w),self.db,owner,owner.wall_ms(w),phase~) { Some(said) => { let _ = plane.set_host_account_summary(said) }; None => account_summary_due() }
+  true
 }

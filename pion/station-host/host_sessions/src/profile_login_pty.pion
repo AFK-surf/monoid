@@ -22,7 +22,8 @@ let AGY_POLL_STEP_MS : Int64 = 100L
 struct AgyLoginSteps {
   enterprise : Bool
   stage : String
-  mut terminal_answered : Bool
+  mut da1_answered : Bool
+  mut da2_answered : Bool
   mut chose : Bool
   mut cloud : Bool
   mut license : Bool
@@ -41,11 +42,124 @@ struct AgyLoginSteps {
 
 fn AgyLoginSteps::new(enterprise : Bool, stage : String) -> AgyLoginSteps {
   AgyLoginSteps::{
-    enterprise: enterprise, stage: stage, terminal_answered: false, chose: false,
+    enterprise: enterprise, stage: stage, da1_answered: false, da2_answered: false, chose: false,
     cloud: false, license: false, subscribed: false, fetched: false, paid: false,
     back: false, backed: false, regions: 0, retyped: false, project: None,
     accepted: false, after: None, verify_deadline: 0L,
   }
+}
+
+struct VibeLoginSteps {
+  mut buf : String
+  mut step : Int
+  mut attempt_id : String
+}
+
+fn VibeLoginSteps::new() -> VibeLoginSteps {
+  VibeLoginSteps::{ buf: "", step: 0, attempt_id: "" }
+}
+
+fn vibe_login_init_line() -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("jsonrpc", base_codec::json_str("2.0")),
+    ("id", base_codec::json_int(1)),
+    ("method", base_codec::json_str("initialize")),
+    ("params", base_codec::json_obj([
+      ("protocolVersion", base_codec::json_int(1)),
+      ("clientCapabilities", base_codec::json_obj([
+        ("_meta", base_codec::json_obj([("browser-auth-delegated", base_codec::json_bool(true))])),
+      ])),
+      ("clientInfo", base_codec::json_obj([
+        ("name", base_codec::json_str("still.fail")),
+        ("version", base_codec::json_str("0.1")),
+      ])),
+    ])),
+  ])) + "\n"
+}
+
+// Processes stdout JSON-RPC lines from `vibe-acp` during delegated OIDC login.
+// Returns `(changed, fail_err, done)`.
+fn vibe_login_parse_stdout(p : ProfileLogin, st : VibeLoginSteps, chunk : String) -> (Bool, Option[String], Bool) {
+  st.buf = st.buf + chunk
+  let mut changed = false
+  while true {
+    let nl = st.buf.index_of("\n")
+    if nl < 0 { break }
+    let line = st.buf.slice(0, nl).trim()
+    st.buf = st.buf.slice(nl + 1, st.buf.length())
+    if line == "" { continue }
+    let msg = match base_codec::json_parse(line) { Ok(j) => j; Err(_) => continue }
+    if field(msg, "method") != "" { continue }
+    let id_num = match prop(msg, "id") { Num(n, _) => n.to_int(); _ => 0 }
+    let err_msg = field(prop(msg, "error"), "message")
+    if id_num == 1 && st.step == 0 {
+      if err_msg != "" { return (changed, Some(err_msg), false) }
+      let res = prop(msg, "result")
+      if !station_drivers::vibe_version_ok(res) {
+        return (changed, Some(p.words.tr("station.vibe.tooOld", [("version", station_drivers::VIBE_MIN_VERSION)])), false)
+      }
+      st.step = 1
+      let ask = base_codec::json_stringify(base_codec::json_obj([
+        ("jsonrpc", base_codec::json_str("2.0")),
+        ("id", base_codec::json_int(2)),
+        ("method", base_codec::json_str("authenticate")),
+        ("params", base_codec::json_obj([
+          ("methodId", base_codec::json_str("browser-auth-delegated")),
+          ("_meta", base_codec::json_obj([
+            ("action", base_codec::json_str("start")),
+            ("signInTarget", base_codec::json_str("mistral")),
+          ])),
+        ])),
+      ])) + "\n"
+      match p.child { Some(ch) => { let _ = ch.write_stdin(ask.to_bytes()) }; None => () }
+    } else if id_num == 2 && st.step == 1 {
+      if err_msg != "" { return (changed, Some(err_msg), false) }
+      let meta = prop(prop(prop(msg, "result"), "_meta"), "browser-auth-delegated")
+      let attempt_id = field(meta, "attemptId")
+      let url = {
+        let a = field(meta, "signInUrl")
+        if a != "" { a } else {
+          let b = field(meta, "verificationUriComplete")
+          if b != "" { b } else { field(meta, "verificationUri") }
+        }
+      }
+      if attempt_id == "" || url == "" {
+        return (changed, Some(p.words.tr("station.vibe.noSignInUrl", [])), false)
+      }
+      // (only the device flow is finished in the person's browser: any other ends at the station's own 127.0.0.1)
+      if field(meta, "flow") != "device" {
+        return (changed, Some(p.words.tr("station.vibe.notDeviceFlow", [])), false)
+      }
+      let uc = field(meta, "userCode")
+      st.step = 2
+      st.attempt_id = attempt_id
+      p.state = "needs_approval"
+      p.url = Some(url)
+      p.user_code = if uc != "" { Some(uc) } else { None }
+      changed = true
+      let ask = base_codec::json_stringify(base_codec::json_obj([
+        ("jsonrpc", base_codec::json_str("2.0")),
+        ("id", base_codec::json_int(3)),
+        ("method", base_codec::json_str("authenticate")),
+        ("params", base_codec::json_obj([
+          ("methodId", base_codec::json_str("browser-auth-delegated")),
+          ("_meta", base_codec::json_obj([
+            ("action", base_codec::json_str("complete")),
+            ("attemptId", base_codec::json_str(attempt_id)),
+          ])),
+        ])),
+      ])) + "\n"
+      match p.child { Some(ch) => { let _ = ch.write_stdin(ask.to_bytes()) }; None => () }
+    } else if id_num == 3 && st.step == 2 {
+      if err_msg != "" { return (changed, Some(err_msg), false) }
+      let status = field(prop(prop(prop(msg, "result"), "_meta"), "browser-auth-delegated"), "status")
+      if status != "completed" {
+        return (changed, Some(p.words.tr("station.vibe.signInIncomplete", [])), false)
+      }
+      return (true, None, true)
+    }
+  }
+  (changed, None, false)
 }
 
 struct KiroLoginSteps {
@@ -239,9 +353,15 @@ fn agy_handle_output(p : ProfileLogin, raw_chunk : String, clean : String, words
   let send = fn(s : String) -> Unit {
     match p.child { Some(ch) => { let _ = ch.write_stdin(s.to_bytes()) }; None => () }
   }
-  if p.state == "starting" && !st.chose && !st.terminal_answered && p.raw_output.contains("\x1b[c") {
-    st.terminal_answered = true
-    send("\x1b[?1;2c\x1b[>0;276;0c")
+  if p.state == "starting" && !st.chose {
+    if !st.da1_answered && (p.raw_output.contains("\x1b[c") || p.raw_output.contains("\x1b[0c")) {
+      st.da1_answered = true
+      send("\x1b[?1;2c")
+    }
+    if !st.da2_answered && (p.raw_output.contains("\x1b[>c") || p.raw_output.contains("\x1b[>0c")) {
+      st.da2_answered = true
+      send("\x1b[>0;276;0c")
+    }
   }
   // Its unified menu (what it shows where `AGY_UNIFIED_LOGIN=0` is not heeded) is none this station answers: said at once,
   // not left to wait out `AGY_VERIFY_WAIT_MS` (login.ts `agyUnifiedMenu`).
@@ -315,6 +435,14 @@ fn env_set_kv(env : Array[String], key : String, v : String) -> Unit {
   env.push(prefix + v)
 }
 
+fn env_set_kv_default(env : Array[String], key : String, v : String) -> Unit {
+  let prefix = key + "="
+  for entry in env {
+    if entry.starts_with(prefix) { return }
+  }
+  env.push(prefix + v)
+}
+
 fn prepare_cli_login_spec(
   data : String,
   id : String,
@@ -337,6 +465,9 @@ fn prepare_cli_login_spec(
   }
   if runtime == "claude" {
     env.push("CLAUDE_CONFIG_DIR=" + home)
+    for kv in station_drivers::claude_privacy_env() {
+      env_set_kv_default(env, kv.0, kv.1)
+    }
     let (prog, args) = claude_login_command(email)
     return Ok((prog, args, home, None, None))
   }
@@ -401,6 +532,13 @@ fn prepare_cli_login_spec(
       None => { let _ = (station_jobs::sys_fs().remove_dir_all)(stage); Err((400, words.tr("station.login.agyNoTerminal", []))) }
     }
   }
+  if runtime == "vibe" {
+    let vhome = vibe_home_abs(home)
+    if !station_sys::mkdir_p(vhome) { return Err((500, words.tr("station.login.homeFailed", [("error", "cannot prepare vibe home")]))) }
+    env_set_kv(env, "VIBE_HOME", vhome)
+    for kv in station_drivers::vibe_probe_env() { env_set_kv(env, kv.0, kv.1) }
+    return Ok(("vibe-acp", [], home, None, None))
+  }
   Err((400, "unknown runtime " + runtime))
 }
 
@@ -422,15 +560,17 @@ fn profile_login_finalize_pty(p : ProfileLogin, succeeded : Bool) -> Unit {
   profile_login_finalize_pty_parts(p.kiro, p.agy, succeeded)
 }
 
-// Reads direct/indirect descendant PIDs of `root_pid` from Linux `/proc/<pid>/task/*/children` (up to depth 4)
-// so a `setsid` inner `kiro-cli` spawned under `script` is terminated before restoring `data.sqlite3`.
+extern "C" fn hs_darwin_descendant_pids(root_pid : Int, out_le : Ptr, max_pids : Int) -> Int
+
+// Reads direct/indirect descendant PIDs of `root_pid` from Linux `/proc/<pid>/task/*/children` (up to depth 6,
+// covering `sh -> script -> sh -> agy -> child`) so `setsid` inner processes spawned under `script` are terminated.
 fn linux_descendant_pids(root_pid : Int) -> Array[Int] {
   if root_pid <= 0 || station_sys::os_name() != "linux" { return [] }
   let seen : Map[Int, Bool] = Map::new()
   seen.set(root_pid, true)
   let out : Array[Int] = []
   let mut frontier : Array[Int] = [root_pid]
-  for _ in 0..<4 {
+  for _ in 0..<6 {
     if frontier.length() == 0 { break }
     let next : Array[Int] = []
     for pid in frontier {
@@ -463,6 +603,32 @@ fn linux_descendant_pids(root_pid : Int) -> Array[Int] {
   out
 }
 
+fn darwin_descendant_pids(root_pid : Int) -> Array[Int] {
+  if root_pid <= 1 || station_sys::os_name() != "darwin" { return [] }
+  let max_pids = 64
+  let buf = Bytes::new(max_pids * 4)
+  let n = hs_darwin_descendant_pids(root_pid, bytes_data_ptr(buf), max_pids)
+  let out : Array[Int] = []
+  let count = if n > max_pids { max_pids } else if n < 0 { 0 } else { n }
+  for i in 0..<count {
+    let off = i * 4
+    let b0 = buf[off].to_int()
+    let b1 = buf[off + 1].to_int()
+    let b2 = buf[off + 2].to_int()
+    let b3 = buf[off + 3].to_int()
+    let pid = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+    if pid > 1 { out.push(pid) }
+  }
+  out
+}
+
+fn pty_descendant_pids(root_pid : Int) -> Array[Int] {
+  let os = station_sys::os_name()
+  if os == "linux" { return linux_descendant_pids(root_pid) }
+  if os == "darwin" { return darwin_descendant_pids(root_pid) }
+  []
+}
+
 // Waits off-actor until killed Kiro login child exits (PID-reuse-safe via `proc_start_ticks`, bounded at 300 ms,
 // aborting immediately if a newer login already superseded `(data_dir, gen)`) before finalizing SQLite/WAL.
 fn kiro_wait_and_finish_aside(w : World, killed_pid : Int, start_ticks : Option[Int64], data_dir : String, gen : Int64) -> Unit {
@@ -483,14 +649,14 @@ fn kiro_wait_and_finish_aside(w : World, killed_pid : Int, start_ticks : Option[
   let _ = kiro_run_scheduled_finalize(data_dir, gen)
 }
 
-// Kills `p.child` (including Linux `script` setsid descendants) and finalizes PTY state; for Kiro logins whose
+// Kills `p.child` (including Linux/macOS `script` setsid descendants) and finalizes PTY state; for Kiro logins whose
 // child was just killed, registers a generation-guarded deferred finalize and offloads waiting to `WaitPool`.
 fn ProfileLogins::kill_and_finalize_pty(self : ProfileLogins, p : ProfileLogin, sig : Int, succeeded : Bool, async_wait~ : Bool = true) -> Unit {
   let (killed_pid, start_ticks) = match p.child {
     Some(ch) => {
       let pid = ch.pid
       let ticks = station_sys::proc_start_ticks(pid)
-      let desc = linux_descendant_pids(pid)
+      let desc = pty_descendant_pids(pid)
       for dpid in desc { let _ = station_sys::proc_kill(dpid, station_sys::SIG_TERM, false) }
       let _ = ch.kill(sig, true)
       if sig == station_sys::SIG_KILL {
@@ -528,6 +694,7 @@ fn profile_login_exit_error(p : ProfileLogin) -> String {
   let why = profile_login_exit_said(p)
   let asked = station_devices::callback_error(p.page.asked_url())
   let refused = if asked.is_some() { asked } else { station_devices::callback_error(p.page.current_url()) }
+  p.callback_error = refused
   match refused {
     Some(reason) => {
       let _ = host_shim::write_stderr_line("login: the sign-in page returned an error (" + p.id + "): " + reason)
@@ -543,7 +710,7 @@ fn profile_login_exit_said(p : ProfileLogin) -> String {
     Some(h) if (h.too_old)(strip_ansi_full(p.raw_output)) => return ultra_too_old(h, p.words)
     _ => ()
   }
-  let said = station_common::tail_lines(strip_ansi_full(p.raw_output), 4, 600)
+  let said = host_upkeep::without_url_logins(station_common::tail_lines(strip_ansi_full(p.raw_output), 4, 600))
   if said != "" { return said }
   p.words.tr("station.login.exited", [("code", match p.exit_code { Some(c) => c.to_string(); None => "signal" })])
 }

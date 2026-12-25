@@ -22,6 +22,21 @@ export type Request = {
   /// The device no longer waits for this request (only reads use it).
   signal?: AbortSignal;
   hubEvents?: HubEventStream;
+  /// Its row in the store, for a keyed write kept across processes (api/kept-writes.ts).
+  kept?: KeptWrite;
+};
+
+/// A keyed write whose effect must not come twice, kept in the store across processes (api/kept-writes.ts): for the
+/// route that does it.
+export type KeptWrite = {
+  /// Begun before under this key, by the process before or this one, and what came of it is not known: not to be done.
+  readonly begunBefore: boolean;
+  /// Kept as begun, just before what is done elsewhere; a refusal where it cannot be: then it is not to be done.
+  begin(): void;
+  /// Its answer (a JSON body) kept in the store's transaction that does it, or just before what it does.
+  put(status: number, body: string): void;
+  /// Nothing was done after all: its row gone.
+  drop(): void;
 };
 
 /// Its answer, as the mesh's wire writes it (mesh/wire.ts `send`), plus internal admin hints (`noCache`).
@@ -150,8 +165,8 @@ export const thrownRefusal = (e: unknown, status: number): Refused =>
   e instanceof Refused ? e : new Refused(status, (e as Error)?.message, { errorCode: errorCodeOf(e) });
 
 /// A request's JSON object (`read_json`): nothing is `{}`, as is anything not an object; more than a megabyte refused.
-export function input(r: Request): Record<string, any> {
-  if (r.body.length > 1_000_000) throw genericRefusal(413, "request too large");
+export function input(r: Request, limit = 1_000_000): Record<string, any> {
+  if (r.body.length > limit) throw genericRefusal(413, "request too large");
   if (r.body.length === 0) return {};
   let value: unknown;
   try {

@@ -1,0 +1,270 @@
+///| Unit tests for signed `SoftwareBody` (`stillfail-rig-software/1`),
+///| `RigGrants::verify_software` freshness & persisted monotonic seq replay guard,
+///| and `Rig::heard("rig.software")` dispatch & freeze gating.
+
+import "form"
+
+fn make_software_body(
+  sub : String,
+  ws : String,
+  rig : String,
+  action : String,
+  auto_opt : Option[Bool],
+  seq : Int64,
+  at : Int64,
+) -> form::Json {
+  let fs : Array[(String, form::Json)] = [
+    ("v", form::Json::Num(1.0)),
+    ("sub", form::Json::Str(sub)),
+    ("ws", form::Json::Str(ws)),
+    ("rig", form::Json::Str(rig)),
+    ("action", form::Json::Str(action)),
+    ("seq", form::Json::Num(seq.to_double())),
+    ("at", form::Json::Num(at.to_double())),
+  ]
+  match auto_opt {
+    Some(on) => fs.push(("auto", form::Json::Bool(on)))
+    None => ()
+  }
+  form::Json::Obj(fs)
+}
+
+test "software: parse_signed_software enforces action/auto rules" {
+  let rc = default_rig_crypto()
+  let owner = make_person("lin@example.com", 41, rc.lock_crypto)
+  let ws = "01SWWS0001"
+  let rig_id = "1111111111111111111111111111111111111111111111111111111111111111"
+  let now_s = 1800000000L
+
+  let auto_missing = sign_rig_stmt(Kind::Software, make_software_body("lin@example.com", ws, rig_id, "auto", None, 2L, now_s), owner.first)
+  assert_true(parse_signed_software(auto_missing) is None, "action=auto missing auto must be rejected")
+
+  let update_with_auto = sign_rig_stmt(Kind::Software, make_software_body("lin@example.com", ws, rig_id, "update", Some(false), 3L, now_s), owner.first)
+  assert_true(parse_signed_software(update_with_auto) is None, "action=update with auto must be rejected")
+
+  let check_with_auto = sign_rig_stmt(Kind::Software, make_software_body("lin@example.com", ws, rig_id, "check", Some(true), 4L, now_s), owner.first)
+  assert_true(parse_signed_software(check_with_auto) is None, "action=check with auto must be rejected")
+
+  let update_ok = sign_rig_stmt(Kind::Software, make_software_body("lin@example.com", ws, rig_id, "update", None, 5L, now_s), owner.first)
+  assert_true(parse_signed_software(update_ok) is Some(_), "action=update without auto must parse")
+
+  let check_ok = sign_rig_stmt(Kind::Software, make_software_body("lin@example.com", ws, rig_id, "check", None, 6L, now_s), owner.first)
+  assert_true(parse_signed_software(check_ok) is Some(_), "action=check without auto must parse")
+}
+
+test "software: verify_software enforces owner, freshness, and persisted monotonic seq across reload" {
+  let rc = default_rig_crypto()
+  let owner = make_person("lin@example.com", 42, rc.lock_crypto)
+  let other = make_person("chen@example.com", 43, rc.lock_crypto)
+  let ws = "01SWWS0002"
+  let rig_id = "2222222222222222222222222222222222222222222222222222222222222222"
+  let peer = "3333333333333333333333333333333333333333333333333333333333333333"
+  let now_s = 1800000000L
+  let now_ms = now_s * 1000L
+  let kept_box : Array[Option[String]] = [None]
+
+  let make_grants = fn() -> RigGrants {
+    let rig_ws = RigWs::{ id: rig_id, workspace: ws, owner: "lin@example.com", person: owner.genesis }
+    RigGrants::new(GrantsDeps::{
+      read_text: fn() -> Option[String] { kept_box[0] },
+      write_text: fn(t : String) -> Result[Unit, String] { kept_box[0] = Some(t); Ok(()) },
+      now_ms: fn() -> Int64 { now_ms },
+      self_for: fn(w : String) -> Option[RigWs] { if w == ws { Some(rig_ws) } else { None } },
+      workspaces: fn() -> Array[RigWs] { [rig_ws] },
+      busy: fn(_w : String, _s : String, _se : String) -> Bool { false },
+      stop: fn(_w : String, _s : String, _se : String) -> Unit {},
+      running: fn() -> Array[RunningChat] { [] },
+      ended: fn(_e : Ended) -> Unit {},
+      cut: fn(_w : String, _d : String, _s : Option[String], _se : Option[String]) -> Unit {},
+      changed: fn(_w : String) -> Unit {},
+      held: false,
+      crypto: rc,
+    })
+  }
+
+  let g1 = make_grants()
+  let s1 = sign_rig_stmt(Kind::Software, make_software_body("lin@example.com", ws, rig_id, "auto", Some(true), 10L, now_s), owner.first)
+  match g1.verify_software(ws, s1, Some(owner.chain)) {
+    Ok(parsed) => assert_true(parsed.body.action == "auto" && parsed.body.auto == Some(true) && parsed.body.seq == 10L, "seq 10 accepted")
+    Err(e) => panic("expected seq 10 Ok, got: " + e.message)
+  }
+
+  // Replaying same or older seq is rejected immediately.
+  match g1.verify_software(ws, s1, Some(owner.chain)) {
+    Err(e) => assert_true(e.code is RefusalCode::StaleSettings, "replay seq 10 rejected as StaleSettings")
+    Ok(_) => panic("replay seq 10 must fail")
+  }
+  let s_older = sign_rig_stmt(Kind::Software, make_software_body("lin@example.com", ws, rig_id, "check", None, 9L, now_s), owner.first)
+  match g1.verify_software(ws, s_older, Some(owner.chain)) {
+    Err(e) => assert_true(e.code is RefusalCode::StaleSettings, "older seq 9 rejected")
+    Ok(_) => panic("older seq 9 must fail")
+  }
+
+  // Expired (> 300s old or > 300s in future) is rejected without advancing seq.
+  let s_expired = sign_rig_stmt(Kind::Software, make_software_body("lin@example.com", ws, rig_id, "update", None, 11L, now_s - 301L), owner.first)
+  match g1.verify_software(ws, s_expired, Some(owner.chain)) {
+    Err(e) => assert_true(e.code is RefusalCode::Expired, "expired past rejected")
+    Ok(_) => panic("expired past must fail")
+  }
+  let s_future = sign_rig_stmt(Kind::Software, make_software_body("lin@example.com", ws, rig_id, "update", None, 11L, now_s + 301L), owner.first)
+  match g1.verify_software(ws, s_future, Some(owner.chain)) {
+    Err(e) => assert_true(e.code is RefusalCode::Expired, "expired future rejected")
+    Ok(_) => panic("expired future must fail")
+  }
+
+  // Non-owner rejected.
+  let s_other = sign_rig_stmt(Kind::Software, make_software_body("chen@example.com", ws, rig_id, "check", None, 12L, now_s), other.first)
+  match g1.verify_software(ws, s_other, None) {
+    Err(e) => assert_true(e.code is RefusalCode::WrongOwner, "non-owner rejected")
+    Ok(_) => panic("non-owner must fail")
+  }
+
+  // Reload from persisted grants.json: seq 10 still rejected, seq 11 accepted via Rig::heard.
+  let g2 = make_grants()
+  match g2.verify_software(ws, s1, None) {
+    Err(e) => assert_true(e.code is RefusalCode::StaleSettings, "reloaded grants still rejects seq 10")
+    Ok(_) => panic("reloaded grants must reject replayed seq 10")
+  }
+
+  let seen_actions : Array[String] = []
+  let rig = Rig::new(
+    g2,
+    CommandLog::new("/tmp/rig-sw-test.log", MemLogFs::new().backend()),
+    RigModuleDeps::{
+      boot: "boot-sw",
+      now_ms: fn() -> Int64 { now_ms },
+      is_rig_workspace: fn(w : String) -> Bool { w == ws },
+      owner_meta: fn(_w : String) -> Option[RigOwnerMeta] { None },
+      on_pending_lock: fn(_w : String, _h : String) -> Result[Unit, String] { Ok(()) },
+      on_full_pending: fn(_w : String, _a : Int64) -> Result[Unit, String] { Ok(()) },
+      on_join: fn(_t : String, _p : String, _l : Option[String], _w : String) -> Result[JoinResult, String] { Err("unused") },
+      on_software: fn(_w : String, body : SoftwareBody) -> Result[form::Json, String] {
+        seen_actions.push(body.action)
+        Ok(form::Json::Obj([("ok", form::Json::Bool(true))]))
+      },
+      on_network: default_on_network,
+      reach_device: fn(_d : Device) -> Result[() -> Unit, String] { Err("unused") },
+      stop_session: fn(_w : String, _s : String, _se : String) -> Unit {},
+      running: fn() -> Array[RunningChat] { [] },
+    },
+  )
+
+  let s11 = sign_rig_stmt(Kind::Software, make_software_body("lin@example.com", ws, rig_id, "update", None, 11L, now_s), owner.first)
+  let req11 = form::Json::Obj([
+    ("method", form::Json::Str("rig.software")),
+    ("signed", s11),
+  ])
+  match rig.heard(peer, req11, ws) {
+    Ok(_) => assert_true(seen_actions.length() == 1 && seen_actions[0] == "update", "rig.software dispatched on_software")
+    Err(e) => panic("rig.software failed: " + e.message)
+  }
+
+  // rig.describe exposes softwareSeq so other devices / restarts advance past the persisted floor.
+  let desc = rig.described(ws)
+  let desc_sw_seq = match desc {
+    form::Json::Obj(fs) => match form::json_obj_get(fs, "rig") {
+      Some(form::Json::Obj(rfs)) => match form::json_obj_get(rfs, "softwareSeq") {
+        Some(form::Json::Num(n)) => n.to_int64()
+        _ => -1L
+      }
+      _ => -1L
+    }
+    _ => -1L
+  }
+  assert_true(desc_sw_seq == 11L, "rig.describe exposes softwareSeq=11")
+
+  // Freeze blocks rig.software.
+  rig.freeze.workspaces.set(ws, true)
+  let s12 = sign_rig_stmt(Kind::Software, make_software_body("lin@example.com", ws, rig_id, "check", None, 12L, now_s), owner.first)
+  let req12 = form::Json::Obj([
+    ("method", form::Json::Str("rig.software")),
+    ("signed", s12),
+  ])
+  match rig.heard(peer, req12, ws) {
+    Err(e) => assert_true(e.code is RefusalCode::Frozen, "frozen rig rejects rig.software")
+    Ok(_) => panic("frozen rig must reject rig.software")
+  }
+}
+
+test "rig.network: parses, verifies, persists networkSeq floor, and dispatches on_network" {
+  let rc = default_rig_crypto()
+  let owner = make_person("lin@example.com", 44, rc.lock_crypto)
+  let ws = "01NETWS001"
+  let rig_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let now_s = 1_750_000_000L
+  let now_ms = now_s * 1000L
+  let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("sub", form::Json::Str("lin@example.com")), ("ws", form::Json::Str(ws)),
+    ("rig", form::Json::Str(rig_id)), ("dht", form::Json::Bool(false)), ("seq", form::Json::Num(7.0)),
+    ("at", form::Json::Num(now_s.to_double())),
+  ])
+  let signed = sign_rig_stmt(Kind::Network, body, owner.first)
+  match parse_signed_network(signed) {
+    Some(p) => assert_true(!p.body.dht && p.body.seq == 7L, "parsed network body")
+    None => panic("parse_signed_network failed")
+  }
+  let kept_box : Array[Option[String]] = [None]
+  let rig_ws = RigWs::{ id: rig_id, workspace: ws, owner: "lin@example.com", person: owner.genesis }
+  let g = RigGrants::new(GrantsDeps::{
+    read_text: fn() -> Option[String] { kept_box[0] },
+    write_text: fn(s : String) -> Result[Unit, String] { kept_box[0] = Some(s); Ok(()) },
+    now_ms: fn() -> Int64 { now_ms },
+    self_for: fn(w : String) -> Option[RigWs] { if w == ws { Some(rig_ws) } else { None } },
+    workspaces: fn() -> Array[RigWs] { [rig_ws] },
+    busy: fn(_w : String, _s : String, _se : String) -> Bool { false },
+    stop: fn(_w : String, _s : String, _se : String) -> Unit {},
+    running: fn() -> Array[RunningChat] { [] },
+    ended: fn(_e : Ended) -> Unit {},
+    cut: fn(_w : String, _d : String, _s : Option[String], _se : Option[String]) -> Unit {},
+    changed: fn(_w : String) -> Unit {},
+    held: false,
+    crypto: rc,
+  })
+  let _ = g.take_chain(ws, Some(owner.chain))
+  let seen_dht : Array[Bool] = []
+  let rig = Rig::new(
+    g,
+    CommandLog::new("/tmp/rig-net-test.log", MemLogFs::new().backend()),
+    RigModuleDeps::{
+      boot: "boot-net",
+      now_ms: fn() -> Int64 { now_ms },
+      is_rig_workspace: fn(w : String) -> Bool { w == ws },
+      owner_meta: fn(_w : String) -> Option[RigOwnerMeta] { None },
+      on_pending_lock: fn(_w : String, _h : String) -> Result[Unit, String] { Ok(()) },
+      on_full_pending: fn(_w : String, _a : Int64) -> Result[Unit, String] { Ok(()) },
+      on_join: fn(_t : String, _p : String, _l : Option[String], _w : String) -> Result[JoinResult, String] { Err("unused") },
+      on_software: default_on_software,
+      on_network: fn(_w : String, nb : NetworkBody) -> Result[form::Json, String] {
+        seen_dht.push(nb.dht)
+        Ok(form::Json::Obj([("ok", form::Json::Bool(true))]))
+      },
+      reach_device: fn(_d : Device) -> Result[() -> Unit, String] { Err("unused") },
+      stop_session: fn(_w : String, _s : String, _se : String) -> Unit {},
+      running: fn() -> Array[RunningChat] { [] },
+    },
+  )
+  let req = form::Json::Obj([("method", form::Json::Str("rig.network")), ("signed", signed)])
+  match rig.heard(peer, req, ws) {
+    Ok(_) => assert_true(seen_dht.length() == 1 && !seen_dht[0], "rig.network dispatched on_network")
+    Err(e) => panic("rig.network failed: " + e.message)
+  }
+  // Replay with same seq is rejected.
+  match rig.heard(peer, req, ws) {
+    Err(e) => assert_true(e.code is RefusalCode::StaleSettings, "replay rejected")
+    Ok(_) => panic("replay must fail")
+  }
+  // rig.describe exposes networkSeq=7.
+  let desc = rig.described(ws)
+  let desc_net_seq = match desc {
+    form::Json::Obj(fs) => match form::json_obj_get(fs, "rig") {
+      Some(form::Json::Obj(rfs)) => match form::json_obj_get(rfs, "networkSeq") {
+        Some(form::Json::Num(n)) => n.to_int64()
+        _ => -1L
+      }
+      _ => -1L
+    }
+    _ => -1L
+  }
+  assert_true(desc_net_seq == 7L, "rig.describe exposes networkSeq=7")
+}

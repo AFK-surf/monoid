@@ -1,0 +1,542 @@
+// What `sql_db` keeps of a store's schema (schema.pion), on real files: a plain write of rows in a transaction leaves
+// it usable, any other write does not and nothing of it outlives a rollback; what one connection learned of columns
+// and of rows' SQL is shared with the next on the same file under the schema cookie, and let go at once as another
+// process changes the schema or the file is made or written whole again; `has_schemas` and `has_columns` read the
+// cookie once for all they are asked; station_store's `has_column` asks through it.
+
+import "base_codec"
+import "host_shim"
+import "sql_db"
+import "sqlite_ffi"
+import "station_store"
+import "station_sys"
+
+let sct_counter : AtomicInt = AtomicInt::new(0)
+
+let SCT_ROW : String = "SELECT sql FROM sqlite_master WHERE type=? AND name=?"
+
+let SCT_SCAN : String = "SELECT rowid, type, name FROM sqlite_master"
+
+let SCT_BY_ROWID : String = "SELECT type, name, sql FROM sqlite_master WHERE rowid = ?"
+
+fn sct_dir(name : String) -> String {
+  let n = sct_counter.fetch_add(1)
+  let dir = station_sys::tmpdir() + "/sf-hm-schema-cache-" + name + "-" + host_shim::pid().to_string() + "-" + n.to_string()
+  let _ = station_sys::mkdir_p(dir)
+  dir
+}
+
+fn sct_remove(path : String) -> Unit {
+  for tail in ["", "-wal", "-shm", "-journal"] {
+    let _ = station_sys::unlink(path + tail)
+  }
+}
+
+/// What a connection asked: `[PRAGMA schema_version, a row by type and name, pragma_table_info, sqlite_master whole,
+/// a row by rowid]`.
+fn sct_counted(db : sql_db::Db) -> Array[Int] {
+  let c = [0, 0, 0, 0, 0]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if sql == SCT_ROW {
+      c[1] = c[1] + 1
+    } else if sql.contains("pragma_table_info") {
+      c[2] = c[2] + 1
+    } else if sql == SCT_SCAN {
+      c[3] = c[3] + 1
+    } else if sql == SCT_BY_ROWID {
+      c[4] = c[4] + 1
+    }
+  }))
+  db.set_timing_hook(Some(fn(_who : String, sql : String, _ms : Int64, _rows : Int, _failed : Option[String]) -> Unit {
+    if sql == "PRAGMA schema_version" {
+      c[0] = c[0] + 1
+    }
+  }))
+  c
+}
+
+fn sct_since(c : Array[Int], before : Array[Int]) -> String {
+  let parts : Array[String] = []
+  for i in 0..<c.length() {
+    parts.push((c[i] - before[i]).to_string())
+  }
+  parts.join(",")
+}
+
+fn sct_snap(c : Array[Int]) -> Array[Int] {
+  let out : Array[Int] = []
+  for v in c {
+    out.push(v)
+  }
+  out
+}
+
+fn sct_all(a : Array[Bool]) -> Bool {
+  for b in a {
+    if !b {
+      return false
+    }
+  }
+  true
+}
+
+fn sct_open(path : String, make : Bool) -> sql_db::Db {
+  let got = if make { sql_db::Db::create(path, wait_ms=5000) } else { sql_db::Db::attach(path, wait_ms=5000) }
+  match got {
+    Ok(d) => d
+    Err(e) => panic("open " + path + ": " + e.message)
+  }
+}
+
+fn sct_exec(db : sql_db::Db, sql : String) -> Unit {
+  match db.exec(sql) {
+    Ok(_) => ()
+    Err(e) => panic(sql + ": " + e.message)
+  }
+}
+
+fn sct_has(db : sql_db::Db, kind : String, name : String) -> Bool {
+  match db.has_schema(kind, name) {
+    Ok(b) => b
+    Err(e) => panic("has " + name + ": " + e.message)
+  }
+}
+
+fn sct_col(db : sql_db::Db, table : String, column : String) -> Bool {
+  match db.has_column(table, column) {
+    Ok(b) => b
+    Err(e) => panic("column " + table + "." + column + ": " + e.message)
+  }
+}
+
+fn sct_sql(db : sql_db::Db, kind : String, name : String) -> Option[String] {
+  match db.sqlite_master_sql(kind, name) {
+    Ok(s) => s
+    Err(e) => panic("sql of " + name + ": " + e.message)
+  }
+}
+
+fn sct_ext(path : String, sql : String) -> Unit {
+  let raw = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE) {
+    Ok(d) => d
+    Err(e) => panic("external open: " + e.message)
+  }
+  let done = raw.exec(sql)
+  let _ = raw.close()
+  match done {
+    Ok(_) => ()
+    Err(e) => panic("external " + sql + ": " + e.message)
+  }
+}
+
+fn sct_end(dir : String, paths : Array[String]) -> Unit {
+  sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Disabled)
+  sql_db::clear_shared_schema_cache()
+  for p in paths {
+    sct_remove(p)
+  }
+  let _ = station_sys::rmdir(dir)
+}
+
+test "schema: plain writes of rows in a transaction keep what is known of the schema, read no sqlite_master again" (w : World) {
+  station_sys::set_world(w)
+  sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Disabled)
+  let dir = sct_dir("dml")
+  let path = dir + "/dml.db"
+  let db = sct_open(path, true)
+  sct_exec(db, "CREATE TABLE a (x INTEGER, y TEXT); CREATE INDEX a_x ON a(x)")
+  let c = sct_counted(db)
+  let seen : Array[String] = []
+  let done = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let warm = [t.has_schema("table", "a")?, t.has_column("a", "x")?, t.sqlite_master_sql("index", "a_x")? is Some(_)]
+    seen.push(if warm[0] && warm[1] && warm[2] { "warm" } else { "cold" })
+    let before = sct_snap(c)
+    let _ = t.run("INSERT INTO a (x, y) VALUES (1, 'p')", [])?
+    let _ = t.run("UPDATE a SET y = 'q' WHERE x = 1", [])?
+    let _ = t.run("REPLACE INTO a (rowid, x, y) VALUES (1, 2, 'r')", [])?
+    let _ = t.run("DELETE FROM a WHERE x = 5", [])?
+    for _ in 0..<3 {
+      let again = [t.has_schema("table", "a")?, !t.has_schema("table", "b")?, t.has_column("a", "y")?, !t.has_column("a", "z")?, t.sqlite_master_sql("table", "a")? == Some("CREATE TABLE a (x INTEGER, y TEXT)")]
+      seen.push(if sct_all(again) { "ok" } else { "wrong" })
+      let _ = t.run("INSERT INTO a (x, y) VALUES (3, 's')", [])?
+    }
+    seen.push(sct_since(c, before))
+    Ok(())
+  })
+  debug_assert(done.is_ok(), "tx")
+  debug_assert(seen[0] == "warm" && seen[1] == "ok" && seen[2] == "ok" && seen[3] == "ok", "answers: " + seen.join(" "))
+  // the cookie read once as the transaction began, never after a write of rows; one column asked anew (y, z) apiece
+  debug_assert(seen[4] == "0,0,2,0,1", "after writes of rows (cookie,row,pti,scan,rowid): " + seen[4])
+  db.close()
+  sct_end(dir, [path])
+}
+
+test "schema: DDL, PRAGMA and statements not told apart in a transaction are seen inside and kept nowhere after a rollback" (w : World) {
+  station_sys::set_world(w)
+  sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Stat)
+  sql_db::clear_shared_schema_cache()
+  let dir = sct_dir("ddl")
+  let path = dir + "/ddl.db"
+  let db = sct_open(path, true)
+  sct_exec(db, "CREATE TABLE a (x INTEGER)")
+  let inside : Array[Bool] = []
+  let rolled = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    // what is known, then a DDL by `run` (a prepared write naming no table)
+    inside.push(t.has_schema("table", "a")? && !t.has_schema("table", "z")? && !t.has_column("a", "c")?)
+    let _ = t.run("CREATE TABLE z (q)", [])?
+    inside.push(t.has_schema("table", "z")?)
+    let _ = t.run("ALTER TABLE a ADD COLUMN c INTEGER", [])?
+    inside.push(t.has_column("a", "c")?)
+    inside.push(t.sqlite_master_sql("table", "z")? == Some("CREATE TABLE z (q)"))
+    Err(sql_db::sql_error(1, "roll back"))
+  })
+  debug_assert(rolled.is_err() && inside.length() == 4, "rolled back: " + inside.length().to_string())
+  debug_assert(inside[0] && inside[1] && inside[2] && inside[3], "its own DDL seen inside")
+  debug_assert(!sct_has(db, "table", "z") && !sct_col(db, "a", "c") && sct_sql(db, "table", "z") is None, "kept nothing of it")
+  let fresh = sct_open(path, false)
+  debug_assert(!sct_has(fresh, "table", "z") && !sct_col(fresh, "a", "c") && sct_sql(fresh, "table", "z") is None, "shared nothing of it")
+  fresh.close()
+  // a write SQLite's words would not tell apart (a WITH, an exec) is taken as changing the schema
+  let c = sct_counted(db)
+  let with_row = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    let _ = t.has_schema("table", "a")?
+    let before = c[1]
+    let _ = t.run("WITH v(n) AS (SELECT 1) INSERT INTO a (x) SELECT n FROM v", [])?
+    let _ = t.has_schema("table", "a")?
+    Ok(c[1] == before + 1)
+  })
+  debug_assert(with_row is Ok(true), "a WITH write asked sqlite_master as it came")
+  // the rolled-back cookie handed to the next change
+  sct_exec(db, "CREATE TABLE y (x)")
+  let again = sct_open(path, false)
+  debug_assert(sct_has(again, "table", "y") && !sct_has(again, "table", "z") && !sct_col(again, "a", "c"), "the cookie given again")
+  again.close()
+  db.close()
+  sct_end(dir, [path])
+}
+
+test "schema: columns and rows' SQL are shared between connections on a file and let go as the schema changes" (w : World) {
+  station_sys::set_world(w)
+  sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Stat)
+  sql_db::clear_shared_schema_cache()
+  let dir = sct_dir("shared")
+  let path = dir + "/s.db"
+  let db0 = sct_open(path, true)
+  sct_exec(db0, "CREATE TABLE a (x INTEGER, y TEXT); CREATE INDEX a_x ON a(x); CREATE TABLE u (k TEXT UNIQUE)")
+  db0.close()
+  let cols = [("a", "x"), ("a", "y"), ("a", "nope"), ("u", "k"), ("nope", "x")]
+  let rows = [("table", "a"), ("index", "a_x"), ("index", "sqlite_autoindex_u_1"), ("table", "nope")]
+  let db1 = sct_open(path, false)
+  let want_cols : Array[Bool] = []
+  for q in cols {
+    want_cols.push(sct_col(db1, q.0, q.1))
+  }
+  let want_rows : Array[Option[String]] = []
+  for q in rows {
+    want_rows.push(sct_sql(db1, q.0, q.1))
+  }
+  debug_assert(want_cols[0] && want_cols[1] && !want_cols[2] && want_cols[3] && !want_cols[4], "db1 columns")
+  debug_assert(want_rows[2] == Some("") && want_rows[3] is None && want_rows[0] == Some("CREATE TABLE a (x INTEGER, y TEXT)"), "db1 rows")
+  let db2 = sct_open(path, false)
+  let c = sct_counted(db2)
+  for i in 0..<cols.length() {
+    let got = sct_col(db2, cols[i].0, cols[i].1)
+    debug_assert(got == want_cols[i], "db2 column " + i.to_string())
+  }
+  for i in 0..<rows.length() {
+    let got = sct_sql(db2, rows[i].0, rows[i].1)
+    debug_assert(host_shim::opt_str_eq(got, want_rows[i]), "db2 row " + i.to_string())
+  }
+  debug_assert(c[1] == 0 && c[2] == 0 && c[3] == 0 && c[4] == 0, "db2 asked SQLite (cookie,row,pti,scan,rowid): " + sct_since(c, [0, 0, 0, 0, 0]))
+  // another process changes the schema: seen at once
+  sct_ext(path, "ALTER TABLE a ADD COLUMN c INTEGER")
+  debug_assert(sct_col(db2, "a", "c") && sct_col(db2, "a", "x"), "a column added beside")
+  debug_assert(sct_sql(db2, "table", "a") == Some("CREATE TABLE a (x INTEGER, y TEXT, c INTEGER)"), "its SQL after it")
+  sct_ext(path, "CREATE INDEX a_y ON a(y)")
+  debug_assert(sct_sql(db2, "index", "a_y") == Some("CREATE INDEX a_y ON a(y)"), "an index made beside")
+  sct_ext(path, "DROP TABLE u")
+  debug_assert(sct_sql(db2, "index", "sqlite_autoindex_u_1") is None && !sct_col(db2, "u", "k"), "a table dropped beside")
+  let db3 = sct_open(path, false)
+  debug_assert(sct_col(db3, "a", "c") && sct_sql(db3, "index", "a_y") is Some(_) && sct_sql(db3, "table", "u") is None, "the next connection")
+  db1.close()
+  db2.close()
+  db3.close()
+  // a URI and `:memory:` share nothing
+  let uri = "file:" + path
+  let u1 = sct_open(uri, false)
+  let _ = sct_col(u1, "a", "x")
+  u1.close()
+  let u2 = sct_open(uri, false)
+  let cu = sct_counted(u2)
+  debug_assert(sct_col(u2, "a", "x") && cu[2] == 1, "a URI shares nothing: " + cu[2].to_string())
+  u2.close()
+  let mem = sct_open(":memory:", true)
+  sct_exec(mem, "CREATE TABLE m (x)")
+  debug_assert(sct_col(mem, "m", "x") && !sct_col(mem, "m", "y"), "memory")
+  mem.close()
+  sct_end(dir, [path])
+}
+
+test "schema: what columns and rows' SQL a file shared is let go as it is made again or written whole" (w : World) {
+  station_sys::set_world(w)
+  // every file told apart as the same one, as an inode taken again would be: the path and cookie alone keep them apart
+  sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Fixed("file:schema-cache:1"))
+  sql_db::clear_shared_schema_cache()
+  let dir = sct_dir("remade")
+  let path = dir + "/r.db"
+  let src_path = dir + "/r-src.db"
+  let db1 = sct_open(path, true)
+  sct_exec(db1, "CREATE TABLE a (x)")
+  debug_assert(sct_col(db1, "a", "x") && sct_sql(db1, "table", "a") == Some("CREATE TABLE a (x)"), "first")
+  db1.close()
+  sct_remove(path)
+  let db2 = sct_open(path, true)
+  sct_exec(db2, "CREATE TABLE a (z)")
+  let fresh = sct_open(path, false)
+  debug_assert(!sct_col(fresh, "a", "x") && sct_col(fresh, "a", "z"), "made again: its own columns under the same cookie")
+  debug_assert(sct_sql(fresh, "table", "a") == Some("CREATE TABLE a (z)"), "made again: its own SQL")
+  let src = sct_open(src_path, true)
+  sct_exec(src, "CREATE TABLE a (q)")
+  match db2.backup_from(src) {
+    Ok(_) => ()
+    Err(e) => panic("backup: " + e.message)
+  }
+  let after = sct_open(path, false)
+  debug_assert(sct_col(after, "a", "q") && !sct_col(after, "a", "z"), "written whole: the backup's columns")
+  debug_assert(sct_sql(after, "table", "a") == Some("CREATE TABLE a (q)"), "written whole: the backup's SQL")
+  debug_assert(sct_col(fresh, "a", "q") && sct_sql(fresh, "table", "a") == Some("CREATE TABLE a (q)"), "a connection kept open")
+  fresh.close()
+  after.close()
+  src.close()
+  db2.close()
+  sct_end(dir, [path, src_path])
+}
+
+test "schema: has_schemas and has_columns read the cookie once and answer as asking one by one" (w : World) {
+  station_sys::set_world(w)
+  sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Disabled)
+  let dir = sct_dir("batch")
+  let path = dir + "/b.db"
+  let db = sct_open(path, true)
+  sct_exec(db, "CREATE TABLE a (x, y); CREATE INDEX a_x ON a(x); CREATE TRIGGER a_t AFTER INSERT ON a BEGIN SELECT 1; END; CREATE TABLE b (z)")
+  let names = [("table", "a"), ("index", "a_x"), ("trigger", "a_t"), ("table", "nope"), ("table", "b")]
+  let cols = [("a", "x"), ("a", "nope"), ("b", "z")]
+  let one_by_one_names : Array[Bool] = []
+  for q in names {
+    one_by_one_names.push(sct_has(db, q.0, q.1))
+  }
+  let one_by_one_cols : Array[Bool] = []
+  for q in cols {
+    one_by_one_cols.push(sct_col(db, q.0, q.1))
+  }
+  let other = sct_open(path, false)
+  let c = sct_counted(other)
+  let cold = match other.has_schemas(names) { Ok(g) => g; Err(e) => panic(e.message) }
+  debug_assert(c[0] <= 2 && c[3] <= 1, "cold names: " + sct_since(c, [0, 0, 0, 0, 0]))
+  let before = sct_snap(c)
+  let warm = match other.has_schemas(names) { Ok(g) => g; Err(e) => panic(e.message) }
+  debug_assert(sct_since(c, before) == "1,0,0,0,0", "warm names: " + sct_since(c, before))
+  let before_cols = sct_snap(c)
+  let cold_cols = match other.has_columns(cols) { Ok(g) => g; Err(e) => panic(e.message) }
+  debug_assert(sct_since(c, before_cols) == "2,0,3,0,0", "cold columns: " + sct_since(c, before_cols))
+  let before_warm = sct_snap(c)
+  let warm_cols = match other.has_columns(cols) { Ok(g) => g; Err(e) => panic(e.message) }
+  debug_assert(sct_since(c, before_warm) == "1,0,0,0,0", "warm columns: " + sct_since(c, before_warm))
+  for i in 0..<names.length() {
+    debug_assert(cold[i] == one_by_one_names[i] && warm[i] == one_by_one_names[i], "name " + i.to_string())
+  }
+  for i in 0..<cols.length() {
+    debug_assert(cold_cols[i] == one_by_one_cols[i] && warm_cols[i] == one_by_one_cols[i], "column " + i.to_string())
+  }
+  let before_empty = sct_snap(c)
+  let empty_names = match other.has_schemas([]) { Ok(g) => g.length(); Err(e) => panic(e.message) }
+  let empty_cols = match other.has_columns([]) { Ok(g) => g.length(); Err(e) => panic(e.message) }
+  debug_assert(empty_names == 0 && empty_cols == 0 && sct_since(c, before_empty) == "0,0,0,0,0", "nothing asked")
+  // a transaction with DDL of its own open: asked as it comes, the same answers
+  let inside = other.tx(fn(t : sql_db::Db) -> Result[(Array[Bool], Array[Bool]), sql_db::SqlError] {
+    t.exec("CREATE TABLE nope (x); ALTER TABLE b ADD COLUMN w")?
+    Ok((t.has_schemas(names)?, t.has_columns([("b", "w"), ("nope", "x"), ("a", "zz")])?))
+  })
+  match inside {
+    Ok((n, k)) => {
+      debug_assert(n[0] && n[1] && n[2] && n[3] && n[4], "names inside")
+      debug_assert(k[0] && k[1] && !k[2], "columns inside")
+    }
+    Err(e) => panic("inside: " + e.message)
+  }
+  other.close()
+  db.close()
+  sct_end(dir, [path])
+}
+
+test "schema: station_store has_column asks SQLite once across calls and connections" (w : World) {
+  station_sys::set_world(w)
+  sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Stat)
+  sql_db::clear_shared_schema_cache()
+  let dir = sct_dir("store")
+  let path = dir + "/st.db"
+  let db = sct_open(path, true)
+  sct_exec(db, "CREATE TABLE usage_files (speed TEXT)")
+  let c = sct_counted(db)
+  for _ in 0..<10 {
+    let has = station_store::has_column(db, "usage_files", "speed")
+    debug_assert(has is Ok(true), "speed")
+  }
+  let mut across = 0
+  for _ in 0..<10 {
+    let other = sct_open(path, false)
+    let co = sct_counted(other)
+    let has = station_store::has_column(other, "usage_files", "speed")
+    debug_assert(has is Ok(true), "speed across")
+    across = across + co[2]
+    other.close()
+  }
+  debug_assert(c[2] == 1 && across == 0, "pragma_table_info: " + c[2].to_string() + " then " + across.to_string())
+  db.close()
+  sct_end(dir, [path])
+}
+
+fn sct_reader_rounds(path : String, made : AtomicInt, rounds : Int) -> String {
+  for r in 0..<rounds {
+    let seen = made.load()
+    let db = match sql_db::Db::attach(path, wait_ms=5000) {
+      Ok(d) => d
+      Err(e) => return "attach: " + e.message
+    }
+    let mut wrong = ""
+    if seen > 0 {
+      let col = "c" + (seen - 1).to_string()
+      match db.has_column("base", col) {
+        Ok(true) => ()
+        Ok(false) => wrong = col + " missing after it was made, round " + r.to_string()
+        Err(e) => wrong = col + ": " + e.message
+      }
+      if wrong == "" {
+        match db.sqlite_master_sql("table", "base") {
+          Ok(Some(sql)) if sql.contains(col + " INTEGER") => ()
+          Ok(other) => wrong = "base sql without " + col + ": " + other.unwrap_or("<none>")
+          Err(e) => wrong = "base sql: " + e.message
+        }
+      }
+    }
+    if wrong == "" {
+      match db.has_columns([("base", "x"), ("base", "never")]) {
+        Ok(got) if got[0] && !got[1] => ()
+        Ok(_) => wrong = "base columns wrong in round " + r.to_string()
+        Err(e) => wrong = "columns: " + e.message
+      }
+    }
+    db.close()
+    if wrong != "" {
+      return wrong
+    }
+  }
+  ""
+}
+
+test "schema: threads sharing columns and rows' SQL while another changes the schema answer what is there" (w : World) {
+  station_sys::set_world(w)
+  sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Stat)
+  sql_db::clear_shared_schema_cache()
+  let dir = sct_dir("threads")
+  let path = dir + "/t.db"
+  let db0 = sct_open(path, true)
+  match db0.set_journal_wal() {
+    Ok(_) => ()
+    Err(e) => panic("wal: " + e.message)
+  }
+  sct_exec(db0, "CREATE TABLE base (x)")
+  db0.close()
+  let made = AtomicInt::new(0)
+  let readers = 4
+  let rounds = 60
+  let columns = 30
+  let said : Channel[String] = Channel::new(readers + 1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let ddl = match sql_db::Db::attach(path, wait_ms=5000) {
+        Ok(d) => d
+        Err(e) => {
+          let _ = said.send("ddl attach: " + e.message)
+          return
+        }
+      }
+      let mut wrong = ""
+      for i in 0..<columns {
+        match ddl.exec("ALTER TABLE base ADD COLUMN c" + i.to_string() + " INTEGER") {
+          Ok(_) => {
+            let _ = made.fetch_add(1)
+          }
+          Err(e) => {
+            wrong = "ddl " + i.to_string() + ": " + e.message
+            break
+          }
+        }
+        match ddl.has_column("base", "c" + i.to_string()) {
+          Ok(true) => ()
+          _ => {
+            wrong = "ddl does not see c" + i.to_string()
+            break
+          }
+        }
+      }
+      ddl.close()
+      let _ = said.send(wrong)
+    })
+    for _ in 0..<readers {
+      spawn(s, fn() -> Unit {
+        let _ = said.send(sct_reader_rounds(path, made, rounds))
+      })
+    }
+  })
+  said.close()
+  let mut heard = 0
+  while true {
+    match said.recv() {
+      Some(wrong) => {
+        debug_assert(wrong == "", "threads: " + wrong)
+        heard = heard + 1
+      }
+      None => break
+    }
+  }
+  debug_assert(heard == readers + 1 && made.load() == columns, "heard " + heard.to_string())
+  sct_end(dir, [path])
+}
+
+test "schema: clean TEMP snapshot columns never reach another connection or outlive DROP" (w : World) {
+  station_sys::set_world(w)
+  let dir = sct_dir("snapshot")
+  let path = dir + "/store.db"
+  let db = sct_open(path, true)
+  let other = sct_open(path, false)
+  let name = "history_session_snapshot_1"
+  sct_exec(db, "CREATE TEMP TABLE " + name + " AS SELECT 1 AS x")
+  let c = sct_counted(other)
+  sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Stat)
+  let own = db.has_column(name, "x")
+  let peer = other.has_column(name, "x")
+  let drop = db.exec("DROP TABLE temp." + name)
+  let gone = db.has_column(name, "x")
+  db.close()
+  other.close()
+  sct_end(dir, [path])
+  debug_assert(own is Ok(true) && peer is Ok(false) && c[2] == 1, "peer asked SQLite")
+  debug_assert(drop.is_ok() && gone is Ok(false), "no stale local answer")
+}
+
+test "schema: fresh init_schema creates usage_files with counter columns directly" (w : World) {
+  station_sys::set_world(w)
+  let dir = sct_dir("usage-files")
+  let path = dir + "/uf.db"
+  let db = sct_open(path, true)
+  match station_store::init_schema(db, wait_ms=5000) {
+    Ok(_) => ()
+    Err(e) => panic("init_schema: " + e.message)
+  }
+  debug_assert(sct_col(db, "usage_files", "counter_cutoff"), "counter_cutoff")
+  debug_assert(sct_col(db, "usage_files", "counter_anchor"), "counter_anchor")
+  debug_assert(sct_col(db, "usage_files", "speed"), "speed")
+  db.close()
+  sct_end(dir, [path])
+}

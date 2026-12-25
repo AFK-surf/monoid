@@ -5,6 +5,7 @@ import { createHash, createHmac } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { zstdDecompressSync } from "node:zlib";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { dirname, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -18,7 +19,8 @@ import { hearLines, type Line } from "../src/ops/log.ts";
 import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { claudeProject, resetTranscriptLocateCache } from "../src/read/transcript.ts";
 import type { NormalizedBackupConfig, NormalizedS3Target } from "../src/replica/backup-config.ts";
-import { Copies } from "../src/replica/copies.ts";
+import { Copies, FULL_TRANSCRIPT_SWEEP_MS, RETRY_MS, TRANSCRIPT_GATHER_MS } from "../src/replica/copies.ts";
+import type { Told } from "../src/replica/export.ts";
 import { loadLocalTranscriptFiles } from "../src/replica/manifest.ts";
 import { PeerPlace, serve } from "../src/replica/peers.ts";
 import { FolderPlace, level } from "../src/replica/places.ts";
@@ -36,9 +38,10 @@ import { CHUNK_GC_GRACE_MS, Exporter, nothingTold } from "./reference/replica-ex
 import { decodeBatch } from "./reference/replica-format.ts";
 import { takeBack } from "./reference/replica-restore.ts";
 import { InlineRunner } from "./reference/replica-work.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
-const skipMb = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
+const skipMb = readerSkip(binary, "stillfail-pion is not built here (pion/station/scripts/build.sh)");
 
 const scopes: Scope.Closeable[] = [];
 const closing: (() => Promise<void>)[] = [];
@@ -88,6 +91,8 @@ class MockS3Server {
 
   target(overrides: Partial<NormalizedS3Target> = {}): NormalizedS3Target {
     return {
+      ws: HOME,
+      legacy: true,
       id: "r2tr",
       name: "R2 Transcripts",
       endpoint: this.endpoint,
@@ -538,6 +543,10 @@ for (const restart of [false, true]) {
       worker = await start();
       await worker.copies.settleExport();
       await worker.copies.levelsSettled();
+      // (the failed try's backoff is kept across the restart, the deletion waiting or not: retried once it ends)
+      assert.ok(watermark() > 0);
+      await clock.move(5_000);
+      await worker.copies.levelsSettled();
     }
     assert.equal(watermark(), 0);
     assert.deepEqual(chunks(), []);
@@ -622,6 +631,7 @@ test("E2E (MoonBit reader + Mock S3 + PeerPlace): chunk dedup, includeTranscript
     fibers: fibersB,
     changed: () => {},
     restart: async () => null,
+    backup: () => ({ mode: "auto", stations: [], acceptOthers: true, s3: [] }),
   });
   closing.push(async () => {
     await copiesA.close();
@@ -1295,6 +1305,345 @@ test("Copies pass failure strictly respects exponential backoff even when told()
   assert.ok(seenSessions.includes("s3"));
 });
 
+test("Copies tells a whole transcript sweep first, the sessions changed alone after, whole on a removal and every 30 minutes", async () => {
+  const data = dataDir("tr-only");
+  const clock = testClock();
+  const fibers = new Fibers("copies-only", clock);
+  closing.push(async () => fibers.close());
+  let fail = false;
+  const told: Told[] = [];
+  const runner = {
+    places: async () => {},
+    pass: async (t: Told) => {
+      if (t.transcripts === true || t.transcriptSessions !== undefined) told.push(structuredClone(t));
+      if (fail) throw new Error("database is locked");
+      return { heads: {}, more: false, wrote: 0, read: 0, empty: false };
+    },
+    newGenerations: async () => {},
+    sources: async () => ({}),
+    close: async () => {},
+  };
+  const copies = new Copies({
+    data,
+    here: () => sid("a"),
+    places: () => ({ home: HOME, workspaces: [{ workspace: HOME, name: "a" }] }),
+    roster: () => [{ id: sid("a"), name: "a" }],
+    ask: async () => { throw new Error("offline"); },
+    runner,
+    fibers,
+    changed: () => {},
+    restart: async () => null,
+  });
+  closing.push(async () => copies.close());
+  const last = () => told[told.length - 1]!;
+
+  // None yet this run: whole.
+  copies.told({ type: "session", key: "chat:a" });
+  await clock.move(TRANSCRIPT_GATHER_MS);
+  assert.equal(told.length, 1);
+  assert.equal(last().transcripts, true);
+  assert.equal(last().transcriptSessions, undefined);
+
+  // A burst of changes: those sessions alone, each once.
+  copies.told({ type: "session", key: "chat:a" });
+  copies.told({ type: "conversation", key: "chat:b" });
+  copies.told({ type: "session", key: "chat:a" });
+  await clock.move(TRANSCRIPT_GATHER_MS);
+  assert.equal(told.length, 2);
+  assert.equal(last().transcripts, undefined);
+  assert.deepEqual(last().transcriptSessions, ["chat:a", "chat:b"]);
+
+  // A removal: whole at once, the gathered sessions with it, nothing told after.
+  copies.told({ type: "session", key: "chat:c" });
+  copies.told({ type: "sessionRemoved", key: "chat:d", ws: null });
+  await clock.move(1_000);
+  assert.equal(told.length, 3);
+  assert.equal(last().transcripts, true);
+  assert.equal(last().transcriptSessions, undefined);
+  await clock.move(TRANSCRIPT_GATHER_MS);
+  assert.equal(told.length, 3, "the gathered sessions went with the whole sweep");
+
+  // A failed pass keeps the sessions it was told for the next.
+  copies.told({ type: "session", key: "chat:e" });
+  await clock.move(1_000);
+  fail = true;
+  await clock.move(TRANSCRIPT_GATHER_MS - 1_000);
+  assert.equal(told.length, 4);
+  assert.deepEqual(last().transcriptSessions, ["chat:e"]);
+  fail = false;
+  await clock.move(RETRY_MS);
+  assert.equal(told.length, 5);
+  assert.deepEqual(last().transcriptSessions, ["chat:e"], "told again after the failure");
+  assert.equal(last().transcripts, undefined);
+
+  // 30 minutes after the last whole sweep: whole again.
+  await clock.move(FULL_TRANSCRIPT_SWEEP_MS);
+  copies.told({ type: "session", key: "chat:f" });
+  await clock.move(TRANSCRIPT_GATHER_MS);
+  assert.equal(last().transcripts, true);
+  assert.equal(last().transcriptSessions, undefined);
+});
+
+test("W31: Copies take the export's last whole sweep across a restart: no whole sweep told within 30 minutes of it, whole after", async () => {
+  const data = dataDir("tr-w31-age");
+  const clock = testClock();
+  const fibers = new Fibers("copies-w31-age", clock);
+  closing.push(async () => fibers.close());
+  const told: Told[] = [];
+  const runner = {
+    places: async () => {},
+    pass: async (t: Told) => {
+      told.push(structuredClone(t));
+      // (the last whole sweep ended 5 minutes before this run's first pass, as the export kept it)
+      return { heads: {}, more: false, wrote: 0, read: 0, empty: false, fullTranscriptsAgeMs: 5 * 60_000 + fibers.now() - start };
+    },
+    newGenerations: async () => {},
+    sources: async () => ({}),
+    close: async () => {},
+  };
+  const start = fibers.now();
+  const copies = new Copies({
+    data,
+    here: () => sid("a"),
+    places: () => ({ home: HOME, workspaces: [{ workspace: HOME, name: "a" }] }),
+    roster: () => [{ id: sid("a"), name: "a" }],
+    ask: async () => { throw new Error("offline"); },
+    runner,
+    fibers,
+    changed: () => {},
+    restart: async () => null,
+    backup: () => ({ mode: "manual", stations: [], acceptOthers: true, s3: [new MockS3Server().target({ endpoint: "http://127.0.0.1:9" })] }),
+  });
+  closing.push(async () => copies.close());
+  const transcriptTold = () => told.filter((t) => t.transcripts === true || t.transcriptSessions !== undefined);
+
+  // Restarted: the sessions changed are told alone, the export left to say whether it sweeps.
+  copies.told({ type: "session", key: "chat:a" });
+  await clock.move(TRANSCRIPT_GATHER_MS);
+  assert.ok(told.length >= 1);
+  assert.equal(told.filter((t) => t.transcripts === true).length, 0, "no whole sweep told");
+  assert.deepEqual(transcriptTold().at(-1)!.transcriptSessions, ["chat:a"]);
+  // 10 minutes on (15 after the export's last whole sweep): still the sessions alone.
+  await clock.move(10 * 60_000);
+  copies.told({ type: "session", key: "chat:b" });
+  await clock.move(TRANSCRIPT_GATHER_MS);
+  assert.equal(told.filter((t) => t.transcripts === true).length, 0, "within 30 minutes of the export's sweep: none");
+  assert.deepEqual(transcriptTold().at(-1)!.transcriptSessions, ["chat:b"]);
+  // 30 minutes after that sweep: whole.
+  await clock.move(15 * 60_000);
+  copies.told({ type: "session", key: "chat:c" });
+  await clock.move(TRANSCRIPT_GATHER_MS);
+  assert.equal(transcriptTold().at(-1)!.transcripts, true, "30 minutes after the export's sweep: whole");
+});
+
+test("W31: Copies never take a sweep the export ended 30 minutes ago or more for one just ended", async () => {
+  const clock = testClock();
+  const fibers = new Fibers("copies-w31-old", clock);
+  closing.push(async () => fibers.close());
+  const told: Told[] = [];
+  await clock.move(3_600_000);
+  const runner = {
+    places: async () => {},
+    pass: async (t: Told) => {
+      told.push(structuredClone(t));
+      // (the export spared its sweep at 29:59.9 and answered 200 ms later: 30:00.1 ago)
+      return { heads: {}, more: false, wrote: 0, read: 0, empty: false, fullTranscriptsAgeMs: FULL_TRANSCRIPT_SWEEP_MS + 100 };
+    },
+    newGenerations: async () => {},
+    sources: async () => ({}),
+    close: async () => {},
+  };
+  const copies = new Copies({
+    data: dataDir("tr-w31-old"),
+    here: () => sid("a"),
+    places: () => ({ home: HOME, workspaces: [{ workspace: HOME, name: "a" }] }),
+    roster: () => [{ id: sid("a"), name: "a" }],
+    ask: async () => { throw new Error("offline"); },
+    runner,
+    fibers,
+    changed: () => {},
+    restart: async () => null,
+    backup: () => ({ mode: "manual", stations: [], acceptOthers: true, s3: [new MockS3Server().target({ endpoint: "http://127.0.0.1:9" })] }),
+  });
+  closing.push(async () => copies.close());
+  copies.told({ type: "session", key: "chat:a" });
+  await clock.move(TRANSCRIPT_GATHER_MS);
+  const transcriptTold = told.filter((t) => t.transcripts === true || t.transcriptSessions !== undefined);
+  assert.equal(transcriptTold.at(-1)?.transcripts, true, "the next transcripts told: whole at once, not 30 minutes later");
+});
+
+test("W31: Copies count from a sweep the export ended before the clock's 0, and take a run's first sweep in one pass as their own", async () => {
+  const clock = testClock();
+  const fibers = new Fibers("copies-w31-zero", clock);
+  closing.push(async () => fibers.close());
+  const told: Told[] = [];
+  let answer: Record<string, unknown> = {};
+  const runner = {
+    places: async () => {},
+    pass: async (t: Told) => {
+      told.push(structuredClone(t));
+      return { heads: {}, more: false, wrote: 0, read: 0, empty: false, ...answer };
+    },
+    newGenerations: async () => {},
+    sources: async () => ({}),
+    close: async () => {},
+  };
+  const make = (tag: string) => {
+    const copies = new Copies({
+      data: dataDir(tag),
+      here: () => sid("a"),
+      places: () => ({ home: HOME, workspaces: [{ workspace: HOME, name: "a" }] }),
+      roster: () => [{ id: sid("a"), name: "a" }],
+      ask: async () => { throw new Error("offline"); },
+      runner,
+      fibers,
+      changed: () => {},
+      restart: async () => null,
+      backup: () => ({ mode: "manual", stations: [], acceptOthers: true, s3: [new MockS3Server().target({ endpoint: "http://127.0.0.1:9" })] }),
+    });
+    closing.push(async () => copies.close());
+    return copies;
+  };
+  const lastTranscripts = () => told.filter((t) => t.transcripts === true || t.transcriptSessions !== undefined).at(-1);
+  // The clock at 0: a sweep 29 minutes before it, said by the run's first pass.
+  answer = { fullTranscriptsAgeMs: 29 * 60_000 };
+  const copies = make("tr-w31-zero");
+  copies.told({ type: "session", key: "chat:a" });
+  await clock.move(TRANSCRIPT_GATHER_MS);
+  assert.deepEqual(lastTranscripts()?.transcriptSessions, ["chat:a"], "29.5 minutes after it: the session alone");
+  answer = {};
+  await clock.move(30_000);
+  copies.told({ type: "session", key: "chat:b" });
+  await clock.move(TRANSCRIPT_GATHER_MS);
+  assert.equal(lastTranscripts()?.transcripts, true, "30 minutes after it: whole, never counted from the clock's 0");
+  await copies.close();
+
+  // A run's first pass that swept whole itself (`sweptTranscripts`): its own sweep, its end now.
+  told.length = 0;
+  answer = { fullTranscriptsAgeMs: 0, sweptTranscripts: true };
+  const again = make("tr-w31-swept");
+  again.told({ type: "session", key: "chat:c" });
+  await clock.move(TRANSCRIPT_GATHER_MS);
+  answer = {};
+  await clock.move(29 * 60_000);
+  again.told({ type: "session", key: "chat:d" });
+  await clock.move(TRANSCRIPT_GATHER_MS);
+  assert.deepEqual(lastTranscripts()?.transcriptSessions, ["chat:d"], "within 30 minutes of its own sweep: the session alone");
+  await clock.move(60_000);
+  again.told({ type: "session", key: "chat:e" });
+  await clock.move(TRANSCRIPT_GATHER_MS);
+  assert.equal(lastTranscripts()?.transcripts, true, "30 minutes after: whole");
+});
+
+/// Copies whose export answers each pass only as the test says (`answer`), more to come or not: what each pass was told.
+function heldCopies(tag: string, clock: ReturnType<typeof testClock>, s3: NormalizedS3Target[]) {
+  const fibers = new Fibers(`copies-${tag}`, clock);
+  closing.push(async () => fibers.close());
+  const told: Told[] = [];
+  const waiting: ((more: boolean) => void)[] = [];
+  const called: (() => void)[] = [];
+  const runner = {
+    places: async () => {},
+    pass: (t: Told) =>
+      new Promise<{ heads: {}; more: boolean; wrote: number; read: number; empty: boolean }>((resolve) => {
+        told.push(structuredClone(t));
+        waiting.push((more) => resolve({ heads: {}, more, wrote: 0, read: 0, empty: false }));
+        called.shift()?.();
+      }),
+    newGenerations: async () => {},
+    sources: async () => ({}),
+    close: async () => {},
+  };
+  const copies = new Copies({
+    data: dataDir(tag),
+    here: () => sid("a"),
+    places: () => ({ home: HOME, workspaces: [{ workspace: HOME, name: "a" }] }),
+    roster: () => [{ id: sid("a"), name: "a" }],
+    ask: async () => { throw new Error("offline"); },
+    runner,
+    fibers,
+    changed: () => {},
+    restart: async () => null,
+    backup: () => ({ mode: "manual", stations: [], acceptOthers: true, s3 }),
+  });
+  closing.push(async () => {
+    while (waiting.length > 0) waiting.shift()!(false);
+    await copies.close();
+  });
+  /// The pass under way answered; resolves once the next one is asked (`next`) or at once.
+  const answer = async (more: boolean, next = more) => {
+    const asked = next ? new Promise<void>((r) => called.push(r)) : Promise.resolve();
+    waiting.shift()!(more);
+    await asked;
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  };
+  /// The first pass asked, once the clock reaches it.
+  const asked = async (ms: number) => {
+    const n = told.length;
+    await clock.move(ms);
+    assert.equal(told.length, n + 1, "a pass asked");
+  };
+  return { copies, told, answer, asked, last: () => told[told.length - 1]! };
+}
+
+test("Copies tell no whole sweep while one goes on over passes: the run's first, and every 30 minutes' (W22)", async () => {
+  const clock = testClock();
+  const target = new MockS3Server().target({ endpoint: "http://127.0.0.1:9" });
+  const { copies, told, answer, asked, last } = heldCopies("tr-w22", clock, [target]);
+  // The run's first pass: the export sweeps whole unasked, more to come.
+  copies.told({ type: "session", key: "chat:a" });
+  await asked(1_000);
+  assert.equal(last().transcripts, undefined);
+  assert.equal(last().noTranscripts, false);
+  await answer(true);
+  // 30 s into it the session changed is told alone, never a whole sweep after this one.
+  await clock.move(TRANSCRIPT_GATHER_MS - 1_000);
+  await answer(true);
+  assert.equal(last().transcripts, undefined, "30 s into the first sweep: no whole one");
+  assert.deepEqual(last().transcriptSessions, ["chat:a"]);
+  copies.told({ type: "session", key: "chat:b" });
+  await clock.move(TRANSCRIPT_GATHER_MS);
+  await answer(true);
+  assert.equal(last().transcripts, undefined, "a minute in: no whole one");
+  assert.deepEqual(last().transcriptSessions, ["chat:b"]);
+  // It ends: the sessions changed after it are told alone (its end kept).
+  await answer(false);
+  copies.told({ type: "session", key: "chat:c" });
+  await asked(1_000);
+  await clock.move(TRANSCRIPT_GATHER_MS - 1_000);
+  await answer(false, true);
+  assert.equal(last().transcripts, undefined);
+  assert.deepEqual(last().transcriptSessions, ["chat:c"]);
+  await answer(false);
+  assert.equal(told.filter((t) => t.transcripts === true).length, 0, "no whole sweep told");
+
+  // 30 minutes on: whole, over passes, the sessions changed meanwhile told alone every 30 s.
+  await clock.move(FULL_TRANSCRIPT_SWEEP_MS);
+  copies.told({ type: "session", key: "chat:d" });
+  await asked(1_000);
+  await clock.move(TRANSCRIPT_GATHER_MS - 1_000);
+  await answer(false, true);
+  assert.equal(last().transcripts, true, "every 30 minutes: whole");
+  await answer(true);
+  for (let i = 0; i < 4; i++) {
+    copies.told({ type: "session", key: `chat:s${i}` });
+    await clock.move(TRANSCRIPT_GATHER_MS);
+    await answer(true);
+    assert.equal(last().transcripts, undefined, `mid-sweep ${i}: no whole one`);
+    assert.deepEqual(last().transcriptSessions, [`chat:s${i}`]);
+  }
+  await answer(false);
+  assert.equal(told.filter((t) => t.transcripts === true).length, 1, "one whole sweep for its 30 minutes");
+  // Its end kept: a session changed after it is told alone.
+  copies.told({ type: "session", key: "chat:e" });
+  await asked(1_000);
+  await clock.move(TRANSCRIPT_GATHER_MS - 1_000);
+  await answer(false, true);
+  assert.equal(last().transcripts, undefined);
+  assert.deepEqual(last().transcriptSessions, ["chat:e"]);
+  await answer(false);
+});
+
 async function makeMbExportHelper(
   db: string,
   replica: string,
@@ -1400,7 +1749,7 @@ async function runLongSyncGraceRegression(mode: "ts" | "mb") {
   // Set up a PeerPlace whose putFile pauses on `oldTail` before `stat(source)` runs.
   const peerDir = dataDir(`tr-grace-peer-${mode}`);
   const peerFolder = new FolderPlace(join(peerDir, "replicas"));
-  const peerHandler = serve({ place: peerFolder, inWorkspace: () => true, hello: () => [] });
+  const peerHandler = serve({ place: peerFolder, inWorkspace: () => true, acceptOthers: () => true, hello: () => [] });
   let hitOldTail!: () => void;
   const oldTailReached = new Promise<void>((r) => {
     hitOldTail = r;
@@ -2571,12 +2920,14 @@ test("D75: more sessions than PASS_ROWS no longer starve the logs and transcript
   const now = 1_700_000_000_000;
   const modes: ("ts" | "mb")[] = binary !== null ? ["ts", "mb"] : ["ts"];
   const replicaOf = (mode: "ts" | "mb") => join(s.data, `replica-d75-${mode}`);
-  // A first export, caught up, by an exporter from before D71: it still holds a derived cache file of the brain.
+  // A first export, caught up, by an exporter from before D71: it still holds a derived cache file of the brain (and,
+  // from before W31, kept no end of its last whole sweep: the next run's first pass sweeps whole).
   const steps = s.prunedFiles.find((p) => p.includes(`${sep}steps${sep}`))!;
   for (const mode of modes) {
     assert.equal((await exportCaughtUp(mode, s, replicaOf(mode), now, 5)).at(-1)!.more, false);
     const state = new DatabaseSync(join(replicaOf(mode), "export.db"), { timeout: 5000 });
     try {
+      state.prepare("DELETE FROM meta WHERE k = 'full_transcripts_at'").run();
       state.prepare("INSERT INTO transcript_files (ws, path, room, size, mtime, mode, chunks_json) VALUES (?, ?, NULL, 1, 1, 420, '[]')").run(HOME, steps);
     } finally {
       state.close();
@@ -2700,7 +3051,7 @@ test("D75: MoonBit exporter validates head.json by content hash, never serves st
 
 // ── D76: a transcript sweep goes on where the pass budget cut it, and the derived caches go while it is cut ──
 
-type D76Opts = { files?: number; bytes?: number; deletes?: number; grace?: number };
+type D76Opts = { files?: number; bytes?: number; deletes?: number; grace?: number; sweepMs?: number };
 type D76Pass = { tr: string[]; trDel: string[]; more: boolean };
 
 /// The TS reference's or the reader's exporter of `s`, with the given transcript budgets.
@@ -2717,11 +3068,14 @@ async function d76Exporter(mode: "ts" | "mb", s: { db: string; data: string }, r
       transcriptPassBytes: opts.bytes,
       transcriptPassDeletes: opts.deletes,
       chunkGcGraceMs: opts.grace,
+      fullTranscriptSweepMs: opts.sweepMs,
       fold: false,
     });
     e.setPlaces({ home: HOME, workspaces });
     return {
-      pass: async (told: ReturnType<typeof nothingTold>) => e.pass(told) as { more: boolean },
+      pass: async (told: ReturnType<typeof nothingTold>) => e.pass(told) as { more: boolean; fullTranscriptsAgeMs?: number | null },
+      /// (the TS reference makes no chunk again: its chunks are never let go of)
+      sources: undefined as ((hashes: string[]) => Promise<Map<string, string>>) | undefined,
       newGenerations: async (after: number) => e.newGenerations(after),
       close: async () => e.close(),
     };
@@ -2731,10 +3085,13 @@ async function d76Exporter(mode: "ts" | "mb", s: { db: string; data: string }, r
   if (opts.bytes !== undefined) args.push("--transcript-pass-bytes", String(opts.bytes));
   if (opts.deletes !== undefined) args.push("--transcript-pass-deletes", String(opts.deletes));
   if (opts.grace !== undefined) args.push("--chunk-gc-grace-ms", String(opts.grace));
+  if (opts.sweepMs !== undefined) args.push("--full-transcript-sweep-ms", String(opts.sweepMs));
   const mb = await makeMbExportHelper(s.db, replica, s.data, sid("a"), 4096, args);
   await mb.places(clock.now, workspaces);
   return {
-    pass: async (told: ReturnType<typeof nothingTold>) => (await mb.pass(told, clock.now)) as { more: boolean },
+    pass: async (told: ReturnType<typeof nothingTold>) => (await mb.pass(told, clock.now)) as { more: boolean; fullTranscriptsAgeMs?: number | null },
+    /// Where each chunk is, made again from its transcript where gone from `chunks/` (the Pion export's cache).
+    sources: async (hashes: string[]) => new Map(Object.entries(await mb.sources(hashes, clock.now))),
     newGenerations: async (after: number) => {
       await mb.newGenerations(after, clock.now);
     },
@@ -3485,4 +3842,268 @@ test("noTranscripts: an export no place wants transcripts of lets go of every on
     }
   }
   if (byMode.mb !== undefined) assert.deepEqual(byMode.mb, byMode.ts, "MoonBit and the TS reference pass for pass");
+});
+
+// ── W27: a chunk found written charges a pass's transcript budget an eighth of its bytes (rounded up, its file in
+// `chunks/` or not); a brain's files are stat'ed with their directory's listing (Pion `Files::listing_with_stats`); the
+// TS reference and the Pion export pass for pass the same, and what they keep makes every transcript again ──
+
+/// `ws`'s transcript rows as kept: path, size, mtime, mode and chunks.
+function w27Rows(replica: string, ws: string): { path: string; size: number; mtime: number; mode: number; chunks_json: string }[] {
+  const state = new DatabaseSync(join(replica, "export.db"), { readOnly: true });
+  try {
+    return state.prepare("SELECT path, size, mtime, mode, chunks_json FROM transcript_files WHERE ws = ? ORDER BY path").all(ws).map((r) => ({ ...r })) as never;
+  } finally {
+    state.close();
+  }
+}
+
+/// The transcript records of `ws`'s batches not in `seen` (which they are added to), as written.
+function w27Records(replica: string, ws: string, seen: Set<string>): Record<string, unknown>[] {
+  const state = new DatabaseSync(join(replica, "export.db"), { readOnly: true });
+  let gen: string;
+  try {
+    gen = String((state.prepare("SELECT v FROM meta WHERE k = ?").get(`gen:${ws}`) as { v: string }).v);
+  } finally {
+    state.close();
+  }
+  const log = join(replica, "own", ws, gen, "log");
+  const out: Record<string, unknown>[] = [];
+  for (const b of readdirSync(log).filter((b) => !b.endsWith(".writing")).sort()) {
+    if (seen.has(`${gen}/${b}`)) continue;
+    seen.add(`${gen}/${b}`);
+    for (const l of decodeBatch(readFileSync(join(log, b))).lines) {
+      const r = JSON.parse(l) as Record<string, unknown>;
+      if (typeof r.tr === "string" || typeof r.tr_del === "string") out.push(r);
+    }
+  }
+  return out;
+}
+
+/// Every transcript `replica` keeps made again under `into` from its chunks alone: how many, each checked byte for byte
+/// against the file it was exported from.
+function w27Restore(replica: string, data: string, into: string): number {
+  let n = 0;
+  for (const r of w27Rows(replica, HOME)) {
+    const whole = Buffer.concat((JSON.parse(r.chunks_json) as string[]).map((h) => zstdDecompressSync(readFileSync(join(replica, "chunks", h)))));
+    const out = join(into, r.path.slice(data.length));
+    mkdirSync(dirname(out), { recursive: true });
+    writeFileSync(out, whole);
+    assert.equal(whole.length, r.size, `${r.path}: its size`);
+    assert.ok(readFileSync(out).equals(readFileSync(r.path)), `${r.path}: made again byte for byte`);
+    n++;
+  }
+  return n;
+}
+
+/// The W27 sweeps of `modes` on one station, each export's passes (as both write them) and rows.
+async function w27Sweeps(modes: ("ts" | "mb")[]) {
+  const s = makeAgyBrainStation();
+  closing.push(async () => s.store.close());
+  const workspaces = [{ workspace: HOME, name: "src" }];
+  const messages = join(s.brain, ".system_generated", "messages");
+  for (let i = 0; i < 300; i++) writeFileSync(join(messages, `w27-${String(i).padStart(3, "0")}.json`), `message ${i} ${"m".repeat(i % 37)}`);
+  /// Four chunks of 4 KiB, each unlike any other.
+  const body = (tag: string, chunks = 4) => Array.from({ length: chunks }, (_, k) => { const head = `${tag}-${k}:`; return head + "x".repeat(4096 - head.length); }).join("");
+  const big = (i: number) => join(s.brain, `big-${i}.md`);
+  const write = (p: string, b: string, at: number) => {
+    writeFileSync(p, b);
+    utimesSync(p, at, at);
+  };
+  /// A pass as both write it: more, the transcript records of its batches (chunk hashes and all), and its head's
+  /// transcripts and extent (the generation's name, its runs and batch names are made at random, each run its own).
+  type Pass = { more: boolean; records: Record<string, unknown>[]; head: unknown };
+  const byMode: Record<string, { passes: Pass[][]; rows: unknown[] }> = {};
+  for (const mode of modes) {
+    const replica = join(s.data, `replica-w27-${mode}`);
+    const clock = { now: 1_700_000_000_000 };
+    for (const name of readdirSync(s.brain)) if (/^(big|tail|edge)-/.test(name)) rmSync(join(s.brain, name), { force: true });
+    const passes: Pass[][] = [];
+    const seen = new Set<string>();
+    const passOf = (p: { more: boolean; heads: Record<string, Record<string, unknown>> }): Pass => {
+      const h = p.heads[HOME]!;
+      return {
+        more: p.more,
+        records: w27Records(replica, HOME, seen),
+        head: { to: h.to, batches: (h.batches as unknown[]).length, transcriptFiles: h.transcriptFiles, partial: h.partial, chats: h.chats, messages: h.messages },
+      };
+    };
+    /// Passes of a whole sweep until one says no more: each pass as both write it.
+    const sweep = async (e: Awaited<ReturnType<typeof d76Exporter>>) => {
+      const these: Pass[] = [];
+      clock.now += 10_000;
+      let p = passOf((await e.pass({ ...nothingTold(), transcripts: true })) as never);
+      these.push(p);
+      while (p.more) {
+        assert.ok(these.length < 100, `${mode}: the sweep ends`);
+        clock.now += 1_000;
+        p = passOf((await e.pass(nothingTold())) as never);
+        these.push(p);
+      }
+      passes.push(these);
+      return these.length;
+    };
+    const e = await d76Exporter(mode, s, replica, clock, workspaces, { bytes: 16384 });
+    try {
+      await sweep(e);
+      for (let i = 0; i < 4; i++) write(big(i), body(`big-${i}`), 1_700_000_100);
+      assert.equal(await sweep(e), 4, `${mode}: written, 16 KiB a file: a pass each`);
+      for (let i = 0; i < 4; i++) write(big(i), body(`big-${i}`), 1_700_000_200);
+      assert.equal(await sweep(e), 1, `${mode}: found written, 2 KiB a file: one pass`);
+      for (let i = 4; i < 40; i++) write(big(i), body(`big-${i}`), 1_700_000_300);
+      await sweep(e);
+      for (let i = 0; i < 40; i++) write(big(i), body(`big-${i}`), 1_700_000_400);
+      assert.equal(await sweep(e), 5, `${mode}: 40 files found written: 5 passes of 8`);
+      // A file far over the budget goes whole in one pass.
+      write(join(s.brain, "edge-large.md"), body("edge-large", 20), 1_700_000_500);
+      assert.equal(await sweep(e), 1, `${mode}: 80 KiB whole in one pass`);
+      // Every transcript made again from what is kept, into an empty directory.
+      assert.ok(w27Restore(replica, s.data, join(s.data, `restored-w27-${mode}`)) > 340, `${mode}: every transcript made again`);
+      // Chunks gone from `chunks/` (the cache let them go): found written still, an eighth each.
+      for (const h of readdirSync(join(replica, "chunks"))) rmSync(join(replica, "chunks", h));
+      for (let i = 0; i < 4; i++) write(big(i), body(`big-${i}`), 1_700_000_600);
+      assert.equal(await sweep(e), 1, `${mode}: their files gone, the chunks named before charge an eighth: one pass`);
+      // The Pion export makes them again from their transcripts (`sources`): every transcript made again from them.
+      if (e.sources !== undefined) {
+        const named = [...new Set(w27Rows(replica, HOME).flatMap((r) => JSON.parse(r.chunks_json) as string[]))];
+        assert.equal(readdirSync(join(replica, "chunks")).length, 0, `${mode}: no chunk left`);
+        const found = await e.sources(named);
+        assert.deepEqual(named.filter((h) => !found.has(h)), [], `${mode}: every chunk named made again`);
+        assert.ok(w27Restore(replica, s.data, join(s.data, `restored-w27-${mode}-again`)) > 340, `${mode}: every transcript made again from the chunks made again`);
+      }
+    } finally {
+      await e.close();
+    }
+    // Small files at a budget of 4 bytes: 3 bytes written charge 3 (two a pass), found written (3 + 7) / 8 = 1, never 0
+    // (four a pass); empty files charge nothing (one pass).
+    const tiny = await d76Exporter(mode, s, replica, clock, workspaces, { bytes: 4 });
+    try {
+      await sweep(tiny);
+      for (let i = 0; i < 10; i++) write(join(s.brain, `edge-tiny${i}.md`), `t${i}!`, 1_700_000_700);
+      assert.equal(await sweep(tiny), 5, `${mode}: 3 bytes written a file, two a pass`);
+      for (let i = 0; i < 10; i++) write(join(s.brain, `edge-tiny${i}.md`), `t${i}!`, 1_700_000_800);
+      assert.equal(await sweep(tiny), 3, `${mode}: found written, 1 byte a file, four a pass`);
+      for (let i = 0; i < 10; i++) write(join(s.brain, `edge-empty${i}.md`), "", 1_700_000_900);
+      assert.equal(await sweep(tiny), 1, `${mode}: empty files, one pass`);
+    } finally {
+      await tiny.close();
+    }
+    const rows = w27Rows(replica, HOME);
+    const paths = rows.map((r) => r.path);
+    for (let i = 0; i < 300; i++) assert.ok(paths.includes(join(messages, `w27-${String(i).padStart(3, "0")}.json`)), `${mode}: message ${i} exported`);
+    for (let i = 0; i < 10; i++) assert.equal(rows.find((r) => r.path === join(s.brain, `edge-empty${i}.md`))?.chunks_json, "[]", `${mode}: an empty file kept with no chunk`);
+    assert.equal(rows.find((r) => r.path === big(0))!.mtime, 1_700_000_600_000, `${mode}: the new mtime kept`);
+    byMode[mode] = { passes, rows };
+  }
+  return byMode;
+}
+
+test("W27: chunks found written charge an eighth of their bytes, a sweep of them one pass and still bounded (TS reference)", async () => {
+  await w27Sweeps(["ts"]);
+});
+
+test("W27: chunks found written charge an eighth of their bytes, pass for pass 0-diff (TS + Pion), chunks gone made again", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
+  const byMode = await w27Sweeps(["ts", "mb"]);
+  assert.deepEqual(byMode.mb!.passes.map((ps) => ps.map((p) => p.more)), byMode.ts!.passes.map((ps) => ps.map((p) => p.more)), "Pion and the TS reference: the same passes, more for more");
+  assert.deepEqual(byMode.mb!.rows, byMode.ts!.rows, "row for row, chunk for chunk");
+  assert.deepEqual(byMode.mb!.passes, byMode.ts!.passes, "record for record, head for head, pass for pass");
+});
+
+/// `meta("full_transcripts_at")` of an export (when its last whole transcript sweep ended), null where none is kept.
+function fullTranscriptsAt(replica: string): number | null {
+  const state = new DatabaseSync(join(replica, "export.db"), { readOnly: true });
+  try {
+    const r = state.prepare("SELECT v FROM meta WHERE k = 'full_transcripts_at'").get() as { v: string } | undefined;
+    return r === undefined ? null : Number(r.v);
+  } finally {
+    state.close();
+  }
+}
+
+test("W31: a whole transcript sweep kept across restarts spares a restart within 30 minutes its sweep; one older, cut short or with none wanted does not (TS + Pion)", async () => {
+  const s = makeAgyBrainStation();
+  closing.push(async () => s.store.close());
+  const modes: ("ts" | "mb")[] = binary !== null ? ["ts", "mb"] : ["ts"];
+  const [changed, other, gone] = [s.keptFiles[0]!, s.keptFiles[1]!, s.keptFiles[2]!];
+  type Step = { step: string; tr: string[]; trDel: string[]; more: boolean; age: number | null; at: number | null };
+  const byMode: Record<string, Step[]> = {};
+  for (const mode of modes) {
+    const replica = join(s.data, `replica-w31-full-${mode}`);
+    const clock = { now: 1_700_000_000_000 };
+    for (const p of s.keptFiles) writeFileSync(p, `content:${p}\n`);
+    const seen = new Set<string>();
+    const steps: Step[] = [];
+    /// One run of the export (a station started, then stopped): its passes until nothing more, what they wrote.
+    const run = async (step: string, told: Told[], opts: D76Opts = {}) => {
+      const e = await d76Exporter(mode, s, replica, clock, [{ workspace: HOME, name: "src" }], opts);
+      try {
+        let p = await e.pass(told[0] ?? nothingTold());
+        for (const t of told.slice(1)) p = await e.pass(t);
+        const got = d76Records(replica, HOME, seen);
+        const at = fullTranscriptsAt(replica);
+        steps.push({ step, ...got, more: p.more, age: p.fullTranscriptsAgeMs ?? null, at: at === null ? null : at - 1_700_000_000_000 });
+        return p;
+      } finally {
+        await e.close();
+      }
+    };
+    // The run's first pass sweeps whole: its end kept.
+    const first = await run("first", [nothingTold()]);
+    assert.equal(first.more, false, `${mode}: one pass`);
+    assert.equal(steps[0]!.tr.length, s.keptFiles.length, `${mode}: every transcript`);
+    assert.equal(fullTranscriptsAt(replica), clock.now, `${mode}: the sweep's end kept`);
+    assert.equal(first.fullTranscriptsAgeMs, 0, `${mode}: said 0 ms ago`);
+
+    // Restarted 10 minutes on, a file changed and one gone meanwhile unsaid: no sweep.
+    clock.now += 10 * 60_000;
+    writeFileSync(changed, "changed while away");
+    rmSync(gone);
+    const soon = await run("10 minutes on", [nothingTold()]);
+    assert.deepEqual([steps[1]!.tr, steps[1]!.trDel], [[], []], `${mode}: within 30 minutes no sweep`);
+    assert.equal(soon.fullTranscriptsAgeMs, 10 * 60_000, `${mode}: said 10 minutes ago`);
+    // A session told is still looked at alone.
+    await run("told alone", [{ ...nothingTold(), transcriptSessions: ["chat:agy-d71"] }]);
+    assert.deepEqual(steps[2]!.tr, [changed], `${mode}: the session told looked at`);
+    assert.equal(fullTranscriptsAt(replica), 1_700_000_000_000, `${mode}: a look at a session is no whole sweep`);
+
+    // Restarted 30 minutes after the sweep: swept whole, what went gone let go of.
+    clock.now += 20 * 60_000;
+    await run("30 minutes on", [nothingTold()]);
+    assert.deepEqual(steps[3]!.trDel, [gone], `${mode}: the sweep found the one gone`);
+    assert.equal(fullTranscriptsAt(replica), clock.now, `${mode}: a new end kept`);
+
+    // A sweep cut short: its end forgotten, so the next run sweeps again however soon.
+    writeFileSync(changed, "changed again");
+    writeFileSync(other, "other changed");
+    clock.now += 60_000;
+    const cut = await run("cut short", [{ ...nothingTold(), transcripts: true }], { files: 1 });
+    assert.equal(cut.more, true, `${mode}: cut short`);
+    assert.equal(fullTranscriptsAt(replica), null, `${mode}: no end kept`);
+    assert.equal(cut.fullTranscriptsAgeMs, undefined, `${mode}: none said`);
+    clock.now += 60_000;
+    const resumed = await run("after a cut", [nothingTold()]);
+    assert.equal(resumed.more, false);
+    assert.ok(steps[5]!.tr.length > 0, `${mode}: the next run swept`);
+    assert.equal(fullTranscriptsAt(replica), clock.now, `${mode}: its end kept`);
+
+    // No transcripts wanted: its end forgotten; wanted again within 30 minutes, the next run sweeps whole.
+    clock.now += 60_000;
+    await run("none wanted", [{ ...nothingTold(), noTranscripts: true }]);
+    assert.equal(fullTranscriptsAt(replica), null, `${mode}: none wanted, no end kept`);
+    clock.now += 60_000;
+    await run("wanted again", [{ ...nothingTold(), noTranscripts: false }]);
+    assert.equal(steps[7]!.tr.length, s.keptFiles.length - 1, `${mode}: every transcript packed again`);
+    assert.equal(fullTranscriptsAt(replica), clock.now);
+
+    // A clock gone back before the sweep's end: swept again.
+    clock.now -= 5 * 60_000;
+    await run("clock back", [nothingTold()]);
+    assert.equal(fullTranscriptsAt(replica), clock.now, `${mode}: swept, its end now`);
+    // A shorter spare (`--full-transcript-sweep-ms`): 2 minutes on, swept again.
+    clock.now += 2 * 60_000;
+    await run("short spare", [nothingTold()], { sweepMs: 60_000 });
+    assert.equal(fullTranscriptsAt(replica), clock.now, `${mode}: swept`);
+    byMode[mode] = steps;
+  }
+  if (byMode.mb !== undefined) assert.deepEqual(byMode.mb, byMode.ts, "Pion and the TS reference run for run");
 });

@@ -11,20 +11,20 @@ import "station_store"
 // and taken back once the last item it was lent for is here again and the other says nothing there runs on it
 // (`move.uses`). That file is the one record of what is lent: read for each turn and page, written whole as it changes.
 
-// Whether profile `p` can be lent for a move (accounts.ts `canLend`): a login of this station's, not its machine's,
-// whose login can be shared.
+// Whether profile `p` can be lent for a move (accounts.ts `canLend`): already shared by this station, not its
+// machine's, whose login can be shared.
 pub fn account_lendable(p : base_codec::Json) -> Bool {
-  !jtrue(p,"machine") && !borrowed_profile(p) && share_refusal(p).is_none()
+  !jtrue(p,"machine") && !borrowed_profile(p) && share_refusal(p).is_none() && jstr(jget(p,"share"),"id") != ""
 }
 
 // Whether profile `p` stays usable on station `here` after its host moves away (accounts.ts `usableHere`):
-// machine logins never go (`false`); unshared logins that can be shared become borrowed here when `share_moves` is
-// active; already-shared logins stay usable if `allow` includes `here` (or is not restricted); non-shareable logins
-// (e.g. Kimi, Cursor, Devin, SuperGrok) are gone from here once moved.
-pub fn account_usable_here(p : base_codec::Json, here : String, share_moves : Bool = true) -> Bool {
+// machine logins and unshared logins never stay usable here (moves never auto-share); already-shared logins stay
+// usable if `allow` includes `here` (or is not restricted).
+pub fn account_usable_here(p : base_codec::Json, here : String, share_moves : Bool = false) -> Bool {
+  let _ = share_moves
   if jtrue(p,"machine") { return false }
   let sh = jget(p,"share")
-  if jstr(sh,"id") == "" { return share_moves && share_refusal(p).is_none() }
+  if jstr(sh,"id") == "" { return false }
   if borrowed_profile(p) { return true }
   match jget(sh,"allow") {
     Arr(xs) => {
@@ -41,21 +41,32 @@ pub fn move_accounts_request_for(data : String, cfg : base_codec::Json, here : S
   let profiles = match jget(cfg,"profiles") { Arr(a) => a; _ => [] }
   let asked : Array[(String,base_codec::Json)] = []
   let machines : Array[(String,base_codec::Json)] = []
+  let runtimes : Array[(String,base_codec::Json)] = []
+  let known = load_accounts_known(data)
+  let known_updates : Map[String, base_codec::Json] = Map::new()
   let seen_a : Array[String] = []
   let seen_m : Array[String] = []
   for p in profiles {
     let pid = jstr(p,"id")
     if pid == "" { continue }
-    let id = account_item_of(p,pid,here)
-    match account_of(p,here) {
-      Some(a) => if !seen_a.contains(id) { seen_a.push(id); asked.push((id,a)) }
+    let account = account_of(p,here)
+    let id = account_item_id_of(pid,account)
+    match account {
+      Some(a) => {
+        remember_account(known,known_updates,here,pid,a)
+        if seen_a.contains(id) { continue }
+        seen_a.push(id)
+        asked.push((id,a))
+        let rts = profile_runtimes_of(p)
+        if rts.length() > 0 { runtimes.push((id,station_common::json_str_arr(rts))) }
+      }
       None => if jtrue(p,"machine") && jstr(p,"runtime") != "" && !seen_m.contains(id) {
         seen_m.push(id)
         machines.push((id,base_codec::json_str(jstr(p,"runtime"))))
       }
     }
   }
-  let known = load_accounts_known(data)
+  persist_accounts_known(data, known_updates)
   for pid in known.keys() {
     match known.get(pid) {
       Some(a) => {
@@ -69,11 +80,13 @@ pub fn move_accounts_request_for(data : String, cfg : base_codec::Json, here : S
     }
   }
   if asked.length() == 0 && machines.length() == 0 { return None }
-  Some(base_codec::json_obj([
+  let fields : Array[(String,base_codec::Json)] = [
     ("method",base_codec::json_str("move.accounts")),
     ("accounts",base_codec::json_obj(asked)),
     ("machines",base_codec::json_obj(machines)),
-  ]))
+  ]
+  if runtimes.length() > 0 { fields.push(("runtimes",base_codec::json_obj(runtimes))) }
+  Some(base_codec::json_obj(fields))
 }
 
 // The accounts module's items of the chats' profiles `used` (ids in `profiles`, config.json's), each where it stands: here, lent (`lentTo`:
@@ -82,10 +95,14 @@ pub fn move_accounts_request_for(data : String, cfg : base_codec::Json, here : S
 // login, which cannot go. When `to != ""` and `peer_accounts_err != ""` (peer did not answer), strictly obeys
 // `move/AGENTS.md` ("A plan never guesses about the other"): marks every non-machine account `cannot = unanswered`,
 // `again = true`, `state = here` without falling back to `borrowed_profile`.
-fn account_items(lang : Words, here : String, to : String, profiles : Array[base_codec::Json], used : Array[String], lent : LentLog, mapped : Map[String,String], chats_by_profile : Map[String,Array[String]], name : (String) -> String, peer_accounts : Option[base_codec::Json] = None, peer_accounts_err : String = "", share_moves : Bool = true) -> Array[base_codec::Json] {
+fn account_items(lang : Words, here : String, to : String, profiles : Array[base_codec::Json], used : Array[String], lent : LentLog, mapped : Map[String,String], chats_by_profile : Map[String,Array[String]], name : (String) -> String, peer_accounts : Option[base_codec::Json] = None, peer_accounts_err : String = "", share_moves : Bool = false) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   let seen : Array[String] = []
   let peer_failed = to != "" && peer_accounts_err != ""
+  let peer_console_only = to != "" && !peer_failed && match peer_accounts {
+    Some(ans) => jget(ans,"consoleOnly") is Bool(true)
+    None => false
+  }
   for pid in used {
     match profile_in(profiles,pid) {
       None => {
@@ -134,6 +151,8 @@ fn account_items(lang : Words, here : String, to : String, profiles : Array[base
         } else if peer_failed {
           fields.push(("cannot",base_codec::json_str(lang.tr("station.move.sched.unanswered",[]))))
           fields.push(("again",base_codec::json_bool(true)))
+        } else if peer_console_only && !there {
+          fields.push(("cannot",base_codec::json_str(lang.tr("station.refused.profile.consoleManaged",[]))))
         } else if third_borrowed && !peer_has {
           fields.push(("cannot",base_codec::json_str(lang.tr("station.share.moveBorrowed",[]))))
         }
@@ -154,9 +173,59 @@ fn account_items(lang : Words, here : String, to : String, profiles : Array[base
 }
 
 // Pure core of `move.accounts` (move/station.ts): answers `request` against `profiles` and `machine_logins`.
-pub fn move_accounts_answer_of(profiles : Array[base_codec::Json], request : base_codec::Json, machine_logins : () -> Map[String,Bool]) -> base_codec::Json {
+// Under `console_only`, only pool-borrowed profiles serving `(ws, home)` are eligible, `machine_here` is never called,
+// and accounts whose runtimes are all covered by pool profiles resolve with `hosts[id] = false` and `consoleOnly: true`.
+pub fn move_accounts_answer_of(profiles : Array[base_codec::Json], request : base_codec::Json, machine_logins : () -> Map[String,Bool], console_only~ : Bool = false, ws~ : String = "", home~ : String = "", here~ : String = "") -> base_codec::Json {
   let out : Array[(String,base_codec::Json)] = []
   let hosts : Array[(String,base_codec::Json)] = []
+  let machines : Array[(String,base_codec::Json)] = []
+  if console_only {
+    let eff_profiles = console_pool_profiles(profiles,ws,home)
+    let req_runtimes = jget(request,"runtimes")
+    for kv in obj_fields(jget(request,"accounts")) {
+      let (id,a) = kv
+      let rts = parse_runtimes_json(jget(req_runtimes,id))
+      match console_pool_exact_match(eff_profiles,here,a,rts) {
+        Some(pid) => {
+          out.push((id,base_codec::json_str(pid)))
+          hosts.push((id,base_codec::json_bool(false)))
+        }
+        None => {
+          let mut first_pid = ""
+          let mut all_ok = rts.length() > 0
+          for rt in rts {
+            match console_pool_profile_for_runtime(eff_profiles,ws,home,rt) {
+              Some(pool_pid) => if first_pid == "" { first_pid = pool_pid }
+              None => { all_ok = false; break }
+            }
+          }
+          if all_ok && first_pid != "" {
+            out.push((id,base_codec::json_str(first_pid)))
+            hosts.push((id,base_codec::json_bool(false)))
+          } else {
+            out.push((id,base_codec::json_null()))
+          }
+        }
+      }
+    }
+    for kv in obj_fields(jget(request,"machines")) {
+      let (id,runtime) = kv
+      match runtime {
+        Str(r) => match console_pool_profile_for_runtime(eff_profiles,ws,home,r) {
+          Some(pool_pid) => machines.push((id,base_codec::json_str(pool_pid)))
+          None => ()
+        }
+        _ => ()
+      }
+    }
+    return base_codec::json_obj([
+      ("here",base_codec::json_obj(out)),
+      ("hosts",base_codec::json_obj(hosts)),
+      ("machines",base_codec::json_obj(machines)),
+      ("consoleOnly",base_codec::json_bool(true)),
+      ("consolePoolRuntimes",station_common::json_str_arr(console_pool_runtimes(eff_profiles,ws,home))),
+    ])
+  }
   for kv in obj_fields(jget(request,"accounts")) {
     let (id,a) = kv
     match account_here(profiles,a) {
@@ -167,7 +236,6 @@ pub fn move_accounts_answer_of(profiles : Array[base_codec::Json], request : bas
       None => out.push((id,base_codec::json_null()))
     }
   }
-  let machines : Array[(String,base_codec::Json)] = []
   // (this machine's own logins as known now, taken once for all asked, only where any is)
   let known : Map[String,Bool] = if obj_fields(jget(request,"machines")).length() > 0 { machine_logins() } else { Map::new() }
   for kv in obj_fields(jget(request,"machines")) {
@@ -180,10 +248,10 @@ pub fn move_accounts_answer_of(profiles : Array[base_codec::Json], request : bas
 // `move.accounts` (move/station.ts): which of the asker's accounts this station has, as which profile, and whether it
 // hosts each (false: it borrows it); and, of the asker's machine logins (by their tool), this station's own login of
 // that tool, which a chat on one goes on here.
-pub fn move_accounts_answer(w : World, data : String, request : base_codec::Json, machine_logins : () -> Map[String,Bool]) -> Result[base_codec::Json,String] {
+pub fn move_accounts_answer(w : World, data : String, request : base_codec::Json, machine_logins : () -> Map[String,Bool], console_only~ : Bool = false, ws~ : String = "", home~ : String = "", here~ : String = "") -> Result[base_codec::Json,String] {
   let cfg = read_json(w,data + "/config.json")?
   let profiles = match jget(cfg,"profiles") { Arr(a) => a; _ => [] }
-  Ok(move_accounts_answer_of(profiles,request,machine_logins))
+  Ok(move_accounts_answer_of(profiles,request,machine_logins,console_only=console_only,ws=ws,home=home,here=here))
 }
 
 // `move.uses` (move/station.ts): how many of this station's copies of share `share` a live chat runs on (not archived,
@@ -268,6 +336,7 @@ pub struct ChatLend {
   pub names : Array[String]
   pub fresh : Array[String]
   pub added : Array[String]
+  pub deferred : Bool
 }
 
 // How a hand-over that answered with an error ended (handover_out: `handed_over` is written as it goes, in one step):
@@ -283,13 +352,44 @@ pub fn hand_end(db : sql_db::Db, key : String, to : String) -> HandEnd {
 }
 
 // Whether chat `key` is this station's to move in workspace `ws` (`home`: the one a chat of no workspace is of): in
-// sight here, of that workspace, not handed away, not archived. Asked before anything is lent for it.
+// sight here, of that workspace, not handed away. Asked before anything is lent for it.
 pub fn chat_movable(db : sql_db::Db, home : String, ws : String, key : String) -> Result[Unit,String] {
-  match db.first("SELECT 1 FROM sessions s WHERE s.key=?1 AND s.archived_at IS NULL AND COALESCE(s.ws,?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key)",[base_codec::json_str(key),base_codec::json_str(home),base_codec::json_str(ws)]) {
+  if ws == "" || ws.starts_with("handed:") || ws.starts_with("coming:") || ws.starts_with("retired:") {
+    return Err("no chat " + key + " of this workspace here to move")
+  }
+  match db.first("SELECT 1 FROM sessions s WHERE s.key=?1 AND COALESCE(NULLIF(s.ws,''),?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key)",[base_codec::json_str(key),base_codec::json_str(home),base_codec::json_str(ws)]) {
     Ok(Some(_)) => Ok(())
     Ok(None) => Err("no chat " + key + " of this workspace here to move")
     Err(e) => Err(e.message)
   }
+}
+
+fn probe_console_only_runtime(
+  w : World,
+  data : String,
+  lang : Option[Words],
+  here : String,
+  pid : String,
+  rts : Array[String],
+  ask : (base_codec::Json) -> Result[base_codec::Json, String],
+) -> Result[Unit, String] {
+  let label = if pid != "" { pid } else if rts.length() > 0 { rts[0] } else { "account" }
+  let item = "own:" + label + "@" + here
+  let fields : Array[(String, base_codec::Json)] = [
+    ("method", base_codec::json_str("move.accounts")),
+    ("accounts", base_codec::json_obj([(item, base_codec::json_obj([("name", base_codec::json_str(label))]))])),
+    ("machines", base_codec::json_obj([])),
+  ]
+  if rts.length() > 0 {
+    fields.push(("runtimes", base_codec::json_obj([(item, station_common::json_str_arr(rts))])))
+  }
+  let ans = ask(base_codec::json_obj(fields))?
+  if jget(ans, "consoleOnly") is Bool(true) && !(jget(jget(ans, "here"), item) is Str(_)) {
+    let words = match lang { Some(l) => l; None => config_lang(w, data) }
+    let rt_text = if rts.length() > 0 { format_runtimes_list(rts) } else { label }
+    return Err(words.tr("station.move.why.consolePoolMissing", [("runtimes", rt_text)]))
+  }
+  Ok(())
 }
 
 // What chat `key` (checked by `chat_movable`) needs of logins lent to station `to` before it goes there with what it
@@ -297,20 +397,55 @@ pub fn chat_movable(db : sql_db::Db, home : String, ws : String, key : String) -
 // `to` has none of it (`move.accounts`, asked by `ask`) and it can be lent, lent by `lend` for `ws` and kept lent for
 // it; one `to` borrows already from this station kept lent for it too. One lent to another station for a move is not
 // lent to a second: refused in words. The lend is noted begun first (`p:`), so a stop before it is kept is put right.
-pub fn lend_for_chat(w : World, data : String, db : sql_db::Db, here : String, home : String, ws : String, to : String, key : String, ask : (base_codec::Json) -> Result[base_codec::Json,String], lend : (String) -> Result[LentShare,String], unlend : (LentShare) -> Bool) -> Result[ChatLend,String] {
-  let none = ChatLend::{names:[],fresh:[],added:[]}
-  let pid = match db.first("SELECT profile FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
-    Ok(Some(r)) => match sql_db::row_val(r,"profile") { Str(p) if p != "" => p; _ => return Ok(none) }
+pub fn lend_for_chat(w : World, data : String, db : sql_db::Db, here : String, home : String, ws : String, to : String, key : String, ask : (base_codec::Json) -> Result[base_codec::Json,String], lend : (String) -> Result[LentShare,String], unlend : (LentShare) -> Bool, lang~ : Option[Words] = None, defer_unshared~ : Bool = false) -> Result[ChatLend,String] {
+  let none = ChatLend::{names:[],fresh:[],added:[],deferred:false}
+  let defer = ChatLend::{names:[],fresh:[],added:[],deferred:true}
+  let (pid, session_rt) = match db.first("SELECT profile, runtime FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
+    Ok(Some(r)) => (
+      match sql_db::row_val(r,"profile") { Str(p) => p; _ => "" },
+      match sql_db::row_val(r,"runtime") { Str(rt) => rt; _ => "" },
+    )
     Ok(None) => return Ok(none)
     Err(e) => return Err(e.message)
   }
+  if pid == "" {
+    if session_rt != "" { probe_console_only_runtime(w,data,lang,here,"",[session_rt],ask)? }
+    return Ok(none)
+  }
   let cfg = read_json(w,data + "/config.json")?
-  let p = match profile_in(match jget(cfg,"profiles") { Arr(a) => a; _ => [] },pid) { Some(p) => p; None => return Ok(none) }
+  let profiles = match jget(cfg,"profiles") { Arr(a) => a; _ => [] }
+  let p = match profile_in(profiles,pid) {
+    Some(p) => p
+    None => {
+      if session_rt != "" { probe_console_only_runtime(w,data,lang,here,pid,[session_rt],ask)? }
+      return Ok(none)
+    }
+  }
   // (this machine's own login goes nowhere; one that does not serve the chat's workspace is not lent for it)
-  let a = match account_of(p,here) { Some(a) => a; None => return Ok(none) }
+  let a = match account_of(p,here) {
+    Some(a) => a
+    None => {
+      let rts = if session_rt != "" { [session_rt] } else { profile_runtimes_of(p) }
+      if rts.length() > 0 { probe_console_only_runtime(w,data,lang,here,pid,rts,ask)? }
+      return Ok(none)
+    }
+  }
   if !share_allowed_in(p,ws,home) { return Ok(none) }
   let item = account_item_of(p,pid,here)
-  let answer = ask(base_codec::json_obj([("method",base_codec::json_str("move.accounts")),("accounts",base_codec::json_obj([(item,a)])),("machines",base_codec::json_obj([]))]))?
+  let rts = if session_rt != "" { [session_rt] } else { profile_runtimes_of(p) }
+  let ask_fields : Array[(String,base_codec::Json)] = [
+    ("method",base_codec::json_str("move.accounts")),
+    ("accounts",base_codec::json_obj([(item,a)])),
+    ("machines",base_codec::json_obj([])),
+  ]
+  if rts.length() > 0 { ask_fields.push(("runtimes",base_codec::json_obj([(item,station_common::json_str_arr(rts))]))) }
+  let answer = ask(base_codec::json_obj(ask_fields))?
+  if jget(answer,"consoleOnly") is Bool(true) {
+    if jget(jget(answer,"here"),item) is Str(_) { return Ok(none) }
+    let words = match lang { Some(l) => l; None => config_lang(w,data) }
+    let rt_text = if rts.length() > 0 { format_runtimes_list(rts) } else if jstr(a,"name") != "" { jstr(a,"name") } else { pid }
+    return Err(words.tr("station.move.why.consolePoolMissing",[("runtimes",rt_text)]))
+  }
   let chat = "chats " + key
   let log = lent_load(w,data)?
   let share = jstr(jget(p,"share"),"id")
@@ -320,21 +455,64 @@ pub fn lend_for_chat(w : World, data : String, db : sql_db::Db, here : String, h
       if share != "" && log.lent_to(share) == Some(to) && !log.shares_for(chat).contains(share) {
         log.lent_for(share,chat)
         log.save(w)?
-        return Ok(ChatLend::{names:[],fresh:[],added:[share]})
+        return Ok(ChatLend::{names:[],fresh:[],added:[share],deferred:false})
       }
       return Ok(none)
     }
     _ => ()
   }
-  if !account_lendable(p) { return Ok(none) }
+  if borrowed_profile(p) {
+    let words = match lang { Some(l) => l; None => config_lang(w,data) }
+    return Err(words.tr("station.share.moveBorrowed",[]))
+  }
+  if share_refusal(p).is_some() {
+    if defer_unshared { return Ok(defer) }
+    let words = match lang { Some(l) => l; None => config_lang(w,data) }
+    return Err(words.tr("station.move.why.accountNeedsCard",[]))
+  }
+  if share == "" {
+    if defer_unshared { return Ok(defer) }
+    let words = match lang { Some(l) => l; None => config_lang(w,data) }
+    return Err(words.tr("station.move.why.accountNeedsShare",[]))
+  }
+  if !jtrue(jget(p,"share"),"allowAuto") {
+    match jget(jget(p,"share"),"allow") {
+      Arr(_) if !station_common::str_array_contains(json_strings(jget(jget(p,"share"),"allow")),to) => {
+        if defer_unshared { return Ok(defer) }
+        let words = match lang { Some(l) => l; None => config_lang(w,data) }
+        return Err(words.tr("station.move.why.accountNeedsShare",[]))
+      }
+      _ => ()
+    }
+  }
+  if !account_lendable(p) {
+    if defer_unshared { return Ok(defer) }
+    let words = match lang { Some(l) => l; None => config_lang(w,data) }
+    return Err(words.tr("station.move.why.accountNeedsShare",[]))
+  }
   match if share == "" { None } else { log.lent_to(share) } {
-    Some(other) if other != to => return Err("its login is lent to another station for a move (" + (if other.length() > 12 { other.slice(0,12) } else { other }) + "): move what went there back first, or move this chat without what it needs")
+    Some(other) if other != to => {
+      let words = match lang { Some(l) => l; None => config_lang(w,data) }
+      return Err(words.tr("station.move.why.lentElsewhere",[]))
+    }
     _ => ()
   }
   // (noted first, with what the share was before: a stop, or a lend whose own undoing failed, is put right from it)
   log.intend(pid,base_codec::json_obj([("to",base_codec::json_str(to)),("item",base_codec::json_str(item)),("ws",base_codec::json_str(ws)),("chat",base_codec::json_str(key)),("share",base_codec::json_str(share)),("allow",jget(jget(p,"share"),"allow")),("allowAuto",base_codec::json_bool(jtrue(jget(p,"share"),"allowAuto")))]))
   log.save(w)?
-  let r = lend(pid)?
+  let r = match lend(pid) {
+    Ok(r) => r
+    Err(e) => {
+      // `lend_to` never enables sharing or widens `allow`, so clearing this intent on refusal leaves no stale record.
+      log.intended(pid)
+      let _ = log.save(w)
+      if defer_unshared {
+        let words = match lang { Some(l) => l; None => config_lang(w,data) }
+        if e == words.tr("station.move.why.accountNeedsShare",[]) { return Ok(defer) }
+      }
+      return Err(e)
+    }
+  }
   let fresh = log.base(r.share).is_none()
   if fresh {
     log.set_base(r.share,base_codec::json_obj([("to",base_codec::json_str(to)),("item",base_codec::json_str(item)),("pid",base_codec::json_str(pid)),("made",base_codec::json_bool(r.made)),("widened",base_codec::json_bool(r.widened)),("ws",base_codec::json_str(ws))]))
@@ -343,7 +521,7 @@ pub fn lend_for_chat(w : World, data : String, db : sql_db::Db, here : String, h
   log.lent_for(r.share,chat)
   log.intended(pid)
   match log.save(w) {
-    Ok(_) => Ok(ChatLend::{names:["accounts " + item],fresh:if fresh { [r.share] } else { [] },added:if added { [r.share] } else { [] }})
+    Ok(_) => Ok(ChatLend::{names:["accounts " + item],fresh:if fresh { [r.share] } else { [] },added:if added { [r.share] } else { [] },deferred:false})
     // (not kept: the begun lend, still noted, put right as the station settles)
     Err(e) => { let _ = unlend; Err(e) }
   }
@@ -397,13 +575,19 @@ fn take_back(w : World, log : LentLog, share : String, fresh : Bool, uses : (Str
 // The logins lent for nothing more looked at again (accounts.ts `lookAt`): as the stations are settled with, and as the
 // one lent one says its last chat on it is gone (`move.unused`: `only`, that share), each taken back only where that
 // station says now that nothing there runs on it. `from`: only those lent to that station ("": every one).
-pub fn lent_look(w : World, data : String, from : String, only : String, uses : (String,String,String) -> Result[Int,String], unlend : (LentShare,String) -> Bool) -> Result[Unit,String] {
+pub fn lent_look(w : World, data : String, from : String, only : String, uses : (String,String,String) -> Result[Int,String], unlend : (LentShare,String) -> Bool, order~ : SettleOrder = SettleOrder::new()) -> Result[Unit,String] {
   let log = lent_load(w,data)?
-  for share in log.shares() {
+  let round = order.round("lent")
+  for share in round.sorted(log.shares(),fn(s : String) -> String { s }) {
     let b = match log.base(share) { Some(b) => b; None => continue }
     if (from != "" && jstr(b,"to") != from) || (only != "" && share != only) { continue }
     // (asked again now, as said or not: another chat there may have begun on it since)
-    take_back(w,log,share,false,uses,unlend)?
+    let asked = fn(to : String, ws : String, s : String) -> Result[Int,String] {
+      let r = uses(to,ws,s)
+      round.asked(share,to,r is Ok(_))
+      r
+    }
+    take_back(w,log,share,false,asked,unlend)?
   }
   Ok(())
 }
@@ -453,15 +637,15 @@ pub fn lent_recover(w : World, data : String, db : sql_db::Db) -> Result[Unit,St
 }
 
 // The settings a move carries (move/settings.ts `SETTINGS`).
-let MOVED_SETTINGS : Array[String] = ["sandboxes","agentEnv","askToName","maxNudges","warmMinutes","maxWarmClaude","afreshAbove","afreshWhenCold","agyColdAfterHour","resumeAfterCrash","autoArchiveDays","autoArchiveKeep","autoArchiveReviewed","archivedWorkspaceDays","slackArchiveDays","automaticDecisions","acceptAutoChats","disabledRuntimes"]
+let MOVED_SETTINGS : ImmArray[String] = ["sandboxes","agentEnv","askToName","maxNudges","warmMinutes","maxWarmClaude","afreshAbove","afreshWhenCold","agyColdAfterHour","resumeAfterCrash","afreshAfterCompactions","autoArchiveDays","autoArchiveKeep","archivedWorkspaceDays","slackArchiveDays","acceptAutoChats","disabledRuntimes"]
 
 // `move.setting.values` (move/settings.ts `answer`): this station's own of the settings asked (null: none), so that a
 // plan toward it never puts one over another of its own (`move_settings.pion` takes one put here).
 pub fn move_setting_values(w : World, data : String, request : base_codec::Json) -> Result[base_codec::Json,String] {
-  if !MOVED_SETTINGS.contains(jstr(request,"key")) { return Err("not a setting that moves") }
+  if !base_codec::string_in(MOVED_SETTINGS, jstr(request,"key")) { return Err("not a setting that moves") }
   let cfg = read_json(w,data + "/config.json")?
   let out : Array[(String,base_codec::Json)] = []
-  for k in json_strings(jget(request,"keys")) { if MOVED_SETTINGS.contains(k) { out.push((k,jget(cfg,k))) } }
+  for k in json_strings(jget(request,"keys")) { if base_codec::string_in(MOVED_SETTINGS, k) { out.push((k,jget(cfg,k))) } }
   Ok(base_codec::json_obj([("values",base_codec::json_obj(out))]))
 }
 

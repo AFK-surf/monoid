@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -7,61 +8,9 @@ import "signals"
 import "ui"
 import "view"
 
-// What the last update brought and what the update wants of the person (changelog.mbt's) as nodes of the window's
-// tree, made once at the top of a chats' list: the cards the old frame drew there, laid out as it laid them out, what
-// they say bound to the core's `changelog` topic and the update's state as they change.
-
-///|
-/// The news card in `parent`, while there is news: the build it is now and its first changes, a
-/// press opens the changelog; its × (its tip in `tips`) lets it go at once and tells the core.
-pub fn changelog_news_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer) -> Unit {
-  let news = fn() { news_of(src) }
-  let lines = fn() {
-    let out : Array[String] = []
-    for e in settings::items(news(), "entries") {
-      for l in settings::items(Some(e), "text") {
-        match l {
-          codec::Json::String(s) => out.push(s)
-          _ => ()
-        }
-      }
-    }
-    out
-  }
-  // PageParts.kt ChangelogNews: clickable, cut to the card's corners, read out as the old frame's box was (all it says)
-  sf::news_card_node(parent, "sparks", fn() { news_title_now(news()) }, fn() {
-    let said = [news_title_now(news())]
-    said.extend(collections::array_slice_clamp(lines(), 0, collections::cmp_minimum(news_lines_most, lines().length())))
-
-    if lines().length() > news_lines_most {
-      said.push(sf::t("android-settings.changelog.more", args=[("n", (lines().length() - news_lines_most).to_string())]))
-    }
-    said.join(" ")
-  }, fn() { sfbase::open_page(.Setting(settings::Route::Changelog)) }, fn(words) {
-    for i in 0..<news_lines_most {
-      words.show(fn() { i < lines().length() }, fn(l) {
-        sf::words_node(l, fn() { collections::arr_get(lines(), i).unwrap_or("") }, fn() { sf::news_card_line }, loc="src/sfpages/news_node.pion@stillfail") |> ignore
-      }, loc="src/sfpages/news_node.pion@stillfail")
-    }
-    words.show(fn() { lines().length() > news_lines_most }, fn(l) {
-      sf::words_node(l, fn() { sf::t("android-settings.changelog.more", args=[("n", (lines().length() - news_lines_most).to_string())]) }, fn() { sf::news_card_line }, loc="src/sfpages/news_node.pion@stillfail")
-      |> ignore
-    }, loc="src/sfpages/news_node.pion@stillfail")
-  }, close=(tips, fn() { sf::t("android-settings.changelog.dismiss") }, fn() {
-    news_gone.set(signals::untracked(news))
-    (src.call)("changelog.seen", codec::Json::Object(collections::ordered_map_new()), sfbase::answer_unread)
-  }), loc="src/sfpages/news_node.pion@stillfail")
-  |> ignore
-}
-
-///|
-/// The news's title: the build it brought, where it says one.
-fn news_title_now(news : Option[codec::Json]) -> String {
-  match settings::opt_text(news, "build") {
-    Some(b) => sf::t("android-settings.changelog.updatedTo", args=[("build", b)])
-    Option::None => sf::t("android-settings.changelog.updated")
-  }
-}
+// What the update wants of the person as nodes of the window's tree, made once at the top of a chats' list: the cards
+// the old frame drew there, laid out as it laid them out, what they say bound to the update's state as it changes. What
+// an update brought is never said there: the changelog page (设置 › 更新日志) alone says it.
 
 ///|
 /// The update's card in `parent`: 允许安装更新 and why; a press does it (@sfbase.update_go). No ×: it
@@ -78,7 +27,7 @@ pub fn update_card_node(parent : view::View, src : sfbase::Source) -> Unit {
 
 ///|
 /// The over-7-day upgrade prompt card in `parent` (Small, Medium, and Large), drawn with the canonical
-/// `@sf.news_card_node` (same compact list-top card as `changelog_news_node` and `update_card_node`):
+/// `@sf.news_card_node` (same compact list-top card as `update_card_node`):
 /// action title on the head line, concise platform-specific note underneath flush with the icon, optional
 /// progress bar while checking/downloading/installing, and the whole card clickable with zero dead ends.
 pub fn stale_build_card_node(parent : view::View, src : sfbase::Source) -> Unit {
@@ -136,68 +85,75 @@ pub fn stale_build_card_node(parent : view::View, src : sfbase::Source) -> Unit 
 // moved to 00_init_order.pion: stale_build_progress
 
 ///|
-/// Platform- and channel-adaptive primary action label and destination URL for the monoid migration guide dialog.
-fn monoid_hint_action() -> (String, String) {
-  let (key, args, url) = sfbase::monoid_hint_target(ui::platform(), sfbase::is_test_channel(), ui::env("MBUI_UPDATE_FEED"))
-  (sf::t(key, args=args), url)
-}
-
-///|
-/// Migration guide dialog (centered dialog on Medium/Large, bottom sheet on Small) explaining why nothing needs manual
-/// migration, how to approve once from the old still.fail device, and why still.fail and monoid should not be mixed.
-pub fn monoid_hint_dialog() -> Unit {
-  let legacy = [("legacy", "still.fail")]
-  let (action_label, action_url) = monoid_hint_action()
-  open_dialog_nodes(sf::t("web-main.monoidHint.dialogTitle"), description=sf::t("web-main.monoidHint.dialogBody", args=legacy), fn(v, _) {
-    sf::icon_points_node(v, fn(p) {
-      sf::icon_point_row_node(p, "server", fn() { sf::t("web-main.monoidHint.pointKeepTitle") }, rest=fn() { sf::t("web-main.monoidHint.pointKeepBody") }, loc="src/sfpages/news_node.pion@stillfail")
-      sf::icon_point_row_node(p, "devices", fn() { sf::t("web-main.monoidHint.pointStepsTitle") }, rest=fn() { sf::t("web-main.monoidHint.pointStepsBody", args=legacy) }, loc="src/sfpages/news_node.pion@stillfail")
-      sf::icon_point_row_node(p, "info", fn() { sf::t("web-main.monoidHint.pointAvoidTitle") }, rest=fn() { sf::t("web-main.monoidHint.pointAvoidBody", args=legacy) }, loc="src/sfpages/news_node.pion@stillfail")
-    }, loc="src/sfpages/news_node.pion@stillfail")
-  }, fn(v, shut) {
-    sf::button_node(v, fn() { sf::t("common.close") }, shut, tone=.Ghost, loc="src/sfpages/news_node.pion@stillfail") |> ignore
-    sf::button_node(v, fn() { action_label }, fn() {
-      shut()
-      ui::open_url(action_url) |> ignore
-    }, tone=.Primary, loc="src/sfpages/news_node.pion@stillfail")
-    |> ignore
-  })
-}
-
-///|
-/// List-top monoid migration card in `parent` (Small, Medium, and Large, legacy clients only): clicking opens
-/// `monoid_hint_dialog`; its `×` lets it go on this device by `prefs.set` (`monoidHintDismissed` when `mixed` is false,
-/// `"workspace"`; `monoidMixedDismissed` when true, `"mixed"`, which 设置 › 安全 goes on saying).
-pub fn monoid_hint_card_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, mixed : Bool) -> Unit {
-  let legacy = [("legacy", "still.fail")]
-  let title = fn() {
-    if mixed {
-      sf::t("web-main.monoidHint.mixedTitle")
-    } else {
-      sf::t("web-main.monoidHint.title")
-    }
+/// List-top card in `parent` (still.fail clients only), of a workspace switched to monoid: 换到 monoid, 现在换; its × lets
+/// it go for good on this device. `on_page`: over a phone's list, whose page is the card's own white, on the card grey;
+/// else on the sidebar's grey, as a card raised.
+fn monoid_hint_card_node(parent : view::View, src : sfbase::Source, ws : String, tips : sf::TipLayer, on_page~ : Bool) -> Unit {
+  let title = fn() { sf::t("web-main.monoidHint.title") }
+  let go = fn() { sfbase::handover_open(src, ws) }
+  let let_go = fn() {
+    monoid_hint_gone.set(true)
+    (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("monoidHintDismissed", codec::Json::True)])), sfbase::answer_unread)
   }
-  let body = fn() {
-    if mixed {
-      sf::t("web-main.monoidHint.mixedBody", args=legacy)
-    } else {
-      sf::t("web-main.monoidHint.body")
-    }
-  }
-  let icon = if mixed { "info" } else { "arrow-up-right" }
-  sf::news_card_node(parent, icon, title, title, monoid_hint_dialog, fn(words) {
+  // (what it promises is what was seen to work on this system: sfbase's handover_proven)
+  let body = fn() { if sfbase::handover_can() && sfbase::handover_proven(ui::platform()) { sf::t("web-main.monoidHint.bodyCarry") } else { sf::t("web-main.monoidHint.body") } }
+  sf::news_card_node(parent, "", title, title, go, fn(words) {
     sf::words_node(words, body, fn() { sf::news_card_note }, loc="src/sfpages/news_node.pion@stillfail") |> ignore
-  }, close=(tips, fn() { sf::t("web-main.monoidHint.dismiss") }, fn() {
-    if mixed {
-      monoid_mixed_gone.set(true)
-      (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("monoidMixedDismissed", codec::Json::True)])), sfbase::answer_unread)
-    } else {
-      monoid_hint_gone.set(true)
-      (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("monoidHintDismissed", codec::Json::True)])), sfbase::answer_unread)
-    }
-  }), loc="src/sfpages/news_node.pion@stillfail")
+    words.box(fn(foot) {
+      sf::style_node(foot, fn() { monoid_card_foot() }, loc="src/sfpages/news_node.pion@stillfail")
+      sf::button_node(foot, fn() { sf::t("web-main.monoidHint.now") }, go, tone=.Ink, compact=true, busy=sfbase::handover_opening, loc="src/sfpages/news_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/news_node.pion@stillfail")
+    |> ignore
+  }, close=(tips, fn() { sf::t("web-main.monoidHint.dismiss") }, let_go), look=monoid_card_look(on_page), loc="src/sfpages/news_node.pion@stillfail")
   |> ignore
 }
+
+///|
+fn monoid_card_look(on_page : Bool) -> (view::View) -> Unit {
+  fn(card : view::View) {
+    sf::raised_card_decorate(card, ground?=if on_page { Some(fn() { sf::theme().p.card }) } else { Option::None }) |> ignore
+  }
+}
+
+///|
+/// Moved, monoid having said so (sfbase's handover_moved): 你已经换到 monoid, in the place of the card above. 继续用
+/// still.fail lets it go.
+fn monoid_moved_card_node(parent : view::View, src : sfbase::Source, on_page~ : Bool) -> Unit {
+  let title = fn() { sf::t("web-main.monoidHint.movedTitle") }
+  let go = fn() { sfbase::monoid_open() }
+  let leaving = signals::signal(false)
+  sf::news_card_node(parent, "", title, title, go, fn(words) {
+    sf::words_node(words, fn() { sf::t("web-main.monoidHint.movedBody") }, fn() { sf::news_card_note }, loc="src/sfpages/news_node.pion@stillfail") |> ignore
+    words.box(fn(foot) {
+      sf::style_node(foot, fn() { monoid_card_foot() }, loc="src/sfpages/news_node.pion@stillfail")
+      // The two take two lines where a narrow list has not the room (the longer languages', larger words).
+      foot.wraps(.Is(Some(4.0)), loc="src/sfpages/news_node.pion@stillfail") |> ignore
+      sf::button_node(foot, fn() { sf::t("web-main.monoidHint.movedOpen") }, go, tone=.Ink, compact=true, loc="src/sfpages/news_node.pion@stillfail") |> ignore
+      sf::button_node(foot, fn() { sf::t("web-main.monoidHint.movedStay", args=sfbase::handover_legacy()) }, fn() {
+        leaving.set(true)
+        sfbase::handover_seen(src, signals::untracked(fn() { sfbase::handover_moved(src) }), fn() { leaving.set(false) })
+      }, tone=.Ghost, compact=true, busy=fn() { leaving.get() }, loc="src/sfpages/news_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/news_node.pion@stillfail")
+    |> ignore
+  }, look=monoid_card_look(on_page), loc="src/sfpages/news_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// The one card on monoid at the top of workspace `ws`'s lists, where one shows: that the person moved, else how to.
+pub fn monoid_card_part(src : sfbase::Source, ws : String, tips : sf::TipLayer, on_page~ : Bool) -> Option[NodePart] {
+  if sfbase::handover_moved(src) != "" {
+    return Some(NodePart::{ key: "monoid-moved", make: fn(p) { monoid_moved_card_node(p, src, on_page=on_page) } })
+  }
+  if monoid_hint_shown(src, ws) {
+    return Some(NodePart::{ key: "monoid-hint", make: fn(p) { monoid_hint_card_node(p, src, ws, tips, on_page=on_page) } })
+  }
+  Option::None
+}
+
+///|
+/// The card's act, near the words it answers.
+// moved to 00_init_order.pion: monoid_card_foot
 
 ///|
 /// Number of interrupted chats shown inline when a restart banner card is expanded.
@@ -207,11 +163,7 @@ pub fn monoid_hint_card_node(parent : view::View, src : sfbase::Source, tips : s
 /// List-top banner cards for stations with turns cut off by a non-update restart awaiting manual resume or dismissal.
 pub fn restart_interrupted_parts(src : sfbase::Source, view : Option[sfbase::ChatsView], read_view : () -> Option[sfbase::ChatsView]) -> Array[NodePart] {
   let parts : Array[NodePart] = []
-  guard view is Some(v) else { return parts }
-  for item in v.interrupted {
-    if sfbase::restart_interrupted_gone.contains(item.station) {
-      continue
-    }
+  for item in restart_interrupted_left(view) {
     let current = item
     let station = current.station
     parts.push(NodePart::{
@@ -230,14 +182,84 @@ pub fn restart_interrupted_parts(src : sfbase::Source, view : Option[sfbase::Cha
 }
 
 ///|
+/// The stations a restart cut chats off on that are still to be taken up or let be here (none taken out by a person's
+/// act till the station says so).
+pub fn restart_interrupted_left(view : Option[sfbase::ChatsView]) -> Array[sfbase::InterruptedStation] {
+  guard view is Some(v) else { return [] }
+  collections::arr_filter(v.interrupted, fn(item) { !sfbase::restart_interrupted_gone.contains(item.station) })
+}
+
+///|
+/// How many chats restarts cut off, all of those stations' together (restart_interrupted_left's).
+pub fn restart_interrupted_total(view : Option[sfbase::ChatsView]) -> Int {
+  let mut n = 0
+  for item in restart_interrupted_left(view) {
+    n += item.count
+  }
+  n
+}
+
+///|
+/// The mark that says chats were cut off by a restart (the amber dot), in the middle of a `side` square: a status
+/// line's lead where its glyph would be.
+pub fn restart_interrupted_mark_node(parent : view::View, side : Double) -> Unit {
+  parent.box(fn(m) {
+    sf::style_node(m, fn() { restart_card_dot_box().then(ui::style(w=.Fixed(side), h=.Fixed(side))) }, loc="src/sfpages/news_node.pion@stillfail")
+    m.box(fn(dot) {
+      sf::style_node(dot, fn() { restart_card_dot().then(ui::style(bg=.Warn)) }, loc="src/sfpages/news_node.pion@stillfail")
+    }, loc="src/sfpages/news_node.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/news_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// What a status line of chats cut off by restarts opens (a panel heading itself, `v`): each station's head, its
+/// two acts and all of its chats, a hairline between one station and the next; `read_view` the chats' view as it is
+/// now; `said` told how many each station has left as its acts here take them off (station, left), before the
+/// station's own word.
+pub fn restart_interrupted_panel_node(v : view::View, src : sfbase::Source, read_view : () -> Option[sfbase::ChatsView], said? : (String, Int) -> Unit) -> Unit {
+  let said = match said { Some(f) => f, None => fn(_, _) { } }
+  let left = fn() { restart_interrupted_left(read_view()) }
+  v.box(fn(col) {
+    sf::style_node(col, fn() { restart_card_full() }, loc="src/sfpages/news_node.pion@stillfail")
+    col.each(left, fn(s) { s.station }, at_once=true, fn(item_view, sig) {
+      sf::style_node(item_view, fn() { restart_card_full() }, loc="src/sfpages/news_node.pion@stillfail")
+      let first = sig.untracked()
+      let station = first.station
+      // (a hairline over every station but the first: none over the first, none under the last)
+      item_view.show(at_once=true, fn() {
+        let all = left()
+        all.length() > 0 && all[0].station != station
+      }, fn(rule) {
+        sf::style_node(rule, fn() { restart_card_full() }, loc="src/sfpages/news_node.pion@stillfail")
+        rule
+        .height(.Is(Some(sf::control_edge_w)), loc="src/sfpages/news_node.pion@stillfail")
+        .ground(.By(fn() { sf::theme().p.line }), loc="src/sfpages/news_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/news_node.pion@stillfail")
+      restart_interrupted_card_node(item_view, src, station, first, fn() {
+        match read_view() {
+          Some(cur) => collections::arr_iter(cur.interrupted).find_first(fn(x) { x.station == station })
+          Option::None => Option::None
+        }
+      }, panel=true, said=fn(n) { said(station, n) })
+    }, loc="src/sfpages/news_node.pion@stillfail")
+  }, loc="src/sfpages/news_node.pion@stillfail")
+  |> ignore
+}
+
+///|
 /// Compact list-top card for one station whose turns were cut off by a non-update restart:
 /// sidebar-proportioned padding (`px=16, pt=14`), single-line station header with amber dot,
 /// concise summary row with expand chevron aligned to `Meta` first line, expandable recent chat preview,
-/// and concentric capsule footer buttons for batch resume or dismiss.
-fn restart_interrupted_card_node(parent : view::View, src : sfbase::Source, station : String, first : sfbase::InterruptedStation, read_item : () -> Option[sfbase::InterruptedStation]) -> Unit {
+/// and concentric capsule footer buttons for batch resume or dismiss. `panel`: in the panel the sidebar's status line
+/// opens (restart_interrupted_panel_node): no card of its own round it, its chats shown from the start.
+fn restart_interrupted_card_node(parent : view::View, src : sfbase::Source, station : String, first : sfbase::InterruptedStation, read_item : () -> Option[sfbase::InterruptedStation], panel? : Bool, said? : (Int) -> Unit) -> Unit {
+  let panel = match panel { Some(x) => x, None => false }
   // (folded under its summary however many: the card takes no more of the list than its head and its two acts till
-  // it is pressed open)
-  let expanded : signals::Signal[Bool] = signals::signal(false)
+  // it is pressed open; in a panel, open)
+  let expanded : signals::Signal[Bool] = signals::signal(panel)
   let kept : signals::Ref[sfbase::InterruptedStation] = signals::ref_new(first)
   let latest = fn() {
     match read_item() {
@@ -300,6 +322,11 @@ fn restart_interrupted_card_node(parent : view::View, src : sfbase::Source, stat
   let summary = fn() {
     sf::t("web-main.restartInterrupted.title", args=[("count", left_count().to_string())])
   }
+  // (what says how many are left where this card does not: the sidebar's foot line over its panel)
+  match said {
+    Some(tell) => parent.reacts(left_count, fn(n) { tell(n) })
+    Option::None => ()
+  }
   let shown_chats = fn() {
     let done = acted_here()
     collections::arr_filter(named(), fn(c) { !done.contains(c.key) })
@@ -329,14 +356,16 @@ fn restart_interrupted_card_node(parent : view::View, src : sfbase::Source, stat
   // (taken away by its part's key leaving the list (restart_interrupted_parts), drawn as it goes: emptied here at
   // once, its key would go with nothing left to draw and the rows under it jump up)
   parent.box(fn(room) {
-    sf::style_node(room, fn() { restart_card_room().then(ui::style(px=sf::room_of(sf::theme().chat_list.band_in))) }, loc="src/sfpages/news_node.pion@stillfail")
+    sf::style_node(room, fn() {
+      if panel { restart_card_full() } else { restart_card_room().then(ui::style(px=sf::room_of(sf::theme().chat_list.band_in))) }
+    }, loc="src/sfpages/news_node.pion@stillfail")
     room.box(fn(k) {
       sf::style_node(k, fn() { restart_card_surface() }, loc="src/sfpages/news_node.pion@stillfail")
-      k
-      .radius(.Is(sf::look_corner(sf::card_corner)), loc="src/sfpages/news_node.pion@stillfail")
-      .ground(.By(fn() { sf::theme().p.card }), loc="src/sfpages/news_node.pion@stillfail")
-      .clips(.Is(true), loc="src/sfpages/news_node.pion@stillfail")
-      |> ignore
+      // (on the sidebar's grey, whose the card ground is in Comma's look: its own white or lit step and hairline; in a
+      // panel, the panel's)
+      if !panel {
+        sf::raised_card_decorate(k) |> ignore
+      }
       k.box(fn(body) {
         sf::style_node(body, fn() { restart_card_body() }, loc="src/sfpages/news_node.pion@stillfail")
         // Row 1: amber dot + station name (2 elements only, single line with ellipsis)
@@ -356,122 +385,147 @@ fn restart_interrupted_card_node(parent : view::View, src : sfbase::Source, stat
           |> ignore
         }, loc="src/sfpages/news_node.pion@stillfail")
         |> ignore
-        // Row 2: summary + chevron (interactive only when preview chats exist)
-        body.switch_by(fn() { shown_chats().length() > 0 }, fn(slot, expandable) {
-          if expandable {
-            sf::action_box_node(slot, summary, fn(_) { expanded.set(!expanded.untracked()) }, fn(btn) {
-              sf::style_node(btn, fn() { restart_card_summary_row() }, loc="src/sfpages/news_node.pion@stillfail")
-              sf::words_node(btn, summary, fn() {
-                if sf::lit_node(btn) { restart_card_summary_lit } else { restart_card_summary }
-              }, loc="src/sfpages/news_node.pion@stillfail")
-              |> ignore
-              btn.box(fn(cm) {
-                sf::style_node(cm, fn() { restart_card_chev() }, in_row=true, loc="src/sfpages/news_node.pion@stillfail")
-                cm.height(.By(fn() { Some(sf::node_sp(cm, ui::tree_theme().text_size(.Meta).1)) }), loc="src/sfpages/news_node.pion@stillfail") |> ignore
-                sf::icon_node(cm, "chevron-right", 12.0, .By(fn() { sf::theme().p.muted }), name_now=fn() {
-                  if expanded.get() { "chevron-down" } else { "chevron-right" }
+        // Row 2: summary + chevron (interactive only when preview chats exist); in a panel none: its line said it
+        if !panel {
+          body.switch_by(fn() { shown_chats().length() > 0 }, fn(slot, expandable) {
+            if expandable {
+              sf::action_box_node(slot, summary, fn(_) { expanded.set(!expanded.untracked()) }, fn(btn) {
+                sf::style_node(btn, fn() { restart_card_summary_row() }, loc="src/sfpages/news_node.pion@stillfail")
+                sf::words_node(btn, summary, fn() {
+                  if sf::lit_node(btn) { restart_card_summary_lit } else { restart_card_summary }
+                }, loc="src/sfpages/news_node.pion@stillfail")
+                |> ignore
+                btn.box(fn(cm) {
+                  sf::style_node(cm, fn() { restart_card_chev() }, in_row=true, loc="src/sfpages/news_node.pion@stillfail")
+                  cm.height(.By(fn() { Some(sf::node_sp(cm, ui::tree_theme().text_size(.Meta).1)) }), loc="src/sfpages/news_node.pion@stillfail") |> ignore
+                  sf::icon_node(cm, "chevron-right", 12.0, .By(fn() { sf::theme().p.muted }), name_now=fn() {
+                    if expanded.get() { "chevron-down" } else { "chevron-right" }
+                  }, loc="src/sfpages/news_node.pion@stillfail")
+                  |> ignore
                 }, loc="src/sfpages/news_node.pion@stillfail")
                 |> ignore
               }, loc="src/sfpages/news_node.pion@stillfail")
               |> ignore
-            }, loc="src/sfpages/news_node.pion@stillfail")
-            |> ignore
-          } else {
-            sf::words_node(slot, summary, fn() { restart_card_summary_static }, loc="src/sfpages/news_node.pion@stillfail") |> ignore
-          }
-        }, loc="src/sfpages/news_node.pion@stillfail")
+            } else {
+              sf::words_node(slot, summary, fn() { restart_card_summary_static }, loc="src/sfpages/news_node.pion@stillfail") |> ignore
+            }
+          }, loc="src/sfpages/news_node.pion@stillfail")
+        }
       }, loc="src/sfpages/news_node.pion@stillfail")
       |> ignore
-      // Concentric footer buttons
+      // Footer: compact acts, the one to do in the words' ink, the other quiet (a sidebar's card, not a dialog's)
       k.box(fn(foot) {
         sf::style_node(foot, fn() {
-          let inset = sf::room_of(sf::card_foot_in(sf::button_height()))
-          restart_card_foot().then(ui::style(px=inset, pb=inset))
+          if sf::comma_look_now() {
+            restart_card_foot().then(restart_card_foot_in())
+          } else {
+            let inset = sf::room_of(sf::card_foot_in(sf::compact_button_height()))
+            restart_card_foot().then(ui::style(px=inset, pb=inset))
+          }
         }, loc="src/sfpages/news_node.pion@stillfail")
         foot.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc="src/sfpages/news_node.pion@stillfail") |> ignore
         sf::button_node(foot, fn() { sf::t("web-main.restartInterrupted.resumeAll") }, fn() {
           // (a person's act: the card leaves by its way, the rows under it closing up after it)
           view::transition(fn() { sfbase::restart_interrupted_gone.put(station, true) })
           sfbase::act(src, sf::t("web-main.restartInterrupted.resumeAll"), "", "station.resumeInterrupted", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station))])), failed=fn() { sfbase::restart_interrupted_gone.remove(station, loc="src/sfpages/news_node.pion@stillfail") })
-        }, tone=.Primary, loc="src/sfpages/news_node.pion@stillfail")
+        }, tone=.Ink, compact=true, loc="src/sfpages/news_node.pion@stillfail")
         |> ignore
         sf::button_node(foot, fn() { sf::t("web-main.restartInterrupted.dismissAll") }, fn() {
           view::transition(fn() { sfbase::restart_interrupted_gone.put(station, true) })
           sfbase::act(src, sf::t("web-main.restartInterrupted.dismissAll"), "", "station.dismissInterrupted", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station))])), failed=fn() { sfbase::restart_interrupted_gone.remove(station, loc="src/sfpages/news_node.pion@stillfail") })
-        }, tone=.Plain, loc="src/sfpages/news_node.pion@stillfail")
+        }, tone=.Ghost, compact=true, loc="src/sfpages/news_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/news_node.pion@stillfail")
       |> ignore
       // Expanded interrupted chat preview list (aligned to body left padding)
-      k.show(at_once=true, fn() { expanded.get() && shown_chats().length() > 0 }, fn(outer) {
+      sf::fold_part_node(k, fn() { expanded.get() && shown_chats().length() > 0 }, fn(outer) {
         sf::style_node(outer, fn() { restart_card_list_room() }, loc="src/sfpages/news_node.pion@stillfail")
+        // (a hairline across the card between its acts and its chats: the card's whole width, nothing past either end)
+        outer.box(fn(rule) {
+          sf::style_node(rule, fn() { restart_card_full() }, loc="src/sfpages/news_node.pion@stillfail")
+          rule
+          .height(.Is(Some(sf::control_edge_w)), loc="src/sfpages/news_node.pion@stillfail")
+          .ground(.By(fn() { sf::theme().p.line }), loc="src/sfpages/news_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/news_node.pion@stillfail")
+        |> ignore
         // (as many as the station names, at most so high, the rest under it by scrolling: the card's own acts stay above)
-        outer.max_height(.Is(Some(restart_card_list_most)), loc="src/sfpages/news_node.pion@stillfail") |> ignore
-        outer.scrolls(view::Scroll::new(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(col) {
-          sf::style_node(col, fn() { restart_card_list() }, loc="src/sfpages/news_node.pion@stillfail")
-          col.box(fn(items_col) {
-            sf::style_node(items_col, fn() { restart_card_list() }, loc="src/sfpages/news_node.pion@stillfail")
-            items_col.each(shown_chats, fn(c) { c.key }, at_once=true, fn(item_view, sig) {
-              sf::style_node(item_view, fn() { restart_card_full() }, loc="src/sfpages/news_node.pion@stillfail")
-              let label = fn() {
-                let c = sig.get()
-                if c.title != "" { c.title } else { sf::t("web-main.attention.untitled") }
-              }
-              // (what it was doing as it was cut off, and how long ago: its agent's last words, then when)
-              let meta = fn() {
-                let c = sig.get()
-                restart_item_meta(c.last, c.at, (src.now)())
-              }
-              item_view.box(fn(line) {
-                // (one line: its name, cut short, then its own take-up and let-be as quiet words; what it was doing and
-                // when under it, small: two short lines a chat, however narrow the column)
-                sf::style_node(line, fn() { restart_card_item_line() }, loc="src/sfpages/news_node.pion@stillfail")
-                line.box(fn(head) {
-                  sf::style_node(head, fn() { restart_card_item_head() }, in_row=true, loc="src/sfpages/news_node.pion@stillfail")
-                  sf::action_box_node(head, label, fn(_) {
-                    let c = sig.untracked()
-                    sfbase::open_chat(sfbase::ChatRef::{ station: station, session: c.key, title: label(), station_name: station_name() })
-                  }, fn(row) {
-                    sf::style_node(row, fn() { restart_card_item_text() }, loc="src/sfpages/news_node.pion@stillfail")
-                    row.min_width(.Is(Some(0.0)), loc="src/sfpages/news_node.pion@stillfail") |> ignore
-                    sf::words_node(row, label, fn() {
-                      if sf::lit_node(row) { restart_card_item_lit } else { restart_card_item }
+        outer.box(fn(pane) {
+          sf::style_node(pane, fn() { restart_card_full() }, loc="src/sfpages/news_node.pion@stillfail")
+          pane.max_height(.Is(Some(restart_card_list_most)), loc="src/sfpages/news_node.pion@stillfail") |> ignore
+          pane.scrolls(view::Scroll::new(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(col) {
+            sf::style_node(col, fn() { restart_card_list_in() }, loc="src/sfpages/news_node.pion@stillfail")
+            col.box(fn(items_col) {
+              sf::style_node(items_col, fn() { restart_card_list() }, loc="src/sfpages/news_node.pion@stillfail")
+              items_col.each(shown_chats, fn(c) { c.key }, at_once=true, fn(item_view, sig) {
+                sf::style_node(item_view, fn() { restart_card_full() }, loc="src/sfpages/news_node.pion@stillfail")
+                let label = fn() {
+                  let c = sig.get()
+                  if c.title != "" { c.title } else { sf::t("web-main.attention.untitled") }
+                }
+                // (what it was doing as it was cut off, and how long ago: its agent's last words, then when)
+                let meta = fn() {
+                  let c = sig.get()
+                  restart_item_meta(c.last, c.at, (src.now)())
+                }
+                item_view.box(fn(line) {
+                  // (one line: its name, cut short, then its own take-up and let-be as quiet words; what it was doing and
+                  // when under it, small: two short lines a chat, however narrow the column)
+                  sf::style_node(line, fn() { restart_card_item_line() }, loc="src/sfpages/news_node.pion@stillfail")
+                  line.box(fn(head) {
+                    sf::style_node(head, fn() { restart_card_item_head() }, in_row=true, loc="src/sfpages/news_node.pion@stillfail")
+                    sf::action_box_node(head, label, fn(_) {
+                      let c = sig.untracked()
+                      sfbase::open_chat(sfbase::ChatRef::{ station: station, session: c.key, title: label(), station_name: station_name() })
+                    }, fn(row) {
+                      sf::style_node(row, fn() { restart_card_item_text() }, loc="src/sfpages/news_node.pion@stillfail")
+                      row.min_width(.Is(Some(0.0)), loc="src/sfpages/news_node.pion@stillfail") |> ignore
+                      sf::words_node(row, label, fn() {
+                        if sf::lit_node(row) { restart_card_item_lit } else { restart_card_item }
+                      }, loc="src/sfpages/news_node.pion@stillfail")
+                      .allow_ellipsis(.Is(true), loc="src/sfpages/news_node.pion@stillfail")
+                      |> ignore
                     }, loc="src/sfpages/news_node.pion@stillfail")
-                    .allow_ellipsis(.Is(true), loc="src/sfpages/news_node.pion@stillfail")
                     |> ignore
+                    let act_word = fn(word : String, tip : String, call : String) {
+                      sf::action_box_node(head, fn() { sf::t(tip, args=[("title", label())]) }, fn(_) {
+                        act_one(sig.untracked(), sf::t(tip, args=[("title", label())]), call)
+                      }, fn(w) {
+                        sf::style_node(w, fn() { restart_card_item_act() }, loc="src/sfpages/news_node.pion@stillfail")
+                        sf::words_node(w, fn() { sf::t(word) }, fn() { if sf::lit_node(w) { restart_card_act_lit } else { restart_card_act } }, loc="src/sfpages/news_node.pion@stillfail") |> ignore
+                      }, loc="src/sfpages/news_node.pion@stillfail")
+                      |> ignore
+                    }
+                    act_word("web-main.restartInterrupted.resume", "web-main.restartInterrupted.resumeTip", "station.resumeInterrupted")
+                    act_word("web-main.restartInterrupted.dismiss", "web-main.restartInterrupted.dismissTip", "station.dismissInterrupted")
                   }, loc="src/sfpages/news_node.pion@stillfail")
                   |> ignore
-                  let act_word = fn(word : String, tip : String, call : String) {
-                    sf::action_box_node(head, fn() { sf::t(tip, args=[("title", label())]) }, fn(_) {
-                      act_one(sig.untracked(), sf::t(tip, args=[("title", label())]), call)
-                    }, fn(w) {
-                      sf::style_node(w, fn() { restart_card_item_act() }, loc="src/sfpages/news_node.pion@stillfail")
-                      sf::words_node(w, fn() { sf::t(word) }, fn() { if sf::lit_node(w) { restart_card_act_lit } else { restart_card_act } }, loc="src/sfpages/news_node.pion@stillfail") |> ignore
-                    }, loc="src/sfpages/news_node.pion@stillfail")
+                  line.show(at_once=true, fn() {
+                    let (last, ago) = meta()
+                    last != "" || ago != ""
+                  }, fn(m) {
+                    // (what it was doing, cut short, and how long ago at the line's end, kept whole: two words apart, no dot)
+                    sf::style_node(m, fn() { restart_card_item_meta_row() }, loc="src/sfpages/news_node.pion@stillfail")
+                    sf::words_node(m, fn() { meta().0 }, fn() { restart_card_item_meta }, loc="src/sfpages/news_node.pion@stillfail")
+                    .allow_ellipsis(.Is(true), loc="src/sfpages/news_node.pion@stillfail")
                     |> ignore
-                  }
-                  act_word("web-main.restartInterrupted.resume", "web-main.restartInterrupted.resumeTip", "station.resumeInterrupted")
-                  act_word("web-main.restartInterrupted.dismiss", "web-main.restartInterrupted.dismissTip", "station.dismissInterrupted")
+                    sf::words_node(m, fn() { meta().1 }, fn() { restart_card_item_ago }, loc="src/sfpages/news_node.pion@stillfail") |> ignore
+                  }, loc="src/sfpages/news_node.pion@stillfail")
                 }, loc="src/sfpages/news_node.pion@stillfail")
                 |> ignore
-                line.show(at_once=true, fn() { meta() != "" }, fn(m) {
-                  sf::words_node(m, meta, fn() { restart_card_item_meta }, loc="src/sfpages/news_node.pion@stillfail")
-                  .allow_ellipsis(.Is(true), loc="src/sfpages/news_node.pion@stillfail")
-                  |> ignore
-                }, loc="src/sfpages/news_node.pion@stillfail")
               }, loc="src/sfpages/news_node.pion@stillfail")
+            }, loc="src/sfpages/news_node.pion@stillfail")
+            |> ignore
+            col.show(at_once=true, fn() { more_count() > 0 }, fn(more_box) {
+              sf::style_node(more_box, fn() { restart_card_full() }, loc="src/sfpages/news_node.pion@stillfail")
+              sf::words_node(more_box, fn() {
+                sf::t("web-main.restartInterrupted.more", args=[("count", more_count().to_string())])
+              }, fn() { restart_card_more }, loc="src/sfpages/news_node.pion@stillfail")
               |> ignore
             }, loc="src/sfpages/news_node.pion@stillfail")
-          }, loc="src/sfpages/news_node.pion@stillfail")
+          })
           |> ignore
-          col.show(at_once=true, fn() { more_count() > 0 }, fn(more_box) {
-            sf::style_node(more_box, fn() { restart_card_full() }, loc="src/sfpages/news_node.pion@stillfail")
-            sf::words_node(more_box, fn() {
-              sf::t("web-main.restartInterrupted.more", args=[("count", more_count().to_string())])
-            }, fn() { restart_card_more }, loc="src/sfpages/news_node.pion@stillfail")
-            |> ignore
-          }, loc="src/sfpages/news_node.pion@stillfail")
-        })
+        }, loc="src/sfpages/news_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/news_node.pion@stillfail")
     }, loc="src/sfpages/news_node.pion@stillfail")
@@ -557,12 +611,12 @@ fn restart_interrupted_card_node(parent : view::View, src : sfbase::Source, stat
 // moved to 00_init_order.pion: restart_card_foot
 
 ///|
-/// A chat cut off by a restart's second line (its line in the card): its agent's last words, then how long ago it was
-/// cut off, each left out where unknown ("" for neither).
-fn restart_item_meta(last : String, at : Option[Double], now : Double) -> String {
+/// A chat cut off by a restart's second line (its line in the card): its agent's last words, and how long ago it was
+/// cut off, each "" where unknown.
+fn restart_item_meta(last : String, at : Option[Double], now : Double) -> (String, String) {
   let ago = match at {
     Some(t) if now > t => sf::t("web-main.restartInterrupted.cutAgo", args=[("ago", sfbase::elapsed(now - t))])
     _ => ""
   }
-  if last == "" { ago } else if ago == "" { last } else { last + " · " + ago }
+  (last, ago)
 }

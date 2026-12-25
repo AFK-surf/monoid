@@ -2,6 +2,8 @@
 // Costs are estimates in USD at the model's API list price; zero means every expired cache, priced or not.
 
 export const DEFAULT_AFRESH_ABOVE = 1;
+/** Compactions after which a session goes on afresh at its next idle turn: 0 by default (off); a station's positive count turns it on. */
+export const DEFAULT_AFRESH_AFTER_COMPACTIONS = 0;
 const COLD_FROM = 50_000;
 
 /** Is the cold context worth offering a choice for? An explicit or unconditional fresh choice is always worth showing. */
@@ -20,6 +22,10 @@ export function coldAfresh(chosen: unknown, enabled: boolean, threshold: number 
 export function afreshThreshold(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : DEFAULT_AFRESH_ABOVE;
 }
+
+/** A compaction count from config, falling back to the default when it is absent or invalid (0 is kept: off). */
+export const afreshAfterCompactions = (raw: unknown): number =>
+  typeof raw === "number" && Number.isInteger(raw) && raw >= 0 && raw <= 2147483647 ? raw : DEFAULT_AFRESH_AFTER_COMPACTIONS;
 
 /// How long the Antigravity CLI's Gemini prompt cache is taken to keep a conversation (station read/usage.ts `usageNow`:
 /// it tells no writes, and keeps what it holds from minutes to about an hour).

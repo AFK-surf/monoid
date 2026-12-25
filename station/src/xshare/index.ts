@@ -371,13 +371,28 @@ export class ChatShares {
     // Out of it: the transport says.
     if (as === null || own === null) return { addressed: request, outside: false };
     if (own.peers.some((p: Json) => p?.id === station)) {
-      // A station of it too: a message or file for a chat of another of its workspaces goes the shared way when that
-      // one is reachable so (there an answer is taken by its reply grant, as from any other station); else over this
-      // workspace, saying the destination (`toWorkspace`) the receiving station checks.
+      // A station of it too: a message, file or read for a chat of another of its workspaces goes the shared way when
+      // that one is reachable so (there an answer is taken by its reply grant, as from any other station); else over
+      // this workspace, saying the destination (`toWorkspace`) the receiving station checks.
       const toWorkspace = typeof request?.toWorkspace === "string" && request.toWorkspace !== "" ? request.toWorkspace : null;
       const delivery = request?.method === "session.message" || request?.method === "session.put";
-      if (!delivery || toWorkspace === null || toWorkspace === as || !this.reachesFor(station, as, toWorkspace)) return { addressed: request, outside: false };
-      return { addressed: this.outsideRequest(request, toWorkspace, as), outside: true };
+      const read = request?.method === "session.read" || request?.method === "session.file";
+      let target: string | null = null;
+      if (delivery) {
+        target = toWorkspace;
+      } else if (read) {
+        if (toWorkspace !== null) {
+          target = toWorkspace;
+        } else {
+          const ref = request?.method === "session.read"
+            ? (typeof request?.args?.chat === "string" ? request.args.chat : "")
+            : (typeof request?.chat === "string" ? request.chat : "");
+          const linked = ref !== "" ? linkParts(ref) : null;
+          if (linked !== null && linked.station === station) target = linked.workspace;
+        }
+      }
+      if (target === null || target === as || !this.reachesFor(station, as, target)) return { addressed: request, outside: false };
+      return { addressed: this.outsideRequest(request, target, as), outside: true };
     }
     const workspace = this.targetWorkspaceFor(station, as, request);
     if (workspace === null) return { addressed: request, outside: false };

@@ -6,6 +6,7 @@
 // TypeScript core makes, in the same order of operations; letters' case folded in ASCII.
 
 import "base_codec"
+import "core_bus"
 import "views"
 
 let OV_HOUR_MS : Double = 3600000.0
@@ -112,11 +113,11 @@ pub fn ov_math_round(v : Double) -> Double {
   if v - f >= 0.5 { f + 1.0 } else { f }
 }
 
-/// `round(v, places)`: to so many places, never -0.
+/// `round(v, places)`: to so many places, never -0, and 0 for what is no number.
 pub fn ov_round(v : Double, places : Int) -> Double {
   let f = if places == 1 { 10.0 } else { 100.0 }
   let r = ov_math_round(v * f) / f
-  if r == 0.0 { 0.0 } else { r }
+  if r == 0.0 || !r.is_finite() { 0.0 } else { r }
 }
 
 /// A number as JSON says it (a whole one as an integer, never -0).
@@ -129,13 +130,23 @@ pub fn ov_json_num(v : Double) -> base_codec::Json {
 }
 
 fn ov_lower(s : String) -> String {
-  let b = s.to_bytes()
-  let out = Bytes::new(b.length())
-  for i in 0..<b.length() {
-    let c = b[i]
-    out[i] = if c >= b'A' && c <= b'Z' { c + (b'a' - b'A') } else { c }
+  // (what is changed begins at the first upper case letter: `s` itself where none is there)
+  let n = s.length()
+  let mut i = 0
+  while i < n && !(s.code_unit_at(i) >= 65 && s.code_unit_at(i) <= 90) {
+    i += 1
   }
-  out.to_string()
+  if i == n {
+    return s
+  }
+  let sb = StringBuilder::new()
+  sb.write_substring(s, 0, i)
+  while i < n {
+    let b = s.code_unit_at(i)
+    sb.write_byte((if b >= 65 && b <= 90 { b + 32 } else { b }) as Byte)
+    i += 1
+  }
+  sb.to_string()
 }
 
 /// `s.lastIndexOf(sep)` as a byte offset (-1: none).
@@ -187,7 +198,7 @@ fn ov_scope_of_label(label : String) -> String {
   }
 }
 
-/// `normScope`: a window's scope as one name whoever said it.
+/// `normScope`: a window's scope as one name whoever said it (kept packed: `PACE_PACK_HEAD` moves with what it says).
 pub fn ov_norm_scope(sco : String, label : String) -> String {
   if sco == "" {
     return ov_scope_of_label(label)
@@ -202,23 +213,23 @@ pub fn ov_norm_scope(sco : String, label : String) -> String {
   ov_scope_of_label(label)
 }
 
-fn ov_word_byte(c : Byte) -> Bool {
-  (c >= b'0' && c <= b'9') || (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || c == b'_'
+fn ov_word_byte(c : Int) -> Bool {
+  (c >= 48 && c <= 57) || (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95
 }
 
 /// `/\b\d+h\b/`.
 fn ov_hours_word(l : String) -> Bool {
-  let b = l.to_bytes()
-  let n = b.length()
+  let n = l.length()
   for i in 0..<n {
-    if b[i] < b'0' || b[i] > b'9' || (i > 0 && ov_word_byte(b[i - 1])) {
+    let c = l.code_unit_at(i)
+    if c < 48 || c > 57 || (i > 0 && ov_word_byte(l.code_unit_at(i - 1))) {
       continue
     }
     let mut j = i
-    while j < n && b[j] >= b'0' && b[j] <= b'9' {
+    while j < n && l.code_unit_at(j) >= 48 && l.code_unit_at(j) <= 57 {
       j += 1
     }
-    if j < n && b[j] == b'h' && (j + 1 == n || !ov_word_byte(b[j + 1])) {
+    if j < n && l.code_unit_at(j) == 104 && (j + 1 == n || !ov_word_byte(l.code_unit_at(j + 1))) {
       return true
     }
   }
@@ -274,6 +285,57 @@ fn ov_win_of(w : base_codec::Json) -> Option[OvWin] {
     raw_kind,
     long: ov_long_of(raw_kind, minutes, mark, label),
   })
+}
+
+/// `winOf` of a window as a station's `compact=1` pace keeps it (`[usedPercent, resetsAt, minutes, scope, label?,
+/// kind?, group?]`, `pace-codec.ts`): what `winOf` reads of it decoded.
+fn ov_win_of_tuple(w : base_codec::Json) -> Option[OvWin] {
+  let xs = match w {
+    base_codec::Json::Arr(xs) if xs.length() >= 4 => xs
+    _ => return None
+  }
+  let used = match ov_finite(xs[0]) {
+    Some(u) => u
+    None => return None
+  }
+  let label = if xs.length() > 4 { ov_text(xs[4]) } else { "" }
+  let raw_kind = if xs.length() > 5 { ov_text(xs[5]) } else { "" }
+  let minutes = ov_finite(xs[2])
+  Some(OvWin::{
+    label,
+    sco: ov_norm_scope(ov_text(xs[3]), label),
+    used: ov_clamp(used, 0.0, 100.0),
+    resets_at: ov_finite(xs[1]),
+    minutes,
+    mark: "",
+    raw_kind,
+    long: ov_long_of(raw_kind, minutes, "", label),
+  })
+}
+
+/// `num(v)` of a value itself.
+fn ov_finite(v : base_codec::Json) -> Option[Double] {
+  match v {
+    base_codec::Json::Num(n, _) => if n.is_finite() { Some(n) } else { None }
+    _ => None
+  }
+}
+
+/// `str(v)` of a value itself.
+fn ov_text(v : base_codec::Json) -> String {
+  match v {
+    base_codec::Json::Str(s) => s
+    _ => ""
+  }
+}
+
+/// Whether a station's pace is kept as its `compact=1` answer (`pace-codec.ts`), read here as it is: its profiles
+/// `[quotas, spend]` of tuples, its lists of tuples.
+pub fn ov_pace_compact(said : base_codec::Json) -> Bool {
+  match base_codec::json_get(said, "compact") {
+    Some(base_codec::Json::Num(n, _)) => n == 1.0
+    _ => false
+  }
 }
 
 /// `cycleOf`: a long window's cycle in hours.
@@ -356,8 +418,8 @@ fn ov_plan_weight(item : base_codec::Json) -> Double {
 /// one after it (whose unchanged profiles are the same nodes): never let go of for another station's, however many
 /// accounts the workspace has.
 struct OvPaceMemo {
-  speed_q : Map[String, (base_codec::Json, Array[(String, OvTook)])]
-  speed_h : Map[String, (base_codec::Json, Array[(String, OvTook)])]
+  speed_q : Map[String, (base_codec::Json, Bool, Array[(String, OvTook)])]
+  speed_h : Map[String, (base_codec::Json, Bool, Array[(String, OvTook)])]
   stations : Map[String, OvPaceBucket]
   speed_pools : Map[String, Option[String]]
   /// How many profiles' hours (their snapshots or their spending) were parsed since it was made.
@@ -424,7 +486,7 @@ fn OvPaceMemo::bucket(self : OvPaceMemo, st : String, value : base_codec::Json) 
 }
 
 /// Profile `pid`'s snapshots of its station's pace, `quotas` the node they are of.
-fn OvPaceMemo::snaps_of(self : OvPaceMemo, b : OvPaceBucket, pid : String, node : base_codec::Json, quotas : Array[base_codec::Json]) -> Array[OvSnap] {
+fn OvPaceMemo::snaps_of(self : OvPaceMemo, b : OvPaceBucket, pid : String, node : base_codec::Json, quotas : Array[base_codec::Json], compact : Bool) -> Array[OvSnap] {
   match b.snaps.get(pid) {
     Some((was, parsed)) if physical_equal(was, node) => return parsed
     _ => ()
@@ -433,7 +495,7 @@ fn OvPaceMemo::snaps_of(self : OvPaceMemo, b : OvPaceBucket, pid : String, node 
     Some((was, kept)) if physical_equal(was, node) => kept
     _ => {
       self.parsed += 1
-      ov_snaps_of(quotas)
+      if compact { ov_snaps_of_tuples(quotas) } else { ov_snaps_of(quotas) }
     }
   }
   b.snaps.set(pid, (node, parsed))
@@ -441,7 +503,7 @@ fn OvPaceMemo::snaps_of(self : OvPaceMemo, b : OvPaceBucket, pid : String, node 
 }
 
 /// Profile `pid`'s spending of its station's pace, `raw` the node it is of.
-fn OvPaceMemo::spend_of(self : OvPaceMemo, b : OvPaceBucket, pid : String, node : base_codec::Json, raw : Array[base_codec::Json]) -> Map[String, OvSpend] {
+fn OvPaceMemo::spend_of(self : OvPaceMemo, b : OvPaceBucket, pid : String, node : base_codec::Json, raw : Array[base_codec::Json], compact : Bool) -> Map[String, OvSpend] {
   match b.spend.get(pid) {
     Some((was, parsed)) if physical_equal(was, node) => return parsed
     _ => ()
@@ -450,7 +512,7 @@ fn OvPaceMemo::spend_of(self : OvPaceMemo, b : OvPaceBucket, pid : String, node 
     Some((was, kept)) if physical_equal(was, node) => kept
     _ => {
       self.parsed += 1
-      ov_spend_of(raw)
+      if compact { ov_spend_of_tuples(raw) } else { ov_spend_of(raw) }
     }
   }
   b.spend.set(pid, (node, parsed))
@@ -542,6 +604,26 @@ fn ov_snaps_of(quotas : Array[base_codec::Json]) -> Array[OvSnap] {
   ov_sort_snaps(snaps)
 }
 
+/// `snapsOf` of a profile's quotas as a `compact=1` pace keeps them (`[hour, at, [window…]]`).
+fn ov_snaps_of_tuples(quotas : Array[base_codec::Json]) -> Array[OvSnap] {
+  let snaps : Array[OvSnap] = []
+  for q in quotas {
+    let qx = match q { base_codec::Json::Arr(xs) if xs.length() == 3 => xs; _ => continue }
+    let at = match ov_finite(qx[1]) { Some(a) => a; None => continue }
+    let windows : Array[OvWin] = []
+    match qx[2] {
+      base_codec::Json::Arr(ws) => {
+        for w in ws {
+          match ov_win_of_tuple(w) { Some(x) => windows.push(x); None => () }
+        }
+      }
+      _ => ()
+    }
+    snaps.push(OvSnap::{ at, windows })
+  }
+  ov_sort_snaps(snaps)
+}
+
 fn ov_spend_add(m : Map[String, OvSpend], sco : String, hour : Double, weight : Double) -> Unit {
   let s = match m.get(sco) {
     Some(s) => s
@@ -575,8 +657,23 @@ fn ov_spend_of(raw : Array[base_codec::Json]) -> Map[String, OvSpend] {
   spend
 }
 
+/// `spendOf` of a profile's spending as a `compact=1` pace keeps it (`[hour, scope, weight]`).
+fn ov_spend_of_tuples(raw : Array[base_codec::Json]) -> Map[String, OvSpend] {
+  let spend : Map[String, OvSpend] = Map::new()
+  for s in raw {
+    let sx = match s { base_codec::Json::Arr(xs) if xs.length() == 3 => xs; _ => continue }
+    let hour = match ov_finite(sx[0]) { Some(h) => h; None => continue }
+    let weight = match ov_finite(sx[2]) { Some(w) => w; None => continue }
+    if weight <= 0.0 {
+      continue
+    }
+    ov_spend_add(spend, ov_norm_scope(ov_text(sx[1]), ""), hour, weight)
+  }
+  spend
+}
+
 /// `hoursOf`: an account's hours, its members' together.
-fn ov_hours_of(item : base_codec::Json, pace : (String) -> base_codec::Json, memo : Option[OvPaceMemo] = None) -> OvHours {
+fn ov_hours_of(item : base_codec::Json, pace : (String) -> base_codec::Json, memo : Option[OvPaceMemo] = None, sources : Option[Map[String, PaceRaw]] = None) -> OvHours {
   let mut snaps : Array[OvSnap] = []
   let mut spend_single : Option[Map[String, OvSpend]] = None
   let mut spend_merged : Option[Map[String, OvSpend]] = None
@@ -584,32 +681,53 @@ fn ov_hours_of(item : base_codec::Json, pace : (String) -> base_codec::Json, mem
   for m in cj_arr(item, "members") {
     let st = ov_str(m, "station")
     let pid = ov_str(m, "profileId")
-    let station_said = pace(st)
-    let said = cj_at(cj_at(station_said, "profiles"), pid)
-    if !cj_is_obj(said) {
-      continue
-    }
-    let bucket = match memo {
-      Some(pm) => Some(pm.bucket(st, station_said))
-      None => None
-    }
-    let quotas_json = cj_at(said, "quotas")
-    let quotas = match quotas_json { base_codec::Json::Arr(xs) => xs; _ => [] }
-    if quotas.length() > most {
-      most = quotas.length()
-      snaps = match (memo, bucket) {
-        (Some(pm), Some(b)) => pm.snaps_of(b, pid, quotas_json, quotas)
-        _ => ov_snaps_of(quotas)
+    let source = match sources { Some(m) => m.get(st); None => None }
+    let part = match source {
+      Some(raw) => {
+        let (qs, spent) = match raw.parsed.get(pid) { Some(v) => v; None => continue }
+        if qs.length() > most {
+          most = qs.length()
+          snaps = qs
+        }
+        spent
       }
-    }
-    let raw_json = cj_at(said, "spend")
-    let raw = match raw_json { base_codec::Json::Arr(xs) => xs; _ => [] }
-    if raw.length() == 0 {
-      continue
-    }
-    let part = match (memo, bucket) {
-      (Some(pm), Some(b)) => pm.spend_of(b, pid, raw_json, raw)
-      _ => ov_spend_of(raw)
+      None => {
+        let station_said = pace(st)
+        let compact = ov_pace_compact(station_said)
+        let said = cj_at(cj_at(station_said, "profiles"), pid)
+        // (a `compact=1` pace's profile is its `[quotas, spend]`, each of tuples)
+        let (quotas_json, raw_json) = if compact {
+          match said {
+            base_codec::Json::Arr(pair) if pair.length() == 2 => (pair[0], pair[1])
+            _ => continue
+          }
+        } else {
+          if !cj_is_obj(said) {
+            continue
+          }
+          (cj_at(said, "quotas"), cj_at(said, "spend"))
+        }
+        let bucket = match memo {
+          Some(pm) => Some(pm.bucket(st, station_said))
+          None => None
+        }
+        let quotas = match quotas_json { base_codec::Json::Arr(xs) => xs; _ => [] }
+        if quotas.length() > most {
+          most = quotas.length()
+          snaps = match (memo, bucket) {
+            (Some(pm), Some(b)) => pm.snaps_of(b, pid, quotas_json, quotas, compact)
+            _ => if compact { ov_snaps_of_tuples(quotas) } else { ov_snaps_of(quotas) }
+          }
+        }
+        let raw = match raw_json { base_codec::Json::Arr(xs) => xs; _ => [] }
+        if raw.length() == 0 {
+          continue
+        }
+        match (memo, bucket) {
+          (Some(pm), Some(b)) => pm.spend_of(b, pid, raw_json, raw, compact)
+          _ => if compact { ov_spend_of_tuples(raw) } else { ov_spend_of(raw) }
+        }
+      }
     }
     if part.length() == 0 {
       continue
@@ -742,7 +860,21 @@ fn ov_same_cycle(a : Double, b : Double) -> Bool {
   (a - b).abs() < 3.0
 }
 
-/// `pastOf`: `w` (its long window, or its gate) counted against by what was spent of `scope`.
+/// The readings of a cycle about hour `t`, `cur` the first of them not before it: the one after (or at) it and the one
+/// before (or at) it.
+fn ov_around(mine : Array[OvPoint], cur : Int, t : Double) -> (Option[OvPoint], Option[OvPoint]) {
+  let newer : Option[OvPoint] = if cur < mine.length() { Some(mine[cur]) } else { None }
+  let older : Option[OvPoint] = match newer {
+    Some(n) => if n.t == t { Some(n) } else if cur > 0 { Some(mine[cur - 1]) } else { None }
+    None => if cur > 0 { Some(mine[cur - 1]) } else { None }
+  }
+  (newer, older)
+}
+
+/// `pastOf`: `w` (its long window, or its gate) counted against by what was spent of `scope`. Unlike the TypeScript
+/// core's, an hour before the first one on record (`first_seen`) used nothing as far as the pace goes (`burn` 0, and
+/// `known` counts from it alone): what an account used before monoid first read it is never put on the hours
+/// around its first reading. Spend shares out a span only where the spend kept reaches back to its start.
 fn ov_past_of(s : OvSlot, now : Double, w0 : Option[OvWin], sco : String) -> OvPast {
   let hh = OV_HISTORY_HOURS
   let used : Array[Double] = Array::make(hh + 1, 0.0)
@@ -786,19 +918,8 @@ fn ov_past_of(s : OvSlot, now : Double, w0 : Option[OvWin], sco : String) -> OvP
     }
   }
   let of_cycle : Map[Int64, OvCycle] = Map::new()
-  let start0 = end_of(0.0) - cycle
-  let spent_now = spent.between(start0, 0.0)
-  let per_dollar : Option[Double] = if spent_now > 0.0 { Some(w.used / spent_now) } else { None }
-  let per_hour = w.used / ov_max(1.0, 0.0 - start0)
-  let along = fn(a : Double, b : Double, t : Double) -> Double {
-    let all = spent.between(a, b)
-    if all > 0.0 { spent.between(a, t) / all } else if b > a { (t - a) / (b - a) } else { 1.0 }
-  }
-  for k in 0..=hh {
-    let t = 0.0 - k.to_double()
-    let end = end_of(t)
-    let start = end - cycle
-    let entry = match of_cycle.get(ov_key(end)) {
+  let cycle_at = fn(end : Double) -> OvCycle {
+    match of_cycle.get(ov_key(end)) {
       Some(e) => e
       None => {
         let mine : Array[OvPoint] = []
@@ -817,43 +938,114 @@ fn ov_past_of(s : OvSlot, now : Double, w0 : Option[OvWin], sco : String) -> OvP
         made
       }
     }
+  }
+  // Where the spend kept begins, in hours from now (infinite: none kept). An hour before it has no spend on record,
+  // so what was used then is never shared out by spend.
+  let mut spend_first = 1.0 / 0.0
+  match spend {
+    Some(sp) => {
+      for hour in sp.keys {
+        spend_first = ov_min(spend_first, hour - now_hour_f)
+      }
+    }
+    None => ()
+  }
+  let spend_from = spend_first
+  let covered = fn(a : Double) -> Bool { spend_from <= a }
+  let start0 = end_of(0.0) - cycle
+  let spent_now = spent.between(start0, 0.0)
+  let per_dollar : Option[Double] = if spent_now > 0.0 && covered(start0) { Some(w.used / spent_now) } else { None }
+  let per_hour = w.used / ov_max(1.0, 0.0 - start0)
+  let pace = fn(a : Double, t : Double) -> Double {
+    match per_dollar {
+      Some(pd) if covered(a) => pd * spent.between(a, t)
+      _ => per_hour * (t - a)
+    }
+  }
+  let along = fn(a : Double, b : Double, t : Double) -> Double {
+    let all = spent.between(a, b)
+    if all > 0.0 && covered(a) { spent.between(a, t) / all } else if b > a { (t - a) / (b - a) } else { 1.0 }
+  }
+  // The first reading kept, its cycle and the least of that cycle's readings (what its later ones allow it).
+  let snapped = points.length() > 1
+  let snap_t = if snapped { points[0].t } else { 0.0 }
+  let snap_end = points[0].end
+  let mut snap_used = 1.0 / 0.0
+  for p in points {
+    if ov_same_cycle(p.end, snap_end) {
+      snap_used = ov_min(snap_used, p.used)
+    }
+  }
+  let snap_start = snap_end - cycle
+  let since = spent.between(snap_t, 0.0)
+  // Percent a dollar as the readings since the first one tell, for the spend kept before it.
+  let per_dollar_seen : Option[Double] = if snapped && ov_same_cycle(snap_end, end_of(0.0)) && spend_from < snap_t && since > 0.0 {
+    Some(ov_max(0.0, w.used - snap_used) / since)
+  } else {
+    None
+  }
+  // The first hour on record: the first reading, or the first spend where the readings tell what it was of. Before
+  // it nothing was seen: the first reading is only where the window stood, never what those hours used.
+  let first_seen = if snapped {
+    if covered(snap_start) || per_dollar_seen is Some(_) { spend_from } else { snap_t }
+  } else if covered(start0) {
+    spend_from
+  } else {
+    0.0
+  }
+  let u_of = fn(newer : Option[OvPoint], older : Option[OvPoint], t : Double, start : Double, u0 : Double) -> Double {
+    match (newer, older) {
+      (Some(n), Some(o)) => if n.t == o.t { n.used } else { o.used + (n.used - o.used) * along(o.t, n.t, t) }
+      (Some(n), None) =>
+      match per_dollar_seen {
+        Some(pd) if n.t == snap_t =>
+        if t >= first_seen { ov_max(0.0, n.used - pd * spent.between(t, n.t)) } else { u0 * along(start, first_seen, t) }
+        _ => n.used * along(start, n.t, t)
+      }
+      (None, Some(o)) => o.used + pace(o.t, t)
+      (None, None) => pace(start, t)
+    }
+  }
+  // Where the window stood at the first hour on record.
+  let u0 = if 0.0 - first_seen <= hh.to_double() {
+    let end = end_of(first_seen)
+    let mine = cycle_at(end).mine
+    let mut c = mine.length()
+    while c > 0 && mine[c - 1].t >= first_seen {
+      c -= 1
+    }
+    let (newer, older) = ov_around(mine, c, first_seen)
+    ov_clamp(u_of(newer, older, first_seen, end - cycle, 0.0), 0.0, 100.0)
+  } else {
+    0.0
+  }
+  for k in 0..=hh {
+    let t = 0.0 - k.to_double()
+    let end = end_of(t)
+    let entry = cycle_at(end)
     let mine = entry.mine
     let mut cur = entry.cur
     while cur > 0 && mine[cur - 1].t >= t {
       cur -= 1
     }
     entry.cur = cur
-    let newer : Option[OvPoint] = if cur < mine.length() { Some(mine[cur]) } else { None }
-    let older : Option[OvPoint] = match newer {
-      Some(n) => if n.t == t { Some(n) } else if cur > 0 { Some(mine[cur - 1]) } else { None }
-      None => if cur > 0 { Some(mine[cur - 1]) } else { None }
-    }
-    let u = match (newer, older) {
-      (Some(n), Some(o)) => if n.t == o.t { n.used } else { o.used + (n.used - o.used) * along(o.t, n.t, t) }
-      (Some(n), None) => n.used * along(start, n.t, t)
-      (None, Some(o)) => {
-        let more = match per_dollar { Some(pd) => pd * spent.between(o.t, t); None => per_hour * (t - o.t) }
-        o.used + more
-      }
-      (None, None) => match per_dollar { Some(pd) => pd * spent.between(start, t); None => per_hour * (t - start) }
-    }
-    used[k] = ov_clamp(u, 0.0, 100.0)
+    let (newer, older) = ov_around(mine, cur, t)
+    used[k] = ov_clamp(u_of(newer, older, t, end - cycle, u0), 0.0, 100.0)
   }
   for k in 1..=hh {
     let reset = !ov_same_cycle(end_of(0.0 - k.to_double()), end_of(0.0 - (k - 1).to_double()))
-    burn[k - 1] = ov_max(0.0, if reset { used[k - 1] } else { used[k - 1] - used[k] })
-  }
-  let first_snap = if points.length() > 1 { 0.0 - points[0].t } else { 0.0 }
-  let mut first_spend = 0.0
-  match spend {
-    Some(sp) => {
-      for hour in sp.keys {
-        first_spend = ov_max(first_spend, now_hour_f - hour)
-      }
+    let top = 0.0 - (k - 1).to_double()
+    burn[k - 1] = if top <= first_seen {
+      0.0
+    } else if top - 1.0 < first_seen {
+      // (the hour of the first reading: what came after it, from where it stood if no reset came between, else from
+      // the reset)
+      ov_max(0.0, if ov_same_cycle(end_of(first_seen), end_of(top)) { used[k - 1] - u0 } else { used[k - 1] })
+    } else {
+      ov_max(0.0, if reset { used[k - 1] } else { used[k - 1] - used[k] })
     }
-    None => ()
   }
-  let known = ov_min(hh.to_double(), ov_max(ov_max(first_snap, first_spend), if w.used > 0.0 { 0.0 - start0 } else { 0.0 }))
+  let known = ov_clamp(0.0 - first_seen, 0.0, hh.to_double())
   OvPast::{ used, burn, known }
 }
 
@@ -991,116 +1183,6 @@ fn ov_disabled(v : base_codec::Json) -> Bool {
   off("enabled") || off("serves")
 }
 
-/// A pool's accounts and the slots they make once their hours are needed.
-struct OvPoolRows {
-  title : String
-  items : Array[base_codec::Json]
-  slots : ((base_codec::Json) -> OvHours) -> Array[OvSlot]
-}
-
-/// `poolSpecs`: select accounts without reading their stations' hours.
-fn ov_pool_rows(items0 : Array[base_codec::Json], now : Double) -> Array[OvPoolRows] {
-  let active : Array[base_codec::Json] = []
-  for i0 in items0 {
-    let i = ov_pooled_item(i0)
-    let members = cj_arr(i, "members")
-    let all_disabled = if members.length() > 0 {
-      let mut all = true
-      for m in members {
-        if !ov_disabled(m) {
-          all = false
-          break
-        }
-      }
-      all
-    } else {
-      ov_disabled(cj_at(i, "profile"))
-    }
-    let usable = match base_codec::json_get(i, "usable") { Some(base_codec::Json::Bool(true)) => true; _ => false }
-    if !(all_disabled && !usable) {
-      active.push(i)
-    }
-  }
-  let pools : Array[OvPoolRows] = []
-  let own = fn(group : String, title : String, weight : Option[Double]) -> Unit {
-    let items : Array[base_codec::Json] = []
-    for i in active {
-      if ov_str(i, "group") == group { items.push(i) }
-    }
-    if items.length() == 0 { return }
-    let slots = fn(h : (base_codec::Json) -> OvHours) -> Array[OvSlot] {
-      let out : Array[OvSlot] = []
-      for i in items {
-        let ws = ov_windows_of(i)
-        out.push(ov_slot(i, h(i), now, "", ov_find(ws, "", true), ov_find(ws, "", false), weight, 0.0, None))
-      }
-      out
-    }
-    pools.push(OvPoolRows::{ title, items, slots })
-  }
-  own("claude", "Claude", None)
-  let fable : Array[base_codec::Json] = []
-  for i in active {
-    if ov_fable_window(ov_windows_of(i)).is_some() || (ov_str(i, "group") == "claude" && ov_needs_fix(i)) {
-      fable.push(i)
-    }
-  }
-  if fable.length() > 0 {
-    pools.push(OvPoolRows::{ title: "Fable", items: fable, slots: fn(h : (base_codec::Json) -> OvHours) -> Array[OvSlot] {
-      let out : Array[OvSlot] = []
-      for i in fable {
-        let ws = ov_windows_of(i)
-        let mine = ov_fable_window(ws)
-        let week = ov_find(ws, "", true)
-        let short = ov_find(ws, "", false)
-        let locked = match week {
-          Some(wk) if !ov_gated_together(mine, week) && wk.used >= 100.0 =>
-          ov_max(0.0, (wk.resets_at.unwrap_or(now) - now) / OV_HOUR_MS)
-          _ => 0.0
-        }
-        out.push(ov_slot(i, h(i), now, "Fable", mine, short, None, locked, week))
-      }
-      out
-    } })
-  }
-  own("chatgpt", "Codex", None)
-  let gemini : Array[base_codec::Json] = []
-  for i in active {
-    // (a Google account signed in to the Google AI Ultra plan (`access.plan`, `is_ultra`; one that says no plan, through
-    // another runtime than the Antigravity CLI) reads no Gemini allowance: none of the pool)
-    let runtime = ov_str(cj_at(i, "profile"), "runtime")
-    let ultra = ov_str(cj_at(cj_at(i, "profile"), "access"), "plan") == views::ULTRA_PLAN || (runtime != "" && runtime != "agy")
-    if ov_str(i, "group") != "agy" || ov_str(cj_at(cj_at(i, "profile"), "access"), "kind") == "service" || ultra {
-      continue
-    }
-    let ws = ov_windows_of(i)
-    // An allowance read with no Gemini window does not belong to the Gemini pool.
-    if ov_find(ws, "gemini", true).is_none() && ov_find(ws, "gemini", false).is_none() &&
-    ov_str(cj_at(cj_at(i, "profile"), "quota"), "state") == "ok" && !ov_needs_fix(i) {
-      continue
-    }
-    gemini.push(i)
-  }
-  if gemini.length() > 0 {
-    pools.push(OvPoolRows::{ title: "Gemini", items: gemini, slots: fn(h : (base_codec::Json) -> OvHours) -> Array[OvSlot] {
-      let out : Array[OvSlot] = []
-      for i in gemini {
-        let ws = ov_windows_of(i)
-        out.push(ov_slot(i, h(i), now, "gemini", ov_find(ws, "gemini", true), ov_find(ws, "gemini", false), None, 0.0, None))
-      }
-      out
-    } })
-  }
-  own("grok", "SuperGrok", Some(1.0))
-  own("kimi", "Kimi Code", Some(1.0))
-  own("opencode", "OpenCode Go", Some(1.0))
-  own("cursor", "Cursor", Some(1.0))
-  own("devin", "Devin", Some(1.0))
-  own("copilot", "GitHub Copilot", Some(1.0))
-  own("kiro", "Kiro", Some(1.0))
-  pools
-}
-
 fn ov_fable_window(ws : Array[OvWin]) -> Option[OvWin] {
   for w in ws {
     if w.sco == "Fable" { return Some(w) }
@@ -1109,7 +1191,7 @@ fn ov_fable_window(ws : Array[OvWin]) -> Option[OvWin] {
 }
 
 /// `hoursOf` as `profilesOverview` reads it, once of each account per pass.
-fn ov_hours_by(pace : (String) -> base_codec::Json, memo : Option[OvPaceMemo] = None) -> (base_codec::Json) -> OvHours {
+fn ov_hours_by(pace : (String) -> base_codec::Json, memo : Option[OvPaceMemo] = None, sources : Option[Map[String, PaceRaw]] = None) -> (base_codec::Json) -> OvHours {
   let held : Map[String, OvHours] = Map::new()
   fn(i : base_codec::Json) -> OvHours {
     let sb = StringBuilder::new()
@@ -1123,7 +1205,7 @@ fn ov_hours_by(pace : (String) -> base_codec::Json, memo : Option[OvPaceMemo] = 
     match held.get(key) {
       Some(hours) => hours
       None => {
-        let hours = ov_hours_of(i, pace, memo=memo)
+        let hours = ov_hours_of(i, pace, memo=memo, sources~)
         held.set(key, hours)
         hours
       }
@@ -1133,7 +1215,7 @@ fn ov_hours_by(pace : (String) -> base_codec::Json, memo : Option[OvPaceMemo] = 
 
 // ── how fast their models wrote ──
 
-/// `speedPool`: the pool a model's speed counts in, by its name.
+/// `speedPool`: the pool a model's speed counts in, by its name (kept packed: `PACE_PACK_HEAD` moves with what it says).
 pub fn ov_speed_pool(model : String) -> Option[String] {
   let raw = ov_lower(model.trim())
   let heads = raw.split("[")
@@ -1142,8 +1224,7 @@ pub fn ov_speed_pool(model : String) -> Option[String] {
   let tail = if parts.length() > 0 { parts[parts.length() - 1] } else { "" }
   let bares = tail.split("@")
   let bare = if bares.length() > 0 { bares[0] } else { "" }
-  let bb = bare.to_bytes()
-  let digit_after_o = bb.length() >= 2 && bb[0] == b'o' && bb[1] >= b'0' && bb[1] <= b'9'
+  let digit_after_o = bare.length() >= 2 && bare.code_unit_at(0) == 111 && bare.code_unit_at(1) >= 48 && bare.code_unit_at(1) <= 57
   if bare.contains("fable") || bare.contains("mythos") {
     Some("Fable")
   } else if bare.contains("claude") || bare.starts_with("opus") || bare.starts_with("sonnet") || bare.starts_with("haiku") {
@@ -1171,113 +1252,50 @@ fn OvTook::add(self : OvTook, at : Double, output : Double, ms : Double) -> Unit
 }
 
 /// `aggregateSpeedList`: a station's list by pool.
-fn ov_aggregate(list : base_codec::Json, memo : Option[OvPaceMemo] = None) -> Array[(String, OvTook)] {
+fn ov_aggregate(list : base_codec::Json, memo : Option[OvPaceMemo] = None, compact : Bool = false) -> Array[(String, OvTook)] {
   let out : Array[(String, OvTook)] = []
   let xs = match list { base_codec::Json::Arr(xs) => xs; _ => return out }
   for r in xs {
-    let at = match ov_num(r, "at") { Some(x) => x; None => continue }
-    let output = match ov_num(r, "output") { Some(x) => x; None => continue }
-    let ms = match ov_num(r, "ms") { Some(x) => x; None => continue }
+    // (a `compact=1` pace's row is `[at, model, output, ms]`)
+    let (at0, output0, ms0, model) = if compact {
+      match r {
+        base_codec::Json::Arr(t) if t.length() == 4 => (ov_finite(t[0]), ov_finite(t[2]), ov_finite(t[3]), ov_text(t[1]))
+        _ => continue
+      }
+    } else {
+      (ov_num(r, "at"), ov_num(r, "output"), ov_num(r, "ms"), ov_str(r, "model"))
+    }
+    let at = match at0 { Some(x) => x; None => continue }
+    let output = match output0 { Some(x) => x; None => continue }
+    let ms = match ms0 { Some(x) => x; None => continue }
     if !(ms > 0.0) {
       continue
     }
-    let model = ov_str(r, "model")
     let pool = match memo {
       Some(pm) => match pm.speed_pool_of(model) { Some(p) => p; None => continue }
       None => match ov_speed_pool(model) { Some(p) => p; None => continue }
     }
-    let mut took : Option[OvTook] = None
-    for p in out {
-      if p.0 == pool {
-        took = Some(p.1)
-      }
-    }
-    let t = match took {
-      Some(t) => t
-      None => {
-        let made = OvTook::{ by: Map::new() }
-        out.push((pool, made))
-        made
-      }
-    }
-    t.add(at, output, ms)
+    ov_add_speed(out, pool, at, output, ms)
   }
   out
 }
 
-/// `speedsOf`: each pool's quarters and hours, of the stations its accounts are on, merged in their order.
-pub fn ov_speeds_of(items : Array[base_codec::Json], pace : (String) -> base_codec::Json, memo : Option[OvPaceMemo] = None) -> Array[(String, OvTook, OvTook)] {
-  let stations : Array[String] = []
-  for i in items {
-    for m in cj_arr(i, "members") {
-      let st = ov_str(m, "station")
-      if !stations.contains(st) {
-        stations.push(st)
-      }
+fn ov_add_speed(out : Array[(String, OvTook)], pool : String, at : Double, output : Double, ms : Double) -> Unit {
+  let mut took : Option[OvTook] = None
+  for p in out {
+    if p.0 == pool {
+      took = Some(p.1)
     }
   }
-  ov_speeds_of_stations(stations, pace, memo=memo)
-}
-
-fn ov_speeds_of_stations(stations : Array[String], pace : (String) -> base_codec::Json, memo : Option[OvPaceMemo] = None) -> Array[(String, OvTook, OvTook)] {
-  let out : Array[(String, OvTook, OvTook)] = []
-  let pool_of = fn(pool : String) -> (OvTook, OvTook) {
-    for p in out {
-      if p.0 == pool {
-        return (p.1, p.2)
-      }
-    }
-    let made = (OvTook::{ by: Map::new() }, OvTook::{ by: Map::new() })
-    out.push((pool, made.0, made.1))
-    made
-  }
-  let merge = fn(dst : OvTook, src : OvTook) -> Unit {
-    for k in src.by.keys() {
-      match src.by.get(k) {
-        Some((o, m)) => match dst.by.get(k) {
-          Some((o0, m0)) => dst.by.set(k, (o0 + o, m0 + m))
-          None => dst.by.set(k, (o, m))
-        }
-        None => ()
-      }
+  let t = match took {
+    Some(t) => t
+    None => {
+      let made = OvTook::{ by: Map::new() }
+      out.push((pool, made))
+      made
     }
   }
-  for st in stations {
-    let said = pace(st)
-    let sq_json = cj_at(said, "speedQuarters")
-    let sq_agg = match memo {
-      Some(pm) => match pm.speed_q.get(st) {
-        Some((was_ref, was_agg)) if physical_equal(was_ref, sq_json) => was_agg
-        _ => {
-          let agg = ov_aggregate(sq_json, memo=memo)
-          if pm.speed_q.length() >= 128 { pm.speed_q.clear() }
-          pm.speed_q.set(st, (sq_json, agg))
-          agg
-        }
-      }
-      None => ov_aggregate(sq_json)
-    }
-    for p in sq_agg {
-      merge(pool_of(p.0).0, p.1)
-    }
-    let sh_json = cj_at(said, "speedHours")
-    let sh_agg = match memo {
-      Some(pm) => match pm.speed_h.get(st) {
-        Some((was_ref, was_agg)) if physical_equal(was_ref, sh_json) => was_agg
-        _ => {
-          let agg = ov_aggregate(sh_json, memo=memo)
-          if pm.speed_h.length() >= 128 { pm.speed_h.clear() }
-          pm.speed_h.set(st, (sh_json, agg))
-          agg
-        }
-      }
-      None => ov_aggregate(sh_json)
-    }
-    for p in sh_agg {
-      merge(pool_of(p.0).1, p.1)
-    }
-  }
-  out
+  t.add(at, output, ms)
 }
 
 /// `sliding`: each window's tokens a second (to a tenth), the windows `width` long ending at each of `ends`.
@@ -1297,7 +1315,8 @@ fn ov_sliding(took : OvTook, ends : Array[Double], width : Int) -> Array[Double]
       }
       at += 1.0
     }
-    out.push(if ms > 0.0 { ov_round(output / ms * 1000.0, 1) } else { -1.0 })
+    let speed = output / ms * 1000.0
+    out.push(if ms > 0.0 && speed.is_finite() { ov_round(speed, 1) } else { -1.0 })
   }
   out
 }
@@ -1311,7 +1330,7 @@ fn ov_span(n : Int, last : Double, step : Double) -> Array[Double] {
 }
 
 /// `speedOf`: a pool's speed, none where nothing was timed.
-pub fn ov_speed_of(speeds : Array[(String, OvTook, OvTook)], title : String, now : Double) -> Option[base_codec::Json] {
+pub fn ov_speed_of(speeds : Array[(String, OvTook, OvTook)], title : String, now : Double) -> Option[core_bus::TypedPoolSpeed] {
   let mut took : Option[(OvTook, OvTook)] = None
   for p in speeds {
     if p.0 == title {
@@ -1335,21 +1354,28 @@ pub fn ov_speed_of(speeds : Array[(String, OvTook, OvTook)], title : String, now
   if !any {
     return None
   }
-  let arr = fn(xs : Array[Double]) -> base_codec::Json {
-    let out : Array[base_codec::Json] = []
-    for v in xs {
-      out.push(ov_json_num(v))
-    }
-    base_codec::json_arr(out)
-  }
-  Some(base_codec::json_obj([("quarters", arr(qs)), ("hours", arr(hs)), ("days", arr(ds))]))
+  Some(core_bus::TypedPoolSpeed::{ quarters: core_bus::Rows::of(qs), hours: core_bus::Rows::of(hs), days: core_bus::Rows::of(ds) })
 }
 
 /// A pool's past: each account's window used `k` hours back, and its gate's where reset with it.
 pub fn ov_pasts(active : Array[OvSlot], now : Double) -> (Array[OvPast], Array[Option[OvPast]]) {
   let pasts : Array[OvPast] = []
   let gates : Array[Option[OvPast]] = []
-  for s in active {
+  // Without snapshots or spend, a window alone determines the history.
+  // Share it within this pass only, without retaining a week of samples per slot.
+  for i, s in active {
+    if i > 0 && s.hours.snaps.length() == 0 && !s.hours.spend.contains(s.sco) {
+      let prior = active[i - 1]
+      if prior.hours.snaps.length() == 0 && !prior.hours.spend.contains(prior.sco) {
+        match (s.long, prior.long) {
+          (Some(a), Some(b)) if a.used == b.used && a.resets_at == b.resets_at && ov_cycle_of(a) == ov_cycle_of(b) => {
+            pasts.push(pasts[i - 1])
+            continue
+          }
+          _ => ()
+        }
+      }
+    }
     pasts.push(ov_past_of(s, now, s.long, s.sco))
   }
   for s in active {

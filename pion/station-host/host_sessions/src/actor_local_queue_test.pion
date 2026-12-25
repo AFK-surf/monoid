@@ -1,0 +1,76 @@
+// Regression tests for actor-local continuation queues (`pending_publish_overview`, `pending_thread_commands`)
+// keeping the sessions actor from blocking on its own bounded `owner.box` (cap=1, 100% full).
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+import "station_jobs"
+import "station_sys"
+
+test "actor_local_queues: publish_overview coalesces, thread_commands stay FIFO, and telegram-pair / deliver_pending never block full owner.box" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("actor-local-queues")
+  hs_config(dir, false, false)
+
+  let full_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(1)
+  let full_box = match full_res { Ok(b) => b; Err(e) => panic(e) }
+  debug_assert(full_box.try_send(Request::PublishOverview), "fill 1-slot owner.box")
+  let owner = TurnOwner::{ ..wt_test_owner(dir), box: full_box }
+
+  // 1. PublishOverview coalesces repeated schedules and clears atomically on take.
+  debug_assert(!owner.rooms.has_pending_publish_overview(), "starts empty")
+  owner.rooms.schedule_publish_overview()
+  owner.rooms.schedule_publish_overview()
+  debug_assert(owner.rooms.has_pending_publish_overview(), "marked pending")
+  debug_assert(owner.rooms.take_pending_publish_overview(), "first take returns true")
+  debug_assert(!owner.rooms.has_pending_publish_overview(), "cleared after take")
+  debug_assert(!owner.rooms.take_pending_publish_overview(), "second take returns false")
+
+  // 2. Thread commands preserve FIFO order.
+  debug_assert(!owner.rooms.has_pending_thread_commands(), "starts empty")
+  owner.rooms.schedule_thread_command("k1", ThreadCommand::Compact, 10L, 1L)
+  owner.rooms.schedule_thread_command("k2", ThreadCommand::Stop, 11L, 2L)
+  debug_assert(owner.rooms.has_pending_thread_commands(), "commands pending")
+  debug_assert(owner.rooms.take_pending_thread_command() is Some(("k1", Compact, 10L, 1L)), "first FIFO item")
+  debug_assert(owner.rooms.take_pending_thread_command() is Some(("k2", Stop, 11L, 2L)), "second FIFO item")
+  debug_assert(owner.rooms.take_pending_thread_command().is_none(), "queue empty")
+
+  // 3. telegram-pair handler never blocks when owner.box is 100% full and schedules local PublishOverview.
+  let tg_dir = sched_scratch("actor-local-tg-pair")
+  let tg_owner = TurnOwner::{ ..wt_test_owner(tg_dir), box: full_box }
+  sched_must(station_sys::write_file_atomic(tg_dir + "/config.json", "{\"connects\":[{\"id\":\"mybot\",\"kind\":\"telegram\",\"workspace\":\"wsA\",\"telegram\":{\"botId\":\"1\",\"username\":\"b\",\"users\":[]}}]}".to_bytes(), 384), "config.json")
+  sched_must(station_sys::write_file_atomic(tg_dir + "/telegram-state.json", "{\"v\":1,\"bots\":{},\"pairings\":[]}".to_bytes(), 384), "telegram-state.json")
+  let asker = asker_as("member", "wsA", "wsHome")
+  let paired_json = match telegram_pairing_keep(tg_dir, "mybot", asker, clock_now_ms(w)) {
+    Ok(j) => j
+    Err(r) => panic("telegram_pairing_keep failed: " + r.words)
+  }
+  let code = field(paired_json, "code")
+  let ack : Channel[Bool] = Channel::new(1)
+  let ev = host_connects::ConnectInboundEvent::{
+    kind: "telegram-pair", surface: "", workspace: "wsA", connect_id: "mybot", channel: "dm", thread_ts: "1",
+    message_ts: "2", author: "10001", text: code, attachments: None, is_mention: true,
+    bind_runtime: "", bind_profile: "", explicit_runtime: "", explicit_model: "",
+    ack: Some(ack), files_json: "", quoted: "Lin", from_bot: false,
+    open_thread_id: "",
+    message_position: "",
+  }
+  debug_assert(handle_telegram_pair(w, tg_owner, ev), "telegram-pair redeemed without blocking full box")
+  debug_assert(ack.try_recv() == Ok(Some(true)), "telegram-pair acked true")
+  debug_assert(tg_owner.rooms.take_pending_publish_overview(), "telegram-pair scheduled local PublishOverview")
+
+  // 4. deliver_pending on_command path never blocks when owner.box is 100% full.
+  let store = hs_store(dir)
+  let db = store.db
+  let eng = r2_test_engine(dir, owner.events)
+  let key = "chat:c-full-box-cmd"
+  let tid = csh_chat_seed_native(db, dir, key, "ws1", 1)
+  tc_say(db, key, tid, 2, "-compact")
+  scope(w, fn(s : Scope) -> Unit {
+    let _ = deliver_pending(w, s, eng, db, owner, only_keys=Some([key]))
+  })
+  debug_assert(owner.rooms.take_pending_thread_command() is Some((k, Compact, t, 2L)) && k == key && t == tid, "deliver_pending queued ThreadCommandAsked locally")
+  debug_assert(full_box.try_recv() is Ok(Some(Request::PublishOverview)), "owner.box dummy item untouched")
+  eng.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

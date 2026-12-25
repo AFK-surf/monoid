@@ -68,7 +68,7 @@ struct Fs {
   wire : Array[String]
   hub : DstHub
   p2p : FsP2p
-  mut wrapped : sync::HubWrappedStation
+  mut wrapped : sync::Transport
   jit : FsJitter
   /// The app's source of the core, as the app makes it.
   mut src : sfbase::Source
@@ -125,7 +125,7 @@ fn fs_p2p_events(st : FsStation, p2p : FsP2p) -> sync::StationEventStream {
 
 /// The app's environment: motion reduced (as the system's setting says it), unless the run says the person keeps it.
 fn fs_env(motion : Bool) -> Array[(String, String)] {
-  if motion { [("MBUI_LOCALE", "en")] } else { [("MBUI_LOCALE", "en"), ("MBUI_REDUCE_MOTION", "1")] }
+  if motion { [("STILLFAIL_LOCALE", "en")] } else { [("STILLFAIL_LOCALE", "en"), ("INVAR_REDUCE_MOTION", "1")] }
 }
 
 enum FsWireEvent {
@@ -165,7 +165,7 @@ fn Fs::new(seed : Int, w : Double = 390.0, h : Double = 844.0, two : Bool = fals
 
 /// The app and its core started on the device's account database (made, or as it was left: an app started again),
 /// over the station by the Hub and the P2P link, and the second workspace's station by its P2P link.
-fn fs_boot(rt : effect::Runtime, st : FsStation, st2 : Option[FsStation], hub : DstHub, sh : sqlite_shell::SqliteShell, p2p : FsP2p, w : Double, h : Double, wire : Array[String], motion : Bool, observe : Option[(String, FsWireEvent) -> Unit] = None) -> (sync::ClientCore, ui::Tester, sync::HubWrappedStation, sfbase::Source) {
+fn fs_boot(rt : effect::Runtime, st : FsStation, st2 : Option[FsStation], hub : DstHub, sh : sqlite_shell::SqliteShell, p2p : FsP2p, w : Double, h : Double, wire : Array[String], motion : Bool, observe : Option[(String, FsWireEvent) -> Unit] = None) -> (sync::ClientCore, ui::Tester, sync::Transport, sfbase::Source) {
   let h_db = match store::open_account_db(sh.sh, "account-u-alice") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("fullstack: account db: " + e.message)
@@ -177,8 +177,10 @@ fn fs_boot(rt : effect::Runtime, st : FsStation, st2 : Option[FsStation], hub : 
     None => ()
   }
   let _ = store::put_account_doc(h_db.db, "accounts", "[{\"sub\":\"" + FS_SUB + "\",\"email\":\"" + FS_ME + "\",\"name\":\"Alice\"}]")
+  // (2026's Christmas recap seen on this device: opened by itself it would stand over what a journey looks at)
+  if store::set_device_prefs(h_db.db, base_codec::json_obj([("christmasRecapSeen", base_codec::json_bool(true))]), false, 1000L) is Err(e) { panic("fullstack: prefs: " + e) }
   let tr = fs_p2p(rt, st, p2p)
-  // (the Hub's pool and the station wrapped by it as the core's runtime wraps one: core_runtime's `wrap_hub_station`)
+  // (the Hub's pool and the station endpoint bound as the core's runtime binds one: core_runtime's `station_transport_for`)
   let pool = sync::HubClientPool::new(sh.sh, fn(_hash : String, _may : () -> Bool, _abort : (() -> Unit) -> Unit, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
     k(effect::Exit::Succeeded(base_codec::json_obj([
       ("hub_url", base_codec::json_str("wss://hub.example.com/v1/hub/ws")), ("client_id", base_codec::json_str("c-1")),
@@ -188,7 +190,7 @@ fn fs_boot(rt : effect::Runtime, st : FsStation, st2 : Option[FsStation], hub : 
   let routes : Map[String, String] = Map::new()
   routes.set(FS_WS, "wss://hub.example.com/v1/hub/ws")
   pool.configure(routes)
-  let wrapped = sync::HubWrappedStation::new(pool, FS_WS, "st1", fn() -> Bool { true }, fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit {
+  let wrapped = sync::Transport::new(pool, FS_WS, "st1", fn() -> Bool { true }, fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit {
     k(effect::Exit::Succeeded("cred-alice"))
   }, tr, sync::streams_over(tr), fs_p2p_events(st, p2p))
   let core = sync::ClientCore::new(FS_WS, FS_ST, rt, h_db.db, wrapped.transport(), fn() -> Unit { }, conn_seq=Some(7L))
@@ -362,6 +364,7 @@ fn fs_drain(core : sync::ClientCore, online : Map[String, Bool]) -> Unit {
   }
   for told in core.station_tally_refresh(st, t, chat_subs) {
     match told {
+      sync::ChatRefresh::All(name) => tell(name, all)
       sync::ChatRefresh::Topic(name, only) => tell(name, only)
       sync::ChatRefresh::Chat(_, _) => tell("chat", all)
       sync::ChatRefresh::Chats(_) => tell("chats", all)

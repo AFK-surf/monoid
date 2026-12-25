@@ -1,7 +1,6 @@
 // What each statement on an account's database cost, by its SQL's fingerprint, for a host that runs SQLite in this
-// process (the web's `WasmSql`); the native apps' shell keeps its own (client/shell/src/sql_meter.rs),
-// as the station's does (pion/station/packages/sql_db meter.pion). All three make the same fingerprint, held to the same
-// vectors (client/shell/tests/sql_fingerprints.json): the SQL with every literal and parameter a `?`, never a value.
+// process (the web's `WasmSql`). Match the native apps and station (pion/station/packages/sqlite_ffi/src/meter.pion)
+// on client/shell/tests/sql_fingerprints.json. Every literal and parameter becomes a `?`.
 import type { SqlCost, SqlMeterEntry, SqlMeterTable, SqlTurnTop } from "../../../client/host-sql.ts";
 
 /// Fingerprints kept apart; past them a statement counts in `other`.
@@ -18,9 +17,9 @@ const isAlpha = (c: number) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
 const isIdentStart = (c: number) => isAlpha(c) || c === 95 || c >= 0x80;
 const isIdent = (c: number) => isAlpha(c) || isDigit(c) || c === 95 || c === 36 || c >= 0x80;
 
-/// `sql` as its fingerprint reads it (sql_meter.rs `normalize`, byte for byte): comments and runs of white space gone
-/// (one space kept where there was any), each string, number, blob and positional parameter a `?`, a list of them `?+`,
-/// a list of groups of them `(?)+` / `(?+)+`.
+/// `sql` as its fingerprint reads it: comments and runs of white space gone
+/// (one space kept where there was any), each string, number, blob, positional parameter and savepoint name a `?`,
+/// a list of literals or parameters `?+`, a list of groups of them `(?)+` / `(?+)+`.
 export function normalizeSql(sql: string): string {
   const b = new TextEncoder().encode(sql);
   const n = b.length;
@@ -138,6 +137,59 @@ export function normalizeSql(sql: string): string {
       }
     }
     out.push([token, before]);
+  }
+  const asciiUpper = (str: string) => str.replace(/[a-z]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 32));
+  let sIdx = 0;
+  const total = out.length;
+  while (sIdx < total) {
+    let parenDepth = 0;
+    let end = sIdx;
+    while (end < total) {
+      const t = out[end]![0];
+      if (t === "(") {
+        parenDepth++;
+      } else if (t === ")") {
+        if (parenDepth > 0) parenDepth--;
+      } else if (t === ";" && parenDepth === 0) {
+        break;
+      } else if (t.length >= 2 && t.startsWith("$")) {
+        let k = end + 1;
+        while (k + 1 < total && out[k]![0] === ":" && !out[k]![1] && out[k + 1]![0].length >= 2 && out[k + 1]![0].startsWith(":") && !out[k + 1]![1]) {
+          k += 2;
+        }
+        if (k < total && out[k]![0] === "(" && !out[k]![1]) {
+          let j = k + 1;
+          while (j < total && out[j]![0] !== ")") j++;
+          end = j < total ? j + 1 : total;
+          continue;
+        }
+      }
+      end++;
+    }
+    if (sIdx < end) {
+      const w0 = asciiUpper(out[sIdx]![0]);
+      if (w0 === "SAVEPOINT") {
+        if (sIdx + 1 < end) out[sIdx + 1]![0] = "?";
+      } else if (w0 === "RELEASE") {
+        if (sIdx + 2 < end && asciiUpper(out[sIdx + 1]![0]) === "SAVEPOINT") {
+          out[sIdx + 2]![0] = "?";
+        } else if (sIdx + 1 < end && asciiUpper(out[sIdx + 1]![0]) !== "SAVEPOINT") {
+          out[sIdx + 1]![0] = "?";
+        }
+      } else if (w0 === "ROLLBACK") {
+        let j = sIdx + 1;
+        if (j < end && asciiUpper(out[j]![0]) === "TRANSACTION") j++;
+        if (j < end && asciiUpper(out[j]![0]) === "TO") {
+          j++;
+          if (j + 1 < end && asciiUpper(out[j]![0]) === "SAVEPOINT") {
+            out[j + 1]![0] = "?";
+          } else if (j < end && asciiUpper(out[j]![0]) !== "SAVEPOINT") {
+            out[j]![0] = "?";
+          }
+        }
+      }
+    }
+    sIdx = end + 1;
   }
   let s = "";
   for (let k = 0; k < out.length; k++) {

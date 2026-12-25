@@ -54,3 +54,28 @@ test "the slots view says once that it changed, and is read whole in one snapsho
   shs_must(slot_active_of(h.slot_of("sh-east")) == 4 && slot_cap_of(h.slot_of("sh-east")) == Some(8) && h.slot_of("sh-none") == "" && h.slot_of("") == "","one entry, read under the lock")
   shs_must(slot_active_of("") == 0 && slot_cap_of("") is None && slot_cap_of("3:0") is None && slot_active_of("3:0") == 3,"none said, or no cap said")
 }
+
+test "account and station labels use the same limits and keys" {
+  let errors : Array[base_codec::Json] = []
+  let labels = base_codec::json_obj([("vip",base_codec::json_str("no")),("vip",base_codec::json_str("true"))])
+  match validate_labels(labels,"labels",errors) {
+    Some(Obj(fs)) => shs_must(fs.length() == 1 && jstr(base_codec::json_obj(fs),"vip") == "true","last value wins")
+    _ => panic("valid labels")
+  }
+  let plain = share_json("{\"id\":\"acct-a\",\"runtime\":\"claude\"}")
+  let marked = share_json("{\"id\":\"acct-a\",\"runtime\":\"claude\",\"labels\":{\"vip\":\"true\"}}")
+  shs_must(profile_hash(None,"",plain,["w1"]) != profile_hash(None,"",marked,["w1"]),"a label edit changes the version sent to borrowers")
+  let many : Array[(String,base_codec::Json)] = []
+  shs_must(validate_labels(base_codec::json_obj([]),"labels",errors).is_some(),"empty labels")
+  for i in 0..<64 { many.push((i.to_string(),base_codec::json_str(""))) }
+  shs_must(validate_labels(base_codec::json_obj(many),"labels",errors).is_some(),"64 keys")
+  many.push(("extra",base_codec::json_str("")))
+  for bad in [base_codec::json_obj(many),share_json("{\"\":\"x\"}"),share_json("{\"vip\":true}"),share_json("[]")] {
+    let problems : Array[base_codec::Json] = []
+    shs_must(validate_labels(bad,"labels",problems).is_none() && problems.length() == 1,"invalid account labels")
+    match validate_station_scheduling(base_codec::json_obj([("labels",bad)])) {
+      Err(es) => shs_must(jstr(es[0],"path") == "scheduling." + jstr(problems[0],"path"),"station error path")
+      Ok(_) => panic("invalid station labels")
+    }
+  }
+}

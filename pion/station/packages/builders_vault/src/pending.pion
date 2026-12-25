@@ -407,7 +407,7 @@ fn row_is_done(r : Map[String, base_codec::Json]) -> Bool {
 }
 
 /// At most `limit` vaults' members, invalid bodies and audits (`backfillVaultMembers`).
-fn backfill_vault_members(db : sql_db::Db, ws : base_codec::Json, limit : Int = 32) -> Result[Bool, VaultError] {
+pub fn backfill_vault_members(db : sql_db::Db, ws : base_codec::Json, limit : Int = 32) -> Result[Bool, VaultError] {
   tx_bool(db, fn(tx_db : sql_db::Db) -> Result[Bool, VaultError] {
     let tables = [
       "vault_member_backfill",
@@ -591,6 +591,13 @@ fn backfill_vault_members(db : sql_db::Db, ws : base_codec::Json, limit : Int = 
 
 /// At most `limit` old request ids put in the recovery lookup (`backfillReboxIndex`); whether all are.
 pub fn backfill_rebox(db : sql_db::Db, limit : Int = 32) -> Result[Bool, VaultError] {
+  match backfill_request_ids(db, limit) {
+    Ok(true) => backfill_revocations(db)
+    other => other
+  }
+}
+
+fn backfill_request_ids(db : sql_db::Db, limit : Int) -> Result[Bool, VaultError] {
   let pre = match db.first("SELECT done FROM vault_rebox_backfill WHERE id = 1", []) {
     Ok(Some(r)) => r
     Ok(None) => return Err(VaultError::App("vault_rebox_backfill row missing"))
@@ -643,5 +650,37 @@ pub fn backfill_rebox(db : sql_db::Db, limit : Int = 32) -> Result[Bool, VaultEr
       Ok(_) => Ok(done)
       Err(e) => Err(VaultError::Sql(e))
     }
+  })
+}
+
+// Use the recovery worker's existing permit. New audit rows are covered by
+// vault_revocation_add, including writes from an older station during handover.
+fn backfill_revocations(db : sql_db::Db) -> Result[Bool, VaultError] {
+  match db.has_schema("table", "vault_revocations") {
+    Ok(false) => return Ok(true)
+    Err(e) => return Err(Sql(e))
+    Ok(true) => ()
+  }
+  match db.first("SELECT 1 FROM vault_meta WHERE k='revocations_before' AND v='done'", []) {
+    Ok(Some(_)) => return Ok(true)
+    Err(e) => return Err(Sql(e))
+    _ => ()
+  }
+  match db.first("SELECT 1 FROM vault_audit LIMIT 1", []) {
+    Ok(None) => return Ok(true)
+    Err(e) => return Err(Sql(e))
+    _ => ()
+  }
+  tx_bool(db, fn(tx : sql_db::Db) -> Result[Bool, VaultError] {
+    let page = " FROM vault_audit WHERE rowid <= coalesce((SELECT CAST(v AS INTEGER) FROM vault_meta WHERE k='revocations_before'),9223372036854775807) ORDER BY rowid DESC LIMIT 128"
+    match tx.run("INSERT OR IGNORE INTO vault_revocations(ws,request) SELECT ws,request FROM (SELECT ws,request,kind,detail" + page + ") WHERE kind IN ('revoke','revoked') AND detail NOT LIKE 'shared grant%'", []) {
+      Err(e) => return Err(Sql(e))
+      _ => ()
+    }
+    match tx.run("INSERT OR REPLACE INTO vault_meta(k,v) SELECT 'revocations_before',CASE WHEN count(*)<128 THEN 'done' ELSE CAST(min(id)-1 AS TEXT) END FROM (SELECT rowid AS id" + page + ")", []) {
+      Err(e) => return Err(Sql(e))
+      _ => ()
+    }
+    done_of(tx, "SELECT v='done' AS done FROM vault_meta WHERE k='revocations_before'", [])
   })
 }

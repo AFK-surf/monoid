@@ -107,7 +107,7 @@ test "stream churn: a stream come back with `missed` reads the station afresh" {
   let _ = rt.run_ready()
   rt.advance(60000)
   let _ = rt.run_ready()
-  for path in ["GET /chats?shared=1", "GET /chats?marks=1&own=1", "GET /threads", "GET /sessions"] {
+  for path in ["GET /chats?shared=1", "GET /chats?marks=1&own=1", "GET /threads?archived=0&page=", "GET /sessions"] {
     let mut before = 0
     for s in first { if s == path { before += 1 } }
     churn_must(rs_count(st, path) == before + 1, path + " read afresh: " + st.seen.join(" | "))
@@ -261,7 +261,7 @@ test "stream churn: asked for more again while a new stream opens, it is not let
   let _ = rt.run_ready()
   churn_must(st.streams.length() == 3, "the latest asked as it opened: " + st.streams.length().to_string())
   let s2 = st.streams[2]
-  churn_must(s2.path.contains("open=k1") && s2.path.contains("open=k3") && s2.path.contains("since=abcdef.2"), "k1 kept, from where the one open was as it did its first round: " + s2.path)
+  churn_must(s2.path.contains("open=k1") && s2.path.contains("open=k3") && s2.path.contains("since=abcdef.3"), "k1 kept, from where the one open was as it did its first round: " + s2.path)
   (s2.on_headers)([("stillfail-resumed", "1")])
   (s2.on_chunk)("id: abcdef.3\nevent: presets\ndata: {\"n\":3}\n\n".to_bytes())
   let _ = rt.run_ready()

@@ -1,4 +1,4 @@
-// Statements under a budget (the shell's `budget` and `sql.begin`/`sql.end`: client/shell/src/sql.rs): at most so many
+// Statements under a budget (the shell's `budget` and `sql.begin`/`sql.end`): at most so many
 // VM steps, so many milliseconds, and (`give_way`) none while the app's messages wait. A statement over it is
 // interrupted and what it wrote rolled back. A budget runs only where that rolls back nothing another wrote: a
 // statement alone outside any transaction, a read alone inside another's, or a step of the caller's own
@@ -50,27 +50,111 @@ fn within_of[T](e : shell::ShellError) -> Within[T] {
 
 /// What a rollback the shell did behind a statement drops: every derived read.
 fn Sql::rolled_back(self : Sql, preempted_step : Bool = false) -> Unit {
+  self.tx_open = false
   self.generation += 1L
   self.any_table_gen += 1L
   self.occupied = None
   self.row_caches.clear()
   self.list_caches.clear()
+  self.json_caches.clear()
   if preempted_step { self.end_preempted_step() } else { self.watches.clear() }
+}
+
+fn Sql::note_within_error(self : Sql, sql : String, allow_multi : Bool) -> Unit {
+  let in_tx = self.soon_open || self.savepoint_depth > 0 || self.tx_open
+  let may_have_started = allow_multi && sql_has_multi_stmt_or_nul(sql, sql_trim_one_semi(sql))
+  if !self.closed && (in_tx || may_have_started) {
+    let mut rolled_back = false
+    if self.use_native {
+      if let shell::AskResult::Ok(base_codec::Json::Bool(b)) = self.native_in_transaction() {
+        self.tx_open = b
+        rolled_back = !b
+      }
+    } else if self.transaction_state() is SqlResult::Ok(Some(false)) {
+      rolled_back = true
+    }
+    if rolled_back && !self.closed {
+      if self.use_native { self.tx_open = false }
+      self.generation += 1L
+      self.any_table_gen += 1L
+      self.occupied = None
+      if self.soon_open {
+        self.clear_rolled_back_soon()
+      }
+    }
+  }
 }
 
 /// One read under budget `b` (inside a transaction of the caller's too: SQLite never rolls a transaction back for an
 /// interrupted read).
 pub fn Sql::all_within(self : Sql, b : Budget, sql : String, params : Array[base_codec::Json] = []) -> Within[Array[Array[base_codec::Json]]] {
+  let q = self.as_built(sql)
+  if self.use_native {
+    return match self.native_all(q, params_of_json(params), Some(b)) {
+      SqlResult::Err(e) => {
+        let w : Within[Array[Array[base_codec::Json]]] = within_of(e)
+        if !(w is Within::Out(_)) { self.note_within_error(q, false) }
+        w
+      }
+      SqlResult::Ok(rows) => {
+        self.note_tx_sql(q, allow_multi=false)
+        Within::Done(rows)
+      }
+    }
+  }
   let args = base_codec::json_obj([
     ("id", base_codec::json_int(self.id)),
-    ("sql", base_codec::json_str(self.as_built(sql))),
+    ("sql", base_codec::json_str(q)),
     ("params", base_codec::json_arr(params)),
     ("budget", b.json()),
   ])
   match self.read_rows(args) {
-    SqlResult::Err(e) => within_of(e)
-    SqlResult::Ok(rows) => Within::Done(rows)
+    SqlResult::Err(e) => {
+      let w : Within[Array[Array[base_codec::Json]]] = within_of(e)
+      if !(w is Within::Out(_)) { self.note_within_error(q, false) }
+      w
+    }
+    SqlResult::Ok(rows) => {
+      self.note_tx_sql(q, allow_multi=false)
+      Within::Done(rows)
+    }
   }
+}
+
+struct GivenWay {
+  mut preempted : Bool
+}
+
+/// `read`, each read it asks of this handle outside any transaction given up where the app's messages come to wait
+/// (`give_way`), and whether one was. A read given up answers its caller an error as any failed one does, so a caller
+/// may take it as nothing found: where one was, nothing `read` answered or kept may be used. A read inside a
+/// transaction (a pending commit's too) and every write run as ever.
+pub fn Sql::giving_way[T](self : Sql, read : () -> T) -> (T, Bool) {
+  let outer = self.given_way
+  let way = GivenWay::{ preempted: false }
+  self.given_way = Some(way)
+  let got = read()
+  self.given_way = outer
+  if way.preempted && outer is Some(o) { o.preempted = true }
+  (got, way.preempted)
+}
+
+/// The budget a read asked now runs under: none but within `giving_way`, and none inside a transaction.
+fn Sql::read_budget(self : Sql) -> Option[Budget] {
+  if self.given_way.is_none() || self.soon_open || self.tx_open || self.savepoint_depth > 0 { return None }
+  Some(budget(give_way=true))
+}
+
+/// Whether `e` says the shell runs no budget here (a transaction this handle was not told of): the read runs without.
+fn read_refused(e : shell::ShellError) -> Bool {
+  e.message.starts_with(shell::ASK_REFUSED)
+}
+
+/// Whether a read that ran under `b` was given up (`e`): noted for `giving_way`, and no failure of the database.
+fn Sql::read_gave_way(self : Sql, b : Option[Budget], e : shell::ShellError) -> Bool {
+  if b.is_none() || !e.message.starts_with(shell::ASK_PREEMPTED) { return false }
+  match self.given_way { Some(way) => way.preempted = true; None => () }
+  true
 }
 
 /// One write under budget `b`, outside any transaction (its pending commit settled first).
@@ -85,20 +169,36 @@ pub fn Sql::run_within(self : Sql, b : Budget, sql : String, params : Array[base
   self.generation += 1L
   self.note_write(sql, false)
   self.occupied = None
-  let args = base_codec::json_obj([
-    ("id", base_codec::json_int(self.id)),
-    ("sql", base_codec::json_str(sql)),
-    ("params", base_codec::json_arr(params)),
-    ("budget", b.json()),
-  ])
-  match self.shell.ask("sql.run", args) {
+  let asked = if self.use_native {
+    self.native_run(sql, params_of_json(params), Some(b))
+  } else {
+    self.shell.ask("sql.run", base_codec::json_obj([
+      ("id", base_codec::json_int(self.id)),
+      ("sql", base_codec::json_str(sql)),
+      ("params", base_codec::json_arr(params)),
+      ("budget", b.json()),
+    ]))
+  }
+  match asked {
     shell::AskResult::Err(e) => {
       let w : Within[Int] = within_of(e)
-      match w { Within::Out(_) => self.rolled_back(); _ => () }
+      match w {
+        Within::Out(_) => self.rolled_back()
+        _ => self.note_within_error(sql, true)
+      }
       w
     }
-    shell::AskResult::Ok(base_codec::Json::Num(n, _)) => Within::Done(n.to_int())
-    shell::AskResult::Ok(_) => Within::Done(0)
+    shell::AskResult::Ok(base_codec::Json::Num(n, _)) => {
+      self.note_tx_sql(sql, allow_multi=false)
+      let changed = n.to_int()
+      if changed > 0 { self.note_wal_write(changed, json_payload_bytes(params)) }
+      Within::Done(changed)
+    }
+    shell::AskResult::Ok(_) => {
+      self.note_tx_sql(sql, allow_multi=false)
+      self.note_wal_write(0, json_payload_bytes(params))
+      Within::Done(0)
+    }
   }
 }
 
@@ -115,17 +215,20 @@ pub fn Sql::within_step[T](self : Sql, b : Budget, f : (Sql) -> SqlResult[T]) ->
   }
   let id = base_codec::json_int(self.id)
   // (the step's opening and its end are no statements the caller asked: not counted, `sql::statements`)
-  match self.shell.ask("sql.begin", base_codec::json_obj([("id", id), ("budget", b.json())])) {
+  let begun = if self.use_native { self.native_begin(b) } else { self.shell.ask("sql.begin", base_codec::json_obj([("id", id), ("budget", b.json())])) }
+  match begun {
     shell::AskResult::Err(e) => return within_of(e)
     shell::AskResult::Ok(_) => ()
   }
   // Like BEGIN IMMEDIATE, opening a step writes no table. Its statements name their
   // own targets, and rolled_back below still invalidates every table on failure.
+  self.tx_open = true
   self.generation += 1L
   self.begin_watched_step()
   let body = f(self)
   let commit = match body { SqlResult::Ok(_) => true; SqlResult::Err(_) => false }
-  match self.shell.ask("sql.end", base_codec::json_obj([("id", id), ("commit", base_codec::json_bool(commit))])) {
+  let ended = if self.use_native { self.native_end(commit) } else { self.shell.ask("sql.end", base_codec::json_obj([("id", id), ("commit", base_codec::json_bool(commit))])) }
+  match ended {
     shell::AskResult::Err(e) => {
       self.rolled_back()
       Within::Failed(e)
@@ -138,7 +241,10 @@ pub fn Sql::within_step[T](self : Sql, b : Budget, f : (Sql) -> SqlResult[T]) ->
       }
       None =>
       match body {
-        SqlResult::Ok(v) => Within::Done(v)
+        SqlResult::Ok(v) => {
+          self.tx_open = false
+          Within::Done(v)
+        }
         SqlResult::Err(e) => {
           self.rolled_back()
           Within::Failed(e)
@@ -151,6 +257,16 @@ pub fn Sql::within_step[T](self : Sql, b : Budget, f : (Sql) -> SqlResult[T]) ->
 /// What the statements on this shell's databases cost since last taken, by fingerprint (`take` starts again): the
 /// shell's `sql.meter` table.
 pub fn meter(sh : shell::Shell, take : Bool = false) -> SqlResult[base_codec::Json] {
+  match native_for(sh) {
+    Some((d, _)) => {
+      let f = d.meter
+      return match f(take) {
+        Ok(j) => SqlResult::Ok(j)
+        Err(e) => SqlResult::Err(e)
+      }
+    }
+    None => ()
+  }
   match sh.ask("sql.meter", base_codec::json_obj([("take", base_codec::json_bool(take))])) {
     shell::AskResult::Err(e) => SqlResult::Err(e)
     shell::AskResult::Ok(j) => SqlResult::Ok(j)
@@ -158,17 +274,24 @@ pub fn meter(sh : shell::Shell, take : Bool = false) -> SqlResult[base_codec::Js
 }
 
 /// The statements asked of a shell (`exec`, `run`, `all`, budgeted or not), the writes among them.
-pub let STATEMENT_OPS : Array[String] = ["sql.exec", "sql.run", "sql.all", "sql.all.bin"]
-pub let WRITE_OPS : Array[String] = ["sql.exec", "sql.run"]
+pub let STATEMENT_OPS : ImmArray[String] = ["sql.exec", "sql.run", "sql.all", "sql.all.bin"]
+pub let WRITE_OPS : ImmArray[String] = ["sql.exec", "sql.run"]
 
 /// The statements asked of `sh` so far, how many and their µs, the writes apart (`shell::AskTally`, only ever growing).
 pub fn statements(sh : shell::Shell) -> shell::AskTally {
-  sh.tally_asks(STATEMENT_OPS, WRITE_OPS)
+  sh.tally_asks(STATEMENT_OPS.to_array(), WRITE_OPS.to_array())
 }
 
 /// Every statement this shell's databases ran so far and the µs they took, only ever growing (`sql.total`): `(calls,
 /// us)`.
 pub fn total(sh : shell::Shell) -> SqlResult[(Int64, Int64)] {
+  match native_for(sh) {
+    Some((d, _)) => {
+      let f = d.total
+      return SqlResult::Ok(f())
+    }
+    None => ()
+  }
   match sh.ask("sql.total", base_codec::json_obj([])) {
     shell::AskResult::Err(e) => SqlResult::Err(e)
     shell::AskResult::Ok(j) => {
@@ -183,9 +306,36 @@ pub fn total(sh : shell::Shell) -> SqlResult[(Int64, Int64)] {
   }
 }
 
+/// The pages this shell's databases read in from their files so far, only ever growing (`sql.total`'s `cache_miss`):
+/// none where the shell does not say it (the Rust shell's, the web's), never asked of it.
+pub fn total_cache_misses(sh : shell::Shell) -> Option[Int64] {
+  match native_for(sh) {
+    Some((d, _)) => {
+      let f = d.cache_misses
+      Some(f())
+    }
+    None => None
+  }
+}
+
+/// A `sql.total` mark's `cache_miss` (`Shell::tallied`): none where it does not say it.
+pub fn mark_cache_miss(j : base_codec::Json) -> Option[Int64] {
+  match base_codec::json_get(j, "cache_miss") {
+    Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
+    _ => None
+  }
+}
+
 /// The statements of the most steps among those that ended in the last `ms` (a turn that held the core long, asked
 /// as it ends): `{top: [{fp, text, steps, us}], lost}`.
 pub fn turn_top(sh : shell::Shell, ms : Int64) -> SqlResult[base_codec::Json] {
+  match native_for(sh) {
+    Some((d, _)) => {
+      let f = d.turn_top
+      return SqlResult::Ok(f(ms))
+    }
+    None => ()
+  }
   match sh.ask("sql.turn", base_codec::json_obj([("ms", base_codec::json_int64(ms))])) {
     shell::AskResult::Err(e) => SqlResult::Err(e)
     shell::AskResult::Ok(j) => SqlResult::Ok(j)

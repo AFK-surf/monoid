@@ -103,7 +103,10 @@ export class Catalog {
     this.bundles = new CatalogBundles(this);
   }
 
-  static async open(client: S3Client, ws: string, origin: string, access: CatalogAccess | null, read?: CatalogRead): Promise<Catalog> {
+  // `after`: an unpinned reader's reopen once its root went missing (a writer here or elsewhere committed and deleted it).
+  // Only a later revision may answer it; the same one again means the page is truly gone.
+  static async open(client: S3Client, ws: string, origin: string, access: CatalogAccess | null, read?: CatalogRead,
+      after?: { revision: number; error: unknown }): Promise<Catalog> {
     const fence = new S3Fence(client, ws, origin);
     check(!access || !read);
     const pin = access?.pin ?? read?.pin ?? null;
@@ -124,6 +127,7 @@ export class Catalog {
         throw error;
       });
     }
+    if (after && !(state && state.pin.revision > after.revision)) throw after.error;
     const replayed = !!state && state.pin.hash !== pin?.hash;
     if (access) {
       if (!state || state.pin.owner !== access.owner) {
@@ -136,7 +140,15 @@ export class Catalog {
     }
     const cat = new Catalog(client, ws, origin, fence, access, state, replayed, read);
     if (state?.root) {
-      for (const [k, v] of await cat.#load("C1", state.root)) {
+      let rows: Rows;
+      try {
+        rows = await cat.#load("C1", state.root);
+      } catch (error) {
+        // (a read bound to the local pin reopens above it, with a pin read again: archive-read.ts)
+        if (access || read || after || !(error instanceof S3HttpError && error.status === 404)) throw error;
+        return Catalog.open(client, ws, origin, null, undefined, { revision: state.pin.revision, error });
+      }
+      for (const [k, v] of rows) {
         if (k.startsWith("-")) {
           check(v === "" && cat.#valid(k.slice(1)));
           cat.#previous.add(k.slice(1));

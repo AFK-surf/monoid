@@ -7,8 +7,10 @@ import "js_json"
 import "sql_db"
 import "station_replica"
 import "station_store"
+import "host_shim"
 
-test "S3 deletion shutdown hands the completed deletion head to the backup worker" {
+test "S3 deletion shutdown hands the completed deletion head to the backup worker" (w : World) {
+  host_shim::set_world(w)
   s3_close_completed(false)
   s3_close_completed(true)
 }
@@ -35,8 +37,7 @@ fn s3_close_completed(in_flight : Bool) -> Unit {
     stamps=stamp,
   )
   debug_assert(result.is_some(), "local deletion export completed")
-  let pending = c.handle.s3.pending.lock().copy()
-  c.handle.s3.pending.unlock()
+  let pending = c.handle.s3.pending.with_lock(fn(items) { items.to_imm() }).to_array()
   let _ = remove_tree_under_root(parent, data)
   debug_assert(pending.length() == 2 && pending[0] == "urgent", "completed deletion head was not handed to S3")
   let offered = json_of(pending[1])
@@ -44,8 +45,7 @@ fn s3_close_completed(in_flight : Bool) -> Unit {
 }
 
 fn s3_close_pending(c : Copies) -> Array[String] {
-  let pending = c.handle.s3.pending.lock().copy()
-  c.handle.s3.pending.unlock()
+  let pending = c.handle.s3.pending.with_lock(fn(items) { items.to_imm() }).to_array()
   pending
 }
 
@@ -64,7 +64,8 @@ fn s3_close_finish(c : Copies, to : Int64, more : Bool, stamps : base_codec::Jso
   ).is_some()
 }
 
-test "S3 deletion shutdown preserves urgency across an in-flight pass and a second deletion" {
+test "S3 deletion shutdown preserves urgency across an in-flight pass and a second deletion" (w : World) {
+  host_shim::set_world(w)
   let (parent, data) = rw3_tmp("s3-close-pages")
   let c = rsc_make_copies(data, ORIGIN, "w1", [ORIGIN])
   c.backup.s3.push(test_s3_target())
@@ -105,6 +106,7 @@ fn s3_close_publish_ledger_head(
     client: archive.client_of(target), key: key,
     base: station_replica::s3_known_base(target.prefix, key, head.workspace, head.origin),
     stop: host_runtime::CancelToken::new(),
+    sink: None,
   }
   live_sync_with(rig.db, rig.root, level, head, stamp, archive.cfg.backup, fn(_) { Ok(Map::new()) },
     fn(_) { () }, fn(_) { () }, None, fn(_) { () })
@@ -116,6 +118,14 @@ fn s3_close_publish_ok(r : Result[Int,S3Failure]) -> Int {
 
 fn s3_close_local_ledger_queue(db : sql_db::Db, limit : Int = 1) -> Array[station_store::CloudDeleteItem] {
   live_ok(catalog_sql(station_store::cloud_delete_queue_list(db, limit=limit, ready_only=true)))
+}
+
+// The archive with its target out of reach.
+fn s3_close_offline(rig : CaRig) -> CloudArchive {
+  ca_archive(CloudArchiveConfig::{
+    ..rig.cloud(include_transcripts=false).cfg,
+    send: fn(_ : String, _ : String, _ : Map[String, String], _ : Bytes) -> Result[station_replica::S3HttpResponse, String] { Err("offline") },
+  })
 }
 
 fn s3_close_ledger_case(order : String, finish : String) -> Unit {
@@ -232,7 +242,7 @@ fn s3_close_ledger_case(order : String, finish : String) -> Unit {
     }, fn(why) { panic(why) }, stamps=stamp)
     after_export = result.is_some()
     if finish == "retry" {
-      let offline = rig.cloud(include_transcripts=false, is_stopping=fn() -> Bool { true })
+      let offline = s3_close_offline(rig)
       debug_assert(live_ok(offline.drain_delete_queue(db, limit=1)) == 0, "a failed attempt was recorded before shutdown checks the queue")
     }
     if finish == "empty" {
@@ -293,12 +303,12 @@ fn s3_close_ledger_case(order : String, finish : String) -> Unit {
     }
     if finish == "failed" || (finish == "batch-failed" && waited == 2) ||
     (finish == "failed-sibling" && waited == 1) {
-      let offline = rig.cloud(include_transcripts=false, is_stopping=fn() -> Bool { true })
+      let offline = s3_close_offline(rig)
       debug_assert(live_ok(offline.drain_delete_queue(db, limit=1)) == 0, "failure persists without committing")
       return wake.try_recv()
     }
     if finish == "other-first" {
-      let offline = rig.cloud(include_transcripts=false, is_stopping=fn() -> Bool { true })
+      let offline = s3_close_offline(rig)
       debug_assert(live_ok(offline.drain_delete_queue(db,limit=1)) == 0, "leave the unrelated queue head deferred")
       debug_assert(wake.try_recv() is Err(_), "unrelated physical target completion does not wake close")
     }
@@ -308,7 +318,7 @@ fn s3_close_ledger_case(order : String, finish : String) -> Unit {
       cb_run(db,"CREATE TRIGGER close_test_write_error BEFORE DELETE ON cloud_delete_queue WHEN OLD.id="+second.to_string()+
         " BEGIN SELECT RAISE(ABORT,'second row write failed'); END")
       let mut between_rows = false
-      let fault = CloudArchive::new(CloudArchiveConfig::{ ..archive.cfg, log_warn:fn(why) {
+      let fault = ca_archive(CloudArchiveConfig::{ ..archive.cfg, log_warn:fn(why) {
         debug_assert(why.contains("second row write failed") && s3_close_local_ledger_queue(db)[0].id == second,
           "observe actual first-row dequeue at the second row write")
         debug_assert(wake.try_recv() is Err(_), "worker cannot wake close partway through row settlement")
@@ -369,40 +379,48 @@ fn s3_close_ledger_case(order : String, finish : String) -> Unit {
   ca_cleanup(rig.root)
 }
 
-test "S3 deletion shutdown finishes a late ledger and publishes under the new fence" {
+test "S3 deletion shutdown finishes a late ledger and publishes under the new fence" (w : World) {
+  host_shim::set_world(w)
   s3_close_ledger_case("queued", "wait")
   s3_close_ledger_case("in-flight", "wait")
   s3_close_ledger_case("completed", "early")
 }
 
-test "S3 deletion shutdown leaves retirement pending on a failed handoff or a changed watermark" {
+test "S3 deletion shutdown leaves retirement pending on a failed handoff or a changed watermark" (w : World) {
+  host_shim::set_world(w)
   for finish in ["failed","timeout","raced-stop","watermark","export-watermark"] { s3_close_ledger_case("queued", finish) }
 }
 
-test "S3 deletion shutdown skips a failed retry, an empty queue and a disabled target" {
+test "S3 deletion shutdown skips a failed retry, an empty queue and a disabled target" (w : World) {
+  host_shim::set_world(w)
   for finish in ["retry","empty","no-target"] { s3_close_ledger_case("queued", finish) }
 }
 
-test "S3 deletion shutdown wakes only after both same-group row writes and waits through a failed write" {
+test "S3 deletion shutdown wakes only after both same-group row writes and waits through a failed write" (w : World) {
+  host_shim::set_world(w)
   s3_close_ledger_case("queued","pair")
   s3_close_ledger_case("queued","row-write")
 }
 
-test "S3 deletion shutdown follows the scoped queue when the first row vanishes after registration" {
+test "S3 deletion shutdown follows the scoped queue when the first row vanishes after registration" (w : World) {
+  host_shim::set_world(w)
   s3_close_ledger_case("completed","registered")
 }
 
-test "S3 deletion shutdown follows multiple same-scope batches and stops on a durable failure" {
+test "S3 deletion shutdown follows multiple same-scope batches and stops on a durable failure" (w : World) {
+  host_shim::set_world(w)
   s3_close_ledger_case("queued","multi-batch")
   s3_close_ledger_case("queued","batch-failed")
 }
 
-test "S3 deletion shutdown does not let an independent queue head or its failure stall a healthy scope" {
+test "S3 deletion shutdown does not let an independent queue head or its failure stall a healthy scope" (w : World) {
+  host_shim::set_world(w)
   s3_close_ledger_case("queued","other-first")
   s3_close_ledger_case("queued","failed-sibling")
 }
 
-test "S3 deletion shutdown keeps an unchanged sibling target and excludes a changed target binding" {
+test "S3 deletion shutdown keeps an unchanged sibling target and excludes a changed target binding" (w : World) {
+  host_shim::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let archive = rig.cloud(include_transcripts=false)
@@ -435,7 +453,8 @@ test "S3 deletion shutdown keeps an unchanged sibling target and excludes a chan
   ca_cleanup(rig.root)
 }
 
-test "S3 deletion shutdown builds locally without a target or usable stamps and never offers after STOPPED" {
+test "S3 deletion shutdown builds locally without a target or usable stamps and never offers after STOPPED" (w : World) {
+  host_shim::set_world(w)
   let (parent, data) = rw3_tmp("s3-close-busy")
   let c = rsc_make_copies(data, ORIGIN, "w1", [ORIGIN])
   debug_assert(c.live_stamps(0) is Ok(Null), "skip SQLite when there are no targets")
@@ -467,7 +486,8 @@ test "S3 deletion shutdown builds locally without a target or usable stamps and 
   let _ = remove_tree_under_root(parent, data)
 }
 
-test "S3 deletion shutdown clears retirement only after a complete input head with no missing files" {
+test "S3 deletion shutdown clears retirement only after a complete input head with no missing files" (w : World) {
+  host_shim::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let archive = rig.cloud(include_transcripts=false)
@@ -492,5 +512,22 @@ test "S3 deletion shutdown clears retirement only after a complete input head wi
   let next = pending()
   debug_assert(next > before && publish(lacking) == 1 && pending() == next, "the existing missing count stays visible and retirement stays pending")
   db.close()
+  ca_cleanup(rig.root)
+}
+
+test "S3 clears retirement after a privacy deletion even with originals disabled" (w : World) {
+  host_shim::set_world(w)
+  let rig = CaRig::new()
+  let archive = rig.cloud(include_attachments=false)
+  let target = (archive.cfg.backup)().s3[0]
+  let ws = "ws"
+  let head = station_replica::Head::{ ..test_head(2L,[],Map::new()), workspace:ws, origin:CA_ORIGIN, chats:0, messages:0 }
+  let _ = live_ok(archive.catalog(rig.db,target,ws,CA_ORIGIN))
+  debug_assert(station_store::mark_retire_old_gens_in_tx(rig.db,ws,2L).is_ok(), "seed watermark")
+  let pending = fn() { live_ok(catalog_sql(station_store::retire_old_gens_needed(rig.db,ws,target.id))) }
+  debug_assert(pending()>0L && !target.include_attachments,"retirement pending")
+  let stamp = live_ok(live_stamp(rig.db,ws,target,CA_ORIGIN,archive.cfg.backup))
+  debug_assert(s3_close_publish_ok(s3_close_publish_ledger_head(rig,archive,head,stamp)) == 0 && pending()==0L,"retired")
+  rig.db.close()
   ca_cleanup(rig.root)
 }

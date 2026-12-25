@@ -66,29 +66,21 @@ pub fn AppBundles::new() -> AppBundles {
   AppBundles::{ known: Mutex::new(Map::new()) }
 }
 
-/// Non-blocking cache lookup: if `bundle` is not yet known, marks it pending (`false`) and triggers
-/// `schedule(plist_path, on_ready)` once; returns `false` until `on_ready(plist)` updates the cache.
-pub fn AppBundles::check_deferred(
-  self : AppBundles,
-  command : String,
-  schedule : (String, (String) -> Unit) -> Unit,
-) -> Bool {
+fn AppBundles::loaded(self : AppBundles, bundle : String, plist : String) -> Unit {
+  self.known.with_lock(fn(m) { m.set(bundle, is_desktop_app_plist(plist)) })
+}
+
+fn AppBundles::check_bundle(self : AppBundles, command : String, schedule : (String, String) -> Unit) -> Bool {
   let bundle = match app_bundle_of(command) {
     Some(b) => b
     None => return false
   }
-  let map = self.known.lock()
-  if let Some(v) = map.get(bundle) {
-    self.known.unlock()
-    return v
-  }
-  map.set(bundle, false)
-  self.known.unlock()
-  let known = self.known
-  schedule(bundle + "/Contents/Info.plist", fn(plist : String) -> Unit {
-    let m = known.lock()
-    m.set(bundle, is_desktop_app_plist(plist))
-    known.unlock()
+  let seen = self.known.with_lock(fn(map) {
+    let seen = map.get(bundle)
+    if seen.is_none() { map.set(bundle, false) }
+    seen
   })
+  if let Some(v) = seen { return v }
+  schedule(bundle + "/Contents/Info.plist", bundle)
   false
 }

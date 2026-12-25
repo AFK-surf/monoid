@@ -8,7 +8,6 @@ import "effect"
 import "i18n"
 import "protocol"
 import "sql"
-import "store"
 
 /// Set the host's cloud executor: `(sub, method, path, body, after_write, may_send, k)` runs one cloud operation as
 /// account `sub` (its token, a refresh and one retry on `401`, the session fence) and calls `k` once with its answer.
@@ -27,8 +26,7 @@ pub fn ClientCore::set_cloud_op_executor(
 /// A call answered later: its span and its row on `doing` settled (`finish_call`), its answer sent.
 fn ClientCore::reply_later(self : ClientCore, ev : protocol::CoreEvent, coalesced : Bool = false) -> Unit {
   self.finish_call(ev, coalesced=coalesced)
-  let (j, b) = self.encode_call_event(ev)
-  self.emit_wire_out(j, bytes=b)
+  self.emit_call_out(ev, self.call_wire_gen_out(ev))
 }
 
 /// Whether a roster change of workspace `ws` as account `sub` cannot go to the cloud alone (`execute.ts`
@@ -57,22 +55,51 @@ pub fn ClientCore::roster_change_refused(self : ClientCore, sub : String, ws : S
     Some(st) => return !st.disabled
     None => if kept > 0 { return true }
   }
-  match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) => {
-        match base_codec::json_get(j, "members") {
-          Some(base_codec::Json::Arr(_)) => ()
-          _ => return true
-        }
-        match base_codec::json_get(j, "locked") {
-          Some(base_codec::Json::Bool(false)) | None => false
-          _ => true
-        }
+  match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(j)) => {
+      match base_codec::json_get(j, "members") {
+        Some(base_codec::Json::Arr(_)) => ()
+        _ => return true
       }
-      base_codec::JsonParseResult::Err(_) => true
+      match base_codec::json_get(j, "locked") {
+        Some(base_codec::Json::Bool(false)) | None => false
+        _ => true
+      }
     }
     _ => true
+  }
+}
+
+/// Whether `req` takes account `sub` itself out of a workspace (`DELETE /v1/workspaces/<ws>/members/<sub>`).
+fn is_leaving(req : OpRequest, sub : String) -> Bool {
+  let p = cloud_path_parts(req.path)
+  match roster_act_of(req.method, req.path, req.body) {
+    Some((_, RosterAct::MemberOut(m))) => p[3] == "members" && m == sub
+    _ => false
+  }
+}
+
+/// Whether `req` takes one of workspace `ws`'s rigs out (`DELETE /v1/workspaces/<ws>/stations/<rig>`, a rig as its view
+/// lists them): its person's, never a station of the lock, so it goes to the cloud as it is (`roster`'s `rigIn`).
+fn ClientCore::is_rig_out(self : ClientCore, req : OpRequest, ws : String) -> Bool {
+  let station = match roster_act_of(req.method, req.path, req.body) {
+    Some((_, RosterAct::StationOut(k))) => k
+    _ => return false
+  }
+  match self.lock_workspace_view(ws) {
+    Some(v) => match base_codec::json_get(v, "rigs") {
+      Some(base_codec::Json::Arr(rs)) => {
+        for r in rs {
+          match base_codec::json_get(r, "id") {
+            Some(base_codec::Json::Str(x)) => if x == station { return true }
+            _ => ()
+          }
+        }
+        false
+      }
+      _ => false
+    }
+    None => false
   }
 }
 
@@ -99,7 +126,9 @@ fn ClientCore::call_cloud_op(self : ClientCore, id : Int64, call_name : String, 
     Some(ws) => if self.roster_change_refused(sub, ws) {
       // (where this device does not sign it there, refused before anything else: the lock must say it first)
       match self.roster_managed_for(sub, ws, roster_act_of(req.method, req.path, req.body).is_some()) {
-        Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+        // (a member leaving goes to the cloud as it is where this device signs nothing for them: nobody is held in a
+        // workspace for want of a trusted device, `roster`'s `leaving`)
+        Err(e) => if is_leaving(req, sub) || self.is_rig_out(req, ws) { None } else { return Some(protocol::CoreEvent::Err(id, e)) }
         Ok(_) => Some(ws)
       }
     } else {
@@ -218,7 +247,12 @@ pub fn station_http_error(lang : String, status : Int, body : Bytes, origin~ : S
     None => match text {
       // A refusal said by the key of its words (`station.files.notFound`…): in the reader's words where the catalog has
       // it; any other key-shaped text as `i18n::tr` says it, as the TypeScript core's `t(e)` does (R6).
-      Some(e) => if is_station_error_key(e) {
+      Some(e) => if e == "no usable account on target station" || e == "no usable subscription account on target station" {
+        // (a station from before this refusal had a code)
+        i18n::tr(lang, "station.refused.chat.noAccountThere")
+      } else if away_said(e, lang, status) is Some(words) {
+        words
+      } else if is_station_error_key(e) {
         let as_key = base_codec::json_obj([("key", base_codec::json_str(e))])
         if i18n::code_valid(as_key) { i18n::code_said(as_key, lang, origin) } else { i18n::tr(lang, e) }
       } else {
@@ -233,6 +267,48 @@ pub fn station_http_error(lang : String, status : Int, body : Bytes, origin~ : S
   }
   let eff_code = if status == 409 && base_codec::json_get(data, "moved").is_some() { "moved" } else { code }
   protocol::CoreError::{ code: eff_code, message: said }
+}
+
+/// What a station that cannot take a request just now says with no code, as every version of it says it (its door, its
+/// queues and its stop), in the reader's words; None for any other refusal.
+fn away_said(said : String, lang : String, status : Int) -> Option[String] {
+  let state = match said {
+    "member duplex dispatcher is busy" | "too many pending overview requests" => "busy"
+    "the station did not answer in time; try again" | "the station did not answer in time" => return Some(i18n::tr(lang, "station.refused.rig.noAnswer"))
+    _ => away_state(said)
+  }
+  match state {
+    "busy" => Some(i18n::tr(lang, "station.refused.busy", [("status", status.to_string())]))
+    "starting" => Some(i18n::tr(lang, "station.refused.station.starting"))
+    "stopping" | "closing" => Some(i18n::tr(lang, "station.refused.station.stopping"))
+    _ => None
+  }
+}
+
+/// The state `said` gives as the whole of its first clause ("the station is busy; try again shortly", "station_stopping",
+/// "The Station is stopping"; "busy" where it gives two), else "": a clause that goes on ("the station is busy with a
+/// move of this chat") is another refusal's own, which says more than these words do, unless all it asks is to try again
+/// shortly ("the station is busy with the vault; try again shortly").
+fn away_state(said : String) -> String {
+  let mut end = 0
+  while end < said.length() && end < 48 && said[end] != 59 && said[end] != 58 && said[end] != 46 { end += 1 }
+  let words = ascii_lower_trim(said.slice(0, end)).replace("_", " ").split(" ")
+  let mut at = 0
+  if at < words.length() && (words[at] == "the" || words[at] == "this") { at += 1 }
+  if at >= words.length() || words[at] != "station" { return "" }
+  at += 1
+  if at < words.length() && words[at] == "is" { at += 1 }
+  if at < words.length() && words[at] == "still" { at += 1 } // brand: the word "still", read in what a station says
+  if at >= words.length() || !(["busy", "starting", "stopping", "closing"].contains(words[at])) { return "" }
+  let state = words[at]
+  match words.length() - at {
+    1 => state
+    3 if words[at + 1] == "or" && (words[at + 2] == "busy" || words[at + 2] == "stopping") => "busy"
+    _ => {
+      let rest = ascii_lower_trim(said.slice(end, said.length()))
+      if state == "busy" && (rest == "; try again shortly" || rest == "; ask again shortly") { state } else { "" }
+    }
+  }
 }
 
 /// Whether a station's refusal says one of `keys`, as the TypeScript core's `e.coded.key` checks do: `e` came from
@@ -334,7 +410,7 @@ fn ClientCore::station_op_readable(self : ClientCore, st : String, ws : String, 
   self.can_read_station(st) &&
   (!is_write || self.write_refused(st).is_none()) &&
   self.auth.workspace_auth_gen(ws) == gen &&
-  !(ws.length() > 0 && self.membership.has_pending_auth_confirm(ws))
+  !self.station_confirm_pending(st)
 }
 
 fn ClientCore::station_op_fence_err(self : ClientCore, st : String, ws : String, is_write : Bool) -> protocol::CoreError {
@@ -344,7 +420,7 @@ fn ClientCore::station_op_fence_err(self : ClientCore, st : String, ws : String,
       None => ()
     }
   }
-  if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) && self.can_read_station(st) {
+  if self.station_confirm_pending(st) && self.can_read_station(st) {
     ClientCore::pending_confirm_err(lang=self.lang)
   } else {
     self.gate_err()
@@ -355,12 +431,15 @@ fn ClientCore::station_op_fence_err(self : ClientCore, st : String, ws : String,
 /// its fallback on `404`), never through the outbox. Refused while the workspace's permissions are being
 /// confirmed again (`PendingAuthConfirm`), and an answer that comes after the workspace's access changed
 /// is dropped for the gate's error. An answer is shaped as the clients show it (`shape_station_answer`).
+/// `follow`: the call's params, asked once more where its chat is when `st` says it handed that chat on.
 fn ClientCore::call_station_read(
   self : ClientCore,
   id : Int64,
   call_name : String,
   req : OpRequest,
   st : String,
+  signin_id~ : Option[String] = None,
+  follow~ : Option[base_codec::Json] = None,
 ) -> Option[protocol::CoreEvent] {
   let is_write = req.method != "GET"
   if is_write {
@@ -370,7 +449,7 @@ fn ClientCore::call_station_read(
     }
   }
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
-  if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
+  if self.station_confirm_pending(st) {
     return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err(lang=self.lang)))
   }
   let canon = self.membership.canonicalize(st, fallback_ws=self.workspace)
@@ -416,6 +495,14 @@ fn ClientCore::call_station_read(
       self.reply_later(protocol::CoreEvent::Err(id, fence_err()))
       fk(effect::Exit::Succeeded(()))
       return
+    }
+    match (follow, ex) {
+      (Some(params), effect::Exit::Succeeded(reply)) if reply.status == 409 =>
+      if self.follow_moved_call(id, call_name, canon, reply, params) {
+        fk(effect::Exit::Succeeded(()))
+        return
+      }
+      _ => ()
     }
     let ev = match station_http_outcome(ex) {
       effect::Exit::Interrupted => protocol::CoreEvent::Err(id, host_failure(lang, "interrupted"))
@@ -474,7 +561,12 @@ fn ClientCore::call_station_read(
         if eff_use_cache && reply.status >= 400 && reply.status < 500 {
           let _ = self.etag_cache.delete(eff_etag_key)
         }
-        protocol::CoreEvent::Err(id, station_http_error(lang, reply.status, reply.body, origin=self.cloud_origin))
+        let err = station_http_error(lang, reply.status, reply.body, origin=self.cloud_origin)
+        // (the memory page reads the code, not the words it was said in: a skill gone is not a station from before)
+        match (req.effect, station_error_code(reply.body)) {
+          (OpEffect::Memory, Some(c)) => protocol::CoreEvent::CodedErr(id, err, c, None)
+          _ => protocol::CoreEvent::Err(id, err)
+        }
       }
     }
     match (req.effect, ev) {
@@ -485,8 +577,16 @@ fn ClientCore::call_station_read(
         fk(effect::Exit::Succeeded(()))
         return
       }
+      // (an inline `overview` of the answer, `telegram.pair`'s: kept before the answer goes out, so a page open on what
+      // it changed is told at once, as the writes' `afterWrite` does)
+      (OpEffect::Overview, protocol::CoreEvent::Ok(_, value, _)) =>
+      match inline_overview_of(value) {
+        Some(ov) => self.keep_inline_overview(canon, ov)
+        None => ()
+      }
       _ => ()
     }
+    if signin_id is Some(ask) && ev is protocol::CoreEvent::Ok(_, _, _) { self.ask_answered(st, "signin:" + ask) }
     if req.method != "GET" && req.effect.changes_archive() && ev is protocol::CoreEvent::Ok(_, _, _) {
       self.archive_changed(canon)
     }
@@ -537,6 +637,17 @@ fn ClientCore::call_station_read(
       return
     }
     let streams = self.station_streams_of(st, on_wire_bytes=on_wire_bytes).unwrap_or(streams_over(tr, on_wire_bytes=on_wire_bytes))
+    // (a station's archive: every page of it, answered as one list, never cached by an ETag of its first)
+    if call_name == "chats.archived" {
+      let fresh_cap = fn() -> ReadCap {
+        caps[0] = ReadCap::json()
+        caps[0]
+      }
+      archived_all_k(streams, base_headers, fresh_cap, fn(ex : effect::Exit[HttpReply]) -> Unit {
+        finish(ex, fk, req.method, req.path, etag_key, None, false)
+      }, still_readable)
+      return
+    }
     read_json_reply_k(streams, req.method, req.path, headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {
       match (ex, req.fallback) {
         (effect::Exit::Succeeded(reply), Some(fb)) if reply.status == 404 && still_readable() => {
@@ -563,8 +674,33 @@ fn ClientCore::call_station_read(
   None
 }
 
+/// Ask a call `st` refused for a chat it handed on again where that chat is, as if asked there, never a third time.
+/// False: nothing was asked, the refusal stands.
+fn ClientCore::follow_moved_call(self : ClientCore, id : Int64, call_name : String, st : String, reply : HttpReply, params : base_codec::Json) -> Bool {
+  let aimed = match self.aim_refused_call(st, reply, params) {
+    Some(p) => p
+    None => return false
+  }
+  match self.moving_gate(id, call_name, aimed) {
+    Some(ev) => {
+      self.reply_later(ev)
+      return true
+    }
+    None => ()
+  }
+  match self.call_station_op(id, call_name, aimed, follow=false) {
+    Some(Some(ev)) => {
+      self.reply_later(ev)
+      true
+    }
+    Some(None) => true
+    None => false
+  }
+}
+
 /// Execute an optimistic chat/decision overlay operation (`chat.rename`, `chat.pin`, `chat.archive`,
-/// `chat.unarchive`, `chat.keep`, `chat.hide`, `chat.mute`, `decision.dismiss`, `decision.close`):
+/// `chat.unarchive`, `chat.keep`, `chat.hide`, `chat.mute`, `decision.dismiss`, `decision.close`, and `session.delete`
+/// without `cascade`: out of the lists and the archive at once, never put back in the list, never held for its station):
 /// applies the local SQLite `changing` overlay immediately for instant UI response (under way on `doing` as its call
 /// is, `cc_call_doing.pion`), and answers the caller with the real station result (or `{ waiting: true }` when an offline archive is held).
 fn ClientCore::call_overlay_op(
@@ -574,9 +710,16 @@ fn ClientCore::call_overlay_op(
   req : OpRequest,
   st_target : String,
   chat_id : String,
+  arc_was~ : Option[ArcPinWas] = None,
+  folder_end~ : Option[(Bool) -> Unit] = None,
 ) -> Option[protocol::CoreEvent] {
+  // (refused, or never asked: the Arc sidebar's top as it was before `chat.pin`, `arc_pinned`)
+  let undo = fn() -> Unit { if let Some(end) = folder_end { end(false) }; match arc_was { Some(w) => self.arc_pin_undone(w); None => () } }
   match self.write_refused(st_target) {
-    Some(e) => return Some(protocol::CoreEvent::Err(id, e))
+    Some(e) => {
+      undo()
+      return Some(protocol::CoreEvent::Err(id, e))
+    }
     None => ()
   }
   let epoch = self.account_epoch
@@ -587,8 +730,14 @@ fn ClientCore::call_overlay_op(
       protocol::CoreEvent::Err(id, signed_out_error(self.lang))
     } else {
       match res {
-        Ok(v) => protocol::CoreEvent::Ok(id, v, None)
-        Err(e) => protocol::CoreEvent::Err(id, e)
+        Ok(v) => { if let Some(end) = folder_end { end(true) }; protocol::CoreEvent::Ok(id,v,None) }
+        Err(e) => {
+          undo()
+          if op_kind == "session.delete" {
+            self.doing_fail_brief(op_kind, base_codec::json_obj([("station", base_codec::json_str(st_target)), ("key", base_codec::json_str(chat_id))]), e.message)
+          }
+          protocol::CoreEvent::Err(id, e)
+        }
       }
     }
     if async_mode[0] {
@@ -606,6 +755,9 @@ fn ClientCore::call_overlay_op(
         None
       }
     }
-    sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    sql::SqlResult::Err(e) => {
+      undo()
+      Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    }
   }
 }

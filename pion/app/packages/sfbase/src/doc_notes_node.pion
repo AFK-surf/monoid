@@ -89,7 +89,7 @@ pub fn doc_notes_list_node(v : view::View, of : DocNotes, opened : () -> Unit) -
       doc_note_line(b, fn() { if n.get().comment == "" { pv("android-chat.pdf.note.empty") } else { n.get().comment } }, 14.0, 500, 4, fn() { if n.get().comment == "" { sf::theme().p.muted } else { sf::theme().p.text } })
     }, loc="src/sfbase/doc_notes_node.pion@stillfail")
     |> ignore
-    note_key_node(row, "trash", 16.0, 0L, sf::theme().p.muted, pv("android-chat.annotate.remove"), fn() {
+    note_key_node(row, "trash", 16.0, fn() { 0L }, fn() { sf::theme().p.muted }, fn() { pv("android-chat.annotate.remove") }, fn() {
       (of.remove)(n.get().id)
     })
   }, at_once=true, loc="src/sfbase/doc_notes_node.pion@stillfail")
@@ -101,14 +101,16 @@ fn doc_note_line(b : view::View, words : () -> String, size : Double, weight : I
   b.box(fn(t) {
     t
     .words(.By(words), loc="src/sfbase/doc_notes_node.pion@stillfail")
-    .words_look(.Is(view::WordsLook::{
-      size: size,
-      weight: weight,
-      line: ui::tree_theme().text_line * size,
-      wrap: true,
-      tracking: view::letters_own,
-      balance: false,
-      max_lines: lines, diagonal_fractions: false, tabular: Option::None
+    .words_look(.By(fn() {
+      view::WordsLook::{
+        size: size,
+        weight: weight,
+        line: ui::tree_theme().text_line * size,
+        wrap: true,
+        tracking: view::letters_own,
+        balance: false,
+        max_lines: lines, diagonal_fractions: false, tabular: Option::None
+      }
     }), loc="src/sfbase/doc_notes_node.pion@stillfail")
     .ink(.By(ink), loc="src/sfbase/doc_notes_node.pion@stillfail")
     .allow_ellipsis(.Is(true), loc="src/sfbase/doc_notes_node.pion@stillfail")
@@ -211,9 +213,12 @@ pub fn doc_notes_sheet(of : DocNotes) -> Unit {
 /// The notes at the foot of `parent` (the stage), as the pick bar over words is (the same glass, the same buttons):
 /// how many (pressed, them in a sheet: doc_notes_sheet) and 发送; while one is written, its card there in their place,
 /// as a picture's note is written at its viewer's foot (note_box_node), never over the words round it. While `side()`,
-/// the notes stand at the stage's side (doc_notes_side_node) and only the card is here. None while there are none.
-pub fn doc_notes_foot_node(parent : view::View, of : DocNotes, side : () -> Bool, hidden? : () -> Bool) -> Unit {
+/// the notes stand at the stage's side (doc_notes_side_node) and only the card is here. None while there are none. `foot`:
+/// how far the system's navigation bar reaches over the stage's foot (stage_foot_node), the notes' bar and card standing
+/// above it.
+pub fn doc_notes_foot_node(parent : view::View, of : DocNotes, side : () -> Bool, hidden? : () -> Bool, foot? : () -> Double) -> Unit {
   let hidden = match hidden { Some(v) => v, None => fn() { false } }
+  let foot = match foot { Some(v) => v, None => fn() { 0.0 } }
 
   let count = fn() { (of.notes)().length() }
   // (`hidden`: what else stands at the stage's foot now (a reader's phone bars), the notes' bar away for it)
@@ -222,26 +227,26 @@ pub fn doc_notes_foot_node(parent : view::View, of : DocNotes, side : () -> Bool
     l.over(.Is(true), loc="src/sfbase/doc_notes_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfbase/doc_notes_node.pion@stillfail") |> ignore
     l.box(fn(g) { g.grow(.Is(1.0), loc="src/sfbase/doc_notes_node.pion@stillfail") |> ignore }, loc="src/sfbase/doc_notes_node.pion@stillfail") |> ignore
     l.box(fn(r) {
-      r.padding(.Is((12.0, 0.0, 12.0, 16.0)), loc="src/sfbase/doc_notes_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfbase/doc_notes_node.pion@stillfail") |> ignore
+      r.padding(.By(fn() { (12.0, 0.0, 12.0, 16.0 + foot()) }), loc="src/sfbase/doc_notes_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfbase/doc_notes_node.pion@stillfail") |> ignore
       r.pick(fn() {
         // (the note being written; else, where the notes stand at the side, nothing more here ("-side"); else the
         // bar, with as many notes as it says ("-bar"))
         if (of.current)() != "" {
-          ((of.current)(), 0)
+          ((of.current)(), "", "")
         } else if side() {
-          ("-side", 0)
+          ("-side", "", "")
         } else {
-          ("-bar", count())
+          ("-bar", pv_fill("android-chat.pdf.notes.count", [("n", "\{count()}")]), pv("android-chat.pdf.notes.send"))
         }
       }, fn(holds, now) {
         if now.0 == "-bar" {
           // (N 条标注 opens them in a sheet, to read, open, take off; 发送 puts them all in the draft)
           sf::pick_bar_node(holds, [sf::PickBarItem::{
-            label: pv_fill("android-chat.pdf.notes.count", [("n", "\{now.1}")]),
+            label: now.1,
             icon: "list",
             mark: false,
             press: fn() { doc_notes_sheet(of) },
-          }, sf::PickBarItem::{ label: pv("android-chat.pdf.notes.send"), icon: "send", mark: false, press: fn() { (of.send)() } }], loc="src/sfbase/doc_notes_node.pion@stillfail")
+          }, sf::PickBarItem::{ label: now.2, icon: "send", mark: false, press: fn() { (of.send)() } }], loc="src/sfbase/doc_notes_node.pion@stillfail")
           |> ignore
         } else if now.0 != "-side" {
           doc_note_card_node(holds, of)
@@ -263,6 +268,8 @@ fn doc_note_card_node(holds : view::View, of : DocNotes) -> Unit {
     .shrink(.Is(1.0), loc="src/sfbase/doc_notes_node.pion@stillfail")
     .padding(.Is((6.0, 10.0, 6.0, 6.0)), loc="src/sfbase/doc_notes_node.pion@stillfail")
     .gap(.Is(2.0), loc="src/sfbase/doc_notes_node.pion@stillfail")
+    // (system Back finishes and closes the note editor instead of dismissing the viewer)
+    .takes_back(of.done)
     |> ignore
     // (what it is said of, a line, over the field)
     card.box(fn(t) {
@@ -286,7 +293,7 @@ fn doc_note_card_node(holds : view::View, of : DocNotes) -> Unit {
     |> ignore
     card.box(fn(row) {
       row.row(.Is(true), loc="src/sfbase/doc_notes_node.pion@stillfail").lines_up(.Is(Some(view::Along::End)), loc="src/sfbase/doc_notes_node.pion@stillfail").gap(.Is(4.0), loc="src/sfbase/doc_notes_node.pion@stillfail") |> ignore
-      note_key_node(row, "trash", 17.0, 0L, sf::theme().p.muted, pv("android-chat.annotate.remove"), fn() {
+      note_key_node(row, "trash", 17.0, fn() { 0L }, fn() { sf::theme().p.muted }, fn() { pv("android-chat.annotate.remove") }, fn() {
         (of.remove)(signals::untracked(of.current))
       })
       row.box(fn(f) {
@@ -299,12 +306,15 @@ fn doc_note_card_node(holds : view::View, of : DocNotes) -> Unit {
         .row(.Is(true), loc="src/sfbase/doc_notes_node.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfbase/doc_notes_node.pion@stillfail")
         |> ignore
-        ui::field(f, of.field, placeholder=pv("android-chat.annotate.write"), font_size=16.0, line=21.0, max_lines=6, color=sf::theme().p.text, placeholder_color=sf::theme().p.muted, caret_color=sf::theme().p.accent, enter_sends=false)
+        ui::field(f, of.field, placeholder_by=fn() { pv("android-chat.annotate.write") }, font_size=16.0, line=21.0, max_lines=6, colors_by=fn() {
+          let p = sf::theme().p
+          (p.text, p.muted, p.accent)
+        }, enter_sends=false)
         .grow(.Is(1.0), loc="src/sfbase/doc_notes_node.pion@stillfail")
         |> ignore
       }, loc="src/sfbase/doc_notes_node.pion@stillfail")
       |> ignore
-      note_key_node(row, "check", 18.0, sf::theme().p.text, sf::theme().p.bg, pv("android-chat.annotate.done"), fn() {
+      note_key_node(row, "check", 18.0, fn() { sf::theme().p.text }, fn() { sf::theme().p.bg }, fn() { pv("android-chat.annotate.done") }, fn() {
         (of.done)()
       })
     }, loc="src/sfbase/doc_notes_node.pion@stillfail")

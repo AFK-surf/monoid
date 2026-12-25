@@ -1,0 +1,185 @@
+// A Mac that sleeps in the middle of a handover, on the test's own clocks and processes.
+
+let SLEEP_AT : Int64 = 1000000L
+
+// The clocks `awake` ms after SLEEP_AT, with `slept` ms of sleep in between: only the uptime stood still.
+fn mac_clocks(awake : Int64, slept : Int64) -> Clocks {
+  Clocks::{ wall : 5000000L + awake + slept, mono : SLEEP_AT + awake + slept, up : 300000L + awake }
+}
+
+// A process of the test's own that ends at the second line it is told, or when its socket closes.
+fn sleep_child(version : String) -> Child {
+  let args = argv(["/bin/sh", "-c", "read a <&5; read b <&5; exit 0"])
+  let id = spawn_station(args, 1, 2, "".as_cstr())
+  ptr_free(args)
+  debug_assert(id > 1, "spawn")
+  child(id, peer(), Engine::{ program : "", kind : "pion", version : version, key : "k" + version }, SLEEP_AT - 5000L, SLEEP_AT + 55000L)
+}
+
+// The new station has just said it is ready at SLEEP_AT, and the old one was asked to hand over.
+fn sleep_handover(w : World, name : String) -> State {
+  let s = stall_state(w, "sleep-" + name)
+  let old = sleep_child("0.1.1")
+  old.taken = true
+  old.saved = true
+  old.ready = 1L
+  old.by = never
+  s.current = old
+  s.next = sleep_child("0.1.2")
+  s.next.mcp = 4001
+  s.seen = mac_clocks(0L, 0L)
+  ready(s, s.next, SLEEP_AT, "0.1.2")
+  debug_assert(s.retiring.id == old.id && old.by == SLEEP_AT + 30000L && s.current.by == SLEEP_AT + 90000L, "handing over")
+  s
+}
+
+// One pass of `serve`'s clocks and deadlines.
+fn sleep_pass(w : World, s : State, at : Clocks, buf : Ptr) -> Unit {
+  catch_up(s, at, 0L)
+  for a in [s.retiring, s.current, s.next] { tick(w, s, a, at.mono, buf) }
+}
+
+fn sleep_events(w : World, s : State) -> String { read(w, s.c.run + "launcher-events.jsonl") }
+
+fn sleep_tidy(s : State, buf : Ptr) -> Unit {
+  for a in [s.current, s.next, s.retiring] {
+    if a.id > 1 {
+      let _ = terminate(a.id, 1)
+      while reap(a.id) < 0 { () }
+      if a.fd > 2 { let _ = close_fd(a.fd) }
+    }
+  }
+  ptr_free(buf)
+  forget(s.c.run + "handoff-failed")
+  tidy(s)
+}
+
+test "a Mac asleep in the middle of a handover hands over once it wakes" (w : World) {
+  if win { return }
+  let s = sleep_handover(w, "handover")
+  let buf = ptr_alloc(16384L)
+  let old = s.retiring
+  let new = s.current
+  new.admin = 4002
+  sleep_pass(w, s, mac_clocks(2000L, 150000L), buf)
+  debug_assert(!old.killed && !new.killed && s.retiring.id == old.id, "neither is ended as it wakes")
+  debug_assert(old.by == SLEEP_AT + 180000L && new.by == SLEEP_AT + 240000L, "each has the time it had left")
+  tell(old, "go")
+  while s.retiring.id > 1 { sleep_pass(w, s, mac_clocks(3000L, 150000L), buf) }
+  debug_assert(s.current.id == new.id && new.taken && new.by == never, "the new one has taken over")
+  let said = sleep_events(w, s)
+  debug_assert(!said.contains("retiring_killed") && !said.contains("handoff_failed") && read(w, s.c.run + "handoff-failed") == "", "nothing went wrong")
+  sleep_tidy(s, buf)
+}
+
+// The old one is ended after 30 s awake and the new one after 90 s, `slept` ms of sleep after the first 20 s or none.
+fn check_stuck(w : World, name : String, slept : Int64) -> Unit {
+  let s = sleep_handover(w, name)
+  let buf = ptr_alloc(16384L)
+  let old = s.retiring
+  let new = s.current
+  sleep_pass(w, s, mac_clocks(20000L, 0L), buf)
+  sleep_pass(w, s, mac_clocks(20000L, slept), buf)
+  sleep_pass(w, s, mac_clocks(29999L, slept), buf)
+  debug_assert(!old.killed, name + ": 30 s are not over")
+  sleep_pass(w, s, mac_clocks(30000L, slept), buf)
+  debug_assert(old.killed && !new.killed && sleep_events(w, s).contains("retiring_killed"), name + ": the old one after 30 s")
+  while s.retiring.id > 1 { sleep_pass(w, s, mac_clocks(30001L, slept), buf) }
+  sleep_pass(w, s, mac_clocks(89999L, slept), buf)
+  debug_assert(!new.killed, name + ": 90 s are not over")
+  sleep_pass(w, s, mac_clocks(90000L, slept), buf)
+  debug_assert(new.killed && new.reason == "take_timeout_missing_admin", name + ": the new one after 90 s")
+  sleep_tidy(s, buf)
+}
+
+test "one that is stuck in a handover is ended after 30 or 90 seconds awake, slept or not" (w : World) {
+  if win { return }
+  check_stuck(w, "awake", 0L)
+  check_stuck(w, "slept", 150000L)
+}
+
+test "sleep brings back no deadline that passed, nor one that was ended" {
+  let s = fixture()
+  let e = empty_engine()
+  s.current = child(101, -1, e, 1L, SLEEP_AT - 1L)
+  s.next = child(102, -1, e, 1L, SLEEP_AT + 1000L)
+  s.retiring = child(103, -1, e, 1L, SLEEP_AT + 5000L)
+  s.retiring.ending = true
+  s.retiring.killed = true
+  s.seen = mac_clocks(0L, 0L)
+  // (the next one's passes awake, before or after the sleep)
+  let at = mac_clocks(1000L, 150000L)
+  catch_up(s, at, 0L)
+  debug_assert(s.current.by == SLEEP_AT - 1L, "passed before the sleep")
+  debug_assert(s.next.by == at.mono, "passed awake")
+  debug_assert(s.retiring.by == SLEEP_AT + 5000L, "ended already")
+}
+
+test "only sleep the deadlines' clock went on through puts them off, the heartbeat once" {
+  let s = fixture()
+  let a = child(101, -1, empty_engine(), SLEEP_AT, SLEEP_AT + 60000L)
+  s.current = a
+  s.seen = mac_clocks(0L, 0L)
+  catch_up(s, mac_clocks(40000L, 0L), 40000L)
+  debug_assert(a.by == SLEEP_AT + 60000L && a.started == SLEEP_AT, "a launcher that ran late")
+  // Linux and Windows: `now` stood still too. Also a wall clock set forward.
+  let was = s.seen
+  catch_up(s, Clocks::{ ..was, wall : was.wall + 150000L }, 0L)
+  debug_assert(a.by == SLEEP_AT + 60000L, "now did not go on")
+  let b = child(102, -1, empty_engine(), 1L, never)
+  b.taken = true
+  b.ready = SLEEP_AT
+  b.heartbeat = SLEEP_AT + 90000L
+  s.current = b
+  s.seen = mac_clocks(0L, 0L)
+  catch_up(s, mac_clocks(1000L, 150000L), 0L)
+  debug_assert(b.heartbeat == SLEEP_AT + 151000L + 90000L && b.by == never, "one interval from the wake")
+  debug_assert(b.ready == SLEEP_AT + 150000L, "stable after a minute awake")
+  let steady = b.ready
+  catch_up(s, mac_clocks(61000L, 150000L), 0L)
+  catch_up(s, mac_clocks(62000L, 300000L), 0L)
+  debug_assert(b.ready == steady, "a stable one keeps when it began")
+}
+
+test "a cold start keeps its whole time awake, up to the longest" {
+  let s = fixture()
+  let a = child(101, -1, empty_engine(), SLEEP_AT, SLEEP_AT + 60000L)
+  s.current = a
+  s.seen = mac_clocks(0L, 0L)
+  let at = mac_clocks(1000L, 150000L)
+  catch_up(s, at, 0L)
+  debug_assert(a.by == SLEEP_AT + 210000L, "60 s awake")
+  debug_assert(advance_starting(s, a, at.mono + 50000L, "schema") && a.by == at.mono + 110000L, "progress")
+  debug_assert(advance_starting(s, a, at.mono + 109000L, "actors") && a.by == at.mono + 169000L, "more")
+  debug_assert(advance_starting(s, a, at.mono + 160000L, "sessions") && a.by == SLEEP_AT + 150000L + 180000L, "the longest")
+}
+
+test "what waits on another process counts no sleep, a wait before a next try does" {
+  let s = fixture()
+  s.seen = mac_clocks(0L, 0L)
+  s.checking = VersionCheck::{ ..idle_check(), id : 101, started : SLEEP_AT, deadline : SLEEP_AT + 10000L }
+  s.front = absent(SLEEP_AT + 5000L)
+  s.front.connection = child(0, 99, empty_engine(), 0L, never)
+  s.heal_install_deadline = SLEEP_AT + 180000L
+  s.drained = SLEEP_AT + 300000L
+  s.rollback_at = SLEEP_AT + 10000L
+  s.relink = SLEEP_AT + 1000L
+  s.heal_at = SLEEP_AT + 60000L
+  s.abandoned.push(Abandoned::{ id : 102, by : SLEEP_AT + 10000L })
+  catch_up(s, mac_clocks(1000L, 150000L), 0L)
+  debug_assert(s.checking.deadline == SLEEP_AT + 160000L && s.checking.started == SLEEP_AT + 150000L, "a version check")
+  debug_assert(s.front.due == SLEEP_AT + 155000L, "the front's answer")
+  debug_assert(s.heal_install_deadline == SLEEP_AT + 330000L && s.drained == SLEEP_AT + 450000L, "the installer")
+  debug_assert(s.rollback_at == SLEEP_AT + 160000L, "the rollback")
+  debug_assert(s.relink == SLEEP_AT + 1000L && s.heal_at == SLEEP_AT + 60000L && s.abandoned[0].by == SLEEP_AT + 10000L, "not these")
+  // The start that waits for the rollback, then one that only backs off, and a front's next probe.
+  restart_at(s, SLEEP_AT + 151000L)
+  debug_assert(s.restart == SLEEP_AT + 160000L, "the rollback's start")
+  s.front.connection = vacant()
+  catch_up(s, mac_clocks(2000L, 300000L), 0L)
+  debug_assert(s.restart == SLEEP_AT + 310000L, "put off again")
+  restart_at(s, SLEEP_AT + 303000L)
+  s.front.due = SLEEP_AT + 330000L
+  catch_up(s, mac_clocks(2500L, 450000L), 0L)
+  debug_assert(s.restart == SLEEP_AT + 303000L && s.front.due == SLEEP_AT + 330000L, "a backoff, a next probe")
+}

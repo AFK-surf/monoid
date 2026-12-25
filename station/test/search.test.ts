@@ -69,7 +69,7 @@ test("a chat's messages are found by any part of their words, in any script, cas
   const t = chat(s.store, "k1", null);
   say(s.store, t, "1", "我们用 DuckDB 做分析");
   say(s.store, t, "2", "sqlite 的全文索引", "agent");
-  // Not the chat: never named, it is 新对话 as the chat list calls it (read/views.ts titleOf), not what was first said.
+  // Not the chat: never named, it has no title (the client says 新对话 / New chat), not what was first said.
   assert.deepEqual(kinds(find(s, "duckdb", home)), { message: [`m:${t}:1`] });
   assert.deepEqual(kinds(find(s, "uckD", home, { kinds: ["message"] })), { message: [`m:${t}:1`] });
   assert.deepEqual(kinds(find(s, "索引", home)), { message: [`m:${t}:2`] });
@@ -94,6 +94,43 @@ test("a chat's messages are found by any part of their words, in any script, cas
   const read = s.read();
   assert.ok(threadDocs(read, t).every((d) => d.ref.archived === true));
   read.db.close();
+});
+
+test("a chat with no name has an empty title, never the client's placeholder word, and is found by its own words alone", () => {
+  const s = station();
+  const t = chat(s.store, "k1", null);
+  say(s.store, t, "1", "hello there");
+  s.store.db.prepare("UPDATE sessions SET model = ? WHERE key = ?").run("opus-x", "k1");
+  // The placeholder is the client's, in the viewer's language: not text of the chat.
+  assert.deepEqual(kinds(find(s, "新对话", home)), {});
+  const [byModel] = find(s, "opus-x", home, { kinds: ["chat"] });
+  assert.deepEqual(byModel!.hits.map((h) => [h.key, h.title]), [[`c:${t}`, ""]]);
+  assert.equal(byModel!.hits[0]!.text, "opus-x");
+  const [msg] = find(s, "hello", home, { kinds: ["message"] })[0]!.hits;
+  assert.equal(msg!.chatTitle, "");
+  // Named 新对话 by hand, it is found by that name.
+  s.store.setThreadTitle(t, "新对话");
+  const [named] = find(s, "新对话", home, { kinds: ["chat"] });
+  assert.deepEqual(named!.hits.map((h) => [h.key, h.title]), [[`c:${t}`, "新对话"]]);
+});
+
+test("a Slack DM with no first line has an empty title and says its channel, on its chat and its messages", () => {
+  const s = station();
+  s.store.insertSession({ key: "d1", connect: "slack", runtime: "claude", profile: "cc", workspace: "/w/d1", token: "d1", createdAt: 1, lastActiveAt: 1, ws: null });
+  const thread = s.store.openThreadOf("slack", "D123", "1.0", null, "a@x", null);
+  s.store.joinThread(thread.id, "d1", "slack");
+  s.store.db.prepare("UPDATE sessions SET model = ? WHERE key = ?").run("opus-dm", "d1");
+  say(s.store, thread.id, "1", "<@U1>", "agent");
+  say(s.store, thread.id, "2", "dm needle", "agent");
+  assert.deepEqual(kinds(find(s, "私信", home)), {});
+  const [byModel] = find(s, "opus-dm", home, { kinds: ["chat"] });
+  const hit = byModel!.hits[0]!;
+  assert.equal(hit.key, `c:${thread.id}`);
+  assert.equal(hit.title, "");
+  assert.equal(hit.channel, "D123");
+  const [msg] = find(s, "needle", home, { kinds: ["message"] })[0]!.hits;
+  assert.equal(msg!.chatTitle, "");
+  assert.equal(msg!.channel, "D123");
 });
 
 test("the archive's search looks through archived chats alone", () => {

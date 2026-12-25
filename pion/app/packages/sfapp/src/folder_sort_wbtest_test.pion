@@ -1,0 +1,192 @@
+import "collections"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "sfpages"
+import "signals"
+import "ui"
+import "view"
+
+// The sidebar's folders sorted from the filter panel: a time either way, the statuses put in order by a hand with the
+// folders following every slot it is held over, by hand again as they were.
+
+fn sort_app(mode : String, w~ : Double, h~ : Double, finger~ : Bool = false) -> (ui::Tester, sfbase::Source) {
+  new_run()
+  let kept : signals::Ref[Option[sfbase::Source]] = signals::ref_new(None)
+  let made = fn() {
+    match kept.v {
+      Some(src) => src
+      None => {
+        let src = fixture_app(mode)
+        kept.v = Some(src)
+        src
+      }
+    }
+  }
+  let env = [("STILLFAIL_LOOK", "comma")]
+  let tree = fn(root : view::View) { app_tree(made())(root) }
+  let t = if finger {
+    ui::Tester::new(fn(c) { view(c, made()) }, tree=tree, w=w, h=h, platform=2, pointing=.Finger, native=.Finger, env=env, loc="src/sfapp/folder_sort_wbtest_test.pion:30@stillfail")
+  } else {
+    ui::Tester::new(fn(c) { view(c, made()) }, tree=tree, w=w, h=h, platform=0, env=env, loc="src/sfapp/folder_sort_wbtest_test.pion:32@stillfail")
+  }
+  t.run_for(first_page_ms + ui::move_most_ms)
+  (t, made())
+}
+
+fn sort_done(t : ui::Tester) -> Unit {
+  t.dispose()
+  ui::set_pointing(None)
+  sf::set_comma_look(false)
+}
+
+fn sort_must(ok : Bool, what : String) -> Unit {
+  if !ok { panic("\{what} (kept \{sffixture::fx_folder_sort.v} / \{sffixture::fx_folder_status_order.v})") }
+}
+
+/// The statuses of the folder's chats as listed now, each said once where it comes.
+fn sort_statuses(src : sfbase::Source) -> String {
+  let (view, _) = sfbase::chats_of_query(src, "ws1", sfbase::pane_list_query(src, "ws1", "all"))
+  let out : Array[String] = []
+  for d in collections::opt_unwrap(view).days {
+    if d.group_folder != Some("monoid") { continue }
+    for i in d.items {
+      let s = sfbase::row_status(i)
+      if out.is_empty() || out[out.length() - 1] != s { out.push(s) }
+    }
+  }
+  out.join(",")
+}
+
+fn sort_at(t : ui::Tester, words : String) -> (Double, Double) {
+  match t.find(words) { Some(p) => p; None => panic(words + " not shown") }
+}
+
+fn sort_open_statuses(t : ui::Tester) -> Unit {
+  t.click(.Button, label="筛选会话：全部")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="文件夹内排序 手动")
+  t.run_for(ui::move_most_ms)
+  t.tap_text("状态")
+  t.run_for(ui::move_most_ms)
+}
+
+test "folder sort: a status dragged sorts the folders at every slot, before it is let go, and stays; let go in its own puts them back" {
+  for hz in [60.0, 120.0, 24.0, 7.0] {
+    let (t, src) = sort_app("projects-arc-order-status", w=1200.0, h=1000.0)
+    t.set_frame_period(1000.0 / hz)
+    let by_hand = folder_titles(src, "monoid")
+    sort_open_statuses(t)
+    sort_must(sffixture::fx_folder_sort.v == "status" && sort_statuses(src) == "wait,alert,done,busy,waiting,watch,idle,settled", "pressed: \{sort_statuses(src)}")
+    let (x, y) = sort_at(t, "工作中")
+    t.hold_drag(x, y, x, y - 32.0, steps=6)
+    t.run_for(100.0)
+    sort_must(sort_statuses(src) == "wait,alert,busy,done,waiting,watch,idle,settled", "one slot up, held: \{sort_statuses(src)}")
+    t.hold_move(x, y - 160.0)
+    t.run_for(100.0)
+    sort_must(sort_statuses(src) == "busy,wait,alert,done,waiting,watch,idle,settled", "at the top, held over the menu's edge: \{sort_statuses(src)}")
+    t.release(x, y - 160.0)
+    t.run_for(ui::move_most_ms * 2.0)
+    sort_must(sffixture::fx_folder_status_order.v == "busy,wait,alert,done,waiting,watch,idle,settled", "let go")
+    // (let go off the menu, it is still there to go on in)
+    let (ix, iy) = sort_at(t, "空闲")
+    t.hold_drag(ix, iy, ix, iy - 70.0, steps=6)
+    t.run_for(100.0)
+    sort_must(sort_statuses(src) == "busy,wait,alert,done,idle,waiting,watch,settled", "another held: \{sort_statuses(src)}")
+    t.hold_move(ix, iy)
+    t.release(ix, iy)
+    t.run_for(ui::move_most_ms * 2.0)
+    sort_must(sort_statuses(src) == "busy,wait,alert,done,waiting,watch,idle,settled", "back in its own slot: \{sort_statuses(src)}")
+    t.tap_text("手动")
+    t.run_for(ui::move_most_ms)
+    // (the statuses' order kept for when it is chosen again)
+    sort_must(sffixture::fx_folder_sort.v == "" && sffixture::fx_folder_status_order.v != "", "by hand")
+    sort_must(folder_titles(src, "monoid") == by_hand, "the order by hand is as it was")
+    sort_done(t)
+  }
+}
+
+test "folder sort: dragged while another sort is the one, called off, that sort is back" {
+  let (t, src) = sort_app("projects-arc-order-status", w=1200.0, h=1000.0)
+  sfbase::set_folder_sort(src, ("updated:asc", ""))
+  let was = folder_titles(src, "monoid")
+  t.click(.Button, label="筛选会话：全部")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="文件夹内排序 更新时间")
+  t.run_for(ui::move_most_ms)
+  let (sx, sy) = sort_at(t, "状态")
+  t.move_to(sx, sy)
+  t.run_for(ui::move_most_ms)
+  let (x, y) = sort_at(t, "空闲")
+  t.hold_drag(x, y, x, y - 64.0, steps=6)
+  t.run_for(100.0)
+  sort_must(sffixture::fx_folder_sort.v == "status", "sorted by status as it is held")
+  t.touch(3, x, y - 64.0)
+  t.run_for(ui::move_most_ms * 2.0)
+  sort_must(sffixture::fx_folder_sort.v == "updated:asc" && sffixture::fx_folder_status_order.v == "" && folder_titles(src, "monoid") == was, "called off")
+  sort_done(t)
+}
+
+test "folder sort: a time's menu sorts either way, checked there, and the row says which" {
+  let (t, src) = sort_app("projects-arc-order-status", w=1200.0, h=1000.0)
+  t.click(.Button, label="筛选会话：全部")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="文件夹内排序 手动")
+  t.run_for(ui::move_most_ms)
+  t.tap_text("创建时间")
+  t.run_for(ui::move_most_ms)
+  sort_must(sffixture::fx_folder_sort.v == "created:desc", "pressed: the latest first")
+  let latest = folder_titles(src, "monoid")
+  t.tap_text("升序（最早在前）")
+  t.run_for(ui::move_most_ms)
+  sort_must(sffixture::fx_folder_sort.v == "created:asc" && folder_titles(src, "monoid") == collections::arr_rev(latest), "the earliest first")
+  sort_must(t.query(.Button, label="文件夹内排序 创建时间") is Some(_), "the row says it")
+  sort_done(t)
+}
+
+test "folder sort: sorted, a chat dragged among its own folder's has no place there, and into another folder goes" {
+  let (t, src) = sort_app("projects-arc-order-status", w=1200.0, h=1400.0)
+  sfbase::set_folder_sort(src, ("updated:desc", ""))
+  t.run_for(ui::move_most_ms)
+  let titles = folder_titles(src, "monoid")
+  let (x, y) = sort_at(t, titles[2])
+  let (_, to) = sort_at(t, titles[5])
+  t.hold_drag(x, y, x, to + 4.0, steps=10)
+  sort_must(sfpages::fdrag_seam_now() is None, "no line among its own")
+  t.release(x, to + 4.0)
+  t.run_for(ui::move_most_ms * 2.0)
+  sort_must(folder_titles(src, "monoid") == titles, "nothing moved")
+  let (bx, by) = sort_at(t, "和 Ana 一起看新版的引导页")
+  t.hold_drag(x, y, bx, by, steps=10)
+  t.release(bx, by)
+  t.run_for(ui::move_most_ms * 2.0)
+  sort_must(folder_titles(src, "board").contains(titles[2]), "into another folder")
+  sort_done(t)
+}
+
+test "folder sort: on a phone each is a step further in, a grip moves a status" {
+  let (t, src) = sort_app("projects-arc-order-status", w=390.0, h=844.0, finger=true)
+  let press = fn(label : String) {
+    t.click(.Button, label=label)
+    t.run_for(ui::move_most_ms)
+  }
+  press("筛选会话：全部")
+  press("文件夹内排序, 手动")
+  press("更新时间")
+  sort_must(sf::panel_depth() == 3 && sffixture::fx_folder_sort.v == "updated:desc", "a time")
+  press("升序（最早在前）")
+  sort_must(sf::panel_depth() == 2 && sffixture::fx_folder_sort.v == "updated:asc", "the other way, and back")
+  sort_must(t.query(.Button, label="更新时间, 升序（最早在前）") is Some(_), "said there")
+  press("状态")
+  sort_must(sort_statuses(src) == "wait,alert,done,busy,waiting,watch,idle,settled", "by status")
+  let (_, y) = sort_at(t, "已完成，有新消息")
+  t.hold_drag(352.0, y, 352.0, y - 50.0, steps=6)
+  t.run_for(100.0)
+  sort_must(sort_statuses(src) == "wait,done,alert,busy,waiting,watch,idle,settled", "held: \{sort_statuses(src)}")
+  t.hold_move(352.0, y - 100.0)
+  t.release(352.0, y - 100.0)
+  t.run_for(ui::move_most_ms * 2.0)
+  sort_must(sffixture::fx_folder_status_order.v == "done,wait,alert,busy,waiting,watch,idle,settled", "let go")
+  sort_must(sfpages::filter_menu_open(), "still the filter's menu")
+  sort_done(t)
+}

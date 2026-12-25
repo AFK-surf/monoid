@@ -6,7 +6,7 @@ import "utf16"
 
 // A ```mermaid block's chart drawn by the app itself: the core makes it (`mermaid.chart`: mermaid.js lays it out
 // there, client/core-ts/src/mermaid.ts, its words measured in the faces the app sets them in) and gives an SVG in the
-// theme's colours, drawn here as a picture (mbui's SVG renderer, as an .svg file is): as wide as it is written, or the
+// theme's colours, drawn here as a picture (Invar's SVG renderer, as an .svg file is): as wide as it is written, or the
 // column's where that is less, in its proportions; over the whole screen, the viewer's picture (pinched, moved, kept).
 // One the core refuses (mermaid does not read it, or part of it would be HTML) shows as its code. mermaid itself is not
 // in the core's own script: the app gives it the one it carries (mermaid_hbc.mbt) the first time a chart is drawn.
@@ -112,7 +112,7 @@ fn mermaid_trim(kept : String) -> Unit {
 
 ///|
 /// A run begins with its core given no mermaid yet: a run's core is a core started anew, which has none till it is
-/// given it, whatever the run before gave the one it had. As a Tester begins a run (mbui's on_reset), unless what runs
+/// given it, whatever the run before gave the one it had. As a Tester begins a run (Invar's on_reset), unless what runs
 /// the app began it already (sf's run_begun_by_app: then as it did, its reset's).
 // moved to 00_init_order.pion: init_viz_mermaid
 

@@ -242,7 +242,18 @@ fn read_kiro_auth_from_db(w : World, db_path : String) -> KiroAuthRead {
 // Runs `kiro-cli whoami --format json` once so `kiro-cli` refreshes an expired token under its own lock
 // (`station/src/accounts/kiro-quota.ts:290-309` `refreshViaKiroCli`). Only overrides `HOME` on macOS when
 // `<home>/kiro/mac-home` already exists (never creates `mac-home` during quota refresh). Returns `(ok, signed_out)`.
-fn refresh_via_kiro_cli(w : World, stop : host_runtime::CancelToken, home : String, deadline_ms~ : Int64 = 20000L, cmd~ : String = "kiro-cli", os_name~ : String = station_sys::os_name()) -> (Bool, Bool) {
+fn refresh_via_kiro_cli(
+  w : World,
+  stop : host_runtime::CancelToken,
+  home : String,
+  deadline_ms~ : Int64 = 20000L,
+  cmd~ : String = "kiro-cli",
+  os_name~ : String = station_sys::os_name(),
+  data~ : String = "",
+  profile_id~ : String = "",
+  share_id~ : String = "",
+  pool_borrowed~ : Option[Bool] = None,
+) -> (Bool, Bool) {
   let env_set : Map[String, String] = Map::new()
   if station_drivers::is_macos_os(os_name) {
     let mac_home = station_drivers::kiro_mac_auth_home(home, "/")
@@ -255,7 +266,12 @@ fn refresh_via_kiro_cli(w : World, stop : host_runtime::CancelToken, home : Stri
   env_set.set("KIRO_DATA_DIR", home + "/kiro/data/kiro-cli")
   env_set.set("KIRO_NO_AUTO_UPDATE", "1")
   env_set.set("KIRO_DISABLE_TELEMETRY", "1")
-  match run_status_cmd(w, stop, [cmd, "whoami", "--format", "json"], env_set, [], home, deadline_ms=deadline_ms) {
+  let unset : Array[String] = []
+  match account_child_env(w, data, profile_id, env_set, unset, scrubbed=station_drivers::kiro_scrubbed(), share_id=share_id, pool_borrowed=pool_borrowed) {
+    Ok(_) => ()
+    Err(_) => return (false, false)
+  }
+  match run_status_cmd(w, stop, [cmd, "whoami", "--format", "json"], env_set, unset, home, deadline_ms=deadline_ms) {
     None => (false, false)
     Some((code, stdout, stderr)) => {
       let says_signed_out = status_signed_out("kiro", stdout, stderr)
@@ -264,7 +280,7 @@ fn refresh_via_kiro_cli(w : World, stop : host_runtime::CancelToken, home : Stri
         if !logged && (says_signed_out || stdout.contains("\"account\":null") || stdout.contains("\"account\": null")) {
           return (false, true)
         }
-        if logged && email != "" { kiro_note_account(home, email, "") }
+        if logged { kiro_note_account(home, email, kiro_method_in(stdout)) }
         return (true, false)
       }
       if says_signed_out { (false, true) } else { (false, false) }
@@ -279,7 +295,9 @@ fn kiro_quota_signed_out(words : host_upkeep::Words, now : Int64) -> base_codec:
 }
 
 fn kiro_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, home : String, profile : base_codec::Json, words : host_upkeep::Words, now : Int64, kiro_api_override~ : String = "", kiro_cmd~ : String = "kiro-cli") -> base_codec::Json {
-  let _ = profile
+  let pid = field(profile, "id")
+  let share_id = field(prop(profile, "share"), "id")
+  let pool_borrowed = Some(host_upkeep::is_pool_borrowed_profile(profile))
   let _ = kiro_restore_if_idle(home)
   let db_path = home + "/kiro/data/kiro-cli/data.sqlite3"
   let mut auth = match read_kiro_auth_from_db(w, db_path) {
@@ -291,7 +309,7 @@ fn kiro_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, 
   let mut refresh_failed = false
   match auth.expires_at {
     Some(exp) if exp <= now + KIRO_REFRESH_LEAD_MS => {
-      let (ok, so) = refresh_via_kiro_cli(w, stop, home, cmd=kiro_cmd)
+      let (ok, so) = refresh_via_kiro_cli(w, stop, home, cmd=kiro_cmd, data=data, profile_id=pid, share_id=share_id, pool_borrowed=pool_borrowed)
       refreshed = true
       match read_kiro_auth_from_db(w, db_path) {
         KiroAuthOk(next) if next.access_token != auth.access_token => auth = next
@@ -309,7 +327,7 @@ fn kiro_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, 
   let api_base = if kiro_api_override != "" { kiro_api_override } else { env_get(w, "STILLFAIL_KIRO_API").unwrap_or("") }
   let ask = fn(cur : KiroAuth) -> Result[(Int, String, String), String] {
     let url = kiro_quota_url(cur.region, cur.profile_arn, api_base)
-    profile_http_request(w, stop, data, "GET", url, [("authorization", "Bearer " + cur.access_token), ("accept", "application/json")], "", 15000)
+    profile_http_request(w, stop, data, "GET", url, [("authorization", "Bearer " + cur.access_token), ("accept", "application/json")], "", 15000, profile_id=pid)
   }
   match ask(auth) {
     Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
@@ -321,7 +339,7 @@ fn kiro_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, 
         if refreshed {
           return if refresh_failed { quota_unanswered(words.tr("station.quota.unreachable", []), now) } else { kiro_quota_signed_out(words, now) }
         }
-        let (ok, so) = refresh_via_kiro_cli(w, stop, home, cmd=kiro_cmd)
+        let (ok, so) = refresh_via_kiro_cli(w, stop, home, cmd=kiro_cmd, data=data, profile_id=pid, share_id=share_id, pool_borrowed=pool_borrowed)
         match read_kiro_auth_from_db(w, db_path) {
           KiroAuthOk(next) if next.access_token != auth.access_token => match ask(next) {
             Ok((st2, body2, _)) if st2 >= 200 && st2 < 300 => match base_codec::json_parse(body2) {
@@ -332,7 +350,7 @@ fn kiro_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, 
               if is_kiro_token_rejected(st2, text2) { return kiro_quota_signed_out(words, now) }
               return quota_refused_saying("Kiro ", st2, text2, words, now)
             }
-            Err(_) => return quota_unanswered(words.tr("station.quota.unreachable", []), now)
+            Err(_) => return quota_unreachable(words, now)
           }
           KiroAuthError => return quota_unanswered(words.tr("station.quota.unreachable", []), now)
           _ => {
@@ -343,6 +361,6 @@ fn kiro_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, 
       }
       quota_refused_saying("Kiro ", st, text, words, now)
     }
-    Err(_) => quota_unanswered(words.tr("station.quota.unreachable", []), now)
+    Err(_) => quota_unreachable(words, now)
   }
 }

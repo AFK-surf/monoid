@@ -33,8 +33,8 @@ export const wrangler = (file: string): Wrangler => parse(readFileSync(join(CLOU
 /** The static sites, by the Worker the router names them (and the directory their files are copied to, build.ts). */
 export const SITES = { web: "wrangler.web.jsonc", admin: "wrangler.admin.jsonc", preview: "wrangler.preview.jsonc" } as const;
 export type Site = keyof typeof SITES;
-/** Which of the cloud's hosts a request is on: PUBLIC_ORIGIN's, ADMIN_ORIGIN's or PREVIEW_ORIGIN's. */
-export type Role = "public" | "admin" | "preview";
+/** Which of the cloud's hosts a request is on: PUBLIC_ORIGIN's, ADMIN_ORIGIN's, ORG_ORIGIN's or PREVIEW_ORIGIN's. */
+export type Role = "public" | "org" | "admin" | "preview";
 /** A route: on a host, a path (a prefix where it ends in *; any with "*"), to a Worker. */
 export type Route = { role: Role; path: string; to: "api" | Site };
 
@@ -42,7 +42,7 @@ export type Route = { role: Role; path: string; to: "api" | Site };
  * What deploy.py puts as the API's secrets, and what a self-hosted cloud sets besides the vars: each read from the
  * environment as well (env.ts says what each is).
  */
-const SECRETS = ["GOOGLE_CLIENT_SECRET", "AUTH_SIGNING_KEY", "ADMIN_TOKEN", "GRANT_SIGNING_JWK", "FEEDBACK_TOKEN", "VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "VAPID_SUBJECT", "FCM_SERVICE_ACCOUNT", "FCM_SERVICE_ACCOUNT_MORE", "APNS_KEY", "APNS_KEY_MORE", "GCP_TELEMETRY", "REVIEW_ACCOUNTS", "ADMIN_EMAIL", "RELAY_URL", "L4ES_ORIGIN", "L4ES_CLIENT_ID", "L4ES_CLIENT_SECRET", "OAUTH_EXTRA_ORIGINS", "OIDC_ISSUER", "OIDC_NAME", "OIDC_ROLE_CLAIM", "MOVING"];
+const SECRETS = ["ORG_ORIGIN", "AFK_OIDC_ISSUER", "AFK_OIDC_CLIENT_ID", "AFK_OIDC_CLIENT_SECRET", "AFK_OIDC_NAME", "GOOGLE_CLIENT_SECRET", "AUTH_SIGNING_KEY", "ADMIN_TOKEN", "GRANT_SIGNING_JWK", "FEEDBACK_TOKEN", "VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "VAPID_SUBJECT", "FCM_SERVICE_ACCOUNT", "FCM_SERVICE_ACCOUNT_MORE", "APNS_KEY", "APNS_KEY_MORE", "GCP_TELEMETRY", "REVIEW_ACCOUNTS", "ADMIN_EMAIL", "RELAY_URL", "L4ES_ORIGIN", "L4ES_CLIENT_ID", "L4ES_CLIENT_SECRET", "GARDEN_ORIGIN", "OAUTH_EXTRA_ORIGINS", "OIDC_ISSUER", "OIDC_NAME", "OIDC_ROLE_CLAIM", "MOVING"];
 
 /**
  * The cloud's routes from the wrangler files. Each static site's first custom domain is its host (app.still.fail the
@@ -55,6 +55,10 @@ export function routes(): Route[] {
   const ROLE: Record<Site, Role> = { web: "public", admin: "admin", preview: "preview" };
   const sites = Object.fromEntries((Object.keys(SITES) as Site[]).map((site) => [site, wrangler(SITES[site])])) as Record<Site, Wrangler>;
   const roles = new Map((Object.keys(SITES) as Site[]).map((site) => [sites[site].routes!.find((r) => r.custom_domain)!.pattern, ROLE[site]]));
+  // The organization host has API routes only. Its console is served separately.
+  const api = wrangler("wrangler.jsonc");
+  const orgOrigin = api.vars?.ORG_ORIGIN;
+  if (typeof orgOrigin === "string") roles.set(new URL(orgOrigin).hostname, "org");
   const of = (to: Route["to"], config: Wrangler): Route[] =>
     (config.routes ?? []).flatMap((r) => {
       const slash = r.pattern.indexOf("/");
@@ -62,7 +66,9 @@ export function routes(): Route[] {
       return role ? [{ role, path: r.custom_domain ? "*" : r.pattern.slice(slash), to }] : [];
     });
   // (the routes first: they take precedence over a custom domain, as on Cloudflare)
-  const all = [...of("api", wrangler("wrangler.jsonc")), ...(Object.keys(SITES) as Site[]).flatMap((site) => of(site, sites[site]))];
+  const all = [...of("api", api), ...(Object.keys(SITES) as Site[]).flatMap((site) => of(site, sites[site]))];
+  // Keep optional self-hosted ORG_ORIGIN (/v1/* only) working even when still.fail does not route org.still.fail.
+  if (!all.some((r) => r.role === "org")) all.push({ role: "org", path: "/v1/*", to: "api" });
   return all.sort((a, b) => Number(a.path === "*") - Number(b.path === "*"));
 }
 
@@ -92,7 +98,7 @@ export function workerdConfig(): string {
   const sqlite = new Set((api.migrations ?? []).flatMap((m) => m.new_sqlite_classes ?? []));
   const origins = ["PUBLIC_ORIGIN", "PUBLIC_ORIGIN_ALIASES", "ADMIN_ORIGIN", "BETA_ORIGIN", "PREVIEW_ORIGIN"];
   const services = [
-    `(name = "router", worker = (${module("router.js")}, ${flags(api)}, bindings = [${[...fromEnv(["PUBLIC_ORIGIN", "PUBLIC_ORIGIN_ALIASES", "ADMIN_ORIGIN", "ADMIN_ORIGIN_ALIASES", "PREVIEW_ORIGIN"]), json("ROUTES", routes()), `(name = "API", service = "api")`, ...(Object.keys(SITES).map((s) => `(name = ${text(s.toUpperCase())}, service = ${text(s)})`))].join(", ")}]))`,
+    `(name = "router", worker = (${module("router.js")}, ${flags(api)}, bindings = [${[...fromEnv(["PUBLIC_ORIGIN", "PUBLIC_ORIGIN_ALIASES", "ADMIN_ORIGIN", "ADMIN_ORIGIN_ALIASES", "ORG_ORIGIN", "PREVIEW_ORIGIN"]), json("ROUTES", routes()), `(name = "API", service = "api")`, ...(Object.keys(SITES).map((s) => `(name = ${text(s.toUpperCase())}, service = ${text(s)})`))].join(", ")}]))`,
     `(name = "api", worker = (${module("api.js")}, ${flags(api)}, bindings = [${[
       ...fromEnv(fromEnvironment(api, true)),
       ...local.map((b) => `(name = ${text(b.name)}, durableObjectNamespace = ${text(b.class_name)})`),

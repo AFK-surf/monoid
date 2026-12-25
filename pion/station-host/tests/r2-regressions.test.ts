@@ -7,8 +7,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
-import { after, test } from "node:test";
+import { after, describe, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { freePort } from "../../../station/test/free-port.ts";
 import { mbStationBinary } from "../../../station/test/mb-harness.ts";
 import { Store } from "../../../station/src/store/store.ts";
 
@@ -60,7 +62,7 @@ async function launch(data: string, app: string, env: Record<string, string> = {
   const fd = (s: Server) => (s as any)._handle.fd as number;
   const child = spawn(binary!, ["run", "--app", app, "--data", data, "--launcher-fds", "3,4,5", "--launcher-carries", "--launcher-heartbeat"], {
     stdio: ["ignore", "pipe", "pipe", fd(mcp), fd(loop), "pipe"],
-    env: { HOME: fresh("home"), TMPDIR: tmpdir(), STILLFAIL_HELD_EVERY_MS: "300", STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", ...env, PATH: env.PATH ?? toolsPath() },
+    env: { HOME: fresh("home"), TMPDIR: tmpdir(), STILLFAIL_HELD_EVERY_MS: "300", STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_TEST_HOST: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", ...env, PATH: env.PATH ?? toolsPath() },
   });
   children.push(child);
   mcp.close();
@@ -102,14 +104,24 @@ function ask(port: number, path: string, o: { method?: string; body?: string } =
   });
 }
 
-async function freePort(): Promise<number> {
-  return await new Promise<number>((resolve, reject) => {
-    const s = createServer();
-    s.listen(0, "127.0.0.1", () => {
-      const p = (s.address() as AddressInfo).port;
-      s.close((err) => (err ? reject(err) : resolve(p)));
-    });
-  });
+async function stopped(s: Launched, label: string, ms = 20_000): Promise<number | null> {
+  const ac = new AbortController();
+  const race = await Promise.race([
+    s.ended.then((code) => ({ timedOut: false as const, code })),
+    delay(ms, undefined, { signal: ac.signal }).then(
+      () => ({ timedOut: true as const, code: null }),
+      () => ({ timedOut: false as const, code: null }),
+    ),
+  ]);
+  ac.abort();
+  if (race.timedOut) {
+    if (s.child.exitCode === null && s.child.signalCode === null) s.child.kill("SIGKILL");
+    const acKill = new AbortController();
+    await Promise.race([s.ended, delay(3000, undefined, { signal: acKill.signal }).catch(() => {})]);
+    acKill.abort();
+    throw new Error(`${label} did not exit within ${ms}ms after stop; said=${JSON.stringify(s.said)}; stderr=${s.err()}`);
+  }
+  return race.code;
 }
 
 /// What comes true within `ms` (a real process's end, which nothing here can be told of).
@@ -190,6 +202,7 @@ const inWorkspace = (data: string) => {
   writeFileSync(join(data, "mesh", "cloud.json"), JSON.stringify({ origin: "http://127.0.0.1:9", station: "st-here", workspace: "w1", workspace_name: "W", name: "here", relay_url: "", relay_urls: [], grant_keys: null, peers: [], revocations: [] }));
 };
 
+describe("r2-regressions", { concurrency: 2 }, () => {
 test("P1-4: Claude new account login enters needs_code and POST /admin-api/logins/:id/code completes profile", { skip }, async () => {
   const data = fresh("claude-login-data");
   const app = fresh("claude-login-app");
@@ -256,7 +269,7 @@ exit 1
     assert.equal(made.newAccountProtection, true, JSON.stringify(made));
   } finally {
     s.tell({ op: "stop" });
-    await s.ended;
+    await stopped(s, "r2 s");
   }
 });
 
@@ -373,7 +386,7 @@ exit 1
     assert.equal(JSON.parse(renamed.body).title, "汉".repeat(80));
   } finally {
     s.tell({ op: "stop" });
-    await s.ended;
+    await stopped(s, "r2 s");
   }
 });
 
@@ -440,7 +453,7 @@ done
     }
   } finally {
     s.tell({ op: "stop" });
-    await s.ended;
+    await stopped(s, "r2 s");
   }
 });
 
@@ -474,6 +487,9 @@ test("a Claude chat receives station instructions and resumes its SQLite session
       '  shift',
       'done',
       'IFS= read -r prompt',
+      'project=$(pwd -P | sed \'s/[^A-Za-z0-9]/-/g\')',
+      'mkdir -p "$CLAUDE_CONFIG_DIR/projects/$project"',
+      'printf \'{"type":"assistant","sessionId":"%s"}\\n\' "$sid" >> "$CLAUDE_CONFIG_DIR/projects/$project/$sid.jsonl"',
       'url=$(cat "$CLAUDE_CONFIG_DIR/mcp-url")',
       'curl -fsS -o /dev/null "$url" -H "Authorization: Bearer $STILLFAIL_MCP_TOKEN" -H "Content-Type: application/json" --data \'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"chat_state","arguments":{"kind":"all_done","done":"Fixture answered"}}}\'',
       // The first turn's ID is in its result. Some resumed streams have no init frame at all.
@@ -531,7 +547,7 @@ test("a Claude chat receives station instructions and resumes its SQLite session
     const disallowed = readFileSync(join(profile, "disallowed"), "utf8").trim().split(",");
     for (const name of ["ScheduleWakeup", "CronCreate", "CronDelete", "CronList"]) assert.ok(disallowed.includes(name), name);
     station.tell({ op: "stop" });
-    await station.ended;
+    await stopped(station, "r2 station");
     station = await launch(data, app, env);
     await send(await ready(station), "After restart");
     assert.equal((await completed(key, 2)).runtime_session_id, saved);
@@ -541,7 +557,7 @@ test("a Claude chat receives station instructions and resumes its SQLite session
     assert.deepEqual(readFileSync(join(profile, "launches"), "utf8").trim().split("\n"), ["--session-id " + saved, "--resume " + saved]);
   } finally {
     if (station.child.exitCode === null && station.child.signalCode === null) station.tell({ op: "stop" });
-    await station.ended;
+    await stopped(station, "r2 station");
   }
 });
 
@@ -588,7 +604,7 @@ exit 1
     }
   } finally {
     s.tell({ op: "stop" });
-    await s.ended;
+    await stopped(s, "r2 s");
   }
 });
 
@@ -639,7 +655,7 @@ test("P1-3: a task in a synced directory outside Git brings back a file changed 
   } finally {
     store.close();
     s.tell({ op: "stop" });
-    await s.ended;
+    await stopped(s, "r2 s");
   }
 });
 
@@ -730,7 +746,7 @@ while IFS= read -r line; do
 done
 `,
   });
-  writeFileSync(join(data, "config.json"), JSON.stringify({ profiles: [{ id: "cc", name: "cc", runtime: "claude", access: { kind: "api", key: "k" }, home: "homes/cc", env: {} }] }));
+  writeFileSync(join(data, "config.json"), JSON.stringify({ maxNudges: 0, profiles: [{ id: "cc", name: "cc", runtime: "claude", access: { kind: "api", key: "k" }, home: "homes/cc", env: {} }] }));
   mkdirSync(join(data, "homes/cc"), { recursive: true });
   inWorkspace(data);
   const s = await launch(data, app, { HOME: home, PATH: path });
@@ -753,7 +769,7 @@ done
   } finally {
     writeFileSync(gate, "");
     s.tell({ op: "stop" });
-    await s.ended;
+    await stopped(s, "r2 s");
   }
 });
 
@@ -780,10 +796,11 @@ while IFS= read -r line; do
   while [ ! -e "${gate}" ]; do sleep 0.05; done
   printf '%s\\n' '{"type":"stream_event","event":{"type":"content_block_stop","index":0}}'
   printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"num_turns":1,"session_id":"'"$sid"'","result":"done"}'
+  exit 0
 done
 `,
   });
-  writeFileSync(join(data, "config.json"), JSON.stringify({ profiles: [{ id: "cc", name: "cc", runtime: "claude", access: { kind: "api", key: "k" }, home: "homes/cc", env: {} }] }));
+  writeFileSync(join(data, "config.json"), JSON.stringify({ maxNudges: 0, profiles: [{ id: "cc", name: "cc", runtime: "claude", access: { kind: "api", key: "k" }, home: "homes/cc", env: {} }] }));
   mkdirSync(join(data, "homes/cc"), { recursive: true });
   inWorkspace(data);
   const s = await launch(data, app, { HOME: home, PATH: path });
@@ -817,7 +834,7 @@ done
   } finally {
     writeFileSync(gate, "");
     s.tell({ op: "stop" });
-    await s.ended;
+    await stopped(s, "r2 s");
   }
 });
 
@@ -851,4 +868,5 @@ test("R3: what goes to a sandbox carries the directory's links as links and an e
   const second = await run("test -x run.sh && echo exec || echo plain");
   assert.equal(second.status, 0, second.out);
   assert.match(second.out, /^exec$/m, second.out);
+});
 });

@@ -302,6 +302,9 @@ test "b6b1b2 R2: an earlier local act already on the winning line does not block
     Err(e) => panic(e)
   }
   // The queued earlier entry has already returned to the active chain by the time the replay turn reads it.
+  let part = w.core.lock_read_part(LW_WS)
+  part.signed_here.set(lw_hash(earlier), true)
+  part.signed_here.set(lw_hash(lost), true)
   w.core.replay_displaced_lock_acts(LW_WS, lw_hash(root), [earlier, lost])
   let _ = w.rt.run_ready()
   b6b1b2_cloud_must(w.cloud.asked.length() == 1, "the successor must replay past the exact earlier hash")

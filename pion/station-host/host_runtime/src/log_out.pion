@@ -1,0 +1,247 @@
+// The station's log on stderr, written by one thread. stderr is a file (`stillfail.log`), and a write to it waits as
+// long as the disk does: a filesystem's commit held one for 138 s, and with it the sessions actor, the thread that
+// pings the launcher and the watch that ends a station standing still. So a line is handed over and never waited for:
+// one there is no room for is dropped and counted, and the count is told once the log can be written again.
+//
+// Until `run_log_writer` (a CLI command, a station still starting) a line is written where it is said. What the
+// runtime itself says of a panic goes straight to stderr: a line still queued then is lost, never the panic's.
+
+// The lines and the bytes kept for a log that cannot be written.
+let LOG_OUT_LINES : Int = 8192
+let LOG_OUT_BYTES : Int = 4194304
+// How long an end waits for its last lines.
+pub let LOG_OUT_END_MS : Int64 = 500L
+
+extern "C" fn host_write_stderr(bytes : Ptr, length : Int) -> Int
+extern "C" fn host_name_thread(name : Ptr) -> Unit
+
+let g_stderr_broken : AtomicInt = AtomicInt::new(0)
+
+pub fn is_closed_stream_error(code : String) -> Bool {
+  code == "EIO" ||
+  code == "EPIPE" ||
+  code == "EBADF" ||
+  code == "ERR_STREAM_DESTROYED" ||
+  code == "ERR_STREAM_WRITE_AFTER_END"
+}
+
+/// Safe stderr writer matching Node `writeStderr` (station/src/ops/log.ts:30-45):
+/// swallows closed-stream errors (`EIO`, `EPIPE`, `EBADF`, ...) and marks the stream broken so
+/// subsequent writes stop pounding it, while transient errors (e.g. `ENOSPC`) do not silence it.
+pub struct StderrWriter {
+  mut broken : Bool
+  write_fn : (String) -> Result[Unit, String]
+}
+
+pub fn StderrWriter::new(write_fn : (String) -> Result[Unit, String]) -> StderrWriter {
+  StderrWriter::{ broken: false, write_fn }
+}
+
+pub fn StderrWriter::write(self : StderrWriter, text : String) -> Unit {
+  if self.broken { return }
+  match (self.write_fn)(text) {
+    Ok(_) => ()
+    Err(code) => if is_closed_stream_error(code) { self.broken = true }
+  }
+}
+
+pub fn StderrWriter::is_broken(self : StderrWriter) -> Bool {
+  self.broken
+}
+
+fn write_stderr_os(text : String) -> Result[Unit, String] {
+  let bytes = text.to_bytes()
+  if bytes.length() == 0 { return Ok(()) }
+  let rc = host_write_stderr(bytes_data_ptr(bytes), bytes.length())
+  let _ = bytes.length()
+  if rc == 0 { Ok(()) } else if rc == 1 { Err("EPIPE") } else { Err("ENOSPC") }
+}
+
+// Waits as long as the disk does: for the writing thread, and for what is said before it runs.
+fn write_stderr_now(text : String) -> Unit {
+  if g_stderr_broken.load() != 0 { return }
+  let sink = StderrWriter::new(write_stderr_os)
+  sink.write(text)
+  if sink.is_broken() { g_stderr_broken.store(1) }
+}
+
+enum LogOutMode {
+  // Each line written where it is said.
+  Here
+  // By the writing thread.
+  Queued
+  // The log ended: a line is let go.
+  Ended
+}
+
+struct LogOutQueue {
+  mut mode : LogOutMode
+  // A ring of the most lines kept: `count` of them wait from `head` on. A line leaves it alone, for the writer, never the
+  // array with it: the array and what else it holds stay with the threads that say lines.
+  ring : Array[String]
+  mut head : Int
+  mut count : Int
+  mut bytes : Int
+  mut dropped : Int
+  // How many lines were taken in, and how many of them are written: an end waits for those said before it.
+  mut taken : Int64
+  mut written : Int64
+}
+
+struct LogOut {
+  queue : Mutex[LogOutQueue]
+  // (one wake at most: the writer takes every line waiting)
+  wake : BoundedChan[Int]
+  // Told as lines were written, and closed as the writer is done.
+  wrote : BoundedChan[Int]
+  most_lines : Int
+  most_bytes : Int
+}
+
+fn LogOut::new(most_lines : Int, most_bytes : Int) -> LogOut {
+  let ring : Array[String] = Array::with_capacity(most_lines)
+  for _ in 0..<most_lines { ring.push("") }
+  LogOut::{
+    queue: Mutex::new(LogOutQueue::{ mode: LogOutMode::Here, ring, head: 0, count: 0, bytes: 0, dropped: 0, taken: 0L, written: 0L }),
+    wake: BoundedChan::new(1),
+    wrote: BoundedChan::new(1),
+    most_lines,
+    most_bytes,
+  }
+}
+
+// The writer runs from now on; false where one did already.
+fn LogOut::begin(self : LogOut) -> Bool {
+  self.queue.with_lock(fn(q) {
+    let first = q.mode is LogOutMode::Here
+    if first { q.mode = LogOutMode::Queued }
+    first
+  })
+}
+
+// Takes `text` for the writer, never waiting; false where the caller is to write it itself.
+fn LogOut::offer(self : LogOut, text : String) -> Bool {
+  let mode = self.queue.with_lock(fn(q) {
+    if q.mode is LogOutMode::Queued {
+      if q.count >= self.most_lines || q.bytes + text.length() > self.most_bytes {
+        q.dropped = q.dropped + 1
+      } else {
+        q.ring[(q.head + q.count) % self.most_lines] = text
+        q.count = q.count + 1
+        q.bytes = q.bytes + text.length()
+        q.taken = q.taken + 1L
+      }
+    }
+    q.mode
+  })
+  match mode {
+    Here => false
+    Queued => { let _ = self.wake.try_send(0); true }
+    Ended => true
+  }
+}
+
+// The oldest line waiting; where none does, how many were dropped behind the last.
+fn LogOut::take(self : LogOut) -> Result[String, Int] {
+  self.queue.with_lock(fn(q) {
+    if q.count == 0 {
+      let dropped = q.dropped
+      q.dropped = 0
+      Err(dropped)
+    } else {
+      let line = q.ring[q.head]
+      q.ring[q.head] = ""
+      q.head = (q.head + 1) % self.most_lines
+      q.count = q.count - 1
+      q.bytes = q.bytes - line.length()
+      Ok(line)
+    }
+  })
+}
+
+// The writing thread's work, until the log ends and every line taken in is written. Once it caught up after lines were
+// dropped, `told` hears how many and for how many ms (of `now_us`) the log was behind, and answers with the line that
+// says so. This thread writes that line itself: it is never queued, so it can be neither dropped nor counted as dropped.
+fn LogOut::run(self : LogOut, write : (String) -> Unit, told : (Int, Int64) -> String, now_us : () -> Int64) -> Unit {
+  while true {
+    let open = self.wake.recv().is_some()
+    let since = now_us()
+    while true {
+      match self.take() {
+        Ok(line) => {
+          write(line)
+          self.queue.with_lock(fn(q) { q.written = q.written + 1L })
+        }
+        Err(dropped) => {
+          if dropped > 0 { write(told(dropped, (now_us() - since) / 1000L)) }
+          break
+        }
+      }
+    }
+    let _ = self.wrote.try_send(0)
+    if !open { break }
+  }
+  self.wrote.close()
+}
+
+// Whether every line said before this is written within `most_ms`.
+fn LogOut::flush(self : LogOut, most_ms : Int64) -> Bool {
+  let upto = self.queue.with_lock(fn(q) { q.taken })
+  let until = clock_monotonic_us() + most_ms * 1000L
+  while true {
+    if self.queue.with_lock(fn(q) { q.written >= upto }) { return true }
+    let left = (until - clock_monotonic_us()) / 1000L
+    if left <= 0L { return false }
+    if self.wrote.recv_timeout(left) is Ok(None) { return self.queue.with_lock(fn(q) { q.written >= upto }) }
+  }
+  false
+}
+
+// No line is taken from now on. Whether the last ones are written, and the writer done, within `most_ms`.
+fn LogOut::end(self : LogOut, most_ms : Int64) -> Bool {
+  let ran = self.queue.with_lock(fn(q) {
+    let was = q.mode is LogOutMode::Queued
+    if was { q.mode = LogOutMode::Ended }
+    was
+  })
+  if !ran { return true }
+  self.wake.close()
+  let until = clock_monotonic_us() + most_ms * 1000L
+  while true {
+    let left = (until - clock_monotonic_us()) / 1000L
+    match self.wrote.recv_timeout(if left > 0L { left } else { 0L }) {
+      Ok(None) => return true
+      Ok(Some(_)) => ()
+      Err(_) => return false
+    }
+  }
+  false
+}
+
+let g_log_out : LogOut = LogOut::new(LOG_OUT_LINES, LOG_OUT_BYTES)
+
+/// `text`, a line with its end, on the station's stderr: never waited for once the writer runs.
+pub fn log_out(text : String) -> Unit {
+  if !g_log_out.offer(text) { write_stderr_now(text) }
+}
+
+/// Lines wait for a writer from now on: the caller starts a thread for `run_log_writer`. False where there is one.
+pub fn begin_log_writer() -> Bool { g_log_out.begin() }
+
+/// The work of the log's writing thread, until `end_log_writer`. `told` turns lines dropped, and the ms the log was
+/// behind, into the line that says so. It runs on this thread, so it waits for neither the disk nor the network.
+pub fn run_log_writer(told : (Int, Int64) -> String) -> Unit {
+  name_thread("log-writer")
+  g_log_out.run(write_stderr_now, told, fn() -> Int64 { clock_monotonic_us() })
+}
+
+/// Whether every line said before this is on stderr within `most_ms`: for a process about to end.
+pub fn flush_log(most_ms : Int64 = LOG_OUT_END_MS) -> Bool { g_log_out.flush(most_ms) }
+
+/// The log's end, the last thing a station does. False where the writer still waits for the disk after `most_ms`: its
+/// scope would not be joined, so the caller ends the process.
+pub fn end_log_writer(most_ms : Int64 = LOG_OUT_END_MS) -> Bool { g_log_out.end(most_ms) }
+
+/// This thread's name as the system shows it (Linux keeps 15 bytes), by which a stack or `/proc` tells threads apart.
+/// Not the main thread's, which is the process's own name.
+pub fn name_thread(name : String) -> Unit { host_name_thread(name.as_cstr()) }

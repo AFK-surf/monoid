@@ -203,7 +203,12 @@ pub fn cloud_archive_base(key : Bytes, prefix : String, ws : String, origin : St
 
 /// Object-cache scope key for `cloud_archive_objects` (`cloud-archive.ts` `#scope`).
 pub fn cloud_target_scope(t : NormalizedS3Target) -> String {
-  let h = crypto::sha256_hex((t.endpoint + "\n" + t.bucket + "\n" + t.prefix).to_bytes())
+  let raw = if t.kind == "broker" {
+    "broker\n" + t.endpoint + "\n" + t.broker_domain + "\n" + t.prefix
+  } else {
+    t.endpoint + "\n" + t.bucket + "\n" + t.prefix
+  }
+  let h = crypto::sha256_hex(raw.to_bytes())
   t.id + ":" + h.slice(0, 16)
 }
 
@@ -308,32 +313,37 @@ pub fn s3_head_object(client : S3Client, key : String) -> Result[Option[Int64], 
   Err(s3_status_error(res.status, res.body))
 }
 
-/// The keys under `prefix` a page at a time, given to `take` until it says stop (false) or the listing ends (at most
-/// 1000 pages). `extract_all_xml_tags` has unescaped each key and token already.
-pub fn s3_list_prefix_pages(client : S3Client, prefix : String, take : (Array[String]) -> Bool, start_after : String = "") -> Result[Bool, S3ErrorKind] {
-  let seen : Map[String,Bool] = Map::new()
-  let mut token = ""
+pub fn sink_head_object(sink : ReplicaSink, key : String) -> Result[Option[Int64], S3ErrorKind] {
+  (sink.head_object)(key)
+}
+
+/// The keys under `prefix` a page at a time over any `ReplicaSink`.
+pub fn sink_list_prefix_pages(sink : ReplicaSink, prefix : String, take : (Array[String]) -> Bool, start_after : String = "") -> Result[Bool, S3ErrorKind] {
+  let seen : Map[String, Bool] = Map::new()
+  let mut token : Option[String] = None
   let mut pages = 0
   while pages < 1000 {
     pages = pages + 1
-    let q : Map[String, String] = Map::new()
-    q.set("list-type", "2")
-    q.set("prefix", prefix)
-    if token != "" { q.set("continuation-token", token) } else if start_after!="" { q.set("start-after",start_after) }
-    let body = client.object_request("GET", "", q, Bytes::new(0))?
+    let body = (sink.list_prefix)(prefix, start_after, token)?
     let xml = body.to_string()
-    let more = take(extract_all_xml_tags(xml,"Key"))
-    match extract_xml_tag(xml,"IsTruncated") {
+    let more = take(extract_all_xml_tags(xml, "Key"))
+    match extract_xml_tag(xml, "IsTruncated") {
       Some("false") => return Ok(true)
       Some("true") => if !more { return Ok(false) }
       _ => return Err(S3ErrorKind::ProtocolError("invalid S3 listing"))
     }
     match extract_xml_tag(xml, "NextContinuationToken") {
-      Some(t) if t != "" && !seen.contains(t) => { token = t; seen.set(t,true) }
+      Some(t) if t != "" && !seen.contains(t) => { token = Some(t); seen.set(t, true) }
       _ => break
     }
   }
   Ok(false)
+}
+
+/// The keys under `prefix` a page at a time, given to `take` until it says stop (false) or the listing ends (at most
+/// 1000 pages). `extract_all_xml_tags` has unescaped each key and token already.
+pub fn s3_list_prefix_pages(client : S3Client, prefix : String, take : (Array[String]) -> Bool, start_after : String = "") -> Result[Bool, S3ErrorKind] {
+  sink_list_prefix_pages(client.to_sink(), prefix, take, start_after=start_after)
 }
 
 pub fn cas_prefix(prefix : String, key : Bytes, ws : String, origin : String) -> String {
@@ -417,11 +427,104 @@ pub fn s3_get_ranges(client : S3Client, key : String, piece : Int, take : (Bytes
   Ok(())
 }
 
-/// Bounded-memory S3 streaming uploader: single `PUT` when total sealed bytes <= `part_bytes` (5 MiB),
-/// otherwise S3 Multipart Upload (`CreateMultipartUpload` -> `UploadPart` -> `CompleteMultipartUpload`),
-/// aborting on any error or cancellation.
+/// `key` read `piece` bytes at a time over any `ReplicaSink`, returning typed `S3ErrorKind`.
+/// Enforces `piece <= s3_range_max`, optional `max_bytes` bound on HEAD/Content-Range/body,
+/// required ETag for multi-range reads, and treats mid-read 404/412/ETag/size changes as protocol errors.
+pub fn sink_get_ranges_s3(
+  sink : ReplicaSink,
+  key : String,
+  piece : Int,
+  take : (Bytes) -> Result[Unit, S3ErrorKind],
+  max_bytes~ : Int64 = 0L,
+  known_size~ : Option[Int64] = None,
+) -> Result[Unit, S3ErrorKind] {
+  if piece <= 0 || piece > s3_range_max {
+    return Err(S3ErrorKind::ProtocolError("invalid range piece size"))
+  }
+  let known_total = match known_size {
+    Some(n) => n
+    None => match (sink.head_object)(key)? {
+      Some(n) => n
+      None => return Err(S3ErrorKind::NotFound)
+    }
+  }
+  if known_total < 0L {
+    return Err(S3ErrorKind::ProtocolError("invalid object size"))
+  }
+  if max_bytes > 0L && known_total > max_bytes {
+    return Err(S3ErrorKind::ProtocolError("the backup object exceeds its size bound"))
+  }
+  if known_total == 0L {
+    return Ok(())
+  }
+  let mut start = 0L
+  let mut etag = ""
+  let mut total = known_total
+  while start < total {
+    let rem = total - start
+    let req_len = if rem < piece.to_int64() { rem.to_int() } else { piece }
+    let want_tag = if etag == "" { None } else { Some(etag) }
+    let r = match (sink.get_range)(key, Some(start), req_len, want_tag) {
+      Ok(v) => v
+      Err(S3ErrorKind::NotFound) if start > 0L => return Err(S3ErrorKind::ProtocolError("the object " + key + " changed while it was read"))
+      Err(S3ErrorKind::HttpError(412, _)) if start > 0L => return Err(S3ErrorKind::ProtocolError("the object " + key + " changed while it was read"))
+      Err(e) => return Err(e)
+    }
+    if start == 0L {
+      if max_bytes > 0L && r.total > max_bytes {
+        return Err(S3ErrorKind::ProtocolError("the backup object exceeds its size bound"))
+      }
+      total = r.total
+      etag = r.etag
+      if total > r.body.length().to_int64() && etag == "" {
+        return Err(S3ErrorKind::ProtocolError("the object " + key + " is missing an ETag for ranged read"))
+      }
+    } else if r.total != total || r.etag != etag {
+      return Err(S3ErrorKind::ProtocolError("the object " + key + " changed while it was read"))
+    }
+    if r.body.length() <= 0 {
+      return Err(S3ErrorKind::ProtocolError("empty range response"))
+    }
+    let next_start = start + r.body.length().to_int64()
+    if (max_bytes > 0L && next_start > max_bytes) || next_start > total {
+      return Err(S3ErrorKind::ProtocolError("the backup object exceeds its size bound"))
+    }
+    take(r.body)?
+    start = next_start
+  }
+  Ok(())
+}
+
+/// `key` read `piece` bytes at a time over any `ReplicaSink`, enforcing strict HTTP 206 ranges
+/// and a single ETag/size across the entire object.
+pub fn sink_get_ranges(sink : ReplicaSink, key : String, piece : Int, take : (Bytes) -> Result[Unit, String]) -> Result[Unit, String] {
+  let mut take_err : Option[String] = None
+  match sink_get_ranges_s3(sink, key, piece, fn(b : Bytes) -> Result[Unit, S3ErrorKind] {
+    match take(b) {
+      Ok(()) => Ok(())
+      Err(e) => {
+        take_err = Some(e)
+        Err(S3ErrorKind::ProtocolError(e))
+      }
+    }
+  }) {
+    Ok(()) => Ok(())
+    Err(e) => match take_err {
+      Some(msg) => Err(msg)
+      None => match e {
+        S3ErrorKind::ProtocolError(msg) if msg.contains("changed while it was read") => Err(msg)
+        _ => Err("Replica GET " + key + " failed: " + s3_error_kind_msg(e))
+      }
+    }
+  }
+}
+
+/// Bounded-memory S3/Broker streaming uploader: on BYO S3 uses single `PUT` when total sealed bytes
+/// <= `part_bytes` (5 MiB) or S3 Multipart Upload otherwise; on Cloud Broker seals into a single
+/// immutable staging chunk uploaded via short-lived presigned PUT on `finish`.
 pub struct S3StreamUploader {
-  client : S3Client
+  client : Option[S3Client]
+  sink : ReplicaSink
   key : String
   sealer : Sfb1StreamSealer
   part_bytes : Int
@@ -445,7 +548,8 @@ pub fn S3StreamUploader::new(
 ) -> Result[S3StreamUploader, String] {
   let sealer = Sfb1StreamSealer::new(enc_key, ctx, salt, frame_max=262144)?
   Ok(S3StreamUploader::{
-    client: client,
+    client: Some(client),
+    sink: client.to_sink(),
     key: key,
     sealer: sealer,
     part_bytes: if part_bytes > 0 { part_bytes } else { 5242880 },
@@ -459,35 +563,90 @@ pub fn S3StreamUploader::new(
   })
 }
 
+pub fn S3StreamUploader::from_sink(
+  sink : ReplicaSink,
+  key : String,
+  enc_key : Bytes,
+  ctx : Sfb1Context,
+  salt : Bytes,
+  part_bytes~ : Int = 5242880,
+  tracked~ : Bool = false,
+) -> Result[S3StreamUploader, String] {
+  let sealer = Sfb1StreamSealer::new(enc_key, ctx, salt, frame_max=262144)?
+  Ok(S3StreamUploader::{
+    client: None,
+    sink: sink,
+    key: key,
+    sealer: sealer,
+    part_bytes: if part_bytes > 0 { part_bytes } else { 5242880 },
+    buf: [],
+    buf_len: 0,
+    upload_id: "",
+    parts: [],
+    digest: if tracked { Some(crypto::Sha256::new()) } else { None },
+    aborted: false,
+    total_sealed: 0L,
+  })
+}
+
+fn S3StreamUploader::take_chunk(self : S3StreamUploader, n : Int) -> Bytes {
+  let all = concat_bytes(self.buf)
+  let head = if n >= all.length() { all } else { station_common::bytes_slice(all, 0, n) }
+  let rest = station_common::bytes_slice(all, n, all.length())
+  self.buf = if rest.length() > 0 { [rest] } else { [] }
+  self.buf_len = rest.length()
+  if self.digest is Some(hash) { hash.update(head) }
+  head
+}
+
 fn S3StreamUploader::take_buf(self : S3StreamUploader) -> Bytes {
-  let out = concat_bytes(self.buf)
-  if self.digest is Some(hash) { hash.update(out) }
-  self.buf = []
-  self.buf_len = 0
-  out
+  self.take_chunk(self.buf_len)
 }
 
 fn S3StreamUploader::abort_if_started(self : S3StreamUploader) -> Unit {
   self.aborted = true
   if self.upload_id != "" {
-    self.client.abort_multipart(self.key, self.upload_id)
+    if let Some(c) = self.client {
+      c.abort_multipart(self.key, self.upload_id)
+    }
     self.upload_id = ""
   }
 }
 
-fn S3StreamUploader::flush_part(self : S3StreamUploader) -> Result[Unit, S3ErrorKind] {
-  if self.buf_len == 0 { return Ok(()) }
+fn S3StreamUploader::flush_chunk(self : S3StreamUploader, body : Bytes) -> Result[Unit, S3ErrorKind] {
+  if body.length() == 0 { return Ok(()) }
+  let c = match self.client {
+    Some(v) => v
+    None => return Err(S3ErrorKind::ProtocolError("Multipart upload requires direct S3Client"))
+  }
   if self.upload_id == "" {
-    self.upload_id = self.client.start_multipart(self.key)?
+    self.upload_id = c.start_multipart(self.key)?
   }
   let number = self.parts.length() + 1
-  let tag = self.client.upload_part(self.key, self.upload_id, number, self.take_buf())?
+  let tag = c.upload_part(self.key, self.upload_id, number, body)?
   self.parts.push((number, tag))
+  Ok(())
+}
+
+// R2 requires equal non-final parts even when an SFB1 frame crosses a part boundary.
+fn S3StreamUploader::flush_full_parts(self : S3StreamUploader) -> Result[Unit, S3ErrorKind] {
+  if self.client is None { return Ok(()) }
+  while self.buf_len >= self.part_bytes {
+    self.flush_chunk(self.take_chunk(self.part_bytes))?
+  }
   Ok(())
 }
 
 pub fn S3StreamUploader::push_plain(self : S3StreamUploader, chunk : Bytes) -> Result[Unit, String] {
   if self.aborted { return Err("S3 upload aborted") }
+  if self.sink.max_object_bytes > 0L {
+    let hdr = if self.total_sealed == 0L { sfb1_header_len.to_int64() } else { 0L }
+    let min_total = self.total_sealed + hdr + self.sealer.pending_len().to_int64() + chunk.length().to_int64() + (sfb1_frame_header_len + sfb1_tag_len).to_int64()
+    if min_total > self.sink.max_object_bytes {
+      self.abort_if_started()
+      return Err("S3 upload exceeds sink max_object_bytes limit")
+    }
+  }
   let frames = match self.sealer.push(chunk) {
     Ok(fs) => fs
     Err(e) => { self.abort_if_started(); return Err(e) }
@@ -496,11 +655,13 @@ pub fn S3StreamUploader::push_plain(self : S3StreamUploader, chunk : Bytes) -> R
     self.buf.push(f)
     self.buf_len = self.buf_len + f.length()
     self.total_sealed = self.total_sealed + f.length().to_int64()
-    if self.buf_len >= self.part_bytes {
-      match self.flush_part() {
-        Ok(_) => ()
-        Err(e) => { self.abort_if_started(); return Err("S3 multipart upload failed: " + s3_error_kind_msg(e)) }
-      }
+    if self.sink.max_object_bytes > 0L && self.total_sealed > self.sink.max_object_bytes {
+      self.abort_if_started()
+      return Err("S3 upload exceeds sink max_object_bytes limit")
+    }
+    match self.flush_full_parts() {
+      Ok(_) => ()
+      Err(e) => { self.abort_if_started(); return Err("S3 multipart upload failed: " + s3_error_kind_msg(e)) }
     }
   }
   Ok(())
@@ -521,6 +682,16 @@ pub fn S3StreamUploader::finish_tracked(self : S3StreamUploader) -> Result[S3Wri
   Ok(S3Write::{ size: self.total_sealed, sha256: hash.finalize_hex(), etag: tag })
 }
 
+fn S3StreamUploader::finish_parts(self : S3StreamUploader) -> Result[(Bytes, Option[String]), S3ErrorKind] {
+  let c = match self.client {
+    Some(v) => v
+    None => return Err(S3ErrorKind::ProtocolError("Multipart upload requires direct S3Client"))
+  }
+  self.flush_full_parts()?
+  if self.buf_len > 0 { self.flush_chunk(self.take_buf())? }
+  c.complete_multipart(self.key, self.upload_id, self.parts)
+}
+
 fn S3StreamUploader::finish_upload(self : S3StreamUploader) -> Result[Option[String], String] {
   if self.aborted { return Err("S3 upload aborted") }
   let frames = match self.sealer.finish() {
@@ -531,12 +702,19 @@ fn S3StreamUploader::finish_upload(self : S3StreamUploader) -> Result[Option[Str
     self.buf.push(f)
     self.buf_len = self.buf_len + f.length()
     self.total_sealed = self.total_sealed + f.length().to_int64()
+    if self.sink.max_object_bytes > 0L && self.total_sealed > self.sink.max_object_bytes {
+      self.abort_if_started()
+      return Err("S3 upload exceeds sink max_object_bytes limit")
+    }
   }
-  let result = if self.upload_id == "" {
-    self.client.put_body(self.key, self.take_buf())
-  } else {
-    match self.flush_part() {
-      Ok(_) => self.client.complete_multipart(self.key, self.upload_id, self.parts)
+  let result = match self.client {
+    Some(c) => if self.upload_id == "" {
+      c.put_body(self.key, self.take_buf())
+    } else {
+      self.finish_parts()
+    }
+    None => match (self.sink.put_immutable)(self.key, self.take_buf()) {
+      Ok(w) => Ok((Bytes::new(0), w.etag))
       Err(e) => Err(e)
     }
   }
@@ -553,6 +731,7 @@ pub fn S3StreamUploader::abort(self : S3StreamUploader) -> Unit {
 fn s3_error_kind_msg(e : S3ErrorKind) -> String {
   match e {
     S3ErrorKind::Offline => "offline"
+    S3ErrorKind::Cancelled => "cancelled"
     S3ErrorKind::Auth => "auth refused"
     S3ErrorKind::NotFound => "not found"
     S3ErrorKind::HttpError(s, m) => "HTTP " + s.to_string() + " " + m

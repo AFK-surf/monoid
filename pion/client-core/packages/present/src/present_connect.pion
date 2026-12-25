@@ -3,16 +3,17 @@
 // in words.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 
 /// `format.ts` `connection`: a connect's link to its platform in words, and its dot.
-fn pc_connection(state : base_codec::Json, kind : Option[String], lang : String) -> (String, String) {
-  match cj_string(state, "state") {
-    Some("connected") => (i18n::tr(lang, "core-logic.format.connection.connected"), "online")
-    Some("reconnecting") => (i18n::tr(lang, "core-logic.format.connection.reconnecting"), "busy")
-    Some("starting") => (i18n::tr(lang, "core-logic.format.connection.starting"), "busy")
-    Some("error") => (i18n::tr(lang, "core-logic.format.connection.error"), "error")
-    Some("disabled") => (i18n::tr(lang, "core-logic.format.connection.disabled"), "offline")
+fn pc_connection(state : String, kind : Option[String], lang : String) -> (String, String) {
+  match state {
+    "connected" => (i18n::tr(lang, "core-logic.format.connection.connected"), "online")
+    "reconnecting" => (i18n::tr(lang, "core-logic.format.connection.reconnecting"), "busy")
+    "starting" => (i18n::tr(lang, "core-logic.format.connection.starting"), "busy")
+    "error" => (i18n::tr(lang, "core-logic.format.connection.error"), "error")
+    "disabled" => (i18n::tr(lang, "core-logic.format.connection.disabled"), "offline")
     _ => {
       let key = match kind {
         Some("feishu") => "core-logic.format.connection.no_feishu"
@@ -54,21 +55,18 @@ pub fn agent_label(model : Option[String], effort : Option[String], lang : Strin
 }
 
 /// `feishuApp`: a Feishu connect's app, with its page in the developer console (Lark's on its own domain).
-fn pc_feishu_app(f : base_codec::Json) -> base_codec::Json {
-  let id = match cj_string(f, "appId") {
-    Some(s) => s
-    None => ""
-  }
+fn pc_feishu_app(f : base_codec::Json) -> core_bus::TypedFeishuApp {
+  let id = cj_string(f, "appId").unwrap_or("")
   let domain = if cj_string(f, "domain") == Some("lark") { "lark" } else { "feishu" }
   let open = if domain == "lark" { "https://open.larksuite.com" } else { "https://open.feishu.cn" }
-  let mut out = base_codec::json_obj([("appSecret", base_codec::json_str(""))])
-  let fs = cj_fields(f)
-  for i in 0..<fs.length() {
-    out = cj_with(out, fs[i].0, fs[i].1)
+  core_bus::TypedFeishuApp::{
+    app_id: id,
+    app_secret: cj_string(f, "appSecret").unwrap_or(""),
+    domain,
+    threads: cj_bool(f, "threads"),
+    direct_threads: cj_bool(f, "directThreads"),
+    console: if id.length() > 0 { Some(open + "/app/" + encode_uri_component(id)) } else { None },
   }
-  out = cj_with(out, "appId", base_codec::json_str(id))
-  out = cj_with(out, "domain", base_codec::json_str(domain))
-  cj_with(out, "console", if id.length() > 0 { base_codec::json_str(open + "/app/" + encode_uri_component(id)) } else { base_codec::Json::Null })
 }
 
 /// The host of `https?://host…` (`/^https?:\/\/([^/?#]+)/i`), none where it is not one.
@@ -86,162 +84,211 @@ fn pc_url_host(s : String) -> Option[String] {
   if end > at { Some(s.slice(at, end)) } else { None }
 }
 
-/// `connect`: a connect with its state and how it runs in words.
+/// What a Comma connect is called and where it is reached (none: neither its product nor its server is known).
+fn pc_comma(c : base_codec::Json, lang : String) -> (Option[String], String) {
+  let comma = cj_at(c, "comma")
+  comma_named(cj_string(comma, "product"), cj_string(c, "name"), cj_string(comma, "server"), lang)
+}
+
+/// `pc_comma` of its `product` (none: told by the `name` its station gave it) and `server`, each where it is known.
+pub fn comma_named(product : Option[String], name : Option[String], server : Option[String], lang : String) -> (Option[String], String) {
+  let product = match product {
+    Some(p) => p
+    None =>
+    match name {
+      Some("Comma for Teams") => "cft"
+      Some("Personal Comma") => "personal"
+      _ => ""
+    }
+  }
+  let name = match product {
+    "cft" => Some(i18n::tr(lang, "web-pages.connect.comma.cft"))
+    "personal" => Some(i18n::tr(lang, "web-pages.connect.comma.personal"))
+    _ => None
+  }
+  let host = match server { Some(s) => pc_url_host(s.trim()); None => None }
+  (name, host.unwrap_or(name.unwrap_or("Comma")))
+}
+
+/// A list of `v`'s texts, none where it is not one.
+fn pc_texts(v : base_codec::Json, key : String) -> Option[core_bus::Rows[String]] {
+  match cj_get(v, key) {
+    Some(base_codec::Json::Arr(xs)) => Some(core_bus::Rows::of(ch_strings(xs, empty=true)))
+    _ => None
+  }
+}
+
+/// `v`'s object `key` as `read` says it, none where it has none.
+fn pc_part[T](v : base_codec::Json, key : String, read : (base_codec::Json) -> T) -> Option[T] {
+  let part = cj_at(v, key)
+  if cj_is_obj(part) { Some(read(part)) } else { None }
+}
+
+fn pc_connection_of(c : base_codec::Json) -> core_bus::TypedConnectState {
+  core_bus::TypedConnectState::{
+    state: cj_string(c, "state").unwrap_or(""),
+    last_error: cj_string(c, "lastError"),
+    workspace: pc_part(c, "workspace", fn(w) { core_bus::TypedSlackIdentity::{ url: cj_string(w, "url").unwrap_or("") } }),
+    error: cj_string(c, "error"),
+  }
+}
+
+pub fn connect_bind_of(b : base_codec::Json) -> core_bus::TypedConnectBind {
+  core_bus::TypedConnectBind::{ runtime: cj_string(b, "runtime").unwrap_or("claude"), model: cj_string(b, "model"), effort: cj_string(b, "effort") }
+}
+
+/// Who is paired with Telegram connect `t`.
+fn fm_telegram_users(t : base_codec::Json) -> core_bus::Rows[core_bus::TypedTelegramUser] {
+  let users : Array[core_bus::TypedTelegramUser] = []
+  for u in cj_arr(t, "users") {
+    users.push(core_bus::TypedTelegramUser::{ id: cj_string(u, "id").unwrap_or(""), name: cj_string(u, "name").unwrap_or(""), by: cj_string(u, "by") })
+  }
+  core_bus::Rows::of(users)
+}
+
+fn pc_telegram_of(t : base_codec::Json) -> core_bus::TypedTelegramConnect {
+  core_bus::TypedTelegramConnect::{
+    username: cj_string(t, "username").unwrap_or(""),
+    bot_name: cj_string(t, "botName"),
+    link: cj_string(t, "link").unwrap_or(""),
+    users: fm_telegram_users(t),
+  }
+}
+
+/// `connect`: a connect as its station says it, with its state and how it runs in words (its owner as `owner`).
+pub fn connect_shown(c : base_codec::Json, lang : String, owner : Option[core_bus::TypedConnectOwner] = None) -> core_bus::TypedConnect {
+  let kind = cj_string(c, "kind").unwrap_or("")
+  let (name, place) = if kind == "comma" { pc_comma(c, lang) } else { (None, "") }
+  connect_worded(core_bus::TypedConnect::{
+    ..core_bus::TypedConnect::none(),
+    id: cj_string(c, "id").unwrap_or(""),
+    name: match name { Some(n) => n; None => cj_string(c, "name").unwrap_or("") },
+    team: cj_string(c, "team"),
+    bot_image: cj_string(c, "botImage"),
+    enabled: cj_true(c, "enabled"),
+    kind,
+    mode: cj_string(c, "mode").unwrap_or("multi-session"),
+    require_mention: cj_bool(c, "requireMention").unwrap_or(true),
+    bind: Some(connect_bind_of(cj_at(c, "bind"))),
+    // (a station that takes a Comma connect's `workerBind` says it, null while unset; one from before says nothing)
+    worker_bind_on: if kind == "comma" && cj_in(c, "workerBind") { Some(cj_is_obj(cj_at(c, "workerBind"))) } else { None },
+    slack: pc_part(c, "slack", fn(t) { core_bus::TypedSlackTokens::{ app_token: cj_string(t, "appToken").unwrap_or(""), bot_token: cj_string(t, "botToken").unwrap_or("") } }),
+    feishu: pc_part(c, "feishu", pc_feishu_app),
+    weixin: pc_part(c, "weixin", fn(w) { core_bus::TypedWeixinConnect::{ bot_id: cj_string(w, "botId"), user_id: cj_string(w, "userId") } }),
+    telegram: pc_part(c, "telegram", pc_telegram_of),
+    group: pc_part(c, "group", fn(g) { core_bus::TypedGroupConnect::{ server: cj_string(g, "server").unwrap_or(""), relays: pc_texts(g, "relays").unwrap_or(core_bus::Rows::of([])), joining: cj_true(g, "joining") } }),
+    connection: pc_part(c, "connection", pc_connection_of),
+    created_by: owner,
+    sessions: fm_u64(cj_at(c, "sessions")).unwrap_or(0L),
+    session: cj_string(c, "session"),
+    starts_on: cj_string(c, "startsOn"),
+    starts_on_stations: pc_texts(c, "startsOnStations"),
+    starts_on_auto: cj_bool(c, "startsOnAuto"),
+    moves: cj_bool(c, "moves"),
+    hub_transfer_pending: cj_bool(c, "hubTransferPending"),
+    place_text: place,
+  }, lang)
+}
+
+/// `c` with its state, how it runs and where it is reached (its `place_text` as it is, where it says one) in words.
+pub fn connect_worded(c : core_bus::TypedConnect, lang : String) -> core_bus::TypedConnect {
+  let kind = Some(c.kind)
+  let (status_text, presence) = pc_connection(match c.connection { Some(s) => s.state; None => "" }, kind, lang)
+  let (mode_text, mode_short) = pc_mode_text(c.mode, c.require_mention, lang)
+  let bind = c.bind.unwrap_or(connect_bind_of(base_codec::Json::Null))
+  let runtime_text = runtime_label(bind.runtime)
+  let words = fm_mode_words(kind, lang)
+  let (label, sentence) = if c.mode == "single-session" {
+    let when = if c.require_mention { i18n::tr(lang, "web-pages.connect.mentionOnlySentence") } else { i18n::tr(lang, "web-pages.connect.everyMessageSentence") }
+    (words.single.label, words.single.description + when)
+  } else {
+    let way = match (words.threads, c.feishu) { (Some(t), Some(f)) if f.threads == Some(true) => t; _ => words.multi }
+    (way.label, way.description)
+  }
+  let place_text = match c.team {
+    Some(t) => t
+    None =>
+    match c.kind {
+      "comma" => c.place_text
+      "feishu" => if c.feishu is Some(f) && f.domain == "lark" { "Lark" } else { i18n::tr(lang, "web-pages.connect.feishu.name") }
+      "weixin" => i18n::tr(lang, "web-pages.connect.weixin.name")
+      "telegram" => i18n::tr(lang, "web-pages.connect.telegram.name")
+      "group" => i18n::tr(lang, "web-pages.connect.group.name")
+      _ => "Slack"
+    }
+  }
+  core_bus::TypedConnect::{
+    ..c,
+    status_text, presence, mode_text, mode_short, runtime_text, place_text,
+    run_text: runtime_text + " · " + agent_label(bind.model, bind.effort, lang),
+    model_name: match bind.model { Some(m) if m != "" => Some(model_name(m, lang)); _ => None },
+    mode_words: Some(words),
+    mode_label: label,
+    mode_sentence: sentence,
+  }
+}
+
+/// `connect_shown` as the views still told as JSON say it: `c` with what its words are.
 pub fn present_connect(c : base_codec::Json, lang : String) -> base_codec::Json {
   if !cj_is_obj(c) {
     return c
   }
-  let o = c
-  let kind = cj_string(o, "kind")
-  let (text, presence) = pc_connection(cj_at(o, "connection"), kind, lang)
-  let mode = match cj_string(o, "mode") {
-    Some(m) => m
-    None => "multi-session"
-  }
-  let require_mention = match cj_bool(o, "requireMention") {
-    Some(b) => b
-    None => true
-  }
-  let (mode_text, mode_short) = pc_mode_text(mode, require_mention, lang)
-  let bind = cj_at(o, "bind")
-  let runtime = match cj_string(bind, "runtime") {
-    Some(r) => r
-    None => "claude"
-  }
-  let bm = cj_string(bind, "model")
-  let label = agent_label(bm, cj_string(bind, "effort"), lang)
-  let words = fm_mode_words(kind, lang)
-  let single = mode == "single-session"
-  let feishu = kind == Some("feishu")
-  let comma = if kind == Some("comma") { cj_at(o, "comma") } else { base_codec::Json::Null }
-  let comma_product = if kind == Some("comma") {
-    match cj_string(comma, "product") {
-      Some(p) => Some(p)
-      None =>
-      match cj_string(o, "name") {
-        Some("Comma for Teams") => Some("cft")
-        Some("Personal Comma") => Some("personal")
-        _ => None
-      }
-    }
-  } else {
-    None
-  }
-  let comma_name = match comma_product {
-    Some("cft") => Some(i18n::tr(lang, "web-pages.connect.comma.cft"))
-    Some("personal") => Some(i18n::tr(lang, "web-pages.connect.comma.personal"))
-    _ => None
-  }
-  let comma_host = if kind == Some("comma") {
-    match cj_string(comma, "server") {
-      Some(s) => pc_url_host(s.trim())
-      None => None
-    }
-  } else {
-    None
-  }
-  let way = if !single && feishu && cj_true(cj_at(o, "feishu"), "threads") { cj_at(words, "threads") } else { cj_at(words, "multi") }
-  let mode_label = if single { cj_at(cj_at(words, "single"), "label") } else { cj_at(way, "label") }
-  let mode_sentence = if single {
-    let d = match cj_string(cj_at(words, "single"), "description") {
-      Some(s) => s
-      None => ""
-    }
-    let tail = if cj_false(o, "requireMention") {
-      i18n::tr(lang, "web-pages.connect.everyMessageSentence")
-    } else {
-      i18n::tr(lang, "web-pages.connect.mentionOnlySentence")
-    }
-    base_codec::json_str(d + tail)
-  } else {
-    cj_at(way, "description")
-  }
-  let place = match cj_string(o, "team") {
-    Some(t) => t
-    None =>
-    if feishu {
-      if cj_string(cj_at(o, "feishu"), "domain") == Some("lark") { "Lark" } else { i18n::tr(lang, "web-pages.connect.feishu.name") }
-    } else if kind == Some("weixin") {
-      i18n::tr(lang, "web-pages.connect.weixin.name")
-    } else if kind == Some("telegram") {
-      i18n::tr(lang, "web-pages.connect.telegram.name")
-    } else if kind == Some("comma") {
-      match comma_host {
-        Some(h) => h
-        None =>
-        match comma_name {
-          Some(n) => n
-          None => "Comma"
-        }
-      }
-    } else if kind == Some("group") {
-      i18n::tr(lang, "web-pages.connect.group.name")
-    } else {
-      "Slack"
-    }
-  }
-  let mut out = o
-  match comma_name {
-    Some(n) => out = cj_with(out, "name", base_codec::json_str(n))
+  let t = connect_shown(c, lang)
+  let text = base_codec::json_str
+  let said : Array[(String, base_codec::Json)] = [
+    ("statusText", text(t.status_text)), ("presence", text(t.presence)), ("modeText", text(t.mode_text)),
+    ("modeShort", text(t.mode_short)), ("modeLabel", text(t.mode_label)), ("modeSentence", text(t.mode_sentence)), ("placeText", text(t.place_text)),
+    ("runtimeText", text(t.runtime_text)), ("runText", text(t.run_text)), ("modelName", cj_opt_str(t.model_name)),
+  ]
+  match t.mode_words { Some(w) => said.push(("modeWords", mode_words_json(w))); None => () }
+  if t.kind == "comma" { said.push(("name", text(t.name))) }
+  match t.worker_bind_on { Some(on) => said.push(("workerBindOn", base_codec::json_bool(on))); None => () }
+  match t.feishu {
+    Some(f) => said.push(("feishu", cj_with_all(cj_at(c, "feishu"), [
+      ("appId", text(f.app_id)), ("appSecret", text(f.app_secret)), ("domain", text(f.domain)), ("console", cj_opt_str(f.console)),
+    ])))
     None => ()
   }
-  out = cj_with(out, "statusText", base_codec::json_str(text))
-  out = cj_with(out, "presence", base_codec::json_str(presence))
-  out = cj_with(out, "modeText", base_codec::json_str(mode_text))
-  out = cj_with(out, "modeShort", base_codec::json_str(mode_short))
-  out = cj_with(out, "modeWords", words)
-  out = cj_with(out, "modeLabel", mode_label)
-  out = cj_with(out, "modeSentence", mode_sentence)
-  out = cj_with(out, "placeText", base_codec::json_str(place))
-  out = cj_with(out, "runtimeText", base_codec::json_str(runtime_label(runtime)))
-  out = cj_with(out, "runText", base_codec::json_str(runtime_label(runtime) + " · " + label))
-  out = cj_with(out, "modelName", match bm { Some(m) => if m.length() > 0 { base_codec::json_str(model_name(m, lang)) } else { base_codec::Json::Null }; None => base_codec::Json::Null })
-  // (a station that takes a Comma connect's `workerBind` says it, null while unset; one from before says nothing)
-  if kind == Some("comma") && cj_get(o, "workerBind").is_some() {
-    out = cj_with(out, "workerBindOn", base_codec::json_bool(cj_is_obj(cj_at(o, "workerBind"))))
-  }
-  if cj_is_obj(cj_at(o, "feishu")) {
-    out = cj_with(out, "feishu", pc_feishu_app(cj_at(o, "feishu")))
-  }
-  out
+  cj_with_all(c, said)
 }
 
 /// `views.ts` `connectAuto`: a connect's automatic run as its page shows it (ConnectView `auto`, station
 /// sessions/model-tiers.ts): the decision models its station said with it (`autoModels`, none from a station before
 /// it: then nothing), its own run and its Workers'; nothing where none is verified and none is on.
-pub fn connect_auto(connect : base_codec::Json) -> Option[base_codec::Json] {
+pub fn connect_auto(connect : base_codec::Json, lang : String = "en") -> Option[core_bus::TypedConnectAuto] {
   let listed = match cj_get(connect, "autoModels") {
     Some(base_codec::Json::Arr(xs)) => xs
     _ => return None
   }
-  let models : Array[(String, String)] = []
+  let models : Array[core_bus::TypedConnectAutoModel] = []
   for m in listed {
     match cj_string(m, "id") {
-      Some(id) => models.push((id, match cj_string(m, "name") { Some(n) => n; None => id }))
+      Some(id) => models.push(core_bus::TypedConnectAutoModel::{ id, name: cj_string(m, "name").unwrap_or(id) })
       None => ()
     }
   }
-  let run_of = fn(bind : base_codec::Json) -> Option[base_codec::Json] {
-    match cj_string(cj_at(bind, "auto"), "decisionModel") {
-      Some(id) if id != "" => {
-        let mut name = id
-        for m in models { if m.0 == id { name = m.1; break } }
-        Some(base_codec::json_obj([("decisionModel", base_codec::json_str(id)), ("decisionName", base_codec::json_str(name))]))
-      }
-      _ => None
+  let run_of = fn(bind : base_codec::Json) -> Option[core_bus::TypedConnectAutoRun] {
+    let auto = cj_at(bind, "auto")
+    let id = cj_string(auto, "decisionModel").unwrap_or("")
+    if id == "" { return None }
+    let mut name = id
+    for m in models { if m.id == id { name = m.name; break } }
+    let tier = fn(key : String) -> Option[String] {
+      pc_part(cj_at(auto, "tiers"), key, fn(t) {
+        let rt = match cj_string(t, "runtime") { Some(r) if r != "" => r; _ => "claude" }
+        runtime_label(rt) + " · " + agent_label(cj_string(t, "model"), cj_string(t, "effort"), lang)
+      })
     }
+    let tiers = core_bus::TypedConnectTiers::{ high: tier("high"), medium: tier("medium"), low: tier("low") }
+    let said = tiers.high is Some(_) || tiers.medium is Some(_) || tiers.low is Some(_)
+    Some(core_bus::TypedConnectAutoRun::{ decision_model: id, decision_name: name, tiers: if said { Some(tiers) } else { None } })
   }
   let run = run_of(cj_at(connect, "bind"))
   let worker = if cj_string(connect, "kind") == Some("comma") { run_of(cj_at(connect, "workerBind")) } else { None }
-  if models.length() == 0 && run.is_none() && worker.is_none() {
+  if models.length() == 0 && run is None && worker is None {
     return None
   }
-  let shown : Array[base_codec::Json] = []
-  for m in models { shown.push(base_codec::json_obj([("id", base_codec::json_str(m.0)), ("name", base_codec::json_str(m.1))])) }
-  let fs : Array[(String, base_codec::Json)] = [("models", base_codec::json_arr(shown))]
-  match run { Some(r) => fs.push(("run", r)); None => () }
-  match worker { Some(r) => fs.push(("worker", r)); None => () }
-  Some(base_codec::json_obj(fs))
+  Some(core_bus::TypedConnectAuto::{ models: core_bus::Rows::of(models), run, worker })
 }
 
 /// `views.ts` `connectVisibility`: whether a connect's new conversations show in the lists (ConnectView

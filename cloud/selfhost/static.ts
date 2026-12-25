@@ -41,16 +41,42 @@ export function parseHeaders(text: string): { path: string; headers: [string, st
 
 const matches = (rule: string, path: string) => (rule.endsWith("*") ? path.startsWith(rule.slice(0, -1)) : rule === path);
 
-let headerRules: Promise<{ path: string; headers: [string, string][] }[]> | null = null;
+type HeaderRule = { path: string; headers: [string, string][] };
+const headerRulesCache = new WeakMap<Fetcher, HeaderRule[]>();
 
-/** A file of the site, by its path; null where there is none (a directory is none). */
+const isTransientStatus = (status: number) => status >= 500 || status === 408 || status === 429;
+
+/** A file of the site, by its path; null where there is none (a directory is none); non-ok Response on transient errors. */
 async function file(env: StaticEnv, path: string, method: string): Promise<Response | null> {
   if (path.endsWith("/") || path.split("/").some((part) => part === ".." || part.startsWith("."))) return null;
   const answer = await env.FILES.fetch(new Request(`http://files${path}`, { method: method === "HEAD" ? "HEAD" : "GET" }));
-  if (!answer.ok) return null;
+  if (!answer.ok) {
+    void answer.body?.cancel();
+    return isTransientStatus(answer.status) ? new Response("Upstream error", { status: answer.status }) : null;
+  }
   // (the disk service lists a directory as JSON: not a file)
-  if (answer.headers.get("content-type")?.startsWith("application/json") && !path.endsWith(".json")) return null;
+  if (answer.headers.get("content-type")?.startsWith("application/json") && !path.endsWith(".json")) {
+    void answer.body?.cancel();
+    return null;
+  }
   return answer;
+}
+
+async function headerRulesOf(env: StaticEnv): Promise<HeaderRule[]> {
+  const cached = headerRulesCache.get(env.FILES);
+  if (cached) return cached;
+  try {
+    const r = await file(env, "/_headers", "GET");
+    if (r && !r.ok) {
+      void r.body?.cancel();
+      return [];
+    }
+    const rules = r ? parseHeaders(await r.text()) : [];
+    headerRulesCache.set(env.FILES, rules);
+    return rules;
+  } catch {
+    return [];
+  }
 }
 
 /** The site's answer to `request` from its files, as Cloudflare's assets would give it. */
@@ -59,17 +85,32 @@ export async function serveFiles(request: Request, env: StaticEnv): Promise<Resp
   const path = decodeURIComponent(new URL(request.url).pathname);
   const tried = path.endsWith("/") ? [`${path}index.html`] : /\.\w+$/.test(path) ? [path] : env.HANDLING.html === "none" ? [path] : [path, `${path}.html`, `${path}/index.html`];
   let found: Response | null = null, at = path, status = 200;
-  for (const candidate of tried) if ((found = await file(env, candidate, request.method))) { at = candidate; break; }
-  if (!found && env.HANDLING.notFound === "single-page-application") found = await file(env, (at = "/index.html"), request.method);
+  for (const candidate of tried) {
+    const got = await file(env, candidate, request.method);
+    if (got) {
+      if (!got.ok) return got;
+      found = got;
+      at = candidate;
+      break;
+    }
+  }
+  if (!found && env.HANDLING.notFound === "single-page-application") {
+    const got = await file(env, (at = "/index.html"), request.method);
+    if (got && !got.ok) return got;
+    found = got;
+  }
   if (!found && env.HANDLING.notFound === "404-page") {
-    found = await file(env, (at = "/404.html"), request.method);
+    const got = await file(env, (at = "/404.html"), request.method);
+    if (got && !got.ok) return got;
+    found = got;
     status = 404;
   }
   if (!found) return new Response("Not found", { status: 404 });
   const headers = new Headers({ "content-type": typeOf(at) });
   for (const name of ["content-length", "last-modified"]) if (found.headers.has(name)) headers.set(name, found.headers.get(name)!);
-  headerRules ??= file(env, "/_headers", "GET").then(async (r) => (r ? parseHeaders(await r.text()) : []));
-  for (const rule of await headerRules) if (matches(rule.path, path)) for (const [name, value] of rule.headers) headers.set(name, value);
+  // (HSTS only over HTTPS: a cloud served over plain HTTP must not pin its host to a TLS it does not have)
+  const secure = new URL(request.url).protocol === "https:";
+  for (const rule of await headerRulesOf(env)) if (matches(rule.path, path)) for (const [name, value] of rule.headers) if (secure || name.toLowerCase() !== "strict-transport-security") headers.set(name, value);
   return new Response(request.method === "HEAD" ? null : found.body, { status, headers });
 }
 

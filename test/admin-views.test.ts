@@ -5,6 +5,8 @@ import "./admin-words.ts";
 import { admin, feedback, list, overview, sources, user, workspace } from "../web/src/admin/views/admin.ts";
 import { clientMetrics } from "../web/src/admin/views/admin-client-metrics.ts";
 import { ApiError } from "../web/src/admin/error.ts";
+import { catalog } from "../web/admin-build.ts";
+import { ERRORS } from "../cloud/src/client-metrics.ts";
 import { relays } from "../web/src/admin/views/admin-relays.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -681,6 +683,13 @@ test("the keys list keeps scopes searchable", () => {
   assert.deepEqual(ids(list("keys", keysData, "workspaces:provision", null, null, null, NOW)), ["ak_1"]);
 });
 
+test("the console has a word for every error source", () => {
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"] as const) {
+    const words = catalog(lang) as Record<string, unknown>;
+    for (const source of ERRORS) assert.ok(words[`core-views.admin.metrics.${source}`], `${lang}: ${source}`);
+  }
+});
+
 test("a full client metrics week fits in the topic budget", () => {
   const max = Number.MAX_SAFE_INTEGER;
   const bins = (value: number) => Array<number>(168).fill(value);
@@ -696,7 +705,7 @@ test("a full client metrics week fits in the topic budget", () => {
       mesh_speed: bins(100_000_001), hang_windows: bins(max),
     },
     dims: {
-      platform: rows(7, "unknown", undefined, true), version: rows(11, "a".repeat(30), undefined, true), error_source: rows(8, "watchdog_hang"),
+      platform: rows(7, "unknown", undefined, true), version: rows(11, "a".repeat(30), undefined, true), error_source: rows(ERRORS.size + 1, "core_pion_fallback"),
       via: rows(13, "a".repeat(62), 100_000_001), network: rows(13, "𠮷".repeat(62), 100_000_001, true),
     },
   };
@@ -704,4 +713,48 @@ test("a full client metrics week fits in the topic budget", () => {
   const bytes = Buffer.byteLength(JSON.stringify({ kind: "sub", id: 1, ok: value }));
   assert.ok(bytes < 28 * 1024, `${bytes} bytes`);
   if (process.env.TOPIC_BYTES_PRINT === "1") console.log(`adminClientMetrics: ${bytes} bytes`);
+});
+
+test("a_workspaces_page_says_operator_provisioning_only_when_the_cloud_says_it_is_on", () => {
+  const input = workspaces();
+  assert.equal(workspace("w1", input, users(), NOW).operatorProvision, undefined, "a cloud from before says nothing");
+  input.workspaces[0].operator_provision = false;
+  assert.equal(workspace("w1", input, users(), NOW).operatorProvision, undefined, "off shows nothing");
+  input.workspaces[0].operator_provision = true;
+  assert.equal(workspace("w1", input, users(), NOW).operatorProvision, true);
+});
+
+test("a_workspaces_page_says_whether_its_chat_lists_show_only_each_members_own_chats_and_the_change_is_said_in_words", () => {
+  const input = workspaces();
+  assert.equal(workspace("w1", input, users(), NOW).uiConfig, undefined, "a cloud from before (no hub_enabled) shows no switch");
+  input.workspaces[0].hub_enabled = false;
+  assert.deepEqual(workspace("w1", input, users(), NOW).uiConfig, { chatsMineOnly: false });
+  input.workspaces[0].ui_config = { chats_mine_only: true };
+  assert.deepEqual(workspace("w1", input, users(), NOW).uiConfig, { chatsMineOnly: true });
+  const audit = {
+    audit: [
+      { id: "u2", created_at: NOW - 10, actor: "ops@x.io", action: "workspace.ui_config", target: "产品", detail: "chats_mine_only=off" },
+      { id: "u1", created_at: NOW - 20, actor: "ops@x.io", action: "workspace.ui_config", target: "产品", detail: "chats_mine_only=on" },
+    ],
+  };
+  const shown = list("audit", audit, "", "workspaces", null, null, NOW);
+  assert.deepEqual(ids(shown), ["u2", "u1"]);
+  assert.deepEqual(shown.rows.map((r: J) => [r.title, r.line]), [
+    ["修改 Workspace 界面配置 · 产品", "ops@x.io · 对话列表仅显示本人参与：关闭"],
+    ["修改 Workspace 界面配置 · 产品", "ops@x.io · 对话列表仅显示本人参与：开启"],
+  ]);
+});
+
+test("workspace detail keeps the organization and the managed flag only when present", () => {
+  const input = workspaces();
+  const w = input.workspaces[0];
+  w.org = { name: "Missing ID" };
+  assert.equal("org" in workspace("w1", input, users(), NOW), false);
+  w.org = { id: "org", name: "Studio" };
+  w.stations[0].managed = "org";
+  w.stations[1].managed = "unknown";
+  const page = workspace("w1", input, users(), NOW);
+  assert.deepEqual(page.org, w.org);
+  assert.equal(page.stations[0].managed, "org");
+  assert.equal("managed" in page.stations[1], false);
 });

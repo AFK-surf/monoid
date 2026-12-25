@@ -1,0 +1,831 @@
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_ffi"
+
+fn must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("sql_native: " + what)
+  }
+}
+
+fn ok[T](r : sql::SqlResult[T]) -> T {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("sql_native: " + e.message)
+  }
+}
+
+/// A native-like shell over a directory of its own, every `sql.*` it is asked noted (none should be: the driver
+/// answers them).
+struct Rig {
+  sh : shell::Shell
+  dir : String
+  asked : Array[String]
+}
+
+extern "C" fn rig_getenv(name : Ptr) -> Ptr = "getenv"
+extern "C" fn rig_strlen(text : Ptr) -> Int64 = "strlen"
+extern "C" fn rig_rm_rf(path : Ptr) -> Unit = "sql_native_test_rm_rf"
+extern "C" fn rig_gone(path : Ptr) -> Int = "sql_native_test_gone"
+extern "C" fn rig_getpid() -> Int = "getpid"
+
+fn rig_tmpdir() -> String {
+  let p = rig_getenv(str_data_ptr("TMPDIR\u{0}"))
+  if ptr_is_null(p) { return "/tmp" }
+  let n = rig_strlen(p).to_int()
+  if n == 0 { return "/tmp" }
+  let mut dir = bytes_from_ptr(p, n).to_string()
+  while dir.ends_with("/") {
+    dir = dir.slice(0, dir.length() - 1)
+  }
+  dir
+}
+
+fn rig(under : String = "") -> Rig {
+  install()
+  // (`SQN_FORCE_WAL_WORKER=1`: every test's databases on the worker, the SQLite linked whatever its version)
+  let forced = rig_getenv(str_data_ptr("SQN_FORCE_WAL_WORKER\u{0}"))
+  if !ptr_is_null(forced) && rig_strlen(forced) == 1L && bytes_from_ptr(forced, 1)[0].to_int() == 49 { force_wal_worker(true) }
+  let asked : Array[String] = []
+  let dir = rig_tmpdir() + "/sql-native-test-" + rig_getpid().to_string() + "-" + clock_monotonic_us().to_string() + under
+  let sh = shell::Shell::with_hooks(
+    effect::Runtime::new(),
+    0L,
+    fn(_id : Int64, _op : String, _a : base_codec::Json, _b : Option[Bytes]) -> Unit {},
+    fn(op : String, _a : base_codec::Json) -> shell::AskResult {
+      asked.push(op)
+      shell::AskResult::Err(shell::ShellError::{ message: "asked the shell " + op })
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+    fn(_ms : Int64) -> Option[Bytes] { None },
+    direct_sql_dir=Some(dir),
+  )
+  Rig::{ sh, dir, asked }
+}
+
+fn Rig::done(self : Rig) -> Unit {
+  uninstall()
+  let path = self.dir + "\u{0}"
+  rig_rm_rf(str_data_ptr(path))
+  must(rig_gone(str_data_ptr(path)) == 1, "temporary directory remains: " + self.dir)
+  must(self.asked.length() == 0, "the shell was asked " + self.asked.join(","))
+}
+
+fn blob3() -> Bytes {
+  let b = Bytes::new(3)
+  b[1] = 255 as Byte
+  b[2] = 16 as Byte
+  b
+}
+
+fn field(j : base_codec::Json, k : String) -> String {
+  match base_codec::json_get(j, k) {
+    Some(v) => base_codec::json_stringify(v)
+    None => ""
+  }
+}
+
+fn json_row(row : Array[base_codec::Json]) -> String {
+  base_codec::json_stringify(base_codec::json_arr(row))
+}
+
+/// Every reader of `row` read where it stands answers as the same reader of the JSON row the shell would give.
+fn same_readers(r : sql::SqlRow, row : Array[base_codec::Json], what : String) -> Unit {
+  must(r.col_count() == row.length(), what + " count")
+  for i in -1..<(row.length() + 1) {
+    let at = what + " col " + i.to_string()
+    must(r.col_is_null(i) == (i < 0 || i >= row.length() || row[i] is base_codec::Json::Null), at + " null")
+    must(r.col_int(i) == sql::col_int(row, i), at + " int")
+    must(r.col_int64(i) == sql::col_int64(row, i), at + " int64")
+    must(r.col_opt_int64(i) == sql::col_opt_int64(row, i), at + " opt_int64")
+    must(r.col_double(i) == sql::col_double(row, i) || (r.col_double(i) != r.col_double(i)), at + " double")
+    must(r.col_text(i) == sql::col_text(row, i), at + " text " + r.col_text(i) + " vs " + sql::col_text(row, i))
+    must(r.col_opt_text(i) == sql::col_opt_text(row, i), at + " opt_text")
+    must(r.col_bool(i) == sql::col_bool(row, i), at + " bool")
+    let j = sql::SqlRow::of_json(row)
+    must(r.col_opt_int(i) == j.col_opt_int(i), at + " opt_int")
+  }
+}
+
+test "rows read where they stand answer as the shell's JSON rows, every storage class and edge" {
+  let r = rig()
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  must(db.use_native, "opened on the driver")
+  let _ = ok(db.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v)"))
+  let _ = ok(db.run_typed("INSERT INTO t VALUES (?, ?)", params=[sql::SqlParam::Text("big"), sql::SqlParam::Int64(9007199254740993L)]))
+  let _ = ok(db.run_typed("INSERT INTO t VALUES (?, ?)", params=[sql::SqlParam::Text("neg"), sql::SqlParam::Int64(-9223372036854775807L)]))
+  let _ = ok(db.run_typed("INSERT INTO t VALUES (?, ?)", params=[sql::SqlParam::Text("real"), sql::SqlParam::Double(1.5)]))
+  let _ = ok(db.run_typed("INSERT INTO t VALUES (?, ?)", params=[sql::SqlParam::Text("whole"), sql::SqlParam::Double(2.0)]))
+  let _ = ok(db.run_typed("INSERT INTO t VALUES (?, ?)", params=[sql::SqlParam::Text("huge"), sql::SqlParam::Double(1.0e300)]))
+  let _ = ok(db.run_typed("INSERT INTO t VALUES (?, ?)", params=[sql::SqlParam::Text("blob"), sql::SqlParam::Blob(blob3())]))
+  let _ = ok(db.run_typed("INSERT INTO t VALUES (?, ?)", params=[sql::SqlParam::Text("null"), sql::SqlParam::Null]))
+  let _ = ok(db.run_typed("INSERT INTO t VALUES (?, ?)", params=[sql::SqlParam::Text("int"), sql::SqlParam::Int(-7)]))
+  let _ = ok(db.run_typed("INSERT INTO t VALUES (?, ?)", params=[sql::SqlParam::Text("text"), sql::SqlParam::Text("12 中文")]))
+  let _ = ok(db.run("INSERT INTO t VALUES ('bad', CAST(X'66FF6FE4B8' AS TEXT))"))
+  let _ = ok(db.run("INSERT INTO t VALUES ('inf', 1e999)"))
+  let _ = ok(db.run("INSERT INTO t VALUES ('frac', -2.75)"))
+  let rows = ok(db.all("SELECT k, v, typeof(v) FROM t ORDER BY k"))
+  must(rows.length() == 12, "twelve rows")
+  let want = [
+    "[\"bad\",\"f\u{FFFD}o\u{FFFD}\",\"text\"]",
+    "[\"big\",9007199254740993,\"integer\"]",
+    "[\"blob\",[0,255,16],\"blob\"]",
+    "[\"frac\",-2.75,\"real\"]",
+    "[\"huge\",1e+300,\"real\"]",
+    "[\"inf\",null,\"real\"]",
+    "[\"int\",-7,\"integer\"]",
+    "[\"neg\",-9223372036854775807,\"integer\"]",
+    "[\"null\",null,\"null\"]",
+    "[\"real\",1.5,\"real\"]",
+    "[\"text\",\"12 中文\",\"text\"]",
+    "[\"whole\",2,\"integer\"]",
+  ]
+  for i in 0..<rows.length() {
+    must(json_row(rows[i]) == want[i], "row " + i.to_string() + ": " + json_row(rows[i]))
+  }
+  let mut n = 0
+  let _ = ok(db.query_each("SELECT k, v, typeof(v) FROM t ORDER BY k", [], fn(row : sql::SqlRow) -> Bool {
+    same_readers(row, rows[n], "row " + n.to_string())
+    n += 1
+    true
+  }))
+  must(n == 12, "each row handed over")
+  db.close()
+  r.done()
+}
+
+test "a reader that stops early, fails or reads again inside leaves every statement reset for what comes next" {
+  let r = rig()
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (n INTEGER)"))
+  for i in 0..<10 {
+    let _ = ok(db.run_typed("INSERT INTO t VALUES (?)", params=[sql::SqlParam::Int(i)]))
+  }
+  let q = "SELECT n FROM t ORDER BY n"
+  let mut seen = 0
+  let _ = ok(db.query_each(q, [], fn(_row : sql::SqlRow) -> Bool { seen += 1; seen < 3 }))
+  must(seen == 3, "stopped after the third")
+  // (a statement left stepping would hold the table: a DROP fails "database table is locked")
+  let _ = ok(db.exec("CREATE TABLE u (n INTEGER)"))
+  let _ = ok(db.exec("DROP TABLE u"))
+  // The same statement read again inside its own reader: one of its own meanwhile.
+  let mut pairs = 0
+  let _ = ok(db.query_each(q, [], fn(outer : sql::SqlRow) -> Bool {
+    let _ = ok(db.query_each(q, [], fn(inner : sql::SqlRow) -> Bool {
+      if inner.col_int(0) == outer.col_int(0) { pairs += 1 }
+      true
+    }))
+    true
+  }))
+  must(pairs == 10, "every inner read saw its row: " + pairs.to_string())
+  match db.query_each("SELECT n FROM t WHERE n = ?", [], fn(_r : sql::SqlRow) -> Bool { true }) {
+    sql::SqlResult::Ok(_) => panic("sql_native: a missing parameter was taken")
+    sql::SqlResult::Err(e) => must(e.message.contains("Wrong number of parameters"), e.message)
+  }
+  let mut got = -1
+  let _ = ok(db.query_each("SELECT n FROM t WHERE n = ?", [sql::SqlParam::Int(4)], fn(row : sql::SqlRow) -> Bool { got = row.col_int(0); true }))
+  must(got == 4, "the statement that failed binds again")
+  match db.run("INSERT INTO nope VALUES (1)") {
+    sql::SqlResult::Ok(_) => panic("sql_native: no table")
+    sql::SqlResult::Err(e) => must(e.message.contains("no such table"), e.message)
+  }
+  match db.run("SELECT 1") {
+    sql::SqlResult::Ok(_) => panic("sql_native: run took a statement giving rows")
+    sql::SqlResult::Err(e) => must(e.message.contains("Execute returned results"), e.message)
+  }
+  // A column added after a statement was kept: the statement prepared again reads it.
+  let _ = ok(db.all("SELECT * FROM t LIMIT 1"))
+  let _ = ok(db.exec("ALTER TABLE t ADD COLUMN m TEXT DEFAULT 'x'"))
+  let rows = ok(db.all("SELECT * FROM t LIMIT 1"))
+  must(rows[0].length() == 2 && sql::col_text(rows[0], 1) == "x", json_row(rows[0]))
+  db.close()
+  r.done()
+}
+
+test "statements stay prepared up to the most a connection keeps, used least recently let go first" {
+  let r = rig()
+  let db = ok(sql::Sql::open(r.sh, ":memory:"))
+  must(db.temporary, "in memory")
+  for i in 0..<300 {
+    let rows = ok(db.all("SELECT " + i.to_string()))
+    must(sql::col_int(rows[0], 0) == i, "read " + i.to_string())
+  }
+  must(kept_count(db.id) <= KEPT_MOST && kept_count(db.id) > 0, "kept " + kept_count(db.id).to_string())
+  let (_, _, now, _) = sqlite_ffi::table_use()
+  must(now <= KEPT_MOST.to_int64() + 4L, "statements prepared now: " + now.to_string())
+  db.close()
+  must(kept_count(db.id) == -1, "closed")
+  let (_, _, after, _) = sqlite_ffi::table_use()
+  must(after < now, "its statements finalized as it closed")
+  r.done()
+}
+
+test "a step out of its budget rolls back whole and refuses what follows; budgets are refused where they would roll back another's writes" {
+  let r = rig()
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (n INTEGER)"))
+  let heavy = "INSERT INTO t WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 100000) SELECT x FROM c"
+  match db.within_step(sql::budget(steps=Some(2000L)), fn(s : sql::Sql) -> sql::SqlResult[Int] {
+    let _ = s.run("INSERT INTO t VALUES (1)")
+    match s.run(heavy) {
+      sql::SqlResult::Ok(_) => panic("sql_native: the heavy write ran whole")
+      sql::SqlResult::Err(e) => must(e.message.starts_with(shell::ASK_PREEMPTED), e.message)
+    }
+    match s.run("INSERT INTO t VALUES (2)") {
+      sql::SqlResult::Ok(_) => panic("sql_native: a statement after the step ran out was run")
+      sql::SqlResult::Err(e) => must(e.message.starts_with(shell::ASK_PREEMPTED), e.message)
+    }
+    sql::SqlResult::Ok(0)
+  }) {
+    sql::Within::Out(j) => must(field(j, "by") == "\"steps\"", base_codec::json_stringify(j))
+    _ => panic("sql_native: the step was not out")
+  }
+  let rows = ok(db.all("SELECT count(*) FROM t"))
+  must(sql::col_int(rows[0], 0) == 0, "rolled back whole")
+  match db.run_within(sql::budget(steps=Some(500L)), heavy) {
+    sql::Within::Out(_) => ()
+    _ => panic("sql_native: run_within was not out")
+  }
+  match db.all_within(sql::budget(steps=Some(1000000L)), "SELECT count(*) FROM t") {
+    sql::Within::Done(rows) => must(sql::col_int(rows[0], 0) == 0, "the write out of its budget left nothing")
+    _ => panic("sql_native: all_within")
+  }
+  match db.within_step(sql::budget(steps=Some(1000000L)), fn(s : sql::Sql) -> sql::SqlResult[Int] { s.run("INSERT INTO t VALUES (3)") }) {
+    sql::Within::Done(n) => must(n == 1, "one row")
+    _ => panic("sql_native: a step within its budget")
+  }
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  match db.run_within(sql::budget(steps=Some(1000L)), "INSERT INTO t VALUES (4)") {
+    sql::Within::Refused(w) => must(w == "in_transaction", w)
+    _ => panic("sql_native: a budgeted write inside another's transaction")
+  }
+  match db.all_within(sql::budget(steps=Some(100000L)), "SELECT count(*) FROM t") {
+    sql::Within::Done(rows) => must(sql::col_int(rows[0], 0) == 1, "a read alone runs inside one")
+    _ => panic("sql_native: a budgeted read inside a transaction")
+  }
+  must(ok(db.in_transaction()), "in a transaction")
+  let _ = ok(db.exec("COMMIT"))
+  match db.within_step(sql::budget(steps=Some(0L)), fn(_s : sql::Sql) -> sql::SqlResult[Int] { sql::SqlResult::Ok(1) }) {
+    sql::Within::Out(j) => must(field(j, "by") == "\"steps\"", base_codec::json_stringify(j))
+    _ => panic("sql_native: a step spent as it begins")
+  }
+  db.close()
+  r.done()
+}
+
+test "what is counted and measured: statements, the total, the meter and a turn's top" {
+  let r = rig()
+  let t = sql::statements(r.sh)
+  let at = [0L]
+  t.clock = fn() -> Int64 { at[0] = at[0] + 3L; at[0] }
+  t.mark = "sql.total"
+  t.begin()
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let (calls0, _) = ok(sql::total(r.sh))
+  let _ = ok(db.exec("CREATE TABLE t (n INTEGER)"))
+  let _ = ok(db.run("INSERT INTO t VALUES (?)", params=[base_codec::json_int(1)]))
+  let _ = ok(db.run_typed("INSERT INTO t VALUES (?)", params=[sql::SqlParam::Int(2)]))
+  let _ = ok(db.all("SELECT n FROM t"))
+  let _ = ok(db.query_each("SELECT n FROM t WHERE n > ?", [sql::SqlParam::Int(0)], fn(_r : sql::SqlRow) -> Bool { true }))
+  must(t.calls == 5L && t.write_calls == 3L && t.us == 15L && t.write_us == 9L, "tally " + t.calls.to_string() + "/" + t.write_calls.to_string())
+  match t.marked {
+    Some(shell::AskResult::Ok(j)) => must(field(j, "calls") == calls0.to_string(), base_codec::json_stringify(j))
+    _ => panic("sql_native: no mark")
+  }
+  let (calls1, _) = ok(sql::total(r.sh))
+  must(calls1 - calls0 == 5L, "the total grew by five: " + (calls1 - calls0).to_string())
+  let m = ok(sql::meter(r.sh, take=true))
+  let text = base_codec::json_stringify(m)
+  must(text.contains("INSERT INTO t VALUES (?)") && text.contains("SELECT n FROM t WHERE n > ?"), text)
+  let top = ok(sql::turn_top(r.sh, 60000L))
+  must(base_codec::json_get(top, "top") is Some(base_codec::Json::Arr(_)), base_codec::json_stringify(top))
+  db.close()
+  r.done()
+}
+
+test "a database deleted is closed and gone; attached ones are left; every one closes as the shell stops" {
+  let r = rig()
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (n INTEGER)"))
+  let _ = ok(db.run("INSERT INTO t VALUES (1)"))
+  let other = ok(sql::Sql::attach(r.sh, r.dir + "/databases/side.db", create=true, wait_ms=100))
+  let _ = ok(other.exec("CREATE TABLE s (n INTEGER)"))
+  must(open_count() == 2, "two open")
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  must(open_count() == 1, "its connection closed")
+  match db.all("SELECT 1") {
+    sql::SqlResult::Ok(_) => panic("sql_native: a deleted database still read")
+    sql::SqlResult::Err(e) => must(e.message.starts_with("no database"), e.message)
+  }
+  let again = ok(sql::Sql::open(r.sh, "acct"))
+  let rows = ok(again.all("SELECT count(*) FROM sqlite_master"))
+  must(sql::col_int(rows[0], 0) == 0, "opened again empty")
+  match sql::Sql::open(r.sh, "../x") {
+    sql::SqlResult::Ok(_) => panic("sql_native: a path taken for a name")
+    sql::SqlResult::Err(e) => must(e.message.starts_with("not a database name"), e.message)
+  }
+  close_all()
+  must(open_count() == 0, "every connection closed")
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  let _ = ok(sql::delete_db(r.sh, "side"))
+  r.done()
+}
+
+test "a shell with no directory of its own, or no driver set, is asked as ever" {
+  uninstall()
+  let asked : Array[String] = []
+  let sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_id : Int64, _op : String, _a : base_codec::Json, _b : Option[Bytes]) -> Unit {},
+    fn(op : String, _a : base_codec::Json) -> shell::AskResult {
+      asked.push(op)
+      shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(7))]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  install()
+  let db = ok(sql::Sql::open(sh, "acct"))
+  must(!db.use_native && db.id == 7, "asked of the shell")
+  let mut rows = 0
+  let _ = db.query_each("SELECT 1", [], fn(_r : sql::SqlRow) -> Bool { rows += 1; true })
+  must(asked.join(",") == "sql.open,sql.all", asked.join(","))
+  uninstall()
+}
+
+test "a directory whose path holds ? or # is a path, never a URI's query or fragment, as the shell opens it" {
+  let r = rig(under="/q?mode=ro#x")
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (n INTEGER)"))
+  let _ = ok(db.run_typed("INSERT INTO t VALUES (?)", [sql::SqlParam::Int(1)]))
+  let rows = ok(db.all("PRAGMA database_list"))
+  let file = sql::col_text(rows[0], 2)
+  must(file.ends_with("/q?mode=ro#x/databases/acct.db"), "opened " + file)
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+test "an exec of more than one statement, or one changing the schema, lets the kept statements go; a transaction's own words keep them" {
+  let r = rig()
+  let db = ok(sql::Sql::open(r.sh, ":memory:"))
+  let _ = ok(db.exec("CREATE TABLE t (n INTEGER)"))
+  let _ = ok(db.all("SELECT n FROM t"))
+  let _ = ok(db.all("SELECT count(*) FROM t"))
+  let kept = kept_count(db.id)
+  must(kept == 2, "kept " + kept.to_string())
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  let _ = ok(db.exec("  savepoint s1"))
+  let _ = ok(db.exec("RELEASE SAVEPOINT s1"))
+  let _ = ok(db.exec("/* c */ COMMIT"))
+  must(kept_count(db.id) == kept, "a transaction's words let go of " + (kept - kept_count(db.id)).to_string())
+  let _ = ok(db.exec("BEGIN; CREATE TABLE u (x); COMMIT"))
+  must(kept_count(db.id) == 0, "a batch beginning with BEGIN kept " + kept_count(db.id).to_string())
+  db.close()
+  r.done()
+}
+
+test "a budgeted read inside a transaction that SQLite cannot prepare says SQLite's error, never in_transaction" {
+  let r = rig()
+  let db = ok(sql::Sql::open(r.sh, ":memory:"))
+  let _ = ok(db.exec("CREATE TABLE t (n INTEGER)"))
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  match db.all_within(sql::budget(steps=Some(1000L)), "SELECT nope FROM t") {
+    sql::Within::Failed(e) => must(e.message.contains("no such column"), e.message)
+    sql::Within::Refused(w) => panic("sql_native: refused " + w)
+    _ => panic("sql_native: a read that cannot be prepared ran")
+  }
+  let _ = ok(db.exec("COMMIT"))
+  db.close()
+  r.done()
+}
+
+test "a statement whose last run failed stays kept and runs again; install a second time changes nothing" {
+  let r = rig()
+  install()
+  let db = ok(sql::Sql::open(r.sh, ":memory:"))
+  must(db.use_native, "still the driver's after a second install")
+  let _ = ok(db.exec("CREATE TABLE t (k TEXT PRIMARY KEY)"))
+  let q = "INSERT INTO t VALUES (?)"
+  let _ = ok(db.run_typed(q, [sql::SqlParam::Text("a")]))
+  let kept = kept_count(db.id)
+  let (_, _, before, _) = sqlite_ffi::table_use()
+  match db.run_typed(q, [sql::SqlParam::Text("a")]) {
+    sql::SqlResult::Ok(_) => panic("sql_native: a duplicate key went in")
+    sql::SqlResult::Err(e) => must(e.message.contains("UNIQUE"), e.message)
+  }
+  let _ = ok(db.run_typed(q, [sql::SqlParam::Text("b")]))
+  let (_, _, after, _) = sqlite_ffi::table_use()
+  must(kept_count(db.id) == kept && after == before, "the failed statement was prepared again: " + before.to_string() + " -> " + after.to_string())
+  db.close()
+  r.done()
+}
+
+test "a burst's rows read where they stand: no write lock taken, its own writes read, gone with its rollback" {
+  let r = rig()
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (n INTEGER, s TEXT)"))
+  let _ = ok(db.run_typed("INSERT INTO t VALUES (?, ?)", params=[sql::SqlParam::Int(1), sql::SqlParam::Text("a")]))
+  let burst = sql::Burst::new(db)
+  let seen : Array[String] = []
+  let read_all = fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    b.query_each("SELECT n, s FROM t ORDER BY n", [], fn(row : sql::SqlRow) -> Bool {
+      seen.push(row.col_int(0).to_string() + row.col_text(1))
+      true
+    })
+  }
+  let _ = ok(burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = read_all(b)
+    must(!b.is_open() && !ok(db.in_transaction()), "a read began a transaction")
+    match b.run_typed("INSERT INTO t VALUES (?, ?)", params=[sql::SqlParam::Int(2), sql::SqlParam::Text("b")]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    read_all(b)
+  }))
+  must(seen.join(",") == "1a,1a,2b", seen.join(","))
+  seen.clear()
+  let failed = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = b.run_typed("INSERT INTO t VALUES (?, ?)", params=[sql::SqlParam::Int(3), sql::SqlParam::Text("c")])
+    let _ = read_all(b)
+    b.query_each("SELECT nope FROM t", [], fn(_row : sql::SqlRow) -> Bool { true })
+  })
+  match failed { sql::SqlResult::Ok(_) => panic("sql_native: a failed read was taken"); sql::SqlResult::Err(_) => () }
+  must(seen.join(",") == "1a,2b,3c", "the burst read its own write: " + seen.join(","))
+  seen.clear()
+  let _ = read_all(burst)
+  must(seen.join(",") == "1a,2b" && !ok(db.in_transaction()), "the failed burst rolled back: " + seen.join(","))
+  db.close()
+  r.done()
+}
+
+fn database_bytes(w : World, path : String) -> Bytes {
+  match fs_read_bytes(w, path) {
+    Ok(b) => b
+    Err(e) => panic(e)
+  }
+}
+
+fn change_counter(w : World, path : String) -> Int64 {
+  let b = database_bytes(w, path)
+  must(b.length() >= 100, "SQLite header")
+  let mut value = 0L
+  for i in 24..<28 { value = value * 256L + (b[i].to_int() & 255).to_int64() }
+  value
+}
+
+test "reading an incremental database after a clean close leaves the header and WAL alone" (w : World) {
+  let r = rig()
+  let path = r.dir + "/databases/acct.db"
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (n INTEGER); INSERT INTO t VALUES (1)"))
+  db.close()
+  let before = change_counter(w, path)
+  let read = ok(sql::Sql::open(r.sh, "acct"))
+  must(sql::col_int(ok(read.all("PRAGMA auto_vacuum"))[0], 0) == 2, "still incremental")
+  must(sql::col_text(ok(read.all("PRAGMA journal_mode"))[0], 0) == "wal", "still WAL")
+  must(sql::col_int(ok(read.all("SELECT count(*) FROM t"))[0], 0) == 1, "row kept")
+  must(file_size(path + "-wal") <= 0L, "no WAL frames")
+  read.close()
+  must(change_counter(w, path) == before, "unchanged file counter")
+  let writer = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(writer.run("INSERT INTO t VALUES (2)"))
+  writer.close()
+  let check = ok(sql::Sql::open(r.sh, "acct"))
+  must(sql::col_int(ok(check.all("SELECT sum(n) FROM t"))[0], 0) == 3, "both rows persisted")
+  check.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+test "a FULL database switches to incremental and keeps its rows" {
+  let r = rig()
+  ok(sql::Sql::open(r.sh, "seed")).close()
+  let _ = ok(sql::delete_db(r.sh, "seed"))
+  let db = ok(sql::Sql::attach(r.sh, r.dir + "/databases/full.db", create=true, wait_ms=100))
+  let _ = ok(db.exec("PRAGMA auto_vacuum = FULL; PRAGMA journal_mode = WAL; CREATE TABLE t (n); INSERT INTO t VALUES (7)"))
+  must(sql::col_int(ok(db.all("PRAGMA auto_vacuum"))[0], 0) == 1, "started FULL")
+  db.close()
+  let next = ok(sql::Sql::open(r.sh, "full"))
+  must(sql::col_int(ok(next.all("PRAGMA auto_vacuum"))[0], 0) == 2, "changed to incremental")
+  must(sql::col_int(ok(next.all("SELECT n FROM t"))[0], 0) == 7, "row kept")
+  next.close()
+  let _ = ok(sql::delete_db(r.sh, "full"))
+  r.done()
+}
+
+test "a restart recovers committed rows from the WAL and accepts new writes" (w : World) {
+  let r = rig()
+  let db = ok(sql::Sql::open(r.sh, "source"))
+  let _ = ok(db.exec("PRAGMA wal_autocheckpoint = 0; CREATE TABLE t (n); INSERT INTO t VALUES (7)"))
+  let dir = r.dir + "/databases/"
+  must(file_size(dir + "source.db-wal") > 32L, "committed frames")
+  // Copy both files before close checkpoints the row. No writer runs during the copy.
+  for suffix in [".db", ".db-wal"] {
+    let bytes = database_bytes(w, dir + "source" + suffix)
+    match fs_write_bytes(w, dir + "copy" + suffix, bytes) { Ok(_) => (); Err(e) => panic(e) }
+  }
+  db.close()
+  let next = ok(sql::Sql::open(r.sh, "copy"))
+  must(sql::col_int(ok(next.all("PRAGMA auto_vacuum"))[0], 0) == 2, "still incremental")
+  must(sql::col_int(ok(next.all("SELECT n FROM t"))[0], 0) == 7, "row recovered")
+  let _ = ok(next.run("INSERT INTO t VALUES (8)"))
+  must(sql::col_int(ok(next.all("SELECT sum(n) FROM t"))[0], 0) == 15, "both rows")
+  next.close()
+  let _ = ok(sql::delete_db(r.sh, "copy"))
+  let _ = ok(sql::delete_db(r.sh, "source"))
+  r.done()
+}
+
+test "a new in-memory database uses incremental mode and a memory journal" {
+  let r = rig()
+  let db = ok(sql::Sql::open(r.sh, ":memory:"))
+  must(sql::col_int(ok(db.all("PRAGMA auto_vacuum"))[0], 0) == 2, "incremental")
+  must(sql::col_text(ok(db.all("PRAGMA journal_mode"))[0], 0) == "memory", "memory journal")
+  let _ = ok(db.exec("CREATE TABLE t (n); INSERT INTO t VALUES (7)"))
+  must(sql::col_int(ok(db.all("SELECT n FROM t"))[0], 0) == 7, "row read")
+  db.close()
+  r.done()
+}
+
+test "opening an invalid file releases the connection and its statements" (w : World) {
+  let r = rig()
+  let path = r.dir + "/databases/bad.db"
+  ok(sql::Sql::open(r.sh, "bad")).close()
+  match fs_write_bytes(w, path, Bytes::new(4096)) { Ok(_) => (); Err(e) => panic(e) }
+  let (dbs, _, stmts, _) = sqlite_ffi::table_use()
+  must(sql::Sql::open(r.sh, "bad") is sql::SqlResult::Err(_), "invalid header refused")
+  let (after, _, kept, _) = sqlite_ffi::table_use()
+  must(after == dbs && kept == stmts, "no handles left open")
+  ok(sql::Sql::open(r.sh, "good")).close()
+  let _ = ok(sql::delete_db(r.sh, "bad"))
+  let _ = ok(sql::delete_db(r.sh, "good"))
+  r.done()
+}
+
+test "an account's database made new keeps its free pages at its end from its first page; one made before opens as it was, nothing rewritten" (w : World) {
+  let r = rig()
+  let fresh = ok(sql::Sql::open(r.sh, "acct"))
+  let rows = ok(fresh.all("PRAGMA auto_vacuum"))
+  must(sql::col_int(rows[0], 0) == 2, "made INCREMENTAL: " + sql::col_int(rows[0], 0).to_string())
+  must(sql::col_text(ok(fresh.all("PRAGMA journal_mode"))[0], 0) == "wal", "in WAL")
+  must(sql::col_int(ok(fresh.all("PRAGMA synchronous"))[0], 0) == 1, "normal sync")
+  // (held from other processes either way: `EXCLUSIVE`, `unix-excl` on Unix, or `<path>-lock` on Windows where the
+  // worker gives the WAL back, which wal_worker_test.pion holds to its contract)
+  let locking = sql::col_text(ok(fresh.all("PRAGMA locking_mode"))[0], 0)
+  must(locking == (if wal_worker_of(fresh.id) > 0L { "normal" } else { "exclusive" }), "locking mode " + locking)
+  must((wal_worker_of(fresh.id) > 0L) == wal_worker_usable(), "the worker where the SQLite linked can")
+  must(sql::col_int(ok(fresh.all("PRAGMA recursive_triggers"))[0], 0) == 0, "recursive triggers off")
+  let _ = ok(fresh.exec("CREATE TABLE t (n INTEGER)"))
+  must(sql::col_int(ok(fresh.all("PRAGMA auto_vacuum"))[0], 0) == 2, "kept so once written")
+  fresh.close()
+  // (as an older build left one: its first page written in WAL before `auto_vacuum` was asked, some of it free)
+  let old = ok(sql::Sql::attach(r.sh, r.dir + "/databases/old.db", create=true, wait_ms=100))
+  let _ = ok(old.exec("PRAGMA auto_vacuum = NONE; PRAGMA journal_mode = WAL; CREATE TABLE kept (x); CREATE TABLE gone (x); INSERT INTO gone SELECT zeroblob(4000) FROM (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 64) SELECT i FROM n); DROP TABLE gone;"))
+  must(sql::col_int(ok(old.all("PRAGMA auto_vacuum"))[0], 0) == 0, "made NONE")
+  let free = sql::col_int(ok(old.all("PRAGMA freelist_count"))[0], 0)
+  must(free > 0, "some of it free")
+  old.close()
+  let path = r.dir + "/databases/old.db"
+  let before = change_counter(w, path)
+  let again = ok(sql::Sql::open(r.sh, "old"))
+  must(sql::col_int(ok(again.all("PRAGMA auto_vacuum"))[0], 0) == 0, "kept NONE")
+  must(sql::col_int(ok(again.all("PRAGMA freelist_count"))[0], 0) == free, "nothing rewritten")
+  must(sql::col_text(ok(again.all("PRAGMA journal_mode"))[0], 0) == "wal", "in WAL")
+  must(file_size(path + "-wal") <= 0L, "no WAL frames for NONE")
+  again.close()
+  must(change_counter(w, path) == before, "unchanged NONE file counter")
+  let writer = ok(sql::Sql::open(r.sh, "old"))
+  let _ = ok(writer.run("INSERT INTO kept VALUES (1)"))
+  must(sql::col_int(ok(writer.all("SELECT count(*) FROM kept"))[0], 0) == 1, "written as ever")
+  writer.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  let _ = ok(sql::delete_db(r.sh, "old"))
+  r.done()
+}
+
+test "the pages read in from a file are counted, only ever growing: the connections closed keep theirs, the mark says them" {
+  let r = rig("-misses")
+  let t = sql::statements(r.sh)
+  t.mark = "sql.total"
+  t.begin()
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (n INTEGER PRIMARY KEY, body TEXT)"))
+  let parts : Array[String] = []
+  for _i in 0..<3000 { parts.push("x") }
+  let body = parts.join("")
+  let _ = ok(db.exec("BEGIN"))
+  for i in 0..<400 {
+    let _ = ok(db.run_typed("INSERT INTO t VALUES (?, ?)", params=[sql::SqlParam::Int(i), sql::SqlParam::Text(body)]))
+  }
+  let _ = ok(db.exec("COMMIT"))
+  match t.marked {
+    Some(shell::AskResult::Ok(j)) => must(sql::mark_cache_miss(j) is Some(_), "the mark says its pages read in: " + base_codec::json_stringify(j))
+    _ => panic("sql_native: no mark")
+  }
+  db.close()
+  let before = sql::total_cache_misses(r.sh).unwrap_or(-1L)
+  must(before >= 0L, "said of a native shell")
+  // (a connection anew reads every page of the table in from the file)
+  let cold = ok(sql::Sql::open(r.sh, "acct"))
+  let rows = ok(cold.all("SELECT count(*), sum(length(body)) FROM t"))
+  must(sql::col_int(rows[0], 0) == 400, "rows read")
+  let open_now = sql::total_cache_misses(r.sh).unwrap_or(-1L)
+  must(open_now - before >= 300L, "the table's pages read in: " + (open_now - before).to_string())
+  cold.close()
+  let after = sql::total_cache_misses(r.sh).unwrap_or(-1L)
+  must(after == open_now, "a connection closed keeps what it read in: " + after.to_string() + " vs " + open_now.to_string())
+  close_all()
+  must(sql::total_cache_misses(r.sh).unwrap_or(-1L) == after, "every one closed: none lost")
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+test "a PASSIVE checkpoint read as rows moves the file's log into the database and keeps every statement prepared; exec lets them go" {
+  let r = rig("-ckpt")
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (n INTEGER PRIMARY KEY, body TEXT)"))
+  let parts : Array[String] = []
+  for _i in 0..<2000 { parts.push("x") }
+  let body = parts.join("")
+  for i in 0..<200 {
+    let _ = ok(db.run_typed("INSERT INTO t VALUES (?, ?)", params=[sql::SqlParam::Int(i), sql::SqlParam::Text(body)]))
+  }
+  let _ = ok(db.all("SELECT count(*) FROM t"))
+  let kept = kept_count(db.id)
+  must(kept >= 2, "kept " + kept.to_string())
+  // (busy, frames in the log, frames moved into the database)
+  let said : Array[(Int, Int, Int)] = []
+  let ask = fn() -> Unit {
+    let _ = ok(db.query_each("PRAGMA wal_checkpoint(PASSIVE)", [], fn(row : sql::SqlRow) -> Bool {
+      said.push((row.col_int(0), row.col_int(1), row.col_int(2)))
+      true
+    }))
+  }
+  ask()
+  must(said.length() == 1, "one row")
+  // (where the worker gives the WAL back: busy, answered with no statement, while it is at it; asked again after)
+  let h = wal_worker_of(db.id)
+  if h > 0L {
+    let (b0, l0, _) = said[0]
+    must(b0 == 1 && l0 > 0 && kept_count(db.id) == kept, "busy, no statement kept for it")
+    must(ww_settle(h, 1) == 1, "the worker gave it back")
+    said.clear()
+    ask()
+    must(said.length() == 1, "one row again")
+  }
+  let (busy, log, moved) = said[0]
+  must(busy == 0 && log > 0 && moved == log, "the log moved whole: " + busy.to_string() + " " + log.to_string() + " " + moved.to_string())
+  must(kept_count(db.id) == kept + 1, "every statement kept, the checkpoint's too: " + kept_count(db.id).to_string())
+  // (the next commit begins the log again from its start: a few frames, not what was there before)
+  let _ = ok(db.run_typed("INSERT INTO t VALUES (?, ?)", params=[sql::SqlParam::Int(1000), sql::SqlParam::Text("y")]))
+  let after : Array[Int] = []
+  let _ = ok(db.query_each("PRAGMA wal_checkpoint(PASSIVE)", [], fn(row : sql::SqlRow) -> Bool {
+    after.push(row.col_int(1))
+    true
+  }))
+  must(after.length() == 1 && after[0] > 0 && after[0] < log, "the log begun again: " + after[0].to_string() + " of " + log.to_string())
+  must(sql::col_int(ok(db.all("SELECT count(*) FROM t"))[0], 0) == 201, "every row read")
+  // (an exec of it lets every statement the connection keeps go: why the core reads it as rows)
+  let _ = ok(db.exec("PRAGMA wal_checkpoint(PASSIVE)"))
+  must(kept_count(db.id) == 0, "exec let them go: " + kept_count(db.id).to_string())
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+test "WAL samples count bound bytes across commits until a checkpoint and expire on read" {
+  let r = rig()
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v)"))
+  let take = fn() -> base_codec::Json {
+    let j = ok(sql::turn_top(r.sh, 60000L))
+    base_codec::json_get(j, "wal").unwrap_or(base_codec::json_null())
+  }
+  let n = fn(j : base_codec::Json, k : String) -> Int64 {
+    match base_codec::json_get(j, k) { Some(base_codec::Json::Num(d, _)) => d.to_int64(); _ => panic(k) }
+  }
+  let path = r.dir + "/databases/acct.db"
+  let _ = ok(sql::meter(r.sh, take=true))
+  for i in 1..<3 {
+    let _ = ok(db.exec("BEGIN IMMEDIATE"))
+    let _ = ok(db.run_typed("INSERT INTO t VALUES (?, ?)", params=[sql::SqlParam::Text("字" + i.to_string()), sql::SqlParam::Blob(Bytes::new(2044))]))
+    let _ = ok(db.exec("COMMIT"))
+    let w = take()
+    must(n(w, "walWrittenKb") == i.to_int64() * 2L, base_codec::json_stringify(w))
+    must(n(w, "commitMs") >= 0L && n(w, "commitDbGrowthKb") == 0L, "commit")
+    let after = file_size(path + "-wal")
+    must(n(w, "walKb") == after / 1024L && after > 0L, "file size")
+    must(take() is base_codec::Json::Null, "stale commit")
+  }
+  let _ = ok(db.run_typed("UPDATE t SET v = ? WHERE 0", params=[sql::SqlParam::Blob(Bytes::new(8192))]))
+  let peek = field(ok(sql::meter(r.sh)), "writeTop")
+  let taken = ok(sql::meter(r.sh, take=true))
+  must(peek == field(taken, "writeTop"), "peek preserves the window")
+  match base_codec::json_get(taken, "writeTop") {
+    Some(base_codec::Json::Arr(a)) => must(a.length() == 1 && field(a[0], "calls") == "2" && field(a[0], "bytes") == "4096" && field(a[0], "kb") == "4", peek)
+    _ => panic("missing writeTop")
+  }
+  must(field(ok(sql::meter(r.sh)), "writeTop") == "", "empty after take")
+  ww_passive_home(db)
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  let _ = ok(db.exec("COMMIT"))
+  must(n(take(), "walWrittenKb") == 0L, "checkpoint")
+  let _ = ok(db.all("PRAGMA wal_autocheckpoint = 1"))
+  let before = file_size(path)
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  let _ = ok(db.run_typed("INSERT INTO t VALUES ('large', ?)", params=[sql::SqlParam::Blob(Bytes::new(131072))]))
+  let _ = ok(db.exec("COMMIT"))
+  let growth = (file_size(path) - before) / 1024L
+  let w = take()
+  must(growth > 0L && n(w, "commitDbGrowthKb") == growth && n(w, "walWrittenKb") == 128L, base_codec::json_stringify(w))
+  let c = match conn_of(db.id) { Ok(c) => c; Err(_) => panic("connection") }
+  let now = clock_monotonic_us()
+  c.note_commit(now - PEAK_TTL_US - 1L, SLOW_COMMIT_US + 1000L)
+  c.note_commit(now, SLOW_COMMIT_US)
+  must(c.peak_commit_us == SLOW_COMMIT_US && c.peak_commit_wal_bytes > 0L, "expired peak")
+  c.note_commit(now, 10L)
+  must(c.last_commit_wal_bytes == -1L && !c.last_commit_has_db_growth, "fast commit")
+  must(n(take(), "commitMs") == SLOW_COMMIT_US / 1000L, "slowest commit")
+  c.note_commit(now - PEAK_TTL_US, 10L)
+  must(base_codec::json_get(ok(sql::turn_top(r.sh, 100L)), "wal").is_none(), "outside turn")
+  let mem = ok(sql::Sql::open(r.sh, ":memory:"))
+  let _ = ok(mem.exec("BEGIN IMMEDIATE"))
+  let _ = ok(mem.exec("COMMIT"))
+  must(take() is base_codec::Json::Null, "memory")
+  mem.close()
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+test "write bytes reserve one overflow key and break ties by fingerprint" {
+  let r = rig()
+  let st = state()
+  for i in 0..<258 {
+    note_write_bytes(st, "fp" + i.to_string(), "stmt", 512L)
+  }
+  note_write_bytes(st, "fp2", "stmt", 1L)
+  must(st.write_bytes.length() == 256, "bounded")
+  match write_top(st) {
+    base_codec::Json::Arr(a) => {
+      must(a.length() == 4 && field(a[0], "fp") == "\"other\"" && field(a[0], "bytes") == "1536" && field(a[0], "calls") == "3", "overflow")
+      must(field(a[1], "bytes") == "513" && field(a[2], "kb") == "1", "exact and rounded")
+      must(field(a[2], "fp") == "\"fp0\"" && field(a[3], "fp") == "\"fp1\"", "ties")
+    }
+    _ => panic("writeTop")
+  }
+  r.done()
+  must(st.write_bytes.length() == 0, "uninstall")
+}
+
+test "write samples keep whole UTF-8 characters at the 120 byte limit" {
+  let r = rig()
+  let st = state()
+  let mut prefix = "UPDATE t SET v = ? /*"
+  while prefix.length() < 119 { prefix = prefix + "x" }
+  note_write_bytes(st, "utf8", prefix + "€*/", 1L)
+  match st.write_bytes.get("utf8") {
+    Some(item) => must(item.0 == prefix, "drop the partial character")
+    None => panic("missing sample")
+  }
+  r.done()
+}
+
+test "only a complete checkpoint clears the native byte count" {
+  let r = rig()
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (v TEXT)"))
+  db.close()
+  let path = r.dir + "/databases/acct.db"
+  let writer = ok(sql::Sql::attach(r.sh, path, wait_ms=0))
+  let reader = ok(sql::Sql::attach(r.sh, path, wait_ms=0))
+  let c = match conn_of(writer.id) { Ok(v) => v; Err(_) => panic("connection") }
+  // Attached handles share the file but do not meter bound bytes. Seed the count.
+  c.wal_written_bytes = 42L
+  let _ = ok(writer.run("INSERT INTO t VALUES ('first')"))
+  let _ = ok(reader.exec("BEGIN IMMEDIATE"))
+  must(writer.wal_checkpoint("PRAGMA wal_checkpoint(TRUNCATE)") is sql::WalCheckpoint::Busy(_, _), "writer busy")
+  must(c.wal_written_bytes == 42L, "busy keeps bytes")
+  let _ = ok(reader.exec("ROLLBACK"))
+  let _ = ok(reader.exec("BEGIN"))
+  let _ = ok(reader.all("SELECT * FROM t"))
+  let _ = ok(writer.run("INSERT INTO t VALUES ('next')"))
+  must(writer.wal_checkpoint("PRAGMA wal_checkpoint(PASSIVE)") is sql::WalCheckpoint::Partial(_, _), "reader pins frames")
+  must(c.wal_written_bytes == 42L, "partial keeps bytes")
+  let _ = ok(reader.exec("COMMIT"))
+  reader.close()
+  must(writer.wal_checkpoint("PRAGMA wal_checkpoint(PASSIVE)") is sql::WalCheckpoint::Complete(_), "released")
+  must(c.wal_written_bytes == 0L, "complete clears bytes")
+  let _ = ok(writer.all("PRAGMA journal_mode = DELETE"))
+  c.wal_written_bytes = 73L
+  must(writer.wal_checkpoint("PRAGMA wal_checkpoint(PASSIVE)") is sql::WalCheckpoint::NonWal, "no WAL")
+  for stmt in ["SELECT 0, 1, 1 WHERE 0", "SELECT 0, 1, 1 UNION ALL SELECT 0, 1, 1", "SELECT 0, 1", "SELECT 0, 1.0, 1", "SELECT NULL, 1, 1", "SELECT 0, '1', 1", "SELECT 0, 1, 1.2"] {
+    must(writer.wal_checkpoint(stmt) is sql::WalCheckpoint::Invalid, stmt)
+  }
+  must(c.wal_written_bytes == 73L, "unavailable or invalid keeps bytes")
+  writer.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}

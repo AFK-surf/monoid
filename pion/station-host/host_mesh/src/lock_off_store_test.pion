@@ -2,6 +2,7 @@ import "base_codec"
 import "form"
 import "station_cloud"
 import "station_mesh"
+import "station_common"
 
 // The record of a lock turned off here (`<lock>.off`) read in three states (kept, none, unreadable or broken) by the
 // store, the peer sync and the member door: an unreadable one is never taken as none, a retry it holds outlives its
@@ -18,7 +19,7 @@ fn lo_plane(store : station_cloud::CloudStore, tag : Int, id : String, online : 
     net: net, front: if online { Some(FrontLink::new("/lo" + tag.to_string() + "/front.sock", tag)) } else { None },
     forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
     inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: lp_seed(tag), id: id }),
-    version: "0.1.9300", serial: 0L, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: [], next: 0L, last: "",
+    version: "0.1.9300", serial: 0L, dark_wake_paused: false, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: station_common::FifoQueue::new(), next: 0L, last: "",
     said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),
     person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
     ways: station_mesh::WaysStore::new("", []), ways_sync: WaysSyncState::new(), tools: PresenceTools::new(""), cloud_entry: CloudEntryWatch::new(""),
@@ -177,7 +178,7 @@ test "an OffKept answer met by an unreadable .off backs off instead of being don
     ("seq", base_codec::json_int(0)), ("hash", base_codec::json_str(gen.hash)), ("genesis", base_codec::json_str(gen.hash)),
     ("hashes", base_codec::json_arr([base_codec::json_str(gen.hash)])),
   ])
-  let _ = plane.lock_sync.replies.send(PeerReply::{ token: 7L, result: Ok(PeerAnswer::of(kept, None)), unreached: false, stopped: false, stopping: false, no_bytes: false })
+  let _ = plane.lock_sync.replies.send(PeerReply::{ token: 7L, result: Ok(PeerAnswer::of(kept, None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
   plane.drain_lock_sync_replies(500L, 1700000210L)
   debug_assert(plane.lock_sync.level.get(key) is None, "OffKept read failure is not done")
   debug_assert(plane.lock_sync.retries.contains(key) && !plane.lock_sync.inflight.contains(key), "OffKept read failure backs off")
@@ -262,7 +263,7 @@ test "a disable committed by .off answers 200 and tells the stations even when t
   let dis_raw = match sign_lock_entry_json(ws, 1L, Some(gen.hash), "disable", "{}", owner) { Ok((_, r)) => r; Err(_) => "{}" }
   let plane = lo_plane(store, 260, st_a, false)
   let ep = lp_pub_hex(lp_seed(263))
-  let viewer = Viewer::{ sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(owner_pk), lock_proof: Some(lp_proof(ws, owner, ep)) }
+  let viewer = Viewer::{ managed_by_org: false, org_mode: "", sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(owner_pk), lock_proof: Some(lp_proof(ws, owner, ep)) }
   fs.fail_remove_suffix = "lock.json"
   let (status, body) = plane.lock_route(viewer, "POST", "", "{\"entries\":[" + dis_raw + "]}", 1000L, 1700000410L)
   fs.fail_remove_suffix = ""
@@ -483,7 +484,7 @@ test "a pinned moved chain whose root's log turned it off still exchanges lock.k
     ("logs", form::Json::Arr([form::Json::Arr([p_gen, e_open, e_st, e_off])])),
     ("bodies", form::Json::Arr([b_open, b_st, b_off])),
   ])
-  let viewer = Viewer::{ sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(lp_pub_hex(owner)), lock_proof: Some(lp_proof(ws, owner, ep)) }
+  let viewer = Viewer::{ managed_by_org: false, org_mode: "", sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(lp_pub_hex(owner)), lock_proof: Some(lp_proof(ws, owner, ep)) }
   let store_a = station_cloud::CloudStore::open("/a", fs_a.as_fs())
   let store_b = station_cloud::CloudStore::open("/b", fs_b.as_fs())
   store_a.peers_current = true

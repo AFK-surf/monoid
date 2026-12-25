@@ -247,6 +247,76 @@ test "drive_process_watch serves a follower or an ask there at its start with on
   debug_assert(told(a) == 503, "the ask still waiting on its second look refused as the watch stops")
 }
 
+test "drive_process_watch catches a follower joining right before oom_due_now and still advances oom_due while followed" {
+  // 1. Follower joins after startup `lp.oom_due = now()` and before the single `if h.has_followers() && lp.due < 0L` check:
+  //    serves one look immediately with zero OOM sample before it.
+  let h = ProcessWatchHandle::new(4)
+  let ch_ref : Array[Channel[String]] = []
+  let now_calls = AtomicInt::new(0)
+  let looks = AtomicInt::new(0)
+  let samples = AtomicInt::new(0)
+  let mut told_first = ""
+  let mut stopped = false
+  let lp = WatchLoop::new()
+  drive_process_watch(
+    h,
+    lp,
+    fn() -> Int64 {
+      if now_calls.fetch_add(1) == 1 {
+        if let Some(c) = h.follow(1L) { ch_ref.push(c) }
+      }
+      1000L
+    },
+    fn() -> Unit { let _ = looks.fetch_add(1) },
+    chores=fn() -> Unit {
+      if !stopped {
+        if ch_ref.length() == 1 {
+          match ch_ref[0].try_recv() { Ok(Some(text)) => told_first = text; _ => () }
+        }
+        stopped = true
+        h.stop()
+      }
+    },
+    oom_sample=Some(fn() -> Unit { let _ = samples.fetch_add(1) }),
+  )
+  debug_assert(ch_ref.length() == 1, "follower attached during loop")
+  debug_assert(looks.load() == 1 && samples.load() == 0, "late follower before branch gets one look and zero OOM sample: " + looks.load().to_string() + "/" + samples.load().to_string())
+  debug_assert(told_first.contains("\"at\":null"), "late follower notified before chores: " + told_first)
+  debug_assert(lp.due == 1000L + FIRST_MS && lp.oom_due == 1000L + OOM_WATCH_MS, "both deadlines moved forward")
+
+  // 2. Active follower with `lp.due >= 0L` already scheduled and `lp.oom_due <= now`:
+  //    must NOT skip `oom_due_now` (otherwise `next_due() <= at` pins `recv_timeout(0)` in a 100% CPU loop).
+  let h2 = ProcessWatchHandle::new(4)
+  let _ = match h2.follow(1L) { Some(c) => c; None => panic("follow failed") }
+  let lp2 = WatchLoop::new()
+  lp2.due = 15000L
+  let looks2 = AtomicInt::new(0)
+  let samples2 = AtomicInt::new(0)
+  let mut tick = 0
+  let mut stopped2 = false
+  drive_process_watch(
+    h2,
+    lp2,
+    fn() -> Int64 {
+      tick += 1
+      // First call sets `lp2.oom_due = 1000L`; advance to 11000L so `oom_due <= now < lp2.due`.
+      if tick == 1 { 1000L } else { 11000L }
+    },
+    fn() -> Unit { let _ = looks2.fetch_add(1) },
+    chores=fn() -> Unit { if !stopped2 { stopped2 = true; h2.stop() } },
+    oom_sample=Some(fn() -> Unit { let _ = samples2.fetch_add(1) }),
+  )
+  debug_assert(looks2.load() == 0 && samples2.load() == 1, "active follower with future look still runs due OOM sample: " + looks2.load().to_string() + "/" + samples2.load().to_string())
+  debug_assert(lp2.oom_due == 11000L + OOM_WATCH_MS, "oom_due advanced past now: " + lp2.oom_due.to_string())
+  debug_assert(lp2.next_due() == 15000L, "next_due stays strictly in the future (no recv_timeout(0) spin): " + lp2.next_due().to_string())
+
+  // 3. `is_recent_oom_seen` freshness window for reusing `oom_sample_once`'s `Seen`.
+  debug_assert(is_recent_oom_seen(1000L, 1000L), "same ms is fresh")
+  debug_assert(is_recent_oom_seen(1000L, 1000L + FIRST_MS - 1L), "just under FIRST_MS is fresh")
+  debug_assert(!is_recent_oom_seen(1000L, 1000L + FIRST_MS), "at FIRST_MS is expired")
+  debug_assert(!is_recent_oom_seen(1000L, 999L), "clock rollback is expired")
+}
+
 test "parity(process-jobs-index): load_running_jobs_with bypasses small queues, answers immediately, signals >32, and stops after ready" {
   let st = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = st.db
@@ -348,8 +418,8 @@ test "parity(resources-watch): parse_nettop, per-PID network deltas, and Info.pl
   plists.set("/Applications/monoid beta.app/Contents/Info.plist", "<string>build.monoid.desktop.beta</string>")
   plists.set("/Applications/Other.app/Contents/Info.plist", "<string>build.monoid.other</string>")
   let is_app = fn(cmd : String) -> Bool {
-    bundles.check_deferred(cmd, fn(p : String, cb : (String) -> Unit) -> Unit {
-      if let Some(body) = plists.get(p) { cb(body) }
+    bundles.check_bundle(cmd, fn(p : String, bundle : String) -> Unit {
+      if let Some(body) = plists.get(p) { bundles.loaded(bundle, body) }
     })
   }
   // Prime non-blocking cache on first look (returns false without blocking), then second look sees true.
@@ -404,22 +474,22 @@ test "parity(resources-watch): parse_nettop, per-PID network deltas, and Info.pl
   // 3. AppBundles deferred non-blocking lookup + single read per bundle + monoid/still.fail/other (resources-watch.test.ts:354-382)
   let deferred = AppBundles::new()
   let asked : Array[String] = []
-  let pending : Array[(String) -> Unit] = []
+  let pending : Array[String] = []
   let app_cmd = "/Applications/still.fail.app/Contents/MacOS/still.fail"
-  let sched = fn(path : String, cb : (String) -> Unit) -> Unit { asked.push(path); pending.push(cb) }
-  debug_assert(!deferred.check_deferred(app_cmd, sched), "not known yet -> false without waiting")
-  debug_assert(!deferred.check_deferred(app_cmd + " --child", sched), "second call before resolve -> false")
+  let sched = fn(path : String, bundle : String) -> Unit { asked.push(path); pending.push(bundle) }
+  debug_assert(!deferred.check_bundle(app_cmd, sched), "not known yet -> false without waiting")
+  debug_assert(!deferred.check_bundle(app_cmd + " --child", sched), "second call before resolve -> false")
   debug_assert(asked.length() == 1 && asked[0] == "/Applications/still.fail.app/Contents/Info.plist", "each bundle read once")
-  (pending[0])("<string>fail.still.desktop.beta</string>")
-  debug_assert(deferred.check_deferred(app_cmd, sched), "true once resolved")
-  debug_assert(!deferred.check_deferred("/usr/bin/node", sched), "non-bundle is false")
+  deferred.loaded(pending[0], "<string>fail.still.desktop.beta</string>")
+  debug_assert(deferred.check_bundle(app_cmd, sched), "true once resolved")
+  debug_assert(!deferred.check_bundle("/usr/bin/node", sched), "non-bundle is false")
 
   let b2 = AppBundles::new()
   let chk = fn(cmd : String) -> Bool {
-    let _ = b2.check_deferred(cmd, fn(p : String, cb : (String) -> Unit) -> Unit {
-      if let Some(body) = plists.get(p) { cb(body) }
+    let _ = b2.check_bundle(cmd, fn(p : String, bundle : String) -> Unit {
+      if let Some(body) = plists.get(p) { b2.loaded(bundle, body) }
     })
-    b2.check_deferred(cmd, fn(_p : String, _cb : (String) -> Unit) -> Unit {})
+    b2.check_bundle(cmd, fn(_p : String, _bundle : String) -> Unit {})
   }
   debug_assert(chk("/Applications/monoid.app/Contents/MacOS/x"), "build.monoid.desktop -> true")
   debug_assert(chk("/Applications/monoid beta.app/Contents/MacOS/x"), "build.monoid.desktop.beta -> true")

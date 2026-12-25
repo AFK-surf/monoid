@@ -197,3 +197,95 @@ test "vault_core ML-DSA-87-v2 upgrade ignores legacy ML-DSA-87 false negative in
   pqv_assert(sig_over(sig_json, msg, cache=Some(c2)), "cold restart reuses persisted ML-DSA-87-v2 verdict")
   pqv_assert(host_calls == 1 && c2.count == 0, "cold restart must not call host again")
 }
+
+test "vault_core took helpers verify ML-DSA-87 vaults and box certs through checks" {
+  let ws = "ws-pq"
+  let owner = "u-alice"
+  let dev1 = pqv_repeat("1", 64)
+  let dev2 = pqv_repeat("2", 64)
+  let key1 = "ml-dsa-87:" + pqv_repeat("A", 3456)
+  let key2 = "ml-dsa-87:" + pqv_repeat("B", 3456)
+  let good_sig = pqv_repeat("A", 6169) + "Q"
+  let box_pub = "x25519:ce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d59"
+  let mk_sig = fn(k : String) -> form::Json {
+    form::Json::Obj([
+      ("key", form::Json::Str(k)),
+      ("alg", form::Json::Str("ML-DSA-87")),
+      ("sig", form::Json::Str(good_sig)),
+    ])
+  }
+  let mk_cert = fn(dev : String, k : String) -> form::Json {
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)),
+      ("ws", form::Json::Str(ws)),
+      ("device", form::Json::Str(dev)),
+      ("box", form::Json::Str(box_pub)),
+      ("at", form::Json::Num(1.0)),
+      ("sig", mk_sig(k)),
+    ])
+  }
+  let cert1 = mk_cert(dev1, key1)
+  let cert2 = mk_cert(dev2, key2)
+  let v = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("id", form::Json::Str("v_01HZZZZZZZZZZZZZZZZZZZZZZZ")),
+    ("name", form::Json::Str("Personal")),
+    ("owner", form::Json::Str(owner)),
+    ("members", form::Json::Arr([form::Json::Str(owner)])),
+    ("seq", form::Json::Num(0.0)),
+    ("epoch", form::Json::Num(0.0)),
+    (
+      "keys",
+      form::Json::Arr([
+        form::Json::Obj([("cert", cert1), ("wrapped", form::Json::Str("d3JhcHBlZDE"))]),
+        form::Json::Obj([("cert", cert2), ("wrapped", form::Json::Str("d3JhcHBlZDI"))]),
+      ]),
+    ),
+    ("at", form::Json::Num(1.0)),
+    ("sig", mk_sig(key1)),
+  ])
+
+  let mk_lock = fn(include_dev2 : Bool) -> vault::LockView {
+    let members : form::OrderedMap[Bool] = form::OrderedMap::new()
+    let roles : form::OrderedMap[String] = form::OrderedMap::new()
+    members.set(owner, true)
+    roles.set(owner, "owner")
+    let devices : form::OrderedMap[vault::Device] = form::OrderedMap::new()
+    let sign_keys : form::OrderedMap[Array[String]] = form::OrderedMap::new()
+    devices.set(dev1, vault::Device::{ sub: owner, kind: "app", sign_key: Some(key1), own: true })
+    sign_keys.set(dev1, [key1])
+    if include_dev2 {
+      devices.set(dev2, vault::Device::{ sub: owner, kind: "app", sign_key: Some(key2), own: true })
+      sign_keys.set(dev2, [key2])
+    }
+    vault::LockView::{ ws, members, roles, devices, sign_keys, extra_devices: [] }
+  }
+  let lock_both = mk_lock(true)
+  let lock_one = mk_lock(false)
+
+  let cache = VerifiedCache::new()
+  cache.check_with(Some(HostCheck::{
+    check: fn(alg : String, pk : Bytes, sig : Bytes, _m : Bytes) -> Option[Bool] {
+      if alg == "ML-DSA-87" && pk.length() == 2592 && sig.length() == 4627 {
+        Some(true)
+      } else {
+        Some(false)
+      }
+    },
+  }))
+  let checks = vault_crypto(cache=Some(cache))
+
+  // Default vault_crypto() has no host verifier, so ML-DSA-87 fails closed.
+  pqv_assert(!vault_trusted_by(lock_both, v), "default checks must reject ML-DSA-87 vault")
+  pqv_assert(keys_gone(lock_both, v), "default checks treat ML-DSA-87 certs as gone")
+  pqv_assert(signed_by_current(lock_one, v).is_none(), "default checks reject signed_by_current for ML-DSA-87")
+
+  // With host-backed checks threaded through, all four helpers handle ML-DSA-87 properly.
+  pqv_assert(vault_trusted_by(lock_both, v, checks~), "vault_trusted_by must accept ML-DSA-87 with checks")
+  pqv_assert(!keys_gone(lock_both, v, checks~), "keys_gone must be false while both ML-DSA-87 devices are in lock")
+  pqv_assert(keys_gone(lock_one, v, checks~), "keys_gone must detect removed ML-DSA-87 device")
+  let gone = gone_of(lock_one, Some(lock_both), v, checks~)
+  pqv_assert(gone.length() == 1 && gone[0].0 == dev2 && gone[0].1 == owner, "gone_of must attribute removed ML-DSA-87 device to owner")
+  pqv_assert(signed_by_current(lock_one, v, checks~).is_some(), "signed_by_current must verify ML-DSA-87 vault and cert with checks")
+}

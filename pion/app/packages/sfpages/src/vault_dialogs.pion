@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -121,7 +122,7 @@ fn clear_vault_editors_for(ws : String, vault : String) -> Unit {
 }
 
 ///|
-/// A fixture's mode's 添加 put up from the page's own (MBUI_FIXTURE=settings-vault-add), as it is drawn.
+/// A fixture's mode's 添加 put up from the page's own (STILLFAIL_FIXTURE=settings-vault-add), as it is drawn.
 // moved to 00_init_order.pion: fx_vault_add_up
 
 ///|
@@ -130,7 +131,7 @@ fn clear_vault_editors_for(ws : String, vault : String) -> Unit {
 /// given, where to, under which variable, its longest grant, and in a personal vault of the viewer's one approval shared
 /// by the chats they start on a station); `vault.putItem`, the dialog staying while it is saved
 /// (refused, why under it); 删除 for one there, asked first. `plain`: the library is not locked, said first.
-pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, editing : Option[(codec::Json, codec::Json)], kind? : String, plain? : Bool, kinds? : Bool, targets? : Array[(String, String)], revoked? : signals::Signal[Bool], on_clear_handle? : (() -> Unit) -> Unit, can_pop? : () -> Bool, on_gone? : () -> Unit) -> Unit {
+pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, editing : Option[(core_bus::TypedVaultItem, codec::Json)], kind? : String, plain? : Bool, kinds? : Bool, targets? : Array[(String, String)], revoked? : signals::Signal[Bool], on_clear_handle? : (() -> Unit) -> Unit, can_pop? : () -> Bool, on_gone? : () -> Unit) -> Unit {
   let kind = match kind { Some(v2) => v2, None => "" }
   let plain = match plain { Some(v2) => v2, None => false }
   let kinds = match kinds { Some(v2) => v2, None => true }
@@ -162,13 +163,14 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
   }
   let chosen_kind : signals::Signal[Int] = signals::signal(collections::arr_search(settings::vault_item_kinds, start_kind).unwrap_or(0))
   let k = fn() { settings::vault_item_kinds[chosen_kind.get()] }
-  let agent : signals::Signal[Bool] = signals::signal(settings::flag(row, "listed"))
-  let mode : signals::Signal[String] = signals::signal(match collections::arr_iter(settings::strings(row, "modes")).find_first(fn(m) { m == "proxy" || m == "env" }) {
+  let item = row.unwrap_or(sfbase::vault_empty_item())
+  let agent : signals::Signal[Bool] = signals::signal(item.listed)
+  let mode : signals::Signal[String] = signals::signal(match collections::arr_iter(item.modes.to_array()).find_first(fn(m) { m == "proxy" || m == "env" }) {
     Some(m) => m
     None => "proxy"
   })
-  let lasts : signals::Signal[Int] = signals::signal(collections::arr_search(settings::vault_lasts, settings::text(row, "lasts")).unwrap_or(0))
-  let mine : signals::Signal[Bool] = signals::signal(settings::flag(row, "mine"))
+  let lasts : signals::Signal[Int] = signals::signal(collections::arr_search(settings::vault_lasts, item.lasts).unwrap_or(0))
+  let mine : signals::Signal[Bool] = signals::signal(item.mine)
   // (whether it may be changed here: the vault it goes to a personal one, the viewer its owner)
   let mine_editable = fn() { vd_mine_editable(core, ws, target_vault()) }
   let error : signals::Signal[String] = signals::signal("")
@@ -180,8 +182,8 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
     let value = match part {
       "name" => settings::text(was, "name")
       "about" => settings::text(was, "notes")
-      "hosts" => settings::join(settings::strings(row, "hosts"), ", ")
-      "env" => settings::text(row, "env")
+      "hosts" => settings::join(item.hosts.to_array(), ", ")
+      "env" => item.env
       _ => settings::text(settings::field(was, "fields"), part)
     }
     fields.set(part, ui::Field::new(text=value))
@@ -398,7 +400,7 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
           settings::confirm(sf::t("web-pages.vault.deleteItemTitle"), sf::t("web-pages.vault.deleteBody"), sf::t("common.delete"), danger=true, facts=[(sf::t("common.confirmFact.secret"), settings::text(was, "name"))], fn() {
             guard !signals::untracked(is_revoked) else { return }
             dismiss_editor()
-            settings::vault_act(core, ws, "deleteItem", [("vault", settings::str(vault)), ("item", settings::str(settings::text(Some(r), "id")))], sf::t("web-pages.vault.deleteWhat"), done=sf::t("web-pages.vault.deleted"), then=fn(_) {
+            settings::vault_act(core, ws, "deleteItem", [("vault", settings::str(vault)), ("item", settings::str(r.id))], sf::t("web-pages.vault.deleteWhat"), done=sf::t("web-pages.vault.deleted"), then=fn(_) {
               if can_pop() {
                 (core.pop)()
               }
@@ -420,7 +422,7 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
       saving.set(true)
       error.set("")
       v.focus_let_go()
-      settings::vault_act(core, ws, "putItem", settings::vault_put_params(signals::untracked(target_vault), row, was, k(), words(), agent.get(), mode.get(), settings::vault_lasts[lasts.get()], mine?=if signals::untracked(mine_editable) { Some(mine.get()) } else { Option::None }), sf::t("web-pages.vault.saveWhat"), done=sf::t("web-pages.vault.saved"), then=fn(_) {
+      settings::vault_act(core, ws, "putItem", settings::vault_put_params(signals::untracked(target_vault), collections::opt_map(row, fn(r) { r.id }), was, k(), words(), agent.get(), mode.get(), settings::vault_lasts[lasts.get()], mine?=if signals::untracked(mine_editable) { Some(mine.get()) } else { Option::None }), sf::t("web-pages.vault.saveWhat"), done=sf::t("web-pages.vault.saved"), then=fn(_) {
         saving.set(false)
         dismiss_editor()
       }, failed=fn(err) {
@@ -479,12 +481,11 @@ fn vd_input_node(b : view::View, field : ui::Field, part : String, label : () ->
 /// An item's about written on its own (说明, from its page): what it is for and how it is used, the rest of the item as
 /// it was (`plain`: what it holds, opened; `row`: how agents may ask for it), written as the editor's 保存 writes it
 /// (`vault.putItem`), the dialog staying while it is saved (refused, why under it).
-pub fn vault_about_dialog(core : settings::Core, ws : String, vault : String, row : codec::Json, plain : codec::Json, revoked? : signals::Signal[Bool], on_clear_handle? : (() -> Unit) -> Unit, on_gone? : () -> Unit) -> Unit {
+pub fn vault_about_dialog(core : settings::Core, ws : String, vault : String, row : core_bus::TypedVaultItem, plain : codec::Json, revoked? : signals::Signal[Bool], on_clear_handle? : (() -> Unit) -> Unit, on_gone? : () -> Unit) -> Unit {
   let on_clear_handle = match on_clear_handle { Some(x) => x, None => fn(_) { } }
   let on_gone = match on_gone { Some(x) => x, None => fn() { } }
 
   let was = Some(plain)
-  let rv = Some(row)
   let typed = ui::Field::new(text=settings::text(was, "notes"))
   on_clear_handle(fn() { typed.set("") })
   let saving : signals::Signal[Bool] = signals::signal(false)
@@ -520,16 +521,16 @@ pub fn vault_about_dialog(core : settings::Core, ws : String, vault : String, ro
       }, None => break } } } }
       _ => ()
     }
-    words.set("hosts", settings::join(settings::strings(rv, "hosts"), " "))
-    words.set("env", settings::text(rv, "env"))
+    words.set("hosts", settings::join(row.hosts.to_array(), " "))
+    words.set("env", row.env)
     words.set("about", typed.text())
-    let mode = if settings::strings(rv, "modes").contains("env") { "env" } else { "proxy" }
-    let lasts = if settings::text(rv, "lasts") == "" { "default" } else { settings::text(rv, "lasts") }
+    let mode = if row.modes.contains("env") { "env" } else { "proxy" }
+    let lasts = if row.lasts == "" { "default" } else { row.lasts }
     // (its own approval shared as it was, where the viewer may change it)
-    let mine = if vd_mine_editable(core, ws, vault) { Some(settings::flag(rv, "mine")) } else { Option::None }
+    let mine = if vd_mine_editable(core, ws, vault) { Some(row.mine) } else { Option::None }
     saving.set(true)
     error.set("")
-    settings::vault_act(core, ws, "putItem", settings::vault_put_params(vault, rv, was, k, words, settings::flag(rv, "listed"), mode, lasts, mine?=mine), sf::t("web-pages.vault.saveWhat"), done=sf::t("web-pages.vault.saved"), then=fn(_) {
+    settings::vault_act(core, ws, "putItem", settings::vault_put_params(vault, Some(row.id), was, k, words, row.listed, mode, lasts, mine?=mine), sf::t("web-pages.vault.saveWhat"), done=sf::t("web-pages.vault.saved"), then=fn(_) {
       saving.set(false)
       shut()
     }, failed=fn(err) {
@@ -972,6 +973,10 @@ pub fn vault_devices_dialog(core : settings::Core, here : settings::Here, vault_
     if initial_name != "" {
       sf::dialog_facts_card_node(v, [(sf::t("common.confirmFact.vault"), initial_name)], loc="src/sfpages/vault_dialogs.pion@stillfail")
     }
+    // (where these devices come from: the person's trusted devices, managed in 安全 alone, never here)
+    sf::words_node(v, fn() {
+      sf::t(if vault_is_workspace(rv()) { "web-pages.vault.devicesDialog.sourceWorkspace" } else { "web-pages.vault.devicesDialog.sourcePersonal" })
+    }, fn() { sf::pg_note }, loc="src/sfpages/vault_dialogs.pion@stillfail") |> ignore
     v.show(fn() { !pending().is_empty() }, fn(sec) {
       sf::style_node(sec, fn() { vd_dev_section() }, loc="src/sfpages/vault_dialogs.pion@stillfail")
       sf::words_node(sec, fn() { sf::t("web-pages.vault.devicesDialog.pendingTitle") }, fn() {
@@ -1044,6 +1049,10 @@ pub fn vault_devices_dialog(core : settings::Core, here : settings::Here, vault_
       }, loc="src/sfpages/vault_dialogs.pion@stillfail")
     }, loc="src/sfpages/vault_dialogs.pion@stillfail")
   }, fn(v, shut) {
+    sf::button_node(v, fn() { sf::t("web-pages.vault.devicesDialog.toSecurity") }, fn() {
+      shut()
+      (core.push)(.Security)
+    }, loc="src/sfpages/vault_dialogs.pion@stillfail") |> ignore
     sf::foot_spacer_node(v, loc="src/sfpages/vault_dialogs.pion@stillfail")
     sf::button_node(v, fn() { sf::t("common.close") }, fn() { shut() }, tone=.Primary, loc="src/sfpages/vault_dialogs.pion@stillfail") |> ignore
   })

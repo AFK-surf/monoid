@@ -48,7 +48,7 @@ fn new_side_node(col : view::View, src : sfbase::Source, w : sfbase::Workspace, 
       true
     })
     |> ignore
-    side_bar_clip_node(p, src, at, fn(inner) { new_side_bar_node(inner, close, tips) })
+    side_bar_clip_node(p, src, at, fn(inner) { new_side_bar_node(inner, close, tips, .Far(fn() { side_come_own_key(src, inner, key, open()) })) })
     p.box(fn(q) {
       q.grow(.Is(1.0), loc="src/sfdesk/new_side_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/new_side_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/new_side_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/new_side_node.pion@stillfail").clips(.Is(true), loc="src/sfdesk/new_side_node.pion@stillfail") |> ignore
       // (the station its tab starts at, as the page's picks say it: another, the tab made again there)
@@ -93,7 +93,7 @@ fn tape_new_side_node(q : view::View, src : sfbase::Source, ws : String, tips : 
     true
   })
   |> ignore
-  tape_side_bar_clip_node(q, fn(inner) { new_side_bar_node(inner, close, tips, tape=true) })
+  tape_side_bar_clip_node(q, fn(inner) { new_side_bar_node(inner, close, tips, .Now(fn() { new_files_open(src, ws) }), tape=true) })
   q.box(fn(b) {
     b.grow(.Is(1.0), loc="src/sfdesk/new_side_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/new_side_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/new_side_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/new_side_node.pion@stillfail").clips(.Is(true), loc="src/sfdesk/new_side_node.pion@stillfail") |> ignore
     // (the station its tab starts at, as the page's picks say it: another, the tab made again there)
@@ -117,8 +117,8 @@ fn tape_new_side_node(q : view::View, src : sfbase::Source, ws : String, tips : 
 ///|
 /// The new chat's panel's bar in `n` (new_files_panel's, side_bar_node's look beside the page, on the tape's line where
 /// `tape`): its one tab in front, Station 文件, its mark and its name, its × closing it; the panel's switch at the bar's
-/// end closing it as well (`close`). Its tips in `tips`.
-fn new_side_bar_node(n : view::View, close : () -> Unit, tips : sf::TipLayer, tape? : Bool) -> Unit {
+/// end closing it as well (`close`), drawn as far open as `pane` says. Its tips in `tips`.
+fn new_side_bar_node(n : view::View, close : () -> Unit, tips : sf::TipLayer, pane : sf::PaneOpen, tape? : Bool) -> Unit {
   let tape = match tape { Some(v) => v, None => false }
 
   let name = fn() { sf::t("web-pages.chat.files") }
@@ -137,7 +137,7 @@ fn new_side_bar_node(n : view::View, close : () -> Unit, tips : sf::TipLayer, ta
     |> ignore
     bar.box(fn(e) {
       e.shrink(.Is(0.0), loc="src/sfdesk/new_side_node.pion@stillfail") |> ignore
-      sf::icon_button_node(e, "panel-close", fn() { sf::t("web-pages.chat.closePanel") }, close, tips=tips, linked=fn() { if tape { Option::None } else { sf::bar_keys_link() } }, shortcut="panel.close", loc="src/sfdesk/new_side_node.pion@stillfail")
+      sf::icon_button_node(e, "panel-close", fn() { sf::t("web-pages.chat.closePanel") }, close, tips=tips, size=sf::bar_key_side(), linked=fn() { if tape { Option::None } else { sf::bar_keys_link() } }, shortcut="panel.close", pane=pane, loc="src/sfdesk/new_side_node.pion@stillfail")
       |> ignore
     }, loc="src/sfdesk/new_side_node.pion@stillfail")
     |> ignore

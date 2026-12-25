@@ -17,7 +17,8 @@ test "telegram tokens are checked by shape before Telegram is asked" {
   debug_assert(!tg_token_shape(""), "empty")
 }
 
-test "telegram pairing codes are eight characters of the alphabet" {
+test "telegram pairing codes are eight characters of the alphabet" (w : World) {
+  station_sys::set_world(w)
   for _ in 0..<20 {
     let code = match tg_new_code() { Ok(c) => c; Err(e) => panic(e) }
     debug_assert(code.length() == 8, "length: " + code)
@@ -114,7 +115,8 @@ test "a connect that is moving is refused with its words, wherever the check is 
   debug_assert(tg_moving(false, "my-bot") is Ok(_), "not moving")
 }
 
-test "a pairing code the station cannot keep is refused with what to do next, and made once the state file is put right" {
+test "a pairing code the station cannot keep is refused with what to do next, and made once the state file is put right" (w : World) {
+  station_sys::set_world(w)
   let dir = sched_scratch("telegram-pairing-unkept")
   sched_must(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[{\"id\":\"mybot\",\"kind\":\"telegram\",\"workspace\":\"wsA\",\"telegram\":{\"botId\":\"1\",\"username\":\"b\",\"users\":[]}}]}".to_bytes(), 384), "config.json")
   sched_must(station_sys::write_file_atomic(dir + "/telegram-state.json", "{garbage".to_bytes(), 384), "a state file that cannot be read")
@@ -147,7 +149,8 @@ test "a create whose bot this workspace connected meanwhile reuses that connect 
   debug_assert(tg_own_bot_connect(mine, cfg, "123456") == "my-bot" && tg_own_bot_connect(mine, cfg, "999") == "", "its own workspace's connect for the bot")
 }
 
-test "a pairing code whose write fails is refused and leaves no code; the next one is kept once the file can be written" {
+test "a pairing code whose write fails is refused and leaves no code; the next one is kept once the file can be written" (w : World) {
+  station_sys::set_world(w)
   let dir = sched_scratch("telegram-pairing-write-fails")
   sched_must(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[{\"id\":\"mybot\",\"kind\":\"telegram\",\"workspace\":\"wsA\",\"telegram\":{\"botId\":\"1\",\"username\":\"b\",\"users\":[]}}]}".to_bytes(), 384), "config.json")
   sched_must(station_sys::write_file_atomic(dir + "/telegram-state.json", "{\"v\":1,\"bots\":{},\"pairings\":[]}".to_bytes(), 384), "a state file that reads")
@@ -197,5 +200,68 @@ test "a new connect is checked again where it is written: the caller's refusal f
   match connect_write_check(cfg, "bot", refused, fn() -> String { "station-b" }, again) {
     Err(r) => debug_assert(r.words == "mine" && again.length() == 0, "the caller's refusal comes first")
     Ok(_) => panic("refused")
+  }
+}
+
+test "telegram refusals carry localized error words and structured errorCode in en and zh, keeping /verify shape" (w : World) {
+  station_sys::set_world(w)
+  let check_refusal = fn(r : Refusal, status : Int, want_words : String, want_code : String, label : String) -> Unit {
+    let want_body = "{\"error\":" + base_codec::json_stringify(base_codec::json_str(want_words)) + ",\"errorCode\":" + want_code + "}"
+    let got_body = station_ops::refusal_body(r.words, r.code)
+    let got_code = match r.code { Some(c) => base_codec::json_stringify(c); None => "null" }
+    sched_must(r.status == status && r.words == want_words && got_code == want_code && got_body == want_body, label + ": got " + r.status.to_string() + " " + got_body + ", want " + status.to_string() + " " + want_body)
+  }
+  for lang in ["en", "zh"] {
+    let words = host_upkeep::words_for(lang)
+    let is_zh = lang == "zh"
+    let bad_token = if is_zh { "Telegram 不接受这个 token。请在 Telegram 里打开 @BotFather，发送 /token，再粘贴新的 token" } else { "Telegram did not accept this token. In Telegram open @BotFather, send /token, then paste the new token" }
+    let bot_in_use = if is_zh { "这个机器人已在这台 Station 上连接。请换一个机器人，或联系连接它的人。" } else { "This bot is already connected on this station. Use another bot, or ask whoever connected it." }
+    let other_bot = if is_zh { "这个 token 属于另一个机器人（@other_bot）。要使用那个机器人，请添加一个新的连接" } else { "This token belongs to another bot (@other_bot). To use that bot, add it as a new connect" }
+    let too_many = if is_zh { "这个连接已绑定 20 个 Telegram 账号。请先移除一个" } else { "This connect already has 20 Telegram accounts. Remove one first" }
+    let not_kept = if is_zh { "Station 没能保存这个配对码，所以没有生成。请到这个连接的页面点「新的配对码」再试；若仍失败，请检查 Station 的数据目录是否可写。" } else { "The Station could not keep this pairing code, so none was made. Press New code on the connect's page to try again, and check that the Station's data folder can be written if it fails again." }
+    let asker = Asker::{ viewer: viewer_as("owner", "wsB", false), words: words, home: "wsHome", decision_models: ["jev-latest"], profile_checks: Map::new() }
+    let mine = Asker::{ viewer: viewer_as("owner", "wsA", false), words: words, home: "wsHome", decision_models: ["jev-latest"], profile_checks: Map::new() }
+    // badToken (400) & /verify 200 shape unchanged
+    match telegram_looked(asker, "nope") {
+      Err(r) => check_refusal(r, 400, bad_token, "{\"key\":\"station.telegram.badToken\"}", lang + " badToken")
+      Ok(_) => panic("expected badToken refusal")
+    }
+    match telegram_verify(w, asker, tg_jp("{\"botToken\":\"nope\"}")) {
+      Ok(ans) => {
+        let want = "{\"identity\":null,\"webhook\":null,\"errors\":[" + base_codec::json_stringify(base_codec::json_str(bad_token)) + "]}"
+        sched_must(base_codec::json_stringify(ans.body) == want, lang + " verify: " + base_codec::json_stringify(ans.body))
+      }
+      Err(r) => panic("verify should return 200 shape, got " + r.words)
+    }
+    // botInUse (409)
+    let cfg = tg_jp("{\"connects\":[{\"id\":\"my-bot\",\"kind\":\"telegram\",\"workspace\":\"wsA\",\"telegram\":{\"botId\":\"123456\"}}]}")
+    match tg_bot_in_use(asker, cfg, "123456") {
+      Err(r) => check_refusal(r, 409, bot_in_use, "{\"key\":\"station.telegram.botInUse\"}", lang + " botInUse")
+      Ok(_) => panic("expected botInUse refusal")
+    }
+    // otherBot (400)
+    match tg_token_target(mine, cfg, "my-bot", "999", "other_bot") {
+      Err(r) => check_refusal(r, 400, other_bot, "{\"key\":\"station.telegram.otherBot\",\"args\":{\"username\":\"other_bot\"}}", lang + " otherBot")
+      Ok(_) => panic("expected otherBot refusal")
+    }
+    // tooManyUsers (400) & pairingNotKept (503)
+    let dir = sched_scratch("telegram-refusal-codes-" + lang)
+    let users : Array[base_codec::Json] = []
+    for i in 0..<TG_MAX_USERS { users.push(base_codec::json_obj([("id", base_codec::json_str("u" + i.to_string()))])) }
+    let full_cfg = base_codec::json_stringify(base_codec::json_obj([("connects", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("mybot")), ("kind", base_codec::json_str("telegram")), ("workspace", base_codec::json_str("wsA")), ("telegram", base_codec::json_obj([("botId", base_codec::json_str("1")), ("username", base_codec::json_str("b")), ("users", base_codec::json_arr(users))]))]),
+    ]))]))
+    sched_must(station_sys::write_file_atomic(dir + "/config.json", full_cfg.to_bytes(), 384), "full config.json")
+    match telegram_pairing_start(w, dir, "mybot", mine) {
+      Err(r) => check_refusal(r, 400, too_many, "{\"key\":\"station.telegram.tooManyUsers\"}", lang + " tooManyUsers")
+      Ok(_) => panic("expected tooManyUsers refusal")
+    }
+    let open_cfg = "{\"connects\":[{\"id\":\"mybot\",\"kind\":\"telegram\",\"workspace\":\"wsA\",\"telegram\":{\"botId\":\"1\",\"username\":\"b\",\"users\":[]}}]}"
+    sched_must(station_sys::write_file_atomic(dir + "/config.json", open_cfg.to_bytes(), 384), "open config.json")
+    sched_must(station_sys::write_file_atomic(dir + "/telegram-state.json", "{garbage".to_bytes(), 384), "corrupt state")
+    match telegram_pairing_keep(dir, "mybot", mine, 1000L) {
+      Err(r) => check_refusal(r, 503, not_kept, "{\"key\":\"station.telegram.pairingNotKept\"}", lang + " pairingNotKept")
+      Ok(_) => panic("expected pairingNotKept refusal")
+    }
   }
 }

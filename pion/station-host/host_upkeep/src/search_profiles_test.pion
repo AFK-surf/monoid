@@ -6,6 +6,7 @@ import "builders_search"
 import "host_native"
 import "sql_db"
 import "station_sys"
+import "host_shim"
 
 fn sp_must(cond : Bool, what : String) -> Unit { if !cond { panic(what) } }
 
@@ -27,7 +28,8 @@ fn sp_hits(db : sql_db::Db, dir : String, ws : String, query : String) -> String
   said.join(" ")
 }
 
-test "parity(search-profiles): a Colab profile is found by its service, with the allowance last read where it serves" {
+test "parity(search-profiles): a Colab profile is found by its service, with the allowance last read where it serves" (w : World) {
+  host_shim::set_world(w)
   let dir = spd_tmp("profiles")
   sp_must(host_native::acquire_shell(dir), "acquire_shell")
   let db = spd_open_mem()

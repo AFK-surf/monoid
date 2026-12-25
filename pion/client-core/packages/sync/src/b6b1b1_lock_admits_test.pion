@@ -6,7 +6,7 @@
 // suppression — Bug #10), `approversUnverified` (`later: true` + `me.pair.approversUnverifiedText` — Bug #11), 2-device
 // codes, `serveTrusted` `off` & 6-subcase refresh (`retry`/`code`/`not_here` — Bug #6), `build_pair_hello` &
 // `build_pair_hello_for_peer` UTF-8 byte cap (Bug #7), `beginsHere` newcomer approval & refresh guards, `switchToMonoid`
-// (`legacyOrigin` — Bug #9) & Scheme A (`device_brand`, `monoidHint`, `mixedBrands`, `monoidHintDismissed`), and all 6
+// (`legacyOrigin` — Bug #9) & Scheme A (`device_brand`, `monoidHint`, `monoidHintDismissed`), and all 6
 // subcases of carried unbound member first-device admission (`fallbackWorkspaces` `confirm.later`).
 
 import "base_codec"
@@ -782,17 +782,18 @@ test "b6b1b1 lock-admits [37],[38],[39],[40],[41]: Bug #6 serveTrusted off/refre
     Some(two_only) => ho_must(base_codec::json_stringify(two_only).to_bytes().length() <= 1500 && base_codec::json_get(two_only, "logs").is_some() && base_codec::json_get(two_only, "log").is_none(), "Bug #7 [39.5]: kept logs, omitted duplicate legacy log")
     None => panic("Bug #7 [39.5] failed")
   }
+  ho_reset()
 }
 
 test "b6b1b1 lock-admits [43],[45],[47]: Bug #9 switchToMonoid & legacyOrigin, Scheme A brands/hints, and all 6 subcases of carried unbound first-device admission" {
-  // [43] & [47] Bug #9: `legacyOrigin` in `lockView`, `lock.switchToMonoid`, custom origins preserved, non-root `lock_root_only`, and Scheme A `device_brand` / `monoidHint` / `mixedBrands` / `monoidHintDismissed`!
+  // [43] & [47] Bug #9: `legacyOrigin` in `lockView`, `lock.switchToMonoid`, custom origins preserved, non-root `lock_root_only`, and Scheme A `device_brand` / `monoidHint` / `monoidHintDismissed`!
   ho_must(device_brand("monoid 桌面版 · Lin Mac") == Some("monoid") && device_brand("monoid.zone Android · Pixel") == Some("monoid"), "device_brand monoid")
   ho_must(device_brand("still.fail 桌面版 · Lin Mac") == Some("still.fail") && device_brand("still.fail mbui 桌面版 · Lin Mac") == Some("still.fail") && device_brand("My Laptop").is_none(), "device_brand still.fail & custom")
 
   let w43 = ad_setup("ad-43", origins=["https://custom.example", "https://app.still.fail"], rp_id="app.still.fail")
   let v_before = hf_lock_view(w43.core)
   ho_must(proto_str(v_before, "legacyOrigin") == Some("https://app.still.fail"), "Bug #9: legacyOrigin surfaced on lockView: " + base_codec::json_stringify(v_before))
-  ho_must(base_codec::json_get(v_before, "monoidHint").is_none() && base_codec::json_get(v_before, "mixedBrands").is_none(), "pure still.fail has no monoidHint or mixedBrands")
+  ho_must(base_codec::json_get(v_before, "monoidHint").is_none(), "not switched: no monoidHint")
 
   ho_must(lw_ok(Some(hf_call_done(w43.rt, w43.core, 1, "lock.switchToMonoid", "{\"workspace\":\"" + LW_WS + "\"}"))), "switchToMonoid succeeded")
   hc_read(w43.rt, w43.core)
@@ -806,6 +807,9 @@ test "b6b1b1 lock-admits [43],[45],[47]: Bug #9 switchToMonoid & legacyOrigin, S
   let asks43 = w43.host.asked.length()
   ho_must(lw_ok(Some(hf_call_done(w43.rt, w43.core, 2, "lock.switchToMonoid", "{\"workspace\":\"" + LW_WS + "\"}"))), "idempotent repeat")
   ho_must(w43.host.asked.length() == asks43, "repeat asks nobody")
+  // Begun at monoid, a moved workspace was never switched
+  let w43_born = ad_setup("ad-43-born", origins=["https://app.monoid.build"], rp_id="app.monoid.build")
+  ho_must(base_codec::json_get(hf_lock_view(w43_born.core), "monoidHint").is_none(), "begun at monoid: no monoidHint")
   // Non-root owner -> `legacyOrigin` absent & `lock_root_only`
   let w43_nonroot = ad_setup("ad-43-nonroot", root_alice=true, mine_role="owner", origins=["https://app.still.fail"], rp_id="app.still.fail")
   ho_must(base_codec::json_get(hf_lock_view(w43_nonroot.core), "legacyOrigin").is_none(), "non-root owner sees no legacyOrigin")
@@ -814,11 +818,6 @@ test "b6b1b1 lock-admits [43],[45],[47]: Bug #9 switchToMonoid & legacyOrigin, S
   let _ = lw_call(w43.core, 3, "prefs.set", "{\"monoidHintDismissed\":true}")
   match store::get_device_prefs(w43.core.db) {
     sql::SqlResult::Ok(p) => ho_must(base_codec::json_get(p, "monoidHintDismissed") is Some(base_codec::Json::Bool(true)), "monoidHintDismissed round-tripped")
-    _ => panic("prefs read failed")
-  }
-  let _ = lw_call(w43.core, 4, "prefs.set", "{\"monoidMixedDismissed\":true}")
-  match store::get_device_prefs(w43.core.db) {
-    sql::SqlResult::Ok(p) => ho_must(base_codec::json_get(p, "monoidMixedDismissed") is Some(base_codec::Json::Bool(true)), "monoidMixedDismissed round-tripped")
     _ => panic("prefs read failed")
   }
 

@@ -3,9 +3,10 @@
 // edits apply to the next decision. A profile stays config.json's object (the drivers read its access, env, model…),
 // its home made absolute and what parse_config derives added: name, runtimes, models, backgroundOnMessage.
 import { isAbsolute, join } from "node:path";
-import { afreshThreshold } from "../../../shared/cache-policy.ts";
+import { afreshAfterCompactions, afreshThreshold } from "../../../shared/cache-policy.ts";
 import { claudeVersionKey } from "../../../shared/shapes/model-key.ts";
 import { contextDefaultOf, CONTEXT_RUNTIMES } from "./context-cap.ts";
+import { customAcp } from "../agents/generic-acp-profile.ts";
 import { agyBaseModel } from "../agents/agy.ts";
 import { devinFusionBase, splitDevinFusion } from "../agents/devin.ts";
 import { runtimeKind, runtimeLabel, type Profile as RuntimeProfile } from "../agents/runtime.ts";
@@ -13,6 +14,7 @@ import { profileRuntimes, profileService, type Runtime } from "../agents/profile
 import { baseModelKey } from "../accounts/models.ts";
 import { modelKey } from "../read/usage.ts";
 import type { Lang } from "../ops/i18n.ts";
+import { isPoolBorrowedProfile } from "../ops/agent-env.ts";
 import { type NoticeCode, code, render } from "../ops/notice-code.ts";
 
 export type { Runtime };
@@ -37,6 +39,8 @@ export function sameWorkspaceSet(a: unknown, b: unknown): boolean {
   const sb = new Set(b.filter((w): w is string => typeof w === "string"));
   return sa.size === sb.size && [...sa].every((w) => sb.has(w));
 }
+
+export { isPoolBorrowedProfile };
 
 /// Match a receiving station's copy by its share and recipient scope. A previously known email must still match.
 export function samePoolCopy(before: any, after: any): boolean {
@@ -85,12 +89,12 @@ export type Profile = RuntimeProfile & {
   claudeArtifacts?: boolean;
   /// An Antigravity CLI subscription's quota: false, asked of its CLI alone, never of Google's API beside it (absent: on).
   directQuota?: boolean;
-  /// An Antigravity CLI subscription's opt-in local proxy to cut stalled Google upstream streams early (absent/false: off).
-  agyFastReset?: boolean;
   /// A stopped profile keeps its credentials and models but cannot be chosen for work.
   enabled?: boolean;
   /// The workspaces kept from it (home or joined): every workspace the station is in runs on it but these.
   withheld?: string[];
+  /** This machine's own chats' alone (the Pion station's `local_logins.pion`): this station has none, so it serves nobody. */
+  localOnly?: boolean;
   /// Optional active-session concurrency cap for this profile (positive integer; absent/0: unlimited).
   maxConcurrentSessions?: number;
   /// Whether this profile is currently in new-account protection (auto-set on new subscription sign-in).
@@ -158,9 +162,6 @@ export type Connect = {
 export type DefaultVisibility = "show" | "hide" | "auto";
 export const defaultVisibilityOf = (v: unknown): DefaultVisibility | undefined => (v === "hide" || v === "auto" ? v : undefined);
 
-/// decision.rs `DecisionRule`: the completion review after all_done, and the model it asks.
-export type DecisionRule = { enabled: boolean; model: string | null };
-
 export type HubConfig = {
   dataDir: string;
   /// The home workspace's MEMORY.md and skills/, a joined workspace's in workspaces/<ws> (sessions/agent-home.ts).
@@ -173,7 +174,6 @@ export type HubConfig = {
   maxNudges: number;
   /// Whether an agent whose turn ends with its chat untitled is asked once to name it.
   askToName: boolean;
-  automaticDecisions: { completion: DecisionRule };
   /// Idle claude processes kept alive at most this long (when > 0) before they are evicted.
   warmMs: number;
   /// Maximum number of idle claude processes kept warm; any beyond this count are evicted immediately, oldest first.
@@ -186,9 +186,6 @@ export type HubConfig = {
   /// Sessions heard only in Slack idle this long are archived even when stopped at a block for someone (nobody sees
   /// those in the station's lists); 0: never.
   slackArchiveMs: number;
-  /// Only chats the archive review recommended are archived on their own (none while the review is off); Slack sessions
-  /// stopped at a block go after slackArchiveMs all the same.
-  autoArchiveReviewed: boolean;
   /// Sessions archived this long keep only the files sent in their chat, their history and transcripts: the rest of
   /// their workspace is removed (cold.ts `expire`); 0: never.
   archivedWorkspaceMs: number;
@@ -204,6 +201,10 @@ export type HubConfig = {
   /// rather than left for a person, once: one cut off again on that way is left for them (hub.ts `recover`,
   /// routes/context.ts). Off unless set.
   resumeAfterCrash: boolean;
+  /// Automatically start afresh on the next idle turn once compactions reach this count (0 by default: off); a positive count turns it on (routes/context.ts).
+  afreshAfterCompactions: number;
+  /// Console-managed profile isolation mode ("console_only": only pool-borrowed profiles are selectable).
+  profileMode?: "standard" | "console_only";
 };
 
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
@@ -237,7 +238,7 @@ function connectBindOf(bind: any, withAuto = true): ConnectBind {
 }
 
 /// `bind.auto` as config.json has it: none unless it names its decision model and every tier's run.
-function autoBindOf(auto: any): { auto?: AutoBind } {
+export function autoBindOf(auto: any): { auto?: AutoBind } {
   if (auto === null || typeof auto !== "object" || Array.isArray(auto)) return {};
   const decisionModel = nonEmpty(auto.decisionModel);
   const tiers = auto.tiers;
@@ -256,12 +257,14 @@ export function hubConfig(
   dataDir: string,
   found: (id: string) => readonly string[] | null = () => null,
   allowed: (id: string) => readonly string[] | null = found,
+  consoleOnly = false,
 ): HubConfig {
   const disabledRuntimes: Runtime[] = Array.isArray(raw?.disabledRuntimes)
     ? [...new Set<Runtime>(raw.disabledRuntimes.map((r: unknown) => runtimeKind(r)).filter((r: Runtime | undefined): r is Runtime => r !== undefined))]
     : [];
   const disabledSet = new Set<Runtime>(disabledRuntimes);
-  const profiles: Profile[] = (Array.isArray(raw?.profiles) ? raw.profiles : []).map((p: any): Profile => {
+  const rawProfiles = Array.isArray(raw?.profiles) ? raw.profiles : [];
+  const profiles: Profile[] = (consoleOnly ? rawProfiles.filter((p: any) => isPoolBorrowedProfile(p)) : rawProfiles).map((p: any): Profile => {
     const seen = new Set<string>();
     const models: string[] = (Array.isArray(p.models) ? p.models : [])
       .map((m: unknown) => String(m).trim())
@@ -286,6 +289,8 @@ export function hubConfig(
       isPoolSub && p.share.poolLocal !== null && typeof p.share.poolLocal === "object" && !Array.isArray(p.share.poolLocal)
         ? p.share.poolLocal
         : null;
+    const allRuntimes = profileRuntimes(base);
+    // A shared profile can keep a default usable by only some runtimes. Check it again at launch.
     const upstreamContextDefault = contextDefaultOf(p.contextDefault);
     const localContextDefault = poolLocal !== null ? contextDefaultOf(poolLocal.contextDefault) : null;
     const contextDefault =
@@ -311,7 +316,6 @@ export function hubConfig(
       typeof p.priority === "number" && Number.isInteger(p.priority) && p.priority >= 0
         ? p.priority
         : undefined;
-    const allRuntimes = profileRuntimes(base);
     const runtimes = allRuntimes.filter((r) => !disabledSet.has(r));
     const service = profileService(base);
     if (allRuntimes[0] === undefined) delete base.runtime;
@@ -497,6 +501,7 @@ export function hubConfig(
       backgroundOnMessage,
       claudeArtifacts: !(isPoolBorrowed && allRuntimes.includes("claude")) && p.claudeArtifacts !== false,
       enabled: p.enabled !== false,
+      ...(p.localOnly === true ? { localOnly: true } : {}),
       ...(Array.isArray(p.withheld) ? { withheld: p.withheld.filter((w: unknown): w is string => typeof w === "string" && w !== "") } : {}),
       ...(maxConcurrentSessions !== undefined ? { maxConcurrentSessions } : {}),
       ...(p.newAccountProtection === true && maxConcurrentSessions !== undefined ? { newAccountProtection: true } : {}),
@@ -521,7 +526,6 @@ export function hubConfig(
       ...(defaultVisibilityOf(c.defaultVisibility) !== undefined ? { defaultVisibility: defaultVisibilityOf(c.defaultVisibility) } : {}),
     };
   });
-  const completion = raw?.automaticDecisions?.completion ?? {};
   return {
     dataDir,
     agentHome: under(dataDir, str(raw?.agentHome) ?? "agent"),
@@ -530,18 +534,18 @@ export function hubConfig(
     disabledRuntimes,
     maxNudges: typeof raw?.maxNudges === "number" ? raw.maxNudges : 2,
     askToName: raw?.askToName !== false,
-    automaticDecisions: { completion: { enabled: completion.enabled === true, model: str(completion.model) ?? null } },
     warmMs: Math.trunc((typeof raw?.warmMinutes === "number" ? raw.warmMinutes : 30) * 60_000),
     maxWarmClaude: typeof raw?.maxWarmClaude === "number" ? raw.maxWarmClaude : 4,
     autoArchiveMs: Math.trunc(Math.max(0, typeof raw?.autoArchiveDays === "number" ? raw.autoArchiveDays : 1) * 86_400_000),
     autoArchiveKeep: typeof raw?.autoArchiveKeep === "number" && Number.isFinite(raw.autoArchiveKeep) ? Math.max(0, Math.trunc(raw.autoArchiveKeep)) : 20,
     slackArchiveMs: Math.trunc(Math.max(0, typeof raw?.slackArchiveDays === "number" ? raw.slackArchiveDays : 3) * 86_400_000),
-    autoArchiveReviewed: raw?.autoArchiveReviewed === true,
     archivedWorkspaceMs: Math.trunc(Math.max(0, typeof raw?.archivedWorkspaceDays === "number" ? raw.archivedWorkspaceDays : 7) * 86_400_000),
     afreshWhenCold: raw?.afreshWhenCold === true,
     afreshAbove: afreshThreshold(raw?.afreshAbove),
     agyColdAfterHour: raw?.agyColdAfterHour === true,
     resumeAfterCrash: raw?.resumeAfterCrash === true,
+    afreshAfterCompactions: afreshAfterCompactions(raw?.afreshAfterCompactions),
+    ...(consoleOnly ? { profileMode: "console_only" as const } : {}),
   };
 }
 
@@ -651,7 +655,8 @@ export const sameModel = (a: string, b: string): boolean => a === b || modelKey(
 /// including home (a null workspace denotes home).
 export const allowedIn = (profile: Profile, ws: string | null, home: string | null): boolean => {
   const at = ws ?? home;
-  if (profile.runtime === "acp" && at !== null && (home === null || at !== home)) return false;
+  if (profile.localOnly === true) return false;
+  if (customAcp(profile) && at !== null && (home === null || at !== home)) return false;
   const share = profile.share as { borrowed?: unknown; workspaces?: unknown } | undefined;
   if (share?.borrowed === true) return at === null || !Array.isArray(share.workspaces) || share.workspaces.includes(at);
   return at === null || !(profile.withheld ?? []).includes(at);

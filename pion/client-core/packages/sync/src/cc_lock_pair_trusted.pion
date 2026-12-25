@@ -50,6 +50,8 @@ struct PairAsking {
   mut hidden : Bool
   mut proved : Bool
   mut pending_id : Option[String]
+  // what its device signed with in each lock as it was first kept (`pair_signers_now`), on its line and from its row alike
+  mut kept_signers : Map[String, Array[String]]
   mut on_away : () -> Unit
   // its approval said on its line (`settled`): approved since from what was kept of the code proved on it
   mut on_settled : (base_codec::Json) -> Unit
@@ -143,6 +145,15 @@ fn pair_rules(
       }
     }
     None => ()
+  }
+  // Reject an app device bringing a `sign_key` already held by another live device in the lock.
+  match sign_key {
+    Some(sk) if kind == "app" && sk.length() > 0 => {
+      if lock_state_has_duplicate_sign_key(st, peer, sk, now) {
+        return Err("duplicate_sign_key")
+      }
+    }
+    _ => ()
   }
   // Another person's: only their first device that signs, by an owner or admin.
   let role = match st.members.get(mine.sub) {
@@ -253,11 +264,7 @@ fn ClientCore::pair_places_for(
   let places : Array[PairPlace] = []
   let off : Array[String] = []
   let mut who : Option[PairWho] = None
-  let key = match self.device_sign_key {
-    Some(k) => k
-    None => return (places, who, off)
-  }
-  if self.device_kind != "app" || self.lock_writes.sign.is_none() {
+  if self.device_kind != "app" || (self.device_sign_key.is_none() && self.device_next_sign_key.is_none()) {
     return (places, who, off)
   }
   let account = self.membership.effective_sub()
@@ -347,6 +354,10 @@ fn ClientCore::pair_places_for(
         off.push(ws)
       }
       continue
+    }
+    let key = match self.lock_sign_key_for_state(st) {
+      Some(k) if self.signer_for_key(k).is_some() => k
+      _ => continue
     }
     let joins = match pair_rules(st, me, key, account, peer, c.sub, c.email, kind, sign_key, now) {
       Ok(j) => j
@@ -620,6 +631,8 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
       // (its keys not read yet as the app starts: it may well approve it in a moment, `signerLoading`)
       if keys_loading_now || off_unconfirmed || other_failed {
         self.pair_serve_say(s, pair_no("retry", []))
+      } else if self.pair_hello_has_duplicate_sign_key(hello, s.peer) {
+        self.pair_serve_say(s, pair_no("duplicate_sign_key", []))
       } else if off.length() > 0 {
         self.pair_serve_say(s, pair_no("off", []))
       } else {
@@ -683,7 +696,7 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
   let kind = if pair_jstr(hello, "kind") == Some("app") { "app" } else { "web" }
   let cut = fn(k : String, most : Int) -> String {
     match pair_jstr(hello, k) {
-      Some(v) => if v.length() > most { v.slice(0, most) } else { v }
+      Some(v) => cap_utf8_bytes(v, most)
       None => ""
     }
   }
@@ -704,7 +717,7 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
     until: now_ms + PAIR_WAIT_MS.to_int64(),
     places: places,
     hidden: false,
-    proved: false, pending_id: None,
+    proved: false, pending_id: None, kept_signers: Map::new(),
     on_away: fn() -> Unit { () },
     on_settled: fn(_ : base_codec::Json) -> Unit { () },
     on_end: fn() -> Unit { () },
@@ -907,7 +920,6 @@ fn ClientCore::pair_served_code(self : ClientCore, s : PairServe, m : Option[bas
     a.proved = false
     match self.pair_pending_keep(a) {
       Ok(pid) => {
-        a.pending_id = pid
         if pid is Some(id) {
           self.pair.approving.set(id, [])
         }
@@ -945,6 +957,18 @@ fn ClientCore::pair_served_code(self : ClientCore, s : PairServe, m : Option[bas
   ]))
 }
 
+fn pair_prompt_interrupted(done_len : Int, failed : Array[(String, protocol::CoreError)]) -> Bool {
+  if done_len != 0 || failed.length() == 0 {
+    return false
+  }
+  for failure in failed {
+    if failure.1.code != "user_cancelled" && failure.1.code != "not_in_front" {
+      return false
+    }
+  }
+  true
+}
+
 /// Nothing signed only because the person here did not get through the system's prompt (`user_cancelled` / `not_in_front`):
 /// the code stays good and that try is not counted, so the same code typed again once they are back signs it in.
 fn ClientCore::pair_serve_retry_or(
@@ -955,19 +979,14 @@ fn ClientCore::pair_serve_retry_or(
   done_len : Int,
   failed : Array[(String, protocol::CoreError)],
 ) -> Bool {
-  let mut retryable = wait_ask && done_len == 0 && failed.length() > 0
+  if !wait_ask || !pair_prompt_interrupted(done_len, failed) {
+    return false
+  }
   let mut away = false
-  for i in 0..<failed.length() {
-    let code = failed[i].1.code
-    if code != "user_cancelled" && code != "not_in_front" {
-      retryable = false
-    }
-    if code == "not_in_front" {
+  for failure in failed {
+    if failure.1.code == "not_in_front" {
       away = true
     }
-  }
-  if !retryable {
-    return false
   }
   s.beat += 1
   s.tries = if s.tries > 0 { s.tries - 1 } else { 0 }
@@ -1093,6 +1112,8 @@ fn ClientCore::pair_serve_approve(self : ClientCore, s : PairServe, a : PairAski
     }
     s.beat += 1
     self.pair_serve_say(s, pair_approved_frame(a, ws_json, failed_json, handed))
+    // (approved: its pairing kept handled in 待处理 as its prompt goes, though no view of it is made)
+    self.inbox_sys_prime("lockPrompt.hide", base_codec::json_obj([("device", base_codec::json_str(if a.device.length() > 0 { a.device } else { a.code }))]))
     self.pair_serve_over(s)
   })
 }
@@ -1139,12 +1160,17 @@ fn ClientCore::pair_approve_k(
   let fence = self.lock_fence(p.ws, a.account, by_hand=true)
   let changed = protocol::CoreError::{ code: "lock_refused", message: i18n::tr(self.lang, "core-misc.lock.changedMeanwhile", [("what", self.pair_ws_name(p.ws))]) }
   let device_body = fn(st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
-    let key = match self.device_sign_key {
+    // (its device took another key there since what was kept of it: looked at for each signing, `st` the lock held then)
+    if self.pair_overtaken_in(a, p.ws, p.sub) {
+      return Err(self.pair_gone_err())
+    }
+    let key = match self.lock_sign_key_for_state(st) {
       Some(k) => k
       None => return Err(changed)
     }
     let now = self.pair_now_secs()
     match pair_rules(st, self.device_id, key, a.account, a.device, p.sub, a.email, a.kind, a.sign_key, now) {
+      Err("duplicate_sign_key") => return Err(protocol::CoreError::{ code: "duplicate_sign_key", message: "duplicate_sign_key" })
       Err(_) => return Err(changed)
       Ok(_) => ()
     }
@@ -1227,12 +1253,13 @@ fn ClientCore::pair_admit_k(self : ClientCore, fence : LockFence, a : PairAsking
       already_in[0] = true
       return Err(changed)
     }
-    let key = match self.device_sign_key {
+    let key = match self.lock_sign_key_for_state(now_st) {
       Some(k) => k
       None => return Err(changed)
     }
     match pair_rules(now_st, self.device_id, key, a.account, a.device, sub, email, a.kind, a.sign_key, self.pair_now_secs()) {
       Ok(true) => ()
+      Err("duplicate_sign_key") => return Err(protocol::CoreError::{ code: "duplicate_sign_key", message: "duplicate_sign_key" })
       _ => return Err(changed)
     }
     let pending = match name {

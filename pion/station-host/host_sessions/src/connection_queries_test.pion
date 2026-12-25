@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "sql_db"
 import "station_jobs"
@@ -15,7 +16,8 @@ fn check_connection_query(db : sql_db::Db, run : () -> Unit) -> Unit {
   debug_assert(calls == 1 && steps > 0 && steps < 4096, calls.to_string() + " queries, " + steps.to_string() + " VM steps")
 }
 
-test "bounded connection: login cards start at pending keys even with the agent message index" {
+test "bounded connection: login cards start at pending keys even with the agent message index" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("pending-login")
   let db = wt_setup_db(dir)
   jnf_exec(db,
@@ -42,7 +44,8 @@ test "bounded connection: login cards start at pending keys even with the agent 
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "bounded connection: a restart reads sandbox targets for adoptable jobs in one query" {
+test "bounded connection: a restart reads sandbox targets for adoptable jobs in one query" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("sandbox-restart")
   let before = wt_setup_db(dir)
   let insert = " INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log,port,size)"

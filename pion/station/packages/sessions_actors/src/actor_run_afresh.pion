@@ -1,0 +1,201 @@
+// A person's afresh (`clear` with `readBack`, hub.ts `clear`): the session's context rotated to a new conversation that
+// reads its work back, never a stop. Between turns it is rotated at once, what it waits on (its wait, its jobs, its
+// place in a queue) kept for the new conversation to take up. A turn under way, at work or said to wait and gone on,
+// is stopped quietly (`afresh_after`, as a change of its run is: `changed` with `now`), its jobs and what waits to be
+// handed kept, and the context rotated as it ends (`on_turn_ended_notices_k`): a turn stopped before it said a state
+// is taken up again in the new conversation (GO_ON_AFTER_AFRESH) unless a message waiting starts the next turn; one
+// that said it waits keeps its wait; one that ended done or needing a person stays so.
+
+import "base_codec"
+import "effect"
+import "sessions_core"
+
+/// Its context rotated as a person asked (`say`: a refusal said in the chat too): answers the refusal's words, or null.
+pub fn ActorsGen::afresh_k(
+  self : ActorsGen,
+  a : Actor,
+  say : Bool,
+  k : (effect::Exit[base_codec::Json]) -> Unit,
+) -> Unit {
+  let mut refused : Option[String] = None
+  self.enqueue_k(
+    a,
+    fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      let refuse = fn(key : String) -> Unit {
+        self.t_coded_k(a, key, base_codec::json_null(), fn(ex : effect::Exit[(String, base_codec::Json)]) -> Unit {
+          match ex {
+            effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
+            effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
+            effect::Exit::Succeeded((r, r_code)) => {
+              self.refuse_clear_k(a, say, r, r_code, fn(rr : String) -> Unit { refused = Some(rr) }, tk)
+            }
+          }
+        })
+      }
+      match a.turn {
+        Some(t) => {
+          // (an update, a compaction or a stop under way is left to end; one rotated already is not asked again)
+          if is_some(a.codex_update) || a.compacting || a.stop_requested || is_some(a.afresh_after) {
+            refuse("station.context.busy")
+            return
+          }
+          let turn_id = t.id
+          self.store_k(a, "getSession", [sessions_core::jstr(a.key)], fn(ex_row : effect::Exit[base_codec::Json]) -> Unit {
+            match ex_row {
+              effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
+              effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
+              effect::Exit::Succeeded(row) => {
+                if !sessions_core::truthy(sessions_core::field_of(row, "runtimeSessionId")) {
+                  refuse("station.context.empty")
+                  return
+                }
+                self.busy_agent_k(a, fn(ex_ba : effect::Exit[Option[Agent]]) -> Unit {
+                  match ex_ba {
+                    effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
+                    effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
+                    effect::Exit::Succeeded(Some(agent)) if a.turn is Some(now) && now.id == turn_id && !a.stop_requested => {
+                      // (stopped as a change of its run stops it: not said stopped, nothing let go of)
+                      a.afresh_after = Some(turn_id)
+                      a.stop_requested = true
+                      self.log(a, "info", "going on afresh: stopping the turn under way to rotate its context", [
+                        ("turn", sessions_core::jstr(turn_id)),
+                      ])
+                      self.agent_do_k(a, agent, "abort", [], fn(ex_ab : effect::Exit[base_codec::Json]) -> Unit {
+                        match ex_ab {
+                          effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
+                          effect::Exit::Failed(_) => {
+                            // (its runtime refused the stop: the turn goes on in its context, nothing kept to rotate)
+                            a.stop_requested = false
+                            a.afresh_after = None
+                            refuse("station.context.busy")
+                          }
+                          effect::Exit::Succeeded(_) => tk(effect::Exit::Succeeded(()))
+                        }
+                      })
+                    }
+                    // (no process at work for it: its end is on its way, or it is still opening)
+                    effect::Exit::Succeeded(_) => refuse("station.context.busy")
+                  }
+                })
+              }
+            }
+          })
+        }
+        None => {
+          self.waits_now_k(a, fn(ex_w : effect::Exit[Bool]) -> Unit {
+            match ex_w {
+              effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
+              effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
+              effect::Exit::Succeeded(waits) => {
+                let said = if waits { "station.notice.afreshWaiting" } else { "station.notice.afresh" }
+                self.clear_now_k(a, true, said, "by hand", true, keep_waiting=true, fn(
+                  ex : effect::Exit[Option[(String, base_codec::Json)]],
+                ) -> Unit {
+                  match ex {
+                    effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
+                    effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
+                    effect::Exit::Succeeded(Some((r, r_code))) => {
+                      self.refuse_clear_k(a, say, r, r_code, fn(rr : String) -> Unit { refused = Some(rr) }, tk)
+                    }
+                    effect::Exit::Succeeded(None) => tk(effect::Exit::Succeeded(()))
+                  }
+                })
+              }
+            }
+          })
+        }
+      }
+    },
+    fn(ex : effect::Exit[Unit]) -> Unit {
+      match ex {
+        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+        effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+        effect::Exit::Succeeded(_) => {
+          let out = match refused {
+            Some(r) => sessions_core::jstr(r)
+            None => base_codec::json_null()
+          }
+          k(effect::Exit::Succeeded(out))
+        }
+      }
+    },
+  )
+}
+
+/// Whether it waits between turns now: on a wait or a refill of its own, or as its last turn ended saying it waits
+/// (`stop_waiting_k` reads it so).
+fn ActorsGen::waits_now_k(self : ActorsGen, a : Actor, k : (effect::Exit[Bool]) -> Unit) -> Unit {
+  if is_some(a.waiting) || is_some(a.refill) {
+    k(effect::Exit::Succeeded(true))
+    return
+  }
+  self.last_turn_k(a, fn(ex_lt : effect::Exit[base_codec::Json]) -> Unit {
+    match ex_lt {
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+      effect::Exit::Succeeded(last) => {
+        k(
+          effect::Exit::Succeeded(
+            !is_json_null(last) &&
+            !is_opt_null_or_none(sessions_core::jget(last, "endedAt")) &&
+            opt_str_is(sessions_core::str_of(sessions_core::jget(last, "declared")), "waiting"),
+          ),
+        )
+      }
+    }
+  })
+}
+
+/// How a turn a person's afresh stopped (`afresh_after`) ended (`kind` its outcome, `declared` its state): "" for one
+/// no afresh stopped; "continue" stopped before it said a state (a failure as it stopped being its old context's,
+/// `on_turn_ended_body_k`), taken up again in the new conversation; "waiting" said it waits, its wait kept; "settled"
+/// ended done or needing a person, left so.
+pub fn afresh_end_of(afresh_after : Option[String], recorded : Option[String], stop_requested : Bool, kind : String, declared : Option[base_codec::Json]) -> String {
+  match (afresh_after, recorded) {
+    (Some(target), Some(id)) if target == id && stop_requested => {
+      match kind_of(declared) {
+        Some(dk) => if dk == "waiting" && kind == "completed" { "waiting" } else { "settled" }
+        None => "continue"
+      }
+    }
+    _ => ""
+  }
+}
+
+/// What a session rotated afresh as its turn ended (`afresh_end_of`'s `end`) is told in its chat.
+pub fn afresh_notice_of(end : String) -> String {
+  if end == "continue" {
+    "station.notice.afreshContinuing"
+  } else if end == "waiting" {
+    "station.notice.afreshWaiting"
+  } else {
+    "station.notice.afresh"
+  }
+}
+
+/// A turn a person's afresh stopped before it said a state, done with: its context rotated, the work goes on at once in
+/// the new conversation, which reads it back (GO_ON_AFTER_AFRESH), unless a message waiting already started the next
+/// turn. An archived session is left as it is (`switched_go_on_k`).
+fn ActorsGen::afresh_go_on_k(self : ActorsGen, a : Actor, finish : (effect::Exit[Unit]) -> Unit) -> Unit {
+  self.archived_k(a, fn(ex_ar : effect::Exit[Bool]) -> Unit {
+    match ex_ar {
+      effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+      effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+      effect::Exit::Succeeded(true) => finish(effect::Exit::Succeeded(()))
+      effect::Exit::Succeeded(false) => {
+        if is_some(a.turn) || self.closed(a) {
+          finish(effect::Exit::Succeeded(()))
+          return
+        }
+        self.log(a, "info", "its context rotated while a turn ran; going on in the new conversation", [])
+        self.words_k(a, "GO_ON_AFTER_AFRESH", [], fn(ex_w : effect::Exit[String]) -> Unit {
+          match ex_w {
+            effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+            effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+            effect::Exit::Succeeded(words) => self.start_turn_k(a, "resume", words, turn_for_nobody(), None, false, 0, false, finish)
+          }
+        })
+      }
+    }
+  })
+}

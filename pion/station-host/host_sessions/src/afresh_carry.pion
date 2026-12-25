@@ -299,7 +299,7 @@ fn afresh_profile_homes(w : Option[World], data : String, next_prof : String) ->
         let id = field(p, "id")
         let raw_h = field(p, "home")
         if raw_h == "" { continue }
-        let abs_h = if raw_h.starts_with("/") { raw_h } else { data + "/" + raw_h }
+        let abs_h = station_sys::resolve_under(data, raw_h)
         if id == next_prof { to_home = abs_h }
         if !homes.contains(abs_h) { homes.push(abs_h) }
       }
@@ -332,8 +332,10 @@ fn resume_rate_limit_switch(
   }
   owner.borrow.release_slot(key)
   owner.borrow.sync_local_active(owner)
-  let pending = failover_launch(row, run, run.tried, on_start)
-  let base_prompt = run.prompt
+  let pending = failover_launch(row, run, run.tried, on_start, fallback=station_drivers::GO_ON_AFTER_SPENT)
+  let base_prompt = pending.prompt
+  // (the process it leaves is ended with what it had: this prompt says so)
+  let _ = background_ended(owner, key, None)
   let stopped = match owner.failover.stopped_tasks.get(key) {
     Some(tasks) => {
       let _ = owner.failover.stopped_tasks.remove(key)

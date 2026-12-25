@@ -36,7 +36,7 @@ import { ConnectedSurface } from "../connects/surface.ts";
 import { type Handler, type InboundFile, type ModelChoice, type Person, type ThreadRef, isNotice } from "../sessions/chat.ts";
 import { sessionKey } from "../sessions/hub.ts";
 import type { Attachment, Store } from "../store/store.ts";
-import { type CommaStats, type IndexRow, type RevIndex, IndexSync, heldFrom, probePage, statsWire, taskWireFor, validRequesterEmail } from "./stats.ts";
+import { type CommaStats, type IndexRow, type RevIndex, INDEX_BEHIND_MOST, IndexSync, heldFrom, indexPageAdvanced, probePage, statsWire, taskWireFor, validRequesterEmail } from "./stats.ts";
 import { type CommaTasks, type Start, type Task, type TaskLinks, type TaskMemory, type TaskPlace, TASK_CHANNEL, validTaskLinks, validTaskMemory } from "./tasks.ts";
 import { TASK_BACK_OPS, TASK_OPS } from "./peer.ts";
 import { type CommaPeerInfo, commaDisplayName, commaPeerFromFrame, commaTeamLabel } from "./identity.ts";
@@ -485,6 +485,8 @@ export type CommaTaskPeers = {
 
 export type CommaCmftBridge = {
   dispatch(connectId: string, serverUrl: string, workspace: string | null, params: Json): Promise<Json>;
+  /// Comma reached this connect again: the `cmft.usage` reports it could not take before, sent now, in order.
+  flushPendingUsage?(connectId: string): void;
 };
 
 export type CommaIndexes = Pick<CommaStats, "stats" | "tasks" | "start">;
@@ -583,8 +585,7 @@ export class CommaSurface extends ConnectedSurface {
   /// Sends a JSON-RPC notification frame (`cmft.usage`, `cmft.draft`, etc.) over the active Comma socket.
   sendNotification(method: string, params: Json): boolean {
     if (this.socket_ === null || !this.inScope()) return false;
-    this.send({ type: "notification", method, params });
-    return true;
+    return this.send({ type: "notification", method, params });
   }
 
   protected async identify(): Promise<BotIdentity> {
@@ -645,6 +646,7 @@ export class CommaSurface extends ConnectedSurface {
           this.onMcp(parsedMcp ? { name: parsedMcp.name, workspace: this.ofWorkspace, cfg: parsedMcp.cfg } : null);
         }
         this.sendMetadata(true);
+        if (this.inScope()) this.cmft?.flushPendingUsage?.(this.id);
         if (this.stopWorkspaceMeta === null && this.onWorkspaceMetaChange !== null) {
           this.stopWorkspaceMeta = this.onWorkspaceMetaChange(() => {
             if (this.socket_ === null || !this.inScope()) return;
@@ -750,11 +752,16 @@ export class CommaSurface extends ConnectedSurface {
     this.send(frame);
   }
 
-  private send(frame: Json) {
+  /// Whether the frame went to Comma's socket: one not open, or a send that threw, did not (a report kept to send again).
+  private send(frame: Json): boolean {
+    const socket = this.socket_;
+    if (socket === null || socket.readyState !== 1) return false;
     try {
-      this.socket_?.send(JSON.stringify(frame));
+      socket.send(JSON.stringify(frame));
+      return true;
     } catch (error) {
       log.warn("comma", "a frame to Comma was not sent", { connect: this.id, error: (error as Error).message });
+      return false;
     }
   }
 
@@ -916,6 +923,7 @@ export class CommaSurface extends ConnectedSurface {
       const initial = await readIndex(() => probePage(stats));
       if (initial === null) return;
       let page = initial.value;
+      let stalled = 0;
       while (live()) {
         let answer: Json;
         try {
@@ -935,6 +943,13 @@ export class CommaSurface extends ConnectedSurface {
         if (!live()) return;
         const held = heldFrom(answer);
         if (held === null) return;
+        // A rebuild can repeat the same reset and lose the next page again. Only a data ACK or Idle clears the count.
+        const progress = indexPageAdvanced(page, held);
+        if (progress === "advanced" && !page.reset) stalled = 0;
+        else if (progress === "stuck" || (progress === "behind" && ++stalled >= INDEX_BEHIND_MOST)) {
+          if (live()) log.info("comma", "an index was not sent", { connect: this.id, method, error: "index_not_advanced" });
+          return;
+        }
         const read = await readIndex(() => sync.next(held));
         if (read === null) return;
         const next = read.value;
@@ -944,6 +959,7 @@ export class CommaSurface extends ConnectedSurface {
           continue;
         }
         // Nothing more to send: until the statistics change, a second's changes together.
+        stalled = 0;
         await Promise.race([moved, closed]);
         moved = new Promise<void>((resolve) => (changed = resolve));
         await wall.sleep(1000);

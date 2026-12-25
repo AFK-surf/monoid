@@ -218,9 +218,10 @@ fn account_circuit(owner : TurnOwner, profile_id : String, account_key : String,
 // Whether a turn's failure is its provider's own (a 5xx, an overload): what counts against the account's circuit, and
 // says nothing of the model. A limit is the account's (`mark_spent`), a lost connection may be this machine's.
 fn upstream_failed(kind : TurnFailKind, error : String) -> Bool {
+  if kind is TurnFailKind::Other && local_failure(error) { return false }
   match kind {
     TurnFailKind::Overloaded => return true
-    TurnFailKind::RateLimit | TurnFailKind::Auth | TurnFailKind::ModelUnsupported => return false
+    TurnFailKind::RateLimit | TurnFailKind::Auth | TurnFailKind::Refused | TurnFailKind::Blocked | TurnFailKind::Denied | TurnFailKind::Context | TurnFailKind::Exited | TurnFailKind::ModelUnsupported | TurnFailKind::OpenTimeout | TurnFailKind::Unanswered | TurnFailKind::Silent => return false
     _ => ()
   }
   match station_drivers::failure_of(error, station_drivers::FailureWords::empty()) {
@@ -253,11 +254,13 @@ fn breaker_rule(db : sql_db::Db, ws : String) -> BreakerRule {
   }
 }
 
-fn circuit_account(w : Option[World], db : sql_db::Db, owner : TurnOwner, profile_id : String, runtime : String) -> String {
+// `snapshot`: the profile's check its caller read already.
+fn circuit_account(w : Option[World], db : sql_db::Db, owner : TurnOwner, profile_id : String, runtime : String, snapshot~ : Option[ProfileStatusSnapshot] = None) -> String {
   // (config.json is read, on the sessions actor, only for an account its check does not name)
-  match stored_account_key(db, profile_id) { Some(a) => return a; None => () }
+  let stored = match snapshot { Some(s) => s.account_key(profile_id); None => stored_account_key(db, profile_id) }
+  match stored { Some(a) => return a; None => () }
   let cfg = match failover_disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
-  resolve_account_key_by_id(w, db, cfg, owner.data, profile_id, if runtime != "" { runtime } else { entry_runtime(cfg, profile_id) })
+  resolve_account_key_by_id(w, db, cfg, owner.data, profile_id, if runtime != "" { runtime } else { entry_runtime(cfg, profile_id) }, snapshot~)
 }
 
 // The runtime profile `id`'s entry runs, as its account is resolved by where no session names one ("": none known).

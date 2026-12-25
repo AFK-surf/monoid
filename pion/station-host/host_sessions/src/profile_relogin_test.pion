@@ -1,0 +1,106 @@
+import "base_codec"
+import "host_upkeep"
+import "station_jobs"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+// Drive the same ticket guard, SQLite writes and worker queue as Given and Checked, without a World.
+fn relogin_case(tag : String, old_ok : Bool, late : Bool, replace : Bool) -> Unit {
+  let dir = scratch("relogin-" + tag)
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let (door, pool) = fb44_make_door(dir)
+  let owner = wt_test_owner(dir)
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::product_of("") }
+  let id = "cc"
+  let home = dir + "/homes/cc"
+  let now = 1700000000000L
+  let profile = ac_json("{\"id\":\"cc\",\"name\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\",\"access\":{\"kind\":\"subscription\"}}")
+  let cfg = base_codec::json_obj([("profiles", base_codec::json_arr([profile]))])
+  debug_assert(station_sys::mkdir_p(home), "profile home")
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config")
+  let ok = "{\"state\":\"ok\",\"checkedAt\":1700000000000}"
+  keep_checked_at(db, id, ac_json(ok), fb44_ok_quota(now), false, now)
+  let (old, _) = door.tokens.begin_check(id)
+  let generation = door.check_generation(id)
+  door.tokens.borrowed.local_recheck.set(id, old)
+  if !late {
+    let text = if old_ok { ok } else { "{\"state\":\"failed\"}" }
+    let quota = if old_ok { fb44_ok_quota(now) } else { "" }
+    let _ = door.apply_checked_fb44(db, id, text, quota, false, old, status_of(db, id).0, ac_json(text), Some(profile), None, words, now)
+    debug_assert(door.tokens.borrowed.auth_revoked.contains(id) == !old_ok, "old recheck result")
+    debug_assert(fb44_check_state(db, id) == (if old_ok { "ok" } else { "login" }), "old check state")
+  }
+
+  let token = "sk-ant-oat01-test-replacement"
+  if replace {
+    let creds = "{\"claudeAiOauth\":{\"accessToken\":\"" + token + "\",\"scopes\":[\"user:inference\"],\"expiresAt\":1700003600000}}"
+    debug_assert(station_sys::write_file_atomic(home + "/.credentials.json", creds.to_bytes(), 384), "new setup token")
+    door.tokens.forget(owner, id)
+    debug_assert(!door.tokens.borrowed.local_recheck.contains(id), "generation drops old recheck ticket")
+    keep_quota_at(db, id, ac_json("{\"state\":\"unsupported\",\"windows\":[]}"), now)
+    door.after_sign_in_for(id, Some(profile))
+  } else {
+    debug_assert(door.check(id, home, false, ""), "ordinary check queued")
+  }
+  if late {
+    let stale = logical_generation_stale(door.tokens, id, generation).unwrap_or(false)
+    debug_assert(stale && door.checked_stale_or_missing(db, id, old, home, stale, now).is_some(), "reject old failure")
+    debug_assert(door.tokens.after_sign_in_quota.contains(id), "old failure leaves new quota request intact")
+  }
+  let jobs = ajq_drain_pool_jobs(pool)
+  debug_assert(jobs.length() == 1, "one check")
+  let (ticket, follow) = match jobs[0].work {
+    Check(pid, _, then, t, gen, _, _, _) => {
+      debug_assert(pid == id && gen == door.check_generation(id) && then == replace, "current check")
+      (t, then)
+    }
+    _ => panic("expected Check")
+  }
+  debug_assert(door.checked_stale_or_missing(db, id, ticket, home, false, now).is_none(), "accept current check")
+  let (prev, quota) = status_of(db, id)
+  let (check, skip, _) = door.apply_checked_fb44(db, id, ok, "", false, ticket, prev, ac_json(ok), Some(profile), None, words, now)
+  if !skip { keep_checked_at(db, id, check, "", false, now) }
+  door.checked_follow_up_quota_at(None, db, owner, id, follow, field(check, "state"), quota, Some(profile), now)
+  let probes = ajq_drain_pool_jobs(pool)
+  if replace {
+    debug_assert(fb44_check_state(db, id) == "ok" && !skip, "new login keeps ok")
+    debug_assert(probes.length() == 1, "one probe")
+    match probes[0].work {
+      Probe(pid, _, tok, _, _) => debug_assert(pid == id && tok == token, "probe uses new login")
+      _ => panic("expected Probe")
+    }
+  } else {
+    debug_assert(skip && fb44_check_state(db, id) == "login" && probes.length() == 0, "ordinary check preserves refusal")
+  }
+  pool.stop()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "setup token replacement after a failed recheck" (w : World) {
+  station_sys::set_world(w)
+  relogin_case("failed", false, false, true) }
+test "setup token replacement before a failed recheck returns" (w : World) {
+  station_sys::set_world(w)
+  relogin_case("late", false, true, true) }
+test "setup token replacement after a successful recheck" (w : World) {
+  station_sys::set_world(w)
+  relogin_case("ok", true, false, true) }
+test "an ordinary check cannot clear a refusal for the same login" (w : World) {
+  station_sys::set_world(w)
+  relogin_case("same", false, false, false) }
+
+test "a machine plan change preserves the refusal and a persisted Codex refusal still applies" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("relogin-machine")
+  let (door, pool) = fb44_make_door(dir)
+  let id = "machine"
+  door.tokens.borrowed.auth_revoked.set(id, 1L)
+  door.after_sign_in_for(id, Some(ac_json("{\"id\":\"machine\",\"machine\":true,\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"}}")))
+  debug_assert(door.tokens.borrowed.auth_revoked.contains(id), "machine snapshot keeps the refusal")
+  debug_assert(door.checked_preserves_revoked("codex", false, "ok", "", kept_revoked=true), "persisted Codex refusal")
+  pool.stop()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

@@ -55,6 +55,7 @@ pub fn entries() -> Array[Entry] {
     entry(Surface::Page, "History", Coverage::Native, Some(Prototype::Chat), Status::Implemented),
     entry(Surface::Page, "NewChat", Coverage::Native, Some(Prototype::CoreForm), Status::Implemented),
     entry(Surface::Page, "Place", Coverage::Adapted, Some(Prototype::ListDetail), Status::Implemented),
+    entry(Surface::Page, "RemoteConnect", Coverage::Adapted, Some(Prototype::ListDetail), Status::Implemented),
     entry(Surface::Page, "Setting", Coverage::Native, Some(Prototype::ListDetail), Status::Implemented),
     entry(Surface::Page, "Screen", Coverage::Handoff, Some(Prototype::Handoff), Status::Implemented),
     entry(Surface::Page, "Terminal", Coverage::Native, Some(Prototype::Terminal), Status::Implemented),
@@ -66,10 +67,10 @@ pub fn entries() -> Array[Entry] {
     entry(Surface::Route, "Me", Coverage::Native, Some(Prototype::CoreForm), Status::Implemented),
     entry(Surface::Route, "Appearance", Coverage::Adapted, Some(Prototype::CoreForm), Status::Implemented),
     entry(Surface::Route, "Experimental", Coverage::Native, Some(Prototype::CoreForm), Status::Implemented),
-    entry(Surface::Route, "Projects", Coverage::Native, Some(Prototype::ListDetail), Status::Implemented),
-    entry(Surface::Route, "Project", Coverage::Native, Some(Prototype::CoreForm), Status::Implemented),
+    entry(Surface::Route, "Tags", Coverage::Native, Some(Prototype::ListDetail), Status::Implemented),
     entry(Surface::Route, "Fonts", Coverage::NotApplicable, None, Status::Planned),
     entry(Surface::Route, "Workspace", Coverage::Native, Some(Prototype::CoreForm), Status::Implemented),
+    entry(Surface::Route, "Members", Coverage::Adapted, Some(Prototype::ListDetail), Status::Implemented),
     entry(Surface::Route, "Security", Coverage::Native, Some(Prototype::CoreForm), Status::Implemented),
     entry(Surface::Route, "SecurityOpen", Coverage::Native, Some(Prototype::CoreForm), Status::Implemented),
     entry(Surface::Route, "Vault", Coverage::Native, Some(Prototype::ListDetail), Status::Implemented),
@@ -98,11 +99,10 @@ pub fn entries() -> Array[Entry] {
     entry(Surface::Route, "ProfileAccount", Coverage::Native, Some(Prototype::CoreForm), Status::Implemented),
     entry(Surface::Route, "VaultItems", Coverage::Native, Some(Prototype::ListDetail), Status::Implemented),
     entry(Surface::Route, "VaultItem", Coverage::Native, Some(Prototype::CoreForm), Status::Implemented),
-    entry(Surface::Route, "AutoDecisions", Coverage::Native, Some(Prototype::ListDetail), Status::Implemented),
+    entry(Surface::Route, "VaultGrants", Coverage::NotApplicable, None, Status::Planned),
     entry(Surface::Route, "Progress", Coverage::Adapted, Some(Prototype::ListDetail), Status::Implemented),
-    entry(Surface::Route, "AutoCompletion", Coverage::Native, Some(Prototype::CoreForm), Status::Implemented),
-    entry(Surface::Route, "AutoPolicy", Coverage::Native, Some(Prototype::CoreForm), Status::Implemented),
     entry(Surface::Route, "BarSettings", Coverage::NotApplicable, None, Status::Planned),
+    entry(Surface::Route, "Classic", Coverage::NotApplicable, None, Status::Planned),
     entry(Surface::Route, "KeptFiles", Coverage::Native, Some(Prototype::Drive), Status::Implemented),
     entry(Surface::Route, "KeptChat", Coverage::Native, Some(Prototype::Doc), Status::Implemented),
     entry(Surface::Route, "Changelog", Coverage::Native, Some(Prototype::Doc), Status::Implemented),
@@ -121,5 +121,92 @@ pub fn entries() -> Array[Entry] {
     entry(Surface::Route, "UsagePrices", Coverage::Adapted, Some(Prototype::ListDetail), Status::Implemented),
     entry(Surface::Route, "Jobs", Coverage::Adapted, Some(Prototype::ListDetail), Status::Implemented),
     entry(Surface::Route, "Presets", Coverage::Adapted, Some(Prototype::ListDetail), Status::Implemented),
+    entry(Surface::Route, "Skydive", Coverage::NotApplicable, None, Status::Planned),
   ]
+}
+
+/// The catalog key of the title of each page and settings route (client/i18n/catalog/<lang>/tui.json), "" for a name no
+/// entry has. Every key is a literal here, which is how pion/tui/scripts/gen-words.mjs finds the keys said.
+pub fn title_key(surface : Surface, name : String) -> String {
+  match (surface, name) {
+    (Surface::Page, "Home") => "tui.ui.page.home"
+    (Surface::Page, "Chat") => "tui.ui.page.chat"
+    (Surface::Page, "Archived") => "tui.ui.page.archived"
+    (Surface::Page, "Settings") => "tui.ui.page.settings"
+    (Surface::Page, "Files") => "tui.ui.page.files"
+    (Surface::Page, "Drive") => "tui.ui.page.drive"
+    (Surface::Page, "DriveRead") => "tui.ui.page.driveRead"
+    (Surface::Page, "DrivePlay") => "tui.ui.page.drivePlay"
+    (Surface::Page, "Service") => "tui.ui.page.service"
+    (Surface::Page, "PreviewFile") => "tui.ui.page.previewFile"
+    (Surface::Page, "History") => "tui.ui.page.history"
+    (Surface::Page, "NewChat") => "tui.ui.page.newChat"
+    (Surface::Page, "Place") => "tui.ui.page.place"
+    (Surface::Page, "RemoteConnect") => "tui.ui.page.remoteConnect"
+    (Surface::Page, "Setting") => "tui.ui.page.setting"
+    (Surface::Page, "Screen") => "tui.ui.page.screen"
+    (Surface::Page, "Terminal") => "tui.ui.page.terminal"
+    (Surface::Page, "SideTab") => "tui.ui.page.sideTab"
+    (Surface::Page, "WebPage") => "tui.ui.page.webPage"
+    (Surface::Route, "Home") => "tui.ui.route.home"
+    (Surface::Route, "Me") => "tui.ui.route.me"
+    (Surface::Route, "Appearance") => "tui.ui.route.appearance"
+    (Surface::Route, "Experimental") => "tui.ui.route.experimental"
+    (Surface::Route, "Tags") => "tui.ui.route.tags"
+    (Surface::Route, "Fonts") => "tui.ui.route.fonts"
+    (Surface::Route, "Workspace") => "tui.ui.route.workspace"
+    (Surface::Route, "Members") => "tui.ui.route.members"
+    (Surface::Route, "Security") => "tui.ui.route.security"
+    (Surface::Route, "SecurityOpen") => "tui.ui.route.securityOpen"
+    (Surface::Route, "Vault") => "tui.ui.route.vault"
+    (Surface::Route, "Stations") => "tui.ui.route.stations"
+    (Surface::Route, "StationsOverview") => "tui.ui.route.stationsOverview"
+    (Surface::Route, "Hub") => "tui.ui.route.hub"
+    (Surface::Route, "Scheduling") => "tui.ui.route.scheduling"
+    (Surface::Route, "Station") => "tui.ui.route.station"
+    (Surface::Route, "Profiles") => "tui.ui.route.profiles"
+    (Surface::Route, "ProfilesOverview") => "tui.ui.route.profilesOverview"
+    (Surface::Route, "ProfilesManage") => "tui.ui.route.profilesManage"
+    (Surface::Route, "Profile") => "tui.ui.route.profile"
+    (Surface::Route, "Connects") => "tui.ui.route.connects"
+    (Surface::Route, "Connect") => "tui.ui.route.connect"
+    (Surface::Route, "Memories") => "tui.ui.route.memories"
+    (Surface::Route, "McpServers") => "tui.ui.route.mcpServers"
+    (Surface::Route, "Memory") => "tui.ui.route.memory"
+    (Surface::Route, "MemoryDoc") => "tui.ui.route.memoryDoc"
+    (Surface::Route, "Usage") => "tui.ui.route.usage"
+    (Surface::Route, "Archive") => "tui.ui.route.archive"
+    (Surface::Route, "AdbShare") => "tui.ui.route.adbShare"
+    (Surface::Route, "Plugins") => "tui.ui.route.plugins"
+    (Surface::Route, "Plugin") => "tui.ui.route.plugin"
+    (Surface::Route, "WorkspacePluginView") => "tui.ui.route.workspacePluginView"
+    (Surface::Route, "NewProfile") => "tui.ui.route.newProfile"
+    (Surface::Route, "ProfileAccount") => "tui.ui.route.profileAccount"
+    (Surface::Route, "VaultItems") => "tui.ui.route.vaultItems"
+    (Surface::Route, "VaultItem") => "tui.ui.route.vaultItem"
+    (Surface::Route, "VaultGrants") => "tui.ui.route.vaultGrants"
+    (Surface::Route, "Progress") => "tui.ui.route.progress"
+    (Surface::Route, "BarSettings") => "tui.ui.route.barSettings"
+    (Surface::Route, "Classic") => "tui.ui.route.classic"
+    (Surface::Route, "KeptFiles") => "tui.ui.route.keptFiles"
+    (Surface::Route, "KeptChat") => "tui.ui.route.keptChat"
+    (Surface::Route, "Changelog") => "tui.ui.route.changelog"
+    (Surface::Route, "About") => "tui.ui.route.about"
+    (Surface::Route, "Shortcuts") => "tui.ui.route.shortcuts"
+    (Surface::Route, "LocalStation") => "tui.ui.route.localStation"
+    (Surface::Route, "General") => "tui.ui.route.general"
+    (Surface::Route, "Network") => "tui.ui.route.network"
+    (Surface::Route, "Notifications") => "tui.ui.route.notifications"
+    (Surface::Route, "Permissions") => "tui.ui.route.permissions"
+    (Surface::Route, "Archiving") => "tui.ui.route.archiving"
+    (Surface::Route, "StationArchiving") => "tui.ui.route.stationArchiving"
+    (Surface::Route, "Backup") => "tui.ui.route.backup"
+    (Surface::Route, "StationBackup") => "tui.ui.route.stationBackup"
+    (Surface::Route, "StationMove") => "tui.ui.route.stationMove"
+    (Surface::Route, "UsagePrices") => "tui.ui.route.usagePrices"
+    (Surface::Route, "Jobs") => "tui.ui.route.jobs"
+    (Surface::Route, "Presets") => "tui.ui.route.presets"
+    (Surface::Route, "Skydive") => "tui.ui.route.skydive"
+    _ => ""
+  }
 }

@@ -1,18 +1,21 @@
 import "host_runtime"
 import "net"
 import "os"
+import "host_shim"
 
 fn contract(w : World) -> Result[Unit,String] {
   worker_pool_contract(w)
   let poll = net::poller_new(w)?
   let token = host_runtime::CancelToken::new()
   let early = host_runtime::subscribe(token)
-  debug_assert(net::poller_add(w,poll,early,net::EV_READ), "watch early subscriber")
+  let early_added = net::poller_add(w,poll,early,net::EV_READ)
+  debug_assert(early_added, "watch early subscriber")
   debug_assert(net::poller_wait(w,poll,0) == 0, "initially idle")
   host_runtime::cancel(token)
   host_runtime::cancel(token)
   let late = host_runtime::subscribe(token)
-  debug_assert(net::poller_add(w,poll,late,net::EV_READ), "watch late subscriber")
+  let late_added = net::poller_add(w,poll,late,net::EV_READ)
+  debug_assert(late_added, "watch late subscriber")
   debug_assert(net::poller_wait(w,poll,0) == 2, "both subscribers ready")
   debug_assert(poll_wakeup_drain(w,early) == 1 && poll_wakeup_drain(w,late) == 1, "once per subscriber")
   for fd in [early,late] {
@@ -21,7 +24,8 @@ fn contract(w : World) -> Result[Unit,String] {
   }
 
   let box : host_runtime::Mailbox[Int] = host_runtime::Mailbox::new(2)?
-  debug_assert(net::poller_add(w,poll,box.fd,net::EV_READ), "watch mailbox")
+  let box_added = net::poller_add(w,poll,box.fd,net::EV_READ)
+  debug_assert(box_added, "watch mailbox")
   debug_assert(box.try_recv().is_err() && box.recv_timeout(1L).is_err(), "empty and timeout")
   debug_assert(box.send(3) && box.send(7), "fill mailbox")
   debug_assert(box.try_recv().unwrap_or(None) == Some(3), "FIFO head")
@@ -109,6 +113,7 @@ fn contract(w : World) -> Result[Unit,String] {
   for fd in [client,server,listener] { tcp_close(w,fd) }
   agents_door_parity(w)?;
   allocator_trim_contract(w)?;
+  idle_trim_contract(w)?;
   Ok(())
 }
 fn allocator_trim_contract(w : World) -> Result[Unit, String] {
@@ -189,5 +194,6 @@ fn allocator_trim_contract(w : World) -> Result[Unit, String] {
 }
 
 pub fn main(w : World) -> Int {
+  host_shim::set_world(w)
   match contract(w) { Ok(_) => 0; Err(e) => { io_eprintln(w,e); 1 } }
 }

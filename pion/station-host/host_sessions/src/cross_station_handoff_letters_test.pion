@@ -1,0 +1,260 @@
+// Cross-station native chat handoff carries undelivered `letter_deliveries`, delta `letters`/`letter_deliveries`
+// arriving before Fence 2, re-queues unanswered incoming letters on `rate_limit` handoff, and marks source
+// `letter_deliveries` delivered on finalization so bounce-back never re-delivers stale letters.
+import "base_codec"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+fn csl_dir(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/sf-csl-" + tag + "-" + host_shim::pid().to_string()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir csl dir")
+  dir
+}
+
+fn csl_db(dir : String) -> sql_db::Db {
+  let db = csh_chat_db(dir)
+  debug_assert(
+    db.exec("CREATE TABLE IF NOT EXISTS letter_deliveries (thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER, PRIMARY KEY (thread, n, session)); CREATE INDEX IF NOT EXISTS letter_deliveries_pending ON letter_deliveries (session) WHERE delivered_at IS NULL;").is_ok(),
+    "create letter_deliveries",
+  )
+  db
+}
+
+fn csl_seed_letter(db : sql_db::Db, tid : Int64, n : Int64, way : String, at : Int64, text : String) -> Unit {
+  let meta = base_codec::json_stringify(base_codec::json_obj([
+    ("way", base_codec::json_str(way)),
+    ("title", base_codec::json_str("Sender")),
+    ("link", base_codec::json_null()),
+  ]))
+  debug_assert(
+    db.run(
+      "INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter,attachments) VALUES(?1,?2,?3,'agent','peer/sender',?4,?5,?6,NULL)",
+      [
+        sql_db::int64_to_json(tid), sql_db::int64_to_json(n),
+        base_codec::json_str(at.to_string() + "." + n.to_string()),
+        base_codec::json_str(text), sql_db::int64_to_json(at), base_codec::json_str(meta),
+      ],
+    ).is_ok(),
+    "seed letter",
+  )
+}
+
+fn csl_pending_letters(db : sql_db::Db, key : String) -> Array[Int64] {
+  let out : Array[Int64] = []
+  match db.all(
+    "SELECT n FROM letter_deliveries WHERE session=?1 AND delivered_at IS NULL ORDER BY n ASC",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(rs) => { for r in rs { out.push(int_column(r, "n")) } }
+    Err(e) => panic("query letter_deliveries: " + e.message)
+  }
+  out
+}
+
+test "native chat handoff: exports pending letter_deliveries, carries Fence 2 delta letters, and finalizes source letter_deliveries" (w : World) {
+  station_sys::set_world(w)
+  let root = csl_dir("full")
+  let dir_a = root + "/a"
+  let dir_b = root + "/b"
+  debug_assert(station_sys::mkdir_p(dir_a) && station_sys::mkdir_p(dir_b), "mkdir a/b")
+  csh_write_config(dir_a, true)
+  csh_write_config(dir_b, true)
+  let db_a = csl_db(dir_a)
+  let db_b = csl_db(dir_b)
+  csh_chat_seed_profile_ok(db_a)
+  csh_chat_seed_profile_ok(db_b)
+  let owner_a = csh_chat_owner(dir_a)
+  let owner_b = csh_chat_owner(dir_b)
+  let key = "chat:c-letters-1"
+  let tid_a = csh_chat_seed_native(db_a, dir_a, key, "ws-1", 1)
+  // Letter 1 arrives before export and is still undelivered.
+  csl_seed_letter(db_a, tid_a, 1L, "in", 2000L, "letter one")
+  debug_assert(
+    db_a.run(
+      "INSERT INTO letter_deliveries(thread,n,session,delivered_at) VALUES(?1,1,?2,NULL)",
+      [sql_db::int64_to_json(tid_a), base_codec::json_str(key)],
+    ).is_ok(),
+    "seed pending letter_delivery 1",
+  )
+
+  let (pages, max_n, max_letter_n) = match handoff_chat_export_pages_ro_full(dir_a, key, tid_a) {
+    Ok(v) => v
+    Err(e) => panic("export failed: " + e)
+  }
+  debug_assert(max_letter_n == 1L, "exported_max_letter_n == 1")
+  let mut saw_ldel_page = false
+  for p in pages {
+    if field(p, "table") == "letter_deliveries" { saw_ldel_page = true }
+  }
+  debug_assert(saw_ldel_page, "export includes letter_deliveries page")
+
+  // Stage on target B.
+  let elig = match handoff_check_native_chat_eligibility(db_a, owner_a, dir_a, key, "ws-1") {
+    Ok(e) => e
+    Err(e) => panic("elig: " + e)
+  }
+  let prep_req = base_codec::json_obj([
+    ("method", base_codec::json_str(HANDOFF_CHAT_PREPARE)),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("handoffId", base_codec::json_str("ho-let-1")),
+    ("origin", base_codec::json_obj([("station", base_codec::json_str("station-a")), ("stationName", base_codec::json_str("A")), ("session", base_codec::json_str(key)), ("link", base_codec::json_str("https://still.fail/a")), ("workspace", base_codec::json_str("ws-1"))])),
+    ("session", handoff_row_to_json(elig.row)),
+    ("thread", handoff_row_to_json(elig.thread_row)),
+    ("reason", base_codec::json_str("pre_turn_exhausted")),
+    (HANDOFF_CHAT_OPENED_FLAG, base_codec::json_bool(true)),
+  ])
+  let prep_ans = match handoff_handle_chat_prepare(Some(w), db_b, owner_b, dir_b, cso_cloud("station-b"), "station-b", "B", "station-a", "ws-1", prep_req, 5000L) {
+    Ok(v) => v
+    Err(e) => panic("prepare: " + e)
+  }
+  let tid_b = handoff_json_i64(prep_ans, "thread", 0L)
+  for i in 0..<pages.length() {
+    let rows_req = base_codec::json_obj([
+      ("method", base_codec::json_str(HANDOFF_CHAT_ROWS)),
+      ("workspace", base_codec::json_str("ws-1")),
+      ("handoffId", base_codec::json_str("ho-let-1")),
+      ("session", base_codec::json_str(key)),
+      ("page", base_codec::json_str("p-" + i.to_string())),
+      ("tables", base_codec::json_arr([pages[i]])),
+    ])
+    debug_assert(handoff_handle_chat_rows(db_b, owner_b, dir_b, "station-a", "ws-1", rows_req, 5001L).is_ok(), "rows ok")
+  }
+
+  // Letter 2 arrives on A between export and Fence 2 commit!
+  csl_seed_letter(db_a, tid_a, 2L, "in", 5100L, "letter two delta")
+  debug_assert(
+    db_a.run(
+      "INSERT INTO letter_deliveries(thread,n,session,delivered_at) VALUES(?1,2,?2,NULL)",
+      [sql_db::int64_to_json(tid_a), base_codec::json_str(key)],
+    ).is_ok(),
+    "seed delta letter_delivery 2",
+  )
+
+  let (de, dd, dl, dld) = match handoff_chat_commit_source_db_deltas(db_a, dir_a, "ho-let-1", key, "station-b", tid_a, tid_b, max_n, max_letter_n, 5200L) {
+    Ok(v) => v
+    Err(e) => panic("commit: " + e)
+  }
+  debug_assert(dl.length() == 1 && dld.length() == 2, "Fence 2 captures delta letter 2 and pending letter_deliveries")
+
+  let act_req = base_codec::json_obj([
+    ("method", base_codec::json_str(HANDOFF_CHAT_ACTIVATE)),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("handoffId", base_codec::json_str("ho-let-1")),
+    ("session", base_codec::json_str(key)),
+    ("deltaEntries", base_codec::json_arr(de)),
+    ("deltaDeliveries", base_codec::json_arr(dd)),
+    ("deltaLetters", base_codec::json_arr(dl)),
+    ("deltaLetterDeliveries", base_codec::json_arr(dld)),
+  ])
+  debug_assert(handoff_handle_chat_activate(Some(w), db_b, owner_b, dir_b, "station-a", "ws-1", act_req).is_ok(), "activate ok")
+  debug_assert(csl_pending_letters(db_b, key) == [1L, 2L], "target B has both pending letter_deliveries 1 and 2")
+
+  // Fence 4 finalization on A marks source letter_deliveries delivered so bounce-back never re-delivers them.
+  debug_assert(handoff_chat_finalize_source_db(db_a, key, "ws-1", 5300L).is_ok(), "finalize A ok")
+  debug_assert(csl_pending_letters(db_a, key).length() == 0, "source A has zero pending letter_deliveries after finalize")
+
+  db_a.close()
+  db_b.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "native chat handoff: rate_limit fallback re-queues unanswered incoming letter when consumed before rate limit" (w : World) {
+  station_sys::set_world(w)
+  let root = csl_dir("rl-letter")
+  let dir_b = root + "/b"
+  debug_assert(station_sys::mkdir_p(dir_b), "mkdir b")
+  csh_write_config(dir_b, true)
+  let db_b = csl_db(dir_b)
+  csh_chat_seed_profile_ok(db_b)
+  let owner_b = csh_chat_owner(dir_b)
+  let key = "chat:c-rl-letter"
+  let tid_b = csh_chat_seed_native(db_b, dir_b, key, "ws-1", 1)
+  debug_assert(db_b.run("UPDATE sessions SET ws='coming:ws-1' WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "set coming")
+  debug_assert(db_b.run("DELETE FROM deliveries WHERE session=?1", [base_codec::json_str(key)]).is_ok(), "clear deliveries")
+  // An incoming letter arrived AFTER the initial person message (at=1000), and its letter_delivery was already consumed before rate limit.
+  csl_seed_letter(db_b, tid_b, 1L, "in", 9000L, "incoming task")
+  let meta = base_codec::json_obj([
+    ("reason", base_codec::json_str("rate_limit")),
+    ("origin", base_codec::json_obj([("station", base_codec::json_str("station-a"))])),
+  ])
+  debug_assert(handoff_chat_activate_db(db_b, key, tid_b, "ws-1", meta, [], []).is_ok(), "activate rl ok")
+  debug_assert(csl_pending_letters(db_b, key) == [1L], "unanswered incoming letter re-queued on rate_limit handoff")
+
+  // If an agent reply already followed the letter (at=9500 > 9000), do NOT re-queue it.
+  debug_assert(db_b.run("DELETE FROM letter_deliveries WHERE session=?1", [base_codec::json_str(key)]).is_ok(), "clear ldel")
+  debug_assert(db_b.run("UPDATE sessions SET ws='coming:ws-1' WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "set coming again")
+  debug_assert(
+    db_b.run(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,99,'message','9500.99','agent',?2,'done',9500)",
+      [sql_db::int64_to_json(tid_b), base_codec::json_str(key)],
+    ).is_ok(),
+    "seed agent reply",
+  )
+  debug_assert(handoff_chat_activate_db(db_b, key, tid_b, "ws-1", meta, [], []).is_ok(), "activate rl answered ok")
+  debug_assert(csl_pending_letters(db_b, key).length() == 0, "answered incoming letter is NOT re-queued")
+
+  let _ = owner_b
+  db_b.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "native handoff: what came during the export goes whole with the commit, or nothing is committed" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_chat_dir("delta-over")
+  let db = csh_chat_db(dir)
+  let key = "chat:c-delta-over"
+  let tid = csh_chat_seed_native(db, dir, key, "ws-1", 0)
+  let tid_j = sql_db::int64_to_json(tid)
+  let key_j = base_codec::json_str(key)
+  let say = fn(n : Int, text : String) -> Unit {
+    match db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,?2,'message',?3,'person','lin@example.com',?4,1000)", [
+      tid_j, base_codec::json_int(n), base_codec::json_str("d-" + n.to_string()), base_codec::json_str(text),
+    ]) { Ok(_) => (); Err(e) => panic(e.message) }
+    match db.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(?1,?2,?3,NULL)", [tid_j, base_codec::json_int(n), key_j]) {
+      Ok(_) => ()
+      Err(e) => panic(e.message)
+    }
+  }
+  let commit = fn(from : Int64) -> Result[(Array[base_codec::Json], Array[base_codec::Json]), String] {
+    handoff_chat_commit_source_db(db, dir, "", key, "station-b", tid, 9L, from, 5000L)
+  }
+  let committed = fn() -> Bool {
+    match db.first("SELECT 1 FROM handed_over WHERE session=?1", [key_j]) { Ok(Some(_)) => true; Ok(None) => false; Err(e) => panic(e.message) }
+  }
+  for n in 1001..<1603 { say(n, "m") }
+  // 501 came since the export at 1101: one activation would drop the last.
+  debug_assert(match commit(1101L) { Err(e) => e == HANDOFF_CHAT_DELTA_OVER; Ok(_) => false }, "501 rows must be refused")
+  debug_assert(!committed(), "501 rows: nothing committed")
+  // 500 came since 1102, with older ones still waiting: all of the 500 go, each with its delivery.
+  match commit(1102L) {
+    Ok((de, dd)) => {
+      debug_assert(de.length() == 500, "500 entries go, got " + de.length().to_string())
+      let mut newest = 0L
+      let mut oldest = 9999L
+      for r in dd {
+        let n = handoff_json_i64(r, "n", 0L)
+        if n > newest { newest = n }
+        if n < oldest { oldest = n }
+      }
+      debug_assert(dd.length() == 500 && oldest == 1103L && newest == 1602L, "the newest 500 deliveries go, got " + oldest.to_string() + ".." + newest.to_string())
+    }
+    Err(e) => panic("500 rows must be committed: " + e)
+  }
+  debug_assert(committed(), "500 rows are committed")
+  let _ = db.run("DELETE FROM handed_over WHERE session=?1", [key_j])
+  // Two rows of 600 KiB fit no peer request; one does.
+  let sb = StringBuilder()
+  for _ in 0..<(600 * 1024) { sb.write_char('a') }
+  let big = sb.to_string()
+  say(1603, big)
+  say(1604, big)
+  debug_assert(match commit(1602L) { Err(e) => e == HANDOFF_CHAT_DELTA_OVER; Ok(_) => false }, "1.2 MiB must be refused")
+  debug_assert(!committed(), "1.2 MiB: nothing committed")
+  match commit(1603L) {
+    Ok((de, _)) => debug_assert(de.length() == 1, "the one row goes")
+    Err(e) => panic("600 KiB must be committed: " + e)
+  }
+  db.close()
+}

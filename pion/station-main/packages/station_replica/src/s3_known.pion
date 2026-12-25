@@ -34,15 +34,28 @@ pub fn s3_known_base(target_prefix : String, enc_key : Bytes, ws : String, origi
 /// A change of any of these (another bucket under the same target id) makes what was known of it unknown.
 pub fn s3_known_fingerprint(target : NormalizedS3Target) -> String {
   let sb = StringBuilder::new()
-  let parts = [
-    target.endpoint,
-    target.region,
-    target.bucket,
-    target.prefix,
-    if target.force_path_style { "path" } else { "vhost" },
-    target.access_key_id,
-    target.encryption_key,
-  ]
+  let parts = if target.kind == "broker" {
+    [
+      "broker",
+      target.endpoint,
+      target.region,
+      target.broker_domain,
+      target.prefix,
+      if target.force_path_style { "path" } else { "vhost" },
+      target.broker_token,
+      target.encryption_key,
+    ]
+  } else {
+    [
+      target.endpoint,
+      target.region,
+      target.bucket,
+      target.prefix,
+      if target.force_path_style { "path" } else { "vhost" },
+      target.access_key_id,
+      target.encryption_key,
+    ]
+  }
   for i in 0..<parts.length() {
     sb.write_string(parts[i].length().to_string())
     sb.write_string(":")

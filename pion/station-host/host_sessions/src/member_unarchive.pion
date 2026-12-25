@@ -19,22 +19,25 @@ let RESTORES : Mutex[Map[String,String]] = Mutex::new(Map::new())
 // Waiters blocked on an in-flight restore for a session key (e.g. `chat_history {fetch}` across threads).
 let RESTORE_WAITERS : Mutex[Map[String,Array[Channel[Result[Unit,String]]]]] = Mutex::new(Map::new())
 // Last-known-good full `config.json` keyed by `data` dir (fail-closed on unreadable/corrupt/malformed config.json).
-let LAST_LOCAL_CONFIGS : Mutex[Map[String,base_codec::Json]] = Mutex::new(Map::new())
+// (each kept as JSON text: a `Json` is never kept under a lock other threads take)
+let LAST_LOCAL_CONFIGS : Mutex[Map[String,String]] = Mutex::new(Map::new())
 
 fn settle_restore_state(key : String, result : Result[Unit,String]) -> Option[String] {
-  let left = RESTORES.lock()
-  let err_out = match result {
-    Ok(_) => { let _ = left.remove(key); None }
-    Err(e) => {
-      left.set(key,"restoring the archived workspace: " + e)
-      Some(e)
+  let waiters : Array[Channel[Result[Unit,String]]] = []
+  let err_out = RESTORES.with_lock(fn(left) {
+    let err_out = match result {
+      Ok(_) => { let _ = left.remove(key); None }
+      Err(e) => {
+        left.set(key,"restoring the archived workspace: " + e)
+        Some(e)
+      }
     }
-  }
-  let wm = RESTORE_WAITERS.lock()
-  let waiters = match wm.get(key) { Some(ws) => ws; None => [] }
-  let _ = wm.remove(key)
-  RESTORE_WAITERS.unlock()
-  RESTORES.unlock()
+    RESTORE_WAITERS.with_lock(fn(wm) {
+      if let Some(ws) = wm.get(key) { for ch in ws { waiters.push(ch) } }
+      let _ = wm.remove(key)
+    })
+    err_out
+  })
   for ch in waiters { let _ = ch.send(result) }
   err_out
 }
@@ -49,19 +52,17 @@ enum RestoreBarrier {
 // `begin_restore` (which holds the room lease and emits `Request::Release`), never starts a
 // lease-less restore on its own.
 fn try_enter_restore_barrier(key : String) -> RestoreBarrier {
-  let held = RESTORES.lock()
-  if held.get(key) == Some("") {
-    let ch : Channel[Result[Unit,String]] = Channel::new(1)
-    let wm = RESTORE_WAITERS.lock()
-    let ws = match wm.get(key) { Some(xs) => xs; None => [] }
-    ws.push(ch)
-    wm.set(key, ws)
-    RESTORE_WAITERS.unlock()
-    RESTORES.unlock()
-    return RestoreBarrier::Wait(ch)
-  }
-  RESTORES.unlock()
-  RestoreBarrier::Ready
+  RESTORES.with_lock(fn(held) {
+    if held.get(key) == Some("") {
+      let ch : Channel[Result[Unit,String]] = Channel::new(1)
+      RESTORE_WAITERS.with_lock(fn(wm) {
+        let ws = match wm.get(key) { Some(xs) => xs; None => [] }
+        ws.push(ch)
+        wm.set(key, ws)
+      })
+      RestoreBarrier::Wait(ch)
+    } else { RestoreBarrier::Ready }
+  })
 }
 
 /// Barrier ensuring any in-flight cold workspace restore finishes before
@@ -88,15 +89,15 @@ fn wait_session_restore(stop : host_runtime::CancelToken, key : String, on_wait~
 // session's room (whoever holds it now, a maintenance pass packing it, a command in it, let go first), told back to
 // the actor by `Release`, which hands the session what waited for it.
 fn begin_restore(w : World, s : Scope, owner : TurnOwner, key : String) -> Unit {
-  let held = RESTORES.lock()
-  if held.get(key) == Some("") { RESTORES.unlock(); return }
-  held.set(key,"")
-  RESTORES.unlock()
+  let started = RESTORES.with_lock(fn(held) {
+    if held.get(key) == Some("") { false } else { held.set(key,""); true }
+  })
+  if !started { return }
   let rooms = owner.rooms
   let data = owner.data
   let stop = owner.stop
   let box = owner.box
-  spawn(s,fn() -> Unit {
+  spawn(s,fn() -> Unit { host_upkeep::sessions_thread("member_unarchive", fn() -> Unit {
     let mut leased = rooms.start_restore(key)
     while !leased && !host_runtime::cancelled(stop) {
       // timer: a room held by another (maintenance, a command) has no wake of its own for this thread
@@ -110,7 +111,7 @@ fn begin_restore(w : World, s : Scope, owner : TurnOwner, key : String) -> Unit 
       None => ()
     }
     if leased { if box.send(Request::Release(key)) { wake() } else { rooms.end(key) } }
-  })
+  }) })
 }
 
 // Starts a cold-workspace restore if needed WITHOUT consuming any stored restore failure.
@@ -124,9 +125,10 @@ fn files_kick(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
     if !host_upkeep::room_cold(room) { return false }
   }
   let key = text_column(row,"key")
-  let held = RESTORES.lock()
-  let state = held.get(key)
-  RESTORES.unlock()
+  let state = RESTORES.with_lock(fn(held) {
+    let state = held.get(key)
+    state
+  })
   match state {
     Some("") => true
     Some(_) => false
@@ -148,9 +150,10 @@ fn files_wait(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
     if !host_upkeep::room_cold(room) { return None }
   }
   let key = text_column(row,"key")
-  let held = RESTORES.lock()
-  let state = held.get(key)
-  RESTORES.unlock()
+  let state = RESTORES.with_lock(fn(held) {
+    let state = held.get(key)
+    state
+  })
   match state {
     Some("") => Some("")
     Some(e) => Some(e)
@@ -159,9 +162,9 @@ fn files_wait(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
 }
 
 fn consume_restore_error(key : String) -> Unit {
-  let held = RESTORES.lock()
-  match held.get(key) { Some(e) if e != "" => { let _ = held.remove(key) }; _ => () }
-  RESTORES.unlock()
+  RESTORES.with_lock(fn(held) {
+    match held.get(key) { Some(e) if e != "" => { let _ = held.remove(key) }; _ => () }
+  })
 }
 
 fn validate_local_connects_config(j : base_codec::Json) -> Result[base_codec::Json, String] {
@@ -198,23 +201,28 @@ fn read_local_connect_config(_w : Option[World], data : String, connect_id : Str
   }
   match parsed {
     Ok(None) => {
-      let cache = LAST_LOCAL_CONFIGS.lock()
-      let _ = cache.remove(data)
-      LAST_LOCAL_CONFIGS.unlock()
+      LAST_LOCAL_CONFIGS.with_lock(fn(cache) {
+        let _ = cache.remove(data)
+      })
       Ok((base_codec::json_null(), base_codec::json_null()))
     }
     Ok(Some(cfg)) => {
-      let cache = LAST_LOCAL_CONFIGS.lock()
-      cache.set(data, cfg)
-      LAST_LOCAL_CONFIGS.unlock()
+      let text = base_codec::json_stringify(cfg)
+      LAST_LOCAL_CONFIGS.with_lock(fn(cache) {
+        cache.set(data, text)
+      })
       Ok((cfg, local_connect_desc(cfg, connect_id)))
     }
     Err(e) => {
-      let cache = LAST_LOCAL_CONFIGS.lock()
-      let prev = cache.get(data)
-      LAST_LOCAL_CONFIGS.unlock()
+      let mut prev : Option[String] = None
+      LAST_LOCAL_CONFIGS.with_lock(fn(cache) {
+        prev = cache.get(data)
+      })
       match prev {
-        Some(cfg) => Ok((cfg, local_connect_desc(cfg, connect_id)))
+        Some(text) => match base_codec::json_parse(text) {
+          Ok(cfg) => Ok((cfg, local_connect_desc(cfg, connect_id)))
+          Err(_) => Err(e)
+        }
         None => Err(e)
       }
     }
@@ -239,7 +247,7 @@ fn thread_ids_json(ids : Array[Int64]) -> Array[base_codec::Json] {
   out
 }
 
-fn archive_change_rows(threads : Array[Int64], sessions : Array[String], leaders : Array[String]) -> Array[base_codec::Json] {
+fn archive_change_rows(threads : Array[Int64], sessions : Array[String], leaders : Array[String], opened_parents : Array[String] = []) -> Array[base_codec::Json] {
   let out = thread_ids_json(threads)
   let seen : Map[String, Bool] = Map::new()
   for k in sessions {
@@ -252,6 +260,12 @@ fn archive_change_rows(threads : Array[Int64], sessions : Array[String], leaders
     if l != "" && !seen.contains(l) {
       seen.set(l, true)
       out.push(base_codec::json_obj([("type",base_codec::json_str("session")),("key",base_codec::json_str(l))]))
+    }
+  }
+  for p in opened_parents {
+    if p != "" && !seen.contains(p) {
+      seen.set(p, true)
+      out.push(base_codec::json_obj([("type",base_codec::json_str("session")),("key",base_codec::json_str(p))]))
     }
   }
   out
@@ -281,14 +295,20 @@ fn session_needs_restore(db : sql_db::Db, owner : TurnOwner, key : String) -> Bo
 fn show_again_at(db : sql_db::Db, owner : TurnOwner, events : MemberEvents, key : String, now : Int64) -> Result[Array[String],String] {
   let shown = match host_upkeep::show_session(db,key,now) { Ok(v) => v; Err(e) => return Err(e.message) }
   for k in shown.sessions { told_session(owner,k) }
-  for k in shown.leaders { told_session(owner,k) }
-  events.changed(archive_change_rows(shown.threads,shown.sessions,shown.leaders))
+  let seen_parents : Map[String, Bool] = Map::new()
+  for k in shown.leaders {
+    if k != "" && !seen_parents.contains(k) { seen_parents.set(k, true); told_session(owner,k) }
+  }
+  for k in shown.opened_parents {
+    if k != "" && !seen_parents.contains(k) { seen_parents.set(k, true); told_session(owner,k) }
+  }
+  events.changed(archive_change_rows(shown.threads,shown.sessions,shown.leaders,opened_parents=shown.opened_parents))
   let to_restore : Array[String] = []
   for m in host_upkeep::conversation_members(db,key) {
     owner.rooms.cancel_pack(m)
-    let held = RESTORES.lock()
-    match held.get(m) { Some(e) if e != "" => { let _ = held.remove(m) }; _ => () }
-    RESTORES.unlock()
+    RESTORES.with_lock(fn(held) {
+      match held.get(m) { Some(e) if e != "" => { let _ = held.remove(m) }; _ => () }
+    })
     if session_needs_restore(db,owner,m) { to_restore.push(m) }
   }
   Ok(to_restore)
@@ -330,17 +350,18 @@ fn member_archive_thread(w : World, s : Scope, db : sql_db::Db, jobs : station_j
       match archive_chat(w,db,jobs,owner,None,home) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
     } else { show_again(w,s,db,owner,events,home) }
   } else if archived {
-    match db.run("UPDATE threads SET hidden_at = ?1, hidden_by = 'manual' WHERE id = ?2",[sql_db::int64_to_json(now),sql_db::int64_to_json(id)]) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+    match db.run_projects_live_thread("UPDATE threads SET hidden_at = ?1, hidden_by = 'manual' WHERE id = ?2",[sql_db::int64_to_json(now),sql_db::int64_to_json(id)], id) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
   } else {
     fn() -> Result[Unit,String] {
       let members = match db.all("SELECT ts.session, s.archived_at FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?1",[sql_db::int64_to_json(id)]) { Ok(rs) => rs; Err(e) => return Err(e.message) }
       let mut none_shown = members.length() > 0
       for m in members { if sql_db::row_val(m,"archived_at") is Null { none_shown = false } }
       if none_shown { for m in members { show_again(w,s,db,owner,events,text_column(m,"session"))? } }
-      match db.run("UPDATE threads SET hidden_at = NULL, hidden_by = NULL, shown_at = ?1 WHERE id = ?2",[sql_db::int64_to_json(now),sql_db::int64_to_json(id)]) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+      match db.run_projects_live_thread("UPDATE threads SET hidden_at = NULL, hidden_by = NULL, shown_at = ?1 WHERE id = ?2",[sql_db::int64_to_json(now),sql_db::int64_to_json(id)], id) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
     }()
   }
   match done { Err(e) => return said(400,e); Ok(_) => () }
+  if archived { cloud_notify_chat_seen(w,db,owner,"",id,viewer.email) }
   events.changed(thread_ids_json([id]))
   op_later(owner,ask,lang,"thread",[("id",base_codec::json_str(id.to_string())),("viewer",viewer_json(viewer)),("lang",base_codec::json_str(lang))])
 }

@@ -41,6 +41,7 @@ fn marks_flow(rt : effect::Runtime) -> (ClientCore, ChStation, MarksTraffic) {
     },
     fn(n : Int) -> Bytes { base.sh.random(n) },
   )
+  seed_empty_account(base, "marks-flow")
   let h = match store::open_account_db(guarded, "marks-flow") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic(e.message)

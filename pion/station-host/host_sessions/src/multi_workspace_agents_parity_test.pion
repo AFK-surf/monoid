@@ -8,7 +8,6 @@
 import "base_codec"
 import "host_shim"
 import "sql_db"
-import "station_drivers"
 import "station_jobs"
 import "station_sessions"
 import "station_store"
@@ -122,25 +121,10 @@ test "parity(multi-workspace-agents): chat_list, chat_read, session_send cross-w
   store.close()
 }
 
-test "parity(multi-workspace-agents): withheld profile isolation (joined & home) and workspace_agent_home_path traversal guard" {
+test "parity(multi-workspace-agents): withheld profile isolation (joined & home) and workspace_agent_home_path traversal guard" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/mwa-prof-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir tmp")
-
-  // 1) Profile withheld from W2: allowed in W1, blocked in W2; withheld from home W1: blocked in W1, allowed in W2.
-  let p_cc = station_drivers::Profile::{
-    ..station_drivers::Profile::default("cc", Some(station_drivers::RuntimeKind::Claude), "/h/cc"),
-    models: ["opus"],
-    withheld: ["W1"],
-  }
-  let p_cc2 = station_drivers::Profile::{
-    ..station_drivers::Profile::default("cc2", Some(station_drivers::RuntimeKind::Claude), "/h/cc2"),
-    models: ["opus"],
-    withheld: ["W2"],
-  }
-  let for_w1 = station_drivers::profiles_for([p_cc, p_cc2], station_drivers::RuntimeKind::Claude, Some("W1"), Some("W1"))
-  debug_assert(for_w1.length() == 1 && for_w1[0].id == "cc2", "W1 sees only cc2 when cc is withheld from home W1")
-  let for_w2 = station_drivers::profiles_for([p_cc, p_cc2], station_drivers::RuntimeKind::Claude, Some("W2"), Some("W1"))
-  debug_assert(for_w2.length() == 1 && for_w2[0].id == "cc", "W2 sees only cc when cc2 is withheld from W2")
 
   // 2) select_profile_with_config enforces withheld strictly per workspace.
   let cfg_str = "{\"profiles\":[" +

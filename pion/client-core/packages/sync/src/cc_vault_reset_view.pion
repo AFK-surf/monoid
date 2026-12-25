@@ -1,0 +1,405 @@
+/// Apply single-source personal vault state (`none | locked | orphaned | resetting | partial | unlocked`)
+/// and all FB-241 reset metadata fields onto `base` (`VaultsView`).
+fn ClientCore::vault_apply_reset_view_fields(
+  self : ClientCore,
+  ws : String,
+  base : Array[(String, base_codec::Json)],
+  h : VaultHeldEdit,
+  locked : Result[vault::LockView, protocol::CoreError],
+  here_opt : Option[VaultHere],
+  vaults : Array[base_codec::Json],
+  safe : Bool,
+  lang : String,
+) -> Unit {
+  let sub = self.membership.effective_sub()
+  let all_verified = if sub.length() > 0 { self.vault_reset_verified_all_for(h, ws, sub) } else { [] }
+  let (_, win_opt) = if sub.length() > 0 { vault_reset_select_winner(ws, sub, all_verified) } else { (false, None) }
+  let wp = if sub.length() > 0 { vault_reset_winning_prefix(ws, sub, all_verified) } else { [] }
+  let my_root = if sub.length() > 0 { match self.vault_person_root(ws, sub) { Some(r) => r; None => "" } } else { "" }
+  let (_, split_legacy_ids) = self.vault_reset_stations_split(ws, h)
+  let wal = if sub.length() > 0 { vault_reset_wal_of(h, sub) } else { None }
+  let pend = if sub.length() > 0 { vault_reset_pending_of(h, sub) } else { None }
+  let blocked_ids = match wal {
+    Some(w) => vj_strings(base_codec::json_get(w, "blockedStations"))
+    None => match pend {
+      Some(p) => vj_strings(base_codec::json_get(p, "blocked"))
+      None => []
+    }
+  }
+  let legacy_ids : Array[String] = []
+  for sid in split_legacy_ids {
+    if !legacy_ids.contains(sid) { legacy_ids.push(sid) }
+  }
+  match pend {
+    Some(p) => {
+      for sid in vj_strings(base_codec::json_get(p, "legacy")) {
+        if vault_reset_serves_station(h, sid) != Some(true) && !legacy_ids.contains(sid) {
+          legacy_ids.push(sid)
+        }
+      }
+    }
+    None => ()
+  }
+  if blocked_ids.length() > 0 {
+    base_codec::json_obj_set(base, "blockedStations", vj_json_strings(self.vault_station_labels(ws, blocked_ids)))
+  }
+  if legacy_ids.length() > 0 {
+    base_codec::json_obj_set(base, "legacyStations", vj_json_strings(self.vault_station_labels(ws, legacy_ids)))
+  }
+  let (live_untrusted, del_untrusted, _) = match (safe, locked) {
+    (false, Ok(l)) if sub.length() > 0 => self.vault_untrusted_personal_stats(ws, l, sub, h)
+    _ => (0, 0, "")
+  }
+  let tombstone_only = live_untrusted == 0 && del_untrusted > 0
+  if tombstone_only {
+    base_codec::json_obj_set(base, "tombstoneOnly", base_codec::json_bool(true))
+  }
+  if live_untrusted > 0 {
+    base_codec::json_obj_set(base, "archivedVaultCount", base_codec::json_int(live_untrusted))
+  }
+  let old_recent = !safe && sub.length() > 0 && self.vault_old_device_recent(ws, sub, h)
+  if old_recent {
+    base_codec::json_obj_set(base, "oldDeviceRecent", base_codec::json_bool(true))
+  }
+  let mut can_revert = false
+  match win_opt {
+    Some(w) => {
+      base_codec::json_obj_set(base, "latestResetGen", base_codec::json_int64(w.gen))
+      base_codec::json_obj_set(base, "latestResetFrom", base_codec::json_str(w.from_root))
+      base_codec::json_obj_set(base, "latestResetTo", base_codec::json_str(w.to_root))
+      base_codec::json_obj_set(base, "latestResetAt", base_codec::json_int64(w.at))
+      let at_text = self.vault_ago(w.at)
+      let dev_text = self.vault_device_text(ws, w.device, sub)
+      base_codec::json_obj_set(base, "latestResetAtText", base_codec::json_str(at_text))
+      base_codec::json_obj_set(base, "latestResetDeviceText", base_codec::json_str(dev_text))
+      // P0-6 & R3 P0-B & R6 Opus P1-1: Match by this device's pinned root used in `ws` (handles `A -> Y1 -> Y2` and `from == ""`).
+      if self.vault_old_device_revert_target(h, ws, sub, wp, w).is_some() {
+        can_revert = true
+        base_codec::json_obj_set(base, "canRevertReset", base_codec::json_bool(true))
+        base_codec::json_obj_set(base, "resetNoticeText", base_codec::json_str(i18n::tr(lang, "core-misc.vault.resetUnexpectedNotice", [("device", dev_text), ("when", at_text)])))
+      } else if live_untrusted > 0 {
+        base_codec::json_obj_set(base, "resetNoticeText", base_codec::json_str(i18n::tr(lang, "core-misc.vault.resetArchivedNotice", [("n", live_untrusted.to_string())])))
+      }
+    }
+    None => ()
+  }
+  let has_win_reset = match win_opt {
+    Some(w) => my_root.length() == 0 || self.vault_reset_root_matches_winner(h, ws, sub, w.to_root, my_root)
+    None => false
+  }
+  let mut has_trusted_personal = false
+  let mut has_personal_keyed = false
+  for v in vaults {
+    let is_personal = vj_text(v, "scope") == "personal"
+    if is_personal {
+      has_trusted_personal = true
+    }
+    if vj_true(v, "keyed") && is_personal {
+      has_personal_keyed = true
+    }
+  }
+  let non_cas = !safe && sub.length() > 0 && self.lock_writes.personal.non_cas_head.is_some()
+  let set_up = match here_opt { Some(here) => here.set_up; None => false }
+  let state = if safe {
+    if locked is Ok(_) && set_up && (has_personal_keyed || !has_trusted_personal) { "unlocked" } else { "locked" }
+  } else {
+    match wal {
+      Some(w) => {
+        base_codec::json_obj_set(base, "resetStep", base_codec::json_str(vj_text(w, "step")))
+        "resetting"
+      }
+      None => if non_cas {
+        "locked"
+      } else if locked is Err(_) {
+        if live_untrusted > 0 || del_untrusted > 0 || (sub.length() > 0 && vault_own_chains(h).length() > 0 && self.vault_has_untrusted_personal_vault(ws, sub)) {
+          "orphaned"
+        } else {
+          "locked"
+        }
+      } else if (legacy_ids.length() > 0 || blocked_ids.length() > 0) && has_win_reset {
+        "partial"
+      } else if (live_untrusted > 0 || del_untrusted > 0) && !has_win_reset {
+        "orphaned"
+      } else if has_trusted_personal && !has_personal_keyed {
+        "locked"
+      } else if has_trusted_personal && has_personal_keyed {
+        "unlocked"
+      } else if set_up {
+        "unlocked"
+      } else {
+        "none"
+      }
+    }
+  }
+  base_codec::json_obj_set(base, "state", base_codec::json_str(state))
+  if state == "orphaned" || state == "resetting" || state == "partial" || can_revert {
+    let label = match state {
+      "orphaned" => i18n::tr(lang, "core-misc.vault.status.orphaned", [])
+      "resetting" => i18n::tr(lang, "core-misc.vault.status.resetting", [])
+      "partial" => i18n::tr(lang, "core-misc.vault.status.partial", [])
+      _ => ""
+    }
+    if label.length() > 0 {
+      base_codec::json_obj_set(base, "statusText", base_codec::json_str(label))
+      base_codec::json_obj_set(base, "statusBad", base_codec::json_bool(true))
+    }
+  }
+}
+
+/// `vault.revertReset`: an active device from the winning reset's `from` root signs `gen + 1` pointing back to `from`,
+/// archiving the newer vault untouched and restoring the previous vault.
+fn ClientCore::vault_revert_reset_k(self : ClientCore, ws : String, _params : base_codec::Json, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  if self.vault_safe(ws) {
+    k(Err(vault_err("vault_safe_mode", i18n::tr(self.lang, "core-misc.vault.resetSafeMode", []))))
+    return
+  }
+  let sub = self.membership.effective_sub()
+  if sub.length() == 0 {
+    k(Err(vault_err("vault_no_account", i18n::tr(self.lang, "core-misc.vault.notTrusted", []))))
+    return
+  }
+  let h = match self.vault_held(ws) {
+    Ok(x) => VaultHeldEdit::of(x)
+    Err(e) => { k(Err(e)); return }
+  }
+  let all_v = self.vault_reset_verified_all_for(h, ws, sub)
+  let win = match vault_reset_select_winner(ws, sub, all_v).1 {
+    Some(w) => w
+    None => {
+      k(Err(vault_err("vault_reset_no_old_root", i18n::tr(self.lang, "core-misc.vault.resetNoOldRoot", []))))
+      return
+    }
+  }
+  let wp = vault_reset_winning_prefix(ws, sub, all_v)
+  let (target_root, old_device) = match self.vault_old_device_revert_target(h, ws, sub, wp, win) {
+    Some(x) => x
+    None => {
+      k(Err(vault_err("vault_reset_not_old_device", i18n::tr(self.lang, "core-misc.vault.resetNotOldDevice", []))))
+      return
+    }
+  }
+  let old_chain_form = match self.vault_find_own_chain(h, sub, target_root) {
+    Some(c) => c
+    None => {
+      k(Err(vault_err("vault_reset_no_old_root", i18n::tr(self.lang, "core-misc.vault.resetNoOldRoot", []))))
+      return
+    }
+  }
+  let reason = i18n::tr(self.lang, "core-misc.vault.reason.revertReset", [])
+  let epoch = self.account_epoch
+  self.vault_reset_os_auth_k(reason, fn(ar) {
+    match ar {
+      Err(e) => { k(Err(e)); return }
+      Ok(_) => ()
+    }
+    if self.account_epoch != epoch {
+      k(Err(self.vault_stale()))
+      return
+    }
+    let gen = win.gen + 1L
+    // R7 Opus P1-1: Honor safe_root when reverting across a safe-mode off boundary (e.g. A -> B -> B2 -> safe off -> revert to A).
+    let from_root = match self.vault_reset_pick_safe_root(h, ws, sub, wp, target_root, win.to_root) {
+      Some(sr) => sr
+      None => win.to_root
+    }
+    let rec_body = base_codec::json_obj([
+      ("v", base_codec::json_int(1)),
+      ("kind", base_codec::json_str("vault.reset")),
+      ("ws", base_codec::json_str(ws)),
+      ("sub", base_codec::json_str(sub)),
+      ("gen", base_codec::json_int64(gen)),
+      ("prev", base_codec::json_str(win.hash)),
+      ("from", base_codec::json_str(from_root)),
+      ("to", base_codec::json_str(target_root)),
+      ("device", base_codec::json_str(old_device)),
+      ("at", base_codec::json_int64(self.vault_now_s())),
+    ])
+    let signed_rec = match self.vault_sign(rec_body, VAULT_RESET_TAG) {
+      Ok(sr) => sr
+      Err(e) => { k(Err(e)); return }
+    }
+    let rec_hash = match vault_reset_hash_of(codec_to_form(signed_rec)) {
+      Ok(rh) => rh
+      Err(e) => { k(Err(vault_err("vault_invalid", e))); return }
+    }
+    let rev_chain : Array[base_codec::Json] = []
+    for pr in wp { rev_chain.push(form_to_codec(pr.raw)) }
+    rev_chain.push(signed_rec)
+    let rev_all = wp.copy()
+    match vault_reset_parse(codec_to_form(signed_rec)) {
+      Some(p) => rev_all.push(p)
+      None => ()
+    }
+    let rev_chains_map = self.vault_reset_chains_for(h, ws, sub, rev_all)
+    self.vault_reset_put_all_k(ws, sub, signed_rec, rec_hash, vault_codec_entries(old_chain_form), fn(acked, legacy, blocked, conflict) {
+      match conflict {
+        Some(e) => { k(Err(e)); return }
+        None => ()
+      }
+      // R7 Astra P1-3: Align confirmation gate with `vault.reset`: never persist or return ok with zero station acks.
+      if acked.length() == 0 {
+        if legacy.length() > 0 && blocked.length() == 0 {
+          k(Err(vault_err("vault_reset_legacy_stations", i18n::tr(self.lang, "core-misc.vault.resetLegacyStations", []))))
+        } else {
+          k(Err(vault_err("vault_reset_blocked", i18n::tr(self.lang, "core-misc.vault.resetBlocked", []))))
+        }
+        return
+      }
+      let ws_stations = list_workspace_stations(self.db, ws)
+      let final_legacy : Array[String] = []
+      let final_blocked : Array[String] = []
+      let saved = self.vault_change(ws, fn(he : VaultHeldEdit) -> Unit {
+        let merged = vault_reset_merge_lists(vault_reset_resets_for(he, sub), rev_chain)
+        he.set_in("vaultResets", sub, Some(base_codec::json_arr(merged)))
+        final_legacy.clear()
+        final_blocked.clear()
+        for s in ws_stations {
+          if acked.contains(s.id) { continue }
+          match vault_reset_serves_station(he, s.id) {
+            Some(false) => final_legacy.push(s.id)
+            _ => final_blocked.push(s.id)
+          }
+        }
+        vault_reset_pending_set(he, sub, rec_hash, final_blocked, final_legacy)
+      })
+      if !saved {
+        k(Err(vault_err("vault_store_failed", "could not persist vault reset revert")))
+        return
+      }
+      let st_name = if final_legacy.length() > 0 || final_blocked.length() > 0 { "partial" } else { "unlocked" }
+      self.vault_touched(ws)
+      k(Ok(base_codec::json_obj([
+        ("ok", base_codec::json_bool(true)),
+        ("state", base_codec::json_str(st_name)),
+        ("gen", base_codec::json_int64(gen)),
+        ("hash", base_codec::json_str(rec_hash)),
+        ("from", base_codec::json_str(from_root)),
+        ("to", base_codec::json_str(target_root)),
+        ("stations", vj_json_strings(acked)),
+        ("legacyStations", vj_json_strings(self.vault_station_labels(ws, final_legacy))),
+        ("blockedStations", vj_json_strings(self.vault_station_labels(ws, final_blocked))),
+      ])))
+    }, chain_prefix=rev_chain, chains_map=rev_chains_map)
+  })
+}
+
+fn vault_reset_set_station_safe_root(h : VaultHeldEdit, station : String, sub : String, sr : String) -> Unit {
+  if station.length() == 0 || sub.length() == 0 || !vault_hex64(sr) {
+    return
+  }
+  let fields : Array[(String, base_codec::Json)] = match h.get_in("resetSafeRootsByStation", station) {
+    Some(base_codec::Json::Obj(fs)) => fs.copy()
+    _ => []
+  }
+  base_codec::json_obj_set(fields, sub, base_codec::json_str(sr))
+  h.set_in("resetSafeRootsByStation", station, Some(base_codec::json_obj(fields)))
+}
+
+/// R5 Opus P1-2: Collect distinct 64-hex `safeRoots` reported for `sub` across stations (deterministic order).
+fn ClientCore::vault_reset_safe_roots_for(self : ClientCore, ws : String, h : VaultHeldEdit, sub : String) -> Array[String] {
+  let out : Array[String] = []
+  let seen_st : Map[String, Bool] = Map::new()
+  let push_st = fn(st : String) -> Unit {
+    if seen_st.contains(st) { return }
+    seen_st.set(st, true)
+    match h.get_in("resetSafeRootsByStation", st) {
+      Some(base_codec::Json::Obj(fs)) => {
+        for kv in fs {
+          if kv.0 == sub {
+            match kv.1 {
+              base_codec::Json::Str(sr) if vault_hex64(sr) && !out.contains(sr) => out.push(sr)
+              _ => ()
+            }
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  for s in list_workspace_stations(self.db, ws) {
+    push_st(s.id)
+  }
+  let extra : Array[String] = []
+  for kv in h.map("resetSafeRootsByStation") {
+    if !seen_st.contains(kv.0) { extra.push(kv.0) }
+  }
+  extra.sort()
+  for st in extra { push_st(st) }
+  out
+}
+
+/// R9 Astra R8 P1-2: Pure coverage predicate mirroring station Rule 0 (`sr ->* r`).
+/// A `safeRoot` is covered iff `to_root`, `default_from`, or some `pr.from_root` in `wp` equals `sr` or succeeds it.
+fn ClientCore::vault_reset_safe_root_covered(
+  self : ClientCore,
+  h : VaultHeldEdit,
+  ws : String,
+  sub : String,
+  wp : Array[VaultResetParsed],
+  to_root : String,
+  default_from : String,
+  sr : String,
+) -> Bool {
+  if sr == to_root || self.vault_reset_root_matches_winner(h, ws, sub, sr, to_root) {
+    return true
+  }
+  if default_from.length() == 64 && (default_from == sr || self.vault_reset_root_matches_winner(h, ws, sub, sr, default_from)) {
+    return true
+  }
+  for pr in wp {
+    if pr.from_root.length() == 64 && (pr.from_root == sr || self.vault_reset_root_matches_winner(h, ws, sub, sr, pr.from_root)) {
+      return true
+    }
+  }
+  false
+}
+
+/// R9 Astra R8 P1-2 + R10: Fail-closed — true iff `station` reports a 64-hex `safeRoot` for `sub` not covered by `wp`/`to_root`.
+fn ClientCore::vault_reset_station_safe_root_uncovered(
+  self : ClientCore,
+  h : VaultHeldEdit,
+  ws : String,
+  sub : String,
+  station : String,
+  wp : Array[VaultResetParsed],
+  to_root : String,
+) -> Bool {
+  let sr = match h.get_in("resetSafeRootsByStation", station) {
+    Some(base_codec::Json::Obj(fs)) => {
+      let mut found = ""
+      for kv in fs {
+        if kv.0 == sub {
+          match kv.1 { base_codec::Json::Str(s) if vault_hex64(s) => found = s; _ => () }
+        }
+      }
+      found
+    }
+    _ => ""
+  }
+  if sr.length() != 64 { return false }
+  !self.vault_reset_safe_root_covered(h, ws, sub, wp, to_root, "", sr)
+}
+
+/// R5 Opus P1-2 + R6 Opus P1-2 / Astra P1-4: Unified `gen == 1` and `gen > 1` `safeRoot` selector.
+fn ClientCore::vault_reset_pick_safe_root(
+  self : ClientCore,
+  h : VaultHeldEdit,
+  ws : String,
+  sub : String,
+  wp : Array[VaultResetParsed],
+  to_root : String,
+  default_from : String,
+) -> Option[String] {
+  let pc = self.verified_person_crypto()
+  for sr in self.vault_reset_safe_roots_for(ws, h, sub) {
+    if sr == to_root { continue }
+    match self.vault_find_own_chain(h, sub, sr) {
+      Some(ch) if vault_fold_of(ch, sub, pc).is_some() => ()
+      _ => continue
+    }
+    if !self.vault_reset_safe_root_covered(h, ws, sub, wp, to_root, default_from, sr) {
+      return Some(sr)
+    }
+  }
+  None
+}

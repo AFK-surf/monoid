@@ -4,7 +4,7 @@ import "dmath"
 
 // The core's timers in a run on a clock of its own (a settled screenshot run, Android's shot_at, the web's: what the
 // app is given as `own_clock`): on the app's clock, not the machine's, and waits of the app's runtime like its own.
-// The core (apps/mbui/core/clock.ts) is told the app's clock (`{"clock": ms}`) where one of its timers is due, and
+// The core (the MoonBit app's core/clock.ts) is told the app's clock (`{"clock": ms}`) where one of its timers is due, and
 // before anything the app sends it (what that sets off is timed from then); it runs what is due by then and says
 // when its next ones are (`{"clocked": ms, "next": due, "later": due}`, again whenever either changes). Each is a wait
 // of the runtime's: one what is shown waits for (a retry, a request's time running out), and one it does not (a

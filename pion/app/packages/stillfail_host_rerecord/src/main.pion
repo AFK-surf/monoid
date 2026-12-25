@@ -1,10 +1,12 @@
 // The app `stillfail_host` makes (its main, step for step), with scripted runs opted into before it starts: what
-// `scripts/rerecord.sh` drives against a local still.fail to record a flow's trace again (MBUI_DRIVE, MBUI_CORE_TRACE).
+// `scripts/rerecord.sh` drives against a local still.fail to record a flow's trace again (INVAR_DRIVE, INVAR_CORE_TRACE).
 
 import "core_runtime"
 import "host"
 import "sf_assets_native"
 import "sfapp_assets_native"
+import "sfbase"
+import "sql_native"
 import "stillfail"
 import "ui"
 
@@ -16,8 +18,12 @@ fn main() -> Unit {
   host::install()
   sf_assets_native::install_native_assets()
   sfapp_assets_native::register_all()
+  // (the account databases on the app's own SQLite, never asked of the shell: before the core opens any)
+  sql_native::install()
   pion_stillfail_host_attach()
   stillfail::set_core_kind("pion")
   ui::enable_drive()
+  // (nothing a model says goes in a trace: sfbase's suggests_on)
+  sfbase::suggests_on.v = false
   stillfail::run_app()
 }

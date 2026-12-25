@@ -3,9 +3,8 @@ import "collections"
 import "sf"
 import "sfbase"
 
-// A system row's line in 待处理 (attention_line): an account's says what is wrong, its runtime and its station, so one
-// account on many stations is told apart by where it is; a connect's its error then its station. A row the core says no
-// time of (`at` 0) shows none.
+// A row's line in 待处理 (attention_line): what the core says (`what`, else its station), a login's with how long is
+// left in its language's words, never parts joined by a middle dot. A row the core says no time of (`at` 0) shows none.
 
 ///|
 fn al_item(fields : Array[(String, String)]) -> Option[codec::Json] {
@@ -13,29 +12,30 @@ fn al_item(fields : Array[(String, String)]) -> Option[codec::Json] {
 }
 
 ///|
-test "an account's line says why, its runtime and its station; a connect's its error and its station" {
+test "a row's line says what the core says, a login's how long is left, never with a middle dot" {
   sfbase::reset()
   sf::set_words(sfbase::fill)
-  for lang in ["zh", "en"] {
+  for lang in ["zh", "en", "ja", "ko", "zh-TW"] {
     sf::set_language(Some(lang))
-    let (expired, soon) = if lang == "en" { ("Sign-in expired", "Sign-in expiring soon") } else { ("登录已过期", "登录即将过期") }
     let line = fn(fields : Array[(String, String)]) { attention_line(al_item(fields), 0.0) }
-    let alert = line([("kind", "alert"), ("source", "profile"), ("what", "agy"), ("stationName", "pvg-office-1")])
-    if alert != expired + " · agy · pvg-office-1" { panic(lang + " alert: " + alert) }
-    let wait = line([("kind", "wait"), ("source", "profile"), ("what", "agy"), ("stationName", "pvg-office-1")])
-    if wait != soon + " · agy · pvg-office-1" { panic(lang + " wait: " + wait) }
-    let bare = line([("kind", "alert"), ("source", "profile"), ("what", "login"), ("stationName", "pvg-office-1")])
-    if bare != expired + " · pvg-office-1" { panic(lang + " no runtime: " + bare) }
-    let reauth = line([("kind", "wait"), ("source", "profile"), ("what", "reauth"), ("stationName", "")])
-    if reauth != soon { panic(lang + " no runtime nor station: " + reauth) }
-    let connect = line([("kind", "alert"), ("source", "connect"), ("what", "invalid_auth"), ("stationName", "pvg-office-1")])
-    if connect != "invalid_auth · pvg-office-1" { panic(lang + " connect: " + connect) }
-    let unnamed = line([("kind", "alert"), ("source", "connect"), ("what", ""), ("stationName", "pvg-office-1")])
-    if unnamed != "pvg-office-1" { panic(lang + " connect without error: " + unnamed) }
-    let trouble = line([("kind", "alert"), ("source", "station_trouble"), ("what", "Offline"), ("stationName", "pvg-office-1")])
-    if trouble != "Offline" { panic(lang + " other rows as before: " + trouble) }
+    let pair = line([("kind", "wait"), ("source", "lock_pair"), ("what", "Code 482-910")])
+    if pair != "Code 482-910" { panic(lang + " pairing: " + pair) }
+    let bare = line([("kind", "alert"), ("what", ""), ("stationName", "pvg-office-1")])
+    if bare != "pvg-office-1" { panic(lang + " no what: " + bare) }
+    let login = attention_line(Some(codec::Json::Object(collections::ordered_map_from_array([
+      ("kind", codec::Json::String("wait")),
+      ("what", codec::Json::String("gh")),
+      ("loginEnds", codec::Json::Number(12.0 * 60000.0, Option::None)),
+    ]))), 0.0)
+    if !login.starts_with("gh") || login == "gh" { panic(lang + " login: " + login) }
+    if login.contains("·") { panic(lang + " a middle dot: " + login) }
   }
   sf::set_language(Some("zh"))
+  let zh = attention_line(Some(codec::Json::Object(collections::ordered_map_from_array([
+    ("what", codec::Json::String("需要你登录 gh")),
+    ("loginEnds", codec::Json::Number(12.0 * 60000.0, Option::None)),
+  ]))), 0.0)
+  if zh != "需要你登录 gh，剩 12 分钟" { panic("zh login: " + zh) }
 }
 
 ///|

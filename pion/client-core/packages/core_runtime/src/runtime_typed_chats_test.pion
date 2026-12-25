@@ -1,0 +1,262 @@
+// A `chats` list the runtime answers, handed typed on the bus (`bus_out.pion` `emit_typed`) where the app asked for it
+// so (`core_bus::enable(typed=true)`): every value of it whole and typed, never JSON nor a keyed change; each row read
+// again only where it changed; told nothing new, nothing goes; its keep and have answered as before (`same`); an error
+// goes as ever and what went typed before it is forgotten; and with typed views off, or for an id the bus never carries,
+// the list goes as JSON as before.
+
+import "base_codec"
+import "core_bus"
+import "protocol"
+
+fn rtc_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("runtime typed chats: " + msg + "\nemitted:\n" + emitted_text())
+  }
+}
+
+/// The frames said on the bus since the last clear, taken off it in order.
+fn rtc_frames() -> Array[core_bus::CoreBusFrame] {
+  let out : Array[core_bus::CoreBusFrame] = []
+  for full in emitted_text().split("\n") {
+    if full.length() > 0 && full.code_unit_at(0) == 1 {
+      let tab = full.index_of("\t")
+      let line = full.slice(0, if tab >= 0 { tab } else { full.length() })
+      match core_bus::parse_marker(line) {
+        Some((g, s, _, _)) =>
+        match core_bus::take(g, s) {
+          Some(f) => out.push(f)
+          None => ()
+        }
+        None => ()
+      }
+    }
+  }
+  out
+}
+
+/// The typed lists said for subscription `id`, and whether anything else was said for it (its kinds' letters).
+fn rtc_typed(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core_bus::TypedChatsView], String) {
+  let views : Array[core_bus::TypedChatsView] = []
+  let other = StringBuilder::new()
+  for f in frames {
+    if core_bus::frame_id(f) != id {
+      continue
+    }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Chats(v)) => views.push(v)
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Chat(_)) => other.write_string("c")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::JobLog(_)) => other.write_string("j")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::VaultUses(_)) => other.write_string("u")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::LinkRooms(_)) => other.write_string("lr")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Handover(_)) => other.write_string("ho")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::VaultItems(_)) => other.write_string("i")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Drive(_)) => other.write_string("f")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::UsageWorkload(_)) => other.write_string("w")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::UsageRecap(_)) => other.write_string("r")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Usage(_)) => other.write_string("g")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Connects(_)) => other.write_string("k")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Connect(_)) => other.write_string("K")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ProfilesOverview(_)) => other.write_string("o")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ModelCache(_)) => other.write_string("m")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Fleet(_)) => other.write_string("f")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::StationUpdates(_)) => other.write_string("u")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Presets(_)) => other.write_string("p")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Preset(_)) => other.write_string("q")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::OtherPresets(_)) => other.write_string("O")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Doing(_)) => other.write_string("do")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Downloads(_)) => other.write_string("dl")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ConnectFlow(_)) => other.write_string("cf")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ProfileFlow(_)) => other.write_string("pf")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::SlackTokens(_)) => other.write_string("tk")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::AgentEnvForm(_)) => other.write_string("ae")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Station(_)) => other.write_string("S")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::StationPart(_)) => other.write_string("P")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::WsRecords(_)) => other.write_string("r")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::StationRecords(_)) => other.write_string("s")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Notices(_)) => other.write_string("n")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::StationMove(_)) => other.write_string("m")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ChatThings(_)) => other.write_string("g")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ChatLetters(_)) => other.write_string("t")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Archive(_)) => other.write_string("t")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::History(_)) => other.write_string("h")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::StationNet(_)) => other.write_string("sn")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::StationDiag(_)) => other.write_string("sd")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Hub(_)) => other.write_string("hu")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Changelog(_)) | core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ConnectCandidates(_)) => other.write_string("c")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Search(_)) | core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ChatSearch(_)) => other.write_string("f")
+      core_bus::CoreFrameKind::Value(_, _) => other.write_string("v")
+      core_bus::CoreFrameKind::Delta(_, _, _, _) => other.write_string("d")
+      core_bus::CoreFrameKind::Same(_) => other.write_string("s")
+      core_bus::CoreFrameKind::Waiting(_) => other.write_string("w")
+      core_bus::CoreFrameKind::Unsubscribed(_, _) => other.write_string("u")
+      core_bus::CoreFrameKind::Err(_, _) => other.write_string("e")
+      core_bus::CoreFrameKind::Ok(_, _) => other.write_string("o")
+    }
+  }
+  (views, other.to_string())
+}
+
+fn rtc_rows(v : core_bus::TypedChatsView) -> Array[core_bus::TypedChatItem] {
+  let out : Array[core_bus::TypedChatItem] = []
+  for d in v.days {
+    for r in d.items {
+      out.push(r)
+    }
+  }
+  out
+}
+
+fn rtc_session(h : Harness, n : Int) -> RuntimeSession {
+  let station = IT_WS1 + "/" + IT_ST1
+  r7w_chats(h, station, n)
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  sess.station_online.set(station, true)
+  sess
+}
+
+test "runtime: a chats list handed typed goes whole and typed, its rows read again only where they changed" {
+  let h = Harness::new()
+  let sess = rtc_session(h, 80)
+  let _ = core_bus::enable(typed=true)
+  send(h, sess, "{\"id\":29,\"call\":\"chats.window\",\"params\":{\"scope\":\"" + IT_WS1 + "\",\"mine\":false,\"watching\":false,\"hidden\":false,\"rows\":30}}")
+  let _ = drain_and_emit(sess)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":30,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"},\"keyed\":true}")
+  let _ = drain_and_emit(sess)
+  rtc_must(emitted("{\"id\":30") == 0, "a typed list said as JSON")
+  let (first, other1) = rtc_typed(rtc_frames(), 30L)
+  rtc_must(first.length() == 1 && other1 == "", "one typed value first: " + other1)
+  let rows1 = rtc_rows(first[0])
+  rtc_must(rows1.length() == 30 && first[0].rows == 30 && rows1[0].title == "Chat 79", "its first 30")
+  rtc_must(core_bus::bus_json_equal(first[0].head, core_bus::from_base(base_codec::json_obj([]))) == false, "what it says beside its rows")
+  match first[0].head {
+    core_bus::BusJson::Obj(fields) => {
+      for f in fields { rtc_must(f.0 != "days" && f.0 != "groups", "rows beside them") }
+    }
+    _ => rtc_must(false, "head kind")
+  }
+  match sess.runtime_subs.get(30L) {
+    Some(s) => rtc_must(s.chats_memo.length() == 30 && s.last_typed is Some(_) && s.last_val is Some(_), "rows kept as read")
+    None => rtc_must(false, "no subscription")
+  }
+  // told more: the list whole and typed, never a keyed change; the rows it had the very ones read
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":31,\"call\":\"chats.window\",\"params\":{\"scope\":\"" + IT_WS1 + "\",\"rows\":42}}")
+  let _ = drain_and_emit(sess)
+  let (grown, other2) = rtc_typed(rtc_frames(), 30L)
+  rtc_must(grown.length() == 1 && other2 == "", "grown typed whole: " + other2)
+  let rows2 = rtc_rows(grown[0])
+  rtc_must(rows2.length() == 42, "42 rows")
+  for i in 0..<30 {
+    rtc_must(physical_equal(rows2[i], rows1[i]), "row " + i.to_string() + " read again though it did not change")
+  }
+  match sess.runtime_subs.get(30L) {
+    Some(s) => rtc_must(s.chats_memo.length() == 42, "the rows kept are the list's: " + s.chats_memo.length().to_string())
+    None => rtc_must(false, "no subscription")
+  }
+  // told less: nothing
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":33,\"call\":\"chats.window\",\"params\":{\"scope\":\"" + IT_WS1 + "\",\"rows\":10}}")
+  let _ = drain_and_emit(sess)
+  let (none, other3) = rtc_typed(rtc_frames(), 30L)
+  rtc_must(none.length() == 0 && other3 == "", "told nothing")
+  // a refresh that changes nothing it shows: nothing goes
+  pion_rt_test_emitted_clear()
+  emit_topic_refresh(sess, "chats")
+  let (refreshed, other4) = rtc_typed(rtc_frames(), 30L)
+  rtc_must(refreshed.length() == 0 && other4 == "", "a refresh of the same said again: " + other4)
+  // let go of, kept: its token; asked with it again: `same`, as ever
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":30,\"unsubscribe\":true,\"keep\":true}")
+  let _ = drain_and_emit(sess)
+  let un = rtc_frames()
+  let mut tok = ""
+  for f in un {
+    match f.kind {
+      core_bus::CoreFrameKind::Unsubscribed(id, Some(t)) if id == 30L => tok = t
+      _ => ()
+    }
+  }
+  rtc_must(tok != "", "kept no token")
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":34,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"},\"keyed\":true,\"have\":\"" + tok + "\"}")
+  let _ = drain_and_emit(sess)
+  let (kept, other5) = rtc_typed(rtc_frames(), 34L)
+  rtc_must(kept.length() == 0 && other5 == "s", "same for what is kept: " + other5)
+  // asked anew with no token: whole and typed
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":35,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"},\"keyed\":true}")
+  let _ = drain_and_emit(sess)
+  let (anew, other6) = rtc_typed(rtc_frames(), 35L)
+  rtc_must(anew.length() == 1 && other6 == "", "asked anew: " + other6)
+  // a boundary of its workspace: what went before forgotten, the list said whole again under the new generation
+  pion_rt_test_emitted_clear()
+  let _ = sess.core.auth.bump_workspace(IT_WS1)
+  let _ = drain_and_emit(sess)
+  let frames = rtc_frames()
+  let (after, other7) = rtc_typed(frames, 35L)
+  rtc_must(after.length() == 1 && other7 == "", "said whole after a boundary: " + other7)
+  for f in frames {
+    if core_bus::frame_id(f) == 35L {
+      rtc_must(f.auth_gen == Some(sess.core.auth.auth_gen_of(r7w_list())), "under the new authGen")
+    }
+  }
+  core_bus::disable()
+}
+
+test "runtime: with typed views off, and for an id the bus never carries, a chats list goes as before" {
+  let h = Harness::new()
+  let sess = rtc_session(h, 20)
+  let _ = core_bus::enable()
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":30,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"},\"keyed\":true}")
+  let _ = drain_and_emit(sess)
+  let frames = rtc_frames()
+  let (typed, other) = rtc_typed(frames, 30L)
+  rtc_must(typed.length() == 0 && other == "v", "a value as before: " + other)
+  match sess.runtime_subs.get(30L) {
+    Some(s) => rtc_must(s.chats_memo.length() == 0 && s.last_typed is None, "nothing read typed")
+    None => rtc_must(false, "no subscription")
+  }
+  core_bus::disable()
+  let _ = core_bus::enable(typed=true)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":1000000001,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"},\"keyed\":true}")
+  let _ = drain_and_emit(sess)
+  rtc_must(emitted("{\"id\":1000000001,\"value\"") == 1, "Android's Java id as JSON")
+  core_bus::disable()
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":36,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"},\"keyed\":true}")
+  let _ = drain_and_emit(sess)
+  rtc_must(emitted("{\"id\":36,\"value\"") == 1, "the bus off: JSON")
+}
+
+test "runtime: the bus turned off between a typed list's check and its frame: nothing typed said, the list as JSON" {
+  let h = Harness::new()
+  let sess = rtc_session(h, 20)
+  let _ = core_bus::enable(typed=true)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":30,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"},\"keyed\":true}")
+  let _ = drain_and_emit(sess)
+  let (first, _) = rtc_typed(rtc_frames(), 30L)
+  rtc_must(first.length() == 1, "typed first")
+  let sub = match sess.runtime_subs.get(30L) {
+    Some(s) => s
+    None => panic("no subscription")
+  }
+  let v = match sub.last_val {
+    Some(x) => x
+    None => panic("no value")
+  }
+  core_bus::disable()
+  pion_rt_test_emitted_clear()
+  rtc_must(!emit_typed(sess, sub, v, changed=true), "said typed with the bus off")
+  rtc_must(sub.last_typed is None, "noted as said")
+  rtc_must(emitted("\u{1}") == 0 && emitted_text() == "", "something said: a marker of generation 0")
+  // (said through the runtime: the value whole as JSON)
+  emit_runtime(sess, sub, protocol::CoreEvent::Value(30L, v, None))
+  rtc_must(emitted("{\"id\":30,\"value\"") == 1 && emitted("\u{1}") == 0, "not said as JSON")
+}

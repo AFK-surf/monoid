@@ -1,0 +1,375 @@
+// Static source invariants for host_sessions moved here so they run without compiling host_sessions.
+
+test "every check of a profile goes through submit_check_any, but a local recheck's of this station's own" (w : World) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let src = root + "/pion/station-host/host_sessions/src"
+  let names = match guard_read_dir(w, src) { Some(ns) => ns; None => panic("read_dir " + src) }
+  for name in names {
+    if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
+    let text = match guard_read_text(w, src + "/" + name) { Ok(s) => s; Err(_) => panic("read " + name) }
+    let n = text.split("submit(CheckAny(").length() - 1
+    // (the entry's own; the local recheck after the borrowed one went to its host; a host's own login rechecked for a peer)
+    let allowed = if name == "profiles_member.pion" || name == "failover_recheck.pion" || name == "share_status_host.pion" { 1 } else { 0 }
+    debug_assert(n <= allowed, "submit(CheckAny( in " + name + ": " + n.to_string())
+  }
+}
+
+// "Waiting for the login" is never a failure: its words are said only where a start parks on it.
+test "claude login: waiting for a local login is said only by the one entry and what parks on it" (w : World) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let src = root + "/pion/station-host/host_sessions/src"
+  let names = match guard_read_dir(w, src) { Some(ns) => ns; None => panic("read_dir " + src) }
+  let allowed = ["claude_handed.pion", "borrow.pion", "turns.pion", "session_context.pion"]
+  for name in names {
+    if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
+    let text = match guard_read_text(w, src + "/" + name) { Ok(s) => s; Err(_) => panic("read " + name) }
+    if text.contains("CLAUDE_LOGIN_WAITING") { debug_assert(allowed.contains(name), "CLAUDE_LOGIN_WAITING in " + name) }
+  }
+  let turns = match guard_read_text(w, src + "/turns.pion") { Ok(s) => s; Err(_) => panic("turns") }
+  let parts = turns.split("CLAUDE_LOGIN_WAITING")
+  // (each mention in turns.pion keeps what asked, its place held: `park_for_login` or a start held opening follows it)
+  for i in 1..<parts.length() { debug_assert(parts[i].slice(0, 200).contains("park_for_login(") || parts[i].slice(0, 200).contains("wait_login_start("), "turns.pion keeps what waits on it") }
+  // (nothing is kept for a login but with its place held: `Borrowing::park` is called by `park_for_login` alone)
+  for name in names {
+    if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
+    let text = match guard_read_text(w, src + "/" + name) { Ok(s) => s; Err(_) => panic("read " + name) }
+    let n = text.split(".borrow.park(").length() - 1
+    debug_assert(n == (if name == "claude_handed.pion" { 1 } else { 0 }), name + ": kept for a login without its place held")
+  }
+}
+
+// No turn's start is kept outside `active` any more.
+test "claude login: no ParkedStart is kept" (w : World) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let src = root + "/pion/station-host/host_sessions/src"
+  let names = match guard_read_dir(w, src) { Some(ns) => ns; None => panic("read_dir " + src) }
+  for name in names {
+    if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
+    debug_assert(!guard_read_text_or_empty(w, src + "/" + name).contains("Parked" + "Start"), name + ": a start kept outside active")
+  }
+}
+
+// Both entries making a machine profile (a member's, profiles_pace.pion; an admin's, overview_admin.pion) make it one
+// way, and neither makes its home or link before config.json is written.
+test "a machine profile is made through adopt_machine_profile alone, by both its entries" (w : World) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let src = root + "/pion/station-host/host_sessions/src/"
+  let admin = guard_read_text_or_empty(w, src + "overview_admin.pion")
+  let from = admin.index_of("fn admin_post_machine_profile_finish(")
+  debug_assert(from >= 0, "the admin's entry")
+  let body = admin.slice(from, admin.length())
+  let end = if body.index_of("\n}\n") >= 0 { body.index_of("\n}\n") } else { body.length() }
+  let entry = body.slice(0, end)
+  debug_assert(entry.contains("adopt_machine_profile(w, data, id, runtime, name, base_codec::json_obj([]), access_kind=login_kind(login))"), "the admin's made the one way")
+  for word in ["mkdir", "symlink", "codex_machine_login_kept", "update_config"] { debug_assert(!entry.contains(word), "the admin's entry: no " + word) }
+  let member = guard_read_text_or_empty(w, src + "profiles_pace.pion")
+  debug_assert(member.contains("  adopt_machine_profile(w, data, id, runtime, name, body, record_local_login~, access_kind=login_kind(login))\n"), "the member's made the one way")
+  debug_assert(!member.contains(".stage-"), "no staged home")
+}
+
+// No production source here removes, renames or writes a Codex `auth.json`, said on the line or through a name bound
+// to it in the same function: a machine profile's home is only linked where nothing is there (`codex_login_settled`).
+// Another runtime's (`cursor/`, `grok/`, `pi/`, `colab-`) is not Codex's. The lines that may are listed: none.
+test "no production source of host_sessions removes, renames or writes a Codex auth.json" (w : World) {
+  let allowed : Array[String] = []
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let src = root + "/pion/station-host/host_sessions/src"
+  let names = match guard_read_dir(w, src) { Some(ns) => ns; None => panic("read_dir " + src) }
+  let verbs = ["unlink(", "rename(", "remove_file", "remove_dir_all", "remove_tree", "write_private", "write_file", "fs_write", "upkeep_remove"]
+  let others = ["cursor/auth.json", "grok/auth.json", "pi/auth.json", "colab-auth.json"]
+  let found : Array[String] = []
+  let mut codex_lines = 0
+  for name in names {
+    if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
+    let lines = guard_read_text_or_empty(w, src + "/" + name).split("\n")
+    let bound : Array[String] = []
+    for i in 0..<lines.length() {
+      let line = lines[i]
+      let code = line.trim()
+      if code.starts_with("fn ") || code.starts_with("pub fn ") { bound.clear() }
+      if code.starts_with("//") || code.starts_with("///") { continue }
+      let mut codex = line.contains("auth.json")
+      for o in others { if line.contains(o) { codex = false } }
+      let mut names_it = codex
+      for b in bound { if line.contains("(" + b + ")") || line.contains("(" + b + ",") || line.contains(", " + b + ")") || line.contains(", " + b + ",") { names_it = true } }
+      if codex {
+        codex_lines += 1
+        if code.starts_with("let ") {
+          let rest = code.slice(4, code.length())
+          let ident = rest.split(" ")[0]
+          if ident != "" && ident != "mut" { bound.push(ident) }
+        }
+      }
+      if !names_it { continue }
+      for v in verbs {
+        let at = name + ":" + (i + 1).to_string()
+        if line.contains(v) && !allowed.contains(at) { found.push(at + " " + v) }
+      }
+    }
+  }
+  debug_assert(codex_lines > 10, "Codex auth.json lines read: " + codex_lines.to_string())
+  debug_assert(found.length() == 0, "a Codex auth.json removed, renamed or written at: " + found.join(", "))
+}
+
+test "sched faults: a task sent and a connect's chat begun keep what each schedule plugin came to; a question or a dry run keeps nothing" (w : World) {
+  for name in ["connect_peer_sched.pion"] {
+    let text = guard_hs_source(w, name)
+    debug_assert(text.contains("sched_plugins_live(") && !text.contains("sched_plugins_load("), name + " keeps its plugins' faults")
+  }
+  let task = guard_hs_source(w, "scheduling_task.pion")
+  debug_assert(task.contains("let plugins = if explain { sched_plugins_load(w,self.plugins,self.ws,cache) } else { sched_plugins_live(w,self.plugins,self.ws,cache) }"), "a task: its dry run keeps nothing")
+  let place = guard_hs_source(w, "scheduling_place.pion")
+  debug_assert(place.contains("sched_plugins_load(") && !place.contains("sched_plugins_live("), "POST /scheduling/place is a member's question")
+  let door = guard_hs_source(w, "scheduling_door.pion")
+  let body = fn(head : String) -> String {
+    let at = door.index_of(head)
+    debug_assert(at >= 0, "no " + head)
+    let rest = door.slice(at, door.length())
+    rest.slice(0, rest.index_of("\n}\n"))
+  }
+  let eval = body("fn SchedEvalJob::run(")
+  debug_assert(eval.contains("sched_plugins_load(") && !eval.contains("sched_plugins_live("), "an evaluation keeps nothing")
+  debug_assert(body("fn sched_plugins_live(").contains("p.keep_faults()"), "the live way keeps them")
+  debug_assert(body("fn sched_plugins_done(").contains("p.done()"), "kept as they are let go")
+}
+
+test "plugin hooks: every place this station makes a chat tells chat.created once it is committed" (w : World) {
+  // (file, what makes the chat, the call telling it after)
+  for site in [
+    ("admin.pion", "new_chat(", "chat_made(owner,key,"),
+    ("scheduling_chat_create.pion", "create_chat(w, db, owner.data, session, args, made~, told~, owner=Some(owner))", "chat_made(owner, k,"),
+    ("peer_chat_writes.pion", "made.push(child)", "r.hooks.made(k,now)"),
+    ("member_handoff.pion", "new_chat(", "chat_made(owner, p.0,"),
+    ("machine_sessions.pion", "BroughtHere(_, profile, _, model, last, staged) => match continued(", "chat_made(owner, key,"),
+    ("connects_live.pion", "handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made", "for key in made { chat_made(owner, key, now) }"),
+    ("connects_door.pion", "station_store::insert_session_in(", "chat_made(owner,key,now_ms)"),
+    ("comma_live.pion", "began = true", "chat_made(owner, key, now)"),
+    ("group_live.pion", "handle_group_inbound_message(w, db, data, gl.connect_id, gl.cws, gl.server, gl.key_hex, gl.space, gl.topic, gl.ts, gl.author, gl.text, gl.addressed, gl.files_j, gl.quoted, gl.q_text, gl.q_files_j, gl.brt, gl.bprof, account=Some(connect_account_of(w, db, owner)), made~, on_rows=events_rows_sink(remoting.events), console_only=Some(effective_console_only(owner.borrow.share, data)))", "chat_made(owner, k,"),
+    ("remote_connects.pion", "handle_connect_event_db(self.db, self.data, here, home, now, author, req.workspace, request, imported=imported, account=Some(account), made~, on_rows=events_rows_sink(self.events), hub_inbox_key=hub_key, hub_relay_key~, hub_dup~, told_bots=Some(self.told_bots), cfg_json=cfg_json, console_only=Some(console_only))", "for k in made { chat_made(owner, k, now) }"),
+    ("connect_peer_forward.pion", "handle_group_inbound_message(w, db, data, gl.connect_id, gl.cws, gl.server, gl.key_hex, gl.space, gl.topic, gl.ts, gl.author, gl.text, gl.addressed, gl.files_j, gl.quoted, gl.q_text, gl.q_files_j, gl.brt, gl.bprof, account=Some(connect_account_of(w, db, owner)), made~, on_rows=events_rows_sink(remoting.events), console_only=Some(effective_console_only(owner.borrow.share, data)))", "chat_made(owner, k,"),
+    ("cmft_dispatch.pion", "made_tid = Some(cmft_session_made(", "chat_made(owner, key, now)"),
+  ] {
+    let (name, makes, tells) = site
+    let text = guard_hs_source(w, name)
+    let at = text.index_of(makes)
+    debug_assert(at >= 0, name + " makes a chat where it did")
+    debug_assert(text.slice(at, text.length()).contains(tells), name + " tells it after")
+  }
+}
+
+test "static audit: every host_sessions file calling apply_pool_egress_to_env_map pairs with pool_cgroup_prepare_spawn or run_status_cmd" (w : World) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let src_dir = root + "/pion/station-host/host_sessions/src"
+  let files = match guard_read_dir(w, src_dir) {
+    Some(xs) => xs
+    None => panic("cannot read " + src_dir)
+  }
+  let mut checked = 0
+  for name in files {
+    if !name.ends_with(".pion") || name.ends_with("_test.pion") || name == "agent_env.pion" { continue }
+    let raw = match guard_read_text(w, src_dir + "/" + name) {
+      Ok(s) => s
+      Err(_) => continue
+    }
+    if !raw.contains("apply_pool_egress_to_env_map(") && !raw.contains("account_child_env(") || name == "account_child_env.pion" { continue }
+    checked = checked + 1
+    let paired = raw.contains("pool_cgroup_prepare_spawn(") || raw.contains("run_status_cmd(")
+    debug_assert(paired, "host_sessions/src/" + name + " calls apply_pool_egress_to_env_map without pool_cgroup_prepare_spawn or run_status_cmd")
+  }
+  debug_assert(checked >= 6, "audit must inspect at least 6 host_sessions files, saw " + checked.to_string())
+}
+
+test "the scheduler's clock: placements and explanations read the sessions actor's, never the process's" (w : World) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("no checkout") }
+  for f in ["scheduling_door", "scheduling_place", "scheduling_task"] {
+    let path = root + "/pion/station-host/host_sessions/src/" + f + ".pion"
+    let text = match guard_read_text(w, path) { Ok(s) => s; Err(_) => panic("read " + path) }
+    debug_assert(!text.contains("host_shim::wall_ms") && !text.contains("import \"host_shim\"") && text.contains("owner.wall_ms(w)"), f + ": the actor's clock alone")
+  }
+  let connect = match guard_read_text(w, root + "/pion/station-host/host_sessions/src/connect_peer_sched.pion") { Ok(s) => s; Err(_) => panic("read") }
+  debug_assert(!connect.contains("host_shim::wall_ms") && connect.contains("clock_now_ms(w)"), "a connect's placement: the world's clock")
+  let task = match guard_read_text(w, root + "/pion/station-host/host_sessions/src/scheduling_task.pion") { Ok(s) => s; Err(_) => panic("read") }
+  debug_assert(!task.contains("sched_live_input(") && !task.contains("usable_accounts(") && !task.contains("read_config_obj("), "a task's world reads no disk and counts no account on the actor")
+}
+
+// Every `sched_core::decide_json` (or `decide_json_with_plugins`, `decide_json_with_hooks`) of this package's own sources (not its tests), each file's count: the one in
+// `sched_decide_core`, the two ways' common end, and no other.
+fn soft_decide_calls(w : World) -> Array[(String, Int)] {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let src = root + "/pion/station-host/host_sessions/src"
+  let names = match guard_read_dir(w, src) { Some(ns) => ns; None => panic("read_dir " + src) }
+  let out : Array[(String, Int)] = []
+  for name in names {
+    if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
+    let text = match guard_read_text(w, src + "/" + name) { Ok(s) => s; Err(_) => panic("read " + name) }
+    // (its two callees that take a policy and a world read once, in the door's own `sched_decide_read` alone)
+    if name != "scheduling_door.pion" && (text.contains("sched_core::decide_read(") || text.contains(".decide_read(") || text.contains("decide_read_with_plugins(")) { out.push((name, 1)) }
+    let n = text.split("sched_core::decide_json(").length() - 1 + text.split("decide_json_with_plugins(").length() - 1 + text.split("decide_json_with_hooks(").length() - 1
+    if n > 0 { out.push((name, n)) }
+  }
+  out
+}
+
+test "soft: every decision of this package goes through sched_decide_with_plugins, sched_decide_read or sched_decide_actor_soft" (w : World) {
+  let calls = soft_decide_calls(w)
+  debug_assert(calls.length() == 1 && calls[0].0 == "scheduling_door.pion" && calls[0].1 == 1, "decide_json only in sched_decide_core: " + calls.length().to_string() + " files, first " + (if calls.length() > 0 { calls[0].0 } else { "" }))
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("root") }
+  let door = match guard_read_text(w, root + "/pion/station-host/host_sessions/src/scheduling_door.pion") { Ok(s) => s; Err(_) => panic("door") }
+  let at = door.index_of("fn sched_decide_core(")
+  let call = door.index_of("sched_core::decide_json(")
+  debug_assert(at >= 0 && call > at, "inside the two ways' common end")
+  debug_assert(door.split("sched_decide_core(").length() - 1 == 3, "called by the two ways alone (and defined)")
+}
+
+// This package's own sources (not its tests) asking the store to start a turn other than through the one entry.
+fn st_bare_starts(w : World) -> Array[String] {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let src = root + "/pion/station-host/host_sessions/src"
+  let names = match guard_read_dir(w, src) { Some(ns) => ns; None => panic("read_dir " + src) }
+  let out : Array[String] = []
+  for name in names {
+    if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
+    let text = match guard_read_text(w, src + "/" + name) { Ok(s) => s; Err(_) => panic("read " + name) }
+    let n = text.split("\"startTurnFor\"").length() - 1
+    // (turns.pion: the entry itself; plugin_hooks_door.pion: the hooks reading a write by its name, no call)
+    let allowed = if name == "turns.pion" || name == "plugin_hooks_door.pion" { 1 } else { 0 }
+    if n != allowed { out.push(name + ": " + n.to_string()) }
+  }
+  out
+}
+
+test "what a running turn tells the sessions actor goes through tell_in_order: sent straight to it, it would pass the turn's live steps" (w : World) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let src = root + "/pion/station-host/host_sessions/src"
+  let names = match guard_read_dir(w, src) { Some(ns) => ns; None => panic("read_dir " + src) }
+  for name in names {
+    if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
+    let text = match guard_read_text(w, src + "/" + name) { Ok(s) => s; Err(_) => panic("read " + name) }
+    for told in ["LiveEvent", "Written", "Compacted", "Answer", "Ended", "FollowedEnded", "TurnGone", "RuntimeId", "WordsOut", "Read", "SteerReceipt", "SteerRejected", "ToolsLost", "WarmClosed"] {
+      debug_assert(!text.contains("send(Request::" + told + "("), name + " sends " + told + " itself")
+    }
+  }
+}
+
+test "every turn of this package begins through SessionEngine::start_turn_for" (w : World) {
+  let bare = st_bare_starts(w)
+  debug_assert(bare.length() == 0, "startTurnFor asked of the store elsewhere: " + bare.join(", "))
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("root") }
+  let turns = match guard_read_text(w, root + "/pion/station-host/host_sessions/src/turns.pion") { Ok(s) => s; Err(_) => panic("turns") }
+  let at = turns.index_of("fn SessionEngine::start_turn_for(")
+  let call = turns.index_of("\"startTurnFor\"")
+  debug_assert(at >= 0 && call > at, "turns.pion's startTurnFor inside the entry")
+}
+
+// Every `NewMessage` of the station's own (`author_kind` "station") built in this package's sources (and
+// host_plugins'), by file: `station_says_in_tx` alone, and those listed with why they are not said there.
+fn ss_station_entries(w : World) -> Array[(String, Int)] {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let out : Array[(String, Int)] = []
+  for dir in ["/pion/station-host/host_sessions/src", "/pion/station-host/host_plugins/src"] {
+    let src = root + dir
+    let names = match guard_read_dir(w, src) { Some(ns) => ns; None => panic("read_dir " + src) }
+    for name in names {
+      if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
+      let text = match guard_read_text(w, src + "/" + name) { Ok(s) => s; Err(_) => panic("read " + name) }
+      let flat = text.replace(" ", "")
+      let n = flat.split("author_kind:\"station\"").length() - 1
+      if n > 0 { out.push((name, n)) }
+    }
+  }
+  out
+}
+
+test "the station's own entries are written through station_says_in_tx, but for those listed" (w : World) {
+  // Each listed with why it is not said through the entry point:
+  // - lead_notice.pion, machine_sessions.pion: in a still.fail chat alone (`lead_here`; a chat continued on the machine).
+  // - relay.pion: the opening and the word back are posted first and kept with their platform `ts` (relay.ts).
+  // - cc.pion: copies posted first and kept with their `ts`; a failed copy's note noted by `note_station_said_in_tx`.
+  // - asks_store.pion (host_plugins): a plugin ask's outcome for its asking session, whose card is in a still.fail chat.
+  let allowed : Map[String, Int] = Map::new()
+  allowed.set("station_says.pion", 1)
+  allowed.set("lead_notice.pion", 1)
+  allowed.set("machine_sessions.pion", 1)
+  allowed.set("relay.pion", 2)
+  allowed.set("cc.pion", 1)
+  allowed.set("asks_store.pion", 1)
+  for e in ss_station_entries(w) {
+    match allowed.get(e.0) {
+      Some(k) => debug_assert(e.1 == k, e.0 + " writes " + e.1.to_string() + " station entries, listed for " + k.to_string())
+      None => panic(e.0 + " writes a station entry outside station_says_in_tx: write it through it, or list it here with why")
+    }
+  }
+}
+
+test "told_decided wakes the card outcome worker before anything that may return early" (w : World) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("no checkout") }
+  let path = root + "/pion/station-host/host_sessions/src/vault_cards.pion"
+  let text = match guard_read_text(w, path) { Ok(s) => s; Err(_) => panic("read " + path) }
+  let after = text.split("fn VaultRuns::told_decided(")
+  if after.length() != 2 { panic("told_decided once") }
+  // (a decision whose request is read as none still queued its outcome)
+  if !after[1].split("self.door.decided(")[0].contains("wake_card_outbox()") { panic("told_decided wakes the worker first") }
+}
+
+test "every sign-in sentence the code table takes as main's own is in the sign-in site word for word" (w : World) {
+  let cwd = match guard_getcwd(w) { Some(c) => c; None => panic("no working directory") }
+  let mut root = ""
+  for cand in [cwd, cwd + "/..", cwd + "/../..", cwd + "/../../.."] {
+    if guard_exists(w, cand + "/pion/station-host/host_sessions/src") { root = cand; break }
+  }
+  debug_assert(root != "", "the repo root")
+  let raw = match guard_read_text(w, root + "/pion/station-host/host_sessions/src/site_signin_member.pion") { Ok(s) => s; Err(_) => panic("read site_signin_member.pion") }
+  for t in ["no such sign-in", "only the person the chat's agent works for signs it in", "the sign-in was let go (a day undecided)", "the sign-in is being filled", "nothing to fill: give username, password or code", "the password manager's login is no longer held: pick it again on the card"] {
+    debug_assert(raw.contains("\"" + t + "\""), "not in the sign-in site: " + t)
+  }
+  debug_assert(raw.contains("\"the sign-in is \"+status+\" already\""), "the ended words")
+}
+
+// Every write of the maps the status processes are made of goes through procs_writes.pion, or a pass of the actor
+// would build them from what it saw before.
+test "status processes: the maps they are made of are written only through procs_writes.pion" (w : World) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let dir = root + "/pion/station-host/host_sessions/src/"
+  let names = match guard_read_dir(w, dir) { Some(ns) => ns; None => panic("read " + dir) }
+  let raw : Array[String] = []
+  for field in ["warm", "left", "active", "accounts", "failed_input"] {
+    for who in ["owner.", "self."] {
+      for op in [".set(", ".remove(", ".clear("] { raw.push(who + field + op) }
+    }
+  }
+  for helper in ["drain_codex_account(", "codex_drain_if_changed_in("] {
+    for who in ["owner.", "self."] { raw.push(helper + who) }
+  }
+  let found : Array[String] = []
+  for name in names {
+    if !name.ends_with(".pion") || name.ends_with("_test.pion") || name == "procs_writes.pion" { continue }
+    let text = match guard_read_text(w, dir + name) { Ok(s) => s; Err(_) => panic("read " + name) }
+    let mut n = 0
+    for line in text.split("\n") {
+      n = n + 1
+      for r in raw { if line.contains(r) { found.push(name + ":" + n.to_string() + ": " + r) } }
+    }
+  }
+  debug_assert(found.length() == 0, "written past procs_writes.pion: " + found.join(", "))
+}
+
+// Per-session retry and mid-turn wait registries live on `TurnOwner.retries` (never as process-global
+// `MID_TURN_WAITS` or prefix-keyed via `data_slot_of`/`canonical_db_path(...) + "\u{0}"`).
+test "status processes: no process-global mid-turn wait or data_slot registry key remains" (w : World) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let dir = root + "/pion/station-host/host_sessions/src/"
+  let names = match guard_read_dir(w, dir) { Some(ns) => ns; None => panic("read " + dir) }
+  let found : Array[String] = []
+  for name in names {
+    if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
+    let text = match guard_read_text(w, dir + name) { Ok(s) => s; Err(_) => panic("read " + name) }
+    let mut n = 0
+    for line in text.split("\n") {
+      n = n + 1
+      if line.contains("data_slot_of(") || line.contains("MID_TURN_WAITS") || (line.contains("canonical_db_path(") && line.contains("\\u{0}")) {
+        found.push(name + ":" + n.to_string())
+      }
+    }
+  }
+  debug_assert(found.length() == 0, "global or data_slot registry key found: " + found.join(", "))
+}

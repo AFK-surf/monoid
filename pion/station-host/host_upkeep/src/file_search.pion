@@ -14,7 +14,7 @@ let FILE_SEARCH_ASKED_AGAIN_MS : Int64 = 60000L
 let FILE_SEARCH_ASKED_AGAIN_GUESS_MS : Int64 = 20000L
 
 let FILE_SEARCH_PROTECTED_TOP : Array[String] = ["Documents", "Desktop", "Downloads"]
-let FILE_SEARCH_APPS : Array[String] = ["/Applications", "/System/Applications"]
+let FILE_SEARCH_APPS : ImmArray[String] = ["/Applications", "/System/Applications"]
 let FILE_SEARCH_PERSONAL : Array[String] = [
   "Library/Mail",
   "Library/Messages",
@@ -113,12 +113,54 @@ fn file_search_protected_top(dir : String, home : String) -> Option[String] {
 struct WalkFilesResult {
   paths : Array[String]
   left : Bool
+  cut : Bool
+  visited : Int
+  max_depth : Int
+  read_bytes : Int64
+  roots_entered : Int
+  hit_visit_cap : Bool
 }
 
 struct WalkQueueItem {
   dir : String
   dev : Int64
   depth : Int
+}
+
+// Whether all `words` are in a file's name (`lower_name`), a newline and its content, ASCII letters in lower case, without
+// a copy of the content: the same answer as `contains_all_words` on `ascii_lower` of the three put together.
+fn file_search_matches_entry_and_bytes(lower_name : String, bytes : Bytes, words : Array[String]) -> Bool {
+  let blen = bytes.length()
+  let bptr = bytes_data_ptr(bytes)
+  for w in words {
+    if w == "" { continue }
+    if lower_name.contains(w) { continue }
+    let wlen = w.length()
+    if blen >= wlen && upkeep_ascii_folded_contains(bptr, blen.to_int64(), w.as_cstr(), wlen.to_int64()) != 0 {
+      continue
+    }
+    if !w.contains("\n") { return false }
+    let mut boundary_ok = false
+    for k in 0..<wlen {
+      if w.code_unit_at(k) != 10 { continue }
+      let prefix = w.slice(0, k)
+      let slen = wlen - k - 1
+      if !lower_name.ends_with(prefix) { continue }
+      if slen == 0 {
+        boundary_ok = true
+        break
+      }
+      if blen >= slen {
+        let suffix = w.slice(k + 1, wlen)
+        if upkeep_ascii_folded_contains(bptr, slen.to_int64(), suffix.as_cstr(), slen.to_int64()) != 0 {
+          boundary_ok = true
+          break
+        }
+      }
+    }
+    if !boundary_ok { return false }
+  }
+  true
 }
 
 /// Bounded breadth-first walk (station/src/search/files.ts `walk`): nearest the top first, same filesystem,
@@ -135,11 +177,21 @@ fn walk_files(
   kept : Option[(String) -> Bool] = None,
   stat_of : Option[(String) -> Stat] = None,
   resolve : (String) -> Option[String] = real,
+  read_dir_of : Option[(String) -> Option[Array[(String, Int)]]] = None,
 ) -> WalkFilesResult {
   let deadline = now() + ms
   let paths : Array[String] = []
   if ms < 0L || now() >= deadline || host_runtime::cancelled(stop) {
-    return WalkFilesResult::{ paths: paths, left: true }
+    return WalkFilesResult::{
+      paths: paths,
+      left: true,
+      cut: true,
+      visited: 0,
+      max_depth: 0,
+      read_bytes: 0L,
+      roots_entered: 0,
+      hit_visit_cap: false,
+    }
   }
   let queue : Array[WalkQueueItem] = []
   for top in tops {
@@ -153,13 +205,18 @@ fn walk_files(
       queue.push(WalkQueueItem::{ dir: clean_top, dev: st.dev, depth: 0 })
     }
   }
+  let roots_entered = queue.length()
   let first_word = if words.length() > 0 { station_common::ascii_lower(words[0]) } else { "" }
   let mut head = 0
   let mut visited = 0
+  let mut max_depth = 0
+  let mut read_bytes = 0L
   let mut named_count = 0
   let mut stop_depth = -1
   let mut stopped_early = false
   let mut truncated = false
+  let mut cut = false
+  let mut hit_visit_cap = false
 
   let note_named = fn(path : String, name : String, depth : Int) -> Unit {
     if FILE_SEARCH_NOISE.contains(name) || name.ends_with(".app") { return }
@@ -175,8 +232,14 @@ fn walk_files(
   }
 
   while head < queue.length() {
-    if paths.length() >= most || visited >= 200000 || now() >= deadline || host_runtime::cancelled(stop) {
+    if paths.length() >= most || visited >= 200000 {
       truncated = true
+      if visited >= 200000 { hit_visit_cap = true }
+      break
+    }
+    if now() >= deadline || host_runtime::cancelled(stop) {
+      truncated = true
+      cut = true
       break
     }
     let item = queue[head]
@@ -192,19 +255,47 @@ fn walk_files(
     // to this directory with nofollow. The final listable check still resolves each hit.
     let dir = match resolve(item.dir) { Some(p) => p; None => continue }
     if under_protected_root(dir, skip) { continue }
-    let entries = match station_sys::read_dir(dir) { Some(xs) => xs; None => [] }
-    entries.sort()
-    for entry in entries {
-      if paths.length() >= most || visited >= 200000 || now() >= deadline || host_runtime::cancelled(stop) {
+    let entries : Array[(String, Int)] = match read_dir_of {
+      Some(f) => match f(dir) { Some(xs) => xs; None => [] }
+      None => match stat_of {
+        Some(_) => {
+          let names = match station_sys::read_dir(dir) { Some(xs) => xs; None => [] }
+          names.sort()
+          let out : Array[(String, Int)] = []
+          for n in names { out.push((n, 0)) }
+          out
+        }
+        None => match station_sys::read_dir_kinds(dir) { Some(xs) => xs; None => [] }
+      }
+    }
+    for pair in entries {
+      let entry = pair.0
+      let dkind = pair.1
+      if paths.length() >= most || visited >= 200000 {
         truncated = true
+        if visited >= 200000 { hit_visit_cap = true }
+        break
+      }
+      if now() >= deadline || host_runtime::cancelled(stop) {
+        truncated = true
+        cut = true
         break
       }
       visited += 1
+      if child_depth > max_depth { max_depth = child_depth }
       if entry.starts_with(".") { continue }
       let path = item.dir + "/" + entry
       let canonical = dir + "/" + entry
       if under_protected_root(path, skip) || (canonical != path && under_protected_root(canonical, skip)) { continue }
-      let st = match stat_of { Some(f) => f(path); None => stat(canonical) }
+      let st = match stat_of {
+        Some(f) => f(path)
+        None => match dkind {
+          2 => Stat::{ kind: 2, dev: 0L, mtime: 0L }
+          1 => stat(canonical)
+          0 => stat(canonical)
+          _ => Stat::{ kind: 3, dev: -1L, mtime: 0L }
+        }
+      }
       let lower_name = station_common::ascii_lower(entry)
       if st.kind == 1 {
         if contains_all_words(lower_name, words) {
@@ -229,9 +320,12 @@ fn walk_files(
         if stop_depth >= 0 && !lower_name.contains(first_word) { continue }
         if !is_text_ext(entry) { continue }
         match station_sys::read_under_nofollow(dir, entry, 0L, 262144L) {
-          Some((bytes, n)) if n <= 262144L => {
-            if contains_all_words(station_common::ascii_lower(entry + "\n" + bytes.to_string()), words) {
-              paths.push(path)
+          Some((bytes, n)) => {
+            read_bytes += bytes.length().to_int64()
+            if n <= 262144L {
+              if file_search_matches_entry_and_bytes(lower_name, bytes, words) {
+                paths.push(path)
+              }
             }
           }
           _ => ()
@@ -239,7 +333,16 @@ fn walk_files(
       }
     }
   }
-  WalkFilesResult::{ paths: paths, left: truncated || stopped_early || paths.length() >= most }
+  WalkFilesResult::{
+    paths: paths,
+    left: truncated || stopped_early || paths.length() >= most,
+    cut: cut,
+    visited: visited,
+    max_depth: max_depth,
+    read_bytes: read_bytes,
+    roots_entered: roots_entered,
+    hit_visit_cap: hit_visit_cap,
+  }
 }
 
 struct FileSearchAsker {
@@ -250,14 +353,69 @@ struct FileSearchAsker {
   again : Bool
 }
 
+/// still.fail Helper's folders granted and its Spotlight there, each given the ms it may take (what is left of the
+/// search's deadline; its own limit where the search has none).
 pub struct FileSearchHelper {
-  pub granted : (Array[String]) -> Array[String]
-  pub search : (String, String, Int, Array[String]) -> Array[String]
+  pub granted : (Array[String], Int) -> Array[String]
+  pub search : (String, String, Int, Array[String], Int) -> Array[String]
 }
 
+/// Zero-PII per-query file search counters logged in `search summary`.
+pub struct FileSearchStats {
+  pub visited : Int
+  pub max_depth : Int
+  pub read_bytes : Int64
+  pub complete : Bool
+  pub from_cache : Bool
+  pub cached_incomplete : Bool
+}
+
+pub fn FileSearchStats::empty() -> FileSearchStats {
+  FileSearchStats::{
+    visited: 0,
+    max_depth: 0,
+    read_bytes: 0L,
+    complete: true,
+    from_cache: false,
+    cached_incomplete: false,
+  }
+}
+
+// A search's answer kept as JSON text (a `Json` is never kept under a lock other threads take).
 struct FileSearchCached {
   at : Int64
-  result : Option[base_codec::Json]
+  result : Option[String]
+  incomplete : Bool
+}
+
+fn FileSearchCached::is_full_hit(self : FileSearchCached) -> Bool {
+  self.result.is_some() && !self.incomplete
+}
+
+fn FileSearchCached::answer(self : FileSearchCached) -> Option[base_codec::Json] {
+  match self.result {
+    Some(text) => match base_codec::json_parse(text) { Ok(j) => Some(j); Err(_) => None }
+    None => None
+  }
+}
+
+fn file_search_store_cache(
+  state : FileSearchState,
+  key : String,
+  t_now : Int64,
+  result : Option[String],
+  incomplete : Bool,
+) -> Unit {
+  let next = FileSearchCached::{ at: t_now, result, incomplete }
+  state.found.with_lock(fn(f_map) {
+    if incomplete {
+      match f_map.get(key) {
+        Some(prev) if !prev.incomplete && t_now - prev.at <= FILE_SEARCH_ASKED_AGAIN_MS => return
+        _ => ()
+      }
+    }
+    f_map.set(key, next)
+  })
 }
 
 struct FileSearchInFlight {
@@ -334,41 +492,41 @@ fn FileSearchState::release_slot_locked(s : FileSearchSlots) -> (Array[Channel[B
 fn FileSearchState::cancel_queued_waiters(self : FileSearchState, ids : Array[Int]) -> Unit {
   if ids.length() == 0 { return }
   let wakes : Array[Channel[Bool]] = []
-  let s = self.slots.lock()
-  let kept : Array[FileSearchWaiter] = []
-  for w in s.queue {
-    if ids.contains(w.id) && w.state == 0 {
-      w.state = 2
-      wakes.push(w.wake)
-    } else {
-      kept.push(w)
+  self.slots.with_lock(fn(s) {
+    let kept : Array[FileSearchWaiter] = []
+    for w in s.queue {
+      if ids.contains(w.id) && w.state == 0 {
+        w.state = 2
+        wakes.push(w.wake)
+      } else {
+        kept.push(w)
+      }
     }
-  }
-  s.queue.clear()
-  for k in kept { s.queue.push(k) }
-  self.slots.unlock()
+    s.queue.clear()
+    for k in kept { s.queue.push(k) }
+  })
   for ch in wakes { let _ = ch.send(false) }
 }
 
 fn FileSearchState::withdraw_waiter(self : FileSearchState, waiter : FileSearchWaiter) -> Unit {
   let mut dropped : Array[Channel[Bool]] = []
   let mut granted : Option[Channel[Bool]] = None
-  let s = self.slots.lock()
-  if waiter.state == 0 {
-    waiter.state = 2
-    let kept : Array[FileSearchWaiter] = []
-    for w in s.queue {
-      if w.id != waiter.id { kept.push(w) }
+  self.slots.with_lock(fn(s) {
+    if waiter.state == 0 {
+      waiter.state = 2
+      let kept : Array[FileSearchWaiter] = []
+      for w in s.queue {
+        if w.id != waiter.id { kept.push(w) }
+      }
+      s.queue.clear()
+      for k in kept { s.queue.push(k) }
+    } else if waiter.state == 1 {
+      waiter.state = 2
+      let (d, g) = FileSearchState::release_slot_locked(s)
+      for ch in d { dropped.push(ch) }
+      granted = g
     }
-    s.queue.clear()
-    for k in kept { s.queue.push(k) }
-  } else if waiter.state == 1 {
-    waiter.state = 2
-    let (d, g) = FileSearchState::release_slot_locked(s)
-    dropped = d
-    granted = g
-  }
-  self.slots.unlock()
+  })
   for ch in dropped { let _ = ch.send(false) }
   match granted {
     Some(ch) => { let _ = ch.send(true) }
@@ -382,22 +540,26 @@ fn FileSearchState::try_acquire_or_enqueue(
   stop : host_runtime::CancelToken,
   turn_tok : host_runtime::CancelToken,
 ) -> Option[FileSearchWaiter] {
-  let s = self.slots.lock()
-  if host_runtime::cancelled(stop) || host_runtime::cancelled(turn_tok) {
-    self.slots.unlock()
+  // (0 cancelled, 1 a slot taken, 2 queued as `waiter`)
+  let wake : Channel[Bool] = Channel::new(1)
+  let waiter = FileSearchWaiter::{ id: turn_id, wake: wake, stop: stop, turn_tok: turn_tok, state: 0 }
+  let outcome = self.slots.with_lock(fn(s) {
+    if host_runtime::cancelled(stop) || host_runtime::cancelled(turn_tok) {
+      0
+    } else if s.running < FILE_SEARCH_AT_ONCE {
+      s.running += 1
+      1
+    } else {
+      s.queue.push(waiter)
+      2
+    }
+  })
+  if outcome == 0 {
     let dead : Channel[Bool] = Channel::new(1)
     let _ = dead.send(false)
     return Some(FileSearchWaiter::{ id: turn_id, wake: dead, stop: stop, turn_tok: turn_tok, state: 2 })
   }
-  if s.running < FILE_SEARCH_AT_ONCE {
-    s.running += 1
-    self.slots.unlock()
-    return None
-  }
-  let wake : Channel[Bool] = Channel::new(1)
-  let waiter = FileSearchWaiter::{ id: turn_id, wake: wake, stop: stop, turn_tok: turn_tok, state: 0 }
-  s.queue.push(waiter)
-  self.slots.unlock()
+  if outcome == 1 { return None }
   Some(waiter)
 }
 
@@ -413,7 +575,6 @@ fn FileSearchState::acquire_slot(
   match self.try_acquire_or_enqueue(turn_id, stop, turn_tok) {
     None => true
     Some(waiter) => {
-      if waiter.state == 2 { return false }
       while true {
         if host_runtime::cancelled(stop) || host_runtime::cancelled(turn_tok) || now() >= deadline_ms {
           self.withdraw_waiter(waiter)
@@ -443,9 +604,13 @@ fn FileSearchState::acquire_slot(
 }
 
 fn FileSearchState::release_slot(self : FileSearchState) -> Unit {
-  let s = self.slots.lock()
-  let (dropped, granted) = FileSearchState::release_slot_locked(s)
-  self.slots.unlock()
+  let dropped : Array[Channel[Bool]] = []
+  let mut granted : Option[Channel[Bool]] = None
+  self.slots.with_lock(fn(s) {
+    let (d, g) = FileSearchState::release_slot_locked(s)
+    for ch in d { dropped.push(ch) }
+    granted = g
+  })
   for ch in dropped { let _ = ch.send(false) }
   match granted {
     Some(ch) => { let _ = ch.send(true) }
@@ -459,20 +624,20 @@ fn FileSearchState::begin_typing(self : FileSearchState, typist : Option[String]
   let cancelled_ids : Array[Int] = []
   match typist {
     Some(tp) if tp != "" => {
-      let g = self.going.lock()
-      let kept : Array[FileSearchInFlight] = []
-      for item in g {
-        if item.typist == tp && (typed.starts_with(item.typed) || item.typed.starts_with(typed)) {
-          host_runtime::cancel(item.stop)
-          cancelled_ids.push(item.id)
-        } else {
-          kept.push(item)
+      self.going.with_lock(fn(g) {
+        let kept : Array[FileSearchInFlight] = []
+        for item in g {
+          if item.typist == tp && (typed.starts_with(item.typed) || item.typed.starts_with(typed)) {
+            host_runtime::cancel(item.stop)
+            cancelled_ids.push(item.id)
+          } else {
+            kept.push(item)
+          }
         }
-      }
-      kept.push(FileSearchInFlight::{ id: id, typist: tp, typed: typed, stop: tok })
-      g.clear()
-      for k in kept { g.push(k) }
-      self.going.unlock()
+        kept.push(FileSearchInFlight::{ id: id, typist: tp, typed: typed, stop: tok })
+        g.clear()
+        for k in kept { g.push(k) }
+      })
     }
     _ => ()
   }
@@ -481,14 +646,14 @@ fn FileSearchState::begin_typing(self : FileSearchState, typist : Option[String]
 }
 
 fn FileSearchState::end_typing(self : FileSearchState, id : Int) -> Unit {
-  let g = self.going.lock()
-  let kept : Array[FileSearchInFlight] = []
-  for item in g {
-    if item.id != id { kept.push(item) }
-  }
-  g.clear()
-  for k in kept { g.push(k) }
-  self.going.unlock()
+  self.going.with_lock(fn(g) {
+    let kept : Array[FileSearchInFlight] = []
+    for item in g {
+      if item.id != id { kept.push(item) }
+    }
+    g.clear()
+    for k in kept { g.push(k) }
+  })
 }
 
 struct FileRanked {
@@ -549,6 +714,213 @@ fn file_search_cached_has_protected(res : Option[base_codec::Json], protect : Ar
   }
 }
 
+fn file_search_make_listable(
+  home : String,
+  protect : Array[String],
+  norm_protect : Array[String],
+  pinned : Array[String],
+  personal_on : Bool,
+  writer : Bool,
+) -> (String) -> Bool {
+  let own : Array[String] = []
+  for d in FILE_SEARCH_PERSONAL { own.push(home + "/" + d) }
+  fn(p : String) -> Bool {
+    let in_own = {
+      let mut hit = false
+      for d in own { if file_search_under(p, d) { hit = true; break } }
+      hit
+    }
+    if !((personal_on && in_own) || !file_search_is_noisy(p, home)) { return false }
+    for d in protect { if file_search_under(p, d) { return false } }
+    if norm_protect.length() > 0 && is_protected_path(p, norm_protect) { return false }
+    if !personal_on && in_own { return false }
+    if writer { return true }
+    for r in pinned { if file_search_under(p, r) { return true } }
+    false
+  }
+}
+
+fn file_search_rank_group(
+  home : String,
+  pinned : Array[String],
+  words : Array[String],
+  limit : Int,
+  writer : Bool,
+  raw_paths : Array[String],
+  init_left : Bool,
+  listable : (String) -> Bool,
+  has_deadline : Bool,
+  walk_left : () -> Int64,
+) -> (Option[base_codec::Json], Bool) {
+  let mut left = init_left
+  let mut deadline_hit = false
+  let seen : Map[String, Bool] = Map::new()
+  let first_word = station_common::ascii_lower(words[0])
+  let ranked : Array[FileRanked] = []
+  for p in raw_paths {
+    // Past the deadline: the paths not yet looked at are more.
+    if has_deadline && walk_left() <= 0L {
+      left = true
+      deadline_hit = true
+      break
+    }
+    if seen.contains(p) || !listable(p) { continue }
+    seen.set(p, true)
+    let raw_stat = match station_sys::stat_raw_err(p) {
+      Ok(s) => s.split("|")
+      Err(_) => continue
+    }
+    if raw_stat.length() < 4 { continue }
+    let is_dir = raw_stat[0] == "dir"
+    let file_size = if is_dir { 0L } else { base_codec::parse_int64_str(raw_stat[1]).unwrap_or(0L) }
+    let file_at = base_codec::parse_int64_str(raw_stat[3]).unwrap_or(0L)
+    let named = station_common::ascii_lower(file_search_basename(p)).contains(first_word)
+    let mut is_app = false
+    if p.ends_with(".app") {
+      for a in FILE_SEARCH_APPS { if file_search_under(p, a) { is_app = true; break } }
+    }
+    let rank = (if named { 0 } else { 4 }) + (if is_app { 0 } else { 2 })
+    ranked.push(FileRanked::{
+      path: p,
+      dir: is_dir,
+      size: file_size,
+      at: file_at,
+      rank: rank,
+      depth: p.split("/").length(),
+    })
+  }
+  sort_ranked_files(ranked)
+  let hits : Array[base_codec::Json] = []
+  let take = if ranked.length() < limit { ranked.length() } else { limit }
+  for i in 0..<take {
+    let f = ranked[i]
+    let dir_path = file_search_dirname(f.path)
+    let shown = if file_search_under(dir_path, home) {
+      "~" + dir_path.slice(home.length(), dir_path.length())
+    } else {
+      dir_path
+    }
+    let fields : Array[(String, base_codec::Json)] = [
+      ("kind", base_codec::json_str("file")),
+      ("key", base_codec::json_str("f:" + f.path)),
+      ("title", base_codec::json_str(file_search_basename(f.path))),
+      ("name", base_codec::json_str(file_search_basename(f.path))),
+      ("text", base_codec::json_str(shown)),
+      ("at", base_codec::json_int64(f.at)),
+      ("mtime", base_codec::json_int64(f.at)),
+      ("path", base_codec::json_str(f.path)),
+      ("dir", base_codec::json_bool(f.dir)),
+      ("size", base_codec::json_int64(f.size)),
+    ]
+    if !writer {
+      for r in pinned {
+        if file_search_under(f.path, r) {
+          let mut rel = f.path.slice(r.length(), f.path.length())
+          while rel.starts_with("/") { rel = rel.slice(1, rel.length()) }
+          fields.push(("root", base_codec::json_str(r)))
+          fields.push(("rel", base_codec::json_str(rel)))
+          break
+        }
+      }
+    }
+    hits.push(base_codec::json_obj(fields))
+  }
+  let group = if hits.length() == 0 {
+    None
+  } else {
+    Some(base_codec::json_obj([
+      ("kind", base_codec::json_str("file")),
+      ("hits", base_codec::json_arr(hits)),
+      ("more", base_codec::json_bool(ranked.length() > limit || left)),
+    ]))
+  }
+  (group, deadline_hit)
+}
+
+fn file_search_cache_key(
+  words : Array[String],
+  asker : FileSearchAsker,
+  writer : Bool,
+  limit : Int,
+  personal_on : Bool,
+  pinned : Array[String],
+  norm_protect : Array[String],
+) -> String {
+  let pinned_json : Array[base_codec::Json] = []
+  for r in pinned { pinned_json.push(base_codec::json_str(r)) }
+  let words_json : Array[base_codec::Json] = []
+  for w in words { words_json.push(base_codec::json_str(w)) }
+  let protect_json : Array[base_codec::Json] = []
+  for d in norm_protect { protect_json.push(base_codec::json_str(d)) }
+  base_codec::json_stringify(base_codec::json_arr([
+    base_codec::json_arr(words_json),
+    base_codec::json_str(asker.workspace),
+    base_codec::json_bool(asker.home),
+    base_codec::json_bool(writer),
+    base_codec::json_int(limit),
+    base_codec::json_bool(personal_on),
+    base_codec::json_arr(pinned_json),
+    base_codec::json_arr(protect_json),
+  ]))
+}
+
+fn file_search_lookup_cache(
+  state : FileSearchState,
+  key : String,
+  t_now : Int64,
+  asker : FileSearchAsker,
+  protect : Array[String],
+  norm_protect : Array[String],
+) -> (Option[FileSearchCached], Bool, Bool) {
+  let mut kept_opt : Option[FileSearchCached] = None
+  state.found.with_lock(fn(f_map) {
+    let stale_f : Array[String] = []
+    for k in f_map.keys() {
+      if t_now - f_map[k].at > FILE_SEARCH_ASKED_AGAIN_MS { stale_f.push(k) }
+    }
+    for k in stale_f { let _ = f_map.remove(k) }
+    kept_opt = match f_map.get(key) { Some(kept) => Some(kept); None => None }
+  })
+  // Empty or incomplete cached entries are only visible to `again=true` re-queries;
+  // human searches (`again=false`) treat them as absent for both cache hits and `guessed`.
+  let visible_kept = match kept_opt {
+    Some(kept) if asker.again || kept.is_full_hit() => Some(kept)
+    _ => None
+  }
+  let guessed = state.asked.with_lock(fn(a_map) {
+    let stale_a : Array[String] = []
+    for k in a_map.keys() {
+      if t_now - a_map[k] > FILE_SEARCH_ASKED_AGAIN_MS { stale_a.push(k) }
+    }
+    for k in stale_a { let _ = a_map.remove(k) }
+    let mine_opt = match asker.typist {
+      Some(tp) if tp != "" => Some(tp + "\u{0}" + key)
+      _ => None
+    }
+    let g = match mine_opt {
+      Some(mk) => a_map.contains(mk) && visible_kept.is_some()
+      None => false
+    }
+    match mine_opt {
+      Some(mk) => a_map.set(mk, t_now)
+      None => ()
+    }
+    g
+  })
+  let hit = match visible_kept {
+    Some(kept) => {
+      let age = t_now - kept.at
+      (if asker.again {
+        age <= FILE_SEARCH_ASKED_AGAIN_MS
+      } else {
+        age <= FILE_SEARCH_KEPT_MS || (guessed && age <= FILE_SEARCH_ASKED_AGAIN_GUESS_MS)
+      }) && !file_search_cached_has_protected(kept.answer(), protect, norm_protect)
+    }
+    None => false
+  }
+  (visible_kept, guessed, hit)
+}
+
 fn file_search_query(
   state : FileSearchState,
   home : String,
@@ -563,227 +935,161 @@ fn file_search_query(
   spotlight : Option[(String, Array[String], Int, host_runtime::CancelToken) -> Array[String]] = None,
   helper : Option[FileSearchHelper] = None,
   walk_ms : Int64 = FILE_SEARCH_MS,
-) -> Option[base_codec::Json] {
-  if words.length() == 0 { return None }
+  until_ms : Option[Int64] = None,
+  world~ : Option[World] = None,
+  spot_runner~ : Option[SpotRunner] = None,
+) -> (Option[base_codec::Json], FileSearchStats) {
+  if words.length() == 0 { return (None, FileSearchStats::empty()) }
   let writer = asker.scopes.contains("write")
-  let pinned_json : Array[base_codec::Json] = []
-  for r in pinned { pinned_json.push(base_codec::json_str(r)) }
-  let words_json : Array[base_codec::Json] = []
-  for w in words { words_json.push(base_codec::json_str(w)) }
   let norm_protect = file_search_normalize_protect(protect)
-  let protect_json : Array[base_codec::Json] = []
-  for d in norm_protect { protect_json.push(base_codec::json_str(d)) }
-  let key = base_codec::json_stringify(base_codec::json_arr([
-    base_codec::json_arr(words_json),
-    base_codec::json_str(asker.workspace),
-    base_codec::json_bool(asker.home),
-    base_codec::json_bool(writer),
-    base_codec::json_int(limit),
-    base_codec::json_bool(personal_on),
-    base_codec::json_arr(pinned_json),
-    base_codec::json_arr(protect_json),
-  ]))
+  let key = file_search_cache_key(words, asker, writer, limit, personal_on, pinned, norm_protect)
   let t_now = now()
-  let f_map = state.found.lock()
-  let stale_f : Array[String] = []
-  for k in f_map.keys() {
-    if t_now - f_map[k].at > FILE_SEARCH_ASKED_AGAIN_MS { stale_f.push(k) }
-  }
-  for k in stale_f { let _ = f_map.remove(k) }
-  let kept_opt = f_map.get(key)
-  state.found.unlock()
-
-  let a_map = state.asked.lock()
-  let stale_a : Array[String] = []
-  for k in a_map.keys() {
-    if t_now - a_map[k] > FILE_SEARCH_ASKED_AGAIN_MS { stale_a.push(k) }
-  }
-  for k in stale_a { let _ = a_map.remove(k) }
-  let mine_opt = match asker.typist {
-    Some(tp) if tp != "" => Some(tp + "\u{0}" + key)
-    _ => None
-  }
-  let guessed = match mine_opt {
-    Some(mk) => a_map.contains(mk) && kept_opt.is_some()
-    None => false
-  }
-  match mine_opt {
-    Some(mk) => a_map.set(mk, t_now)
-    None => ()
-  }
-  state.asked.unlock()
-
-  match kept_opt {
-    Some(kept) => {
-      let age = t_now - kept.at
-      if (age <= FILE_SEARCH_KEPT_MS || (asker.again && age <= FILE_SEARCH_ASKED_AGAIN_MS) || (guessed && age <= FILE_SEARCH_ASKED_AGAIN_GUESS_MS)) && !file_search_cached_has_protected(kept.result, protect, norm_protect) {
-        return kept.result
-      }
+  let (kept_opt, guessed, cache_hit) = file_search_lookup_cache(state, key, t_now, asker, protect, norm_protect)
+  if cache_hit {
+    let (ans, cached_inc) = match kept_opt {
+      Some(kept) => (kept.answer(), kept.incomplete)
+      None => (None, false)
     }
-    None => ()
+    return (
+      ans,
+      FileSearchStats::{
+        visited: 0,
+        max_depth: 0,
+        read_bytes: 0L,
+        complete: !cached_inc,
+        from_cache: true,
+        cached_incomplete: cached_inc,
+      },
+    )
   }
 
   let effective_typist = if asker.again || guessed { None } else { asker.typist }
   let (turn_id, turn_tok) = state.begin_typing(effective_typist, words.join(" "))
   let combined_cancelled = fn() -> Bool { host_runtime::cancelled(stop) || host_runtime::cancelled(turn_tok) }
 
-  let slot_deadline = t_now + (if walk_ms > 0L { walk_ms } else { 0L })
-  let res = if !writer && pinned.length() == 0 {
-    None
-  } else if !state.acquire_slot(turn_id, stop, turn_tok, slot_deadline, now) {
-    None
-  } else {
-    let inner = fn() -> Option[base_codec::Json] {
-      let own : Array[String] = []
-      for d in FILE_SEARCH_PERSONAL { own.push(home + "/" + d) }
-      let listable = fn(p : String) -> Bool {
-        let in_own = {
-          let mut hit = false
-          for d in own { if file_search_under(p, d) { hit = true; break } }
-          hit
-        }
-        if !((personal_on && in_own) || !file_search_is_noisy(p, home)) { return false }
-        for d in protect { if file_search_under(p, d) { return false } }
-        if norm_protect.length() > 0 && is_protected_path(p, norm_protect) { return false }
-        if !personal_on && in_own { return false }
-        if writer { return true }
-        for r in pinned { if file_search_under(p, r) { return true } }
-        false
+  let own_end = t_now + (if walk_ms > 0L { walk_ms } else { 0L })
+  // A search's own deadline (`until_ms`) bounds its wait for a turn and what the walk has after it.
+  let slot_deadline = match until_ms { Some(d) if d < own_end => d; _ => own_end }
+  let walk_left = fn() -> Int64 {
+    match until_ms {
+      Some(d) => {
+        let rest = d - now()
+        if rest <= 0L { 0L } else if rest < walk_ms { rest } else { walk_ms }
       }
-
+      None => walk_ms
+    }
+  }
+  let (res, should_cache, incomplete, stats) = if (!writer && pinned.length() == 0) || (writer && home == "") {
+    (None, false, false, FileSearchStats::empty())
+  } else if !state.acquire_slot(turn_id, stop, turn_tok, slot_deadline, now) {
+    (None, false, true, FileSearchStats::{ visited: 0, max_depth: 0, read_bytes: 0L, complete: false, from_cache: false, cached_incomplete: false })
+  } else if until_ms.is_some() && walk_left() <= 0L {
+    state.release_slot()
+    (None, false, true, FileSearchStats::{ visited: 0, max_depth: 0, read_bytes: 0L, complete: false, from_cache: false, cached_incomplete: false })
+  } else {
+    let inner = fn() -> (Option[base_codec::Json], Bool, Bool, FileSearchStats) {
+      let listable = file_search_make_listable(home, protect, norm_protect, pinned, personal_on, writer)
       let raw_paths : Array[String] = []
       let mut left = false
-      match spotlight {
-        Some(run_spot) => {
-          let guarded : Array[String] = []
-          let open_pinned : Array[String] = []
-          if writer {
-            for top in FILE_SEARCH_PROTECTED_TOP { guarded.push(home + "/" + top) }
-          } else {
-            for d in pinned {
-              if file_search_protected_top(d, home).is_some() { guarded.push(d) } else { open_pinned.push(d) }
-            }
-          }
-          let via_helper = match helper { Some(h) => (h.granted)(guarded); None => [] }
-          let name_q = spotlight_query(words, content=false).unwrap_or("")
-          let said_q = spotlight_query(words, content=true)
-          if writer {
-            for p in run_spot(name_q, [home], 1000, turn_tok) { raw_paths.push(p) }
-            match said_q {
-              Some(sq) => { for p in run_spot(sq, [home], 100, turn_tok) { raw_paths.push(p) } }
-              None => ()
-            }
-            for p in run_spot(name_q, FILE_SEARCH_APPS, 50, turn_tok) { raw_paths.push(p) }
-          } else if open_pinned.length() > 0 {
-            for p in run_spot(said_q.unwrap_or(name_q), open_pinned, 1000, turn_tok) { raw_paths.push(p) }
-          }
-          match helper {
-            Some(h) => {
-              let hq = said_q.unwrap_or(name_q)
-              for top in via_helper {
-                if !combined_cancelled() {
-                  for p in (h.search)(top, hq, 100, protect) { raw_paths.push(p) }
-                }
+      let mut cut = false
+      let mut visited = 0
+      let mut max_depth = 0
+      let mut read_bytes = 0L
+      let mut searched = false
+      let mut hit_visit_cap = false
+      let eff_tok = host_runtime::CancelToken::any(stop, turn_tok)
+      let time_ok = fn() -> Bool { until_ms.is_none() || walk_left() > 0L }
+      let in_time = fn() -> Bool {
+        if time_ok() { true } else { left = true; cut = true; false }
+      }
+      let ask_ms = fn() -> Int { if until_ms.is_some() { walk_left().to_int() } else { 5000 } }
+      match spot_runner {
+        Some(runner) => {
+          searched = true
+          let (sp, sl) = file_search_run_spot_runner(runner, world, home, protect, pinned, words, writer, helper, eff_tok, combined_cancelled, time_ok, in_time, ask_ms)
+          if sl { left = true; cut = true }
+          for p in sp { raw_paths.push(p) }
+        }
+        None => match spotlight {
+          Some(run_spot) => {
+            searched = true
+            let guarded : Array[String] = []
+            let open_pinned : Array[String] = []
+            if writer {
+              for top in FILE_SEARCH_PROTECTED_TOP { guarded.push(home + "/" + top) }
+            } else {
+              for d in pinned {
+                if file_search_protected_top(d, home).is_some() { guarded.push(d) } else { open_pinned.push(d) }
               }
             }
-            None => ()
+            // With a deadline, each ask is taken only while time is left, given what is left; what is not asked is more.
+            let via_helper = match helper { Some(h) if in_time() => (h.granted)(guarded, ask_ms()); _ => [] }
+            let name_q = spotlight_query(words, content=false).unwrap_or("")
+            let said_q = spotlight_query(words, content=true)
+            if writer {
+              if in_time() { for p in run_spot(name_q, [home], 1000, eff_tok) { raw_paths.push(p) } }
+              match said_q {
+                Some(sq) => if in_time() { for p in run_spot(sq, [home], 100, eff_tok) { raw_paths.push(p) } }
+                None => ()
+              }
+              if in_time() { for p in run_spot(name_q, FILE_SEARCH_APPS.to_array(), 50, eff_tok) { raw_paths.push(p) } }
+            } else if open_pinned.length() > 0 {
+              if in_time() { for p in run_spot(said_q.unwrap_or(name_q), open_pinned, 1000, eff_tok) { raw_paths.push(p) } }
+            }
+            match helper {
+              Some(h) => {
+                let hq = said_q.unwrap_or(name_q)
+                for top in via_helper {
+                  if !combined_cancelled() && in_time() {
+                    for p in (h.search)(top, hq, 100, protect, ask_ms()) { raw_paths.push(p) }
+                  }
+                }
+              }
+              None => ()
+            }
           }
-        }
-        None => {
-          let tops = if writer { [home] } else { pinned }
-          let walked = walk_files(
-            tops,
-            words,
-            protect,
-            1000,
-            walk_ms,
-            now,
-            turn_tok,
-            enough_named=if tops.length() == 1 { Some(limit + 1) } else { None },
-            kept=Some(listable),
-          )
-          left = walked.left
-          for p in walked.paths { raw_paths.push(p) }
+          None => {
+            let tops = if writer { [home] } else { pinned }
+            let walked = walk_files(
+              tops,
+              words,
+              protect,
+              1000,
+              walk_left(),
+              now,
+              eff_tok,
+              enough_named=if tops.length() == 1 { Some(limit + 1) } else { None },
+              kept=Some(listable),
+            )
+            left = walked.left
+            cut = walked.cut
+            visited = walked.visited
+            max_depth = walked.max_depth
+            read_bytes = walked.read_bytes
+            searched = walked.roots_entered > 0
+            hit_visit_cap = walked.hit_visit_cap
+            for p in walked.paths { raw_paths.push(p) }
+          }
         }
       }
 
       if combined_cancelled() {
-        None
+        (
+          None,
+          false,
+          true,
+          FileSearchStats::{ visited, max_depth, read_bytes, complete: false, from_cache: false, cached_incomplete: false },
+        )
       } else {
-        let seen : Map[String, Bool] = Map::new()
-        let first_word = station_common::ascii_lower(words[0])
-        let ranked : Array[FileRanked] = []
-        for p in raw_paths {
-          if seen.contains(p) || !listable(p) { continue }
-          seen.set(p, true)
-          let raw_stat = match station_sys::stat_raw_err(p) {
-            Ok(s) => s.split("|")
-            Err(_) => continue
-          }
-          if raw_stat.length() < 4 { continue }
-          let is_dir = raw_stat[0] == "dir"
-          let file_size = if is_dir { 0L } else { base_codec::parse_int64_str(raw_stat[1]).unwrap_or(0L) }
-          let file_at = base_codec::parse_int64_str(raw_stat[3]).unwrap_or(0L)
-          let named = station_common::ascii_lower(file_search_basename(p)).contains(first_word)
-          let mut is_app = false
-          if p.ends_with(".app") {
-            for a in FILE_SEARCH_APPS { if file_search_under(p, a) { is_app = true; break } }
-          }
-          let rank = (if named { 0 } else { 4 }) + (if is_app { 0 } else { 2 })
-          ranked.push(FileRanked::{
-            path: p,
-            dir: is_dir,
-            size: file_size,
-            at: file_at,
-            rank: rank,
-            depth: p.split("/").length(),
-          })
-        }
-        sort_ranked_files(ranked)
-        let hits : Array[base_codec::Json] = []
-        let take = if ranked.length() < limit { ranked.length() } else { limit }
-        for i in 0..<take {
-          let f = ranked[i]
-          let dir_path = file_search_dirname(f.path)
-          let shown = if file_search_under(dir_path, home) {
-            "~" + dir_path.slice(home.length(), dir_path.length())
-          } else {
-            dir_path
-          }
-          let fields : Array[(String, base_codec::Json)] = [
-            ("kind", base_codec::json_str("file")),
-            ("key", base_codec::json_str("f:" + f.path)),
-            ("title", base_codec::json_str(file_search_basename(f.path))),
-            ("name", base_codec::json_str(file_search_basename(f.path))),
-            ("text", base_codec::json_str(shown)),
-            ("at", base_codec::json_int64(f.at)),
-            ("mtime", base_codec::json_int64(f.at)),
-            ("path", base_codec::json_str(f.path)),
-            ("dir", base_codec::json_bool(f.dir)),
-            ("size", base_codec::json_int64(f.size)),
-          ]
-          if !writer {
-            for r in pinned {
-              if file_search_under(f.path, r) {
-                let mut rel = f.path.slice(r.length(), f.path.length())
-                while rel.starts_with("/") { rel = rel.slice(1, rel.length()) }
-                fields.push(("root", base_codec::json_str(r)))
-                fields.push(("rel", base_codec::json_str(rel)))
-                break
-              }
-            }
-          }
-          hits.push(base_codec::json_obj(fields))
-        }
-        if hits.length() == 0 {
-          None
-        } else {
-          Some(base_codec::json_obj([
-            ("kind", base_codec::json_str("file")),
-            ("hits", base_codec::json_arr(hits)),
-            ("more", base_codec::json_bool(ranked.length() > limit || left)),
-          ]))
-        }
+        let (ranked_group, rank_deadline_hit) = file_search_rank_group(home, pinned, words, limit, writer, raw_paths, left, listable, until_ms.is_some(), walk_left)
+        let spot_deadline_hit = !rank_deadline_hit && !cut && until_ms.is_some() && walk_left() <= 0L
+        let inc = rank_deadline_hit || cut || spot_deadline_hit || hit_visit_cap
+        (
+          ranked_group,
+          searched && !combined_cancelled(),
+          inc,
+          FileSearchStats::{ visited, max_depth, read_bytes, complete: !inc, from_cache: false, cached_incomplete: false },
+        )
       }
     }()
     state.release_slot()
@@ -791,12 +1097,11 @@ fn file_search_query(
   }
 
   state.end_typing(turn_id)
-  if res.is_some() {
-    let f2 = state.found.lock()
-    f2.set(key, FileSearchCached::{ at: t_now, result: res })
-    state.found.unlock()
+  if should_cache {
+    let result_json = match res { Some(j) => Some(base_codec::json_stringify(j)); None => None }
+    file_search_store_cache(state, key, t_now, result_json, incomplete)
   }
-  res
+  (res, stats)
 }
 
 let GLOBAL_FILE_SEARCH : FileSearchState = FileSearchState::new()

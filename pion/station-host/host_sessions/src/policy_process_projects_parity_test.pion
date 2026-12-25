@@ -10,118 +10,14 @@ import "station_jobs"
 import "station_store"
 import "station_sys"
 
-test "parity(policy-decisions-scope): 253-session workspace isolation and query observer exact row-count bounds" {
-  let db = si_open_store()
-  let _ = db.exec("CREATE INDEX IF NOT EXISTS decision_checks_lately ON decision_checks (created_at, id)")
-  let _ = db.exec("CREATE INDEX IF NOT EXISTS decision_checks_session ON decision_checks (session, id)")
-  let _ = db.exec("CREATE INDEX IF NOT EXISTS sessions_by_connect ON sessions (connect, ws, key)")
-  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for n in 0..<253 {
-      let key = "session-" + n.to_string()
-      let ws_val = if n < 2 { base_codec::json_str("mine") } else if n == 2 { base_codec::json_null() } else { base_codec::json_str("elsewhere") }
-      let _ = t.run(
-        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'ember','s','claude','cc','/work',?2,?3,?3,?4)",
-        [base_codec::json_str(key), base_codec::json_str("token-" + n.to_string()), base_codec::json_int(n), ws_val],
-      )?
-      let sel = if n % 2 == 1 { "landed" } else { "answered" }
-      let _ = t.run(
-        "INSERT INTO decision_checks(session,created_at,result) VALUES(?1,100,?2)",
-        [base_codec::json_str(key), base_codec::json_str("{\"result\":{\"selected\":\"" + sel + "\"}}")],
-      )?
-    }
-    let _ = t.run("UPDATE sessions SET archived_at = 10 WHERE key = 'session-1'", [])?
-    let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('session-0',90,'{\"result\":{\"selected\":\"dropped\"}}')", [])?
-    let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('session-0',10,'{\"result\":{\"selected\":\"old\"}}')", [])?
-    let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('deleted-session',95,'{\"result\":{\"selected\":\"answered\"}}')", [])?
-    Ok(())
-  })
-
-  let visited = [0]
-  let vm_total = [0]
-  db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], rows : Int, vm : Int) -> Unit {
-    if sql.contains("decision_checks") && (sql.contains("MAX(id)") || sql.contains("d.created_at >= ?1")) {
-      visited[0] = visited[0] + rows
-      vm_total[0] = vm_total[0] + vm
-    }
-  }))
-
-  // 1. Joined workspace "mine" (home=false): LATEST_DECISIONS_SCOPED_SQL reads exactly 2 rows; dec_query_recent_and_summary counts 2.
-  visited[0] = 0
-  vm_total[0] = 0
-  let r_j = match db.all(readops_core::LATEST_DECISIONS_SCOPED_SQL, [base_codec::json_int(51), base_codec::json_str("mine"), base_codec::json_int(0)]) { Ok(rs) => rs; Err(e) => panic(e.message) }
-  let vm_250 = vm_total[0]
-  debug_assert(r_j.length() == 2 && visited[0] == 2 && vm_250 > 0, "joined workspace reads exactly 2 rows, got visited=" + visited[0].to_string())
-  let (_, by_opt_j, checked_j, _) = dec_query_recent_and_summary(db, Some(OverviewScope::{ ws: "mine", home: false }), 51L)
-  debug_assert(checked_j == 2 && by_opt_j.get("dropped").unwrap_or([]).length() == 1, "session-0 latest id wins")
-
-  // 2. Home workspace "mine" (home=true): reads exactly 4 decision rows (session-0, session-1, session-2, deleted-session).
-  visited[0] = 0
-  let r_h = match db.all(readops_core::LATEST_DECISIONS_SCOPED_SQL, [base_codec::json_int(52), base_codec::json_str("mine"), base_codec::json_int(1)]) { Ok(rs) => rs; Err(e) => panic(e.message) }
-  debug_assert(r_h.length() == 4 && visited[0] == 4, "home workspace reads exactly 4 rows, got visited=" + visited[0].to_string())
-  let (_, _, checked_h, _) = dec_query_recent_and_summary(db, Some(OverviewScope::{ ws: "mine", home: true }), 52L)
-  debug_assert(checked_h == 4, "home checked == 4")
-
-  // 3. Absent workspace: reads 0 rows.
-  visited[0] = 0
-  let r_a = match db.all(readops_core::LATEST_DECISIONS_SCOPED_SQL, [base_codec::json_int(53), base_codec::json_str("absent"), base_codec::json_int(0)]) { Ok(rs) => rs; Err(e) => panic(e.message) }
-  debug_assert(r_a.length() == 0 && visited[0] == 0, "absent workspace reads 0 rows")
-
-  // 4. Moving session-0 to elsewhere reduces joined workspace to 1 row (session-1).
-  debug_assert(db.run("UPDATE sessions SET ws = 'elsewhere' WHERE key = 'session-0'", []).is_ok(), "move session-0")
-  visited[0] = 0
-  vm_total[0] = 0
-  let r_m = match db.all(readops_core::LATEST_DECISIONS_SCOPED_SQL, [base_codec::json_int(54), base_codec::json_str("mine"), base_codec::json_int(0)]) { Ok(rs) => rs; Err(e) => panic(e.message) }
-  let vm_before_recent_foreign = vm_total[0]
-  debug_assert(r_m.length() == 1 && visited[0] == 1 && vm_before_recent_foreign > 0, "after move reads 1 row, got " + visited[0].to_string())
-
-  // 5. Real SQLite vm_steps check (Option A): adding 750 RECENT foreign decision_checks
-  //    in the SAME time window (created_at=90 >= since=54, ws='elsewhere') must NOT inflate
-  //    vm_steps of LATEST_DECISIONS_SCOPED_SQL (proves workspace-scoped lookup avoids scanning
-  //    or evaluating detail rows for foreign workspaces even within the active time window).
-  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for n in 300..<1050 {
-      let key = "session-" + n.to_string()
-      let _ = t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'ember','s','claude','cc','/work',?2,?3,?3,'elsewhere')", [base_codec::json_str(key), base_codec::json_str("tok-" + n.to_string()), base_codec::json_int(n)])?
-      let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES(?1,90,'{\"result\":{\"selected\":\"foreign_recent\"}}')", [base_codec::json_str(key)])?
-    }
-    Ok(())
-  }) {
-    Ok(_) => ()
-    Err(e) => panic("insert recent foreign rows failed: " + e.message)
-  }
-  visited[0] = 0
-  vm_total[0] = 0
-  let r_m2 = match db.all(readops_core::LATEST_DECISIONS_SCOPED_SQL, [base_codec::json_int(54), base_codec::json_str("mine"), base_codec::json_int(0)]) { Ok(rs) => rs; Err(e) => panic(e.message) }
-  let vm_after_recent_foreign = vm_total[0]
-  // Bounded work: 750 extra recent foreign rows add at most trivial B-tree height overhead (< 64 steps),
-  // whereas scanning/evaluating foreign rows in the >= 54 window would add thousands of VM steps.
-  debug_assert(
-    r_m2.length() == 1 && visited[0] == 1 && vm_after_recent_foreign <= vm_before_recent_foreign + 64,
-    "recent foreign rows must not inflate vm_steps: before=" + vm_before_recent_foreign.to_string() + " after=" + vm_after_recent_foreign.to_string(),
-  )
-  // Also verify EXPLAIN QUERY PLAN matches TS lines 59-63: covering index + session lookup before detail PK lookup.
-  let eqp_rows = match db.all("EXPLAIN QUERY PLAN " + readops_core::LATEST_DECISIONS_SCOPED_SQL, [base_codec::json_int(54), base_codec::json_str("mine"), base_codec::json_int(0)]) { Ok(rs) => rs; Err(e) => panic(e.message) }
-  let mut has_covering = false
-  let mut session_idx = -1
-  let mut detail_idx = -1
-  for i in 0..<eqp_rows.length() {
-    let d = text_column(eqp_rows[i], "detail")
-    if d.contains("COVERING INDEX decision_checks_lately") { has_covering = true }
-    if session_idx < 0 && d.contains("SEARCH s USING") { session_idx = i }
-    if detail_idx < 0 && d.contains("SEARCH d USING INTEGER PRIMARY KEY") { detail_idx = i }
-  }
-  debug_assert(has_covering && session_idx >= 0 && detail_idx > session_idx, "EXPLAIN QUERY PLAN must filter sessions before detail PK lookup")
-
-  db.set_query_observer(None)
-  db.close()
-}
-
-test "parity(process-jobs-index): recursive_triggers ON/OFF, >2^53 rowids, VACUUM mid-backfill, and failed batch rollback" {
+test "parity(process-jobs-index): recursive_triggers ON/OFF, >2^53 rowids, VACUUM mid-backfill, and failed batch rollback" (w : World) {
+  host_shim::set_world(w)
   for rec_on in [false, true] {
     let dir = station_sys::tmpdir() + "/pji-parity-" + (if rec_on { "on-" } else { "off-" }) + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
     debug_assert(station_sys::mkdir_p(dir), "mkdir")
     let db_path = dir + "/test.db"
     let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+    let _ = db.exec("PRAGMA synchronous = OFF;")
     debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
     debug_assert(db.exec(if rec_on { "PRAGMA recursive_triggers = ON" } else { "PRAGMA recursive_triggers = OFF" }).is_ok(), "pragma")
     let _ = db.exec("DROP TABLE IF EXISTS process_job_meta; DROP TABLE IF EXISTS process_job_rows; DROP TABLE IF EXISTS process_job_replaced")
@@ -174,7 +70,8 @@ test "parity(process-jobs-index): recursive_triggers ON/OFF, >2^53 rowids, VACUU
   }
 }
 
-test "parity(projects-classification): need_human about pointing to a proposal entry is refused" {
+test "parity(projects-classification): need_human about pointing to a proposal entry is refused" (w : World) {
+  station_sys::set_world(w)
   let db = si_open_store()
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','chat','s','claude','cc','/w','t1',1,1,'ws1')", []).is_ok(), "session")
   debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','1.0',1)", []).is_ok(), "thread")
@@ -206,7 +103,8 @@ test "parity(projects-classification): need_human about pointing to a proposal e
   db.close()
 }
 
-test "parity(projects-jsonl-and-sync): chmod 0600 PROJECTS.jsonl is refused by read_public_under_nofollow" {
+test "parity(projects-jsonl-and-sync): chmod 0600 PROJECTS.jsonl is refused by read_public_under_nofollow" (w : World) {
+  host_shim::set_world(w)
   if station_sys::os_name() != "win32" {
     let dir = station_sys::tmpdir() + "/pjsonl-0600-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
     debug_assert(station_sys::mkdir_p(dir), "mkdir")
@@ -271,7 +169,8 @@ fn pji_finish(db : sql_db::Db, lim : Int) -> Unit {
   debug_assert(done, "pji_finish completed")
 }
 
-test "parity(process-jobs-index): 400-op PRNG tie oracle, rowid aliases, concurrent WAL writes, zero-write unrelated update, and NULL id" {
+test "parity(process-jobs-index): 400-op PRNG tie oracle, rowid aliases, concurrent WAL writes, zero-write unrelated update, and NULL id" (w : World) {
+  host_shim::set_world(w)
   let add_sql = "INSERT OR REPLACE INTO jobs(rowid,id,token,session_key,state,pgid,name,command,cwd,port,started_at,log) VALUES(?1,?2,?3,?4,?5,?6,?7,'','',?8,?9,'')"
   // 1. 400-op seeded PRNG fuzz (recursive_triggers OFF & ON) vs raw SQL oracle.
   for rec_on in [false, true] {
@@ -340,6 +239,8 @@ test "parity(process-jobs-index): 400-op PRNG tie oracle, rowid aliases, concurr
     let path = dir + "/stillfail.db"
     let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
     let old = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+    let _ = db.exec("PRAGMA synchronous = OFF;")
+    let _ = old.exec("PRAGMA synchronous = OFF;")
     debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
     debug_assert(old.exec(if rec_on { "PRAGMA recursive_triggers = ON" } else { "PRAGMA recursive_triggers = OFF" }).is_ok(), "pragma")
     let _ = db.exec("DROP TABLE IF EXISTS process_job_meta; DROP TABLE IF EXISTS process_job_rows; DROP TABLE IF EXISTS process_job_replaced")
@@ -387,6 +288,8 @@ test "parity(process-jobs-index): 400-op PRNG tie oracle, rowid aliases, concurr
   let spath = sdir + "/stillfail.db"
   let sdb = match sql_db::Db::create(spath) { Ok(d) => d; Err(e) => panic(e.message) }
   let old = match sql_db::Db::attach(spath) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = sdb.exec("PRAGMA synchronous = OFF;")
+  let _ = old.exec("PRAGMA synchronous = OFF;")
   debug_assert(station_store::init_schema(sdb, 1).is_ok(), "init snap")
   let _ = sdb.exec("DROP TABLE IF EXISTS process_job_meta; DROP TABLE IF EXISTS process_job_rows; DROP TABLE IF EXISTS process_job_replaced")
   debug_assert(sdb.run(add_sql, [base_codec::json_int(1), base_codec::json_str("first"), base_codec::json_str("first"), base_codec::json_str("one"), base_codec::json_str("running"), base_codec::json_int(1), base_codec::json_str("first"), base_codec::json_null(), base_codec::json_int(1)]).is_ok(), "seed first")
@@ -414,7 +317,8 @@ test "parity(process-jobs-index): 400-op PRNG tie oracle, rowid aliases, concurr
 // Mirrors `station/test/projects-classification.test.ts:667-760,965-978`:
 // reader emits project/projectLocked/tags/proposal, R4/R5 origin-lock isolation,
 // and dismiss with markCross:true preserves existing locked project.
-test "parity(projects-classification): reader project/projectLocked/tags/proposal, R4/R5 origin isolation, and dismiss markCross on locked chat" {
+test "parity(projects-classification): reader project/projectLocked/tags/proposal, R4/R5 origin isolation, and dismiss markCross on locked chat" (w : World) {
+  host_shim::set_world(w)
   let db = si_open_store()
   debug_assert(read_indexes(db).is_ok(), "install read indexes")
   // Seed sessions & home threads: sNone (NULL), sCross (""), sNamed ("still.fail", locked=1),

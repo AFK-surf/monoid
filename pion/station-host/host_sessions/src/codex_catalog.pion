@@ -310,18 +310,15 @@ fn apply_codex_catalog(check : base_codec::Json, catalog : CodexCatalog, codex_s
     Some(uf) => base_codec::json_obj_set(fs, "codexUltrafastModels", uf)
     None => ()
   }
-  base_codec::json_obj(fs)
+  clear_model_effort_error(base_codec::json_obj(fs), "codex")
 }
 
-/// Preserves prior Codex capabilities on transient `model/list` failure and marks `detail` stale
-/// (`station/src/accounts/index.ts:2627-2639`). When `keep_models` is false (actor `Checked` path),
-/// `models` stays `null` so `profiles_member.pion` sees `fresh_models = false` (preserving `modelsPlan`)
-/// and restores `prev_check.models` via `preserve_prior_models`.
-fn apply_codex_catalog_error(
+/// Preserves prior Codex capabilities (`modelEfforts`, `modelEffortDefaults`, `codexUltrafastModels`,
+/// and for subscriptions `models` when `keep_models` is true) from `prev_check` without changing `detail`.
+fn preserve_codex_capabilities(
   check : base_codec::Json,
   prev_check : Option[base_codec::Json],
   codex_subscription : Bool,
-  words : host_upkeep::Words,
   keep_models~ : Bool = true,
 ) -> base_codec::Json {
   let fs = match check { Obj(xs) => xs.copy(); _ => return check }
@@ -348,6 +345,23 @@ fn apply_codex_catalog_error(
     }
     _ => ()
   }
-  base_codec::json_obj_set(fs, "detail", base_codec::json_str(words.tr("station.profile.modelsStale", [("detail", field(check, "detail"))])))
   base_codec::json_obj(fs)
+}
+
+/// Preserves prior Codex capabilities on transient `model/list` failure and marks `detail` stale
+/// (`station/src/accounts/index.ts:2627-2639`). When `keep_models` is false (actor `Checked` path),
+/// `models` stays `null` so `profiles_member.pion` sees `fresh_models = false` (preserving `modelsPlan`)
+/// and restores `prev_check.models` via `preserve_prior_models`.
+fn apply_codex_catalog_error(
+  check : base_codec::Json,
+  prev_check : Option[base_codec::Json],
+  codex_subscription : Bool,
+  words : host_upkeep::Words,
+  err : String,
+  keep_models~ : Bool = true,
+) -> base_codec::Json {
+  let kept = preserve_codex_capabilities(check, prev_check, codex_subscription, keep_models=keep_models)
+  let fs = match kept { Obj(xs) => xs.copy(); _ => return kept }
+  base_codec::json_obj_set(fs, "detail", base_codec::json_str(words.tr("station.profile.modelsStale", [("detail", field(kept, "detail"))])))
+  set_model_effort_error(base_codec::json_obj(fs), "codex", err)
 }

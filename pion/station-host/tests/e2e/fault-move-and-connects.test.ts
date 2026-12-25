@@ -22,7 +22,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
-import { after, test } from "node:test";
+import { describe, after, test } from "node:test";
 import type { WebSocket } from "ws";
 const { WebSocketServer } = createRequire(new URL("../../../../station/package.json", import.meta.url))("ws") as typeof import("ws");
 import { mbStationBinary } from "../../../../station/test/mb-harness.ts";
@@ -192,7 +192,9 @@ async function launch(data: string, app: string, env: Record<string, string>): P
     stdio: ["ignore", "pipe", "pipe", fd(mcp), fd(loop), "pipe"],
     env: {
       PATH: env.PATH ?? toolsPath(), HOME: fresh("home"), TMPDIR: tmpdir(),
-      STILLFAIL_RUNNER: runner, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_AGENT_NICE: "0", STILLFAIL_HELD_EVERY_MS: "200",
+      STILLFAIL_RUNNER: runner, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_AGENT_NICE: "0", STILLFAIL_HELD_EVERY_MS: "200",
+      STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:1/devin-manifest.json", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:1/agy-manifests",
+      npm_config_registry: "http://127.0.0.1:1",
       ...env,
     },
   });
@@ -311,6 +313,180 @@ async function closingPlane(stateOf: (station: string) => object) {
   };
   return { origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, sockets, upgrades, plane, connected, pushAll };
 }
+
+describe("fault-move-and-connects", { concurrency: 2 }, () => {
+
+// ── 4. a chat moved between two stations, and a move to one that is down ──
+
+/// Where the store of `data` says chat `key` was handed (its `handed_over` row, read now: the Store keeps it in memory).
+function handedTo(data: string, key: string): { station: string } | null {
+  const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+  try {
+    db.exec("PRAGMA busy_timeout = 5000;");
+    return (db.prepare("SELECT station FROM handed_over WHERE session = ?").get(key) as { station: string } | undefined) ?? null;
+  } finally {
+    db.close();
+  }
+}
+
+/// Every file under `dir` (its links not followed): its path, mode and SHA-256.
+function treeOf(dir: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const walk = (at: string) => {
+    for (const name of readdirSync(at)) {
+      const full = join(at, name);
+      const st = statSync(full);
+      if (st.isDirectory()) walk(full);
+      else out[relative(dir, full)] = `${(st.mode & 0o777).toString(8)} ${createHash("sha256").update(readFileSync(full)).digest("hex")}`;
+    }
+  };
+  walk(dir);
+  return out;
+}
+
+test("a chat moved to another station over real iroh: its files there byte for byte, the station it left saying where it went, read and sent to from there; moved back with nothing said twice; a move to a station that is down refused, the chat and its files untouched and answering here", { skip: skipAgents, timeout: 120_000 }, async () => {
+  const profiles = [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-move-test" }, models: ["claude-opus-5-5"] }];
+  // (both on the test channel, where moving is offered)
+  const [a, b] = [stationDir({ language: "en", updateChannel: "beta", profiles, maxNudges: 0 }), stationDir({ language: "en", updateChannel: "beta", profiles, maxNudges: 0 })];
+  let peers: { id: string; name: string; ips: string[] }[] = [];
+  const p = await closingPlane((station) => ({ workspace: "w1", workspace_name: "团队", name: station === a.id ? "alpha" : "beta", peers }));
+  cloudJson(a.data, { origin: p.origin, id: a.id, name: "alpha", peers });
+  cloudJson(b.data, { origin: p.origin, id: b.id, name: "beta", peers });
+  const binOf = (prefix: string) => {
+    const bin = toolsPath();
+    fakeClaude(bin, prefix);
+    return bin;
+  };
+  // (one place for both fakes' notes: a session's prompts counted across the stations it runs on)
+  const out = fresh("out");
+  const alpha = await launch(a.data, a.app, { PATH: binOf("alpha-reply"), FAKE_OUT: out, FAKE_STATION: "alpha", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+  const beta = await launch(b.data, b.app, { PATH: binOf("beta-reply"), FAKE_OUT: out, FAKE_STATION: "beta", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+  /// How each runtime process began, in order: its station, `new` or `resume`, its runtime session.
+  const started = () => (existsSync(join(out, "started")) ? readFileSync(join(out, "started"), "utf8").trim().split("\n") : []);
+  const both = () => `alpha: ${alpha.err()}\nbeta: ${beta.err()}`;
+  const [portA, portB] = [
+    await given("alpha mesh listening", () => alpha.meshPort(), both),
+    await given("beta mesh listening", () => beta.meshPort(), both),
+  ];
+  const expectedIps = new Map([[a.id, `127.0.0.1:${portA}`], [b.id, `127.0.0.1:${portB}`]]);
+  peers = [{ id: a.id, name: "alpha", ips: [expectedIps.get(a.id)!] }, { id: b.id, name: "beta", ips: [expectedIps.get(b.id)!] }];
+  for (const s of [a, b]) await given("online at the plane", () => readJson(join(s.data, "run", "presence.json"))?.online === true && p.connected(s.id), both);
+  p.pushAll();
+  for (const d of [a.data, b.data]) {
+    await given("peers updated with bound ports", () => {
+      const ps = readJson(join(d, "mesh", "cloud.json"))?.peers;
+      return Array.isArray(ps) && ps.length === 2 && ps.every((x: any) => Array.isArray(x.ips) && x.ips.length === 1 && x.ips[0] === expectedIps.get(x.id));
+    }, both);
+  }
+  const storeA = Store.open(join(a.data, "stillfail.db"), join(a.data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
+  const storeB = Store.open(join(b.data, "stillfail.db"), join(b.data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
+  closers.push(() => storeA.close(), () => storeB.close());
+  const texts = async (port: number, thread: number): Promise<string[]> => {
+    const r = await http(port, `/admin-api/threads/${thread}/entries`);
+    assert.equal(r.status, 200, r.text);
+    return (r.json.entries as any[]).filter((e) => e.kind === "message").map((e) => String(e.text));
+  };
+  const ended = (store: Store, key: string, n: number) => store.listTurns(key).filter((t) => t.summary.endedAt != null).length >= n;
+
+  // a chat on alpha: a message, its turn answered, files in its workspace (text, binary, nested, an executable)
+  const made = await http(alpha.door, "/admin-api/sessions", { body: { runtime: "claude", profile: "cc" } });
+  assert.equal(made.status, 200, made.text);
+  const key: string = made.json.key;
+  const threadA: number = made.json.thread?.id ?? made.json.thread?.thread?.id;
+  assert.equal((await http(alpha.door, `/admin-api/threads/${threadA}/messages`, { body: { text: "the first message, on alpha" } })).status < 300, true);
+  await given("alpha's turn answered", () => ended(storeA, key, 1), both);
+  await given("alpha's answer in the chat", async () => (await texts(alpha.door, threadA)).includes("alpha-reply-1"), both);
+  const ws = storeA.getSession(key)!.workspace;
+  writeFileSync(join(ws, "notes.md"), "# notes\nwritten on alpha\n");
+  mkdirSync(join(ws, "deep", "er"), { recursive: true });
+  writeFileSync(join(ws, "deep", "er", "blob.bin"), randomBytes(300_000));
+  writeFileSync(join(ws, "run.sh"), "#!/bin/sh\necho moved\n");
+  chmodSync(join(ws, "run.sh"), 0o755);
+  const files = treeOf(ws);
+  // another chat on alpha, whose agent reads and writes to the moved one
+  const other = await http(alpha.door, "/admin-api/sessions", { body: { runtime: "claude", profile: "cc" } });
+  assert.equal(other.status, 200, other.text);
+  const otherToken = storeA.getSession(other.json.key)!.token;
+
+  const movePage = async () => (await http(alpha.door, `/admin-api/move?to=${b.id}`)).json;
+  const itemOf = (page: any) => page?.modules?.find((m: any) => m.id === "chats")?.items?.find((x: any) => x.id === key);
+  await given("the chat movable to beta", async () => {
+    const i = itemOf(await movePage());
+    return i?.state === "here" && i.cannot === undefined;
+  }, async () => `${JSON.stringify(await movePage())}; ${both()}`, 30_000);
+
+  // ── moved to beta ──
+  const moved = await http(alpha.door, "/admin-api/move", { body: { to: b.id, module: "chats", item: key, withNeeds: true } });
+  assert.equal(moved.status, 202, moved.text);
+  await given("the chat there", async () => {
+    const page = await movePage();
+    return page?.moving === null && itemOf(page)?.state === "there";
+  }, async () => `${JSON.stringify(await movePage())}; ${both()}`, 45_000);
+  // alpha says where it went; beta holds it, its files byte for byte (and their modes)
+  assert.equal(handedTo(a.data, key)?.station, b.id, JSON.stringify(handedTo(a.data, key)));
+  const there = await given("the session on beta", () => storeB.getSession(key), both);
+  assert.deepEqual(treeOf(there.workspace), files);
+  const threadB = storeB.sessionThreads(key)[0]!.thread.id;
+  assert.deepEqual(await texts(beta.door, threadB), ["the first message, on alpha", "alpha-reply-1"]);
+
+  // ── read and sent to from alpha, by another chat's agent: answered on beta ──
+  const read = await tool(alpha.door, otherToken, "chat_read", { chat: key });
+  assert.equal(read.error, false, read.text);
+  assert.match(read.text, /the first message, on alpha/);
+  assert.match(read.text, /alpha-reply-1/);
+  const sent = await tool(alpha.door, otherToken, "session_send", { to: key, text: "sent from alpha's other chat" });
+  assert.equal(sent.error, false, sent.text);
+  await given("beta's turn on what alpha sent", () => ended(storeB, key, 2), both);
+  await given("beta's answer in the chat", async () => (await texts(beta.door, threadB)).includes("beta-reply-2"), both);
+  // beta took up the chat's runtime session (its transcript carried), not one of its own
+  const [first] = started();
+  const sid = first!.split(" ")[2]!;
+  assert.deepEqual(started(), [`alpha new ${sid}`, `beta resume ${sid}`]);
+  assert.equal(storeA.listTurns(key).length, 1, "nothing more ran on alpha");
+
+  // ── moved back: everything once, the files as they were ──
+  const back = await http(alpha.door, "/admin-api/move/back", { body: { from: b.id, module: "chats", item: key } });
+  assert.equal(back.status, 202, back.text);
+  await given("the chat here again", async () => {
+    const page = await movePage();
+    return page?.moving === null && itemOf(page)?.state === "here";
+  }, async () => `${JSON.stringify(await movePage())}; ${both()}`, 45_000);
+  assert.equal(handedTo(a.data, key), null);
+  const home = storeA.getSession(key)!;
+  assert.deepEqual(treeOf(home.workspace), files);
+  const said = await texts(alpha.door, threadA);
+  for (const t of ["the first message, on alpha", "alpha-reply-1", "beta-reply-2"]) assert.equal(said.filter((x) => x === t).length, 1, `${t} once: ${JSON.stringify(said)}`);
+  // (a session_send stays out of the chat's conversation: its agent took it, nobody sees it there, here or there)
+  assert.deepEqual(said, ["the first message, on alpha", "alpha-reply-1", "beta-reply-2"]);
+
+  // ── beta down: a move to it refused in words saying what to do (its station not reached: asked for an answer
+  // ANSWER_MS, mesh/peer.ts's 30 s, as the TypeScript asks it), nothing held, the chat here as it was and answering ──
+  await beta.stop();
+  const turns = storeA.listTurns(key).length;
+  const tried = await http(alpha.door, "/admin-api/move", { body: { to: b.id, module: "chats", item: key, withNeeds: true } });
+  assert.equal(tried.status, 409, tried.text);
+  assert.match(String(tried.json?.error), /beta/);
+  assert.equal(handedTo(a.data, key), null, tried.text);
+  const row = (() => {
+    const db = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
+    try {
+      db.exec("PRAGMA busy_timeout = 5000;");
+      return db.prepare("SELECT ws FROM sessions WHERE key = ?").get(key) as { ws: string | null };
+    } finally {
+      db.close();
+    }
+  })();
+  assert.equal(row.ws, null, "in sight here, of the home workspace: not held as handed or coming");
+  assert.deepEqual(treeOf(storeA.getSession(key)!.workspace), files);
+  assert.deepEqual(await texts(alpha.door, threadA), said);
+  assert.equal((await http(alpha.door, `/admin-api/threads/${threadA}/messages`, { body: { text: "still here" } })).status < 300, true);
+  await given("alpha answers the chat after the failed move", () => ended(storeA, key, turns + 1), both);
+  await given("alpha's answer after the failed move", async () => (await texts(alpha.door, threadA)).includes("alpha-reply-3"), async () => `${JSON.stringify(await texts(alpha.door, threadA))}; ${both()}`);
+  // the same runtime session taken up again here, once back
+  assert.deepEqual(started(), [`alpha new ${sid}`, `beta resume ${sid}`, `alpha resume ${sid}`]);
+  assert.deepEqual(await texts(alpha.door, threadA), [...said, "still here", "alpha-reply-3"]);
+  await alpha.stop();
+});
 
 test("the plane's presence socket closed as 4004 (removed): said so, asked nothing until enrolled again, then online; closed as 4000 (replaced) three times before it held: another station on this key said, a minute's wait, no storm", { skip, timeout: 60_000 }, async () => {
   const st = stationDir({ language: "en" });
@@ -507,7 +683,6 @@ test("Comma's socket refused with 409 says Comma's words in its state, asked aga
   assert.equal(s.alive(), true);
   await s.stop();
 });
-
 
 // ── 2b. the indexes Comma keeps of the workspace ──
 
@@ -710,183 +885,15 @@ test("the release feed: `stillfail update` reads it again past a gateway's 502 a
   assert.equal((await http(s.door, "/admin-api/host")).status, 200);
   // a gateway's 502 for the station's own read: not offered this time (it is read again at the next check), nothing
   // broken by it
-  p.feed.next = [{ status: 502, body: { error: "bad gateway" } }];
-  p.feed.last = { status: 200, body: feedOf(9500) };
+  // (each read of it until then: the station has a second reader, which keeps the feed's version for its own use, and
+  // reads it once at its start whenever that comes)
+  p.feed.last = { status: 502, body: { error: "bad gateway" } };
   assert.equal((await check()).latest, undefined);
+  p.feed.last = { status: 200, body: feedOf(9500) };
   const verified = await check();
   assert.deepEqual([verified.version, verified.latest, verified.newer], ["0.1.9400", "0.1.9500", true], JSON.stringify(verified));
   assert.equal(s.alive(), true);
   await s.stop();
 });
 
-// ── 4. a chat moved between two stations, and a move to one that is down ──
-
-/// Where the store of `data` says chat `key` was handed (its `handed_over` row, read now: the Store keeps it in memory).
-function handedTo(data: string, key: string): { station: string } | null {
-  const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
-  try {
-    db.exec("PRAGMA busy_timeout = 5000;");
-    return (db.prepare("SELECT station FROM handed_over WHERE session = ?").get(key) as { station: string } | undefined) ?? null;
-  } finally {
-    db.close();
-  }
-}
-
-/// Every file under `dir` (its links not followed): its path, mode and SHA-256.
-function treeOf(dir: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  const walk = (at: string) => {
-    for (const name of readdirSync(at)) {
-      const full = join(at, name);
-      const st = statSync(full);
-      if (st.isDirectory()) walk(full);
-      else out[relative(dir, full)] = `${(st.mode & 0o777).toString(8)} ${createHash("sha256").update(readFileSync(full)).digest("hex")}`;
-    }
-  };
-  walk(dir);
-  return out;
-}
-
-test("a chat moved to another station over real iroh: its files there byte for byte, the station it left saying where it went, read and sent to from there; moved back with nothing said twice; a move to a station that is down refused, the chat and its files untouched and answering here", { skip: skipAgents, timeout: 120_000 }, async () => {
-  const profiles = [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-move-test" }, models: ["claude-opus-5-5"] }];
-  // (both on the test channel, where moving is offered)
-  const [a, b] = [stationDir({ language: "en", updateChannel: "beta", profiles, maxNudges: 0 }), stationDir({ language: "en", updateChannel: "beta", profiles, maxNudges: 0 })];
-  let peers: { id: string; name: string; ips: string[] }[] = [];
-  const p = await closingPlane((station) => ({ workspace: "w1", workspace_name: "团队", name: station === a.id ? "alpha" : "beta", peers }));
-  cloudJson(a.data, { origin: p.origin, id: a.id, name: "alpha", peers });
-  cloudJson(b.data, { origin: p.origin, id: b.id, name: "beta", peers });
-  const binOf = (prefix: string) => {
-    const bin = toolsPath();
-    fakeClaude(bin, prefix);
-    return bin;
-  };
-  // (one place for both fakes' notes: a session's prompts counted across the stations it runs on)
-  const out = fresh("out");
-  const alpha = await launch(a.data, a.app, { PATH: binOf("alpha-reply"), FAKE_OUT: out, FAKE_STATION: "alpha", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
-  const beta = await launch(b.data, b.app, { PATH: binOf("beta-reply"), FAKE_OUT: out, FAKE_STATION: "beta", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
-  /// How each runtime process began, in order: its station, `new` or `resume`, its runtime session.
-  const started = () => (existsSync(join(out, "started")) ? readFileSync(join(out, "started"), "utf8").trim().split("\n") : []);
-  const both = () => `alpha: ${alpha.err()}\nbeta: ${beta.err()}`;
-  const [portA, portB] = [
-    await given("alpha mesh listening", () => alpha.meshPort(), both),
-    await given("beta mesh listening", () => beta.meshPort(), both),
-  ];
-  const expectedIps = new Map([[a.id, `127.0.0.1:${portA}`], [b.id, `127.0.0.1:${portB}`]]);
-  peers = [{ id: a.id, name: "alpha", ips: [expectedIps.get(a.id)!] }, { id: b.id, name: "beta", ips: [expectedIps.get(b.id)!] }];
-  for (const s of [a, b]) await given("online at the plane", () => readJson(join(s.data, "run", "presence.json"))?.online === true && p.connected(s.id), both);
-  p.pushAll();
-  for (const d of [a.data, b.data]) {
-    await given("peers updated with bound ports", () => {
-      const ps = readJson(join(d, "mesh", "cloud.json"))?.peers;
-      return Array.isArray(ps) && ps.length === 2 && ps.every((x: any) => Array.isArray(x.ips) && x.ips.length === 1 && x.ips[0] === expectedIps.get(x.id));
-    }, both);
-  }
-  const storeA = Store.open(join(a.data, "stillfail.db"), join(a.data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
-  const storeB = Store.open(join(b.data, "stillfail.db"), join(b.data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
-  closers.push(() => storeA.close(), () => storeB.close());
-  const texts = async (port: number, thread: number): Promise<string[]> => {
-    const r = await http(port, `/admin-api/threads/${thread}/entries`);
-    assert.equal(r.status, 200, r.text);
-    return (r.json.entries as any[]).filter((e) => e.kind === "message").map((e) => String(e.text));
-  };
-  const ended = (store: Store, key: string, n: number) => store.listTurns(key).filter((t) => t.summary.endedAt != null).length >= n;
-
-  // a chat on alpha: a message, its turn answered, files in its workspace (text, binary, nested, an executable)
-  const made = await http(alpha.door, "/admin-api/sessions", { body: { runtime: "claude", profile: "cc" } });
-  assert.equal(made.status, 200, made.text);
-  const key: string = made.json.key;
-  const threadA: number = made.json.thread?.id ?? made.json.thread?.thread?.id;
-  assert.equal((await http(alpha.door, `/admin-api/threads/${threadA}/messages`, { body: { text: "the first message, on alpha" } })).status < 300, true);
-  await given("alpha's turn answered", () => ended(storeA, key, 1), both);
-  await given("alpha's answer in the chat", async () => (await texts(alpha.door, threadA)).includes("alpha-reply-1"), both);
-  const ws = storeA.getSession(key)!.workspace;
-  writeFileSync(join(ws, "notes.md"), "# notes\nwritten on alpha\n");
-  mkdirSync(join(ws, "deep", "er"), { recursive: true });
-  writeFileSync(join(ws, "deep", "er", "blob.bin"), randomBytes(300_000));
-  writeFileSync(join(ws, "run.sh"), "#!/bin/sh\necho moved\n");
-  chmodSync(join(ws, "run.sh"), 0o755);
-  const files = treeOf(ws);
-  // another chat on alpha, whose agent reads and writes to the moved one
-  const other = await http(alpha.door, "/admin-api/sessions", { body: { runtime: "claude", profile: "cc" } });
-  assert.equal(other.status, 200, other.text);
-  const otherToken = storeA.getSession(other.json.key)!.token;
-
-  const movePage = async () => (await http(alpha.door, `/admin-api/move?to=${b.id}`)).json;
-  const itemOf = (page: any) => page?.modules?.find((m: any) => m.id === "chats")?.items?.find((x: any) => x.id === key);
-  await given("the chat movable to beta", async () => {
-    const i = itemOf(await movePage());
-    return i?.state === "here" && i.cannot === undefined;
-  }, async () => `${JSON.stringify(await movePage())}; ${both()}`, 30_000);
-
-  // ── moved to beta ──
-  const moved = await http(alpha.door, "/admin-api/move", { body: { to: b.id, module: "chats", item: key, withNeeds: true } });
-  assert.equal(moved.status, 202, moved.text);
-  await given("the chat there", async () => {
-    const page = await movePage();
-    return page?.moving === null && itemOf(page)?.state === "there";
-  }, async () => `${JSON.stringify(await movePage())}; ${both()}`, 45_000);
-  // alpha says where it went; beta holds it, its files byte for byte (and their modes)
-  assert.equal(handedTo(a.data, key)?.station, b.id, JSON.stringify(handedTo(a.data, key)));
-  const there = await given("the session on beta", () => storeB.getSession(key), both);
-  assert.deepEqual(treeOf(there.workspace), files);
-  const threadB = storeB.sessionThreads(key)[0]!.thread.id;
-  assert.deepEqual(await texts(beta.door, threadB), ["the first message, on alpha", "alpha-reply-1"]);
-
-  // ── read and sent to from alpha, by another chat's agent: answered on beta ──
-  const read = await tool(alpha.door, otherToken, "chat_read", { chat: key });
-  assert.equal(read.error, false, read.text);
-  assert.match(read.text, /the first message, on alpha/);
-  assert.match(read.text, /alpha-reply-1/);
-  const sent = await tool(alpha.door, otherToken, "session_send", { to: key, text: "sent from alpha's other chat" });
-  assert.equal(sent.error, false, sent.text);
-  await given("beta's turn on what alpha sent", () => ended(storeB, key, 2), both);
-  await given("beta's answer in the chat", async () => (await texts(beta.door, threadB)).includes("beta-reply-2"), both);
-  // beta took up the chat's runtime session (its transcript carried), not one of its own
-  const [first] = started();
-  const sid = first!.split(" ")[2]!;
-  assert.deepEqual(started(), [`alpha new ${sid}`, `beta resume ${sid}`]);
-  assert.equal(storeA.listTurns(key).length, 1, "nothing more ran on alpha");
-
-  // ── moved back: everything once, the files as they were ──
-  const back = await http(alpha.door, "/admin-api/move/back", { body: { from: b.id, module: "chats", item: key } });
-  assert.equal(back.status, 202, back.text);
-  await given("the chat here again", async () => {
-    const page = await movePage();
-    return page?.moving === null && itemOf(page)?.state === "here";
-  }, async () => `${JSON.stringify(await movePage())}; ${both()}`, 45_000);
-  assert.equal(handedTo(a.data, key), null);
-  const home = storeA.getSession(key)!;
-  assert.deepEqual(treeOf(home.workspace), files);
-  const said = await texts(alpha.door, threadA);
-  for (const t of ["the first message, on alpha", "alpha-reply-1", "beta-reply-2"]) assert.equal(said.filter((x) => x === t).length, 1, `${t} once: ${JSON.stringify(said)}`);
-  // (a session_send stays out of the chat's conversation: its agent took it, nobody sees it there, here or there)
-  assert.deepEqual(said, ["the first message, on alpha", "alpha-reply-1", "beta-reply-2"]);
-
-  // ── beta down: a move to it refused in words saying what to do (its station not reached: asked for an answer
-  // ANSWER_MS, mesh/peer.ts's 30 s, as the TypeScript asks it), nothing held, the chat here as it was and answering ──
-  await beta.stop();
-  const turns = storeA.listTurns(key).length;
-  const tried = await http(alpha.door, "/admin-api/move", { body: { to: b.id, module: "chats", item: key, withNeeds: true } });
-  assert.equal(tried.status, 409, tried.text);
-  assert.match(String(tried.json?.error), /beta/);
-  assert.equal(handedTo(a.data, key), null, tried.text);
-  const row = (() => {
-    const db = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
-    try {
-      db.exec("PRAGMA busy_timeout = 5000;");
-      return db.prepare("SELECT ws FROM sessions WHERE key = ?").get(key) as { ws: string | null };
-    } finally {
-      db.close();
-    }
-  })();
-  assert.equal(row.ws, null, "in sight here, of the home workspace: not held as handed or coming");
-  assert.deepEqual(treeOf(storeA.getSession(key)!.workspace), files);
-  assert.deepEqual(await texts(alpha.door, threadA), said);
-  assert.equal((await http(alpha.door, `/admin-api/threads/${threadA}/messages`, { body: { text: "still here" } })).status < 300, true);
-  await given("alpha answers the chat after the failed move", () => ended(storeA, key, turns + 1), both);
-  await given("alpha's answer after the failed move", async () => (await texts(alpha.door, threadA)).includes("alpha-reply-3"), async () => `${JSON.stringify(await texts(alpha.door, threadA))}; ${both()}`);
-  // the same runtime session taken up again here, once back
-  assert.deepEqual(started(), [`alpha new ${sid}`, `beta resume ${sid}`, `alpha resume ${sid}`]);
-  assert.deepEqual(await texts(alpha.door, threadA), [...said, "still here", "alpha-reply-3"]);
-  await alpha.stop();
 });

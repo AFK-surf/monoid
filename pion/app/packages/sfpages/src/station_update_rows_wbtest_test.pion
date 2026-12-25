@@ -1,0 +1,70 @@
+// A station's row on the stations' updates and on safe mode's upgrade wait: pressed, its 更新 turns into what goes on
+// in the same room, so the row keeps its height and the row after it does not move (su_end_slot).
+
+import "codec"
+import "collections"
+import "core_bus"
+import "dmath"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "view"
+
+fn sur_obj(fs : Array[(String, codec::Json)]) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array(fs))
+}
+
+/// Where the row after it stands (Birch's name: its top and height), the row drawn as `make` draws it at width `w`.
+fn sur_next_at(make : (view::View, settings::Core) -> Unit, next : (view::View, settings::Core) -> Unit, w : Double, platform : Int) -> (Double, Double) {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let src = sffixture::fixture("settings")
+  let core = sfbase::settings_core(src, rig_workspace)
+  let t = station_part_tester(fn(p) {
+    sf::group_node(p, fn(g) {
+      g.box(fn(row) { make(row, core) }, loc="src/sfpages/station_update_rows_wbtest.pion@stillfail") |> ignore
+      g.box(fn(row) { next(row, core) }, loc="src/sfpages/station_update_rows_wbtest.pion@stillfail") |> ignore
+    }, loc="src/sfpages/station_update_rows_wbtest.pion@stillfail")
+  }, w=w, h=400.0, platform=platform)
+  t.draw()
+  for x in t.words() {
+    let (said, _, y, _, h, _) = x
+    if said == "Birch" {
+      return (y, h)
+    }
+  }
+  panic("no Birch drawn at " + dmath::format_double_shortest(w))
+}
+
+test "a station's 更新 pressed on the stations' updates and the upgrade wait: what is under its first line does not move" {
+  let said_version = "0.1.15300 → 0.1.15389"
+  let version = codec::Json::String(said_version)
+  let station = codec::Json::String("ws1/st1")
+  let name = codec::Json::String("Maple")
+  for pair in page_cases {
+    let (w, platform) = pair
+    let at = dmath::format_double_shortest(w) + " platform " + platform.to_string()
+    let update = fn(station : String, name : String, state : String) {
+      core_bus::TypedStationUpdate::{ station, name, state, version_text: said_version, detail: Option::None, stale: Option::None, percent: Option::None, can_update: state == "offered", can_auto: false }
+    }
+    let offered = update("ws1/st1", "Maple", "offered")
+    let going = update("ws1/st1", "Maple", "updating")
+    let birch = update("ws1/st3", "Birch", "offered")
+    let next = fn(row : view::View, core : settings::Core) { station_update_row_node(row, core, fn() { birch }, fn() { [] }) }
+    let before = sur_next_at(fn(row, core) { station_update_row_node(row, core, fn() { offered }, fn() { [] }) }, next, w, platform)
+    let after = sur_next_at(fn(row, core) { station_update_row_node(row, core, fn() { going }, fn() { [] }) }, next, w, platform)
+    if before != after { panic("the row after moved on the stations' updates at " + at + ": " + dmath::format_double_shortest(before.0) + " to " + dmath::format_double_shortest(after.0)) }
+    let waits = sur_obj([("station", station), ("name", name), ("updating", codec::Json::False), ("canUpdate", codec::Json::True), ("versionText", version)])
+    let waiting = sur_obj([("station", station), ("name", name), ("updating", codec::Json::True), ("canUpdate", codec::Json::False), ("versionText", version)])
+    let birch_waits = sur_obj([("station", codec::Json::String("ws1/st3")), ("name", codec::Json::String("Birch")), ("updating", codec::Json::False), ("canUpdate", codec::Json::True), ("versionText", version)])
+    let next_wait = fn(row : view::View, core : settings::Core) { upgrade_wait_row_node(row, core, fn() { Some(birch_waits) }) }
+    let before_wait = sur_next_at(fn(row, core) { upgrade_wait_row_node(row, core, fn() { Some(waits) }) }, next_wait, w, platform)
+    let after_wait = sur_next_at(fn(row, core) { upgrade_wait_row_node(row, core, fn() { Some(waiting) }) }, next_wait, w, platform)
+    if before_wait != after_wait { panic("the row after moved on the upgrade wait at " + at + ": " + dmath::format_double_shortest(before_wait.0) + " to " + dmath::format_double_shortest(after_wait.0)) }
+  }
+}

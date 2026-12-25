@@ -115,7 +115,15 @@ test "大屏 a chat come to over Home, the chats' list folded and shown a while 
   let go = fn() { sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }) }
   let framed = sidebar_peeked("home", go, true)
   let at_once = sidebar_peeked("home", go, false)
-  if !(at_once == framed) { panic("assert_eq failed: the chat's page moved aside as with a frame between") }
+  if !(at_once == framed) {
+    let say = fn(o : Option[(Double, Double, Double, Double)]) -> String {
+      match o {
+        Some((a, b, c, d)) => collections::arr_map([a, b, c, d], fn(x) { dmath::format_double_shortest(x) }).join(" ")
+        Option::None => "none"
+      }
+    }
+    panic("assert_eq failed: the chat's page moved aside as with a frame between: at once \{say(at_once)}, framed \{say(framed)}")
+  }
   match framed {
     Some((_, aside, _, _)) => { if !(aside > 0.0) { panic("assertion failed: moved aside: \{dmath::format_double_shortest(aside)}") } }
     Option::None => { panic("abort: no move") }
@@ -224,7 +232,7 @@ test "a real client's prefs change the language of the existing settings page" {
   }, release: fn(name, params) {
     if name == "prefs" { client.release_topic(name, params=params) } else { (base.release)(name, params) }
   } }
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=900.0, platform=0, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_pages_test/large_about_test.mbt:204:11-204:130@stillfail")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=900.0, platform=0, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/large_about_test.mbt:204:11-204:130@stillfail")
   match client.peek_topic("prefs") {
     Some(sub) => {
 
@@ -541,8 +549,7 @@ test "大屏 一台 station 的记忆 made once: what it is for by one mark afte
 }
 
 ///|
-test "归档, 一台 station 的归档 and 自动决策 made once on a large screen and on the tape at its every width, narrow and wide, with keyboard and mouse and with a finger, at the system's larger words: what each says, its old view gone" {
-  // (wide where its page is: 自动决策's row says whole what it decides, narrow short)
+test "归档 and 一台 station 的归档 made once on a large screen and on the tape at its every width, narrow and wide, with keyboard and mouse and with a finger, at the system's larger words: what each says, its old view gone" {
   for case in [
     (0, 1.0, 1280.0),
     (2, 1.0, 1280.0),
@@ -559,35 +566,21 @@ test "归档, 一台 station 的归档 and 自动决策 made once on a large scr
     let _ = large_about_tester(true, platform, scale=scale, w=w, mode="settings-archiving")
     if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Archiving)) { panic("assertion failed at large_about_test.mbt:539: " + at) }
     let own = tree_words_drawn()
-    for words in ["Willow", sf::t("web-pages.appearance.archive.title"), sf::t("web-pages.archiving.auto.title")] {
+    for words in ["Willow", sf::t("web-pages.archiving.auto.title")] {
       if !(collections::arr_iter(own).any(fn(o) { o.contains(words) })) { panic("assertion failed at large_about_test.mbt:542: 归档's \{words} the tree's own at \{at}: \{repr_array(collections::arr_map(own, fn(x) { utf16::debug_quote(x) }))}") }
     }
     let _ = large_about_tester(true, platform, scale=scale, w=w, mode="settings-archiving:ws1/st1")
     let own = tree_words_drawn()
-    for words in ["按模型判断", "7 天", "不归档", sf::t("web-pages.archiving.slackHint")] {
+    for words in ["空闲就归档", "7 天", "不归档", sf::t("web-pages.archiving.slackHint")] {
       if !(collections::arr_iter(own).any(fn(o) { o.contains(words) })) { panic("assertion failed at large_about_test.mbt:547: 一台 station 的归档's \{words} the tree's own at \{at}: \{repr_array(collections::arr_map(own, fn(x) { utf16::debug_quote(x) }))}") }
     }
-    let t = large_about_tester(true, platform, scale=scale, w=w, mode="settings-decisions")
-    let own = tree_words_drawn()
-    let whole = collections::arr_iter(own).any(fn(o) { o.contains(sf::t("web-pages.automaticDecisions.completionNote")) })
-    let short = collections::arr_iter(own).any(fn(o) { o.contains(sf::t("web-pages.automaticDecisions.completionShort")) })
-    if !(whole != short) { panic("assertion failed at large_about_test.mbt:553: 自动决策's note one way at \{at}: \{repr_array(collections::arr_map(own, fn(x) { utf16::debug_quote(x) }))}") }
-    if w >= 1280.0 {
-      if !(whole) { panic("assertion failed at large_about_test.mbt:555: 自动决策 wide at \{at}") }
-    }
-    if w <= 600.0 {
-      if !(short) { panic("assertion failed at large_about_test.mbt:558: 自动决策 narrow at \{at}") }
-    }
-    t.tap_text(sf::t("web-pages.automaticDecisions.completion"))
-    t.run_for(ui::move_most_ms)
-    if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::AutoCompletion)) { panic("assertion failed at large_about_test.mbt:562: 自动决策's row at \{at}") }
   }
 }
 
 ///|
 /// 归档 made once `w` wide over the core's pictures, the network down, its first station's mark a picture by its address
-/// (`url`): how many times that was asked for as the page was put up, as it stayed, as it was come back to from 自动决策
-/// and as it stayed then; and each page's time on top it was put up in.
+/// (`url`): how many times that was asked for as the page was put up, as it stayed, as it was come back to from another
+/// page and as it stayed then; and each page's time on top it was put up in.
 fn archiving_pictures_asked(w : Double, url : String) -> (Array[Int], Array[Int]) {
   let asked = []
   let stints : Array[Int] = []
@@ -626,7 +619,7 @@ fn archiving_pictures_asked(w : Double, url : String) -> (Array[Int], Array[Int]
   }
   stay()
   counts.push(mine())
-  sfbase::app.nav.push(sfbase::Page::Setting(settings::Route::AutoDecisions))
+  sfbase::app.nav.push(sfbase::Page::Setting(settings::Route::Progress))
   t.run_for(ui::move_most_ms)
   sfbase::app.nav.pop() |> ignore
   t.run_for(ui::move_most_ms)
@@ -703,4 +696,46 @@ test "归档 made once, on every screen: a station's picture answered later, whi
 /// A GIF 2 by 1 of two frames, 100 ms each (ui's gif_test's): a picture the core may answer with.
 fn late_gif() -> Bytes {
   collections::bytes_from_array([71.to_byte(), 73.to_byte(), 70.to_byte(), 56.to_byte(), 57.to_byte(), 97.to_byte(), 2.to_byte(), 0.to_byte(), 1.to_byte(), 0.to_byte(), 128.to_byte(), 0.to_byte(), 0.to_byte(), 255.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(), 255.to_byte(), 33.to_byte(), 249.to_byte(), 4.to_byte(), 0.to_byte(), 10.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(), 44.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(), 2.to_byte(), 0.to_byte(), 1.to_byte(), 0.to_byte(), 0.to_byte(), 2.to_byte(), 2.to_byte(), 4.to_byte(), 10.to_byte(), 0.to_byte(), 33.to_byte(), 249.to_byte(), 4.to_byte(), 0.to_byte(), 10.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(), 44.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(), 2.to_byte(), 0.to_byte(), 1.to_byte(), 0.to_byte(), 0.to_byte(), 2.to_byte(), 2.to_byte(), 76.to_byte(), 10.to_byte(), 0.to_byte(), 59.to_byte()])
+}
+
+///|
+test "关于 header keeps 检查更新 at top-right on 349dp+ and 380dp 1.3x without truncating youdid.wtf" {
+  let make_prefs = fn(name : String, lang_code : String) -> codec::Json {
+    let base = sfapp::fixture_app("settings-about")
+    let o = match (base.topic_read)("prefs", collections::ordered_map_new()).value {
+      Some(codec::Json::Object(m)) => m.copy()
+      _ => collections::ordered_map_new()
+    }
+    o.set("productName", codec::Json::String(name))
+    if lang_code != "" {
+      o.set("lang", codec::Json::String(lang_code))
+    }
+    codec::Json::Object(o)
+  }
+  for case in [(2, 349.0, 1.0, "zh", true), (2, 360.0, 1.0, "zh", true), (2, 380.0, 1.0, "zh", true), (2, 380.0, 1.3, "zh", true), (2, 320.0, 1.0, "zh", false), (2, 380.0, 1.0, "en", false), (0, 768.0, 1.0, "zh", true), (0, 1280.0, 1.0, "zh", true)] {
+    let (platform, w, scale, lang_code, expect_same_row) = case
+    let prefs = make_prefs("youdid.wtf", lang_code)
+    let topics = collections::ordered_map_from_array([("prefs", signals::signal(prefs))])
+    let t = large_about_tester(true, platform, w=w, scale=scale, topics=topics)
+    let words = t.words()
+    let has_full_name = collections::arr_iter(words).any(fn(it) { it.0 == "youdid.wtf" })
+    if !has_full_name {
+      panic("about header truncated or hid youdid.wtf at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)} lang=\{lang_code}")
+    }
+    let btn_label = sf::t("android-settings.version.check")
+    let title_r = t.rect_of("youdid.wtf")
+    let btn_r = t.rect_of(btn_label)
+    match (title_r, btn_r) {
+      (Some((_, ty, _, th)), Some((_, by, _, bh))) => {
+        if expect_same_row {
+          // Top-right alignment: button sits on the first row vertically overlapping/aligned with title.
+          if !((by + bh / 2.0 - (ty + th / 2.0)).abs() <= 12.0 * scale) {
+            panic("检查更新 not top-aligned with youdid.wtf at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}: title=(\{dmath::format_double_shortest(ty)},\{dmath::format_double_shortest(th)}) btn=(\{dmath::format_double_shortest(by)},\{dmath::format_double_shortest(bh)})")
+          }
+        }
+      }
+      _ => panic("missing youdid.wtf or \{btn_label} rect at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)} lang=\{lang_code}")
+    }
+    sf::set_language(Option::None)
+  }
 }

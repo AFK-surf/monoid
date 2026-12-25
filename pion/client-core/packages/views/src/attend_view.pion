@@ -269,18 +269,6 @@ pub fn AttendState::new() -> AttendState {
   }
 }
 
-/// Clear all ephemeral runtime visits/focus/waiters on account switch or session stop (zero SQLite I/O).
-pub fn AttendState::clear_runtime(self : AttendState) -> Unit {
-  self.focus_map.clear()
-  self.visits.clear()
-  self.reads.clear()
-  self.show_items.clear()
-  self.making.clear()
-  self.shown_waiters.clear()
-  self.hidden_waiters.clear()
-  self.pushing = false
-}
-
 /// Purge visits, read watermarks, `making`, and queued toast notices belonging to `stations` / `ws`.
 pub fn AttendState::drop_workspace(self : AttendState, ws : String, stations : Array[String]) -> Unit {
   let is_dropped_st = fn(st : String) -> Bool {
@@ -362,14 +350,6 @@ pub fn AttendState::shown(self : AttendState) -> Bool {
   self.focus_map.length() == 0 || self.seen()
 }
 
-pub fn AttendState::has_focus(self : AttendState) -> Bool {
-  self.focus_map.length() > 0
-}
-
-pub fn AttendState::is_showing(self : AttendState, station : String, thread : Option[Int], session : Option[String]) -> Bool {
-  self.showing_focuses(station, thread, session).length() > 0
-}
-
 pub fn AttendState::in_front(self : AttendState) -> Bool {
   let ks = self.focus_map.keys()
   for i in 0..<ks.length() {
@@ -386,14 +366,6 @@ pub fn AttendState::until_shown_k(self : AttendState, k : () -> Unit) -> Unit {
     k()
   } else {
     self.shown_waiters.push(k)
-  }
-}
-
-pub fn AttendState::until_hidden_k(self : AttendState, k : () -> Unit) -> Unit {
-  if !self.shown() {
-    k()
-  } else {
-    self.hidden_waiters.push(k)
   }
 }
 
@@ -446,23 +418,6 @@ pub fn AttendState::current_workspaces(self : AttendState) -> Option[Array[Strin
   let shown = collect(true)
   let all = if shown.length() == 0 { collect(false) } else { shown }
   if all.length() > 0 { Some(all) } else { None }
-}
-
-pub fn AttendState::focused_stations(self : AttendState) -> Array[String] {
-  let out : Array[String] = []
-  let ks = self.focus_map.keys()
-  for i in 0..<ks.length() {
-    match self.focus_map.get(ks[i]) {
-      Some(f) => if f.visible {
-        match f.chat {
-          Some(c) => if !out.contains(c.station) { out.push(c.station) }
-          None => ()
-        }
-      }
-      None => ()
-    }
-  }
-  out
 }
 
 pub fn AttendState::titled(
@@ -631,14 +586,6 @@ fn AttendState::end_visits(self : AttendState) -> Unit {
   }
 }
 
-pub fn AttendState::close_focus(self : AttendState, client : String) -> Unit {
-  if self.focus_map.get(client).is_some() {
-    self.focus_map.remove(client)
-    self.end_visits()
-    self.fire_told()
-  }
-}
-
 pub fn AttendState::focus(self : AttendState, client : String, call : AttendFocusCall) -> Unit {
   let f = match self.focus_map.get(client) {
     Some(existing) => existing
@@ -747,16 +694,31 @@ pub fn AttendState::chat(
       None => seq_of(m)
     }
   }
+  let mut first_seq = 0
+  let mut newest = 0
+  for i in 0..<messages.length() {
+    let s = seq_of(messages[i])
+    let e = end_seq_of(messages[i])
+    if i == 0 || s < first_seq {
+      first_seq = s
+    }
+    if i == 0 || e > newest {
+      newest = e
+    }
+  }
   let more = cl_is_true(value, "more")
   let calc_unread_line = fn(read : Int, opened : Int64) -> Option[Int] {
-    if more && (messages.length() == 0 || seq_of(messages[0]) > read + 1) {
+    if read <= 0 {
+      return None
+    }
+    if more && (messages.length() == 0 || first_seq > read + 1) {
       return None
     }
     for i in 0..<messages.length() {
       let m = messages[i]
       if end_seq_of(m) > read {
         match parse_attend_i64(m, "createdAt") {
-          Some(cat) => if cat <= opened && !cl_is_true(m, "mine") {
+          Some(cat) => if cat <= opened && !cl_is_true(m, "mine") && !is_non_unread_notice(m) {
             return Some(seq_of(m))
           }
           None => ()
@@ -780,7 +742,6 @@ pub fn AttendState::chat(
     return (due, set_unread_fields(value, calc_unread_line(known, now)))
   }
   let key = station + "\u{01}" + thread.to_string()
-  let newest = if messages.length() > 0 { end_seq_of(messages[messages.length() - 1]) } else { 0 }
   let offline = cl_is_true(value, "offline")
   let visit = match self.visits.get(key) {
     Some(existing) => existing
@@ -1080,6 +1041,8 @@ fn attend_hidden_body(kind : String, lang : String) -> String {
     "core-misc.notice.hidden.message"
   } else if kind == "billed" {
     "core-misc.notice.hidden.billed"
+  } else if kind == "backup_stopped" {
+    "core-misc.notice.hidden.backupStopped"
   } else {
     "core-misc.notice.hidden.done"
   }

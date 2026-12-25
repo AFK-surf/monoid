@@ -1,0 +1,262 @@
+test "screen_wait_plan matrix honors idle, ready, failed, congestion, wake=None, and due/ask bounds" {
+  let watch_true = ScreenSourceWake::{
+    fd: 42,
+    can_watch: fn() -> Bool { true },
+    has_buffered: fn() -> Bool { false },
+  }
+  let watch_false = ScreenSourceWake::{
+    fd: 42,
+    can_watch: fn() -> Bool { false },
+    has_buffered: fn() -> Bool { true },
+  }
+  let watch_buf = ScreenSourceWake::{
+    fd: 42,
+    can_watch: fn() -> Bool { true },
+    has_buffered: fn() -> Bool { true },
+  }
+
+  // Idle + can_send_now: watch source, keep base_ms fallback.
+  let p1 = screen_wait_plan(10000, false, 0, true, true, false, false, None, None, Some(watch_true))
+  debug_assert(p1.watch_source && p1.poll_ms == 10000, "idle+send watches source with base_ms")
+
+  // Idle + can_prefetch: watch source, clamp poll_ms to min(due_wait_ms, ask_wait_ms) >= 1.
+  let p2 = screen_wait_plan(10000, false, 0, true, false, true, false, Some(25), Some(10), Some(watch_true))
+  debug_assert(p2.watch_source && p2.poll_ms == 10, "idle+prefetch clamps to ask_wait_ms")
+
+  let p3 = screen_wait_plan(10000, false, 0, true, false, true, false, Some(0), None, Some(watch_true))
+  debug_assert(p3.watch_source && p3.poll_ms == 1, "due_wait_ms clamps >= 1")
+
+  // Idle + congested (!pace_free) + non-Helper: NEVER watch source, ignore due_wait_ms, ignore buffered.
+  let p4 = screen_wait_plan(10000, false, 0, false, false, false, false, Some(5), None, Some(watch_buf))
+  debug_assert(!p4.watch_source && p4.poll_ms == 10000, "congested non-Helper removes source and ignores due/buf")
+
+  // Idle + congested (!pace_free) + Helper: watches source because loop always calls desktop.video.
+  let p5 = screen_wait_plan(10000, false, 0, false, false, false, true, Some(5), None, Some(watch_true))
+  debug_assert(p5.watch_source && p5.poll_ms == 10000, "congested Helper watches source")
+
+  // Idle + buffered record: poll_ms = 0.
+  let p6 = screen_wait_plan(10000, false, 0, true, true, false, false, None, None, Some(watch_buf))
+  debug_assert(p6.watch_source && p6.poll_ms == 0, "buffered record wakes immediately")
+
+  // Idle + can_watch=false (e.g. EOF): never watch source.
+  let p7 = screen_wait_plan(10000, false, 0, true, true, false, true, None, None, Some(watch_false))
+  debug_assert(!p7.watch_source && p7.poll_ms == 0, "can_watch=false un-watches while reporting buffered EOF")
+
+  // Ready (pending_kind=1): NEVER watch source, even for Helper!
+  let p8 = screen_wait_plan(10000, false, 1, true, false, false, true, Some(15), None, Some(watch_buf))
+  debug_assert(!p8.watch_source && p8.poll_ms == 15, "Ready never watches source even for Helper and clamps to due")
+
+  // Ready + can_send_now: poll_ms = 0, never watches source.
+  let p9 = screen_wait_plan(10000, false, 1, true, true, false, true, None, None, Some(watch_buf))
+  debug_assert(!p9.watch_source && p9.poll_ms == 0, "Ready+send uses poll_ms=0 without watching source")
+
+  // Failed (pending_kind=2): NEVER watch source, even for Helper!
+  let p10 = screen_wait_plan(10000, false, 2, false, false, false, true, Some(5), Some(5), Some(watch_buf))
+  debug_assert(!p10.watch_source && p10.poll_ms == 10000, "Failed+congested never watches source")
+
+  let p11 = screen_wait_plan(10000, false, 2, true, true, false, true, None, None, Some(watch_buf))
+  debug_assert(!p11.watch_source && p11.poll_ms == 0, "Failed+send uses poll_ms=0 without watching source")
+
+  // input_has_pending forces poll_ms = 0.
+  let p12 = screen_wait_plan(10000, true, 1, false, false, false, false, None, None, Some(watch_true))
+  debug_assert(!p12.watch_source && p12.poll_ms == 0, "input_has_pending forces poll_ms=0")
+
+  // wake = None preserves exact baseline rhythm (0 only for input_has_pending, else base_ms).
+  let n1 = screen_wait_plan(67, false, 0, true, true, false, true, None, None, None)
+  debug_assert(!n1.watch_source && n1.poll_ms == 67, "wake=None idle keeps base_ms")
+  let n2 = screen_wait_plan(67, false, 1, true, true, false, true, None, None, None)
+  debug_assert(!n2.watch_source && n2.poll_ms == 67, "wake=None Ready+can_send_now keeps base_ms")
+  let n3 = screen_wait_plan(67, false, 2, true, true, false, true, None, None, None)
+  debug_assert(!n3.watch_source && n3.poll_ms == 67, "wake=None Failed+can_send_now keeps base_ms")
+  let n4 = screen_wait_plan(67, false, 0, true, false, true, false, Some(5), Some(4), None)
+  debug_assert(!n4.watch_source && n4.poll_ms == 67, "wake=None future due_wait_ms/ask_wait_ms keeps base_ms")
+  let n5 = screen_wait_plan(67, true, 0, true, false, false, false, None, None, None)
+  debug_assert(!n5.watch_source && n5.poll_ms == 0, "wake=None input_has_pending returns 0")
+}
+
+test "DesktopFrames::has_ready_buffered handles empty, partial header, partial body, complete, two records, oversized, closed" {
+  let stop = host_runtime::CancelToken::new()
+  let opts = desktop_video_options(base_codec::json_obj([("codecs", base_codec::json_arr([base_codec::json_str("h264")]))]))
+  let noop_read = fn(_ : Int) -> Result[Option[Bytes], String] { Ok(None) }
+  let noop_write = fn(_ : String) -> Result[Unit, String] { Ok(()) }
+  let df = desktop_pipe(stop, Helper, opts, "h264", noop_read, noop_write)
+
+  debug_assert(!df.has_ready_buffered(), "empty buffer")
+
+  df.buffer = "\x03\x00\x00".to_bytes()
+  df.at = 0
+  debug_assert(!df.has_ready_buffered(), "3-byte partial header")
+
+  df.buffer = "\x03\x00\x00\x00\x0a1234".to_bytes()
+  df.at = 0
+  debug_assert(!df.has_ready_buffered(), "partial body")
+
+  df.buffer = "\x03\x00\x00\x00\x04abcd".to_bytes()
+  df.at = 0
+  debug_assert(df.has_ready_buffered(), "complete record")
+
+  df.buffer = "\x03\x00\x00\x00\x04abcd\x03\x00\x00\x00\x02xy".to_bytes()
+  df.at = 9
+  debug_assert(df.has_ready_buffered(), "second complete record")
+
+  df.header[0] = 3.to_byte()
+  df.header[1] = 0.to_byte()
+  df.filled = 2
+  df.buffer = "\x00\x00\x02hi".to_bytes()
+  df.at = 0
+  debug_assert(df.has_ready_buffered(), "split header + complete body")
+  df.filled = 0
+
+  df.pending = Some(Bytes::new(5))
+  df.filled = 2
+  df.buffer = "ab".to_bytes()
+  df.at = 0
+  debug_assert(!df.has_ready_buffered(), "pending body short by 1")
+  df.buffer = "abc".to_bytes()
+  debug_assert(df.has_ready_buffered(), "pending body exact fit")
+  df.pending = None
+  df.filled = 0
+
+  let huge = Bytes::new(5)
+  huge[0] = 3.to_byte()
+  huge[1] = 2.to_byte()
+  df.buffer = huge
+  df.at = 0
+  debug_assert(df.has_ready_buffered(), "oversized header")
+
+  df.closed = true
+  debug_assert(!df.has_ready_buffered(), "closed returns false")
+}
+
+test "DesktopFrames nonblock_read keeps 1ms read cap and preserves partial header" {
+  let stop = host_runtime::CancelToken::new()
+  let opts = desktop_video_options(base_codec::json_obj([("codecs", base_codec::json_arr([base_codec::json_str("h264")]))]))
+  let cursor = screen_packet(6, "{\"x\":0.5,\"y\":0.5,\"shape\":\"pointer\"}").to_bytes()
+  let frame = screen_packet(3, "\x00\x00\x00\x00\x00\x00\x00\x00\x01ok").to_bytes()
+
+  // (a) Continuous non-video stream must stop at the 1ms deadline and pass wait=0 on every read.
+  // Do not assert read_calls >= 1: if the thread stalls >1ms before the first read, video(false) returns Ok(None) immediately.
+  let mut saw_zero_wait = true
+  let cap_read = fn(wait : Int) -> Result[Option[Bytes], String] {
+    if wait != 0 { saw_zero_wait = false }
+    Ok(Some(cursor))
+  }
+  let cap_df = DesktopFrames::{
+    ..desktop_pipe(stop, Helper, opts, "h264", cap_read, fn(_ : String) -> Result[Unit, String] { Ok(()) }),
+    nonblock_read: true,
+    made: ScreenMade::new("test"),
+    lasting: None,
+    config: "{\"codec\":\"h264\"}",
+  }
+  let cap_res = cap_df.video(false, false, ask_picture=false)
+  debug_assert(cap_res is Ok(None), "nonblock video(false) returns Ok(None) at 1ms deadline")
+  debug_assert(saw_zero_wait, "nonblock_read always passes wait=0")
+
+  // (b) Partial 3-byte header is preserved across Ok(None) and completed by the next call.
+  // Call record() directly with a far-future deadline so scheduling pauses cannot skip the read.
+  let mut step = 0
+  let part_read = fn(wait : Int) -> Result[Option[Bytes], String] {
+    debug_assert(wait == 0, "partial read uses wait=0")
+    step += 1
+    if step == 1 { return Ok(Some(frame.slice(0, 3))) }
+    if step == 2 { return Ok(None) }
+    Ok(Some(frame.slice(3, frame.length())))
+  }
+  let part_df = DesktopFrames::{
+    ..desktop_pipe(stop, Helper, opts, "h264", part_read, fn(_ : String) -> Result[Unit, String] { Ok(()) }),
+    nonblock_read: true,
+    made: ScreenMade::new("test"),
+    lasting: None,
+    config: "{\"codec\":\"h264\"}",
+  }
+  let far_until = clock_monotonic_us() + 10000000L
+  debug_assert(part_df.record(far_until, nonblock=true) is Ok(None), "partial header waits")
+  debug_assert(part_df.filled == 3 && part_df.header[0].to_int() == 3, "partial header preserved")
+  debug_assert(part_df.record(far_until, nonblock=true) is Ok(Some((3, _))), "next read completes the preserved frame")
+}
+
+test "DesktopFrames::video(first=true) waits with positive timeout even when nonblock_read is true" {
+  let stop = host_runtime::CancelToken::new()
+  let opts = desktop_video_options(base_codec::json_obj([("codecs", base_codec::json_arr([base_codec::json_str("h264")]))]))
+  let mut first_wait = -1
+  let fake_read = fn(wait : Int) -> Result[Option[Bytes], String] {
+    if first_wait < 0 { first_wait = wait }
+    Ok(None)
+  }
+  let df = DesktopFrames::{
+    ..desktop_pipe(stop, Helper, opts, "h264", fake_read, fn(_ : String) -> Result[Unit, String] { Ok(()) }),
+    nonblock_read: true,
+    made: ScreenMade::new("test"),
+    lasting: None,
+    config: "{\"codec\":\"h264\"}",
+  }
+  let res = df.video(true, true)
+  debug_assert(res is Ok(None), "empty source returns Ok(None)")
+  debug_assert(first_wait > 0, "first_picture read must use wait > 0")
+}
+
+test "ScreenPacer::can_send_now is read-only and next_due_ms rounds up" {
+  let pace = ScreenPacer::new(1500000.0, 30)
+  pace.sent_frame(ScreenFlight::{ stamp: 1L, at: 100.0, bytes: 1000, key: false })
+  let _ = pace.ack(1L, 0.0, 110.0)
+  pace.sent_frame(ScreenFlight::{ stamp: 2L, at: 200.0, bytes: 1000, key: false })
+  pace.sent_frame(ScreenFlight::{ stamp: 3L, at: 220.0, bytes: 1000, key: false })
+  let held_before = pace.held_since
+  let rate_before = pace.rate
+  let out_before = pace.outstanding.length()
+  for _ in 0..<10 {
+    debug_assert(!pace.can_send_now(600.0), "congested cannot send now")
+  }
+  debug_assert(pace.held_since == held_before, "held_since unchanged")
+  debug_assert(pace.rate == rate_before, "rate unchanged")
+  debug_assert(pace.outstanding.length() == out_before, "outstanding unchanged")
+
+  debug_assert(pace.can_send_now(2500.0), "fail-open allows send")
+  debug_assert(pace.outstanding.length() == out_before, "can_send_now does not clear outstanding")
+
+  pace.due = 100.1
+  debug_assert(pace.next_due_ms(100.0) == Some(1), "0.1ms rounds up to 1ms")
+  pace.due = 112.1
+  debug_assert(pace.next_due_ms(100.0) == Some(13), "12.1ms rounds up to 13ms")
+  pace.due = 100.0
+  debug_assert(pace.next_due_ms(100.0) is None, "exact due returns None")
+  pace.due = 90.0
+  debug_assert(pace.next_due_ms(100.0) is None, "past due returns None")
+
+  let auto_pace = ScreenPacer::new(1500000.0, 0)
+  auto_pace.due = 500.0
+  debug_assert(auto_pace.next_due_ms(100.0) is None, "auto fps next_due_ms is None")
+}
+
+test "screen_ask_wait_ms clamps wait when Idle and can_send_now with audio video_at ahead of pace.due" {
+  let stop = host_runtime::CancelToken::new()
+  let opts = desktop_video_options(base_codec::json_obj([
+    ("codecs", base_codec::json_arr([base_codec::json_str("h264")])),
+    ("fps", base_codec::json_int(60)),
+    ("audio", base_codec::json_bool(true)),
+  ]))
+  let df = desktop_pipe(
+    stop,
+    Helper,
+    opts,
+    "h264",
+    fn(_ : Int) -> Result[Option[Bytes], String] { Ok(None) },
+    fn(_ : String) -> Result[Unit, String] { Ok(()) },
+  )
+  let audio = match df.audio { Some(a) => a; None => panic("expected audio") }
+  audio.video_at = 100000L + 4200L
+  df.asked = false
+  let ask = screen_ask_wait_ms(Some(df), 0, false, true, 100000L)
+  debug_assert(ask == Some(5), "expected Some(5) when can_send_now and now < audio.video_at")
+  let watch = ScreenSourceWake::{ fd: 42, can_watch: fn() -> Bool { true }, has_buffered: fn() -> Bool { false } }
+  let plan = screen_wait_plan(16, false, 0, true, true, false, true, None, ask, Some(watch))
+  debug_assert(plan.poll_ms == 5 && plan.watch_source, "plan should clamp to ask_wait_ms=5 instead of base_ms=16")
+
+  // Already-due and not yet asked returns Some(1).
+  debug_assert(df.next_ask_wait_ms(105000L) == Some(1), "already-due unasked op 1 returns Some(1)")
+
+  debug_assert(screen_ask_wait_ms(Some(df), 1, false, true, 100000L) is None, "Ready returns None")
+  debug_assert(screen_ask_wait_ms(Some(df), 0, false, false, 100000L) is None, "neither prefetch nor send returns None")
+  df.asked = true
+  debug_assert(screen_ask_wait_ms(Some(df), 0, false, true, 100000L) is None, "already asked returns None")
+}

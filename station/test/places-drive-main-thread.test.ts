@@ -138,7 +138,7 @@ test("a disk's grant asked for, its mounts looked at, waits on no file", { skip:
       throw new Error(`unknown op ${op.op}`);
     },
   } as unknown as HelperApp;
-  const grants = new HelperGrants({ helper: app, volumes, mounts: () => [], reach: async () => null, open: () => {} });
+  const grants = new HelperGrants({ helper: app, volumes, mounts: () => [], reach: async () => null, open: async () => true });
   const calls = await syncCalls(async () => {
     assert.equal((await grants.request("removable", {})).window, "up");
     await assert.rejects(grants.request("network", {}), (e: unknown) => e instanceof GrantRefused && e.key === "station.permissions.noNetworkDisk");

@@ -2,6 +2,7 @@
 // (`usage-csv.ts` `usageCsv`), 1:1 with `client/core-ts/src/views/usage.ts` and `usage-csv.ts`.
 
 import "base_codec"
+import "core_bus"
 import "views"
 import "i18n"
 import "protocol"
@@ -24,7 +25,7 @@ pub fn usage_profile_billing(account : Option[base_codec::Json], station_profile
   if cj_is_obj(access) && (cj_string(access, "kind").is_some() || cj_true(access, "login")) {
     let kind = cj_string(access, "kind").unwrap_or("")
     let prov = cj_string(access, "provider").unwrap_or("")
-    if kind == "subscription" || kind == "opencode-go" || (kind == "api-provider" && prov == "kimi-code") || cj_true(access, "login") {
+    if kind == "subscription" || kind == "opencode-go" || (kind == "api-provider" && (prov == "kimi-code" || prov == "kimi-code-global")) || cj_true(access, "login") {
       return "subscription"
     }
     if kind == "service" {
@@ -66,12 +67,8 @@ pub fn usage_row_billing(row : base_codec::Json, fallback : String) -> String {
   }
 }
 
-fn uv_cost_split_bucket(s : UsageSum, lang : String) -> base_codec::Json {
-  base_codec::json_obj([
-    ("cost", pt_num(s.cost())),
-    ("costText", base_codec::json_str(uv_sum_cost_text(s, lang))),
-    ("calls", pt_num(s.calls)),
-  ])
+fn uv_cost_split_bucket(s : UsageSum, lang : String) -> core_bus::TypedUsageCostBucket {
+  core_bus::TypedUsageCostBucket::{ cost: s.cost(), cost_text: uv_sum_cost_text(s, lang), calls: Some(s.calls.to_int64()) }
 }
 
 /// Compute `(tile0_sub, basis)` for all 6 billing-bucket combinations,
@@ -135,24 +132,21 @@ fn uv_cost_split_texts(
   other_sum : UsageSum,
   total : UsageSum,
   lang : String,
-) -> (String, String, Option[base_codec::Json]) {
+) -> (String, String, Option[core_bus::TypedUsageCostSplit]) {
   let has_api = api_sum.calls > 0.0 || api_sum.cost() > 0.0
   let has_sub = sub_sum.calls > 0.0 || sub_sum.cost() > 0.0
   let has_other = other_sum.calls > 0.0 || other_sum.cost() > 0.0
   let (cost_sub, basis_text) = uv_cost_split_pair(has_api, has_sub, has_other, total.unpriced, lang)
-  let split_opt = if total.calls > 0.0 {
-    let fields : Array[(String, base_codec::Json)] = [
-      ("api", uv_cost_split_bucket(api_sum, lang)),
-      ("subscription", uv_cost_split_bucket(sub_sum, lang)),
-    ]
-    if has_other {
-      fields.push(("other", uv_cost_split_bucket(other_sum, lang)))
-    }
-    Some(base_codec::json_obj(fields))
+  let split = if total.calls > 0.0 {
+    Some(core_bus::TypedUsageCostSplit::{
+      api: uv_cost_split_bucket(api_sum, lang),
+      subscription: uv_cost_split_bucket(sub_sum, lang),
+      other: if has_other { Some(uv_cost_split_bucket(other_sum, lang)) } else { None },
+    })
   } else {
     None
   }
-  (cost_sub, basis_text, split_opt)
+  (cost_sub, basis_text, split)
 }
 
 fn ucsv_decode_utf8(s : String, i : Int) -> (Int, Int) {
@@ -740,14 +734,8 @@ pub fn usage_csv_result(
         ])
       }
       let person = uv_person_shown(raw, me, member_index, lang)
-      let key = match cj_text(person, "email") {
-        Some(em) => em
-        None => match reference {
-          Some(r) => usage_person_ref(r)
-          None => cj_text(person, "id").unwrap_or("")
-        }
-      }
-      (known.is_some(), mn_lower(key), cj_string(cj_at(person, "shown"), "display").unwrap_or(""))
+      let key = uv_person_key(person, reference, me)
+      (known.is_some(), key, cj_string(cj_at(person, "shown"), "display").unwrap_or(""))
     }
     let thread_cache : Map[Int64, (base_codec::Json, String, Bool)] = Map::new()
     let profile_cache : Map[String, (Option[base_codec::Json], String, String)] = Map::new()
@@ -883,8 +871,7 @@ pub fn usage_csv_result(
           } else if chat_key == USAGE_CMFT_MANAGED {
             CsvRowItem::{ key: chat_key, title: cmft_managed_name, billing: "", deleted: false, bucket: ucsv_new_bucket() }
           } else {
-            let kt = cj_string(known, "title").unwrap_or("")
-            let ctitle = if kt != "" { kt } else { i18n::tr(lang, "core-views.new_chat") }
+            let ctitle = views::chat_title_or_new(cj_string(known, "title"), lang)
             CsvRowItem::{ key: chat_key, title: ctitle, billing: "", deleted: false, bucket: ucsv_new_bucket() }
           }
           chats_map.set(chat_key, fresh_c)

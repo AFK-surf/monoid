@@ -18,7 +18,7 @@ fn mg_primary(s : sqlite_shell::SqliteShell, a : AccountInfo) -> RuntimeSession 
   let db = mg_open(s, a)
   let core = sync::ClientCore::new("", "", s.sh.rt, db, offline_transport(), fn() -> Unit {}, conn_seq=Some(1L))
   let reads = BootReads::{
-    pending: 0, prefs: None, notice: None, personal: None, notify_late: None, prefs_late: None, device_docs: Map::new(),
+    pending: 0, prefs: None, notice: None, personal: None, notify_late: None, prefs_late: None, handover_late: None, device_docs: Map::new(),
   }
   reads.device_docs.set(sync::host_pending_purges_key_for_sub(a.sub), sync::HostStorageRead::Absent)
   reads.device_docs.set(sync::HOST_PENDING_PURGES_KEY, sync::HostStorageRead::Absent)
@@ -244,7 +244,9 @@ fn runtime_tally_peak(size : Int) -> Int64 {
     if done { break }
   }
   mg_must(replies_at_second[0] > 0 && emitted(needle) > 0, "status reply before second batch")
-  mg_must(pages() == (size+63)/64 && core.history_catching(st) == Some(size), "full tally")
+  // (pages of 64 unread, each read 24 threads a turn: `HISTORY_TALLY_SLICE_THREADS`)
+  let rest = size % 64
+  mg_must(pages() == size / 64 * 3 + (rest + 23) / 24 && core.history_catching(st) == Some(size), "full tally")
   let mut peak = 0L
   let mut cost = 0L
   for i in begin..<s.ran.length() {

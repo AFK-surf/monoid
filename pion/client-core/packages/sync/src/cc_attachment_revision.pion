@@ -47,6 +47,11 @@ fn preserve_revisions(view : base_codec::Json, held : base_codec::Json, last : I
   result
 }
 
+/// Whether a thread's summary says its chat is let go to the station's cloud archive (`"cloudEvicted": true`).
+fn summary_cloud_evicted(view : base_codec::Json) -> Bool {
+  base_codec::json_get(view, "cloudEvicted") is Some(base_codec::Json::Bool(true))
+}
+
 fn revision_pair(pair : (Int64, Int64)) -> String {
   "[" + pair.0.to_string() + "," + pair.1.to_string() + "]"
 }
@@ -159,7 +164,7 @@ struct RevisionReads {
   changed : Map[Int, Int64]
   running : Map[Int, RevisionRead]
   mut stream : Int
-  mut checking_list : Option[Int]
+  mut checking_list : Option[Int64]
 }
 
 struct RevisionRead {
@@ -218,6 +223,12 @@ fn ClientCore::revision_page(
       return sql::SqlResult::Ok(false)
     }
     let table = if letters { "letter" } else { "entry" }
+    if letters {
+      match store::flush_letter_pending_in_burst(b) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
     for row in rows {
       let n = j_int(row, "n")
       let args = [base_codec::json_str(st), base_codec::json_int(th), base_codec::json_int(n)]
@@ -284,8 +295,17 @@ fn ClientCore::revision_page(
       if rows.length() > 0 { ev.revisions.moved(th) }
       if changed.length() > 0 {
         if !letters {
-          (ev.on_entries_committed)(before, ev.db.table_generation("entry"), [th])
-          for n in changed { (ev.on_entry_written)(th, n) }
+          // Each entry written again in place is one known upsert of a number already held: spans and suffixes keep,
+          // and a page read of it goes as any write (`on_entries_committed`), never taken for one appended.
+          let pairs : Array[(Int, Int)] = []
+          for n in changed { pairs.push((th, n)) }
+          let now = ev.db.table_generation("entry")
+          if !ev.db.is_read_only() {
+            self.history.entry_suffix_committed(ev.db.id, st, before, now, pairs)
+            self.history.entry_span_committed_pairs(ev.db, st, before, now, pairs)
+          }
+          (ev.on_entries_committed)(before, now, [th])
+          for n in changed { (ev.on_entry_written)(th, n, None) }
         }
         self.page_thread_changed(st, th)
         self.outbox.tell(CoreEvent::OverlayApplied(st, th.to_string(), "chat_window"))
@@ -315,11 +335,11 @@ fn ClientCore::revision_due(self : ClientCore, ev : StationEvents, th : Int, inv
   let auth = self.auth.workspace_auth_gen(ev.workspace)
   let transport = sy.transport_epoch()
   let cred = sy.current_cred_epoch()
-  let stream = ev.stream_epoch
+  let live_epoch = ev.live_epoch()
   let (link, admitted) = sy.serving_link_identity()
   let current = fn() -> Bool {
     reads.running.get(th) is Some(live) && physical_equal(live, job) &&
-    self.account_epoch == account && ev.stream_epoch == stream && !ev.stopped &&
+    self.account_epoch == account && ev.live_epoch() == live_epoch && !ev.stopped &&
     sy.transport_epoch() == transport && sy.current_cred_epoch() == cred &&
     sy.is_admitted_for_commit(link, admitted, account) && self.auth.workspace_auth_gen(ev.workspace) == auth &&
     self.station_read_open(st)
@@ -357,6 +377,12 @@ fn ClientCore::revision_due(self : ClientCore, ev : StationEvents, th : Int, inv
           }
           _ => ()
         }
+        // Its chat let go to the cloud archive and not open: asking for its corrections would bring it back. They wait
+        // as they are (nothing held let go of, nothing asked again) for it to be opened or said back on the disk.
+        if !self.has_open_chat_sub_for_thread(st, th) && store::thread_cloud_evicted(self.db, st, th) is sql::SqlResult::Ok(true) {
+          finish()
+          return
+        }
       }
       let path = "/threads/" + th.to_string() + (if summary { "" } else {
         (if letters { "/letters" } else { "/entries" }) + "?revisedAfter=" + after.to_string() + "&limit=8"
@@ -376,7 +402,9 @@ fn ClientCore::revision_due(self : ClientCore, ev : StationEvents, th : Int, inv
                   _ => body
                 }
                 if revision_number(body, "last") is Some(last) && self.put_station_thread_summary(st, th, view, requested=true) {
-                  if store::log_max_n(self.db, "entry", st, th) is sql::SqlResult::Ok(top) && top.to_int64() < last && (top > 0 || self.has_open_chat_sub_for_thread(st, th)) {
+                  // (one the station says is let go to the cloud archive is read only as it is opened)
+                  if store::log_max_n(self.db, "entry", st, th) is sql::SqlResult::Ok(top) && top.to_int64() < last &&
+                  (self.has_open_chat_sub_for_thread(st, th) || (top > 0 && !summary_cloud_evicted(body))) {
                     ev.dirty_threads.set(th, true)
                     (ev.on_thread_dirty)(th)
                   }
@@ -419,23 +447,31 @@ let LEGACY_ATTACHMENT_LIST : String = "SELECT 1 FROM list WHERE station = ?1 AND
 "AND NOT EXISTS (SELECT 1 FROM list WHERE station = ?1 AND list = 'attachmentRevisions') " +
 "AND (EXISTS (SELECT 1 FROM entry WHERE station = ?1) OR EXISTS (SELECT 1 FROM letter WHERE station = ?1))"
 
+let LEGACY_ATTACHMENT_LIST_PENDING : String = "SELECT 1 FROM list WHERE station = ?1 AND list = 'threads' " +
+"AND NOT EXISTS (SELECT 1 FROM list WHERE station = ?1 AND list = 'attachmentRevisions')"
+
 // A previous core may have acknowledged chat-changed before it understood
 // attachment revisions. Only a restored cursor needs this one-time check.
 // Start history first. The list is independent of cursor debt and its retries.
 fn ClientCore::check_legacy_attachment_list(self : ClientCore, st : String) -> Unit {
   guard self.station_events(st) is Some(ev) else { return }
   let link = self.history_link(st)
-  let stream = ev.stream_no()
+  let live_epoch = ev.live_epoch()
   let turn = link.lists_turn
   let f = self.history_fence(st, link.sweep)
   self.entry_later(fn() -> Unit {
-    if ev.stopped || ev.stream_no() != stream || !self.history_stands(st, f) ||
-    link.lists_turn != turn || link.lists_left > 0 || ev.revisions.checking_list == Some(stream) { return }
-    guard ev.db.all(LEGACY_ATTACHMENT_LIST, params=[base_codec::json_str(st)]) is sql::SqlResult::Ok(rows) else { return }
+    if ev.stopped || ev.live_epoch() != live_epoch || !self.history_stands(st, f) ||
+    link.lists_turn != turn || link.lists_left > 0 || ev.revisions.checking_list == Some(live_epoch) { return }
+    let q = if store::letter_pending_has_station(ev.db, st) {
+      LEGACY_ATTACHMENT_LIST_PENDING
+    } else {
+      LEGACY_ATTACHMENT_LIST
+    }
+    guard ev.db.all(q, params=[base_codec::json_str(st)]) is sql::SqlResult::Ok(rows) else { return }
     if rows.length() == 0 { return }
-    ev.revisions.checking_list = Some(stream)
+    ev.revisions.checking_list = Some(live_epoch)
     self.read_threads_list(st, f, turn, None, 0, fn(_ : Bool) -> Unit {
-      if ev.revisions.checking_list == Some(stream) { ev.revisions.checking_list = None }
+      if ev.revisions.checking_list == Some(live_epoch) { ev.revisions.checking_list = None }
     })
   })
 }
@@ -488,7 +524,7 @@ fn unreplaced(payload : base_codec::Json, replaced : Array[(Int, Int)], first : 
 fn StationEvents::replacements_committed(self : StationEvents, rows : Array[(Int, Int)]) -> Unit {
   let touched : Map[Int, Bool] = Map::new()
   for pair in rows {
-    (self.on_entry_written)(pair.0, pair.1)
+    (self.on_entry_written)(pair.0, pair.1, None)
     self.revisions.moved(pair.0)
     if touched.contains(pair.0) { continue }
     touched.set(pair.0, true)

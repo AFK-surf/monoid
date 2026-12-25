@@ -13,10 +13,11 @@ import { Store, newMessage } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
 import { installLegacySaid, legacySaidStep } from "./reference/backfill/legacy-said-build.ts";
 import { installSaidState } from "./reference/backfill/said-state.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 
-test("the sidebar skips routine station notices and keeps the unread boundary", { skip: binary === null ? "the reader is not built here" : false }, async (t) => {
+test("the sidebar skips routine station notices and keeps the unread boundary", { skip: readerSkip(binary, "the reader is not built here") }, async (t) => {
   const data = mkdtempSync(join(tmpdir(), "said-past-station-"));
   writeFileSync(join(data, "config.json"), "{}");
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));

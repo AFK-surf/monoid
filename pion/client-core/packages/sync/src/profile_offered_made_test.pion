@@ -34,10 +34,10 @@ fn pom_open(rt : effect::Runtime, n : Int, quota : String) -> (ClientCore, sqlit
 }
 
 /// A station's profiled part read alone, as `store::station_view_part(db, station, "profiled")` asks it.
-let POM_PROFILED : String = "SELECT profiled IS NOT NULL, profiled FROM station_part_profiles WHERE address = ?1"
+let POM_PROFILED : String = "SELECT profiled IS NOT NULL, profiled"
 
-/// The list asked (`id`), and how many reads of a station's profiled part alone it asked (`POM_PROFILED`, word for
-/// word).
+/// The list asked (`id`), and how many reads of a station's profiled part alone it asked (`POM_PROFILED`, by its
+/// head).
 fn pom_list(core : ClientCore, s : sqlite_shell::SqliteShell, id : Int) -> (base_codec::Json, Int) {
   let at = s.ran.length()
   let v = match core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"profiles\",\"scope\":\"" + OPS_WS + "\"}}") {
@@ -50,7 +50,7 @@ fn pom_list(core : ClientCore, s : sqlite_shell::SqliteShell, id : Int) -> (base
   }
   let mut reads = 0
   for i in at..<s.ran.length() {
-    if s.ran[i] == POM_PROFILED { reads += 1 }
+    if s.ran[i].starts_with(POM_PROFILED) { reads += 1 }
   }
   (v, reads)
 }

@@ -15,6 +15,7 @@ import {
   FENCE, type Fence, JOB_OOM_SCORE, JOBS_SLICE, LIMIT_ALIGN, jobsLimit, killedNote, PROBE_SCRIPT, SLICE_PROBE_SCRIPT, fencedShell, lowerOomScore, memoryLimits,
   probeFence, type ProbeIo, scopeArgv, sliceArgs,
 } from "../src/jobs/linux-cgroup.ts";
+import { setStationCloud } from "../src/ops/i18n.ts";
 import { OOM_FIRST } from "../src/jobs/memory.ts";
 import { groupAlive } from "../src/ops/group.ts";
 import { WINDOWS } from "../src/platform/index.ts";
@@ -127,6 +128,13 @@ describe("the memory ceiling", () => {
   test("the killed note names all the jobs' ceiling where they have one", () => {
     assert.match(killedNote({ max: GiB, high: null }), /this job's memory ceiling of 1024 MiB$/);
     assert.match(killedNote({ max: GiB, high: null }, 3 * GiB), /this job's memory ceiling of 1024 MiB or at all jobs' together of 3072 MiB$/);
+    assert.match(killedNote({ max: GiB, high: null }), /^\[still\.fail\] killed/);
+    setStationCloud("https://app.monoid.build");
+    try {
+      assert.match(killedNote({ max: GiB, high: null }), /^\[monoid\] killed/, "under the station's own product's name");
+    } finally {
+      setStationCloud(null);
+    }
   });
 
   test("the Pion station's leader script is this one, byte for byte", () => {
@@ -352,6 +360,22 @@ describe("the leader's shell", { skip: WINDOWS ? "a POSIX shell's" : false }, ()
     assert.equal(readFileSync(join(dir, "log"), "utf8"), `${killedNote(fenceOf("x").limits)}\n`, "its log says why");
     assert.match(killedNote(fenceOf("x").limits), /memory ceiling of 1024 MiB$/);
     assert.equal(readFileSync(join(dir, "scoped"), "utf8"), "scoped\n");
+  });
+
+  test("a scope terminated by SIGTERM (143) without writing its exit file does not synthesize one", async () => {
+    const dir = scratch();
+    const exit = join(dir, "exit");
+    const log = join(dir, "log");
+    const marker = join(dir, "m");
+    // Simulate systemd stopping the job's scope on reboot: the wrapper receives SIGTERM (exiting 143 without writing
+    // $e), while the outer FENCE shell stays alive and receives code=143.
+    const shell = fencedShell(jobShell("kill -TERM $PPID; exit 0", exit, log), fenceOf(standIn(dir, true)), marker);
+    const { code } = await runGrouped(shell, dir);
+    assert.equal(code, 143);
+    assert.ok(!existsSync(exit), "FENCE must not synthesize an exit file for SIGTERM (143)");
+    assert.ok(!existsSync(`${exit}.tmp`));
+    assert.ok(!existsSync(marker), "its marker taken away");
+    assert.equal(readFileSync(log, "utf8"), "", "no OOM killed note written");
   });
 });
 

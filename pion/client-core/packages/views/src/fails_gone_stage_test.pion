@@ -9,7 +9,7 @@ import "shell"
 import "sql"
 
 fn fg_brief(address : String) -> StationBrief {
-  StationBrief::{ address, id: address, name: address, emoji: None, icon: None, online: true, updating: false, offline_text: None, reconnecting_text: None, running: 0 }
+  StationBrief::{ address, id: address, name: address, emoji: None, icon: None, online: true, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 }
 }
 
 fn fg_failed_raw(id : String, thread : Int, ended_at : Int64) -> base_codec::Json {
@@ -148,9 +148,9 @@ test "fails_gone: listed_row_stood, project_chats, chat_row and chat_peek match 
   assert_opt_eq(fg_stage_of(cr_gone), None)
   assert(!fg_has_archive_read(cr_gone))
 
-  let peek_wait = project_chat_peek_raw(station, "c-0", raw_100, briefs, marks, now, lang="zh")
+  let peek_wait = project_chat_peek_raw(station, "c-0", NormalizedChatRow::kept(raw_100), briefs, marks, now, lang="zh")
   assert_opt_eq(fg_stage_of(peek_wait), Some("wait"))
-  let peek_gone = project_chat_peek_raw(station, "c-0", raw_100, briefs, marks, now, lang="zh", fails_gone=gone_100)
+  let peek_gone = project_chat_peek_raw(station, "c-0", NormalizedChatRow::kept(raw_100), briefs, marks, now, lang="zh", fails_gone=gone_100)
   assert_opt_eq(fg_stage_of(peek_gone), None)
   assert(!fg_has_archive_read(peek_gone))
 }

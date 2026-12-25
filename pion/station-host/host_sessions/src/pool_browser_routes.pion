@@ -22,7 +22,7 @@ fn ProfileLogins::pool_browser_access(self : ProfileLogins, q : host_upkeep::Sha
   let (gen,pool) = q.pool_role_state()
   if !pool || gen != left { return Err(pool_refused(409,host_upkeep::POOL_NOT_POOL,None)) }
   let not_waiting = pool_refused(409,"the pool login is not waiting for browser sign-in",None)
-  let e = match self.pool_login { Some(e) if e.id == id && e.ended.is_none() => e; _ => return Err(not_waiting) }
+  let e = match self.pool_logins.get(id) { Some(e) if e.ended.is_none() => e; _ => return Err(not_waiting) }
   let p = match self.pending.get(e.key) {
     Some(p) if p.event_id == e.run && p.workspace == "" && !pool_login_terminal(p.state) => p
     _ => return Err(not_waiting)
@@ -35,7 +35,9 @@ fn ProfileLogins::pool_browser_access(self : ProfileLogins, q : host_upkeep::Sha
   if opening && url == "" && browser.is_none() { return Err(pool_refused(409,"could not open the sign-in browser",None)) }
   let port = match station_devices::loopback_of(url) { Some(o) => Some(o.port); None => host_connects::pool_direct_callback_port(url) }
   p.page.arm_url_wake(1)
-  let page = host_connects::LoginPageAsk::{id:"pool:"+p.id,generation:p.event_id,workspace:"",home:p.home,url,life:p.page,pool:true,pool_port:port}
+  // (a pool's sign-in is of this station's own lendable subscription alone, pool_logins.pion: never this machine's
+  // login nor a borrowed copy, so its home is all that says it signs in in its own Chrome)
+  let page = host_connects::LoginPageAsk::{id:"pool:"+p.id,generation:p.event_id,workspace:"",home:p.home,url,life:p.page,pool:true,pool_port:port,own:login_page_own(p.home,base_codec::json_null()),egress_source_ip:e.egress_source_ip,egress_dns:e.egress_dns,egress_proxy_url:e.egress_proxy_url,egress_timezone:e.egress_timezone,egress_lang:e.egress_lang,egress_expected_ip:e.egress_expected_ip,egress_strict:host_upkeep::pool_egress_is_strict(None,self.data)}
   Ok(PoolBrowserAccess::{page,open:browser})
 }
 
@@ -94,19 +96,28 @@ fn pool_browser_route(req : host_http::Request, box : host_runtime::Mailbox[Requ
       return host_http::HijackDecision::Reject(pool_refused(400,"a pool browser stream needs an HTTP upgrade",None))
     }
   }
+  let caps_header = req.head.header(host_connects::POOL_BROWSER_CAPS_HEADER).unwrap_or("")
+  let clipboard = !opening && host_connects::pool_browser_has_cap(caps_header,"clipboard")
+  let h264 = !opening && host_connects::pool_browser_has_cap(caps_header,"h264")
   let id = http::url_decode(req.path.split("/")[4].replace("+","%2B"))
-  host_http::HijackDecision::Accept(fn(w : World, fd : Int, initial : Bytes, stop : host_runtime::CancelToken) -> Unit {
-    let still_pool = fn() -> Bool {
-      let (gen,pool) = share.pool_role_state()
-      pool && gen == left && !host_runtime::cancelled(stop)
-    }
-    match pool_browser_ask(box,id,left,opening) {
-      Err(rep) => host_connects::write_drive_watch_error_fd(w,fd,rep)
-      Ok(access) => {
-        if opening { pool_send_open(w,fd,id,access,connects,still_pool) }
-        else if let Some(browser) = access.open { browser.serve(w,fd,initial,stop,still_pool) }
-      }
-    }
+  host_http::HijackDecision::Accept(fn(workers : Scope, conn : host_http::HijackConn) -> Unit {
+    let handle = connects.clone()
+    spawn(workers, fn() -> Unit {
+      let connects = move handle
+      conn.serve(fn(w : World, fd : Int, initial : Bytes, stop : host_runtime::CancelToken) -> Unit {
+        let still_pool = fn() -> Bool {
+          let (gen,pool) = share.pool_role_state()
+          pool && gen == left && !host_runtime::cancelled(stop)
+        }
+        match pool_browser_ask(box,id,left,opening) {
+          Err(rep) => host_connects::write_drive_watch_error_fd(w,fd,rep)
+          Ok(access) => {
+            if opening { pool_send_open(w,fd,id,access,connects,still_pool) }
+            else if let Some(browser) = access.open { browser.serve(w,fd,initial,stop,still_pool,clipboard=clipboard,h264=h264) }
+          }
+        }
+      })
+    })
   })
 }
 

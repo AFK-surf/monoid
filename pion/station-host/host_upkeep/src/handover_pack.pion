@@ -62,6 +62,17 @@ fn zstd_dec_push(id : Int64, data : Bytes, most : Int) -> Result[(Bytes, Bool), 
   Ok((out, whole))
 }
 
+// As `zstd_dec_push`, `chunk` bytes of what it makes at most: the bytes, whether they end a frame, and whether more waits
+// to be asked for with no input.
+fn zstd_dec_push_piece(id : Int64, data : Bytes, chunk : Int) -> Result[(Bytes, Bool, Bool), String] {
+  let args = "{\"id\":" + id.to_string() + ",\"chunk\":" + chunk.to_string() + "}"
+  let (js, out) = host_native::shell_run("zstd.push", args, Some(data), -1, 60000)?
+  let said = match base_codec::json_parse(js) { Ok(j) => j; Err(e) => return Err(e) }
+  let whole = match base_codec::json_get(said, "whole") { Some(Bool(b)) => b; _ => false }
+  let more = match base_codec::json_get(said, "more") { Some(Bool(b)) => b; _ => false }
+  Ok((out, whole, more))
+}
+
 fn zstd_close(id : Int64) -> Unit {
   let _ = host_native::shell_run("zstd.close", "{\"id\":" + id.to_string() + "}", None, -1, 10000)
 }
@@ -497,14 +508,14 @@ fn receive_pack_put(files_dir : String, request : base_codec::Json, raw : Option
 }
 
 // Sends one batch of entries over `ask`/`ask_file`: uses zstd SFP1 packs when `lacking` advertises `pack == "zstd"`,
-// else falls back to one `handover.put` per file. Retries a pack once on unanswered disconnect with only what the peer still lacks.
+// else falls back to one `handover.put` per file. What `ask_file` says to send again goes once more from its start, a pack
+// with only what the peer still lacks.
 fn send_pack_batch(
   scratch : String,
   entries : Array[PackEntry],
   strict : Bool,
   ask : (base_codec::Json, Option[String]) -> Result[base_codec::Json, String],
-  ask_file : (base_codec::Json, station_sys::ReadOnlyFile) -> Result[base_codec::Json, String],
-  unanswered_word : String,
+  ask_file : (base_codec::Json, station_sys::ReadOnlyFile) -> Result[base_codec::Json, SendFail],
   pack_max_files : Int = PACK_MAX_FILES,
   pack_max_bytes : Int64 = PACK_MAX_BYTES,
   on_chunk : Option[(Int) -> Unit] = None,
@@ -551,27 +562,33 @@ fn send_pack_batch(
   if !allow_pack || jstr(answer, "pack") != PACK_ENCODING {
     // Legacy station fallback: 1 file per request.
     for e in sending {
-      let ro = match station_sys::file_open_ro(e.path) {
-        Ok(f) => f
-        Err(rc) if rc == -2 => { if strict { return Err(WENT) } else { continue } }
-        Err(rc) => return Err("cannot read " + e.path + " (" + rc.to_string() + ")")
-      }
-      match ask_file(base_codec::json_obj([("method", base_codec::json_str("handover.put")), ("name", base_codec::json_str(e.hash))]), ro) {
+      let mut went = false
+      let put = send_again_once(fn() -> Result[Unit, SendFail] {
+        let ro = match station_sys::file_open_ro(e.path) {
+          Ok(f) => f
+          Err(rc) if rc == -2 => { went = true; return Err(send_failed(WENT)) }
+          Err(rc) => return Err(send_failed("cannot read " + e.path + " (" + rc.to_string() + ")"))
+        }
+        let _ = ask_file(base_codec::json_obj([("method", base_codec::json_str("handover.put")), ("name", base_codec::json_str(e.hash))]), ro)?
+        Ok(())
+      })
+      match put {
         Ok(_) => confirmed(e)
+        Err(err) if went => if strict { return Err(err) }
         Err(err) if err.starts_with("changed:") || err.contains("got shorter") => if strict { return Err(CHANGED) }
         Err(err) => return Err(err)
       }
     }
     return Ok(all_took)
   }
-  let send_one_pack = fn(pack : Array[PackEntry]) -> Result[Array[PackEntry], String] {
+  let send_one_pack = fn(pack : Array[PackEntry]) -> Result[Array[PackEntry], SendFail] {
     let took : Array[PackEntry] = []
     let pfile = "pack-" + random_hex(6) + ".zst"
-    let _ = pack_entries_to_file(scratch, pfile, pack, strict, took, fn() -> Bool { false }, on_chunk=on_chunk)?
+    match pack_entries_to_file(scratch, pfile, pack, strict, took, fn() -> Bool { false }, on_chunk=on_chunk) { Ok(_) => (); Err(e) => return Err(send_failed(e)) }
     let ppath = scratch + "/" + pfile
     let ro = match station_sys::file_open_ro(ppath) {
       Ok(r) => r
-      Err(rc) => { let _ = station_sys::unlink(ppath); return Err("cannot open pack (" + rc.to_string() + ")") }
+      Err(rc) => { let _ = station_sys::unlink(ppath); return Err(send_failed("cannot open pack (" + rc.to_string() + ")")) }
     }
     let req_fields : Array[(String, base_codec::Json)] = [
       ("method", base_codec::json_str("handover.put")),
@@ -597,8 +614,7 @@ fn send_pack_batch(
     i = j
     match send_one_pack(pack) {
       Ok(took) => { for t in took { confirmed(t) } }
-      Err(e) if unanswered_word != "" && e == unanswered_word => {
-        // Retry once with only what the peer still lacks.
+      Err(f) if f.again => {
         let mut rest = pack
         if pack.length() > 1 {
           let phs : Array[base_codec::Json] = []
@@ -613,11 +629,11 @@ fn send_pack_batch(
           rest = next_rest
         }
         if rest.length() > 0 {
-          let took2 = send_one_pack(rest)?
+          let took2 = match send_one_pack(rest) { Ok(t) => t; Err(f) => return Err(f.words) }
           for t in took2 { confirmed(t) }
         }
       }
-      Err(e) => return Err(e)
+      Err(f) => return Err(f.words)
     }
   }
   Ok(all_took)

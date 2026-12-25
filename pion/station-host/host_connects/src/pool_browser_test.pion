@@ -16,6 +16,12 @@ test "pool browser framing keeps JPEG binary and checks the client bounds before
   debug_assert(pool_browser_action(17,"") is Some(PoolBrowserAction::Ack))
   debug_assert(pool_browser_action(17,"not empty").is_none())
   debug_assert(pool_browser_action(18,raw.to_string()).is_none())
+  debug_assert(pool_browser_has_cap("clipboard, h264", "h264"))
+  debug_assert(pool_browser_has_cap("H264", "h264"))
+  debug_assert(!pool_browser_has_cap("clipboard", "h264"))
+  debug_assert(pool_browser_config_json(1280, 900, 1.0) == "{\"width\":1280,\"height\":900,\"dpr\":1}")
+  debug_assert(pool_browser_config_json(1280, 900, 1.0, codec=Some("jpeg")) == "{\"width\":1280,\"height\":900,\"dpr\":1,\"codec\":\"jpeg\"}")
+  debug_assert(pool_browser_config_json(1280, 900, 1.0, codec=Some("h264"), description=Some("AQID")) == "{\"width\":1280,\"height\":900,\"dpr\":1,\"codec\":\"h264\",\"description\":\"AQID\"}")
 }
 
 test "pool browser action parser clamps size and limits input to the browser" {
@@ -123,4 +129,85 @@ test "pool browser selects the primary tab before it sends the close command for
   debug_assert(chrome.action(PoolBrowserAction::Close("child")).is_err())
   debug_assert(chrome.active == "primary" && chrome.next == 1)
   browser.commands.stop()
+}
+
+test "pool browser clipboard capability header, framing bound, and human gesture gate" {
+  debug_assert(pool_browser_has_cap("clipboard", "clipboard"))
+  debug_assert(pool_browser_has_cap("foo, Clipboard , bar", "clipboard"))
+  debug_assert(!pool_browser_has_cap("", "clipboard"))
+  debug_assert(!pool_browser_has_cap("clip", "clipboard"))
+  let clip = pool_browser_frame(7, "copied-code-42").unwrap_or("")
+  debug_assert(clip.length() == 19 && clip.code_unit_at(0) == 7 && clip.slice(5, 19) == "copied-code-42")
+  debug_assert(pool_browser_frame(7, Bytes::new(65536).to_string()).is_ok())
+  debug_assert(pool_browser_frame(7, Bytes::new(65537).to_string()).is_err())
+  debug_assert(pool_browser_read(clip) is Ok(Some((7, "copied-code-42", ""))))
+  debug_assert(pool_clipboard_accept(true, 1000L, 1000L + 5000000L, "ok"))
+  debug_assert(!pool_clipboard_accept(false, 1000L, 1500L, "ok"))
+  debug_assert(!pool_clipboard_accept(true, 0L, 1500L, "ok"))
+  debug_assert(!pool_clipboard_accept(true, 1000L, 1000L + 5000001L, "ok"))
+  debug_assert(!pool_clipboard_accept(true, 1000L, 1500L, ""))
+  debug_assert(!pool_clipboard_accept(true, 1000L, 1500L, Bytes::new(65537).to_string()))
+}
+
+test "chrome_screen_input key dispatch matches Node keyEvent for Enter, arrows, text, and Cmd/Ctrl commands" {
+  let calls : Array[(String, base_codec::Json)] = []
+  let req = fn(method : String, fields : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+    calls.push((method, base_codec::json_obj(fields)))
+    Ok(base_codec::json_obj([]))
+  }
+  debug_assert(chrome_screen_input(req, base_codec::json_obj([input_word("t","key"),input_word("kind","down"),input_word("key","Enter"),input_word("code","Enter"),input_int("mods",0)]), 1280, 900) is Ok(_))
+  debug_assert(chrome_screen_input(req, base_codec::json_obj([input_word("t","key"),input_word("kind","down"),input_word("key","Backspace"),input_word("code","Backspace"),input_int("mods",0)]), 1280, 900) is Ok(_))
+  debug_assert(chrome_screen_input(req, base_codec::json_obj([input_word("t","key"),input_word("kind","down"),input_word("key","c"),input_word("code","KeyC"),input_int("mods",4)]), 1280, 900) is Ok(_))
+  debug_assert(chrome_screen_input(req, base_codec::json_obj([input_word("t","key"),input_word("kind","down"),input_word("key","a"),input_word("code","KeyA"),input_int("mods",2)]), 1280, 900) is Ok(_))
+  debug_assert(chrome_screen_input(req, base_codec::json_obj([input_word("t","key"),input_word("kind","down"),input_word("key","z"),input_word("code","KeyZ"),input_int("mods",12)]), 1280, 900) is Ok(_))
+  debug_assert(chrome_screen_input(req, base_codec::json_obj([input_word("t","key"),input_word("kind","down"),input_word("key","é"),input_word("code","KeyE"),input_int("mods",0)]), 1280, 900) is Ok(_))
+  debug_assert(chrome_screen_input(req, base_codec::json_obj([input_word("t","key"),input_word("kind","up"),input_word("key","c"),input_word("code","KeyC"),input_int("mods",4)]), 1280, 900) is Ok(_))
+  debug_assert(calls.length() == 7)
+  // Enter -> keyDown with \r and vk 13
+  debug_assert(tab_string(calls[0].1, "type") == "keyDown" && tab_string(calls[0].1, "text") == "\r" && station_common::json_int_field(calls[0].1, "windowsVirtualKeyCode") == Some(13))
+  // Backspace -> rawKeyDown with vk 8
+  debug_assert(tab_string(calls[1].1, "type") == "rawKeyDown" && station_common::json_int_field(calls[1].1, "windowsVirtualKeyCode") == Some(8))
+  // Cmd+C -> rawKeyDown with vk 67 and commands=["copy"]
+  debug_assert(tab_string(calls[2].1, "type") == "rawKeyDown" && station_common::json_int_field(calls[2].1, "windowsVirtualKeyCode") == Some(67) && base_codec::json_stringify(base_codec::json_get(calls[2].1, "commands").unwrap_or(base_codec::json_null())) == "[\"copy\"]")
+  // Ctrl+A -> rawKeyDown with commands=["selectAll"]
+  debug_assert(base_codec::json_stringify(base_codec::json_get(calls[3].1, "commands").unwrap_or(base_codec::json_null())) == "[\"selectAll\"]")
+  // Cmd+Shift+Z -> rawKeyDown with commands=["redo"]
+  debug_assert(base_codec::json_stringify(base_codec::json_get(calls[4].1, "commands").unwrap_or(base_codec::json_null())) == "[\"redo\"]")
+  // Single non-ASCII scalar -> keyDown with text="é"
+  debug_assert(tab_string(calls[5].1, "type") == "keyDown" && tab_string(calls[5].1, "text") == "é")
+  // KeyUp -> keyUp with vk 67
+  debug_assert(tab_string(calls[6].1, "type") == "keyUp" && station_common::json_int_field(calls[6].1, "windowsVirtualKeyCode") == Some(67))
+}
+
+test "pool browser history floor skips leading about:blank entry" {
+  let blank = base_codec::json_obj([input_word("url", "about:blank"), input_int("id", 1)])
+  let page1 = base_codec::json_obj([input_word("url", "https://example.com/login"), input_int("id", 2)])
+  let page2 = base_codec::json_obj([input_word("url", "https://example.com/verify"), input_int("id", 3)])
+  debug_assert(pool_history_floor([]) == 0, "empty history has floor 0")
+  debug_assert(pool_history_floor([blank, page1]) == 1, "leading about:blank raises floor to 1")
+  debug_assert(pool_history_floor([blank, page1, page2]) == 1, "leading about:blank stays at floor 1 with multiple pages")
+  debug_assert(pool_history_floor([page1, page2]) == 0, "non-blank first entry keeps floor 0")
+}
+
+test "pool_stream_coalesce_frames prioritizes Ack ahead of rapid pointer moves and coalesces consecutive moves" {
+  let m1 = "{\"t\":\"pointer\",\"kind\":\"move\",\"x\":0.1,\"y\":0.1,\"buttons\":0}"
+  let m2 = "{\"t\":\"pointer\",\"kind\":\"move\",\"x\":0.2,\"y\":0.2,\"buttons\":0}"
+  let m3 = "{\"t\":\"pointer\",\"kind\":\"move\",\"x\":0.3,\"y\":0.3,\"buttons\":0}"
+  let down = "{\"t\":\"pointer\",\"kind\":\"down\",\"x\":0.3,\"y\":0.3,\"buttons\":1}"
+  let m4 = "{\"t\":\"pointer\",\"kind\":\"move\",\"x\":0.4,\"y\":0.4,\"buttons\":1}"
+  let m5 = "{\"t\":\"pointer\",\"kind\":\"move\",\"x\":0.5,\"y\":0.5,\"buttons\":1}"
+  let batch = [(16, m1), (16, m2), (16, m3), (17, ""), (16, down), (16, m4), (16, m5), (17, "")]
+  let out = pool_stream_coalesce_frames(batch)
+  // Both Acks must be delivered first, followed by coalesced m3, down, coalesced m5.
+  debug_assert(out.length() == 5, "expected 2 acks + 3 coalesced inputs")
+  debug_assert(out[0].0 == 17 && out[1].0 == 17, "acks must precede input frames")
+  debug_assert(out[2].0 == 16 && out[2].1 == m3, "first move burst coalesced to latest")
+  debug_assert(out[3].0 == 16 && out[3].1 == down, "click preserved in order")
+  debug_assert(out[4].0 == 16 && out[4].1 == m5, "second move burst coalesced to latest")
+
+  // Hover moves (buttons=0) must NOT coalesce across drag moves (buttons=1), and only hover moves are droppable.
+  debug_assert(pool_stream_is_hover_move(16, m1))
+  debug_assert(!pool_stream_is_hover_move(16, m4))
+  let mixed = pool_stream_coalesce_frames([(16, m1), (16, m2), (16, m4), (16, m5)])
+  debug_assert(mixed.length() == 2 && mixed[0].1 == m2 && mixed[1].1 == m5, "hover and drag moves stay separate")
 }

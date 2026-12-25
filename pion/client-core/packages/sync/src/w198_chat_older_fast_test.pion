@@ -1,0 +1,953 @@
+// Wave 198 unit tests & dual-binary AB/BA `--release` benchmark driver:
+//   - Part A: `store::sql_md_many()` `CROSS JOIN` query plan + `MdStore::kept_many` dedup, chunking, empty,
+//             older reading fallback, SQL error isolation, and outer `ROLLBACK` cache invalidation.
+//   - Part B: `store::older_chat_entries` streaming native `SQL_WINDOW_AT_DESC` (exercised in `sql_native` and here).
+//   - Part C: `store::entry_json_shown` exhaustive equivalence vs `Entry::of_json(n, j).shown()` + `call_chat_older`
+//             end-to-end parity (`cap_chat_window`, `raw_has_shown`, gaps, `rows=None` / `rows=Some(30)`, `before<=1`).
+//   - Benchmark (`W198_BENCH_BIN=<label>`): runs S1/S2/S3 on real 4 KiB WAL disk SQLite files with a streaming
+//             `sqlite_ffi` `SqlDriver` for S2/S3 so an external script alternates real `BASE` and `NEW` `--release`
+//             binaries (5 rounds AB/BA) and checks 10/10 byte-length + FNV-1a64 parity.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_ffi"
+import "sqlite_shell"
+import "store"
+import "views"
+
+extern "C" fn w198_getenv(name : Ptr) -> Ptr = "getenv"
+extern "C" fn w198_puts(line : Ptr) -> Int = "puts"
+extern "C" fn w198_unlink(path : Ptr) -> Int = "unlink"
+extern "C" fn w198_getpid() -> Int = "getpid"
+
+fn w198_say(line : String) -> Unit {
+  let held = line + "\u{0}"
+  let _ = w198_puts(str_data_ptr(held))
+}
+
+fn w198_env_str(name : String) -> Option[String] {
+  let held = name + "\u{0}"
+  let p = w198_getenv(str_data_ptr(held))
+  if ptr_is_null(p) {
+    None
+  } else {
+    let s = cstr_to_str(p)
+    if s.length() == 0 { None } else { Some(s) }
+  }
+}
+
+fn w198_tmpdir() -> String {
+  match w198_env_str("TMPDIR") {
+    Some(d) => {
+      let mut dir = d
+      while dir.ends_with("/") {
+        dir = dir.slice(0, dir.length() - 1)
+      }
+      if dir.length() == 0 { "/tmp" } else { dir }
+    }
+    None => "/tmp"
+  }
+}
+
+fn w198_cleanup_db(path : String) -> Unit {
+  for suffix in ["", "-wal", "-shm", "-journal"] {
+    let file = path + suffix
+    let _ = w198_unlink(file.as_cstr())
+    let _ = file.length()
+  }
+}
+
+fn w198_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("w198: " + msg)
+  }
+}
+
+fn w198_ok[T](r : sql::SqlResult[T], msg : String) -> T {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("w198: " + msg + ": " + e.to_string())
+  }
+}
+
+fn w198_fnv_update(h : Int64, s : String) -> Int64 {
+  let bs = s.to_bytes()
+  let mut acc = h
+  let prime : Int64 = 1099511628211L
+  for i in 0..<bs.length() {
+    acc = acc ^ (bs[i].to_int() & 0xFF).to_int64()
+    acc = acc * prime
+  }
+  acc
+}
+
+fn w198_hex64(v : Int64) -> String {
+  let digits = "0123456789abcdef"
+  let sb = StringBuilder::new()
+  for i in 0..<16 {
+    let shift = (15 - i) * 4
+    let nib = ((v >> shift) & 15L).to_int()
+    sb.write_byte(digits.code_unit_at(nib).to_byte())
+  }
+  sb.to_string()
+}
+
+fn w198_md_stat(ms : store::MdStore, name : String) -> Int64 {
+  for pair in ms.work() {
+    if pair.0 == name { return pair.1 }
+  }
+  0L
+}
+
+fn w198_put_md_row(db : sql::Sql, st : String, key : String, json : String) -> Unit {
+  let _ = w198_ok(
+    db.run(
+      "INSERT OR REPLACE INTO md_kept (station, key, of, size, used, json) VALUES (?, ?, 't:7', ?, 1000, ?)",
+      params=[base_codec::json_str(st), base_codec::json_str(key), base_codec::json_int(json.length()), base_codec::json_str(json)],
+    ),
+    "insert md_kept " + key,
+  )
+}
+
+fn w198_pad(tag : String, target : Int) -> String {
+  let sb = StringBuilder::new()
+  let mut len = 0
+  while len < target {
+    sb.write_string(tag)
+    len += tag.length()
+  }
+  let full = sb.to_string()
+  if full.length() > target { full.slice(0, target) } else { full }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Unit tests
+
+test "w198 sql_md_many query plan scans json_each and seeks md_kept primary index" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = w198_ok(store::open_account_db(s.sh, "w198-plan"), "open").db
+  let _ = w198_ok(store::ensure_md_kept(db), "ensure_md_kept")
+  w198_put_md_row(db, "st", "17.1.a.b", "[[\"p\",\"hi\"]]")
+  let keys_json = base_codec::json_stringify(base_codec::json_arr([base_codec::json_str("17.1.a.b")]))
+  let rows = w198_ok(
+    db.all("EXPLAIN QUERY PLAN " + store::sql_md_many(), params=[base_codec::json_str(keys_json), base_codec::json_str("st")]),
+    "explain sql_md_many",
+  )
+  let details : Array[String] = []
+  let mut scan_k = false
+  let mut seek_m = false
+  for r in rows {
+    let d = sql::col_text(r, 3)
+    details.push(d)
+    if d.contains("SCAN k") { scan_k = true }
+    if d.contains("SEARCH m USING INDEX sqlite_autoindex_md_kept_1 (station=? AND key=?)") { seek_m = true }
+    w198_must(!d.contains("SCAN m"), "must not scan md_kept: " + d)
+    w198_must(!d.contains("md_kept_of"), "must not reverse join onto md_kept_of: " + d)
+  }
+  let plan = details.join(" | ")
+  w198_must(scan_k && seek_m, "expected SCAN k + SEARCH m PK index, got: " + plan)
+  db.close()
+  s.dispose()
+}
+
+test "w198 sqlite_shell keeps ran, ran_params, and ran_steps aligned across pop and clear" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = w198_ok(store::open_account_db(s.sh, "w198-ran-align"), "open").db
+  s.ran.clear()
+  let _ = w198_ok(db.all("SELECT ?", params=[base_codec::json_str("first")]), "q1")
+  let _ = w198_ok(db.all("SELECT ? + 1", params=[base_codec::json_int(2)]), "q2")
+  w198_must(s.ran.length() == 2 && s.ran_params.length() == 2 && s.ran_steps.length() == 2, "two statements recorded")
+  // Pop last entry from ran alone while non-empty; next execution must truncate ran_params/ran_steps to match.
+  let _ = s.ran.pop()
+  let _ = w198_ok(db.all("SELECT ? || '!'", params=[base_codec::json_str("third")]), "q3")
+  w198_must(s.ran.length() == 2 && s.ran_params.length() == 2 && s.ran_steps.length() == 2, "aligned after pop")
+  w198_must(s.ran[0] == "SELECT ?" && sql::col_text(s.ran_params[0], 0) == "first", "index 0 preserved")
+  w198_must(s.ran[1] == "SELECT ? || '!'" && sql::col_text(s.ran_params[1], 0) == "third", "index 1 matches q3")
+  // Clear ran alone; next execution must align ran_params/ran_steps back to index 0.
+  s.ran.clear()
+  let _ = w198_ok(db.all("SELECT ?", params=[base_codec::json_str("after-clear")]), "q4")
+  w198_must(s.ran.length() == 1 && s.ran_params.length() == 1 && s.ran_steps.length() == 1, "aligned after clear")
+  w198_must(s.ran[0] == "SELECT ?" && sql::col_text(s.ran_params[0], 0) == "after-clear", "index 0 matches q4")
+  db.close()
+  s.dispose()
+}
+
+test "w198 MdStore kept_many covers dedup, chunking, empty, fallback, error isolation and rollback" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("w198-kept-many")
+  let fail_on_nth : Array[Int] = [0]
+  let many_calls : Array[Int] = [0]
+  let wrapped = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, _op : String, _a : base_codec::Json, _b : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let q = j_str(args, "sql")
+      if op == "sql.all" && q == store::sql_md_many() {
+        many_calls[0] += 1
+        if fail_on_nth[0] > 0 && many_calls[0] == fail_on_nth[0] {
+          return shell::AskResult::Err(shell::ShellError::{ message: "injected kept_many failure" })
+        }
+      }
+      s.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = w198_ok(store::open_account_db(wrapped, "w198-kept-many"), "open").db
+  let _ = w198_ok(store::ensure_md_kept(db), "ensure_md_kept")
+
+  // Seed 250 current-reading trees + 1 older-reading tree (reading 16) for fallback test.
+  let keys : Array[String] = []
+  let jsons : Array[String] = []
+  w198_ok(db.exec("BEGIN"), "begin seed")
+  for i in 0..<250 {
+    let k = store::md_key("tree item " + i.to_string())
+    let j = "[[\"p\",\"body " + i.to_string() + "\"]]"
+    keys.push(k)
+    jsons.push(j)
+    w198_put_md_row(db, "st", k, j)
+  }
+  let miss_with_old = store::md_key("only older reading kept")
+  let old_k = "16" + miss_with_old.slice(miss_with_old.index_of("."), miss_with_old.length())
+  let old_j = "[[\"p\",\"older body\"]]"
+  w198_put_md_row(db, "st", old_k, old_j)
+  let miss_none = store::md_key("absent everywhere")
+  w198_ok(db.exec("COMMIT"), "commit seed")
+
+  // 1) Empty list: 0 SQL, stats untouched.
+  let ms_empty = store::MdStore::new(db, "st")
+  s.ran.clear()
+  many_calls[0] = 0
+  ms_empty.preload([])
+  w198_must(s.ran.length() == 0 && many_calls[0] == 0, "empty preload must run 0 SQL")
+  w198_must(w198_md_stat(ms_empty, "md.kept_rows") == 0L && w198_md_stat(ms_empty, "md.kept_bytes") == 0L, "empty stats")
+
+  // 2) Deduplication: duplicate keys produce 1 statement with unique keys and count rows/bytes once.
+  let ms_dup = store::MdStore::new(db, "st")
+  let rows0 = w198_md_stat(ms_dup, "md.kept_rows")
+  let bytes0 = w198_md_stat(ms_dup, "md.kept_bytes")
+  s.ran.clear()
+  many_calls[0] = 0
+  ms_dup.preload([keys[0], keys[0], keys[1], keys[1], keys[1], keys[2], keys[0]], older=false)
+  w198_must(many_calls[0] == 1, "dedup single call")
+  let mut dup_batch_len = -1
+  for i in 0..<s.ran.length() {
+    if s.ran[i] == store::sql_md_many() {
+      match base_codec::json_parse(sql::col_text(s.ran_params[i], 0)) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(a)) => dup_batch_len = a.length()
+        _ => panic("expected json array param")
+      }
+    }
+  }
+  w198_must(dup_batch_len == 3, "expected 3 deduplicated keys, got " + dup_batch_len.to_string())
+  let expected_bytes = (jsons[0].length() + jsons[1].length() + jsons[2].length()).to_int64()
+  w198_must(w198_md_stat(ms_dup, "md.kept_rows") - rows0 == 3L, "kept_rows counted once per unique key")
+  w198_must(w198_md_stat(ms_dup, "md.kept_bytes") - bytes0 == expected_bytes, "kept_bytes counted once per unique key")
+
+  // 3) Cross-MD_MANY chunking: 250 keys -> 2 chunks (200 + 50).
+  let ms_chunk = store::MdStore::new(db, "st")
+  s.ran.clear()
+  many_calls[0] = 0
+  ms_chunk.preload(keys, older=false)
+  let chunk_lens : Array[Int] = []
+  for i in 0..<s.ran.length() {
+    if s.ran[i] == store::sql_md_many() {
+      match base_codec::json_parse(sql::col_text(s.ran_params[i], 0)) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(a)) => chunk_lens.push(a.length())
+        _ => panic("expected json array param")
+      }
+    }
+  }
+  w198_must(chunk_lens == [200, 50], "expected [200, 50] chunks")
+  w198_must(ms_chunk.get(keys[0], 1000L) == Some(jsons[0]) && ms_chunk.get(keys[249], 1000L) == Some(jsons[249]), "chunked values")
+
+  // 4) Partial missing + older reading fallback.
+  let ms_fb = store::MdStore::new(db, "st")
+  ms_fb.preload([keys[5], miss_with_old, miss_none])
+  w198_must(ms_fb.get(keys[5], 1000L) == Some(jsons[5]), "current hit")
+  w198_must(ms_fb.get(miss_with_old, 1000L) is None, "current miss")
+  w198_must(ms_fb.older_kept(miss_with_old) == Some(old_k), "older reading 16 fallback")
+  w198_must(ms_fb.get(old_k, 1000L) == Some(old_j), "older body loaded")
+  w198_must(ms_fb.older_kept(miss_none) is None, "missing everywhere")
+
+  // 5) SQL error on chunk 2: sets kept_there=false, returns empty, does not pollute stats/tree_max.
+  let ms_err = store::MdStore::new(db, "st")
+  let _ = ms_err.tree_max_from()
+  let erows0 = w198_md_stat(ms_err, "md.kept_rows")
+  let ebytes0 = w198_md_stat(ms_err, "md.kept_bytes")
+  many_calls[0] = 0
+  fail_on_nth[0] = 2
+  ms_err.preload(keys, older=false)
+  fail_on_nth[0] = 0
+  w198_must(w198_md_stat(ms_err, "md.kept_rows") == erows0, "error must not note kept_rows")
+  w198_must(w198_md_stat(ms_err, "md.kept_bytes") == ebytes0, "error must not note kept_bytes")
+  w198_must(ms_err.tree_max() == 0L, "error must not note tree_max")
+  s.ran.clear()
+  w198_must(!ms_err.has(keys[0]) && s.ran.length() == 0, "kept_there=false prevents further SQL")
+
+  // 6) Outer transaction ROLLBACK invalidates cached reads via soon_rollback_count.
+  let ms_rb = store::MdStore::new(db, "st")
+  let uncommitted_k = store::md_key("rolled back tree")
+  let uncommitted_j = "[[\"p\",\"ephemeral\"]]"
+  w198_ok(db.exec("BEGIN"), "begin rollback tx")
+  w198_put_md_row(db, "st", uncommitted_k, uncommitted_j)
+  ms_rb.preload([uncommitted_k], older=false)
+  w198_must(ms_rb.get(uncommitted_k, 1000L) == Some(uncommitted_j), "visible inside tx")
+  let rb0 = db.soon_rollback_count()
+  w198_ok(db.exec("ROLLBACK"), "rollback tx")
+  w198_must(db.soon_rollback_count() == rb0 + 1L, "rollback bumped soon_rollback_count")
+  w198_must(ms_rb.get(uncommitted_k, 1000L) is None, "rollback invalidated cached read")
+
+  db.close()
+  s.dispose()
+}
+
+test "w198 entry_json_shown matches Entry::of_json().shown() across edge cases" {
+  let obj = fn(fs : Array[(String, base_codec::Json)]) -> base_codec::Json { base_codec::json_obj(fs) }
+  let s = fn(v : String) -> base_codec::Json { base_codec::json_str(v) }
+  let cases : Array[base_codec::Json] = [
+    base_codec::json_null(),
+    base_codec::json_bool(true),
+    base_codec::json_int(42),
+    base_codec::json_num(3.14),
+    s("message"),
+    base_codec::json_arr([s("message")]),
+    obj([]),
+    obj([("text", s("no kind"))]),
+    obj([("kind", s("message"))]),
+    obj([("kind", s("message")), ("text", s("hello")), ("authorKind", s("agent"))]),
+    obj([("kind", s("edit")), ("text", s("edited"))]),
+    obj([("kind", s("delete")), ("target", base_codec::json_int(1))]),
+    obj([("kind", s("tool_call"))]),
+    obj([("kind", s(""))]),
+    obj([("kind", base_codec::json_null())]),
+    obj([("kind", base_codec::json_int(1))]),
+    obj([("kind", base_codec::json_bool(true))]),
+    obj([("kind", obj([]))]),
+    obj([("kind", base_codec::json_arr([]))]),
+    obj([("kind", s("message")), ("letter", base_codec::json_null())]),
+    obj([("kind", s("message")), ("letter", base_codec::json_bool(false))]),
+    obj([("kind", s("message")), ("letter", base_codec::json_bool(true))]),
+    obj([("kind", s("message")), ("letter", base_codec::json_int(1))]),
+    obj([("kind", s("message")), ("letter", s("not obj"))]),
+    obj([("kind", s("message")), ("letter", base_codec::json_arr([]))]),
+    obj([("kind", s("message")), ("letter", obj([]))]),
+    obj([("kind", s("message")), ("letter", obj([("from", s("u1@example.com"))]))]),
+    // Letter before kind
+    obj([("letter", obj([("from", s("s"))])), ("kind", s("message"))]),
+    obj([("letter", base_codec::json_null()), ("kind", s("message"))]),
+    obj([("letter", s("x")), ("kind", s("message"))]),
+    obj([("letter", obj([])), ("kind", s("edit"))]),
+    // Duplicate keys: first occurrence must win
+    obj([("kind", s("edit")), ("kind", s("message"))]),
+    obj([("kind", s("message")), ("kind", s("edit"))]),
+    obj([("kind", base_codec::json_int(1)), ("kind", s("message"))]),
+    obj([("kind", s("message")), ("kind", base_codec::json_null())]),
+    obj([("kind", s("message")), ("letter", obj([])), ("letter", base_codec::json_null())]),
+    obj([("kind", s("message")), ("letter", base_codec::json_null()), ("letter", obj([]))]),
+    obj([("letter", obj([("a", base_codec::json_int(1))])), ("letter", base_codec::json_bool(false)), ("kind", s("message"))]),
+    obj([("letter", base_codec::json_bool(false)), ("letter", obj([("a", base_codec::json_int(1))])), ("kind", s("message"))]),
+    obj([("text", s("t")), ("notice", obj([("words", s("w"))])), ("attachments", base_codec::json_arr([obj([])])), ("letter", base_codec::json_null()), ("kind", s("message")), ("letter", obj([])), ("kind", s("edit"))]),
+  ]
+  for i in 0..<cases.length() {
+    let j = cases[i]
+    let got = store::entry_json_shown(j)
+    let want = store::Entry::of_json(i, j).shown()
+    w198_must(got == want, "case " + i.to_string() + ": " + base_codec::json_stringify(j))
+  }
+  // 50 deterministic pseudo-random combinations with duplicate keys and varying order.
+  let kind_vals : Array[base_codec::Json] = [s("message"), s("edit"), s("delete"), base_codec::json_null(), base_codec::json_int(7)]
+  let letter_vals : Array[base_codec::Json] = [base_codec::json_null(), obj([]), obj([("id", s("l1"))]), s("x"), base_codec::json_bool(true)]
+  let mut seed = 1982026L
+  for i in 0..<50 {
+    let fields : Array[(String, base_codec::Json)] = []
+    seed = seed * 6364136223846793005L + 1442695040888963407L
+    let nf = ((seed >> 32).abs() % 6L).to_int()
+    for _ in 0..<nf {
+      seed = seed * 6364136223846793005L + 1442695040888963407L
+      let pick = ((seed >> 32).abs() % 4L).to_int()
+      seed = seed * 6364136223846793005L + 1442695040888963407L
+      let vidx = ((seed >> 32).abs() % 5L).to_int()
+      if pick == 0 {
+        fields.push(("kind", kind_vals[vidx]))
+      } else if pick == 1 {
+        fields.push(("letter", letter_vals[vidx]))
+      } else if pick == 2 {
+        fields.push(("text", s("body")))
+      } else {
+        fields.push(("authorKind", s("agent")))
+      }
+    }
+    let j = base_codec::json_obj(fields)
+    w198_must(
+      store::entry_json_shown(j) == store::Entry::of_json(i, j).shown(),
+      "fuzz " + i.to_string() + ": " + base_codec::json_stringify(j),
+    )
+  }
+}
+
+fn w198_ref_cap(raw : Array[(Int, base_codec::Json)], older : Bool) -> (Array[(Int, base_codec::Json)], Option[Int], Option[Int]) {
+  let mut shown = 0
+  let mut start = 0
+  let mut stop = raw.length()
+  let mut last : Option[Int] = None
+  let mut first : Option[Int] = None
+  for i in 0..<raw.length() {
+    let pos = if older { i } else { raw.length() - i - 1 }
+    let (n, item) = raw[pos]
+    if store::Entry::of_json(n, item).shown() {
+      shown += 1
+      if shown > 150 {
+        if older {
+          stop = pos
+          last = Some(raw[pos - 1].0)
+        } else {
+          start = pos + 1
+        }
+        break
+      }
+    }
+  }
+  if stop > start { first = Some(raw[start].0) }
+  let out : Array[(Int, base_codec::Json)] = []
+  for i in start..<stop { out.push(raw[i]) }
+  (out, first, last)
+}
+
+fn w198_ref_has_shown(raw : Array[(Int, base_codec::Json)]) -> Bool {
+  for pair in raw {
+    if store::Entry::of_json(pair.0, pair.1).shown() { return true }
+  }
+  false
+}
+
+fn w198_msg_json(n : Int, kind : String, text : String, is_letter : Bool) -> String {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("n", base_codec::json_int(n)),
+    ("kind", base_codec::json_str(kind)),
+    ("authorKind", base_codec::json_str("agent")),
+    ("author", base_codec::json_str("bot")),
+    ("ts", base_codec::json_str("1." + n.to_string())),
+    ("text", base_codec::json_str(text)),
+    ("at", base_codec::json_int64(1000L + n.to_int64())),
+  ]
+  if kind == "edit" || kind == "delete" {
+    fields.push(("target", base_codec::json_int(1)))
+  }
+  if is_letter {
+    fields.push(("letter", base_codec::json_obj([("from", base_codec::json_str("u1@example.com"))])))
+  }
+  base_codec::json_stringify(base_codec::json_obj(fields))
+}
+
+fn w198_entries_hash(raw : Array[(Int, base_codec::Json)]) -> (Int, String) {
+  let mut h : Int64 = -3750763034362895579L
+  let mut total_b = 0
+  for pair in raw {
+    let line = pair.0.to_string() + ":" + base_codec::json_stringify(pair.1) + "\n"
+    total_b += line.to_bytes().length()
+    h = w198_fnv_update(h, line)
+  }
+  (total_b, w198_hex64(h))
+}
+
+test "w198 call_chat_older end-to-end parity with cap_chat_window, raw_has_shown, gaps and asked bounds" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("w198-older-e2e")
+  let db = w198_ok(store::open_account_db(s.sh, "w198-older-e2e"), "open").db
+  let _ = w198_ok(store::ensure_md_kept(db), "ensure_md_kept")
+  let ws = "ws1"
+  let st = "ws1/st"
+  let core = ClientCore::new(ws, st, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core.membership.set_unauthenticated(false)
+  let _ = core.membership.bind_station(ws, st)
+
+  // Seed 220 entries (n=1..120 messages, n=121..220 mixed messages/edits/letters/deletes).
+  let held : Array[(Int, String)] = []
+  w198_ok(db.exec("BEGIN"), "begin entries")
+  for n in 1..=220 {
+    let (kind, is_letter) = if n <= 120 {
+      ("message", false)
+    } else if n % 10 == 0 {
+      ("message", true)
+    } else if n % 2 == 0 {
+      ("message", false)
+    } else if n % 5 == 0 {
+      ("delete", false)
+    } else {
+      ("edit", false)
+    }
+    let text = "item " + n.to_string()
+    held.push((n, w198_msg_json(n, kind, text, is_letter)))
+    if kind == "message" && !is_letter {
+      w198_put_md_row(db, st, store::md_key(text), "[[\"p\",\"" + text + "\"]]")
+    }
+  }
+  w198_ok(db.exec("COMMIT"), "commit md rows")
+  let _ = w198_ok(store::log_put(db, "entry", st, 7, held), "log_put")
+
+  // Helper to check call_chat_older + page window against reference Entry::of_json().shown().
+  let make_params = fn(before_unused : Int, rows_opt : Option[Int]) -> base_codec::Json {
+    let _ = before_unused
+    let fs : Array[(String, base_codec::Json)] = [
+      ("station", base_codec::json_str(st)),
+      ("thread", base_codec::json_int(7)),
+    ]
+    match rows_opt {
+      Some(r) => fs.push(("rows", base_codec::json_int(r)))
+      None => ()
+    }
+    base_codec::json_obj(fs)
+  }
+
+  // Case 1: prior + current > 150 shown messages -> cap_chat_window trims at 150 shown messages.
+  let p = core.open_chat_page(st, 7, true)
+  let current_raw : Array[(Int, base_codec::Json)] = []
+  for n in 121..=220 {
+    let j = match base_codec::json_parse(held[n - 1].1) { base_codec::JsonParseResult::Ok(v) => v; _ => base_codec::json_null() }
+    current_raw.push((n, j))
+  }
+  p.entries = Some(current_raw)
+  p.first = Some(121)
+  p.last = Some(220)
+  let (prior_ref, _) = w198_ok(store::older_chat_entries(core.md_store_for(st), 7, 121, Some(150)), "ref prior")
+  let combined_ref : Array[(Int, base_codec::Json)] = []
+  for pair in prior_ref { combined_ref.push(pair) }
+  for pair in current_raw { combined_ref.push(pair) }
+  let (want_entries, want_first, want_last) = w198_ref_cap(combined_ref, true)
+  w198_must(want_entries.length() < combined_ref.length(), "case 1 must trim > 150 shown")
+  let ev1 = core.call_chat_older(1L, make_params(121, Some(150)))
+  match ev1 {
+    Some(protocol::CoreEvent::Ok(1L, body, _)) => {
+      let want_more = want_first.unwrap_or(1) > 1
+      w198_must(base_codec::json_get(body, "more") is Some(base_codec::Json::Bool(b)) && b == want_more, "case 1 more")
+    }
+    _ => panic("case 1 expected immediate Ok")
+  }
+  let got_entries = p.entries.unwrap_or([])
+  w198_must(p.first == want_first && p.last == want_last, "case 1 first/last mismatch")
+  w198_must(w198_entries_hash(got_entries) == w198_entries_hash(want_entries), "case 1 byte/fnv parity")
+
+  // Case 2: asked=None (limit=50).
+  let p2 = core.open_chat_page(st, 7, true)
+  p2.entries = Some(current_raw)
+  p2.first = Some(121)
+  p2.last = Some(220)
+  let ev2 = core.call_chat_older(2L, make_params(121, None))
+  w198_must(ev2 is Some(protocol::CoreEvent::Ok(2L, _, _)), "case 2 Ok")
+  w198_must(p2.first == Some(71), "case 2 asked=None moved back 50")
+
+  // Case 3: asked=Some(30) in mixed tail.
+  let p3 = core.open_chat_page(st, 7, true)
+  let tail3 : Array[(Int, base_codec::Json)] = []
+  for n in 200..=220 {
+    let j = match base_codec::json_parse(held[n - 1].1) { base_codec::JsonParseResult::Ok(v) => v; _ => base_codec::json_null() }
+    tail3.push((n, j))
+  }
+  p3.entries = Some(tail3)
+  p3.first = Some(200)
+  p3.last = Some(220)
+  let ev3 = core.call_chat_older(3L, make_params(200, Some(30)))
+  w198_must(ev3 is Some(protocol::CoreEvent::Ok(3L, _, _)), "case 3 Ok")
+  w198_must(p3.first.unwrap_or(200) < 200, "case 3 advanced before 200")
+
+  // Case 4: raw_has_shown parity (letters/edits only => false; with message => true).
+  let only_hidden : Array[(Int, base_codec::Json)] = [
+    (1, match base_codec::json_parse(w198_msg_json(1, "edit", "e", false)) { base_codec::JsonParseResult::Ok(v) => v; _ => base_codec::json_null() }),
+    (2, match base_codec::json_parse(w198_msg_json(2, "message", "l", true)) { base_codec::JsonParseResult::Ok(v) => v; _ => base_codec::json_null() }),
+  ]
+  w198_must(!raw_has_shown(only_hidden) && !w198_ref_has_shown(only_hidden), "hidden only false")
+  let with_msg : Array[(Int, base_codec::Json)] = [
+    only_hidden[0],
+    (3, match base_codec::json_parse(w198_msg_json(3, "message", "m", false)) { base_codec::JsonParseResult::Ok(v) => v; _ => base_codec::json_null() }),
+  ]
+  w198_must(raw_has_shown(with_msg) && w198_ref_has_shown(with_msg), "with message true")
+
+  // Case 5: gap at n=185 stops at 186 and does not cross.
+  let _ = w198_ok(db.run("DELETE FROM entry WHERE n = 185"), "delete 185")
+  let p5 = core.open_chat_page(st, 7, true)
+  p5.entries = Some(tail3)
+  p5.first = Some(200)
+  p5.last = Some(220)
+  let ev5 = core.call_chat_older(5L, make_params(200, Some(30)))
+  w198_must(ev5 is Some(protocol::CoreEvent::Ok(5L, _, _)), "case 5 Ok")
+  w198_must(p5.first == Some(186), "case 5 stops at gap 185 -> first=186, got " + p5.first.unwrap_or(-1).to_string())
+
+  // Case 6: before <= 1 returns more=false immediately.
+  let p6 = core.open_chat_page(st, 7, true)
+  p6.entries = Some([current_raw[0]])
+  p6.first = Some(1)
+  p6.last = Some(1)
+  match core.call_chat_older(6L, make_params(1, Some(30))) {
+    Some(protocol::CoreEvent::Ok(6L, body, _)) => w198_must(base_codec::json_get(body, "more") is Some(base_codec::Json::Bool(false)), "case 6 more=false")
+    _ => panic("case 6 expected Ok(more=false)")
+  }
+
+  db.close()
+  s.dispose()
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Minimal streaming `sqlite_ffi`-backed `sql::SqlDriver` for real native 4 KiB WAL disk benchmarks (S2/S3).
+
+struct W198Idle {
+  sql : String
+  stmt : sqlite_ffi::Stmt
+  print : sqlite_ffi::Print
+}
+
+struct W198Drv {
+  db : sqlite_ffi::Db
+  idle : Array[W198Idle]
+  col_len : Ptr
+  mut calls : Int64
+  mut vm_steps : Int64
+  mut active_stmt : Array[sqlite_ffi::Stmt]
+}
+
+fn w198_drv_bind(st : sqlite_ffi::Stmt, i : Int, p : sql::SqlParam) -> Int {
+  match p {
+    sql::SqlParam::Null => st.bind_null(i)
+    sql::SqlParam::Int(n) => st.bind_int64(i, n.to_int64())
+    sql::SqlParam::Int64(n) => st.bind_int64(i, n)
+    sql::SqlParam::Double(d) => st.bind_double(i, d)
+    sql::SqlParam::Text(t) => st.bind_text(i, t)
+    sql::SqlParam::Blob(b) => st.bind_blob(i, b)
+  }
+}
+
+fn w198_drv_take(d : W198Drv, q : String) -> Result[(sqlite_ffi::Stmt, sqlite_ffi::Print), shell::ShellError] {
+  let mut i = d.idle.length()
+  while i > 0 {
+    i -= 1
+    if d.idle[i].sql == q {
+      let w = d.idle.remove(i)
+      return Ok((w.stmt, w.print))
+    }
+  }
+  match d.db.prepare(q) {
+    Ok(st) => Ok((st, sqlite_ffi::print_of(q)))
+    Err(e) => Err(shell::ShellError::{ message: e.message })
+  }
+}
+
+fn w198_drv_keep(d : W198Drv, q : String, st : sqlite_ffi::Stmt, print : sqlite_ffi::Print) -> Unit {
+  if st.reset() == sqlite_ffi::SQLITE_OK && st.clear_bindings() == sqlite_ffi::SQLITE_OK {
+    if d.idle.length() >= 96 {
+      let _ = d.idle.remove(0).stmt.finalize()
+    }
+    d.idle.push(W198Idle::{ sql: q, stmt: st, print })
+  } else {
+    let _ = st.finalize()
+  }
+}
+
+fn w198_drv_col_json(st : sqlite_ffi::Stmt, i : Int, col_len : Ptr) -> base_codec::Json {
+  let t = st.column_type(i)
+  if t == sqlite_ffi::COL_INTEGER {
+    base_codec::json_int64(st.column_int64(i))
+  } else if t == sqlite_ffi::COL_FLOAT {
+    base_codec::json_num(st.column_double(i))
+  } else if t == sqlite_ffi::COL_TEXT {
+    base_codec::json_str(st.column_text_with(i, col_len))
+  } else {
+    base_codec::json_null()
+  }
+}
+
+fn w198_drv_new(path : String) -> W198Drv {
+  let flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE | sqlite_ffi::OPEN_NO_MUTEX
+  let db = match sqlite_ffi::Db::open(path, flags, busy_timeout_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("open wal db: " + e.message)
+  }
+  match db.exec("PRAGMA temp_store=MEMORY; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0") {
+    Ok(_) => ()
+    Err(e) => panic("pragma: " + e.message)
+  }
+  W198Drv::{ db, idle: [], col_len: sqlite_ffi::alloc_len_buf(), calls: 0L, vm_steps: 0L, active_stmt: [] }
+}
+
+fn w198_drv_close(d : W198Drv) -> Unit {
+  for w in d.idle { let _ = w.stmt.finalize() }
+  d.idle.clear()
+  let _ = d.db.close()
+  sqlite_ffi::free_ptr(d.col_len)
+}
+
+fn w198_drv_install(d : W198Drv) -> Unit {
+  let cols = sql::SqlCols::{
+    count: fn(_h : Int64) -> Int { d.active_stmt[0].column_count() },
+    kind: fn(_h : Int64, i : Int) -> Int { d.active_stmt[0].column_type(i) },
+    int64: fn(_h : Int64, i : Int) -> Int64 { d.active_stmt[0].column_int64(i) },
+    double: fn(_h : Int64, i : Int) -> Double { d.active_stmt[0].column_double(i) },
+    text: fn(_h : Int64, i : Int) -> String { d.active_stmt[0].column_text_with(i, d.col_len) },
+  }
+  let drv = sql::SqlDriver::{
+    open: fn(_dir : String, _name : String) -> Result[Int, shell::ShellError] { Ok(1) },
+    attach: fn(_p : String, _c : Bool, _w : Int) -> Result[Int, shell::ShellError] { Err(shell::ShellError::{ message: "unsupported" }) },
+    delete_db: fn(_dir : String, _name : String) -> Result[Unit, shell::ShellError] { Ok(()) },
+    close: fn(_id : Int) -> Unit {},
+    exec: fn(_id : Int, q : String) -> Result[Unit, shell::ShellError] {
+      d.calls += 1L
+      match d.db.exec(q) { Ok(_) => Ok(()); Err(e) => Err(shell::ShellError::{ message: e.message }) }
+    },
+    run: fn(_id : Int, q : String, ps : Array[sql::SqlParam], _b : Option[sql::Budget]) -> Result[Int, shell::ShellError] {
+      d.calls += 1L
+      let t0 = clock_monotonic_us()
+      let (st, pr) = match w198_drv_take(d, q) { Ok(v) => v; Err(e) => return Err(e) }
+      let entry = d.db.meter_entry(pr)
+      for i in 0..<ps.length() {
+        let rc = w198_drv_bind(st, i + 1, ps[i])
+        if rc != sqlite_ffi::SQLITE_OK { let _ = st.finalize(); return Err(shell::ShellError::{ message: d.db.errmsg() }) }
+      }
+      let rc = st.step()
+      let now = clock_monotonic_us()
+      d.vm_steps += st.meter_note(d.db, entry, now - t0, now, false)
+      let ch = d.db.changes()
+      if rc == sqlite_ffi::SQLITE_DONE {
+        w198_drv_keep(d, q, st, pr)
+        Ok(ch)
+      } else {
+        let msg = d.db.errmsg()
+        let _ = st.finalize()
+        Err(shell::ShellError::{ message: msg })
+      }
+    },
+    all: fn(_id : Int, q : String, ps : Array[sql::SqlParam], _b : Option[sql::Budget]) -> Result[Array[Array[base_codec::Json]], shell::ShellError] {
+      d.calls += 1L
+      let t0 = clock_monotonic_us()
+      let (st, pr) = match w198_drv_take(d, q) { Ok(v) => v; Err(e) => return Err(e) }
+      let entry = d.db.meter_entry(pr)
+      for i in 0..<ps.length() {
+        let rc = w198_drv_bind(st, i + 1, ps[i])
+        if rc != sqlite_ffi::SQLITE_OK { let _ = st.finalize(); return Err(shell::ShellError::{ message: d.db.errmsg() }) }
+      }
+      let n = st.column_count()
+      let out : Array[Array[base_codec::Json]] = []
+      while true {
+        let rc = st.step()
+        if rc == sqlite_ffi::SQLITE_ROW {
+          let row : Array[base_codec::Json] = []
+          for i in 0..<n { row.push(w198_drv_col_json(st, i, d.col_len)) }
+          out.push(row)
+        } else if rc == sqlite_ffi::SQLITE_DONE {
+          break
+        } else {
+          let msg = d.db.errmsg()
+          let now = clock_monotonic_us()
+          d.vm_steps += st.meter_note(d.db, entry, now - t0, now, false)
+          let _ = st.finalize()
+          return Err(shell::ShellError::{ message: msg })
+        }
+      }
+      let now = clock_monotonic_us()
+      d.vm_steps += st.meter_note(d.db, entry, now - t0, now, false)
+      w198_drv_keep(d, q, st, pr)
+      Ok(out)
+    },
+    query_each: fn(_id : Int, q : String, ps : Array[sql::SqlParam], on_row : (sql::SqlRow) -> Bool, _b : Option[sql::Budget]) -> Result[Unit, shell::ShellError] {
+      d.calls += 1L
+      let t0 = clock_monotonic_us()
+      let (st, pr) = match w198_drv_take(d, q) { Ok(v) => v; Err(e) => return Err(e) }
+      let entry = d.db.meter_entry(pr)
+      for i in 0..<ps.length() {
+        let rc = w198_drv_bind(st, i + 1, ps[i])
+        if rc != sqlite_ffi::SQLITE_OK { let _ = st.finalize(); return Err(shell::ShellError::{ message: d.db.errmsg() }) }
+      }
+      d.active_stmt = [st]
+      let row = sql::SqlRow::standing(st.handle, cols)
+      while true {
+        let rc = st.step()
+        if rc == sqlite_ffi::SQLITE_ROW {
+          if !on_row(row) { break }
+        } else if rc == sqlite_ffi::SQLITE_DONE {
+          break
+        } else {
+          let msg = d.db.errmsg()
+          d.active_stmt = []
+          let now = clock_monotonic_us()
+          d.vm_steps += st.meter_note(d.db, entry, now - t0, now, false)
+          let _ = st.finalize()
+          return Err(shell::ShellError::{ message: msg })
+        }
+      }
+      d.active_stmt = []
+      let now = clock_monotonic_us()
+      d.vm_steps += st.meter_note(d.db, entry, now - t0, now, false)
+      w198_drv_keep(d, q, st, pr)
+      Ok(())
+    },
+    in_transaction: fn(_id : Int) -> Result[Bool, shell::ShellError] { Ok(!d.db.autocommit()) },
+    begin: fn(_id : Int, _b : sql::Budget) -> Result[Unit, shell::ShellError] { Err(shell::ShellError::{ message: "unsupported" }) },
+    end: fn(_id : Int, _c : Bool) -> Result[base_codec::Json, shell::ShellError] { Err(shell::ShellError::{ message: "unsupported" }) },
+    meter: fn(_take : Bool) -> Result[base_codec::Json, shell::ShellError] { Ok(base_codec::json_obj([])) },
+    total: fn() -> (Int64, Int64) { (d.calls, 0L) },
+    cache_misses: fn() -> Int64 { d.db.cache_misses() },
+    turn_top: fn(_ms : Int64) -> base_codec::Json { base_codec::json_obj([("top", base_codec::json_arr([]))]) },
+    open_wal_bytes: fn(_id : Int) -> Int64 { 0L },
+  }
+  sql::register_native_driver(Some(drv))
+}
+
+fn w198_file_bytes(path : String) -> Int64 {
+  psd_bytes(path)
+}
+
+fn w198_bench_s1(arm : String) -> Unit {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = w198_tmpdir() + "/w198-s1-" + arm + "-" + w198_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file("w198s1", path)
+  let db = w198_ok(store::open_account_db(sh.sh, "w198s1"), "open").db
+  let _ = w198_ok(store::ensure_md_kept(db), "ensure_md_kept")
+  w198_ok(db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0"), "pragma")
+  w198_must(sql::col_int(w198_ok(db.all("PRAGMA page_size"), "page_size")[0], 0) == 4096, "4 KiB page")
+
+  let all_keys : Array[String] = []
+  w198_ok(db.exec("BEGIN"), "begin seed s1")
+  for i in 0..<400 {
+    let k = store::md_key("s1 tree message " + i.to_string())
+    let body = w198_pad("x" + (i % 9).to_string(), 200 + (i % 7) * 90)
+    all_keys.push(k)
+    w198_put_md_row(db, "st", k, "[[\"p\",\"" + body + "\"]]")
+  }
+  w198_ok(db.exec("COMMIT"), "commit seed s1")
+  let _ = w198_ok(db.all("PRAGMA wal_checkpoint(TRUNCATE)"), "truncate")
+
+  // Build mixed-length batches: 15/23/31/41/57/120 + 250-key cross-chunk, plus 110 distinct lengths (10..119)
+  // to exceed the 96-slot prepared-statement cache and replicate production statement-cache misses.
+  let batches : Array[Array[String]] = []
+  for sz in [15, 23, 31, 41, 57, 120, 250] {
+    let b : Array[String] = []
+    for j in 0..<sz { b.push(all_keys[(j * 3 + sz) % 400]) }
+    batches.push(b)
+  }
+  for d in 0..<110 {
+    let sz = 10 + d
+    let b : Array[String] = []
+    for j in 0..<sz { b.push(all_keys[(j + d * 5) % 400]) }
+    batches.push(b)
+  }
+
+  let wal0 = w198_file_bytes(path + "-wal")
+  sh.ran.clear()
+  sh.ran_steps.clear()
+  let mut h : Int64 = -3750763034362895579L
+  let mut out_len = 0
+  let t0 = clock_monotonic_us()
+  for b in batches {
+    let ms = store::MdStore::new(db, "st")
+    ms.preload(b, older=false)
+    for k in b {
+      let v = ms.get(k, 1000L).unwrap_or("")
+      out_len += v.length()
+      h = w198_fnv_update(h, k + ":" + v + ";")
+    }
+  }
+  let tot_us = clock_monotonic_us() - t0
+  let sql_n = sh.ran.length()
+  let mut steps = 0L
+  for st_n in sh.ran_steps { steps += st_n }
+  let wal_d = w198_file_bytes(path + "-wal") - wal0
+  w198_say(
+    "W198 S1_kept_many_varied arm=" + arm + " tot_us=" + tot_us.to_string() + " sql=" + sql_n.to_string() +
+    " vm_steps=" + steps.to_string() + " wal_b=" + wal_d.to_string() + " out_len=" + out_len.to_string() + " fnv=" + w198_hex64(h),
+  )
+  db.close()
+  sh.dispose()
+  w198_cleanup_db(path)
+}
+
+fn w198_bench_older_scene(arm : String, scene : String, gap_at : Option[Int]) -> Unit {
+  let rt = effect::Runtime::new()
+  let path = w198_tmpdir() + "/w198-" + scene + "-" + arm + "-" + w198_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sqlite_shell::seed_empty_account_file(path)
+  let drv = w198_drv_new(path)
+  w198_drv_install(drv)
+  let sh = shell::Shell::with_hooks(
+    rt,
+    0L,
+    fn(_id : Int64, _op : String, _a : base_codec::Json, _b : Option[Bytes]) -> Unit {},
+    fn(op : String, _a : base_codec::Json) -> shell::AskResult {
+      shell::AskResult::Err(shell::ShellError::{ message: "unexpected shell ask " + op })
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+    fn(_ms : Int64) -> Option[Bytes] { None },
+    direct_sql_dir=Some("/tmp"),
+  )
+  let db = w198_ok(store::open_account_db(sh, "w198"), "open").db
+  w198_must(db.use_native, "native streaming driver active")
+  let _ = w198_ok(store::ensure_md_kept(db), "ensure_md_kept")
+  w198_must(sql::col_int(w198_ok(db.all("PRAGMA page_size"), "page_size")[0], 0) == 4096, "4 KiB page")
+
+  let held : Array[(Int, String)] = []
+  let current_tail : Array[(Int, base_codec::Json)] = []
+  w198_ok(db.exec("BEGIN"), "begin seed older")
+  for n in 1..=240 {
+    let is_msg = n % 10 == 0 || n % 10 == 3 || n % 10 == 7
+    let kind = if is_msg { "message" } else if n % 5 == 0 { "tool_call" } else { "edit" }
+    let text = if is_msg { "shown reply " + n.to_string() + " " + w198_pad("m", 120) } else { "hidden step " + n.to_string() + " " + w198_pad("e", 220) }
+    let raw_str = w198_msg_json(n, kind, text, false)
+    if gap_at != Some(n) {
+      held.push((n, raw_str))
+    }
+    if is_msg {
+      w198_put_md_row(db, "st", store::md_key(text), "[[\"p\",\"" + w198_pad("t" + n.to_string(), 160) + "\"]]")
+    }
+    if n >= 200 {
+      let j = match base_codec::json_parse(raw_str) { base_codec::JsonParseResult::Ok(v) => v; _ => base_codec::json_null() }
+      current_tail.push((n, j))
+    }
+  }
+  w198_ok(db.exec("COMMIT"), "commit seed md")
+  let _ = w198_ok(store::log_put(db, "entry", "st", 7, held), "log_put")
+  let _ = w198_ok(db.all("PRAGMA wal_checkpoint(TRUNCATE)"), "truncate")
+
+  let wal0 = w198_file_bytes(path + "-wal")
+  drv.calls = 0L
+  drv.vm_steps = 0L
+  let mut h : Int64 = -3750763034362895579L
+  let mut out_len = 0
+  let t0 = clock_monotonic_us()
+  let pg = ChatPage::new(true)
+  for _ in 0..<200 {
+    let md = store::MdStore::new(db, "st")
+    let (prior, more) = w198_ok(store::older_chat_entries(md, 7, 200, Some(30)), "older")
+    let has_shown = raw_has_shown(prior)
+    let combined : Array[(Int, base_codec::Json)] = []
+    for row in prior { combined.push(row) }
+    for row in current_tail { combined.push(row) }
+    pg.first = Some(200)
+    pg.last = Some(240)
+    pg.entries = Some(combined)
+    cap_chat_window(pg, combined, true)
+    let (lb, fh) = w198_entries_hash(pg.entries.unwrap_or([]))
+    out_len += lb
+    h = w198_fnv_update(h, (if more { "1" } else { "0" }) + (if has_shown { "1" } else { "0" }) + fh)
+  }
+  let tot_us = clock_monotonic_us() - t0
+  let wal_d = w198_file_bytes(path + "-wal") - wal0
+  w198_say(
+    "W198 " + scene + " arm=" + arm + " tot_us=" + tot_us.to_string() + " sql=" + drv.calls.to_string() +
+    " vm_steps=" + drv.vm_steps.to_string() + " wal_b=" + wal_d.to_string() + " out_len=" + out_len.to_string() + " fnv=" + w198_hex64(h),
+  )
+  db.close()
+  sql::register_native_driver(None)
+  w198_drv_close(drv)
+  w198_cleanup_db(path)
+}
+
+test "w198 dual-binary AB/BA release benchmark (W198_BENCH_BIN)" {
+  let arm = match w198_env_str("W198_BENCH_BIN") {
+    Some(a) => a
+    None => return
+  }
+  w198_bench_s1(arm)
+  w198_bench_older_scene(arm, "S2_chat_older_dense", None)
+  w198_bench_older_scene(arm, "S3_chat_older_gap", Some(185))
+}

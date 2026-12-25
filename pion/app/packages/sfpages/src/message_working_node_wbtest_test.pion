@@ -327,3 +327,120 @@ test "an agent at work whose station is offline: no clock going, a still ring, w
   if t.find(sfbase::elapsed(65000.0)) is Some(_) { panic("the turn's clock still shows while offline") }
   if !(t.audit() == []) { panic("audit") }
 }
+
+///|
+test "working status words use monospace for model, tool and fallback states" {
+  let agent = work_view([work_agent_json()]).agents[0]
+  let requesting = Some(work_live("Requesting", key="requesting"))
+  let queued = sfbase::Agent::{ ..agent, cap_queued: true }
+  let waiting = sfbase::Agent::{ ..agent, wait: Some((work_now, Some(60.0), "Waiting")) }
+  for entry in [
+    (working_said(agent, requesting), "requesting"),
+    (working_said(agent, Some(work_live("Running", key="running", mono=true))), "running"),
+    (working_said(agent, Option::None), "busy"),
+    (working_said(waiting, requesting), "wait"),
+    (working_said(queued, requesting), "queued"),
+    (working_said(agent, requesting, offline=true), "offline"),
+  ] {
+    let (said, key) = entry
+    if said.key != key || !said.mono { panic("expected monospace for " + key) }
+  }
+}
+
+///|
+test "working words keep both rendered runs monospaced through a model to tool morph" {
+  let live = signals::signal(Some(work_live("Requesting", key="requesting")))
+  let steadies = ActivitySteadies::new()
+  let t = work_unclocked(work_src(live, []), steadies, signals::signal(Option::None))
+  let check_run = fn(words : String) {
+    let tree = collections::opt_unwrap(ui::view_tree())
+    for node in tree.drawn() {
+      for run in node.runs {
+        if run.text == words {
+          if !run.mono { panic("proportional run: " + words) }
+          return
+        }
+      }
+    }
+    panic("missing run: " + words)
+  }
+  t.run_for(steady_dwell_ms * 2.0)
+  check_run("Requesting")
+  live.set(Some(work_live("Running", key="running", mono=true)))
+  t.run_for(glyphs_step_ms)
+  t.run_for(glyphs_new_due(steadies) - t.time() + glyphs_step_ms)
+  let shown = collections::opt_unwrap(collections::ordered_map_get_mapkey(steadies.rows, "act:s-c1")).shown.untracked()
+  if shown.was != "Requesting" || !shown.was_mono || shown.said.words != "Running" || !shown.said.mono {
+    panic("expected monospaced Requesting and Running during the morph")
+  }
+  check_run("Requesting")
+  check_run("Running")
+  t.run_for(ui::move_most_ms)
+  check_run("Running")
+  let faults = t.audit()
+  if faults != [] { panic("settled working row: " + faults.join(" | ")) }
+}
+
+///|
+test "working clock marks model and tool steps stuck only past their respective limits" {
+  for step in [(false, 5.0), (true, 15.0)] {
+    let (call, minutes) = step
+    let limit = minutes * 60000.0
+    for boundary in [(limit, false), (limit + 1.0, true)] {
+      let (elapsed, stuck) = boundary
+      let (_, actual) = working_turn_clock(work_now, Some(work_now), Some(work_now), call, work_now + elapsed)
+      if actual != stuck { panic("wrong stuck threshold") }
+    }
+  }
+}
+
+///|
+test "working clock clamps stale progress timestamps to the current turn start" {
+  let m = 60000.0
+  let now = work_now
+  // A new turn starting before the new user entry or phase arrives still sees the previous turn's lastProgressAt.
+  let (w0, s0) = working_turn_clock(now - 5000.0, Option::None, Some(now - 465.0 * m), false, now)
+  if s0 || w0 != sfbase::elapsed(5000.0) { panic("new turn with stale lastProgressAt: " + w0) }
+  // Stale step and lastProgressAt both older than the turn start stay bounded by the turn start.
+  for call in [false, true] {
+    let (w1, s1) = working_turn_clock(now - 10000.0, Some(now - 465.0 * m), Some(now - 465.0 * m), call, now)
+    if s1 || w1 != sfbase::elapsed(10000.0) { panic("stale step and moved: " + w1) }
+  }
+  // Minute-floored lastProgressAt slightly earlier than turn start does not trigger stuck early.
+  let (w2, s2) = working_turn_clock(now - 270000.0, Option::None, Some(now - 320000.0), false, now)
+  if s2 || w2 != sfbase::elapsed(270000.0) { panic("floored lastProgressAt: " + w2) }
+  // A turn that genuinely ran past the limit clamps stuck minutes to the turn duration, never the prior turn.
+  let (w3, s3) = working_turn_clock(now - 100.0 * m, Option::None, Some(now - 465.0 * m), false, now)
+  if !s3 || w3 != sf::t("web-main.activity.stuck", args=[("minutes", "100")]) { panic("clamped stuck minutes: " + w3) }
+}
+
+///|
+test "working_said_node keeps indeterminate wait calm past 5 minutes instead of marking stuck" {
+  let m = 60000.0
+  let wait_obj = codec::Json::Object(collections::ordered_map_from_array([
+    ("since", codec::Json::Number(work_now - 10.0 * m, Option::None)),
+    ("seconds", codec::Json::Null),
+    ("text", codec::Json::String("等待：office-mac-01 重连")),
+  ]))
+  let view = work_view([work_agent_json(wait=Some(wait_obj))])
+  let live_now = codec::Json::Object(collections::ordered_map_from_array([
+    ("activity", codec::Json::Object(collections::ordered_map_from_array([
+      ("now", codec::Json::Object(collections::ordered_map_from_array([
+        ("text", codec::Json::String("读 chat_rows.mbt")),
+        ("key", codec::Json::String("read")),
+        ("since", codec::Json::Number(work_now - 10.0 * m, Option::None)),
+        ("lastProgressAt", codec::Json::Number(work_now - 10.0 * m, Option::None)),
+        ("mono", codec::Json::False),
+      ]))),
+    ]))),
+  ]))
+  let live = signals::signal(Some(live_now))
+  let t = work_new(390.0, work_src(live, []), fn() { view })
+  t.run_for(ui::move_most_ms)
+  let drawn = head_drawn(t)
+  let expected = sfbase::elapsed(10.0 * m)
+  if !drawn.contains(expected) { panic("expected calm elapsed clock " + expected + ", got: " + drawn) }
+  let stuck_words = sf::t("web-main.activity.stuck", args=[("minutes", "10")])
+  if drawn.contains(stuck_words) { panic("indeterminate wait must not show stuck warning: " + drawn) }
+  if t.audit() != [] { panic("indeterminate wait audit failed: " + t.audit().join(" | ")) }
+}

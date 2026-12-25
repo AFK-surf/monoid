@@ -1,12 +1,12 @@
-// still.fail's `secure.*` for the Pion core on macOS and iOS (core_secure.h), as apps/mbui/src/host/apple_core.mm
+// still.fail's `secure.*` for the Pion core on macOS and iOS (core_secure.h), as host/apple_core.mm
 // answers them for the Hermes core, kept where that one keeps them so either app reads what the other kept:
 // What the core keeps out of the files it syncs (the lock's signing seed, a vault's key): in the Keychain, as a
 // generic password of service `fail.still.mbui.core` per data directory and key (account "<dir, from the home
 // on>\n<key>[\nuser]"), readable once the device is unlocked after a restart and never with a Keychain dialog (none
-// can be answered on a station's locked screen: it fails instead). MBUI_KEYS_IN_FILES=1 keeps them as files of
+// can be answered on a station's locked screen: it fails instead). STILLFAIL_KEYS_IN_FILES=1 keeps them as files of
 // `<data>/secure` instead (0600, the key's UTF-8 in hex, `.user` after a `user` one's), for unsigned development
 // builds: the Keychain refuses an unsigned build the keys another build kept (it fails, it never asks), so such a build runs
-// with MBUI_KEYS_IN_FILES=1 and a data directory of its own (MBUI_CORE_DATA).
+// with STILLFAIL_KEYS_IN_FILES=1 and a data directory of its own (STILLFAIL_CORE_DATA).
 // `user` (a vault's box key): given only once the person said yes to LocalAuthentication's device owner policy (Touch
 // ID, Face ID or the device's password, the core's `reason` in it), one prompt at a time off the core's thread
 // (person_queue). A `user` value is kept under an account (a file) of its own, so it is read only as it was kept.
@@ -24,6 +24,7 @@
 
 #include "electron_sealed.h"
 #include "core_secure.h"
+#include "core_secure_v2_fs.h"
 
 #include <errno.h>
 #include <sys/stat.h>
@@ -35,13 +36,25 @@
 
 int32_t pion_core_secure_open(const char *dir, int64_t dir_len) { return cs_open(dir, dir_len); }
 
-// `<data>/secure` of the call's snapshot (nil when no data directory is named), and its generation.
-static NSString *snapshot(uint64_t *gen) {
-  char *d = cs_snapshot(gen);
+// `<data>/secure` of the call's snapshot (nil when no data directory is named), optional legacy dir, and its generation.
+static NSString *snapshot_legacy(uint64_t *gen, NSString **legacy_out) {
+  char *ld = NULL;
+  char *d = cs_snapshot_legacy(gen, legacy_out ? &ld : NULL);
+  NSString *ls = nil;
+  if (ld) {
+    NSString *tmp = [NSString stringWithUTF8String:ld];
+    free(ld);
+    if (tmp.length) ls = [tmp stringByAppendingPathComponent:@"secure"];
+  }
+  if (legacy_out) *legacy_out = ls;
   if (!d) return nil;
   NSString *s = [NSString stringWithUTF8String:d];
   free(d);
   return s.length ? [s stringByAppendingPathComponent:@"secure"] : nil;
+}
+
+static NSString *snapshot(uint64_t *gen) {
+  return snapshot_legacy(gen, NULL);
 }
 
 static BOOL live(uint64_t gen) { return gen == cs_now_gen(); }
@@ -64,7 +77,7 @@ static NSString *secure_path(NSString *sdir, NSString *key, BOOL user, NSString 
 }
 
 static BOOL keys_in_files(void) {
-  const char *v = getenv("MBUI_KEYS_IN_FILES");
+  const char *v = getenv("STILLFAIL_KEYS_IN_FILES");
   return v && *v && strcmp(v, "0") != 0;
 }
 
@@ -97,8 +110,7 @@ static int marked_deleted(NSString *sdir, NSString *key, BOOL user, NSString **e
 // but macOS's legacy keychain ignores it for an item whose ACL names another build and asks the person anyway: its user
 // interaction is off around each call instead, so such an item is refused (errSecAuthFailed / errSecInteractionNotAllowed),
 // never asked about. iOS has no legacy keychain: called through.
-// A leaf lock around the single call, never held while the person is asked. (In a STILLFAIL_CORE=dual build only one core
-// runs per process, so the other file's own lock does not matter.)
+// A leaf lock around the single call, never held while the person is asked.
 #if TARGET_OS_OSX
 static pthread_mutex_t kc_lock = PTHREAD_MUTEX_INITIALIZER;
 #endif
@@ -150,6 +162,32 @@ static NSString *secure_dir_named(NSString *sdir) {
   return [dir hasPrefix:[home stringByAppendingString:@"/"]] ? [@"~" stringByAppendingString:[dir substringFromIndex:home.length]] : dir;
 }
 
+// If `sdir` lives inside an iOS app container (`/Containers/Data/Application/<uuid>/<rest>`), derive `~/<rest>`
+// regardless of whether `<uuid>` matches the current `NSHomeDirectory()`.
+static NSString *legacy_container_relative(NSString *sdir) {
+  NSString *p = unprivate(sdir);
+  static NSString *const marker = @"/Containers/Data/Application/";
+  NSRange r = [p rangeOfString:marker];
+  if (r.location == NSNotFound) return nil;
+  NSUInteger uuid_start = r.location + r.length;
+  if (uuid_start >= p.length) return nil;
+  NSRange slash = [p rangeOfString:@"/" options:0 range:NSMakeRange(uuid_start, p.length - uuid_start)];
+  if (slash.location == NSNotFound || slash.location == uuid_start || slash.location + 1 >= p.length) return nil;
+  return [@"~/" stringByAppendingString:[p substringFromIndex:slash.location + 1]];
+}
+
+static NSArray<NSString *> *legacy_dir_candidates(NSString *sdir) {
+  NSMutableArray<NSString *> *out = [NSMutableArray array];
+  NSString *rel = legacy_container_relative(sdir);
+  if (rel.length) [out addObject:rel];
+  NSString *named = secure_dir_named(sdir);
+  if (named.length && ![out containsObject:named]) [out addObject:named];
+  NSString *unpriv = unprivate(sdir);
+  if (unpriv.length && ![out containsObject:unpriv]) [out addObject:unpriv];
+  if (sdir.length && ![out containsObject:sdir]) [out addObject:sdir];
+  return out;
+}
+
 static NSString *account_tail(NSString *key, BOOL user) {
   return [NSString stringWithFormat:@"\n%@%@", key, user ? @"\nuser" : @""];
 }
@@ -158,18 +196,24 @@ static NSMutableDictionary *keychain_query(NSString *sdir, NSString *key, BOOL u
   return keychain_item([secure_dir_named(sdir) stringByAppendingString:account_tail(key, user)]);
 }
 
+// (the Keychain as a test says it holds what was kept before; the real one else)
+#ifndef CORE_SECURE_PAST_COPY
+#define CORE_SECURE_PAST_COPY(query, out) kc_copy((query), (out))
+#endif
+
 // The accounts `key` was kept under before they named the data directory from the home on (its whole path), newest
 // first: this home's, and (iOS) an earlier install's, whose home iOS has moved since. nil when the Keychain failed
 // (`*error`).
 static NSArray<NSString *> *past_accounts(NSString *sdir, NSString *key, BOOL user, NSString **error) {
   NSString *tail = account_tail(key, user);
-  NSString *dir = unprivate(sdir), *named = secure_dir_named(sdir);
+  NSString *dir = unprivate(sdir);
+  NSString *named = legacy_container_relative(sdir) ?: secure_dir_named(sdir);
   NSMutableDictionary *q = keychain_item(@"");
   [q removeObjectForKey:(id)kSecAttrAccount];
   q[(id)kSecReturnAttributes] = @YES;
   q[(id)kSecMatchLimit] = (id)kSecMatchLimitAll;
   CFTypeRef out = NULL;
-  OSStatus st = kc_copy((__bridge CFDictionaryRef)q, &out);
+  OSStatus st = CORE_SECURE_PAST_COPY((__bridge CFDictionaryRef)q, &out);
   if (st == errSecItemNotFound) return @[];
   if (st != errSecSuccess) {
     *error = [NSString stringWithFormat:@"secure: Keychain %d", (int)st];
@@ -205,7 +249,7 @@ static NSData *account_value_status(NSString *account, OSStatus *st) {
   q[(id)kSecReturnData] = @YES;
   q[(id)kSecMatchLimit] = (id)kSecMatchLimitOne;
   CFTypeRef out = NULL;
-  *st = kc_copy((__bridge CFDictionaryRef)q, &out);
+  *st = CORE_SECURE_PAST_COPY((__bridge CFDictionaryRef)q, &out);
   return *st == errSecSuccess ? (__bridge_transfer NSData *)out : nil;
 }
 
@@ -312,10 +356,150 @@ static NSString *kept_set(uint64_t gen, NSString *sdir, NSString *key, BOOL user
   return why;
 }
 
+int32_t pion_core_secure_v2_mode(void) { return 1; }
+
+void *pion_core_secure_kek_backend(int64_t *out_len) {
+  const char *b = keys_in_files() ? "files" : "keychain";
+  size_t n = strlen(b);
+  char *out = (char *)malloc(n + 1);
+  if (!out) abort();
+  memcpy(out, b, n + 1);
+  if (out_len) *out_len = (int64_t)n;
+  return out;
+}
+
+static NSString *v2_kek_account(const char *install_id, int64_t id_len) {
+  if (!cs_v2_valid_install_id(install_id, id_len)) return nil;
+  NSString *iid = [[NSString alloc] initWithBytes:install_id length:(NSUInteger)id_len encoding:NSASCIIStringEncoding];
+  return iid ? [NSString stringWithFormat:@"v2\n%@\nkek", iid] : nil;
+}
+
+static int v2_is_backend(const char *backend, int64_t len, const char *want) {
+  size_t wn = strlen(want);
+  return backend && len == (int64_t)wn && memcmp(backend, want, wn) == 0;
+}
+
+static int32_t v2_kc_status(OSStatus st) {
+  if (st == errSecItemNotFound) return 0;
+  if (st == errSecInteractionNotAllowed || st == errSecAuthFailed || st == errSecUserCanceled) return -2;
+  return -1;
+}
+
+int32_t pion_core_secure_kek_get(
+    const char *install_id, int64_t id_len,
+    const char *backend, int64_t backend_len,
+    uint8_t *out, int64_t out_cap, int64_t *out_len) {
+  if (out_len) *out_len = 0;
+  if (!cs_v2_valid_install_id(install_id, id_len) || out_cap < 0) return -1;
+  @autoreleasepool {
+    BOOL in_files = keys_in_files();
+    if (v2_is_backend(backend, backend_len, "files")) {
+      if (!in_files) return -1;
+      uint64_t gen = 0;
+      char *dir = cs_snapshot(&gen);
+      if (!dir) return -1;
+      char *path = cs_v2_kek_file_path(dir);
+      free(dir);
+      int64_t n = -2;
+      void *raw = cs_v2_read_impl(path, (int64_t)strlen(path), &n);
+      free(path);
+      if (!raw) return n == -1 ? 0 : -1;
+      if (n > out_cap || (n > 0 && !out)) {
+        cs_wipe(raw, (size_t)n);
+        free(raw);
+        return -1;
+      }
+      if (n > 0) memcpy(out, raw, (size_t)n);
+      cs_wipe(raw, (size_t)n);
+      free(raw);
+      if (out_len) *out_len = n;
+      return 1;
+    }
+    if (!v2_is_backend(backend, backend_len, "keychain") || in_files) return -1;
+    NSString *acct = v2_kek_account(install_id, id_len);
+    if (!acct) return -1;
+    OSStatus st = errSecSuccess;
+    NSData *v = account_value_status(acct, &st);
+    if (!v) return v2_kc_status(st);
+    if ((int64_t)v.length > out_cap || (v.length > 0 && !out)) return -1;
+    if (v.length > 0) memcpy(out, v.bytes, v.length);
+    if (out_len) *out_len = (int64_t)v.length;
+    return 1;
+  }
+}
+
+int32_t pion_core_secure_kek_set(
+    const char *install_id, int64_t id_len,
+    const char *backend, int64_t backend_len,
+    const uint8_t *bytes, int64_t len) {
+  if (!cs_v2_valid_install_id(install_id, id_len) || len != 32 || !bytes) return -1;
+  @autoreleasepool {
+    BOOL in_files = keys_in_files();
+    if (v2_is_backend(backend, backend_len, "files")) {
+      if (!in_files) return -1;
+      uint64_t gen = 0;
+      char *dir = cs_snapshot(&gen);
+      if (!dir) return -1;
+      char *path = cs_v2_kek_file_path(dir);
+      free(dir);
+      int32_t rc = cs_v2_write_impl(path, (int64_t)strlen(path), bytes, len);
+      free(path);
+      return rc;
+    }
+    if (!v2_is_backend(backend, backend_len, "keychain") || in_files) return -1;
+    NSString *acct = v2_kek_account(install_id, id_len);
+    if (!acct) return -1;
+    NSData *value = [NSData dataWithBytes:bytes length:(NSUInteger)len];
+    NSDictionary *change = @{
+      (id)kSecValueData : value,
+      (id)kSecAttrAccessible : (id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+    };
+    OSStatus st = kc_update((__bridge CFDictionaryRef)keychain_item(acct), (__bridge CFDictionaryRef)change);
+    if (st == errSecItemNotFound) {
+      NSMutableDictionary *q = keychain_item(acct);
+      [q addEntriesFromDictionary:change];
+      st = kc_add((__bridge CFDictionaryRef)q);
+    }
+    if (st == errSecSuccess) return 0;
+    if (st == errSecInteractionNotAllowed || st == errSecAuthFailed || st == errSecUserCanceled) return -2;
+    return -1;
+  }
+}
+
+void *pion_core_secure_v2_canon(const char *path, int64_t path_len, int64_t *out_len) {
+  return cs_v2_canon_impl(path, path_len, out_len);
+}
+void *pion_core_secure_v2_read(const char *path, int64_t path_len, int64_t *out_status_or_len) {
+  return cs_v2_read_impl(path, path_len, out_status_or_len);
+}
+int32_t pion_core_secure_v2_write(const char *path, int64_t path_len, const uint8_t *bytes, int64_t len) {
+  return cs_v2_write_impl(path, path_len, bytes, len);
+}
+int32_t pion_core_secure_v2_remove(const char *path, int64_t path_len) {
+  return cs_v2_remove_impl(path, path_len);
+}
+int32_t pion_core_secure_v2_dir_nonempty(const char *path, int64_t path_len) {
+  return cs_v2_dir_nonempty_impl(path, path_len);
+}
+int32_t pion_core_secure_v2_same_file(const char *a, int64_t a_len, const char *b, int64_t b_len) {
+  return cs_v2_same_file_impl(a, a_len, b, b_len);
+}
+int32_t pion_core_secure_v2_secure_scan(const char *dir, int64_t dir_len) {
+  return cs_v2_secure_scan_impl(dir, dir_len);
+}
+
 // The value kept under `key` (`user`'s or not), not asking anyone: nil when none is, or it can't be read (`*error`).
-// What it takes from before or from the desktop app is kept here again only while the call's generation is live.
-static NSData *kept_get(uint64_t gen, NSString *sdir, NSString *key, BOOL user, NSString **error) {
+// Under `legacy_allow == 0`, legacy sources are completely blocked.
+// Under `legacy_allow == 1` (v2 migrating), reads are strictly read-only (never writes back to old Keychain names)
+// and consult `legacy_sdir` for Keychain account names / pre-move Electron sealed fallback after a directory move.
+// Under `legacy_allow == 2` (direct legacy C tests), writes back as before.
+static NSData *kept_get(uint64_t gen, NSString *sdir, NSString *legacy_sdir, NSString *key, BOOL user, NSString **error) {
+  int32_t legacy = cs_get_legacy_allow();
+  if (legacy == 0) return nil;
+  NSString *lookup_sdir = (legacy == 1 && legacy_sdir.length) ? legacy_sdir : sdir;
   if (keys_in_files()) {
+    int marked = marked_deleted(sdir, key, user, error);
+    if (marked != 0) return nil;
     NSError *fe = nil;
     NSData *v = [NSData dataWithContentsOfFile:secure_path(sdir, key, user, @"") options:0 error:&fe];
     // (only no such file is none: one there but not read is the call's failure)
@@ -323,25 +507,38 @@ static NSData *kept_get(uint64_t gen, NSString *sdir, NSString *key, BOOL user, 
       *error = [NSString stringWithFormat:@"secure.get: not read (%@)", fe.localizedDescription ?: @"?"];
     return v;
   }
-  NSMutableDictionary *q = keychain_query(sdir, key, user);
-  q[(id)kSecReturnData] = @YES;
-  q[(id)kSecMatchLimit] = (id)kSecMatchLimitOne;
-  CFTypeRef out = NULL;
-  OSStatus st = kc_copy((__bridge CFDictionaryRef)q, &out);
-  if (st == errSecSuccess) return (__bridge_transfer NSData *)out;
-  if (st != errSecItemNotFound) {
-    *error = [NSString stringWithFormat:@"secure.get: Keychain %d", (int)st];
-    return nil;
-  }
-  // deleted here: nothing from before nor from the desktop app comes back
+  // deleted here: nothing from old item, before, nor from the desktop app comes back
   int marked = marked_deleted(sdir, key, user, error);
   if (marked != 0) return nil;
-  // none here yet: the newest kept before accounts named the home (left as it is, for secure.past), kept here again;
-  // else still.fail's desktop app's, where this app is built in its place, sealed here again
-  NSArray<NSData *> *past = kept_past(sdir, key, user, error);
+  NSString *tail = account_tail(key, user);
+  NSArray<NSString *> *cands = (legacy == 1 && legacy_sdir.length)
+      ? legacy_dir_candidates(lookup_sdir)
+      : @[ secure_dir_named(lookup_sdir) ];
+  for (NSString *cand in cands) {
+    NSMutableDictionary *q = keychain_item([cand stringByAppendingString:tail]);
+    q[(id)kSecReturnData] = @YES;
+    q[(id)kSecMatchLimit] = (id)kSecMatchLimitOne;
+    CFTypeRef out = NULL;
+    OSStatus st = kc_copy((__bridge CFDictionaryRef)q, &out);
+    if (st == errSecSuccess) return (__bridge_transfer NSData *)out;
+    if (st != errSecItemNotFound) {
+      *error = [NSString stringWithFormat:@"secure.get: Keychain %d", (int)st];
+      return nil;
+    }
+  }
+  // none here yet: the newest kept before accounts named the home (left as it is, for secure.past);
+  // else still.fail's desktop app's, where this app is built in its place
+  NSArray<NSData *> *past = kept_past(lookup_sdir, key, user, error);
   if (!past) return nil;
-  NSData *old = past.firstObject ?: electron_sealed(sdir, key, user, error);
+  NSData *old = past.firstObject;
+  if (!old) {
+    old = electron_sealed(sdir, key, user, error);
+    if (!old && !*error && ![lookup_sdir isEqualToString:sdir]) {
+      old = electron_sealed(lookup_sdir, key, user, error);
+    }
+  }
   if (*error || !old) return nil;
+  if (legacy == 1) return old;
   CORE_SECURE_BEFORE_WRITE_BACK(sdir, key, user);
   // kept here again only as one step with a delete's: a delete since the look above wins, and nothing comes back
   pthread_mutex_lock(&cs_keep_lock);
@@ -426,6 +623,23 @@ static NSString *person_cannot(void) {
   return [[LAContext new] canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:&e] ? nil : person_said(e);
 }
 
+void *pion_core_secure_check_user(int64_t *out_len) {
+  @autoreleasepool {
+    NSString *no = person_cannot();
+    if (!no) {
+      if (out_len) *out_len = 0;
+      return NULL;
+    }
+    const char *u = no.UTF8String ?: "not_in_front";
+    size_t n = strlen(u);
+    char *out = (char *)malloc(n + 1);
+    if (!out) abort();
+    memcpy(out, u, n + 1);
+    if (out_len) *out_len = (int64_t)n;
+    return out;
+  }
+}
+
 // The person asked, `reason` in the system's prompt, their answer waited for (so only on person_queue): nil once they
 // said yes, else why not.
 static NSString *person_ask(NSString *reason) {
@@ -486,7 +700,8 @@ static NSString *key_of(uint64_t gen, int64_t id, NSString *op, const char *p, i
 void pion_core_secure_get(int64_t id, const char *key_p, int64_t key_len, int32_t user_i, const char *reason_p, int64_t reason_len) {
   @autoreleasepool {
     uint64_t gen = 0;
-    NSString *sdir = snapshot(&gen);
+    NSString *legacy_sdir = nil;
+    NSString *sdir = snapshot_legacy(&gen, &legacy_sdir);
     NSString *key = key_of(gen, id, @"secure.get", key_p, key_len);
     if (!key) return;
     if (!sdir) {
@@ -495,10 +710,12 @@ void pion_core_secure_get(int64_t id, const char *key_p, int64_t key_len, int32_
     }
     NSString *reason = ns(reason_p, reason_len);
     BOOL user = user_i != 0;
-    run(gen, user, ^{
+    // (a strict read is never given unasked, wherever it is read from)
+    BOOL skip_prompt = (cs_get_legacy_allow() == 1) && user_i != CS_USER_STRICT;
+    run(gen, user && !skip_prompt, ^{
       @autoreleasepool {
         NSString *error = nil;
-        NSData *value = kept_get(gen, sdir, key, user, &error);
+        NSData *value = kept_get(gen, sdir, legacy_sdir, key, user, &error);
         if (error) {
           answer_error(gen, id, error);
           return;
@@ -507,7 +724,7 @@ void pion_core_secure_get(int64_t id, const char *key_p, int64_t key_len, int32_
           cs_answer(gen, id, "{\"none\":true}", NULL, NULL, 0, 0);
           return;
         }
-        if (user && (error = person_ask(reason))) {
+        if (user && !skip_prompt && (error = person_ask(reason))) {
           answer_error(gen, id, error);
           return;
         }
@@ -520,7 +737,8 @@ void pion_core_secure_get(int64_t id, const char *key_p, int64_t key_len, int32_
 void pion_core_secure_get_many(int64_t id, const char *keys_p, int64_t keys_len, int32_t user_i, const char *reason_p, int64_t reason_len) {
   @autoreleasepool {
     uint64_t gen = 0;
-    NSString *sdir = snapshot(&gen);
+    NSString *legacy_sdir = nil;
+    NSString *sdir = snapshot_legacy(&gen, &legacy_sdir);
     const char **list = NULL;
     int64_t n = cs_split_keys(keys_p, keys_len, &list);
     if (n < 0) {
@@ -544,7 +762,9 @@ void pion_core_secure_get_many(int64_t id, const char *keys_p, int64_t keys_len,
     }
     NSString *reason = ns(reason_p, reason_len);
     BOOL user = user_i != 0;
-    run(gen, user, ^{
+    // (a strict read is never given unasked, wherever it is read from)
+    BOOL skip_prompt = (cs_get_legacy_allow() == 1) && user_i != CS_USER_STRICT;
+    run(gen, user && !skip_prompt, ^{
       @autoreleasepool {
         NSString *error = nil;
         NSMutableData *all = [NSMutableData data];
@@ -553,7 +773,7 @@ void pion_core_secure_get_many(int64_t id, const char *keys_p, int64_t keys_len,
         if (!lens || !got) abort();
         BOOL any = NO;
         for (NSUInteger i = 0; i < keys.count && !error; i++) {
-          NSData *v = kept_get(gen, sdir, keys[i], user, &error);
+          NSData *v = kept_get(gen, sdir, legacy_sdir, keys[i], user, &error);
           if (error) break;
           if (v) {
             any = YES;
@@ -562,7 +782,7 @@ void pion_core_secure_get_many(int64_t id, const char *keys_p, int64_t keys_len,
             [all appendData:v];
           }
         }
-        if (!error && any && user) error = person_ask(reason);
+        if (!error && any && user && !skip_prompt) error = person_ask(reason);
         if (error) {
           answer_error(gen, id, error);
         } else {
@@ -622,11 +842,24 @@ void pion_core_secure_delete(int64_t id, const char *key_p, int64_t key_len) {
   }
 }
 
+// What was kept under `key` before, held to what `kept_get` is: none where the old names are closed (`legacy_allow`
+// 0), those of the directory it moved from while migrating (1), none once deleted here; nil where any of it could not
+// be looked at (`*error`).
+static NSArray<NSData *> *past_allowed(NSString *sdir, NSString *legacy_sdir, NSString *key, NSString **error) {
+  int32_t legacy = cs_get_legacy_allow();
+  if (legacy == 0) return @[];
+  int marked = marked_deleted(sdir, key, NO, error);
+  if (marked < 0) return nil;
+  if (marked) return @[];
+  return kept_past(legacy == 1 && legacy_sdir.length ? legacy_sdir : sdir, key, NO, error);
+}
+
 // What nobody is asked for only (a `user: false` key's values kept before accounts named the home), newest first.
 void pion_core_secure_past(int64_t id, const char *key_p, int64_t key_len) {
   @autoreleasepool {
     uint64_t gen = 0;
-    NSString *sdir = snapshot(&gen);
+    NSString *legacy_sdir = nil;
+    NSString *sdir = snapshot_legacy(&gen, &legacy_sdir);
     NSString *key = key_of(gen, id, @"secure.past", key_p, key_len);
     if (!key) return;
     if (!sdir) {
@@ -634,7 +867,7 @@ void pion_core_secure_past(int64_t id, const char *key_p, int64_t key_len) {
       return;
     }
     NSString *error = nil;
-    NSArray<NSData *> *values = kept_past(sdir, key, NO, &error);
+    NSArray<NSData *> *values = past_allowed(sdir, legacy_sdir, key, &error);
     if (!values) {
       answer_error(gen, id, error);
       return;
@@ -660,6 +893,20 @@ void pion_core_secure_ask(int64_t id, const char *reason_p, int64_t reason_len) 
   run(gen, YES, ^{
     @autoreleasepool {
       NSString *no = person_ask(reason);
+      if (no) answer_error(gen, id, no);
+      else cs_answer(gen, id, "{}", NULL, NULL, 0, 0);
+    }
+  });
+}
+
+// (what asks here lets nothing through unasked: `person_ask` is as strict)
+void pion_core_secure_ask_strict(int64_t id, const char *reason, int64_t reason_len) { pion_core_secure_ask(id, reason, reason_len); }
+
+void pion_core_secure_strict_can(int64_t id) {
+  uint64_t gen = cs_now_gen();
+  run(gen, YES, ^{
+    @autoreleasepool {
+      NSString *no = person_cannot();
       if (no) answer_error(gen, id, no);
       else cs_answer(gen, id, "{}", NULL, NULL, 0, 0);
     }
@@ -748,7 +995,7 @@ void pion_core_picked_release(int64_t id, int32_t file) {
   });
 }
 
-#import "../../../../../client/hermes-host/apple_collate.h"
+#import "apple_collate.h"
 
 void *pion_core_collate_names(const char *ask, int64_t ask_len, int64_t *out_len) {
   *out_len = 0;

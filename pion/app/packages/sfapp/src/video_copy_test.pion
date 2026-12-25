@@ -76,7 +76,7 @@ test "copy video in a detached chat reports only to the requesting window and st
     let t = wide_tester([], mode="chat-download", w=1440.0, h=900.0, platform=if linux { 5 } else { 0 }, windows_beside=true)
     t.set_window_beside_size(1, 1120.0, 780.0)
     t.run_for(ui::move_most_ms)
-    t.click(.Button, label=sf::t("web-pages.chatWindow.open"))
+    if !cw_open_in_window(t, 0) { panic("missing open in window menu item") }
     t.run_for(ui::move_most_ms)
     t.in_window(1, fn() {
       let (x, y) = chat_film(t)

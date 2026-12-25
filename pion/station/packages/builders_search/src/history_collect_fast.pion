@@ -1,0 +1,1395 @@
+// Zero-false-negative raw-line prefilter and zero-allocation streaming JSON entry counter
+// for `HistoriesStepper::collect_session_entries_with` (Wave P3c).
+//
+// Invariants:
+// - `word_allows_collect_raw_prefilter(w)` only returns `true` when the word is non-empty
+//   printable non-space UTF-8 without `"`, `\`, `/`, `__`, `U+0307`, `U+FFFD`, `U+2026` (`…`
+//   synthesized by `clip`/`clip_units`), JS/Unicode whitespace (`is_space`/`is_white_space`), or
+//   case-folding non-ASCII code points, and is not a case-insensitive substring of any string
+//   synthesized by `timeline_of` / `to_text` / `clip` / `history_text` / `stringify_pretty`
+//   (nor a number-like or `(`+digits literal).
+// - The prefilter runs on the words that allow it alone, once one word does (`has` needs every
+//   word, so a line missing one of them holds no hit). When a line misses at least one such
+//   word's precompiled `AsciiCiPattern` in raw bytes,
+//   `try_count_line_entries_fast_with` validates the ENTIRE line's RFC 8259 JSON syntax
+//   (iterative container stack up to `js_json::MAX_PARSE_DEPTH = 1024`), allows only provably safe
+//   `\uXXXX` escapes (control/space/DEL excluding `\b\t\n\f\r`, plus non-ASCII excluding
+//   `U+212A`/`U+0130` when the missed word is pure ASCII), validates contiguous backslash runs by
+//   RFC 8259 parity while rejecting `\\+u` (guarding double- and deeper-encoded JSON strings),
+//   rejects `U+212A` (Kelvin `K`) / `U+0130` (dotted `İ`) when the missed word contains `k` / `i`,
+//   rejects edge-underscore words on `cursor`/`grok` MCP tool synthesis records, honors JSON
+//   duplicate-key last-wins semantics on every inspected object, preserves `Err("Invalid time value")`
+//   for `cursor`/`agy`/etc. and `dsh`, and preserves `codex` `exec` `ReadState` mutations.
+// - On ANY ambiguity, escape in a critical key/value, invalid syntax, or error boundary, it
+//   returns `None` so the caller falls back to `js_json::parse` + `driver.parse_line`.
+
+import "js_json"
+import "jscase"
+
+fn ascii_ci_eq_byte(a : Int, b : Int) -> Bool {
+  let la = if a >= 0x41 && a <= 0x5A { a + 32 } else { a }
+  let lb = if b >= 0x41 && b <= 0x5A { b + 32 } else { b }
+  la == lb
+}
+
+fn ascii_ci_is_substr(needle : String, hay : String) -> Bool {
+  let nn = needle.length()
+  let hn = hay.length()
+  if nn == 0 {
+    return true
+  }
+  if nn > hn {
+    return false
+  }
+  let limit = hn - nn
+  let mut i = 0
+  while i <= limit {
+    let mut ok = true
+    let mut j = 0
+    while j < nn {
+      if !ascii_ci_eq_byte(needle.code_unit_at(j), hay.code_unit_at(i + j)) {
+        ok = false
+        break
+      }
+      j = j + 1
+    }
+    if ok {
+      return true
+    }
+    i = i + 1
+  }
+  false
+}
+
+/// True when `w` is pure digits or `(` followed by 0+ digits (matching `clip` suffix `"(12345"`).
+fn is_clip_paren_digits(w : String) -> Bool {
+  let n = w.length()
+  if n == 0 {
+    return false
+  }
+  let start = if w.code_unit_at(0) == 0x28 { 1 } else { 0 }
+  for i in start..<n {
+    let c = w.code_unit_at(i)
+    if c < 0x30 || c > 0x39 {
+      return false
+    }
+  }
+  true
+}
+
+/// True when every byte of `w` is in `[0-9.+-eE]` (covers decimal and scientific-notation output
+/// from `js_json::stringify` / `stringify_pretty`, e.g. `1.5e2` -> `"150"`, `1e+21`, `1e-7`, `-0`).
+fn is_js_number_like(w : String) -> Bool {
+  let n = w.length()
+  if n == 0 {
+    return false
+  }
+  for i in 0..<n {
+    let c = w.code_unit_at(i)
+    let ok = (c >= 0x30 && c <= 0x39) || c == 0x2E || c == 0x2B || c == 0x2D || c == 0x65 || c == 0x45
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+/// True when `w` mixes JSON structural punctuation (`, : [ ] { }`) with only number/literal
+/// characters (`0-9 + - .` and case-insensitive letters of `true`/`false`/`null`/`e`).
+/// Guards `stringify` / `stringify_pretty` normalization (`10.0`->`10`, `1e999`->`null`,
+/// `{ },`->`{},`, `[1 , 2]`->`[1,2]`, `true ,`->`true,`, `: 1}`->`:1}`).
+fn is_json_structural_like(w : String) -> Bool {
+  let n = w.length()
+  if n == 0 {
+    return false
+  }
+  let mut has_struct = false
+  for i in 0..<n {
+    let b = w.code_unit_at(i)
+    if b == 0x2C || b == 0x3A || b == 0x5B || b == 0x5D || b == 0x7B || b == 0x7D {
+      has_struct = true
+    } else {
+      let c = if b >= 0x41 && b <= 0x5A { b + 32 } else { b }
+      let ok = (c >= 0x30 && c <= 0x39) ||
+      c == 0x2B ||
+      c == 0x2D ||
+      c == 0x2E ||
+      c == 0x61 || // a
+      c == 0x65 || // e
+      c == 0x66 || // f
+      c == 0x6C || // l
+      c == 0x6E || // n
+      c == 0x72 || // r
+      c == 0x73 || // s
+      c == 0x74 || // t
+      c == 0x75 // u
+      if !ok {
+        return false
+      }
+    }
+  }
+  has_struct
+}
+
+/// Strict RFC 3629 UTF-8 decode of one code point in `s[i..end)`.
+/// Returns `(-1, i + 1)` on malformed UTF-8 (distinguishing real `U+FFFD` `EF BF BD`).
+fn decode_utf8_at_str(s : String, i : Int, end : Int) -> (Int, Int) {
+  let b0 = s.code_unit_at(i)
+  if b0 < 0x80 {
+    return (b0, i + 1)
+  }
+  if b0 >= 0xC2 && b0 <= 0xDF {
+    if i + 1 < end {
+      let b1 = s.code_unit_at(i + 1)
+      if (b1 & 0xC0) == 0x80 {
+        return (((b0 & 0x1F) << 6) | (b1 & 0x3F), i + 2)
+      }
+    }
+    return (-1, i + 1)
+  }
+  if b0 >= 0xE0 && b0 <= 0xEF {
+    let lo1 = if b0 == 0xE0 { 0xA0 } else { 0x80 }
+    let hi1 = if b0 == 0xED { 0x9F } else { 0xBF }
+    if i + 2 < end {
+      let b1 = s.code_unit_at(i + 1)
+      let b2 = s.code_unit_at(i + 2)
+      if b1 >= lo1 && b1 <= hi1 && (b2 & 0xC0) == 0x80 {
+        return (((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F), i + 3)
+      }
+    }
+    return (-1, i + 1)
+  }
+  if b0 >= 0xF0 && b0 <= 0xF4 {
+    let lo1 = if b0 == 0xF0 { 0x90 } else { 0x80 }
+    let hi1 = if b0 == 0xF4 { 0x8F } else { 0xBF }
+    if i + 3 < end {
+      let b1 = s.code_unit_at(i + 1)
+      let b2 = s.code_unit_at(i + 2)
+      let b3 = s.code_unit_at(i + 3)
+      if b1 >= lo1 && b1 <= hi1 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80 {
+        let cp = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F)
+        return (cp, i + 4)
+      }
+    }
+    return (-1, i + 1)
+  }
+  (-1, i + 1)
+}
+
+fn hex_digit_val(c : Int) -> Int {
+  if c >= 0x30 && c <= 0x39 {
+    c - 0x30
+  } else if c >= 0x61 && c <= 0x66 {
+    c - 0x61 + 10
+  } else if c >= 0x41 && c <= 0x46 {
+    c - 0x41 + 10
+  } else {
+    -1
+  }
+}
+
+fn hex4_val(s : String, pos : Int, end : Int) -> Int {
+  if pos + 4 > end {
+    return -1
+  }
+  let h0 = hex_digit_val(s.code_unit_at(pos))
+  let h1 = hex_digit_val(s.code_unit_at(pos + 1))
+  let h2 = hex_digit_val(s.code_unit_at(pos + 2))
+  let h3 = hex_digit_val(s.code_unit_at(pos + 3))
+  if h0 < 0 || h1 < 0 || h2 < 0 || h3 < 0 {
+    return -1
+  }
+  (h0 << 12) | (h1 << 8) | (h2 << 4) | h3
+}
+
+/// True when a single-layer `\uXXXX` escape decoding to `cp` cannot synthesize or hide a match
+/// for the missed query word.
+fn is_safe_u_cp(cp : Int, check_kelvin : Bool, check_dotted_i : Bool, has_non_ascii : Bool) -> Bool {
+  if cp <= 0x20 || cp == 0x7F {
+    // Exclude \b, \t, \n, \f, \r because `js_json::quote_units` re-encodes them with letters.
+    return cp != 0x08 && cp != 0x09 && cp != 0x0A && cp != 0x0C && cp != 0x0D
+  }
+  if has_non_ascii || cp < 0x80 {
+    return false
+  }
+  !(check_kelvin && cp == 0x212A) && !(check_dotted_i && cp == 0x0130)
+}
+
+fn is_ascii_json_white(cp : Int) -> Bool {
+  cp == 0x09 || cp == 0x0A || cp == 0x0B || cp == 0x0C || cp == 0x0D || cp == 0x20
+}
+
+/// Whether one query word can rule a raw line out in `collect_session_entries_with`: when the
+/// line's raw bytes miss it (ASCII case-insensitively), no entry the line makes can contain it,
+/// across all standard runtimes. `has` needs every word, so a line missing one such word holds
+/// no hit, whatever the other words are.
+pub fn word_allows_collect_raw_prefilter(w : String) -> Bool {
+  let n = w.length()
+  if n == 0 {
+    return false
+  }
+  let non_ascii_sb = StringBuilder::new()
+  let mut prev = 0
+  let mut i = 0
+  while i < n {
+    let b = w.code_unit_at(i)
+    if b < 0x80 {
+      // Require printable non-space ASCII excluding `"`, `\`, `/`.
+      if b <= 0x20 || b == 0x7F || b == 0x22 || b == 0x5C || b == 0x2F {
+        return false
+      }
+      // Guard `cursor`/`agy`/`grok` `"mcp__" + provider + "__" + tool` synthesis.
+      if b == 0x5F && prev == 0x5F {
+        return false
+      }
+      prev = b
+      i = i + 1
+    } else {
+      let (cp, next) = decode_utf8_at_str(w, i, n)
+      // Reject malformed UTF-8, U+FFFD (replacement target of invalid UTF-8 / lone surrogates),
+      // U+0307 (produced by `lower("İ") = "i\u{0307}"`, absent from `changing_ranges`),
+      // U+2026 (`…`, synthesized by `clip`/`clip_units` suffix),
+      // and non-ASCII JS/Unicode whitespace (incl. U+0085 NEL, NBSP, ideographic space, U+2028/U+2029).
+      if cp < 0 || cp == 0xFFFD || cp == 0x0307 || cp == 0x2026 || jscase::is_space(cp) || jscase::is_white_space(cp) {
+        return false
+      }
+      for k in i..<next {
+        non_ascii_sb.write_byte(w.code_unit_at(k) as Byte)
+      }
+      prev = 0
+      i = next
+    }
+  }
+  let na = non_ascii_sb.to_string()
+  if na.length() > 0 {
+    if jscase::has_cases(na) {
+      return false
+    }
+    return true
+  }
+  if is_clip_paren_digits(w) || is_js_number_like(w) || is_json_structural_like(w) {
+    return false
+  }
+  if ascii_ci_is_substr(w, "more") ||
+  ascii_ci_is_substr(w, "characters)") ||
+  ascii_ci_is_substr(w, "[image]") ||
+  ascii_ci_is_substr(w, "mcp__") ||
+  ascii_ci_is_substr(w, "null") ||
+  ascii_ci_is_substr(w, "true") ||
+  ascii_ci_is_substr(w, "false") ||
+  ascii_ci_is_substr(w, "context") ||
+  ascii_ci_is_substr(w, "compacted") ||
+  ascii_ci_is_substr(w, "{}") ||
+  ascii_ci_is_substr(w, "[]") {
+    return false
+  }
+  true
+}
+
+/// Bitmask for a precompiled ASCII-CI query word (non-ASCII bytes matched exact):
+/// bit 0 (`1`): contains `'k'` (guards `U+212A` Kelvin sign)
+/// bit 1 (`2`): contains `'i'` (guards `U+0130` Turkish dotted I)
+/// bit 2 (`4`): starts or ends with `'_'` (guards `cursor`/`grok` `"mcp__" + ...` boundary)
+/// bit 3 (`8`): contains non-ASCII UTF-8 bytes (rejects `\uXXXX` with `cp >= 0x80`)
+fn word_prefilter_flags(pat : AsciiCiPattern) -> Int {
+  let n = pat.len
+  let nb = pat.needle
+  let mut flags = 0
+  if n > 0 && ((nb[0].to_int() & 0xFF) == 0x5F || (nb[n - 1].to_int() & 0xFF) == 0x5F) {
+    flags = flags | 4
+  }
+  for i in 0..<n {
+    let c = nb[i].to_int() & 0xFF
+    if c == 0x6B {
+      flags = flags | 1
+    } else if c == 0x69 {
+      flags = flags | 2
+    } else if c >= 0x80 {
+      flags = flags | 8
+    }
+  }
+  flags
+}
+
+fn is_fast_ws(c : Int) -> Bool {
+  c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D
+}
+
+struct FastJson {
+  s : String
+  end : Int
+  mut pos : Int
+  check_kelvin : Bool
+  check_dotted_i : Bool
+  has_non_ascii : Bool
+}
+
+fn FastJson::skip_ws(self : FastJson) -> Unit {
+  let s = self.s
+  let end = self.end
+  let mut i = self.pos
+  while i < end {
+    let c = s.code_unit_at(i)
+    if c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D {
+      i = i + 1
+    } else {
+      break
+    }
+  }
+  self.pos = i
+}
+
+fn FastJson::expect_ascii(self : FastJson, word : String) -> Bool {
+  let s = self.s
+  let n = word.length()
+  let p = self.pos
+  if p + n > self.end {
+    return false
+  }
+  for i in 0..<n {
+    if s.code_unit_at(p + i) != word.code_unit_at(i) {
+      return false
+    }
+  }
+  self.pos = p + n
+  true
+}
+
+fn FastJson::skip_string_body(self : FastJson, start_pos : Int) -> Bool {
+  let s = self.s
+  let end = self.end
+  let ck = self.check_kelvin
+  let ci = self.check_dotted_i
+  let na = self.has_non_ascii
+  let mut i = start_pos
+  if !ck && !ci && !na {
+    while i < end {
+      let b = s.code_unit_at(i)
+      if b >= 0x20 && b != 0x22 && b != 0x5C {
+        i = i + 1
+      } else if b == 0x22 {
+        self.pos = i + 1
+        return true
+      } else if b == 0x5C {
+        let bs_start = i
+        while i < end && s.code_unit_at(i) == 0x5C {
+          i = i + 1
+        }
+        let bs_count = i - bs_start
+        if i >= end {
+          return false
+        }
+        let e = s.code_unit_at(i)
+        if (bs_count & 1) == 0 {
+          if e == 0x75 {
+            return false
+          }
+        } else {
+          if e == 0x22 || e == 0x2F || e == 0x62 || e == 0x66 || e == 0x6E || e == 0x72 || e == 0x74 {
+            i = i + 1
+          } else if e == 0x75 {
+            if bs_count > 1 {
+              return false
+            }
+            let cp = hex4_val(s, i + 1, end)
+            if cp < 0 || !is_safe_u_cp(cp, false, false, false) {
+              return false
+            }
+            i = i + 5
+          } else {
+            return false
+          }
+        }
+      } else {
+        return false
+      }
+    }
+    return false
+  }
+  while i < end {
+    let b = s.code_unit_at(i)
+    if b >= 0x20 && b < 0x80 && b != 0x22 && b != 0x5C {
+      i = i + 1
+    } else if b == 0x22 {
+      self.pos = i + 1
+      return true
+    } else if b == 0x5C {
+      let bs_start = i
+      while i < end && s.code_unit_at(i) == 0x5C {
+        i = i + 1
+      }
+      let bs_count = i - bs_start
+      if i >= end {
+        return false
+      }
+      let e = s.code_unit_at(i)
+      if (bs_count & 1) == 0 {
+        if e == 0x75 {
+          return false
+        }
+      } else {
+        if e == 0x22 || e == 0x2F || e == 0x62 || e == 0x66 || e == 0x6E || e == 0x72 || e == 0x74 {
+          i = i + 1
+        } else if e == 0x75 {
+          if bs_count > 1 {
+            return false
+          }
+          let cp = hex4_val(s, i + 1, end)
+          if cp < 0 || !is_safe_u_cp(cp, ck, ci, na) {
+            return false
+          }
+          i = i + 5
+        } else {
+          return false
+        }
+      }
+    } else if b < 0x20 {
+      return false
+    } else if ck && b == 0xE2 && i + 2 < end && s.code_unit_at(i + 1) == 0x84 && s.code_unit_at(i + 2) == 0xAA {
+      return false
+    } else if ci && b == 0xC4 && i + 1 < end && s.code_unit_at(i + 1) == 0xB0 {
+      return false
+    } else {
+      i = i + 1
+    }
+  }
+  false
+}
+
+fn FastJson::skip_string(self : FastJson) -> Bool {
+  if self.pos >= self.end || self.s.code_unit_at(self.pos) != 0x22 {
+    return false
+  }
+  self.skip_string_body(self.pos + 1)
+}
+
+/// Reads an unescaped JSON string returning `(content_start, content_end)`.
+/// Returns `(-2, -2)` if the string is valid JSON but contains a safe escape;
+/// returns `(-1, -1)` on invalid JSON, unsafe `\u` / `\\+u`, `U+212A` (if `check_kelvin`), or `U+0130` (if `check_dotted_i`).
+fn FastJson::read_plain_str(self : FastJson) -> (Int, Int) {
+  let s = self.s
+  let end = self.end
+  if self.pos >= end || s.code_unit_at(self.pos) != 0x22 {
+    return (-1, -1)
+  }
+  let start = self.pos + 1
+  let ck = self.check_kelvin
+  let ci = self.check_dotted_i
+  let na = self.has_non_ascii
+  let mut i = start
+  let mut escaped = false
+  while i < end {
+    let b = s.code_unit_at(i)
+    if b >= 0x20 && b < 0x80 && b != 0x22 && b != 0x5C {
+      i = i + 1
+    } else if b == 0x22 {
+      self.pos = i + 1
+      return if escaped { (-2, -2) } else { (start, i) }
+    } else if b == 0x5C {
+      escaped = true
+      let bs_start = i
+      while i < end && s.code_unit_at(i) == 0x5C {
+        i = i + 1
+      }
+      let bs_count = i - bs_start
+      if i >= end {
+        return (-1, -1)
+      }
+      let e = s.code_unit_at(i)
+      if (bs_count & 1) == 0 {
+        if e == 0x75 {
+          return (-1, -1)
+        }
+      } else {
+        if e == 0x22 || e == 0x2F || e == 0x62 || e == 0x66 || e == 0x6E || e == 0x72 || e == 0x74 {
+          i = i + 1
+        } else if e == 0x75 {
+          if bs_count > 1 {
+            return (-1, -1)
+          }
+          let cp = hex4_val(s, i + 1, end)
+          if cp < 0 || !is_safe_u_cp(cp, ck, ci, na) {
+            return (-1, -1)
+          }
+          i = i + 5
+        } else {
+          return (-1, -1)
+        }
+      }
+    } else if b < 0x20 {
+      return (-1, -1)
+    } else if ck && b == 0xE2 && i + 2 < end && s.code_unit_at(i + 1) == 0x84 && s.code_unit_at(i + 2) == 0xAA {
+      return (-1, -1)
+    } else if ci && b == 0xC4 && i + 1 < end && s.code_unit_at(i + 1) == 0xB0 {
+      return (-1, -1)
+    } else {
+      i = i + 1
+    }
+  }
+  (-1, -1)
+}
+
+/// Validates and reads a JSON string, returning:
+/// `0` if valid empty `""`, `1` if valid non-empty, `-1` if invalid / unsafe `\u` / special Unicode.
+fn FastJson::read_str_nonempty_exact(self : FastJson) -> Int {
+  let s = self.s
+  let end = self.end
+  if self.pos >= end || s.code_unit_at(self.pos) != 0x22 {
+    return -1
+  }
+  let start = self.pos + 1
+  if !self.skip_string_body(start) {
+    return -1
+  }
+  // `self.pos - 1` is the index of the closing `"`.
+  if self.pos - 1 > start { 1 } else { 0 }
+}
+
+/// Validates and classifies a JSON string for `hist_trim(text) != ""`:
+/// `0`: definitely empty/whitespace after `hist_trim`
+/// `1`: definitely non-empty after `hist_trim`
+/// `2`: ambiguous (contains non-ASCII whitespace or malformed UTF-8 without any definitive non-ws char)
+/// `-1`: invalid JSON, unsafe `\u` / `\\+u`, `U+212A` (if `check_kelvin`), or `U+0130` (if `check_dotted_i`)
+fn FastJson::classify_str_trimmed(self : FastJson) -> Int {
+  let s = self.s
+  let end = self.end
+  if self.pos >= end || s.code_unit_at(self.pos) != 0x22 {
+    return -1
+  }
+  let ck = self.check_kelvin
+  let ci = self.check_dotted_i
+  let na = self.has_non_ascii
+  let mut i = self.pos + 1
+  let mut non_ws = false
+  let mut non_ascii = false
+  while i < end {
+    let b = s.code_unit_at(i)
+    if b >= 0x21 && b < 0x7F && b != 0x22 && b != 0x5C {
+      non_ws = true
+      i = i + 1
+    } else if b == 0x20 {
+      i = i + 1
+    } else if b == 0x22 {
+      self.pos = i + 1
+      return if non_ws { 1 } else if non_ascii { 2 } else { 0 }
+    } else if b == 0x5C {
+      let bs_start = i
+      while i < end && s.code_unit_at(i) == 0x5C {
+        i = i + 1
+      }
+      let bs_count = i - bs_start
+      if i >= end {
+        return -1
+      }
+      if bs_count >= 2 {
+        non_ws = true
+      }
+      let e = s.code_unit_at(i)
+      if (bs_count & 1) == 0 {
+        if e == 0x75 {
+          return -1
+        }
+      } else {
+        if e == 0x22 || e == 0x2F || e == 0x62 {
+          non_ws = true
+          i = i + 1
+        } else if e == 0x66 || e == 0x6E || e == 0x72 || e == 0x74 {
+          i = i + 1
+        } else if e == 0x75 {
+          if bs_count > 1 {
+            return -1
+          }
+          let cp = hex4_val(s, i + 1, end)
+          if cp < 0 || !is_safe_u_cp(cp, ck, ci, na) {
+            return -1
+          }
+          if !is_ascii_json_white(cp) {
+            if cp < 0x80 {
+              non_ws = true
+            } else {
+              non_ascii = true
+            }
+          }
+          i = i + 5
+        } else {
+          return -1
+        }
+      }
+    } else if b < 0x20 {
+      return -1
+    } else if ck && b == 0xE2 && i + 2 < end && s.code_unit_at(i + 1) == 0x84 && s.code_unit_at(i + 2) == 0xAA {
+      return -1
+    } else if ci && b == 0xC4 && i + 1 < end && s.code_unit_at(i + 1) == 0xB0 {
+      return -1
+    } else if !non_ws {
+      let (cp, next) = decode_utf8_at_str(s, i, end)
+      if cp >= 0 && !jscase::is_white_space(cp) {
+        non_ws = true
+        i = next
+      } else {
+        non_ascii = true
+        i = next
+      }
+    } else {
+      i = i + 1
+    }
+  }
+  -1
+}
+
+/// Validates a `claude` user `message.content` string and reports whether `claude_command(text)`
+/// might return `true`: `0` = definitely not a command, `1` = might be a command, `-1` = invalid.
+fn FastJson::scan_claude_user_str(self : FastJson) -> Int {
+  let s = self.s
+  let end = self.end
+  if self.pos >= end || s.code_unit_at(self.pos) != 0x22 {
+    return -1
+  }
+  let ck = self.check_kelvin
+  let ci = self.check_dotted_i
+  let na = self.has_non_ascii
+  let mut i = self.pos + 1
+  let mut decided = false
+  let mut may_cmd = false
+  while i < end {
+    let b = s.code_unit_at(i)
+    if b >= 0x21 && b < 0x7F && b != 0x22 && b != 0x5C {
+      if !decided {
+        decided = true
+        may_cmd = b == 0x3C // '<'
+      }
+      i = i + 1
+    } else if b == 0x20 {
+      i = i + 1
+    } else if b == 0x22 {
+      self.pos = i + 1
+      return if may_cmd { 1 } else { 0 }
+    } else if b == 0x5C {
+      let bs_start = i
+      while i < end && s.code_unit_at(i) == 0x5C {
+        i = i + 1
+      }
+      let bs_count = i - bs_start
+      if i >= end {
+        return -1
+      }
+      if bs_count >= 2 && !decided {
+        decided = true
+        may_cmd = false
+      }
+      let e = s.code_unit_at(i)
+      if (bs_count & 1) == 0 {
+        if e == 0x75 {
+          return -1
+        }
+      } else {
+        if e == 0x22 || e == 0x2F || e == 0x62 {
+          if !decided {
+            decided = true
+            may_cmd = false
+          }
+          i = i + 1
+        } else if e == 0x66 || e == 0x6E || e == 0x72 || e == 0x74 {
+          i = i + 1
+        } else if e == 0x75 {
+          if bs_count > 1 {
+            return -1
+          }
+          let cp = hex4_val(s, i + 1, end)
+          if cp < 0 || !is_safe_u_cp(cp, ck, ci, na) {
+            return -1
+          }
+          if !decided && !is_ascii_json_white(cp) {
+            decided = true
+            may_cmd = cp >= 0x80
+          }
+          i = i + 5
+        } else {
+          return -1
+        }
+      }
+    } else if b < 0x20 {
+      return -1
+    } else if ck && b == 0xE2 && i + 2 < end && s.code_unit_at(i + 1) == 0x84 && s.code_unit_at(i + 2) == 0xAA {
+      return -1
+    } else if ci && b == 0xC4 && i + 1 < end && s.code_unit_at(i + 1) == 0xB0 {
+      return -1
+    } else if !decided {
+      let (cp, next) = decode_utf8_at_str(s, i, end)
+      if cp >= 0 {
+        if !jscase::is_space(cp) {
+          decided = true
+          may_cmd = false
+        }
+        i = next
+      } else {
+        decided = true
+        may_cmd = true
+        i = next
+      }
+    } else {
+      i = i + 1
+    }
+  }
+  -1
+}
+
+/// Validates RFC 8259 / `StrParser::parse_number` syntax without allocating.
+fn FastJson::skip_number(self : FastJson) -> Bool {
+  let s = self.s
+  let end = self.end
+  let mut i = self.pos
+  if i < end && s.code_unit_at(i) == 0x2D {
+    i = i + 1
+  }
+  if i >= end {
+    return false
+  }
+  let c0 = s.code_unit_at(i)
+  if c0 == 0x30 {
+    i = i + 1
+  } else if c0 >= 0x31 && c0 <= 0x39 {
+    i = i + 1
+    while i < end {
+      let d = s.code_unit_at(i)
+      if d >= 0x30 && d <= 0x39 {
+        i = i + 1
+      } else {
+        break
+      }
+    }
+  } else {
+    return false
+  }
+  if i < end && s.code_unit_at(i) == 0x2E {
+    i = i + 1
+    let frac_start = i
+    while i < end {
+      let d = s.code_unit_at(i)
+      if d >= 0x30 && d <= 0x39 {
+        i = i + 1
+      } else {
+        break
+      }
+    }
+    if i == frac_start {
+      return false
+    }
+  }
+  if i < end {
+    let e = s.code_unit_at(i)
+    if e == 0x65 || e == 0x45 {
+      i = i + 1
+      if i < end {
+        let sg = s.code_unit_at(i)
+        if sg == 0x2B || sg == 0x2D {
+          i = i + 1
+        }
+      }
+      let exp_start = i
+      while i < end {
+        let d = s.code_unit_at(i)
+        if d >= 0x30 && d <= 0x39 {
+          i = i + 1
+        } else {
+          break
+        }
+      }
+      if i == exp_start {
+        return false
+      }
+    }
+  }
+  self.pos = i
+  true
+}
+
+/// Validates and skips a `time` / `startedAt` field matching `time_iso`:
+/// `0` = valid non-number (or missing), `1` = valid finite JS Date number (`|t| < 1e15`),
+/// `-1` = invalid JSON, exponent, >=16 integer digits, or potentially out of JS Date range.
+fn FastJson::scan_time_iso(self : FastJson, stack : Array[Int], base_depth : Int) -> Int {
+  self.skip_ws()
+  if self.pos >= self.end {
+    return -1
+  }
+  let c = self.s.code_unit_at(self.pos)
+  if c == 0x2D || (c >= 0x30 && c <= 0x39) {
+    let s = self.s
+    let end = self.end
+    let mut i = self.pos
+    if c == 0x2D {
+      i = i + 1
+    }
+    let int_start = i
+    if i >= end {
+      return -1
+    }
+    let c0 = s.code_unit_at(i)
+    if c0 == 0x30 {
+      i = i + 1
+    } else if c0 >= 0x31 && c0 <= 0x39 {
+      i = i + 1
+      while i < end {
+        let d = s.code_unit_at(i)
+        if d >= 0x30 && d <= 0x39 {
+          i = i + 1
+        } else {
+          break
+        }
+      }
+    } else {
+      return -1
+    }
+    let int_digits = i - int_start
+    if int_digits > 15 {
+      // Conservative fallback for numbers near or past JS Date range `8.64e15`.
+      return -1
+    }
+    if i < end && s.code_unit_at(i) == 0x2E {
+      i = i + 1
+      let frac_start = i
+      while i < end {
+        let d = s.code_unit_at(i)
+        if d >= 0x30 && d <= 0x39 {
+          i = i + 1
+        } else {
+          break
+        }
+      }
+      if i == frac_start {
+        return -1
+      }
+    }
+    if i < end {
+      let e = s.code_unit_at(i)
+      if e == 0x65 || e == 0x45 {
+        return -1
+      }
+    }
+    self.pos = i
+    return 1
+  }
+  if self.skip_value(stack, base_depth) { 0 } else { -1 }
+}
+
+/// Iterative zero-allocation RFC 8259 JSON validator & skipper matching `js_json::parse`
+/// (including exact `MAX_PARSE_DEPTH = 1024`).
+fn FastJson::skip_value(self : FastJson, stack : Array[Int], base_depth : Int) -> Bool {
+  stack.clear()
+  let mut expect_val = true
+  // Frame codes: 1='[' empty, 2='[' non-empty, 4='{' empty, 5='{' after value, 6='{' after ','.
+  while true {
+    self.skip_ws()
+    if self.pos >= self.end {
+      return false
+    }
+    let c = self.s.code_unit_at(self.pos)
+    if expect_val {
+      if base_depth + stack.length() > js_json::MAX_PARSE_DEPTH {
+        return false
+      }
+      if c == 0x22 {
+        if !self.skip_string() {
+          return false
+        }
+        expect_val = false
+      } else if c == 0x7B {
+        self.pos = self.pos + 1
+        stack.push(4)
+        expect_val = false
+      } else if c == 0x5B {
+        self.pos = self.pos + 1
+        stack.push(1)
+        expect_val = false
+      } else if c == 0x74 {
+        if !self.expect_ascii("true") {
+          return false
+        }
+        expect_val = false
+      } else if c == 0x66 {
+        if !self.expect_ascii("false") {
+          return false
+        }
+        expect_val = false
+      } else if c == 0x6E {
+        if !self.expect_ascii("null") {
+          return false
+        }
+        expect_val = false
+      } else if c == 0x2D || (c >= 0x30 && c <= 0x39) {
+        if !self.skip_number() {
+          return false
+        }
+        expect_val = false
+      } else {
+        return false
+      }
+      if stack.length() == 0 {
+        return true
+      }
+    } else {
+      let top_idx = stack.length() - 1
+      let st = stack[top_idx]
+      if st == 1 {
+        if c == 0x5D {
+          self.pos = self.pos + 1
+          let _ = stack.pop()
+          if stack.length() == 0 {
+            return true
+          }
+        } else {
+          stack[top_idx] = 2
+          expect_val = true
+        }
+      } else if st == 2 {
+        if c == 0x2C {
+          self.pos = self.pos + 1
+          expect_val = true
+        } else if c == 0x5D {
+          self.pos = self.pos + 1
+          let _ = stack.pop()
+          if stack.length() == 0 {
+            return true
+          }
+        } else {
+          return false
+        }
+      } else if st == 4 || st == 6 {
+        if st == 4 && c == 0x7D {
+          self.pos = self.pos + 1
+          let _ = stack.pop()
+          if stack.length() == 0 {
+            return true
+          }
+        } else if c == 0x22 {
+          if !self.skip_string() {
+            return false
+          }
+          self.skip_ws()
+          if self.pos >= self.end || self.s.code_unit_at(self.pos) != 0x3A {
+            return false
+          }
+          self.pos = self.pos + 1
+          stack[top_idx] = 5
+          expect_val = true
+        } else {
+          return false
+        }
+      } else if st == 5 {
+        if c == 0x2C {
+          self.pos = self.pos + 1
+          stack[top_idx] = 6
+        } else if c == 0x7D {
+          self.pos = self.pos + 1
+          let _ = stack.pop()
+          if stack.length() == 0 {
+            return true
+          }
+        } else {
+          return false
+        }
+      } else {
+        return false
+      }
+    }
+  }
+  false
+}
+
+fn FastJson::range_eq_ascii(self : FastJson, start : Int, end : Int, lit : String) -> Bool {
+  let n = lit.length()
+  if end - start != n {
+    return false
+  }
+  let s = self.s
+  for i in 0..<n {
+    if s.code_unit_at(start + i) != lit.code_unit_at(i) {
+      return false
+    }
+  }
+  true
+}
+
+fn FastJson::range_starts_ascii(self : FastJson, start : Int, end : Int, prefix : String) -> Bool {
+  let n = prefix.length()
+  if end - start < n {
+    return false
+  }
+  let s = self.s
+  for i in 0..<n {
+    if s.code_unit_at(start + i) != prefix.code_unit_at(i) {
+      return false
+    }
+  }
+  true
+}
+
+fn FastJson::expect_key_colon(self : FastJson) -> (Int, Int) {
+  self.skip_ws()
+  let (ks, ke) = self.read_plain_str()
+  if ks < 0 {
+    return (-1, -1)
+  }
+  self.skip_ws()
+  if self.pos >= self.end || self.s.code_unit_at(self.pos) != 0x3A {
+    return (-1, -1)
+  }
+  self.pos = self.pos + 1
+  self.skip_ws()
+  if self.pos >= self.end {
+    return (-1, -1)
+  }
+  (ks, ke)
+}
+
+fn FastJson::is_obj_start(self : FastJson) -> Bool {
+  self.pos < self.end && self.s.code_unit_at(self.pos) == 0x7B
+}
+
+fn FastJson::is_arr_start(self : FastJson) -> Bool {
+  self.pos < self.end && self.s.code_unit_at(self.pos) == 0x5B
+}
+
+fn FastJson::is_str_start(self : FastJson) -> Bool {
+  self.pos < self.end && self.s.code_unit_at(self.pos) == 0x22
+}
+
+/// Checks `to_text` non-emptiness for a JSON value inside `content` or `summary`:
+/// `0` = empty, `1` = non-empty, `2` = ambiguous, `-1` = invalid.
+fn FastJson::classify_to_text_value(self : FastJson, stack : Array[Int], base_depth : Int) -> Int {
+  self.skip_ws()
+  if self.pos >= self.end {
+    return -1
+  }
+  let c = self.s.code_unit_at(self.pos)
+  if c == 0x22 {
+    return self.classify_str_trimmed()
+  }
+  if c == 0x5B {
+    if base_depth > js_json::MAX_PARSE_DEPTH {
+      return -1
+    }
+    self.pos = self.pos + 1
+    let mut state = 0 // 0=empty, 1=non-empty, 2=ambiguous
+    let mut first = true
+    while true {
+      self.skip_ws()
+      if self.pos >= self.end {
+        return -1
+      }
+      let ch = self.s.code_unit_at(self.pos)
+      if ch == 0x5D {
+        self.pos = self.pos + 1
+        return state
+      }
+      if !first {
+        if ch != 0x2C {
+          return -1
+        }
+        self.pos = self.pos + 1
+        self.skip_ws()
+        if self.pos >= self.end {
+          return -1
+        }
+      }
+      first = false
+      let ic = self.s.code_unit_at(self.pos)
+      if ic == 0x7B {
+        if base_depth + 1 > js_json::MAX_PARSE_DEPTH {
+          return -1
+        }
+        self.pos = self.pos + 1
+        let mut is_img = false
+        let mut type_ambig = false
+        let mut has_text = false
+        let mut text_st = 0
+        let mut bfirst = true
+        while true {
+          self.skip_ws()
+          if self.pos >= self.end {
+            return -1
+          }
+          let bc = self.s.code_unit_at(self.pos)
+          if bc == 0x7D {
+            self.pos = self.pos + 1
+            break
+          }
+          if !bfirst {
+            if bc != 0x2C {
+              return -1
+            }
+            self.pos = self.pos + 1
+          }
+          bfirst = false
+          let (ks, ke) = self.expect_key_colon()
+          if ks < 0 {
+            return -1
+          }
+          if self.range_eq_ascii(ks, ke, "type") {
+            is_img = false
+            type_ambig = false
+            if self.is_str_start() {
+              let (vs, ve) = self.read_plain_str()
+              if vs == -1 {
+                return -1
+              }
+              if vs >= 0 {
+                is_img = self.range_eq_ascii(vs, ve, "image")
+              } else {
+                type_ambig = true
+              }
+            } else {
+              if !self.skip_value(stack, base_depth + 2) {
+                return -1
+              }
+            }
+          } else if self.range_eq_ascii(ks, ke, "text") {
+            has_text = true
+            let vc = self.s.code_unit_at(self.pos)
+            if vc == 0x22 {
+              let ts = self.classify_str_trimmed()
+              if ts < 0 {
+                return -1
+              }
+              text_st = ts
+            } else {
+              // Non-string `text` is stringified (`null`/`true`/`false`/`123`/`{}`/`[]`), always non-empty.
+              if !self.skip_value(stack, base_depth + 2) {
+                return -1
+              }
+              text_st = 1
+            }
+          } else {
+            if !self.skip_value(stack, base_depth + 2) {
+              return -1
+            }
+          }
+        }
+        let item_st = if is_img { 1 } else if type_ambig { 2 } else if has_text { text_st } else { 1 }
+        if item_st == 1 {
+          state = 1
+        } else if item_st == 2 && state == 0 {
+          state = 2
+        }
+      } else if ic == 0x22 {
+        let ts = self.classify_str_trimmed()
+        if ts < 0 {
+          return -1
+        }
+        if ts == 1 {
+          state = 1
+        } else if ts == 2 && state == 0 {
+          state = 2
+        }
+      } else {
+        // Non-object non-string item in `to_text` array -> `stringify_pretty` is always non-empty;
+        // nested arrays recurse in `to_text` (e.g. `[[]]` -> `""`), so mark ambiguous.
+        if !self.skip_value(stack, base_depth + 1) {
+          return -1
+        }
+        if ic != 0x5B {
+          state = 1
+        } else if state == 0 {
+          state = 2
+        }
+      }
+    }
+    return -1
+  }
+  // `null`, `true`, `false`, number, or `{...}` -> `stringify_pretty` is always non-empty.
+  if self.skip_value(stack, base_depth) { 1 } else { -1 }
+}
+
+/// Checks `dsh_text(content)` non-emptiness:
+/// `0` = empty, `1` = non-empty, `2` = ambiguous, `-1` = invalid.
+fn FastJson::classify_dsh_text_value(self : FastJson, stack : Array[Int], base_depth : Int) -> Int {
+  self.skip_ws()
+  if self.pos >= self.end {
+    return -1
+  }
+  if !self.is_arr_start() {
+    return if self.skip_value(stack, base_depth) { 0 } else { -1 }
+  }
+  if base_depth > js_json::MAX_PARSE_DEPTH {
+    return -1
+  }
+  self.pos = self.pos + 1
+  let mut state = 0
+  let mut first = true
+  while true {
+    self.skip_ws()
+    if self.pos >= self.end {
+      return -1
+    }
+    let ch = self.s.code_unit_at(self.pos)
+    if ch == 0x5D {
+      self.pos = self.pos + 1
+      return state
+    }
+    if !first {
+      if ch != 0x2C {
+        return -1
+      }
+      self.pos = self.pos + 1
+      self.skip_ws()
+      if self.pos >= self.end {
+        return -1
+      }
+    }
+    first = false
+    if !self.is_obj_start() {
+      if !self.skip_value(stack, base_depth + 1) {
+        return -1
+      }
+      continue
+    }
+    if base_depth + 1 > js_json::MAX_PARSE_DEPTH {
+      return -1
+    }
+    self.pos = self.pos + 1
+    let mut is_img = false
+    let mut text_st = 0
+    let mut bfirst = true
+    while true {
+      self.skip_ws()
+      if self.pos >= self.end {
+        return -1
+      }
+      let bc = self.s.code_unit_at(self.pos)
+      if bc == 0x7D {
+        self.pos = self.pos + 1
+        break
+      }
+      if !bfirst {
+        if bc != 0x2C {
+          return -1
+        }
+        self.pos = self.pos + 1
+      }
+      bfirst = false
+      let (ks, ke) = self.expect_key_colon()
+      if ks < 0 {
+        return -1
+      }
+      if self.range_eq_ascii(ks, ke, "type") {
+        let (vs, ve) = self.read_plain_str()
+        if vs == -1 {
+          return -1
+        }
+        if vs >= 0 {
+          is_img = self.range_eq_ascii(vs, ve, "image")
+        } else {
+          return -1
+        }
+      } else if self.range_eq_ascii(ks, ke, "text") {
+        if self.is_str_start() {
+          let ts = self.classify_str_trimmed()
+          if ts < 0 {
+            return -1
+          }
+          text_st = ts
+        } else {
+          if !self.skip_value(stack, base_depth + 2) {
+            return -1
+          }
+          text_st = 0
+        }
+      } else {
+        if !self.skip_value(stack, base_depth + 2) {
+          return -1
+        }
+      }
+    }
+    let item_st = if is_img { 1 } else { text_st }
+    if item_st == 1 {
+      state = 1
+    } else if item_st == 2 && state == 0 {
+      state = 2
+    }
+  }
+  -1
+}
+
+fn range_contains_ascii(s : String, start : Int, end : Int, lit : String) -> Bool {
+  let nn = lit.length()
+  if nn == 0 {
+    return true
+  }
+  let s0 = if start < 0 { 0 } else { start }
+  let e0 = if end > s.length() { s.length() } else { end }
+  if nn > e0 - s0 {
+    return false
+  }
+  let first = lit.code_unit_at(0)
+  let last_idx = nn - 1
+  let last = lit.code_unit_at(last_idx)
+  let limit = e0 - nn
+  let mut i = s0
+  while i <= limit {
+    if s.code_unit_at(i + last_idx) == last && s.code_unit_at(i) == first {
+      let mut j = 1
+      let mut ok = true
+      while j < last_idx {
+        if s.code_unit_at(i + j) != lit.code_unit_at(j) {
+          ok = false
+          break
+        }
+        j = j + 1
+      }
+      if ok {
+        return true
+      }
+    }
+    i = i + 1
+  }
+  false
+}
+
+/// Zero-allocation streaming entry counter for a JSONL line `[start, end)` whose raw bytes
+/// definitively miss at least one prefiltered query word. Returns `None` on any syntax error,
+/// unsafe `\u` / `\\+u` escape, special case-folding char (`U+212A`/`U+0130` when requested),
+/// ambiguity, `ReadState` mutation, or JS Date error boundary.
+fn try_count_line_entries_fast_with(
+  runtime : String,
+  text : String,
+  start : Int,
+  end : Int,
+  state : ReadState,
+  stack : Array[Int],
+  check_kelvin : Bool,
+  check_dotted_i : Bool,
+  check_edge_us : Bool,
+  has_non_ascii : Bool,
+) -> Option[Int] {
+  let fj = FastJson::{ s: text, end, pos: start, check_kelvin, check_dotted_i, has_non_ascii }
+  fj.skip_ws()
+  if fj.pos >= end {
+    return Some(0)
+  }
+  if runtime == "claude" {
+    fast_count_claude(fj, stack)
+  } else if runtime == "mar" {
+    fast_count_mar(fj, stack)
+  } else if runtime == "cursor" || runtime == "devin" || runtime == "hermes" || runtime == "agy" || runtime == "copilot" || runtime == "kiro" || runtime == "fx" || runtime == "vibe" || runtime == "acp" {
+    fast_count_cursor(fj, stack, check_edge_us)
+  } else if runtime == "pi" {
+    fast_count_pi(fj, stack)
+  } else if runtime == "dsh" {
+    fast_count_dsh(fj, stack)
+  } else if runtime == "grok" {
+    fast_count_grok(fj, stack, check_edge_us)
+  } else {
+    fast_count_codex(fj, state, stack)
+  }
+}
+
+pub fn try_count_line_entries_fast(
+  runtime : String,
+  text : String,
+  start : Int,
+  end : Int,
+  state : ReadState,
+) -> Option[Int] {
+  let stack : Array[Int] = []
+  try_count_line_entries_fast_with(runtime, text, start, end, state, stack, true, true, true, true)
+}

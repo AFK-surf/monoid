@@ -117,7 +117,7 @@ struct BoardHere {
 
 ///|
 /// The words each draft started here began its chat with, by that chat's row's key (`<station>/<key>`): its card's
-/// title while the core's pending row says 新对话 (board_title_of).
+/// title while the core's pending row says no one named it yet (`untitled`, board_title_of).
 // kept across runs: put back by board_reset as a run starts
 // moved to 00_init_order.pion: board_titles_here
 
@@ -148,6 +148,7 @@ pub fn board_reset() -> Unit {
   board_edit_pending.clear()
   board_edit_failed.clear()
   board_titles_here.clear()
+  board_raw_titles_here.clear()
   board_seen_here.clear()
   board_written.v = 0
   board_rev.set(0)
@@ -228,7 +229,8 @@ fn board_of_ws(ws : String, v : codec::Json) -> codec::Json {
 ///|
 /// Whether workspace `ws` shows its chats as the board on this device (else its list).
 pub fn board_on_of(src : Source, ws : String) -> Bool {
-  guard board_feature.get() else { return false }
+  // (its org hiding the board from the person shows the list, whatever this device chose)
+  guard board_feature.get() && workspace_feature_allowed(ws, "board") else { return false }
   board_rev.get() |> ignore
   match collections::ordered_map_get_mapkey(board_views_here, ws) {
     Some(on) => on
@@ -272,8 +274,6 @@ pub fn board_group_of(src : Source, ws : String) -> String {
   }
   if g == "station" || g == "person" {
     g
-  } else if g == "project" && workspace_projects_on(src, ws) {
-    "project"
   } else {
     "state"
   }
@@ -697,11 +697,16 @@ pub fn board_start(src : Source, ws : String, d : BoardDraft) -> Unit {
   }
   let key = board_key_of(d)
   let name = d.station + "/" + key
-  board_titles_here.set(name, board_draft_display_title(d.title, d.encoding))
+  let send_title = if d.encoding >= 1 { signals::untracked(fn() { refs_sync_serialized(src, d.title) }) } else { d.title }
+  board_titles_here.set(name, board_draft_display_title(send_title, d.encoding))
+  if d.encoding >= 1 && !words::mention_links_in(send_title, origin=cloud_origin()).is_empty() {
+    board_raw_titles_here.set(name, send_title)
+  }
   board_started.set(collections::arr_concat(board_started.untracked(), [BoardStarted::{ ws: ws, draft: d, key: key }]))
   let w = if d.files.is_empty() { None } else { Some(writing(src, board_file_key(ws, d.id))) }
   let failed = fn(why : String) {
     board_titles_here.remove(name)
+    board_raw_titles_here.remove(name)
     board_seen_here.remove(name)
     board_started.set(collections::arr_filter(board_started.untracked(), fn(s) { s.draft.id != d.id }))
     toast_later(why)
@@ -713,7 +718,7 @@ pub fn board_start(src : Source, ws : String, d : BoardDraft) -> Unit {
       match res {
         Ok(_) => {
           board_draft_remove(src, ws, d.id, discard_files=false)
-          let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(d.station)), ("session", codec::Json::String(key)), ("text", codec::Json::String(d.title)), ("attachments", codec::Json::Array(settings::items(taken, "attachments"))), ("quotes", codec::Json::Array(settings::items(taken, "quotes")))])
+          let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(d.station)), ("session", codec::Json::String(key)), ("text", codec::Json::String(send_title)), ("attachments", codec::Json::Array(settings::items(taken, "attachments"))), ("quotes", codec::Json::Array(settings::items(taken, "quotes")))])
           if d.encoding >= 1 {
             p.set("serialized", codec::Json::True)
           }
@@ -731,7 +736,7 @@ pub fn board_start(src : Source, ws : String, d : BoardDraft) -> Unit {
                       writing_carry(src, w.key, chat_draft)
                       writing_back_or_said(src, writing(src, chat_draft), why)
                     }
-                    Option::None => writing_append(src, writing(src, chat_draft), d.title, error=why)
+                    Option::None => writing_append(src, writing(src, chat_draft), send_title, error=why)
                   }
                 } else {
                   // (in the outbox, which sends it: never put back, its files' bytes let go of as one taken)
@@ -798,9 +803,9 @@ pub fn board_set(src : Source, on : Bool) -> Unit {
     match filter_of(src, w.id) {
       "watching" => {
         board_lane.set("watch")
-        set_filter_of(src, w.id, "all")
+        set_filter_of(src, w.id, filter_base(w.id))
       }
-      "hidden" => set_filter_of(src, w.id, "all")
+      "hidden" => set_filter_of(src, w.id, filter_base(w.id))
       _ => ()
     }
   }
@@ -826,7 +831,7 @@ pub fn board_set(src : Source, on : Bool) -> Unit {
 /// What the board of workspace `ws` is narrowed to: `mine` where its list is, else `all` (its 监控中 a column of its own,
 /// what is hidden the list's).
 pub fn board_filter_of(src : Source, ws : String) -> String {
-  if filter_of(src, ws) == "mine" {
+  if workspace_chats_mine_only(ws) || filter_of(src, ws) == "mine" {
     "mine"
   } else {
     "all"
@@ -838,29 +843,6 @@ pub fn board_filter_of(src : Source, ws : String) -> String {
 /// leader's, said under it (its card's `subchats`).
 pub fn board_card_own(i : ChatItem) -> Bool {
   !i.opener_led
-}
-
-///|
-/// Ordered project names for workspace `ws`'s board when grouped by project, read from the core's
-/// `chats` (`groupBy: "project"`) view so column order matches the chat list's `host.collate` order
-/// without perturbing `board_items`'s global pinned-first / newest-active ordering.
-pub fn board_project_order(src : Source, ws : String) -> Array[String] {
-  let out : Array[String] = []
-  guard workspace_projects_on(src, ws) else { return out }
-  let q : ListQuery = ListQuery::{ ..board_list_query(src, ws), group_by: "project" }
-  match chats_of_query(src, ws, q).0 {
-    Some(v) if v.grouped =>
-    { for d in v.days {
-      if d.group_kind == "project" {
-        match d.group_project {
-          Some(p) if p != "" && !out.contains(p) => out.push(p)
-          _ => ()
-        }
-      }
-    } }
-    _ => ()
-  }
-  out
 }
 
 ///|
@@ -880,27 +862,23 @@ pub fn board_items(src : Source, ws : String) -> Array[ChatItem] {
     } }
     Option::None => ()
   }
-  // When filtering by a specific named project, cross-project, or tag, local drafts (which have no project/tags) do not match.
-  let hide_drafts = projects_cap(src, ws) == On &&
-  (project_filter_of(ws) is .Named(_) || tag_filter_of(ws) is Some(_))
   // (stood in for till the core lists it: from then on the core's alone, gone with it as it goes)
   let coming : Array[ChatItem] = []
-  if !hide_drafts {
-    for s in board_started.get() {
-      let name = s.draft.station + "/" + s.key
-      guard s.ws == ws && !collections::ordered_map_contains_mapkey(board_seen_here, name) else { continue }
-      let mut listed = false
-      for i in all {
-        if row_name(i) == name {
-          listed = true
-          break
-        }
+  if tag_filter_of(ws).is_some() { return all }
+  for s in board_started.get() {
+    let name = s.draft.station + "/" + s.key
+    guard s.ws == ws && !collections::ordered_map_contains_mapkey(board_seen_here, name) else { continue }
+    let mut listed = false
+    for i in all {
+      if row_name(i) == name {
+        listed = true
+        break
       }
-      if listed {
-        board_seen_here.set(name, true)
-      } else {
-        coming.push(board_coming(s, collections::ordered_map_get_mapkey(board_titles_here, name).unwrap_or("")))
-      }
+    }
+    if listed {
+      board_seen_here.set(name, true)
+    } else {
+      coming.push(board_coming(s, collections::ordered_map_get_mapkey(board_titles_here, name).unwrap_or("")))
     }
   }
   collections::arr_concat(coming, all)
@@ -910,14 +888,27 @@ pub fn board_items(src : Source, ws : String) -> Array[ChatItem] {
 /// The card of draft started `s` while the core lists no chat of it: at work on its station, its words its title.
 fn board_coming(s : BoardStarted, title : String) -> ChatItem {
   let starting = sf::t("web-main.board.starting")
-  chat_item(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(s.key)), ("session", codec::Json::String(s.key)), ("clientKey", codec::Json::String(s.key)), ("station", codec::Json::String(s.draft.station)), ("stationName", codec::Json::String(s.draft.station_name)), ("title", codec::Json::String(title)), ("state", codec::Json::String("run")), ("stage", codec::Json::String("run")), ("pending", codec::Json::True), ("stateLead", codec::Json::String("wait")), ("stateText", codec::Json::String(starting)), ("stateRest", codec::Json::String(starting))])))
+  chat_item(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(s.key)), ("session", codec::Json::String(s.key)), ("clientKey", codec::Json::String(s.key)), ("station", codec::Json::String(s.draft.station)), ("stationName", codec::Json::String(s.draft.station_name)), ("title", codec::Json::String(title)), ("state", codec::Json::String("run")), ("stage", codec::Json::String("run")), ("pending", codec::Json::True), ("untitled", if title == "" { codec::Json::True } else { codec::Json::False }), ("stateLead", codec::Json::String("wait")), ("stateText", codec::Json::String(starting)), ("stateRest", codec::Json::String(starting))])))
 }
 
 ///|
-/// What a card of chat `item` is titled: its own, but while its chat is being made (the core's pending row, titled 新对话
-/// till its station names it) the words it was started with.
+/// The words chat `item`'s card is titled with as they were written (serialized: board_start's), where they refer to
+/// chats and its card shows them while its chat is being made (board_title_of): drawn as a message's, each reference
+/// led by its chat's agents' marks. None once its station names it, or where they refer to none.
+pub fn board_rich_title_of(item : ChatItem) -> Option[String] {
+  guard item.pending else { return Option::None }
+  let name = row_name(item)
+  match (collections::ordered_map_get_mapkey(board_raw_titles_here, name), collections::ordered_map_get_mapkey(board_titles_here, name)) {
+    (Some(raw), Some(shown)) if board_title_of(item) == shown => Some(raw)
+    _ => Option::None
+  }
+}
+
+///|
+/// What a card of chat `item` is titled: its own, but while its chat is being made and no one named it (the core's
+/// pending row, `untitled` till its station names it) the words it was started with.
 pub fn board_title_of(item : ChatItem) -> String {
-  if item.pending && item.title == sf::t("core-views.new_chat") {
+  if item.pending && item.untitled {
     match collections::ordered_map_get_mapkey(board_titles_here, row_name(item)) {
       Some(t) => t
       Option::None =>

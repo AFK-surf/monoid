@@ -1,0 +1,220 @@
+// A chat deleted for good alone (`session.delete` without `cascade`): out of the list and the archive at once, never put
+// back in the list, shown again with why where its station refuses it, kept out after its answer till its row is gone
+// here, never held for its station nor sent again unasked; with `cascade` it goes only as its stations answer.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "views"
+
+fn sd_delete(core : ClientCore, id : Int, station : String, key : String) -> Option[base_codec::Json] {
+  ch_call(core, id, "session.delete", "{\"station\":\"" + station + "\",\"key\":\"" + key + "\"}")
+}
+
+fn sd_held(core : ClientCore, station : String) -> Int {
+  core.local_outbox.overlays_at.values(station).length()
+}
+
+fn sd_leaving(core : ClientCore, station : String, key : String) -> Bool {
+  core.local_outbox.restoring_keys(station).1.contains(key)
+}
+
+test "session.delete alone: out of the list and the archive at once, kept out after its answer till its row is gone" {
+  let rt = effect::Runtime::new()
+  let (core, sim, station, address) = b6e1a_cc_rig(rt, "delete-at-once")
+  ch_must(b6e1a_cc_chats_row(core, CH_WS, "k1").is_some(), "listed")
+  ch_must(sd_delete(core, 1, address, "k1").is_none(), "answered later")
+  ch_must(b6e1a_cc_chats_row(core, CH_WS, "k1").is_none(), "out of the list at once")
+  ch_must(b6e1a_cc_chats_row(core, CH_WS, "k2").is_some(), "the other stays")
+  ch_must(sd_leaving(core, address, "k1"), "out of the archive at once")
+  let _ = rt.run_ready()
+  ch_must(station.count("DELETE", "/sessions/k1") == 1, "asked of its station")
+  ch_must(station.count("POST", "/sessions/delete") == 0, "never the cascade's route")
+  station.answer("DELETE", "/sessions/k1", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(base_codec::json_get(ch_later(core, 1), "ok").is_some(), "answered done")
+  // (answered, its row still here: kept out, never back in the list nor the archive)
+  ch_must(b6e1a_cc_chats_row(core, CH_WS, "k1").is_none(), "no flash back after the answer")
+  ch_must(sd_leaving(core, address, "k1"), "still out of the archive")
+  ch_must(sd_held(core, address) == 1, "held till its row goes")
+  // (its row gone here, as its station's event deletes it: let go of)
+  sim.chats.remove(address + ":0:k1")
+  core.local_outbox.settle_rows_changed(address)
+  ch_must(sd_held(core, address) == 0, "let go of once its row is gone")
+  ch_must(!sd_leaving(core, address, "k1"), "nothing left of it")
+  ch_must(b6e1a_cc_chats_row(core, CH_WS, "k1").is_none(), "gone")
+}
+
+test "session.delete refused: the chat back in the list at once, the refusal answered and said on doing" {
+  let rt = effect::Runtime::new()
+  let (core, _, station, address) = b6e1a_cc_rig(rt, "delete-refused")
+  ch_must(sd_delete(core, 1, address, "k1").is_none(), "answered later")
+  let _ = rt.run_ready()
+  ch_must(b6e1a_cc_chats_row(core, CH_WS, "k1").is_none(), "out at once")
+  station.answer("DELETE", "/sessions/k1", 500, "{\"error\":\"disk full\"}")
+  let _ = rt.run_ready()
+  let said = ch_later(core, 1)
+  ch_must(base_codec::json_get(said, "error").is_some(), "refused: " + base_codec::json_stringify(said))
+  ch_must(b6e1a_cc_chats_row(core, CH_WS, "k1").is_some(), "back at once")
+  ch_must(!sd_leaving(core, address, "k1") && sd_held(core, address) == 0, "nothing kept of it")
+  let doing = base_codec::json_stringify(ch_topic(core, 50, "{\"topic\":\"doing\"}"))
+  ch_must(doing.contains("session.delete") && doing.contains("failed"), "said failed: " + doing)
+}
+
+test "session.delete with its station not reached: refused at once, never held nor sent as the link comes up" {
+  let rt = effect::Runtime::new()
+  let (core, _, station, address) = b6e1a_cc_rig(rt, "delete-offline")
+  core.set_online(false)
+  match sd_delete(core, 1, address, "k1") {
+    Some(f) => ch_must(base_codec::json_get(f, "error").is_some(), "refused: " + base_codec::json_stringify(f))
+    None => {
+      let said = ch_later(core, 1)
+      ch_must(base_codec::json_get(said, "error").is_some(), "refused later: " + base_codec::json_stringify(said))
+    }
+  }
+  ch_must(b6e1a_cc_chats_row(core, CH_WS, "k1").is_some(), "still listed")
+  ch_must(sd_held(core, address) == 0, "nothing held")
+  core.set_online(true)
+  let _ = rt.run_ready()
+  ch_must(station.count("DELETE", "/sessions/k1") == 0, "never sent unasked")
+}
+
+test "session.delete never answered before a restart: let go of, never sent again by the core opened after" {
+  let rt = effect::Runtime::new()
+  let (core, sim, station, address) = b6e1a_cc_rig(rt, "delete-restart")
+  ch_must(sd_delete(core, 1, address, "k1").is_none(), "answered later")
+  let _ = rt.run_ready()
+  ch_must(station.count("DELETE", "/sessions/k1") == 1, "asked")
+  let db = match sql::Sql::open(sim.sh, "delete-restart") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  let next_rt = effect::Runtime::new()
+  let next_station = ChStation::new()
+  let next_core = ClientCore::new(CH_WS, address, next_rt, db, next_station.transport(), fn() -> Unit {})
+  next_core.set_viewer("a@example.com", sub="s1", role="owner")
+  next_core.set_online(true)
+  next_core.note_station_link(address, ConnectionState::Connected)
+  let _ = next_rt.run_ready()
+  ch_must(next_station.count("DELETE", "/sessions/k1") == 0, "never sent again")
+  ch_must(sd_held(next_core, address) == 0, "let go of")
+}
+
+test "session.delete with cascade: goes as its stations answer, nothing hidden before" {
+  let rt = effect::Runtime::new()
+  let (core, _, station, address) = b6e1a_cc_rig(rt, "delete-cascade")
+  ch_must(ch_call(core, 1, "session.delete", "{\"station\":\"" + address + "\",\"key\":\"k1\",\"cascade\":true,\"targets\":[{\"station\":\"" + address + "\",\"keys\":[]}]}").is_none(), "answered later")
+  let _ = rt.run_ready()
+  ch_must(station.count("POST", "/sessions/delete") == 1 && station.count("DELETE", "/sessions/k1") == 0, "the cascade's route")
+  ch_must(b6e1a_cc_chats_row(core, CH_WS, "k1").is_some(), "still listed till answered")
+  ch_must(sd_held(core, address) == 0, "no overlay")
+}
+
+test "session.delete refreshes the list, the chat, the archive and marks on both edges" {
+  let (core, _, _, st) = b6e1a_cc_rig(effect::Runtime::new(), "delete-tally")
+  for ev in [CoreEvent::OverlayApplied(st, "k1", "session.delete"), CoreEvent::OverlayRolledBack(st, "k1", "session.delete", "refused", "")] {
+    let t = ChatTally::new()
+    let s = StationTally::new()
+    ch_must(core.tally_station_event(s, t, ev) && t.chats && t.chat && t.marks && t.all_dirty, "refresh chat, list and marks")
+    let mut archive = false
+    for pair in s.now { if pair.0 == "archive" { archive = true } }
+    ch_must(archive, "refresh the archive")
+  }
+}
+
+test "session.delete archive on SQLite: no row or count before the answer, restored on refusal, no flash on success" {
+  let rt = effect::Runtime::new()
+  let (core, peer) = laa_core(rt, sqlite_shell::SqliteShell::new(rt), "delete-archive")
+  core.set_online(true)
+  core.attach_station_transport(CO_ST, peer.transport())
+  core.note_station_link(CO_ST, ConnectionState::Connected)
+  laa_archived_row(core.db, "gone", 301, laa_agent("agy", "model"))
+  laa_archived_row(core.db, "stay", 302, laa_agent("agy", "model"))
+  let _ = laa_ok(core.db.run("INSERT OR REPLACE INTO list (station, list, confirmed) VALUES ('ws/a', 'archived', 1)"))
+  let check = fn(n : Int) -> Unit {
+    let page = ao_json(laa_ok(views::project_archive(core.db, CO_WS, [cf_brief(CO_ST, "A")], rt.now(), restoring_of=fn(st) { core.local_outbox.restoring_keys(st) })))
+    let raw = base_codec::json_stringify(page)
+    ch_must(j_int(page, "total") == n && raw.contains("stay") && raw.contains("gone") == (n == 2), raw)
+  }
+  check(2)
+  for status in [500, 200] {
+    ch_must(sd_delete(core, status, CO_ST, "gone").is_none(), "waiting")
+    check(1)
+    ch_must(core.local_outbox.archived_changing_state(CO_ST, None, Some("gone"), "gone") == Some(true), "never a restore")
+    let _ = rt.run_ready()
+    peer.answer("DELETE", "/sessions/gone", status, "{}")
+    let _ = rt.run_ready()
+    let _ = ch_later(core, status)
+    check(if status == 500 { 2 } else { 1 })
+  }
+}
+
+test "session.delete queued behind archive rolls back offline and cannot run on reconnect" {
+  let rt = effect::Runtime::new()
+  let (core, _, peer, st) = b6e1a_cc_rig(rt, "delete-queued")
+  wm_start(core, st, "chat.archive", "POST", "/threads/7/archive")
+  ch_must(sd_delete(core, 31, st, "k1").is_none(), "queued")
+  let _ = rt.run_ready()
+  ch_must(sd_leaving(core, st, "k1") && peer.count("DELETE", "/sessions/k1") == 0, "behind archive")
+  core.set_online(false)
+  ch_must(!sd_leaving(core, st, "k1") && sd_held(core, st) == 1, "only the archive remains")
+  ch_must(ch_text(ch_later(core, 31), ["error", "code"]) == "offline", "caller told offline")
+  core.set_online(true)
+  peer.answer("POST", "/threads/7/archive", 500, "{}")
+  let _ = rt.run_ready()
+  ch_must(peer.count("DELETE", "/sessions/k1") == 0 && sd_held(core, st) == 0, "never replayed")
+}
+
+test "session.delete hides an opened child from chatSubchats and restores it on refusal" {
+  let rt = effect::Runtime::new()
+  let (core, peer) = laa_core(rt, sqlite_shell::SqliteShell::new(rt), "delete-child")
+  core.set_online(true)
+  core.attach_station_transport(CO_ST, peer.transport())
+  core.note_station_link(CO_ST, ConnectionState::Connected)
+  let children = fn(id : Int) -> String {
+    let topic = protocol::Topic::{ name: "chatSubchats", params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(7)), ("q", base_codec::json_str(""))] }
+    match core.evaluate_chat_subchats_topic(id.to_int64(), topic) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => ch_s(v, "items")
+      _ => panic("no children value")
+    }
+  }
+  let before = children(41)
+  ch_must(before.contains("\"sub-0\""), before)
+  ch_must(sd_delete(core, 42, CO_ST, "sub-0").is_none(), "asked")
+  let during = children(43)
+  ch_must(!during.contains("\"sub-0\"") && during.contains("\"sub-1\""), during)
+  let _ = rt.run_ready()
+  peer.answer("DELETE", "/sessions/sub-0", 500, "{}")
+  let _ = rt.run_ready()
+  ch_must(children(44).contains("\"sub-0\""), "child restored")
+}
+
+test "session.delete fleet subtracts only marked archive rows and restores the count on refusal" {
+  let now = 1796990400000L
+  let (rt, core) = fuk_core(1, now)
+  let peer = ChStation::new()
+  let st = ch_st("st0")
+  core.attach_station_transport(st, peer.transport(), workspace=CH_WS)
+  core.set_online(true)
+  core.note_station_link(st, ConnectionState::Connected)
+  ao_put(core.db, st, "marked", Some(now), 1.0, 1, "marked")
+  ao_put(core.db, st, "other", Some(now), 2.0, 2, "other")
+  let _ = laa_ok(core.db.run("UPDATE chat SET archived_mark=0 WHERE id='other'"))
+  let today = fn(id : Int) -> String {
+    let page = ch_topic(core, id, "{\"topic\":\"fleet\",\"scope\":\"" + CH_WS + "\"}")
+    ch_text(page, ["today", "stats"])
+  }
+  let before = today(51)
+  ch_must(before.contains("1"), before)
+  ch_must(sd_delete(core, 52, st, "other").is_none(), "unmarked")
+  ch_must(today(53) == before, "an unmarked row never counted")
+  ch_must(sd_delete(core, 54, st, "marked").is_none(), "marked")
+  let during = today(55)
+  ch_must(during != before && during.contains("0"), during)
+  let _ = rt.run_ready()
+  peer.answer("DELETE", "/sessions/marked", 500, "{}")
+  let _ = rt.run_ready()
+  ch_must(today(56) == before, "count restored")
+}

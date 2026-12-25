@@ -735,7 +735,7 @@ test("WebSocket opening refusal, cancellation and deadlines dispose only the mat
   h.stop();
 });
 
-test("WebSocket only pings text cloud events, keeps protocol order and ignores binary unless requested", async t => {
+test("WebSocket keeps protocol order, ignores binary unless requested, and sends no duplicate host pings", async t => {
   const peers = sockets(t);
   const h = host(unused);
   h.send(1n, "ws.open", events);
@@ -752,16 +752,9 @@ test("WebSocket only pings text cloud events, keeps protocol order and ignores b
   h.send(5n, "ws.next", handle);
   await setImmediate();
   assert.deepEqual(h.take(), { id: 5n, json: { text: "pong" }, bytes: undefined });
-  t.mock.timers.tick(24999);
-  assert.equal(cloud.sent.length, 0);
-  t.mock.timers.tick(1);
-  assert.deepEqual(cloud.sent, ["ping"]);
-  t.mock.timers.tick(25000);
-  assert.deepEqual(cloud.sent, ["ping", "ping"]);
-  assert.ok(peers.slice(1).every(p => !p.sent.length));
+  t.mock.timers.tick(50_000);
+  assert.ok(peers.every(p => p.sent.length === 0));
   cloud.remote(1000, "");
-  t.mock.timers.tick(25000);
-  assert.equal(cloud.sent.length, 2);
   h.stop();
 });
 
@@ -1968,8 +1961,31 @@ test("startPionWeb preserves composer hostBytes, isolates hostFile per client, a
   });
   t.after(() => web.stop().catch(() => {}));
 
-  const c1 = web.connect();
+  const broadcast = (conn: number) => {
+    const data = encode(JSON.stringify({ id: 0, auth: { conn, scopes: {}, vaults: {} } }));
+    const ptr = api.pion_ptr_alloc(BigInt(data.length));
+    new Uint8Array(memory.buffer, Number(ptr), data.length).set(data);
+    api.mb_core_emit(ptr, BigInt(data.length), 0n, 0n);
+  };
+  const identities = (id: number) => emitted.flatMap(([client, frame]) => {
+    const auth = (frame as { auth?: { conn: number; rejoinId?: string } }).auth;
+    return id === client && auth ? [[auth.conn, auth.rejoinId]] : [];
+  });
+  const c1 = web.connect("r-2");
   const c2 = web.connect();
+  broadcast(1);
+  const replay = web.connect("r-1");
+  const parallel = web.connect();
+  await Promise.resolve();
+  const racing = web.connect("r-3");
+  broadcast(2);
+  await Promise.resolve();
+  assert.deepEqual(identities(c1), [[1, "r-2"], [2, undefined]]);
+  assert.deepEqual(identities(c2), [[1, undefined], [2, undefined]]);
+  assert.deepEqual(identities(replay), [[1, "r-1"], [2, undefined]]);
+  assert.deepEqual(identities(parallel), [[1, undefined], [2, undefined]]);
+  assert.deepEqual(identities(racing), [[2, "r-3"]]);
+  for (const client of [replay, parallel, racing]) web.disconnect(client);
 
   // 1. Pasted screenshot (`composer.add` with `hostBytes` + raw PNG bytes) arrives intact.
   const png = new Uint8Array([137, 80, 78, 71, 13, 10]);

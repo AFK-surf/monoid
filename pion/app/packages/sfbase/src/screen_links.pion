@@ -469,7 +469,7 @@ fn peek_took_now(src : Source, p : Peek, view : String, value : codec::Json, byt
 /// The preview of `p` asked for (`screen.view` with `peek`, small: JPEG, and H.264 where the host decodes it).
 pub fn peek_start(src : Source, p : Peek) -> Unit {
   peek_views.v += 1
-  let view = "mbui-peek-\{peek_views.v}"
+  let view = "peek-view-\{peek_views.v}"
   p.view = view
   p.run = .PeekOn
   p.call = 0

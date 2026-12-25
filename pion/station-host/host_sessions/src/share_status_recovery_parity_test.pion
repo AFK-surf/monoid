@@ -56,7 +56,8 @@ fn ssr_ok_quota_json(at : Int64, used_pct : Int) -> String {
   ]))
 }
 
-test "parity(fb68-account-restricted): async host share.status restriction routing, single-writer DB, manager alert dedup, and older-host fallback" {
+test "parity(fb68-account-restricted): async host share.status restriction routing, single-writer DB, manager alert dedup, and older-host fallback" (w : World) {
+  station_sys::set_world(w)
   let host_dir = rl_temp_dir("fb68-host")
   ssr_write_cloud(host_dir, "st-host", "Host-Station")
   let host_cfg = base_codec::json_obj([
@@ -116,7 +117,7 @@ test "parity(fb68-account-restricted): async host share.status restriction routi
       PushLoginNotices(batches) => {
         notice_count += batches.length()
         for b in batches {
-          let txt = base_codec::json_stringify(b.1)
+          let txt = b.1
           if txt.contains("已被服务商限制") && txt.contains("lin@example.com") { saw_zh_restricted = true }
         }
       }
@@ -164,7 +165,7 @@ test "parity(fb68-account-restricted): async host share.status restriction routi
   debug_assert(bor_jobs1.length() == 1, "borrower submitted AskHost with restricted")
   let tok1 = bor_jobs1[0].ask
   match bor_jobs1[0].work {
-    AskHost(pid, _, _, _, _, r_str) => debug_assert(pid == "sh-diana" && r_str == FB68_RESTRICTED_REASON, "AskHost carries restricted reason")
+    AskHost(pid, _, _, _, _, r_str, _) => debug_assert(pid == "sh-diana" && r_str == FB68_RESTRICTED_REASON, "AskHost carries restricted reason")
     _ => panic("expected AskHost")
   }
   debug_assert(bor_door.apply_restricted_host_said(None, bor_db, tok1, "sh-diana", host_reply_json, "", 7100L), "apply upgraded host reply")
@@ -197,7 +198,8 @@ test "parity(fb68-account-restricted): async host share.status restriction routi
   bor_store.close()
 }
 
-test "parity(fb98-borrowed-recovery): not_lent -> mark_borrow_unavailable, host recovery -> recheck_borrowed(host), !followed 5m round, and 5s cached-allowance gate" {
+test "parity(fb98-borrowed-recovery): not_lent -> mark_borrow_unavailable, host recovery -> recheck_borrowed(host), !followed 5m round, and 5s cached-allowance gate" (w : World) {
+  station_sys::set_world(w)
   // Part A: BorrowUnavailable, HostRecovered(host), and !followed 5m borrow_failed round.
   let dir = rl_temp_dir("fb98-events")
   let cfg = base_codec::json_obj([
@@ -240,7 +242,7 @@ test "parity(fb98-borrowed-recovery): not_lent -> mark_borrow_unavailable, host 
   let r_jobs = ajq_drain_pool_jobs(pool)
   debug_assert(r_jobs.length() == 1, "only borrow_failed a0 asked")
   match r_jobs[0].work {
-    AskHost(pid, true, _, _, false, "") => debug_assert(pid == "a0", "asked a0")
+    AskHost(pid, true, _, _, false, "", _) => debug_assert(pid == "a0", "asked a0")
     _ => panic("expected AskHost(a0)")
   }
   // Complete a0 with ok -> clears borrow_failed & rechecking_borrowed.
@@ -254,7 +256,7 @@ test "parity(fb98-borrowed-recovery): not_lent -> mark_borrow_unavailable, host 
   debug_assert(rec_jobs.length() == 2, "only host-a profiles (a0, a1) rechecked")
   let asked_ids : Array[String] = []
   for j in rec_jobs {
-    match j.work { AskHost(pid, _, _, _, _, _) => asked_ids.push(pid); _ => () }
+    match j.work { AskHost(pid, _, _, _, _, _, _) => asked_ids.push(pid); _ => () }
   }
   debug_assert(asked_ids.contains("a0") && asked_ids.contains("a1") && !asked_ids.contains("b0"), "scoped to host-a")
   store.close()
@@ -284,19 +286,20 @@ test "parity(fb98-borrowed-recovery): not_lent -> mark_borrow_unavailable, host 
   debug_assert(hdoor.tick_lent_health(hdb, 11000L) == 0, "with nothing cached, waits past 10s")
   debug_assert(ssr_take_answer(p1) is None, "still waiting")
   let _ = keep_check_and_quota_at(hdb, "max", None, Some(ssr_parse_json(ssr_ok_quota_json(11000L, 10))), 11000L)
+  let _ = hdoor.tokens.quota_in_flight.remove("max")
   hdoor.settle_lent_health_for(hdb, "max", false, 11000L)
   let a1_json = match ssr_take_answer(p1) { Some(Ok(a)) => base_codec::json_stringify(a.json()); _ => panic("expected a1") }
   debug_assert(a1_json.contains("\"usedPercent\":10"), "first reading returns 10%")
 
-  // Fresh cache (< 5m): answers immediately with 0 QuotaAny submitted.
+  // Fresh cache (< 30m for Claude): answers immediately with 0 QuotaAny submitted (even at 5m).
   let pf = host_mesh::PlaneInbox::new()
   let rf = host_mesh::PeerRequest::local("ws1", "st-b", "{}", pf)
-  let _ = hdoor.handle_host_status_ask(None, hdb, "max", false, "", rf, 12000L)
-  debug_assert(ajq_drain_pool_jobs(hpool).length() == 0, "fresh cache does not re-probe")
-  debug_assert(ssr_take_answer(pf) is Some(Ok(_)), "fresh cache answers immediately")
+  let _ = hdoor.handle_host_status_ask(None, hdb, "max", false, "", rf, 11000L + QUOTA_EVERY_MS)
+  debug_assert(ajq_drain_pool_jobs(hpool).length() == 0, "Claude 5m cache does not re-probe")
+  debug_assert(ssr_take_answer(pf) is Some(Ok(_)), "Claude 5m cache answers immediately")
 
-  // A round later (5m elapsed), provider hangs: answered within 5s from cached 10%.
-  let t_stale = 11000L + QUOTA_EVERY_MS
+  // Past Claude's 30m freshness floor, provider hangs: answered within 5s from cached 10%.
+  let t_stale = 11000L + CLAUDE_QUOTA_MIN_MS
   let p2 = host_mesh::PlaneInbox::new()
   let r2 = host_mesh::PeerRequest::local("ws1", "st-b", "{}", p2)
   let _ = hdoor.handle_host_status_ask(None, hdb, "max", false, "", r2, t_stale)
@@ -318,7 +321,8 @@ test "parity(fb98-borrowed-recovery): not_lent -> mark_borrow_unavailable, host 
   hstore.close()
 }
 
-test "parity(fb68 & fb98): Probe D queued recheck refused by full WaitPool cleans dedup, and Probe E host recheck 429 keeps borrower ok" {
+test "parity(fb68 & fb98): Probe D queued recheck refused by full WaitPool cleans dedup, and Probe E host recheck 429 keeps borrower ok" (w : World) {
+  station_sys::set_world(w)
   // Probe D (P1-5): 5 borrowed profiles on host-a -> 4 in flight, a4 queued; pool fills; a4 dropped on release -> a4 can be asked again later.
   let ps : Array[base_codec::Json] = []
   for i in 0..<5 { ps.push(br_lent_profile("a" + i.to_string(), "host-a")) }
@@ -330,7 +334,7 @@ test "parity(fb68 & fb98): Probe D queued recheck refused by full WaitPool clean
   debug_assert(door_d.recheck_borrowed(None, Some("host-a")) == 5, "5 asked, 1 queued")
   let first = ajq_drain_pool_jobs(pool_d)
   debug_assert(first.length() == 4, "4 at once")
-  while door_d.submit(AskHost("x", true, 0L, 0L, false, ""), None) { () }
+  while door_d.submit(AskHost("x", true, 0L, 0L, false, "", LentRead::Host), None) { () }
   let _ = door_d.apply_host_said_core(db_d, first[0].ask, "a0", true, br_ok_status_json("a0", 9000L), "", false, "", 9000L)
   while ajq_drain_pool_jobs(pool_d).length() > 0 { () }
   pool_d.held.store(0)
@@ -351,7 +355,7 @@ test "parity(fb68 & fb98): Probe D queued recheck refused by full WaitPool clean
   let plane = host_mesh::PlaneInbox::new()
   let _ = hdoor.handle_host_status_ask(None, hdb, "max", true, "", host_mesh::PeerRequest::local("ws1", "st-b", "{}", plane), 2000L)
   let jobs = ajq_drain_pool_jobs(hpool)
-  let ticket = match jobs[0].work { CheckAny(_, _, _, t, _, _) => t; _ => panic("CheckAny") }
+  let ticket = match jobs[0].work { CheckAny(_, _, _, t, _, _, _) => t; _ => panic("CheckAny") }
   let check = base_codec::json_obj([("state", base_codec::json_str("ok")), ("detail", base_codec::json_str("")), ("checkedAt", sql_db::int64_to_json(2500L))])
   let qt = base_codec::json_stringify(quota_unanswered("429", 2500L))
   let words = failover_words_for(None, hdir)
@@ -370,7 +374,8 @@ test "parity(fb68 & fb98): Probe D queued recheck refused by full WaitPool clean
   bstore.close()
 }
 
-test "parity(fb68 & fb98): Checked deleted/stale profile and setup-token probed() early returns settle lent health waiters" {
+test "parity(fb68 & fb98): Checked deleted/stale profile and setup-token probed() early returns settle lent health waiters" (w : World) {
+  station_sys::set_world(w)
   let dir = rl_temp_dir("fb98-settle-early")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
@@ -381,7 +386,7 @@ test "parity(fb68 & fb98): Checked deleted/stale profile and setup-token probed(
   // 1. P2-3(a): probed_early_exit with expired/missing ticket clears in_flight_quota and answers waiter.
   let p1 = host_mesh::PlaneInbox::new()
   gate.in_flight_quota.set("st", true)
-  gate.waiters.push(LentHealthWaiter::{ profile_id: "st", req: host_mesh::PeerRequest::local("ws1", "b1", "{}", p1), deadline_ms: Some(99999L), for_recheck: false })
+  gate.waiters.push(LentHealthWaiter::{ profile_id: "st", req: host_mesh::PeerRequest::local("ws1", "b1", "{}", p1), deadline_ms: Some(99999L), for_recheck: false, for_outside_verify: false })
   debug_assert(door.probed_early_exit(db, "st", 999L, gen1, true, gen1, false, 2000L).is_some(), "expired ticket exits early")
   debug_assert(!gate.in_flight_quota.contains("st") && ssr_take_answer(p1).is_some(), "P2-3(a): expired ticket settles waiter")
 
@@ -389,16 +394,16 @@ test "parity(fb68 & fb98): Checked deleted/stale profile and setup-token probed(
   let p2 = host_mesh::PlaneInbox::new()
   let (t2, _) = door.tokens.begin_probe("st", gen1, 1000L)
   gate.in_flight_quota.set("st", true)
-  gate.waiters.push(LentHealthWaiter::{ profile_id: "st", req: host_mesh::PeerRequest::local("ws1", "b2", "{}", p2), deadline_ms: Some(99999L), for_recheck: false })
+  gate.waiters.push(LentHealthWaiter::{ profile_id: "st", req: host_mesh::PeerRequest::local("ws1", "b2", "{}", p2), deadline_ms: Some(99999L), for_recheck: false, for_outside_verify: false })
   debug_assert(door.probed_early_exit(db, "st", t2, gen1, true, "gen-v2", false, 2000L).is_some(), "login changed exits early")
   debug_assert(!gate.in_flight_quota.contains("st") && ssr_take_answer(p2).is_some(), "P2-3(b): login-changed settles waiter")
 
   // 3. P2-3(c): probed_early_exit with account restricted clears in_flight_quota and answers waiter.
   let p3 = host_mesh::PlaneInbox::new()
-  write_restricted_quota_status(db, "st", "restricted", 1000L)
+  write_restricted_quota_status(db, host_upkeep::words_for("en"), "st", "restricted", 1000L)
   let (t3, _) = door.tokens.begin_probe("st", gen1, 1000L)
   gate.in_flight_quota.set("st", true)
-  gate.waiters.push(LentHealthWaiter::{ profile_id: "st", req: host_mesh::PeerRequest::local("ws1", "b3", "{}", p3), deadline_ms: Some(99999L), for_recheck: false })
+  gate.waiters.push(LentHealthWaiter::{ profile_id: "st", req: host_mesh::PeerRequest::local("ws1", "b3", "{}", p3), deadline_ms: Some(99999L), for_recheck: false, for_outside_verify: false })
   debug_assert(door.probed_early_exit(db, "st", t3, gen1, true, gen1, false, 2000L).is_some(), "restricted exits early")
   debug_assert(!gate.in_flight_quota.contains("st") && ssr_take_answer(p3).is_some(), "P2-3(c): restricted settles waiter")
 
@@ -406,20 +411,20 @@ test "parity(fb68 & fb98): Checked deleted/stale profile and setup-token probed(
   let p4 = host_mesh::PlaneInbox::new()
   let (t4, _) = door.tokens.begin_probe("st", gen1, 1000L)
   gate.in_flight_quota.set("st", true)
-  gate.waiters.push(LentHealthWaiter::{ profile_id: "st", req: host_mesh::PeerRequest::local("ws1", "b4", "{}", p4), deadline_ms: Some(99999L), for_recheck: false })
+  gate.waiters.push(LentHealthWaiter::{ profile_id: "st", req: host_mesh::PeerRequest::local("ws1", "b4", "{}", p4), deadline_ms: Some(99999L), for_recheck: false, for_outside_verify: false })
   debug_assert(door.probed_early_exit(db, "st", t4, gen1, false, "", false, 2000L).is_some(), "deleted profile exits early")
   debug_assert(!gate.in_flight_quota.contains("st") && ssr_take_answer(p4).is_some(), "P2-3(d): deleted profile settles waiter")
 
   // 5. P2-2: Checked with deleted profile (`home == ""`) and stale login generation both settle lent-health recheck waiters.
   let p5 = host_mesh::PlaneInbox::new()
   let (tc1, _) = door.tokens.begin_check("st")
-  gate.waiters.push(LentHealthWaiter::{ profile_id: "st", req: host_mesh::PeerRequest::local("ws1", "b5", "{}", p5), deadline_ms: None, for_recheck: true })
+  gate.waiters.push(LentHealthWaiter::{ profile_id: "st", req: host_mesh::PeerRequest::local("ws1", "b5", "{}", p5), deadline_ms: None, for_recheck: true, for_outside_verify: false })
   debug_assert(door.checked_stale_or_missing(db, "st", tc1, "", false, 2000L).is_some(), "deleted profile exits early")
   debug_assert(ssr_take_answer(p5).is_some(), "P2-2(a): Checked deleted profile settles waiter")
 
   let p6 = host_mesh::PlaneInbox::new()
   let (tc2, _) = door.tokens.begin_check("st")
-  gate.waiters.push(LentHealthWaiter::{ profile_id: "st", req: host_mesh::PeerRequest::local("ws1", "b6", "{}", p6), deadline_ms: None, for_recheck: true })
+  gate.waiters.push(LentHealthWaiter::{ profile_id: "st", req: host_mesh::PeerRequest::local("ws1", "b6", "{}", p6), deadline_ms: None, for_recheck: true, for_outside_verify: false })
   debug_assert(door.checked_stale_or_missing(db, "st", tc2, dir + "/homes/st", true, 2000L).is_some(), "stale generation exits early")
   debug_assert(ssr_take_answer(p6).is_some(), "P2-2(b): Checked stale login generation settles waiter")
 

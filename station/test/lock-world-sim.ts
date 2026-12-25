@@ -100,13 +100,18 @@ class Rng {
   }
 }
 
+const keyCache = new Map<number, { hex: string; id: string; sign: (bytes: Buffer) => string }>();
 /// An Ed25519 key made from `n`, the same every run: a device's base key, an app's signing key, a station's.
 function key(n: number) {
+  const cached = keyCache.get(n);
+  if (cached !== undefined) return cached;
   const seed = Buffer.alloc(32);
   seed.writeUInt32BE(n, 28);
   const privateKey = createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]), format: "der", type: "pkcs8" });
   const hex = Buffer.from(createPublicKey(privateKey).export({ format: "jwk" }).x as string, "base64url").toString("hex");
-  return { hex, id: `ed25519:${hex}`, sign: (bytes: Buffer) => nodeSign(null, bytes, privateKey).toString("hex") };
+  const out = { hex, id: `ed25519:${hex}`, sign: (bytes: Buffer) => nodeSign(null, bytes, privateKey).toString("hex") };
+  keyCache.set(n, out);
+  return out;
 }
 type Key = ReturnType<typeof key>;
 

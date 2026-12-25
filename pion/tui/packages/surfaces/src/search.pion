@@ -1,6 +1,8 @@
 import "codec"
 import "cellbuf"
 import "input"
+import "tui_words"
+import "widgets"
 
 pub enum SearchScope {
   Workspace(String)
@@ -9,21 +11,34 @@ pub enum SearchScope {
 }
 
 struct SearchFilter {
-  label : String
   kind : String
 }
 
 // The workspace aggregator handles its defined kinds. History, memory and
 // skills are station search kinds. The host supplies the online station ids.
 let filters : Array[SearchFilter] = [
-  SearchFilter::{ label: "All", kind: "" },
-  SearchFilter::{ label: "Chats", kind: "chat" },
-  SearchFilter::{ label: "Messages", kind: "message" },
-  SearchFilter::{ label: "History", kind: "history" },
-  SearchFilter::{ label: "Files", kind: "file" },
-  SearchFilter::{ label: "Memory", kind: "memory" },
-  SearchFilter::{ label: "Skills", kind: "skill" },
+  SearchFilter::{ kind: "" },
+  SearchFilter::{ kind: "chat" },
+  SearchFilter::{ kind: "message" },
+  SearchFilter::{ kind: "history" },
+  SearchFilter::{ kind: "file" },
+  SearchFilter::{ kind: "memory" },
+  SearchFilter::{ kind: "skill" },
 ]
+
+/// A filter chip's words, said at render.
+fn filter_label(kind : String) -> String {
+  match kind {
+    "" => tui_words::tr("tui.ui.search.filterAll")
+    "chat" => tui_words::tr("tui.ui.search.filterChats")
+    "message" => tui_words::tr("tui.ui.search.filterMessages")
+    "history" => tui_words::tr("tui.ui.search.filterHistory")
+    "file" => tui_words::tr("tui.ui.search.filterFiles")
+    "memory" => tui_words::tr("tui.ui.search.filterMemory")
+    "skill" => tui_words::tr("tui.ui.search.filterSkills")
+    _ => kind
+  }
+}
 
 pub struct Search {
   area : SearchScope
@@ -94,7 +109,7 @@ fn search_result(item : codec::Json, kind : String, station : String) -> DetailR
     "service" => Some(SurfaceEffect::Navigate("Service", target))
     "task" => Some(SurfaceEffect::Navigate("JobLog", target))
     "station" => Some(SurfaceEffect::Navigate("Station", target))
-    "members" => Some(SurfaceEffect::Navigate("Workspace", target))
+    "members" => Some(preference("Members", []))
     "files" => Some(SurfaceEffect::Navigate(match field(target, "how") {
       "read" => "DriveRead"
       "play" => "DrivePlay"
@@ -105,8 +120,21 @@ fn search_result(item : codec::Json, kind : String, station : String) -> DetailR
   DetailRow::{
     id: station + "/" + kind + "/" + first(item, ["key", "path", "title"]),
     label: if title == "" { content } else { title },
-    note: kind + "  " + first(item, ["stationName", "chatTitle", "sizeText"]),
+    note: kind_name(kind) + "  " + first(item, ["stationName", "chatTitle", "sizeText"]),
     lines: content.split("\n"), open: effect,
+  }
+}
+
+/// A result's kind id as a word (an unknown id stays as Core gave it).
+fn kind_name(kind : String) -> String {
+  match kind {
+    "chat" => tui_words::tr("tui.ui.search.kindChat")
+    "message" => tui_words::tr("tui.ui.search.kindMessage")
+    "history" => tui_words::tr("tui.ui.search.kindHistory")
+    "file" => tui_words::tr("tui.ui.search.kindFile")
+    "memory" => tui_words::tr("tui.ui.search.kindMemory")
+    "skill" => tui_words::tr("tui.ui.search.kindSkill")
+    _ => kind
   }
 }
 
@@ -150,6 +178,11 @@ pub fn Search::receive(self : Search, station : String, answer : codec::Json) ->
     if self.by_station[i].0 == station { self.by_station[i] = (station, answer); found = true; break }
   }
   if !found { self.by_station.push((station, answer)) }
+  self.rebuild()
+}
+
+/// The rows from the answers kept, in the words of the language now (a language change says them again in place).
+pub fn Search::rebuild(self : Search) -> Unit {
   let rows : Array[DetailRow] = []
   let kind = filters[self.filter].kind
   for entry in self.by_station {
@@ -209,15 +242,31 @@ pub fn Search::handle(self : Search, event : input::Event, cols : Int, rows : In
 
 pub fn Search::render(self : Search, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, light : Bool = false) -> Unit {
   let rect = clipped(buf, area)
-  row(buf, rect, 0, "Search  /  " + self.query + (if self.editing { "▏" } else { "" }), heading, light=light)
+  row(buf, rect, 0, tui_words::tr("tui.ui.search.title") + "  /  " + self.query + (if self.editing { "▏" } else { "" }), heading, light=light)
   if !(self.area is SearchScope::Chats(_, _)) {
-    let tabs = StringBuilder::new()
+    // The chips from `first` on: the first one moves right until the selected chip fits, so it is never cut off.
+    let chips : Array[String] = []
     for i in 0..<filters.length() {
-      let label = filters[i].label
-      tabs.write_string(if i == self.filter { "[" + label + "] " } else { " " + label + "  " })
+      let label = filter_label(filters[i].kind)
+      chips.push(if i == self.filter { "[" + label + "] " } else { " " + label + "  " })
     }
+    let mut first_chip = 0
+    let mut used = 0
+    for i in 0..<self.filter + 1 { used += widgets::columns(chips[i]) }
+    while first_chip < self.filter && used > rect.w {
+      used -= widgets::columns(chips[first_chip])
+      first_chip += 1
+    }
+    let tabs = StringBuilder::new()
+    for i in first_chip..<chips.length() { tabs.write_string(chips[i]) }
     row(buf, rect, 1, tabs.to_string(), muted, light=light)
   }
   let (_, body) = rect.split_v(2)
-  self.list.render(buf, body, "Results", "Tab filter   / query   ↑↓ select   Enter open", "No matching results", term=self.query, light=light)
+  let atoms : Array[String] = []
+  if !(self.area is SearchScope::Chats(_, _)) { atoms.push(tui_words::tr("tui.ui.hint.searchFilter")) }
+  atoms.push(tui_words::tr("tui.ui.hint.searchQuery"))
+  atoms.push(tui_words::tr("tui.ui.hint.select"))
+  atoms.push(tui_words::tr("tui.ui.hint.open"))
+  atoms.push(tui_words::tr("tui.ui.hint.back"))
+  self.list.render(buf, body, tui_words::tr("tui.ui.search.results"), footer(atoms, body.w), tui_words::tr("tui.ui.search.empty"), term=self.query, light=light)
 }

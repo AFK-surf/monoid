@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
+import { promisify } from "node:util";
+import { constants, zstdCompress, zstdDecompressSync } from "node:zlib";
 import { Catalog } from "../src/replica/catalog.ts";
-import { catalogLeafFits, packCatalogPage, unpackCatalogPage } from "../src/replica/catalog-page.ts";
+import { catalogLeafFits, packCatalogPage, trimEmptyZstdFrame, unpackCatalogPage } from "../src/replica/catalog-page.ts";
 import { sfb1Open, sfb1Seal } from "../src/replica/crypto.ts";
 import { S3Client, S3HttpError } from "../src/replica/s3.ts";
 
@@ -32,6 +34,64 @@ test("catalog pages read Pion and legacy bytes and reject malformed frames", asy
   const oversized = Buffer.from("5a43310a000000d328b52ffd00519d00006050310a5b226b222c2261225d0100440a2001", "hex");
   for (const bad of [oversized, wire.subarray(0, -1), wire.subarray(0, 7), Buffer.concat([wire, wire.subarray(8)]),
     Buffer.from("P2"), Buffer.from("P1x"), Buffer.from("ZC2\n")]) await assert.rejects(unpack(bad));
+});
+
+const emptyFrame = Buffer.from("28b52ffd2000010000", "hex");
+const level3 = { params: { [constants.ZSTD_c_compressionLevel]: 3, [constants.ZSTD_c_windowLog]: 20 } };
+const zstd = promisify(zstdCompress);
+const zc1 = (length: number, frame: Buffer) => {
+  const header = Buffer.from("ZC1\n\0\0\0\0");
+  header.writeUInt32BE(length, 4);
+  return Buffer.concat([header, frame]);
+};
+
+test("catalog pages drop and read Node's empty zstd frame after a 16 KiB chunk", async () => {
+  // Node's zstd ends a frame landing on its 16 KiB output chunk with an empty frame.
+  const noise = createHash("shake256", { outputLength: 16400 }).update("d281").digest();
+  let raw: Buffer | undefined;
+  for (let n = 16350; n <= 16400 && !raw; n++) {
+    const out = await zstd(noise.subarray(0, n), level3);
+    if (out.subarray(-9).equals(emptyFrame)) raw = out;
+  }
+  assert.ok(raw && raw.length % 16384 === 9, "Node still appends the empty frame");
+  assert.equal(trimEmptyZstdFrame(raw).length, raw.length - 9);
+
+  const hex = createHash("shake256", { outputLength: 20000 }).update("catalog").digest("hex");
+  let plain: Buffer | undefined, polluted: Buffer | undefined;
+  for (let n = 32000; n <= 34000 && !plain; n++) {
+    const text = Buffer.from('P1\n["k","' + hex.slice(0, n) + '"]');
+    const out = await zstd(text, level3);
+    if (out.subarray(-9).equals(emptyFrame)) [plain, polluted] = [text, out];
+  }
+  assert.ok(plain && polluted, "a compressible leaf on the chunk boundary");
+  const wire = await packCatalogPage(plain, MAX);
+  assert.ok(wire.subarray(0, 4).equals(Buffer.from("ZC1\n")));
+  assert.ok(!wire.subarray(-9).equals(emptyFrame), "written as one frame");
+  assert.deepEqual(wire.subarray(8), polluted.subarray(0, -9));
+  assert.deepEqual(await unpack(wire), plain);
+  // Pages written before this fix keep the empty frame.
+  const stored = zc1(plain.length, polluted);
+  assert.deepEqual(await unpack(stored), plain);
+  const tampered = Buffer.from(stored);
+  tampered[tampered.length - 1] ^= 1;
+  const tiny = await zstd(Buffer.from("x"), level3);
+  for (const bad of [tampered, Buffer.concat([stored, emptyFrame]), Buffer.concat([stored, tiny]),
+    Buffer.concat([wire, tiny]), Buffer.concat([wire, Buffer.from([0])]), Buffer.concat([stored, Buffer.from([0])]),
+    Buffer.concat([wire, emptyFrame.subarray(0, 8)])]) await assert.rejects(unpack(bad));
+});
+
+test("trimming Node's empty zstd frame keeps a frame whose raw block ends with the same bytes", () => {
+  const content = Buffer.concat([Buffer.from("raw block "), emptyFrame]);
+  // One single-segment frame: a one-byte content size and one last raw block.
+  const block = Buffer.alloc(3);
+  block.writeUIntLE((content.length << 3) | 1, 0, 3);
+  const frame = Buffer.concat([Buffer.from("28b52ffd20", "hex"), Buffer.from([content.length]), block, content]);
+  assert.deepEqual(zstdDecompressSync(frame), content);
+  assert.equal(trimEmptyZstdFrame(frame), frame);
+  const trailed = Buffer.concat([frame, emptyFrame]);
+  assert.deepEqual(trimEmptyZstdFrame(trailed), frame);
+  for (const keep of [emptyFrame, Buffer.concat([trailed, emptyFrame]), Buffer.concat([frame, Buffer.from([0])]),
+    Buffer.concat([frame.subarray(0, -1), emptyFrame])]) assert.equal(trimEmptyZstdFrame(keep), keep);
 });
 
 class PageBucket extends S3Client {

@@ -1,0 +1,479 @@
+import "base_codec"
+import "crypto"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_common"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+fn hpt_check(ok : Bool, why : String) -> Unit {
+  if !ok {
+    panic(why)
+  }
+}
+
+fn hpt_tmpdir(tag : String) -> String {
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-hpt-" + tag + "-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
+  hpt_check(station_sys::mkdir_p(dir), "mkdir tmpdir: " + dir)
+  dir
+}
+
+fn hpt_cleanup(dir : String) -> Unit {
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+fn hpt_words() -> Words {
+  Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+}
+
+fn hpt_init_station(dir : String) -> sql_db::Db {
+  let cfg = "{\"language\":\"en\",\"profiles\":[{\"id\":\"cc\",\"name\":\"Demo\",\"runtime\":\"claude\",\"share\":{\"id\":\"S-DEMO\"}}]}"
+  hpt_check(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "write config.json")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  hpt_check(station_store::init_schema(db, wait_ms=1).is_ok(), "init_schema")
+  db
+}
+
+fn hpt_ins(data : String, here : String) -> HandIns {
+  HandIns::{
+    data: data,
+    here: here,
+    home: "w1",
+    lang: hpt_words(),
+    shown: fn(_ : Array[String]) -> Unit { () },
+    hold: fn(_ : String) -> Bool { true },
+    release: fn(_ : String) -> Unit { () },
+    machines: fn() -> Map[String, Bool] { Map::new() },
+    update_holds: Mutex::new(Map::new()),
+    in_index: Mutex::new(HandInIndex::new()),
+    stop: host_runtime::CancelToken::new(),
+  }
+}
+
+fn hpt_spooled(root : String, f : station_sys::ReadOnlyFile) -> Option[host_mesh::Spooled] {
+  let rel = HANDOVER_SPOOL + "/" + f.handle.to_string() + ".part"
+  let out = match station_sys::create_excl_open_under_nofollow(root, rel) {
+    Ok(h) => h
+    Err(_) => {
+      let _ = f.close()
+      return None
+    }
+  }
+  let h = crypto::Sha256::new()
+  let mut at = 0L
+  while at < f.size {
+    match f.pread(at, 65536L) {
+      Ok(b) if b.length() > 0 => {
+        let _ = station_sys::file_pwrite(out, at, b)
+        h.update(b)
+        at = at + b.length().to_int64()
+      }
+      _ => break
+    }
+  }
+  let _ = f.close()
+  let _ = station_sys::file_rw_close(out)
+  Some(host_mesh::Spooled::{ path: root + "/" + rel, sha256: h.finalize_hex(), error: "" })
+}
+
+fn hpt_noop_flush(_dir : String) -> Result[Unit, String] {
+  Ok(())
+}
+
+fn hpt_thread_row(surface : String, home : base_codec::Json) -> Map[String, base_codec::Json] {
+  let m : Map[String, base_codec::Json] = Map::new()
+  m.set("id", base_codec::json_int(1))
+  m.set("surface", base_codec::json_str(surface))
+  m.set("channel", base_codec::json_str("oc_test"))
+  m.set("thread_ts", base_codec::json_str("om_test1"))
+  m.set("home", home)
+  m
+}
+
+fn hpt_with_field(obj : base_codec::Json, key : String, v : base_codec::Json) -> base_codec::Json {
+  match obj {
+    Obj(fs) => {
+      let copy : Array[(String, base_codec::Json)] = []
+      for f in fs {
+        copy.push(f)
+      }
+      base_codec::json_obj_set(copy, key, v)
+      base_codec::json_obj(copy)
+    }
+    other => other
+  }
+}
+
+test "rows_ours platform thread admission and isolation rules" {
+  let keys = ["s-1"]
+  let threads : Map[String, Bool] = Map::new()
+
+  // 1. No authorization: reject all platform threads regardless of home (Null, "", or own key).
+  for surf in ["feishu:bot", "feishu", "slack:T_TEAM"] {
+    for home in [base_codec::json_null(), base_codec::json_str(""), base_codec::json_str("s-1")] {
+      let err = rows_ours("threads", [hpt_thread_row(surf, home)], keys, threads)
+      hpt_check(err == Some("a platform thread, whose connect does not move with it"), "expected platform rejection for " + surf)
+    }
+  }
+  // Native chat thread with own home is still admitted without platform authorization.
+  hpt_check(rows_ours("threads", [hpt_thread_row("chat", base_codec::json_str("s-1"))], keys, threads).is_none(), "native chat admitted")
+
+  // 2. platform_kinds = ["feishu"]: admit feishu variants with Null/""/own home; reject slack, foreign home, foreign native, empty surface.
+  let pk_feishu = ["feishu"]
+  for surf in ["feishu:bot", "feishu:tk1", "feishu"] {
+    for home in [base_codec::json_null(), base_codec::json_str(""), base_codec::json_str("s-1")] {
+      hpt_check(
+        rows_ours("threads", [hpt_thread_row(surf, home)], keys, threads, platform_kinds=pk_feishu).is_none(),
+        "feishu should admit " + surf,
+      )
+    }
+  }
+  hpt_check(
+    rows_ours("threads", [hpt_thread_row("slack:T1", base_codec::json_null())], keys, threads, platform_kinds=pk_feishu) == Some("a platform thread, whose connect does not move with it"),
+    "feishu-only must reject slack:T1",
+  )
+  hpt_check(
+    rows_ours("threads", [hpt_thread_row("feishu:bot", base_codec::json_str("s-other"))], keys, threads, platform_kinds=pk_feishu) == Some("a thread that is not this hand-over's (feishu:bot)"),
+    "feishu must reject foreign home",
+  )
+  hpt_check(
+    rows_ours("threads", [hpt_thread_row("chat", base_codec::json_str("s-other"))], keys, threads, platform_kinds=pk_feishu) == Some("a thread that is not this hand-over's (chat)"),
+    "must reject native chat with foreign home",
+  )
+  hpt_check(
+    rows_ours("threads", [hpt_thread_row("chat", base_codec::json_null())], keys, threads, platform_kinds=pk_feishu) == Some("a thread that is not this hand-over's (chat)"),
+    "must reject native chat with null home",
+  )
+  hpt_check(
+    rows_ours("threads", [hpt_thread_row("", base_codec::json_null())], keys, threads, platform_kinds=pk_feishu) == Some("a thread that is not this hand-over's ()"),
+    "must reject empty surface",
+  )
+
+  // 3. platform_kinds = ["slack"]: admit slack:T_TEAM and slack:sl1@st-a; reject feishu.
+  let pk_slack = ["slack"]
+  hpt_check(
+    rows_ours("threads", [hpt_thread_row("slack:T_TEAM", base_codec::json_null())], keys, threads, platform_kinds=pk_slack).is_none(),
+    "slack admits slack:T_TEAM",
+  )
+  hpt_check(
+    rows_ours("threads", [hpt_thread_row("slack:sl1@st-a", base_codec::json_null())], keys, threads, platform_kinds=pk_slack).is_none(),
+    "slack admits slack:sl1@st-a",
+  )
+  hpt_check(
+    rows_ours("threads", [hpt_thread_row("feishu:bot", base_codec::json_null())], keys, threads, platform_kinds=pk_slack) == Some("a platform thread, whose connect does not move with it"),
+    "slack-only rejects feishu:bot",
+  )
+
+  // 4. allow_platform_connects = true: admits valid platform threads, still rejects foreign home, foreign native threads, and malformed/spoofed native prefixes.
+  hpt_check(
+    rows_ours("threads", [hpt_thread_row("feishu:bot", base_codec::json_null())], keys, threads, allow_platform_connects=true).is_none(),
+    "allow_platform_connects admits feishu:bot",
+  )
+  hpt_check(
+    rows_ours("threads", [hpt_thread_row("slack:T_TEAM", base_codec::json_str(""))], keys, threads, allow_platform_connects=true).is_none(),
+    "allow_platform_connects admits slack:T_TEAM",
+  )
+  hpt_check(
+    rows_ours("threads", [hpt_thread_row("feishu:bot", base_codec::json_str("s-other"))], keys, threads, allow_platform_connects=true) == Some("a thread that is not this hand-over's (feishu:bot)"),
+    "allow_platform_connects still rejects foreign home",
+  )
+  hpt_check(
+    rows_ours("threads", [hpt_thread_row("chat", base_codec::json_str("s-other"))], keys, threads, allow_platform_connects=true) == Some("a thread that is not this hand-over's (chat)"),
+    "allow_platform_connects still rejects foreign native thread",
+  )
+  hpt_check(
+    rows_ours("threads", [hpt_thread_row("feishu@w1", base_codec::json_null())], keys, threads, platform_kinds=pk_feishu).is_none(),
+    "feishu admits workspace-scoped bare feishu@w1",
+  )
+  hpt_check(
+    rows_ours("threads", [hpt_thread_row("feishu@w1:2", base_codec::json_null())], keys, threads, platform_kinds=pk_feishu).is_none(),
+    "feishu admits workspace-scoped bare feishu@w1:2",
+  )
+  for bad_surf in [":foo", "chat:fake", "stillfail:fake", "ember:fake", "@foo", "chat@fake", "stillfail@fake", "ember@fake"] {
+    hpt_check(
+      rows_ours("threads", [hpt_thread_row(bad_surf, base_codec::json_null())], keys, threads, allow_platform_connects=true) == Some("a thread that is not this hand-over's (" + bad_surf + ")"),
+      "allow_platform_connects must reject malformed/native-prefixed surface: " + bad_surf,
+    )
+  }
+}
+
+test "HandOut to HandIns e2e: Hub-hosted Feishu chat with catch-up rows" (w : World) {
+  host_shim::set_world(w)
+  let src = hpt_tmpdir("feishu-src")
+  let dst = hpt_tmpdir("feishu-dst")
+  let db_a = hpt_init_station(src)
+  let db_b = hpt_init_station(dst)
+  db_b.close()
+
+  let key = "feishu:oc_test:om_test1"
+  let room = src + "/sessions/feishu/oc_test-om_test1/workspace"
+  hpt_check(station_sys::mkdir_p(room), "mkdir room")
+  hpt_check(station_sys::write_file_atomic(room + "/notes.md", "# feishu notes\n".to_bytes()), "write notes.md")
+  hpt_check(
+    db_a.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'bot',?1,'claude','cc',?2,'tok-1',1000,1000,NULL)",
+      [base_codec::json_str(key), base_codec::json_str(room)],
+    ).is_ok(),
+    "insert feishu session",
+  )
+  hpt_check(
+    db_a.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'feishu:bot','oc_test','om_test1',1000,NULL)",
+      [],
+    ).is_ok(),
+    "insert feishu thread",
+  )
+  hpt_check(
+    db_a.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,?1,'bot',1000)",
+      [base_codec::json_str(key)],
+    ).is_ok(),
+    "insert feishu thread_session",
+  )
+  hpt_check(
+    db_a.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES(1,1,'om_test1','message','person','lin@example.com','hello feishu','[]',1001),(1,2,'om_test2','message','agent','bot','reply feishu','[]',1002)",
+      [],
+    ).is_ok(),
+    "insert feishu entries",
+  )
+
+  let ins = hpt_ins(dst, "st-b")
+  let hooks = HandoverHooks::{
+    hold: fn(_ : String) -> Bool { true },
+    release: fn(_ : String) -> Unit { () },
+    release_stopped: fn(_ : String) -> Unit { () },
+    changed: fn(_ : Array[String]) -> Unit { () },
+  }
+  let out = HandOut::{
+    data: src,
+    here: "st-a",
+    home: "w1",
+    id: "h-feishu-e2e",
+    to: "st-b",
+    to_name: "beta",
+    ws: "w1",
+    keys: [key],
+    lang: hpt_words(),
+    stopped_for: "",
+    no_history: false,
+  }
+  let described = base_codec::json_arr([
+    base_codec::json_obj([
+      ("station", base_codec::json_str("hub")),
+      ("known", base_codec::json_obj([("id", base_codec::json_str("bot")), ("origin", base_codec::json_str("st-a"))])),
+      ("described", base_codec::json_obj([("kind", base_codec::json_str("feishu")), ("workspace", base_codec::json_str("w1")), ("name", base_codec::json_str("Feishu Bot"))])),
+    ]),
+  ])
+  let connects = base_codec::json_obj([("bot", base_codec::json_str("bot@st-a"))])
+  let mut saw_first_show = false
+  let mut saw_done_show = false
+  let res = hand_over(
+    w,
+    out,
+    hooks,
+    fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+      let method = jstr(req, "method")
+      let req2 = if method == "handover.begin" {
+        hpt_with_field(hpt_with_field(req, "described", described), "connects", connects)
+      } else {
+        req
+      }
+      if method == "handover.show" && base_codec::json_get(req2, "done") is Some(Bool(true)) {
+        saw_done_show = true
+      }
+      let ans = ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req2), bytes, flushing=Some(hpt_noop_flush))?
+      // Inject a late entry right after first handover.show so after_gone catch-up handover.rows runs.
+      if method == "handover.show" && !saw_first_show {
+        saw_first_show = true
+        hpt_check(
+          db_a.run(
+            "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES(1,3,'om_test3','message','person','lin@example.com','late catchup','[]',1003)",
+            [],
+          ).is_ok(),
+          "insert late catch-up entry",
+        )
+      }
+      Ok(ans)
+    },
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+      ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), None, spool=hpt_spooled(dst, f), flushing=Some(hpt_noop_flush))
+    }),
+  )
+  ins.release_all_update_holds()
+  match res {
+    Ok(_) => ()
+    Err(e) => panic("feishu hand_over failed: " + e)
+  }
+  hpt_check(saw_first_show && saw_done_show, "both initial show and done=true show ran")
+
+  // Verify destination DB.
+  let dst_db = match sql_db::Db::attach(dst + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  match dst_db.first("SELECT ws, connect FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => {
+      hpt_check(sql_db::row_val(r, "ws") is Null, "dst session ws must be NULL (home ws)")
+      hpt_check(sql_db::row_val(r, "connect") is Str("bot@st-a"), "dst session connect mapped to bot@st-a")
+    }
+    _ => panic("dst session missing")
+  }
+  match dst_db.first("SELECT surface, channel, thread_ts, home FROM threads WHERE channel='oc_test' AND thread_ts='om_test1'", []) {
+    Ok(Some(r)) => {
+      hpt_check(sql_db::row_val(r, "surface") is Str("feishu:bot@st-a"), "dst thread surface mapped to feishu:bot@st-a")
+      hpt_check(sql_db::row_val(r, "home") is Null, "dst thread home must be NULL")
+    }
+    _ => panic("dst feishu thread missing")
+  }
+  match dst_db.first("SELECT connect FROM thread_sessions WHERE session=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => hpt_check(sql_db::row_val(r, "connect") is Str("bot@st-a"), "dst thread_sessions connect mapped")
+    _ => panic("dst thread_sessions missing")
+  }
+  match dst_db.first("SELECT COUNT(*) AS n FROM entries", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") {
+      Num(d, _) => hpt_check(d.to_int() == 3, "all 3 entries including catch-up landed")
+      _ => panic("dst entries count not a number")
+    }
+    _ => panic("dst entries count failed")
+  }
+  dst_db.close()
+  hpt_check(fs_exists(w, dst + "/sessions/feishu/oc_test-om_test1/workspace/notes.md"), "carried notes.md exists on dst")
+  match db_a.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => hpt_check(sql_db::row_val(r, "ws") is Str("handed:w1"), "src session marked handed:w1")
+    _ => panic("src session missing")
+  }
+  db_a.close()
+  hpt_cleanup(src)
+  hpt_cleanup(dst)
+}
+
+test "HandOut to HandIns e2e: Slack team surface chat preserves slack:T_TEAM and maps connect" (w : World) {
+  host_shim::set_world(w)
+  let src = hpt_tmpdir("slack-src")
+  let dst = hpt_tmpdir("slack-dst")
+  let db_a = hpt_init_station(src)
+  let db_b = hpt_init_station(dst)
+  db_b.close()
+
+  let key = "slack:C_TEST:100.1"
+  let room = src + "/sessions/slack/C_TEST-100-1/workspace"
+  hpt_check(station_sys::mkdir_p(room), "mkdir slack room")
+  hpt_check(
+    db_a.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'sl1',?1,'claude','cc',?2,'tok-2',1000,1000,NULL)",
+      [base_codec::json_str(key), base_codec::json_str(room)],
+    ).is_ok(),
+    "insert slack session",
+  )
+  hpt_check(
+    db_a.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'slack:T_TEAM','C_TEST','100.1',1000,NULL)",
+      [],
+    ).is_ok(),
+    "insert slack thread",
+  )
+  hpt_check(
+    db_a.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,?1,'sl1',1000)",
+      [base_codec::json_str(key)],
+    ).is_ok(),
+    "insert slack thread_session",
+  )
+  hpt_check(
+    db_a.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES(1,1,'100.1','message','person','lin@example.com','hello slack','[]',1001)",
+      [],
+    ).is_ok(),
+    "insert slack entry",
+  )
+
+  let ins = hpt_ins(dst, "st-b")
+  let hooks = HandoverHooks::{
+    hold: fn(_ : String) -> Bool { true },
+    release: fn(_ : String) -> Unit { () },
+    release_stopped: fn(_ : String) -> Unit { () },
+    changed: fn(_ : Array[String]) -> Unit { () },
+  }
+  let out = HandOut::{
+    data: src,
+    here: "st-a",
+    home: "w1",
+    id: "h-slack-e2e",
+    to: "st-b",
+    to_name: "beta",
+    ws: "w1",
+    keys: [key],
+    lang: hpt_words(),
+    stopped_for: "",
+    no_history: false,
+  }
+  let described = base_codec::json_arr([
+    base_codec::json_obj([
+      ("station", base_codec::json_str("hub")),
+      ("known", base_codec::json_obj([("id", base_codec::json_str("sl1")), ("origin", base_codec::json_str("st-a"))])),
+      ("described", base_codec::json_obj([("kind", base_codec::json_str("slack")), ("workspace", base_codec::json_str("w1")), ("name", base_codec::json_str("Slack Bot"))])),
+    ]),
+  ])
+  let connects = base_codec::json_obj([("sl1", base_codec::json_str("sl1@st-a"))])
+  let res = hand_over(
+    w,
+    out,
+    hooks,
+    fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+      let req2 = if jstr(req, "method") == "handover.begin" {
+        hpt_with_field(hpt_with_field(req, "described", described), "connects", connects)
+      } else {
+        req
+      }
+      ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req2), bytes, flushing=Some(hpt_noop_flush))
+    },
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+      ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), None, spool=hpt_spooled(dst, f), flushing=Some(hpt_noop_flush))
+    }),
+  )
+  ins.release_all_update_holds()
+  match res {
+    Ok(_) => ()
+    Err(e) => panic("slack hand_over failed: " + e)
+  }
+
+  let dst_db = match sql_db::Db::attach(dst + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  match dst_db.first("SELECT ws, connect FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => {
+      hpt_check(sql_db::row_val(r, "ws") is Null, "dst slack session ws is NULL")
+      hpt_check(sql_db::row_val(r, "connect") is Str("sl1@st-a"), "dst slack session connect mapped to sl1@st-a")
+    }
+    _ => panic("dst slack session missing")
+  }
+  match dst_db.first("SELECT surface, home FROM threads WHERE channel='C_TEST' AND thread_ts='100.1'", []) {
+    Ok(Some(r)) => {
+      hpt_check(sql_db::row_val(r, "surface") is Str("slack:T_TEAM"), "dst slack thread surface preserved as slack:T_TEAM")
+      hpt_check(sql_db::row_val(r, "home") is Null, "dst slack thread home is NULL")
+    }
+    _ => panic("dst slack thread missing")
+  }
+  match dst_db.first("SELECT connect FROM thread_sessions WHERE session=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => hpt_check(sql_db::row_val(r, "connect") is Str("sl1@st-a"), "dst slack thread_sessions connect mapped")
+    _ => panic("dst slack thread_sessions missing")
+  }
+  dst_db.close()
+
+  match db_a.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => hpt_check(sql_db::row_val(r, "ws") is Str("handed:w1"), "src slack session marked handed:w1")
+    _ => panic("src slack session missing")
+  }
+  db_a.close()
+  hpt_cleanup(src)
+  hpt_cleanup(dst)
+}

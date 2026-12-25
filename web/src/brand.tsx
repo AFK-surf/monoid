@@ -42,25 +42,10 @@ export function Wordmark({ size = 22, className }: { size?: number; className?: 
   return <Themed name={WORDMARK.name} width={Math.round(WORDMARK.width * k)} height={Math.round(WORDMARK.height * k)} alt={NAME} className={className} />;
 }
 
-type Illus = "new-chat" | "no-station" | "station-offline" | "sign-in" | "no-profile" | "no-connect";
-const ILLUS_SIZE: Record<Illus, [number, number]> = {
-  "new-chat": [320, 160], "no-station": [320, 160], "station-offline": [320, 160], "sign-in": [360, 200],
-  "no-profile": [320, 160], "no-connect": [320, 160],
-};
+type Illus = "station-offline" | "sign-in";
+const ILLUS_SIZE: Record<Illus, [number, number]> = { "station-offline": [320, 160], "sign-in": [360, 200] };
 
-/**
- * The scenes, fetched and decoded as the app starts and kept: the first page to show one (a new chat) draws it in its
- * first frame, instead of an empty box that fills a moment later.
- */
 const illustrationUrl = (name: Illus) => `${BASE}illus-${name}.svg`;
-// (the operator's console shows two of them, on pages it rarely comes to: none fetched before one is)
-const decoded = import.meta.env.MODE === "cloud-admin" ? [] : (Object.keys(ILLUS_SIZE) as Illus[]).map((name) => {
-  const img = new Image();
-  img.src = illustrationUrl(name);
-  void img.decode().catch(() => {});
-  return img;
-});
-void decoded;
 
 /** A scene beside text that says the same, hence no alt. */
 export function Illustration({ name, ...marks }: { name: Illus; "data-made-leave"?: string }) {

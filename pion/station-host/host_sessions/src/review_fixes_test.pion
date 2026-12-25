@@ -1,10 +1,12 @@
 import "base_codec"
 import "host_http"
+import "host_runtime"
 import "sql_db"
 import "station_jobs"
 import "station_sys"
 
-test "shared workspace is never removed on archive expiry or exclusive_paths check" {
+test "shared workspace is never removed on archive expiry or exclusive_paths check" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("shared-ws")
   let data = dir + "/data"
   let room1 = data + "/sessions/chat/s1"
@@ -25,29 +27,6 @@ test "shared workspace is never removed on archive expiry or exclusive_paths che
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "archive_policy isolates workspaces in SQLite and reads pre-existing rows" {
-  let dir = scratch("archive-policy-ws")
-  let data = dir + "/data"
-  debug_assert(station_sys::mkdir_p(data + "/mesh"), "mesh dir")
-  debug_assert(station_sys::write_file_atomic(data + "/mesh/cloud.json", "{\"workspace\":\"w1\"}".to_bytes()), "cloud.json")
-  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
-  ensure_archive_policy_table(db)
-  // Pre-seed home workspace (ws IS NULL) row directly in SQLite
-  let home_pol = "{\"policy\":\"Home rule\",\"options\":[{\"id\":\"a\",\"name\":\"A\",\"rubric\":\"r\",\"archive\":true},{\"id\":\"k\",\"name\":\"K\",\"rubric\":\"r\",\"archive\":false}]}"
-  let _ = db.run("INSERT INTO archive_policy(at,policy,author,summary,ws) VALUES(1000,?,'{}','init',NULL)", [base_codec::json_str(home_pol)])
-  // Seed a distinct joined workspace w2 row
-  let w2_pol = "{\"policy\":\"W2 rule\",\"options\":[{\"id\":\"a\",\"name\":\"A\",\"rubric\":\"r\",\"archive\":true},{\"id\":\"k\",\"name\":\"K\",\"rubric\":\"r\",\"archive\":false}]}"
-  let _ = db.run("INSERT INTO archive_policy(at,policy,author,summary,ws) VALUES(2000,?,'{}','init','w2')", [base_codec::json_str(w2_pol)])
-  let r_home = db.first("SELECT policy FROM archive_policy WHERE ws IS ? ORDER BY id DESC LIMIT 1", [base_codec::json_null()])
-  let r_w2 = db.first("SELECT policy FROM archive_policy WHERE ws IS ? ORDER BY id DESC LIMIT 1", [base_codec::json_str("w2")])
-  let r_w3 = db.first("SELECT policy FROM archive_policy WHERE ws IS ? ORDER BY id DESC LIMIT 1", [base_codec::json_str("w3")])
-  match r_home { Ok(Some(row)) => debug_assert(text_column(row, "policy").contains("Home rule"), "home policy"); _ => panic("missing home policy") }
-  match r_w2 { Ok(Some(row)) => debug_assert(text_column(row, "policy").contains("W2 rule"), "w2 policy"); _ => panic("missing w2 policy") }
-  match r_w3 { Ok(None) => (); _ => panic("w3 must not inherit w1 or w2 policy") }
-  db.close()
-  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
-}
-
 test "skill_component rejects path traversal and non-markdown names" {
   debug_assert(skill_component("demo") && skill_component("SKILL.md"), "valid names")
   for bad in ["", ".", "..", "../secret", "a/b", "a\\b", "demo/.."] {
@@ -55,7 +34,8 @@ test "skill_component rejects path traversal and non-markdown names" {
   }
 }
 
-test "job_stop waiters receive error when terminal state persist updates 0 rows or fails" {
+test "job_stop waiters receive error when terminal state persist updates 0 rows or fails" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("job-stop-persist")
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   let schedule = JobSchedule::new()
@@ -108,7 +88,8 @@ test "job_stop waiters receive error when terminal state persist updates 0 rows 
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "JobSchedule::delay notifies on_adopted_ended and on_remote_changed when an adopted remote job exits" {
+test "JobSchedule::delay notifies on_adopted_ended and on_remote_changed when an adopted remote job exits" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("adopted-exit-wake")
   let mut alive_flag = true
   let fake_backend = station_jobs::ProcBackend::{
@@ -153,4 +134,43 @@ test "JobSchedule::delay notifies on_adopted_ended and on_remote_changed when an
   debug_assert(remote_changed.length() == 1 && remote_changed[0] == "remote_canary", "on_remote_changed fired for adopted remote job")
   debug_assert(wait2 == 5000L, "returns caller warm wait when no adopted jobs remain")
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "exclusive_paths checks the next page, aliases, missing paths and cancellation" (w : World) {
+  station_sys::set_world(w)
+  let base = scratch("exclusive-pages")
+  let dir = station_sys::realpath(base).unwrap_or(base)
+  let ws = dir + "/room/workspace"
+  debug_assert(station_sys::mkdir_p(ws), "workspace")
+  let room = archive_path_name(station_sys::realpath(dir + "/room").unwrap_or(""))
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.exec("CREATE TABLE sessions(key TEXT PRIMARY KEY, workspace TEXT, cwd TEXT)").is_ok(), "schema")
+  debug_assert(db.run("INSERT INTO sessions VALUES('self',?1,'')", [base_codec::json_str(ws)]).is_ok(), "self")
+  debug_assert(db.exec("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<256) INSERT INTO sessions SELECT i,'','' FROM n").is_ok(), "first page")
+  let check = fn(workspace : String, cwd : String, normal : Bool, archive : Bool) -> Unit {
+    debug_assert(db.run("INSERT OR REPLACE INTO sessions VALUES('z',?1,?2)", [base_codec::json_str(workspace), base_codec::json_str(cwd)]).is_ok(), "second page")
+    debug_assert(exclusive_paths(db, "self") == normal, "normal " + workspace + " " + cwd)
+    debug_assert(exclusive_paths(db, "self", archive_room=Some(room)) == archive, "archive " + workspace + " " + cwd)
+  }
+  check(ws, "", false, false)
+  check("", ws, false, false)
+  check("", "", true, true)
+  let stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop)
+  debug_assert(!exclusive_paths(db, "self", stop=Some(stop)), "cancelled")
+  if station_sys::os_name() != "win32" {
+    let missing = dir + "/missing"
+    check(missing, "", true, true)
+    check(missing, missing, true, false)
+    let alias = dir + "/alias"
+    debug_assert(station_sys::symlink(ws, alias, is_dir=true), "alias")
+    check(alias, "", false, false)
+    check("", alias, false, false)
+    debug_assert(station_sys::unlink(alias), "unlink")
+    debug_assert(station_sys::symlink(missing, alias, is_dir=true), "dangling")
+    check(alias, "", true, false)
+    debug_assert(station_sys::unlink(alias), "unlink dangling")
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(base)
 }

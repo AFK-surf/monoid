@@ -1,0 +1,59 @@
+import "station_replica"
+
+// The transcript manifests a keeper's other generations name, as this station read and checked them there. A manifest's
+// root and leaves are named by the SHA-256 of their bytes and checked against it as they are read
+// (`station_replica::load_transcript_manifest`), so what one root names never changes: a levelling that asks a keeper
+// anew what it holds takes them from here, where each used to ask for every root and leaf again (257 requests a
+// generation). Kept for one keeper, beside its `Known` but past it: a failure or a hello drops `Known`, not these.
+
+// Names kept for one keeper at most, all its manifests' together; one past it is read each time.
+let READ_MANIFESTS_MOST : Int = station_replica::manifest_max_entries
+
+struct ReadManifest {
+  // The objects it is made of (its root and leaves), and the chunks it names.
+  parts : Array[String]
+  chunks : Array[String]
+}
+
+fn ReadManifest::size(self : ReadManifest) -> Int { self.parts.length() + self.chunks.length() }
+
+struct ReadManifests {
+  by_root : Map[String, ReadManifest]
+  most : Int
+}
+
+fn ReadManifests::new(most~ : Int = READ_MANIFESTS_MOST) -> ReadManifests { ReadManifests::{ by_root: Map::new(), most: most } }
+
+fn ReadManifests::size(self : ReadManifests) -> Int {
+  let mut n = 0
+  for root in self.by_root.keys() { n += self.by_root[root].size() }
+  n
+}
+
+// Those the keeper's generations no longer name let go.
+fn ReadManifests::keep_only(self : ReadManifests, roots : Map[String, Bool]) -> Unit {
+  for root in self.by_root.keys() { if !roots.contains(root) { let _ = self.by_root.remove(root) } }
+}
+
+// The manifest `root`: as read before while the keeper still lists every part of it (`there`), else read by `read` and
+// kept. A failed read keeps nothing.
+fn ReadManifests::get(
+  self : ReadManifests,
+  root : String,
+  there : Map[String, Bool],
+  read : (String) -> Result[(Map[String, Int64], Array[String]), String],
+) -> Result[ReadManifest, String] {
+  match self.by_root.get(root) {
+    Some(m) => {
+      let mut whole = true
+      for p in m.parts { if !there.contains(p) { whole = false; break } }
+      if whole { return Ok(m) }
+      let _ = self.by_root.remove(root)
+    }
+    None => ()
+  }
+  let (chunks, parts) = read(root)?
+  let m = ReadManifest::{ parts: parts, chunks: chunks.keys() }
+  if self.size() + m.size() <= self.most { self.by_root.set(root, m) }
+  Ok(m)
+}

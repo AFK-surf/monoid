@@ -319,6 +319,8 @@ pub fn carry_bytes_limit() -> Int {
 struct MeshLockRetry {
   root : String
   live : Bool
+  /// Safe mode is off by the lock held and verified here: no device is refused for it once the station has heard.
+  off : Bool
   moved : Bool
   approved : Bool
 }
@@ -397,7 +399,7 @@ fn mesh_entry_time(entry : form::Json) -> Double {
 fn ClientCore::mesh_lock_retry_policy(self : ClientCore, ws : String, held : LockWas) -> MeshLockRetry {
   let root = match held.head {
     Some(h) => h.genesis
-    None => return MeshLockRetry::{ root: "", live: false, moved: false, approved: false }
+    None => return MeshLockRetry::{ root: "", live: false, off: false, moved: false, approved: false }
   }
   let sub = self.membership.effective_sub()
   let live = match self.held_effective_lock(ws) {
@@ -411,10 +413,14 @@ fn ClientCore::mesh_lock_retry_policy(self : ClientCore, ws : String, held : Loc
     _ => false
   }
   let approved = match self.lock_writes.reads.get(ws) {
-    Some(reads) => held.moved && reads.approved_root == Some(root)
+    Some(reads) => reads.approved_root == Some(root) && self.lock_uses_person_approval(ws)
     None => false
   }
-  MeshLockRetry::{ root, live, moved: held.moved, approved }
+  let off = match self.held_effective_lock(ws) {
+    Some(e) => if e.moved { e.on == "off" } else { held.off }
+    None => held.off
+  }
+  MeshLockRetry::{ root, live, off, moved: held.moved, approved }
 }
 
 /// Build a fresh lock carry for the station hello; its person's own chain is independent of the workspace's approval.
@@ -610,6 +616,10 @@ pub fn parse_mesh_admission(ans : base_codec::Json) -> MeshAdmission {
 
 fn effect_error_text(e : effect::EffectError) -> String {
   if let Some(refusal) = hub_wake_refusal(e) { return refusal.message }
+  match mesh::mesh_error_of(e) {
+    Some(me) => return station_mesh_refusal_text(me.message)
+    None => ()
+  }
   match e {
     effect::EffectError::Custom(s) => station_mesh_refusal_text(s)
     effect::EffectError::IoError(s) => s

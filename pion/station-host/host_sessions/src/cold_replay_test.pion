@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_runtime"
 import "crypto"
 import "host_upkeep"
 import "sql_db"
@@ -10,14 +11,16 @@ fn cold_ok[T,E](result : Result[T,E], label : String) -> T {
   match result { Ok(v) => v; Err(_) => panic(label) }
 }
 
-test "cold replay checks every member again before it deletes a shared chat" {
-  let dir = lw_temp_dir("cold-replay")
+test "cold replay checks every member again before it deletes a shared chat" (w : World) {
+  let dir = lw_temp_dir(w, "cold-replay")
   let db = cold_ok(sql_db::Db::create(dir+"/stillfail.db"),"database")
   let owner = wt_test_owner(dir)
   let jobs = abp_jobs(dir)
   let origin = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   let target = station_replica::NormalizedS3Target::{
-    id:"r", name:"r", endpoint:"https://s3.example.com", region:"auto", bucket:"backup", prefix:"test",
+    ws: "w", legacy: true,
+    include_attachments: true,
+    id:"r", name:"r", kind:"s3", endpoint:"https://s3.example.com", region:"auto", bucket:"backup", broker_domain:"", broker_token:"", prefix:"test",
     force_path_style:true, access_key_id:"example", secret_access_key:"example", encryption_key:origin, include_transcripts:true,
   }
   let cfg = station_replica::read_backup_config(base_codec::json_null())
@@ -73,7 +76,9 @@ test "cold replay checks every member again before it deletes a shared chat" {
     [base_codec::json_str(origin),base_codec::json_str(archive),base_codec::json_str(station_replica::cloud_manifest_key(fence.base,archive)),base_codec::json_str(host_upkeep::delete_target_scope(target))]),"old receipt")
 
   let tasks : Array[station_store::CloudReplay] = []
-  let stop = cold_ok(host_upkeep::bind_cloud_replay(db,fn(item : station_store::CloudReplay) -> Bool { tasks.push(item); true }),"bind")
+  let replay_in : host_runtime::BoundedChan[station_store::CloudReplay] = host_runtime::BoundedChan::new(64)
+  let took = fn() -> Array[station_store::CloudReplay] { while true { match replay_in.try_recv() { Ok(Some(i)) => tasks.push(i); _ => break } }; tasks }
+  let stop = cold_ok(host_upkeep::bind_cloud_replay(db, replay_in),"bind")
   let access = fn() -> host_upkeep::CatalogAccess {
     cold_ok(host_upkeep::catalog_access(db,target,"w",origin,origin,[],fn() -> station_replica::NormalizedBackupConfig { cfg }),"access")
   }
@@ -96,8 +101,8 @@ test "cold replay checks every member again before it deletes a shared chat" {
   let mut conflict = true
   while count("sessions")>0L {
     let before = count("sessions")
-    let next = tasks.length()
-    debug_assert(!open() && tasks.length()>next,"pending replay")
+    let next = took().length()
+    debug_assert(!open() && took().length()>next,"pending replay")
     let item = tasks[next]
     let proof : Array[String] = []
     let home = item.routes.home
@@ -132,8 +137,8 @@ test "cold replay checks every member again before it deletes a shared chat" {
     }
     host_upkeep::finish_cloud_replay(item)
   }
-  let sent = tasks.length()
-  debug_assert(open() && open() && tasks.length()==sent,"drain and reopen")
+  let sent = took().length()
+  debug_assert(open() && open() && took().length()==sent,"drain and reopen")
   match access().pin {
     Some(pin) => debug_assert(pin.hash==state.pin.hash,"save the verified pin")
     None => panic("missing replay pin")

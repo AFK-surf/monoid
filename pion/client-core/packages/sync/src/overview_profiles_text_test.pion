@@ -1,0 +1,182 @@
+// An overview's text made of its `profiles` profile by profile (`overview_write_fast.pion`
+// `serialize_overview_fields`, `serialize_overview_profiles`): `base_codec::json_stringify`'s byte for byte whatever
+// moved (one profile patched, profiles added, taken off or reordered, an `id` said twice or not at all, an item not an
+// object, a number's spelling, an object's keys' order, `profiles` not a list or gone), each profile written as it was
+// taken as it was, never made again; and what a `profiles-patch` of one profile of 80 costs, printed
+// (`overview-profiles-bench`), beside the overview made whole each time.
+
+import "base_codec"
+
+fn opt_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("overview profiles text: " + msg)
+  }
+}
+
+/// A profile as a station says one, of about the size it does: its quota windows, models and share.
+fn opt_profile(i : Int, used : Int) -> base_codec::Json {
+  let n = i.to_string()
+  let windows : Array[base_codec::Json] = []
+  for w in ["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"] {
+    windows.push(base_codec::json_obj([
+      ("window", base_codec::json_str(w)), ("used", base_codec::json_int(used)), ("limit", base_codec::json_int(100)),
+      ("resetsAt", base_codec::json_str("2026-12-14T0" + (i % 10).to_string() + ":00:00.000Z")), ("pct", base_codec::json_int(used)),
+    ]))
+  }
+  let models : Array[base_codec::Json] = []
+  for m in ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"] {
+    models.push(base_codec::json_obj([("id", base_codec::json_str(m)), ("enabled", base_codec::json_bool(true)), ("context", base_codec::json_int(1000000))]))
+  }
+  base_codec::json_obj([
+    ("id", base_codec::json_str("p-" + n)), ("name", base_codec::json_str("Claude " + n)), ("runtime", base_codec::json_str("claude")),
+    ("email", base_codec::json_str("lin" + n + "@example.com")), ("enabled", base_codec::json_bool(true)), ("serves", base_codec::json_bool(true)),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("plan", base_codec::json_str("max"))])),
+    ("quota", base_codec::json_obj([("windows", base_codec::json_arr(windows)), ("checkedAt", base_codec::json_int(1797225 + used))])),
+    ("models", base_codec::json_arr(models)),
+    ("share", base_codec::json_obj([("id", base_codec::json_str("s-" + n)), ("role", base_codec::json_str("host")), ("host", base_codec::json_str("st1")), ("allow", base_codec::json_arr([base_codec::json_str("st2"), base_codec::json_str("st3")]))])),
+    ("note", base_codec::json_str("quote \" slash \\ line \n é \u{2028}")),
+  ])
+}
+
+fn opt_fields(profiles : base_codec::Json, rev : Int) -> Array[(String, base_codec::Json)] {
+  [
+    ("id", base_codec::json_str("a")),
+    ("rev", base_codec::json_int(rev)),
+    ("profiles", profiles),
+    ("counts", base_codec::json_obj([("running", base_codec::json_int(rev))])),
+  ]
+}
+
+fn opt_edits() -> Map[String, Option[base_codec::Json]] {
+  let m : Map[String, Option[base_codec::Json]] = Map::new()
+  m.set("profiles", None)
+  m
+}
+
+fn opt_kept(fs : Array[(String, base_codec::Json)], prev : Option[OverviewJsonKept], edited : Option[Map[String, Option[base_codec::Json]]], what : String) -> OverviewJsonKept {
+  let (text, fields, index, profiles) = serialize_overview_fields(fs, prev, edited)
+  opt_must(text == base_codec::json_stringify(base_codec::json_obj(fs)), what + ": byte for byte\n" + text + "\n" + base_codec::json_stringify(base_codec::json_obj(fs)))
+  match base_codec::json_obj_get(fs, "profiles") {
+    Some(base_codec::Json::Arr(ps)) => match profiles {
+      Some(items) => {
+        opt_must(items.length() == ps.length(), what + ": every profile kept")
+        for i in 0..<ps.length() {
+          opt_must(items[i].text == base_codec::json_stringify(ps[i]), what + ": profile " + i.to_string())
+        }
+      }
+      None => opt_must(false, what + ": its profiles kept")
+    }
+    _ => ()
+  }
+  OverviewJsonKept::{ db_id: 0, gen: 0L, fields, index, profiles }
+}
+
+/// Whether profile `i` of `next` was taken of `prev`'s, its text the same string.
+fn opt_taken(prev : OverviewJsonKept, next : OverviewJsonKept, i : Int, j : Int) -> Bool {
+  match (prev.profiles, next.profiles) {
+    (Some(a), Some(b)) => physical_equal(a[j].text, b[i].text)
+    _ => false
+  }
+}
+
+test "overview profiles text: each case byte for byte, profiles written as they were taken as they were" {
+  let ps : Array[base_codec::Json] = []
+  for i in 0..<8 {
+    ps.push(opt_profile(i, i))
+  }
+  for edited in [None, Some(opt_edits())] {
+    let k0 = opt_kept(opt_fields(base_codec::json_arr(ps), 1), None, edited, "made whole")
+    // (one patched in place, the rest by reference)
+    let one = ps.copy()
+    one[3] = opt_profile(3, 50)
+    let k1 = opt_kept(opt_fields(base_codec::json_arr(one), 2), Some(k0), edited, "one patched")
+    for i in 0..<8 {
+      opt_must(opt_taken(k0, k1, i, i) == (i != 3), "one patched: profile " + i.to_string() + " taken as it was or made")
+    }
+    // (one added first: every other at another place, found by its id)
+    let added = [opt_profile(99, 1)]
+    for p in one {
+      added.push(p)
+    }
+    let k2 = opt_kept(opt_fields(base_codec::json_arr(added), 3), Some(k1), edited, "one added first")
+    for i in 1..<9 {
+      opt_must(opt_taken(k1, k2, i, i - 1), "one added first: profile " + i.to_string() + " found by its id")
+    }
+    // (one taken off, the rest reversed)
+    let rev : Array[base_codec::Json] = []
+    let mut i = added.length() - 1
+    while i >= 0 {
+      if i != 4 { rev.push(added[i]) }
+      i -= 1
+    }
+    let k3 = opt_kept(opt_fields(base_codec::json_arr(rev), 4), Some(k2), edited, "one taken off, reversed")
+    opt_must(opt_taken(k2, k3, 0, 8), "reversed: found by its id")
+    // (an id said twice, one with none, items not objects, values written the same as new objects)
+    let odd = [
+      opt_profile(1, 1), j_set_field(opt_profile(1, 1), "name", base_codec::json_str("Twin")), base_codec::json_obj([("name", base_codec::json_str("no id"))]),
+      base_codec::json_int(7), base_codec::json_str("p-2"), base_codec::json_null(), base_codec::json_arr([opt_profile(2, 2)]),
+      base_codec::json_obj([("id", base_codec::json_int(5))]),
+    ]
+    let k4 = opt_kept(opt_fields(base_codec::json_arr(odd), 5), Some(k3), edited, "odd items")
+    let odd2 = [odd[1], odd[0], base_codec::json_obj([("name", base_codec::json_str("no id"))]), base_codec::json_int(7), odd[5], odd[4], odd[6], odd[7]]
+    let k5 = opt_kept(opt_fields(base_codec::json_arr(odd2), 6), Some(k4), edited, "odd items moved")
+    opt_must(opt_taken(k4, k5, 2, 2) && opt_taken(k4, k5, 3, 3), "an item written the same is taken at its place")
+    // (a number spelt otherwise, an object's keys in another order: each made again)
+    let num = [
+      base_codec::json_obj([("id", base_codec::json_str("n")), ("v", base_codec::Json::Num(1.0, "1"))]),
+      base_codec::json_obj([("id", base_codec::json_str("o")), ("a", base_codec::json_int(1)), ("b", base_codec::json_int(2))]),
+    ]
+    let k6 = opt_kept(opt_fields(base_codec::json_arr(num), 7), Some(k5), edited, "numbers")
+    let num2 = [
+      base_codec::json_obj([("id", base_codec::json_str("o")), ("b", base_codec::json_int(2)), ("a", base_codec::json_int(1))]),
+      base_codec::json_obj([("id", base_codec::json_str("n")), ("v", base_codec::Json::Num(1.0, "1.0"))]),
+    ]
+    let k7 = opt_kept(opt_fields(base_codec::json_arr(num2), 8), Some(k6), edited, "a number's spelling, keys' order")
+    opt_must(!opt_taken(k6, k7, 0, 1) && !opt_taken(k6, k7, 1, 0), "spelt otherwise: made again")
+    // (`profiles` not a list, gone, and a list again)
+    let k8 = opt_kept(opt_fields(base_codec::json_null(), 9), Some(k7), edited, "profiles null")
+    opt_must(k8.profiles is None, "no list, no profiles kept")
+    let k9 = opt_kept(opt_fields(base_codec::json_obj([("p-1", opt_profile(1, 1))]), 10), Some(k8), edited, "profiles an object")
+    let gone : Array[(String, base_codec::Json)] = [("id", base_codec::json_str("a")), ("rev", base_codec::json_int(11))]
+    let k10 = opt_kept(gone, Some(k9), edited, "profiles gone")
+    let k11 = opt_kept(opt_fields(base_codec::json_arr(ps), 12), Some(k10), edited, "a list again")
+    let k12 = opt_kept(opt_fields(base_codec::json_arr([]), 13), Some(k11), edited, "an empty list")
+    let _ = opt_kept(opt_fields(base_codec::json_arr(ps), 14), Some(k12), edited, "a list after an empty one")
+    // (the list as it was, a field other than it moved: its text and its profiles kept whole)
+    let k13 = opt_kept(opt_fields(base_codec::json_arr(ps), 15), Some(k11), Some(opt_edits()), "list the same value")
+    opt_must(opt_taken(k11, k13, 0, 0), "the same list: its profiles kept")
+  }
+}
+
+test "overview profiles text bench: one profile of 80 patched, 20 rounds" {
+  let ps : Array[base_codec::Json] = []
+  for i in 0..<80 {
+    ps.push(opt_profile(i, i))
+  }
+  let size = base_codec::json_stringify(base_codec::json_arr(ps)).length()
+  let mut kept = opt_kept(opt_fields(base_codec::json_arr(ps), 0), None, None, "bench whole")
+  let rounds : Array[Array[(String, base_codec::Json)]] = []
+  let cur = ps.copy()
+  for r in 1..<21 {
+    cur[(r * 7) % 80] = opt_profile((r * 7) % 80, 100 + r)
+    rounds.push(opt_fields(base_codec::json_arr(cur.copy()), r))
+  }
+  // (as before: the overview's `profiles` made whole each time)
+  let t0 = clock_monotonic_us()
+  let mut whole_bytes = 0
+  for fs in rounds {
+    whole_bytes += base_codec::json_stringify(base_codec::json_obj(fs)).length()
+  }
+  let whole_us = clock_monotonic_us() - t0
+  let t1 = clock_monotonic_us()
+  let mut made_bytes = 0
+  for fs in rounds {
+    let (text, fields, index, profiles) = serialize_overview_fields(fs, Some(kept), Some(opt_edits()))
+    made_bytes += text.length()
+    kept = OverviewJsonKept::{ db_id: 0, gen: 0L, fields, index, profiles }
+  }
+  let made_us = clock_monotonic_us() - t1
+  opt_must(whole_bytes == made_bytes, "the same text")
+  let pct = if whole_us > 0L { ((whole_us - made_us) * 100L) / whole_us } else { 0L }
+  cw_say("overview-profiles-bench profiles=80 profiles-bytes=" + size.to_string() + " rounds=20 whole-us=" + whole_us.to_string() + " kept-us=" + made_us.to_string() + " saved-pct=" + pct.to_string())
+}

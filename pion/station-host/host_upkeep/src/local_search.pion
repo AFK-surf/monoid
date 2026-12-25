@@ -2,10 +2,12 @@ import "host_native"
 import "base_codec"
 import "builders_core"
 import "builders_index"
+import "builders_search"
 import "host_runtime"
 import "host_shim"
 import "station_sys"
 import "sql_db"
+import "sqlite_ffi"
 import "station_common"
 import "upkeep_routes_wire"
 
@@ -45,7 +47,7 @@ fn drive_roots_for_viewer_from(cfg_text : Option[String], viewer : UpkeepViewer)
           match list {
             Some(Arr(xs)) => {
               for x in xs {
-                match x { Str(p) if p.starts_with("/") => roots.push(p); _ => () }
+                match x { Str(p) if station_sys::is_abs_path(p) => roots.push(p); _ => () }
               }
             }
             _ => ()
@@ -73,7 +75,7 @@ fn protected_search_dirs_from(data : String, cfg_text : Option[String]) -> Array
       Ok(cfg) => match station_common::json_str_field(cfg, "agentHome") {
         Some(ah) if ah.trim() != "" => {
           let a = ah.trim()
-          add(if a.starts_with("/") { a } else { data + "/" + a })
+          add(station_sys::resolve_under(data, a))
         }
         _ => ()
       }
@@ -97,15 +99,19 @@ fn search_personal_enabled_from(cfg_text : Option[String]) -> Bool {
   }
 }
 
-fn run_mdfind(w : World, query : String, dirs : Array[String], lim : Int, tok : host_runtime::CancelToken) -> Array[String] {
-  if query == "" || dirs.length() == 0 || lim <= 0 || host_runtime::cancelled(tok) { return [] }
+/// `mdfind` asked for at most `ms` (FILE_SEARCH_MS, less what is left of the search's deadline).
+/// Returns `(paths, timed_out)`: `timed_out` is `true` when `ms <= 0L` or `command` fails while not cancelled.
+fn run_mdfind(w : World, query : String, dirs : Array[String], lim : Int, tok : host_runtime::CancelToken, ms : Int64 = FILE_SEARCH_MS) -> (Array[String], Bool) {
+  if query == "" || dirs.length() == 0 || lim <= 0 { return ([], false) }
+  if ms <= 0L { return ([], true) }
+  if host_runtime::cancelled(tok) { return ([], false) }
   let argv : Array[String] = ["mdfind", "-0"]
   for d in dirs {
     argv.push("-onlyin")
     argv.push(d)
   }
   argv.push(query)
-  match command(w, tok, argv, FILE_SEARCH_MS.to_int()) {
+  match command(w, tok, argv, ms.to_int()) {
     Ok(out) => {
       let paths : Array[String] = []
       for p in out.split("\x00") {
@@ -113,9 +119,9 @@ fn run_mdfind(w : World, query : String, dirs : Array[String], lim : Int, tok : 
         paths.push(p)
         if paths.length() >= lim { break }
       }
-      paths
+      (paths, false)
     }
-    Err(_) => []
+    Err(_) => ([], !host_runtime::cancelled(tok))
   }
 }
 
@@ -134,14 +140,16 @@ fn search_files_group_with(
   again : Bool = false,
   spotlight : Option[(String, Array[String], Int, host_runtime::CancelToken) -> Array[String]] = None,
   helper : Option[FileSearchHelper] = None,
-) -> Result[Option[base_codec::Json], String] {
+  world~ : Option[World] = None,
+  spot_runner~ : Option[SpotRunner] = None,
+) -> Result[(Option[base_codec::Json], FileSearchStats), String] {
   let scopes = viewer.scopes.to_array()
   let pinned = drive_roots_for_viewer_from(cfg_text, viewer)
   let home = match home_env {
     Some(h) if h != "" => h
     _ => if pinned.length() > 0 { pinned[0] } else { "" }
   }
-  if home == "" && pinned.length() == 0 { return Ok(None) }
+  if home == "" && pinned.length() == 0 { return Ok((None, FileSearchStats::empty())) }
   let now_ms = now()
   let rem = deadline - now_ms
   let walk_ms = if rem < FILE_SEARCH_MS { rem } else { FILE_SEARCH_MS }
@@ -170,7 +178,64 @@ fn search_files_group_with(
     spotlight=spotlight,
     helper=helper,
     walk_ms=walk_ms,
+    until_ms=Some(deadline),
+    world~,
+    spot_runner~,
   ))
+}
+
+fn search_files_group_stats(
+  w : World,
+  data : String,
+  viewer : UpkeepViewer,
+  words : Array[String],
+  limit : Int,
+  stop : host_runtime::CancelToken,
+  deadline : Int64,
+  state : FileSearchState = GLOBAL_FILE_SEARCH,
+  clock : Option[FileSearchClock] = None,
+  home_override : Option[String] = None,
+  typist : Option[String] = None,
+  again : Bool = false,
+  file_helper : Option[FileSearchHelper] = None,
+  spot_runner_override : Option[SpotRunner] = None,
+) -> Result[(Option[base_codec::Json], FileSearchStats), String] {
+  let cfg_text = match host_native::station_text(w, data + "/config.json") { Ok(t) => Some(t); Err(_) => None }
+  let spot_runner : Option[SpotRunner] = match spot_runner_override {
+    Some(r) => Some(r)
+    None => if station_sys::os_name() == "darwin" {
+      Some(SpotRunner::Native(w, deadline))
+    } else {
+      None
+    }
+  }
+  let home_env = match home_override {
+    Some(h) if h != "" => Some(h)
+    _ => match station_sys::env_homedir() { "" => None; h => Some(h) }
+  }
+  let now_fn = fn() -> Int64 {
+    match clock {
+      Some(c) => c.get()
+      None => host_shim::now_ms()
+    }
+  }
+  search_files_group_with(
+    data,
+    home_env,
+    cfg_text,
+    viewer,
+    words,
+    limit,
+    stop,
+    deadline,
+    state=state,
+    now=now_fn,
+    typist=typist,
+    again=again,
+    helper=file_helper,
+    world=Some(w),
+    spot_runner~,
+  )
 }
 
 fn search_files_group(
@@ -185,18 +250,9 @@ fn search_files_group(
   again : Bool = false,
   file_helper : Option[FileSearchHelper] = None,
 ) -> Result[Option[base_codec::Json], String] {
-  let cfg_text = match host_native::station_text(w, data + "/config.json") { Ok(t) => Some(t); Err(_) => None }
-  let spotlight : Option[(String, Array[String], Int, host_runtime::CancelToken) -> Array[String]] = if station_sys::os_name() == "darwin" {
-    Some(fn(q : String, dirs : Array[String], lim : Int, tok : host_runtime::CancelToken) -> Array[String] {
-      run_mdfind(w, q, dirs, lim, tok)
-    })
-  } else {
-    None
-  }
-  search_files_group_with(
+  let (g, _) = search_files_group_stats(
+    w,
     data,
-    env_get(w, "HOME"),
-    cfg_text,
     viewer,
     words,
     limit,
@@ -204,9 +260,9 @@ fn search_files_group(
     deadline,
     typist=typist,
     again=again,
-    spotlight=spotlight,
-    helper=file_helper,
-  )
+    file_helper=file_helper,
+  )?
+  Ok(g)
 }
 
 fn under_protected_root(p : String, protect : Array[String]) -> Bool {
@@ -227,19 +283,43 @@ fn is_protected_path(p : String, protect : Array[String]) -> Bool {
 
 let SEARCH_SKIPPED_DIRS : Array[String] = ["node_modules","target","dist","build","__pycache__","venv","Pods","DerivedData","Library","AppData"]
 
-let SEARCH_INDEX_ENQUEUER : Mutex[Array[(String, Bool, Bool) -> Bool]] = Mutex::new([])
+/// Where a store's search indexes are asked of its builder (host_sessions `ReadIndexBuilder`): the store by its path
+/// as given and as it really is, the asks it takes in turn (scope, session list, sidecar, jobs sidecar, history prefilter), and its
+/// wake, rung once till the builder runs (`woken`).
+pub struct SearchIndexTo {
+  pub path : String
+  pub real : String
+  pub asks : host_runtime::BoundedChan[(Bool, Bool, Bool, Bool, Bool)]
+  pub wake : Channel[Bool]
+  pub woken : AtomicInt
+}
 
-pub fn set_search_index_enqueuer(cb : Option[(String, Bool, Bool) -> Bool]) -> Unit {
-  let cur = SEARCH_INDEX_ENQUEUER.lock()
-  cur.clear()
-  match cb {
-    Some(f) => cur.push(f)
-    None => ()
-  }
-  SEARCH_INDEX_ENQUEUER.unlock()
+let SEARCH_INDEX_ENQUEUER : Mutex[Array[SearchIndexTo]] = Mutex::new([])
+let SEARCH_SIDECAR_WAKE_MS : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
+let SEARCH_SIDECAR_WAKE_THROTTLE_MS : Int64 = 5000L
+let JOBS_SIDECAR_WAKE_MS : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
+let JOBS_SIDECAR_WAKE_THROTTLE_MS : Int64 = 5000L
+let HISTORY_PREFILTER_WAKE_MS : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
+let HISTORY_PREFILTER_WAKE_THROTTLE_MS : Int64 = 1000L
+
+pub fn set_search_index_enqueuer(to : Option[SearchIndexTo]) -> Unit {
+  SEARCH_INDEX_ENQUEUER.with_lock(fn(cur) {
+    cur.clear()
+    match to {
+      Some(t) => cur.push(t)
+      None => ()
+    }
+  })
 }
 
 fn search_db_main_path(db : sql_db::Db) -> String {
+  let p = db.path()
+  if p == "" || p == ":memory:" {
+    return ""
+  }
+  if !p.starts_with("file:") {
+    return p
+  }
   match db.all("PRAGMA database_list", []) {
     Ok(rows) => {
       for r in rows {
@@ -253,15 +333,84 @@ fn search_db_main_path(db : sql_db::Db) -> String {
   }
 }
 
-fn try_enqueue_search_index(db : sql_db::Db, scope_pending : Bool, list_pending : Bool) -> Bool {
-  let cur = SEARCH_INDEX_ENQUEUER.lock()
-  let cb = if cur.length() > 0 { Some(cur[0]) } else { None }
-  SEARCH_INDEX_ENQUEUER.unlock()
-  match cb {
-    Some(f) => {
+fn try_enqueue_search_index(
+  db : sql_db::Db,
+  scope_pending : Bool,
+  list_pending : Bool,
+  sidecar_pending~ : Bool = false,
+  jobs_sidecar_pending~ : Bool = false,
+  history_prefilter_pending~ : Bool = false,
+  now_ms~ : Int64 = 0L,
+) -> Bool {
+  if !scope_pending && !list_pending && !sidecar_pending && !jobs_sidecar_pending && !history_prefilter_pending { return false }
+  let mut found : Option[SearchIndexTo] = None
+  SEARCH_INDEX_ENQUEUER.with_lock(fn(cur) { if cur.length() > 0 { found = Some(cur[0]) } })
+  match found {
+    Some(to) => {
       let path = search_db_main_path(db)
       if path == "" { return false }
-      f(path, scope_pending, list_pending)
+      if path != to.path && path != to.real && station_sys::realpath(path).unwrap_or(path) != to.real { return false }
+      let mut send_sidecar = sidecar_pending
+      if send_sidecar && now_ms > 0L {
+        let mut allow = false
+        SEARCH_SIDECAR_WAKE_MS.with_lock(fn(m) {
+          match m.get(to.real) {
+            Some(last) if now_ms >= last && now_ms - last < SEARCH_SIDECAR_WAKE_THROTTLE_MS => allow = false
+            _ => allow = true
+          }
+        })
+        if !allow {
+          send_sidecar = false
+        }
+      }
+      let mut send_jobs_sidecar = jobs_sidecar_pending
+      if send_jobs_sidecar && now_ms > 0L {
+        let mut allow = false
+        JOBS_SIDECAR_WAKE_MS.with_lock(fn(m) {
+          match m.get(to.real) {
+            Some(last) if now_ms >= last && now_ms - last < JOBS_SIDECAR_WAKE_THROTTLE_MS => allow = false
+            _ => allow = true
+          }
+        })
+        if !allow {
+          send_jobs_sidecar = false
+        }
+      }
+      let mut send_hist_pf = history_prefilter_pending
+      if send_hist_pf && now_ms > 0L {
+        let mut allow = false
+        HISTORY_PREFILTER_WAKE_MS.with_lock(fn(m) {
+          match m.get(to.real) {
+            Some(last) if now_ms >= last && now_ms - last < HISTORY_PREFILTER_WAKE_THROTTLE_MS => allow = false
+            _ => allow = true
+          }
+        })
+        if !allow {
+          send_hist_pf = false
+        }
+      }
+      if !scope_pending && !list_pending && !send_sidecar && !send_jobs_sidecar && !send_hist_pf { return false }
+      if !to.asks.try_send((scope_pending, list_pending, send_sidecar, send_jobs_sidecar, send_hist_pf)) { return false }
+      if send_sidecar && now_ms > 0L {
+        SEARCH_SIDECAR_WAKE_MS.with_lock(fn(m) {
+          if m.length() >= 16 && !m.contains(to.real) { m.clear() }
+          m.set(to.real, now_ms)
+        })
+      }
+      if send_jobs_sidecar && now_ms > 0L {
+        JOBS_SIDECAR_WAKE_MS.with_lock(fn(m) {
+          if m.length() >= 16 && !m.contains(to.real) { m.clear() }
+          m.set(to.real, now_ms)
+        })
+      }
+      if send_hist_pf && now_ms > 0L {
+        HISTORY_PREFILTER_WAKE_MS.with_lock(fn(m) {
+          if m.length() >= 16 && !m.contains(to.real) { m.clear() }
+          m.set(to.real, now_ms)
+        })
+      }
+      if to.woken.fetch_add(1) == 0 { let _ = to.wake.send(true) }
+      true
     }
     None => false
   }
@@ -277,6 +426,11 @@ pub fn run_local_search(
   viewer : UpkeepViewer,
   raw : String,
   file_helper : Option[FileSearchHelper] = None,
+  typing_seq~ : Int = 0,
+  source~ : String = "other",
+  conn_verified~ : Bool = true,
+  expected_file_id~ : Option[String] = None,
+  read_conn~ : Option[SearchReadConn] = None,
 ) -> Result[String, String] {
   let raw_json = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
   let req_typist = match station_common::json_str_field(raw_json, "typist") {
@@ -295,7 +449,165 @@ pub fn run_local_search(
       search_files_group(w, data, v, words, limit, t, deadline, typist=req_typist, again=req_again, file_helper=file_helper)
     },
     fn(msg : String) -> Unit { io_eprintln(w, msg) },
+    typing_seq~,
+    source~,
+    log_info=fn(msg : String, fields : Array[(String, base_codec::Json)]) -> Unit {
+      station_log_info(w, "search", msg, fields)
+    },
+    conn_verified~,
+    expected_file_id~,
+    read_conn~,
+    world=Some(w),
+    files_task=Some(SearchFilesTask::native(w, data, viewer, req_typist, req_again)),
+    helper_after_db=file_helper,
   )
+}
+
+let DB_SEARCH_TYPING_LATEST_CAP : Int = 256
+
+struct DbSearchInFlight {
+  id : Int
+  seq : Int
+  key : String
+  typed : String
+  stop : host_runtime::CancelToken
+}
+
+struct DbSearchTypingBook {
+  going : Array[DbSearchInFlight]
+  latest : Map[String, (Int, String)]
+  latest_order : Array[String]
+}
+
+pub struct DbSearchTypingState {
+  book : Mutex[DbSearchTypingBook]
+  next_id : AtomicInt
+  next_seq_val : AtomicInt
+}
+
+pub fn DbSearchTypingState::new() -> DbSearchTypingState {
+  DbSearchTypingState::{
+    book: Mutex::new(DbSearchTypingBook::{ going: [], latest: Map::new(), latest_order: [] }),
+    next_id: AtomicInt::new(1),
+    next_seq_val: AtomicInt::new(1),
+  }
+}
+
+let GLOBAL_DB_SEARCH_TYPING : DbSearchTypingState = DbSearchTypingState::new()
+
+pub fn DbSearchTypingState::next_seq(self : DbSearchTypingState) -> Int {
+  self.next_seq_val.fetch_add(1)
+}
+
+pub fn next_db_search_seq() -> Int {
+  GLOBAL_DB_SEARCH_TYPING.next_seq()
+}
+
+pub fn DbSearchTypingState::begin_typing(
+  self : DbSearchTypingState,
+  key : String,
+  typed : String,
+  seq~ : Int = 0,
+) -> (Int, host_runtime::CancelToken) {
+  let eff_seq = if seq > 0 { seq } else { self.next_seq() }
+  let tok = host_runtime::CancelToken::new()
+  let mut out_id = 0
+  self.book.with_lock(fn(b) {
+    let mut stale = false
+    match b.latest.get(key) {
+      Some((max_seq, max_typed)) => {
+        if max_seq > eff_seq && (typed.starts_with(max_typed) || max_typed.starts_with(typed)) {
+          stale = true
+        }
+      }
+      None => ()
+    }
+    if !stale {
+      for item in b.going {
+        if item.key == key && item.seq > eff_seq && (typed.starts_with(item.typed) || item.typed.starts_with(typed)) {
+          stale = true
+          break
+        }
+      }
+    }
+    if stale {
+      host_runtime::cancel(tok)
+      return
+    }
+    let id = self.next_id.fetch_add(1)
+    let kept : Array[DbSearchInFlight] = []
+    for item in b.going {
+      if item.key == key && item.seq <= eff_seq && (typed.starts_with(item.typed) || item.typed.starts_with(typed)) {
+        host_runtime::cancel(item.stop)
+      } else {
+        kept.push(item)
+      }
+    }
+    kept.push(DbSearchInFlight::{ id: id, seq: eff_seq, key: key, typed: typed, stop: tok })
+    b.going.clear()
+    for k in kept { b.going.push(k) }
+    let update_latest = match b.latest.get(key) {
+      Some((prev_seq, _)) => eff_seq >= prev_seq
+      None => true
+    }
+    if update_latest {
+      if !b.latest.contains(key) {
+        b.latest_order.push(key)
+        if b.latest_order.length() > DB_SEARCH_TYPING_LATEST_CAP {
+          let drop_key = b.latest_order[0]
+          let trimmed : Array[String] = []
+          for i in 1..<b.latest_order.length() { trimmed.push(b.latest_order[i]) }
+          b.latest_order.clear()
+          for k in trimmed { b.latest_order.push(k) }
+          b.latest.remove(drop_key)
+        }
+      }
+      b.latest.set(key, (eff_seq, typed))
+    }
+    out_id = id
+  })
+  (out_id, tok)
+}
+
+pub fn DbSearchTypingState::end_typing(self : DbSearchTypingState, id : Int) -> Unit {
+  if id <= 0 { return }
+  self.book.with_lock(fn(b) {
+    let kept : Array[DbSearchInFlight] = []
+    for item in b.going {
+      if item.id != id { kept.push(item) }
+    }
+    b.going.clear()
+    for k in kept { b.going.push(k) }
+  })
+}
+
+fn db_search_kinds_info(ask : upkeep_routes_wire::SearchQuery) -> (Array[String], Bool) {
+  let asked = ask.kinds.unwrap_or([])
+  let kinds = if asked.length() == 0 { ["chat","message","history","job","skill","memory","profile","file"] } else { asked }
+  let out : Array[String] = []
+  let mut has_file = false
+  for k in kinds {
+    if k == "file" {
+      has_file = true
+    } else if !out.contains(k) {
+      out.push(k)
+    }
+  }
+  out.sort()
+  (out, has_file)
+}
+
+fn db_search_scope(typist : String, viewer : UpkeepViewer, archived : Option[Bool], db_kinds : Array[String], has_file : Bool) -> String {
+  let kinds_json : Array[base_codec::Json] = []
+  for k in db_kinds { kinds_json.push(base_codec::json_str(k)) }
+  base_codec::json_stringify(base_codec::json_arr([
+    base_codec::json_str(typist),
+    base_codec::json_str(viewer.workspace),
+    base_codec::json_bool(viewer.home),
+    match archived { Some(b) => base_codec::json_bool(b); None => base_codec::json_null() },
+    base_codec::json_arr(kinds_json),
+    base_codec::json_bool(has_file),
+  ]))
 }
 
 pub fn run_local_search_with(
@@ -307,19 +619,264 @@ pub fn run_local_search_with(
   read_file : (String) -> Result[String, String],
   files_group : (UpkeepViewer, Array[String], Int, host_runtime::CancelToken, Int64) -> Result[Option[base_codec::Json], String],
   log_err : (String) -> Unit,
+  typing_state : DbSearchTypingState = GLOBAL_DB_SEARCH_TYPING,
+  typing_seq~ : Int = 0,
+  again_cache : SearchAgainCache = GLOBAL_SEARCH_AGAIN_CACHE,
+  source~ : String = "other",
+  log_info : (String, Array[(String, base_codec::Json)]) -> Unit = fn(_m : String, _f : Array[(String, base_codec::Json)]) -> Unit { () },
+  clock_ms : () -> Int64 = fn() -> Int64 { host_shim::now_ms() },
+  corpus_state : SearchCorpusState = GLOBAL_SEARCH_CORPUS,
+  conn_verified~ : Bool = true,
+  expected_file_id~ : Option[String] = None,
+  deadline_ms~ : Option[Int64] = None,
+  read_conn~ : Option[SearchReadConn] = None,
+  sidecar_db~ : Option[sql_db::Db] = None,
+  jobs_sidecar_db~ : Option[sql_db::Db] = None,
+  sidecar_fallback_status~ : Option[String] = None,
+  on_sidecar_invalidate~ : Option[() -> Unit] = None,
+  world~ : Option[World] = None,
+  files_task~ : Option[SearchFilesTask] = None,
+  helper_after_db~ : Option[FileSearchHelper] = None,
+  preflight_spot~ : Option[SpotRunner] = None,
+  preflight_clock~ : Option[FileSearchClock] = None,
+  preflight_home~ : Option[String] = None,
+  preflight_state~ : Option[FileSearchState] = None,
+  wall_override~ : Option[() -> Int64] = None,
 ) -> Result[String, String] {
   let ask = upkeep_routes_wire::SearchQuery::from_json(raw)?
   if ask.query.trim() == "" { return Err("search requires a query") }
+  let t0_us = clock_monotonic_us()
+  let cpu0 = sql_db::thread_cpu_ns()
   let raw_json = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
   let archived : Option[Bool] = match base_codec::json_get(raw_json, "archived") { Some(Bool(b)) => Some(b); _ => None }
   let offset = match base_codec::json_get(raw_json, "offset") { Some(Num(d, _)) if d > 0.0 => d.to_int(); _ => 0 }
+  let req_typist = match station_common::json_str_field(raw_json, "typist") {
+    Some(s) if s != "" => Some(s)
+    _ => None
+  }
+  let req_typist_str = match req_typist { Some(s) => s; None => "" }
+  let req_again = base_codec::json_get(raw_json, "again") is Some(Bool(true))
+  let words = builders_search::terms(ask.query)
+  let asked_raw = ask.kinds.unwrap_or([])
+  let resolved_kinds = if asked_raw.length() == 0 {
+    ["chat","message","history","job","skill","memory","profile","file"]
+  } else {
+    asked_raw
+  }
+  let kinds_csv = log_kinds_csv(resolved_kinds)
+  let idx_eligible = resolved_kinds.contains("message") && search_is_file_backed(db.path())
+  let emit_summary = fn(
+    cache_hit : String,
+    preempted : Bool,
+    truncated : Bool,
+    hits : Int,
+    idx_status : String,
+    idx_cand_threads : Int,
+    idx_cand_blocks : Int,
+    idx_delta_rows : Int,
+    jobs_idx_status : String,
+    jobs_idx_cand_rows : Int,
+    jobs_idx_delta_rows : Int,
+    deadline_truncated : Bool,
+    more_hits : Bool,
+    kind_ms : (Int64, Int64, Int64, Int64, Int64, Int64),
+    extra_cpu_ns : Int64,
+    idx_eligible_override : Option[Bool],
+    hist_stats : Option[builders_search::HistStats],
+    file_stats : Option[FileSearchStats],
+  ) -> Unit {
+    let eff_eligible = match idx_eligible_override {
+      Some(v) => v
+      None => idx_eligible
+    }
+    log_info(
+      "search summary",
+      search_summary_fields(
+        source,
+        req_again,
+        kinds_csv,
+        words,
+        t0_us,
+        cpu0,
+        cache_hit,
+        preempted,
+        truncated,
+        hits,
+        idx_status~,
+        idx_cand_threads~,
+        idx_cand_blocks~,
+        idx_delta_rows~,
+        jobs_idx_status~,
+        jobs_idx_cand_rows~,
+        jobs_idx_delta_rows~,
+        deadline_truncated~,
+        more_hits~,
+        idx_eligible=eff_eligible,
+        kind_ms~,
+        extra_cpu_ns~,
+        hist_stats~,
+        file_stats~,
+      ),
+    )
+  }
+  let (db_kinds, has_file) = db_search_kinds_info(ask)
+  let typing : Option[(Int, host_runtime::CancelToken)] = match req_typist {
+    Some(tp) if db_kinds.length() > 0 && !req_again && offset == 0 && words.length() > 0 => {
+      Some(typing_state.begin_typing(db_search_scope(tp, viewer, archived, db_kinds, has_file), words.join(" "), seq=typing_seq))
+    }
+    _ => None
+  }
+  match typing {
+    Some((_, tok)) if host_runtime::cancelled(tok) => {
+      if host_runtime::cancelled(stop) { return Err("search cancelled") }
+      emit_summary("none", true, false, 0, "disabled", 0, 0, 0, "disabled", 0, 0, false, false, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None, None)
+      return Ok(upkeep_routes_wire::SearchResult::{ groups: [], building: false }.to_json())
+    }
+    _ => ()
+  }
+  let search_stop = match typing {
+    Some((_, tok)) => host_runtime::CancelToken::any(stop, tok)
+    None => stop
+  }
   let cloud = match read_file(data + "/mesh/cloud.json") {
     Ok(text) => match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_null() }
     Err(_) => base_codec::json_null()
   }
   let origin = station_common::json_str_field(cloud, "origin").unwrap_or("")
   let id = station_common::json_str_field(cloud, "station").unwrap_or("")
-  let deadline = host_shim::now_ms()+HOST_SEARCH_MS
+  let now_ms = clock_ms()
+  let deadline = match deadline_ms {
+    Some(d) => d
+    None => now_ms + search_budget_ms(raw_json).unwrap_or(HOST_SEARCH_MS)
+  }
+  let limit = builders_search::clamp_limit(Some(base_codec::json_int(ask.limit.unwrap_or(5))))
+  let want_chat = resolved_kinds.contains("chat")
+  let want_msg = resolved_kinds.contains("message")
+  let want_job = resolved_kinds.contains("job")
+  let db_path0 = db.path()
+  let file_backed = search_is_file_backed(db_path0)
+  let base_cacheable = req_typist_str != "" && offset == 0 && words.length() > 0 && (want_chat || want_msg || want_job) && !db.is_closed() && !db.preempted() && db.autocommit()
+  let need_fid = file_backed && (base_cacheable || ((want_msg || (want_job && words.length() > 0)) && conn_verified && !db.is_closed() && !db.preempted() && db.autocommit()))
+  let cur_fid0 = if need_fid { sqlite_ffi::file_id(db_path0) } else { None }
+  let fid_ok = if !file_backed {
+    true
+  } else {
+    conn_verified && match (cur_fid0, expected_file_id) {
+      (Some(cf), Some(ef)) => cf == ef
+      (Some(_), None) => true
+      _ => false
+    }
+  }
+  let ext0 = if base_cacheable && fid_ok { db.external_write_token() } else { None }
+  let ext_matches_fid = match (file_backed, ext0, cur_fid0) {
+    (false, _, _) => true
+    (true, Some((fk, _)), Some(cf)) => fk.starts_with(cf + "\u{0}")
+    // On a real file path, never fall back to conn_token + data_version if external_write_token() is None.
+    (true, None, _) => false
+    _ => false
+  }
+  let can_cache = base_cacheable && fid_ok && ext_matches_fid
+  let cache_key = if can_cache { search_again_key(req_typist_str, viewer, ask.query, archived, limit, offset, origin, id) } else { "" }
+  let conn0 = if can_cache { db.conn_token() } else { 0L }
+  let dv0 = if can_cache && ext0.is_none() { search_db_data_version(db) } else { None }
+  let tc0 = if can_cache && ext0.is_none() { db.total_changes() } else { 0L }
+  let threads_g0 = if can_cache && (want_chat || want_msg) && !sql_db::search_threads_committing() {
+    Some(sql_db::search_threads_write_gen())
+  } else {
+    None
+  }
+  let jobs_g0 = if can_cache && want_job && !sql_db::search_jobs_committing() {
+    Some(sql_db::search_jobs_write_gen())
+  } else {
+    None
+  }
+  let (reused_threads, reused_job, reused_groups) = if can_cache && req_again {
+    again_cache.lookup_reuse(db, cache_key, now_ms, want_chat, want_msg, want_job, conn0, db_path0, dv0, tc0, cur_fid0)
+  } else {
+    (false, false, [])
+  }
+  let remaining_kinds : Array[String] = []
+  let mut remaining_non_file = 0
+  for k in resolved_kinds {
+    if reused_threads && (k == "chat" || k == "message") { continue }
+    if reused_job && k == "job" { continue }
+    if !remaining_kinds.contains(k) {
+      remaining_kinds.push(k)
+      if k != "file" { remaining_non_file = remaining_non_file + 1 }
+    }
+  }
+  let cache_hit = if !reused_threads && !reused_job {
+    "none"
+  } else if remaining_non_file == 0 && !remaining_kinds.contains("file") {
+    "full"
+  } else {
+    "partial"
+  }
+  if remaining_kinds.length() == 0 {
+    match typing { Some((turn_id, _)) => typing_state.end_typing(turn_id); None => () }
+    let sorted = search_sort_groups(reused_groups)
+    let (truncated, hits) = summarize_search_groups(sorted)
+    emit_summary(cache_hit, false, truncated, hits, "disabled", 0, 0, 0, "disabled", 0, 0, false, truncated, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None, None)
+    let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
+    return Ok(upkeep_routes_wire::SearchResult::{ groups: sorted, building: false }.to_json())
+  }
+  let effective_ask = if reused_threads || reused_job {
+    upkeep_routes_wire::SearchQuery::{ query: ask.query, kinds: Some(remaining_kinds), limit: ask.limit }
+  } else {
+    ask
+  }
+  let mut active_sidecar : Option[sql_db::Db] = None
+  let mut acq_sidecar_status = "disabled"
+  let mut acq_sidecar_needs_build = false
+  if remaining_kinds.contains("message") && file_backed && fid_ok {
+    match sidecar_db {
+      Some(d) => {
+        active_sidecar = Some(d)
+        acq_sidecar_status = sidecar_fallback_status.unwrap_or("ok")
+      }
+      None => match read_conn {
+        Some(rc) => {
+          active_sidecar = rc.acquire_sidecar(data)
+          acq_sidecar_status = rc.sidecar_status()
+          acq_sidecar_needs_build = rc.sidecar_needs_build()
+        }
+        None => {
+          acq_sidecar_status = sidecar_fallback_status.unwrap_or("disabled")
+        }
+      }
+    }
+  } else if remaining_kinds.contains("message") && words.length() > 0 && file_backed && !fid_ok {
+    acq_sidecar_status = if !conn_verified { "not_verified" } else { "main_file_drifted" }
+  } else if sidecar_db.is_some() && remaining_kinds.contains("message") && (!file_backed || fid_ok) {
+    active_sidecar = sidecar_db
+    acq_sidecar_status = sidecar_fallback_status.unwrap_or("ok")
+  }
+  let mut active_jobs_sidecar : Option[sql_db::Db] = None
+  let mut acq_jobs_sidecar_status = "disabled"
+  let mut acq_jobs_sidecar_needs_build = false
+  if remaining_kinds.contains("job") && words.length() > 0 && file_backed && fid_ok {
+    match jobs_sidecar_db {
+      Some(d) => {
+        active_jobs_sidecar = Some(d)
+        acq_jobs_sidecar_status = "ok"
+      }
+      None => match read_conn {
+        Some(rc) => {
+          active_jobs_sidecar = rc.acquire_jobs_sidecar(data)
+          acq_jobs_sidecar_status = rc.jobs_sidecar_status()
+          acq_jobs_sidecar_needs_build = rc.jobs_sidecar_needs_build()
+        }
+        None => {
+          acq_jobs_sidecar_status = "disabled"
+        }
+      }
+    }
+  } else if remaining_kinds.contains("job") && words.length() > 0 && file_backed && !fid_ok {
+    acq_jobs_sidecar_status = if !conn_verified { "not_verified" } else { "main_file_drifted" }
+  } else if jobs_sidecar_db.is_some() && remaining_kinds.contains("job") && words.length() > 0 && (!file_backed || fid_ok) {
+    active_jobs_sidecar = jobs_sidecar_db
+    acq_jobs_sidecar_status = "ok"
+  }
   let flags = AtomicInt::new(0)
   let catalog = SearchCatalog::{
     files: Some(fn(v : UpkeepViewer, words : Array[String], limit : Int, t : host_runtime::CancelToken) -> Result[Option[base_codec::Json], String] {
@@ -333,19 +890,193 @@ pub fn run_local_search_with(
       Some(origin + "/o/" + station_common::encode_uri_component(v.workspace) + "/" + station_common::encode_uri_component(id) + "/" + station_common::encode_uri_component(chat))
     },
   }
-  let found = search_query(db, data, stop, viewer, ask, catalog, archived=archived, offset=offset, until_ms=Some(deadline))?
-  let pending = flags.load()
-  if pending != 0 && try_enqueue_search_index(db, (pending & 1) != 0, (pending & 2) != 0) {
-    return Ok(upkeep_routes_wire::SearchResult::{groups:found.groups,building:true}.to_json())
+  let search_res = search_query_with_meta(
+    db,
+    data,
+    search_stop,
+    viewer,
+    effective_ask,
+    catalog,
+    archived=archived,
+    offset=offset,
+    until_ms=Some(deadline),
+    now_ms=clock_ms,
+    sidecar_db=active_sidecar,
+    jobs_sidecar_db=active_jobs_sidecar,
+    expected_main_file_id=expected_file_id,
+    world~,
+    files_task~,
+    helper_after_db~,
+    preflight_spot~,
+    preflight_clock~,
+    preflight_home~,
+    preflight_state~,
+    wall_override~,
+  )
+  match typing { Some((turn_id, _)) => typing_state.end_typing(turn_id); None => () }
+  let (found, trunc_threads_meta, trunc_jobs_meta, sidecar_telem, q_obs) = match search_res {
+    Ok(v) => v
+    Err(e) => {
+      match typing {
+        Some((_, tok)) if e == "search cancelled" && host_runtime::cancelled(tok) && !host_runtime::cancelled(stop) => {
+          emit_summary(cache_hit, true, false, 0, "disabled", 0, 0, 0, "disabled", 0, 0, false, false, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None, None)
+          return Ok(upkeep_routes_wire::SearchResult::{ groups: [], building: false }.to_json())
+        }
+        _ => return Err(e)
+      }
+    }
   }
-  if host_shim::now_ms() >= deadline {
-    return Ok(upkeep_routes_wire::SearchResult::{groups:found.groups,building:pending != 0}.to_json())
+  let (t_idx_status, t_cand_threads, t_cand_blocks, t_delta_rows, t_needs_build, t_invalidate) = sidecar_telem
+  if t_invalidate {
+    match read_conn {
+      Some(rc) => rc.invalidate_sidecar(evict_verified=true)
+      None => ()
+    }
+    match on_sidecar_invalidate {
+      Some(f) => f()
+      None => ()
+    }
+  }
+  let eff_idx_status = if t_idx_status == "disabled" && acq_sidecar_status != "" && acq_sidecar_status != "ok" && acq_sidecar_status != "disabled" {
+    "fallback:" + builders_search::sidecar_fallback_reason_code(acq_sidecar_status)
+  } else {
+    t_idx_status
+  }
+  let (jobs_t_idx_status, jobs_t_cand_rows, jobs_t_delta_rows, jobs_t_needs_build, jobs_t_invalidate) = q_obs.jobs_sidecar_telem
+  let eff_jobs_idx_status = if jobs_t_idx_status == "disabled" && acq_jobs_sidecar_status != "" && acq_jobs_sidecar_status != "ok" && acq_jobs_sidecar_status != "disabled" {
+    "fallback:" + builders_search::sidecar_fallback_reason_code(acq_jobs_sidecar_status)
+  } else {
+    jobs_t_idx_status
+  }
+  if jobs_t_invalidate {
+    match read_conn {
+      Some(rc) => rc.invalidate_jobs_sidecar(evict_verified=true)
+      None => ()
+    }
+  }
+  let eff_sidecar_needs_build = t_needs_build || acq_sidecar_needs_build
+  let eff_jobs_sidecar_needs_build = jobs_t_needs_build || acq_jobs_sidecar_needs_build
+  let merged_groups : Array[base_codec::Json] = if reused_groups.length() == 0 {
+    found.groups
+  } else {
+    let all : Array[base_codec::Json] = []
+    for g in reused_groups { all.push(g) }
+    for g in found.groups { all.push(g) }
+    search_sort_groups(all)
+  }
+  let pending = flags.load()
+  let emit_final_summary = fn() -> Unit {
+    let (group_trunc, hits) = summarize_search_groups(merged_groups)
+    emit_summary(
+      cache_hit,
+      false,
+      group_trunc || trunc_threads_meta || trunc_jobs_meta,
+      hits,
+      eff_idx_status,
+      t_cand_threads,
+      t_cand_blocks,
+      t_delta_rows,
+      eff_jobs_idx_status,
+      jobs_t_cand_rows,
+      jobs_t_delta_rows,
+      q_obs.deadline_truncated,
+      q_obs.more_hits,
+      (q_obs.msg_ms, q_obs.chat_ms, q_obs.history_ms, q_obs.file_ms, q_obs.job_ms, q_obs.other_ms),
+      q_obs.extra_cpu_ns,
+      Some(remaining_kinds.contains("message") && words.length() > 0 && search_is_file_backed(db.path())),
+      q_obs.hist_stats,
+      q_obs.file_stats,
+    )
+  }
+  let hist_pf_pending = q_obs.hist_stats.is_some() && builders_search::history_filter_work_pending()
+  if pending != 0 && try_enqueue_search_index(db, (pending & 1) != 0, (pending & 2) != 0, sidecar_pending=eff_sidecar_needs_build, jobs_sidecar_pending=eff_jobs_sidecar_needs_build, history_prefilter_pending=hist_pf_pending, now_ms=now_ms) {
+    emit_final_summary()
+    let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
+    return Ok(upkeep_routes_wire::SearchResult::{groups:merged_groups,building:true}.to_json())
+  }
+  if eff_sidecar_needs_build || eff_jobs_sidecar_needs_build || hist_pf_pending {
+    let _ = try_enqueue_search_index(db, false, false, sidecar_pending=eff_sidecar_needs_build, jobs_sidecar_pending=eff_jobs_sidecar_needs_build, history_prefilter_pending=hist_pf_pending, now_ms=now_ms)
+  }
+  if can_cache && pending == 0 && !host_runtime::cancelled(search_stop) && !db.is_closed() && !db.preempted() && db.autocommit() {
+    let post_stamp_ok = match ext0 {
+      Some((fk, eg)) => db.external_unchanged(fk, eg)
+      None =>
+      !file_backed &&
+      db.conn_token() == conn0 &&
+      db.path() == db_path0 &&
+      match (dv0, search_db_data_version(db)) {
+        (Some(a), Some(b)) => a == b && db.total_changes() == tc0
+        _ => false
+      }
+    }
+    if post_stamp_ok {
+      let mut threads_entry : Option[SearchThreadsEntry] = None
+      if !reused_threads && (want_chat || want_msg) {
+        match threads_g0 {
+          Some(g0) if !sql_db::search_threads_committing() && sql_db::search_threads_write_gen() == g0 => {
+            let mut chat_json : Option[String] = None
+            let mut msg_json : Option[String] = None
+            let mut threads_trunc = trunc_threads_meta
+            for g in found.groups {
+              let kind = search_group_kind(g)
+              if kind == "chat" {
+                if search_group_more(g) { threads_trunc = true }
+                chat_json = Some(base_codec::json_stringify(g))
+              } else if kind == "message" {
+                if search_group_more(g) { threads_trunc = true }
+                msg_json = Some(base_codec::json_stringify(g))
+              }
+            }
+            if !threads_trunc {
+              threads_entry = Some(SearchThreadsEntry::{
+                has_chat: want_chat,
+                has_message: want_msg,
+                chat_json: chat_json,
+                message_json: msg_json,
+                stamp: SearchStamp::{ gen: g0, ext_token: ext0, file_id: cur_fid0, conn_token: conn0, db_path: db_path0, data_version: dv0, total_changes: tc0 },
+                at_ms: now_ms,
+              })
+            }
+          }
+          _ => ()
+        }
+      }
+      let mut job_entry : Option[SearchJobEntry] = None
+      if !reused_job && want_job {
+        match jobs_g0 {
+          Some(g0) if !sql_db::search_jobs_committing() && sql_db::search_jobs_write_gen() == g0 => {
+            let mut job_json : Option[String] = None
+            let mut job_trunc = trunc_jobs_meta
+            for g in found.groups {
+              if search_group_kind(g) == "job" {
+                if search_group_more(g) { job_trunc = true }
+                job_json = Some(base_codec::json_stringify(g))
+              }
+            }
+            if !job_trunc {
+              job_entry = Some(SearchJobEntry::{
+                job_json: job_json,
+                stamp: SearchStamp::{ gen: g0, ext_token: ext0, file_id: cur_fid0, conn_token: conn0, db_path: db_path0, data_version: dv0, total_changes: tc0 },
+                at_ms: now_ms,
+              })
+            }
+          }
+          _ => ()
+        }
+      }
+      again_cache.store(cache_key, now_ms, threads_entry, job_entry)
+    }
+  }
+  if clock_ms() >= deadline {
+    emit_final_summary()
+    let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
+    return Ok(upkeep_routes_wire::SearchResult::{groups:merged_groups,building:pending != 0}.to_json())
   }
   let mut still_pending = false
   if (pending & 1) != 0 {
     let mut turn = 0
     for _ in 0..<64 {
-      if host_shim::now_ms() >= deadline { still_pending = true; break }
+      if clock_ms() >= deadline { still_pending = true; break }
       match builders_index::search_scope_step(db, turn) {
         Err(e) => { log_err("search index: "+index_error(e)); still_pending = true; break }
         Ok((done, next_turn)) => {
@@ -357,7 +1088,7 @@ pub fn run_local_search_with(
     }
   }
   if (pending & 2) != 0 {
-    if host_shim::now_ms() >= deadline { still_pending = true } else {
+    if clock_ms() >= deadline { still_pending = true } else {
       match builders_index::session_list_step(db) {
         Err(e) => { log_err("search session list: "+index_error(e)); still_pending = true }
         Ok(true) => match builders_index::session_list_audit(db) {
@@ -369,9 +1100,11 @@ pub fn run_local_search_with(
       }
     }
   }
-  Ok(upkeep_routes_wire::SearchResult::{ groups: found.groups, building: still_pending }.to_json())
+  emit_final_summary()
+  let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
+  Ok(upkeep_routes_wire::SearchResult::{ groups: merged_groups, building: still_pending }.to_json())
 }
 
 fn local_search(w : World, db : sql_db::Db, data : String, stop : host_runtime::CancelToken, viewer : UpkeepViewer, raw : String) -> Result[String, String] {
-  run_local_search(w, db, data, stop, viewer, raw)
+  run_local_search(w, db, data, stop, viewer, raw, source="tool")
 }

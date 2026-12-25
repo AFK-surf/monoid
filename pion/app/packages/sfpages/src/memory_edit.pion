@@ -1,12 +1,12 @@
 import "codec"
 import "collections"
+import "crypto"
 import "settings"
 import "sf"
 import "signals"
 import "ui"
 import "utf16"
 import "view"
-import "zip"
 
 // A memory page's file as a person edits it (memory_doc's 编辑): MEMORY.md, or a team skill's SKILL.md or a Markdown
 // page beside it, its whole text in one field (no card around it), saved with the hash of what was read
@@ -88,10 +88,14 @@ fn memory_writable(core : settings::Core, here : () -> settings::Here, address :
 }
 
 ///|
-/// Whether a station's 404 for PUT /memory says the skill is gone (share/memory.ts `edit`'s words), not that the
-/// station has no such route.
-fn memory_edit_gone(message : String) -> Bool {
-  message.contains("no such skill") || message.contains("no skills here")
+/// Whether a station's 404 for PUT /memory says the skill is gone, not that the station has no such route. By the
+/// code the station gives it (the core says the message in the viewer's language then, so its words say nothing); by
+/// share/memory.ts `edit`'s words for a station from before codes, or a core that does not know the key.
+fn memory_edit_gone(e : codec::Json) -> Bool {
+  let key = settings::text(settings::field(Some(e), "errorCode"), "key")
+  if key != "" { return key == "station.refused.memory.skillGone" }
+  let m = settings::text(Some(e), "message")
+  m.contains("no such skill") || m.contains("no skills here")
 }
 
 ///|
@@ -132,6 +136,8 @@ fn size_words(n : Int) -> String {
 /// read of it differing from `base`, or the station refusing the save with 409), and why a save failed.
 struct MemoryEdit {
   editing : signals::Signal[Bool]
+  // How many pages show it now: none, and a refusal is said wherever the person is.
+  shown : signals::Ref[Int]
   path : signals::Signal[String]
   base : signals::Ref[String]
   seen : signals::Ref[Option[String]]
@@ -156,6 +162,7 @@ struct MemoryEdit {
 fn MemoryEdit::new() -> MemoryEdit {
   MemoryEdit::{
     editing: signals::signal(false),
+    shown: signals::ref_new(0),
     path: signals::signal(""),
     base: signals::ref_new(""),
     seen: signals::ref_new(Option::None),
@@ -176,6 +183,8 @@ fn MemoryEdit::new() -> MemoryEdit {
 ///|
 /// Editing `t` (its path and its text as read) from now.
 fn MemoryEdit::start(self : MemoryEdit, t : (String, String)) -> Unit {
+  // (one on its way holds the text it sent till its answer)
+  guard !self.saving.untracked() else { return }
   self.path.set(t.0)
   self.base.v = t.1
   self.seen.v = Some(t.1)
@@ -192,6 +201,7 @@ fn MemoryEdit::start(self : MemoryEdit, t : (String, String)) -> Unit {
 /// Editing `t` (a skill's SKILL.md as read) to merge the copy kept beside it at `path`, station `from`'s version, into
 /// it: saved, the copy goes with it (`resolveConflict`).
 fn MemoryEdit::start_resolving(self : MemoryEdit, t : (String, String), path : String, from : String, diff : Array[MemoryDiffLine]) -> Unit {
+  guard !self.saving.untracked() else { return }
   self.start(t)
   self.resolve.set(path)
   self.resolve_from.set(from)
@@ -210,6 +220,13 @@ fn MemoryEdit::stop(self : MemoryEdit) -> Unit {
   self.reloading.set(false)
   self.conflict.set(false)
   self.failed.set("")
+}
+
+///|
+/// Back to reading while a save is on its way, which goes on: what was written stays here till its answer, given back to
+/// be edited where that refuses it (`save`).
+fn MemoryEdit::leave_saving(self : MemoryEdit) -> Unit {
+  self.editing.set(false)
 }
 
 ///|
@@ -284,14 +301,14 @@ fn MemoryEdit::watch(self : MemoryEdit, v : view::View, target : () -> Option[(S
 ///|
 /// What is in the field saved to `address`'s file: with the hash of what was read, or over whatever is there
 /// (`force`, 覆盖保存). Saved, back to reading and said so; refused for a change made meanwhile, that conflict shown;
-/// else why, under the field.
+/// else why, under the field. Left meanwhile and refused, it is being edited again as it was, and why is said too.
 fn MemoryEdit::save(self : MemoryEdit, core : settings::Core, address : String, force : Bool) -> Unit {
   guard self.editing.untracked() && !self.saving.untracked() && self.bytes.untracked() <= memory_file_most else {
     return
   }
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", settings::str(address)), ("path", settings::str(self.path.untracked())), ("text", settings::str(self.field.text()))])
   if !force {
-    params.set("baseHash", settings::str(zip::sha256(utf16::encode_utf8(self.base.v))))
+    params.set("baseHash", settings::str(crypto::sha256_hex(utf16::encode_utf8(self.base.v))))
   }
   let resolving = self.resolve.untracked()
   if resolving != "" {
@@ -307,6 +324,8 @@ fn MemoryEdit::save(self : MemoryEdit, core : settings::Core, address : String, 
         (core.say)(sf::t(if resolving != "" { "web-main.memory.conflict.taken" } else { "web-main.memory.saved" }))
       }
       Err(e) => {
+        let left = !self.editing.untracked() || self.shown.v == 0
+        self.editing.set(true)
         let status = match settings::field(Some(e), "status") {
           Some(codec::Json::Number(n, _)) => n.to_int()
           _ => 0
@@ -314,7 +333,7 @@ fn MemoryEdit::save(self : MemoryEdit, core : settings::Core, address : String, 
         let code = settings::text(Some(e), "code")
         if status == 409 || code == "http_409" || code == "conflict" {
           self.conflict.set(true)
-        } else if (status == 404 || code == "http_404") && memory_edit_gone(settings::text(Some(e), "message")) {
+        } else if (status == 404 || code == "http_404") && memory_edit_gone(e) {
           // (the skill gone meanwhile, as the station says it: not a station from before)
           self.failed.set(sf::t("web-main.memory.gone"))
         } else if status == 404 || status == 405 || code == "http_404" || code == "http_405" {
@@ -323,6 +342,7 @@ fn MemoryEdit::save(self : MemoryEdit, core : settings::Core, address : String, 
         } else {
           self.failed.set(sf::t("web-main.memory.edit.failed", args=[("error", settings::text(Some(e), "message"))]))
         }
+        if left { (core.say)(if self.conflict.untracked() { sf::t("web-main.memory.edit.conflict") } else { self.failed.untracked() }) }
       }
     }
   })
@@ -370,7 +390,7 @@ fn memory_edit_node(v : view::View, core : settings::Core, address : String, edi
       foot.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc="src/sfpages/memory_edit.pion@stillfail") |> ignore
       sf::button_node(foot, fn() { if edit.resolve.get() != "" { sf::t("web-main.memory.conflict.saveMerge") } else { sf::t("common.save") } }, fn() { edit.save(core, address, false) }, tone=sf::Tone::Primary, busy=fn() { edit.saving.get() && !edit.conflict.get() }, disabled=fn() { (!edit.changed.get() && edit.resolve.get() == "") || edit.saving.get() || edit.conflict.get() || over() }, loc="src/sfpages/memory_edit.pion@stillfail")
       |> ignore
-      sf::button_node(foot, fn() { sf::t("common.cancel") }, cancel, disabled=fn() { edit.saving.get() }, loc="src/sfpages/memory_edit.pion@stillfail") |> ignore
+      settings::dialog_leave_node(foot, cancel, fn() { edit.saving.get() }, tone=.Plain, loc="src/sfpages/memory_edit.pion@stillfail")
     }, loc="src/sfpages/memory_edit.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/memory_edit.pion@stillfail")

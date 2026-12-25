@@ -1,6 +1,7 @@
-import { createRemoteJWKSet, EncryptJWT, jwtDecrypt, jwtVerify, SignJWT } from "jose";
+import { createRemoteJWKSet, decodeJwt, EncryptJWT, jwtDecrypt, jwtVerify, SignJWT } from "jose";
+import { afkConfigured } from "./afk";
 import { appleConfigured } from "./apple";
-import { adminOrigins, betaOrigin, extraOauthOrigins, publicOrigins } from "./compat";
+import { adminOrigins, betaOrigin, extraOauthOrigins, orgOrigin, publicOrigins } from "./compat";
 import type { Env } from "./env";
 import type { Role } from "./types";
 
@@ -10,6 +11,9 @@ export const SESSION_IDLE_SEC = 7 * 24 * 60 * 60;
 export const LOGIN_TTL_SEC = 10 * 60;
 export const CODE_TTL_SEC = 60;
 export const REFRESH_RETRY_SEC = 120;
+/** How long a sign-in another app of the person's approved (login.ts `approveDevice`) can be taken, and its answer
+ * asked for again: the app that takes it may be ended before it wrote the answer down, and is opened by hand again. */
+export const HANDOVER_TTL_SEC = 5 * 60;
 const ISSUER = "stillfail-cloud";
 const ACCEPTED_ISSUERS = [ISSUER];
 const encoder = new TextEncoder();
@@ -51,6 +55,9 @@ async function discover(issuer: string): Promise<Provider> {
 
 /** Whether signing in through the provider is set up: a client, with its secret (a public client of another provider's, with PKCE alone, needs none). */
 export const providerConfigured = (env: Env): boolean => Boolean(env.GOOGLE_CLIENT_ID && (env.GOOGLE_CLIENT_SECRET || env.OIDC_ISSUER));
+
+/** How this sign-in proved control of the email address. Never part of the stored identity. */
+export type EmailProof = "code" | "google_workspace";
 
 /** A Google account. name and picture come from the profile scope and may be empty. */
 export type Identity = { sub: string; email: string; name: string; picture: string };
@@ -98,22 +105,23 @@ export const validId = (value: unknown): value is string => typeof value === "st
 // The beta apps (fail.still.android.beta, fail.still.desktop.beta: 「youdid.wtf」; monoid.zone) come back on a scheme of their own.
 export const APP_REDIRECTS = ["stillfail://auth/callback", "stillfail-beta://auth/callback", "monoid://auth/callback", "monoid-beta://auth/callback"];
 /**
- * The Android apps' own: each build comes back on its package (apps/mbui WebAuth, its manifest's
+ * The Android apps' own: each build comes back on its package (the app's WebAuth, its manifest's
  * `${applicationId}://auth`), so the stable, beta and dev apps installed side by side never take each other's.
  */
 const ANDROID_REDIRECT = /^(fail\.still\.android|build\.monoid\.android)(\.beta|\.dev)?:\/\/auth\/callback$/;
 
 /**
  * Where a login may return: the web app's own callback on one of its origins
- * (the test channel's included), the admin console's on one of its, an
+ * (the test channel's included), the admin and organization consoles' callbacks, an
  * explicitly configured extra HTTPS OAuth origin (`OAUTH_EXTRA_ORIGINS` at
  * `/oauth/callback`), the native app's callback, or a loopback listener of a
  * command-line client.
  */
 export function validRedirect(env: Env, value: string): boolean {
   const beta = betaOrigin(env);
+  const org = orgOrigin(env);
   if (
-    [...publicOrigins(env), ...adminOrigins(env), ...(beta ? [beta] : [])].some((origin) => value === `${origin}/auth/callback`) ||
+    [...publicOrigins(env), ...adminOrigins(env), ...(org ? [org] : []), ...(beta ? [beta] : [])].some((origin) => value === `${origin}/auth/callback`) ||
     extraOauthOrigins(env).some((origin) => value === `${origin}/oauth/callback`) ||
     APP_REDIRECTS.includes(value) ||
     ANDROID_REDIRECT.test(value)
@@ -133,7 +141,7 @@ export function bearerToken(request: Request): string | null {
 
 /** Whether anyone can sign in: through Google/OIDC, Sign in with Apple, or a code sent to an email (mail.ts). */
 export function authConfigured(env: Env): boolean {
-  return Boolean((providerConfigured(env) || appleConfigured(env) || (env.EMAIL && env.EMAIL_FROM)) && env.AUTH_SIGNING_KEY?.length >= 43 && env.PUBLIC_ORIGIN);
+  return Boolean((afkConfigured(env) || providerConfigured(env) || appleConfigured(env) || (env.EMAIL && env.EMAIL_FROM)) && env.AUTH_SIGNING_KEY?.length >= 43 && env.PUBLIC_ORIGIN);
 }
 
 export function reply(body: unknown, status = 200, headers: HeadersInit = {}): Response {
@@ -149,6 +157,11 @@ export const limited = (seconds = 60) => reply({ error: "rate_limited" }, 429, {
 export const minuteLeft = () => 60 - (nowSeconds() % 60);
 
 export async function readText(request: Request | Response, maximum = 8192): Promise<string> {
+  return (await readTextSized(request, maximum)).text;
+}
+
+/** A body's text and how many bytes it came as, as they were received (never as its JSON is written again). */
+export async function readTextSized(request: Request | Response, maximum = 8192): Promise<{ text: string; bytes: number }> {
   const reader = request.body?.getReader();
   if (!reader) throw new Error("body_required");
   const chunks: Uint8Array[] = [];
@@ -170,21 +183,63 @@ export async function readText(request: Request | Response, maximum = 8192): Pro
       bytes.set(chunk, offset);
       offset += chunk.byteLength;
     }
-    return new TextDecoder().decode(bytes);
+    return { text: new TextDecoder().decode(bytes), bytes: length };
   } finally {
     reader.releaseLock();
   }
 }
 
 export async function readJson(request: Request, maximum?: number): Promise<Record<string, unknown>> {
+  return (await readJsonSized(request, maximum)).data;
+}
+
+/** `readJson` with the bytes its body came as (`readTextSized`). */
+export async function readJsonSized(request: Request, maximum?: number): Promise<{ data: Record<string, unknown>; bytes: number }> {
   if (request.headers.get("content-type")?.split(";")[0] !== "application/json") throw new Error("content_type");
-  const body = JSON.parse(await readText(request, maximum));
+  const { text, bytes } = await readTextSized(request, maximum);
+  const body = JSON.parse(text);
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("invalid_body");
-  return body;
+  return { data: body, bytes };
 }
 
 export async function signToken(env: Env, type: "access" | "refresh", claims: Record<string, unknown>, expires: number, issued = nowSeconds()): Promise<string> {
   return new SignJWT({ ...claims, type }).setProtectedHeader({ alg: "HS256", typ: "JWT" }).setIssuer(ISSUER).setAudience(env.PUBLIC_ORIGIN).setIssuedAt(issued).setExpirationTime(expires).sign(encoder.encode(env.AUTH_SIGNING_KEY));
+}
+
+export type SupportClaims = { sub: string; email: string; org: string; type: "org_support"; gen: number; iat: number; exp: number; audit_by?: string };
+export const ORG_ID = /^org_[0-9A-HJKMNP-TV-Z]{26}$/;
+
+// Only selects the verifier. A claim grants nothing until jwtVerify checks the signature.
+export function isSupportToken(token: string | null): token is string {
+  if (!token || token.length > 4096) return false;
+  try {
+    return decodeJwt(token).type === "org_support";
+  } catch {
+    return false;
+  }
+}
+
+export function signSupportToken(env: Env, claims: SupportClaims): Promise<string> {
+  return new SignJWT({ ...claims, type: "org_support" }).setProtectedHeader({ alg: "HS256", typ: "JWT" })
+    .setIssuer(ISSUER).setAudience(env.PUBLIC_ORIGIN).sign(encoder.encode(env.AUTH_SIGNING_KEY));
+}
+
+export async function verifySupportToken(env: Env, token: string): Promise<SupportClaims | null> {
+  if (!env.AUTH_SIGNING_KEY || token.length > 4096) return null;
+  try {
+    const { payload: p } = await jwtVerify(token, encoder.encode(env.AUTH_SIGNING_KEY), {
+      algorithms: ["HS256"], typ: "JWT", issuer: ACCEPTED_ISSUERS, audience: publicOrigins(env),
+      requiredClaims: ["sub", "email", "org", "gen", "iat", "exp", "type"], currentDate: new Date(clock.now()),
+    });
+    if (p.type !== "org_support" || typeof p.org !== "string" || !ORG_ID.test(p.org)
+      || typeof p.gen !== "number" || !Number.isInteger(p.gen) || p.gen < 0
+      || typeof p.sub !== "string" || !p.sub.trim() || typeof p.email !== "string" || !p.email.trim()
+      || (p.audit_by !== undefined && typeof p.audit_by !== "string")
+      || typeof p.iat !== "number" || p.iat > nowSeconds() || typeof p.exp !== "number" || p.exp <= nowSeconds() || p.exp - p.iat > 1800) return null;
+    return p as SupportClaims;
+  } catch {
+    return null;
+  }
 }
 
 export async function verifyToken(env: Env, token: string, type: "access" | "refresh"): Promise<Claims | null> {
@@ -225,23 +280,43 @@ export async function verifyToken(env: Env, token: string, type: "access" | "ref
 async function encryptionKey(env: Env) {
   return new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(`stillfail-refresh-retry\0${env.AUTH_SIGNING_KEY}`)));
 }
-export async function seal(env: Env, value: Tokens, expires: number): Promise<string> {
+export async function sealValue<T>(env: Env, value: T, expires: number): Promise<string> {
   return new EncryptJWT({ value })
     .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
     .setExpirationTime(expires)
     .encrypt(await encryptionKey(env));
 }
-export async function unseal(env: Env, value: string): Promise<Tokens> {
+export async function unsealValue<T>(env: Env, value: string): Promise<T> {
   const { payload } = await jwtDecrypt(value, await encryptionKey(env), {
     keyManagementAlgorithms: ["dir"],
     contentEncryptionAlgorithms: ["A256GCM"],
     currentDate: new Date(clock.now()),
   });
-  return payload.value as Tokens;
+  return payload.value as T;
+}
+export async function seal(env: Env, value: Tokens, expires: number): Promise<string> {
+  return sealValue(env, value, expires);
+}
+export async function unseal(env: Env, value: string): Promise<Tokens> {
+  return unsealValue<Tokens>(env, value);
+}
+
+function mailDomain(raw: string): string | undefined {
+  // Reject URL syntax and characters the URL parser could silently discard before it converts IDNs.
+  if (/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u{FE00}-\u{FE0F}\u{E0100}-\u{E01EF}\s\/:@?#%\\*_]/u.test(raw)) return;
+  let host: string;
+  try {
+    host = new URL("https://" + raw).hostname;
+  } catch {
+    return;
+  }
+  const labels = host.split(".");
+  if (host.length > 190 || labels.length < 2 || /^\d+$/.test(labels.at(-1)!)) return;
+  if (labels.every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return host;
 }
 
 /** `origin`: the one Google called back to, whose callback the login gave Google (PUBLIC_ORIGIN's, or an old one's for a login started before the move). Another provider's account is named apart from Google's (`oi-…`, as an email's is `em-…`), as its `sub` is that provider's alone. */
-export async function googleIdentity(env: Env, code: string, verifier: string, nonce: string, origin = env.PUBLIC_ORIGIN): Promise<Identity & { role?: Role | null }> {
+export async function googleIdentity(env: Env, code: string, verifier: string, nonce: string, origin = env.PUBLIC_ORIGIN): Promise<Identity & { role?: Role | null; proof?: EmailProof }> {
   const from = await provider(env);
   const response = await fetch(from.token, {
     method: "POST",
@@ -281,6 +356,11 @@ export async function googleIdentity(env: Env, code: string, verifier: string, n
   const sub = from === GOOGLE ? payload.sub : `oi-${(await digest(`${from.issuer}\0${payload.sub}`)).slice(0, 32)}`;
   const text = (value: unknown, max: number) => (typeof value === "string" ? value.slice(0, max) : "");
   const identity = { sub, email: payload.email, name: text(payload.name, 120), picture: /^https:\/\//.test(text(payload.picture, 1024)) ? text(payload.picture, 1024) : "" };
+  if (from === GOOGLE && typeof payload.hd === "string") {
+    const domain = mailDomain(payload.hd);
+    const at = payload.email.indexOf("@");
+    if (domain && at > 0 && domain === mailDomain(payload.email.slice(at + 1))) return { ...identity, proof: "google_workspace" };
+  }
   // (the provider's role for them, OIDC_ROLE_CLAIM's: null where it says none)
   if (from === GOOGLE || !env.OIDC_ROLE_CLAIM) return identity;
   const said = payload[env.OIDC_ROLE_CLAIM];

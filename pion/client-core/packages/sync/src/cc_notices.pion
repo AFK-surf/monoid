@@ -11,12 +11,17 @@ import "base_codec"
 import "i18n"
 import "present"
 import "protocol"
+import "shell"
 import "sql"
 import "store"
 import "views"
 
 /// A notice no page took this long is not shown any more (`attend.ts` `SHOW_FOR_MS`).
 let notice_show_for_ms : Int64 = 30000L
+
+/// Coalesce the keeping of notices heard (store's notice_rows.pion) into at most one deferred write per workspace per window
+/// (aligned with `PACE_KEEP_MS` = 60s; flushed immediately on app hide and `ClientCore::stop()`).
+pub let NOTICES_SAVE_COALESCE_MS : Int = 60000
 
 /// A notice `noticed` chose to show (`attend.ts` `#show`): it, and when.
 pub struct NotifyShown {
@@ -34,12 +39,36 @@ pub struct NoticesRun {
   mut hydrated_all : Bool
   seen_system : Map[String, Bool]
   dirty_ws : Map[String, Bool]
+  staged_ws : Map[String, Bool]
+  mut staged_batch : Int64
+  mut staged_rollback : Int64
+  rows_held : store::DbKeyedCache[store::NoticesHeld]
+  ws_gen : Map[String, Int64]
+  mut account_gen : Int64
   mut save_gen : Int64
   mut save_armed : Bool
+  mut save_fiber : Option[effect::Fiber[Unit]]
 }
 
 pub fn NoticesRun::new() -> NoticesRun {
-  NoticesRun::{ heard: present::NoticesHeard::new(), show: [], windows: Map::new(), hydrated: Map::new(), hydrated_all: false, seen_system: Map::new(), dirty_ws: Map::new(), save_gen: 0L, save_armed: false }
+  NoticesRun::{
+    heard: present::NoticesHeard::new(),
+    show: [],
+    windows: Map::new(),
+    hydrated: Map::new(),
+    hydrated_all: false,
+    seen_system: Map::new(),
+    dirty_ws: Map::new(),
+    staged_ws: Map::new(),
+    staged_batch: 0L,
+    staged_rollback: 0L,
+    rows_held: store::DbKeyedCache::new([store::NOTICE_ITEM_TABLE]),
+    ws_gen: Map::new(),
+    account_gen: 0L,
+    save_gen: 0L,
+    save_armed: false,
+    save_fiber: None,
+  }
 }
 
 fn nc_item_to_json(n : views::NoticeItemInput) -> base_codec::Json {
@@ -118,69 +147,176 @@ fn nc_item_from_json(j : base_codec::Json) -> Option[views::NoticeItemInput] {
   })
 }
 
-fn ClientCore::notices_hydrate_ws(self : ClientCore, ws : String) -> Unit {
+/// What `ws` keeps of its notices put before those heard since; whether it stands so. What cannot be read is never taken
+/// as none: asked again the next time, and nothing written over it meanwhile (`notices_save_ws`). So is a database this
+/// core may only read, which another app writes.
+fn ClientCore::notices_hydrate_ws(self : ClientCore, ws : String) -> Bool {
   if ws.length() == 0 || self.notices.hydrated.contains(ws) {
+    return true
+  }
+  let ok = self.notices_take_kept(ws) is Ok(_)
+  if ok && !self.db.is_read_only() { self.notices.hydrated.set(ws, true) }
+  ok
+}
+
+fn ClientCore::notices_take_kept(self : ClientCore, ws : String) -> Result[Unit, shell::ShellError] {
+  match store::notice_items_kept(self.db, ws) {
+    sql::SqlResult::Err(e) => Err(e)
+    sql::SqlResult::Ok(kept) => {
+      let out : Array[views::NoticeItemInput] = []
+      for x in kept {
+        match nc_item_from_json(x) {
+          Some(it) => out.push(it)
+          None => ()
+        }
+      }
+      self.notices.heard.hydrate(ws, out)
+      Ok(())
+    }
+  }
+}
+
+fn ClientCore::notices_timer_let_go(self : ClientCore) -> Unit {
+  self.notices.save_gen += 1L
+  self.notices.save_armed = false
+  match self.notices.save_fiber {
+    Some(f) => {
+      self.notices.save_fiber = None
+      f.interrupt()
+    }
+    None => ()
+  }
+}
+
+// What was written in a deferred batch and may have gone back with one rolled back since is kept again: held against the
+// rows as they stand, one that was committed after all writes nothing.
+fn ClientCore::notices_reconcile_staged(self : ClientCore) -> Unit {
+  if self.notices.staged_ws.length() == 0 {
     return
   }
-  self.notices.hydrated.set(ws, true)
-  match store::get_workspace_pref(self.db, ws, "noticesHistory") {
-    sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) {
-      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
-        let out : Array[views::NoticeItemInput] = []
-        for x in xs {
-          match nc_item_from_json(x) {
-            Some(it) => out.push(it)
-            None => ()
-          }
-        }
-        self.notices.heard.hydrate(ws, out)
-      }
-      _ => ()
-    }
-    _ => ()
+  if self.db.has_soon_open() && self.db.soon_batch() == self.notices.staged_batch {
+    return
   }
+  if self.db.soon_rollback_count() != self.notices.staged_rollback {
+    for ws in self.notices.staged_ws.keys() {
+      if self.choose_ws_held(ws) {
+        self.notices.dirty_ws.set(ws, true)
+      }
+    }
+  }
+  self.notices.staged_ws.clear()
 }
 
 fn ClientCore::notices_save_ws(self : ClientCore, ws : String) -> Unit {
   if ws.length() == 0 || self.db.is_closed() || !self.choose_ws_held(ws) {
     return
   }
-  self.notices_hydrate_ws(ws)
-  self.notices.dirty_ws.remove(ws)
-  let items = self.notices.heard.value(Some(ws), fn(_w : String) -> Bool { true })
-  let arr : Array[base_codec::Json] = []
-  for n in items {
-    arr.push(nc_item_to_json(n))
+  if self.db.is_read_only() || !self.notices_hydrate_ws(ws) {
+    self.notices.dirty_ws.set(ws, true)
+    return
   }
-  let _ = store::put_workspace_pref(self.db, ws, "noticesHistory", base_codec::json_stringify(base_codec::json_arr(arr)))
+  self.notices_reconcile_staged()
+  self.notices.dirty_ws.remove(ws)
+  if self.notices_write_rows(ws) is Err(_) {
+    self.notices.dirty_ws.set(ws, true)
+  }
+}
+
+fn nc_read[T](r : sql::SqlResult[T]) -> Result[T, shell::ShellError] {
+  match r { sql::SqlResult::Ok(v) => Ok(v); sql::SqlResult::Err(e) => Err(e) }
+}
+
+/// `ws`'s rows made what is heard of it (hydrated: what was kept is in it), only those that differ written, in the
+/// account's deferred transaction. The first time, or where an older app kept a document again, in a transaction of its
+/// own with the deferred one committed before it, as `ws_records_ready` does and for its reason; under a burst's
+/// savepoint that waits (`Err`).
+fn ClientCore::notices_write_rows(self : ClientCore, ws : String) -> Result[Unit, shell::ShellError] {
+  let made = nc_read(store::notice_items_made(self.db))?
+  let former = nc_read(store::get_workspace_pref(self.db, ws, store::NOTICES_FORMER_PREF))?
+  // (one an older app wrote since `ws` was hydrated is not in what is heard yet; one not of its shape stops here)
+  if former.is_some() { self.notices_take_kept(ws)? }
+  let held = nc_read(self.notices.rows_held.get_or_try(self.db, ws, fn() { store::notice_items_held(self.db, ws, made) }))?
+  let items = self.notices.heard.value(Some(ws), fn(_w : String) -> Bool { true })
+  let stand : Array[(String, Bool)] = []
+  for n in items {
+    stand.push((n.id, match n.station_name { Some(sn) => sn.length() > 0; None => false }))
+  }
+  let plan = store::notice_items_plan(held, stand)
+  let text = fn(i : Int) -> String { base_codec::json_stringify(nc_item_to_json(items[i])) }
+  if !made || former.is_some() {
+    if self.db.in_savepoint() {
+      return Err(shell::ShellError::{ message: "notice_item: not made under a savepoint" })
+    }
+    nc_read(self.db.flush_soon())?
+    return nc_read(sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { store::notice_items_take_in(b, ws, made, plan, text) }))
+  }
+  if !plan.anew && plan.rows.is_empty() {
+    return Ok(())
+  }
+  let wrote = nc_read(self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] { store::notice_items_put(b, ws, plan, text) }))?
+  if self.notices.rows_held.step(self.db, wrote.to_int64()) {
+    self.notices.rows_held.put(ws, plan.held)
+  }
+  if self.db.has_soon_open() {
+    let batch = self.db.soon_batch()
+    if self.notices.staged_ws.length() == 0 || self.notices.staged_batch != batch {
+      self.notices.staged_batch = batch
+      self.notices.staged_rollback = self.db.soon_rollback_count()
+    }
+    self.notices.staged_ws.set(ws, true)
+  }
+  if self.db.in_savepoint() {
+    let acc_gen = self.notices.account_gen
+    let w_gen = self.notices.ws_gen.get(ws).unwrap_or(0L) + 1L
+    self.notices.ws_gen.set(ws, w_gen)
+    self.db.on_savepoint_rollback(fn() -> Unit {
+      if self.notices.account_gen == acc_gen &&
+      self.notices.ws_gen.get(ws) == Some(w_gen) &&
+      self.choose_ws_held(ws) {
+        self.notices.dirty_ws.set(ws, true)
+      }
+    })
+  }
+  Ok(())
 }
 
 fn ClientCore::notices_save_ws_soon(self : ClientCore, ws : String) -> Unit {
-  if ws.length() == 0 {
+  if ws.length() == 0 || self.db.is_closed() || !self.choose_ws_held(ws) {
     return
   }
   self.notices.dirty_ws.set(ws, true)
-  if self.notices.save_armed {
+  if self.db.is_read_only() || self.notices.save_armed {
     return
   }
   self.notices.save_armed = true
   self.notices.save_gen += 1L
   let gen = self.notices.save_gen
-  let _ = self.rt.fork_quiet_named("notices:save", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  self.notices.save_fiber = Some(self.rt.fork_quiet_named("notices:save", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
     // timer: coalesce high-frequency chat notice history persistence into one deferred write
-    effect::sleep_k(5000, fn(ex : effect::Exit[Unit]) -> Unit {
-      if self.notices.save_gen == gen {
-        self.notices.save_armed = false
-        self.flush_notices_saves()
+    effect::sleep_k(NOTICES_SAVE_COALESCE_MS, fn(ex : effect::Exit[Unit]) -> Unit {
+      if ex is effect::Exit::Interrupted || self.notices.save_gen != gen {
+        k(effect::Exit::Succeeded(()))
+        return
       }
+      self.notices.save_fiber = None
+      self.notices.save_armed = false
+      self.flush_notices_saves()
       k(ex)
     })
-  })
+  }))
 }
 
 pub fn ClientCore::flush_notices_saves(self : ClientCore) -> Unit {
-  self.notices.save_gen += 1L
-  self.notices.save_armed = false
+  self.notices_timer_let_go()
+  if self.db.is_closed() {
+    self.notices.dirty_ws.clear()
+    self.notices.staged_ws.clear()
+    return
+  }
+  if self.db.is_read_only() {
+    return
+  }
+  self.notices_reconcile_staged()
   if self.notices.dirty_ws.length() == 0 {
     return
   }
@@ -271,6 +407,14 @@ pub fn ClientCore::notices_drop_workspace(self : ClientCore, ws : String) -> Uni
   self.notices.hydrated.remove(ws)
   self.notices.hydrated_all = false
   self.notices.dirty_ws.remove(ws)
+  self.notices.staged_ws.remove(ws)
+  match self.notices.ws_gen.get(ws) {
+    Some(g) => self.notices.ws_gen.set(ws, g + 1L)
+    None => ()
+  }
+  if self.notices.dirty_ws.length() == 0 {
+    self.notices_timer_let_go()
+  }
   let kept : Array[NotifyShown] = []
   for s in self.notices.show {
     if nc_ws_of(s.notice) != ws {
@@ -290,8 +434,11 @@ pub fn ClientCore::notices_clear_account(self : ClientCore) -> Unit {
   self.notices.hydrated.clear()
   self.notices.hydrated_all = false
   self.notices.dirty_ws.clear()
-  self.notices.save_gen += 1L
-  self.notices.save_armed = false
+  self.notices.staged_ws.clear()
+  self.notices.rows_held.clear()
+  self.notices.account_gen += 1L
+  self.notices.ws_gen.clear()
+  self.notices_timer_let_go()
 }
 
 /// Whether a page takes what is shown now (`store.liveTopics()`' `notify`).
@@ -315,6 +462,16 @@ pub fn ClientCore::notices_rows_changed(self : ClientCore, station : String, row
   let changes : Array[present::NoticeRow] = []
   for r in rows {
     changes.push(present::NoticeRow::{ id: r.id, before: r.before, after: r.after })
+    // (`notices.ts` `changed`: a chat read or archived, its notifications taken off by its base tag)
+    if !first && notice_row_withdrawn(r.before, r.after) {
+      match r.after {
+        Some(a) => match base_codec::json_get(a, "id") {
+          Some(base_codec::Json::Str(sess)) => self.notify_withdrew(station + "/" + sess)
+          _ => ()
+        }
+        None => ()
+      }
+    }
   }
   let slack_users : Array[String] = []
   for u in present::cj_arr(self.chat_overview_warm(station).unwrap_or(base_codec::Json::Null), "slackUsers") {
@@ -331,9 +488,39 @@ pub fn ClientCore::notices_rows_changed(self : ClientCore, station : String, row
     lang: self.lang,
     new_id: fn() -> String { self.notice_id_made() },
   }
-  let added = self.notices.heard.changed(station, changes, first, look)
-  if added.length() == 0 {
+  let (normal, mention_only) = self.notices.heard.changed_split(station, changes, first, look)
+  if normal.length() == 0 && mention_only.length() == 0 {
     return
+  }
+  // (whatever handles them after, here or elsewhere, finds their chats in 待处理: kept as they are heard, before any
+  // pop-up is decided, so one in front or rested here too; mention-only notices do not enter 待处理)
+  if normal.length() > 0 && self.inbox_feature_enabled() {
+    let non_mine : Map[String, Bool] = Map::new()
+    for r in rows {
+      match r.after {
+        Some(a) if !j_bool(a, "mine") => {
+          if r.id.length() > 0 { non_mine.set(r.id, true) }
+          match base_codec::json_get(a, "id") {
+            Some(base_codec::Json::Str(id)) if id.length() > 0 => non_mine.set(id, true)
+            _ => ()
+          }
+          match base_codec::json_get(a, "session") {
+            Some(base_codec::Json::Str(sess)) if sess.length() > 0 => non_mine.set(sess, true)
+            _ => ()
+          }
+        }
+        _ => ()
+      }
+    }
+    self.inbox_keep_heard(normal, non_mine=Some(non_mine))
+  }
+  let added : Array[views::NoticeItemInput] = if mention_only.length() == 0 {
+    normal
+  } else {
+    let all : Array[views::NoticeItemInput] = []
+    for n in normal { all.push(n) }
+    for n in mention_only { all.push(n) }
+    all
   }
   let sid = match station.index_of("/") {
     i if i >= 0 => station.slice(i + 1, station.length())
@@ -364,6 +551,10 @@ fn ClientCore::notice_noticed(self : ClientCore, added : Array[views::NoticeItem
     return false
   }
   if self.push_pushing && !self.attend_visible {
+    return false
+  }
+  // (临时免打扰: nothing pops up; the notices and 待处理 keep it)
+  if self.notify_resting() {
     return false
   }
   let now = self.choose_now()
@@ -459,10 +650,11 @@ pub fn ClientCore::notify_shown(self : ClientCore) -> Array[views::NoticeItemInp
 /// The `notices` topic's items (`notices.ts` `value`), of the workspaces the account may read.
 pub fn ClientCore::notices_items(self : ClientCore, workspace : Option[String]) -> Array[views::NoticeItemInput] {
   match workspace {
-    Some(w) => self.notices_hydrate_ws(w)
+    Some(w) => { let _ = self.notices_hydrate_ws(w) }
     None => if !self.notices.hydrated_all {
-      self.notices.hydrated_all = true
-      for w in self.progress_workspaces() { self.notices_hydrate_ws(w) }
+      let mut all = true
+      for w in self.progress_workspaces() { all = self.notices_hydrate_ws(w) && all }
+      self.notices.hydrated_all = all && !self.db.is_read_only()
     }
   }
   self.notices.heard.value(workspace, fn(w : String) -> Bool { self.can_read_workspace(w) })
@@ -481,7 +673,7 @@ fn ClientCore::notice_billed(self : ClientCore, station : String, data : base_co
     return
   }
   // (a workspace not readable now, or whose permissions are confirmed again: nothing of it shown)
-  if !self.can_read_workspace(workspace) || self.membership.has_pending_auth_confirm(workspace) {
+  if !self.can_read_workspace(workspace) || self.station_confirm_pending(station) {
     return
   }
   let text = fn(k : String) -> String {
@@ -517,7 +709,7 @@ fn ClientCore::notice_billed(self : ClientCore, station : String, data : base_co
       ("station", base_codec::json_str(station)),
     ])),
   }
-  self.notices_hydrate_ws(workspace)
+  let _ = self.notices_hydrate_ws(workspace)
   self.notices.heard.push_system(workspace, n)
   self.notices_save_ws(workspace)
   self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "notices" })
@@ -556,7 +748,7 @@ fn ClientCore::record_alert_edge_notices(self : ClientCore, station : String) ->
     let tag = "connect:" + station + ":" + cid + "@" + inbox_short_err_hash(err)
     if self.notices.seen_system.contains(tag) { continue }
     self.notices.seen_system.set(tag, true)
-    self.notices_hydrate_ws(ws)
+    let _ = self.notices_hydrate_ws(ws)
     let cname = { let n = im_str(c, "name"); if n.length() > 0 { n } else { cid } }
     self.notices.heard.push_system(ws, views::NoticeItemInput::{
       id: self.notice_id_made(),
@@ -584,7 +776,7 @@ fn ClientCore::record_alert_edge_notices(self : ClientCore, station : String) ->
     let tag = "profile:" + station + ":" + pid + "@" + checked_at.to_string()
     if self.notices.seen_system.contains(tag) { continue }
     self.notices.seen_system.set(tag, true)
-    self.notices_hydrate_ws(ws)
+    let _ = self.notices_hydrate_ws(ws)
     let pname = { let n = im_str(p, "name"); if n.length() > 0 { n } else { pid } }
     let rt = im_str(p, "runtime")
     self.notices.heard.push_system(ws, views::NoticeItemInput::{

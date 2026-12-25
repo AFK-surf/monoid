@@ -9,6 +9,7 @@
 //   the failure mark
 
 import "base_codec"
+import "views"
 import "protocol"
 import "store"
 
@@ -81,7 +82,7 @@ test "runtime: failsGone updates chats, chatRow, and workspaceMarks via prefs_ov
       reads.push(("counts", 1))
       return Some([base_codec::json_arr([base_codec::json_int(1), base_codec::json_int(0), base_codec::json_int(0)])])
     }
-    if stmt == "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)" {
+    if stmt == "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)" || stmt == views::MARKS_ONE {
       return Some([
         base_codec::json_arr([
           base_codec::json_str("c-0"),
@@ -133,7 +134,7 @@ test "runtime: failsGone updates chats, chatRow, and workspaceMarks via prefs_ov
   )
 
   // 2. `prefs.set({ failsGone })` while SQLite write fails -> takes effect via `prefs_override`, single window read
-  h.fail_sql.push("INSERT OR REPLACE INTO account_doc")
+  h.fail_sql.push("INSERT INTO account_doc (")
   let gone_step = r7w_step(
     h,
     sess,

@@ -3,6 +3,7 @@
 fn step_text(s : TransientStep) -> String {
   match s {
     TransientStep::TryTurnAgain(secs) => "turn " + secs.to_int().to_string()
+    TransientStep::TrySilentAgain(secs) => "silent " + secs.to_int().to_string()
     TransientStep::TryStartAgain(secs) => "start " + secs.to_int().to_string()
     TransientStep::LeaveForPerson => "person"
   }
@@ -18,7 +19,11 @@ test "transient policy: the table both stations answer a failure that may pass w
     ("network", true, false, false, false, NET_RETRY_MOST - 1, "turn 600"),
     ("network", true, false, false, false, NET_RETRY_MOST, "person"),
     ("network", true, true, false, false, 0, "person"),
-    ("network", true, false, true, false, 0, "person"),
+    ("network", true, true, true, false, 0, "person"),
+    ("network", true, false, true, false, 0, "silent 30"),
+    ("network", true, false, true, false, 1, "silent 60"),
+    ("network", true, false, true, false, SILENT_RETRY_MOST, "person"),
+    ("network", true, false, true, true, 0, "person"),
     ("network", true, false, false, true, 0, "person"),
     ("network", false, false, false, false, 0, "start 30"),
     ("network", false, false, false, false, 2, "start 120"),
@@ -44,8 +49,5 @@ test "transient policy: the table both stations answer a failure that may pass w
     if got != want {
       panic("transient_step(" + reason + ", went=" + went.to_string() + ", tries=" + tries.to_string() + ") = " + got + ", want " + want)
     }
-  }
-  if !transient_notice_due(false) || transient_notice_due(true) {
-    panic("a run of retries is told once")
   }
 }

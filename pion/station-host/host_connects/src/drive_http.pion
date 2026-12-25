@@ -1,7 +1,6 @@
 import "host_native"
 import "base_codec"
 import "crypto"
-import "drive_transfer_proto"
 import "host_http"
 import "host_runtime"
 import "http"
@@ -18,7 +17,7 @@ pub struct DriveHttpState {
   key : Mutex[Map[String, String]]
   helper_slot : Mutex[Option[DesktopHelper]]
   helper_home : Mutex[Array[String]]
-  helper_dirty : Mutex[Option[Channel[Bool]]]
+  helper_dirty : Mutex[Option[host_runtime::BoundedChan[Bool]]]
   helper_changed : AtomicInt
   helper_grant_of : Mutex[Map[String, String]]
   helper_states : Mutex[Map[String, String]]
@@ -62,7 +61,7 @@ pub fn DriveHttpState::open(data : String, now : Int64) -> DriveHttpState {
   }
 }
 
-pub fn DriveHttpState::attach_dirty(self : DriveHttpState, dirty : Channel[Bool]) -> Unit {
+pub fn DriveHttpState::attach_dirty(self : DriveHttpState, dirty : host_runtime::BoundedChan[Bool]) -> Unit {
   let _ = self.helper_dirty.lock()
   self.helper_dirty.set(Some(dirty))
   self.helper_dirty.unlock()
@@ -76,38 +75,38 @@ fn DriveHttpState::attach_roots_refresher(self : DriveHttpState, tx : host_runti
 
 fn DriveHttpState::request_roots_refresh(self : DriveHttpState, roots : Array[String]) -> Unit {
   if roots.length() == 0 { return }
-  let q = self.pending_roots.lock()
-  for r in roots {
-    if !q.contains(r) { q.push(r) }
-  }
-  self.pending_roots.unlock()
+  self.pending_roots.with_lock(fn(q) {
+    for r in roots {
+      if !q.contains(r) { q.push(r) }
+    }
+  })
   let tx = self.roots_refresh_tx.lock()
   self.roots_refresh_tx.unlock()
   if let Some(m) = tx { let _ = m.try_send(()) }
 }
 
 fn DriveHttpState::take_pending_roots(self : DriveHttpState) -> Array[String] {
-  let q = self.pending_roots.lock()
   let out : Array[String] = []
-  for r in q { out.push(r) }
-  while q.length() > 0 { let _ = q.pop() }
-  self.pending_roots.unlock()
+  self.pending_roots.with_lock(fn(q) {
+    for r in q { out.push(r) }
+    while q.length() > 0 { let _ = q.pop() }
+  })
   out
 }
 
 fn DriveHttpState::notify_dirty(self : DriveHttpState) -> Unit {
   let d = self.helper_dirty.lock()
   self.helper_dirty.unlock()
-  if let Some(ch) = d { let _ = ch.send(true) }
+  if let Some(ch) = d { let _ = ch.try_send(true) }
 }
 
-fn DriveHttpState::attach_helper_with_home(self : DriveHttpState, home : String, helper : DesktopHelper, dirty : Channel[Bool]) -> HelperFiles {
+fn DriveHttpState::attach_helper_with_home(self : DriveHttpState, home : String, helper : DesktopHelper, dirty : host_runtime::BoundedChan[Bool]) -> HelperFiles {
   let _ = self.helper_slot.lock()
   self.helper_slot.set(Some(helper))
   self.helper_slot.unlock()
-  let hs = self.helper_home.lock()
-  hs[0] = home
-  self.helper_home.unlock()
+  self.helper_home.with_lock(fn(hs) {
+    hs[0] = home
+  })
   let _ = self.helper_dirty.lock()
   self.helper_dirty.set(Some(dirty))
   self.helper_dirty.unlock()
@@ -132,7 +131,7 @@ fn DriveHttpState::attach_helper_with_home(self : DriveHttpState, home : String,
   hf
 }
 
-fn DriveHttpState::attach_helper(self : DriveHttpState, w : World, helper : DesktopHelper, dirty : Channel[Bool]) -> HelperFiles {
+fn DriveHttpState::attach_helper(self : DriveHttpState, w : World, helper : DesktopHelper, dirty : host_runtime::BoundedChan[Bool]) -> HelperFiles {
   self.attach_helper_with_home(drive_home(w), helper, dirty)
 }
 
@@ -140,9 +139,10 @@ fn DriveHttpState::get_helper_files(self : DriveHttpState) -> Option[HelperFiles
   let helper = self.helper_slot.lock()
   self.helper_slot.unlock()
   let helper = match helper { Some(h) => h; None => return None }
-  let hs = self.helper_home.lock()
-  let home = hs[0]
-  self.helper_home.unlock()
+  let home = self.helper_home.with_lock(fn(hs) {
+    let home = hs[0]
+    home
+  })
   let dirty = self.helper_dirty.lock()
   self.helper_dirty.unlock()
   Some(HelperFiles::{
@@ -165,17 +165,16 @@ fn DriveHttpState::get_helper_files(self : DriveHttpState) -> Option[HelperFiles
 }
 
 pub fn DriveHttpState::grant_key(self : DriveHttpState) -> Result[Bytes, String] {
-  let m = self.key.lock()
-  let kept = m.get("key")
-  self.key.unlock()
+  let kept = self.key.with_lock(fn(m) {
+    let kept = m.get("key")
+    kept
+  })
   match kept {
     Some(hex) => match base_codec::hex_decode(hex) { Some(k) => return Ok(k); None => () }
     None => ()
   }
   let key = drive_grant_key(self.data)?
-  let m2 = self.key.lock()
-  m2.set("key", base_codec::hex_encode(key))
-  self.key.unlock()
+  self.key.with_lock(fn(m2) { m2.set("key", base_codec::hex_encode(key)) })
   Ok(key)
 }
 
@@ -278,21 +277,20 @@ fn obj_or_empty(v : Option[base_codec::Json]) -> base_codec::Json {
 // POST /drive/grant: names of a folder here another station may read for the asker (a read-only member: of a folder
 // pinned, and only to copy), each looked at as this member reads it, so what they may not read is refused now.
 fn drive_route_grant(w : World, data : String, viewer : DriveViewer, state : DriveHttpState, b : base_codec::Json, now : Int64, stop : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[base_codec::Json, DriveErr] {
-  let anywhere = viewer.write
-  let eff_anywhere = viewer.home && viewer.allow_anywhere
+  let eff_anywhere = viewer.allow_anywhere
   let root = text_field(b, "root", "root")?
   let path = station_common::json_str_field(b, "path").unwrap_or("")
   let names = names_of(base_codec::json_get(b, "names"))?
   let allow_move = station_common::json_bool_field(b, "move") == Some(true)
   // Moving lets the originals go: a member who may write.
-  if allow_move && !anywhere { return Err(d_err(403, "permission", "a read-only member copies, and does not move")) }
+  if allow_move && !viewer.write { return Err(d_err(403, "permission", "a read-only member copies, and does not move")) }
   let hf = state.get_helper_files()
   for name in names { let _ = drive_op_stat(w, data, viewer, root, if path == "" { name } else { path + "/" + name }, eff_anywhere, helper_files=hf, stop=stop)? }
   let key = match state.grant_key() { Ok(k) => k; Err(e) => return Err(d_err(500, "io", e)) }
   let expires = now + DRIVE_GRANT_MS
   // (the station's own door names no workspace: its home one, as the mesh admits the station reading with it)
   let ws = if viewer.workspace != "" { viewer.workspace } else { station_common::json_str_field(cloud_of(data), "workspace").unwrap_or("") }
-  let g = DriveGrant::{ workspace: ws, home: viewer.home, by: viewer.who, anywhere: anywhere, root: root, path: path, names: names, allow_move: allow_move, expires: expires }
+  let g = DriveGrant::{ workspace: ws, home: viewer.home, by: viewer.who, anywhere: eff_anywhere, root: root, path: path, names: names, allow_move: allow_move, expires: expires }
   Ok(base_codec::json_obj([("grant", base_codec::json_str(drive_grant_sign(key, g))), ("expires", base_codec::json_int64(expires))]))
 }
 
@@ -312,12 +310,12 @@ fn drive_route_transfer(w : World, data : String, viewer : DriveViewer, state : 
   let into_root = text_field(to, "root", "to.root")?
   let into_path = station_common::json_str_field(to, "path").unwrap_or("")
   // Where they go must be a folder this member may write in.
-  let listed = drive_op_stat(w, data, viewer, into_root, into_path, true, helper_files=state.get_helper_files(), stop=stop)?
+  let listed = drive_op_stat(w, data, viewer, into_root, into_path, viewer.allow_anywhere, helper_files=state.get_helper_files(), stop=stop)?
   if !station_common::json_bool_field(listed, "dir").unwrap_or(false) { return Err(d_err(409, "not_a_directory", "that is not a folder")) }
   let from_root = text_field(from, "root", "from.root")?
   let conflicts = conflicts_of(base_codec::json_get(b, "conflicts"))?
   let spec = TransferSpec::{
-    by: viewer.who, workspace: if viewer.workspace != "" { viewer.workspace } else { station_common::json_str_field(cloud, "workspace").unwrap_or("") }, home: viewer.home, anywhere: true,
+    by: viewer.who, workspace: if viewer.workspace != "" { viewer.workspace } else { station_common::json_str_field(cloud, "workspace").unwrap_or("") }, home: viewer.home, anywhere: viewer.allow_anywhere,
     move_files: station_common::json_bool_field(b, "move") == Some(true),
     from_station: station,
     from_station_name: match station { Some(st) => Some(station_name_in(cloud, st)); None => None },
@@ -339,11 +337,11 @@ fn transfer_id_ok(id : String) -> Bool {
   true
 }
 
-fn check_helper_watch_refusal(files : HelperFiles, mounts : Array[String], root : String, clean_rel : String) -> Result[Unit, host_http::Reply] {
+fn check_helper_watch_refusal(words : host_upkeep::Words, files : HelperFiles, mounts : Array[String], root : String, clean_rel : String) -> Result[Unit, host_http::Reply] {
   let trimmed = root.trim()
   let asked = if clean_rel == "" { trimmed } else { drive_join(trimmed, clean_rel) }
   if files.protected_top_soon(trimmed, mounts).is_some() || files.protected_top_soon(asked, mounts).is_some() {
-    return Err(reply_drive_err(d_err(403, "permission", "a folder reached through still.fail Helper is not watched")))
+    return Err(reply_drive_err(d_err(403, "permission", "a folder reached through " + helper_name(words.product) + " is not watched").worded(words)))
   }
   Ok(())
 }
@@ -358,19 +356,37 @@ pub fn resolve_drive_watch_dir(
   drive_state : Option[DriveHttpState] = None,
   stop : host_runtime::CancelToken = host_runtime::CancelToken::new(),
 ) -> Result[String, host_http::Reply] {
+  let words = drive_words(w, data, viewer)
   let hf = match drive_state { Some(st) => st.get_helper_files(); None => None }
   if let Some(files) = hf {
     // Validate relative path before any mount-table I/O so invalid paths fail fast without helper calls.
-    let clean_rel = match validate_rel_http(rel) { Ok(r) => r; Err(e) => return Err(reply_drive_err(e)) }
+    let clean_rel = match validate_rel_http(rel) { Ok(r) => r; Err(e) => return Err(reply_drive_err(e.worded(words))) }
     let mounts = files.mounts_soon(w, stop)
-    match check_helper_watch_refusal(files, mounts, root, clean_rel) {
+    match check_helper_watch_refusal(words, files, mounts, root, clean_rel) {
       Ok(()) => ()
       Err(rep) => return Err(rep)
     }
   }
-  match resolve_drive_target(w, data, viewer, root, rel, viewer.allow_anywhere, true) {
-    Ok((_, _, full)) => if is_sse { Ok(full) } else { Err(reply_drive_err(d_err(400, "invalid_request", "use Accept: text/event-stream"))) }
-    Err(e) => Err(reply_drive_err(e))
+  match drive_watch_dir_with_prot(data, protected_dirs(w, data), viewer, root, rel, is_sse) {
+    Ok(full) => Ok(full)
+    Err(e) => Err(reply_drive_err(e.worded(words)))
+  }
+}
+
+// The folder `/drive/watch` follows for `viewer`, as the member reads it (`resolve_drive_target`).
+fn drive_watch_dir_with_prot(data : String, prot : Array[String], viewer : DriveViewer, root : String, rel : String, is_sse : Bool) -> Result[String, DriveErr] {
+  let (_, _, full) = resolve_drive_target_with_prot(data, prot, viewer, root, rel, viewer.allow_anywhere, true)?
+  if is_sse { Ok(full) } else { Err(d_err(400, "invalid_request", "use Accept: text/event-stream")) }
+}
+
+/// Whether what the removal `body` (`POST /drive/remove`) names is still there, or its refusal as that route says it.
+pub fn drive_removal_still_there(w : World, data : String, viewer : DriveViewer, state : DriveHttpState, body : String, stop : host_runtime::CancelToken) -> Result[Bool, host_http::Reply] {
+  let j = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => base_codec::json_null() }
+  let root = station_common::json_str_field(j, "root").unwrap_or("")
+  let rel = station_common::json_str_field(j, "path").unwrap_or("")
+  match drive_op_still_there(w, data, viewer, root, rel, viewer.allow_anywhere, helper_files=state.get_helper_files(), stop=stop) {
+    Ok(there) => Ok(there)
+    Err(e) => Err(reply_drive_err(e.worded(drive_words(w, data, viewer))))
   }
 }
 
@@ -386,8 +402,12 @@ pub fn execute_drive_http(
   // Where a file sent in a chat waits for its message (host_sessions `upload_place`): none, no `/drive/stage`.
   stage_into : Option[(String) -> Result[(String, String), String]] = None,
   stop : host_runtime::CancelToken = host_runtime::CancelToken::new(),
+  // Told once a person's folders were written (`PUT /drive/roots`): the overview shows them.
+  roots_put : () -> Unit = fn() -> Unit { () },
 ) -> Unit {
-  let eff_anywhere = viewer.home && viewer.allow_anywhere
+  let eff_anywhere = viewer.allow_anywhere
+  let words = drive_words(w, data, viewer)
+  let refused = fn(e : DriveErr) -> host_http::Reply { reply_drive_err(e.worded(words)) }
   let hf = state.get_helper_files()
   if action == "read" {
     let root = params.get("root").unwrap_or("")
@@ -404,7 +424,7 @@ pub fn execute_drive_http(
         ]
         let _ = done.send_raw(200, hdrs, bytes.to_string())
       }
-      Err(e) => { let _ = done.send(reply_drive_err(e)) }
+      Err(e) => { let _ = done.send(refused(e)) }
     }
     return
   }
@@ -413,14 +433,14 @@ pub fn execute_drive_http(
       if let Some(files) = hf { let _ = files.mounts_soon(w, stop) }
       json_ok_reply(drive_view_json(w, data, viewer, helper_files=hf, drive_state=Some(state)))
     }
-    "put_roots" => match drive_put_roots(w, data, viewer, body_raw, helper_files=hf, drive_state=Some(state)) { Ok(v) => json_ok_reply(v); Err(e) => reply_drive_err(e) }
-    "folders" => match drive_folders_json(w, data, viewer, params.get("path").unwrap_or(""), helper_files=hf, stop=stop) { Ok(v) => json_ok_reply(v); Err(e) => reply_drive_err(e) }
+    "put_roots" => match drive_put_roots(w, data, viewer, body_raw, helper_files=hf, drive_state=Some(state)) { Ok(v) => { roots_put(); json_ok_reply(v) }; Err(e) => refused(e) }
+    "folders" => match drive_folders_json(w, data, viewer, params.get("path").unwrap_or(""), helper_files=hf, stop=stop) { Ok(v) => json_ok_reply(v); Err(e) => refused(e) }
     "list" => {
       let root = params.get("root").unwrap_or("")
       let rel = params.get("path").unwrap_or("")
       match drive_op_list(w, data, viewer, root, rel, eff_anywhere, helper_files=hf, stop=stop) {
         Ok(v) => json_ok_reply(v)
-        Err(e) => reply_drive_err(e)
+        Err(e) => refused(e)
       }
     }
     "stat" => {
@@ -428,7 +448,7 @@ pub fn execute_drive_http(
       let rel = params.get("path").unwrap_or("")
       match drive_op_stat(w, data, viewer, root, rel, eff_anywhere, helper_files=hf, stop=stop) {
         Ok(v) => json_ok_reply(v)
-        Err(e) => reply_drive_err(e)
+        Err(e) => refused(e)
       }
     }
     "upload" => {
@@ -443,67 +463,75 @@ pub fn execute_drive_http(
           ("have", base_codec::json_int64(have)),
           ("entry", entry_opt.unwrap_or(base_codec::json_null())),
         ]))
-        Err(e) => reply_drive_err(e)
+        Err(e) => refused(e)
       }
     }
     "mkdir" => {
       let j = match base_codec::json_parse(body_raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
       match drive_op_mkdir(w, data, viewer, station_common::json_str_field(j, "root").unwrap_or(""), station_common::json_str_field(j, "path").unwrap_or(""), eff_anywhere, helper_files=hf, stop=stop) {
         Ok(v) => json_ok_reply(v)
-        Err(e) => reply_drive_err(e)
+        Err(e) => refused(e)
       }
     }
     "rename" => {
       let j = match base_codec::json_parse(body_raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
       match drive_op_rename(w, data, viewer, station_common::json_str_field(j, "root").unwrap_or(""), station_common::json_str_field(j, "from").unwrap_or(""), station_common::json_str_field(j, "to").unwrap_or(""), eff_anywhere, helper_files=hf, stop=stop) {
         Ok(v) => json_ok_reply(v)
-        Err(e) => reply_drive_err(e)
+        Err(e) => refused(e)
       }
     }
     "remove" => {
       let j = match base_codec::json_parse(body_raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
       match drive_op_remove(w, data, viewer, station_common::json_str_field(j, "root").unwrap_or(""), station_common::json_str_field(j, "path").unwrap_or(""), eff_anywhere, permanent=station_common::json_bool_field(j, "permanent").unwrap_or(false), helper_files=hf, stop=stop) {
         Ok(v) => json_ok_reply(v)
-        Err(e) => reply_drive_err(e)
+        Err(e) => refused(e)
       }
     }
     "zip" => {
-      let j = match base_codec::json_parse(body_raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
-      match drive_op_zip(w, data, viewer, station_common::json_str_field(j, "root").unwrap_or(""), station_common::json_str_field(j, "path").unwrap_or(""), eff_anywhere, helper_files=hf, stop=stop) {
-        Ok(v) => json_ok_reply(v)
-        Err(e) => reply_drive_err(e)
+      if !eff_anywhere {
+        refused(d_err(403, "permission", "a read-only member does not download folders"))
+      } else {
+        let j = match base_codec::json_parse(body_raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
+        match drive_op_zip(w, data, viewer, station_common::json_str_field(j, "root").unwrap_or(""), station_common::json_str_field(j, "path").unwrap_or(""), eff_anywhere, helper_files=hf, stop=stop) {
+          Ok(v) => json_ok_reply(v)
+          Err(e) => refused(e)
+        }
       }
     }
     "stage" => {
-      let j = match base_codec::json_parse(body_raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
-      let zip = station_common::json_bool_field(j, "zip").unwrap_or(false)
-      match stage_into {
-        None => reply_drive_err(d_err(404, "not_found", "this station does not stage files to send"))
-        Some(into) => match drive_op_stage(w, data, viewer, station_common::json_str_field(j, "root").unwrap_or(""), station_common::json_str_field(j, "path").unwrap_or(""), zip, eff_anywhere, into, helper_files=hf, stop=stop) {
-          Ok(v) => json_ok_reply(v)
-          Err(e) => reply_drive_err(e)
+      if !viewer.write {
+        refused(d_err(403, "permission", "a read-only member sends nothing"))
+      } else {
+        let j = match base_codec::json_parse(body_raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
+        let zip = station_common::json_bool_field(j, "zip").unwrap_or(false)
+        match stage_into {
+          None => refused(d_err(404, "not_found", "this station does not stage files to send"))
+          Some(into) => match drive_op_stage(w, data, viewer, station_common::json_str_field(j, "root").unwrap_or(""), station_common::json_str_field(j, "path").unwrap_or(""), zip, eff_anywhere, into, helper_files=hf, stop=stop) {
+            Ok(v) => json_ok_reply(v)
+            Err(e) => refused(e)
+          }
         }
       }
     }
     "grant" => {
       let j = match base_codec::json_parse(body_raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
-      match drive_route_grant(w, data, viewer, state, j, clock_now_ms(w), stop=stop) { Ok(v) => json_ok_reply(v); Err(e) => reply_drive_err(e) }
+      match drive_route_grant(w, data, viewer, state, j, clock_now_ms(w), stop=stop) { Ok(v) => json_ok_reply(v); Err(e) => refused(e) }
     }
     "transfers_post" => {
       let j = match base_codec::json_parse(body_raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
-      match drive_route_transfer(w, data, viewer, state, j, clock_now_ms(w), stop=stop) { Ok(v) => json_ok_reply(v); Err(e) => reply_drive_err(e) }
+      match drive_route_transfer(w, data, viewer, state, j, clock_now_ms(w), stop=stop) { Ok(v) => json_ok_reply(v); Err(e) => refused(e) }
     }
     "transfers" => host_http::Reply::{ status: 200, body: state.list_transfers_json_of(viewer.who) }
     "transfer_cancel" | "transfer_retry" => {
       let id = params.get("id").unwrap_or("")
       if !transfer_id_ok(id) {
-        reply_drive_err(d_err(404, "not_found", "no such transfer"))
+        refused(d_err(404, "not_found", "no such transfer"))
       } else {
         let got = if action == "transfer_cancel" { state.transfers.cancel(viewer.who, id, clock_now_ms(w)) } else { state.transfers.retry(viewer.who, id) }
-        match got { Ok(t) => json_ok_reply(base_codec::json_obj([("transfer", transfer_shown(t))])); Err(e) => reply_drive_err(e) }
+        match got { Ok(t) => json_ok_reply(base_codec::json_obj([("transfer", transfer_shown(t))])); Err(e) => refused(e) }
       }
     }
-    _ => reply_drive_err(d_err(404, "not_found", "unknown drive action"))
+    _ => refused(d_err(404, "not_found", "unknown drive action"))
   }
   let _ = done.send(rep)
 }

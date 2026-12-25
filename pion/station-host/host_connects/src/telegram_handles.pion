@@ -10,20 +10,21 @@ let TG_HANDLES : Mutex[Map[String, String]] = Mutex::new(Map::new())
 pub fn telegram_note_handle(connect : String, user : String, handle : String) -> Unit {
   if connect == "" || user == "" { return }
   let key = connect + ":" + user
-  let all = TG_HANDLES.lock()
-  if handle == "" {
-    let _ = all.remove(key)
-  } else {
-    if all.length() >= TG_HANDLES_MOST && !all.contains(key) { all.clear() }
-    all.set(key, handle)
-  }
-  TG_HANDLES.unlock()
+  TG_HANDLES.with_lock(fn(all) {
+    if handle == "" {
+      let _ = all.remove(key)
+    } else {
+      if all.length() >= TG_HANDLES_MOST && !all.contains(key) { all.clear() }
+      all.set(key, handle)
+    }
+  })
 }
 
 /// The `@username` the person last wrote with, if they had one.
 pub fn telegram_handle_of(connect : String, user : String) -> Option[String] {
-  let all = TG_HANDLES.lock()
-  let got = all.get(connect + ":" + user)
-  TG_HANDLES.unlock()
+  let got = TG_HANDLES.with_lock(fn(all) {
+    let got = all.get(connect + ":" + user)
+    got
+  })
   got
 }

@@ -1,0 +1,502 @@
+import "base_codec"
+import "codec"
+import "collections"
+import "core_bus"
+import "signals"
+
+// A chat handed typed (chat_typed.pion) read as the same chat said as JSON reads: what the list reads of every message
+// (ChatMessages::said, slices: the core's reading of it, core_bus's typed_chat.pion) field for field as of its JSON,
+// over messages of every kind the list folds or slices; each message read as a Message the same; a chat's opening the
+// same; and none of its messages read into JSON but those read whole (get, a link's card to read, chat_read).
+
+///|
+fn ct_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("chat typed: " + msg)
+  }
+}
+
+///|
+/// What crossed read into the app's JSON (core's bus_json_to_codec, for these tests' values: no number past 2^53).
+fn ctw_codec(j : core_bus::BusJson) -> codec::Json {
+  match j {
+    core_bus::BusJson::RawJson(s, _) => match codec::parse_json(s) { Ok(v) => v; Err(e) => panic(e) }
+    core_bus::BusJson::Null => codec::Json::Null
+    core_bus::BusJson::Bool(b) => if b { codec::Json::True } else { codec::Json::False }
+    core_bus::BusJson::Num(d, _) => if d != d || d - d != 0.0 { codec::Json::Null } else { codec::Json::Number(if d == 0.0 { 0.0 } else { d }, Option::None) }
+    core_bus::BusJson::Str(s) => codec::Json::String(s)
+    core_bus::BusJson::Arr(xs) => codec::Json::Array(collections::arr_map(xs.to_array(), ctw_codec))
+    core_bus::BusJson::Obj(fs) => {
+      let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+      for f in fs {
+        m.set(f.0, ctw_codec(f.1))
+      }
+      codec::Json::Object(m)
+    }
+  }
+}
+
+///|
+fn ctw_base(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("not JSON: " + s)
+  }
+}
+
+///|
+/// Messages of every kind the list reads apart: agents' words of tables, lists, quotes and formulas (sliced), a
+/// person's with a link to a station's card, notices that fold and those that do not (their counts, last seqs, failed),
+/// cards drawn in the words' place, a login's card, what went elsewhere after one, one sent from here.
+fn ct_corpus() -> Array[String] {
+  let out : Array[String] = []
+  let table = "[\"table\",[[\"tr\"],[\"tr\"],[\"tr\"],[\"tr\"],[\"tr\"],[\"tr\"]]]"
+  let list = "[\"list\",[[\"li\",[[\"p\"]]],[\"li\"],[\"li\"],[\"li\"],[\"li\"],[\"li\"],[\"li\"],[\"li\"]]]"
+  let quote = "[\"quote\",[[\"p\"],[\"list\",[[\"li\"]]],[\"div\",[[\"p\"],[\"h\"]]],[\"p\"]]]"
+  let math = "[\"pre\",[\"x\"],{\"math\":true}]"
+  for i in 0..<40 {
+    let seq = (i + 1).to_string()
+    let ts = "\"ts\":\"17.000" + seq + "\""
+    let m = match i % 10 {
+      0 => "{\"seq\":" + seq + "," + ts + ",\"authorKind\":\"agent\",\"text\":\"t" + seq + "\",\"md\":[[\"p\",[\"a\"]]," + table + "," + list + "," + quote + "," + math + ",[\"hr\"]]}"
+      1 => "{\"seq\":" + seq + "," + ts + ",\"authorKind\":\"person\",\"text\":\"look\",\"by\":{\"picture\":\"p" + seq + ".png\"},\"words\":[{\"text\":\"screen\",\"link\":\"https://example.com/s\",\"to\":{\"station\":\"st1\",\"screen\":\"scr" + seq + "\"}}]}"
+      2 => "{\"seq\":" + seq + "," + ts + ",\"system\":true,\"authorKind\":\"stillfail\",\"text\":\"n\",\"notice\":{\"count\":3,\"lastSeq\":" + (i + 3).to_string() + "}}"
+      3 => "{\"seq\":" + seq + "," + ts + ",\"system\":true,\"authorKind\":\"stillfail\",\"text\":\"n\",\"notice\":{\"failed\":true}}"
+      4 => "{\"seq\":" + seq + "," + ts + ",\"system\":true,\"authorKind\":\"stillfail\",\"text\":\"n\",\"notice\":{\"retrySession\":\"s\"}}"
+      5 => "{\"seq\":" + seq + "," + ts + ",\"authorKind\":\"agent\",\"text\":\"v\",\"md\":[[\"p\"],[\"p\"]],\"card\":{\"vaultAsk\":{\"x\":1}}}"
+      6 => "{\"seq\":" + seq + "," + ts + ",\"authorKind\":\"agent\",\"text\":\"p\",\"md\":[[\"p\"],[\"p\"],[\"p\"]],\"card\":{\"pluginAsk\":{\"x\":1}}}"
+      7 => "{\"seq\":" + seq + "," + ts + ",\"authorKind\":\"agent\",\"text\":\"登录\",\"card\":{\"type\":\"login\",\"login\":\"l" + seq + "\",\"station\":\"st2\"}}"
+      8 => "{\"seq\":" + seq + "," + ts + ",\"mine\":true,\"said\":true,\"outgoing\":\"o" + seq + "\",\"text\":\"mine\",\"elsewhere\":[{\"key\":\"e1\"},{\"key\":\"e2\"}]}"
+      _ => "{\"seq\":" + seq + "," + ts + ",\"authorKind\":\"agent\",\"text\":\"x\",\"md\":{\"not\":\"a tree\"}}"
+    }
+    out.push(m)
+  }
+  out
+}
+
+///|
+/// The corpus's chat as JSON (its keyed list) and handed typed (its typed list), by the JSON list's keys.
+fn ct_lists(corpus : Array[String]) -> (signals::KeyedList[String, codec::Json], signals::KeyedList[String, core_bus::TypedChatMsg], Array[core_bus::TypedChatMsg]) {
+  let json_list : signals::KeyedList[String, codec::Json] = signals::keyed_list()
+  let typed_list : signals::KeyedList[String, core_bus::TypedChatMsg] = signals::keyed_list()
+  let typed : Array[core_bus::TypedChatMsg] = []
+  for i, s in corpus {
+    let key = "[" + (i + 1).to_string() + ",null]"
+    let t = core_bus::typed_chat_msg(ctw_base(s))
+    typed.push(t)
+    typed_list.put(key, t)
+    json_list.put(key, ctw_codec(core_bus::from_base(ctw_base(s))))
+  }
+  (json_list, typed_list, typed)
+}
+
+///|
+fn ct_said_same(a : ChatSaid, b : ChatSaid) -> Bool {
+  a.seq == b.seq && a.ts == b.ts && a.outgoing == b.outgoing && a.elsewhere == b.elsewhere && a.mine == b.mine && a.system == b.system &&
+  a.said == b.said && a.author_kind == b.author_kind && a.notice_foldable == b.notice_foldable && a.notice_count == b.notice_count &&
+  a.notice_last_seq == b.notice_last_seq && a.notice_failed == b.notice_failed
+}
+
+///|
+test "what the list reads of every message handed typed is what it reads of its JSON, none read into JSON" {
+  chat_typed_decode.v = ctw_codec
+  let corpus = ct_corpus()
+  let (json_list, typed_list, _) = ct_lists(corpus)
+  let empty : signals::KeyedList[String, codec::Json] = signals::keyed_list()
+  let by_json = chat_messages_of(json_list)
+  let by_typed = chat_messages_typed_of(empty, typed_list)
+  ct_must(by_typed.keys() == by_json.keys() && by_typed.count() == 40, "keys")
+  let decoded0 = chat_typed_decoded.v
+  for on in [false, true] {
+    plugins_feature.set(on)
+    for k in by_json.keys() {
+      guard by_json.said(k) is Some(a) && by_typed.said(k) is Some(b) else { panic("said " + k) }
+      ct_must(ct_said_same(a, b), "said of " + k)
+      guard by_typed.peek_said(k) is Some(c) else { panic("peek said") }
+      ct_must(ct_said_same(a, c), "peek said of " + k)
+      // (its words' tree said how many slices but where it is no tree: read into JSON for that one alone)
+      ct_must(by_json.slices(k) == by_typed.slices(k), "slices of " + k + ": " + by_json.slices(k).to_string() + " vs " + by_typed.slices(k).to_string())
+    }
+  }
+  plugins_feature.set(false)
+  // (the slices of the agent's tables, lists and quotes: as sf cuts them)
+  ct_must(by_typed.slices("[1,null]") > 4, "an agent's sliced words")
+  // (only the messages whose words are no tree (every tenth) read into JSON, once)
+  ct_must(chat_typed_decoded.v - decoded0 == 4, "read into JSON: " + (chat_typed_decoded.v - decoded0).to_string())
+  // (a message by its time: as of its JSON)
+  ct_must(by_typed.first_seq_by_ts("17.00013") == by_json.first_seq_by_ts("17.00013") && by_typed.first_seq_by_ts("17.00013") == Some(13.0), "by ts")
+  ct_must(by_typed.last_key_by_ts(by_typed.peek_keys(), "17.0009") == Some("[9,null]"), "last by ts")
+  ct_must(chat_typed_decoded.v - decoded0 == 4, "by ts read none")
+}
+
+///|
+test "a message handed typed is read as a Message only as it is asked, the same as of its JSON, once while it is the same" {
+  chat_typed_decode.v = ctw_codec
+  let corpus = ct_corpus()
+  let (json_list, typed_list, typed) = ct_lists(corpus)
+  let empty : signals::KeyedList[String, codec::Json] = signals::keyed_list()
+  let by_json = chat_messages_of(json_list)
+  let by_typed = chat_messages_typed_of(empty, typed_list)
+  let decoded0 = chat_typed_decoded.v
+  let keys = by_typed.keys()
+  // (the last eight, as a chat opens at its foot)
+  for i in 32..<40 {
+    ct_must(by_typed.get(keys[i]) == by_json.get(keys[i]), "message " + keys[i])
+  }
+  ct_must(chat_typed_decoded.v - decoded0 == 8, "eight read: " + (chat_typed_decoded.v - decoded0).to_string())
+  for i in 32..<40 {
+    by_typed.get(keys[i]) |> ignore
+    by_typed.peek(keys[i]) |> ignore
+  }
+  ct_must(chat_typed_decoded.v - decoded0 == 8, "read again")
+  // (the last streams: that one read again alone; one crossed alike (a value come whole anew) not read again)
+  let grown = core_bus::typed_chat_msg(ctw_base("{\"seq\":40,\"ts\":\"17.00040\",\"authorKind\":\"agent\",\"text\":\"more\"}"))
+  typed_list.put(keys[39], grown)
+  ct_must(by_typed.get(keys[39]) is Some(m) && m.text == "more", "streamed")
+  ct_must(chat_typed_decoded.v - decoded0 == 9, "one read again")
+  let alike = core_bus::typed_chat_msg(ctw_base(corpus[35]))
+  ct_must(!physical_equal(alike, typed[35]), "another crossing")
+  typed_list.put(keys[35], alike)
+  by_typed.get(keys[35]) |> ignore
+  ct_must(chat_typed_decoded.v - decoded0 == 9, "one alike not read again")
+}
+
+///|
+test "a chat's opening handed typed says what of its JSON, reading into JSON only the posts that may link a station" {
+  chat_typed_decode.v = ctw_codec
+  chat_seeds_reset()
+  let corpus = ct_corpus()
+  let msgs : Array[base_codec::Json] = collections::arr_map(corpus, ctw_base)
+  let chat = base_codec::json_obj([
+    ("people", ctw_base("[{\"email\":\"ada@example.com\",\"shown\":{\"picture\":\"https://example.com/ada.png\"}}]")),
+    ("messages", base_codec::json_arr(msgs)),
+  ])
+  let memo = core_bus::ChatMemo::new()
+  let snap = core_bus::typed_chat_from_base(chat, memo)
+  let head = ctw_codec(snap.head)
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::Chat(snap)) } else { None } }
+  let decoded0 = chat_typed_decoded.v
+  let typed_o = chat_opening("ws1/st1", "s1", head)
+  // (the people's links four of forty may name a station: those alone read)
+  ct_must(chat_typed_decoded.v - decoded0 == 4, "read into JSON: " + (chat_typed_decoded.v - decoded0).to_string())
+  let json_o = chat_opening("ws1/st1", "s2", ctw_codec(core_bus::from_base(chat)))
+  ct_must(op_said(typed_o) == op_said(json_o), "said: " + op_said(typed_o) + " vs " + op_said(json_o))
+  ct_must(op_said(typed_o).contains("login ws1/st2 l8") && op_said(typed_o).contains("link st1 scr2"), "asks: " + op_said(typed_o))
+  // (the next value, one message streamed: the others kept as they were read, nothing read into JSON)
+  let streamed = msgs.copy()
+  streamed[39] = ctw_base("{\"seq\":40,\"authorKind\":\"agent\",\"text\":\"more\"}")
+  let chat2 = base_codec::json_obj([("people", base_codec::json_get(chat, "people").unwrap_or(base_codec::json_null())), ("messages", base_codec::json_arr(streamed))])
+  let snap2 = core_bus::typed_chat_from_base(chat2, memo)
+  let head2 = ctw_codec(snap2.head)
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, head2) { Some(core_bus::TypedView::Chat(snap2)) } else { None } }
+  let decoded1 = chat_typed_decoded.v
+  let typed_o2 = chat_opening("ws1/st1", "s1", head2)
+  ct_must(chat_typed_decoded.v == decoded1, "streamed read into JSON")
+  ct_must(op_kept(typed_o2, typed_o) == 39, "kept: " + op_kept(typed_o2, typed_o).to_string())
+  chats_typed_lookup.v = fn(_) { None }
+  chat_seeds_reset()
+}
+
+///|
+test "a chat handed typed read whole reads its messages' JSON as said, each once while it is the same" {
+  chat_typed_decode.v = ctw_codec
+  chat_seeds_reset()
+  let msgs : Array[base_codec::Json] = collections::arr_map(ct_corpus(), ctw_base)
+  let chat = base_codec::json_obj([("title", base_codec::json_str("t")), ("messages", base_codec::json_arr(msgs))])
+  let memo = core_bus::ChatMemo::new()
+  let snap = core_bus::typed_chat_from_base(chat, memo)
+  let head = ctw_codec(snap.head)
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::Chat(snap)) } else { None } }
+  let d0 = chat_typed_decoded.v
+  let a = chat_message_jsons(head)
+  ct_must(a.length() == 40 && chat_typed_decoded.v - d0 == 40, "read whole")
+  ct_must(physical_equal(chat_message_jsons(head), a), "the same array for the same view")
+  let plain = settings_items_of(ctw_codec(core_bus::from_base(chat)))
+  for i in 0..<40 {
+    ct_must(json_exact(a[i], plain[i]), "message " + i.to_string())
+  }
+  // (one streams: that one read again alone)
+  msgs[39] = ctw_base("{\"seq\":40,\"text\":\"more\"}")
+  let snap2 = core_bus::typed_chat_from_base(base_codec::json_obj([("title", base_codec::json_str("t")), ("messages", base_codec::json_arr(msgs))]), memo)
+  let head2 = ctw_codec(snap2.head)
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, head2) { Some(core_bus::TypedView::Chat(snap2)) } else { None } }
+  let b = chat_message_jsons(head2)
+  ct_must(chat_typed_decoded.v - d0 == 41 && physical_equal(b[0], a[0]), "streamed read again alone")
+  // (a value said as JSON: its own messages)
+  let j = ctw_codec(core_bus::from_base(chat))
+  ct_must(chat_message_jsons(j).length() == 40, "JSON's own")
+  chats_typed_lookup.v = fn(_) { None }
+  chat_seeds_reset()
+}
+
+///|
+fn settings_items_of(v : codec::Json) -> Array[codec::Json] {
+  match v {
+    codec::Json::Object(m) =>
+    match collections::ordered_map_get_mapkey(m, "messages") {
+      Some(codec::Json::Array(a)) => a
+      _ => []
+    }
+    _ => []
+  }
+}
+
+///|
+/// Chat value `chat` (JSON) handed typed: its head, found typed by the lookup from now on.
+fn ctw_typed_head(chat : codec::Json) -> codec::Json {
+  guard base_codec::json_parse(chat.stringify()) is base_codec::JsonParseResult::Ok(b) else { panic("not JSON") }
+  let snap = core_bus::typed_chat_from_base(b, core_bus::ChatMemo::new())
+  let head = ctw_codec(snap.head)
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::Chat(snap)) } else { None } }
+  head
+}
+
+///|
+test "a chat handed typed finds the file its opening previews as its JSON does, reading only posts that may hold one" {
+  chat_typed_decode.v = ctw_codec
+  let r = chat_ref("station", "chat")
+  let old = op_json(
+    #|{"authorKind":"agent","text":"old","placed":["old.html"],"attachments":[{"name":"old.html","path":"old.html"}]}
+  )
+  let recent = op_json(
+    #|{"authorKind":"agent","text":"overview and board","placed":["overview.html","board.mbui"],"attachments":[{"name":"overview.html","path":"overview"},{"name":"board.mbui","owner":"owner","path":"first","size":20,"pv":"99smG6XQB1w"},{"name":"board.mbui","path":"second"}]}
+  )
+  let skip = op_json(
+    #|{"authorKind":"agent","text":"other","placed":["quote.html","data.txt","big.wasm","missing.mbui"],"quotes":[{"file":"quote.html"}],"attachments":[{"name":"else.mbui","path":"unplaced"},{"name":"quote.html","path":"quoted"},{"name":"data.txt","path":"text"},{"name":"big.wasm","path":"big","size":16777217},{"name":"missing.mbui","path":""}]}
+  )
+  let person = op_json(
+    #|{"authorKind":"person","text":"file","placed":["other.html"],"attachments":[{"name":"other.html","path":"other"}]}
+  )
+  let plain_text = op_json("{\"authorKind\":\"agent\",\"text\":\"words alone\"}")
+  let chat = op_chat([old, recent, skip, person, plain_text])
+  let head = ctw_typed_head(chat)
+  ct_must(opening_preview(r, head, 3) == opening_preview(r, chat, 3) && opening_preview(r, head, 3) is None, "outside the window")
+  let d0 = chat_typed_decoded.v
+  let found = opening_preview(r, head, 5)
+  ct_must(found == opening_preview(r, chat, 5) && found == Some(("owner", "first", 20.0, None, "99smG6XQB1w")), "the file found")
+  // (the person's and the words alone not read; the agent's two with files read, the oldest never reached)
+  ct_must(chat_typed_decoded.v - d0 == 2, "read into JSON: " + (chat_typed_decoded.v - d0).to_string())
+  // (where it was read up to: as of its JSON)
+  guard chat is codec::Json::Object(o) else { panic("chat") }
+  let only_old = op_chat([old])
+  guard only_old is codec::Json::Object(oo) else { panic("chat") }
+  oo.set("agents", op_json("[{\"session\":{\"key\":\"agent\"}}]"))
+  let head2 = ctw_typed_head(codec::Json::Object(oo))
+  ct_must(opening_preview(r, head2, 1) == Some(("agent", "old.html", 0.0, None, "")), "agent fallback typed")
+  ignore(o)
+  chats_typed_lookup.v = fn(_) { None }
+}
+
+///|
+test "a message read as JSON between two typed readings of it is never taken for either" {
+  chat_typed_decode.v = ctw_codec
+  let a = core_bus::typed_chat_msg(ctw_base("{\"seq\":1,\"text\":\"A\"}"))
+  let typed_list : signals::KeyedList[String, core_bus::TypedChatMsg] = signals::keyed_list()
+  let json_list : signals::KeyedList[String, codec::Json] = signals::keyed_list()
+  let ms = chat_messages_typed_of(json_list, typed_list)
+  typed_list.put("[1,null]", a)
+  ct_must(ms.get("[1,null]") is Some(m) && m.text == "A", "typed A")
+  // (the chat said as JSON: B under the same key)
+  typed_list.drop("[1,null]")
+  json_list.put("[1,null]", op_json("{\"seq\":1,\"text\":\"B\"}"))
+  ct_must(ms.get("[1,null]") is Some(m) && m.text == "B", "JSON B")
+  // (typed again, A as it was: A, never B)
+  json_list.drop("[1,null]")
+  typed_list.put("[1,null]", a)
+  ct_must(ms.get("[1,null]") is Some(m) && m.text == "A", "typed A again")
+  // (A again as another crossing alike: not read into JSON again)
+  let d0 = chat_typed_decoded.v
+  typed_list.put("[1,null]", core_bus::typed_chat_msg(ctw_base("{\"seq\":1,\"text\":\"A\"}")))
+  ct_must(ms.get("[1,null]") is Some(m) && m.text == "A" && chat_typed_decoded.v == d0, "alike not read again")
+  // (raw: JSON alone, never read as a Message)
+  let r0 = chat_messages_read.v
+  typed_list.put("[2,null]", core_bus::typed_chat_msg(ctw_base("{\"seq\":2,\"text\":\"C\"}")))
+  ct_must(ms.raw("[2,null]") is Some(_) && chat_messages_read.v == r0, "raw read nothing as a Message")
+}
+
+///|
+test "what a running chat's tick, its card and its last read of messages handed typed reads none of them whole" {
+  chat_typed_decode.v = ctw_codec
+  let typed_list : signals::KeyedList[String, core_bus::TypedChatMsg] = signals::keyed_list()
+  for i in 1..=120 {
+    typed_list.put("[" + i.to_string() + ",null]", core_bus::typed_chat_msg(ctw_base("{\"seq\":" + i.to_string() + ",\"authorKind\":\"agent\",\"by\":{\"agent\":\"k\"},\"said\":true,\"text\":\"t\",\"md\":[[\"p\"]]}")))
+  }
+  let ms = chat_messages_typed_of(signals::keyed_list(), typed_list)
+  let d0 = chat_typed_decoded.v
+  // (said back from the newest: every one read of what the core read of it)
+  let seen = signals::ref_new(0)
+  said_back(chat_view_made(op_json("{\"title\":\"t\"}")), Some(ms), fn(m) {
+    seen.v += 1
+    m.author_kind == "agent" && m.by_agent == "k" && m.said
+  })
+  ct_must(seen.v == 120 && chat_typed_decoded.v == d0, "said back read into JSON: " + (chat_typed_decoded.v - d0).to_string())
+  ct_must(ms.peek_said("[120,null]") is Some(s) && !s.has_card && s.ending == "", "last said")
+  ct_must(chat_typed_decoded.v == d0, "none read")
+  // (a running chat's first tick: whose turn from where, what came, where it stands: none read whole)
+  let v = chat_view_made(op_json("{\"title\":\"t\",\"agents\":[{\"key\":\"k\",\"status\":\"running\",\"lastTurn\":\"1\"}]}"))
+  let rk = "ws1/st1\u{1}typed-tick"
+  let rd = reading_of(rk)
+  rd.running.set("k", v.agents[0])
+  chat_tick_lingering(rk, rd, v, ms=ms)
+  ct_must(chat_typed_decoded.v == d0, "tick read into JSON: " + (chat_typed_decoded.v - d0).to_string())
+  // (words on their way from here: the card they answer looked for from the newest back, none there, none read)
+  let r = ChatRef::{ station: "ws1/st1", session: "typed-tick", title: "", station_name: "" }
+  let out = Outgoing::{ id: "l1", text: "hi", words: None, attachments: [], quotes: [], state: "sending", error: "", joined: false, followed: false, seq: -1.0, time: None, waits: "", progress: None, uploads: [], created_at: 0.0, refused: false, held: false, unsure: false }
+  local_sending.set(r.station + "\u{1}" + r.session, [LocalSent::{ row: out, before: collections::ordered_map_new(), newest: 0.0 }])
+  ct_must(chat_sent_card(r, ms) is None && chat_typed_decoded.v == d0, "no card: none read")
+  // (one with a card, ten back: that one alone read whole)
+  typed_list.put("[110,null]", core_bus::typed_chat_msg(ctw_base("{\"seq\":110,\"authorKind\":\"agent\",\"text\":\"pick\",\"card\":{\"type\":\"choice\"}}")))
+  chat_sent_card(r, ms) |> ignore
+  ct_must(chat_typed_decoded.v - d0 == 1, "the card alone read: " + (chat_typed_decoded.v - d0).to_string())
+  local_sending.remove(r.station + "\u{1}" + r.session)
+}
+
+///|
+test "ChatMessages::typed_json uses chat_typed_decode_prev on streaming updates and keeps fallback compatibility" {
+  let old_dec = chat_typed_decode.v
+  let old_prev = chat_typed_decode_prev.v
+  chat_typed_decode.v = ctw_codec
+  let prev_calls = signals::ref_new(0)
+  chat_typed_decode_prev.v = fn(prev_raw, prev_j, next_raw) {
+    prev_calls.v += 1
+    let next_j = ctw_codec(next_raw)
+    if prev_j is codec::Json::Object(pm) && next_j is codec::Json::Object(nm) &&
+    collections::ordered_map_get_mapkey(pm, "md") is Some(codec::Json::Array(p_md)) &&
+    collections::ordered_map_get_mapkey(nm, "md") is Some(codec::Json::Array(n_md)) {
+      let _ = prev_raw
+      if p_md.length() > 0 && n_md.length() > 0 && p_md[0].stringify() == n_md[0].stringify() {
+        n_md[0] = p_md[0]
+      }
+    }
+    next_j
+  }
+  let typed_list : signals::KeyedList[String, core_bus::TypedChatMsg] = signals::keyed_list()
+  let ms = chat_messages_typed_of(signals::keyed_list(), typed_list)
+  let m0 = core_bus::typed_chat_msg(ctw_base("{\"seq\":1,\"ts\":\"t1\",\"authorKind\":\"agent\",\"text\":\"a\",\"md\":[[\"p\",[\"prefix\"]],[\"p\",[\"tail0\"]]]}"))
+  let m1 = core_bus::typed_chat_msg(ctw_base("{\"seq\":1,\"ts\":\"t1\",\"authorKind\":\"agent\",\"text\":\"ab\",\"md\":[[\"p\",[\"prefix\"]],[\"p\",[\"tail1\"]]]}"))
+  typed_list.put("[1,null]", m0)
+  let d0 = chat_typed_decoded.v
+  guard ms.raw("[1,null]") is Some(codec::Json::Object(j0)) else { panic("j0") }
+  guard collections::ordered_map_get_mapkey(j0, "md") is Some(codec::Json::Array(md0)) else { panic("md0") }
+  ct_must(chat_typed_decoded.v - d0 == 1 && prev_calls.v == 0, "initial decode uses chat_typed_decode")
+  typed_list.put("[1,null]", m1)
+  guard ms.raw("[1,null]") is Some(codec::Json::Object(j1)) else { panic("j1") }
+  guard collections::ordered_map_get_mapkey(j1, "md") is Some(codec::Json::Array(md1)) else { panic("md1") }
+  ct_must(chat_typed_decoded.v - d0 == 2 && prev_calls.v == 1, "streaming update calls chat_typed_decode_prev once")
+  ct_must(physical_equal(md1[0], md0[0]), "unchanged md node pointer preserved")
+
+  // Default fallback compatibility when chat_typed_decode_prev is the real default from 00_init_order.pion
+  chat_typed_decode_prev.v = old_prev
+  let dec_calls = signals::ref_new(0)
+  chat_typed_decode.v = fn(raw) {
+    dec_calls.v += 1
+    ctw_codec(raw)
+  }
+  let m2 = core_bus::typed_chat_msg(ctw_base("{\"seq\":1,\"ts\":\"t1\",\"authorKind\":\"agent\",\"text\":\"abc\",\"md\":[[\"p\",[\"prefix\"]],[\"p\",[\"tail2\"]]]}"))
+  typed_list.put("[1,null]", m2)
+  guard ms.raw("[1,null]") is Some(codec::Json::Object(j2)) else { panic("j2") }
+  ct_must(chat_typed_decoded.v - d0 == 3 && dec_calls.v == 1, "fallback decode delegates through real default")
+  ct_must(collections::ordered_map_get_mapkey(j2, "text") == Some(codec::Json::String("abc")), "fallback decoded new text")
+
+  chat_typed_decode.v = old_dec
+  chat_typed_decode_prev.v = old_prev
+}
+
+///|
+test "chat_message_jsons uses chat_typed_decode_prev on in-place and shifted streaming updates only when identity matches" {
+  let old_dec = chat_typed_decode.v
+  let old_prev = chat_typed_decode_prev.v
+  let old_lookup = chats_typed_lookup.v
+  chat_typed_jsons_last.v = Option::None
+  last_said_set([])
+  let dec_calls = signals::ref_new(0)
+  let prev_calls = signals::ref_new(0)
+  chat_typed_decode.v = fn(raw) {
+    dec_calls.v += 1
+    ctw_codec(raw)
+  }
+  chat_typed_decode_prev.v = fn(prev_raw, prev_j, next_raw) {
+    prev_calls.v += 1
+    let next_j = ctw_codec(next_raw)
+    if prev_j is codec::Json::Object(pm) && next_j is codec::Json::Object(nm) &&
+    collections::ordered_map_get_mapkey(pm, "md") is Some(codec::Json::Array(p_md)) &&
+    collections::ordered_map_get_mapkey(nm, "md") is Some(codec::Json::Array(n_md)) {
+      let _ = prev_raw
+      if p_md.length() > 0 && n_md.length() > 0 && p_md[0].stringify() == n_md[0].stringify() {
+        n_md[0] = p_md[0]
+      }
+    }
+    next_j
+  }
+  let memo = core_bus::ChatMemo::new()
+  let make_head = fn(msgs : Array[base_codec::Json]) {
+    let chat = base_codec::json_obj([("title", base_codec::json_str("t")), ("messages", base_codec::json_arr(msgs))])
+    let snap = core_bus::typed_chat_from_base(chat, memo)
+    let head = ctw_codec(snap.head)
+    chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::Chat(snap)) } else { None } }
+    head
+  }
+  let md_of = fn(j : codec::Json) -> Array[codec::Json] {
+    match j {
+      codec::Json::Object(o) => match collections::ordered_map_get_mapkey(o, "md") {
+        Some(codec::Json::Array(xs)) => xs
+        _ => panic("md array missing")
+      }
+      _ => panic("msg object missing")
+    }
+  }
+  let m0 = ctw_base("{\"seq\":1,\"ts\":\"t1\",\"authorKind\":\"agent\",\"text\":\"m0\"}")
+  let m1_0 = ctw_base("{\"seq\":2,\"ts\":\"t2\",\"authorKind\":\"agent\",\"text\":\"a\",\"md\":[[\"p\",[\"pre\"]],[\"p\",[\"tail0\"]]]}")
+  let d0 = chat_typed_decoded.v
+
+  // Frame 0: initial decode of both messages
+  let h0 = make_head([m0, m1_0])
+  let j0 = chat_message_jsons(h0)
+  ct_must(j0.length() == 2 && chat_typed_decoded.v - d0 == 2 && dec_calls.v == 2 && prev_calls.v == 0, "frame 0 initial decode")
+  let md1_0 = md_of(j0[1])
+
+  // Frame 1: in-place streaming update of m1 (same seq/ts/outgoing)
+  let m1_1 = ctw_base("{\"seq\":2,\"ts\":\"t2\",\"authorKind\":\"agent\",\"text\":\"ab\",\"md\":[[\"p\",[\"pre\"]],[\"p\",[\"tail1\"]]]}")
+  let h1 = make_head([m0, m1_1])
+  let j1 = chat_message_jsons(h1)
+  ct_must(j1.length() == 2 && chat_typed_decoded.v - d0 == 3 && dec_calls.v == 2 && prev_calls.v == 1, "frame 1 in-place uses prev")
+  ct_must(physical_equal(j1[0], j0[0]), "frame 1 kept unchanged m0")
+  let md1_1 = md_of(j1[1])
+  ct_must(physical_equal(md1_1[0], md1_0[0]), "frame 1 preserved md prefix pointer")
+
+  // Frame 2: prepend m_old (shift = 1) while m1 streams to m1_2
+  let m_old = ctw_base("{\"seq\":0,\"ts\":\"t0\",\"authorKind\":\"agent\",\"text\":\"old\"}")
+  let m1_2 = ctw_base("{\"seq\":2,\"ts\":\"t2\",\"authorKind\":\"agent\",\"text\":\"abc\",\"md\":[[\"p\",[\"pre\"]],[\"p\",[\"tail2\"]]]}")
+  let h2 = make_head([m_old, m0, m1_2])
+  let j2 = chat_message_jsons(h2)
+  ct_must(j2.length() == 3 && chat_typed_decoded.v - d0 == 5 && dec_calls.v == 3 && prev_calls.v == 2, "frame 2 shifted update uses prev")
+  ct_must(physical_equal(j2[1], j0[0]), "frame 2 kept shifted unchanged m0")
+  let md1_2 = md_of(j2[2])
+  ct_must(physical_equal(md1_2[0], md1_1[0]), "frame 2 preserved shifted md prefix pointer")
+
+  // Frame 3: different message identity (seq/ts changed) must not call prev
+  let m_diff = ctw_base("{\"seq\":3,\"ts\":\"t3\",\"authorKind\":\"agent\",\"text\":\"other\",\"md\":[[\"p\",[\"pre\"]],[\"p\",[\"tail3\"]]]}")
+  let h3 = make_head([m_old, m0, m_diff])
+  let _ = chat_message_jsons(h3)
+  ct_must(chat_typed_decoded.v - d0 == 6 && dec_calls.v == 4 && prev_calls.v == 2, "frame 3 different id skips prev")
+
+  // Frame 4 & 5: zero/empty identity (seq=0, ts="", outgoing="") must not call prev
+  let m_empty0 = ctw_base("{\"authorKind\":\"agent\",\"text\":\"e0\"}")
+  let _ = chat_message_jsons(make_head([m_old, m0, m_empty0]))
+  let m_empty1 = ctw_base("{\"authorKind\":\"agent\",\"text\":\"e1\"}")
+  let _ = chat_message_jsons(make_head([m_old, m0, m_empty1]))
+  ct_must(chat_typed_decoded.v - d0 == 8 && dec_calls.v == 6 && prev_calls.v == 2, "empty id skips prev")
+
+  // Frame 6 & 7: outgoing mismatch must not call prev
+  let m_out0 = ctw_base("{\"seq\":4,\"ts\":\"t4\",\"outgoing\":\"o1\",\"text\":\"x\"}")
+  let _ = chat_message_jsons(make_head([m_old, m0, m_out0]))
+  let m_out1 = ctw_base("{\"seq\":4,\"ts\":\"t4\",\"outgoing\":\"o2\",\"text\":\"y\"}")
+  let _ = chat_message_jsons(make_head([m_old, m0, m_out1]))
+  ct_must(chat_typed_decoded.v - d0 == 10 && dec_calls.v == 8 && prev_calls.v == 2, "outgoing mismatch skips prev")
+
+  chat_typed_jsons_last.v = Option::None
+  last_said_set([])
+  chat_typed_decode.v = old_dec
+  chat_typed_decode_prev.v = old_prev
+  chats_typed_lookup.v = old_lookup
+}

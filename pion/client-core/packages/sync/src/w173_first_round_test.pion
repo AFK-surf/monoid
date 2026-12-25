@@ -1,0 +1,267 @@
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+test "first round: shared fences allow a Hub source to cross to a peer outside pending confirmation" {
+  let hub = format_shared_read_fence(1L, 2L, 3L, 4L, 5, 0, 0L)
+  let peer = format_shared_read_fence(1L, 2L, 3L, 4L, 5, 1, 5L)
+  ses_must(hub == "1:2:3:4:5:0:0" && peer == "1:2:3:4:5:1:5", "fence fields")
+  for pending in [false, true] {
+    ses_must(shared_read_fence_compatible(peer, peer, pending), "unchanged")
+    ses_must(shared_read_fence_compatible(hub, peer, pending) == !pending, "upgrade")
+    for other in [hub, "1:2:3:4:5:2:5", "1:2:3:4:5:1:6"] {
+      ses_must(!shared_read_fence_compatible(peer, other, pending), other)
+    }
+  }
+  for i in 0..<5 {
+    let parts = peer.split(":")
+    parts[i] = "9"
+    ses_must(!shared_read_fence_compatible(hub, parts.join(":"), false), "epoch " + i.to_string())
+  }
+  for bad in ["", "1:2:3", peer + ":0", "1:2:3:4:5::5", "1:2:3:4:5:x:5", "1:2:3:4:5:1:"] {
+    ses_must(!shared_read_fence_compatible(hub, bad, false) && !shared_read_fence_compatible(bad, peer, false), bad)
+  }
+  ses_must(!shared_read_fence_compatible("1:2:3:4:5:0:1", peer, false), "legacy admission")
+}
+
+test "first round: opened digest agrees with the full canonical row before and after slicing" {
+  let children : Array[String] = []
+  for i in 0..<128 {
+    let flags = match i % 4 {
+      0 => ""
+      1 => ",\"led\":true,\"active\":true,\"asks\":true"
+      2 => ",\"asks\":true,\"state\":\"working\",\"openerTitle\":\"父🚀\",\"link\":\"/a/b\""
+      _ => ",\"active\":true"
+    }
+    let title = if i % 2 == 0 { "中文 🚀" } else { "\"a\\b\nc\"\t中文 🚀" }
+    let child = "{\"station\":\"st-a\",\"session\":\"child-" + i.to_string() + "\",\"title\":" +
+    base_codec::json_stringify(base_codec::json_str(title)) + flags + "}"
+    ses_must(opened_item_canonical(child, 0, child.length()) == protocol::digest_canonical(parse_lineage_json(child)), "child " + i.to_string())
+    children.push(child)
+  }
+  let raw = ond_row(1, 1, "[" + children.join(",") + "]")
+  let full = parse_lineage_json(raw)
+  let texts = OpenedTexts::new()
+  let expected = protocol::digest(full)
+  ses_must(shared_payload_digest(full, texts) == expected, "whole")
+  let sliced = match chat_shared_read(texts, raw) { Some(v) => v; None => panic("expected slice") }
+  let xs = shared_items(sliced, "opened")
+  ses_must(xs.length() == 3 && physical_equal(xs[0], SLICE_TAG), "large opened array")
+  ses_must(shared_payload_digest(sliced, texts) == expected, "sliced")
+  ses_must(shared_payload_digest(sliced, texts) == expected, "cached")
+}
+
+fn round_staged(mode : String, delta : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let count = if mode == "yield" { 33 } else { 2 }
+  let c = MssCase::{ before: [ses_shared_row(0)], truth: mss_rows(0, count, 2), delta, selves: ["alice@example.com"] }
+  let r = mss_open(rt, "round-stage", c)
+  let pending = [mode == "pending"]
+  r.sy.set_serving_link_getter(fn() -> (Int, Int64) { (1, 5L) })
+  r.sy.set_required_cred_epoch_getter(fn() -> Option[Int64] { if pending[0] { Some(5L) } else { None } })
+  ses_must(mt_rows(r.ev.db, "SELECT id FROM chat WHERE id='sh-1'").length() == 0, "staged only")
+  let answers : Array[effect::Exit[Array[String]]] = []
+  let _ = rt.fork_quiet_named("round-marks", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    r.sy.fetch_marks_k(effect::priority_shown(), fn(ex : effect::Exit[Array[String]]) -> Unit {
+      answers.push(ex)
+      done(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready_while(fn() -> Bool {
+    if mode == "yield" && r.ev.woke.shared_slice_touched.is_some() { pending[0] = true }
+    true
+  })
+  ses_must(answers.length() == 1 && answers[0] is effect::Exit::Succeeded(_), "marks committed")
+  ses_must(mt_rows(r.ev.db, "SELECT k FROM shared_mark").length() > 0, "marks persisted")
+  let accepted = mode == "upgrade"
+  ses_must(pending[0] != accepted && r.ev.shared_refetch != accepted, "handoff " + mode)
+  ses_must(!r.ev.has_staged_shared() && r.ev.woke.shared_slice_touched.is_none(), "released")
+  ses_must((mt_rows(r.ev.db, "SELECT id FROM chat WHERE id='sh-1'").length() == 1) == accepted, "shared commit " + mode)
+  ses_must((r.confirmed.length() > 0) == accepted, "confirmation " + mode)
+  r.sh.dispose()
+}
+
+test "first round: staged Hub rows retain their original admission through the marks handoff" {
+  for delta in [true, false] {
+    for mode in ["upgrade", "pending", "yield"] { round_staged(mode, delta) }
+  }
+}
+
+test "first round: a Hub source accepts either peer at unchanged epochs, a peer switch or pending confirmation fails" {
+  for mode in ["upgrade", "second", "switch", "pending"] {
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let ev = or_core(rt, sh, "round-flight").events
+    b6c1_seed_baseline(ev, [ses_shared_row(0)])
+    let uid = [if mode == "switch" { 1 } else { 0 }]
+    let requests = [0]
+    let tr = StationTransport::{
+      request_k: fn(m, path, _, body, k) {
+        ses_must(m == "POST" && path == "/changed/shared", path)
+        requests[0] += 1
+        uid[0] += 1
+        if mode == "second" { uid[0] = 2 }
+        k(effect::Exit::Succeeded(b6c1_station_changed_reply(body, mss_rows(0, 2, 2))))
+      },
+      stream_k: fn(_, _, _, _) -> Unit {},
+    }
+    let sy = SyncScheduler::new("ws", ev.station, ev, tr)
+    sy.set_serving_link_getter(fn() -> (Int, Int64) { if uid[0] == 0 { (0, 0L) } else { (uid[0], 5L) } })
+    sy.set_required_cred_epoch_getter(fn() -> Option[Int64] { if mode == "pending" && uid[0] > 0 { Some(5L) } else { None } })
+    let result = b6c1_fetch_sync(rt, sy)
+    let accepted = mode == "upgrade" || mode == "second"
+    ses_must(requests[0] == 1 && (result is effect::Exit::Succeeded(_)) == accepted, mode)
+    ses_must((mt_rows(ev.db, "SELECT id FROM chat WHERE id='sh-1'").length() == 1) == accepted, "flight " + mode)
+    sh.dispose()
+  }
+}
+
+fn round_page(path : String) -> String {
+  let id = path.split("/")[2]
+  let end = if path.contains("after=150") { 200 } else if path.contains("to=150") || path.contains("before=151") { 150 } else if path.contains("to=100") { 100 } else if path.contains("to=50") { 50 } else { panic(path) }
+  let entries : Array[String] = []
+  for n in (end - 49)..=end {
+    entries.push("{\"thread\":" + id + ",\"n\":" + n.to_string() + ",\"text\":\"message\"}")
+  }
+  "{\"last\":200,\"entries\":[" + entries.join(",") + "]}"
+}
+
+fn round_batch(body : Bytes, paths : Array[String]) -> Bytes {
+  let answers : Array[String] = []
+  for get in shared_items(parse_lineage_json(bytes_to_str(body)), "gets") {
+    guard get is base_codec::Json::Str(path) else { panic("expected path") }
+    paths.push(path)
+    answers.push("{\"status\":200,\"body\":" + round_page(path) + "}")
+  }
+  ("{\"answers\":[" + answers.join(",") + "]}").to_bytes()
+}
+
+fn round_history(visible : Bool, mode : String = "") -> Unit {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "round-history")
+  let db = match store::open_account_db(sh.sh, "round-history") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let paths : Array[String] = []
+  let sizes : Array[Int] = []
+  let attempts : Array[String] = []
+  let tr = StationTransport::{
+    request_k: fn(method, path, _, body, done) {
+      if method == "GET" && mode == "each" {
+        paths.push(path)
+        done(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: round_page(path).to_bytes() }))
+        return
+      }
+      ses_must(method == "POST" && path == "/batch", path)
+      if mode != "" && sizes.length() > 0 {
+        attempts.push(bytes_to_str(body))
+        if attempts.length() == 1 {
+          if mode == "preempt" { return }
+          let status = if mode == "each" { 404 } else { 500 }
+          done(effect::Exit::Succeeded(HttpReply::{ status, headers: [], body: "{\"error\":\"no route POST\"}".to_bytes() }))
+          return
+        }
+      }
+      let reply = round_batch(body, paths)
+      sizes.push(reply.length())
+      done(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: reply }))
+    },
+    stream_k: fn(_, _, _, k) -> Unit { k(effect::Exit::Succeeded(())) },
+  }
+  let core = ClientCore::new(OPS_WS, DL_ST, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("round")
+  core.init_client_reporting(base_codec::json_obj([]))
+  let _ = dl_call(core, 1, "client.reports", "{\"on\":true}")
+  core.attach_station_transport(DL_ST, tr, workspace=OPS_WS)
+  core.note_station_link(DL_ST, ConnectionState::Connected)
+  for id in 1..=7 {
+    let params = [base_codec::json_str(DL_ST), base_codec::json_int(id)]
+    mt_run(db, "INSERT INTO thread(station,id,listed,last,unread,sort_at,json) VALUES (?1,?2,1,200,?2=7,?2,'{}')", params~)
+    let bounds = if id == 1 { "BETWEEN 1 AND 150" } else { "BETWEEN 151 AND 200" }
+    mt_run(db, "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<200) INSERT INTO entry(station,thread,n,json) SELECT ?,?,n,'{}' FROM seq WHERE n " + bounds, params~)
+  }
+  if !visible { core.history_focus(base_codec::json_obj([("workspace", base_codec::json_str("other-ws"))])) }
+  core.history_catching_from(DL_ST, false)
+  core.history_start(DL_ST)
+  core.history_tally(DL_ST)
+  rt.advance(0)
+  let link = core.history_link(DL_ST)
+  let spans = first_round_spans(core)
+  ses_must(link.first_done == 1 && spans.length() == 1 && link.catching.is_none(), "first round closed")
+  ses_must(paths.length() > 0 && paths[0] == "/threads/1/entries?after=150&limit=50", paths.join("|"))
+  ses_must(present::hw_num(spans[0], "stillfail.round.batch.requests") == Some(1.0) &&
+    present::hw_num(spans[0], "stillfail.round.batch.bytes") == Some(sizes[0].to_double()), base_codec::json_stringify(spans[0]))
+  if !visible {
+    ses_must(paths.length() == 1 && link.rest.length() == 6 && link.rest_owed, "offscreen " + paths.join("|"))
+    if mode != "" {
+      // The gap planner emits Range. Exercise the equivalent Before on one deferred thread.
+      let first = link.rest.shift()
+      guard first is HistoryRead::Entries(id, TRead::Range(_, 150, _)) else { panic(first.path()) }
+      let older = HistoryRead::Entries(id, TRead::Before(151))
+      ses_must(history_is_backward_backfill(older), "before is deferred")
+      link.rest.put_front([older])
+    }
+    core.history_focus(base_codec::json_obj([("workspace", base_codec::json_str(OPS_WS))]))
+    rt.advance(0)
+    if mode == "retry" {
+      ses_must(attempts.length() == 1 && paths.length() == 1, "retry waits")
+      rt.advance(HISTORY_RETRY_MS)
+    }
+    if mode == "preempt" {
+      ses_must(attempts.length() == 1 && paths.length() == 1, "idle request held")
+      guard core.station_sync(DL_ST) is Some(sy) else { panic("missing lane") }
+      // Keep foreground demand live until the idle waiter has observed it and returned its batch.
+      let end_foreground = sy.lane.foreground_begin()
+      rt.advance(0)
+      ses_must(link.idle_cut.is_none() && link.rest.length() == 6 && attempts.length() == 1, "idle batch requeued")
+      end_foreground()
+      rt.advance(0)
+    }
+    if mode == "each" {
+      ses_must(attempts.length() == 1 && link.batch_refused.is_some(), "legacy GET fallback")
+    } else if mode != "" {
+      ses_must(attempts.length() >= 2 && attempts[0] == attempts[1], "same batch resumed " + mode)
+    }
+    if mode != "" { ses_must(paths.join("|").contains("before=151"), "Before delivered") }
+  }
+  ses_must(paths.length() == 19 && !link.rest_owed && link.rest.length() == 0, paths.join("|"))
+  let complete = mt_rows(db, "SELECT thread FROM entry GROUP BY thread HAVING min(n)=1 AND max(n)=200 AND count(*)=200")
+  ses_must(complete.length() == 7, "all threads complete")
+  core.stop()
+  sh.dispose()
+}
+
+test "first round: only tails count, older holes drain on focus and while visible" {
+  round_history(false)
+  round_history(true)
+}
+
+test "first round: peer rows cannot return to Hub and omitted confirmation blocks a Hub upgrade" {
+  for delta in [true, false] {
+    for peer in [true, false] {
+      let c = MssCase::{ before: [ses_shared_row(0)], truth: mss_rows(0, 2, 2), delta, selves: ["alice@example.com"] }
+      let r = mss_open(effect::Runtime::new(), "round-default", c, peer~)
+      let source = r.sy.shared_read_fence()
+      r.sy.set_serving_link_getter(fn() -> (Int, Int64) { if peer { (0, 0L) } else { (1, 5L) } })
+      let dest = r.sy.shared_read_fence()
+      ses_must(source != dest && shared_read_fence_compatible(source, dest, false) == !peer, "direction")
+      if peer {
+        let _ = pcb_ok(r.ev.apply_marks_to_db(mss_marks(c.selves), true, shared_fence=dest, pending_auth_confirm=false))
+      } else {
+        let _ = pcb_ok(r.ev.apply_marks_to_db(mss_marks(c.selves), true, shared_fence=dest))
+      }
+      ses_must(r.ev.shared_refetch && !r.ev.has_staged_shared() && mt_rows(r.ev.db, "SELECT id FROM chat WHERE id='sh-1'").length() == 0, "staged rows rejected")
+      r.sh.dispose()
+    }
+  }
+}
+
+test "first round: deferred Range and Before drain after legacy fallback, retry and preemption" {
+  for mode in ["each", "retry", "preempt"] { round_history(false, mode~) }
+}

@@ -3,13 +3,37 @@ import { header } from "./compat";
 import { EVENTS_PROTOCOLS, sockets, type Delivery } from "./directory";
 import type { Env } from "./env";
 import { noted, type SpanNotes } from "./tracing";
+import { normalizeClassicPrefs } from "./classic";
+import { isExperimentalKey, MAX_EXPERIMENTAL_KEYS, normalizeExperimentalPrefs } from "./experimental";
 import { coordinatePersonal, extendReplacedRevoke, personalHead, PersonalLockRefused, validateExternalRetired, type PersonalEntry } from "./personal-lock";
-import type { LockHead } from "./types";
-import { ACCESS_TTL_SEC, REFRESH_RETRY_SEC, SESSION_IDLE_SEC, SESSION_TTL_SEC, bearerToken, denied, digest, limited, minuteLeft, nowSeconds, randomSecret, readJson, reply, seal, signToken, unseal, validId, verifyToken, type Claims, type Identity, type Tokens } from "./auth";
+import { CLASSIC_SWITCH_IDS, type ClassicPrefs, type ClassicState, type ExperimentalPrefs, type ExperimentalState, type LockHead } from "./types";
+import { ACCESS_TTL_SEC, REFRESH_RETRY_SEC, clock, SESSION_IDLE_SEC, SESSION_TTL_SEC, bearerToken, denied, digest, limited, minuteLeft, nowSeconds, randomSecret, readJson, reply, seal, signToken, unseal, validId, verifyToken, type Claims, type EmailProof, type Identity, type Tokens } from "./auth";
 
 const LIMITS = { sessions: 16, requestsPerMinute: 120, credentialsPerMinute: 360 };
 /** What of an account moves into another cloud (moveExport). */
-const MOVED_KEYS = ["account", "personal-lock", "personal-lock-external-retired", "beta"];
+const MOVED_KEYS = ["account", "personal-lock", "personal-lock-external-retired", "beta", "user-classic", "user-experimental"];
+const CLASSIC_KEY_SET: ReadonlySet<string> = new Set(CLASSIC_SWITCH_IDS);
+const USER_CLASSIC_KEY = "user-classic";
+const MAX_CLASSIC_RECENT_OPS = 64;
+const MAX_CLASSIC_OP_ID_LEN = 128;
+type StoredClassicState = ClassicState & { recent_ops?: string[] };
+const USER_EXPERIMENTAL_KEY = "user-experimental";
+const MAX_EXPERIMENTAL_RECENT_OPS = 64;
+const MAX_EXPERIMENTAL_OP_ID_LEN = 128;
+type StoredExperimentalState = ExperimentalState & { recent_ops?: string[] };
+
+function normalizeClassicOps(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item === "string" && item.length > 0 && item.length <= MAX_CLASSIC_OP_ID_LEN && !seen.has(item)) {
+      seen.add(item);
+      out.push(item);
+    }
+  }
+  return out.length > MAX_CLASSIC_RECENT_OPS ? out.slice(out.length - MAX_CLASSIC_RECENT_OPS) : out;
+}
 /** Per-root KV key prefix for retired personal-lock chains (monotonic, never FIFO-evicted). */
 const REPLACED_ROOT_PREFIX = "personal-lock-root:";
 /** Cap on external (never-active-in-Cloud) retired roots stored per account to bound KV growth without evicting existing tombstones. */
@@ -33,7 +57,14 @@ type Session = {
   retry?: Retry;
   /** When it last rotated (absent before it first did, and in sessions from before it was kept). */
   rotated?: number;
+  /** One another app approved (`Handover`): which time of asking for it made its credential. */
+  issue?: number;
 };
+/** A session made for a device another app of the person's let in (login.ts `approveDevice`): the session that did, and
+ * which time this is that the attempt asks for it. An attempt asks again only where the answer before never went out. */
+export type Handover = { approvedBy: string; issue: number };
+/** Whose a refresh credential is (`confirmRefresh`): its session, its account, and whether that has all its sessions. */
+export type Confirmed = { sid: string; identity: Identity; full: boolean };
 type AccountData = Identity & { blocked: boolean; sessions: Session[]; ended?: Ended[] };
 /** What `live` says of an access token: its session is live, over its requests a minute, or not let in where it asks. */
 export type Live = boolean | "limited" | "not_beta";
@@ -41,7 +72,28 @@ export type Live = boolean | "limited" | "not_beta";
  * One account's sessions, and its devices' `/v1/events` sockets (hibernatable, so idle ones cost nothing), on which
  * what the Directory tells it is sent (directory.ts #deliver). What it may reach is the Directory's business.
  */
+/** One of the person's apps in front (`POST /v1/presence`), as a push asks of it (push.ts `quieted`). */
+export interface ActivePresence {
+  sid: string;
+  app: PresenceApp;
+  workspace: string | null;
+  /** The chat it shows, `<workspace>/<station>/<session>`; null on any other page. */
+  chat: string | null;
+}
+export type PresenceApp = "desktop" | "web" | "android" | "ios";
+const PRESENCE_APPS: ReadonlySet<string> = new Set(["desktop", "web", "android", "ios"]);
+/** How long an app's word that it is in front holds without being said again (it says it every minute while it is). */
+const PRESENCE_KEEP_MS = 90_000;
+/** How often one account's apps may say where they are in a minute, apart from its account system's quota. */
+const PRESENCE_PER_MINUTE = 120;
+
 export class Account extends DurableObject<Env> {
+  /**
+   * Which of its sign-ins' apps are in front now, by session, kept in memory alone: never stored (nothing waits behind
+   * the storage's gate for it) and never the Directory's. An object evicted forgets it, and pushes go as if none were.
+   */
+  #active = new Map<string, ActivePresence & { focused: boolean; expiresAt: number }>();
+  #presenceMinute = { minute: -1, count: 0 };
   /** How many times it was told whether it is let into the test channel while this object lives (`beta`). */
   #betaTold = 0;
   /** Events sockets opening now (the Directory counts them already: `events`), and what it was told for them meanwhile. */
@@ -329,7 +381,179 @@ export class Account extends DurableObject<Env> {
     }
   }
 
-  #broadcastEvent(event: { type: "personal_lock"; head: LockHead | null }): void {
+  #storedClassicState(): { classic: ClassicPrefs; rev: number; recent_ops: string[] } {
+    const stored = this.ctx.storage.kv.get<StoredClassicState>(USER_CLASSIC_KEY);
+    if (!stored || typeof stored.rev !== "number" || !Number.isFinite(stored.rev) || stored.rev < 0) {
+      return { classic: {}, rev: 0, recent_ops: [] };
+    }
+    return {
+      classic: normalizeClassicPrefs(stored.classic),
+      rev: Math.floor(stored.rev),
+      recent_ops: normalizeClassicOps(stored.recent_ops),
+    };
+  }
+
+  /** The account's synced Classic mode switches (GET /v1/me/classic and `/v1/me`). */
+  classicState(): ClassicState {
+    const cur = this.#storedClassicState();
+    return cur.rev <= 0 ? { classic: {}, rev: 0 } : { classic: cur.classic, rev: cur.rev };
+  }
+
+  /** Merge a per-key Classic mode patch, skipping keys whose `ops[key]` id was already applied, increment `rev` only on change, and notify connected devices. */
+  patchClassic(rawPatch: unknown, rawOps?: unknown): { ok: true; classic: ClassicPrefs; rev: number; changed: boolean } | { ok: false; error: "invalid_classic" } {
+    if (rawPatch === null || typeof rawPatch !== "object" || Array.isArray(rawPatch)) {
+      return { ok: false, error: "invalid_classic" };
+    }
+    let ops: Record<string, string> | undefined;
+    if (rawOps !== undefined) {
+      if (rawOps === null || typeof rawOps !== "object" || Array.isArray(rawOps)) {
+        return { ok: false, error: "invalid_classic" };
+      }
+      const opsObj = rawOps as Record<string, unknown>;
+      ops = {};
+      for (const key of Object.keys(opsObj)) {
+        if (!CLASSIC_KEY_SET.has(key)) return { ok: false, error: "invalid_classic" };
+        const opId = opsObj[key];
+        if (typeof opId !== "string" || opId.length === 0 || opId.length > MAX_CLASSIC_OP_ID_LEN) {
+          return { ok: false, error: "invalid_classic" };
+        }
+        ops[key] = opId;
+      }
+    }
+    const patch = rawPatch as Record<string, unknown>;
+    const keys = Object.keys(patch);
+    for (const key of keys) {
+      if (!CLASSIC_KEY_SET.has(key)) return { ok: false, error: "invalid_classic" };
+      const value = patch[key];
+      if (typeof value !== "boolean" && value !== null) return { ok: false, error: "invalid_classic" };
+    }
+    const cur = this.#storedClassicState();
+    const seenOps = new Set(cur.recent_ops);
+    const nextOps = [...cur.recent_ops];
+    const merged: Record<string, unknown> = { ...cur.classic };
+    let opsChanged = false;
+    for (const key of keys) {
+      const opId = ops && typeof ops[key] === "string" ? ops[key] : undefined;
+      if (opId && seenOps.has(opId)) continue;
+      if (patch[key] === true) merged[key] = true;
+      else delete merged[key];
+      if (opId) {
+        seenOps.add(opId);
+        nextOps.push(opId);
+        opsChanged = true;
+      }
+    }
+    if (nextOps.length > MAX_CLASSIC_RECENT_OPS) {
+      nextOps.splice(0, nextOps.length - MAX_CLASSIC_RECENT_OPS);
+    }
+    const next = normalizeClassicPrefs(merged);
+    const makeRecord = (classic: ClassicPrefs, rev: number): StoredClassicState =>
+      nextOps.length > 0 ? { classic, rev, recent_ops: nextOps } : { classic, rev };
+    const changed = CLASSIC_SWITCH_IDS.some((key) => Boolean(cur.classic[key]) !== Boolean(next[key]));
+    if (!changed) {
+      if (opsChanged) {
+        this.ctx.storage.kv.put(USER_CLASSIC_KEY, makeRecord(cur.classic, cur.rev));
+      }
+      return { ok: true, classic: cur.classic, rev: cur.rev, changed: false };
+    }
+    const rev = cur.rev + 1;
+    this.ctx.storage.kv.put(USER_CLASSIC_KEY, makeRecord(next, rev));
+    this.#broadcastEvent({ type: "classic", classic: next, rev });
+    return { ok: true, classic: next, rev, changed: true };
+  }
+
+  #storedExperimentalState(): { experimental: ExperimentalPrefs; rev: number; recent_ops: string[] } {
+    const stored = this.ctx.storage.kv.get<StoredExperimentalState>(USER_EXPERIMENTAL_KEY);
+    if (!stored || typeof stored.rev !== "number" || !Number.isFinite(stored.rev) || stored.rev < 0) {
+      return { experimental: {}, rev: 0, recent_ops: [] };
+    }
+    return {
+      experimental: normalizeExperimentalPrefs(stored.experimental),
+      rev: Math.floor(stored.rev),
+      recent_ops: normalizeClassicOps(stored.recent_ops),
+    };
+  }
+
+  /** The account's synced Experimental switches (GET /v1/me/experimental and `/v1/me`). */
+  experimentalState(): ExperimentalState {
+    const cur = this.#storedExperimentalState();
+    return cur.rev <= 0 ? { experimental: {}, rev: 0 } : { experimental: cur.experimental, rev: cur.rev };
+  }
+
+  /** Merge a per-key Experimental switch patch, preserving explicit `true`/`false`, skipping seen `ops[key]` ids, bumping `rev` only on change. */
+  patchExperimental(rawPatch: unknown, rawOps?: unknown): { ok: true; experimental: ExperimentalPrefs; rev: number; changed: boolean } | { ok: false; error: "invalid_experimental" } {
+    if (rawPatch === null || typeof rawPatch !== "object" || Array.isArray(rawPatch)) {
+      return { ok: false, error: "invalid_experimental" };
+    }
+    let ops: Map<string, string> | undefined;
+    if (rawOps !== undefined) {
+      if (rawOps === null || typeof rawOps !== "object" || Array.isArray(rawOps)) {
+        return { ok: false, error: "invalid_experimental" };
+      }
+      const opsObj = rawOps as Record<string, unknown>;
+      ops = new Map<string, string>();
+      for (const key of Object.keys(opsObj)) {
+        if (!isExperimentalKey(key)) return { ok: false, error: "invalid_experimental" };
+        const opId = opsObj[key];
+        if (typeof opId !== "string" || opId.length === 0 || opId.length > MAX_EXPERIMENTAL_OP_ID_LEN) {
+          return { ok: false, error: "invalid_experimental" };
+        }
+        ops.set(key, opId);
+      }
+    }
+    const patch = rawPatch as Record<string, unknown>;
+    const keys = Object.keys(patch);
+    for (const key of keys) {
+      if (!isExperimentalKey(key)) return { ok: false, error: "invalid_experimental" };
+      const value = patch[key];
+      if (typeof value !== "boolean" && value !== null) return { ok: false, error: "invalid_experimental" };
+    }
+    const cur = this.#storedExperimentalState();
+    const seenOps = new Set(cur.recent_ops);
+    const nextOps = [...cur.recent_ops];
+    const merged = new Map<string, boolean>();
+    for (const key of Object.keys(cur.experimental)) {
+      if (Object.hasOwn(cur.experimental, key)) merged.set(key, cur.experimental[key]!);
+    }
+    let opsChanged = false;
+    for (const key of keys) {
+      const opId = ops?.get(key);
+      if (opId && seenOps.has(opId)) continue;
+      const value = patch[key];
+      if (value === null) merged.delete(key);
+      else merged.set(key, value as boolean);
+      if (opId) {
+        seenOps.add(opId);
+        nextOps.push(opId);
+        opsChanged = true;
+      }
+    }
+    if (merged.size > MAX_EXPERIMENTAL_KEYS) {
+      return { ok: false, error: "invalid_experimental" };
+    }
+    if (nextOps.length > MAX_EXPERIMENTAL_RECENT_OPS) {
+      nextOps.splice(0, nextOps.length - MAX_EXPERIMENTAL_RECENT_OPS);
+    }
+    const next: ExperimentalPrefs = {};
+    const sortedKeys = [...merged.keys()].sort();
+    for (const key of sortedKeys) next[key] = merged.get(key)!;
+    const makeRecord = (experimental: ExperimentalPrefs, rev: number): StoredExperimentalState =>
+      nextOps.length > 0 ? { experimental, rev, recent_ops: nextOps } : { experimental, rev };
+    const curKeys = Object.keys(cur.experimental);
+    const changed = curKeys.length !== sortedKeys.length || sortedKeys.some((key) => !Object.hasOwn(cur.experimental, key) || cur.experimental[key] !== next[key]);
+    if (!changed) {
+      if (opsChanged) {
+        this.ctx.storage.kv.put(USER_EXPERIMENTAL_KEY, makeRecord(cur.experimental, cur.rev));
+      }
+      return { ok: true, experimental: cur.experimental, rev: cur.rev, changed: false };
+    }
+    const rev = cur.rev + 1;
+    this.ctx.storage.kv.put(USER_EXPERIMENTAL_KEY, makeRecord(next, rev));
+    this.#broadcastEvent({ type: "experimental", experimental: next, rev });
+    return { ok: true, experimental: next, rev, changed: true };
+  }
+
+  #broadcastEvent(event: { type: "personal_lock"; head: LockHead | null } | { type: "classic"; classic: ClassicPrefs; rev: number } | { type: "experimental"; experimental: ExperimentalPrefs; rev: number } | { type: "login_sessions" }): void {
     const frame = JSON.stringify(event);
     for (const ws of this.#liveSockets()) this.#send(ws, [frame]);
     if (this.#opening > 0) this.#toldMeanwhile.push(frame);
@@ -374,13 +598,23 @@ export class Account extends DurableObject<Env> {
 
   /** `shared`: an account several people sign in to (App Store review's, password.ts): a new session ends its oldest
    * when there are as many as it may have, rather than being refused. */
-  async create(identity: Identity, id: string, name: string, shared = false): Promise<Response> {
+  async create(identity: Identity, id: string, name: string, shared = false, proof?: EmailProof, handover?: Handover): Promise<Response> {
     return this.ctx.blockConcurrencyWhile(async () => {
       const now = nowSeconds();
-      const data = this.data() ?? { ...identity, blocked: false, sessions: [] };
+      const existing = this.data();
+      if (!existing) {
+        const profile = await this.env.DIRECTORY.getByName("primary").identityProfile(identity.sub);
+        if (profile?.blocked) return reply({ error: "account_blocked" }, 403);
+      }
+      const data = existing ?? { ...identity, blocked: false, sessions: [] };
       if (data.sub !== identity.sub || !validId(id) || name.length > 80) return denied();
       if (data.blocked) return reply({ error: "account_blocked" }, 403);
       await this.prune(data);
+      // (before the sessions are counted: the one asked for again may be the last there is room for)
+      if (handover) {
+        const again = await this.handedOver(data, id, handover);
+        if (again) return again;
+      }
       if (shared)
         for (const old of [...data.sessions].sort((a, b) => a.created - b.created).slice(0, Math.max(0, data.sessions.length - LIMITS.sessions + 1)))
           await this.revoke(data, old.id, "removed");
@@ -390,7 +624,7 @@ export class Account extends DurableObject<Env> {
       data.email = identity.email;
       data.name = identity.name || data.name;
       data.picture = identity.picture || data.picture;
-      await this.env.DIRECTORY.getByName("primary").upsertUser({ ...identity, name: data.name, picture: data.picture });
+      await this.env.DIRECTORY.getByName("primary").upsertUser({ ...identity, name: data.name, picture: data.picture }, proof);
       const session: Session = {
         id,
         name,
@@ -399,14 +633,78 @@ export class Account extends DurableObject<Env> {
         idle: now + SESSION_IDLE_SEC,
         generation: 0,
         refreshHash: "",
+        ...(handover ? { issue: handover.issue } : {}),
       };
       const tokens = await this.mint(data, session);
       session.refreshHash = await digest(tokens.refresh_token);
       data.sessions.push(session);
       this.save(data);
+      this.#broadcastEvent({ type: "login_sessions" });
       await this.schedule(data);
       return reply(tokens);
     });
+  }
+
+  /**
+   * A session another app approved, asked for: what to answer where it is not simply to be made. The one there already
+   * is told apart in this order, as a late ask from before must neither end nor change the one the device has: ended
+   * meanwhile, in use, or made by this ask or a later one. Only then whether whoever approved it is still signed in
+   * (`prune` ran: expired or idle is not), and one whose credential never went out is given another in its place.
+   * The Directory is told of neither: it refuses by the session's id, the new credential with the old.
+   */
+  private async handedOver(data: AccountData, id: string, { approvedBy, issue }: Handover): Promise<Response | null> {
+    const made = data.sessions.find((s) => s.id === id);
+    if (!made && data.ended?.some((e) => e.id === id)) return denied();
+    if (made && (made.generation > 0 || made.rotated !== undefined)) return reply({ error: "session_in_use" }, 409);
+    if (made && issue <= (made.issue ?? 0)) return reply({ error: "login_superseded" }, 409);
+    if (!data.sessions.some((s) => s.id === approvedBy)) {
+      if (made) {
+        data.sessions = data.sessions.filter((s) => s !== made);
+        data.ended = [...(data.ended ?? []), { id, at: nowSeconds(), why: "removed" as const }].slice(-ENDED_KEPT);
+        this.save(data);
+        this.#broadcastEvent({ type: "login_sessions" });
+        await this.schedule(data);
+      }
+      return denied();
+    }
+    if (!made) return null;
+    const tokens = await this.mint(data, made);
+    made.refreshHash = await digest(tokens.refresh_token);
+    made.issue = issue;
+    this.save(data);
+    return reply(tokens);
+  }
+
+  /** A session whose credential never went out (login.ts `revokeApproval`) let go of, and never made by an ask still on
+   * its way. */
+  async discard(id: string): Promise<void> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const data = this.data();
+      if (!data) return;
+      if (data.sessions.some((s) => s.id === id)) await this.revoke(data, id, "removed");
+      else {
+        data.ended = [...(data.ended ?? []), { id, at: nowSeconds(), why: "removed" as const }].slice(-ENDED_KEPT);
+        this.save(data);
+      }
+      await this.schedule(data);
+    });
+  }
+
+  /** Whose refresh credential `token` is, where it is its session's current one; null for any other. It only reads: one
+   * rotated already is no reuse here, and ends nothing. */
+  async confirmRefresh(token: string): Promise<Confirmed | null> {
+    const claims = await verifyToken(this.env, token, "refresh");
+    if (!claims) return null;
+    const hash = await digest(token);
+    const data = this.data();
+    const session = this.session(data, claims);
+    if (!data || !session || session.refreshHash !== hash || session.generation !== claims.gen) return null;
+    const now = nowSeconds();
+    return {
+      sid: session.id,
+      identity: { sub: data.sub, email: data.email, name: data.name, picture: data.picture },
+      full: data.sessions.filter((s) => s.expires > now && s.idle > now).length >= LIMITS.sessions,
+    };
   }
 
   async refresh(token: string, requestId: string): Promise<Response> {
@@ -478,8 +776,12 @@ export class Account extends DurableObject<Env> {
     const ending = id ? data.sessions.filter((s) => s.id === id) : data.sessions;
     data.ended = [...(data.ended ?? []), ...ending.map((s) => ({ id: s.id, at: now, why }))].slice(-ENDED_KEPT);
     data.sessions = id ? data.sessions.filter((s) => s.id !== id) : [];
+    if (id) this.#active.delete(id);
+    else this.#active.clear();
     this.save(data);
-    this.#liveSockets();
+    // (to the devices left: the sockets of what ended are closed first)
+    if (ending.length > 0) this.#broadcastEvent({ type: "login_sessions" });
+    else this.#liveSockets();
     await this.env.DIRECTORY.getByName("primary").revokeSessions(data.sub, id ? [id] : null);
   }
 
@@ -526,6 +828,7 @@ export class Account extends DurableObject<Env> {
     // Keep the ended ids until the Directory has taken them: a failed call must leave the next alarm able to retry.
     await this.env.DIRECTORY.getByName("primary").revokeSessions(data.sub, ended);
     this.save(data);
+    this.#broadcastEvent({ type: "login_sessions" });
   }
   private async schedule(data: AccountData) {
     const deadlines = data.sessions.flatMap((s) => [s.expires, s.idle]);
@@ -553,6 +856,13 @@ export class Account extends DurableObject<Env> {
     if (testChannel && !(await this.beta(claims.sub))) return "not_beta";
     const bucket = quota === "credential" ? "quota-credential" : quota ? "quota-lock" : "quota";
     return this.charge(bucket, requestId) ? true : "limited";
+  }
+
+  /** Read-only status and profile for scoped identity assertions (never creates an account or session). */
+  identityStatus(): { blocked: boolean; name: string; picture: string } | null {
+    const data = this.data();
+    if (!data) return null;
+    return { blocked: data.blocked, name: data.name ?? "", picture: data.picture ?? "" };
   }
 
   /** Whether an access token's session is still live, not charged to the account's requests a minute: for what has
@@ -688,11 +998,69 @@ export class Account extends DurableObject<Env> {
 
   /** Its last socket gone: the Directory need not tell it what is for them (the latest opening's, so not one after). */
   async #closed(gone: WebSocket): Promise<void> {
+    // (an app whose events socket went is not in front any more, unless the same sign-in keeps another open)
+    const goneSid = (gone.deserializeAttachment() as { sid?: string } | null)?.sid;
+    if (goneSid && !this.ctx.getWebSockets().some((ws) => ws !== gone && ws.readyState === WebSocket.OPEN && (ws.deserializeAttachment() as { sid?: string } | null)?.sid === goneSid)) this.#active.delete(goneSid);
     if (this.ctx.getWebSockets().some((ws) => ws !== gone && ws.readyState === WebSocket.OPEN)) return;
     this.#lastSeenAt = null;
     const { sub } = gone.deserializeAttachment() as { sub: string };
     const gen = this.ctx.storage.kv.get<number>("events-gen");
     if (gen !== undefined) await this.env.DIRECTORY.getByName("primary").closed(sub, gen);
+  }
+
+  /**
+   * `POST /v1/presence` (api.ts): a desktop or web app says it is in front (`focused`, the workspace and chat it shows)
+   * or not any more. Held in memory for PRESENCE_KEEP_MS, gone at once as it says it is not, as its session ends or its
+   * last events socket closes. Its own minute's budget, never the account system's. An HTTP status: 204, 400, 401 or 429.
+   */
+  presence(claims: Pick<Claims, "sub" | "sid">, input: Record<string, unknown>): number {
+    if (!this.session(this.data(), claims)) return 401;
+    const now = clock.now();
+    const minute = Math.floor(now / 60_000);
+    if (this.#presenceMinute.minute !== minute) this.#presenceMinute = { minute, count: 0 };
+    if (++this.#presenceMinute.count > PRESENCE_PER_MINUTE) return 429;
+    if (typeof input.focused !== "boolean" || typeof input.app !== "string" || !PRESENCE_APPS.has(input.app)) return 400;
+    const short = (v: unknown, most: number): string | null => (typeof v === "string" && v.length > 0 && v.length <= most ? v : null);
+    if (!input.focused) {
+      this.#active.delete(claims.sid);
+      return 204;
+    }
+    this.#active.set(claims.sid, {
+      sid: claims.sid,
+      app: input.app as PresenceApp,
+      focused: true,
+      workspace: short(input.workspace, 64),
+      chat: short(input.chat, 700),
+      expiresAt: now + PRESENCE_KEEP_MS,
+    });
+    return 204;
+  }
+
+  /** Its apps in front now (`presence`), those not said again within PRESENCE_KEEP_MS let go: what a push asks (push.ts). */
+  activePresence(): ActivePresence[] {
+    const now = clock.now();
+    const out: ActivePresence[] = [];
+    for (const [sid, a] of this.#active) {
+      if (a.expiresAt <= now) this.#active.delete(sid);
+      else out.push({ sid: a.sid, app: a.app, workspace: a.workspace, chat: a.chat });
+    }
+    return out;
+  }
+
+  /** Active sign-in sessions for operator console reads (read-only, never exposes tokens). */
+  adminSessions(): { id: string; name: string; created_at: number; expires_at: number; refresh_expires_at: number }[] {
+    const data = this.data();
+    if (!data) return [];
+    const now = nowSeconds();
+    return data.sessions
+      .filter((s) => s.expires > now && s.idle > now)
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        created_at: s.created,
+        expires_at: s.expires,
+        refresh_expires_at: s.idle,
+      }));
   }
 
   async fetch(request: Request): Promise<Response> {

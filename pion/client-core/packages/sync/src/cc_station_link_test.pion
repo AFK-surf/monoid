@@ -82,7 +82,7 @@ test "link: a side too old kept of a link its stream said nothing of yet: the ch
   let core = lt_core(rt, st)
   // (known of the host's link alone, `told: false`, answered 426 as its stream opened: the chat's own `link` with
   // what is kept of why, `cause` and `old`)
-  core.station_links.set(DL_ST, StationLinkSeen::{ state: "error", last: None, cause: None, message: Some("client too old"), old: Some("app"), retrying: false, told: false, misses: 1, retry_at: None, down_at: None })
+  core.station_links.set(DL_ST, StationLinkSeen::{ state: "error", last: None, cause: None, message: Some("client too old"), old: Some("app"), retrying: false, told: false, misses: 1, retry_at: None, down_at: None, let_go: false, net_only: false, late: 0, opening: false })
   let shown = lt_chat(core, 1)
   lt_must(shown.contains("\"old\":\"app\""), "which side is too old on the chat's link: " + shown)
 }
@@ -125,7 +125,7 @@ test "link: coming back, refused for a lock with its words, then up: the chat, t
   ev.link.woken()
   core.note_station_link(DL_ST, ConnectionState::Connecting)
   let tried = lt_chat(core, 8)
-  lt_must(tried.contains("\"link\":{\"state\":\"connecting\",\"message\":\"" + words + "\",\"retrying\":true}") && tried.contains("\"offline\":true"), "tried again: " + tried)
+  lt_must(tried.contains("\"link\":{\"state\":\"connecting\",\"message\":\"" + words + "\",\"retrying\":true,\"cause\":\"lock\"}") && tried.contains("\"offline\":true"), "tried again: " + tried)
   lt_must(tried.contains("\"connection\":{\"tone\":\"busy\""), "said coming back: " + tried)
   let tried_page = lt_station(core, 12)
   lt_must(tried_page.contains("\"link\":{\"state\":\"connecting\",\"message\":\"" + words + "\",\"retrying\":true}"), "the station's page turning its 重试: " + tried_page)
@@ -213,16 +213,49 @@ test "chats: a row whose chat's move failed says so till let be, on the list as 
   lt_must(lt_page(core, 18, row_topic).contains("\"error\":\"refused\",\"at\":6000}"), "chatRow newer failure said again")
 }
 
-test "chats grouped by project: each group's row whose chat's move failed says so, as the days' rows do" {
+test "a chat this device made is let be, moved and stopped by its real session, whatever key its page keeps" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sim = SimAccountDb::new(rt)
+  sim.user_version = Some(store::schema_version())
+  let db = match sql::Sql::open(sim.sh, "acct-made-move") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(_) => panic("open failed") }
+  let st = ChStation::new()
+  let core = ClientCore::new(CH_WS, ch_st("st1"), rt, db, st.transport(), fn() -> Unit { () })
+  let _ = core.set_db_account_sub("u-alice")
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  core.set_online(true)
+  let _ = store::upsert_workspace(core.db, CH_WS, "{\"id\":\"" + CH_WS + "\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"}]}")
+  let at = ch_st("st1")
+  core.attach_station_transport(at, st.transport())
+  match core.local_outbox.ask_new_chat(rt, "new:mk-9", base_codec::json_obj([("runtime", base_codec::json_str("claude"))]), 1L, at) { Ok(_) => (); Err(e) => panic(e) }
+  let _ = rt.run_ready()
+  st.answer("POST", "/sessions", 200, "{\"key\":\"c-made-9\",\"thread\":{\"id\":9}}")
+  let _ = rt.run_ready()
+  let said = dl_call(core, 1, "chat.dismissMoveFailed", "{\"station\":\"" + at + "\",\"session\":\"new:mk-9\",\"at\":5000}")
+  lt_must(said == "{\"id\":1,\"ok\":null}", "let be: " + said)
+  let kept = match store::get_meta(core.db, "moveFailedDismissed") { sql::SqlResult::Ok(Some(v)) => v; _ => "" }
+  lt_must(kept.contains("\"c-made-9\"") && !kept.contains("new:"), "kept under the session the station fails: " + kept)
+  ch_overview(core, "st1", "{\"features\":[\"stationMove\",\"lightMove\"],\"move\":{\"offered\":true}}")
+  let _ = core.handle_wire("{\"id\":2,\"call\":\"move.start\",\"params\":{\"station\":\"" + at + "\",\"module\":\"chats\",\"item\":\"new:mk-9\",\"to\":\"st2\",\"files\":\"without\"}}")
+  let _ = rt.run_ready()
+  let moved = st.body_of("POST", "/move")
+  lt_must(moved.contains("c-made-9") && !moved.contains("new:"), "moved: " + moved)
+  let _ = core.handle_wire("{\"id\":3,\"call\":\"move.stop\",\"params\":{\"station\":\"" + at + "\",\"item\":\"new:mk-9\"}}")
+  let _ = rt.run_ready()
+  let stopped = st.body_of("POST", "/move/stop")
+  lt_must(stopped.contains("c-made-9") && !stopped.contains("new:"), "stopped: " + stopped)
+}
+
+test "chats grouped as the Arc sidebar: a row whose chat's move failed says so, as the days' rows do" {
   let rt = effect::Runtime::new()
   let st = FileStation::new()
   let core = lt_core(rt, st)
   let overview = "{\"id\":\"st1\",\"name\":\"Tokyo\",\"move\":{\"chats\":[],\"failed\":[{\"sessions\":[\"k-1\"],\"to\":\"st2\",\"toName\":\"Pine\",\"error\":\"refused\",\"at\":5000}]}}"
   let _ = store::upsert_station_doc(core.db, DL_ST, "overview", overview, confirmed=Some(1000L))
   let failed = "\"moveFailed\":{\"to\":\"st2\",\"toName\":\"Pine\",\"error\":\"refused\",\"at\":5000}"
-  let _ = core.handle_wire("{\"id\":90,\"call\":\"chats.window\",\"params\":{\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"project\",\"rows\":20,\"group\":\"unclassified\",\"groupRows\":20}}")
-  let grouped = lt_page(core, 1, "{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"project\"}")
-  lt_must(grouped.contains("\"days\":[]") && grouped.contains("\"groups\":[{\"key\":\"unclassified\""), "grouped: " + grouped)
+  let _ = core.handle_wire("{\"id\":90,\"call\":\"chats.window\",\"params\":{\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"arc\",\"rows\":20}}")
+  let grouped = lt_page(core, 1, "{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"arc\"}")
+  lt_must(grouped.contains("\"groups\":["), "grouped: " + grouped)
   lt_must(grouped.contains(failed), "its group's row says its move failed: " + grouped)
   // (the station's words beside its rows, as by time)
   lt_must(grouped.contains("\"stations\":[{\"station\":\"" + DL_ST + "\""), "its stations: " + grouped)

@@ -1,11 +1,11 @@
 // What still.fail's desktop app (Electron's) kept sealed, opened for the app built in its
-// place (scripts/mac-app.sh's stable and beta: its id, its data). apple_core.mm's secure.get takes a key from it the
+// place (scripts/mac-app.sh's stable and beta: its id, its data). core_secure_apple.m's secure.get takes a key from it the
 // first time the core asks for one the Keychain does not have, and seals it there again, as Android's CoreHost does
 // the Kotlin app's. A file of that app's userData/sealed: "SFS1", the `user` byte (1: Touch ID's, opened only when
 // asked for as the person's, and given once they said yes), then Electron's safeStorage sealing of "<user>:<the value
 // in base64url>": Chromium's OSCrypt on macOS ("v10", then AES-128-CBC with PKCS #7 under PBKDF2-HMAC-SHA1 of the
 // password safeStorage keeps in the Keychain, salt "saltysalt", 1003 rounds, 16 bytes; an IV of 16 spaces). Included
-// by apple_core.mm and core/sealed_test.m.
+// by pion/client-core's core_secure_apple.m and electron_sealed_test.m.
 #pragma once
 #import <Foundation/Foundation.h>
 #include <CommonCrypto/CommonCrypto.h>
@@ -55,7 +55,10 @@ static int electron_sealed_open_status(NSData *blob, NSData *password, BOOL user
   CCCryptorStatus cs = CCCrypt(kCCDecrypt, kCCAlgorithmAES128, kCCOptionPKCS7Padding, key, sizeof key, iv, sealed + 3,
                                n - 3, plain.mutableBytes, plain.length, &got);
   electron_sealed_wipe(key, sizeof key);
-  if (cs != kCCSuccess) {
+  // (CCCrypt answers success for text whose padding is wrong, a file cut at a block's end, and macOS 27.3's for a last
+  // block cut short too, which it drops: sealed text is whole blocks, and PKCS #7 takes 1 to 16 bytes off them)
+  size_t text = n - 3;
+  if (cs != kCCSuccess || text % kCCBlockSizeAES128 != 0 || got >= text || text - got > kCCBlockSizeAES128) {
     electron_sealed_wipe(plain.mutableBytes, plain.length);
     return -1;
   }

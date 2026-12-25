@@ -222,7 +222,7 @@ test "notices: the account going, the workspace dropped or its permissions confi
   core.purge_workspace_memory(CH_WS, [ch_st("st1")])
   ch_must(nr_kinds(core) == "" && !core.notices.heard.knows(ch_st("st1"), None), "dropped")
   // a station not of its view: nothing
-  core.notices_rows_changed(ch_st("st9"), [RowTold::{ counts: None, id: "x", before: None, after: Some(nr_json(nr_row("x", 1, "", 9, true, "agent", "x"))) }], false)
+  core.notices_rows_changed(ch_st("st9"), [RowTold::{ opened: None, counts: None, id: "x", before: None, after: Some(nr_json(nr_row("x", 1, "", 9, true, "agent", "x"))) }], false)
   ch_must(nr_kinds(core) == "" && !core.notices.heard.knows(ch_st("st9"), None), "not kept in sync")
   // the account gone
   nr_listed(core, [nr_row("c1", 7, "", 7, true, "alice@example.com", "back"), nr_row("c2", 8, "run", 3, true, "agent", "on it")])
@@ -280,4 +280,214 @@ test "notices: a bill's notice shown at once, none of a workspace whose permissi
   core.membership.clear_pending_auth_confirm(CH_WS)
   core.station_memory_told(ch_st("st1"), "billed-fallback", data)
   ch_must(nr_shown(core) == "billed:;" && core.notices_items(None).length() == 1 && core.notices_items(None)[0].kind == "billed", "shown and persisted in notices history: " + nr_shown(core))
+}
+
+fn nr_mention_row(id : String, thread : Int, state : String, seq : Int, unread : Bool, by : String, text : String, mine : Bool, muted : Bool, mentioned_seq : Int, read_seq : Int = 0) -> String {
+  let base = nr_row(id, thread, state, seq, unread, by, text)
+  let with_mine = if mine { base } else { base.replace("\"mine\":true", "\"mine\":false") }
+  let extra = (if muted { ",\"muted\":true" } else { "" }) +
+  (if mentioned_seq > 0 { ",\"mentionedSeq\":" + mentioned_seq.to_string() } else { "" }) +
+  (if read_seq > 0 { ",\"readSeq\":" + read_seq.to_string() } else { "" })
+  with_mine.slice(0, with_mine.length() - 1) + extra + "}"
+}
+
+fn nr_inbox_has(core : ClientCore, session : String) -> Bool {
+  core.inbox_state_shown(CH_WS).kept.contains("chat:" + ch_st("st1") + "/" + session)
+}
+
+test "notices: mentioned watermark fires once for muted/non-participating, handles run deferral, generic preview when last!=mentionedSeq, cross-device read + second mention, and never enters inbox" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  let _ = ch_ok(core, 2, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  let _ = ch_topic(core, 90, "{\"topic\":\"notices\"}")
+  let _ = ch_topic(core, 91, "{\"topic\":\"notify\"}")
+  // 1) Cold start (first=true) with mentionedSeq must NOT alert
+  nr_listed(core, [
+    nr_mention_row("c-cold", 10, "", 2, true, "alice@example.com", "hi", true, true, 2),
+    nr_mention_row("c-muted", 11, "", 2, false, "alice@example.com", "old", true, true, 0),
+    nr_mention_row("c-other", 12, "", 2, false, "alice@example.com", "old", false, false, 0),
+    nr_mention_row("c-mine", 13, "", 2, false, "alice@example.com", "old", true, false, 0),
+    nr_mention_row("c-run", 14, "run", 2, false, "alice@example.com", "old", true, false, 0),
+    nr_mention_row("c-gap", 15, "", 3, false, "alice@example.com", "unrelated msg 3", false, true, 0),
+  ])
+  ch_must(nr_kinds(core) == "" && nr_shown(core) == "", "cold start with mentionedSeq must not notify: " + nr_kinds(core) + " / " + nr_shown(core))
+
+  // 2) Muted chat: mentionedSeq 0->3 notifies with real preview and seq=3, does NOT enter inbox
+  nr_told(core, [("chat-shared", nr_mention_row("c-muted", 11, "", 3, true, "alice@example.com", "ping muted", true, true, 3))])
+  ch_must(nr_shown(core) == "message:c-muted;" && core.notices_items(None).length() == 1, "muted mention notifies: " + nr_shown(core))
+  ch_must(!nr_inbox_has(core, "c-muted"), "muted mention must NOT enter inbox")
+  ch_must(core.notices_items(None)[0].seq == Some(3) && core.notices_items(None)[0].url.contains("?message=3"), "notice seq/url must point to mentionedSeq=3")
+
+  // 3) Duplicate same mentionedSeq=3 must NOT fire again; second mention n=5 after read=3 MUST fire
+  nr_told(core, [("chat-shared", nr_mention_row("c-muted", 11, "run", 3, true, "alice@example.com", "ping muted", true, true, 3))])
+  ch_must(core.notices_items(None).length() == 1, "same mentionedSeq=3 must not re-fire")
+  nr_told(core, [("read", "{\"thread\":11,\"n\":3}")])
+  nr_told(core, [("chat-shared", nr_mention_row("c-muted", 11, "", 5, true, "alice@example.com", "ping again", true, true, 5, read_seq=3))])
+  ch_must(core.notices_items(None).length() == 2 && core.notices_items(None)[1].seq == Some(5), "second mention n=5 after read=3 must fire once")
+
+  // 4) Non-participating chat (!mine): standalone `mentioned` SSE after row notifies via tell_row merge
+  nr_told(core, [("chat-shared", nr_mention_row("c-other", 12, "", 4, true, "alice@example.com", "ping other", false, false, 0))])
+  ch_must(core.notices_items(None).length() == 2, "non-participating plain msg does not notify")
+  nr_told(core, [("mentioned", "{\"thread\":12,\"n\":4}")])
+  ch_must(core.notices_items(None).length() == 3 && core.notices_items(None)[2].session == "c-other", "standalone mentioned SSE notifies non-participating chat")
+  ch_must(!nr_inbox_has(core, "c-other"), "non-participating mention must NOT enter inbox")
+
+  // 5) Participating unmuted chat: normal notice fires ONCE (no duplicate) and enters inbox
+  nr_told(core, [("chat-shared", nr_mention_row("c-mine", 13, "", 3, true, "alice@example.com", "ping mine", true, false, 3))])
+  ch_must(core.notices_items(None).length() == 4, "participating unmuted mention notifies once via normal path")
+  ch_must(nr_inbox_has(core, "c-mine"), "participating unmuted mention must enter inbox")
+  // Later standalone mentioned SSE for already-notified seq=3 must NOT duplicate
+  nr_told(core, [("mentioned", "{\"thread\":13,\"n\":3}")])
+  ch_must(core.notices_items(None).length() == 4, "already-notified seq=3 must not duplicate")
+
+  // 6) Participating unmuted chat in `run` state: stays deferred (no immediate mention-only bypass)
+  nr_told(core, [("chat-shared", nr_mention_row("c-run", 14, "run", 3, true, "alice@example.com", "while running", true, false, 3))])
+  ch_must(core.notices_items(None).length() == 4, "participating unmuted run-state chat must stay deferred")
+  nr_told(core, [("chat-shared", nr_mention_row("c-run", 14, "", 3, true, "alice@example.com", "while running", true, false, 3))])
+  ch_must(core.notices_items(None).length() == 5, "deferred participating chat notifies once when run finishes")
+
+  // 7) last.seq != mentionedSeq: generic preview (never impersonate unrelated last message) and link seq = mentionedSeq
+  nr_told(core, [("mentioned", "{\"thread\":15,\"n\":6}")])
+  ch_must(core.notices_items(None).length() == 6, "mentioned SSE ahead of last.seq fires once")
+  let gap_n = core.notices_items(None)[5]
+  ch_must(gap_n.seq == Some(6) && gap_n.url.contains("?message=6"), "gap notice links to mentionedSeq=6")
+  ch_must(!gap_n.body.contains("unrelated msg 3"), "gap notice must not impersonate unrelated msg 3: " + gap_n.body)
+  // When chat-shared for seq=6 arrives later, must NOT double-fire
+  nr_told(core, [("chat-shared", nr_mention_row("c-gap", 15, "", 6, true, "alice@example.com", "actual msg 6", false, true, 6))])
+  ch_must(core.notices_items(None).length() == 6, "late chat-shared for already-notified mentionedSeq=6 must not duplicate")
+}
+
+test "sync: shared row mentionedSeq watermark projection on cold start, SSE-before-row, same-burst, and read clear" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  let _ = ch_topic(core, 95, "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}")
+  let marks_init = nr_json("{\"reads\":{},\"kept\":[],\"hidden\":[],\"muted\":[],\"mentioned\":{},\"pins\":{},\"selves\":[\"lin@example.com\"],\"dismissed\":[]}")
+  let _ = core.events.apply_marks_to_db(marks_init, true)
+  // 1) SSE mentioned n=2 arrives before shared row exists
+  nr_told(core, [("mentioned", "{\"thread\":41,\"n\":2}")])
+  let early_base = nr_row("c-early", 41, "", 2, true, "alice@example.com", "hello")
+  let early_shared = early_base.slice(0, early_base.length() - 1) + ",\"mineOf\":[\"alice@example.com\"],\"said\":{\"n\":2,\"other\":2,\"authorKind\":\"person\",\"author\":\"alice@example.com\"}}"
+  nr_told(core, [("chat-shared", early_shared)])
+  let rows1 = base_codec::json_stringify(ch_topic(core, 96, "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}"))
+  ch_must(rows1.contains("\"mentionedSeq\":2"), "SSE-before-row must project mentionedSeq:2: " + rows1)
+
+  // 2) Stale read SSE (n=1 < 2) does NOT clear mentionedSeq; read SSE (n=2 >= 2) clears it
+  nr_told(core, [("read", "{\"thread\":41,\"n\":1}")])
+  let rows2 = base_codec::json_stringify(ch_topic(core, 97, "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}"))
+  ch_must(rows2.contains("\"mentionedSeq\":2"), "stale read n=1 must not clear mentionedSeq:2: " + rows2)
+  nr_told(core, [("read", "{\"thread\":41,\"n\":2}")])
+  let rows3 = base_codec::json_stringify(ch_topic(core, 98, "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}"))
+  ch_must(!rows3.contains("\"mentionedSeq\""), "read n=2 must clear mentionedSeq:2: " + rows3)
+
+  // 3) Whole /marks with mentioned:{41:5} and reads:{41:2} lights up; reads:{41:5} clears
+  let marks_on = nr_json("{\"reads\":{\"41\":2},\"kept\":[],\"hidden\":[],\"muted\":[],\"mentioned\":{\"41\":5},\"pins\":{},\"selves\":[\"lin@example.com\"],\"dismissed\":[]}")
+  let _ = core.events.apply_marks_to_db(marks_on, true)
+  let rows4 = base_codec::json_stringify(ch_topic(core, 99, "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}"))
+  ch_must(rows4.contains("\"mentionedSeq\":5"), "whole /marks mentioned:{41:5} > read 2 must show: " + rows4)
+  let marks_off = nr_json("{\"reads\":{\"41\":5},\"kept\":[],\"hidden\":[],\"muted\":[],\"mentioned\":{\"41\":5},\"pins\":{},\"selves\":[\"lin@example.com\"],\"dismissed\":[]}")
+  let _ = core.events.apply_marks_to_db(marks_off, true)
+  let rows5 = base_codec::json_stringify(ch_topic(core, 100, "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}"))
+  ch_must(!rows5.contains("\"mentionedSeq\""), "whole /marks read 5 >= mentioned 5 must clear: " + rows5)
+
+  // 4) Out-of-order SSE: read n=10 arrives BEFORE late mentioned n=10 -> stays hidden (MAX watermark)
+  nr_told(core, [("read", "{\"thread\":41,\"n\":10}")])
+  nr_told(core, [("mentioned", "{\"thread\":41,\"n\":10}")])
+  let rows6 = base_codec::json_stringify(ch_topic(core, 101, "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}"))
+  ch_must(!rows6.contains("\"mentionedSeq\""), "late mentioned n=10 after read n=10 must stay hidden: " + rows6)
+}
+
+test "notices: same-batch mentioned then read (and reverse) emit zero notices, zero popups, zero inbox, and hide @" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  let _ = ch_ok(core, 2, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  let _ = ch_topic(core, 90, "{\"topic\":\"notices\"}")
+  let _ = ch_topic(core, 91, "{\"topic\":\"notify\"}")
+  let _ = ch_topic(core, 92, "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}")
+  nr_listed(core, [
+    nr_mention_row("c-mr", 61, "", 5, true, "alice@example.com", "msg 5", true, true, 0, read_seq=2),
+    nr_mention_row("c-rm", 62, "", 5, true, "alice@example.com", "msg 5", true, true, 0, read_seq=2),
+  ])
+  // Order 1: mentioned(5) BEFORE read(5) in the SAME apply_sse_batch
+  nr_told(core, [
+    ("mentioned", "{\"thread\":61,\"n\":5}"),
+    ("read", "{\"thread\":61,\"n\":5}"),
+  ])
+  // Order 2: read(5) BEFORE mentioned(5) in the SAME apply_sse_batch
+  nr_told(core, [
+    ("read", "{\"thread\":62,\"n\":5}"),
+    ("mentioned", "{\"thread\":62,\"n\":5}"),
+  ])
+  ch_must(core.notices_items(None).length() == 0, "same-batch mentioned+read must emit 0 notices, got " + core.notices_items(None).length().to_string())
+  ch_must(nr_shown(core) == "", "same-batch mentioned+read must show 0 popups: " + nr_shown(core))
+  ch_must(!nr_inbox_has(core, "c-mr") && !nr_inbox_has(core, "c-rm"), "same-batch mentioned+read must not enter inbox")
+  let rows = base_codec::json_stringify(ch_topic(core, 93, "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}"))
+  ch_must(!rows.contains("\"mentionedSeq\""), "same-batch mentioned+read must hide @ on both rows: " + rows)
+}
+
+test "sync: unconfirmed optimistic local read must not pollute persisted readSeq; failure rollback restores @" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  let st = ch_st("st1")
+  let _ = ch_topic(core, 95, "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}")
+  let marks = nr_json("{\"reads\":{\"51\":2},\"kept\":[],\"hidden\":[],\"muted\":[],\"mentioned\":{\"51\":5},\"pins\":{},\"selves\":[\"lin@example.com\"],\"dismissed\":[]}")
+  let _ = core.events.apply_marks_to_db(marks, true)
+  let base = nr_row("c-opt", 51, "", 5, true, "alice@example.com", "ping")
+  let shared1 = base.slice(0, base.length() - 1) + ",\"mineOf\":[\"alice@example.com\"],\"said\":{\"n\":5,\"other\":5,\"authorKind\":\"person\",\"author\":\"alice@example.com\"}}"
+  nr_told(core, [("chat-shared", shared1)])
+  let r_before = base_codec::json_stringify(ch_topic(core, 96, "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}"))
+  ch_must(r_before.contains("\"mentionedSeq\":5"), "initially shows @ for mentionedSeq=5: " + r_before)
+
+  // Simulate in-flight unconfirmed local read to 5 (PUT delayed)
+  core.events.woke.reads_asked.set(51, 5)
+  core.viewer_marks.set_read(st, 51, 5)
+  // Shared row update (e.g. title rename) arrives while PUT is in flight
+  let shared2 = shared1.replace("\"Deploy\"", "\"Deploy v2\"")
+  nr_told(core, [("chat-shared", shared2)])
+
+  // Simulate PUT failure / rollback back to confirmed read=2 (cc_read_recovery clears reads_asked, restores viewer_marks.reads & chat.unread)
+  core.events.woke.reads_asked.remove(51)
+  core.viewer_marks.reads.set(st + ":51", 2)
+  // Reproject thread 51 with confirmed marks (read=2, mentioned=5) — scoped reprojection forces re-evaluation of chat.unread & readSeq
+  let _ = core.events.apply_marks_to_db(marks, false, scoped_threads=[51])
+  let r_after = base_codec::json_stringify(ch_topic(core, 97, "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}"))
+  ch_must(r_after.contains("\"unread\":true"), "after optimistic read rollback, unread must be restored: " + r_after)
+  ch_must(r_after.contains("\"mentionedSeq\":5"), "after optimistic read rollback, @ must be restored: " + r_after)
+}
+
+test "sync: reconnect after other-device read with newer unread message clears @ and shows new mention" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  let _ = ch_topic(core, 95, "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}")
+  // A) Shared row with shared_sidecar: mentioned=3, read=0, last=5 (unread)
+  let marks1 = nr_json("{\"reads\":{},\"kept\":[],\"hidden\":[],\"muted\":[],\"mentioned\":{\"71\":3},\"pins\":{},\"selves\":[\"lin@example.com\"],\"dismissed\":[]}")
+  let _ = core.events.apply_marks_to_db(marks1, true)
+  let base_s = nr_row("c-rec-s", 71, "", 5, true, "alice@example.com", "msg 5")
+  let shared_s = base_s.slice(0, base_s.length() - 1) + ",\"mineOf\":[\"alice@example.com\"],\"said\":{\"n\":5,\"other\":5,\"authorKind\":\"person\",\"author\":\"alice@example.com\"}}"
+  nr_told(core, [("chat-shared", shared_s)])
+  let r1 = base_codec::json_stringify(ch_topic(core, 96, "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}"))
+  ch_must(r1.contains("\"mentionedSeq\":3"), "shared row shows @ before disconnect: " + r1)
+  // Reconnect: another device read up to 3, msg 5 is still unread
+  let marks2 = nr_json("{\"reads\":{\"71\":3},\"kept\":[],\"hidden\":[],\"muted\":[],\"mentioned\":{\"71\":3},\"pins\":{},\"selves\":[\"lin@example.com\"],\"dismissed\":[]}")
+  let _ = core.events.apply_marks_to_db(marks2, true)
+  let r2 = base_codec::json_stringify(ch_topic(core, 97, "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}"))
+  ch_must(!r2.contains("\"mentionedSeq\""), "shared row clears @ after partial read=3 even while msg 5 unread: " + r2)
+  // New mention at n=6 arrives
+  nr_told(core, [("mentioned", "{\"thread\":71,\"n\":6}")])
+  let r3 = base_codec::json_stringify(ch_topic(core, 98, "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}"))
+  ch_must(r3.contains("\"mentionedSeq\":6"), "shared row shows @ for new mention n=6: " + r3)
+
+  // B) Legacy non-shared_sidecar row (no mineOf/said): station omits mentionedSeq when read=3, last=5 still unread
+  let leg1 = nr_mention_row("c-rec-l", 72, "", 5, true, "alice@example.com", "msg 5", true, false, 3)
+  nr_listed(core, [leg1])
+  let lr1 = base_codec::json_stringify(ch_topic(core, 99, "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}"))
+  ch_must(lr1.contains("\"mentionedSeq\":3"), "legacy row shows @ before reconnect: " + lr1)
+  let leg2 = nr_mention_row("c-rec-l", 72, "", 5, true, "alice@example.com", "msg 5", true, false, 0)
+  nr_listed(core, [leg2])
+  let lr2 = base_codec::json_stringify(ch_topic(core, 100, "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}"))
+  ch_must(!lr2.contains("\"mentionedSeq\":3"), "legacy row snapshot after partial read=3 must clear @ even while msg 5 unread: " + lr2)
+  // New mention on legacy row at n=6
+  let leg3 = nr_mention_row("c-rec-l", 72, "", 6, true, "alice@example.com", "msg 6", true, false, 6)
+  nr_listed(core, [leg3])
+  let lr3 = base_codec::json_stringify(ch_topic(core, 101, "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}"))
+  ch_must(lr3.contains("\"mentionedSeq\":6"), "legacy row shows @ for new mention n=6: " + lr3)
 }

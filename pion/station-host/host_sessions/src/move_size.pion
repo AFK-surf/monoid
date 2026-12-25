@@ -1,0 +1,62 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+
+// `GET /move/size?item=<chat>`: what moving that chat takes, in bytes, said before it is asked to go: `light` (what the
+// zero-file hand-over sends), `full` (its files, history and rows; `atLeast` where not all was walked), each left out
+// where not known, and `measuring` while they are measured, "move" told once they are (host_upkeep move_size_one.pion).
+
+fn MoveHandle::size_later(self : MoveHandle, ws : String, q : String, done : host_http::Pending) -> Unit {
+  if !self.asks.send(MoveAsk::Size(ws, q, done)) { let _ = done.send(move_error(503, "station is stopping")) }
+}
+
+fn MoveHandle::size_reply(self : MoveHandle, data : String, plane : host_mesh::PlaneInbox, asked : String, item : String) -> host_http::Reply {
+  let ws = if asked == "" { here_of(plane).1 } else { asked }
+  self.size_said(data, here_of(plane).1, ws, item)
+}
+
+fn MoveHandle::size_said(self : MoveHandle, data : String, home : String, ws : String, item : String) -> host_http::Reply {
+  let path = data + "/stillfail.db"
+  let db = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => return move_error(500, e.message) }
+  let size = self.sizes.one_of(db, path, home, ws, item, clock_monotonic_us() / 1000L)
+  db.close()
+  let size = match size { Some(x) => x; None => return coded(404, "no such chat in this workspace", "station.refused.chat.gone") }
+  if size.measuring { self.size_wake.notify() }
+  let fields = [("measuring", base_codec::json_bool(size.measuring)), ("atLeast", base_codec::json_bool(size.at_least))]
+  match size.light { Some(b) => fields.push(("light", base_codec::json_num(b))); None => () }
+  match size.full { Some(b) => fields.push(("full", base_codec::json_num(b))); None => () }
+  move_reply(200, base_codec::json_obj(fields))
+}
+
+fn MoveHandle::measure_sizes_asked(self : MoveHandle, w : World, data : String, box : host_runtime::Mailbox[Request]) -> Unit {
+  while self.size_wake.wait() {
+    self.sizes.measure_asked(
+      data + "/stillfail.db",
+      fn(key : String) -> Option[Double] { light_move_bytes(data, key) },
+      fn() -> Int64 { clock_monotonic_us() / 1000L },
+      fn() -> Unit { if box.send(Request::Moved("")) { wake() } },
+      log_warn=Some(fn(msg : String) -> Unit { io_eprintln(w, msg) }),
+      cancelled=self.told_stop(),
+    )
+  }
+}
+
+// What the light move of chat `key` sends: its rows, made as the hand-over makes them. None for a chat whose thread is
+// another service's (its messages stay there) or whose rows could not be read.
+fn light_move_bytes(data : String, key : String) -> Option[Double] {
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(_) => return None }
+  let thread = handoff_native_thread(db, key)
+  db.close()
+  let id = match thread { Ok(Some(r)) => int_column(r, "id"); _ => return None }
+  match handoff_chat_export_pages_ro_full(data, key, id) {
+    Ok((pages, _, _)) => {
+      let mut bytes = 0.0
+      for p in pages { bytes += base_codec::json_stringify(p).to_bytes().length().to_double() }
+      Some(bytes)
+    }
+    Err(_) => None
+  }
+}

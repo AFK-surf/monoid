@@ -1,3 +1,4 @@
+import "station_sys"
 // Command-sequence properties of the member door's asks on the in-memory `Plane` (`prop::check_commands`), the
 // shape of #11155: two doors of one member asking reads and writes, devices resetting read streams (`AskStopped`),
 // the clock jumping to, just short of or past each ask's deadline (`members_tick`), the serving part answering whole
@@ -8,16 +9,19 @@
 // - `gone_exactly_once`: an ask let go here (its read stream reset, its deadline passed, its door closed, or answered
 //   as it goes once its door had gone) is told back `MemberNote::Gone` once and never again, however its late answer,
 //   further resets and ticks and other asks' endings come after; an ask answered whole, or still streaming, is never
-//   told gone; each `stream_open` of an unknown token is told gone once.
+//   told gone; each `stream_open` of an unknown token is told gone once. A read already streaming is let go too where
+//   its device says it let the stream go, and only then: a stream taken whole answers the same watch with no code.
 // - `ask_stop_watched`: a read is watched for its device's reset from the moment it is handed on, a write never (what
 //   the plane must do is the model's, never read back from the plane).
 // - `no_leaked_asked`: the plane keeps exactly the asks still waiting for their answer (`members.asked`), so none
 //   outlives its answer, reset, deadline or door.
+// - `no_leaked_stream`: the plane keeps exactly the answers still told as they go (`members.streams`).
 
 import "base_codec"
 import "host_runtime"
 import "mesh_door"
 import "prop"
+import "station_common"
 
 /// Seeds the CI leg runs; a deep local hunt raises them.
 let PG_CASES : Int = 60
@@ -25,8 +29,9 @@ let PG_CASES : Int = 60
 enum PmCmd {
   /// A request on door `door` (0 or 1): a read (`GET /events`) or a write.
   PmAsk(Int, Bool)
-  /// The device resets the read stream of the `k`-th ask (taken modulo the asks made; none yet: nothing).
-  PmStop(Int)
+  /// The watch on the read stream of the `k`-th ask answers (taken modulo the asks made; none yet: nothing): with the
+  /// device's code where it reset the stream, with none where not.
+  PmStop(Int, Bool)
   /// The clock moves on by `ms`.
   PmTick(Int64)
   /// The serving part answers the `k`-th ask whole (once at most: a part answers each ask once).
@@ -42,7 +47,7 @@ enum PmCmd {
 fn pg_show(c : PmCmd) -> String {
   match c {
     PmAsk(d, read) => "Ask(" + d.to_string() + ", " + (if read { "read" } else { "write" }) + ")"
-    PmStop(k) => "Stop(" + k.to_string() + ")"
+    PmStop(k, coded) => "Stop(" + k.to_string() + (if coded { "" } else { ", no code" }) + ")"
     PmTick(ms) => "Tick(" + ms.to_string() + ")"
     PmReply(k) => "Reply(" + k.to_string() + ")"
     PmStream(k) => "Stream(" + k.to_string() + ")"
@@ -60,7 +65,7 @@ fn pg_gen(rng : prop::Rng) -> Array[PmCmd] {
       if pick < 6 {
         PmAsk(rng.below(2), rng.below(4) > 0)
       } else if pick < 9 {
-        PmStop(rng.below(16))
+        PmStop(rng.below(16), rng.below(3) > 0)
       } else if pick < 12 {
         PmTick(
           [0L, 1L, 1000L, ASKED_MS - 1L, ASKED_MS, ASKED_MS + 1L, 59999L][rng.below(7)],
@@ -82,7 +87,7 @@ fn pg_gen(rng : prop::Rng) -> Array[PmCmd] {
 fn pg_simplify(c : PmCmd) -> Array[PmCmd] {
   match c {
     PmTick(ms) if ms != 0L => [PmTick(0L)]
-    PmStop(k) if k > 0 => [PmStop(0)]
+    PmStop(k, coded) if k > 0 => [PmStop(0, coded)]
     PmReply(k) if k > 0 => [PmReply(0)]
     PmStream(k) if k > 0 => [PmStream(0)]
     PmAsk(d, r) if d > 0 => [PmAsk(0, r)]
@@ -118,7 +123,7 @@ fn pg_door(p : Plane, conn : Int64) -> Door {
     state: mesh_door::DoorConn::new(conn),
     control: 0L,
     writing: false,
-    queue: [],
+    queue: station_common::FifoQueue::new(),
     viewer: Some(mac_viewer()),
     lock_id: None,
     named: "owner",
@@ -166,11 +171,15 @@ fn pg_run(steps : Array[PmCmd]) -> Option[prop::PropFailure] {
           }
         }
       }
-      PmStop(k) =>
+      PmStop(k, coded) =>
       if asks.length() > 0 {
         let a = asks[k % asks.length()]
         let waiting = match a.state {
           PgWaiting => true
+          _ => false
+        }
+        let streaming = match a.state {
+          PgStreaming => true
           _ => false
         }
         match mac_find_ask_stopped(p, a.ask.token()) {
@@ -178,10 +187,12 @@ fn pg_run(steps : Array[PmCmd]) -> Option[prop::PropFailure] {
             if !a.read {
               return pg_fail("ask_stop_watched", "a write is watched for its stream's reset", i)
             }
-            let _ = p.member_completed(None, host_shim::ShellDone::{ id, error: "", json: "{}", bytes: None }, now, now / 1000L)
+            let _ = p.member_completed(None, host_shim::ShellDone::{ id, error: "", json: if coded { "{\"code\":0}" } else { "{\"code\":null}" }, bytes: None }, now, now / 1000L)
             if waiting {
               a.state = PgEnded
               a.cancelled = true
+            } else if streaming && coded {
+              a.state = PgEnded
             }
           }
           None =>
@@ -294,6 +305,14 @@ fn pg_run(steps : Array[PmCmd]) -> Option[prop::PropFailure] {
       if kept != waiting {
         return pg_fail("no_leaked_asked", "ask " + j.to_string() + " (" + pg_state(a.state) + ") is " + (if kept { "" } else { "not " }) + "kept in members.asked", i)
       }
+      let told = p.members.streams.contains(a.ask.token())
+      let streaming = match a.state {
+        PgStreaming => true
+        _ => false
+      }
+      if told != streaming {
+        return pg_fail("no_leaked_stream", "ask " + j.to_string() + " (" + pg_state(a.state) + ") is " + (if told { "" } else { "not " }) + "kept in members.streams", i)
+      }
     }
     if p.members.asked.length() != pg_waiting(asks) {
       return pg_fail("no_leaked_asked", "members.asked keeps " + p.members.asked.length().to_string() + " asks, " + pg_waiting(asks).to_string() + " wait", i)
@@ -328,21 +347,26 @@ fn pg_state(s : PgState) -> String {
   }
 }
 
-test "pbt plane: every ask let go is told gone exactly once and none is kept past its end" {
+test "pbt plane: every ask let go is told gone exactly once and none is kept past its end" (w : World) {
+  station_sys::set_world(w)
   prop::check_commands("plane_gone", prop::config(PG_CASES), pg_gen, pg_run, pg_show, simplify=Some(pg_simplify))
 }
 
 // Shrunk from `plane_gone` with each of #11155's fixes taken out in turn (`member_ask_stopped`'s and the ask
 // deadline's `emit_ask_gone`, and `stream_open` keeping to the ask's `gone` flag): replayed with no generator.
-test "pbt plane: the shrunk #11155 cases replay held" {
-  prop::replay_commands("plane_gone stop", [PmAsk(0, true), PmStop(0)], pg_run, pg_show)
+test "pbt plane: the shrunk #11155 cases replay held" (w : World) {
+  station_sys::set_world(w)
+  prop::replay_commands("plane_gone stop", [PmAsk(0, true), PmStop(0, true)], pg_run, pg_show)
   prop::replay_commands("plane_gone deadline", [PmAsk(0, true), PmTick(ASKED_MS)], pg_run, pg_show)
   prop::replay_commands("plane_gone late stream", [PmAsk(1, true), PmClose(1), PmStream(0)], pg_run, pg_show)
+  // (a read already streaming: let go where its device reset it, kept where the watch answers with no code)
+  prop::replay_commands("plane_gone stream reset", [PmAsk(0, true), PmStream(0), PmStop(0, true)], pg_run, pg_show)
+  prop::replay_commands("plane_gone stream taken", [PmAsk(0, true), PmStream(0), PmStop(0, false), PmClose(0)], pg_run, pg_show)
   // (a reset ask, 1025 others reset after it, then its late answer: told gone once, as `member_ask_cancel_test` says)
-  let many : Array[PmCmd] = [PmAsk(0, true), PmStop(0)]
+  let many : Array[PmCmd] = [PmAsk(0, true), PmStop(0, true)]
   for i in 1..<1026 {
     many.push(PmAsk(0, true))
-    many.push(PmStop(i))
+    many.push(PmStop(i, true))
   }
   many.push(PmStream(0))
   prop::replay_commands("plane_gone 1025 resets", many, pg_run, pg_show)

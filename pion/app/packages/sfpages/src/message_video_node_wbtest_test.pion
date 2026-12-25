@@ -93,7 +93,7 @@ test "a message's video whose size was not sent: its still covering the unknown 
 
 ///|
 test "a message's video right clicked or held: 加载 where nothing brings it, 停止加载 while the core brings it" {
-  let cases : Array[Array[codec::Json]] = [[], [codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("k1")), ("station", codec::Json::String("st")), ("key", codec::Json::String("ag")), ("name", codec::Json::String("clip.mp4")), ("progress", codec::Json::Number(Double::from_bits(0x3FD3333333333333UL.reinterpret_as_int64()), Option::None))]))]]
+  let cases : Array[Array[codec::Json]] = [[], [codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("k1")), ("station", codec::Json::String("st")), ("key", codec::Json::String("ag")), ("name", codec::Json::String("clip.mp4")), ("title", codec::Json::String("clip.mp4")), ("size", codec::Json::Number(10.0, Option::None)), ("loaded", codec::Json::Number(3.0, Option::None)), ("state", codec::Json::String("going")), ("statusText", codec::Json::String("")), ("progress", codec::Json::Number(Double::from_bits(0x3FD3333333333333UL.reinterpret_as_int64()), Option::None))]))]]
   for keeping in cases {
     for platform in [0, 2] {
       sf::presenters_reset()
@@ -240,6 +240,15 @@ test "held portrait video sent before core header probe completes keeps steady b
 }
 
 ///|
+fn check_video_wait_delay(t : ui::Tester) -> Unit {
+  if !t.all(.ProgressBar).is_empty() { panic("poster spinner appeared on the first frame") }
+  t.run_for(coming_after_ms - 1.0)
+  if !t.all(.ProgressBar).is_empty() { panic("poster spinner appeared before the delay") }
+  t.run_for(coming_in_ms + 1.0)
+  if t.all(.ProgressBar).length() != 1 { panic("poster spinner missing after fade") }
+}
+
+///|
 test "video poster keeps its ThumbHash through a delayed decode without moving the play target" {
   let hash = "y/cBBIAwV3yaZ4eWZ3OfdviqSQ=="
   let video = sfbase::Attachment::{ ..video_one(), thumbhash: hash }
@@ -250,13 +259,14 @@ test "video poster keeps its ThumbHash through a delayed decode without moving t
   let start = play()
   let drawn = fn(prefix : String) {
     let images = collections::arr_filter(t.drawn_instances(), fn(i) { i[5] == 4.0 })
-    images.length() == 1 && images[0][11] >= 0.99 && t.image_src(images[0][20].to_int()).starts_with(prefix)
+    images.length() == 1 && images[0][11] >= (if prefix.starts_with("mem:thumbhash/") { image_breath_low - 0.01 } else { 0.99 }) && t.image_src(images[0][20].to_int()).starts_with(prefix)
   }
   let waiting = fn() {
     if !drawn("mem:thumbhash/" + hash) || play() != start || t.all(.ProgressBar).length() != 1 {
       panic("video preview missing, faded or displaced before decode")
     }
   }
+  check_video_wait_delay(t)
   waiting()
   t.add_image("video/poster.png", 1280, 720)
   t.decode_after("video/poster.png", video_test_decode)
@@ -287,7 +297,8 @@ test "video poster failure retries just this file and leaves play available" {
     images.get("st", other, "other", fn(_, done) { done(Err(codec::Json::Null)) }) |> ignore
     let t = files_new(320.0, src, [video], false)
     let retry = sf::t("common.retry")
-    if asks.length() != 1 || t.all(.ProgressBar).length() != 1 { panic("expected one pending video poster") }
+    check_video_wait_delay(t)
+    if asks.length() != 1 { panic("expected one pending video poster") }
     let fail = codec::Json::Object(collections::ordered_map_from_array([("status", codec::Json::Number(status, None))]))
     // A missing station.poster can arrive as a successful reply with no bytes.
     if status == 0.0 {
@@ -304,6 +315,7 @@ test "video poster failure retries just this file and leaves play available" {
     let (x, y, w, h) = t.get(.Button, label=retry).rect
     t.tap(x + w / 2.0, y + h / 2.0)
     t.draw()
+    check_video_wait_delay(t)
     if asks.length() != 2 || !images.unreached(other) || sfbase::preview_open() || t.query(.Button, label=retry) is Some(_) || t.all(.ProgressBar).length() != 1 {
       panic("retry must only re-request this video poster")
     }
@@ -385,6 +397,7 @@ test "a corrupt cached video poster retries the station once and decodes under t
   }
   t.click(.Button, label=retry)
   t.draw()
+  check_video_wait_delay(t)
   first.set("refresh", codec::Json::True)
   if requests.length() != 2 || requests[1] != requests[0] || images.held(id) || t.all(.ProgressBar).length() != 1 {
     panic("manual retry must bypass the device copy of just this poster")

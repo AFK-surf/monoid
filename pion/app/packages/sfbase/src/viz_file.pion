@@ -1,5 +1,7 @@
 import "codec"
 import "collections"
+import "core_bus"
+import "crypto"
 import "dmath"
 import "hostapi"
 import "settings"
@@ -8,7 +10,6 @@ import "signals"
 import "ui"
 import "utf16"
 import "view"
-import "zip"
 
 // A visualization's file as both frames show it (still.fail apps/android shared/ui/Viz.kt, chat/screens/VizFiles.kt; web
 // Viz.tsx): the web's stylesheet and bridge and tokens round it, its CSP, what its widget keeps (`widget.state`,
@@ -181,14 +182,14 @@ pub fn viz_csp(sheets? : Array[String]) -> String {
 
 ///|
 /// What the bridge says to its page (it posts to its parent, which in a view of its own is itself), handed to the
-/// app: its height, what it keeps, a failure, words to send (to mbuiHost in StillFailViz's place).
+/// app: its height, what it keeps, a failure, words to send (to invarHost in StillFailViz's place).
 // moved to 00_init_order.pion: viz_relay
 
 ///|
 /// What shows under a page that draws nothing there (the message's ground, as the Android app's WebView, which is
 /// see-through, shows it): the root's ground, over the stylesheet's transparent one.
 pub fn viz_ground_style(ground : Int64) -> String {
-  "<style id=\"mbui-ground\">:root:root{background:" + viz_css_color(ground) + "}</style>"
+  "<style id=\"viz-ground\">:root:root{background:" + viz_css_color(ground) + "}</style>"
 }
 
 ///|
@@ -364,7 +365,7 @@ pub struct VizLoad {
   places : Array[String]
   pub mut asked : Bool
   pub mut state_asked : Bool
-  mut parsed : Option[(String, Option[VizMbuiWidget])]
+  mut parsed : Option[(String, Option[VizWidget])]
   edits : collections::OrderedMap[String, codec::Json]
 }
 
@@ -417,6 +418,10 @@ pub fn ChatView::has_preview_versions(self : ChatView) -> Bool {
 
 ///|
 fn raw_has_preview_versions(raw : codec::Json) -> Bool {
+  match chat_typed_of(raw) {
+    Some(snap) => return chat_typed_has_preview_versions(snap)
+    Option::None => ()
+  }
   for m in settings::items(Some(raw), "messages") {
     for a in settings::items(Some(m), "attachments") {
       if settings::text(Some(a), "pv") != "" { return true }
@@ -447,7 +452,7 @@ fn preview_matches(raw : String, version : String) -> Bool {
 
 ///|
 fn preview_bytes_match(raw : Bytes, version : String) -> Bool {
-  guard version.length() == 11 && viz_hex_decode(utf16::exact_view(zip::sha256(raw), end=16)) is Some(bytes) else { return false }
+  guard version.length() == 11 && viz_hex_decode(utf16::exact_view(crypto::sha256_hex(raw), end=16)) is Some(bytes) else { return false }
   viz_base64_encode(bytes) == version + "="
 }
 
@@ -455,6 +460,11 @@ fn preview_bytes_match(raw : Bytes, version : String) -> Bool {
 /// As in chat_open_place, start at the first post at or after the read
 /// position. Without one, work back from the foot. Never walk the history.
 fn opening_preview(r : ChatRef, raw : codec::Json, limit : Int) -> Option[(String, String, Double, Option[String], String)] {
+  // (a chat handed typed: its posts looked through by what the core read of them, those that may hold a file read whole)
+  match chat_typed_of(raw) {
+    Some(snap) => return opening_preview_typed(r, raw, snap, limit)
+    Option::None => ()
+  }
   let messages = settings::items(Some(raw), "messages")
   let at = match opt_number(Some(raw), "unreadLine") {
     Some(line) => Some(line)
@@ -475,33 +485,95 @@ fn opening_preview(r : ChatRef, raw : codec::Json, limit : Int) -> Option[(Strin
   for n in 0..<limit {
     let i = start + step * n
     if i < 0 || i >= messages.length() { break }
-    let m = Some(messages[i])
-    if settings::text(m, "authorKind") != "agent" || settings::text(m, "text") == "" { continue }
-    guard settings::field(m, "placed") is Some(.Array(placed)) else { continue }
-    // The core lists placements in reading order. Start at the foot of the
-    // message, but resolve duplicate names to the first file as the renderer does.
-    let mut files : Option[Array[Attachment]] = None
-    for let mut j = placed.length() - 1; j >= 0; j = j - 1 {
-      guard placed[j] is .String(name) && is_viz(name) else { continue }
-      let candidates = match files {
-        Some(fs) => fs
-        None => {
-          let fs = files_beside_quotes(collections::arr_map(settings::items(m, "quotes"), quote_of), collections::arr_map(settings::items(m, "attachments"), attachment_of))
-          files = Some(fs)
-          fs
-        }
+    match opening_preview_of(r, raw, messages[i]) {
+      Some(found) => return Some(found)
+      None => ()
+    }
+  }
+  None
+}
+
+///|
+/// opening_preview of a chat handed typed (`snap`, its value `raw`): its posts in the same order, a post read into JSON
+/// only where it is an agent's with words and something placed that may be drawn (is_viz), the others never.
+fn opening_preview_typed(r : ChatRef, raw : codec::Json, snap : core_bus::TypedChatView, limit : Int) -> Option[(String, String, Double, Option[String], String)] {
+  let messages = snap.messages
+  let at = match opt_number(Some(raw), "unreadLine") {
+    Some(line) => Some(line)
+    None => opt_number(Some(raw), "at")
+  }
+  let mut start = messages.length() - 1
+  let mut step = -1
+  if at is Some(seq) {
+    let mut lo = 0
+    let mut hi = messages.length()
+    while lo < hi {
+      let mid = lo + (hi - lo) / 2
+      if messages[mid].seq < seq { lo = mid + 1 } else { hi = mid }
+    }
+    start = lo
+    step = 1
+  }
+  for n in 0..<limit {
+    let i = start + step * n
+    if i < 0 || i >= messages.length() { break }
+    let m = messages[i]
+    if m.author_kind != "agent" || !(bus_field(m.raw, "text") is Some(core_bus::BusJson::Str(t)) && t != "") {
+      continue
+    }
+    guard bus_field(m.raw, "placed") is Some(core_bus::BusJson::Arr(placed)) && places_viz(placed) else {
+      continue
+    }
+    match opening_preview_of(r, raw, chat_typed_json(m)) {
+      Some(found) => return Some(found)
+      None => ()
+    }
+  }
+  None
+}
+
+///|
+/// Whether any of what a post placed (`placed`, as it crossed) may be drawn (is_viz).
+fn places_viz(placed : ImmArray[core_bus::BusJson]) -> Bool {
+  for p in placed {
+    match p {
+      core_bus::BusJson::Str(name) if is_viz(name) => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+///|
+/// What opening_preview finds in post `m` of chat value `raw`: the last file placed in it that may be drawn, its key,
+/// path, size, words carried and version; none where it has none.
+fn opening_preview_of(r : ChatRef, raw : codec::Json, msg : codec::Json) -> Option[(String, String, Double, Option[String], String)] {
+  let m = Some(msg)
+  if settings::text(m, "authorKind") != "agent" || settings::text(m, "text") == "" { return None }
+  guard settings::field(m, "placed") is Some(.Array(placed)) else { return None }
+  // The core lists placements in reading order. Start at the foot of the
+  // message, but resolve duplicate names to the first file as the renderer does.
+  let mut files : Option[Array[Attachment]] = None
+  for let mut j = placed.length() - 1; j >= 0; j = j - 1 {
+    guard placed[j] is .String(name) && is_viz(name) else { continue }
+    let candidates = match files {
+      Some(fs) => fs
+      None => {
+        let fs = files_beside_quotes(collections::arr_map(settings::items(m, "quotes"), quote_of), collections::arr_map(settings::items(m, "attachments"), attachment_of))
+        files = Some(fs)
+        fs
       }
-      guard collections::arr_iter(candidates).find_first(fn(a) { a.name == name }) is Some(a) else { continue }
-      if a.path == "" || a.size > big_file { continue }
-      let first = collections::arr_get(settings::items(Some(raw), "agents"), 0)
-      let agent = collections::opt_map(first, fn(ag) { settings::text(settings::field(Some(ag), "session"), "key") })
-      let key = attachment_owner(a, agent, r.session)
-      if key != "" {
-        let file = collections::arr_iter(settings::items(m, "attachments")).find_first(fn(f) { settings::text(Some(f), "name") == name })
-        let version = settings::text(file, "pv")
-        let carried = if version != "" || !raw_has_preview_versions(raw) { preview_text(chat_previews(raw), a) } else { None }
-        return Some((key, a.path, a.size, carried, version))
-      }
+    }
+    guard collections::arr_iter(candidates).find_first(fn(a) { a.name == name }) is Some(a) else { continue }
+    if a.path == "" || a.size > big_file { continue }
+    let first = collections::arr_get(settings::items(Some(raw), "agents"), 0)
+    let agent = collections::opt_map(first, fn(ag) { settings::text(settings::field(Some(ag), "session"), "key") })
+    let key = attachment_owner(a, agent, r.session)
+    if key != "" {
+      let file = collections::arr_iter(settings::items(m, "attachments")).find_first(fn(f) { settings::text(Some(f), "name") == name })
+      let version = settings::text(file, "pv")
+      let carried = if version != "" || !raw_has_preview_versions(raw) { preview_text(chat_previews(raw), a) } else { None }
+      return Some((key, a.path, a.size, carried, version))
     }
   }
   None
@@ -543,7 +615,7 @@ pub fn VizLoad::ask_once(self : VizLoad, src : Source, station : String, key : S
       self.generation += 1
       self.parsed = None
       self.failed.set(false)
-      viz_mbui_meta_cache.remove(id)
+      viz_widget_meta_cache.remove(id)
       if self.asked || !self.places.is_empty() {
         self.drop_pages(station, key, path)
       }
@@ -746,7 +818,7 @@ fn viz_unplaced(station : String, key : String, path : String, next : Option[(St
   if old.placements > 0 { return }
   old.generation += 1
   old.drop_pages(station, key, path)
-  viz_mbui_meta_cache.remove(id)
+  viz_widget_meta_cache.remove(id)
   collections::arr_retain(pv_read, fn(pair) { pair.0 != id })
   viz_loads.remove(id)
 }
@@ -792,20 +864,20 @@ pub fn viz_attachment_node(v : view::View, src : Source, station : String, key :
 ///|
 /// Only a chat can show defaults while the saved state is on its way. A fragment
 /// reads widgetState from its document and mbui_init takes the state as input.
-pub fn VizLoad::inline_preview(self : VizLoad, name : String) -> Option[Result[(String, Option[VizMbuiWidget]), Unit]] {
+pub fn VizLoad::inline_preview(self : VizLoad, name : String) -> Option[Result[(String, Option[VizWidget]), Unit]] {
   if self.failed.get() { return Some(Err(())) }
   guard self.html.get() is Some(raw) else { return None }
   let widget = match self.parsed {
     Some((file, w)) if file == name => w
     _ => {
-      let w = viz_mbui_parse(name, raw)
+      let w = viz_widget_parse(name, raw)
       self.parsed = Some((name, w))
       w
     }
   }
   match widget {
     Some(w) if w.wasm_bytes is Some(_) && !self.state_ready.get() => None
-    None if is_mbui_viz(name) => Some(Err(()))
+    None if is_widget_viz(name) => Some(Err(()))
     None if viz_is_fragment(raw) && !self.state_ready.get() => None
     _ => Some(Ok((raw, widget)))
   }
@@ -884,6 +956,13 @@ fn VizLoad::ask_state(l : VizLoad, src : Source, station : String, key : String,
         }
         for pair in collections::ordered_map_iter_lazy(l.edits).to_array() {
           merged.set(pair.0, pair.1)
+        }
+        // (the two together past a widget's bounds: what the station keeps is taken whole and the changes made here
+        // before it was read are let go of, never a snapshot cut short kept or sent)
+        if !viz_state_map_fits(merged, viz_max_state, viz_max_state_keys, "") {
+          l.edits.clear()
+          l.accept_state(saved)
+          return
         }
         viz_keep(src, station, key, path, codec::Json::Object(merged))
       },
@@ -1025,7 +1104,9 @@ pub fn file_said(src : Source, f : FilePage, words : String) -> Unit {
           .Null => Option::None
           x => Some(x)
         }
-        viz_keep(src, f.station, f.key, f.path, s)
+        if f.key != "" {
+          viz_keep(src, f.station, f.key, f.path, s)
+        }
       }
     }
     _ => ()

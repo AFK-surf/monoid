@@ -133,14 +133,15 @@ test "a picture looked at on an iPhone Duo: the system's tabs put away, its acti
   let t = native_chat(951.0, 669.0, true, side=84.0, mode="chat-preview-image")
   t.run_for(ui::move_most_ms)
   let said = t.nav_said()
-  for id in ["\"bare\":true", "\"title\":\"界面草图.png\"", "lead/over/close", "over/mark", "over/copy", "over/download"] {
+  for id in ["\"bare\":true", "lead/over/close", "over/mark", "over/copy", "over/download"] {
     if !said.contains(id) {
       panic("abort: fail at duo_wbtest.mbt:120: the bars handed hold no \{id}: \{said}")
     }
   }
   // (none of the tabs' own buttons while it is up: the chat's, the bell)
   if said.contains("page/chat/") { panic("assertion failed at duo_wbtest.mbt:124: expected false") }
-  // (its name in the system's bar, not in one of its own)
+  // (its name in neither the system's bar nor one of its own: a picture's is said nowhere, sfbase's vf_shown_title)
+  if said.contains("界面草图.png") { panic("the system's bars say the picture's name: \{said}") }
   if !(t.find("界面草图.png") is Option::None) { panic("assertion failed at duo_wbtest.mbt:126: expected true") }
   // (the picture and its ways before and after clear of the system's column)
   for s in t.semantics() {
@@ -694,7 +695,21 @@ test "an iPhone Duo on its side: a service alone in the side panel a card in it,
       if !(near(r3, paint::concentric(p.radii.3, room))) { panic("assertion failed at duo_wbtest.mbt:637: its foot left corner \{dmath::format_double_shortest(r3)}, the panel's \{dmath::format_double_shortest(p.radii.3)} \{dmath::format_double_shortest(room)} out") }
       // (the panel's foot corner the system's action's, rounder than the tape's: the page's not one radius all round)
       if !(r3 > r0 + 1.0) { panic("assertion failed at duo_wbtest.mbt:639: its corners \{{ let tup = (r0, r1, r2, r3); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }}") }
-      if !(collections::arr_iter(t.views()).any(fn(s) { s.starts_with("place ") && s.contains(" round \{dmath::format_double_shortest(r0)} \{dmath::format_double_shortest(r1)} \{dmath::format_double_shortest(r2)} \{dmath::format_double_shortest(r3)}") })) { panic("assertion failed at duo_wbtest.mbt:640: told the host each") }
+      // (as numbers: the hole's are read back from the frame's 32-bit floats, the host is told the 64-bit ones)
+      let told = collections::arr_iter(t.views()).any(fn(s) {
+        guard s.starts_with("place ") && s.contains(" round ") else { return false }
+        let each = s.split(" round ")[1].split(" ")
+        let holes = [r0, r1, r2, r3]
+        if each.length() < 4 { return false }
+        for i in 0..<4 {
+          match dmath::parse_double_result(each[i]) {
+            Ok(r) if (r - holes[i]).abs() < 0.001 => ()
+            _ => return false
+          }
+        }
+        true
+      })
+      if !told { panic("assertion failed at duo_wbtest.mbt:640: told the host each: \{t.views().join(" | ")}") }
       if !(t.corner_faults() == []) { panic("assert_eq failed at duo_wbtest.mbt:641") }
     }
     _ => { { panic("abort: fail at duo_wbtest.mbt:631: no panel round the page") } }
@@ -1695,7 +1710,7 @@ test "a screen alone in a chat's panel on an iPhone Duo: its × at the end of it
 
 ///|
 test "a new chat on an iPhone Duo: its 文件 among the page's actions in the system's bars, none of its own over the page" {
-  for size in [(669.0, 951.0, 0.0), (951.0, 669.0, 84.0)] {
+  for size in [(669.0, 951.0, 0.0), (951.0, 669.0, 84.0), (466.0, 678.0, 84.0)] {
     let (w, h, side) = size
     let at = "\{dmath::format_double_shortest(w)}x\{dmath::format_double_shortest(h)}"
     let t = native_chat(w, h, true, side=side, mode="newchat-lend")
@@ -2190,6 +2205,27 @@ fn bring_chat_forward(t : ui::Tester) -> Unit {
 }
 
 ///|
+/// How far down the long chat's messages moved on the screen between two frames' words (`was`, `now`): each one's drawn
+/// once in both, all the same way. Not the list's own offset: that also takes in what rows above come to measure.
+fn messages_moved(was : Array[(String, Double, Double, Double, Double, Double)], now : Array[(String, Double, Double, Double, Double, Double)], h : Double) -> Double {
+  let once = fn(all : Array[(String, Double, Double, Double, Double, Double)], s : String) {
+    collections::arr_filter(all, fn(w) { w.0 == s }).length() == 1
+  }
+  let mut moved : Option[Double] = Option::None
+  for a in was {
+    if a.2 < h * 0.2 || a.2 > h * 0.7 || !once(was, a.0) || !once(now, a.0) { continue }
+    for b in now {
+      if b.0 != a.0 || b.2 == a.2 { continue }
+      match moved {
+        Some(d) => if (d - (b.2 - a.2)).abs() > 0.5 { panic("messages moved apart: \{d} and \{b.2 - a.2} (\{a.0})") }
+        Option::None => moved = Some(b.2 - a.2)
+      }
+    }
+  }
+  moved.unwrap_or(0.0)
+}
+
+///|
 test "Duo chat drag and glide move the long list in the foreground card" {
   for size in [(669.0, 951.0, 0.0), (951.0, 669.0, 84.0)] {
     let (w, h, side) = size
@@ -2200,27 +2236,28 @@ test "Duo chat drag and glide move the long list in the foreground card" {
     }
     bring_chat_forward(t)
     t.set_rows_on_pixels(true)
-    let tree = collections::opt_unwrap(ui::view_tree())
-    let offset = fn() {
-      for list in tree.lists_reckoned() {
-        if list.0 > 10000.0 { return list.2 }
-      }
-      panic("long chat missing")
-    }
-    let before = offset()
     let (x, y) = (w * 0.55, h * 0.40)
     t.hold_drag(x, y, x, y + 16.0, steps=2)
-    for step in 1..=24 {
+    // (the slop taken up, the list is held: from here on it goes as the finger does)
+    t.hold_move(x, y + 20.0)
+    let mut was = t.words()
+    for step in 2..=24 {
       t.hold_move(x, y + 16.0 + step.to_double() * 4.0)
+      let now = t.words()
+      let moved = messages_moved(was, now, h)
+      if (moved - 4.0).abs() > 0.5 { panic("the finger went 4 at move \{step}, the messages \{moved}") }
+      was = now
     }
-    let dragged = offset()
-    if before - dragged < 40.0 { panic("drag did not scroll chat: \{before} to \{dragged}") }
     t.release(x, y + 112.0)
-    let released = offset()
+    was = t.words()
+    let mut glided = 0.0
     for _ in 0..<16 {
       t.frame_at(t.time() + 16.6666667)
+      let now = t.words()
+      glided += messages_moved(was, now, h)
+      was = now
     }
-    if released - offset() < 4.0 { panic("glide did not scroll chat") }
+    if glided < 4.0 { panic("glide moved the messages \{glided}") }
     t.dispose()
   }
 }
@@ -2368,4 +2405,344 @@ test "an iPhone Duo, upright and on its side: the workspace list keeps none on a
   }).length()
   if pins == 0 { panic("abort: fail at duo_wbtest: no pins in an iPad's workspace list: " + t.semantics_dump()) }
   t.dispose()
+}
+
+// === Duo inbox bell & header tests ===
+
+///|
+fn duo_nav_prominent_walk(found : collections::Cell[Option[Bool]], id : String, j : codec::Json) -> Unit {
+  if found.v is Some(_) {
+    return
+  }
+  match j {
+    codec::Json::Object(m) => {
+      if collections::ordered_map_get_mapkey(m, "id") is Some(codec::Json::String(s)) && s == id && found.v is Option::None {
+        found.v = match collections::ordered_map_get_mapkey(m, "prominent") {
+          Some(codec::Json::True) => Some(true)
+          Some(codec::Json::False) => Some(false)
+          _ => None
+        }
+        return
+      }
+      let it = collections::ordered_map_iter_lazy(m)
+      while true {
+        match (it.next)() {
+          Some((_, v)) => duo_nav_prominent_walk(found, id, v)
+          None => break
+        }
+      }
+    }
+    codec::Json::Array(xs) => {
+      for x in xs {
+        duo_nav_prominent_walk(found, id, x)
+      }
+    }
+    _ => ()
+  }
+}
+
+///|
+fn duo_nav_prominent_of(t : ui::Tester, id : String) -> Option[Bool] {
+  let found : collections::Cell[Option[Bool]] = collections::Cell::{ v: None }
+  duo_nav_prominent_walk(found, id, match codec::parse_json(t.nav_said()) { Ok(x) => x, Err(_) => codec::Json::Null })
+  found.v
+}
+
+///|
+test "Duo inbox bell lights up with bell-fill, prominent, and cleared tab selection across poses and frame rates" {
+  let cases = [
+    (951.0, 669.0, 84.0, "act/attention", 60.0),
+    (669.0, 951.0, 0.0, "lead/attention", 120.0),
+    (466.0, 678.0, 0.0, "lead/attention", 24.0),
+    (951.0, 669.0, 84.0, "act/attention", 7.0),
+  ]
+  for tc in cases {
+    let (w, h, side, bell_id, fps) = tc
+    let t = native_chat(w, h, true, side=side, mode="triage-place")
+    t.set_frame_period(1000.0 / fps)
+    t.run_for(ui::move_most_ms)
+    if !(nav_icon_of(t, bell_id) == Some(sf::icon_path("bell"))) {
+      panic("expected outline bell icon before tap at fps=" + fps.to_string())
+    }
+    if !(duo_nav_prominent_of(t, bell_id) == Some(false)) {
+      panic("expected prominent=false bell before tap at fps=" + fps.to_string())
+    }
+    // Tap the Duo bell: inbox becomes active, tab bar selection clears, bell becomes prominent bell-fill, tape opens Side.
+    t.post(hostapi::system_channel, "{\"nav\":\"" + bell_id + "\"}")
+    t.run_for(ui::move_most_ms)
+    if !(nav_icon_of(t, bell_id) == Some(sf::icon_path("bell-fill"))) {
+      panic("expected bell-fill icon while inbox active at fps=" + fps.to_string())
+    }
+    if !(duo_nav_prominent_of(t, bell_id) == Some(true)) {
+      panic("expected prominent=true bell while inbox active at fps=" + fps.to_string())
+    }
+    if !t.nav_said().contains("\"selected\":\"\"") {
+      panic("expected cleared tab bar selection while inbox active at fps=" + fps.to_string())
+    }
+    if !(sfdesk::wide.tape_at.get() == sfdesk::TapePane::Side) {
+      panic("expected Duo tape on Side after tapping bell at fps=" + fps.to_string())
+    }
+    // Retapping place/chats leaves inbox, restores tab selection, and returns bell to outline non-prominent.
+    t.post(hostapi::system_channel, "{\"nav\":\"place/chats\"}")
+    t.run_for(ui::move_most_ms)
+    if !(nav_icon_of(t, bell_id) == Some(sf::icon_path("bell"))) {
+      panic("expected outline bell icon after returning to chats at fps=" + fps.to_string())
+    }
+    if !(duo_nav_prominent_of(t, bell_id) == Some(false)) {
+      panic("expected prominent=false bell after returning to chats at fps=" + fps.to_string())
+    }
+    if !t.nav_said().contains("\"selected\":\"place/chats\"") {
+      panic("expected place/chats selected after returning at fps=" + fps.to_string())
+    }
+    t.dispose()
+  }
+}
+
+///|
+test "Duo inbox bell saves previous tab stack, closes chat overlays, and slides back to Side without wiping open inbox chat" {
+  let t = native_chat(951.0, 669.0, true, side=84.0, mode="triage-place")
+  t.run_for(ui::move_most_ms)
+  // Remember initial chat session under place/chats.
+  let initial_chat = match sfbase::app.nav.top() {
+    .Chat(r) => r.session
+    _ => ""
+  }
+  if initial_chat == "" {
+    panic("expected an open chat under place/chats before tapping bell")
+  }
+  // Switch to s-c2 (distinct from actionable inbox item s-c1) so auto-land and stack restore are provably distinct.
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "修复回放", station_name: "Willow" })
+  t.run_for(ui::move_most_ms)
+  let saved_stack = sfbase::app.nav.pages()
+  // Open chat info popover via real native bar action.
+  t.post(hostapi::system_channel, "{\"nav\":\"page/chat/info\",\"at\":[867,40,84,44]}")
+  t.frames_owed()
+  if !sfdesk::chat_pops_open().0 {
+    panic("expected chat info popover open before tapping bell")
+  }
+  // Tap bell: must save place/chats stack, close chat info overlay, and slide to Side (not stomped by attention_land).
+  t.post(hostapi::system_channel, "{\"nav\":\"act/attention\"}")
+  t.run_for(ui::move_most_ms)
+  if sfdesk::chat_pops_open().0 {
+    panic("expected chat info popover closed when entering Duo inbox")
+  }
+  if !(sfdesk::wide.tape_at.get() == sfdesk::TapePane::Side) {
+    panic("expected TapePane::Side after tapping bell (attention_land must not stomp it)")
+  }
+  let inbox_pages = sfbase::app.nav.pages()
+  if inbox_pages.length() < 2 || inbox_pages[0] != .Place("attention") {
+    panic("expected inbox stack rooted at Place(attention)")
+  }
+  match sfbase::app.nav.top() {
+    .Chat(r) if r.title == "夜里的备份" && r.session != "s-c2" => ()
+    .Chat(r) => panic("expected inbox auto-land to open first alert chat 夜里的备份, got: " + r.title + " (" + r.session + ")")
+    _ => panic("expected inbox auto-land to open first alert chat beside sidebar")
+  }
+  // Move tape to the open inbox chat page, then retap bell: must slide back to Side without wiping the open inbox chat.
+  let inbox_page_before = sfbase::app.nav.top()
+  sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+  t.run_for(ui::move_most_ms)
+  if !(sfdesk::wide.tape_at.get() == sfdesk::TapePane::Page) {
+    panic("expected TapePane::Page on inbox chat")
+  }
+  t.post(hostapi::system_channel, "{\"nav\":\"act/attention\"}")
+  t.run_for(ui::move_most_ms)
+  if !(sfdesk::wide.tape_at.get() == sfdesk::TapePane::Side) {
+    panic("expected retapping bell to slide tape back to Side")
+  }
+  if sfbase::app.nav.top() != inbox_page_before {
+    panic("expected retapping bell to preserve open inbox chat instead of wiping it")
+  }
+  // Tap place/chats: restores the saved chat stack from before entering inbox, with info overlay still closed.
+  t.post(hostapi::system_channel, "{\"nav\":\"place/chats\"}")
+  t.run_for(ui::move_most_ms)
+  let _ = initial_chat
+  if sfbase::app.nav.pages() != saved_stack {
+    panic("expected tapping place/chats from Duo inbox to restore exact saved stack (s-c2)")
+  }
+  if sfdesk::chat_pops_open().0 {
+    panic("expected chat info overlay to stay closed after returning from Duo inbox")
+  }
+  t.dispose()
+}
+
+///|
+test "Duo inbox sidebar header removes double top gap, uses touch-sized icon buttons, and never truncates title" {
+  let poses = [
+    (951.0, 669.0, 84.0, "act/attention"),
+    (669.0, 951.0, 0.0, "lead/attention"),
+    (466.0, 678.0, 0.0, "lead/attention"),
+  ]
+  for pose in poses {
+    let (w, h, side, bell_id) = pose
+    let t = native_chat(w, h, true, side=side, mode="triage-place")
+    t.run_for(ui::move_most_ms)
+    t.post(hostapi::system_channel, "{\"nav\":\"" + bell_id + "\"}")
+    t.run_for(ui::move_most_ms)
+    let title = sf::t("web-main.attention.inboxTitle")
+    match t.find(title) {
+      None => panic("missing Duo inbox title " + title + " at " + w.to_string() + "x" + h.to_string())
+      Some((_, y)) => {
+        // Without desktop band_new_top double gap, title center aligns near card top (~34pt on landscape, ~36pt upright).
+        if y > 46.0 {
+          panic("Duo inbox title too far from card top (double top gap): y=" + y.to_string() + " at " + w.to_string() + "x" + h.to_string())
+        }
+      }
+    }
+    let faults = t.corner_faults()
+    if faults.length() > 0 {
+      panic("Duo inbox corner faults at " + w.to_string() + "x" + h.to_string() + ": " + faults[0])
+    }
+    t.dispose()
+  }
+}
+
+///|
+test "Duo bell with inbox off keeps legacy non-prominent bell icon" {
+  let t = native_chat(951.0, 669.0, true, side=84.0)
+  t.run_for(ui::move_most_ms)
+  t.post(hostapi::system_channel, "{\"nav\":\"act/attention\"}")
+  t.run_for(ui::move_most_ms)
+  if !(duo_nav_prominent_of(t, "act/attention") == Some(false)) {
+    panic("expected legacy Duo bell to stay prominent=false when inbox is off")
+  }
+  if !(nav_icon_of(t, "act/attention") == Some(sf::icon_path("bell"))) {
+    panic("expected legacy Duo bell to keep outline bell icon when inbox is off")
+  }
+  t.dispose()
+}
+
+///|
+test "tape layout keeps bar_actions for VaultItems, unprotected/rig Station, StationMove, and single AdbShare about mark" {
+  let open_duo = fn(mode : String) -> ui::Tester {
+    new_run()
+    let src = sffixture::fixture(mode)
+    open_fixture_over(mode, src)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=951.0, h=669.0, platform=1, nav_able=true, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "1")], loc="src/sfapp/duo_wbtest_test.pion@stillfail")
+    t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
+    t.run_for(ui::move_most_ms)
+    // Bring the tape page over from beside the sidebar if covered
+    let close_side = sf::t("web-main.sidebar.close")
+    match said_at(t, close_side) {
+      Some((x, y, cw, ch)) if x > 0.0 && x < 951.0 => {
+        t.tap(x + sf::dmin(cw, 951.0 - x) / 2.0, y + ch / 2.0)
+        t.run_for(ui::move_most_ms)
+      }
+      _ => ()
+    }
+    t
+  }
+  // 1. VaultItems: + Add action is present and clickable
+  let v = open_duo("settings-vault-items")
+  let add_label = sf::t("web-pages.vault.add")
+  if v.query(.Button, label=add_label) is Option::None {
+    panic("VaultItems on tape missing add button: " + add_label)
+  }
+  v.click(.Button, label=add_label)
+  v.run_for(ui::move_most_ms)
+  if v.find(sf::t("web-pages.vault.kind.token")) is Option::None {
+    panic("clicking VaultItems add button on tape did not open add picker")
+  }
+  v.dispose()
+  // 2. Unprotected blocked station: manager ... menu action is present
+  let u = open_duo("settings-station-unprotected-blocked")
+  let more_label = sf::t("common.more")
+  if u.query(.Button, label=more_label) is Option::None {
+    panic("station_unprotected_node on tape missing more button: " + more_label)
+  }
+  u.dispose()
+  // 3. Tasks-only rig station: rename pencil action is present
+  let r = open_duo("settings-station-tasks")
+  let rename_label = sf::t("web-pages.settings.stations.rename")
+  if r.query(.Button, label=rename_label) is Option::None {
+    panic("rig_station_node on tape missing rename button: " + rename_label)
+  }
+  r.dispose()
+  // 4. StationMove: ... menu action is present
+  let m = open_duo("settings-station-move")
+  if m.query(.Button, label=more_label) is Option::None {
+    panic("station_move_node on tape missing more button: " + more_label)
+  }
+  m.dispose()
+  // 5. AdbShare: PageSaid.about renders a single about mark in pane_bar_node without duplicate narrow_about_node
+  let a = open_duo("settings-adb")
+  let about_label = sf::t("web-main.about")
+  let about_btns = collections::arr_filter(a.semantics(), fn(s) { !s.hidden && s.role == view::Role::Button && s.label == about_label })
+  if about_btns.length() != 1 {
+    panic("expected exactly 1 about mark on settings-adb tape bar, got " + about_btns.length().to_string())
+  }
+  a.dispose()
+}
+
+///|
+test "tape layout Place(profiles) reactively updates and clears bar_actions across pick_kept sub-page switches" {
+  new_run()
+  let src = sffixture::fixture("place-profiles-sum-a")
+  open_fixture_over("place-profiles-sum-a", src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=951.0, h=669.0, platform=1, nav_able=true, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "1")], loc="src/sfapp/duo_wbtest_test.pion@stillfail")
+  t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
+  t.run_for(ui::move_most_ms)
+  let close_side = sf::t("web-main.sidebar.close")
+  match said_at(t, close_side) {
+    Some((x, y, cw, ch)) if x > 0.0 && x < 951.0 => {
+      t.tap(x + sf::dmin(cw, 951.0 - x) / 2.0, y + ch / 2.0)
+      t.run_for(ui::move_most_ms)
+    }
+    _ => ()
+  }
+  let has_share = fn() {
+    t.query(.Button, label=sf::t("web-main.chat.share")) is Some(_) ||
+    t.query(.Button, label=sf::t("web-main.share.pool")) is Some(_) ||
+    t.query(.Button, label=sf::t("web-main.share.accounts")) is Some(_)
+  }
+  if !has_share() {
+    panic("Place(profiles) Overview on tape missing share bar action")
+  }
+  // Switch to Manage: Overview's share action must clear
+  let pk = sfbase::place_key("ws1", "profiles")
+  sfbase::place_pick.put(pk, settings::Route::ProfilesManage(""))
+  t.run_for(ui::move_most_ms)
+  if has_share() {
+    panic("Place(profiles) Manage on tape kept stale Overview share bar action")
+  }
+  // Switch back to kept Overview: share action must reappear
+  sfbase::place_pick.put(pk, settings::Route::ProfilesOverview)
+  t.run_for(ui::move_most_ms)
+  if !has_share() {
+    panic("Place(profiles) returning to kept Overview on tape lost share bar action")
+  }
+  // Switch to an individual Account: Overview's share action must clear
+  let items = settings::items(src.topic("profiles", collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))])).get().value, "items")
+  if items.length() > 0 {
+    let first = Some(items[0])
+    let st = settings::text(first, "station")
+    let pid = settings::text(settings::field(first, "profile"), "id")
+    sfbase::place_pick.put(pk, settings::Route::Profile(st, pid))
+    t.run_for(ui::move_most_ms)
+    if has_share() {
+      panic("Place(profiles) Account on tape kept stale Overview share bar action")
+    }
+    // Return to kept Overview again: share action must reappear
+    sfbase::place_pick.put(pk, settings::Route::ProfilesOverview)
+    t.run_for(ui::move_most_ms)
+    if !has_share() {
+      panic("Place(profiles) returning from Account to kept Overview lost share bar action")
+    }
+  }
+  t.dispose()
+}
+
+///|
+test "the settings' list beside a page: the places the rail has are left to it on a desktop, back once off the rail; on an iPhone Duo, whose bar marks none of them, every row stays" {
+  let rows = fn(t : ui::Tester) { collections::arr_filter(["Station", "连接", "Profile", "用量"], fn(k) { collections::arr_iter(t.words()).any(fn(w) { w.0 == k }) }) }
+  let duo = native_chat(951.0, 669.0, true, side=84.0, mode="settings-home")
+  sfbase::app.nav.replace_above(1, [sfbase::Page::Setting(.Workspace)])
+  duo.run_for(ui::move_most_ms)
+  if rows(duo) != ["Station", "连接", "Profile", "用量"] { panic("Duo: " + rows(duo).join(",")) }
+  let desk = native_chat(1280.0, 800.0, false, mode="settings-home", platform=0)
+  sfbase::app.nav.replace_above(1, [sfbase::Page::Setting(.Workspace)])
+  desk.run_for(ui::move_most_ms)
+  let railed = sfdesk::rail_items(sffixture::fixture("settings-home"), "ws1")
+  let left = collections::arr_filter([("stations", "Station"), ("connects", "连接"), ("profiles", "Profile"), ("usage", "用量")], fn(p) { !railed.contains(p.0) })
+  if !(railed.contains("stations") && rows(desk) == collections::arr_map(left, fn(p) { p.1 })) { panic("desktop: " + rows(desk).join(",") + " beside " + railed.join(",")) }
 }

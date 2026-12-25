@@ -1,0 +1,81 @@
+import "base_codec"
+import "effect"
+import "mesh"
+
+fn d288_core(rt : effect::Runtime) -> ClientCore {
+  let core = dp_core(rt, HeldStation::new())
+  core.init_client_reporting(base_codec::json_obj([]))
+  let _ = dl_call(core, 1, "client.reports", "{\"on\":true}")
+  core
+}
+
+fn d288_attrs(core : ClientCore, raw : String) -> base_codec::Json {
+  let trace = core.client_mesh_trace()
+  let span = (trace.start_fn)("mesh.connect", None)
+  (span.own_fn)("asker", mesh::SpanValue::Str(raw))
+  (span.own_fn)("relay", mesh::SpanValue::Str("https://private-relay.internal up"))
+  (span.end_fn)()
+  let item = core.take_client_spans()[0]
+  let text = base_codec::json_stringify(item)
+  for private_word in ["stillfail.relay", "private-relay", "budget.pdf", "secret", "demo"] {
+    dl_must(!text.contains(private_word), "private data in mesh.connect")
+  }
+  span_attrs(item)
+}
+
+test "d288 mesh.connect keeps fixed dial sources" {
+  let core = d288_core(effect::Runtime::new())
+  for word in ["again", "p2p", "admit", "screen"] {
+    dl_must(j_str(d288_attrs(core, word), "stillfail.asker") == word, word)
+  }
+  core.stop()
+}
+
+test "d288 mesh.connect templates request and socket paths again" {
+  let core = d288_core(effect::Runtime::new())
+  for pair in [
+    ("GET /admin/api/threads/42/messages?before=9&token=secret", "GET /admin/api/threads/:id/messages"),
+    ("GET /admin/api/preview/5180/accounts/budget.pdf?access=demo", "GET /admin/api/preview/:port/:path"),
+    ("SOCKET /sessions/abc/live#secret", "SOCKET /sessions/:id/live"),
+    ("POST /threads/:id", "POST /threads/:id"),
+  ] {
+    dl_must(j_str(d288_attrs(core, pair.0), "stillfail.asker") == pair.1, pair.1)
+  }
+  core.stop()
+}
+
+test "d288 mesh.connect drops free text and private relay details" {
+  let core = d288_core(effect::Runtime::new())
+  for raw in ["", "secret user text", "GET relative/path", "UNKNOWN /overview", "GET /a b", "GET /a\tb", "GET /a\nb"] {
+    dl_must(base_codec::json_get(d288_attrs(core, raw), "stillfail.asker").is_none(), "invalid asker")
+  }
+  core.stop()
+}
+
+test "d288 warming a station link reports p2p on the dial" {
+  let relay = "https://relay.example.test/"
+  let net = lf_net(relays=[relay])
+  let core = d288_core(net.rt)
+  let sm = StationMesh::new(net.sh, sm_store(), trace=core.client_mesh_trace())
+  sm.retune([relay], [])
+  let cfg = MeshStationConfig::new(LF_WS, LF_B, [relay],
+    fn(_, _, _, k) { k(effect::Exit::Succeeded("member")) },
+    link_scope=LF_WS, relay_only=true,
+    get_mesh_k=Some(fn(k) { sm.get_k(k) }))
+  let (ctrl, _) = shell_mesh_transport(net.sh, cfg)
+  core.bind_mesh_reporting(ctrl)
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.warm_p2p_k(k) })
+  net.settle()
+  let mut found = false
+  for span in core.take_client_spans() {
+    if j_str(span, "name") == "mesh.connect" {
+      dl_must(j_str(span_attrs(span), "stillfail.asker") == "p2p", "warm dial source")
+      found = true
+    }
+  }
+  dl_must(found, "warm dial completed")
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.close_k(k) })
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { sm.close_k(k) })
+  net.settle()
+  core.stop()
+}

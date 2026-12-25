@@ -97,6 +97,12 @@ test "a row's menu offers 标为已读 while unread and 忽略待处理 while a 
   }
   // Keep visibility beside retention, after both status actions and before the title group.
   for on in [false, true] {
+    let rows = menu(sfbase::ChatItem::{ ..both, pinned: Some(on), kept: on, hidden: Some(on) })
+    let pin_label = sf::t(if on { "web-main.chat.unpin" } else { "web-main.chat.pin" })
+    let pin_icon = if on { "pin-off" } else { "pin" }
+    if !(rows[0] is Some(p) && p.label == pin_label && p.icon == pin_icon) {
+      panic("expected pin/unpin menu item to use \{pin_icon} for \{pin_label}")
+    }
     let rows = menu(sfbase::ChatItem::{ ..both, kept: on, hidden: Some(on) })
     let retention = sf::t(if on { "web-main.chat.unkeep" } else { "web-main.chat.keep" })
     let visibility = sf::t(if on { "web-main.chat.unhide" } else { "web-main.chat.hide" })
@@ -419,7 +425,7 @@ test "a recycled badge replaces rotation and breath at the current clock phase" 
 test "a waiting badge held by a picked state releases its clock with its subtree" {
   for reduced in [false, true] {
     let badge = signals::signal("waiting")
-    let env = if reduced { [("MBUI_REDUCE_MOTION", "1")] } else { [] }
+    let env = if reduced { [("INVAR_REDUCE_MOTION", "1")] } else { [] }
     let t = ui::Tester::tree(fn(root) {
       root.pick(fn() { badge.get() }, fn(parent, state) {
         agent_badge_node(parent, state, 20.0)
@@ -434,4 +440,99 @@ test "a waiting badge held by a picked state releases its clock with its subtree
     t.draw()
     if t.wanted_after() != dmath::inf() { panic("removed badge is still requesting frames") }
   }
+}
+
+///|
+test "comma look: agent_badge_slot and agent_badge_node draw static icons on a cutout disc for run/block/failed/waiting and restore legacy animations when toggled back" {
+  let badge = signals::signal("run")
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=120.0, h=60.0, time=0.0)
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    sf::set_comma_look(true)
+    root.row(.Is(true)) |> ignore
+    root.box(fn(slot) {
+      slot.width(.Is(Some(16.0))).height(.Is(Some(16.0))) |> ignore
+      agent_badge_slot(slot, fn() { badge.get() }, 16.0)
+    }) |> ignore
+    root.box(fn(host) {
+      host.width(.Is(Some(20.0))).height(.Is(Some(20.0))) |> ignore
+      host.pick(at_once=true, fn() { badge.get() }, fn(p, st) {
+        agent_badge_node(p, st, 20.0)
+      })
+    }) |> ignore
+  })
+  t.frame_at(0.0)
+  t.finish_all()
+  t.frame_at(0.0)
+  let mut err = ""
+  let icon_pics = state_icons_drawn
+  let discs = fn(side : Double, g : Int64) {
+    collections::arr_filter(t.drawn_rects(), fn(r) { (r.2 - side).abs() < 0.05 && (r.3 - side).abs() < 0.05 && r.4 == g })
+  }
+  let g_slot = capsule_badge_ground()
+  let g_node = sf::theme().p.bg
+  if !t.drawn_lines().is_empty() { err = "comma run badge drew spokes lines: \{t.drawn_lines().length()}" }
+  else if icon_pics(9.6) != 1 || icon_pics(12.0) != 1 { err = "comma run badge expected 9.6 and 12.0 icons" }
+  else if discs(9.6, g_slot).length() != 1 || discs(12.0, g_node).length() != 1 { err = "comma run badge missing cutout ground disc" }
+  else if t.wanted_after() != dmath::inf() { err = "comma run badge requested a frame: \{t.wanted_why()}" }
+  if err == "" {
+    for st in ["block", "failed", "waiting"] {
+      badge.set(st)
+      t.draw()
+      if !t.drawn_lines().is_empty() || icon_pics(9.6) != 1 || icon_pics(12.0) != 1 || t.wanted_after() != dmath::inf() {
+        err = "comma \{st} badge did not render static icons"
+        break
+      }
+    }
+  }
+  if err == "" {
+    badge.set("")
+    t.draw()
+    if icon_pics(9.6) != 0 || icon_pics(12.0) != 0 || t.wanted_after() != dmath::inf() {
+      err = "empty badge kept an icon or clock"
+    }
+  }
+  if err == "" {
+    badge.set("run")
+    t.draw()
+    if icon_pics(9.6) != 1 || icon_pics(12.0) != 1 || t.wanted_after() != dmath::inf() {
+      err = "restored comma run badge did not render static icons"
+    }
+  }
+  if err == "" {
+    sf::set_comma_look(false)
+    t.draw()
+    if t.drawn_lines().length() != 16 || t.wanted_after() == dmath::inf() {
+      err = "toggling off comma look did not restore 16 animated spokes lines (got \{t.drawn_lines().length()})"
+    }
+  }
+  if err == "" {
+    badge.set("waiting")
+    t.draw()
+    if icon_pics(9.6) != 0 || icon_pics(12.0) != 0 || t.wanted_after() == dmath::inf() {
+      err = "toggling off comma look did not restore breathing waiting ring"
+    }
+  }
+  t.dispose()
+  sf::set_comma_look(false)
+  if err != "" { panic(err) }
+}
+
+///|
+test "切换到其他 station whose stations could not be read says why and opens no pick" {
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let base = sfbase::made_source(call=fn(_, _, _) { })
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let got = base.topic(name, params).get().snapshot()
+    if name != "stationMove" { return got }
+    sfbase::Topic::{ value: Option::None, error: Some(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("offline")), ("message", codec::Json::String("Willow 连不上"))]))), version: 1 }
+  } }
+  let t = ui::Tester::new(fn(_) { }, w=390.0, h=844.0, platform=2)
+  let n = signals::untracked(fn() { sfbase::app.toast.get().n })
+  open_chat_switch_station_pick(src, bluedot_row(""), from=sf::at_point(100.0, 100.0))
+  t.run_for(ui::move_most_ms)
+  if signals::untracked(fn() { sfbase::app.toast.get().n }) == n || sfbase::toast_words() == "" { panic("said nothing: " + sfbase::toast_words()) }
+  if t.find(sf::t("web-pages.stations.move.to")) is Some(_) || t.query(.MenuItem) is Some(_) { panic("a pick of nothing read") }
+  sf::presenters_reset()
 }

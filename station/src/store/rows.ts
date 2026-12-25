@@ -95,7 +95,11 @@ export type SessionRow = {
   /// Times its runtime session compacted its context (on its own or by hand), counted afresh with each runtime session
   /// (none: never yet).
   compactions?: number;
+  /// Epoch-ms timestamps of the most recent compactions (bounded to COMPACTION_TIMES_MAX, ascending).
+  compactionTimes?: number[];
   runtimeSessionId: string | null; workspace: string; cwd: string | null;
+  /// Its context rotated to go on afresh and no conversation since (`session_read_back`): its next one reads its work back.
+  readBack?: true;
   /// Which of the station's workspaces its chat is in: null is its home workspace (sessions
   /// from before, and those made outside any workspace's request). Not the `workspace` above, its directory.
   ws: string | null;
@@ -107,14 +111,14 @@ export type SessionRow = {
 
 /// A session as it is first recorded (what NewSession::default leaves out may be left out).
 export type NewSession = {
-  key: string; connect: string; scope?: SessionScope | null; title?: string | null; createdBy?: string | null; createdBySub?: string | null;
+  key: string; connect: string; scope?: SessionScope | null; title?: string | null; createdBy?: string | null; createdBySub?: string | null; initialFolder?: string;
   runtime: string; profile: string; profilePinned?: boolean; profiles?: string[] | null; model?: string | null; effort?: string | null;
   fast?: boolean | null; speed?: ModelSpeed | null; tui?: boolean; context?: number | null; workspace: string; cwd?: string | null; runtimeSessionId?: string | null; token: string;
   createdAt: number; lastActiveAt: number; ws?: string | null; toldNotes?: number;
 };
 
-/// External links stored on a thread (e.g. a Comma Task's web page and app deep link).
-export type ThreadLinks = { web?: string; app?: string };
+/// External links stored on a thread (Comma Task web/app links and Feishu topic coordinates).
+export type ThreadLinks = { web?: string; app?: string; openThreadId?: string; messagePosition?: string };
 
 /// Status of an inline project-creation proposal attached to an agent message (`entries.proposal`).
 export type ProjectProposalStatus = "pending" | "accepted" | "reassigned" | "dismissed";
@@ -239,8 +243,14 @@ export type ThreadRow = {
   projectLocked?: boolean;
   /// Up to 3 short tags (omitted when empty).
   tags?: string[];
+  /// How often its project was written (`threads.project_rev`; omitted when never): a device takes a later word on it
+  /// over an earlier one by it.
+  projectRev?: number;
   /// True when at least one unresolved platform file exists in `deferred_files` for this thread.
   hasDeferred?: boolean;
+  /// True while its chat is let go to the cloud archive (`cloud_evicted_at`): a device leaves it there rather than read
+  /// it back in the background. Absent when on the disk.
+  cloudEvicted?: boolean;
 };
 
 /// The name a chat's agent gave it (Store::autoTitle).
@@ -404,6 +414,7 @@ export type NewMessage = {
   quotes?: Quote[]; declared?: string | null; client?: string | null; profile?: string | null; runtime?: string | null; card?: Json | null;
   options?: Json | null; at?: number | null; letter?: Letter;
   agentIdentity?: Json; change?: RunChange; notice?: NoticeCode; proposal?: ProjectProposal; fromBot?: boolean;
+  recordMentions?: boolean;
 };
 
 export const newMessage = (thread: number, ts: string, authorKind: AuthorKind, author: string, text: string): NewMessage => ({
@@ -425,6 +436,10 @@ export type JobRow = {
   small?: boolean;
   /// It runs in a sandbox, the chat's there (agents/sandbox.ts): a task asked of one of the station's sandboxes.
   sandbox?: SandboxPlace;
+  /// Said only of a job on its own schedule (`schedule`: store/job-schedule.ts), which has no process between its runs.
+  kind?: "schedule";
+  /// Unique lease bound to the move that adopted this schedule on this station (null/absent for local or returned).
+  moveLease?: string | null;
 };
 
 export type JobNotice = { at: number; text: string };
@@ -455,7 +470,10 @@ export type StoreChange =
   /// `answered`: a person's message handed to a session in a platform's thread that settled the conversational card
   /// waiting there (store/card-kinds.ts; in a still.fail chat it is settled as it is written).
   /// `proposalResolved`: entry whose inline project proposal outcome was recorded in `proposal_outcomes`.
-  | { type: "thread"; id: number; entries: EntryRow[]; closed?: number; answered?: { n: number; author: string; ts: string }; proposalResolved?: EntryRow }
+  /// `quiet`: its chat let go to the cloud archive (store.ts `cloudEvict`): what it says is unchanged, so its devices are
+  /// not told to read it again (`chat-changed`, which pulled it straight back from the archive); the station's own
+  /// indexes still hear it.
+  | { type: "thread"; id: number; entries: EntryRow[]; closed?: number; answered?: { n: number; author: string; ts: string }; proposalResolved?: EntryRow; quiet?: boolean }
   /// Letters were kept in its own log of them (schema.ts LETTERS; contiguous, in order).
   | { type: "letters"; id: number; letters: EntryRow[] }
   /// It went, with every entry it had; `ws` as its session's.
@@ -469,25 +487,24 @@ export type StoreChange =
   | { type: "hidden"; viewer: string; thread: number; hidden: boolean }
   /// A viewer changed whether a chat sends them notifications.
   | { type: "muted"; viewer: string; thread: number; muted: boolean }
+  | { type: "mentioned"; viewer: string; thread: number; n: number }
   /// The Slack users a viewer said are them changed.
   | { type: "identities"; viewer: string }
   /// The chats a viewer pinned changed.
-  | { type: "pins"; viewer: string; session?: string; at?: number | null }
+  | { type: "pins"; viewer: string; folder?: string | null; session?: string; at?: number | null }
   /// The decisions a viewer dismissed changed.
   /// `card`: the card dismissed (its thread and entry); `kept`: a chat kept from archiving, or let go again.
   | { type: "dismissed"; viewer: string; card?: { thread: number; n: number }; kept?: { thread: number; kept: boolean } }
   /// The recorded runtime processes changed.
   | { type: "processes" }
-  | { type: "decisionChecks" }
   /// A background job started, started again, ended or said something (its session changes as well).
   | { type: "job"; id: string }
   /// A job that was over was taken off its session's record.
   | { type: "jobRemoved"; id: string; session: string }
   /// What was written of a chat beside what is said in it, as written: a device that makes its sidebar itself puts it
-  /// in place (api/events.ts `chat-mark`). `archive`: the review's suggestion (the version it looked at; null: none
-  /// now) or what it found (`verdict`); `share`: who the chat is shared with now (none: no one); `opened`: a chat an
+  /// in place (api/events.ts `chat-mark`). `share`: who the chat is shared with now (none: no one); `opened`: a chat an
   /// agent opened from it.
-  | { type: "chatMark"; thread: number | null; session: string; archive?: { suggested?: number | null; verdict?: Json }; share?: { to: { workspace: string; name: string }[]; write: boolean }; opened?: Json }
+  | { type: "chatMark"; thread: number | null; session: string; share?: { to: { workspace: string; name: string }[]; write: boolean }; opened?: Json }
   /// Model calls were recorded (store/usage.ts), of these sessions; `from`, when the earliest of them was made (ms):
   /// what a page holding the usage reads again of it, from that day on.
   | { type: "usage"; sessions: string[]; from?: number; statisticsOnly?: boolean }
@@ -628,8 +645,24 @@ function parseProfiles(raw: unknown, profile: string, pinned: boolean): string[]
   return pinned ? [profile] : null;
 }
 
+function parseCompactionTimes(raw: unknown): number[] {
+  if (typeof raw !== "string" || raw.length === 0) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out: number[] = [];
+    for (const item of parsed) {
+      if (typeof item === "number" && Number.isFinite(item) && Math.round(item) > 0) out.push(Math.round(item));
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 export function toSession(r: Json): SessionRow {
   const profilePinned = r.profile_pinned === 1;
+  const compactionTimes = parseCompactionTimes(r.compaction_times);
   return {
     key: r.key, connect: r.connect, scope: r.scope === "all" ? "all" : "thread", title: r.title, createdBy: r.created_by,
     runtime: r.runtime, profile: r.profile, profilePinned, profiles: parseProfiles(r.profiles, r.profile, profilePinned), model: r.model, effort: r.effort,
@@ -638,7 +671,9 @@ export function toSession(r: Json): SessionRow {
     fast: r.fast === null || r.fast === undefined ? null : r.fast !== 0,
     afresh: r.afresh === null || r.afresh === undefined ? null : r.afresh !== 0, context: typeof r.context === "number" ? r.context : null, contextBefore: typeof r.context_before === "number" ? r.context_before : null,
     ...(typeof r.compactions === "number" && r.compactions > 0 ? { compactions: r.compactions } : {}),
+    ...(compactionTimes.length > 0 ? { compactionTimes } : {}),
     runtimeSessionId: r.runtime_session_id,
+    ...(r.read_back === 1 && r.runtime_session_id === null ? { readBack: true as const } : {}),
     workspace: r.workspace, cwd: r.cwd ?? null, ws: r.ws ?? null, token: r.token, running: r.running === 1, createdAt: r.created_at,
     lastActiveAt: r.last_active_at, archivedAt: r.archived_at, archivedBy: r.archived_by, shownAt: r.shown_at,
     ...(typeof r.came_from === "string" && r.came_from !== "" ? { from: r.came_from } : {}),
@@ -745,18 +780,59 @@ export function liveShare(share: ChatShare, now: number): ChatShare | null {
   return to.length === 0 ? null : { ...share, to };
 }
 
-function parseThreadLinks(raw: unknown): ThreadLinks | null {
+function normalizeMessagePosition(v: unknown): string | undefined {
+  if (typeof v === "string") {
+    const t = v.trim();
+    return t === "" ? undefined : t;
+  }
+  if (typeof v === "number" && Number.isSafeInteger(v) && v >= 0) return String(v);
+  return undefined;
+}
+
+function pickThreadLinksObject(v: unknown): ThreadLinks | null {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return null;
+  const obj = v as Record<string, unknown>;
+  const out: ThreadLinks = {};
+  if (typeof obj.web === "string" && obj.web !== "") out.web = obj.web;
+  if (typeof obj.app === "string" && obj.app !== "") out.app = obj.app;
+  if (typeof obj.openThreadId === "string") {
+    const t = obj.openThreadId.trim();
+    if (t !== "") out.openThreadId = t;
+  }
+  const pos = normalizeMessagePosition(obj.messagePosition);
+  if (pos !== undefined) out.messagePosition = pos;
+  return out.web !== undefined || out.app !== undefined || out.openThreadId !== undefined || out.messagePosition !== undefined ? out : null;
+}
+
+export function parseThreadLinks(raw: unknown): ThreadLinks | null {
   if (typeof raw !== "string" || raw === "") return null;
   try {
-    const v = JSON.parse(raw);
-    if (v === null || typeof v !== "object" || Array.isArray(v)) return null;
-    const out: ThreadLinks = {};
-    if (typeof v.web === "string" && v.web !== "") out.web = v.web;
-    if (typeof v.app === "string" && v.app !== "") out.app = v.app;
-    return out.web !== undefined || out.app !== undefined ? out : null;
+    return pickThreadLinksObject(JSON.parse(raw));
   } catch {
     return null;
   }
+}
+
+export function pickThreadLinks(raw: unknown): ThreadLinks | null {
+  return typeof raw === "string" ? parseThreadLinks(raw) : pickThreadLinksObject(raw);
+}
+
+/// Non-destructively merges whitelisted `ThreadLinks` fields: existing non-empty values survive when omitted or blank,
+/// except a changed `openThreadId` drops any stale `messagePosition` when the patch supplies none.
+export function mergeThreadLinks(prevRaw: unknown, patch: ThreadLinks | null | undefined): string | null {
+  const prev = parseThreadLinks(prevRaw) ?? {};
+  const cleanPatch = pickThreadLinksObject(patch) ?? {};
+  const tidChanged = prev.openThreadId !== undefined && cleanPatch.openThreadId !== undefined && cleanPatch.openThreadId !== prev.openThreadId;
+  const next: ThreadLinks = {};
+  if (cleanPatch.web !== undefined) next.web = cleanPatch.web;
+  else if (prev.web !== undefined) next.web = prev.web;
+  if (cleanPatch.app !== undefined) next.app = cleanPatch.app;
+  else if (prev.app !== undefined) next.app = prev.app;
+  if (cleanPatch.openThreadId !== undefined) next.openThreadId = cleanPatch.openThreadId;
+  else if (prev.openThreadId !== undefined) next.openThreadId = prev.openThreadId;
+  if (cleanPatch.messagePosition !== undefined) next.messagePosition = cleanPatch.messagePosition;
+  else if (!tidChanged && prev.messagePosition !== undefined) next.messagePosition = prev.messagePosition;
+  return next.web !== undefined || next.app !== undefined || next.openThreadId !== undefined || next.messagePosition !== undefined ? JSON.stringify(next) : null;
 }
 
 export function toThread(r: Json): ThreadRow {
@@ -769,7 +845,9 @@ export function toThread(r: Json): ThreadRow {
     ...(typeof r.project === "string" ? { project: r.project } : {}),
     ...(r.project_locked === 1 ? { projectLocked: true } : {}),
     ...(tags !== undefined ? { tags } : {}),
+    ...(typeof r.project_rev === "number" && r.project_rev > 0 ? { projectRev: r.project_rev } : {}),
     ...(r.has_deferred === 1 ? { hasDeferred: true } : {}),
+    ...(r.cloud_evicted_at != null ? { cloudEvicted: true } : {}),
   };
 }
 
@@ -898,6 +976,8 @@ export function toJob(r: Json): JobRow {
     ...(r.small === 1 ? { small: true } : {}),
     // (`size` held a sandbox's size before sandboxes were station_task's targets; such a job runs nowhere now)
     ...(typeof r.size === "string" && r.size.startsWith("{") ? { sandbox: JSON.parse(r.size) as SandboxPlace } : {}),
+    ...(r.kind === "schedule" ? { kind: "schedule" as const } : {}),
+    ...(typeof r.move_lease === "string" && r.move_lease !== "" ? { moveLease: r.move_lease } : {}),
   };
 }
 
@@ -965,9 +1045,16 @@ export const JOB_AT_PORT = `SELECT id, name, port FROM (
   SELECT id, name, port, started_at FROM jobs INDEXED BY jobs_up WHERE state = 'exited' AND port = ?1
 ) ORDER BY started_at DESC LIMIT 1`;
 
-/// A session's jobs, the latest first, by the index on their session (schema.ts jobs_by_session): the main thread's and
+/// Default and maximum page size for bounded session/station job listings.
+export const SESSION_JOBS_DEFAULT_LIMIT = 100;
+export const SESSION_JOBS_MAX_LIMIT = 500;
+/// A session's jobs, the latest first, bounded by `?2` (`schema.ts` `jobs_by_session`): the main thread's and
 /// the readers'.
-export const SESSION_JOBS = "SELECT * FROM jobs WHERE session_key = ? ORDER BY started_at DESC";
+export const SESSION_JOBS = "SELECT * FROM jobs WHERE session_key = ?1 ORDER BY started_at DESC LIMIT ?2";
+/// A paginated slice of a session's jobs, newest first.
+export const SESSION_JOBS_PAGE = "SELECT * FROM jobs WHERE session_key = ?1 ORDER BY started_at DESC LIMIT ?2 OFFSET ?3";
+/// A bounded page of jobs across all sessions, newest first.
+export const ALL_JOBS_PAGE = "SELECT * FROM jobs ORDER BY started_at DESC LIMIT ?1 OFFSET ?2";
 
 /// The session that went on with a runtime's session (`?1`, `?2`: its current one, or one it ran in before), the latest
 /// active first: by the indexes on them (schema.ts sessions_by_runtime_id, runtime_sessions_by_id), not by asking every
@@ -1030,6 +1117,10 @@ export const MESSAGE_PAGE_ENTRIES = `SELECT e.*, COALESCE(e.proposal, ep.proposa
 /// A context falling under half of what the call before sent (at least this much), on the same account and model, was
 /// compacted (sessions/pool.ts; what schema.ts USAGE_COMPACTIONS keeps).
 export const COMPACTED_FROM = 50_000;
+/// Bounded ring size of compaction timestamps persisted in `session_compactions`.
+export const COMPACTION_TIMES_MAX = 20;
+/// Window (ms) within which a usage-inferred compaction is deduplicated against an existing recorded compaction.
+export const COMPACTION_DEDUP_MS = 60_000;
 
 /// Who wrote in a thread, each with when they first did: as the database keeps them (schema.ts LIST_STATE
 /// thread_people), each's first message's time.

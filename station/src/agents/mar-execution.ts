@@ -2,10 +2,10 @@
 // non-secret acknowledgement can cross a handover.
 import { join } from "node:path";
 import { wall } from "../ops/fibers.ts";
-import { facts } from "../accounts/catalog.ts";
+import { facts, limitsAt, type Limits } from "../accounts/catalog.ts";
 import { mcpSocket } from "../tools/http.ts";
-import { isUnixSocketListening } from "./agy.ts";
-import { accessKind, apiSource, expandRoute, keyFile, piRoute, profileModel, profileVia, type ProfileAccess } from "./profiles.ts";
+import { isUnixSocketListening } from "../tools/http.ts";
+import { accessKind, apiSource, expandRoute, isKimiK3, keyFile, piRoute, profileModel, profileVia, type ProfileAccess } from "./profiles.ts";
 import { externalCredentialLease, hotReloadableCredentialLease, uuid, type OpenOptions, type Profile } from "./runtime.ts";
 
 export type MarSubscription = (profile: Profile) => Promise<{ expiresAt: number; account?: string }>;
@@ -50,9 +50,13 @@ async function provider(p: Profile, route: string, subscription?: MarSubscriptio
 export async function marBinding(data: string, o: OpenOptions, subscription?: MarSubscription) {
   const model = o.model ?? profileModel(o.profile);
   const entry = model ? facts(model) : null;
-  const context = entry?.context ?? o.context ?? 128000;
+  const known: Limits = model ? limitsAt(model, piRoute(o.profile)?.baseURL) : {};
+  const context = known.context ?? o.context ?? 128000;
   const cap = Math.min(o.context ?? context, context);
-  const output = entry?.output ?? (cap <= 8192 ? Math.floor(cap / 2) : 8192);
+  const listed = known.output ?? (cap <= 8192 ? Math.floor(cap / 2) : 8192);
+  // A catalog may say as much output as context (Kimi's 1M of each), or more than a chat's cap: kept below the cap, or
+  // MAR refuses the model.
+  const output = listed >= cap && cap > 1 ? (cap <= 65536 ? Math.floor(cap / 2) : 32768) : listed;
   if (!model || !context || !output || !Number.isSafeInteger(context) || !Number.isSafeInteger(output) || output <= 0 || output >= context) {
     throw new Error("MAR requires a model with known context and output limits");
   }
@@ -66,7 +70,7 @@ export async function marBinding(data: string, o: OpenOptions, subscription?: Ma
     ...p, profile_id: o.profile.id, model, execution_revision: uuid(),
     limits: { context_window: context, max_output_tokens: output },
     thinking: !o.effort || o.effort === "off" ? { mode: "off" } : { mode: "effort", value: o.effort },
-    capabilities: { image: entry?.input?.includes("image") === true, streaming: true },
+    capabilities: { image: entry?.input?.includes("image") === true, streaming: true, parallel_tool_calls: true, ...(isKimiK3(model) ? { reasoning_content: true } : {}) },
   };
   const mcp_servers = [];
   if (!o.textOnly) {

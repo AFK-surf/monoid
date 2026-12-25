@@ -131,7 +131,7 @@ test "pc batch: remove before reading a returning member and repair each account
     let previous = pcb_ok(store::pc_accounts_of_keys(db, OPS_WS, [key])).get(key)
     let start = s.ran.length()
     pcb_ok(core.pc_account_again(b, OPS_WS, roster, key, Map::new(), group, previous, Map::new()))
-    let writes = pcs_asked(s, start, s.ran.length(), "INSERT OR REPLACE INTO pc_account ")
+    let writes = pcs_asked(s, start, s.ran.length(), "INSERT INTO pc_account ")
     pcs_must(writes == (if change == "" { 0 } else { 1 }), "writes for " + change)
     pcb_ok(b.commit())
     pcs_must(pcs_kept(core) == kept, "restored " + change)
@@ -139,7 +139,7 @@ test "pc batch: remove before reading a returning member and repair each account
   core.stop()
 }
 
-test "profile foreground: a failure inside the second account insert rolls back every batch" {
+test "profile foreground: a failure inside an account insert rolls back its turn alone, and what is kept is made whole again" {
   let rt = effect::Runtime::new()
   let (core, s) = pcs_open(rt, 1)
   let kept = pcs_kept(core)
@@ -153,22 +153,27 @@ test "profile foreground: a failure inside the second account insert rolls back 
   let start = s.ran.length()
   pcs_turns(rt)
   let end = s.ran.length()
-  let profiles = "INSERT OR REPLACE INTO pc_profile "
-  let members = "INSERT OR REPLACE INTO pc_account_member "
-  let accounts = "INSERT OR REPLACE INTO pc_account "
+  let profiles = "INSERT INTO pc_profile "
+  let members = "INSERT INTO pc_account_member "
+  let accounts = "INSERT INTO pc_account "
   pcs_must(pcs_asked(s, start, end, profiles) == 3 && pcs_asked(s, start, end, members) == 3, "129 profiles and members")
   let mut rollbacks = 0
   for i in start..<end {
-    if s.ran[i].trim() == "ROLLBACK" { rollbacks += 1 }
+    if s.ran[i].trim().starts_with("ROLLBACK") { rollbacks += 1 }
   }
-  pcs_must(pcs_asked(s, start, end, accounts) == 2 && rollbacks == 1, "second account insert failed")
-  pcs_must(pcs_kept(core) == kept && pcs_int(core, "SELECT gen FROM pc_view_gen") == gen, "all rows and generation rolled back")
-  pcs_must(core.pc.made.get(OPS_WS) == made && pcs_int(core, "SELECT count(*) FROM pc_dirty") == 1 && !core.pc.scheduled.contains(OPS_WS), "still marked, no automatic retry")
+  // (its accounts counted `PC_REGROUP_KEYS` a turn, each turn in a savepoint of its own: the one that failed rolled
+  // back alone, those before kept, its view naming no roster since the first, so what is kept is `stale` and made whole
+  // again when next asked, never at once)
+  pcs_must(pcs_asked(s, start, end, accounts) > 2 && rollbacks == 1, "an account insert failed: " + pcs_asked(s, start, end, accounts).to_string() + " inserts, " + rollbacks.to_string() + " rollbacks")
+  let roster = b6b_required(core.pc_roster(OPS_WS))
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_view_gen WHERE roster = '" + roster.sig + "'") == 0 && pcs_int(core, "SELECT gen FROM pc_view_gen") > gen, "its view names no roster")
+  pcs_must(made.is_some() && !core.pc.scheduled.contains(OPS_WS) && !core.pc.regroup_left.contains(OPS_WS), "nothing left held, no automatic retry")
+  pcs_must(core.pc_standing(OPS_WS, roster) == "stale" && kept != pcs_kept(core), "stale")
   pcb_ok(core.db.exec("DROP TRIGGER stop_batch"))
   let retry = s.ran.length()
   core.pc_settle_soon(OPS_WS)
   pcs_turns(rt)
-  pcs_must(pcs_asked(s, retry, s.ran.length(), accounts) == 3 && pcs_int(core, "SELECT count(*) FROM pc_account") == 129, "retry wrote the last partial batch")
+  pcs_must(pcs_asked(s, retry, s.ran.length(), accounts) > 0 && pcs_int(core, "SELECT count(*) FROM pc_account") == 129, "retry wrote the accounts")
   pcs_same_as_whole(core, rt, "batch retry")
 
   // The email still orders this account after a rename. Disabling it changes the seed's available stations.

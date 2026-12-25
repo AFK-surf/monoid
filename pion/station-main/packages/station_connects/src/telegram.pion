@@ -18,6 +18,8 @@ pub let TG_API_DEADLINE_MS : Int = 30000
 pub let TG_MAX_CHUNK : Int = 3500
 pub let TG_MAX_SENT : Int = 4096
 pub let TG_MAX_LABEL : Int = 64
+/// What a photo's caption holds (units, as Telegram counts it once its markup is read).
+pub let TG_MAX_CAPTION : Int = 1024
 /// Telegram's limits for a bot: what it downloads, what it uploads (a photo by its own, smaller one).
 pub let TG_MAX_DOWNLOAD_BYTES : Int64 = 20971520L
 pub let TG_MAX_UPLOAD_BYTES : Int64 = 52428800L
@@ -194,6 +196,73 @@ struct TgFlags {
   links : Bool
 }
 
+/// `[text](url)` whose `[` is at `open`: its text, its url (no spaces, not empty) and the index after its `)`. The text is
+/// empty only where `empty_text` allows it (an image's alt).
+struct TgBracket {
+  text : Array[Int]
+  url : Array[Int]
+  next : Int
+}
+
+fn tg_bracketed(s : Array[Int], open : Int, empty_text : Bool) -> Option[TgBracket] {
+  let mid = tg_find(s, [93, 40], open + 1)
+  if mid < open + (if empty_text { 1 } else { 2 }) { return None }
+  let mut depth = 1
+  let mut end = -1
+  let mut j = mid + 2
+  while j < s.length() {
+    if s[j] == 40 {
+      depth = depth + 1
+    } else if s[j] == 41 {
+      depth = depth - 1
+      if depth == 0 {
+        end = j
+        break
+      }
+    }
+    j = j + 1
+  }
+  if end < 0 { return None }
+  let url = tg_slice(s, mid + 2, end)
+  if url.length() == 0 { return None }
+  for k in 0..<url.length() {
+    if tg_is_js_space(url[k]) { return None }
+  }
+  Some(TgBracket::{ text: tg_slice(s, open + 1, mid), url: url, next: end + 1 })
+}
+
+/// Whether `s` starts with `d` (lower case) in any case (an ASCII scheme).
+fn tg_starts_ci(s : Array[Int], d : Array[Int]) -> Bool {
+  if d.length() > s.length() { return false }
+  for k in 0..<d.length() {
+    if tg_ascii_lower_unit(s[k]) != d[k] { return false }
+  }
+  true
+}
+
+/// A target Telegram cannot link, in words: the text and the target's last name in code (the whole target where nothing
+/// follows its last `/` or `\`). Never longer than what it replaces.
+fn tg_said(out : Array[Int], text : Array[Int], url : Array[Int], flags : TgFlags) -> Unit {
+  let mut cut = 0
+  for k in 0..<url.length() {
+    if url[k] == 47 || url[k] == 92 { cut = k + 1 }
+  }
+  let name = if cut >= url.length() { url } else { tg_slice(url, cut, url.length()) }
+  if text.length() > 0 {
+    tg_inline(text, TgFlags::{ bold: flags.bold, links: false }, out)
+    out.push(32)
+    out.push(92)
+    out.push(40)
+  }
+  out.push(96)
+  for k in 0..<name.length() { tg_push_escaped(out, name[k], TgPlace::Code) }
+  out.push(96)
+  if text.length() > 0 {
+    out.push(92)
+    out.push(41)
+  }
+}
+
 /// One line's inline markup, left to right.
 fn tg_inline(s : Array[Int], flags : TgFlags, out : Array[Int]) -> Unit {
   let mut i = 0
@@ -220,39 +289,48 @@ fn tg_inline(s : Array[Int], flags : TgFlags, out : Array[Int]) -> Unit {
       i = i + n
       continue
     }
-    if c == 91 && flags.links {
-      let mid = tg_find(s, [93, 40], i + 1)
-      if mid > i + 1 {
-        let mut depth = 1
-        let mut end = -1
-        let mut j = mid + 2
-        while j < s.length() {
-          if s[j] == 40 {
-            depth = depth + 1
-          } else if s[j] == 41 {
-            depth = depth - 1
-            if depth == 0 {
-              end = j
-              break
+    if c == 33 && tg_at(s, i + 1) == 91 && flags.links {
+      match tg_bracketed(s, i + 1, true) {
+        Some(img) => {
+          if tg_starts_ci(img.url, js_json::utf16_units("http://")) || tg_starts_ci(img.url, js_json::utf16_units("https://")) {
+            out.push(91)
+            if img.text.length() == 0 {
+              for k in 0..<img.url.length() { tg_push_escaped(out, img.url[k], TgPlace::Text) }
+            } else {
+              tg_inline(img.text, TgFlags::{ bold: flags.bold, links: false }, out)
             }
+            out.push(93)
+            out.push(40)
+            for k in 0..<img.url.length() { tg_push_escaped(out, img.url[k], TgPlace::Url) }
+            out.push(41)
+          } else if tg_starts_ci(img.url, js_json::utf16_units("data:")) {
+            tg_inline(img.text, TgFlags::{ bold: flags.bold, links: false }, out)
+          } else {
+            tg_said(out, img.text, img.url, flags)
           }
-          j = j + 1
-        }
-        let url = if end < 0 { [] } else { tg_slice(s, mid + 2, end) }
-        let mut spaced = false
-        for k in 0..<url.length() {
-          if tg_is_js_space(url[k]) { spaced = true }
-        }
-        if url.length() > 0 && !spaced {
-          out.push(91)
-          tg_inline(tg_slice(s, i + 1, mid), TgFlags::{ bold: flags.bold, links: false }, out)
-          out.push(93)
-          out.push(40)
-          for k in 0..<url.length() { tg_push_escaped(out, url[k], TgPlace::Url) }
-          out.push(41)
-          i = end + 1
+          i = img.next
           continue
         }
+        None => ()
+      }
+    }
+    if c == 91 && flags.links {
+      match tg_bracketed(s, i, false) {
+        Some(link) => {
+          if tg_starts_ci(link.url, js_json::utf16_units("http://")) || tg_starts_ci(link.url, js_json::utf16_units("https://")) || tg_starts_ci(link.url, js_json::utf16_units("tg://")) {
+            out.push(91)
+            tg_inline(link.text, TgFlags::{ bold: flags.bold, links: false }, out)
+            out.push(93)
+            out.push(40)
+            for k in 0..<link.url.length() { tg_push_escaped(out, link.url[k], TgPlace::Url) }
+            out.push(41)
+          } else {
+            tg_said(out, link.text, link.url, flags)
+          }
+          i = link.next
+          continue
+        }
+        None => ()
       }
     }
     if c == 42 && tg_at(s, i + 1) == 42 && !tg_space(tg_at(s, i + 2)) && !flags.bold {
@@ -495,6 +573,10 @@ pub fn tg_markdown_chunks(md : String, limit : Int) -> Array[TgChunk] {
       continue
     }
     let v2 = tg_to_markdown_v2(piece)
+    // (words that come to nothing, an image of data: alone, are no message: Telegram refuses an empty one)
+    if tg_trim_units(js_json::utf16_units(v2)).length() == 0 {
+      continue
+    }
     if js_json::utf16_len(v2) <= TG_MAX_SENT || limit <= 1 {
       out.push(TgChunk::{ md: piece, v2: v2 })
     } else {
@@ -516,8 +598,9 @@ pub struct TgOptionLine {
 /// again with every option numbered at its end. `options` are the card's numbered lines, `printed` those its text already
 /// ends with. Where the chunk ends with all of them they are said again in order, among the rest; where their cut leaves
 /// them partly in earlier chunks, only the others follow it. Only the last chunk is made again, so no earlier part is
-/// ever sent twice, whatever the cut of the words (Node's `fallbackChunks`).
-pub fn tg_fallback_chunks(chunks : Array[TgChunk], options : Array[TgOptionLine], limit : Int) -> Array[TgChunk] {
+/// ever sent twice, whatever the cut of the words (Node's `fallbackChunks`). A multi-select card's `hint` (how to answer
+/// without buttons) ends it.
+pub fn tg_fallback_chunks(chunks : Array[TgChunk], options : Array[TgOptionLine], limit : Int, hint~ : String = "") -> Array[TgChunk] {
   let tail = if chunks.length() > 0 { chunks[chunks.length() - 1].md } else { "" }
   let printed_lines : Array[String] = []
   for o in options {
@@ -533,7 +616,7 @@ pub fn tg_fallback_chunks(chunks : Array[TgChunk], options : Array[TgOptionLine]
   for o in options {
     if whole || !o.printed { lines.push(o.line) }
   }
-  tg_markdown_chunks(tg_join([head, station_common::join_strings(lines, "\n")]), limit)
+  tg_markdown_chunks(tg_join([head, station_common::join_strings(lines, "\n"), hint]), limit)
 }
 
 fn tg_trim_end_newlines(text : String) -> String {
@@ -563,9 +646,65 @@ fn tg_contains_ci(text : String, needle : String) -> Bool {
   station_common::str_contains(station_common::ascii_lower(text), needle)
 }
 
+/// A message the sessions actor failed to take is passed (its offset moves on) only after this many failures of one
+/// message that are no system's, and this long after the first (Node's `telegram/surface.ts` `PASS_AFTER_*`).
+pub let TG_PASS_AFTER_FAILURES : Int = 5
+pub let TG_PASS_AFTER_MS : Int64 = 600000L
+/// At most this many messages of one connect are passed in `TG_PASS_RATE_WINDOW_MS`.
+pub let TG_PASS_PER_HOUR : Int = 5
+pub let TG_PASS_RATE_WINDOW_MS : Int64 = 3600000L
+
+/// What a failure of the station itself says (a store busy, full or unreadable, a disk, a handover, a station full or
+/// its circuits open, a stop), which says nothing of the message: never counted toward passing it. Text only, lower
+/// case, as Node's `updateFailureTransient` reads it (`telegram-vectors.json` `updateFailures`).
+pub fn tg_failure_transient(error : String) -> Bool {
+  let marks = [
+    "database is locked", "database table is locked", "sqlite_busy", "sqlite_locked", "sqlite_ioerr", "sqlite_full",
+    "sqlite_readonly", "sqlite_cantopen", "disk i/o error", "database or disk is full", "readonly database",
+    "unable to open database file", "ebusy:", "eagain:", "enospc:", "eio:", "erofs:", "emfile:", "enfile:",
+    "no space left on device", "too many open files", "read-only file system", "resource temporarily unavailable",
+    "i/o error", "handing its chats of this workspace to another station", "no account that may run it has a session free",
+    "every account that may run it has its circuit open", "telegram connect stopped",
+    "could not create connect workspace", "legacy edits preparation failed", "station stopping", "interrupted",
+    "preempted:", "database disk image is malformed", "database is busy", "eacces:", "eperm:",
+    "out of memory", "sqlite_nomem", "enomem", "file is not a database", "sqlite_notadb", "locking protocol", "sqlite_protocol",
+    "database schema is locked",
+    "connect.event refused:", "no profile to run on", "no profile has ",
+  ]
+  for m in marks {
+    if tg_contains_ci(error, m) { return true }
+  }
+  false
+}
+
+/// Whether a message failed `failures` times, the first `now - first_at` ms ago, is due to be passed.
+pub fn tg_pass_due(failures : Int, first_at : Int64, now : Int64) -> Bool {
+  failures >= TG_PASS_AFTER_FAILURES && now - first_at >= TG_PASS_AFTER_MS
+}
+
+/// Whether `status` of a Bot API `method` says the bot's token is unreadable or revoked. Method names are constants, so
+/// 401 and 404 can only mean that; a file's download (`method` "download") also gets 404 once its path is gone, so it never counts.
+pub fn tg_token_refused(method : String, status : Int) -> Bool {
+  method != "download" && (status == 401 || status == 404)
+}
+
+/// The seconds of a `Retry-After` header: whole decimal digits (1 to 9 of them, so `* 1000` cannot overflow) around
+/// optional blanks; an HTTP date, a sign, a fraction, a list or nothing is none.
+pub fn tg_retry_after_header(v : String) -> Option[Int64] {
+  let t = v.trim().to_bytes()
+  if t.length() < 1 || t.length() > 9 { return None }
+  let mut n = 0L
+  for i in 0..<t.length() {
+    let c = t[i].to_int() & 0xFF
+    if c < 48 || c > 57 { return None }
+    n = n * 10L + (c - 48).to_int64()
+  }
+  Some(n)
+}
+
 /// A failed `getUpdates`: `status` is Telegram's (0: no answer: the network, a deadline).
 pub fn tg_poll_action(status : Int, description : String, retry_after : Option[Int64]) -> TgPollAction {
-  if status == 401 || status == 404 {
+  if tg_token_refused("getUpdates", status) {
     return TgPollAction::Halt(TgHalt::BadToken)
   }
   if status == 409 {
@@ -689,20 +828,6 @@ pub fn tg_address_of(channel : String, thread_ts : String) -> Option[(String, Op
   if tg_digits(rest, 1, 12) { Some((chat, Some(rest))) } else { None }
 }
 
-/// A Telegram thread address `tg_<chat>/tg_<chat>` or `tg_<chat>/tg_<chat>.t<topic>` (`parseThreadAddress`).
-pub fn tg_parse_thread(raw : String) -> Option[ThreadRef] {
-  let v = jscase::trim(raw)
-  let slash = str_index_of(v, "/", 0)
-  if slash < 0 { return None }
-  let b = v.to_bytes()
-  let channel = station_common::slice_bytes_str(b, 0, slash)
-  let ts = station_common::slice_bytes_str(b, slash + 1, b.length())
-  match tg_address_of(channel, ts) {
-    Some(_) => Some(ThreadRef::new(channel, ts))
-    None => None
-  }
-}
-
 // ---------------------------------------------------------------------------
 // JSON as JS reads it
 // ---------------------------------------------------------------------------
@@ -796,6 +921,11 @@ pub struct TgCallback {
   pub data : String
   pub label : Option[String]
   pub text : String
+  /// The entities of the card's words (formatting) that an edit can keep (`tg_kept_entities`).
+  pub entities : Array[base_codec::Json]
+  /// A multi-select card's press: the button, the checked options and every whole label (`telegram_picks.pion`); None for
+  /// any other button, or a keyboard not well formed.
+  pub multi : Option[TgPicks]
 }
 
 pub enum TgEvent {
@@ -966,6 +1096,15 @@ fn tg_files_of(msg : base_codec::Json) -> Array[InboundFile] {
     let sized = w != 0L && h != 0L
     out.push(tg_file(best, "photo-" + id + ".jpg", if sized { Some(w) } else { None }, if sized { Some(h) } else { None }))
   }
+  // (a GIF comes as an animation and, for compatibility, as the same file in `document`: the first one named stays)
+  match tg_truthy_obj(msg, "animation") {
+    Some(d) => {
+      let n = tg_str_or(d, "file_name")
+      let ext = if tg_str_or(d, "mime_type") == "image/gif" { ".gif" } else { ".mp4" }
+      out.push(tg_file(d, if n != "" { n } else { "animation-" + id + ext }, None, None))
+    }
+    None => ()
+  }
   match tg_truthy_obj(msg, "document") {
     Some(d) => {
       let n = tg_str_or(d, "file_name")
@@ -980,6 +1119,10 @@ fn tg_files_of(msg : base_codec::Json) -> Array[InboundFile] {
     }
     None => ()
   }
+  match tg_truthy_obj(msg, "video_note") {
+    Some(d) => out.push(tg_file(d, "video-note-" + id + ".mp4", None, None))
+    None => ()
+  }
   match tg_truthy_obj(msg, "audio") {
     Some(d) => {
       let n = tg_str_or(d, "file_name")
@@ -991,7 +1134,45 @@ fn tg_files_of(msg : base_codec::Json) -> Array[InboundFile] {
     Some(d) => out.push(tg_file(d, "voice-" + id + ".ogg", None, None))
     None => ()
   }
-  out
+  // (a sticker is its own file, never its thumbnail: WebP, an animated one's TGS, a video one's WebM)
+  match tg_truthy_obj(msg, "sticker") {
+    Some(s) => {
+      let file_id = tg_str_or(s, "file_id")
+      if file_id != "" {
+        let ext = if json_bool_or(s, "is_video") { ".webm" } else if json_bool_or(s, "is_animated") { ".tgs" } else { ".webp" }
+        let dim = fn(k : String) -> Option[Int64] {
+          match json_safe_count_field(s, k) {
+            Some(n) => if n > 0.to_int64() { Some(n) } else { None }
+            None => None
+          }
+        }
+        let (w, h) = match (dim("width"), dim("height")) {
+          (Some(w), Some(h)) => (Some(w), Some(h))
+          _ => (None, None)
+        }
+        out.push(tg_file(s, "sticker-" + id + ext, w, h))
+      }
+    }
+    None => ()
+  }
+  // (a file once: by its unique id, the first named)
+  let once : Array[InboundFile] = []
+  for f in out {
+    let mut seen = false
+    for g in once {
+      if g.id == f.id { seen = true }
+    }
+    if !seen { once.push(f) }
+  }
+  once
+}
+
+/// A sticker's emoji, the words of a message that has none of its own ("" when it has none: `stickerEmoji`).
+fn tg_sticker_emoji(msg : base_codec::Json) -> String {
+  match tg_truthy_obj(msg, "sticker") {
+    Some(s) => jscase::trim(tg_str_or(s, "emoji"))
+    None => ""
+  }
 }
 
 /// `/^\/start(?:@\w+)?(?:\s+(\S+))?\s*$/i`: whether `raw` is that and the code it gives (none: none given).
@@ -1103,27 +1284,11 @@ fn tg_parse_callback(q : base_codec::Json, users : Array[String]) -> TgParsed {
   let text = tg_str_or(msg, "text")
   match (label, index) {
     (Some(l), Some(n)) => {
-      // (a long label is cut on its button, and whole on its numbered line)
-      let lu = js_json::utf16_units(l)
-      if js_json::points(l).length() >= TG_MAX_LABEL && lu.length() > 0 && lu[lu.length() - 1] == 0x2026 && n.to_bytes().length() <= 15 {
-        let want = match base_codec::parse_int64_str(n) {
-          Some(v) => (v + 1L).to_string() + ". "
-          None => ""
-        }
-        let cut = tg_text(tg_slice(lu, 0, lu.length() - 1))
-        if want != "" {
-          for line in str_split(text, "\n") {
-            if station_common::str_has_prefix(line, want) {
-              let lb = line.to_bytes()
-              let rest = station_common::slice_bytes_str(lb, want.to_bytes().length(), lb.length())
-              let dash = str_index_of(rest, " — ", 0)
-              let words = if dash >= 0 { station_common::slice_bytes_str(rest.to_bytes(), 0, dash) } else { rest }
-              if station_common::str_has_prefix(words, cut) { label = Some(words) }
-              break
-            }
-          }
-        }
+      let want = match base_codec::parse_int64_str(n) {
+        Some(v) if n.to_bytes().length() <= 15 => (v + 1L).to_string() + ". "
+        _ => ""
       }
+      label = Some(tg_whole_label(text, want, l, false))
     }
     _ => ()
   }
@@ -1139,11 +1304,38 @@ fn tg_parse_callback(q : base_codec::Json, users : Array[String]) -> TgParsed {
     data: data,
     label: if index is Some(_) { label } else { None },
     text: text,
+    entities: tg_kept_entities(msg),
+    multi: if index is None { tg_picks_of(data, msg) } else { None },
   })
 }
 
+/// An option's whole label: `shown` is what its button says (without our box and star), cut to `TG_MAX_LABEL` points where it
+/// is longer; the whole is on its numbered line of the card's `text`, which starts with `want` (`"<n>. "`, "" for none).
+/// `star`: the line ends its words with a star (a recommended option of a multi-select card). A label with ` — ` in its
+/// first 63 points is not found and stays cut.
+fn tg_whole_label(text : String, want : String, shown : String, star : Bool) -> String {
+  let lu = js_json::utf16_units(shown)
+  if want == "" || js_json::points(shown).length() < TG_MAX_LABEL || lu.length() == 0 || lu[lu.length() - 1] != 0x2026 { return shown }
+  let cut = tg_text(tg_slice(lu, 0, lu.length() - 1))
+  for line in str_split(text, "\n") {
+    if station_common::str_has_prefix(line, want) {
+      let lb = line.to_bytes()
+      let rest = station_common::slice_bytes_str(lb, want.to_bytes().length(), lb.length())
+      let dash = str_index_of(rest, " — ", 0)
+      let mut words = if dash >= 0 { station_common::slice_bytes_str(rest.to_bytes(), 0, dash) } else { rest }
+      if star && station_common::str_has_suffix(words, TG_STAR) {
+        let wb = words.to_bytes()
+        words = station_common::slice_bytes_str(wb, 0, wb.length() - TG_STAR.to_bytes().length())
+      }
+      return if station_common::str_has_prefix(words, cut) { words } else { shown }
+    }
+  }
+  shown
+}
+
 /// One update as the hub (or the pairing, or a card's answer) takes it. `users`: the Telegram user ids the connect admits.
-pub fn tg_parse_update(update : base_codec::Json, bot_id : String, username : String, users : Array[String]) -> TgParsed {
+/// `forwarded_from` is the words that say where a forwarded message came from, with `{name}` where the name goes.
+pub fn tg_parse_update(update : base_codec::Json, bot_id : String, username : String, users : Array[String], forwarded_from : String = "Forwarded from {name}") -> TgParsed {
   match tg_get(update, "callback_query") {
     Some(base_codec::Json::Obj(fs)) => return tg_parse_callback(base_codec::Json::Obj(fs), users)
     _ => ()
@@ -1178,6 +1370,8 @@ pub fn tg_parse_update(update : base_codec::Json, bot_id : String, username : St
   let chat_num = tg_int_of(chat, "id").unwrap_or(0L)
   let start = tg_start_command(raw)
   if is_private && !edited && !bound {
+    // (a forwarded message is no one's own words: not a pairing code, whatever it says)
+    if base_codec::json_get(msg, "forward_origin") is Some(_) { return TgParsed::Ignore }
     // Only a pairing code is heard from a person not bound: `/start CODE` (a deep link), or the code alone.
     match start {
       Some(code) => {
@@ -1210,13 +1404,10 @@ pub fn tg_parse_update(update : base_codec::Json, bot_id : String, username : St
     return TgParsed::Event(TgEvent::Changed(channel, thread_ts, ts, text), user, title)
   }
   let files = tg_files_of(msg)
-  if text == "" && files.length() == 0 { return TgParsed::Ignore }
+  let words = if text != "" { text } else { tg_sticker_emoji(msg) }
+  if words == "" && files.length() == 0 { return TgParsed::Ignore }
   let quoted : Option[String] = match tg_get(msg, "reply_to_message") {
     Some(r) => {
-      let from_id = match tg_get(r, "from") {
-        Some(f) => tg_js_string(tg_get(f, "id"))
-        None => "undefined"
-      }
       let same_topic = match (topic, tg_int_of(r, "message_id")) {
         (Some(t), Some(m)) => m.to_string() == t
         _ => false
@@ -1225,17 +1416,23 @@ pub fn tg_parse_update(update : base_codec::Json, bot_id : String, username : St
         Some(_) => true
         None => false
       }
-      if from_id != bot_id && !forum_created && !same_topic { Some(tg_js_string(base_codec::json_get(r, "message_id"))) } else { None }
+      if !forum_created && !same_topic { Some(tg_js_string(base_codec::json_get(r, "message_id"))) } else { None }
     }
     None => None
   }
+  // (said last, after what is taken from the words: a forwarded message's own `@bot` and entities speak of its text alone)
+  let origin = match tg_get(msg, "forward_origin") {
+    Some(o) => tg_forward_name(o)
+    None => ""
+  }
+  let said = if origin == "" { words } else { tg_forward_prefix(forwarded_from, origin) + (if words != "" { "\n" + words } else { "" }) }
   TgParsed::Event(
     TgEvent::Message(InboundMessage::{
       channel: channel,
       thread_ts: thread_ts,
       ts: ts,
       user: user.id,
-      text: text,
+      text: said,
       addressed: addressed,
       files: files,
       quoted: quoted,
@@ -1325,20 +1522,27 @@ pub fn tg_parsed_json(p : TgParsed) -> base_codec::Json {
         ("title", tg_opt_str_json(title)),
       ])
     }
-    Callback(c) =>
-    base_codec::json_obj([
-      ("type", base_codec::json_str("callback")),
-      ("id", base_codec::json_str(c.id)),
-      ("user", tg_user_json(c.user)),
-      ("admitted", base_codec::json_bool(c.admitted)),
-      ("chat", base_codec::json_int64(c.chat)),
-      ("message", base_codec::json_int64(c.message)),
-      ("channel", base_codec::json_str(c.channel)),
-      ("threadTs", base_codec::json_str(c.thread_ts)),
-      ("data", base_codec::json_str(c.data)),
-      ("label", tg_opt_str_json(c.label)),
-      ("text", base_codec::json_str(c.text)),
-    ])
+    Callback(c) => {
+      let fields : Array[(String, base_codec::Json)] = [
+        ("type", base_codec::json_str("callback")),
+        ("id", base_codec::json_str(c.id)),
+        ("user", tg_user_json(c.user)),
+        ("admitted", base_codec::json_bool(c.admitted)),
+        ("chat", base_codec::json_int64(c.chat)),
+        ("message", base_codec::json_int64(c.message)),
+        ("channel", base_codec::json_str(c.channel)),
+        ("threadTs", base_codec::json_str(c.thread_ts)),
+        ("data", base_codec::json_str(c.data)),
+        ("label", tg_opt_str_json(c.label)),
+        ("text", base_codec::json_str(c.text)),
+      ]
+      if c.entities.length() > 0 { fields.push(("entities", base_codec::json_arr(c.entities))) }
+      match c.multi {
+        Some(m) => fields.push(("multi", tg_picks_json(m)))
+        None => ()
+      }
+      base_codec::json_obj(fields)
+    }
   }
 }
 
@@ -1396,24 +1600,29 @@ pub struct TgCard {
 
 /// A card as the message and the keyboard it goes as. An options card: its words, a button for each option (the
 /// recommended one last), `sf:<i>` its answer, and a numbered line for an option with a detail or a label the button
-/// cuts. A text card: its words and what to do (a reply answers it; `reply_hint` says so). A login card: its page and code.
-pub fn tg_format_card(message : String, card : Option[base_codec::Json], reply_hint : String, multi_hint : String = "", rec_tag : String = "recommended") -> TgCard {
+/// cuts. A multi-select card: a checkbox button for each option in the card's order and Submit (`confirm`) under them
+/// (`tg_pick_keyboard`), with the same numbered lines; past `TG_MAX_PICKS` options, numbered words and `multi_hint`. A text
+/// card: its words and what to do (a reply answers it; `reply_hint` says so). A login card: its page and code.
+pub fn tg_format_card(
+  message : String,
+  card : Option[base_codec::Json],
+  reply_hint : String,
+  multi_hint : String = "",
+  confirm : String = "Submit",
+  login_open : String = "Sign in: {url}",
+  login_code : String = "Code: {code}",
+  login_app : String = "Complete sign-in in the still.fail app.",
+) -> TgCard {
   let body = jscase::trim(message)
   match card {
     Some(c) => {
       let kind = tg_str_or(c, "type")
       let options = tg_options_of(c)
       if kind == "options" && options.length() > 0 {
-        let is_multiple = match tg_get(c, "multiple") {
-          Some(base_codec::Json::Bool(true)) => true
-          _ => false
-        }
-        if is_multiple {
+        let is_multiple = tg_is_multiple(c)
+        if is_multiple && options.length() > TG_MAX_PICKS {
           let all_lines : Array[String] = []
-          for o in options {
-            let rec = if o.recommended && rec_tag != "" { " (" + rec_tag + ")" } else { "" }
-            all_lines.push((o.i + 1).to_string() + ". " + o.label + rec + (if o.detail != "" { " — " + o.detail } else { "" }))
-          }
+          for o in tg_numbered_options(c) { all_lines.push(o.line) }
           let hint = if multi_hint != "" { multi_hint } else { reply_hint }
           return TgCard::{
             text: tg_join([body, station_common::join_strings(all_lines, "\n"), hint]),
@@ -1421,10 +1630,13 @@ pub fn tg_format_card(message : String, card : Option[base_codec::Json], reply_h
           }
         }
         let lines : Array[String] = []
-        for o in options {
-          if o.detail != "" || js_json::points(o.label).length() > TG_MAX_LABEL {
-            lines.push((o.i + 1).to_string() + ". " + o.label + (if o.detail != "" { " — " + o.detail } else { "" }))
-          }
+        for o in tg_numbered_options(c) {
+          if o.printed { lines.push(o.line) }
+        }
+        if is_multiple {
+          let picks : Array[TgPickOption] = []
+          for o in options { picks.push(TgPickOption::{ label: o.label, recommended: o.recommended }) }
+          return TgCard::{ text: tg_join([body, station_common::join_strings(lines, "\n")]), keyboard: Some(tg_pick_keyboard(picks, 0, confirm)) }
         }
         let rows : Array[base_codec::Json] = []
         let button = fn(o : TgOption) -> Unit {
@@ -1448,27 +1660,24 @@ pub fn tg_format_card(message : String, card : Option[base_codec::Json], reply_h
         return TgCard::{ text: tg_join([body, reply_hint + (if placeholder != "" { " · " + placeholder } else { "" })]), keyboard: None }
       }
       if kind == "login" {
+        // (only what the station attached: a page an agent wrote into its card is never shown)
         let page = tg_get(c, "page")
         let pick = fn(key : String) -> String {
-          let a = match page {
-            Some(p) => tg_str_of(p, key)
-            None => None
-          }
-          match a {
-            Some(s) if jscase::trim(s) != "" => jscase::trim(s)
-            _ => match tg_str_of(c, key) {
-              Some(b) => jscase::trim(b)
+          match page {
+            Some(p) => match tg_str_of(p, key) {
+              Some(s) => jscase::trim(s)
               None => ""
             }
+            None => ""
           }
         }
         let url = pick("url")
         let code = pick("code")
         let lines : Array[String] = []
-        if url != "" { lines.push("Sign in: " + url) }
-        if code != "" { lines.push("Code: " + code) }
+        if url != "" { lines.push(tg_fill(login_open, "{url}", url)) }
+        if code != "" { lines.push(tg_fill(login_code, "{code}", code)) }
         return TgCard::{
-          text: tg_join([body, if lines.length() > 0 { station_common::join_strings(lines, "\n") } else { "Complete sign-in in the still.fail app." }]),
+          text: tg_join([body, if lines.length() > 0 { station_common::join_strings(lines, "\n") } else { login_app }]),
           keyboard: None,
         }
       }
@@ -1478,11 +1687,14 @@ pub fn tg_format_card(message : String, card : Option[base_codec::Json], reply_h
   }
 }
 
-/// A card's options as numbered lines, for where Telegram refuses its keyboard.
+/// A card's options as numbered lines (`N. label[ ⭐ if a multi-select card's recommended][ — detail]`), for where Telegram
+/// refuses its keyboard and for the ones its text prints beside the keyboard.
 pub fn tg_numbered_options(card : base_codec::Json) -> Array[TgOptionLine] {
   let out : Array[TgOptionLine] = []
+  let multiple = tg_is_multiple(card)
   for o in tg_options_of(card) {
-    out.push(TgOptionLine::{ line: (o.i + 1).to_string() + ". " + o.label + (if o.detail != "" { " — " + o.detail } else { "" }), printed: o.detail != "" || js_json::points(o.label).length() > TG_MAX_LABEL })
+    let star = if multiple && o.recommended { TG_STAR } else { "" }
+    out.push(TgOptionLine::{ line: (o.i + 1).to_string() + ". " + o.label + star + (if o.detail != "" { " — " + o.detail } else { "" }), printed: o.detail != "" || js_json::points(o.label).length() > TG_MAX_LABEL })
   }
   out
 }

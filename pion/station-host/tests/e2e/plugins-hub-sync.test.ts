@@ -97,12 +97,18 @@ test("plugins kept level between three stations with the hub on: head by the hub
   const [pa, pb, pc] = [peer(a, "a"), peer(b, "b"), peer(c, "c")];
   // (C never reaches A, nor A C: what C has of A's comes through B)
   const peersOf = (id: string) => (id === a.id ? [pa, pb] : id === c.id ? [pb, pc] : [pa, pb, pc]);
+  let peersReady = false;
   const hub = await hubPlane(WS, (id, hubUrl) => ({
     workspace: WS, workspace_name: "Team", name: id.slice(0, 4), relay_url: "", relay_urls: [], revocations: [],
-    peers: peersOf(id), hub: { url: hubUrl, workspaces: [WS] },
+    peers: peersReady ? peersOf(id) : peersOf(id).filter((p) => p.id === id), hub: { url: hubUrl, workspaces: [WS] },
   }));
-  const { hubs, viaHub, push } = hub;
+  const { hubs, hubUrl, viaHub, push } = hub;
   for (const s of [a, b, c]) {
+    // (the hub alone, never iroh in its place: a station has at most two background asks to another under way by the
+    // hub, and with `fallback`, which a hub the cloud names always has, one more goes by iroh at once. As the stations
+    // are told of each other, the memory, the policy, the MCP and the plugins ask together: whether the head went by
+    // the hub was a race of these asks.)
+    writeFileSync(join(s.data, "config.json"), JSON.stringify({ language: "en", hub: { url: hubUrl, fallback: false } }));
     mkdirSync(join(s.data, "mesh"), { recursive: true });
     writeFileSync(join(s.data, "mesh", "cloud.json"), hub.cloud(s.id));
   }
@@ -113,10 +119,19 @@ test("plugins kept level between three stations with the hub on: head by the hub
   const detail = () => `hub asks=${JSON.stringify(viaHub)}\nA ${sa.err()}\nB ${sb.err()}\nC ${sc.err()}`;
   try {
     const ports = [await given("A's mesh", () => sa.meshPort(), detail), await given("B's mesh", () => sb.meshPort(), detail), await given("C's mesh", () => sc.meshPort(), detail)];
+    await given("the hub welcomed all three", () => [a, b, c].every((s) => hubs.has(s.id)), detail);
+    // A registry head can arrive through the hub before iroh can fetch its bytes.
     [pa, pb, pc].forEach((p, i) => (p.ips = [`127.0.0.1:${ports[i]}`]));
-    await given("the hub welcomed all three", () => hubs.size === 3, detail);
+    peersReady = true;
     push(a.id, b.id, c.id);
-    for (const s of [a, b, c]) await given("its peers' addresses", () => readJson(join(s.data, "mesh", "cloud.json"))?.peers?.every((x: any) => x.ips.length === 1), detail);
+    for (const s of [a, b, c]) {
+      const expected = peersOf(s.id);
+      await given("its peers' addresses", () => {
+        const peers = readJson(join(s.data, "mesh", "cloud.json"))?.peers;
+        return Array.isArray(peers) && peers.length === expected.length && expected.every((p) =>
+          peers.some((x) => x?.id === p.id && Array.isArray(x.ips) && x.ips.length === 1 && x.ips[0] === p.ips[0]));
+      }, detail);
+    }
 
     // 1. A's plugin reaches B (its head through the hub, the rest by iroh) and C (through B), byte for byte.
     const text1 = registryOf(a.data)!;

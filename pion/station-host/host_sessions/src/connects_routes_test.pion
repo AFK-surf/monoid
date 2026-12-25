@@ -13,7 +13,7 @@ import "station_sys"
 fn jp(s : String) -> base_codec::Json { match base_codec::json_parse(s) { Ok(j) => j; Err(e) => panic(e) } }
 
 fn viewer_as(role : String, ws : String, home : Bool) -> host_mesh::Viewer {
-  host_mesh::Viewer::{sub:"s-kai",email:"kai@example.com",name:"Kai",role:role,workspace:ws,device:"d",home:home,lock_base:None,lock_proof:None}
+  host_mesh::Viewer::{ managed_by_org: false, org_mode: "",sub:"s-kai",email:"kai@example.com",name:"Kai",role:role,workspace:ws,device:"d",home:home,lock_base:None,lock_proof:None}
 }
 
 fn en() -> host_upkeep::Words { host_upkeep::Words::{lang:station_ops::lang_of(Some("en")),product:station_ops::stillfail_product()} }
@@ -96,11 +96,13 @@ test "a Comma line read as commaLine reads it" {
   debug_assert(comma_line("comma https://c short").is_none() && comma_line("slack https://c tokentoken").is_none() && comma_line("comma ftp://c tokentoken").is_none(), "bad lines")
 }
 
-test "a single-session connect pointed at a session of its workspace, on the store's real schema" {
+test "a single-session connect pointed at a session of its workspace, on the store's real schema" (w : World) {
+  station_sys::set_world(w)
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "the store's schema")
   let data = station_sys::tmpdir() + "/host-sessions-bind-" + host_shim::pid().to_string()
   debug_assert(station_sys::mkdir_p(data), "data dir")
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}]}".to_bytes(), 384), "seed profile config")
   let cfg = jp("{\"connects\":[{\"id\":\"one\",\"kind\":\"slack\",\"mode\":\"single-session\",\"bind\":{\"runtime\":\"claude\"}},{\"id\":\"many\",\"kind\":\"slack\",\"bind\":{\"runtime\":\"claude\"}}]}")
   for k in [("s-claude","claude"),("s-codex","codex")] {
     debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES(?1,'x','thread',?2,'p','/w',?1,1,1)",[base_codec::json_str(k.0),base_codec::json_str(k.1)]).is_ok(), "a session")
@@ -121,7 +123,8 @@ test "a single-session connect pointed at a session of its workspace, on the sto
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "a single-session connect's new chat is refused for its model whether its bind picked an account or fell back" {
+test "a single-session connect's new chat is refused for its model whether its bind picked an account or fell back" (w : World) {
+  station_sys::set_world(w)
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "the store's schema")
   let data = station_sys::tmpdir() + "/host-sessions-bind-model-" + host_shim::pid().to_string()
@@ -150,7 +153,8 @@ test "another station's connect.list: by the secret's fingerprint, of that works
   debug_assert(ask("w2","feishu","{\"appId\":\"cli_x\"}") && !ask("w2","feishu","{\"appId\":\"cli_y\"}"), "a joined workspace's by its app")
 }
 
-test "feishu registration keeps polled credentials across consecutive write failures and saves on recovery" {
+test "feishu registration keeps polled credentials across consecutive write failures and saves on recovery" (w : World) {
+  station_sys::set_world(w)
   let data = station_sys::tmpdir() + "/host-sessions-feishu-retry-" + host_shim::pid().to_string()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
   debug_assert(station_sys::mkdir_p(data), "data dir")
@@ -189,7 +193,8 @@ test "feishu registration keeps polled credentials across consecutive write fail
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "feishu registration preserves pending credentials when directory is 0000 (read+lstat fail) and saves after 0700" {
+test "feishu registration preserves pending credentials when directory is 0000 (read+lstat fail) and saves after 0700" (w : World) {
+  station_sys::set_world(w)
   let data = station_sys::tmpdir() + "/host-sessions-feishu-0000-" + host_shim::pid().to_string()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
   debug_assert(station_sys::mkdir_p(data), "data dir")
@@ -224,6 +229,58 @@ test "feishu registration preserves pending credentials when directory is 0000 (
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
+test "feishu registration: Feishu's accounts begin a Lark scan, asking the tenant's brand; Lark's page confirms it" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir() + "/host-sessions-feishu-lark-begin-" + host_shim::pid().to_string()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+  debug_assert(station_sys::mkdir_p(data), "data dir")
+  let regs = Registrations::new(data)
+  let posts : Array[String] = []
+  let post = fn(domain : String, form : Array[(String,String)]) -> Result[base_codec::Json, String] {
+    let said : Array[String] = []
+    for p in form { said.push(p.0 + "=" + p.1) }
+    posts.push(domain + " " + said.join("&"))
+    if form[0].1 == "init" { Ok(jp("{\"supported_auth_methods\":[\"client_secret\"]}")) }
+    else { Ok(jp("{\"device_code\":\"dc\",\"user_code\":\"LK-1\",\"verification_uri_complete\":\"https://open.feishu.cn/page/launcher?lpv=1\",\"interval\":5,\"expires_in\":600}")) }
+  }
+  let r = match begin_registration_with(regs, "kai@example.com", "lark", "", base_codec::json_null(), "", 1000L, false, post) { Ok(r) => r; Err(e) => panic(e) }
+  debug_assert(posts == ["feishu action=init", "feishu action=begin&archetype=PersonalAgent&auth_method=client_secret&request_user_info=open_id tenant_brand"], posts.join(" | "))
+  debug_assert(field(r, "url").starts_with("https://open.larksuite.com/page/cli?lpv=1&user_code=LK-1&from=sdk"), field(r, "url"))
+  debug_assert(field(r, "domain") == "feishu", "Lark is known only once the tenant says it")
+  debug_assert(feishu_confirm_link(false, "https://accounts.feishu.cn/page/launcher?user_code=AB#x", "feishu", "AB") == "https://open.feishu.cn/page/cli?user_code=AB", "Feishu's own CLI page")
+  debug_assert(feishu_confirm_link(true, "https://open.feishu.cn/page/launcher?user_code=AB", "lark", "AB") == "https://open.feishu.cn/page/launcher?user_code=AB", "the stand-in's link as given")
+  debug_assert(feishu_confirm_link(false, "http://127.0.0.1:9/verify?code=1", "lark", "AB") == "http://127.0.0.1:9/verify?code=1", "another host's link as given")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "feishu registration: an app given with Lark's brand in the same answer is Lark's, kept so through a failed write" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir() + "/host-sessions-feishu-lark-poll-" + host_shim::pid().to_string()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+  debug_assert(station_sys::mkdir_p(data), "data dir")
+  let regs = Registrations::new(data)
+  let r = jp("{\"id\":\"regl\",\"by\":\"kai@example.com\",\"url\":\"https://open.larksuite.com/page/cli\",\"expiresAt\":9999999999999,\"state\":\"waiting\",\"error\":null,\"domain\":\"feishu\",\"app\":null,\"appId\":null,\"deviceCode\":\"dc-lark\",\"interval\":1,\"workspace\":null,\"context\":null,\"connectId\":null}")
+  debug_assert(regs.write([r]).is_ok(), "initial waiting registration written")
+  debug_assert(station_sys::chmod(data, 320), "chmod 0500")
+  let mut polls = 0
+  let ask = fn(domain : String, _code : String) -> Result[base_codec::Json, String] {
+    polls = polls + 1
+    debug_assert(domain == "feishu", "asked where it began")
+    Ok(jp("{\"client_id\":\"cli_lark\",\"client_secret\":\"sec_lark\",\"user_info\":{\"open_id\":\"ou_lark\",\"tenant_brand\":\"lark\"}}"))
+  }
+  let noop = fn(_m : String) -> Unit { () }
+  debug_assert(!poll_registration_with(regs, r, 1000L, ask, noop), "write fails while dir is 0500")
+  debug_assert(regs.has_pending("regl"), "credentials kept in memory")
+  debug_assert(station_sys::chmod(data, 448), "chmod 0700")
+  debug_assert(poll_registration_with(regs, r, 2000L, ask, noop), "persists once storage recovers")
+  debug_assert(polls == 1, "Feishu asked once")
+  let saved = match regs.read_disk() { Ok(xs) => xs; Err(e) => panic(e) }
+  debug_assert(field(saved[0], "state") == "done" && field(prop(saved[0], "app"), "appId") == "cli_lark", "saved done")
+  debug_assert(field(saved[0], "domain") == "lark", "the brand given with the app itself counts")
+  debug_assert(prop(prop(saved[0], "app"), "domain") is Null, "the app keeps Node's shape")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
 test "a relay's note: each @name of the place's people their mention, the longest name first, never inside a word" {
   let people = [jp("{\"id\":\"U1\",\"name\":\"Amy\",\"aka\":\"Amy Lin\"}"),jp("{\"id\":\"U2\",\"name\":\"zed\"}")]
   let said = relay_mentioned("@Amy Lin and @Amy, mail@zed stays, @zedd stays, (@zed)",people,fn(id : String) -> String { "<@" + id + ">" })
@@ -247,29 +304,31 @@ test "claim_relay_slot matches workspace-suffixed surfaces, blocks concurrent du
   // Thread stored under workspace-suffixed surface `slack:T1@w2` (same as find_workspace_thread_in_tx).
   debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(10,'slack:T1@w2','C1','1700.1',1)",[]).is_ok(), "scoped thread")
   debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(10,'s1','c1',1)",[]).is_ok(), "joined s1")
+  let owner = wt_test_owner("")
   let claims : Map[String,(String,String)] = Map::new()
   let k1 = relay_claim_key("w2","slack:T1","C1","1700.1","c1")
-  debug_assert(claim_relay_slot(db,claims,k1,"tok1",AtomicInt::new(0),"slack:T1","slack:T1@w2","C1","1700.1","c1","s1") == Err("this chat's agent is in that thread already"), "same session on scoped surface")
-  debug_assert(claim_relay_slot(db,claims,k1,"tok2",AtomicInt::new(0),"slack:T1","slack:T1@w2","C1","1700.1","c1","s2") == Err("another chat's agent is in that thread: it cannot be relayed there"), "other session on scoped surface")
+  debug_assert(claim_relay_slot(db,owner,claims,k1,"tok1",AtomicInt::new(0),"slack:T1","w2","w1","C1","1700.1","c1","s1") == Err("this chat's agent is in that thread already"), "same session on scoped surface")
+  debug_assert(claim_relay_slot(db,owner,claims,k1,"tok2",AtomicInt::new(0),"slack:T1","w2","w1","C1","1700.1","c1","s2") == Err("another chat's agent is in that thread: it cannot be relayed there"), "other session on scoped surface")
   // Concurrent in-flight claim for a new target thread reserves slot atomically before DB commit.
   let k2 = relay_claim_key("w2","slack:T1","C2","1700.2","c1")
-  debug_assert(claim_relay_slot(db,claims,k2,"tokA",AtomicInt::new(0),"slack:T1","slack:T1@w2","C2","1700.2","c1","s1") == Ok(()), "first claim succeeds")
-  debug_assert(claim_relay_slot(db,claims,k2,"tokB",AtomicInt::new(0),"slack:T1","slack:T1@w2","C2","1700.2","c1","s1") == Err("this chat's agent is in that thread already"), "concurrent same session blocked")
-  debug_assert(claim_relay_slot(db,claims,k2,"tokC",AtomicInt::new(0),"slack:T1","slack:T1@w2","C2","1700.2","c1","s2") == Err("another chat's agent is in that thread: it cannot be relayed there"), "concurrent other session blocked")
+  debug_assert(claim_relay_slot(db,owner,claims,k2,"tokA",AtomicInt::new(0),"slack:T1","w2","w1","C2","1700.2","c1","s1") == Ok(()), "first claim succeeds")
+  debug_assert(claim_relay_slot(db,owner,claims,k2,"tokB",AtomicInt::new(0),"slack:T1","w2","w1","C2","1700.2","c1","s1") == Err("this chat's agent is in that thread already"), "concurrent same session blocked")
+  debug_assert(claim_relay_slot(db,owner,claims,k2,"tokC",AtomicInt::new(0),"slack:T1","w2","w1","C2","1700.2","c1","s2") == Err("another chat's agent is in that thread: it cannot be relayed there"), "concurrent other session blocked")
   // Stale/wrong token release (e.g. after a rejected timed-out claim) never removes another caller's slot and leaves zero state.
-  release_relay_slot(claims,k2,"tokB")
+  release_relay_slot(owner,claims,"s1",k2,"tokB")
   debug_assert(claims.contains(k2), "rejected/wrong token must not release active slot")
-  release_relay_slot(claims,k2,"tokA")
+  release_relay_slot(owner,claims,"s1",k2,"tokA")
   debug_assert(!claims.contains(k2), "matching token releases slot")
   // Late timed-out claim: caller sets AtomicInt cancelled=1 before actor runs claim_relay_slot -> skipped cleanly.
   let late_flag = AtomicInt::new(1)
-  debug_assert(claim_relay_slot(db,claims,k2,"tokLate",late_flag,"slack:T1","slack:T1@w2","C2","1700.2","c1","s1").is_err(), "late timed-out claim rejected")
+  debug_assert(claim_relay_slot(db,owner,claims,k2,"tokLate",late_flag,"slack:T1","w2","w1","C2","1700.2","c1","s1").is_err(), "late timed-out claim rejected")
   debug_assert(!claims.contains(k2), "late timed-out claim must not lock slot")
-  debug_assert(claim_relay_slot(db,claims,k2,"tokNext",AtomicInt::new(0),"slack:T1","slack:T1@w2","C2","1700.2","c1","s2") == Ok(()), "subsequent caller succeeds")
+  debug_assert(claim_relay_slot(db,owner,claims,k2,"tokNext",AtomicInt::new(0),"slack:T1","w2","w1","C2","1700.2","c1","s2") == Ok(()), "subsequent caller succeeds")
   db.close()
 }
 
-test "feishu_inbound_thread_ts aligns with feishu.pion/surface.ts on directThreads, /new fresh, bot open_id mentions, code==0 cache, and corrupt feishu-threads.json" {
+test "feishu_inbound_thread_ts aligns with feishu.pion/surface.ts on directThreads, /new fresh, bot open_id mentions, code==0 cache, and corrupt feishu-threads.json" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/host-sessions-feishu-threads-" + host_shim::pid().to_string()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   debug_assert(station_sys::mkdir_p(dir), "dir")
@@ -326,9 +385,16 @@ test "feishu_inbound_thread_ts aligns with feishu.pion/surface.ts on directThrea
   debug_assert(ts_flat_quote == "om_flat0", "flat group quote-reply still routes to relayed current conversation: " + ts_flat_quote)
   let ts_flat_new = host_connects::feishu_inbound_thread_ts(dir,"fei1","oc_flat","om_flat_new","","",false,false,false,false,true,true)
   debug_assert(ts_flat_new == "om_flat_new" && host_connects::feishu_threads_current(dir,"fei1","oc_flat") == Some("om_flat_new"), "@bot /new starts new conversation")
+  debug_assert(host_connects::feishu_check_binding(dir,"fei1","oc_flat",ts_flat).is_err(), "previous root detached")
+  debug_assert(host_connects::feishu_check_binding(dir,"fei1","oc_flat",ts_flat_new).is_ok(), "current root")
+  debug_assert(host_connects::feishu_check_binding(dir,"fei1","oc_flat","").is_ok(), "begin")
+  debug_assert(host_connects::feishu_check_binding(dir,"fei2","oc_flat",ts_flat).is_ok(), "another connect")
+  debug_assert(host_connects::feishu_check_binding(dir,"fei1","oc_flat",ts_topic).is_ok(), "independent topic")
+  debug_assert(host_connects::feishu_check_binding(dir,"fei1","oc_flat","omt_missing").is_err(), "no fallback to chat")
   // Corrupt JSON on disk: write must return Err and preserve bytes instead of clobbering with {}.
   let path = dir + "/feishu-threads.json"
   debug_assert(station_sys::write_file_atomic(path,"{corrupt".to_bytes()), "seed corrupt")
+  debug_assert(host_connects::feishu_check_binding(dir,"fei1","oc_flat",ts_flat).is_err(), "corrupt snapshot blocks delivery")
   debug_assert(host_connects::feishu_threads_begin(dir,"fei2","oc_2","om_2").is_err(), "corrupt file fails begin")
   let kept = match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => "" }
   debug_assert(kept == "{corrupt", "corrupt file not clobbered: " + kept)
@@ -344,4 +410,97 @@ test "feishu_inbound_thread_ts aligns with feishu.pion/surface.ts on directThrea
 test "is_local_origin_surface is true only for local still.fail chats, false for disabled external connects" {
   debug_assert(is_local_origin_surface("chat") && is_local_origin_surface("ember"), "local chats")
   debug_assert(!is_local_origin_surface("slack:T1") && !is_local_origin_surface("feishu:tk1") && !is_local_origin_surface("group:crew") && !is_local_origin_surface(""), "external surfaces")
+}
+
+test "add_connect_held_guarded returns localized error and station.connect.heldElsewhere errorCode in en and zh" (w : World) {
+  station_sys::set_world(w)
+  let must = fn(ok : Bool, msg : String) -> Unit { if !ok { panic(msg) } }
+  let check_held = fn(r : Refusal, lang : String, label : String) -> Unit {
+    let want_words = if lang == "zh" { "这个机器人已经接在 station「desktop」上了。一个 connect 只跑在 workspace 的一台 station 上，要换的话请把它移过去，不要重复添加。" } else { "This bot is already connected on the station desktop. A connect runs on one station of the workspace: move it there instead of adding it again." }
+    let want_code = "{\"key\":\"station.connect.heldElsewhere\",\"args\":{\"station\":\"desktop\"}}"
+    let want_body = "{\"error\":\"" + want_words + "\",\"errorCode\":" + want_code + "}"
+    let got_body = station_ops::refusal_body(r.words, r.code)
+    let got_code = match r.code { Some(c) => base_codec::json_stringify(c); None => "null" }
+    must(r.status == 409 && r.words == want_words && got_code == want_code && got_body == want_body, label + ": got " + r.status.to_string() + " " + got_body + ", want 409 " + want_body)
+  }
+  let seed_claim = fn(data : String, id : String) -> Unit {
+    let entry = jp("{\"kind\":\"slack\",\"slack\":{\"botToken\":\"xoxb-1\",\"appToken\":\"xapp-1\"}}")
+    let claim = host_upkeep::claim_of_entry(entry, id, "st-a", "ws1", "st-b", 1L)
+    let doc = base_codec::json_stringify(base_codec::json_obj([("v", base_codec::json_int(1)), ("claims", base_codec::json_arr([claim]))])) + "\n"
+    must(station_sys::write_file_atomic(data + "/connects-directory.json", doc.to_bytes(), 384), "seed connects-directory.json")
+  }
+  let spawn_plane = fn(s : Scope, plane : host_mesh::PlaneInbox, has_val : Bool) -> Unit {
+    spawn(s, fn() -> Unit {
+      let rosters = jp("{\"station\":\"st-a\",\"home\":\"ws1\"}")
+      let roster = jp("{\"stations\":[{\"id\":\"st-a\",\"name\":\"laptop\"},{\"id\":\"st-b\",\"name\":\"desktop\"}]}")
+      let ans = base_codec::json_obj([("has", base_codec::json_bool(has_val))])
+      while true {
+        match plane.input.recv() {
+          Some(Rosters(r)) => r.tell(Ok(host_mesh::PeerAnswer::of(rosters, None)))
+          Some(Roster(_, r)) => r.tell(Ok(host_mesh::PeerAnswer::of(roster, None)))
+          Some(Ask(_, _, _, _, _, r)) => r.tell(Ok(host_mesh::PeerAnswer::of(ans, None)))
+          None => break
+          _ => ()
+        }
+      }
+    })
+  }
+  let input = jp("{\"kind\":\"slack\",\"bind\":{\"runtime\":\"claude\"},\"slack\":{\"botToken\":\"xoxb-1\",\"appToken\":\"xapp-1\"}}")
+  for lang in ["en", "zh"] {
+    let words = host_upkeep::words_for(lang)
+    let asker = Asker::{ viewer: viewer_as("owner", "ws1", true), words: words, home: "ws1", decision_models: [], profile_checks: Map::new() }
+    let mk_job = fn(dir : String, plane : host_mesh::PlaneInbox) -> MemberConnects {
+      let call = ConnectsCall::{ method: "POST", path: "/connects", query: "", body: "{}", viewer: asker.viewer, lang: lang, local: false, hub_enable: "", decision_models: "", idempotency_key: "" }
+      let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+      let box = match box_res { Ok(b) => b; Err(e) => panic(e) }
+      MemberConnects::{ call: call, data: dir, stop: host_runtime::CancelToken::new(), cancel: None, box: box, plane: Some(plane), regs: Registrations::new(dir), weixin_regs: WeixinRegistrations::new(dir), groups: host_connects::GroupBridge::new(), relay_read_pool: RelayReadPool::new(), token: 1L, receipt: None }
+    }
+    // 1. Pre-check claimed_elsewhere
+    let dir1 = sched_scratch("connect-held-pre-" + lang)
+    must(station_sys::write_file_atomic(dir1 + "/config.json", "{\"connects\":[]}".to_bytes(), 384), "config1")
+    seed_claim(dir1, "bot-pre")
+    let p1 = host_mesh::PlaneInbox::new()
+    let mut r1 : Result[Unit, Refusal] = Ok(())
+    scope(w, fn(s : Scope) -> Unit {
+      spawn_plane(s, p1, false)
+      r1 = add_connect_held(w, mk_job(dir1, p1), asker, "bot-pre", input)
+      p1.input.close()
+    })
+    match r1 {
+      Err(r) => check_held(r, lang, lang + " pre-check")
+      Ok(_) => panic(lang + " pre-check should refuse")
+    }
+    // 2. held_by
+    let dir2 = sched_scratch("connect-held-by-" + lang)
+    must(station_sys::write_file_atomic(dir2 + "/config.json", "{\"connects\":[]}".to_bytes(), 384), "config2")
+    let p2 = host_mesh::PlaneInbox::new()
+    let mut r2 : Result[Unit, Refusal] = Ok(())
+    scope(w, fn(s : Scope) -> Unit {
+      spawn_plane(s, p2, true)
+      r2 = add_connect_held(w, mk_job(dir2, p2), asker, "bot-by", input)
+      p2.input.close()
+    })
+    match r2 {
+      Err(r) => check_held(r, lang, lang + " held_by")
+      Ok(_) => panic(lang + " held_by should refuse")
+    }
+    // 3. Write-lock claimed_elsewhere recheck
+    let dir3 = sched_scratch("connect-held-race-" + lang)
+    must(station_sys::write_file_atomic(dir3 + "/config.json", "{\"connects\":[]}".to_bytes(), 384), "config3")
+    let p3 = host_mesh::PlaneInbox::new()
+    let mut r3 : Result[Unit, Refusal] = Ok(())
+    scope(w, fn(s : Scope) -> Unit {
+      spawn_plane(s, p3, false)
+      let race = fn(_cfg : Array[(String, base_codec::Json)]) -> Result[Unit, Refusal] {
+        seed_claim(dir3, "bot-race")
+        Ok(())
+      }
+      r3 = add_connect_held_guarded(w, mk_job(dir3, p3), asker, "bot-race", input, race)
+      p3.input.close()
+    })
+    match r3 {
+      Err(r) => check_held(r, lang, lang + " write-lock recheck")
+      Ok(_) => panic(lang + " write-lock recheck should refuse")
+    }
+  }
 }

@@ -66,10 +66,10 @@ export function canonical(v: unknown): string {
 /// The newer of two records of one preset: the higher `rev`; of the same, the deleted one; then the later `updatedAt`;
 /// then the larger as canonical text. A total order: keepers holding the same records choose the same one whatever
 /// order they came in.
-export function newerRecord<T extends KeptRecord>(a: T, b: T): T {
+export function newerRecord<T extends { rev: number; updatedAt: number }>(a: T, b: T): T {
   if (a.rev !== b.rev) return a.rev > b.rev ? a : b;
-  const ga = isGone(a);
-  if (ga !== isGone(b)) return ga ? a : b;
+  const ga = "gone" in a && a.gone === true;
+  if (ga !== ("gone" in b && b.gone === true)) return ga ? a : b;
   if (a.updatedAt !== b.updatedAt) return a.updatedAt > b.updatedAt ? a : b;
   return canonical(a) >= canonical(b) ? a : b;
 }
@@ -121,7 +121,7 @@ export function modelOf(v: unknown): RecordModel | undefined {
   if (o.tui === true) out.tui = true;
   const speed = modelSpeed(o.speed);
   if (speed !== null) out.speed = speed;
-  if (typeof o.context === "number" && Number.isInteger(o.context) && o.context > 0) out.context = o.context;
+  if (typeof o.context === "number" && Number.isInteger(o.context) && o.context >= (rt === "claude" ? 100_000 : 32_000) && o.context <= 2_147_483_647) out.context = o.context;
   const prof = (str(o.profile) ?? "").trim();
   if (prof !== "") out.profile = prof;
   if (Array.isArray(o.profiles)) {
@@ -285,7 +285,7 @@ export function mergeStars(kept: Stars, given: Stars): Stars {
 /// A person's default project preference for a preset: `project` null = auto (let agent decide), "" = explicit
 /// cross-project (no project), non-empty = pre-filled project name; `rev` counts explicit edits from 1;
 /// `at` is the immutable wall-clock time of the user's choice; optional `ren` is the server logical rename watermark.
-export type PresetProject = { project: string | null; rev: number; at: number; ren?: number };
+export type PresetProject = { folder?: string; project: string | null; rev: number; at: number; ren?: number };
 export type PresetProjects = Record<string, PresetProject>;
 
 /// A person keeps at most this many active preset project preferences and cleared (`project: null`) tombstones in
@@ -340,12 +340,16 @@ export function presetProjectsOf(raw: unknown): PresetProjects {
     } else {
       throw new RecordRefusal(`presetProjects: ${k}.project must be a string or null`);
     }
+    if (v.folder !== undefined && (typeof v.folder !== "string" || !ID.test(v.folder))) {
+      throw new RecordRefusal('presetProjects: ' + k + '.folder must be a folder id');
+    }
     out[k] = ren !== undefined ? { project, rev: v.rev, at: v.at, ren } : { project, rev: v.rev, at: v.at };
+    if (v.folder !== undefined) out[k]!.folder = v.folder;
   }
   return out;
 }
 
-/// Merges `given` into `kept` preset by preset using `newerPresetProject`. Active preferences (`project !== null`, up
+/// Merges `given` into `kept` preset by preset using `newerPresetProject`. Active preferences (a folder or a non-null project, up
 /// to `PRESET_PROJECTS_MOST`) and cleared tombstones (`project === null`, up to `GONE_PRESET_PROJECTS_MOST`) are kept
 /// in separate pools: exceeding `PRESET_PROJECTS_MOST` throws `RecordRefusal`; past `GONE_PRESET_PROJECTS_MOST` only
 /// the oldest cleared tombstones are evicted. Output keys are sorted for stability.
@@ -362,7 +366,7 @@ export function mergePresetProjects(kept: PresetProjects, given: PresetProjects)
   let live = 0;
   const gone: string[] = [];
   for (const k of keys) {
-    if (all[k]!.project === null) gone.push(k);
+    if (all[k]!.project === null && all[k]!.folder === undefined) gone.push(k);
     else live++;
   }
   if (live > PRESET_PROJECTS_MOST) throw new RecordRefusal(`presetProjects: ${PRESET_PROJECTS_MOST} presets at most`);

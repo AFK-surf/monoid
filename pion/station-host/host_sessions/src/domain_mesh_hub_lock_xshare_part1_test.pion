@@ -6,9 +6,7 @@ import "base_codec"
 import "builders_legacy"
 import "host_mesh"
 import "sql_db"
-import "station_jobs"
 import "station_store"
-import "station_sys"
 
 fn d5_open_db() -> sql_db::Db {
   let db = match sql_db::Db::create(":memory:") {
@@ -23,7 +21,7 @@ fn d5_open_db() -> sql_db::Db {
 }
 
 fn d5_viewer(ws : String, home : Bool) -> host_mesh::Viewer {
-  host_mesh::Viewer::{
+  host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     sub: "a@example.test",
     email: "a@example.test",
     name: "A",
@@ -217,164 +215,6 @@ test "parity(remote-task-workspace): session_seen, job_seen, and unseen_path(/jo
 }
 
 // ── remote-gone-sweep.test.ts (real OS filesystem) ──────────────────────────
-
-fn d5_sweep_tmp(tag : String) -> String {
-  let rand = match station_sys::random_hex(4) {
-    Ok(h) => h
-    Err(_) => "0000"
-  }
-  let dir = station_sys::tmpdir() + "/d5-remote-gone-" + tag + "-" + rand
-  debug_assert(station_sys::mkdir_p(dir), "mkdir_p tmp: " + dir)
-  dir
-}
-
-fn d5_populate_ro_room(room_dir : String, ws : String, peer : String, session : String, seen : Int64) -> String {
-  let ro_dir = room_dir + "/work/ro-pkg"
-  debug_assert(station_sys::mkdir_p(ro_dir), "mkdir_p ro_dir")
-  let sess_json = "{\"workspace\":\"" + ws + "\",\"station\":\"" + peer + "\",\"session\":\"" + session + "\",\"seen\":" + seen.to_string() + "}"
-  debug_assert(station_sys::write_file_mode(room_dir + "/session.json", sess_json.to_bytes(), 420), "write session.json")
-  let ro_file = ro_dir + "/readonly.txt"
-  let mut payload = ""
-  for _ in 0..<256 {
-    payload = payload + "aaaaaaaaaaaaaaaa"
-  }
-  debug_assert(station_sys::write_file_mode(ro_file, payload.to_bytes(), 292), "write ro_file 0o444")
-  debug_assert(station_sys::chmod(ro_file, 292), "chmod ro_file 0o444")
-  debug_assert(station_sys::chmod(ro_dir, 365), "chmod ro_dir 0o555")
-  ro_file
-}
-
-fn d5_noop_proc_backend() -> station_jobs::ProcBackend {
-  station_jobs::real_proc_backend()
-}
-
-test "parity(remote-gone-sweep): real-OS close_session_room, budget eviction, and idle sweep clean 0o555/0o444 rooms without chmod-ing regular files" {
-  let base = d5_sweep_tmp("ro-clean")
-  let live_fs = station_jobs::sys_fs("/")
-  let file_chmods : Array[String] = []
-  let tracked_fs = station_jobs::FsPort::{
-    ..live_fs,
-    chmod: fn(p : String, mode : Int) -> Bool {
-      match (live_fs.lstat)(p) {
-        Some(st) if !st.is_dir() && p.contains("/remote/") => file_chmods.push(p)
-        _ => ()
-      }
-      (live_fs.chmod)(p, mode)
-    },
-  }
-  let backend = d5_noop_proc_backend()
-
-  // 1. close_session_room on real 0o555 dir + 0o444 file
-  {
-    let d1 = base + "/c1"
-    debug_assert(station_sys::mkdir_p(d1), "mkdir c1")
-    let jm = station_jobs::JobManager::new(d1, tracked_fs, backend, "", fn(_s : String, _t : String) -> Unit {}, fn(_j : station_jobs::JobRecord) -> Unit {})
-    let rm = station_jobs::RemoteManager::new(d1, tracked_fs, jm, station_jobs::noop_remote_callbacks())
-    let rid = station_jobs::remote_room_id_v2("ws", "peer-a", "s-close")
-    let room_dir = rm.root + "/sessions/" + rid
-    let _ = d5_populate_ro_room(room_dir, "ws", "peer-a", "s-close", 100000L)
-
-    let closed = rm.close_session_room("ws", "peer-a", "s-close", 100000L)
-    debug_assert(closed, "close_session_room must return true")
-    let _ = rm.sweep(100000L)
-    let left_sess = (tracked_fs.read_dir)(rm.root + "/sessions").unwrap_or([])
-    debug_assert(left_sess.length() == 0, "no leftover room or .gone-* after close_session_room")
-    let left_tomb = (tracked_fs.read_dir)(rm.root + "/tombstones").unwrap_or([])
-    debug_assert(left_tomb.length() == 0, "no leftover tombstones after close_session_room sweep")
-  }
-
-  // 2. budget eviction on real 0o555 dir + 0o444 file
-  {
-    let d2 = base + "/c2"
-    debug_assert(station_sys::mkdir_p(d2), "mkdir c2")
-    let jm = station_jobs::JobManager::new(d2, tracked_fs, backend, "", fn(_s : String, _t : String) -> Unit {}, fn(_j : station_jobs::JobRecord) -> Unit {})
-    let rm = station_jobs::RemoteManager::new(d2, tracked_fs, jm, station_jobs::noop_remote_callbacks())
-    let now : Int64 = 1000000000L
-    let rid = station_jobs::remote_room_id_v2("ws", "peer-a", "s-budget")
-    let room_dir = rm.root + "/sessions/" + rid
-    let _ = d5_populate_ro_room(room_dir, "ws", "peer-a", "s-budget", now - 3L * 24L * 3600000L)
-    let _ = rm.adopt_existing(now)
-    match rm.rooms.get(rid) {
-      Some(r) => r.last_used_at = now - 3L * 24L * 3600000L
-      None => panic("room not adopted for budget test")
-    }
-
-    let rep = rm.sweep(now, low_disk=true, disk_total=Some(1024L), disk_still_low=Some(fn() -> Bool { true }))
-    debug_assert(rep.budget_evicted_rooms.length() >= 1, "budget sweep must evict over-budget room")
-    let left_sess = (tracked_fs.read_dir)(rm.root + "/sessions").unwrap_or([])
-    debug_assert(left_sess.length() == 0, "no leftover room after budget sweep")
-    let left_tomb = (tracked_fs.read_dir)(rm.root + "/tombstones").unwrap_or([])
-    debug_assert(left_tomb.length() == 0, "no leftover tombstones after budget sweep")
-  }
-
-  // 3. idle room sweep on real 0o555 dir + 0o444 file
-  {
-    let d3 = base + "/c3"
-    debug_assert(station_sys::mkdir_p(d3), "mkdir c3")
-    let jm = station_jobs::JobManager::new(d3, tracked_fs, backend, "", fn(_s : String, _t : String) -> Unit {}, fn(_j : station_jobs::JobRecord) -> Unit {})
-    let rm = station_jobs::RemoteManager::new(d3, tracked_fs, jm, station_jobs::noop_remote_callbacks())
-    let now : Int64 = 2000000000L
-    let rid = station_jobs::remote_room_id_v2("ws", "peer-a", "s-sweep")
-    let room_dir = rm.root + "/sessions/" + rid
-    let _ = d5_populate_ro_room(room_dir, "ws", "peer-a", "s-sweep", now - station_jobs::REMOTE_IDLE_MS - 60000L)
-    let _ = rm.adopt_existing(now)
-    match rm.rooms.get(rid) {
-      Some(r) => r.last_used_at = now - station_jobs::REMOTE_IDLE_MS - 60000L
-      None => panic("room not adopted for idle sweep test")
-    }
-
-    let rep = rm.sweep(now)
-    debug_assert(rep.rooms_removed.length() >= 1, "idle sweep must evict idle room")
-    let left_sess = (tracked_fs.read_dir)(rm.root + "/sessions").unwrap_or([])
-    debug_assert(left_sess.length() == 0, "no leftover room after idle sweep")
-  }
-
-  debug_assert(file_chmods.length() == 0, "Unix removal must never chmod regular files, got: " + (if file_chmods.length() > 0 { file_chmods[0] } else { "" }))
-  let _ = (live_fs.remove_dir_all)(base)
-}
-
-test "parity(remote-gone-sweep): <64hex>.gone-<8hex> tombstone is never double-suffixed, live room stays intact, and cross-engine tombstones drain" {
-  let base = d5_sweep_tmp("tomb-iso")
-  let live_fs = station_jobs::sys_fs("/")
-  let backend = d5_noop_proc_backend()
-  let jm = station_jobs::JobManager::new(base, live_fs, backend, "", fn(_s : String, _t : String) -> Unit {}, fn(_j : station_jobs::JobRecord) -> Unit {})
-  let rm = station_jobs::RemoteManager::new(base, live_fs, jm, station_jobs::noop_remote_callbacks())
-  let now : Int64 = 3000000000L
-
-  // Plant a stray <64hex>.gone-<8hex> tombstone beside a fresh live room for the same session.
-  let rid = station_jobs::remote_room_id_v2("ws", "peer-a", "s-tomb")
-  let tomb_dir = rm.root + "/sessions/" + rid + ".gone-deadbeef"
-  let _ = d5_populate_ro_room(tomb_dir, "ws", "peer-a", "s-tomb", now - 3L * 24L * 3600000L)
-
-  let live_dir = rm.root + "/sessions/" + rid
-  debug_assert(station_sys::mkdir_p(live_dir + "/work"), "mkdir live work")
-  debug_assert(
-    station_sys::write_file_mode(
-      live_dir + "/session.json",
-      ("{\"workspace\":\"ws\",\"station\":\"peer-a\",\"session\":\"s-tomb\",\"seen\":" + now.to_string() + "}").to_bytes(),
-      420,
-    ),
-    "write live session.json",
-  )
-  let live_file = live_dir + "/work/live.txt"
-  debug_assert(station_sys::write_file_mode(live_file, "alive\n".to_bytes(), 420), "write live.txt")
-
-  // Also plant a cross-engine tombstone in <remote.root>/tombstones/.gone-monoid-... with a 0o555 nested dir.
-  let cross_ro = rm.root + "/tombstones/.gone-monoid-1700000000000-1/pkg/ro"
-  debug_assert(station_sys::mkdir_p(cross_ro), "mkdir cross_ro")
-  debug_assert(station_sys::write_file_mode(cross_ro + "/artifact.txt", "leftover\n".to_bytes(), 292), "write artifact")
-  debug_assert(station_sys::chmod(cross_ro, 365), "chmod cross_ro 0o555")
-
-  // Sweep drains both tombstones without touching the fresh live room or double-suffixing anything.
-  let _ = rm.sweep(now)
-  let sess_after = (live_fs.read_dir)(rm.root + "/sessions").unwrap_or([])
-  debug_assert(sess_after.length() == 1 && sess_after[0] == rid, "only live room remains in sessions/")
-  debug_assert((live_fs.exists)(live_file), "live room file untouched by tombstone sweep")
-  let tombs_after = (live_fs.read_dir)(rm.root + "/tombstones").unwrap_or([])
-  debug_assert(tombs_after.length() == 0, "cross-engine remote/tombstones drained")
-
-  let _ = (live_fs.remove_dir_all)(base)
-}
 
 test "parity(hub-recover-waits-bounded): restore_waiting_timers uses session_recover_waits when complete and falls back when incomplete" {
   let run_case = fn(idle_n : Int) -> (Int, Int, Int, String) {

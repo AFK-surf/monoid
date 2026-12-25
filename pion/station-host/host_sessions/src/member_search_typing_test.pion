@@ -1,0 +1,74 @@
+import "host_mesh"
+import "host_native"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+test "member search typing: out-of-order MemberSearchJob keeps newer hit and returns empty 200 for stale" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-mst-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let _ = host_upkeep::remove_tree_under_root(root, dir)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  let db = match sql_db::Db::create(dir + "/stillfail.db") {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(read_indexes(db).is_ok(), "read_indexes")
+  debug_assert(
+    db.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'ember','CHAT','t-member-seq',1,1);" +
+      "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,1,'message',NULL,'person','p','hello match',1);",
+    ).is_ok(),
+    "seed thread and message",
+  )
+  db.close()
+
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let viewer = host_mesh::Viewer::{
+    managed_by_org: false,
+    org_mode: "",
+    sub: "u-mst",
+    email: "lin@example.com",
+    name: "Lin",
+    role: "member",
+    workspace: "ws-m",
+    device: "dev-member-seq",
+    home: true,
+    lock_base: None,
+    lock_proof: None,
+  }
+  let stop = host_runtime::CancelToken::new()
+  let inbox_old = host_mesh::PlaneInbox::new()
+  let inbox_new = host_mesh::PlaneInbox::new()
+  let q_old = "q=hel&kinds=message&limit=5"
+  let q_new = "q=hello&kinds=message&limit=5"
+  let ask_old = host_mesh::MemberAsk::new(viewer, "GET", "/search", "{}", "", 101L, inbox_old)
+  let ask_new = host_mesh::MemberAsk::new(viewer, "GET", "/search", "{}", "", 102L, inbox_new)
+  let job_old = member_search_job(stop, dir, viewer, q_old, ask_old, None)
+  let job_new = member_search_job(stop, dir, viewer, q_new, ask_new, None)
+  debug_assert(job_old.typing_seq > 0 && job_new.typing_seq > job_old.typing_seq, "typing_seq stamped in enqueue order")
+
+  // Run out of order: newer job finishes first, then older queued job runs.
+  job_new.run(w)
+  job_old.run(w)
+
+  match inbox_new.input.try_recv() {
+    Ok(Some(Told(tok, status, _, body))) => {
+      debug_assert(tok == 102L && status == 200 && body.contains("hello match"), "newer job returned hit: status=" + status.to_string() + " body=" + body)
+    }
+    _ => panic("expected PlaneMessage::Told for newer member search")
+  }
+  match inbox_old.input.try_recv() {
+    Ok(Some(Told(tok, status, _, body))) => {
+      debug_assert(tok == 101L && status == 200 && body == "{\"groups\":[],\"building\":false}", "stale job returned empty 200: status=" + status.to_string() + " body=" + body)
+    }
+    _ => panic("expected PlaneMessage::Told for stale member search")
+  }
+
+  host_native::release_shell()
+  let _ = host_upkeep::remove_tree_under_root(root, dir)
+}

@@ -3,9 +3,11 @@ import "host_runtime"
 import "net"
 import "pieces"
 import "proc"
+import "station_common"
 
 extern "C" fn host_runner_connect(path : Ptr, pid : Int) -> Int
 extern "C" fn host_runner_write(fd : Int, line : Ptr, length : Int64) -> Int
+extern "C" fn host_runner_send(fd : Int, line : Ptr, length : Int64, sent : Ptr) -> Int
 
 extern "C" fn host_runner_exit_handle(fd : Int) -> Int
 extern "C" fn host_runner_wait_exit(handle : Int) -> Unit
@@ -14,9 +16,9 @@ struct RunnerSocket {
   pid : Int
   exit_handle : Int
   fd : Int
-  reactor : host_runtime::Reactor[Int]
+  mut reactor : host_runtime::Reactor[Int]
   parts : pieces::Pieces
-  queue : Array[AgentOutput]
+  queue : station_common::FifoQueue[AgentOutput]
   // Where its stdout stood as it was first handed on (-1: none yet), and how much of it was taken in since, whole lines
   // alone: what is acknowledged, so a process taking the runner up after this one reads on from a line's start and
   // nothing handed on and not taken in yet is lost (runner.ts `data`, which acknowledges a line once it is done).
@@ -28,6 +30,36 @@ struct RunnerSocket {
   // this process attached (-1: nothing).
   mut keep : Int64
   mut kept : Int64
+  // Its runner keeps nothing more of what the agent says (its error `RUNNER_KEEPS_NOTHING`): the agent goes on unheard,
+  // and stops at its next write once its pipe is full.
+  mut unheard : Bool
+  // How its connection last failed (None: it did not, or a line has gone since).
+  mut broke : Option[RunnerBreak]
+}
+
+// How the connection to a runner failed.
+// - `unsent`: the line that failed never reached its agent. A runner hands on whole lines alone, and what is left of one
+//   is dropped with its connection, never joined to the next one's. Only a line short of nothing but its newline may be
+//   taken for whole as the connection ends (native/runner), so that one may have arrived.
+// - `cut`: part of a line went. Whatever is written next on this connection begins a line of its own.
+// - `late`: the runner is there and took nothing for the whole time a write has. Otherwise the connection itself is gone:
+//   the runner ended, or another station took it over.
+struct RunnerBreak {
+  unsent : Bool
+  cut : Bool
+  late : Bool
+}
+
+// What a runner says once it stopped keeping, or handing on, its agent's output for good (native/runner `serve`). A
+// runner started by an older station says the first of a disk that was full, too.
+let RUNNER_KEEPS_NOTHING : ImmArray[String] = ["cannot write output", "cannot replay output"]
+
+// A turn's error where its agent is heard no more: the process is ended and the turn goes on in a new one
+// (stall_reopen.pion), and people read it only where that did not help.
+let AGENT_UNHEARD : String = "cannot keep the agent's output on this machine: check its disk space and permissions, then send again"
+
+fn agent_unheard(error : String) -> Bool {
+  error == AGENT_UNHEARD || error.ends_with(": " + AGENT_UNHEARD)
 }
 
 // Where its stdout's next line to take in begins (-1: none handed on yet).
@@ -49,8 +81,66 @@ fn runner_ack(out_from : Int64, taken : Int64, err : Int64, keep~ : Int64 = -1L)
   match ack { Obj(fields) if keep >= 0L => { base_codec::json_obj_set(fields,"keep",base_codec::json_int64(keep)); base_codec::json_stringify(base_codec::json_obj(fields))+"\n" }; _ => base_codec::json_stringify(ack)+"\n" }
 }
 
+// What a write that failed says where its line may have arrived all the same (`RunnerBreak.unsent` is false): the one
+// place that tells. Any other failure means that it certainly did not. (In the words of the other, which is read as a
+// connection lost: failover_notices.pion)
+let RUNNER_MAY_HAVE_IT : String = RUNNER_LINE_LOST + ", its last line perhaps taken"
+
+fn RunnerBreak::error(self : RunnerBreak) -> String {
+  if self.unsent { RUNNER_LINE_LOST } else { RUNNER_MAY_HAVE_IT }
+}
+
 fn RunnerSocket::send(self : RunnerSocket, line : String) -> Result[Unit,String] {
-  if host_runner_write(self.fd,line.as_cstr(),line.to_bytes().length().to_int64()) < 0 { Err("runner connection closed") } else { Ok(()) }
+  let cut = match self.broke { Some(b) => b.cut; None => false }
+  self.broke = runner_sent(self.fd,line,cut)
+  match self.broke {
+    Some(b) => Err(b.error())
+    None => Ok(())
+  }
+}
+
+// `line` written after what went before it, `cut` short or not: how it failed, None where it went.
+fn runner_sent(fd : Int, line : String, cut : Bool) -> Option[RunnerBreak] {
+  let line = if cut { "\n" + line } else { line }
+  let length = line.to_bytes().length().to_int64()
+  let went = ptr_alloc(8L)
+  let said = host_runner_send(fd,line.as_cstr(),length,went)
+  let sent = ptr_read_i64(went,0L)
+  ptr_free(went)
+  if said == 0 { return None }
+  // (nothing went: a line cut before is cut still)
+  Some(RunnerBreak::{unsent:sent < length - 1L,cut:if sent == 0L { cut } else { sent > (if cut { 1L } else { 0L }) },late:said == 1})
+}
+
+fn runner_send(fd : Int, line : String) -> Result[Unit,String] {
+  if host_runner_write(fd,line.as_cstr(),line.to_bytes().length().to_int64()) < 0 { Err(RUNNER_LINE_LOST) } else { Ok(()) }
+}
+
+// A runner attached (`runner_linked`) and not read yet: what is handed to the thread that follows it, which opens its
+// reactor on it there (`RunnerLinked::open`), a reactor being the thread's that waits on it.
+struct RunnerLinked {
+  pid : Int
+  exit_handle : Int
+  fd : Int
+  stop : host_runtime::CancelToken
+}
+
+fn RunnerLinked::open(self : RunnerLinked, w : World) -> Result[RunnerSocket,String] {
+  let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,self.stop)
+  let reactor = match opened { Ok(r) => r; Err(e) => { tcp_close(w,self.fd); if self.exit_handle >= 0 { tcp_close(w,self.exit_handle) }; return Err(e) } }
+  let link = RunnerSocket::{pid:self.pid,exit_handle:self.exit_handle,fd:self.fd,reactor:reactor,parts:pieces::Pieces::new(),queue:station_common::FifoQueue::new(),out_from:-1L,taken:0L,err:0L,keep:-1L,kept:-1L,unheard:false,broke:None}
+  if !reactor.add(w,self.fd,1,net::EV_READ) { let _ = link.close(w); return Err(RUNNER_NOT_ATTACHED) }
+  Ok(link)
+}
+
+// Let go of the runner before it was read, its agent left running.
+fn RunnerLinked::leave(self : RunnerLinked, w : World) -> Unit {
+  runner_leave_fds(w,self.fd,self.exit_handle)
+}
+
+// Ended before it was read: its process group killed, whether it exited said.
+fn RunnerLinked::close(self : RunnerLinked, w : World) -> Bool {
+  runner_close_fds(w,self.pid,self.fd,self.exit_handle)
 }
 
 enum AttachOutcome {
@@ -60,11 +150,13 @@ enum AttachOutcome {
   TimedOut(String)
 }
 
-fn runner_attach_ex(w : World, child : proc::Child, stop : host_runtime::CancelToken) -> AttachOutcome {
+// `TimedOut`: it may live, ready or not (`runner_spawn_attach` ends it). `NaturalEof`: none does, its stdout being closed
+// by all that held it. `give_up`: its time is over before the clock says so (a test's).
+fn runner_attach_ex(w : World, child : proc::Child, stop : host_runtime::CancelToken, give_up~ : Option[() -> Bool] = None) -> AttachOutcome {
   let parts = pieces::Pieces::new()
   let mut until = clock_monotonic_us() + 30000000L
   let mut draining_cancel = false
-  while clock_monotonic_us() < until {
+  while clock_monotonic_us() < until && !(match give_up { Some(f) => f(); None => false }) {
     if !draining_cancel && host_runtime::cancelled(stop) {
       // Do NOT kill a handshaking parent before it emits `ready` or exits naturally:
       // stillfail-runner forks+setsid first, so killing the parent mid-handshake can leave a detached daemon.
@@ -74,11 +166,11 @@ fn runner_attach_ex(w : World, child : proc::Child, stop : host_runtime::CancelT
     }
     let read_res = match proc::child_read_stdout_timeout(w,child,8192,100) {
       Ok(v) => v
-      Err(e) => return AttachOutcome::TimedOut(e)
+      Err(e) => return AttachOutcome::TimedOut(e.to_string())
     }
     match read_res {
       Timeout => ()
-      Eof => return AttachOutcome::NaturalEof("runner closed before ready")
+      Eof => return AttachOutcome::NaturalEof(RUNNER_NOT_READY)
       Data(bytes) => {
         for line in parts.lines(bytes) {
           let ready = match RunnerReady::from_json(line.to_string()) { Ok(f) => f; _ => continue }
@@ -97,19 +189,37 @@ fn runner_attach_ex(w : World, child : proc::Child, stop : host_runtime::CancelT
 
 // The runner `pid` serving on `socket` attached: what its agent says from what was acknowledged on.
 fn runner_link(w : World, socket : String, pid : Int, stop : host_runtime::CancelToken) -> Result[RunnerSocket,String] {
+  runner_linked(w,socket,pid,stop)?.open(w)
+}
+
+// The runner `pid` serving on `socket` attached, to be read on the thread that opens it (`RunnerLinked::open`).
+fn runner_linked(w : World, socket : String, pid : Int, stop : host_runtime::CancelToken) -> Result[RunnerLinked,String] {
   if pid<2 { return Err("invalid runner id") }
   let fd = host_runner_connect(socket.as_cstr(),pid)
   if fd < 0 { return Err("cannot connect to agent runner") }
-  let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
-  let reactor = match opened { Ok(r) => r; Err(e) => { tcp_close(w,fd); return Err(e) } }
-  let link = RunnerSocket::{pid:pid,exit_handle:host_runner_exit_handle(fd),fd:fd,reactor:reactor,parts:pieces::Pieces::new(),queue:[],out_from:-1L,taken:0L,err:0L,keep:-1L,kept:-1L}
-  if !reactor.add(w,fd,1,net::EV_READ) || link.send(RunnerCommand::{op:"attach",signal:None,group:None}.to_json()+"\n").is_err() { let _ = link.close(w); return Err("cannot attach to agent runner") }
-  Ok(link)
+  let linked = RunnerLinked::{pid:pid,exit_handle:host_runner_exit_handle(fd),fd:fd,stop:stop}
+  if runner_send(fd,RunnerCommand::{op:"attach",signal:None,group:None}.to_json()+"\n").is_err() { let _ = linked.close(w); return Err(RUNNER_NOT_ATTACHED) }
+  Ok(linked)
 }
 
-fn RunnerSocket::frame(self : RunnerSocket, raw : Bytes) -> Result[Unit,String] {
-  let frame = RunnerFrame::from_json(raw.to_string())?
-  if frame.op == "exit" { self.queue.push(Closed); return Ok(()) }
+fn runner_exit_detail(raw : String) -> String {
+  match base_codec::json_parse(raw) {
+    Ok(j) => {
+      let sig = field(j, "signal")
+      if sig != "" { return "signal " + sig }
+      match prop(j, "code") {
+        Num(n, _) => "code " + n.to_int64().to_string()
+        _ => ""
+      }
+    }
+    Err(_) => ""
+  }
+}
+
+fn RunnerSocket::frame(self : RunnerSocket, w : World, raw : Bytes) -> Result[Unit,String] {
+  let raw_str = raw.to_string()
+  let frame = RunnerFrame::from_json(raw_str)?
+  if frame.op == "exit" { self.queue.push(Exited(runner_exit_detail(raw_str))); return Ok(()) }
   // (where it hands stdout on from, and what the station before said it keeps: native/runner `push`)
   if frame.op == "attached" {
     match base_codec::json_parse(raw.to_string()) {
@@ -119,6 +229,12 @@ fn RunnerSocket::frame(self : RunnerSocket, raw : Bytes) -> Result[Unit,String] 
       }
       Err(_) => ()
     }
+    return Ok(())
+  }
+  if frame.op == "error" {
+    let said = match base_codec::json_parse(raw_str) { Ok(j) => field(j, "error"); Err(_) => "" }
+    io_eprintln(w, "runner " + self.pid.to_string() + ": " + said)
+    if RUNNER_KEEPS_NOTHING.contains(said) { self.unheard = true }
     return Ok(())
   }
   if frame.op != "out" { return Ok(()) }
@@ -139,7 +255,7 @@ fn RunnerSocket::frame(self : RunnerSocket, raw : Bytes) -> Result[Unit,String] 
 }
 
 fn RunnerSocket::read(self : RunnerSocket, w : World) -> Result[AgentOutput,String] {
-  while self.queue.length() == 0 {
+  while self.queue.is_empty() {
     for ev in self.reactor.wait(w,50)? {
       match ev {
         Cancelled => return Err("agent stopped")
@@ -148,38 +264,53 @@ fn RunnerSocket::read(self : RunnerSocket, w : World) -> Result[AgentOutput,Stri
           let buf = StringBuilder::new()
           let n = tcp_read_nb(w,self.fd,buf,65536)
           if n==net::IO_AGAIN { continue }
-          if n<=0 { return Ok(Closed) }
-          for line in self.parts.lines(buf.to_string().to_bytes()) { self.frame(line)? }
+          if n<=0 { self.broke = Some(RunnerBreak::{unsent:false,cut:false,late:false}); return Ok(Closed) }
+          for line in self.parts.lines(buf.to_string().to_bytes()) { self.frame(w,line)? }
           if self.parts.size>1048576 { return Err("oversized runner frame") }
         }
       }
     }
   }
-  let first=self.queue[0]
-  for i in 1..<self.queue.length() { self.queue[i-1]=self.queue[i] }
-  let _=self.queue.pop()
-  Ok(first)
+  match self.queue.pop() { Some(first) => Ok(first); None => Ok(Idle) }
+}
+
+// Read on until `stop` is cancelled, in place of what it was opened with.
+fn RunnerSocket::read_under(self : RunnerSocket, w : World, stop : host_runtime::CancelToken) -> Bool {
+  let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
+  let reactor = match opened { Ok(r) => r; Err(_) => return false }
+  if !reactor.add(w,self.fd,1,net::EV_READ) { reactor.close(w); return false }
+  self.reactor.close(w)
+  self.reactor = reactor
+  true
 }
 
 // Let go of the runner, its agent left running (the station stops: the next process takes it up).
 fn RunnerSocket::leave(self : RunnerSocket, w : World) -> Unit {
-  let _ = self.send(RunnerCommand::{op:"leave",signal:None,group:None}.to_json()+"\n")
   self.reactor.close(w)
-  tcp_close(w,self.fd)
+  runner_leave_fds(w,self.fd,self.exit_handle,cut=match self.broke { Some(b) => b.cut; None => false })
+}
+
+fn runner_leave_fds(w : World, fd : Int, exit_handle : Int, cut~ : Bool = false) -> Unit {
+  let _ = runner_sent(fd,RunnerCommand::{op:"leave",signal:None,group:None}.to_json()+"\n",cut)
+  tcp_close(w,fd)
   // (its exit is not waited for: its handle let go too)
-  if self.exit_handle >= 0 { tcp_close(w,self.exit_handle) }
+  if exit_handle >= 0 { tcp_close(w,exit_handle) }
 }
 
 fn RunnerSocket::close(self : RunnerSocket, w : World) -> Bool {
+  self.reactor.close(w)
+  runner_close_fds(w,self.pid,self.fd,self.exit_handle,cut=match self.broke { Some(b) => b.cut; None => false })
+}
+
+fn runner_close_fds(w : World, pid : Int, fd : Int, exit_handle : Int, cut~ : Bool = false) -> Bool {
   let signal = RunnerCommand::{op:"signal",signal:Some("KILL"),group:Some(true)}
   let done = RunnerCommand::{op:"done",signal:None,group:None}
-  let wrote_ok = self.send(signal.to_json()+"\n"+done.to_json()+"\n").is_ok()
-  self.reactor.close(w)
+  let wrote_ok = runner_sent(fd,signal.to_json()+"\n"+done.to_json()+"\n",cut).is_none()
   if wrote_ok {
-    host_runner_wait_exit(self.exit_handle)
-  } else if self.exit_handle >= 0 {
-    tcp_close(w,self.exit_handle)
+    host_runner_wait_exit(exit_handle)
+  } else if exit_handle >= 0 {
+    tcp_close(w,exit_handle)
   }
-  tcp_close(w,self.fd)
-  wrote_ok && wait_pid_exited(self.pid, 3000L).is_ok()
+  tcp_close(w,fd)
+  wrote_ok && wait_pid_exited(pid, 3000L).is_ok()
 }

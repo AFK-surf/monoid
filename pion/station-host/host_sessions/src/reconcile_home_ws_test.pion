@@ -1,0 +1,178 @@
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn rhws_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    debug_assert(false, msg)
+    panic(msg)
+  }
+}
+
+fn rhws_busy_timeout(db : sql_db::Db) -> Int64 {
+  match db.first("PRAGMA busy_timeout", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "timeout") {
+      Num(v, _) => v.to_int64()
+      _ => -1L
+    }
+    _ => -1L
+  }
+}
+
+fn rhws_session_ws(db : sql_db::Db, key : String) -> String {
+  match db.first("SELECT ws FROM sessions WHERE key = ?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "ws") { Str(s) => s; _ => "" }
+    _ => ""
+  }
+}
+
+fn rhws_home_row(db : sql_db::Db) -> (String, String) {
+  match db.first("SELECT home, last_move FROM station_home_ws WHERE id = 1", []) {
+    Ok(Some(r)) => (
+      match sql_db::row_val(r, "home") { Str(s) => s; _ => "" },
+      match sql_db::row_val(r, "last_move") { Str(s) => s; _ => "" },
+    )
+    _ => ("", "")
+  }
+}
+
+test "reconcile_home_workspace read-only fast path returns Ok(false) immediately under external WAL write lock" (w : World) {
+  host_shim::set_world(w)
+  let tmp = station_sys::tmpdir() + "/sf-rhws-fast-" + station_sys::random_hex(6).unwrap_or("0")
+  rhws_assert(station_sys::mkdir_p(tmp), "mkdir tmp")
+  let db_path = tmp + "/stillfail.db"
+  let store = match station_store::Store::open(db_path, wait_ms=5000) {
+    Ok(s) => s
+    Err(e) => { let _ = (station_jobs::sys_fs().remove_dir_all)(tmp); panic("Store::open failed: " + e.message) }
+  }
+  let db1 = store.db
+  let seed_res = station_store::reconcile_home_workspace(db1, "w1", "", "")
+  let db2 = match sql_db::Db::attach(db_path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => { db1.close(); let _ = (station_jobs::sys_fs().remove_dir_all)(tmp); panic("Db::attach failed: " + e.message) }
+  }
+  let bt_before = rhws_busy_timeout(db1)
+  let mut got_res : Result[Bool, sql_db::SqlError] = Err(sql_db::sql_error(1, "not run"))
+  let mut elapsed_ms = 999999L
+  let mut same_promote_res : Result[Bool, sql_db::SqlError] = Err(sql_db::sql_error(1, "not run"))
+  let mut same_promote_ms = 999999L
+  let tx_res = db2.tx(fn(_t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let t0 = clock_monotonic_us()
+    got_res = station_store::reconcile_home_workspace(db1, "w1", "", "")
+    elapsed_ms = (clock_monotonic_us() - t0) / 1000L
+    let t1 = clock_monotonic_us()
+    same_promote_res = station_store::reconcile_home_workspace(db1, "w1", "w0", "promote")
+    same_promote_ms = (clock_monotonic_us() - t1) / 1000L
+    Ok(())
+  })
+  let bt_after = rhws_busy_timeout(db1)
+  db2.close()
+  db1.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(tmp)
+
+  rhws_assert(seed_res is Ok(false), "initial station_home_ws seed returns Ok(false)")
+  rhws_assert(tx_res.is_ok(), "locker BEGIN IMMEDIATE + COMMIT succeeded")
+  rhws_assert(bt_before == 5000L, "db1 baseline busy_timeout=5000, got " + bt_before.to_string())
+  rhws_assert(bt_after == 5000L, "db1 busy_timeout remains 5000, got " + bt_after.to_string())
+  rhws_assert(got_res is Ok(false), "reconcile_home_workspace fast path must return Ok(false) under write lock")
+  rhws_assert(elapsed_ms < 500L, "fast path must return in <500ms under write lock, took " + elapsed_ms.to_string() + "ms")
+  rhws_assert(same_promote_res is Ok(false), "same-home promote fast path must return Ok(false) under write lock")
+  rhws_assert(same_promote_ms < 500L, "same-home promote fast path must return in <500ms, took " + same_promote_ms.to_string() + "ms")
+}
+
+test "reconcile_home_workspace via try_now_db yields SQLITE_BUSY immediately under write lock and converges after COMMIT" (w : World) {
+  host_shim::set_world(w)
+  let tmp = station_sys::tmpdir() + "/sf-rhws-yield-" + station_sys::random_hex(6).unwrap_or("0")
+  rhws_assert(station_sys::mkdir_p(tmp), "mkdir tmp")
+  let db_path = tmp + "/stillfail.db"
+  let store = match station_store::Store::open(db_path, wait_ms=5000) {
+    Ok(s) => s
+    Err(e) => { let _ = (station_jobs::sys_fs().remove_dir_all)(tmp); panic("Store::open failed: " + e.message) }
+  }
+  let db1 = store.db
+  let seed_sess = db1.run(
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) " +
+    "VALUES ('s-old-a', 'chat', 's1', 'claude', 'p1', '/tmp', 'tok-1', 100, 100, NULL)",
+    [],
+  )
+  let db2 = match sql_db::Db::attach(db_path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => { db1.close(); let _ = (station_jobs::sys_fs().remove_dir_all)(tmp); panic("Db::attach failed: " + e.message) }
+  }
+  let bt_before = rhws_busy_timeout(db1)
+
+  // Case 1: missing station_home_ws row + promote w1 -> w2
+  let mut busy1 : Result[Bool, sql_db::SqlError] = Ok(false)
+  let mut busy1_ms = 999999L
+  let mut bt_during1 = -1L
+  let tx1 = db2.tx(fn(_t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let t0 = clock_monotonic_us()
+    busy1 = station_store::try_now_db(db1, fn() -> Result[Bool, sql_db::SqlError] {
+      station_store::reconcile_home_workspace(db1, "w2", "w1", "promote")
+    })
+    busy1_ms = (clock_monotonic_us() - t0) / 1000L
+    bt_during1 = rhws_busy_timeout(db1)
+    Ok(())
+  })
+  let after1 = station_store::try_now_db(db1, fn() -> Result[Bool, sql_db::SqlError] {
+    station_store::reconcile_home_workspace(db1, "w2", "w1", "promote")
+  })
+  let ws_a = rhws_session_ws(db1, "s-old-a")
+  let home1 = rhws_home_row(db1)
+
+  // Case 2: existing station_home_ws row = w2 -> switch to w3 (promote w2 -> w3)
+  let seed_sess2 = db1.run(
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) " +
+    "VALUES ('s-old-b', 'chat', 's2', 'claude', 'p1', '/tmp', 'tok-2', 200, 200, NULL)",
+    [],
+  )
+  let mut busy2 : Result[Bool, sql_db::SqlError] = Ok(false)
+  let mut busy2_ms = 999999L
+  let mut bt_during2 = -1L
+  let tx2 = db2.tx(fn(_t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let t0 = clock_monotonic_us()
+    busy2 = station_store::try_now_db(db1, fn() -> Result[Bool, sql_db::SqlError] {
+      station_store::reconcile_home_workspace(db1, "w3", "w2", "promote")
+    })
+    busy2_ms = (clock_monotonic_us() - t0) / 1000L
+    bt_during2 = rhws_busy_timeout(db1)
+    Ok(())
+  })
+  let after2 = station_store::try_now_db(db1, fn() -> Result[Bool, sql_db::SqlError] {
+    station_store::reconcile_home_workspace(db1, "w3", "w2", "promote")
+  })
+  let ws_b = rhws_session_ws(db1, "s-old-b")
+  let home2 = rhws_home_row(db1)
+  let bt_end = rhws_busy_timeout(db1)
+  db2.close()
+  db1.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(tmp)
+
+  rhws_assert(seed_sess.is_ok() && seed_sess2.is_ok(), "seed NULL sessions ok")
+  rhws_assert(tx1.is_ok() && tx2.is_ok(), "locker tx1/tx2 COMMIT succeeded")
+  rhws_assert(bt_before == 5000L && bt_during1 == 5000L && bt_during2 == 5000L && bt_end == 5000L, "busy_timeout restored to 5000 after every call")
+  rhws_assert(match busy1 { Err(e) => sql_db::is_busy(e); Ok(_) => false }, "missing-row reconcile under lock must return SQLITE_BUSY")
+  rhws_assert(match map_reconcile_home_result(busy1) { ReconcileHomeOutcome::Busy => true; _ => false }, "missing-row SQLITE_BUSY maps to ReconcileHomeOutcome::Busy")
+  rhws_assert(busy1_ms < 500L, "missing-row reconcile must yield in <500ms, took " + busy1_ms.to_string() + "ms")
+  rhws_assert(after1 is Ok(true), "missing-row promote after COMMIT must return Ok(true)")
+  rhws_assert(match map_reconcile_home_result(after1) { ReconcileHomeOutcome::Reconciled(true) => true; _ => false }, "after1 maps to Reconciled(true)")
+  rhws_assert(ws_a == "w1", "old NULL session s-old-a must be pinned to w1, got " + ws_a)
+  rhws_assert(home1.0 == "w2" && home1.1 == "promote:w1->w2", "station_home_ws updated to w2 / promote:w1->w2")
+  rhws_assert(match busy2 { Err(e) => sql_db::is_busy(e); Ok(_) => false }, "switch reconcile under lock must return SQLITE_BUSY")
+  rhws_assert(match map_reconcile_home_result(busy2) { ReconcileHomeOutcome::Busy => true; _ => false }, "switch SQLITE_BUSY maps to ReconcileHomeOutcome::Busy")
+  rhws_assert(busy2_ms < 500L, "switch reconcile must yield in <500ms, took " + busy2_ms.to_string() + "ms")
+  rhws_assert(after2 is Ok(true), "switch promote after COMMIT must return Ok(true)")
+  rhws_assert(match map_reconcile_home_result(after2) { ReconcileHomeOutcome::Reconciled(true) => true; _ => false }, "after2 maps to Reconciled(true)")
+  rhws_assert(ws_b == "w2", "old NULL session s-old-b must be pinned to w2, got " + ws_b)
+  rhws_assert(home2.0 == "w3" && home2.1 == "promote:w2->w3", "station_home_ws updated to w3 / promote:w2->w3")
+}
+
+test "reconcile_home_workspace outcome mapping distinguishes Busy from Failed and Reconciled" {
+  rhws_assert(match map_reconcile_home_result(Ok(false)) { ReconcileHomeOutcome::Reconciled(false) => true; _ => false }, "Ok(false) -> Reconciled(false)")
+  rhws_assert(match map_reconcile_home_result(Ok(true)) { ReconcileHomeOutcome::Reconciled(true) => true; _ => false }, "Ok(true) -> Reconciled(true)")
+  rhws_assert(match map_reconcile_home_result(Err(sql_db::sql_error(5, "database is locked"))) { ReconcileHomeOutcome::Busy => true; _ => false }, "SQLITE_BUSY -> Busy")
+  rhws_assert(match map_reconcile_home_result(Err(sql_db::sql_error(6, "database table is locked"))) { ReconcileHomeOutcome::Busy => true; _ => false }, "SQLITE_LOCKED -> Busy")
+  rhws_assert(match map_reconcile_home_result(Err(sql_db::sql_error(1, "disk I/O error"))) { ReconcileHomeOutcome::Failed(msg) => msg == "disk I/O error"; _ => false }, "non-busy SqlError -> Failed(msg)")
+}

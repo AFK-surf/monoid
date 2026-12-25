@@ -1,0 +1,177 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+// Run this test on both revisions in ABBA order. Reset the page and opening slot before timing the full topic.
+test "chat open head: topic benchmark" {
+  if !cosb_on() { return }
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  cosb_made(rt, s, "head-bench")
+  let c = cosb_core(rt, s, "head-bench")
+  let params = [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(17))]
+  for warm in [false, true] {
+    let mut us = 0L
+    let mut count = 0
+    for i in 0..<501 {
+      c.chat_pages.clear()
+      c.chat_open_sync.slots.clear()
+      c.chat_open_sync.slots_by_station.clear()
+      if !warm { c.db.row_caches.remove("workspace_pref_row") }
+      s.ran.clear()
+      let t = clock_monotonic_us()
+      let out = cosb_open(c, params)
+      let dt = clock_monotonic_us() - t
+      ow_must(out.length() > 100, "topic value")
+      if i > 0 {
+        us += dt
+        count += s.ran.length()
+      }
+    }
+    cosb_say("TOPIC " + warm.to_string() + " " + us.to_string() + " " + count.to_string())
+  }
+  s.dispose()
+}
+
+test "chat open head: first topic uses one head statement with a cold or warm place" {
+  let mut cold = ""
+  for warm in [false, true] {
+    let o = ow_open("head-topic", 8, 8, ow_range(1, 8), Some(10), before=fn(c : ClientCore, s : sqlite_shell::SqliteShell) {
+      if warm { let _ = c.chat_place_for(CO_ST, Some(40)) }
+      s.ran.clear()
+    })
+    let stmt = if warm { store::SQL_CHAT_OPEN_HEAD_3 } else { store::SQL_CHAT_OPEN_HEAD_4 }
+    ow_must(o.s.ran.contains(stmt) && o.s.ran.length() <= 14, "one head within the opening budget")
+    ow_must(o.out.length() > 0 && (!warm || cold == o.out), "same topic bytes")
+    if cosb_on() { cosb_say("HEAD166 " + warm.to_string() + " " + o.s.ran.length().to_string() + " " + o.out) }
+    cold = o.out
+    o.s.dispose()
+  }
+}
+
+fn head_plan(db : sql::Sql, stmt : String, place : Bool) -> Unit {
+  let args = [base_codec::json_str(CO_ST), base_codec::json_int(17)]
+  if place {
+    args.push(base_codec::json_str(CO_WS))
+    args.push(base_codec::json_str(chat_place_pref_key(CO_ST, 17)))
+  }
+  let plan : Array[String] = []
+  for row in pcb_ok(db.all("EXPLAIN QUERY PLAN " + stmt, params=args)) {
+    let d = sql::col_text(row, 3)
+    plan.push(d)
+    // Only the constant seed and the LIMIT 1 coroutine may be scanned.
+    ow_must(!d.starts_with("SCAN ") || d == "SCAN CONSTANT ROW" || d == "SCAN seed" || d == "SCAN listed", d)
+    ow_must(!d.contains("TEMP B-TREE") && !d.contains("MATERIALIZE"), d)
+  }
+  let text = plan.join(" | ")
+  ow_must(text.contains("COVERING INDEX chat_thread") && text.contains("SEARCH t ") && text.contains("SEARCH entry ") &&
+    text.contains("SEARCH workspace_pref ") == place, text)
+  if cosb_on() { cosb_say(text) }
+}
+
+fn head_read(c : ClientCore, th : Int, preload : Bool) -> (Option[store::ThreadRecord], Int, Option[store::ChatRecord], Option[String]) {
+  let h = ChatOpenHeld::new()
+  if preload { c.preload_chat_open_head(Some(h), CO_ST, th) }
+  let tr = pcb_ok(held_thread_read(c.db, Some(h), CO_ST, th))
+  let n = pcb_ok(held_entry_max_read(c.db, Some(h), CO_ST, th))
+  let row = pcb_ok(store::open_chat_record(c.db, CO_ST, th, h.active))
+  let pref = pcb_ok(store::get_workspace_pref(c.db, c.chat_place_workspace(CO_ST), chat_place_pref_key(CO_ST, th)))
+  (tr.rec, n, row, pref)
+}
+
+fn open_head_compare(c : ClientCore, s : sqlite_shell::SqliteShell, th : Int, warm : Bool) -> Unit {
+  if !warm { c.db.row_caches.remove("workspace_pref_row") }
+  s.ran.clear()
+  let a = head_read(c, th, false)
+  ow_must(s.ran.length() == (if warm { 3 } else { 4 }), "separate reads")
+  if !warm { c.db.row_caches.remove("workspace_pref_row") }
+  s.ran.clear()
+  let b = head_read(c, th, true)
+  let stmt = if warm { store::SQL_CHAT_OPEN_HEAD_3 } else { store::SQL_CHAT_OPEN_HEAD_4 }
+  ow_must(s.ran.length() == 1 && s.ran[0] == stmt, "one head statement")
+  ow_must(a.1 == b.1 && a.3 == b.3, "entry and place")
+  ow_must(match (a.0, b.0) {
+    (None, None) => true
+    (Some(x), Some(y)) => x.id == y.id && x.last == y.last && x.read == y.read && x.unread == y.unread &&
+    x.sort_at == y.sort_at && x.created_at == y.created_at && x.surface == y.surface && x.first_member == y.first_member && x.json == y.json
+    _ => false
+  }, "thread")
+  ow_must(match (a.2, b.2) {
+    (None, None) => true
+    (Some(x), Some(y)) => x.station == y.station && x.id == y.id && x.archived == y.archived && x.json == y.json && x.unread == y.unread
+    _ => false
+  }, "active chat")
+  let id = match a.2 { Some(row) => Some(row.id); None => None }
+  ow_must(pcb_ok(store::get_chat_id_by_thread(c.db, CO_ST, th)) == id && s.ran.length() == 1, "cached id")
+}
+
+test "chat open head: plans, separate reads, missing rows and pending preferences" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  cosb_made(rt, s, "head-reads")
+  let c = cosb_core(rt, s, "head-reads")
+  let db = c.db
+  let ws = c.chat_place_workspace(CO_ST)
+  let key = chat_place_pref_key(CO_ST, 17)
+  head_plan(db, store::SQL_CHAT_OPEN_HEAD_3, false)
+  head_plan(db, store::SQL_CHAT_OPEN_HEAD_4, true)
+  let _ = pcb_ok(store::put_workspace_pref(db, ws, key, "7"))
+  for th in [17, 18, 19, 404] {
+    open_head_compare(c, s, th, false)
+    open_head_compare(c, s, th, true)
+  }
+  let _ = pcb_ok(db.run("UPDATE chat SET archived=1 WHERE thread=18"))
+  open_head_compare(c, s, 18, false)
+  ow_must(pcb_ok(store::get_chat_by_thread_any(db, CO_ST, 18)) is Some(r) && r.archived == 1, "archived fallback")
+  let _ = pcb_ok(db.run("DELETE FROM entry WHERE thread=19"))
+  open_head_compare(c, s, 19, false)
+  let _ = pcb_ok(db.run("DELETE FROM thread WHERE id=17"))
+  open_head_compare(c, s, 17, false)
+  pcb_ok(store::pref_put_soon_staged(db, ws, key, "9", heard_commit_timer(rt)))
+  ow_must(store::pref_pending_get(db, ws, key) == Some("9"), "place staged")
+  open_head_compare(c, s, 17, true)
+  pcb_ok(store::heard_put_soon(db, ws, CO_ST, "new", heard_commit_timer(rt)))
+  let heard = store::heard_pref_key(CO_ST)
+  s.ran.clear()
+  ow_must(store::read_chat_open_head(db, CO_ST, 17, [], place_ws=ws, place_key=heard).is_some(), "read with staged cursor")
+  ow_must(store::heard_read(db, ws, CO_ST) == Some("new") && s.ran.length() == 1 &&
+    s.ran[0] == store::SQL_CHAT_OPEN_HEAD_4, "pending cursor kept, never taken for the preference")
+  let _ = pcb_ok(db.flush_soon())
+  db.set_read_only(true)
+  ow_must(store::read_chat_open_head(db, CO_ST, 17, []).is_none(), "untrusted handle")
+  s.dispose()
+}
+
+// CHAT_OPEN_SQL_BENCH=1. Each block times 500 openings. Only the place cache is cold.
+test "chat open head: separate and combined reads ABBA" {
+  if !cosb_on() { return }
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  cosb_made(rt, s, "head-abba")
+  let c = cosb_core(rt, s, "head-abba")
+  let _ = pcb_ok(store::put_workspace_pref(c.db, c.chat_place_workspace(CO_ST), chat_place_pref_key(CO_ST, 17), "7"))
+  for warm in [false, true] {
+    for round in 0..<10 {
+      for preload in [false, true, true, false] {
+        let mut us = 0L
+        let mut count = 0
+        for i in 0..<501 {
+          if !warm { c.db.row_caches.remove("workspace_pref_row") }
+          s.ran.clear()
+          let t = clock_monotonic_us()
+          let result = head_read(c, 17, preload)
+          let dt = clock_monotonic_us() - t
+          ow_must(result.1 == 30 && result.3 == Some("7"), "benchmark inputs")
+          if i > 0 {
+            us += dt
+            count += s.ran.length()
+          }
+        }
+        cosb_say("HEAD " + warm.to_string() + " " + round.to_string() + " " + preload.to_string() + " " + us.to_string() + " " + count.to_string())
+      }
+    }
+  }
+  s.dispose()
+}

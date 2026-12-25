@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "signals"
 
 ///| Topologically ordered top-level initializers (`let` and `fn init`).
@@ -38,6 +39,7 @@ let engine : Engine = Engine::{
   restarts: [],
   auths: collections::ordered_map_new(),
   next_auth: 1,
+  in_receive_said: false,
 }
 
 // origin: core.mbt:41:1:49:68
@@ -73,7 +75,38 @@ let served_count : signals::Ref[Int] = signals::ref_new(0)
 let serving : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: core.mbt:351:1:42:76
-let parsed_left : signals::Ref[Option[(String, codec::Json)]] = signals::ref_new(Option::None)
+/// (the text, what it read, and how long it is: its text's, or a bus frame's JSON's, bus_frame_sized)
+let parsed_left : signals::Ref[Option[(String, codec::Json, Int)]] = signals::ref_new(Option::None)
+
+/// The generation of the core's bus this app's core says its frames on (`core_bus::enable`), 0 while none: what a
+/// marker of another (a core stopped since) says is never taken (bus_wire.pion).
+let core_bus_gen : signals::Ref[Int] = signals::ref_new(0)
+
+/// Whether the app reads the views its core may hand it typed as such (`typed_views`): asked of the bus as the core
+/// starts (`bus_on`).
+let typed_views_on : signals::Ref[Bool] = signals::ref_new(false)
+
+/// The typed views that came on the bus, each with the value made of what it said beside its rows (`typed_of`):
+/// newest last; those of a value a subscription holds kept, the others let go of past `typed_kept_most`.
+let typed_heads : Array[(codec::Json, core_bus::TypedView, Option[ChatSizes])] = []
+
+/// How many values stand for a struct (view_mark).
+let view_marks : signals::Ref[Int] = signals::ref_new(0)
+
+/// What a page read typed of a `station` or `stationPart` value said as JSON (the web's), by the value and what it was
+/// read as (`json_read_once`): held no longer than a subscription holds the value.
+let json_reads : Array[(codec::Json, String, core_bus::TypedView)] = []
+
+/// How many typed views no subscription holds are kept: those taken off the bus whose message is on its way to the
+/// subscription (left for the frame, `parsed_left`). What a list shows as kept keeps its own (sfbase's last_said).
+let typed_kept_most : Int = 4
+
+/// Whether the made-up core serving now hands its frames on the bus (serve's `bus`): its bus let go of as it ends.
+let served_on_bus : signals::Ref[Bool] = signals::ref_new(false)
+
+/// How many keys the typed lists of chats' messages worked out (typed_chat.pion's typed_msg_key): what a test of the
+/// work a change costs counts, never its value.
+pub let typed_keys_made : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: core.mbt:384:1:28:40
 let probe_env : signals::Ref[Int] = signals::ref_new(-1)
@@ -92,6 +125,13 @@ let decode_fg_ms : signals::Ref[Double] = signals::ref_new(0.0)
 
 /// Foreground predicate for `decode_fg_ms` (default: always true until host wires visibility).
 let decode_fg_check : signals::Ref[Option[() -> Bool]] = signals::ref_new(Option::None)
+
+/// Cumulative monotonic ms spent reading the core bus's frames into the app's JSON (bus_frame_read), apart from
+/// decode_total_ms (JSON parsed alone).
+let bus_decode_total_ms : signals::Ref[Double] = signals::ref_new(0.0)
+
+/// bus_decode_total_ms's while the app is foreground/visible.
+let bus_decode_fg_ms : signals::Ref[Double] = signals::ref_new(0.0)
 
 // origin: core.pion: parsed_in
 let parsed_in : signals::Ref[(Int, Int)] = signals::ref_new((0, 0))
@@ -115,6 +155,15 @@ let wire_moving_at : signals::Ref[Double] = signals::ref_new(-1.0)
 // origin: core.pion: wire_moving_ms
 /// Inclusive window after the last move on the decode clock, in milliseconds.
 let wire_moving_ms : Double = 100.0
+
+// drag_defer.pion: wire_defer_until
+/// Until when (decode_now_ms's clock) the app's first frames back in front are kept quiet (defer_wire_for): what the
+/// core says of a topic already shown waits as it does while a finger drags; -1 none.
+let wire_defer_until : signals::Ref[Double] = signals::ref_new(-1.0)
+
+// drag_defer.pion: wire_defer_most
+/// The longest a quiet window may stand from now: one reaching further (the clock gone back) is let go of.
+let wire_defer_most : Double = 1000.0
 
 // drag_defer.pion: drag_defer_cap_ms
 /// The longest a subscription's messages wait while a finger keeps dragging, in milliseconds on decode_now_ms's clock:
@@ -140,10 +189,37 @@ let drag_flush_due : signals::Ref[Int] = signals::ref_new(0)
 /// Whether what waited is being taken now (flush_drag_deferred).
 let drag_flushing : signals::Ref[Bool] = signals::ref_new(false)
 
+///|
+let drag_flush_items : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+let drag_flush_cleared : signals::Ref[Bool] = signals::ref_new(false)
+
 // drag_defer.pion: drag_flush_scheduler
 /// How a turn of drag_flush_tick is set `ms` from now (the app's runtime's timer); None: nothing waits while a finger
 /// drags (a test's, a replay's), every message taken as it comes.
 let drag_flush_scheduler : signals::Ref[Option[(Int, () -> Unit) -> Unit]] = signals::ref_new(Option::None)
+
+// drag_defer.pion: drag_flush_kind
+let drag_flush_kind : signals::Ref[DragFlushKind] = signals::ref_new(DragFlushKind::Manual)
+
+// drag_defer.pion: drag_flush_subs
+let drag_flush_subs : signals::Ref[Int] = signals::ref_new(0)
+
+// drag_defer.pion: drag_flush_top_items
+let drag_flush_top_items : signals::Ref[Int] = signals::ref_new(0)
+
+// drag_defer.pion: drag_flush_top_topic
+let drag_flush_top_topic : signals::Ref[String] = signals::ref_new("")
+
+// drag_defer.pion: drag_fx_worst
+let drag_fx_worst : signals::Ref[Option[DragFxWorst]] = signals::ref_new(Option::None)
+
+// drag_defer.pion: drag_fx_ru_before
+let drag_fx_ru_before : FixedArray[Double] = FixedArray::make(4, 0.0)
+
+// drag_defer.pion: drag_fx_ru_after
+let drag_fx_ru_after : FixedArray[Double] = FixedArray::make(4, 0.0)
 
 /// Optional clock override for deterministic unit tests of `parse_wire_json`.
 let decode_clock_override : signals::Ref[Option[() -> Double]] = signals::ref_new(Option::None)
@@ -153,6 +229,12 @@ let decode_single_outlier_ms : Double = 60000.0
 
 // origin: core.mbt:658:5:48:65
 pub let on_failed : signals::Ref[Option[(String) -> Unit]] = signals::ref_new(Option::None)
+
+/// Told a topic whose value could not be read as its struct and the field it stopped at, names alone (view_wire.pion).
+pub let on_view_unread : signals::Ref[Option[(String, String) -> Unit]] = signals::ref_new(Option::None)
+
+/// The topics that was told of.
+let views_unread : signals::Ref[Array[String]] = signals::ref_new([])
 
 // origin: core.mbt:663:5:45:62
 pub let on_restarted : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
@@ -182,7 +264,7 @@ let reports : Array[String] = ["client.focus", "client.shown", "client.reports",
   "markdown", "code.ink", "history.tool", "ref.at", "ref.before", "ref.marks", "ref.words", "ref.styles", "ref.enter", "ref.pasted", "paste.info", "drive.check"]
 
 // origin: replay.mbt:160:1:31:31
-let ambient : Array[String] = ["downloads", "driveTransfers", "chatFeedback", "profileDetail", "profilePlaces"]
+let ambient : Array[String] = ["downloads", "driveTransfers", "chatFeedback", "chatGpus", "profileDetail", "profilePlaces", "wsRecords"]
 
 // origin: replay.mbt:170:1:33:33
 let outs_said : Array[String] = []

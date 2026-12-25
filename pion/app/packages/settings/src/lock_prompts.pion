@@ -187,7 +187,8 @@ pub fn pair_sheet(core : Core, r : codec::Json) -> Unit {
             code_box
             .shrink(.Is(1.0), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
             .min_width(.Is(Some(0.0)), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-            .words_runs(.By(fn() { [text::span(text(shown(), "deviceCode"), mono=true, bold=true, color=sf::theme().p.text)] }), look=ui::style_words(pair_code_val), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+            .words_runs(.By(fn() { [text::span(text(shown(), "deviceCode"), mono=true, bold=true, color=sf::theme().p.text)] }), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+            .words_look(.By(fn() { ui::style_words(pair_code_val) }), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
             |> ignore
           }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
           |> ignore
@@ -322,7 +323,7 @@ pub fn pending_approval_sheet(core : Core, r : codec::Json) -> Unit {
         )
       }
       close()
-    }, tone=.Primary, disabled=fn() { !live() || approving() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+    }, tone=.Primary, busy=approving, disabled=fn() { !live() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
     |> ignore
   }
   sf::panel_nodes(tr("web-pages.security.pendingTitle"), from=.Unanchored, foot=foot, fn(v, close) {
@@ -371,7 +372,8 @@ pub fn pending_approval_sheet(core : Core, r : codec::Json) -> Unit {
             code_box
             .shrink(.Is(1.0), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
             .min_width(.Is(Some(0.0)), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-            .words_runs(.By(fn() { [text::span(text(shown(), "deviceCode"), mono=true, bold=true, color=sf::theme().p.text)] }), look=ui::style_words(pair_code_val), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+            .words_runs(.By(fn() { [text::span(text(shown(), "deviceCode"), mono=true, bold=true, color=sf::theme().p.text)] }), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+            .words_look(.By(fn() { ui::style_words(pair_code_val) }), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
             |> ignore
           }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
           |> ignore

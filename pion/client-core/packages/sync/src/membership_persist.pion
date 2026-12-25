@@ -153,6 +153,7 @@ pub fn MembershipAuthority::restore_from_snapshot(
   for i in 0..<snap.quarantined_bare_stations.length() {
     self.quarantined_bare_stations.set(snap.quarantined_bare_stations[i].0, snap.quarantined_bare_stations[i].1)
   }
+  self.bindings_encoded_cache = None
 }
 
 /// Persist `revoked` workspace set into SQLite `meta` (requires bound `account_sub`).
@@ -303,6 +304,7 @@ pub fn MembershipAuthority::load_from_db(self : MembershipAuthority, db : sql::S
             if is_valid_workspace_role(role) && self.ws_roles.get(r.id).is_none() {
               self.ws_roles.set(r.id, role)
             }
+            let _ = self.note_ui_config(r.id, j)
             let parsed = parse_cloud_workspace(r.id, j)
             for si in 0..<parsed.stations.length() {
               let _ = self.bind_station_checked(r.id, parsed.stations[si].id)
@@ -326,6 +328,7 @@ pub fn MembershipAuthority::load_from_db(self : MembershipAuthority, db : sql::S
                 base_codec::Json::Str(b) => if b.length() > 0 {
                   self.quarantined_bare_stations.set(b, true)
                   self.station_ws.remove(b)
+                  self.bindings_encoded_cache = None
                 }
                 _ => ()
               }

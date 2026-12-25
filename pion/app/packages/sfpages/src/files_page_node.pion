@@ -307,7 +307,9 @@ pub fn files_shell_node(parent : view::View, src : sfbase::Source, ws : String, 
         match ends {
           Some(e) => {
             let (start, end, over) = e()
-            bar_box.then(ui::style(h=.Fixed(files_bar_h + over), pt=sf::room_of(over), pl=sf::room_of(start), pr=sf::room_of(end), gap=sf::keys_gap()))
+            // (in Comma's look its keys on a page's bar's line, the room of its line kept under them, bar_box_wide's)
+            let under = if sf::comma_look_now() { sf::hairline_h } else { 0.0 }
+            bar_box.then(ui::style(h=.Fixed(files_bar_h() + over), pt=sf::room_of(over), pb=sf::room_of(under), pl=sf::room_of(start), pr=sf::room_of(end), gap=sf::keys_gap()))
           }
           Option::None => bar_box_wide()
         }
@@ -344,11 +346,11 @@ pub fn files_shell_node(parent : view::View, src : sfbase::Source, ws : String, 
       |> ignore
       bar.box(fn(apart) { sf::style_node(apart, fn() { bar_apart() }, in_row=true, loc="src/sfpages/files_page_node.pion@stillfail") }, loc="src/sfpages/files_page_node.pion@stillfail") |> ignore
       // (as a bar's buttons are: round on the tape, the last in the panel's corner concentric with it)
-      sf::icon_button_node(bar, "view-columns", fn() { sf::t(if split_on() { "web-pages.files.unsplit" } else { "web-pages.files.split" }) }, fn() { show("split", Option::None, Option::None, Option::None) }, tips?=tips, linked=fn() { sf::bar_keys_link() }, ink=fn() { if split_on() { sf::theme().p.accent } else { sf::theme().p.muted } }, loc="src/sfpages/files_page_node.pion@stillfail")
+      sf::icon_button_node(bar, "view-columns", fn() { sf::t(if split_on() { "web-pages.files.unsplit" } else { "web-pages.files.split" }) }, fn() { show("split", Option::None, Option::None, Option::None) }, tips?=tips, size=sf::bar_key_side(), linked=fn() { sf::bar_keys_link() }, ink=fn() { if split_on() { sf::theme().p.accent } else { sf::theme().p.muted } }, loc="src/sfpages/files_page_node.pion@stillfail")
       |> ignore
       sf::icon_button_node(bar, "plus", fn() { sf::t("web-pages.files.newTab") }, fn() {
         show("open", Some(signals::untracked(here)), Option::None, Option::None)
-      }, tips?=tips, linked=fn() { sf::bar_keys_link() }, loc="src/sfpages/files_page_node.pion@stillfail")
+      }, tips?=tips, size=sf::bar_key_side(), linked=fn() { sf::bar_keys_link() }, loc="src/sfpages/files_page_node.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/files_page_node.pion@stillfail")
     |> ignore
@@ -513,7 +515,7 @@ fn files_home_body(v : view::View, src : sfbase::Source, ws : String, frame : ()
           let mut home : Option[sfbase::DvStation] = Option::None
           for let mut i = 0; i < stations.length(); i = i + 1 {
             let s = stations[i]
-            if mine is Option::None && s.station == here && s.anywhere && s.home != "" {
+            if mine is Option::None && sfbase::same_machine(s.station, here) && s.anywhere && s.home != "" {
               mine = Some(s)
             }
             if pinned is Option::None && s.roots.length() > 0 {
@@ -679,7 +681,9 @@ fn roots_sample_node(parent : view::View) -> Unit {
 /// do (@sf.window_end_in).
 fn bar_box_wide() -> ui::Style {
   let over = sf::window_keys_bar_over_now()
-  bar_box.then(ui::style(h=.Fixed(files_bar_h + over), pt=sf::room_of(over), pr=sf::room_of(sf::window_end_in(files_bar_in, roots=ui::tree_corner_roots_now())), gap=sf::keys_gap()))
+  // (in Comma's look its keys on a page's bar's line, the room of its line kept under them: sf::bar_keys_top)
+  let under = if sf::comma_look_now() { sf::hairline_h } else { 0.0 }
+  bar_box.then(ui::style(h=.Fixed(files_bar_h() + over), pt=sf::room_of(over), pb=sf::room_of(under), pr=sf::room_of(sf::window_end_in(files_bar_in, roots=ui::tree_corner_roots_now(), bare=true)), gap=sf::keys_gap()))
 }
 
 ///|

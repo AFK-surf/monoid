@@ -81,18 +81,24 @@ async function instantiatePionCore(
   // One stable address for the lifetime of this instance, like core_pion.c's g_queued.
   // A send may arrive before start requests the word, or while the Wasm stack is suspended.
   // Only publish to an existing allocation here. Never enter the allocator on enqueue.
-  let word = 0n, waiting = 0n, takenMs = 0n;
+  let word = 0n, waiting = 0n, openWaiting = 0n, takenMs = 0n;
   function publish() {
     if (word) slot(word).setBigInt64(0, waiting, true);
   }
-  function enqueueSend() {
+  // `opens`: the message opens a chat, counted apart too, like core_pion.c's g_open_waiting.
+  function enqueueSend(sentAt?: number, opens = false) {
+    // After sleep, the page and a new worker can have different clock origins. Use wall time only between them.
+    const preDispatch = typeof sentAt === "number" && Number.isFinite(sentAt) ? Math.max(0, Date.now() - sentAt) : 0;
     const at = performance.now();
     waiting++;
+    if (opens) openWaiting++;
     publish();
     return async (send: () => Promise<void>) => {
       waiting--;
+      if (opens) openWaiting--;
       publish();
-      takenMs = BigInt(Math.floor(performance.now() - at));
+      const wait = Math.floor(preDispatch + (performance.now() - at));
+      takenMs = BigInt(wait > 0 ? wait : 0);
       try { await send() } finally { takenMs = 0n }
     };
   }
@@ -104,6 +110,9 @@ async function instantiatePionCore(
       }
       return word;
     },
+    mb_core_open_waiting: () => openWaiting,
+    // No statement gives way to it here: SQLite runs in this thread, so none can come while one runs.
+    mb_core_open_waiting_word: () => 0n,
     mb_core_taken_wait_ms: () => takenMs,
     pion_core_wall_now_ms: () => BigInt(Date.now()),
     pion_core_mono_us: () => BigInt(Math.floor(performance.now() * 1000)),
@@ -279,6 +288,67 @@ export class PendingStorage {
   }
 }
 
+// Match core_pion.c. A chat cannot observe writes to these preferences.
+const BARRIER = 0, OTHER_SUB = 1, CHAT_SUB = 2, CHAT_WINDOW = 3, SUB_BYPASS_CAP = 4, MSG_FIRST_CAP = 8;
+const uiKeys = new Set([
+  "barsBy", "sidebars", "listFilter", "listScope", "onlyMine", "onlyWatching", "jobsSeen", "trouble", "remoteTabs",
+  "boardViews", "boardGroups", "boardShowEmpty", "driveViews", "driveFavorites", "driveFavoritesHidden", "reader",
+  "terminalZoom", "cpuDial", "shareLook", "workspaceWindows", "workspacePinned", "workspaceOrder", "loneWindows",
+  "dropFiles", "monoidHintDismissed", "christmasRecapSeen", "appearance", "fonts", "typography", "badge",
+  "badgeKinds", "screenQuality", "screenFps", "screenBitrate", "screenTouch", "screenKeepCtrl", "screenKeyMap",
+  "screenHoldMenu", "screenChroma444", "screenGamepadMouse",
+]);
+type Order = { prio: number; id?: number; from?: number };
+const barrier = { prio: BARRIER };
+const object = (v: unknown) => v !== null && typeof v === "object" && !Array.isArray(v);
+const validId = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+
+function classifySend(json: string, hasBytes: boolean): Order {
+  if (hasBytes || !json || json.length > 4096 || (!json.includes('"subscribe"') && !json.includes('"call"'))) return barrier;
+  let m;
+  try { m = JSON.parse(json) } catch { return barrier }
+  // The worker uses JSON.stringify. Reject ambiguous input such as duplicate keys.
+  if (!object(m) || JSON.stringify(m) !== json || Object.hasOwn(m, "unsubscribe") || Object.hasOwn(m, "cancel") ||
+      !Object.hasOwn(m, "id") || !validId(m.id)) return barrier;
+  const { id, call, params, subscribe } = m;
+  const from = Object.hasOwn(m, "from") ? m.from : undefined;
+  if (Object.hasOwn(m, "call")) {
+    if (from !== undefined || Object.hasOwn(m, "subscribe")) return barrier;
+    if (call === "inbox.keep") return { prio: OTHER_SUB, id };
+    if (!object(params)) return barrier;
+    if (call === "chat.window") return { prio: CHAT_WINDOW, id };
+    if (call !== "prefs.set" || json.includes("\\")) return barrier;
+    const keys = Object.keys(params);
+    return keys.some(k => uiKeys.has(k)) && keys.every(k => uiKeys.has(k) || (k === "fill" && typeof params.fill === "boolean"))
+      ? { prio: OTHER_SUB, id } : barrier;
+  }
+  if ((from !== undefined && !validId(from)) || !Object.hasOwn(m, "subscribe") || !object(subscribe) ||
+      typeof subscribe.topic !== "string" || !subscribe.topic) return barrier;
+  return { prio: subscribe.topic === "chat" ? CHAT_SUB : OTHER_SUB, id, from };
+}
+
+type Send = Order & { kind: "send"; bypassCount: number; run(): Promise<void> };
+type Task = Send | { kind: "barrier"; run(): Promise<void> };
+function mayPass(cur: Send, node: Send) {
+  return cur.prio === OTHER_SUB && cur.bypassCount < SUB_BYPASS_CAP &&
+    cur.id !== node.id && cur.id !== node.from && cur.from !== node.id;
+}
+function insertSend(tasks: Task[], node: Send) {
+  if (node.prio !== CHAT_SUB) return tasks.push(node);
+  const tail = tasks.at(-1);
+  const win = tail?.kind === "send" && tail.prio === CHAT_WINDOW && tail.id !== node.id && tail.id !== node.from ? tail : undefined;
+  // Only pass a contiguous suffix. Charge each skipped entry once for the pair.
+  let at = tasks.length - (win ? 1 : 0);
+  while (at > 0) {
+    const cur = tasks[at - 1]!;
+    if (cur.kind !== "send" || !mayPass(cur, node) || (win && !mayPass(cur, win))) break;
+    cur.bypassCount++;
+    at--;
+  }
+  if (win) { tasks.pop(); tasks.splice(at, 0, win, node) }
+  else tasks.splice(at, 0, node);
+}
+
 // Only the worker owning this instance enters Wasm. Promise integration can suspend any
 // entry at a storage or SQL import. Queue even timer and microtask wakes behind that suspended stack.
 // Any throw out of a live entry (a trap, or a host import's own Error unwinding the Wasm stack) leaves the instance
@@ -293,10 +363,9 @@ export async function loadAsyncPionCore(...args: [...Inputs, onTrap?: (error: un
   const send = js.promising(core.pion_core_runtime_send);
   const wake = js.promising(core.pion_core_runtime_on_wake);
   const stop = js.promising(core.pion_core_runtime_stop);
-  let tail = Promise.resolve();
-  let generation = 0;
-  let queued: Promise<bigint> | undefined;
-  let live = false;
+  const tasks: Task[] = [];
+  let pumping = false, sentSinceWake = 0, generation = 0, live = false;
+  let wakeSlot: { ticket: number; promise: Promise<bigint>; run(): Promise<void> } | undefined;
   let stopped: Promise<void> | undefined;
   let trap: { error: unknown } | undefined;
   // A failed entry may leave the runtime halfway through a start or stop.
@@ -312,53 +381,86 @@ export async function loadAsyncPionCore(...args: [...Inputs, onTrap?: (error: un
       throw error;
     }
   }
-  function run<T>(action: () => Promise<T>) {
-    queued = undefined; // An intervening send needs its own following wake.
-    const result = tail.then(action);
-    tail = result.then(() => {}, () => {});
-    return result;
+  // Let the worker receive page messages between microtask-chained wakes.
+  const yieldTurn = () => typeof MessageChannel === "function" ? new Promise<void>(resolve => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => { channel.port1.close(); channel.port2.close(); resolve(); };
+    channel.port2.postMessage(0);
+  }) : typeof setTimeout === "function" ? new Promise<void>(resolve => setTimeout(resolve, 0)) : Promise.resolve();
+  async function pump() {
+    if (pumping) return;
+    pumping = true;
+    await Promise.resolve(); // Collect this turn's sends before entering Wasm.
+    while (tasks.length || wakeSlot) {
+      if (tasks.length && (!wakeSlot || tasks[0]!.kind !== "send" || sentSinceWake < MSG_FIRST_CAP)) {
+        const task = tasks.shift()!;
+        sentSinceWake = task.kind === "send" ? sentSinceWake + 1 : 0;
+        await task.run();
+      } else {
+        const w = wakeSlot!;
+        wakeSlot = undefined;
+        sentSinceWake = 0;
+        await w.run();
+        if (!tasks.length && wakeSlot) await yieldTurn();
+      }
+    }
+    pumping = false;
+  }
+  function pending<T>(action: () => Promise<T>) {
+    let run!: () => Promise<void>;
+    const promise = new Promise<T>((resolve, reject) => {
+      run = async () => { try { resolve(await action()) } catch (error) { reject(error) } };
+    });
+    return { promise, run };
+  }
+  function enqueueBarrier<T>(action: () => Promise<T>) {
+    const task = pending(action);
+    tasks.push({ kind: "barrier", run: task.run });
+    void pump();
+    return task.promise;
   }
   return {
     isTrapped: () => trap !== undefined,
     start(dir: string, origin: string, beta: boolean) {
       if (trap) return Promise.reject(trap.error);
       stopped = undefined;
-      return run(() => enter(async () => {
+      return enqueueBarrier(() => enter(async () => {
         const result = await borrowText(mem, dir, (d, dl) => borrowText(mem, origin, (o, ol) =>
           start(d, dl, o, ol, Number(beta))));
         if (result) live = true;
         return result;
       }, true));
     },
-    send(json: string, bytes?: Uint8Array) {
+    send(json: string, bytes?: Uint8Array, sentAt?: number) {
       const payload = bytes?.slice();
-      const take = enqueueSend();
-      return run(() => take(() => enter(() => borrowText(mem, json, (j, jl) =>
+      const order = classifySend(json, bytes !== undefined);
+      const take = enqueueSend(sentAt, order.prio === CHAT_SUB);
+      const task = pending(() => take(() => enter(() => borrowText(mem, json, (j, jl) =>
         borrow(mem, payload, (b, bl) => send(j, jl, b, bl))))));
+      insertSend(tasks, { kind: "send", ...order, bypassCount: 0, run: task.run });
+      void pump();
+      return task.promise;
     },
     // Capture this callback when scheduling the timer, before a possible stop and restart.
     get onWake() {
       const ticket = generation;
       return () => {
         if (trap || ticket !== generation) return Promise.resolve(-1n);
-        if (queued) return queued;
-        const result: Promise<bigint> = run(() => {
-          // A completion during the wake must schedule another turn.
-          if (queued === result) queued = undefined;
-          return live && !trap && ticket === generation ? enter(wake) : Promise.resolve(-1n);
-        });
-        queued = result;
-        return result;
+        if (wakeSlot?.ticket === ticket) return wakeSlot.promise;
+        wakeSlot = { ticket, ...pending(async () => live && !trap && ticket === generation ? enter(wake) : -1n) };
+        void pump();
+        return wakeSlot.promise;
       };
     },
-    stop: () => stopped ??= storage.stop(run, async () => {
+    stop: () => stopped ??= storage.stop(enqueueBarrier, async () => {
       try {
         if (trap) throw trap.error;
         if (live) await enter(stop);
       } finally {
         live = false;
         generation++;
-        queued = undefined;
+        void wakeSlot?.run();
+        wakeSlot = undefined;
       }
     }),
   };

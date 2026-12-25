@@ -1,6 +1,7 @@
 // `Slice1Router`: local calls and topic subscriptions with keyed deltas and `have`/`keep` tokens.
 
 import "base_codec"
+import "core_bus"
 import "sql"
 import "store"
 
@@ -17,6 +18,8 @@ pub struct ActiveSub {
   walks : DiffWork
   mut last_source : Option[base_codec::Json]
   mut last_error : Option[CoreError]
+  /// What it was told last where its topic's value is a view (`router_views.pion`), its `last_value` none.
+  mut last_view : Option[core_bus::TypedView]
   mut kept_token : Option[String]
   /// The `authGen` / `vaultGen` its `last_value` went under (`store.ts` `Entry.authGen` / `vaultGen`).
   pub mut auth_gen : Int64
@@ -26,6 +29,9 @@ pub struct ActiveSub {
   pub mut asked : Option[(Option[String], Option[Int64])]
   /// What its `last_value` was made of, where its topic is a retained one (`router_retained.pion`).
   mut retained_stamp : Option[String]
+  /// Whether what went to it last went whole to a host that hands it typed (`set_typed_whole`): a change of it goes
+  /// whole, never a `Delta` of a value the app does not hold as JSON.
+  mut sent_typed : Bool
 }
 
 pub struct Slice1Router {
@@ -48,6 +54,10 @@ pub struct Slice1Router {
   /// shown again, the topics are only noted here (`take_unseen_shown`), each made in its turn (`refresh_unseen_of`).
   mut unseen_later : Bool
   unseen_shown : Array[String]
+  /// Whether a subscription's values go to the app whole, typed by the host (`core_runtime`'s `bus_out.pion`).
+  mut typed_whole : Option[(Int64, Topic) -> Bool]
+  /// Told what the host typed for a subscription (`Some(id)`) or for all (`None`) is none the app holds now.
+  mut on_typed_forget : Option[(Option[Int64]) -> Unit]
 }
 
 pub fn Slice1Router::new(
@@ -77,7 +87,24 @@ pub fn Slice1Router::new(
     gen_of: None,
     unseen_later: false,
     unseen_shown: [],
+    typed_whole: None,
+    on_typed_forget: None,
   }
+}
+
+/// Install what says a subscription's values go whole, typed by the host, and what is told as the host's typed base
+/// for one goes (each value said whole, `note_sent`; a subscription reset, let go of or made again; a switch).
+pub fn Slice1Router::set_typed_whole(self : Slice1Router, whole : (Int64, Topic) -> Bool, forget : (Option[Int64]) -> Unit) -> Unit {
+  self.typed_whole = Some(whole)
+  self.on_typed_forget = Some(forget)
+}
+
+fn Slice1Router::is_typed_whole(self : Slice1Router, sub : ActiveSub) -> Bool {
+  match self.typed_whole { Some(f) => f(sub.id, sub.topic); None => false }
+}
+
+fn Slice1Router::typed_forget(self : Slice1Router, id : Option[Int64]) -> Unit {
+  if self.on_typed_forget is Some(f) { f(id) }
 }
 
 /// Install a custom view projector for topic subscriptions (used by `ClientCore` to wire `packages/views`).
@@ -104,6 +131,7 @@ fn Slice1Router::gens(self : Slice1Router, topic : Topic) -> (Int64, Int64) {
 /// Note `value` as what went to `sub` last, under the generations now.
 fn Slice1Router::note_sent(self : Slice1Router, sub : ActiveSub, value : Option[base_codec::Json]) -> Unit {
   sub.last_value = value
+  sub.last_view = None
   sub.last_error = None
   if sub.kept_token.is_some() { self.subs.note_token(sub.id, false) }
   sub.kept_token = None
@@ -113,6 +141,8 @@ fn Slice1Router::note_sent(self : Slice1Router, sub : ActiveSub, value : Option[
   let (ag, vg) = self.gens(sub.topic)
   sub.auth_gen = ag
   sub.vault_gen = vg
+  sub.sent_typed = value.is_some() && self.is_typed_whole(sub)
+  self.typed_forget(Some(sub.id))
 }
 
 /// What subscription `fid` holds for one asked `from` it (`store.ts` `#firstFrom`'s `other`).
@@ -146,10 +176,12 @@ pub fn Slice1Router::switch_db(self : Slice1Router, new_db : sql::Sql) -> Unit {
   self.md_stores.switch_db(new_db)
   self.invalidate_kept_where(fn(_topic) { true })
   for sub in self.subs.all() { self.reset_sub(sub) }
+  self.typed_forget(None)
 }
 
 fn Slice1Router::reset_sub(self : Slice1Router, sub : ActiveSub) -> Unit {
   sub.last_value = None
+  sub.last_view = None
   sub.last_error = None
   if sub.kept_token.is_some() { self.subs.note_token(sub.id, false) }
   sub.kept_token = None
@@ -157,6 +189,8 @@ fn Slice1Router::reset_sub(self : Slice1Router, sub : ActiveSub) -> Unit {
   sub.last_source = None
   sub.asked = None
   sub.retained_stamp = None
+  sub.sent_typed = false
+  self.typed_forget(Some(sub.id))
 }
 
 pub fn Slice1Router::active_sub(self : Slice1Router, id : Int64) -> Option[String] {
@@ -676,7 +710,7 @@ pub fn Slice1Router::invalidate_first_reads(self : Slice1Router, include : (Topi
 
 fn Slice1Router::defer_unseen_refresh(self : Slice1Router, sub : ActiveSub) -> Bool {
   // (something went out of it already, a value or a refusal: `store.ts` `entry.sent !== undefined`)
-  let sent = sub.last_value.is_some() || sub.last_error.is_some()
+  let sent = sub.holds() || sub.last_error.is_some()
   if !self.in_view && sent && !topic_sends_unseen(sub.topic.name) {
     let (ag, vg) = self.gens(sub.topic)
     if sub.auth_gen == ag && sub.vault_gen == vg {
@@ -722,6 +756,7 @@ fn Slice1Router::refresh_sub_read(self : Slice1Router, sub : ActiveSub, read : (
     sub.retained_stamp = stamp
   }
   match value {
+    CoreEvent::View(_, now) => self.next_view(sub, now)
     CoreEvent::Value(_, next_val, bytes) => {
       sub.last_error = None
       // (what went last went under other generations: this one goes whole, `store.ts` `#flush`)
@@ -747,11 +782,25 @@ fn Slice1Router::refresh_sub_read(self : Slice1Router, sub : ActiveSub, read : (
       }
       match sub.last_value {
         Some(prev_val) => {
+          // Match share_node's root case before building the keyed spec and the work counters.
+          let source = sub.last_source.unwrap_or(prev_val)
+          if bytes.is_none() && same_source(prev_val, source, next_val) {
+            sub.last_source = Some(next_val)
+            return None
+          }
           let spec = if sub.keyed { spec_for_topic(sub.topic.name) } else { None }
-          let prior = SharedValue::{ source: sub.last_source.unwrap_or(prev_val), value: prev_val }
+          let prior = SharedValue::{ source, value: prev_val }
           let kept = prior.next(next_val, spec, ShareWork::new())
           sub.last_source = Some(kept.source)
           if physical_equal(prev_val, kept.value) { return None }
+          // (typed whole, or what went last went so: the value whole, no change walked)
+          let typed = self.is_typed_whole(sub)
+          if typed || sub.sent_typed {
+            sub.last_value = Some(kept.value)
+            sub.sent_typed = typed
+            self.clear_active_kept_tokens(sub.topic)
+            return Some(CoreEvent::Value(id, kept.value, bytes))
+          }
           let ops = sub.walks.changes(prev_val, kept.value, spec)
           sub.last_value = Some(kept.value)
           if ops.length() == 0 { return None }
@@ -889,6 +938,7 @@ fn Slice1Router::force_read(self : Slice1Router, sub : ActiveSub, read : (CoreEv
       self.note_sent(sub, Some(next_val))
       Some((sub.topic, CoreEvent::Value(id, next_val, bytes)))
     }
+    CoreEvent::View(_, now) => Some((sub.topic, self.first_view(sub, now, None)))
     CoreEvent::Waiting(_) => Some((sub.topic, CoreEvent::Waiting(id)))
     CoreEvent::Err(_, err) => {
       sub.last_error = Some(err)
@@ -1114,13 +1164,11 @@ fn Slice1Router::handle_account_doc(self : Slice1Router, id : Int64, params : ba
   match store::get_account_doc(self.db, name) {
     sql::SqlResult::Err(e) => CoreEvent::Err(id, CoreError::{ code: "sql_error", message: e.to_string() })
     sql::SqlResult::Ok(None) => CoreEvent::Ok(id, base_codec::json_null(), None)
-    sql::SqlResult::Ok(Some(raw)) => {
-      let parsed = match base_codec::json_parse(raw) {
-        base_codec::JsonParseResult::Ok(j) => j
-        base_codec::JsonParseResult::Err(_) => base_codec::json_str(raw)
-      }
-      CoreEvent::Ok(id, parsed, None)
+    sql::SqlResult::Ok(Some(_)) if name == "prefs" => match store::get_device_prefs(self.db) {
+      sql::SqlResult::Ok(doc) => CoreEvent::Ok(id, doc, None)
+      sql::SqlResult::Err(e) => CoreEvent::Err(id, CoreError::{ code: "sql_error", message: e.to_string() })
     }
+    sql::SqlResult::Ok(Some(raw)) => CoreEvent::Ok(id, parse_json_or_str(raw), None)
   }
 }
 
@@ -1235,7 +1283,11 @@ fn Slice1Router::first_of(
     Some(fid) => Some((fid, self.from_base(fid)))
     None => None
   }
-  let first = first_event(sub.id, sub.topic, sub.keyed, payload, have, had, from, sub.auth_gen, sub.vault_gen)
+  let first = match first_event(sub.id, sub.topic, sub.keyed, payload, have, had, from, sub.auth_gen, sub.vault_gen) {
+    // (typed whole: never a change, the value whole, `note_sent`)
+    Some(CoreEvent::Delta(_, _, _, _)) if sub.sent_typed => None
+    f => f
+  }
   match first {
     Some(CoreEvent::Same(_)) => sub.kept_token = have
     _ => sub.kept_token = active_token
@@ -1313,6 +1365,7 @@ pub fn Slice1Router::handle(self : Slice1Router, req : CoreRequest) -> Option[Co
         last_value: None,
         last_source: None,
         last_error: None,
+        last_view: None,
         unseen_change: false,
         kept_token: None,
         walks: DiffWork::new(),
@@ -1320,12 +1373,14 @@ pub fn Slice1Router::handle(self : Slice1Router, req : CoreRequest) -> Option[Co
         vault_gen: vg,
         asked: None,
         retained_stamp: stamp,
+        sent_typed: false,
       }
       // Read the previous owner here, after evaluation (which can re-enter).
       let previous = match self.subs.get(id) {
         Some(old) => { self.chat_reads.drop(old); Some(old.topic) }
         None => None
       }
+      self.typed_forget(Some(id))
       self.subs.set(id, topic, tk, sub)
       if reads_chats { self.chat_reads.add(sub) }
       if self.on_sub_change is Some(change) { change(id, previous, Some(topic)) }
@@ -1342,6 +1397,7 @@ pub fn Slice1Router::handle(self : Slice1Router, req : CoreRequest) -> Option[Co
             None => Some(CoreEvent::Value(id, payload, bytes))
           }
         }
+        CoreEvent::View(_, now) => Some(self.first_view(sub, now, have))
         CoreEvent::Waiting(_) => {
           sub.asked = Some((have, from_id))
           Some(ev)
@@ -1357,6 +1413,7 @@ pub fn Slice1Router::handle(self : Slice1Router, req : CoreRequest) -> Option[Co
     }
     CoreRequest::Unsubscribe(id, _unsub, keep) => {
       let prev = self.subs.remove(id)
+      self.typed_forget(Some(id))
       if prev is Some(old) { self.chat_reads.drop(old) }
       if prev is Some(old) && self.on_sub_change is Some(change) { change(id, Some(old.topic), None) }
       match prev { Some(sub) => self.retain_sub(sub); None => () }
@@ -1373,13 +1430,7 @@ pub fn Slice1Router::handle(self : Slice1Router, req : CoreRequest) -> Option[Co
             if sub.auth_gen != ag || sub.vault_gen != vg {
               return Some(CoreEvent::Unsubscribed(id, None))
             }
-            match sub.last_value {
-              Some(v) => {
-                let tok = self.kept.remember(sub.topic, v, ag, vg, sub.kept_token)
-                Some(CoreEvent::Unsubscribed(id, Some(tok)))
-              }
-              None => Some(CoreEvent::Unsubscribed(id, None))
-            }
+            Some(CoreEvent::Unsubscribed(id, self.keep_sent(sub, ag, vg)))
           }
           None => Some(CoreEvent::Unsubscribed(id, None))
         }
@@ -1387,27 +1438,11 @@ pub fn Slice1Router::handle(self : Slice1Router, req : CoreRequest) -> Option[Co
         None
       }
     }
+    CoreRequest::Shown(_) => None
     CoreRequest::Cancel(_id, _cancel) => {
       // Matches `client/core-ts/src/core.ts` `case "cancel"`: silent interrupt, emits nothing.
       None
     }
-  }
-}
-
-/// Extract a valid non-negative integer `id` from a raw JSON object (`core.ts receiveRaw`).
-pub fn wire_error_id(raw : base_codec::Json) -> Option[Int64] {
-  match raw {
-    base_codec::Json::Obj(_) =>
-    match base_codec::json_get(raw, "id") {
-      Some(base_codec::Json::Num(n, _)) =>
-      if n >= 0.0 && n == n.floor() && n <= 9007199254740991.0 {
-        Some(n.to_int64())
-      } else {
-        None
-      }
-      _ => None
-    }
-    _ => None
   }
 }
 

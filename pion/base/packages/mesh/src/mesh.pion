@@ -16,8 +16,8 @@ let dead_pings : Int = 3
 pub let probe_ms : Int = 5000
 pub let race_grace_ms : Int = 1000
 pub let retire_ms : Int = 10000
-pub let backup_keep_alive_ms : Int = 5000
-pub let backup_idle_ms : Int = 15000
+pub let backup_keep_alive_ms : Int = 15000
+pub let backup_idle_ms : Int = 45000
 
 pub struct BackupTiming {
   pub keep_alive_ms : Int
@@ -177,34 +177,53 @@ struct Opening {
   place : Place
   done : effect::Deferred[Link]
   mut result : Option[Opened]
+  // A background dial must finish even if every caller that joined it stops.
+  from_link : Bool
+  mut waiters : Int
   credentials : (String, Bool, (effect::Exit[Presented]) -> Unit) -> Unit
   fresh : Bool
   mut first : Option[effect::Fiber[Unit]]
   mut hedge : Option[effect::Fiber[Unit]]
+  mut hedge_gen : Int
+  mut hedge_by_network : Bool
+  mut hedge_started_at : Int64
+  // the wake its hedge began in (`woke.gen`): one begun before a long wake is restarted by it
+  mut hedge_wake_gen : Int
   mut dials : Int
   mut failure : Option[effect::EffectError]
   mut span : Option[Span]
   mut round : Option[DialRound]
+  // the wake it was dialled in (`woke.gen`, `mesh.ts` `openingWakeGen`): a timeout across a later wake says nothing
+  // of the ways
+  mut wake_gen : Int
 }
 
 fn Opening::new(
   place : Place,
   credentials : (String, Bool, (effect::Exit[Presented]) -> Unit) -> Unit,
   fresh : Bool,
+  from_link : Bool = false,
 ) -> Opening {
   Opening::{
     uid: next_uid(),
     place: place,
     done: effect::Deferred::new(),
     result: None,
+    from_link,
+    waiters: 0,
     credentials: credentials,
     fresh: fresh,
     first: None,
     hedge: None,
+    hedge_gen: 0,
+    hedge_by_network: false,
+    hedge_started_at: 0L,
+    hedge_wake_gen: 0,
     dials: 0,
     failure: None,
     span: None,
     round: None,
+    wake_gen: 0,
   }
 }
 
@@ -242,6 +261,8 @@ pub struct Mesh {
   mut live : Array[Link]
   mut change : effect::Deferred[Unit]
   racing : Map[String, Race]
+  // the link each place's last wake race replaced, heard a while longer (`replaced_heed.pion`)
+  heeding : Map[String, ReplacedHeed]
   health : Map[String, Bool]
   mut window : HealthWindow
   mut health_waits : Array[HealthWait]
@@ -253,7 +274,12 @@ pub struct Mesh {
   unanswered_at : Map[String, String]
   ways_of : Map[String, Ways]
   dead_relays : Map[String, Int64]
+  dead_relay_strikes : Map[String, Int]
+  // when a link of each place was last taken for gone because no stream opened on it (`open_watch.pion`)
+  open_dropped_at : Map[String, Int64]
+  mut dead_relay_timer : Option[effect::Fiber[Unit]]
   relay_timeouts : Map[String, Int]
+  mut rtt_hint_ms : Int
   mut network_generation : Int
   pinned : Map[String, Pinned]
   // each pinned key's public half in hex, by its seed in hex (`relay_token.pion` `ed25519_public_key_hex`), let go of
@@ -269,6 +295,11 @@ pub struct Mesh {
   clock : WallClock
   speeds : Map[String, Map[String, Speed]]
   speeds_key : String
+  // at or before when the soonest of `speeds` expires (`speed_ttl`): 0 with none; earlier only costs a sweep for none
+  mut next_speed_expiry : Int64
+  // whether `speeds` are being written (`keep_speeds`), and whether they changed since that write read them
+  mut speeds_saving : Bool
+  mut speeds_dirty : Bool
   came_by : Map[String, Int]
   days : Map[String, Day]
   days_key : String
@@ -441,6 +472,7 @@ pub fn Mesh::make_k(
                     live: [],
                     change: effect::Deferred::new(),
                     racing: Map::new(),
+                    heeding: Map::new(),
                     health: Map::new(),
                     window: HealthWindow::new(sh.rt.now()),
                     health_waits: [],
@@ -452,7 +484,11 @@ pub fn Mesh::make_k(
                     unanswered_at: Map::new(),
                     ways_of: Map::new(),
                     dead_relays: Map::new(),
+                    dead_relay_strikes: Map::new(),
+                    open_dropped_at: Map::new(),
+                    dead_relay_timer: None,
                     relay_timeouts: Map::new(),
+                    rtt_hint_ms: 0,
                     network_generation: 0,
                     pinned: Map::new(),
                     pinned_pub_hex: Map::new(),
@@ -465,6 +501,10 @@ pub fn Mesh::make_k(
                     clock: clk,
                     speeds: speeds_map,
                     speeds_key: speeds_key_v,
+                    // (those kept are swept at the first speed noted, which finds the soonest)
+                    next_speed_expiry: if speeds_map.length() > 0 { 1L } else { 0L },
+                    speeds_saving: false,
+                    speeds_dirty: false,
                     came_by: Map::new(),
                     days: days_map,
                     days_key: days_key_v,
@@ -489,6 +529,11 @@ pub fn Mesh::make_k(
                     owner: [None],
                   }
                   made.owner[0] = Some(made)
+                  if bound_token.length() > 0 {
+                    for r in relays {
+                      made.hot.relay_token_applied.set(relay_key(r), bound_token)
+                    }
+                  }
                   k(effect::Exit::Succeeded(made))
                 }
               }
@@ -594,7 +639,7 @@ fn Mesh::link_held_k(
     match existing.result {
       None => {
         let asked = self.sh.rt.now()
-        existing.done.wait_k(fn(jex : effect::Exit[Link]) -> Unit {
+        self.await_opening_k(existing, fn(jex : effect::Exit[Link]) -> Unit {
           match jex {
             effect::Exit::Interrupted => k(effect::Exit::Interrupted)
             effect::Exit::Succeeded(link) => k(effect::Exit::Succeeded(link))
@@ -603,7 +648,7 @@ fn Mesh::link_held_k(
                 Some(Opened::Failed(_, true)) => true
                 _ => false
               }
-              if !unanswered || self.sh.rt.now() - asked >= connect_timeout_ms.to_int64() {
+              if !unanswered || self.sh.rt.now() - asked >= self.effective_connect_timeout_ms().to_int64() {
                 k(effect::Exit::Failed(e))
               } else {
                 self.link_held_k(peer, credentials, k, link_scope=link_scope, asker=asker, traceparent=traceparent, said=said)
@@ -674,7 +719,21 @@ fn Mesh::link_held_k(
     })
     return
   }
-  self.dial(place, credentials, fresh, asker=asker, traceparent=traceparent, said=said).done.wait_k(k)
+  let opening = self.dial(place, credentials, fresh, asker=asker, traceparent=traceparent, said=said, from_link=true)
+  self.await_opening_k(opening, k)
+}
+
+fn Mesh::await_opening_k(self : Mesh, opening : Opening, k : (effect::Exit[Link]) -> Unit) -> Unit {
+  opening.waiters += 1
+  opening.done.wait_k(fn(ex : effect::Exit[Link]) -> Unit {
+    opening.waiters -= 1
+    if ex is effect::Exit::Interrupted && opening.from_link && opening.waiters == 0 && opening.result.is_none() {
+      cancel_opening(opening)
+      // A rebind can now proceed if this was the last dial.
+      self.eased()
+    }
+    k(ex)
+  })
 }
 
 fn Mesh::hold_k(self : Mesh, place : Option[Place], k : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -716,6 +775,7 @@ fn Mesh::dial(
   asker : String = "",
   traceparent : () -> Option[String] = fn() -> Option[String] { None },
   said : Array[(String, String)] = [],
+  from_link : Bool = false,
 ) -> Opening {
   let pk = place.map_key()
   let rebound = self.rebound_for.contains(pk)
@@ -732,7 +792,8 @@ fn Mesh::dial(
     }
     None => ()
   }
-  let opening = Opening::new(place, credentials, fresh)
+  let opening = Opening::new(place, credentials, fresh, from_link=from_link)
+  opening.wake_gen = self.woke.gen
   opening.round = Some(self.start_dial_round(place))
   let sp = self.span("mesh.connect", place.peer, parent=traceparent())
   let own = sp.own_fn
@@ -842,13 +903,19 @@ fn Mesh::dialled(
         None => e
       }
       self.connect_said(place, opening, effect::Exit::Failed(eff), beside)
-      match opening_timeout_of(eff) {
-        Some(connected) => {
-          if !connected {
-            self.stuck = true
+      match opening_timeout_info(eff) {
+        Some((connected, frozen)) => {
+          // (a timeout frozen with the process, or across a wake, says nothing of the ways: neither stuck nor its
+          // straight addresses unanswered, `mesh.ts` `frozenOrWoken`)
+          let frozen_or_woken = frozen || self.woke.gen != opening.wake_gen
+          if !connected && !frozen_or_woken {
+            self.mark_stuck(self.endpoint, opening.wake_gen)
           }
-          self.note_dial(place, true)
-          let err = failed("no_answer")
+          if !frozen_or_woken {
+            self.note_dial(place, true)
+          }
+          // (said as `no_answer`, keeping the stage it timed out in as its cause for whoever waited on it)
+          let err = timed_out_said(eff)
           opening.result = Some(Opened::Failed(err, true))
           let _ = opening.done.fail(err)
         }
@@ -972,8 +1039,12 @@ fn cancel_opening(opening : Opening) -> Unit {
     Some(f) => f.interrupt()
     None => ()
   }
+  opening.hedge_gen += 1
   match opening.hedge {
-    Some(f) => f.interrupt()
+    Some(f) => {
+      opening.hedge = None
+      f.interrupt()
+    }
     None => ()
   }
 }
@@ -1009,6 +1080,7 @@ fn Mesh::let_go(self : Mesh, place : Place, reason : String) -> Unit {
   }
   self.release_pinned()
   self.end_race(place)
+  self.unheed_replaced(pk, "left")
   self.changed()
   self.tell_health(place)
   self.eased()
@@ -1070,7 +1142,7 @@ fn Mesh::renew_k(self : Mesh, link : Link, k : (effect::Exit[Unit]) -> Unit) -> 
         effect::Exit::Succeeded(true) => k(effect::Exit::Succeeded(()))
         effect::Exit::Succeeded(false) => {
           let cf = link.credentials
-          cf(self.id, false, fn(cex : effect::Exit[Presented]) -> Unit {
+          cf(link.device_id, false, fn(cex : effect::Exit[Presented]) -> Unit {
             match cex {
               effect::Exit::Interrupted => k(effect::Exit::Interrupted)
               effect::Exit::Failed(_) => {
@@ -1210,15 +1282,18 @@ fn Mesh::steer_k(self : Mesh, place : Place, opening : Opening, link : Link, k :
 }
 
 fn Mesh::ping_k(self : Mesh, link : Link, k : (effect::Exit[Unit]) -> Unit) -> Unit {
-  if link.pinging && self.sh.rt.now() - link.pinged_at < ping_timeout_ms.to_int64() {
+  let timeout_ms = link.effective_ping_timeout_ms()
+  if link.pinging && self.sh.rt.now() - link.pinged_at < timeout_ms.to_int64() {
     k(effect::Exit::Succeeded(()))
     return
   }
   if link.pinging {
+    // A second sampler in the same timeout interval must not count another miss.
+    link.pinged_at = self.sh.rt.now()
     if !link.brought() {
       link.missed += 1
     }
-    link.note(ping_timeout_ms)
+    link.note(timeout_ms)
     k(effect::Exit::Succeeded(()))
     return
   }
@@ -1253,7 +1328,7 @@ fn Mesh::ping_k(self : Mesh, link : Link, k : (effect::Exit[Unit]) -> Unit) -> U
     })
   })
   effect::timeout_k(
-    ping_timeout_ms,
+    timeout_ms,
     fn(tk : (effect::Exit[Option[Int]]) -> Unit) -> Unit { answered.wait_k(tk) },
     fn(tex : effect::Exit[Option[Option[Int]]]) -> Unit {
       match tex {
@@ -1269,10 +1344,11 @@ fn Mesh::ping_k(self : Mesh, link : Link, k : (effect::Exit[Unit]) -> Unit) -> U
         }
         _ => {
           late[0] = true
+          link.pinged_at = self.sh.rt.now()
           if !link.brought() {
             link.missed += 1
           }
-          link.note(ping_timeout_ms)
+          link.note(timeout_ms)
           k(effect::Exit::Succeeded(()))
         }
       }
@@ -1336,6 +1412,7 @@ pub fn Mesh::close_k(self : Mesh, k : (effect::Exit[Unit]) -> Unit) -> Unit {
   self.count_open()
   self.keep_days()
   self.closed = true
+  self.unheed_all()
   self.way_dials.clear()
   self.owner[0] = None
   let lks = self.links.keys()
@@ -1389,6 +1466,14 @@ pub fn Mesh::close_k(self : Mesh, k : (effect::Exit[Unit]) -> Unit) -> Unit {
   }
   self.network_generation += 1
   self.dead_relays.clear()
+  self.dead_relay_strikes.clear()
+  match self.dead_relay_timer {
+    Some(f) => {
+      self.dead_relay_timer = None
+      f.interrupt()
+    }
+    None => ()
+  }
   self.relay_timeouts.clear()
   self.pinned.clear()
   self.pinned_pub_hex.clear()

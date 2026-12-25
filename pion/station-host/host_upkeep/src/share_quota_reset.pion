@@ -25,7 +25,7 @@ fn Sharing::apply_hosted_quota_reset(self : Sharing, id : String, profile_id : S
       let ver = match version_of(hosted) { Num(n, _) => n.to_int(); _ => 0 }
       base_codec::json_obj_set(hosted, "version", base_codec::json_int(ver + 1))
       match self.statuses {
-        Some(q) => { let _ = q.send(profile_id); self.wake_sessions() }
+        Some(q) => { let _ = q.send(PlacedStatus::ready(profile_id, "", quota_reset=true)); self.wake_sessions() }
         None => ()
       }
       true
@@ -51,7 +51,7 @@ fn Sharing::handle_quota_reset(self : Sharing, w : Option[World], id : String, p
 fn Sharing::record_quota_reset(self : Sharing, w : Option[World], profile_id : String, key : String) -> Unit {
   if key == "" { return }
   let p = match profile_by_id_disk( self.data, profile_id) { Some(p) => p; None => return }
-  let id = jstr(jget(p, "share"), "id")
+  let id = match jget(p, "share") { Obj(_) => jstr(jget(p, "share"), "id"); _ => self.share_id_of(p) }
   if id == "" { return }
   if borrowed_profile(p) {
     match self.state.borrowed.get(id) {

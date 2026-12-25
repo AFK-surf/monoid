@@ -1,0 +1,177 @@
+// Compare the same wire sequence on two independent WAL databases.
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+import "wire"
+
+fn burst_fixture() -> (ClientCore, WciShell) {
+  let rt = effect::Runtime::new()
+  let sh = wci_shell(rt)
+  let core = wci_core(rt, sh)
+  core.set_viewer("lin@example.com", sub="u-alice", role="owner")
+  let ev = core.events
+  ev.set_heard_commit_timer(heard_commit_timer(rt))
+  ev.clear_mirror_commit_timer()
+  let summary = dk_parse("{\"id\":7,\"surface\":\"ember\",\"last\":10,\"read\":0,\"letters\":10,\"lettersLast\":10,\"lastMessage\":{\"seq\":10,\"attachments\":[{\"name\":\"new\",\"path\":\"new\",\"size\":1}]}}")
+  ch_must(ev.put_thread_one(summary), "summary")
+  let held : Array[(Int, String)] = []
+  for n in 7..<11 { held.push((n, burst_message(n, "old"))) }
+  ch_must(store::log_put(core.db, "entry", DL_ST, 7, held) is sql::SqlResult::Ok(_), "held")
+  ch_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "seed")
+  sh.ran.clear()
+  (core, sh)
+}
+
+fn burst_message(n : Int, text : String) -> String {
+  "{\"n\":" + n.to_string() + ",\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"" + text + "\",\"attachments\":[]}"
+}
+
+fn burst_event(rows : String, letters : Bool = false, id : Option[String] = None) -> wire::Event {
+  let name = if letters { "letters" } else { "thread" }
+  let key = if letters { "letters" } else { "entries" }
+  wire::Event::{ id, name, data: "{\"id\":7,\"" + key + "\":[" + rows + "]}" }
+}
+
+fn burst_apply(core : ClientCore, events : Array[wire::Event]) -> Int {
+  match core.events.apply_sse_batch(events) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+fn burst_compare(events : Array[wire::Event], last : Int, letters : Int, attachment : Bool = false) -> Unit {
+  let (a, sa) = burst_fixture()
+  let (b, sb) = burst_fixture()
+  a.events.woke.told_head = Some("af.1")
+  b.events.woke.told_head = Some("af.1")
+  let mut count = 0
+  for ev in events { count += burst_apply(a, [ev]) }
+  ch_must(burst_apply(b, events) == count, "original event count")
+  ch_must(a.events.dirty_threads.contains(7) == b.events.dirty_threads.contains(7), "same gap detection")
+  ch_must(a.events.cursor.since() == b.events.cursor.since(), "same cursor")
+  for core in [a, b] { ch_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "commit") }
+  for q in ["SELECT last, read, unread, json FROM thread", "SELECT n, json FROM entry ORDER BY n", "SELECT n, json FROM letter ORDER BY n", "SELECT n, json FROM entry_preview ORDER BY n"] {
+    let read = fn(core : ClientCore) -> String {
+      match core.db.all(q) {
+        sql::SqlResult::Ok(rows) => {
+          let out : Array[String] = []
+          for row in rows { out.push(base_codec::json_stringify(base_codec::json_arr(row))) }
+          out.join("\n")
+        }
+        sql::SqlResult::Err(e) => panic(e.message)
+      }
+    }
+    ch_must(read(a) == read(b), q + " differs: " + read(a) + " vs " + read(b))
+  }
+  let state = revision_lookup(b, "SELECT last || '/' || json_extract(json, '$.lettersLast') FROM thread WHERE id=7")
+  ch_must(state == last.to_string() + "/" + letters.to_string(), "summary " + state)
+  if attachment { ch_must(revision_lookup(b, "SELECT json_extract(json, '$.lastMessage.attachments[0].path') FROM thread WHERE id=7") == "new", "summary attachment") }
+  sa.dispose()
+  sb.dispose()
+}
+
+test "adjacent events on disk keep the thread summary and both logs" {
+  let letters : Array[wire::Event] = []
+  for n in 11..<33 { letters.push(burst_event("{\"n\":" + n.to_string() + "}", letters=true)) }
+  burst_compare(letters, 10, 32)
+  let events : Array[wire::Event] = []
+  for n in 7..<19 { events.push(burst_event(burst_message(n, "changed"))) }
+  burst_compare(events, 18, 10)
+  burst_compare([burst_event(burst_message(9, "changed")), burst_event(burst_message(10, "old"))], 10, 10, attachment=true)
+  burst_compare([burst_event(burst_message(11, "a")), wire::Event::{ name: "read", id: None, data: "{\"thread\":7,\"n\":11}" }, burst_event(burst_message(12, "b"))], 12, 10)
+  burst_compare([burst_event(burst_message(11, "a")), burst_event("{\"kind\":\"delete\",\"n\":12,\"target\":11}")], 11, 10)
+}
+
+test "adjacent events on disk defer only the cursor on a replay and compare a single replacement once" {
+  for cursor in [false, true] {
+    let (core, sh) = burst_fixture()
+    let events : Array[wire::Event] = []
+    for n in [9, 10] {
+      events.push(burst_event(burst_message(n, "old"), id=if cursor { Some("af." + n.to_string()) } else { None }))
+    }
+    ch_must(burst_apply(core, events) == 2, "replay count")
+    let mut reads = 0
+    for q in sh.ran {
+      if q.starts_with("SELECT n, json FROM entry WHERE") { reads += 1 }
+      ch_must(!q.starts_with("SAVEPOINT") && !fsb_write_head(q) && q != "COMMIT", "unexpected write " + q)
+    }
+    ch_must(reads == 1 && !core.events.mirror.pending_commit, "one range, no mirror write")
+    ch_must(core.db.has_soon_open() == cursor && core.events.heard_pending_commit == cursor, "only a deferred cursor")
+    if cursor { ch_must(store::heard_read(core.db, OPS_WS, core.events.heard_address()) == Some("af.10"), "latest cursor") }
+    else { ch_must(!sh.ran.contains("BEGIN IMMEDIATE"), "no transaction") }
+    burst_compare(events, 10, 10, attachment=true)
+    let _ = core.db.flush_soon()
+    sh.ran.clear()
+    let revision = burst_event(burst_message(9, "updated"))
+    let _ = burst_apply(core, [revision])
+    let mut writes = 0
+    for q in sh.ran {
+      if q.starts_with("INSERT OR REPLACE INTO entry ") {
+        ch_must(!q.contains("NOT EXISTS"), "guard already checked")
+        writes += 1
+      }
+    }
+    ch_must(writes == 1, "one replacement")
+    sh.ran.clear()
+    let _ = burst_apply(core, [revision])
+    ch_must(!sh.ran.contains("BEGIN IMMEDIATE") && !core.db.has_soon_open(), "identical single replay")
+    sh.dispose()
+  }
+}
+
+test "adjacent events validate every letter and notice a revision of a new number" {
+  let item = fn(rows : String) -> (String, base_codec::Json, Bool) {
+    ("letters", dk_parse(burst_event(rows, letters=true).data), false)
+  }
+  let a = item("{\"n\":11}")
+  let b = item("{\"n\":12}")
+  for invalid in ["", "null", "{}", "{\"n\":-1}", "{\"n\":11.5}", "{\"n\":13}", "{\"n\":12},{\"n\":14}", "{\"n\":12},null"] {
+    ch_must(coalesce_memory_letters([a, item(invalid)]).length() == 2, invalid)
+  }
+  ch_must(coalesce_memory_letters([b, a]).length() == 2, "backfill")
+  ch_must(coalesce_memory_letters([a, ("other", a.1, false), b]).length() == 3, "barrier")
+  ch_must(coalesce_memory_letters([a, ("letters", j_set_field(b.1, "id", base_codec::json_int(8)), false)]).length() == 2, "other thread")
+  let joined = coalesce_memory_letters([a, b, ("letters", a.1, true)])
+  ch_must(joined.length() == 1 && joined[0].2, "revision and last replay flag")
+  let (core, sh) = burst_fixture()
+  let cut = core.events.revisions.cut
+  let _ = burst_apply(core, [burst_event("{\"n\":11}", letters=true), burst_event("{\"n\":11,\"text\":\"later\"}", letters=true)])
+  ch_must(core.events.revisions.since(7, cut), "revision of new number")
+  let ryw = match store::log_range(core.db, "letter", core.events.station, 7, 11, 11) {
+    sql::SqlResult::Ok(rs) => if rs.length() == 1 { rs[0].1 } else { "" }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  ch_must(ryw.contains("later"), "read-your-writes before flush")
+  ch_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "flush letters")
+  ch_must(revision_lookup(core, "SELECT json FROM letter WHERE n=11").contains("later"), "last value wins")
+  sh.dispose()
+}
+
+test "adjacent events respect replay, send tracing, order and unsafe entries" {
+  let make = fn(rows : String, id : String) -> ParsedSseEvent {
+    let ev = burst_event(rows, id=Some(id))
+    ParsedSseEvent::{ ev, payload: Some(dk_parse(ev.data)) }
+  }
+  let a = make(burst_message(11, "a"), "af.1")
+  let b = make(burst_message(12, "b"), "af.2")
+  let pair = [Some(a), None, Some(b)]
+  ch_must(coalesce_burst_threads(pair, 0, a, None, false).1.length() == 2, "merge across empty slots")
+  ch_must(coalesce_burst_threads(pair, 0, a, Some("af.1"), false).1.length() == 0, "live after replay")
+  ch_must(coalesce_burst_threads(pair, 0, a, None, true).1.length() == 0, "send tracing")
+  for rows in ["", "null", "{}", "{\"kind\":\"delete\",\"n\":12}", "{\"kind\":\"other\",\"n\":12}", "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"local\",\"n\":12}", burst_message(11, "duplicate"), burst_message(13, "gap"), burst_message(12, "b") + "," + burst_message(14, "d")] {
+    ch_must(coalesce_burst_threads([Some(a), Some(make(rows, "af.2"))], 0, a, None, false).1.length() == 0, rows)
+  }
+}
+
+test "adjacent events on disk preserve holes, invalid rows, replay boundaries and revisions" {
+  let a = burst_event("{\"n\":11}", letters=true)
+  let b = burst_event("{\"n\":12}", letters=true)
+  burst_compare([b, a], 10, 11)
+  for invalid in ["null", "{}", "{\"n\":-1}", "{\"n\":11.5}", "{\"n\":13}"] {
+    burst_compare([a, burst_event(invalid, letters=true)], 10, 11)
+  }
+  burst_compare([a, burst_event("{\"n\":11,\"text\":\"later\"}", letters=true)], 10, 11)
+  burst_compare([burst_event(burst_message(11, "a"), id=Some("af.1")), burst_event(burst_message(12, "b"), id=Some("af.2"))], 12, 10)
+  burst_compare([burst_event(burst_message(8, "old") + "," + burst_message(9, "changed")), burst_event(burst_message(10, "old"))], 10, 10, attachment=true)
+}

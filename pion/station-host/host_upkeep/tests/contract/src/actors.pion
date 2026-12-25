@@ -2,6 +2,7 @@ import "host_upkeep"
 import "host_runtime"
 import "sql_db"
 import "base_codec"
+import "station_sys"
 
 fn actors(w : World,data : String) -> Result[Unit,String] {
   let path = data + "/stillfail.db"
@@ -9,7 +10,7 @@ fn actors(w : World,data : String) -> Result[Unit,String] {
   let setup = db.exec("CREATE TABLE deliveries(session TEXT,thread INTEGER,n INTEGER,delivered_at INTEGER);CREATE TABLE letter_deliveries(session TEXT,thread INTEGER,n INTEGER,delivered_at INTEGER);INSERT INTO deliveries VALUES('s',1,1,NULL)")
   db.close()
   match setup { Err(e) => return Err(e.message); Ok(_) => () }
-  let cfg = host_upkeep::UpkeepConfig::{data:data,database:path,routes:None}
+  let cfg = host_upkeep::UpkeepConfig::{data:data,database:path}
   let errors : Channel[String] = Channel::new(1)
   scope(w,fn(s : Scope) -> Unit {
     let h = match host_upkeep::UpkeepHandle::start(w,s,cfg) { Ok(h) => h; Err(e) => { let _ = errors.send(e); return } }
@@ -44,9 +45,9 @@ fn quota(w : World,data : String,ws : String) -> Result[Unit,String] {
     let previous = fs_read(w,data + "/warned").unwrap_or("")
     fs_write(w,data + "/warned",previous + key + "\n")
   }
-  watch.consider_disk("q",ws,3600000L,active,hook)?
-  watch.consider_disk("q",ws,3600001L,active,hook)?
-  watch.consider_disk("q",ws,7200001L,active,hook)
+  watch.consider_disk("q",ws,3600000L,active,hook,host_runtime::CancelToken::new())?
+  watch.consider_disk("q",ws,3600001L,active,hook,host_runtime::CancelToken::new())?
+  watch.consider_disk("q",ws,7200001L,active,hook,host_runtime::CancelToken::new())
 }
 
 fn profile_change(w : World,data : String) -> Result[Unit,String] {
@@ -72,11 +73,80 @@ fn follow_peer(w : World,port : Int) -> Result[Unit,String] {
 }
 
 fn follow_peer_with(w : World,t : host_runtime::CancelToken,port : Int) -> Result[Unit,String] {
-  host_upkeep::follow_lock(w,t,fn(_token : host_runtime::CancelToken) -> Result[Unit,String] {
+  host_upkeep::follow_lock_with_backoff(w,t,20,80,fn(_token : host_runtime::CancelToken) -> Result[Unit,String] {
     let fd = tcp_connect(w,"127.0.0.1",port)
     if fd < 0 { return Err("connect refused") }
     let result = tcp_read(w,fd,1024)
     tcp_close(w,fd)
     if result == "current" { Ok(()) } else { Err("peer disconnected") }
   })
+}
+
+fn shell_flight(w : World, expected : String) -> Unit {
+  let logins = host_upkeep::MachineLogins::new()
+  let ready : Channel[Bool] = Channel::new(10)
+  let start : Channel[Bool] = Channel::new(10)
+  let results : Channel[String] = Channel::new(10)
+  scope(w, fn(s : Scope) -> Unit {
+    for _ in 0..<10 {
+      spawn(s, fn() -> Unit {
+        let _ = ready.send(true)
+        let _ = start.recv()
+        let _ = results.send(logins.command_path(w, "flight-cli"))
+      })
+    }
+    for _ in 0..<10 { let _ = ready.recv() }
+    for _ in 0..<10 { let _ = start.send(true) }
+    for _ in 0..<10 { debug_assert(results.recv() == Some(expected), "each worker gets the same PATH") }
+  })
+}
+
+// Both workers held just before they open their databases, then let go: `start_patrol` is back before either opens.
+// What happens to them next is `name`'s: "stop" (the station stops while they open), "rounds" or "disk" (that worker
+// finds its database gone once the other runs) or "both" (neither can open it).
+fn patrol_start(w : World, root : String, name : String) -> Result[Unit, String] {
+  let path = root + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => return Err(e.message) }
+  db.close()
+  let database = if name == "both" { root } else { path }
+  let failing = if name == "rounds" || name == "disk" { "upkeep_" + name } else { "" }
+  let stop = host_runtime::CancelToken::new()
+  let opening : Channel[Bool] = Channel::new(2)
+  let open : Channel[Bool] = Channel::new(2)
+  let running : Channel[Bool] = Channel::new(2)
+  let ran = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    host_upkeep::start_patrol(w, s, root, database, Mutex::new(0), stop, fn(scope_ : Scope, worker : host_upkeep::PatrolWorker) -> Unit {
+      spawn(scope_, fn() -> Unit {
+        let fails = worker.thread_name() == failing
+        (move worker).run(host_upkeep::Patrol::{
+          sessions: None, jobs: fn() -> Unit { () },
+          remote: fn(_task : host_upkeep::RemoteMaintenance) -> Unit { () },
+          error: fn(_e : String) -> Unit { () },
+        }, machine=fn(_w : World, _data : String) -> host_upkeep::PatrolWorld {
+          let _ = opening.send(true)
+          let _ = open.recv()
+          if fails {
+            let _ = running.recv()
+            debug_assert(station_sys::unlink(path), "the database is taken away")
+          }
+          host_upkeep::PatrolWorld::{
+            now: fn() -> Int64 { 0L },
+            disk: fn() -> Option[(Int64, Int64)] { None },
+            // (first read once its database is open)
+            mono_now: fn() -> Int64 { if ran.fetch_add(1) == 0 { let _ = running.send(true) }; 0L },
+          }
+        })
+      })
+    })
+    // Reached with both still held: neither has opened its database.
+    for _ in 0..<2 { let _ = opening.recv() }
+    debug_assert(ran.load() == 0, "back before a worker opened its database")
+    if name == "stop" { host_runtime::cancel(stop) }
+    for _ in 0..<2 { let _ = open.send(true) }
+    // The scope joins both: a worker its failed sibling did not end would hold it.
+  })
+  if name == "stop" { debug_assert(ran.load() == 0, "a worker told to stop as it opened its database never runs") }
+  else { debug_assert(!host_runtime::cancelled(stop), "a failed patrol leaves the station running") }
+  Ok(())
 }

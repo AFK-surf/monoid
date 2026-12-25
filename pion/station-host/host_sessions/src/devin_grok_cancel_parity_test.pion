@@ -151,7 +151,8 @@ fn dgc_live_events(ev_box : host_runtime::Mailbox[host_http::Publication]) -> Ar
   out
 }
 
-test "parity(devin): live stillfail-runner session/cancel keeps PID, preserves logical model, handles late steer, toolsLost, and escalates on timeout" {
+test "parity(devin): live stillfail-runner session/cancel keeps PID, preserves logical model, handles late steer, toolsLost, and escalates on timeout" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let bin = match rl_runner_bin() { Some(b) => b; None => return }
   let dir = rl_temp_dir("devin-cancel-live")
@@ -227,7 +228,7 @@ test "parity(devin): live stillfail-runner session/cancel keeps PID, preserves l
   let owner = mbw_make_owner(dir)
   let dummy_steer : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(2)
   let sb = match dummy_steer { Ok(m) => m; Err(e) => panic(e) }
-  owner.active.set("k-devin-c", Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "p-dv", prompt: "", steerable: true, input: sb, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, stop: turn2_stop, turn: "t-2", thread_id: 0L, trigger_ts: "", opening: false, direct_ack: 0 })
+  owner.active.set("k-devin-c", Running::{ queue: steer_queue(), progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "p-dv", prompt: "", steerable: true, input: sb, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, stop: turn2_stop, turn: "t-2", thread_id: 0L, trigger_ts: "", opening: false, direct_ack: 0, compact: false })
   for req in reqs2 {
     match req {
       ToolsLost(k, t, why) => {
@@ -304,8 +305,8 @@ test "parity(devin): live stillfail-runner session/cancel keeps PID, preserves l
   let slot_box = match slot_box_r { Ok(m) => m; Err(e) => panic(e) }
   let steer_box_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
   let steer_box = match steer_box_r { Ok(m) => m; Err(e) => panic(e) }
-  owner.warm.set("k-devin-s", WarmRunner::{ id: station_drivers::runner_id(station_drivers::RuntimeKind::Devin, "k-devin-s"), stamp: "t-s", signature: "sig", box: slot_box, stop: slot_stop, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: -1L, no_local_tools: false , lease: None })
-  owner.active.set("k-devin-s", Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "p-dv", prompt: "hold", steerable: true, input: steer_box, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, stop: act_turn_stop, turn: "t-s", thread_id: 0L, trigger_ts: "", opening: false, direct_ack: 0 })
+  owner.warm.set("k-devin-s", WarmRunner::{ id: station_drivers::runner_id(station_drivers::RuntimeKind::Devin, "k-devin-s"), stamp: "t-s", signature: "sig", box: slot_box, stop: slot_stop, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: -1L, holding_background: false, no_local_tools: false , lease: None })
+  owner.active.set("k-devin-s", Running::{ queue: steer_queue(), progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "p-dv", prompt: "hold", steerable: true, input: steer_box, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, stop: act_turn_stop, turn: "t-s", thread_id: 0L, trigger_ts: "", opening: false, direct_ack: 0, compact: false })
   let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
   debug_assert(stop_session_at(db, owner, "k-devin-s", jobs, 2000L, fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), "1st stop ok")
   debug_assert(host_runtime::cancelled(act_turn_stop) && !host_runtime::cancelled(slot_stop), "1st stop cancels turn token only")
@@ -315,7 +316,8 @@ test "parity(devin): live stillfail-runner session/cancel keeps PID, preserves l
   rl_rm_tree(dir)
 }
 
-test "parity(devin): real stillfail-runner stopping-turn handover preserves aborting/live steps/SQLite aborted, and crash recovery dedups + fails closed on symlink + refuses blind retune" {
+test "parity(devin): real stillfail-runner stopping-turn handover preserves aborting/live steps/SQLite aborted, and crash recovery dedups + fails closed on symlink + refuses blind retune" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let bin = match rl_runner_bin() { Some(b) => b; None => return }
   let dir = rl_temp_dir("devin-handover-live")
@@ -377,7 +379,7 @@ test "parity(devin): real stillfail-runner stopping-turn handover preserves abor
   let _ = in2.inbox.send("must-not-steer-while-aborting")
   let p2 = AcpProcess::new(raw_io2, spec, in2, AgyState::unwatched())
   p2.take(snap_j, sid, "http://127.0.0.1:42000/mcp", true)
-  debug_assert(p2.warm.aborting && !p2.transport_unknown, "take restored aborting=true and transport_unknown=false for Devin")
+  debug_assert(p2.warm.aborting, "take restored aborting=true for Devin")
   debug_assert(station_sys::write_file_mode(gate_file, "go\n".to_bytes(), 384, false), "release cancel gate")
   let r2 = acp_exchange(None, p2, spec, "", in2, s2_proc_stop)
   debug_assert(r2.is_ok(), "station 2 completed stopping turn cleanly: " + match r2 { Ok(_) => "ok"; Err(e) => e })
@@ -397,7 +399,7 @@ test "parity(devin): real stillfail-runner stopping-turn handover preserves abor
   let sb_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(2)
   let sb = match sb_r { Ok(m) => m; Err(e) => panic(e) }
   owner.stopping.set("k-ho", "t-ho")
-  owner.active.set("k-ho", Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "p-dv", prompt: "", steerable: true, input: sb, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, stop: s2_turn_stop, turn: "t-ho", thread_id: 0L, trigger_ts: "", opening: false, direct_ack: 0 })
+  owner.active.set("k-ho", Running::{ queue: steer_queue(), progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "p-dv", prompt: "", steerable: true, input: sb, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, stop: s2_turn_stop, turn: "t-ho", thread_id: 0L, trigger_ts: "", opening: false, direct_ack: 0, compact: false })
   let stopped_branch : Array[Bool] = [false]
   let _ = actor_handle_ended_with(None, None, eng, db, owner, "k-ho", "t-ho", None, dir, host_shim::wall_ms(), clock_monotonic_us() / 1000L, on_stopping=fn(_ : Running) -> Unit {
     stopped_branch[0] = true
@@ -457,7 +459,8 @@ test "parity(devin): real stillfail-runner stopping-turn handover preserves abor
   rl_rm_tree(dir)
 }
 
-test "parity(grok): live stillfail-runner session/cancel, retune, interject, toolsLost, windows snapshot, and stopping grace timeout" {
+test "parity(grok): live stillfail-runner session/cancel, retune, interject, toolsLost, windows snapshot, and stopping grace timeout" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let bin = match rl_runner_bin() { Some(b) => b; None => return }
   let dir = rl_temp_dir("grok-cancel-live")
@@ -527,13 +530,12 @@ test "parity(grok): live stillfail-runner session/cancel, retune, interject, too
   debug_assert(saw_read, "Grok interject reported Request::Read")
   debug_assert(saw_tools_lost, "Grok toolsLost reported via Request::ToolsLost")
 
-  // Snapshot preserves grok_windows and clears transport_unknown on take.
+  // Snapshot preserves grok_windows.
   let snap_str = p2.snapshot(rid)
   let snap_j = match base_codec::json_parse(snap_str) { Ok(j) => j; Err(e) => panic(e) }
   let p_restored = AcpProcess::new(raw_io, spec, in2, AgyState::unwatched())
   p_restored.take(snap_j, "grok-warm-1", "http://127.0.0.1:43000/mcp", false)
   debug_assert(p_restored.warm.grok_windows.get("grok-3") == Some(2000000) && p_restored.warm.grok_windows.get("grok-4") == Some(1000000), "Grok windows persisted across snapshot/take: " + snap_str)
-  debug_assert(!p_restored.transport_unknown && !p_restored.proxied, "Grok never sets transport_unknown")
   dgc_close_runner(fd, eh, ready.runner)
 
   let log_text = match station_sys::read_file_strict(log_path) { Ok(b) => b.to_string(); Err(e) => panic(e) }

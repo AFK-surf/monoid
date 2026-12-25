@@ -1,0 +1,1148 @@
+// What a chat's opening would read again of one record, read once: a thread's record handed on as read at its
+// table's generation (`ThreadRead`), and `outbox` rows, a thread's move and a session's jobs kept in `row_caches` by
+// their tables' generations on a trusted handle (`row_cache.pion`): any unaccounted write, a rollback, DDL,
+// `set_read_only` or `close` lets them go, and a failed read is never kept.
+
+import "base_codec"
+import "sql"
+
+let CACHE_OUTBOX : String = "outbox_row"
+let CACHE_MOVED_BY_THREAD : String = "moved_by_thread"
+let CACHE_SESSION_JOBS : String = "session_jobs"
+let CACHE_SESSION_JOBS_SUMMARY : String = "session_jobs_summary"
+let CACHE_SESSION_JOBS_OVERLAY : String = "session_jobs_overlay"
+let CACHE_SESSION_DETAIL_NO_JOBS : String = "session_detail_no_jobs"
+// Trusted writable handles only; cleared on ROLLBACK/external/snapshot writes.
+let CACHE_SESSION_VOLATILE_SUMMARY : String = "session_volatile_summary"
+
+fn session_volatile_cur(db : sql::Sql) -> Option[Int64] { let g = DbGuard::new(["session"]); if g.settle(db) is DbSettle::Unusable { None } else { Some(g.gens[0]) } }
+fn session_volatile_map(db : sql::Sql) -> Option[Map[String, (Option[Int64], String)]] {
+  match db.row_caches.get(CACHE_SESSION_VOLATILE_SUMMARY) {
+    Some((g, m)) => match session_volatile_cur(db) { Some(cur) if g == cur => Some(m); _ => None }
+    None => None
+  }
+}
+fn session_volatile_lookup(vol : Option[Map[String, (Option[Int64], String)]], st : String, key : String) -> Option[String] {
+  match vol { Some(m) => match m.get(open_reads_key(st, key)) { Some((_, s)) => Some(s); None => None }; None => None }
+}
+fn session_volatile_in(vol : Option[Map[String, (Option[Int64], String)]], st : String, key : String, disk : Option[String]) -> Option[String] {
+  match session_volatile_lookup(vol, st, key) { Some(v) => Some(v); None => disk }
+}
+pub fn session_volatile_get(db : sql::Sql, st : String, key : String) -> Option[String] {
+  session_volatile_lookup(session_volatile_map(db), st, key)
+}
+fn session_volatile_overlay(db : sql::Sql, st : String, key : String, disk : Option[String]) -> Option[String] {
+  session_volatile_in(session_volatile_map(db), st, key, disk)
+}
+pub fn session_volatile_keys(db : sql::Sql, st : String) -> Array[String] {
+  let out : Array[String] = []
+  let m = match session_volatile_map(db) { Some(m) => m; None => return out }
+  let pfx = open_reads_key(st, "")
+  for e in m.keys() { if e.starts_with(pfx) { out.push(e.slice(pfx.length(), e.length())) } }
+  out
+}
+fn session_volatile_advance(db : sql::Sql, before : Int64, after : Int64, st : String, keys : Array[String]) -> Unit {
+  if !DbGuard::new(["session"]).matches_gens(db, [after]) { return }
+  if db.row_caches.get(CACHE_SESSION_VOLATILE_SUMMARY) is Some((g, m)) && g == before { for k in keys { m.remove(open_reads_key(st, k)) }; db.row_caches.set(CACHE_SESSION_VOLATILE_SUMMARY, (after, m)) }
+}
+pub fn session_volatile_put(db : sql::Sql, st : String, key : String, listed : Bool, raw_json : String) -> Bool {
+  let cur = match session_volatile_cur(db) { Some(c) => c; None => return false }
+  let entry = open_reads_key(st, key)
+  let map = match db.row_caches.get(CACHE_SESSION_VOLATILE_SUMMARY) { Some((g, m)) if g == cur => m; _ => Map::new() }
+  if !map.contains(entry) && map.length() >= ROW_CACHE_MAX { return false }
+  map.set(entry, (None, raw_json))
+  db.row_caches.set(CACHE_SESSION_VOLATILE_SUMMARY, (cur, map))
+  session_cards_sync(db, cur, cur, st, [key], session_summary_try_update_one(db, cur, st, key, listed, raw_json))
+  true
+}
+pub fn session_volatile_clear(db : sql::Sql, st : String, key : Option[String] = None) -> Unit {
+  let cur = match session_volatile_cur(db) { Some(c) => c; None => return }
+  let m = match db.row_caches.get(CACHE_SESSION_VOLATILE_SUMMARY) { Some((g, m)) if g == cur => m; _ => return }
+  let pfx = open_reads_key(st, "")
+  let gone : Array[String] = []
+  for e in (match key { Some(k) => [pfx + k]; None => m.keys() }) { if e.starts_with(pfx) && m.contains(e) { m.remove(e); gone.push(e.slice(pfx.length(), e.length())) } }
+  if !gone.is_empty() { session_cards_sync(db, cur, cur, st, gone, None) }
+}
+
+fn overlay_encode(raw : Option[String]) -> String {
+  match raw {
+    Some(t) => "1" + t
+    None => "0"
+  }
+}
+
+fn overlay_decode(encoded : String) -> Option[String] {
+  if encoded.starts_with("1") { Some(encoded.slice(1, encoded.length())) } else { None }
+}
+
+fn open_reads_key(station : String, rest : String) -> String {
+  station.length().to_string() + ":" + station + ":" + rest
+}
+
+/// A thread's record (`get_thread`) as read while `thread` stood at `gen`.
+pub struct ThreadRead {
+  pub station : String
+  pub thread : Int
+  pub gen : Int64
+  pub rec : Option[ThreadRecord]
+}
+
+/// Whether `read` is still what `get_thread(db, station, thread)` would answer: read of the same, on a trusted handle,
+/// nothing having written `thread` since.
+pub fn thread_read_holds(db : sql::Sql, read : ThreadRead, station : String, thread : Int) -> Bool {
+  read.station == station && read.thread == thread && !db.is_closed() && row_cache_trusted(db) &&
+  db.table_generation("thread") == read.gen
+}
+
+/// `get_thread` of `(station, thread)`: `held` where it still holds (`thread_read_holds`), else read.
+pub fn read_thread(db : sql::Sql, station : String, thread : Int, held : Option[ThreadRead] = None) -> sql::SqlResult[ThreadRead] {
+  match held {
+    Some(h) if thread_read_holds(db, h, station, thread) => return sql::SqlResult::Ok(h)
+    _ => ()
+  }
+  let gen = db.table_generation("thread")
+  match get_thread(db, station, thread) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rec) => sql::SqlResult::Ok(ThreadRead::{ station, thread, gen, rec })
+  }
+}
+
+// Station markers and rows are evicted together. A marker without a tag means
+// the probe reached its limit, so only point reads are safe for this station.
+pub fn sql_outbox_probe() -> String {
+  "SELECT thread, json FROM outbox WHERE station = ? LIMIT 65"
+}
+
+fn station_outbox(db : sql::Sql, station : String, thread : Int) -> Option[Option[String]] {
+  if db.is_closed() || !row_cache_trusted(db) { return None }
+  let gen = db.table_generation("outbox")
+  let cache = "outbox_stations"
+  let rows = match db.row_caches.get(cache) {
+    Some((g, m)) if g == gen => m
+    _ => Map::new()
+  }
+  let marker = "s" + station
+  let key = fn(th : Int) -> String { th.to_string() + ":" + station }
+  if !rows.contains(marker) {
+    let batch = match rows_typed(db, sql_outbox_probe(), [sql::SqlParam::Text(station)], fn(r : sql::SqlRow) -> (Int64, String) {
+      (r.col_int64(0), r.col_text(1))
+    }) {
+      sql::SqlResult::Ok(v) => v
+      _ => return None
+    }
+    if db.is_closed() || !row_cache_trusted(db) || db.table_generation("outbox") != gen { return None }
+    if rows.length() + batch.length() + 1 > ROW_CACHE_MAX { rows.clear() }
+    if batch.length() > 64 {
+      rows.set(marker, (None, ""))
+    } else {
+      for pair in batch {
+        if pair.0.to_int().to_int64() == pair.0 { rows.set(key(pair.0.to_int()), (Some(0L), pair.1)) }
+      }
+      rows.set(marker, (Some(0L), ""))
+    }
+    db.row_caches.set(cache, (gen, rows))
+  }
+  match rows.get(marker) {
+    Some((Some(_), _)) => Some(match rows.get(key(thread)) { Some((_, j)) => Some(j); None => None })
+    _ => None
+  }
+}
+
+/// Read small outboxes once per station. Larger ones retain the per-thread cache.
+pub fn get_outbox(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[OutboxRow]] {
+  match station_outbox(db, station, thread) {
+    Some(Some(json)) => return sql::SqlResult::Ok(Some(OutboxRow::{ station, thread, json }))
+    Some(None) => return sql::SqlResult::Ok(None)
+    None => ()
+  }
+  let key = open_reads_key(station, thread.to_string())
+  match row_cache_get_opt_str(db, CACHE_OUTBOX, "outbox", key) {
+    Some(Some(json)) => return sql::SqlResult::Ok(Some(OutboxRow::{ station, thread, json }))
+    Some(None) => return sql::SqlResult::Ok(None)
+    None => ()
+  }
+  let gen = db.table_generation("outbox")
+  match row_typed(db, sql_outbox_one(), [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)], outbox_row_of) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(row) => {
+      if !db.is_closed() {
+        row_cache_put_opt_str_read(db, CACHE_OUTBOX, "outbox", gen, key, match row { Some(r) => Some(r.json); None => None })
+      }
+      sql::SqlResult::Ok(row)
+    }
+  }
+}
+
+/// Look up the moved session key on `station` that previously owned `thread`: kept as read, moved or not, till
+/// `moved` is written.
+pub fn get_moved_session_by_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[String]] {
+  let key = open_reads_key(station, thread.to_string())
+  match row_cache_get_opt_str(db, CACHE_MOVED_BY_THREAD, "moved", key) {
+    Some(hit) => return sql::SqlResult::Ok(hit)
+    None => ()
+  }
+  let gen = db.table_generation("moved")
+  match row_typed(db, sql_moved_by_thread(), [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(found) => {
+      if !db.is_closed() {
+        row_cache_put_opt_str_read(db, CACHE_MOVED_BY_THREAD, "moved", gen, key, found)
+      }
+      sql::SqlResult::Ok(found)
+    }
+  }
+}
+
+/// Keep the jobs text until a write changes the session, its snapshot or
+/// the separate jobs row. Either parent can delete jobs through a trigger.
+pub fn session_jobs(db : sql::Sql, st : String, key : String) -> Option[Array[base_codec::Json]] {
+  let raw = match session_jobs_text(db, st, key) {
+    Some(t) => t
+    None => return None
+  }
+  parse_session_jobs_raw(raw)
+}
+
+fn parse_session_jobs_raw(raw : String) -> Option[Array[base_codec::Json]] {
+  if raw == "[]" { return Some([]) }
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(jobs)) => Some(jobs)
+    _ => None
+  }
+}
+
+fn keep_jobs(db : sql::Sql, sg : Int64, jg : Int64, entry : String, raw : Option[String]) -> Unit {
+  if db.is_closed() || !row_cache_trusted(db) || db.table_generation("session") != sg || jobs_generation(db) != jg { return }
+  projection_put_pair(db, CACHE_SESSION_JOBS, sg, jg, entry, match raw { Some(t) => "1" + t; None => "0" })
+}
+
+// Raw full-jobs JSON cache lookup (callers parse job-body JSON).
+fn cached_jobs(db : sql::Sql, sg : Int64, jg : Int64, entry : String) -> Option[Option[String]] {
+  match projection_hit_pair(db, CACHE_SESSION_JOBS, sg, jg, entry) {
+    Some(t) => return Some(if t.starts_with("1") { Some(t.slice(1, t.length())) } else { None })
+    None => ()
+  }
+  match projection_hit_pair(db, CACHE_SESSION_AGENT_CARD, sg, jg, entry) {
+    Some(card) => match card_session_jobs_text(card) {
+      Some(raw) => {
+        keep_jobs(db, sg, jg, entry, raw)
+        Some(raw)
+      }
+      None => None
+    }
+    None => None
+  }
+}
+
+fn session_jobs_text(db : sql::Sql, st : String, key : String) -> Option[String] {
+  let entry = open_reads_key(st, key)
+  let trusted = !db.is_closed() && row_cache_trusted(db)
+  let session_gen = db.table_generation("session")
+  let detail_gen = jobs_generation(db)
+  if trusted {
+    match cached_jobs(db, session_gen, detail_gen, entry) {
+      Some(raw) => return raw
+      None => ()
+    }
+  }
+  let q = if has_session_detail_jobs(db) {
+    "SELECT COALESCE((" + jobs_sql(db, JOBS_ONE) + "), (SELECT json_extract(COALESCE(sd.detail,s.detail), '$.jobs') FROM session s LEFT JOIN session_detail sd ON sd.station=s.station AND sd.key=s.key WHERE s.station=?1 AND s.key=?2 AND json_valid(COALESCE(sd.detail,s.detail))))"
+  } else if has_session_detail(db) {
+    "SELECT json_extract(COALESCE(sd.detail, s.detail), '$.jobs') FROM session s LEFT JOIN session_detail sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ? AND s.key = ? AND json_valid(COALESCE(sd.detail, s.detail))"
+  } else {
+    "SELECT json_extract(detail, '$.jobs') FROM session WHERE station = ? AND key = ? AND json_valid(detail)"
+  }
+  let text = match first_opt_text(db, q, tr_params_typed(st, key)) {
+    sql::SqlResult::Ok(Some(Some(raw))) => Some(raw)
+    sql::SqlResult::Ok(_) => None
+    sql::SqlResult::Err(_) => return None
+  }
+  if trusted { keep_jobs(db, session_gen, detail_gen, entry, text) }
+  text
+}
+
+/// Read the small jobs rows first. Only older snapshots and sessions
+/// without jobs need the card query, which also warms the next chat open.
+pub fn session_jobs_many(db : sql::Sql, st : String, keys : Array[String]) -> Map[String, Option[Array[base_codec::Json]]] {
+  let out : Map[String, Option[Array[base_codec::Json]]] = Map::new()
+  let tbl_guard = DbGuard::new(["session", "session_detail", "session_detail_jobs", "session_job", "session_job_meta", "job"])
+  let trusted = !(tbl_guard.settle(db) is DbSettle::Unusable)
+  let sg = if trusted { tbl_guard.gens[0] } else { 0L }
+  let jg = if trusted { tbl_guard.gens[1] + tbl_guard.gens[2] + tbl_guard.gens[3] + tbl_guard.gens[4] + tbl_guard.gens[5] } else { 0L }
+  let missed : Array[String] = []
+  for key in keys {
+    if key == "" || out.contains(key) { continue }
+    out.set(key, None)
+    if trusted {
+      match cached_jobs(db, sg, jg, open_reads_key(st, key)) {
+        Some(Some(raw)) => { out.set(key, parse_session_jobs_raw(raw)); continue }
+        Some(None) => continue
+        None => ()
+      }
+    }
+    missed.push(key)
+  }
+  if missed.is_empty() { return out }
+  if !trusted || !has_session_detail(db) {
+    for key in missed { out.set(key, session_jobs(db, st, key)) }
+    return out
+  }
+  let split = has_session_detail_jobs(db)
+  let mut at = 0
+  while at < missed.length() {
+    let batch : Array[String] = []
+    while at < missed.length() && batch.length() < 200 {
+      batch.push(missed[at])
+      at += 1
+    }
+    let one = batch.length() == 1
+    let rows : Map[String, String] = Map::new()
+    if split {
+      let q = jobs_sql(db, if one { JOBS_ONE } else { JOBS_MANY_LOOKUP })
+      match db.query_each(q, elsewhere_params(st, batch), fn(r : sql::SqlRow) -> Bool {
+        if one { rows.set(batch[0], r.col_text(0)) } else { rows.set(r.col_text(0), r.col_text(1)) }
+        true
+      }) {
+        sql::SqlResult::Err(_) => {
+          for key in batch { out.set(key, session_jobs(db, st, key)) }
+          continue
+        }
+        _ => ()
+      }
+    }
+    let legacy : Array[String] = []
+    for key in batch {
+      match rows.get(key) {
+        Some(raw) => {
+          out.set(key, parse_session_jobs_raw(raw))
+          keep_jobs(db, sg, jg, open_reads_key(st, key), Some(raw))
+        }
+        None => legacy.push(key)
+      }
+    }
+    if legacy.is_empty() { continue }
+    let cards = session_agent_cards_many(db, st, legacy)
+    for key in legacy {
+      let jobs = match cards.get(key) { Some(card) => card.session_jobs; None => None }
+      out.set(key, jobs)
+      // agent_reads publishes entries only after the entire query succeeds.
+      let entry = open_reads_key(st, key)
+      match projection_hit_pair(db, CACHE_SESSION_AGENT_CARD, sg, jg, entry) {
+        Some(card) if card == "" => keep_jobs(db, sg, jg, entry, None)
+        Some(card) => match card_session_jobs_text(card) {
+          Some(raw) => keep_jobs(db, sg, jg, entry, raw)
+          None => ()
+        }
+        None => ()
+      }
+    }
+  }
+  out
+}
+
+/// Summary-mode entry from `session_jobs_summary_many`: either native covering-index columns
+/// (`jid`, `is_service`, `tone`, `ended_at`) without reading or parsing job-body JSON for backfilled rows
+/// (`jid` JSON strings and summary cache entries are still parsed), or a raw `Legacy` JSON job.
+pub enum SessionJobSummaryItem {
+  Native(String, Bool, String, Double)
+  Legacy(base_codec::Json)
+}
+
+/// Summary query over `session_job_meta_current` keeping only the lowest `ord` per `(station, key, jid)`.
+/// Note: when duplicate job ids in one agent include a shadowed corrupt JSON row, the legacy `group_concat`
+/// array path fails parsing the whole group and returns empty, while this query still returns the remaining
+/// valid rows.
+pub fn sql_session_jobs_summary(one : Bool) -> String {
+  let fetch_legacy = "CASE WHEN m.is_service < 0 THEN (SELECT " + sj_text("s2") + " FROM session_job s2 WHERE s2.station = m.station AND s2.key = m.key AND s2.ord = m.ord) ELSE NULL END"
+  let first_id = " AND NOT EXISTS (SELECT 1 FROM session_job p INDEXED BY session_job_jid WHERE p.station = m.station AND p.key = m.key AND p.jid = m.jid AND p.ord < m.ord)"
+  if one {
+    "SELECT m.ord, m.jid, m.is_service, m.tone, m.ended_at, " + fetch_legacy +
+    " FROM session_job_meta m INDEXED BY session_job_meta_current WHERE m.station = ?1 AND m.key = ?2 AND (m.is_service < 0 OR (m.tone <> 'off' AND (m.is_service = 1 OR m.tone = 'live')))" + first_id + " ORDER BY m.ord"
+  } else {
+    "SELECT m.key, m.ord, m.jid, m.is_service, m.tone, m.ended_at, " + fetch_legacy +
+    " FROM json_each(?1) AS k CROSS JOIN session_job_meta AS m INDEXED BY session_job_meta_current ON m.station = ?2 AND m.key = k.value WHERE (m.is_service < 0 OR (m.tone <> 'off' AND (m.is_service = 1 OR m.tone = 'live')))" + first_id + " ORDER BY m.key, m.ord"
+  }
+}
+
+fn decode_job_jid(raw_jid : Option[String]) -> String {
+  match raw_jid {
+    Some(s) if s.starts_with("\"") => match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Str(id)) => id
+      _ => ""
+    }
+    _ => ""
+  }
+}
+
+fn encode_summary_items(items : Array[SessionJobSummaryItem]) -> String {
+  if items.is_empty() { return "[]" }
+  let arr : Array[base_codec::Json] = []
+  for item in items {
+    match item {
+      SessionJobSummaryItem::Native(jid, svc, tone, ended_at) =>
+      arr.push(base_codec::json_arr([
+        base_codec::json_int(0),
+        base_codec::json_str(jid),
+        base_codec::json_int(if svc { 1 } else { 0 }),
+        base_codec::json_str(tone),
+        base_codec::json_int64(ended_at.to_int64()),
+      ]))
+      SessionJobSummaryItem::Legacy(job) =>
+      arr.push(base_codec::json_arr([base_codec::json_int(1), job]))
+    }
+  }
+  base_codec::json_stringify(base_codec::json_arr(arr))
+}
+
+fn decode_summary_items(payload : String) -> Option[Array[SessionJobSummaryItem]] {
+  if payload == "[]" { return Some([]) }
+  let xs = match base_codec::json_parse(payload) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => return None
+  }
+  let out : Array[SessionJobSummaryItem] = []
+  for item in xs {
+    match item {
+      base_codec::Json::Arr(cols) if cols.length() == 5 => match (cols[0], cols[1], cols[2], cols[3], cols[4]) {
+        (base_codec::Json::Num(tag, _), base_codec::Json::Str(jid), base_codec::Json::Num(svc, _), base_codec::Json::Str(tone), base_codec::Json::Num(end_ms, _)) if tag == 0.0 =>
+        out.push(SessionJobSummaryItem::Native(jid, svc == 1.0, tone, end_ms))
+        _ => return None
+      }
+      base_codec::Json::Arr(cols) if cols.length() == 2 => match cols[0] {
+        base_codec::Json::Num(tag, _) if tag == 1.0 => out.push(SessionJobSummaryItem::Legacy(cols[1]))
+        _ => return None
+      }
+      _ => return None
+    }
+  }
+  Some(out)
+}
+
+fn keep_jobs_summary(db : sql::Sql, sg : Int64, jg : Int64, entry : String, items : Option[Array[SessionJobSummaryItem]], split : Bool = false) -> Unit {
+  let tbl_guard = DbGuard::new(["session", "session_detail", "session_detail_jobs", "session_job", "session_job_meta", "job"])
+  if tbl_guard.settle(db) is DbSettle::Unusable { return }
+  if tbl_guard.gens[0] != sg || tbl_guard.gens[1] + tbl_guard.gens[2] + tbl_guard.gens[3] + tbl_guard.gens[4] + tbl_guard.gens[5] != jg { return }
+  let prefix = if split { "2" } else { "1" }
+  let encoded = match items { Some(xs) => prefix + encode_summary_items(xs); None => "0" }
+  projection_put_pair(db, CACHE_SESSION_JOBS_SUMMARY, sg, jg, entry, encoded)
+}
+
+fn wrap_legacy_jobs(jobs : Option[Array[base_codec::Json]]) -> Option[Array[SessionJobSummaryItem]] {
+  match jobs {
+    None => None
+    Some(xs) => {
+      let out : Array[SessionJobSummaryItem] = []
+      for j in xs { out.push(SessionJobSummaryItem::Legacy(j)) }
+      Some(out)
+    }
+  }
+}
+
+/// Summary-mode jobs reader using narrow `session_job_meta` (`session_job_meta_current` covering index)
+/// for normalized `jobs='s'` rows (zero `group_concat`, and no `json` overflow read or job-body `json_parse`
+/// for backfilled rows where `is_service >= 0`; `jid` JSON strings and summary cache entries are still parsed).
+/// Legacy/downgrade/non-derivable rows (`is_service < 0`), pending backfill, read-only/partial-failure handles
+/// without verified side table, and non-split overlays fall back transparently. Keys served from the partial
+/// `session_job_meta_current` index are appended to `split_out`.
+pub fn session_jobs_summary_many(
+  db : sql::Sql,
+  st : String,
+  keys : Array[String],
+  split_out : Array[String] = [],
+) -> Map[String, Option[Array[SessionJobSummaryItem]]] {
+  let out : Map[String, Option[Array[SessionJobSummaryItem]]] = Map::new()
+  let tbl_guard = DbGuard::new(["session", "session_detail", "session_detail_jobs", "session_job", "session_job_meta", "job"])
+  let trusted = !(tbl_guard.settle(db) is DbSettle::Unusable)
+  let sg = if trusted { tbl_guard.gens[0] } else { 0L }
+  let jg = if trusted { tbl_guard.gens[1] + tbl_guard.gens[2] + tbl_guard.gens[3] + tbl_guard.gens[4] + tbl_guard.gens[5] } else { 0L }
+  let missed : Array[String] = []
+  for key in keys {
+    if key == "" || out.contains(key) { continue }
+    out.set(key, None)
+    if trusted {
+      let entry = open_reads_key(st, key)
+      match projection_hit_pair(db, CACHE_SESSION_JOBS_SUMMARY, sg, jg, entry) {
+        Some(encoded) if encoded.starts_with("1") || encoded.starts_with("2") => {
+          match decode_summary_items(encoded.slice(1, encoded.length())) {
+            Some(items) => {
+              if encoded.starts_with("2") { split_out.push(key) }
+              out.set(key, Some(items))
+              continue
+            }
+            None => ()
+          }
+        }
+        Some(_) => continue
+        None => ()
+      }
+    }
+    missed.push(key)
+  }
+  if missed.is_empty() { return out }
+  if !has_session_detail_jobs(db) || !has_session_job(db) || !has_session_job_meta_ready(db) {
+    let fallback_keys : Array[String] = []
+    for key in missed {
+      if trusted {
+        match cached_jobs(db, sg, jg, open_reads_key(st, key)) {
+          Some(Some(raw)) => { out.set(key, wrap_legacy_jobs(parse_session_jobs_raw(raw))); continue }
+          Some(None) => continue
+          None => ()
+        }
+      }
+      fallback_keys.push(key)
+    }
+    if !fallback_keys.is_empty() {
+      let fallback = session_jobs_many(db, st, fallback_keys)
+      for key in fallback_keys { out.set(key, wrap_legacy_jobs(fallback.get(key).unwrap_or(None))) }
+    }
+    return out
+  }
+  let mut at = 0
+  while at < missed.length() {
+    let batch : Array[String] = []
+    while at < missed.length() && batch.length() < 200 {
+      batch.push(missed[at])
+      at += 1
+    }
+    let one = batch.length() == 1
+    let rows : Map[String, String] = Map::new()
+    match db.query_each(if one { JOBS_ONE } else { JOBS_MANY_LOOKUP }, elsewhere_params(st, batch), fn(r : sql::SqlRow) -> Bool {
+      if one { rows.set(batch[0], r.col_text(0)) } else { rows.set(r.col_text(0), r.col_text(1)) }
+      true
+    }) {
+      sql::SqlResult::Err(_) => {
+        let fallback = session_jobs_many(db, st, batch)
+        for key in batch { out.set(key, wrap_legacy_jobs(fallback.get(key).unwrap_or(None))) }
+        continue
+      }
+      _ => ()
+    }
+    let split_keys : Array[String] = []
+    let legacy_keys : Array[String] = []
+    for key in batch {
+      match rows.get(key) {
+        Some("s") => split_keys.push(key)
+        Some(raw) => {
+          let wrapped = wrap_legacy_jobs(parse_session_jobs_raw(raw))
+          out.set(key, wrapped)
+          if trusted {
+            let entry = open_reads_key(st, key)
+            keep_jobs(db, sg, jg, entry, Some(raw))
+            keep_jobs_summary(db, sg, jg, entry, wrapped)
+          }
+        }
+        None => legacy_keys.push(key)
+      }
+    }
+    if !split_keys.is_empty() {
+      let split_one = split_keys.length() == 1
+      let collected : Map[String, Array[SessionJobSummaryItem]] = Map::new()
+      for k in split_keys { collected.set(k, []) }
+      let bad_legacy : Map[String, Bool] = Map::new()
+      match db.query_each(sql_session_jobs_summary(split_one), elsewhere_params(st, split_keys), fn(r : sql::SqlRow) -> Bool {
+        let key = if split_one { split_keys[0] } else { r.col_text(0) }
+        let off = if split_one { 1 } else { 2 }
+        let is_svc = r.col_int(off + 1)
+        let bucket = match collected.get(key) { Some(xs) => xs; None => return true }
+        if is_svc < 0 {
+          if is_svc == -1 { session_job_meta_note_pending(db, st, key) }
+          match r.col_opt_text(off + 4) {
+            Some(raw_json) => match base_codec::json_parse(raw_json) {
+              base_codec::JsonParseResult::Ok(v) => bucket.push(SessionJobSummaryItem::Legacy(v))
+              _ => bad_legacy.set(key, true)
+            }
+            None => bad_legacy.set(key, true)
+          }
+        } else {
+          let jid = decode_job_jid(r.col_opt_text(off))
+          let tone = r.col_text(off + 2)
+          let ended = r.col_int64(off + 3).to_double()
+          bucket.push(SessionJobSummaryItem::Native(jid, is_svc == 1, tone, ended))
+        }
+        true
+      }) {
+        sql::SqlResult::Err(_) => {
+          for k in split_keys { legacy_keys.push(k) }
+        }
+        sql::SqlResult::Ok(_) => {
+          for k in split_keys {
+            if bad_legacy.contains(k) {
+              legacy_keys.push(k)
+            } else {
+              let items = collected.get(k).unwrap_or([])
+              split_out.push(k)
+              out.set(k, Some(items))
+              if trusted { keep_jobs_summary(db, sg, jg, open_reads_key(st, k), Some(items), split=true) }
+            }
+          }
+        }
+      }
+    }
+    if !legacy_keys.is_empty() {
+      let fallback = session_jobs_many(db, st, legacy_keys)
+      for key in legacy_keys {
+        let wrapped = wrap_legacy_jobs(fallback.get(key).unwrap_or(None))
+        out.set(key, wrapped)
+        if trusted && wrapped.is_some() { keep_jobs_summary(db, sg, jg, open_reads_key(st, key), wrapped) }
+      }
+    }
+  }
+  out
+}
+
+// A job event cannot patch a missing detail or one without a jobs array. All entries share
+// both generations. The empty key holds the second one (open_reads_key starts with a digit).
+fn session_detail_no_jobs_hit(db : sql::Sql, st : String, key : String) -> Bool {
+  if db.is_closed() || !row_cache_trusted(db) { return false }
+  match db.row_caches.get(CACHE_SESSION_DETAIL_NO_JOBS) {
+    Some((gen, map)) if gen == db.table_generation("session") =>
+    map.get("") == Some((Some(db.table_generation("session_detail")), "")) && map.contains(open_reads_key(st, key))
+    _ => false
+  }
+}
+
+fn session_detail_no_jobs_note(db : sql::Sql, session_gen : Int64, detail_gen : Int64, st : String, key : String) -> Unit {
+  // A failed schema probe can fall back to reading the inline detail alone.
+  if db.is_closed() || !row_cache_trusted(db) || !db.verified_tables.contains("session_detail") ||
+  db.table_generation("session") != session_gen || db.table_generation("session_detail") != detail_gen { return }
+  let entry = open_reads_key(st, key)
+  let map = match db.row_caches.get(CACHE_SESSION_DETAIL_NO_JOBS) {
+    Some((gen, m)) if gen == session_gen && m.get("") == Some((Some(detail_gen), "")) => m
+    _ => Map::new()
+  }
+  if map.length() >= ROW_CACHE_MAX + 1 && !map.contains(entry) { map.clear() }
+  map.set("", (Some(detail_gen), ""))
+  map.set(entry, (None, ""))
+  db.row_caches.set(CACHE_SESSION_DETAIL_NO_JOBS, (session_gen, map))
+}
+
+/// Call only after one successful summary upsert or listing update. A delete can drop detail by trigger.
+pub fn session_detail_caches_preserved(db : sql::Sql, before_session_gen : Int64) -> Unit {
+  if db.is_closed() || !row_cache_trusted(db) { return }
+  let after = db.table_generation("session")
+  if after != before_session_gen + 1L { return }
+  for cache in [CACHE_SESSION_DETAIL_NO_JOBS, CACHE_SESSION_JOBS, CACHE_SESSION_JOBS_SUMMARY, CACHE_SESSION_JOBS_OVERLAY, CACHE_SESSION_JOBS_HAS_OVERLAY] {
+    match db.row_caches.get(cache) {
+      Some((gen, map)) if gen == before_session_gen => db.row_caches.set(cache, (after, map))
+      _ => ()
+    }
+  }
+}
+
+pub enum ListedOwnerDelta {
+  Unchanged
+  Prepend(Option[String], Option[String])
+  Update(Option[String], Option[String])
+  Remove
+  Invalidate
+}
+
+// A station's tag is the session generation at which its owner list content last changed. The payload is `""` for
+// legacy sentinel notes, or a JSON array of `[row_key, owner_key, owner_ws]` entries (`"[]"` when empty). Only the
+// outer generation advances across writes known to leave that list unchanged.
+let CACHE_SESSION_LISTED_OWNERS : String = "session_listed_owners"
+
+fn encode_listed_owners(entries : Array[(String, Option[String], Option[String])]) -> String {
+  let out : Array[base_codec::Json] = []
+  for e in entries {
+    let ok = match e.1 { Some(k) => base_codec::json_str(k); None => base_codec::Json::Null }
+    let ow = match e.2 { Some(w) => base_codec::json_str(w); None => base_codec::Json::Null }
+    out.push(base_codec::json_arr([base_codec::json_str(e.0), ok, ow]))
+  }
+  base_codec::json_stringify(base_codec::json_arr(out))
+}
+
+fn decode_listed_owners(payload : String) -> Option[Array[(String, Option[String], Option[String])]] {
+  let items = match base_codec::json_parse(payload) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => return None
+  }
+  let out : Array[(String, Option[String], Option[String])] = []
+  for it in items {
+    match it {
+      base_codec::Json::Arr(cols) if cols.length() == 3 => {
+        let rk = match cols[0] { base_codec::Json::Str(s) => s; _ => return None }
+        let ok = match cols[1] { base_codec::Json::Str(s) => Some(s); base_codec::Json::Null => None; _ => return None }
+        let ow = match cols[2] { base_codec::Json::Str(s) => Some(s); base_codec::Json::Null => None; _ => return None }
+        out.push((rk, ok, ow))
+      }
+      _ => return None
+    }
+  }
+  Some(out)
+}
+
+pub fn session_listed_owners_note(db : sql::Sql, read_gen : Int64, st : String) -> Unit {
+  if !db.is_closed() && row_cache_trusted(db) && db.table_generation("session") == read_gen {
+    projection_put(db, CACHE_SESSION_LISTED_OWNERS, read_gen, read_gen, st, "")
+  }
+}
+
+pub fn session_listed_owners_store(
+  db : sql::Sql,
+  read_gen : Int64,
+  st : String,
+  entries : Array[(String, Option[String], Option[String])],
+) -> Unit {
+  if !db.is_closed() && row_cache_trusted(db) {
+    projection_put(db, CACHE_SESSION_LISTED_OWNERS, read_gen, read_gen, st, encode_listed_owners(entries))
+  }
+}
+
+pub fn session_listed_owners_valid(db : sql::Sql, st : String, cached_gen : Int64) -> Bool {
+  projection_hit(db, CACHE_SESSION_LISTED_OWNERS, db.table_generation("session"), cached_gen, st).is_some()
+}
+
+pub fn session_listed_owners_cached(db : sql::Sql, cur_gen : Int64, st : String) -> Option[(Int64, Array[base_codec::Json])] {
+  if db.is_closed() || !row_cache_trusted(db) { return None }
+  let (rev_tag, payload) = match db.row_caches.get(CACHE_SESSION_LISTED_OWNERS) {
+    Some((gen, rows)) if gen == cur_gen => match rows.get(st) {
+      Some((Some(tag), text)) if text != "" => (tag, text)
+      _ => return None
+    }
+    _ => return None
+  }
+  let entries = match decode_listed_owners(payload) {
+    Some(xs) => xs
+    None => return None
+  }
+  let owners : Array[base_codec::Json] = []
+  for e in entries { owners.push(session_owner_json(e.1, e.2)) }
+  Some((rev_tag, owners))
+}
+
+fn session_listed_owners_cached_at(db : sql::Sql, before_session_gen : Int64, st : String) -> Bool {
+  if db.is_closed() || !row_cache_trusted(db) { return false }
+  match db.row_caches.get(CACHE_SESSION_LISTED_OWNERS) {
+    Some((gen, rows)) if gen == before_session_gen => rows.contains(st)
+    _ => false
+  }
+}
+
+// (`session`'s generation where one write moved it from `before` on a trusted handle, else none)
+fn session_moved_once(db : sql::Sql, before : Int64) -> Option[Int64] {
+  if db.is_closed() || !row_cache_trusted(db) { return None }
+  let after = db.table_generation("session")
+  if after == before + 1L { Some(after) } else { None }
+}
+
+pub fn session_listed_owners_preserved(db : sql::Sql, before_session_gen : Int64, st : Option[String], invalidate_st : Bool) -> Unit {
+  let after = match session_moved_once(db, before_session_gen) { Some(g) => g; None => return }
+  match db.row_caches.get(CACHE_SESSION_LISTED_OWNERS) {
+    Some((gen, rows)) if gen == before_session_gen => {
+      if invalidate_st && st is Some(key) { rows.remove(key) }
+      db.row_caches.set(CACHE_SESSION_LISTED_OWNERS, (after, rows))
+    }
+    _ => ()
+  }
+}
+
+pub fn session_listed_owners_publish_after_write(
+  db : sql::Sql,
+  before_session_gen : Int64,
+  st : String,
+  entries : Array[(String, Option[String], Option[String])],
+) -> Unit {
+  let after = match session_moved_once(db, before_session_gen) { Some(g) => g; None => return }
+  let rows = match db.row_caches.get(CACHE_SESSION_LISTED_OWNERS) {
+    Some((gen, m)) if gen == after => m
+    _ => Map::new()
+  }
+  row_cache_bounded_set(rows, st, (Some(after), encode_listed_owners(entries)))
+  db.row_caches.set(CACHE_SESSION_LISTED_OWNERS, (after, rows))
+}
+
+fn session_listed_owners_apply_at(
+  db : sql::Sql,
+  before_session_gen : Int64,
+  after : Int64,
+  st : String,
+  row_key : String,
+  delta : ListedOwnerDelta,
+) -> Unit {
+  match db.row_caches.get(CACHE_SESSION_LISTED_OWNERS) {
+    Some((gen, rows)) if gen == before_session_gen => {
+      match delta {
+        ListedOwnerDelta::Unchanged => ()
+        ListedOwnerDelta::Invalidate => rows.remove(st)
+        ListedOwnerDelta::Prepend(ok, ow) =>
+        match rows.get(st) {
+          None => ()
+          Some((_, "")) => rows.remove(st)
+          Some((Some(_), payload)) =>
+          match decode_listed_owners(payload) {
+            None => rows.remove(st)
+            Some(entries) => {
+              let mut dup = false
+              for e in entries { if e.0 == row_key { dup = true; break } }
+              if dup {
+                rows.remove(st)
+              } else {
+                let next : Array[(String, Option[String], Option[String])] = [(row_key, ok, ow)]
+                for e in entries { next.push(e) }
+                rows.set(st, (Some(after), encode_listed_owners(next)))
+              }
+            }
+          }
+          Some((None, _)) => rows.remove(st)
+        }
+        ListedOwnerDelta::Update(ok, ow) =>
+        match rows.get(st) {
+          None => ()
+          Some((_, "")) => rows.remove(st)
+          Some((Some(_), payload)) =>
+          match decode_listed_owners(payload) {
+            None => rows.remove(st)
+            Some(entries) => {
+              let mut found = -1
+              for i in 0..<entries.length() {
+                if entries[i].0 == row_key { found = i; break }
+              }
+              if found < 0 {
+                rows.remove(st)
+              } else if entries[found].1 != ok || entries[found].2 != ow {
+                entries[found] = (row_key, ok, ow)
+                rows.set(st, (Some(after), encode_listed_owners(entries)))
+              }
+            }
+          }
+          Some((None, _)) => rows.remove(st)
+        }
+        ListedOwnerDelta::Remove =>
+        match rows.get(st) {
+          None => ()
+          Some((_, "")) => rows.remove(st)
+          Some((Some(_), payload)) =>
+          match decode_listed_owners(payload) {
+            None => rows.remove(st)
+            Some(entries) => {
+              let mut found = -1
+              for i in 0..<entries.length() {
+                if entries[i].0 == row_key { found = i; break }
+              }
+              if found >= 0 {
+                let next : Array[(String, Option[String], Option[String])] = []
+                for i in 0..<entries.length() {
+                  if i != found { next.push(entries[i]) }
+                }
+                rows.set(st, (Some(after), encode_listed_owners(next)))
+              }
+            }
+          }
+          Some((None, _)) => rows.remove(st)
+        }
+      }
+      db.row_caches.set(CACHE_SESSION_LISTED_OWNERS, (after, rows))
+    }
+    _ => ()
+  }
+}
+
+/// After one `DELETE FROM session` of `(st, key)` alone (`session-removed`): its triggers drop that session's detail, its
+/// jobs and its kept rows and nothing else's, without moving their tables' generations, so every other session's card,
+/// surface, jobs and detail marks stay; only this key's are let go of. Where anything else wrote `session` meanwhile
+/// (its generation moved by more than the one delete) nothing is kept, as before.
+pub fn session_removed_caches_preserved(db : sql::Sql, before_session_gen : Int64, st : String, key : String) -> Unit {
+  let after = match session_moved_once(db, before_session_gen) { Some(g) => g; None => return }
+  let entry = open_reads_key(st, key)
+  for name in [CACHE_SESSION_AGENT_CARD, CACHE_SESSION_AGENT_CARD_COMPACT, CACHE_ELSEWHERE_BASE, CACHE_SESSION_JOBS, CACHE_SESSION_JOBS_SUMMARY, CACHE_SESSION_JOBS_OVERLAY, CACHE_SESSION_JOBS_HAS_OVERLAY, CACHE_SESSION_DETAIL_NO_JOBS] {
+    match db.row_caches.get(name) {
+      Some((gen, rows)) if gen == before_session_gen => {
+        rows.remove(entry)
+        db.row_caches.set(name, (after, rows))
+      }
+      _ => ()
+    }
+  }
+  // (kept by `session_detail`'s generation, which the delete's triggers do not move)
+  match db.row_caches.get(CACHE_SESSION_DETAIL_META) {
+    Some((_, rows)) => rows.remove(entry)
+    None => ()
+  }
+  session_listed_owners_apply_at(db, before_session_gen, after, st, key, ListedOwnerDelta::Remove)
+  session_volatile_advance(db, before_session_gen, after, st, [key])
+}
+
+// A summary changes both cards, but each card must keep its own jobs.
+struct SummaryCards {
+  entry : String
+  full : Option[AgentProjection]
+  compact : Option[AgentProjection]
+}
+
+fn session_summary_try_update_one(
+  db : sql::Sql,
+  before_session_gen : Int64,
+  st : String,
+  key : String,
+  listed : Bool,
+  summary : String,
+) -> Option[SummaryCards] {
+  if db.is_closed() || !row_cache_trusted(db) { return None }
+  let entry = open_reads_key(st, key)
+  let jg = jobs_generation(db)
+  let full_hit = projection_hit_pair(db, CACHE_SESSION_AGENT_CARD, before_session_gen, jg, entry)
+  let compact_hit = projection_hit_pair(db, CACHE_SESSION_AGENT_CARD_COMPACT, before_session_gen, jg, entry)
+  if full_hit.is_none() && compact_hit.is_none() { return None }
+  let meta = match db.row_caches.get(CACHE_SESSION_DETAIL_META) {
+    Some((dg, rows)) if DbGuard::new(["session_detail"]).matches_gens(db, [dg]) => match rows.get(entry) {
+      Some((Some(0L), text)) => text
+      _ => return None
+    }
+    _ => return None
+  }
+  let split = has_session_detail_jobs(db)
+  let update = fn(hit : Option[String], overlay_cache : String) -> Option[AgentProjection] {
+    if hit.unwrap_or("") == "" { return None }
+    let overlay = if split {
+      match projection_hit_pair(db, overlay_cache, before_session_gen, jg, entry) {
+        Some(raw) => overlay_decode(raw)
+        None => return None
+      }
+    } else { None }
+    agent_reuse_values(summary, listed, false, true, overlay, Some(meta))
+  }
+  Some(SummaryCards::{
+    entry,
+    full: update(full_hit, CACHE_SESSION_JOBS_OVERLAY),
+    compact: update(compact_hit, CACHE_SESSION_JOBS_HAS_OVERLAY),
+  })
+}
+
+fn session_cards_sync(db : sql::Sql, before : Int64, after : Int64, st : String, keys : Array[String], updated : Option[SummaryCards]) -> Unit {
+  for cache in [CACHE_SESSION_AGENT_CARD, CACHE_SESSION_AGENT_CARD_COMPACT, CACHE_ELSEWHERE_BASE] {
+    match db.row_caches.get(cache) {
+      Some((gen, map)) if gen == before => {
+        let proj = match updated {
+          Some(u) if cache == CACHE_SESSION_AGENT_CARD => u.full
+          Some(u) if cache == CACHE_SESSION_AGENT_CARD_COMPACT => u.compact
+          Some(u) => if u.full.is_some() { u.full } else { u.compact }
+          None => None
+        }
+        match (updated, proj) {
+          (Some(u), Some(p)) => if map.contains(u.entry) { map.set(u.entry, (None, if cache == CACHE_ELSEWHERE_BASE { p.base } else { p.card })) }
+          _ => { for key in keys { map.remove(open_reads_key(st, key)) } }
+        }
+        db.row_caches.set(cache, (after, map))
+      }
+      _ => ()
+    }
+  }
+}
+
+fn session_summary_caches_preserve(
+  db : sql::Sql,
+  before_session_gen : Int64,
+  st : String,
+  keys : Array[String],
+  owners_unchanged : Bool,
+  updated : Option[SummaryCards],
+  owner_delta : Option[ListedOwnerDelta] = None,
+) -> Unit {
+  session_detail_caches_preserved(db, before_session_gen)
+  if db.is_closed() || !row_cache_trusted(db) { return }
+  let after = db.table_generation("session")
+  if after != before_session_gen + 1L { return }
+  session_cards_sync(db, before_session_gen, after, st, keys, updated)
+  session_volatile_advance(db, before_session_gen, after, st, keys)
+  match owner_delta {
+    Some(d) => session_listed_owners_apply_at(db, before_session_gen, after, st, if keys.length() == 1 { keys[0] } else { "" }, d)
+    None => session_listed_owners_preserved(db, before_session_gen, Some(st), !owners_unchanged)
+  }
+}
+
+/// Summary and listing writes change the card and surface of just these keys.
+pub fn session_summary_caches_preserved(db : sql::Sql, before_session_gen : Int64, st : String, keys : Array[String], owners_unchanged : Bool = false) -> Unit {
+  session_summary_caches_preserve(db, before_session_gen, st, keys, owners_unchanged, None)
+}
+
+/// Single-row summary upsert: update cached card and surface in place when detail and jobs overlay are still current.
+pub fn session_summary_caches_preserved_one(
+  db : sql::Sql,
+  before_session_gen : Int64,
+  st : String,
+  key : String,
+  listed : Bool,
+  summary : String,
+  owners_unchanged : Bool = false,
+  owner_delta : Option[ListedOwnerDelta] = None,
+) -> Unit {
+  let updated = session_summary_try_update_one(db, before_session_gen, st, key, listed, summary)
+  session_summary_caches_preserve(db, before_session_gen, st, [key], owners_unchanged, updated, owner_delta~)
+}
+
+// Keep other sessions only if the cache was current before the write and both tables
+// advanced by exactly the statements for this one session.
+fn session_detail_no_jobs_on_write(
+  db : sql::Sql,
+  before_session_gen : Int64,
+  before_detail_gen : Int64,
+  expected_sess_delta : Int64,
+  st : String,
+  key : String,
+) -> Unit {
+  if db.is_closed() || !row_cache_trusted(db) { return }
+  let after_sess = db.table_generation("session")
+  let after_sd = db.table_generation("session_detail")
+  if after_sd != before_detail_gen + 1L || after_sess != before_session_gen + expected_sess_delta { return }
+  if expected_sess_delta == 1L { session_listed_owners_preserved(db, before_session_gen, None, false) }
+  match db.row_caches.get(CACHE_SESSION_DETAIL_META) {
+    Some((gen, map)) if gen == before_detail_gen => {
+      map.remove(open_reads_key(st, key))
+      db.row_caches.set(CACHE_SESSION_DETAIL_META, (after_sd, map))
+    }
+    _ => ()
+  }
+  match db.row_caches.get(CACHE_SESSION_DETAIL_NO_JOBS) {
+    Some((gen, map)) if gen == before_session_gen && map.get("") == Some((Some(before_detail_gen), "")) => {
+      map.remove(open_reads_key(st, key))
+      map.set("", (Some(after_sd), ""))
+      db.row_caches.set(CACHE_SESSION_DETAIL_NO_JOBS, (after_sess, map))
+    }
+    _ => ()
+  }
+}
+
+// All rows share both generations. Reserve the empty key for the second
+// one so a single-session write can advance it without visiting other rows.
+fn projection_hit_pair(db : sql::Sql, name : String, outer : Int64, inner : Int64, entry : String) -> Option[String] {
+  if entry == "" || db.is_closed() || !row_cache_trusted(db) { return None }
+  match db.row_caches.get(name) {
+    Some((gen, rows)) if gen == outer && rows.get("") == Some((Some(inner), "")) => match rows.get(entry) {
+      Some((None, text)) => Some(text)
+      _ => None
+    }
+    _ => None
+  }
+}
+
+fn projection_put_pair(db : sql::Sql, name : String, outer : Int64, inner : Int64, entry : String, text : String) -> Unit {
+  if entry == "" { return }
+  let rows = match db.row_caches.get(name) {
+    Some((gen, m)) if gen == outer && m.get("") == Some((Some(inner), "")) => m
+    _ => Map::new()
+  }
+  if rows.length() >= ROW_CACHE_MAX + 1 && !rows.contains(entry) { rows.clear() }
+  rows.set("", (Some(inner), ""))
+  rows.set(entry, (None, text))
+  db.row_caches.set(name, (outer, rows))
+}
+
+// Split-table triggers touch only this key. A rollback or unclassified
+// write advances every generation and fails the exact statement counts.
+fn preserve_projections(
+  db : sql::Sql,
+  st : String,
+  key : String,
+  sg : Int64,
+  dg : Int64,
+  jg : Int64,
+  sessions : Int64,
+  details : Int64,
+  jobs : Int64,
+) -> Unit {
+  if db.is_closed() || !row_cache_trusted(db) { return }
+  let after = db.table_generation("session")
+  let detail = db.table_generation("session_detail")
+  let total = jobs_generation(db)
+  if after != sg + sessions || detail != dg + details || total != jg + details + jobs { return }
+  if sessions == 1L { session_volatile_advance(db, sg, after, "", []) }
+  let entry = open_reads_key(st, key)
+  for name in [CACHE_SESSION_AGENT_CARD, CACHE_SESSION_AGENT_CARD_COMPACT, CACHE_SESSION_JOBS, CACHE_SESSION_JOBS_SUMMARY, CACHE_SESSION_JOBS_OVERLAY, CACHE_SESSION_JOBS_HAS_OVERLAY, CACHE_ELSEWHERE_BASE] {
+    let base = name == CACHE_ELSEWHERE_BASE
+    if base && sessions == 0L && details == 0L { continue }
+    let before = if base { dg } else { jg }
+    match db.row_caches.get(name) {
+      Some((gen, rows)) if gen == sg && rows.get("") == Some((Some(before), "")) => {
+        rows.remove(entry)
+        rows.set("", (Some(if base { detail } else { total }), ""))
+        db.row_caches.set(name, (after, rows))
+      }
+      _ => ()
+    }
+  }
+}
+
+let SESSIONS_LISTED : String = "SELECT key, summary FROM session WHERE station = ? AND listed = 1 ORDER BY ord"
+/// The most a station's listed rows may hold, in UTF-16 units, to be kept: a longer list is read again each time.
+let SESSIONS_LISTED_KEPT : Int = 2000000
+
+/// The rows of the sessions one station lists as the database holds them, kept while `session` is as it was read: a
+/// link opening again offers them (`POST /changed/sessions`) and the pages listing them read them in the same moment.
+pub struct SessionsListed {
+  rows : DbKeyedCache[Array[(String, Option[String])]]
+}
+
+pub fn SessionsListed::new() -> SessionsListed {
+  SessionsListed::{ rows: DbKeyedCache::new(["session"], max_entries=1) }
+}
+
+pub fn SessionsListed::clear(self : SessionsListed) -> Unit {
+  self.rows.clear()
+}
+
+fn SessionsListed::held(self : SessionsListed, db : sql::Sql, st : String) -> sql::SqlResult[Array[(String, Option[String])]] {
+  let trusted = self.rows.settle(db)
+  if trusted {
+    match self.rows.get(st) {
+      Some(rows) => return sql::SqlResult::Ok(rows)
+      None => ()
+    }
+  }
+  let rows : Array[(String, Option[String])] = []
+  let mut held = 0
+  match db.query_each(SESSIONS_LISTED, [sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
+    let text = r.col_opt_text(1)
+    held += text.unwrap_or("").length()
+    rows.push((r.col_text(0), text))
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
+  if trusted && held <= SESSIONS_LISTED_KEPT && self.rows.is_current(db) { self.rows.put(st, rows) }
+  sql::SqlResult::Ok(rows)
+}
+
+/// Each session its station lists by its key, in its order, with its summary's text as it is now, and the text its row
+/// holds under it where the one now is held in memory alone.
+pub fn SessionsListed::texts(self : SessionsListed, db : sql::Sql, st : String) -> sql::SqlResult[Array[(String, String, Option[String])]] {
+  let rows = match self.held(db, st) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  let out : Array[(String, String, Option[String])] = []
+  let vol = session_volatile_map(db)
+  for held in rows {
+    let (key, text) = held
+    let row = text.unwrap_or("")
+    match session_volatile_lookup(vol, st, key) {
+      Some(now) => out.push((key, now, Some(row)))
+      None => out.push((key, row, None))
+    }
+  }
+  sql::SqlResult::Ok(out)
+}
+
+/// The sessions its station lists, in its order (the `sessions` list).
+pub fn SessionsListed::list(self : SessionsListed, db : sql::Sql, st : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let vol = session_volatile_map(db)
+  match self.held(db, st) {
+    sql::SqlResult::Ok(rows) => {
+      for held in rows {
+        match parsed_opt(session_volatile_in(vol, st, held.0, held.1)) {
+          Some(v) => out.push(v)
+          None => ()
+        }
+      }
+    }
+    sql::SqlResult::Err(_) => ()
+  }
+  out
+}
+
+/// The sessions its station lists, in its order, read of the database with nothing kept.
+pub fn sessions_listed(db : sql::Sql, st : String) -> Array[base_codec::Json] {
+  SessionsListed::new().list(db, st)
+}

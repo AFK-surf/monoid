@@ -33,7 +33,7 @@ test "runtime Hub: a wrapping kept across a same-account session generation is t
   answer_workspace(h, IT_WS1, [IT_ST1])
   let on_demand = [false]
   let none = offline_transport()
-  let _wrapped = sync::HubWrappedStation::new(hub_client_pool(sess), IT_WS1, IT_ST1, fn() -> Bool { true },
+  let _endpoint = sync::Transport::new(hub_client_pool(sess), IT_WS1, IT_ST1, fn() -> Bool { true },
     fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("member-grant")) },
     none, sync::streams_over(none), sync::StationEventStream::{
       open_live_k: None,

@@ -64,11 +64,16 @@ fn hand_over_genesis_person(entries : Array[form::Json]) -> Option[String] {
 }
 
 /// Whether `sub`'s device is the one to hand `entries` over by itself (`mayHandOver`).
-fn hand_over_may(entries : Array[form::Json], sub : String, from : Double, now : Double) -> Bool {
+fn hand_over_may(
+  entries : Array[form::Json],
+  sub : String,
+  from : Double,
+  now : Double,
+  c : lock::Crypto = native_lock_crypto(),
+) -> Bool {
   if entries.length() == 0 {
     return false
   }
-  let c = native_lock_crypto()
   let f = match lock::fold(entries, None, c) {
     Ok(s) => s
     Err(_) => return false
@@ -195,7 +200,7 @@ fn ClientCore::hand_over_held_back(self : ClientCore, entries : Array[form::Json
 /// known, or it is not on its person's log.
 fn ClientCore::hand_over_who(self : ClientCore) -> Option[HandOverWho] {
   let sub = self.membership.effective_sub()
-  match (self.personal_root(), self.personal_key(), self.device_sign_key) {
+  match (self.personal_root(), self.personal_key(), self.personal_effective_sign_key()) {
     (Some(own), Some(key), Some(signer)) =>
     if self.device_id.length() > 0 && self.personal_standing() == "member" {
       Some(HandOverWho::{ sub: sub, genesis: own, key: key, base: self.device_id, signer: signer })
@@ -464,7 +469,11 @@ fn ClientCore::hand_over_read_bound_k(self : ClientCore, ws : String, k : () -> 
     done[0] = true
     self.lock_wait_over(wait)
     if logs.length() > 0 && self.moved_read_stands(f) {
-      let _ = self.keep_moved_logs(ws, logs)
+      let now_secs = self.rt.now().to_double() / 1000.0
+      match self.keep_moved_logs_tx(ws, logs, now_secs) {
+        Ok((_, true, made_opt)) => self.refresh_moved_effective(ws, now_secs_opt=Some(now_secs), tx_epoch_committed=true, made_opt=made_opt)
+        _ => ()
+      }
     }
     k()
   }

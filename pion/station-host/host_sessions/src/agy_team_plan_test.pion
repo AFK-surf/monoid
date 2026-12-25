@@ -1,0 +1,93 @@
+// Gemini Team plan normalization and administrator-managed quota classification (agy-quota.ts + agents/agy.ts parity).
+
+test "agy team: agy_plan_of_tier maps Gemini Team Standard and Premium tiers" {
+  let plan = fn(t : String) -> Option[String] {
+    agy_plan_of_tier(match base_codec::json_parse(t) { Ok(j) => j; Err(e) => panic(e) })
+  }
+  debug_assert(plan("{\"id\":\"ws-gemini-teams-standard-tier\",\"name\":\"Gemini Teams Standard\"}") == Some("Team Standard"), "team standard")
+  debug_assert(plan("{\"id\":\"ws-gemini-teams-premium-tier\",\"name\":\"Gemini Teams Premium\"}") == Some("Team Premium"), "team premium")
+  debug_assert(plan("{\"id\":\" WS-GEMINI-TEAMS-PREMIUM-TIER \",\"name\":\"Unknown\"}") == Some("Team Premium"), "team premium trimmed/lowered")
+}
+
+test "agy team: agy_admin_managed_quota and agy_quota_of_output classify admin-managed team vs company pay-as-you-go" {
+  let parse = fn(s : String) -> base_codec::Json { match base_codec::json_parse(s) { Ok(j) => j; Err(e) => panic(e) } }
+  let words = host_upkeep::words_for("zh")
+  let team_stdout = "{\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"description\":\"Your Gemini usage draws from your quota, with optional pay-as-you-go overages managed by your administrator. Contact your administrator for usage details.\",\"buckets\":[]},{\"name\":\"Third-Party Models\",\"description\":\"Not included in base quota. Usage is billed pay-as-you-go. Contact your administrator for access.\",\"buckets\":[]}]}}}"
+  let third_party_only_stdout = "{\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"name\":\"Third-Party Models\",\"description\":\"Not included in base quota. Usage is billed pay-as-you-go. Contact your administrator for access.\",\"buckets\":[]}]}}}"
+
+  debug_assert(agy_admin_managed_quota(parse(team_stdout)), "command.data.groups admin-managed")
+  debug_assert(agy_admin_managed_quota(parse("{\"quotaSummary\":{\"groups\":[{\"displayName\":\"Gemini Models\",\"description\":\"Contact your administrator for usage details.\"}]}}")), "quotaSummary.groups admin-managed")
+  debug_assert(agy_admin_managed_quota(parse("{\"groups\":[{\"displayName\":\"Gemini Models\",\"description\":\"Managed by your administrator.\"}]}")), "top-level groups admin-managed")
+  debug_assert(!agy_admin_managed_quota(parse(third_party_only_stdout)), "bare contact your administrator for access must not match")
+  debug_assert(!agy_admin_managed_quota(parse("{\"groups\":[{\"displayName\":\"Gemini Models\",\"description\":\"Standard quota\",\"buckets\":[]}]}")), "non-admin description")
+  debug_assert(!agy_admin_managed_quota(parse("{\"groups\":[]}")), "empty groups")
+
+  // Gemini Team consumer account (company=false) with admin-managed Gemini group -> unsupported + agyTeamManaged.
+  let team_consumer = agy_quota_of_output(team_stdout, "", words, 1000L, company=false)
+  debug_assert(field(team_consumer, "state") == "unsupported", "team consumer state")
+  debug_assert(field(team_consumer, "detail") == words.tr("station.quota.agyTeamManaged", []), "team consumer detail")
+
+  // Company pay-as-you-go account (company=true) always takes precedence -> unsupported + agyPayAsYouGo.
+  let gcp_with_3p = agy_quota_of_output(third_party_only_stdout, "", words, 1000L, company=true)
+  debug_assert(field(gcp_with_3p, "state") == "unsupported", "gcp 3p state")
+  debug_assert(field(gcp_with_3p, "detail") == words.tr("station.quota.agyPayAsYouGo", []), "gcp 3p detail")
+  let gcp_with_team_words = agy_quota_of_output(team_stdout, "", words, 1000L, company=true)
+  debug_assert(field(gcp_with_team_words, "state") == "unsupported", "gcp team words state")
+  debug_assert(field(gcp_with_team_words, "detail") == words.tr("station.quota.agyPayAsYouGo", []), "gcp team words detail")
+
+  // Consumer account (company=false) with only Third-Party pay-as-you-go notice -> unavailable + agyNoWindows.
+  let consumer_3p_only = agy_quota_of_output(third_party_only_stdout, "", words, 1000L, company=false)
+  debug_assert(field(consumer_3p_only, "state") == "unavailable", "consumer 3p-only state")
+  debug_assert(field(consumer_3p_only, "detail") == words.tr("station.quota.agyNoWindows", []), "consumer 3p-only detail")
+
+  // Plain empty buckets without admin description keep existing behavior.
+  let empty_stdout = "{\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[]}}}"
+  let plain_consumer = agy_quota_of_output(empty_stdout, "", words, 1000L, company=false)
+  debug_assert(field(plain_consumer, "state") == "unavailable", "plain consumer state")
+  debug_assert(field(plain_consumer, "detail") == words.tr("station.quota.agyNoWindows", []), "plain consumer detail")
+  let plain_company = agy_quota_of_output(empty_stdout, "", words, 1000L, company=true)
+  debug_assert(field(plain_company, "state") == "unsupported", "plain company state")
+  debug_assert(field(plain_company, "detail") == words.tr("station.quota.agyPayAsYouGo", []), "plain company detail")
+}
+
+test "agy team: agy_direct_quota_with returns unsupported with plan for admin-managed team summary and None for 3p-only" {
+  let parse = fn(s : String) -> base_codec::Json { match base_codec::json_parse(s) { Ok(j) => j; Err(e) => panic(e) } }
+  let words = host_upkeep::words_for("zh")
+  let base = "https://daily.example.test"
+  let prod = "https://prod.example.test"
+
+  let team_proj = agy_project_of("tok", parse("{\"paidTier\":{\"id\":\"ws-gemini-teams-premium-tier\",\"name\":\"Gemini Teams Premium\"},\"cloudaicompanionProject\":\"team-proj\"}"))
+  let q_opt = agy_direct_quota_with(base, prod, team_proj, true, words, 1000L, fn(_b, path, _tok, _body) {
+    if path == AGY_QUOTA_SUMMARY {
+      return Some(parse("{\"groups\":[{\"displayName\":\"Gemini Models\",\"description\":\"Your Gemini usage draws from your quota, with optional pay-as-you-go overages managed by your administrator. Contact your administrator for usage details.\"},{\"displayName\":\"Third-Party Models\",\"description\":\"Not included in base quota. Usage is billed pay-as-you-go. Contact your administrator for access.\"}]}"))
+    }
+    if path == "/v1internal:fetchAvailableModels" {
+      return Some(parse("{\"models\":{}}"))
+    }
+    None
+  })
+  match q_opt {
+    Some(q) => {
+      debug_assert(field(q, "state") == "unsupported", "direct team state")
+      debug_assert(field(q, "plan") == "Team Premium", "direct team plan")
+      debug_assert(field(q, "detail") == words.tr("station.quota.agyTeamManaged", []), "direct team detail")
+      match prop(q, "windows") {
+        Arr(ws) => debug_assert(ws.length() == 0, "direct team empty windows")
+        _ => panic("expected windows array")
+      }
+    }
+    None => panic("expected Some(unsupported) for admin-managed team summary")
+  }
+
+  // Third-Party-only pay-as-you-go description without admin-managed Gemini phrase -> None (falls back to agyLocationUnavailable).
+  let q_3p_only = agy_direct_quota_with(base, prod, team_proj, true, words, 1000L, fn(_b, path, _tok, _body) {
+    if path == AGY_QUOTA_SUMMARY {
+      return Some(parse("{\"groups\":[{\"displayName\":\"Third-Party Models\",\"description\":\"Not included in base quota. Usage is billed pay-as-you-go. Contact your administrator for access.\"}]}"))
+    }
+    if path == "/v1internal:fetchAvailableModels" {
+      return Some(parse("{\"models\":{}}"))
+    }
+    None
+  })
+  debug_assert(q_3p_only.is_none(), "3p-only summary must not match admin-managed team quota")
+}

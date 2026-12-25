@@ -1,0 +1,159 @@
+// One account, created only on budget.open.
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "store"
+import "sync"
+import "views"
+
+struct ScaleSession {
+  rt : effect::Runtime
+  db : sql::Sql
+  core : sync::ClientCore
+  fixture_replies : Map[String, Map[String, Bytes]]
+  fixture_unanswered : Map[String, Array[String]]
+  live : Bool
+  direct_sql : Option[gate_session::GateSql]
+}
+
+fn ScaleSession::close(self : ScaleSession) -> Unit {
+  self.core.stop()
+  if let Some(gs) = self.direct_sql { gs.close() }
+}
+
+fn j_oi(j : base_codec::Json, k : String) -> Option[Int] {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+    _ => None
+  }
+}
+
+fn j_oi64(j : base_codec::Json, k : String) -> Option[Int64] {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+    _ => None
+  }
+}
+
+fn scale_open(args : base_codec::Json, world : World) -> Result[ScaleSession, String] {
+  let direct = if j_b(args, "direct") {
+    let path = j_s(args, "dbPath")
+    if path == "" { return Err("direct sqlite requires dbPath") }
+    Some(gate_session::GateSql::open(path)?)
+  } else { None }
+  let opened = scale_account(args, world, direct)
+  if opened is Err(_) && direct is Some(gs) { gs.close() }
+  opened
+}
+
+fn scale_account(args : base_codec::Json, world : World, direct : Option[gate_session::GateSql]) -> Result[ScaleSession, String] {
+  if let Some(gs) = direct {
+    let pragma = j_s(args, "pragma")
+    if pragma != "" { gs.exec(pragma)? }
+  }
+  let rt = match j_oi64(args, "startMs") {
+    Some(start) => effect::Runtime::new_at(None, start)
+    None => effect::Runtime::new()
+  }
+  let sh = scale_shell(rt, world, direct, j_oi(args, "randomSeed"))
+  let db = if j_b(args, "openAccount") {
+    match store::open_account_db(sh, "budget", slack_read=Some(sync::slack_read_item)) {
+      sql::SqlResult::Ok(h) => h.db
+      sql::SqlResult::Err(e) => return Err(e.to_string())
+    }
+  } else { match sql::Sql::open(sh, "budget") {
+    sql::SqlResult::Ok(db) => db
+    sql::SqlResult::Err(e) => return Err(e.to_string())
+  } }
+  let core = sync::ClientCore::new(j_s(args, "workspace"), j_s(args, "station"), rt, db, noop_transport(), fn() -> Unit {})
+  core.utc_offset_min = j_i(args, "offsetMin")
+  core.set_viewer(j_s(args, "email"), sub=j_s(args, "sub"), role="owner")
+  match base_codec::json_get(args, "online") {
+    Some(_) => {
+      let online = get_str_arr(args, "online")
+      core.set_choose_host(fn(st : String) -> Bool {
+        online.contains(st)
+      }, fn() -> Int64 { rt.now() })
+      match core.set_db_account_sub(j_s(args, "sub")) { Err(e) => return Err(e); Ok(_) => () }
+    }
+    None => ()
+  }
+  if let Some(raw) = base_codec::json_get(args, "me") {
+    // The cross-core fixture uses short workspace IDs, so supply what the cloud decoder yields.
+    let user = j_get(raw, "user")
+    let sub = j_s(user, "sub")
+    let email = j_s(args, "email")
+    let name = j_s(user, "name")
+    let workspaces : Array[sync::CloudWorkspaceRef] = []
+    for ws in get_arr(raw, "workspaces") {
+      workspaces.push(sync::CloudWorkspaceRef::{ id: j_s(ws, "id"), name: j_s(ws, "name"), role: j_s(ws, "role") })
+    }
+    let me = sync::CloudMe::{ sub, email, name, workspaces, relays: get_str_arr(raw, "relay_urls"), raw }
+    core.auth_store.register_account(views::StoredAccount::{
+      sub, email, name, picture: "", access: "fixture-access", refresh: "fixture-refresh", access_expires: 0L,
+    })
+    match core.commit_cloud_me(me, req_seq=1L, now_ms=rt.now()) {
+      Ok(true) => ()
+      Ok(false) => return Err("fixture account commit skipped")
+      Err(e) => return Err(e)
+    }
+  }
+  core.note_station_link(core.station, sync::ConnectionState::Connected)
+  // (times in words kept fresh as every host keeps them as it makes the core: `core.ts` `keepTime`)
+  core.keep_time()
+  // (started as the runtime starts it once signed in, `core_runtime`'s `core.start()`: the core is live)
+  let live = j_b(args, "live")
+  core.set_frame_driven(fn() -> Bool { live })
+  if live {
+    core.start()
+  }
+  Ok(ScaleSession::{ rt, db, core, live, direct_sql: direct, fixture_replies: Map::new(), fixture_unanswered: Map::new() })
+}
+
+/// Cold builds use the file directly. Replay asks the host so its WASM meter sees every statement.
+fn scale_shell(rt : effect::Runtime, world : World, direct : Option[gate_session::GateSql], random_seed : Option[Int]) -> shell::Shell {
+  let rng = match random_seed { Some(seed) => Some(effect::Rng::new(seed)); None => None }
+  shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if let Some(gs) = direct { return gs.answer(op, args) }
+      let req_line = base_codec::json_stringify(base_codec::json_obj([
+        ("sqlReq", base_codec::json_obj([
+          ("op", base_codec::json_str(op)),
+          ("args", args),
+        ])),
+      ]))
+      io_println(world, req_line)
+      match io_read_line(world) {
+        None => shell::AskResult::Err(shell::ShellError::{ message: "sqlite bridge eof" })
+        Some(reply_line) =>
+        match base_codec::json_parse(reply_line) {
+          base_codec::JsonParseResult::Err(e) =>
+          shell::AskResult::Err(shell::ShellError::{ message: "sqlite bridge bad json: " + e })
+          base_codec::JsonParseResult::Ok(j) =>
+          match base_codec::json_get(j, "err") {
+            Some(base_codec::Json::Str(emsg)) =>
+            shell::AskResult::Err(shell::ShellError::{ message: emsg })
+            _ =>
+            match base_codec::json_get(j, "ok") {
+              Some(v) => shell::AskResult::Ok(v)
+              None => shell::AskResult::Ok(base_codec::json_null())
+            }
+          }
+        }
+      }
+    },
+    fn(n : Int) -> Bytes {
+      let bytes = Bytes::new(n)
+      match rng {
+        Some(r) => {
+          for i in 0..<n { bytes[i] = r.below(256).to_byte() }
+        }
+        None => ()
+      }
+      bytes
+    },
+  )
+}

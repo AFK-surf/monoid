@@ -63,3 +63,34 @@ pub fn head_with_file_meta(head : Head, meta : Map[String,FileMeta]) -> base_cod
     _ => value
   }
 }
+
+/// Writes `head_with_file_meta`'s `fileMeta` field, if any, after `write_head_fields`, with no `Json` tree made.
+pub fn write_file_meta_field(sb : StringBuilder, meta : Map[String,FileMeta]) -> Unit {
+  if meta.length() == 0 { return }
+  sb.write_string(",\"fileMeta\":{")
+  let mut first = true
+  for hash in sort_strings(meta.keys()) {
+    let m = meta[hash]
+    if !first { sb.write_string(",") }
+    first = false
+    base_codec::json_write_string_to(sb,hash)
+    sb.write_string(":{\"origSha256\":")
+    base_codec::json_write_string_to(sb,m.orig_sha256)
+    // (`json_int64` writes any Int64 as its digits)
+    sb.write_string(",\"origSize\":" + m.orig_size.to_string() + ",\"storedSha256\":")
+    base_codec::json_write_string_to(sb,m.stored_sha256)
+    sb.write_string(",\"storedSize\":" + m.stored_size.to_string() + ",\"codec\":")
+    base_codec::json_write_string_to(sb,m.codec)
+    sb.write_string("}")
+  }
+  sb.write_string("}")
+}
+
+/// `json_stringify(head_with_file_meta(head, meta))`'s bytes, written straight out.
+pub fn head_with_file_meta_bytes(head : Head, meta : Map[String,FileMeta]) -> Bytes {
+  let sb = StringBuilder::new()
+  write_head_fields(sb,head)
+  write_file_meta_field(sb,meta)
+  sb.write_string("}")
+  sb.to_bytes()
+}

@@ -1,4 +1,5 @@
 import "base_codec"
+import "session_state"
 import "sql"
 import "store"
 
@@ -69,15 +70,15 @@ fn marks_unsent_raw_of(rec : Option[store::ChatRecord], th : Int) -> MarksUnsent
     None => base_codec::Json::Null
   }
   let id = match rec { Some(r) => r.id; None => "" }
-  let raw_live = rec.is_some() && !j_bool(raw, "archived") && !is_led_subchat(raw)
+  let raw_live = rec.is_some() && !json_is_archived(raw) && !is_led_subchat(raw)
   MarksUnsentRaw::{
     id,
     session: j_opt_str(raw, "session").unwrap_or(id),
     change_thread: j_opt_int(raw, "thread").unwrap_or(th),
-    title: j_opt_str_any(raw, "title").unwrap_or(""),
+    title: given_title_of(raw).unwrap_or(""),
     at: j_opt_int64(raw, "lastActiveAt").unwrap_or(0L),
     mine: j_bool(raw, "mine"),
-    watch: has_active_watch(j_arr(raw, "agents")),
+    watch: session_state::has_active_watch(session_state::raw_sessions_of_row(raw)),
     raw_live,
   }
 }
@@ -415,6 +416,7 @@ fn MarksMemo::outbox_summary_delta(
     let is_failed = failed_threads.contains(th)
     let is_active = active_threads.contains(th)
     let sent_max = st_sent_in.get(th).unwrap_or(0)
+    let reach = match self.active_reach_by_station.get(st_addr) { Some(m) => m.get(th).unwrap_or(0); None => 0 }
     let mut seen_failed = false
     match st.by_thread.get(th) {
       Some(xs) => {
@@ -423,16 +425,17 @@ fn MarksMemo::outbox_summary_delta(
           let _ = row_contrib(d, row, false, false, false, false, -1)
           if st_changing.being_archived(row.id, row.session, row.change_thread) { continue }
           if is_failed { seen_failed = true }
-          let settled = st_changing.card_settled(row.id, row.session, row.change_thread, row.decision_seq)
-          let sent_after = match row.decision_seq {
-            Some(cseq) => sent_max > cseq
-            None => false
+          let settled = self.ask_row_settled(row) || st_changing.card_settled(row.id, row.session, row.change_thread, row.decision_seq)
+          // (words on their way answer only a card they were sent after: `marks_row_inputs`)
+          let answered = match row.decision_seq {
+            Some(cseq) => sent_max > cseq || reach > cseq
+            None => is_active
           }
           let is_fg = match row.failure {
             Some(fk) => fg_set.contains(fk)
             None => false
           }
-          let _ = row_contrib(d, row, is_failed, is_active || sent_after, settled, is_fg, 1)
+          let _ = row_contrib(d, row, is_failed, answered, settled, is_fg, 1)
         }
       }
       None => ()
@@ -622,5 +625,50 @@ fn MarksMemo::outbox_summary_delta(
       self.outbox_summary_by_station.set(st_addr, cache)
       (cache.delta, cache.outbox_threads, None)
     }
+  }
+}
+
+/// What a message on its way (`m`, as its outbox keeps it) answers: every card before the seq this says, 0 none
+/// (`answered_here.pion` `outbox_answers`, but for a quote, which a card's row here does not name).
+fn marks_outbox_reach(m : base_codec::Json) -> Int {
+  match j_opt_int(m, "seq") {
+    Some(n) => return n
+    None => ()
+  }
+  let after = j_opt_int(m, "after").unwrap_or(0)
+  if j_bool(m, "afterKnown") || after > 0 { after + 1 } else { 2147483647 }
+}
+
+/// `th`'s reach of station `st` put in `m` (0 lets it go); whether it moved.
+fn marks_reach_put(m : Map[String, Map[Int, Int]], st : String, th : Int, reach : Int) -> Bool {
+  let was = match m.get(st) { Some(ths) => ths.get(th).unwrap_or(0); None => 0 }
+  if was == reach { return false }
+  if reach == 0 {
+    match m.get(st) {
+      Some(ths) => { ths.remove(th); if ths.length() == 0 { m.remove(st) } }
+      None => ()
+    }
+  } else {
+    match m.get(st) {
+      Some(ths) => ths.set(th, reach)
+      None => {
+        let ths : Map[Int, Int] = Map::new()
+        ths.set(th, reach)
+        m.set(st, ths)
+      }
+    }
+  }
+  true
+}
+
+fn marks_reach_same(a : Option[Map[Int, Int]], b : Option[Map[Int, Int]]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => {
+      if x.length() != y.length() { return false }
+      for k in x.keys() { if y.get(k) != x.get(k) { return false } }
+      true
+    }
+    _ => false
   }
 }

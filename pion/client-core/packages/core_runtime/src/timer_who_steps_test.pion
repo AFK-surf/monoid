@@ -1,0 +1,105 @@
+// What a turn's `timer` step is said as (`drain.pion` `tick_noted`): the names of the core's timers that ran in it
+// (`sync`'s `pair_after`, `note_timer_who`), each once, joined by `+`; none where no named timer ran, and never the
+// name of one that ran in an earlier turn or ahead of a task of its own.
+
+import "base_codec"
+
+fn tws_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("timer who steps: " + msg)
+  }
+}
+
+/// The turn's steps as `core.held` says them: each name's own ms.
+fn tws_turn(sess : RuntimeSession) -> Map[String, Int64] {
+  let out : Map[String, Int64] = Map::new()
+  match sess.telemetry.steps.turn_top(0L, 64) {
+    base_codec::Json::Arr(items) => {
+      for it in items {
+        match (base_codec::json_get(it, "step"), base_codec::json_get(it, "ms")) {
+          (Some(base_codec::Json::Str(name)), Some(base_codec::Json::Num(ms, _))) => out.set(name, ms.to_int64())
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn tws_session(h : Harness) -> RuntimeSession {
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  set_current_session(Some(sess))
+  pion_rt_test_set_queued(0L, 0L)
+  let _ = pion_core_runtime_on_wake()
+  sess
+}
+
+/// A named timer of the core's as `pair_after` sets it: its name told as it fires, then `ms` µs×1000 of work.
+fn tws_timer(h : Harness, sess : RuntimeSession, who : String, work_ms : Int64) -> Unit {
+  h.rt.after_with(0, fn() -> Unit {
+    sess.core.note_timer_who(who)
+    pion_rt_test_set_mono_us(pion_core_mono_us() + work_ms * 1000L)
+  }, true, who)
+}
+
+test "timer who steps: a slow named timer is said by its name, two of one instant joined" {
+  let h = Harness::new()
+  let sess = tws_session(h)
+  tws_timer(h, sess, "own lock", 5L)
+  tws_timer(h, sess, "own lock once", 2L)
+  let _ = pion_core_runtime_on_wake()
+  pion_rt_test_set_mono_us(0L)
+  let turn = tws_turn(sess)
+  let names = turn.keys()
+  tws_must(turn.get("timer:own lock+own lock once") == Some(7L), "the timers named: " + names.join(", "))
+  for n in names {
+    tws_must(n != "timer", "no unnamed timer step: " + names.join(", "))
+  }
+  stop_runtime_session(sess)
+}
+
+test "timer who steps: a timer named in an earlier turn never names a later one's" {
+  let h = Harness::new()
+  let sess = tws_session(h)
+  // (a named timer under a millisecond: its name left untaken by its turn)
+  tws_timer(h, sess, "own lock", 0L)
+  let _ = pion_core_runtime_on_wake()
+  // (the next turn's slow timer names nobody)
+  h.rt.after_with(0, fn() -> Unit { pion_rt_test_set_mono_us(pion_core_mono_us() + 4000L) }, true, "unnamed")
+  let _ = pion_core_runtime_on_wake()
+  pion_rt_test_set_mono_us(0L)
+  let turn = tws_turn(sess)
+  let names = turn.keys()
+  tws_must(turn.get("timer") == Some(4L), "said as the timers' step alone: " + names.join(", "))
+  for n in names {
+    tws_must(!n.contains("own lock"), "the earlier name not carried over: " + names.join(", "))
+  }
+  stop_runtime_session(sess)
+}
+
+/// `s` said `n` times.
+fn tws_run(s : String, n : Int) -> String {
+  let mut out = ""
+  for _ in 0..<n {
+    out = out + s
+  }
+  out
+}
+
+test "timer who steps: names of several slots join each once, within the bound" {
+  let mut out = "a+b"
+  for who in "a+c".split("+") {
+    out = sync::timer_who_join(out, who)
+  }
+  tws_must(out == "a+b+c", "each name once: " + out)
+  let long = tws_run("x", 60)
+  let mut two = sync::timer_who_join("", long)
+  for who in (long + "+" + tws_run("y", 40)).split("+") {
+    two = sync::timer_who_join(two, who)
+  }
+  tws_must(two == long, "a name past the bound left out: " + two.length().to_string())
+  tws_must(sync::timer_who_join("", tws_run("z", 120)).length() == 96, "a first name cut to the bound")
+}

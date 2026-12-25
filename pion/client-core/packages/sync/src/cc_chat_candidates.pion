@@ -49,6 +49,7 @@ fn ChatTargets::hold(self : ChatTargets, id : Int64, held : Bool) -> Unit {
 /// None selects the ordered chat bucket. A missing row may match even
 /// an already resolved target via a lookup of its current session.
 pub fn ClientCore::chat_tally_candidates(self : ClientCore, t : ChatTally) -> Option[Array[Int64]] {
+  if !t.chat_all && t.overlay_station.is_some() { return None }
   if !t.chat || t.chat_all || t.scopes.length() == 0 { return Some([]) }
   for sc in t.scopes { if sc.has_unfound_ids { return None } }
   if t.non_row_touch { return Some([]) }

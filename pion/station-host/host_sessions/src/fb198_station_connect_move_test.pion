@@ -1,0 +1,574 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_jobs"
+import "station_mesh"
+import "station_sys"
+
+fn fb198_write_config(data : String, connects : Array[base_codec::Json]) -> Unit {
+  let cfg = base_codec::json_obj([("connects", base_codec::json_arr(connects))])
+  debug_assert(
+    station_sys::write_file_atomic(data + "/config.json", (base_codec::json_stringify(cfg) + "\n").to_bytes(), mode=384),
+    "write config.json",
+  )
+}
+
+// Commit each fixture before the other station reads it, with one journal sync per batch.
+fn fb198_seed(db : sql_db::Db, sql : String) -> Result[Unit, sql_db::SqlError] {
+  db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(sql) })
+}
+
+fn fb198_seed_move_db(data : String) -> sql_db::Db {
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(
+    fb198_seed(db,
+      "CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, archived_at INTEGER, came_from TEXT); " +
+      "CREATE TABLE threads (id INTEGER PRIMARY KEY, surface TEXT, channel TEXT, thread_ts TEXT); " +
+      "CREATE TABLE thread_sessions (thread INTEGER, session TEXT, connect TEXT, left_at INTEGER); " +
+      "CREATE TABLE handed_over (session TEXT PRIMARY KEY, station TEXT, ws TEXT, thread INTEGER, there INTEGER, at INTEGER); " +
+      "CREATE TABLE connect_threads (connect TEXT, channel TEXT, thread_ts TEXT, station TEXT, PRIMARY KEY (connect, channel, thread_ts));",
+    ).is_ok(),
+    "seed move db ddl",
+  )
+  db
+}
+
+fn fb198_peer_req(peer : String, ws : String, body : base_codec::Json) -> host_mesh::PeerRequest {
+  let plane = host_mesh::PlaneInbox::new()
+  host_mesh::PeerRequest::local(ws, peer, base_codec::json_stringify(body), plane)
+}
+
+fn fb198_hand_out(w : World, data : String, here : String, home : String, to : String, ws : String, keys : Array[String]) -> host_upkeep::HandOut {
+  host_upkeep::HandOut::{
+    data,
+    here,
+    home,
+    id: "h-fb198",
+    to,
+    to_name: to,
+    ws,
+    keys,
+    lang: host_upkeep::config_lang(w, data),
+    stopped_for: "",
+    no_history: false,
+  }
+}
+
+test "FB-198: Station-hosted routed Feishu and Slack move H -> B -> C -> H with caps, remote-connects, and CAS routes" (w : World) {
+  station_sys::set_world(w)
+  let dir_h = rc_test_dir("fb198-h")
+  let dir_b = rc_test_dir("fb198-b")
+  let dir_c = rc_test_dir("fb198-c")
+
+  // Host station st-h runs a routed Slack connect (explicit ws) and a routed Feishu connect (home ws default).
+  fb198_write_config(dir_h, [
+    base_codec::json_obj([
+      ("id", base_codec::json_str("sl-1")),
+      ("kind", base_codec::json_str("slack")),
+      ("workspace", base_codec::json_str("ws-1")),
+      ("mode", base_codec::json_str("multi-session")),
+      ("enabled", base_codec::json_bool(true)),
+      ("name", base_codec::json_str("Slack Bot")),
+    ]),
+    base_codec::json_obj([
+      ("id", base_codec::json_str("fs-1")),
+      ("kind", base_codec::json_str("feishu")),
+      ("mode", base_codec::json_str("threads")),
+      ("enabled", base_codec::json_bool(true)),
+      ("name", base_codec::json_str("Feishu Bot")),
+      ("feishu", base_codec::json_obj([("botOpenId", base_codec::json_str("ou_bot_fs1"))])),
+    ]),
+  ])
+  let db_h = fb198_seed_move_db(dir_h)
+  debug_assert(
+    fb198_seed(db_h,
+      "INSERT INTO sessions VALUES ('s-sl','ws-1',NULL,NULL),('s-fs',NULL,NULL,NULL); " +
+      "INSERT INTO threads VALUES (1,'slack:T_TEAM','C1','100.1'),(2,'feishu:oc_org','oc_1','om_1'); " +
+      "INSERT INTO thread_sessions VALUES (1,'s-sl','sl-1',NULL),(2,'s-fs','fs-1',NULL);",
+    ).is_ok(),
+    "seed st-h chats",
+  )
+
+  let lang_h = host_upkeep::config_lang(w, dir_h)
+  // 1. Source st-h packs described for Slack & Feishu routed connects.
+  let packed_sl = match pack_chat_connects_described(dir_h, "st-h", "ws-1", "ws-1", lang_h, "s-sl", [("sl-1", "slack:T_TEAM")]) {
+    Ok(v) => v
+    Err(e) => panic("pack slack failed: " + e)
+  }
+  debug_assert(packed_sl.length() == 1, "one slack described entry")
+  debug_assert(field(packed_sl[0], "station") == "st-h", "station is host st-h")
+  debug_assert(field(prop(packed_sl[0], "known"), "id") == "sl-1" && field(prop(packed_sl[0], "known"), "origin") == "st-h", "known sl-1@st-h")
+  debug_assert(field(prop(packed_sl[0], "described"), "team") == "T_TEAM", "surface team extracted")
+
+  let packed_fs = match pack_chat_connects_described(dir_h, "st-h", "ws-1", "ws-1", lang_h, "s-fs", [("fs-1", "feishu:oc_org")]) {
+    Ok(v) => v
+    Err(e) => panic("pack feishu failed: " + e)
+  }
+  debug_assert(packed_fs.length() == 1, "one feishu described entry")
+  debug_assert(field(prop(packed_fs[0], "described"), "kind") == "feishu", "feishu kind")
+  debug_assert(field(prop(packed_fs[0], "described"), "botUserId") == "ou_bot_fs1", "feishu botUserId kept")
+
+  // Fail-closed capability negotiation: old destination without stationConnectors is rejected.
+  debug_assert(
+    check_connects_handover_caps(packed_sl, base_codec::json_obj([("ok", base_codec::json_bool(true))])).is_err(),
+    "missing stationConnectors must fail closed",
+  )
+  debug_assert(
+    check_connects_handover_caps(packed_sl, base_codec::json_obj([("stationConnectors", base_codec::json_bool(true))])).is_ok(),
+    "stationConnectors: true accepted",
+  )
+
+  // 2. Destination st-b receives handover.begin: learns remote-connects.json and rewrites sl-1 -> sl-1@st-h, fs-1 -> fs-1@st-h.
+  let begin_hb = base_codec::json_obj([
+    ("workspace", base_codec::json_str("ws-1")),
+    ("origin", base_codec::json_str("st-h")),
+    ("described", base_codec::json_arr([packed_sl[0], packed_fs[0]])),
+    ("connects", base_codec::json_obj([])),
+  ])
+  let (prep_b, has_hub_b, has_station_b) = match hub_handover_in_with(dir_b, "st-b", "ws-1", fb198_peer_req("st-h", "ws-1", begin_hb), fn(_) { panic("hub must not be called") }) {
+    Ok(Some(res)) => res
+    Ok(None) => panic("expected Some prepared req on st-b")
+    Err(e) => panic("hub_handover_in_with st-b failed: " + e)
+  }
+  debug_assert(!has_hub_b && has_station_b, "only stationConnectors cap set")
+  let req_b = match base_codec::json_parse(prep_b.request) { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(field(prop(req_b, "connects"), "sl-1") == "sl-1@st-h", "sl-1 rewritten to sl-1@st-h")
+  debug_assert(field(prop(req_b, "connects"), "fs-1") == "fs-1@st-h", "fs-1 rewritten to fs-1@st-h")
+  match remote_connect_of(dir_b, "sl-1@st-h") {
+    Some((st, d)) => debug_assert(st == "st-h" && field(d, "kind") == "slack", "st-b learned sl-1@st-h")
+    None => panic("st-b missing remote connect sl-1@st-h")
+  }
+  match remote_connect_of(dir_b, "fs-1@st-h") {
+    Some((st, d)) => debug_assert(st == "st-h" && field(d, "kind") == "feishu", "st-b learned fs-1@st-h")
+    None => panic("st-b missing remote connect fs-1@st-h")
+  }
+
+  // 3. Host st-h runs routes callback (H -> B): updates local connect_threads via CAS to st-b.
+  let out_hb = fb198_hand_out(w, dir_h, "st-h", "", "st-b", "ws-1", ["s-sl", "s-fs"])
+  debug_assert(
+    handover_routes_with(
+      out_hb,
+      db_h,
+      "ws-1",
+      fn(_, _) { panic("no hub") },
+      fn(_, _, _, _, _, _) { panic("no hub") },
+      fn(_, _, _) { panic("local host must not call peer") },
+    ).is_ok(),
+    "local routes CAS H -> B",
+  )
+  match db_h.first("SELECT station FROM connect_threads WHERE connect='sl-1' AND channel='C1' AND thread_ts='100.1'", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "station") == "st-b", "sl-1 routed to st-b")
+    _ => panic("sl-1 route missing on st-h")
+  }
+  match db_h.first("SELECT station FROM connect_threads WHERE connect='fs-1' AND channel='oc_1' AND thread_ts='om_1'", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "station") == "st-b", "fs-1 routed to st-b")
+    _ => panic("fs-1 route missing on st-h")
+  }
+
+  // 4. Chained move st-b -> st-c: st-b packs remote-hosted described, st-c learns it, st-b routes CAS on st-h.
+  let db_b = fb198_seed_move_db(dir_b)
+  debug_assert(
+    fb198_seed(db_b,
+      "INSERT INTO sessions VALUES ('s-sl','ws-1',NULL,NULL); " +
+      "INSERT INTO threads VALUES (10,'slack:T_TEAM','C1','100.1'); " +
+      "INSERT INTO thread_sessions VALUES (10,'s-sl','sl-1@st-h',NULL);",
+    ).is_ok(),
+    "seed st-b chat",
+  )
+  let packed_bc = match pack_chat_connects_described(dir_b, "st-b", "ws-1", "ws-1", lang_h, "s-sl", [("sl-1@st-h", "slack:T_TEAM")]) {
+    Ok(v) => v
+    Err(e) => panic("pack B->C failed: " + e)
+  }
+  debug_assert(field(packed_bc[0], "station") == "st-h", "host station stays st-h")
+  let begin_bc = base_codec::json_obj([
+    ("workspace", base_codec::json_str("ws-1")),
+    ("origin", base_codec::json_str("st-b")),
+    ("described", base_codec::json_arr(packed_bc)),
+    ("connects", base_codec::json_obj([])),
+  ])
+  let (prep_c, _, has_station_c) = match hub_handover_in_with(dir_c, "st-c", "ws-1", fb198_peer_req("st-b", "ws-1", begin_bc), fn(_) { panic("no hub") }) {
+    Ok(Some(res)) => res
+    _ => panic("expected Some prepared req on st-c")
+  }
+  debug_assert(has_station_c, "st-c sets stationConnectors")
+  let req_c = match base_codec::json_parse(prep_c.request) { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(field(prop(req_c, "connects"), "sl-1@st-h") == "sl-1@st-h", "sl-1@st-h preserved on st-c")
+  debug_assert(remote_connect_of(dir_c, "sl-1@st-h").is_some(), "st-c learned sl-1@st-h")
+
+  let out_bc = fb198_hand_out(w, dir_b, "st-b", "ws-1", "st-c", "ws-1", ["s-sl"])
+  let mut peer_calls_bc = 0
+  debug_assert(
+    handover_routes_with(
+      out_bc,
+      db_b,
+      "ws-1",
+      fn(_, _) { panic("no hub") },
+      fn(_, _, _, _, _, _) { panic("no hub") },
+      fn(ws : String, target_st : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+        debug_assert(target_st == "st-h", "connect.route sent to host st-h")
+        peer_calls_bc += 1
+        handle_connect_route_db(db_h, dir_h, "st-h", Some("ws-1"), "st-b", ws, false, false, req)
+      },
+    ).is_ok(),
+    "remote routes CAS B -> C",
+  )
+  debug_assert(peer_calls_bc == 2, "read + CAS write sent to st-h")
+  match db_h.first("SELECT station FROM connect_threads WHERE connect='sl-1' AND channel='C1' AND thread_ts='100.1'", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "station") == "st-c", "sl-1 routed to st-c")
+    _ => panic("sl-1 route missing after B->C")
+  }
+
+  // 5. Return to host st-c -> st-h: st-h does NOT write remote-connects.json, rewrites sl-1@st-h -> sl-1, and clears connect_threads!
+  let db_c = fb198_seed_move_db(dir_c)
+  debug_assert(
+    fb198_seed(db_c,
+      "INSERT INTO sessions VALUES ('s-sl','ws-1',NULL,NULL); " +
+      "INSERT INTO threads VALUES (20,'slack:T_TEAM','C1','100.1'); " +
+      "INSERT INTO thread_sessions VALUES (20,'s-sl','sl-1@st-h',NULL);",
+    ).is_ok(),
+    "seed st-c chat",
+  )
+  let packed_ch = match pack_chat_connects_described(dir_c, "st-c", "ws-1", "ws-1", lang_h, "s-sl", [("sl-1@st-h", "slack:T_TEAM")]) {
+    Ok(v) => v
+    Err(e) => panic("pack C->H failed: " + e)
+  }
+  let begin_ch = base_codec::json_obj([
+    ("workspace", base_codec::json_str("ws-1")),
+    ("origin", base_codec::json_str("st-c")),
+    ("described", base_codec::json_arr(packed_ch)),
+    ("connects", base_codec::json_obj([])),
+  ])
+  let (prep_h, _, has_station_h) = match hub_handover_in_with(dir_h, "st-h", "ws-1", fb198_peer_req("st-c", "ws-1", begin_ch), fn(_) { panic("no hub") }) {
+    Ok(Some(res)) => res
+    _ => panic("expected Some prepared req on st-h return")
+  }
+  debug_assert(has_station_h, "st-h return sets stationConnectors")
+  let req_h = match base_codec::json_parse(prep_h.request) { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(field(prop(req_h, "connects"), "sl-1@st-h") == "sl-1", "sl-1@st-h rewritten back to local sl-1")
+  debug_assert(remote_connect_of(dir_h, "sl-1").is_none() && remote_connect_of(dir_h, "sl-1@st-h").is_none(), "st-h must not write remote-connects.json")
+
+  let out_ch = fb198_hand_out(w, dir_c, "st-c", "ws-1", "st-h", "ws-1", ["s-sl"])
+  debug_assert(
+    handover_routes_with(
+      out_ch,
+      db_c,
+      "ws-1",
+      fn(_, _) { panic("no hub") },
+      fn(_, _, _, _, _, _) { panic("no hub") },
+      fn(ws : String, target_st : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+        debug_assert(target_st == "st-h", "return connect.route sent to host st-h")
+        handle_connect_route_db(db_h, dir_h, "st-h", Some("ws-1"), "st-c", ws, false, false, req)
+      },
+    ).is_ok(),
+    "remote routes CAS C -> H",
+  )
+  match db_h.first("SELECT station FROM connect_threads WHERE connect='sl-1' AND channel='C1' AND thread_ts='100.1'", []) {
+    Ok(None) => ()
+    _ => panic("connect_threads row must be deleted on return to host st-h")
+  }
+
+  db_h.close()
+  db_b.close()
+  db_c.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_h)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_c)
+}
+
+test "FB-198: routes callback idempotent replay and CAS conflict rejection" (w : World) {
+  station_sys::set_world(w)
+  let dir_h = rc_test_dir("fb198-idem-h")
+  let dir_b = rc_test_dir("fb198-idem-b")
+
+  fb198_write_config(dir_h, [
+    base_codec::json_obj([
+      ("id", base_codec::json_str("sl-1")),
+      ("kind", base_codec::json_str("slack")),
+      ("workspace", base_codec::json_str("ws-1")),
+      ("mode", base_codec::json_str("multi-session")),
+      ("enabled", base_codec::json_bool(true)),
+    ]),
+  ])
+  let db_h = fb198_seed_move_db(dir_h)
+  debug_assert(
+    fb198_seed(db_h,
+      "INSERT INTO sessions VALUES ('s-sl','ws-1',NULL,NULL); " +
+      "INSERT INTO threads VALUES (1,'slack:T1','C1','1.1'); " +
+      "INSERT INTO thread_sessions VALUES (1,'s-sl','sl-1',NULL); " +
+      "INSERT INTO connect_threads VALUES ('sl-1','C1','1.1','st-b');",
+    ).is_ok(),
+    "seed already at st-b",
+  )
+
+  // Local host idempotent replay: already at st-b -> succeeds as no-op.
+  let out_hb = fb198_hand_out(w, dir_h, "st-h", "ws-1", "st-b", "ws-1", ["s-sl"])
+  debug_assert(
+    handover_routes_with(out_hb, db_h, "ws-1", fn(_, _) { panic("no hub") }, fn(_, _, _, _, _, _) { panic("no hub") }, fn(_, _, _) { panic("no peer") }).is_ok(),
+    "local idempotent replay skipped",
+  )
+
+  // Local host conflict: owned by st-x -> errors.
+  debug_assert(db_h.exec("UPDATE connect_threads SET station='st-x' WHERE connect='sl-1'").is_ok(), "set owner st-x")
+  debug_assert(
+    handover_routes_with(out_hb, db_h, "ws-1", fn(_, _) { panic("no hub") }, fn(_, _, _, _, _, _) { panic("no hub") }, fn(_, _, _) { panic("no peer") }).is_err(),
+    "local conflict with st-x must fail",
+  )
+
+  // Remote host idempotent replay & conflict.
+  let desc = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("mode", base_codec::json_str("multi-session")),
+  ])
+  debug_assert(remote_connect_learn(dir_b, "sl-1@st-h", "st-h", desc).is_ok(), "learn on st-b")
+  let db_b = fb198_seed_move_db(dir_b)
+  debug_assert(
+    fb198_seed(db_b,
+      "INSERT INTO sessions VALUES ('s-sl','ws-1',NULL,NULL); " +
+      "INSERT INTO threads VALUES (1,'slack:T1','C1','1.1'); " +
+      "INSERT INTO thread_sessions VALUES (1,'s-sl','sl-1@st-h',NULL);",
+    ).is_ok(),
+    "seed st-b",
+  )
+  let out_bc = fb198_hand_out(w, dir_b, "st-b", "ws-1", "st-c", "ws-1", ["s-sl"])
+
+  // Already at st-c -> skips after read (only 1 RPC, no CAS write).
+  debug_assert(db_h.exec("UPDATE connect_threads SET station='st-c' WHERE connect='sl-1'").is_ok(), "set owner st-c")
+  let mut calls = 0
+  debug_assert(
+    handover_routes_with(
+      out_bc,
+      db_b,
+      "ws-1",
+      fn(_, _) { panic("no hub") },
+      fn(_, _, _, _, _, _) { panic("no hub") },
+      fn(ws : String, _st : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+        calls += 1
+        handle_connect_route_db(db_h, dir_h, "st-h", Some("ws-1"), "st-b", ws, false, false, req)
+      },
+    ).is_ok(),
+    "remote idempotent replay succeeds",
+  )
+  debug_assert(calls == 1, "idempotent replay only performs read")
+
+  // Owned by st-x -> errors.
+  debug_assert(db_h.exec("UPDATE connect_threads SET station='st-x' WHERE connect='sl-1'").is_ok(), "set owner st-x")
+  debug_assert(
+    handover_routes_with(
+      out_bc,
+      db_b,
+      "ws-1",
+      fn(_, _) { panic("no hub") },
+      fn(_, _, _, _, _, _) { panic("no hub") },
+      fn(ws : String, _st : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+        handle_connect_route_db(db_h, dir_h, "st-h", Some("ws-1"), "st-b", ws, false, false, req)
+      },
+    ).is_err(),
+    "remote conflict with st-x must fail",
+  )
+
+  db_h.close()
+  db_b.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_h)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
+}
+
+test "FB-198: non-routed single-session and Telegram/Group/Comma stay refused while routed Station connects pass platform_chats" (w : World) {
+  station_sys::set_world(w)
+  let dir = rc_test_dir("fb198-elig")
+  fb198_write_config(dir, [
+    base_codec::json_obj([("id", base_codec::json_str("sl-ok")), ("kind", base_codec::json_str("slack")), ("workspace", base_codec::json_str("ws-1")), ("mode", base_codec::json_str("multi-session"))]),
+    base_codec::json_obj([("id", base_codec::json_str("sl-single")), ("kind", base_codec::json_str("slack")), ("workspace", base_codec::json_str("ws-1")), ("mode", base_codec::json_str("single-session"))]),
+    base_codec::json_obj([("id", base_codec::json_str("tg-1")), ("kind", base_codec::json_str("telegram")), ("workspace", base_codec::json_str("ws-1")), ("mode", base_codec::json_str("threads"))]),
+    base_codec::json_obj([("id", base_codec::json_str("grp-1")), ("kind", base_codec::json_str("group")), ("workspace", base_codec::json_str("ws-1")), ("mode", base_codec::json_str("threads"))]),
+    base_codec::json_obj([("id", base_codec::json_str("cm-1")), ("kind", base_codec::json_str("comma")), ("workspace", base_codec::json_str("ws-1")), ("mode", base_codec::json_str("threads"))]),
+    base_codec::json_obj([("id", base_codec::json_str("sl-other-ws")), ("kind", base_codec::json_str("slack")), ("workspace", base_codec::json_str("ws-2")), ("mode", base_codec::json_str("multi-session"))]),
+  ])
+
+  let base_lang = host_upkeep::config_lang(w, dir)
+  let lang_en = base_lang.in_lang("en")
+  let lang_zh = base_lang.in_lang("zh")
+  // Verify exact station.move.why.connectFirst text for single-session and telegram in both en and zh.
+  let exp_single_en = lang_en.tr("station.move.why.connectFirst", [("chat", "Demo Chat"), ("connect", "sl-single"), ("kind", lang_en.tr("station.move.why.oneSession", []))])
+  let exp_single_zh = lang_zh.tr("station.move.why.connectFirst", [("chat", "演示对话"), ("connect", "sl-single"), ("kind", lang_zh.tr("station.move.why.oneSession", []))])
+  match pack_chat_connects_described(dir, "st-h", "ws-1", "ws-1", lang_en, "Demo Chat", [("sl-single", "slack:T1")]) {
+    Err(e) => debug_assert(e == exp_single_en, "single-session en exact connectFirst: " + e)
+    Ok(_) => panic("expected err for single-session en")
+  }
+  match pack_chat_connects_described(dir, "st-h", "ws-1", "ws-1", lang_zh, "演示对话", [("sl-single", "slack:T1")]) {
+    Err(e) => debug_assert(e == exp_single_zh, "single-session zh exact connectFirst: " + e)
+    Ok(_) => panic("expected err for single-session zh")
+  }
+  let exp_tg_en = lang_en.tr("station.move.why.connectFirst", [("chat", "Demo Chat"), ("connect", "tg-1"), ("kind", "telegram")])
+  let exp_tg_zh = lang_zh.tr("station.move.why.connectFirst", [("chat", "演示对话"), ("connect", "tg-1"), ("kind", "telegram")])
+  match pack_chat_connects_described(dir, "st-h", "ws-1", "ws-1", lang_en, "Demo Chat", [("tg-1", "telegram")]) {
+    Err(e) => debug_assert(e == exp_tg_en, "telegram en exact connectFirst: " + e)
+    Ok(_) => panic("expected err for telegram en")
+  }
+  match pack_chat_connects_described(dir, "st-h", "ws-1", "ws-1", lang_zh, "演示对话", [("tg-1", "telegram")]) {
+    Err(e) => debug_assert(e == exp_tg_zh, "telegram zh exact connectFirst: " + e)
+    Ok(_) => panic("expected err for telegram zh")
+  }
+  debug_assert(!connect_chat_movable_in_whole_move(dir, "ws-1", "sl-ok"), "local connect still refused in whole move")
+
+  // Remote-hosted routed Station connect (sl-1@st-h in remote-connects.json) passes platform_chats.
+  let remote_desc = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("mode", base_codec::json_str("multi-session")),
+  ])
+  debug_assert(remote_connect_learn(dir, "sl-1@st-h", "st-h", remote_desc).is_ok(), "learn remote routed connect")
+  debug_assert(connect_chat_movable_in_whole_move(dir, "ws-1", "sl-1@st-h"), "remote routed connect movable in whole move")
+
+  let db = fb198_seed_move_db(dir)
+  debug_assert(
+    fb198_seed(db,
+      "INSERT INTO sessions VALUES ('s-remote','ws-1',NULL,NULL); " +
+      "INSERT INTO threads VALUES (1,'slack:T1','C1','1.1'); " +
+      "INSERT INTO thread_sessions VALUES (1,'s-remote','sl-1@st-h',NULL);",
+    ).is_ok(),
+    "seed remote routed chat",
+  )
+  debug_assert(platform_chats(dir, "ws-1", "ws-1") is Null, "platform_chats passes remote-hosted routed Station connect")
+
+  // Locally-hosted Station connect chats (archived or active) remain refused in whole move (`whole-move.test.ts:32,112`),
+  // while single-chat pack_chat_connects_described allows them (FB-198).
+  debug_assert(pack_chat_connects_described(dir, "st-h", "ws-1", "ws-1", lang_en, "Demo Chat", [("sl-ok", "slack:T1")]).is_ok(), "single-chat move allows local routed connect")
+  debug_assert(
+    fb198_seed(db,
+      "INSERT INTO sessions VALUES ('s-local-arch','ws-1',12345,NULL); " +
+      "INSERT INTO threads VALUES (2,'slack:T1','C2','2.1'); " +
+      "INSERT INTO thread_sessions VALUES (2,'s-local-arch','sl-ok',NULL);",
+    ).is_ok(),
+    "seed archived local routed chat",
+  )
+  let refused_local = platform_chats(dir, "ws-1", "ws-1")
+  debug_assert(field(refused_local, "item") == "chats s-local-arch" && field(refused_local, "error") == PLATFORM_STAYS, "platform_chats refuses local connect chat")
+
+  // Local non-routed connects (Telegram/Comma/Weixin/Group/single-session) move before their chats in whole move
+  // (Node `station/src/move/connects.ts:91-103`), so `platform_chats` allows Telegram `tg-1`.
+  debug_assert(
+    fb198_seed(db,
+      "DELETE FROM thread_sessions WHERE session='s-local-arch'; DELETE FROM sessions WHERE key='s-local-arch'; " +
+      "INSERT INTO sessions VALUES ('s-tg','ws-1',NULL,NULL); " +
+      "INSERT INTO threads VALUES (3,'telegram','chat1','m1'); " +
+      "INSERT INTO thread_sessions VALUES (3,'s-tg','tg-1',NULL);",
+    ).is_ok(),
+    "seed telegram chat",
+  )
+  let tg_whole = platform_chats(dir, "ws-1", "ws-1")
+  debug_assert(tg_whole is Null, "platform_chats allows local non-routed telegram chat in whole move: " + base_codec::json_stringify(tg_whole))
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "FB-198: hand_with carries Station connect described, keeps jobs when chat already left, and return-to-host fails closed if local connect missing" (w : World) {
+  station_sys::set_world(w)
+  let dir = rc_test_dir("fb198-hand-with")
+  fb198_write_config(dir, [
+    base_codec::json_obj([
+      ("id", base_codec::json_str("sl-1")),
+      ("kind", base_codec::json_str("slack")),
+      ("workspace", base_codec::json_str("ws-1")),
+      ("mode", base_codec::json_str("multi-session")),
+    ]),
+    base_codec::json_obj([
+      ("id", base_codec::json_str("sl-other")),
+      ("kind", base_codec::json_str("slack")),
+      ("workspace", base_codec::json_str("ws-2")),
+      ("mode", base_codec::json_str("multi-session")),
+    ]),
+  ])
+  let db = fb198_seed_move_db(dir)
+  debug_assert(
+    fb198_seed(db,
+      "INSERT INTO sessions VALUES ('s-sl','ws-1',NULL,NULL); " +
+      "INSERT INTO threads VALUES (1,'slack:T9','C9','9.1'); " +
+      "INSERT INTO thread_sessions VALUES (1,'s-sl','sl-1',NULL);",
+    ).is_ok(),
+    "seed hand_with db",
+  )
+
+  let h = MoveHandle::new_inert(dir)
+  let lang = host_upkeep::config_lang(w, dir)
+
+  // Case 1: Failure before chat left -> restore_jobs IS called.
+  let mut restored_before = 0
+  let mut carried_count = 0
+  let r1 = h.hand_with(
+    dir,
+    "st-h",
+    "ws-1",
+    lang,
+    "st-b",
+    "B",
+    "ws-1",
+    "s-sl",
+    fn(_k : String) -> Result[Array[String], (String, Array[String])] { Ok(["job-1"]) },
+    fn(js : Array[String]) -> Unit { restored_before += js.length() },
+    fn(_o : host_upkeep::HandOut, carried : Array[base_codec::Json]) -> Result[Unit, String] {
+      carried_count = carried.length()
+      Err("begin rejected")
+    },
+    keys_override=Some(["s-sl"]),
+  )
+  debug_assert(r1.is_err() && carried_count == 1 && restored_before == 1, "restores kept jobs if chat stayed here")
+
+  // Case 2: Failure after chat left (handed_over present) -> restore_jobs is NOT called.
+  let mut restored_after = 0
+  let r2 = h.hand_with(
+    dir,
+    "st-h",
+    "ws-1",
+    lang,
+    "st-b",
+    "B",
+    "ws-1",
+    "s-sl",
+    fn(_k : String) -> Result[Array[String], (String, Array[String])] { Ok(["job-1"]) },
+    fn(js : Array[String]) -> Unit { restored_after += js.length() },
+    fn(_o : host_upkeep::HandOut, carried : Array[base_codec::Json]) -> Result[Unit, String] {
+      debug_assert(carried.length() == 1, "carried station connect")
+      debug_assert(db.exec("UPDATE sessions SET ws='handed:ws-1' WHERE key='s-sl'; INSERT INTO handed_over VALUES ('s-sl','st-b','ws-1',1,2,100);").is_ok(), "mark left")
+      Err("route CAS failed")
+    },
+    keys_override=Some(["s-sl"]),
+  )
+  debug_assert(r2.is_err() && restored_after == 0, "keeps jobs when routed chat already left")
+
+  // Return-to-host fail-closed when local connect is missing or in another workspace.
+  let bad_missing = base_codec::json_obj([
+    ("workspace", base_codec::json_str("ws-1")),
+    ("origin", base_codec::json_str("st-c")),
+    ("described", base_codec::json_arr([
+      base_codec::json_obj([
+        ("known", base_codec::json_obj([("id", base_codec::json_str("sl-missing")), ("origin", base_codec::json_str("st-h"))])),
+        ("station", base_codec::json_str("st-h")),
+        ("described", base_codec::json_obj([("kind", base_codec::json_str("slack")), ("workspace", base_codec::json_str("ws-1")), ("mode", base_codec::json_str("multi-session"))])),
+      ]),
+    ])),
+    ("connects", base_codec::json_obj([])),
+  ])
+  debug_assert(hub_handover_in_with(dir, "st-h", "ws-1", fb198_peer_req("st-c", "ws-1", bad_missing), fn(_) { panic("no hub") }).is_err(), "missing local connect fails closed")
+
+  let bad_ws = base_codec::json_obj([
+    ("workspace", base_codec::json_str("ws-1")),
+    ("origin", base_codec::json_str("st-c")),
+    ("described", base_codec::json_arr([
+      base_codec::json_obj([
+        ("known", base_codec::json_obj([("id", base_codec::json_str("sl-other")), ("origin", base_codec::json_str("st-h"))])),
+        ("station", base_codec::json_str("st-h")),
+        ("described", base_codec::json_obj([("kind", base_codec::json_str("slack")), ("workspace", base_codec::json_str("ws-1")), ("mode", base_codec::json_str("multi-session"))])),
+      ]),
+    ])),
+    ("connects", base_codec::json_obj([])),
+  ])
+  debug_assert(hub_handover_in_with(dir, "st-h", "ws-1", fb198_peer_req("st-c", "ws-1", bad_ws), fn(_) { panic("no hub") }).is_err(), "wrong-ws local connect fails closed")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

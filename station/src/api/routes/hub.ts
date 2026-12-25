@@ -1,3 +1,4 @@
+import { folderId } from "../../../../shared/folder-records.ts";
 import { modelSpeed } from "../../../../shared/model-speed.ts";
 // What the pages ask of the hub, the jobs and the files (admin/mod.rs `route`): new chats and sessions,
 // uploads, messages, adding a session to a chat, archiving, deleting, stopping, evicting, warming, a session's settings,
@@ -11,6 +12,8 @@ import { cloneFile } from "../../ops/clone.ts";
 import { clean, fileName as nameOf, inside } from "../../ops/paths.ts";
 import { type Answer, type Request, error, json, param, segment, ok, Refused, input, thrownAnswer, thrownRefusal, codedError, codedRefusal, saidRefusal, genericError } from "../request.ts";
 import { errorCodeOf, validCode } from "../../ops/notice-code.ts";
+import { withEvent } from "./marks.ts";
+import { beginWrite, outcomeUnknown } from "../kept-writes.ts";
 import type { Route, Tools } from "../admin.ts";
 import { stationLang, tr } from "../../ops/i18n.ts";
 import { moveFile } from "../../ops/files.ts";
@@ -34,9 +37,9 @@ import {
   say,
 } from "../../sessions/lifecycle.ts";
 import { deleteCascade, listSubchats } from "../../sessions/delete-tree.ts";
-import { relay, relayPeople, relayPlaces } from "../../sessions/relay.ts";
+import { RelayNotKept, RelayUnknown, relay, relayPeople, relayPlaces } from "../../sessions/relay.ts";
 import { cc } from "../../sessions/cc.ts";
-import { shown } from "../../jobs/jobs.ts";
+import { outputAt, shown, shownNow } from "../../jobs/jobs.ts";
 import { withLock, workspaceFile } from "../../sessions/archive.ts";
 import { roomOfSoon } from "../../sessions/footprint.ts";
 import { resolveSessionUploadsDir, sessionUploadSearchDirs } from "../../sessions/uploads-dir.ts";
@@ -46,7 +49,7 @@ import { shownFactsSoon } from "../../sessions/image-size.ts";
 import { wall } from "../../ops/fibers.ts";
 import { checkWrite, members, sessionSeen } from "../seen.ts";
 import { runtimeKind } from "../../agents/runtime.ts";
-import { contextAsked } from "../../sessions/context-cap.ts";
+import { contextInput } from "../../sessions/context-cap.ts";
 import { regenerateTitle, TitleError } from "../../sessions/regenerate-title.ts";
 import { inferSelectionIntent, IntentError } from "../../sessions/selection-intent.ts";
 
@@ -517,10 +520,13 @@ export const routes = (tools: Tools): Route[] => {
                 fast: typeof i.fast === "boolean" ? i.fast : null,
                 tui: i.tui === true,
                 speed: speedAsked(i.speed),
-                context: contextAsked(i.context, r.lang),
+                context: contextInput(i.context, r.lang),
                 title: typeof i.title === "string" ? chars(i.title, 120) : null,
                 createdBy: r.viewer.email,
                 createdBySub: r.viewer.sub || null,
+                folder: i.folder === undefined ? undefined : folderId(i.folder) && r.viewer.sub ? i.folder :
+                  (() => { throw new Refused(400, "invalid folder"); })(),
+                autoProject: i.autoProject !== false,
                 ...("project" in i
                   ? {
                       project:
@@ -723,7 +729,9 @@ export const routes = (tools: Tools): Route[] => {
             const key = segment(k!);
             session(s, key, r);
             await archive(a.hub, key, method === "POST");
-            return read(r, "summary", { key, lang: r.lang });
+            if (method === "POST") a.hub.chatSeen?.({ session: key }, r.viewer.email);
+            const [answer, at] = await Promise.all([read(r, "summary", { key, lang: r.lang }), tools.events?.whenSharedFlushed()]);
+            return withEvent(answer, at ?? null);
           }),
       }),
     ),
@@ -797,8 +805,9 @@ export const routes = (tools: Tools): Route[] => {
             case "evict":
               await a.hub.evict(key);
               return ok({ ok: true });
-            // Its context compacted (begun: its end is said in its chat), or cleared (`readBack`: to go on afresh, its
-            // cache over); refused while it runs.
+            // Its context compacted (begun: its end is said in its chat), or cleared; refused while it runs. `readBack`:
+            // to go on afresh, never refused for a turn under way, whose work goes on in the new conversation
+            // (sessions_actors `actor_run_afresh.pion`).
             case "compact":
             case "clear": {
               session(s, key, r);
@@ -850,8 +859,8 @@ export const routes = (tools: Tools): Route[] => {
                 change.fast = i.fast;
               }
               // The most context it runs with: null gives it the model's whole window.
-              if ("context" in i) change.context = await as(400, () => contextAsked(i.context, r.lang));
-              await as(400, () => configure(a.hub, key, change, r.lang, true));
+              if ("context" in i) change.context = await as(400, () => contextInput(i.context, r.lang));
+              await as(400, () => configure(a.hub, key, change, r.lang, true, r.viewer.email));
               // With the profile it runs on now (picked again: the one picked).
               return ok({ ok: true, profile: a.hub.store.getSession(key)?.profile ?? null });
             }
@@ -866,6 +875,24 @@ export const routes = (tools: Tools): Route[] => {
         write(async (s, a) => {
           const job = await a.jobs.stopFor(segment(id!), r.viewer.email);
           log.info("admin", "job stopped from the admin page", { job: job.id, by: r.viewer.email });
+          return ok(await shown(s, job));
+        }),
+    },
+    // A job on its own schedule paused, resumed or run now from the pages, as its agent's job_manage does.
+    {
+      method: "POST",
+      pattern: /^\/*jobs\/+([^/]+)\/+(pause|resume|trigger)(?:\/.*)?$/,
+      handle: (r, [id, action]) =>
+        write(async (s, a) => {
+          const row = s.getJob(segment(id!));
+          if (row === null) throw new Refused(404, "no such job");
+          if (row.kind !== "schedule") throw new Refused(400, "this job runs on no schedule");
+          if (row.state !== "running" && row.state !== "paused") throw new Refused(409, `this job is ${row.state}`);
+          // (a run now asked with a key: its answer kept with the run, api/kept-writes.ts)
+          const at = r.kept === undefined ? null : await outputAt(row.log);
+          const kept = r.kept === undefined ? undefined : () => r.kept!.put(200, JSON.stringify(shownNow(s, s.getJob(row.id)!, at)));
+          const job = a.jobs.manageSchedule(row.id, action as "pause" | "resume" | "trigger", {}, kept);
+          log.info("admin", "schedule changed from the admin page", { job: job.id, action, by: r.viewer.email });
           return ok(await shown(s, job));
         }),
     },
@@ -976,7 +1003,20 @@ export const routes = (tools: Tools): Route[] => {
           if (link === "" && (connect === "" || channel === "")) throw saidRefusal(r.lang, 400, "station.relay.pick");
           const by = { name: r.viewer.name.trim() || r.viewer.email, email: r.viewer.email };
           const join = i.join === true;
-          return ok(await as(400, () => relay(a.hub, t, by, link !== "" ? { link, ...(connect !== "" ? { connect } : {}) } : { connect, channel, ...(join ? { join } : {}) }, chars(text(i.note), 2000))));
+          try {
+            return ok(await relay(a.hub, t, by, link !== "" ? { link, ...(connect !== "" ? { connect } : {}) } : { connect, channel, ...(join ? { join } : {}) }, chars(text(i.note), 2000), {
+              begin: () => beginWrite(r),
+              kept: (relayed) => r.kept?.put(200, JSON.stringify(relayed)),
+            }));
+          } catch (e) {
+            // (perhaps posted there, or posted and not kept here: never a refusal to ask again after)
+            if (e instanceof RelayUnknown) {
+              log.warn("hub", "a relay's outcome is not known", { thread: t.id, error: e.message });
+              return outcomeUnknown(r.lang, "station.outcomeUnknown.relay", 504, { stage: "begin" });
+            }
+            if (e instanceof RelayNotKept) return json(500, JSON.stringify({ error: e.message, stage: "local_commit_failed", ...e.there, doNotRetry: true }));
+            throw thrownRefusal(e, 400);
+          }
         }),
     },
     // A chat archived or shown again: with its session when it is that session's own.
@@ -988,7 +1028,9 @@ export const routes = (tools: Tools): Route[] => {
           write(async (s, a) => {
             const t = thread(s, segment(rawId!));
             await as(400, () => archiveChat(a.hub, t.id, method === "POST"));
-            return threadView(r, t.id);
+            if (method === "POST") a.hub.chatSeen?.({ thread: t.id }, r.viewer.email);
+            const [answer, at] = await Promise.all([threadView(r, t.id), tools.events?.whenSharedFlushed()]);
+            return withEvent(answer, at ?? null);
           }),
       }),
     ),

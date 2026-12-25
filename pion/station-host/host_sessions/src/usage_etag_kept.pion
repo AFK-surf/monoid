@@ -1,0 +1,159 @@
+// GET /usage's tags kept for a 304 asked again with nothing read since changed (api/routes/usage.ts `etagCache`): by
+// the store (`owner.data`), the asker's scope and the request (`usage_etag_extra`), as of the store's change counter on
+// the sessions actor's connection (`workload_db_sig`, Node's `usageDbSig`) and of what else the read reads
+// (`usage_etag_aux_sig`, Node's `usageAuxSig`). A hit whose tag the asker holds is answered 304 on the actor, no read
+// dispatched (`get_usage`); the read lane keeps each tag it answers 200 with (`LaneAfter::Usage`). Only the tag is
+// kept, never a body: a `daily=index` read with `prefix`/`owners` leaves out other rows under the same `indexSha` tag,
+// so only a 304 is the same for every asker of a key. Both signatures are taken on the actor before the read, so a
+// write or a file changed while it reads moves the next asker's past what is kept. At most `USAGE_ETAG_KEPT_MOST`,
+// the one used longest ago going first.
+
+import "base_codec"
+import "crypto"
+import "host_http"
+import "host_mesh"
+import "host_native"
+import "readops_core"
+import "station_sys"
+
+let USAGE_ETAG_KEPT_MOST : Int = 32
+
+/// What a usage read reads beside the store, each under the data directory (usage.ts `USAGE_AUX_FILES` but the
+/// station's configuration, which `usage_etag_aux_sig` stamps through its snapshot). The model catalog is read from its file
+/// by every usage read (`load_catalog_into_reader_state`), never kept in memory between reads, so its fingerprint
+/// stands for Node's `catalog().version`.
+let USAGE_AUX_FILES : ImmArray[String] = [
+  "model-catalog.json",
+  "move/accounts-known.json",
+  "remote-connects.json",
+  "slack-names.json",
+  "feishu-names.json",
+  "comma-names.json",
+  "group-names.json",
+  "weixin-names.json",
+  "telegram-names.json",
+]
+
+struct UsageEtagKept {
+  etag : String
+  db_sig : String
+  aux_sig : String
+  at : Int64
+}
+
+struct UsageEtagBook {
+  kept : Map[String, UsageEtagKept]
+  mut next : Int64
+}
+
+let USAGE_ETAG_KEPT : Mutex[UsageEtagBook] = Mutex::new(UsageEtagBook::{ kept: Map::new(), next: 0L })
+
+/// The key a usage read's tag is kept by: the store, the asker's scope and the request.
+fn usage_etag_key(data : String, viewer : base_codec::Json, extra : String) -> String {
+  data + "\u{0}" + readops_core::viewer_scope_of(viewer) + "\u{0}" + extra
+}
+
+/// People's names as the read is given them, sorted (usage.ts `namesSigOf`).
+fn usage_names_sig(names : Map[String, String]) -> String {
+  if names.length() == 0 { return "" }
+  let pairs : Array[String] = []
+  for k in names.keys() {
+    match names.get(k) { Some(v) => pairs.push(k + "=" + v); None => () }
+  }
+  pairs.sort()
+  let joined = StringBuilder::new()
+  for i in 0..<pairs.length() {
+    if i > 0 { joined.write_string("\u{0}") }
+    joined.write_string(pairs[i])
+  }
+  crypto::sha256_hex(joined.to_string().to_bytes()).slice(0, 12) // cap: 12 hex digits, as Node's
+}
+
+/// What a usage read reads beside the store, as of now (usage.ts `usageAuxSig`): None where any of it could not be
+/// looked at, and nothing is kept or answered from what was.
+fn usage_etag_aux_sig(data : String, names : Map[String, String], reading : Bool) -> Option[String] {
+  if data == "" { return None }
+  let out = StringBuilder::new()
+  out.write_string(if reading { "1" } else { "0" })
+  // (the configuration's stamp as every reader of it here takes it: "-" where there is none)
+  let config = match host_native::config_snapshot(data) {
+    Ok(s) => if s.stamp == "" { return None } else { s.stamp }
+    Err(station_sys::StrictReadErr::NotFound) => "-"
+    Err(_) => return None
+  }
+  out.write_string("\u{0}")
+  out.write_string(config)
+  for name in USAGE_AUX_FILES {
+    let fp = match host_native::file_fingerprint(data + "/" + name) {
+      Ok(Some(f)) => f
+      Ok(None) => "-"
+      Err(_) => return None
+    }
+    out.write_string("\u{0}")
+    out.write_string(fp)
+  }
+  out.write_string("\u{0}")
+  out.write_string(usage_names_sig(names))
+  Some(out.to_string())
+}
+
+/// The tag a usage read of `key` was answered with as of `db_sig` and `aux_sig`, if it is still that.
+fn usage_etag_kept_get(key : String, db_sig : String, aux_sig : String) -> Option[String] {
+  USAGE_ETAG_KEPT.with_lock(fn(book : UsageEtagBook) -> Option[String] {
+    match book.kept.get(key) {
+      Some(k) if k.db_sig == db_sig && k.aux_sig == aux_sig => {
+        book.next += 1L
+        book.kept.set(own_str(key), UsageEtagKept::{ ..k, at: book.next })
+        Some(own_str(k.etag))
+      }
+      _ => None
+    }
+  })
+}
+
+/// The tag a usage read of `key` was answered with as of `db_sig` and `aux_sig` kept, the one used longest ago let go
+/// of past the most.
+fn usage_etag_kept_put(key : String, db_sig : String, aux_sig : String, etag : String) -> Unit {
+  USAGE_ETAG_KEPT.with_lock(fn(book : UsageEtagBook) -> Unit {
+    if !book.kept.contains(key) && book.kept.length() >= USAGE_ETAG_KEPT_MOST {
+      let mut oldest : Option[(String, Int64)] = None
+      for k in book.kept.keys() {
+        match book.kept.get(k) {
+          Some(e) => match oldest {
+            Some((_, at)) if at <= e.at => ()
+            _ => oldest = Some((k, e.at))
+          }
+          None => ()
+        }
+      }
+      match oldest { Some((k, _)) => book.kept.remove(k); None => () }
+    }
+    book.next += 1L
+    book.kept.set(own_str(key), UsageEtagKept::{ etag: own_str(etag), db_sig: own_str(db_sig), aux_sig: own_str(aux_sig), at: book.next })
+  })
+}
+
+/// GET /usage's answer as it was read (`LaneAfter::Usage`): one event where the device follows, else tagged as of
+/// the reader's index digest where it leads (the reader puts it first even when it elides rows), else of the body, 304
+/// where the asker holds the tag; a 200's tag kept where both signatures were taken.
+fn answer_usage_read(ask : host_mesh::MemberAsk, raw : host_http::Reply, sse : Bool, extra : String, key : String, db_sig : String, aux_sig : String) -> Unit {
+  if sse {
+    answer_sse_once(ask, "usage", raw)
+  } else if raw.status == 200 {
+    let heads = match base_codec::json_parse(ask.headers) { Ok(h) => h; Err(_) => base_codec::json_obj([]) }
+    let inm = header_ci_opt(heads, "if-none-match")
+    let start = "{\"indexSha\":\""
+    let content = if raw.body.starts_with(start) && raw.body.length() >= start.length() + 64 {
+      raw.body.slice(start.length(), start.length() + 64) // cap: the 64 hex digits of the index digest
+    } else { raw.body }
+    let tag = readops_core::s1a_etag("usage", viewer_json(ask.viewer), extra, content)
+    if key != "" && db_sig != "" && aux_sig != "" { usage_etag_kept_put(key, db_sig, aux_sig, tag) }
+    if readops_core::if_none_match_hit(inm, tag) {
+      ask.answer_headers(304, [("etag", tag)], "")
+    } else {
+      ask.answer_headers(200, [("content-type", "application/json"), ("etag", tag)], raw.body)
+    }
+  } else {
+    answer_member_s1a_or_projected(ask, raw, None)
+  }
+}

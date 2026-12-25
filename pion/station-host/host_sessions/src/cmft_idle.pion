@@ -1,0 +1,132 @@
+import "host_runtime"
+
+// A CMFT session's own MCP servers (cmft_state.pion) are let go once it has been idle a while: no turn, no process of
+// its (warm, left or in a turn), nothing waiting on them. Each holds a connection and every tool it listed, and a
+// connect keeps its sessions unarchived for long. What its turns told Comma (`reported`, `last_delivered`), what is owed
+// it (`pending_idle`, `pending_usage`, `reopen_on_end`) and the stale marks stay: only the servers go, mounted again
+// from what Cue said last (`cmft_hydrate_from_db`) by the next delivery, turn or `/mcp` ask, as on a station that took
+// the session over.
+
+let CMFT_IDLE_SERVER_GRACE_MS : Int64 = 60000L
+// The sweep looks at most this often: each look asks the owner of each session's turns and processes.
+let CMFT_IDLE_SWEEP_MS : Int64 = 1000L
+let CMFT_IDLE_SWEEP_BATCH : Int = 8
+// Count servers too. Let the first session exceed this budget so a large session can still make progress.
+let CMFT_IDLE_CLOSE_BATCH : Int = 16
+
+// Reserve half the pool for handshakes and relists. A larger session can only start in an empty pool.
+fn CmftState::idle_close_pool_busy(self : CmftState, server_count : Int, closed_servers : Int) -> Bool {
+  match self.mcp_pool {
+    Some(pool) => {
+      if pool.most <= 0 { return true }
+      let half = pool.most / 2
+      let limit = if half > 0 { half } else { 1 }
+      let held = pool.held.load()
+      if held >= limit { return true }
+      if held + server_count > limit { return !(held == 0 && closed_servers == 0) }
+      false
+    }
+    None => false
+  }
+}
+
+/// Session `key`'s servers are of use now (an `/mcp` ask): its idle time starts over.
+fn CmftState::touch(self : CmftState, key : String, now_mono : Int64) -> Unit {
+  if self.servers.contains(key) { self.last_used.set(key, now_mono) }
+}
+
+/// Whether a parked `/mcp` request of session `key` still waits.
+fn CmftState::has_mcp_waiter(self : CmftState, key : String) -> Bool {
+  for w in self.mcp_waiters { if w.key == key && !w.done.is_gone() { return true } }
+  false
+}
+
+/// Whether a `tools/call` of one of session `key`'s servers is queued or running on the call pool (up to 900 s).
+fn CmftState::has_inflight_call(self : CmftState, key : String) -> Bool {
+  match self.servers.get(key) {
+    Some(m) => { for name in m.keys() { if m[name].conn.inflight_calls.load() > 0 { return true } }; false }
+    None => false
+  }
+}
+
+/// Lets go of session `key`'s servers and what was noted of mounting them, keeping all else of it. Whether it had any.
+fn CmftState::release_idle_servers(self : CmftState, key : String) -> Bool {
+  let had = match self.servers.get(key) {
+    Some(m) => {
+      for name in m.keys() {
+        host_runtime::cancel(m[name].conn.stop)
+        match m[name].conn.sse { Some(s) => s.close(); None => () }
+        let _ = self.submit(m[name].conn, CmftMcpWork::Close, None)
+      }
+      true
+    }
+    None => false
+  }
+  let _ = self.servers.remove(key)
+  let _ = self.declared.remove(key)
+  let _ = self.unreadable.remove(key)
+  let _ = self.hydrated_empty.remove(key)
+  let _ = self.waking.remove(key)
+  let _ = self.last_used.remove(key)
+  had
+}
+
+/// Lets go of the servers of every session idle `grace_ms` or more at `now_mono`; `is_busy` says whether the owner has
+/// a turn or process of a session. How long until the next is due (-1: none, or none but busy ones, which become idle
+/// as the owner is told something and its loop sweeps again).
+fn CmftState::sweep_idle_servers(self : CmftState, now_mono : Int64, is_busy : (String) -> Bool, grace_ms~ : Int64 = CMFT_IDLE_SERVER_GRACE_MS) -> Int64 {
+  if self.servers.length() == 0 && self.declared.length() == 0 && self.unreadable.length() == 0 && self.hydrated_empty.length() == 0 {
+    self.last_used.clear()
+    return -1L
+  }
+  if now_mono < self.sweep_at { return self.sweep_at - now_mono }
+  self.sweep_at = now_mono + CMFT_IDLE_SWEEP_MS
+  let keys : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for m in [self.servers.keys(), self.declared.keys(), self.unreadable.keys(), self.hydrated_empty.keys()] {
+    for k in m { if !seen.contains(k) { seen.set(k, true); keys.push(k) } }
+  }
+  let mut next_due = -1L
+  let mut released = 0
+  let mut closed_servers = 0
+  for key in keys {
+    if self.turns.contains(key) || self.has_settling(key) || self.waking.contains(key) || self.is_settling_mcp(key) ||
+    self.reopen_pending.contains(key) || self.has_mcp_waiter(key) || self.has_inflight_call(key) || is_busy(key) {
+      self.last_used.set(key, now_mono)
+      continue
+    }
+    let used = match self.last_used.get(key) { Some(u) => u; None => { self.last_used.set(key, now_mono); now_mono } }
+    let idle = now_mono - used
+    if idle >= grace_ms {
+      if released >= CMFT_IDLE_SWEEP_BATCH {
+        next_due = CMFT_IDLE_SWEEP_MS
+        continue
+      }
+      let server_count = match self.servers.get(key) { Some(m) => m.length(); None => 0 }
+      if server_count > 0 && (self.idle_close_pool_busy(server_count, closed_servers) || (closed_servers > 0 && closed_servers + server_count > CMFT_IDLE_CLOSE_BATCH)) {
+        next_due = CMFT_IDLE_SWEEP_MS
+        continue
+      }
+      let _ = self.release_idle_servers(key)
+      released = released + 1
+      closed_servers = closed_servers + server_count
+    } else {
+      let left = grace_ms - idle
+      if next_due < 0L || left < next_due { next_due = left }
+    }
+  }
+  if next_due >= 0L && next_due < CMFT_IDLE_SWEEP_MS { next_due = CMFT_IDLE_SWEEP_MS }
+  next_due
+}
+
+/// Whether a runner left running (by the process before, or let go here) is session `key`'s.
+fn has_left_of(owner : TurnOwner, key : String) -> Bool {
+  for id in owner.left.keys() { if owner.left[id].key == key { return true } }
+  false
+}
+
+/// Whether the owner has a turn, a process or a hold of session `key`'s (its servers are not idle).
+fn cmft_session_busy(owner : TurnOwner, key : String) -> Bool {
+  owner.active.contains(key) || owner.stopping.contains(key) || owner.warm.contains(key) || owner.waiting.contains(key) ||
+  has_left_of(owner, key) || owner.rooms.held(key) || has_suspended_turn(owner, key)
+}

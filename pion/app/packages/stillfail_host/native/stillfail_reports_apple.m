@@ -1,5 +1,7 @@
 // Apple (macOS + iOS) crash, hang, MetricKit and preference reporting for pure-Pion `stillfail_host`
 // MetricKit and the watchdog keep reports locally. The app reads a summary at launch for Cloud Trace.
+// A Pion panic keeps its own (`pion-panic-<ms>.json` among them), written by the hook Pion's runtime calls before it
+// aborts (`sf_apple_pion_panic_hook`): MetricKit's report of the abort says nothing of why, and macOS keeps none.
 // Bare test executables do not start collectors or read the device's reporting preference.
 //
 // SF_REPORTS_PURE (`stillfail_reports_apple_test.m`) leaves only the pure Foundation formatting and state-machine
@@ -7,6 +9,8 @@
 #import <CommonCrypto/CommonDigest.h>
 #import <Foundation/Foundation.h>
 #include <string.h>
+
+#include "stillfail_panic.h"
 
 // `boot_ready` (`packages/stillfail`'s `run_app`, once the core answered `accounts` with no fatal) marks the app
 // ready for invar's macOS updater (`mb_host_update_mark_ready` in `invar/packages/host/native/mac_app.m`, what
@@ -284,6 +288,7 @@ __attribute__((unused)) static NSDictionary *sf_hottest_js(NSData *traceData) {
 }
 
 static NSDictionary *sf_native_mem_props(NSDictionary *before, NSDictionary *after, NSString **headline);
+static NSString *sf_pion_slab_summary(NSDictionary *before, NSDictionary *after);
 
 /// Truncates `s` to at most `maxChars` UTF-16 units without splitting a composed character sequence or surrogate pair.
 static NSString *sf_cap_text(NSString *s, NSUInteger maxChars) {
@@ -371,6 +376,8 @@ __attribute__((unused)) static NSString *sf_memory_runaway_trace_summary(
       }
       if (tagItems.count) [parts addObject:[@"tags=" stringByAppendingString:[tagItems componentsJoinedByString:@","]]];
     }
+    NSString *slab = sf_pion_slab_summary(sf_dict(nativeBefore[@"pion_slab"]), sf_dict(nativeAfter[@"pion_slab"]));
+    if (slab) [parts addObject:slab];
   }
   if (windowMs > 0 && statsAfter) {
     NSDictionary *csBefore = sf_dict(statsBefore[@"calls"]);
@@ -524,6 +531,7 @@ __attribute__((unused)) static void sf_mem_runaway_finish_live_clear(
 /// out), frames left out whole where they do not fit.
 ///   crash:          exc=EXC_BAD_ACCESS(0x1) sig=SIGSEGV at=stillfail+0x12ab0 frames=stillfail+0x12ab0,libsystem_c.dylib+0x45f0
 ///                   exc=EXC_CRASH(0x0) sig=SIGABRT objc=NSInvalidArgumentException term=SIGNAL:0x6 at=... frames=...
+///                   sig=SIGABRT panic=sfbase/src/chat.pion:120:index_7_out_of_bounds_len_3 app=... at=... frames=...
 ///   watchdog_hang:  hang_ms=5200 frames=stillfail+0x12ab0,CoreFoundation+0x1f00
 /// Each also says the app's version and build that crashed or hung (`app=0.1.163(163)`, `app=0.1.163`, `app=(163)`): a
 /// crash comes the next start, perhaps in a newer app, and its offsets are read against its own build's binary.
@@ -609,14 +617,29 @@ static NSString *sf_detail_with_frames(NSString *head, NSArray<NSDictionary *> *
   return out;
 }
 
-/// A kept MetricKit crash's detail (`{"kind": "crash", "diagnostic": …}`): its Mach exception and code, its signal, an
-/// uncaught Objective-C exception's name, its termination's namespace and code (the fields `sf_report_event` reads),
-/// where it crashed and the crashed thread's frames (`sf_frames`); nil when MetricKit said none of them.
+/// A kept Pion panic's words as the detail says them (`panic=<value>`, `stillfail_panic.h`), held to the value's bytes
+/// again (the file is the device's, anything on it could have changed it); nil for none.
+static NSString *sf_detail_panic(id v) {
+  NSString *s = sf_string(v);
+  const char *u = s.UTF8String;
+  char out[SF_PANIC_MAX + 1];
+  if (!u || sf_panic_clean(u, out, sizeof out) == 0) return nil;
+  return [@"panic=" stringByAppendingString:@(out)];
+}
+
+/// A kept crash's detail: MetricKit's (`{"kind": "crash", "diagnostic": …}`): its Mach exception and code, its signal,
+/// an uncaught Objective-C exception's name, its termination's namespace and code (the fields `sf_report_event` reads),
+/// where it crashed and the crashed thread's frames (`sf_frames`); or a Pion panic's (`{"kind": "crash", "pionPanic",
+/// "app_version", "app_build", "frames"}`, `sf_apple_panic_json`): its words, before the frames so the limit never
+/// takes them, the app and its frames (`sf_wd_frames`). nil when it said none of them.
 static NSString *sf_crash_trace_detail(NSDictionary *kept) {
   NSDictionary *d = sf_dict(kept[@"diagnostic"]);
-  if (!d) return nil;
+  NSString *panic = sf_detail_panic(kept[@"pionPanic"] ?: kept[@"panic"]);
+  if (!d && !panic) return nil;
   NSDictionary *meta = sf_dict(d[@"diagnosticMetaData"]) ?: @{};
   NSMutableArray<NSString *> *words = [NSMutableArray array];
+  // (a panic aborts: what MetricKit would say of it, said where it did not)
+  if (!d) [words addObject:@"sig=SIGABRT"];
   if ([meta[@"exceptionType"] isKindOfClass:NSNumber.class]) {
     NSString *mach = sf_detail_token(sf_mach_name([meta[@"exceptionType"] longValue]), YES, 40);
     if ([meta[@"exceptionCode"] isKindOfClass:NSNumber.class])
@@ -626,14 +649,15 @@ static NSString *sf_crash_trace_detail(NSDictionary *kept) {
   }
   if ([meta[@"signal"] isKindOfClass:NSNumber.class])
     [words addObject:[@"sig=" stringByAppendingString:sf_detail_token(sf_signal_name([meta[@"signal"] longValue]), YES, 16)]];
+  if (panic) [words addObject:panic];
   NSDictionary *objc = sf_dict(meta[@"objectiveCexceptionReason"]) ?: sf_dict(meta[@"exceptionReason"]);
   NSString *name = sf_detail_token(sf_string(objc[@"exceptionName"]) ?: sf_string(objc[@"className"]), NO, 40);
   if (name) [words addObject:[@"objc=" stringByAppendingString:name]];
   NSString *term = sf_detail_term(meta[@"terminationReason"]);
   if (term) [words addObject:[@"term=" stringByAppendingString:term]];
-  NSString *app = sf_detail_app(meta[@"appVersion"], meta[@"appBuildVersion"]);
+  NSString *app = sf_detail_app(meta[@"appVersion"] ?: kept[@"app_version"], meta[@"appBuildVersion"] ?: kept[@"app_build"]);
   if (app) [words addObject:app];
-  NSArray<NSDictionary *> *frames = sf_frames(sf_dict(d[@"callStackTree"]));
+  NSArray<NSDictionary *> *frames = d ? sf_frames(sf_dict(d[@"callStackTree"])) : sf_wd_frames(kept[@"frames"]);
   if (frames.count) [words addObject:[@"at=" stringByAppendingString:sf_detail_frame(frames.firstObject)]];
   if (!words.count) return nil;
   return sf_detail_with_frames([words componentsJoinedByString:@" "], frames);
@@ -647,9 +671,114 @@ static NSString *sf_watchdog_trace_detail(NSDictionary *kept) {
   double ms = [raw isKindOfClass:NSNumber.class] ? [raw doubleValue] : 0;
   if (!(ms >= 1 && ms < 1e12)) return nil;
   NSString *head = [NSString stringWithFormat:@"hang_ms=%llu", (unsigned long long)ms];
+  if ([kept[@"worker"] isEqual:@"core"]) {
+    head = [head stringByAppendingString:@" worker=core"];
+    // Reserve room for the core and include both kinds of worker even
+    // when the runtime has many shell threads. Keep symbols local.
+    for (NSString *role in @[@"shell", @"disk"]) {
+      for (id item in sf_array(kept[@"threads"])) {
+        NSDictionary *stack = sf_dict(item);
+        if (![stack[@"thread"] isEqual:role]) continue;
+        NSDictionary *top = sf_wd_frames(stack[@"frames"]).firstObject;
+        if (!top) continue;
+        head = [head stringByAppendingFormat:@" %@=%@", role, sf_detail_frame(top)];
+        break;
+      }
+    }
+  }
   NSString *app = sf_detail_app(kept[@"app_version"], kept[@"app_build"]);
   if (app) head = [head stringByAppendingFormat:@" %@", app];
   return sf_detail_with_frames(head, sf_wd_frames(kept[@"frames"]));
+}
+
+/// One frame of a Pion panic's report: its binary's base name (`[A-Za-z0-9._+-]`) and the offset into it.
+typedef struct {
+  char binary[64];
+  uint64_t offset;
+} sf_apple_panic_frame;
+
+static void sf_apple_put(char *buf, size_t cap, size_t *o, int *over, const char *s) {
+  for (; *s; s++) {
+    if (*o + 1 >= cap) {
+      *over = 1;
+      return;
+    }
+    buf[(*o)++] = *s;
+  }
+}
+
+static void sf_apple_put_u64(char *buf, size_t cap, size_t *o, int *over, uint64_t v) {
+  char d[24];
+  size_t n = 0;
+  do {
+    d[n++] = (char)('0' + v % 10);
+    v /= 10;
+  } while (v && n < sizeof d);
+  char s[24];
+  for (size_t i = 0; i < n; i++) s[i] = d[n - 1 - i];
+  s[n] = '\0';
+  sf_apple_put(buf, cap, o, over, s);
+}
+
+/// A word of `[A-Za-z0-9._+-]` alone, anything else `_` (nothing in it needs a JSON escape), into `out`.
+static void sf_apple_safe_word(const char *in, char *out, size_t cap, int with_plus) {
+  size_t o = 0;
+  if (cap == 0) return;
+  for (const char *p = in ? in : ""; *p && o + 1 < cap; p++) {
+    char c = *p;
+    int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' ||
+             c == '-' || (with_plus && c == '+');
+    out[o++] = ok ? c : '_';
+  }
+  out[o] = '\0';
+}
+
+/// A Pion panic's kept report (`{"kind":"crash","at":ms,"pionPanic":value,"app_version","app_build","frames":[…]}`,
+/// what `sf_crash_trace_detail` reads) into `buf` (`cap` bytes, NUL-ended): its length, 0 when it does not fit. No
+/// heap and no Objective-C: the hook writes it as the process is about to abort.
+static size_t sf_apple_panic_json(char *buf, size_t cap, const char *value, uint64_t at_ms, const char *version,
+                                  const char *build, const sf_apple_panic_frame *frames, size_t nframes) {
+  if (!buf || cap < 2) return 0;
+  size_t o = 0;
+  int over = 0;
+  char clean[SF_PANIC_MAX + 1], word[64];
+  sf_panic_clean(value, clean, sizeof clean);
+  sf_apple_put(buf, cap, &o, &over, "{\"kind\":\"crash\",\"at\":");
+  sf_apple_put_u64(buf, cap, &o, &over, at_ms);
+  sf_apple_put(buf, cap, &o, &over, ",\"pionPanic\":\"");
+  sf_apple_put(buf, cap, &o, &over, clean[0] ? clean : "_");
+  sf_apple_put(buf, cap, &o, &over, "\"");
+  if (version && *version) {
+    sf_apple_safe_word(version, word, 25, 0);
+    sf_apple_put(buf, cap, &o, &over, ",\"app_version\":\"");
+    sf_apple_put(buf, cap, &o, &over, word);
+    sf_apple_put(buf, cap, &o, &over, "\"");
+  }
+  if (build && *build) {
+    sf_apple_safe_word(build, word, 17, 0);
+    sf_apple_put(buf, cap, &o, &over, ",\"app_build\":\"");
+    sf_apple_put(buf, cap, &o, &over, word);
+    sf_apple_put(buf, cap, &o, &over, "\"");
+  }
+  if (frames && nframes) {
+    sf_apple_put(buf, cap, &o, &over, ",\"frames\":[");
+    for (size_t i = 0; i < nframes; i++) {
+      sf_apple_safe_word(frames[i].binary[0] ? frames[i].binary : "unknown", word, sizeof word, 1);
+      sf_apple_put(buf, cap, &o, &over, i ? ",{\"binary\":\"" : "{\"binary\":\"");
+      sf_apple_put(buf, cap, &o, &over, word);
+      sf_apple_put(buf, cap, &o, &over, "\",\"offset\":");
+      sf_apple_put_u64(buf, cap, &o, &over, frames[i].offset);
+      sf_apple_put(buf, cap, &o, &over, "}");
+    }
+    sf_apple_put(buf, cap, &o, &over, "]");
+  }
+  sf_apple_put(buf, cap, &o, &over, "}");
+  if (over) {
+    buf[0] = '\0';
+    return 0;
+  }
+  buf[o] = '\0';
+  return o;
 }
 
 /// `crash_pending`'s bit for a kept report's kind: 1 crash, 2 watchdog_hang, 4 memory_runaway, 8 hang (MetricKit's).
@@ -678,7 +807,8 @@ static const NSUInteger SF_MIRRORED = 200;
 @implementation SFPendingScan
 @end
 
-/// Return each new report once, with the latest detail of each kind.
+/// Return each new report once, with the latest detail of each kind (of a crash, the latest that says a Pion panic's
+/// words over any that does not).
 static SFPendingScan *sf_pending_scan(NSArray *reports, id mirrored) {
   SFPendingScan *out = [SFPendingScan new];
   NSMutableSet *seen = [NSMutableSet setWithArray:sf_array(mirrored) ?: @[]];
@@ -697,12 +827,19 @@ static SFPendingScan *sf_pending_scan(NSArray *reports, id mirrored) {
     return ax < by ? NSOrderedAscending : ax > by ? NSOrderedDescending : NSOrderedSame;
   }];
   NSMutableArray<NSString *> *ids = [NSMutableArray array];
+  // (a crash whose detail says a Pion panic's words is said over any that does not, whichever was kept later: the same
+  // abort's MetricKit report, delivered after, says nothing of why)
+  BOOL panicSaid = NO;
   for (NSDictionary *r in fresh) {
     int32_t bit = sf_kept_bit(r[@"kept"]);
     out->mask |= bit;
     [ids addObject:r[@"id"]];
     NSString *detail = bit == 1 ? sf_crash_trace_detail(r[@"kept"]) : bit == 2 ? sf_watchdog_trace_detail(r[@"kept"]) : nil;
-    if (detail.length && bit == 1) out->crashDetail = detail;
+    if (detail.length && bit == 1) {
+      BOOL panic = sf_detail_panic(r[@"kept"][@"pionPanic"] ?: r[@"kept"][@"panic"]) != nil;
+      if (panic || !panicSaid) out->crashDetail = detail;
+      if (panic) panicSaid = YES;
+    }
     if (detail.length && bit == 2) out->hangDetail = detail;
   }
   out->fresh = ids;
@@ -717,6 +854,39 @@ static void sf_mirrored_add(NSMutableDictionary *state, NSArray<NSString *> *ids
   if (told.count > SF_MIRRORED) [told removeObjectsInRange:NSMakeRange(0, told.count - SF_MIRRORED)];
   state[@"mirrored"] = told;
 }
+
+#if !TARGET_OS_IPHONE
+/// The longest the updater holds a build it could not open (`pion/updater`'s `OPEN_HOLDS_S`), in seconds.
+static const double SF_OPEN_HOLD_MOST = 86400;
+
+static double sf_open_number(NSDictionary *record, NSString *key) {
+  id v = record[key];
+  return [v isKindOfClass:NSNumber.class] ? [v doubleValue] : 0;
+}
+
+/// Whether build `build` is not to be fetched by itself yet, by the updater's `open-failures.json` (`record`): macOS
+/// refused to open it, and its hold still runs at `now` (Unix seconds). A hold longer than any the updater gives is a
+/// clock put back since, and holds nothing.
+static BOOL sf_update_open_held(NSDictionary *record, int64_t build, double now) {
+  double until = sf_open_number(record, @"retryAt");
+  return build > 0 && sf_open_number(record, @"build") == (double)build && ![record[@"opened"] isEqual:@YES] &&
+         until > now && until - now <= SF_OPEN_HOLD_MOST;
+}
+
+/// What the record says for Cloud Trace: the builds, how often macOS was asked and why it refused (error domains and
+/// codes). Nil for no record. `key` names this one update, which is told once.
+static NSString *sf_update_open_detail(NSDictionary *record, NSString **key) {
+  double build = sf_open_number(record, @"build");
+  if (build <= 0) return nil;
+  *key = [NSString stringWithFormat:@"%.0f@%.0f", build, sf_open_number(record, @"at")];
+  NSString *reason = sf_string(record[@"reason"]) ?: @"";
+  if (reason.length > 200) reason = [reason substringToIndex:200];
+  return [NSString stringWithFormat:@"outcome=%@ build=%.0f from=%.0f tries=%.0f count=%.0f reason=%@",
+                                    [record[@"opened"] isEqual:@YES] ? @"opened" : @"gave_up", build,
+                                    sf_open_number(record, @"from"), sf_open_number(record, @"tries"),
+                                    sf_open_number(record, @"count"), reason];
+}
+#endif
 
 static const int64_t SF_MIB = 1024LL * 1024LL;
 
@@ -804,11 +974,54 @@ static NSDictionary *sf_native_mem_props(NSDictionary *before, NSDictionary *aft
   return n;
 }
 
+/// The Pion runtime's allocator as `pion_rt_allocator_stats` says it (`st[0..6]`: mapped slab pages, a page's bytes,
+/// partly free pages, lists other threads freed into, TLS medium caches' bytes, threads with caches, trims asked), as a
+/// snapshot keeps it (`pion_slab`); nil where the runtime has none of it (no Pion slab, or no Pion runtime at all).
+__attribute__((unused)) static NSDictionary *sf_pion_slab_from_stats(const int64_t st[7]) {
+  if (!(st[0] > 0 || st[4] > 0 || st[5] > 0 || st[6] > 0)) return nil;
+  int64_t pageBytes = st[1] > 0 ? st[1] : 0;
+  int64_t mapped = st[0] > 0 && pageBytes > 0 && st[0] <= INT64_MAX / pageBytes ? st[0] * pageBytes : 0;
+  return @{
+    @"mapped_bytes" : @(mapped),
+    @"partial_pages" : @(st[2] > 0 ? st[2] : 0),
+    @"remote_lists" : @(st[3] > 0 ? st[3] : 0),
+    @"med_bytes" : @(st[4] > 0 ? st[4] : 0),
+    @"tls_threads" : @(st[5] > 0 ? st[5] : 0),
+    @"trim_epoch" : @(st[6] > 0 ? st[6] : 0),
+  };
+}
+
+/// What a summary says of the Pion slab (`sf_pion_slab_from_stats`): `pion_slab=180MB(p=42,med=12MB,thr=3,ep=9)`, with
+/// what its mapped pages grew since the window began (`+24`) where both ends have it and it moved; nil with none.
+static NSString *sf_pion_slab_summary(NSDictionary *before, NSDictionary *after) {
+  uint64_t mapped = 0;
+  if (!after || !sf_snap_u64(after, @"mapped_bytes", &mapped)) return nil;
+  uint64_t partial = 0, med = 0, threads = 0, epoch = 0, mappedBefore = 0;
+  sf_snap_u64(after, @"partial_pages", &partial);
+  sf_snap_u64(after, @"med_bytes", &med);
+  sf_snap_u64(after, @"tls_threads", &threads);
+  sf_snap_u64(after, @"trim_epoch", &epoch);
+  int64_t mappedMb = (int64_t)(mapped / SF_MIB);
+  NSString *grew = @"";
+  if (before && sf_snap_u64(before, @"mapped_bytes", &mappedBefore)) {
+    int64_t d = mappedMb - (int64_t)(mappedBefore / SF_MIB);
+    if (d != 0) grew = [NSString stringWithFormat:@"%+lld,", d];
+  }
+  return [NSString stringWithFormat:@"pion_slab=%lldMB(%@p=%llu,med=%lldMB,thr=%llu,ep=%llu)", mappedMb, grew,
+                                    partial, (int64_t)(med / SF_MIB), threads, epoch];
+}
+
 #if !TARGET_OS_IPHONE
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <mach/vm_statistics.h>
 #include <malloc/malloc.h>
+
+#ifndef SF_REPORTS_PURE
+/// The Pion runtime's allocator counts (`pion_rt.c`, linked into every program that builds this file but the test).
+/// Called by name, never looked up: the app is linked with `-dead_strip`, which drops a symbol nothing references.
+extern void pion_rt_allocator_stats(int64_t *out, int32_t count);
+#endif
 
 /// What Metal has allocated on the app's drawing device, set by the app's host (sf_mem_watch_start) where it has one:
 /// the test has none.
@@ -927,6 +1140,13 @@ __attribute__((unused)) static NSDictionary *sf_native_mem_snapshot(void) {
   snap[@"malloc_blocks"] = @((uint64_t)st.blocks_in_use);
   uint64_t metal = 0;
   if (sf_metal_allocated && sf_metal_allocated(&metal)) snap[@"metal_allocated"] = @(metal);
+#ifndef SF_REPORTS_PURE
+  // the Pion runtime's own allocator, what of `anon_0` is its slab pages and caches
+  int64_t pionSt[7] = {0};
+  pion_rt_allocator_stats(pionSt, 7);
+  NSDictionary *slab = sf_pion_slab_from_stats(pionSt);
+  if (slab) snap[@"pion_slab"] = slab;
+#endif
 
   uint64_t tagDirty[256] = {0};
   mach_vm_address_t addr = 0;
@@ -958,11 +1178,24 @@ __attribute__((unused)) static NSDictionary *sf_native_mem_snapshot(void) {
 }
 #endif
 
-/// The theme and last active workspace kept where mbui's iOS host reads them on launch (libs/ui's ios_app.m):
+/// The theme and last active workspace kept where Invar's iOS host reads them on launch (libs/ui's ios_app.m):
 /// "light", "dark" or "system" for `mbui.theme_pref`, workspace id (or empty on sign-out) for `mbui.last_workspace`.
 static NSString *const SF_THEME_KEY = @"mbui.theme_pref";
 static NSString *const SF_LAST_WORKSPACE_KEY = @"mbui.last_workspace";
 static NSString *const SF_LAST_LIST_QUERY_KEY = @"mbui.last_list_query";
+/// Comma's look as the prefs last said it, kept so the next run's first frame is made in it.
+static NSString *const SF_COMMA_LOOK_KEY = @"mbui.comma_look";
+
+static int32_t sf_set_comma_look(NSUserDefaults *d, int64_t on) {
+  if ([d objectForKey:SF_COMMA_LOOK_KEY] == nil || [d boolForKey:SF_COMMA_LOOK_KEY] != (on != 0)) [d setBool:(on != 0) forKey:SF_COMMA_LOOK_KEY];
+  return 1;
+}
+
+/// Comma's look kept: 1 on or none kept (it is on by default), 0 off.
+static int32_t sf_comma_look(NSUserDefaults *d) {
+  if ([d objectForKey:SF_COMMA_LOOK_KEY] == nil) return 1;
+  return [d boolForKey:SF_COMMA_LOOK_KEY] ? 1 : 0;
+}
 
 static int32_t sf_set_theme_pref(NSUserDefaults *d, NSString *pref) {
   if (![pref isEqualToString:@"light"] && ![pref isEqualToString:@"dark"] && ![pref isEqualToString:@"system"]) return 0;
@@ -980,13 +1213,13 @@ static int32_t sf_set_last_workspace(NSUserDefaults *d, NSString *ws) {
   if (!ws || ws.length == 0) {
     if ([d objectForKey:SF_LAST_WORKSPACE_KEY] != nil) [d removeObjectForKey:SF_LAST_WORKSPACE_KEY];
 #ifndef SF_REPORTS_PURE
-    unsetenv("MBUI_LAST_WORKSPACE");
+    unsetenv("STILLFAIL_LAST_WORKSPACE");
 #endif
     return 1;
   }
   if (![[d stringForKey:SF_LAST_WORKSPACE_KEY] isEqualToString:ws]) [d setObject:ws forKey:SF_LAST_WORKSPACE_KEY];
 #ifndef SF_REPORTS_PURE
-  setenv("MBUI_LAST_WORKSPACE", ws.UTF8String, 1);
+  setenv("STILLFAIL_LAST_WORKSPACE", ws.UTF8String, 1);
 #endif
   return 1;
 }
@@ -995,13 +1228,13 @@ static int32_t sf_set_last_list_query(NSUserDefaults *d, NSString *q) {
   if (!q || q.length == 0) {
     if ([d objectForKey:SF_LAST_LIST_QUERY_KEY] != nil) [d removeObjectForKey:SF_LAST_LIST_QUERY_KEY];
 #ifndef SF_REPORTS_PURE
-    unsetenv("MBUI_LAST_LIST_QUERY");
+    unsetenv("STILLFAIL_LAST_LIST_QUERY");
 #endif
     return 1;
   }
   if (![[d stringForKey:SF_LAST_LIST_QUERY_KEY] isEqualToString:q]) [d setObject:q forKey:SF_LAST_LIST_QUERY_KEY];
 #ifndef SF_REPORTS_PURE
-  setenv("MBUI_LAST_LIST_QUERY", q.UTF8String, 1);
+  setenv("STILLFAIL_LAST_LIST_QUERY", q.UTF8String, 1);
 #endif
   return 1;
 }
@@ -1280,6 +1513,72 @@ static NSArray<NSDictionary *> *sf_wd_symbolize_addrs(const uintptr_t *addrs, si
   }
   return out;
 }
+
+#if TARGET_OS_IPHONE || defined(SF_REPORTS_CAPTURE_TEST)
+#include <pthread.h>
+
+// Take the core, disk and all Tokio workers in one report. Release every
+// send right, even for an unnamed thread or one which exited during the walk.
+static NSArray<NSDictionary *> *sf_core_stacks(void) {
+  thread_act_array_t threads = NULL;
+  mach_msg_type_number_t count = 0;
+  if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS) return @[];
+  NSMutableArray *stacks = [NSMutableArray array];
+  for (mach_msg_type_number_t i = 0; i < count; ++i) {
+    pthread_t thread = pthread_from_mach_thread_np(threads[i]);
+    char name[64] = {0};
+    if (thread && pthread_getname_np(thread, name, sizeof name) == 0) {
+      int core = !strcmp(name, "still.fail core") || !strcmp(name, "still.fail_core");
+      int disk = !strcmp(name, "stillfail-disk");
+      if (core || disk || !strcmp(name, "stillfail-shell")) {
+        uintptr_t addresses[64];
+        int leaf = 0;
+        size_t n = sf_wd_capture_addrs(threads[i], addresses, 64, &leaf);
+        NSArray *frames = sf_wd_symbolize_addrs(addresses, n, leaf);
+        [stacks insertObject:@{@"thread": core ? @"core" : disk ? @"disk" : @"shell", @"frames": frames}
+                     atIndex:core ? 0 : stacks.count];
+      }
+    }
+    mach_port_deallocate(mach_task_self(), threads[i]);
+  }
+  vm_deallocate(mach_task_self(), (vm_address_t)threads, count * sizeof *threads);
+  return stacks;
+}
+
+typedef struct {
+  uint64_t ticket, last, elapsed;
+  int nudged, reported, shown;
+} sf_core_watch;
+
+enum { SF_NUDGE = 1, SF_CAPTURE = 2, SF_SHOW = 4, SF_HIDE = 8 };
+
+// A gap in probes can be an iOS suspension. Count only consecutive running
+// seconds, including those spent servicing a silent push in the background.
+static int sf_core_tick(sf_core_watch *w, uint64_t ticket, uint64_t now) {
+  if (ticket != w->ticket || !(ticket & 1)) {
+    int hide = w->shown;
+    *w = (sf_core_watch){.ticket = ticket, .last = now};
+    return hide ? SF_HIDE : 0;
+  }
+  int actions = 0;
+  if (now - w->last > 5000) w->elapsed = 0;
+  else w->elapsed += now - w->last;
+  w->last = now;
+  if (!w->nudged && w->elapsed >= 5000) {
+    actions |= SF_NUDGE;
+    w->nudged = 1;
+  }
+  if (!w->reported && w->elapsed >= 10000) {
+    actions |= SF_CAPTURE;
+    w->reported = 1;
+  }
+  if (!w->shown && w->elapsed >= 20000) {
+    actions |= SF_SHOW;
+    w->shown = 1;
+  }
+  return actions;
+}
+#endif
 #endif
 
 /// The system's major version as a hang summary says it (`os_major`: 15, 26): the major number alone, 0 none.
@@ -1293,24 +1592,37 @@ static int32_t sf_low_power_said(BOOL known, BOOL on) {
   return !known ? 0 : on ? 2 : 1;
 }
 
+/// The system's thermal state as `thermal_status` answers it: 1 more than Android's `PowerManager.THERMAL_STATUS_*`
+/// of the same severity (Nominal NONE 0, Fair LIGHT 1, Serious SEVERE 3, Critical CRITICAL 4), 0 not known.
+static int32_t sf_thermal_status_said(BOOL known, NSProcessInfoThermalState st) {
+  if (!known) return 0;
+  switch (st) {
+    case NSProcessInfoThermalStateNominal: return 1;
+    case NSProcessInfoThermalStateFair: return 2;
+    case NSProcessInfoThermalStateSerious: return 4;
+    case NSProcessInfoThermalStateCritical: return 5;
+  }
+  return 0;
+}
+
 #ifndef SF_REPORTS_PURE
-/// Restores the persisted last workspace into `MBUI_LAST_WORKSPACE` before MoonBit starts (app-side so `libs/ui`
+/// Restores the persisted last workspace into `STILLFAIL_LAST_WORKSPACE` before MoonBit starts (app-side so `libs/ui`
 /// stays app-agnostic; does not overwrite an explicit env override).
 __attribute__((constructor)) static void sf_restore_last_workspace(void) {
   @autoreleasepool {
-    if (getenv("MBUI_LAST_WORKSPACE") != NULL) return;
+    if (getenv("STILLFAIL_LAST_WORKSPACE") != NULL) return;
     NSString *lastWs = [NSUserDefaults.standardUserDefaults stringForKey:SF_LAST_WORKSPACE_KEY];
-    if (lastWs.length > 0) setenv("MBUI_LAST_WORKSPACE", lastWs.UTF8String, 0);
+    if (lastWs.length > 0) setenv("STILLFAIL_LAST_WORKSPACE", lastWs.UTF8String, 0);
   }
 }
 
-/// Restores the persisted active chat list query into `MBUI_LAST_LIST_QUERY` before MoonBit starts (does not overwrite
+/// Restores the persisted active chat list query into `STILLFAIL_LAST_LIST_QUERY` before MoonBit starts (does not overwrite
 /// an explicit env override).
 __attribute__((constructor)) static void sf_restore_last_list_query(void) {
   @autoreleasepool {
-    if (getenv("MBUI_LAST_LIST_QUERY") != NULL) return;
+    if (getenv("STILLFAIL_LAST_LIST_QUERY") != NULL) return;
     NSString *lastQuery = [NSUserDefaults.standardUserDefaults stringForKey:SF_LAST_LIST_QUERY_KEY];
-    if (lastQuery.length > 0) setenv("MBUI_LAST_LIST_QUERY", lastQuery.UTF8String, 0);
+    if (lastQuery.length > 0) setenv("STILLFAIL_LAST_LIST_QUERY", lastQuery.UTF8String, 0);
   }
 }
 #import <MetricKit/MetricKit.h>
@@ -1490,6 +1802,30 @@ static void sf_hang_local(NSString *line) {
   });
 }
 
+static void sf_keep_watchdog(uint64_t hang_ms, NSArray *frames, NSArray *stacks) {
+  if (!sf_app_bundle() || !sf_reporting()) return;
+  double at = floor(NSDate.date.timeIntervalSince1970 * 1000);
+  NSString *rid = [[NSUUID.UUID.UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""] lowercaseString];
+  NSMutableDictionary *kept = [@{@"kind" : @"watchdog_hang", @"at" : @(at), @"hang_ms" : @(hang_ms)} mutableCopy];
+  if (stacks) {
+    kept[@"worker"] = @"core";
+    kept[@"threads"] = stacks;
+  }
+  if (frames.count) kept[@"frames"] = frames;
+  // (the app that hung, as a MetricKit report says its own: the next start may be a newer one)
+  NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+  if (sf_string(info[@"CFBundleShortVersionString"])) kept[@"app_version"] = info[@"CFBundleShortVersionString"];
+  if (sf_string(info[@"CFBundleVersion"])) kept[@"app_build"] = info[@"CFBundleVersion"];
+  NSString *path = [sf_kept_dir() stringByAppendingPathComponent:[rid stringByAppendingPathExtension:@"json"]];
+  [NSFileManager.defaultManager createDirectoryAtPath:sf_kept_dir() withIntermediateDirectories:YES attributes:nil error:nil];
+  NSData *data = [NSJSONSerialization dataWithJSONObject:kept options:0 error:nil];
+  if (data) [data writeToFile:path atomically:YES];
+  dispatch_async(reports_queue, ^{
+    NSArray *all = kept_reports();
+    for (NSUInteger i = 0; i + SF_MOST < all.count; i++) [NSFileManager.defaultManager removeItemAtPath:all[i][@"path"] error:nil];
+  });
+}
+
 /// Keep a hang marker for the next launch even if the app is force-quit during the deadlock.
 static void sf_watchdog_record(uint64_t hang_ms) {
   uintptr_t addrs[64];
@@ -1513,24 +1849,71 @@ static void sf_watchdog_record(uint64_t hang_ms) {
   }
   // (said while it is still held: a hang that never ends, the app force-quit, leaves this line and no `hang` line after it)
   sf_hang_local(local);
-  if (!sf_app_bundle() || !sf_reporting()) return;
-  double at = floor(NSDate.date.timeIntervalSince1970 * 1000);
-  NSString *rid = [[NSUUID.UUID.UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""] lowercaseString];
-  NSMutableDictionary *kept = [@{@"kind" : @"watchdog_hang", @"at" : @(at), @"hang_ms" : @(hang_ms)} mutableCopy];
-  if (frames.count) kept[@"frames"] = frames;
-  // (the app that hung, as a MetricKit report says its own: the next start may be a newer one)
-  NSDictionary *info = NSBundle.mainBundle.infoDictionary;
-  if (sf_string(info[@"CFBundleShortVersionString"])) kept[@"app_version"] = info[@"CFBundleShortVersionString"];
-  if (sf_string(info[@"CFBundleVersion"])) kept[@"app_build"] = info[@"CFBundleVersion"];
-  NSString *path = [sf_kept_dir() stringByAppendingPathComponent:[rid stringByAppendingPathExtension:@"json"]];
-  [NSFileManager.defaultManager createDirectoryAtPath:sf_kept_dir() withIntermediateDirectories:YES attributes:nil error:nil];
-  NSData *data = [NSJSONSerialization dataWithJSONObject:kept options:0 error:nil];
-  if (data) [data writeToFile:path atomically:YES];
-  dispatch_async(reports_queue, ^{
-    NSArray *all = kept_reports();
-    for (NSUInteger i = 0; i + SF_MOST < all.count; i++) [NSFileManager.defaultManager removeItemAtPath:all[i][@"path"] error:nil];
-  });
+  sf_keep_watchdog(hang_ms, frames, nil);
 }
+
+#if TARGET_OS_IPHONE
+extern uint64_t mb_core_watch_ticket(void);
+extern int mb_core_watch_nudge(uint64_t ticket);
+extern void stillfail_push_core_idle(void);
+extern void mb_perf_note(const char *text);
+extern void stillfail_core_watch_hint(uint64_t ticket);
+
+static void sf_core_record(uint64_t ms) {
+  NSArray<NSDictionary *> *stacks = sf_core_stacks();
+  NSMutableString *line = [NSMutableString stringWithFormat:@"watchdog: core stalled %llu ms", ms];
+  for (NSDictionary *stack in stacks) {
+    [line appendFormat:@" | %@", stack[@"thread"]];
+    NSUInteger shown = 0;
+    for (NSDictionary *frame in stack[@"frames"]) {
+      if (++shown > 6) break;
+      [line appendFormat:@" %@+0x%llx", frame[@"binary"], [frame[@"offset"] unsignedLongLongValue]];
+    }
+  }
+  mb_perf_note(line.UTF8String);
+  sf_hang_local(line);
+  NSDictionary *first = stacks.firstObject;
+  sf_keep_watchdog(ms, [first[@"thread"] isEqual:@"core"] ? first[@"frames"] : nil, stacks);
+}
+
+// Only the transition out of idle arms a probe. This entry point runs under
+// the core mutex, so never call back into the core here or wait on a queue.
+static atomic_int core_armed;
+static dispatch_queue_t core_queue;
+static sf_core_watch core_watch;
+void stillfail_core_watch_start(void);
+
+static void sf_core_probe(void) {
+  uint64_t ticket = mb_core_watch_ticket();
+  int actions = sf_core_tick(&core_watch, ticket, sf_uptime_ms());
+  // A producer can briefly own the queue mutex. Try again on the next
+  // probe only if the same ticket is still outstanding.
+  if ((actions & SF_NUDGE) && !mb_core_watch_nudge(ticket)) core_watch.nudged = 0;
+  if (actions & SF_CAPTURE) {
+    uint64_t ms = core_watch.elapsed;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+      if (mb_core_watch_ticket() == ticket) sf_core_record(ms);
+    });
+  }
+  if (actions & SF_SHOW) stillfail_core_watch_hint(ticket);
+  if (actions & SF_HIDE) stillfail_core_watch_hint(0);
+  if (ticket & 1) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), core_queue, ^{ sf_core_probe(); });
+  } else {
+    // A producer could have seen the old arm between our snapshot and disarm.
+    atomic_exchange(&core_armed, 0);
+    if (mb_core_watch_ticket() & 1) stillfail_core_watch_start();
+    else stillfail_push_core_idle();
+  }
+}
+
+void stillfail_core_watch_start(void) {
+  if (atomic_exchange(&core_armed, 1)) return;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{ core_queue = dispatch_queue_create("stillfail-core-watchdog", DISPATCH_QUEUE_SERIAL); });
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), core_queue, ^{ sf_core_probe(); });
+}
+#endif
 
 static void sf_watchdog_start(void) {
   wd_queue = dispatch_queue_create("stillfail-watchdog", DISPATCH_QUEUE_SERIAL);
@@ -1661,12 +2044,119 @@ static void sf_mem_watch_start(void) {
 }
 #endif
 
+// ── a Pion panic, kept by the hook Pion's runtime calls before it aborts ──
+
+#include <execinfo.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+// Pion's runtime's panic hook (`AFK-surf/pion` `runtime/pion_rt.h`), the runtime's own where the toolchain the app is
+// built with has it (its definition wins over this weak one); else this one, which keeps nothing, so a build on an
+// older `pion/app/TOOLCHAIN` links (a weak reference to a symbol nothing defines does not, in ld64).
+__attribute__((weak)) void pion_set_panic_hook(sf_pion_panic_hook_fn hook) { (void)hook; }
+
+/// Frames a panic's report keeps (the hook's own left out).
+#define SF_PANIC_FRAMES 16
+
+// What the hook needs, made before any panic (`sf_panic_prepare`): it uses no Objective-C and no heap.
+static char sf_panic_dir[1024];  // the kept reports' directory, "" none
+static char sf_panic_version[32], sf_panic_build[24];
+static _Atomic int sf_panic_on = 0;  // reporting on (`set_reporting` keeps it)
+static char sf_panic_json_buf[4096];
+static char sf_panic_path[1100], sf_panic_tmp[1100];
+static sf_apple_panic_frame sf_panic_frames[SF_PANIC_FRAMES];
+
+static void sf_panic_cat(char *out, size_t cap, size_t *o, const char *s) {
+  for (; *s && *o + 1 < cap; s++) out[(*o)++] = *s;
+  out[*o] = '\0';
+}
+
+/// The hook Pion's runtime calls (`PionPanicHook`), once, as it is about to abort: its words made safe and its stack's
+/// binaries and offsets (no symbols), kept as `<kept>/pion-panic-<ms>.json` for the next start's `crash_pending`.
+static void sf_apple_pion_panic_hook(const char *msg, const char *file, int32_t line) {
+  if (!atomic_load(&sf_panic_on) || !sf_panic_dir[0]) return;
+  char value[SF_PANIC_MAX + 1];
+  if (sf_panic_format(msg, file, line, value, sizeof value) == 0) return;
+  struct timespec ts;
+  clock_gettime(CLOCK_REALTIME, &ts);
+  uint64_t ms = (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
+  void *addrs[SF_PANIC_FRAMES + 1];
+  int got = backtrace(addrs, SF_PANIC_FRAMES + 1);
+  size_t nframes = 0;
+  for (int i = 1; i < got && nframes < SF_PANIC_FRAMES; i++) {
+    Dl_info info;
+    sf_apple_panic_frame *f = &sf_panic_frames[nframes];
+    f->binary[0] = '\0';
+    f->offset = 0;
+    if (dladdr(addrs[i], &info) && info.dli_fbase) {
+      const char *base = info.dli_fname ? info.dli_fname : "";
+      for (const char *p = base; *p; p++)
+        if (*p == '/') base = p + 1;
+      sf_apple_safe_word(base, f->binary, 49, 1);
+      f->offset = (uint64_t)((uintptr_t)addrs[i] - (uintptr_t)info.dli_fbase);
+    }
+    nframes++;
+  }
+  size_t len = sf_apple_panic_json(sf_panic_json_buf, sizeof sf_panic_json_buf, value, ms, sf_panic_version,
+                                   sf_panic_build, sf_panic_frames, nframes);
+  if (len == 0) return;
+  char stamp[24];
+  size_t sn = 0;
+  {
+    char d[24];
+    size_t n = 0;
+    uint64_t v = ms;
+    do {
+      d[n++] = (char)('0' + v % 10);
+      v /= 10;
+    } while (v && n < sizeof d);
+    while (n) stamp[sn++] = d[--n];
+    stamp[sn] = '\0';
+  }
+  size_t o = 0;
+  sf_panic_cat(sf_panic_path, sizeof sf_panic_path, &o, sf_panic_dir);
+  sf_panic_cat(sf_panic_path, sizeof sf_panic_path, &o, "/pion-panic-");
+  sf_panic_cat(sf_panic_path, sizeof sf_panic_path, &o, stamp);
+  sf_panic_cat(sf_panic_path, sizeof sf_panic_path, &o, ".json");
+  size_t t = 0;
+  sf_panic_cat(sf_panic_tmp, sizeof sf_panic_tmp, &t, sf_panic_path);
+  sf_panic_cat(sf_panic_tmp, sizeof sf_panic_tmp, &t, ".tmp");
+  int fd = open(sf_panic_tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  if (fd < 0) return;
+  size_t put = 0;
+  while (put < len) {
+    ssize_t w = write(fd, sf_panic_json_buf + put, len - put);
+    if (w <= 0) break;
+    put += (size_t)w;
+  }
+  close(fd);
+  if (put == len) rename(sf_panic_tmp, sf_panic_path);
+  else unlink(sf_panic_tmp);
+}
+
+/// Makes what the hook needs and hands it to Pion's runtime (where it has one): in an app's bundle alone.
+static void sf_panic_prepare(void) {
+  NSString *dir = sf_kept_dir();
+  const char *d = dir.fileSystemRepresentation;
+  if (!d || strlen(d) + 40 >= sizeof sf_panic_dir) return;
+  [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+  snprintf(sf_panic_dir, sizeof sf_panic_dir, "%s", d);
+  NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+  sf_apple_safe_word(sf_string(info[@"CFBundleShortVersionString"]).UTF8String, sf_panic_version, 25, 0);
+  sf_apple_safe_word(sf_string(info[@"CFBundleVersion"]).UTF8String, sf_panic_build, 17, 0);
+  atomic_store(&sf_panic_on, sf_reporting() ? 1 : 0);
+  pion_set_panic_hook(sf_apple_pion_panic_hook);
+}
+
 __attribute__((constructor)) static void reports_start(void) {
   reports_queue = dispatch_queue_create("stillfail-reports", DISPATCH_QUEUE_SERIAL);
   state_lock = [NSObject new];
   mem_tracker = [SFMemRunawayTracker new];
   // A bare Mach-O host test must leave no files and start no collectors.
   if (!sf_app_bundle()) return;
+  @autoreleasepool {
+    sf_panic_prepare();
+  }
   dispatch_async(dispatch_get_main_queue(), ^{
     if (@available(macOS 12.0, iOS 14.0, *)) {
       if ([MXMetricManager class]) {
@@ -1759,6 +2249,31 @@ static int32_t sf_scan_crash_pending_mask(void) {
   return mask;
 }
 
+#if !TARGET_OS_IPHONE
+/// The updater's record of the last update macOS refused to open at least once (its state is `updater/` beside the
+/// app's files, as invar's host keeps it), nil for none.
+static NSDictionary *sf_update_open_record(void) {
+  NSData *d = [NSData dataWithContentsOfFile:[sf_files_dir() stringByAppendingPathComponent:@"updater/open-failures.json"]];
+  return d ? sf_dict([NSJSONSerialization JSONObjectWithData:d options:0 error:nil]) : nil;
+}
+
+/// That record's detail, once each: taken as told, and not said, while reporting is off. Told is kept a while after, as
+/// `crash_pending`'s reports are, so that an app gone before its spans went says it again.
+static NSString *sf_take_update_open(void) {
+  if (!sf_app_bundle()) return nil;
+  NSString *key = nil;
+  NSString *detail = sf_update_open_detail(sf_update_open_record(), &key);
+  if (!detail || [state_read()[@"update_open"] isEqual:key]) return nil;
+  BOOL on = sf_reporting();
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, on ? SF_MEM_LIVE_CLEAR_DELAY_SEC * NSEC_PER_SEC : 0), reports_queue, ^{
+    state_change(^(NSMutableDictionary *state) {
+      state[@"update_open"] = key;
+    });
+  });
+  return on ? detail : nil;
+}
+#endif
+
 // borrowed UTF-8 `(ptr, len)`, not NUL-terminated, as a string of its own ("" for none or for bytes not UTF-8)
 static NSString *sf_ns_utf8(const void *p, int64_t len) {
   if (!p || len <= 0) return @"";
@@ -1787,6 +2302,7 @@ static int32_t sf_tell(NSString *what, NSString *a, int32_t n, int32_t m) {
       state[@"reporting"] = @(n != 0);
       reporting_on = @(n != 0);
     });
+    atomic_store(&sf_panic_on, n != 0 ? 1 : 0);
     return 0;
   }
   // a long hang as the journal says it, for this device's own log (never sent)
@@ -1796,22 +2312,36 @@ static int32_t sf_tell(NSString *what, NSString *a, int32_t n, int32_t m) {
   }
   if ([what isEqual:@"bar_switch_ready"]) return sf_app_bundle() ? 1 : 0;
   if ([what isEqual:@"crash_pending"]) return sf_scan_crash_pending_mask();
-  // what a hang summary says of the system (reports.pion's hang_summary_metric_params): its major version, and whether
-  // Low Power Mode is on (which may hold the display at 60 Hz)
+#if !TARGET_OS_IPHONE
+  // whether the build `n` waits before it is fetched by itself again (updates.pion's `update_held`)
+  if ([what isEqual:@"update_open_held"]) {
+    return sf_app_bundle() && sf_update_open_held(sf_update_open_record(), n, NSDate.date.timeIntervalSince1970) ? 1 : 0;
+  }
+#endif
+  // what a hang summary says of the system (reports.pion's hang_summary_metric_params): its major version, whether
+  // Low Power Mode is on (which may hold the display at 60 Hz), and its thermal state
   if ([what isEqual:@"os_major"]) return sf_os_major(NSProcessInfo.processInfo.operatingSystemVersion);
   if ([what isEqual:@"low_power"]) {
     if (@available(iOS 9.0, macOS 12.0, *)) return sf_low_power_said(YES, NSProcessInfo.processInfo.lowPowerModeEnabled);
     return sf_low_power_said(NO, NO);
   }
+  // how hot the system says it runs (it slows the CPU and GPU as it grows), on Android's scale
+  if ([what isEqual:@"thermal_status"]) return sf_thermal_status_said(YES, NSProcessInfo.processInfo.thermalState);
   // the theme the person chose, kept for the window's ground as the app next starts (sf_set_theme_pref): 1 taken
   if ([what isEqual:@"set_theme_pref"]) return sf_set_theme_pref(NSUserDefaults.standardUserDefaults, a);
   if ([what isEqual:@"theme_pref"]) return sf_theme_pref(NSUserDefaults.standardUserDefaults);
+  // Comma's look as the prefs last said it (n 1 on, 0 off), kept for the next run's first frame (sf_set_comma_look)
+  if ([what isEqual:@"set_comma_look"]) return sf_set_comma_look(NSUserDefaults.standardUserDefaults, n);
+  if ([what isEqual:@"comma_look"]) return sf_comma_look(NSUserDefaults.standardUserDefaults);
   if ([what isEqual:@"set_last_workspace"]) return sf_set_last_workspace(NSUserDefaults.standardUserDefaults, a);
   if ([what isEqual:@"set_last_list_query"]) return sf_set_last_list_query(NSUserDefaults.standardUserDefaults, a);
   return 0;
 }
 
 static NSString *sf_take_detail(NSString *what) {
+#if !TARGET_OS_IPHONE
+  if ([what isEqual:@"update_open"]) return sf_take_update_open();
+#endif
   BOOL crash = [what isEqual:@"native_crash"];
   if (crash || [what isEqual:@"watchdog_hang"]) {
     @synchronized(state_lock) {

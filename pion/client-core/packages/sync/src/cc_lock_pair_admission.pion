@@ -84,6 +84,7 @@ fn ClientCore::pair_begin_as_k(
   begin_seq : Option[Int64] = None,
   was_first : Bool = false,
   after_left_read : Bool = false,
+  after_personal_read : Bool = false,
 ) -> Unit {
   let seq = match begin_seq {
     Some(s) => s
@@ -131,6 +132,30 @@ fn ClientCore::pair_begin_as_k(
     return
   }
   let bound_personal = self.pair_personal_scope(personal_workspaces)
+  // A cold phone can ask before the page learns of its person's lock. Try once, leaving
+  // ordinary workspace approval available even when the read ends offline.
+  if !after_personal_read && !was_first_mode && self.device_kind == "app" && self.lock_writes.personal_host.is_some() &&
+  workspaces.length() > 0 && bound_personal.is_none() && self.pair_needs_personal_read(workspaces) {
+    let fence = self.personal_fence()
+    let answered = [false]
+    let resume = fn() -> Unit {
+      if answered[0] {
+        return
+      }
+      answered[0] = true
+      match self.personal_fence_broken(fence) {
+        Some(e) => k(Err(e))
+        None => if self.pair.begin_seq != seq {
+          k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
+        } else {
+          self.pair_begin_as_k(requested, base, k, begin_seq=Some(seq), after_left_read=after_left_read, after_personal_read=true)
+        }
+      }
+    }
+    self.pair_after(LOCK_ASKED_MS, "pair personal read deadline", resume)
+    self.personal_refresh_k(fence, None, fn(_) -> Unit { resume() })
+    return
+  }
   if !(was_first_mode && !checked) && !workspaces.contains(requested) && self.lock_left_needs_app(requested) {
     k(Err(lock_err("lock_needs_app", i18n::tr(self.lang, "core-misc.lock.needsApp"))))
     return
@@ -187,6 +212,9 @@ fn ClientCore::pair_begin_as_k(
     personal: None,
     bound_personal: bound_personal,
     adopt: None,
+    dup_key_retried: false,
+    dup_key_retry_fn: None,
+    sign_key: None,
   }
   self.pair.trying = Some(y)
   self.pair_changed()
@@ -213,6 +241,7 @@ fn ClientCore::pair_begin_as_k(
         return
       }
     }
+    y.sign_key = sign_key
     k(Ok(base_codec::json_null()))
     self.pair_prepare_admission_k(y, fn(r : Result[Option[String], protocol::CoreError]) -> Unit {
       if !self.pair_current(y) {
@@ -234,7 +263,7 @@ fn ClientCore::pair_begin_as_k(
     })
   }
   if self.device_kind == "app" {
-    self.lock_signer_made_k(fn(r : Result[String, protocol::CoreError]) -> Unit {
+    self.pair_signer_made_k(fn(r : Result[String, protocol::CoreError]) -> Unit {
       match r {
         Ok(key) => go(Ok(Some(key)))
         Err(e) => go(Err(e))
@@ -249,7 +278,14 @@ fn ClientCore::pair_start_credentials(self : ClientCore, y : PairTry, host : Pai
   if !self.pair_admission_current(y) || self.pair_redirect_outside(y) {
     return
   }
+  y.sign_key = sign_key
+  if !y.dup_key_retried {
+    y.dup_key_retry_fn = Some(fn(new_sk : String) -> Unit {
+      self.pair_start_credentials(y, host, Some(new_sk), carried_key)
+    })
+  }
   if self.device_kind == "app" && self.vault_able() {
+    y.boxed = None
     let subs = if y.bound_personal.is_some() { [y.sub] } else { [] }
     self.vault_pair_box_certs_k(y.base, subs, pair_credential_workspaces(y), fn(b : Result[(String, Array[(String, base_codec::Json)]), protocol::CoreError]) -> Unit {
       match b {
@@ -259,10 +295,24 @@ fn ClientCore::pair_start_credentials(self : ClientCore, y : PairTry, host : Pai
       if self.pair_current(y) {
         self.pair_credentials_k(y, host, 0, sign_key, carried_key)
       }
-    })
+    }, signer_key=sign_key)
   } else {
     self.pair_credentials_k(y, host, 0, sign_key, carried_key)
   }
+}
+
+fn ClientCore::pair_needs_personal_read(self : ClientCore, ordinary : Array[String]) -> Bool {
+  let st = self.lock_writes.personal
+  for ws in ordinary {
+    if self.workspace_owner(ws) == Some(self.membership.effective_sub()) && self.can_read_workspace(ws) && !self.lock_station_waiting(ws) && !self.lock_left_first(ws) {
+      return match self.personal_standing() {
+        "none" => st.page_reading || self.needs_personal_read() || (st.cloud_hinted && !self.personal_heard_none(true, None))
+        "outside" => self.pair_personal_approval_root().is_none() && !self.personal_approvers_unverified()
+        _ => false
+      }
+    }
+  }
+  false
 }
 
 /// Personal approval can be requested from any of the mounted account's workspaces that need it.
@@ -281,7 +331,9 @@ fn ClientCore::pair_workspaces_needing_personal(self : ClientCore, requested : S
 
 fn ClientCore::pair_workspace_needs_personal(self : ClientCore, ws : String, ordinary : Array[String]) -> Bool {
   self.workspace_owner(ws) == Some(self.membership.effective_sub()) && self.can_read_workspace(ws) &&
-  (self.lock_outside_own(ws) || (!ordinary.contains(ws) && self.pair_confirmed_outside(ws)))
+  (self.lock_outside_own(ws) || self.pair_confirmed_outside(ws) ||
+    (ordinary.contains(ws) && self.device_kind == "app" && self.personal_standing() == "outside" &&
+      !self.lock_station_waiting(ws) && !self.lock_left_first(ws)))
 }
 
 /// A known root fixes the approval path. With several unpinned roots, retain the candidates for the code proof.

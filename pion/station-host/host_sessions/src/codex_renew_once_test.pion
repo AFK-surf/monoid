@@ -33,6 +33,7 @@ fn cx_renew_twice(mode : String) -> (Int, Array[String]) {
   "  case \"$line\" in\n" +
   "    *'\"method\":\"initialize\"'*) printf '%s\\n' '{\"id\":1,\"result\":{}}' ;;\n" +
   "    *'\"method\":\"thread/start\"'*) printf '%s\\n' \"{\\\"id\\\":$id,\\\"result\\\":{\\\"thread\\\":{\\\"id\\\":\\\"thr-r\\\"}}}\" ;;\n" +
+  "    *'\"method\":\"mcpServerStatus/list\"'*) printf '%s\\n' \"{\\\"id\\\":$id,\\\"result\\\":{\\\"data\\\":[]}}\" ;;\n" +
   "    *'\"method\":\"turn/start\"'*)\n" +
   "      printf '%s\\n' \"{\\\"id\\\":$id,\\\"result\\\":{\\\"turn\\\":{\\\"id\\\":\\\"tr-1\\\"}}}\"\n" +
   "      printf '%s\\n' '{\"method\":\"turn/started\",\"params\":{\"threadId\":\"thr-r\",\"turn\":{\"id\":\"tr-1\"}}}'\n" +
@@ -50,7 +51,7 @@ fn cx_renew_twice(mode : String) -> (Int, Array[String]) {
   let account = AccountRunner::new(box, stop, Channel::new(4))
   let sess_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
   let sessions = match sess_r { Ok(m) => m; Err(e) => panic(e) }
-  let state = CodexState::{ profile: "plus", sessions: sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false }
+  let state = CodexState::{ profile: "plus", sessions: sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false, waits: CodexWaits::new() }
   let (t1, _, _) = cx_make_turn(home, "k-r", "turn-r", "", "{\"model\":\"gpt-6.2-sol\"}", rdl_prompt_json("hi"), false, sessions)
   // (a lend's renewal and a quota read's, both asked before the first is answered)
   debug_assert(account.renew.send(1) && account.renew.send(1), "two renewals asked")
@@ -88,23 +89,54 @@ fn cx_renew_twice(mode : String) -> (Int, Array[String]) {
   (n, told)
 }
 
-test "two renewals of a Codex login asked while the first is unanswered: one account/read, one answer for both" {
+test "two renewals of a Codex login asked while the first is unanswered: one account/read, one answer for both" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let (n, told) = cx_renew_twice("ok")
   debug_assert(n == 1, "asked once: " + n.to_string())
   debug_assert(told == [""], "renewed, told once: " + told.join("|"))
 }
 
-test "two renewals of a Codex login asked while the first is unanswered: refused, both told the refusal" {
+test "two renewals of a Codex login asked while the first is unanswered: refused, both told the refusal" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let (n, told) = cx_renew_twice("refused")
   debug_assert(n == 1, "asked once: " + n.to_string())
   debug_assert(told == ["refresh_token_reused"], "the refusal, told once: " + told.join("|"))
 }
 
-test "two renewals of a Codex login asked while the first is unanswered: its app-server gone, both let go" {
+test "two renewals of a Codex login asked while the first is unanswered: its app-server gone, both let go" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let (n, told) = cx_renew_twice("gone")
   debug_assert(n == 1, "asked once: " + n.to_string())
   debug_assert(told == ["Codex app-server stopped"], "let go, told once: " + told.join("|"))
+}
+
+// What a stopped app-server says of its renewals, `under_way` of them unanswered and `queued` not yet taken: which of
+// the two the second ask is as its app-server goes is up to the threads.
+fn cx_renew_left(under_way : Bool, queued : Int) -> Array[String] {
+  let box_r : Result[host_runtime::Mailbox[CodexTurn], String] = host_runtime::Mailbox::new(8)
+  let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+  let account = AccountRunner::new(box, host_runtime::CancelToken::new(), Channel::new(4))
+  let sess_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
+  let sessions = match sess_r { Ok(m) => m; Err(e) => panic(e) }
+  let state = CodexState::{ profile: "plus", sessions: sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: true, waits: CodexWaits::new() }
+  if under_way { state.pending.set(2, Answer::Renew) }
+  for _ in 0..<queued { debug_assert(account.renew.send(1), "a renewal asked") }
+  codex_actor_cleanup(account, state)
+  let told : Array[String] = []
+  for r in rdl_drain_requests(sessions) {
+    match r { Request::Renewed(p, why) if p == "plus" => told.push(why); _ => () }
+  }
+  told
+}
+
+test "renewals of a Codex login left as its app-server goes are told once, under way or not yet taken" (w : World) {
+  station_sys::set_world(w)
+  for left in [(true, 0), (true, 1), (true, 2), (false, 1), (false, 2)] {
+    let told = cx_renew_left(left.0, left.1)
+    debug_assert(told == ["Codex app-server stopped"], left.0.to_string() + ", " + left.1.to_string() + ": " + told.join("|"))
+  }
+  debug_assert(cx_renew_left(false, 0).length() == 0, "none asked, none told")
 }

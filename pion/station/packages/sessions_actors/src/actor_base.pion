@@ -72,6 +72,28 @@ pub fn ActorsGen::store_k(
   args : Array[base_codec::Json],
   k : (effect::Exit[base_codec::Json]) -> Unit,
 ) -> Unit {
+  // (a turn's end says what of its job runs was owed or handed back, read as it is asked: turn_runs_said)
+  let args = if f == "endTurn" && args.length() >= 5 && (args.length() == 5 || args[5] is Null) {
+    let with_runs = args.copy()
+    let said = self.turn_runs_said(a, match args[0] { base_codec::Json::Str(t) => t; _ => "" })
+    if with_runs.length() == 5 { with_runs.push(said) } else { with_runs[5] = said }
+    with_runs
+  } else {
+    args
+  }
+  // (what a turn's end owed of its runs let go of once that end is kept)
+  let k = if f == "endTurn" {
+    let turn = match args[0] { base_codec::Json::Str(t) => t; _ => "" }
+    fn(ex : effect::Exit[base_codec::Json]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(_) => { let _ = a.bind_owed.remove(turn) }
+        _ => ()
+      }
+      k(ex)
+    }
+  } else {
+    k
+  }
   self.local_store_retry_k(
     a,
     true,
@@ -79,7 +101,13 @@ pub fn ActorsGen::store_k(
     args,
     0,
     LOCAL_STORE_BUSY_INITIAL_MS,
-    fn() -> Unit { self.rpc_k(a.key, "store." + f, args, k) },
+    fn() -> Unit {
+      // Node only accepts the original six fields. Dropping a stop or
+      // quiet flag would acknowledge a different mutation.
+      if f == "endTurn" && args.length() > 6 {
+        k(effect::Exit::Failed(effect::EffectError::IoError("extended endTurn requires a local store")))
+      } else { self.rpc_k(a.key, "store." + f, args, k) }
+    },
     k,
   )
 }
@@ -286,6 +314,33 @@ pub fn ActorsGen::has_pending_k(
   })
 }
 
+/// Whether anything said to it can be given now, its notices apart (`a.notices`). What decides whether a turn goes on by
+/// itself (a wait, a retry, a nudge, another account) asks this, never `has_pending_k`: that says yes to what is held
+/// with a turn given up on (`held_handed`), for which `pump_k` starts nothing, and its own turn would be given up for
+/// nothing. While that turn may be at work nothing starts by itself beside it: what waits is counted then, as ever.
+/// (host_sessions held_said.pion `can_give` alike.)
+pub fn ActorsGen::can_give_k(
+  self : ActorsGen,
+  a : Actor,
+  k : (effect::Exit[Bool]) -> Unit,
+) -> Unit {
+  self.has_pending_k(a, fn(ex : effect::Exit[Bool]) -> Unit {
+    match ex {
+      effect::Exit::Succeeded(true) if is_some(a.held_handed) && a.strays.length() == 0 => {
+        self.pending_and_format_k(a, false, fn(ex_pf : effect::Exit[Option[Delivery]]) -> Unit {
+          match ex_pf {
+            effect::Exit::Succeeded(Some(d)) => k(effect::Exit::Succeeded(a.held_handed != Some(handed_ids(d.pending))))
+            effect::Exit::Succeeded(None) => k(effect::Exit::Succeeded(true))
+            effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+            effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+          }
+        })
+      }
+      _ => k(ex)
+    }
+  })
+}
+
 pub fn ActorsGen::notify_store_k(
   self : ActorsGen,
   a : Actor,
@@ -357,7 +412,14 @@ pub fn retrying(turn : base_codec::Json) -> Bool {
 pub fn net_retrying(turn : base_codec::Json) -> Bool {
   opt_str_eq(sessions_core::str_of(sessions_core::jget(turn, "outcome")), "failed") &&
   opt_str_eq(sessions_core::str_of(sessions_core::jget(turn, "declared")), "waiting") &&
-  sessions_core::text_of(turn, "detail").starts_with("network:")
+  (sessions_core::text_of(turn, "detail").starts_with("network:") || sessions_core::text_of(turn, "detail").starts_with("borrow_not_lent:"))
+}
+
+/// A turn that hit a quota or rate limit and waits for its allowance to refill (`hub.ts` `takeRefill`).
+pub fn rate_limit_retrying(turn : base_codec::Json) -> Bool {
+  opt_str_eq(sessions_core::str_of(sessions_core::jget(turn, "outcome")), "failed") &&
+  is_missing_or_null(sessions_core::jget(turn, "declared")) &&
+  sessions_core::text_of(turn, "detail").starts_with("rate_limit:")
 }
 
 /// How many times running a session's turns that could not reach their model are tried again by themselves before

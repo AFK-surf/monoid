@@ -418,3 +418,26 @@ test("station.task.sync exports slow and failed reader spans without forcing fas
     await off.close();
   });
 });
+
+test("close aborts a batch hung in flight and returns at once, whether or not its sink heeds the signal, saying nothing", async () => {
+  for (const heeds of [true, false]) {
+    await clocked(async ({ hr, clock, flush, said }) => {
+      const traces = new Traces(true, { clock });
+      const signals: AbortSignal[] = [];
+      traces.exportTo((_batch, signal) => {
+        signals.push(signal);
+        return new Promise<void>((_resolve, reject) => {
+          if (heeds) signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      });
+      spanOf(traces, hr, 5, false);
+      await flush();
+      assert.equal(signals.length, 1, "the batch is in flight");
+      const started = performance.now();
+      await traces.close();
+      assert.ok(performance.now() - started < 100, `close took ${performance.now() - started} ms`);
+      assert.equal(signals[0]!.aborted, true);
+      assert.deepEqual(said(), [], "no traces dropped line for a close");
+    });
+  }
+});

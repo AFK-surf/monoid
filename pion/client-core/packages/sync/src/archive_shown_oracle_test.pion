@@ -1,0 +1,496 @@
+// What each `archive` page was last told, and the same page made of what is kept in memory, against the page made of the
+// database alone, after every step of random runs: rows told, archived, restored, moved between projects and tags,
+// sub-chats, pins and renames, tags renamed over a workspace, links and streams going and coming, stations added,
+// named anew and gone, another viewer, another workspace in view, a chat moved to another station, the archive's pages
+// read, refused or lost, writes of one's own taken or refused, a deferred commit lost, rows written by no one told, the
+// day turning, the workspace's `chats_mine_only` turned. Every chat's and the viewer's own alone. Most pages hold fewer
+// chats than there are.
+
+import "core_bus"
+import "base_codec"
+import "effect"
+import "prop"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+import "wire"
+
+let ASO_WS : String = "ws"
+let ASO_STATIONS : Int = 5
+/// The last station's workspace, which has no other.
+let ASO_WS2 : String = "ws2"
+let ASO_CHATS : Int = 8
+let ASO_DAY : Int64 = 86400000L
+
+/// One step: what is done, of which station and chat, and what of it (`n`, read as `what` says).
+struct AsoCmd {
+  what : String
+  st : Int
+  chat : Int
+  n : Int
+}
+
+/// A request a station was asked and did not answer yet.
+struct AsoAsked {
+  path : String
+  k : (effect::Exit[HttpReply]) -> Unit
+}
+
+struct AsoWorld {
+  rt : effect::Runtime
+  core : ClientCore
+  shell : sqlite_shell::SqliteShell
+  mut now : Int64
+  /// By station, each chat's row as the station has it.
+  rows : Array[Map[Int, String]]
+  archived : Array[Map[Int, Bool]]
+  asked : Array[Array[AsoAsked]]
+  mut mine_only : Bool
+  /// Whether each station's link is up, as the runtime keeps it for the views.
+  online : Array[Bool]
+  mut roster : Array[Bool]
+  /// By station, which of its names the roster says.
+  named : Array[Int]
+  mut rev : Int
+  mut next_id : Int
+}
+
+fn aso_station(i : Int) -> String {
+  aso_ws(i) + "/st-" + i.to_string()
+}
+
+fn aso_ws(i : Int) -> String {
+  if i == ASO_STATIONS - 1 { ASO_WS2 } else { ASO_WS }
+}
+
+fn aso_reply(status : Int, body : String) -> effect::Exit[HttpReply] {
+  effect::Exit::Succeeded(HttpReply::{ status, headers: [], body: body.to_bytes() })
+}
+
+/// Answers nothing kept of a station but its archive's pages and the writes asked of it, which wait for a step.
+fn aso_transport(asked : Array[AsoAsked]) -> StationTransport {
+  StationTransport::{
+    request_k: fn(m : String, path : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "GET" && !path.starts_with("/chats?archived=1") {
+        k(aso_reply(404, "{\"error\":\"not_found\"}"))
+      } else {
+        asked.push(AsoAsked::{ path, k })
+      }
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+}
+
+fn aso_row_text(now : Int64, chat : Int, n : Int) -> String {
+  let c = "c" + chat.to_string()
+  let day = (n >> 6) % 4
+  let at = now - day.to_int64() * ASO_DAY - chat.to_int64() * 1000L
+  let proj = (n >> 1) % 3
+  let tag = (n >> 3) % 3
+  "{\"id\":\"" + c + "\",\"session\":\"" + c + "\",\"thread\":" + (100 + chat).to_string() +
+  ",\"title\":\"" + (if chat % 2 == 0 { "Lamp " } else { "Door " }) + n.to_string() + "\",\"mine\":" + ((n >> 5) % 2 == 1).to_string() +
+  ",\"lastActiveAt\":" + at.to_string() +
+  (if proj > 0 { ",\"project\":\"p" + proj.to_string() + "\"" } else { "" }) +
+  (if tag > 0 { ",\"tags\":[\"t" + tag.to_string() + "\"]" } else { "" }) +
+  (if (n >> 8) % 4 == 3 { ",\"opener\":{\"led\":true}" } else { "" }) +
+  (if n % 2 == 1 { ",\"archived\":{\"at\":" + at.to_string() + ",\"by\":\"auto\"}" } else { ",\"agents\":[{\"key\":\"" + c + "\",\"state\":\"idle\"}]" }) + "}"
+}
+
+fn AsoWorld::put(self : AsoWorld, st : Int, chat : Int, n : Int) -> Unit {
+  self.rows[st].set(chat, aso_row_text(self.now, chat, n))
+  self.archived[st].set(chat, n % 2 == 1)
+}
+
+fn AsoWorld::event(self : AsoWorld, st : Int, name : String, data : String) -> Unit {
+  match self.core.station_events(aso_station(st)) {
+    Some(ev) => { let _ = ev.apply_sse_batch([wire::Event::{ id: None, name, data }]) }
+    None => ()
+  }
+}
+
+fn AsoWorld::roster_said(self : AsoWorld) -> Unit {
+  self.rev += 1
+  let extra = if self.mine_only { ",\"ui_config\":{\"chats_mine_only\":true}" } else { "" }
+  for ws in [ASO_WS, ASO_WS2] {
+    let named : Array[String] = []
+    for i in 0..<ASO_STATIONS {
+      if self.roster[i] && aso_ws(i) == ws {
+        named.push("{\"id\":\"st-" + i.to_string() + "\",\"name\":\"Station " + i.to_string() + "." + self.named[i].to_string() + "\",\"online\":true}")
+        let _ = self.core.membership.bind_station(ws, aso_station(i))
+      }
+    }
+    let row = "{\"id\":\"" + ws + "\",\"name\":\"W\",\"rev\":" + self.rev.to_string() + ",\"members\":[],\"stations\":[" + named.join(",") + "]" + extra + "}"
+    let _ = store::upsert_workspace(self.core.db, ws, row, confirmed=Some(1000L))
+    let _ = self.core.membership.note_ui_config(ws, uc_parse(row))
+  }
+  // (as the runtime says a cloud commit: `emit_archive_ui_config_changes`)
+  self.look()
+}
+
+/// The pages made of something else now, asked as the runtime asks them.
+fn AsoWorld::look(self : AsoWorld) -> Unit {
+  let core = self.core
+  core.queue_view_refresh(fn(t : protocol::Topic) -> Bool { t.name == "archive" && core.archive_moved(t) })
+}
+
+/// Station `st`'s link as `state` says, its own stream saying nothing of it.
+fn AsoWorld::link(self : AsoWorld, st : Int, state : ConnectionState) -> Unit {
+  match self.core.station_events(aso_station(st)) { Some(ev) => ev.link.said = false; None => () }
+  self.online[st] = state is ConnectionState::Connected
+  self.core.note_station_link(aso_station(st), state)
+}
+
+fn AsoWorld::call(self : AsoWorld, name : String, params : String) -> Unit {
+  self.next_id += 1
+  let _ = self.core.handle_wire("{\"id\":" + self.next_id.to_string() + ",\"call\":\"" + name + "\",\"params\":{" + params + "}}")
+}
+
+fn AsoWorld::page(self : AsoWorld, params : String, scoped~ : Bool = true) -> Int {
+  self.next_id += 1
+  let _ = self.core.handle_wire("{\"id\":" + self.next_id.to_string() + ",\"subscribe\":{\"topic\":\"archive\"" + (if scoped { ",\"scope\":\"" + ASO_WS + "\"" } else { "" }) + params + "}}")
+  self.next_id
+}
+
+fn AsoWorld::settle(self : AsoWorld) -> Unit {
+  for _ in 0..<3 {
+    let _ = self.rt.run_ready()
+    let t = ChatTally::new()
+    let s = StationTally::new()
+    for ev in self.core.drain_frame() {
+      if !self.core.tally_chat_event(t, ev) { let _ = self.core.tally_station_event(s, t, ev) }
+    }
+    for told in self.core.station_tally_refresh(s, t, []) {
+      match told {
+        ChatRefresh::Topic(name, only) if name == "archive" => self.core.queue_view_refresh(fn(topic : protocol::Topic) -> Bool { topic.name == name && only(topic) })
+        _ => ()
+      }
+    }
+    self.pass(60)
+  }
+  let _ = self.core.drain_pending_wire_events()
+}
+
+fn AsoWorld::pass(self : AsoWorld, ms : Int) -> Unit {
+  self.now += ms.to_int64()
+  self.rt.advance(ms)
+  let _ = self.rt.run_ready()
+}
+
+/// The next archive page asked of station `st` (`reads`), or the next write, answered as `n` says.
+fn AsoWorld::answer(self : AsoWorld, st : Int, reads : Bool, n : Int) -> Unit {
+  let asked = self.asked[st]
+  let mut at = -1
+  for i in 0..<asked.length() {
+    if at < 0 && asked[i].path.starts_with("/chats?archived=1") == reads { at = i }
+  }
+  if at < 0 { return }
+  let one = asked[at]
+  let _ = asked.remove(at)
+  match n % 6 {
+    4 => { (one.k)(aso_reply(403, "{\"error\":\"refused\",\"message\":\"no\"}")); return }
+    5 => { (one.k)(effect::Exit::Failed(effect::EffectError::Custom("reset"))); return }
+    _ => ()
+  }
+  if !reads { (one.k)(aso_reply(200, "{}")); return }
+  // (two rows a page, by the place its cursor names)
+  let from = match one.path.split("%3Ap") { parts if parts.length() > 1 => base_codec::parse_int64_str(parts[1]).unwrap_or(0L).to_int(); _ => 0 }
+  let rows : Array[String] = []
+  for chat in 0..<ASO_CHATS {
+    if self.archived[st].get(chat) == Some(true) { rows.push(self.rows[st].get(chat).unwrap_or("")) }
+  }
+  let most = if n % 6 == 3 { 3 } else { 100 }
+  let page : Array[String] = []
+  for i in from..<rows.length() { if page.length() < most { page.push(rows[i]) } }
+  let next = if from + most < rows.length() { "\"" + (9000000000000L - from.to_int64()).to_string() + ":p" + (from + most).to_string() + "\"" } else { "null" }
+  (one.k)(aso_reply(200, "{\"rows\":[" + page.join(",") + "],\"next\":" + next + "}"))
+}
+
+fn aso_new(seed : Int, mine_only : Bool) -> AsoWorld {
+  let rt = effect::Runtime::new_seeded(seed)
+  let shell = sqlite_shell::SqliteShell::new(rt)
+  let name = "archive-oracle-" + mine_only.to_string() + "-" + seed.to_string()
+  seed_empty_account(shell, name)
+  let db = match store::open_account_db(shell.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("archive oracle: open: " + e.message)
+  }
+  db.verified_tables.set("station_fit", true)
+  let asked : Array[Array[AsoAsked]] = []
+  for _ in 0..<ASO_STATIONS { asked.push([]) }
+  let core = ClientCore::new(ASO_WS, aso_station(0), rt, db, aso_transport(asked[0]), fn() -> Unit {})
+  core.membership.set_unauthenticated(false)
+  let w = AsoWorld::{
+    rt, core, shell, now: 1790000000000L, rows: [], archived: [], asked, mine_only, online: [true, true, true, true, true], roster: [true, true, true, false, true], named: [0, 0, 0, 0, 0], rev: 0, next_id: 100,
+  }
+  core.set_choose_host(fn(st : String) -> Bool {
+    for i in 0..<ASO_STATIONS { if st == aso_station(i) { return w.online[i] } }
+    false
+  }, fn() -> Int64 { w.now })
+  core.frame_driven = Some(fn() -> Bool { true })
+  core.keep_time()
+  for i in 0..<ASO_STATIONS {
+    w.rows.push(Map::new())
+    w.archived.push(Map::new())
+    core.attach_station_transport(aso_station(i), aso_transport(asked[i]), workspace=aso_ws(i))
+    // (a station's first list, some of its chats archived already)
+    for chat in 0..<ASO_CHATS {
+      if (chat + i) % 3 != 0 { w.put(i, chat, 1 + chat * 38 + i * 6) }
+    }
+  }
+  w.roster_said()
+  for i in 0..<ASO_STATIONS {
+    w.link(i, ConnectionState::Connected)
+    let _ = match core.station_events(aso_station(i)) { Some(ev) => { let _ = ev.apply_snapshot(uc_parse("{\"chats\":[]}")) }; None => () }
+  }
+  w
+}
+
+/// Page `topic` made now: with what is kept in memory of the archive (`kept`), else of the database alone. What the
+/// pages shown were made of stays as it is.
+fn AsoWorld::made(self : AsoWorld, topic : protocol::Topic, kept : Bool) -> String {
+  self.with_kept(kept, fn() -> String {
+    match self.core.evaluate_archive_topic(-77L, topic) {
+      Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
+      _ => "none"
+    }
+  })
+}
+
+/// The archive's projects and tags to pick of, made as `made` makes a page.
+fn AsoWorld::filters(self : AsoWorld, kept : Bool) -> String {
+  self.with_kept(kept, fn() -> String {
+    match self.core.picker_archive_filters(uc_parse("{\"scope\":\"" + ASO_WS + "\"}")) {
+      Ok(v) => base_codec::json_stringify(v)
+      Err(e) => e.code
+    }
+  })
+}
+
+fn AsoWorld::with_kept(self : AsoWorld, kept : Bool, make : () -> String) -> String {
+  let core = self.core
+  let (memo, shown) = (core.rows_memo, core.archive_shown)
+  core.archive_shown = ArchiveShown::{ ..ArchiveShown::new(), kept: if kept { shown.kept } else { views::ArchiveKept::new() } }
+  if !kept { core.rows_memo = views::RowsMemo::new() }
+  let made = make()
+  core.rows_memo = memo
+  core.archive_shown = shown
+  made
+}
+
+/// The first page told something else than it is made of now (`told`), or made of what is kept other than of the
+/// database alone (`kept`).
+fn AsoWorld::differs(self : AsoWorld, step : Int) -> Option[prop::PropFailure] {
+  for sub in self.core.router.active_subs_named("archive") {
+    let now = self.made(sub.1, false)
+    let other = fn(what : String, was : String) -> prop::PropFailure {
+      prop::failure(what, protocol::topic_key(sub.1) + "\n  told  " + was + "\n  fresh " + now, step_index=step)
+    }
+    let told = match self.core.router.active_sub_view(sub.0) { Some(v) => core_bus::view_text(v).1; None => "none" }
+    if told != now { return Some(other("told", told)) }
+    let kept = self.made(sub.1, true)
+    if kept != now { return Some(other("kept", kept)) }
+  }
+  let (kept, now) = (self.filters(true), self.filters(false))
+  if kept != now { return Some(prop::failure("kept", "archive.filters\n  told  " + kept + "\n  fresh " + now, step_index=step)) }
+  None
+}
+
+fn AsoWorld::act(self : AsoWorld, c : AsoCmd) -> Unit {
+  let core = self.core
+  let addr = aso_station(c.st)
+  let chat = "c" + c.chat.to_string()
+  let of = "\"station\":\"" + addr + "\",\"session\":\"" + chat + "\",\"thread\":" + (100 + c.chat).to_string()
+  match c.what {
+    "row" => { self.put(c.st, c.chat, c.n); self.event(c.st, "chat-shared", self.rows[c.st].get(c.chat).unwrap_or("")) }
+    "gone" => {
+      self.rows[c.st].remove(c.chat)
+      self.archived[c.st].remove(c.chat)
+      self.event(c.st, "chat-shared-removed", "{\"id\":\"" + chat + "\"}")
+    }
+    // (the station's row moved with no event of it: its pages read again bring it)
+    "missed" => { self.put(c.st, c.chat, c.n); core.station_stream_opened(addr) }
+    // (its row moved, its archive read whole again)
+    "swept" => {
+      if c.n % 7 == 0 { self.rows[c.st].remove(c.chat); self.archived[c.st].remove(c.chat) } else { self.put(c.st, c.chat, c.n) }
+      core.station_stream_opened(addr)
+      for _ in 0..<6 { self.settle(); self.answer(c.st, true, if c.n % 2 == 0 { 0 } else { 3 }) }
+    }
+    // (an archived row's title or whose it is alone moved, its archive read whole again: at once, or after what the
+    // pages show of the others moved)
+    "touched" => {
+      match (c.n >> 2) % 4 {
+        1 => { self.mine_only = !self.mine_only; self.roster_said() }
+        2 => { for i in 1..<4 { if i != c.st { self.roster[i] = !self.roster[i] } }; self.roster_said() }
+        3 => core.switch_workspace(if core.workspace == ASO_WS { ASO_WS2 } else { ASO_WS })
+        _ => ()
+      }
+      self.settle()
+      let held : Array[Int] = []
+      for i in 0..<ASO_CHATS { if self.archived[c.st].get(i) == Some(true) { held.push(i) } }
+      if held.length() > 0 {
+        let one = held[c.chat % held.length()]
+        let row = self.rows[c.st].get(one).unwrap_or("")
+        let (yes, no) = ("\"mine\":true", "\"mine\":false")
+        self.rows[c.st].set(one, if c.n % 2 == 0 { row.replace("\"title\":\"", "\"title\":\"New ") } else if row.contains(yes) { row.replace(yes, no) } else { row.replace(no, yes) })
+      }
+      core.station_stream_opened(addr)
+      for _ in 0..<6 { self.settle(); self.answer(c.st, true, if c.n % 4 < 2 { 0 } else { 3 }) }
+    }
+    "moved" => {
+      // (every fourth, back again)
+      let to = aso_station((c.st + 1 + (c.n >> 3) % (ASO_STATIONS - 1)) % ASO_STATIONS)
+      let _ = core.keep_chat_move(addr, chat, if c.n % 4 == 3 { None } else {
+        Some(store::MovedTo::{ station: to, thread: Some(100 + c.chat), there: Some(500 + c.chat), at: Some(self.now), came: false })
+      })
+      // (its pages made before the move is told on, or after)
+      if c.n % 2 == 0 { let _ = core.router.refresh_topic_with_topics("archive") }
+      core.refresh_chat_moves(addr)
+    }
+    "workspace" => { core.switch_workspace(if c.n % 2 == 0 { ASO_WS } else { ASO_WS2 }) }
+    "mark" => self.event(c.st, if c.n % 2 == 0 { "hidden" } else { "muted" }, "{\"thread\":" + (100 + c.chat).to_string() + ",\"" + (if c.n % 2 == 0 { "hidden" } else { "muted" }) + "\":" + (c.n % 4 < 2).to_string() + "}")
+    "archive" => self.call("chat.archive", of + ",\"archived\":" + (c.n % 2 == 1).to_string())
+    "pin" => self.call("chat.pin", of + ",\"pinned\":" + (c.n % 2 == 1).to_string())
+    "rename" => self.call("chat.rename", of + ",\"title\":\"Lamp " + c.n.to_string() + "\"")
+    "delete" => self.call("session.delete", "\"station\":\"" + addr + "\",\"key\":\"" + chat + "\"" + (if c.n % 2 == 0 { "" } else { ",\"cascade\":true" }))
+    "tag" => if c.n % 3 == 0 {
+      self.call("tag.delete", "\"scope\":\"" + ASO_WS + "\",\"from\":\"t" + (1 + c.chat % 2).to_string() + "\"")
+    } else {
+      self.call("tag.rename", "\"scope\":\"" + ASO_WS + "\",\"from\":\"t" + (1 + c.chat % 2).to_string() + "\",\"to\":\"t" + (c.n % 4).to_string() + "\"")
+    }
+    "link" => self.link(c.st, match c.n % 3 { 0 => ConnectionState::Connected; 1 => ConnectionState::Connecting; _ => ConnectionState::Disconnected("offline") })
+    "stream" => core.station_stream_opened(addr, resumed=c.n % 2 == 1)
+    "roster" => { self.roster[c.st] = c.st == 0 || c.n % 2 == 1; self.named[c.st] = c.n % 3; self.roster_said() }
+    "flip" => { self.mine_only = !self.mine_only; self.roster_said() }
+    "viewer" => { core.set_viewer(if c.n % 2 == 0 { "lin@example.com" } else { "wu@example.com" }, selves=Some([if c.n % 2 == 0 { "lin@example.com" } else { "wu@example.com" }])) }
+    "read" => self.answer(c.st, true, c.n)
+    "wrote" => self.answer(c.st, false, c.n)
+    "lost" => {
+      let (row, was) = (self.rows[c.st].get(c.chat), self.archived[c.st].get(c.chat))
+      let _ = core.db.flush_soon()
+      self.put(c.st, c.chat, c.n)
+      self.event(c.st, "chat-shared", self.rows[c.st].get(c.chat).unwrap_or(""))
+      // (its pages made of it, what told of it waiting still or not: an archived row or a live one, `c.n` odd or not)
+      if (c.n >> 2) % 2 == 0 { self.settle() } else { let _ = core.router.refresh_topic_with_topics("archive") }
+      core.db.rollback_soon()
+      core.sync_soon_losses_all()
+      // (its stream is opened again after: the pages are right before it is)
+      match row { Some(r) => self.rows[c.st].set(c.chat, r); None => self.rows[c.st].remove(c.chat) }
+      match was { Some(a) => self.archived[c.st].set(c.chat, a); None => self.archived[c.st].remove(c.chat) }
+    }
+    "untold" => {
+      let _ = core.db.run("UPDATE chat SET json = json_set(json, '$.project', ?1) WHERE station = ?2 AND id = ?3", params=[base_codec::json_str("p" + (c.n % 3).to_string()), base_codec::json_str(addr), base_codec::json_str(chat)])
+      // (as a write no row tells is said: a move, a station's rows made again)
+      match core.station_events(addr) { Some(ev) => (ev.on_rows_untracked)(addr, None, None, None); None => () }
+      self.look()
+    }
+    "commit" => { let _ = core.db.flush_soon() }
+    "limit" => {
+      // (more of it loaded: the page asked anew with a larger limit, the one before let go of)
+      let id = self.page(",\"limit\":" + (1 + c.n % 40).to_string())
+      for sub in core.router.active_subs_named("archive") {
+        if sub.0 > 200L && sub.0 != id.to_int64() { ss_unsub(core, sub.0.to_int()) }
+      }
+    }
+    "words" => core.set_row_language(if c.n % 2 == 0 { "en" } else { "zh" })
+    "zone" => core.set_utc_offset(match c.n % 3 { 0 => 480; 1 => 0; _ => -480 })
+    "pass" => self.pass(match c.n % 5 { 0 => 2500; 1 => 61000; 2 => 3600000; 3 => 9000; _ => ASO_DAY.to_int() })
+    _ => ()
+  }
+}
+
+fn aso_replay(mine_only : Bool, cmds : Array[AsoCmd]) -> Option[prop::PropFailure] {
+  let w = aso_new(1, mine_only)
+  let failed = w.replay(cmds)
+  w.core.stop()
+  w.shell.dispose()
+  failed
+}
+
+fn AsoWorld::replay(w : AsoWorld, cmds : Array[AsoCmd]) -> Option[prop::PropFailure] {
+  w.next_id = 0
+  for p in ["", ",\"limit\":3", ",\"subchats\":true", ",\"q\":\"lamp\"", ",\"project\":\"p1\"", ",\"tag\":\"t1\",\"subchats\":true"] { let _ = w.page(p) }
+  let _ = w.page(",\"limit\":12")
+  let _ = w.page(",\"limit\":7", scoped=false)
+  w.next_id = 200
+  // (what each station keeps read, bar the last's)
+  for _ in 0..<4 { w.settle(); for st in [0, 1, 4] { w.answer(st, true, 0) } }
+  w.settle()
+  match w.differs(-1) { Some(why) => return Some(why); None => () }
+  for i in 0..<cmds.length() {
+    w.act(cmds[i])
+    w.settle()
+    match w.differs(i) { Some(why) => return Some(why); None => () }
+  }
+  None
+}
+
+let ASO_WHATS : Array[String] = [
+  "row", "row", "row", "row", "row", "row", "gone", "missed", "swept", "swept", "swept", "swept", "touched", "touched", "touched", "touched", "mark", "archive", "archive", "archive", "pin", "rename", "delete", "tag", "tag",
+  "link", "link", "stream", "roster", "roster", "flip", "flip", "workspace", "workspace", "moved", "moved", "viewer", "read", "read", "read", "read", "read", "read", "wrote", "wrote", "wrote", "wrote", "lost", "lost",
+  "untold", "commit", "limit", "words", "zone", "pass", "pass",
+]
+
+fn aso_cmds(rng : prop::Rng, steps : Int) -> Array[AsoCmd] {
+  let out : Array[AsoCmd] = []
+  for _ in 0..<steps {
+    out.push(AsoCmd::{ what: ASO_WHATS[rng.below(ASO_WHATS.length())], st: rng.below(ASO_STATIONS), chat: rng.below(ASO_CHATS), n: rng.below(1024) })
+  }
+  out
+}
+
+fn aso_show(c : AsoCmd) -> String {
+  "AsoCmd::{ what: \"" + c.what + "\", st: " + c.st.to_string() + ", chat: " + c.chat.to_string() + ", n: " + c.n.to_string() + " }"
+}
+
+let ASO_STEPS : Int = 100
+
+/// The random runs of ten seeds from `first`, each on fresh state: seeds 1 to 50 are a test for each ten, so they run
+/// beside each other.
+fn aso_seeds(first : Int, mine_only : Bool) -> Unit {
+  let name = if mine_only { "archive told, one's own" } else { "archive told, every chat" }
+  prop::check_commands(name, prop::config(10, max_shrink_steps=150, first_seed=first), fn(rng : prop::Rng) -> Array[AsoCmd] { aso_cmds(rng, ASO_STEPS) }, fn(cs) { aso_replay(mine_only, cs) }, aso_show)
+}
+
+test "archive of every chat: what each page was told is what it is made of now, after every step of random runs (seeds 1..10)" {
+  aso_seeds(1, false)
+}
+
+test "archive of every chat: what each page was told is what it is made of now, after every step of random runs (seeds 11..20)" {
+  aso_seeds(11, false)
+}
+
+test "archive of every chat: what each page was told is what it is made of now, after every step of random runs (seeds 21..30)" {
+  aso_seeds(21, false)
+}
+
+test "archive of every chat: what each page was told is what it is made of now, after every step of random runs (seeds 31..40)" {
+  aso_seeds(31, false)
+}
+
+test "archive of every chat: what each page was told is what it is made of now, after every step of random runs (seeds 41..50)" {
+  aso_seeds(41, false)
+}
+
+test "archive of one's own: what each page was told is what it is made of now, after every step of random runs (seeds 1..10)" {
+  aso_seeds(1, true)
+}
+
+test "archive of one's own: what each page was told is what it is made of now, after every step of random runs (seeds 11..20)" {
+  aso_seeds(11, true)
+}
+
+test "archive of one's own: what each page was told is what it is made of now, after every step of random runs (seeds 21..30)" {
+  aso_seeds(21, true)
+}
+
+test "archive of one's own: what each page was told is what it is made of now, after every step of random runs (seeds 31..40)" {
+  aso_seeds(31, true)
+}
+
+test "archive of one's own: what each page was told is what it is made of now, after every step of random runs (seeds 41..50)" {
+  aso_seeds(41, true)
+}

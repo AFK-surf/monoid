@@ -1,0 +1,494 @@
+// Covering `profile_item_key (key, address, ord, digest)` and `items_made` without full `station_profile` scans,
+// on real SQLite (`sqlite_shell`): query plans, legacy `(key)` index compatibility and maintenance upgrade,
+// single-slot updates, held digest mismatch point-lookup, corrupted slot single-slot repair, fail-closed boundary
+// matrix, and read-only handle verification.
+
+import "base_codec"
+import "crypto"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn pic_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("profile item covering: " + msg) }
+}
+
+fn pic_ok[T](r : sql::SqlResult[T]) -> T {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("profile item covering: " + e.message)
+  }
+}
+
+fn pic_open(sh : sqlite_shell::SqliteShell, name : String) -> sql::Sql {
+  pic_ok(store::open_account_db(sh.sh, name)).db
+}
+
+fn pic_run(db : sql::Sql, q : String, params : Array[base_codec::Json] = []) -> Unit {
+  let _ = pic_ok(db.run(q, params=params))
+}
+
+fn pic_exec(db : sql::Sql, q : String) -> Unit {
+  let _ = pic_ok(db.exec(q))
+}
+
+fn pic_texts(db : sql::Sql, q : String, col : Int = 0, params : Array[base_codec::Json] = []) -> Array[String] {
+  let rows = pic_ok(db.all(q, params=params))
+  let out : Array[String] = []
+  for r in rows { out.push(sql::col_text(r, col)) }
+  out
+}
+
+fn pic_int(db : sql::Sql, q : String, params : Array[base_codec::Json] = []) -> Int {
+  let rows = pic_ok(db.all(q, params=params))
+  pic_must(rows.length() > 0, "expected row for: " + q)
+  sql::col_int(rows[0], 0)
+}
+
+fn pic_plan(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> String {
+  pic_texts(db, "EXPLAIN QUERY PLAN " + q, col=3, params=params).join(" / ")
+}
+
+fn pic_ran(sh : sqlite_shell::SqliteShell, from : Int, needle : String) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    if sh.ran[i].contains(needle) { n += 1 }
+  }
+  n
+}
+
+fn pic_served(_ : String) -> Bool { true }
+
+fn pic_decorate(p : base_codec::Json) -> base_codec::Json { p }
+
+fn pic_profile_json(st : String, idx : Int, ver : Int) -> String {
+  "{\"id\":\"" + st + "-p" + idx.to_string() + "\",\"name\":\"Profile " + idx.to_string() + " v" + ver.to_string() +
+  "\",\"email\":\"u" + idx.to_string() + "@example.com\",\"runtime\":\"codex\",\"enabled\":true}"
+}
+
+/// Seed a slim split-writer station (`made = 2`) with `n` slots in `station_profile` and matching `station` /
+/// `station_part` / `station_part_profiles` rows.
+fn pic_seed_station(db : sql::Sql, address : String, n : Int, rev : Int = 1) -> Unit {
+  let full_profiles : Array[String] = []
+  for i in 0..<n { full_profiles.push(pic_profile_json(address, i, 1)) }
+  let ov_json = "{\"id\":\"" + address + "\",\"name\":\"" + address + "\",\"online\":true,\"profiles\":" + n.to_string() + "}"
+  let brief_json = "{\"id\":\"" + address + "\",\"name\":\"" + address + "\",\"online\":true}"
+  let profiled_json = "{\"sharing\":true,\"profiles\":" + n.to_string() + "}"
+  pic_run(db, "INSERT OR REPLACE INTO station(address,kind,json,made) VALUES (?,'overview',?,2)",
+    params=[base_codec::json_str(address), base_codec::json_str(ov_json)])
+  pic_run(db, "INSERT OR REPLACE INTO station_part(address,part,part_rev,brief,brief_rev) VALUES (?,'{}',?,?,?)",
+    params=[base_codec::json_str(address), base_codec::json_int(rev), base_codec::json_str(brief_json), base_codec::json_int(rev)])
+  pic_run(db, "INSERT OR REPLACE INTO station_part_profiles(address,profiles_rev,profiled,profiled_rev) VALUES (?,?,?,?)",
+    params=[base_codec::json_str(address), base_codec::json_int(rev), base_codec::json_str(profiled_json), base_codec::json_int(rev)])
+  pic_run(db, "DELETE FROM station_profile WHERE address=?", params=[base_codec::json_str(address)])
+  for i in 0..<n {
+    pic_run(db, "INSERT INTO station_profile(address,ord,json) VALUES (?,?,?)",
+      params=[base_codec::json_str(address), base_codec::json_int(i), base_codec::json_str(full_profiles[i])])
+  }
+}
+
+fn pic_read_all(
+  db : sql::Sql,
+  memo : Option[ProfilePartsMemo],
+  keep_rows : Bool,
+  decorate : (base_codec::Json) -> base_codec::Json = pic_decorate,
+) -> Map[String, String] {
+  let parts = pic_ok(profile_station_parts(db, "ws", pic_served, lang="en", decorate=Some(decorate), keep_rows~, memo~))
+  let out : Map[String, String] = Map::new()
+  for p in parts { out.set(p.0, base_codec::json_stringify(base_codec::json_arr(p.2))) }
+  out
+}
+
+fn pic_open_with_schema_answers(sh : sqlite_shell::SqliteShell, name : String, answers : Map[String, String]) -> sql::Sql {
+  let head = "SELECT type, tbl_name, name, sql FROM sqlite_master"
+  let wrapped = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = sh.answer(op, args)
+      match base_codec::json_get(args, "sql") {
+        Some(base_codec::Json::Str(stmt)) if op == "sql.all" && stmt.starts_with(head) => {
+          answers.clear()
+          match res {
+            shell::AskResult::Ok(base_codec::Json::Arr(rows)) => {
+              for r in rows {
+                match r {
+                  base_codec::Json::Arr(cols) => {
+                    let typ = match cols[0] { base_codec::Json::Str(t) => t; _ => "" }
+                    let tbl = match cols[1] { base_codec::Json::Str(t) => t; _ => "" }
+                    let n = match cols[2] { base_codec::Json::Str(t) => t; _ => "" }
+                    let raw = match cols[3] { base_codec::Json::Str(t) => t; _ => "" }
+                    match store::schema_object_state(typ, tbl, n, raw) {
+                      Some(v) => answers.set(n, v)
+                      None => ()
+                    }
+                  }
+                  _ => ()
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+        _ => ()
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  pic_ok(store::open_account_db(wrapped, name)).db
+}
+
+test "profile item covering: query plans use COVERING INDEX profile_item_key and PK seeks with no temp B-tree" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("pic-plan")
+  let db = pic_open(sh, "pic-plan")
+  pic_seed_station(db, "ws/a", 10)
+  let key = profile_rows_key("en")
+  let _ = pic_read_all(db, Some(ProfilePartsMemo::new()), true)
+
+  let held_plan = pic_plan(db, ITEMS_MADE_HELD_SQL, [base_codec::json_str(key), base_codec::json_str("[\"ws/a\"]")])
+  pic_must(held_plan.contains("USING COVERING INDEX profile_item_key (key=? AND address=?)"), "held covering plan: " + held_plan)
+  pic_must(held_plan.contains("SEARCH sp USING PRIMARY KEY (address=? AND ord<?)"), "held lower bound seek: " + held_plan)
+  pic_must(held_plan.contains("SEARCH sp USING PRIMARY KEY (address=? AND ord>?)"), "held upper bound seek: " + held_plan)
+  pic_must(held_plan.contains("SEARCH sp USING PRIMARY KEY (address=? AND ord=?)") || held_plan.contains("SEARCH sp EXISTS USING PRIMARY KEY (address=? AND ord=?)"), "held last-slot PK seek: " + held_plan)
+  pic_must(!held_plan.contains("USE TEMP B-TREE"), "held no temp B-tree: " + held_plan)
+
+  let cold_plan = pic_plan(db, ITEMS_MADE_COLD_SQL, [base_codec::json_str(key), base_codec::json_str("[\"ws/a\"]")])
+  pic_must(cold_plan.contains("USING INDEX profile_item_key (key=? AND address=?)"), "cold index plan: " + cold_plan)
+  pic_must(cold_plan.contains("SEARCH sp USING PRIMARY KEY (address=? AND ord<?)"), "cold lower bound seek: " + cold_plan)
+  pic_must(cold_plan.contains("SEARCH sp USING PRIMARY KEY (address=? AND ord>?)"), "cold upper bound seek: " + cold_plan)
+  pic_must(cold_plan.contains("SEARCH sp USING PRIMARY KEY (address=? AND ord=?)") || cold_plan.contains("SEARCH sp EXISTS USING PRIMARY KEY (address=? AND ord=?)"), "cold last-slot PK seek: " + cold_plan)
+  pic_must(!cold_plan.contains("USE TEMP B-TREE"), "cold no temp B-tree: " + cold_plan)
+
+  let pi_pk_plan = pic_plan(
+    db,
+    "SELECT pi.address,pi.ord,pi.digest,pi.row FROM json_each(?1) j CROSS JOIN profile_item pi ON pi.address=j.value->>0 AND pi.ord=j.value->>1 AND pi.key=?2",
+    [base_codec::json_str("[[\"ws/a\",0]]"), base_codec::json_str(key)],
+  )
+  pic_must(pi_pk_plan.contains("SCAN j VIRTUAL TABLE") && pi_pk_plan.contains("SEARCH pi USING INDEX profile_item_key (key=? AND address=? AND ord=?)"), "need_pi_rows PK plan: " + pi_pk_plan)
+
+  let sp_pk_plan = pic_plan(
+    db,
+    "SELECT sp.address,sp.ord,sp.json FROM json_each(?1) j CROSS JOIN station_profile sp ON sp.address=j.value->>0 AND sp.ord=j.value->>1",
+    [base_codec::json_str("[[\"ws/a\",0]]")],
+  )
+  pic_must(sp_pk_plan.contains("SEARCH sp USING PRIMARY KEY (address=? AND ord=?)"), "need_sp PK plan: " + sp_pk_plan)
+  sh.dispose()
+}
+
+test "profile item covering: legacy (key) index stays compatible on cold open and upgrades via maint_log_index" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "pic-legacy")
+  pic_seed_station(db, "ws/a", 12)
+  let key = profile_rows_key("en")
+  let want = pic_read_all(db, Some(ProfilePartsMemo::new()), true)
+  pic_must(pic_int(db, "SELECT count(*) FROM profile_item WHERE address='ws/a'") == 12, "seeded 12 profile_item rows")
+
+  // Replace with legacy single-column (key) index while profile_item is non-empty.
+  pic_exec(db, "DROP INDEX profile_item_key; CREATE INDEX profile_item_key ON profile_item (key)")
+  db.close()
+
+  // Cold reopen must keep existing profile_item rows and must not block rebuilding the index.
+  let open_from = sh.ran.length()
+  let legacy_db = pic_open(sh, "pic-legacy")
+  pic_must(pic_ran(sh, open_from, "DROP INDEX profile_item_key") == 0 && pic_ran(sh, open_from, "CREATE INDEX profile_item_key") == 0, "open does not rebuild non-empty profile_item_key")
+  pic_must(pic_int(legacy_db, "SELECT count(*) FROM profile_item WHERE address='ws/a'") == 12, "open keeps existing profile_item rows")
+
+  // Reads work accurately under the legacy (key) index (both cold and memo-held).
+  let memo = ProfilePartsMemo::new()
+  let read_cold = pic_read_all(legacy_db, Some(memo), true)
+  pic_must(read_cold.get("ws/a") == want.get("ws/a"), "legacy index cold read matches")
+  pic_run(legacy_db, "DELETE FROM profile_row WHERE address='ws/a'")
+  let read_held = pic_read_all(legacy_db, Some(memo), true)
+  pic_must(read_held.get("ws/a") == want.get("ws/a"), "legacy index held read matches")
+
+  // Maint reports profile_item_key pending and upgrades it in one step.
+  pic_must(store::maint_log_indexes_left(legacy_db).contains("profile_item_key"), "maint reports profile_item_key left")
+  pic_must(store::maint_log_index(legacy_db, None, "profile_item_key") is store::MaintStepped::More(false), "maint_log_index upgrades profile_item_key")
+  pic_must(!store::maint_log_indexes_left(legacy_db).contains("profile_item_key"), "profile_item_key no longer left after maint")
+
+  let ddl = pic_texts(legacy_db, "SELECT sql FROM sqlite_master WHERE type='index' AND name='profile_item_key'")[0]
+  pic_must(ddl == "CREATE INDEX profile_item_key ON profile_item (key, address, ord, digest)", "upgraded DDL: " + ddl)
+
+  let upgraded_plan = pic_plan(legacy_db, ITEMS_MADE_HELD_SQL, [base_codec::json_str(key), base_codec::json_str("[\"ws/a\"]")])
+  pic_must(upgraded_plan.contains("USING COVERING INDEX profile_item_key (key=? AND address=?)"), "covering after upgrade: " + upgraded_plan)
+  legacy_db.close()
+
+  // Subsequent reopen hits schema_open 'match' fast-path with zero DROP/CREATE.
+  let answers : Map[String, String] = Map::new()
+  let steady_from = sh.ran.length()
+  let steady_db = pic_open_with_schema_answers(sh, "pic-legacy", answers)
+  pic_must(answers.get("profile_item_key") == Some("match"), "schema_open profile_item_key: " + answers.get("profile_item_key").unwrap_or("(none)"))
+  pic_must(pic_ran(sh, steady_from, "DROP ") == 0 && pic_ran(sh, steady_from, "CREATE ") == 0, "steady open runs zero DROP/CREATE")
+  steady_db.close()
+  sh.dispose()
+}
+
+test "profile item covering: single-slot update, held digest mismatch point-lookup, and corrupt slot single-slot repair" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "pic-slots")
+  pic_seed_station(db, "ws/a", 20)
+  pic_seed_station(db, "ws/b", 20)
+  let key = profile_rows_key("en")
+  let memo = ProfilePartsMemo::new()
+  let _ = pic_read_all(db, Some(memo), true)
+  pic_must(pic_int(db, "SELECT count(*) FROM profile_item") == 40, "40 slots warmed")
+
+  // 1) Modify 1 slot on ws/a: only 1 slot prepared, 39 reused from memo.
+  pic_run(db, "UPDATE station_profile SET json=? WHERE address='ws/a' AND ord=7",
+    params=[base_codec::json_str(pic_profile_json("ws/a", 7, 2))])
+  pic_run(db, "UPDATE station_part_profiles SET profiled_rev=2 WHERE address='ws/a'")
+  pic_must(pic_int(db, "SELECT count(*) FROM profile_item WHERE address='ws/a'") == 19, "trigger dropped only 1 slot")
+
+  let prepared1 = [0]
+  let dec1 = fn(p : base_codec::Json) -> base_codec::Json { prepared1[0] += 1; p }
+  let after_upd = pic_read_all(db, Some(memo), true, decorate=dec1)
+  let ref_upd = pic_read_all(db, None, false)
+  pic_must(prepared1[0] == 1, "single-slot update prepares 1 slot: " + prepared1[0].to_string())
+  pic_must(after_upd.get("ws/a") == ref_upd.get("ws/a") && after_upd.get("ws/b") == ref_upd.get("ws/b"), "single-slot update matches reference")
+
+  // 2) Simulate another handle writing a new valid (digest, row) into profile_item for ws/a ord=3,
+  //    with profile_row dropped so items_made runs with held memo holding the old digest.
+  let alt_src = match base_codec::json_parse(pic_profile_json("ws/a", 3, 9)) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("parse alt")
+  }
+  let alt_item = prepare_profile("ws/a", alt_src, "en", pic_served)
+  let alt_text = base_codec::json_stringify(alt_item)
+  let alt_digest = crypto::sha256_hex(alt_text.to_bytes())
+  pic_run(db, "UPDATE profile_item SET digest=?, row=? WHERE address='ws/a' AND ord=3 AND key=?",
+    params=[base_codec::json_str(alt_digest), base_codec::json_str(alt_text), base_codec::json_str(key)])
+  pic_run(db, "DELETE FROM profile_row WHERE address='ws/a'")
+
+  let start_mm = sh.ran.length()
+  let prepared_mm = [0]
+  let dec_mm = fn(p : base_codec::Json) -> base_codec::Json { prepared_mm[0] += 1; p }
+  let after_mm = pic_read_all(db, Some(memo), true, decorate=dec_mm)
+  pic_must(prepared_mm[0] == 0, "held digest mismatch calls decorate 0 times: " + prepared_mm[0].to_string())
+  pic_must(pic_ran(sh, start_mm, "JOIN profile_item pi ON pi.address=j.value->>0") == 1, "point-looked up pi.row once")
+  pic_must(pic_ran(sh, start_mm, "JOIN station_profile sp ON sp.address=j.value->>0") == 0, "did not touch station_profile")
+  pic_must(after_mm.get("ws/a").unwrap_or("").contains("Profile 3 v9"), "held mismatch adopted new valid row")
+
+  // 3a) Corrupt 1 slot row with bad JSON while held digest mismatches memo: point-lookup pi.row detects corruption
+  //     and falls back to 1-slot station_profile repair (decorate called once, not 20 times).
+  pic_run(db, "UPDATE profile_item SET digest='deadbeef', row='{bad json' WHERE address='ws/a' AND ord=3 AND key=?",
+    params=[base_codec::json_str(key)])
+  pic_run(db, "DELETE FROM profile_row WHERE address='ws/a'")
+
+  let prepared_fix1 = [0]
+  let dec_fix1 = fn(p : base_codec::Json) -> base_codec::Json { prepared_fix1[0] += 1; p }
+  let after_fix1 = pic_read_all(db, Some(memo), true, decorate=dec_fix1)
+  pic_must(prepared_fix1[0] == 1, "held corrupt slot repairs only 1 slot: " + prepared_fix1[0].to_string())
+  pic_must(after_fix1.get("ws/a") == ref_upd.get("ws/a"), "held corrupt slot repaired to reference")
+
+  // 3b) Corrupt 1 slot row (valid JSON, SHA256 mismatch) under cold read (no memo): repairs only 1 slot.
+  pic_run(db, "UPDATE profile_item SET row='{}' WHERE address='ws/b' AND ord=11 AND key=?",
+    params=[base_codec::json_str(key)])
+  pic_run(db, "DELETE FROM profile_row WHERE address='ws/b'")
+
+  let prepared_fix2 = [0]
+  let dec_fix2 = fn(p : base_codec::Json) -> base_codec::Json { prepared_fix2[0] += 1; p }
+  let after_fix2 = pic_read_all(db, None, true, decorate=dec_fix2)
+  pic_must(prepared_fix2[0] == 1, "cold corrupt slot repairs only 1 slot: " + prepared_fix2[0].to_string())
+  pic_must(after_fix2.get("ws/b") == ref_upd.get("ws/b"), "cold corrupt slot repaired to reference")
+  sh.dispose()
+}
+
+test "profile item covering: fail-closed boundary matrix (hole, negative ord, extra ord >= cnt, cnt = 0)" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let key = profile_rows_key("en")
+
+  // Case 1: hole in station_profile (middle ord deleted; trigger also deletes profile_item slot).
+  let db1 = pic_open(sh, "pic-hole")
+  pic_seed_station(db1, "ws/a", 5)
+  let _ = pic_read_all(db1, Some(ProfilePartsMemo::new()), true)
+  pic_run(db1, "DELETE FROM station_profile WHERE address='ws/a' AND ord=2")
+  pic_run(db1, "DELETE FROM profile_row WHERE address='ws/a'")
+  let out1 : Map[String, ItemRows] = Map::new()
+  pic_ok(items_made(db1, key, ["ws/a"], None, "en", pic_served, pic_decorate, out1))
+  pic_must(!out1.contains("ws/a"), "hole must fail-closed in items_made")
+  pic_must(pic_read_all(db1, None, true).get("ws/a") == pic_read_all(db1, None, false).get("ws/a"), "hole fallback matches reference")
+  db1.close()
+
+  // Case 2: negative ord (-1) in station_profile.
+  let db2 = pic_open(sh, "pic-neg")
+  pic_seed_station(db2, "ws/a", 5)
+  let _ = pic_read_all(db2, Some(ProfilePartsMemo::new()), true)
+  pic_run(db2, "INSERT INTO station_profile(address,ord,json) VALUES ('ws/a',-1,?)",
+    params=[base_codec::json_str(pic_profile_json("ws/a", 99, 1))])
+  pic_run(db2, "DELETE FROM profile_row WHERE address='ws/a'")
+  let out2 : Map[String, ItemRows] = Map::new()
+  pic_ok(items_made(db2, key, ["ws/a"], None, "en", pic_served, pic_decorate, out2))
+  pic_must(!out2.contains("ws/a"), "negative ord must fail-closed in items_made")
+  pic_must(pic_read_all(db2, None, true).get("ws/a") == pic_read_all(db2, None, false).get("ws/a"), "negative ord fallback matches reference")
+  db2.close()
+
+  // Case 3: out-of-range extra row (ord = cnt) in station_profile.
+  let db3 = pic_open(sh, "pic-extra")
+  pic_seed_station(db3, "ws/a", 5)
+  let _ = pic_read_all(db3, Some(ProfilePartsMemo::new()), true)
+  pic_run(db3, "INSERT INTO station_profile(address,ord,json) VALUES ('ws/a',5,?)",
+    params=[base_codec::json_str(pic_profile_json("ws/a", 5, 1))])
+  pic_run(db3, "DELETE FROM profile_row WHERE address='ws/a'")
+  let out3 : Map[String, ItemRows] = Map::new()
+  pic_ok(items_made(db3, key, ["ws/a"], None, "en", pic_served, pic_decorate, out3))
+  pic_must(!out3.contains("ws/a"), "ord == cnt must fail-closed in items_made")
+  pic_must(pic_read_all(db3, None, true).get("ws/a") == pic_read_all(db3, None, false).get("ws/a"), "extra ord fallback matches reference")
+  db3.close()
+
+  // Case 4: cnt = 0.
+  let db4 = pic_open(sh, "pic-zero")
+  pic_seed_station(db4, "ws/a", 0)
+  let out4 : Map[String, ItemRows] = Map::new()
+  pic_ok(items_made(db4, key, ["ws/a"], None, "en", pic_served, pic_decorate, out4))
+  pic_must(!out4.contains("ws/a"), "cnt == 0 must not populate out")
+  pic_must(pic_read_all(db4, None, true).get("ws/a") == pic_read_all(db4, None, false).get("ws/a"), "cnt == 0 matches reference")
+  db4.close()
+
+  // Case 5: huge corrupted profiled.profiles = 1_000_000_000 (with only 5 real slots) fails closed without OOM.
+  let db5 = pic_open(sh, "pic-huge-cnt")
+  pic_seed_station(db5, "ws/a", 5)
+  pic_run(db5, "UPDATE station_part_profiles SET profiled='{\"sharing\":true,\"profiles\":1000000000}' WHERE address='ws/a'")
+  pic_run(db5, "DELETE FROM profile_row WHERE address='ws/a'")
+  let out5 : Map[String, ItemRows] = Map::new()
+  pic_ok(items_made(db5, key, ["ws/a"], None, "en", pic_served, pic_decorate, out5))
+  pic_must(!out5.contains("ws/a"), "huge cnt must fail-closed in items_made")
+  pic_must(pic_read_all(db5, None, true).get("ws/a") == pic_read_all(db5, None, false).get("ws/a"), "huge cnt fallback matches reference")
+  db5.close()
+
+  // Case 6: adversarial single row at ord = 1_000_000_000 with profiled.profiles = 1_000_000_001 passes SQL boundary
+  //         probes (ord < 0, ord >= cnt, ord = cnt - 1) but hits ITEMS_MADE_MAX_SLOTS and fails closed without OOM.
+  let db6 = pic_open(sh, "pic-adv-ord")
+  pic_seed_station(db6, "ws/a", 0)
+  pic_run(db6, "UPDATE station_part_profiles SET profiled='{\"sharing\":true,\"profiles\":1000000001}' WHERE address='ws/a'")
+  pic_run(db6, "INSERT INTO station_profile(address,ord,json) VALUES ('ws/a',1000000000,?)",
+    params=[base_codec::json_str(pic_profile_json("ws/a", 0, 1))])
+  pic_run(db6, "DELETE FROM profile_row WHERE address='ws/a'")
+  let out6 : Map[String, ItemRows] = Map::new()
+  pic_ok(items_made(db6, key, ["ws/a"], None, "en", pic_served, pic_decorate, out6))
+  pic_must(!out6.contains("ws/a"), "adversarial sparse high ord must fail-closed via ITEMS_MADE_MAX_SLOTS")
+  db6.close()
+  sh.dispose()
+}
+
+test "profile item covering: read-only handle performs zero writes on both covering hit and missing-slot backfill" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "pic-ro")
+  pic_seed_station(db, "ws/a", 10)
+  let memo = ProfilePartsMemo::new()
+  let ref_all = pic_read_all(db, Some(memo), true)
+
+  // Drop profile_row so items_made runs on read-only handle.
+  pic_run(db, "DELETE FROM profile_row WHERE address='ws/a'")
+  db.set_read_only(true)
+
+  // Covering hit (held memo) -> 0 writes.
+  let from1 = sh.ran.length()
+  let ro_held = pic_read_all(db, Some(memo), true)
+  pic_must(ro_held.get("ws/a") == ref_all.get("ws/a"), "read-only held read matches")
+  pic_must(pic_ran(sh, from1, "INSERT") == 0 && pic_ran(sh, from1, "UPDATE") == 0 && pic_ran(sh, from1, "DELETE") == 0, "read-only held writes 0")
+
+  // Drop 1 slot in profile_item, then read-only backfill -> 0 writes, accurate output.
+  db.set_read_only(false)
+  pic_run(db, "DELETE FROM profile_item WHERE address='ws/a' AND ord=4")
+  db.set_read_only(true)
+
+  let from2 = sh.ran.length()
+  let ro_miss_held = pic_read_all(db, Some(memo), true)
+  let ro_miss_cold = pic_read_all(db, None, true)
+  pic_must(ro_miss_held.get("ws/a") == ref_all.get("ws/a") && ro_miss_cold.get("ws/a") == ref_all.get("ws/a"), "read-only missing-slot read matches")
+  pic_must(pic_ran(sh, from2, "INSERT") == 0 && pic_ran(sh, from2, "UPDATE") == 0 && pic_ran(sh, from2, "DELETE") == 0, "read-only missing-slot writes 0")
+  db.set_read_only(false)
+  pic_must(pic_int(db, "SELECT count(*) FROM profile_item WHERE address='ws/a'") == 9, "read-only did not persist missing slot")
+  sh.dispose()
+}
+
+test "profile item covering: metadata preserves slots and only changed profiles need preparation" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("pic-meta")
+  let db = pic_open(sh, "pic-meta")
+  pic_seed_station(db, "ws/a", 40)
+  let memo = ProfilePartsMemo::new()
+  let _ = pic_read_all(db, Some(memo), true)
+  for rev in [2, 3, 4] {
+    let meta = "{\"profiles\":40,\"sharing\":" + (if rev == 3 { "true" } else { "false" }) +
+    ",\"mesh\":{\"rev\":" + rev.to_string() + "},\"machineLogins\":[{\"id\":\"login-" + rev.to_string() + "\"}]}"
+    pic_run(db, "UPDATE station_part_profiles SET profiled=?,profiled_rev=?", params=[base_codec::json_str(meta), base_codec::json_int(rev)])
+    pic_must(pic_int(db, "SELECT count(*) FROM profile_item") == 40, "metadata kept all slots")
+    let changed = if rev == 4 { 2 } else { 0 }
+    if changed > 0 {
+      for i in [7, 23] {
+        pic_run(db, "UPDATE station_profile SET json=? WHERE ord=?", params=[base_codec::json_str(pic_profile_json("ws/a", i, rev)), base_codec::json_int(i)])
+      }
+      pic_must(pic_int(db, "SELECT count(*) FROM profile_item") == 38, "two slots dropped")
+    }
+    let held = if rev == 3 { ProfilePartsMemo::new() } else { memo }
+    let start = sh.ran.length()
+    let made = [0]
+    let read = pic_read_all(db, Some(held), true, decorate=fn(p) { made[0] += 1; p })
+    let batches = if changed == 0 { 0 } else { 1 }
+    pic_must(made[0] == changed, "prepare only changed profiles")
+    pic_must(pic_ran(sh, start, "SELECT json FROM station_profile") == 0, "no whole station read")
+    pic_must(pic_ran(sh, start, "JOIN profile_item pi ON pi.address=j.value->>0") == 0, "no memo misses")
+    if changed > 0 {
+      let put = store::sql_guarded_upsert("profile_item", ["address", "ord"], ["key", "digest", "row"], rows=changed)
+      pic_must(pic_ran(sh, start, put) == 1, "only two slots written")
+    }
+    pic_must(pic_ran(sh, start, "JOIN station_profile sp ON sp.address=j.value->>0") == batches, "source reads")
+    pic_must(pic_ran(sh, start, "INSERT INTO profile_item") == batches, "item writes")
+    pic_must(pic_ran(sh, start, "INSERT OR REPLACE INTO profile_row") == 1, "one station row")
+    let query = if rev == 3 { ITEMS_MADE_COLD_SQL } else { ITEMS_MADE_HELD_SQL }
+    pic_must(pic_ran(sh, start, query) == 1, "slot lookup")
+    pic_must(pic_int(db, "SELECT count(*) FROM profile_item") == 40, "all slots kept")
+    pic_must(read.get("ws/a") == pic_read_all(db, None, false).get("ws/a"), "same rows as uncached")
+    pic_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE profiled_rev=" + rev.to_string() + " AND json_extract(meta,'$.mesh.rev')=" + rev.to_string()) == 1, "fresh metadata")
+  }
+  sh.dispose()
+}
+
+test "profile item covering: count, invalid metadata and changes between slim and whole drop every slot" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("pic-count")
+  let db = pic_open(sh, "pic-count")
+  pic_seed_station(db, "ws/a", 40)
+  let _ = pic_read_all(db, None, true)
+  pic_exec(db, "CREATE TEMP TABLE saved AS SELECT * FROM profile_item")
+  let check = fn(before : String, after : String) -> Unit {
+    pic_run(db, "UPDATE station_part_profiles SET " + before)
+    pic_run(db, "INSERT OR REPLACE INTO profile_item SELECT * FROM saved")
+    pic_must(pic_int(db, "SELECT count(*) FROM profile_item") == 40, "40 before " + after)
+    pic_run(db, "UPDATE station_part_profiles SET " + after)
+    pic_must(pic_int(db, "SELECT count(*) FROM profile_item") == 0, before + " to " + after)
+  }
+  let valid = "profiled='{\"profiles\":40}'"
+  for value in ["NULL", "'{bad'", "'{}'", "'{\"profiles\":39}'", "'{\"profiles\":41}'", "'{\"profiles\":\"40\"}'", "'{\"profiles\":[]}'", "'{\"profiles\":40.0}'"] {
+    check(valid, "profiled=" + value)
+  }
+  check("profiled='{bad'", valid)
+  check("profiles=NULL", "profiles='[]'")
+  check("profiles='[]'", "profiles=NULL")
+  sh.dispose()
+}
+
+test "profile item covering: upgrade the old metadata trigger once" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "pic-upgrade")
+  pic_seed_station(db, "ws/a", 40)
+  let _ = pic_read_all(db, None, true)
+  pic_exec(db, "DROP TRIGGER profile_item_set; CREATE TRIGGER profile_item_set AFTER UPDATE OF profiled ON station_part_profiles WHEN old.profiled IS NOT new.profiled BEGIN DELETE FROM profile_item WHERE address = new.address; END")
+  pic_must(pic_int(db, "SELECT count(*) FROM profile_item") == 40, "old trigger populated")
+  db.close()
+  let upgraded = pic_open(sh, "pic-upgrade")
+  pic_must(pic_int(upgraded, "SELECT count(*) FROM profile_item") == 0, "old slots discarded")
+  pic_run(upgraded, "UPDATE station_part_profiles SET profiled_rev=2")
+  let _ = pic_read_all(upgraded, None, true)
+  upgraded.close()
+  let answers : Map[String, String] = Map::new()
+  let steady = pic_open_with_schema_answers(sh, "pic-upgrade", answers)
+  pic_must(answers.get("profile_item_set") == Some("match"), "trigger matched")
+  pic_must(pic_int(steady, "SELECT count(*) FROM profile_item") == 40, "next open keeps slots")
+  sh.dispose()
+}

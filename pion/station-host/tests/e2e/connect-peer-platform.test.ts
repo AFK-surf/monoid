@@ -8,12 +8,14 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { loadAddon, type Endpoint } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon, type Connection, type Endpoint } from "../../../../station/src/mesh/endpoint.ts";
 import { RemoteSurface } from "../../../../station/src/connects/remote.ts";
 import { SlackSurface } from "../../../../station/src/slack/surface.ts";
 import { loginBlocks } from "../../../../station/src/slack/cards.ts";
+import { DATA as FEISHU_DATA, decode as decodeFeishuFrame, encode as encodeFeishuFrame } from "../../../../station/src/feishu/frame.ts";
 import { FeishuClient } from "../../../../station/src/feishu/web.ts";
 import { FeishuSurface } from "../../../../station/src/feishu/surface.ts";
+import { FeishuThreads } from "../../../../station/src/feishu/threads.ts";
 import { questionCard } from "../../../../station/src/feishu/cards.ts";
 import { LineReader, writeLine } from "./member-door.ts";
 import { closers, given, launch, plane, readJson, rows, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
@@ -24,6 +26,21 @@ const { WebSocketServer } = createRequire(new URL("../../../../station/package.j
 const PEER_ALPN = Buffer.from("stillfail/station/2");
 const NOTICE_MARK = "\u2063";
 const CHIP_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jY3sAAAAASUVORK5CYII=", "base64");
+
+// Keep the response in an object so awaiting the write does not also wait for CardKit.
+async function sendOnConn(conn: Connection, workspace: string, req: object) {
+  const stream = await conn.openBi();
+  await writeLine(stream, { workspace, request: req });
+  await stream.finish();
+  return { response: new LineReader(stream).line() };
+}
+
+async function askOnConn(conn: Connection, workspace: string, req: object) {
+  const { response } = await sendOnConn(conn, workspace, req);
+  const head = await response;
+  assert.ok(head && !head.error, head?.error);
+  return head;
+}
 
 async function ask(ep: Endpoint, station: string, addr: string, workspace: string, req: object, bytes?: Buffer): Promise<{ result?: any; error?: string; body?: Buffer }> {
   const conn = await ep.connect({ id: station, relays: [], ips: [addr] }, PEER_ALPN);
@@ -295,6 +312,24 @@ async function mockPlatforms() {
       const signal = AbortSignal.timeout(10_000);
       while (wss.clients.size < expected) await once(wss, "connection", { signal });
     },
+    /// A person's message in a group, for no one in it: each connected worker hears it and answers its frame.
+    async sayInFeishu(messageId: string): Promise<void> {
+      const payload = Buffer.from(JSON.stringify({
+        header: { event_type: "im.message.receive_v1", event_id: `ev-${messageId}` },
+        event: { sender: { sender_id: { open_id: "ou_talker" }, sender_type: "user" }, message: { chat_id: "oc_talk", message_id: messageId, chat_type: "group", message_type: "text", content: JSON.stringify({ text: "between people" }) } },
+      }));
+      const seqId = BigInt(seq++);
+      await Promise.all([...wss.clients].map((ws) => new Promise<void>((answered) => {
+        const heard = (data: Buffer) => {
+          const f = decodeFeishuFrame(new Uint8Array(data));
+          if (f.method !== FEISHU_DATA || f.seqId !== seqId) return;
+          ws.off("message", heard);
+          answered();
+        };
+        ws.on("message", heard);
+        ws.send(encodeFeishuFrame({ seqId, logId: seqId, service: 1, method: FEISHU_DATA, headers: [["type", "event"]], payload }));
+      })));
+    },
     barrier,
     release: () => releaseBarrier?.(),
     uploadedBytes: () => uploadedBytes,
@@ -495,7 +530,14 @@ test("final 7 peer RPCs + connect.moved: Slack/Feishu contracts, 1 GiB cap, uplo
   const apiBizErr = await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-home", origin: host.id }, op: "api", args: ["GET /open-apis/contact/v3/users/ou_absent", {}], whole: true });
   assert.match(String(apiBizErr.error ?? ""), /232001/);
   // R8 P1-2: Feishu options card button value passes real Node FeishuSurface.answered -> [["omt_review","Accept"]].
-  const localFs = Object.assign(Object.create(FeishuSurface.prototype), { client: new FeishuClient("cli_fixture", "fixture", "feishu", plat.origin), appId: "cli_fixture", botUserId: () => "", lines: new Map(), asked: new Map(), names: new Map(), knownPerson: () => null, wasCalled: () => {}, threads: { topicRoot: () => null } });
+  const localFs = new FeishuSurface({
+    connect: "fs-home",
+    appId: "cli_fixture",
+    appSecret: "fixture",
+    domain: "feishu",
+    client: new FeishuClient("cli_fixture", "fixture", "feishu", plat.origin),
+    threads: new FeishuThreads(join(host.data, "peer-reference-threads.json")),
+  });
   const beforeOpt = plat.calls.length;
   const optReceipt = await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-home", origin: host.id }, op: "post", args: [{ channel: "oc_fixture", threadTs: "omt_review", replyTo: "om_chosen" }, "Choose", [], { type: "options", options: [{ label: "Accept" }] }] });
   assert.equal(optReceipt.result?.result, "om_text");
@@ -571,6 +613,10 @@ test("final 7 peer RPCs + connect.moved: Slack/Feishu contracts, 1 GiB cap, uplo
   await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: connectRef, op: "working", args: [{ channel: "CWORK", threadTs: "1700.5" }, "1700.5", "", null] });
   const slackWork = plat.calls.slice(beforeWork).filter((c) => c.path === "/api/agents.sessions.setStatus");
   assert.deepEqual(slackWork.map((c) => new URLSearchParams(c.body).get("status")), ["processing", "active"]);
+  // A status card is shown for a message people said in a chat of the connect, once the agent does more than think of it (feishu/status.ts `show`).
+  await plat.waitFeishuWorkersReady(2);
+  await plat.sayInFeishu("om_reply");
+  await plat.sayInFeishu(flatThread.threadTs);
   const beforeFsWork = plat.calls.length;
   await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-home", origin: host.id }, op: "working", args: [{ channel: "oc_fixture", threadTs: "om_reply" }, "om_reply", "Thinking", null] });
   await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-home", origin: host.id }, op: "working", args: [{ channel: "oc_fixture", threadTs: "om_reply" }, "om_reply", "Running", null] });
@@ -632,22 +678,30 @@ test("final 7 peer RPCs + connect.moved: Slack/Feishu contracts, 1 GiB cap, uplo
   const hold2 = plat.holdNextCardkit();
   const beforeRace2 = plat.calls.length;
   const pageUrl = "https://app.example/o/w1/st1/c-r19";
-  const open2 = ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "working", args: [{ channel: "oc_flat", threadTs: flatThread.threadTs }, flatThread.threadTs, "Working", pageUrl] });
-  await hold2.onEntered;
-  const mid2 = ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "working", args: [{ channel: "oc_flat", threadTs: flatThread.threadTs }, flatThread.threadTs, "Reading files", pageUrl] });
-  await new Promise((r) => setTimeout(r, 40));
-  await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "post", args: [flatThread, "Fast reply", [], null] });
-  const done2 = ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "working", args: [{ channel: "oc_flat", threadTs: flatThread.threadTs }, null, "", pageUrl] });
-  await new Promise((r) => setTimeout(r, 40));
-  // Turn 2 starts while Turn 1 card creation is still blocked -> FIFO gate ensures Turn 2 opens a 2nd independent card!
-  const open3 = ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "working", args: [{ channel: "oc_flat", threadTs: flatThread.threadTs }, flatThread.threadTs, "Turn 2", pageUrl] });
-  // Wait past the 1s Feishu status-card throttle window (`station/src/feishu/status.ts` MIN_INTERVAL_MS = 1000)
-  // before releasing `hold2` so queued `mid2` ("Reading files") flushes instead of being superseded by `done2`.
-  await new Promise((r) => setTimeout(r, 1050));
-  hold2.release();
-  await Promise.all([open2, mid2, done2, open3]);
-  await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "post", args: [flatThread, "Turn 2 reply", [], null] });
-  await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "working", args: [{ channel: "oc_flat", threadTs: flatThread.threadTs }, null, "", pageUrl] });
+  const conn = await peerEp.connect({ id: host.id, relays: [], ips: [addr] }, PEER_ALPN);
+  try {
+    // session.list goes through the sessions actor. describe can reply on the mesh plane.
+    const barrier = { method: "session.list", session: "parent-1", args: { limit: 1 } };
+    const open2 = await sendOnConn(conn, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "working", args: [{ channel: "oc_flat", threadTs: flatThread.threadTs }, flatThread.threadTs, "Working", pageUrl] });
+    await hold2.onEntered;
+    const mid2 = await sendOnConn(conn, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "working", args: [{ channel: "oc_flat", threadTs: flatThread.threadTs }, flatThread.threadTs, "Reading files", pageUrl] });
+    await askOnConn(conn, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "post", args: [flatThread, "Fast reply", [], null] });
+    const done2 = await sendOnConn(conn, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "working", args: [{ channel: "oc_flat", threadTs: flatThread.threadTs }, null, "", pageUrl] });
+    await askOnConn(conn, "w1", barrier);
+    // Turn 2 starts while Turn 1 card creation is still blocked -> FIFO gate ensures Turn 2 opens a 2nd independent card!
+    const open3 = await sendOnConn(conn, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "working", args: [{ channel: "oc_flat", threadTs: flatThread.threadTs }, flatThread.threadTs, "Turn 2", pageUrl] });
+    await askOnConn(conn, "w1", barrier);
+    // Wait past the 1s Feishu status-card throttle window (`station/src/feishu/status.ts` MIN_INTERVAL_MS = 1000)
+    // before releasing `hold2` so queued `mid2` ("Reading files") flushes instead of being superseded by `done2`.
+    await new Promise((r) => setTimeout(r, 1050));
+    hold2.release();
+    await Promise.all([open2.response, mid2.response, done2.response, open3.response]);
+    await askOnConn(conn, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "post", args: [flatThread, "Turn 2 reply", [], null] });
+    await askOnConn(conn, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "working", args: [{ channel: "oc_flat", threadTs: flatThread.threadTs }, null, "", pageUrl] });
+  } finally {
+    hold2.release();
+    conn.close(0, "");
+  }
   const r2Calls = plat.calls.slice(beforeRace2);
   const r2Creates = r2Calls.filter((c) => c.path === "/open-apis/cardkit/v1/cards");
   const r2Puts = r2Calls.filter((c) => c.path === "/open-apis/cardkit/v1/cards/card_work_1").map((c) => JSON.parse(JSON.parse(c.body).card.data));

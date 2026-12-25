@@ -7,12 +7,19 @@ import "station_common"
 import "station_drivers"
 import "station_sys"
 
-fn generic_catalog(result : base_codec::Json) -> (Array[String],base_codec::Json) {
+fn acp_current_model(result : base_codec::Json) -> String {
+  match station_drivers::kiro_option(prop(result,"configOptions"),"model") {
+    Some(p) => field(p,"currentValue")
+    None => field(prop(result,"models"),"currentModelId")
+  }
+}
+
+fn generic_catalog(result : base_codec::Json, caps : base_codec::Json = base_codec::Json::Null) -> (Array[String],base_codec::Json) {
   let options = prop(result,"configOptions")
   let models = prop(result,"models")
   let picker = station_drivers::kiro_option(options,"model")
-  let current = match picker { Some(p) => field(p,"currentValue"); None => field(models,"currentModelId") }
-  let ids = if current.trim() == "" { [] } else { [current] }
+  let current = acp_current_model(result)
+  let ids : Array[String] = []
   match picker {
     Some(p) => { for id in station_drivers::kiro_choices(p) { if id.trim() != "" && !ids.contains(id) { ids.push(id) } } }
     None => {
@@ -23,15 +30,19 @@ fn generic_catalog(result : base_codec::Json) -> (Array[String],base_codec::Json
       for id in string_items(prop(models,"availableModelIds")) { if id.trim() != "" && !ids.contains(id) { ids.push(id) } }
     }
   }
+  // Qoder can report "auto" before the first model selection without accepting it for a prompt.
+  let unlisted_auto = !(prop(prop(caps,"_meta"),"qoder") is Null) && current == "auto" && ids.length() > 0 && !ids.contains(current)
+  let ordered : Array[String] = if unlisted_auto || current.trim() == "" { [] } else { [current] }
+  for id in ids { if id != current { ordered.push(id) } }
   let levels : Array[(String,base_codec::Json)] = []
   match generic_thought(options) {
     Some(o) if current != "" => levels.push((current,station_common::json_str_arr(station_drivers::kiro_choices(o))))
     _ => ()
   }
-  (ids,base_codec::json_obj([("acp",base_codec::json_obj(levels))]))
+  (ordered,base_codec::json_obj([("acp",base_codec::json_obj(levels))]))
 }
 
-fn generic_probe(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json) -> Result[(String,base_codec::Json),String] {
+fn generic_probe(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json, prev_check~ : Option[base_codec::Json] = None, refresh~ : Bool = false) -> Result[(String,base_codec::Json),String] {
   let words = host_upkeep::config_lang(w,data)
   let failed = words.tr("station.profile.acpInvalidCommand",[])
   match station_drivers::acp_profile_problem(profile) { Some(key) => return Err(words.tr(key,[])); None => () }
@@ -56,7 +67,95 @@ fn generic_probe(w : World, stop : host_runtime::CancelToken, data : String, pro
   let launch_env : Map[String,String] = Map::new()
   for kv in spec.env { launch_env.set(kv.0,kv.1) }
   let deadline = clock_monotonic_us() / 1000L + 20000L
-  let mut answer : Option[(String,base_codec::Json)] = None
+  let (name,opened,caps) = match read_acp_probe(w,stop,home,argv,launch_env,deadline,failed) {
+    Ok(v) => v
+    Err(e) => return Err(if e == ACP_SIGNED_OUT { words.tr("station.profile.signedOut",[]) } else { e })
+  }
+  let (models,efforts) = generic_catalog(opened,caps=caps)
+  let fields = match check_result(w,"ok",words.tr("station.profile.works",[("n",models.length().to_string())]),Some(models),None) { Obj(fs) => fs; _ => [] }
+  if station_drivers::qoder_command(field(prop(profile,"acp"),"builtin")).is_some() {
+    qoder_profile_catalog(fields,models,opened,prev_check.unwrap_or(base_codec::json_null()),refresh,fn(id : String) -> Option[base_codec::Json] {
+      if host_runtime::cancelled(stop) || clock_monotonic_us() / 1000L >= deadline { return None }
+      let args = argv.copy()
+      args.push("--model")
+      args.push(id)
+      match read_acp_probe(w,stop,home,args,launch_env,deadline,failed) {
+        Ok((_,res,_)) => Some(res)
+        Err(_) => None
+      }
+    })
+  } else {
+    fields.push(("modelEfforts",efforts))
+  }
+  Ok((name,base_codec::json_obj(fields)))
+}
+
+fn qoder_names(opened : base_codec::Json, models : Array[String]) -> base_codec::Json {
+  let names : Array[(String,base_codec::Json)] = []
+  let add = fn(id : String, name : String) -> Unit {
+    if models.contains(id) && name.trim() != "" { base_codec::json_obj_set(names,id,base_codec::json_str(name.trim())) }
+  }
+  match prop(prop(opened,"models"),"availableModels") {
+    Arr(items) => { for item in items { add(field(item,"modelId"),field(item,"name")) } }
+    _ => ()
+  }
+  match station_drivers::kiro_option(prop(opened,"configOptions"),"model") {
+    Some(p) => { for item in station_drivers::kiro_choice_items(p) { add(field(item,"value"),field(item,"name")) } }
+    None => ()
+  }
+  base_codec::json_obj(names)
+}
+
+// Only the active model reports its levels. Start Qoder with --model for each missing
+// entry. Changing the model on the open session can also change the user's default.
+fn qoder_profile_catalog(
+  fields : Array[(String,base_codec::Json)], models : Array[String], opened : base_codec::Json,
+  previous : base_codec::Json, refresh : Bool, read : (String) -> Option[base_codec::Json],
+) -> Unit {
+  let names = qoder_names(opened,models)
+  let prior_names = prop(previous,"acpModelNames")
+  let current = acp_current_model(opened)
+  let efforts : Array[(String,base_codec::Json)] = []
+  let defaults : Array[(String,base_codec::Json)] = []
+  let mut remaining = 16
+  for id in models {
+    let same = prior_names is Obj(_) && field(prior_names,id) == field(names,id)
+    let mut levels = if same { prop(prop(prop(previous,"modelEfforts"),"acp"),id) } else { base_codec::json_null() }
+    let mut selected = field(prop(prop(previous,"modelEffortDefaults"),"acp"),id)
+    let result = if id == current {
+      Some(opened)
+    } else if (refresh || !(levels is Arr(_))) && remaining > 0 && id.length() <= 256 &&
+    !id.starts_with("-") && !id.contains("\u{0}") && !id.contains("\r") && !id.contains("\n") {
+      remaining = remaining - 1
+      read(id)
+    } else { None }
+    match result {
+      Some(r) if acp_current_model(r) == id => {
+        let option = generic_thought(prop(r,"configOptions")).unwrap_or(base_codec::json_null())
+        levels = station_common::json_str_arr(station_drivers::kiro_choices(option))
+        selected = field(option,"currentValue")
+      }
+      _ => ()
+    }
+    if levels is Arr(_) {
+      efforts.push((id,levels))
+      if string_items(levels).contains(selected) { defaults.push((id,base_codec::json_str(selected))) }
+    }
+  }
+  fields.push(("acpModelNames",names))
+  fields.push(("modelEfforts",base_codec::json_obj([("acp",base_codec::json_obj(efforts))])))
+  fields.push(("modelEffortDefaults",base_codec::json_obj([("acp",base_codec::json_obj(defaults))])))
+}
+
+// What `read_acp_probe` answers for an agent that asks to be signed in first.
+let ACP_SIGNED_OUT : String = "acp: signed out"
+
+fn read_acp_probe(
+  w : World, stop : host_runtime::CancelToken, home : String, argv : Array[String],
+  launch_env : Map[String,String], deadline : Int64, failed : String,
+) -> Result[(String,base_codec::Json,base_codec::Json),String] {
+  let signed_out : Array[Bool] = [false]
+  let mut answer : Option[(String,base_codec::Json,base_codec::Json)] = None
   let result = host_runtime::with_child(w,argv,proc::SpawnOptions::{..proc::spawn_options(),cwd: home,env_set:launch_env,clear_env:true},fn(child : proc::Child) -> Result[Unit,String] {
     let init = base_codec::json_obj([
       ("protocolVersion",base_codec::json_int(1)),("clientCapabilities",base_codec::json_obj([])),
@@ -64,6 +163,7 @@ fn generic_probe(w : World, stop : host_runtime::CancelToken, data : String, pro
     ])
     write_line(w,child,fx_walk_ask("init","initialize",init))?
     let scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES)
+    let mut caps = base_codec::Json::Null
     let mut opened = false
     let mut name = ""
     while !host_runtime::cancelled(stop) && clock_monotonic_us() / 1000L < deadline {
@@ -86,18 +186,18 @@ fn generic_probe(w : World, stop : host_runtime::CancelToken, data : String, pro
             let res = prop(frame,"result")
             if id == "init" && !opened {
               if !(prop(frame,"error") is Null) || !generic_protocol_v1(res) { return Err(failed) }
+              caps = prop(res,"agentCapabilities")
               let agent = prop(res,"agentInfo")
               name = field(agent,"title")
               if name.trim() == "" { name = field(agent,"name") }
-              if name.trim() == "" { name = nodepath::basename(path_sep(os),spec.program) }
+              if name.trim() == "" { name = nodepath::basename(path_sep(station_sys::os_name()),argv[0]) }
               write_line(w,child,fx_walk_ask("open","session/new",base_codec::json_obj([("cwd",base_codec::json_str(home)),("mcpServers",base_codec::json_arr([]))])))?
               opened = true
             } else if id == "open" && opened {
+              // (-32000 is ACP's "authentication required")
+              if prop(prop(frame,"error"),"code") is Num(n,_) && n == -32000.0 { signed_out[0] = true }
               if !(prop(frame,"error") is Null) || field(res,"sessionId") == "" { return Err(failed) }
-              let (models,efforts) = generic_catalog(res)
-              let fields = match check_result(w,"ok",words.tr("station.profile.works",[("n",models.length().to_string())]),Some(models),None) { Obj(fs) => fs; _ => [] }
-              fields.push(("modelEfforts",efforts))
-              answer = Some((name,base_codec::json_obj(fields)))
+              answer = Some((name,res,caps))
               return Ok(())
             }
           }
@@ -108,5 +208,5 @@ fn generic_probe(w : World, stop : host_runtime::CancelToken, data : String, pro
     }
     Err(failed)
   })
-  match (result,answer) { (Ok(_),Some(value)) => Ok(value); _ => Err(failed) }
+  match (result,answer) { (Ok(_),Some(value)) => Ok(value); _ => Err(if signed_out[0] { ACP_SIGNED_OUT } else { failed }) }
 }

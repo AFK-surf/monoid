@@ -1,0 +1,66 @@
+import "base_codec"
+import "core_bus"
+import "protocol"
+
+/// 远程's records with one folder named `name`, or the stations' folders so.
+fn rwx_view(stations : Bool, name : String) -> core_bus::TypedView {
+  let more = if stations { ",\"icon\":\"\"" } else { "" }
+  let text = "{\"folders\":[{\"realm\":\"team\",\"id\":\"f\",\"rank\":\"a\",\"name\":\"" + name + "\",\"note\":\"\"" + more + "}],\"items\":[]}"
+  match core_bus::view_read(if stations { "stationRecords" } else { "wsRecords" }, text) { Some(v) => v; None => panic("made-up records") }
+}
+
+/// What the bus was handed of them: each struct's folder, never a JSON tree of it.
+fn rwx_frames(stage : String) -> String {
+  let out : Array[String] = []
+  for f in rtc_frames() {
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(43L, core_bus::TypedView::WsRecords(v)) => out.push("remote " + v.folders.items[0].name)
+      core_bus::CoreFrameKind::Typed(45L, core_bus::TypedView::StationRecords(v)) => out.push("stations " + v.folders.items[0].name)
+      _ => if core_bus::frame_id(f) == 43L || core_bus::frame_id(f) == 45L { panic(stage + ": another frame") }
+    }
+  }
+  out.sort()
+  out.join(",")
+}
+
+test "runtime: 远程's records and the stations' folders cross the bus as the structs they were made as, side by side, and as text where the app takes none" {
+  let h = Harness::new()
+  let sess = rtc_session(h, 1)
+  let now = ["t1"]
+  sess.core.router.set_topic_evaluator(fn(id, topic) {
+    if topic.name != "wsRecords" { return None }
+    let mut stations = false
+    for p in topic.params { if p.0 == "kinds" && base_codec::json_eq(p.1, base_codec::json_str("station_folder,station_item")) { stations = true } }
+    Some(protocol::CoreEvent::View(id, rwx_view(stations, now[0])))
+  })
+  let ask = fn(id : Int, kinds : String) {
+    send(h, sess, "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"wsRecords\",\"workspace\":\"" + IT_WS1 + "\",\"kinds\":\"" + kinds + "\"},\"keyed\":true}")
+    let _ = drain_and_emit(sess)
+  }
+  let refresh = fn(name : String) {
+    now[0] = name
+    pion_rt_test_emitted_clear()
+    emit_topic_refresh(sess, "wsRecords")
+    let _ = drain_and_emit(sess)
+  }
+  let _ = core_bus::enable(typed=true)
+  ask(43, "remote_folder,remote_item")
+  ask(45, "station_folder,station_item")
+  if rwx_frames("first") != "remote t1,stations t1" { panic("first: " + emitted_text()) }
+  refresh("t1")
+  if rwx_frames("alike") != "" { panic("said again alike") }
+  refresh("t2")
+  if rwx_frames("changed") != "remote t2,stations t2" { panic("changed") }
+  let _ = core_bus::enable(typed=false)
+  refresh("t3")
+  if emitted("\"view\":\"wsRecords\"") != 1 || emitted("\"view\":\"stationRecords\"") != 1 || emitted("\"t3\"") != 2 { panic("typed off: " + emitted_text()) }
+  let _ = core_bus::enable(typed=true)
+  send(h, sess, "{\"id\":45,\"unsubscribe\":true}")
+  let _ = drain_and_emit(sess)
+  refresh("t4")
+  if rwx_frames("typed on") != "remote t4" { panic("typed on") }
+  sess.core.router.switch_db(sess.core.db)
+  refresh("t5")
+  if rwx_frames("another database") != "remote t5" { panic("another database") }
+  core_bus::disable()
+}

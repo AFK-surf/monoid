@@ -41,7 +41,7 @@ fn files_src(list? : Array[codec::Json], keeping? : Array[codec::Json], calls? :
 ///|
 /// The core's download of the file named `name`: `state`, active or not, how far, what it says.
 fn files_download(name : String, state : String, active : Bool, progress : Double, words : String) -> codec::Json {
-  codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("d-" + name)), ("station", codec::Json::String("st")), ("key", codec::Json::String("ag")), ("name", codec::Json::String(name)), ("state", codec::Json::String(state)), ("active", (if active { codec::Json::True } else { codec::Json::False })), ("progress", codec::Json::Number(progress, Option::None)), ("statusText", codec::Json::String(words))]))
+  codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("d-" + name)), ("station", codec::Json::String("st")), ("key", codec::Json::String("ag")), ("name", codec::Json::String(name)), ("title", codec::Json::String(name)), ("size", codec::Json::Number(0.0, Option::None)), ("loaded", codec::Json::Number(0.0, Option::None)), ("startedAt", codec::Json::Number(0.0, Option::None)), ("state", codec::Json::String(state)), ("active", (if active { codec::Json::True } else { codec::Json::False })), ("progress", codec::Json::Number(progress, Option::None)), ("statusText", codec::Json::String(words))]))
 }
 
 ///|
@@ -301,7 +301,7 @@ test "a file's card whose name shows cut short says it whole by it as the pointe
 
 ///|
 /// What `t.audit()` says, but a card's mark centred on its two lines (a file's card, its name over its size; a link to a
-/// screen, its title over its line): the first line's rule (mbui's Tester::first_line_faults), counted on every screen
+/// screen, its title over its line): the first line's rule (Invar's Tester::first_line_faults), counted on every screen
 /// in corners_first_line_known (a chat's files and references) till the cards put their mark on their first line; said
 /// here once audit() held that rule too (2026-11-15). The ring of a file going up is in its mark's place, as centred (16).
 fn audit_but_card_marks(t : ui::Tester) -> Array[String] {

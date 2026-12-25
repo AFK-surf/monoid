@@ -1,7 +1,7 @@
 // A workspace's ways are its stations' (station/src/mesh/ways.ts); each station says the record it keeps on its presence
 // socket (`ways.put`, station/src/cloud/presence.ts `waysTeller`), and the cloud keeps the newest of them for those that
 // reach no station yet: an app from before the stations kept them, a browser or a device new to the workspace, which
-// learn its relays from `/v1/me` alone (2026-11-16, Hypershell: 官方中继 turned off on the stations, `/v1/me` still said
+// learn its relays from `/v1/me` alone (2026-11-16, Exampleorg: 官方中继 turned off on the stations, `/v1/me` still said
 // none were, the web app could reach no station).
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -73,7 +73,7 @@ test("a station's ways said on its presence socket: kept for `/v1/me`, told once
   try {
     const tokens = { alice: await h.login("alice"), bob: await h.login("bob") };
     const alice = h.as(tokens.alice), bob = h.as(tokens.bob);
-    const w = ((await (await alice("POST", "/v1/workspaces", { name: "Hypershell" })).json()) as any).id as string;
+    const w = ((await (await alice("POST", "/v1/workspaces", { name: "Exampleorg" })).json()) as any).id as string;
     const other = ((await (await alice("POST", "/v1/workspaces", { name: "Lab" })).json()) as any).id as string;
     assert.equal((await alice("POST", `/v1/workspaces/${w}/members`, { role: "member", emails: ["bob@example.test"] })).status, 200);
     const token = async (ws: string, rig = false) => ((await (await (rig ? bob : alice)("POST", `/v1/workspaces/${ws}/${rig ? "rigs/" : ""}enrollments`, { name: "s" })).json()) as any).token as string;

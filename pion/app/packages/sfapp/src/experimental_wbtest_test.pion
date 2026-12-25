@@ -73,6 +73,8 @@ test "设置: 实验性功能 the device's last row, under 本机缓存 and over
       let t = wide_tester([], mode="settings", h=1200.0, before=fn(s) { held.v = Some(s) })
       t.key(ui::key_of_char(','), mods=ui::mod_cmd)
       t.run_for(ui::move_most_ms)
+      t.tap_text("高级")
+      t.run_for(ui::move_most_ms)
       (t, collections::opt_unwrap(held.v))
     } else {
       exp_at("settings-home", 390.0, 2400.0, platform=2)
@@ -95,14 +97,17 @@ test "实验性功能's page: its switches, each off by default and on and off a
     let (t, src) = exp_at("settings-experimental", w, h, platform=platform)
     let at = "\{dmath::format_double_shortest(w)}"
     let kept = fn(id : String) { settings::field(settings::field(src.topic("prefs", collections::ordered_map_new()).get().value, "experimental"), id) is Some(codec::Json::True) }
-    for label in ["对话列表看板视图", "按住 ⌘/Ctrl 点击引用文本", "实时速率悬浮窗", "Telegram 连接"] {
+    for label in ["对话列表看板视图", "按住 ⌘/Ctrl 点击引用文本", "工作区插件", "Comma 风格界面", "Telegram 连接", "新版通知与待处理收件箱", "新版远程工作区", "点击 Agent 直接切换模型", "monoid.link"] {
       if !(t.query(.Switch, label=label) is Some(_)) { panic("assertion failed at experimental_wbtest.mbt:80: \{at}: \{label}") }
     }
-    // (those four alone: the new chat page, its composer and the new-chat page are the only ones, no switch of their own)
-    if !(t.all(.Switch).length() == 4) { panic("assert_eq failed at experimental_wbtest.mbt:83: \{at}: \{repr_array(collections::arr_map(collections::arr_map(t.all(.Switch), fn(n) { n.label }), fn(x) { utf16::debug_quote(x) }))}") }
+    for label in ["Arc 风格侧栏", "2026 圣诞回顾"] {
+      if t.query(.Switch, label=label) is Some(_) { panic("\{at}: \{label} is everyone's, no switch") }
+    }
+    if !(t.all(.Switch).length() == 9) { panic("assert_eq failed at experimental_wbtest.mbt:83: \{at}: \{repr_array(collections::arr_map(collections::arr_map(t.all(.Switch), fn(n) { n.label }), fn(x) { utf16::debug_quote(x) }))}") }
     if !(t.query(.Switch, label="试用新对话页") is Option::None) { panic("assertion failed at experimental_wbtest.mbt:84: \{at}: no 试用新对话页") }
     if !(t.query(.Switch, label="试用新输入框") is Option::None) { panic("assertion failed at experimental_wbtest.mbt:85: \{at}: no 试用新输入框") }
-    if !(!kept("board") && !kept("cmdQuote") && !kept("plugins") && !kept("rateOverlay")) { panic("assertion failed at experimental_wbtest.mbt:86: \{at}: all off by default") }
+    if !(!kept("board") && !kept("cmdQuote") && !kept("plugins") && !kept("agentClickModel")) { panic("assertion failed at experimental_wbtest.mbt:86: \{at}: all off by default") }
+    if signals::untracked(fn() { sfbase::agent_click_model_feature.get() }) { panic("\{at}: 点击 Agent 直接切换模型 off by default") }
     // (but the wide frame's own: the sidebar's edge over what its pane shows by 6, sfdesk/pane_view.mbt's, as
     // station_move_wbtest's move_audit has it)
     let faults = collections::arr_filter(t.audit(), fn(f) { !f.contains("ui/src/controls/edge_node.mbt:37, in what was asked for at stillfail/src/sfdesk/pane_view.pion") })
@@ -113,12 +118,24 @@ test "实验性功能's page: its switches, each off by default and on and off a
     t.click(.Switch, label="对话列表看板视图")
     t.run_for(ui::move_most_ms)
     if kept("board") { panic("assertion failed at experimental_wbtest.mbt:96: \{at}: 看板 off again") }
+    // (点击 Agent 直接切换模型: what the capsule and a message's agent do follows it the frame it is pressed)
+    // (on a phone near the foot of the one card: brought up over the fold first)
+    if w < 700.0 {
+      t.wheel(w / 2.0, h / 2.0, 600.0)
+      t.run_for(ui::move_most_ms)
+    }
+    t.click(.Switch, label="点击 Agent 直接切换模型")
+    t.run_for(ui::move_most_ms)
+    if !(kept("agentClickModel") && signals::untracked(fn() { sfbase::agent_click_model_feature.get() })) { panic("\{at}: 点击 Agent 直接切换模型 on") }
+    t.click(.Switch, label="点击 Agent 直接切换模型")
+    t.run_for(ui::move_most_ms)
+    if kept("agentClickModel") || signals::untracked(fn() { sfbase::agent_click_model_feature.get() }) { panic("\{at}: 点击 Agent 直接切换模型 off again") }
   }
 }
 
 ///|
 test "settings search finds each experimental switch by its words, on 实验性功能; 外观 no longer has 试用新对话页" {
-  for words in ["对话列表看板视图"] {
+  for words in ["对话列表看板视图", "点击 Agent 直接切换模型"] {
     let t = settings_search_tester(390.0, 2)
     t.tap_text("搜索设置")
     t.type_text(words)
@@ -278,7 +295,7 @@ test "中屏 and 大屏: 看板 turned off from 实验性功能 while the board 
 }
 
 ///|
-test "设置: 实验性功能 stays where the channel shows no experiment of the device's (experimentalItems empty), for the workspaces' Antigravity file input, on a small screen and a large one" {
+test "设置: no 实验性功能 where the channel tries nothing out (experimentalItems empty), on a small screen and a large one" {
   for win in [(390.0, 2400.0, 2), (1280.0, 2400.0, 0)] {
     let (w, h, platform) = win
     new_run()
@@ -301,9 +318,11 @@ test "设置: 实验性功能 stays where the channel shows no experiment of the
       sfbase::app.nav.push(sfbase::Page::Settings)
       t.draw()
       t.run_for(ui::move_most_ms)
+      t.tap_text("高级")
+      t.run_for(ui::move_most_ms)
     }
     if !(t.find("本机缓存") is Some(_)) { panic("assertion failed at experimental_wbtest.mbt:289: \{dmath::format_double_shortest(w)}: the device's rows") }
-    if !(t.find("实验性功能") is Some(_)) { panic("\{dmath::format_double_shortest(w)}: 实验性功能's row gone, its Antigravity file input with it") }
+    if t.find("实验性功能") is Some(_) { panic("\{dmath::format_double_shortest(w)}: a row to an empty page") }
   }
 }
 
@@ -341,100 +360,16 @@ test "a station's ⋯: one line, over what takes it away, never two, on the test
 }
 
 ///|
-test "实验性功能 agyFileInput: outer link row opens workspace picker dialog with per-workspace and all-workspaces toggles; non-managers read-only" {
-  for win in [(390.0, 844.0, 2), (1280.0, 800.0, 0)] {
-    let (w, h, platform) = win
-    let (t, _src) = exp_at("settings-experimental", w, h, platform=platform)
-    let at = "\{dmath::format_double_shortest(w)}"
-    // Outer page keeps only the 4 per-device switches; agyFileInput is a link row showing status summary.
-    if !(t.all(.Switch).length() == 4) { panic("assert_eq failed at experimental_wbtest.mbt:334: \{at}: outer switches") }
-    if !(t.find("Antigravity 消息走文件读取") is Some(_)) { panic("assertion failed at experimental_wbtest.mbt:335: \{at}: row title") }
-    if !(t.find("未开启") is Some(_)) { panic("assertion failed at experimental_wbtest.mbt:336: \{at}: initially off") }
-
-    // Tap the link row (or its value on narrow) to open the workspace picker dialog.
-    if w < 700.0 {
-      t.tap_text("未开启")
-    } else {
-      t.tap_text("Antigravity 消息走文件读取")
-    }
-    t.run_for(ui::move_most_ms)
-    if !(t.find("全部 workspace") is Some(_)) { panic("assertion failed at experimental_wbtest.mbt:345: \{at}: dialog all row") }
-    if !(t.find("按 workspace 选择") is Some(_)) { panic("assertion failed at experimental_wbtest.mbt:346: \{at}: dialog section") }
-    if !(t.find("星火工作室") is Some(_)) { panic("assertion failed at experimental_wbtest.mbt:347: \{at}: ws1 row") }
-    if !(t.find("个人") is Some(_)) { panic("assertion failed at experimental_wbtest.mbt:348: \{at}: ws2 row") }
-    let faults = collections::arr_filter(t.audit(), fn(f) { !f.contains("ui/src/controls/edge_node.mbt:37, in what was asked for at stillfail/src/sfdesk/pane_view.pion") })
-    if !(faults.is_empty()) { panic("assertion failed at experimental_wbtest.mbt:350: \{at} dialog audit: " + faults.join("\n")) }
-
-    // Toggle ws1 on -> summary becomes 已开 1/2 个, 全部 workspace still Off.
-    t.click(.Switch, label="星火工作室")
-    t.run_for(ui::move_most_ms)
-    if !(t.get(.Switch, label="星火工作室").check == Some(.On)) { panic("assert_eq failed at experimental_wbtest.mbt:355: \{at}: ws1 on") }
-    if !(t.get(.Switch, label="个人").check == Some(.Off)) { panic("assert_eq failed at experimental_wbtest.mbt:356: \{at}: ws2 still off") }
-    if !(t.get(.Switch, label="全部 workspace").check == Some(.Off)) { panic("assert_eq failed at experimental_wbtest.mbt:357: \{at}: all still off") }
-
-    // Toggle 全部 workspace on -> both ws1 and ws2 become On.
-    t.click(.Switch, label="全部 workspace")
-    t.run_for(ui::move_most_ms)
-    if !(t.get(.Switch, label="星火工作室").check == Some(.On)) { panic("assert_eq failed at experimental_wbtest.mbt:362: \{at}: all->ws1 on") }
-    if !(t.get(.Switch, label="个人").check == Some(.On)) { panic("assert_eq failed at experimental_wbtest.mbt:363: \{at}: all->ws2 on") }
-    if !(t.get(.Switch, label="全部 workspace").check == Some(.On)) { panic("assert_eq failed at experimental_wbtest.mbt:364: \{at}: all on") }
-
-    // Toggle 全部 workspace off -> both become Off again.
-    t.click(.Switch, label="全部 workspace")
-    t.run_for(ui::move_most_ms)
-    if !(t.get(.Switch, label="星火工作室").check == Some(.Off)) { panic("assert_eq failed at experimental_wbtest.mbt:369: \{at}: all->ws1 off") }
-    if !(t.get(.Switch, label="个人").check == Some(.Off)) { panic("assert_eq failed at experimental_wbtest.mbt:370: \{at}: all->ws2 off") }
-    if !(t.get(.Switch, label="全部 workspace").check == Some(.Off)) { panic("assert_eq failed at experimental_wbtest.mbt:371: \{at}: all off") }
-  }
-
-  // Settings search finds Antigravity file input and routes to Experimental.
+test "Antigravity's file input: found by the settings' search, on the workspace's page, not among this device's experiments" {
+  let (t, _) = exp_at("settings-experimental", 390.0, 1280.0, platform=2)
+  if !(t.all(.Switch).length() == 9) { panic("this device's experiments alone") }
+  if !(t.find("Antigravity 消息走文件读取") is Option::None) { panic("the workspace's among this device's") }
   let ts = settings_search_tester(390.0, 2)
   ts.tap_text("搜索设置")
   ts.type_text("Antigravity")
   ts.run_for(ui::move_most_ms)
-  if !(ts.find("Antigravity 消息走文件读取") is Some(_)) { panic("assertion failed at experimental_wbtest.mbt:379: search hit") }
+  if !(ts.find("Antigravity 消息走文件读取") is Some(_)) { panic("search hit") }
   ts.tap_text("Antigravity 消息走文件读取")
   ts.run_for(ui::move_most_ms)
-  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Experimental)) { panic("assertion failed at experimental_wbtest.mbt:382: search opens Experimental") }
-}
-
-///|
-test "实验性功能 agyFileInput: non-manager workspace row is read-only disabled and sends no call" {
-  new_run()
-  let base = sffixture::fixture("settings-experimental")
-  let calls : Array[(String, codec::Json)] = []
-  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
-    let snap = base.topic(name, params).get().snapshot()
-    if name == "workspace" {
-      match snap.value {
-        Some(codec::Json::Object(m)) => {
-          let next : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-          { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => {
-            next.set(k, v)
-          }, None => break } } }
-          next.set("role", codec::Json::String("member"))
-          sfbase::Topic::{ ..snap, value: Some(codec::Json::Object(next)) }
-        }
-        _ => snap
-      }
-    } else {
-      snap
-    }
-  }, call: fn(name, params, done) {
-    calls.push((name, params))
-    (base.call)(name, params, done)
-  } }
-  open_fixture_over("settings-experimental", src)
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/experimental_wbtest.mbt:416:11-416:100@stillfail")
-  t.run_for(ui::move_most_ms)
-  t.tap_text("未开启")
-  t.run_for(ui::move_most_ms)
-  let all_sw = t.get(.Switch, label="全部 workspace")
-  let ws1_sw = t.get(.Switch, label="星火工作室")
-  if !(all_sw.disabled) { panic("assertion failed at experimental_wbtest.mbt:422: all disabled for member") }
-  if !(ws1_sw.disabled) { panic("assertion failed at experimental_wbtest.mbt:423: ws1 disabled for member") }
-  if !(t.find("仅管理员可修改") is Some(_)) { panic("assertion failed at experimental_wbtest.mbt:424: readOnly note shown") }
-  t.click(.Switch, label="星火工作室")
-  t.run_for(ui::move_most_ms)
-  if !(collections::arr_filter(calls, fn(c) { c.0 == "workspaceSettings.set" }).length() == 0) { panic("assert_eq failed at experimental_wbtest.mbt:427: no set call for member") }
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Workspace)) { panic("search opens the workspace's page") }
 }

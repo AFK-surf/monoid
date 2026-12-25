@@ -712,6 +712,14 @@ test "web service links inside a markdown table cell render as live capsules wit
 }
 
 ///|
+fn first_cluster_with(rl : ui::RichLayout, cu : Int) -> Int {
+  for c in 0..<rl.cluster_count() {
+    if rl.cluster_cu_at(c) == cu { return c }
+  }
+  panic("missing code unit \{cu}")
+}
+
+///|
 /// The widths from 20 to 139 at which `runs`, laid out at size 10, leave their `@` on another line than the `巡`
 /// after it, and how many of those widths put the `@` past the first line.
 fn torn_at(runs : Array[text::Run]) -> (Array[Int], Int) {
@@ -720,12 +728,12 @@ fn torn_at(runs : Array[text::Run]) -> (Array[Int], Int) {
   for w in 20..<140 {
     let t = ui::Tester::new(fn(c) { c.column(w=.Px(w.to_double()), fn() { c.rich(runs, size=10.0) |> ignore }) |> ignore }, w=300.0, h=300.0, loc="src/controls/markdown_node_wbtest.mbt:833:13-837:6@ui")
     let (rl, _, _) = collections::opt_unwrap(t.rich_of("巡检"))
-    let at = collections::opt_unwrap(collections::arr_search(rl.cu, 64))
-    let first = collections::opt_unwrap(collections::arr_search(rl.cu, '巡'.to_int()))
-    if rl.line_of[at] != rl.line_of[first] {
+    let at = first_cluster_with(rl, '@'.to_int())
+    let first = first_cluster_with(rl, '巡'.to_int())
+    if rl.cluster_line_of(at) != rl.cluster_line_of(first) {
       torn.push(w)
     }
-    if rl.line_of[at] > 0 {
+    if rl.cluster_line_of(at) > 0 {
       wrapped += 1
     }
   }
@@ -1029,8 +1037,11 @@ test "Markdown cell conversion keeps one text run and follows changes to styles 
     on_link_shown: None,
     link_cards: None,
     chat_title: fn(_) { Some(title.get()) },
+    chat_agents: fn(_) { [] },
+    station_mark: fn(_) { ("", "", false) },
     code: fn(_) { None },
     files: fn(_) { Some(PlacedNode::{ draw: fn(_) { }, image: Some((0.5, fn(_, _) { })) }) },
+    images: fn(_) { Option::None },
     places: true,
     screens: None,
     block_at: 0,
@@ -1314,8 +1325,219 @@ test "Markdown 25-block quote single-frame entry cost drops sharply with slicing
   let b_meas = b1.measured - b0.measured
   let b_bound = b1.bound - b0.bound
 
-  halt::println("QUOTE_25_AB unsliced=(made=\{a_made},laid=\{a_laid},measured=\{a_meas},bound=\{a_bound}) sliced=(made=\{b_made},laid=\{b_laid},measured=\{b_meas},bound=\{b_bound})")
+  ui::log("QUOTE_25_AB unsliced=(made=\{a_made},laid=\{a_laid},measured=\{a_meas},bound=\{a_bound}) sliced=(made=\{b_made},laid=\{b_laid},measured=\{b_meas},bound=\{b_bound})")
   if !(b_made * 4 < a_made && b_laid * 4 < a_laid && b_meas * 4 < a_meas) {
     panic("expected >4x reduction: unsliced=(\{a_made},\{a_laid},\{a_meas}) sliced=(\{b_made},\{b_laid},\{b_meas})")
+  }
+}
+
+///|
+test "Markdown station mention leads with its device icon and link without an external arrow" {
+  let href = "https://app.example.com/w/ws1/s/st1"
+  let runs : Array[text::Run] = []
+  let to = LinkTo::{ ..no_link_to, station: "ws1/st1" }
+  runs_of([MdInline::Link(href, [MdInline::Text("Maple")], to)], runs, false, false, false, "", 0x2563EBFFL, 0L, collections::ordered_map_new(), collections::ordered_map_new(), false)
+  if runs.length() != 2 || runs[0].drawing.is_none() || runs[0].text != "" || runs[1].text != "Maple" {
+    panic("expected a station device icon before its name")
+  }
+  for run in runs {
+    if run.link != href { panic("unexpected station link") }
+  }
+}
+
+///|
+test "Markdown member mention renders in accent ink without clickable mailto link; plain mailto stays a link" {
+  let accent = 0x2563EBFFL
+  let member_to = LinkTo::{ ..no_link_to, member: true }
+  let runs : Array[text::Run] = []
+  runs_of([MdInline::Link("mailto:lin@example.com", [MdInline::Text("@Lin")], member_to)], runs, false, false, false, "", accent, 0L, collections::ordered_map_new(), collections::ordered_map_new(), false)
+  if runs.length() != 1 || runs[0].text != "@Lin" || runs[0].link != "" || runs[0].color != accent {
+    panic("expected single non-clickable accent run for member mention")
+  }
+  let plain_runs : Array[text::Run] = []
+  runs_of([MdInline::Link("mailto:lin@example.com", [MdInline::Text("邮件")], member_to)], plain_runs, false, false, false, "", accent, 0L, collections::ordered_map_new(), collections::ordered_map_new(), false)
+  if plain_runs.length() != 1 || plain_runs[0].text != "邮件" || plain_runs[0].link != "mailto:lin@example.com" {
+    panic("expected plain mailto link to remain clickable")
+  }
+}
+
+///|
+test "Markdown list item shrinking during scrolls_window reuse with scrolled code block" {
+  let s = fn(x : String) { codec::Json::String(x) }
+  let p = fn(w : String) { codec::Json::Array([s("p"), codec::Json::Array([s(w)])]) }
+  let link_p = fn(w : String) {
+    codec::Json::Array([
+      s("p"),
+      codec::Json::Array([
+        codec::Json::Array([
+          s("a"),
+          codec::Json::Array([s(w)]),
+          codec::Json::Object(collections::ordered_map_from_array([("href", s("https://example.com/doc"))])),
+        ]),
+      ]),
+    ])
+  }
+  let pre = fn(code : String) {
+    codec::Json::Array([
+      s("pre"),
+      codec::Json::Array([]),
+      codec::Json::Object(collections::ordered_map_from_array([("code", s(code)), ("lang", s("sh")), ("ink", s(""))])),
+    ])
+  }
+  let li = fn(kids : Array[codec::Json]) {
+    codec::Json::Array([s("li"), codec::Json::Array(kids), codec::Json::Object(collections::ordered_map_new())])
+  }
+  let list_block = fn(items : Array[codec::Json]) {
+    codec::Json::Array([s("list"), codec::Json::Array(items), codec::Json::Object(collections::ordered_map_new())])
+  }
+  let long_code = "printf '%s\\n' 'a very long single line command that overflows the horizontal scroll area of a narrow code block inside a list item over and over and over again'"
+  let tall_link = "hover link in item zero that wraps across several lines inside the list item so the pointer stays within the link during a scroll step and triggers piece_in while reused_scroll runs"
+  let tree_code = codec::Json::Array([
+    list_block([
+      li([p("short item zero")]),
+      li([pre(long_code)]),
+    ]),
+  ])
+  let tree_multi = codec::Json::Array([
+    list_block([
+      li([link_p(tall_link), p("item 0 block 1"), p("item 0 block 2")]),
+    ]),
+  ])
+  let list_scroll = view::Scroll::list()
+  let tt = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=360.0, h=300.0, platform=0, loc="markdown_node_wbtest_test.pion@ui")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    root.box(fn(o) {
+      o.width(.Is(Some(360.0))).height(.Is(Some(300.0))) |> ignore
+      o.scrolls_window(list_scroll, fn() { collections::arr_makei(24, fn(i) { i }) }, est=140.0, fn(_, _) { halt::saying("reused") }, reused=fn(_) { Some(0) }, make_reused=fn(v, key) {
+        v.height(.Is(Some(140.0))) |> ignore
+        let text = fn() {
+          let k = key()
+          if k == 0 { "code-\{k}" } else { "multi-\{k}" }
+        }
+        let tr = fn() {
+          let k = key()
+          Some(if k == 0 { tree_code } else { tree_multi })
+        }
+        markdown_node(v, text, tree=tr, loc="markdown_node_wbtest_test.pion@ui") |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  tt.draw()
+  tt.draw()
+  let x_init = collections::opt_unwrap(tt.rect_of("printf")).0
+  match tt.rect_of("printf") {
+    Some(r) => {
+      tt.wheel_with(r.0 + 10.0, r.1 + 5.0, 120.0, 0.0, 0)
+      tt.draw()
+    }
+    Option::None => panic("expected code block text")
+  }
+  let x_scrolled = collections::opt_unwrap(tt.rect_of("printf")).0
+  if !(x_scrolled < x_init - 10.0) {
+    panic("expected horizontal code block scroll: init=\{x_init}, scrolled=\{x_scrolled}")
+  }
+  // Scroll far down so every pooled slot in the window holds tree_multi.
+  for _ in 0..<15 {
+    tt.wheel(120.0, 150.0, 200.0)
+    tt.draw()
+  }
+  // Scroll back up to key 0 while keeping the pointer over a visible link.
+  let mut restored = false
+  for _ in 0..<150 {
+    if tt.rect_of("printf") is Some(_) {
+      restored = true
+      break
+    }
+    match tt.rect_of("triggers piece_in") {
+      Some(r) if r.1 >= 0.0 && r.1 + r.3 >= 45.0 && r.1 < 250.0 => {
+        let wx = r.0 + 10.0
+        let wy = dmin(r.1 + r.3 - 5.0, 285.0)
+        tt.move_to(wx, wy)
+        tt.draw()
+        tt.wheel(wx, wy, -30.0)
+        tt.draw()
+      }
+      _ => {
+        tt.wheel(120.0, 150.0, -30.0)
+        tt.draw()
+      }
+    }
+  }
+  if !restored { panic("expected key 0 code block to return into view") }
+  let x_restored = collections::opt_unwrap(tt.rect_of("printf")).0
+  if (x_restored - x_scrolled).abs() > 1.0 {
+    panic("expected restored horizontal scroll offset: scrolled=\{x_scrolled}, restored=\{x_restored}")
+  }
+  tt.dispose()
+}
+
+///|
+test "Markdown list item shrinking to fewer blocks or items before each settles does not panic and keeps block spacing" {
+  let s = fn(x : String) { codec::Json::String(x) }
+  let p = fn(w : String) { codec::Json::Array([s("p"), codec::Json::Array([s(w)])]) }
+  let li = fn(kids : Array[codec::Json]) {
+    codec::Json::Array([s("li"), codec::Json::Array(kids), codec::Json::Object(collections::ordered_map_new())])
+  }
+  let list_block = fn(items : Array[codec::Json]) {
+    codec::Json::Array([s("list"), codec::Json::Array(items), codec::Json::Object(collections::ordered_map_new())])
+  }
+  let tree_two_items = codec::Json::Array([
+    list_block([
+      li([p("item 0 block 0"), p("item 0 block 1"), p("item 0 block 2")]),
+      li([p("item 1 block 0"), p("item 1 block 1")]),
+    ]),
+  ])
+  let tree_one_item_one_block = codec::Json::Array([
+    list_block([
+      li([p("item 0 only")]),
+    ]),
+  ])
+  let tree_two_blocks = codec::Json::Array([
+    list_block([
+      li([p("first kept block"), p("second kept block")]),
+    ]),
+  ])
+  let cur_text = signals::signal("two-items")
+  let cur_tree = signals::signal(Some(tree_two_items))
+  let probe : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=390.0, h=600.0, platform=0, loc="markdown_node_wbtest_test.pion@ui")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    probe.v = Some(root)
+    markdown_node(root, fn() { cur_text.get() }, tree=fn() { cur_tree.get() }, loc="markdown_node_wbtest_test.pion@ui") |> ignore
+  })
+  t.draw()
+  // Trigger measured_now -> bindings_due_run inside answering() before blocks.each / p.each removes stale slots:
+  // item 0 shrinks 3 -> 1 blocks (k = 2 reads len 1) and item 1 disappears (k = 1 reads len 0).
+  view::answering(fn() {
+    cur_text.set("one-item-one-block")
+    cur_tree.set(Some(tree_one_item_one_block))
+    match probe.v {
+      Some(v) => v.laid_size() |> ignore
+      Option::None => ()
+    }
+  })
+  t.draw()
+  // Growing back to two blocks keeps inter-block margin intact.
+  signals::batch(fn() {
+    cur_text.set("two-blocks")
+    cur_tree.set(Some(tree_two_blocks))
+  })
+  t.draw()
+  t.advance(ui::move_most_ms)
+  t.draw()
+  let r0 = collections::opt_unwrap(t.rect_of("first kept block"))
+  let r1 = collections::opt_unwrap(t.rect_of("second kept block"))
+  if !(r1.1 > r0.1 + r0.3) {
+    panic("expected top margin between list item blocks: first=(\{r0.1},\{r0.3}), second=(\{r1.1},\{r1.3})")
+  }
+  t.dispose()
+}
+
+///|
+test "markdown local links keep emoji and the full path before a fragment" {
+  if local_path_of_link("docs/😀.md#L3") != Some("docs/😀.md") {
+    panic("local path was truncated")
   }
 }

@@ -1,13 +1,12 @@
 // The harness of cross-engine-handover.test.ts and cross-engine-move.test.ts: stations as the real launcher runs them
 // (native/launcher, `stillfail-station run`), each a release laid out as station-bundle.sh lays one, with
-// `station/main.js` (Node running src/main.ts) or `station/stillfail-station-pion` (this host, pion/station-host)
-// which a station set to `"engine": "pion"` runs where the release has it; a control plane of the test's, a member on
-// the mesh, a fake Claude Code. Restored from station/test/mb-cross-engine-handover.test.ts (`git show
+// `station/stillfail-station-pion` this host (pion/station-host) or the Node station in its place (running the bundle or
+// src/main.ts); a control plane of the test's, a member on the mesh, a fake Claude Code. Restored from station/test/mb-cross-engine-handover.test.ts (`git show
 // 4d9743bc7^:<path>`), the MoonBit station's side now the Pion host's. Each file is its own process; its cleanup is
 // this module's `after`.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { type AddressInfo } from "node:net";
 import { createServer as httpServer, request as httpRequest } from "node:http";
 import { randomBytes } from "node:crypto";
@@ -20,6 +19,7 @@ import type { WebSocket } from "ws";
 import { DatabaseSync } from "node:sqlite";
 import { pionBinary } from "../../../../station/src/read/mb-reader.ts";
 import { mbStationBinary } from "../../../../station/test/mb-harness.ts";
+import { installEngine, nodeEngine } from "../../../../station/test/node-engine.ts";
 import { loadMesh, type Connection, type Stream as MeshStream } from "../../../../station/src/mesh/native.ts";
 import { Reader } from "../../../../station/src/mesh/wire.ts";
 import { GrantKey } from "../../../../station/test/fake-control-plane.ts";
@@ -48,8 +48,35 @@ export const skip = binary === null ? "the station's reader (stillfail-pion) is 
   : !existsSync("/usr/bin/curl") ? "no /usr/bin/curl for the fake runtime"
   : false;
 
-export const mainTs = fileURLToPath(new URL("../../../../station/src/main.ts", import.meta.url));
+const nodeMain = process.env.STILLFAIL_ENGINE_MAIN ?? fileURLToPath(new URL("../../../../station/src/main.ts", import.meta.url));
 let nodeCache: string | undefined;
+let localStageDir: string | undefined;
+
+/// Link `src` to `dest` without duplicating 80 MB binaries across parallel engine suites in tmpfs.
+/// When `src` and `dest` are on different filesystems (EXDEV), stages one shared copy in
+/// `STILLFAIL_STAGED_BIN_DIR` (or a per-process temp dir cleaned in `after`) and hardlinks from it.
+function linkOrStage(src: string, dest: string, tag: string) {
+  try {
+    linkSync(src, dest);
+    return;
+  } catch {}
+  try {
+    const stageDir = process.env.STILLFAIL_STAGED_BIN_DIR || (localStageDir ??= fresh("stage"));
+    mkdirSync(stageDir, { recursive: true });
+    const st = statSync(src);
+    const staged = join(stageDir, `${tag}-${st.size}-${Math.trunc(st.mtimeMs)}`);
+    if (!existsSync(staged)) {
+      const tmp = `${staged}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
+      copyFileSync(src, tmp);
+      chmodSync(tmp, 0o755);
+      renameSync(tmp, staged);
+    }
+    linkSync(staged, dest);
+    return;
+  } catch {}
+  copyFileSync(src, dest);
+  chmodSync(dest, 0o755);
+}
 
 // ── what a run leaves: its directories and processes, ended as the file ends ──
 export const dirs: string[] = [];
@@ -169,7 +196,7 @@ export const readJson = (p: string) => {
 /// The control plane of the test's, one for both: its HTTP (the model catalog at `/v1/models` under an ETag the test
 /// changes, every other request answered `{}`) and its presence socket, which tells each station its state and carries
 /// what the test pushes to one station's socket (`push`, by the station's id its upgrade was signed with).
-export async function controlPlane() {
+export async function controlPlane(joined: unknown[] = []) {
   const sockets: WebSocket[] = [];
   const of = new Map<string, WebSocket>();
   const asked: string[] = [];
@@ -196,7 +223,7 @@ export async function controlPlane() {
       ws.on("message", (m) => {
         if (String(m) === "ping") ws.send("pong");
       });
-      ws.send(JSON.stringify({ type: "state", workspace: "w1", workspace_name: "团队", name: names.get(String(req.headers["x-stillfail-station"] ?? "")) ?? "mac", peers, relay_urls: [] }));
+      ws.send(JSON.stringify({ type: "state", workspace: "w1", workspace_name: "团队", name: names.get(String(req.headers["x-stillfail-station"] ?? "")) ?? "mac", peers, ...(joined.length ? { workspaces: joined } : {}), relay_urls: [] }));
     });
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
@@ -214,7 +241,7 @@ export async function controlPlane() {
   const push = (station: string, frame: unknown) => of.get(station)!.send(JSON.stringify(frame));
   const pushPeers = () => {
     for (const [id, ws] of of) {
-      if (ws.readyState === 1) ws.send(JSON.stringify({ type: "state", workspace: "w1", workspace_name: "团队", name: names.get(id) ?? "mac", peers, relay_urls: [] }));
+      if (ws.readyState === 1) ws.send(JSON.stringify({ type: "state", workspace: "w1", workspace_name: "团队", name: names.get(id) ?? "mac", peers, ...(joined.length ? { workspaces: joined } : {}), relay_urls: [] }));
     }
   };
   return { origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, peers, names, close, asked, catalog, connected, push, pushPeers };
@@ -281,7 +308,7 @@ export const script = (calls: [string, string][]) =>
 
 export const line = (stream: MeshStream, value: unknown) => stream.write(Buffer.from(JSON.stringify(value) + "\n"));
 
-export type Answer = { status: number; json: any; text: string };
+export type Answer = { status: number; json: any; text: string; headers?: Record<string, string> };
 
 /// One station, as the launcher runs it.
 export class Station {
@@ -308,7 +335,7 @@ export class Station {
 
   logs = () => this.said;
   tail = () => this.logs().slice(-6000);
-  takenOver = () => [...this.logs().matchAll(/(?:Node|station) (\d+) has taken over/g)].map((m) => Number(m[1]));
+  takenOver = () => [...this.logs().matchAll(/(?:Node|Pion|station) (\d+) has taken over/g)].map((m) => Number(m[1]));
   /// A process can bind again after startup fails. Its latest port is last.
   meshPorts = () => [...this.logs().matchAll(/mesh listening[^\n]*?sockets=[^\n]*?127\.0\.0\.1:(\d+)/g)].map((m) => Number(m[1]));
   /// How many Pion host instances installed `host_sessions`'s member queue on `host_mesh` (`Plane::install_members`).
@@ -341,7 +368,7 @@ export class Station {
     const text = (await reader.rest()).toString();
     let json: any = null;
     try { json = JSON.parse(text || "null"); } catch {}
-    return { status: head.status, json, text };
+    return { status: head.status, json, text, headers: head.headers ?? {} };
   }
 
   db(readOnly = true) {
@@ -362,8 +389,10 @@ export class Twins {
   /// What more each launcher of these stations runs with (handed on to every process it starts).
   env: Record<string, string> = {};
 
+  joined: { workspace: string; workspace_name: string; name: string; peers: unknown[]; revocations: unknown[] }[] = [];
+
   async start(kinds: ("node" | "pion")[] = ["node", "pion"]) {
-    this.plane = await controlPlane();
+    this.plane = await controlPlane(this.joined);
     this.client = await addon!.bind({ secretKey: randomBytes(32), alpns: [Buffer.from("client/1")], relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0" });
     closers.push(() => void this.client.close().catch(() => undefined));
     this.scripts = fresh("scripts");
@@ -390,19 +419,13 @@ export class Twins {
     this.plane?.close();
   }
 
-  /// A release laid out as station-bundle.sh lays one: the runner and, for Node, main.js (src/main.ts); for the Pion
-  /// station ("pion"), `stillfail-station-pion` (this host), which a station set to `"engine": "pion"` runs where it is.
+  /// A release laid out as station-bundle.sh lays one: the runner and `station/stillfail-station-pion`, the one station
+  /// the launcher starts: this host or, for "node", the Node station in its place (station/test/node-engine.ts), its
+  /// main.js beside it.
   static layOut(app: string, kind: "node" | "pion") {
     mkdirSync(join(app, "station"), { recursive: true });
-    if (kind === "pion") {
-      // (put in place as an update puts a program, renamed over the one running: written into, it is busy)
-      copyFileSync(stationBinary!, join(app, "station", "stillfail-station-pion.next"));
-      chmodSync(join(app, "station", "stillfail-station-pion.next"), 0o755);
-      renameSync(join(app, "station", "stillfail-station-pion.next"), join(app, "station", "stillfail-station-pion"));
-    } else rmSync(join(app, "station", "stillfail-station-pion"), { force: true });
     if (!existsSync(join(app, "station", "stillfail-runner"))) {
-      copyFileSync(runner, join(app, "station", "stillfail-runner"));
-      chmodSync(join(app, "station", "stillfail-runner"), 0o755);
+      linkOrStage(runner, join(app, "station", "stillfail-runner"), "runner");
     }
     writeFileSync(join(app, "BUILD"), "9700\n");
     // (Node's reader given to Node alone, as main.js runs: the launcher takes STILLFAIL_PION_READER for a mesh front's
@@ -413,9 +436,27 @@ export class Twins {
       writeFileSync(join(app, "station", "main.js"), `import { enableCompileCache } from "node:module";
 process.env.STILLFAIL_PION_READER = ${JSON.stringify(binary)};
 enableCompileCache(${JSON.stringify(nodeCache)});
-await import(${JSON.stringify(pathToFileURL(mainTs).href)});
+await import(${JSON.stringify(pathToFileURL(nodeMain).href)});
 `);
-    } else rmSync(join(app, "station", "main.js"), { force: true });
+      installEngine(app, nodeEngine);
+    } else {
+      // (put in place as an update puts a program, renamed over the one running: written into, it is busy)
+      const next = join(app, "station", "stillfail-station-pion.next");
+      rmSync(next, { force: true });
+      linkOrStage(stationBinary!, next, "pion");
+      renameSync(next, join(app, "station", "stillfail-station-pion"));
+      rmSync(join(app, "station", "main.js"), { force: true });
+    }
+  }
+
+  /// The release before, as the launcher keeps it once it ran well (`<data>/run/pion-last-good`): the Node station.
+  /// Its version.
+  static keepNode(data: string): string {
+    const kept = join(data, "run", "pion-last-good");
+    Twins.layOut(kept, "node");
+    writeFileSync(join(kept, "BUILD"), "9600\n");
+    writeFileSync(join(kept, "meta.json"), JSON.stringify({ version: "0.1.9600", stamp: "node-9600" }));
+    return "0.1.9600";
   }
 
   /// `o.peer`: a peer of the others' (a move's), its mesh bound on `127.0.0.1:0` and announced via `wirePeers()`, and
@@ -432,7 +473,7 @@ await import(${JSON.stringify(pathToFileURL(mainTs).href)});
     const id = made.stdout.trim();
     assert.match(id, /^[0-9a-f]{64}$/, made.stderr);
     writeFileSync(join(data, "mesh", "cloud.json"), JSON.stringify({
-      origin: this.plane.origin, station: id, workspace: "w1", workspace_name: "团队", name: "mac", relay_url: "", relay_urls: [], grant_keys: { keys: [this.grant.jwk] }, peers: [], revocations: [],
+      origin: this.plane.origin, station: id, workspace: "w1", workspace_name: "团队", name: "mac", relay_url: "", relay_urls: [], grant_keys: { keys: [this.grant.jwk] }, peers: [], revocations: [], ...(this.joined.length ? { joined: this.joined } : {}),
     }));
     mkdirSync(join(data, "homes", "cc"), { recursive: true });
     writeFileSync(join(data, "homes", "cc", ".credentials.json"), "{}");
@@ -476,18 +517,20 @@ await import(${JSON.stringify(pathToFileURL(mainTs).href)});
   }
 
   /// The launcher started on a station's release and data, and a member let in to it on the mesh.
-  async launch(s: Station) {
+  async launch(s: Station, extraEnv: Record<string, string> = {}) {
     const env: Record<string, string> = {
       PATH: s.bin, HOME: s.data, TMPDIR: tmpdir(), FAKE_OUT: s.out, FAKE_SCRIPTS: this.scripts,
-      STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: s.bind, FAKE_STATION: s.kind,
+      STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_MESH_BIND_ADDR: s.bind, FAKE_STATION: s.kind,
       STILLFAIL_AGENT_NICE: "0", STILLFAIL_HELD_EVERY_MS: "300",
       // (Node's, for main.js: its addon, the program and the runner as the release would have them beside it)
       STILLFAIL_NODE: process.execPath, STILLFAIL_MESH_NATIVE: meshNative,
+      ...(process.env.NODE_COMPILE_CACHE ? { NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE } : {}),
       STILLFAIL_MB_READER: binary!, STILLFAIL_RUNNER: join(s.app, "station", "stillfail-runner"),
       STILLFAIL_PION_READER: this.front ? binary! : "",
       // (each job's stillfail-job, pion/cli, as the release has it beside the station)
       ...(process.env.STILLFAIL_CLI ? { STILLFAIL_CLI: process.env.STILLFAIL_CLI } : {}),
       ...this.env,
+      ...extraEnv,
     };
     s.said = "";
     s.child = spawn(launcher, ["run", "--app", s.app, "--data", s.data], { stdio: ["ignore", "pipe", "pipe"], env });
@@ -503,9 +546,23 @@ await import(${JSON.stringify(pathToFileURL(mainTs).href)});
   }
 
   /// A member let in on the mesh, each try's handshake given up after 5 s (iroh's own wait is its idle timeout's).
-  async connect(s: Station) {
+  async connect(s: Station, role = "owner", ws = "w1", viewer?: { sub?: string; email?: string; name?: string }) {
     const now = Math.floor(Date.now() / 1000);
-    const credential = this.grant.credential({ typ: "stillfail-member+jwt" }, { iss: "stillfail-cloud", sub: "u1", email: "ada@x.com", name: "Ada", ws: "w1", role: "owner", device: this.client.id(), sid: "s1", iat: now, exp: now + 3600 });
+    const credential = this.grant.credential(
+      { typ: "stillfail-member+jwt" },
+      {
+        iss: "stillfail-cloud",
+        sub: viewer?.sub ?? "u1",
+        email: viewer?.email ?? "ada@x.com",
+        name: viewer?.name ?? "Ada",
+        ws,
+        role,
+        device: this.client.id(),
+        sid: "s1",
+        iat: now,
+        exp: now + 3600,
+      },
+    );
     const old = s.conn as Connection | undefined;
     if (old) {
       try { old.close?.(0, "reconnecting"); } catch {}
@@ -607,11 +664,19 @@ export async function events(s: Station, since?: string) {
   })(), 15_000, `${s.kind}: the event stream's head`);
   const heard: string[] = [reader.carry.toString()];
   let open = true;
+  const waiting = new Set<() => void>();
+  const woke = () => {
+    for (const look of [...waiting]) look();
+  };
   void (async () => {
     try {
-      for (let more = await stream.read(); more; more = await stream.read()) heard.push(Buffer.from(more).toString());
+      for (let more = await stream.read(); more; more = await stream.read()) {
+        heard.push(Buffer.from(more).toString());
+        woke();
+      }
     } catch {}
     open = false;
+    woke();
   })();
   const text = () => heard.join("");
   return {
@@ -621,7 +686,37 @@ export async function events(s: Station, since?: string) {
     /// The ids it was told, in order (`<run>.<n>`).
     ids: () => [...text().matchAll(/^id: (\S+)$/gm)].map((m) => m[1]!),
     names: () => [...text().matchAll(/^event: (\S+)$/gm)].map((m) => m[1]!),
+    /// Ends once what it was told passes `is`, looked at as each piece comes; fails when the stream ends first.
+    told: (is: (text: string) => boolean, what: string) => {
+      let look = () => {};
+      return withTimeout(
+        new Promise<void>((resolve, reject) => {
+          look = () => {
+            if (is(text())) resolve();
+            else if (!open) reject(new Error(`${s.kind}: the event stream ended before ${what}: ${text().slice(-600)}`));
+          };
+          waiting.add(look);
+          look();
+        }),
+        30_000,
+        `${s.kind}: ${what}`,
+      ).finally(() => waiting.delete(look));
+    },
   };
+}
+
+/// A station's first count of its transcripts since it started is done: its usage reads no longer say `reading`. Each
+/// station counts in its own time and tells `usage` then, so its stream is opened first and the read made again as told.
+export async function usageCounted(s: Station) {
+  const stream = await events(s);
+  const told = (text: string) => text.match(/^event: usage$/gm)?.length ?? 0;
+  for (;;) {
+    const seen = told(stream.text());
+    const read = await s.ask("GET", "/usage/recap?year=2026&tz=0");
+    if (read.status !== 200) throw new Error(`${s.kind}: /usage/recap: ${read.status} ${JSON.stringify(read.json)}`);
+    if (read.json?.reading === false) return;
+    await stream.told((text) => told(text) > seen, "usage told once the first count is done");
+  }
 }
 
 /// The process serving a station now, as `ps` names its command.

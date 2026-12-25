@@ -11,6 +11,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { Admin } from "../src/api/admin.ts";
+import { Events } from "../src/api/events.ts";
 import type { Request } from "../src/api/request.ts";
 import { Jobs } from "../src/jobs/jobs.ts";
 import { tr } from "../src/ops/i18n.ts";
@@ -22,10 +23,10 @@ import { Store, newMessage } from "../src/store/store.ts";
 import { digest } from "./reference/digest.ts";
 import { answersSince, openStore } from "./reference/store.ts";
 import { chatMarks, chatRows, chats } from "./reference/views.ts";
-import { OwnHeld, marksOf, rowsShared } from "../../client/core-ts/src/station/rows-made.ts";
+import { marksOf, ownOf, rowsShared } from "./device-rows.ts";
 import { worded } from "../../shared/chat-row.ts";
 import { isDeepStrictEqual } from "node:util";
-import { FakeDriver, settle } from "./hub-fakes.ts";
+import { FakeDriver, settle, testClock } from "./hub-fakes.ts";
 import { referenceAnswersSince } from "./card-answer-reference.ts";
 import { UsageCounter } from "../src/usage/counter.ts";
 import { claudeProject } from "./usage-counter-reference.ts";
@@ -54,6 +55,7 @@ function rig(withAgents = true) {
     mcpUrl: "http://127.0.0.1:1/mcp",
     internal: new InternalChat(),
     runners: () => [],
+    workspaces: () => [viewer.workspace],
   });
   const jobs = new Jobs({ store, data, notify: () => {}, link: () => null });
   hub.setJobs(jobs);
@@ -106,6 +108,88 @@ test("a refused start is told to the session and chat list without losing the me
     assert.match(r.claude.last().prompts[0]!, /try again/);
   } finally { await r.close(); }
 });
+
+/// Two messages queued while the agent runs, nothing told of its chat row; then `stop`, however its process ends, and
+/// the row is told once more, saying they wait.
+async function rowWaits(stop: (r: ReturnType<typeof rig>, key: string) => Promise<unknown> | void) {
+  const r = rig();
+  const { store, readers, hub, jobs } = r;
+  const events = new Events({
+    readers, subscribe: (cb) => store.subscribe(cb), said: () => [], clock: testClock().clock,
+    host: async () => ({}), jobLog: () => null, logNow: async () => null, sessionExists: (key) => !!store.getSession(key),
+  });
+  hub.onRunMoved = (key) => events.runMoved(key);
+  const controller = new AbortController();
+  try {
+    const [, made] = await r.ask("POST", "/sessions", { runtime: "claude" });
+    const says = async (text: string) => {
+      assert.equal((await r.ask("POST", `/threads/${made.thread.id}/messages`, { text }))[0], 200);
+      await settle();
+      await events.whenSharedFlushed();
+    };
+    await says("begin");
+    const agent = r.claude.last();
+    agent.unsteerable = true;
+    const answer = await events.open(viewer, "en", false, [], [], null, false, [], false, null, { signal: controller.signal });
+    const told: { process: string; pending: number }[] = [];
+    const pump = (async () => {
+      for await (const b of answer.body as AsyncIterable<Buffer>) {
+        const data = /^event: chat-shared\ndata: (.*)$/m.exec(b.toString())?.[1];
+        if (data !== undefined) told.push(...JSON.parse(data).agents.map((x: any) => ({ process: x.process, pending: x.pending })));
+      }
+    })();
+    await events.whenSharedFlushed();
+    const row = async () => (await r.ask("GET", "/chats", undefined, [["shared", "1"]]))[1].find((c: any) => c.thread === made.thread.id).agents[0];
+    const waits = async () => (await r.ask("GET", `/sessions/${made.key}`))[1].session.pending;
+    for (const n of [1, 2]) {
+      await says(`queued ${n}`);
+      assert.deepEqual([(await row()).process, (await row()).pending, await waits()], ["running", 0, n]);
+    }
+    // (a message moves the row's last words, never how many wait)
+    assert.deepEqual(told.filter((x) => x.process !== "running" || x.pending !== 0), []);
+    told.length = 0;
+    await stop(r, made.key);
+    await settle();
+    await events.whenSharedFlushed();
+    await settle();
+    const last = await row();
+    assert.notEqual(last.process, "running");
+    assert.deepEqual([last.pending, await waits()], [2, 2]);
+    assert.deepEqual(told.at(-1), { process: last.process, pending: 2 });
+    assert.deepEqual(told.filter((x) => x.process === "running" && x.pending !== 0), []);
+    controller.abort();
+    await pump;
+  } finally {
+    controller.abort();
+    await r.close();
+  }
+}
+
+test("chat row: two messages queued while it runs show as waiting once its turn ends and the next cannot begin", () =>
+  rowWaits((r) => {
+    r.claude.last().beforePrompt = () => { throw new Error("no prompt"); };
+    r.claude.refuses = "no profile can run here";
+    r.claude.last().complete();
+  }));
+
+test("chat row: two messages queued while it runs show as waiting once its process crashes", () =>
+  rowWaits((r) => {
+    r.claude.refuses = "no profile can run here";
+    r.claude.last().disposed = true;
+    r.claude.last().end({ kind: "failed", reason: "exited", message: "exit 1" });
+    r.claude.last().events({ type: "closed", why: "exit 1" });
+  }));
+
+test("chat row: two messages queued while it runs show as waiting once a person stops it", () =>
+  rowWaits(async (r, key) => {
+    r.claude.refuses = "no profile can run here";
+    r.claude.last().disposed = true;
+    assert.equal((await r.ask("POST", `/sessions/${key}/stop`))[0], 200);
+    r.claude.last().end({ kind: "aborted" });
+  }));
+
+test("chat row: two messages queued while it runs show as waiting once its chat is held to move away", () =>
+  rowWaits((r) => r.hub.suspendAll()));
 
 test("a new chat: its session and its thread, refused without a runtime or with an unknown profile", async () => {
   const r = rig();
@@ -677,11 +761,11 @@ test("stopping, evicting, warming and changing a session", async () => {
     assert.deepEqual(await r.ask("POST", "/sessions/nope/compact"), [404, { error: "unknown session nope", errorCode: { key: "station.refused.chat.gone" } }]);
     r.store.setRuntimeSessionId(made.key, null);
     assert.deepEqual(await r.ask("POST", `/sessions/${made.key}/clear`), [409, { error: "暂无上下文" }]);
-    assert.deepEqual((await r.ask("GET", `/sessions/${made.key}`))[1].session.contextActions, ["compact", "clear"]);
+    assert.deepEqual((await r.ask("GET", `/sessions/${made.key}`))[1].session.contextActions, ["compact", "clear", "afresh"]);
 
     assert.deepEqual(await r.ask("POST", `/sessions/${made.key}/settings`, { fast: "yes" }), [400, { error: en("station.admin.badFast"), errorCode: { key: "station.admin.badFast" } }]);
     // Kept to less context than its model's window, and back to all of it; none too small for its runtime.
-    assert.deepEqual(await r.ask("POST", `/sessions/${made.key}/settings`, { context: 5000 }), [400, { error: en("station.session.badContext", { least: 100_000 }) }]);
+    assert.deepEqual(await r.ask("POST", `/sessions/${made.key}/settings`, { context: 5000 }), [400, { error: en("station.session.badContext", { least: 100_000 }), errorCode: { key: "station.session.badContext", args: { least: 100_000 } } }]);
     // (its process started without it: only a new one takes it)
     await r.ask("POST", `/sessions/${made.key}/warm`);
     await until("it warms again", () => r.claude.count() === 2 && !r.claude.last().disposed);
@@ -1100,7 +1184,7 @@ test("the sidebar items a change can touch are read as the whole sidebar has the
     const mark = r.store.db.prepare("INSERT INTO dismissed VALUES (?, ?, 1, ?)");
     const keep = r.store.db.prepare("INSERT INTO kept_chats VALUES (?, ?)");
     const closeCard = r.store.db.prepare("INSERT INTO closed_cards VALUES (?, 1, ?, ?)");
-    const pin = r.store.db.prepare("INSERT INTO pins VALUES (?, ?, ?)");
+    const pin = r.store.db.prepare("INSERT INTO pins(viewer, session, at) VALUES (?, ?, ?)");
     for (let i = 0; i < 500; i++) {
       const thread = 100_000 + i;
       mark.run(viewer.email, thread, Date.now());
@@ -1257,7 +1341,7 @@ test("a job's chat named from the sidebar's items as they are, none of their mes
 
 test("a device makes the sidebar from the shared list and marks as the station makes it", async () => {
   // The station made every row again for every viewer at every change, 3 to 10 s each on a station (2026-11-03): a device
-  // makes it from the shared list and viewer marks (client/core-ts/src/station/rows-made.ts), by the same rules.
+  // makes it from the shared list and viewer marks (device-rows.ts, shared/chat-row.ts), by the same rules.
   const r = rig();
   try {
     const made: any[] = [];
@@ -1272,7 +1356,6 @@ test("a device makes the sidebar from the shared list and marks as the station m
     const slack = r.store.openThread("slack:T1", "C1", "9.1", null, "slack:cs:U1");
     r.store.joinThread(slack.id, made[3].key, "cs");
     r.store.insertMessage(newMessage(slack.id, "9.1", "person", "U1", "从 Slack 来的"));
-    r.store.suggestArchive(made[2].key, made[2].thread.id, r.store.lastEntry(made[2].thread.id));
     const station = (await r.ask("GET", "/chats"))[1];
     const shared = (await r.ask("GET", "/chats", undefined, [["shared", "1"]]))[1];
     const [status, answer] = await r.ask("GET", "/chats", undefined, [["marks", "1"]]);
@@ -1280,7 +1363,7 @@ test("a device makes the sidebar from the shared list and marks as the station m
     const marks = marksOf(answer);
     assert.ok(marks !== null, JSON.stringify(answer));
     const words = { untitled: tr("en", "station.chat.untitled"), directMessage: tr("en", "station.chat.directMessage"), quotedOnly: tr("en", "station.chat.quotedOnly") };
-    const device = rowsShared(shared, new OwnHeld(marks!, viewer.email), viewer.email, words);
+    const device = rowsShared(shared, ownOf(marks!, viewer.email), words);
     const byId = (rows: any[]) => Object.fromEntries(rows.map((row) => [String(row.id), row]));
     // (the station's rows leave their words to the client, which says them as it takes them: core-ts data.ts `inWords`)
     assert.deepEqual(byId(device), byId(station.map((row: any) => worded(row, words))));
@@ -1496,5 +1579,298 @@ test("session peek and open read fresh origin/main git objects from stale or bar
   } finally {
     await r.close();
     rmSync(away, { recursive: true, force: true });
+  }
+});
+
+test("row writes and keyed retries name a head covering their own viewer mark or shared diff", async () => {
+  const r = rig();
+  const { store, readers, hub, jobs } = r;
+  const events = new Events({
+    readers, subscribe: (cb) => store.subscribe(cb), said: () => [], clock: testClock().clock,
+    host: async () => ({}), jobLog: () => null, logNow: async () => null, sessionExists: (key) => !!store.getSession(key),
+  });
+  const admin = new Admin(readers, { store, events, agents: { hub, jobs } as any });
+  const controller = new AbortController();
+  try {
+    const [, made] = await r.ask("POST", "/sessions", { runtime: "claude" });
+    const session = "/sessions/" + made.key;
+    const thread = "/threads/" + made.thread.id;
+    const write = (method: string, path: string, body: unknown, key: string) =>
+      admin.handle({ method, path, query: [], headers: { "Idempotency-Key": key }, body: Buffer.from(JSON.stringify(body)), viewer, lang: "en" });
+    assert.equal((await write("PUT", thread + "/muted", { muted: true }, "offline")).headers["stillfail-event"], undefined);
+    const [n] = store.insertMessage({ ...newMessage(made.thread.id, "1.4", "agent", made.key, "deploy?"), card: { type: "options", options: [{ label: "no", action: "close" }] } });
+    const answer = await events.open(viewer, "en", false, [], [], null, false, [], false, null, { signal: controller.signal });
+    const frames: string[] = [];
+    const pump = (async () => { for await (const b of answer.body as AsyncIterable<Buffer>) frames.push(b.toString()); })();
+    await events.whenSharedFlushed();
+    const check = async (method: string, path: string, body: unknown, name: string) => {
+      const start = frames.length;
+      const key = "row-" + method + path;
+      const a = await write(method, path, body, key);
+      assert.equal(a.status, 200, path + " " + String(a.body));
+      const head = a.headers["stillfail-event"]!;
+      assert.match(head, /^[0-9a-f]+\.\d+$/, path);
+      await settle();
+      const frame = frames.slice(start).find((s) => s.includes("\nevent: " + name + "\n"));
+      assert.ok(frame, method + " " + path + " expected " + name + " in " + frames.slice(start).join(""));
+      const [run, seq] = /^id: (\w+)\.(\d+)/.exec(frame)!.slice(1);
+      assert.equal(head.split(".")[0], run);
+      assert.ok(Number(head.split(".")[1]) >= Number(seq));
+      assert.equal((await write(method, path, body, key)).headers["stillfail-event"], head);
+    };
+    await check("PUT", session + "/pin", {}, "pin");
+    await check("DELETE", session + "/pin", {}, "pin");
+    await check("PUT", thread + "/hidden", { hidden: true }, "hidden");
+    await check("PUT", thread + "/muted", { muted: false }, "muted");
+    await check("PUT", thread + "/keep", {}, "kept");
+    await check("DELETE", thread + "/keep", {}, "kept");
+    await check("PUT", thread + "/dismissed", { n }, "dismiss");
+    await check("PUT", thread + "/closed-card", { n, option: "no" }, "chat-shared");
+    await check("POST", session + "/title", { title: "session" }, "chat-shared");
+    await check("PUT", thread + "/title", { title: "thread" }, "chat-shared");
+    for (const item of [session, thread]) {
+      await check("POST", item + "/archive", {}, "chat-shared-removed");
+      await check("DELETE", item + "/archive", {}, "chat-shared");
+    }
+    controller.abort();
+    await pump;
+  } finally {
+    controller.abort();
+    await r.close();
+  }
+});
+
+test("the shared list read whole and its changes say the event head taken before they read", async () => {
+  const r = rig();
+  const { store, readers, hub, jobs } = r;
+  const events = new Events({
+    readers, subscribe: (cb) => store.subscribe(cb), said: () => [], clock: testClock().clock,
+    host: async () => ({}), jobLog: () => null, logNow: async () => null, sessionExists: (key) => !!store.getSession(key),
+  });
+  const admin = new Admin(readers, { store, events, agents: { hub, jobs } as any });
+  const controller = new AbortController();
+  try {
+    const [, made] = await r.ask("POST", "/sessions", { runtime: "claude" });
+    const get = (query: [string, string][], headers: Record<string, string> = {}) =>
+      admin.handle({ method: "GET", path: "/chats", query, headers, body: Buffer.alloc(0), viewer, lang: "en" });
+    const changedShared = () =>
+      admin.handle({ method: "POST", path: "/changed/shared", query: [], headers: {}, body: Buffer.from(JSON.stringify({ held: {} })), viewer, lang: "en" });
+    // (no stream follows the log: no head is said)
+    const quiet = await get([["shared", "1"]]);
+    assert.equal(quiet.status, 200);
+    assert.equal(quiet.headers["stillfail-event"], undefined);
+    assert.equal((await changedShared()).headers["stillfail-event"], undefined);
+    const answer = await events.open(viewer, "en", false, [], [], null, false, [], false, null, { signal: controller.signal });
+    const frames: string[] = [];
+    const pump = (async () => { for await (const b of answer.body as AsyncIterable<Buffer>) frames.push(b.toString()); })();
+    await events.whenSharedFlushed();
+    store.setThreadTitle(made.thread.id, "renamed");
+    assert.match((await events.whenSharedFlushed())!, /^[0-9a-f]+\.\d+$/);
+    // (taken as the read begins: at or after the head before it was asked, never past the head once it answered)
+    const said = (a: { headers: Record<string, string> }, before: string) => {
+      const at = a.headers["stillfail-event"]!;
+      assert.match(at, /^[0-9a-f]+\.\d+$/);
+      const after = events.eventHead()!;
+      assert.equal(at.split(".")[0], before.split(".")[0]);
+      assert.ok(Number(at.split(".")[1]) >= Number(before.split(".")[1]) && Number(at.split(".")[1]) <= Number(after.split(".")[1]));
+    };
+    const before = events.eventHead()!;
+    const whole = await get([["shared", "1"]]);
+    assert.equal(whole.status, 200);
+    said(whole, before);
+    assert.match(String(whole.body), /renamed/);
+    const tag = whole.headers.etag!;
+    const same = await get([["shared", "1"]], { "if-none-match": tag });
+    assert.equal(same.status, 304);
+    said(same, before);
+    const sameCheck = await get([["shared", "1"], ["check", "1"]], { "if-none-match": tag });
+    assert.equal(sameCheck.status, 304);
+    said(sameCheck, before);
+    const moved = await get([["shared", "1"], ["check", "1"]], { "if-none-match": "\"other\"" });
+    assert.equal(moved.status, 200);
+    assert.equal(String(moved.body), '{"changed":true}');
+    said(moved, before);
+    const delta = await changedShared();
+    assert.equal(delta.status, 200);
+    said(delta, before);
+    assert.ok(delta.headers.etag);
+    const slim = { "Stillfail-Shared-Slim": "1" };
+    const projected = await get([["shared", "1"]], slim);
+    said(projected, before);
+    assert.equal(String(projected.body), String(whole.body));
+    assert.notEqual(projected.headers.etag, tag);
+    const checked = await get([["shared", "1"], ["check", "1"]], { ...slim, "if-none-match": projected.headers.etag! });
+    assert.equal(checked.status, 304);
+    said(checked, before);
+    const difference = await admin.handle({ method: "POST", path: "/changed/shared", query: [], headers: slim, body: Buffer.from('{"held":{}}'), viewer, lang: "en" });
+    assert.equal(difference.headers.etag, projected.headers.etag);
+    said(difference, before);
+    assert.equal(String(difference.body), String(delta.body));
+    assert.equal((await get([["shared", "1"]], { "stillfail-shared-slim": "01" })).headers.etag, tag);
+    // (a scoped or archived read, and the marks, say none: only the whole list is read under the head)
+    assert.equal((await get([["shared", "1"], ["session", made.key]])).headers["stillfail-event"], undefined);
+    assert.equal((await get([["shared", "1"], ["thread", String(made.thread.id)]])).headers["stillfail-event"], undefined);
+    assert.equal((await get([["shared", "1"], ["archived", "1"]])).headers["stillfail-event"], undefined);
+    assert.equal((await get([["marks", "1"], ["own", "1"]])).headers["stillfail-event"], undefined);
+    controller.abort();
+    await pump;
+  } finally {
+    controller.abort();
+    await r.close();
+  }
+});
+
+test("a personal folder pins for the creator and supplies only the launch instructions", async () => {
+  const r = rig();
+  try {
+    r.hub.homeWorkspace = () => viewer.workspace;
+    const folder = { id: "notes", name: "Notes", prompt: "Write plainly.", refs: ["https://example.com/guide"], rev: 1, updatedAt: 10 };
+    assert.equal((await r.ask("PUT", "/folders", { folders: { notes: folder } }))[0], 200);
+    const [status, made] = await r.ask("POST", "/sessions", { runtime: "claude", folder: "notes" });
+    assert.equal(status, 200);
+    r.store.db.prepare("UPDATE sessions SET ws=NULL WHERE key=?").run(made.key);
+    assert.equal(r.store.initialFolder(made.key, viewer.workspace)?.id, "notes");
+    assert.equal(r.store.db.prepare("SELECT folder FROM pins WHERE viewer=? AND session=?").get(viewer.email, made.key)?.folder, "notes");
+    assert.equal((await r.ask("POST", `/sessions/${made.key}/warm`))[0], 202);
+    await settle();
+    const started = r.claude.last();
+    assert.equal(started.options.instructions.match(/<folder-instructions /g)?.length, 1);
+    assert.match(started.options.instructions, /Write plainly\.[\s\S]*https:\/\/example.com\/guide/);
+    const readMarks = async () => (await r.ask("GET", "/chats", undefined, [["marks", "1"]]))[1];
+    const inside = await readMarks();
+    assert.equal(inside.pins[made.key], undefined);
+    assert.equal(inside.pinFolders[made.key].folder, "notes");
+    assert.ok(inside.pinFolders[made.key].at > 0);
+    await r.ask("PUT", `/sessions/${made.key}/pin`, { folder: null });
+    const top = await readMarks();
+    assert.ok(top.pins[made.key] > 0);
+    assert.equal(top.pinFolders?.[made.key], undefined);
+    assert.equal(r.store.initialFolder(made.key, viewer.workspace)?.id, "notes");
+    assert.doesNotMatch(started.prompts.join(" "), /folder-context-changed/);
+    r.store.startTurn("folder-turn", made.key, "input");
+    r.store.endTurn("folder-turn", "completed", null, null, null);
+    await r.hub.evict(made.key);
+    assert.ok(started.disposed);
+    assert.ok(r.store.hasTurns(made.key));
+    assert.equal((await r.ask("POST", `/sessions/${made.key}/warm`))[0], 202);
+    await settle();
+    const reopened = r.claude.last();
+    assert.notEqual(reopened, started);
+    assert.equal(reopened.options.instructions.match(/<folder-instructions /g)?.length, 1);
+    assert.match(reopened.options.instructions, /Write plainly/);
+    r.store.setToldNotes(made.key, 0);
+    assert.equal((await r.ask("POST", `/threads/${made.thread.id}/messages`, { text: "Please read" }))[0], 200);
+    await settle();
+    const full = join(r.store.getSession(made.key)!.workspace, ".stillfail-instructions.md");
+    assert.ok(reopened.prompts.some((prompt) => prompt.includes(full)));
+    assert.equal(readFileSync(full, "utf8"), reopened.options.instructions);
+    // A terminal session with its context cleared rebuilds the full instructions on launch.
+    const [, cleared] = await r.ask("POST", "/sessions", { runtime: "claude", folder: "notes" });
+    r.store.db.prepare("UPDATE sessions SET cwd=workspace WHERE key=?").run(cleared.key);
+    r.store.ranIn(cleared.key, "previous-runtime", null);
+    r.store.setRuntimeSessionId(cleared.key, null);
+    assert.equal((await r.ask("POST", `/sessions/${cleared.key}/warm`))[0], 202);
+    await settle();
+    const fresh = r.claude.last();
+    assert.notEqual(fresh, reopened);
+    assert.equal(fresh.options.instructions.match(/<folder-instructions /g)?.length, 1);
+    assert.match(fresh.options.instructions, /Write plainly/);
+    assert.ok(fresh.options.instructions.includes("chat_post"));
+    const [, outside] = await r.ask("POST", "/sessions", { runtime: "claude" });
+    assert.equal((await r.ask("PUT", `/sessions/${outside.key}/pin`, { folder: "notes" }))[0], 200);
+    assert.equal((await r.ask("POST", `/threads/${outside.thread.id}/messages`, { text: "Read" }))[0], 200);
+    await settle();
+    assert.doesNotMatch(r.claude.last().options.instructions, /folder-instructions|Write plainly/);
+  } finally {
+    await r.close();
+  }
+});
+
+test("shared slim bytes on the list, delta, live and resumed streams", async () => {
+  for (const large of [false, true]) {
+    const r = rig();
+    const { store, readers, hub, jobs } = r;
+    const events = new Events({
+      readers, subscribe: (cb) => store.subscribe(cb), said: () => [], clock: testClock().clock,
+      host: async () => ({}), jobLog: () => null, logNow: async () => null, sessionExists: (key) => !!store.getSession(key),
+    });
+    const admin = new Admin(readers, { store, events, agents: { hub, jobs } as any });
+    const controller = new AbortController();
+    const lin = { ...viewer, sub: "u-lin", name: "lin@example.com", email: "lin@example.com", workspace: "ws-a" };
+    const headers = (small: boolean): Record<string, string> => ({
+      "stillfail-runtimes": "claude,codex", "stillfail-lang": "en", ...(small ? { "stillfail-shared-slim": "1" } : {}),
+    });
+    try {
+      store.db.exec("INSERT INTO sessions(key,connect,runtime,profile,workspace,token,scope,created_at,last_active_at,created_by,ws) VALUES('s1','ember','claude','cc','/w','s1','chat',1,100,'lin@example.com','ws-a');" +
+        "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(1,'chat','CHAT','s1','First',1);" +
+        "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1);" +
+        "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,1,'1','message','person','lin@example.com','one',100);");
+      if (large) {
+        store.db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,card) VALUES" +
+          "(1,2,'2','message','person','lin@example.com','two',101,NULL)," +
+          "(1,3,'3','message','agent','worker','pick',102,'{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}');" +
+          "INSERT OR REPLACE INTO card_post_scopes(thread,last_n,end_n,phase) VALUES(1,3,3,2);" +
+          "INSERT OR REPLACE INTO card_posts(thread,n) VALUES(1,3);" +
+          "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<80) " +
+          "INSERT INTO opened_chats(parent_station,parent,child_station,child,key,title,led,state,created_at) " +
+          "SELECT '','s1','remote','child-'||n,'key-'||n,'Child '||n,1,'working',1000+n FROM seq;");
+      }
+      const stream = async (small: boolean, since: string | null) => {
+        const frames: string[] = [];
+        const a = await events.open(lin, "en", false, [], [], since, false, [], false, null, { headers: headers(small), signal: controller.signal });
+        (a.body as unknown as { relay(send: (s: string) => void, end: () => void): void }).relay((s) => frames.push(s), () => {});
+        return () => frames.join("").split("event: chat-shared\ndata: ")[1]!.split("\n")[0]!;
+      };
+      const full = await stream(false, null);
+      const slim = await stream(true, null);
+      await events.whenSharedFlushed();
+      const since = events.eventHead()!;
+      store.setThreadTitle(1, "Shared 1");
+      await events.whenSharedFlushed();
+      const replay = await stream(false, since);
+      const compactReplay = await stream(true, since);
+      const read = async (small: boolean, post = false, scoped = false) => {
+        const query: [string, string][] = post ? [] : [["shared", "1"]];
+        if (scoped) query.push(["session", "s1"], ["thread", "1"]);
+        const a = await admin.handle({ method: post ? "POST" : "GET", path: post ? "/changed/shared" : "/chats", query,
+          headers: headers(small), body: Buffer.from(post ? '{"held":{}}' : ""), viewer: lin, lang: "en" });
+        assert.equal(a.status, 200, String(a.body));
+        if (!scoped) assert.ok(a.headers["stillfail-event"]);
+        return String(a.body);
+      };
+      const list = await read(false);
+      const compact = await read(true);
+      assert.equal(list, "[" + full() + "]");
+      assert.equal(compact, "[" + slim() + "]");
+      assert.equal(replay(), full());
+      assert.equal(compactReplay(), slim());
+      const { sharedSlimRow, sharedSlimFrame } = await import("../src/api/shared-slim.ts");
+      const withAnswered = { id: "a1", answered: [{ seq: 1 }], answeredBy: [{ seq: 1, by: { email: "lin@example.com" } }] };
+      assert.deepEqual(sharedSlimRow(withAnswered), { id: "a1" });
+      assert.deepEqual(sharedSlimRow({ id: "a2", answeredBy: [{ seq: 2 }] }), { id: "a2" });
+      assert.equal(sharedSlimFrame("id: 1.1\nevent: chat-shared\ndata: " + JSON.stringify(withAnswered) + "\n\n"), "id: 1.1\nevent: chat-shared\ndata: {\"id\":\"a1\"}\n\n");
+      if (large) {
+        const row = JSON.parse(full());
+        assert.equal(row.opened.length, 80);
+        assert.equal(row.card.before.length, 2);
+        assert.equal(row.decision.seq, row.card.seq);
+        const projected = JSON.parse(slim());
+        assert.equal(projected.openedDigest, digest(row.opened));
+        assert.equal(projected.openedCounts[0], 80);
+        assert.ok(!projected.decision && !projected.opened && !projected.card.before);
+        assert.deepEqual(JSON.parse(await read(true, false, true)).rows[0], row);
+      }
+      for (const [op, before, after] of [
+        ["GET", list, compact], ["POST", await read(false, true), await read(true, true)],
+        ["live", full(), slim()], ["replay", replay(), compactReplay()],
+      ] as const) {
+        const f = Buffer.byteLength(before), c = Buffer.byteLength(after);
+        if (large) assert.ok(f > c); else assert.equal(before, after);
+        console.log("B3 Node", large ? "large" : "plain", op, f, c);
+      }
+    } finally {
+      controller.abort();
+      await r.close();
+    }
   }
 });

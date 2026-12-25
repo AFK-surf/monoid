@@ -10,7 +10,7 @@ fn cold_foreground(which : String) -> Unit {
   let pages : Array[Int] = []
   h.extra_sql.push(fn(q : String, p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
     if q.starts_with("SELECT id, listed FROM thread") || q.starts_with("SELECT id FROM thread INDEXED BY thread_listed_id") { pages.push(1) }
-    if q == store::sql_history_entries_batch() && param_text(p, 0) == "[42]" {
+    if (q == store::sql_history_entries_batch() || q == store::sql_history_entries_batch_scan()) && param_text(p, 0) == "[42]" {
       return Some([base_codec::json_arr([base_codec::json_int(42), base_codec::json_int(20000), base_codec::json_int(-1), base_codec::json_int(0), base_codec::json_int(20000)])])
     }
     if q.starts_with("SELECT (SELECT i FROM transcript") {
@@ -22,7 +22,7 @@ fn cold_foreground(which : String) -> Unit {
       return Some(out)
     }
     if q.starts_with("SELECT n FROM entry") && q.contains("n <= ? ORDER BY n DESC LIMIT ?") ||
-      q.starts_with("SELECT i FROM transcript") && q.contains("BETWEEN ? AND ? ORDER BY i DESC") {
+    q.starts_with("SELECT i FROM transcript") && q.contains("BETWEEN ? AND ? ORDER BY i DESC") {
       let entry = q.starts_with("SELECT n")
       let high = sql::col_int(p, if entry { 2 } else { 3 })
       let low = if entry { high - sql::col_int(p, 3) + 1 } else { sql::col_int(p, 2) }

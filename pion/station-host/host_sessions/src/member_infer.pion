@@ -20,24 +20,25 @@ let INTENT_ATTEMPTS : Int = 3
 // selection-intent.ts `CHOSEN_TIMEOUT_MS`: the chosen model's one attempt is given this long at most (within the
 // request's own deadline), then the automatic tiers have what is left.
 let CHOSEN_TIMEOUT_US : Int64 = 15000000L
-let SMALL_MODEL_HINTS : Array[String] = ["haiku","luna","hydrogen","flash","mini","nano","lite"]
+let SMALL_MODEL_HINTS : ImmArray[String] = ["haiku","luna","hydrogen","flash","mini","nano","lite"]
 
 // Each chat's title revision (store.ts `titleRevision`: raised as a person names it) and its latest title request.
 let TITLE_REVISIONS : Mutex[Map[Int64,Int]] = Mutex::new(Map::new())
 let TITLE_ASKED : Mutex[Map[Int64,String]] = Mutex::new(Map::new())
 
 fn title_revision(thread : Int64) -> Int {
-  let m = TITLE_REVISIONS.lock()
-  let n = m.get(thread).unwrap_or(0)
-  TITLE_REVISIONS.unlock()
+  let n = TITLE_REVISIONS.with_lock(fn(m) {
+    let n = m.get(thread).unwrap_or(0)
+    n
+  })
   n
 }
 
 // A person named the chat (admin.pion's title, store.ts `setThreadTitle`): a generated title asked before is not kept.
 fn retitled(thread : Int64) -> Unit {
-  let m = TITLE_REVISIONS.lock()
-  m.set(thread,m.get(thread).unwrap_or(0) + 1)
-  TITLE_REVISIONS.unlock()
+  TITLE_REVISIONS.with_lock(fn(m) {
+    m.set(thread,m.get(thread).unwrap_or(0) + 1)
+  })
 }
 
 enum InferKind {
@@ -50,7 +51,7 @@ enum InferKind {
 struct InferJob {
   kind : InferKind
   thread : Int64
-  members : Array[String]
+  members : ImmArray[String]
   data : String
   assets : String
   lang : String
@@ -111,13 +112,13 @@ fn member_infer(w : World, db : sql_db::Db, owner : TurnOwner, pool : WaitPool, 
     Title(_,id) => Some(register_title_ask(thread, id))
     Intent(_,_,_,_,_) => None
   }
-  let job = InferJob::{kind:kind,thread:thread,members:seen_members(db,ask.viewer,thread),data:owner.data,assets:owner.assets,lang:lang,box:owner.box,ask:ask,stop:owner.stop,share:owner.borrow.share}
+  let job = InferJob::{kind:kind,thread:thread,members:seen_members(db,ask.viewer,thread).to_imm(),data:owner.data,assets:owner.assets,lang:lang,box:owner.box,ask:ask,stop:owner.stop,share:owner.borrow.share}
   if pool.submit(Infer(job)) { return None }
   match before {
     Some(was) => {
-      let m = TITLE_ASKED.lock()
-      match was { Some(id) => m.set(thread,id); None => { let _ = m.remove(thread) } }
-      TITLE_ASKED.unlock()
+      TITLE_ASKED.with_lock(fn(m) {
+        match was { Some(id) => m.set(thread,id); None => { let _ = m.remove(thread) } }
+      })
     }
     None => ()
   }
@@ -138,32 +139,34 @@ fn said_text(v : base_codec::Json) -> String {
 fn new_id_plain() -> String { fresh_id() }
 
 fn register_title_ask(thread : Int64, id : String) -> Option[String] {
-  let m = TITLE_ASKED.lock()
-  let was = m.get(thread)
-  m.set(thread, id)
-  TITLE_ASKED.unlock()
+  let was = TITLE_ASKED.with_lock(fn(m) {
+    let was = m.get(thread)
+    m.set(thread, id)
+    was
+  })
   was
 }
 
 fn release_title_ask(thread : Int64, id : String) -> Unit {
-  let asked = TITLE_ASKED.lock()
-  if asked.get(thread) == Some(id) { let _ = asked.remove(thread) }
-  TITLE_ASKED.unlock()
+  TITLE_ASKED.with_lock(fn(asked) {
+    if asked.get(thread) == Some(id) { let _ = asked.remove(thread) }
+  })
 }
 
 // Atomically arbitrates and persists a generated title if `id` is still the latest request
 // and `title_revision(thread)` has not advanced since the request began.
 // Returns `Ok(true)` if persisted, `Ok(false)` if superseded/retitled/deleted (`changed`), or `Err(msg)` on SQL error.
 fn apply_generated_title(db : sql_db::Db, thread : Int64, title : String, revision : Int, id : String) -> Result[Bool, String] {
-  let asked = TITLE_ASKED.lock()
-  let latest = asked.get(thread) == Some(id)
-  if latest { let _ = asked.remove(thread) }
-  TITLE_ASKED.unlock()
+  let latest = TITLE_ASKED.with_lock(fn(asked) {
+    let latest = asked.get(thread) == Some(id)
+    if latest { let _ = asked.remove(thread) }
+    latest
+  })
   let there = match db.first("SELECT 1 AS x FROM threads WHERE id=?1", [sql_db::int64_to_json(thread)]) { Ok(Some(_)) => true; _ => false }
   if !latest || title_revision(thread) != revision || !there {
     return Ok(false)
   }
-  match db.run("UPDATE threads SET title = NULL, auto_title = ?1, auto_title_n = (SELECT COALESCE(MAX(n), 0) FROM entries WHERE thread = ?2), auto_title_changes = auto_title_changes + CASE WHEN auto_title IS NULL THEN 0 ELSE 1 END WHERE id = ?2", [base_codec::json_str(title), sql_db::int64_to_json(thread)]) {
+  match db.run_outflow_thread("UPDATE threads SET title = NULL, auto_title = ?1, auto_title_n = (SELECT COALESCE(MAX(n), 0) FROM entries WHERE thread = ?2), auto_title_changes = auto_title_changes + CASE WHEN auto_title IS NULL THEN 0 ELSE 1 END WHERE id = ?2", [base_codec::json_str(title), sql_db::int64_to_json(thread)], thread) {
     Ok(_) => Ok(true)
     Err(e) => Err(e.message)
   }
@@ -235,7 +238,7 @@ fn InferProfile::can_run(self : InferProfile, now : Int64, model : Option[String
   }
 }
 
-fn infer_profile_in(db : sql_db::Db, data : String, cfg : base_codec::Json, id : String, row : Map[String,base_codec::Json], home : Option[String], borrowed_ok : (String, Option[String], Option[String]) -> Bool, share : Option[host_upkeep::ShareHandle] = None) -> Option[InferProfile] {
+fn infer_profile_in(snap : ProfileStatusSnapshot, data : String, cfg : base_codec::Json, id : String, row : Map[String,base_codec::Json], home : Option[String], borrowed_ok : (String, Option[String], Option[String]) -> Bool, share : Option[host_upkeep::ShareHandle] = None) -> Option[InferProfile] {
   let entry = match prop(cfg,"profiles") {
     Arr(xs) => { let mut found = base_codec::json_null(); for x in xs { if field(x,"id") == id { found = x } }; found }
     _ => return None
@@ -246,13 +249,13 @@ fn infer_profile_in(db : sql_db::Db, data : String, cfg : base_codec::Json, id :
   for r in string_items(prop(entry,"runtimes")) { if !runtimes.contains(r) { runtimes.push(r) } }
   if runtimes.length() == 0 { return None }
   // (as the pool reads it: `live_catalog`, its last check's models, accounts.ts `profile`)
-  let p = match parse_profile_config(cfg,data,id,runtimes[0]) { Ok(p) => live_catalog(db,p); Err(_) => return None }
+  let p = match parse_profile_config(cfg,data,id,runtimes[0]) { Ok(p) => snap.live_catalog(p); Err(_) => return None }
   for k in station_drivers::profile_runtimes(p) { let r = station_drivers::runtime_kind_to_str(k); if !runtimes.contains(r) { runtimes.push(r) } }
   let ws = optional(text_column(row,"ws"))
-  if !profile_allowed_in(entry,p,ws,home) || !borrowed_ok(id,ws,home) { return None }
+  if !profile_allowed_in(entry,p,ws,home,console_only=is_console_only_mode(share)) || !borrowed_ok(id,ws,home) { return None }
   let bhost = borrowed_host_of(entry)
   let down = if bhost == "" { false } else { match share { Some(sh) => sh.is_host_unreachable(bhost); None => false } }
-  Some(InferProfile::{p:p,runtimes:runtimes,billed:station_drivers::billed_per_use(p),health:candidate_health(db,id,host_unreachable=down)})
+  Some(InferProfile::{p:p,runtimes:runtimes,billed:station_drivers::billed_per_use(p),health:snap.health_at(id,None,0L,host_unreachable=down)})
 }
 
 // title-completion.ts `titleCompletion`: a keyed DeepSeek Harness profile whose provider speaks chat completions.
@@ -275,7 +278,7 @@ fn title_completion(ip : InferProfile, model : Option[String], session : String)
   if !(base.starts_with("https://") || local) || base.contains("@") || base.contains("?") || base.contains("#") { return None }
   let mut end = base.length()
   while end > 0 && base.code_unit_at(end-1) == 47 { end -= 1 }
-  Some(Completion::{endpoint:base.slice(0,end) + "/chat/completions",key:if key == "none" { "" } else { key },model:m,headers:station_drivers::expand_route(headers,session)})
+  Some(Completion::{endpoint:base.slice(0,end) + "/chat/completions",key:if key == "none" { "" } else { key },model:m,headers:station_drivers::expand_route(headers,session),profile:ip.p.id}) // cap: drops only the slashes that end the base URL
 }
 
 fn model_pool(ip : InferProfile) -> Array[String] {
@@ -343,13 +346,13 @@ struct Candidate {
   chosen : Bool
 }
 
-let CHOSEN_RUNTIMES : Array[String] = ["claude","codex","agy","dsh"]
+let CHOSEN_RUNTIMES : ImmArray[String] = ["claude","codex","agy","dsh"]
 
 // selection-intent.ts `chosenModel`: the asker's runtime and model when both are given and valid (a runtime of the
 // four, a model `^[A-Za-z0-9][A-Za-z0-9._:/@\[\]+-]{0,199}$`: ASCII alone, never a leading `-` or a shell's
 // metacharacter, as it is given to a CLI as `--model <m>`); else none, the automatic tiers alone.
 fn chosen_model(runtime : String, model : String) -> Option[(String,String)] {
-  if !CHOSEN_RUNTIMES.contains(runtime) { return None }
+  if !base_codec::string_in(CHOSEN_RUNTIMES, runtime) { return None }
   let b = model.to_bytes()
   if b.length() == 0 || b.length() > 200 { return None }
   for i in 0..<b.length() {
@@ -431,17 +434,18 @@ fn pick_candidates_at(db : sql_db::Db, data : String, cfg : base_codec::Json, ro
   let active : Array[Map[String,base_codec::Json]] = []
   for r in rows { if sql_db::row_val(r,"archived_at") is Null { active.push(r) } }
   if active.length() == 0 { return [] }
+  let snap = ProfileStatusSnapshot::load(db)
   let items : Array[(Map[String,base_codec::Json],InferProfile,Bool)] = []
   let seen : Array[String] = []
   for r in active {
     let id = text_column(r,"profile")
-    match infer_profile_in(db,data,cfg,id,r,home,borrowed_ok,share=share) { Some(ip) => { items.push((r,ip,true)); seen.push(id) }; None => () }
+    match infer_profile_in(snap,data,cfg,id,r,home,borrowed_ok,share=share) { Some(ip) => { items.push((r,ip,true)); seen.push(id) }; None => () }
   }
   match prop(cfg,"profiles") {
     Arr(xs) => { for x in xs {
       let id = field(x,"id")
       if prop(x,"enabled") is Bool(false) || seen.contains(id) { continue }
-      match infer_profile_in(db,data,cfg,id,active[0],home,borrowed_ok,share=share) { Some(ip) => items.push((active[0],ip,false)); None => () }
+      match infer_profile_in(snap,data,cfg,id,active[0],home,borrowed_ok,share=share) { Some(ip) => items.push((active[0],ip,false)); None => () }
     } }
     _ => ()
   }
@@ -494,9 +498,10 @@ fn pick_candidates(w : World, db : sql_db::Db, data : String, cfg : base_codec::
 }
 
 fn title_candidate_in(db : sql_db::Db, data : String, cfg : base_codec::Json, rows : Array[Map[String,base_codec::Json]], home : Option[String], borrowed_ok : (String, Option[String], Option[String]) -> Bool) -> Option[Candidate] {
+  let snap = ProfileStatusSnapshot::load(db)
   for row in rows {
     if !(sql_db::row_val(row,"archived_at") is Null) { continue }
-    let ip = match infer_profile_in(db,data,cfg,text_column(row,"profile"),row,home,borrowed_ok) { Some(p) => p; None => continue }
+    let ip = match infer_profile_in(snap,data,cfg,text_column(row,"profile"),row,home,borrowed_ok) { Some(p) => p; None => continue }
     if station_drivers::profile_all_models_disabled(ip.p) { continue }
     let row_model = optional(text_column(row,"model"))
     let completion = title_completion(ip,row_model,text_column(row,"key"))

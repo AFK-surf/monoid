@@ -75,7 +75,7 @@ test "⌘K dismissed by a press outside its panel: closed as the press goes down
 }
 
 ///|
-test "⌘K in one kind's list, words typed, Escape: what was typed cleared first, then back to all of them, still open, as the key is taken; a third Escape closes it" {
+test "⌘K in one kind's list, words typed, Escape: clearing the words returns to all as the key is taken, a second Escape closes it" {
   let t = switcher_typed("签名")
   match t.find_last("查看更多") {
     Some((x, y)) => {
@@ -85,17 +85,15 @@ test "⌘K in one kind's list, words typed, Escape: what was typed cleared first
       let kind = sfpages::finder_kind()
       if !(kind != "") { panic("assertion failed at layer_told_wbtest.mbt:80: one kind's list") }
       let seen = []
-      for _ in 0..<2 {
-        t.key_told(ui::key_escape, 0, t.time())
-        seen.push((sfdesk::switcher_open(), sfpages::finder_kind()))
-        t.draw()
-        seen.push((sfdesk::switcher_open(), sfpages::finder_kind()))
-      }
       t.key_told(ui::key_escape, 0, t.time())
       seen.push((sfdesk::switcher_open(), sfpages::finder_kind()))
       t.draw()
       seen.push((sfdesk::switcher_open(), sfpages::finder_kind()))
-      if !(seen == [(true, kind), (true, kind), (true, ""), (true, ""), (false, ""), (false, "")]) { panic("assert_eq failed at layer_told_wbtest.mbt:92") }
+      t.key_told(ui::key_escape, 0, t.time())
+      seen.push((sfdesk::switcher_open(), sfpages::finder_kind()))
+      t.draw()
+      seen.push((sfdesk::switcher_open(), sfpages::finder_kind()))
+      if !(seen == [(true, ""), (true, ""), (false, ""), (false, "")]) { panic("assert_eq failed at layer_told_wbtest.mbt:92") }
     }
     _ => { { panic("abort: fail at layer_told_wbtest.mbt:76: no 查看更多: \{collections::arr_map(t.words(), fn(w) { w.0 }).join("|")}") } }
   }

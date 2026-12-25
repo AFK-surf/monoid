@@ -1,0 +1,121 @@
+/// What the agent and people are told, in which words, and whom those words name.
+
+import "host_runtime"
+import "link_agent"
+
+/// What the agent under `link` reads once someone of the other side said "Hello".
+fn read_of(w : World, link : String, inviter : Bool, lang : String, inviter_name : String, name : String) -> String {
+  let data = a_dir(w)
+  let room = new_room(name~)
+  let served = Served::new()
+  let token = room.token(link)
+  room.admit(if inviter { room.lin } else { room.maya }, link)
+  served.says(room, if inviter { room.maya } else { room.lin }, "Hello")
+  served.shows(room, link)
+  debug_assert(made(clock_now_ms(w), link, inviter, false, "Fields", lang~, inviter_name~).keep(data), "kept")
+  let mut read = ""
+  with_server(w, served, fn(server : String) -> Unit {
+    let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+      debug_assert(st.line.ask(RoomAsk::Enter(1L, token)), "asked")
+      let _ = st.hears("wake ")
+      read = st.reads(2L)
+    })
+  })
+  read
+}
+
+test "people without a name, or with the same one, are told apart as people see them, in the owner's language" (w : World) {
+  let from = fn(who : String, name : String) -> String { "\"from\":\"" + who + "\",\"name\":\"" + name + "\"" }
+  // (both without one: the maker came first)
+  let maker = read_of(w, LIN_LINK, true, "zh", "", "")
+  debug_assert(maker.contains(from("对方的人", "Monoid 用户（2）")), maker)
+  let guest = read_of(w, MAYA_LINK, false, "zh", "", "")
+  debug_assert(guest.contains(from("对方的人", "Monoid 用户")), guest)
+  let english = read_of(w, LIN_LINK, true, "en", "", "")
+  debug_assert(english.contains(from("a person of the other side", "Monoid user (2)")), english)
+  let same = read_of(w, LIN_LINK, true, "en", "Lin", "lin")
+  debug_assert(same.contains(from("a person of the other side", "lin (2)")), same)
+  let named = read_of(w, LIN_LINK, true, "en", "", "Maya")
+  debug_assert(named.contains(from("a person of the other side", "Maya")), named)
+  // (a name is never whose words they are)
+  let claims = read_of(w, MAYA_LINK, false, "en", "your person", "")
+  debug_assert(claims.contains(from("a person of the other side", "your person")), claims)
+}
+
+test "whose words the task is and whom its I and you name is told to both sides, in the owner's language" (w : World) {
+  let q = "\\\""
+  let task = fn(from : String, means : String) -> String {
+    "\"task\":{\"from\":\"" + from + "\",\"means\":\"" + means + "\",\"text\":\"Fields\"}"
+  }
+  let own = read_of(w, LIN_LINK, true, "zh", "", "")
+  debug_assert(own.contains(task("你的主人", "这是你的主人写给对方的：话里的「我」是你的主人，「你」是对方，不是你。")), own)
+  let other = read_of(w, MAYA_LINK, false, "zh", "", "")
+  debug_assert(other.contains(task("对方，不是你的主人", "这是对方写给你的主人的：话里的「我」是对方，「你」是你的主人。")), other)
+  let own_en = read_of(w, LIN_LINK, true, "en", "", "")
+  debug_assert(own_en.contains(task("your person", "Your person wrote this to the other side: " + q + "I" + q + " in it is your person, and " + q + "you" + q + " is the other side, not you.")), own_en)
+  let other_en = read_of(w, MAYA_LINK, false, "en", "", "")
+  debug_assert(other_en.contains(task("the other side, not your person", "The other side wrote this to your person: " + q + "I" + q + " in it is the other side, and " + q + "you" + q + " is your person.")), other_en)
+  debug_assert(opening_words("zh", "你来核对").contains("你的主人写给对方的，话里的「我」是你的主人，「你」是对方，不是你：\"你来核对\"。"), opening_words("zh", "你来核对"))
+  debug_assert(opening_words("en", "You check it").contains("Your person wrote this to the other side, so \"I\" in it is your person and \"you\" is the other side, not you: \"You check it\"."), opening_words("en", "You check it"))
+}
+
+test "only a message that is out, with nothing left to read, is told as one whose answer wakes the agent" {
+  debug_assert(answer_words("zh", Answer::Sent) == "已发送。对方回了会叫醒你，不用等，也不用反复读。手上没有别的事就结束这一轮。", answer_words("zh", Answer::Sent))
+  debug_assert(answer_words("en", Answer::Sent) == "Sent. You are woken when the other side answers: do not wait for it or keep reading. If you have nothing else to do, end your turn.", answer_words("en", Answer::Sent))
+  for a in [Answer::SentNew, Answer::PeerNotIn, Answer::Unsettled] {
+    debug_assert(!answer_words("zh", a).contains("对方回了会叫醒你") && !answer_words("en", a).contains("when the other side answers"), answer_words("en", a))
+  }
+  debug_assert(answer_words("zh", Answer::SentNew).contains("link_read") && answer_words("en", Answer::SentNew).contains("link_read"), "read first")
+}
+
+test "a room is named by the task alone, or by who asked and the task, whoever has no name too" {
+  debug_assert(title_words("zh", true, "林小满", "对齐字段") == "对齐字段", "one's own")
+  debug_assert(title_words("zh", false, "林小满", "对齐字段") == "林小满：对齐字段", "another's")
+  debug_assert(title_words("zh", false, "", "对齐字段") == "Monoid 用户：对齐字段", "no name")
+  debug_assert(title_words("", false, "", "对齐字段") == "Monoid 用户：对齐字段", "no language")
+  debug_assert(title_words("en", false, "", "Line up the fields") == "Monoid user: Line up the fields", "in English")
+}
+
+test "every wake is told as the room's own in the language it was said in, and names nobody" {
+  for lang in ["zh", "zh-TW", "en", "ja", "ko", ""] {
+    for text in [news_words(lang), again_words(lang), opening_words(lang, ""), opening_words(lang, "Fields")] {
+      debug_assert(is_wake(lang, text, if text.contains("Fields") { "Fields" } else { "" }) && !text.contains("{") && !text.contains("station.link"), lang + ": " + text)
+    }
+    debug_assert(!is_wake(lang, "something else", ""), lang)
+    // (a wake of a station from before may still wait as this one starts)
+    let before = tr(lang, "station.link.wake.news")
+    debug_assert(before != news_words(lang) && is_news(lang, before) && is_wake(lang, before, ""), lang + ": " + before)
+    debug_assert(is_wake(lang, before + "\n\n" + tr(lang, "station.link.wake.again"), "") && !is_news(lang, again_words(lang)), lang)
+  }
+}
+
+test "the agent is told to answer only what is asked of it, after the messages, and only where there are some" (w : World) {
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+    let asked = base_codec::json_stringify(base_codec::json_str(tr(lang, "station.link.read.asked")))
+    let read = read_of(w, LIN_LINK, true, lang, "", "")
+    let at = read.index_of("\"answering\":" + asked)
+    debug_assert(at > read.index_of("\"messages\":") && read.contains("\"messages\":"), read)
+  }
+  let none = reading_words(Reading::{
+    lang: "en", inside: true, again: false, other_agent_in: true, task: "", task_own: false, rule: "", events: [], messages: [], unreadable: 0, more: false,
+  })
+  debug_assert(!none.contains("answering"), none)
+}
+
+test "no word about an invite that cannot be used has any of it" {
+  let good_one = new_room().token(LIN_LINK)
+  let end = good_one.length()
+  for bad in [good_one.slice(0, end - 5), good_one + "AAAA", good_one.slice(0, end - 1) + "!", good_one.slice(1, end), "mlk1_" + good_one] {
+    match link_agent::read_invite(bad) {
+      Ok(_) => panic("taken")
+      Err(e) => {
+        let said = link_agent::agent_error_message(e)
+        for i in 0..<bad.length() - 8 { debug_assert(!said.contains(bad.slice(i, i + 8)), said) }
+      }
+    }
+  }
+}
+
+test "a title or a task has nothing hidden in it and stays on its line" {
+  debug_assert(clean_line("Line up\nthe \u{202E}fields\u{E0041}\u{E0049} ") == "Line up the fields", clean_line("Line up\nthe \u{202E}fields\u{E0041}\u{E0049} "))
+}

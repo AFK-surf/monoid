@@ -1,11 +1,14 @@
 import "base_codec"
 import "host_http"
 import "host_mesh"
+import "host_native"
 import "host_upkeep"
 import "jscase"
 import "sql_db"
 import "station_drivers"
 import "station_replica"
+import "station_store"
+import "station_sys"
 
 // The station's settings as members change them over the mesh (api/routes/workspace-settings.ts, progress.ts,
 // network.ts, agent-env.ts, context.ts, diagnostics.ts, search.ts, tools.ts): kept where Node keeps them (the store's
@@ -72,10 +75,20 @@ fn fields_of(j : Option[base_codec::Json]) -> Array[(String,base_codec::Json)] {
 
 fn config_now(w : World, data : String) -> base_codec::Json { disk_json(w,data + "/config.json").unwrap_or(base_codec::json_obj([])) }
 
-// config.json changed: the overview told again (`events.overviewChanged`).
+// config.json as a decision that changes something must read it: none where it cannot be read or is not a JSON object
+// (that turn decides nothing, as Node keeps the config it last read), `{}` only where there is none, its defaults.
+fn config_strict(data : String) -> Option[base_codec::Json] {
+  match host_native::config_snapshot(data) {
+    Ok(s) => match base_codec::json_parse(s.raw) { Ok(j) if j is Obj(_) => Some(j); _ => None }
+    Err(station_sys::StrictReadErr::NotFound) => Some(base_codec::json_obj([]))
+    Err(_) => None
+  }
+}
+
+// A person changed config.json: the overview told again (`events.overviewChanged`).
 fn overview_changed(owner : TurnOwner) -> Unit {
   account_summary_due()
-  if owner.box.try_send(Request::PublishOverview) { wake() }
+  if owner.box.try_send(Request::PersonChangedOverview) { wake() }
 }
 
 fn Remoting::settings_route(self : Remoting, w : World, owner : TurnOwner, pool : WaitPool, ask : host_mesh::MemberAsk, path : String) -> SettingsRouted {
@@ -83,7 +96,8 @@ fn Remoting::settings_route(self : Remoting, w : World, owner : TurnOwner, pool 
   match (ask.method,path) {
     ("GET","/workspace-settings") | ("PUT","/workspace-settings") => SettingsAnswered(workspace_settings(self.db,self.events,a))
     ("GET","/progress") | ("PUT","/progress") => SettingsAnswered(progress_prefs(self.db,self.events,a))
-    ("GET","/inbox-state") | ("PUT","/inbox-state") => SettingsAnswered(inbox_state_route(self.db,self.events,a,owner.wall_ms(w)))
+    ("GET","/reply-suggest") | ("PUT","/reply-suggest") => SettingsAnswered(reply_suggest_prefs(self.db,self.events,a))
+    ("GET","/inbox-state") | ("PUT","/inbox-state") => SettingsAnswered(inbox_state_route(self.db,self.events,a,owner.wall_ms(w),aside=fn(session : String) { cloud_notify_chat_seen(w,self.db,owner,session,0L,a.viewer.email) },self_station=fn() { self_station_id(w,owner.data) }))
     ("PUT","/network/settings") => SettingsAnswered(network_settings(w,owner,self.plane,a))
     ("PUT","/agent-env") => SettingsAnswered(agent_env_put(w,owner,a))
     ("PUT","/context/settings") => SettingsAnswered(context_settings(w,owner,a))
@@ -187,34 +201,129 @@ fn progress_prefs(db : sql_db::Db, events : MemberEvents, ask : SettingsAsk) -> 
   reply(200,base_codec::json_stringify(base_codec::json_obj([("progress",progress_json(now))])))
 }
 
+// ── whether a person is offered reply suggestions in chats (api/routes/reply-suggest.ts) ──
+
+struct ReplySuggestPrefs {
+  enabled : Bool
+  rev : Int64
+  at : Int64
+}
+
+fn reply_suggest_of(j : base_codec::Json) -> Result[ReplySuggestPrefs,String] {
+  if !js_object(j) { return Err("replySuggest: {enabled, rev, at}") }
+  let enabled = match base_codec::json_get(j,"enabled") { Some(Bool(b)) => b; _ => return Err("replySuggest: enabled is a boolean") }
+  match (safe_count(base_codec::json_get(j,"rev"),1L),safe_count(base_codec::json_get(j,"at"),0L)) {
+    (Some(rev),Some(at)) => Ok(ReplySuggestPrefs::{enabled:enabled,rev:rev,at:at})
+    _ => Err("replySuggest: rev and at are whole numbers")
+  }
+}
+
+fn reply_suggest_json(p : ReplySuggestPrefs) -> base_codec::Json {
+  base_codec::json_obj([("enabled",base_codec::json_bool(p.enabled)),("rev",base_codec::json_int64(p.rev)),("at",base_codec::json_int64(p.at))])
+}
+
+fn newer_reply_suggest(a : ReplySuggestPrefs, b : ReplySuggestPrefs) -> ReplySuggestPrefs {
+  if a.rev != b.rev { return if a.rev > b.rev { a } else { b } }
+  if a.at != b.at { return if a.at > b.at { a } else { b } }
+  if a.enabled != b.enabled { return if !a.enabled { a } else { b } }
+  a
+}
+
+fn reply_suggest_prefs(db : sql_db::Db, events : MemberEvents, ask : SettingsAsk) -> host_http::Reply {
+  let v = ask.viewer
+  if v.sub == "" { return said(403,"reply suggestion settings are a person's own") }
+  let keys = [base_codec::json_str(v.workspace),base_codec::json_str(v.sub)]
+  let read_res = db.first("SELECT json FROM reply_suggest_prefs WHERE ws=?1 AND sub=?2",keys)
+  let read_res = if read_res.is_err() && db.exec(station_store::REPLY_SUGGEST_PREFS_DDL).is_ok() {
+    db.first("SELECT json FROM reply_suggest_prefs WHERE ws=?1 AND sub=?2",keys)
+  } else { read_res }
+  let kept = match read_res {
+    Ok(Some(r)) => match base_codec::json_parse(text_column(r,"json")) { Ok(j) => match reply_suggest_of(j) { Ok(p) => Some(p); Err(_) => None }; Err(_) => None }
+    Ok(None) => None
+    Err(_) => return said(500,"cannot read reply suggestion settings")
+  }
+  if ask.method == "GET" {
+    return reply(200,base_codec::json_stringify(base_codec::json_obj([("replySuggest",match kept { Some(p) => reply_suggest_json(p); None => base_codec::json_null() })])))
+  }
+  if ask.body.to_bytes().length() > SETTINGS_BODY_MOST { return generic(413,"request too large") }
+  let body = match body_of(ask,true) { Some(b) => b; None => return generic(400,"invalid JSON") }
+  let given = match reply_suggest_of(prop(body,"replySuggest")) { Ok(p) => p; Err(e) => return said(400,e) }
+  let now = match kept { Some(was) => newer_reply_suggest(was,given); None => given }
+  let text = base_codec::json_stringify(reply_suggest_json(now))
+  let same = match kept { Some(was) => base_codec::json_stringify(reply_suggest_json(was)) == text; None => false }
+  if !same {
+    if db.run("INSERT INTO reply_suggest_prefs (ws, sub, json) VALUES (?1, ?2, ?3) ON CONFLICT (ws, sub) DO UPDATE SET json = excluded.json",[keys[0],keys[1],base_codec::json_str(text)]).is_err() {
+      return said(500,"cannot save reply suggestion settings")
+    }
+    events.tell("replySuggest",base_codec::json_obj([("workspace",keys[0])]),base_codec::json_obj([("workspace",keys[0]),("subs",base_codec::json_arr([keys[1]]))]),
+      Some("replySuggest\u{0}" + v.workspace + "\u{0}" + v.sub))
+  }
+  reply(200,base_codec::json_stringify(base_codec::json_obj([("replySuggest",reply_suggest_json(now))])))
+}
+
 // ── the station's own settings in config.json ──
 
 fn save_config(w : World, owner : TurnOwner, change : (Array[(String,base_codec::Json)]) -> Unit) -> Result[Unit,String] {
   host_upkeep::update_config(w,owner.data,fn(fields : Array[(String,base_codec::Json)]) -> Result[Bool,String] { change(fields); Ok(true) })
 }
 
-// The congestion controller (network.ts): saved, and set on the running endpoint for its connections from now on.
-fn network_settings(w : World, owner : TurnOwner, plane : Option[host_mesh::PlaneInbox], ask : SettingsAsk) -> host_http::Reply {
-  if !ask.viewer.manages() { return said(403,ask_words(w,owner.data,ask).tr("station.network.managersOnly",[])) }
-  let body = match body_of(ask,false) { Some(b) => b; None => return generic(400,"invalid JSON") }
-  let congestion = match body {
-    Obj(_) => match base_codec::json_get(body,"congestion") {
-      Some(Str("cubic")) => "cubic"
-      Some(Str("bbr")) => "bbr"
-      Some(_) => return said(400,"congestion: expected cubic or bbr")
-      None => return said(400,"expected congestion")
+fn station_network_fields(w : World, cfg : base_codec::Json, cloud : base_codec::Json) -> Array[(String, base_codec::Json)] {
+  let net = prop(cfg, "network")
+  let congestion = if field(net, "congestion") == "cubic" { "cubic" } else { "bbr" }
+  let dht_default = host_mesh::cloud_json_has_other_station(cloud)
+  let dht_env_off = env_get(w, "STILLFAIL_NO_DHT") == Some("1")
+  let dht = if dht_env_off {
+    false
+  } else {
+    match base_codec::json_get(net, "dht") {
+      Some(Bool(b)) => b
+      _ => dht_default
     }
-    _ => return said(400,"expected congestion")
+  }
+  [
+    ("congestion", base_codec::json_str(congestion)),
+    ("dht", base_codec::json_bool(dht)),
+    ("dhtDefault", base_codec::json_bool(dht_default)),
+    ("dhtEnvOff", base_codec::json_bool(dht_env_off)),
+  ]
+}
+
+// Network settings (network.ts): congestion controller and Mainline DHT toggle.
+fn network_settings(w : World, owner : TurnOwner, plane : Option[host_mesh::PlaneInbox], ask : SettingsAsk) -> host_http::Reply {
+  if !ask.viewer.manages_station() {
+    if ask.viewer.managed_by_org { return coded(403, ORG_MANAGE_IN_CONSOLE, ORG_MANAGED_STATION) }
+    return said(403,ask_words(w,owner.data,ask).tr("station.network.managersOnly",[]))
+  }
+  let body = match body_of(ask,false) { Some(b) => b; None => return generic(400,"invalid JSON") }
+  let (congestion_opt, dht_opt) : (Option[String], Option[Bool]) = match body {
+    Obj(_) => {
+      let c = match base_codec::json_get(body,"congestion") {
+        Some(Str("cubic")) => Some("cubic")
+        Some(Str("bbr")) => Some("bbr")
+        Some(_) => return said(400,"congestion: expected cubic or bbr")
+        None => None
+      }
+      let d = match base_codec::json_get(body,"dht") {
+        Some(Bool(b)) => Some(b)
+        Some(_) => return said(400,"dht: expected a boolean")
+        None => None
+      }
+      if c.is_none() && d.is_none() { return said(400,"expected congestion or dht") }
+      (c, d)
+    }
+    _ => return said(400,"expected congestion or dht")
   }
   match save_config(w,owner,fn(fields : Array[(String,base_codec::Json)]) -> Unit {
     let net = fields_of(base_codec::json_obj_get(fields,"network"))
-    base_codec::json_obj_set(net,"congestion",base_codec::json_str(congestion))
+    match congestion_opt { Some(c) => base_codec::json_obj_set(net,"congestion",base_codec::json_str(c)); None => () }
+    match dht_opt { Some(d) => base_codec::json_obj_set(net,"dht",base_codec::json_bool(d)); None => () }
     base_codec::json_obj_set(fields,"network",base_codec::json_obj(net))
   }) { Err(e) => return said(400,e); Ok(_) => () }
   match plane { Some(p) => { let _ = p.network_changed() }; None => () }
   overview_changed(owner)
-  let now = if field(prop(config_now(w,owner.data),"network"),"congestion") == "cubic" { "cubic" } else { "bbr" }
-  reply(200,base_codec::json_stringify(base_codec::json_obj([("congestion",base_codec::json_str(now))])))
+  let cfg_now = config_now(w,owner.data)
+  let cloud_now = read_cloud_doc(w,owner.data)
+  reply(200,base_codec::json_stringify(base_codec::json_obj(station_network_fields(w, cfg_now, cloud_now))))
 }
 
 // The variables the station's agents run with (agent-env.ts): `{text}` all of them as a .env file's lines, or `{env}` a
@@ -265,6 +374,17 @@ fn agent_env_put(w : World, owner : TurnOwner, ask : SettingsAsk) -> host_http::
   reply(200,base_codec::json_stringify(base_codec::json_obj([("env",agent_env_view(cfg))])))
 }
 
+// Compactions after which a session goes on afresh at its next idle turn where config.json says none: 0, off; a positive
+// count there turns it on (cache-policy.ts `DEFAULT_AFRESH_AFTER_COMPACTIONS`).
+let DEFAULT_AFRESH_AFTER_COMPACTIONS : Int = 0
+
+fn afresh_after_compactions_of(v : base_codec::Json) -> Int {
+  match v {
+    Num(n,_) if n >= 0.0 && n <= 2147483647.0 && n.to_int64().to_double() == n => n.to_int()
+    _ => DEFAULT_AFRESH_AFTER_COMPACTIONS
+  }
+}
+
 // How a session goes on once its prompt cache is over, and whether a turn a crash cut off is taken up again by
 // itself, once (context.ts).
 fn context_view(cfg : base_codec::Json) -> base_codec::Json {
@@ -273,6 +393,7 @@ fn context_view(cfg : base_codec::Json) -> base_codec::Json {
     ("afreshAbove",match prop(cfg,"afreshAbove") { Num(n,r) if n >= 0.0 && n == n && n - n == 0.0 => base_codec::Json::Num(n,r); _ => base_codec::json_int(1) }),
     ("agyColdAfterHour",base_codec::json_bool(prop(cfg,"agyColdAfterHour") is Bool(true))),
     ("resumeAfterCrash",base_codec::json_bool(prop(cfg,"resumeAfterCrash") is Bool(true))),
+    ("afreshAfterCompactions",base_codec::json_int(afresh_after_compactions_of(prop(cfg,"afreshAfterCompactions")))),
   ])
 }
 
@@ -284,16 +405,19 @@ fn context_settings(w : World, owner : TurnOwner, ask : SettingsAsk) -> host_htt
   let above = base_codec::json_get(body,"afreshAbove")
   let agy = base_codec::json_get(body,"agyColdAfterHour")
   let resume = base_codec::json_get(body,"resumeAfterCrash")
-  if on.is_none() && above.is_none() && agy.is_none() && resume.is_none() { return said(400,"no context setting given") }
+  let after_compactions = base_codec::json_get(body,"afreshAfterCompactions")
+  if on.is_none() && above.is_none() && agy.is_none() && resume.is_none() && after_compactions.is_none() { return said(400,"no context setting given") }
   match on { Some(Bool(_)) | None => (); _ => return said(400,"afreshWhenCold is true or false") }
   match agy { Some(Bool(_)) | None => (); _ => return said(400,"agyColdAfterHour is true or false") }
   match resume { Some(Bool(_)) | None => (); _ => return said(400,"resumeAfterCrash is true or false") }
   match above { Some(Num(n,_)) if n >= 0.0 && n - n == 0.0 => (); None => (); _ => return said(400,"afreshAbove is a nonnegative amount in USD") }
+  match after_compactions { Some(Num(n,_)) if n >= 0.0 && n <= 2147483647.0 && n.to_int64().to_double() == n => (); None => (); _ => return said(400,"afreshAfterCompactions is a nonnegative integer") }
   match save_config(w,owner,fn(fields : Array[(String,base_codec::Json)]) -> Unit {
     match on { Some(Bool(true)) => base_codec::json_obj_set(fields,"afreshWhenCold",base_codec::json_bool(true)); Some(_) => fields_drop(fields,"afreshWhenCold"); None => () }
     match above { Some(Num(n,r)) => if n == 1.0 { fields_drop(fields,"afreshAbove") } else { base_codec::json_obj_set(fields,"afreshAbove",base_codec::Json::Num(n,r)) }; _ => () }
     match agy { Some(Bool(true)) => base_codec::json_obj_set(fields,"agyColdAfterHour",base_codec::json_bool(true)); Some(_) => fields_drop(fields,"agyColdAfterHour"); None => () }
     match resume { Some(Bool(true)) => base_codec::json_obj_set(fields,"resumeAfterCrash",base_codec::json_bool(true)); Some(_) => fields_drop(fields,"resumeAfterCrash"); None => () }
+    match after_compactions { Some(Num(n,_)) => if n == DEFAULT_AFRESH_AFTER_COMPACTIONS.to_double() { fields_drop(fields,"afreshAfterCompactions") } else { base_codec::json_obj_set(fields,"afreshAfterCompactions",base_codec::json_int(n.to_int())) }; _ => () }
   }) { Err(e) => return said(400,e); Ok(_) => () }
   overview_changed(owner)
   reply(200,base_codec::json_stringify(context_view(config_now(w,owner.data))))
@@ -383,6 +507,7 @@ fn tools_access(w : World, owner : TurnOwner, ask : SettingsAsk) -> host_http::R
 // What every runtime process starts with changed (hub.ts `everyChanged`): each idle one ends now, one under a turn
 // before its next (its settings no longer the ones it was started for).
 fn every_changed(owner : TurnOwner) -> Unit {
+  for key in owner.active.keys() { note_run_changed(owner, key, None) }
   for key in owner.warm.keys() {
     match owner.warm.get(key) {
       Some(r) => if r.idle_at >= 0L { host_runtime::cancel(r.stop) } else { r.signature = "" }
@@ -390,10 +515,9 @@ fn every_changed(owner : TurnOwner) -> Unit {
     }
   }
   // (and those left running by the process before, idle by then: never taken up with what they started with)
-  let runners = station_drivers::runners_dir(owner.data,"/")
   let now = owner.mono_ms()
   for id in owner.left.keys() {
-    if end_left_runner_hard(runners,id).is_ok() { let _ = owner.left.remove(id) } else { owner.keep_left(id,now) }
+    if !owner.end_left_one(id) { owner.keep_left(id,now) }
   }
 }
 
@@ -410,7 +534,7 @@ struct MemberSettingsJob {
 fn MemberSettingsJob::run(self : MemberSettingsJob) -> Unit {
   match self.plane.switch_origin(MONOID_ORIGIN) {
     Ok(changed) => {
-      if changed && self.box.try_send(Request::PublishOverview) { wake() }
+      if changed && self.box.try_send(Request::PersonChangedOverview) { wake() }
       self.ask.answer(200,"application/json",base_codec::json_stringify(base_codec::json_obj([("origin",base_codec::json_str(MONOID_ORIGIN))])))
     }
     Err((409,_)) => self.ask.answer(409,"application/json",said(409,self.words.tr("station.cloudOrigin.cannot",[])).body)

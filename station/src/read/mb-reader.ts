@@ -26,6 +26,8 @@ export type Ask = {
   names?: [string, string][]; processes?: [string, string][]; clientKeys?: [string, string][];
   namesDelta?: [string, string | null][]; processesDelta?: [string, string | null][]; clientKeysDelta?: [string, string | null][];
   catalog?: Record<string, unknown>;
+  /// When who has which email changed (`Readers.accountsAt`): one that kept it from before looks again.
+  accountsAt?: number;
 };
 /// A read's answer. `body`: the text as its bytes, as the program gives it (`Said`).
 export type Answer = { id: number; text?: string; body?: Buffer; status?: number; error?: string; errorCode?: unknown; prepareUpJobs?: string; prepareWorkspaceUpJobs?: boolean; etag?: string; sql?: string; readerUs?: unknown; readerCpuUs?: unknown; attachUs?: unknown };
@@ -102,7 +104,7 @@ const foundStationPionBinary = new Map<string, string | null>();
 let stationPionBinaryMissUntil = 0;
 
 /// The Pion station binary (`stillfail-station-pion`), shipped beside `stillfail-pion` in every station bundle
-/// and reused by the Node station for `stillfail-station-pion agy-upstream-proxy` (zero JS duplicate):
+/// and used by the Node station for the generic ACP MCP bridge.
 /// 1. Explicit `STILLFAIL_STATION_PION` env override
 /// 2. Bundled beside the station's code (`stillfail-station-pion` / `stillfail-station-pion.exe`)
 /// 3. Checkout dev build (`pion/station-host/_build/stillfail-station-pion-<host>`)

@@ -3,8 +3,10 @@ import "builders_core"
 import "host_native"
 import "station_sys"
 import "transcript_io"
+import "host_shim"
 
-test "MAR reads concatenated standard 1 MiB zstd frames splitting an event, without a seek table" {
+test "MAR reads concatenated standard 1 MiB zstd frames splitting an event, without a seek table" (w : World) {
+  host_shim::set_world(w)
   let root = cr_tmp("mar")
   let dir = root + "/01M9MM82A0MM7RNDKB8F4FM54C/segments"
   let path = dir + "/0000000000000148.jsonl"

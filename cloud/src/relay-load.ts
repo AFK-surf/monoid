@@ -20,10 +20,10 @@ import { LIMITS } from "./limits";
 import type { BudgetStanding, RelayBudget } from "./relay";
 import { hasMetricSample, hasRelayCounterSample, relayConns, relayLoad, type Load } from "./relay-metrics";
 import { relayMinute, type RelayLoadView, type RelayMinute } from "./relay-load-view";
-import { dirtyRelays, pruneRollup, rolledToday, rolledView, rollUp, ROLLUP_TABLES, samplesGone } from "./relay-load-rollup";
+import { dirtyRelays, LOAD_SQL, pruneRollup, rolledToday, rolledView, rollUp, ROLLUP_TABLES, samplesGone } from "./relay-load-rollup";
 import { relayToTelemetry } from "./tracing";
 import { allRelayUrls, ownRelay, relayName } from "./relays";
-import type { ProbeLine } from "./probes";
+import type { HttpProbeLine, ProbeLine } from "./probes";
 import type { RelayHealthSnapshot } from "./relay-registry";
 
 /** How long samples are kept: the week the console shows, and a day more. */
@@ -35,6 +35,8 @@ export class RelayLoad extends DurableObject<Env> {
   #officialRelays: Set<string> | null = null;
   /** The hour the rollups were last pruned in (record): at most once an hour. */
   #prunedHour: number | null = null;
+  /** The hour Hub load was last pruned in by a report (recordHubLoad): at most once an hour, the alarm's besides. */
+  #hubPrunedHour: number | null = null;
   #hasObservedRelays = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -59,13 +61,20 @@ export class RelayLoad extends DurableObject<Env> {
     }
     // What the latest probes from China's carriers and Hong Kong found of each relay (probes.ts, index.ts probeAndSay).
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS probes (relay TEXT PRIMARY KEY, at INTEGER NOT NULL, lines TEXT NOT NULL)");
+    // What the latest `GET /ping` probes found of each silent or quarantined relay (probes.ts probeRelaysHttp), which decide its quarantine.
+    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS http_probes (relay TEXT PRIMARY KEY, at INTEGER NOT NULL, lines TEXT NOT NULL)");
   }
 
   async recordHubLoad(load: HubLoad): Promise<void> {
     const now = nowSeconds();
     const { sql } = this.ctx.storage;
     const accepted = this.ctx.storage.transactionSync(() => {
-      pruneHubLoad(sql, now);
+      // (what is older than KEEP is read by nothing: putHubLoad refuses it, readHubLoad reads from after it)
+      const hour = Math.floor(now / 3600);
+      if (this.#hubPrunedHour !== hour) {
+        this.#hubPrunedHour = hour;
+        pruneHubLoad(sql, now);
+      }
       if (!putHubLoad(sql, load, now)) return false;
       // Reports arriving in the same minute share a refresh.
       this.#keepDue("hub/load", hubSlot(now) + HUB_SLOT);
@@ -107,7 +116,7 @@ export class RelayLoad extends DurableObject<Env> {
         try { const h = new URL(url).hostname.toLowerCase(); if (h) hosts.add(h); } catch { /* ignore */ }
       };
       add(ownRelay(this.env));
-      const rows = sql.exec<{ relay: string }>("SELECT DISTINCT relay FROM samples UNION SELECT relay FROM probes").toArray();
+      const rows = sql.exec<{ relay: string }>(LOAD_SQL.known).toArray();
       for (const { relay } of rows) add(relay);
       this.#officialRelays = hosts;
       this.#hasObservedRelays = rows.length > 0;
@@ -165,6 +174,17 @@ export class RelayLoad extends DurableObject<Env> {
       }
     }
     this.ctx.storage.sql.exec("DELETE FROM probes WHERE at < ?", now - KEEP);
+    // (no HTTP probes come once every relay reports again: theirs go with the round's TCP probes)
+    this.ctx.storage.sql.exec("DELETE FROM http_probes WHERE at < ?", now - KEEP);
+  }
+
+  /** What the `GET /ping` probes found now, by relay: each relay's latest kept, those older than KEEP gone. */
+  recordHttpProbes(found: Record<string, HttpProbeLine[]>): void {
+    const now = nowSeconds();
+    for (const [relay, lines] of Object.entries(found)) {
+      if (lines.length > 0) this.ctx.storage.sql.exec("INSERT OR REPLACE INTO http_probes (relay, at, lines) VALUES (?, ?, ?)", relay, now, JSON.stringify(lines));
+    }
+    this.ctx.storage.sql.exec("DELETE FROM http_probes WHERE at < ?", now - KEEP);
   }
 
   /**
@@ -199,22 +219,25 @@ export class RelayLoad extends DurableObject<Env> {
 
   /** When a relay's counters last came (status.ts); null: never, or none kept. */
   lastSampled(relay: string): number | null {
-    return this.ctx.storage.sql.exec<{ at: number }>("SELECT at FROM samples WHERE relay = ? ORDER BY at DESC LIMIT 1", relay).toArray()[0]?.at ?? null;
+    return this.ctx.storage.sql.exec<{ at: number }>(LOAD_SQL.latest, relay).toArray()[0]?.at ?? null;
   }
 
-  /** Latest sample timestamp and latest probe lines for each requested relay (for auto-quarantine reconciliation). */
+  /** Latest sample timestamp and latest TCP and HTTP probe lines for each requested relay (for auto-quarantine reconciliation). */
   healthSnapshot(relays: string[]): RelayHealthSnapshot {
     const now = nowSeconds();
-    const sampled = new Map(this.ctx.storage.sql.exec<{ relay: string; at: number }>("SELECT relay, MAX(at) AS at FROM samples GROUP BY relay").toArray().map((r) => [r.relay, r.at] as const));
     const probed = new Map(this.ctx.storage.sql.exec<{ relay: string; at: number; lines: string }>("SELECT relay, at, lines FROM probes WHERE at >= ?", now - KEEP).toArray().map((r) => [r.relay, r] as const));
+    const httpProbed = new Map(this.ctx.storage.sql.exec<{ relay: string; at: number; lines: string }>("SELECT relay, at, lines FROM http_probes WHERE at >= ?", now - KEEP).toArray().map((r) => [r.relay, r] as const));
     const lastSampled: Record<string, number | null> = {};
     const probes: Record<string, { at: number; lines: ProbeLine[] }> = {};
+    const httpProbes: Record<string, { at: number; lines: HttpProbeLine[] }> = {};
     for (const url of relays) {
-      lastSampled[url] = sampled.get(url) ?? null;
+      lastSampled[url] = this.lastSampled(url);
       const p = probed.get(url);
       if (p) probes[url] = { at: p.at, lines: JSON.parse(p.lines) as ProbeLine[] };
+      const h = httpProbed.get(url);
+      if (h) httpProbes[url] = { at: h.at, lines: JSON.parse(h.lines) as HttpProbeLine[] };
     }
-    return { lastSampled, probes };
+    return { lastSampled, probes, httpProbes };
   }
 
   /** The relays' views, in the order given; with the latest probes of each probed (none said of one not). */

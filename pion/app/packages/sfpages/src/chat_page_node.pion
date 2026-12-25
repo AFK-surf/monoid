@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "hostapi"
 import "settings"
 import "sf"
 import "sfbase"
@@ -23,7 +24,7 @@ import "view"
 /// `lead` the unread line under its top, its tips `tips`, its time on top `stint`;
 /// what is read told the core while `shows` (chat_read_node). `cover_to`: how tall what covers it comes to be, as
 /// chat_body_node takes it.
-pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips~ : sf::TipLayer, stint~ : () -> Int, shows~ : () -> Bool, visible? : () -> Bool, cover? : () -> Double, cover_to? : () -> Double, room? : Double, foot? : () -> Double, foot_clear_extra? : () -> Double, composer? : (view::View) -> Unit, lead? : Double, on_stack? : () -> Bool) -> Unit {
+pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips~ : sf::TipLayer, stint~ : () -> Int, shows~ : () -> Bool, visible? : () -> Bool, cover? : () -> Double, cover_to? : () -> Double, room? : Double, foot? : () -> Double, foot_clear_extra? : () -> Double, composer? : (view::View) -> Unit, lead? : Double, on_stack? : () -> Bool, top_fade? : Double, prewarmer? : () -> ui::RichPrewarmer) -> Unit {
   let cover = match cover { Some(v3) => v3, None => fn() { bar_foot } }
   let room = match room { Some(v3) => v3, None => list_room }
   let foot = match foot { Some(v3) => v3, None => fn() { list_foot } }
@@ -46,8 +47,10 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
     // (the page brought over first where the tape has it behind, at the key's moment, so that its composer takes keys;
     // then at once where its old view's field is drawn, Field::focus; asked of it as it is next built where it is not)
     (sfbase::page_for_key.v)(e.at)
+    if !w.field.focused() {
+      composer_take_focus(drafts=draft)
+    }
     w.field.focus()
-    composer_take_focus()
     sfbase::draft_given(draft)
     true
   })
@@ -133,7 +136,7 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
       _ => false
     }
   }, loc="src/sfpages/chat_page_node.pion@stillfail")
-  // what is let go on it from outside, wherever (a message, its ground; mbui's Tree::drop_at), but on a field (a field
+  // what is let go on it from outside, wherever (a message, its ground; Invar's Tree::drop_at), but on a field (a field
   // takes words where they were let go) or on the composer (its old view's capsule takes them itself): files from this
   // machine's Finder, where it is a station, into the draft by their station and path, as a row of the 文件 tab put
   // there (its composer takes them: draft_give); words dragged in from another app into the composer's field at its
@@ -184,7 +187,7 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
   // (how its opening goes, told once it shows its words or is left before: chat_open_timing; nothing kept where none
   // is told it, as under a Tester)
   let opening : Option[ChatOpening] = match chat_open_timing.v {
-    Some(_) => Some(ChatOpening::{ from: v.cause_at(), core_at: -1.0, ws_at: -1.0, open_id: 0, bones: false, told: false })
+    Some(_) => Some(ChatOpening::{ from: v.cause_at(), mount_at: hostapi::now(), core_at: -1.0, recv_at: -1.0, ws_at: -1.0, open_id: 0, bones: false, told: false, press: chat_press_taken(r, v.cause_at()) })
     Option::None => Option::None
   }
   match opening {
@@ -230,6 +233,7 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
       match opening {
         Some(o) if o.core_at < 0.0 => {
           o.core_at = v.cause_at()
+          o.recv_at = hostapi::now()
           o.capture_open_id(r)
         }
         _ => ()
@@ -275,6 +279,7 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
         }
         o.grow(.Is(1.0), loc="src/sfpages/chat_page_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/chat_page_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.pion@stillfail").lies_along(.Is(.End), loc="src/sfpages/chat_page_node.pion@stillfail") |> ignore
         let error_text = fn() {
+          if sfbase::core_stalled.get() { return sf::t("android-chat.chat.coreStalled") }
           match src.topic("chat", sfbase::chat_params(r)).get().error {
             Some(e) => {
               let msg = match e {
@@ -314,10 +319,19 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
           Some(build) => {
             // (whether its field had the cursor, as it last said: what its field's going tells first is not the person's)
             let had = signals::ref_new(false)
+            let cn = composing_node.untracked()
+            let in_side = side_pane_is(o)
+            let draft = r.station + ":" + r.session
             o.owns(fn() {
-              if had.v || w.field.focused() || composing.wanted {
-                composer_take_focus()
-                composing_node.shown = ""
+              if had.v || w.field.focused() || composer_wanted_for(cn, draft) {
+                if cn.wanted is Option::None || composer_wanted_for(cn, draft) {
+                  composer_take_focus(drafts=draft)
+                }
+                if in_side {
+                  if cn.side_shown == draft { cn.side_shown = "" }
+                } else if cn.shown == draft {
+                  cn.shown = ""
+                }
               }
             })
             |> ignore
@@ -334,6 +348,7 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
           // (shown here before the reactions above ran: both had come by now)
           if op.core_at < 0.0 {
             op.core_at = o.cause_at()
+            op.recv_at = hostapi::now()
             op.capture_open_id(r)
           }
           if op.ws_at < 0.0 {
@@ -370,12 +385,18 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
       }
       let ws = signals::untracked(fn() { sfbase::chat_workspace(src, r) })
       let core = Some(sfbase::settings_core(src, ws))
+      let comma_foot = sf::comma_look_now()
       chat_body_node(o, src, here, fn() {
         match read.get() {
           Some((_, entries)) => entries
           Option::None => first.1
         }
-      }, sending=sending, core=core, cover=cover, cover_to?=cover_to, room=room, foot=fn() { foot() + (if sfbase::ask_clears((here.view)()) { float_ask_clear } else { 0.0 }) }, foot_clear_extra=foot_clear_extra, feedback_held=feedback_held, composer?=composer, lead=lead, read=fn(place, scroll, rows, reopening, on_reopened) {
+      }, sending=sending, core=core, cover=cover, cover_to?=cover_to, room=room, foot=fn() {
+        // (Comma's look: the room under the last of the viewer's own (chat_body_node's foot) kept under the bell's
+        // room, never taken as part of it)
+        let own = if comma_foot { sf::dmax(foot(), comma_after_mine_room(true)) } else { foot() }
+        own + (if sfbase::ask_clears((here.view)()) { float_ask_clear } else { 0.0 })
+      }, foot_clear_extra=foot_clear_extra, feedback_held=feedback_held, composer?=composer, lead=lead, top_fade?=top_fade, prewarmer?=prewarmer, read=fn(place, scroll, rows, reopening, on_reopened) {
         chat_read_node(o, src, r, view, place, scroll, rows, shows, cover, fn() { cover() + room }, rest=read_rest, reopening=reopening, on_reopened=on_reopened, on_stack=on_stack)
       }, to=r, shows=shows, msgs=fn() {
         // (its topic's version followed too: a subscription made anew gives its list once its first answer comes, the
@@ -456,6 +477,38 @@ pub struct ChatOpenTiming {
   cancelled : Bool
   first : Bool
   open_id : Int
+  mount_lag_ms : Double
+  recv_lag_ms : Double
+  /// The press that opened it (ChatPress), none where no press of a row did.
+  press : Option[ChatPress]
+}
+
+///|
+/// The press of a chat's row that opened it, let go at `at`: how long it was down (-1.0 unknown, a key's), how long
+/// before it was let go its chat began to be read ahead (-1.0 not), and whether that had brought the chat by then.
+pub struct ChatPress {
+  chat : sfbase::ChatRef
+  at : Double
+  press_ms : Double
+  ahead_ms : Double
+  ahead_ready : Bool
+}
+
+///|
+/// `ready` (the chat had come as the press was let go), `partial` (asked, not come yet), `none` (not asked).
+pub fn ChatPress::ahead_state(self : ChatPress) -> String {
+  if self.ahead_ms < 0.0 { "none" } else if self.ahead_ready { "ready" } else { "partial" }
+}
+
+///|
+/// The press that opened the page of `r` entered at `from`, taken once; one that opened nothing, or another, is let go.
+fn chat_press_taken(r : sfbase::ChatRef, from : Double) -> Option[ChatPress] {
+  let press = chat_pressed.v
+  chat_pressed.v = Option::None
+  match press {
+    Some(p) if p.chat.station == r.station && p.chat.session == r.session && from >= p.at && from - p.at < 1000.0 => press
+    _ => Option::None
+  }
 }
 
 ///|
@@ -463,11 +516,14 @@ pub struct ChatOpenTiming {
 /// workspaces' list took it in (-1.0 not yet), whether its bones showed, whether it was told.
 struct ChatOpening {
   from : Double
+  mount_at : Double
   mut core_at : Double
+  mut recv_at : Double
   mut ws_at : Double
   mut open_id : Int
   mut bones : Bool
   mut told : Bool
+  press : Option[ChatPress]
 }
 
 ///|
@@ -498,6 +554,7 @@ fn ChatOpening::tell(self : ChatOpening, at : Double, cancelled : Bool, r : sfba
   let since = fn(t : Double) { if t >= 0.0 { t - self.from } else { -1.0 } }
   let current_id = read_chat_open_sub_id(r)
   let open_id = if current_id > 0 { current_id } else { self.open_id }
+  let lag = fn(a : Double, b : Double) -> Double { if a >= 0.0 && b >= a && b - a < 60000.0 { b - a } else { -1.0 } }
   match chat_open_timing.v {
     Some(tell) =>
     tell(ChatOpenTiming::{
@@ -508,6 +565,9 @@ fn ChatOpening::tell(self : ChatOpening, at : Double, cancelled : Bool, r : sfba
       cancelled: cancelled,
       first: first,
       open_id: open_id,
+      mount_lag_ms: lag(self.from, self.mount_at),
+      recv_lag_ms: lag(self.core_at, self.recv_at),
+      press: self.press,
     })
     Option::None => ()
   }

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { request as httpRequest } from "node:http";
+import { createServer as createHttpServer, request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
@@ -99,10 +99,50 @@ test("blackbox HTTP: copies/backup settings & history, RBAC (member/viewer 403),
     assert.equal(after.status, 200, after.text);
     assert.equal(after.text.includes("super-secret-s3-key-never-leak"), false, "secretAccessKey must not leak");
 
+    // Another workspace's owner sees and saves the targets of their own alone, and nothing of this one's.
+    const seen = await s.ask(s.joined, "GET", "/copies/settings");
+    assert.deepEqual([seen.status, seen.json.canEditS3, seen.json.s3], [200, true, []], seen.text);
+    assert.ok(!seen.text.includes("s3-1") && !seen.text.includes("bkt"), seen.text);
+    const theirs = { name: "Other", endpoint: "https://s3.example.test", bucket: "other", accessKeyId: "AKIAOTHER", secretAccessKey: "another-secret-never-leak" };
+    const taken = await s.ask(s.joined, "PUT", "/copies/settings", { s3: [{ ...theirs, id: "s3-1" }] });
+    assert.equal(taken.status, 400, taken.text);
+    const tried = await s.ask(s.joined, "POST", "/copies/s3/test", { id: "s3-1" });
+    assert.equal(tried.status, 400, tried.text);
+    const made = await s.ask(s.joined, "PUT", "/copies/settings", { acceptOthers: false, s3: [theirs] });
+    assert.deepEqual([made.status, made.json?.acceptOthers, made.json?.s3?.length], [200, false, 1], made.text);
+    const still = await s.ask(s.owner, "GET", "/copies/settings");
+    assert.deepEqual([still.json.acceptOthers, still.json.s3Version, still.json.s3], [false, after.json.s3Version, after.json.s3], still.text);
+
     // GET /copies/history returns history payload cleanly.
     const hist = await s.ask(s.owner, "GET", "/copies/history");
     assert.equal(hist.status, 200, hist.text);
     assert.ok(Array.isArray(hist.json.records), hist.text);
+
+    // While a bucket's server has yet to answer a test of it, the station answers everything else.
+    let reached!: (url: string) => void;
+    const asked = new Promise<string>((resolve) => (reached = resolve));
+    let answer!: () => void;
+    const slow = createHttpServer((req, res) => {
+      answer = () => void res.writeHead(403, { "content-type": "application/xml" }).end("<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>");
+      reached(req.url ?? "");
+    });
+    await new Promise<void>((resolve) => slow.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = slow.address() as { port: number };
+      let ended = false;
+      const testing = s.ask(s.owner, "POST", "/copies/s3/test", { endpoint: `http://127.0.0.1:${port}`, bucket: "held-bkt", accessKeyId: "AKIAEXAMPLE456", secretAccessKey: "held-secret-never-leak" })
+        .finally(() => (ended = true));
+      assert.match(await Promise.race([asked, testing.then((r) => `answered with the bucket never asked: ${r.text}`)]), /^\/held-bkt/);
+      const status = await s.ask(s.owner, "GET", "/status");
+      assert.deepEqual([status.status, ended], [200, false], status.text);
+      answer();
+      const told = await testing;
+      assert.deepEqual([told.status, told.json?.ok], [200, false], told.text);
+      assert.doesNotMatch(told.text, /<\/?(Error|Code|Message)>|held-secret-never-leak/);
+    } finally {
+      slow.closeAllConnections();
+      await new Promise<void>((resolve) => slow.close(() => resolve()));
+    }
   } finally {
     await s.close();
   }

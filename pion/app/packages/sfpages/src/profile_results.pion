@@ -26,7 +26,7 @@ struct ProfileReport {
 struct ProfileWatch {
   edit : ProfileEdit
   skipped : collections::OrderedMap[String, String]
-  verify : (codec::Json) -> Option[Bool]
+  verify : (ProfileRow) -> Option[Bool]
   release : () -> Unit
 }
 
@@ -36,39 +36,39 @@ fn pb_watch(edit : ProfileEdit) -> ProfileWatch {
 
 // A detached reader bridges the sheet and the last queued call. Read through
 // the graph even on a callback, so it never pins a raw topic on the page.
-fn pb_follow(frozen : Array[(codec::Json, ProfileChange)], classify : (codec::Json) -> ProfileChange) -> ((codec::Json) -> Option[Bool], () -> Unit) {
+fn pb_follow(frozen : Array[(ProfileRow, ProfileChange)], classify : (ProfileRow) -> ProfileChange) -> ((ProfileRow) -> Option[Bool], () -> Unit) {
   let prev = signals::set_owner(None)
   let held = signals::watch(fn() {})
   let checks : collections::OrderedMap[String, signals::Computed[ProfileChange]] = collections::ordered_map_new()
   let planned : collections::OrderedMap[String, ProfileChange] = collections::ordered_map_new()
   for pair in frozen {
     let r = pair.0
-    checks.set(pb_key(r), signals::computed(fn(_) { classify(r) }))
-    planned.set(pb_key(r), pair.1)
+    checks.set(r.key, signals::computed(fn(_) { classify(r) }))
+    planned.set(r.key, pair.1)
   }
   held.read(fn() { for k in checks.keys() { if checks.get(k) is Some(read) { read.get() |> ignore } } })
   signals::set_owner(prev) |> ignore
-  let verify = fn(r : codec::Json) -> Option[Bool] {
-    guard checks.get(pb_key(r)) is Some(read) else { return Some(false) }
+  let verify = fn(r : ProfileRow) -> Option[Bool] {
+    guard checks.get(r.key) is Some(read) else { return Some(false) }
     let now = read.get()
     if now == .Unconfirmed { return None }
-    Some(planned.get(pb_key(r)) == Some(now))
+    Some(planned.get(r.key) == Some(now))
   }
   (verify, fn() { held.stop() })
 }
 
 fn pb_begin(watch : ProfileWatch, counts : collections::OrderedMap[String, Int]) -> ProfileReport {
   let rows = collections::arr_map(watch.edit.rows, fn(r) {
-    let k = pb_key(r)
+    let k = r.key
     let status = if counts.get(k) is Some(_) { sf::t("web-pages.profiles.bulk.waiting") } else { watch.skipped.get(k).unwrap_or(sf::t("web-pages.profiles.bulk.skipped")) }
-    ProfileOutcome::{ key: k, station: pb_station(r), id: pb_id(r), name: profiles_batch_name(Some(r)), status: signals::signal(status), error: signals::signal(""), refresh: signals::signal("") }
+    ProfileOutcome::{ key: k, station: r.station, id: r.id, name: r.name, status: signals::signal(status), error: signals::signal(""), refresh: signals::signal("") }
   })
   let report = ProfileReport::{ rows, stop: signals::signal(false), remaining: signals::signal(counts.length()) }
   if signals::untracked(watch.edit.valid) { pb_reports.set(watch.edit.here.workspace, report) }
   report
 }
 
-fn pb_results(v : view::View, here : () -> settings::Here, current : () -> Array[codec::Json], stations : () -> Array[codec::Json], batch : ProfilesBatch, valid : () -> Bool, batch_message : (String) -> Unit) -> Unit {
+fn pb_results(v : view::View, here : () -> settings::Here, current : () -> Array[ProfileRow], stations : () -> Array[codec::Json], batch : ProfilesBatch, valid : () -> Bool, batch_message : (String) -> Unit) -> Unit {
   let latest = fn() { pb_reports.get(here().workspace) }
   v.show(at_once=true, fn() { latest() is Some(_) }, fn(container) {
     let title = sf::t("web-pages.profiles.bulk.report")
@@ -82,13 +82,13 @@ fn pb_results(v : view::View, here : () -> settings::Here, current : () -> Array
       let ws = here().workspace
       let again = fn(failed : Bool) {
         if !valid() || here().workspace != ws || batch.busy.get() || batch.sharing.get() { return }
-        let by_key : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-        for r in current() { by_key.set(pb_key(r), r) }
-        let chosen : Array[codec::Json] = []
+        let by_key : collections::OrderedMap[String, ProfileRow] = collections::ordered_map_new()
+        for r in current() { by_key.set(r.key, r) }
+        let chosen : Array[ProfileRow] = []
         for x in log.rows {
           if failed && x.error.get() == "" { continue }
           match by_key.get(x.key) {
-            Some(r) if pb_id(r) == x.id && pb_station(r) == x.station && can_select_row(r, stations=stations()) => chosen.push(r)
+            Some(r) if r.id == x.id && r.station == x.station && can_select_row(r, stations=stations()) => chosen.push(r)
             _ => ()
           }
         }
@@ -160,8 +160,26 @@ fn pb_wait(v : view::View, ready : () -> Bool, resume : () -> Unit) -> Unit {
   signals::end_batch()
 }
 
+// A write the core shows at once and writes behind, one of a profile at a time and a few of a station at once
+// (`cc_put_specs.pion` `PUT_OPS`, `cc_puts.pion`): a batch of them asked all in one turn, so every row shows it at the
+// press, never a lane's few at a time as each is answered.
+// A share the core can show at once alone (`put_share_plan`): off, or a list of its own (beside the stations chosen
+// among); one following the whitelist, by labels or letting a selector go (`selector` null), or every station chosen
+// among, is the station's to say, as `put_share_plan` leaves it.
+fn pb_at_once(op : String, params : codec::Json) -> Bool {
+  match op {
+    "profile.delete" => true
+    "profile.share" =>
+    !settings::has(Some(params), "allowAuto") && settings::field(Some(params), "selector").is_none() &&
+    (settings::field(Some(params), "on") == Some(codec::Json::False) || !settings::has(Some(params), "among") || settings::field(Some(params), "allow") is Some(codec::Json::Array(_)))
+    _ => false
+  }
+}
+
 // Each lane sends one call at a time. Synchronous replies advance the loop
 // without recursing, asynchronous replies resume at the next unsent request.
+// One the core shows at once goes on to the next without its answer, but where
+// the next is another call of the same profile the core writes as any other.
 fn pb_send(core : settings::Core, lane : Array[(String, String, codec::Json)], first : Int, check : (String, String, codec::Json) -> ProfileCheck, started : (String) -> Unit, record : (String, String, ProfileStep) -> Unit, root : Option[view::View], waited~ : Bool = false) -> Unit {
   for i in first..<lane.length() {
     let (key, op, params) = lane[i]
@@ -186,6 +204,7 @@ fn pb_send(core : settings::Core, lane : Array[(String, String, codec::Json)], f
     started(key)
     let replied = signals::ref_new(false)
     let returned = signals::ref_new(false)
+    let goes_on = pb_at_once(op, params) && (i + 1 >= lane.length() || lane[i + 1].0 != key || pb_at_once(lane[i + 1].1, lane[i + 1].2))
     (core.call)(op, params, fn(answer) {
       if replied.v { return }
       replied.v = true
@@ -195,10 +214,10 @@ fn pb_send(core : settings::Core, lane : Array[(String, String, codec::Json)], f
         Err(e) => .Failed(match settings::error_text(e) { "" => sf::t("web-pages.profiles.bulk.failed"); msg => msg })
       }
       record(key, op, step)
-      if returned.v { pb_send(core, lane, i + 1, check, started, record, root) }
+      if returned.v && !goes_on { pb_send(core, lane, i + 1, check, started, record, root) }
     })
     returned.v = true
-    if !replied.v { return }
+    if !replied.v && !goes_on { return }
   }
 }
 
@@ -233,8 +252,8 @@ fn batch_each(core : settings::Core, calls : Array[(String, String, codec::Json)
       if !(w.edit.valid)() || (match report { Some(log) => log.stop.get(); None => false }) { return .Skip(sf::t("web-pages.profiles.bulk.stopped")) }
       let current = (w.edit.current)(key)
       let matching = match current {
-        Some(r) => pb_station(r) == settings::text(Some(params), "station") && pb_id(r) == settings::text(Some(params), "id") &&
-        (op != "profile.share" || can_share_row(r)) && (op != "profile.delete" || !settings::flag(Some(r), "machine")) &&
+        Some(r) => r.station == settings::text(Some(params), "station") && r.id == settings::text(Some(params), "id") &&
+        (op != "profile.share" || r.can_share) && (op != "profile.delete" || !r.machine) &&
         (op != "profile.move" || (can_move_row(r) && collections::arr_iter((w.edit.stations)()).any(fn(st) {
           settings::flag(Some(st), "online") && settings::text(Some(st), "id") == settings::text(Some(params), "to")
         })))

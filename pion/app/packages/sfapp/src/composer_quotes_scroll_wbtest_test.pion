@@ -411,3 +411,193 @@ test "composer quotes grow: a focused quote's comment grown to 4 lines in an ove
     panic("audit failed after growing a quote comment to 4 lines")
   }
 }
+
+///|
+test "a quote waiting in the composer is concentric with it: its corner the composer's in by its padding, in either look, on a phone and a desk" {
+  for comma in [false, true] {
+    for sz in [(390.0, 844.0, 2), (1280.0, 800.0, 0)] {
+      let (win_w, win_h, platform) = sz
+      let at = "comma=\{comma} \{dmath::format_double_shortest(win_w)}x\{dmath::format_double_shortest(win_h)}"
+      new_run()
+      // (made as the window is, its look the window's: a fixture made before reads none)
+      let src_ref : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+      let made = fn() -> sfbase::Source {
+        match src_ref.v {
+          Some(s) => s
+          Option::None => {
+            let s = sffixture::fixture("chat")
+            sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+            src_ref.v = Some(s)
+            s
+          }
+        }
+      }
+      let env_list : Array[(String, String)] = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
+      let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=win_w, h=win_h, platform=platform, pointing=if platform == 2 { .Finger } else { .Mouse }, corners_held=!comma, env=env_list, loc="src/sfapp/composer_quotes_scroll_wbtest_test.pion:420:7-420:170@stillfail")
+      t.run_for(ui::move_most_ms)
+      if sf::comma_look_now() != comma {
+        sf::set_comma_look(false)
+        panic("\{at}: the look not as asked")
+      }
+      qs_add_quote(made(), 1)
+      t.run_for(ui::move_most_ms)
+      let (wx, wy, _, _) = match collections::arr_iter(t.words()).find_first(fn(w) { w.0.contains("编号-1-") && w.5 > 0.5 }) {
+        Some(w) => (w.1, w.2, w.3, w.4)
+        Option::None => {
+          sf::set_comma_look(false)
+          panic("\{at}: the quote not drawn")
+        }
+      }
+      // (the card: the smallest ground holding its words; the composer: what holds the card in by its padding, its glass
+      // or, in Comma's look, its own ground)
+      let holds = fn(x : Double, y : Double, w : Double, h : Double) { x <= wx + 0.5 && x + w >= wx && y <= wy + 0.5 && y + h >= wy }
+      let boxes : Array[(Double, Double, Double, Double, Double)] = []
+      for g in t.drawn_glass_corners() {
+        if holds(g.0, g.1, g.2, g.3) {
+          boxes.push(g)
+        }
+      }
+      for r in t.drawn_rect_corners() {
+        if holds(r.0, r.1, r.2, r.3) && r.2 < win_w - 0.5 {
+          boxes.push((r.0, r.1, r.2, r.3, r.5.0))
+        }
+      }
+      let area = fn(b : (Double, Double, Double, Double, Double)) { b.2 * b.3 }
+      let mut card : Option[(Double, Double, Double, Double, Double)] = Option::None
+      for b in boxes {
+        match card {
+          Some(c) if area(c) <= area(b) => ()
+          _ => card = Some(b)
+        }
+      }
+      let card = match card {
+        Some(c) => c
+        Option::None => {
+          sf::set_comma_look(false)
+          panic("\{at}: no card round the quote")
+        }
+      }
+      let pad = sf::composer_pad
+      let mut outer : Option[Double] = Option::None
+      for b in boxes {
+        if (card.0 - b.0 - pad).abs() < 0.5 && (b.0 + b.2 - card.0 - card.2 - pad).abs() < 0.5 && card.1 >= b.1 + pad - 0.5 {
+          outer = Some(b.4)
+        }
+      }
+      let outer = match outer {
+        Some(o) => o
+        Option::None => {
+          sf::set_comma_look(false)
+          panic("\{at}: no composer round the card \{card.0},\{card.1} \{card.2}x\{card.3}")
+        }
+      }
+      if (card.4 - (outer - pad)).abs() > 0.5 {
+        sf::set_comma_look(false)
+        panic("\{at}: the quote's corner \{dmath::format_double_shortest(card.4)} not the composer's \{dmath::format_double_shortest(outer)} in by \{dmath::format_double_shortest(pad)}")
+      }
+      // (Comma's composer's solid edge drawn under what hangs on the quote's corner: its ✕ covers the edge it crosses)
+      if comma {
+        let tr = collections::opt_unwrap(ui::view_tree())
+        let drawn = tr.drawn()
+        let mut edge_at = -1
+        let mut x_at = -1
+        for i, d in drawn {
+          if d.edge.0 > 0.0 && d.w > 200.0 && d.y <= card.1 && d.y + d.h >= card.1 + card.3 && edge_at < 0 {
+            edge_at = i
+          }
+          if d.w >= 19.0 && d.w <= 21.0 && d.h >= 19.0 && d.h <= 21.0 && d.x > card.0 + card.2 - 30.0 && d.y < card.1 + 10.0 && d.ground != 0L {
+            x_at = i
+          }
+        }
+        if edge_at < 0 || x_at < 0 {
+          sf::set_comma_look(false)
+          panic("\{at}: composer edge \{edge_at}, quote's ✕ \{x_at}")
+        }
+        if drawn[edge_at].edge.0 != 1.0 {
+          sf::set_comma_look(false)
+          panic("expected a 1pt Comma composer edge")
+        }
+        // (an edge is drawn over all its node holds: on what holds the ✕ it cuts across it; drawn before it as a layer
+        // of its own, under it)
+        if tr.holds(drawn[edge_at].id, drawn[x_at].id) || x_at < edge_at {
+          sf::set_comma_look(false)
+          panic("\{at}: the composer's edge (drawn \{edge_at}) over the quote's ✕ (drawn \{x_at}): it cuts across it")
+        }
+      }
+      // (what is said of the composer and the quote in it: Comma's composer's own 24 off the default ladder the audit
+      // reads is the composer's, as on main, not what is in it)
+      let faults = collections::arr_filter(t.audit(), fn(f) {
+        f.contains("编号-1-") && !(comma && f.contains("(corner 20): something lies") && f.contains("not one of the ladder's"))
+      })
+      if faults != [] {
+        sf::set_comma_look(false)
+        panic("\{at}: audit: \{faults.join(" / ")}")
+      }
+      sf::set_comma_look(false)
+    }
+  }
+}
+
+///|
+test "a picture waiting in the composer is concentric with it, in either look" {
+  for comma in [false, true] {
+    new_run()
+    let src_ref : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+    let made = fn() -> sfbase::Source {
+      match src_ref.v {
+        Some(s) => s
+        Option::None => {
+          let s = sffixture::fixture("chat")
+          sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+          src_ref.v = Some(s)
+          s
+        }
+      }
+    }
+    let env_list : Array[(String, String)] = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
+    let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=390.0, h=844.0, platform=2, pointing=.Finger, corners_held=!comma, env=env_list, loc="src/sfapp/composer_quotes_scroll_wbtest_test.pion:560:5-560:170@stillfail")
+    t.run_for(ui::move_most_ms)
+    let w = sfbase::writing(made(), "ws1/st1:s-c1")
+    sfbase::writing_add(made(), w, "ws1/st1", "新图片.png", png_head())
+    t.run_for(ui::move_most_ms)
+    let picture = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writing_pictures, settings::text(Some(w.files.get()[0]), "id")))
+    let images = collections::arr_filter(t.drawn_instances(), fn(a) { a[5] == 4.0 && t.image_src(a[20].to_int()) == picture })
+    if images.length() == 0 {
+      sf::set_comma_look(false)
+      panic("comma=\{comma}: the picture not drawn")
+    }
+    let a = images[0]
+    // (the composer: its glass or, in Comma's look, its own ground, holding the tile in by its padding on the left)
+    let (ix, iy) = (a[0], a[1])
+    let mut outer : Option[Double] = Option::None
+    for g in t.drawn_glass_corners() {
+      if (ix - g.0 - sf::composer_pad).abs() < 0.5 && iy >= g.1 && iy < g.1 + g.3 {
+        outer = Some(g.4)
+      }
+    }
+    for r in t.drawn_rect_corners() {
+      if (ix - r.0 - sf::composer_pad).abs() < 0.5 && iy >= r.1 && iy < r.1 + r.3 && r.2 > 200.0 {
+        outer = Some(r.5.0)
+      }
+    }
+    let outer = match outer {
+      Some(o) => o
+      Option::None => {
+        sf::set_comma_look(false)
+        panic("comma=\{comma}: no composer round the picture at \{ix},\{iy}")
+      }
+    }
+    for k in 24..<28 {
+      if (a[k] - (outer - sf::composer_pad)).abs() > 0.5 {
+        sf::set_comma_look(false)
+        panic("comma=\{comma}: the picture's corner \{dmath::format_double_shortest(a[k])} not the composer's \{dmath::format_double_shortest(outer)} in by \{dmath::format_double_shortest(sf::composer_pad)}")
+      }
+    }
+    let faults = collections::arr_filter(t.audit(), fn(f) { f.contains("新图片") || f.contains("waiting_tile") })
+    if faults != [] {
+      sf::set_comma_look(false)
+      panic("comma=\{comma}: audit: \{faults.join(" / ")}")
+    }
+    sf::set_comma_look(false)
+  }
+}

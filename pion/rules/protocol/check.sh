@@ -1,25 +1,15 @@
 #!/bin/sh
-# Proves pion/rules/protocol/lock.spthy with Tamarin (tamarin-prover and maude on PATH), each lemma on its own, a minute at
-# most; then plants a mistake in a copy for each of what it is to catch, which must then be falsified: a station taking
-# an entry no device of its lock signed, a device approving a key whose code it was not shown, a binding taken on an
-# approval's signature, a vault's key sealed to a box key no device certified. Exits 1 when a lemma is not verified, or a planted mistake not caught.
+# Run Tamarin on each file with --prove. Give each missing result its own minute.
+# For planted mistakes, --stop-on-trace=SEQDFS stops at the first counterexample.
+# Run up to four processes by default and print results in declaration order.
+set -eu
 cd "$(dirname "$0")"
-bad=0
-lemmas=$(grep -oE '^lemma [a-z_]+' lock.spthy | cut -d' ' -f2)
-said() { # file lemma -> verified | falsified | none
-  timeout 60 tamarin-prover --prove="$2" "$1" 2>/dev/null | grep -E "^ +$2 \(" | grep -oE 'verified|falsified' | head -1
-}
-for l in $lemmas; do
-  r=$(said lock.spthy "$l")
-  if [ "$r" = verified ]; then echo "protocol: $l: verified"; else echo "protocol: $l: ${r:-not ended in a minute}" >&2; bad=1; fi
-done
-work=$(mktemp -d)
-plant() { # name lemma from to
-  python3 -c "import sys;p,a,b,o=sys.argv[1:];s=open(p).read();assert s.count(a)==1,a;open(o,'w').write(s.replace(a,b))" lock.spthy "$3" "$4" "$work/m.spthy" ||
-    { echo "protocol: \"$1\" is not in lock.spthy as it was; update pion/rules/protocol/check.sh" >&2; bad=1; return; }
-  r=$(said "$work/m.spthy" "$2")
-  if [ "$r" = falsified ]; then echo "protocol: planted, $1: $2 falsified"; else echo "protocol: planted, $1: $2 ${r:-not ended in a minute}, not caught" >&2; bad=1; fi
-}
+
+# Separate fields with ASCII US because replacements can span lines or be empty.
+plant()  { printf '%s\037' lock "$@"; }
+plantp() { printf '%s\037' person "$@"; }
+plantr() { printf '%s\037' retire "$@"; }
+cases() {
 plant "a station takes an entry unsigned" each_key_taken_as_its_signer_approved \
   "In(<'device', pkNew, pk(signer), sign(<'device', pkNew>, signer)>)" "In(<'device', pkNew, pk(signer)>)"
 plant "a device approves a key it was shown no code of" approved_only_as_shown \
@@ -48,16 +38,16 @@ plant "a verifier checks a reset receipt against a key other than the named stat
 plant "a reset receipt reuses another station signature tag" reset_receipt_is_stations \
   "verify(sig, <'lock_reset', \$ws, stPk, \$gen, at>, stPk)" \
   "verify(sig, <'station_other', <\$ws, stPk, \$gen, at>>, stPk)"
-for l in $(grep -oE '^lemma [a-z_]+' person.spthy | cut -d' ' -f2); do
-  r=$(said person.spthy "$l")
-  if [ "$r" = verified ]; then echo "protocol: person: $l: verified"; else echo "protocol: person: $l: ${r:-not ended in a minute}" >&2; bad=1; fi
-done
-plantp() { # name lemma from to
-  python3 -c "import sys;p,a,b,o=sys.argv[1:];s=open(p).read();assert s.count(a)==1,a;open(o,'w').write(s.replace(a,b))" person.spthy "$3" "$4" "$work/p.spthy" ||
-    { echo "protocol: \"$1\" is not in person.spthy as it was; update pion/rules/protocol/check.sh" >&2; bad=1; return; }
-  r=$(said "$work/p.spthy" "$2")
-  if [ "$r" = falsified ]; then echo "protocol: planted, $1: $2 falsified"; else echo "protocol: planted, $1: $2 ${r:-not ended in a minute}, not falsified" >&2; bad=1; fi
-}
+plant "a station takes a succession of another moved chain (no old genesis bound)" moved_return_only_by_active_owner \
+  "In(<'ws_succeed', ws, old, new, pk(o), sign(<'ws_succeed', ws, old, new>, o)>) ]" \
+  "In(<'ws_succeed', ws, old, new, pk(o), sign(<'ws_succeed', ws, otherOld, new>, o)>), In(otherOld) ]"
+plant "a station takes a succession of another workspace (no workspace bound)" moved_return_only_by_active_owner \
+  "In(<'ws_succeed', ws, old, new, pk(o), sign(<'ws_succeed', ws, old, new>, o)>) ]" \
+  "In(<'ws_succeed', ws, old, new, pk(o), sign(<'ws_succeed', otherWs, old, new>, o)>), In(otherWs) ]"
+plant "a station takes a succession by a key that is no owner its roster has" moved_return_only_by_active_owner \
+  "[ Pinned(st, ws, old), StOwner(st, ws, old, pk(o))," "[ Pinned(st, ws, old), StOwner(st, ws, old, anyOwner),"
+plant "a station pins a moved chain it left again" moved_return_no_rollback \
+  "--[ NotArchived(st, ws, g2), PinnedTo(st, ws, g2) ]->" "--[ PinnedTo(st, ws, g2) ]->"
 plantp "a station takes a binding unsigned" bound_as_its_device_said \
   "In(<'person', root, pk(d), sign(<'person', root>, d)>)" "In(<'person', root, pk(d)>)"
 plantp "a station goes along a chain unsigned" each_key_as_its_signer_approved \
@@ -91,16 +81,6 @@ plantp "a new device joins a chain of any root naming its key (no root said kept
 plantp "a new device goes along a chain unsigned" joined_late_each_key_as_its_signer_approved \
   "In(<'pdevice', root, pkOn, wkOn, pk(t), sign(<'pdevice', root, pkOn, wkOn>, t)>)" \
   "In(<'pdevice', root, pkOn, wkOn, pk(t)>)"
-for l in $(grep -oE '^lemma [a-z_]+' retire.spthy | cut -d' ' -f2); do
-  r=$(said retire.spthy "$l")
-  if [ "$r" = verified ]; then echo "protocol: retire: $l: verified"; else echo "protocol: retire: $l: ${r:-not ended in a minute}" >&2; bad=1; fi
-done
-plantr() { # name lemma from to
-  python3 -c "import sys;p,a,b,o=sys.argv[1:];s=open(p).read();assert s.count(a)==1,a;open(o,'w').write(s.replace(a,b))" retire.spthy "$3" "$4" "$work/r.spthy" ||
-    { echo "protocol: \"$1\" is not in retire.spthy as it was; update pion/rules/protocol/check.sh" >&2; bad=1; return; }
-  r=$(said "$work/r.spthy" "$2")
-  if [ "$r" = falsified ]; then echo "protocol: planted, $1: $2 falsified"; else echo "protocol: planted, $1: $2 ${r:-not ended in a minute}, not falsified" >&2; bad=1; fi
-}
 plantr "a station accepts an unsigned device chain.retire" retire_by_device_is_authorized \
   "rule Station_Retires_Device:
     [ PersonCanAdmit(st, root), !PersonOn(st, root, pk(d)),
@@ -144,5 +124,103 @@ plantr "a station keeps admitting devices after chain.retire" no_admit_after_ret
       In(<'pretire_dev', root, succ, pk(d), sign(<'pretire_dev', root, succ>, d)>) ]
   --[ StationRetired(st, root), StationRetiredDevice(st, root, pk(d), succ) ]->
     [ PersonCanAdmit(st, root), !PersonRetired(st, root) ]"
-rm -rf "$work"
-exit $bad
+}
+
+exec python3 - "$(cases)" <<'PY'
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
+workers = max(1, int(os.getenv("RULES_PROTOCOL_WORKERS") or min(4, cpus or 1)))
+models = {name: Path(name + ".spthy").read_text() for name in ("lock", "person", "retire")}
+fields = sys.argv[1].split("\x1f")
+if fields.pop() or len(fields) % 5:
+    sys.exit("invalid protocol cases")
+cases = [fields[i:i+5] for i in range(0, len(fields), 5)]
+
+active = set()
+lock = threading.Lock()
+stopped = 0
+
+
+def stop(sig, frame):
+    global stopped
+    if stopped:
+        return
+    stopped = sig
+    with lock:
+        for proc in active:
+            if proc.poll() is None:
+                try:
+                    os.killpg(proc.pid, sig)
+                except ProcessLookupError:
+                    pass
+
+
+signal.signal(signal.SIGINT, stop)
+signal.signal(signal.SIGTERM, stop)
+
+
+def prove(path, *options):
+    cmd = ["timeout", "60", "tamarin-prover", "+RTS", "-N1", "-RTS", *options, path]
+    with lock:
+        if stopped:
+            return {}
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                start_new_session=True, text=True)
+        active.add(proc)
+    try:
+        output, _ = proc.communicate()
+    finally:
+        with lock:
+            active.remove(proc)
+    return dict(re.findall(r"^ +([a-z_]+) \(.*?\b(verified|falsified)\b", output, re.M))
+
+
+def original(model):
+    path = model + ".spthy"
+    results = prove(path, "--prove")
+    lines = []
+    prefix = "" if model == "lock" else model + ": "
+    for lemma in re.findall(r"^lemma ([a-z_]+)", models[model], re.M):
+        result = results.get(lemma)
+        if not result:
+            result = prove(path, "--prove=" + lemma).get(lemma)
+        lines.append((result == "verified", f"{prefix}{lemma}: {result or 'not ended in a minute'}"))
+    return lines
+
+
+def planted(index, model, name, lemma, before, after):
+    source = models[model]
+    if source.count(before) != 1:
+        return [(False, f'"{name}" is not in {model}.spthy as it was; update pion/rules/protocol/check.sh')]
+    path = Path(work) / f"{index}.spthy"
+    path.write_text(source.replace(before, after))
+    result = prove(path, "--stop-on-trace=SEQDFS", "--prove=" + lemma).get(lemma)
+    line = f"planted, {name}: {lemma} {result or 'not ended in a minute'}"
+    if result != "falsified":
+        line += ", not caught" if model == "lock" else ", not falsified"
+    return [(result == "falsified", line)]
+
+
+with tempfile.TemporaryDirectory() as work, ThreadPoolExecutor(max_workers=workers) as pool:
+    jobs = {model: [pool.submit(original, model)] for model in models}
+    for index, case in enumerate(cases):
+        jobs[case[0]].append(pool.submit(planted, index, *case))
+
+bad = 0
+for group in jobs.values():
+    for job in group:
+        for ok, line in job.result():
+            print("protocol:", line, file=sys.stdout if ok else sys.stderr, flush=True)
+            if not ok:
+                bad = 1
+sys.exit(128 + stopped if stopped else bad)
+PY

@@ -90,7 +90,7 @@ test "codex catalog: apply_codex_catalog_error preserves prior capabilities, mar
   let fresh_null = cc_json("{\"state\":\"ok\",\"detail\":\"Logged in\",\"models\":null,\"checkedAt\":200}")
 
   // Direct caller (`keep_models=true`): restores models + capabilities + stale detail.
-  let direct = apply_codex_catalog_error(fresh_null, Some(prev), true, words)
+  let direct = apply_codex_catalog_error(fresh_null, Some(prev), true, words, "codex app-server timed out")
   debug_assert(string_items(prop(direct, "models")) == ["gpt-6-luna", "gpt-6.3-astra"], "direct restores models")
   debug_assert(field(direct, "detail") == "Logged in; can't refresh models now", "stale detail: " + field(direct, "detail"))
   debug_assert(base_codec::json_stringify(prop(direct, "modelEfforts")) == "{\"codex\":{\"gpt-6.3-astra\":[\"high\"]}}", "direct restores efforts")
@@ -100,7 +100,7 @@ test "codex catalog: apply_codex_catalog_error preserves prior capabilities, mar
   // Actor `Checked` path (`keep_models=false`): leaves models null so `fresh_models` is false,
   // `preserve_prior_models` restores models, and `stamp_check_models_plan` preserves `modelsPlan: "pro"`
   // even when quota now reports `plan: "free"`.
-  let actor_raw = apply_codex_catalog_error(fresh_null, Some(prev), true, words, keep_models=false)
+  let actor_raw = apply_codex_catalog_error(fresh_null, Some(prev), true, words, "codex app-server timed out", keep_models=false)
   let fresh_models = !(prop(actor_raw, "models") is Null) && string_items(prop(actor_raw, "models")).length() > 0
   debug_assert(!fresh_models, "actor path marks stale models as not fresh")
   let preserved = preserve_prior_models(Some(prev), actor_raw)

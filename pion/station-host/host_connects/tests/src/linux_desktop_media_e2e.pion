@@ -305,7 +305,7 @@ fn test_linux_portal_subprocess_e2e(w : World, base : String) -> Result[Unit, St
       err_g2 = Some("1b pending consent mismatch: " + head_g1)
       return
     }
-    let listing1 = base_codec::json_stringify(connects.desktop_screens())
+    let listing1 = base_codec::json_stringify(connects.desktop_screens(host_upkeep::config_lang(w, connects.data_dir)))
     if !listing1.contains("\"reason\":\"linuxPortalConsent\"") || !listing1.contains("\"asking\":true") {
       err_g2 = Some("1b desktop_screens missing pending linuxPortalConsent: " + listing1)
       return
@@ -332,7 +332,7 @@ fn test_linux_portal_subprocess_e2e(w : World, base : String) -> Result[Unit, St
         return
       }
     }
-    let listing2 = base_codec::json_stringify(connects.desktop_screens())
+    let listing2 = base_codec::json_stringify(connects.desktop_screens(host_upkeep::config_lang(w, connects.data_dir)))
     if !pushed || listing2.contains("linuxPortalConsent") || !listing2.contains("\"width\":800") || !listing2.contains("\"height\":600") {
       err_g2 = Some("1b P2-1/P2-2: pushed=" + pushed.to_string() + " listing=" + listing2); return
     }
@@ -378,7 +378,7 @@ fn test_linux_portal_subprocess_e2e(w : World, base : String) -> Result[Unit, St
         return
       }
     }
-    let listing_fail = base_codec::json_stringify(connects.desktop_screens())
+    let listing_fail = base_codec::json_stringify(connects.desktop_screens(host_upkeep::config_lang(w, connects.data_dir)))
     if !fail_pushed || !listing_fail.contains("\"reason\":\"linuxPortalUnavailable\"") || listing_fail.contains("linuxPortalConsent") {
       err_g2 = Some("1b P2-1 bg fail listing=" + listing_fail); return
     }
@@ -392,7 +392,7 @@ fn test_linux_portal_subprocess_e2e(w : World, base : String) -> Result[Unit, St
       if !hf.contains("\"status\":200") { err_g2 = Some("1b P2-1 first retry did not launch fresh helper: " + hf) }
       let _ = shutdown(cfd_f2, 1); tcp_close(w, cfd_f2)
     })
-    let listing_ok = base_codec::json_stringify(connects.desktop_screens())
+    let listing_ok = base_codec::json_stringify(connects.desktop_screens(host_upkeep::config_lang(w, connects.data_dir)))
     if listing_ok.contains("linuxPortalUnavailable") { err_g2 = Some("1b P2-1 retry did not clear failure: " + listing_ok) }
   })
   // P1-4 (R4): Rapid start + immediate shutdown must never recreate watcher or hang scope join.
@@ -814,6 +814,19 @@ fn ldm_step(name : String, run : () -> Result[Unit, String]) -> Result[Unit, Str
   let ms = (clock_monotonic_us() - t0) / 1000L
   ldm_say("[ldm] end " + name + (if res is Ok(_) { " ok" } else { " failed" }) + " after " + ms.to_string() + " ms\n")
   res
+}
+
+fn test_linux_desktop_media_portal_only(w : World, base : String) -> Result[Unit, String] {
+  if station_sys::os_name() != "linux" { return Ok(()) }
+  ldm_step("portal subprocess", fn() -> Result[Unit, String] { test_linux_portal_subprocess_e2e(w, base) })
+}
+
+fn test_linux_desktop_media_rest_only(w : World, base : String) -> Result[Unit, String] {
+  if station_sys::os_name() != "linux" { return Ok(()) }
+  ldm_step("session discovery", fn() -> Result[Unit, String] { test_linux_session_discovery_and_native_fallback_e2e(w, base) })?
+  ldm_step("screen tools", fn() -> Result[Unit, String] { test_linux_screen_tools_e2e_all(w, base) })?
+  ldm_step("mic subprocess", fn() -> Result[Unit, String] { test_linux_mic_subprocess_e2e(w, base) })?
+  Ok(())
 }
 
 fn test_linux_desktop_media_e2e_all(w : World, base : String) -> Result[Unit, String] {

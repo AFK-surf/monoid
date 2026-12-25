@@ -1,6 +1,7 @@
 import "codec"
 import "collections"
 import "dmath"
+import "hostapi"
 import "paint"
 import "sf"
 import "signals"
@@ -103,7 +104,12 @@ fn deck_rows(narrow : Bool, mac : Bool) -> Array[Array[DeckKey]] {
   let space = fn(u : Double) { deck_key("", " ", "Space", units=u, name=sf::t("web-pages.screen.deck.space"), repeats=true) }
   let fkeys : Array[DeckKey] = []
   for i in 1..<13 {
-    fkeys.push(deck_key("F\{i}", "F\{i}", "F\{i}"))
+    let units = if narrow {
+      if i >= 10 { 1.25 } else { 8.25 / 9.0 }
+    } else {
+      1.0
+    }
+    fkeys.push(deck_key("F\{i}", "F\{i}", "F\{i}", units=units))
   }
   let named = fn(mark : String, mac_name : String, name : String) { if narrow { mark } else if mac { mac_name } else { name } }
   let bksp = deck_key(named("⌫", "delete", "Bksp"), "Backspace", "Backspace", units=1.5, name=sf::t("web-pages.screen.deck.backspace"), repeats=true)
@@ -144,14 +150,22 @@ struct DeckGeom {
 }
 
 ///|
+/// A corner key's outer corner in the deck's, concentric with it (`deck_pad_x` in from its side and `deck_pad_bottom`
+/// from its foot: 18 in still.fail's Xl3=26, 16 in Comma's Xl4=24). Followed.
+fn deck_outer_radius() -> Double {
+  let r = ui::tree_theme().corner(if sf::comma_look_now() { .Xl4 } else { .Xl3 })
+  paint::concentric(r, sf::dmax(deck_pad_x, deck_pad_bottom))
+}
+
+///|
 /// How high row `r` of `n` is with keys `kh` high: the first lower (Esc, F1–F12), the last never lower than its end
 /// keys' outer corners round whole (a corner is drawn no rounder than half its key's height: lower, the deck's corner
 /// rule would want another), the rest `kh`.
-fn deck_row_h(r : Int, n : Int, kh : Double) -> Double {
+fn deck_row_h(r : Int, n : Int, kh : Double, outer_r : Double) -> Double {
   if r == 0 {
     (kh * deck_first_row).round()
   } else if r == n - 1 {
-    sf::dmax(kh, 2.0 * deck_key_outer_radius)
+    sf::dmax(kh, 2.0 * outer_r)
   } else {
     kh
   }
@@ -166,14 +180,15 @@ fn deck_geom_none() -> DeckGeom {
 ///|
 /// `rows` in a key area `w` wide, keys `kh` high, `gap_x` apart in a row and `gap_y` between rows: each row as wide as
 /// the area less its sides, its keys sharing it by their units; ↑ over ↓ in one column, each half its height less
-/// deck_split_gap, rounded no more than half of that; the foot's two end keys' outer corners the deck's own.
-fn deck_geom(rows : Array[Array[DeckKey]], w : Double, kh : Double, gap_x : Double, gap_y : Double) -> DeckGeom {
+/// deck_split_gap, rounded no more than half of that; the foot's two end keys' outer corners the deck's own, kept at
+/// least `2 * outer_r` wide so their outer corner never clamps below `outer_r`.
+fn deck_geom(rows : Array[Array[DeckKey]], w : Double, kh : Double, gap_x : Double, gap_y : Double, outer_r : Double) -> DeckGeom {
   let inner = sf::dmax(0.0, w - 2.0 * deck_pad_x)
   let k = deck_key_radius
   let slots : Array[(Double, Double, Double, Double, (Double, Double, Double, Double))] = []
   let mut y = deck_pad_top
   for r, row in rows {
-    let h = deck_row_h(r, rows.length(), kh)
+    let h = deck_row_h(r, rows.length(), kh, outer_r)
     let last = r == rows.length() - 1
     let mut units = 0.0
     let mut columns = 0
@@ -185,6 +200,31 @@ fn deck_geom(rows : Array[Array[DeckKey]], w : Double, kh : Double, gap_x : Doub
     }
     let room = inner - gap_x * (columns - 1).to_double()
     let unit = if units > 0.0 { room / units } else { 0.0 }
+    let mut space_idx = -1
+    let mut need_first = 0.0
+    let mut need_last = 0.0
+    let mut add_first = 0.0
+    let mut add_last = 0.0
+    let min_end = 2.0 * outer_r
+    if last && row.length() >= 2 && outer_r > 0.0 {
+      for c, key in row {
+        if key.code == "Space" {
+          space_idx = c
+          break
+        }
+      }
+      if space_idx > 0 && space_idx < row.length() - 1 {
+        need_first = sf::dmax(0.0, min_end - unit * row[0].units)
+        need_last = sf::dmax(0.0, min_end - unit * row[row.length() - 1].units)
+        let need = need_first + need_last
+        let slack = sf::dmax(0.0, unit * row[space_idx].units - unit)
+        if need > 0.0 && slack > 0.0 {
+          let ratio = if need > slack { slack / need } else { 1.0 }
+          add_first = need_first * ratio
+          add_last = need_last * ratio
+        }
+      }
+    }
     let half = (h - deck_split_gap) / 2.0
     let hk = sf::dmin(k, (half / 2.0).floor())
     let mut x = deck_pad_x
@@ -195,11 +235,23 @@ fn deck_geom(rows : Array[Array[DeckKey]], w : Double, kh : Double, gap_x : Doub
         slots.push((x0, y + half + deck_split_gap, x1, y + h, (hk, hk, hk, hk)))
         continue
       }
-      let kw = unit * key.units
+      let kw = if c == 0 && add_first > 0.0 && add_first == need_first {
+        min_end
+      } else if c == row.length() - 1 && add_last > 0.0 && add_last == need_last {
+        min_end
+      } else if c == 0 {
+        unit * key.units + add_first
+      } else if c == row.length() - 1 {
+        unit * key.units + add_last
+      } else if c == space_idx {
+        unit * key.units - add_first - add_last
+      } else {
+        unit * key.units
+      }
       let corners = if last && c == 0 {
-        (k, k, k, deck_key_outer_radius)
+        (k, k, k, outer_r)
       } else if last && c == row.length() - 1 {
-        (k, k, deck_key_outer_radius, k)
+        (k, k, outer_r, k)
       } else if key.half == deck_half_up {
         (hk, hk, hk, hk)
       } else {
@@ -273,11 +325,12 @@ fn deck_key_h(u : ScreenUi, narrow : Bool) -> Double {
 fn deck_height(u : ScreenUi) -> Double {
   let narrow = deck_narrow(u)
   let kh = deck_key_h(u, narrow)
+  let outer_r = deck_outer_radius()
   let n = 6
   let gy = if narrow { deck_gap_y_narrow } else { deck_gap_wide }
   let mut keys = 0.0
   for r in 0..<n {
-    keys = keys + deck_row_h(r, n, kh)
+    keys = keys + deck_row_h(r, n, kh, outer_r)
   }
   deck_head_top + deck_head_h + deck_pad_top + keys + (n - 1).to_double() * gy + deck_pad_bottom
 }
@@ -960,13 +1013,14 @@ fn deck_keys_node(deck : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
       area.on_drag(fingers=2, whole=true, fn(e) { deck_finger(area, s, u, e) }) |> ignore
       area.pick(at_once=true, fn() {
         let narrow = deck_narrow(u)
-        (narrow, combos_mac(screen_os(s.src, s.station)), room.width().round(), deck_key_h(u, narrow))
+        let outer_r = deck_outer_radius()
+        (narrow, combos_mac(screen_os(s.src, s.station)), room.width().round(), deck_key_h(u, narrow), outer_r)
       }, fn(keys, now) {
-        let (narrow, mac, w, kh) = now
+        let (narrow, mac, w, kh, outer_r) = now
         let rows = deck_rows(narrow, mac)
         let gx = if narrow { deck_gap_x_narrow } else { deck_gap_wide }
         let gy = if narrow { deck_gap_y_narrow } else { deck_gap_wide }
-        let geom = deck_geom(rows, w, kh, gx, gy)
+        let geom = deck_geom(rows, w, kh, gx, gy, outer_r)
         let flat : Array[DeckKey] = []
         for row in rows {
           for k in row {
@@ -994,7 +1048,7 @@ fn deck_keys_node(deck : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
           .offset(.Is((geom.pad_x, top)), loc="src/sfpages/screen_input_deck_node.pion@stillfail")
           .width(.Is(Some(sf::dmax(0.0, w - 2.0 * geom.pad_x))), loc="src/sfpages/screen_input_deck_node.pion@stillfail")
           .height(.Is(Some(sf::dmax(0.0, geom.h - top - deck_pad_bottom))), loc="src/sfpages/screen_input_deck_node.pion@stillfail")
-          .corners(.Is(Some((deck_key_radius, deck_key_radius, deck_key_outer_radius, deck_key_outer_radius))), loc="src/sfpages/screen_input_deck_node.pion@stillfail")
+          .corners(.Is(Some((deck_key_radius, deck_key_radius, outer_r, outer_r))), loc="src/sfpages/screen_input_deck_node.pion@stillfail")
           .alpha(.By(fn() { deck_level_on(pad, u) }), loc="src/sfpages/screen_input_deck_node.pion@stillfail")
           .ground(.By(fn() { sf::alpha(ui::tree_theme().color(.Fg), if ui::tree_theme().dark { 0.06 } else { 0.04 }) }), loc="src/sfpages/screen_input_deck_node.pion@stillfail")
           .ring(.By(fn() { (1.0, 0.0, sf::alpha(ui::tree_theme().color(.Fg), 0.1)) }), loc="src/sfpages/screen_input_deck_node.pion@stillfail")
@@ -1021,6 +1075,27 @@ fn deck_keys_node(deck : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
   .grow(.Is(1.0), loc="src/sfpages/screen_input_deck_node.pion@stillfail")
   .min_height(.Is(Some(0.0)), loc="src/sfpages/screen_input_deck_node.pion@stillfail")
   |> ignore
+}
+
+///|
+/// The style of a keycap's label inside a key `w` wide at `scale`: `base` as it stands where it fits with 3pt to
+/// spare, else scaled down (never under 7pt) so multi-character keycaps stay whole instead of truncating to `F...`.
+fn deck_key_words_fit(label : String, base : ui::TextStyle, w : Double, scale : Double) -> ui::TextStyle {
+  let wl = ui::style_words(base)
+  let px = ui::sp_at(scale, wl.size)
+  let avail = sf::dmax(0.0, w - 3.0)
+  let style_bits = (if ui::tree_theme().tabular { hostapi::style_tabular } else { 0 }) | hostapi::style_face(hostapi::face_ui)
+  let measured = ui::measure_text_width(label, px, weight=wl.weight, style_bits=style_bits)
+  if avail <= 0.0 || measured <= avail {
+    return base
+  }
+  let mut target_px = sf::dmax(7.0, (px * avail / measured).floor())
+  while target_px > 7.0 && ui::measure_text_width(label, target_px, weight=wl.weight, style_bits=style_bits) > avail {
+    target_px = target_px - 0.5
+  }
+  let sp = if scale == 1.0 { target_px } else { ui::sp_from(scale, target_px) }
+  let line_sp = if wl.line > 0.0 { sp * (wl.line / wl.size) } else { sp * 1.2 }
+  base.then(ui::text_style(size=.Exact(sp, line_sp)))
 }
 
 ///|
@@ -1057,7 +1132,8 @@ fn deck_key_node(keys : view::View, u : ScreenUi, k : DeckKey, x : Double, y : D
     }
     if k.cap != "" {
       sf::words_node(cap, shows, fn() {
-        let look = if k.named { if narrow { deck_tight_words } else { deck_named_words } } else if narrow { deck_close_words } else { deck_char_words }
+        let base = if k.named { if narrow { deck_tight_words } else { deck_named_words } } else if narrow { deck_close_words } else { deck_char_words }
+        let look = deck_key_words_fit(shows(), base, w, cap.words_scale())
         if locked() { look.then(ui::text_style(color=.OnPrimary)) } else if held() { look.then(ui::text_style(color=.Bg)) } else { look }
       }, loc="src/sfpages/screen_input_deck_node.pion@stillfail")
       |> ignore

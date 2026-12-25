@@ -1,0 +1,134 @@
+// Whether the link a wake's race replaced was alive after all, said in a trace and nothing else: the race takes the
+// first dial done, so an old link only slower than the dial loses to it, and nothing said so. The probe the race sent
+// is still on its way: its answer, or any other on that link, is waited for up to `replaced_heed_ms` as the link sits
+// out its `retire_ms`. It asks nothing, holds no link open and chooses none.
+//
+// An answer alone does not say it was alive all along: a link outlives its relay connection, and one whose relay
+// connection was dead answers too once the relay is dialled anew. What was sent into the dead one is lost, so a relayed
+// link that answered and lost nothing meanwhile (`lost`) was alive all along; one that lost some was dead, or alive and
+// cut as its relay was dialled anew: which of the two is not known.
+
+import "effect"
+
+/// How long the replaced link is heard, well within `retire_ms`.
+pub let replaced_heed_ms : Int = 5000
+
+struct ReplacedHeed {
+  uid : Int
+  span : Span
+  mut fiber : Option[effect::Fiber[Unit]]
+}
+
+/// The old link `race`, a wake's, just replaced in `place`, heard for an answer past the `before` it had given as the
+/// race began. At most one a place: one heard before it is let go of.
+fn Mesh::heed_replaced(self : Mesh, place : Place, race : Race, before : Int, parent : Option[String]) -> Unit {
+  let old = race.old
+  let pk = place.map_key()
+  self.unheed_replaced(pk, "left")
+  if self.background || self.closed {
+    return
+  }
+  let start = self.trace.start_fn
+  let heed = ReplacedHeed::{ uid: next_uid(), span: start("mesh.replaced", parent), fiber: None }
+  if !old.usable() {
+    heed.said("closed")
+    return
+  }
+  self.heeding.set(pk, heed)
+  let fiber = self.fibers.fork_named("mesh replaced", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    // timer: a deadline on the answer
+    effect::timeout_k(
+      replaced_heed_ms,
+      fn(tk : (effect::Exit[Bool]) -> Unit) -> Unit {
+        effect::race_first_k(
+          fn(ak : (effect::Exit[Bool]) -> Unit) -> Unit {
+            old.control.next_answer_k(before, fn(ex : effect::Exit[Unit]) -> Unit {
+              match ex {
+                effect::Exit::Interrupted => ak(effect::Exit::Interrupted)
+                effect::Exit::Failed(e) => ak(effect::Exit::Failed(e))
+                effect::Exit::Succeeded(_) => ak(effect::Exit::Succeeded(true))
+              }
+            })
+          },
+          fn(ak : (effect::Exit[Bool]) -> Unit) -> Unit {
+            old.gone.wait_k(fn(ex : effect::Exit[Closed]) -> Unit {
+              match ex {
+                effect::Exit::Interrupted => ak(effect::Exit::Interrupted)
+                _ => ak(effect::Exit::Succeeded(false))
+              }
+            })
+          },
+          tk,
+        )
+      },
+      fn(ex : effect::Exit[Option[Bool]]) -> Unit {
+        // (one let go of said so already, and another may be heard in its place)
+        let mine = match self.heeding.get(pk) {
+          Some(cur) => cur.uid == heed.uid
+          None => false
+        }
+        if mine {
+          self.heeding.remove(pk)
+          match ex {
+            effect::Exit::Succeeded(Some(true)) => {
+              let own = heed.span.own_fn
+              own("answered_ms", SpanValue::Int(self.now_ms() - race.started_at))
+              match race.sent_before {
+                Some(net) => {
+                  if net.path.is_some() { own("relayed", SpanValue::Flag(net.relay.is_some())) }
+                  match (net.packets, old.net().packets) {
+                    // (gone by another path since: what that one lost says nothing of the first)
+                    (Some(was), Some(now)) => if now.path == was.path { own("lost", SpanValue::Flag(now.lost > was.lost)) }
+                    _ => ()
+                  }
+                }
+                None => ()
+              }
+              heed.said("answered")
+            }
+            effect::Exit::Succeeded(None) => heed.said("silent")
+            effect::Exit::Interrupted => heed.said("left")
+            _ => heed.said("closed")
+          }
+        }
+        fk(match ex {
+          effect::Exit::Interrupted => effect::Exit::Interrupted
+          _ => effect::Exit::Succeeded(())
+        })
+      },
+    )
+  })
+  heed.fiber = Some(fiber)
+}
+
+fn ReplacedHeed::said(self : ReplacedHeed, word : String) -> Unit {
+  let own = self.span.own_fn
+  own("replaced", SpanValue::Str(word))
+  let end = self.span.end_fn
+  end()
+}
+
+/// The link `pk`'s last wake race replaced heard no more.
+fn Mesh::unheed_replaced(self : Mesh, pk : String, word : String) -> Unit {
+  match self.heeding.get(pk) {
+    Some(heed) => {
+      self.heeding.remove(pk)
+      heed.said(word)
+      match heed.fiber {
+        Some(f) => {
+          heed.fiber = None
+          f.interrupt()
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+}
+
+/// Every one of them heard no more: the program in the background, or the mesh closing.
+fn Mesh::unheed_all(self : Mesh) -> Unit {
+  for pk in self.heeding.keys() {
+    self.unheed_replaced(pk, "left")
+  }
+}

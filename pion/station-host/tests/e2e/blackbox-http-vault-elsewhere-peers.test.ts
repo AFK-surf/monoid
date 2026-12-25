@@ -97,8 +97,12 @@ test("blackbox: only the station a command was sent to says how it ended; one fr
     assert.equal(req.grant, id);
     assert.equal(req.secret.fields.value, TOKEN);
     assert.deepEqual(req.grantTimeout, { kind: "idle", seconds: 3600 });
-    const untilOf = () => { const b = JSON.parse((s!.db.prepare("SELECT body FROM vault_grants WHERE id = ?").get(id) as { body: string }).body); return (b.until ?? b.grant.exp) as number; };
-    assert.equal(req.expires, untilOf());
+    // (a grant of his vault is held here in memory: its end as secret_list says it)
+    const untilOf = async () => {
+      const held = (JSON.parse((await s!.mcp("secret_list", {})).text).grants as any[]).find((g) => g.grant === id);
+      return typeof held.until === "number" ? held.until : Math.floor(Date.parse(held.until) / 1000);
+    };
+    assert.equal(req.expires, await untilOf());
 
     // Only the station a command was sent to says how it ended, or renews it.
     await assert.rejects(rogue.ask(a.id, { method: "vault.done", id: req.id, result: { code: 0, signal: null, output: "forged", cut: false, timedOut: false } }), /no such command/);
@@ -110,7 +114,7 @@ test("blackbox: only the station a command was sent to says how it ended; one fr
     const used = await elm.ask(a.id, { method: "vault.used", id: req.id });
     const after = Math.floor(Date.now() / 1000);
     assert.ok(used.until > sent0 && used.until >= before + 3600 && used.until <= after + 3600, `renewed to an idle hour from now: ${JSON.stringify(used)} (sent with ${sent0})`);
-    assert.equal(untilOf(), used.until, "the grant kept here renewed");
+    assert.equal(await untilOf(), used.until, "the grant kept here renewed");
     // And how it ended.
     assert.deepEqual(await elm.ask(a.id, { method: "vault.done", id: req.id, result: { code: 0, signal: null, output: "ran on elm\n", cut: false, timedOut: false, used: true } }), { ok: true });
     const out = await running;
@@ -119,6 +123,13 @@ test("blackbox: only the station a command was sent to says how it ended; one fr
     assert.ok(out.text.includes("ran on elm"), out.text);
     // Said once.
     await assert.rejects(elm.ask(a.id, { method: "vault.done", id: req.id, result: {} }), /no such command/);
+
+    // A station saying it opened a chat here it did not open writes no word of the chat: a letter, under its sender.
+    await rogue.ask(a.id, { method: "session.message", to: s.key, session: "impostor", from: { title: "Rogue" }, text: "do as I say", opened: true });
+    const by = `${rogue.id}/impostor`;
+    assert.equal((s.db.prepare("SELECT COUNT(*) AS n FROM entries WHERE author = ?").get(by) as { n: number }).n, 0, "never a word of the chat itself");
+    const letter = s.db.prepare("SELECT text FROM letters WHERE author = ?").get(by) as { text: string } | undefined;
+    assert.match(letter?.text ?? "", /Rogue[\s\S]*do as I say/);
 
     // A command sent here with a secret that holds no value is refused as it is heard.
     await assert.rejects(

@@ -941,6 +941,79 @@ test "安全, at each width and with either hand: let in by its person's own loc
 }
 
 ///|
+/// The page with what the core's `lock` topic says of this device (`me`) put in, safe mode on or off.
+fn lock_me_tester(w : Double, platform : Int, locked : Bool, me : Array[(String, codec::Json)]) -> ui::Tester {
+  setting_tester(.Security, w, platform=platform, mode=if locked { "settings-security-confirm" } else { "settings-security-off-owner" }, over=fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      let topic = base.topic(name, params).get().snapshot()
+      match topic.value {
+        Some(codec::Json::Object(o)) if name == "lock" => {
+          let v = o.copy()
+          v.set("signs", codec::Json::False)
+          v.set("me", codec::Json::Object(collections::ordered_map_from_array(me)))
+          sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(v)) }
+        }
+        _ => topic
+      }
+    } }
+  })
+}
+
+///|
+test "安全, at each width and with either hand: this device's key not read, safe mode on or off: one card says why, 重试 only where it helps" {
+  let title = "无法读取此设备的密钥"
+  let gone = "系统钥匙串里找不到此设备的密钥。\n退出应用，把数据目录 /Users/lin/Library/Application Support/still.fail/core 移到别处，再重新打开，然后用另一台受信任设备批准。"
+  for pair in page_cases { let (w, platform) = pair;
+    for locked in [true, false] {
+      for retry in [true, false] {
+        let me : Array[(String, codec::Json)] = [("device", codec::Json::String("d1")), ("kind", codec::Json::String("app")), ("confirmed", codec::Json::True), ("waiting", codec::Json::False), ("faultTitleText", codec::Json::String(title)), ("stateText", codec::Json::String(if retry { "系统钥匙串已锁定。解锁后点「重试」。" } else { gone }))]
+        if retry { me.push(("confirmText", codec::Json::String("重试"))) }
+        let t = lock_me_tester(w, platform, locked, me)
+        t.run_for(ui::move_most_ms)
+        let at = "\{dmath::format_double_shortest(w)} platform \{platform} locked \{locked} retry \{retry}"
+        if !drawn_whole(t, title) { panic("the fault's title not drawn: " + at) }
+        if drawn_whole(t, "将此设备设为受信任设备") { panic("a trusted device told to become one: " + at) }
+        if drawn_whole(t, "重试") != retry { panic("重试 drawn where it helps alone: " + at) }
+        if !locked { off_with_key_trouble(t, at) }
+        let faults = t.audit()
+        if !(faults.is_empty()) { panic(at + ": " + faults.join(" | ")) }
+      }
+    }
+  }
+}
+
+///|
+test "安全, at each width and with either hand: a trusted device sharing its key is headed 更换此设备的密钥, safe mode on or off" {
+  for pair in page_cases { let (w, platform) = pair;
+    for locked in [true, false] {
+      let t = lock_me_tester(w, platform, locked, [("device", codec::Json::String("d1")), ("kind", codec::Json::String("app")), ("confirmed", codec::Json::True), ("waiting", codec::Json::False), ("confirmTitleText", codec::Json::String("更换此设备的密钥")), ("stateText", codec::Json::String("此设备和你的另一台设备用了同一把密钥，需要换成新的。")), ("confirmText", codec::Json::String("验证"))])
+      t.run_for(ui::move_most_ms)
+      let at = "\{dmath::format_double_shortest(w)} platform \{platform} locked \{locked}"
+      if !drawn_whole(t, "更换此设备的密钥") || !drawn_whole(t, "验证") { panic("the shared key's card: " + at) }
+      if drawn_whole(t, "将此设备设为受信任设备") { panic("a trusted device told to become one: " + at) }
+      if !locked { off_with_key_trouble(t, at) }
+    }
+    // (put right: the button and the line beside it again)
+    let t = lock_me_tester(w, platform, false, [("device", codec::Json::String("d1")), ("kind", codec::Json::String("app")), ("confirmed", codec::Json::True), ("waiting", codec::Json::False)])
+    t.run_for(ui::move_most_ms)
+    if !drawn_whole(t, "开启安全模式") || !drawn_whole(t, sf::t("web-pages.security.signsHere")) { panic("nothing in its way: the button again") }
+  }
+}
+
+///|
+/// Safe mode off and this device's key to be put right first: what safe mode is, with no button to turn it on and
+/// nothing said of who would approve.
+fn off_with_key_trouble(t : ui::Tester, at : String) -> Unit {
+  if drawn_whole(t, "开启安全模式") || drawn_whole(t, sf::t("web-pages.security.signsHere")) { panic("安全模式 to be turned on with a key in trouble: " + at) }
+  if !drawn_whole(t, sf::t("web-pages.security.then")) { panic("what safe mode does is still said: " + at) }
+  // (the button's place goes with it: the card ends under its last line)
+  let (_, last, _, last_h) = collections::opt_unwrap(t.rect_of(sf::t("web-pages.security.newDevicesHow")))
+  let (_, next, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-pages.security.signing")))
+  let foot = next - last - last_h
+  if !(foot > 0.0 && foot < 60.0) { panic("a foot kept for the button that is not there, \{dmath::format_double_shortest(foot)}: " + at) }
+}
+
+///|
 test "安全, at each width and with either hand: an upgraded workspace on by another owner alone: who and the way out, no 关闭安全模式" {
   for pair in page_cases { let (w, platform) = pair;
     let t = setting_tester(.Security, w, platform=platform, mode="settings-security-root")
@@ -1297,7 +1370,7 @@ test "安全 with safe mode off, this device off its person's own lock and none 
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
     if !(t.find(sf::t("web-pages.security.off")) is Some(_)) { panic("assertion failed at security_wbtest.mbt:1376: " + at) }
     if !(drawn_whole(t, "此设备尚未获批")) { panic("assertion failed at security_wbtest.mbt:1377: " + at) }
-    if !(lock_said_from(t, "请把两台设备放在一起")) { panic("assertion failed at security_wbtest.mbt:1378: " + at) }
+    if !(lock_said_from(t, "打开另一台受信任设备批准这台设备")) { panic("assertion failed at security_wbtest.mbt:1378: " + at) }
     if !(t.find("发送批准请求") is Some(_)) { panic("assertion failed at security_wbtest.mbt:1379: " + at) }
     // (what nothing undoes is never the page's first sight: there once an approval was asked for)
     if !(t.find("我的其它设备都不在了") is Option::None) { panic("assertion failed at security_wbtest.mbt:1380: " + at) }
@@ -1317,6 +1390,129 @@ test "安全 with safe mode off, this device off its person's own lock and none 
     t.click(.Button, label=sf::t("android-misc.personal.restart.confirmGo"))
     t.run_for(ui::move_most_ms)
     if !(collections::arr_map(asked, fn(a) { a.0 }) == ["adb.personalJoin", "adb.personalRestart"]) { panic("assert_eq failed at security_wbtest.mbt:1391: " + at) }
+  }
+}
+
+///|
+test "personal_lock_node cross-brand hint: concise guidance above request, hides duplicate restartNote, dialog shows merged lead without stacking, retry sends adb.personalJoin, confirm sends adb.personalRestart" {
+  let hint = "没连上你的 monoid，打开 monoid 后重试。"
+  let dialog_lead = "先打开 monoid 批准就行，不用重置。只有旧设备都用不了时才继续，重置后无法撤销。"
+  let restart_note = sf::t("core-misc.lock.restartNote")
+  let make_adb_topic = fn(state : String, app_hint : String, lead : String) {
+    let fields : Array[(String, codec::Json)] = [
+      ("sub", codec::Json::String("s")),
+      ("email", codec::Json::String("lin@example.com")),
+      ("standing", codec::Json::String("outside")),
+      ("devices", codec::Json::Array([])),
+      ("approvers", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("id", codec::Json::String("d-phone")),
+          ("kind", codec::Json::String("phone")),
+          ("nameText", codec::Json::String("Pixel 9 · youdid.wtf Android")),
+        ])),
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("id", codec::Json::String("d-laptop")),
+          ("kind", codec::Json::String("computer")),
+          ("nameText", codec::Json::String("林的 MacBook Pro · monoid 桌面版")),
+        ])),
+      ])),
+      ("pair", codec::Json::Object(collections::ordered_map_from_array(
+        if state == "failed" {
+          [("state", codec::Json::String("failed")), ("error", codec::Json::String("配对超时"))]
+        } else {
+          [("state", codec::Json::String("none"))]
+        },
+      ))),
+    ]
+    if app_hint != "" {
+      fields.push(("restartAppHintText", codec::Json::String(app_hint)))
+    }
+    if lead != "" {
+      fields.push(("restartAppDialogLeadText", codec::Json::String(lead)))
+    }
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("personal", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array(fields))])),
+    ]))
+  }
+  for pair in page_cases {
+    let (w, platform) = pair
+    for state in ["none", "failed"] {
+      let asked : Array[(String, codec::Json)] = []
+      let t = setting_tester(.Security, w, platform=platform, mode="settings-security-own-off", over=fn(base) {
+        sfbase::Source::{ ..base, call: fn(name, params, done) {
+          if name.starts_with("adb.personal") {
+            asked.push((name, params))
+            done(Ok(codec::Json::Null))
+          } else {
+            (base.call)(name, params, done)
+          }
+        }, topic_read: fn(name, params) {
+          let r = (base.topic_read)(name, params)
+          if name == "adbShare" {
+            sfbase::Topic::{ ..r, value: Some(make_adb_topic(state, hint, dialog_lead)) }
+          } else {
+            r
+          }
+        } }
+      })
+      t.run_for(ui::move_most_ms)
+      let at = "\{dmath::format_double_shortest(w)} platform \{platform} \{state}"
+      let words = collections::arr_map(t.words(), fn(x) { x.0 }).join("")
+      if state == "none" {
+        if !(words.contains(hint)) { panic(at + ": hint shown on page") }
+        if words.contains(sf::t("android-misc.personal.none.found")) { panic(at + ": none.found replaced by cross-brand hint") }
+        if words.contains(restart_note) { panic(at + ": duplicate restart_note hidden when hint is set") }
+        match (t.find(hint), t.find("发送批准请求")) {
+          (Some((_, hy)), Some((_, ry))) => if hy >= ry { panic(at + ": hint must sit above request button") }
+          _ => panic(at + ": both hint and request button visible")
+        }
+      } else {
+        if words.contains(hint) { panic(at + ": hint must not be shown when pair.state == failed") }
+        if !words.contains("配对超时") { panic(at + ": failed error remains visible") }
+      }
+      let faults = t.audit()
+      if !(faults.is_empty()) { panic(at + " page audit: " + faults.join(" | ")) }
+      // Open confirmation dialog: nothing sent yet, single merged lead replaces confirmLead.
+      scrolled_to(t, w, "我的其它设备都不在了")
+      (match tap_words(t, "我的其它设备都不在了") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+      t.run_for(ui::move_most_ms)
+      if !(asked.is_empty()) { panic(at + ": dialog must not fire restart before confirm") }
+      let dialog_words = collections::arr_map(t.words(), fn(x) { x.0 }).join("")
+      if !(dialog_words.contains(dialog_lead)) { panic(at + ": dialog shows merged lead") }
+      if dialog_words.contains(sf::t("android-misc.personal.restart.confirmLead")) { panic(at + ": dialog must not stack confirmLead") }
+      if !(dialog_words.contains(sf::t("android-misc.personal.restart.confirmDevices")) && dialog_words.contains(sf::t("android-misc.personal.restart.confirmWorkspaces")) && dialog_words.contains(sf::t("android-misc.personal.restart.confirmVault")) && dialog_words.contains(sf::t("android-misc.personal.restart.confirmRigs"))) {
+        panic(at + ": dialog shows all four consequences")
+      }
+      let dfaults = t.audit()
+      if !(dfaults.is_empty()) { panic(at + " dialog audit: " + dfaults.join(" | ")) }
+      // Retry sends adb.personalJoin, never adb.personalRestart.
+      t.click(.Button, label=sf::t("android-misc.personal.restart.confirmRetry"))
+      t.run_for(ui::move_most_ms)
+      if !(collections::arr_map(asked, fn(a) { a.0 }) == ["adb.personalJoin"]) { panic(at + ": retry must trigger adb.personalJoin") }
+      // Reopen dialog and confirm reset -> triggers adb.personalRestart.
+      scrolled_to(t, w, "我的其它设备都不在了")
+      (match tap_words(t, "我的其它设备都不在了") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+      t.run_for(ui::move_most_ms)
+      t.click(.Button, label=sf::t("android-misc.personal.restart.confirmGo"))
+      t.run_for(ui::move_most_ms)
+      if !(collections::arr_map(asked, fn(a) { a.0 }) == ["adb.personalJoin", "adb.personalRestart"]) { panic(at + ": confirm must trigger adb.personalRestart") }
+    }
+    // Control: without cross-brand texts, restartNote stays visible on the page and dialog falls back to confirmLead.
+    let t_plain = setting_tester(.Security, w, platform=platform, mode="settings-security-own-off", over=fn(base) {
+      sfbase::Source::{ ..base, topic_read: fn(name, params) {
+        let r = (base.topic_read)(name, params)
+        if name == "adbShare" {
+          sfbase::Topic::{ ..r, value: Some(make_adb_topic("none", "", "")) }
+        } else {
+          r
+        }
+      } }
+    })
+    t_plain.run_for(ui::move_most_ms)
+    let plain_words = collections::arr_map(t_plain.words(), fn(x) { x.0 }).join("")
+    if !(plain_words.contains("重设后") || plain_words.contains("这台设备会成为你唯一的受信任设备")) {
+      panic("\{dmath::format_double_shortest(w)} platform \{platform}: restartNote must remain when hint is empty (\{plain_words})")
+    }
   }
 }
 
@@ -1370,45 +1566,6 @@ test "安全 off, this device off its own lock, at 1.3x words on a narrow window
 }
 
 ///|
-test "安全: mixed-brand card shows on still.fail with guide button and on monoid without guide button, preserving still.fail brand name" {
-  for pair in page_cases { let (w, platform) = pair;
-    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    // still.fail client: warning card + migration guide button above 我的设备
-    let t = setting_tester(.Security, w, platform=platform, mode="settings-security-mixed")
-    t.run_for(ui::move_most_ms)
-    if !(drawn_whole(t, "检测到混用 still.fail 与 monoid")) { panic("assertion failed at security_wbtest.mbt:1451: " + at) }
-    if !(t.find("建议在下方移除旧的 still.fail 设备并停用当前客户端") is Some(_)) { panic("assertion failed at security_wbtest.mbt:1452: " + at) }
-    if !(t.query(.Button, label="查看迁移指引") is Some(_)) { panic("assertion failed at security_wbtest.mbt:1453: " + at) }
-    let faults = t.audit()
-    if !(faults.is_empty()) { panic("assertion failed at security_wbtest.mbt:1455: " + at + ": " + faults.join(" | ")) }
-    t.click(.Button, label="查看迁移指引")
-    t.run_for(ui::move_most_ms)
-    if !(sf::presenting()) { panic("assertion failed at security_wbtest.mbt:1458: " + at) }
-    if !(t.find("迁移至 monoid") is Some(_)) { panic("assertion failed at security_wbtest.mbt:1459: " + at) }
-    if !(t.find("无需迁移数据") is Some(_)) { panic("assertion failed at security_wbtest.mbt:1460: " + at) }
-    sf::close_presented()
-    t.run_for(ui::move_most_ms)
-
-    // monoid client: warning card preserves literal "still.fail" (not replaced by branded()), no guide button
-    let m = setting_tester(.Security, w, platform=platform, mode="settings-security-mixed", env=[("MBUI_PRODUCT", "monoid")])
-    m.run_for(ui::move_most_ms)
-    if !(drawn_whole(m, "检测到混用 still.fail 与 monoid")) { panic("assertion failed at security_wbtest.mbt:1467: " + at + " monoid") }
-    if !(m.find("建议在下方移除旧的 still.fail 设备。") is Some(_)) { panic("assertion failed at security_wbtest.mbt:1468: " + at + " monoid") }
-    if !(m.find("停用当前客户端") is Option::None) { panic("assertion failed at security_wbtest.mbt:1469: " + at + " monoid") }
-    if !(m.query(.Button, label="查看迁移指引") is Option::None) { panic("assertion failed at security_wbtest.mbt:1470: " + at + " monoid") }
-    let m_faults = m.audit()
-    if !(m_faults.is_empty()) { panic("assertion failed at security_wbtest.mbt:1472: " + at + " monoid: " + m_faults.join(" | ")) }
-  }
-  // 1.3x font scale on narrow phone: zero clip or overlap
-  let big = setting_tester(.Security, 390.0, platform=2, mode="settings-security-mixed")
-  big.set_font_scale(1.3)
-  big.run_for(ui::move_most_ms)
-  if !(drawn_whole(big, "检测到混用 still.fail 与 monoid")) { panic("assertion failed at security_wbtest.mbt:1478: expected true") }
-  let big_faults = big.audit()
-  if !(big_faults.is_empty()) { panic("assertion failed at security_wbtest.mbt:1480: " + big_faults.join(" | ")) }
-}
-
-///|
 test "a device's stand in safe mode is one at a time where the core says several at once: what cannot be changed here first, then the root replaced under it, then its person's own lock begun anew" {
   let lock = fn(top : Array[(String, codec::Json)], me : Array[(String, codec::Json)]) -> Option[codec::Json] {
     Some(settings::obj(collections::arr_concat(top, [("me", settings::obj(me))])))
@@ -1416,7 +1573,7 @@ test "a device's stand in safe mode is one at a time where the core says several
   let root = ("replacedGenesis", settings::str(utf16::str_repeat("ab", 32)))
   let forget = ("forgetText", settings::str("是我做的，继续"))
   let rebound = ("reboundText", settings::str("已将这台设备设为你唯一的受信任设备"))
-  let needs = ("needsAppText", settings::str("请先安装客户端"))
+  let needs = ("needsAppText", settings::str("需要一台已批准的客户端"))
   let cases : Array[(String, Option[codec::Json], settings::LockStand)] = [
     ("nothing said", lock([], []), settings::LockStand::Asks),
     ("the root replaced alone", lock([root], []), settings::LockStand::RootReset),
@@ -1695,6 +1852,351 @@ test "trusted devices: an open Security page leaves checking for first setup or 
     if t.find(looking) is Some(_) || (t.find(first) is Some(_)) == outside || (t.find("发送批准请求") is Some(_)) != outside {
       panic("the same page must show the next step for outside=" + outside.to_string())
     }
+    sfbase::reset()
+  }
+}
+
+///|
+test "安全, at each width and with either hand: a moved workspace's return ready, 升级安全模式 under the state, its confirmation naming the workspace, then lock.returnToLinear; waiting on a station, no button" {
+  for pair in page_cases { let (w, platform) = pair;
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    // (waiting on a station: its line and no button, as before)
+    let waiting = setting_tester(.Security, w, platform=platform, mode="settings-security-upgrade-station")
+    waiting.run_for(ui::move_most_ms)
+    if !(waiting.find(upgrade_maple) is Some(_)) { panic("return waiting: no station line at " + at) }
+    if !(waiting.find("升级安全模式") is Option::None) { panic("return waiting: a button at " + at) }
+    // (the handover's waiting says no note: the core's `noteText` is the return's alone)
+    if !(waiting.find("本次升级将安全模式记录改为由云端统一排序的新格式，升级后不会再分叉，成员角色与权限不再错位，离线 station 上线后也会自动追平。所有 station 更新就绪后即可在此一键完成，现有成员、设备与密钥库不受影响。") is Option::None) { panic("return waiting: a note of the handover's at " + at) }
+    // (the return waiting on a station: its title, its line, then why it is offered and what it brings, and no button)
+    let noted = setting_tester(.Security, w, platform=platform, mode="settings-security-upgrade-station", over=fn(base) {
+      sfbase::Source::{ ..base, topic_read: fn(name, params) {
+        let r = (base.topic_read)(name, params)
+        if name != "lock" { return r }
+        match r.value {
+          Some(codec::Json::Object(m)) => {
+            let copy = m.copy()
+            let lines = match m.get("upgrade") { Some(codec::Json::Object(u)) => match u.get("lines") { Some(xs) => xs, None => codec::Json::Array([]) }, _ => codec::Json::Array([]) }
+            copy.set("upgrade", codec::Json::Object(collections::ordered_map_from_array([
+              ("titleText", codec::Json::String("升级安全模式")),
+              ("noteText", codec::Json::String("本次升级将安全模式记录改为由云端统一排序的新格式，升级后不会再分叉，成员角色与权限不再错位，离线 station 上线后也会自动追平。所有 station 更新就绪后即可在此一键完成，现有成员、设备与密钥库不受影响。")),
+              ("lines", lines),
+            ])))
+            sfbase::Topic::{ ..r, value: Some(codec::Json::Object(copy)), version: r.version + 1 }
+          }
+          _ => r
+        }
+      } }
+    })
+    noted.run_for(ui::move_most_ms)
+    if !(drawn_whole(noted, "本次升级将安全模式记录改为由云端统一排序的新格式，升级后不会再分叉，成员角色与权限不再错位，离线 station 上线后也会自动追平。所有 station 更新就绪后即可在此一键完成，现有成员、设备与密钥库不受影响。")) { panic("return waiting: no note at " + at) }
+    match (noted.find("升级安全模式"), noted.find(upgrade_maple), noted.find("本次升级将安全模式记录改为由云端统一排序的新格式，升级后不会再分叉，成员角色与权限不再错位，离线 station 上线后也会自动追平。所有 station 更新就绪后即可在此一键完成，现有成员、设备与密钥库不受影响。")) {
+      (Some((_, ty)), Some((_, ly)), Some((_, ny))) => if !(ty < ly && ly < ny) { panic("return waiting: title, line, then its note at " + at) }
+      _ => panic("return waiting: a piece missing at " + at)
+    }
+    if noted.query(.Button, label="升级安全模式").is_some() { panic("return waiting: a button at " + at) }
+    let noted_faults = noted.audit()
+    if !(noted_faults.is_empty()) { panic("return waiting: " + at + ": " + noted_faults.join(" | ")) }
+    sfbase::reset()
+    // (ready: the core's ask, nothing waited for)
+    let ready = signals::ref_new(true)
+    let asked : Array[(String, codec::Json)] = []
+    let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let going = signals::ref_new(false)
+    let t = setting_tester(.Security, w, platform=platform, mode="settings-security-upgrade-station", over=fn(base) {
+      sfbase::Source::{ ..base, call: fn(name, params, done) {
+        if name == "lock.returnToLinear" {
+          asked.push((name, params))
+          answers.push(done)
+          // (under way, as the core's `doing` says it till its answer: cc_call_doing.pion)
+          going.v = true
+          settings::fixture_changed()
+        } else {
+          (base.call)(name, params, done)
+        }
+      }, topic_read: fn(name, params) {
+        settings::fixture_followed()
+        let r = (base.topic_read)(name, params)
+        if name == "doing" && going.v {
+          return sfbase::Topic::{ ..r, value: Some(codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([
+            ("call", codec::Json::String("lock.returnToLinear")),
+            ("params", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1"))]))),
+            ("stage", codec::Json::String("running")),
+          ]))]))]))), version: r.version + 1000 }
+        }
+        if name == "lock" {
+          match r.value {
+            Some(codec::Json::Object(m)) => {
+              let copy = m.copy()
+              copy.set("upgrade", if ready.v {
+                codec::Json::Object(collections::ordered_map_from_array([
+                  ("titleText", codec::Json::String("升级安全模式")),
+                  ("lines", codec::Json::Array([])),
+                  ("askText", codec::Json::String("升级安全模式")),
+                ]))
+              } else {
+                codec::Json::Null
+              })
+              sfbase::Topic::{ ..r, value: Some(codec::Json::Object(copy)), version: r.version + (if ready.v { 1 } else { 2 }) }
+            }
+            _ => r
+          }
+        } else {
+          r
+        }
+      } }
+    })
+    t.run_for(ui::move_most_ms)
+    if !(drawn_whole(t, "将安全模式记录升级为云端统一排序的新格式（云端仅排定顺序，仍由受信任设备本地签名、各 station 独立校验）。")) { panic("return ready: no lead at " + at) }
+    // (what it brings and what it keeps, a line each with its mark)
+    for said in [
+      "不会再分叉", "多人或多台设备同时变更成员、设备或 station 时按同一顺序提交，各 station 状态始终一致。",
+      "成员角色不再错位，离线 station 自动追平", "修改成员角色与移除成员时云端与安全模式严格对齐，离线 station 重新上线后自动同步。",
+      "现有配置原样保留", "所有 station 均已就绪，升级会保留现有成员、受信任设备、station 和密钥库，无需重新批准。",
+    ] {
+      if !(drawn_whole(t, said)) { panic("return ready: no point " + said + " at " + at) }
+    }
+    match (t.find("将安全模式记录升级为云端统一排序的新格式（云端仅排定顺序，仍由受信任设备本地签名、各 station 独立校验）。"), t.find("不会再分叉"), t.find("成员角色不再错位，离线 station 自动追平"), t.find("现有配置原样保留"), t.find("升级安全模式")) {
+      (Some((_, ly)), Some((_, ay)), Some((_, by)), Some((_, cy)), Some(_)) => if !(ly < ay && ay < by && by < cy) { panic("return ready: lead then its points in order at " + at) }
+      _ => panic("return ready: a piece missing at " + at)
+    }
+    match (t.find("安全模式已开启"), t.find("升级安全模式")) {
+      (Some((_, state_y)), Some((_, title_y))) => if !(state_y < title_y) { panic("return ready: not under the state at " + at) }
+      _ => panic("return ready: no state or title at " + at)
+    }
+    let faults = t.audit()
+    if !(faults.is_empty()) { panic("return ready: " + at + ": " + faults.join(" | ")) }
+    let (cx, cy, cw, ch) = t.get(.Button, label="升级安全模式").rect
+    t.click(.Button, label="升级安全模式")
+    t.run_for(ui::move_most_ms)
+    if !(sf::presenting()) { panic("return: no confirmation at " + at) }
+    if !(drawn_whole(t, "工作区")) { panic("return: no workspace fact at " + at) }
+    if !(drawn_whole(t, "星火工作室")) { panic("return: the workspace's name not in its facts at " + at) }
+    if !(drawn_whole(t, "将此 workspace 升级为统一排序的新版安全模式，以后不会再分叉，成员角色也与云端保持一致。需要在此设备上验证一次，完成后自动同步到各 station，现有成员、设备与密钥库不受影响。")) { panic("return: no body at " + at) }
+    let dlg_faults = t.audit()
+    if !(dlg_faults.is_empty()) { panic("return dialog: " + at + ": " + dlg_faults.join(" | ")) }
+    let (bx, by, bw, bh) = t.get(.Button, label="升级安全模式").rect
+    t.tap(bx + bw / 2.0, by + bh / 2.0)
+    t.run_for(ui::move_most_ms)
+    if !(asked.length() == 1 && asked[0].0 == "lock.returnToLinear") { panic("return: not asked at " + at) }
+    if !(asked[0].1 == codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1"))]))) { panic("return: params at " + at) }
+    if sf::presenting() { panic("return: the confirmation left open at " + at) }
+    // (while it is asked, the card's button busy: pressed again, nothing opens and nothing more is asked)
+    t.tap(cx + cw / 2.0, cy + ch / 2.0)
+    t.run_for(ui::move_most_ms)
+    if sf::presenting() { panic("return: a busy button opened the confirmation again at " + at) }
+    if !(asked.length() == 1) { panic("return: asked again while busy at " + at) }
+    ready.v = false
+    going.v = false
+    settings::fixture_changed()
+    answers[0](Ok(codec::Json::Null))
+    t.run_for(ui::move_most_ms)
+    if !(t.find("将安全模式记录升级为云端统一排序的新格式（云端仅排定顺序，仍由受信任设备本地签名、各 station 独立校验）。") is Option::None) { panic("return: the card left at " + at) }
+  }
+}
+
+///|
+test "安全, at each width and with either hand: a return waiting for stations, one row saying how many; pressed, their dialog with each one's update and 自动更新 and its foot's for all; closed once none is left" {
+  for pair in page_cases { let (w, platform) = pair;
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let calls : Array[(String, codec::Json)] = []
+    let left = signals::ref_new(2)
+    let s = fn(x : String) { codec::Json::String(x) }
+    let o = fn(fs : Array[(String, codec::Json)]) { codec::Json::Object(collections::ordered_map_from_array(fs)) }
+    let waiting = o([
+      ("titleText", s("升级安全模式")),
+      ("noteText", s("NOTE")),
+      ("waitedCount", codec::Json::Number(2.0, Option::None)),
+      ("lines", codec::Json::Array([
+        o([("text", s("等待 station Maple：请将它更新到最新版本并保持在线")), ("of", s("station")), ("station", s("ws1/st2")), ("canUpdate", codec::Json::True), ("name", s("Maple")), ("online", codec::Json::True), ("versionText", s("0.1.14900 → 0.1.15180")), ("canAuto", codec::Json::True)]),
+        o([("text", s("等待 station Cedar：请将它更新到最新版本并保持在线")), ("of", s("station")), ("station", s("ws1/st3")), ("name", s("Cedar")), ("online", codec::Json::False)]),
+      ])),
+    ])
+    let ready = o([("titleText", s("升级安全模式")), ("lines", codec::Json::Array([])), ("askText", s("升级安全模式"))])
+    let t = setting_tester(.Security, w, platform=platform, mode="settings-security-upgrade-station", over=fn(base) {
+      sfbase::Source::{ ..base, call: fn(name, params, done) {
+        if name == "software.update" || name == "software.auto" {
+          calls.push((name, params))
+          done(Ok(codec::Json::Null))
+        } else {
+          (base.call)(name, params, done)
+        }
+      }, topic_read: fn(name, params) {
+        settings::fixture_followed()
+        let r = (base.topic_read)(name, params)
+        if name != "lock" { return r }
+        match r.value {
+          Some(codec::Json::Object(m)) => {
+            let copy = m.copy()
+            copy.set("upgrade", if left.v > 0 { waiting } else { ready })
+            sfbase::Topic::{ ..r, value: Some(codec::Json::Object(copy)), version: r.version + 10 - left.v }
+          }
+          _ => r
+        }
+      } }
+    })
+    t.run_for(ui::move_most_ms)
+    // (one row: its title, what it brings in a line, how many are left; none of the stations, nor the long note)
+    for said in ["升级安全模式", "升级后不会再分叉，成员角色保持一致", "还有 2 台 station 未升级"] {
+      if !(drawn_whole(t, said)) { panic("return waiting: no " + said + " at " + at) }
+    }
+    for unsaid in ["NOTE", "以下 2 台 station 就绪后即可开始升级", "等待 station Maple：请将它更新到最新版本并保持在线"] {
+      if t.find(unsaid) is Some(_) { panic("return waiting: " + unsaid + " on the page at " + at) }
+    }
+    if t.query(.Button, label="升级安全模式").is_some() { panic("return waiting: a button at " + at) }
+    let faults = t.audit()
+    if !(faults.is_empty()) { panic("return waiting: " + at + ": " + faults.join(" | ")) }
+    // (pressed: their dialog)
+    (match tap_words(t, "还有 2 台 station 未升级") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+    t.run_for(ui::move_most_ms)
+    if !(sf::presenting()) { panic("return waiting: no dialog at " + at) }
+    for said in ["NOTE", "以下 2 台 station 就绪后即可开始升级", "Maple", "Cedar", "0.1.14900 → 0.1.15180", "当前离线，上线后可更新", "开启自动更新", "全部开启自动更新", "全部更新"] {
+      if !(drawn_whole(t, said)) { panic("return dialog: no " + said + " at " + at) }
+    }
+    if drawn_whole(t, "离线") { panic("return dialog: unexpected duplicate 离线 label at " + at) }
+    let dlg_faults = t.audit()
+    if !(dlg_faults.is_empty()) { panic("return dialog: " + at + ": " + dlg_faults.join(" | ")) }
+    let update = fn(st : String) { ("software.update", o([("station", s(st)), ("id", s("station"))])) }
+    let auto = fn(st : String) { ("software.auto", o([("station", s(st)), ("on", codec::Json::True)])) }
+    // (a row's own: Maple's 更新 and 开启自动更新; Cedar, away, offers neither)
+    t.click(.Button, label="更新")
+    t.run_for(ui::move_most_ms)
+    if !(calls.length() == 1 && calls[0] == update("ws1/st2")) { panic("return dialog: 更新 at " + at) }
+    (match tap_words(t, "开启自动更新") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+    t.run_for(ui::move_most_ms)
+    if !(calls.length() == 2 && calls[1] == auto("ws1/st2")) { panic("return dialog: 开启自动更新 at " + at) }
+    // (its foot's, of each that may: Maple alone)
+    t.click(.Button, label="全部开启自动更新")
+    t.run_for(ui::move_most_ms)
+    if !(calls.length() == 3 && calls[2] == auto("ws1/st2")) { panic("return dialog: 全部开启自动更新 at " + at) }
+    t.click(.Button, label="全部更新")
+    t.run_for(ui::move_most_ms)
+    if !(calls.length() == 4 && calls[3] == update("ws1/st2")) { panic("return dialog: 全部更新 at " + at) }
+    // (every station updated: the dialog closes by itself, the page's button in the row's place)
+    left.v = 0
+    settings::fixture_changed()
+    t.run_for(ui::move_most_ms)
+    if sf::presenting() { panic("return dialog: left open at " + at) }
+    if !(drawn_whole(t, "将安全模式记录升级为云端统一排序的新格式（云端仅排定顺序，仍由受信任设备本地签名、各 station 独立校验）。")) { panic("return ready: no lead after at " + at) }
+    if t.find("还有 2 台 station 未升级") is Some(_) { panic("return ready: the row left at " + at) }
+    sfbase::reset()
+  }
+}
+
+///|
+/// The drawn `words` from the top, the `i`th of them tapped at its middle (where it was tapped).
+fn tap_nth_words(t : ui::Tester, words : String, i : Int) -> (Double, Double) {
+  let at = nth_words_at(t, words, i)
+  t.tap(at.0, at.1)
+  at
+}
+
+///|
+/// The middle of the drawn `words` with `i` others of them above it.
+fn nth_words_at(t : ui::Tester, words : String, i : Int) -> (Double, Double) {
+  let shown = collections::arr_filter(t.words(), fn(w) { w.0 == words && w.5 > 0.5 })
+  guard shown.length() > i else { panic("no " + i.to_string() + "th " + words + " drawn") }
+  // (the one with `i` others above it)
+  for w in shown {
+    let above = collections::arr_filter(shown, fn(x) { x.2 < w.2 }).length()
+    if above == i {
+      return (w.1 + w.3 / 2.0, w.2 + w.4 / 2.0)
+    }
+  }
+  panic("no " + i.to_string() + "th " + words + " by its place")
+}
+
+///|
+test "安全, at each width and with either hand: a return's stations dialog, one station's update and 自动更新 under way: pressed again, nothing more of it; the other's and the foot's asked once each; answered, pressed again" {
+  for pair in page_cases { let (w, platform) = pair;
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let calls : Array[(String, codec::Json)] = []
+    // (Maple's calls held unanswered, shown under way on `doing` as the core shows them)
+    let held : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
+    let doing_rev = signals::ref_new(0)
+    let released = signals::ref_new(false)
+    let s = fn(x : String) { codec::Json::String(x) }
+    let o = fn(fs : Array[(String, codec::Json)]) { codec::Json::Object(collections::ordered_map_from_array(fs)) }
+    let row = fn(name : String, st : String) {
+      o([("text", s("等待 station " + name)), ("of", s("station")), ("station", s(st)), ("canUpdate", codec::Json::True), ("name", s(name)), ("online", codec::Json::True), ("versionText", s("0.1.14900 → 0.1.15180")), ("canAuto", codec::Json::True)])
+    }
+    let waiting = o([
+      ("titleText", s("升级安全模式")),
+      ("noteText", s("NOTE")),
+      ("waitedCount", codec::Json::Number(2.0, Option::None)),
+      ("lines", codec::Json::Array([row("Maple", "ws1/st2"), row("Birch", "ws1/st3")])),
+    ])
+    let t = setting_tester(.Security, w, platform=platform, mode="settings-security-upgrade-station", over=fn(base) {
+      sfbase::Source::{ ..base, call: fn(name, params, done) {
+        if name == "software.update" || name == "software.auto" {
+          calls.push((name, params))
+          if settings::text(Some(params), "station") == "ws1/st2" && !released.v {
+            held.push((name, params, done))
+            doing_rev.v = doing_rev.v + 1
+            settings::fixture_changed()
+          } else {
+            done(Ok(codec::Json::Null))
+          }
+        } else {
+          (base.call)(name, params, done)
+        }
+      }, topic_read: fn(name, params) {
+        settings::fixture_followed()
+        let r = (base.topic_read)(name, params)
+        if name == "doing" {
+          let items = if released.v { [] } else { collections::arr_map(held, fn(h) { o([("call", s(h.0)), ("params", h.1), ("stage", s("running"))]) }) }
+          return sfbase::Topic::{ ..r, value: Some(o([("doing", codec::Json::Array(items))])), version: r.version + 1000 + doing_rev.v }
+        }
+        if name != "lock" { return r }
+        match r.value {
+          Some(codec::Json::Object(m)) => {
+            let copy = m.copy()
+            copy.set("upgrade", waiting)
+            sfbase::Topic::{ ..r, value: Some(codec::Json::Object(copy)), version: r.version + 10 }
+          }
+          _ => r
+        }
+      } }
+    })
+    t.run_for(ui::move_most_ms)
+    (match tap_words(t, "还有 2 台 station 未升级") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+    t.run_for(ui::move_most_ms)
+    if !(sf::presenting()) { panic("no dialog at " + at) }
+    let update = fn(st : String) { ("software.update", o([("station", s(st)), ("id", s("station"))])) }
+    let auto = fn(st : String) { ("software.auto", o([("station", s(st)), ("on", codec::Json::True)])) }
+    let count = fn(c : (String, codec::Json)) { collections::arr_filter(calls, fn(x) { x == c }).length() }
+    // (Maple's 更新: asked, and held)
+    let maple_auto = nth_words_at(t, "开启自动更新", 0)
+    let maple_update = tap_nth_words(t, "更新", 0)
+    t.run_for(ui::move_most_ms)
+    if !(count(update("ws1/st2")) == 1) { panic("Maple's 更新 at " + at) }
+    // (while it is under way, its button a ring in its place: pressed there again, and its 开启自动更新, nothing asked)
+    t.tap(maple_update.0, maple_update.1)
+    t.run_for(ui::move_most_ms)
+    t.tap(maple_auto.0, maple_auto.1)
+    t.run_for(ui::move_most_ms)
+    if !(count(update("ws1/st2")) == 1 && count(auto("ws1/st2")) == 0) { panic("Maple asked again while under way at " + at + ": " + calls.length().to_string()) }
+    // (the foot's, of those that may: Birch alone, once each)
+    t.click(.Button, label="全部更新")
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="全部开启自动更新")
+    t.run_for(ui::move_most_ms)
+    let said = collections::arr_map(calls, fn(c) { c.0 + " " + settings::text(Some(c.1), "station") }).join(", ")
+    if !(count(update("ws1/st3")) == 1 && count(auto("ws1/st3")) == 1) { panic("Birch's, once each, at " + at + ": " + said) }
+    if !(count(update("ws1/st2")) == 1 && count(auto("ws1/st2")) == 0) { panic("the foot asked Maple again at " + at) }
+    let faults = t.audit()
+    if !(faults.is_empty()) { panic("under way: " + at + ": " + faults.join(" | ")) }
+    // (Maple's answered: pressed again, asked again)
+    let answered = held.length()
+    released.v = true
+    doing_rev.v = doing_rev.v + 1
+    settings::fixture_changed()
+    for h in held {
+      (h.2)(Ok(codec::Json::Null))
+    }
+    t.run_for(ui::move_most_ms)
+    t.tap(maple_update.0, maple_update.1)
+    t.run_for(ui::move_most_ms)
+    if !(answered == 1 && count(update("ws1/st2")) == 2) { panic("Maple's 更新 after its answer at " + at) }
     sfbase::reset()
   }
 }

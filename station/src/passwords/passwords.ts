@@ -12,7 +12,7 @@ import type { PartCards } from "../sessions/system-cards.ts";
 import { starterOf } from "../sessions/starter.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
 import type { CardOutcomeSaver } from "../store/card-outbox.ts";
-import type { SessionThread } from "../store/store.ts";
+import { isSessionLiveHere, type SessionThread } from "../store/store.ts";
 import { Proxy, placeholder } from "../secret-run/proxy.ts";
 import { ACCOUNT_VAR, SECRET_VAR, runWithGrant } from "../secret-run/run.ts";
 import {
@@ -169,10 +169,7 @@ export class Passwords {
     deps.db.exec(SCHEMA);
     deps.hub.store.notePasswordRequestsTable?.();
     this.#keeper = new PasswordKeeper(() => Math.floor(deps.now() / 1000), {
-      ended: (session) => {
-        const s = deps.hub.store.getSession(session);
-        return s === null || s.archivedAt !== null && s.archivedAt !== undefined;
-      },
+      ended: (session) => !isSessionLiveHere(deps.hub.store, session),
     });
     if (deps.proxy !== undefined) {
       this.proxy = deps.proxy;
@@ -184,14 +181,16 @@ export class Passwords {
     deps.hub.store.subscribe((change) => {
       if (!change.key) return;
       const ended =
-        change.type === "archived" ||
-        change.type === "deleted" ||
-        (change.type === "session" && (() => {
-          const s = deps.hub.store.getSession(change.key!);
-          return s === null || (s.archivedAt !== null && s.archivedAt !== undefined);
-        })());
+        change.type === "sessionRemoved" ||
+        ((change.type === "session" || change.type === "moved") && !isSessionLiveHere(deps.hub.store, change.key));
       if (!ended) return;
       this.#keeper.archive(change.key);
+      const nowSec = Math.floor(this.#d.now() / 1000);
+      this.#d.db
+        .prepare(
+          "UPDATE password_requests SET body = json_set(body, '$.revokedAt', ?) WHERE session = ? AND status = 'granted' AND json_extract(body, '$.revokedAt') IS NULL",
+        )
+        .run(nowSec, change.key);
       const rows = this.#d.db
         .prepare(
           "SELECT id, status, body FROM password_requests WHERE session = ? AND (status = 'pending' OR (status = 'withdrawn' AND json_extract(body, '$.archivePendingNotify') = 1))",
@@ -209,6 +208,22 @@ export class Passwords {
             delete parsed.archivePendingNotify;
             this.#closeCard(parsed, true);
             this.#emit(parsed);
+          } catch {
+            // ignore corrupt body
+          }
+        } else if (row.status === "pending") {
+          try {
+            const parsed = JSON.parse(row.body) as PasswordRequest;
+            parsed.status = "withdrawn";
+            parsed.decidedAt = nowSec;
+            let changed = false;
+            this.#closeCard(parsed, true, () => {
+              const upd = this.#d.db
+                .prepare("UPDATE password_requests SET status = 'withdrawn', body = ? WHERE id = ? AND status = 'pending'")
+                .run(JSON.stringify(parsed), row.id);
+              changed = Number(upd.changes) === 1;
+            });
+            if (changed) this.#emit(parsed);
           } catch {
             // ignore corrupt body
           }
@@ -518,7 +533,7 @@ export class Passwords {
   }
 
   /// Accept a signed grant from the owner's device on `lock`.
-  grant(lock: LockState, viewerWorkspace: string, viewerSub: string, viewerEmail: string, grant: PasswordGrant): string | null {
+  grant(lock: LockState, viewerWorkspace: string, viewerSub: string, viewerEmail: string, grant: PasswordGrant, expectedDevice?: string): string | null {
     const id = typeof grant?.request === "string" ? grant.request : "";
     const req = this.#get(id);
     if (req === null || req.ws !== viewerWorkspace) return "no such password request";
@@ -529,7 +544,7 @@ export class Passwords {
       this.#arm();
       return "the request is expired";
     }
-    const prepared = this.#keeper.prepareAccept(lock, req, grant, viewerSub);
+    const prepared = this.#keeper.prepareAccept(lock, req, grant, viewerSub, expectedDevice);
     if (typeof prepared === "string") return prepared;
     let committed!: { error: string | null; held?: HeldPassword };
     let updated!: PasswordRequest;
@@ -558,12 +573,12 @@ export class Passwords {
   }
 
   /// Record a signed denial from the owner's device on `lock`.
-  deny(lock: LockState, viewerWorkspace: string, viewerSub: string, viewerEmail: string, deny: PasswordDeny): string | null {
+  deny(lock: LockState, viewerWorkspace: string, viewerSub: string, viewerEmail: string, deny: PasswordDeny, expectedDevice?: string): string | null {
     const id = typeof deny?.request === "string" ? deny.request : "";
     const req = this.#get(id);
     if (req === null || req.ws !== viewerWorkspace) return "no such password request";
     if (req.owner !== viewerEmail.trim().toLowerCase()) return "only the requested person can deny this password request";
-    const err = this.#keeper.verifyDeny(lock, req, deny, viewerSub);
+    const err = this.#keeper.verifyDeny(lock, req, deny, viewerSub, expectedDevice);
     if (err !== null) return err;
     const updated: PasswordRequest = { ...req, status: "denied", decidedAt: Math.floor(this.#d.now() / 1000) };
     this.#closeCard(updated, true, () => this.#save(updated));
@@ -633,8 +648,7 @@ export class Passwords {
       .prepare("SELECT status, session FROM password_requests WHERE id = ?")
       .get(id) as { status: string; session: string } | undefined;
     if (row === undefined || row.status !== "pending") return false;
-    const s = this.#d.hub.store.getSession(row.session);
-    return s !== null && (s.archivedAt === null || s.archivedAt === undefined);
+    return isSessionLiveHere(this.#d.hub.store, row.session);
   }
 
   #isDbGrantActive(id: string, session: string): boolean {
@@ -644,8 +658,7 @@ export class Passwords {
     if (row === undefined) return false;
     if (row.session !== session || row.status !== "granted") return false;
     if (row.revoked_at !== null && row.revoked_at !== undefined) return false;
-    const s = this.#d.hub.store.getSession(session);
-    return s !== null && (s.archivedAt === null || s.archivedAt === undefined);
+    return isSessionLiveHere(this.#d.hub.store, session);
   }
 
   #closeCard(

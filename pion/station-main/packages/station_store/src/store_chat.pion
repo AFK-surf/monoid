@@ -1,0 +1,358 @@
+import "base_codec"
+import "sql_db"
+
+// ── Chat List Queries (`station/src/store/chat-list.ts`) ──
+
+// ── Local status waitingForPeople incremental queries (`#9038`) ──
+
+pub let WAITING_FOR_PEOPLE_SQL : String =
+"SELECT s.key AS key, s.title, t.need, t.ended_at FROM sessions s INDEXED BY sessions_live " +
+"JOIN turns t ON t.rowid = (SELECT u.rowid FROM turns u INDEXED BY turns_by_session WHERE u.session_key = s.key ORDER BY u.started_at DESC, u.rowid DESC LIMIT 1) " +
+"WHERE s.archived_at IS NULL AND t.ended_at >= ?1 AND t.declared IN ('block', 'need_help', 'need_human', 'need_decision') " +
+"AND NOT EXISTS (SELECT 1 FROM deliveries d INDEXED BY deliveries_pending WHERE d.session = s.key AND d.delivered_at IS NULL) " +
+"ORDER BY t.ended_at DESC LIMIT ?2"
+
+pub let WAITING_FOR_PERSON_OF_SQL : String =
+"SELECT s.key AS key, s.title, t.need, t.ended_at FROM sessions s " +
+"JOIN turns t ON t.rowid = (SELECT u.rowid FROM turns u INDEXED BY turns_by_session WHERE u.session_key = s.key ORDER BY u.started_at DESC, u.rowid DESC LIMIT 1) " +
+"WHERE s.key = ?1 AND s.archived_at IS NULL AND t.ended_at >= ?2 AND t.declared IN ('block', 'need_help', 'need_human', 'need_decision') " +
+"AND NOT EXISTS (SELECT 1 FROM deliveries d INDEXED BY deliveries_pending WHERE d.session = s.key AND d.delivered_at IS NULL) " +
+"LIMIT 1"
+
+// ── Borrowed-profile O(1) witness queries & tracker (`#9025`) ──
+
+pub let LIVE_ON_PROFILE_SQL : String =
+"SELECT key FROM sessions INDEXED BY sessions_live_profile WHERE archived_at IS NULL AND profile = ?1 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = sessions.key) LIMIT ?2"
+
+pub let LIVE_WITNESSES_ON_PROFILES_SQL : String =
+"SELECT p.value AS profile, (SELECT s.key FROM sessions s INDEXED BY sessions_live_profile WHERE s.archived_at IS NULL AND s.profile = p.value AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key) LIMIT 1) AS key FROM json_each(?1) p"
+
+/// Lightweight `(key, workspace, cwd)` projection of in-use sessions (live or running) using partial indexes.
+pub let IN_USE_SESSION_PATHS_SQL : String =
+"SELECT key, workspace, cwd FROM sessions INDEXED BY sessions_live WHERE archived_at IS NULL UNION SELECT key, workspace, cwd FROM sessions INDEXED BY sessions_running WHERE running = 1"
+
+// ── Pending Handed tokens for stop-before-turn-start (`#8915`) ──
+
+pub struct HandedToken {
+  pub thread : Int64
+  pub n : Int64
+  pub apart : Bool
+}
+
+pub let HAS_PENDING_MESSAGE_SQL : String =
+"SELECT 1 FROM deliveries d INDEXED BY deliveries_pending " +
+"JOIN entries m ON m.thread = d.thread AND m.n = d.n AND m.kind = 'message' " +
+"JOIN threads t ON t.id = d.thread " +
+"JOIN thread_sessions ts ON ts.thread = t.id AND ts.session = d.session " +
+"WHERE d.session = ?1 AND d.delivered_at IS NULL LIMIT 1"
+
+pub let HAS_PENDING_LETTER_SQL : String =
+"SELECT 1 FROM letter_deliveries d INDEXED BY letter_deliveries_pending " +
+"JOIN letters l ON l.thread = d.thread AND l.n = d.n " +
+"JOIN threads t ON t.id = d.thread " +
+"JOIN thread_sessions ts ON ts.thread = t.id AND ts.session = d.session " +
+"WHERE d.session = ?1 AND d.delivered_at IS NULL LIMIT 1"
+
+pub let PENDING_HANDED_MESSAGES_SQL : String =
+"SELECT d.thread, d.n, m.at FROM deliveries d INDEXED BY deliveries_pending " +
+"JOIN entries m ON m.thread = d.thread AND m.n = d.n AND m.kind = 'message' " +
+"JOIN threads t ON t.id = d.thread " +
+"JOIN thread_sessions ts ON ts.thread = t.id AND ts.session = d.session " +
+"WHERE d.session = ?1 AND d.delivered_at IS NULL ORDER BY d.rowid LIMIT ?2"
+
+pub let PENDING_HANDED_LETTERS_SQL : String =
+"SELECT d.thread, d.n, l.at FROM letter_deliveries d INDEXED BY letter_deliveries_pending " +
+"JOIN letters l ON l.thread = d.thread AND l.n = d.n " +
+"JOIN threads t ON t.id = d.thread " +
+"JOIN thread_sessions ts ON ts.thread = t.id AND ts.session = d.session " +
+"WHERE d.session = ?1 AND d.delivered_at IS NULL ORDER BY d.rowid LIMIT ?2"
+
+pub let PENDING_SESSIONS_SQL : String =
+"SELECT session FROM (" +
+"SELECT session FROM (SELECT session FROM deliveries INDEXED BY deliveries_pending WHERE delivered_at IS NULL AND session > ?1 ORDER BY session LIMIT 1) " +
+"UNION ALL " +
+"SELECT session FROM (SELECT session FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE delivered_at IS NULL AND session > ?1 ORDER BY session LIMIT 1)" +
+") ORDER BY session LIMIT 1"
+
+// Older stores can lack either partial index. Check both with one schema cookie read.
+fn pending_read_sql(db : sql_db::Db, sql : String) -> Result[String, sql_db::SqlError] {
+  let found = db.has_schemas([("index", "deliveries_pending"), ("index", "letter_deliveries_pending")])?
+  let messages = if found[0] { sql } else { sql.replace(" INDEXED BY deliveries_pending", "") }
+  Ok(if found[1] { messages } else { messages.replace(" INDEXED BY letter_deliveries_pending", "") })
+}
+
+pub fn has_any_pending_db(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  Ok(db.first(pending_read_sql(db, PENDING_SESSIONS_SQL)?, [base_codec::json_str("")])?.is_some())
+}
+
+pub fn has_pending_db(db : sql_db::Db, session : String) -> Result[Bool, sql_db::SqlError] {
+  match db.first(pending_read_sql(db, HAS_PENDING_MESSAGE_SQL)?, [base_codec::json_str(session)]) {
+    Ok(Some(_)) => return Ok(true)
+    Ok(None) => ()
+    Err(e) => return Err(e)
+  }
+  match db.first(pending_read_sql(db, HAS_PENDING_LETTER_SQL)?, [base_codec::json_str(session)]) {
+    Ok(Some(_)) => Ok(true)
+    Ok(None) => Ok(false)
+    Err(e) => Err(e)
+  }
+}
+
+pub fn Store::has_pending(self : Store, session : String) -> Result[Bool, sql_db::SqlError] {
+  has_pending_db(self.db, session)
+}
+
+/// A bound on what `pending_handed_db` takes: what came no later than the message `(at, thread, n)` (a thread's
+/// `-stop`: what waited as it came, never what came after it).
+pub struct HandedBound {
+  pub at : Int64
+  pub thread : Int64
+  pub n : Int64
+}
+
+fn handed_within(row : Map[String, base_codec::Json], upto : Option[HandedBound]) -> Bool {
+  match upto {
+    None => true
+    Some(b) => {
+      let at = row_i64(row, "at")
+      let thread = row_i64(row, "thread")
+      at < b.at || (at == b.at && (thread < b.thread || (thread == b.thread && row_i64(row, "n") <= b.n)))
+    }
+  }
+}
+
+/// Mirrors `station/src/store/store.ts` `pendingHanded`: merges pending message and apart-letter
+/// deliveries by timestamp (`at`), breaking ties in favor of messages, bounded to `limit` (and to `upto` where given).
+pub fn pending_handed_db(
+  db : sql_db::Db,
+  session : String,
+  limit : Int = 1000,
+  upto : Option[HandedBound] = None,
+) -> Result[Array[HandedToken], sql_db::SqlError] {
+  if limit <= 0 { return Ok([]) }
+  let params = [base_codec::json_str(session), base_codec::json_int(limit)]
+  let said : Array[Map[String, base_codec::Json]] = []
+  for r in db.all(pending_read_sql(db, PENDING_HANDED_MESSAGES_SQL)?, params)? { if handed_within(r, upto) { said.push(r) } }
+  let letters : Array[Map[String, base_codec::Json]] = []
+  for r in db.all(pending_read_sql(db, PENDING_HANDED_LETTERS_SQL)?, params)? { if handed_within(r, upto) { letters.push(r) } }
+  let out : Array[HandedToken] = []
+  let mut i = 0
+  let mut j = 0
+  while out.length() < limit && (i < said.length() || j < letters.length()) {
+    let take_said = if j >= letters.length() {
+      true
+    } else if i >= said.length() {
+      false
+    } else {
+      row_i64(said[i], "at") <= row_i64(letters[j], "at")
+    }
+    if take_said {
+      let r = said[i]
+      i += 1
+      out.push(HandedToken::{ thread: row_i64(r, "thread"), n: row_i64(r, "n"), apart: false })
+    } else {
+      let r = letters[j]
+      j += 1
+      out.push(HandedToken::{ thread: row_i64(r, "thread"), n: row_i64(r, "n"), apart: true })
+    }
+  }
+  Ok(out)
+}
+
+/// Marks what was handed to `session` as taken, with what it has yet to take after it counted in the same transaction
+/// (store.ts `markDelivered`'s `{ type: "session", key, pending }`); none counted where nothing was handed.
+pub fn mark_handed_delivered_with_pending_db(
+  db : sql_db::Db,
+  session : String,
+  handed : Array[HandedToken],
+  now_ms : Int64,
+) -> Result[(Int, Option[Int64]), sql_db::SqlError] {
+  if handed.length() == 0 { return Ok((0, None)) }
+  with_write_tx(db, "st_mark_handed_delivered", fn(t : sql_db::Db) -> Result[(Int, Option[Int64]), sql_db::SqlError] {
+    let marked = mark_handed_rows(t, session, handed, now_ms)?
+    Ok((marked, Some(count_pending_in_tx(t, session)?)))
+  })
+}
+
+fn mark_handed_rows(t : sql_db::Db, session : String, handed : Array[HandedToken], now_ms : Int64) -> Result[Int, sql_db::SqlError] {
+  let now = sql_db::int64_to_json(now_ms)
+  let s = base_codec::json_str(session)
+  let mut marked = 0
+  for h in handed {
+    let sql = if h.apart {
+      "UPDATE letter_deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3 AND session = ?4 AND delivered_at IS NULL"
+    } else {
+      "UPDATE deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3 AND session = ?4 AND delivered_at IS NULL"
+    }
+    let params = [now, sql_db::int64_to_json(h.thread), sql_db::int64_to_json(h.n), s]
+    marked += if h.apart { t.run(sql, params)? } else { t.run_thread_entry(sql, params, h.thread)? }
+  }
+  Ok(marked)
+}
+
+pub let PENDING_COUNT_SQL : String =
+"SELECT (SELECT COUNT(*) FROM deliveries INDEXED BY deliveries_pending WHERE session = ?1 AND delivered_at IS NULL) + " +
+"(SELECT COUNT(*) FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session = ?1 AND delivered_at IS NULL) AS n"
+
+/// How many messages and letters `session` has yet to take (store.ts `markDelivered`'s `pending`, the same SQL), read
+/// on `t`, the transaction that marked what it took, so what is told is what that transaction left.
+/// A store made by `core_schema_ddl` alone (no `letter_deliveries`, no store.ts migration) counts its deliveries.
+pub fn count_pending_in_tx(t : sql_db::Db, session : String) -> Result[Int64, sql_db::SqlError] {
+  let s = [base_codec::json_str(session)]
+  let row = match t.first(pending_read_sql(t, PENDING_COUNT_SQL)?, s) {
+    Ok(r) => r
+    Err(e) if e.message.contains("no such table: letter_deliveries") => t.first(pending_read_sql(t, "SELECT COUNT(*) AS n FROM deliveries INDEXED BY deliveries_pending WHERE session = ?1 AND delivered_at IS NULL")?, s)?
+    Err(e) => return Err(e)
+  }
+  match row {
+    Some(r) => Ok(row_i64(r, "n"))
+    None => Ok(0L)
+  }
+}
+
+// ── Viewer Marks (`reads`, `hidden_chats`, `muted_chats`, `kept_chats`, `dismissed`, `pins`) ──
+
+/// Personal list mark: hide or unhide a chat for `viewer` (1:1 with `store.ts` `setChatHidden`).
+pub fn Store::set_chat_hidden(
+  self : Store,
+  viewer : String,
+  thread : Int64,
+  hidden : Bool,
+) -> Result[Unit, sql_db::SqlError] {
+  with_write_tx(self.db, "st_set_chat_hidden", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let args = [base_codec::json_str(viewer), sql_db::int64_to_json(thread)]
+    for sql in chat_hidden_sql(hidden) {
+      match t.run(sql, args) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    Ok(())
+  })
+}
+
+/// What a viewer's hiding (`true`) or showing of a chat writes (`?1` the viewer, `?2` the thread): shown again, a chat
+/// its connect hid by default (`default_hidden`) is kept shown for this viewer alone (`shown_chats`).
+pub fn chat_hidden_sql(hidden : Bool) -> Array[String] {
+  if hidden {
+    ["INSERT OR IGNORE INTO hidden_chats (viewer, thread) VALUES (?1, ?2)", "DELETE FROM shown_chats WHERE viewer = ?1 AND thread = ?2"]
+  } else {
+    [
+      "DELETE FROM hidden_chats WHERE viewer = ?1 AND thread = ?2",
+      "INSERT OR IGNORE INTO shown_chats (viewer, thread) SELECT ?1, id FROM threads WHERE id = ?2 AND default_hidden = 1",
+    ]
+  }
+}
+
+/// Keep or unkeep a chat for `viewer` (1:1 with `store.ts` `keepChat` / `unkeepChat`).
+pub fn Store::set_chat_kept(
+  self : Store,
+  viewer : String,
+  thread : Int64,
+  kept : Bool,
+) -> Result[Unit, sql_db::SqlError] {
+  with_write_tx(self.db, "st_set_chat_kept", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let sql = if kept {
+      "INSERT OR IGNORE INTO kept_chats (viewer, thread) VALUES (?1, ?2)"
+    } else {
+      "DELETE FROM kept_chats WHERE viewer = ?1 AND thread = ?2"
+    }
+    match t.run(sql, [base_codec::json_str(viewer), sql_db::int64_to_json(thread)]) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  })
+}
+
+/// Pin or unpin a conversation for `viewer`, resolving conversation anchor (1:1 with `store.ts` `setPin`).
+/// Returns `(anchor, at_opt)` where `at_opt` is the pin timestamp when pinned or `None` when unpinned.
+pub fn Store::set_pin(
+  self : Store,
+  viewer : String,
+  session : String,
+  pinned : Bool,
+  now_ms : Int64,
+) -> Result[(String, Option[Int64]), sql_db::SqlError] {
+  with_write_tx(self.db, "st_set_pin", fn(t : sql_db::Db) -> Result[(String, Option[Int64]), sql_db::SqlError] {
+    let anchor = match conversation_of(t, session) {
+      Ok(a) => a
+      Err(e) => return Err(e)
+    }
+    if pinned {
+      match t.run(
+        sql_db::PUT_PIN,
+        [base_codec::json_str(viewer), base_codec::json_str(anchor), sql_db::int64_to_json(now_ms),base_codec::json_null()],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+      let at_opt = match t.first(
+        "SELECT at FROM pins WHERE viewer = ?1 AND session = ?2",
+        [base_codec::json_str(viewer), base_codec::json_str(anchor)],
+      ) {
+        Ok(Some(row)) => Some(row_i64(row, "at", now_ms))
+        Ok(None) => None
+        Err(e) => return Err(e)
+      }
+      Ok((anchor, at_opt))
+    } else {
+      let targets : Array[String] = [anchor]
+      if session != anchor {
+        targets.push(session)
+      }
+      match members_of(t, anchor) {
+        Ok(ms) => {
+          for i in 0..<ms.length() {
+            let mut seen = false
+            for j in 0..<targets.length() {
+              if targets[j] == ms[i] {
+                seen = true
+                break
+              }
+            }
+            if !seen {
+              targets.push(ms[i])
+            }
+          }
+        }
+        Err(e) => return Err(e)
+      }
+      for i in 0..<targets.length() {
+        match t.run(
+          "DELETE FROM pins WHERE viewer = ?1 AND session = ?2",
+          [base_codec::json_str(viewer), base_codec::json_str(targets[i])],
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+      }
+      Ok((anchor, None))
+    }
+  })
+}
+
+// ── Security-mode rig add proofs (`rig_adds`, 1:1 with `station/src/rigs/adds.ts:14-19`) ──
+
+/// Delete a `rig_adds` row ONLY if its `pin` column is still NULL (prevents a stale pin-less refusal from clearing
+/// a record that already received a valid `pin`). Returns `Ok(true)` if a row was deleted, `Ok(false)` otherwise.
+pub fn Store::delete_rig_add_if_no_pin(
+  self : Store,
+  ws : String,
+  rig : String,
+) -> Result[Bool, sql_db::SqlError] {
+  with_write_tx(self.db, "st_delete_rig_add_if_no_pin", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    match t.first("SELECT pin FROM rig_adds WHERE ws = ?1 AND rig = ?2", [base_codec::json_str(ws), base_codec::json_str(rig)]) {
+      Ok(Some(row)) => {
+        if row_str(row, "pin").length() > 0 {
+          return Ok(false)
+        }
+        match t.run("DELETE FROM rig_adds WHERE ws = ?1 AND rig = ?2 AND pin IS NULL", [base_codec::json_str(ws), base_codec::json_str(rig)]) {
+          Ok(_) => Ok(true)
+          Err(e) => Err(e)
+        }
+      }
+      Ok(None) => Ok(false)
+      Err(e) => Err(e)
+    }
+  })
+}

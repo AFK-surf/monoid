@@ -1,12 +1,16 @@
-// Each account keeps entry spans for history planning. A single generation covers all threads.
-// A known commit updates only the affected spans. Other writes invalidate the whole cache.
+// Each account keeps entry spans and thread positions for history planning. Spans stand under one `entry` generation:
+// a known commit updates only the threads it wrote, any other write lets go of them all. Positions stand under each
+// station's `thread` generation: the rows its thread list's watch says were written go, any other write lets go of the
+// station's.
 import "base_codec"
 import "effect"
 import "sql"
 import "store"
 
 let ENTRY_SPAN_CACHE_LIMIT : Int = 32768
-let HISTORY_FLUSH_MS : Int = 250
+// The account's background cache writes share its mirror's deadline (`MIRROR_FLUSH_MS`): the earliest deadline of a
+// shared deferred commit wins, so a shorter one here would commit every station's mirror writes as early.
+let HISTORY_FLUSH_MS : Int = 2000
 
 fn history_commit_timer(rt : effect::Runtime) -> ((() -> Unit) -> (() -> Unit)) {
   fn(mark_due : () -> Unit) -> (() -> Unit) {
@@ -23,6 +27,7 @@ fn history_commit_timer(rt : effect::Runtime) -> ((() -> Unit) -> (() -> Unit)) 
 
 /// Clear non-generation-guarded history link state when a deferred transaction rolls back.
 fn ClientCore::history_sync_losses(self : ClientCore) -> Unit {
+  self.folders_sync_soon_losses()
   let h = self.history
   let losses = self.db.soon_rollback_count()
   if h.soon_losses_db_id != self.db.id {
@@ -49,6 +54,36 @@ fn ClientCore::history_sync_losses(self : ClientCore) -> Unit {
 fn ClientCore::cache_in_soon_tx[T](self : ClientCore, f : (sql::Burst) -> sql::SqlResult[T]) -> sql::SqlResult[T] {
   let deadline = Some(self.rt.now() + HISTORY_FLUSH_MS.to_int64())
   self.db.in_soon_tx(history_commit_timer(self.rt), f, deadline_ms=deadline)
+}
+
+/// Run a station-authoritative cache write in a savepoint of its own within the account's deferred transaction (opened
+/// on its first write): one that fails rolls back its own writes alone, never what the batch holds of others.
+fn ClientCore::cache_step_in_soon_tx[T](self : ClientCore, f : (sql::Burst) -> sql::SqlResult[T]) -> sql::SqlResult[T] {
+  let deadline = Some(self.rt.now() + HISTORY_FLUSH_MS.to_int64())
+  sql::Burst::new(self.db).in_soon_tx(history_commit_timer(self.rt), f, deadline_ms=deadline)
+}
+
+/// Cache and UI preferences only. Lock, vault and outgoing obligations must commit immediately.
+fn ClientCore::put_workspace_pref_soon(self : ClientCore, ws : String, key : String, raw : String) -> sql::SqlResult[Unit] {
+  self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::put_workspace_pref_in_burst(b, ws, key, raw)
+  })
+}
+
+fn ClientCore::put_workspace_pref_soon_staged(self : ClientCore, ws : String, key : String, raw : String) -> sql::SqlResult[Unit] {
+  let deadline = Some(self.rt.now() + HISTORY_FLUSH_MS.to_int64())
+  store::pref_put_soon_staged(self.db, ws, key, raw, history_commit_timer(self.rt), deadline_ms=deadline)
+}
+
+fn ClientCore::put_workspace_prefs_soon_staged(self : ClientCore, ws : String, pairs : Array[(String, String)]) -> sql::SqlResult[Unit] {
+  let deadline = Some(self.rt.now() + HISTORY_FLUSH_MS.to_int64())
+  store::pref_put_many_soon_staged(self.db, ws, pairs, history_commit_timer(self.rt), deadline_ms=deadline)
+}
+
+fn ClientCore::delete_workspace_pref_soon(self : ClientCore, ws : String, key : String) -> sql::SqlResult[Unit] {
+  self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::delete_workspace_pref_in_burst(b, ws, key)
+  })
 }
 
 /// Run a history entries write inside the account's deferred transaction, flushing immediately
@@ -85,6 +120,206 @@ fn entry_span_drop_stations(spans : Map[String, Option[(Int, Int, Int)]], statio
       }
     }
   }
+}
+
+/// One station's `thread.last` positions as last read, each with whether its chat is let go to the cloud archive
+/// (`store::HISTORY_CLOUD_EVICTED`, of its `json`: a row written lets go of both), under the `thread` generation they were
+/// last brought up to.
+struct ThreadLasts {
+  mut gen : Int64
+  lasts : Map[Int, (Int, Bool)]
+}
+
+/// A station's positions brought up to the table's generation. Where every write since is accounted for on its thread
+/// list's watch (`store::thread_since`: each `thread_run` names the station and row it wrote), only the rows written
+/// are let go of, so another station's writes cost none; any other write, a `ROLLBACK` or no watch lets go of the
+/// station's all. A read-only handle holds none: another program may write the file under it.
+fn ClientCore::thread_lasts_of(self : ClientCore, st : String) -> Option[ThreadLasts] {
+  if self.db.is_read_only() { return None }
+  let h = self.history
+  let gen = self.db.table_generation("thread")
+  if h.thread_last_db_id != self.db.id || h.thread_lasts.length() == 0 {
+    h.thread_lasts.clear()
+    h.thread_last_held = 0
+    h.thread_last_db_id = self.db.id
+  }
+  let t = match h.thread_lasts.get(st) {
+    Some(t) => t
+    None => {
+      let t = ThreadLasts::{ gen, lasts: Map::new() }
+      h.thread_lasts.set(st, t)
+      return Some(t)
+    }
+  }
+  if t.gen == gen { return Some(t) }
+  match store::thread_since(self.db, st, t.gen) {
+    Some(w) => {
+      for ids in [w.rows.keys(), w.water.keys()] {
+        for id in ids {
+          if t.lasts.contains(id) {
+            t.lasts.remove(id)
+            h.thread_last_held -= 1
+          }
+        }
+      }
+    }
+    None => {
+      h.thread_last_held -= t.lasts.length()
+      t.lasts.clear()
+    }
+  }
+  t.gen = gen
+  Some(t)
+}
+
+/// Bring a station's positions held up to the table's generation before its thread list's watch moves on (a `finish`
+/// forgets the writes it recorded, a `release` the watch): what was written since is let go of alone, never the
+/// station's all as a later read past the moved watch would. Nothing is held of a station not yet read.
+fn ClientCore::sync_thread_lasts_if_present(self : ClientCore, st : String) -> Unit {
+  if self.db.is_read_only() || self.db.is_closed() { return }
+  let h = self.history
+  if h.thread_last_db_id != self.db.id || !h.thread_lasts.contains(st) { return }
+  let _ = self.thread_lasts_of(st)
+}
+
+/// Hold the positions of a thread list's rows as written (`put_thread_in_burst`: `thread.last` of `last`, `thread.json`
+/// the row but `last`, `read` and `unread`), under `thread_gen` while it is still the table's: a row's `last` as
+/// `COALESCE(t.last, 0)` reads it and its `cloudEvicted` as `store::HISTORY_CLOUD_EVICTED` does (JSON `true` alone). Only
+/// rows the list wrote, or found as written, and no write since names (`delta.fresh` of a list whose watch finished).
+fn ClientCore::seed_thread_lasts_from_rows(self : ClientCore, st : String, thread_gen : Int64, rows : Array[base_codec::Json]) -> Unit {
+  if self.db.is_read_only() || self.db.is_closed() || rows.length() == 0 { return }
+  if self.db.table_generation("thread") != thread_gen { return }
+  for row in rows {
+    let id = match thread_row_id(row) { Some(id) => id; None => continue }
+    let last = match j_opt_u64(row, "last") {
+      None => 0
+      Some(v) if v <= MAX_I32_JSON_INT => v.to_int()
+      // (one past what a position holds is read of the table)
+      Some(_) => continue
+    }
+    let evicted = match base_codec::json_get(row, "cloudEvicted") {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    }
+    self.thread_last_put(st, id, thread_gen, last, evicted)
+  }
+}
+
+/// Let go of what is held of `stations`.
+fn HistoryState::thread_last_drop_stations(self : HistoryState, stations : Array[String]) -> Unit {
+  for st in stations {
+    match self.thread_lasts.get(st) {
+      Some(t) => {
+        self.thread_last_held -= t.lasts.length()
+        self.thread_lasts.remove(st)
+      }
+      None => ()
+    }
+  }
+}
+
+/// A thread's `thread.last` as held under the table's current generation.
+fn ClientCore::thread_last_cached(self : ClientCore, st : String, id : Int) -> Option[Int] {
+  match self.thread_position_cached(st, id) {
+    Some(p) => Some(p.0)
+    None => None
+  }
+}
+
+/// A thread's `thread.last` and whether it is let go to the cloud archive, as held under the table's current generation.
+fn ClientCore::thread_position_cached(self : ClientCore, st : String, id : Int) -> Option[(Int, Bool)] {
+  match self.thread_lasts_of(st) {
+    Some(t) => t.lasts.get(id)
+    None => None
+  }
+}
+
+/// Hold a position read under `thread_gen`, only while that generation is still the table's.
+fn ClientCore::thread_last_put(self : ClientCore, st : String, id : Int, thread_gen : Int64, last : Int, evicted : Bool) -> Unit {
+  let t = match self.thread_lasts_of(st) { Some(t) => t; None => return }
+  if thread_gen != t.gen { return }
+  let h = self.history
+  if !t.lasts.contains(id) {
+    // Reset once per full cache, as `entry_span_put` does.
+    if h.thread_last_held >= ENTRY_SPAN_CACHE_LIMIT {
+      for s in h.thread_lasts.keys() {
+        match h.thread_lasts.get(s) { Some(o) => o.lasts.clear(); None => () }
+      }
+      h.thread_last_held = 0
+    }
+    h.thread_last_held += 1
+  }
+  t.lasts.set(id, (last, evicted))
+}
+
+/// `store::history_thread_last_read` of what is held where it is, read and held otherwise (a failed read says None).
+fn ClientCore::thread_last_read(self : ClientCore, st : String, id : Int) -> Option[Int] {
+  match self.thread_position_read(st, id) {
+    Some(p) => Some(p.0)
+    None => None
+  }
+}
+
+/// `store::history_thread_position_read` (its `thread.last` and whether it is let go to the cloud archive) of what is
+/// held where it is, read and held otherwise (a failed read says None): a hot read and a cold one say the same.
+fn ClientCore::thread_position_read(self : ClientCore, st : String, id : Int) -> Option[(Int, Bool)] {
+  match self.thread_position_cached(st, id) {
+    Some(p) => return Some(p)
+    None => ()
+  }
+  let gen = self.db.table_generation("thread")
+  let read = store::history_thread_position_read(self.db, st, id)
+  match read {
+    Some(p) if self.db.table_generation("thread") == gen => self.thread_last_put(st, id, gen, p.0, p.1)
+    _ => ()
+  }
+  read
+}
+
+/// `store::history_raise_last` (`raiseLast`) where what is held of it says it may move it: one held at `n` or past it
+/// (never NULL nor a missing row, both held as 0) matches no row, so nothing is written. A raise accounted for alone
+/// since what is held keeps it raised; one of a row held as 0, which may be missing, lets go of it.
+fn ClientCore::history_raise_last(self : ClientCore, st : String, id : Int, n : Int) -> Unit {
+  self.thread_last_raise(st, id, n, fn() -> Unit { let _ = store::history_raise_last(self.db, st, id, n) })
+}
+
+/// `history_raise_last` in a burst's transaction (`store::history_raise_last_in_burst`).
+fn ClientCore::history_raise_last_in_burst(self : ClientCore, b : sql::Burst, st : String, id : Int, n : Int) -> sql::SqlResult[Unit] {
+  let res : Array[sql::SqlResult[Int]] = [sql::SqlResult::Ok(0)]
+  self.thread_last_raise(st, id, n, fn() -> Unit { res[0] = store::history_raise_last_in_burst(b, st, id, n) })
+  match res[0] {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
+}
+
+fn ClientCore::thread_last_raise(self : ClientCore, st : String, id : Int, n : Int, raise : () -> Unit) -> Unit {
+  let t = match self.thread_lasts_of(st) {
+    Some(t) => t
+    None => {
+      raise()
+      return
+    }
+  }
+  let held = t.lasts.get(id)
+  match held {
+    Some((cur, _)) if cur > 0 && cur >= n => return
+    _ => ()
+  }
+  let before = t.gen
+  raise()
+  let after = self.db.table_generation("thread")
+  if after != before + 1L || !store::thread_covered(self.db, st, before) { return }
+  // (a raise writes `last` alone: whether it is let go to the cloud archive, of its `json`, stands)
+  match held {
+    Some((cur, evicted)) if cur > 0 => t.lasts.set(id, (if n > cur { n } else { cur }, evicted))
+    Some(_) => {
+      t.lasts.remove(id)
+      self.history.thread_last_held -= 1
+    }
+    None => ()
+  }
+  t.gen = after
 }
 
 fn ClientCore::sync_entry_spans(self : ClientCore) -> Unit {
@@ -126,7 +361,9 @@ fn ClientCore::entry_span_cached(self : ClientCore, st : String, id : Int) -> Op
     Some(idx) if idx.from == -1 => {
       let n = idx.numbers.length()
       if n == 0 { return Some(None) }
-      if idx.numbers[0] < 0 || idx.numbers[n - 1] > store::HISTORY_COUNTED_MOST {
+      // (as `history_entries_batch` says it: a long one counted only where unbroken from 1 or more)
+      let whole = idx.numbers[0] >= 1 && idx.numbers[n - 1].to_int64() - idx.numbers[0].to_int64() + 1L == n.to_int64()
+      if idx.numbers[0] < 0 || (idx.numbers[n - 1] > store::HISTORY_COUNTED_MOST && !whole) {
         return Some(Some((idx.numbers[0], idx.numbers[n - 1], -1)))
       }
       return Some(Some((idx.numbers[0], idx.numbers[n - 1], n)))
@@ -143,6 +380,7 @@ fn ClientCore::entry_span_committed(
   before_gen : Int64,
   after_gen : Int64,
   committed : Array[(Int, Array[base_codec::Json])],
+  writes : Int = -1,
 ) -> Unit {
   if self.db.is_read_only() { return }
   self.entry_suffix_committed(st, before_gen, after_gen, committed)
@@ -151,10 +389,11 @@ fn ClientCore::entry_span_committed(
   for item in committed {
     for e in item.1 { pairs.push((item.0, j_int(e, "n"))) }
   }
-  self.history.entry_span_committed_pairs(self.db, st, before_gen, after_gen, pairs)
+  self.history.entry_span_committed_pairs(self.db, st, before_gen, after_gen, pairs, writes~)
 }
 
-/// Each INSERT OR REPLACE advances the generation once. Reject unaccounted writes.
+/// Each INSERT OR REPLACE advances the generation once, as does each `DELETE FROM entry` of one thread whole
+/// (`removed`, a thread let go of: what is held of it alone goes). Reject unaccounted writes.
 fn HistoryState::entry_span_committed_pairs(
   self : HistoryState,
   db : sql::Sql,
@@ -162,17 +401,26 @@ fn HistoryState::entry_span_committed_pairs(
   before_gen : Int64,
   after_gen : Int64,
   pairs : Array[(Int, Int)],
+  removed : Array[Int] = [],
+  writes : Int = -1,
 ) -> Unit {
+  let expected = if writes >= 0 { writes } else { pairs.length() }
   let kept = self.entry_spans
   if db.is_read_only() || kept.length() == 0 { return }
   if self.entry_span_db_id != db.id || self.entry_span_gen != before_gen ||
-  after_gen != db.table_generation("entry") || after_gen - before_gen != pairs.length().to_int64() {
+  after_gen != db.table_generation("entry") || after_gen - before_gen != (expected + removed.length()).to_int64() {
     kept.clear()
     return
+  }
+  let gone : Map[Int, Bool] = Map::new()
+  for id in removed {
+    gone.set(id, true)
+    kept.remove(entry_span_key(st, id))
   }
   // A burst can contain several pages or events for the same thread.
   let by_thread : Map[Int, Array[Int]] = Map::new()
   for pair in pairs {
+    if gone.contains(pair.0) { continue }
     match by_thread.get(pair.0) {
       Some(ns) => ns.push(pair.1)
       None => by_thread.set(pair.0, [pair.1])
@@ -184,7 +432,8 @@ fn HistoryState::entry_span_committed_pairs(
       Some(c) => c
       None => continue
     }
-    // Uncounted long spans (`cnt == -1`) track exact `(min_n, max_n)` for positive keys.
+    // Uncounted long spans (`cnt == -1`, a hole between their bounds) track exact `(min_n, max_n)` for positive keys
+    // written outside them; one written between them may fill the hole, which only a read says.
     match span {
       Some((lo, hi, -1)) => {
         if lo <= 0 || hi <= 0 {
@@ -195,7 +444,7 @@ fn HistoryState::entry_span_committed_pairs(
         let mut high = hi
         let mut evict = false
         for n in by_thread.get(id).unwrap_or([]) {
-          if n <= 0 {
+          if n <= 0 || (n > lo && n < hi) {
             evict = true
             break
           }
@@ -224,7 +473,7 @@ fn HistoryState::entry_span_committed_pairs(
     let mut high = hi
     let added : Map[Int, Bool] = Map::new()
     for n in by_thread.get(id).unwrap_or([]) {
-      if n <= 0 || n > store::HISTORY_COUNTED_MOST {
+      if n <= 0 {
         low = -1
         break
       }
@@ -234,10 +483,14 @@ fn HistoryState::entry_span_committed_pairs(
         if n > high { high = n }
       }
     }
+    let held = count + added.length()
     if low < 0 {
       kept.remove(k)
+    } else if high > store::HISTORY_COUNTED_MOST && high.to_int64() - low.to_int64() + 1L != held.to_int64() {
+      // (past the counted bound with a hole now: uncounted, as `history_entries_batch` says it)
+      kept.set(k, Some((low, high, -1)))
     } else {
-      kept.set(k, Some((low, high, count + added.length())))
+      kept.set(k, Some((low, high, held)))
     }
   }
   self.entry_span_gen = after_gen

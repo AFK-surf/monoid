@@ -1,0 +1,146 @@
+// GET /profiles/pace off the sessions actor and on it: the actor's 304 of `PACE_KEPT` where the viewer holds what is
+// kept of the version `PACE_READ_CACHE` is at (profiles_pace_cache.pion), else a job on its pool that answers of that
+// read brought up to date (`profiles_pace.pion` `build_profile_pace_v1_in` where it cannot be).
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "readops_core"
+import "sql_db"
+
+struct MemberPaceJob {
+  stop : host_runtime::CancelToken
+  data : String
+  viewer : host_mesh::Viewer
+  query : String
+  cache_key : String
+  from_hour : Int64
+  data_version : Int64
+  if_none_match : Option[String]
+  kept_logical : Option[(String, String)]
+  ask : host_mesh::MemberAsk
+}
+
+fn MemberPaceJob::run(self : MemberPaceJob, w : World, reads~ : Option[IndexStop] = None) -> Unit {
+  if host_runtime::cancelled(self.stop) || index_stop_said(reads) {
+    self.ask.answer(503, "application/json", READ_STOPPED_BODY)
+    return
+  }
+  let data = self.data
+  let (status, headers, body) = pace_job_answer(
+    data,
+    self.viewer,
+    self.query,
+    self.cache_key,
+    self.from_hour,
+    self.data_version,
+    self.if_none_match,
+    self.kept_logical,
+    clock_now_ms(w),
+    fn() -> Result[sql_db::Db, String] { stopped_store_open(data, 2000, reads) },
+    fn(db : sql_db::Db) -> Unit { db.close() },
+    stop=reads,
+  )
+  self.ask.answer_headers(status, headers, body)
+}
+
+fn pace_stopped_answer() -> (Int, Array[(String, String)], String) {
+  (503, [("content-type", "application/json")], READ_STOPPED_BODY)
+}
+
+fn pace_error_answer(e : String) -> (Int, Array[(String, String)], String) {
+  (503, [("content-type", "application/json")], base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+}
+
+/// A `MemberPaceJob`'s answer at `now_ms`: of `PACE_KEPT` where the actor found it there (`kept_logical`, a `compact=1`
+/// read alone), else of `PACE_READ_CACHE` brought up to date (the store opened by `open` only where it must be read),
+/// kept in `PACE_KEPT` under the version it was put together of. A refresh that failed reads the store as before it
+/// was kept, and keeps nothing; one cut short by `stop` (`open` opens on its word) is answered as the station stopping,
+/// neither read again nor kept.
+fn pace_job_answer(
+  data : String,
+  viewer : host_mesh::Viewer,
+  query : String,
+  cache_key : String,
+  from_hour : Int64,
+  dv : Int64,
+  if_none_match : Option[String],
+  kept_logical : Option[(String, String)],
+  now_ms : Int64,
+  open : () -> Result[sql_db::Db, String],
+  close : (sql_db::Db) -> Unit,
+  stop~ : Option[IndexStop] = None,
+) -> (Int, Array[(String, String)], String) {
+  let params = parse_query_map(query)
+  let compact = params.get("compact").unwrap_or("") == "1"
+  // Fast zero-SQL path when the actor hit `PACE_KEPT` for a `compact=1` 200 request.
+  match kept_logical {
+    Some((etag, logical_json)) if compact => {
+      match base_codec::json_parse(logical_json) {
+        Ok(c) => return (200, [("content-type", "application/json"), ("etag", etag)], base_codec::json_stringify(pace_compact_http_body(c, etag, now_ms, params)))
+        Err(_) => ()
+      }
+    }
+    _ => ()
+  }
+  // (the config's and the catalog's stamps taken before either is read: a view is never kept under newer ones)
+  let stamps = pace_kept_sig(data, "", from_hour)
+  // (and the home workspace a view is judged by, `pace_allowed_in`)
+  let home = pace_home_in(data)
+  let (v1, sig) = match pace_read_ensure(data, now_ms, dv, open, close, stop=stop) {
+    Ok(snap) => (profile_pace_cached_v1(data, viewer, now_ms, snap), "v:" + snap.version.to_string() + ":" + home + stamps)
+    Err(_) => {
+      if index_stop_said(stop) { return pace_stopped_answer() }
+      let db = match open() { Ok(d) => d; Err(e) => return pace_error_answer(e) }
+      let r = pace_in_snapshot(db, fn() -> Result[base_codec::Json, String] { Ok(build_profile_pace_v1_in(db, data, viewer, now_ms)) })
+      close(db)
+      // (what it reads of the store it takes as none where refused, so a cut one would look whole)
+      if index_stop_said(stop) { return pace_stopped_answer() }
+      // (as the store not opening: no answer, no rev, a read that could not be one snapshot)
+      match r { Ok(v) => (v, ""); Err(e) => return pace_error_answer(e) }
+    }
+  }
+  let compact_logical = pace_compact_logical_of_v1(v1)
+  let logical_json = base_codec::json_stringify(compact_logical)
+  let etag = pace_etag_of(viewer, logical_json)
+  let actual_from_hour = pace_json_i64(prop(v1, "fromHour"))
+  if sig != "" && actual_from_hour == from_hour {
+    pace_kept_put(cache_key, sig, actual_from_hour, etag, logical_json)
+  }
+  if readops_core::if_none_match_hit(if_none_match, etag) {
+    return (304, [("etag", etag), (PACE_NOW_AT_HEADER, now_ms.to_string())], "")
+  }
+  if compact {
+    return (200, [("content-type", "application/json"), ("etag", etag)], base_codec::json_stringify(pace_compact_http_body(compact_logical, etag, now_ms, params)))
+  }
+  let is_v2 = params.get("v").unwrap_or("") == "2" || params.get("v2").unwrap_or("") == "1" || params.contains("sinceRev")
+  let body = if is_v2 { pace_v2_answer(v1, params.get("sinceRev").unwrap_or("").trim()) } else { v1 }
+  (200, [("content-type", "application/json"), ("etag", etag)], base_codec::json_stringify(body))
+}
+
+/// What GET /profiles/pace does on the sessions actor: 304 of `PACE_KEPT` where the viewer holds what is kept of the
+/// version `PACE_READ_CACHE` is at (no table read, no thread), else what it hands its job.
+enum PaceRouteStep {
+  NotModified(String)
+  Job(String, Int64, Int64, Option[(String, String)])
+}
+
+fn pace_route_step(data : String, db : sql_db::Db, viewer : host_mesh::Viewer, inm : Option[String], now_ms : Int64) -> PaceRouteStep {
+  let from_hour = now_ms / PACE_HOUR_MS - PACE_HOURS_WINDOW
+  let cache_key = pace_kept_key(data, viewer)
+  let (version, dv) = pace_read_actor_version(data, db, now_ms)
+  let mut kept_logical : Option[(String, String)] = None
+  match version {
+    Some(v) => {
+      let cache_sig = pace_kept_sig(data, "v:" + v.to_string() + ":" + pace_home_in(data), from_hour)
+      match pace_kept_get(cache_key, cache_sig, from_hour) {
+        Some((etag, logical_json)) => {
+          if readops_core::if_none_match_hit(inm, etag) { return NotModified(etag) }
+          kept_logical = Some((etag, logical_json))
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+  Job(cache_key, from_hour, dv, kept_logical)
+}

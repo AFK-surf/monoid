@@ -601,6 +601,14 @@ pub fn classify(flavor : String, text : String) -> String {
     } else {
       parse_claude::failure_of(text, auth=["needs an active google ai ultra subscription", "plan is not signed in", "plan credential could not be loaded"])
     }
+  } else if flavor == "vibe" {
+    // (Mistral Vibe 3.2.4: vibe/acp/exceptions.py and vibe/core/config/models.py OIDC/API-key/allowance phrases)
+    let low = jscase::lower(text)
+    if low.contains("out of vibe allowance") || low.contains("vibe allowance") {
+      "rate_limit"
+    } else {
+      parse_claude::failure_of(text, auth=["sign in to mistral to continue", "your mistral sign-in has expired", "missing api key for", "invalid mistral oidc", "sign-in could not be checked", "unauthenticated"])
+    }
   } else if flavor == "agy" {
     parse_claude::failure_of(
       text,
@@ -618,6 +626,96 @@ pub fn classify(flavor : String, text : String) -> String {
     )
   } else {
     parse_claude::failure_of(text)
+  }
+}
+
+/// agy.ts `serviceDisabled`: Google closing the account itself ("⚠ This service has been disabled in this account for
+/// violation of Terms of Service. …\n\nSubmit Appeal: <link>"), the lines of its notice from its own on where what
+/// `said` ends on is it (its last line of its own (⚠) that notice, every line after it the appeal's link).
+pub fn service_disabled(said : String) -> Option[Array[String]] {
+  let lines : Array[String] = []
+  for line in said.split("\n") {
+    let t = line.trim()
+    if t != "" { lines.push(t) }
+  }
+  let mut at = lines.length() - 1
+  while at >= 0 && !lines[at].starts_with("⚠") {
+    at = at - 1
+  }
+  if at < 0 || !jscase::lower(lines[at]).starts_with("⚠ this service has been disabled in this account") {
+    return None
+  }
+  let rest : Array[String] = []
+  for i in at..<lines.length() {
+    if i > at && !jscase::lower(lines[i]).starts_with("submit appeal:") { return None }
+    rest.push(lines[i])
+  }
+  Some(rest)
+}
+
+/// agy.ts `agyClosedNotice`: that notice anywhere in what `agy` said (`agy -p`'s output, a turn's text), as one line
+/// with the appeal's link after it where it gives one; else None.
+pub fn agy_closed_notice(said : String) -> Option[String] {
+  match service_disabled(said) {
+    Some(lines) => return Some(lines.join(" "))
+    None => ()
+  }
+  let lines : Array[String] = []
+  for line in said.split("\n") {
+    lines.push(line.trim())
+  }
+  let mut at = -1
+  for i in 0..<lines.length() {
+    if jscase::lower(lines[i]).contains("this service has been disabled in this account") {
+      at = i
+      break
+    }
+  }
+  if at < 0 { return None }
+  if jscase::lower(lines[at]).contains("submit appeal:") { return Some(lines[at]) }
+  for i in (at + 1)..<lines.length() {
+    if jscase::lower(lines[i]).starts_with("submit appeal:") { return Some(lines[at] + " " + lines[i]) }
+  }
+  Some(lines[at])
+}
+
+/// agy.ts `invalidArgument`: Antigravity CLI reporting a Gemini HTTP 400 INVALID_ARGUMENT response
+/// ("⚠ INVALID_ARGUMENT (code 400): …", optionally followed by `* …` field-violation bullet lines).
+pub fn invalid_argument(said : String) -> Option[Array[String]] {
+  let lines : Array[String] = []
+  for line in said.split("\n") {
+    let t = line.trim()
+    if t != "" { lines.push(t) }
+  }
+  let mut at = lines.length() - 1
+  while at >= 0 && !lines[at].starts_with("⚠") {
+    at = at - 1
+  }
+  if at < 0 {
+    return None
+  }
+  let head = jscase::lower(lines[at])
+  if !head.starts_with("⚠ invalid_argument (code 400):") &&
+  !head.starts_with("⚠\u{fe0f} invalid_argument (code 400):") {
+    return None
+  }
+  let rest : Array[String] = []
+  for i in at..<lines.length() {
+    if i > at && !lines[i].starts_with("* ") { return None }
+    rest.push(lines[i])
+  }
+  Some(rest)
+}
+
+/// agy.ts `agyNoticeMessage`: what a turn failed by its notice is said to have failed with: the notice of a closed
+/// account whole (`service_disabled`), a full HTTP 400 INVALID_ARGUMENT notice (`invalid_argument`), else its last line.
+pub fn notice_message(said : String) -> String {
+  match service_disabled(said) {
+    Some(lines) => lines.join(" ")
+    None => match invalid_argument(said) {
+      Some(lines) => lines.join("\n")
+      None => js_json::sanitize_str(u16_last_line(u16_trim(js_json::utf16_units(said))))
+    }
   }
 }
 
@@ -646,8 +744,29 @@ pub fn notice_failure(said : String) -> Option[String] {
   if lower.starts_with("⚠ individual quota reached") || lower.starts_with("⚠ third-party quota reached") {
     return Some(classify("agy", last))
   }
+  if lower.starts_with("⚠ your usage limit has been reached. contact your administrator to enable overages.") ||
+  lower.starts_with("⚠ quota pool exhausted. contact your administrator to enable overages.") {
+    return Some("rate_limit")
+  }
   if lower.starts_with("⚠") && lower.contains("user location is not supported") {
     return Some("refused")
+  }
+  if lower == "⚠ there was a network issue connecting to the server, please try again." ||
+  lower == "⚠\u{fe0f} there was a network issue connecting to the server, please try again." {
+    return Some("network")
+  }
+  if service_disabled(text).is_some() {
+    return Some("auth")
+  }
+  match invalid_argument(text) {
+    Some(lines) => {
+      let joined = lines.join("\n")
+      if !jscase::lower(joined).contains("generatecontentrequest.tools") && classify("agy", joined) == "context" {
+        return Some("context")
+      }
+      return Some("other")
+    }
+    None => ()
   }
   if u[0] != 0x26A0 || text.contains("\n") {
     return None
@@ -717,11 +836,6 @@ pub fn acp_outcome_with(
     return live_wire::failed("model", "the model refused")
   }
   live_wire::completed()
-}
-
-/// acp.ts `acpOutcome`: how a prompt's answer ends the turn.
-pub fn acp_outcome(flavor : String, answer : Option[js_json::JValue]) -> js_json::JValue {
-  acp_outcome_with(flavor, answer, js_json::num_text)
 }
 
 /// A call under way, as it started (acp.ts `Call`, lossless UTF-16).
@@ -1147,12 +1261,29 @@ pub fn Session::line_with(
       match id {
         Some(_) => return Said::{ events: events, node: true }
         None => {
+          if self.flavor == "vibe" && live_wire::is_str(meth, "_monoid/steered") {
+            let params = match live_wire::field(m, "params") {
+              Some(p) => p
+              None => js_json::JValue::Null
+            }
+            events.push(live_wire::obj([("type", live_wire::jstr("vibeSteered")), ("params", params)]))
+            return Said::{ events: events, node: false }
+          }
           self.notified(m, events)
           return Said::{ events: events, node: false }
         }
       }
     }
     None => ()
+  }
+  if self.flavor == "vibe" {
+    match live_wire::str_u16(id) {
+      Some(s) if live_wire::u16_has_prefix(s, js_json::utf16_units("vibe:")) => {
+        events.push(live_wire::obj([("type", live_wire::jstr("vibeSteerReply")), ("answer", message)]))
+        return Said::{ events: events, node: false }
+      }
+      _ => ()
+    }
   }
   let answered = match self.ends_turn(id) {
     Some(a) => a
@@ -1178,6 +1309,37 @@ pub fn Session::line_with(
       }
     }
     None => ()
+  }
+  if self.flavor == "agy" && !self.turn.busy && self.turn.owner is None {
+    events.push(
+      live_wire::obj([
+        ("type", live_wire::jstr("answered")),
+        ("id", live_wire::jstr_u16(answered)),
+        ("answer", message),
+      ]),
+    )
+    return Said::{ events: events, node: false }
+  }
+  if self.flavor == "agy" &&
+  self.turn.busy &&
+  !self.turn.aborting &&
+  self.turn.steering.length() > 0 &&
+  live_wire::field(m, "error") is None {
+    match self.turn.steering.pop() {
+      Some(next_owner) => {
+        self.turn.owner = Some(next_owner)
+        self.live.background_open()
+        events.push(
+          live_wire::obj([
+            ("type", live_wire::jstr("answered")),
+            ("id", live_wire::jstr_u16(answered)),
+            ("answer", message),
+          ]),
+        )
+        return Said::{ events: events, node: false }
+      }
+      None => ()
+    }
   }
   self.end_with(answered, message, events, fmt_num)
   Said::{ events: events, node: false }
@@ -1648,7 +1810,7 @@ fn Session::end_with(
   if self.flavor == "agy" && live_wire::is_str(outcome.get("kind"), "completed") && said_u16.length() > 0 {
     match notice_failure(js_json::sanitize_str(said_u16)) {
       Some(reason) => {
-        outcome = live_wire::failed_u16(reason, parse_claude::chars_u16(u16_last_line(said_u16), 1000))
+        outcome = live_wire::failed_u16(reason, parse_claude::chars_u16(js_json::utf16_units(notice_message(js_json::sanitize_str(said_u16))), 1000))
       }
       None => ()
     }
@@ -1683,6 +1845,9 @@ fn Session::end_with(
   self.turn.busy = false
   self.turn.aborting = false
   self.turn.owner = None
+  if self.flavor == "agy" {
+    self.turn.steering.clear()
+  }
   self.flush(events)
   self.flush_staged(events)
   events.push(
@@ -1725,6 +1890,9 @@ pub fn Session::prompted(
   self.turn.busy = true
   self.said_last = []
   self.turn.owner = Some(owner)
+  if self.flavor == "agy" {
+    self.turn.steering.clear()
+  }
   self.user(text, false, events)
   if self.stage_kept {
     self.guard_started_at = match now {
@@ -1749,6 +1917,9 @@ pub fn Session::resent(
   self.turn.busy = true
   self.said_last = []
   self.turn.owner = Some(owner)
+  if self.flavor == "agy" {
+    self.turn.steering.clear()
+  }
   if self.stage_kept {
     self.guard_started_at = match now {
       Some(clock) => Some(clock())
@@ -1819,11 +1990,26 @@ fn Session::user(
   events.push(kept_event(live_wire::obj(fields)))
 }
 
+/// Records an already-accepted mid-turn steer (e.g. Vibe `_monoid/steer`) in the kept transcript without
+/// adding a prompt id to `turn.steering` or altering `turn.owner`.
+pub fn Session::steered(
+  self : Session,
+  text : Array[Int],
+) -> Array[js_json::JValue] {
+  let events : Array[js_json::JValue] = []
+  self.flush_staged(events)
+  self.user(text, true, events)
+  events
+}
+
 /// Its process went away during a turn (acp.ts `cutShort`).
 pub fn Session::cut_short(self : Session) -> Array[js_json::JValue] {
   let events : Array[js_json::JValue] = []
   if !self.turn.busy {
     return events
+  }
+  if self.flavor == "agy" {
+    self.turn.steering.clear()
   }
   self.flush(events)
   self.flush_staged(events)

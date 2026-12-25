@@ -15,7 +15,8 @@ fn follower_open(ev : MemberEvents, inbox : host_mesh::PlaneInbox, token : Int64
   ev.open_ready(ask, true, fn(_) { None })
 }
 
-test "MemberEvents followers: failed opens, token reuse, deadlines and independent local tokens" {
+test "MemberEvents followers: failed opens, token reuse, deadlines and independent local tokens" (w : World) {
+  station_sys::set_world(w)
   let ev = lr_events("followers-open")
   let closed = host_mesh::PlaneInbox::new()
   closed.input.close()
@@ -58,7 +59,8 @@ test "MemberEvents followers: failed opens, token reuse, deadlines and independe
   ev.db.close()
 }
 
-test "MemberEvents followers: live snapshots survive backpressure and recheck both viewers" {
+test "MemberEvents followers: live snapshots survive backpressure and recheck both viewers" (w : World) {
+  station_sys::set_world(w)
   let ev = lr_events("followers-slow")
   ev.tell_live_at("home", lr_step("{\"kind\":\"start\",\"id\":\"a\"}"), 1000L)
   ds_must(ev.live_now.contains("home"), "kept with nobody following")
@@ -93,7 +95,8 @@ test "MemberEvents followers: live snapshots survive backpressure and recheck bo
   ev.db.close()
 }
 
-test "MemberEvents followers: clean and dirty handover and failed shared read release every subscription once" {
+test "MemberEvents followers: clean and dirty handover and failed shared read release every subscription once" (w : World) {
+  station_sys::set_world(w)
   for mode in ["keep", "dirty", "fail"] {
     let ev = lr_events("followers-" + mode)
     let _ = station_sys::mkdir_p(ev.data + "/run")
@@ -116,7 +119,8 @@ test "MemberEvents followers: clean and dirty handover and failed shared read re
   }
 }
 
-test "MemberEvents followers: samples advance without logs, then open with current host and first job log" {
+test "MemberEvents followers: samples advance without logs, then open with current host and first job log" (w : World) {
+  station_sys::set_world(w)
   let root = scratch("followers-samples")
   ds_must(host_native::acquire_shell(root), "shell")
   let station = ds_open_station("station-A", root + "/a", [1000000L], 0L, 1L)
@@ -160,7 +164,8 @@ test "MemberEvents followers: samples advance without logs, then open with curre
   ds_rm_rf(root)
 }
 
-test "MemberEvents followers: opening order, duplicate names, single spare, visibility and local replay" {
+test "MemberEvents followers: opening order, duplicate names, single spare, visibility and local replay" (w : World) {
+  station_sys::set_world(w)
   let ev = lr_events("followers-order")
   for key in ["home", "there"] { ev.live_now.set(key, live_now_new()) }
   let order = ev.live_now.keys()
@@ -203,7 +208,8 @@ test "MemberEvents followers: opening order, duplicate names, single spare, visi
   ev.db.close()
 }
 
-test "MemberEvents followers: login screens respect viewer, replacement, unchanged screens and stale views" {
+test "MemberEvents followers: login screens respect viewer, replacement, unchanged screens and stale views" (w : World) {
+  station_sys::set_world(w)
   let root = scratch("followers-logins")
   ds_must(host_native::acquire_shell(root), "shell")
   let station = ds_open_station("station-A", root + "/a", [1000000L], 0L, 1L)
@@ -238,4 +244,65 @@ test "MemberEvents followers: login screens respect viewer, replacement, unchang
   station.close()
   host_native::release_shell()
   ds_rm_rf(root)
+}
+
+test "agent promotion updates active and pending member events without replacing subscriptions" (w : World) {
+  station_sys::set_world(w)
+  let ev = lr_events("followers-agent")
+  let inbox = host_mesh::PlaneInbox::new()
+  let owner = viewer_of("w1", true, "owner")
+  let active = host_mesh::MemberAsk::new(owner, "GET", "/events?running=1", "{}", "", 1L, inbox)
+  let pending = host_mesh::MemberAsk::new(owner, "GET", "/events", "{}", "", -2L, inbox)
+  ds_must(ev.open_ready(active, true, fn(_) { None }), "opened")
+  ev.shared.pending_opens.push(pending)
+  ev.agent_promoted(1L)
+  ds_must(ev.shared.pending_opens[0].viewer.manages_station(), "only the matching token")
+  ev.agent_promoted(-2L)
+  for ask in [ev.clients[1L].ask, ev.shared.pending_opens[0]] {
+    ds_must(ask.viewer.managed_by_org && ask.viewer.org_mode == "agent", "agent")
+    ds_must(ask.viewer.manages() && !ask.viewer.manages_station(), "workspace only")
+  }
+  ds_must(ev.samples.followers.running.tokens == [1L], "same follower")
+  ev.shared.pending_opens.clear()
+  ev.gone(1L)
+  ev.db.close()
+}
+
+test "running followers receive output across subscription changes with a settled status snapshot" (w : World) {
+  station_sys::set_world(w)
+  let ev = lr_events("followers-settled-status")
+  let sp = StatusProcesses::new()
+  let owner = TurnOwner::{ ..wt_test_owner(ev.data), status_procs: Some(sp) }
+  owner.active_put("home", r2_make_run("cc1", "turn1", ["cc1"]))
+  ds_must(sp.sync_owner(owner), "initial running snapshot")
+  sp.sync_runners(owner)
+  sync_owner_read_procs(owner)
+  let inbox = host_mesh::PlaneInbox::new()
+  let open = fn(token : Int64) -> Unit {
+    ds_must(follower_open(ev, inbox, token, "running=1"), "subscribe")
+    let _ = inbox.input.try_recv()
+  }
+  let expect = fn(token : Int64, marker : String) -> Unit {
+    ds_must(!sp.sync_owner(owner), "process snapshot unchanged")
+    let msg = "{\"type\":\"step\",\"marker\":\"" + marker + "\"}"
+    ev.tell_live("home", msg)
+    match inbox.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::More(t, text, false))) => ds_must(t == token && text.contains(msg), marker)
+      _ => panic(marker)
+    }
+  }
+  open(1L)
+  expect(1L, "late subscriber")
+  ev.gone(1L)
+  ev.tell_live("home", "{}")
+  ds_must(inbox.input.try_recv().is_err(), "unsubscribed")
+  open(1L)
+  expect(1L, "reconnected")
+  ev.gone(1L)
+  open(2L)
+  expect(2L, "replacement client")
+  owner.active_put("home", r2_make_run("cc1", "turn2", ["cc1"]))
+  expect(2L, "next turn")
+  ev.gone(2L)
+  ev.db.close()
 }

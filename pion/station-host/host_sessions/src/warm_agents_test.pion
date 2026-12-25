@@ -49,7 +49,7 @@ fn warm_input(prompt_of : String) -> RunnerInput {
   let inbox = match made_inbox { Ok(m) => m; Err(e) => panic(e) }
   let sessions = match made_sessions { Ok(m) => m; Err(e) => panic(e) }
   let events = match made_events { Ok(m) => m; Err(e) => panic(e) }
-  RunnerInput::{ compact: false, resume: prompt_of, mcp_url: "http://127.0.0.1:1/mcp", credential: "", profile_home: "", model: "", effort: "", instructions: "", skills_dir: None, data: "", key: "chat:k", turn: "t-1", inbox: inbox, sessions: sessions, events: events, stop: host_runtime::CancelToken::new() }
+  RunnerInput::{ compact: false, resume: prompt_of, mcp_url: "http://127.0.0.1:1/mcp", credential: "", profile_home: "", model: "", effort: "", instructions: "", skills_dir: None, ws: "", share: None, data: "", mid_turn_waits: None, key: "chat:k", turn: "t-1", inbox: inbox, sessions: sessions, events: events, stop: host_runtime::CancelToken::new() }
 }
 
 fn warm_spec(kind : station_drivers::RuntimeKind) -> station_drivers::DriverLaunchSpec {
@@ -99,7 +99,8 @@ test "a DeepSeek Harness process still opening its session is no one's to follow
   debug_assert(!q.opened && q.opening, "still opening")
 }
 
-test "an Antigravity CLI process taken up goes on as its snapshot says: its session, the request its turn answers, its models, set anew where another is asked" {
+test "an Antigravity CLI process taken up goes on as its snapshot says: its session, the request its turn answers, its models, set anew where another is asked" (w : World) {
+  station_sys::set_world(w)
   let spec = warm_spec(station_drivers::RuntimeKind::Agy)
   let input = RunnerInput::{ ..warm_input("conv-store"), model: "gemini-4-neon", effort: "high" }
   let p = AcpProcess::new(ScriptedIo::new([], fn(_ : String) -> Option[String] { None }).io(), spec, input, AgyState::unwatched())
@@ -132,7 +133,8 @@ test "an Antigravity CLI process taken up goes on as its snapshot says: its sess
   debug_assert(q.session == "conv-store" && q.owner == "" && q.tools != "http://127.0.0.1:2/mcp" && q.models is Null, "as the store says")
 }
 
-test "a warm Antigravity CLI process whose optional session/set_model returns Unknown model ID fails with model_unsupported without prompting" {
+test "a warm Antigravity CLI process whose optional session/set_model returns Unknown model ID fails with model_unsupported without prompting" (w : World) {
+  station_sys::set_world(w)
   let spec = warm_spec(station_drivers::RuntimeKind::Agy)
   let input = RunnerInput::{ ..warm_input("conv-1"), model: "claude-opus-5-5", effort: "medium" }
   let script = ScriptedIo::new([], fn(line : String) -> Option[String] {
@@ -153,7 +155,8 @@ test "a warm Antigravity CLI process whose optional session/set_model returns Un
   debug_assert(!script.given.join("").contains("\"session/prompt\""), "must not send session/prompt after Unknown model ID")
 }
 
-test "who a runner runs as is kept beside it as a digest and checked on any system; one of another runner is not taken for it" {
+test "who a runner runs as is kept beside it as a digest and checked on any system; one of another runner is not taken for it" (w : World) {
+  station_sys::set_world(w)
   let runners = scratch("who")
   debug_assert(station_sys::mkdir_p(runners), "runners")
   let id = station_drivers::runner_id(station_drivers::RuntimeKind::Dsh, "chat:a")
@@ -195,7 +198,7 @@ test "what the system says of a process of this user's: its environment and its 
 }
 
 test "a turn that ended with no state after its tools were lost goes on once with the TOOLS_LOST words, else is nudged" {
-  let n = Nudging::{ count: 0, answer: "", since: base_codec::json_null(), lost: true }
+  let n = Nudging::{ ..Nudging::new(), lost: true }
   let (kind, words) = nudge_words(n, false)
   debug_assert(kind == "resume" && words == station_drivers::TOOLS_LOST && n.count == 0 && !n.lost, "tools lost, once, not counted")
   let (again, said) = nudge_words(n, false)
@@ -203,12 +206,13 @@ test "a turn that ended with no state after its tools were lost goes on once wit
 }
 
 test "a turn whose tools were lost after its reply was posted is nudged for its state, never told TOOLS_LOST" {
-  let n = Nudging::{ count: 0, answer: "", since: base_codec::json_null(), lost: true }
+  let n = Nudging::{ ..Nudging::new(), lost: true }
   let (kind, words) = nudge_words(n, true)
   debug_assert(kind == "nudge" && words == station_drivers::NUDGE && n.count == 1 && !n.lost, "its reply not asked again")
 }
 
-test "a lost turn's reply is found in its thread as the store keeps it: an integer thread, since its first turn, the session's agent's" {
+test "a lost turn's reply is found in its thread as the store keeps it: an integer thread, since its first turn, the session's agent's" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("replied")
   let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
   let _ = db.run("CREATE TABLE turns (id TEXT, thread INTEGER, started_at INTEGER)", [])
@@ -226,7 +230,8 @@ test "a lost turn's reply is found in its thread as the store keeps it: an integ
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "a runner a Node station left is taken up by what the system says of its agent: Antigravity CLI, never DeepSeek Harness" {
+test "a runner a Node station left is taken up by what the system says of its agent: Antigravity CLI, never DeepSeek Harness" (w : World) {
+  station_sys::set_world(w)
   let runners = scratch("who-node")
   debug_assert(station_sys::mkdir_p(runners), "runners")
   let me = host_shim::pid()
@@ -238,14 +243,15 @@ test "a runner a Node station left is taken up by what the system says of its ag
     // (on the account and tools its agent, this process, has)
     let env : Array[(String, String)] = []
     for k in identity_vars(kind) { env.push((k, env_value(proc_said(me, 0).unwrap_or("").split("\u{0}"), k))) }
-    let spec = station_drivers::DriverLaunchSpec::{ ..warm_spec(kind), cwd: cwd, env: env }
+    let spec = station_drivers::DriverLaunchSpec::{ ..warm_spec(kind), cwd: cwd, env: env.to_imm() }
     let taken = runs_as(runners, id, spec, "sig")
     debug_assert(taken == (kind is Agy), "no digest: " + station_drivers::runtime_kind_to_str(kind) + " " + taken.to_string())
   }
   let _ = (station_jobs::sys_fs().remove_dir_all)(runners)
 }
 
-test "Node-origin agy runner adoption checks program/args transport and never feeds HTTP MCP to a proxied or unknown process" {
+test "Node-origin agy runner adoption checks program/args transport and never feeds HTTP MCP to a proxied or unknown process" (w : World) {
+  station_sys::set_world(w)
   let runners = scratch("who-agy-transport")
   debug_assert(station_sys::mkdir_p(runners), "runners")
   let me = host_shim::pid()
@@ -258,15 +264,9 @@ test "Node-origin agy runner adoption checks program/args transport and never fe
     ..warm_spec(station_drivers::RuntimeKind::Agy),
     program: "agy",
     cwd: cwd,
-    env: env,
+    env: env.to_imm(),
     bridge_script: None,
     mcp_config_json: Some("[{\"name\":\"stillfail\",\"httpUrl\":\"http://127.0.0.1:9999/mcp\",\"headers\":{\"Authorization\":\"Bearer secret\"}}]"),
-  }
-  let proxied_spec = station_drivers::DriverLaunchSpec::{
-    ..direct_spec,
-    program: "/opt/stillfail/stillfail-station-pion",
-    bridge_script: Some("/opt/stillfail/stillfail-station-pion"),
-    mcp_config_json: Some("[{\"name\":\"stillfail\",\"httpUrl\":\"unix:///tmp/data/run/mcp.sock\",\"headers\":{\"Authorization\":\"Bearer secret\"}}]"),
   }
   let id = station_drivers::runner_id(station_drivers::RuntimeKind::Agy, "chat:agy-tr")
   let write_meta = fn(extra : String) -> Unit {
@@ -274,66 +274,30 @@ test "Node-origin agy runner adoption checks program/args transport and never fe
     debug_assert(station_sys::write_file_mode(runners + "/" + id + ".json", body.to_bytes(), 384, false), "write runner meta")
   }
 
-  // 1. Proxied pure-Pion runner without .who: NEVER adopted by direct plan, adopted by proxied plan.
+  // 1. Proxied pure-Pion runner without .who: NEVER adopted by direct plan.
   write_meta(",\"program\":\"/opt/stillfail/stillfail-station-pion\",\"args\":[\"agy-upstream-proxy\",\"--verified\",\"--\",\"agy\",\"acp\"]")
   debug_assert(!runs_as(runners, id, direct_spec, "sig"), "proxied runner must not be adopted by direct plan")
-  debug_assert(runs_as(runners, id, proxied_spec, "sig"), "proxied runner adopted by proxied plan")
 
   // 2. Legacy JS proxy runner without .who: NEVER adopted by direct plan.
   write_meta(",\"program\":\"/usr/bin/node\",\"args\":[\"/opt/station/assets/agents/agy-upstream-proxy.mjs\",\"--verified\",\"--\",\"agy\",\"acp\"]")
   debug_assert(!runs_as(runners, id, direct_spec, "sig"), "legacy JS proxied runner must not be adopted by direct plan")
 
-  // 3. Direct agy runner without .who: adopted by direct plan, NEVER adopted by proxied plan.
+  // 3. Direct agy runner without .who: adopted by direct plan.
   write_meta(",\"program\":\"agy\",\"args\":[\"acp\"]")
   debug_assert(runs_as(runners, id, direct_spec, "sig"), "direct runner adopted by direct plan")
-  debug_assert(!runs_as(runners, id, proxied_spec, "sig"), "direct runner must not be adopted by proxied plan")
 
-  // 4. Missing or unknown program/args without .who: NEVER adopted by either plan.
+  // 4. Missing or unknown program/args without .who: never adopted.
   write_meta("")
   debug_assert(!runs_as(runners, id, direct_spec, "sig"), "missing program/args rejected (direct)")
-  debug_assert(!runs_as(runners, id, proxied_spec, "sig"), "missing program/args rejected (proxied)")
   write_meta(",\"program\":\"/usr/local/bin/unknown-wrapper\",\"args\":[\"foo\"]")
   debug_assert(!runs_as(runners, id, direct_spec, "sig"), "unknown wrapper rejected (direct)")
-  debug_assert(!runs_as(runners, id, proxied_spec, "sig"), "unknown wrapper rejected (proxied)")
 
-  // 5. AcpProcess::take with runner_proxied=Some(true) (no snapshot proxied bit) refuses HTTP MCP reopen.
-  let script = ScriptedIo::new([], fn(_ : String) -> Option[String] { None })
-  let p = AcpProcess::new(script.io(), direct_spec, warm_input("conv-1"), AgyState::unwatched())
-  p.take(base_codec::json_null(), "conv-1", "http://127.0.0.1:9999/mcp", false, runner_proxied=Some(true))
-  debug_assert(p.proxied && !p.transport_unknown, "taken proxied runner keeps proxied=true despite direct spec and empty snapshot")
-  let reopen = acp_exchange(None, p, direct_spec, user_line("hi"), warm_input("conv-1"), host_runtime::CancelToken::new())
-  debug_assert(reopen.is_err() && script.given.length() == 0, "proxied process must refuse HTTP MCP reopen without writing anything")
-
-  // 5b. AcpProcess::take with confirmed direct runner_proxied=Some(false) overrides stale snapshot proxied:true.
-  let script1b = ScriptedIo::new([], fn(_ : String) -> Option[String] { None })
-  let p_direct = AcpProcess::new(script1b.io(), direct_spec, warm_input("conv-1"), AgyState::unwatched())
-  let stale_snap = match base_codec::json_parse("{\"id\":\"conv-1\",\"proxied\":true}") { Ok(j) => j; Err(e) => panic(e) }
-  p_direct.take(stale_snap, "conv-1", "http://127.0.0.1:9999/mcp", false, runner_proxied=Some(false))
-  debug_assert(!p_direct.proxied && !p_direct.transport_unknown, "confirmed direct runner must override stale snapshot proxied:true")
-
-  // 6. AcpProcess::take with runner_proxied=None (unknown transport) refuses HTTP MCP reopen too.
-  let script2 = ScriptedIo::new([], fn(_ : String) -> Option[String] { None })
-  let q = AcpProcess::new(script2.io(), direct_spec, warm_input("conv-1"), AgyState::unwatched())
-  q.take(base_codec::json_null(), "conv-1", "http://127.0.0.1:9999/mcp", false, runner_proxied=None)
-  debug_assert(!q.proxied && q.transport_unknown, "unknown transport does not falsely enable proxy reset signals and marks transport_unknown")
-  let reopen2 = acp_exchange(None, q, direct_spec, user_line("hi"), warm_input("conv-1"), host_runtime::CancelToken::new())
-  debug_assert(reopen2.is_err() && script2.given.length() == 0, "unknown-transport process must refuse HTTP MCP reopen")
-
-  // 7. Direct AcpProcess ignores _proxy_reset.json completely (state.last_proxy_seq and proxy_rearms stay 0).
-  let sdir = runners + "/agy-state-direct"
-  let key = "chat:direct-reset"
-  let leaf = "11111111-1111-1111-1111-111111111111"
-  let full_state = sdir + "/run/agy-state/" + station_drivers::runner_id(station_drivers::RuntimeKind::Agy, key) + "/" + leaf
-  let direct_st = match agy_state_in(Some(full_state), sdir, key) { Ok(v) => v; Err(e) => panic(e) }
-  let _ = agy_proxy_write_signal(full_state, AgyProxySignal::{ seq: 5, event: "reset", level: 1, at: 1000L })
-  let script3 = ScriptedIo::new(["{\"jsonrpc\":\"2.0\",\"id\":\"prompt:done\",\"result\":{\"stopReason\":\"end_turn\"}}"], fn(_ : String) -> Option[String] { None })
-  let d = AcpProcess::new(script3.io(), direct_spec, RunnerInput::{ ..warm_input("conv-1"), key: key }, direct_st)
-  d.session = "conv-1"
-  d.tools = "http://127.0.0.1:1/mcp"
-  d.owner = "prompt:done"
-  let _ = acp_exchange(None, d, direct_spec, "", RunnerInput::{ ..warm_input("conv-1"), key: key }, host_runtime::CancelToken::new())
-  debug_assert(direct_st.last_proxy_seq == 0L && direct_st.proxy_rearms == 0, "direct session must ignore _proxy_reset.json")
-
+  // A matching session digest cannot authorize the old transport, even mid-turn.
+  debug_assert(write_who(runners, id, me, direct_spec, "sig").is_ok(), "record identity")
+  write_meta(",\"program\":\"stillfail-station-pion\",\"args\":[\"agy-upstream-proxy\",\"--\",\"agy\",\"acp\"]")
+  debug_assert(!runs_as(runners, id, direct_spec, "sig", allow_stale=true), "reject the old proxy before checking the digest")
+  write_meta(",\"program\":\"agy\",\"args\":[\"acp\"]")
+  debug_assert(runs_as(runners, id, direct_spec, "sig"), "accept the direct replacement")
   let _ = (station_jobs::sys_fs().remove_dir_all)(runners)
 }
 
@@ -346,10 +310,7 @@ test "a session's warm process is kept for the settings it was started for" {
   debug_assert(warm_signature(station_drivers::RuntimeKind::Dsh, row) != warm_signature(station_drivers::RuntimeKind::Dsh, other), "dsh: another model")
   debug_assert(warm_signature(station_drivers::RuntimeKind::Claude, row) != warm_signature(station_drivers::RuntimeKind::Claude, other), "claude: another model")
   debug_assert(warm_signature(station_drivers::RuntimeKind::Claude, row, claude_artifacts=true) != warm_signature(station_drivers::RuntimeKind::Claude, row, claude_artifacts=false), "claude: claudeArtifacts flip")
-  // (Antigravity CLI's model is set in its running process; flipping agyFastReset proxy mode evicts the warm process)
   debug_assert(warm_signature(station_drivers::RuntimeKind::Agy, row) == warm_signature(station_drivers::RuntimeKind::Agy, other), "agy: the same process")
-  debug_assert(warm_signature(station_drivers::RuntimeKind::Agy, row) == warm_signature(station_drivers::RuntimeKind::Agy, row, agy_proxied=false), "agy: default off signature unchanged")
-  debug_assert(warm_signature(station_drivers::RuntimeKind::Agy, row, agy_proxied=false) != warm_signature(station_drivers::RuntimeKind::Agy, row, agy_proxied=true), "agy: agyFastReset proxy flip")
   debug_assert(warm_signature(station_drivers::RuntimeKind::Claude, row, agent_env=[("HTTPS_PROXY","http://a")]) != warm_signature(station_drivers::RuntimeKind::Claude, row, agent_env=[("HTTPS_PROXY","http://b")]), "the agents' variables changed: another process")
   debug_assert(warm_signature(station_drivers::RuntimeKind::Dsh, row) == warm_signature(station_drivers::RuntimeKind::Dsh, row, agent_env=[]), "none set: as before")
 }
@@ -366,8 +327,9 @@ test "snapshot tools 优先于 env STILLFAIL_PEER_HTTP: a turn's tools are lost 
   debug_assert(!tools_moved(snap(""), None, here) && !tools_moved("not json", Some([]), here), "told nowhere: not lost")
 }
 
-test "evict_idle_runner cancels idle warm runner without dropping pending notices" {
-  let dir = "/tmp/sf-evict-idle-runner-" + host_shim::wall_ms().to_string()
+test "evict_idle_runner cancels idle warm runner without dropping pending notices" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-evict-idle-runner-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   let skey = "chat:agy-toggle-notice"
@@ -384,22 +346,23 @@ test "evict_idle_runner cancels idle warm runner without dropping pending notice
   let req_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
   let req_box = match req_r { Ok(m) => m; Err(e) => panic(e) }
   let owner = TurnOwner::{
+    runners_stop: host_runtime::CancelToken::new(),
     signin_values: Map::new(), memory: None, moves: None, mcp: None, opener: None, remote_live: None,
     cmft: CmftState::new(), tiers: TierWaits::new(), told: None, site_instructions: "",
     rooms: RoomUses::new(), inbox_changed: false, assets: "",
-    notices: InboxNotices::new(), failed_input: Map::new(), quota_generation: Map::new(),
+    notices: InboxNotices::new(), status_procs: None, failed_input: Map::new(), quota_generation: Map::new(),
     warm: Map::new(), left: Map::new(), warm_count: 0, warm_grace: 0L, accounts: Map::new(),
     events: ev_box, active: Map::new(), box: req_box, data: dir, port: 0,
     nudging: Map::new(), asked_to_name: Map::new(), stopping: Map::new(),clearing: Map::new(),switching: Map::new(),waited: Map::new(), suspending: Map::new(), progress_reminded: Map::new(), active_progress: Map::new(),
-    interrupted: Map::new(), read_back: Map::new(), long_chat_pending: Map::new(), hooks: None, waiting: Map::new(), archived: [],
+    interrupted: Map::new(), read_back: Map::new(), afresh_pending: Map::new(), long_chat_pending: Map::new(), hooks: None, waiting: Map::new(), archived: [],
     borrow: Borrowing::new(None), comma_bridge: host_connects::CommaBridge::new(),
     group_bridge: host_connects::GroupBridge::new(), owner_active: OwnerActivity::new(),
     tar_waiters: Map::new(), tar_lock_waiters: Map::new(), next_tar_id: usage_shell_id + 1L,
     stop: host_runtime::CancelToken::new(), copies: None, once: host_mesh::OnceBook::new(),
     names: Map::new(),
     connect_bots: Map::new(), people: None,
-    projects_told: Map::new(),
-    failover: FailoverState::new(), chat_made: None, model_servers: ModelServersHub::new(),
+    tags_told: Map::new(),
+    failover: FailoverState::new(), chat_made: None, sayer: None, model_servers: ModelServersHub::new(), said_turns: Map::new(), device_tunnels: LocalDeviceTunnels::new(), link: LinkRooms::new(), retries: SessionRetries::new(),
   }
   debug_assert(owner.notices.push(db, skey, "pending job notice", 1000L) is Ok(true), "queue notice")
   let wbox_r : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(2)
@@ -409,7 +372,7 @@ test "evict_idle_runner cancels idle warm runner without dropping pending notice
     id: station_drivers::runner_id(station_drivers::RuntimeKind::Agy, skey),
     stamp: "st-1", signature: "sig", box: wbox, stop: wstop,
     leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1),
-    idle_at: 1000L, no_local_tools: false, lease: None,
+    idle_at: 1000L, holding_background: false, no_local_tools: false, lease: None,
   })
   evict_idle_runner(owner, skey)
   debug_assert(host_runtime::cancelled(wstop), "evict_idle_runner must cancel idle warm runner")
@@ -418,7 +381,8 @@ test "evict_idle_runner cancels idle warm runner without dropping pending notice
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(tools-reach): legacy Claude argv --mcp-config recovery via adopt_turn::left_turn_tools_lost, runner args, and proc_said(pid, 2)" {
+test "parity(tools-reach): legacy Claude argv --mcp-config recovery via adopt_turn::left_turn_tools_lost, runner args, and proc_said(pid, 2)" (w : World) {
+  station_sys::set_world(w)
   let here = "http://127.0.0.1:4100/mcp"
   let there = "http://127.0.0.1:12671/mcp"
   let mk_cfg = fn(name : String, url : String) -> String {

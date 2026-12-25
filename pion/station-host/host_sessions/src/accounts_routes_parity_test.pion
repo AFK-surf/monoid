@@ -30,6 +30,7 @@ fn ar_make_door(data : String) -> (ProfileDoor, sql_db::Db) {
   let mbox = match mbox_r { Ok(m) => m; Err(e) => panic(e) }
   let pool = WaitPool::new(1, 16)
   let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic("db: " + e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   let _ = db.exec(
     "CREATE TABLE IF NOT EXISTS profile_status (profile TEXT PRIMARY KEY, check_json TEXT, checked_at INTEGER, quota_json TEXT, quota_at INTEGER); CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, profile TEXT, runtime TEXT, archived_at INTEGER);",
   )
@@ -44,14 +45,15 @@ fn ar_make_door(data : String) -> (ProfileDoor, sql_db::Db) {
 }
 
 fn ar_ask(method : String, path : String, body : String, role : String) -> host_mesh::MemberAsk {
-  let viewer = host_mesh::Viewer::{
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     sub: "u-1", email: "lin@example.com", name: "Lin", role: role,
     workspace: "ws-1", home: true, device: "d-1", lock_base: None, lock_proof: None,
   }
   host_mesh::MemberAsk::new(viewer, method, path, "{}", body, 1L, host_mesh::PlaneInbox::new())
 }
 
-test "parity(accounts-routes): apply_quota_checked strips recheck, triggers check once when ok, and recovers check on later ok quota" {
+test "parity(accounts-routes): apply_quota_checked strips recheck, triggers check once when ok, and recovers check on later ok quota" (w : World) {
+  station_sys::set_world(w)
   let root = ar_scratch("recheck")
   let prof = base_codec::json_obj([
     ("id", base_codec::json_str("cc")),
@@ -98,7 +100,8 @@ test "parity(accounts-routes): apply_quota_checked strips recheck, triggers chec
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "parity(accounts-routes): subscription Pro <-> Free plan switching triggers recheck via modelsPlan and filters view without editing config.json" {
+test "parity(accounts-routes): subscription Pro <-> Free plan switching triggers recheck via modelsPlan and filters view without editing config.json" (w : World) {
+  station_sys::set_world(w)
   let root = ar_scratch("plan")
   let prof = base_codec::json_obj([
     ("id", base_codec::json_str("cx")),
@@ -171,17 +174,18 @@ fn ar_update_config_local(data : String, f : (Array[(String, base_codec::Json)])
   let changed = f(fields)?
   if changed {
     let raw = base_codec::json_stringify(base_codec::json_obj(fields))
-    if !station_sys::write_file_atomic(data + "/config.json", raw.to_bytes(), mode=384) {
+    if !station_sys::write_file_mode(data + "/config.json", raw.to_bytes(), 384, false) {
       return Err("write config.json failed")
     }
   }
   Ok(())
 }
 
-test "parity(accounts-routes): PUT /profiles/:id disabledModels validation, addModel, view filtering, and decision-capability re-probe" {
+test "parity(accounts-routes): PUT /profiles/:id disabledModels validation, addModel, view filtering, and decision-capability re-probe" (w : World) {
+  station_sys::set_world(w)
   let root = ar_scratch("disabled")
   let cfg_json = "{\"profiles\":[{\"id\":\"p1\",\"name\":\"Claude 1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"access\":{\"kind\":\"subscription\"}},{\"id\":\"p2\",\"name\":\"Claude 2\",\"runtime\":\"claude\",\"home\":\"homes/p2\",\"access\":{\"kind\":\"subscription\"}},{\"id\":\"ds\",\"name\":\"DeepSeek\",\"home\":\"homes/ds\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"deepseek\",\"key\":\"sk-test\"}}],\"connects\":[]}"
-  ar_must(station_sys::write_file_atomic(root + "/config.json", cfg_json.to_bytes(), mode=384), "write config.json")
+  ar_must(station_sys::write_file_mode(root + "/config.json", cfg_json.to_bytes(), 384, false), "write config.json")
   let (door, db) = ar_make_door(root)
   let now = 1800000000000L
   let claude_chk = base_codec::json_obj([("state", base_codec::json_str("ok")), ("models", base_codec::json_arr([base_codec::json_str("claude-opus-5-5"), base_codec::json_str("claude-sonnet-5")]))])
@@ -302,7 +306,7 @@ test "parity(accounts-routes): PUT /profiles/:id disabledModels validation, addM
     ("shared", base_codec::json_obj([("host", base_codec::json_str("station-host-1"))])),
   ])
   let bor_cfg = base_codec::json_stringify(base_codec::json_obj([("profiles", base_codec::json_arr([borrowed_prof]))]))
-  ar_must(station_sys::write_file_atomic(root + "/config.json", bor_cfg.to_bytes(), mode=384), "write borrowed config")
+  ar_must(station_sys::write_file_mode(root + "/config.json", bor_cfg.to_bytes(), 384, false), "write borrowed config")
   let prev_bor_t = door.tokens.checks.get("bor1").unwrap_or(0L)
   ar_must(do_put("bor1", "{\"enabled\":true}").is_none(), "borrowed PUT {enabled:true} succeeds")
   ar_must(door.tokens.checks.get("bor1").unwrap_or(0L) > prev_bor_t, "borrowed PUT {enabled:true} triggered host check")
@@ -311,7 +315,8 @@ test "parity(accounts-routes): PUT /profiles/:id disabledModels validation, addM
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "parity(accounts-routes): devices asking a profile's check while one is under way share it; one asked after it is answered checks again" {
+test "parity(accounts-routes): devices asking a profile's check while one is under way share it; one asked after it is answered checks again" (w : World) {
+  station_sys::set_world(w)
   let root = ar_scratch("check-share")
   let (door, db) = ar_make_door(root)
   let p = base_codec::json_obj([
@@ -345,65 +350,124 @@ test "parity(accounts-routes): devices asking a profile's check while one is und
   // Another body (a station's own recheck) never joins a device's check.
   ar_must(door.ask_check(db, "ak", p, base_codec::json_obj([("recheck", base_codec::json_bool(true))]), ar_ask("POST", "/profiles/ak/check", "{}", "owner")).is_none(), "answered later")
   ar_must(queued().length() == 1, "a check asked otherwise is its own")
+  let manual = base_codec::json_obj([("byPerson", base_codec::json_bool(true))])
+  for role in ["member", "admin", "owner"] {
+    ar_must(door.ask_check(db, "ak", p, manual, ar_ask("POST", "/profiles/ak/check", base_codec::json_stringify(manual), role)).is_none(), "manual check queued")
+  }
+  ar_must(queued().length() == 2, "only the two managers share the decision retry")
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "parity(accounts-routes): a signed-out allowance answer asks a check only as it is applied: not one passed by, not one a restricted block keeps out" {
+test "parity(accounts-routes): a signed-out allowance answer asks a check only as it is applied: not one passed by, not one a restricted block keeps out (Claude subscription)" (w : World) {
+  station_sys::set_world(w)
   let root = ar_scratch("stale")
   let prof = base_codec::json_obj([
-    ("id", base_codec::json_str("cx")),
-    ("runtime", base_codec::json_str("codex")),
-    ("home", base_codec::json_str("homes/cx")),
+    ("id", base_codec::json_str("cc")),
+    ("runtime", base_codec::json_str("claude")),
+    ("home", base_codec::json_str("homes/cc")),
     ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
   ])
   let (door, db) = ar_make_door(root)
   let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
   let now = 1800000000000L
-  keep_checked_at(db, "cx", base_codec::json_obj([("state", base_codec::json_str("ok")), ("models", base_codec::json_arr([base_codec::json_str("gpt-6.2-astra")]))]), "", false, now)
+  keep_checked_at(db, "cc", base_codec::json_obj([("state", base_codec::json_str("ok")), ("models", base_codec::json_arr([base_codec::json_str("claude-opus-5-5")]))]), "", false, now)
   let over = "{\"state\":\"unavailable\",\"windows\":[],\"signedOut\":true}"
   // A restricted block standing: a background reading's answer, current, is not applied, and asks nothing.
-  let _ = db.run("INSERT INTO profile_status(profile,quota_json) VALUES('cx',?1) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json", [base_codec::json_str("{\"state\":\"blocked\",\"restricted\":true,\"windows\":[]}")])
+  let _ = db.run("INSERT INTO profile_status(profile,quota_json) VALUES('cc',?1) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json", [base_codec::json_str("{\"state\":\"blocked\",\"restricted\":true,\"windows\":[]}")])
   for i in 0..<2 {
-    let (t_bg, _) = door.tokens.begin_quota("cx")
-    let (prev_bg, _) = status_of(db, "cx")
-    let (applied_bg, _, _) = door.apply_quota_checked(db, "cx", over, now + 500L + i.to_int64(), t_bg, 1L, Some(prof), None, words)
+    let (t_bg, _) = door.tokens.begin_quota("cc")
+    let (prev_bg, _) = status_of(db, "cc")
+    let (applied_bg, _, _) = door.apply_quota_checked(db, "cc", over, now + 500L + i.to_int64(), t_bg, 1L, Some(prof), None, words)
     ar_must(!applied_bg, "the restricted block stands")
-    ar_must(!door.recheck_quota_over(db, "cx", over, applied_bg, prev_bg, Some(prof)), "a kept-out answer asks no check")
+    ar_must(!door.recheck_quota_over(db, "cc", over, applied_bg, prev_bg, Some(prof)), "a kept-out answer asks no check")
   }
-  ar_must(door.tokens.checks.get("cx").is_none(), "no check begun under the block")
-  let _ = db.run("UPDATE profile_status SET quota_json=NULL WHERE profile='cx'", [])
+  ar_must(door.tokens.checks.get("cc").is_none(), "no check begun under the block")
+  let _ = db.run("UPDATE profile_status SET quota_json=NULL WHERE profile='cc'", [])
   // Two readings under way; the older answers last-asked-first: it is passed by.
-  let (t_old, _) = door.tokens.begin_quota("cx")
-  let (t_new, _) = door.tokens.begin_quota("cx")
-  let (prev_old, _) = status_of(db, "cx")
-  let (applied_old, _, _) = door.apply_quota_checked(db, "cx", over, now + 1000L, t_old, 1L, Some(prof), None, words)
+  let (t_old, _) = door.tokens.begin_quota("cc")
+  let (t_new, _) = door.tokens.begin_quota("cc")
+  let (prev_old, _) = status_of(db, "cc")
+  let (applied_old, _, _) = door.apply_quota_checked(db, "cc", over, now + 1000L, t_old, 1L, Some(prof), None, words)
   ar_must(!applied_old, "the older reading is passed by")
-  ar_must(!door.recheck_quota_over(db, "cx", over, applied_old, prev_old, Some(prof)), "a passed-by answer asks no check")
-  ar_must(door.tokens.checks.get("cx").is_none(), "no check begun")
-  ar_must(field(status_of(db, "cx").0.unwrap_or(base_codec::json_null()), "state") == "ok", "the kept check unchanged")
-  // The current one: said to sign in (codexRevoked), checked again once.
-  let (prev_new, _) = status_of(db, "cx")
-  let (applied_new, _, _) = door.apply_quota_checked(db, "cx", over, now + 2000L, t_new, 1L, Some(prof), None, words)
-  ar_must(door.recheck_quota_over(db, "cx", over, applied_new, prev_new, Some(prof)), "the current answer asks the check")
-  let first = door.tokens.checks.get("cx").unwrap_or(0L)
+  ar_must(!door.recheck_quota_over(db, "cc", over, applied_old, prev_old, Some(prof)), "a passed-by answer asks no check")
+  ar_must(door.tokens.checks.get("cc").is_none(), "no check begun")
+  ar_must(field(status_of(db, "cc").0.unwrap_or(base_codec::json_null()), "state") == "ok", "the kept check unchanged")
+  // The current one: said to sign in, checked again once.
+  let (prev_new, _) = status_of(db, "cc")
+  let (applied_new, _, _) = door.apply_quota_checked(db, "cc", over, now + 2000L, t_new, 1L, Some(prof), None, words)
+  ar_must(door.recheck_quota_over(db, "cc", over, applied_new, prev_new, Some(prof)), "the current answer asks the check")
+  let first = door.tokens.checks.get("cc").unwrap_or(0L)
   ar_must(first > 0L, "one check begun")
-  let kept = status_of(db, "cx").0.unwrap_or(base_codec::json_null())
-  ar_must(field(kept, "state") == "login" && prop(kept, "codexRevoked") is Bool(true), "said to sign in, codexRevoked: " + base_codec::json_stringify(kept))
+  let kept = status_of(db, "cc").0.unwrap_or(base_codec::json_null())
+  ar_must(field(kept, "state") == "login" && !(prop(kept, "codexRevoked") is Bool(true)), "said to sign in, no codexRevoked: " + base_codec::json_stringify(kept))
   // Read again: said already, no check.
-  let (t_again, _) = door.tokens.begin_quota("cx")
-  let (prev_again, _) = status_of(db, "cx")
-  let (applied_again, _, _) = door.apply_quota_checked(db, "cx", over, now + 3000L, t_again, 1L, Some(prof), None, words)
-  ar_must(!door.recheck_quota_over(db, "cx", over, applied_again, prev_again, Some(prof)), "said already: no check")
-  ar_must(door.tokens.checks.get("cx").unwrap_or(0L) == first, "still the one check")
+  let (t_again, _) = door.tokens.begin_quota("cc")
+  let (prev_again, _) = status_of(db, "cc")
+  let (applied_again, _, _) = door.apply_quota_checked(db, "cc", over, now + 3000L, t_again, 1L, Some(prof), None, words)
+  ar_must(!door.recheck_quota_over(db, "cc", over, applied_again, prev_again, Some(prof)), "said already: no check")
+  ar_must(door.tokens.checks.get("cc").unwrap_or(0L) == first, "still the one check")
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "parity(accounts-routes): model deltas keep 334 entries, reject overflow and merge distinct devices" {
+test "parity(accounts-routes): a signed-out Codex or Agy subscription is said to sign in and never checked again" (w : World) {
+  station_sys::set_world(w)
+  let root = ar_scratch("noretry")
+  let (door, db) = ar_make_door(root)
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let now = 1800000000000L
+  let over = "{\"state\":\"unavailable\",\"windows\":[],\"signedOut\":true}"
+  for c in [("cx", "codex", "gpt-6.2-astra"), ("ag", "agy", "gemini-4-neon")] {
+    let (id, rt, model) = c
+    let prof = base_codec::json_obj([
+      ("id", base_codec::json_str(id)),
+      ("runtime", base_codec::json_str(rt)),
+      ("home", base_codec::json_str("homes/" + id)),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+    ])
+    keep_checked_at(db, id, base_codec::json_obj([("state", base_codec::json_str("ok")), ("models", base_codec::json_arr([base_codec::json_str(model)]))]), "", false, now)
+    for i in 0..<2 {
+      let (t, _) = door.tokens.begin_quota(id)
+      let (prev, _) = status_of(db, id)
+      let (applied, _, _) = door.apply_quota_checked(db, id, over, now + 1000L * (i + 1).to_int64(), t, 1L, Some(prof), None, words)
+      if i == 0 { ar_must(applied, rt + ": the signed-out answer is applied") }
+      ar_must(!door.recheck_quota_over(db, id, over, applied, prev, Some(prof)), rt + ": a signed-out subscription asks no check")
+      ar_must(door.tokens.checks.get(id).is_none(), rt + ": no check begun")
+      let kept = status_of(db, id).0.unwrap_or(base_codec::json_null())
+      ar_must(field(kept, "state") == "login", rt + ": said to sign in: " + base_codec::json_stringify(kept))
+      ar_must((prop(kept, "codexRevoked") is Bool(true)) == (rt == "codex"), rt + ": codexRevoked only on Codex: " + base_codec::json_stringify(kept))
+      ar_must(base_codec::json_stringify(prop(kept, "models")) == base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(model)])), rt + ": models kept: " + base_codec::json_stringify(kept))
+    }
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "older Google profiles load and edits discard the retired proxy preference" (w : World) {
+  station_sys::set_world(w)
+  let root = ar_scratch("legacy-google")
+  let cfg = "{\"profiles\":[{\"id\":\"ag\",\"runtime\":\"agy\",\"enabled\":false,\"home\":\"homes/ag\",\"access\":{\"kind\":\"subscription\"},\"agyFastReset\":true}],\"connects\":[]}"
+  ar_must(station_sys::write_file_mode(root + "/config.json", cfg.to_bytes(), 384, false), "write config")
+  let (door, db) = ar_make_door(root)
+  for body in ["{\"name\":\"Google\"}", "{\"agyFastReset\":true}", "{\"agyFastReset\":false}"] {
+    let before = config_profile_local(root, "ag")
+    ar_must(before.is_some(), "load existing profile")
+    let ask = ar_ask("PUT", "/profiles/ag", body, "owner")
+    let reply = door.edit_profile_with(before, fn(f) { ar_update_config_local(root, f) }, "ag", ask, fn() { OverviewBuild::Ready(base_codec::json_obj([])) })
+    ar_must(reply.is_none(), "accept edit " + body)
+    let saved = config_profile_local(root, "ag").unwrap_or(base_codec::Json::Null)
+    ar_must(field(saved, "id") == "ag" && base_codec::json_get(saved, "agyFastReset").is_none(), "drop old preference")
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "parity(accounts-routes): model deltas keep 334 entries, reject overflow and merge distinct devices" (w : World) {
+  station_sys::set_world(w)
   let root = ar_scratch("model-delta")
   let cfg = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"enabled\":false,\"home\":\"homes/p1\",\"access\":{\"kind\":\"subscription\"}}],\"connects\":[]}"
-  if !station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes(), mode=384) { panic("write config.json") }
+  if !station_sys::write_file_mode(root + "/config.json", cfg.to_bytes(), 384, false) { panic("write config.json") }
   let (door, db) = ar_make_door(root)
   let before = config_profile_local(root, "p1")
   let put = fn(body : base_codec::Json) -> Int {
@@ -475,4 +539,170 @@ test "allowlist policy snapshots the selections of discovered Devin Fusion pairs
   if string_items(prop(snap, "allowedModels")) != ["claude-opus-5-5", "fusion-claude-opus-5-5-sidekick-gpt-6-astra"] {
     panic("the checked pair that was off must stay off")
   }
+}
+
+test "parity(accounts-routes): devices asking a profile during a decision retry share the manager's ticket" (w : World) {
+  station_sys::set_world(w)
+  let root = ar_scratch("retry-order")
+  let (door, db) = ar_make_door(root)
+  let profile = fn(name : String) -> base_codec::Json {
+    base_codec::json_obj([("id",base_codec::json_str("ak")),("name",base_codec::json_str(name)),("home",base_codec::json_str("homes/ak"))])
+  }
+  let ask = fn(role : String, manual : Bool, recheck : Bool, name : String) -> Unit {
+    let body = base_codec::json_obj([("byPerson",base_codec::json_bool(manual)),("recheck",base_codec::json_bool(recheck))])
+    ar_must(door.ask_check(db,"ak",profile(name),body,ar_ask("POST","/profiles/ak/check",base_codec::json_stringify(body),role)).is_none(),"queued")
+  }
+  let take = fn(retry : Bool) -> (Int64,Int64) {
+    match door.pool.queue.try_recv() {
+      Ok(Some(Job::Profile(job))) => {
+        let _ = door.pool.held.fetch_add(-1)
+        match job.work {
+          CheckAny(_,_,_,ticket,_,_,flag) | CheckAnyByPerson(_,_,_,ticket,_,_,flag) => {
+            ar_must(flag == retry,"only a manager's manual retry may probe")
+            (job.ask,ticket)
+          }
+          _ => panic("not a check")
+        }
+      }
+      _ => panic("expected one check")
+    }
+  }
+  let result = fn(state : String) -> base_codec::Json {
+    base_codec::json_obj([("state",base_codec::json_str("ok")),("decision",base_codec::json_obj([("state",base_codec::json_str(state))]))])
+  }
+  // A test has no World. Use Checked's actual ticket guard and database writer.
+  let finish = fn(job : (Int64,Int64), state : String, waiting : Int) -> Unit {
+    let (token,ticket) = job
+    ar_must(door.asker(token).is_some(),"original asker")
+    ar_must(door.tokens.check_followers(token).length() == waiting,"shared answer")
+    if door.checked_stale_or_missing(db,"ak",ticket,"homes/ak",false,100L).is_none() {
+      keep_checked_at(db,"ak",result(state),"",false,100L)
+    }
+  }
+  let ready = fn() -> Bool {
+    let (kept,_) = status_of(db,"ak")
+    field(prop(kept.unwrap_or(base_codec::json_null()),"decision"),"state") == "ready"
+  }
+  for recheck in [true,false] {
+    keep_checked_at(db,"ak",result("unavailable"),"",false,90L)
+    ask("admin",true,recheck,"a")
+    let manager = take(true)
+    let before = door.tokens.tickets
+    ask("owner",true,!recheck,"a")
+    ask("member",true,true,"a")
+    ask("member",false,false,"a")
+    ar_must(door.tokens.tickets == before,"followers start no check")
+    finish(manager,"ready",3)
+    ar_must(ready(),"manager's answer kept")
+    ask("owner",recheck,true,"a")
+    finish(take(false),"ready",0)
+  }
+  for older_first in [true,false] {
+    keep_checked_at(db,"ak",result("unavailable"),"",false,90L)
+    ask("member",older_first,true,"a")
+    let member = take(false)
+    ask("owner",true,false,"a")
+    let manager = take(true)
+    if older_first { finish(member,"unavailable",0) }
+    finish(manager,"ready",0)
+    if !older_first { finish(member,"unavailable",0) }
+    ar_must(ready(),"newer manager's result wins either order")
+  }
+  for login in [true,false] {
+    keep_checked_at(db,"ak",result("unavailable"),"",false,90L)
+    ask("owner",true,false,"a")
+    let old = take(true)
+    if login { let _ = door.tokens.bump_login_generation("ak") }
+    ask("member",false,false,if login { "a" } else { "b" })
+    finish(take(false),"unavailable",0)
+    finish(old,"ready",0)
+    ar_must(!ready(),"another profile or login never inherits the old retry")
+  }
+  ar_must(door.tokens.check_asked.length() == 0,"all keys released")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "parity(accounts-routes): unknown env and subscription checks get a decision, login and failed checks lose a cached ready result" (w : World) {
+  station_sys::set_world(w)
+  let root = ar_scratch("decision-state")
+  let env = base_codec::json_obj([
+    ("runtime", base_codec::json_str("codex")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("env"))])),
+    ("env", base_codec::json_obj([("OPENAI_API_KEY", base_codec::json_str("test-key"))])),
+  ])
+  let sub = base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))]))])
+  let check = fn(state : String) -> base_codec::Json { base_codec::json_obj([("state", base_codec::json_str(state))]) }
+  let discover = fn(p : base_codec::Json, c : base_codec::Json) -> base_codec::Json {
+    if field(c, "state") == "login" || field(c, "state") == "failed" { return check("unavailable") }
+    if decision_connection_fs(root, p).is_none() { return check("unsupported") }
+    base_codec::json_obj([
+      ("state", base_codec::json_str("ready")),
+      ("reason", base_codec::json_str("verified")),
+      ("fingerprint", base_codec::json_str(decision_fingerprint_fs(root, p))),
+    ])
+  }
+  let ready = attach_decision_to_check_with(root, env, check("unknown"), None, false, discover)
+  ar_must(field(prop(ready, "decision"), "state") == "ready", "unknown env check discovers its model")
+  let unsupported = attach_decision_to_check_with(root, sub, check("ok"), None, false, discover)
+  ar_must(field(prop(unsupported, "decision"), "state") == "unsupported", "subscription has no API access")
+  for state in ["login", "failed"] {
+    let fresh = attach_decision_to_check_with(root, env, check(state), Some(ready), false, discover)
+    ar_must(field(prop(fresh, "decision"), "state") == "unavailable", state + " must discard a cached capability")
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "parity(accounts-routes): Claude subscriptions share a Jev retry and keep the result across checks" (w : World) {
+  station_sys::set_world(w)
+  let root = ar_scratch("claude-jev")
+  let (door, db) = ar_make_door(root)
+  let p = sched_j("{\"id\":\"ak\",\"home\":\"homes/ak\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"env\":{\"JEV_API_KEY\":\"test-key\",\"TYPESAFE_BASE_URL\":\"http://127.0.0.1:1\"}}")
+  let ask = fn(role : String, manual : Bool) -> Unit {
+    let body = base_codec::json_obj([("byPerson",base_codec::json_bool(manual))])
+    ar_must(door.ask_check(db,"ak",p,body,ar_ask("POST","/profiles/ak/check",base_codec::json_stringify(body),role)).is_none(),"queued")
+  }
+  let mut probes = 0
+  let discover = fn(prof : base_codec::Json, _check : base_codec::Json) -> base_codec::Json {
+    probes += 1
+    base_codec::json_obj([
+      ("state",base_codec::json_str(if probes == 1 { "unavailable" } else { "ready" })),
+      ("reason",base_codec::json_str(if probes == 1 { "none_verified" } else { "found" })),
+      ("fingerprint",base_codec::json_str(decision_fingerprint_fs(root,prof))),
+    ])
+  }
+  let finish = fn(waiters : Int, expected : Int) -> Unit {
+    let job = match door.pool.queue.try_recv() {
+      Ok(Some(Job::Profile(j))) => j
+      _ => panic("expected a subscription check")
+    }
+    let _ = door.pool.held.fetch_add(-1)
+    match job.work {
+      Check(id,_,false,_,generation,prev,retry,_) => {
+        ar_must(generation == door.check_generation(id),"login generation preserved")
+        let before = if prev == "" { None } else { Some(sched_j(prev)) }
+        let c = attach_decision_to_check_with(root,p,sched_j("{\"state\":\"ok\"}"),before,retry,discover)
+        ar_must(probes == expected,"only the first check and a manager's retry probe Jev")
+        keep_checked_at(db,id,c,"",false,100L)
+      }
+      _ => panic("wrong check work")
+    }
+    ar_must(door.asker(job.ask).is_some(),"original asker")
+    ar_must(door.tokens.check_followers(job.ask).length() == waiters,"in-flight check shared")
+  }
+  ask("member",false)
+  finish(0,1)
+  ask("member",true)
+  finish(0,1)
+  ask("admin",true)
+  ask("member",false)
+  ask("owner",true)
+  finish(2,2)
+  ask("owner",true)
+  finish(0,2)
+  ask("member",false)
+  ask("member",false)
+  finish(1,2)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }

@@ -26,6 +26,7 @@ fn tct_must(cond : Bool, msg : String) -> Unit {
 
 /// A core whose station answers each path as `replies` says (status, body), what it asked noted; anything else 404.
 fn tct_open(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, replies : Map[String, (Int, String)], asked : Array[String]) -> ClientCore {
+  s.seed_empty_account(name)
   let h = match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("open: " + e.message)

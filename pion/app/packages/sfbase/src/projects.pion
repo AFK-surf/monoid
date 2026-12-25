@@ -6,43 +6,10 @@ import "signals"
 import "utf16"
 import "view"
 
-// Workspace chat classification foundation (PR 3 Step 0):
-// - 3-state capability probe (`ProjectsCap`) reading ONLY fixed-params `chats_topic(src, ws)` (cycle-free)
-// - Workspace list grouping preference (`prefs.listGroups`) with optimistic override & rollback
-// - Per-workspace in-memory list filters (`ProjectFilter`, `tag`) and group collapse state
-// - Client-side validation matching `station/src/store/rows.ts:129-134`
-// - Park-safe paginated chains (`ProjectListChain`, `TagListChain`, `ProjectDetailChain`) bound to `View::on_rest`
-// - 6 command wrappers: `chat_classify`, `proposal_resolve`, `preset_set_project`,
-//   `project_update_info`, `project_rename`, `project_merge`
-
-///|
-/// Workspace `projects` feature capability, derived strictly from fixed-params `chats_topic(src, ws)` ("all", time mode).
-
-#derive(Eq)
-pub enum ProjectsCap {
-  Unknown
-  On
-  Off
-}
-
-///|
-/// Project filter applied to a workspace's chat list or board (in-memory per workspace).
-
-#derive(Eq)
-pub enum ProjectFilter {
-  All
-  Unclassified
-  Named(String)
-}
-
-///|
-/// Unified chat list query combining list tab filter, optional project grouping, and optional unread/project/tag filters.
-
 #derive(Eq)
 pub struct ListQuery {
   pub filter : String
   pub group_by : String
-  pub project : ProjectFilter
   pub tag : Option[String]
   pub unread : Bool
 }
@@ -50,25 +17,8 @@ pub struct ListQuery {
 ///|
 /// Default time-mode unfiltered list query for `filter`.
 pub fn default_list_query(filter : String) -> ListQuery {
-  ListQuery::{ filter: filter, group_by: "", project: ProjectFilter::All, tag: Option::None, unread: false }
+  ListQuery::{ filter: filter, group_by: "", tag: None, unread: false }
 }
-
-///|
-/// Independent reactive ticks for in-memory project UI state so clicking a proposal never wakes list filters or collapse.
-// kept across runs: reset to 0 in projects_reset (pages.mbt reset)
-// moved to 00_init_order.pion: projects_filter_tick
-
-///|
-// kept across runs: reset to 0 in projects_reset (pages.mbt reset)
-// moved to 00_init_order.pion: projects_collapse_tick
-
-///|
-// kept across runs: reset to 0 in projects_reset (pages.mbt reset)
-// moved to 00_init_order.pion: projects_proposal_tick
-
-///|
-// kept across runs: reset to 0 in projects_reset (pages.mbt reset)
-// moved to 00_init_order.pion: projects_prefs_tick
 
 ///|
 fn bump_filter_tick() -> Unit {
@@ -81,37 +31,10 @@ fn bump_collapse_tick() -> Unit {
 }
 
 ///|
-fn bump_proposal_tick() -> Unit {
-  projects_proposal_tick.set(projects_proposal_tick.untracked() + 1)
-}
-
-///|
 fn bump_prefs_tick() -> Unit {
   projects_prefs_tick.set(projects_prefs_tick.untracked() + 1)
 }
 
-///|
-/// Optimistic `listGroups` override per workspace: `(value, generation, settled)`.
-// kept across runs: cleared by projects_reset (pages.mbt reset)
-// moved to 00_init_order.pion: list_group_overrides
-
-///|
-// kept across runs: reset to 0 in projects_reset (pages.mbt reset)
-// moved to 00_init_order.pion: list_group_gen_seq
-
-///|
-// kept across runs: cleared by projects_reset (pages.mbt reset)
-// moved to 00_init_order.pion: project_filters
-
-///|
-// kept across runs: cleared by projects_reset (pages.mbt reset)
-// moved to 00_init_order.pion: tag_filters
-
-///|
-// kept across runs: cleared by projects_reset (pages.mbt reset)
-// moved to 00_init_order.pion: unread_filters
-
-///|
 /// Serialized per-workspace group collapse state (`prefs.groupCollapsed[ws]`), matching `client/core-ts/src/prefs.ts`:
 /// `def` = default collapsed for all groups (including groups loaded later via `near_foot`);
 /// `exc` = sorted deduplicated exception group keys whose collapsed state is `!def`.
@@ -165,9 +88,6 @@ struct CollapseState {
 ///|
 /// Reset all in-memory classification UI state, optimistic overrides, and pending queues.
 pub fn projects_reset() -> Unit {
-  list_group_overrides.clear()
-  list_group_gen_seq.v = 0
-  project_filters.clear()
   tag_filters.clear()
   unread_filters.clear()
   scope_chosen.clear()
@@ -181,139 +101,36 @@ pub fn projects_reset() -> Unit {
   grouped_collapse_hooks.clear()
   grouped_collapse_hook_seq.v = 0
   grouped_collapse_hooks_tick.set(0)
+  projects_filter_tick.set(0)
+  projects_collapse_tick.set(0)
+  projects_prefs_tick.set(0)
   classify_queues.clear()
   classify_inflight.clear()
   classify_desired_tags.clear()
   classify_tag_visits.clear()
   classify_visit_seq.v = 0
-  proposal_pending.clear()
-  proposal_optimistic.clear()
-  projects_filter_tick.set(0)
-  projects_collapse_tick.set(0)
-  projects_proposal_tick.set(0)
-  projects_prefs_tick.set(0)
-}
-
-// ── Capability & List Grouping Preference ──
-
-///|
-/// 3-state capability probe reading ONLY from fixed-params `"all"` time-mode `chats_topic(src, ws)`.
-/// Never reads `list_group_by` or filtered `chats_of_query`, breaking any potential subscription cycle.
-pub fn projects_cap(src : Source, ws : String) -> ProjectsCap {
-  if ws == "" {
-    return ProjectsCap::Off
-  }
-  let t = chats_topic(src, ws)
-  match t.value {
-    v if (match v { Some(codec::Json::Object(_)) => true, _ => false }) => if settings::flag(v, "projects") { ProjectsCap::On } else { ProjectsCap::Off }
-    _ => .Unknown
-  }
+  folders_reset()
 }
 
 ///|
-/// True iff this workspace has at least one non-rig station advertising the `projects` feature.
-pub fn workspace_projects_on(src : Source, ws : String) -> Bool {
-  projects_cap(src, ws) == On
+/// The Arc sidebar's list of `filter`: its pinned chats and its folders mixed at its top, what is not sorted yet below
+/// them (`groupBy: "arc"`), the one list the sidebar and Home show.
+pub fn arc_list_query(filter : String) -> ListQuery {
+  ListQuery::{ ..default_list_query(filter), group_by: "arc" }
 }
 
 ///|
-/// True iff this workspace has at least one online, non-rig, non-viewer station advertising `projects`.
-pub fn workspace_projects_writable(src : Source, ws : String) -> Bool {
-  if ws == "" {
-    return false
-  }
-  let t = chats_topic(src, ws)
-  match t.value {
-    v if (match v { Some(codec::Json::Object(_)) => true, _ => false }) => settings::flag(v, "projectsWritable")
-    _ => false
-  }
+/// Whether list query `q` is grouped (Arc sidebar).
+pub fn query_grouped(q : ListQuery) -> Bool {
+  q.group_by == "arc"
 }
-
-///|
-/// Active list grouping mode for workspace `ws`: `"project"` or `""` (time mode).
-/// Returns `""` whenever `projects_cap(src, ws) != On`.
-/// Unloads settled optimistic override once authoritative `prefs` matches it.
-pub fn list_group_by(src : Source, ws : String) -> String {
-  projects_prefs_tick.get() |> ignore
-  let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
-  let live = match settings::field(settings::field(prefs, "listGroups"), ws) {
-    Some(codec::Json::String("project")) => "project"
-    _ => ""
-  }
-  let raw = match collections::ordered_map_get_mapkey(list_group_overrides, ws) {
-    Some((g, _, settled)) => {
-      if settled && live == g {
-        list_group_overrides.remove(ws)
-      }
-      g
-    }
-    Option::None => live
-  }
-  // (the capability read only where the list is to be grouped: what reads the grouping all along (the app's root, as it
-  // keeps the list's query) holds no list of chats for it, told each station's change on every page)
-  if raw == "project" && projects_cap(src, ws) == On { "project" } else { "" }
-}
-
-///|
-/// Switch workspace `ws` list grouping (`""` for time mode, `"project"` for project grouping).
-/// Optimistically updates local override with monotonic generation and persists via `prefs.set`;
-/// rolls back + toasts on error only if no newer switch superseded this generation.
-pub fn set_list_group_by(src : Source, ws : String, group : String) -> Unit {
-  let next = if group == "project" { "project" } else { "" }
-  if list_group_by(src, ws) == next {
-    return
-  }
-  let prev = collections::ordered_map_get_mapkey(list_group_overrides, ws)
-  list_group_gen_seq.v += 1
-  let gen = list_group_gen_seq.v
-  list_group_overrides.set(ws, (next, gen, false))
-  bump_prefs_tick()
-  let patch_val : codec::Json = if next == "project" { codec::Json::String("project") } else { codec::Json::Null }
-  let body = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("listGroups", codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [(ws, patch_val)]; collections::ordered_map_from_array(entries) })))]; collections::ordered_map_from_array(pairs) }))
-  (src.call)("prefs.set", body, fn(res) {
-    match res {
-      Ok(_) =>
-      match collections::ordered_map_get_mapkey(list_group_overrides, ws) {
-        Some((g, cur_gen, _)) if cur_gen == gen => {
-          list_group_overrides.set(ws, (g, gen, true))
-          bump_prefs_tick()
-        }
-        _ => ()
-      }
-      Err(e) => {
-        match collections::ordered_map_get_mapkey(list_group_overrides, ws) {
-          Some((_, cur_gen, _)) if cur_gen == gen => {
-            match prev {
-              Some(p) => list_group_overrides.set(ws, p)
-              Option::None => list_group_overrides.remove(ws)
-            }
-            bump_prefs_tick()
-          }
-          _ => ()
-        }
-        let msg = settings::text(Some(e), "message")
-        toast_later(if msg != "" { msg } else { sf::t("web-main.projects.save_failed") })
-      }
-    }
-  })
-}
-
-// ── Per-Workspace Filter & Group Collapse State ──
-//
-// A workspace's list filters (its project, its tag, unread alone) are each window's own while it is open (shell_kept:
-// `list_scope_kept`), and kept on this device as last chosen (the core's `prefs.listScope`, by workspace): a window
-// opened afresh, or the app started again, shows the list as it was last filtered. What a window chose this run stands
-// over what the prefs say (`scope_chosen`), so a choice shows at once, before the core has kept it.
 
 ///|
 /// The source the prefs are read from and written to (the app's one core, said as a list's query is first made).
 // kept across runs: the source of the run, said again by each query
 // moved to 00_init_order.pion: scope_src
 
-///|
-/// What a workspace's `listScope` entry says, as the core keeps it (prefs.ts `listScopeOf`): its project filter, tag,
-/// unread alone; None while the prefs are not read yet (or there is no source to read them of).
-fn scope_kept_of(ws : String) -> Option[(ProjectFilter, Option[String], Bool)] {
+fn scope_kept_of(ws : String) -> Option[(Option[String], Bool)] {
   let src = match scope_src.v {
     Some(s) => s
     Option::None => return Option::None
@@ -322,7 +139,7 @@ fn scope_kept_of(ws : String) -> Option[(ProjectFilter, Option[String], Bool)] {
   if prefs is Option::None {
     return Option::None
   }
-  let none = (ProjectFilter::All, Option::None, false)
+  let none = (Option::None, false)
   let text = settings::text(settings::field(prefs, "listScope"), ws)
   if text == "" {
     return Some(none)
@@ -331,25 +148,19 @@ fn scope_kept_of(ws : String) -> Option[(ProjectFilter, Option[String], Bool)] {
     Ok(v) => Some(v)
     Err(_) => return Some(none)
   }
-  let p = settings::text(j, "p")
-  let project = if p != "" { ProjectFilter::Named(p) } else if settings::flag(j, "c") { ProjectFilter::Unclassified } else { ProjectFilter::All }
   let t = settings::text(j, "t")
-  Some((project, if t != "" { Some(t) } else { Option::None }, settings::flag(j, "r")))
+  Some((if t != "" { Some(t) } else { Option::None }, settings::flag(j, "r")))
 }
 
 ///|
 /// Workspace `ws`'s filters as this window shows them: chosen in it this run, else as the prefs keep them, taken as
 /// this window's own the first time they are read (another window's later choice is that window's).
-fn scope_of(ws : String) -> (ProjectFilter, Option[String], Bool) {
+fn scope_of(ws : String) -> (Option[String], Bool) {
   projects_filter_tick.get() |> ignore
   if collections::ordered_map_get_mapkey(scope_chosen, ws) is Option::None {
     match scope_kept_of(ws) {
-      Some((project, tag, unread)) => {
+      Some((tag, unread)) => {
         scope_chosen.set(ws, true)
-        match project {
-          ProjectFilter::All => ()
-          f => project_filters.set(ws, f)
-        }
         match tag {
           Some(t) => tag_filters.set(ws, t)
           Option::None => ()
@@ -358,10 +169,10 @@ fn scope_of(ws : String) -> (ProjectFilter, Option[String], Bool) {
           unread_filters.set(ws, true)
         }
       }
-      Option::None => return (ProjectFilter::All, Option::None, false)
+      Option::None => return (Option::None, false)
     }
   }
-  (collections::ordered_map_get_mapkey(project_filters, ws).unwrap_or(ProjectFilter::All), collections::ordered_map_get_mapkey(tag_filters, ws), collections::ordered_map_get_mapkey(unread_filters, ws).unwrap_or(false))
+  (collections::ordered_map_get_mapkey(tag_filters, ws), collections::ordered_map_get_mapkey(unread_filters, ws).unwrap_or(false))
 }
 
 ///|
@@ -373,14 +184,10 @@ pub fn list_scope_source(src : Source) -> Unit {
 ///|
 /// Workspace `ws`'s filters chosen as `chosen` in this window, kept on this device too (`prefs.set` `listScope`: none,
 /// the whole list, deletes its entry).
-fn scope_choose(ws : String, chosen : (ProjectFilter, Option[String], Bool)) -> Unit {
+fn scope_choose(ws : String, chosen : (Option[String], Bool)) -> Unit {
   let was = signals::untracked(fn() { scope_of(ws) })
-  let (project, tag, unread) = chosen
+  let (tag, unread) = chosen
   scope_chosen.set(ws, true)
-  match project {
-    ProjectFilter::All => project_filters.remove(ws)
-    f => project_filters.set(ws, f)
-  }
   match tag {
     Some(t) => tag_filters.set(ws, t)
     Option::None => tag_filters.remove(ws)
@@ -395,11 +202,6 @@ fn scope_choose(ws : String, chosen : (ProjectFilter, Option[String], Bool)) -> 
     return
   }
   let kept : Array[(String, codec::Json)] = []
-  match project {
-    ProjectFilter::Named(p) => kept.push(("p", codec::Json::String(p)))
-    ProjectFilter::Unclassified => kept.push(("c", codec::Json::True))
-    ProjectFilter::All => ()
-  }
   match tag {
     Some(t) => kept.push(("t", codec::Json::String(t)))
     Option::None => ()
@@ -413,25 +215,14 @@ fn scope_choose(ws : String, chosen : (ProjectFilter, Option[String], Bool)) -> 
     Option::None => ()
   }
 }
-
 ///|
-pub fn project_filter_of(ws : String) -> ProjectFilter {
-  let (p, _, _) = scope_of(ws)
-  p
-}
-
-///|
-pub fn set_project_filter(ws : String, f : ProjectFilter) -> Unit {
-  let (was, tag, unread) = signals::untracked(fn() { scope_of(ws) })
-  if was == f {
-    return
-  }
-  scope_choose(ws, (f, tag, unread))
-}
-
-///|
+/// The tag the list of workspace `ws` is filtered by: none where its org hid tags from the person (the one kept comes
+/// back with them), so no list is narrowed by what cannot be seen or cleared.
 pub fn tag_filter_of(ws : String) -> Option[String] {
-  let (_, t, _) = scope_of(ws)
+  let (t, _) = scope_of(ws)
+  if t is Some(_) && !workspace_feature_allowed(ws, "tags") {
+    return Option::None
+  }
   t
 }
 
@@ -441,63 +232,46 @@ pub fn set_tag_filter(ws : String, tag : Option[String]) -> Unit {
     Some(t) if t != "" => Some(t)
     _ => None
   }
-  let (project, was, unread) = signals::untracked(fn() { scope_of(ws) })
+  let (was, unread) = signals::untracked(fn() { scope_of(ws) })
   if was == next {
     return
   }
-  scope_choose(ws, (project, next, unread))
+  scope_choose(ws, (next, unread))
 }
 
 ///|
 pub fn unread_filter_of(ws : String) -> Bool {
-  let (_, _, r) = scope_of(ws)
+  let (_, r) = scope_of(ws)
   r
 }
 
 ///|
 pub fn set_unread_filter(ws : String, on : Bool) -> Unit {
-  let (project, tag, was) = signals::untracked(fn() { scope_of(ws) })
+  let (tag, was) = signals::untracked(fn() { scope_of(ws) })
   if was == on {
     return
   }
-  scope_choose(ws, (project, tag, on))
+  scope_choose(ws, (tag, on))
 }
 
 ///|
 pub fn clear_list_filters(ws : String) -> Unit {
   if signals::untracked(fn() { has_active_list_filters(ws) }) {
-    scope_choose(ws, (ProjectFilter::All, Option::None, false))
+    scope_choose(ws, (Option::None, false))
   }
 }
 
 ///|
 pub fn has_active_list_filters(ws : String) -> Bool {
-  let (project, tag, unread) = scope_of(ws)
-  project != All || tag is Some(_) || unread
+  let (tag, unread) = scope_of(ws)
+  tag is Some(_) || unread
 }
 
-///|
-/// Unified query constructor for a workspace's chat list pane (`sidebar_node.mbt` & `rows.mbt` `list_opens`).
-/// Single-project filters automatically fall back to time grouping so there are no redundant single-group headers.
 pub fn pane_list_query(src : Source, ws : String, filter : String) -> ListQuery {
-  if projects_cap(src, ws) != On {
-    return default_list_query(filter)
-  }
-  let pf = project_filter_of(ws)
-  let group_by = match pf {
-    ProjectFilter::All => list_group_by(src, ws)
-    _ => ""
-  }
-  ListQuery::{
-    filter: filter,
-    group_by: group_by,
-    project: pf,
-    tag: tag_filter_of(ws),
-    unread: unread_filter_of(ws),
-  }
+  let _ = src
+  ListQuery::{ ..arc_list_query(filter), tag: tag_filter_of(ws), unread: unread_filter_of(ws) }
 }
 
-///|
 /// Active `ListQuery` for workspace `ws`'s chat list (sidebar / Home).
 pub fn active_list_query(src : Source, ws : String) -> ListQuery {
   pane_list_query(src, ws, filter_of(src, ws))
@@ -506,27 +280,17 @@ pub fn active_list_query(src : Source, ws : String) -> ListQuery {
 ///|
 /// Single source of truth for the sidebar chat list key (`shown_days`, `list_scroll`, `held_order`, `sfdesk/keys.mbt` neighbour).
 pub fn pane_scroll_key(src : Source, ws : String, filter : String) -> String {
-  "chats/" + chats_query_cache_key(ws, pane_list_query(src, ws, filter))
+  "chats/" + chats_query_cache_key(ws, pane_list_query(src, ws, filter)) + (if list_compact(src) { "|compact" } else { "" })
 }
 
 ///|
-/// Active `ListQuery` for workspace `ws`'s board view (inherits unread/project/tag filters without `groupBy`
+/// Active `ListQuery` for workspace `ws`'s board view (inherits unread filters without `groupBy`
 /// so `board_items` always preserves global pinned-first / newest-active order across wide and narrow layouts).
 pub fn board_list_query(src : Source, ws : String) -> ListQuery {
   let filter = board_filter_of(src, ws)
-  if projects_cap(src, ws) != On {
-    return default_list_query(filter)
-  }
-  ListQuery::{
-    filter: filter,
-    group_by: "",
-    project: project_filter_of(ws),
-    tag: tag_filter_of(ws),
-    unread: unread_filter_of(ws),
-  }
+  ListQuery::{ ..default_list_query(filter), tag: tag_filter_of(ws), unread: unread_filter_of(ws) }
 }
 
-///|
 // moved to 00_init_order.pion: group_collapsed_kept
 
 ///|
@@ -733,12 +497,17 @@ fn commit_group_collapse(src : Source, ws : String, next_raw : CollapseState) ->
 
 ///|
 pub fn group_collapsed(src : Source, ws : String, group_key : String) -> Bool {
+  // (a pinned chat of the Arc sidebar's top is a group of its own with no heading: never closed)
+  if group_key.starts_with("pin:") {
+    return false
+  }
   let st = collapse_state_of(src, ws)
   st.def != collapse_state_has_exc(st, group_key)
 }
 
 ///|
 pub fn toggle_group_collapsed(src : Source, ws : String, group_key : String) -> Unit {
+  if group_key.starts_with("pin:") { return }
   let cur = signals::untracked(fn() { collapse_state_of(src, ws) })
   let next_exc : Array[String] = []
   let mut had = false
@@ -757,6 +526,7 @@ pub fn toggle_group_collapsed(src : Source, ws : String, group_key : String) -> 
 
 ///|
 pub fn set_group_collapsed(src : Source, ws : String, group_key : String, collapsed : Bool) -> Unit {
+  if group_key.starts_with("pin:") { return }
   let cur = signals::untracked(fn() { collapse_state_of(src, ws) })
   let want_exc = cur.def != collapsed
   let had = collapse_state_has_exc(cur, group_key)
@@ -794,16 +564,18 @@ pub fn project_rows_remaining(src : Source, ws : String, ordered : Array[ChatDay
     return (extra, 0)
   }
   let st = collapse_state_of(src, ws)
-  let expanded = fn(k : String) { st.def == collapse_state_has_exc(st, k) }
+  let raw_lone_bare = raw.days.length() == 1 && raw.days[0].key == "unclassified" && raw.days[0].label == ""
+  let ordered_lone_bare = ordered.length() == 1 && ordered[0].key == "unclassified" && ordered[0].label == ""
+  let expanded = fn(lone_bare : Bool, k : String) { k.starts_with("pin:") || (lone_bare && k == "unclassified") || st.def == collapse_state_has_exc(st, k) }
   let mut loaded = 0
   for group in raw.days {
-    if expanded(group.key) {
+    if expanded(raw_lone_bare, group.key) {
       loaded = loaded + group.items.length()
     }
   }
   let mut listed = 0
   for d in ordered {
-    if expanded(d.key) {
+    if expanded(ordered_lone_bare, d.key) {
       listed = listed + d.items.length()
     }
   }
@@ -811,19 +583,19 @@ pub fn project_rows_remaining(src : Source, ws : String, ordered : Array[ChatDay
 }
 
 ///|
-/// True iff every group in `group_keys` is currently collapsed (or `def` when empty).
+/// Whether every collapsible group is closed, or `def` when none can collapse.
 pub fn all_groups_collapsed(src : Source, ws : String, group_keys : Array[String]) -> Bool {
   let st = collapse_state_of(src, ws)
-  if group_keys.is_empty() {
-    return st.def
-  }
+  let mut any = false
   for gk in group_keys {
+    if gk.starts_with("pin:") { continue }
+    any = true
     let exc = collapse_state_has_exc(st, gk)
     if st.def == exc {
       return false
     }
   }
-  true
+  if any { true } else { st.def }
 }
 
 ///|
@@ -876,20 +648,11 @@ pub fn trigger_all_groups_collapse(src : Source, ws : String, collapsed : Bool) 
 // ── Client-side Validation (matches station/src/store/rows.ts:129-134) ──
 
 ///|
-// moved to 00_init_order.pion: project_name_max
-
-///|
-// moved to 00_init_order.pion: tag_name_max
-
-///|
-// moved to 00_init_order.pion: tags_max
-
-///|
 /// True if `s` contains `,` or ASCII control characters (`0x00..=0x1f`, `0x7f`).
 pub fn has_forbidden_class_chars(s : String) -> Bool {
   { let str = s; let n = str.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(str, at); at = next; let ch = c;
     let cp = ch.to_int()
-    if cp == 44 || cp <= 0x1f || cp == 0x7f {
+    if cp == 44 || cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f) {
       return true
     }
   } }
@@ -897,8 +660,8 @@ pub fn has_forbidden_class_chars(s : String) -> Bool {
 }
 
 ///|
-/// Validate and trim a project name (non-empty, <= 80 code units, no `,` or control chars).
-pub fn validate_project_name(raw : String) -> Result[String, String] {
+/// Validate and trim a folder name (non-empty, <= 80 code units, no `,` or control chars).
+pub fn validate_folder_name(raw : String) -> Result[String, String] {
   let s = raw.trim()
   if s == "" {
     return Err(sf::t("web-main.projects.err_name_empty"))
@@ -912,100 +675,16 @@ pub fn validate_project_name(raw : String) -> Result[String, String] {
   Ok(s)
 }
 
-///|
-/// Validate and trim a single tag name (non-empty, <= 48 code units, no `,` or control chars).
-pub fn validate_tag_name(raw : String) -> Result[String, String] {
-  let s = raw.trim()
-  if s == "" {
-    return Err(sf::t("web-main.projects.err_tag_empty"))
-  }
-  if utf16::len(s) > tag_name_max {
-    return Err(sf::t("web-main.projects.err_tag_long"))
-  }
-  if has_forbidden_class_chars(s) {
-    return Err(sf::t("web-main.projects.err_forbidden_chars"))
-  }
-  Ok(s)
-}
-
-///|
-/// Trim, deduplicate (preserving order), validate each tag, and enforce <= 3 tags.
-pub fn normalize_tags(raw : Array[String]) -> Result[Array[String], String] {
-  let out : Array[String] = []
-  let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  for r in raw {
-    let trimmed = r.trim()
-    if trimmed == "" {
-      continue
-    }
-    match validate_tag_name(trimmed) {
-      Err(e) => return Err(e)
-      Ok(valid) =>
-      if !collections::ordered_map_contains_mapkey(seen, valid) {
-        seen.set(valid, true)
-        out.push(valid)
-      }
-    }
-  }
-  if out.length() > tags_max {
-    return Err(sf::t("web-main.projects.err_tags_max"))
-  }
-  Ok(out)
-}
-
-// ── Paginated Topic Models (`projects`, `tags`, `project`) ──
-
-///|
-
 #derive(Eq)
-pub struct ProjectRow {
+pub struct FolderRow {
+  pub id : String
   pub name : String
-  pub chat_count : Int
-  pub running_count : Int
-  pub waiting_count : Int
-  pub alert_count : Int
-  pub asking_count : Int
-  pub unread_count : Int
-  pub last_active_at : Double
-  pub has_note : Bool
-  pub refs_count : Int
-  pub stations : Array[String]
+  pub icon : String
 }
 
-///|
-
 #derive(Eq)
-pub struct TagRow {
-  pub tag : String
-  pub chat_count : Int
-  pub last_active_at : Double
-}
-
-///|
-
-#derive(Eq)
-pub struct ProjectDetail {
-  pub name : String
-  pub note : String
-  pub refs : Array[String]
-  pub updated_at : Option[Double]
-  pub info_revision : String
-  pub chat_count : Int
-  pub running_count : Int
-  pub waiting_count : Int
-  pub asking_count : Int
-  pub unread_count : Int
-  pub complete : Bool
-  pub editable : Bool
-  pub loading : Bool
-  pub error : Option[String]
-}
-
-///|
-
-#derive(Eq)
-pub struct ProjectsSnapshot {
-  pub items : Array[ProjectRow]
+pub struct FoldersSnapshot {
+  pub items : Array[FolderRow]
   pub total : Int
   pub unclassified_count : Int
   pub cross_count : Int
@@ -1014,50 +693,10 @@ pub struct ProjectsSnapshot {
   pub error : Option[String]
 }
 
-///|
-
-#derive(Eq)
-pub struct TagsSnapshot {
-  pub items : Array[TagRow]
-  pub total : Int
-  pub has_more : Bool
-  pub loading : Bool
-  pub error : Option[String]
-}
-
-///|
-fn project_row_of(j : codec::Json) -> ProjectRow {
+fn folder_row_of(j : codec::Json) -> FolderRow {
   let s = Some(j)
-  ProjectRow::{
-    name: settings::text(s, "name"),
-    chat_count: settings::number(s, "chatCount").to_int(),
-    running_count: settings::number(s, "runningCount").to_int(),
-    waiting_count: settings::number(s, "waitingCount").to_int(),
-    alert_count: settings::number(s, "alertCount").to_int(),
-    asking_count: settings::number(s, "askingCount").to_int(),
-    unread_count: settings::number(s, "unreadCount").to_int(),
-    last_active_at: settings::number(s, "latestActiveAt"),
-    has_note: settings::flag(s, "hasInfo"),
-    refs_count: settings::number(s, "refsCount").to_int(),
-    stations: collections::arr_filter_map(settings::items(s, "stations"), fn(x) {
-      match x {
-        codec::Json::String(st) => Some(st)
-        _ => Option::None
-      }
-    }),
-  }
+  FolderRow::{ id: settings::text(s, "id"), name: settings::text(s, "name"), icon: settings::text(s, "icon") }
 }
-
-///|
-fn tag_row_of(j : codec::Json) -> TagRow {
-  let s = Some(j)
-  TagRow::{
-    tag: settings::text(s, "name"),
-    chat_count: settings::number(s, "chatCount").to_int(),
-    last_active_at: settings::number(s, "latestActiveAt"),
-  }
-}
-
 ///|
 /// Planned side-effect action for a paginated chain, computed purely from tracked topic reads and applied in `reacts`.
 
@@ -1071,8 +710,8 @@ enum ChainAction {
 }
 
 ///|
-/// Park-safe paginated reader for the `projects` topic, bound to a `@view.View`'s `on_rest` / `owns` / `reacts`.
-pub struct ProjectListChain {
+/// Park-safe paginated reader for the `folders` topic, bound to a `@view.View`'s `on_rest` / `owns` / `reacts`.
+pub struct FolderListChain {
   priv scope_ : String
   priv q : String
   priv cursors : signals::Signal[Array[Option[String]]]
@@ -1084,10 +723,10 @@ pub struct ProjectListChain {
 }
 
 ///|
-pub fn ProjectListChain::new(scope_ : String, q? : String) -> ProjectListChain {
+pub fn FolderListChain::new(scope_ : String, q? : String) -> FolderListChain {
   let q = match q { Some(v) => v, None => "" }
 
-  ProjectListChain::{
+  FolderListChain::{
     scope_: scope_,
     q: q,
     cursors: signals::signal([Option::None]),
@@ -1103,19 +742,19 @@ pub fn ProjectListChain::new(scope_ : String, q? : String) -> ProjectListChain {
 /// Bind this chain's lifecycle to `view`: releases all leases when parked (`on_rest`) or unmounted (`owns`),
 /// resets to page 1 with a bumped generation when woken, and applies lease/stale/fork mutations inside `reacts`
 /// so `read()` remains 100% pure (zero signal writes inside tracked bindings).
-pub fn ProjectListChain::bind(self : ProjectListChain, view : view::View, src : Source) -> Unit {
+pub fn FolderListChain::bind(self : FolderListChain, view : view::View, src : Source) -> Unit {
   view.on_rest(fn() { self.park() }, wake=fn() { self.wake() }) |> ignore
   view.owns(fn() { self.release() }) |> ignore
   view.reacts(fn() { self.plan(src) }, fn(act) { self.apply_plan(src, act) })
 }
 
 ///|
-pub fn ProjectListChain::generation(self : ProjectListChain) -> Int {
+pub fn FolderListChain::generation(self : FolderListChain) -> Int {
   self.generation
 }
 
 ///|
-pub fn ProjectListChain::release(self : ProjectListChain) -> Unit {
+pub fn FolderListChain::release(self : FolderListChain) -> Unit {
   self.generation += 1
   for l in self.leases {
     l.release()
@@ -1127,24 +766,24 @@ pub fn ProjectListChain::release(self : ProjectListChain) -> Unit {
 ///|
 /// Release leases, explicitly refresh page 1 on the core client (sending a new subscribe request even when observed),
 /// and re-subscribe from page 1 after an error.
-pub fn ProjectListChain::retry(self : ProjectListChain, src : Source) -> Unit {
+pub fn FolderListChain::retry(self : FolderListChain, src : Source) -> Unit {
   if self.resting || self.scope_ == "" {
     return
   }
   self.release()
-  (src.refresh)("projects", self.page_params(Option::None))
+  (src.refresh)("folders", self.page_params(Option::None))
   self.cursors.set([Option::None])
   self.retry_tick.set(self.retry_tick.untracked() + 1)
 }
 
 ///|
-fn ProjectListChain::park(self : ProjectListChain) -> Unit {
+fn FolderListChain::park(self : FolderListChain) -> Unit {
   self.resting = true
   self.release()
 }
 
 ///|
-fn ProjectListChain::wake(self : ProjectListChain) -> Unit {
+fn FolderListChain::wake(self : FolderListChain) -> Unit {
   self.resting = false
   self.generation += 1
   self.cursors.set([Option::None])
@@ -1152,7 +791,7 @@ fn ProjectListChain::wake(self : ProjectListChain) -> Unit {
 }
 
 ///|
-fn ProjectListChain::page_params(self : ProjectListChain, cursor : Option[String]) -> collections::OrderedMap[String, codec::Json] {
+fn FolderListChain::page_params(self : FolderListChain, cursor : Option[String]) -> collections::OrderedMap[String, codec::Json] {
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(self.scope_))])
   if self.q != "" {
     p.set("q", codec::Json::String(self.q))
@@ -1165,7 +804,7 @@ fn ProjectListChain::page_params(self : ProjectListChain, cursor : Option[String
 }
 
 ///|
-fn ProjectListChain::plan(self : ProjectListChain, src : Source) -> ChainAction {
+fn FolderListChain::plan(self : FolderListChain, src : Source) -> ChainAction {
   self.retry_tick.get() |> ignore
   if self.resting || self.scope_ == "" {
     return .Noop
@@ -1177,7 +816,7 @@ fn ProjectListChain::plan(self : ProjectListChain, src : Source) -> ChainAction 
     if !collections::ordered_map_contains_mapkey(self.lease_keys, k) {
       missing.push(cur)
     }
-    let ts = src.topic("projects", self.page_params(cur)).get()
+    let ts = src.topic("folders", self.page_params(cur)).get()
     { let subject = (ts.value); match subject {
       Option::Some(_) => { let v = subject; {
         if settings::flag(v, "staleCursor") {
@@ -1199,7 +838,7 @@ fn ProjectListChain::plan(self : ProjectListChain, src : Source) -> ChainAction 
 }
 
 ///|
-fn ProjectListChain::apply_plan(self : ProjectListChain, src : Source, act : ChainAction) -> Unit {
+fn FolderListChain::apply_plan(self : FolderListChain, src : Source, act : ChainAction) -> Unit {
   if self.resting || self.scope_ == "" {
     return
   }
@@ -1210,7 +849,7 @@ fn ProjectListChain::apply_plan(self : ProjectListChain, src : Source, act : Cha
       let k = cur.unwrap_or("")
       if !collections::ordered_map_contains_mapkey(self.lease_keys, k) {
         self.lease_keys.set(k, true)
-        self.leases.push(src.lease_topic("projects", self.page_params(cur)))
+        self.leases.push(src.lease_topic("folders", self.page_params(cur)))
       }
     } }
     .LeaseAndAdvance(missing, next) => {
@@ -1218,7 +857,7 @@ fn ProjectListChain::apply_plan(self : ProjectListChain, src : Source, act : Cha
         let k = cur.unwrap_or("")
         if !collections::ordered_map_contains_mapkey(self.lease_keys, k) {
           self.lease_keys.set(k, true)
-          self.leases.push(src.lease_topic("projects", self.page_params(cur)))
+          self.leases.push(src.lease_topic("folders", self.page_params(cur)))
         }
       }
       self.cursors.set(next)
@@ -1238,19 +877,19 @@ fn ProjectListChain::apply_plan(self : ProjectListChain, src : Source, act : Cha
 
 ///|
 /// Apply any pending stale-cursor reset / link-fork truncation outside tracked reads (useful in headless tests).
-pub fn ProjectListChain::sync(self : ProjectListChain, src : Source) -> Unit {
+pub fn FolderListChain::sync(self : FolderListChain, src : Source) -> Unit {
   self.apply_plan(src, signals::untracked(fn() { self.plan(src) }))
 }
 
 ///|
 /// Pure tracked read of the merged snapshot across all currently requested pages (zero signal writes).
-pub fn ProjectListChain::read(self : ProjectListChain, src : Source) -> ProjectsSnapshot {
+pub fn FolderListChain::read(self : FolderListChain, src : Source) -> FoldersSnapshot {
   self.retry_tick.get() |> ignore
   if self.resting || self.scope_ == "" {
-    return ProjectsSnapshot::{ items: [], total: 0, unclassified_count: 0, cross_count: 0, has_more: false, loading: false, error: Option::None }
+    return FoldersSnapshot::{ items: [], total: 0, unclassified_count: 0, cross_count: 0, has_more: false, loading: false, error: Option::None }
   }
   let cs = self.cursors.get()
-  let out : Array[ProjectRow] = []
+  let out : Array[FolderRow] = []
   let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   let mut total = 0
   let mut unclassified_count = 0
@@ -1261,7 +900,7 @@ pub fn ProjectListChain::read(self : ProjectListChain, src : Source) -> Projects
   let mut stale = false
   for i, cur in cs {
     let p = self.page_params(cur)
-    let ts = src.topic("projects", p).get()
+    let ts = src.topic("folders", p).get()
     match ts.error {
       Some(e) => if error is Option::None { error = Some(settings::text(Some(e), "message")) }
       None => ()
@@ -1279,9 +918,9 @@ pub fn ProjectListChain::read(self : ProjectListChain, src : Source) -> Projects
           cross_count = settings::number(v, "crossCount").to_int()
         }
         for raw in settings::items(v, "items") {
-          let row = project_row_of(raw)
-          if row.name != "" && !collections::ordered_map_contains_mapkey(seen, row.name) {
-            seen.set(row.name, true)
+          let row = folder_row_of(raw)
+          if row.id != "" && !collections::ordered_map_contains_mapkey(seen, row.id) {
+            seen.set(row.id, true)
             out.push(row)
           }
         }
@@ -1298,13 +937,13 @@ pub fn ProjectListChain::read(self : ProjectListChain, src : Source) -> Projects
     } }
   }
   if stale {
-    return ProjectsSnapshot::{ items: [], total: 0, unclassified_count: 0, cross_count: 0, has_more: false, loading: true, error: Option::None }
+    return FoldersSnapshot::{ items: [], total: 0, unclassified_count: 0, cross_count: 0, has_more: false, loading: true, error: Option::None }
   }
   let has_more = match next_cursor {
     Some(nc) if nc != "" => !cs.contains(Some(nc))
     _ => false
   }
-  ProjectsSnapshot::{
+  FoldersSnapshot::{
     items: out,
     total: total,
     unclassified_count: unclassified_count,
@@ -1317,13 +956,13 @@ pub fn ProjectListChain::read(self : ProjectListChain, src : Source) -> Projects
 
 ///|
 /// Advance by one page if the last page returned a non-looping `nextCursor`.
-pub fn ProjectListChain::load_more(self : ProjectListChain, src : Source) -> Unit {
+pub fn FolderListChain::load_more(self : FolderListChain, src : Source) -> Unit {
   if self.resting || self.scope_ == "" {
     return
   }
   let cs = self.cursors.untracked()
   let last_cur = cs[cs.length() - 1]
-  let ts = src.topic("projects", self.page_params(last_cur)).untracked()
+  let ts = src.topic("folders", self.page_params(last_cur)).untracked()
   match settings::opt_text(ts.value, "nextCursor") {
     Some(nc) if nc != "" && !cs.contains(Some(nc)) => {
       let next = cs.copy()
@@ -1332,635 +971,6 @@ pub fn ProjectListChain::load_more(self : ProjectListChain, src : Source) -> Uni
     }
     _ => ()
   }
-}
-
-///|
-/// Park-safe paginated reader for the `tags` topic.
-pub struct TagListChain {
-  priv scope_ : String
-  priv q : String
-  priv cursors : signals::Signal[Array[Option[String]]]
-  priv retry_tick : signals::Signal[Int]
-  priv mut generation : Int
-  priv mut resting : Bool
-  priv leases : Array[TopicLease]
-  priv lease_keys : collections::OrderedMap[String, Bool]
-}
-
-///|
-pub fn TagListChain::new(scope_ : String, q? : String) -> TagListChain {
-  let q = match q { Some(v) => v, None => "" }
-
-  TagListChain::{
-    scope_: scope_,
-    q: q,
-    cursors: signals::signal([Option::None]),
-    retry_tick: signals::signal(0),
-    generation: 0,
-    resting: false,
-    leases: [],
-    lease_keys: collections::ordered_map_new(),
-  }
-}
-
-///|
-/// `shown`: whether its list is in view (a page's other tab: nothing asked of the core until it is).
-pub fn TagListChain::bind(self : TagListChain, view : view::View, src : Source, shown? : () -> Bool) -> Unit {
-  view.on_rest(fn() { self.park() }, wake=fn() { self.wake() }) |> ignore
-  view.owns(fn() { self.release() }) |> ignore
-  view.reacts(fn() {
-    match shown {
-      Some(f) if !f() => ChainAction::Noop
-      _ => self.plan(src)
-    }
-  }, fn(act) { self.apply_plan(src, act) })
-}
-
-///|
-pub fn TagListChain::generation(self : TagListChain) -> Int {
-  self.generation
-}
-
-///|
-pub fn TagListChain::release(self : TagListChain) -> Unit {
-  self.generation += 1
-  for l in self.leases {
-    l.release()
-  }
-  self.leases.clear()
-  self.lease_keys.clear()
-}
-
-///|
-fn TagListChain::park(self : TagListChain) -> Unit {
-  self.resting = true
-  self.release()
-}
-
-///|
-fn TagListChain::wake(self : TagListChain) -> Unit {
-  self.resting = false
-  self.generation += 1
-  self.cursors.set([Option::None])
-  self.retry_tick.set(self.retry_tick.untracked() + 1)
-}
-
-///|
-fn TagListChain::page_params(self : TagListChain, cursor : Option[String]) -> collections::OrderedMap[String, codec::Json] {
-  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(self.scope_))])
-  if self.q != "" {
-    p.set("q", codec::Json::String(self.q))
-  }
-  match cursor {
-    Some(c) if c != "" => p.set("cursor", codec::Json::String(c))
-    _ => ()
-  }
-  p
-}
-
-///|
-fn TagListChain::plan(self : TagListChain, src : Source) -> ChainAction {
-  self.retry_tick.get() |> ignore
-  if self.resting || self.scope_ == "" {
-    return .Noop
-  }
-  let cs = self.cursors.get()
-  let missing : Array[Option[String]] = []
-  for i, cur in cs {
-    let k = cur.unwrap_or("")
-    if !collections::ordered_map_contains_mapkey(self.lease_keys, k) {
-      missing.push(cur)
-    }
-    let ts = src.topic("tags", self.page_params(cur)).get()
-    { let subject = (ts.value); match subject {
-      Option::Some(_) => { let v = subject; {
-        if settings::flag(v, "staleCursor") {
-          return ChainAction::Reset
-        }
-        let page_nc = settings::opt_text(v, "nextCursor")
-        if i < cs.length() - 1 && page_nc != cs[i + 1] {
-          return ChainAction::SetCursors(collections::array_slice_clamp(cs, 0, i + 1), true)
-        }
-      } }
-      None => ()
-    } }
-  }
-  if !missing.is_empty() {
-    ChainAction::Lease(missing)
-  } else {
-    .Noop
-  }
-}
-
-///|
-fn TagListChain::apply_plan(self : TagListChain, src : Source, act : ChainAction) -> Unit {
-  if self.resting || self.scope_ == "" {
-    return
-  }
-  match act {
-    .Noop => ()
-    ChainAction::Lease(missing) =>
-    { for cur in missing {
-      let k = cur.unwrap_or("")
-      if !collections::ordered_map_contains_mapkey(self.lease_keys, k) {
-        self.lease_keys.set(k, true)
-        self.leases.push(src.lease_topic("tags", self.page_params(cur)))
-      }
-    } }
-    .LeaseAndAdvance(missing, next) => {
-      for cur in missing {
-        let k = cur.unwrap_or("")
-        if !collections::ordered_map_contains_mapkey(self.lease_keys, k) {
-          self.lease_keys.set(k, true)
-          self.leases.push(src.lease_topic("tags", self.page_params(cur)))
-        }
-      }
-      self.cursors.set(next)
-    }
-    .Reset => {
-      self.release()
-      self.cursors.set([Option::None])
-    }
-    .SetCursors(next, do_release) => {
-      if do_release {
-        self.release()
-      }
-      self.cursors.set(next)
-    }
-  }
-}
-
-///|
-pub fn TagListChain::sync(self : TagListChain, src : Source) -> Unit {
-  self.apply_plan(src, signals::untracked(fn() { self.plan(src) }))
-}
-
-///|
-pub fn TagListChain::read(self : TagListChain, src : Source) -> TagsSnapshot {
-  self.retry_tick.get() |> ignore
-  if self.resting || self.scope_ == "" {
-    return TagsSnapshot::{ items: [], total: 0, has_more: false, loading: false, error: Option::None }
-  }
-  let cs = self.cursors.get()
-  let out : Array[TagRow] = []
-  let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  let mut total = 0
-  let mut loading = false
-  let mut error : Option[String] = Option::None
-  let mut next_cursor : Option[String] = Option::None
-  let mut stale = false
-  for i, cur in cs {
-    let p = self.page_params(cur)
-    let ts = src.topic("tags", p).get()
-    match ts.error {
-      Some(e) => if error is Option::None { error = Some(settings::text(Some(e), "message")) }
-      None => ()
-    }
-    { let subject = (ts.value); match subject {
-      None => loading = true
-      Option::Some(_) => { let v = subject; {
-        if settings::flag(v, "staleCursor") {
-          stale = true
-          break
-        }
-        if i == 0 {
-          total = settings::number(v, "total").to_int()
-        }
-        for raw in settings::items(v, "items") {
-          let row = tag_row_of(raw)
-          if row.tag != "" && !collections::ordered_map_contains_mapkey(seen, row.tag) {
-            seen.set(row.tag, true)
-            out.push(row)
-          }
-        }
-        let page_nc = settings::opt_text(v, "nextCursor")
-        if i < cs.length() - 1 {
-          if page_nc != cs[i + 1] {
-            next_cursor = page_nc
-            break
-          }
-        } else {
-          next_cursor = page_nc
-        }
-      } }
-    } }
-  }
-  if stale {
-    return TagsSnapshot::{ items: [], total: 0, has_more: false, loading: true, error: Option::None }
-  }
-  let has_more = match next_cursor {
-    Some(nc) if nc != "" => !cs.contains(Some(nc))
-    _ => false
-  }
-  TagsSnapshot::{
-    items: out,
-    total: total,
-    has_more: has_more,
-    loading: loading,
-    error: error,
-  }
-}
-
-///|
-pub fn TagListChain::load_more(self : TagListChain, src : Source) -> Unit {
-  if self.resting || self.scope_ == "" {
-    return
-  }
-  let cs = self.cursors.untracked()
-  let last_cur = cs[cs.length() - 1]
-  let ts = src.topic("tags", self.page_params(last_cur)).untracked()
-  match settings::opt_text(ts.value, "nextCursor") {
-    Some(nc) if nc != "" && !cs.contains(Some(nc)) => {
-      let next = cs.copy()
-      next.push(Some(nc))
-      self.cursors.set(next)
-    }
-    _ => ()
-  }
-}
-
-///|
-/// Park-safe paginated reader for `project` detail (`n:` / `r:` chunks + `infoRevision` consistency check).
-/// Collects BOTH `note` and `refs` on every page (including transition & final page).
-/// `complete` is true when all pages share `infoRevision` and the final page has no `nextCursor` (allows read-only display);
-/// `editable` is true ONLY when `complete` AND every page has received a live answer (`!ts.kept() && ts.version >= 0`).
-pub struct ProjectDetailChain {
-  priv scope_ : String
-  priv name : String
-  priv cursors : signals::Signal[Array[Option[String]]]
-  priv retry_tick : signals::Signal[Int]
-  priv mut generation : Int
-  priv mut resting : Bool
-  priv leases : Array[TopicLease]
-  priv lease_keys : collections::OrderedMap[String, Bool]
-}
-
-///|
-pub fn ProjectDetailChain::new(scope_ : String, name : String) -> ProjectDetailChain {
-  ProjectDetailChain::{
-    scope_: scope_,
-    name: name,
-    cursors: signals::signal([Option::None]),
-    retry_tick: signals::signal(0),
-    generation: 0,
-    resting: false,
-    leases: [],
-    lease_keys: collections::ordered_map_new(),
-  }
-}
-
-///|
-pub fn ProjectDetailChain::bind(self : ProjectDetailChain, view : view::View, src : Source) -> Unit {
-  view.on_rest(fn() { self.park() }, wake=fn() { self.wake() }) |> ignore
-  view.owns(fn() { self.release() }) |> ignore
-  view.reacts(fn() { self.plan(src) }, fn(act) { self.apply_plan(src, act) })
-}
-
-///|
-pub fn ProjectDetailChain::generation(self : ProjectDetailChain) -> Int {
-  self.generation
-}
-
-///|
-pub fn ProjectDetailChain::release(self : ProjectDetailChain) -> Unit {
-  self.generation += 1
-  for l in self.leases {
-    l.release()
-  }
-  self.leases.clear()
-  self.lease_keys.clear()
-}
-
-///|
-pub fn ProjectDetailChain::retry(self : ProjectDetailChain, src : Source) -> Unit {
-  if self.resting || self.scope_ == "" || self.name == "" {
-    return
-  }
-  self.release()
-  (src.refresh)("project", self.page_params(Option::None))
-  self.cursors.set([Option::None])
-  self.retry_tick.set(self.retry_tick.untracked() + 1)
-}
-
-///|
-fn ProjectDetailChain::park(self : ProjectDetailChain) -> Unit {
-  self.resting = true
-  self.release()
-}
-
-///|
-fn ProjectDetailChain::wake(self : ProjectDetailChain) -> Unit {
-  self.resting = false
-  self.generation += 1
-  self.cursors.set([Option::None])
-  self.retry_tick.set(self.retry_tick.untracked() + 1)
-}
-
-///|
-fn ProjectDetailChain::page_params(self : ProjectDetailChain, cursor : Option[String]) -> collections::OrderedMap[String, codec::Json] {
-  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(self.scope_)), ("name", codec::Json::String(self.name))])
-  match cursor {
-    Some(c) if c != "" => p.set("cursor", codec::Json::String(c))
-    _ => ()
-  }
-  p
-}
-
-///|
-fn ProjectDetailChain::plan(self : ProjectDetailChain, src : Source) -> ChainAction {
-  self.retry_tick.get() |> ignore
-  if self.resting || self.scope_ == "" || self.name == "" {
-    return .Noop
-  }
-  let cs = self.cursors.get()
-  let missing : Array[Option[String]] = []
-  let mut first_rev = ""
-  let mut loading = false
-  let mut has_error = false
-  let mut next_cursor : Option[String] = Option::None
-  for i, cur in cs {
-    let k = cur.unwrap_or("")
-    if !collections::ordered_map_contains_mapkey(self.lease_keys, k) {
-      missing.push(cur)
-    }
-    let ts = src.topic("project", self.page_params(cur)).get()
-    if ts.error is Some(_) {
-      has_error = true
-    }
-    { let subject = (ts.value); match subject {
-      None => loading = true
-      Option::Some(_) => { let v = subject; {
-        let rev = settings::text(v, "infoRevision")
-        if i == 0 {
-          first_rev = rev
-        } else if rev == "" || rev != first_rev {
-          // Cursor link is still intact: keep the existing tail subscription alive (whether cached or previous live
-          // version A) and wait for version B to arrive instead of Reset/Advance thrashing. Only cursor fork resets.
-          loading = true
-        }
-        let page_nc = settings::opt_text(v, "nextCursor")
-        if i < cs.length() - 1 {
-          if page_nc != cs[i + 1] {
-            let kept = collections::array_slice_clamp(cs, 0, i + 1)
-            match page_nc {
-              Some(nc) if nc != "" && !kept.contains(Some(nc)) => kept.push(Some(nc))
-              _ => ()
-            }
-            return ChainAction::SetCursors(kept, true)
-          }
-        } else {
-          next_cursor = page_nc
-        }
-      } }
-    } }
-  }
-  let advance_next : Option[Array[Option[String]]] = match next_cursor {
-    Some(nc) if nc != "" && !loading && !has_error && !cs.contains(Some(nc)) => {
-      let next = cs.copy()
-      next.push(Some(nc))
-      Some(next)
-    }
-    _ => Option::None
-  }
-  match (missing.is_empty(), advance_next) {
-    (false, Some(next)) => .LeaseAndAdvance(missing, next)
-    (false, None) => ChainAction::Lease(missing)
-    (true, Some(next)) => .SetCursors(next, false)
-    (true, None) => .Noop
-  }
-}
-
-///|
-fn ProjectDetailChain::apply_plan(self : ProjectDetailChain, src : Source, act : ChainAction) -> Unit {
-  if self.resting || self.scope_ == "" || self.name == "" {
-    return
-  }
-  match act {
-    .Noop => ()
-    ChainAction::Lease(missing) =>
-    { for cur in missing {
-      let k = cur.unwrap_or("")
-      if !collections::ordered_map_contains_mapkey(self.lease_keys, k) {
-        self.lease_keys.set(k, true)
-        self.leases.push(src.lease_topic("project", self.page_params(cur)))
-      }
-    } }
-    .LeaseAndAdvance(missing, next) => {
-      for cur in missing {
-        let k = cur.unwrap_or("")
-        if !collections::ordered_map_contains_mapkey(self.lease_keys, k) {
-          self.lease_keys.set(k, true)
-          self.leases.push(src.lease_topic("project", self.page_params(cur)))
-        }
-      }
-      self.cursors.set(next)
-    }
-    .Reset => {
-      self.release()
-      self.cursors.set([Option::None])
-    }
-    .SetCursors(next, do_release) => {
-      if do_release {
-        self.release()
-      }
-      self.cursors.set(next)
-    }
-  }
-}
-
-///|
-/// Apply any pending page advance / reset / fork truncation outside tracked reads (useful in headless tests).
-pub fn ProjectDetailChain::sync(self : ProjectDetailChain, src : Source) -> Unit {
-  self.apply_plan(src, signals::untracked(fn() { self.plan(src) }))
-}
-
-///|
-/// Pure tracked read of the assembled `ProjectDetail` (zero signal writes).
-pub fn ProjectDetailChain::read(self : ProjectDetailChain, src : Source) -> ProjectDetail {
-  self.retry_tick.get() |> ignore
-  if self.resting || self.scope_ == "" || self.name == "" {
-    return ProjectDetail::{
-      name: self.name,
-      note: "",
-      refs: [],
-      updated_at: Option::None,
-      info_revision: "",
-      chat_count: 0,
-      running_count: 0,
-      waiting_count: 0,
-      asking_count: 0,
-      unread_count: 0,
-      complete: false,
-      editable: false,
-      loading: false,
-      error: Option::None,
-    }
-  }
-  let cs = self.cursors.get()
-  let note_buf = StringBuilder()
-  let refs : Array[String] = []
-  let mut updated_at : Option[Double] = Option::None
-  let mut shown = self.name
-  let mut first_rev = ""
-  let mut rev_ok = true
-  let mut all_live = true
-  let mut chat_count = 0
-  let mut running_count = 0
-  let mut waiting_count = 0
-  let mut asking_count = 0
-  let mut unread_count = 0
-  let mut loading = false
-  let mut error : Option[String] = Option::None
-  let mut next_cursor : Option[String] = Option::None
-  let mut links_ok = true
-  for i, cur in cs {
-    let p = self.page_params(cur)
-    let ts = src.topic("project", p).get()
-    if ts.kept() || ts.version < 0 {
-      all_live = false
-    }
-    match ts.error {
-      Some(e) => if error is Option::None { error = Some(settings::text(Some(e), "message")) }
-      None => ()
-    }
-    { let subject = (ts.value); match subject {
-      None => loading = true
-      Option::Some(_) => { let v = subject; {
-        let rev = settings::text(v, "infoRevision")
-        if i == 0 {
-          // The subscription follows a pending move. Its key stays on the original route.
-          let current = settings::text(v, "name")
-          if current != "" { shown = current }
-          first_rev = rev
-          updated_at = opt_number(v, "updatedAt")
-          chat_count = settings::number(v, "chatCount").to_int()
-          running_count = settings::number(v, "runningCount").to_int()
-          waiting_count = settings::number(v, "waitingCount").to_int()
-          asking_count = settings::number(v, "askingCount").to_int()
-          unread_count = settings::number(v, "unreadCount").to_int()
-        } else if rev == "" || rev != first_rev {
-          rev_ok = false
-          loading = true
-        }
-        match settings::field(v, "note") {
-          Some(codec::Json::String(chunk)) => note_buf.write_string(chunk)
-          _ => ()
-        }
-        for r in settings::items(v, "refs") {
-          match r {
-            codec::Json::String(u) => refs.push(u)
-            _ => ()
-          }
-        }
-        let page_nc = settings::opt_text(v, "nextCursor")
-        if i < cs.length() - 1 {
-          if page_nc != cs[i + 1] {
-            links_ok = false
-            break
-          }
-        } else {
-          next_cursor = page_nc
-        }
-      } }
-    } }
-  }
-  if !links_ok {
-    return ProjectDetail::{
-      name: self.name,
-      note: "",
-      refs: [],
-      updated_at: Option::None,
-      info_revision: "",
-      chat_count: chat_count,
-      running_count: running_count,
-      waiting_count: waiting_count,
-      asking_count: asking_count,
-      unread_count: unread_count,
-      complete: false,
-      editable: false,
-      loading: true,
-      error: Option::None,
-    }
-  }
-  let has_more = match next_cursor {
-    Some(nc) if nc != "" => !cs.contains(Some(nc))
-    _ => false
-  }
-  if has_more && error is Option::None {
-    loading = true
-  }
-  let complete = !loading &&
-  error is Option::None &&
-  next_cursor is Option::None &&
-  rev_ok &&
-  links_ok &&
-  first_rev != ""
-  let editable = complete && all_live
-  ProjectDetail::{
-    name: shown,
-    note: note_buf.to_string(),
-    refs: refs,
-    updated_at: updated_at,
-    info_revision: first_rev,
-    chat_count: chat_count,
-    running_count: running_count,
-    waiting_count: waiting_count,
-    asking_count: asking_count,
-    unread_count: unread_count,
-    complete: complete,
-    editable: editable,
-    loading: loading,
-    error: error,
-  }
-}
-
-// ── Command Wrappers (6 Core-TS Commands) ──
-
-///|
-/// Partial failure detail returned by `project.rename` / `project.merge`.
-
-#derive(Eq)
-pub struct ProjectPeerOutcome {
-  pub station : String
-  pub name : String
-  pub status : String
-  pub ok : Bool
-  pub error : String
-}
-
-///|
-/// Structured result for `project.rename` and `project.merge`.
-
-#derive(Eq)
-pub struct ProjectMutationResult {
-  pub ok : Bool
-  pub status : Int
-  pub error : String
-  pub info_error : String
-  pub roster_error : String
-  pub peers : Array[ProjectPeerOutcome]
-}
-
-///|
-/// Structured result for `chat.classify`.
-
-#derive(Eq)
-pub struct ClassifyResult {
-  pub ok : Bool
-  pub error : String
-  pub info_error : String
-}
-
-///|
-/// Structured result for `proposal.resolve`.
-
-#derive(Eq)
-pub struct ProposalResolveResult {
-  pub ok : Bool
-  pub already_resolved : Bool
-  pub status : String
-  pub resolved_project : Option[String]
-  pub error : String
 }
 
 ///|
@@ -1974,466 +984,11 @@ pub struct PresetProjectResult {
   pub error : String
 }
 
-///|
-/// Per-chat FIFO serialization queue for `chat.classify` so rapid tag edits never race out-of-order.
-// kept across runs: cleared by projects_reset (pages.mbt reset)
-// moved to 00_init_order.pion: classify_queues
-
-///|
-// kept across runs: cleared by projects_reset (pages.mbt reset)
-// moved to 00_init_order.pion: classify_inflight
-
-///|
-/// Per-chat desired tag state tied to the chat visit generation (`visit`) and sent intermediate history so we distinguish:
-/// - stale desired state from an ended/reopened chat visit (`st.visit != cur_visit`) -> drop & adopt fresh live tags;
-/// - same-visit late intermediate echoes from our own prior writes (`live in sent_sets` or `live == base_live`) -> keep `desired`;
-/// - same-visit authoritative writes from another member (`live != base_live && live not in sent_sets`) -> accept `live`!
-struct DesiredTagsState {
-  desired : Array[String]
-  base_live : Array[String]
-  sent_sets : Array[Array[String]]
-  visit : Int
-}
-
-///|
-// kept across runs: cleared by projects_reset (pages.mbt reset)
-// moved to 00_init_order.pion: classify_desired_tags
-
-///|
-// kept across runs: cleared by projects_reset (pages.mbt reset)
-// moved to 00_init_order.pion: classify_tag_visits
-
-///|
-// kept across runs: reset to 0 by projects_reset (pages.mbt reset)
-// moved to 00_init_order.pion: classify_visit_seq
-
-///|
-/// Mark that a chat page has opened (or woken from rest) with a fresh live subscription for `(station, thread)`.
-/// Immediately clears any completed desired tag state left over from a previous visit while preserving in-flight writes.
-pub fn classify_enter_chat(station : String, thread : Double) -> Int {
-  let key = station + "\u{1}" + thread.to_int().to_string()
-  classify_visit_seq.v += 1
-  let v = classify_visit_seq.v
-  classify_tag_visits.set(key, v)
-  if !classify_is_busy(key) {
-    classify_desired_tags.remove(key)
-  }
-  v
-}
-
-///|
-/// Mark that a chat page visit (`visit`) has left or gone to rest.
-/// Clears any completed desired tag state for that chat; if a write is still in-flight, `classify_drain` clears it on completion.
-pub fn classify_leave_chat(station : String, thread : Double, visit : Int) -> Unit {
-  let key = station + "\u{1}" + thread.to_int().to_string()
-  if collections::ordered_map_get_mapkey(classify_tag_visits, key) == Some(visit) {
-    classify_tag_visits.remove(key)
-  }
-  if !classify_is_busy(key) {
-    classify_desired_tags.remove(key)
-  }
-}
-
-///|
-fn classify_drain(src : Source, key : String) -> Unit {
-  if collections::ordered_map_get_mapkey(classify_inflight, key).unwrap_or(false) {
-    return
-  }
-  match collections::ordered_map_get_mapkey(classify_queues, key) {
-    Some(q) if !q.is_empty() => {
-      let (body, done) = collections::arr_remove(q, 0)
-
-      classify_inflight.set(key, true)
-      (src.call)("chat.classify", body, fn(res) {
-        classify_inflight.remove(key)
-        match res {
-          Ok(v) => {
-            let info_error = settings::text(Some(v), "infoError")
-            if info_error != "" {
-              toast_later(info_error)
-            }
-            done(ClassifyResult::{ ok: true, error: "", info_error: info_error })
-          }
-          Err(e) => {
-            let msg = settings::text(Some(e), "message")
-            let remaining = collections::opt_map_or(collections::ordered_map_get_mapkey(classify_queues, key), 0, fn(qq) { qq.length() })
-            if remaining == 0 {
-              classify_desired_tags.remove(key)
-            }
-            done(ClassifyResult::{
-              ok: false,
-              error: if msg != "" { msg } else { sf::t("web-main.projects.save_failed") },
-              info_error: "",
-            })
-          }
-        }
-        classify_drain(src, key)
-        if !classify_is_busy(key) {
-          match collections::ordered_map_get_mapkey(classify_desired_tags, key) {
-            Some(st) if st.visit != 0 && collections::ordered_map_get_mapkey(classify_tag_visits, key) != Some(st.visit) =>
-            classify_desired_tags.remove(key)
-            _ => ()
-          }
-        }
-      })
-    }
-    _ => classify_queues.remove(key)
-  }
-}
-
-///|
-fn classify_is_busy(key : String) -> Bool {
-  collections::ordered_map_get_mapkey(classify_inflight, key).unwrap_or(false) ||
-  collections::opt_map_or(collections::ordered_map_get_mapkey(classify_queues, key), false, fn(q) { !q.is_empty() })
-}
-
-///|
-fn classify_visit_stale(key : String, st : DesiredTagsState) -> Bool {
-  let cur_visit = collections::ordered_map_get_mapkey(classify_tag_visits, key).unwrap_or(0)
-  st.visit != cur_visit
-}
-
-///|
-/// Reconcile a chat's desired tag state when no write is in-flight/queued:
-/// - previous chat visit (`st.visit != cur_visit`): stale -> clear;
-/// - `live_tags == desired`: converged -> clear;
-/// - `live_tags != base_live && live_tags not in sent_sets`: external member wrote a new authoritative set -> clear;
-/// - otherwise (`live_tags == base_live` or `live_tags` is one of our own earlier `sent_sets`): keep `desired`.
-pub fn classify_reconcile_tags(station : String, thread : Double, live_tags : Array[String]) -> Unit {
-  let key = station + "\u{1}" + thread.to_int().to_string()
-  if classify_is_busy(key) {
-    return
-  }
-  match collections::ordered_map_get_mapkey(classify_desired_tags, key) {
-    Some(st) =>
-    if classify_visit_stale(key, st) ||
-    live_tags == st.desired ||
-    (live_tags != st.base_live && !st.sent_sets.contains(live_tags)) {
-      classify_desired_tags.remove(key)
-    }
-    Option::None => ()
-  }
-}
-
-///|
-fn classify_tag_base(key : String, current_tags : Array[String]) -> (Array[String], Array[String], Array[Array[String]], Int) {
-  let cur_visit = collections::ordered_map_get_mapkey(classify_tag_visits, key).unwrap_or(0)
-  match collections::ordered_map_get_mapkey(classify_desired_tags, key) {
-    Some(st) =>
-    if !classify_is_busy(key) &&
-    (st.visit != cur_visit ||
-      current_tags == st.desired ||
-      (current_tags != st.base_live && !st.sent_sets.contains(current_tags))) {
-      classify_desired_tags.remove(key)
-      (current_tags.copy(), current_tags.copy(), [], cur_visit)
-    } else if st.visit != cur_visit {
-      // Reopened chat while an older visit's write is still in-flight:
-      // adopt the new visit's live baseline and assign the new edit to `cur_visit` while preserving queue serialization.
-      (current_tags.copy(), current_tags.copy(), [], cur_visit)
-    } else {
-      (st.desired.copy(), st.base_live, st.sent_sets.copy(), st.visit)
-    }
-    Option::None => (current_tags.copy(), current_tags.copy(), [], cur_visit)
-  }
-}
-
-///|
-/// The list can omit the row when a tag filter no longer matches.
-pub fn acted_here_tag(r : ChatRef, tag : String, add : Bool) -> String {
-  acted_here_row("tag\u{1}" + tag, r, fn(x) { x.tags.contains(tag) == add }, absent=!add)
-}
-
-///|
-fn classify_tag_change(src : Source, station : String, thread : Double, chat : Option[ChatRef], tag : String, next : Array[String], on_done : (ClassifyResult) -> Unit) -> Unit {
-  // Use the queued target. The list can still show an earlier click.
-  let acted = collections::opt_map(chat, fn(r) { acted_here_tag(r, tag, next.contains(tag)) })
-  chat_classify(src, station, thread, tags=Some(next), on_done=fn(res) {
-    if acted is Some(action) { acted_here_done(action, res.ok) }
-    on_done(res)
-  })
-}
-
-///|
-/// Toggle a single tag on `(station, thread)` against the per-chat desired tag set (falling back to `current_tags`),
-/// preserving rapid clicks across late echoes while adopting authoritative external member updates and fresh chat visits.
-pub fn chat_toggle_tag(src : Source, station : String, thread : Double, current_tags : Array[String], tag : String, chat? : ChatRef, on_done? : (ClassifyResult) -> Unit) -> Unit {
-  let on_done = match on_done { Some(v) => v, None => fn(_) { } }
-
-  let key = station + "\u{1}" + thread.to_int().to_string()
-  let (base, base_live, sent_sets, visit) = classify_tag_base(key, current_tags)
-  let mut found = false
-  let next : Array[String] = []
-  for t in base {
-    if t == tag {
-      found = true
-    } else {
-      next.push(t)
-    }
-  }
-  if !found {
-    if next.length() >= tags_max {
-      on_done(ClassifyResult::{ ok: false, error: sf::t("web-main.projects.err_tag_count"), info_error: "" })
-      return
-    }
-    next.push(tag)
-  }
-  sent_sets.push(next.copy())
-  classify_desired_tags.set(key, DesiredTagsState::{ desired: next, base_live: base_live, sent_sets: sent_sets, visit: visit })
-  classify_tag_change(src, station, thread, chat, tag, next, on_done)
-}
-
-///|
-/// Remove a single tag on `(station, thread)` through the same per-chat desired tag queue as `chat_toggle_tag`.
-pub fn chat_remove_tag(src : Source, station : String, thread : Double, current_tags : Array[String], tag : String, chat? : ChatRef, on_done? : (ClassifyResult) -> Unit) -> Unit {
-  let on_done = match on_done { Some(v) => v, None => fn(_) { } }
-
-  let key = station + "\u{1}" + thread.to_int().to_string()
-  let (base, base_live, sent_sets, visit) = classify_tag_base(key, current_tags)
-  let next = collections::arr_filter(base, fn(t) { t != tag })
-  sent_sets.push(next.copy())
-  classify_desired_tags.set(key, DesiredTagsState::{ desired: next, base_live: base_live, sent_sets: sent_sets, visit: visit })
-  classify_tag_change(src, station, thread, chat, tag, next, on_done)
-}
-
-///|
-/// Classify a chat (serialized per `(station, thread)`).
-/// Sends ONLY changed fields:
-/// - `project`: `Some(Some(name))` sets named project; `Some(Some(""))` sets cross-project/other;
-///   `Some(None)` clears project (`null`); `None` omits `project`.
-/// - `tags`: `Some(arr)` sets tags (validated/deduped); `None` omits `tags`.
-pub fn chat_classify(src : Source, station : String, thread : Double, project? : Option[Option[String]], tags? : Option[Array[String]], on_done? : (ClassifyResult) -> Unit) -> Unit {
-  let project = match project { Some(v) => v, None => Option::None }
-  let tags = match tags { Some(v) => v, None => Option::None }
-  let on_done = match on_done { Some(v) => v, None => fn(_) { } }
-
-  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("thread", codec::Json::Number(thread, Option::None))])
-  match project {
-    Option::None => ()
-    Some(Option::None) => params.set("project", codec::Json::Null)
-    Some(Some("")) => params.set("project", codec::Json::String(""))
-    Some(Some(p)) =>
-    match validate_project_name(p) {
-      Err(e) => {
-        on_done(ClassifyResult::{ ok: false, error: e, info_error: "" })
-        return
-      }
-      Ok(valid) => params.set("project", codec::Json::String(valid))
-    }
-  }
-  match tags {
-    Option::None => ()
-    Some(raw) =>
-    match normalize_tags(raw) {
-      Err(e) => {
-        on_done(ClassifyResult::{ ok: false, error: e, info_error: "" })
-        return
-      }
-      Ok(valid) => params.set("tags", codec::Json::Array(collections::arr_map(valid, codec::Json::string)))
-    }
-  }
-  let key = station + "\u{1}" + thread.to_int().to_string()
-  let q = match collections::ordered_map_get_mapkey(classify_queues, key) {
-    Some(existing) => existing
-    Option::None => {
-      let arr = []
-      classify_queues.set(key, arr)
-      arr
-    }
-  }
-  q.push((codec::Json::Object(params), on_done))
-  classify_drain(src, key)
-}
-
-///|
-// kept across runs: cleared by projects_reset (pages.mbt reset)
-// moved to 00_init_order.pion: proposal_pending
-
-///|
-// kept across runs: cleared by projects_reset (pages.mbt reset)
-// moved to 00_init_order.pion: proposal_optimistic
-
-///|
-fn proposal_key(station : String, thread : Double, seq : Double) -> String {
-  station + "\u{1}" + thread.to_int().to_string() + "\u{1}" + seq.to_int().to_string()
-}
-
-///|
-/// True while a `proposal.resolve` request is in-flight for `(station, thread, seq)`.
-pub fn proposal_is_pending(station : String, thread : Double, seq : Double) -> Bool {
-  projects_proposal_tick.get() |> ignore
-  collections::ordered_map_get_mapkey(proposal_pending, proposal_key(station, thread, seq)).unwrap_or(false)
-}
-
-///|
-/// Optimistic resolved state `(status, resolved_project)` for `(station, thread, seq)` if set locally.
-pub fn proposal_optimistic_state(station : String, thread : Double, seq : Double) -> Option[(String, Option[String])] {
-  projects_proposal_tick.get() |> ignore
-  collections::ordered_map_get_mapkey(proposal_optimistic, proposal_key(station, thread, seq))
-}
-
-///|
-/// Clear optimistic proposal state once authoritative live non-pending status arrives.
-pub fn proposal_clear_optimistic(station : String, thread : Double, seq : Double) -> Unit {
-  let pk = proposal_key(station, thread, seq)
-  if collections::ordered_map_contains_mapkey(proposal_optimistic, pk) {
-    proposal_optimistic.remove(pk)
-  }
-}
-
-///|
-/// Resolve a silent project proposal bar (`action`: `"accept"` | `"reassign"` | `"dismiss"`).
-/// - `"accept"`: optional `name` (renamed), optional `note`, optional `refs`
-/// - `"reassign"`: `target` (existing project name, or `""` for cross-project/other)
-/// - `"dismiss"`: optional `mark_cross` (true => sets `markCross: true`)
-/// Sends `entryN` (matching `calls.ts:475`), unlocks pending state on 200 (including `alreadyResolved: true`),
-/// and converges optimistic state (`"accepted" | "reassigned" | "dismissed"`).
-pub fn proposal_resolve(src : Source, station : String, thread : Double, entry_n : Double, action : String, name? : Option[String], note? : Option[String], refs? : Option[Array[String]], target? : Option[String], mark_cross? : Bool, on_done? : (ProposalResolveResult) -> Unit) -> Unit {
-  let name = match name { Some(x) => x, None => Option::None }
-  let note = match note { Some(x) => x, None => Option::None }
-  let refs = match refs { Some(x) => x, None => Option::None }
-  let target = match target { Some(x) => x, None => Option::None }
-  let mark_cross = match mark_cross { Some(x) => x, None => false }
-  let on_done = match on_done { Some(x) => x, None => fn(_) { } }
-
-  let pk = proposal_key(station, thread, entry_n)
-  if collections::ordered_map_get_mapkey(proposal_pending, pk).unwrap_or(false) {
-    return
-  }
-  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("thread", codec::Json::Number(thread, Option::None)), ("entryN", codec::Json::Number(entry_n, Option::None)), ("action", codec::Json::String(action))])
-  if action == "accept" {
-    match name {
-      Some(raw) =>
-      match validate_project_name(raw) {
-        Err(e) => {
-          on_done(ProposalResolveResult::{ ok: false, already_resolved: false, status: "", resolved_project: Option::None, error: e })
-          return
-        }
-        Ok(valid) => params.set("name", codec::Json::String(valid))
-      }
-      Option::None => ()
-    }
-    match note {
-      Some(n) => params.set("note", codec::Json::String(n))
-      Option::None => ()
-    }
-    match refs {
-      Some(rs) => params.set("refs", codec::Json::Array(collections::arr_map(rs, codec::Json::string)))
-      Option::None => ()
-    }
-  } else if action == "reassign" {
-    match target {
-      Some(raw) if raw.trim() != "" =>
-      match validate_project_name(raw) {
-        Err(e) => {
-          on_done(ProposalResolveResult::{ ok: false, already_resolved: false, status: "", resolved_project: Option::None, error: e })
-          return
-        }
-        Ok(valid) => params.set("target", codec::Json::String(valid))
-      }
-      _ => {
-        on_done(ProposalResolveResult::{
-          ok: false,
-          already_resolved: false,
-          status: "",
-          resolved_project: Option::None,
-          error: sf::t("web-main.projects.err_name_empty"),
-        })
-        return
-      }
-    }
-  } else if action == "dismiss" && mark_cross {
-    params.set("markCross", codec::Json::True)
-  }
-  proposal_pending.set(pk, true)
-  bump_proposal_tick()
-  (src.call)("proposal.resolve", codec::Json::Object(params), fn(res) {
-    proposal_pending.remove(pk)
-    match res {
-      Ok(v) => {
-        let s = Some(v)
-        let already_resolved = settings::flag(s, "alreadyResolved")
-        // Station returns `{ proposal: { status, resolvedProject, ... }, thread, alreadyResolved, infoError? }`;
-        // fall back to top-level fields only for flat test mocks.
-        let (p_obj, has_nested) = match settings::field(s, "proposal") {
-          p if (match p { Some(codec::Json::Object(_)) => true, _ => false }) => (p, true)
-          _ => (s, false)
-        }
-        let st = match settings::text(p_obj, "status") {
-          "" =>
-          if action == "accept" {
-            "accepted"
-          } else if action == "reassign" {
-            "reassigned"
-          } else {
-            "dismissed"
-          }
-          other => other
-        }
-        let rp = match settings::field(p_obj, "resolvedProject") {
-          Some(codec::Json::String(p)) => Some(p)
-          Some(codec::Json::Null) => Option::None
-          _ =>
-          if has_nested {
-            // Authoritative nested `proposal` omitted `resolvedProject`: keep `None`
-            // (never fabricate `Some("")` from local `mark_cross`).
-            Option::None
-          } else if action == "accept" {
-            name
-          } else if action == "reassign" {
-            target
-          } else if mark_cross {
-            Some("")
-          } else {
-            Option::None
-          }
-        }
-        let info_err = settings::text(s, "infoError")
-        if info_err != "" {
-          // PROJECTS.jsonl registration failed after DB resolution: keep the bar retryable so the user
-          // can replay the idempotent `proposal.resolve` request once shared file storage recovers.
-          proposal_optimistic.remove(pk)
-          bump_proposal_tick()
-          on_done(ProposalResolveResult::{ ok: false, already_resolved: already_resolved, status: st, resolved_project: rp, error: info_err })
-        } else {
-          proposal_optimistic.set(pk, (st, rp))
-          bump_proposal_tick()
-          on_done(ProposalResolveResult::{ ok: true, already_resolved: already_resolved, status: st, resolved_project: rp, error: "" })
-        }
-      }
-      Err(e) => {
-        bump_proposal_tick()
-        let msg = settings::text(Some(e), "message")
-        on_done(ProposalResolveResult::{
-          ok: false,
-          already_resolved: false,
-          status: "",
-          resolved_project: Option::None,
-          error: if msg != "" { msg } else { sf::t("web-main.projects.save_failed") },
-        })
-      }
-    }
-  })
-}
-
-///|
-/// Bind or unbind a preset's default project (`project = Some(name)` or `None` to clear).
-/// Sends `presetId` (matching `calls.ts:462`), handles 403 (read-only viewer) and `synced: false`.
 pub fn preset_set_project(src : Source, scope_ : String, preset_id : String, project : Option[String], on_done? : (PresetProjectResult) -> Unit) -> Unit {
   let on_done = match on_done { Some(x) => x, None => fn(_) { } }
 
-  let proj_json : codec::Json = match project {
-    Option::None => codec::Json::Null
-    Some("") => codec::Json::String("")
-    Some(raw) =>
-    match validate_project_name(raw) {
-      Err(e) => {
-        on_done(PresetProjectResult::{ ok: false, synced: false, forbidden: false, error: e })
-        return
-      }
-      Ok(valid) => codec::Json::String(valid)
-    }
-  }
-  let body = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(scope_)), ("presetId", codec::Json::String(preset_id)), ("project", proj_json)]; collections::ordered_map_from_array(pairs) }))
+  let proj_json = match project { Some(id) if id != "" => codec::Json::String(id); _ => codec::Json::Null }
+  let body = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(scope_)), ("presetId", codec::Json::String(preset_id)), ("folder", proj_json)]; collections::ordered_map_from_array(pairs) }))
   (src.call)("preset.setProject", body, fn(res) {
     match res {
       Ok(v) => {
@@ -2461,221 +1016,16 @@ pub fn preset_set_project(src : Source, scope_ : String, preset_id : String, pro
 }
 
 ///|
-/// A read after a reply with no project data can have the same revision as the preview.
-pub fn ProjectDetailChain::first_version(self : ProjectDetailChain, src : Source) -> Int {
-  src.topic("project", self.page_params(Option::None)).get().version
-}
-
-/// The station returns its whole map. No map calls for a read. A name absent from a map has no fields.
-fn project_receipt(raw : codec::Json, name : String) -> Option[(String, Array[String])] {
-  let projects = settings::field(Some(raw), "projects")
-  guard projects is Some(codec::Json::Object(_)) else { return Option::None }
-  let entry = settings::field(projects, name)
-  match entry {
-    Option::None => return Some(("", []))
-    Some(codec::Json::Object(_)) => ()
-    _ => return Option::None
-  }
-  let note = match settings::field(entry, "note") {
-    Some(codec::Json::String(n)) => n.trim()
-    Some(codec::Json::Null) | Option::None => ""
-    _ => return Option::None
-  }
-  let refs : Array[String] = []
-  match settings::field(entry, "refs") {
-    Some(codec::Json::Array(xs)) => { for x in xs {
-      match x {
-        codec::Json::String(r) => {
-          let t = r.trim()
-          if t != "" && !refs.contains(t) { refs.push(t) }
-        }
-        _ => return Option::None
-      }
-    } }
-    Some(codec::Json::Null) | Option::None => ()
-    _ => return Option::None
-  }
-  Some((note, refs))
-}
-
-/// Update project metadata (`note` and/or `refs`) in workspace `scope`.
-/// Sends ONLY changed fields (`Some(...)` writes the field; `None` omits it so concurrent edits to the other field
-/// are preserved). Explicit `Some("")` / `Some([])` clears the respective field.
-/// Callers MUST ensure `ProjectDetail.complete == true` before saving to avoid overwriting truncated content.
-pub fn project_update_info(src : Source, scope_ : String, name : String, note? : Option[String], refs? : Option[Array[String]], on_done? : (Result[Option[(String, Array[String])], String]) -> Unit) -> Unit {
-  let note = match note { Some(x) => x, None => Option::None }
-  let refs = match refs { Some(x) => x, None => Option::None }
-  let on_done = match on_done { Some(x) => x, None => fn(_) { } }
-
-  let valid_name = match validate_project_name(name) {
-    Err(e) => {
-      on_done(Err(e))
-      return
-    }
-    Ok(v) => v
-  }
-  let body : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(scope_)), ("name", codec::Json::String(valid_name))])
-  match note {
-    Some(n) => body.set("note", codec::Json::String(n))
-    Option::None => ()
-  }
-  match refs {
-    Some(rs) => body.set("refs", codec::Json::Array(collections::arr_map(rs, codec::Json::string)))
-    Option::None => ()
-  }
-  (src.call)("project.updateInfo", codec::Json::Object(body), fn(res) {
-    match res {
-      Ok(raw) => on_done(Ok(project_receipt(raw, valid_name)))
-      Err(e) => {
-        let msg = settings::text(Some(e), "message")
-        on_done(Err(if msg != "" { msg } else { sf::t("web-main.projects.save_failed") }))
-      }
-    }
-  })
-}
-
-///|
-fn parse_mutation_ok(v : codec::Json) -> ProjectMutationResult {
-  let s = Some(v)
-  let peers : Array[ProjectPeerOutcome] = collections::arr_map(settings::items(s, "peers"), fn(p) {
-    let ps = Some(p)
-    let st = settings::text(ps, "status")
-    let station = settings::text(ps, "station")
-    let pname = match settings::text(ps, "name") {
-      "" => station
-      n => n
-    }
-    let peer_ok = if st != "" { st == "ok" } else { settings::flag(ps, "ok") }
-    ProjectPeerOutcome::{
-      station: station,
-      name: pname,
-      status: st,
-      ok: peer_ok,
-      error: settings::text(ps, "error"),
-    }
-  })
-  ProjectMutationResult::{
-    ok: true,
-    status: 200,
-    error: "",
-    info_error: settings::text(s, "infoError"),
-    roster_error: settings::text(s, "rosterError"),
-    peers: peers,
-  }
-}
-
-///|
-fn parse_mutation_err(e : codec::Json) -> ProjectMutationResult {
-  let s = Some(e)
-  let code = settings::text(s, "code")
-  let status = match settings::field(s, "status") {
-    Some(codec::Json::Number(n, _)) => n.to_int()
-    _ => if code == "http_409" || code == "conflict" { 409 } else { 0 }
-  }
-  let msg = settings::text(s, "message")
-  ProjectMutationResult::{
-    ok: false,
-    status: status,
-    error: if msg != "" { msg } else { sf::t("web-main.projects.save_failed") },
-    info_error: "",
-    roster_error: "",
-    peers: [],
-  }
-}
-
-///|
-/// Rename a project across all online stations in workspace `scope`.
-/// Parses `peers[]`, `rosterError`, `infoError`, and 409 conflict status.
-pub fn project_rename(src : Source, scope_ : String, from : String, to : String, on_done? : (ProjectMutationResult) -> Unit) -> Unit {
-  let on_done = match on_done { Some(x) => x, None => fn(_) { } }
-
-  let valid_to = match validate_project_name(to) {
-    Err(e) => {
-      on_done(ProjectMutationResult::{ ok: false, status: 400, error: e, info_error: "", roster_error: "", peers: [] })
-      return
-    }
-    Ok(v) => v
-  }
-  let body = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(scope_)), ("from", codec::Json::String(from)), ("to", codec::Json::String(valid_to))]; collections::ordered_map_from_array(pairs) }))
-  (src.call)("project.rename", body, fn(res) {
-    match res {
-      Ok(v) => on_done(parse_mutation_ok(v))
-      Err(e) => on_done(parse_mutation_err(e))
-    }
-  })
-}
-
-///|
-/// Merge project `from` into `to` (supports `to == ""` for cross-project/other).
-/// Parses `peers[]`, `rosterError`, `infoError`, and 409 conflict status.
-pub fn project_merge(src : Source, scope_ : String, from : String, to : String, on_done? : (ProjectMutationResult) -> Unit) -> Unit {
-  let on_done = match on_done { Some(x) => x, None => fn(_) { } }
-
-  let valid_to = if to == "" {
-    ""
-  } else {
-    match validate_project_name(to) {
-      Err(e) => {
-        on_done(ProjectMutationResult::{ ok: false, status: 400, error: e, info_error: "", roster_error: "", peers: [] })
-        return
-      }
-      Ok(v) => v
-    }
-  }
-  let body = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(scope_)), ("from", codec::Json::String(from)), ("to", codec::Json::String(valid_to))]; collections::ordered_map_from_array(pairs) }))
-  (src.call)("project.merge", body, fn(res) {
-    match res {
-      Ok(v) => on_done(parse_mutation_ok(v))
-      Err(e) => on_done(parse_mutation_err(e))
-    }
-  })
-}
-
-///|
-/// Tag `from` of workspace `scope` put as `to` on every chat this device keeps listed with it (one there already: the
-/// two made one), or taken off them (`to` None): the core's `tag.rename` / `tag.delete`. `on_done`: how many chats it
-/// changed and how many refused, else why it was refused whole.
-pub fn tag_retag(src : Source, scope_ : String, from : String, to : Option[String], on_done? : (Result[(Int, Int), String]) -> Unit) -> Unit {
-  let on_done = match on_done { Some(x) => x, None => fn(_) { } }
-  let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(scope_)), ("from", codec::Json::String(from))]
-  match to {
-    Some(t) =>
-    match validate_tag_name(t) {
-      Err(e) => {
-        on_done(Err(e))
-        return
-      }
-      Ok(v) => pairs.push(("to", codec::Json::String(v)))
-    }
-    Option::None => ()
-  }
-  (src.call)(if to is Some(_) { "tag.rename" } else { "tag.delete" }, codec::Json::Object(collections::ordered_map_from_array(pairs)), fn(res) {
-    match res {
-      Ok(v) => on_done(Ok((settings::number(Some(v), "changed").to_int(), settings::number(Some(v), "failed").to_int())))
-      Err(e) => {
-        let msg = settings::text(Some(e), "message")
-        on_done(Err(if msg != "" { msg } else { sf::t("web-main.projects.save_failed") }))
-      }
-    }
-  })
-}
-
-///|
 /// A window's list filters taken out as another window comes in place (shell_kept): given back by what it returns.
 fn list_scope_take() -> () -> Unit {
-  let kept_project : Array[(String, ProjectFilter)] = []
   let kept_tag : Array[(String, String)] = []
   let kept_unread : Array[(String, Bool)] = []
   let kept_chosen : Array[(String, Bool)] = []
-  { let it = collections::ordered_map_iter_lazy(project_filters); while true { match (it.next)() { Some(e) => kept_project.push(e), None => break } } }
   { let it = collections::ordered_map_iter_lazy(tag_filters); while true { match (it.next)() { Some(e) => kept_tag.push(e), None => break } } }
   { let it = collections::ordered_map_iter_lazy(unread_filters); while true { match (it.next)() { Some(e) => kept_unread.push(e), None => break } } }
   { let it = collections::ordered_map_iter_lazy(scope_chosen); while true { match (it.next)() { Some(e) => kept_chosen.push(e), None => break } } }
   fn() {
     list_scope_fresh()
-    for e in kept_project {
-      project_filters.set(e.0, e.1)
-    }
     for e in kept_tag {
       tag_filters.set(e.0, e.1)
     }
@@ -2691,7 +1041,6 @@ fn list_scope_take() -> () -> Unit {
 ///|
 /// A window's list filters as it is first made: as the prefs keep them.
 fn list_scope_fresh() -> Unit {
-  project_filters.clear()
   tag_filters.clear()
   unread_filters.clear()
   scope_chosen.clear()

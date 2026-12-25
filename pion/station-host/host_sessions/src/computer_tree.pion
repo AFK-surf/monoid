@@ -123,10 +123,11 @@ fn ComputerTreeJob::act(self : ComputerTreeJob, w : World, args : base_codec::Js
     Err(e) => return Err("The screen desktop's apps could not be read: "+e)
   }
   if host_connects::desktop_grant_state(status,"control") != "granted" {
-    return Err("Accessibility is not granted to still.fail Helper. Ask for it with the `permissions` tool (request control).")
+    return Err("Accessibility is not granted on this Mac. Ask for it with the `permissions` tool (request control).")
   }
-  let latest = self.trees.lock().get(self.session)
-  self.trees.unlock()
+  let latest = self.trees.with_lock(fn(items) {
+    items.get(self.session)
+  })
   let ref = field(args,"ref").trim()
   let action = self.action
   if action == "tree" {
@@ -240,8 +241,9 @@ fn ComputerTreeJob::read(self : ComputerTreeJob, w : World, at : TreeAnchor, roo
   let window = prop(data,"window")
   let app = json_word(prop(data,"app"),at.app)
   let window_id = json_word(prop(window,"id"),at.window)
-  self.trees.lock().set(self.session,TreeAnchor::{snapshot,app,window:window_id})
-  self.trees.unlock()
+  self.trees.with_lock(fn(items) {
+    items.set(self.session,TreeAnchor::{snapshot,app,window:window_id})
+  })
   let title = base_codec::json_stringify(base_codec::json_str(field(window,"title")))
   let shown = json_word(prop(window,"id"),"?")
   let under = if root == "" { "" } else { ", under "+tree_bare_ref(root) }

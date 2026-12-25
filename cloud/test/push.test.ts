@@ -2,10 +2,18 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { exportPKCS8, generateKeyPair, jwtVerify } from "jose";
+import { pushSampling } from "../src/push-sampling.ts";
 import { harness, type OutboundRequest } from "./harness.ts";
 import { signer } from "./lock-signer.ts";
+import { readFileSync } from "node:fs";
+import { pushNoticeCode } from "../src/pushCode.ts";
+import { APNS_MAX_BYTES, apnsAlertJson } from "../src/apns.ts";
+import { workerScripts } from "./bundles.ts";
+import { appProduct, supersededBy } from "../src/pushProduct.ts";
 import { line, noticeBody, noticeBodyFor, shown, showsOf } from "../src/noticeText.ts";
 import { encrypt, fromB64url, senderKeys, toB64url, vapidAuthorization } from "../src/webpush.ts";
+
+let fcmKeys: ReturnType<typeof generateKeyPair> | undefined;
 
 type Harness = Awaited<ReturnType<typeof harness>>;
 const hex = (bytes: ArrayBuffer) => Buffer.from(bytes).toString("hex");
@@ -126,6 +134,22 @@ test("a notification says what was said as plain words, Markdown's marks out, as
   assert.equal(noticeBody("block", "选 **A** 还是 *B*", "Claude"), "需要你处理 · 选 A 还是 B");
 });
 
+test("a link, picture or Slack link the text was cut off in the middle of shows as its words, as a chat's row shows it", () => {
+  const cut = "[排查退组失效原因](https://app.example.test/o/01EXAMPLE00000000000000000/" + "a".repeat(64) + "/bot%40hub.01EXAMPLE";
+  assert.equal(noticeBody("done", cut, "Claude"), "Claude: 排查退组失效原因");
+  assert.equal(noticeBody("message", "见 [](https://example.com/very/long", "Bob"), "Bob: 见 [链接]");
+  assert.equal(noticeBody("message", "See [](https://example.com/very/long", "Bob", "en"), "Bob: See [link]");
+  assert.equal(noticeBody("message", "![shot](https://example.com/a/very/long", "Bob"), "Bob: [图片]");
+  assert.equal(noticeBody("message", "[说明](<https://example.com/long", "Bob"), "Bob: 说明");
+  assert.equal(noticeBody("message", "<https://example.com/long|标题", "Bob"), "Bob: 标题");
+  assert.equal(noticeBody("message", "<https://example.com/long", "Bob"), "Bob: [链接]");
+  assert.equal(noticeBody("message", "<https://example.com/long|", "Bob"), "Bob: [链接]");
+  // What is not a cut link stays as it was.
+  assert.equal(noticeBody("message", "[备注](待补充", "Bob"), "Bob: [备注](待补充");
+  assert.equal(noticeBody("message", "第一行 [a](https://unclosed\n第二行", "Bob"), "Bob: 第一行 [a]([链接] 第二行");
+  assert.equal(noticeBody("message", "[a](https://x.y/z) 和 [b](https://x.y/w)", "Bob"), "Bob: a 和 b");
+});
+
 test("a device that says what it shows gets only those kinds, and with its preview off only what happened", () => {
   const shows = showsOf({ kinds: { wait: true, failed: true, done: "off", message: false }, preview: false });
   assert.deepEqual([shown(shows, "block"), shown(shows, "failed"), shown(shows, "done"), shown(shows, "message"), shown(shows, "new_kind")], [true, true, false, false, false]);
@@ -165,7 +189,12 @@ async function workspace(h: Harness) {
   const alice = h.as(aliceTokens);
   const id = ((await (await alice("POST", "/v1/workspaces", { name: "Home" })).json()) as any).id as string;
   assert.equal((await alice("POST", `/v1/workspaces/${id}/members`, { role: "member", emails: ["bob@example.test"] })).status, 200);
-  const enrollment = (await (await alice("POST", `/v1/workspaces/${id}/enrollments`, { name: "willow" })).json()) as any;
+  const station = await enrollStation(h, aliceTokens, id, "willow");
+  return { id, station, aliceTokens, bobTokens };
+}
+
+async function enrollStation(h: Harness, owner: Awaited<ReturnType<Harness["login"]>>, id: string, name: string) {
+  const enrollment = (await (await h.as(owner)("POST", `/v1/workspaces/${id}/enrollments`, { name })).json()) as any;
   const station = await key();
   const response = await h.fetch("/v1/stations/enroll", {
     method: "POST",
@@ -173,7 +202,7 @@ async function workspace(h: Harness) {
     body: JSON.stringify({ token: enrollment.token, station: station.id, signature: await station.sign(`stillfail-station-enroll-v1:${h.origin}:${enrollment.token}:${station.id}`) }),
   });
   assert.equal(response.status, 200);
-  return { id, station, aliceTokens, bobTokens };
+  return station;
 }
 
 /** Sends notices as the station, signed (with another tag or prefix, or over another body, when a test says). */
@@ -246,7 +275,7 @@ test("a browser registers, gets its notices encrypted and signed for, and unregi
     assert.equal(claims.sub, "mailto:ops@example.test");
     assert.deepEqual(JSON.parse(await decrypt(push.body, ua)), {
       type: "notice", kind: "done", title: "部署挂了", body: "Claude: 修好了",
-      tag: `${id}/${station.id}/chat:c-1/x y`, url: `/o/${id}/${station.id}/${encodeURIComponent("chat:c-1/x y")}`,
+      tag: `${id}/${station.id}/chat:c-1/x y`, groupTag: `${id}/${station.id}/chat:c-1/x y`, url: `/o/${id}/${station.id}/${encodeURIComponent("chat:c-1/x y")}`,
       workspace: id, station: station.id, session: "chat:c-1/x y", at: "1790000000000",
     });
 
@@ -440,13 +469,23 @@ test("iOS devices get an APNs alert signed with the team's key, a chat's replaci
     assert.equal(body.url, `/o/${id}/${station.id}/${encodeURIComponent("chat:c-1/x y")}?message=12`, "what a tap opens");
     assert.equal(body.seq, "12");
 
-    // The gone token is dropped; the same chat again has the same collapse id; the provider token is kept.
-    assert.deepEqual(await (await notify(h, station, [notice(["alice@example.test", "bob@example.test"])])).json(), { sent: 2 });
+    assert.equal(body.tag, `${tag}#urgent`, "a failure keeps a slot of its own");
+    assert.equal(body.groupTag, tag);
+    assert.equal(toAlice.headers["apns-collapse-id"], createHash("sha256").update(`${tag}#urgent`).digest("hex").slice(0, 48), "the hash of its slot, as the app's dismissal makes it");
+
+    // The gone token is dropped; the same chat's next failure has the same collapse id; the provider token is kept.
+    assert.deepEqual(await (await notify(h, station, [notice(["alice@example.test", "bob@example.test"], { kind: "failed", text: "again" })])).json(), { sent: 2 });
     const again = got.filter((r) => r.url.endsWith(alice));
     assert.equal(again.length, 2);
     assert.equal(again[1]!.headers["apns-collapse-id"], toAlice.headers["apns-collapse-id"]);
     assert.equal(again[1]!.headers.authorization, toAlice.headers.authorization);
     assert.equal(got.filter((r) => r.url.endsWith(gone)).length, 1);
+
+    // Its done after it takes the chat's other slot: the failure shown stays; both in the chat's one thread.
+    assert.deepEqual(await (await notify(h, station, [notice(["alice@example.test"])])).json(), { sent: 1 });
+    const done = got.filter((r) => r.url.endsWith(alice)).at(-1)!;
+    assert.equal(done.headers["apns-collapse-id"], createHash("sha256").update(tag).digest("hex").slice(0, 48));
+    assert.equal(JSON.parse(new TextDecoder().decode(done.body)).aps["thread-id"], tag);
 
     // Taken off by its token, as the app's core says it.
     assert.equal((await register(h, aliceTokens, "DELETE", { token: alice })).status, 204);
@@ -494,7 +533,7 @@ test("one cloud pushes to both products' Android apps: a token goes by its own p
 });
 
 test("Android devices get a high-priority FCM data message; an unregistered token is dropped", async () => {
-  const { privateKey } = await generateKeyPair("RS256", { extractable: true });
+  const { privateKey } = await (fcmKeys ??= generateKeyPair("RS256", { extractable: true }));
   const account = { type: "service_account", project_id: "stillfail-test", client_email: "push@stillfail-test.iam.gserviceaccount.com", private_key: await exportPKCS8(privateKey), token_uri: "https://oauth.example/token" };
   const got: OutboundRequest[] = [];
   const h = await harness({
@@ -528,7 +567,8 @@ test("Android devices get a high-priority FCM data message; an unregistered toke
     const tag = `${id}/${station.id}/chat:c-1/x y`;
     assert.deepEqual(toAlice.message.android, { priority: "HIGH" }, "no collapse key: the app replaces a chat's notification by its tag");
     assert.equal(toAlice.message.data.body, "出错 · token runs out");
-    assert.equal(toAlice.message.data.tag, tag);
+    assert.equal(toAlice.message.data.tag, `${tag}#urgent`, "a failure keeps a slot of its own");
+    assert.equal(toAlice.message.data.groupTag, tag, "the chat's notifications grouped by its base tag");
     assert.equal(toAlice.message.data.seq, "12", "the message it is about (none from an older station: above)");
     assert.equal(toAlice.message.data.url, `/o/${id}/${station.id}/${encodeURIComponent("chat:c-1/x y")}?message=12`, "opened at that message");
     assert.ok(Object.values(toAlice.message.data).every((v) => typeof v === "string"), "every value a string");
@@ -701,6 +741,1138 @@ test("a safe-mode newcomer's request to be let in reaches the workspace's owners
     assert.equal(late.notified, 0);
     assert.equal(late.cooled, undefined, "nothing told, not a wait");
     assert.deepEqual(await (await alice("POST", `/v1/workspaces/${id}/lock/requests/${"12".repeat(32)}/ready`)).json(), { sent: 0, noted: false });
+  } finally {
+    await h.close();
+  }
+});
+
+/** Sends a whole notify body as the station, signed (`dismiss` beside `notices`). */
+async function notifyWhole(h: Harness, station: Station, value: Record<string, unknown>) {
+  const body = JSON.stringify(value);
+  const ts = h.now();
+  const digest = createHash("sha256").update(body).digest("hex");
+  const headers = { "content-type": "application/json", "x-stillfail-station": station.id, "x-stillfail-ts": String(ts), "x-stillfail-signature": await station.sign(`stillfail-station-notify-v1:${h.origin}:${station.id}:${ts}:${digest}`) };
+  return h.fetch("/v1/stations/notify", { method: "POST", headers, body });
+}
+
+async function fcmHarness() {
+  const { privateKey } = await (fcmKeys ??= generateKeyPair("RS256", { extractable: true }));
+  const account = { type: "service_account", project_id: "stillfail-test", client_email: "push@stillfail-test.iam.gserviceaccount.com", private_key: await exportPKCS8(privateKey), token_uri: "https://oauth.example/token" };
+  const got: OutboundRequest[] = [];
+  const h = await harness({
+    fcm: JSON.stringify(account),
+    push: (request) => {
+      got.push(request);
+      if (request.url === account.token_uri) return { status: 200, body: JSON.stringify({ access_token: "fcm-access", expires_in: 3600, token_type: "Bearer" }) };
+      return { status: 200, body: JSON.stringify({ name: "projects/stillfail-test/messages/1" }) };
+    },
+  });
+  const sent = () => got.filter((r) => r.url.endsWith("messages:send")).map((r) => JSON.parse(new TextDecoder().decode(r.body)).message);
+  return { h, sent };
+}
+
+const presence = (h: Harness, tokens: { access_token: string }, value: unknown) =>
+  h.fetch("/v1/presence", { method: "POST", headers: { authorization: `Bearer ${tokens.access_token}`, "content-type": "application/json" }, body: JSON.stringify(value) });
+
+test("a person at a desktop hears there, not on their phone: of the chat in front nothing, elsewhere all but a safe-mode request", async () => {
+  const { h, sent } = await fcmHarness();
+  try {
+    const { id, station, bobTokens } = await workspace(h);
+    const phone = await h.login("bob");
+    assert.equal((await register(h, phone, "POST", { kind: "fcm", token: "bob-phone" })).status, 204);
+    const chat = `${id}/${station.id}/chat:c-1/x y`;
+    const kinds = ["done", "message", "wait", "failed", "approve"];
+    const notices = kinds.map((kind) => notice(["bob@example.test"], { kind }));
+
+    // Nothing in front: every kind reaches the phone.
+    assert.deepEqual(await (await notify(h, station, notices)).json(), { sent: 5 });
+
+    // Refused: no credential, a bad shape.
+    assert.equal((await h.fetch("/v1/presence", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status, 401);
+    assert.equal((await presence(h, bobTokens, { focused: true, app: "tv" })).status, 400);
+
+    // At the desktop in this chat: nothing of it reaches the phone, a safe-mode request neither.
+    assert.equal((await presence(h, bobTokens, { focused: true, app: "desktop", workspace: id, chat })).status, 204);
+    assert.deepEqual(await (await notify(h, station, notices)).json(), { sent: 0 });
+
+    // At the desktop on another page: only the safe-mode request.
+    assert.equal((await presence(h, bobTokens, { focused: true, app: "desktop", workspace: id, chat: null })).status, 204);
+    assert.deepEqual(await (await notify(h, station, notices)).json(), { sent: 1 });
+    assert.equal(sent().at(-1).data.kind, "approve");
+
+    // The phone's own word that it is in front never quiets it.
+    assert.equal((await presence(h, bobTokens, { focused: false, app: "desktop" })).status, 204);
+    assert.equal((await presence(h, phone, { focused: true, app: "android", workspace: id, chat })).status, 204);
+    assert.deepEqual(await (await notify(h, station, notices)).json(), { sent: 5 });
+
+    // The desktop in front again, but the phone asked to hear anyway.
+    assert.equal((await presence(h, bobTokens, { focused: true, app: "web", workspace: id, chat })).status, 204);
+    assert.equal((await register(h, phone, "POST", { kind: "fcm", token: "bob-phone", kinds: {}, preview: true, suppressWhenActive: false })).status, 204);
+    assert.deepEqual(await (await notify(h, station, notices)).json(), { sent: 5 });
+
+    // The desktop signing out lets the phone hear again.
+    assert.equal((await register(h, phone, "POST", { kind: "fcm", token: "bob-phone", kinds: {}, preview: true })).status, 204);
+    assert.deepEqual(await (await notify(h, station, notices)).json(), { sent: 0 });
+    assert.equal((await h.fetch("/v1/auth/logout", { method: "POST", headers: { authorization: `Bearer ${bobTokens.refresh_token}`, "content-type": "application/json" }, body: '{"all":false}' })).status, 200);
+    assert.deepEqual(await (await notify(h, station, notices)).json(), { sent: 5 });
+  } finally {
+    await h.close();
+  }
+});
+
+test("临时免打扰 pushes nothing till it ends; a station's dismissal takes a chat's notifications off phones silently, never a browser's", async () => {
+  const { h, sent } = await fcmHarness();
+  try {
+    const { id, station, aliceTokens } = await workspace(h);
+    const now = h.now() * 1000;
+    const shows = { kinds: {}, preview: true };
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "fcm", token: "alice-phone", ...shows, dndUntil: now + 3_600_000 })).status, 204);
+    assert.deepEqual(await (await notify(h, station, [notice(["alice@example.test"], { kind: "failed" })])).json(), { sent: 0 });
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "fcm", token: "alice-phone", ...shows, dndUntil: now - 1 })).status, 204);
+    assert.deepEqual(await (await notify(h, station, [notice(["alice@example.test"], { kind: "failed" })])).json(), { sent: 1 });
+
+    // Read on another device: a normal-priority data message naming both of the chat's slots, nothing to show.
+    const before = sent().length;
+    const answer = await notifyWhole(h, station, { workspace: id, notices: [], dismiss: [{ to: ["alice@example.test"], session: "chat:c-1/x y", at: 1790000000001 }, { to: [], session: "x" }] });
+    assert.equal(answer.status, 200);
+    const told = sent().slice(before);
+    assert.equal(told.length, 1);
+    const tag = `${id}/${station.id}/chat:c-1/x y`;
+    assert.deepEqual(told[0].android, { priority: "NORMAL" });
+    assert.deepEqual(told[0].data, { type: "dismiss", tag, urgentTag: `${tag}#urgent` });
+
+    // Even under 免打扰 a dismissal goes (it shows nothing).
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "fcm", token: "alice-phone", ...shows, dndUntil: now + 3_600_000 })).status, 204);
+    await notifyWhole(h, station, { notices: [], dismiss: [{ to: ["alice@example.test"], session: "chat:c-1/x y", at: 1 }] });
+    assert.equal(sent().length, before + 2);
+  } finally {
+    await h.close();
+  }
+});
+
+test("a dismissal reaches an iPhone as a background push naming the chat; a browser gets none", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const key = { keyId: "KEY1234567", teamId: "TEAM123456", key: await exportPKCS8(privateKey) };
+  const phone = "a1".repeat(32);
+  const got: OutboundRequest[] = [];
+  const vapid = await vapidKeys();
+  const h = await harness({ apns: JSON.stringify(key), vapid, push: (request) => (got.push(request), { status: 201, body: "" }) });
+  try {
+    const { id, station, aliceTokens } = await workspace(h);
+    const ua = await browser();
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "apns", token: phone })).status, 204);
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "web", endpoint: "https://push.example/sub/1", keys: { p256dh: ua.p256dh, auth: ua.auth } })).status, 204);
+    await notifyWhole(h, station, { notices: [], dismiss: [{ to: ["alice@example.test"], session: "chat:c-1/x y", at: 1 }] });
+    assert.equal(got.filter((r) => r.url.startsWith("https://push.example")).length, 0, "no silent Web Push");
+    const toPhone = got.filter((r) => r.url.endsWith(phone));
+    assert.equal(toPhone.length, 1);
+    assert.equal(toPhone[0]!.headers["apns-push-type"], "background");
+    assert.equal(toPhone[0]!.headers["apns-priority"], "5");
+    assert.equal(toPhone[0]!.headers["apns-collapse-id"], undefined);
+    assert.deepEqual(JSON.parse(new TextDecoder().decode(toPhone[0]!.body)), { aps: { "content-available": 1 }, type: "notice", workspace: id, station: station.id, session: "chat:c-1/x y", seq: "dismiss" });
+  } finally {
+    await h.close();
+  }
+});
+
+test("Live Activity: the signed Station batch updates a private snapshot, desktop answers clear waits, and the last event ends it", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const topic = "build.monoid.iphone";
+  const services = pushServices();
+  const h = await harness({ apns: JSON.stringify({ topic, keyId: "LA12345678", teamId: "TEAM123456", key: await exportPKCS8(privateKey) }), push: services.answer });
+  try {
+    const { id, station, aliceTokens, bobTokens } = await workspace(h);
+    const now = h.now() * 1000;
+    const a = "chat:c-" + "a".repeat(32), b = "local-id";
+    const tag = (path: string) => createHash("sha256").update(path).digest("hex");
+    const rows = [
+      { id: crypto.randomUUID(), number: 1, phase: "running", since: now - 1000, tag: tag(id + "/" + a), title: "discard" },
+      { id: crypto.randomUUID(), number: 2, phase: "running", since: now - 3000, tag: tag(id + "/" + station.id + "/" + b) },
+    ];
+    const device = "de".repeat(32), old = "aa".repeat(32), token = "bb".repeat(32), group = crypto.randomUUID();
+    const give = (token: string, revision: number, selection = rows) => ({
+      kind: "liveactivity", revision, workspace: id, registration: { group, app: topic, token, expires: now + 600_000, rows: selection },
+    });
+    assert.equal((await register(h, aliceTokens, "POST", give(old, now, [...rows, rows[0]!]))).status, 400, "a chat only once");
+    assert.equal((await register(h, aliceTokens, "POST", give(old, now))).status, 204);
+    assert.equal((await register(h, aliceTokens, "POST", give(token, now + 1))).status, 204);
+    assert.equal((await register(h, bobTokens, "POST", give(token, now + 2))).status, 403, "another session cannot take it");
+    assert.equal((await register(h, aliceTokens, "POST", give(old, now))).status, 204, "late rotation ignored");
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "apns", token: device })).status, 204);
+    const to = ["alice@example.test"];
+    const pushes = () => services.got.filter((r) => r.headers["apns-push-type"] === "liveactivity");
+    const snapshots = () => pushes().map((r) => JSON.parse(new TextDecoder().decode(r.body)).aps);
+    const block = notice(to, { session: a, kind: "block", requestKind: "reply", at: now + 10, text: "never send this" });
+    assert.equal((await notify(h, station, [block], { body: "altered" })).status, 401);
+    await notify(h, station, [notice(["bob@example.test"], { session: a, at: now + 4 }), notice(to, { session: "other", at: now + 5 })]);
+    assert.equal(pushes().length, 0);
+    await notify(h, station, [block, block]);
+    assert.equal(pushes().length, 1, "one snapshot per batch");
+    const first = pushes()[0]!;
+    assert.ok(first.url.endsWith(token));
+    assert.equal(first.headers["apns-topic"], topic + ".push-type.liveactivity");
+    assert.equal(first.headers["apns-priority"], "10");
+    assert.equal(snapshots()[0]["content-state"].version, now + 1);
+    assert.equal(snapshots()[0]["stale-date"], snapshots()[0].timestamp + 900);
+    assert.deepEqual(snapshots()[0]["content-state"].rows, [
+      { id: rows[0]!.id, number: 1, phase: "reply", since: now + 10 },
+      { id: rows[1]!.id, number: 2, phase: "running", since: now - 3000 },
+    ]);
+    assert.doesNotMatch(new TextDecoder().decode(first.body), /discard|never send|部署|title|chat:c-|tag|command|token/);
+    await notifyWhole(h, station, { notices: [], dismiss: [{ to, session: a, at: now + 11 }] });
+    assert.equal(pushes().length, 1, "read is not an answer");
+    const dismissals = () => services.got.filter((r) => r.headers["apns-push-type"] === "background").length;
+    assert.equal(dismissals(), 1, "reading dismisses the ordinary alert");
+    await notifyWhole(h, station, { notices: [], dismiss: [{ to, session: a, at: now + 12, resumed: true }] });
+    assert.equal(snapshots()[1]["content-state"].rows[0].phase, "running");
+    assert.equal(dismissals(), 1, "a new turn must not clear another ordinary alert");
+    assert.ok(snapshots()[1].timestamp > snapshots()[0].timestamp, "updates in the same second are ordered");
+    await notify(h, station, [block]);
+    assert.equal(pushes().length, 2, "late wait ignored");
+    await notify(h, station, [notice(to, { session: a, kind: "failed", at: now + 16 })]);
+    assert.equal(snapshots()[2].event, "update", "failure stays alongside other work");
+    await notify(h, station, [notice(to, { session: b, kind: "done", at: now + 17 })]);
+    const final = snapshots()[3];
+    assert.equal(final.event, "end");
+    assert.ok(final["dismissal-date"] <= final.timestamp + 60);
+    await register(h, aliceTokens, "POST", give(token, now + 30));
+    await notify(h, station, [notice(to, { session: b, kind: "approve", at: now + 32 })]);
+    assert.equal(pushes().length, 4, "finished groups cannot be restarted by delayed events");
+    assert.ok(services.got.some((r) => r.url.endsWith(device) && r.headers["apns-push-type"] === "alert"));
+  } finally {
+    await h.close();
+  }
+});
+
+test("Live Activity: cancellation, 410 and sign-out clear only the right session", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const services = pushServices();
+  const h = await harness({ apns: JSON.stringify({ keyId: "LA12345679", teamId: "TEAM123456", key: await exportPKCS8(privateKey) }), push: services.answer });
+  try {
+    const { id, station, aliceTokens } = await workspace(h);
+    const now = h.now() * 1000, session = "a";
+    const token = "cd".repeat(32);
+    const rows = [{ id: crypto.randomUUID(), number: 1, phase: "running", since: now, tag: createHash("sha256").update(id + "/" + station.id + "/a").digest("hex") }];
+    const put = async (group: string, revision: number, clear = false) => {
+      const registration = { app: "fail.still.iphone", token, group, rows: clear ? [] : rows, expires: now + 60_000 };
+      assert.equal((await register(h, aliceTokens, "POST", { kind: "liveactivity", workspace: id, revision, registration })).status, 204);
+    };
+    const tell = (at: number, kind = "approve") => notify(h, station, [notice(["alice@example.test"], { session, kind, at })]);
+    const group = crypto.randomUUID();
+    await put(group, now);
+    await put(group, now + 1, true);
+    await put(group, now);
+    await tell(now + 2);
+    assert.equal(services.got.length, 0);
+    const gone = crypto.randomUUID();
+    await put(gone, now + 3);
+    services.gone.add("https://api.push.apple.com/3/device/" + token);
+    await tell(now + 4);
+    await put(gone, now + 5);
+    await tell(now + 5, "done");
+    assert.equal(services.got.length, 1);
+    await put(crypto.randomUUID(), now + 6);
+    const out = await h.fetch("/v1/auth/logout", { method: "POST", headers: { authorization: "Bearer " + aliceTokens.refresh_token, "content-type": "application/json" }, body: '{"all":false}' });
+    assert.equal(out.status, 200);
+    await tell(now + 7);
+    assert.equal(services.got.length, 1);
+  } finally {
+    await h.close();
+  }
+});
+
+test("Live Activity: a handoff keeps the same chat, local keys stay local and revoking access stops updates", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const services = pushServices();
+  const h = await harness({ apns: JSON.stringify({ keyId: "LA12345680", teamId: "TEAM123456", key: await exportPKCS8(privateKey) }), push: services.answer });
+  try {
+    const { id, station, aliceTokens, bobTokens } = await workspace(h);
+    const next = await enrollStation(h, aliceTokens, id, "maple");
+    const now = h.now() * 1000;
+    const globalKey = "chat:c-" + "e".repeat(32);
+    const rows = [globalKey, station.id + "/shared"].map((path, i) => ({
+      id: crypto.randomUUID(), number: i + 1, phase: "running", since: now - 2000,
+      tag: createHash("sha256").update(id + "/" + path).digest("hex"),
+    }));
+    const registration = { rows, app: "fail.still.iphone", group: crypto.randomUUID(), token: "fe".repeat(32), sandbox: true, expires: now + 100_000 };
+    const put = (revision: number, changes: Record<string, unknown> = {}) => register(h, bobTokens, "POST", {
+      kind: "liveactivity", workspace: id, revision, registration: { ...registration, ...changes },
+    });
+    assert.equal((await put(now, { sandbox: "true" })).status, 400);
+    assert.equal((await put(now, { app: "another.app" })).status, 503);
+    assert.equal((await put(now, { expires: now })).status, 400);
+    assert.equal((await put(now, { expires: now + 9 * 3600_000 })).status, 400);
+    assert.equal((await put(now)).status, 204);
+    const to = ["bob@example.test"];
+    const tell = (sender: Station, session: string, kind: string, at: number) =>
+      notify(h, sender, [notice(to, { kind, session, at: now + at })]);
+    const snapshot = (i: number) => JSON.parse(new TextDecoder().decode(services.got[i]!.body)).aps["content-state"];
+    await tell(next, "shared", "done", 1);
+    assert.equal(services.got.length, 0, "another Station cannot finish a local chat with the same key");
+    await tell(next, globalKey, "approve", 2);
+    assert.deepEqual(snapshot(0).rows.map((r: any) => r.phase), ["approval", "running"]);
+    assert.ok(services.got[0]!.url.startsWith("https://api.sandbox.push.apple.com/"));
+    await tell(station, "shared", "done", 3);
+    assert.equal(snapshot(1).rows.length, 1);
+    assert.equal((await put(now + 4, { token: "fa".repeat(32) })).status, 204);
+    await tell(station, "shared", "block", 5);
+    assert.equal(services.got.length, 2, "a stale registration cannot bring back a finished row");
+    await tell(next, globalKey, "block", 6);
+    assert.equal(snapshot(2).rows[0].phase, "attention", "do not guess the kind of an untyped card");
+    assert.equal(snapshot(2).rows[0].id, rows[0]!.id);
+    assert.equal((await h.as(aliceTokens)("DELETE", `/v1/workspaces/${id}/members/${bobTokens.subject}`)).status, 200);
+    await tell(next, globalKey, "done", 7);
+    assert.equal(services.got.length, 3);
+    assert.equal((await put(now + 8)).status, 403);
+  } finally {
+    await h.close();
+  }
+});
+
+test("Live Activity: several agents share one row and the first agent to finish does not end it", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const services = pushServices();
+  const h = await harness({ apns: JSON.stringify({ keyId: "LA12345681", teamId: "TEAM123456", key: await exportPKCS8(privateKey) }), push: services.answer });
+  try {
+    const { id, station, aliceTokens } = await workspace(h);
+    const now = h.now() * 1000;
+    const tag = (agent: string) => createHash("sha256").update(id + "/" + station.id + "/" + agent).digest("hex");
+    const row = { id: crypto.randomUUID(), number: 1, phase: "running", since: now, tag: tag("first"),
+      agents: { [tag("first")]: "running", [tag("second")]: "running" } };
+    const registration = { app: "fail.still.iphone", token: "ad".repeat(32), group: crypto.randomUUID(), expires: now + 600_000, rows: [row] };
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "liveactivity", workspace: id, revision: now, registration })).status, 204);
+    const tell = (session: string, kind: string, at: number) =>
+      notify(h, station, [notice(["alice@example.test"], { session, kind, at: now + at, requestKind: "reply" })]);
+    await tell("second", "block", 10);
+    // Two signed batches may arrive in reverse order. A newer request on one agent
+    // must not hide the other agent's earlier completion, or the chat never ends.
+    await tell("first", "done", 9);
+    await tell("second", "done", 8);
+    assert.equal(services.got.length, 1, "ignore the older outcome only for the same agent");
+    const snapshot = (i: number) => JSON.parse(new TextDecoder().decode(services.got[i]!.body)).aps;
+    assert.deepEqual(snapshot(0)["content-state"].rows, [{ id: row.id, number: 1, phase: "reply", since: now + 10 }]);
+    await tell("second", "done", 11);
+    assert.equal(snapshot(1).event, "end");
+    assert.equal(snapshot(1)["content-state"].rows[0].phase, "done");
+
+    // Completing the first agent leaves the row running. The phone gets no new snapshot
+    // and still knows both agents as running when ActivityKit rotates the token.
+    const group = crypto.randomUUID();
+    const rotate = async (token: string, at: number) => {
+      const reply = await register(h, aliceTokens, "POST", {
+        kind: "liveactivity", workspace: id, revision: now + at,
+        registration: { ...registration, group, token, rows: [{ ...row, since: now + 12 }] },
+      });
+      assert.equal(reply.status, 204);
+    };
+    await rotate("ae".repeat(32), 12);
+    await tell("first", "done", 13);
+    assert.equal(services.got.length, 2, "no change to the overall phase");
+    const rotated = "af".repeat(32);
+    await rotate(rotated, 14);
+    await tell("second", "done", 15);
+    assert.equal(services.got.length, 3, "rotation must not restart a completed agent");
+    assert.ok(services.got[2]!.url.endsWith(rotated));
+    assert.equal(snapshot(2).event, "end");
+  } finally {
+    await h.close();
+  }
+});
+
+test("Live Activity: retrying a failed chat can resume, ask again and finish beside another chat", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const services = pushServices();
+  const h = await harness({ apns: JSON.stringify({ keyId: "LA12345682", teamId: "TEAM123456", key: await exportPKCS8(privateKey) }), push: services.answer });
+  try {
+    const { id, station, aliceTokens } = await workspace(h);
+    const now = h.now() * 1000;
+    const rows = ["retry", "other"].map((name, i) => ({
+      id: crypto.randomUUID(), number: i + 1, phase: "running", since: now,
+      tag: createHash("sha256").update(id + "/" + station.id + "/" + name).digest("hex"),
+    }));
+    const registration = { app: "fail.still.iphone", token: "ae".repeat(32), group: crypto.randomUUID(), expires: now + 600_000, rows };
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "liveactivity", workspace: id, revision: now, registration })).status, 204);
+    const to = ["alice@example.test"], session = "retry";
+    const tell = (kind: string, at: number) => notify(h, station, [notice(to, { session, kind, at: now + at })]);
+    await tell("failed", 3);
+    await tell("approve", 2);
+    assert.equal(services.got.length, 1, "older requests cannot undo a failure");
+    await notifyWhole(h, station, { notices: [], dismiss: [{ to, session, at: now + 4, resumed: true }] });
+    await tell("failed", 5);
+    await tell("approve", 6);
+    await tell("failed", 7);
+    await tell("done", 8);
+    await tell("approve", 9);
+    const updates = services.got.map((r) => JSON.parse(new TextDecoder().decode(r.body)).aps);
+    assert.deepEqual(updates.map((u) => u["content-state"].rows[0].phase),
+      ["failed", "running", "failed", "approval", "failed", "running"]);
+    assert.ok(updates.every((u) => u.event === "update"));
+    assert.deepEqual(updates.at(-1)["content-state"].rows.map((r: { id: string }) => r.id), [rows[1]!.id]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("Live Activity: account and workspace deletion remove orphaned tokens and tombstones", async () => {
+  const h = await harness();
+  try {
+    const { id, aliceTokens, bobTokens } = await workspace(h);
+    const db = await h.object("DIRECTORY", "primary");
+    // No matching member remains for either row. The member deletion trigger cannot remove them.
+    const orphan = async (sub: string, workspace: string, token: string | null) =>
+      db.sqlRun("INSERT INTO activity_push (sub, sid, workspace, expires, token, snapshot) VALUES (?, ?, ?, ?, ?, ?)",
+        sub, crypto.randomUUID(), workspace, h.now() * 1000 + 60_000, token, "{}");
+    await orphan(bobTokens.subject, "former", "ef".repeat(32));
+    await orphan(bobTokens.subject, "former", null);
+    await orphan("former", id, "fe".repeat(32));
+    await orphan("former", id, null);
+    const count = async () => (await db.sqlRows("SELECT COUNT(*) AS n FROM activity_push"))[0].n;
+    assert.equal(await count(), 4);
+    assert.equal((await h.as(bobTokens)("DELETE", "/v1/me")).status, 200);
+    assert.equal(await count(), 2);
+    assert.equal((await h.as(aliceTokens)("DELETE", "/v1/workspaces/" + id)).status, 200);
+    assert.equal(await count(), 0);
+  } finally {
+    await h.close();
+  }
+});
+
+test("stationNotify emits a non-PII cloud.push.notify span with stage timings and provider counts", async () => {
+  const vapid = await vapidKeys();
+  const services = pushServices();
+  const traces: { url: string; body: any }[] = [];
+  const waiting = new Set<() => void>();
+  const telemetry = async (request: Request) => {
+    traces.push({ url: request.url, body: JSON.parse(await request.text()) });
+    for (const wake of waiting) wake();
+    return new Response("{}", { status: 200 });
+  };
+  let h!: Harness;
+  h = await harness({
+    vapid,
+    push: async (req) => {
+      // Advance cloud clock by 2s (>= SLOW_NOTIFY_MS) so cloud.push.notify is deterministically recorded as "slow"
+      // and observe() suppresses any duplicate slow cloud.http span.
+      await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 2 }) });
+      return services.answer(req);
+    },
+    telemetry,
+  });
+  try {
+    const { id, station, aliceTokens } = await workspace(h);
+    const ua = await browser();
+    const endpoint = "https://push.example/send/telemetry-1";
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "web", endpoint, keys: { p256dh: ua.p256dh, auth: ua.auth } })).status, 204);
+    const sentAt = h.now() * 1000 - 1200;
+    const response = await notify(h, station, [notice(["alice@example.test"], { title: "Secret Chat Title", text: "Private body text", at: sentAt })]);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { sent: 1 });
+    let pushSpan: any;
+    const allSpans: any[] = [];
+    for (let i = 0; i < 20 && !pushSpan; i++) {
+      allSpans.length = 0;
+      for (const t of traces) {
+        for (const rs of t.body.resourceSpans ?? []) {
+          for (const ss of rs.scopeSpans ?? []) {
+            for (const s of ss.spans ?? []) {
+              allSpans.push(s);
+              if (s.name === "cloud.push.notify") pushSpan = s;
+            }
+          }
+        }
+      }
+      if (!pushSpan) await new Promise<void>((r) => { const w = () => { waiting.delete(w); r(); }; waiting.add(w); });
+    }
+    assert.ok(pushSpan, "cloud.push.notify span emitted");
+    assert.equal(pushSpan.kind, 2);
+    assert.equal(pushSpan.status.code, 1);
+    const byKey = new Map<string, any>((pushSpan.attributes ?? []).map((a: any) => [a.key, a.value]));
+    assert.equal(byKey.get("stillfail.sampled_reason")?.stringValue, "slow");
+    assert.equal(byKey.get("stillfail.sample_rate")?.intValue, "1");
+    assert.equal(byKey.get("stillfail.push.notices")?.intValue, "1");
+    assert.equal(byKey.get("stillfail.push.dismiss")?.intValue, "0");
+    assert.equal(byKey.get("stillfail.push.sent")?.intValue, "1");
+    assert.equal(byKey.get("stillfail.push.failed")?.intValue, "0");
+    assert.equal(byKey.get("stillfail.push.web_sent")?.intValue, "1");
+    assert.equal(byKey.get("stillfail.push.apns_sent")?.intValue, "0");
+    assert.equal(byKey.get("stillfail.push.fcm_sent")?.intValue, "0");
+    assert.equal(byKey.get("stillfail.push.presence_timed_out")?.boolValue, false);
+    assert.ok(Number(byKey.get("stillfail.push.station_lag_ms")?.intValue) >= 1200);
+    assert.ok(Number(byKey.get("stillfail.push.targets_ms")?.intValue) >= 0);
+    assert.ok(Number(byKey.get("stillfail.push.presence_ms")?.intValue) >= 0);
+    assert.ok(Number(byKey.get("stillfail.push.deliver_ms")?.intValue) >= 0);
+    assert.equal(allSpans.filter((s) => s.name === "cloud.http").length, 0, "slow push notify must not emit duplicate cloud.http span");
+    // ZERO PII in span payload.
+    const serialized = JSON.stringify(pushSpan);
+    for (const secret of ["alice@example.test", endpoint, station.id, id, "Secret Chat Title", "Private body text"]) {
+      assert.equal(serialized.includes(secret), false, `span must not contain ${secret}`);
+    }
+  } finally {
+    await h.close();
+  }
+});
+
+test("stationNotify sampling: sampled hit emits span, healthy miss emits 0 spans, and failed always records", async () => {
+  const vapid = await vapidKeys();
+  const services = pushServices();
+  let failPush = false;
+  const traces: { url: string; body: any }[] = [];
+  const waiting = new Set<() => void>();
+  const telemetry = async (request: Request) => {
+    traces.push({ url: request.url, body: JSON.parse(await request.text()) });
+    for (const wake of waiting) wake();
+    return new Response("{}", { status: 200 });
+  };
+  const h = await harness({
+    vapid,
+    push: (req) => (failPush ? { status: 500, body: "boom" } : services.answer(req)),
+    telemetry,
+  });
+  const setSample = (sample: boolean | null) =>
+    h.fetch("/__test/push-sample", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sample }) });
+  const pushSpans = () => {
+    const out: any[] = [];
+    for (const t of traces) {
+      for (const rs of t.body.resourceSpans ?? []) {
+        for (const ss of rs.scopeSpans ?? []) {
+          for (const s of ss.spans ?? []) {
+            if (s.name === "cloud.push.notify") out.push(s);
+          }
+        }
+      }
+    }
+    return out;
+  };
+  const waitSpanCount = async (n: number) => {
+    for (let i = 0; i < 20 && pushSpans().length < n; i++) {
+      await new Promise<void>((r) => { const w = () => { waiting.delete(w); r(); }; waiting.add(w); });
+    }
+  };
+  try {
+    const { station, aliceTokens } = await workspace(h);
+    const ua = await browser();
+    const endpoint = "https://push.example/send/sample-1";
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "web", endpoint, keys: { p256dh: ua.p256dh, auth: ua.auth } })).status, 204);
+
+    // 1) Sampled hit -> emits cloud.push.notify with stillfail.sampled_reason = "sampled".
+    await setSample(true);
+    failPush = false;
+    traces.length = 0;
+    assert.equal((await notify(h, station, [notice(["alice@example.test"])])).status, 200);
+    await waitSpanCount(1);
+    assert.equal(pushSpans().length, 1);
+    const m1 = new Map<string, any>((pushSpans()[0].attributes ?? []).map((a: any) => [a.key, a.value]));
+    assert.equal(m1.get("stillfail.sampled_reason")?.stringValue, "sampled");
+    assert.equal(m1.get("stillfail.sample_rate")?.doubleValue, 0.1);
+
+    // 2) Healthy fast request with sample miss -> 0 spans emitted (waitUntil settled by next request).
+    await setSample(false);
+    failPush = false;
+    traces.length = 0;
+    assert.equal((await notify(h, station, [notice(["alice@example.test"])])).status, 200);
+    await h.settled();
+    assert.equal(pushSpans().length, 0);
+
+    // 3) Sample miss + push failure -> always recorded with stillfail.sampled_reason = "failed".
+    await setSample(false);
+    failPush = true;
+    traces.length = 0;
+    assert.equal((await notify(h, station, [notice(["alice@example.test"])])).status, 200);
+    await waitSpanCount(1);
+    assert.equal(pushSpans().length, 1);
+    const m3 = new Map<string, any>((pushSpans()[0].attributes ?? []).map((a: any) => [a.key, a.value]));
+    assert.equal(m3.get("stillfail.sampled_reason")?.stringValue, "failed");
+    assert.equal(m3.get("stillfail.sample_rate")?.intValue, "1");
+  } finally {
+    await setSample(null);
+    await h.close();
+  }
+});
+
+// ── A station's notice code, passed on as it is (src/pushCode.ts, withCode) ──
+
+const SESSION_CHARS = 150;
+const CODE = { key: "station.notice.failedWhy", args: { why: "upstream 500" } };
+const CODE_JSON = JSON.stringify(CODE);
+const golden: { cases: { name: string; input: unknown; output: string | null }[]; rawCases: { name: string; raw: string; output: string | null }[] } = JSON.parse(
+  readFileSync(new URL("../../station/test/notice-for-push-golden.json", import.meta.url), "utf8"),
+);
+
+test("every code a station's forPush gives is taken by the cloud and written as it is; what forPush does not give is not taken", () => {
+  let taken = 0;
+  for (const c of [...golden.cases.map((c) => ({ name: c.name, value: c.input, output: c.output })), ...golden.rawCases.map((c) => ({ name: c.name, value: JSON.parse(c.raw), output: c.output }))]) {
+    if (c.output === null) continue;
+    assert.equal(pushNoticeCode(JSON.parse(c.output)), c.output, c.name);
+    taken++;
+  }
+  assert.ok(taken >= 20, `${taken} vectors`);
+});
+
+test("a code beyond what a push carries is none, and the check never throws", () => {
+  const why = (v: unknown) => ({ key: "station.notice.failedWhy", args: { why: v } });
+  assert.equal(pushNoticeCode(CODE), CODE_JSON);
+  assert.equal(pushNoticeCode({ key: "station.context.busy" }), '{"key":"station.context.busy"}');
+  // (nested to 4 deep, a list of 20, a string of 280)
+  const deep = (n: number): unknown => (n === 1 ? { key: "station.a.b" } : { key: "station.a.b", args: { why: deep(n - 1) } });
+  assert.notEqual(pushNoticeCode(deep(4)), undefined);
+  assert.notEqual(pushNoticeCode(why({ list: Array.from({ length: 20 }, () => "a") })), undefined);
+  assert.notEqual(pushNoticeCode(why("s".repeat(280))), undefined);
+  const nan = why(NaN);
+  const loop: Record<string, unknown> = { key: "station.a.b" };
+  loop.args = { why: loop };
+  const proto = JSON.parse('{"key":"station.notice.failedWhy","args":{"__proto__":"x"}}');
+  for (const bad of [
+    { ...CODE, extra: 1 }, { ...CODE, failed: true }, { ...CODE, restAt: 3 }, proto, deep(5), why("s".repeat(281)), why({ list: Array.from({ length: 21 }, () => "a") }),
+    nan, why(Infinity), why("\ud800"), why("s".repeat(300)), { key: "cloud.notice.failed" }, { key: "station.x" }, { key: "station.a.b", args: {} }, { key: "station.a.b", args: { "1": "x" } },
+    { key: "station.a.b", args: { why: { list: ["a"], more: 1 } } }, { key: "station.a.b", args: { why: ["a"] } }, { key: "station.a.b", args: { why: null } }, { key: "station.a.b", args: { why: true } },
+    { key: "station.a.b", args: "x" }, { key: "station.a.b", args: [1] }, loop, null, undefined, 3, "x", [], [CODE],
+    { key: "station.notice.profileLogin", args: { a: "账".repeat(280), b: "账".repeat(280), c: "账".repeat(280) } },
+  ]) assert.equal(pushNoticeCode(bad), undefined, bad === loop ? "a loop" : JSON.stringify(bad)?.slice(0, 80));
+  // Rebuilt, never passed on: the members' order is key, args whatever order it came in.
+  assert.equal(pushNoticeCode({ args: { why: "x" }, key: "station.a.b" }), '{"key":"station.a.b","args":{"why":"x"}}');
+});
+
+test("the cloud has no catalog of a station's words: pushCode.ts imports nothing, and the API Worker carries no station key", async () => {
+  const source = readFileSync(new URL("../src/pushCode.ts", import.meta.url), "utf8");
+  assert.equal(/^\s*import\b/m.test(source), false, "no import at all");
+  assert.equal(/catalog/.test(source.replace(/^\/\/.*$/gm, "")), false);
+  const { api } = await workerScripts(null);
+  for (const key of ["station.notice.loginWithin", "station.notice.profileLogin", "station.notice.failedWhy"]) assert.equal(api.includes(key), false, key);
+});
+
+test("a code reaches only what shows what was said, as the station sent it trimmed: FCM, APNs and Web Push get it with the device's language, the hidden none", async () => {
+  const vapid = await vapidKeys();
+  const { privateKey } = await (fcmKeys ??= generateKeyPair("RS256", { extractable: true }));
+  const account = { type: "service_account", project_id: "stillfail-test", client_email: "push@stillfail-test.iam.gserviceaccount.com", private_key: await exportPKCS8(privateKey), token_uri: "https://oauth.example/token" };
+  const apns = await generateKeyPair("ES256", { extractable: true });
+  const apnsKey = { keyId: "KEY1234567", teamId: "TEAM123456", key: await exportPKCS8(apns.privateKey) };
+  const got: OutboundRequest[] = [];
+  const h = await harness({
+    vapid,
+    fcm: JSON.stringify(account),
+    apns: JSON.stringify(apnsKey),
+    push: (request) => {
+      got.push(request);
+      if (request.url === account.token_uri) return { status: 200, body: JSON.stringify({ access_token: "fcm-access", expires_in: 3600, token_type: "Bearer" }) };
+      if (request.url.includes("fcm.googleapis.com")) return { status: 200, body: JSON.stringify({ name: "projects/stillfail-test/messages/1" }) };
+      if (request.url.includes("push.apple.com")) return { status: 200, body: "" };
+      return { status: 201 };
+    },
+  });
+  try {
+    const { station, aliceTokens, bobTokens } = await workspace(h);
+    const ua = await browser();
+    const endpoint = "https://push.example/send/alice-code";
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "web", endpoint, keys: { p256dh: ua.p256dh, auth: ua.auth }, lang: "en" })).status, 204);
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "fcm", token: "alice-fcm", lang: "ja" })).status, 204);
+    assert.equal((await register(h, bobTokens, "POST", { kind: "apns", token: "a1".repeat(32), lang: "ko" })).status, 204);
+    assert.equal((await register(h, bobTokens, "POST", { kind: "fcm", token: "bob-hidden", lang: "en", kinds: { wait: true, failed: true, done: "away", message: true }, preview: false })).status, 204);
+    // A device that says its preview is off and nothing of its kinds (an app that sent only that): hidden all the same.
+    assert.equal((await register(h, bobTokens, "POST", { kind: "fcm", token: "bob-bare", lang: "en", preview: false })).status, 204);
+    const sentFcm = () => got.filter((r) => r.url.endsWith("messages:send")).map((r) => JSON.parse(new TextDecoder().decode(r.body)).message);
+    const both = ["alice@example.test", "bob@example.test"];
+    // A trimmed code is sent beside its text; the cloud writes it as the canonical JSON.
+    const sent = { ...CODE, args: { why: "upstream 500" } };
+    assert.deepEqual(await (await notify(h, station, [notice(both, { kind: "failed", text: "upstream 500", noticeCode: sent })])).json(), { sent: 5 });
+    const fcm = sentFcm();
+    const alice = fcm.find((m) => m.token === "alice-fcm")!;
+    assert.equal(alice.data.noticeCode, CODE_JSON);
+    assert.equal(alice.data.lang, "ja");
+    assert.equal(alice.data.body, "エラー · upstream 500", "the text the cloud made, in the device's language, the fallback, kept as it was");
+    assert.ok(Object.values(alice.data).every((v) => typeof v === "string"));
+    const hidden = fcm.find((m) => m.token === "bob-hidden")!;
+    assert.equal("noticeCode" in hidden.data || "lang" in hidden.data, false, "a device that shows no text gets no code");
+    const bare = fcm.find((m) => m.token === "bob-bare")!;
+    assert.equal("noticeCode" in bare.data || "lang" in bare.data, false, "a preview turned off with no kinds said: no code");
+    assert.equal(JSON.stringify(bare.data).includes("upstream 500"), false, "and none of the station's text");
+    const apple = got.find((r) => r.url.includes("push.apple.com"))!;
+    const wire = JSON.parse(new TextDecoder().decode(apple.body));
+    assert.equal(wire.noticeCode, CODE_JSON);
+    assert.equal(wire.lang, "ko");
+    assert.equal(wire.aps["mutable-content"], 1, "wakes the notification service extension");
+    assert.equal(wire.aps.alert.body, "오류 · upstream 500", "the cloud's own text, which the extension replaces only where it can say the code");
+    assert.ok(apple.body.length <= APNS_MAX_BYTES);
+    const web = JSON.parse(await decrypt(got.find((r) => r.url === endpoint)!.body, ua));
+    assert.equal(web.noticeCode, CODE_JSON);
+    assert.equal(web.lang, "en");
+    // A kind the station says no code for (a person's word, a turn's end, a bill), or a code of its own making: ignored.
+    for (const kind of ["message", "done", "billed"]) {
+      got.length = 0;
+      const response = await notify(h, station, [notice(["alice@example.test"], { kind, text: "x", noticeCode: CODE })]);
+      assert.equal(response.status, 200);
+      for (const m of sentFcm()) assert.equal("noticeCode" in m.data, false, kind);
+    }
+    // A code that is not of the shape: the push goes on, with no code, never refused.
+    for (const bad of [{ ...CODE, failed: true }, { ...CODE, restAt: 1 }, "x", [CODE], { key: "station.a.b", args: { why: "s".repeat(281) } }, { key: "station.a.b", args: { why: "账".repeat(280), b: "账".repeat(280), c: "账".repeat(280) } }]) {
+      got.length = 0;
+      const response = await notify(h, station, [notice(["alice@example.test"], { kind: "failed", text: "x", noticeCode: bad })]);
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), { sent: 2 });
+      for (const m of sentFcm()) assert.equal("noticeCode" in m.data, false, JSON.stringify(bad).slice(0, 60));
+    }
+    // Over a channel's bytes: a session name whose repeats in the push's tag and url leave the text alone well under both
+    // budgets (the encrypted Web Push body under 4096 bytes), but not with a code of 1.7 KB beside it. The push goes
+    // without the code, its text not cut, to the FCM device and the Web Push one both.
+    got.length = 0;
+    const session = "账".repeat(SESSION_CHARS);
+    const big = { key: "station.notice.profileLogin", args: { profile: "账".repeat(280), runtime: "账".repeat(280) } };
+    const bigCode = pushNoticeCode(big);
+    assert.notEqual(bigCode, undefined);
+    assert.deepEqual(await (await notify(h, station, [notice(["alice@example.test"], { kind: "failed", text: "x", session, noticeCode: big })])).json(), { sent: 2 });
+    const long = sentFcm().find((m) => m.token === "alice-fcm")!;
+    const longWeb = JSON.parse(await decrypt(got.find((r) => r.url === endpoint)!.body, ua));
+    const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+    for (const [said, room] of [[long.data, 3800], [longWeb, 3900]] as const) {
+      assert.equal("noticeCode" in said || "lang" in said, false);
+      assert.ok(bytes(said) < room, `the text alone fits: ${bytes(said)}`);
+      assert.ok(bytes({ ...said, noticeCode: bigCode, lang: "en" }) > room, "with its code it would not");
+    }
+    assert.equal(long.data.body, "エラー · x");
+  } finally {
+    await h.close();
+  }
+});
+
+/** A harness with an APNs key where every push is answered 200 and kept. */
+async function apnsHarness() {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const got: OutboundRequest[] = [];
+  const h = await harness({ apns: JSON.stringify({ keyId: "KEY1234567", teamId: "TEAM123456", key: await exportPKCS8(privateKey) }), push: (request) => (got.push(request), { status: 200, body: "" }) });
+  const sent = () => got.filter((r) => r.url.includes("push.apple.com")).map((r) => ({ headers: r.headers, size: r.body.length, body: JSON.parse(new TextDecoder().decode(r.body)) }));
+  return { h, got, sent };
+}
+
+test("APNs: mutable-content goes with a code and with nothing else", async () => {
+  const { h, got, sent } = await apnsHarness();
+  try {
+    const { station, aliceTokens, bobTokens } = await workspace(h);
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "apns", token: "a1".repeat(32), lang: "ja" })).status, 204);
+    assert.equal((await register(h, bobTokens, "POST", { kind: "apns", token: "b2".repeat(32), lang: "en", kinds: { wait: true, failed: true, done: "away", message: true }, preview: false })).status, 204);
+    const both = ["alice@example.test", "bob@example.test"];
+    const toAlice = () => sent().filter((r) => r.headers["apns-push-type"] === "alert");
+    // A failure and a block (what a station gives a code for): the device that shows previews gets the code and its language, the other nothing.
+    for (const kind of ["failed", "block"]) {
+      got.length = 0;
+      assert.deepEqual(await (await notify(h, station, [notice(both, { kind, text: "x", noticeCode: CODE })])).json(), { sent: 2 }, kind);
+      const [shown, hidden] = [toAlice().find((r) => r.body.noticeCode !== undefined), toAlice().find((r) => r.body.noticeCode === undefined)];
+      assert.ok(shown && hidden, kind);
+      assert.equal(shown.body.noticeCode, CODE_JSON);
+      assert.equal(shown.body.lang, "ja");
+      assert.equal(shown.body.aps["mutable-content"], 1);
+      // (the extension says only the body: the title is the chat's, the thread and what a tap opens stay)
+      assert.equal(shown.body.aps.alert.title, "部署挂了");
+      assert.equal(shown.body.aps["thread-id"], shown.body.groupTag ?? shown.body.tag);
+      const { aps: _aps, ...wireData } = shown.body;
+      assert.equal(JSON.stringify(shown.body), apnsAlertJson(wireData), "the body is what apnsAlertJson makes, key for key");
+      // A device that shows no text: no code, no language, no wake-up; the text only says what happened.
+      assert.equal("noticeCode" in hidden.body || "lang" in hidden.body || "mutable-content" in hidden.body.aps, false, `${kind} preview off`);
+      assert.equal(hidden.body.aps.alert.body.includes("x"), false, "no text of the station's");
+    }
+    // A person's word or a turn's end: no code, so no wake-up.
+    for (const kind of ["message", "done"]) {
+      got.length = 0;
+      assert.equal((await notify(h, station, [notice(["alice@example.test"], { kind, text: "x", noticeCode: CODE })])).status, 200, kind);
+      assert.ok(toAlice().length > 0, kind);
+      for (const r of toAlice()) assert.equal("noticeCode" in r.body || "lang" in r.body || "mutable-content" in r.body.aps, false, kind);
+    }
+    // A bill (to the workspace's managers who opted in) and an approval are not given a code either, whatever the notice carries.
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "apns", token: "a1".repeat(32), lang: "ja", kinds: { billed: true, wait: true, failed: true, done: true, message: true }, preview: true })).status, 204);
+    got.length = 0;
+    const billed = { to: [], audience: "managers", kind: "billed", session: "billed:claude", thread: 0, title: "willow", by: "Claude Code", text: "OpenRouter", at: 1790000000000, noticeCode: CODE };
+    assert.deepEqual(await (await notify(h, station, [billed])).json(), { sent: 1 });
+    assert.equal(toAlice().length, 1, "billed");
+    for (const r of toAlice()) assert.equal("noticeCode" in r.body || "lang" in r.body || "mutable-content" in r.body.aps, false, "billed");
+    got.length = 0;
+    assert.equal((await notify(h, station, [notice(["alice@example.test"], { kind: "approve", text: "x", requestKind: "approval", noticeCode: CODE })])).status, 200);
+    assert.ok(toAlice().length > 0, "approve");
+    for (const r of toAlice()) assert.equal("noticeCode" in r.body || "lang" in r.body || "mutable-content" in r.body.aps, false, "approve");
+    // A code not of the shape is none.
+    got.length = 0;
+    assert.equal((await notify(h, station, [notice(["alice@example.test"], { kind: "failed", text: "x", noticeCode: { ...CODE, failed: true } })])).status, 200);
+    for (const r of toAlice()) assert.equal("mutable-content" in r.body.aps, false);
+  } finally {
+    await h.close();
+  }
+});
+
+test("a preview turned off holds without kinds, and kinds that are no object are refused with it", async () => {
+  const { h, got, sent } = await apnsHarness();
+  try {
+    const { station, aliceTokens, bobTokens } = await workspace(h);
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "apns", token: "a1".repeat(32), lang: "ja" })).status, 204);
+    // (an app that sent `preview: false` and no kinds: its preview is off, whatever the kinds it did not say)
+    assert.equal((await register(h, bobTokens, "POST", { kind: "apns", token: "b2".repeat(32), lang: "en", preview: false })).status, 204);
+    const both = ["alice@example.test", "bob@example.test"];
+    for (const kind of ["failed", "block"]) {
+      got.length = 0;
+      assert.deepEqual(await (await notify(h, station, [notice(both, { kind, text: "secret x", noticeCode: CODE })])).json(), { sent: 2 }, kind);
+      const bodies = sent().filter((r) => r.headers["apns-push-type"] === "alert");
+      const bob = bodies.find((r) => r.body.noticeCode === undefined)!;
+      assert.ok(bob && bodies.length === 2, kind);
+      assert.equal("lang" in bob.body || "mutable-content" in bob.body.aps, false, `${kind}: no language, no wake-up`);
+      assert.equal(JSON.stringify(bob.body).includes("secret x"), false, `${kind}: none of the station's text`);
+    }
+    // (an older app, saying neither: in full, as it was)
+    assert.equal((await register(h, bobTokens, "POST", { kind: "apns", token: "b2".repeat(32), lang: "en" })).status, 204);
+    got.length = 0;
+    assert.deepEqual(await (await notify(h, station, [notice(["bob@example.test"], { kind: "failed", text: "secret x", noticeCode: CODE })])).json(), { sent: 1 });
+    assert.equal(sent().some((r) => r.body.noticeCode === CODE_JSON), true, "an older app still gets its code");
+    // A preview turned off with kinds that cannot be read: refused, never taken for an older app's (which shows it all).
+    for (const kinds of [null, [], [true], "all", 7, true]) {
+      const refused = await register(h, bobTokens, "POST", { kind: "apns", token: "b3".repeat(32), lang: "en", kinds, preview: false });
+      assert.equal(refused.status, 400, JSON.stringify(kinds));
+      assert.deepEqual(await refused.json(), { error: "invalid_request" });
+    }
+    got.length = 0;
+    assert.deepEqual(await (await notify(h, station, [notice(["bob@example.test"], { kind: "failed", text: "x", noticeCode: CODE })])).json(), { sent: 1 }, "the refused device was never registered");
+    // (a preview left on is no concern of kinds' shape: as before, taken for an older app's)
+    assert.equal((await register(h, bobTokens, "POST", { kind: "apns", token: "b4".repeat(32), lang: "en", kinds: null, preview: true })).status, 204);
+  } finally {
+    await h.close();
+  }
+});
+
+test("APNs: the alert body measured is the body sent, and a code is kept only to 4096 bytes of it", async () => {
+  const { h, got, sent } = await apnsHarness();
+  try {
+    const { station, aliceTokens } = await workspace(h);
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "apns", token: "a1".repeat(32), lang: "ko" })).status, 204);
+    // A title of 140 characters (the most a push keeps) shows twice, and a session name up to 512 characters in the tag, the group tag, the thread and the url: they size the body, and the code's text finishes it.
+    const push = async (session: number, why: number) => {
+      got.length = 0;
+      const noticeCode = { key: "station.notice.failedWhy", args: { why: "w".repeat(why) } };
+      assert.deepEqual(await (await notify(h, station, [notice(["alice@example.test"], { kind: "failed", text: "x", title: "账".repeat(140), session: "s".repeat(session), noticeCode })])).json(), { sent: 1 });
+      const [one] = sent();
+      assert.equal(sent().length, 1);
+      return one!;
+    };
+    const small = await push(10, 10), bigger = await push(110, 10);
+    assert.ok("noticeCode" in small.body && "noticeCode" in bigger.body);
+    const perChar = (bigger.size - small.size) / 100;
+    assert.ok(Number.isInteger(perChar) && perChar > 0, `${perChar} bytes a character`);
+    // The session sizes the body up to a few bytes under the cap; the code's text (one byte a character) makes up the rest.
+    const session = 10 + Math.floor((APNS_MAX_BYTES - small.size - 200) / perChar);
+    const probe = await push(session, 10);
+    const why = 10 + (APNS_MAX_BYTES - probe.size);
+    assert.ok(why > 10 && why <= 280, `finishing text of ${why}`);
+    const exact = await push(session, why);
+    assert.equal(exact.size, APNS_MAX_BYTES, "a body of exactly 4096 bytes keeps its code");
+    assert.equal(exact.body.aps["mutable-content"], 1);
+    const { aps: _exactAps, ...exactData } = exact.body;
+    assert.equal(JSON.stringify(exact.body), apnsAlertJson(exactData), "measured is sent");
+    const over = await push(session, why + 1);
+    assert.equal("noticeCode" in over.body || "lang" in over.body || "mutable-content" in over.body.aps, false, "one byte more and it goes without the code");
+    assert.ok(over.size < APNS_MAX_BYTES, `the text alone: ${over.size}`);
+    assert.equal(over.body.aps.alert.body, "오류 · x", "the cloud's own text, never cut");
+  } finally {
+    await h.close();
+  }
+});
+
+test("apnsAlertJson: the body of an alert as APNs takes it", () => {
+  const base = { title: "t", body: "b", tag: "w/s/c", groupTag: "w/s/c#g" };
+  const plain = JSON.parse(apnsAlertJson(base));
+  assert.deepEqual(plain.aps, { alert: { title: "t", body: "b" }, sound: "default", "content-available": 1, "thread-id": "w/s/c#g" });
+  assert.deepEqual(JSON.parse(apnsAlertJson({ title: "t", body: "b", tag: "k" })).aps["thread-id"], "k", "the tag when there is no group");
+  assert.equal("mutable-content" in JSON.parse(apnsAlertJson({ title: "t", body: "b" })).aps, false);
+  assert.equal("thread-id" in JSON.parse(apnsAlertJson({ title: "t", body: "b" })).aps, false);
+  assert.equal(JSON.parse(apnsAlertJson({ ...base, noticeCode: CODE_JSON, lang: "ja" })).aps["mutable-content"], 1);
+  assert.equal("mutable-content" in JSON.parse(apnsAlertJson({ ...base, noticeCode: "" })).aps, false);
+  assert.equal(APNS_MAX_BYTES, 4096);
+});
+
+test("only slow push spans suppress slow cloud.http, including when presence times out", () => {
+  const fast = pushSampling(0, false, 999, () => true);
+  assert.ok(fast);
+  assert.equal(fast.notes, undefined);
+  for (const ms of [999, 1000]) {
+    const timeout = pushSampling(0, true, ms, () => false);
+    assert.deepEqual(timeout?.attributes, { "stillfail.sampled_reason": "presence_timeout", "stillfail.sample_rate": 1 });
+    assert.equal(timeout?.notes?.["stillfail.push.traced"], ms >= 1000 ? 1 : undefined);
+  }
+});
+
+test("a code is kept nowhere: not logged, not in what activities, events or dismissals are made of", async () => {
+  const { h, sent } = await fcmHarness();
+  try {
+    const { station, aliceTokens } = await workspace(h);
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "fcm", token: "alice-token" })).status, 204);
+    await h.takeLogs();
+    const secret = { key: "station.notice.failedWhy", args: { why: "SECRET-WORDS-7f3a" } };
+    assert.deepEqual(await (await notify(h, station, [notice(["alice@example.test"], { kind: "failed", text: "x", noticeCode: secret })])).json(), { sent: 1 });
+    assert.equal(sent().at(-1)!.data.noticeCode, JSON.stringify(secret));
+    assert.equal(JSON.stringify(await h.takeLogs()).includes("SECRET-WORDS-7f3a"), false, "nothing logged of it");
+    // The code lives in the request: the parts that keep or tell anything read none of it.
+    const source = readFileSync(new URL("../src/push.ts", import.meta.url), "utf8");
+    const between = (from: string, to: string) => source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from)));
+    assert.equal(between("async function updateActivities", "\n}\n").includes("noticeCode"), false, "not in Live Activities");
+    assert.equal(/noticeCode/.test(between("interface Dismiss", "\n}\n")), false, "not in dismissals");
+    assert.equal((source.match(/console\.(log|warn|error)[^\n]*noticeCode/g) ?? []).length, 0);
+  } finally {
+    await h.close();
+  }
+});
+
+// ── still.fail's app beside monoid's ──────────────────────────────────────
+
+const GUEST = "https://app.still.fail";
+const FORWARD = "s".repeat(40);
+/** A made-up iPhone's token of each product's app: `sf` still.fail's, `mo` monoid's. */
+const IPHONE = { sf: "a1".repeat(32), mo: "b2".repeat(32) };
+
+/**
+ * monoid's cloud answering as still.fail too, pushing to both products' apps as the services do: a token starting `sf-`
+ * is still.fail's Firebase project's and `mo-` monoid's (IPHONE for APNs), another's credential refused. `heard`: the
+ * alerts taken since it was last asked, by token; `cleared`: the dismissals; a token in `gone` is one no longer there.
+ */
+async function bothProducts(more: { telemetry?: (request: Request) => Promise<Response>; slow?: true } = {}) {
+  const pem = await exportPKCS8((await (fcmKeys ??= generateKeyPair("RS256", { extractable: true }))).privateKey);
+  const account = (project: string) => JSON.stringify({ type: "service_account", project_id: project, client_email: `push@${project}.iam.gserviceaccount.com`, private_key: pem, token_uri: "https://oauth.example/token" });
+  const p8 = await exportPKCS8((await generateKeyPair("ES256", { extractable: true })).privateKey);
+  const apnsKey = (topic: string, keyId: string) => JSON.stringify({ keyId, teamId: "TEAM123456", key: p8, topic });
+  const vapid = await vapidKeys();
+  const gone = new Set<string>();
+  let alerts: string[] = [], dismissals: string[] = [];
+  let h!: Harness;
+  h = await harness({
+    origin: "https://app.monoid.build",
+    guests: [{ origin: GUEST, beta: "https://app.youdid.wtf" }],
+    forwardSecret: FORWARD,
+    vapid,
+    fcm: account("monoid-build"),
+    fcmMore: account("stillfail"),
+    apns: apnsKey("build.monoid.iphone", "KEYMONOID1"),
+    apnsMore: apnsKey("fail.still.iphone", "KEYSTILLF1"),
+    telemetry: more.telemetry,
+    push: async (request) => {
+      if (more.slow) await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 2 }) });
+      if (request.url === "https://oauth.example/token") return { status: 200, body: JSON.stringify({ access_token: "access", expires_in: 3600, token_type: "Bearer" }) };
+      const text = () => JSON.parse(new TextDecoder().decode(request.body));
+      if (request.url.endsWith("messages:send")) {
+        const { token, data } = text().message;
+        if (request.url.includes("/monoid-build/") !== token.startsWith("mo-")) return { status: 403, body: JSON.stringify({ error: { code: 403, status: "PERMISSION_DENIED", details: [{ errorCode: "SENDER_ID_MISMATCH" }] } }) };
+        if (gone.has(token)) return { status: 404, body: JSON.stringify({ error: { code: 404, status: "NOT_FOUND", details: [{ errorCode: "UNREGISTERED" }] } }) };
+        (data.type === "dismiss" ? dismissals : alerts).push(token);
+        return { status: 200, body: "{}" };
+      }
+      if (request.url.includes("push.apple.com")) {
+        const token = request.url.split("/").at(-1)!;
+        if ((request.headers["apns-topic"] === "build.monoid.iphone") !== (token === IPHONE.mo)) return { status: 400, body: JSON.stringify({ reason: "DeviceTokenNotForTopic" }) };
+        if (gone.has(token)) return { status: 410, body: JSON.stringify({ reason: "Unregistered" }) };
+        (request.headers["apns-push-type"] === "background" ? dismissals : alerts).push(token);
+        return { status: 200, body: "" };
+      }
+      alerts.push(request.url);
+      return { status: 201 };
+    },
+  });
+  const heard = () => { const was = alerts.sort(); alerts = []; return was; };
+  const cleared = () => { const was = dismissals.sort(); dismissals = []; return was; };
+  /** Registers as each product's app does: monoid's on this cloud's origin, still.fail's forwarded from its own. */
+  const on = (product: "sf" | "mo", tokens: { access_token: string }, value: Record<string, unknown>) =>
+    h.fetch("/v1/push", {
+      method: "POST",
+      headers: { authorization: `Bearer ${tokens.access_token}`, "content-type": "application/json", ...(product === "sf" ? { "x-stillfail-forwarded-origin": GUEST, "x-stillfail-forward-secret": FORWARD } : {}) },
+      body: JSON.stringify(value),
+    }).then((r) => assert.equal(r.status, 204));
+  const directory: any = await h.object("DIRECTORY", "primary");
+  const rows = async () => Object.fromEntries((await directory.sqlRows("SELECT token, endpoint, product, app FROM push")).map((r: any) => [r.token ?? r.endpoint, [r.product, r.app]]));
+  return { h, gone, heard, cleared, on, directory, rows };
+}
+
+const ALICE = ["alice@example.test"], BOB = ["bob@example.test"];
+
+test("a registration keeps the product whose origin it came on, and the credential that took it when registered again", async () => {
+  const { h, heard, on, rows } = await bothProducts();
+  try {
+    const { station, aliceTokens, bobTokens } = await workspace(h);
+    const ua = await browser();
+    await on("sf", aliceTokens, { kind: "fcm", token: "sf-alice" });
+    await on("sf", aliceTokens, { kind: "web", endpoint: "https://push.example/alice", keys: { p256dh: ua.p256dh, auth: ua.auth } });
+    await on("mo", bobTokens, { kind: "fcm", token: "mo-bob" });
+    await on("mo", bobTokens, { kind: "apns", token: IPHONE.mo });
+    assert.deepEqual(await rows(), { "sf-alice": ["stillfail", null], "https://push.example/alice": ["stillfail", null], "mo-bob": ["monoid", null], [IPHONE.mo]: ["monoid", null] });
+    await notify(h, station, [notice([...ALICE, ...BOB])]);
+    assert.equal(heard().length, 4);
+    // Registered again (its settings changed): the credential that took each is still known.
+    await on("sf", aliceTokens, { kind: "fcm", token: "sf-alice", kinds: {}, preview: false });
+    await on("mo", bobTokens, { kind: "apns", token: IPHONE.mo, kinds: {}, preview: false });
+    const kept = await rows();
+    assert.deepEqual([kept["sf-alice"], kept[IPHONE.mo]], [["stillfail", "stillfail"], ["monoid", "build.monoid.iphone"]]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("still.fail's app is silent where the same account has monoid's on the same platform: never another platform's, a browser, or another account's", async () => {
+  const { h, heard, on } = await bothProducts();
+  try {
+    const { station, aliceTokens, bobTokens } = await workspace(h);
+    const ua = await browser();
+    const web = "https://push.example/alice";
+    await on("sf", aliceTokens, { kind: "fcm", token: "sf-alice" });
+    await on("sf", aliceTokens, { kind: "apns", token: IPHONE.sf });
+    await on("sf", aliceTokens, { kind: "web", endpoint: web, keys: { p256dh: ua.p256dh, auth: ua.auth } });
+    await on("sf", bobTokens, { kind: "fcm", token: "sf-bob" });
+    await notify(h, station, [notice([...ALICE, ...BOB])]);
+    assert.deepEqual(heard(), [IPHONE.sf, web, "sf-alice", "sf-bob"].sort(), "no monoid yet: all of them");
+
+    await on("mo", aliceTokens, { kind: "fcm", token: "mo-alice" });
+    await notify(h, station, [notice([...ALICE, ...BOB])]);
+    assert.deepEqual(heard(), [IPHONE.sf, web, "mo-alice", "sf-bob"].sort(), "Android moved: the iPhone, the browser and Bob hear as before");
+
+    await on("mo", aliceTokens, { kind: "apns", token: IPHONE.mo });
+    await notify(h, station, [notice(ALICE)]);
+    assert.deepEqual(heard(), [IPHONE.mo, web, "mo-alice"].sort());
+    // What goes to the workspace's managers (Alice) by their role, no one named: the same.
+    await notify(h, station, [{ ...notice([]), audience: "managers", kind: "failed", session: "profile:claude" }]);
+    assert.deepEqual(heard(), [IPHONE.mo, web, "mo-alice"].sort());
+
+    // A phone signed in as both: Bob, named too, has no monoid, so his still.fail is told, whichever row comes last.
+    await on("sf", bobTokens, { kind: "fcm", token: "sf-alice" });
+    for (const to of [[...ALICE, ...BOB], [...BOB, ...ALICE]]) {
+      await notify(h, station, [notice(to)]);
+      assert.deepEqual(heard(), [IPHONE.mo, web, "mo-alice", "sf-alice", "sf-bob"].sort());
+    }
+  } finally {
+    await h.close();
+  }
+});
+
+test("a safe-mode request and a dismissal reach still.fail's app beside monoid's", async () => {
+  const { h, heard, cleared, on } = await bothProducts();
+  try {
+    const { id, station, aliceTokens, bobTokens } = await workspace(h);
+    for (const [product, fcm] of [["sf", "sf-alice"], ["mo", "mo-alice"]] as const) {
+      await on(product, aliceTokens, { kind: "fcm", token: fcm });
+      await on(product, aliceTokens, { kind: "apns", token: IPHONE[product] });
+    }
+    const all = [IPHONE.sf, IPHONE.mo, "sf-alice", "mo-alice"].sort();
+    await notify(h, station, [notice(ALICE, { kind: "approve" })]);
+    assert.deepEqual(heard(), all, "a station's safe-mode request");
+    await notify(h, station, [notice(ALICE, { kind: "wait" })]);
+    assert.deepEqual(heard(), [IPHONE.mo, "mo-alice"].sort(), "any other that waits on them: monoid alone");
+    await notifyWhole(h, station, { workspace: id, notices: [], dismiss: [{ to: ALICE, session: "chat:c-1/x y", at: 1 }] });
+    assert.deepEqual([heard(), cleared()], [[], all], "what still.fail showed before the move is taken off");
+    // A newcomer's device waiting to be let in (`lockRequestPush`).
+    const genesis = await signer("alice").genesis(id);
+    assert.equal((await h.as(aliceTokens)("POST", `/v1/workspaces/${id}/lock`, { entries: [genesis] })).status, 200);
+    const asked = (await (await h.as(bobTokens)("POST", `/v1/workspaces/${id}/lock/requests`, { base: "ab".repeat(32), kind: "app", label: "Bob's Mac" })).json()) as any;
+    assert.equal(asked.notified, 4);
+    assert.deepEqual(heard(), all);
+  } finally {
+    await h.close();
+  }
+});
+
+test("monoid resting, muted or not showing a kind keeps it quiet: still.fail's app never says it instead", async () => {
+  const { h, heard, on } = await bothProducts();
+  try {
+    const { id, station, aliceTokens } = await workspace(h);
+    await on("sf", aliceTokens, { kind: "fcm", token: "sf-alice" });
+    const quiet = [{ kinds: {}, preview: true, dndUntil: h.now() * 1000 + 3_600_000 }, { kinds: {}, preview: true, muted: [id] }, { kinds: { done: "off" }, preview: true }];
+    for (const shows of quiet) {
+      await on("mo", aliceTokens, { kind: "fcm", token: "mo-alice", ...shows });
+      assert.deepEqual(await (await notify(h, station, [notice(ALICE)])).json(), { sent: 0 }, JSON.stringify(shows));
+      assert.deepEqual(heard(), []);
+    }
+    // At a desktop: neither.
+    await on("mo", aliceTokens, { kind: "fcm", token: "mo-alice", kinds: {}, preview: true });
+    const desktop = await h.login("alice");
+    assert.equal((await presence(h, desktop, { focused: true, app: "desktop", workspace: id, chat: null })).status, 204);
+    await notify(h, station, [notice(ALICE)]);
+    assert.deepEqual(heard(), []);
+  } finally {
+    await h.close();
+  }
+});
+
+test("still.fail's app hears again once monoid is signed out, lets its registration go, or is uninstalled", async () => {
+  const { h, gone, heard, on } = await bothProducts();
+  try {
+    const { station, aliceTokens } = await workspace(h);
+    await on("sf", aliceTokens, { kind: "fcm", token: "sf-alice" });
+    await on("sf", aliceTokens, { kind: "apns", token: IPHONE.sf });
+    const says = async () => (await notify(h, station, [notice(ALICE)]), heard());
+
+    const monoid = await h.login("alice");
+    await on("mo", monoid, { kind: "fcm", token: "mo-alice" });
+    assert.deepEqual(await says(), [IPHONE.sf, "mo-alice"].sort());
+    assert.equal((await h.fetch("/v1/auth/logout", { method: "POST", headers: { authorization: `Bearer ${monoid.refresh_token}`, "content-type": "application/json" }, body: '{"all":false}' })).status, 200);
+    assert.deepEqual(await says(), [IPHONE.sf, "sf-alice"].sort(), "signed out");
+
+    await on("mo", aliceTokens, { kind: "fcm", token: "mo-alice" });
+    assert.deepEqual(await says(), [IPHONE.sf, "mo-alice"].sort());
+    assert.equal((await register(h, aliceTokens, "DELETE", { token: "mo-alice" })).status, 204);
+    assert.deepEqual(await says(), [IPHONE.sf, "sf-alice"].sort(), "unregistered");
+
+    await on("mo", aliceTokens, { kind: "fcm", token: "mo-alice" });
+    await on("mo", aliceTokens, { kind: "apns", token: IPHONE.mo });
+    assert.deepEqual(await says(), [IPHONE.mo, "mo-alice"].sort());
+    gone.add("mo-alice").add(IPHONE.mo);
+    assert.deepEqual(await says(), [], "the push that finds monoid gone");
+    assert.deepEqual(await says(), [IPHONE.sf, "sf-alice"].sort(), "the next one");
+  } finally {
+    await h.close();
+  }
+});
+
+test("a registration from before products were kept goes by the credential that took it, and one nothing tells of is never silenced", async () => {
+  const { h, heard, on, directory } = await bothProducts();
+  try {
+    const { station, aliceTokens } = await workspace(h);
+    await on("sf", aliceTokens, { kind: "fcm", token: "sf-alice" });
+    await on("mo", aliceTokens, { kind: "fcm", token: "mo-alice" });
+    const says = async () => (await notify(h, station, [notice(ALICE)]), heard());
+    await directory.sqlRun("UPDATE push SET product = NULL, app = NULL");
+    assert.deepEqual(await says(), ["mo-alice", "sf-alice"], "neither known: both told");
+    assert.deepEqual(await says(), ["mo-alice"], "what took each says whose it is");
+    // still.fail's not known, monoid's is: told.
+    await directory.sqlRun("UPDATE push SET app = NULL WHERE token = 'sf-alice'");
+    assert.deepEqual(await says(), ["mo-alice", "sf-alice"]);
+    // The other way round: monoid's not known, still.fail's told.
+    await directory.sqlRun("UPDATE push SET app = NULL WHERE token = 'mo-alice'");
+    assert.deepEqual(await says(), ["mo-alice", "sf-alice"]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("whose app a registration is: what took its token, then the origin it registered on, else not known", () => {
+  const phone = (kind: "fcm" | "apns", more: { app?: string; product?: string; sub?: string }) => ({ id: "1", lang: "zh" as const, shows: null, token: "t", sub: "alice", ...(kind === "apns" ? { kind, sandbox: false } : { kind }), ...more });
+  assert.equal(appProduct(phone("fcm", { app: "stillfail" })), "stillfail");
+  assert.equal(appProduct(phone("fcm", { app: "monoid-build" })), "monoid");
+  assert.equal(appProduct(phone("apns", { app: "fail.still.iphone" })), "stillfail");
+  assert.equal(appProduct(phone("apns", { app: "build.monoid.iphone" })), "monoid");
+  assert.equal(appProduct(phone("fcm", { app: "stillfail", product: "monoid" })), "stillfail", "the token's own app over the origin said");
+  assert.equal(appProduct(phone("fcm", { app: "someone-elses", product: "monoid" })), "monoid");
+  for (const kind of ["fcm", "apns"] as const) for (const app of ["someone-elses", "monoid", "build.monoidish.iphone", ""]) assert.equal(appProduct(phone(kind, { app })), null, `${kind} ${app}`);
+  assert.equal(appProduct(phone("fcm", {})), null);
+  assert.equal(appProduct({ id: "1", lang: "zh", shows: null, kind: "web", endpoint: "https://push.example/a", p256dh: "", auth: "", product: "stillfail" }), null);
+  // No account said, no account's.
+  const nobody = [phone("fcm", { product: "monoid", sub: undefined }), phone("fcm", { product: "stillfail", sub: undefined })];
+  assert.equal(supersededBy(nobody)(nobody[1]!), false);
+});
+
+test("the notices still.fail's app is not told are counted on the cloud.push.notify span", async () => {
+  let told!: (span: any) => void;
+  const span = new Promise<any>((done) => (told = done));
+  const { h, on } = await bothProducts({
+    slow: true,
+    telemetry: async (request) => {
+      const body = JSON.parse(await request.text());
+      for (const rs of body.resourceSpans ?? []) for (const ss of rs.scopeSpans ?? []) for (const s of ss.spans ?? []) if (s.name === "cloud.push.notify") told(s);
+      return new Response("{}", { status: 200 });
+    },
+  });
+  try {
+    const { station, aliceTokens } = await workspace(h);
+    await on("sf", aliceTokens, { kind: "fcm", token: "sf-alice" });
+    await on("mo", aliceTokens, { kind: "fcm", token: "mo-alice" });
+    assert.deepEqual(await (await notify(h, station, [notice(ALICE), notice(ALICE, { kind: "approve" })])).json(), { sent: 3 });
+    const said = new Map<string, any>((await span).attributes.map((a: any) => [a.key, a.value.intValue]));
+    assert.equal(said.get("stillfail.push.skipped_superseded"), "1");
+    assert.equal(said.get("stillfail.push.skipped_muted"), "0");
   } finally {
     await h.close();
   }

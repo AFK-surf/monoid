@@ -4,13 +4,15 @@
 // use-after-free or double-free on `close` / `finalize`.
 //
 // A handle is looked up with no lock (`lookup_db`, `lookup_stmt`: every step, bind and column read); only what changes
-// a table takes `g_table_lock` (`stq_open`, `stq_close`, `stq_prepare`, `stq_finalize`, and `stq_table_use` reading its
-// counts). What makes that safe: a connection and its statements are used, finalized and closed only by the thread
+// a table takes `g_table_lock` (`stq_open`, `stq_close`, `stq_let_go`, `stq_take_over`, `stq_prepare`, `stq_finalize`,
+// and `stq_table_use` reading its counts). What makes that safe: a connection and its statements are used, finalized and closed only by the thread
 // holding them (sql_db's `Db`, which is not `Send` and crosses threads only by `move`), so no other thread writes the
 // slot of a live handle; and a slot's generation only grows (bumped as it is closed and again as it is taken), so a
 // handle closed by its holder, looked up again while another thread takes the slot, reads a generation not its own and
 // gets NULL, never the new pointer. The slots' fields are atomics, so those unlocked reads are no data race
 // (`station_sqlite_test.c` runs both races under TSan; `scripts/sqlite-table-lock.py` keeps the lock off the lookups).
+// An idle connection changes holder one way: `stq_let_go`, which ends its handle and gives a new one, then
+// `stq_take_over` on the next holder's thread, the new handle passed between them under a lock (sql_db's `reuse.pion`).
 // At this layer a handle is a plain integer any thread can copy, so the one holder thread is the callers' to keep: the
 // test builds (`-DSTQ_OWNER_CHECK`, every build of `station_sqlite_test.c`) note the thread that opened or prepared each
 // slot and stop any other thread looking it up.
@@ -36,18 +38,720 @@ typedef SRWLOCK stq_lock_t;
 static void stq_lock(stq_lock_t *l) { AcquireSRWLockExclusive(l); }
 static void stq_unlock(stq_lock_t *l) { ReleaseSRWLockExclusive(l); }
 #else
+#include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
+#include <sys/stat.h>
+#include <unistd.h>
 typedef pthread_mutex_t stq_lock_t;
 #define STQ_LOCK_INIT PTHREAD_MUTEX_INITIALIZER
 static void stq_lock(stq_lock_t *l) { pthread_mutex_lock(l); }
 static void stq_unlock(stq_lock_t *l) { pthread_mutex_unlock(l); }
 #endif
 
+int32_t stq_file_id(const char *path, int64_t *out_dev, int64_t *out_ino) {
+#ifdef _WIN32
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (!n) return 0;
+    WCHAR *wide = malloc((size_t)n * sizeof(*wide));
+    if (!wide) return 0;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, n)) {
+        free(wide);
+        return 0;
+    }
+    HANDLE h = CreateFileW(wide, FILE_READ_ATTRIBUTES,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    free(wide);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    BY_HANDLE_FILE_INFORMATION info;
+    BOOL ok = GetFileInformationByHandle(h, &info);
+    CloseHandle(h);
+    if (!ok || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return 0;
+    uint64_t ino = ((uint64_t)info.nFileIndexHigh << 32) | info.nFileIndexLow;
+    if (!ino) return 0;
+    *out_dev = info.dwVolumeSerialNumber;
+    *out_ino = (int64_t)ino;
+#else
+    struct stat st;
+    if (stat(path, &st) || !S_ISREG(st.st_mode) || !st.st_ino) return 0;
+    *out_dev = (int64_t)st.st_dev;
+    *out_ino = (int64_t)st.st_ino;
+#endif
+    return 1;
+}
+
+int32_t stq_file_stat(const char *path, int64_t *out_dev, int64_t *out_ino, int64_t *out_size, int64_t *out_mtime_ns) {
+    if (!path || !path[0] || !out_dev || !out_ino || !out_size || !out_mtime_ns) return 0;
+#ifdef _WIN32
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (!n) return 0;
+    WCHAR *wide = malloc((size_t)n * sizeof(*wide));
+    if (!wide) return 0;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, n)) {
+        free(wide);
+        return 0;
+    }
+    HANDLE h = CreateFileW(wide, FILE_READ_ATTRIBUTES,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    free(wide);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    BY_HANDLE_FILE_INFORMATION info;
+    BOOL ok = GetFileInformationByHandle(h, &info);
+    CloseHandle(h);
+    if (!ok || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return 0;
+    uint64_t ino = ((uint64_t)info.nFileIndexHigh << 32) | info.nFileIndexLow;
+    if (!ino) return 0;
+    uint64_t sz = ((uint64_t)info.nFileSizeHigh << 32) | info.nFileSizeLow;
+    uint64_t ft = ((uint64_t)info.ftLastWriteTime.dwHighDateTime << 32) | info.ftLastWriteTime.dwLowDateTime;
+    /* Windows FILETIME is 100ns ticks since 1601-01-01; convert to Unix ns. */
+    const uint64_t k_epoch_diff = 116444736000000000ULL;
+    int64_t mtime_ns = (ft >= k_epoch_diff) ? (int64_t)((ft - k_epoch_diff) * 100ULL) : 0;
+    *out_dev = (int64_t)info.dwVolumeSerialNumber;
+    *out_ino = (int64_t)ino;
+    *out_size = (int64_t)sz;
+    *out_mtime_ns = mtime_ns;
+#else
+    struct stat st;
+    if (stat(path, &st) || !S_ISREG(st.st_mode) || !st.st_ino) return 0;
+    *out_dev = (int64_t)st.st_dev;
+    *out_ino = (int64_t)st.st_ino;
+    *out_size = (int64_t)st.st_size;
+#if defined(__APPLE__)
+    *out_mtime_ns = (int64_t)st.st_mtimespec.tv_sec * 1000000000LL + (int64_t)st.st_mtimespec.tv_nsec;
+#else
+    *out_mtime_ns = (int64_t)st.st_mtim.tv_sec * 1000000000LL + (int64_t)st.st_mtim.tv_nsec;
+#endif
+#endif
+    return 1;
+}
+
+int32_t stq_unlink_file(const char *path) {
+    if (!path || !path[0]) return 0;
+#ifdef _WIN32
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (!n) return 0;
+    WCHAR *wide = malloc((size_t)n * sizeof(*wide));
+    if (!wide) return 0;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, n)) {
+        free(wide);
+        return 0;
+    }
+    BOOL ok = DeleteFileW(wide);
+    DWORD err = ok ? 0 : GetLastError();
+    free(wide);
+    return (ok || err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) ? 1 : 0;
+#else
+    if (unlink(path) == 0 || errno == ENOENT) return 1;
+    return 0;
+#endif
+}
+
+int32_t stq_fsync_file(const char *path) {
+    if (!path || !path[0]) return 0;
+#ifdef _WIN32
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (!n) return 0;
+    WCHAR *wide = (WCHAR *)malloc((size_t)n * sizeof(*wide));
+    if (!wide) return 0;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, n)) {
+        free(wide);
+        return 0;
+    }
+    HANDLE h = CreateFileW(wide, GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    free(wide);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    BOOL ok = FlushFileBuffers(h);
+    CloseHandle(h);
+    return ok ? 1 : 0;
+#else
+    int fd = open(path, O_RDWR | O_CLOEXEC);
+    if (fd < 0) fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    int ok = (fsync(fd) == 0) ? 1 : 0;
+    if (close(fd) != 0) ok = 0;
+    return ok;
+#endif
+}
+
+int32_t stq_read_small_file(const char *path, uint8_t *buf, int32_t cap) {
+    if (!path || !path[0] || !buf || cap <= 0) return -1;
+#ifdef _WIN32
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (!n) return -1;
+    WCHAR *wide = malloc((size_t)n * sizeof(*wide));
+    if (!wide) return -1;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, n)) {
+        free(wide);
+        return -1;
+    }
+    HANDLE h = CreateFileW(wide, GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    free(wide);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    int32_t total = 0;
+    for (;;) {
+        DWORD want = (DWORD)(cap - total);
+        if (want == 0) {
+            uint8_t extra = 0;
+            DWORD got = 0;
+            BOOL ok = ReadFile(h, &extra, 1, &got, NULL);
+            CloseHandle(h);
+            return (ok && got == 0) ? total : -1;
+        }
+        DWORD got = 0;
+        if (!ReadFile(h, buf + total, want, &got, NULL)) {
+            CloseHandle(h);
+            return -1;
+        }
+        if (got == 0) {
+            CloseHandle(h);
+            return total;
+        }
+        total += (int32_t)got;
+    }
+#else
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size > (off_t)cap) {
+        close(fd);
+        return -1;
+    }
+    int32_t total = 0;
+    while (total < cap) {
+        ssize_t r = read(fd, buf + total, (size_t)(cap - total));
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return -1;
+        }
+        if (r == 0) {
+            close(fd);
+            return total;
+        }
+        total += (int32_t)r;
+    }
+    uint8_t extra = 0;
+    ssize_t r = read(fd, &extra, 1);
+    close(fd);
+    return (r == 0) ? total : -1;
+#endif
+}
+
+int32_t stq_write_file_atomic(const char *path, const uint8_t *buf, int32_t len) {
+    if (!path || !path[0] || (!buf && len > 0) || len < 0) return 0;
+    static uint64_t s_seq = 0;
+    uint64_t seq = 0;
+    static stq_lock_t s_lock = STQ_LOCK_INIT;
+    stq_lock(&s_lock);
+    seq = ++s_seq;
+    stq_unlock(&s_lock);
+    size_t plen = strlen(path);
+    size_t tcap = plen + 64;
+    char *tmp = (char *)malloc(tcap);
+    if (!tmp) return 0;
+#ifdef _WIN32
+    snprintf(tmp, tcap, "%s.tmp.%lu.%llu", path, (unsigned long)GetCurrentProcessId(), (unsigned long long)seq);
+    int nw = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, tmp, -1, NULL, 0);
+    int np = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (!nw || !np) { free(tmp); return 0; }
+    WCHAR *wtmp = (WCHAR *)malloc((size_t)nw * sizeof(*wtmp));
+    WCHAR *wpath = (WCHAR *)malloc((size_t)np * sizeof(*wpath));
+    if (!wtmp || !wpath) { free(wtmp); free(wpath); free(tmp); return 0; }
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, tmp, -1, wtmp, nw);
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wpath, np);
+    HANDLE h = CreateFileW(wtmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) { free(wtmp); free(wpath); free(tmp); return 0; }
+    int32_t written = 0;
+    int ok = 1;
+    while (written < len) {
+        DWORD put = 0;
+        if (!WriteFile(h, buf + written, (DWORD)(len - written), &put, NULL) || put == 0) {
+            ok = 0;
+            break;
+        }
+        written += (int32_t)put;
+    }
+    if (ok && !FlushFileBuffers(h)) ok = 0;
+    CloseHandle(h);
+    if (ok) ok = MoveFileExW(wtmp, wpath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) ? 1 : 0;
+    if (!ok) DeleteFileW(wtmp);
+    free(wtmp); free(wpath); free(tmp);
+    return ok;
+#else
+    snprintf(tmp, tcap, "%s.tmp.%ld.%llu", path, (long)getpid(), (unsigned long long)seq);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) { free(tmp); return 0; }
+    int32_t written = 0;
+    int ok = 1;
+    while (written < len) {
+        ssize_t w = write(fd, buf + written, (size_t)(len - written));
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            ok = 0;
+            break;
+        }
+        written += (int32_t)w;
+    }
+    if (ok && fsync(fd) != 0) ok = 0;
+    if (close(fd) != 0) ok = 0;
+    if (ok && rename(tmp, path) != 0) ok = 0;
+    if (!ok) unlink(tmp);
+    free(tmp);
+    return ok;
+#endif
+}
+
+static int stq_read_head_exact(const char *path, uint8_t *buf, size_t len) {
+#ifdef _WIN32
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (!n) return 0;
+    WCHAR *wide = malloc((size_t)n * sizeof(*wide));
+    if (!wide) return 0;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, n)) {
+        free(wide);
+        return 0;
+    }
+    HANDLE h = CreateFileW(wide, GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    free(wide);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    size_t got = 0;
+    while (got < len) {
+        DWORD chunk = 0;
+        if (!ReadFile(h, buf + got, (DWORD)(len - got), &chunk, NULL) || chunk == 0) {
+            CloseHandle(h);
+            return 0;
+        }
+        got += (size_t)chunk;
+    }
+    CloseHandle(h);
+    return 1;
+#else
+    int flags = O_RDONLY;
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
+#endif
+    int fd = open(path, flags);
+    if (fd < 0) return 0;
+    size_t got = 0;
+    while (got < len) {
+        ssize_t n = read(fd, buf + got, len - got);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return 0;
+        }
+        if (n == 0) {
+            close(fd);
+            return 0;
+        }
+        got += (size_t)n;
+    }
+    close(fd);
+    return 1;
+#endif
+}
+
+static uint32_t stq_be32(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+#ifndef _WIN32
+// POSIX fcntl(F_SETLK) locks are process-wide per inode: closing ANY fd to an inode
+// drops every lock SQLite holds on that inode (.db or .db-shm), causing SIGBUS in
+// walFindFrame when another connection truncates -shm. Track open stq_open() handles
+// per (dev, ino) under a leaf mutex (never nested with g_table_lock) and read via
+// cached O_RDONLY fds + pread(), closing them only after open_dbs reaches 0.
+typedef struct stq_stamp_inode {
+    dev_t dev;
+    ino_t ino;
+    uint32_t open_dbs;
+    int db_fd;
+    int shm_fd;
+    dev_t shm_dev;
+    ino_t shm_ino;
+    int *retired_fds;
+    size_t retired_len;
+    size_t retired_cap;
+} stq_stamp_inode_t;
+
+static stq_lock_t g_stamp_lock = STQ_LOCK_INIT;
+static int32_t g_stamp_opening = 0;
+static stq_stamp_inode_t *g_stamp_inodes = NULL;
+static size_t g_stamp_len = 0;
+static size_t g_stamp_cap = 0;
+
+static int stq_stamp_path_eligible(const char *path) {
+    return path != NULL && path[0] != '\0' && strcmp(path, ":memory:") != 0 && strncmp(path, "file:", 5u) != 0;
+}
+
+static int stq_stamp_stat_reg(const char *path, dev_t *out_dev, ino_t *out_ino) {
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_ino == 0) {
+        return 0;
+    }
+    *out_dev = st.st_dev;
+    *out_ino = st.st_ino;
+    return 1;
+}
+
+static size_t stq_stamp_find_locked(dev_t dev, ino_t ino) {
+    for (size_t i = 0; i < g_stamp_len; i++) {
+        if (g_stamp_inodes[i].dev == dev && g_stamp_inodes[i].ino == ino) {
+            return i;
+        }
+    }
+    return (size_t)-1;
+}
+
+static int stq_stamp_acquire_locked(dev_t dev, ino_t ino) {
+    size_t idx = stq_stamp_find_locked(dev, ino);
+    if (idx != (size_t)-1) {
+        g_stamp_inodes[idx].open_dbs++;
+        return 1;
+    }
+    if (g_stamp_len == g_stamp_cap) {
+        size_t next_cap = g_stamp_cap == 0u ? 16u : g_stamp_cap * 2u;
+        stq_stamp_inode_t *next = (stq_stamp_inode_t *)realloc(g_stamp_inodes, next_cap * sizeof(*next));
+        if (next == NULL) {
+            return 0;
+        }
+        g_stamp_inodes = next;
+        g_stamp_cap = next_cap;
+    }
+    stq_stamp_inode_t *e = &g_stamp_inodes[g_stamp_len++];
+    e->dev = dev;
+    e->ino = ino;
+    e->open_dbs = 1u;
+    e->db_fd = -1;
+    e->shm_fd = -1;
+    e->shm_dev = 0;
+    e->shm_ino = 0;
+    e->retired_fds = NULL;
+    e->retired_len = 0u;
+    e->retired_cap = 0u;
+    return 1;
+}
+
+static int stq_stamp_retire_fd_locked(stq_stamp_inode_t *e, int fd) {
+    if (fd < 0) {
+        return 1;
+    }
+    if (e->retired_len == e->retired_cap) {
+        size_t next_cap = e->retired_cap == 0u ? 4u : e->retired_cap * 2u;
+        int *next = (int *)realloc(e->retired_fds, next_cap * sizeof(*next));
+        if (next == NULL) {
+            return 0;
+        }
+        e->retired_fds = next;
+        e->retired_cap = next_cap;
+    }
+    e->retired_fds[e->retired_len++] = fd;
+    return 1;
+}
+
+static void stq_stamp_release_locked(dev_t dev, ino_t ino) {
+    size_t idx = stq_stamp_find_locked(dev, ino);
+    if (idx == (size_t)-1) {
+        return;
+    }
+    stq_stamp_inode_t *e = &g_stamp_inodes[idx];
+    if (e->open_dbs > 1u) {
+        e->open_dbs--;
+        return;
+    }
+    if (e->db_fd >= 0) {
+        close(e->db_fd);
+    }
+    if (e->shm_fd >= 0) {
+        close(e->shm_fd);
+    }
+    for (size_t i = 0; i < e->retired_len; i++) {
+        if (e->retired_fds[i] >= 0) {
+            close(e->retired_fds[i]);
+        }
+    }
+    free(e->retired_fds);
+    g_stamp_len--;
+    if (idx < g_stamp_len) {
+        g_stamp_inodes[idx] = g_stamp_inodes[g_stamp_len];
+    }
+}
+
+static int stq_open_ro_cloexec(const char *path) {
+    int flags = O_RDONLY;
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
+#endif
+    return open(path, flags);
+}
+
+static int stq_pread_head_exact(int fd, uint8_t *buf, size_t len) {
+    size_t got = 0u;
+    while (got < len) {
+        ssize_t n = pread(fd, buf + got, len - got, (off_t)got);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return 0;
+        }
+        if (n == 0) {
+            return 0;
+        }
+        got += (size_t)n;
+    }
+    return 1;
+}
+#endif
+
+static int stq_decode_file_stamp(
+    int mode,
+    const uint8_t hdr[100],
+    const uint8_t shm[96],
+    int64_t *out_w0,
+    int64_t *out_w1,
+    int64_t *out_w2,
+    int64_t *out_w3
+) {
+    if (mode == 1) {
+        uint32_t change = stq_be32(hdr + 24);
+        uint32_t db_size = stq_be32(hdr + 28);
+        uint32_t fl_trunk = stq_be32(hdr + 32);
+        uint32_t fl_cnt = stq_be32(hdr + 36);
+        uint32_t schema_cookie = stq_be32(hdr + 40);
+        *out_w0 = (int64_t)((1ULL << 32) | (uint64_t)change);
+        *out_w1 = (int64_t)(((uint64_t)db_size << 32) | (uint64_t)schema_cookie);
+        *out_w2 = (int64_t)(((uint64_t)fl_trunk << 32) | (uint64_t)fl_cnt);
+        *out_w3 = 0;
+        return 1;
+    }
+    if (mode == 2) {
+        if (memcmp(shm, shm + 48, 48u) != 0) return 0;
+        uint32_t i_version = 0, i_change = 0, mx_frame = 0, n_page = 0;
+        uint32_t f_cksum0 = 0, f_cksum1 = 0, salt0 = 0, salt1 = 0;
+        uint16_t sz_page = 0;
+        memcpy(&i_version, shm + 0, 4u);
+        memcpy(&i_change, shm + 8, 4u);
+        uint8_t is_init = shm[12];
+        uint8_t big_end_cksum = shm[13];
+        memcpy(&sz_page, shm + 14, 2u);
+        memcpy(&mx_frame, shm + 16, 4u);
+        memcpy(&n_page, shm + 20, 4u);
+        memcpy(&f_cksum0, shm + 24, 4u);
+        memcpy(&f_cksum1, shm + 28, 4u);
+        memcpy(&salt0, shm + 32, 4u);
+        memcpy(&salt1, shm + 36, 4u);
+        if (i_version != 3007000u || is_init != 1u || big_end_cksum > 1u || sz_page == 0u) {
+            return 0;
+        }
+        *out_w0 = (int64_t)((2ULL << 32) | (uint64_t)i_change);
+        *out_w1 = (int64_t)(((uint64_t)mx_frame << 32) | (uint64_t)n_page);
+        *out_w2 = (int64_t)(((uint64_t)f_cksum0 << 32) | (uint64_t)f_cksum1);
+        *out_w3 = (int64_t)(((uint64_t)salt0 << 32) | (uint64_t)salt1);
+        return 1;
+    }
+    return 0;
+}
+
+int32_t stq_file_stamp(const char *path, int64_t *out_w0, int64_t *out_w1, int64_t *out_w2, int64_t *out_w3) {
+    if (path == NULL || path[0] == '\0' || out_w0 == NULL || out_w1 == NULL || out_w2 == NULL || out_w3 == NULL) {
+        return 0;
+    }
+    static const char k_magic[16] = "SQLite format 3";
+    uint8_t hdr[100];
+    uint8_t shm[96];
+    int mode = 0;
+
+#ifdef _WIN32
+    if (!stq_read_head_exact(path, hdr, sizeof(hdr))) {
+        return 0;
+    }
+    if (memcmp(hdr, k_magic, sizeof(k_magic)) != 0) {
+        return 0;
+    }
+    uint8_t write_ver = hdr[18];
+    uint8_t read_ver = hdr[19];
+    if (write_ver == 1u && read_ver == 1u) {
+        mode = 1;
+    } else if (write_ver == 2u && read_ver == 2u) {
+        size_t plen = strlen(path);
+        char stack_shm[512];
+        char *shm_path = stack_shm;
+        int heap_shm = 0;
+        if (plen + 5u > sizeof(stack_shm)) {
+            shm_path = (char *)malloc(plen + 5u);
+            if (shm_path == NULL) return 0;
+            heap_shm = 1;
+        }
+        memcpy(shm_path, path, plen);
+        memcpy(shm_path + plen, "-shm", 5u);
+        int ok = stq_read_head_exact(shm_path, shm, sizeof(shm));
+        if (heap_shm) free(shm_path);
+        if (!ok) return 0;
+        mode = 2;
+    } else {
+        return 0;
+    }
+#else
+    dev_t db_dev = 0;
+    ino_t db_ino = 0;
+    if (!stq_stamp_stat_reg(path, &db_dev, &db_ino)) {
+        return 0;
+    }
+    size_t plen = strlen(path);
+    char stack_shm[512];
+    char *shm_path = stack_shm;
+    int heap_shm = 0;
+    if (plen + 5u > sizeof(stack_shm)) {
+        shm_path = (char *)malloc(plen + 5u);
+        if (shm_path == NULL) return 0;
+        heap_shm = 1;
+    }
+    memcpy(shm_path, path, plen);
+    memcpy(shm_path + plen, "-shm", 5u);
+
+    stq_lock(&g_stamp_lock);
+    size_t idx = stq_stamp_find_locked(db_dev, db_ino);
+    if (idx != (size_t)-1 && g_stamp_inodes[idx].open_dbs > 0u) {
+        stq_stamp_inode_t *e = &g_stamp_inodes[idx];
+        if (e->db_fd < 0) {
+            int fd = stq_open_ro_cloexec(path);
+            if (fd >= 0) {
+                struct stat fst;
+                if (fstat(fd, &fst) == 0 && S_ISREG(fst.st_mode) && fst.st_dev == db_dev && fst.st_ino == db_ino) {
+                    e->db_fd = fd;
+                } else {
+                    (void)stq_stamp_retire_fd_locked(e, fd);
+                }
+            }
+        }
+        if (e->db_fd >= 0 && stq_pread_head_exact(e->db_fd, hdr, sizeof(hdr)) &&
+            memcmp(hdr, k_magic, sizeof(k_magic)) == 0) {
+            uint8_t write_ver = hdr[18];
+            uint8_t read_ver = hdr[19];
+            if (write_ver == 1u && read_ver == 1u) {
+                mode = 1;
+            } else if (write_ver == 2u && read_ver == 2u) {
+                dev_t s_dev = 0;
+                ino_t s_ino = 0;
+                if (stq_stamp_stat_reg(shm_path, &s_dev, &s_ino)) {
+                    int shm_ready = 1;
+                    if (e->shm_fd < 0 || e->shm_dev != s_dev || e->shm_ino != s_ino) {
+                        if (e->shm_fd >= 0) {
+                            if (!stq_stamp_retire_fd_locked(e, e->shm_fd)) {
+                                shm_ready = 0;
+                            } else {
+                                e->shm_fd = -1;
+                                e->shm_dev = 0;
+                                e->shm_ino = 0;
+                            }
+                        }
+                        if (shm_ready) {
+                            int sfd = stq_open_ro_cloexec(shm_path);
+                            if (sfd >= 0) {
+                                struct stat sfst;
+                                if (fstat(sfd, &sfst) == 0 && S_ISREG(sfst.st_mode) &&
+                                    sfst.st_dev == s_dev && sfst.st_ino == s_ino) {
+                                    e->shm_fd = sfd;
+                                    e->shm_dev = s_dev;
+                                    e->shm_ino = s_ino;
+                                } else {
+                                    (void)stq_stamp_retire_fd_locked(e, sfd);
+                                    shm_ready = 0;
+                                }
+                            } else {
+                                shm_ready = 0;
+                            }
+                        }
+                    }
+                    if (shm_ready && e->shm_fd >= 0 && stq_pread_head_exact(e->shm_fd, shm, sizeof(shm))) {
+                        mode = 2;
+                    }
+                }
+            }
+        }
+    } else if (g_stamp_opening == 0) {
+        if (stq_read_head_exact(path, hdr, sizeof(hdr)) && memcmp(hdr, k_magic, sizeof(k_magic)) == 0) {
+            uint8_t write_ver = hdr[18];
+            uint8_t read_ver = hdr[19];
+            if (write_ver == 1u && read_ver == 1u) {
+                mode = 1;
+            } else if (write_ver == 2u && read_ver == 2u) {
+                if (stq_read_head_exact(shm_path, shm, sizeof(shm))) {
+                    mode = 2;
+                }
+            }
+        }
+    }
+    stq_unlock(&g_stamp_lock);
+    if (heap_shm) free(shm_path);
+#endif
+    return stq_decode_file_stamp(mode, hdr, shm, out_w0, out_w1, out_w2, out_w3);
+}
+
 typedef struct sqlite3 sqlite3;
 typedef struct sqlite3_stmt sqlite3_stmt;
 
+// An app (`sql_native`, `-DSTQ_USE_SF_SQLITE3`) calls the bundled SQLite under the names `libstillfail_shell` exports
+// it by (client/shell/src/sqlite_ffi.rs): its `cdylib` exports no `sqlite3_*`, and a system `libsqlite3` in the same
+// process never answers for these.
+#ifdef STQ_USE_SF_SQLITE3
+#define sqlite3_open_v2 sf_sqlite3_open_v2
+#define sqlite3_close_v2 sf_sqlite3_close_v2
+#define sqlite3_busy_timeout sf_sqlite3_busy_timeout
+#define sqlite3_exec sf_sqlite3_exec
+#define sqlite3_errmsg sf_sqlite3_errmsg
+#define sqlite3_errcode sf_sqlite3_errcode
+#define sqlite3_errstr sf_sqlite3_errstr
+#define sqlite3_changes sf_sqlite3_changes
+#define sqlite3_total_changes64 sf_sqlite3_total_changes64
+#define sqlite3_get_autocommit sf_sqlite3_get_autocommit
+#define sqlite3_wal_checkpoint_v2 sf_sqlite3_wal_checkpoint_v2
+#define sqlite3_backup_init sf_sqlite3_backup_init
+#define sqlite3_backup_step sf_sqlite3_backup_step
+#define sqlite3_backup_finish sf_sqlite3_backup_finish
+#define sqlite3_prepare_v2 sf_sqlite3_prepare_v2
+#define sqlite3_finalize sf_sqlite3_finalize
+#define sqlite3_reset sf_sqlite3_reset
+#define sqlite3_clear_bindings sf_sqlite3_clear_bindings
+#define sqlite3_step sf_sqlite3_step
+#define sqlite3_stmt_readonly sf_sqlite3_stmt_readonly
+#define sqlite3_stmt_status sf_sqlite3_stmt_status
+#define sqlite3_progress_handler sf_sqlite3_progress_handler
+#define sqlite3_busy_handler sf_sqlite3_busy_handler
+#define sqlite3_db_status sf_sqlite3_db_status
+#define sqlite3_bind_parameter_count sf_sqlite3_bind_parameter_count
+#define sqlite3_bind_null sf_sqlite3_bind_null
+#define sqlite3_bind_int64 sf_sqlite3_bind_int64
+#define sqlite3_bind_double sf_sqlite3_bind_double
+#define sqlite3_bind_text sf_sqlite3_bind_text
+#define sqlite3_bind_blob sf_sqlite3_bind_blob
+#define sqlite3_column_count sf_sqlite3_column_count
+#define sqlite3_column_name sf_sqlite3_column_name
+#define sqlite3_column_type sf_sqlite3_column_type
+#define sqlite3_column_int64 sf_sqlite3_column_int64
+#define sqlite3_column_double sf_sqlite3_column_double
+#define sqlite3_column_text sf_sqlite3_column_text
+#define sqlite3_column_blob sf_sqlite3_column_blob
+#define sqlite3_column_bytes sf_sqlite3_column_bytes
+#define sqlite3_libversion_number sf_sqlite3_libversion_number
+#define sqlite3_vfs_find sf_sqlite3_vfs_find
+#define sqlite3_wal_hook sf_sqlite3_wal_hook
+#endif
+
 extern int sqlite3_open_v2(const char *filename, sqlite3 **db, int flags, const char *vfs);
 extern int sqlite3_close_v2(sqlite3 *db);
+#ifndef STQ_USE_SF_SQLITE3
+extern int sqlite3_db_config(sqlite3 *db, int op, ...);
+#define STQ_SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE 1006
+#define STQ_SQLITE_DBCONFIG_ENABLE_QPSG 1007
+#endif
 extern int sqlite3_busy_timeout(sqlite3 *db, int ms);
 extern int sqlite3_exec(sqlite3 *db, const char *sql, void *callback, void *arg, char **errmsg);
 extern const char *sqlite3_errmsg(sqlite3 *db);
@@ -71,6 +775,16 @@ extern int sqlite3_stmt_status(sqlite3_stmt *stmt, int op, int resetFlg);
 extern void sqlite3_progress_handler(sqlite3 *db, int n, int (*cb)(void *), void *arg);
 extern int sqlite3_busy_handler(sqlite3 *db, int (*cb)(void *, int), void *arg);
 extern int sqlite3_db_status(sqlite3 *db, int op, int *cur, int *hiwtr, int resetFlg);
+#ifndef STQ_USE_SF_SQLITE3
+// (an app's shell exports none of these: `stq_memory_*` sum the connections' own there (`stq_db_memory_used`), and a
+// release runs `PRAGMA shrink_memory`)
+extern int sqlite3_config(int, ...);
+extern int64_t sqlite3_memory_used(void);
+extern int64_t sqlite3_memory_highwater(int resetFlag);
+extern int sqlite3_threadsafe(void);
+extern sqlite3_stmt *sqlite3_next_stmt(sqlite3 *db, sqlite3_stmt *stmt);
+extern int sqlite3_db_release_memory(sqlite3 *db);
+#endif
 extern int sqlite3_bind_parameter_count(sqlite3_stmt *stmt);
 extern int sqlite3_bind_null(sqlite3_stmt *stmt, int i);
 extern int sqlite3_bind_int64(sqlite3_stmt *stmt, int i, int64_t v);
@@ -85,6 +799,9 @@ extern double sqlite3_column_double(sqlite3_stmt *stmt, int i);
 extern const unsigned char *sqlite3_column_text(sqlite3_stmt *stmt, int i);
 extern const void *sqlite3_column_blob(sqlite3_stmt *stmt, int i);
 extern int sqlite3_column_bytes(sqlite3_stmt *stmt, int i);
+extern int sqlite3_libversion_number(void);
+extern void *sqlite3_vfs_find(const char *zVfsName);
+extern void *sqlite3_wal_hook(sqlite3 *db, int (*cb)(void *, sqlite3 *, const char *, int), void *arg);
 
 #define STQ_SQLITE_TRANSIENT ((void (*)(void *))-1)
 #define STQ_SQLITE_NOMEM  7
@@ -125,12 +842,19 @@ typedef struct stq_db_slot {
     sqlite3 *ptr; // atomic (relaxed), written under g_table_lock
     uint32_t gen; // atomic (relaxed), written under g_table_lock
     int32_t busy_timeout_ms; // atomic (relaxed), written under g_table_lock
+#ifndef _WIN32
+    int stamp_tracked; // written/read only under g_table_lock
+    dev_t stamp_dev;
+    ino_t stamp_ino;
+#endif
     STQ_OWNER_FIELD
 } stq_db_slot_t;
 
 typedef struct stq_stmt_slot {
     sqlite3_stmt *ptr; // atomic (relaxed), written under g_table_lock
     uint32_t gen; // atomic (relaxed), written under g_table_lock
+    int64_t db; // atomic (relaxed), written under g_table_lock: the connection's handle it was prepared on
+    uint32_t ddl; // atomic (relaxed), written under g_table_lock: it may change the schema (`stq_sql_ddl`)
     STQ_OWNER_FIELD
 } stq_stmt_slot_t;
 
@@ -162,7 +886,14 @@ typedef struct stq_budget {
 #define STQ_BY_YIELD 3
 #define STQ_BY_STOP  4
 #define STQ_EVERY    1000
-#define STQ_DBSTATUS_CACHE_MISS 8
+// How often a budget that only gives way is looked at (a whole index build, a VACUUM): each row such a statement passes
+// may be a page read of the disk, so 1000 steps, some 300 rows, can keep who waits for hundreds of milliseconds.
+#define STQ_YIELD_EVERY 50
+#define STQ_DBSTATUS_CACHE_USED  1
+#define STQ_DBSTATUS_SCHEMA_USED 2
+#define STQ_DBSTATUS_STMT_USED   3
+#define STQ_DBSTATUS_CACHE_MISS  8
+#define STQ_DBSTATUS_CACHE_WRITE 9
 
 static stq_lock_t g_table_lock = STQ_LOCK_INIT;
 static stq_budget_t g_budgets[STQ_MAX_DBS];
@@ -172,6 +903,29 @@ static stq_db_slot_t g_dbs[STQ_MAX_DBS];
 static stq_stmt_slot_t g_stmts[STQ_MAX_STMTS];
 // The slots taken now and the most ever taken at once (under g_table_lock): `stq_table_use`.
 static int64_t g_dbs_used = 0, g_dbs_peak = 0, g_stmts_used = 0, g_stmts_peak = 0;
+
+// What each connection holds (its page cache, schema and statements: `SQLITE_DBSTATUS_{CACHE,SCHEMA,STMT}_USED`, which
+// SQLite counts with or without its allocator's statistics, so the bundled SQLite an app or release links answers
+// too), as its holder thread last read it (`stq_refresh_db_mem`); any thread sums them with no lock
+// (`stq_db_memory_used`), never calling into a connection it does not hold. The slot's ticks pace those reads on
+// statements run (the first and every `STQ_DB_MEM_EVERY`th), its holder's alone; the most summed, raised as summed.
+// Its schema's bytes are read again only where they may have changed: SQLite counts them by walking every table,
+// index and trigger as if freeing it, which costs as much as all the statements between two reads on a store with
+// many triggers. A statement on this connection that may change its schema (`stq_sql_ddl`) marks them stale; another
+// connection's change is read at the latest every `STQ_DB_SCHEMA_EVERY`th paced read. Its statements' bytes, which it
+// counts by walking every one kept, are read again so too: marked stale by one prepared or finalized, and what one
+// kept grows by as it runs (a long value bound, a plan made again) read at the latest with the schema.
+#define STQ_DB_MEM_EVERY 64u
+#define STQ_DB_SCHEMA_EVERY 64u
+static int64_t g_db_mem_bytes[STQ_MAX_DBS];
+static uint32_t g_db_mem_ticks[STQ_MAX_DBS];
+static int64_t g_db_schema_bytes[STQ_MAX_DBS];
+static uint32_t g_db_schema_stale[STQ_MAX_DBS];
+// Set while its schema was let go of and not seen read again (`stq_db_rest`).
+static uint32_t g_db_rested[STQ_MAX_DBS];
+static int64_t g_db_stmt_bytes[STQ_MAX_DBS];
+static uint32_t g_db_stmt_stale[STQ_MAX_DBS];
+static int64_t g_db_mem_peak_bytes = 0;
 
 static int64_t encode_handle(uint32_t slot, uint32_t gen) {
     return ((int64_t)gen << 16) | (int64_t)(slot + 1u);
@@ -228,6 +982,78 @@ static sqlite3_stmt *lookup_stmt(int64_t h) {
     }
     STQ_OWNER_CHECK_AT(g_stmts[slot], h);
     return STQ_LOAD(g_stmts[slot].ptr);
+}
+
+static int64_t stq_db_bytes(sqlite3 *db, int op) {
+    int cur = 0, hi = 0;
+    return sqlite3_db_status(db, op, &cur, &hi, 0) == 0 && cur > 0 ? cur : 0;
+}
+
+// What `db` (in `slot`, held by the calling thread) holds now, kept for `stq_db_memory_used`: its schema's and its
+// statements' bytes read again where `whole` is set or they were marked stale, else as last read.
+static void stq_refresh_db_mem(int32_t slot, sqlite3 *db, int whole) {
+    if (whole || STQ_LOAD(g_db_schema_stale[slot]) != 0u) {
+        STQ_STORE(g_db_schema_stale[slot], 0u);
+        STQ_STORE(g_db_schema_bytes[slot], stq_db_bytes(db, STQ_DBSTATUS_SCHEMA_USED));
+    }
+    if (whole || STQ_LOAD(g_db_stmt_stale[slot]) != 0u) {
+        STQ_STORE(g_db_stmt_stale[slot], 0u);
+        STQ_STORE(g_db_stmt_bytes[slot], stq_db_bytes(db, STQ_DBSTATUS_STMT_USED));
+    }
+    STQ_STORE(g_db_mem_bytes[slot], STQ_LOAD(g_db_schema_bytes[slot]) + STQ_LOAD(g_db_stmt_bytes[slot]) + stq_db_bytes(db, STQ_DBSTATUS_CACHE_USED));
+}
+
+// A statement run on `db` (in `slot`, the calling thread's): its bytes read again on the first and every
+// `STQ_DB_MEM_EVERY`th (its schema's and statements': above, the schema's marked stale where `ddl` says the statement
+// may have changed it).
+static void stq_tick_db_mem(int32_t slot, sqlite3 *db, int ddl) {
+    if (ddl) {
+        STQ_STORE(g_db_schema_stale[slot], 1u);
+    }
+    uint32_t t = STQ_LOAD(g_db_mem_ticks[slot]);
+    STQ_STORE(g_db_mem_ticks[slot], t + 1u);
+    if (STQ_LOAD(g_db_rested[slot]) != 0u) {
+        // (let go of: read at each statement till one brought it back, which walks next to nothing until then)
+        int64_t none = STQ_LOAD(g_db_schema_bytes[slot]);
+        stq_refresh_db_mem(slot, db, 1);
+        if (STQ_LOAD(g_db_schema_bytes[slot]) > none) {
+            STQ_STORE(g_db_rested[slot], 0u);
+        }
+        return;
+    }
+    if (t % STQ_DB_MEM_EVERY == 0u) {
+        stq_refresh_db_mem(slot, db, (t / STQ_DB_MEM_EVERY) % STQ_DB_SCHEMA_EVERY == 0u);
+    }
+}
+
+// Whether `sql` may change a connection's schema: a statement of it (its first word, after blanks and comments, at
+// its head or after a `;`) begins CREATE, DROP, ALTER, ATTACH, DETACH or VACUUM. A `;` inside a literal or a
+// trigger's body may only mark more than it must, which costs a read and never a stale count.
+static int stq_sql_ddl(const char *sql, int64_t len) {
+    static const char *const words[6] = {"CREATE", "DROP", "ALTER", "ATTACH", "DETACH", "VACUUM"};
+    int64_t i = 0;
+    while (i < len) {
+        char c = sql[i];
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v' || c == ';' || c == '(') {
+            i++;
+        } else if (c == '-' && i + 1 < len && sql[i + 1] == '-') {
+            while (i < len && sql[i] != '\n') i++;
+        } else if (c == '/' && i + 1 < len && sql[i + 1] == '*') {
+            i += 2;
+            while (i + 1 < len && !(sql[i] == '*' && sql[i + 1] == '/')) i++;
+            i += 2;
+        } else {
+            for (int w = 0; w < 6; w++) {
+                int64_t n = (int64_t)strlen(words[w]), k = 0;
+                while (k < n && i + k < len && (sql[i + k] & ~0x20) == words[w][k]) k++;
+                if (k == n) {
+                    return 1;
+                }
+            }
+            while (i < len && sql[i] != ';') i++;
+        }
+    }
+    return 0;
 }
 
 static void *copy_bytes(const void *src, int n, int64_t *out_len) {
@@ -359,6 +1185,9 @@ int32_t stq_budget_arm(int64_t db_h, int64_t steps, int64_t ms, int32_t give_way
     b->give_way = give_way != 0;
     // A small step budget is looked at more often, so it is kept to within an eighth of itself.
     b->every = steps >= 0 ? (steps / 8 < 1 ? 1 : (steps / 8 > STQ_EVERY ? STQ_EVERY : steps / 8)) : STQ_EVERY;
+    if (steps < 0 && ms < 0 && give_way != 0) {
+        b->every = STQ_YIELD_EVERY;
+    }
     b->looks = 0;
     b->by = 0;
     sqlite3_progress_handler(db, (int)b->every, budget_look, b);
@@ -743,6 +1572,7 @@ int64_t stq_meter_note(int64_t stmt_h, int64_t db_h, int32_t idx, int64_t us, in
     int cur = 0, hi = 0;
     sqlite3_db_status(db, STQ_DBSTATUS_CACHE_MISS, &cur, &hi, 0);
     meter_count(meter_of((int32_t)ds), idx, steps, fullscan, sorts, autoindex, cur < 0 ? 0 : cur, us, ended_us, preempted);
+    stq_tick_db_mem((int32_t)ds, db, 0);
     return steps;
 }
 
@@ -760,11 +1590,13 @@ int32_t stq_meter_note_exec(int64_t db_h, int32_t idx, int64_t steps, int64_t us
     int cur = 0, hi = 0;
     sqlite3_db_status(db, STQ_DBSTATUS_CACHE_MISS, &cur, &hi, 0);
     meter_count(meter_of(slot), idx, steps, 0, 0, 0, cur < 0 ? 0 : cur, us, ended_us, preempted);
+    stq_tick_db_mem(slot, db, 0);
     return 0;
 }
 
-// A table's sums merged into the closed connections' and zeroed (the connection closing).
-static void meter_close(int32_t slot) {
+// A table's sums merged into the closed connections' and zeroed (the connection closing, or let go of: `closed` 0, where
+// SQLite counts on in the misses it said, so those seen stay seen).
+static void meter_close(int32_t slot, int closed) {
     stq_meter_t *m = __atomic_load_n(&g_meters[slot], __ATOMIC_ACQUIRE);
     if (m == NULL) {
         return;
@@ -793,7 +1625,7 @@ static void meter_close(int32_t slot) {
     }
     entry_merge(&g_closed.other, &m->other);
     meter_restart(m);
-    m->misses_seen = 0;
+    if (closed) m->misses_seen = 0;
     stq_unlock(&m->lock);
     stq_unlock(&g_closed_lock);
 }
@@ -1053,6 +1885,15 @@ int64_t stq_thread_cpu_ns(void) {
 #endif
 }
 
+int64_t stq_cache_writes(int64_t db_h) {
+    sqlite3 *db = lookup_db(db_h, NULL);
+    if (db == NULL) {
+        return 0;
+    }
+    int cur = 0, hi = 0;
+    return sqlite3_db_status(db, STQ_DBSTATUS_CACHE_WRITE, &cur, &hi, 0) == 0 ? (int64_t)cur : -1;
+}
+
 int64_t stq_cache_misses(int64_t db_h) {
     sqlite3 *db = lookup_db(db_h, NULL);
     if (db == NULL) {
@@ -1063,28 +1904,313 @@ int64_t stq_cache_misses(int64_t db_h) {
     return cur < 0 ? 0 : (int64_t)cur;
 }
 
+// The most summed raised to `n` (a CAS loop: any thread sums).
+static void raise_db_mem_peak(int64_t n) {
+    int64_t peak = __atomic_load_n(&g_db_mem_peak_bytes, __ATOMIC_RELAXED);
+    while (n > peak && !__atomic_compare_exchange_n(&g_db_mem_peak_bytes, &peak, n, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+    }
+}
+
+int64_t stq_db_memory_used(void) {
+    int64_t sum = 0;
+    for (uint32_t i = 0; i < STQ_MAX_DBS; i++) {
+        sum += STQ_LOAD(g_db_mem_bytes[i]);
+    }
+    raise_db_mem_peak(sum);
+    return sum;
+}
+
+int64_t stq_db_memory_highwater(int32_t reset) {
+    int64_t now = stq_db_memory_used();
+    int64_t peak = __atomic_load_n(&g_db_mem_peak_bytes, __ATOMIC_RELAXED);
+    if (reset != 0) {
+        __atomic_store_n(&g_db_mem_peak_bytes, now, __ATOMIC_RELAXED);
+    }
+    return peak;
+}
+
+// SQLite takes a global lock to count allocations across connections.
+int32_t stq_disable_memstatus(void) {
+#ifdef STQ_USE_SF_SQLITE3
+    return STQ_SQLITE_MISUSE;
+#else
+    enum { SQLITE_CONFIG_MEMSTATUS = 9 };
+    return sqlite3_config(SQLITE_CONFIG_MEMSTATUS, 0);
+#endif
+}
+
+int64_t stq_memory_used(void) {
+#ifdef STQ_USE_SF_SQLITE3
+    return stq_db_memory_used();
+#else
+    // (a system SQLite built without its allocator's statistics answers 0: the connections' own sum then)
+    int64_t n = sqlite3_memory_used();
+    return n > 0 ? n : stq_db_memory_used();
+#endif
+}
+
+int64_t stq_memory_highwater(int32_t reset) {
+#ifdef STQ_USE_SF_SQLITE3
+    return stq_db_memory_highwater(reset);
+#else
+    int64_t n = sqlite3_memory_highwater(reset != 0);
+    return n > 0 ? n : stq_db_memory_highwater(reset);
+#endif
+}
+
+int32_t stq_db_release_memory(int64_t db_h) {
+    // (looked up with no lock, as every call on a connection: only the thread holding it calls this)
+    sqlite3 *db = lookup_db(db_h, NULL);
+    if (db == NULL) {
+        return STQ_SQLITE_MISUSE;
+    }
+#ifdef STQ_USE_SF_SQLITE3
+    int32_t rc = (int32_t)sqlite3_exec(db, "PRAGMA shrink_memory", NULL, NULL, NULL);
+#else
+    int32_t rc = (int32_t)sqlite3_db_release_memory(db);
+#endif
+    // (what was let go of shown at once, not at the next statement read)
+    stq_refresh_db_mem(slot_of(db_h), db, 1);
+    return rc;
+}
+
+int32_t stq_db_rest(int64_t db_h) {
+    sqlite3 *db = lookup_db(db_h, NULL);
+    if (db == NULL) {
+        return STQ_SQLITE_MISUSE;
+    }
+    if (sqlite3_get_autocommit(db) == 0) {
+        return stq_db_release_memory(db_h);
+    }
+    // (SQLite's documented way to drop a connection's parsed schema: read again by the next statement that needs it)
+    int32_t rc = (int32_t)sqlite3_exec(db, "PRAGMA writable_schema=RESET", NULL, NULL, NULL);
+    int32_t freed = stq_db_release_memory(db_h);
+    if (rc == 0) {
+        STQ_STORE(g_db_rested[slot_of(db_h)], 1u);
+    }
+    return rc != 0 ? rc : freed;
+}
+
+int32_t stq_has_search_match(void) {
+#ifndef STQ_USE_SF_SQLITE3
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+#ifndef STQ_USE_SF_SQLITE3
+typedef struct sqlite3_context sqlite3_context;
+typedef struct sqlite3_value sqlite3_value;
+typedef void (*stq_scalar)(sqlite3_context *, int, sqlite3_value **);
+extern int sqlite3_create_function_v2(sqlite3 *, const char *, int, int, void *, stq_scalar,
+                                      stq_scalar, void (*)(sqlite3_context *), void (*)(void *));
+extern int sqlite3_value_type(sqlite3_value *);
+extern int64_t sqlite3_value_int64(sqlite3_value *);
+extern const unsigned char *sqlite3_value_text(sqlite3_value *);
+extern int sqlite3_value_bytes(sqlite3_value *);
+extern void sqlite3_result_int(sqlite3_context *, int);
+
+enum {
+    STQ_SQLITE_INTEGER = 1, STQ_SQLITE_TEXT = 3, STQ_SQLITE_NULL = 5,
+    STQ_SQLITE_UTF8 = 1, STQ_SQLITE_DETERMINISTIC = 0x800, STQ_SQLITE_INNOCUOUS = 0x200000
+};
+
+static int stq_memmem(const unsigned char *p, size_t len, const unsigned char *word, size_t n) {
+    if (len < n) return 0;
+    const unsigned char *end = p + (len - n + 1);
+    while (p < end && (p = memchr(p, word[0], (size_t)(end - p))) != NULL) {
+        if (memcmp(p, word, n) == 0) return 1;
+        p++;
+    }
+    return 0;
+}
+
+static int stq_ascii_match(const unsigned char *p, size_t len, const unsigned char *word, size_t n) {
+    const unsigned char *end = p + (len - n + 1);
+    unsigned b0 = word[0];
+    while (p < end) {
+        if (b0 >= 'a' && b0 <= 'z') {
+            while (p < end && (*p | 0x20u) != b0) p++;
+            if (p == end) return 0;
+        } else {
+            p = memchr(p, b0, (size_t)(end - p));
+            if (!p) return 0;
+        }
+        size_t j = 1;
+        for (; j < n; j++) {
+            unsigned b = word[j];
+            if ((b >= 'a' && b <= 'z' ? (p[j] | 0x20u) : p[j]) != b) break;
+        }
+        if (j == n) return 1;
+        p++;
+    }
+    return 0;
+}
+
+// Each record is a mode, decimal byte length, ':' and that many bytes. A miss
+// skips the remaining searches but still validates the tail before rejecting a row.
+static int stq_candidate(int argc, sqlite3_value **argv) {
+    if (argc < 3 || argc > 10 || sqlite3_value_type(argv[0]) != STQ_SQLITE_TEXT ||
+        sqlite3_value_type(argv[1]) != STQ_SQLITE_INTEGER) return 1;
+    const unsigned char *p = sqlite3_value_text(argv[0]);
+    int bytes = sqlite3_value_bytes(argv[0]);
+    if (!p || bytes <= 0 || memchr(p, 0, (size_t)bytes)) return 1;
+    const unsigned char *end = p + bytes;
+    int64_t mask = sqlite3_value_int64(argv[1]);
+    const unsigned char *cols[8] = {0};
+    size_t lens[8] = {0};
+    int count = argc - 2;
+    for (int k = 0; k < count; k++) {
+        sqlite3_value *v = argv[k + 2];
+        int type = sqlite3_value_type(v);
+        if (type == STQ_SQLITE_NULL) continue;
+        if (type != STQ_SQLITE_TEXT) return 1;
+        cols[k] = sqlite3_value_text(v);
+        int len = sqlite3_value_bytes(v);
+        if (!cols[k] || len < 0) return 1;
+        lens[k] = (size_t)len;
+        // A JSON escape can hide any part of an attachment name.
+        if ((mask & (1LL << k)) && len && memchr(cols[k], '\\', lens[k])) return 1;
+    }
+    int hit = 1;
+    while (p < end) {
+        unsigned mode = *p++;
+        int exact = mode == 'E';
+        int dotted = mode == 'I' || mode == 'B';
+        int kelvin = mode == 'K' || mode == 'B';
+        if (!exact && !dotted && !kelvin && mode != 'A') return 1;
+        size_t n = 0;
+        while (p < end && *p >= '0' && *p <= '9') {
+            unsigned digit = *p++ - '0';
+            if (n > (SIZE_MAX - digit) / 10) return 1;
+            n = 10 * n + digit;
+        }
+        if (!n || p == end || *p++ != ':' || n > (size_t)(end - p)) return 1;
+        if (hit) {
+            hit = 0;
+            for (int k = 0; k < count; k++) {
+                if (lens[k] < n) continue;
+                const unsigned char *s = cols[k];
+                size_t len = lens[k];
+                if (exact ? stq_memmem(s, len, p, n) :
+                    stq_ascii_match(s, len, p, n) ||
+                    (dotted && stq_memmem(s, len, (const unsigned char *)"\xc4\xb0", 2)) ||
+                    (kelvin && stq_memmem(s, len, (const unsigned char *)"\xe2\x84\xaa", 3))) {
+                    hit = 1;
+                    break;
+                }
+            }
+        }
+        p += n;
+    }
+    return hit;
+}
+
+static void stq_search_match(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
+    sqlite3_result_int(ctx, stq_candidate(argc, argv));
+}
+#endif
+
 int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
+#ifndef _WIN32
+    int stamp_eligible = stq_stamp_path_eligible(path);
+    int had_pre = 0;
+    dev_t pre_dev = 0;
+    ino_t pre_ino = 0;
+    if (stamp_eligible) {
+        had_pre = stq_stamp_stat_reg(path, &pre_dev, &pre_ino);
+        stq_lock(&g_stamp_lock);
+        g_stamp_opening++;
+        if (had_pre) {
+            had_pre = stq_stamp_acquire_locked(pre_dev, pre_ino);
+        }
+        stq_unlock(&g_stamp_lock);
+    }
+#endif
     sqlite3 *db = NULL;
     int rc = sqlite3_open_v2(path != NULL ? path : "", &db, (int)flags, NULL);
     if (rc != 0) {
         if (db != NULL) {
             sqlite3_close_v2(db);
         }
+#ifndef _WIN32
+        if (stamp_eligible) {
+            stq_lock(&g_stamp_lock);
+            g_stamp_opening--;
+            if (had_pre) {
+                stq_stamp_release_locked(pre_dev, pre_ino);
+            }
+            stq_unlock(&g_stamp_lock);
+        }
+#endif
         return -(int64_t)rc;
     }
+#ifndef _WIN32
+    int stamp_tracked = 0;
+    dev_t stamp_dev = 0;
+    ino_t stamp_ino = 0;
+    if (stamp_eligible) {
+        dev_t post_dev = 0;
+        ino_t post_ino = 0;
+        int had_post = stq_stamp_stat_reg(path, &post_dev, &post_ino);
+        stq_lock(&g_stamp_lock);
+        g_stamp_opening--;
+        if (had_post && had_pre && post_dev == pre_dev && post_ino == pre_ino) {
+            stamp_tracked = 1;
+            stamp_dev = pre_dev;
+            stamp_ino = pre_ino;
+        } else {
+            if (had_post) {
+                stamp_tracked = stq_stamp_acquire_locked(post_dev, post_ino);
+                stamp_dev = post_dev;
+                stamp_ino = post_ino;
+            }
+            if (had_pre) {
+                stq_stamp_release_locked(pre_dev, pre_ino);
+            }
+        }
+        stq_unlock(&g_stamp_lock);
+    }
+#endif
     if (busy_timeout_ms > 0) {
         sqlite3_busy_timeout(db, (int)busy_timeout_ms);
     }
 
+#ifndef STQ_USE_SF_SQLITE3
+    int reg_rc = sqlite3_create_function_v2(db, "stq_search_match", -1,
+        STQ_SQLITE_UTF8 | STQ_SQLITE_DETERMINISTIC | STQ_SQLITE_INNOCUOUS,
+        NULL, stq_search_match, NULL, NULL, NULL);
+    if (reg_rc != 0) {
+        sqlite3_close_v2(db);
+#ifndef _WIN32
+        if (stamp_tracked) {
+            stq_lock(&g_stamp_lock);
+            stq_stamp_release_locked(stamp_dev, stamp_ino);
+            stq_unlock(&g_stamp_lock);
+        }
+#endif
+        return -(int64_t)reg_rc;
+    }
+#endif
     int64_t handle = -(int64_t)STQ_SQLITE_NOMEM;
     stq_lock(&g_table_lock);
     for (uint32_t i = 0; i < STQ_MAX_DBS; i++) {
         if (STQ_LOAD(g_dbs[i].ptr) == NULL) {
             uint32_t gen = bump_gen(STQ_LOAD(g_dbs[i].gen));
             STQ_STORE(g_dbs[i].busy_timeout_ms, busy_timeout_ms > 0 ? busy_timeout_ms : 0);
+#ifndef _WIN32
+            g_dbs[i].stamp_tracked = stamp_tracked;
+            g_dbs[i].stamp_dev = stamp_dev;
+            g_dbs[i].stamp_ino = stamp_ino;
+#endif
             STQ_OWNER_SET(g_dbs[i]);
             STQ_STORE(g_dbs[i].ptr, db);
             STQ_STORE(g_dbs[i].gen, gen);
+            STQ_STORE(g_db_mem_ticks[i], 0u);
+            STQ_STORE(g_db_schema_stale[i], 0u);
+            STQ_STORE(g_db_rested[i], 0u);
+            STQ_STORE(g_db_stmt_stale[i], 0u);
             handle = encode_handle(i, gen);
             if (++g_dbs_used > g_dbs_peak) g_dbs_peak = g_dbs_used;
             break;
@@ -1094,8 +2220,64 @@ int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
 
     if (handle <= 0) {
         sqlite3_close_v2(db);
+#ifndef _WIN32
+        if (stamp_tracked) {
+            stq_lock(&g_stamp_lock);
+            stq_stamp_release_locked(stamp_dev, stamp_ino);
+            stq_unlock(&g_stamp_lock);
+        }
+#endif
+    } else {
+        stq_refresh_db_mem(slot_of(handle), db, 1);
     }
     return handle;
+}
+
+// An idle connection let go of by its holder, for another thread to take over (`stq_take_over`) instead of a close: its
+// handle is refused from here on as a closed one's is, and what it is known by from now on is returned (0: not let go
+// of, and its holder closes it: a statement still on it, a transaction open, a budget or stop word held, or an SQLite
+// built for one thread). Its sums are told as a closed one's; what it holds of memory stays counted.
+int64_t stq_let_go(int64_t db_h) {
+#ifdef STQ_USE_SF_SQLITE3
+    (void)db_h; // (an app's shell exports neither `sqlite3_threadsafe` nor `sqlite3_next_stmt`)
+    return 0;
+#else
+    uint32_t slot = 0, gen = 0;
+    sqlite3 *db = lookup_db(db_h, NULL);
+    if (db == NULL || !decode_handle(db_h, STQ_MAX_DBS, &slot, &gen) || !sqlite3_get_autocommit(db) ||
+        g_budgets[slot].armed || g_budgets[slot].stop != NULL || sqlite3_threadsafe() == 0 ||
+        sqlite3_next_stmt(db, NULL) != NULL) {
+        return 0;
+    }
+    meter_close((int32_t)slot, 0);
+    uint32_t next = bump_gen(gen);
+    stq_lock(&g_table_lock);
+    STQ_STORE(g_dbs[slot].gen, next);
+    // (its next holder begins with no budget nor word of the last one's, as a connection just opened)
+    memset(&g_budgets[slot], 0, sizeof g_budgets[slot]);
+    stq_unlock(&g_table_lock);
+    return encode_handle(slot, next);
+#endif
+}
+
+// The calling thread is the holder from now on of a connection let go of (`stq_let_go`), its handle passed on under a
+// lock both took, waiting `busy_timeout_ms` for another's lock.
+int32_t stq_take_over(int64_t db_h, int32_t busy_timeout_ms) {
+    uint32_t slot = 0, gen = 0;
+    if (!decode_handle(db_h, STQ_MAX_DBS, &slot, &gen)) {
+        return STQ_SQLITE_MISUSE;
+    }
+    int32_t ms = busy_timeout_ms > 0 ? busy_timeout_ms : 0;
+    sqlite3 *db = NULL;
+    stq_lock(&g_table_lock);
+    if (STQ_LOAD(g_dbs[slot].ptr) != NULL && STQ_LOAD(g_dbs[slot].gen) == gen) {
+        db = STQ_LOAD(g_dbs[slot].ptr);
+        STQ_OWNER_SET(g_dbs[slot]);
+        STQ_STORE(g_dbs[slot].busy_timeout_ms, ms);
+    }
+    stq_unlock(&g_table_lock);
+    // (SQLite is called with the table's lock let go of)
+    return db != NULL ? (int32_t)sqlite3_busy_timeout(db, (int)ms) : STQ_SQLITE_MISUSE;
 }
 
 // The handle tables' use (`what`: 0 connections now, 1 most at once, 2 statements now, 3 most at once): GET /status.
@@ -1104,6 +2286,52 @@ int64_t stq_table_use(int32_t what) {
     int64_t n = what == 0 ? g_dbs_used : what == 1 ? g_dbs_peak : what == 2 ? g_stmts_used : what == 3 ? g_stmts_peak : -1;
     stq_unlock(&g_table_lock);
     return n;
+}
+
+// During handover any actor may close the last connection. Apply this at close
+// so the owner of each connection still makes all SQLite calls on its thread.
+#ifndef STQ_USE_SF_SQLITE3
+static int32_t g_no_ckpt_on_close_all = 0;
+#endif
+
+void stq_set_no_ckpt_on_close_all(int32_t enable) {
+#ifdef STQ_USE_SF_SQLITE3
+    (void)enable;
+#else
+    STQ_STORE(g_no_ckpt_on_close_all, enable ? 1 : 0);
+#endif
+}
+
+int32_t stq_set_no_ckpt_on_close(int64_t db_h, int32_t enable) {
+#ifdef STQ_USE_SF_SQLITE3
+    (void)db_h;
+    (void)enable;
+    return 1; // The app does not expose sqlite3_db_config.
+#else
+    sqlite3 *db = lookup_db(db_h, NULL);
+    if (db == NULL) return STQ_SQLITE_MISUSE;
+    int mode = enable ? 1 : 0;
+    int out = 0;
+    int rc = sqlite3_db_config(db, STQ_SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, mode, &out);
+    if (rc != 0) return (int32_t)rc;
+    return out == mode ? 0 : 1; // SQLITE_ERROR
+#endif
+}
+
+int32_t stq_set_qpsg(int64_t db_h, int32_t enable) {
+#ifdef STQ_USE_SF_SQLITE3
+    (void)db_h;
+    (void)enable;
+    return 1; // The app does not expose sqlite3_db_config (bundled 3.51.3).
+#else
+    sqlite3 *db = lookup_db(db_h, NULL);
+    if (db == NULL) return STQ_SQLITE_MISUSE;
+    int mode = enable ? 1 : 0;
+    int out = 0;
+    int rc = sqlite3_db_config(db, STQ_SQLITE_DBCONFIG_ENABLE_QPSG, mode, &out);
+    if (rc != 0) return (int32_t)rc;
+    return out == mode ? 0 : 1; // SQLITE_ERROR
+#endif
 }
 
 int32_t stq_close(int64_t db_h) {
@@ -1117,15 +2345,31 @@ int32_t stq_close(int64_t db_h) {
     if (lookup_db(db_h, NULL) == NULL) {
         return STQ_SQLITE_MISUSE;
     }
-    meter_close((int32_t)slot);
+    meter_close((int32_t)slot, 1);
     sqlite3 *db = NULL;
+#ifndef _WIN32
+    int stamp_tracked = 0;
+    dev_t stamp_dev = 0;
+    ino_t stamp_ino = 0;
+#endif
     stq_lock(&g_table_lock);
     if (STQ_LOAD(g_dbs[slot].ptr) != NULL && STQ_LOAD(g_dbs[slot].gen) == gen) {
         db = STQ_LOAD(g_dbs[slot].ptr);
+#ifndef _WIN32
+        stamp_tracked = g_dbs[slot].stamp_tracked;
+        stamp_dev = g_dbs[slot].stamp_dev;
+        stamp_ino = g_dbs[slot].stamp_ino;
+        g_dbs[slot].stamp_tracked = 0;
+        g_dbs[slot].stamp_dev = 0;
+        g_dbs[slot].stamp_ino = 0;
+#endif
         // (the generation first: a stale lookup from here on fails before it could read the pointer)
         STQ_STORE(g_dbs[slot].gen, bump_gen(gen));
         STQ_STORE(g_dbs[slot].ptr, (sqlite3 *)NULL);
         STQ_STORE(g_dbs[slot].busy_timeout_ms, 0);
+        STQ_STORE(g_db_mem_bytes[slot], (int64_t)0);
+        STQ_STORE(g_db_schema_bytes[slot], (int64_t)0);
+        STQ_STORE(g_db_stmt_bytes[slot], (int64_t)0);
         memset(&g_budgets[slot], 0, sizeof g_budgets[slot]);
         g_dbs_used--;
     }
@@ -1133,7 +2377,21 @@ int32_t stq_close(int64_t db_h) {
     if (db == NULL) {
         return STQ_SQLITE_MISUSE;
     }
-    return (int32_t)sqlite3_close_v2(db);
+#ifndef STQ_USE_SF_SQLITE3
+    if (STQ_LOAD(g_no_ckpt_on_close_all) != 0) {
+        int out = 0;
+        (void)sqlite3_db_config(db, STQ_SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, 1, &out);
+    }
+#endif
+    int32_t close_rc = (int32_t)sqlite3_close_v2(db);
+#ifndef _WIN32
+    if (stamp_tracked) {
+        stq_lock(&g_stamp_lock);
+        stq_stamp_release_locked(stamp_dev, stamp_ino);
+        stq_unlock(&g_stamp_lock);
+    }
+#endif
+    return close_rc;
 }
 
 void *stq_errmsg(int64_t db_h, int64_t *out_len) {
@@ -1153,7 +2411,9 @@ int32_t stq_exec(int64_t db_h, const char *sql) {
     if (db == NULL || sql == NULL) {
         return STQ_SQLITE_MISUSE;
     }
-    return (int32_t)sqlite3_exec(db, sql, NULL, NULL, NULL);
+    int32_t rc = (int32_t)sqlite3_exec(db, sql, NULL, NULL, NULL);
+    stq_tick_db_mem(slot_of(db_h), db, stq_sql_ddl(sql, (int64_t)strlen(sql)));
+    return rc;
 }
 
 int32_t stq_changes(int64_t db_h) {
@@ -1213,6 +2473,24 @@ int32_t stq_wal_checkpoint(int64_t db_h, int32_t mode, int32_t *out_log, int32_t
     return (int32_t)rc;
 }
 
+int32_t stq_libversion_number(void) {
+    return (int32_t)sqlite3_libversion_number();
+}
+
+int32_t stq_has_vfs(const char *name) {
+    return name != NULL && sqlite3_vfs_find(name) != NULL ? 1 : 0;
+}
+
+// (a lookup alone, never the table's lock: `scripts/sqlite-table-lock.py`)
+int32_t stq_wal_hook_set(int64_t db_h, int (*cb)(void *, sqlite3 *, const char *, int), void *arg) {
+    sqlite3 *db = lookup_db(db_h, NULL);
+    if (db == NULL) {
+        return STQ_SQLITE_MISUSE;
+    }
+    (void)sqlite3_wal_hook(db, cb, cb != NULL ? arg : NULL);
+    return 0;
+}
+
 static int query_busy_timeout_ms(sqlite3 *db, int fallback_ms) {
     sqlite3_stmt *stmt = NULL;
     int val = fallback_ms;
@@ -1268,12 +2546,16 @@ int64_t stq_prepare(int64_t db_h, const char *sql, int32_t sql_len, int32_t *out
         return 0;
     }
 
+    // (a length below 0 reads to the terminating NUL, as SQLite does)
+    uint32_t ddl = (uint32_t)stq_sql_ddl(sql, sql_len >= 0 ? (int64_t)sql_len : (int64_t)strlen(sql));
     int64_t handle = 0;
     stq_lock(&g_table_lock);
     for (uint32_t i = 0; i < STQ_MAX_STMTS; i++) {
         if (STQ_LOAD(g_stmts[i].ptr) == NULL) {
             uint32_t gen = bump_gen(STQ_LOAD(g_stmts[i].gen));
             STQ_OWNER_SET(g_stmts[i]);
+            STQ_STORE(g_stmts[i].db, db_h);
+            STQ_STORE(g_stmts[i].ddl, ddl);
             STQ_STORE(g_stmts[i].ptr, stmt);
             STQ_STORE(g_stmts[i].gen, gen);
             handle = encode_handle(i, gen);
@@ -1290,6 +2572,7 @@ int64_t stq_prepare(int64_t db_h, const char *sql, int32_t sql_len, int32_t *out
         }
         return 0;
     }
+    STQ_STORE(g_db_stmt_stale[slot_of(db_h)], 1u);
     if (out_rc != NULL) {
         *out_rc = 0;
     }
@@ -1302,10 +2585,12 @@ int32_t stq_finalize(int64_t stmt_h) {
         return STQ_SQLITE_MISUSE;
     }
     sqlite3_stmt *stmt = NULL;
+    int64_t db_h = 0;
     stq_lock(&g_table_lock);
     if (STQ_LOAD(g_stmts[slot].ptr) != NULL && STQ_LOAD(g_stmts[slot].gen) == gen) {
         STQ_OWNER_CHECK_AT(g_stmts[slot], stmt_h);
         stmt = STQ_LOAD(g_stmts[slot].ptr);
+        db_h = STQ_LOAD(g_stmts[slot].db);
         STQ_STORE(g_stmts[slot].gen, bump_gen(gen));
         STQ_STORE(g_stmts[slot].ptr, (sqlite3_stmt *)NULL);
         g_stmts_used--;
@@ -1313,6 +2598,10 @@ int32_t stq_finalize(int64_t stmt_h) {
     stq_unlock(&g_table_lock);
     if (stmt == NULL) {
         return STQ_SQLITE_MISUSE;
+    }
+    // (the connection it was prepared on, by its handle: one closed since, its slot another's, is not marked)
+    if (decode_handle(db_h, STQ_MAX_DBS, &slot, &gen) && STQ_LOAD(g_dbs[slot].gen) == gen) {
+        STQ_STORE(g_db_stmt_stale[slot], 1u);
     }
     return (int32_t)sqlite3_finalize(stmt);
 }
@@ -1338,7 +2627,18 @@ int32_t stq_step(int64_t stmt_h) {
     if (stmt == NULL) {
         return STQ_SQLITE_MISUSE;
     }
-    return (int32_t)sqlite3_step(stmt);
+    int32_t rc = (int32_t)sqlite3_step(stmt);
+    if (rc == 101) { // SQLITE_DONE: a statement run whole, its connection's bytes paced as the meter's are
+        uint32_t slot = 0, gen = 0;
+        decode_handle(stmt_h, STQ_MAX_STMTS, &slot, &gen);
+        // (the connection it was prepared on, by its handle: one closed since, its slot another's, is not looked at)
+        int64_t db_h = STQ_LOAD(g_stmts[slot].db);
+        sqlite3 *db = lookup_db(db_h, NULL);
+        if (db != NULL) {
+            stq_tick_db_mem(slot_of(db_h), db, STQ_LOAD(g_stmts[slot].ddl) != 0u);
+        }
+    }
+    return rc;
 }
 
 // Single-owner thread contract (the file's head): only the thread holding a handle calls with it.
@@ -1467,6 +2767,47 @@ void *stq_column_blob(int64_t stmt_h, int32_t index, int64_t *out_len) {
     const void *p = sqlite3_column_blob(stmt, (int)index);
     int n = sqlite3_column_bytes(stmt, (int)index);
     return copy_bytes(p, n, out_len);
+}
+
+// Column `index`'s text (or blob) where SQLite holds it, `*out_len` its bytes: nothing allocated or copied. Good only
+// till the statement steps, resets or is finalized, or the column is read as another kind; never `stq_free`d. NULL
+// (and 0) for a stale handle, a SQL NULL or empty value, or SQLite out of memory, as `stq_column_text` answers them.
+const void *stq_column_text_borrowed(int64_t stmt_h, int32_t index, int64_t *out_len) {
+    if (out_len != NULL) {
+        *out_len = 0;
+    }
+    sqlite3_stmt *stmt = lookup_stmt(stmt_h);
+    if (stmt == NULL) {
+        return NULL;
+    }
+    const unsigned char *p = sqlite3_column_text(stmt, (int)index);
+    int n = sqlite3_column_bytes(stmt, (int)index);
+    if (p == NULL || n <= 0) {
+        return NULL;
+    }
+    if (out_len != NULL) {
+        *out_len = (int64_t)n;
+    }
+    return (const void *)p;
+}
+
+const void *stq_column_blob_borrowed(int64_t stmt_h, int32_t index, int64_t *out_len) {
+    if (out_len != NULL) {
+        *out_len = 0;
+    }
+    sqlite3_stmt *stmt = lookup_stmt(stmt_h);
+    if (stmt == NULL) {
+        return NULL;
+    }
+    const void *p = sqlite3_column_blob(stmt, (int)index);
+    int n = sqlite3_column_bytes(stmt, (int)index);
+    if (p == NULL || n <= 0) {
+        return NULL;
+    }
+    if (out_len != NULL) {
+        *out_len = (int64_t)n;
+    }
+    return p;
 }
 
 static void build_sci_candidate(char *buf, size_t cap, const char *digs, int k, int exp) {

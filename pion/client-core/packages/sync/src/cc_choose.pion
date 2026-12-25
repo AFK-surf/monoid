@@ -9,7 +9,6 @@ import "i18n"
 import "protocol"
 import "sql"
 import "store"
-import "views"
 import "present"
 
 /// The pending chat of a workspace: its key, and any mode asked of it, until a chat is made under it (`#next`).
@@ -34,16 +33,42 @@ struct ChooseClock {
 struct ChooseState {
   drafts : Map[String, base_codec::Json]
   other_stations : Map[String, Bool]
+  // (the station chosen for the model picked, where several have it: `cc_choose_move.pion`)
+  elsewhere : Map[String, String]
+  // (the models none of whose runtimes its station has installed, shown in a panel all the same: `showUnrunnable`)
+  show_unrunnable : Map[String, Bool]
   lent : Map[String, ChooseLent]
   lent_keys : Array[String]
+  /// The borrowing on its way for each control (`choose_borrow_slot`), by its number: none once it is answered, or let
+  /// go of before (`choose_borrow_void`).
+  borrowing : Map[String, Int]
+  mut borrow_seq : Int
   adding : Map[String, base_codec::Json]
-  hand : Map[String, base_codec::Json]
-  hand_was : Map[String, base_codec::Json]
-  hand_was_none : Map[String, Bool]
   saving : Map[String, Int]
+  saved_next : Map[String, base_codec::Json]
+  drop_after_save : Map[String, Bool]
+  // (what was drafted as the newest save was asked of its station: what a panel picked over it goes back to, `asked`)
+  asked : Map[String, base_codec::Json]
+  /// The controls with a save asked of their station (`choose_turn_key`): one at a time, the newest asked meanwhile
+  /// waiting. Kept as the account or workspace goes: each is let go of as its station answers.
+  turns : Map[String, ChooseTurn]
+  /// How many times each workspace was let go of (`drop_workspace`), so what was asked before is not taken for what is
+  /// asked once it is back.
+  drops : Map[String, Int]
+  /// A Hub connect's control (`<ws>/hub`, `connect:<id>`): the revision of the connect what it shows was read at (as
+  /// its panel opened, or first shown), a save of it refused once the connect moved past it; the revision a save of its
+  /// own was sent at, till the Hub answers it; and the revision the Hub answered it made, till the list is read at it or
+  /// past it (choose.ts `#hubRev`, `#hubSent`, `#hubSaved`).
+  hub_rev : Map[String, Int64]
+  hub_sent : Map[String, Int64]
+  hub_saved : Map[String, Int64]
   next : Map[String, ChooseNext]
-  auto_recent : Map[String, String]
+  /// Bounded oldest-to-newest LRU queue of station ids recently chosen for auto-assigned chats per workspace.
+  auto_recent : Map[String, Array[String]]
   auto_shown : Map[String, String]
+  auto_pick_stations : Map[String, Bool]
+  /// The same of a preset's automatic control (`connect-new:preset-auto`), whose pool is not the new chat page's.
+  auto_preset_stations : Map[String, Bool]
   /// Where `newChat.place` put a new chat (cc_choose_place.pion), by the key it is to be made under; taken by
   /// `newChat.create` of that key on that station alone.
   placements : Map[String, ChoosePlacement]
@@ -59,12 +84,23 @@ struct ChooseState {
   models_made : Map[String, ChooseModelsMade]
   /// Borrowable profile models cached by `<station>\u{1}<profile_id>\u{1}<fresh_sig>` (`models.ts` `lentMade`).
   lent_made : Map[String, ChooseLentMade]
-  /// Per-workspace `choice:usual:<model>` cache guarded by `(db.id, table_generation("workspace_pref"))`.
+  /// Bounded per-station `sourced_options` cache (<= 64) and per-pool `AutoOptions` cache (<= 16).
+  sourced_made : Map[String, ChooseSourcedMade]
+  auto_pool_made : Map[String, ChooseAutoPoolMade]
+  /// What `#likedFirst` made of each scope and station, kept while it reads the same overview objects.
+  borrow_made : Map[String, ChooseBorrowMade]
+  liked_made : Map[String, ChooseLikedMade]
+  /// Per-workspace `choice:usual:<model>` cache guarded by `(db.id, store::choice_usual_pref_gen(db))`.
   mut usual_cache_db_id : Int
   mut usual_cache_gen : Int64
   usual_cache : Map[String, Option[base_codec::Json]]
   /// How many times a station's models were made (`choose_models_of` / `choose_lent_models` cache misses).
   mut models_runs : Int
+  /// Whether each station runs a preset's model (`choose_runs_bound`), by `<station>\u{1}<model bound>`, while one
+  /// `newChat` is made (`choose_new_chat`): decided once a station, however often the page asks.
+  mut runs_bound : Option[Map[String, Bool]]
+  /// How many times that was decided (`choose_runs_bound` made, not taken of `runs_bound`).
+  mut runs_bound_runs : Int
   mut touched : Bool
   mut record_reads : Option[Map[String, Bool]]
   records_by_topic : Map[String, Map[String, Bool]]
@@ -74,6 +110,11 @@ struct ChooseState {
   /// Whether `device/choice` is there but could not be read (`data.device.isUnloaded("choice")`): nothing is written
   /// over it until it is read again.
   mut me_seq : Int64
+  mut local_replay_me_seq : Int64
+  /// Keys (`sub + "|" + sid`) whose latest `/v1/me` snapshot in this mount could not be persisted
+  /// to SQLite (e.g., `SQLITE_FULL`/`SQLITE_IOERR` or non-durable DB) and must NOT be discarded by
+  /// `replay_pending_me` even when an earlier `/v1/me` had already raised `cloud_commit_seq > 0`.
+  pending_me_unpersisted : Map[String, Bool]
   mut device_unread : Bool
   /// What this run changed of it while it was unread (`#dirty`): written, over what the disk holds, once it is read.
   mut device_dirty : Bool
@@ -105,18 +146,18 @@ fn ChoosePresetsHeld::get(self : ChoosePresetsHeld, id : String) -> Option[base_
   }
 }
 
-/// A station's models as made of one overview (`stationModels`' `stationMade`): the overview as written, the minute and
+/// A station's models as made of one overview (`stationModels`' `stationMade`): the overview as read, the minute and
 /// the language they were made in.
 struct ChooseModelsMade {
-  // (the overview they were made of, as read, and as written: the same object needs no words to say it is the same)
   raw : base_codec::Json
-  of : String
   minute : Int64
   lang : String
   list : Array[base_codec::Json]
 }
 
 struct ChooseLentMade {
+  /// The profile as it was made of: kept as the same object, it is not said in words again.
+  raw : base_codec::Json
   profile_json : String
   minute : Int64
   lang : String
@@ -127,33 +168,52 @@ fn ChooseState::new() -> ChooseState {
   ChooseState::{
     drafts: Map::new(),
     other_stations: Map::new(),
+    elsewhere: Map::new(),
+    show_unrunnable: Map::new(),
     lent: Map::new(),
     lent_keys: [],
+    borrowing: Map::new(),
+    borrow_seq: 0,
     adding: Map::new(),
-    hand: Map::new(),
-    hand_was: Map::new(),
-    hand_was_none: Map::new(),
     saving: Map::new(),
+    saved_next: Map::new(),
+    drop_after_save: Map::new(),
+    asked: Map::new(),
+    turns: Map::new(),
+    drops: Map::new(),
+    hub_rev: Map::new(),
+    hub_sent: Map::new(),
+    hub_saved: Map::new(),
     next: Map::new(),
     auto_recent: Map::new(),
     auto_shown: Map::new(),
+    auto_pick_stations: Map::new(),
+    auto_preset_stations: Map::new(),
     placements: Map::new(),
     place_routes: Map::new(),
     checked: Map::new(),
     checked_scanned: Map::new(),
     models_made: Map::new(),
     lent_made: Map::new(),
+    sourced_made: Map::new(),
+    auto_pool_made: Map::new(),
+    borrow_made: Map::new(),
+    liked_made: Map::new(),
     usual_cache_db_id: -1,
     usual_cache_gen: -1L,
     usual_cache: Map::new(),
     presets_held: None,
     models_runs: 0,
+    runs_bound: None,
+    runs_bound_runs: 0,
     touched: false,
     record_reads: None,
     records_by_topic: Map::new(),
     record_refreshes: Map::new(),
     device: base_codec::json_obj([]),
     me_seq: 0L,
+    local_replay_me_seq: 0L,
+    pending_me_unpersisted: Map::new(),
     device_unread: false,
     device_dirty: false,
     on_device_saved: None,
@@ -166,24 +226,38 @@ fn ChooseState::new() -> ChooseState {
 /// set by hand, asked of the stations or checked, and the pending chats' keys. The device's own records stay.
 fn ChooseState::clear(self : ChooseState) -> Unit {
   self.me_seq = 0L
+  self.local_replay_me_seq = 0L
+  self.pending_me_unpersisted.clear()
   self.drafts.clear()
   self.other_stations.clear()
+  self.elsewhere.clear()
+  self.show_unrunnable.clear()
+  self.hub_rev.clear()
+  self.hub_sent.clear()
+  self.hub_saved.clear()
   self.lent.clear()
   self.lent_keys.clear()
+  self.borrowing.clear()
   self.adding.clear()
-  self.hand.clear()
-  self.hand_was.clear()
-  self.hand_was_none.clear()
   self.saving.clear()
+  self.saved_next.clear()
+  self.drop_after_save.clear()
+  self.asked.clear()
   self.next.clear()
   self.auto_recent.clear()
   self.auto_shown.clear()
+  self.auto_pick_stations.clear()
+  self.auto_preset_stations.clear()
   self.placements.clear()
   self.place_routes.clear()
   self.checked.clear()
   self.checked_scanned.clear()
   self.models_made.clear()
   self.lent_made.clear()
+  self.sourced_made.clear()
+  self.auto_pool_made.clear()
+  self.borrow_made.clear()
+  self.liked_made.clear()
   self.usual_cache.clear()
   self.usual_cache_db_id = -1
   self.usual_cache_gen = -1L
@@ -205,11 +279,14 @@ fn choose_keys_where[V](m : Map[String, V], pred : (String) -> Bool) -> Array[St
 
 /// What is held of workspace `ws` and its stations let go of (it was taken from the account).
 fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array[String]) -> Unit {
+  self.drops.set(ws, self.drops.get(ws).unwrap_or(0) + 1)
   match self.presets_held {
     Some(h) => if h.ws == ws { self.presets_held = None }
     None => ()
   }
-  let of_ws = fn(st : String) -> Bool { choose_scope_of(st) == ws || present::ch_has(stations, st) }
+  let st_set : Map[String, Bool] = Map::new()
+  for s in stations { st_set.set(s, true) }
+  let of_ws = fn(st : String) -> Bool { choose_scope_of(st) == ws || st_set.contains(st) }
   // (a pick's key names its station: `pick\u{1}<station>\u{1}<of>`)
   let pick_of = fn(k : String) -> Bool {
     let parts = present::mn_split(k, 1)
@@ -222,10 +299,16 @@ fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array
   }
   maps_drop(choose_keys_where(self.drafts, pick_of), fn(k : String) -> Unit { self.drafts.remove(k) })
   maps_drop(choose_keys_where(self.other_stations, pick_of), fn(k : String) -> Unit { self.other_stations.remove(k) })
-  maps_drop(choose_keys_where(self.hand, pick_of), fn(k : String) -> Unit { self.hand.remove(k) })
-  maps_drop(choose_keys_where(self.hand_was, pick_of), fn(k : String) -> Unit { self.hand_was.remove(k) })
-  maps_drop(choose_keys_where(self.hand_was_none, pick_of), fn(k : String) -> Unit { self.hand_was_none.remove(k) })
+  maps_drop(choose_keys_where(self.elsewhere, pick_of), fn(k : String) -> Unit { self.elsewhere.remove(k) })
+  maps_drop(choose_keys_where(self.show_unrunnable, pick_of), fn(k : String) -> Unit { self.show_unrunnable.remove(k) })
   maps_drop(choose_keys_where(self.saving, pick_of), fn(k : String) -> Unit { self.saving.remove(k) })
+  maps_drop(choose_keys_where(self.saved_next, pick_of), fn(k : String) -> Unit { self.saved_next.remove(k) })
+  maps_drop(choose_keys_where(self.drop_after_save, pick_of), fn(k : String) -> Unit { self.drop_after_save.remove(k) })
+  maps_drop(choose_keys_where(self.asked, pick_of), fn(k : String) -> Unit { self.asked.remove(k) })
+  maps_drop(choose_keys_where(self.hub_rev, pick_of), fn(k : String) -> Unit { self.hub_rev.remove(k) })
+  maps_drop(choose_keys_where(self.hub_sent, pick_of), fn(k : String) -> Unit { self.hub_sent.remove(k) })
+  maps_drop(choose_keys_where(self.hub_saved, pick_of), fn(k : String) -> Unit { self.hub_saved.remove(k) })
+  maps_drop(choose_keys_where(self.borrowing, pick_of), fn(k : String) -> Unit { self.borrowing.remove(k) })
   maps_drop(choose_keys_where(self.lent, pick_of), fn(k : String) -> Unit { self.lent.remove(k) })
   let left : Array[String] = []
   for i in 0..<self.lent_keys.length() {
@@ -241,10 +324,25 @@ fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array
   maps_drop(choose_keys_where(self.checked_scanned, of_ws), fn(k : String) -> Unit { self.checked_scanned.remove(k) })
   maps_drop(choose_keys_where(self.checked, fn(k : String) -> Bool { of_ws(present::mn_split(k, 1)[0]) }), fn(k : String) -> Unit { self.checked.remove(k) })
   maps_drop(choose_keys_where(self.lent_made, fn(k : String) -> Bool { of_ws(present::mn_split(k, 1)[0]) }), fn(k : String) -> Unit { self.lent_made.remove(k) })
-  maps_drop(choose_keys_where(self.usual_cache, fn(k : String) -> Bool { present::mn_split(k, 1)[0] == ws }), fn(k : String) -> Unit { self.usual_cache.remove(k) })
+  maps_drop(choose_keys_where(self.models_made, fn(k : String) -> Bool {
+    let parts = present::mn_split(k, 1)
+    of_ws(parts[0]) || (parts.length() > 1 && parts[1] == ws)
+  }), fn(k : String) -> Unit { self.models_made.remove(k) })
+  drop_auto_caches_for_workspace(self, ws, of_ws)
+  // (a starred default's key: `<scope>\u{1}<station>`)
+  let liked_of = fn(k : String) -> Bool {
+    let parts = present::mn_split(k, 1)
+    parts[0] == ws || (parts.length() >= 2 && parts[1].length() > 0 && of_ws(parts[1]))
+  }
+  maps_drop(choose_keys_where(self.liked_made, liked_of), fn(k : String) -> Unit { self.liked_made.remove(k) })
+  maps_drop(choose_keys_where(self.borrow_made, liked_of), fn(k : String) -> Unit { self.borrow_made.remove(k) })
+  let usual_loaded = ws + "\u{0}"
+  maps_drop(choose_keys_where(self.usual_cache, fn(k : String) -> Bool { k == usual_loaded || present::mn_split(k, 1)[0] == ws }), fn(k : String) -> Unit { self.usual_cache.remove(k) })
   self.next.remove(ws)
   self.auto_recent.remove(ws)
   self.auto_shown.remove(ws)
+  maps_drop(choose_keys_where(self.auto_pick_stations, of_ws), fn(k : String) -> Unit { self.auto_pick_stations.remove(k) })
+  maps_drop(choose_keys_where(self.auto_preset_stations, of_ws), fn(k : String) -> Unit { self.auto_preset_stations.remove(k) })
   maps_drop(choose_keys_where(self.placements, fn(k : String) -> Bool { match self.placements.get(k) { Some(p) => of_ws(p.station); None => false } }), fn(k : String) -> Unit { self.placements.remove(k) })
   maps_drop(choose_keys_where(self.place_routes, of_ws), fn(k : String) -> Unit { self.place_routes.remove(k) })
   self.touched = true
@@ -469,8 +567,8 @@ fn ClientCore::choose_ws_held(self : ClientCore, ws : String) -> Bool {
   if self.membership.role_of(ws).is_some() {
     return true
   }
-  match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(_)) => true
+  match self.workspace_kept(ws) {
+    sql::SqlResult::Ok(k) => k.text.is_some()
     _ => false
   }
 }
@@ -503,41 +601,47 @@ fn ClientCore::choose_record(self : ClientCore, key : String) -> Option[base_cod
   }
 }
 
-/// Cached read of `ws:<scope>:usual:<m>` (`workspace_pref`), guarded by `(db.id, table_generation("workspace_pref"))`
-/// so reopening `pick` or editing drafts does not repeat 25+ point SQL queries. Never caches `SqlResult::Err`.
+/// Cached read of `ws:<scope>:usual:<m>` (`workspace_pref`), guarded by `(db.id, store::choice_usual_pref_gen(db))`
+/// and loaded in one PK prefix scan per workspace so `pick` never issues hundreds of per-model point queries.
+/// Never caches `SqlResult::Err`.
 fn ClientCore::choose_usual_record(self : ClientCore, scope_ws : String, m : String) -> Option[base_codec::Json] {
   let key = "ws:" + scope_ws + ":usual:" + m
   self.observe_choice_record(key)
   if scope_ws.length() == 0 || !self.can_read_workspace(scope_ws) {
     return None
   }
-  let gen = self.db.table_generation("workspace_pref")
+  let gen = store::choice_usual_pref_gen(self.db)
   if self.choose.usual_cache_db_id != self.db.id || self.choose.usual_cache_gen != gen {
     self.choose.usual_cache.clear()
     self.choose.usual_cache_db_id = self.db.id
     self.choose.usual_cache_gen = gen
   }
+  let loaded_key = scope_ws + "\u{0}"
   let cache_key = scope_ws + "\u{1}" + m
-  match self.choose.usual_cache.get(cache_key) {
-    Some(cached) => return cached
-    None => ()
-  }
-  match store::get_workspace_pref(self.db, scope_ws, "choice:usual:" + m) {
-    sql::SqlResult::Ok(opt) => {
-      let parsed : Option[base_codec::Json] = match opt {
-        Some(raw) => match base_codec::json_parse(raw) {
-          base_codec::JsonParseResult::Ok(j) => Some(j)
-          base_codec::JsonParseResult::Err(_) => None
+  if !self.choose.usual_cache.contains(loaded_key) {
+    let prefix = "choice:usual:"
+    match store::list_workspace_prefs_prefix(self.db, scope_ws, prefix, "choice:usual;") {
+      sql::SqlResult::Ok(rows) => {
+        self.choose.usual_cache.set(loaded_key, None)
+        let p_len = prefix.length()
+        for i in 0..<rows.length() {
+          let row = rows[i]
+          if row.key.starts_with(prefix) {
+            let model_id = row.key.slice(p_len, row.key.length())
+            let parsed : Option[base_codec::Json] = match base_codec::json_parse(row.json) {
+              base_codec::JsonParseResult::Ok(j) => Some(j)
+              base_codec::JsonParseResult::Err(_) => None
+            }
+            self.choose.usual_cache.set(scope_ws + "\u{1}" + model_id, parsed)
+          }
         }
-        None => None
       }
-      if self.choose.usual_cache.length() >= 512 {
-        self.choose.usual_cache.clear()
-      }
-      self.choose.usual_cache.set(cache_key, parsed)
-      parsed
+      sql::SqlResult::Err(_) => return None
     }
-    sql::SqlResult::Err(_) => None
+  }
+  match self.choose.usual_cache.get(cache_key) {
+    Some(cached) => cached
+    None => None
   }
 }
 
@@ -581,8 +685,8 @@ fn ClientCore::choose_put(self : ClientCore, key : String, value : Option[base_c
       }
       if same { return }
       let written = match value {
-        Some(v) => store::put_workspace_pref(self.db, ws, name, base_codec::json_stringify(v))
-        None => store::delete_workspace_pref(self.db, ws, name)
+        Some(v) => self.put_workspace_pref_soon(ws, name, base_codec::json_stringify(v))
+        None => self.delete_workspace_pref_soon(ws, name)
       }
       match written {
         sql::SqlResult::Ok(_) => self.choose_record_changed(key)
@@ -665,7 +769,7 @@ fn ClientCore::choose_readable_profiles(self : ClientCore, station : String) -> 
     Some(k) => if k.station_joined(present::choose_station_id(station)).is_none() { return None }
     None => return None
   }
-  if self.overview_readable(station) == Some(false) {
+  if !self.can_read_station_key(station, "chats:" + station) || self.overview_readable_cached(station) == Some(false) {
     return None
   }
   let overview = match self.overview_profiled(station) {
@@ -824,6 +928,55 @@ fn ClientCore::choose_listed(self : ClientCore, scope_ws : String) -> Array[base
   match self.choose_stations_answer(scope_ws) {
     Some(protocol::CoreEvent::Value(_, v, _)) => present::cj_arr_of(v)
     _ => []
+  }
+}
+
+/// Maximum number of recently used stations remembered per workspace for auto-assign LRU spreading.
+let AUTO_RECENT_MAX : Int = 64
+
+/// Record `sid` as the most recently used auto-assigned station for `scope_ws` (deduplicated, bounded LRU).
+fn ClientCore::choose_note_recent(self : ClientCore, scope_ws : String, sid : String) -> Unit {
+  if sid.length() == 0 {
+    return
+  }
+  let next : Array[String] = []
+  match self.choose.auto_recent.get(scope_ws) {
+    Some(xs) => {
+      for i in 0..<xs.length() {
+        if xs[i] != sid {
+          next.push(xs[i])
+        }
+      }
+    }
+    None => ()
+  }
+  next.push(sid)
+  while next.length() > AUTO_RECENT_MAX {
+    let _ = next.remove(0)
+  }
+  self.choose.auto_recent.set(scope_ws, next)
+}
+
+/// The most recently used auto-assigned station id for `scope_ws`, if any.
+fn ClientCore::choose_last_recent(self : ClientCore, scope_ws : String) -> Option[String] {
+  match self.choose.auto_recent.get(scope_ws) {
+    Some(xs) if xs.length() > 0 => Some(xs[xs.length() - 1])
+    _ => None
+  }
+}
+
+/// LRU rank of `id` in `scope_ws`: 0 if not recently used (preferred first), 1 for oldest remembered, up to len for most recent.
+fn ClientCore::choose_recent_rank(self : ClientCore, scope_ws : String, id : String) -> Int {
+  match self.choose.auto_recent.get(scope_ws) {
+    Some(xs) => {
+      for i in 0..<xs.length() {
+        if xs[i] == id {
+          return i + 1
+        }
+      }
+      0
+    }
+    None => 0
   }
 }
 
@@ -1118,134 +1271,6 @@ pub fn ClientCore::choose_allows(self : ClientCore, scope_ws : String, id : Stri
   }
 }
 
-// ── safe mode (`views/lock.ts` `stationsGuard`) ──
-
-/// Safe mode in `ws` as a station's row says it: `None` where it is off or names no station; else the stations it
-/// names, the signing keys of its devices not run out, and whether it moved.
-fn ClientCore::choose_guard(self : ClientCore, ws : String) -> Option[(Array[String], Array[String], Bool)] {
-  if ws.length() == 0 || !self.can_read_workspace(ws) {
-    return None
-  }
-  let effective = if ws == self.workspace {
-    if self.lock_read_pending {
-      self.restore_lock_state()
-    }
-    self.lock_effective
-  } else {
-    match self.get_or_restore_extra_lock(ws) {
-      Ok(slot) => slot.lock_effective
-      Err(_) => None
-    }
-  }
-  let ef = match effective {
-    Some(e) => e
-    None => return None
-  }
-  if !ef.safe_mode {
-    return None
-  }
-  let stations = ef.state.stations.keys()
-  if stations.length() == 0 {
-    return None
-  }
-  let at = (self.choose_now() / 1000L).to_double()
-  let keys : Array[String] = []
-  let devs = ef.state.devices.values()
-  for i in 0..<devs.length() {
-    let d = devs[i]
-    let live = match d.exp {
-      Some(exp) => exp > at
-      None => true
-    }
-    match d.sign_key {
-      Some(k) => if live { keys.push(k) }
-      None => ()
-    }
-  }
-  let named : Array[String] = []
-  for i in 0..<stations.length() {
-    named.push(stations[i])
-  }
-  named.sort()
-  keys.sort()
-  Some((named, keys, ef.moved))
-}
-
-/// `#safeModeBlock`: the unified safe-mode block of station `addr` (`views/lock.ts` `safeModeBlockFor`), null where
-/// safe mode is off or protects it.
-fn ClientCore::choose_safe_mode_block(self : ClientCore, addr : String, listed : Option[base_codec::Json]) -> base_codec::Json {
-  if addr.length() == 0 {
-    return base_codec::Json::Null
-  }
-  let scope_ws = choose_scope_of(addr)
-  let safe_guard = self.choose_guard(scope_ws)
-  let id = present::choose_station_id(addr)
-  let (named, _, _) = match safe_guard {
-    Some(g) => g
-    None => return base_codec::Json::Null
-  }
-  if present::ch_has(named, id) {
-    return base_codec::Json::Null
-  }
-  let version = match listed {
-    Some(l) => present::cj_text(l, "version")
-    None => None
-  }
-  let version2 = match version {
-    Some(v) => Some(v)
-    None => {
-      let ws_stations = self.choose_ws_stations(scope_ws)
-      let mut v : Option[String] = None
-      for i in 0..<ws_stations.length() {
-        if cj_string(ws_stations[i], "id") == Some(id) {
-          v = present::cj_text(ws_stations[i], "version")
-          break
-        }
-      }
-      v
-    }
-  }
-  self.station_safe_mode_block(addr, safe_guard, version2, self.choose_role(scope_ws) == "owner", self.choose_link_up(addr))
-}
-
-fn ClientCore::station_safe_mode_block(
-  self : ClientCore,
-  addr : String,
-  safe_guard : Option[(Array[String], Array[String], Bool)],
-  version : Option[String],
-  owner : Bool,
-  read_update : Bool,
-) -> base_codec::Json {
-  let (named, keys, moved) = match safe_guard {
-    Some(g) => g
-    None => return base_codec::Json::Null
-  }
-  let id = present::choose_station_id(addr)
-  if present::ch_has(named, id) {
-    return base_codec::Json::Null
-  }
-  let too_old = self.station_outdated_for_lock(choose_scope_of(addr), id, version, moved)
-  let can = match self.device_sign_key {
-    Some(k) => present::ch_has(keys, k) && owner
-    None => false
-  }
-  let can_protect = !too_old && can
-  let can_manage = owner
-  let can_update = too_old && can_manage && read_update &&
-  views::can_update_station(self.overview_part(addr, "software").unwrap_or(base_codec::Json::Null))
-  let fields : Array[(String, base_codec::Json)] = [
-    ("reason", base_codec::json_str(if too_old { "tooOld" } else { "unprotected" })),
-    ("canManage", base_codec::json_bool(can_manage)),
-  ]
-  if can_protect {
-    fields.push(("canProtect", base_codec::json_bool(true)))
-  }
-  if can_update {
-    fields.push(("canUpdate", base_codec::json_bool(true)))
-  }
-  base_codec::json_obj(fields)
-}
-
 /// Lightweight station metadata for `scope_ws` without reading any station overviews (`choose.ts` `#stationMetas`).
 fn ClientCore::choose_station_metas(self : ClientCore, scope_ws : String) -> Array[present::ChooseStation] {
   let safe_guard = self.choose_guard(scope_ws)
@@ -1264,7 +1289,7 @@ fn ClientCore::choose_station_metas(self : ClientCore, scope_ws : String) -> Arr
       name: match cj_string(s, "name") { Some(n) => n; None => id },
       online: self.choose_link_up(station),
       joined: present::cj_true(s, "joined"),
-      unprotected: match safe_guard { Some((named, _, _)) => !present::ch_has(named, id); None => false },
+      unprotected: match safe_guard { Some((named, _)) => !present::ch_has(named, id); None => false },
       overview: base_codec::Json::Null,
       emoji: present::cj_text(s, "emoji"),
       icon: present::cj_text(s, "icon"),
@@ -1292,34 +1317,49 @@ fn ClientCore::choose_borrow_overview_for(
 /// says how it was joined (`servingIn`), else of the overview as it is: made once while the overview, the minute and
 /// the language stay, for each station, workspace and `joined` (`servingIn`'s one object, `stationModels`' cache).
 fn ClientCore::choose_models_of(self : ClientCore, addr : String, raw : base_codec::Json, ws : String, joined : Option[Bool]) -> Array[base_codec::Json] {
+  self.choose_models_of_keyed(addr, raw, ws, joined).0
+}
+
+fn ClientCore::choose_models_of_keyed(self : ClientCore, addr : String, raw : base_codec::Json, ws : String, joined : Option[Bool]) -> (Array[base_codec::Json], String) {
+  let effective_joined = match joined {
+    Some(j) => {
+      let profiles = present::cj_arr(raw, "profiles")
+      let mut unserved = false
+      for i in 0..<profiles.length() {
+        if !present::cj_false(profiles[i], "enabled") && !present::profile_serves(profiles[i], ws, j) {
+          unserved = true
+          break
+        }
+      }
+      if unserved { Some(j) } else { None }
+    }
+    None => None
+  }
   let now = self.choose_now()
   let minute = now / 60000L
-  let key = addr + "\u{1}" + ws + "\u{1}" + (match joined { Some(true) => "1"; Some(false) => "0"; None => "-" })
-  // (the overview read as the same object: kept without saying it in words; another, said and compared)
-  let mut of = ""
+  let key = addr + "\u{1}" + ws + "\u{1}" + (match effective_joined { Some(true) => "1"; Some(false) => "0"; None => "-" })
   match self.choose.models_made.get(key) {
-    Some(m) => if m.minute == minute && m.lang == self.lang {
+    Some(m) if m.minute == minute && m.lang == self.lang => {
       if physical_equal(m.raw, raw) {
-        return m.list
+        return (m.list, key)
       }
-      of = base_codec::json_stringify(raw)
-      if m.of == of {
-        return m.list
+      if json_text_same(m.raw, raw) {
+        self.choose.models_made.set(key, ChooseModelsMade::{ raw, minute: m.minute, lang: m.lang, list: m.list })
+        return (m.list, key)
       }
     }
-    None => ()
+    _ => ()
   }
-  if of.length() == 0 {
-    of = base_codec::json_stringify(raw)
-  }
+  self.choose.models_made.remove(key)
+  self.evict_auto_caches_for_models_key(key)
   self.choose.models_runs += 1
-  let served = match joined {
+  let served = match effective_joined {
     Some(j) => present::serving_in(raw, ws, j)
     None => raw
   }
   let list = present::station_models(served, now, self.lang)
-  self.choose.models_made.set(key, ChooseModelsMade::{ raw, of, minute, lang: self.lang, list })
-  list
+  self.choose.models_made.set(key, ChooseModelsMade::{ raw, minute, lang: self.lang, list })
+  (list, key)
 }
 
 /// Cached single-profile lent models for `borrowable_options` (`models.ts` `lentModels`), keyed by
@@ -1330,6 +1370,7 @@ fn ClientCore::choose_lent_models(
   overview : base_codec::Json,
   profile : base_codec::Json,
   fresh : Array[String],
+  sort : Bool = true,
 ) -> Array[base_codec::Json] {
   let now = self.choose_now()
   let minute = now / 60000L
@@ -1337,11 +1378,21 @@ fn ClientCore::choose_lent_models(
     Some(s) => s
     None => ""
   }
-  let key = station + "\u{1}" + pid + "\u{1}" + present::mn_join(fresh, "\u{2}")
-  let profile_json = base_codec::json_stringify(profile)
+  let key = station + "\u{1}" + pid + "\u{1}" + (if sort { "s" } else { "u" }) + present::mn_join(fresh, "\u{2}")
+  // (the profile read as the same object: kept without saying it in words; another, said and compared)
+  let mut profile_json = ""
   match self.choose.lent_made.get(key) {
-    Some(m) => if m.minute == minute && m.lang == self.lang && m.profile_json == profile_json {
-      return m.list
+    Some(m) => if m.minute == minute && m.lang == self.lang {
+      if physical_equal(m.raw, profile) {
+        return m.list
+      }
+      profile_json = base_codec::json_stringify(profile)
+      let prior = if m.profile_json == "" { base_codec::json_stringify(m.raw) } else { m.profile_json }
+      if prior == profile_json {
+        // (kept by this object from now on, so the next read of it is not said in words either)
+        self.choose.lent_made.set(key, ChooseLentMade::{ raw: profile, profile_json, minute, lang: m.lang, list: m.list })
+        return m.list
+      }
     }
     None => ()
   }
@@ -1351,10 +1402,11 @@ fn ClientCore::choose_lent_models(
     now,
     self.lang,
     include_accounts=false,
+    sort=sort,
   )
   if self.choose.lent_made.length() >= 1024 {
     self.choose.lent_made.clear()
   }
-  self.choose.lent_made.set(key, ChooseLentMade::{ profile_json, minute, lang: self.lang, list })
+  self.choose.lent_made.set(key, ChooseLentMade::{ raw: profile, profile_json, minute, lang: self.lang, list })
   list
 }

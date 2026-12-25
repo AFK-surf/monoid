@@ -32,6 +32,7 @@ let profile_row_fields_mpv : Array[String] = [
   "usesText",
   "kindText",
   "planText",
+  "labels",
   "quota",
 ]
 
@@ -45,6 +46,7 @@ let profile_groups_order_mpv : Array[String] = [
   "devin",
   "copilot",
   "kiro",
+  "mistral",
   "agy",
   "colab",
   "key",
@@ -126,6 +128,7 @@ fn group_title_mpv(g : String, lang : String) -> String {
     "cursor" => "core-views.profiles.group.cursor"
     "devin" => "core-views.profiles.group.devin"
     "kiro" => "core-views.profiles.group.kiro"
+    "mistral" => "core-views.profiles.group.mistral"
     "copilot" => "core-views.profiles.group.copilot"
     "agy" => "core-views.profiles.group.agy"
     "colab" => "core-views.profiles.group.colab"
@@ -180,8 +183,14 @@ fn conform_quota_mpv(raw : base_codec::Json, lang : String, times : Bool) -> bas
           wins.push(w)
         }
       }
+      // (windows as a station said them, none marked yet, are marked and in their order as `present_times` draws them)
+      let mut marked = false
+      for w in wins { if base_codec::json_get(w, "mark").is_some() { marked = true; break } }
+      let marks : Array[(String, Int)] = if !marked && said(wins) { window_marks_for(wins, lang) } else { [] }
+      let order = window_order(marks)
+      if marks.length() == 0 { for i in 0..<wins.length() { order.push(i) } }
       let w_out : Array[base_codec::Json] = []
-      for i in 0..<wins.length() {
+      for i in order {
         let w = wins[i]
         // (named by what its station says it is and whose, else by its label: `present.ts` `windows`)
         let lbl = window_name_for(w, lang)
@@ -198,7 +207,7 @@ fn conform_quota_mpv(raw : base_codec::Json, lang : String, times : Bool) -> bas
         }
         let mark_s = match j_opt_str(w, "mark") {
           Some(m) => m
-          None => left_i.to_string() + "%"
+          None => if marks.length() > 0 { marks[i].0 } else { left_i.to_string() + "%" }
         }
         let lvl_raw = j_str(w, "level")
         let lvl_s = if lvl_raw == "ok" || lvl_raw == "amber" || lvl_raw == "red" {
@@ -252,6 +261,18 @@ fn conform_quota_mpv(raw : base_codec::Json, lang : String, times : Bool) -> bas
         _ => None
       }
       push_opt_str(out, "creditsText", match credits_said { Some(t) => Some(t); None => j_opt_str(raw, "creditsText") })
+      // (what was last read of one that cannot be read now, its times kept for the row's clock)
+      match (times, base_codec::json_get(raw, "last")) {
+        (true, Some(base_codec::Json::Obj(lf))) => {
+          let last = base_codec::Json::Obj(lf)
+          let lo : Array[(String, base_codec::Json)] = []
+          match base_codec::json_get(last, "checkedAt") { Some(at) => lo.push(("checkedAt", at)); None => () }
+          let drawn = conform_quota_mpv(last, lang, true)
+          lo.push(("windows", match base_codec::json_get(drawn, "windows") { Some(ws) => ws; None => base_codec::json_arr([]) }))
+          out.push(("last", base_codec::json_obj(lo)))
+        }
+        _ => ()
+      }
       base_codec::json_obj(out)
     }
     _ => base_codec::json_null()
@@ -280,6 +301,10 @@ pub fn conform_profile_row(raw : base_codec::Json, lang : String = "zh", times :
     ("kindText", base_codec::json_str(j_str(raw, "kindText"))),
     ("planText", base_codec::json_str(j_str(raw, "planText"))),
   ]
+  match base_codec::json_get(raw, "labels") {
+    Some(base_codec::Json::Obj(fields)) if fields.length() > 0 => out.push(("labels", base_codec::json_obj(fields)))
+    _ => ()
+  }
   push_opt_str(out, "runtime", j_opt_str(raw, "runtime"))
   push_opt_str(out, "service", j_opt_str(raw, "service"))
   push_opt_str(out, "providerMark", j_opt_str(raw, "providerMark"))
@@ -339,7 +364,7 @@ fn profile_group_of_mpv(p : base_codec::Json, served : (String) -> Bool) -> Stri
   }
   if j_bool(access, "login") {
     let prov = j_str(access, "provider")
-    return if prov == "kimi-code" { "kimi" } else { "opencode" }
+    return if prov == "kimi-code" || prov == "kimi-code-global" { "kimi" } else { "opencode" }
   }
   if akind == "api-provider" && served(j_str(access, "provider")) {
     return "local"
@@ -360,11 +385,21 @@ fn profile_group_of_mpv(p : base_codec::Json, served : (String) -> Bool) -> Stri
     "copilot"
   } else if rt == "kiro" {
     "kiro"
+  } else if rt == "vibe" {
+    "mistral"
   } else if rt == "agy" || is_ultra(p) {
     "agy"
   } else {
     "claude"
   }
+}
+
+/// Which account of its address a subscription is signed in to, as its station marks it (`account`: two ChatGPT plans
+/// or workspaces of one address are two accounts), put after the address in its key; none where its station says none
+/// (another runtime, a station from before), its address alone telling its account. `present`'s `wp_account` keys alike.
+fn profile_account_mark_mpv(p : base_codec::Json) -> String {
+  let mark = j_str(p, "account")
+  if mark != "" { ":" + mark } else { "" }
 }
 
 fn profile_account_key_mpv(station_addr : String, p : base_codec::Json) -> String {
@@ -381,7 +416,7 @@ fn profile_account_key_mpv(station_addr : String, p : base_codec::Json) -> Strin
     return if email != "" && svc != "" { "service:" + svc + ":" + email } else { local }
   }
   if akind == "subscription" {
-    return if email != "" { "sub:" + j_str(p, "runtime") + ":" + email } else { local }
+    return if email != "" { "sub:" + j_str(p, "runtime") + ":" + email + profile_account_mark_mpv(p) } else { local }
   }
   if j_bool(access, "login") && email.length() > 0 {
     let prov = match j_opt_str(access, "provider") {
@@ -631,12 +666,27 @@ pub fn project_profiles(
   refill : Option[(base_codec::Json) -> base_codec::Json] = None,
   online_at : Option[(String) -> Option[Bool]] = None,
   offered_logins : Option[(Array[base_codec::Json], Array[base_codec::Json]) -> Array[base_codec::Json]] = None,
+  in_soon : Option[((sql::Burst) -> sql::SqlResult[Unit]) -> sql::SqlResult[Unit]] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let prepared : Map[String, Array[base_codec::Json]] = Map::new()
-  let source = match decorate {
+  let mut source = match decorate {
     Some(d) if keep_rows && db.verified_tables.contains("profile_row") =>
-    kept_stations_for_profiles(db, ws_scope, lang, served, d, allow_station, prepared)
+    kept_stations_for_profiles(db, ws_scope, lang, served, d, allow_station, prepared, in_soon~)
     _ => store::workspace_page_documents(db, ws_scope, "profiles")
+  }
+  // List rows omit fields such as sharedFrom and service. Read the original profiles for this projection.
+  if source is sql::SqlResult::Ok(_) {
+    for address in prepared.keys() {
+      let mut compact = false
+      for item in prepared.get(address).unwrap_or([]) {
+        if is_listed_only_profile(item) { compact = true; break }
+      }
+      if compact {
+        prepared.clear()
+        source = store::workspace_page_documents(db, ws_scope, "profiles")
+        break
+      }
+    }
   }
   let rows = match source {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -1006,8 +1056,9 @@ pub fn profiles_overview_items(
   shown : Option[(String, base_codec::Json) -> base_codec::Json] = None,
   keep_rows : Bool = false,
   online_at : Option[(String) -> Option[Bool]] = None,
+  in_soon : Option[((sql::Burst) -> sql::SqlResult[Unit]) -> sql::SqlResult[Unit]] = None,
 ) -> sql::SqlResult[Array[base_codec::Json]] {
-  match project_profiles(db, ws_scope, served, allow_station=allow_station, lang=lang, whole=true, decorate=decorate, shown=shown, keep_rows=keep_rows, online_at=online_at) {
+  match project_profiles(db, ws_scope, served, allow_station=allow_station, lang=lang, whole=true, decorate=decorate, shown=shown, keep_rows=keep_rows, online_at=online_at, in_soon~) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(v) => sql::SqlResult::Ok(j_arr(v, "items"))
   }

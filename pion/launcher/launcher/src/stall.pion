@@ -1,0 +1,184 @@
+import "json"
+
+// A Pion station whose sessions actor stood still too long ends itself with this (host_sessions actor_watch.pion
+// `STALL_EXIT`). It is a machine too busy more often than a broken release, so it is not a crash: counted apart, over
+// a longer window, and what it falls back to is held only until `retryAtMs`, when the release's Pion is tried again
+// beside the one serving. An older station ends with 1 and counts as a crash, as before.
+let stall_exit : Int = 75
+let stall_limit : Int = 5
+let stall_window_ms : Int64 = 1800000L
+
+// How often stalls led to a fallback (`trips`: each doubles the wait) and how long Pion ran without one since
+// (`cleanMs`, the machine awake): kept across launchers, as the wait must not start over with each.
+fn stalls_file(c : Config) -> String { c.run + "engine-stalls.json" }
+
+fn stalled_exit(a : Child, status : Int) -> Bool {
+  status == stall_exit && a.taken && !a.ending && !a.killed && a.engine.kind.starts_with("pion")
+}
+
+// Not ready by its deadline: a machine too busy more often than a broken release too, so counted with the stalls.
+fn slow_start(a : Child) -> Bool {
+  a.killed && a.ready == never && a.reason.starts_with("ready_timeout") && a.engine.kind.starts_with("pion")
+}
+
+// The step a station said it stood still on, as it ended (`node-crash.json`, which the next one takes away).
+fn stall_step(w : World, s : State, a : Child) -> String {
+  if slow_start(a) { return "starting" + (if a.start_phase != "" { " (" + a.start_phase + ")" } else { "" }) }
+  let v = parse(read(w, s.c.run + "node-crash.json"))
+  if str(v, "origin") == "actorWatch" && num(v, "pid") == a.id { shorten(str(v, "step"), 240) } else { "" }
+}
+
+fn load_stalls(w : World, s : State) -> Unit {
+  if s.stall_trips >= 0 { return }
+  let v = parse(read(w, stalls_file(s.c)))
+  let trips = num(v, "trips")
+  s.stall_trips = if trips > 0 { trips } else { 0 }
+  let clean = json::as_int(get(v, "cleanMs")).unwrap_or(0L)
+  s.stall_clean = if clean > 0L { clean } else { 0L }
+}
+
+fn save_stalls(s : State) -> Unit {
+  let _ = put(stalls_file(s.c), "{\"trips\":" + s.stall_trips.to_string() + ",\"cleanMs\":" + s.stall_clean.to_string() + "}\n")
+}
+
+// `base` doubled for each trip after the first, at most `most`.
+fn doubled(base : Int64, trips : Int, most : Int64) -> Int64 {
+  let mut wait = base
+  let mut i = 1
+  while i < trips && wait < most {
+    wait = wait * 2L
+    i = i + 1
+  }
+  earlier(wait, if most >= base { most } else { base })
+}
+
+fn stall_wait(s : State) -> Int64 { doubled(s.times.stall_retry, s.stall_trips, s.times.stall_retry_max) }
+
+fn stall_record(v : json::JsonValue) -> Bool { str(v, "cause") == "stall" }
+
+// What a fallback for stalls says of itself, for the record written as what it fell back to crashes: the release's Pion
+// is still tried again at the same time.
+fn held_for_stalls(v : json::JsonValue) -> String {
+  if !stall_record(v) { return "" }
+  ",\"cause\":\"stall\",\"stalls\":" + num(v, "stalls").to_string() + ",\"step\":" + quote(str(v, "step")) + ",\"delayMs\":" + wide(v, "delayMs").to_string() + ",\"retryAtMs\":" + wide(v, "retryAtMs").to_string()
+}
+
+fn wide(v : json::JsonValue, k : String) -> Int64 { json::as_int(get(v, k)).unwrap_or(-1L) }
+
+// Whether what stalls fell back to was held long enough. A clock set back past the wait is due too, never later.
+fn stall_due(v : json::JsonValue, wall : Int64) -> Bool {
+  let at = wide(v, "retryAtMs")
+  let wait = wide(v, "delayMs")
+  stall_record(v) && at >= 0L && (wall >= at || at - wall > wait)
+}
+
+// One stall, at `t`; true once they led to a fallback.
+fn stall(w : World, s : State, a : Child, t : Int64, step : String) -> Bool {
+  load_stalls(w, s)
+  let identity = a.engine.kind + ":" + a.engine.version + ":" + a.engine.key
+  if s.stall_identity != identity {
+    s.stalls = []
+    s.stall_identity = identity
+  }
+  let kept : Array[Int64] = []
+  for at in s.stalls { if t - at <= stall_window_ms { kept.push(at) } }
+  kept.push(t)
+  s.stalls = kept
+  if s.stall_trips > 0 {
+    s.stall_clean = 0L
+    save_stalls(s)
+  }
+  let mut fields = "\"pid\":" + a.id.to_string() + ",\"version\":" + quote(a.version) + engine_field(a) + ",\"stalls\":" + kept.length().to_string()
+  if a.ready <= t { fields = fields + ",\"uptimeMs\":" + (t - a.ready).to_string() }
+  if slow_start(a) { fields = fields + ",\"startMs\":" + (t - a.started).to_string() + ",\"reason\":" + quote(a.reason) }
+  if step != "" { fields = fields + ",\"step\":" + quote(step) }
+  event(w, s, "engine_stalled", fields)
+  // (one on its way takes over by itself; the next stall counts on)
+  if a.heal_trial || kept.length() < stall_limit || s.next.id > 1 { return false }
+  if a.engine.kind == "pion" || s.stall_trips == 0 { s.stall_trips = s.stall_trips + 1 }
+  s.stall_clean = 0L
+  save_stalls(s)
+  s.stalls = []
+  s.heal_retry_delay = doubled(s.times.heal_retry, s.stall_trips, heal_retry_cap(s))
+  s.healed_at = never
+  let wait = stall_wait(s)
+  let extra = ",\"cause\":\"stall\",\"stalls\":" + stall_limit.to_string() + ",\"step\":" + quote(step) + ",\"delayMs\":" + wait.to_string() + ",\"retryAtMs\":" + (clock_now_ms(w) + wait).to_string()
+  trip(w, s, a, "station kept stalling: " + stall_limit.to_string() + " times within 30 minutes", [], extra)
+  true
+}
+
+fn latch_stall(s : State) -> Unit {
+  let v = breaker(s.c.latch)
+  s.stall_at = if stall_record(v) { wide(v, "retryAtMs") } else { -1L }
+}
+
+// The release's Pion, tried again after a stall fallback, did not take over: what serves stays, twice as long.
+fn postpone(w : World, s : State) -> Unit {
+  let v = breaker(s.c.latch)
+  if !stall_record(v) { return }
+  load_stalls(w, s)
+  s.stall_trips = s.stall_trips + 1
+  save_stalls(s)
+  let wait = stall_wait(s)
+  let out : Array[String] = []
+  match v {
+    json::JsonValue::JObj(fields) => {
+      for pair in fields {
+        if pair.key != "retryAtMs" && pair.key != "delayMs" { out.push(quote(pair.key) + ":" + json::stringify(pair.value)) }
+      }
+    }
+    _ => ()
+  }
+  out.push("\"delayMs\":" + wait.to_string())
+  out.push("\"retryAtMs\":" + (clock_now_ms(w) + wait).to_string())
+  s.c.latch = "{" + out.join(",") + "}\n"
+  s.c.durable = put(s.c.run + "engine-circuit-breaker.json", s.c.latch)
+  latch_stall(s)
+  event(w, s, "engine_stall_retry_failed", "\"pionVersion\":" + quote(str(v, "pionVersion")) + ",\"delayMs\":" + wait.to_string())
+}
+
+// The release's Pion took over again: what held it back goes, how often it stalled stays (`steady`).
+fn resumed(w : World, s : State, a : Child) -> Unit {
+  a.trial = false
+  forget(s.c.run + "engine-circuit-breaker.json")
+  s.c.latch = ""
+  s.c.durable = false
+  s.stall_at = -1L
+  event(w, s, "engine_stall_resumed", "\"pionVersion\":" + quote(a.engine.version))
+}
+
+// Whether something else than the release's Pion serves for stalls, with nothing under way that a trial would cross.
+fn stall_held(s : State) -> Bool {
+  let a = s.current
+  s.stall_at >= 0L && !s.stopping && a.id > 1 && a.taken && !a.ending && a.engine.kind != "pion" && s.checking.id == 0 && s.next.id == 0 && s.retiring.id == 0
+}
+
+// As the wait is over, the release's Pion is started beside the one serving, as for an update.
+fn try_pion_again(s : State, wall : Int64) -> Unit {
+  if !s.switch && stall_held(s) && stall_due(breaker(s.c.latch), wall) {
+    s.stall_trial = true
+    s.switch = true
+  }
+}
+
+// How long Pion ran without a stall, kept as a station ends; one that failed starts it over.
+fn bank(w : World, s : State, a : Child, up : Int64, failed : Bool) -> Unit {
+  if a.engine.kind != "pion" || !a.taken { return }
+  load_stalls(w, s)
+  if s.stall_trips == 0 { return }
+  s.stall_clean = if failed { 0L } else { s.stall_clean + up - a.counted }
+  a.counted = up
+  save_stalls(s)
+}
+
+// A day of Pion with no stall (the machine awake): the next fallback waits as the first did.
+fn steady(w : World, s : State, a : Child, up : Int64) -> Unit {
+  if a.engine.kind != "pion" || !a.taken || a.ending || a.id != s.current.id { return }
+  load_stalls(w, s)
+  if s.stall_trips > 0 && s.stall_clean + up - a.counted >= s.times.stall_clean {
+    s.stall_trips = 0
+    s.stall_clean = 0L
+    s.stalls = []
+    forget(stalls_file(s.c))
+  }
+}

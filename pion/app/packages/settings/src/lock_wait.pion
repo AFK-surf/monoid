@@ -102,25 +102,28 @@ pub fn join_dialog(core : Core, ws : String, station : String, name : String) ->
 /// 重置受信任设备？, asked before this device is made its person's only trusted one (我的其它设备都不在了: the core's
 /// `lock.restartOwn`, `adb.personalRestart`), which nothing undoes: what it costs, a line each (their other devices
 /// taken out and told so, every workspace in safe mode to take them out and add them again, their own vault opened
-/// again only by its recovery words), with 先重试连接旧设备 (`retry`) beside the cancel as the way that costs nothing,
+/// again only by its recovery words, their tasks-only stations removed and bound again), with 先重试连接旧设备 (`retry`) beside the cancel as the way that costs nothing,
 /// and 确认重置 in red (`run`).
-pub fn restart_own_dialog(run : () -> Unit, retry : () -> Unit) -> Unit {
-  sf::panel_nodes(tr("android-misc.personal.restart.confirmTitle"), from=.Unanchored, description=tr("android-misc.personal.restart.confirmLead"), fn(v, _) {
+pub fn restart_own_dialog(run : () -> Unit, retry : () -> Unit, app_hint : String = "", dialog_lead : String = "") -> Unit {
+  let description = if dialog_lead != "" { dialog_lead } else { tr("android-misc.personal.restart.confirmLead") }
+  let has_other_app = dialog_lead != "" || app_hint != ""
+  sf::panel_nodes(tr("android-misc.personal.restart.confirmTitle"), from=.Unanchored, description=description, fn(v, _) {
     sf::icon_points_node(v, fn(l) {
       sf::icon_point_row_node(l, "devices", fn() { tr("android-misc.personal.restart.confirmDevices") }, loc="src/sfapp/settings/lock_wait.pion@stillfail")
       sf::icon_point_row_node(l, "shield-check", fn() { tr("android-misc.personal.restart.confirmWorkspaces") }, loc="src/sfapp/settings/lock_wait.pion@stillfail")
       sf::icon_point_row_node(l, "key", fn() { tr("android-misc.personal.restart.confirmVault") }, loc="src/sfapp/settings/lock_wait.pion@stillfail")
+      sf::icon_point_row_node(l, "server", fn() { tr("android-misc.personal.restart.confirmRigs") }, loc="src/sfapp/settings/lock_wait.pion@stillfail")
     }, loc="src/sfapp/settings/lock_wait.pion@stillfail")
   }, foot=fn(v, close) {
     sf::button_node(v, fn() { tr("android-misc.personal.restart.confirmRetry") }, fn() {
       close()
       retry()
-    }, tone=.Ghost, loc="src/sfapp/settings/lock_wait.pion@stillfail")
+    }, tone=if has_other_app { .Primary } else { .Ghost }, loc="src/sfapp/settings/lock_wait.pion@stillfail")
     |> ignore
     sf::button_node(v, fn() { tr("android-misc.personal.restart.confirmGo") }, fn() {
       close()
       run()
-    }, tone=.DangerSolid, loc="src/sfapp/settings/lock_wait.pion@stillfail")
+    }, tone=if has_other_app { .Danger } else { .DangerSolid }, loc="src/sfapp/settings/lock_wait.pion@stillfail")
     |> ignore
   })
 }

@@ -1,0 +1,382 @@
+// What `inbox.keep` costs of SQLite on real SQLite (`sqlite_shell`): one write of the record however many of the
+// workspace's stations are not reached (each owed it in that write), one write of a station's refusal however many of
+// its marks it moves, and the chats kept read listed again by the keys whose entry moved alone, the same items byte for
+// byte as all of them read again, through every case that could tell them apart.
+
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn kio_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("inbox_keep_io_test: " + msg)
+  }
+}
+
+/// A core on real SQLite over a workspace of `n` stations, the first `reached` of them with a transport (the rest not
+/// reached), the inbox on.
+fn kio_open(rt : effect::Runtime, n : Int, reached : Int) -> (ClientCore, sqlite_shell::SqliteShell, FileStation) {
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, st) = kio_open_on(rt, s, n, reached)
+  (core, s, st)
+}
+
+fn kio_open_on(rt : effect::Runtime, s : sqlite_shell::SqliteShell, n : Int, reached : Int) -> (ClientCore, FileStation) {
+  let st = FileStation::new()
+  let core = dk_open(rt, s, st)
+  let stations : Array[base_codec::Json] = []
+  for i in 1..<(n + 1) {
+    stations.push(base_codec::json_obj([
+      ("id", base_codec::json_str("st" + i.to_string())), ("name", base_codec::json_str("Station " + i.to_string())),
+      ("online", base_codec::json_bool(true)), ("joined", base_codec::json_bool(true)),
+    ]))
+  }
+  let ws = base_codec::json_obj([
+    ("id", base_codec::json_str(OPS_WS)), ("name", base_codec::json_str("W")), ("rev", base_codec::json_int(1)), ("role", base_codec::json_str("owner")),
+    ("members", base_codec::json_arr([])), ("stations", base_codec::json_arr(stations)),
+  ])
+  let _ = store::upsert_workspace(core.db, OPS_WS, base_codec::json_stringify(ws), confirmed=Some(1000L))
+  for i in 2..<(reached + 1) {
+    core.attach_station_transport(pcs_address(i), st.transport(), workspace=OPS_WS)
+    core.note_station_link(pcs_address(i), ConnectionState::Connected)
+  }
+  core.note_station_link(pcs_address(1), ConnectionState::Connected)
+  let _ = bp_call(core, 900, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  match core.own_workspace_marks(summary=false) {
+    Ok(_) => ()
+    Err(e) => panic("inbox_keep_io_test: marks: " + e)
+  }
+  (core, st)
+}
+
+fn kio_marks(core : ClientCore) -> String {
+  match core.own_workspace_marks(summary=false) {
+    Ok(j) => base_codec::json_stringify(j)
+    Err(e) => panic("inbox_keep_io_test: marks: " + e)
+  }
+}
+
+/// The marks as all of what is held is let go of and read again.
+fn kio_marks_whole(core : ClientCore) -> String {
+  core.inbox_memo.shown.clear()
+  core.inbox_memo.kept.clear()
+  core.inbox_memo.marks.clear()
+  core.inbox_memo.roots.clear()
+  kio_marks(core)
+}
+
+fn kio_keep(core : ClientCore, id : Int, key : String, seq : Int, remove : Bool = false) -> Unit {
+  let r = bp_call(core, id, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + key + "\",\"seq\":" + seq.to_string() + (if remove { ",\"remove\":true" } else { "" }) + "}")
+  kio_must(r.contains("\"ok\":true"), "keep " + key + ": " + r)
+}
+
+fn kio_count(s : sqlite_shell::SqliteShell, from : Int, head : String) -> Int {
+  let mut n = 0
+  for i in from..<s.ran.length() {
+    if s.ran[i].starts_with(head) { n += 1 }
+  }
+  n
+}
+
+/// How many times what was asked from `from` on committed: each `COMMIT` and each write asked outside a transaction.
+fn kio_commits(s : sqlite_shell::SqliteShell, from : Int) -> Int {
+  let mut n = 0
+  let mut open = false
+  for i in from..<s.ran.length() {
+    let q = s.ran[i].trim()
+    let up = q
+    if up.starts_with("BEGIN") {
+      open = true
+    } else if up.starts_with("COMMIT") || up.starts_with("END") {
+      open = false
+      n += 1
+    } else if up.starts_with("ROLLBACK") && !up.starts_with("ROLLBACK TO") {
+      open = false
+    } else if !open && (up.starts_with("INSERT") || up.starts_with("UPDATE") || up.starts_with("DELETE") || up.starts_with("REPLACE")) {
+      n += 1
+    }
+  }
+  n
+}
+
+fn kio_owed(core : ClientCore) -> Array[String] {
+  match core.inbox_record(OPS_WS, "u-alice") {
+    Ok(h) if h.state is Some(_) => h.owed
+    _ => panic("inbox_keep_io_test: no record")
+  }
+}
+
+test "inbox.keep with 8 of 15 stations not reached: one write, one commit, each owed in it" {
+  let rt = effect::Runtime::new()
+  let (core, s, _) = kio_open(rt, 15, 7)
+  for i in 1..<26 {
+    ikb_chat(core, 1 + i % 5, "c" + i.to_string(), "c" + i.to_string(), 100 + i, i.to_double())
+    kio_keep(core, i, ikb_key(1 + i % 5, "c" + i.to_string()), 100 + i)
+  }
+  let _ = kio_marks(core)
+  let _ = rt.run_ready()
+  // (every station carried since: none owed, so each not reached is owed anew by the next keep)
+  ikbn_owe_none(core)
+  kio_must(kio_owed(core).length() == 0, "none owed")
+  let _ = core.db.flush_soon()
+  let from = s.ran.length()
+  kio_keep(core, 50, ikb_key(2, "c1"), 999)
+  kio_must(irk_writes(s.ran, from) == 1 && kio_count(s, from, "INSERT INTO workspace_pref (") == 0, "one write of the record: " + irk_writes(s.ran, from).to_string())
+  kio_must(kio_commits(s, from) == 0, "no immediate commit")
+  let _ = core.db.flush_soon()
+  let other = prb_open(s, DK_ACCT)
+  kio_must(irk_doc(other, OPS_WS).unwrap_or("").contains("999"), "keep persisted")
+  other.close()
+  kio_must(kio_commits(s, from) == 1, "one commit: " + kio_commits(s, from).to_string())
+  let owed = kio_owed(core)
+  for i in 8..<16 {
+    kio_must(owed.contains("st" + i.to_string()), "st" + i.to_string() + " owed: " + owed.join(","))
+  }
+  for i in 2..<8 {
+    kio_must(!owed.contains("st" + i.to_string()), "a reached station is carried, not owed: " + owed.join(","))
+  }
+  // (what the marks make after it parses it once more, and the same as all read again)
+  let shown = kio_marks(core)
+  kio_must(shown == kio_marks_whole(core), "the marks as all read again")
+  s.dispose()
+}
+
+test "the chats kept read listed again by the keys that moved alone: the same bytes as all read again in every case" {
+  let rt = effect::Runtime::new()
+  let (core, s, _) = kio_open(rt, 3, 3)
+  for i in 1..<9 {
+    ikb_chat(core, 1, "c" + i.to_string(), "s" + i.to_string(), 10 + i, i.to_double())
+  }
+  let same = fn(what : String) -> Unit {
+    let made = kio_marks(core)
+    let whole = kio_marks_whole(core)
+    kio_must(made == whole, what + ":\nheld:  " + made + "\nwhole: " + whole)
+  }
+  let keep = fn(key : String, seq : Int) -> Unit {
+    kio_keep(core, 100 + seq, key, seq)
+  }
+  for i in 1..<6 { keep(ikb_key(1, "c" + i.to_string()), i) }
+  same("five kept")
+  // (one more: only it read)
+  let from = s.ran.length()
+  keep(ikb_key(1, "c6"), 6)
+  let _ = kio_marks(core)
+  let reads = kio_count(s, from, "SELECT")
+  same("one added")
+  // (its seq moved)
+  keep(ikb_key(1, "c6"), 60)
+  same("seq moved")
+  // (taken out)
+  kio_keep(core, 300, ikb_key(1, "c2"), 0, remove=true)
+  same("one taken out")
+  // (two keys of one chat: by id, by session, by thread; the later wins)
+  keep(ikb_key(1, "s3"), 70)
+  same("aliased by session")
+  keep(ikb_key(1, "thread:13"), 71)
+  same("aliased by thread")
+  keep(ikb_key(1, "c3"), 72)
+  same("the first key again, latest")
+  // (a key of no chat, of another station, of none)
+  keep(ikb_key(1, "nowhere"), 73)
+  keep(ikb_key(2, "c1"), 74)
+  keep("chat:other/st1/c1", 75)
+  same("keys listing nothing")
+  // (renamed, archived, silenced: the chats read again)
+  let _ = core.db.run("UPDATE chat SET json = json_set(json, '$.title', 'Renamed') WHERE id = 'c4'")
+  same("renamed")
+  ikb_chat(core, 1, "c5", "s5", 15, 5.0, archived=1)
+  same("archived")
+  ikb_chat(core, 1, "c1", "s1", 11, 1.0, extra=",\"muted\":true")
+  same("silenced")
+  // (a write rolled back)
+  let _ = core.db.flush_soon()
+  let _ = core.db.run("BEGIN")
+  let _ = core.db.run("UPDATE inbox_item SET json = json")
+  let _ = core.db.run("ROLLBACK")
+  same("rolled back")
+  keep(ikb_key(1, "c7"), 80)
+  same("kept after a rollback")
+  // (a handle another program writes holds nothing)
+  core.db.set_read_only(true)
+  same("read-only")
+  core.db.set_read_only(false)
+  keep(ikb_key(1, "c8"), 81)
+  same("written again")
+  kio_must(reads > 0 && reads <= 6, "one kept more reads its own chat alone: " + reads.to_string())
+  s.dispose()
+}
+
+test "a record not JSON is never written over, and a call on it is refused, nothing held of it changed" {
+  let rt = effect::Runtime::new()
+  let (core, s, _) = kio_open(rt, 2, 2)
+  kio_keep(core, 1, ikb_key(1, "c1"), 1)
+  let _ = core.db.run("UPDATE inbox_item SET json = '{not json' WHERE kind = 'kept'")
+  let r = bp_call(core, 2, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + ikb_key(1, "c2") + "\"}")
+  kio_must(r.contains("sql_error"), "refused: " + r)
+  let left = mt_rows(core.db, "SELECT json FROM inbox_item WHERE kind = 'kept'")
+  kio_must(left.length() == 1 && sql::col_text(left[0], 0) == "{not json", "left as it was")
+  // (a call that fails to write leaves what is held as it was)
+  let _ = core.db.run("DELETE FROM inbox_item")
+  kio_keep(core, 3, ikb_key(1, "c1"), 1)
+  let before = base_codec::json_stringify(inbox_state_json(core.inbox_state_shown(OPS_WS)))
+  s.refuse.set("sql.run", "disk full")
+  let r2 = bp_call(core, 4, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + ikb_key(1, "c9") + "\"}")
+  s.refuse.remove("sql.run")
+  kio_must(r2.contains("sql_error"), "a write refused fails the call: " + r2)
+  let after = base_codec::json_stringify(inbox_state_json(core.inbox_state_shown(OPS_WS)))
+  kio_must(before == after && !after.contains("/c9"), "nothing held changed: " + after)
+  s.dispose()
+}
+
+/// Every request the stations hold answered `status`; how many writes of the record that made.
+fn kio_answer_all(s : sqlite_shell::SqliteShell, st : FileStation, rt : effect::Runtime, status : Int) -> (Int, Int) {
+  let from = s.ran.length()
+  let mut n = 0
+  while st.waiting() > 0 {
+    st.reply(status, [("content-type", "application/json")], "{\"error\":\"no\"}".to_bytes())
+    n += 1
+    let _ = rt.run_ready()
+  }
+  (n, irk_writes(s.ran, from))
+}
+
+test "station refusals move both marks, each station's row alone, in one deferred commit" {
+  let rt = effect::Runtime::new()
+  let (core, s, st) = kio_open(rt, 3, 3)
+  let _ = rt.run_ready()
+  let _ = kio_answer_all(s, st, rt, 404)
+  kio_keep(core, 1, ikb_key(1, "c1"), 1)
+  let _ = rt.run_ready()
+  // (a failure that is no refusal: each station owed)
+  let (asked, _) = kio_answer_all(s, st, rt, 500)
+  kio_must(asked > 0, "the stations asked")
+  let owed = kio_owed(core)
+  kio_must(owed.contains("st2") && owed.contains("st3"), "owed after a failure: " + owed.join(","))
+  // (refused for good: no longer owed and met, one write a station)
+  kio_keep(core, 2, ikb_key(1, "c2"), 2)
+  let _ = rt.run_ready()
+  let _ = dns_ok(core.db.flush_soon())
+  let from = s.ran.length()
+  let had = irk_rows(core.db, OPS_WS)
+  let (asked2, _) = kio_answer_all(s, st, rt, 403)
+  kio_must(asked2 >= 2, "the stations asked again: " + asked2.to_string())
+  let now = irk_rows(core.db, OPS_WS)
+  kio_must(irk_moved(had, now).join(",") == "station st1,station st2,station st3", "the refused stations' rows alone: " + irk_moved(had, now).join(","))
+  kio_must(kio_commits(s, from) == 0, "no commit until flush")
+  let _ = dns_ok(core.db.flush_soon())
+  kio_must(kio_commits(s, from) == 1, "one commit for all refusals")
+  let other = prb_open(s, DK_ACCT)
+  kio_must(irk_moved(irk_rows(other, OPS_WS), now).length() == 0, "durable refusals")
+  other.close()
+  let after = kio_owed(core)
+  kio_must(!after.contains("st2") && !after.contains("st3"), "none owed after refusals: " + after.join(","))
+  s.dispose()
+}
+
+test "inbox edits share one commit and another connection reads the resulting record" {
+  let (core, s, _) = kio_open(effect::Runtime::new(), 1, 1)
+  let _ = core.db.flush_soon()
+  let from = s.ran.length()
+  let ws = "{\"workspace\":\"" + OPS_WS + "\","
+  kio_keep(core, 1, ikb_key(1, "k"), 2)
+  cas_ok(core, 2, "inbox.dismiss", ws + "\"key\":\"d\"}")
+  cas_ok(core, 3, "inbox.snooze", ws + "\"key\":\"s\",\"until\":9999999999999}")
+  cas_ok(core, 4, "inbox.clearRead", ws + "\"keys\":[\"" + ikb_key(1, "k") + "\"]}")
+  kio_must(irk_writes(s.ran, from) >= 4 && kio_count(s, from, "INSERT INTO workspace_pref (") == 0 && kio_commits(s, from) == 0, "deferred writes of rows")
+  let before = irk_doc(core.db, OPS_WS)
+  let _ = dns_ok(core.db.flush_soon())
+  let other = prb_open(s, DK_ACCT)
+  kio_must(before.is_some() && before == irk_doc(other, OPS_WS) && kio_commits(s, from) == 1, "one durable batch")
+  other.close()
+  s.dispose()
+}
+
+test "inbox timestamps prefer a listed session even without a number, then id, and order threads" {
+  let (core, s, _) = kio_open(effect::Runtime::new(), 1, 1)
+  ikb_chat(core, 1, "alias", "else", 21, 2.0)
+  ikb_chat(core, 1, "first", "alias", 21, 1.0)
+  ikb_chat(core, 1, "archived", "alias", 21, 0.0, archived=1)
+  for raw in ["null", "true", "\"7\"", "0", "-1", "3.75", "0.25", "42"] {
+    onc_run(core.db, "UPDATE chat SET json = json_object('pad',hex(zeroblob(51200)),'lastActiveAt',json('" + raw + "')) WHERE id = 'first'")
+    let expected = match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Num(n, _)) if n > 0.0 => Some(n.to_int64())
+      _ => None
+    }
+    for name in ["alias", "first", "thread:21"] {
+      kio_must(core.inbox_key_active_at(ikb_key(1, name)) == expected, name + " " + raw)
+    }
+  }
+  onc_run(core.db, "UPDATE chat SET json = '{}' WHERE id = 'first'")
+  kio_must(core.inbox_key_active_at(ikb_key(1, "alias")).is_none(), "session wins")
+  kio_must(core.inbox_key_active_at(ikb_key(1, "missing")).is_none(), "absent")
+  s.dispose()
+}
+
+test "inbox structural equality and trim agree with canonical bytes through escaped key limits" {
+  let a = inbox_empty()
+  let d = KeptDot::{ actor: "a", counter: 1L, at: 2L, seq: Some(3L), assigned: false }
+  let e = KeptDot::{ ..d, actor: "b" }
+  a.kept.set("k", InboxKept::{ at: 2L, seq: Some(3L), dots: [d, e] })
+  a.kept_ctx.set("a", 1L)
+  a.snoozed.set("s", InboxSnoozed::{ until: 9L, at: 7L, wake_seq: None })
+  let b = inbox_state_copy(Some(a))
+  kio_must(inbox_state_equal(a, b) && inbox_canonical(a) == inbox_canonical(b), "same fields")
+  b.kept.set("k", InboxKept::{ at: 2L, seq: Some(3L), dots: [e, d] })
+  kio_must(!inbox_state_equal(a, b) && inbox_canonical(a) != inbox_canonical(b), "order matters")
+  b.kept.set("k", InboxKept::{ at: 2L, seq: Some(3L), dots: [d, KeptDot::{ ..e, counter: 2L }] })
+  kio_must(!inbox_state_equal(a, b) && inbox_canonical(a) != inbox_canonical(b), "dot counter")
+  b.kept.set("k", InboxKept::{ at: 2L, seq: Some(3L), dots: [d, e] })
+  b.kept_ctx.set("a", 2L)
+  kio_must(!inbox_state_equal(a, b) && inbox_canonical(a) != inbox_canonical(b), "context")
+  b.kept_ctx.set("a", 1L)
+  b.snoozed.set("s", InboxSnoozed::{ until: 9L, at: 7L, wake_seq: Some(0L) })
+  kio_must(!inbox_state_equal(a, b) && inbox_canonical(a) != inbox_canonical(b), "wake sequence")
+  let key = StringBuilder::new()
+  for i in 0..<30 { key.write_string("雪\u{1}\"\\") }
+  for i in 0..<200 {
+    a.dismissed.set(key.to_string() + i.to_string(), InboxDismissed::{ at: i.to_int64(), deleted: true })
+    if i == 30 || i == 199 {
+      let raw = inbox_canonical(a)
+      let got = inbox_canonical(inbox_trim(a, 0L))
+      if i == 30 {
+        kio_must(inbox_json_upper_bound(a) >= raw.to_bytes().length().to_int64() && got == raw, "fits")
+      } else {
+        kio_must(raw.to_bytes().length() > 60000 && got.to_bytes().length() <= 60000, "trimmed")
+        let n = inbox_trim(a, 0L).dismissed.length() + 2
+        kio_must(got == inbox_canonical(inbox_trim_to(a, 0L, n)) && inbox_canonical(inbox_trim_to(a, 0L, n + 1)).to_bytes().length() > 60000, "largest fitting prefix")
+      }
+    }
+  }
+}
+
+test "an inbox edit refused for lack of space leaves the durable record and shown marks alone" {
+  let (core, s, _) = kio_open(effect::Runtime::new(), 1, 1)
+  let key = ikb_key(1, "kept")
+  kio_keep(core, 20, key, 3)
+  let _ = dns_ok(core.db.flush_soon())
+  let before = irk_doc(core.db, OPS_WS)
+  let shown = ib_text(core.inbox_state_shown(OPS_WS))
+  let ws = "{\"workspace\":\"" + OPS_WS + "\","
+  let edits = [
+    ("inbox.keep", "\"key\":\"" + ikb_key(1, "other") + "\"}"),
+    ("inbox.dismiss", "\"key\":\"d\"}"),
+    ("inbox.snooze", "\"key\":\"s\",\"until\":9999999999999}"),
+    ("inbox.clearRead", "\"keys\":[\"" + key + "\"]}"),
+  ]
+  for i in 0..<edits.length() {
+    let (call, params) = edits[i]
+    s.refuse.set("sql.run", "disk full")
+    let reply = bp_call(core, 21 + i, call, ws + params)
+    s.refuse.remove("sql.run")
+    kio_must(reply.contains("sql_error"), call + " refused: " + reply)
+    kio_must(shown == ib_text(core.inbox_state_shown(OPS_WS)), call + " unchanged on screen")
+    let _ = dns_ok(core.db.flush_soon())
+    let other = prb_open(s, DK_ACCT)
+    kio_must(irk_doc(other, OPS_WS) == before, call + " unchanged on disk")
+    other.close()
+  }
+  s.dispose()
+}

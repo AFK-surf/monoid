@@ -27,8 +27,8 @@ fn generic_fixture_turn(data : String, profile : String, raw : String, mode : St
   let stop = host_runtime::CancelToken::new()
   let (child, io) = rdl_spawn_script_io(n,data,"generic-" + n.to_string() + ".sh",script,stop)
   let (given, _, _) = rdl_make_input(home,profile,"turn","","","Station rules",resume,false,stop)
-  let input = RunnerInput::{..given,data:data}
-  let spec = station_drivers::DriverLaunchSpec::{ ..acp_live_spec(station_drivers::RuntimeKind::Acp,home,None), args: args }
+  let input = RunnerInput::{..given,data:data,mid_turn_waits:None}
+  let spec = station_drivers::DriverLaunchSpec::{ ..acp_live_spec(station_drivers::RuntimeKind::Acp,home,None), args: args.to_imm() }
   let p = AcpProcess::new(io,spec,input,AgyState::unwatched(),profile_id=profile)
   let result = acp_exchange(None,p,spec,rdl_prompt_json("one prompt"),input,stop)
   let _ = child.close()
@@ -37,7 +37,8 @@ fn generic_fixture_turn(data : String, profile : String, raw : String, mode : St
   (p.generic_id,rpc,acp_fixture_json(p.snapshot("fixture-runner")))
 }
 
-test "generic ACP runs two local fixtures with the same raw session and resumes only the selected profile" {
+test "generic ACP runs two local fixtures with the same raw session and resumes only the selected profile" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("generic-acp-live")
   let (a,a_rpc,a_snap) = generic_fixture_turn(dir,"acp-a","1","http","",990941L)
@@ -136,7 +137,32 @@ test "generic ACP uses the same UTF-8 argument and home workspace bounds as Node
   debug_assert(!station_drivers::allowed_in(station_drivers::Profile::{..p,withheld:["home"]},None,Some("home")),"home may still be withheld")
 }
 
-test "generic ACP connect binds exactly one profile" {
+test "generic ACP only exposes station-defined Qoder profiles to joined workspaces" {
+  let check = fn(spec : String, withheld : String, expected : Bool) {
+    let raw = acp_fixture_json("{\"id\":\"q\",\"home\":\"homes/q\",\"runtime\":\"acp\",\"access\":{\"kind\":\"env\"},\"acp\":" + spec + ",\"withheld\":" + withheld + "}")
+    let cfg = base_codec::json_obj([("profiles",base_codec::json_arr([raw]))])
+    let p = match parse_profile_config(cfg,"/data","q","acp") { Ok(v) => v; Err(e) => panic(e) }
+    let ws = Some("joined")
+    let home = Some("home")
+    debug_assert(profile_serves_ws(raw,ws,home) == expected,"profile choices")
+    debug_assert(profile_allowed_in(raw,p,ws,home) == expected,"station launch")
+    debug_assert(station_drivers::allowed_in(p,ws,home) == expected,"runner")
+    debug_assert(enabled_runtimes_in(cfg,home,"joined").contains("acp") == expected,"station summary")
+    debug_assert(profile_allowed_in(raw,p,None,home),"home can still use the profile")
+  }
+  check("{\"command\":\"qodercli\",\"args\":[\"--acp\"]}","[]",false)
+  for id in ["qoder","qodercn"] {
+    let spec = "{\"builtin\":\"" + id + "\"}"
+    check(spec,"[]",true)
+    check(spec,"[\"joined\"]",false)
+  }
+  for command in ["{\"builtin\":\"qoder\",\"command\":\"other\"}","{\"builtin\":\"qodercn\",\"args\":[]}"] {
+    debug_assert(station_drivers::acp_spec(acp_fixture_json(command)).is_none(),"a changed command on disk is invalid")
+  }
+}
+
+test "generic ACP connect binds exactly one profile" (w : World) {
+  station_sys::set_world(w)
   let cfg = acp_fixture_json("{\"profiles\":[{\"id\":\"acp-a\",\"runtime\":\"acp\",\"access\":{\"kind\":\"env\"}}]}")
   let words = host_upkeep::Words::{lang:station_ops::Lang::En,product:station_ops::stillfail_product()}
   for bind in ["{\"runtime\":\"acp\"}","{\"runtime\":\"acp\",\"profiles\":[\"acp-a\",\"acp-b\"]}","{\"runtime\":\"acp\",\"profile\":\"acp-a\",\"profiles\":[\"acp-b\"]}"] {
@@ -162,7 +188,8 @@ test "generic ACP connect binds exactly one profile" {
   rl_rm_tree(dir)
 }
 
-test "generic ACP transcript header distinguishes missing file from symlink and env change forces afresh" {
+test "generic ACP transcript header distinguishes missing file from symlink and env change forces afresh" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("generic-acp-errno")
   let home = dir + "/acp-a"
@@ -187,7 +214,8 @@ test "generic ACP transcript header distinguishes missing file from symlink and 
   rl_rm_tree(dir)
 }
 
-test "generic ACP unavailable auto tier deletes unstarted session and forces fresh admission on next message" {
+test "generic ACP unavailable auto tier deletes unstarted session and forces fresh admission on next message" (w : World) {
+  station_sys::set_world(w)
   let db = si_open_store()
   let dir = sched_scratch("acp-tier-fail")
   let owner = wt_test_owner(dir)
@@ -219,9 +247,63 @@ test "generic ACP unavailable auto tier deletes unstarted session and forces fre
     kind:"slack",connect_id:"c1",workspace:"w1",surface:"slack",channel:"C1",thread_ts:"1.0",message_ts:"2.0",
     author:"U1",text:"follow up",attachments:None,is_mention:true,bind_runtime:"claude",bind_profile:"cc",
     explicit_runtime:"",explicit_model:"",ack:None,files_json:"",quoted:"",from_bot:false,
+    open_thread_id: "",
+    message_position: "",
   }
   debug_assert(handle_connect_inbound_in_db(db,dir,Some("w1"),now + 1000L,ev,made=made,cfg_json=cfg).is_ok(),"inbound after delete")
   debug_assert(made.contains(skey),"next inbound message must enter fresh admission (made) instead of reviving old medium row")
   db.close()
   rl_rm_tree(dir)
+}
+
+test "Qoder first login selects an offered model when auto is absent" (w : World) {
+  station_sys::set_world(w)
+  let caps = acp_fixture_json("{\"_meta\":{\"qoder\":{}}}")
+  let opened = acp_fixture_json("{\"configOptions\":[{\"id\":\"model\",\"category\":\"model\",\"currentValue\":\"auto\",\"options\":[{\"value\":\"first\"},{\"value\":\"second\"}]}]}")
+  let (models,_) = generic_catalog(opened,caps=caps)
+  if models != ["first","second"] { panic("offered catalog") }
+  for pair in [("","first"),("auto","first"),("second","second")] {
+    let run = acp_run_for("acp","/h",pair.0,"","")
+    let asks = match run.opened("sid",opened,caps=caps) { Ok(v) => v; Err(e) => panic(e) }
+    if asks.length() != 1 || asks[0].method != "session/set_config_option" || field(asks[0].params,"value") != pair.1 { panic("model selection") }
+  }
+}
+
+test "Qoder checks keep confirmed levels and apply the selected level after a model change" (w : World) {
+  station_sys::set_world(w)
+  let first = acp_fixture_json("{\"models\":{\"availableModels\":[{\"modelId\":\"dfmodel\",\"name\":\"Old\"},{\"modelId\":\"stale\",\"name\":\"Stale\"}]},\"configOptions\":[{\"id\":\"model\",\"currentValue\":\"qmodel\",\"options\":[{\"value\":\"qmodel\",\"name\":\"Qwen\"},{\"value\":\"dfmodel\",\"name\":\"DeepSeek-Flash\"},{\"value\":\"other\"},{\"value\":\"--invalid\"}]},{\"id\":\"reasoning_effort\",\"currentValue\":\"xhigh\",\"options\":[{\"value\":\"xhigh\"}]}]}")
+  let second = acp_fixture_json("{\"configOptions\":[{\"id\":\"model\",\"currentValue\":\"dfmodel\"},{\"id\":\"reasoning_effort\",\"category\":\"thought_level\",\"currentValue\":\"high\",\"options\":[{\"value\":\"high\"},{\"value\":\"max\"},{\"value\":\"none\"}]}]}")
+  let (models,_) = generic_catalog(first)
+  let calls : Array[String] = []
+  let check = fn(prev : base_codec::Json, refresh : Bool) -> base_codec::Json {
+    let fields : Array[(String,base_codec::Json)] = []
+    qoder_profile_catalog(fields,models,first,prev,refresh,fn(id : String) -> Option[base_codec::Json] {
+      calls.push(id)
+      if refresh { return None }
+      if id == "dfmodel" { Some(second) } else { Some(first) }
+    })
+    base_codec::json_obj(fields)
+  }
+  let cold = check(base_codec::json_null(),false)
+  let names = prop(cold,"acpModelNames")
+  let levels = prop(prop(cold,"modelEfforts"),"acp")
+  if field(names,"dfmodel") != "DeepSeek-Flash" || field(names,"stale") != "" { panic("only names of offered models") }
+  if calls != ["dfmodel","other"] || !(prop(levels,"other") is Null) { panic("check only safe IDs and require the requested model") }
+  if string_items(prop(levels,"qmodel")) != ["xhigh"] || string_items(prop(levels,"dfmodel")) != ["high","max","none"] { panic("per-model levels") }
+  if field(prop(prop(cold,"modelEffortDefaults"),"acp"),"dfmodel") != "high" { panic("model default") }
+  let warm = check(cold,false)
+  if calls != ["dfmodel","other","other"] || base_codec::json_stringify(cold) != base_codec::json_stringify(warm) { panic("reuse only confirmed models") }
+  let refreshed = check(warm,true)
+  if calls.length() != 5 || base_codec::json_stringify(refreshed) != base_codec::json_stringify(warm) { panic("keep prior levels on optional failure") }
+  for level in ["none","max","xhigh"] {
+    let run = acp_run_for("acp","/h","dfmodel",level,"")
+    let asks = match run.opened("sid",first) { Ok(v) => v; Err(e) => panic(e) }
+    if asks.length() != 1 || field(asks[0].params,"value") != "dfmodel" { panic("switch the model first") }
+    let next = run.followed(asks[0],second,"sid")
+    if level == "xhigh" {
+      if !next.is_empty() { panic("never send another model's level") }
+    } else if next.length() != 1 || field(next[0].params,"configId") != "reasoning_effort" || field(next[0].params,"value") != level {
+      panic("use the new model's effort option")
+    }
+  }
 }

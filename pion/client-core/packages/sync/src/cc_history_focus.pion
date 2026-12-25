@@ -12,12 +12,21 @@ import "store"
 /// `client.focus` as one of the page's windows says it (`cc_focus_windows.pion`): the rest of the histories follows
 /// the workspaces in view as they move (`focusMoved`), and the stations' use is followed only while a page is in view
 /// (`untilShown` / `untilHidden`).
-pub fn ClientCore::history_focus(self : ClientCore, params : base_codec::Json) -> Unit {
+pub fn ClientCore::history_focus(self : ClientCore, params : base_codec::Json, defer_marks_push : Bool = false) -> Unit {
   let was = self.focus_workspaces()
   let was_shown = self.attend_shown()
   let touched = self.focus_window_said(params)
   self.set_output_in_view(self.attend_shown())
-  self.chat_open_note_focus(params, was_shown)
+  let cleared : Array[(String, Option[Int], Option[String])] = []
+  self.chat_open_note_focus(params, was_shown, defer_marks_push=defer_marks_push, cleared_out=Some(cleared))
+  // Keep the session selector of a window already naming the cleared thread.
+  for target in cleared {
+    let mut found = false
+    for old in touched {
+      if old.0 == target.0 && old.1 == target.1 { found = true; break }
+    }
+    if !found { touched.push(target) }
+  }
   self.focus_chats_told(touched)
   if self.attend_shown() != was_shown || base_codec::json_get(params, "visible").is_some() {
     self.resources_tune()
@@ -333,6 +342,9 @@ fn ClientCore::history_idle_slice(self : ClientCore, st : String, link : History
 
 /// Threads batched per cooperative slice during history prepare (`history_entries_batch`).
 let HISTORY_SLICE_THREADS : Int = 64
+/// Threads a turn of `history-tally` reads the spans of (a `history_entries_batch` each): it gives way after every such
+/// batch while any is left, so one turn holds the core's thread a few ms however many threads are behind.
+let HISTORY_TALLY_SLICE_THREADS : Int = 24
 
 /// Both the tally and the history planner need the same entry spans and current thread positions.
 /// Publish new spans only after both reads succeed under the same entry generation.
@@ -343,34 +355,74 @@ fn ClientCore::history_slice_summaries(
   sums : Map[Int, store::EntryFillSummary],
 ) -> Bool {
   let gen = self.db.table_generation("entry")
-  let cached : Array[Int] = []
+  let thread_gen = self.db.table_generation("thread")
+  let need_last : Array[Int] = []
   let missing : Array[Int] = []
+  let span_only : Array[Int] = []
+  let known_pos : Map[Int, Int] = Map::new()
+  let ready = !self.db.is_read_only() && self.db.verified_tables.contains(store::ENTRY_SPAN_READY)
   let spans : Map[Int, Option[(Int, Int, Int)]] = Map::new()
   for id in ids {
     if spans.contains(id) { continue }
     match self.entry_span_cached(st, id) {
       Some(span) => {
-        cached.push(id)
-        spans.set(id, Some(span.unwrap_or((0, 0, 0))))
+        let (min_n, max_n, cnt) = span.unwrap_or((0, 0, 0))
+        spans.set(id, Some((min_n, max_n, cnt)))
+        // A position held under this `thread` generation costs no statement.
+        match self.thread_position_cached(st, id) {
+          Some((last, cloud_evicted)) => sums.set(id, store::EntryFillSummary::{ id, last, cnt, min_n, max_n, cloud_evicted })
+          None => need_last.push(id)
+        }
       }
-      None => {
-        missing.push(id)
-        spans.set(id, None)
+      None => match self.thread_position_cached(st, id) {
+        // (one held as let go to the cloud archive is planned of its position alone, its entries neither read nor
+        // held as a span: every reader of its summary looks at `cloud_evicted` first)
+        Some((last, true)) => {
+          sums.set(id, store::EntryFillSummary::{ id, last, cnt: 0, min_n: 0, max_n: 0, cloud_evicted: true })
+          spans.set(id, None)
+        }
+        Some((last, false)) if ready => {
+          known_pos.set(id, last)
+          span_only.push(id)
+          spans.set(id, None)
+        }
+        _ => {
+          missing.push(id)
+          spans.set(id, None)
+        }
       }
     }
   }
-  if cached.length() > 0 {
-    let rows = match store::history_threads_last_batch(self.db, st, cached) {
+  let lasts : Array[(Int, Int, Bool)] = []
+  if need_last.length() > 0 {
+    let rows = match store::history_threads_last_batch(self.db, st, need_last) {
       sql::SqlResult::Ok(rs) => rs
       sql::SqlResult::Err(_) => return false
     }
     for row in rows {
-      let (id, last) = row
+      let (id, last, cloud_evicted) = row
       let (min_n, max_n, cnt) = match spans.get(id) {
         Some(Some(span)) => span
         _ => return false
       }
-      sums.set(id, store::EntryFillSummary::{ id, last, cnt, min_n, max_n })
+      sums.set(id, store::EntryFillSummary::{ id, last, cnt, min_n, max_n, cloud_evicted })
+      lasts.push((id, last, cloud_evicted))
+    }
+  }
+  // Avoid a second statement for a few known positions in a mixed batch.
+  let missing_both = missing.length()
+  let split = missing_both == 0 || span_only.length() >= 4
+  if !split {
+    for id in span_only { missing.push(id) }
+  } else if span_only.length() > 0 {
+    let rows = match store::history_entry_spans_batch(self.db, st, span_only) {
+      sql::SqlResult::Ok(rs) => rs
+      sql::SqlResult::Err(_) => return false
+    }
+    for row in rows {
+      let (id, cnt, min_n, max_n) = row
+      let last = match known_pos.get(id) { Some(v) => v; None => return false }
+      sums.set(id, store::EntryFillSummary::{ id, last, cnt, min_n, max_n, cloud_evicted: false })
     }
   }
   if missing.length() > 0 {
@@ -383,10 +435,22 @@ fn ClientCore::history_slice_summaries(
     }
   }
   if sums.length() != spans.length() || self.db.table_generation("entry") != gen { return false }
+  if known_pos.length() > 0 && self.db.table_generation("thread") != thread_gen { return false }
+  if split { for id in span_only { missing.push(id) } }
   for id in missing {
     match sums.get(id) {
       Some(s) => self.entry_span_put(st, id, gen, if s.cnt == 0 { None } else { Some((s.min_n, s.max_n, s.cnt)) })
       None => return false
+    }
+  }
+  // Only the original prefix of missing lacked positions.
+  if !self.db.is_read_only() && self.db.table_generation("thread") == thread_gen {
+    for row in lasts { self.thread_last_put(st, row.0, thread_gen, row.1, row.2) }
+    for i in 0..<missing_both {
+      match sums.get(missing[i]) {
+        Some(s) => self.thread_last_put(st, s.id, thread_gen, s.last, s.cloud_evicted)
+        None => ()
+      }
     }
   }
   true
@@ -415,9 +479,14 @@ fn ClientCore::history_link_busy(self : ClientCore, st : String, link : HistoryL
 }
 
 fn ClientCore::history_tally_end(self : ClientCore, st : String, link : HistoryLink, result : Option[HistoryCatching]) -> Unit {
+  let was_untallied = match link.catching { Some(c) => !c.tallied; None => false }
+  let now_done = match result { Some(c) => c.tallied; None => true }
   link.catching = result
   self.fresh_link(st)
   self.history_told(station=st)
+  if was_untallied && now_done {
+    self.wake_uncached_chat_waiters(st)
+  }
 }
 
 fn ClientCore::history_tally_slice(self : ClientCore, st : String, ids : Array[Int], behind : Map[Int, Bool]) -> Bool {
@@ -425,8 +494,9 @@ fn ClientCore::history_tally_slice(self : ClientCore, st : String, ids : Array[I
   if !self.history_slice_summaries(st, ids, sums) { return false }
   for id in ids {
     let s = match sums.get(id) { Some(s) => s; None => return false }
-    // Empty spans have max_n = 0. Uncounted spans still have an exact, possibly negative, maximum.
-    if s.last > s.max_n { behind.set(id, true) }
+    // Empty spans have max_n = 0. Uncounted spans still have an exact, possibly negative, maximum. One let go to the
+    // cloud archive is not brought back in the background, so it is not waited on (`threadsBehindBatch`).
+    if s.last > s.max_n && !s.cloud_evicted { behind.set(id, true) }
   }
   true
 }
@@ -459,8 +529,8 @@ fn ClientCore::history_tally_start(self : ClientCore, st : String, link : Histor
   })
 }
 
-/// A short unread page can finish in this turn if the combined IDs fit in two batches.
-/// Otherwise yield between batches, even when most threads are pinned.
+/// One batch of `HISTORY_TALLY_SLICE_THREADS` a turn: yield after it while any thread or unread page is left, even when
+/// most threads are pinned; a tally that fits one batch finishes in this turn.
 fn ClientCore::history_tally_turn(self : ClientCore, st : String, link : HistoryLink, c : HistoryCatching, t : HistoryTally) -> Bool {
   match t.before {
     Some(before) if t.at == 0 => {
@@ -475,7 +545,7 @@ fn ClientCore::history_tally_turn(self : ClientCore, st : String, link : History
   }
   while t.at < t.ids.length() {
     let slice : Array[Int] = []
-    while t.at < t.ids.length() && slice.length() < HISTORY_SLICE_THREADS {
+    while t.at < t.ids.length() && slice.length() < HISTORY_TALLY_SLICE_THREADS {
       slice.push(t.ids[t.at])
       t.at += 1
     }
@@ -483,7 +553,7 @@ fn ClientCore::history_tally_turn(self : ClientCore, st : String, link : History
       self.history_tally_end(st, link, None)
       return false
     }
-    if (t.before.is_some() || t.ids.length() > 2 * HISTORY_SLICE_THREADS) && t.at < t.ids.length() { return true }
+    if t.at < t.ids.length() { return true }
   }
   if t.before.is_some() {
     t.at = 0
@@ -696,5 +766,13 @@ fn ClientCore::marks_follow_focus(self : ClientCore) -> Unit {
       Some(sync) => sync.marks_shown(self.history_in_view(st))
       None => ()
     }
+  }
+}
+
+// Range and Before fill older holes once the tail has caught up.
+fn history_is_backward_backfill(read : HistoryRead) -> Bool {
+  match read {
+    HistoryRead::Entries(_, TRead::Range(_, _, _)) | HistoryRead::Entries(_, TRead::Before(_)) => true
+    _ => false
   }
 }

@@ -59,8 +59,8 @@ fn cmd_timeout_ms(cmd : CommaOutboundCmd) -> Int64 {
     PostTask(_, _, _, _, _, _, _, files, _) => if files.length() > 0 { COMMA_FILE_POST_TIMEOUT_MS } else { COMMA_ASK_TIMEOUT_MS }
     DownloadFile(_, _, _, _, _, _, _, _, _) => COMMA_ASK_TIMEOUT_MS
     Ask(_, _, _, ms, _) => ms
-    PushMetadata | Disconnect(_) => COMMA_ASK_TIMEOUT_MS
-    Notify(method, _) => comma_notice_timeout_ms(method)
+    Disconnect(_) => COMMA_ASK_TIMEOUT_MS
+    Notify(method, params) => comma_notice_timeout_ms(method, params)
   }
 }
 
@@ -69,7 +69,7 @@ fn cmd_workspace(cmd : CommaOutboundCmd) -> String {
     PostTask(ws, _, _, _, _, _, _, _, _) => ws
     DownloadFile(ws, _, _, _, _, _, _, _, _) => ws
     Ask(ws, _, _, _, _) => ws
-    PushMetadata | Disconnect(_) | Notify(_, _) => ""
+    Disconnect(_) | Notify(_, _) => ""
   }
 }
 
@@ -78,14 +78,13 @@ fn reject_cmd(cmd : CommaOutboundCmd, reason : String) -> Unit {
     PostTask(_, _, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DownloadFile(_, _, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     Ask(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
-    PushMetadata | Disconnect(_) | Notify(_, _) => ()
+    Disconnect(_) | Notify(_, _) => ()
   }
 }
 
-fn drain_to_queue(now_ms : Int64, cur_gen : Int64, bridge : CommaBridge, out_ch : Channel[CommaOutboundCmd], queued : Array[QueuedOutbound]) -> Unit {
+fn drain_to_queue(now_ms : Int64, cur_gen : Int64, bridge : CommaBridge, out_ch : host_runtime::BoundedChan[CommaOutboundCmd], queued : Array[QueuedOutbound]) -> Unit {
   while true {
     match out_ch.try_recv() {
-      Ok(Some(PushMetadata)) => bridge.push_metadata_all()
       Ok(Some(cmd)) => {
         let ws = cmd_workspace(cmd)
         let dl = now_ms + cmd_timeout_ms(cmd)
@@ -102,8 +101,7 @@ fn fail_stale_queued(queued : Array[QueuedOutbound], cur_gen : Int64, eff_ws : S
   for item in queued {
     match item.cmd {
       Disconnect(_) => kept.push(item)
-      Notify(method, _) if comma_notice_kept(method) => kept.push(item)
-      PushMetadata => ()
+      Notify(method, params) if comma_notice_kept(method, params) => kept.push(item)
       _ => {
         let wrong_gen = item.gen != cur_gen
         let wrong_ws = item.workspace != "" && eff_ws != "" && item.workspace != eff_ws
@@ -123,8 +121,8 @@ fn expire_queued(now_ms : Int64, queued : Array[QueuedOutbound]) -> Unit {
   let kept : Array[QueuedOutbound] = []
   for item in queued {
     match item.cmd {
-      PushMetadata | Disconnect(_) => kept.push(item)
-      Notify(method, _) if comma_notice_kept(method) => kept.push(item)
+      Disconnect(_) => kept.push(item)
+      Notify(method, params) if comma_notice_kept(method, params) => kept.push(item)
       _ => if now_ms >= item.deadline_ms {
         reject_cmd(item.cmd, "comma request timed out")
       } else {
@@ -136,7 +134,7 @@ fn expire_queued(now_ms : Int64, queued : Array[QueuedOutbound]) -> Unit {
   for item in kept { queued.push(item) }
 }
 
-fn fail_all_queued(queued : Array[QueuedOutbound], out_ch : Channel[CommaOutboundCmd], reason : String) -> Unit {
+fn fail_all_queued(queued : Array[QueuedOutbound], out_ch : host_runtime::BoundedChan[CommaOutboundCmd], reason : String) -> Unit {
   for item in queued { reject_cmd(item.cmd, reason) }
   queued.clear()
   while true {
@@ -203,7 +201,7 @@ fn sleep_queue_aware(
   ms : Int64,
   cur_gen : Int64,
   bridge : CommaBridge,
-  out_ch : Channel[CommaOutboundCmd],
+  out_ch : host_runtime::BoundedChan[CommaOutboundCmd],
   queued : Array[QueuedOutbound],
 ) -> Bool {
   let end = clock_monotonic_us() + ms * 1000L
@@ -233,8 +231,28 @@ fn build_file_req_params(task : String, session : String, seq : Int64, msg_id_op
   base_codec::json_obj(fields)
 }
 
+// Decides the metadata frame to send from a Capabilities RPC result.
+// Returns `(rpc_ok, frame_and_json_to_send)`: on `Err`, never synthesizes an empty `{}` capabilities frame
+// (which would drop `task_models` and `stats_index` on Comma); caller retries instead.
+fn comma_metadata_step(
+  caps_res : Result[String, String],
+  cfg : LiveConnectConfig,
+  host : CommaHostInfo,
+  last_meta : String,
+) -> (Bool, Option[(base_codec::Json, String)]) {
+  match caps_res {
+    Ok(caps) => {
+      let frame = build_metadata_frame(cfg, host, caps)
+      let meta_json = base_codec::json_stringify(frame)
+      if meta_json == last_meta { (true, None) } else { (true, Some((frame, meta_json))) }
+    }
+    Err(_) => (false, None)
+  }
+}
+
 // Returns `(next_req_id, close_ws, permanent_stop, next_last_meta)`.
 fn dispatch_outbound_item(
+  stop : host_runtime::CancelToken,
   ws : Int64,
   cfg : LiveConnectConfig,
   eff_ws : String,
@@ -255,14 +273,6 @@ fn dispatch_outbound_item(
     Disconnect(_) => (next_req_id, true, true, last_meta)
     // (sent by the worker's loop itself: comma_notices.pion)
     Notify(_, _) => (next_req_id, false, false, last_meta)
-    PushMetadata => {
-      let caps = bridge.call_rpc(cfg.id, CommaRpcKind::Capabilities(cfg.id, eff_ws, cfg.owner_email)).unwrap_or("{}")
-      let frame = build_metadata_frame(cfg, host, caps)
-      let meta_json = base_codec::json_stringify(frame)
-      if meta_json == last_meta { return (next_req_id, false, false, last_meta) }
-      if !ws_send_json(ws, frame) { return (next_req_id, true, false, last_meta) }
-      (next_req_id, false, false, meta_json)
-    }
     PostTask(_, task, session, text, key, declared, question_raw, files, reply) => {
       let rid = "st-" + next_req_id.to_string()
       let pfields : Array[(String, base_codec::Json)] = [
@@ -456,11 +466,11 @@ pub fn run_comma_worker(
   host : CommaHostInfo,
   handle : ConnectsHandle,
   bridge : CommaBridge,
-  on_change : Channel[Bool],
+  on_change : host_runtime::BoundedChan[Bool],
   stop : host_runtime::CancelToken,
 ) -> Unit {
   let instance_id = random_hex_str(16)
-  let out_ch : Channel[CommaOutboundCmd] = Channel::new(64)
+  let out_ch : host_runtime::BoundedChan[CommaOutboundCmd] = host_runtime::BoundedChan::new(64)
   let queued : Array[QueuedOutbound] = []
   bridge.register_worker(initial_cfg.id, out_ch)
   let mut state = CommaConnState::Disconnected
@@ -495,7 +505,7 @@ pub fn run_comma_worker(
       _ => {
         state = CommaConnState::Stopped("disabled or removed")
         let _ = handle.apply_socket_event(initial_cfg.id, SocketEvent::Closed("disabled"))
-        let _ = on_change.send(true)
+        let _ = on_change.try_send(true)
         break
       }
     }
@@ -505,7 +515,7 @@ pub fn run_comma_worker(
       fail_stale_queued(queued, conn_gen, "", "comma connect out of workspace")
       state = CommaConnState::Disconnected
       let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("out of workspace"))
-      let _ = on_change.send(true)
+      let _ = on_change.try_send(true)
       if sleep_queue_aware(w, stop, 250L, conn_gen, bridge, out_ch, queued) { break }
       continue
     }
@@ -518,7 +528,7 @@ pub fn run_comma_worker(
       Err(e) => {
         state = CommaConnState::Stopped(e)
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::AuthFailed(e))
-        let _ = on_change.send(true)
+        let _ = on_change.try_send(true)
         break
       }
     }
@@ -527,22 +537,28 @@ pub fn run_comma_worker(
       ("x-salix-connector-instance-id", instance_id),
       ("User-Agent", "stillfail-station/" + host.version),
     ]
-    let ws = match ws_connect_headers(ws_url, headers, 15000) {
+    if host_runtime::cancelled(stop) { break }
+    let cancel_fd = host_runtime::subscribe(stop)
+    let dial = if cancel_fd < 0 { Err((0, "WebSocket cancel subscribe failed")) } else {
+      ws_connect_headers(ws_url, headers, 15000, cancel_fd=cancel_fd)
+    }
+    let ws = match dial {
       Ok(h) => h
       Err((status, err_msg)) => {
+        if cancel_fd >= 0 { host_runtime::unsubscribe(w, stop, cancel_fd) }
         if host_runtime::cancelled(stop) { break }
         if status == 401 || status == 403 {
           // P1-1: record the failed config signature so supervisor never spin-reconnects until config changes.
           bridge.set_auth_failed(cfg.id, scope_sig)
           state = CommaConnState::Stopped(err_msg)
           let _ = handle.apply_socket_event(cfg.id, SocketEvent::AuthFailed(err_msg))
-          let _ = on_change.send(true)
+          let _ = on_change.try_send(true)
           break
         }
         attempt = attempt + 1
         state = CommaConnState::Reconnecting(attempt, backoff)
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError(err_msg))
-        let _ = on_change.send(true)
+        let _ = on_change.try_send(true)
         if sleep_queue_aware(w, stop, backoff, conn_gen, bridge, out_ch, queued) { break }
         backoff = if backoff * 2L <= COMMA_MAX_BACKOFF_MS { backoff * 2L } else { COMMA_MAX_BACKOFF_MS }
         continue
@@ -552,12 +568,12 @@ pub fn run_comma_worker(
     let pending : Map[String, PendingAsk] = Map::new()
     let posting : Map[String, PostingEntry] = Map::new()
     let inflight_in : Array[InflightInbound] = []
-    let cancel_fd = host_runtime::subscribe(stop)
     let mut should_stop = false
     let mut conn_cfg_err_logged = false
     let mut last_cfg_check = clock_now_ms(w)
     let mut last_rx_ms = last_cfg_check
     let mut last_meta_json = ""
+    let mut next_meta_retry_ms = 0L
     let follows : Array[IndexFollow] = []
     while !host_runtime::cancelled(stop) {
       let now_ms = clock_now_ms(w)
@@ -571,14 +587,24 @@ pub fn run_comma_worker(
       drain_to_queue(now_ms, conn_gen, bridge, out_ch, queued)
       expire_queued(now_ms, queued)
       let cur_meta_ver = bridge.meta_ver.load()
-      if state is Connected && cur_meta_ver != seen_meta_ver {
-        seen_meta_ver = cur_meta_ver
-        let caps = bridge.call_rpc(cfg.id, CommaRpcKind::Capabilities(cfg.id, eff_ws, cfg.owner_email)).unwrap_or("{}")
-        let frame = build_metadata_frame(cfg, host, caps)
-        let meta_json = base_codec::json_stringify(frame)
-        if meta_json != last_meta_json {
-          if !ws_send_json(ws, frame) { break }
-          last_meta_json = meta_json
+      if state is Connected && cur_meta_ver != seen_meta_ver && now_ms >= next_meta_retry_ms {
+        let caps_res = bridge.call_rpc_cancel(stop, cfg.id, CommaRpcKind::Capabilities(cfg.id, eff_ws, cfg.owner_email))
+        if host_runtime::cancelled(stop) { break }
+        match comma_metadata_step(caps_res, cfg, host, last_meta_json) {
+          (true, Some((frame, meta_json))) => {
+            seen_meta_ver = cur_meta_ver
+            next_meta_retry_ms = 0L
+            if !ws_send_json(ws, frame) { break }
+            last_meta_json = meta_json
+          }
+          (true, None) => {
+            seen_meta_ver = cur_meta_ver
+            next_meta_retry_ms = 0L
+          }
+          (false, _) => {
+            // Keep seen_meta_ver unadvanced so we retry after backoff instead of pushing empty capabilities.
+            next_meta_retry_ms = clock_now_ms(w) + 1000L
+          }
         }
       }
       if state is Connected && queued.length() > 0 {
@@ -594,7 +620,7 @@ pub fn run_comma_worker(
             continue
           }
           let (nid, close_ws, perm_stop, next_meta) = dispatch_outbound_item(
-            ws, cfg, eff_ws, conn_gen, host, bridge, pending, posting, next_req_id, last_meta_json, batch[bi],
+            stop, ws, cfg, eff_ws, conn_gen, host, bridge, pending, posting, next_req_id, last_meta_json, batch[bi],
           )
           next_req_id = nid
           last_meta_json = next_meta
@@ -635,7 +661,8 @@ pub fn run_comma_worker(
       if mtype == "connected" {
         bridge.clear_auth_failed(cfg.id)
         let learned = comma_peer_from_frame(msg)
-        let _ = bridge.call_rpc(cfg.id, CommaRpcKind::PersistPeerInfo(cfg.comma_server, cfg.comma_token, learned.product, learned.tenant_name, learned.group_name))
+        let _ = bridge.call_rpc_cancel(stop, cfg.id, CommaRpcKind::PersistPeerInfo(cfg.comma_server, cfg.comma_token, learned.product, learned.tenant_name, learned.group_name))
+        if host_runtime::cancelled(stop) { break }
         let mcp_json : Option[String] = match base_codec::json_get(msg, "mcp") {
           Some(Obj(fs)) => Some(base_codec::json_stringify(base_codec::json_obj(fs)))
           _ => None
@@ -650,7 +677,7 @@ pub fn run_comma_worker(
           Ok(st) => {
             let verified = st.taking(cfg.id, workspace=eff_ws)
             for legacy in st.legacy_unscoped(cfg.id) {
-              match check_record_workspace(store_path, cfg, eff_ws, bridge, legacy) {
+              match check_record_workspace(store_path, cfg, eff_ws, bridge, legacy, stop=stop) {
                 TaskWsCheck::Verified => verified.push(legacy)
                 TaskWsCheck::NotOwned => ()
                 TaskWsCheck::Failed(e) => { hello_verify_err = Some(e); break }
@@ -660,10 +687,11 @@ pub fn run_comma_worker(
           }
           Err(e) => { hello_verify_err = Some(e); [] }
         }
+        if host_runtime::cancelled(stop) { break }
         match hello_verify_err {
           Some(e) => {
             let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError(e))
-            let _ = on_change.send(true)
+            let _ = on_change.try_send(true)
             break
           }
           None => ()
@@ -672,12 +700,27 @@ pub fn run_comma_worker(
         backoff = COMMA_INITIAL_BACKOFF_MS
         attempt = 0
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::Opened("stillfail:" + cfg.id))
-        let _ = on_change.send(true)
-        seen_meta_ver = bridge.meta_ver.load()
-        let caps = bridge.call_rpc(cfg.id, CommaRpcKind::Capabilities(cfg.id, eff_ws, cfg.owner_email)).unwrap_or("{}")
-        let meta_frame = build_metadata_frame(cfg, host, caps)
-        last_meta_json = base_codec::json_stringify(meta_frame)
-        if !ws_send_json(ws, meta_frame) { break }
+        let _ = on_change.try_send(true)
+        let meta_ver_before = bridge.meta_ver.load()
+        let caps_res = bridge.call_rpc_cancel(stop, cfg.id, CommaRpcKind::Capabilities(cfg.id, eff_ws, cfg.owner_email))
+        if host_runtime::cancelled(stop) { break }
+        match comma_metadata_step(caps_res, cfg, host, "") {
+          (true, Some((meta_frame, meta_json))) => {
+            seen_meta_ver = meta_ver_before
+            next_meta_retry_ms = 0L
+            last_meta_json = meta_json
+            if !ws_send_json(ws, meta_frame) { break }
+          }
+          (true, None) => {
+            seen_meta_ver = meta_ver_before
+            next_meta_retry_ms = 0L
+          }
+          (false, _) => {
+            // Keep seen_meta_ver behind meta_ver so the main loop retries after backoff without sending empty `{}`.
+            seen_meta_ver = meta_ver_before - 1
+            next_meta_retry_ms = clock_now_ms(w) + 1000L
+          }
+        }
         let task_arr : Array[base_codec::Json] = []
         for rec in taking_tasks {
           task_arr.push(base_codec::json_obj([
@@ -716,7 +759,7 @@ pub fn run_comma_worker(
         let rid = j_str(msg, "id")
         let method = j_str(msg, "method")
         let params = base_codec::json_get(msg, "params").unwrap_or(base_codec::json_obj([]))
-        handle_comma_request(w, data, ws, cfg, eff_ws, conn_gen, bridge, posting, inflight_in, rid, method, params)
+        handle_comma_request(w, data, ws, cfg, eff_ws, conn_gen, bridge, posting, inflight_in, rid, method, params, stop=stop)
         if !drain_inflight_inbound(w, data, ws, cfg, conn_gen, inflight_in) { break }
       }
     }
@@ -733,7 +776,7 @@ pub fn run_comma_worker(
     conn_gen = conn_gen + 1L
     if should_stop || host_runtime::cancelled(stop) {
       let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
-      let _ = on_change.send(true)
+      let _ = on_change.try_send(true)
       break
     }
     // Re-check scope immediately: if scope changed cleanly, reject stale queued items and reconnect without backoff.
@@ -745,7 +788,7 @@ pub fn run_comma_worker(
       fail_stale_queued(queued, conn_gen, "", "comma connect workspace or credentials changed")
     }
     let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
-    let _ = on_change.send(true)
+    let _ = on_change.try_send(true)
     if scope_changed {
       backoff = COMMA_INITIAL_BACKOFF_MS
       continue

@@ -1,0 +1,116 @@
+// Two independent account databases keep one member's sidebar order (`project.reorder`) through the same station.
+import "base_codec"
+import "present"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+import "ws_records"
+
+fn device_orders(core : ClientCore) -> Map[String, ws_records::SidebarOrder] {
+  guard core.sidebar_kept(OPS_WS) is Some(m) else { panic("invalid sidebar order") }
+  m
+}
+
+test "project.reorder across devices: automatic placement follows but never starts manual order" {
+  let rt = effect::Runtime::new()
+  let (core, _) = fr_core_held(rt, [fr_chat("X", "a", 1), fr_chat("Y", "a", 2)])
+  let first = fn(id : Int, key : String, automatic : Bool) {
+    let _ = fr_ok(fr_reorder(core, id, [("folder", fr_s("a")), ("move", fr_s(fr_k(key))), ("at", fr_s("first")), ("automatic", base_codec::json_bool(automatic))]))
+  }
+  first(10, "X", true)
+  gp_must(device_orders(core).length() == 0 && fr_order(core, "a").starts_with("X"), "automatic only")
+  first(11, "Y", false)
+  gp_must(device_orders(core)["folder:a"].rev == 1L, "first by hand")
+  first(12, "X", true)
+  let v = device_orders(core)["folder:a"]
+  gp_must(v.rev == 2L && v.keys[0] == fr_k("X"), "automatic after manual")
+}
+
+test "project.reorder across devices: only accepted explicit placements start a version" {
+  for mode in ["accept", "refuse", "plain"] {
+    let rt = effect::Runtime::new()
+    let (core, st) = fr_core_held(rt, [fr_chat("X", "a", 1), fr_chat("Z", "b", 2)])
+    let asked = if mode == "plain" { match core.handle_wire("{\"id\":10,\"call\":\"chat.classify\",\"params\":{\"station\":\"" + DL_ST + "\",\"thread\":1,\"project\":\"b\"}}") {
+      Some((txt, _)) => Some(gp_parse(txt))
+      None => None
+    } } else { fr_classify_place(core, 10, 1, "{\"at\":\"first\"}") }
+    let _ = rt.run_ready()
+    gp_must(asked.is_none() && device_orders(core).length() == 0, "no preview sent")
+    if mode == "refuse" { fr_answer(st, fr_put_at(st, 0), 409, "{\"error\":\"refused\"}") }
+    else { fr_answer(st, fr_put_at(st, 0), 200, "{\"ok\":true}") }
+    let _ = rt.run_ready()
+    let all = device_orders(core)
+    if mode == "accept" { gp_must(all.get("folder:b") is Some(v) && v.keys[0] == fr_k("X"), "accepted") }
+    else { gp_must(all.length() == 0, mode) }
+  }
+}
+
+test "project.reorder across devices: trimmed deletions clear a version once and leave legacy orders alone" {
+  let (core, _) = fr_core_held(effect::Runtime::new(), [fr_chat("X", "a", 1)])
+  let local = device_orders(core)
+  for i in 0..<200 { local.set("folder:d" + i.to_string(), ws_records::SidebarOrder::{ keys: [], rev: 1L, at: 10L }) }
+  local.set("folder:a", ws_records::SidebarOrder::{ keys: [fr_k("X")], rev: 1L, at: 0L })
+  let f = views::FolderOrders::{ pairs: [("a", [fr_k("X")])] }
+  gp_must(core.sidebar_commit(OPS_WS, Some(f), None, Some(local)) is Ok(_), "seed")
+  let remote : Map[String, ws_records::SidebarOrder] = Map::new()
+  remote.set("folder:a", ws_records::SidebarOrder::{ keys: [], rev: 2L, at: 1L })
+  gp_must(core.sidebar_take(OPS_WS, DL_ST, remote) is Some(m) && !m.contains("folder:a") && fr_order(core, "a") == "", "clear once")
+  gp_must(core.keep_folder_order(OPS_WS, Some(f)), "legacy")
+  gp_must(core.sidebar_take(OPS_WS, DL_ST, remote) is Some(_) && fr_order(core, "a") == "X", "ignore replay")
+}
+
+test "project.reorder across devices: old station, resumed upgrade, and delayed PUT after a newer edit" {
+  let rt = effect::Runtime::new()
+  let (core, st) = fr_core_held(rt, [fr_chat("X", "a", 1), fr_chat("Y", "a", 2)])
+  let first = fn(id : Int, key : String) {
+    let _ = fr_ok(fr_reorder(core, id, [("folder", fr_s("a")), ("move", fr_s(fr_k(key))), ("at", fr_s("first"))]))
+    let _ = rt.run_ready()
+  }
+  first(10, "X")
+  let one = bp_pref(core, SIDEBAR_ORDER_PREF)
+  core.sidebar_opened(DL_ST, false)
+  let _ = rt.run_ready()
+  gp_must(st.seen == ["GET /sidebar-order"], st.seen.join(","))
+  fr_answer(st, 0, 404, "{\"error\":\"not_found\"}")
+  let _ = rt.run_ready()
+  gp_must(st.seen.length() == 1 && bp_pref(core, SIDEBAR_ORDER_PREF) == one, "old station")
+  core.sidebar_opened(DL_ST, true)
+  let _ = rt.run_ready()
+  fr_answer(st, 1, 200, "{\"orders\":{}}")
+  let _ = rt.run_ready()
+  gp_must(st.seen[2] == "PUT /sidebar-order", "after upgrade")
+  first(11, "Y")
+  let two = bp_pref(core, SIDEBAR_ORDER_PREF)
+  fr_answer(st, 2, 200, one)
+  let _ = rt.run_ready()
+  gp_must(one != two && bp_pref(core, SIDEBAR_ORDER_PREF) == two, "late PUT")
+  fr_answer(st, 3, 200, one)
+  let _ = rt.run_ready()
+  fr_answer(st, 4, 200, two)
+  let _ = rt.run_ready()
+  core.sidebar_opened(DL_ST, true)
+  let _ = rt.run_ready()
+  gp_must(st.seen == ["GET /sidebar-order", "GET /sidebar-order", "PUT /sidebar-order", "GET /sidebar-order", "PUT /sidebar-order"], st.seen.join(","))
+}
+
+test "project.reorder across devices: concurrent first edits converge without sharing other legacy groups" {
+  let (a, _) = fr_core_held(effect::Runtime::new(), [fr_chat("X", "a", 1), fr_chat("Y", "a", 2)])
+  let (b, _) = fr_core_held(effect::Runtime::new(), [fr_chat("X", "a", 1), fr_chat("Y", "a", 2)])
+  let edit = fn(core : ClientCore, key : String, legacy : String) {
+    gp_must(core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs: [("b", [fr_k(legacy)])] })), "legacy")
+    let _ = fr_ok(fr_reorder(core, 10, [("folder", fr_s("a")), ("move", fr_s(fr_k(key))), ("at", fr_s("first"))]))
+    let orders = device_orders(core)
+    gp_must(orders.length() == 1 && orders["folder:a"].rev == 1L, "only a")
+    orders
+  }
+  let left = edit(a, "X", "L")
+  let right = edit(b, "Y", "R")
+  gp_must(fr_order(a, "a") != fr_order(b, "a"), "different before merge")
+  gp_must(a.sidebar_take(OPS_WS, DL_ST, right).is_some() && b.sidebar_take(OPS_WS, DL_ST, left).is_some(), "exchange")
+  gp_must(fr_order(a, "a") == fr_order(b, "a") && fr_order(a, "b") == "L" && fr_order(b, "b") == "R", "only a converges")
+}
+
+// The older station still carries sidebar-order as a migration source. Inspect the
+// source directly without activating a second, independent personal folder lane.

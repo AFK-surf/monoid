@@ -5,8 +5,11 @@ import { sfb1Seal, sfb1Open } from "./crypto.ts";
 import { BATCH, type FileMeta, type Head, genMade } from "./format.ts";
 import { importLegacyFile, liveExists, liveInventory, MissingLocalFile, sendLiveFile, verifyLegacyReuse } from "./live-files.ts";
 import { LiveView, collectLiveRefs, liveKey, liveObjectsOf, type LiveHead } from "./live-roots.ts";
-import { behind, type Known, type Levelled, type Own } from "./places.ts";
+import { CHUNK_SOURCE_BATCH, LOCAL_SOURCE_BATCH, behind, type Known, type Levelled, type Own } from "./places.ts";
 import { S3HttpError, type S3Client } from "./s3.ts";
+import { withCatalogWriteLock } from "./catalog-access.ts";
+
+export { CHUNK_SOURCE_BATCH, LOCAL_SOURCE_BATCH };
 
 // The remaining heads keep their logs. Only this generation can repair a missing batch.
 async function publishLogs(view: LiveView, own: Own, current: LiveHead | undefined,
@@ -119,18 +122,49 @@ function canAdvance(base: LiveHead, head: Head, tf: Record<string, number>): boo
 }
 
 export async function levelLive(client: S3Client, own: Own, open: () => Promise<Catalog>, retire: boolean,
-    progress: (to: number) => void | Promise<void>, known: Known | null = null, watermark: number | null = 0, complete?: () => Promise<void>): Promise<Levelled> {
+    progress: (to: number) => void | Promise<void>, known: Known | null = null, watermark: number | null = 0, complete?: () => Promise<void>,
+    signal?: AbortSignal): Promise<Levelled> {
   const receipt = known && known.gen === own.head.gen ? receipts.get(known) : undefined;
   if (known) receipts.delete(known);
-  const { head } = own;
+  // All attachment records stay in the immutable log. Keep their index for
+  // restore and preserve previously stored originals when uploads are disabled.
+  const head = own.head.lightFiles ? { ...own.head, files: { ...own.head.files, ...own.head.lightFiles } } : own.head;
+  const originals = client.target.includeAttachments !== false;
   const { workspace: ws, origin, gen } = head;
   if (new Set(head.batches).size !== head.batches.length || head.batches.some(b => !BATCH.test(b))) {
     throw new Error("Invalid S3 copy batches");
   }
   const tf = !client.target.includeTranscripts ? {} : head.transcriptManifest ? await own.loadTranscriptFiles!() : head.transcriptFiles ?? {};
   const files = Object.keys(head.files);
+  // (one file both an attachment and a chunk is one length, or it is not that chunk: one kept from before too)
+  if (files.some((hash) => Object.hasOwn(tf, hash) && head.files[hash] !== tf[hash])) throw new Error("Missing local transcript chunk");
   for (let pass = 0; ; pass++) {
+    // One writer of this fence at a time here (cloud-archive.ts seals into the same catalog), let go before
+    // `progress` and `complete` (which retires a former root under its own fence).
+    const done = await withCatalogWriteLock(client.target, ws, origin, () => levelPass(pass), signal);
+    if (done === "again") continue;
+    if (done.behind) return { behind: true };
+    const { cat, heads, missing, partial, single } = done;
+    if (partial) {
+      await progress(head.to);
+      continue;
+    }
+    const next: Known = {
+      gen, to: head.to, made: head.made, files: new Set(), batches: new Set(), others: new Set(), hasOlderGens: heads.size > 1,
+    };
+    if (single && !retire && !missing && !head.partial && !cat.replayed && watermark !== null && cat.committedHash && cat.owner === origin) {
+      receipts.set(next, { client, pin: cat.committedHash, key: heads.get(gen)!.key, watermark });
+    }
+    if (!missing && !head.partial) await complete?.();
+    return { behind: false, missing, to: head.to, known: next };
+  }
+
+  type Pass = "again" | { behind: true } |
+    { behind: false; cat: Catalog; heads: Map<string, LiveHead>; missing: number; partial: boolean; single: boolean };
+  async function levelPass(pass: number): Promise<Pass> {
     const cat = await open();
+    // (the lock is this fence's: a catalog of another workspace or origin is not under it)
+    if (cat.ws !== ws || cat.origin !== origin) throw new Error("Invalid live backup workspace");
     const view = new LiveView(client, ws, origin, cat);
     const previous = !retire && !pass ? await previousHead(view, head, receipt, watermark) : undefined;
     const base = previous && canAdvance(previous, head, tf) ? previous : undefined;
@@ -143,8 +177,17 @@ export async function levelLive(client: S3Client, own: Own, open: () => Promise<
         Object.keys(current.files).some((hash) => head.files[hash] !== current.files[hash]))) throw new Error("Conflicting S3 copy head");
     const chunks = Object.keys(tf).filter((h) => !Object.hasOwn(head.files, h));
     const wanted = new Set(chunks);
-    for (const hash of files) wanted.add(current?.fileMeta?.[hash]?.storedSha256 ?? hash);
-    const held = base ? collectLiveRefs(view, [base]).stored : new Set<string>();
+    // A deletion can roll the generation. Keep stored originals still named by
+    // the new log even when this target no longer uploads them.
+    const previousMeta = originals ? current?.fileMeta ?? {} : { ...current?.fileMeta };
+    if (!originals) for (const prior of heads.values()) {
+      if (prior.legacy || prior.head.gen === gen) continue;
+      for (const hash in prior.head.fileMeta) {
+        if (Object.hasOwn(head.files, hash)) previousMeta[hash] ??= prior.head.fileMeta[hash]!;
+      }
+    }
+    for (const hash of files) wanted.add(previousMeta[hash]?.storedSha256 ?? hash);
+    const held = base && originals ? collectLiveRefs(view, [base]).stored : new Set<string>();
     for (const hash of held) wanted.delete(hash);
     const legacy = base ? [] : [...heads.values()].filter(h => h.legacy);
     const inventory = await liveInventory(view, wanted);
@@ -152,6 +195,11 @@ export async function levelLive(client: S3Client, own: Own, open: () => Promise<
     for (const hash of held) inventory.present.add(hash);
     const meta: Record<string, FileMeta> = {};
     const need = files.filter((hash) => {
+      if (!originals && !Object.hasOwn(head.lightFiles ?? {},hash) && !Object.hasOwn(tf,hash)) {
+        const stored = previousMeta[hash];
+        if (stored && stored.origSize === head.files[hash] && inventory.present.has(stored.storedSha256)) meta[hash] = stored;
+        return false;
+      }
       const m = current?.fileMeta?.[hash];
       if (!m || m.origSize !== head.files[hash] || !inventory.present.has(m.storedSha256)) return true;
       meta[hash] = m;
@@ -159,16 +207,29 @@ export async function levelLive(client: S3Client, own: Own, open: () => Promise<
     });
     const pending = chunks.filter((hash) => !inventory.present.has(hash));
     const partial = !pass && !!pending.length && !current;
-    const request = partial ? need : need.concat(pending);
-    const paths = request.length ? await own.sources(request) : new Map<string, string>();
+    // An attachment that is also a transcript chunk can come from the chunk cache: asked for like the chunks.
+    const shared = need.filter((hash) => Object.hasOwn(tf, hash));
+    const local = need.filter((hash) => !Object.hasOwn(tf, hash));
+    const paths = new Map<string, string>();
+    const remake = (hash: string) => async () => (await own.sources([hash])).get(hash);
     if (base && need.length) cat.trackUnpublished();
     let missing = 0;
+    let localAt = 0;
+    let sharedAt = 0;
     for (const hash of need) {
+      const chunk = Object.hasOwn(tf, hash);
+      if (chunk) {
+        if (sharedAt++ % CHUNK_SOURCE_BATCH === 0) {
+          for (const [h, p] of await own.sources(shared.slice(sharedAt - 1, sharedAt - 1 + CHUNK_SOURCE_BATCH))) paths.set(h, p);
+        }
+      } else if (localAt++ % LOCAL_SOURCE_BATCH === 0) {
+        for (const [h, p] of await own.sources(local.slice(localAt - 1, localAt - 1 + LOCAL_SOURCE_BATCH))) paths.set(h, p);
+      }
       const path = paths.get(hash);
       const size = head.files[hash]!;
       if (path) {
         try {
-          meta[hash] = await sendLiveFile(view, inventory, path, hash, size, true);
+          meta[hash] = await sendLiveFile(view, inventory, path, hash, size, true, false, chunk ? remake(hash) : undefined);
           continue;
         } catch (e) {
           if (!(e instanceof MissingLocalFile)) throw e;
@@ -182,7 +243,7 @@ export async function levelLive(client: S3Client, own: Own, open: () => Promise<
     // A missing attachment invalidates the receipt. Recheck the entire inventory once.
     if (base && missing) {
       await cat.discardUnpublished();
-      continue;
+      return "again";
     }
     if (inventory.written) await verifyLegacyReuse(view, legacy, meta, inventory.written);
     if (!partial) {
@@ -192,11 +253,16 @@ export async function levelLive(client: S3Client, own: Own, open: () => Promise<
         if (inventory.present.has(hash) || !bundleEligible(tf[hash]!)) continue;
         if (++small === 2) break;
       }
-      for (const hash of pending) {
-        if (inventory.present.has(hash)) continue;
-        const path = paths.get(hash);
-        if (!path) throw new Error("Missing local transcript chunk");
-        await sendLiveFile(view, inventory, path, hash, tf[hash]!, false, small >= 2);
+      for (let i = 0; i < pending.length; i += CHUNK_SOURCE_BATCH) {
+        const batch = pending.slice(i, i + CHUNK_SOURCE_BATCH).filter((hash) => !inventory.present.has(hash));
+        if (!batch.length) continue;
+        const found = await own.sources(batch);
+        for (const hash of batch) {
+          if (inventory.present.has(hash)) continue;
+          const path = found.get(hash);
+          if (!path) throw new Error("Missing local transcript chunk");
+          await sendLiveFile(view, inventory, path, hash, tf[hash]!, false, small >= 2, remake(hash));
+        }
       }
     }
     const transcriptFiles: Record<string, number> = {};
@@ -204,17 +270,6 @@ export async function levelLive(client: S3Client, own: Own, open: () => Promise<
     const { transcriptManifest: _, ...rest } = head;
     const wire: Head = { ...rest, fileMeta: meta, transcriptFiles, ...(partial ? { partial: true } : {}) };
     await publish(view, heads, own, wire, retire && !partial && !missing && !head.partial, !!base);
-    if (partial) {
-      await progress(head.to);
-      continue;
-    }
-    const next: Known = {
-      gen, to: head.to, made: head.made, files: new Set(), batches: new Set(), others: new Set(), hasOlderGens: heads.size > 1,
-    };
-    if (single && !retire && !missing && !head.partial && !cat.replayed && watermark !== null && cat.committedHash && cat.owner === origin) {
-      receipts.set(next, { client, pin: cat.committedHash, key: heads.get(gen)!.key, watermark });
-    }
-    if (!missing && !head.partial) await complete?.();
-    return { behind: false, missing, to: head.to, known: next };
+    return { behind: false, cat, heads, missing, partial, single };
   }
 }

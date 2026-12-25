@@ -1,3 +1,5 @@
+import "words"
+import "present"
 // TypeScript sources in client/core-ts/src: store.ts and views/views.ts.
 import "base_codec"
 import "effect"
@@ -67,4 +69,58 @@ test "commit readers: an indexed host materializes only while it has search read
   ch_must(c.search_readers().length() == 1 && calls[0] == 1, "last host search gone")
   let _ = c.router.handle(protocol::CoreRequest::Unsubscribe(8L,true,false))
   ch_must(c.holders.searches == 0, "no dead readers")
+}
+
+test "search window: station receives only positive terms" {
+  let topic = protocol::Topic::{ name: "search", params: [
+    ("query", base_codec::json_str("deploy from:me -draft")),
+  ] }
+  let actual = station_search_path(search_station_topic("a", topic), false)
+  ch_must(actual == "/search?q=deploy&limit=200", actual)
+}
+
+test "search window: a shallow page ranks the union and a deep page skips at source" {
+  for offset in [50, 200] {
+    let topic = protocol::Topic::{ name: "search", params: [
+      ("query", base_codec::json_str("deploy")), ("kind", base_codec::json_str("chat")),
+      ("offset", base_codec::json_int(offset)),
+    ] }
+    let actual = station_search_path(search_station_topic("a", topic), false)
+    let suffix = if offset == 50 { "100" } else { "50&offset=200" }
+    ch_must(actual == "/search?q=deploy&kinds=chat&limit=" + suffix, actual)
+  }
+}
+
+test "search window: keep indexed rows but never recover an unmatched opened chat" {
+  ch_must(search_rank_candidate(-1,true) == Some(0) && search_rank_candidate(-1,false).is_none() && search_rank_candidate(200,false) == Some(200),"recovery rank")
+}
+
+test "search window: exclude archived parents, filter before grouping and use half-open dates" {
+  let query = words::parse_search_query("from:me in:fb -draft after:1970-01-02 before:1970-01-03")
+  let filters = SearchFilters::{ query, exclude_archived: true, me: "lin@example.com", sub: "" }
+  let hit = search_decode("{\"chatTitle\":\"发布\",\"text\":\"done\",\"at\":86400000}")
+  let accepts = fn(row : base_codec::Json) { filters.accepts(row,"message",remote=true,author="lin@example.com") }
+  ch_must(accepts(hit),"inclusive lower bound")
+  ch_must(!accepts(present::cj_with(hit,"at",base_codec::json_int(172800000))),"exclusive upper bound")
+  ch_must(!accepts(present::cj_with(hit,"text",base_codec::json_str("draft"))),"excluded")
+  ch_must(!accepts(present::cj_with(hit,"archived",base_codec::json_bool(true))),"remote archive")
+  let local = SearchFilters::{ ..filters, query: words::parse_search_query("done") }
+  let chat = search_decode("{\"archived\":true}")
+  ch_must(!local.accepts(chat,"chat") && !local.accepts(base_codec::json_obj([("chat",chat)]),"message"),"archived chat or message")
+}
+
+test "search window: the wire retains both offsets and distinguishes the next subscription" {
+  for name in ["search","stationSearch"] {
+    let raw = search_decode("{\"topic\":\"" + name + "\",\"scope\":\"w\",\"station\":\"w/s\",\"query\":\"go\",\"q\":\"go\",\"kind\":\"message\",\"limit\":50}")
+    guard protocol::parse_topic(raw) is Some(first) else { panic("first") }
+    guard protocol::parse_topic(present::cj_with(raw,"offset",base_codec::json_int(50))) is Some(next) else { panic("next") }
+    ch_must(protocol::topic_key(first) != protocol::topic_key(next) && (next.param("offset") is Some(base_codec::Json::Num(n,_)) && n == 50.0),name)
+  }
+}
+
+test "search readers skip pure filters but still read local messages for phrases" {
+  let reads = fn(q : String) {
+    search_reads_said(protocol::Topic::{ name: "search", params: [("query",base_codec::json_str(q))] })
+  }
+  ch_must(!reads("-draft") && !reads("from:me in:team after:today") && reads("\"deploy now\" -draft"),"search subscription")
 }

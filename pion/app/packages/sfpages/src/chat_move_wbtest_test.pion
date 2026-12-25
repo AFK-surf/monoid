@@ -1,0 +1,48 @@
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+import "signals"
+
+///|
+// Where a chat's menu says it may go: `full_only` as its station is too old to move it light.
+fn cm_menu(full_only : Bool, full : signals::Signal[Bool]) -> Array[Option[sf::MenuItem]] {
+  let obj = fn(pairs : Array[(String, codec::Json)]) -> codec::Json { codec::Json::Object(collections::ordered_map_from_array(pairs)) }
+  let src = sfbase::made_source(topic=fn(name, _) {
+    if name != "stationMove" { return None }
+    Some(obj([
+      ("to", codec::Json::String("")), ("toName", codec::Json::String("")),
+      ("targets", codec::Json::Array([obj([("station", codec::Json::String("st2")), ("name", codec::Json::String("Cedar")), ("free", codec::Json::String("")), ("why", codec::Json::String(""))])])),
+      ("canMove", codec::Json::True), ("moving", codec::Json::Null),
+      ("active", codec::Json::False), ("title", codec::Json::String("")),
+      ("count", codec::Json::String("")), ("note", codec::Json::String("")),
+      ("allThere", codec::Json::False), ("allMove", codec::Json::Null), ("allBack", codec::Json::Null),
+      ("modules", codec::Json::Array([])), ("nothing", codec::Json::String("")),
+      ("fullOnly", if full_only { codec::Json::True } else { codec::Json::False }),
+      ("canSkipModules", codec::Json::False),
+      ("size", codec::Json::Null),
+    ]))
+  })
+  let item = sfbase::chat_item(obj([("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s-1")), ("title", codec::Json::String("A"))]))
+  chat_move_submenu_items(src, item, full)
+}
+
+fn cm_find(xs : Array[Option[sf::MenuItem]], label : String) -> sf::MenuItem {
+  for x in xs { if x is Some(m) && m.label == label { return m } }
+  panic("not in the menu: " + label)
+}
+
+///|
+test "a station too old to move a chat light says so in its menu, 全量迁移 ticked and not to be unticked" {
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  let full = signals::signal(false)
+  let old = cm_menu(true, full)
+  let tick = cm_find(old, sf::t("web-pages.stations.move.full"))
+  if tick.chosen != Some(true) || !tick.disabled { panic("the one way it goes, held on") }
+  if !cm_find(old, sf::t("web-pages.stations.move.fullOnly")).heading { panic("and why") }
+  if cm_find(old, "Cedar").disabled { panic("it still goes there") }
+  let now = cm_menu(false, full)
+  let free = cm_find(now, sf::t("web-pages.stations.move.full"))
+  if free.chosen != Some(false) || free.disabled { panic("a choice elsewhere") }
+}

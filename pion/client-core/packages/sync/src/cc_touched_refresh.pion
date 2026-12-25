@@ -1,27 +1,36 @@
 // What is read again of what the core read or was told since it last said (a transcript, a live view, a session's
 // detail, a station's sessions, what was said in Slack, the vaults, all of a chat, the bug reports' replies, a job's log
 // and a station's cards; a thread's entries and a station's jobs as its events told them): each topic with which of
-// its subscriptions, in order. The runtime's drain (`core_runtime` `drain.pion`) and a driver without it (`parity_cli`)
+// its subscriptions, in order. The runtime's drain (`core_runtime` `drain.pion`) and a driver without it (`core_gate`)
 // both read the same list, so the two never tell different things; as `client/core-ts`'s store tells what each view
 // is made of (`views.ts` `#history`, `#chatLetters`, `#chatThings`, `#chatOutline`, `#jobLog`, `jobs.ts`).
 
 import "protocol"
 
-/// What a frame's events touched that `touched_refresh` reads again: the threads whose entries came (their pages), and
-/// whether a station's jobs moved.
+/// What a frame's events touched that `touched_refresh` reads again: the threads whose entries came (their pages), whether
+/// a station's jobs moved, and the stations whose accounts or link did, for the stuck chats made of them.
 pub struct FrameTouched {
   mut threads : Map[String, Bool]
   mut jobs : Bool
+  mut owners : JobOwners
+  mut overlay_moved : Int64
+  mut overlay_auth : Int
+  mut archive_changed : Bool
+  accounts : Map[String, Bool]
 }
 
 pub fn FrameTouched::new() -> FrameTouched {
-  FrameTouched::{ threads: Map::new(), jobs: false }
+  FrameTouched::{ threads: Map::new(), jobs: false, owners: JobOwners::new(), overlay_moved: -1L, overlay_auth: -1, archive_changed: false, accounts: Map::new() }
 }
 
 /// What the frame's events touched let go of (the core stopped, the account gone): nothing of it is read again.
 fn FrameTouched::let_go(self : FrameTouched) -> Unit {
   self.threads = Map::new()
   self.jobs = false
+  self.accounts.clear()
+  self.owners = JobOwners::new()
+  self.overlay_moved = -1L
+  self.overlay_auth = -1
 }
 
 /// The threads the frame's events touched on the stations `gone` says let go of (their workspace dropped). Whether a
@@ -29,6 +38,9 @@ fn FrameTouched::let_go(self : FrameTouched) -> Unit {
 fn ClientCore::frame_touched_forget(self : ClientCore, gone : (String) -> Bool) -> Unit {
   for tk in self.frame_touched.threads.keys() {
     if gone(made_station_of(tk)) { self.frame_touched.threads.remove(tk) }
+  }
+  for st in self.frame_touched.accounts.keys() {
+    if gone(st) { self.frame_touched.accounts.remove(st) }
   }
 }
 
@@ -39,7 +51,7 @@ fn frame_thread_key(st : String, th : Int) -> String {
 /// The topics that read `chat_agent` or `chat_tag` (a chat's tags, its agents' chats): the lists filtered by a tag, the
 /// tags and projects counted, the archive, an agent's card and a chat's control.
 pub fn chat_remade_topic_names() -> Array[String] {
-  ["chats", "tags", "projects", "project", "archive", "archivedRows", "agentCard", "pick", "chatSubchats", "shareIn"]
+  ["chats", "tags", "projects", "project", "archive", "agentCard", "pick", "chatSubchats", "shareIn", "chatGpus"]
 }
 
 /// The topics a station's jobs moving reads again (`jobs.ts`: a chat's jobs, the long ones, a job's card, the fleet).
@@ -49,12 +61,36 @@ pub fn job_topic_names() -> Array[String] {
 
 /// An event told the frame's outbox (as it is told): what it touched kept for `touched_refresh`.
 fn ClientCore::frame_noted(self : ClientCore, ev : CoreEvent) -> Unit {
+  if self.outbox.waiting() == 0 {
+    self.frame_touched.overlay_moved = -1L
+    self.frame_touched.overlay_auth = -1
+    self.frame_touched.archive_changed = false
+  }
+  match ev {
+    CoreEvent::OverviewChanged(_, _) | CoreEvent::OverlayApplied(_, _, _) | CoreEvent::OverlayRolledBack(_, _, _, _, _) =>
+    if self.frame_touched.overlay_moved < 0L {
+      self.frame_touched.overlay_moved = self.db.table_generation("moved")
+      self.frame_touched.overlay_auth = self.auth.aggregate_auth_gen()
+    }
+    _ => ()
+  }
   match ev {
     CoreEvent::EntryAdded(st, th, _, _) => self.frame_touched.threads.set(frame_thread_key(self.page_station(st), th), true)
     CoreEvent::OutboxQueued(st, th, _, _) | CoreEvent::OutboxResolved(st, th, _, _) => self.page_thread_changed(st, th)
     CoreEvent::OverlayApplied(st, target, kind) | CoreEvent::OverlayRolledBack(st, target, kind, _, _) => self.page_overlay(st, target, kind)
-    CoreEvent::ConnectionChanged(st, _) => self.chat_page_reads.deps.changed("station:" + self.page_station(st))
-    CoreEvent::JobChanged(_, _, _) => self.frame_touched.jobs = true
+    CoreEvent::ConnectionChanged(st, _) => {
+      self.chat_page_reads.deps.changed("station:" + self.page_station(st))
+      self.chat_accounts_touched(st)
+    }
+    CoreEvent::JobChanged(st, id, _) => {
+      self.frame_touched.jobs = true
+      match self.station_events(st) {
+        Some(events) => if events.job_status(id) is Some(job) {
+          if job.session is Some(key) { self.frame_touched.owners.add(st, key) }
+        }
+        None => ()
+      }
+    }
     _ => ()
   }
 }
@@ -71,9 +107,14 @@ pub fn ClientCore::touched_refresh(self : ClientCore) -> Array[(String, (protoco
   let (slack, slack_names) = self.take_slack_touched()
   // (what the vaults hold changed: the chats shown answer their vault cards by it, `cc_vault_views.pion`)
   let vault_cards = self.take_vault_touched()
-  if vault_cards || slack.length() > 0 || chat_sessions.length() > 0 {
+  // (a stuck chat's: the accounts it may go on with)
+  let accounts : Map[String, Bool] = Map::new()
+  for st in self.frame_touched.accounts.keys() { accounts.set(st, true) }
+  self.frame_touched.accounts.clear()
+  let chat_accounts = self.transcripts.chat_accounts
+  if vault_cards || slack.length() > 0 || chat_sessions.length() > 0 || chat_accounts.reads_any(accounts) {
     out.push(("chat", fn(topic : protocol::Topic) -> Bool {
-      vault_cards || self.chat_reads_touched(topic, chat_sessions, slack, slack_names)
+      vault_cards || chat_accounts.reads_any(accounts, ident=Some(chat_ident(topic))) || self.chat_reads_touched(topic, chat_sessions, slack, slack_names)
     }))
   }
   if slack_names.length() > 0 || sessions_touched.length() > 0 {
@@ -116,6 +157,11 @@ pub fn ClientCore::touched_refresh(self : ClientCore) -> Array[(String, (protoco
   if self.take_feedback_touched() {
     out.push(("chatFeedback", fn(_topic : protocol::Topic) -> Bool { true }))
   }
+  // a station being added by a code moved on (`cc_station_pair.pion`): that workspace's page that adds one
+  let pairings = self.take_station_pair_touched()
+  if pairings.length() > 0 {
+    out.push(("joinable", fn(topic : protocol::Topic) -> Bool { pairings.contains(topic_text(topic, "workspace")) }))
+  }
   // a job's log, a connection's figures, a preview's progress (`cc_station_cards.pion`)
   for name in self.take_station_cards_touched() {
     out.push((name, fn(_topic : protocol::Topic) -> Bool { true }))
@@ -123,8 +169,11 @@ pub fn ClientCore::touched_refresh(self : ClientCore) -> Array[(String, (protoco
   // a station's jobs as its events told them (`jobs.ts`)
   if self.frame_touched.jobs {
     self.frame_touched.jobs = false
+    let changed = self.chat_jobs_changed(self.frame_touched.owners)
+    self.frame_touched.owners = JobOwners::new()
     for name in job_topic_names() {
-      out.push((name, fn(_topic : protocol::Topic) -> Bool { true }))
+      if name == "chatJobs" { out.push((name, changed)) }
+      else { out.push((name, fn(_topic : protocol::Topic) -> Bool { true })) }
     }
   }
   out

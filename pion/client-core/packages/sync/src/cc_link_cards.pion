@@ -300,6 +300,18 @@ fn ClientCore::hold_card(self : ClientCore, st : String, kept : String, said : b
   })
 }
 
+fn link_preview_tkey(st : String, kept : String) -> Option[String] {
+  if !kept.starts_with(LINK_PREVIEW_PREFIX) { return None }
+  Some(protocol::topic_key(protocol::Topic::{ name: "linkPreview", params: [("station", base_codec::json_str(st)), ("url", base_codec::json_str(kept.slice(LINK_PREVIEW_PREFIX.length(), kept.length())))] }))
+}
+fn ClientCore::card_held_in_mem(self : ClientCore, st : String, kept : String) -> Option[base_codec::Json] {
+  if !self.station_is_accounts(st) { return None }
+  match self.link_cards.held.get(st + "\n" + kept) { Some(c) if c.gen == self.station_gen(st) => Some(c.said); _ => None }
+}
+fn ClientCore::card_held_stale(self : ClientCore, st : String, kept : String) -> Bool {
+  match self.link_cards.held.get(st + "\n" + kept) { Some(c) => c.gen != self.station_gen(st); None => false }
+}
+
 /// Station `st`'s card `kept` as it said it now: held, and kept in the account's database (`memory.set`; a Slack app's
 /// in `slack_app` at once, `data.set`).
 fn ClientCore::keep_card(self : ClientCore, st : String, kept : String, said : base_codec::Json) -> Unit {
@@ -311,11 +323,13 @@ fn ClientCore::keep_card(self : ClientCore, st : String, kept : String, said : b
     }
   }
   self.hold_card(st, kept, said)
+  if link_preview_tkey(st, kept) is Some(tkey) { self.chat_page_reads.update_things_card(tkey, self.station_gen(st), said) }
 }
 
 /// Station `st`'s card `kept` let go of, and of the account's database (`memory.delete`).
 fn ClientCore::forget_card(self : ClientCore, st : String, kept : String) -> Unit {
   self.link_cards.forget(st, kept)
+  if link_preview_tkey(st, kept) is Some(tkey) { self.chat_page_reads.forget_card_key(tkey) }
   match card_disk_name(kept) {
     Some(name) => self.forget_observation(st, name)
     None => ()
@@ -454,6 +468,12 @@ fn ClientCore::card_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   }
   if st.length() == 0 {
     return
+  }
+  // (a message as it reads now, its latest edit in it; a station from before knows no `merged` and says it as first said)
+  let path = if topic.name == "messagePeek" && self.choose_overview(st) is Some(ov) && store::station_has_capability(ov, "mergedEntry") {
+    path + "&merged=1"
+  } else {
+    path
   }
   let key = protocol::topic_key(topic)
   self.link_cards.next += 1L

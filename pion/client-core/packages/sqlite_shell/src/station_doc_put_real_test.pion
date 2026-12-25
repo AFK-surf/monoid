@@ -1,0 +1,207 @@
+// A station's documents written on real SQLite, its every trigger standing: a document written again the same (by
+// `upsert_station_doc`, in a burst, or with its tag) writes no row (`total_changes()` 0, triggers' writes counted),
+// so it marks no overview dirty and lets go of no tag, pace or usage block; one that moved is updated in place, its
+// overview's parts made again and its stale profiles dropped, but its pace and usage blocks kept.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+fn sdp_ok[T](result : sql::SqlResult[T]) -> T {
+  match result {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("station doc put: " + e.message)
+  }
+}
+
+fn sdp_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("station doc put: " + what) }
+}
+
+fn sdp_s(s : String) -> base_codec::Json {
+  base_codec::json_str(s)
+}
+
+fn sdp_open(s : SqliteShell, name : String) -> sql::Sql {
+  s.seed_empty_account(name)
+  sdp_ok(store::open_account_db(s.sh, name)).db
+}
+
+fn sdp_total(db : sql::Sql) -> Int {
+  sql::col_int(sdp_ok(db.all("SELECT total_changes()"))[0], 0)
+}
+
+fn sdp_count(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> Int {
+  sql::col_int(sdp_ok(db.all(q, params~))[0], 0)
+}
+
+fn sdp_rows(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> String {
+  let out : Array[base_codec::Json] = []
+  for r in sdp_ok(db.all(q, params~)) { out.push(base_codec::json_arr(r)) }
+  base_codec::json_stringify(base_codec::json_arr(out))
+}
+
+fn sdp_overview(name : String, profile : String) -> String {
+  "{\"id\":\"st\",\"name\":\"" + name + "\",\"online\":true,\"profiles\":[{\"id\":\"" + profile + "\",\"name\":\"" + profile + "\"}],\"sharing\":\"all\"}"
+}
+
+/// A document past 4096 bytes, its row spilling onto overflow pages.
+fn sdp_big(tag : String) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("{\"tag\":\"" + tag + "\",\"days\":[")
+  for i in 0..<400 {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string("{\"day\":" + i.to_string() + ",\"tokens\":" + (i * 37).to_string() + "}")
+  }
+  sb.write_string("]}")
+  sb.to_string()
+}
+
+/// What each trigger of a moved row writes beside the station: a pace and a slot of the overview, a usage tag and
+/// a usage block, and no overview marked dirty.
+fn sdp_plant(db : sql::Sql, address : String) -> Unit {
+  let a = sdp_s(address)
+  let _ = sdp_ok(db.run("DELETE FROM pc_dirty", params=[]))
+  let _ = sdp_ok(db.run("INSERT OR IGNORE INTO profile_pace (address, etag, rev, from_hour, max_hour, max_quarter, body, updated_at) VALUES (?, 'e', 'r', 0, 0, 0, '{}', 1)", params=[a]))
+  let _ = sdp_ok(db.run("INSERT OR IGNORE INTO usage_block (address, scope, digest, body) VALUES (?, 'all', 'd1', '{}')", params=[a]))
+  let _ = sdp_ok(db.run("INSERT OR IGNORE INTO sync_tag (station, kind, etag, scope) VALUES (?, 'usage', 'u1', 'all')", params=[a]))
+}
+
+fn sdp_planted(db : sql::Sql, address : String, what : String) -> Unit {
+  let a = [sdp_s(address)]
+  sdp_must(sdp_count(db, "SELECT count(*) FROM pc_dirty", []) == 0, what + ": no overview marked dirty")
+  sdp_must(sdp_count(db, "SELECT count(*) FROM profile_pace WHERE address = ?", a) == 1, what + ": the pace kept")
+  sdp_must(sdp_count(db, "SELECT count(*) FROM usage_block WHERE address = ?", a) == 1, what + ": the usage block kept")
+  sdp_must(sdp_count(db, "SELECT count(*) FROM sync_tag WHERE station = ? AND kind = 'usage'", a) == 1, what + ": the usage tag kept")
+}
+
+fn sdp_occurrences(s : String, word : String) -> Int {
+  let mut n = 0
+  let mut i = 0
+  while i + word.length() <= s.length() {
+    if s.slice(i, i + word.length()) == word { n += 1 }
+    i += 1
+  }
+  n
+}
+
+test "station doc put real: one statement, guarded, never a replace" {
+  let put = store::sql_station_doc_put()
+  sdp_must(!put.contains("OR REPLACE"), "no replace: " + put)
+  sdp_must(put.contains(" ON CONFLICT(address, kind) DO UPDATE SET json = excluded.json, confirmed = excluded.confirmed WHERE station.json IS NOT excluded.json OR station.confirmed IS NOT excluded.confirmed"), "guarded: " + put)
+  sdp_must(sdp_occurrences(put, "ON CONFLICT") == 1, "one conflict clause: " + put)
+}
+
+test "station doc put real: a document written again the same writes nothing, by every writer" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = sdp_open(s, "station-doc-same")
+  let docs = [
+    ("overview", sdp_overview("one", "p1"), Some(1L)),
+    ("usage", sdp_big("usage"), Some(2L)),
+    ("usage_index", "{\"days\":[\"2026-12-18\"],\"blocks\":[\"d1\"]}", None),
+    ("skills", "{\"skills\":[\"a\",\"b\"]}", Some(3L)),
+    ("big", sdp_big("big"), None),
+  ]
+  // (each kind a station of its own: a whole usage written lets go of the station's usage days, its index among them)
+  for d in docs {
+    let (kind, json, confirmed) = d
+    let st = "st-" + kind
+    sdp_ok(store::upsert_station_doc(db, st, kind, json, confirmed~))
+    sdp_plant(db, st)
+    let _ = sdp_ok(db.run("INSERT OR IGNORE INTO sync_tag (station, kind, etag, scope) VALUES (?, ?, 'k1', 'all')", params=[sdp_s(st), sdp_s(kind)]))
+  }
+  let _ = sdp_ok(db.run("DELETE FROM pc_dirty", params=[]))
+  for d in docs {
+    let (kind, json, confirmed) = d
+    let st = "st-" + kind
+    let t0 = sdp_total(db)
+    let n = sdp_ok(db.run_typed(store::sql_station_doc_put(), [sql::SqlParam::Text(st), sql::SqlParam::Text(kind), sql::SqlParam::Text(json), match confirmed { Some(c) => sql::SqlParam::Int64(c); None => sql::SqlParam::Null }]))
+    sdp_must(n == 0, kind + ": the statement changes no row, " + n.to_string())
+    sdp_ok(store::upsert_station_doc(db, st, kind, json, confirmed~))
+    sdp_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      store::upsert_station_doc_in_burst(b, st, kind, json, confirmed~)
+    }))
+    let tag = if kind == "usage" { ("u1", "all") } else { ("k1", "all") }
+    sdp_ok(store::upsert_station_doc_with_tag(db, st, kind, json, confirmed~, tag=Some(tag)))
+    sdp_must(sdp_total(db) - t0 == 0, kind + ": written the same by each writer, " + (sdp_total(db) - t0).to_string() + " rows")
+    sdp_planted(db, st, kind)
+  }
+  db.close()
+  s.dispose()
+}
+
+test "station doc put real: an overview that moved makes its parts again in place and keeps its pace" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = sdp_open(s, "station-doc-overview")
+  let a = [sdp_s("st")]
+  sdp_ok(store::upsert_station_doc(db, "st", "overview", sdp_overview("one", "p1"), confirmed=Some(1L)))
+  for made in [0, 1] {
+    if made == 1 {
+      // (a row the split writer once wrote keeps its `made` as another writer writes it whole)
+      let _ = sdp_ok(db.run("UPDATE station SET made = 1 WHERE address = 'st' AND kind = 'overview'", params=[]))
+    }
+    sdp_plant(db, "st")
+    let _ = sdp_ok(db.run("INSERT OR REPLACE INTO station_profile (address, ord, pid, json) VALUES ('st', 0, 'stale', '{}')", params=[]))
+    let hot = sdp_rows(db, "SELECT part, row, brief FROM station_part WHERE address = ?", a)
+    let cold = sdp_rows(db, "SELECT profiles, profiled FROM station_part_profiles WHERE address = ?", a)
+    let name = "moved" + made.to_string()
+    let profile = "q" + made.to_string()
+    sdp_ok(store::upsert_station_doc(db, "st", "overview", sdp_overview(name, profile), confirmed=Some(1L)))
+    let what = "made " + made.to_string()
+    sdp_must(sdp_count(db, "SELECT count(*) FROM station WHERE address = 'st' AND kind = 'overview' AND made IS ?", [if made == 1 { base_codec::json_int(1) } else { base_codec::json_null() }]) == 1, what + ": updated in place, made kept")
+    let hot_after = sdp_rows(db, "SELECT part, row, brief FROM station_part WHERE address = ?", a)
+    let cold_after = sdp_rows(db, "SELECT profiles, profiled FROM station_part_profiles WHERE address = ?", a)
+    sdp_must(hot_after != hot && hot_after.contains(name), what + ": the hot part made again, " + hot_after)
+    sdp_must(cold_after != cold && cold_after.contains(profile), what + ": the profiles' part made again, " + cold_after)
+    sdp_must(sdp_count(db, "SELECT count(*) FROM station_profile WHERE address = ?", a) == 0, what + ": the stale profile slot dropped")
+    sdp_must(sdp_count(db, "SELECT count(*) FROM pc_dirty WHERE address = ?", a) == 1, what + ": the overview marked dirty")
+    sdp_must(sdp_count(db, "SELECT count(*) FROM profile_pace WHERE address = ?", a) == 1, what + ": the pace kept")
+  }
+  db.close()
+  s.dispose()
+}
+
+test "station doc put real: a usage that moved lets go of its tag, a usage index keeps its blocks" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = sdp_open(s, "station-doc-usage")
+  let a = [sdp_s("st")]
+  sdp_ok(store::upsert_station_doc(db, "st", "usage", sdp_big("u0")))
+  sdp_ok(store::upsert_station_doc(db, "sx", "usage_index", "{\"days\":[1]}"))
+  sdp_plant(db, "st")
+  sdp_plant(db, "sx")
+  sdp_ok(store::upsert_station_doc(db, "st", "usage", sdp_big("u1")))
+  sdp_must(sdp_count(db, "SELECT count(*) FROM sync_tag WHERE station = ? AND kind = 'usage'", a) == 0, "a moved usage lets go of its tag")
+  sdp_ok(store::upsert_station_doc_with_tag(db, "st", "usage", sdp_big("u2"), tag=Some(("u2", "all"))))
+  sdp_must(sdp_rows(db, "SELECT etag FROM sync_tag WHERE station = ? AND kind = 'usage'", a) == "[[\"u2\"]]", "the new tag written with it")
+  sdp_must(sdp_rows(db, "SELECT json_extract(json, '$.tag') FROM station WHERE address = ? AND kind = 'usage'", a) == "[[\"u2\"]]", "the usage written")
+  let x = [sdp_s("sx")]
+  sdp_ok(store::upsert_station_doc(db, "sx", "usage_index", "{\"days\":[2]}"))
+  sdp_must(sdp_count(db, "SELECT count(*) FROM usage_block WHERE address = ?", x) == 1, "the usage index moved in place keeps its blocks")
+  sdp_ok(store::upsert_station_doc_with_tag(db, "sx", "usage_index", "{\"days\":[3]}", tag=Some(("i3", "all"))))
+  sdp_must(sdp_count(db, "SELECT count(*) FROM usage_block WHERE address = ?", x) == 1, "and with its tag")
+  sdp_must(sdp_rows(db, "SELECT json FROM station WHERE address = ? AND kind = 'usage_index'", x) == "[[\"{\\\"days\\\":[3]}\"]]", "the index written")
+  db.close()
+  s.dispose()
+}
+
+test "station doc put real: only confirmed moved is written in place" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = sdp_open(s, "station-doc-confirmed")
+  let put = store::sql_station_doc_put()
+  let row = fn(confirmed : sql::SqlParam) -> Array[sql::SqlParam] {
+    [sql::SqlParam::Text("st"), sql::SqlParam::Text("skills"), sql::SqlParam::Text("{\"a\":1}"), confirmed]
+  }
+  sdp_must(sdp_ok(db.run_typed(put, row(sql::SqlParam::Null))) == 1, "written")
+  sdp_must(sdp_ok(db.run_typed(put, row(sql::SqlParam::Null))) == 0, "NULL to NULL")
+  sdp_must(sdp_ok(db.run_typed(put, row(sql::SqlParam::Int64(5L)))) == 1, "NULL to 5")
+  sdp_must(sdp_rows(db, "SELECT json, confirmed FROM station WHERE address = 'st' AND kind = 'skills'", []) == "[[\"{\\\"a\\\":1}\",5]]", "confirmed moved, the text kept")
+  sdp_must(sdp_ok(db.run_typed(put, row(sql::SqlParam::Int64(5L)))) == 0, "5 to 5")
+  sdp_ok(store::upsert_station_doc(db, "st", "overview", sdp_overview("one", "p1"), confirmed=Some(1L)))
+  let _ = sdp_ok(db.run("DELETE FROM pc_dirty", params=[]))
+  sdp_ok(store::upsert_station_doc(db, "st", "overview", sdp_overview("one", "p1"), confirmed=Some(2L)))
+  sdp_must(sdp_rows(db, "SELECT confirmed FROM station WHERE address = 'st' AND kind = 'overview'", []) == "[[2]]", "an overview's confirmed moved")
+  sdp_must(sdp_count(db, "SELECT count(*) FROM pc_dirty", []) == 0, "its text the same marks it not dirty")
+  db.close()
+  s.dispose()
+}

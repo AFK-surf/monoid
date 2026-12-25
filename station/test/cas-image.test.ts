@@ -5,8 +5,9 @@ import { packAttachment, unpackAttachment } from "../src/replica/attachment.ts";
 import { pionBinary } from "../src/read/mb-reader.ts";
 
 import { png4k } from "./cas-png.ts";
+import { readerSkip } from "./prereq.ts";
 
-test("a 4K PNG round-trips through the Pion reader and supplies a WebP preview", {skip:!pionBinary()},async t => {
+test("a 4K PNG round-trips through the Pion reader and supplies a WebP preview", {skip: readerSkip(pionBinary(), "the reader (stillfail-pion)")},async t => {
   const png = png4k();
   const packed = await packAttachment(png);
   const baseline = Math.min(png.length,zstdCompressSync(png).length);
@@ -23,7 +24,7 @@ test("a 4K PNG round-trips through the Pion reader and supplies a WebP preview",
   await assert.rejects(unpackAttachment(packed.bytes,{...packed.meta,origSha256:"0".repeat(64)}));
 });
 
-test("the reader accepts exactly 16 MiB of PNG or PDF over bounded lines", { skip: !pionBinary() }, async t => {
+test("the reader accepts exactly 16 MiB of PNG or PDF over bounded lines", { skip: readerSkip(pionBinary(), "the reader (stillfail-pion)")}, async t => {
   const size = 16 * 1024 * 1024;
   const png = png4k();
   const chunk = Buffer.alloc(size - png.length);

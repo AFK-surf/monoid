@@ -1,0 +1,643 @@
+// Personal full-year usage recap cross-station projection (`usageRecap` topic).
+// Merges per-station `GET /usage/recap?year=<Y>&tz=<min>` responses into a compact `UsageRecapView`
+// (~2-3 KB, well under the 32 KB topic-bytes ceiling).
+
+import "base_codec"
+import "core_bus"
+import "i18n"
+
+pub struct UsageRecapSource {
+  pub station : String
+  pub online : Bool
+  pub doc : Option[base_codec::Json]
+  pub refused_404 : Bool
+  pub failed : Bool
+  pub loading : Bool
+}
+
+struct RecapModelBucket {
+  title : String
+  mut cost_nano : Int64
+  mut priced : Bool
+  mut unpriced : Bool
+  mut calls : Double
+  mut tokens : Double
+}
+
+struct RecapChatBucket {
+  title : String
+  mut cost_nano : Int64
+  mut priced : Bool
+  mut unpriced : Bool
+  mut calls : Double
+  mut tokens : Double
+}
+
+fn urv_is_leap(year : Int) -> Bool {
+  (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+}
+
+fn urv_days_in_month(year : Int, month : Int) -> Int {
+  match month {
+    1 | 3 | 5 | 7 | 8 | 10 | 12 => 31
+    4 | 6 | 9 | 11 => 30
+    2 => if urv_is_leap(year) { 29 } else { 28 }
+    _ => 30
+  }
+}
+
+/// Howard Hinnant's civil-to-days algorithm (days since 1970-01-01).
+fn urv_days_from_civil(year : Int, month : Int, day : Int) -> Int64 {
+  let y = (if month <= 2 { year - 1 } else { year }).to_int64()
+  let era = if y >= 0L { y / 400L } else { (y - 399L) / 400L }
+  let yoe = y - era * 400L
+  let m = month.to_int64()
+  let d = day.to_int64()
+  let doy = (153L * (if m > 2L { m - 3L } else { m + 9L }) + 2L) / 5L + d - 1L
+  let doe = yoe * 365L + yoe / 4L - yoe / 100L + doy
+  era * 146097L + doe - 719468L
+}
+
+/// 0=Sun .. 6=Sat (1970-01-01 was Thursday = 4).
+fn urv_weekday(year : Int, month : Int, day : Int) -> Int {
+  let days = urv_days_from_civil(year, month, day)
+  let r = (days + 4L) % 7L
+  (if r < 0L { r + 7L } else { r }).to_int()
+}
+
+fn urv_parse_4digits(s : String, start : Int) -> Int {
+  if start < 0 || start + 4 > s.length() {
+    return 0
+  }
+  uv_parse_2digits(s, start) * 100 + uv_parse_2digits(s, start + 2)
+}
+
+fn urv_day_of_year_index(year : Int, day_str : String) -> Int {
+  if day_str.length() < 10 {
+    return -1
+  }
+  let y = urv_parse_4digits(day_str, 0)
+  if y != year {
+    return -1
+  }
+  let m = uv_parse_2digits(day_str, 5)
+  let d = uv_parse_2digits(day_str, 8)
+  if m < 1 || m > 12 || d < 1 || d > urv_days_in_month(year, m) {
+    return -1
+  }
+  let mut idx = d - 1
+  for mm in 1..<m {
+    idx += urv_days_in_month(year, mm)
+  }
+  idx
+}
+
+fn urv_month_of_day_index(year : Int, idx : Int) -> Int {
+  let mut rem = idx
+  for m in 1..<13 {
+    let dim = urv_days_in_month(year, m)
+    if rem < dim {
+      return m - 1
+    }
+    rem -= dim
+  }
+  11
+}
+
+fn urv_day_label_of_index(year : Int, idx : Int) -> String {
+  let mut rem = idx
+  for m in 1..<13 {
+    let dim = urv_days_in_month(year, m)
+    if rem < dim {
+      return m.to_string() + "/" + (rem + 1).to_string()
+    }
+    rem -= dim
+  }
+  "12/31"
+}
+
+fn urv_nano(dollars : Double) -> Int64 {
+  if dollars <= 0.0 || (dollars - dollars) != 0.0 {
+    return 0L
+  }
+  let scaled = dollars * 1000000000.0
+  (scaled + 0.5).floor().to_int64()
+}
+
+fn urv_dollars(nano : Int64) -> Double {
+  nano.to_double() / 1000000000.0
+}
+
+fn urv_clamp_share(v : Double) -> Double {
+  if v <= 0.0 || (v - v) != 0.0 {
+    return 0.0
+  }
+  if v >= 1.0 {
+    return 1.0
+  }
+  v
+}
+
+fn urv_round3(v : Double) -> Double {
+  if v <= 0.0 || (v - v) != 0.0 {
+    return 0.0
+  }
+  if v >= 1.0 {
+    return 1.0
+  }
+  let r = (v * 1000.0 + 0.5).floor() / 1000.0
+  if r > 1.0 { 1.0 } else { r }
+}
+
+fn urv_tokens_text(lang : String, n : Double) -> String {
+  if (n - n) != 0.0 || n <= 0.0 {
+    return ""
+  }
+  let code = i18n::normalize_lang(lang)
+  if code == "en" && n >= 1000000000000.0 {
+    let t = n / 1000000000000.0
+    if t >= 10.0 {
+      return (t + 0.5).floor().to_int64().to_string() + "T"
+    }
+    let tenths = (t * 10.0 + 0.5).floor().to_int64()
+    if tenths % 10L == 0L {
+      return (tenths / 10L).to_string() + "T"
+    }
+    return (tenths / 10L).to_string() + "." + (tenths % 10L).to_string() + "T"
+  }
+  usage_count_in(lang, n)
+}
+
+fn urv_calls_text(lang : String, calls : Double) -> String {
+  if (calls - calls) != 0.0 || calls <= 0.0 {
+    return ""
+  }
+  i18n::tr(lang, "core-views.usage.tile.calls_value", [("n", usage_count_in(lang, calls))])
+}
+
+fn urv_cost_text(cost_nano : Int64, priced : Bool, unpriced : Bool) -> String {
+  if !priced {
+    return ""
+  }
+  let money = usage_money(urv_dollars(cost_nano))
+  if unpriced { "≥" + money } else { money }
+}
+
+fn urv_cmp_desc_i64(a : Int64, b : Int64) -> Int {
+  if a > b { -1 } else if a < b { 1 } else { 0 }
+}
+
+fn urv_cmp_desc_f64(a : Double, b : Double) -> Int {
+  if a > b { -1 } else if a < b { 1 } else { 0 }
+}
+
+fn urv_sort_models(items : Array[RecapModelBucket]) -> Unit {
+  let n = items.length()
+  for i in 1..<n {
+    let cur = items[i]
+    let mut j = i - 1
+    while j >= 0 {
+      let prev = items[j]
+      let mut cmp = urv_cmp_desc_f64(cur.tokens, prev.tokens)
+      if cmp == 0 { cmp = urv_cmp_desc_f64(cur.calls, prev.calls) }
+      if cmp == 0 { cmp = urv_cmp_desc_i64(cur.cost_nano, prev.cost_nano) }
+      if cmp == 0 { cmp = if cur.title < prev.title { -1 } else if cur.title > prev.title { 1 } else { 0 } }
+      if cmp < 0 {
+        items[j + 1] = prev
+        j -= 1
+      } else {
+        break
+      }
+    }
+    items[j + 1] = cur
+  }
+}
+
+fn urv_sort_chats(items : Array[RecapChatBucket]) -> Unit {
+  let n = items.length()
+  for i in 1..<n {
+    let cur = items[i]
+    let mut j = i - 1
+    while j >= 0 {
+      let prev = items[j]
+      let mut cmp = urv_cmp_desc_i64(cur.cost_nano, prev.cost_nano)
+      if cmp == 0 { cmp = urv_cmp_desc_f64(cur.tokens, prev.tokens) }
+      if cmp == 0 { cmp = urv_cmp_desc_f64(cur.calls, prev.calls) }
+      if cmp == 0 { cmp = if cur.title < prev.title { -1 } else if cur.title > prev.title { 1 } else { 0 } }
+      if cmp < 0 {
+        items[j + 1] = prev
+        j -= 1
+      } else {
+        break
+      }
+    }
+    items[j + 1] = cur
+  }
+}
+
+fn urv_valid_prompt_min(v : Option[Double]) -> Option[Int] {
+  match v {
+    Some(n) => {
+      if (n - n) != 0.0 || n < 0.0 || n > 1439.0 || n.floor() != n {
+        None
+      } else {
+        Some(n.to_int())
+      }
+    }
+    None => None
+  }
+}
+
+/// Shift local minutes since midnight so 05:00 -> 0 (earliest) and next-day 04:59 -> 1439 (latest).
+fn urv_prompt_shift(min : Int) -> Int {
+  (min + 1140) % 1440
+}
+
+fn urv_prompt_unshift(shifted : Int) -> Int {
+  (shifted + 300) % 1440
+}
+
+fn urv_format_hhmm(min : Int) -> String {
+  uv_two(min / 60) + ":" + uv_two(min % 60)
+}
+
+/// Aggregate per-station `GET /usage/recap` payloads into the year.
+pub fn usage_recap_view(
+  sources : Array[UsageRecapSource],
+  year : Int,
+  now_ms : Int64,
+  utc_offset_min : Int,
+  lang : String,
+) -> core_bus::TypedUsageRecapView {
+  let y = if year >= 2000 && year <= 2100 { year } else { 2026 }
+  let year_days = if urv_is_leap(y) { 366 } else { 365 }
+  let start_day = uv_four(y) + "-01-01"
+  let dec31 = uv_four(y) + "-12-31"
+  let start_ms = urv_days_from_civil(y, 1, 1) * 86400000L - utc_offset_min.to_int64() * 60000L
+  let start_weekday = urv_weekday(y, 1, 1)
+
+  let today_local = usage_local_day(now_ms, utc_offset_min)
+  let mut max_data_day = ""
+  for i in 0..<sources.length() {
+    match sources[i].doc {
+      Some(doc) => {
+        for d in cj_arr(doc, "days") {
+          match d {
+            base_codec::Json::Arr(parts) if parts.length() >= 1 => match parts[0] {
+              base_codec::Json::Str(day_s) if day_s >= start_day && day_s <= dec31 => {
+                if day_s > max_data_day {
+                  max_data_day = day_s
+                }
+              }
+              _ => ()
+            }
+            _ => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  let (end_day, ends_today) = if today_local >= start_day {
+    if today_local <= dec31 {
+      (today_local, true)
+    } else {
+      (dec31, false)
+    }
+  } else if max_data_day != "" {
+    (max_data_day, false)
+  } else {
+    (dec31, false)
+  }
+  let end_idx_raw = urv_day_of_year_index(y, end_day)
+  let num_days = if end_idx_raw >= 0 && end_idx_raw < year_days { end_idx_raw + 1 } else { year_days }
+
+  let day_cost_nano : Array[Int64] = Array::make(num_days, 0L)
+  let day_calls : Array[Double] = Array::make(num_days, 0.0)
+  let day_priced : Array[Bool] = Array::make(num_days, false)
+
+  let mut tot_cost_nano : Int64 = 0L
+  let mut tot_priced = false
+  let mut tot_unpriced = false
+  let mut tot_calls : Double = 0.0
+  let mut tot_tokens : Double = 0.0
+
+  let models_map : Map[String, RecapModelBucket] = Map::new()
+  let model_keys : Array[String] = []
+  let chats_map : Map[String, RecapChatBucket] = Map::new()
+  let chat_keys : Array[String] = []
+
+  let mut reading = false
+  let mut partial = false
+  let mut earliest_shifted = -1
+  let mut latest_shifted = -1
+
+  for i in 0..<sources.length() {
+    let src = sources[i]
+    if src.refused_404 || src.failed {
+      partial = true
+    }
+    if src.online && src.loading {
+      reading = true
+    }
+    match src.doc {
+      None => {
+        if !src.online {
+          partial = true
+        }
+      }
+      Some(doc) => {
+        let doc_reading = cj_true(doc, "reading")
+        if doc_reading {
+          if src.online && !src.refused_404 && !src.failed {
+            reading = true
+          } else {
+            partial = true
+            continue
+          }
+        }
+        match cj_num(doc, "detailSince") {
+          Some(ds) if ds.to_int64() > start_ms => partial = true
+          _ => ()
+        }
+        match urv_valid_prompt_min(cj_num(doc, "earliestPromptMin")) {
+          Some(em) => {
+            let sh = urv_prompt_shift(em)
+            if earliest_shifted < 0 || sh < earliest_shifted {
+              earliest_shifted = sh
+            }
+          }
+          None => ()
+        }
+        match urv_valid_prompt_min(cj_num(doc, "latestPromptMin")) {
+          Some(lm) => {
+            let sh = urv_prompt_shift(lm)
+            if latest_shifted < 0 || sh > latest_shifted {
+              latest_shifted = sh
+            }
+          }
+          None => ()
+        }
+        let tot = cj_at(doc, "total")
+        if cj_is_obj(tot) {
+          let c_nano = urv_nano(cj_num(tot, "cost").unwrap_or(0.0))
+          let p = cj_true(tot, "priced")
+          let u = cj_true(tot, "unpriced")
+          let calls = cj_num(tot, "calls").unwrap_or(0.0)
+          let inp = cj_num(tot, "input").unwrap_or(0.0)
+          let cr = cj_num(tot, "cacheRead").unwrap_or(0.0)
+          let cw = cj_num(tot, "cacheWrite").unwrap_or(0.0)
+          let out = cj_num(tot, "output").unwrap_or(0.0)
+          tot_cost_nano += c_nano
+          if p { tot_priced = true }
+          if u { tot_unpriced = true }
+          tot_calls += calls
+          tot_tokens += inp + cr + cw + out
+        }
+        for d in cj_arr(doc, "days") {
+          match d {
+            base_codec::Json::Arr(parts) if parts.length() >= 5 => {
+              let day_s = match parts[0] { base_codec::Json::Str(s) => s; _ => "" }
+              let idx = urv_day_of_year_index(y, day_s)
+              if idx >= 0 && idx < num_days {
+                let c_nano = match parts[1] { base_codec::Json::Num(n, _) => urv_nano(n); _ => 0L }
+                let calls = match parts[2] { base_codec::Json::Num(n, _) => n; _ => 0.0 }
+                let priced_flag = match parts[4] { base_codec::Json::Num(n, _) => n > 0.0; base_codec::Json::Bool(b) => b; _ => false }
+                day_cost_nano[idx] = day_cost_nano[idx] + c_nano
+                day_calls[idx] = day_calls[idx] + calls
+                if priced_flag {
+                  day_priced[idx] = true
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+        for m in cj_arr(doc, "models") {
+          let raw = cj_string(m, "model").unwrap_or("")
+          if raw == "" {
+            continue
+          }
+          let mk = model_key(raw)
+          let title = model_name(raw, lang)
+          let c_nano = urv_nano(cj_num(m, "cost").unwrap_or(0.0))
+          let p = cj_true(m, "priced")
+          let u = cj_true(m, "unpriced")
+          let calls = cj_num(m, "calls").unwrap_or(0.0)
+          let tokens = cj_num(m, "tokens").unwrap_or(0.0)
+          match models_map.get(mk) {
+            Some(b) => {
+              b.cost_nano += c_nano
+              if p { b.priced = true }
+              if u { b.unpriced = true }
+              b.calls += calls
+              b.tokens += tokens
+            }
+            None => {
+              models_map.set(mk, RecapModelBucket::{ title, cost_nano: c_nano, priced: p, unpriced: u, calls, tokens })
+              model_keys.push(mk)
+            }
+          }
+        }
+        for ch in cj_arr(doc, "chats") {
+          let title = cj_string(ch, "title").unwrap_or("")
+          if title == "" {
+            continue
+          }
+          let tid = match cj_num(ch, "thread") { Some(n) => n.to_int64().to_string(); None => title }
+          let ck = src.station + "/" + tid
+          let c_nano = urv_nano(cj_num(ch, "cost").unwrap_or(0.0))
+          let p = cj_true(ch, "priced")
+          let u = cj_true(ch, "unpriced")
+          let calls = cj_num(ch, "calls").unwrap_or(0.0)
+          let tokens = cj_num(ch, "tokens").unwrap_or(0.0)
+          match chats_map.get(ck) {
+            Some(b) => {
+              b.cost_nano += c_nano
+              if p { b.priced = true }
+              if u { b.unpriced = true }
+              b.calls += calls
+              b.tokens += tokens
+            }
+            None => {
+              chats_map.set(ck, RecapChatBucket::{ title, cost_nano: c_nano, priced: p, unpriced: u, calls, tokens })
+              chat_keys.push(ck)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  let mut active_days = 0
+  let mut cur_streak = 0
+  let mut streak_days = 0
+  let mut busiest_idx = -1
+  let mut busiest_cost_nano : Int64 = -1L
+  let mut busiest_calls : Double = -1.0
+  let mut max_day_metric : Double = 0.0
+  let mut max_day_calls : Double = 0.0
+  let use_cost_metric = tot_cost_nano > 0L
+
+  let month_totals : Array[Double] = Array::make(12, 0.0)
+  let month_active : Array[Bool] = Array::make(12, false)
+
+  for idx in 0..<num_days {
+    let active = day_cost_nano[idx] > 0L || day_calls[idx] > 0.0
+    if active {
+      active_days += 1
+      cur_streak += 1
+      if cur_streak > streak_days {
+        streak_days = cur_streak
+      }
+      if day_cost_nano[idx] > busiest_cost_nano || (day_cost_nano[idx] == busiest_cost_nano && day_calls[idx] > busiest_calls) {
+        busiest_idx = idx
+        busiest_cost_nano = day_cost_nano[idx]
+        busiest_calls = day_calls[idx]
+      }
+      if day_calls[idx] > max_day_calls {
+        max_day_calls = day_calls[idx]
+      }
+      let metric = if use_cost_metric { urv_dollars(day_cost_nano[idx]) } else { day_calls[idx] }
+      if metric > max_day_metric {
+        max_day_metric = metric
+      }
+      let mi = urv_month_of_day_index(y, idx)
+      month_active[mi] = true
+      month_totals[mi] = month_totals[mi] + metric
+    } else {
+      cur_streak = 0
+    }
+  }
+
+  let daily_bars : Array[Double] = []
+  for idx in 0..<num_days {
+    let active = day_cost_nano[idx] > 0L || day_calls[idx] > 0.0
+    let bar = if !active {
+      0.0
+    } else if use_cost_metric && day_cost_nano[idx] == 0L {
+      let scaled = if max_day_calls > 0.0 { (day_calls[idx] / max_day_calls) * 0.25 } else { 0.05 }
+      urv_round3(if scaled > 0.05 { scaled } else { 0.05 })
+    } else if max_day_metric <= 0.0 {
+      0.05
+    } else {
+      let metric = if use_cost_metric { urv_dollars(day_cost_nano[idx]) } else { day_calls[idx] }
+      let v = urv_round3(metric / max_day_metric)
+      if v < 0.05 { 0.05 } else { v }
+    }
+    daily_bars.push(bar)
+  }
+
+  let mut max_month : Double = 0.0
+  for m in 0..<12 {
+    if month_totals[m] > max_month {
+      max_month = month_totals[m]
+    }
+  }
+  let monthly_bars : Array[Double] = []
+  for m in 0..<12 {
+    let v = if !month_active[m] {
+      0.0
+    } else if max_month > 0.0 && month_totals[m] > 0.0 {
+      let r = urv_round3(month_totals[m] / max_month)
+      if r < 0.05 { 0.05 } else { r }
+    } else {
+      0.05
+    }
+    monthly_bars.push(v)
+  }
+
+  let (busiest_label, busiest_value) = if busiest_idx >= 0 {
+    let lbl = urv_day_label_of_index(y, busiest_idx)
+    let bval = if day_priced[busiest_idx] && day_cost_nano[busiest_idx] > 0L {
+      usage_money(urv_dollars(day_cost_nano[busiest_idx]))
+    } else {
+      urv_calls_text(lang, day_calls[busiest_idx])
+    }
+    (lbl, bval)
+  } else {
+    ("", "")
+  }
+
+  let model_list : Array[RecapModelBucket] = []
+  for i in 0..<model_keys.length() {
+    match models_map.get(model_keys[i]) {
+      Some(b) => model_list.push(b)
+      None => ()
+    }
+  }
+  urv_sort_models(model_list)
+  let mut tot_model_tokens : Double = 0.0
+  let mut tot_model_calls : Double = 0.0
+  for i in 0..<model_list.length() {
+    tot_model_tokens += model_list[i].tokens
+    tot_model_calls += model_list[i].calls
+  }
+  let denom_tokens = if tot_tokens >= tot_model_tokens { tot_tokens } else { tot_model_tokens }
+  let denom_calls = if tot_calls >= tot_model_calls { tot_calls } else { tot_model_calls }
+  let models_arr : Array[core_bus::TypedRecapModel] = []
+  let m_limit = if model_list.length() < 5 { model_list.length() } else { 5 }
+  for i in 0..<m_limit {
+    let m = model_list[i]
+    let share = if denom_tokens > 0.0 {
+      urv_clamp_share(m.tokens / denom_tokens)
+    } else if denom_calls > 0.0 {
+      urv_clamp_share(m.calls / denom_calls)
+    } else if tot_cost_nano > 0L {
+      urv_clamp_share(m.cost_nano.to_double() / tot_cost_nano.to_double())
+    } else {
+      0.0
+    }
+    models_arr.push(core_bus::TypedRecapModel::{
+      title: m.title,
+      share,
+      cost_text: urv_cost_text(m.cost_nano, m.priced, m.unpriced),
+      tokens_text: urv_tokens_text(lang, m.tokens),
+    })
+  }
+
+  let chat_list : Array[RecapChatBucket] = []
+  for i in 0..<chat_keys.length() {
+    match chats_map.get(chat_keys[i]) {
+      Some(b) => chat_list.push(b)
+      None => ()
+    }
+  }
+  urv_sort_chats(chat_list)
+  let chats_arr : Array[core_bus::TypedRecapChat] = []
+  let c_limit = if chat_list.length() < 3 { chat_list.length() } else { 3 }
+  for i in 0..<c_limit {
+    let ch = chat_list[i]
+    let c_text = urv_cost_text(ch.cost_nano, ch.priced, ch.unpriced)
+    let t_text = urv_tokens_text(lang, ch.tokens)
+    let v_text = if c_text != "" { c_text } else if ch.tokens > 0.0 { t_text } else { urv_calls_text(lang, ch.calls) }
+    chats_arr.push(core_bus::TypedRecapChat::{ title: ch.title, value_text: v_text, tokens_text: t_text, cost_text: c_text })
+  }
+
+  let empty = tot_calls <= 0.0 && tot_cost_nano <= 0L && tot_tokens <= 0.0
+  let prompt = fn(shifted : Int) -> Option[String] { if shifted >= 0 { Some(urv_format_hhmm(urv_prompt_unshift(shifted))) } else { None } }
+  core_bus::TypedUsageRecapView::{
+    year: y,
+    start_day,
+    end_day,
+    start_weekday,
+    year_days,
+    ends_today,
+    cost_text: urv_cost_text(tot_cost_nano, tot_priced, tot_unpriced),
+    calls_text: urv_calls_text(lang, tot_calls),
+    tokens_text: urv_tokens_text(lang, tot_tokens),
+    active_days,
+    streak_days,
+    busiest_label,
+    busiest_value,
+    earliest_prompt: prompt(earliest_shifted),
+    latest_prompt: prompt(latest_shifted),
+    daily_bars: core_bus::Rows::of(daily_bars),
+    monthly_bars: core_bus::Rows::of(monthly_bars),
+    models: core_bus::Rows::of(models_arr),
+    top_chats: core_bus::Rows::of(chats_arr),
+    reading,
+    partial,
+    empty,
+  }
+}

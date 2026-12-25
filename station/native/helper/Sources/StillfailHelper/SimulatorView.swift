@@ -42,6 +42,7 @@ final class SimulatorView: ScreenView {
   var rotationTurn = 0
   var rotationPool: CVPixelBufferPool?
   var rotationSize = (0, 0)
+  var rotationFormat: OSType = 0
   /// When a button of the device last went down (`hid`), until it comes up.
   var buttonDown: ContinuousClock.Instant?
   /// The ops posted, one after another.
@@ -205,7 +206,7 @@ final class SimulatorView: ScreenView {
   }
 
   /// The picture (the part asked of it) fitted into the view's bounds, in a buffer of the view's own: NV12 for the
-  /// video's encoder, BGRA for a JPEG; and the part it shows. On the capture's queue.
+  /// video's encoder, BGRA for a JPEG or HEVC 4:4:4; and the part it shows. On the capture's queue.
   func scaled(_ source: CVPixelBuffer) -> (CVPixelBuffer, [Double]?)? {
     scaling.lock()
     let (limits, region, turn) = (self.limits, limitsPart, self.turn)
@@ -239,9 +240,10 @@ final class SimulatorView: ScreenView {
     }
     let w = CVPixelBufferGetWidth(picture), h = CVPixelBufferGetHeight(picture)
     let size = turn % 2 == 1 ? (h, w) : (w, h)
-    if rotationPool == nil || rotationSize != size {
+    let format = CVPixelBufferGetPixelFormatType(picture)
+    if rotationPool == nil || rotationSize != size || rotationFormat != format {
       let attributes: [CFString: Any] = [
-        kCVPixelBufferPixelFormatTypeKey: CVPixelBufferGetPixelFormatType(picture),
+        kCVPixelBufferPixelFormatTypeKey: format,
         kCVPixelBufferWidthKey: size.0,
         kCVPixelBufferHeightKey: size.1,
         kCVPixelBufferIOSurfacePropertiesKey: [:] as [CFString: Any],
@@ -249,6 +251,7 @@ final class SimulatorView: ScreenView {
       rotationPool = nil
       CVPixelBufferPoolCreate(nil, nil, attributes as CFDictionary, &rotationPool)
       rotationSize = size
+      rotationFormat = format
     }
     guard let rotation, let rotationPool else { return nil }
     var made: CVPixelBuffer?
@@ -583,7 +586,7 @@ final class SimulatorView: ScreenView {
       reading.readabilityHandler = nil
       guard process.isRunning else { return }
       process.terminate()
-      DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) {
+      Deadlines.queue.asyncAfter(deadline: .now() + 0.5) {
         if process.isRunning { kill(process.processIdentifier, SIGKILL) }
       }
     }
@@ -603,7 +606,7 @@ final class SimulatorView: ScreenView {
       reading.readabilityHandler = nil
       return nil
     }
-    DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer)
+    Deadlines.queue.asyncAfter(deadline: .now() + timeout, execute: timer)
     return await withTaskCancellationHandler {
       await withCheckedContinuation { waited.attach($0) }
     } onCancel: {
@@ -619,14 +622,14 @@ final class SimulatorView: ScreenView {
     if HIDInjector.usesDTUHID {
       // (CoreDevice's own devicectl: Xcode's, as its simctl, is a script that may first run `xcodebuild -runFirstLaunch`, which
       // waits for an administrator's password nobody at this view can give)
-      let copied = await piped(text, "/Library/Developer/PrivateFrameworks/CoreDevice.framework/Versions/A/Resources/bin/devicectl", ["device", "pasteboard", "copy", "--device", udid, "--timeout", "5", "--quiet"])
+      let copied = await Self.piped(text, "/Library/Developer/PrivateFrameworks/CoreDevice.framework/Versions/A/Resources/bin/devicectl", ["device", "pasteboard", "copy", "--device", udid, "--timeout", "5", "--quiet"])
       if copied { return true }
     }
-    return await piped(text, "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/Resources/bin/simctl", ["pbcopy", udid])
+    return await Self.piped(text, "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/Resources/bin/simctl", ["pbcopy", udid])
   }
 
-  /// `file` run with `text` on its stdin; whether it succeeded. Ended after a while: a person's next keys wait on it.
-  private func piped(_ text: String, _ file: String, _ arguments: [String]) async -> Bool {
+  /// `file` run with `text` on its stdin; whether it succeeded. Ended after `limit`: a person's next keys wait on it.
+  static func piped(_ text: String, _ file: String, _ arguments: [String], limit: TimeInterval = 8) async -> Bool {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: file)
     process.arguments = arguments
@@ -634,16 +637,29 @@ final class SimulatorView: ScreenView {
     process.standardInput = input
     process.standardOutput = FileHandle.nullDevice
     process.standardError = FileHandle.nullDevice
+    let timer = DispatchWorkItem { if process.isRunning { process.terminate() } }
     return await withCheckedContinuation { done in
-      process.terminationHandler = { done.resume(returning: $0.terminationStatus == 0) }
+      process.terminationHandler = {
+        // (cancelled, the timer does nothing at its time; the queue still keeps it, and the process with it, until then. The
+        // handler is let go of here: it holds the timer, which holds the process)
+        timer.cancel()
+        $0.terminationHandler = nil
+        done.resume(returning: $0.terminationStatus == 0)
+      }
       do {
         try process.run()
-        input.fileHandleForWriting.write(Data(text.utf8))
-        try? input.fileHandleForWriting.close()
-        DispatchQueue.global().asyncAfter(deadline: .now() + 8) { if process.isRunning { process.terminate() } }
       } catch {
         process.terminationHandler = nil
         done.resume(returning: false)
+        return
+      }
+      Deadlines.queue.asyncAfter(deadline: .now() + limit, execute: timer)
+      // In a thread of its own: more than the pipe holds waits until the program reads it, and here that would keep one of
+      // the few threads that every task shares (one a core), in the shared queue one of its own.
+      Thread.detachNewThread {
+        // (never `write(_:)`: to a program that is gone it throws an exception that Swift cannot catch, which ends this app)
+        try? input.fileHandleForWriting.write(contentsOf: Data(text.utf8))
+        try? input.fileHandleForWriting.close()
       }
     }
   }

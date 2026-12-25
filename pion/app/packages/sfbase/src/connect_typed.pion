@@ -1,0 +1,87 @@
+// What reads a text, a number, a flag or a list of a JSON tree for the views still made of one (`profile_typed.pion`,
+// `station_typed.pion`, `station_part_typed.pion`).
+
+import "codec"
+import "settings"
+
+fn ct_opt_text(v : Option[codec::Json], key : String) -> Option[String] {
+  match settings::field(v, key) {
+    Some(codec::Json::String(s)) => Some(s)
+    _ => Option::None
+  }
+}
+
+fn ct_finite_num(j : Option[codec::Json]) -> Option[Double] {
+  match j {
+    Some(codec::Json::Number(d, _)) if d == d && d - d == 0.0 => Some(if d == 0.0 { 0.0 } else { d })
+    _ => Option::None
+  }
+}
+
+fn ct_num(v : Option[codec::Json], key : String) -> Double {
+  ct_finite_num(settings::field(v, key)).unwrap_or(0.0)
+}
+
+fn ct_opt_int(v : Option[codec::Json], key : String) -> Option[Int] {
+  match ct_finite_num(settings::field(v, key)) {
+    Some(n) => Some(n.to_int())
+    Option::None => Option::None
+  }
+}
+
+fn ct_int(v : Option[codec::Json], key : String) -> Int {
+  ct_opt_int(v, key).unwrap_or(0)
+}
+
+fn ct_opt_i64(v : Option[codec::Json], key : String) -> Option[Int64] {
+  match ct_finite_num(settings::field(v, key)) {
+    Some(n) => Some(n.to_int64())
+    Option::None => Option::None
+  }
+}
+
+fn ct_i64(v : Option[codec::Json], key : String) -> Int64 {
+  ct_opt_i64(v, key).unwrap_or(0L)
+}
+
+fn ct_opt_bool(v : Option[codec::Json], key : String) -> Option[Bool] {
+  match settings::field(v, key) {
+    Some(codec::Json::True) => Some(true)
+    Some(codec::Json::False) => Some(false)
+    _ => Option::None
+  }
+}
+
+fn ct_is_obj(v : Option[codec::Json]) -> Bool {
+  v is Some(codec::Json::Object(_))
+}
+
+fn ct_strings_of(j : codec::Json) -> ImmArray[String] {
+  match j {
+    codec::Json::Array(rows) => {
+      let out : Array[String] = Array::with_capacity(rows.length())
+      for row in rows {
+        match row {
+          codec::Json::String(s) => out.push(s)
+          _ => ()
+        }
+      }
+      out.take_imm()
+    }
+    _ => [].take_imm()
+  }
+}
+
+fn ct_strings(v : Option[codec::Json], key : String) -> ImmArray[String] {
+  match settings::field(v, key) {
+    Some(j) => ct_strings_of(j)
+    Option::None => [].take_imm()
+  }
+}
+
+fn ct_opt_strings(v : Option[codec::Json], key : String) -> Option[ImmArray[String]] {
+  match settings::field(v, key) {
+    Some(j) if j is codec::Json::Array(_) => Some(ct_strings_of(j))
+    _ => Option::None
+  }
+}

@@ -1,0 +1,443 @@
+// What `core_gate perf` asks of the Pion core on a gate's database, each step a call of the real `store`, `views` and
+// `sync` functions on a shell whose SQLite is the gate's (`gate_sql.pion`), made anew for each as the core's host makes
+// one: a chat opened cold, the chat list's filters, a station's history, Slack sayings, a station's events applied,
+// writes that wait for one commit, a workspace's station alerts, physical writes, and a chat list kept by its snapshot.
+
+import "base_codec"
+import "effect"
+import "outbox"
+import "shell"
+import "sql"
+import "store"
+import "sync"
+import "views"
+import "wire"
+
+fn sql_err(e : shell::ShellError) -> String {
+  e.to_string()
+}
+
+/// A plain handle on `gs` (as a page's host opens one), its runtime with it.
+fn gate_db(gs : gate_session::GateSql) -> Result[(effect::Runtime, sql::Sql), String] {
+  let rt = effect::Runtime::new()
+  match sql::Sql::open(gate_shell(rt, gs), "real") {
+    sql::SqlResult::Ok(d) => Ok((rt, d))
+    sql::SqlResult::Err(e) => Err("open failed: " + sql_err(e))
+  }
+}
+
+/// `gs` opened as an account's database (`store::open_account_db`), made where it is not.
+fn gate_account_db(gs : gate_session::GateSql, name : String) -> Result[(effect::Runtime, sql::Sql), String] {
+  let rt = effect::Runtime::new()
+  match store::open_account_db(gate_shell(rt, gs), name, slack_read=Some(sync::slack_read_item)) {
+    sql::SqlResult::Ok(h) => Ok((rt, h.db))
+    sql::SqlResult::Err(e) => Err("open_account_db: " + sql_err(e))
+  }
+}
+
+/// A station transport every request of which is answered `{}` and every stream ended at once.
+fn noop_transport() -> sync::StationTransport {
+  sync::StationTransport::{
+    request_k: fn(_method : String, _path : String, _headers : Array[(String, String)], _body : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: "{}".to_bytes() }))
+    },
+    stream_k: fn(_path : String, _headers : Array[(String, String)], _on_chunk : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(()))
+    },
+  }
+}
+
+/// `gs` made the Pion core's (`store::open_account_db`) where it is not.
+fn op_init_pion_db(gs : gate_session::GateSql) -> Result[Unit, String] {
+  let _ = gate_account_db(gs, "real")?
+  Ok(())
+}
+
+/// A chat opened cold (`store::open_chat`), what it buffered flushed as one turn where `flush`: its entries.
+fn op_open_chat(gs : gate_session::GateSql, station : String, thread : Int, now : Int64, rows : Int, flush : Bool) -> Result[Int, String] {
+  let (_, db) = gate_db(gs)?
+  let md = store::MdStore::new(db, station)
+  match store::open_chat(md, thread, now, rows=rows) {
+    sql::SqlResult::Err(e) => Err("open_chat: " + sql_err(e))
+    sql::SqlResult::Ok(v) => {
+      if flush {
+        match md.flush_turn() {
+          sql::SqlResult::Err(e) => return Err("flush_turn: " + sql_err(e))
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
+      Ok(v.entries.length())
+    }
+  }
+}
+
+/// A chat list asked (`views::project_chats`): which, of a person's lists.
+struct ChatList {
+  unread : Bool
+  mine : Bool
+  project : Option[String]
+  unclassified : Bool
+  tag : Option[String]
+  group_by_project : Bool
+}
+
+fn chat_list() -> ChatList {
+  ChatList::{ unread: false, mine: false, project: None, unclassified: false, tag: None, group_by_project: false }
+}
+
+/// Each of `lists` made over `stations` in turn with one `RowsMemo`, as one subscription after another reads them.
+fn op_chats_filter(
+  gs : gate_session::GateSql,
+  stations : Array[Station],
+  me : String,
+  now : Int64,
+  tz_min : Int,
+  lang : String,
+  window : Int,
+  lists : Array[ChatList],
+) -> Result[Array[base_codec::Json], String] {
+  let (_, db) = gate_db(gs)?
+  let briefs : Array[views::StationBrief] = []
+  for s in stations {
+    briefs.push(views::StationBrief::{
+      address: s.address,
+      id: s.id,
+      name: s.name,
+      emoji: None,
+      icon: None,
+      online: true,
+      updating: false,
+      late: false,
+      offline_text: None,
+      reconnecting_text: None,
+      running: 0,
+    })
+  }
+  let memo = views::RowsMemo::new()
+  let marks = views::ViewerMarks::new(me)
+  let out : Array[base_codec::Json] = []
+  for l in lists {
+    let filter = views::ChatFilter::{
+      unread: l.unread,
+      project: l.project,
+      unclassified: l.unclassified,
+      tag: l.tag,
+      group_by_project: l.group_by_project,
+    }
+    match views::project_chats(
+      db,
+      WS,
+      briefs,
+      now,
+      memo,
+      marks,
+      window_limit=window,
+      mine_only=l.mine,
+      watching_only=false,
+      hidden_mode=0,
+      tz_offset_ms=tz_min.to_int64() * 60000L,
+      lang=lang,
+      filter=filter,
+    ) {
+      sql::SqlResult::Ok(v) => out.push(v)
+      sql::SqlResult::Err(e) => return Err("project_chats: " + sql_err(e))
+    }
+  }
+  Ok(out)
+}
+
+/// Multi-station organize candidates (`store::query_chat_organize_rows`): how many rows were returned.
+fn op_organize(gs : gate_session::GateSql, stations : Array[Station], include_classified : Bool, personal : Bool, limit : Int) -> Result[Int, String] {
+  let (_, db) = gate_db(gs)?
+  let addrs : Array[String] = []
+  for s in stations {
+    addrs.push(s.address)
+  }
+  match store::query_chat_organize_rows(db, addrs, include_classified, limit, personal~) {
+    sql::SqlResult::Ok(rows) => Ok(rows.length())
+    sql::SqlResult::Err(e) => Err("query_chat_organize_rows: " + sql_err(e))
+  }
+}
+
+/// A station's history read (`store`'s `history_reads.pion`), on a plain handle that has seen `thread_unread` and
+/// `chat_recent` made where they are (as a read-only open sees them, `schema.pion`).
+fn op_history(gs : gate_session::GateSql, what : String, station : String, n : Int, older : Bool) -> Result[Unit, String] {
+  let (_, db) = gate_db(gs)?
+  match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name IN ('thread_unread', 'chat_recent')") {
+    sql::SqlResult::Ok(rows) => if rows.length() == 2 { store::thread_unread_seen(db) }
+    sql::SqlResult::Err(_) => ()
+  }
+  if what == "threadIds" {
+    let _ = store::history_thread_ids(db, station, n, older)
+  } else if what == "threadsBehind" {
+    let _ = store::history_threads_behind(db, station, n)
+  } else if what == "threadLast" {
+    let _ = store::history_thread_last(db, station, n)
+  } else if what == "sessionKeys" {
+    let _ = store::history_session_keys(db, station, n, older)
+  } else if what == "entriesBatch" {
+    match store::history_entries_batch(db, station, [1, 2]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => return Err("history_entries_batch: " + sql_err(e))
+    }
+  } else if what == "threadPage" {
+    match store::history_thread_page(db, station, Some(9), 64) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => return Err("history_thread_page: " + sql_err(e))
+    }
+  } else if what == "sessionPage" {
+    match store::history_session_page(db, station, Some("k"), 32) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => return Err("history_session_page: " + sql_err(e))
+    }
+  } else if what == "numbersBelow" {
+    match store::history_entry_numbers_window_desc(db, station, 1, 600, 512) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => return Err("history_entry_numbers_window_desc: " + sql_err(e))
+    }
+  } else {
+    return Err("history: " + what)
+  }
+  Ok(())
+}
+
+/// A transcript's items written (what changed of them alone, as `putLog` writes them, `sync`'s `cc_elsewhere.pion`):
+/// whether what agents said in Slack moved.
+fn op_slack_put(gs : gate_session::GateSql, station : String, session : String, items : Array[(Int, base_codec::Json)]) -> Result[Bool, String] {
+  let (_, db) = gate_db(gs)?
+  let who_made = store::has_slack_who(db)
+  let b = sql::Burst::new(db)
+  let mut said = false
+  if items.length() > 0 {
+    let reads : Array[(Int, store::SlackRead)] = []
+    for it in items {
+      reads.push((it.0, sync::slack_read_item(it.0, it.1)))
+    }
+    match store::read_slack_said(b, station, session, reads, who_made) {
+      sql::SqlResult::Ok(v) => said = v
+      sql::SqlResult::Err(e) => {
+        b.rollback()
+        return Err(sql_err(e))
+      }
+    }
+  }
+  match b.commit() {
+    sql::SqlResult::Ok(_) => Ok(said)
+    sql::SqlResult::Err(e) => Err(sql_err(e))
+  }
+}
+
+/// What a session's agent said in Slack (`store::slack_said_of`): how many.
+fn op_slack_said(gs : gate_session::GateSql, station : String, session : String) -> Result[Int, String] {
+  let (_, db) = gate_db(gs)?
+  let _ = store::has_slack_who(db)
+  Ok(store::slack_said_of(db, station, session).length())
+}
+
+/// The Slack names a station's agents met (`store::slack_names`): how many.
+fn op_slack_names(gs : gate_session::GateSql, station : String) -> Result[Int, String] {
+  let (_, db) = gate_db(gs)?
+  let who_made = store::has_slack_who(db)
+  Ok(store::slack_names(db, station, who_made).length())
+}
+
+/// Each batch of a station's stream (SSE text) applied as its events come (`StationEvents::apply_sse_batch`): whether
+/// each applied, and the stream's last event id after.
+fn op_sse_apply(gs : gate_session::GateSql, workspace : String, station : String, batches : Array[String]) -> Result[(Array[Bool], Option[String]), String] {
+  let (_, db) = gate_db(gs)?
+  let frame_ob : outbox::FrameOutbox[sync::CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let evs = sync::StationEvents::new(workspace, station, db, frame_ob, noop_transport())
+  let applied : Array[Bool] = []
+  for raw in batches {
+    let parsed = match wire::Sse::new().feed(raw.to_bytes()) {
+      wire::FeedResult::Ok(xs) => xs
+      wire::FeedResult::Err(_) => []
+    }
+    applied.push(evs.apply_sse_batch(parsed) is sql::SqlResult::Ok(_))
+  }
+  Ok((applied, evs.last_id()))
+}
+
+/// `letters` letters of `thread` told and `keep` thumbnails kept, flushed as one commit.
+fn op_cache_writes_soon(gs : gate_session::GateSql, workspace : String, station : String, thread : Int, letters : Int, keep : Int) -> Result[Unit, String] {
+  let (rt, db) = gate_db(gs)?
+  let core = sync::ClientCore::new(workspace, station, rt, db, noop_transport(), fn() -> Unit {})
+  let ls : Array[base_codec::Json] = []
+  for n in 1..=letters {
+    ls.push(jobj([("n", ji(n)), ("from", js("peer")), ("text", js("letter " + n.to_string())), ("at", ji(1000 + n))]))
+  }
+  core.letters_told(station, jobj([("id", ji(thread)), ("letters", jarr(ls))]))
+  for i in 0..<keep {
+    core.keep_file(station, "c-0", "perf-thumb-" + i.to_string() + ".png", "thumb", "image/png", "YWJjZA==")
+  }
+  match core.db.flush_soon() {
+    sql::SqlResult::Err(e) => Err("flush_soon: " + sql_err(e))
+    sql::SqlResult::Ok(_) => Ok(())
+  }
+}
+
+fn sse_event(id : String, name : String, data : String) -> wire::Event {
+  wire::Event::{ id: Some(id), name, data }
+}
+
+fn shared_chat_data(i : Int, title : String, at : Int, digest : String, last : Int) -> String {
+  "{\"id\":\"sh-" + i.to_string() + "\",\"thread\":" + (200 + i).to_string() + ",\"title\":\"" + title + " " + i.to_string() +
+  "\",\"lastActiveAt\":" + (at + i).to_string() + ",\"digest\":\"" + digest + "-" + i.to_string() + "\",\"said\":{\"last\":" +
+  last.to_string() + ",\"at\":" + (at + i).to_string() + ",\"by\":\"lin@example.com\"},\"named\":{}}"
+}
+
+/// A station's events of every kind in one burst: viewer marks, `shared` changed chats, five SSE batches (an
+/// overview, a thread and a session, shared chats, a job, more shared chats), a thread list and letters, flushed as one
+/// commit.
+fn op_station_events_bench(gs : gate_session::GateSql, workspace : String, station : String, shared : Int, letters : Int) -> Result[Unit, String] {
+  let (rt, db) = gate_db(gs)?
+  let core = sync::ClientCore::new(workspace, station, rt, db, noop_transport(), fn() -> Unit {})
+  let ev = core.events
+  ev.set_viewer_email("lin@example.com")
+  let pins : Array[(String, base_codec::Json)] = []
+  let reads : Array[(String, base_codec::Json)] = []
+  for i in 0..<5 {
+    pins.push(("sh-" + i.to_string(), ji(5000 + i)))
+    reads.push(((200 + i).to_string(), ji(3)))
+  }
+  let marks = jobj([
+    ("selves", jarr([])), ("pins", jobj(pins)), ("reads", jobj(reads)), ("hidden", jarr([])), ("muted", jarr([])), ("mentioned", jobj([])),
+  ])
+  match ev.apply_marks_to_db(marks, true, shared_fence="bench") {
+    sql::SqlResult::Err(e) => return Err("apply_marks_to_db: " + sql_err(e))
+    sql::SqlResult::Ok(_) => ()
+  }
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<shared {
+    rows.push(jobj([
+      ("id", js("sh-" + i.to_string())), ("thread", ji(200 + i)), ("title", js("Shared " + i.to_string())),
+      ("lastActiveAt", ji(10000 + i)), ("digest", js("dig-" + i.to_string())),
+      ("said", jobj([("last", ji(5)), ("at", ji(10000 + i)), ("by", js("lin@example.com"))])), ("named", jobj([])),
+    ]))
+  }
+  match ev.apply_shared_changed_delta(rows, [], shared_fence=Some("bench")) {
+    sql::SqlResult::Err(e) => return Err("apply_shared_changed_delta: " + sql_err(e))
+    sql::SqlResult::Ok(_) => ()
+  }
+  let b3 : Array[wire::Event] = []
+  for i in 0..<5 {
+    b3.push(sse_event("ev.4." + i.to_string(), "chat-shared", shared_chat_data(i, "Shared Updated", 12000, "dig2", 6)))
+  }
+  let b5 : Array[wire::Event] = []
+  for i in 5..<8 {
+    b5.push(sse_event("ev.6." + i.to_string(), "chat-shared", shared_chat_data(i, "Shared Updated2", 13000, "dig3", 7)))
+  }
+  let batches = [
+    [sse_event("ev.1", "overview", "{\"name\":\"Bench Station\",\"online\":true}")],
+    [
+      sse_event("ev.2", "thread", "{\"id\":99,\"entries\":[{\"n\":1,\"thread\":99,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"hello\",\"at\":11000}]}"),
+      sse_event("ev.3", "session", "{\"key\":\"c-0\",\"process\":\"running\",\"turns\":3,\"pending\":0,\"lastActiveAt\":11000}"),
+    ],
+    b3,
+    [sse_event("ev.5", "job", "{\"id\":\"bench-job\",\"session\":\"c-0\",\"state\":\"running\",\"name\":\"build\"}")],
+    b5,
+  ]
+  for batch in batches {
+    match ev.apply_sse_batch(batch) {
+      sql::SqlResult::Err(e) => return Err("apply_sse_batch: " + sql_err(e))
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  let _ = ev.put_threads_listed([
+    jobj([("id", ji(99)), ("last", ji(1)), ("read", ji(1)), ("unread", ji(0))]),
+    jobj([("id", ji(100)), ("last", ji(2)), ("read", ji(0)), ("unread", ji(2))]),
+  ])
+  let ls : Array[base_codec::Json] = []
+  for n in 1..=letters {
+    ls.push(jobj([("n", ji(n)), ("from", js("peer")), ("text", js("letter " + n.to_string())), ("at", ji(14000 + n))]))
+  }
+  core.letters_told(station, jobj([("id", ji(99)), ("letters", jarr(ls))]))
+  match core.db.flush_soon() {
+    sql::SqlResult::Err(e) => Err("flush_soon: " + sql_err(e))
+    sql::SqlResult::Ok(_) => Ok(())
+  }
+}
+
+/// A step of a gate begun, as the statements asked say it (`SELECT 'gate:<step>'`).
+fn gate_step(db : sql::Sql, step : String) -> Unit {
+  let _ = db.all("SELECT 'gate:" + step + "'")
+}
+
+/// An overview whose alerts name `error` (a connect in error, a profile asking to sign in).
+fn alerts_overview(n : Int, error : String) -> String {
+  "{\"connects\":[{\"id\":\"c" + n.to_string() + "\",\"name\":\"Slack\",\"kind\":\"slack\",\"enabled\":true," +
+  "\"connection\":{\"state\":\"error\",\"error\":\"" + error + "\"}}],\"profiles\":[{\"id\":\"p" + n.to_string() +
+  "\",\"name\":\"Work\",\"runtime\":\"claude\",\"check\":{\"state\":\"login\",\"at\":1000}}]}"
+}
+
+/// What `workspace_station_alerts` answered at each step of `op_workspace_marks_gate`.
+struct MarksGate {
+  cold : Array[(String, String)]
+  same : Int
+  after : Array[(String, String)]
+}
+
+/// Each station's alerts read cold, the same read `refreshes` times over, and read again after the last station's
+/// overview is written; each step begun with a `SELECT 'gate:<step>'` the gate splits what was asked by.
+fn op_workspace_marks_gate(gs : gate_session::GateSql, workspace : String, stations : Array[String], refreshes : Int) -> Result[MarksGate, String] {
+  let (rt, db) = gate_account_db(gs, "real")?
+  let core = sync::ClientCore::new(workspace, stations[0], rt, db, noop_transport(), fn() -> Unit {})
+  for i in 0..<stations.length() {
+    match store::upsert_station_doc(db, stations[i], "overview", alerts_overview(i, "invalid_auth"), confirmed=Some(1L)) {
+      sql::SqlResult::Err(e) => return Err("upsert_station_doc: " + sql_err(e))
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  gate_step(db, "cold")
+  let cold = core.workspace_station_alerts(workspace)
+  gate_step(db, "steady")
+  let mut same = 0
+  for _ in 0..<refreshes {
+    if physical_equal(core.workspace_station_alerts(workspace), cold) {
+      same += 1
+    }
+  }
+  gate_step(db, "write")
+  let last = stations[stations.length() - 1]
+  match store::upsert_station_doc(db, last, "overview", alerts_overview(stations.length() - 1, "token_revoked"), confirmed=Some(1L)) {
+    sql::SqlResult::Err(e) => return Err("upsert_station_doc: " + sql_err(e))
+    sql::SqlResult::Ok(_) => ()
+  }
+  gate_step(db, "after")
+  let after = core.workspace_station_alerts(workspace)
+  gate_step(db, "end")
+  let shown = fn(m : Map[String, base_codec::Json]) -> Array[(String, String)] {
+    let out : Array[(String, String)] = []
+    for st in stations {
+      match m.get(st) {
+        Some(j) => out.push((st, base_codec::json_stringify(j)))
+        None => ()
+      }
+    }
+    out
+  }
+  Ok(MarksGate::{ cold: shown(cold), same, after: shown(after) })
+}
+
+/// A core kept on `gs` as the account's (`store::open_account_db`), its viewer `email`, its station linked.
+fn op_account_core(gs : gate_session::GateSql, workspace : String, station : String, email : String, sub : String) -> Result[sync::ClientCore, String] {
+  let (rt, db) = gate_account_db(gs, "budget")?
+  let core = sync::ClientCore::new(workspace, station, rt, db, noop_transport(), fn() -> Unit {})
+  core.utc_offset_min = 0
+  core.set_viewer(email, sub=sub, role="owner")
+  core.note_station_link(station, sync::ConnectionState::Connected)
+  core.keep_time()
+  core.set_frame_driven(fn() -> Bool { false })
+  let _ = core.db.flush_soon()
+  Ok(core)
+}
+
+/// A station's chat list told whole (`StationEvents::apply_snapshot`), committed.
+fn op_snapshot(core : sync::ClientCore, chats : Array[base_codec::Json]) -> Result[Unit, String] {
+  let r = core.events.apply_snapshot(jobj([("chats", jarr(chats))]))
+  let _ = core.db.flush_soon()
+  match r {
+    sql::SqlResult::Ok(_) => Ok(())
+    sql::SqlResult::Err(e) => Err(sql_err(e))
+  }
+}

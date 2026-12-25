@@ -1,5 +1,6 @@
 import "codec"
 import "surfaces"
+import "tui_words"
 
 pub let transfer_part_size : Int = 262144
 
@@ -36,7 +37,7 @@ pub fn Upload::advance(self : Upload, reply : codec::Json) -> Result[Bool, Strin
   let total = self.bytes.length()
   let have = match field(reply, "have") {
     codec::Json::Number(n, _) if n >= 0.0 && n <= total.to_double() && n == n.to_int().to_double() => n.to_int()
-    _ => return Err("Invalid upload offset. Try uploading the file again.")
+    _ => return Err(tui_words::tr("tui.ui.transfer.invalidUploadOffset"))
   }
   if have == total { return Ok(true) }
   if have > self.high_water {
@@ -44,7 +45,7 @@ pub fn Upload::advance(self : Upload, reply : codec::Json) -> Result[Bool, Strin
     self.retries = 0
   } else {
     self.retries += 1
-    if self.retries > 3 { return Err("Upload stopped making progress. Check the connection and try again.") }
+    if self.retries > 3 { return Err(tui_words::tr("tui.ui.transfer.uploadStalled")) }
   }
   self.offset = have
   Ok(false)
@@ -54,7 +55,7 @@ pub fn App::upload_result(self : App, upload : Upload, failure : String) -> Unit
   if let Some(page) = self.mounted(upload.owner) {
     if page.surface is surfaces::Surface::Files(view) && failure != "" { view.failed(failure); return }
   }
-  self.workbench.status(if failure == "" { "Uploaded " + upload.path } else { failure })
+  self.workbench.status(if failure == "" { tui_words::fill("tui.ui.transfer.uploaded", [("path", upload.path)]) } else { failure })
 }
 
 pub fn App::download_status(self : App, note : String) -> Unit {
@@ -68,9 +69,9 @@ pub fn download_finished(reply : codec::Json, offset : Int64, size : Int) -> Res
     codec::Json::Number(n, _) if n >= 0.0 && n <= 9007199254740991.0 && n == n.to_int64().to_double() => {
       let end = (offset + size.to_int64()).to_double()
       if end == n { Ok(true) }
-      else if end > n || size == 0 { Err("Download ended before the announced size. Try again.") }
+      else if end > n || size == 0 { Err(tui_words::tr("tui.ui.transfer.downloadEndedEarly")) }
       else { Ok(false) }
     }
-    _ => Err("Invalid download size. Try again.")
+    _ => Err(tui_words::tr("tui.ui.transfer.invalidDownloadSize"))
   }
 }

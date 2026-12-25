@@ -6,6 +6,7 @@
 
 import "base_codec"
 import "i18n"
+import "session_state"
 
 /// What leads a state line (`present.ts` `Lead`): its kind, its lead word where it has one, what follows it.
 pub struct RowLead {
@@ -56,10 +57,10 @@ fn lr_turn(a : base_codec::Json, k : String) -> Option[base_codec::Json] {
 }
 
 /// `present.ts` `agentStated`: an agent with its state in words (`statusText`) and what leads them.
-pub fn agent_stated(s : base_codec::Json, lang : String) -> base_codec::Json {
-  match s {
+pub fn agent_stated(raw : session_state::RawSession, lang : String) -> session_state::RawSession {
+  match raw.as_json() {
     base_codec::Json::Obj(fs) => {
-      let (text, lead, rest) = agent_status(s, lang)
+      let (text, lead, rest) = agent_status(raw, lang)
       let out : Array[(String, base_codec::Json)] = []
       for f in fs {
         if f.0 != "statusText" && f.0 != "statusLead" && f.0 != "statusRest" { out.push(f) }
@@ -72,15 +73,15 @@ pub fn agent_stated(s : base_codec::Json, lang : String) -> base_codec::Json {
         }
         None => ()
       }
-      base_codec::json_obj(out)
+      session_state::raw_session(base_codec::json_obj(out))
     }
-    _ => s
+    _ => raw
   }
 }
 
 /// `present.ts` `stateAbout`: the message an agent's state is about, when it is in this chat.
-fn lr_state_about(agent : base_codec::Json, thread : Option[Int]) -> Option[Int] {
-  let about = match lr_turn(agent, "about") {
+fn lr_state_about(agent : session_state::RawSession, thread : Option[Int]) -> Option[Int] {
+  let about = match lr_turn(agent.as_json(), "about") {
     Some(a) => match a { base_codec::Json::Obj(_) => a; _ => return None }
     None => return None
   }
@@ -93,26 +94,16 @@ fn lr_state_about(agent : base_codec::Json, thread : Option[Int]) -> Option[Int]
 }
 
 /// `present.ts` `stateWhat`: an agent's state line without its lead (what it needs, why it stopped); else as it is.
-fn lr_state_what(a : base_codec::Json, lang : String) -> Option[String] {
-  let status = shown_status(a)
-  if !session_waiting(a) {
-    let need = lr_non_empty(lr_turn(a, "need"))
-    if status == "block" && need.is_some() { return need }
-    if status == "failed" {
-      return Some(if failed_start(a) {
-        i18n::tr(lang, "station.notice.cannotStart")
-      } else {
-        failure_text(lr_non_empty(lr_turn(a, "detail")).unwrap_or(""), lang)
-      })
-    }
-    if status == "aborted" { return Some(i18n::tr(lang, "core-logic.format.status.aborted.what")) }
-    if status == "unexpected" { return Some(i18n::tr(lang, "core-logic.format.status.unexpected.what")) }
+fn lr_state_what(raw : session_state::RawSession, lang : String) -> Option[String] {
+  match lr_state_what_of(raw, lang) {
+    Some(w) => Some(w)
+    None => lr_str(raw.as_json(), "statusText")
   }
-  lr_str(a, "statusText")
 }
 
 /// `leadOf`: what an agent's stated words lead with.
-fn lr_lead_of(a : base_codec::Json) -> Option[RowLead] {
+fn lr_lead_of(raw : session_state::RawSession) -> Option[RowLead] {
+  let a = raw.as_json()
   match lr_str(a, "statusLead") {
     Some(k) if k == "need" || k == "done" || k == "wait" || k == "watch" =>
     Some(RowLead::{ kind: k, text: None, rest: lr_str(a, "statusRest").unwrap_or("") })
@@ -121,8 +112,8 @@ fn lr_lead_of(a : base_codec::Json) -> Option[RowLead] {
 }
 
 /// `said`: an agent's stated words as a row's line.
-fn lr_said(a : base_codec::Json, about : Option[Int], lang : String) -> Option[RowLine] {
-  match lr_str(a, "statusText") {
+fn lr_said(a : session_state::RawSession, about : Option[Int], lang : String) -> Option[RowLine] {
+  match lr_str(a.as_json(), "statusText") {
     Some(text) => Some(RowLine::{ text, about, what: lr_state_what(a, lang).unwrap_or(text), lead: lr_lead_of(a) })
     None => None
   }
@@ -151,26 +142,25 @@ pub fn row_state_line(row : base_codec::Json, lang : String) -> Option[RowLine] 
     }
     _ => None
   }
-  let agents = j_arr(row, "agents")
+  let agents = session_state::raw_sessions_of_row(row)
   let mut at_work = false
   for a in agents {
-    let s = shown_status(a)
-    if s == "queued" || (s == "running" && !session_waiting(a)) { at_work = true }
+    if a.at_work() { at_work = true }
   }
   if !at_work {
     // (what it asks let go by the viewer: its agent asking says nothing on their row)
     let let_go = match asked_of_row(row) { Some(d) => j_bool(d, "dismissed"); None => false }
     if !let_go {
       for a in agents {
-        if shown_status(a) != "block" { continue }
-        let need = lr_non_empty(lr_turn(a, "need")).is_some()
+        if session_state::shown_status(a) != "block" { continue }
+        let need = lr_non_empty(lr_turn(a.as_json(), "need")).is_some()
         if card.is_some() && !need { return card }
         return lr_said(a, None, lang)
       }
     }
     let mut failed = false
     for a in agents {
-      let s = shown_status(a)
+      let s = session_state::shown_status(a)
       if s == "failed" || s == "unexpected" || s == "aborted" {
         failed = true
         return lr_said(a, lr_state_about(a, thread), lang)
@@ -181,18 +171,18 @@ pub fn row_state_line(row : base_codec::Json, lang : String) -> Option[RowLine] 
   if card.is_some() { return card }
   if at_work { return None }
   for a in agents {
-    if session_waiting(a) { return lr_said(a, lr_state_about(a, thread), lang) }
+    if session_state::is_session_waiting(a) { return lr_said(a, lr_state_about(a, thread), lang) }
   }
   if !settled_row(row) { return None }
-  let mut done : Option[base_codec::Json] = None
+  let mut done : Option[session_state::RawSession] = None
   for a in agents {
-    if lr_non_empty(lr_turn(a, "need")).is_some() {
+    if lr_non_empty(lr_turn(a.as_json(), "need")).is_some() {
       done = Some(a)
       break
     }
   }
   let text = match done {
-    Some(a) => match lr_str(a, "statusText") { Some(t) if t.length() > 0 => t; _ => i18n::tr(lang, "core-views.present.done") }
+    Some(a) => match lr_str(a.as_json(), "statusText") { Some(t) if t.length() > 0 => t; _ => i18n::tr(lang, "core-views.present.done") }
     None => i18n::tr(lang, "core-views.present.done")
   }
   let lead = match done {
@@ -207,6 +197,95 @@ pub fn row_state_line(row : base_codec::Json, lang : String) -> Option[RowLine] 
     }
   }
   Some(RowLine::{ text, about, what: text, lead: Some(lead) })
+}
+
+/// `row_state_line(row with its agents stated).what` (`marks.ts` `stateText`'s `what`), `""` where it says none:
+/// `agents` are the row's own (`session_state::raw_sessions_of_row(row)`), stated as `agent_stated` would state them,
+/// though only the one whose words it says is put in words, and nothing of the row or its agents is made again.
+pub fn row_state_what(row : base_codec::Json, agents : Array[session_state::RawSession], lang : String) -> String {
+  let card : Option[String] = match card_of_row(row) {
+    Some(p) if !j_bool(p, "dismissed") => Some(match lr_str(p, "text") {
+      Some(g) => {
+        let lead_line = i18n::tr(lang, "core-logic.decisions.line", args=[("text", "")])
+        if g.starts_with(lead_line) { g.slice(lead_line.length(), g.length()) } else { g }
+      }
+      None => ask_question(lr_str(base_codec::json_get(p, "message").unwrap_or(base_codec::Json::Null), "text").unwrap_or(""), lang)
+    })
+    _ => None
+  }
+  let mut at_work = false
+  for a in agents {
+    if a.at_work() { at_work = true }
+  }
+  if !at_work {
+    let let_go = match asked_of_row(row) { Some(d) => j_bool(d, "dismissed"); None => false }
+    if !let_go {
+      for a in agents {
+        if session_state::shown_status(a) != "block" { continue }
+        let need = lr_non_empty(lr_turn(a.as_json(), "need")).is_some()
+        match card { Some(w) if !need => return w; _ => () }
+        return lr_said_what(a, lang)
+      }
+    }
+    for a in agents {
+      let s = session_state::shown_status(a)
+      if s == "failed" || s == "unexpected" || s == "aborted" { return lr_said_what(a, lang) }
+    }
+  }
+  match card { Some(w) => return w; None => () }
+  if at_work { return "" }
+  for a in agents {
+    if session_state::is_session_waiting(a) { return lr_said_what(a, lang) }
+  }
+  // (`settled_row` of the row with these agents)
+  if agents.length() == 0 || j_bool(row, "unread") || card_waits(row) { return "" }
+  for a in agents {
+    if session_state::shown_status(a) != "final" { return "" }
+  }
+  for a in agents {
+    if lr_non_empty(lr_turn(a.as_json(), "need")).is_some() {
+      match a.as_json() {
+        base_codec::Json::Obj(_) => {
+          let text = agent_status(a, lang).0
+          if text.length() > 0 { return text }
+        }
+        _ => ()
+      }
+      break
+    }
+  }
+  i18n::tr(lang, "core-views.present.done")
+}
+
+/// `lr_said(agent_stated(a, lang), _, lang)`'s `what`: `""` where it is no object (stated, it says no words).
+fn lr_said_what(a : session_state::RawSession, lang : String) -> String {
+  match a.as_json() {
+    base_codec::Json::Obj(_) => ()
+    _ => return ""
+  }
+  match lr_state_what_of(a, lang) {
+    Some(w) => w
+    None => agent_status(a, lang).0
+  }
+}
+
+/// `lr_state_what` but for what its stated words say (`statusText`), left to the caller.
+fn lr_state_what_of(raw : session_state::RawSession, lang : String) -> Option[String] {
+  if session_state::is_session_waiting(raw) { return None }
+  let a = raw.as_json()
+  let status = session_state::shown_status(raw)
+  let need = lr_non_empty(lr_turn(a, "need"))
+  if status == "block" && need.is_some() { return need }
+  if status == "failed" {
+    return Some(if session_state::failed_start(raw) {
+      i18n::tr(lang, "station.notice.cannotStart")
+    } else {
+      failure_text(lr_non_empty(lr_turn(a, "detail")).unwrap_or(""), lang)
+    })
+  }
+  if status == "aborted" { return Some(i18n::tr(lang, "core-logic.format.status.aborted.what")) }
+  if status == "unexpected" { return Some(i18n::tr(lang, "core-logic.format.status.unexpected.what")) }
+  None
 }
 
 /// `present.ts` `memberOf`: the member whose e-mail is `email`, whatever its case: the first in the list.
@@ -462,16 +541,16 @@ pub fn listed_row_stood(
   station : String = "",
   fails_gone : Array[String] = [],
 ) -> ListedStood {
-  let agents = j_arr(cards, "agents")
+  let agents = session_state::raw_sessions_of_row(cards)
   let stated : Array[base_codec::Json] = []
-  for a in agents { stated.push(agent_stated(a, lang)) }
-  let state = row_state(agents)
+  for a in agents { stated.push(agent_stated(a, lang).as_json()) }
+  let state = session_state::row_state(agents)
   // (what `#listRow` reads of its record: `read`)
   let read : Array[(String, base_codec::Json)] = []
   match thread { Some(th) => read.push(("thread", base_codec::json_int(th))); None => () }
   read.push(("unread", base_codec::json_bool(unread)))
   if pinned { read.push(("pinned", base_codec::json_bool(true))) }
-  for k in ["mine", "need", "creator", "opener", "archiveReminderDismissed", "archiveReviewed", "archiveRecommended"] {
+  for k in ["mine", "need", "creator", "opener", "archiveReminderDismissed"] {
     match base_codec::json_get(cards, k) { Some(v) => read.push((k, v)); None => () }
   }
   read.push(("agents", base_codec::json_arr(stated)))
@@ -513,16 +592,27 @@ pub fn listed_row_stood(
     None => ()
   }
   let stood_row = base_codec::json_obj(stood)
-  // (`archivingOf`: offered to archive as the viewer's `archiveHint` says)
-  let settled = archive_hint != "off" && archivable_row(stood_row) &&
-  (archive_hint != "reviewed" || (j_bool(stood_row, "archiveReviewed") && j_bool(stood_row, "archiveRecommended")))
+  // (`archivingOf`: offered to archive as the viewer's `archiveHint` says; `reviewed`, a device's from before, as `done`)
+  let settled = archive_hint != "off" && archivable_row(stood_row)
   let fields : Array[(String, base_codec::Json)] = []
   state_line_fields(line_for_viewer(row_state_line(stood_row, lang), cards, me, members, lang), fields)
   // (its stage as the failures the viewer let go of `station`'s chats leave it, `goneIn`: read only where some are)
+  // (of the record as its station's row says it read, `unread` its column's: what `#listRow`'s `raw` holds, so a chat
+  // still unread is never one to archive read)
+  let staged_row = match cards {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      let mut put = false
+      for f in fs { if f.0 == "unread" { out.push(("unread", base_codec::json_bool(unread))); put = true } else { out.push(f) } }
+      if !put { out.push(("unread", base_codec::json_bool(unread))) }
+      base_codec::json_obj(out)
+    }
+    other => other
+  }
   let staged = if fails_gone.length() > 0 {
-    stage_fields(cards, me, gone=Some(fails_gone), failure_id=Some(failure_key_of(station, cards)), lang=lang)
+    stage_fields(staged_row, me, gone=Some(fails_gone), failure_id=Some(failure_key_of(station, cards)), lang=lang)
   } else {
-    stage_fields(cards, me, lang=lang)
+    stage_fields(staged_row, me, lang=lang)
   }
   match staged {
     base_codec::Json::Obj(fs) => {
@@ -548,12 +638,12 @@ pub fn listed_chat_row(
   lang : String,
   fails_gone : Array[String] = [],
 ) -> base_codec::Json {
-  let (row, _, _, _, _) = build_listed_chat(brief, multi_station, id, raw, pinned_at, last_active, empty_change_overlay(), false, marks, db_unread=unread, archive_hint=archive_hint, lang=lang, fails_gone~)
+  let (row, _, _, _, _) = build_listed_chat(brief, multi_station, id, raw, pinned_at, last_active, empty_change_overlay(), marks, db_unread=unread, archive_hint=archive_hint, lang=lang, fails_gone~)
   row
 }
 
 /// `views.ts` `stationOn`: a row as its station's state makes it (`rowWords`): offline, not swiped away; gone for its
-/// update, its second line saying so in place of where its agents were (what one needs of the viewer kept).
+/// update, or not reached since, its second line saying so in place of where its agents were (what one needs of the viewer kept).
 pub fn row_station_on(row : base_codec::Json, brief : StationBrief) -> base_codec::Json {
   let offline = if brief.online { None } else { brief.offline_text }
   let reconnecting = if brief.online { brief.reconnecting_text } else { None }
@@ -568,8 +658,8 @@ pub fn row_station_on(row : base_codec::Json, brief : StationBrief) -> base_code
   }
   match offline { Some(o) => out.push(("offline", base_codec::json_str(o))); None => () }
   match reconnecting { Some(r) => out.push(("reconnecting", base_codec::json_str(r))); None => () }
-  if updating {
-    out.push(("updating", base_codec::json_bool(true)))
+  if updating { out.push(("updating", base_codec::json_bool(true))) }
+  if updating || (!brief.online && brief.late) {
     if lr_str(row, "stateLead") != Some("need") {
       let kept : Array[(String, base_codec::Json)] = []
       for f in out {
@@ -584,7 +674,7 @@ pub fn row_station_on(row : base_codec::Json, brief : StationBrief) -> base_code
 }
 
 /// `views.ts` `WHOLE_ONLY`: what a chat's own row says that its list's row does not (`wholeFor`).
-let WHOLE_ONLY : Array[String] = ["watch", "swipeAsk", "decision", "askSeq", "muted", "mayShare", "mayPublish", "mayMove", "slackUrl", "slackApp", "feishuUrl", "commaUrl", "commaApp"]
+let WHOLE_ONLY : Array[String] = ["watch", "swipeAsk", "decision", "askSeq", "muted", "mentionedSeq", "mayShare", "mayPublish", "mayMove", "deletable", "hasOpened", "slackUrl", "slackApp", "feishuUrl", "commaUrl", "commaApp"]
 
 /// `views.ts` `wholeFor`: a list's row with what its chat's whole row says besides (its `swipeAsk` only where the row
 /// is swiped away).

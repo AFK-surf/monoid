@@ -52,7 +52,7 @@ fn MockMuxState::transport(self : MockMuxState) -> MuxTransport {
     write_stdout_line: fn(_line : String) -> Bool { true },
     write_stdout_frame: fn(_head : Array[(String, base_codec::Json)], _body : Bytes) -> Bool { true },
     now_ms: fn() -> Int64 { 1000.to_int64() },
-    wall_ms: fn() -> Int64 { 1700000000000.to_int64() },
+    wall_ms: fn() -> Int64 { 1700000000000L },
     wait: fn(ms : Int64) -> Option[host_shim::HostEvent] {
       self.wait_timeouts.push(ms)
       if self.event_head < self.events.length() {
@@ -242,7 +242,7 @@ test "shell_mux: SerialOutbox serializes writes per handle and cleans up on clos
 
   // Stale/wrong call_id must NOT pop the queue or clear in_flight
   assert(outbox.on_complete(mux, 10, c1_id + 999.to_int64()) is None)
-  assert(outbox.is_busy(10))
+  assert(outbox.in_flight_count() == 2)
   assert(outbox.queued_handles() == 1)
 
   let c2_id = match outbox.on_complete(mux, 10, c1_id) {
@@ -254,7 +254,7 @@ test "shell_mux: SerialOutbox serializes writes per handle and cleans up on clos
 
   let none_left = outbox.on_complete(mux, 10, c2_id)
   assert(none_left is None)
-  assert(!outbox.is_busy(10))
+  assert(outbox.in_flight_count() == 1)
   outbox.close_handle(20)
   assert(outbox.in_flight_count() == 0)
   assert(outbox.queued_handles() == 0)

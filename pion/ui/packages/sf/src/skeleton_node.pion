@@ -17,7 +17,7 @@ pub fn skeleton_line_node(parent : view::View, share? : Double, h? : Double, loc
 
   parent.box(made_for=loc, fn(b) {
     skeleton_bone(b)
-    b.width_share(.Is(share), loc="src/controls/skeleton_node.pion@ui").height(.Is(Some(h)), loc="src/controls/skeleton_node.pion@ui").radius(.Is(h / 2.0), loc="src/controls/skeleton_node.pion@ui") |> ignore
+    b.width_share(.Is(share), loc="src/controls/skeleton_node.pion@ui").height(.Is(Some(h)), loc="src/controls/skeleton_node.pion@ui").radius(.Is(dmin(h / 2.0, skeleton_line_r)), loc="src/controls/skeleton_node.pion@ui") |> ignore
   }, loc="src/controls/skeleton_node.pion@ui")
 }
 
@@ -52,9 +52,8 @@ pub fn skeleton_rect_node(parent : view::View, h : Double, w? : Option[Double], 
 }
 
 ///|
-/// A card of skeletons in `parent` as wide as where it is (what a row of a list will be while it comes): bordered, a
-/// row's corner, 20 in (clear of its corner: none of it stands by its arc); a circle and two lines beside it over
-/// `lines` lines (the last shorter). The node.
+/// A card of skeletons in `parent` as wide as where it is (what a row of a list will be while it comes): borderless
+/// quiet card well, 20 in (clear of its corner arc); a 40 circle and a title/subtitle pair beside it over `lines` lines (the last shorter). The node.
 
 pub fn skeleton_card_node(parent : view::View, lines? : Int, loc~ : String = "") -> view::View {
   let lines = match lines { Some(v) => v, None => 3 }
@@ -68,14 +67,14 @@ pub fn skeleton_card_node(parent : view::View, lines? : Int, loc~ : String = "")
       head.box(fn(words) {
         style_node(words, fn() { skeleton_card_words() }, loc="src/controls/skeleton_node.pion@ui")
         words.grow(.Is(1.0), loc="src/controls/skeleton_node.pion@ui") |> ignore
-        skeleton_line_node(words, share=0.5, h=12.0, loc="src/controls/skeleton_node.pion@ui") |> ignore
-        skeleton_line_node(words, share=0.3, h=10.0, loc="src/controls/skeleton_node.pion@ui") |> ignore
+        skeleton_line_node(words, share=0.62, h=18.0, loc="src/controls/skeleton_node.pion@ui") |> ignore
+        skeleton_line_node(words, share=0.38, h=12.0, loc="src/controls/skeleton_node.pion@ui") |> ignore
       }, loc="src/controls/skeleton_node.pion@ui")
       |> ignore
     }, loc="src/controls/skeleton_node.pion@ui")
     |> ignore
     for i in 0..<lines {
-      skeleton_line_node(card, share=if i == lines - 1 && lines > 1 { 0.6 } else { 1.0 }, h=10.0, loc="src/controls/skeleton_node.pion@ui") |> ignore
+      skeleton_line_node(card, share=if i == lines - 1 && lines > 1 { 0.72 } else { 1.0 }, h=12.0, loc="src/controls/skeleton_node.pion@ui") |> ignore
     }
   }, loc="src/controls/skeleton_node.pion@ui")
 }
@@ -85,7 +84,7 @@ pub fn skeleton_card_node(parent : view::View, lines? : Int, loc~ : String = "")
 /// The pulse is a look by the clock on its ground alone (it holds nothing): a frame of it builds and paints nothing.
 fn skeleton_bone(b : view::View) -> Unit {
   b
-  .ground(.By(fn() { alpha(theme().p.text, skeleton_ground) }), loc="src/controls/skeleton_node.pion@ui")
+  .ground(.By(skeleton_bone_color), loc="src/controls/skeleton_node.pion@ui")
   .hides(.Is(true), loc="src/controls/skeleton_node.pion@ui")
   |> ignore
   ui::cycle_look(b, skeleton_ms, fn(f) {
@@ -109,7 +108,7 @@ fn skeleton_bone(b : view::View) -> Unit {
 // moved to 00_init_order.pion: skeleton_card_face
 
 ///|
-/// A card of skeletons: the surface, edged, a row's corner, 20 in (clear of the 18 corner), its rows 12 apart.
+/// A card of skeletons: borderless quiet card well, a row's corner, 20 in (clear of its corner arc), its rows 16 apart.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: skeleton_card
 

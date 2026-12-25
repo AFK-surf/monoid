@@ -16,23 +16,26 @@ import { hearLines } from "../src/ops/log.ts";
 import { Admin } from "../src/api/admin.ts";
 import { Events } from "../src/api/events.ts";
 import { screenSeen } from "../src/api/seen.ts";
+import { tellScreens } from "../src/services.ts";
 import { LoginPages } from "../src/logins/pages.ts";
 import type { InWorkspace } from "../src/store/rows.ts";
 import type { Viewer } from "../src/mesh/credential.ts";
 import type { Stream } from "../src/mesh/native.ts";
-import { DGRAM_HEADER, FrameIn, KIND, MAX_CLIP_IN, MAX_IN, SCREEN_TYPE, answerScreen, asked, clipPayload, cursorPayload, frame, parseClip, parseCurtain, parseInput, parseResolution, parseWindowPick, revealAllowed } from "../src/mesh/screens.ts";
+import { DGRAM_HEADER, FrameIn, KIND, MAX_CLIP_IN, MAX_IN, SCREEN_TYPE, answerScreen, asked, clipPayload, cursorPayload, frame, parseClip, parseCurtain, parseInput, parseResolution, parsePreviews, parseDisplayPick, parseWindowPick, revealAllowed } from "../src/mesh/screens.ts";
 import { ALPN, Reader, writeLine } from "../src/mesh/serve.ts";
 import { HELPER_APP, HelperApp, install as installHelper } from "../src/helper/app.ts";
 import { HelperGrants } from "../src/helper/grants.ts";
-import { Desktop, HelperView, MAX_HELPER_FRAME, OPEN_GRANTS_TTL_MS, TO_HELPER, helperClip, helperMessage } from "../src/screens/desktop.ts";
+import { Desktop, HelperView, MAX_HELPER_FRAME, OPEN_GRANTS_TTL_MS, TO_HELPER, helperClip, helperMessage, windowWords } from "../src/screens/desktop.ts";
 import { dropFolder } from "../src/drive/drive.ts";
-import { ScreenHub, ScreenRefused } from "../src/screens/hub.ts";
-import { described, letGo } from "../src/tools/screen.ts";
+import { accessShown, ScreenHub, ScreenRefused } from "../src/screens/hub.ts";
+import { described, letGo, screenTools } from "../src/tools/screen.ts";
 import { CLICK_MS, FLAGS, KEYCODES, MacInput } from "../src/screens/mac-input.ts";
+import { setStationCloud } from "../src/ops/i18n.ts";
 import { USAGES, SimInput } from "../src/screens/sim-input.ts";
 import type { SimDebug } from "../src/screens/sim-debug.ts";
 import { OPEN_TIMEOUT_MS, SIMCTL, Simulator, Simulators, bootedOf, deviceTypeName, runtimeName, screenOf } from "../src/screens/simulator.ts";
 import { WindowsDesktop, screenBinary } from "../src/screens/win-desktop.ts";
+import { CaptureStrikes } from "../src/screens/capture-strikes.ts";
 import { KEYS, WinInput } from "../src/screens/win-input.ts";
 import { type AudioFrame, CLIP_PNG_MAX, CLIP_TEXT_MAX, CURSOR_PNG_MAX, CURSOR_SHAPE, type Clip, type ClipType, type Frame, type ScreenAccess, type ScreenInput, type ScreenSource, type ScreenView, type ViewOptions, codecFor, cursorImageShape } from "../src/screens/source.ts";
 import { WINDOWS } from "../src/platform/index.ts";
@@ -40,7 +43,8 @@ import { unix } from "../src/platform/unix.ts";
 import { windows } from "../src/platform/windows.ts";
 import { settle, testClock } from "./hub-fakes.ts";
 import { ACK_LOST_MS, LOSS_EVERY_MS, LOSS_WINDOW_MS, LinkLoss, type LinkPath, MAX_UNACKED, MOVING_SHARPEN_MS, QUEUE_MS, SEVERE_QUEUE_MS, SHARPEN_COOLDOWN_MS, START_RATE, START_UNACKED, STILL_MS, UP_AFTER_MS, UP_EVERY_MS, rateCeiling } from "../src/mesh/screen-pace.ts";
-import { type Clock, Effect } from "effect";
+import { type Clock, Effect, Layer } from "effect";
+import { Grants, Helper, Paths, ScreenRegistry } from "../src/services.ts";
 import { memoryMesh, vanish } from "./memory-mesh.ts";
 import { Superseded } from "../src/mesh/superseded.ts";
 
@@ -771,7 +775,7 @@ test("the helper's view of a part of the display: the part asked with the bounds
   });
 });
 
-/// What a view's link lost, as its station counts it (2026-11-17, pengxiao: 「明明丢包很严重，结果显示数据都正常」):
+/// What a view's link lost, as its station counts it (2026-11-17: 「明明丢包很严重，结果显示数据都正常」):
 /// the client counts only what it sent itself, the acknowledgements, and the pictures all go the other way.
 /// A view on a connection whose selected path is `way` and whose counters the test moves on.
 async function lossView(time: ReturnType<typeof testClock>, way: LinkPath) {
@@ -1409,11 +1413,11 @@ test("a view let go of from elsewhere: ended, said why and by whom; made to only
   const source = new FakeSource();
   hub.add(source);
   const ask = { maxWidth: 1920, maxHeight: 1080, codecs: ["h264"], control: true };
-  const first = await open(hub, member, { ...ask, client: "youdid.wtf 桌面版 · pengx17", app: "desktop" });
+  const first = await open(hub, member, { ...ask, client: "youdid.wtf 桌面版 · lin-mac", app: "desktop" });
   const second = await open(hub, { ...member, device: "other-device" }, { ...ask, client: "still.fail iOS", app: "ios" });
   await settle();
   const [a, b] = hub.people("fake").views;
-  assert.deepEqual([a!.client, a!.app, b!.client, b!.device], ["youdid.wtf 桌面版 · pengx17", "desktop", "still.fail iOS", "other-device"]);
+  assert.deepEqual([a!.client, a!.app, b!.client, b!.device], ["youdid.wtf 桌面版 · lin-mac", "desktop", "still.fail iOS", "other-device"]);
 
   // (the second, on another device, only looks: the first drives it)
   assert.deepEqual(hub.people("fake").views.map((v) => v.control), [true, false]);
@@ -2016,10 +2020,10 @@ test("the agents' screen tool says each view's device, and lets go of a view onl
   const hub = new ScreenHub();
   hub.add(new FakeSource());
   const ended: string[] = [];
-  const leave = hub.join("fake", { name: "Pat", control: true, device: "cb93bcd36171ffff", client: "youdid.wtf 桌面版 · pengx17", app: "desktop", tell: () => {}, end: (by) => ended.push(by), watchOnly: () => {} });
+  const leave = hub.join("fake", { name: "Pat", control: true, device: "cb93bcd36171ffff", client: "youdid.wtf 桌面版 · lin-mac", app: "desktop", tell: () => {}, end: (by) => ended.push(by), watchOnly: () => {} });
   const [view] = hub.people("fake").views;
   const said = described(hub, null);
-  assert.match(said, /youdid\.wtf 桌面版 · pengx17, device cb93bcd36171, opened just now/);
+  assert.match(said, /youdid\.wtf 桌面版 · lin-mac, device cb93bcd36171, opened just now/);
   assert.match(said, new RegExp(`"view": "${view!.id}"`));
   assert.match(letGo(hub, "agent: 部署", "fake", "take_control", undefined), /1 people's views of fake now only look/);
   assert.deepEqual(hub.people("fake").controlledBy, []);
@@ -2033,6 +2037,62 @@ test("the agents' screen tool says each view's device, and lets go of a view onl
   assert.throws(() => letGo(hub, "agent: 部署", undefined, "disconnect_all", undefined), /needs id/);
   assert.throws(() => letGo(hub, "agent: 部署", "fake", "click", undefined), /no action/);
   leave();
+});
+
+test("the agents' screen tool links each session's own workspace and hides other workspaces' browser tabs", async () => {
+  const hub = new ScreenHub();
+  const desktop = Object.assign(new FakeSource("desktop"), { kind: "desktop" as const, name: "Host" });
+  const tabHome = Object.assign(new FakeSource("browser:tabHome"), { openedBy: () => "chat:home" });
+  const tabJoined = Object.assign(new FakeSource("browser:tabJoined"), { openedBy: () => "chat:joined" });
+  const loginHome = Object.assign(new FakeSource("browser:loginHome"), { workspace: () => null });
+  const loginJoined = Object.assign(new FakeSource("browser:loginJoined"), { workspace: () => "w2" });
+  for (const s of [desktop, tabHome, tabJoined, loginHome, loginJoined]) hub.add(s);
+
+  const wsBySession: Record<string, string | null> = { "chat:home": null, "chat:joined": "w2", "chat:outsider": "w99" };
+  const fakeStore = { sessionWs: (k: string) => wsBySession[k] } as any;
+  const visible = (session: string, source: ScreenSource) => {
+    const at = wsBySession[session];
+    const viewer: InWorkspace = at === null || at === undefined || at === "w1"
+      ? { workspace: "w1", home: true }
+      : { workspace: at, home: false };
+    return screenSeen(fakeStore, viewer, source);
+  };
+  const base = (session: string) => {
+    const at = wsBySession[session];
+    if (at === null || at === undefined) return "https://app.still.fail/w/w1/s/s1";
+    if (at === "w2") return "https://app.monoid.build/w/w2/s/s1";
+    return null;
+  };
+  const [tool] = screenTools(hub, base, (s) => `agent: ${s}`, visible);
+
+  const homeList = await tool!.run("chat:home", {});
+  assert.match(homeList, /https:\/\/app\.still\.fail\/w\/w1\/s\/s1\/screen\/desktop/);
+  assert.match(homeList, /https:\/\/app\.still\.fail\/w\/w1\/s\/s1\/screen\/browser%3AtabHome/);
+  assert.match(homeList, /browser:loginHome/);
+  assert.doesNotMatch(homeList, /browser:tabJoined/);
+  assert.doesNotMatch(homeList, /browser:loginJoined/);
+
+  const joinedList = await tool!.run("chat:joined", {});
+  assert.match(joinedList, /https:\/\/app\.monoid\.build\/w\/w2\/s\/s1\/screen\/desktop/);
+  assert.match(joinedList, /https:\/\/app\.monoid\.build\/w\/w2\/s\/s1\/screen\/browser%3AtabJoined/);
+  assert.match(joinedList, /browser:loginJoined/);
+  assert.doesNotMatch(joinedList, /browser:tabHome/);
+  assert.doesNotMatch(joinedList, /browser:loginHome/);
+
+  // Non-member session gets null links (no broken home-workspace link).
+  const outsiderList = await tool!.run("chat:outsider", {});
+  assert.match(outsiderList, /"link": null/);
+  assert.doesNotMatch(outsiderList, /\/w\/w1\//);
+
+  // Querying or acting on another workspace's tab is refused without leaking its existence.
+  await assert.rejects(() => tool!.run("chat:joined", { id: "browser:tabHome" }), /no screen browser:tabHome/);
+  const leaveHome = hub.join("browser:tabHome", { name: "Pat", control: true, device: "d1", tell: () => {}, watchOnly: () => {} });
+  try {
+    await assert.rejects(() => tool!.run("chat:joined", { id: "browser:tabHome", action: "take_control" }), /no longer on this station/);
+    assert.deepEqual(hub.people("browser:tabHome").controlledBy, ["Pat"]);
+  } finally {
+    leaveHome();
+  }
 });
 
 test("an app killed with a view open: connecting again, its dead connection is closed and its view lets the screen go; a live one's stays", async () => {
@@ -2139,6 +2199,154 @@ test("a desktop whose capture ends while it is still there: said why, to be open
   await w.served;
 });
 
+test("an Android view whose capture ended with its device still there: finished with no word, the client opens it again", async () => {
+  const hub = new ScreenHub();
+  const source = new FakeSource();
+  source.make = () => Object.assign(new FakeView(), { last: 1, reopen: () => true, why: () => "scrcpy ended with 1" });
+  hub.add(source);
+  const v = await open(hub, member);
+  await v.stream.write(frame(KIND.ack, ts8(2000)));
+  const states = await rest(v.frames);
+  assert.equal(states.some((state) => "ended" in state), false);
+  await v.served;
+  assert.equal(source.views[0]!.closed, true);
+});
+
+test("an Android view whose captures ended again and again: said with its words, never gone", async () => {
+  const hub = new ScreenHub();
+  const source = new FakeSource();
+  source.make = () => Object.assign(new FakeView(), { last: 1, reopen: () => false, why: () => "scrcpy ended with 1: Caused by: encoder failed" });
+  hub.add(source);
+  const v = await open(hub, member);
+  await v.stream.write(frame(KIND.ack, ts8(2000)));
+  const ended = (await rest(v.frames)).at(-1).ended;
+  assert.notEqual(ended, "gone");
+  assert.match(ended, /scrcpy ended with 1: Caused by: encoder failed/);
+  await v.served;
+  assert.equal(source.views[0]!.closed, true);
+});
+
+test("a source that left the hub is gone to its view, whatever its capture says of itself", async () => {
+  const hub = new ScreenHub();
+  const source = new FakeSource();
+  source.make = () => Object.assign(new FakeView(), { last: 1, reopen: () => true });
+  const remove = hub.add(source);
+  const v = await open(hub, member);
+  remove();
+  assert.deepEqual((await rest(v.frames)).at(-1), { ended: "gone" });
+  await v.served;
+});
+
+test("a screen's owner is asked before a view opens: one it has just listed is opened, not refused", async () => {
+  const hub = new ScreenHub();
+  const source = new FakeSource();
+  const asked: string[] = [];
+  hub.finder(async (id) => {
+    asked.push(id);
+    hub.add(source);
+  });
+  const v = await open(hub, member);
+  assert.equal(v.answer.status, 200);
+  assert.deepEqual(asked, ["fake"]);
+  const none = await open(hub, member, undefined, "/admin/api/screens/other/view");
+  assert.equal(none.answer.status, 404);
+});
+
+test("a view whose client or station went while its screen was waited for: nothing is opened", async () => {
+  for (const how of ["the station stops", "the client leaves"]) {
+    const hub = new ScreenHub();
+    const source = new FakeSource();
+    hub.add(source);
+    let waited: AbortSignal | undefined;
+    hub.finder((_id, o) => {
+      waited = o.signal;
+      return new Promise<void>((resolve) => o.signal?.addEventListener("abort", () => resolve()));
+    });
+    const { conn, theirs } = await link();
+    const stream = await conn.openBi();
+    await writeLine(stream, { method: "POST", path: "/admin/api/screens/fake/view", headers: { "stillfail-lang": "en", "stillfail-build": "0.1.0" }, screen: { maxWidth: 1920, maxHeight: 1080, codecs: ["h264"], control: true } });
+    const incoming = (await theirs.acceptBi())!;
+    const heard = new Reader(incoming);
+    const head = await heard.line();
+    const served = answerScreen(hub, incoming, heard.carry, head, member, () => true);
+    // (it is waiting for the screen's owner)
+    for (let i = 0; i < 50 && waited === undefined; i++) await Promise.resolve();
+    assert.ok(waited, how);
+    assert.equal(waited.aborted, false, how);
+    if (how === "the station stops") hub.close();
+    else conn.close(0, "gone");
+    await served;
+    assert.equal(waited.aborted, true, how);
+    assert.deepEqual(source.opened, [], how);
+  }
+});
+
+test("a source that waits for its device is given one deadline for its opening; the others are given none", async () => {
+  const hub = new ScreenHub();
+  const waits = new FakeSource("waits");
+  Object.assign(waits, { waits: true });
+  const plain = new FakeSource("plain");
+  hub.add(waits);
+  hub.add(plain);
+  await open(hub, member, undefined, "/admin/api/screens/waits/view");
+  await open(hub, member, undefined, "/admin/api/screens/plain/view");
+  assert.equal(typeof waits.opened[0]!.by, "number");
+  assert.equal(waits.opened[0]!.signal?.aborted, false);
+  assert.equal("by" in plain.opened[0]!, false);
+  assert.equal("signal" in plain.opened[0]!, false);
+});
+
+test("an opening whose client goes is stopped, and nobody is answered; the station stopping stops one too", async () => {
+  for (const who of ["client", "station"] as const) {
+    const hub = new ScreenHub();
+    let asked = () => {};
+    const opening = new Promise<void>((resolve) => (asked = resolve));
+    const waits = Object.assign(new FakeSource("waits"), {
+      waits: true,
+      open: (options: ViewOptions) => new Promise<ScreenView>((_, reject) => {
+        asked();
+        if (options.signal === undefined) return reject(new Error("given nothing that stops it"));
+        options.signal.addEventListener("abort", () => reject(new Error("stopped")));
+      }),
+    });
+    hub.add(waits);
+    const { conn, theirs } = await link();
+    const stream = await conn.openBi();
+    await writeLine(stream, { method: "POST", path: "/admin/api/screens/waits/view", headers: {}, screen: { codecs: ["h264"] } });
+    const incoming = (await theirs.acceptBi())!;
+    const said: Buffer[] = [];
+    const heard = new Reader(incoming);
+    const head = await heard.line();
+    const write = incoming.write.bind(incoming);
+    incoming.write = (b) => (said.push(b), write(b));
+    const served = answerScreen(hub, incoming, heard.carry, head, member, () => true);
+    await opening;
+    if (who === "client") await stream.reset(0);
+    else hub.close();
+    await served;
+    assert.deepEqual(said, [], who);
+  }
+});
+
+test("views of one device that end together are one end of its capture", async () => {
+  const hub = new ScreenHub();
+  const source = new FakeSource();
+  const strikes = new CaptureStrikes();
+  let at = 5_000;
+  source.make = () => Object.assign(new FakeView(), { last: 1, reopen: () => strikes.strike(at, at - 100, 100) });
+  hub.add(source);
+  const a = await open(hub, member);
+  const b = await open(hub, member);
+  await a.stream.write(frame(KIND.ack, ts8(2000)));
+  await b.stream.write(frame(KIND.ack, ts8(2000)));
+  for (const v of [a, b]) {
+    assert.equal((await rest(v.frames)).some((state) => "ended" in state), false);
+    await v.served;
+  }
+  // (one end counted: two more are met, the third after them is not)
+  assert.deepEqual([10_000, 20_000, 30_000].map((t) => strikes.strike((at = t), t - 100, 100)), [true, true, false]);
+});
+
 test("a view ends when the client finishes, the source goes or has no more, the station stops, or the link breaks", async () => {
   const hub = new ScreenHub();
   const source = new FakeSource();
@@ -2187,6 +2395,90 @@ test("a view ends when the client finishes, the source goes or has no more, the 
   assert.equal(source.views[5]!.closed, true);
 });
 
+test("a sleeping user tab ends its open view as finished while a discarded tab still ends as gone", async () => {
+  const nextKind = async (frames: FrameIn, kind: number): Promise<Buffer> => {
+    for (;;) {
+      const got = await frames.next();
+      assert.ok(got, `the stream ended before a frame of kind ${kind}`);
+      if (got.kind === kind) return got.payload;
+    }
+  };
+  const hub = new ScreenHub();
+  let asleep = false;
+  const source = Object.assign(new FakeSource("browser:u_0123456789ab"), {
+    userTab: true as const,
+    sleeping: () => asleep,
+  });
+  source.make = () => new StillView();
+  const remove = hub.add(source);
+
+  // Sleep triggers hub.changed() and closes the live view: ends cleanly as finished, not gone.
+  const a = await open(hub, member, undefined, "/admin/api/screens/browser%3Au_0123456789ab/view");
+  await nextKind(a.frames, KIND.video);
+  asleep = true;
+  hub.changed();
+  source.views[0]!.close();
+  assert.deepEqual((await rest(a.frames)).at(-1), { ended: "finished" });
+  await a.served;
+
+  // Even if the live view ends before hub.changed(), sleeping() still ends the view as finished.
+  asleep = false;
+  const b = await open(hub, member, undefined, "/admin/api/screens/browser%3Au_0123456789ab/view");
+  await nextKind(b.frames, KIND.video);
+  asleep = true;
+  source.views[1]!.close();
+  assert.deepEqual((await rest(b.frames)).at(-1), { ended: "finished" });
+  await b.served;
+
+  // Discarding removes the tab from the hub: open views still end as gone.
+  asleep = false;
+  const c = await open(hub, member, undefined, "/admin/api/screens/browser%3Au_0123456789ab/view");
+  await nextKind(c.frames, KIND.video);
+  asleep = true;
+  remove();
+  source.views[2]!.close();
+  assert.deepEqual((await rest(c.frames)).at(-1), { ended: "gone" });
+  await c.served;
+});
+
+test("ScreenRegistry closes active views with stopping before removing desktop screens on shutdown", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "screen-registry-stop-"));
+  const events: string[] = [];
+  const ready = Promise.withResolvers<ScreenHub>();
+  const release = Promise.withResolvers<void>();
+  try {
+    const inputs = Layer.mergeAll(
+      Layer.succeed(Helper)(null),
+      Layer.succeed(Grants)(null),
+      Layer.succeed(Paths)({ data: dir, app: dir }),
+    );
+    const done = Effect.runPromise(
+      Effect.gen(function* () {
+        const hub = yield* ScreenRegistry;
+        ready.resolve(hub);
+        yield* Effect.promise(() => release.promise);
+      }).pipe(Effect.provide(ScreenRegistry.layer.pipe(Layer.provide(inputs)))),
+    );
+    const hub = await ready.promise;
+    assert.ok(hub.get("desktop"), "desktop screen is registered while ScreenRegistry runs");
+    const unstop = hub.whenStopping(() => {
+      assert.ok(hub.get("desktop"), "desktop screen is still present when hub.close() runs");
+      events.push("stopping");
+    });
+    const unwatch = hub.watch(() => {
+      if (hub.get("desktop") === undefined) events.push("removed");
+    });
+    release.resolve();
+    await done;
+    unwatch();
+    unstop();
+    assert.equal(events[0], "stopping");
+    assert.ok(events.includes("removed"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("what a view cannot be: answered with a status and why, in the asker's language", async () => {
   const hub = new ScreenHub();
   const source = new FakeSource();
@@ -2207,7 +2499,7 @@ test("what a view cannot be: answered with a status and why, in the asker's lang
   const said = await body(refused);
   assert.equal(
     said.error,
-    "This Mac hasn't let still.fail Helper record its screen or control it yet. A permission window is open on that Mac: click Allow there, drag still.fail Helper into the list in System Settings, then open the screen again.",
+    "This Mac hasn't let still.fail record or control its screen yet. Allow still.fail Helper in the window that opened there, then open the screen again.",
   );
   assert.deepEqual(said.access, { capture: false, control: false, message: said.error, app: "still.fail Helper", path: "/x/still.fail Helper.app", asking: true });
   source.refuse = new Error("tab crashed");
@@ -2579,8 +2871,16 @@ class FakeHelperApp {
   watches: number[] = [];
   reveals: string[] = [];
   copy: ((payload: Buffer) => void) | null = null;
+  /// Takes the ask for its window and shows none.
+  stuck = false;
   asking = false;
+  /// What its window is up for.
+  askedFor: string[] = ["capture", "control"];
   restartOnce = false;
+  /// The process it is (`hello`), and how often it is still answered so once it is to start again (`startAgain`): until
+  /// then every view is refused, as Daemon.swift does while it puts a newer version in its place.
+  pid = 100;
+  leaves = 0;
   failing = false;
   viewError: { error: string; code: string } | null = null;
   status: any;
@@ -2687,17 +2987,21 @@ class FakeHelperApp {
           return line({ ...this.resolution, modes: this.modes });
         }
         case "hello":
-          return line({ ok: true, v: 1, ...(this.curtain !== null ? { capabilities: ["screen", "resolution", "curtain"] } : {}) });
+          if (this.leaves > 0 && --this.leaves === 0) this.pid++;
+          return line({ ok: true, v: 1, pid: this.pid, ...(this.curtain !== null ? { capabilities: ["screen", "resolution", "curtain"] } : {}) });
         case "curtain":
           if (this.curtain === null) break;
           if (ask.on === true && this.curtainRefused !== null) return line({ error: this.curtainRefused, on: this.curtain });
           if (typeof ask.on === "boolean" && !(ask.on === false && ask.lock === true && this.unlocked)) this.curtain = ask.on;
           return line({ ok: true, on: this.curtain });
         case "status":
-          return line({ ...this.status, asking: this.asking });
+          return line({ ...this.status, asking: this.asking, asked: this.asking ? this.askedFor : [] });
         case "permissions.show":
           this.shown.push(ask.words);
-          this.asking = true;
+          if (!this.stuck) {
+            this.asking = true;
+            this.askedFor = ask.grants;
+          }
           return line({ ok: true });
         case "watch":
           this.watching++;
@@ -2712,6 +3016,10 @@ class FakeHelperApp {
         case "screen.view":
         case "simulator.view": {
           this.views.push(ask);
+          if (this.leaves > 0) {
+            conn.end(helperMessage(1, Buffer.from(JSON.stringify({ error: "monoid Helper is starting again", code: "restart", pid: this.pid }))));
+            return;
+          }
           if (this.restartOnce) {
             this.restartOnce = false;
             conn.end(helperMessage(1, Buffer.from(JSON.stringify({ error: "restarting", code: "restart" }))));
@@ -2824,6 +3132,18 @@ test("the desktop: unsupported, or without its helper, says so; a grant missing 
   await assert.rejects(desktop.open({ maxWidth: 1920, maxHeight: 1080, codecs: ["h264"] }));
   assert.equal(fake.shown.length, 2);
   assert.equal(fake.launches, 1);
+  // Asked for and not come up: never said to be coming, but why.
+  fake.asking = false;
+  fake.stuck = true;
+  await assert.rejects(desktop.open({ maxWidth: 1920, maxHeight: 1080, codecs: ["h264"] }), (e: ScreenRefused) => e.access?.asking === undefined && e.access?.unshown !== undefined);
+  // So too while its window is up for a folder alone.
+  fake.asking = true;
+  fake.askedFor = ["documents"];
+  await assert.rejects(desktop.open({ maxWidth: 1920, maxHeight: 1080, codecs: ["h264"] }), (e: ScreenRefused) => e.access?.asking === undefined && e.access?.unshown !== undefined);
+  assert.match(accessShown({ capture: false, control: true, unshown: "byHand" }, "en")!.message, /allow still\.fail Helper in System Settings › Privacy & Security › Screen Recording$/);
+  assert.match(accessShown({ capture: false, control: true, unshown: "signedOut" }, "en")!.message, /Sign in to this Mac with the account that runs the station/);
+  fake.stuck = false;
+  await assert.rejects(desktop.open({ maxWidth: 1920, maxHeight: 1080, codecs: ["h264"] }), (e: ScreenRefused) => e.access?.asking === true && e.access.unshown === undefined);
   // Granted: seen at the next look.
   fake.status = { ...fake.status, capture: true, control: true };
   fake.asking = false;
@@ -2831,6 +3151,55 @@ test("the desktop: unsupported, or without its helper, says so; a grant missing 
   assert.deepEqual(desktop.access(), { capture: true, control: true, app: "still.fail Helper", path: join(dir, HELPER_APP) });
   await desktop.close();
   fake.close();
+});
+
+test("the helper's window says how macOS 27.3 adds an app, in each language", () => {
+  const said = (["en", "zh", "zh-TW", "ja", "ko"] as const).map((lang) => windowWords(lang).panel as Record<string, string>);
+  for (const panel of said) {
+    for (const key of ["picker.screen_recording", "picker.accessibility"]) assert.equal(panel[`permission_flow.${key}`]!.split("\n").length, 3, key);
+    // (the first step instead, where the app is in the list for chosen apps alone: a line, and the list's own −)
+    assert.match(panel["permission_flow.picker.accessibility.chosen"]!, /^.*\*\*−\*\*.*$/);
+    for (const key of ["picker.screen_recording", "picker.accessibility", "picker.accessibility.chosen"]) {
+      // The app's name, put where `%@` is by the panel: once, and no `{app}` left.
+      assert.equal(panel[`permission_flow.${key}`]!.split("%@").length, 2, key);
+      assert.ok(!panel[`permission_flow.${key}`]!.includes("{"), key);
+    }
+    for (const key of ["pane.device_control_and_data_access", "pane.system_and_app_protection_override", "picker.screen_recording.title", "picker.accessibility.title", "picker.screen_recording.missing", "picker.accessibility.missing", "picker.copy", "picker.copied", "picker.failed", "picker.paste", "picker.copy_missing", "picker.copied_control", "picker.copied_list", "picker.accessibility.astray", "picker.step_done", "picker.close"]) {
+      assert.ok(panel[`permission_flow.${key}`] && !/[{%]/.test(panel[`permission_flow.${key}`]!), key);
+    }
+  }
+  // A button's name stands out only where markdown takes the marks: at a letter, none on a quote beside a letter.
+  for (const step of said.flatMap((panel) => ["screen_recording", "accessibility", "accessibility.chosen"].map((key) => panel[`permission_flow.picker.${key}`]!))) {
+    const parts = step.split("**");
+    assert.ok(parts.length > 1 && parts.length % 2 === 1, step);
+    for (let i = 1; i < parts.length; i += 2) {
+      assert.ok(!(/[\p{L}\p{N}]$/u.test(parts[i - 1]!) && /^\p{P}/u.test(parts[i]!)), step);
+      assert.ok(!(/\p{P}$/u.test(parts[i]!) && /^[\p{L}\p{N}]/u.test(parts[i + 1]!)), step);
+    }
+  }
+  // As System Settings itself says it.
+  assert.deepEqual(said.map((panel) => panel["permission_flow.pane.system_and_app_protection_override"]), [
+    "System & App Protection Override", "系统与App保护覆盖", "覆蓋系統與App防護", "システムとアプリの保護の上書き", "시스템 및 앱 보호 기능 오버라이드",
+  ]);
+  // The second step names the button to press; the + menu's own (add this app) is named only where the path was copied,
+  // never in a step: the next window's blue button is named almost alike.
+  const menu = ["Choose App…", "选取App…", "選擇 App⋯", "アプリを選択…", "앱 선택…"];
+  const override = ["Override…", "覆盖系统保护", "覆蓋系統防護", "システム保護を上書き", "시스템 보호 기능 오버라이드"];
+  for (const [at, panel] of said.entries()) {
+    const steps = panel["permission_flow.picker.accessibility"]!;
+    assert.ok(steps.split("\n")[1]!.includes(`**${override[at]!}**`), steps);
+    assert.ok(!steps.includes(menu[at]!), steps);
+    for (const key of ["accessibility.missing", "copied_control"]) assert.ok(panel[`permission_flow.picker.${key}`]!.includes(menu[at]!), key);
+  }
+});
+
+test("the helper's window names the Helper of the station's product, in every word of it", (t) => {
+  t.after(() => setStationCloud(null));
+  setStationCloud("https://app.monoid.build");
+  for (const lang of ["en", "zh", "zh-TW", "ja", "ko"] as const) {
+    const said = JSON.stringify(windowWords(lang));
+    assert.ok(said.includes("monoid Helper") && !said.includes("still.fail"), said);
+  }
 });
 
 test("the helper app: found again by the station's next process, started anew when its code changed", { skip: WINDOWS }, async () => {
@@ -3695,7 +4064,8 @@ test("the simulators booted, as simctl lists them: their runtime's name, their s
     { udid: "5A25EA86-3568-43D6-9068-8B2CB5FADB26", name: "iPhone 17", runtime: "iOS 26.2", type: "com.apple.CoreSimulator.SimDeviceType.iPhone-17", bootedAt: Date.parse("2026-11-06T08:33:59Z") },
     { udid: "6518D637-E9E0-4293-B844-EAC38471B04F", name: "Apple Vision Pro", runtime: "visionOS 27.0", type: "" },
   ]);
-  assert.deepEqual(bootedOf(null), []);
+  for (const bad of [null, {}, { devices: null }, { devices: [] }]) assert.throws(() => bootedOf(bad));
+  assert.deepEqual(bootedOf({ devices: {} }), []);
   assert.equal(runtimeName("com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4"), "iOS 27.2");
   assert.equal(runtimeName("something else"), "something else");
   assert.equal(deviceTypeName("com.apple.CoreSimulator.SimDeviceType.iPhone-11-Pro"), "iPhone 11 Pro");
@@ -3717,6 +4087,41 @@ test("a simulator says it can be debugged; other screens neither say so nor answ
   assert.equal(hub.debugOf("simulator:U"), debug);
   assert.throws(() => hub.debugOf("browser:T"), (e: ScreenRefused) => e.status === 405);
   assert.throws(() => hub.debugOf("simulator:gone"), (e: ScreenRefused) => e.status === 404);
+});
+
+test("a view asked of a Helper about to start again is asked once more only of the next process", { skip: WINDOWS }, async () => {
+  const { app, dir } = helperRelease();
+  const fake = new FakeHelperApp({ capture: true, control: true, display, live: { capture: true, control: true } });
+  const helper = new HelperApp({ app, dir, launch: fake.launch });
+  await helper.ensure();
+  const desktop = new Desktop({ supported: true, helper, changed: () => {} });
+  const simulator = new Simulator({ udid: "5A25EA86-3568-43D6-9068-8B2CB5FADB26", name: "iPhone 17", runtime: "iOS 26.2", type: "t17" }, helper, { width: 1206, height: 2622 });
+  const options = { maxWidth: 1280, maxHeight: 720, codecs: ["h264"] } as const;
+  try {
+    // The process that goes answers a while before it does (each connection looks once too): not taken for the next one.
+    for (const opens of [desktop, simulator]) {
+      const was = fake.pid;
+      fake.views = [];
+      fake.leaves = 5;
+      const view = await opens.open({ ...options, codecs: [...options.codecs] });
+      view.close();
+      assert.equal(fake.pid, was + 1);
+      assert.equal(fake.views.length, 2);
+    }
+    assert.equal(fake.shown.length, 0, "nothing of macOS's is missing");
+
+    // Refused again by the next one: said as it is, never as a grant missing.
+    for (const opens of [desktop, simulator]) {
+      fake.views = [];
+      fake.viewError = { error: "monoid Helper is starting again", code: "restart" };
+      await assert.rejects(opens.open({ ...options, codecs: [...options.codecs] }), (e: ScreenRefused) => e.status === 503 && e.key === "station.screen.failed");
+      assert.equal(fake.views.length, 2, "asked once more, no more");
+    }
+    assert.equal(fake.shown.length, 0);
+  } finally {
+    await desktop.close();
+    fake.close();
+  }
 });
 
 test("a simulator a screen while it is booted: listed with its device's name and size, a view the helper's simulator.view, input as the device takes it; gone as it shuts down", { skip: WINDOWS }, async () => {
@@ -3760,6 +4165,10 @@ test("a simulator a screen while it is booted: listed with its device's name and
   await view.input({ t: "key", kind: "down", key: "H", code: "KeyH", mods: 12 });
   await view.next();
   assert.deepEqual(fake.inputs, [{ op: "touch", type: "begin", x: 0.5, y: 0.5 }, { op: "button", name: "home" }]);
+
+  const view444 = await hub.get(`simulator:${udid}`)!.open({ maxWidth: 1280, maxHeight: 720, codecs: ["h265", "h264", "jpeg"], chroma: "444" });
+  assert.deepEqual(fake.views[1], { op: "simulator.view", udid, codec: "h265", maxWidth: 1280, maxHeight: 720, chroma: "444", token: fake.views[1].token });
+  view444.close();
 
   // Shut down: out of the list, its view ended.
   booted = false;
@@ -3967,6 +4376,10 @@ test("a desktop's windows: as the helper says them (its info, then as they chang
   const asked = written.filter((b) => b[0] === TO_HELPER.window).map((b) => JSON.parse(b.subarray(5).toString()));
   assert.deepEqual(asked, [{ window: 214 }, { window: null }]);
   say(4, { window: 214 });
+  const beforePicker = written.length;
+  view.previews(7, () => assert.fail("legacy helper sent a preview"));
+  view.previews(0, () => assert.fail("legacy helper sent a preview"));
+  assert.equal(written.length, beforePicker, "opening and closing the picker must not reset a legacy helper's window");
   say(4, { windows: [{ id: 214, app: "Chrome", title: "t" }] });
   say(4, { window: null });
   assert.deepEqual(late.slice(1), [
@@ -3974,8 +4387,33 @@ test("a desktop's windows: as the helper says them (its info, then as they chang
     { windows: [{ id: 214, app: "Chrome", title: "t" }], window: 214 },
     { windows: [{ id: 214, app: "Chrome", title: "t" }], window: null },
   ]);
+  say(4, { displays: [{ id: 1, name: "Built-in" }, { id: 214, name: "External" }, { id: -1, name: "invalid" }], displayId: 1 });
+  const previews: Buffer[] = [];
+  const emit = (data: Buffer) => listeners.data!.forEach((f) => f(helperMessage(13, data)));
+  const packet = Buffer.from([0, 0, 0, 7, 0, 0, 0, 0, 214, 255, 216, 255, 217]);
+  emit(packet);
+  view.previews(7, (b) => previews.push(b));
+  assert.deepEqual(json(written.at(-1)!.subarray(5)), { previews: 7 });
+  written.pop();
+  emit(Buffer.concat([packet, Buffer.alloc(24576)]));
+  emit(packet);
+  view.previews(0, () => assert.fail("closed picker"));
+  written.pop();
+  emit(packet);
+  assert.deepEqual(previews, [packet]);
+  view.display(999);
+  view.display(214);
+  say(4, { displayId: 214, window: null });
+  assert.deepEqual(late.at(-1), { displays: [{ id: 1, name: "Built-in" }, { id: 214, name: "External" }], displayId: 214, windows: [{ id: 214, app: "Chrome", title: "t" }], window: null });
+  say(4, { windows: [{ id: 101, app: "Finder", title: "", displayId: 214 }, { id: 102, app: "Mail", title: "", displayId: -1 }] });
+  assert.deepEqual((late.at(-1) as { windows: unknown[] }).windows, [{ id: 101, app: "Finder", title: "", displayId: 214 }, { id: 102, app: "Mail", title: "" }]);
+  say(4, { displays: [], displayId: 1 });
+  view.display(214);
+  assert.deepEqual(written.filter((b) => b[0] === TO_HELPER.window).slice(2).map((b) => JSON.parse(b.subarray(5).toString())), [{ displayId: 214 }]);
   view.close();
   // what a client may ask: a window's id, or the whole display
+  assert.equal(parseDisplayPick({ t: "display", id: 214 }), 214);
+  for (const id of [undefined, null, -1, 0, 1.5, 2 ** 32]) assert.equal(parseDisplayPick({ t: "display", id }), undefined);
   assert.equal(parseWindowPick({ t: "window", id: 214 }), 214);
   assert.equal(parseWindowPick({ t: "window" }), null);
   assert.equal(parseWindowPick({ t: "window", id: -3 }), undefined);
@@ -4629,6 +5067,39 @@ test("multi-workspace screen isolation: GET /screens, /screens/:id/*, answerScre
   await zhOnline.return!();
   await enBack.return!();
 
+  // Who is told the screens, or goes on from what they were told, reads the list no more: whoever follows its devices only
+  // while they are asked for hears of it (nobody there: nobody is told).
+  {
+    let heard = 0;
+    const untell = hub.teller({ told: () => void heard++, first: () => null });
+    const told = new Events({
+      readers: { read: async () => '{"rows":[]}' } as any,
+      said: () => [], subscribe: () => () => {}, host: async () => ({}), jobLog: () => null, logNow: async () => null, sessionExists: () => false,
+      workspaces: () => [{ workspace: "ws-a", home: true }],
+      resumed: () => hub.told(),
+    });
+    const off = tellScreens(told, hub, fakeStore);
+    hub.changed();
+    assert.equal(heard, 0);
+    const first = (await told.open(viewerA, "en", false, [], [])).body as AsyncIterableIterator<Buffer>;
+    const since = await readId(first);
+    // (it has read nothing yet: it will ask for the list as it is shown)
+    assert.equal(heard, 0);
+    hub.changed();
+    assert.equal(heard, 1);
+    assert.deepEqual((await readEvent(first, "screens")).data.screens.map((s: any) => s.id), ["desktop", "browser:u_0123456789ab", "browser:tabA", "browser:fvA", "browser:login1"]);
+    await first.return!();
+    const back = (await told.open(viewerA, "en", false, [], [], since)).body as AsyncIterableIterator<Buffer>;
+    assert.equal(heard, 2);
+    await back.return!();
+    off();
+    hub.changed();
+    assert.equal(heard, 2);
+    untell();
+    hub.told();
+    assert.equal(heard, 2);
+  }
+
   // Joined workspace login tab: visible to ws-b, 404 to home ws-a, and LoginPages refuses cross-workspace key reuse.
   const joinedLoginTab = Object.assign(new FakeSource("browser:loginB"), { workspace: () => "ws-b", reload: async () => {} });
   const removeJoinedLogin = hub.add(joinedLoginTab);
@@ -4661,31 +5132,30 @@ test("multi-workspace screen isolation: GET /screens, /screens/:id/*, answerScre
     await assert.rejects(pages.open("machine:1", "https://example.com/auth", { workspace: null }), /another workspace/);
     pages.close("machine:1");
   }
+});
 
-  // Handover migration: legacy unscoped `screens\0en` in events.json is dropped and replaced with workspace-scoped refresh.
-  const handoverDir = mkdtempSync(join(tmpdir(), "events-handover-"));
-  const handoverFile = join(handoverDir, "events.json");
+/// What a stream of `viewer` coming back from before `events` (`n` 1, 2, ...) is told again, once a process takes up a
+/// handover holding them: the replay up to `replay-end`.
+async function replayedAfterHandover(events: { of?: string; to: Record<string, unknown>; data: unknown }[], viewer: Viewer): Promise<string> {
+  const dir = mkdtempSync(join(tmpdir(), "events-handover-"));
+  const file = join(dir, "events.json");
   try {
-    const legacyHanded = {
+    const at = Date.now();
+    writeFileSync(file, JSON.stringify({
       pid: 4242,
-      at: Date.now(),
+      at,
       log: {
         run: "abcd1234",
-        seq: 2,
+        seq: events.length,
         forgotten: 0,
-        events: [
-          { n: 1, to: { lang: "en" }, text: `id: abcd1234.1\nevent: screens\ndata: ${JSON.stringify({ screens: [{ id: "browser:tabA" }] })}\n\n`, at: Date.now(), of: "screens\0en" },
-        ],
+        events: events.map((e, i) => ({ n: i + 1, to: e.to, text: `id: abcd1234.${i + 1}\nevent: screens\ndata: ${JSON.stringify(e.data)}\n\n`, at, ...(e.of === undefined ? {} : { of: e.of }) })),
       },
       overviews: [],
-      last: { viewer: viewerA, lang: "zh" },
-      langs: ["zh", "en"],
-      shared: { rows: [], until: Date.now() + 60_000 },
-    };
-    writeFileSync(handoverFile, JSON.stringify(legacyHanded));
-    let refreshedLangs: string[] = [];
-    let events2!: Events;
-    events2 = new Events({
+      last: null,
+      langs: ["en"],
+      shared: { rows: [], until: at + 60_000 },
+    }));
+    const taken = new Events({
       readers: { read: async () => '{"rows":[],"scope":null}' } as any,
       said: () => [],
       subscribe: () => () => {},
@@ -4693,29 +5163,51 @@ test("multi-workspace screen isolation: GET /screens, /screens/:id/*, answerScre
       jobLog: () => null,
       logNow: async () => null,
       sessionExists: () => false,
-      workspaces: () => [
-        { workspace: "ws-a", home: true },
-        { workspace: "ws-b", home: false },
-      ],
-      handover: { file: handoverFile, previous: { pid: 4242, gone: Promise.resolve() } },
-      refreshScreens: (langs) => {
-        refreshedLangs = langs;
-        events2.screens((lang) => {
-          const { browser, entries } = hub.listedEntries(lang);
-          return (v: InWorkspace) => ({
-            ...(browser ? { browser: true } : {}),
-            screens: entries.filter((e) => screenSeen(fakeStore, v, e.source)).map((e) => e.data),
-          });
-        }, langs);
-      },
+      workspaces: () => [{ workspace: "ws-a", home: true }, { workspace: "ws-b", home: false }],
+      handover: { file, previous: { pid: 4242, gone: Promise.resolve() } },
     });
-    const resumedB = (await events2.open(viewerB, "en", false, [], [], "abcd1234.0")).body as AsyncIterableIterator<Buffer>;
-    assert.deepEqual(refreshedLangs, ["en"]);
-    const gotB = await readEvent(resumedB, "screens");
-    assert.deepEqual(gotB.data.screens.map((s: any) => s.id), ["desktop", "browser:u_0123456789ab", "browser:tabB"]);
-    await resumedB.return!();
+    const body = (await taken.open(viewer, "en", false, [], [], "abcd1234.0")).body as AsyncIterableIterator<Buffer>;
+    let replayed = "";
+    for (;;) {
+      const text = (await body.next()).value!.toString();
+      if (text.includes("event: missed\n")) assert.fail("the log handed over is gone on from");
+      if (text.includes("event: replay-end\n")) break;
+      replayed += text;
+    }
+    await body.return!();
+    return replayed;
   } finally {
-    rmSync(handoverDir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const handoverViewerA: Viewer = { sub: "ua", email: "a@example.com", name: "Alice", role: "member", workspace: "ws-a", home: true, device: "dev-a" };
+const handoverViewerB: Viewer = { sub: "ub", email: "b@example.com", name: "Bob", role: "member", workspace: "ws-b", home: false, device: "dev-b" };
+/// Each workspace's own screens, as a process now tells them (events.ts `screens`).
+const scopedScreens = [
+  { of: "screens\0en\0home", to: { lang: "en", sees: { ws: null } }, data: { screens: [{ id: "browser:homeA" }] } },
+  { of: "screens\0en\0ws-b", to: { lang: "en", sees: { ws: "ws-b" } }, data: { screens: [{ id: "browser:joinedB" }] } },
+];
+
+test("handover: a screens event kept under a key of no workspace (`screens\\0<lang>`) is dropped as it is taken up; each workspace replays its own alone", async () => {
+  const handed = [{ of: "screens\0en", to: { lang: "en", sees: { ws: "ws-b" } }, data: { screens: [{ id: "browser:oldKey" }] } }, ...scopedScreens];
+  const b = await replayedAfterHandover(handed, handoverViewerB);
+  assert.doesNotMatch(b, /oldKey/, "the old key is not replayed");
+  assert.match(b, /browser:joinedB/);
+  assert.doesNotMatch(b, /browser:homeA/, "nor another workspace's");
+  const a = await replayedAfterHandover(handed, handoverViewerA);
+  assert.doesNotMatch(a, /oldKey/);
+  assert.match(a, /browser:homeA/);
+  assert.doesNotMatch(a, /browser:joinedB/);
+});
+
+test("handover: a screens event told with no workspace (no `workspace`, no `sees`) is dropped as it is taken up; each workspace replays its own alone", async () => {
+  const handed = [{ of: "screens\0en\0home", to: { lang: "en" }, data: { screens: [{ id: "browser:unscoped" }] } }, ...scopedScreens];
+  for (const [viewer, own, other] of [[handoverViewerA, "homeA", "joinedB"], [handoverViewerB, "joinedB", "homeA"]] as const) {
+    const replayed = await replayedAfterHandover(handed, viewer);
+    assert.doesNotMatch(replayed, /unscoped/, `${viewer.workspace}: the unscoped event is not replayed`);
+    assert.match(replayed, new RegExp(`browser:${own}`));
+    assert.doesNotMatch(replayed, new RegExp(`browser:${other}`));
   }
 });
 
@@ -4777,4 +5269,67 @@ test("same physical device switching mesh endpoints (same lockId, new viewer.dev
 
   for (const v of [replaced, reopenHeld, takenBack, takeover]) await v.stream.finish();
   for (const v of [replaced, reopenHeld, takenBack, takeover]) await v.served;
+});
+
+// The station's screens told on the event stream (api/events.ts `screens`): made once a language of the streams open
+// and projected for each workspace they and the station's own workspaces name, read of the streams in one walk.
+
+const screensViewer = (workspace: string, home: boolean, n: number): Viewer => ({ sub: `u${n}`, email: `u${n}@example.com`, name: `U${n}`, role: "member", workspace, home, device: `d${n}` });
+
+test("screens are made once a language, in the order the streams name them, and projected once a workspace", async () => {
+  const events = new Events({
+    readers: { read: async () => '{"rows":[]}' } as any,
+    said: () => [],
+    subscribe: () => () => {},
+    host: async () => ({}),
+    jobLog: () => null,
+    logNow: async () => null,
+    sessionExists: () => false,
+    workspaces: () => [{ workspace: "ws-a", home: true }],
+  });
+  const streams = [];
+  for (const [ws, home, lang, n] of [["ws-a", true, "en", 1], ["ws-b", false, "zh", 2], ["ws-c", false, "en", 3], ["ws-b", false, "en", 4]] as const) {
+    streams.push((await events.open(screensViewer(ws, home, n), lang, false, [], [])).body as AsyncIterableIterator<Buffer>);
+  }
+  const made: string[] = [];
+  const projected: string[] = [];
+  events.screens((lang) => {
+    made.push(lang);
+    return (v: InWorkspace) => {
+      projected.push(`${lang}:${v.home ? "home" : v.workspace}`);
+      return { screens: [] };
+    };
+  });
+  assert.deepEqual(made, ["en", "zh"], "once a language, as the streams came");
+  assert.deepEqual(projected, ["en:home", "en:ws-b", "en:ws-c", "zh:home", "zh:ws-b", "zh:ws-c"], "the station's own first, then the streams', each once");
+  // Languages given: only those, the streams' workspaces still each projected.
+  made.length = 0;
+  projected.length = 0;
+  events.screens((lang) => {
+    made.push(lang);
+    return (v: InWorkspace) => (projected.push(`${lang}:${v.home ? "home" : v.workspace}`), { screens: [] });
+  }, ["zh"]);
+  assert.deepEqual(made, ["zh"]);
+  assert.deepEqual(projected, ["zh:home", "zh:ws-b", "zh:ws-c"]);
+  for (const s of streams) await s.return!();
+});
+
+test("a viewer can request desktop thumbnails without driving the screen", async () => {
+  for (const request of [undefined, -1, 0.5, 2 ** 31, "1"]) assert.equal(parsePreviews({ t: "previews", request }), undefined);
+  const hub = new ScreenHub();
+  const source = new FakeSource();
+  const packet = Buffer.from([0, 0, 0, 3, 1, 0, 0, 0, 8, 255, 216, 255, 217]);
+  source.make = () => new class extends FakeView {
+    previews(request: number, receive: (data: Buffer) => void) {
+      assert.equal(request, 3);
+      receive(packet);
+    }
+  }();
+  hub.add(source);
+  const v = await open(hub, reader, { codecs: ["h264"], control: false });
+  await until(v.frames, KIND.video);
+  await v.stream.write(frame(KIND.input, Buffer.from(JSON.stringify({ t: "previews", request: 3 }))));
+  assert.deepEqual(await until(v.frames, KIND.preview), packet);
+  await v.stream.finish();
+  await v.served;
 });

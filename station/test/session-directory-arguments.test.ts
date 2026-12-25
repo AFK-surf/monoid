@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { SESSION_DIR_ARGUMENTS, SESSION_DIR_INITIAL, SESSION_DIR_PREFIXES, SESSION_DIR_PREFIXES_D1 } from "../src/store/session-directory.ts";
 import { SessionDirectoryBuilder } from "../src/sessions/session-directory-builder.ts";
 import { installSessionDirectories, sessionDirectoriesReady, sessionDirectoriesStep, sessionDirectoryArguments } from "./reference/backfill/session-directory.ts";
 import { Store } from "../src/store/store.ts";
@@ -202,4 +203,72 @@ test("at most 32 live sessions answer directly without preparing historical dire
     await builder.settled();
     assert.deepEqual(builder.findArguments(lines, HOME), oldAnswers(store, lines));
   } finally { previous.resolve(); await builder.close(); store.close(); }
+});
+
+function observeQueries(db: DatabaseSync, seen: string[]) {
+  return new Proxy(db, { get(target, property) {
+    if (property === "prepare") return (sql: string) => { seen.push(sql); return target.prepare(sql); };
+    const value = Reflect.get(target, property, target);
+    return typeof value === "function" ? value.bind(target) : value;
+  } });
+}
+
+const boundaryRoots = [
+  "", "/", "/!", "/.", "//", "//srv/share/x",
+  "///x", "/a", "/a-b", "/a/", "/a/b", "/a/b-c",
+  "/a/b/", "/a/b/c", "/a/b/c-d", "/a/b/c/", "/a/b/c/d", "repo",
+  "repo-2", "repo/", "a/b/c/d", "C:/Users/me/proj", "中/文", "😀/文",
+  "\u{D7FF}/x", "\u{E000}/x", "\u{10FFFF}/x", "/data/station/sessions/chat/c-1", "/data/station/sessions/chat/c-2", "/a0",
+  "/a0/b", "/a/b0", "/a/b/c0", "a//b", "/z/./x", "/a//b/",
+  "😀/a/b/c", "中文/a/b/c", "/b", "/b!", "/b.", "/b0",
+  "/b/c/d/e", "/b/c/d/ff", "/home/me",
+];
+
+for (const shallow of [false, true]) test(`argument prefixes preserve boundary and pending workspace owners at depth ${shallow ? 1 : 3}`, () => {
+  for (let offset = 0; offset < boundaryRoots.length; offset += 10) {
+    const roots = boundaryRoots.slice(offset, offset + 10);
+    const store = Store.open(":memory:"), db = store.db;
+    try {
+      const add = db.prepare(put);
+      roots.forEach((r, i) => add.run(String(i), r, null, String(i), i, null));
+      for (let i = 0; i < 33; i++) {
+        const ws = shallow && i < 20 ? `/sessions/sub-${i}/ws` : `/sessions/pad/ws/${i}`;
+        add.run(`pad-${i}`, ws, null, `pad-${i}`, i, null);
+      }
+      installSessionDirectories(db);
+      finish(store);
+      for (const ws of ["/data/station", "/tmp/ws"]) add.run(ws, ws, null, ws, 99, null);
+      const lines = [...roots, "/data/station", "/tmp/ws"].filter((r) => !r.includes("\u{10ffff}"))
+        .map((r) => "cmd=" + r + (r.endsWith("/") ? "file" : "/file"));
+      const seen: string[] = [];
+      assert.deepEqual(sessionDirectoryArguments(observeQueries(db, seen), lines, HOME), oldAnswers(store, lines));
+      assert.equal(seen.includes(SESSION_DIR_PREFIXES), true);
+      assert.equal(seen.includes(SESSION_DIR_PREFIXES_D1), shallow);
+      assert.equal(seen.includes(SESSION_DIR_INITIAL), false);
+    } finally { store.close(); }
+  }
+});
+
+for (const depth of [3, 1, 0]) test(`argument prefixes at depth ${depth} prune system paths or use initials`, () => {
+  const store = Store.open(":memory:"), db = store.db;
+  const many = depth === 0;
+  try {
+    const add = db.prepare(put);
+    for (let i = 0; i < (many ? 520 : 40); i++) {
+      const root = many ? `/p${String(i).padStart(3, "0")}/a/b/c` :
+        depth === 1 ? `/sessions/other-${i}/workspace` : `/data/station/sessions/chat/${i}`;
+      add.run(String(i), root, null, String(i), i, null);
+    }
+    installSessionDirectories(db);
+    finish(store);
+    const seen: string[] = [];
+    const lines = many ? ["/p000/a/b/c/x", "/p519/a/b/c/y"] :
+      Array.from({ length: 200 }, (_, i) => `/usr/bin/tool /lib/a /data/station/repos/${i}/run`);
+    assert.deepEqual(sessionDirectoryArguments(observeQueries(db, seen), lines, HOME), oldAnswers(store, lines));
+    const count = (sql: string) => seen.filter((s) => s === sql).length;
+    assert.equal(count(SESSION_DIR_ARGUMENTS), many ? 1 : 0, "candidate query");
+    assert.equal(count(SESSION_DIR_INITIAL), many ? 1 : 0);
+    assert.equal(count(SESSION_DIR_PREFIXES_D1), depth === 3 ? 0 : 1);
+    assert.equal(count(SESSION_DIR_PREFIXES), 1);
+  } finally { store.close(); }
 });

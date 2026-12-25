@@ -5,6 +5,7 @@
 // account signed out taking its own with it.
 
 import "base_codec"
+import "effect"
 import "protocol"
 import "sync"
 import "views"
@@ -263,7 +264,7 @@ test "multi-account B8b: workspaceMarks summary keeps peer shadow in summary mod
   let company_station = SL_WC + "/" + SL_STC
   let company_rows : Map[String, base_codec::Json] = Map::new()
   h.extra_sql.push(fn(stmt, args) {
-    if stmt == "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)" {
+    if stmt == "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)" || stmt == views::MARKS_ONE {
       if param_text(args, 0) == company_station {
         let out : Array[base_codec::Json] = []
         for k in company_rows.keys() {
@@ -272,6 +273,23 @@ test "multi-account B8b: workspaceMarks summary keeps peer shadow in summary mod
         return Some(out)
       }
       return Some([])
+    }
+    if stmt.starts_with("SELECT c.station, c.id, c.last_active, c.json, c.unread FROM json_each(?) AS s CROSS JOIN chat c ON c.station = s.value") || stmt == views::MARKS_MANY {
+      // (`views` `marks_preload.pion`: the stations' marked rows at once, each led by its station)
+      let out : Array[base_codec::Json] = []
+      if param_text(args, 0).contains(base_codec::json_stringify(base_codec::json_str(company_station))) {
+        for k in company_rows.keys() {
+          match company_rows.get(k) {
+            Some(base_codec::Json::Arr(cols)) => {
+              let row : Array[base_codec::Json] = [base_codec::json_str(company_station)]
+              for c in cols { row.push(c) }
+              out.push(base_codec::json_arr(row))
+            }
+            _ => ()
+          }
+        }
+      }
+      return Some(out)
     }
     if stmt.starts_with("SELECT c.id, c.last_active, c.json, c.unread FROM json_each(?) j CROSS JOIN chat c ON c.id = j.value") {
       if param_text(args, 1) == company_station {
@@ -386,4 +404,143 @@ test "multi-account B8b: workspaceMarks summary keeps peer shadow in summary mod
     if line.starts_with("{\"id\":254,") { after_out = line }
   }
   sl_must(after_out.length() > 0 && after_out.contains(SL_WC) && (after_out.contains("\"del\"") || !after_out.contains("\"" + SL_WC + "\":{")), "company workspace removed from summary sub: " + after_out)
+}
+
+test "multi-account B8b: the company's system item handled, and taken out through the primary, says every account's 待处理 again at once" {
+  let h = Harness::new()
+  let (sess, cs, _, _) = ag_signed_in(h)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":301,\"call\":\"prefs.set\",\"params\":{\"experimental\":{\"inbox\":true}}}")
+  send(h, sess, "{\"id\":302,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
+  let key = "lock_pair:" + SL_WC + ":dev-c"
+  cs.core.lock_pairing_prompts.push(views::LockPairingPromptInput::{
+    device: "dev-c", name: "", email: "", kind: "app", label: "", code: "654321", device_text: "Company Mac", device_code: None,
+    build: None, will_sign: None, own_request: None, handover_vaults: [], role_text: None,
+    workspaces: [base_codec::json_str(SL_WC)], created_at: 1700000000L, until: 9999999999999L, until_text: "",
+  })
+  cs.core.refresh_topic_out("workspaceMarks")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let waiting = sl_value(302)
+  sl_must(waiting.contains("\"dismissKey\":\"" + key + "\"") && waiting.contains("\"kind\":\"wait\""), "the company's pairing waits in every account's: " + waiting)
+  // (approved on the company's slot: kept handled there, said by the primary at once)
+  cs.core.lock_pairing_prompts.clear()
+  cs.core.refresh_topic_out("workspaceMarks")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let handled = sl_value(302)
+  sl_must(handled.contains("\"dismissKey\":\"" + key + "\"") && handled.contains("\"read\":true"), "handled: listed read in every account's: " + handled)
+  // (× through the primary: routed to the company's slot, said again at once)
+  send(h, sess, "{\"id\":303,\"call\":\"inbox.keep\",\"params\":{\"workspace\":\"" + SL_WC + "\",\"key\":\"" + key + "\",\"remove\":true}}")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  sl_must(!sl_value(302).contains(key), "taken out: gone from every account's: " + sl_value(302))
+  // (a chat kept through the primary is the company's)
+  let chat_key = "chat:" + SL_WC + "/" + SL_STC + "/s-1"
+  send(h, sess, "{\"id\":304,\"call\":\"inbox.keep\",\"params\":{\"workspace\":\"" + SL_WC + "\",\"key\":\"" + chat_key + "\"}}")
+  let _ = h.rt.run_ready()
+  sl_must(cs.core.inbox_state_shown(SL_WC).kept.contains(chat_key), "kept by the company's slot")
+}
+
+test "multi-account recap: subscriptions follow both accounts and release the last window" {
+  let h = Harness::new()
+  let (sess, cs, _, c) = ag_signed_in(h)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":401,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + SL_WC + "\",\"year\":2026}}")
+  sl_must(sl_held_by(sess, 401) == c.sub, "the opening workspace still authorizes the view")
+  sl_must(sess.core.router.active_subs_named("usageRecap").length() > 0, "the other account is listening too")
+  send(h, sess, "{\"id\":402,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + SL_WP + "\",\"year\":2026}}")
+  send(h, sess, "{\"id\":401,\"unsubscribe\":true}")
+  sl_must(cs.core.router.active_subs_named("usageRecap").length() > 0, "keep listening from the first account")
+  send(h, sess, "{\"id\":402,\"unsubscribe\":true}")
+  for s in [sess, cs] {
+    sl_must(s.core.router.active_subs_named("usageRecap").length() == 0, "no hidden recap reads")
+  }
+  sl_must(emitted("{\"id\":-") == 0, "internal subscriptions never reach the app")
+}
+
+fn ag_recap_reader(slot : RuntimeSession) -> Array[String] {
+  let calls : Array[String] = []
+  slot.core.set_recap_read(sync::RecapRead::{ get: fn(t, _, path, _, done) {
+    calls.push(t.address)
+    sl_must(path.starts_with("/usage/recap?year=2026&"), "only request the personal year")
+    let body = "{\"year\":2026,\"reading\":false,\"total\":{\"cost\":8,\"priced\":true,\"calls\":2},\"days\":[[\"2026-06-15\",8,2,100,1]]}"
+    done(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+  } })
+  calls
+}
+
+// Heavy views coalesce each slot's changes for 50 ms.
+fn ag_settle_recap(h : Harness, slot : RuntimeSession) -> Unit {
+  let _ = h.rt.run_ready()
+  h.rt.advance(50)
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(slot)
+}
+
+test "multi-account recap: fetch the second personal report for a shared workspace without linking it" {
+  let h = Harness::new()
+  let (sess, cs, _, c) = ag_signed_in(h)
+  let calls = ag_recap_reader(cs)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":403,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + SL_WP + "\",\"year\":2026}}")
+  ag_settle_recap(h, cs)
+  ag_settle_recap(h, sess)
+  sl_must(calls.length() == 1 && calls[0] == SL_WS + "/" + SL_STS, "one read for the other membership: " + calls.join(","))
+  sl_must(sl_value(403).contains("$8.00"), "the opening window sees the other report: " + sl_value(403))
+  send(h, sess, "{\"id\":407,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + SL_WC + "\",\"year\":2026}}")
+  ag_settle_recap(h, cs)
+  sl_must(sl_value(407).contains("$8.00") && calls.length() == 1, "the second window sees the same report without another request")
+  send(h, sess, "{\"id\":407,\"subscribe\":{\"topic\":\"workspaces\"}}")
+  sl_must(sess.core.router.active_subs_named("usageRecap").length() == 1, "reusing an id releases the shadow")
+  send(h, sess, "{\"id\":404,\"call\":\"auth.signOut\",\"params\":{\"account\":\"" + c.sub + "\"}}")
+  h.reply(so_logout(h), 204, "")
+  let _ = h.rt.run_ready()
+  ag_settle_recap(h, sess)
+  sl_must(cs.stopped && !sl_value(403).contains("$8.00"), "sign out removes the other report")
+}
+
+test "multi-account recap: fetch a missing roster on demand with other workspaces off" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  send(h, sess, "{\"id\":405,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":\"off\",\"workspace\":\"" + IT_WS1 + "\"}}")
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  sl_must(cached_station_count(sess, IT_WS2).is_none() && !workspace_view_read_out(sess, IT_WS2), "no background read")
+  sess.core.start()
+  let calls = ag_recap_reader(sess)
+  send(h, sess, "{\"id\":406,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + IT_WS1 + "\",\"year\":2026}}")
+  let _ = h.rt.run_ready()
+  answer_workspace(h, IT_WS2, [IT_ST2])
+  ag_settle_recap(h, sess)
+  ag_settle_recap(h, sess)
+  sl_must(calls.length() == 1 && calls[0] == IT_WS2 + "/" + IT_ST2, "one personal read of the unfocused station")
+  sl_must(sl_value(406).contains("$8.00"), "the second workspace was included")
+  sl_must(!linked(sess, IT_WS2, IT_ST2) && !sess.core.other_workspaces_on(), "leave background sync off")
+}
+
+test "multi-account recap: refresh an unfocused workspace after a station swap" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  let r0 = 1797937333000L
+  let r1 = 1797937333001L
+  sls_answer_revs(h, 1, r0, 1, r0)
+  sls_answer_ws_rev(h, IT_WS1, [IT_ST1], r0)
+  sls_answer_ws_rev(h, IT_WS2, [IT_ST2], r0)
+  send(h, sess, "{\"id\":408,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":\"off\"}}")
+  send(h, sess, "{\"id\":409,\"call\":\"client.focus\",\"params\":{\"workspace\":\"" + IT_WS2 + "\",\"visible\":true}}")
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  sls_answer_revs(h, 1, r1, 1, r0)
+  sl_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "no read before the recap opens")
+  send(h, sess, "{\"id\":410,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + IT_WS2 + "\",\"year\":2026}}")
+  sl_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "same count, new station list")
+  sls_answer_ws_rev(h, IT_WS1, [SL_STS], r1)
+  sl_must(cached_workspace_has_station(sess, IT_WS1, SL_STS), "use the replacement station")
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  sls_answer_revs(h, 0, r1 + 1L, 1, r0)
+  sl_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "refresh when the last station goes away")
+  sls_answer_ws_rev(h, IT_WS1, [], r1 + 1L)
+  sl_must(!cached_workspace_has_station(sess, IT_WS1, SL_STS), "drop the removed station")
 }

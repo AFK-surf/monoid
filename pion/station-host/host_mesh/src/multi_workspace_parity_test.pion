@@ -9,6 +9,7 @@ import "crypto"
 import "mesh_door"
 import "station_cloud"
 import "station_rules_bridge"
+import "station_common"
 
 fn mw_make_jwt_sid(kid : String, seed : Bytes, ws : String, sub : String, role : String, dev : String, sid : String, now : Int64) -> String {
   let head = base_codec::json_stringify(base_codec::json_obj([
@@ -82,6 +83,49 @@ test "parity(multi-workspace): per-workspace revocation isolation in verify_memb
   let rosters = plane.rosters(now)
   debug_assert(mw_json_str(rosters, "home") == "ws1" && mw_json_str(rosters, "home_name") == "Team", "the home name, not a station or joined workspace name")
 
+  // Joined rig workspace is omitted from `workspaces` (full_memberships) but included in `all_workspaces` (memberships)
+  // so `#remote revoke` does not silently stop running remote tasks from joined rig workspaces.
+  let st_peer = "2222222222222222222222222222222222222222222222222222222222222222"
+  let rig_fs = FaultFs::new()
+  let rig_cloud_j = base_codec::json_obj([
+    ("origin", base_codec::json_str("https://app.still.fail")),
+    ("station", base_codec::json_str(st0)),
+    ("workspace", base_codec::json_str("ws1")),
+    ("workspace_name", base_codec::json_str("Home")),
+    ("name", base_codec::json_str("studio")),
+    ("relay_url", base_codec::json_str("")),
+    ("relay_urls", base_codec::json_arr([])),
+    ("grant_keys", station_rules_bridge::form_to_base(jwks)),
+    ("peers", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str(st0))])])),
+    ("revocations", base_codec::json_arr([])),
+    ("joined", base_codec::json_arr([
+      base_codec::json_obj([
+        ("workspace", base_codec::json_str("ws-rig")),
+        ("workspace_name", base_codec::json_str("Team Rig")),
+        ("name", base_codec::json_str("studio")),
+        ("rig", base_codec::json_obj([
+          ("owner", base_codec::json_str("usr_1")),
+          ("person", base_codec::json_str(dev)),
+        ])),
+        ("peers", base_codec::json_arr([
+          base_codec::json_obj([("id", base_codec::json_str(st0))]),
+          base_codec::json_obj([("id", base_codec::json_str(st_peer))]),
+        ])),
+        ("revocations", base_codec::json_arr([])),
+      ]),
+    ])),
+  ])
+  rig_fs.files.set("/rig/mesh/cloud.json", base_codec::json_stringify(rig_cloud_j))
+  let rig_store = station_cloud::CloudStore::open("/rig", rig_fs.as_fs())
+  let rig_plane = lo_plane(rig_store, 2202, st0, false)
+  let rig_rosters = rig_plane.rosters(now)
+  let full_ws = match base_codec::json_get(rig_rosters, "workspaces") { Some(base_codec::Json::Arr(a)) => a; _ => [] }
+  let all_ws = match base_codec::json_get(rig_rosters, "all_workspaces") { Some(base_codec::Json::Arr(a)) => a; _ => [] }
+  debug_assert(full_ws.length() == 1 && mw_json_str(full_ws[0], "workspace") == "ws1", "workspaces stays full_memberships only")
+  debug_assert(all_ws.length() == 2 && mw_json_str(all_ws[1], "workspace") == "ws-rig", "all_workspaces includes joined rig workspace")
+  let rig_stations = match base_codec::json_get(all_ws[1], "stations") { Some(base_codec::Json::Arr(a)) => a; _ => [] }
+  debug_assert(rig_stations.length() == 1 && (match rig_stations[0] { base_codec::Json::Str(s) => s == st_peer; _ => false }), "joined rig workspace keeps peer st_peer")
+
   // 1) Members of ws1 and w2 are admitted; w3 is refused with "another workspace".
   match plane.verify_member(mw_hello("k1", grant_seed, "ws1", "usr_1", "admin", dev, "s1", now), dev, now) {
     Ok((v, _, _, _, _, _)) => debug_assert(v.workspace == "ws1" && v.home, "ws1 admitted as home")
@@ -130,12 +174,12 @@ test "parity(multi-workspace): per-workspace revocation isolation in verify_memb
 
   // 5) GET /workspaces & POST /workspaces/join RBAC across home/joined owners, admins, and members.
   let mk_viewer = fn(ws : String, role : String) -> Viewer {
-    Viewer::{ sub: "u", name: "A", email: "a@x", role: role, workspace: ws, home: ws == "ws1", device: dev, lock_base: None, lock_proof: None }
+    Viewer::{ managed_by_org: false, org_mode: "", sub: "u", name: "A", email: "a@x", role: role, workspace: ws, home: ws == "ws1", device: dev, lock_base: None, lock_proof: None }
   }
   debug_assert(mk_viewer("ws1", "admin").manages() && mk_viewer("w2", "owner").manages(), "admins/owners manage station")
   debug_assert(!mk_viewer("ws1", "member").manages() && !mk_viewer("w2", "member").manages(), "members do not manage station")
 
-  let dummy_door = Door::{ conn: 1L, device: dev, state: mesh_door::DoorConn::new(1L), control: 1L, writing: false, queue: [], viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
+  let dummy_door = Door::{ conn: 1L, device: dev, state: mesh_door::DoorConn::new(1L), control: 1L, writing: false, queue: station_common::FifoQueue::new(), viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
 
   // Home owner sees both ws1 and w2 with canJoin=true.
   match plane.workspaces_route(dummy_door, 1L, mk_viewer("ws1", "owner"), "GET", "/workspaces", "", now) {

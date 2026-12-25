@@ -1,0 +1,456 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "hostapi"
+import "settings"
+import "sf"
+import "signals"
+import "ui"
+
+// Going on in monoid with the account a person has in still.fail, both apps on one device (the core's `handover`): what
+// each app's pages show of it, and what its host carries between the two. The core decides everything; the host looks
+// at whose app the other is and hands text over.
+//
+// What the host is told (`hostapi::app_tell`): `handover.ready` as the app runs, which has it hand on what it held till
+// then; still.fail's `handover.give` (what it keeps for monoid while it stands, "" to stop) and `handover.answer` ({key, answer} or {key, error}); monoid's `handover.take` (look for what still.fail keeps), `handover.ask` (a request to hand it) and `handover.done` (the id of the one that is over). What it says back,
+// on the `handover` channel, is `event`: still.fail's "request" ({key, request}) and "done" ({id}); monoid's "intent"
+// ({intent}), "answer" ({answer}) and "failed" ({why}).
+
+///|
+/// Whether this app hands an account over on `platform`. On in the test version alone, where a host can look at whose app
+/// the other is: macOS, Android, Windows. The cloud keeps still.fail's pushes quiet where the same person has monoid, so
+/// nothing is told twice. The released version stays off till the test version was seen going through it whole on a real
+/// device of each of the three.
+pub fn handover_here(platform : Int, test_channel : Bool) -> Bool {
+  test_channel && (platform == 0 || platform == 2 || platform == 3)
+}
+
+///|
+/// Whether a real device of `platform` was seen going through it whole. Only this decides what the card promises
+/// (不用重新登录), never handover_here: a system is added here once it was seen, not as it is turned on.
+pub fn handover_proven(_platform : Int) -> Bool { false }
+
+///|
+/// Whether it can be done in this run: the platform's, and its host able to.
+pub fn handover_can() -> Bool { handover_here(ui::platform(), is_test_channel()) && handover_host_can() }
+
+///|
+/// handover_can as a page or a reaction reads it: again as the core's prefs say which version this is.
+fn handover_on(prefs : Option[codec::Json]) -> Bool {
+  let test_channel = if prefs is Some(_) { settings::flag(prefs, "testChannel") } else { is_test_channel() }
+  handover_here(ui::platform(), test_channel) && handover_host_can()
+}
+
+fn handover_host_can() -> Bool { signals::untracked(fn() { hostapi::app_said("handover.can") }) == "1" }
+
+fn handover_on_of(src : Source) -> Bool { handover_on(src.topic("prefs", ordered_none()).get().value) }
+
+///|
+/// This run's part of it that the core does not keep: what the host said and is not taken yet, still.fail's 现在换 on its
+/// way, monoid's request out at still.fail, the offer the person passed over (用别的账号登录), and what the host was last
+/// told or said.
+struct HandoverRun {
+  heard : signals::Signal[Array[codec::Json]]
+  opening : signals::Signal[Bool]
+  asking : signals::Signal[Bool]
+  passed : signals::Signal[Bool]
+  mut told : String
+  mut intent : String
+}
+
+let handover_unknown : String = "?"
+
+///|
+fn HandoverRun::new() -> HandoverRun {
+  HandoverRun::{ heard: signals::signal([]), opening: signals::signal(false), asking: signals::signal(false), passed: signals::signal(false), told: handover_unknown, intent: "" }
+}
+
+///|
+/// As a run's first window is made: nothing of a run before is left.
+pub fn handover_begin() -> Unit {
+  let r = handover_run
+  r.opening.set(false)
+  r.asking.set(false)
+  r.passed.set(false)
+  r.told = handover_unknown
+  r.intent = ""
+  // (what the host held for the app till it runs)
+  if handover_host_can() {
+    hostapi::app_tell("handover.ready", "")
+  }
+}
+
+///|
+/// What the host said (the `handover` channel): kept till the app takes it.
+fn handover_said(json : String) -> Unit {
+  match codec::parse_json(json) {
+    Ok(v) => {
+      let all = handover_run.heard.untracked().copy()
+      all.push(v)
+      handover_run.heard.set(all)
+    }
+    Err(_) => ()
+  }
+}
+
+///|
+/// The other product by its name beside monoid's, for words that say both.
+pub fn handover_legacy() -> Array[(String, String)] {
+  [("legacy", "still.fail")] // brand: the other product beside monoid, named so on both
+}
+
+/// What a `handover` value says: the typed view it came with, else read of its JSON (a made-up core's, a recording). It
+/// holds a request's nonce, so it is sensitive and has no last_said entry. None: nothing said yet.
+pub fn handover_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedHandoverView] {
+  guard v is Some(head) else { return None }
+  if (chats_typed_lookup.v)(head) is Some(core_bus::TypedView::Handover(snap)) { return Some(snap) }
+  let give = settings::field(v, "give")
+  let take = settings::field(v, "take")
+  Some(core_bus::TypedHandoverView::{
+    give: if give is Some(codec::Json::Object(_)) {
+      Some(core_bus::TypedHandoverGive::{
+        step: settings::text(give, "step"), going: settings::flag(give, "going"), id: settings::text(give, "id"),
+        account: settings::text(give, "account"), email: settings::text(give, "email"), exp: settings::number(give, "exp").to_int64(),
+        end: settings::opt_text(give, "end"), intent: settings::opt_text(give, "intent"),
+      })
+    } else { None },
+    take: if take is Some(codec::Json::Object(_)) {
+      Some(core_bus::TypedHandoverTake::{
+        step: settings::text(take, "step"), going: settings::flag(take, "going"), id: settings::text(take, "id"),
+        account: settings::text(take, "account"), email: settings::text(take, "email"), end: settings::opt_text(take, "end"),
+        standing: settings::text(take, "standing"),
+      })
+    } else { None },
+    shut: settings::flag(v, "shut"),
+    said: settings::text(v, "said"),
+  })
+}
+
+fn handover_now(src : Source) -> Option[core_bus::TypedHandoverView] { handover_view_of(src.topic("handover", ordered_none()).get().value) }
+
+fn handover_give_now(src : Source) -> Option[core_bus::TypedHandoverGive] {
+  match handover_now(src) { Some(v) => v.give; None => None }
+}
+
+fn handover_take_now(src : Source) -> Option[core_bus::TypedHandoverTake] {
+  match handover_now(src) { Some(v) => v.take; None => None }
+}
+
+fn handover_call(src : Source, name : String, params : Array[(String, codec::Json)], done : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
+  (src.call)("handover." + name, settings::obj(params), done)
+}
+
+fn handover_tell(name : String, params : Array[(String, codec::Json)]) -> Unit {
+  hostapi::app_tell("handover." + name, settings::obj(params).stringify())
+}
+
+// ── still.fail ──
+
+fn handover_give_text(intent : String, id : String) -> String { settings::obj([("intent", settings::str(intent)), ("id", settings::str(id))]).stringify() }
+
+///|
+/// What still.fail's host keeps for monoid now: "" nothing. Once a request is answered its id alone, so monoid can say it
+/// is in. Not known yet: handover_unknown, which the host is never told, as it may keep what the run before gave it.
+pub fn handover_gives(src : Source) -> String {
+  if sf::product() == "monoid" || !handover_on_of(src) {
+    return handover_unknown
+  }
+  guard handover_now(src) is Some(v) else { return handover_unknown }
+  match v.give {
+    Some(g) if g.step != "moved" => handover_give_text(g.intent.unwrap_or(""), g.id)
+    _ => ""
+  }
+}
+
+///|
+pub fn handover_gives_tell(text : String) -> Unit {
+  if text != handover_unknown && text != handover_run.told {
+    handover_run.told = text
+    hostapi::app_tell("handover.give", text)
+  }
+}
+
+///|
+/// 现在换 for workspace `ws`: its account put down for monoid first, where it can be, then monoid opened. Where it cannot,
+/// monoid is opened all the same, and signs in as ever.
+pub fn handover_open(src : Source, ws : String) -> Unit {
+  let r = handover_run
+  if r.opening.untracked() {
+    return
+  }
+  let account = signals::untracked(fn() { account_of(src, ws) })
+  if account == "" || !handover_can() {
+    monoid_open()
+    return
+  }
+  r.opening.set(true)
+  handover_call(src, "offer", [("account", settings::str(account))], fn(said) {
+    r.opening.set(false)
+    match said {
+      Ok(v) if settings::text(Some(v), "intent") != "" => handover_gives_tell(handover_give_text(settings::text(Some(v), "intent"), ""))
+      _ => ()
+    }
+    monoid_open()
+  })
+}
+
+///|
+pub fn handover_opening() -> Bool { handover_run.opening.get() }
+
+///|
+/// The request monoid said is over, which still.fail's lists tell the person of (你已经换到 monoid): "" none.
+pub fn handover_moved(src : Source) -> String {
+  if sf::product() == "monoid" || !handover_on_of(src) {
+    return ""
+  }
+  match handover_give_now(src) {
+    Some(g) if g.step == "moved" => g.id
+    _ => ""
+  }
+}
+
+///|
+/// Moved: the card on moving is not shown again on this device.
+pub fn handover_moved_step(src : Source, id : String) -> Unit {
+  if id != "" {
+    (src.call)("prefs.set", settings::obj([("monoidHintDismissed", codec::Json::True)]), answer_unread)
+  }
+}
+
+///|
+/// 以后再说 on the page typing the code (handover_half): the request let go of, what is left to do the lock's own page's.
+pub fn handover_put_off(core : settings::Core, id : String, done : () -> Unit) -> Unit {
+  settings::act(core, sf::t("web-main.monoidHint.halfLater"), "handover.confirmed", settings::obj([("id", settings::str(id))]), then=fn(_) { done() }, failed=done)
+}
+
+///|
+/// Request `id` seen to be over by the person: the core lets go of it.
+pub fn handover_seen(src : Source, id : String, done : () -> Unit) -> Unit {
+  handover_call(src, "confirmed", [("id", settings::str(id))], fn(r) {
+    if r is Err(e) { toast_later(error_words(e)) }
+    done()
+  })
+}
+
+// ── monoid ──
+
+///|
+/// What monoid shows of it in the app's place: nothing (the sign-in page, or the app); 接着用…的账号？ of account `email`;
+/// 没换成; or, the account signed in and its lock's root not written down (nothing of it syncs yet), 还差一步没存好.
+#derive(Eq)
+pub enum HandoverPage {
+  Hidden
+  Carry(String)
+  Refused
+  Unkept
+}
+
+fn handover_signed_out(src : Source) -> Bool {
+  match local_accounts(src.topic("accounts", ordered_none()).get().value) {
+    Some((0, _)) => true
+    _ => false
+  }
+}
+
+///|
+pub fn handover_page(src : Source) -> HandoverPage {
+  if sf::product() != "monoid" {
+    return .Hidden
+  }
+  let v = handover_now(src)
+  let said = match v { Some(x) => x.said; None => "" }
+  if !handover_signed_out(src) {
+    // (whatever the switch says now: the core holds this account's sync till its lock is written down)
+    return if v is Some(x) && x.shut && (said == "join" || said == "read") { .Unkept } else { .Hidden }
+  }
+  if !handover_on_of(src) || handover_run.passed.get() {
+    return .Hidden
+  }
+  if said == "refused" {
+    return .Refused
+  }
+  match handover_take_now(src) {
+    Some(t) => .Carry(t.email)
+    None => .Hidden
+  }
+}
+
+///|
+/// Back to still.fail, to press 现在换 again: its app of this channel brought forward, as monoid's is (monoid_app_links).
+pub fn handover_back() -> Unit {
+  let link = match ui::platform() {
+    0 | 3 => if is_test_channel() { "stillfail-beta://back" } else { "stillfail://back" }
+    2 => if is_test_channel() { "fail.still.android.beta://back" } else { "fail.still.android://back" }
+    _ => return
+  }
+  if !ui::open_url(link) {
+    toast_later(sf::t("android-misc.link.cantOpen"))
+  }
+}
+
+///|
+/// Whether monoid looks for what still.fail keeps now: nobody signed in, a window of it in front (come back from
+/// still.fail, it looks again).
+pub fn handover_looks(src : Source) -> Bool { sf::product() == "monoid" && handover_on_of(src) && ui::window_focused_id() >= 0 && handover_signed_out(src) }
+
+///|
+pub fn handover_look(looks : Bool) -> Unit {
+  if looks { hostapi::app_tell("handover.take", "") }
+}
+
+///|
+/// 用别的账号登录: the offer passed over, the sign-in page's own way taken.
+pub fn handover_pass(src : Source) -> Unit {
+  handover_run.passed.set(true)
+  (src.sign_in)()
+}
+
+///|
+/// 继续 under way: the request made, or out at still.fail, whose person is asked there; or the account being signed in.
+pub fn handover_busy(src : Source) -> Bool { handover_run.asking.get() || handover_take_now(src) is Some(t) && t.going }
+
+///|
+/// 继续, and 再试一次: the core goes on from where it stands; a request it hands back is still.fail's to answer.
+pub fn handover_go_on(src : Source) -> Unit {
+  let r = handover_run
+  if r.asking.untracked() {
+    return
+  }
+  r.asking.set(true)
+  handover_call(src, "continue", [], fn(said) {
+    match said {
+      Ok(v) if settings::text(Some(v), "request") != "" => handover_tell("ask", [("request", settings::str(settings::text(Some(v), "request")))])
+      Ok(_) => r.asking.set(false)
+      Err(e) => {
+        r.asking.set(false)
+        toast_later(error_words(e))
+      }
+    }
+  })
+}
+
+///|
+/// The account signed in whose last step was not written down, signed out of.
+pub fn handover_sign_out(src : Source, done : () -> Unit) -> Unit {
+  let sub = signals::untracked(fn() { match handover_take_now(src) { Some(t) => t.account; None => "" } })
+  let sub = if sub != "" { sub } else { signals::untracked(fn() { handover_first_account(src) }) }
+  (src.call)("auth.signOut", settings::obj([("account", settings::str(sub))]), fn(r) {
+    if r is Err(e) { toast_later(error_words(e)) }
+    done()
+  })
+}
+
+fn handover_first_account(src : Source) -> String {
+  match src.topic("accounts", ordered_none()).get().value {
+    Some(codec::Json::Array(list)) => {
+      for a in list { if settings::text(Some(a), "sub") != "local" { return settings::text(Some(a), "sub") } }
+      ""
+    }
+    _ => ""
+  }
+}
+
+///|
+/// Signed in by it with this device not in the person's lock yet: the request it was, to be let go of once the person
+/// typed the code or put it off. "" otherwise.
+pub fn handover_half(core : settings::Core) -> String {
+  if sf::product() != "monoid" || !handover_on((core.topic)("prefs", ordered_none()).get().value) {
+    return ""
+  }
+  match handover_view_of((core.topic)("handover", ordered_none()).get().value) {
+    Some(v) => match v.take {
+      Some(t) if t.step == "joined" && (t.standing == "outside" || t.standing == "replaced") => t.id
+      _ => ""
+    }
+    None => ""
+  }
+}
+
+///|
+/// The request that is over with this device in the person's lock: "" none.
+pub fn handover_finished(src : Source) -> String {
+  if sf::product() != "monoid" || !handover_on_of(src) {
+    return ""
+  }
+  match handover_take_now(src) {
+    Some(t) if t.step == "joined" && t.standing == "member" => t.id
+    _ => ""
+  }
+}
+
+///|
+/// 换好了: still.fail told, and the core lets go of it.
+pub fn handover_finish(src : Source, id : String) -> Unit {
+  if id != "" {
+    toast_later(sf::t("web-main.monoidHint.done"))
+    handover_tell("done", [("id", settings::str(id))])
+    handover_seen(src, id, fn() { })
+  }
+}
+
+// ── what the host said ──
+
+///|
+pub fn handover_heard() -> Int { handover_run.heard.get().length() }
+
+///|
+pub fn handover_take_heard(src : Source) -> Unit {
+  let all = handover_run.heard.untracked()
+  if all.is_empty() {
+    return
+  }
+  handover_run.heard.set([])
+  for v in all {
+    let e = Some(v)
+    match (settings::text(e, "event"), sf::product() == "monoid") {
+      ("request", false) => {
+        let key = settings::str(settings::text(e, "key"))
+        handover_call(src, "receive", [("request", settings::str(settings::text(e, "request")))], fn(r) {
+          match r {
+            Ok(a) => handover_tell("answer", [("key", key), ("answer", settings::str(settings::text(Some(a), "answer")))])
+            Err(why) => handover_tell("answer", [("key", key), ("error", settings::str(settings::text(Some(why), "code")))])
+          }
+        })
+      }
+      ("done", false) => handover_done_said(src, settings::text(e, "id"))
+      ("intent", true) => {
+        let intent = settings::text(e, "intent")
+        // (pressed again in still.fail: what was passed over was the press before)
+        if intent != handover_run.intent {
+          handover_run.intent = intent
+          handover_run.passed.set(false)
+        }
+        handover_call(src, "receive", [("intent", settings::str(intent))], answer_unread)
+      }
+      ("answer", true) => handover_call(src, "receive", [("answer", settings::str(settings::text(e, "answer")))], fn(r) {
+        handover_run.asking.set(false)
+        match r {
+          Ok(a) if settings::text(Some(a), "end") == "fallback" => toast_later(sf::t("web-main.monoidHint.once"))
+          Ok(a) if settings::text(Some(a), "end") == "too_many_sessions" => toast_later(sf::t("web-main.monoidHint.tooManySessions"))
+          Ok(_) => ()
+          Err(why) => toast_later(error_words(why))
+        }
+      })
+      ("failed", true) => {
+        handover_run.asking.set(false)
+        match settings::text(e, "why") {
+          // (put away by the person where still.fail asked them: 继续 is there to press)
+          "user_cancelled" => ()
+          "handover_none" => toast_later(sf::t("web-main.monoidHint.refusedBody", args=handover_legacy()))
+          _ => toast_later(sf::t("web-main.monoidHint.noAnswer", args=handover_legacy()))
+        }
+      }
+      _ => ()
+    }
+  }
+}
+
+///|
+/// monoid said request `id` is over: once, however often it says so (told again, the core would let go of what the
+/// person has not seen).
+fn handover_done_said(src : Source, id : String) -> Unit {
+  match signals::untracked(fn() { handover_give_now(src) }) {
+    Some(g) if id != "" && g.id == id && g.step == "done" => handover_call(src, "confirmed", [("id", settings::str(id))], answer_unread)
+    _ => ()
+  }
+}

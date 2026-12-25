@@ -142,7 +142,7 @@ fn urs_rich_doc(now : Int64, offset : Int, st_idx : Int, chat_count : Int) -> ba
   ])
 }
 
-test "P1-5: usage_rollup v2 matches full 60d usage_view_core, usage_summary, and usage_prices_view across splits, auto_to_owner, and cross-day" {
+test "P1-5: usage_rollup v2 matches full 60d usage_view, usage_summary, and usage_prices_view across splits, auto_to_owner, and cross-day" {
   let now = 1796990400000L // 2026-12-11T12:00:00Z
   let offset = 480
   let doc0 = urs_rich_doc(now, offset, 0, 30)
@@ -173,9 +173,9 @@ test "P1-5: usage_rollup v2 matches full 60d usage_view_core, usage_summary, and
     for sp in splits {
       for ato in [false, true] {
         let pick = present::UsagePick::{ split: sp, only: None, day: None, all: false, prices: false, auto_to_owner: ato }
-        let full = present::usage_view_core(full_sources, 7, t_now, offset, me, members, pick=pick, lang="en")
-        let roll = present::usage_view_core(roll_sources, 7, t_now, offset, me, members, pick=pick, lang="en")
-        match urs_json_diff(roll.view, full.view, "root") {
+        let full = uv_said(present::usage_view(full_sources, 7, t_now, offset, me, members, pick=pick, lang="en"))
+        let roll = uv_said(present::usage_view(roll_sources, 7, t_now, offset, me, members, pick=pick, lang="en"))
+        match urs_json_diff(roll, full, "root") {
           Some(d) => urs_must(false, "rollup mismatch plus_days=" + plus_days.to_string() + " split=" + sp.unwrap_or("default") + " ato=" + ato.to_string() + " at " + d)
           None => ()
         }
@@ -183,9 +183,9 @@ test "P1-5: usage_rollup v2 matches full 60d usage_view_core, usage_summary, and
     }
     let full_sum = present::usage_summary(full_sources, t_now, offset, "Team", lang="en")
     let roll_sum = present::usage_summary(roll_sources, t_now, offset, "Team", lang="en")
-    urs_must(base_codec::json_stringify(full_sum.unwrap_or(base_codec::Json::Null)) == base_codec::json_stringify(roll_sum.unwrap_or(base_codec::Json::Null)), "usage_summary parity")
-    let full_pr = present::usage_prices_view(full_sources, 7, t_now, offset, "en")
-    let roll_pr = present::usage_prices_view(roll_sources, 7, t_now, offset, "en")
+    urs_must(full_sum == roll_sum, "usage_summary parity")
+    let full_pr = uv_said(present::usage_prices_view(full_sources, 7, t_now, offset, "en"))
+    let roll_pr = uv_said(present::usage_prices_view(roll_sources, 7, t_now, offset, "en"))
     urs_must(protocol::json_equal(full_pr, roll_pr), "usage_prices_view parity")
   }
   // Clock backward check.
@@ -232,15 +232,15 @@ test "P1-6: rollup preserves all station people so cross-station email resolutio
   let r_b = match present::build_usage_rollup(doc_b, 0) { Some(r) => r; None => panic("r_b") }
   let members = [base_codec::json_obj([("id", base_codec::json_str("u-lin")), ("name", base_codec::json_str("Lin Member")), ("email", base_codec::json_str("lin@example.com"))])]
   let pick = present::UsagePick::{ split: Some("people"), only: None, day: None, all: false, prices: false, auto_to_owner: false }
-  let full = present::usage_view_core([
+  let full = uv_said(present::usage_view([
     present::UsageSource::{ address: "ws/a", name: "A", online: true, value: present::UsageRead::Said(doc_a) },
     present::UsageSource::{ address: "ws/b", name: "B", online: true, value: present::UsageRead::Said(doc_b) },
-  ], 7, now, 0, base_codec::Json::Null, members, pick=pick, lang="en")
-  let roll = present::usage_view_core([
+  ], 7, now, 0, base_codec::Json::Null, members, pick=pick, lang="en"))
+  let roll = uv_said(present::usage_view([
     present::UsageSource::{ address: "ws/a", name: "A", online: true, value: present::UsageRead::Said(r_a) },
     present::UsageSource::{ address: "ws/b", name: "B", online: true, value: present::UsageRead::Said(r_b) },
-  ], 7, now, 0, base_codec::Json::Null, members, pick=pick, lang="en")
-  match urs_json_diff(roll.view, full.view, "p1-6") {
+  ], 7, now, 0, base_codec::Json::Null, members, pick=pick, lang="en"))
+  match urs_json_diff(roll, full, "p1-6") {
     Some(d) => urs_must(false, "P1-6 mismatch: " + d)
     None => ()
   }
@@ -276,9 +276,9 @@ test "P2-2 & P2-5: 25 tied-cost chats parity and 4000 reversed chats O(N log N) 
   ])
   let rollup = match present::build_usage_rollup(doc, 0) { Some(r) => r; None => panic("p2-2 rollup") }
   let pick = present::UsagePick::{ split: Some("chats"), only: None, day: None, all: false, prices: false, auto_to_owner: false }
-  let full = present::usage_view_core([present::UsageSource::{ address: "ws/st", name: "St", online: true, value: present::UsageRead::Said(doc) }], 7, now, 0, base_codec::Json::Null, [], pick=pick, lang="en")
-  let roll = present::usage_view_core([present::UsageSource::{ address: "ws/st", name: "St", online: true, value: present::UsageRead::Said(rollup) }], 7, now, 0, base_codec::Json::Null, [], pick=pick, lang="en")
-  match urs_json_diff(roll.view, full.view, "p2-2") {
+  let full = uv_said(present::usage_view([present::UsageSource::{ address: "ws/st", name: "St", online: true, value: present::UsageRead::Said(doc) }], 7, now, 0, base_codec::Json::Null, [], pick=pick, lang="en"))
+  let roll = uv_said(present::usage_view([present::UsageSource::{ address: "ws/st", name: "St", online: true, value: present::UsageRead::Said(rollup) }], 7, now, 0, base_codec::Json::Null, [], pick=pick, lang="en"))
+  match urs_json_diff(roll, full, "p2-2") {
     Some(d) => urs_must(false, "P2-2 mismatch: " + d)
     None => ()
   }
@@ -461,8 +461,8 @@ test "P2-1: Pion rollup matches 60d full list & chart key sequences for 40 tied 
   let roll_src = [present::UsageSource::{ address: "ws/s1", name: "S1", online: true, value: present::UsageRead::Said(rollup) }]
   let pick = present::UsagePick::{ split: Some("chats"), only: None, day: None, all: false, auto_to_owner: false, prices: false }
   for locale in ["zh", "en"] {
-    let fv = present::usage_view_core(full_src, 7, now, 0, base_codec::Json::Null, [], pick, [], lang=locale).view
-    let rv = present::usage_view_core(roll_src, 7, now, 0, base_codec::Json::Null, [], pick, [], lang=locale).view
+    let fv = uv_said(present::usage_view(full_src, 7, now, 0, base_codec::Json::Null, [], pick, [], lang=locale))
+    let rv = uv_said(present::usage_view(roll_src, 7, now, 0, base_codec::Json::Null, [], pick, [], lang=locale))
     let f_lists = present::cj_arr(fv, "lists")
     let r_lists = present::cj_arr(rv, "lists")
     let mut f_keys : Array[String] = []
@@ -593,7 +593,7 @@ test "P1-3 & P2-7: Pion upgraded DB emits _rollupPending on T0 with 0 60d reads,
     Some(t) => t
     None => panic("bad topic")
   }
-  let v0 = core.usage_topic_value(topic, false)
+  let v0 = uv_said(core.usage_topic_value(topic, false))
   urs_must(core.usage_memo.docs.length() == 0, "P1-3 T0 must read 0 60d station.json rows, got docs.length=" + core.usage_memo.docs.length().to_string())
   urs_must(base_codec::json_get(v0, "wait").is_some(), "P1-3 T0 must report waiting stations")
 
@@ -609,7 +609,7 @@ test "P1-3 & P2-7: Pion upgraded DB emits _rollupPending on T0 with 0 60d reads,
   urs_must(match s3 { store::MaintStepped::More(false) => true; _ => false }, "P2-7 completed all stations")
 
   // Verify T_all view has $25.00 from st1's rollup!
-  let v_all = core.usage_topic_value(topic, false)
+  let v_all = uv_said(core.usage_topic_value(topic, false))
   urs_must(present::cj_string(present::cj_arr(v_all, "tiles")[0], "value") == Some("$25.00"), "P1-3 T_all view shows $25.00 after progressive backfill")
 
   // P2-7: Simulated SQLite write failure on put_usage_rollup returns MaintStepped::Failed (never swallowed!).
@@ -650,7 +650,7 @@ test "P1-3 regression: bad st0 + valid st1/st2 with live usage view recomputing 
     None => panic("bad topic")
   }
   // Opening usage view enqueues usage.rollup in core.maint.pending.
-  let _ = core.usage_topic_value(topic, false)
+  let _ = uv_said(core.usage_topic_value(topic, false))
   urs_must(core.maint_has("usage.rollup"), "usage.rollup enqueued on T0")
   let task = maint_task("usage.rollup", MaintJob::UsageRollup)
   let mut steps = 0
@@ -659,7 +659,7 @@ test "P1-3 regression: bad st0 + valid st1/st2 with live usage view recomputing 
     steps += 1
     let res = core.maint_step(task, None, 1)
     // Simulate live usage view recomputing on notify_usage_consumers while st1/st2 are still pending!
-    let _ = core.usage_topic_value(topic, false)
+    let _ = uv_said(core.usage_topic_value(topic, false))
     match res {
       store::MaintStepped::More(false) => { done = true; break }
       store::MaintStepped::More(true) => ()
@@ -667,7 +667,7 @@ test "P1-3 regression: bad st0 + valid st1/st2 with live usage view recomputing 
     }
   }
   urs_must(done && steps <= 4, "must finish in <=4 steps without resetting rollup_after loop, got steps=" + steps.to_string())
-  let v_final = core.usage_topic_value(topic, false)
+  let v_final = uv_said(core.usage_topic_value(topic, false))
   let wait_text = present::cj_string(present::cj_at(v_final, "wait"), "text").unwrap_or("")
   urs_must(!wait_text.contains("Good 1") && !wait_text.contains("Good 2"), "valid stations st1/st2 must not remain in waiting: " + wait_text)
   urs_must(present::cj_string(present::cj_arr(v_final, "tiles")[0], "value") == Some("$40.00"), "final view sums st1 ($25) + st2 ($15) = $40.00")
@@ -677,6 +677,7 @@ test "P1-3 regression: clock rollback (existing rollup maxDay > today) and read-
   let now = 1796990400000L
   let rt = effect::Runtime::new_at(None, now)
   let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("urs-p13-ro-acct")
   let h = match store::open_account_db(sh.sh, "urs-p13-ro-acct") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)
@@ -705,7 +706,7 @@ test "P1-3 regression: clock rollback (existing rollup maxDay > today) and read-
     Some(t) => t
     None => panic("bad topic")
   }
-  let v_rb = core.usage_topic_value(topic, false)
+  let v_rb = uv_said(core.usage_topic_value(topic, false))
   urs_must(present::cj_string(present::cj_at(v_rb, "wait"), "text").is_none(), "clock rollback must not get stuck in waiting")
   urs_must(present::cj_string(present::cj_arr(v_rb, "tiles")[0], "value") == Some("$25.00"), "clock rollback falls back immediately to real 60d doc ($25.00)")
 
@@ -713,7 +714,7 @@ test "P1-3 regression: clock rollback (existing rollup maxDay > today) and read-
   let _ = core.db.run("DELETE FROM usage_rollup", params=[])
   core.usage_memo.clear()
   core.db.set_read_only(true)
-  let v_ro = core.usage_topic_value(topic, false)
+  let v_ro = uv_said(core.usage_topic_value(topic, false))
   urs_must(present::cj_string(present::cj_at(v_ro, "wait"), "text").is_none(), "read-only DB must not get stuck in waiting")
   urs_must(present::cj_string(present::cj_arr(v_ro, "tiles")[0], "value") == Some("$25.00"), "read-only DB falls back immediately to real 60d doc ($25.00)")
 }
@@ -722,6 +723,7 @@ test "Round 4 P1-3, P1-4 & fail-open: in-flight live SSE baseline check, three-s
   let now = 1796990400000L
   let rt = effect::Runtime::new_at(None, now)
   let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "urs-r4-acct")
   let h = match store::open_account_db(sh.sh, "urs-r4-acct") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)
@@ -778,7 +780,7 @@ test "Round 4 P1-3, P1-4 & fail-open: in-flight live SSE baseline check, three-s
     Some(t) => t
     None => panic("bad topic")
   }
-  let v_fo = core.usage_topic_value(topic, false)
+  let v_fo = uv_said(core.usage_topic_value(topic, false))
   urs_must(present::cj_string(present::cj_at(v_fo, "wait"), "text").is_none(), "fail-open clears waiting")
   urs_must(present::cj_string(present::cj_arr(v_fo, "tiles")[0], "value") == Some("$25.00"), "fail-open shows $25.00")
 }
@@ -847,6 +849,7 @@ test "Round 4 P1-4: Pion ClientCore read-only DB with matching sync_tag receivin
   let now = 1796990400000L
   let rt = effect::Runtime::new_at(None, now)
   let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "urs-r4-p14-ro")
   let h = match store::open_account_db(sh.sh, "urs-r4-p14-ro") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)
@@ -937,8 +940,8 @@ test "Round 4 P2-1: cross-day tied same-title chats and empty-home click target 
   let pick = present::UsagePick::{ split: Some("chats"), only: None, day: None, all: false, auto_to_owner: false, prices: false }
   for delta in 0..<3 {
     let t_now = dec11 + delta.to_int64() * USAGE_DAY_MS
-    let vf = present::usage_view_core(full_src, 7, t_now, 0, base_codec::Json::Null, [], pick, [], lang="en").view
-    let vr = present::usage_view_core(roll_src, 7, t_now, 0, base_codec::Json::Null, [], pick, [], lang="en").view
+    let vf = uv_said(present::usage_view(full_src, 7, t_now, 0, base_codec::Json::Null, [], pick, [], lang="en"))
+    let vr = uv_said(present::usage_view(roll_src, 7, t_now, 0, base_codec::Json::Null, [], pick, [], lang="en"))
     let f_keys : Array[String] = []
     let r_keys : Array[String] = []
     for l in present::cj_arr(vf, "lists") {
@@ -977,8 +980,8 @@ test "Round 4 P2-1: cross-day tied same-title chats and empty-home click target 
   let cross_rollup = match present::build_usage_rollup(cross_doc, 0) { Some(r) => r; None => panic("expected cross rollup") }
   for delta in 0..<3 {
     let t_now = dec11 + delta.to_int64() * USAGE_DAY_MS
-    let vf = present::usage_view_core([present::UsageSource::{ address: "ws/st", name: "Studio", online: true, value: present::UsageRead::Said(cross_doc) }], 7, t_now, 0, base_codec::Json::Null, [], pick, [], lang="en").view
-    let vr = present::usage_view_core([present::UsageSource::{ address: "ws/st", name: "Studio", online: true, value: present::UsageRead::Said(cross_rollup) }], 7, t_now, 0, base_codec::Json::Null, [], pick, [], lang="en").view
+    let vf = uv_said(present::usage_view([present::UsageSource::{ address: "ws/st", name: "Studio", online: true, value: present::UsageRead::Said(cross_doc) }], 7, t_now, 0, base_codec::Json::Null, [], pick, [], lang="en"))
+    let vr = uv_said(present::usage_view([present::UsageSource::{ address: "ws/st", name: "Studio", online: true, value: present::UsageRead::Said(cross_rollup) }], 7, t_now, 0, base_codec::Json::Null, [], pick, [], lang="en"))
     let mut f_item = base_codec::Json::Null
     let mut r_item = base_codec::Json::Null
     for l in present::cj_arr(vf, "lists") { if present::cj_string(l, "key") == Some("chats") { f_item = present::cj_arr(l, "items")[0] } }
@@ -993,6 +996,7 @@ test "Round 5 P2-1: 304 touch_station_confirmed_if_tag_matches advances table_ge
   let now = 1796990400000L
   let rt = effect::Runtime::new_at(None, now)
   let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "urs-r5-p21")
   let h = match store::open_account_db(sh.sh, "urs-r5-p21") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)
@@ -1038,6 +1042,7 @@ test "Round 5 P1-2: cross-station overview/usage writes and own 304 never abort 
     let now = 1796990400000L
     let rt = effect::Runtime::new_at(None, now)
     let sh = sqlite_shell::SqliteShell::new(rt)
+    seed_empty_account(sh, "urs-r5-p12-" + case_name)
     let h = match store::open_account_db(sh.sh, "urs-r5-p12-" + case_name) {
       sql::SqlResult::Ok(h) => h
       sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)
@@ -1198,8 +1203,8 @@ test "Round 6 P1: Pion build_usage_rollup Pass 2 honors detailSince in non-UTC t
     let t_now = dec11 + plus_days.to_int64() * USAGE_DAY_MS
     for sp in splits {
       let pick = present::UsagePick::{ split: sp, only: None, day: None, all: false, prices: false, auto_to_owner: false }
-      let full = present::usage_view_core(full_src, 7, t_now, offset, base_codec::Json::Null, [], pick=pick, lang="en").view
-      let roll = present::usage_view_core(roll_src, 7, t_now, offset, base_codec::Json::Null, [], pick=pick, lang="en").view
+      let full = uv_said(present::usage_view(full_src, 7, t_now, offset, base_codec::Json::Null, [], pick=pick, lang="en"))
+      let roll = uv_said(present::usage_view(roll_src, 7, t_now, offset, base_codec::Json::Null, [], pick=pick, lang="en"))
       match urs_json_diff(roll, full, "r6-p1") {
         Some(d) => urs_must(false, "Round 6 P1 mismatch: " + d)
         None => ()
@@ -1242,7 +1247,7 @@ test "Round 6 P2-1: Pion deep corrupt usage_rollup shapes ({broken, {_rollup:6},
     Some(t) => t
     None => panic("bad topic")
   }
-  let v = core.usage_topic_value(topic, false)
+  let v = uv_said(core.usage_topic_value(topic, false))
   urs_must(present::cj_string(present::cj_at(v, "wait"), "text").is_none(), "Round 6 P2-1: no stuck waiting on corrupt rows")
   urs_must(present::cj_string(present::cj_arr(v, "tiles")[0], "value") == Some("$150"), "Round 6 P2-1: exact sum $150 (zero silent undercount), got " + present::cj_string(present::cj_arr(v, "tiles")[0], "value").unwrap_or(""))
 }
@@ -1286,7 +1291,7 @@ test "Round 7 P1: Pion failed usage_rollup migration (missing table or stale v5 
       Some(t) => t
       None => panic("bad topic")
     }
-    let v = core.usage_topic_value(topic, false)
+    let v = uv_said(core.usage_topic_value(topic, false))
     urs_must(present::cj_string(present::cj_at(v, "wait"), "text").is_none(), variant + ": must not stick in waiting")
     urs_must(present::cj_string(present::cj_arr(v, "tiles")[0], "value") == Some("$42.00"), variant + ": immediate fallback shows $42.00, got " + present::cj_string(present::cj_arr(v, "tiles")[0], "value").unwrap_or(""))
   }
@@ -1330,7 +1335,7 @@ test "Round 7 P2-1: Pion corrupt cday.who[0][0] element type (number 123) is rej
     Some(t) => t
     None => panic("bad topic")
   }
-  let v = core.usage_topic_value(topic, false)
+  let v = uv_said(core.usage_topic_value(topic, false))
   urs_must(present::cj_string(present::cj_at(v, "wait"), "text").is_none(), "Round 7 P2-1: no stuck waiting")
   urs_must(present::cj_string(present::cj_arr(v, "tiles")[0], "value") == Some("$60.00"), "Round 7 P2-1: exact sum $60.00, got " + present::cj_string(present::cj_arr(v, "tiles")[0], "value").unwrap_or(""))
 }
@@ -1370,7 +1375,7 @@ test "Round 7 P2-2: Pion corrupt usage_rollup row self-heals in background so se
     Some(t) => t
     None => panic("bad topic")
   }
-  let v1 = core.usage_topic_value(topic, false)
+  let v1 = uv_said(core.usage_topic_value(topic, false))
   urs_must(present::cj_string(present::cj_at(v1, "wait"), "text").is_none(), "Round 7 P2-2: first open readable immediately")
   urs_must(present::cj_string(present::cj_arr(v1, "tiles")[0], "value") == Some("$30.00"), "Round 7 P2-2: first open $30.00")
   urs_must(core.usage_memo.corrupt_rollups.contains(CH_WS + "/st0"), "Round 7 P2-2: st0 queued for self-heal")
@@ -1396,7 +1401,7 @@ test "Round 7 P2-2: Pion corrupt usage_rollup row self-heals in background so se
   let core2 = ClientCore::new(CH_WS, CH_WS + "/st0", rt, h2.db, st.transport(), fn() -> Unit { })
   let _ = core2.set_db_account_sub("u-alice")
   core2.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { now })
-  let v2 = core2.usage_topic_value(topic, false)
+  let v2 = uv_said(core2.usage_topic_value(topic, false))
   urs_must(core2.usage_memo.docs.length() == 0, "Round 7 P2-2: second cold open read 0 60d station docs (got " + core2.usage_memo.docs.length().to_string() + ")")
   urs_must(core2.usage_memo.rollups.length() == 2, "Round 7 P2-2: second cold open loaded both rollups from DB")
   urs_must(present::cj_string(present::cj_arr(v2, "tiles")[0], "value") == Some("$30.00"), "Round 7 P2-2: second cold open $30.00")
@@ -1409,6 +1414,7 @@ test "Round 8 P1: >64 stations (65 and 80) switching splits via handle_wire neve
   for n in [65, 80] {
     let rt = effect::Runtime::new_at(None, now)
     let sh = sqlite_shell::SqliteShell::new(rt)
+    seed_empty_account(sh, "urs-r8-p1-" + n.to_string())
     let h = match store::open_account_db(sh.sh, "urs-r8-p1-" + n.to_string()) {
       sql::SqlResult::Ok(h) => h
       sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)

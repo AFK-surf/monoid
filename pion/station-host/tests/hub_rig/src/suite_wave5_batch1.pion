@@ -56,49 +56,41 @@ fn suite_updates_routes_live(w : World) -> Unit {
           Ok(Some(ask)) => {
             match ask {
               CheckNow(_, reply) => {
-                let cur = seen.lock()
-                cur.push("check")
-                seen.unlock()
+                seen.with_lock(fn(cur) { cur.push("check") })
                 publish()
                 let _ = reply.send(Ok(()))
               }
               PutChannel(ch, _, reply) => {
-                let cur = seen.lock()
-                cur.push("channel:" + ch)
-                seen.unlock()
+                seen.with_lock(fn(cur) { cur.push("channel:" + ch) })
                 channel = ch
                 publish()
                 let _ = reply.send(Ok(()))
               }
               PutAuto(on, _, reply) => {
-                let cur = seen.lock()
-                cur.push("auto:" + (if on { "true" } else { "false" }))
-                seen.unlock()
+                seen.with_lock(fn(cur) { cur.push("auto:" + (if on { "true" } else { "false" })) })
                 auto_on = on
                 publish()
                 let _ = reply.send(Ok(()))
               }
               PutWait(ws_opt, _, reply) => {
-                let cur = seen.lock()
-                cur.push("wait:" + (if ws_opt.is_some() { "some" } else { "none" }))
-                seen.unlock()
+                seen.with_lock(fn(cur) { cur.push("wait:" + (if ws_opt.is_some() { "some" } else { "none" })) })
                 wait_on = ws_opt.is_some()
                 publish()
                 let _ = reply.send(Ok(()))
               }
               UpdateOne(id, _, _, _, reply) => {
-                let cur = seen.lock()
-                cur.push("update:" + id)
-                seen.unlock()
+                seen.with_lock(fn(cur) { cur.push("update:" + id) })
                 if id == "" { let _ = reply.send(Err((400, "id is required", None))) } else { let _ = reply.send(Ok(())) }
               }
               UninstallOne(id, _, reply) => {
-                let cur = seen.lock()
-                cur.push("uninstall:" + id)
-                seen.unlock()
+                seen.with_lock(fn(cur) { cur.push("uninstall:" + id) })
                 if id == "" { let _ = reply.send(Err((400, "id is required", None))) } else { let _ = reply.send(Ok(())) }
               }
-              Hup | Woken | ReleaseOut => ()
+              CancelRuntime(id, _, reply) => {
+                seen.with_lock(fn(cur) { cur.push("cancel:" + id) })
+                if id == "" { let _ = reply.send(Err((400, "id is required", None))) } else { let _ = reply.send(Ok(())) }
+              }
+              Hup | Woken | ReleaseOut | RuntimeMissing(_) | OldCodex(_) => ()
             }
           }
           Ok(None) => break
@@ -141,19 +133,19 @@ fn suite_updates_routes_live(w : World) -> Unit {
     let (st10, b10) = rig.member_post("/updates/wait", "{\"wait\":null}")
     rig_assert(st10 == 200 && !b10.contains("\"autoHeld\":true"), "wait cleared: " + b10)
 
-    // 5. POST /updates and POST /updates/uninstall dispatch to UpdatesDoor.
+    // 5. POST /updates, POST /updates/uninstall and POST /updates/cancel dispatch to UpdatesDoor.
     let (st11, _) = rig.member_post("/updates", "{\"id\":\"claude\"}")
     rig_assert(st11 == 200, "POST /updates claude -> 200, got " + st11.to_string())
     let (st12, _) = rig.member_post("/updates/uninstall", "{\"id\":\"claude\"}")
     rig_assert(st12 == 200, "POST /updates/uninstall claude -> 200, got " + st12.to_string())
     let (st13, _) = rig.member_post("/updates/uninstall", "{}")
     rig_assert(st13 == 400, "POST /updates/uninstall empty id -> 400, got " + st13.to_string())
+    let (st14, _) = rig.member_post("/updates/cancel", "{\"id\":\"claude\"}")
+    rig_assert(st14 == 200, "POST /updates/cancel claude -> 200, got " + st14.to_string())
 
-    let ops_seen = seen.lock()
-    let joined = ops_seen.join(",")
-    seen.unlock()
+    let joined = seen.with_lock(fn(ops_seen) { ops_seen.join(",") })
     rig_assert(
-      joined == "check,channel:stable,auto:true,wait:some,wait:none,update:claude,uninstall:claude,uninstall:",
+      joined == "check,channel:stable,auto:true,wait:some,wait:none,update:claude,uninstall:claude,uninstall:,cancel:claude",
       "all updates asks dispatched in order: " + joined,
     )
 
@@ -174,47 +166,46 @@ fn suite_slack_subscription_live(w : World) -> Unit {
     let update_calls = AtomicInt::new(0)
     let updated_manifest : Mutex[String] = Mutex::new("")
 
-    let routes = host_http::Routes::new()
-    routes.add("POST", "/agents.sessions.setStatus", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
-      host_http::Handler::Text(fn(_body : String) -> host_http::Reply {
-        let n = set_status_calls.fetch_add(1) + 1
-        if n == 1 {
-          host_http::Reply::{ status: 200, body: "{\"ok\":false,\"error\":\"not_authorized\"}" }
-        } else {
-          host_http::Reply::{ status: 200, body: "{\"ok\":true}" }
-        }
-      })
-    }))
-    routes.add("POST", "/apps.manifest.export", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
-      host_http::Handler::Text(fn(_body : String) -> host_http::Reply {
-        let _ = export_calls.fetch_add(1)
-        host_http::Reply::{
-          status: 200,
-          body: "{\"ok\":true,\"manifest\":{\"display_information\":{\"name\":\"Bot\"},\"features\":{\"bot_user\":{\"display_name\":\"Bot\"}},\"settings\":{\"socket_mode_enabled\":true,\"event_subscriptions\":{\"bot_events\":[\"app_mention\"]}}}}",
-        }
-      })
-    }))
-    routes.add("POST", "/apps.manifest.validate", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
-      host_http::Handler::Text(fn(_body : String) -> host_http::Reply {
-        host_http::Reply::{ status: 200, body: "{\"ok\":true}" }
-      })
-    }))
-    routes.add("POST", "/apps.manifest.update", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
-      host_http::Handler::Text(fn(body : String) -> host_http::Reply {
-        let _ = update_calls.fetch_add(1)
-        let _ = updated_manifest.lock()
-        updated_manifest.set(body)
-        updated_manifest.unlock()
-        host_http::Reply::{ status: 200, body: "{\"ok\":true}" }
-      })
-    }))
-
     let pub_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
     let pub_box = match pub_res { Ok(b) => b; Err(e) => panic("mailbox: " + e) }
     let http_ready : Channel[Bool] = Channel::new(1)
     let http_stop = host_runtime::CancelToken::new()
     spawn(s, fn() -> Unit {
-      let _ = host_http::serve_routes(w, None, http_stop, listener, host_http::Door::Admin, pub_box, fn() -> String { "{}" }, http_ready, move routes)
+      let routes = host_http::Routes::new()
+      routes.add("POST", "/agents.sessions.setStatus", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+        host_http::Handler::Text(fn(_body : String) -> host_http::Reply {
+          let n = set_status_calls.fetch_add(1) + 1
+          if n == 1 {
+            host_http::Reply::{ status: 200, body: "{\"ok\":false,\"error\":\"not_authorized\"}" }
+          } else {
+            host_http::Reply::{ status: 200, body: "{\"ok\":true}" }
+          }
+        })
+      }))
+      routes.add("POST", "/apps.manifest.export", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+        host_http::Handler::Text(fn(_body : String) -> host_http::Reply {
+          let _ = export_calls.fetch_add(1)
+          host_http::Reply::{
+            status: 200,
+            body: "{\"ok\":true,\"manifest\":{\"display_information\":{\"name\":\"Bot\"},\"features\":{\"bot_user\":{\"display_name\":\"Bot\"}},\"settings\":{\"socket_mode_enabled\":true,\"event_subscriptions\":{\"bot_events\":[\"app_mention\"]}}}}",
+          }
+        })
+      }))
+      routes.add("POST", "/apps.manifest.validate", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+        host_http::Handler::Text(fn(_body : String) -> host_http::Reply {
+          host_http::Reply::{ status: 200, body: "{\"ok\":true}" }
+        })
+      }))
+      routes.add("POST", "/apps.manifest.update", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+        host_http::Handler::Text(fn(body : String) -> host_http::Reply {
+          let _ = update_calls.fetch_add(1)
+          let _ = updated_manifest.lock()
+          updated_manifest.set(body)
+          updated_manifest.unlock()
+          host_http::Reply::{ status: 200, body: "{\"ok\":true}" }
+        })
+      }))
+      let _ = host_http::serve_routes(w, None, http_stop, listener, host_http::Door::Admin, pub_box, fn() -> String { "{}" }, http_ready, routes)
     })
     let ok_ready = match http_ready.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }
     rig_assert(ok_ready, "slack mock server ready")

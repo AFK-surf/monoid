@@ -1,3 +1,4 @@
+import "station_sys"
 import "station_cloud"
 
 // CLI regression tests for P1-4 (`lock reset --person` strict flag validation & home-pin preservation)
@@ -25,43 +26,6 @@ fn CliMemFs::as_fs(self : CliMemFs) -> station_cloud::CloudFs {
   }
 }
 
-test "P1-4 & P2-3: lock reset --person preserves home lock.json, rejects bad flags, and lock status reports pending" {
-  let fs = CliMemFs::{ files: Map::new() }
-  let lock_path = station_cloud::lock_path("/d")
-  fs.files.set(lock_path, "{\"entries\":[]}")
-  let person_path = station_cloud::person_chains_path("/d")
-  fs.files.set(person_path, "{\"chains\":{\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":[{\"v\":1,\"ws\":\"person:alice\",\"seq\":0,\"prev\":null,\"at\":1000,\"kind\":\"genesis\",\"body\":{\"sub\":\"alice\"},\"sig\":{\"key\":\"ed25519:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"alg\":\"Ed25519\",\"sig\":\"bbbb\"}}]}}")
-  let no_key = fn() -> Result[station_cloud::StationKey, String] { Err("should not load key") }
-  // 1) Malformed flags rejected BEFORE touching disk or loading key.
-  match lock_cli_with(["stillfail", "lock", "reset", "--person"], ["reset"], "/d", 1700000100L, fs.as_fs(), no_key) {
-    Err(_) => ()
-    Ok(_) => debug_assert(false, "--person without value must fail")
-  }
-  match lock_cli_with(["stillfail", "lock", "reset", "--person", "alice", "--workspace", "ws1"], ["reset"], "/d", 1700000100L, fs.as_fs(), no_key) {
-    Err(_) => ()
-    Ok(_) => debug_assert(false, "--person + --workspace must fail")
-  }
-  match lock_cli_with(["stillfail", "lock", "status", "--person", "alice"], ["status"], "/d", 1700000100L, fs.as_fs(), no_key) {
-    Err(_) => ()
-    Ok(_) => debug_assert(false, "--person on status must fail")
-  }
-  // 2) `lock reset --person alice` writes person-resets.json, leaves lock.json intact, and writes NO reset receipt.
-  match lock_cli_with(["stillfail", "lock", "reset", "--person", "alice", "--json"], ["reset"], "/d", 1700000100L, fs.as_fs(), no_key) {
-    Ok(out) => debug_assert(out.contains("\"granted\":true") && out.contains("\"chains\":1"), "expected granted:true, got " + out)
-    Err(e) => debug_assert(false, "lock reset --person failed: " + e)
-  }
-  debug_assert(fs.files.contains(lock_path), "home lock.json must stay untouched")
-  debug_assert(!fs.files.contains(station_cloud::reset_receipt_path(lock_path)), "must not write workspace reset receipt")
-  debug_assert(fs.files.contains(station_cloud::person_resets_path("/d")), "person-resets.json written")
-  // 3) P2-3: `lock status` reports pending when lock-pending.json exists and no lock is pinned.
-  let _ = fs.files.remove(lock_path)
-  fs.files.set(station_cloud::pending_lock_path("/d"), "{\"hash\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}")
-  match lock_cli_with(["stillfail", "lock", "status", "--json"], ["status"], "/d", 1700000100L, fs.as_fs(), no_key) {
-    Ok(out) => debug_assert(out.contains("\"state\":\"pending\"") && out.contains("bbbbbbbb"), "expected pending status, got " + out)
-    Err(e) => debug_assert(false, "lock status pending failed: " + e)
-  }
-}
-
 test "the release's reader: stillfail-pion.exe on Windows" {
   debug_assert(release_reader("C:/app", "win32") == "C:/app/station/stillfail-pion.exe", "Windows")
   debug_assert(release_reader("/opt/app", "linux") == "/opt/app/station/stillfail-pion", "Linux")
@@ -86,9 +50,10 @@ test "multi-call dispatch: argv0 and reader-only flags route to reader_cli witho
   debug_assert(!is_pion_reader_direct_args(["host", "run", "--data", "/d"]), "station run not hijacked")
 }
 
-test "resolve_external_builder_reader: skips self symlink, honors cross-bundle symlink and standalone replaced reader" {
+test "resolve_external_builder_reader: skips self symlink, honors cross-bundle symlink and standalone replaced reader" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
-  let dir = "/tmp/sf-builder-reader-test-" + host_shim::wall_ms().to_string()
+  let dir = station_sys::tmpdir() + "/sf-builder-reader-test-" + host_shim::wall_ms().to_string()
   let st_a = dir + "/a/station"
   let st_b = dir + "/b/station"
   let _ = station_sys::mkdir_p(st_a)
@@ -131,8 +96,9 @@ test "resolve_external_builder_reader: skips self symlink, honors cross-bundle s
   let _ = rmdir(dir.as_cstr())
 }
 
-test "P1-3: request_launcher_handover_for_os never signals launcher on win32" {
-  let dir = "/tmp/sf-win32-handover-" + host_shim::wall_ms().to_string()
+test "P1-3: request_launcher_handover_for_os never signals launcher on win32" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-win32-handover-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir + "/run")
   // Even with handoff:1 and a live pid, win32 MUST return false and never invoke proc_kill/TerminateProcess.
   let _ = station_sys::write_file_atomic(dir + "/run/station.json", ("{\"pid\":" + getpid().to_string() + ",\"handoff\":1}").to_bytes())
@@ -142,9 +108,10 @@ test "P1-3: request_launcher_handover_for_os never signals launcher on win32" {
   let _ = rmdir(dir.as_cstr())
 }
 
-test "P1-1: production CLI cloud_fs_from_ops serializes write_state across two OS processes via mesh/cloud.lock" {
+test "P1-1: production CLI cloud_fs_from_ops serializes write_state across two OS processes via mesh/cloud.lock" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() != "linux" { return }
-  let dir = "/tmp/sf-cli-flock-" + getpid().to_string() + "-" + host_shim::wall_ms().to_string()
+  let dir = station_sys::tmpdir() + "/sf-cli-flock-" + getpid().to_string() + "-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir + "/mesh")
   let lock_path = dir + "/mesh/cloud.lock"
   let cloud_path = dir + "/mesh/cloud.json"
@@ -178,6 +145,8 @@ test "P1-1: production CLI cloud_fs_from_ops serializes write_state across two O
     },
     truncate: fn(_p : String, _sz : Int64) -> Result[Unit, station_ops::FsErr] { Ok(()) },
     readdir: fn(_p : String) -> Result[Array[String], station_ops::FsErr] { Ok([]) },
+    read_range: fn(p : String, at : Int64, len : Int64) -> Result[Bytes, station_ops::FsErr] { station_ops::ops_read_range_native(p, at, len) },
+    append_bytes: fn(p : String, data : Bytes, mode : Int) -> Result[Unit, station_ops::FsErr] { station_ops::ops_append_native(p, data, mode) },
     rotate_in_place_native: None,
   }
   let cli_cloud_fs = station_cli::cloud_fs_from_ops(

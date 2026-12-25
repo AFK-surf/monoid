@@ -7,10 +7,11 @@
 #
 # A job stuck on something (a flow waiting on what never comes, a simulator, a lock) fails within 5 minutes instead of
 # holding its PR for 10, or for GitHub's default of 6 hours. A job that needs longer is to be made faster, not given
-# longer (2026-10-22: mbui-ios hung 25 minutes on a PR). Only those in LONGER may exceed 5, up to their listed limits:
+# longer (2026-10-22: an iOS job hung 25 minutes on a PR). Only those in LONGER may exceed 5, up to their listed limits:
 # runs of the day's or by hand, which hold no push back, and two not yet made faster. A job whose own runs differ says
 # `${{ github.event_name == 'push' && A || B }}`: A for a push (5 at most), B for the others (its LONGER); or
-# `!= 'schedule'`: A for all but the day's run (a push's, the merge queue's). A job that calls a workflow (`uses:`) is
+# `== 'schedule'` the same for main's half-hourly beta run (pipeline.yml), or `!= 'schedule'`: A for all but the
+# day's run (a push's, the merge queue's). A job that calls a workflow (`uses:`) is
 # that workflow's jobs, checked there. Prints each violation and fails.
 from __future__ import annotations
 import glob, os, re, sys, tempfile
@@ -22,6 +23,8 @@ PION_WORKFLOWS = frozenset({
     "pion-station-main.yml",
     "pion-ui.yml",
     "pion-updater.yml",
+    "pion-launcher.yml",
+    "pion-runner.yml",
     "pion-tui.yml",
     "pion-plugin-sdk.yml",
     "pion-plugin-registry.yml",
@@ -30,7 +33,7 @@ PION_WORKFLOWS = frozenset({
 # Explicit upper bound for every dynamic matrix (`fromJSON(...)`) inside PION_WORKFLOWS.
 # Any dynamic matrix job in a Pion workflow not listed here fails CI so slot caps cannot be bypassed.
 DYNAMIC_SLOTS = {
-    ("pion-station.yml", "gate-natives"): 2,          # mesh, other
+    ("pion-station.yml", "gate-natives"): 1,          # other
     ("pion-station-main.yml", "station-host-portable"): 2,  # linux-x64, linux-arm64
 }
 # Hard ceiling on total runner slots (static jobs + static matrix entries + DYNAMIC_SLOTS bounds) per Pion workflow.
@@ -41,9 +44,11 @@ MAX_PION_WORKFLOW_SLOTS = {
     "pion-tui.yml": 1,
     "pion-wasm-vm.yml": 1,
     "pion-updater.yml": 3,
-    "pion-station.yml": 10,       # 8 static + 2 dynamic (gate-natives)
-    "pion-station-main.yml": 20,  # 18 static (incl. temporary cutover gate station-host-rows-parity; drop back to 19 with check-station when Node is removed) + 2 dynamic (station-host-portable)
-    "pion-ui.yml": 19,            # 15 Linux work (ui-motion 4->3) + 1 plan + 3 Windows
+    "pion-launcher.yml": 4,
+    "pion-runner.yml": 4,
+    "pion-station.yml": 9,        # 8 static (incl. pion-station-gate for merge_group/Ruleset) + 1 dynamic (gate-natives)
+    "pion-station-main.yml": 21,  # 19 static (incl. station-host-linux-bin single host builder + pion-station-main-gate + temporary cutover gate station-host-rows-parity; drop back to 20 when Node is removed) + 2 dynamic (station-host-portable)
+    "pion-ui.yml": 20,            # 15 Linux work (ui-motion 4->3->2, +pion-rules-sched) + 1 conditional pion-ui-cold-cas prewarm (skipped on warm runs) + 1 plan + 2 Windows + 1 gate
 }
 # (workflow, job): minutes. prebuild's Windows shell (cold builds around
 # 540 s, repeatedly cancelled at 10 minutes across three branches on 2026-11-20; 15 minutes approved by the user), and
@@ -53,9 +58,10 @@ MAX_PION_WORKFLOW_SLOTS = {
 # on a shared Mac (2026-11-13: cut at 5 twice on mini1-2, 3m48s on mini1-3); the stable Mac app's, its build and notary with no warm build
 # (2026-11-12: 4m59s; 2026-11-13: cut at 5); the side run's station part, its simulators one at a time; the iOS app's of
 # a run by hand or the day's, the Linux packages' too, and the Mac and Windows apps' builds of a run by hand, compiling
-# what main's store has none of whole (2026-11-13: cut at 5 after mbui moved), and Windows on ARM64's app as the x64
+# what main's store has none of whole (2026-11-13: cut at 5 after the MoonBit app moved), and Windows on ARM64's app as the x64
 # one's (its builds of a run by hand, its beta's and stable's: a store of its own, with none of its units at first); and
-# the SOC 2 CodeQL scan (security-checks.yml, daily or by hand: 9m57s measured, 15 for margin)
+# the SOC 2 CodeQL and Secret Scan jobs (security-checks.yml, daily or by hand: CodeQL 9m57s measured, Secret Scan
+# full-history audits ~5m+ measured on 3.20 GB / 1.06M chunks; 15 for margin)
 LONGER = {
     ("preview.yml", "windows"): 10,
     ("preview.yml", "windows-arm64"): 10,
@@ -66,15 +72,18 @@ LONGER = {
     ("preview.yml", "linux"): 10,
     ("prebuild.yml", "build"): 15,
     # Background cache warmer (daily schedule, manual dispatch, and main lockfile/toolchain pushes; blocks no PR/merge).
-    ("native-cargo-cache.yml", "warm"): 10,
     # SOC 2 CodeQL scan of the shipped TypeScript (daily schedule and manual dispatch only; blocks no PR or push):
     # 9m57s measured, 5 minutes' margin.
     ("security-checks.yml", "codeql"): 15,
+    # SOC 2 TruffleHog secret scan (daily schedule and manual dispatch only; blocks no PR or push): daily runs scan
+    # incrementally via --since-commit (~1m), while full-history audits (first run, version bump, manual full_history,
+    # or fail-closed fallback) scan the full history (~5m+ measured) and need 15 minutes' margin.
+    ("security-checks.yml", "secret-scan"): 15,
     # Cold pionc build fallback on cache miss (~3m cold; ~1m40s warm measured on #12094).
     ("rules.yml", "built"): 10,
     ("rules.yml", "tools"): 10,
     ("prebuild.yml", "again"): 10,
-    ("mbui-testflight.yml", "release"): 10,
+    ("testflight.yml", "release"): 10,
     ("side.yml", "side"): 10,
     # The scale gate at ten times (daily schedule and manual dispatch only; blocks no PR or push).
     ("scale-daily.yml", "daily"): 10,
@@ -84,8 +93,33 @@ LONGER = {
     ("stable.yml", "android"): 10,
     ("stable.yml", "desktop-build"): 10,
     ("stable.yml", "desktop"): 10,
+    # Best-effort darwin-arm64 station-pion symbol map backfill when pipeline_run lacks one (manual release only;
+    # continue-on-error, outside station.needs).
+    ("stable.yml", "station-pion-symmap-mac"): 10,
+    # Two serial packWeb q11 runs (still.fail + monoid) on a cache miss plus upload retries (daily/manual release only).
+    ("stable.yml", "web"): 8,
+    # main's beta station waiting on the natives pipeline.yml and main-natives-linux.yml publish (half-hourly on main; blocks
+    # no PR or merge): a cold publisher takes its whole 5 minutes plus the upload, so 5 cut the wait short (2026-12-13:
+    # runs 49138085322, 49138992842). It ends at once once published, and within 30 s once no publisher is active.
+    ("beta-station.yml", "wait-natives"): 12,
+    # main's beta station Linux/Windows pack overlaps wait-natives.sh (half-hourly on main; blocks no PR or merge), so it
+    # absorbs the same cold-publisher wait window while failing fast once no publisher remains.
+    ("beta-station.yml", "station-other"): 12,
     # The station's L4ES image (main's, path-filtered, after the merge): a ~1 GB image downloaded, repacked and put.
     ("monoid-station-image.yml", "image"): 20,
+    # Manual workflow_dispatch building org WASM once and deploying api/admin/org serially across up to two clouds.
+    ("deploy-enterprise.yml", "deploy"): 20,
+    # Manual workflow_dispatch deploy waits up to ~5m for link.monoid.build Custom Domain DNS/SSL readiness after deploy.
+    ("deploy-link.yml", "deploy"): 10,
+    # Manual workflow_dispatch PITR drill deploys a disposable Worker, runs real bookmark restore, and deletes it.
+    ("pitr-drill-link.yml", "drill"): 10,
+    # Manual workflow_dispatch signing the monoid-link command line waits for the verdict of Apple's notary.
+    ("release-link-cli.yml", "sign"): 10,
+    # Only the 4-hourly schedule gets 5 minutes. After a dependency change, building both motion variants
+    # can leave less than the 25 seconds needed to save the new objects on a 3-minute push.
+    ("pion-ui.yml", "pion-ui-check"): 5,
+    ("pion-ui.yml", "pion-app-replay-flows"): 5,
+    ("pion-ui.yml", "pion-app-sfpages"): 5,
 }
 
 
@@ -485,7 +519,7 @@ def check_workflow_file(path: str, root_dir: str) -> list[str]:
         t = j["timeout"]
         base_limit = PION_LIMIT if wf in PION_WORKFLOWS else LIMIT
         most = LONGER.get((wf, j["name"]), base_limit)
-        m = re.match(r"^\$\{\{ *github\.event_name *(?:== *'push'|!= *'(?:schedule|workflow_dispatch)') *&& *(\d+) *\|\| *(\d+) *\}\}$", t or "")
+        m = re.match(r"^\$\{\{ *github\.event_name *(?:== *'(?:push|schedule)'|!= *'(?:schedule|workflow_dispatch)') *&& *(\d+) *\|\| *(\d+) *\}\}$", t or "")
         if t is None:
             bad.append(f"{name}: {j['name']}: no timeout-minutes")
         elif m:

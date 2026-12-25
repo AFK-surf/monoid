@@ -31,6 +31,8 @@ struct ResumedStation {
   mut hold_delta : Bool
   mut delta_later : Option[() -> Unit]
   mut fail_once : String
+  // what is answered 503 for as long as this says it, by how its path begins ("": nothing)
+  mut fails : String
   // what `GET /lock?after=` answers
   mut lock_json : String
 }
@@ -40,7 +42,7 @@ fn ResumedStation::new() -> ResumedStation {
     seen: [], streams: [], ways_status: 200, fail_threads: false, shared_json: "[]",
     marks_json: "{\"reads\":{},\"pins\":{}}", hold_shared: false, shared_reply: None,
     hold_passwords: false, password_reply: None,
-    delta_rows: None, hold_delta: false, delta_later: None, fail_once: "", lock_json: "{}",
+    delta_rows: None, hold_delta: false, delta_later: None, fail_once: "", fails: "", lock_json: "{}",
   }
 }
 
@@ -54,7 +56,7 @@ fn ResumedStation::transport(self : ResumedStation) -> StationTransport {
       k : (effect::Exit[HttpReply]) -> Unit,
     ) -> Unit {
       self.seen.push(m + " " + p)
-      if m == "GET" && p == self.fail_once {
+      if m == "GET" && (p == self.fail_once || (self.fails.length() > 0 && p.starts_with(self.fails))) {
         self.fail_once = ""
         k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"busy\"}".to_bytes() }))
         return
@@ -95,7 +97,7 @@ fn ResumedStation::transport(self : ResumedStation) -> StationTransport {
         k(effect::Exit::Succeeded(HttpReply::{ status: self.ways_status, headers: [], body: "{}".to_bytes() }))
         return
       }
-      if p == "/threads" && self.fail_threads {
+      if p == "/threads?archived=0&page=" && self.fail_threads {
         k(effect::Exit::Succeeded(HttpReply::{ status: 500, headers: [], body: "{\"error\":\"boom\"}".to_bytes() }))
         return
       }
@@ -115,7 +117,7 @@ fn ResumedStation::transport(self : ResumedStation) -> StationTransport {
         "{\"requests\":[{\"id\":\"before-cursor\",\"status\":\"pending\",\"at\":1}],\"history\":[]}"
       } else if p == "/chats?shared=1" {
         self.shared_json
-      } else if p == "/threads" || p == "/sessions" {
+      } else if p == "/threads?archived=0&page=" || p == "/sessions" {
         "[]"
       } else {
         "{}"
@@ -217,7 +219,7 @@ test "station resumed: stillfail-resumed=1 skips full list refresh and preserves
   let _ = rt.run_ready()
   rs_must(rs_count(st, "GET /chats?shared=1") == 1, "initial GET /chats: " + st.seen.join(" | "))
   rs_must(rs_count(st, "GET /chats?marks=1&own=1") == 1, "initial marks read")
-  rs_must(rs_count(st, "GET /threads") == 1, "initial GET /threads: " + st.seen.join(" | "))
+  rs_must(rs_count(st, "GET /threads?archived=0&page=") == 1, "initial GET /threads: " + st.seen.join(" | "))
   rs_must(rs_count(st, "GET /sessions") == 1, "initial GET /sessions: " + st.seen.join(" | "))
   rs_must(store::heard_read(db, OPS_WS, station) == Some("abcdef.1"), "heard persisted after initial snapshot")
 
@@ -231,13 +233,13 @@ test "station resumed: stillfail-resumed=1 skips full list refresh and preserves
   rs_must(s1.path.contains("since=abcdef.1"), "second stream sends since=abcdef.1: " + s1.path)
   let moves_before = rs_count_prefix(st, "GET /moved?")
   let chats_before = rs_count(st, "GET /chats?shared=1")
-  let threads_before = rs_count(st, "GET /threads")
+  let threads_before = rs_count(st, "GET /threads?archived=0&page=")
   let sessions_before = rs_count(st, "GET /sessions")
   (s1.on_headers)([("stillfail-resumed", "1")])
   (s1.on_chunk)("id: abcdef.2\nevent: overview\ndata: {}\n\n".to_bytes())
   let _ = rt.run_ready()
   rs_must(rs_count(st, "GET /chats?shared=1") == chats_before, "resumed reconnect skipped GET /chats")
-  rs_must(rs_count(st, "GET /threads") == threads_before, "resumed reconnect skipped GET /threads")
+  rs_must(rs_count(st, "GET /threads?archived=0&page=") == threads_before, "resumed reconnect skipped GET /threads")
   rs_must(rs_count(st, "GET /sessions") == sessions_before, "resumed reconnect skipped GET /sessions")
   rs_must(store::heard_read(db, OPS_WS, station) == Some("abcdef.2"), "heard cursor preserved and advanced to abcdef.2")
 
@@ -253,7 +255,7 @@ test "station resumed: stillfail-resumed=1 skips full list refresh and preserves
   (s1.on_chunk)("event: missed\ndata: {}\n\n".to_bytes())
   let _ = rt.run_ready()
   rs_must(rs_count(st, "GET /chats?shared=1") == chats_before + 1, "missed re-fetched GET /chats")
-  rs_must(rs_count(st, "GET /threads") == threads_before + 1, "missed re-fetched GET /threads")
+  rs_must(rs_count(st, "GET /threads?archived=0&page=") == threads_before + 1, "missed re-fetched GET /threads")
   rs_must(rs_count(st, "GET /sessions") == sessions_before + 1, "missed re-fetched GET /sessions")
   (s1.on_chunk)("id: abcdef.3\nevent: overview\ndata: {}\n\n".to_bytes())
   let _ = rt.run_ready()
@@ -276,7 +278,7 @@ test "station resumed: stillfail-resumed=1 skips full list refresh and preserves
   rs_must(base_codec::json_stringify(core2.passwords_view(OPS_WS)).contains("before-cursor"), "pending request visible after restart")
   rs_must(!core2.events.heard_restored(), "restored flag cleared after resumed stream open")
   rs_must(rs_count(st2, "GET /chats?shared=1") == 1, "cold resumed without sync_tag falls back to validating GET /chats")
-  rs_must(rs_count(st2, "GET /threads") == 0, "cold resumed skipped GET /threads")
+  rs_must(rs_count(st2, "GET /threads?archived=0&page=") == 0, "cold resumed skipped GET /threads")
   rs_must(rs_count(st2, "GET /sessions") == 0, "cold resumed skipped GET /sessions")
   rs_must(rs_count_prefix(st2, "GET /chats?marks=1") >= 1, "cold resumed refreshed viewer marks")
   core2.stop()
@@ -354,13 +356,13 @@ test "station resumed: owed list from failed snapshot forces full refresh even w
   let _ = rt.run_ready()
   rs_must(st.streams.length() == 2, "reconnected")
   let chats_before = rs_count(st, "GET /chats?shared=1")
-  let threads_before = rs_count(st, "GET /threads")
+  let threads_before = rs_count(st, "GET /threads?archived=0&page=")
   let s1 = st.streams[1]
   (s1.on_headers)([("stillfail-resumed", "1")])
   (s1.on_chunk)(": ok\n\n".to_bytes())
   let _ = rt.run_ready()
   rs_must(rs_count(st, "GET /chats?shared=1") == chats_before + 1, "owed list forced GET /chats")
-  rs_must(rs_count(st, "GET /threads") == threads_before + 1, "owed list forced GET /threads")
+  rs_must(rs_count(st, "GET /threads?archived=0&page=") == threads_before + 1, "owed list forced GET /threads")
   rs_must(!core.events.heard_needs_refresh(), "owed list cleared once refresh succeeded")
   core.stop()
 }
@@ -382,7 +384,7 @@ test "resumed station compares Slack identity to persisted shared metadata befor
   let _ = rt.run_ready()
   let key = address + ":0:row-key"
   let old_row = shared_fixture_row(sim, key)
-  rs_must(j_bool(old_row, "mine") && shared_items(old_row, "answered").length() == 1, "old alias projected")
+  rs_must(j_bool(old_row, "mine") && !j_has(old_row, "answered"), "old alias projected")
   rs_must(sim.shared_identity.get(address) == Some(("res@example.com", "[\"U1\"]")), "old identity committed")
   rs_must(store::heard_read(db, OPS_WS, address) == Some("abcdef.1"), "cursor persisted")
   old.stop()
@@ -400,7 +402,7 @@ test "resumed station compares Slack identity to persisted shared metadata befor
   (stream.on_headers)([("stillfail-resumed", "1")])
   (stream.on_chunk)(": resumed\n\n".to_bytes())
   let _ = rt.run_ready()
-  rs_must(rs_count(next, "GET /chats?shared=1") == 1 && rs_count(next, "GET /threads") == 0, "resumed marks alone trigger an identity refresh")
+  rs_must(rs_count(next, "GET /chats?shared=1") == 1 && rs_count(next, "GET /threads?archived=0&page=") == 0, "resumed marks alone trigger an identity refresh")
   rs_must(sim.shared_identity.get(address) == Some(("res@example.com", "[\"U1\"]")), "metadata still belongs to the old rows while the snapshot is held")
   match next.shared_reply {
     Some(reply) => reply(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: next.shared_json.to_bytes() }))
@@ -541,7 +543,7 @@ test "R3review delayed shared create ack clears pending" {
   (stream.on_headers)([("stillfail-resumed", "1")])
   (stream.on_chunk)(": resumed\n\n".to_bytes())
   let _ = rt.run_ready()
-  rs_must(rs_count(st, "GET /threads") == 0 && st.shared_reply.is_some(), "fixture needs resumed stream")
+  rs_must(rs_count(st, "GET /threads?archived=0&page=") == 0 && st.shared_reply.is_some(), "fixture needs resumed stream")
   core.local_outbox.set_online(false)
   let _ = core.local_outbox.create_pending_chat(rt, "new:review", "Delivery", 1000L, station=Some(address))
   rs_must(core.local_outbox.pending_of("new:review").is_some(), "pending fixture missing")
@@ -608,7 +610,7 @@ test "R4probe identity refresh accepts a legacy empty chat snapshot" {
   let _ = rt.run_ready()
   let key = address + ":0:row-key"
   let old_row = shared_fixture_row(sim, key)
-  rs_must(j_bool(old_row, "mine") && shared_items(old_row, "answered").length() == 1, "old alias projected")
+  rs_must(j_bool(old_row, "mine") && !j_has(old_row, "answered"), "old alias projected")
   rs_must(sim.shared_identity.get(address) == Some(("res@example.com", "[\"U1\"]")), "old identity committed")
   rs_must(store::heard_read(db, OPS_WS, address) == Some("abcdef.1"), "cursor persisted")
   old.stop()
@@ -626,7 +628,7 @@ test "R4probe identity refresh accepts a legacy empty chat snapshot" {
   (stream.on_headers)([("stillfail-resumed", "1")])
   (stream.on_chunk)(": resumed\n\n".to_bytes())
   let _ = rt.run_ready()
-  rs_must(rs_count(next, "GET /chats?shared=1") == 1 && rs_count(next, "GET /threads") == 0, "resumed marks alone trigger an identity refresh")
+  rs_must(rs_count(next, "GET /chats?shared=1") == 1 && rs_count(next, "GET /threads?archived=0&page=") == 0, "resumed marks alone trigger an identity refresh")
   rs_must(sim.shared_identity.get(address) == Some(("res@example.com", "[\"U1\"]")), "metadata still belongs to the old rows while the snapshot is held")
   match next.shared_reply {
     Some(reply) => reply(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: next.shared_json.to_bytes() }))
@@ -705,8 +707,8 @@ test "station rates: live output follows the current stream, resolves chat title
     (stream.on_chunk)(("event: " + event + "\ndata: " + data + "\n\n").to_bytes())
     let _ = rt.run_ready()
   }
-  rs_must(!first.path.contains("spare=1"), "the aggregate asks for every live session")
-  (first.on_headers)([("stillfail-live-rates", "1")])
+  rs_must(first.path.contains("spare=1&rates=1"), "the aggregate asks only for rates")
+  (first.on_headers)([("stillfail-live-rates", "1"), ("stillfail-spare-rates", "1")])
   send(first, "overview", "{}")
   rs_must(subscribe(2, aggregate).contains("0 token/s"), "supported, no live output")
   send(first, "live", "{\"key\":\"k1\",\"type\":\"rate\",\"tokensPerSecond\":20}")
@@ -719,6 +721,7 @@ test "station rates: live output follows the current stream, resolves chat title
   rs_must(subscribe(5, aggregate).contains("30 token/s"), "clear removes the session rate")
   let direct = subscribe(6, per_station)
   rs_must(direct.contains("\"online\":true") && direct.contains("\"supported\":true") && direct.contains("\"key\":\"k2\""), "the station's own rate: " + direct)
+  rs_must(st.streams.length() == 1, "confirmed spare rates need no fallback")
   (first.k)(effect::Exit::Succeeded(()))
   let _ = rt.run_ready()
   rt.advance(3000)
@@ -727,6 +730,7 @@ test "station rates: live output follows the current stream, resolves chat title
   let second = st.streams[1]
   (second.on_headers)([])
   send(second, "overview", "{}")
+  rs_must(st.streams.length() == 2, "no rates at all: full live cannot help")
   let old = subscribe(7, per_station)
   rs_must(old.contains("\"online\":true") && old.contains("\"supported\":false") && old.contains("\"items\":[]"), "older station with no stale rates: " + old)
   let summary = subscribe(8, aggregate)
@@ -737,7 +741,7 @@ test "station rates: live output follows the current stream, resolves chat title
   let _ = rt.run_ready()
   rs_must(st.streams.length() == 3, "reconnected to a station that reports rates")
   let third = st.streams[2]
-  (third.on_headers)([("stillfail-live-rates", "1")])
+  (third.on_headers)([("stillfail-live-rates", "1"), ("stillfail-spare-rates", "1")])
   send(third, "overview", "{}")
   send(third, "live", "{\"key\":\"k2\",\"type\":\"rate\",\"tokensPerSecond\":30}")
   rs_must(subscribe(9, per_station).contains("\"key\":\"k2\""), "live rate again before detach")
@@ -749,7 +753,7 @@ test "station rates: live output follows the current stream, resolves chat title
 }
 
 test "cold fanout: a transient failure of each held list leaves the event cursor owed until recovery" {
-  for path in ["/chats?shared=1", "/chats?marks=1&own=1", "/threads"] {
+  for path in ["/chats?shared=1", "/chats?marks=1&own=1", "/threads?archived=0&page="] {
     let rt = effect::Runtime::new()
     let db = rs_open_db(rt, "cold-fanout-retry")
     let st = ResumedStation::new()
@@ -916,4 +920,100 @@ test "a whole mark event pays a transient failure immediately and a refusal leav
   rs_must(proto_str(shared_fixture_row(sim, core.station + ":0:one"), "title") == Some("Seed"), "a 403 never commits the delta under cached marks")
   rs_must(store::heard_read(db, OPS_WS, core.station).is_none(), "the cursor is still owed after refusal")
   core.stop()
+}
+
+test "station rates: a station with live rates but no spare rates falls back once" {
+  let rt = effect::Runtime::new()
+  let db = rs_open_db(rt, "acct-legacy-rates")
+  let station = OPS_WS + "/st-res"
+  let st = ResumedStation::new()
+  let core = rs_core(rt, db, st)
+  let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"stations\":[{\"id\":\"st-res\",\"name\":\"Oak\"}]}")
+  let topic = "{\"topic\":\"stationRates\",\"station\":\"" + station + "\"}"
+  let _ = core.handle_wire("{\"id\":1,\"subscribe\":" + topic + "}")
+  core.start()
+  let _ = rt.run_ready()
+  rs_must(st.streams.length() == 1 && st.streams[0].path.contains("spare=1&rates=1"), "try sparse rates first")
+  let legacy = [(BUILD_HEADER, "15000"), ("stillfail-live-rates", "1")]
+  for i in 0..<2 {
+    let stream = st.streams[i]
+    (stream.on_headers)(legacy)
+    (stream.on_chunk)(("id: abcdef." + (i + 1).to_string() + "\nevent: overview\ndata: {}\n\n").to_bytes())
+    let _ = rt.run_ready()
+    rs_must(st.streams.length() == 2, "only one replacement")
+  }
+  let full = st.streams[1]
+  rs_must(!full.path.contains("spare=1") && !full.path.contains("rates=1"), "legacy station follows all sessions")
+  (full.on_chunk)("event: live\ndata: {\"key\":\"k1\",\"type\":\"rate\",\"tokensPerSecond\":20}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  let answer = core.handle_wire("{\"id\":2,\"subscribe\":" + topic + "}")
+  rs_must(match answer { Some((txt, _)) => txt.contains("\"rate\":20"); None => false }, "legacy rate reaches view")
+  core.events.set_wants_open(rt, Some(["kept"]), rates=true)
+  let _ = rt.run_ready()
+  rs_must(st.streams.length() == 2, "full subscription covers a new transcript")
+  (full.k)(effect::Exit::Succeeded(()))
+  let _ = rt.run_ready()
+  rt.advance(3000)
+  let _ = rt.run_ready()
+  rs_must(st.streams.length() == 3, "ordinary reconnect")
+  let same = st.streams[2]
+  rs_must(!same.path.contains("spare=1"), "do not probe a known legacy station again")
+  (same.on_headers)(legacy)
+  (same.on_chunk)("id: abcdef.3\nevent: overview\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  rs_must(st.streams.length() == 3 && core.events.legacy_rates, "same build stays on one full stream")
+  (same.k)(effect::Exit::Succeeded(()))
+  let _ = rt.run_ready()
+  rt.advance(reconnect_backoff_1based_ms(2))
+  let _ = rt.run_ready()
+  rs_must(st.streams.length() == 4, "reconnect before learning the new build")
+  let upgraded = st.streams[3]
+  rs_must(!upgraded.path.contains("spare=1"), "last known build still needs a full stream")
+  (upgraded.on_headers)([(BUILD_HEADER, "16000"), ("stillfail-live-rates", "1")])
+  (upgraded.on_chunk)("id: abcdef.4\nevent: overview\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  rs_must(st.streams.length() == 5, "new build probes sparse rates after the first cursor")
+  let fresh = st.streams[4]
+  rs_must(fresh.path.contains("spare=1&rates=1&open=kept"), "probe sparse rates with current selection: " + fresh.path)
+  (fresh.on_headers)([(BUILD_HEADER, "16000"), ("stillfail-live-rates", "1"), ("stillfail-spare-rates", "1")])
+  (fresh.on_chunk)("id: abcdef.5\nevent: overview\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  rs_must(st.streams.length() == 5 && !core.events.legacy_rates, "upgrade keeps the new stream")
+  core.detach_station_transport(station)
+  let _ = rt.run_ready()
+}
+
+test "station rates: closing and revisiting cached transcripts keeps the event stream" {
+  let rt = effect::Runtime::new()
+  let db = rs_open_db(rt, "acct-rates-reuse")
+  let st = ResumedStation::new()
+  let core = rs_core(rt, db, st)
+  let station = OPS_WS + "/st-res"
+  let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"stations\":[{\"id\":\"st-res\",\"name\":\"Oak\"}]}")
+  let _ = core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"stationRates\",\"station\":\"" + station + "\"}}")
+  core.start()
+  let _ = rt.run_ready()
+  let confirm = fn(i : Int) -> Unit {
+    let stream = st.streams[i]
+    rs_must(stream.path.contains("spare=1&rates=1"), stream.path)
+    (stream.on_headers)([("stillfail-live-rates", "1"), ("stillfail-spare-rates", "1")])
+    (stream.on_chunk)("event: overview\ndata: {}\n\n".to_bytes())
+    let _ = rt.run_ready()
+  }
+  confirm(0)
+  let show = fn(keys : Array[String]) -> Unit {
+    core.events.set_wants_open(rt, Some(keys), rates=true)
+    let _ = rt.run_ready()
+  }
+  show(["a"])
+  confirm(1)
+  show(["b"])
+  confirm(2)
+  rs_must(st.streams[2].path.contains("open=a&open=b"), "previous transcript stays cached")
+  show([])
+  show(["a"])
+  show(["b"])
+  rs_must(st.streams.length() == 3, "no handoff for covered transcripts")
+  core.detach_station_transport(station)
+  let _ = rt.run_ready()
 }

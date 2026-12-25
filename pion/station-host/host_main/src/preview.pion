@@ -108,26 +108,18 @@ fn rewrite_preview_location(loc : String, port : Int) -> String {
   loc
 }
 
-fn preview_is_zh(w : World, data : String, accept_lang : String) -> Bool {
-  match host_native::config_snapshot(data) {
-    Ok(s) => {
-      if s.language != "" {
-        return station_common::ascii_lower(s.language).starts_with("zh")
-      }
-    }
-    Err(_) => match fs_read(w, data + "/config.json") {
-      Ok(text) => match base_codec::json_parse(text) {
-        Ok(cfg) => match station_common::json_str_field(cfg, "language") {
-          Some(l) if station_common::ascii_lower(l).starts_with("zh") => return true
-          Some(l) if l != "" => return false
-          _ => ()
-        }
-        _ => ()
-      }
-      Err(_) => ()
-    }
+// The language a preview page's words come in, as the request says it (`stillfail-lang`, else the first tag of
+// `Accept-Language`, as `station_ops::lang_of_browser` reads them); "" keeps the station's own (`Words::in_lang`).
+fn preview_request_lang(stillfail_lang : String, said_language : String) -> String {
+  let said = stillfail_lang.trim()
+  if said != "" { return said }
+  let mut end = said_language.length()
+  for i in 0..<said_language.length() {
+    let c = said_language.code_unit_at(i) & 0xFF
+    if c == 44 || c == 59 { end = i; break }
   }
-  station_common::ascii_lower(accept_lang).starts_with("zh")
+  let first = said_language.slice(0, end).trim()
+  if first == "*" { "" } else { first }
 }
 
 fn find_header_end(buf : Bytes) -> Int {
@@ -143,9 +135,14 @@ fn find_header_end(buf : Bytes) -> Int {
   -1
 }
 
+// station/src/jobs/preview.ts:16 HOP but `authorization`: a hop's headers, never passed on either way.
+fn is_preview_hop_header(kl : String) -> Bool {
+  kl == "host" || kl == "connection" || kl == "keep-alive" || kl == "proxy-connection" || kl == "transfer-encoding" || kl == "upgrade" || kl == "te" || kl == "trailer" || kl == "traceparent" || kl == "tracestate" || kl == "stillfail-lang"
+}
+
 // Aligned with station/src/jobs/preview.ts:16,53 — strip hop headers, Authorization, and Accept-Encoding.
 fn is_stripped_preview_req_header(kl : String) -> Bool {
-  kl == "host" || kl == "connection" || kl == "keep-alive" || kl == "proxy-connection" || kl == "proxy-authorization" || kl == "transfer-encoding" || kl == "upgrade" || kl == "te" || kl == "trailer" || kl == "authorization" || kl == "traceparent" || kl == "tracestate" || kl == "stillfail-lang" || kl == "accept-encoding" || kl.starts_with("x-stillfail-")
+  is_preview_hop_header(kl) || kl == "authorization" || kl == "proxy-authorization" || kl == "accept-encoding" || kl.starts_with("x-stillfail-")
 }
 
 fn build_upstream_preview_head(
@@ -257,11 +254,11 @@ fn proxy_one(
   req_headers : Array[(String, String)],
   content_len : Int64,
   is_chunked : Bool,
-  accept_lang : String,
+  said_lang : String,
 ) -> Unit {
   let _ = host_fd_set_nonblocking(client_fd)
   let cfd = host_runtime::subscribe(stop)
-  proxy_one_cancellable(w, client_fd, leftover, cfd, data, port, upstream_path, method, req_headers, content_len, is_chunked, accept_lang)
+  proxy_one_cancellable(w, client_fd, leftover, cfd, data, port, upstream_path, method, req_headers, content_len, is_chunked, said_lang)
   if cfd >= 0 { host_runtime::unsubscribe(w, stop, cfd) }
 }
 
@@ -277,7 +274,7 @@ fn proxy_one_cancellable(
   req_headers : Array[(String, String)],
   content_len : Int64,
   is_chunked : Bool,
-  accept_lang : String,
+  said_lang : String,
 ) -> Unit {
   let req_body = match read_preview_req_body(client_fd, leftover, content_len, is_chunked, cfd) {
     Ok(b) => b
@@ -288,13 +285,8 @@ fn proxy_one_cancellable(
   }
 
   let send_502 = fn() -> Unit {
-    let zh = preview_is_zh(w, data, accept_lang)
-    let msg = if zh {
-      "localhost:" + port.to_string() + " 无响应\n"
-    } else {
-      "localhost:" + port.to_string() + " did not respond\n"
-    }
-    send_plain_error(client_fd, "502 Bad Gateway", msg, cfd)
+    let words = host_upkeep::config_lang(w, data).in_lang(said_lang)
+    send_plain_error(client_fd, "502 Bad Gateway", words.tr("station.preview.noAnswer", [("port", port.to_string())]), cfd)
   }
 
   let up = host_tcp_connect_cancellable(port, cfd, 15000)
@@ -400,9 +392,14 @@ fn register_preview(w : World, routes : host_http::Routes, data : String, local_
       for h in req.head.headers { hdrs.push((h.name, h.value)) }
       let cl = req.head.content_length().unwrap_or(0L)
       let chunked = req.head.is_chunked()
-      let lang = req.head.header("accept-language").unwrap_or("")
-      host_http::HijackDecision::Accept(fn(hw : World, fd : Int, leftover : Bytes, stop : host_runtime::CancelToken) -> Unit {
-        proxy_one(hw, fd, leftover, stop, data, port, upstream_path, method, hdrs, cl, chunked, lang)
+      let lang = preview_request_lang(req.head.header("stillfail-lang").unwrap_or(""), req.head.header("accept-language").unwrap_or(""))
+      let headers = hdrs.to_imm()
+      host_http::HijackDecision::Accept(fn(workers : Scope, conn : host_http::HijackConn) -> Unit {
+        spawn(workers, fn() -> Unit {
+          conn.serve(fn(hw : World, fd : Int, leftover : Bytes, stop : host_runtime::CancelToken) -> Unit {
+            proxy_one(hw, fd, leftover, stop, data, port, upstream_path, method, headers.to_array(), cl, chunked, lang)
+          })
+        })
       })
     }))
   }

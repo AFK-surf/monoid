@@ -1,0 +1,501 @@
+// Static source-scanning guards moved from host_upkeep so they run in zero-dependency host_static_guards on Linux
+// instead of rebuilding host_upkeep for a duplicate pass on macOS (or affected Linux runs).
+// Parsing STORAGE_MANIFEST straight from `storage_manifest.pion` (plus string constants from station_jobs/station_common)
+// keeps host_static_guards test-only with zero production dependencies while matching `station_jobs::storage_entry`.
+
+fn usg_root(w : World) -> String {
+  let cwd = match guard_getcwd(w) { Some(c) => c; None => panic("no working directory") }
+  let mut cur = cwd
+  for _ in 0..<8 {
+    if guard_exists(w, cur + "/pion/station-main/packages/station_jobs/src/storage_manifest.pion") {
+      return cur
+    }
+    let bs = cur.to_bytes()
+    let mut slash = -1
+    let mut idx = bs.length() - 1
+    while idx >= 0 {
+      if (bs[idx].to_int() & 0xFF) == 47 {
+        slash = idx
+        break
+      }
+      idx -= 1
+    }
+    if slash <= 0 { break }
+    cur = cur.slice(0, slash)
+  }
+  panic("could not locate monoid repo root from cwd=" + cwd)
+}
+
+fn usg_byte(bytes : Bytes, idx : Int) -> Int {
+  bytes[idx].to_int() & 0xFF
+}
+
+fn usg_is_ident_start(ch : Int) -> Bool {
+  (ch >= 97 && ch <= 122) || (ch >= 65 && ch <= 90) || ch == 95
+}
+
+fn usg_is_ident_char(ch : Int) -> Bool {
+  usg_is_ident_start(ch) || (ch >= 48 && ch <= 57)
+}
+
+// Calls of `name(` in the station's own sources (no tests), definitions left out: the files they are in.
+fn pt_callers(sources : Array[(String, String)], name : String) -> Array[String] {
+  let out : Array[String] = []
+  for source in sources {
+    let (path, text) = source
+    if !text.contains(name + "(") { continue }
+    let calls = text.replace("fn " + name + "(", "").replace("::" + name + "(", " " + name + "(")
+    if calls.contains(" " + name + "(") || calls.contains("(" + name + "(") || calls.contains("{ " + name + "(") || calls.contains("." + name + "(") {
+      out.push(path)
+    }
+  }
+  out
+}
+
+fn pt_scan(w : World, dir : String, root : String, sources : Array[(String, String)]) -> Unit {
+  for entry in guard_read_dir(w, dir).unwrap_or([]) {
+    if entry == "tests" || entry == "target" || entry == "native" || entry.starts_with(".") { continue }
+    let full = dir + "/" + entry
+    match fs::lstat(w, full) {
+      Ok(st) => {
+        match st.kind {
+          fs::FileKind::Dir => pt_scan(w, full, root, sources)
+          fs::FileKind::File => {
+            if entry.ends_with(".pion") && !entry.ends_with("_test.pion") {
+              let text = match guard_read_text(w, full) { Ok(s) => s; Err(_) => panic("read " + full) }
+              sources.push((full.slice(root.length() + 1, full.length()), text))
+            }
+          }
+          _ => ()
+        }
+      }
+      Err(_) => ()
+    }
+  }
+}
+
+test "each periodic step has one caller in the station, so none runs twice" (w : World) {
+  let root = usg_root(w)
+  let sources : Array[(String, String)] = []
+  pt_scan(w, root + "/pion/station-host", root, sources)
+  let one = fn(name : String, want : Array[String]) -> Unit {
+    let got = pt_callers(sources, name)
+    let mut same = got.length() == want.length()
+    for f in want { if !got.contains(f) { same = false } }
+    let mut seen = ""
+    for f in got { seen = seen + f + " " }
+    debug_assert(same, "patrol: " + name + " called from " + seen)
+  }
+  let patrol = "pion/station-host/host_upkeep/src/patrol.pion"
+  let actor = "pion/station-host/host_upkeep/src/actor.pion"
+  let admin = "pion/station-host/host_main/src/admin_async.pion"
+  let main = "pion/station-host/host_main/src/main.pion"
+  // (a task-only rig runs in a process of its own: its patrol stands for the station's forewarn patrol's runners)
+  let rig = "pion/station-host/host_main/src/rig.pion"
+  one("rotate_in_place", [patrol])
+  one("cap_by_age", ["pion/station-host/host_upkeep/src/patrol_steps.pion"])
+  one("run_upkeep_pass", [patrol, admin])
+  one("prune_orphan_rooms_now", [patrol, admin])
+  one("run_repo_packs_upkeep", [patrol])
+  one("relieve_low_disk_full", [patrol])
+  one("start_patrol", [actor, main, rig])
+  one("patrol_tick", [actor])
+  one("relieve_if_low", [actor])
+  one("patrol_runner_sweep", [actor, patrol])
+  one("wal_checkpoint_patrol_step", [actor])
+  one("forewarn_patrol_tick", [actor])
+  one("reap_colab", [actor])
+  one("run_archive_upkeep_if_due", ["pion/station-host/host_upkeep/src/maintenance.pion"])
+  one("ask_job_upkeep", [admin, main, rig])
+  one("ask_remote_upkeep", [main, rig])
+  one("prune_expired_jobs_step", [patrol])
+}
+
+fn sm_scan_data_joins_in_text(text : String, rel_path : String, out : Array[(String, String)]) -> Unit {
+  let bytes = text.to_bytes()
+  let n = bytes.length()
+  let mut i = 0
+  while i + 7 < n {
+    let mut matched_len = 0
+    if usg_byte(bytes, i) == 100 && usg_byte(bytes, i + 1) == 97 && usg_byte(bytes, i + 2) == 116 && usg_byte(bytes, i + 3) == 97 {
+      let prev_ok = i == 0 || !usg_is_ident_char(usg_byte(bytes, i - 1))
+      if prev_ok {
+        if i + 8 <= n && usg_byte(bytes, i + 4) == 95 && usg_byte(bytes, i + 5) == 100 && usg_byte(bytes, i + 6) == 105 && usg_byte(bytes, i + 7) == 114 {
+          if i + 8 == n || !usg_is_ident_char(usg_byte(bytes, i + 8)) {
+            matched_len = 8
+          }
+        } else if i + 4 == n || !usg_is_ident_char(usg_byte(bytes, i + 4)) {
+          matched_len = 4
+        }
+      }
+    }
+    if matched_len > 0 {
+      let mut j = i + matched_len
+      while j < n && (usg_byte(bytes, j) == 32 || usg_byte(bytes, j) == 9) { j += 1 }
+      // Pattern 1: `<data> + "/<seg>..."`
+      if j < n && usg_byte(bytes, j) == 43 {
+        j += 1
+        while j < n && (usg_byte(bytes, j) == 32 || usg_byte(bytes, j) == 9) { j += 1 }
+        if j + 2 < n && usg_byte(bytes, j) == 34 && usg_byte(bytes, j + 1) == 47 {
+          let start = j + 2
+          let mut end = start
+          while end < n && usg_byte(bytes, end) != 34 && usg_byte(bytes, end) != 47 && usg_byte(bytes, end) != 92 && usg_byte(bytes, end) != 10 {
+            end += 1
+          }
+          if end > start {
+            let seg = text.slice(start, end)
+            if seg != "." && seg != ".." {
+              out.push((seg, rel_path))
+            }
+          }
+        }
+        // Pattern 2: `join([<...data>, "<seg>", ...])` (e.g. `files.join([data, "transcripts", ...])`)
+      } else if j < n && usg_byte(bytes, j) == 44 {
+        // Confirm preceded by `join([` before this `data` / `self.data` token on the same line.
+        let mut back = i
+        while back > 0 && usg_byte(bytes, back - 1) != 91 && usg_byte(bytes, back - 1) != 10 {
+          back -= 1
+        }
+        let mut has_join_bracket = false
+        if back > 0 && usg_byte(bytes, back - 1) == 91 {
+          let mut jb = back - 1
+          while jb > 0 && (usg_byte(bytes, jb - 1) == 32 || usg_byte(bytes, jb - 1) == 9) { jb -= 1 }
+          if jb >= 5 && usg_byte(bytes, jb - 1) == 40 && usg_byte(bytes, jb - 2) == 110 && usg_byte(bytes, jb - 3) == 105 && usg_byte(bytes, jb - 4) == 111 && usg_byte(bytes, jb - 5) == 106 {
+            has_join_bracket = true
+          }
+        }
+        if has_join_bracket {
+          j += 1
+          while j < n && (usg_byte(bytes, j) == 32 || usg_byte(bytes, j) == 9) { j += 1 }
+          if j + 1 < n && usg_byte(bytes, j) == 34 {
+            let start = j + 1
+            let mut end = start
+            while end < n && usg_byte(bytes, end) != 34 && usg_byte(bytes, end) != 47 && usg_byte(bytes, end) != 92 && usg_byte(bytes, end) != 10 {
+              end += 1
+            }
+            if end > start {
+              let seg = text.slice(start, end)
+              if seg != "." && seg != ".." {
+                out.push((seg, rel_path))
+              }
+            }
+          }
+        }
+      }
+      i += matched_len
+    } else {
+      i += 1
+    }
+  }
+}
+
+fn sm_walk_pion_sources(w : World, dir : String, root : String, out : Array[(String, String)]) -> Unit {
+  let names = match guard_read_dir(w, dir) {
+    Some(xs) => xs
+    None => panic("required source directory unreadable: " + dir)
+  }
+  for name in names {
+    if name == "tests" || name == "target" || name == "native" || name.starts_with(".") { continue }
+    let full = dir + "/" + name
+    match fs::lstat(w, full) {
+      Ok(st) => {
+        match st.kind {
+          fs::FileKind::Dir => sm_walk_pion_sources(w, full, root, out)
+          fs::FileKind::File => {
+            if name.ends_with(".pion") && !name.ends_with("_test.pion") {
+              match guard_read_text(w, full) {
+                Ok(text) => {
+                  let rel = if full.starts_with(root + "/") { full.slice(root.length() + 1, full.length()) } else { full }
+                  sm_scan_data_joins_in_text(text, rel, out)
+                }
+                Err(_) => panic("failed reading source file: " + full)
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+      Err(_) => ()
+    }
+  }
+}
+
+// Mirrors `glob_matches` in `pion/station-main/packages/station_jobs/src/storage_manifest.pion`.
+fn sm_glob_matches(pattern : String, name : String) -> Bool {
+  if !pattern.contains("*") {
+    return pattern == name
+  }
+  let pb = pattern.to_bytes()
+  let nb = name.to_bytes()
+  let mut pi = 0
+  let mut ni = 0
+  let mut star_pi = -1
+  let mut star_ni = 0
+  while ni < nb.length() {
+    if pi < pb.length() && usg_byte(pb, pi) == 42 {
+      star_pi = pi
+      star_ni = ni
+      pi = pi + 1
+    } else if pi < pb.length() && pb[pi] == nb[ni] {
+      pi = pi + 1
+      ni = ni + 1
+    } else if star_pi >= 0 {
+      pi = star_pi + 1
+      star_ni = star_ni + 1
+      ni = star_ni
+    } else {
+      return false
+    }
+  }
+  while pi < pb.length() && usg_byte(pb, pi) == 42 {
+    pi = pi + 1
+  }
+  pi == pb.length()
+}
+
+fn sm_skip_ws_and_comments(src : String, start : Int) -> Int {
+  let b = src.to_bytes()
+  let n = b.length()
+  let mut i = start
+  while i < n {
+    let c = usg_byte(b, i)
+    if c == 32 || c == 9 || c == 10 || c == 13 {
+      i += 1
+      continue
+    }
+    if c == 47 && i + 1 < n && usg_byte(b, i + 1) == 47 {
+      i += 2
+      while i < n && usg_byte(b, i) != 10 { i += 1 }
+      continue
+    }
+    break
+  }
+  i
+}
+
+fn sm_parse_string_literal(src : String, start : Int, ctx : String) -> (String, Int) {
+  let b = src.to_bytes()
+  let n = b.length()
+  debug_assert(start < n && usg_byte(b, start) == 34, ctx + ": expected opening quote")
+  let mut i = start + 1
+  let item : Array[Int] = []
+  let mut closed = false
+  while i < n {
+    let sc = usg_byte(b, i)
+    if sc == 92 {
+      i += 1
+      debug_assert(i < n, ctx + ": trailing backslash in string literal")
+      let esc = usg_byte(b, i)
+      if esc == 34 || esc == 92 {
+        item.push(esc)
+      } else if esc == 110 {
+        item.push(10)
+      } else if esc == 114 {
+        item.push(13)
+      } else if esc == 116 {
+        item.push(9)
+      } else {
+        panic(ctx + ": unsupported escape in string literal")
+      }
+      i += 1
+      continue
+    }
+    if sc == 34 {
+      closed = true
+      i += 1
+      break
+    }
+    item.push(sc)
+    i += 1
+  }
+  debug_assert(closed, ctx + ": unterminated string literal")
+  let raw = Bytes::new(item.length())
+  for k in 0..<item.length() { raw[k] = item[k] as Byte }
+  (raw.to_string(), i)
+}
+
+fn sm_resolve_string_const(w : World, dirs : Array[String], ident : String) -> String {
+  let mut found : Option[String] = None
+  let mut hits = 0
+  for dir in dirs {
+    let names = match guard_read_dir(w, dir) {
+      Some(xs) => xs
+      None => panic("const lookup directory unreadable: " + dir)
+    }
+    for name in names {
+      if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
+      let path = dir + "/" + name
+      let text = match guard_read_text(w, path) { Ok(s) => s; Err(_) => panic("read " + path) }
+      for raw_line in text.split("\n") {
+        let line = raw_line.trim()
+        let prefixes = [
+          "pub let " + ident + " ",
+          "let " + ident + " ",
+          "pub let " + ident + ":",
+          "let " + ident + ":",
+          "pub const " + ident + " ",
+          "const " + ident + " ",
+          "pub const " + ident + ":",
+          "const " + ident + ":",
+        ]
+        let mut matched = false
+        for p in prefixes {
+          if line.starts_with(p) {
+            matched = true
+            break
+          }
+        }
+        if !matched { continue }
+        let eq = line.index_of("=")
+        debug_assert(eq >= 0, "storage manifest const " + ident + " missing '=' in " + path)
+        let rhs_start = sm_skip_ws_and_comments(line, eq + 1)
+        let (cval, end_idx) = sm_parse_string_literal(line, rhs_start, "const " + ident)
+        let tail = sm_skip_ws_and_comments(line, end_idx)
+        debug_assert(tail == line.length(), "storage manifest const " + ident + " has unexpected trailing tokens in " + path)
+        found = Some(cval)
+        hits += 1
+      }
+    }
+  }
+  debug_assert(hits == 1, "expected exactly 1 string constant definition for " + ident + ", saw " + hits.to_string())
+  match found {
+    Some(v) => v
+    None => panic("unresolved storage manifest const " + ident)
+  }
+}
+
+// Extracts every entry name from `pub fn storage_manifest() -> Array[StorageEntry] { [ manifest_entry(...), ... ] }`.
+// Fails loudly on missing/duplicate function definitions, non-`manifest_entry(...)` elements, or unexpected syntax.
+fn sm_extract_manifest_names(src : String, resolve_const : (String) -> String) -> Array[String] {
+  let fn_head = "pub fn storage_manifest() -> Array[StorageEntry]"
+  let parts = src.split(fn_head)
+  debug_assert(parts.length() == 2, "expected exactly one " + fn_head + ", saw " + (parts.length() - 1).to_string())
+  let after = parts[1]
+  let brace = after.index_of("{")
+  debug_assert(brace >= 0, fn_head + ": missing opening brace")
+  let b = after.to_bytes()
+  let n = b.length()
+  let mut i = sm_skip_ws_and_comments(after, brace + 1)
+  debug_assert(i < n && usg_byte(b, i) == 91, fn_head + ": expected literal array '['")
+  i += 1
+  let call_head = "manifest_entry("
+  let chb = call_head.to_bytes()
+  let out : Array[String] = []
+  let mut closed = false
+  while i < n {
+    i = sm_skip_ws_and_comments(after, i)
+    if i >= n { break }
+    let c = usg_byte(b, i)
+    if c == 93 {
+      closed = true
+      i += 1
+      break
+    }
+    debug_assert(i + chb.length() <= n, fn_head + ": truncated entry before ']'")
+    for k in 0..<chb.length() {
+      debug_assert(b[i + k] == chb[k], fn_head + ": expected manifest_entry(...)")
+    }
+    i = sm_skip_ws_and_comments(after, i + chb.length())
+    debug_assert(i < n, fn_head + ": unterminated manifest_entry(")
+    let first = usg_byte(b, i)
+    if first == 34 {
+      let (name, next_i) = sm_parse_string_literal(after, i, fn_head)
+      out.push(name)
+      i = next_i
+    } else if usg_is_ident_start(first) {
+      let id_start = i
+      while i < n && usg_is_ident_char(usg_byte(b, i)) { i += 1 }
+      let ident = after.slice(id_start, i)
+      out.push(resolve_const(ident))
+    } else {
+      panic(fn_head + ": expected string literal or constant name as first argument")
+    }
+    let mut depth = 1
+    while i < n && depth > 0 {
+      let ch = usg_byte(b, i)
+      if ch == 34 {
+        let (_, next_i) = sm_parse_string_literal(after, i, fn_head)
+        i = next_i
+        continue
+      }
+      if ch == 47 && i + 1 < n && usg_byte(b, i + 1) == 47 {
+        i += 2
+        while i < n && usg_byte(b, i) != 10 { i += 1 }
+        continue
+      }
+      if ch == 40 {
+        depth += 1
+      } else if ch == 41 {
+        depth -= 1
+      }
+      i += 1
+    }
+    debug_assert(depth == 0, fn_head + ": unterminated manifest_entry(...) call")
+    i = sm_skip_ws_and_comments(after, i)
+    debug_assert(i < n, fn_head + ": unexpected EOF after manifest_entry(...)")
+    let sep = usg_byte(b, i)
+    if sep == 44 {
+      i += 1
+    } else {
+      debug_assert(sep == 93, fn_head + ": expected ',' or ']' after manifest_entry(...)")
+    }
+  }
+  debug_assert(closed, fn_head + ": unterminated array literal")
+  let tail = sm_skip_ws_and_comments(after, i)
+  debug_assert(tail < n && usg_byte(b, tail) == 125, fn_head + ": expected '}' right after literal array")
+  out
+}
+
+fn sm_is_registered(names : Array[String], name : String) -> Bool {
+  for pat in names {
+    if sm_glob_matches(pat, name) { return true }
+  }
+  false
+}
+
+test "storage manifest parser reads literals, escapes, comments, constants, nested parens, and globs" {
+  let sample = "pub fn storage_manifest() -> Array[StorageEntry] {\n  // header\n  [\n    manifest_entry(\"stillfail.db\", StorageClass::Authoritative, \"desc (nested)\"),\n    manifest_entry(\"config.json.bak-*\", StorageClass::BoundedEphemeral, \"a \\\"quoted\\\" ) note\"), // inline\n    manifest_entry(UPKEEP_STATE_FILE, StorageClass::BoundedEphemeral, \"const entry\"),\n  ]\n}\n"
+  let got = sm_extract_manifest_names(sample, fn(id) {
+    if id == "UPKEEP_STATE_FILE" { "upkeep-state.json" } else { panic("unexpected const " + id) }
+  })
+  debug_assert(got == ["stillfail.db", "config.json.bak-*", "upkeep-state.json"], "extracted manifest names")
+  debug_assert(sm_is_registered(got, "stillfail.db"), "exact match")
+  debug_assert(sm_is_registered(got, "config.json.bak-123"), "wildcard match")
+  debug_assert(sm_is_registered(got, "upkeep-state.json"), "const match")
+  debug_assert(!sm_is_registered(got, "unregistered.db"), "unregistered rejected")
+}
+
+test "parity(storage-classes): every top-level name Pion station joins onto <data> is registered in STORAGE_MANIFEST" (w : World) {
+  let root = usg_root(w)
+  let manifest_path = root + "/pion/station-main/packages/station_jobs/src/storage_manifest.pion"
+  let manifest_src = match guard_read_text(w, manifest_path) {
+    Ok(s) => s
+    Err(_) => panic("failed reading " + manifest_path)
+  }
+  let const_dirs = [
+    root + "/pion/station-main/packages/station_jobs/src",
+    root + "/pion/station-main/packages/station_common/src",
+  ]
+  let manifest_names = sm_extract_manifest_names(manifest_src, fn(id) { sm_resolve_string_const(w, const_dirs, id) })
+  debug_assert(manifest_names.length() >= 80, "expected >= 80 STORAGE_MANIFEST entries, saw " + manifest_names.length().to_string())
+  let found : Array[(String, String)] = []
+  sm_walk_pion_sources(w, root + "/pion/station-host", root, found)
+  sm_walk_pion_sources(w, root + "/pion/station-main/packages", root, found)
+  sm_walk_pion_sources(w, root + "/pion/station/packages", root, found)
+  debug_assert(found.length() > 40, "static scan must find Pion station <data> joins, got " + found.length().to_string())
+  let mut saw_files_join_restore = false
+  let mut saw_files_join_transcripts = false
+  for pair in found {
+    if pair.0 == "restore" && pair.1.contains("pion/station/packages/") { saw_files_join_restore = true }
+    if pair.0 == "transcripts" && pair.1.contains("handover_files.pion") { saw_files_join_transcripts = true }
+  }
+  debug_assert(saw_files_join_restore, "scanner must cover files.join([data, \"restore\"]) in pion/station/packages")
+  debug_assert(saw_files_join_transcripts, "scanner must cover files.join([data, \"transcripts\", ...]) in handover_files.pion")
+  let missing : Array[String] = []
+  for pair in found {
+    if !sm_is_registered(manifest_names, pair.0) {
+      missing.push(pair.0 + " (" + pair.1 + ")")
+    }
+  }
+  debug_assert(missing.length() == 0, "unregistered <data> paths in STORAGE_MANIFEST: " + missing.join(", "))
+}

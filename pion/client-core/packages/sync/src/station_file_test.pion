@@ -605,6 +605,7 @@ test "review R12 a whole image body timing out takes the one bulk retry" {
   let cut = [0]
   let reads = [0]
   let streams = StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(m, path, headers, body, head, piece, k) -> Unit {
       reads[0] += 1
@@ -792,4 +793,96 @@ test "station.file keep: a cached prefix stays counted when the resumed range he
   for i in 1..<loaded.length() {
     sx_must(loaded[i] >= loaded[i - 1], "loaded must stay monotonic: " + loaded[i - 1].to_string() + " -> " + loaded[i].to_string())
   }
+}
+
+test "station.file: an oversized thumbnail is kept in drive_kept and answered held without hitting the station again" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let kept = KeptSim::new(rt)
+  let core = dl_core(rt, st, kept)
+  let _ = sf_ask(core, 1, sf_params(",\"thumb\":true"))
+  let _ = rt.run_ready()
+  sx_must(st.seen.length() == 1 && st.seen[0] == "GET /sessions/chat%3Ac-1/files?name=shot.png&thumb=1", "thumb asked: " + st.seen.join(" | "))
+  let big_thumb = dl_bytes(9L, 786433L)
+  st.reply(200, [("content-type", "image/png")], big_thumb)
+  let _ = rt.run_ready()
+  let (first, fb) = sf_last(sf_said(core, 1))
+  sx_must(first == "{\"id\":1,\"ok\":{\"type\":\"image/png\"}}" && sf_has(fb, big_thumb), "first answer: " + first)
+  sx_must(core.kept_file(DL_ST, "chat:c-1", SF_NAME, "thumb").is_none(), "oversized thumb skips SQLite file_kept")
+  sx_must(kept.kept_bytes(thumb_kept_id(DL_ST, "chat:c-1", SF_NAME)) == 786433L, "oversized thumb kept in drive_kept")
+  let _ = sf_ask(core, 2, sf_params(",\"thumb\":true,\"progress\":true"))
+  let _ = rt.run_ready()
+  let (second, sb) = sf_last(sf_said(core, 2))
+  sx_must(second == "{\"id\":2,\"ok\":{\"type\":\"image/png\",\"held\":true}}" && sf_has(sb, big_thumb), "second answer held: " + second)
+  sx_must(st.seen.length() == 1, "station not asked again for oversized thumb")
+}
+
+test "station.file: restored previews carry thumbOnly through whole and part responses, including a 280 KiB image" {
+  for whole in [false, true] {
+    let rt = effect::Runtime::new()
+    let st = FileStation::new()
+    let kept = KeptSim::new(rt)
+    let core = dl_core(rt, st, kept)
+    let _ = sf_ask(core, 1, sf_params(if whole { ",\"keep\":true,\"size\":900000,\"preview\":true" } else { ",\"keep\":true,\"size\":286720,\"preview\":true,\"previewOnly\":true" }))
+    let _ = rt.run_ready()
+    sx_must(st.seen[0].contains("/parts?") && st.seen[0].ends_with("&thumb=2"), "asked preview part")
+    if whole {
+      st.reply(404, [], "{\"error\":\"no route GET /sessions/x/parts\"}".to_bytes())
+      let _ = rt.run_ready()
+      sx_must(st.seen[1].ends_with("/files?name=shot.png&thumb=2"), "asked whole preview")
+    }
+    let pv = dl_bytes(5L, 3000L)
+    st.reply(200, [("content-type", "image/jpeg"), ("stillfail-total", "3000"), ("stillfail-preview", "3"), ("stillfail-thumb-only", "1")], pv)
+    let _ = rt.run_ready()
+    let (a, b) = sf_last(sf_said(core, 1))
+    sx_must(a.contains("\"thumbOnly\":true") && a.contains("\"preview\":true") && sf_has(b, pv), a)
+    sx_must(kept.kept_bytes(preview_kept_id(DL_ST, "chat:c-1", SF_NAME)) == 0L, "never cache as an ordinary preview")
+  }
+}
+
+test "station.file.part stream: a file that changes on a later stretch fails with changed instead of streaming mixed versions" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let sx = SxStation::new()
+  let kept = KeptSim::new(rt)
+  let core = dl_core(rt, st, kept)
+  core.attach_station_transport(DL_ST, st.transport(), workspace=OPS_WS, streams=Some(sx.streams()))
+  let _ = dl_call(core, 1, "client.syncAuth", "{}")
+  let _ = core.drain_pending_wire_events()
+  let conn = core.auth.conn_seq()
+  let ag = core.auth.workspace_auth_gen(OPS_WS)
+  let auth = "\"auth\":{\"conn\":" + conn.to_string() + ",\"workspace\":\"" + OPS_WS + "\",\"authGen\":" + ag.to_string() + "}"
+
+  // Cold streaming read (from_here == false): stretch 1 streams 4096 bytes and advances at > offset.
+  let req = "{\"id\":41,\"call\":\"station.file.part\",\"params\":{\"station\":\"" + DL_ST + "\",\"key\":\"chat:c-1\",\"name\":\"changed.bin\",\"offset\":0,\"length\":10000,\"keep\":true,\"size\":10000,\"stream\":true}," + auth + "}"
+  let _ = core.handle_wire(req)
+  let _ = rt.run_ready()
+  sx_must(sx.reads.length() == 1, "stretch 1 requested")
+  let r1 = sx.reads[0]
+  (r1.on_head)(200, [("content-type", "application/octet-stream"), ("stillfail-total", "10000")])
+  (r1.on_piece)(dl_bytes(0L, 4096L))
+  (r1.k)(effect::Exit::Succeeded(()))
+  let _ = rt.run_ready()
+
+  // Stretch 2 arrives after the file changed on the station (stillfail-total changed to 12000).
+  sx_must(sx.reads.length() == 2 && sx.reads[1].path.contains("offset=4096"), "stretch 2 requested at offset 4096")
+  let r2 = sx.reads[1]
+  (r2.on_head)(200, [("content-type", "application/octet-stream"), ("stillfail-total", "12000")])
+  (r2.on_piece)(dl_bytes(4096L, 5904L))
+  (r2.k)(effect::Exit::Succeeded(()))
+  let _ = rt.run_ready()
+
+  // Must not issue a 3rd whole re-fetch, must not stream mismatched stretch-2 bytes, and must fail with code "changed".
+  sx_must(sx.reads.length() == 2, "must not re-fetch whole after streaming mismatch: " + sx.reads.length().to_string())
+  let evs = sf_said(core, 41)
+  let mut streamed_bytes = 0
+  for i in 0..<evs.length() {
+    match evs[i].1 {
+      Some(b) => streamed_bytes += b.length()
+      None => ()
+    }
+  }
+  sx_must(streamed_bytes == 4096, "only stretch 1 bytes may reach sink, got: " + streamed_bytes.to_string())
+  let (last, _) = sf_last(evs)
+  sx_must(last.contains("\"code\":\"changed\""), "must fail with changed: " + last)
 }

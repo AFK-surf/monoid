@@ -25,6 +25,8 @@ test "a station that only runs tasks, at each width and with either hand: its mo
     if !(t.find("改为完整 station") is Some(_)) { panic("assertion failed at station_rig_wbtest.mbt:17: " + at) }
     if !(t.find("谁可以使用") is Some(_)) { panic("assertion failed at station_rig_wbtest.mbt:18: " + at) }
     if !(t.find("免批准") is Some(_)) { panic("assertion failed at station_rig_wbtest.mbt:19: " + at) }
+    if !(t.find("离线局域网模式") is Some(_)) { panic("missing offline LAN mode switch: " + at) }
+    if !(t.find("断网时继续允许已批准的授权运行；撤销需等重新连上才生效。") is Some(_)) { panic("missing offline LAN mode note: " + at) }
     scrolled_to(t, w, "修 CI")
     if !(t.find("修 CI") is Some(_)) { panic("assertion failed at station_rig_wbtest.mbt:21: " + at) }
     if !(t.find("zhou@example.com 发起 · Willow · 闲置 1 小时后失效") is Some(_)) { panic("assertion failed at station_rig_wbtest.mbt:22: " + at) }
@@ -46,8 +48,26 @@ test "another's station that only runs tasks: read only, said open, and who make
     if !(t.find("免批准：workspace 的所有对话都可以使用") is Some(_)) { panic("assertion failed at station_rig_wbtest.mbt:38: " + at) }
     if !(t.find("由它的所有者改为完整 station，所有者须是 workspace 的 owner 或 admin。") is Some(_)) { panic("assertion failed at station_rig_wbtest.mbt:39: " + at) }
     if !(t.find("开启后，这个 workspace 的所有对话都能直接使用它，不用逐个批准，也没有时限。") is Option::None) { panic("assertion failed at station_rig_wbtest.mbt:40: " + at) }
+    if !(t.find("离线局域网模式") is Option::None) { panic("other rig must not show offline LAN mode switch: " + at) }
     let faults = t.audit()
     if !(faults.is_empty()) { panic("assertion failed at station_rig_wbtest.mbt:42: " + at + ": " + faults.join(" | ")) }
+  }
+}
+
+///|
+test "an organization's compute node: one way, its pool named, no permissions of its own to tick" {
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let t = setting_tester(.Station("ws1/cc33"), w, platform=platform, mode="settings-station-tasks-org")
+    if !(t.find("render-01") is Some(_)) { panic("name: " + at) }
+    if !(t.find("组织单向授权") is Some(_)) { panic("one way: " + at) }
+    if !(t.find("渲染池") is Some(_)) { panic("its pool: " + at) }
+    for gone in ["远程任务与文件", "谁可以使用", "改为完整 station"] {
+      if !(t.find(gone) is Option::None) { panic(gone + ": " + at) }
+    }
+    let faults = t.audit()
+    if !(faults.is_empty()) { panic("audit at " + at + ": " + faults.join(" | ")) }
   }
 }
 
@@ -276,4 +296,148 @@ test "trusted devices: settings-station-tasks shows the dismissible reminder onl
   if t.find("添加第二台设备") is Some(_) { panic("dismissed reminder") }
   let many = setting_tester(.Station("ws1/aa11"), 390.0, platform=2, mode="settings-station-tasks")
   if many.find("添加第二台设备") is Some(_) { panic("multiple devices") }
+}
+
+///|
+test "rig software section: owner sees version, update button, auto-update switch, recheck; other member is read-only; old rig shows fallback" {
+  for case in [(320.0, 2), (390.0, 2), (768.0, 0), (1280.0, 0)] {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let t = setting_tester(.Station("ws1/aa11"), w, platform=platform, mode="settings-station-tasks")
+    scrolled_to(t, w, "软件与更新")
+    if t.find("软件与更新") is None { panic("missing software section: " + at) }
+    if t.find("0.1.15800") is None { panic("missing current version: " + at) }
+    if t.find("有新版本 0.1.16289") is None { panic("missing newer version: " + at) }
+    if t.find("更新") is None { panic("missing update action: " + at) }
+    if t.find("自动更新") is None { panic("missing auto-update switch: " + at) }
+    scrolled_to(t, w, "检查更新")
+    if t.find("检查更新") is None { panic("missing recheck action: " + at) }
+    let faults = t.audit()
+    if !faults.is_empty() { panic("owner software audit at " + at + ": " + faults.join(" | ")) }
+  }
+
+  // Non-owner rig (gpu-01, offline): shows cached version read-only, hides update/auto-update/recheck controls.
+  let other = setting_tester(.Station("ws1/bb22"), 390.0, platform=2, mode="settings-station-tasks-other")
+  scrolled_to(other, 390.0, "软件与更新")
+  if other.find("软件与更新") is None { panic("other rig missing software section") }
+  if other.find("0.1.16289") is None { panic("other rig missing cached version") }
+  if other.find("自动更新") is Some(_) { panic("other rig must not show auto-update switch") }
+  if other.find("检查更新") is Some(_) { panic("other rig must not show recheck") }
+  let other_faults = other.audit()
+  if !other_faults.is_empty() { panic("other rig software audit: " + other_faults.join(" | ")) }
+
+  // Legacy rig without software field (reached == true): shows quiet upgrade hint.
+  let old_over = fn(base : sfbase::Source) -> sfbase::Source {
+    sfbase::Source::{
+      ..base,
+      topic_read: fn(name, params) {
+        let tp = base.topic(name, params).get().snapshot()
+        if name != "rigs" {
+          return tp
+        }
+        match tp.value {
+          Some(codec::Json::Object(m)) => {
+            let next_rigs = collections::arr_map(settings::items(tp.value, "rigs"), fn(r) {
+              if settings::text(Some(r), "id") != "aa11" {
+                return r
+              }
+              match r {
+                codec::Json::Object(rm) => {
+                  let rm2 = rm.copy()
+                  rm2.remove("software")
+                  codec::Json::Object(rm2)
+                }
+                _ => r
+              }
+            })
+            let m2 = m.copy()
+            m2.set("rigs", codec::Json::Array(next_rigs))
+            sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(m2)) }
+          }
+          _ => tp
+        }
+      },
+    }
+  }
+  let legacy = setting_tester(.Station("ws1/aa11"), 390.0, platform=2, mode="settings-station-tasks", over=old_over)
+  scrolled_to(legacy, 390.0, "软件与更新")
+  if legacy.find("软件与更新") is None { panic("legacy rig missing software section") }
+  if legacy.find("这台只执行任务的 station 版本较旧，暂不支持远程查看与自动更新，请先在该机器上更新一次。") is None {
+    panic("legacy rig missing fallback hint")
+  }
+  let legacy_faults = legacy.audit()
+  if !legacy_faults.is_empty() { panic("legacy rig software audit: " + legacy_faults.join(" | ")) }
+
+  // Station-only update notes: autoAfter, overrideNote, and override auto-update note render cleanly.
+  let notes_over = fn(base : sfbase::Source) -> sfbase::Source {
+    sfbase::Source::{
+      ..base,
+      topic_read: fn(name, params) {
+        let tp = base.topic(name, params).get().snapshot()
+        if name != "rigs" {
+          return tp
+        }
+        match tp.value {
+          Some(codec::Json::Object(m)) => {
+            let next_rigs = collections::arr_map(settings::items(tp.value, "rigs"), fn(r) {
+              if settings::text(Some(r), "id") != "aa11" {
+                return r
+              }
+              match r {
+                codec::Json::Object(rm) => {
+                  let rm2 = rm.copy()
+                  match rm2.get("software") {
+                    Some(codec::Json::Object(swm)) => {
+                      let swm2 = swm.copy()
+                      swm2.set("autoAfter", codec::Json::String("0.1.16300"))
+                      swm2.set("overrideNote", codec::Json::String("Local override active"))
+                      swm2.set("overridden", codec::Json::True)
+                      swm2.set("autoHeld", codec::Json::True)
+                      rm2.set("software", codec::Json::Object(swm2))
+                    }
+                    _ => ()
+                  }
+                  codec::Json::Object(rm2)
+                }
+                _ => r
+              }
+            })
+            let m2 = m.copy()
+            m2.set("rigs", codec::Json::Array(next_rigs))
+            sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(m2)) }
+          }
+          _ => tp
+        }
+      },
+    }
+  }
+  let noted = setting_tester(.Station("ws1/aa11"), 390.0, platform=2, mode="settings-station-tasks", over=notes_over)
+  scrolled_to(noted, 390.0, "软件与更新")
+  if noted.find("0.1.16300") is None { panic("missing autoAfter note") }
+  if noted.find("Local override active") is None { panic("missing overrideNote") }
+  if noted.find(sf::t("web-main.versions.overrideHeld")) is None { panic("missing override auto-update note") }
+  let noted_faults = noted.audit()
+  if !noted_faults.is_empty() { panic("noted rig software audit: " + noted_faults.join(" | ")) }
+}
+
+///|
+test "offline LAN mode switch: owner toggles rig.setOffline cleanly at every width; hidden when unvouched" {
+  let locked = setting_tester(.Station("ws1/aa11"), 390.0, platform=2, mode="settings-station-tasks-locked")
+  if !(locked.find("离线局域网模式") is Option::None) { panic("unvouched rig must not show offline switch") }
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let asked : Array[(String, codec::Json)] = []
+    let t = setting_tester(.Station("ws1/aa11"), w, platform=platform, mode="settings-station-tasks", over=rig_seen_as("member", asked))
+    t.click(.Switch, label="离线局域网模式")
+    t.run_for(ui::move_most_ms)
+    let calls = collections::arr_filter(asked, fn(a) { a.0 == "rig.setOffline" })
+    if !(calls.length() == 1) { panic("expected 1 rig.setOffline call: " + at + " got \{calls.length()}") }
+    let p = Some(calls[0].1)
+    if !(settings::text(p, "workspace") == "ws1" && settings::text(p, "rig") == "aa11" && settings::flag(p, "offline")) {
+      panic("unexpected rig.setOffline params: " + at)
+    }
+    let faults = t.audit()
+    if !faults.is_empty() { panic("offline toggle audit at " + at + ": " + faults.join(" | ")) }
+  }
 }

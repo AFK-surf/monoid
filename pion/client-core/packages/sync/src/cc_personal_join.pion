@@ -161,6 +161,7 @@ fn ClientCore::personal_begin_k(
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
   still : () -> Bool = fn() -> Bool { true },
   begin_seq : Option[Int64] = None,
+  join_workspaces : Option[PersonalFence] = None,
 ) -> Unit {
   let sub = self.membership.effective_sub()
   let host = match self.lock_writes.personal_host {
@@ -192,8 +193,36 @@ fn ClientCore::personal_begin_k(
   }
   let base = self.device_id
   let epoch = self.account_epoch
+  let begin = fn(id : String) -> Unit {
+    match join_workspaces {
+      Some(fence) => {
+        match self.personal_fence_broken(fence) {
+          Some(e) => {
+            k(Err(e))
+            return
+          }
+          None => ()
+        }
+        if self.device_kind == "app" && self.personal_standing() == "outside" {
+          let (waiting, _) = self.pair_waiting_in(id)
+          let ordinary : Array[String] = []
+          for ws in waiting {
+            if !self.lock_left_first(ws) && !self.lock_station_waiting(ws) && !self.lock_outside_own(ws) && self.workspace_owner(ws) == Some(sub) && self.can_read_workspace(ws) {
+              ordinary.push(ws)
+            }
+          }
+          if ordinary.length() > 0 && self.pair_personal_scope(self.pair_workspaces_needing_personal(ordinary[0], ordinary)).is_some() {
+            self.pair_begin_as_k(ordinary[0], id, k, begin_seq=Some(seq), after_personal_read=true)
+            return
+          }
+        }
+      }
+      None => ()
+    }
+    self.personal_begin_as_k(host, pair_host, sub, epoch, id, elsewhere, k, seq, still)
+  }
   if base.length() > 0 {
-    self.personal_begin_as_k(host, pair_host, sub, epoch, base, elsewhere, k, seq, still)
+    begin(base)
     return
   }
   // A cold start obtains its base identity from the pairing endpoint, as personalBegin does through mesh().
@@ -208,7 +237,7 @@ fn ClientCore::personal_begin_k(
         return
       }
       match r {
-        Ok(id) if id.length() > 0 => self.personal_begin_as_k(host, pair_host, sub, epoch, id, elsewhere, k, seq, still)
+        Ok(id) if id.length() > 0 => begin(id)
         _ => k(Err(no_key))
       }
     })
@@ -251,7 +280,7 @@ fn ClientCore::personal_begin_as_k(
     }
     // (the key it signs the workspaces' locks with, made now: a device on the person's lock puts it in those where
     // they bound it)
-    self.lock_signer_made_k(fn(sr : Result[String, protocol::CoreError]) -> Unit {
+    self.pair_signer_made_k(fn(sr : Result[String, protocol::CoreError]) -> Unit {
       if self.account_epoch != epoch || self.membership.effective_sub() != sub {
         k(Err(signed_out_error(self.lang)))
         return
@@ -330,69 +359,100 @@ fn ClientCore::personal_begin_as_k(
         personal: Some(p),
         bound_personal: None,
         adopt: None,
+        dup_key_retried: false,
+        dup_key_retry_fn: None,
+        sign_key: Some(signer),
       }
       self.pair.trying = Some(y)
-      let go = fn() -> Unit {
-        let build = if self.device_build.length() > 0 { self.device_build } else { "0.1.0" }
-        let about : Array[(String, base_codec::Json)] = [
-          ("label", base_codec::json_str(self.lock_device_name())),
-          ("sign_key", base_codec::json_str(signer)),
-          ("personal", base_codec::json_obj([("subs", base_codec::json_arr([base_codec::json_str(sub)])), ("key", base_codec::json_str(key))])),
-        ]
-        // (its box certificates for the person's workspaces, so their vaults are handed over as it is let in)
-        match y.boxed {
-          Some((box_key, certs)) => if certs.length() > 0 {
-            about.push(("box", base_codec::json_str(box_key)))
-            about.push(("boxCerts", base_codec::json_obj(certs)))
-          }
-          None => ()
-        }
-        let hello = if elsewhere.is_some() || several {
-          // (the stations alone named whom it dials: its key, name and signer only with the confirmation, `laterHello`)
-          p.later = Some(base_codec::json_obj(about))
-          personal_later_hello(sub, build)
-        } else {
-          let fs : Array[(String, base_codec::Json)] = [
-            ("t", base_codec::json_str("hello")),
-            ("v", base_codec::json_int(1)),
-            ("workspaces", base_codec::json_arr([])),
-            ("kind", base_codec::json_str("app")),
-            ("build", base_codec::json_str(build)),
-          ]
-          for i in 0..<about.length() {
-            fs.push(about[i])
-          }
-          base_codec::json_obj(fs)
-        }
-        self.pair_changed()
-        k(Ok(base_codec::json_null()))
-        y.searching = true
-        y.active = 1
-        for i in 0..<ids.length() {
-          y.asked.push(ids[i])
-          y.active += 1
-          self.pair_seek(y, pair_host, ids[i], hello, 0)
-        }
-        self.pair_seek_done(y)
-      }
-      // (an app's box key made silently where none is, its certificates signed; none made says none)
-      if self.vault_able() {
-        self.vault_pair_box_certs_k(base, [sub], [], fn(b : Result[(String, Array[(String, base_codec::Json)]), protocol::CoreError]) -> Unit {
-          match b {
-            Ok(x) => y.boxed = Some(x)
-            Err(_) => ()
-          }
-          if self.pair_preparation_current(y, self.pair.begin_seq == seq) {
-            go()
-          } else {
-            k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
-          }
-        })
-      } else {
-        go()
-      }
+      self.personal_join_send_k(y, pair_host, seq, sub, base, key, signer, elsewhere, several, ids, p, k, is_retry=false)
     })
   })
+}
+
+fn ClientCore::personal_join_send_k(
+  self : ClientCore,
+  y : PairTry,
+  pair_host : PairHost,
+  seq : Int64,
+  sub : String,
+  base : String,
+  key : String,
+  signer : String,
+  elsewhere : Option[Array[lock::PersonDevice]],
+  several : Bool,
+  ids : Array[String],
+  p : PairTryPersonal,
+  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+  is_retry : Bool = false,
+) -> Unit {
+  y.sign_key = Some(signer)
+  if !y.dup_key_retried {
+    y.dup_key_retry_fn = Some(fn(new_sk : String) -> Unit {
+      self.personal_join_send_k(y, pair_host, seq, sub, base, key, new_sk, elsewhere, several, ids, p, fn(_ : Result[base_codec::Json, protocol::CoreError]) -> Unit {}, is_retry=true)
+    })
+  }
+  let go = fn() -> Unit {
+    let build = if self.device_build.length() > 0 { self.device_build } else { "0.1.0" }
+    let about : Array[(String, base_codec::Json)] = [
+      ("label", base_codec::json_str(self.lock_device_name())),
+      ("sign_key", base_codec::json_str(signer)),
+      ("personal", base_codec::json_obj([("subs", base_codec::json_arr([base_codec::json_str(sub)])), ("key", base_codec::json_str(key))])),
+    ]
+    // (its box certificates for the person's workspaces, so their vaults are handed over as it is let in)
+    match y.boxed {
+      Some((box_key, certs)) => if certs.length() > 0 {
+        about.push(("box", base_codec::json_str(box_key)))
+        about.push(("boxCerts", base_codec::json_obj(certs)))
+      }
+      None => ()
+    }
+    let hello = if elsewhere.is_some() || several {
+      // (the stations alone named whom it dials: its key, name and signer only with the confirmation, `laterHello`)
+      p.later = Some(base_codec::json_obj(about))
+      personal_later_hello(sub, build)
+    } else {
+      let fs : Array[(String, base_codec::Json)] = [
+        ("t", base_codec::json_str("hello")),
+        ("v", base_codec::json_int(1)),
+        ("workspaces", base_codec::json_arr([])),
+        ("kind", base_codec::json_str("app")),
+        ("build", base_codec::json_str(build)),
+      ]
+      for i in 0..<about.length() {
+        fs.push(about[i])
+      }
+      base_codec::json_obj(fs)
+    }
+    self.pair_changed()
+    if !is_retry {
+      k(Ok(base_codec::json_null()))
+    }
+    y.searching = true
+    y.active = 1
+    for i in 0..<ids.length() {
+      y.asked.push(ids[i])
+      y.active += 1
+      self.pair_seek(y, pair_host, ids[i], hello, 0)
+    }
+    self.pair_seek_done(y)
+  }
+  // (an app's box key made silently where none is, its certificates signed; none made says none)
+  if self.vault_able() {
+    y.boxed = None
+    self.vault_pair_box_certs_k(base, [sub], [], fn(b : Result[(String, Array[(String, base_codec::Json)]), protocol::CoreError]) -> Unit {
+      match b {
+        Ok(x) => y.boxed = Some(x)
+        Err(_) => ()
+      }
+      if self.pair_current(y) && (is_retry || self.pair_preparation_current(y, self.pair.begin_seq == seq)) {
+        go()
+      } else if !is_retry {
+        k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
+      }
+    }, signer_key=Some(signer))
+  } else {
+    go()
+  }
 }
 
 /// How far this device's try to join the person's own lock got (`personalPairState`, `adbShare`'s `personal.pair`):

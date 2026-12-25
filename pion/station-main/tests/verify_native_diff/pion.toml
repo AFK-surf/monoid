@@ -3,5 +3,9 @@ name = "verify_native_diff"
 version = "0.1.0"
 
 [dependencies]
-crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.0", subdir = "packages/crypto" }
+station_sys = { path = "../../packages/station_sys" }
+crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.8", subdir = "packages/crypto" }
 station_rules_bridge = { path = "../../packages/station_rules_bridge" }
+
+[native]
+allow_deps = ["crypto_accel", "fs", "ioerr", "os", "proc", "rand"]

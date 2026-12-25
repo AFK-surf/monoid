@@ -35,7 +35,7 @@ fn deep_actor(db_path : String) -> VaultActor {
     stop: host_runtime::CancelToken::new(),
     held: Mutex::new(Map::new()),
     unsaved: Mutex::new(Map::new()),
-    browser_changes: Mutex::new(Map::new()), handover: VaultHandover::new(),
+    browser_changes: Mutex::new(Map::new()), request_changes: Mutex::new(Map::new()), card_outbox_dirty: AtomicInt::new(0), handover: VaultHandover::new(),
   }
 }
 
@@ -69,8 +69,9 @@ fn deep_x25519_pub(seed : Bytes) -> String {
   "x25519:" + base_codec::hex_encode(pk)
 }
 
-test "parity(vault-boxed-bounded): real save -> PUT /vault/boxes seals for newly registered device in O(1) and repeats idempotently" {
-  let dir = "/tmp/vault_boxed_e2e_" + ulid(1700000200000L)
+test "parity(vault-boxed-bounded): real save -> PUT /vault/boxes seals for newly registered device in O(1) and repeats idempotently" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/vault_boxed_e2e_" + ulid(1700000200000L)
   let _ = station_sys::mkdir_p(dir)
   let seed_a = test_seed32(21)
   let seed_b = test_seed32(22)
@@ -119,9 +120,15 @@ test "parity(vault-boxed-bounded): real save -> PUT /vault/boxes seals for newly
     let db = deep_ok(sql_db::Db::create(p), "db")
     let _ = deep_ok(station_store::init_schema(db), "store schema")
     let _ = deep_ok(station_vault::VaultStore::new(db), "vstore")
-    let _ = deep_ok(ensure_vault_use_index_schema(db), "schema")
-    let _ = deep_ok(db.exec("INSERT INTO sessions(key,ws,connect,scope,runtime,profile,workspace,token,created_by,created_at,last_active_at) VALUES('s_alice','w','c','thread','claude','p','/tmp','tok_alice','alice@example.test',1,1),('s_bob','w','c','thread','claude','p','/tmp','tok_bob','bob@example.test',1,1);"), "sessions")
-    let _ = deep_ok(db.run("INSERT INTO vault_box_signers(ws,device,signer,body) VALUES('w',?,json_extract(?2, '$.sig.key'),?2)", [text(dev_a), text(base_codec::json_stringify(cert_a))]), "box_a")
+    let _ = deep_ok(
+      db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        ensure_vault_use_index_schema(t)?
+        t.exec("INSERT INTO sessions(key,ws,connect,scope,runtime,profile,workspace,token,created_by,created_at,last_active_at) VALUES('s_alice','w','c','thread','claude','p','/tmp','tok_alice','alice@example.test',1,1),('s_bob','w','c','thread','claude','p','/tmp','tok_bob','bob@example.test',1,1);")?
+        let _ = t.run("INSERT INTO vault_box_signers(ws,device,signer,body) VALUES('w',?,json_extract(?2, '$.sig.key'),?2)", [text(dev_a), text(base_codec::json_stringify(cert_a))])?
+        Ok(())
+      }),
+      "seed boxed db",
+    )
 
     let actor = deep_actor(p)
     let door = VaultDoor::{ actor, station: "st1", stop: actor.stop, data: dir }
@@ -141,17 +148,23 @@ test "parity(vault-boxed-bounded): real save -> PUT /vault/boxes seals for newly
     let req_id = saved_card.request_id
 
     // Add `others` unrelated pending saves owned by bob to verify O(1) owner-only sealing.
-    for i in 0..<others {
-      let oid = "other-" + i.to_string()
-      let obody = base_codec::json_stringify(base_codec::json_obj([
-        ("ws", text("w")), ("id", text(oid)), ("session", text("s_bob")), ("vault", text("")), ("owner", text("bob@example.test")),
-        ("at", base_codec::json_int(0)), ("item", text("i")), ("mode", text("env")), ("status", text("pending")), ("box", text("")),
-        ("save", base_codec::json_obj([("kind", text("token")), ("name", text(oid)), ("modes", strings(["env"])), ("hosts", base_codec::json_arr([]))])),
-        ("sealed", base_codec::json_arr([])),
-      ]))
-      let _ = deep_ok(db.run("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w',?,'s_bob','pending',?)", [text(oid), text(obody)]), "other")
-      unsaved_put(Some(actor.unsaved), "w", oid, "{\"value\":\"bob-secret\"}", owner="bob@example.test")
-    }
+    let _ = deep_ok(
+      db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        for i in 0..<others {
+          let oid = "other-" + i.to_string()
+          let obody = base_codec::json_stringify(base_codec::json_obj([
+            ("ws", text("w")), ("id", text(oid)), ("session", text("s_bob")), ("vault", text("")), ("owner", text("bob@example.test")),
+            ("at", base_codec::json_int(0)), ("item", text("i")), ("mode", text("env")), ("status", text("pending")), ("box", text("")),
+            ("save", base_codec::json_obj([("kind", text("token")), ("name", text(oid)), ("modes", strings(["env"])), ("hosts", base_codec::json_arr([]))])),
+            ("sealed", base_codec::json_arr([])),
+          ]))
+          let _ = t.run("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w',?,'s_bob','pending',?)", [text(oid), text(obody)])?
+          unsaved_put(Some(actor.unsaved), "w", oid, "{\"value\":\"bob-secret\"}", owner="bob@example.test")
+        }
+        Ok(())
+      }),
+      "seed others",
+    )
 
     // 2) Inject SQLite write failure on vault_requests UPDATE -> PUT /vault/boxes MUST return 503 (never swallow error as 200).
     let alice_m = Member::{ sub: "alice", email: "alice@example.test", workspace: "w", role: "owner", device: dev_b, lock_base: None, lock_proof: None }
@@ -253,8 +266,9 @@ test "parity(vault-outcome-outbox): decide_plain and approve_plain_save enqueue 
   db.close()
 }
 
-test "parity(vault-personal-lock): vault_lock_with personal-only wiring, GET /vault/boxes roles+chains, and pre-lock self-signed denial" {
-  let dir = "/tmp/vault_personal_wiring_" + ulid(1700000400000L)
+test "parity(vault-personal-lock): vault_lock_with personal-only wiring, GET /vault/boxes roles+chains, and pre-lock self-signed denial" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/vault_personal_wiring_" + ulid(1700000400000L)
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
   let db = deep_ok(sql_db::Db::create(db_path), "db")
@@ -338,8 +352,9 @@ test "parity(vault-once-handover): claim_plain CAS AND body=? rejects write inte
   db.close()
 }
 
-test "parity(vault-renewal-bounded): real browser_use_on + keep_plain_browser_renewal_on handles legacy empty-ws across workspaces and isolates explicit ws" {
-  let dir = "/tmp/vault_renew_legacy_" + ulid(1700000600000L)
+test "parity(vault-renewal-bounded): real browser_use_on + keep_plain_browser_renewal_on handles legacy empty-ws across workspaces and isolates explicit ws" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/vault_renew_legacy_" + ulid(1700000600000L)
   let _ = station_sys::mkdir_p(dir)
   let p = dir + "/stillfail.db"
   let db = deep_ok(sql_db::Db::create(p), "db")
@@ -401,7 +416,7 @@ test "parity(vault-uses-title-bounded): unprepared multi-thread session requests
   let state = VaultReader::new()
   let stop = host_runtime::CancelToken::new()
   let ch : Channel[VaultReply] = Channel::new(1)
-  let job = Read::{ query: UsesQuery::{ workspace: "w", email: "p@example.test", vault: "v1", limit: 50 }, cancel: host_runtime::CancelToken::new(), result: ReplyTo::Direct(ch) }
+  let job = Read::{ query: UsesQuery::{ workspace: "w", email: "p@example.test", vault: "v1", limit: 50 }, cancel: host_runtime::CancelToken::new(), result: ch }
   // 1) First read sees unprepared multi-thread session and schedules "latest:s1" instead of sorting deliveries.
   let scheduled = state.on_read(db, job, stop)
   debug_assert(scheduled == Some("latest:s1"), "must schedule latest:s1 preparation")
@@ -420,7 +435,7 @@ test "parity(vault-uses-title-bounded): unprepared multi-thread session requests
   // 4) Removed session returns chatTitle: null without re-preparing.
   let _ = deep_ok(db.run("DELETE FROM sessions WHERE key='s1'", []), "delete session")
   let ch2 : Channel[VaultReply] = Channel::new(1)
-  let job2 = Read::{ query: UsesQuery::{ workspace: "w", email: "p@example.test", vault: "v1", limit: 50 }, cancel: host_runtime::CancelToken::new(), result: ReplyTo::Direct(ch2) }
+  let job2 = Read::{ query: UsesQuery::{ workspace: "w", email: "p@example.test", vault: "v1", limit: 50 }, cancel: host_runtime::CancelToken::new(), result: ch2 }
   debug_assert(state.on_read(db, job2, stop).is_none(), "removed session needs no prep")
   let rep2 = deep_some(ch2.recv(), "reply2")
   debug_assert(rep2.body.contains("\"chatTitle\":null"), "removed session has null chatTitle, got " + rep2.body)
@@ -504,23 +519,29 @@ test "P1-20: plain save/describe/delete emit vault-plain VaultTold and card_outb
 
 test "P1-20: approve_locked enqueues scrubbed card_outbox and closes card in same transaction" {
   let suffix = ulid(1700000900000L)
-  let db_path = "/tmp/stillfail-vault-locked-outbox-" + suffix + ".db"
+  let db_path = station_sys::tmpdir() + "/stillfail-vault-locked-outbox-" + suffix + ".db"
   let station_id = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
   let seed = test_seed32(91)
   let (lock_st, _, _, _) = test_make_signed_genesis("w1", "sub_alice", "alice@example.test", station_id, seed)
   let db = deep_ok(sql_db::Db::create(db_path), "db")
   let _ = deep_ok(station_store::init_schema(db), "store schema")
-  let _ = deep_ok(ensure_vault_use_index_schema(db), "vault schema")
-  let _ = deep_ok(station_store::install_card_outbox(db), "outbox schema")
-  let _ = deep_ok(db.exec("INSERT INTO sessions(key,ws,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('s1','w1','c','thread','claude','p','/tmp','t1',1,1);"), "session")
-  let _ = deep_ok(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','1.0',1);"), "thread")
-  let _ = deep_ok(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,55,'message','c-locked','agent','s1','secret request',55,'{\"type\":\"options\",\"vault\":{\"request\":\"r-lock\"}}');"), "entry")
-  let vault_body = "{\"epoch\":1,\"members\":[\"sub_alice\"]}"
-  let _ = deep_ok(db.run("INSERT INTO vaults(ws,id,seq,body) VALUES('w1','v1',1,?)", [text(vault_body)]), "vault")
-  let item_body = "{\"epoch\":1,\"listing\":{\"name\":\"ProdTok\",\"about\":\"\",\"kind\":\"token\",\"modes\":[\"env\"]}}"
-  let _ = deep_ok(db.run("INSERT INTO vault_items(ws,vault,id,version,body) VALUES('w1','v1','i1',1,?)", [text(item_body)]), "item")
-  let req_body = "{\"id\":\"r-lock\",\"ws\":\"w1\",\"session\":\"s1\",\"vault\":\"v1\",\"item\":\"i1\",\"mode\":\"env\",\"hosts\":[],\"reason\":\"deploy\",\"at\":1000,\"status\":\"pending\"}"
-  let _ = deep_ok(db.run("INSERT INTO vault_requests(ws,id,session,status,body,thread,card_ts) VALUES('w1','r-lock','s1','pending',?,1,'c-locked')", [text(req_body)]), "req")
+  let _ = deep_ok(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      ensure_vault_use_index_schema(t)?
+      station_store::install_card_outbox(t)?
+      t.exec("INSERT INTO sessions(key,ws,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('s1','w1','c','thread','claude','p','/tmp','t1',1,1);")?
+      t.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','1.0',1);")?
+      t.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,55,'message','c-locked','agent','s1','secret request',55,'{\"type\":\"options\",\"vault\":{\"request\":\"r-lock\"}}');")?
+      let vault_body = "{\"epoch\":1,\"members\":[\"sub_alice\"]}"
+      let _ = t.run("INSERT INTO vaults(ws,id,seq,body) VALUES('w1','v1',1,?)", [text(vault_body)])?
+      let item_body = "{\"epoch\":1,\"listing\":{\"name\":\"ProdTok\",\"about\":\"\",\"kind\":\"token\",\"modes\":[\"env\"]}}"
+      let _ = t.run("INSERT INTO vault_items(ws,vault,id,version,body) VALUES('w1','v1','i1',1,?)", [text(item_body)])?
+      let req_body = "{\"id\":\"r-lock\",\"ws\":\"w1\",\"session\":\"s1\",\"vault\":\"v1\",\"item\":\"i1\",\"mode\":\"env\",\"hosts\":[],\"reason\":\"deploy\",\"at\":1000,\"status\":\"pending\"}"
+      let _ = t.run("INSERT INTO vault_requests(ws,id,session,status,body,thread,card_ts) VALUES('w1','r-lock','s1','pending',?,1,'c-locked')", [text(req_body)])?
+      Ok(())
+    }),
+    "seed locked outbox",
+  )
   db.close()
 
   let box_priv = test_seed32(92)
@@ -540,9 +561,7 @@ test "P1-20: approve_locked enqueues scrubbed card_outbox and closes card in sam
     seed,
   )
   let actor = deep_actor(db_path)
-  let hm = actor.held.lock()
-  hm.set(held_key("w1", "r-lock"), Held::Pending(box_priv.to_string(), now_sec + 600L))
-  actor.held.unlock()
+  actor.held.with_lock(fn(hm) { hm.set(held_key("w1", "r-lock"), Held::Pending(box_priv.to_string(), now_sec + 600L)) })
   let _ = deep_ok(actor.approve_locked("w1", "w1", "sub_alice", station_vault::lock_view_of(lock_st), grant_signed, now_sec), "approve_locked ok")
 
   let db2 = deep_ok(sql_db::Db::create(db_path), "reopen db")

@@ -1,0 +1,690 @@
+// Unit tests for CMFT handover + MCP continuity fixes:
+// - CmftMcpWaiter park/wake/timeout/is_gone/drop/stop_all & pre-Serving delay
+// - cmft_reopen clears owner.left via end_left_of
+// - CmftMcpConn Streamable HTTP 404: the session opened again once (host_upkeep McpSession)
+// - cmft_adopt_running_turn_at preserves multi-message source_message_ids, skips blank draft, emits live draft/usage
+// - Pool isolation: Call routes to mcp_call_pool while Handshake routes to mcp_pool
+// - cmft_call_meta >64 deliveries preserves newest messages in ASC order
+// - Lazy hydration + claude_mounts for CMFT session servers
+// - mcp_merged_decls keeps non-shadowed managed MCP tools alongside CMFT tools while shadowing same-name global server
+import "base_codec"
+import "station_tools"
+import "host_connects"
+import "host_http"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_connects"
+import "station_sys"
+
+test "CmftMcpWaiter: park, wake on settle, timeout, gone pruning, delay, drop, and stop_all" (w : World) {
+  station_sys::set_world(w)
+  let st = CmftState::new()
+  let key = "channel:c:cm-w:cmft:router:waiter-1"
+  let spec = CmftMcpSpec::{ name: "cft", kind: "http", url: "https://comma.example/mcp", headers: [] }
+  st.mount(key, [spec], 1000L)
+  let srv = st.servers[key]["cft"]
+  srv.settled = false
+  srv.failed = false
+  st.waking.set(key, 6000L)
+  debug_assert(st.is_settling_mcp(key), "server is settling before outcome")
+
+  let ch1 : Channel[host_http::Reply] = Channel::new(1)
+  let ch2 : Channel[host_http::Reply] = Channel::new(1)
+  let gone = AtomicInt::new(0)
+  st.mcp_waiters.push(CmftMcpWaiter::{ key, target: "", own_call: false, deadline_mono: 5500L, auth: "Bearer t", raw: "{}", mcp_scope: "", done: host_http::Pending::waiting(ch1) })
+  st.mcp_waiters.push(CmftMcpWaiter::{ key, target: "", own_call: false, deadline_mono: 6000L, auth: "Bearer t", raw: "{}", mcp_scope: "", done: host_http::Pending::waiting_with_gone(ch2, gone) })
+  debug_assert(st.delay(1500L) == 4000L, "delay picks earliest deadline across waking and mcp_waiters")
+
+  gone.store(1)
+  let due0 = st.take_due_mcp_waiters(2000L)
+  debug_assert(due0.length() == 0 && st.mcp_waiters.length() == 1, "gone waiter pruned, live waiter still parked")
+
+  srv.conn.set_outcome(Some(Ok("[{\"name\":\"reply\",\"description\":\"Reply\",\"inputSchema\":{\"type\":\"object\"}}]")))
+  let (freed, _) = st.settle_outcomes(2100L)
+  debug_assert(freed && !st.is_settling_mcp(key), "settle_outcomes clears waking and settling")
+  let due1 = st.take_due_mcp_waiters(2100L)
+  debug_assert(due1.length() == 1 && st.mcp_waiters.length() == 0, "settled waiter popped for replay")
+
+  // Timeout wakes parked waiter even if handshake never settled.
+  srv.settled = false
+  st.waking.set(key, 9000L)
+  let ch3 : Channel[host_http::Reply] = Channel::new(1)
+  st.mcp_waiters.push(CmftMcpWaiter::{ key, target: "", own_call: false, deadline_mono: 7000L, auth: "Bearer t", raw: "{}", mcp_scope: "", done: host_http::Pending::waiting(ch3) })
+  let due_to = st.take_due_mcp_waiters(7000L)
+  debug_assert(due_to.length() == 1, "waiter released at deadline_mono")
+
+  // drop(key) answers parked waiters for that key with 503 and clears hydrated_empty.
+  let ch4 : Channel[host_http::Reply] = Channel::new(1)
+  st.hydrated_empty.set(key, true)
+  st.mcp_waiters.push(CmftMcpWaiter::{ key, target: "", own_call: false, deadline_mono: 9000L, auth: "Bearer t", raw: "{}", mcp_scope: "", done: host_http::Pending::waiting(ch4) })
+  st.drop(key)
+  debug_assert(!st.hydrated_empty.contains(key), "drop clears hydrated_empty")
+  match ch4.try_recv() {
+    Ok(Some(rep)) => debug_assert(rep.status == 503, "drop replies 503 to parked waiter")
+    _ => panic("expected 503 reply on drop")
+  }
+
+  // stop_all() answers remaining parked waiters with 503.
+  let ch5 : Channel[host_http::Reply] = Channel::new(1)
+  st.mcp_waiters.push(CmftMcpWaiter::{ key: "channel:c:cm-w:other", target: "", own_call: false, deadline_mono: 9000L, auth: "Bearer t", raw: "{}", mcp_scope: "", done: host_http::Pending::waiting(ch5) })
+  st.stop_all()
+  match ch5.try_recv() {
+    Ok(Some(rep)) => debug_assert(rep.status == 503, "stop_all replies 503 to parked waiter")
+    _ => panic("expected 503 reply on stop_all")
+  }
+}
+
+test "CmftMcpWaiter: each waits its own CMFT_MCP_WAKE_MS for its own server, whatever the session's delivery hold says" (w : World) {
+  station_sys::set_world(w)
+  let st = CmftState::new()
+  let key = "channel:c:cm-w:cmft:router:waiter-2"
+  st.mount(key, [CmftMcpSpec::{ name: "slow", kind: "http", url: "https://comma.example/a", headers: [] }, CmftMcpSpec::{ name: "fast", kind: "http", url: "https://comma.example/b", headers: [] }], 1000L)
+  // (no pool here: each mount's handshake was refused, so each is set as the case needs)
+  st.servers[key]["slow"].settled = false
+  st.servers[key]["slow"].failed = false
+  st.servers[key]["fast"].settled = true
+  st.servers[key]["fast"].failed = false
+  // (the session's delivery hold ran out long before the request came)
+  st.waking.set(key, 1000L)
+  debug_assert(st.is_connecting(key, "slow") && !st.is_connecting(key, "fast"), "one still opening")
+  debug_assert(st.is_settling_for(key, "slow") && !st.is_settling_for(key, "fast") && st.is_settling_for(key, ""), "each server for itself, the merged /mcp for all")
+  let ch_slow : Channel[host_http::Reply] = Channel::new(1)
+  let ch_fast : Channel[host_http::Reply] = Channel::new(1)
+  let ch_all : Channel[host_http::Reply] = Channel::new(1)
+  st.mcp_waiters.push(CmftMcpWaiter::{ key, target: "slow", own_call: false, deadline_mono: 8000L + CMFT_MCP_WAKE_MS, auth: "Bearer t", raw: "{}", mcp_scope: "x:slow", done: host_http::Pending::waiting(ch_slow) })
+  st.mcp_waiters.push(CmftMcpWaiter::{ key, target: "fast", own_call: false, deadline_mono: 8000L + CMFT_MCP_WAKE_MS, auth: "Bearer t", raw: "{}", mcp_scope: "x:fast", done: host_http::Pending::waiting(ch_fast) })
+  st.mcp_waiters.push(CmftMcpWaiter::{ key, target: "", own_call: false, deadline_mono: 8000L + CMFT_MCP_WAKE_MS, auth: "Bearer t", raw: "{}", mcp_scope: "", done: host_http::Pending::waiting(ch_all) })
+  let due = st.take_due_mcp_waiters(8000L)
+  debug_assert(due.length() == 1 && due[0].target == "fast", "the fast server's ask goes at once, the slow one holds no other")
+  debug_assert(st.take_due_mcp_waiters(8000L + CMFT_MCP_WAKE_MS - 1L).length() == 0, "the others wait their own full window though the hold ran out")
+  debug_assert(st.take_due_mcp_waiters(8000L + CMFT_MCP_WAKE_MS).length() == 2, "and go at its end")
+  // A call to the server still opening then is to be asked again, never `unknown tool`; one that failed is unknown.
+  let reply = cmft_still_connecting("slow")
+  debug_assert(prop(reply, "isError") is Bool(true) && base_codec::json_stringify(reply).contains("still connecting"), "retryable: " + base_codec::json_stringify(reply))
+  st.servers[key]["slow"].failed = true
+  debug_assert(!st.is_connecting(key, "slow"), "a failed server is not still opening")
+}
+
+test "cmft_reopen clears owner.left via end_left_of" (w : World) {
+  station_sys::set_world(w)
+  let dir = lrm_tmp_dir("sf-cmft-reopen-left")
+  let owner = wt_test_owner(dir)
+  let key = "channel:c:cm-r:cmft:worker:reopen-left"
+  owner.leave_runner("claude-reopen-left", key, owner.mono_ms() + 60000L)
+  debug_assert(owner.left.contains("claude-reopen-left"), "left runner seeded")
+  cmft_reopen(owner, key)
+  debug_assert(!owner.left.contains("claude-reopen-left"), "cmft_reopen removed idle left runner for key")
+}
+
+test "CmftMcpConn: a 404 for the session sent opens it again once and asks again; a failed opening is opened again by the next request" (w : World) {
+  station_sys::set_world(w)
+  let spec = CmftMcpSpec::{ name: "cft", kind: "http", url: "https://comma.example/mcp", headers: [("Authorization", "Bearer tok-1")] }
+  let conn = CmftMcpConn::new(spec, host_runtime::CancelToken::new())
+  let inits = AtomicInt::new(0)
+  let notifs = AtomicInt::new(0)
+  let calls = AtomicInt::new(0)
+  let bare = AtomicInt::new(0)
+  let live = AtomicInt::new(0)
+  let gone_once = AtomicInt::new(0)
+  let init_fails = AtomicInt::new(0)
+  let fake_send = fn(body : String, _timeout_ms : Int, _want_id : Option[Int64], given : Option[(String, Int64)]) -> Result[(Int, String, String, String, Int64), String] {
+    let (sid, gen) = given.unwrap_or(conn.session.current())
+    let msg = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => base_codec::json_null() }
+    let method = field(msg, "method")
+    let ok = fn(result : base_codec::Json) -> String { base_codec::json_stringify(base_codec::json_obj([("jsonrpc", base_codec::json_str("2.0")), ("id", prop(msg, "id")), ("result", result)])) }
+    if method == "initialize" {
+      if init_fails.load() > 0 { let _ = init_fails.fetch_add(-1); return Ok((500, "upstream down", "", sid, gen)) }
+      let n = inits.fetch_add(1) + 1
+      live.store(n)
+      conn.session.took(gen, "cft-sid-" + n.to_string())
+      return Ok((200, ok(base_codec::json_obj([])), "content-type: application/json", sid, gen))
+    }
+    if method == "notifications/initialized" { let _ = notifs.fetch_add(1); return Ok((202, "", "", sid, gen)) }
+    let _ = calls.fetch_add(1)
+    if sid == "" { let _ = bare.fetch_add(1) }
+    if gone_once.load() > 0 { let _ = gone_once.fetch_add(-1); return Ok((404, "session expired", "", sid, gen)) }
+    if sid != "cft-sid-" + live.load().to_string() { return Ok((404, "unknown session", "", sid, gen)) }
+    Ok((200, ok(base_codec::json_obj([("content", base_codec::json_arr([base_codec::json_obj([("type", base_codec::json_str("text")), ("text", base_codec::json_str("ok " + sid))])]))])), "content-type: application/json", sid, gen))
+  }
+  let call = fn() -> Result[String, String] {
+    match conn.request_with("tools/call", base_codec::json_obj([("name", base_codec::json_str("reply_to_user"))]), CMFT_MCP_CALL_MS, fake_send, true) {
+      Ok(v) => Ok(base_codec::json_stringify(v))
+      Err(e) => Err(e)
+    }
+  }
+  debug_assert(conn.request_with("initialize", cmft_mcp_initialize_params(), CMFT_MCP_HANDSHAKE_MS, fake_send, false) is Ok(_), "first initialize")
+  gone_once.store(1)
+  match call() {
+    Ok(r) => debug_assert(r.contains("ok cft-sid-2"), "asked again under the new session: " + r)
+    Err(e) => panic("call after the 404: " + e)
+  }
+  debug_assert(inits.load() == 2 && notifs.load() == 1 && calls.load() == 2 && bare.load() == 0, "one new session and its notifications/initialized, one retry, none bare")
+  // The next opening fails: that request fails with it, and the next one opens the session before it goes.
+  gone_once.store(1)
+  init_fails.store(1)
+  match call() {
+    Err(e) => debug_assert(e.contains("HTTP 500"), "the failed opening is the answer: " + e)
+    Ok(r) => panic("expected the opening's failure, got " + r)
+  }
+  match call() {
+    Ok(r) => debug_assert(r.contains("ok cft-sid-3"), "opened by the next request: " + r)
+    Err(e) => panic("call after a failed opening: " + e)
+  }
+  debug_assert(bare.load() == 0, "no call ever sent without a session")
+  // A 404 again right after the retry: the answer, never a second opening for one request.
+  gone_once.store(2)
+  match call() {
+    Err(e) => debug_assert(e.contains("HTTP 404"), "a second 404 is the answer: " + e)
+    Ok(r) => panic("expected HTTP 404, got " + r)
+  }
+  debug_assert(inits.load() == 4, "opened once for that request")
+}
+
+test "cmft_adopt_running_turn_at keeps every message of the turn: cmft_call_meta pages past 256 deliveries in order, one id each; no blank draft" (w : World) {
+  station_sys::set_world(w)
+  let dir = lrm_tmp_dir("sf-cmft-adopt-turn")
+  let db = cmft_iso_seed_db()
+  let owner = wt_test_owner(dir)
+  let out_ch : host_runtime::BoundedChan[host_connects::CommaOutboundCmd] = host_runtime::BoundedChan::new(64)
+  owner.comma_bridge.register_worker("comma-a", out_ch)
+
+  let key = "channel:c:comma-a:cmft:worker:proj-a:agent-a"
+  let meta = "{\"project_id\":\"proj-a\",\"agent_id\":\"agent-a\",\"cft_session_id\":\"cft-a\",\"role\":\"worker\"}"
+  debug_assert(db.run(
+    "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,running,created_at,last_active_at,ws,told_notes) VALUES(?1,'channel','all','W','lin@example.com','claude','p1',?2,'tok-a',1,100,100,'ws-1',207)",
+    [base_codec::json_str(key), base_codec::json_str(dir)],
+  ).is_ok(), "seed session")
+  debug_assert(db.run(
+    "INSERT INTO cloud_channel_sessions(chat_key,thread_key,outbound_mode,context_rev,system_instructions,session_mcp_json,meta_json,transport,connect_id,updated_at) VALUES(?1,'cmft:worker:proj-a:agent-a','mcp_only',1,'','{}',?2,'connect','comma-a',100)",
+    [base_codec::json_str(key), base_codec::json_str(meta)],
+  ).is_ok(), "seed cc")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,outcome) VALUES('turn-a1',?1,'message',2000,NULL)", [base_codec::json_str(key)]).is_ok(), "seed turn")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT',?1,?1,100)", [base_codec::json_str(key)]).is_ok(), "seed thread")
+
+  // 258 deliveries in this turn, more than a page (CMFT_META_PAGE): the 130th says the 129th's source message again,
+  // so 257 sources; the 255th to the 258th were delivered in the same millisecond, across the page's end.
+  for i in 1..=258 {
+    let mid = "m-" + i.to_string()
+    let j = if i <= 129 { i } else { i - 1 }
+    let src = "src-" + j.to_string()
+    let mjson = "{\"source_message_id\":\"" + src + "\",\"seq\":" + i.to_string() + "}"
+    let at = 2000L + (if i < 255 { i } else { 255 }).to_int64()
+    debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,?1,'message',?2,'person','lin@example.com','hi',?3)", [sql_db::int64_to_json(i.to_int64()), base_codec::json_str(mid), sql_db::int64_to_json(at)]).is_ok(), "seed entry")
+    debug_assert(db.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,?1,?2,?3)", [sql_db::int64_to_json(i.to_int64()), base_codec::json_str(key), sql_db::int64_to_json(at)]).is_ok(), "seed delivery")
+    debug_assert(db.run("INSERT INTO cloud_channel_inbound(id,chat_key,thread_key,metadata_json,prompt_text,at) VALUES(?1,?2,'cmft:worker:proj-a:agent-a',?3,'hi',?4)", [base_codec::json_str(mid), base_codec::json_str(key), base_codec::json_str(mjson), sql_db::int64_to_json(at)]).is_ok(), "seed inbound")
+  }
+  let srow = match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => panic("missing session")
+  }
+
+  // Adopt running turn: must NOT emit a blank initial working draft.
+  cmft_adopt_running_turn_at(db, owner, key, srow, 2500L, 2500L)
+  debug_assert(owner.cmft.turns.contains(key), "active CMFT turn restored on adoption")
+  debug_assert(drain_comma_notices(out_ch).length() == 0, "adopted turn skips blank initial working draft")
+
+  let call_meta = match cmft_call_meta(db, owner, key, false) {
+    Ok(Some(m)) => m
+    _ => panic("expected call_meta")
+  }
+  let src_ids = string_items(prop(call_meta, "source_message_ids"))
+  debug_assert(src_ids.length() == 257, "expected 257 source_message_ids, got " + src_ids.length().to_string())
+  for k in 0..<257 { debug_assert(src_ids[k] == "src-" + (k + 1).to_string(), "in delivery order at " + k.to_string() + ": " + src_ids[k]) }
+  debug_assert(field(prop(call_meta, "metadata"), "source_message_id") == "src-257", "the last message's metadata")
+
+  // Live streaming draft + turn end emit working, idle, and cmft.usage.
+  owner.cmft.live(owner, key, "{\"type\":\"step\",\"event\":{\"kind\":\"start\",\"id\":\"t1\",\"step\":\"text\"}}", 3000L)
+  owner.cmft.live(owner, key, "{\"type\":\"step\",\"event\":{\"kind\":\"delta\",\"id\":\"t1\",\"field\":\"text\",\"text\":\"after handover\"}}", 3001L)
+  cmft_turn_ended_at(db, owner, key, "turn-a1", 0L, 4000L, 4000L)
+  let notices = drain_comma_notices(out_ch)
+  let mut saw_working = false
+  let mut saw_idle = false
+  let mut saw_usage = false
+  for it__ in notices {
+    let (m, j) = it__
+    if m == "cmft.draft" && field(j, "status") == "working" && field(j, "preview") == "after handover" { saw_working = true }
+    if m == "cmft.draft" && field(j, "status") == "idle" { saw_idle = true }
+    if m == "cmft.usage" { saw_usage = true }
+  }
+  debug_assert(saw_working && saw_idle && saw_usage, "adopted turn emits live working draft, idle draft, and cmft.usage")
+  db.close()
+}
+
+test "CMFT pool isolation: full mcp_call_pool refuses Call without blocking Handshake on mcp_pool" (w : World) {
+  station_sys::set_world(w)
+  let st = CmftState::new()
+  // Zero-capacity mcp_call_pool simulates saturated 900s tool-call pool; mcp_pool has room for Handshake.
+  st.mcp_pool = Some(WaitPool::new(1, 4))
+  st.mcp_call_pool = Some(WaitPool::new(1, 0))
+  let spec = CmftMcpSpec::{ name: "cft", kind: "http", url: "https://comma.example/mcp", headers: [] }
+  let conn = CmftMcpConn::new(spec, host_runtime::CancelToken::new())
+
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  debug_assert(!st.submit(conn, CmftMcpWork::Call("slow", "{}", None, "1"), Some(host_http::Pending::waiting(ch))), "saturated mcp_call_pool refuses Call")
+  debug_assert(st.submit(conn, CmftMcpWork::Handshake, None), "Handshake still accepted by dedicated mcp_pool")
+  debug_assert(st.submit(conn, CmftMcpWork::Relist, None), "Relist still accepted by dedicated mcp_pool")
+  debug_assert(st.submit(conn, CmftMcpWork::Close, None), "Close still accepted by dedicated mcp_pool")
+}
+
+test "CMFT lazy hydration populates claude_mounts and shadows only same-name global servers" (w : World) {
+  station_sys::set_world(w)
+  let dir = lrm_tmp_dir("sf-cmft-lazy-claude-mcp")
+  let db = cmft_iso_seed_db()
+  let owner = wt_test_owner(dir)
+  let cfg_str = "{\"connects\":[{\"id\":\"cm-1\",\"kind\":\"comma\",\"enabled\":true,\"comma\":{\"server\":\"https://comma.example\",\"token\":\"tok\"}}]}"
+  let _ = station_sys::write_file_atomic(dir + "/config.json", cfg_str.to_bytes(), mode=420)
+
+  let key = "channel:c:cm-1:cmft:worker:lazy-1"
+  debug_assert(db.run(
+    "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,running,created_at,last_active_at,ws,told_notes) VALUES(?1,'channel','all','Lazy','lin@example.com','claude','p1',?2,'tok-lazy',0,100,100,'ws-1',207)",
+    [base_codec::json_str(key), base_codec::json_str(dir)],
+  ).is_ok(), "seed session")
+  debug_assert(db.run(
+    "INSERT INTO cloud_channel_sessions(chat_key,thread_key,outbound_mode,context_rev,system_instructions,session_mcp_json,meta_json,transport,connect_id,updated_at) VALUES(?1,'cmft:worker:lazy-1','channel_outbound',1,'','{\"cft\":{\"type\":\"http\",\"url\":\"https://comma.example/mcp\",\"auth\":\"bearer\",\"token\":\"t1\"}}','{}','connect','cm-1',100)",
+    [base_codec::json_str(key)],
+  ).is_ok(), "seed cc with session_mcp_json")
+
+  debug_assert(!owner.cmft.mounted(key), "not mounted before hydrate")
+  let _ = cmft_hydrate_from_db(db, owner, key, 1000L)
+  debug_assert(owner.cmft.mounted(key), "cmft_hydrate_from_db mounted persisted session_mcp_json")
+  let shadowed = owner.cmft.shadowed_servers(key)
+  let mounts = claude_mounts(shadowed, ["docs", "cft"])
+  debug_assert(mounts.length() == 2 && mounts[0] == "cft=cft" && mounts[1] == "docs", "claude_mounts mounts the session's cft over the global one and keeps docs: " + mounts.join(","))
+
+  // Verify CMFT tools + shadowing rules keep non-shadowed managed tools while shadowing same-name global server.
+  let srv = owner.cmft.servers[key]["cft"]
+  srv.settled = true
+  srv.failed = false
+  srv.tools = [base_codec::json_obj([("name", base_codec::json_str("reply")), ("description", base_codec::json_str("CFT reply")), ("inputSchema", base_codec::json_obj([]))])]
+  let cmft_tools = owner.cmft.tools(key)
+  debug_assert(cmft_tools.length() == 1 && cmft_tools[0].0 == "cft__reply", "CMFT tool exported")
+  debug_assert(cmft_tool_shadowed("cft__global_shadowed", shadowed), "same-name global tool shadowed")
+  debug_assert(!cmft_tool_shadowed("docs__search_docs", shadowed), "non-shadowed managed tool preserved")
+  db.close()
+}
+
+test "CMFT servers a session declared whose connect is off stay its own: a global server of that name hidden, a call of it to be asked again" (w : World) {
+  station_sys::set_world(w)
+  let dir = lrm_tmp_dir("sf-cmft-declared")
+  let db = cmft_iso_seed_db()
+  let owner = wt_test_owner(dir)
+  let _ = station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[{\"id\":\"cm-off\",\"kind\":\"comma\",\"enabled\":false,\"comma\":{\"server\":\"https://comma.example\",\"token\":\"tok\"}}]}".to_bytes(), mode=420)
+  let key = "channel:c:cm-off:cmft:worker:off-1"
+  debug_assert(db.run(
+    "INSERT INTO cloud_channel_sessions(chat_key,thread_key,outbound_mode,context_rev,system_instructions,session_mcp_json,meta_json,transport,connect_id,updated_at) VALUES(?1,'cmft:worker:off-1','channel_outbound',1,'','{\"cft\":{\"type\":\"http\",\"url\":\"https://comma.example/mcp\",\"auth\":\"bearer\",\"token\":\"t1\"}}','{}','connect','cm-off',100)",
+    [base_codec::json_str(key)],
+  ).is_ok(), "seed cc")
+  debug_assert(!cmft_hydrate_from_db(db, owner, key, 1000L), "not mounted with its connect off")
+  debug_assert(!owner.cmft.mounted(key) && owner.cmft.shadowed_servers(key) == ["cft"], "its declared server still shadows a global one of that name")
+  debug_assert(owner.cmft.unavailable(key, "cft") && !owner.cmft.unavailable(key, "docs"), "a call of it to be asked again, another server's not")
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  match cmft_call_server(db, owner, key, "1", "cft", "reply", base_codec::json_obj([]), host_http::Pending::waiting(ch)) {
+    Some(Some(r)) => debug_assert(base_codec::json_stringify(r).contains("still connecting"), base_codec::json_stringify(r))
+    _ => panic("expected a retryable answer")
+  }
+  db.close()
+}
+
+test "CmftState::mount: a session's servers renamed reopen its warm process, new headers alone do not" (w : World) {
+  station_sys::set_world(w)
+  let st = CmftState::new()
+  let key = "channel:c:cm-r:cmft:worker:r"
+  let spec = fn(name : String, token : String) -> CmftMcpSpec { CmftMcpSpec::{ name, kind: "http", url: "https://comma.example/mcp", headers: [("Authorization", "Bearer " + token)] } }
+  st.mount(key, [spec("cft", "t1")], 1000L)
+  st.servers[key]["cft"].failed = false
+  debug_assert(st.take_reopen().length() == 0, "the first mount reopens nothing")
+  st.mount(key, [spec("cft", "t2")], 1100L)
+  debug_assert(st.take_reopen().length() == 0, "new headers alone keep the warm process")
+  st.mount(key, [spec("cft", "t2"), spec("docs", "t2")], 1200L)
+  debug_assert(st.take_reopen() == [key], "a server added reopens it")
+}
+
+test "a CMFT session's merged /mcp list: its own server's tools beside the managed servers', a global server of a name it mounts left out" (w : World) {
+  station_sys::set_world(w)
+  let st = CmftState::new()
+  let key = "channel:c:cm-l:cmft:worker:l"
+  st.mount(key, [CmftMcpSpec::{ name: "cft", kind: "http", url: "https://comma.example/mcp", headers: [] }], 1000L)
+  let srv = st.servers[key]["cft"]
+  srv.settled = true
+  srv.failed = false
+  srv.tools = [base_codec::json_obj([("name", base_codec::json_str("reply")), ("description", base_codec::json_str("Reply")), ("inputSchema", base_codec::json_obj([]))])]
+  let decl = fn(n : String) -> station_tools::ToolDecl { station_tools::ToolDecl::{ name: n, description: "", input_schema: base_codec::json_obj([]), outward: false } }
+  // (what mcp.pion hands the list job: the station's own, then the session's own)
+  let visible : Array[station_tools::ToolDecl] = [decl("chat_state")]
+  for t in st.tools(key) { visible.push(decl(t.0)) }
+  let seen : Map[String, Bool] = Map::new()
+  for d in visible { seen.set(d.name, true) }
+  mcp_list_merge_managed(visible, seen, [decl("cft__legacy_only"), decl("docs__search"), decl("cft__reply")], st.shadowed_servers(key))
+  let names : Array[String] = []
+  for d in visible { names.push(d.name) }
+  debug_assert(names == ["chat_state", "cft__reply", "docs__search"], "its own cft beside the managed docs, no global cft: " + names.join(","))
+}
+
+test "CmftState: a session's first server added or its last taken away reopens it; one server listed empty is reopened alone once it has tools" (w : World) {
+  station_sys::set_world(w)
+  let st = CmftState::new()
+  let key = "channel:c:cm-z:cmft:worker:z"
+  let spec = fn(name : String) -> CmftMcpSpec { CmftMcpSpec::{ name, kind: "http", url: "https://comma.example/" + name, headers: [] } }
+  st.mount(key, [spec("cft")], 1000L, existing=true)
+  debug_assert(st.take_reopen() == [key], "0 -> 1 on a session running before")
+  st.mount(key, [], 1100L, existing=true)
+  debug_assert(st.take_reopen() == [key], "1 -> 0")
+  st.mount(key, [spec("a"), spec("b")], 1200L)
+  let _ = st.take_reopen()
+  st.servers[key]["a"].settled = true
+  st.servers[key]["a"].failed = false
+  st.servers[key]["a"].tools = [base_codec::json_obj([("name", base_codec::json_str("x"))])]
+  st.servers[key]["b"].settled = false
+  st.servers[key]["b"].failed = false
+  let _ = st.note_listed(key, "")
+  debug_assert(!st.servers[key]["a"].empty_listed && st.servers[key]["b"].empty_listed, "only the server listed with none marked")
+  st.servers[key]["b"].conn.set_outcome(Some(Ok("[{\"name\":\"y\",\"description\":\"\",\"inputSchema\":{\"type\":\"object\"}}]")))
+  let _ = st.settle_outcomes(1300L)
+  debug_assert(st.take_reopen() == [key], "reopened once the late server has tools")
+}
+
+test "a CMFT session whose session_mcp could not be read is marked so: none of its asks of a server goes to a global one meanwhile" (w : World) {
+  station_sys::set_world(w)
+  let dir = lrm_tmp_dir("sf-cmft-unreadable")
+  let db = cmft_iso_seed_db()
+  let owner = wt_test_owner(dir)
+  let key = "channel:c:cm-u:cmft:worker:u"
+  debug_assert(db.run(
+    "INSERT INTO cloud_channel_sessions(chat_key,thread_key,outbound_mode,context_rev,system_instructions,session_mcp_json,meta_json,transport,connect_id,updated_at) VALUES(?1,'cmft:worker:u','channel_outbound',1,'','not json','{}','connect','cm-u',100)",
+    [base_codec::json_str(key)],
+  ).is_ok(), "seed cc")
+  debug_assert(!cmft_hydrate_from_db(db, owner, key, 1000L) && owner.cmft.unreadable.contains(key), "not read: unknown which servers are its own")
+  match cmft_call_held(owner, key, "cft__reply", base_codec::json_int(1)) {
+    Some(r) => debug_assert(r.body.contains("try again shortly"), r.body)
+    None => panic("expected a retryable answer")
+  }
+  debug_assert(cmft_call_held(owner, key, "chat_state", base_codec::json_int(1)).is_none(), "the station's own tools go on")
+  db.close()
+}
+
+test "a turn's idle draft its connect could not take is sent once it can, never after the session's next turn began" (w : World) {
+  station_sys::set_world(w)
+  let owner = wt_test_owner(lrm_tmp_dir("sf-cmft-idle"))
+  let t = cmft_test_turn(1L, "channel:c:cm:cmft:worker:idle")
+  owner.cmft.draft(owner, t, "idle", "", 1000L, None)
+  debug_assert(owner.cmft.pending_idle.contains(t.key), "kept while the connect has no worker")
+  let ch : host_runtime::BoundedChan[host_connects::CommaOutboundCmd] = host_runtime::BoundedChan::new(8)
+  owner.comma_bridge.register_worker("cm", ch)
+  owner.cmft.flush_all_pending_usage(owner)
+  let got = drain_comma_notices(ch)
+  debug_assert(got.length() == 1 && field(got[0].1, "status") == "idle" && !owner.cmft.pending_idle.contains(t.key), "sent once the connect is up")
+  // (the next turn's draft in its place: an idle kept never follows it)
+  let other = wt_test_owner(lrm_tmp_dir("sf-cmft-idle-2"))
+  other.cmft.draft(other, t, "idle", "", 1000L, None)
+  other.cmft.draft(other, t, "working", "", 1100L, None)
+  debug_assert(!other.cmft.pending_idle.contains(t.key), "the next turn's draft let the kept idle go")
+}
+
+fn reopen_followed_slot(owner : TurnOwner, key : String, id : String, stamp : String) -> WarmRunner {
+  let made : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(1)
+  let slot_box = match made { Ok(b) => b; Err(e) => panic(e) }
+  let slot = WarmRunner::{ id: id, stamp: stamp, signature: "", box: slot_box, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: -1L, holding_background: false, no_local_tools: false, lease: None }
+  owner.warm.set(key, slot)
+  slot
+}
+
+test "cmft_reopen of a session whose followed turn runs: its process ended at that turn's own end, never at a hand-over" (w : World) {
+  station_sys::set_world(w)
+  let owner = wt_test_owner(lrm_tmp_dir("sf-cmft-reopen-on-end"))
+  let key = "channel:c:cm:cmft:worker:reopen"
+  cmft_reopen(owner, key)
+  debug_assert(!owner.cmft.reopen_on_end.contains(key), "nothing owed with no process in a turn")
+  // A followed turn runs: the reopen is owed to its end.
+  let _ = reopen_followed_slot(owner, key, "r-reopen-1", "t-1")
+  cmft_reopen(owner, key)
+  debug_assert(owner.cmft.reopen_on_end.contains(key) && (match owner.warm.get(key) { Some(r) => r.signature == ""; None => false }), "owed, its signature taken")
+  left_followed(owner, key, "another-stamp")
+  debug_assert(owner.cmft.reopen_on_end.contains(key) && owner.warm.contains(key), "another turn's end owes nothing")
+  // That turn's own end: its process ended, not kept in `left` for the next turn.
+  left_followed(owner, key, "t-1")
+  debug_assert(!owner.cmft.reopen_on_end.contains(key) && !owner.warm.contains(key), "let go at its end")
+  debug_assert(!owner.left.contains("r-reopen-1"), "its process ended, never taken up by the next turn")
+  // A second hand-over (this process leaving its runner as it stops): the runner kept for the next process, the reopen
+  // owed with it.
+  let slot = reopen_followed_slot(owner, key, "r-reopen-2", "t-2")
+  cmft_reopen(owner, key)
+  host_runtime::cancel(slot.leave)
+  left_followed(owner, key, "t-2")
+  debug_assert(owner.left.contains("r-reopen-2"), "left running for the next process")
+  debug_assert(owner.cmft.reopen_on_end.contains(key), "the reopen still owed")
+  owner.cmft.drop(key)
+  debug_assert(!owner.cmft.reopen_on_end.contains(key), "let go with the session")
+}
+
+test "warm_signature: a CMFT session's mounted servers, sorted, are part of it; none mounted leaves it as before" (w : World) {
+  station_sys::set_world(w)
+  let row : Map[String, base_codec::Json] = Map::new()
+  for k in ["profile", "runtime", "model", "effort", "speed", "fast", "cwd", "token"] { row.set(k, base_codec::json_str(k)) }
+  let kind = station_drivers::RuntimeKind::Claude
+  debug_assert(warm_signature(kind, row, cmft_mounts=[]) == warm_signature(kind, row), "none mounted: as before")
+  debug_assert(warm_signature(kind, row, cmft_mounts=["b", "a"]) == warm_signature(kind, row, cmft_mounts=["a", "b"]), "order does not count")
+  debug_assert(warm_signature(kind, row, cmft_mounts=["a"]) != warm_signature(kind, row, cmft_mounts=["renamed"]), "a server renamed: another process")
+  debug_assert(warm_signature(kind, row, cmft_mounts=["a"]) != warm_signature(kind, row), "mounted against none")
+  // (what warm_start passes: the session's mounted and declared servers)
+  let st = CmftState::new()
+  st.declared.set("k", ["zeta", "alpha"])
+  debug_assert(warm_signature(kind, row, cmft_mounts=st.shadowed_servers("k")) == warm_signature(kind, row, cmft_mounts=["alpha", "zeta"]), "the session's own")
+}
+
+test "a session server whose handshake the full pool refused is to be asked again, never an unknown tool, and opened once the pool has room" (w : World) {
+  station_sys::set_world(w)
+  let st = CmftState::new()
+  st.mcp_pool = Some(WaitPool::new(1, 0))
+  let key = "channel:c:cm-p:cmft:worker:p"
+  st.mount(key, [CmftMcpSpec::{ name: "cft", kind: "http", url: "https://comma.example/mcp", headers: [] }], 1000L)
+  debug_assert(st.servers[key]["cft"].busy && st.has_failed(key), "refused by the full pool: failed for now, to be opened again")
+  debug_assert(st.unavailable(key, "cft"), "a call of it to be asked again")
+  debug_assert(base_codec::json_stringify(cmft_still_connecting("cft")).contains("retry shortly"), "retryable")
+  st.mcp_pool = Some(WaitPool::new(1, 4))
+  st.mount(key, [CmftMcpSpec::{ name: "cft", kind: "http", url: "https://comma.example/mcp", headers: [] }], 2000L)
+  debug_assert(!st.servers[key]["cft"].busy && st.is_connecting(key, "cft"), "opened once the pool has room")
+}
+
+test "the sessions actor never waits on a full connect queue: usage and idle kept to send again, sent once it has room" (w : World) {
+  station_sys::set_world(w)
+  let owner = wt_test_owner(lrm_tmp_dir("sf-cmft-full-queue"))
+  let ch : host_runtime::BoundedChan[host_connects::CommaOutboundCmd] = host_runtime::BoundedChan::new(1)
+  owner.comma_bridge.register_worker("cm", ch)
+  debug_assert(ch.try_send(host_connects::CommaOutboundCmd::Notify("cmft.draft", "{}")), "the queue filled")
+  cmft_send_usage_on(owner.cmft, owner.comma_bridge, "cm", "{\"id\":\"u-1\"}")
+  let t = cmft_test_turn(1L, "channel:c:cm:cmft:worker:full")
+  owner.cmft.draft(owner, t, "idle", "", 1000L, None)
+  debug_assert(owner.cmft.pending_usage["cm"].length() == 1 && owner.cmft.pending_idle.contains(t.key), "both kept, nothing waited on")
+  let _ = ch.try_recv()
+  owner.cmft.flush_all_pending_usage(owner)
+  let _ = ch.try_recv()
+  owner.cmft.flush_all_pending_usage(owner)
+  debug_assert(!owner.cmft.pending_usage.contains("cm") && !owner.cmft.pending_idle.contains(t.key), "each sent as the queue had room")
+}
+
+fn stale_test_runner(owner : TurnOwner, key : String, stamp : String) -> (String, String, station_drivers::DriverLaunchSpec, WarmRunner) {
+  let runners = station_drivers::runners_dir(owner.data, "/")
+  debug_assert(station_sys::mkdir_p(runners), "runners")
+  let id = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, key)
+  debug_assert(station_sys::write_file_mode(runners + "/" + id + ".json", "{\"runner\":4242,\"pid\":2147483646}".to_bytes(), 384, false), "runner file")
+  let spec = warm_spec(station_drivers::RuntimeKind::Claude)
+  debug_assert(write_who(runners, id, 4242, spec, "sig").is_ok(), "who kept")
+  debug_assert(runs_as(runners, id, spec, "sig"), "taken up as it runs")
+  (runners, id, spec, reopen_followed_slot(owner, key, id, stamp))
+}
+
+test "a session reopened while its turn runs, then handed over: the next process follows that turn on the same runner, never a later one" (w : World) {
+  station_sys::set_world(w)
+  let owner = wt_test_owner(lrm_tmp_dir("sf-cmft-stale-reopen"))
+  let key = "channel:c:cm:cmft:worker:stale"
+  let (runners, id, spec, slot) = stale_test_runner(owner, key, "t-1")
+  // (the same server name, back from an empty list: reopened while the turn runs)
+  cmft_reopen(owner, key)
+  // The hand-over: the runner left running, what was owed here forgotten with this process.
+  host_runtime::cancel(slot.leave)
+  left_followed(owner, key, "t-1")
+  debug_assert(owner.left.contains(id), "left running for the next process")
+  // The next process: the turn under way followed on the same runner, no later turn taking it up.
+  debug_assert(runs_as(runners, id, spec, "sig", allow_stale=true), "its turn followed to its end")
+  debug_assert(!runs_as(runners, id, spec, "sig"), "a later turn starts a new process")
+  // A runner started anew for the session is its own again.
+  debug_assert(write_who(runners, id, 4242, spec, "sig").is_ok() && runs_as(runners, id, spec, "sig"), "written anew, taken up")
+}
+
+test "a session server newly listed with no tools keeps its warm process stale for a hand-over; listed empty again writes nothing more" (w : World) {
+  station_sys::set_world(w)
+  let owner = wt_test_owner(lrm_tmp_dir("sf-cmft-stale-empty"))
+  let key = "channel:c:cm:cmft:worker:empty"
+  let (runners, id, spec, _) = stale_test_runner(owner, key, "t-1")
+  owner.cmft.mount(key, [CmftMcpSpec::{ name: "cft", kind: "http", url: "https://comma.example/cft", headers: [] }], 1000L)
+  owner.cmft.servers[key]["cft"].settled = true
+  cmft_listed_empty(owner, key, owner.cmft.note_listed(key, ""))
+  debug_assert(!runs_as(runners, id, spec, "sig") && runs_as(runners, id, spec, "sig", allow_stale=true), "no later turn takes it up")
+  debug_assert(write_who(runners, id, 4242, spec, "sig").is_ok(), "written anew")
+  cmft_listed_empty(owner, key, owner.cmft.note_listed(key, ""))
+  debug_assert(runs_as(runners, id, spec, "sig"), "an empty list told again marks nothing")
+}
+
+test "a relayed connect refuses the sessions actor's notices at once, queuing nothing" (w : World) {
+  station_sys::set_world(w)
+  let owner = wt_test_owner(lrm_tmp_dir("sf-cmft-relayed-notice"))
+  match owner.comma_bridge.try_send_outbound("cm@other-station", host_connects::CommaOutboundCmd::Notify("cmft.usage", "{}")) {
+    Err(e) => debug_assert(e.contains("does not accept notices"), "refused: " + e)
+    Ok(_) => panic("a relayed connect took a notice")
+  }
+  debug_assert(owner.comma_bridge.relayed_out.try_recv() is Err(_), "nothing relayed")
+}
+
+test "a hand-over owing a reopen says it as Node's `stale` and `restart`; one read so (Node's or this host's) follows the turn and takes up no later one" (w : World) {
+  station_sys::set_world(w)
+  // Written: what is owed a reopen (`reopen_on_end` alone, the servers let go before: the stop order's test below).
+  let owner = wt_test_owner(lrm_tmp_dir("sf-cmft-handed-reopen"))
+  owner.cmft.reopen_on_end.set("k-reopen", true)
+  let owed = cmft_reopen_owed(owner)
+  debug_assert(owed.contains("k-reopen") && !owed.contains("k-fine"), "owed: the reopen alone")
+  let snap = left_snapshot("k-reopen", "claude", 0L, base_codec::json_null(), None, reopen=true)
+  debug_assert(base_codec::json_get(snap, "stale") is Some(Bool(true)) && base_codec::json_get(snap, "restart") is Some(Bool(true)), "said as Node's")
+  let plain = left_snapshot("k-fine", "claude", 0L, base_codec::json_null(), None)
+  debug_assert(base_codec::json_get(plain, "stale") is None && base_codec::json_get(plain, "restart") is None, "nothing said otherwise")
+  // Read: a snapshot as Node writes it.
+  let node = [
+    base_codec::json_obj([("key", base_codec::json_str("k-turn")), ("stale", base_codec::json_bool(true)), ("restart", base_codec::json_bool(true))]),
+    base_codec::json_obj([("key", base_codec::json_str("k-idle")), ("restart", base_codec::json_bool(true))]),
+    base_codec::json_obj([("key", base_codec::json_str("k-kept")), ("stale", base_codec::json_bool(false)), ("restart", base_codec::json_bool(false))]),
+  ]
+  let reopen = handed_reopen(node)
+  debug_assert(reopen.contains("k-turn") && reopen.contains("k-idle") && !reopen.contains("k-kept"), "read from either")
+  let next = wt_test_owner(lrm_tmp_dir("sf-cmft-handed-reopen-next"))
+  // k-turn: its turn followed on its runner; k-idle: its runner left idle.
+  let (runners, id, spec, _) = stale_test_runner(next, "k-turn", "t-1")
+  let idle_id = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "k-idle")
+  debug_assert(station_sys::write_file_mode(runners + "/" + idle_id + ".json", "{\"runner\":4343,\"pid\":2147483645}".to_bytes(), 384, false), "idle runner file")
+  debug_assert(write_who(runners, idle_id, 4343, spec, "sig").is_ok(), "idle who")
+  next.leave_runner(idle_id, "k-idle", 60000L)
+  adopt_owed_reopens(next, runners, reopen)
+  debug_assert(next.cmft.reopen_on_end.contains("k-turn"), "the followed turn's process ended as it ends")
+  debug_assert(runs_as(runners, id, spec, "sig", allow_stale=true) && !runs_as(runners, id, spec, "sig"), "its turn followed, no later one")
+  debug_assert(!runs_as(runners, idle_id, spec, "sig"), "the idle one taken up by no turn")
+  debug_assert(next.cmft.reopen_on_end.contains("k-idle") && cmft_reopen_owed(next).contains("k-idle"), "and said again at the next hand-over")
+}
+
+test "a server listed with no tools keeps each new warm process stale once: runner A once, runner B again" (w : World) {
+  station_sys::set_world(w)
+  let owner = wt_test_owner(lrm_tmp_dir("sf-cmft-stale-ab"))
+  let key = "channel:c:cm:cmft:worker:ab"
+  let (runners, id, spec, _) = stale_test_runner(owner, key, "t-A")
+  owner.cmft.mount(key, [CmftMcpSpec::{ name: "cft", kind: "http", url: "https://comma.example/cft", headers: [] }], 1000L)
+  owner.cmft.servers[key]["cft"].settled = true
+  cmft_listed_empty(owner, key, owner.cmft.note_listed(key, ""))
+  debug_assert(!runs_as(runners, id, spec, "sig"), "A kept stale")
+  debug_assert(write_who(runners, id, 4242, spec, "sig").is_ok(), "A's written anew")
+  cmft_listed_empty(owner, key, owner.cmft.note_listed(key, ""))
+  debug_assert(runs_as(runners, id, spec, "sig"), "A not written again")
+  // B: a new process for the session (another runner, its own `.who`), the server still listed with none.
+  debug_assert(station_sys::write_file_mode(runners + "/" + id + ".json", "{\"runner\":4343,\"pid\":2147483645}".to_bytes(), 384, false), "B's runner file")
+  debug_assert(write_who(runners, id, 4343, spec, "sig").is_ok() && runs_as(runners, id, spec, "sig"), "B's own")
+  let _ = reopen_followed_slot(owner, key, id, "t-B")
+  cmft_listed_empty(owner, key, owner.cmft.note_listed(key, ""))
+  debug_assert(!runs_as(runners, id, spec, "sig") && runs_as(runners, id, spec, "sig", allow_stale=true), "B kept stale on its first list")
+}
+
+test "as the station stops, its servers let go before the hand-over is written: the reopen owed a server listed empty is said all the same, taken up, said again, and let go with its process" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("cmft-reopen-stop-order")
+  let run_dir = dir + "/run"
+  let runners_dir = run_dir + "/runners"
+  debug_assert(station_sys::mkdir_p(runners_dir), "mkdir runners")
+  let (engine, db) = clear_engine(dir)
+  let key = "chat:c1"
+  let rid = claude_runner(key)
+  // (a runner alive: this test's own process, never ended here)
+  let me = "{\"runner\":" + host_shim::pid().to_string() + "}"
+  debug_assert(station_sys::write_file_mode(runners_dir + "/" + rid + ".json", me.to_bytes(), 384, false), "seed runner file")
+  let owner = wt_test_owner(dir)
+  let _ = reopen_followed_slot(owner, key, rid, "t-1")
+  owner.cmft.mount(key, [CmftMcpSpec::{ name: "cft", kind: "http", url: "https://comma.example/cft", headers: [] }], 1000L)
+  owner.cmft.servers[key]["cft"].settled = true
+  cmft_listed_empty(owner, key, owner.cmft.note_listed(key, ""))
+  // The stop: its servers let go first, then the hand-over written.
+  owner.cmft.stop_all()
+  let said = handover_sessions(db, dir, owner, Map::new(), Map::new(), 700L)
+  let mut snap = base_codec::json_null()
+  for one in said { if field(one, "key") == key { snap = one } }
+  debug_assert(prop(snap, "stale") is Bool(true) && prop(snap, "restart") is Bool(true), "said stale: " + base_codec::json_stringify(snap))
+  debug_assert(write_handover_file(run_dir, said).is_ok(), "handover.json")
+  let (claimed, _) = claim_handover_file(run_dir)
+  debug_assert(claimed.reopen.contains(key), "read as owed")
+  claimed.settle()
+  // Taken up with its runner idle, then handed over again by that process: said again.
+  let next = wt_test_owner(dir)
+  next.leave_runner(rid, key, 60000L)
+  adopt_owed_reopens(next, runners_dir, claimed.reopen)
+  next.cmft.stop_all()
+  let again = handover_sessions(db, dir, next, Map::new(), Map::new(), 800L)
+  let mut snap2 = base_codec::json_null()
+  for one in again { if field(one, "key") == key { snap2 = one } }
+  debug_assert(prop(snap2, "stale") is Bool(true) && prop(snap2, "restart") is Bool(true), "said again: " + base_codec::json_stringify(snap2))
+  // Its process gone for good (not left for a turn): nothing owed any more.
+  let _ = reopen_followed_slot(next, key, rid, "t-2")
+  handle_warm_closed(next, key, "t-2", false)
+  debug_assert(!cmft_reopen_owed(next).contains(key), "let go with its process")
+  engine.close()
+}
+
+test "a CMFT session whose own servers could not be read, none mounted: no global managed tool listed for it, sync or async" (w : World) {
+  station_sys::set_world(w)
+  let dir = lrm_tmp_dir("sf-cmft-unreadable-list")
+  let db = cmft_iso_seed_db()
+  let owner = wt_test_owner(dir)
+  let key = "channel:c:cm-u:cmft:worker:ul"
+  let decl = fn(n : String) -> station_tools::ToolDecl { station_tools::ToolDecl::{ name: n, description: "", input_schema: base_codec::json_obj([]), outward: false } }
+  let exposed = fn() -> Array[station_tools::ToolDecl] { [decl("cft__reply"), decl("docs__search")] }
+  let names = fn(ds : Array[station_tools::ToolDecl]) -> String { let out : Array[String] = []; for d in ds { out.push(d.name) }; out.join(",") }
+  // (read: none of its own, every managed one listed)
+  debug_assert(!owner.cmft.hides_global_managed(key), "nothing unread")
+  debug_assert(names(cmft_managed_listed(owner.cmft, key, exposed)) == "cft__reply,docs__search", "all listed")
+  // (its session_mcp_json not read: let go idle before, so nothing mounted and nothing known to shadow)
+  debug_assert(db.run(
+    "INSERT INTO cloud_channel_sessions(chat_key,thread_key,outbound_mode,context_rev,system_instructions,session_mcp_json,meta_json,transport,connect_id,updated_at) VALUES(?1,'cmft:worker:ul','channel_outbound',1,'','not json','{}','connect','cm-u',100)",
+    [base_codec::json_str(key)],
+  ).is_ok(), "seed cc")
+  debug_assert(!cmft_hydrate_from_db(db, owner, key, 1000L) && owner.cmft.hides_global_managed(key) && owner.cmft.shadowed_servers(key).length() == 0, "unread, none mounted, none shadowed")
+  // (sync: `mcp_merged_decls` for `tools/list` and a `station_tool` with no name)
+  let asked : Array[Int] = [0]
+  debug_assert(cmft_managed_listed(owner.cmft, key, fn() { asked[0] = asked[0] + 1; exposed() }).length() == 0 && asked[0] == 0, "none listed, none asked for")
+  // (async: the list job `list_later` hands the wait pool)
+  let visible : Array[station_tools::ToolDecl] = [decl("chat_state")]
+  let seen : Map[String, Bool] = Map::new()
+  seen.set("chat_state", true)
+  mcp_list_job_merge(visible, seen, "", owner.cmft.hides_global_managed(key), owner.cmft.shadowed_servers(key), exposed)
+  debug_assert(names(visible) == "chat_state", "the list job adds none: " + names(visible))
+  mcp_list_job_merge(visible, seen, "", false, [], exposed)
+  debug_assert(names(visible) == "chat_state,cft__reply,docs__search", "one that can list them adds them: " + names(visible))
+  // (mounted again: its own shadow its name alone)
+  owner.cmft.mount(key, [CmftMcpSpec::{ name: "cft", kind: "http", url: "https://comma.example/mcp", headers: [] }], 2000L)
+  debug_assert(!owner.cmft.hides_global_managed(key), "mounted: read")
+  debug_assert(names(cmft_managed_listed(owner.cmft, key, exposed)) == "docs__search", "the global one of its own server's name left out")
+  owner.cmft.stop_all()
+  db.close()
+}

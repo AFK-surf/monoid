@@ -36,10 +36,19 @@ pub fn share_looks_unchecked_key(file : String) -> String {
 
 /// `setOrigin`'s looks' origin: still.fail's own app on the test channel takes them from the test channel's site.
 pub fn share_looks_origin(origin : String, test_channel : Bool) -> String {
-  if test_channel && origin == "https://app.still.fail" { "https://app.youdid.wtf" } else { origin }
+  if !test_channel {
+    origin
+  } else if origin == "https://app.still.fail" {
+    "https://app.youdid.wtf"
+  } else if origin == "https://app.monoid.build" {
+    // (monoid's test channel's site: its stable one, monoid.build, takes new files only with the stable release)
+    "https://app.monoid.zone"
+  } else {
+    origin
+  }
 }
 
-let g_share_looks_file : regex::Regex = ts_re("^[0-9]+/[a-z0-9.-]+\\.(gz|webp)$")
+let g_share_looks_file : regex::Regex = ts_re("^[0-9]+/[a-z0-9.-]+\\.(gz|webp|mp3)$")
 
 /// `shareLooksFile`: where still.fail's site keeps a file of the share card's looks; none for anything else.
 pub fn share_looks_file(file : String, looks_origin : String) -> Option[String] {
@@ -113,6 +122,9 @@ pub fn share_looks_want(file : String) -> Option[(Int64, String)] {
     "1/h2-group-sweets.webp" => Some((206224L, "7cd6f461c750eb19ab3a0311bdfc4f4abd5641e561db8db3575164dcbdf44e3b"))
     "1/h3-group-classroom.small.webp" => Some((11746L, "fe92b68fa43ef9d98332ff91fe6cc5ab0195fa9832d365d61581d4ea9f713ca4"))
     "1/h3-group-classroom.webp" => Some((148052L, "2b8f427b3e209fdf468e1e622348ec9d080df4bc23af6cc09e6e0318017a4eed"))
+    // (the recap's two tracks, which its scene plays)
+    "2026/christmas-recap-film.mp3" => Some((1429388L, "9525bdd3a3ec4d829173eba11f73d1c121eb863cefb07f16f875aa9260463b77"))
+    "2026/christmas-recap-year.mp3" => Some((399404L, "2037d5d8582e810503d3d95900ee4b0206838ce47c1f22e1368bef84d3a16ffe"))
     _ => None
   }
 }
@@ -184,5 +196,7 @@ pub fn share_looks_files() -> Array[String] {
     "1/h2-group-sweets.webp",
     "1/h3-group-classroom.small.webp",
     "1/h3-group-classroom.webp",
+    "2026/christmas-recap-film.mp3",
+    "2026/christmas-recap-year.mp3",
   ]
 }

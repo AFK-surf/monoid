@@ -80,4 +80,24 @@ func h264AsksForHighFirstThenFallsBack() {
     kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel, kVTProfileLevel_H264_Baseline_AutoLevel,
   ])
   #expect(ScreenView.profiles("h265") == [kVTProfileLevel_HEVC_Main_AutoLevel])
+  #expect(ScreenView.profiles("h265", full: true) == [ScreenView.hevcMain444, kVTProfileLevel_HEVC_Main_AutoLevel])
+}
+
+@Test
+func aWindowChangesGroupsOnlyWhenItCrossesToAnotherDisplay() {
+  let displays = [
+    DesktopDisplay(id: 1, name: "Main", bounds: CGRect(x: 0, y: 0, width: 1000, height: 800)),
+    DesktopDisplay(id: 2, name: "Left", bounds: CGRect(x: -800, y: 0, width: 800, height: 600)),
+  ]
+  func window(_ x: CGFloat) -> CGRect { CGRect(x: x, y: 50, width: 400, height: 300) }
+  #expect(DesktopDisplay.owner(of: window(-200), in: displays) == 1)
+  #expect(DesktopDisplay.owner(of: window(-201), in: displays) == 2)
+  #expect(DesktopDisplay.owner(of: window(2000), in: displays) == 1)
+  #expect(DesktopDisplay.owner(of: window(0), in: []) == nil)
+  let first = ScreenView.look([info(1, window(0))], own: own, shown: nil, frame: nil, seen: nil, displays: displays)
+  let moved = ScreenView.look([info(1, window(-50))], own: own, shown: nil, frame: nil, seen: first.seen, displays: displays)
+  #expect(!moved.ask)
+  let crossed = ScreenView.look([info(1, window(-300))], own: own, shown: nil, frame: nil, seen: first.seen, displays: displays)
+  #expect(crossed.ask)
+  #expect(crossed.seen.first?.displayID == 2)
 }

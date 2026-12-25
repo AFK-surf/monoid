@@ -1,0 +1,324 @@
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "store"
+
+extern "C" fn po_getenv(key : Ptr) -> Ptr = "getenv"
+extern "C" fn po_mkdtemp(template : Ptr) -> Ptr = "mkdtemp"
+extern "C" fn po_unlink(path : Ptr) -> Int = "unlink"
+extern "C" fn po_rmdir(path : Ptr) -> Int = "rmdir"
+
+fn po_field(j : base_codec::Json, name : String, v : base_codec::Json) -> base_codec::Json {
+  guard j is base_codec::Json::Obj(fields) else { panic("expected object") }
+  let out = fields.copy()
+  base_codec::json_obj_set(out, name, v)
+  base_codec::json_obj(out)
+}
+
+fn po_fixture() -> base_codec::Json {
+  let groups = []
+  for name in ["chatTabs", "failsGone", "filesTabs", "jobsSeen", "openChat", "previewSizes", "sidebars"] {
+    let entries = []
+    for i in 0..<200 {
+      let v = match name {
+        "chatTabs" => base_codec::json_obj([("tabs", base_codec::json_arr([ur_s("messages"), ur_s("files"), ur_s("jobs")])), ("at", base_codec::json_int(i))])
+        "jobsSeen" => base_codec::json_arr([ur_s("job-" + i.to_string()), ur_s("job-" + (i+1).to_string())])
+        "failsGone" => base_codec::json_arr([ur_s("fail-" + i.to_string())])
+        "filesTabs" => ur_s("files")
+        "openChat" => ur_s("chat-" + i.to_string())
+        "previewSizes" => ur_s("640x480")
+        _ => ur_s("280")
+      }
+      entries.push(("workspace-main-thread-room-" + (1000+i).to_string(), v))
+    }
+    groups.push((name, base_codec::json_obj(entries)))
+  }
+  base_codec::json_obj(groups)
+}
+
+fn po_read(db : sql::Sql, name : String) -> Option[String] { ur_ok(store::get_account_doc(db, name)) }
+
+test "prefs_overlay small, explicit null, revert, compaction and foreign writes" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("prefs-func")
+  let db = ur_ok(store::open_account_db(sh.sh, "prefs-func")).db
+  let small = base_codec::json_obj([("appearance", ur_s("light"))])
+  ur_ok(store::put_device_prefs_doc(db, small))
+  must(po_read(db, "prefs:overlay").is_none(), "small prefs")
+  let base = po_fixture()
+  ur_ok(store::put_device_prefs_doc(db, base))
+  let raw = po_read(db, "prefs")
+  let nullable = po_field(base, "openChat", base_codec::json_obj([("ws", base_codec::Json::Null)]))
+  ur_ok(store::put_device_prefs_doc(db, nullable))
+  must(po_read(db, "prefs") == raw && po_read(db, "prefs:overlay").is_some(), "base untouched")
+  db.invalidate_caches()
+  must(base_codec::json_eq(ur_ok(store::get_device_prefs(db)), nullable), "explicit null")
+  let b = sql::Burst::new(db)
+  let gen = db.table_generation("account_doc")
+  ur_ok(store::put_device_prefs_doc_in_burst(b, po_field(nullable, "sendKey", ur_s("enter"))))
+  must(db.table_generation("account_doc") == gen + 1L, "one write")
+  b.rollback()
+  must(base_codec::json_eq(ur_ok(store::get_device_prefs(db)), nullable), "rollback")
+  ur_ok(store::put_device_prefs_doc(db, base))
+  must(po_read(db, "prefs:overlay").is_none(), "reverted")
+  let before = sh.ran.length()
+  ur_ok(store::put_device_prefs_doc(db, base))
+  must(sh.ran.length() == before, "no SQL for repeated revert")
+  ur_ok(store::put_device_prefs_doc(db, nullable))
+  let large = po_field(base, "extra", base)
+  ur_ok(store::put_device_prefs_doc(db, large))
+  must(po_read(db, "prefs:overlay").is_none() && po_read(db, "prefs") == Some(base_codec::json_stringify(large)), "compacted")
+  ur_ok(store::put_device_prefs_doc(db, po_field(large, "appearance", ur_s("dark"))))
+  let _ = ur_changes(db, store::sql_account_doc_put(), [ur_s("prefs"), ur_s(raw.unwrap_or("")), base_codec::Json::Null])
+  db.invalidate_caches()
+  must(base_codec::json_eq(ur_ok(store::get_device_prefs(db)), base), "foreign base")
+  db.close()
+  sh.dispose()
+}
+
+struct PrefsWriteMeter {
+  mut primary : Int
+  mut overlay : Int
+  mut bytes : Int
+}
+
+fn po_metered(sh : SqliteShell, meter : PrefsWriteMeter) -> shell::Shell {
+  shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op, args) {
+      if op == "sql.run" && base_codec::json_get(args, "sql") is Some(base_codec::Json::Str(stmt)) && stmt == store::sql_account_doc_put() {
+        guard base_codec::json_get(args, "params") is Some(base_codec::Json::Arr(ps)) else { panic("missing bindings") }
+        let key = sql::col_text(ps, 0)
+        if key == "prefs" { meter.primary += 1 } else if key == "prefs:overlay" { meter.overlay += 1 }
+        for param in ps { if param is base_codec::Json::Str(text) { meter.bytes += text.to_bytes().length() } }
+      }
+      sh.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+}
+
+fn po_patch(i : Int) -> base_codec::Json {
+  let k = "a-new-chat-" + i.to_string()
+  let field = match i % 6 {
+    0 => ("chatTabs", base_codec::json_obj([(k, base_codec::json_obj([("tabs", base_codec::json_arr([ur_s("files")]))]))]))
+    1 => ("sidebars", base_codec::json_obj([(k, ur_s("320"))]))
+    2 => ("accent", ur_s(if i % 12 == 2 { "blue" } else { "pink" }))
+    3 => ("previewSizes", base_codec::json_obj([(k, ur_s("720x480"))]))
+    4 => ("appearance", ur_s(if i % 12 == 4 { "dark" } else { "light" }))
+    _ => ("sendKey", if i % 12 == 5 { ur_s("mod") } else { base_codec::Json::Null })
+  }
+  base_codec::json_obj([field])
+}
+
+fn po_saved(r : Result[base_codec::Json, String]) -> base_codec::Json {
+  match r { Ok(doc) => doc; Err(e) => panic(e) }
+}
+
+test "prefs_overlay sorted set_device_prefs inserts first keys without writing the primary" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  let meter = PrefsWriteMeter::{ primary: 0, overlay: 0, bytes: 0 }
+  sh.seed_empty_account("prefs-sorted")
+  let db = ur_ok(store::open_account_db(po_metered(sh, meter), "prefs-sorted")).db
+  let base = po_fixture()
+  let raw = base_codec::json_stringify(base)
+  must(raw.to_bytes().length() >= 65536 && raw.to_bytes().length() < 73728, "about 68 KB")
+  ur_ok(store::put_device_prefs_doc(db, base))
+  meter.primary = 0
+  let mut saved = base
+  for i in [0, 2] { saved = po_saved(store::set_device_prefs(db, po_patch(i), false, 1000L)) }
+  let text = po_read(db, "prefs:overlay").unwrap_or("")
+  must(meter.primary == 0 && meter.overlay == 2 && po_read(db, "prefs") == Some(raw), "both inserts used only the overlay")
+  must(text.contains("\"o\"") && text.to_bytes().length() < 1024, "bounded key-order marker")
+  let ov = match base_codec::json_parse(text) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("missing overlay") }
+  guard base_codec::json_get(ov, "o") is Some(base_codec::Json::Arr(scopes)) && scopes.length() == 2 else { panic("expected two sorted scopes") }
+  mob_say("prefs_overlay sorted inserts base_bytes=" + raw.to_bytes().length().to_string() + " overlay_bytes=" + text.to_bytes().length().to_string() + " primary_writes=" + meter.primary.to_string() + " scopes=" + base_codec::json_stringify(base_codec::json_arr(scopes)))
+  for invalid in [ur_s("chatTabs"), base_codec::json_arr([ur_s(""), base_codec::json_int(1)]), base_codec::json_arr([ur_s("unknown")])] {
+    ur_ok(store::put_account_doc(db, "prefs:overlay", base_codec::json_stringify(po_field(ov, "o", invalid))))
+    must(base_codec::json_eq(ur_ok(store::get_device_prefs(db)), base), "reject malformed order marker")
+  }
+  ur_ok(store::put_account_doc(db, "prefs:overlay", text))
+  let verify = fn(handle : sql::Sql) {
+    let found = ur_ok(store::get_device_prefs(handle))
+    must(base_codec::json_eq(saved, found) && base_codec::json_stringify(saved) == base_codec::json_stringify(found), "sorted values and bytes")
+  }
+  db.invalidate_caches()
+  verify(db)
+  db.close()
+  let reopened = ur_ok(store::open_account_db(sh.sh, "prefs-sorted")).db
+  verify(reopened)
+  reopened.close()
+  sh.dispose()
+}
+
+test "prefs_overlay sorts a changed key order even with no value edits" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("prefs-order-only")
+  let db = ur_ok(store::open_account_db(sh.sh, "prefs-order-only")).db
+  let first = ("b", ur_s("one"))
+  let second = ("a", ur_s("two"))
+  let base = po_field(po_fixture(), "sidebars", base_codec::json_obj([first, second]))
+  let next = po_field(base, "sidebars", base_codec::json_obj([second, first]))
+  ur_ok(store::put_device_prefs_doc(db, base))
+  ur_ok(store::put_device_prefs_doc(db, next))
+  let text = po_read(db, "prefs:overlay").unwrap_or("")
+  must(text.contains("\"m\":{\"sidebars\":{}}") && text.contains("\"o\":[\"sidebars\"]"), "only the map order changed")
+  db.invalidate_caches()
+  must(base_codec::json_eq(ur_ok(store::get_device_prefs(db)), next), "restored sorted order")
+  guard base is base_codec::Json::Obj(fields) else { panic("expected object") }
+  let pairs = fields.copy()
+  pairs.push(first)
+  pairs.push(first)
+  let doc = base_codec::json_obj(pairs)
+  ur_ok(store::put_device_prefs_doc(db, doc))
+  must(po_read(db, "prefs:overlay").is_none() && po_read(db, "prefs") == Some(base_codec::json_stringify(doc)), "duplicate keys use a full write")
+  db.close()
+  sh.dispose()
+}
+
+test "prefs_overlay real WAL ABBA across twenty independent commits" {
+  let tmp = po_getenv("TMPDIR".as_cstr())
+  let root = if ptr_is_null(tmp) || cstr_to_str(tmp) == "" { "/tmp" } else { cstr_to_str(tmp) }
+  let template = (root + "/prefs-overlay-XXXXXX\u{0}").to_bytes()
+  let template = if ptr_is_null(po_mkdtemp(bytes_data_ptr(template))) {
+    let fallback = "/tmp/prefs-overlay-XXXXXX\u{0}".to_bytes()
+    if ptr_is_null(po_mkdtemp(bytes_data_ptr(fallback))) { panic("mkdtemp") }
+    fallback
+  } else { template }
+  let dir = bytes_from_ptr(bytes_data_ptr(template), template.length()-1).to_string()
+  let sh = SqliteShell::new(effect::Runtime::new())
+  let base = po_fixture()
+  let frames = []
+  let results = []
+  for arm in ["A1", "B1", "B2", "A2"] {
+    let path = dir + "/" + arm
+    seed_empty_account_file(path)
+    sh.keep_wal_file(arm, path)
+    let meter = PrefsWriteMeter::{ primary: 0, overlay: 0, bytes: 0 }
+    let db = ur_ok(store::open_account_db(po_metered(sh, meter), arm)).db
+    must(ur_count(db, "PRAGMA page_size") == 4096, "4 KB pages")
+    ur_ok(store::put_device_prefs_doc(db, base))
+    let zero = ur_ok(db.all("PRAGMA wal_checkpoint(TRUNCATE)"))[0]
+    must(sql::col_int(zero, 0) == 0 && sql::col_int(zero, 1) == 0, "empty WAL")
+    let mut next = base
+    meter.primary = 0
+    meter.overlay = 0
+    meter.bytes = 0
+    let mut us = 0L
+    for i in 0..<20 {
+      let patch = po_patch(i)
+      let now = (1000+i).to_int64()
+      let began = store::md_now_us()
+      if i == 9 || i == 15 {
+        let ws = base_codec::json_get(next, "openChat").unwrap_or(base)
+        next = po_field(next, "openChat", po_field(ws, "workspace-main-thread-room-1010", ur_s("chat-" + i.to_string())))
+        if arm.starts_with("B") {
+          let burst = sql::Burst::new(db)
+          ur_ok(store::put_device_prefs_doc_in_burst(burst, next))
+          ur_ok(burst.commit())
+        }
+      } else if arm.starts_with("B") {
+        next = po_saved(store::set_device_prefs(db, patch, false, now))
+      } else {
+        next = po_saved(store::apply_prefs_patch(ur_ok(store::get_device_prefs(db)), patch, false, now))
+      }
+      if arm.starts_with("A") { ur_ok(store::put_account_doc(db, "prefs", base_codec::json_stringify(next))) }
+      us += store::md_now_us() - began
+    }
+    let ck = ur_ok(db.all("PRAGMA wal_checkpoint(PASSIVE)"))[0]
+    let n = sql::col_int(ck, 1)
+    must(n > 0 && sql::col_int(ck, 0) == 0 && sql::col_int(ck, 2) == n, "checkpoint completed")
+    frames.push(n)
+    mob_say("prefs_overlay " + arm + " frames=" + n.to_string() + " wal_bytes=" + (4120*n).to_string() + " bound_bytes=" + meter.bytes.to_string() + " primary_writes=" + meter.primary.to_string() + " us=" + us.to_string())
+    must(meter.primary + meter.overlay == 20, "one account_doc write per commit")
+    must(meter.primary == (if arm.starts_with("A") { 20 } else { 0 }), "primary writes")
+    db.close()
+    let reopened = ur_ok(store::open_account_db(sh.sh, arm)).db
+    let found = ur_ok(store::get_device_prefs(reopened))
+    must(base_codec::json_eq(next, found), "reopened document")
+    results.push(base_codec::json_stringify(found))
+    reopened.close()
+  }
+  sh.dispose()
+  for arm in ["A1","B1","B2","A2"] { let _ = po_unlink((dir + "/" + arm).as_cstr()) }
+  must(po_rmdir(dir.as_cstr()) == 0, "removed WAL directory")
+  must(results[0] == results[1] && results[1] == results[2] && results[2] == results[3], "ABBA bytes")
+  must(frames[1]*10 <= frames[0] && frames[2]*10 <= frames[3], "90% fewer physical frames")
+}
+
+test "prefs_overlay device startup sync clears an overlay after restoring original bytes" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  let base = po_fixture()
+  sh.seed_empty_account("prefs-restore")
+  let db = ur_ok(store::open_account_db(sh.sh, "prefs-restore")).db
+  ur_ok(store::put_device_prefs_doc(db, base))
+  ur_ok(store::put_device_prefs_doc(db, po_field(base, "appearance", ur_s("dark"))))
+  must(po_read(db, "prefs:overlay").is_some(), "overlay persisted")
+  db.close()
+
+  let legacy = ur_ok(store::open_account_db(sh.sh, "prefs-restore")).db
+  for doc in [po_field(base, "appearance", ur_s("light")), base] {
+    let _ = ur_changes(legacy, store::sql_account_doc_put(), [ur_s("prefs"), ur_s(base_codec::json_stringify(doc)), base_codec::Json::Null])
+    must(ur_count(legacy, "SELECT changes()") == 1, "legacy write changed the primary")
+  }
+  legacy.close()
+
+  let reopened = ur_ok(store::open_account_db(sh.sh, "prefs-restore")).db
+  ur_ok(store::put_device_prefs_doc(reopened, base))
+  must(po_read(reopened, "prefs:overlay").is_none(), "host prefs cleared the overlay")
+  let found = ur_ok(store::get_device_prefs(reopened))
+  reopened.close()
+  sh.dispose()
+  must(base_codec::json_eq(found, base), "old overlay resurrected after legacy restore")
+}
+
+test "prefs_overlay map edits, malformed overlay, ratio cap and compacting rollback" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("prefs-shapes")
+  let db = ur_ok(store::open_account_db(sh.sh, "prefs-shapes")).db
+  let pad = StringBuilder::new()
+  for _ in 0..<5000 { pad.write_string("x") }
+  let base = base_codec::json_obj([
+    ("pad", ur_s(pad.to_string())), ("appearance", ur_s("light")),
+    ("chatTabs", base_codec::json_obj([("a", ur_s("first")), ("b", ur_s("old"))])),
+    ("sendKey", ur_s("enter")),
+  ])
+  ur_ok(store::put_device_prefs_doc(db, base))
+  let changed = base_codec::json_obj([
+    ("pad", ur_s(pad.to_string())), ("appearance", ur_s("dark")),
+    ("chatTabs", base_codec::json_obj([("b", ur_s("new")), ("c", ur_s("third"))])),
+    ("added", base_codec::json_bool(true)),
+  ])
+  ur_ok(store::put_device_prefs_doc(db, changed))
+  let saved = po_read(db, "prefs:overlay").unwrap_or("")
+  must(saved.contains("\"m\"") && saved.contains("\"d\"") && saved.contains("\"s\""), "all three edit kinds")
+  db.invalidate_caches()
+  must(base_codec::json_eq(ur_ok(store::get_device_prefs(db)), changed), "top and child key order")
+  let h = match base_codec::json_parse(saved) {
+    base_codec::JsonParseResult::Ok(ov) => base_codec::json_get(ov, "h").unwrap_or(base_codec::Json::Null)
+    _ => panic("overlay JSON")
+  }
+  for bad in ["{", base_codec::json_stringify(base_codec::json_obj([("h", h), ("s", base_codec::json_arr([]))]))] {
+    ur_ok(store::put_account_doc(db, "prefs:overlay", bad))
+    must(base_codec::json_eq(ur_ok(store::get_device_prefs(db)), base), "ignore invalid overlay")
+  }
+  ur_ok(store::put_account_doc(db, "prefs:overlay", saved))
+  let mid = StringBuilder::new()
+  for _ in 0..<1500 { mid.write_string("y") }
+  let compact = po_field(changed, "added", ur_s(mid.to_string()))
+  let b = sql::Burst::new(db)
+  ur_ok(store::put_device_prefs_doc_in_burst(b, compact))
+  must(po_read(db, "prefs") == Some(base_codec::json_stringify(compact)) && po_read(db, "prefs:overlay").is_none(), "quarter-base cap")
+  b.rollback()
+  must(base_codec::json_eq(ur_ok(store::get_device_prefs(db)), changed), "old overlay restored")
+  ur_ok(store::put_device_prefs_doc(db, base))
+  must(po_read(db, "prefs:overlay").is_none() && po_read(db, "prefs") == Some(base_codec::json_stringify(base)), "old base restored")
+  let reordered = base_codec::json_obj([("first", ur_s("new")), ("pad", ur_s(pad.to_string()))])
+  ur_ok(store::put_device_prefs_doc(db, reordered))
+  db.invalidate_caches()
+  must(base_codec::json_eq(ur_ok(store::get_device_prefs(db)), reordered), "new first key retains its position")
+  db.close()
+  sh.dispose()
+}

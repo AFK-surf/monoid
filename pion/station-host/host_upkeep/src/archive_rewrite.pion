@@ -14,7 +14,7 @@ struct ArchiveMove {
 
 struct ArchiveTransfers {
   moves : Map[String,ArchiveMove]
-  members : Array[String]
+  members : Map[String,Bool]
   files : Map[String,station_replica::CloudAttachment]
   kept : Map[String,String]
   attachments : Array[station_replica::CloudAttachment]
@@ -79,7 +79,7 @@ fn ArchiveTransfers::update(self : ArchiveTransfers,data : base_codec::Json) -> 
   Ok(())
 }
 
-fn retained_row(line : String, removed : Array[String], threads : Array[Int64], anchor : String,
+fn retained_row(line : String, removed : Map[String,Bool], threads : Map[Int64,Bool], anchor : String,
   uploads : ArchiveTransfers) -> Result[Option[Bytes],String] {
   let row = match base_codec::json_parse(line) { Ok(v) => v; Err(e) => return Err(e) }
   let table = station_common::json_str_field(row,"t").unwrap_or("")
@@ -119,7 +119,7 @@ fn CloudArchive::with_archive_chat(self : CloudArchive,cat : Catalog,m : station
   let _ = station_sys::mkdir_p(dir)
   let real = match station_sys::realpath(dir) { Some(r) => r; None => return Err("Cannot create archive scratch directory") }
   let name = "cloud-prune-"+station_sys::random_hex(16)?+".jsonl"
-  let src = CloudSource::{ client:cat.client,key:cat.key,manifest:m,origin:cat.origin,catalog:Some(cat),reopened:false,replay_owners:[] }
+  let src = CloudSource::{ client:cat.client,sink:cat.sink,key:cat.key,manifest:m,origin:cat.origin,catalog:Some(cat),reopened:false,replay_owners:[] }
   let result = match cloud_chat_to(src,cat.ctx(station_replica::cloud_chat_logical(m.archive_id)),CLOUD_RANGE_BYTES,real,name) {
     Ok(_) => use_chat(real+"/"+name)
     Err(e) => Err(e)
@@ -130,33 +130,36 @@ fn CloudArchive::with_archive_chat(self : CloudArchive,cat : Catalog,m : station
 
 fn CloudArchive::rewrite(self : CloudArchive,db : sql_db::Db,cat : Catalog,m : station_replica::CloudManifest,
   jobs : Array[station_store::CloudDeleteItem],tags : Array[String],path : String,local_anchor : String) -> Result[Option[station_replica::CloudManifest],String] {
-  let removed : Array[String] = []
-  let threads : Array[Int64] = []
+  let removed : Map[String,Bool] = Map::new()
+  let threads : Map[Int64,Bool] = Map::new()
+  let removed_threads : Array[Int64] = []
   for job in jobs {
-    removed.push(job.session_key)
-    for t in job.removed_threads { threads.push(t) }
+    removed.set(job.session_key,true)
+    for t in job.removed_threads { threads.set(t,true); removed_threads.push(t) }
   }
   let members : Array[String] = []
+  let member_set : Map[String,Bool] = Map::new()
   let kept_tags : Array[String] = []
   for i in 0..<m.members.length() {
     if removed.contains(m.members[i]) { continue }
     members.push(m.members[i])
+    member_set.set(m.members[i],true)
     kept_tags.push(tags[i])
   }
   if members.length()==0 { return Ok(None) }
   let mut anchor = ""
-  for job in jobs { if members.contains(job.survivor) { anchor=job.survivor; break } }
+  for job in jobs { if member_set.contains(job.survivor) { anchor=job.survivor; break } }
   // An earlier deletion can run after the next anchor has also gone.
   if anchor=="" {
-    anchor=if members.contains(local_anchor) { local_anchor } else if members.contains(m.conversation_key) { m.conversation_key } else { members[0] }
+    anchor=if member_set.contains(local_anchor) { local_anchor } else if member_set.contains(m.conversation_key) { m.conversation_key } else { members[0] }
   }
   let keep : Array[Int64] = []
   for tid in m.threads { if !threads.contains(tid) { keep.push(tid) } }
   let max_n = station_store::parse_max_n(base_codec::json_stringify(m.max_entry_n_json))
-  for tid in threads { let _ = max_n.remove(tid.to_string()) }
+  for tid in removed_threads { let _ = max_n.remove(tid.to_string()) }
   let attachments : Array[station_replica::CloudAttachment] = []
   let transcripts : Array[station_replica::CloudTranscript] = []
-  let uploads = ArchiveTransfers::{ moves:Map::new(),members:members,files:Map::new(),kept:Map::new(),attachments:attachments }
+  let uploads = ArchiveTransfers::{ moves:Map::new(),members:member_set,files:Map::new(),kept:Map::new(),attachments:attachments }
   for job in jobs {
     for t in job.transfers {
       uploads.moves.set(t.thread.to_string()+":"+t.from,ArchiveMove::{source:job.session_key,transfer:t})
@@ -165,7 +168,7 @@ fn CloudArchive::rewrite(self : CloudArchive,db : sql_db::Db,cat : Catalog,m : s
   for a in m.attachments {
     let key = transfer_id(a.session,a.name)
     uploads.files.set(key,a)
-    if members.contains(a.session) {
+    if member_set.contains(a.session) {
       uploads.kept.set(key,a.sha256)
       attachments.push(a)
     }

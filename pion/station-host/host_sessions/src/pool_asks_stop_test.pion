@@ -1,0 +1,190 @@
+// A wait pool's job that waits for another thread's answer (the mover's, the shares', the updates', the memory's, the
+// process watch's) ends as the station stops, those threads being stopped only once the pool's have ended: the person who
+// asked is told, and what comes late is left to nobody.
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "station_sys"
+
+// The mover, none of its threads running: what is asked of it stays in `asks`.
+fn pas_mover() -> MoveHandle { MoveHandle::new_inert(csl_dir("pool-asks")) }
+
+fn pas_move(h : MoveHandle, inbox : host_mesh::PlaneInbox, method : String, path : String) -> Job {
+  MoveAsked(MemberMove::{ moves: h, ask: move_ask(inbox, 7L, path, method=method, body="{}"), path: path, query: "" })
+}
+
+fn pas_box() -> host_runtime::Mailbox[Request] {
+  let r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  match r { Ok(b) => b; Err(e) => panic(e) }
+}
+
+// What member 7 was told: its status and its body (None: nothing within `ms`).
+fn pas_told(inbox : host_mesh::PlaneInbox, ms : Int64) -> Option[(Int, String)] {
+  match inbox.input.recv_timeout(ms) {
+    Ok(Some(host_mesh::PlaneMessage::Told(_, status, _, body))) => Some((status, body))
+    _ => None
+  }
+}
+
+// `job` on a pool of one thread, the pool stopped once `asked` says the other thread has it, then what the member was told
+// before `late` lets the other thread answer.
+fn pas_stopped(w : World, inbox : host_mesh::PlaneInbox, job : Job, asked : () -> Unit, late : () -> Unit) -> Option[(Int, String)] {
+  let pool = WaitPool::new(1, 4)
+  let mut told : Option[(Int, String)] = None
+  scope(w, fn(s : Scope) -> Unit {
+    pool.start(w, s, None)
+    if !pool.submit(move job) { panic("not taken") }
+    asked()
+    pool.stop()
+    told = pas_told(inbox, 3000L)
+    late()
+  })
+  told
+}
+
+test "pool-asks-stop: a move's request the mover does not answer ends as the station stops, and the late answer is nobody's" (w : World) {
+  station_sys::set_world(w)
+  let wrong : Array[String] = []
+  for c in [("GET", "/moved"), ("GET", "/move"), ("GET", "/move/size"), ("GET", "/retire/preview"), ("POST", "/move"), ("POST", "/move/back"), ("POST", "/move/pause"), ("POST", "/move/resume"), ("POST", "/move/stop"), ("POST", "/retire"), ("POST", "/connects/takeover"), ("POST", "/connects/drain")] {
+    let (method, path) = c
+    let h = pas_mover()
+    let inbox = host_mesh::PlaneInbox::new()
+    let held : Array[host_http::Pending] = []
+    let told = pas_stopped(w, inbox, pas_move(h, inbox, method, path), fn() -> Unit {
+      match h.asks.recv() {
+        Some(MoveAsk::List(_, _, done)) => held.push(done)
+        Some(Page(_, _, done)) => held.push(done)
+        Some(MoveAsk::Size(_, _, done)) => held.push(done)
+        Some(Start(_, _, _, _, done)) => held.push(done)
+        Some(MoveAsk::Pause(_, _, _, done)) => held.push(done)
+        Some(MoveAsk::Stop(_, _, _, done)) => held.push(done)
+        Some(MoveAsk::Retire(_, _, done)) => held.push(done)
+        Some(MoveAsk::Takeover(_, _, _, done)) => held.push(done)
+        Some(MoveAsk::Drain(_, _, done)) => held.push(done)
+        _ => panic("another ask")
+      }
+    }, fn() -> Unit { for d in held { let _ = d.send(reply(200, "{\"late\":true}")) } })
+    match told {
+      Some((503, b)) if b.contains(if method == "GET" { "\"station.refused.station.stopping\"" } else { "\"station.refused.station.stoppingUnsure\"" }) => ()
+      Some((s, b)) => wrong.push(method + " " + path + " was answered " + s.to_string() + " " + b)
+      None => wrong.push(method + " " + path + " still waited for the mover")
+    }
+    if told.is_some() && pas_told(inbox, 0L).is_some() { wrong.push(method + " " + path + " was answered twice") }
+  }
+  if wrong.length() > 0 { panic(wrong.join("\n")) }
+}
+
+test "pool-asks-stop: a request is told as soon as the stop begins, one taken after that is handed to nobody, and an answer that is there is given" (w : World) {
+  station_sys::set_world(w)
+  let h = pas_mover()
+  let inbox = host_mesh::PlaneInbox::new()
+  let leaving = host_runtime::CancelToken::new()
+  let pool = WaitPool::new(1, 4, leaving=leaving)
+  scope(w, fn(s : Scope) -> Unit {
+    pool.start(w, s, None)
+    if !pool.submit(pas_move(h, inbox, "POST", "/move/pause")) { panic("not taken") }
+    match h.asks.recv() { Some(MoveAsk::Pause(_, _, _, done)) => { let _ = done.send(reply(200, "{\"ok\":true}")) }; _ => panic("another ask") }
+    if pas_told(inbox, 10000L) != Some((200, "{\"ok\":true}")) { panic("the mover's answer was changed") }
+    if !pool.submit(pas_move(h, inbox, "POST", "/move/stop")) { panic("not taken") }
+    let _ = h.asks.recv()
+    // (the pool itself goes on, the mesh with it)
+    host_runtime::cancel(leaving)
+    if !(pas_told(inbox, 3000L) is Some((503, b)) && b.contains("station.stoppingUnsure")) { panic("not told as the stop began") }
+    if !pool.submit(pas_move(h, inbox, "POST", "/move")) { panic("not taken") }
+    if !(pas_told(inbox, 3000L) is Some((503, b)) && b.contains("\"station.refused.station.stopping\"")) { panic("one taken after the stop") }
+    if h.asks.try_recv().is_ok() { panic("handed on after the stop") }
+    pool.stop()
+  })
+}
+
+test "pool-asks-stop: a change of the updates they do not answer ends as the station stops" (w : World) {
+  station_sys::set_world(w)
+  let dir = csl_dir("pool-asks-updates")
+  let door = host_upkeep::UpdatesDoor::new()
+  let inbox = host_mesh::PlaneInbox::new()
+  let held : Array[Channel[Result[Unit, (Int, String, Option[String])]]] = []
+  let job = OpsAsked(OpsJob::{
+    ask: move_ask(inbox, 7L, "/updates/station"), data: dir, names: [], stop: host_runtime::CancelToken::new(),
+    work: UpdatesAsked(door, "/updates/station", pas_box()),
+  })
+  let told = pas_stopped(w, inbox, job, fn() -> Unit {
+    match door.recv(10000L) { Ok(Some(host_upkeep::UpdatesAsk::UpdateOne(_, _, _, _, r))) => held.push(r); _ => panic("another ask") }
+  }, fn() -> Unit { for r in held { let _ = r.send(Ok(())) } })
+  door.stop()
+  if !(told is Some((503, b)) && b.contains("station.stoppingUnsure")) { panic("still waited for the updates") }
+}
+
+test "pool-asks-stop: a chat's sharing with another workspace its actor does not answer ends as the station stops" (w : World) {
+  station_sys::set_world(w)
+  let x = XshareHandle::{
+    input: Channel::new(4), peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(1), roster_latch: host_mesh::RosterLatch::new(),
+    roster_pending: AtomicInt::new(0), listed: Mutex::new(Map::new()),
+  }
+  let inbox = host_mesh::PlaneInbox::new()
+  let viewer = XViewer::{ sub: "acct-lin", email: "lin@example.com", role: "owner", workspace: "ws1", home: true }
+  let told = pas_stopped(w, inbox, XshareAsked(x, XPage::XTrustHost(viewer, "{}"), move_ask(inbox, 7L, "/xshare/hosts", method="PUT")), fn() -> Unit {
+    match x.input.recv() { Some(XPageAsk(_, _)) => (); _ => panic("another ask") }
+  }, fn() -> Unit { () })
+  if !(told is Some((503, b)) && b.contains("station.stoppingUnsure")) { panic("still waited for the shares") }
+}
+
+// A station that borrows account `cc-b` of station `st-b`, which answers its status only once `late` says so, or after
+// 3 s; `asked` told as it is asked.
+fn pas_borrower(w : World, s : Scope, asked : Channel[Bool], late : Channel[Bool]) -> (String, host_upkeep::ShareHandle, host_mesh::PlaneInbox) {
+  let dir = csl_dir("pool-asks-share")
+  let put = fn(name : String, text : String) -> Unit { if !station_sys::write_file_atomic(dir + "/" + name, text.to_bytes(), mode=384) { panic("write " + name) } }
+  if !station_sys::mkdir_p(dir + "/share") || !station_sys::mkdir_p(dir + "/homes/cc-b") { panic("mkdir") }
+  put("cloud.json", "{\"token\":\"t\",\"origin\":\"https://still.fail\",\"station\":\"st-a\",\"workspace\":\"ws1\"}")
+  put("config.json", "{\"profiles\":[{\"id\":\"cc-b\",\"runtime\":\"claude\",\"home\":\"homes/cc-b\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"borrowed\":true,\"host\":\"st-b\",\"id\":\"sh-1\",\"workspaces\":[\"ws1\"]}}]}")
+  put("share/state.json", "{\"borrowed\":{\"sh-1\":{\"host\":\"st-b\",\"workspace\":\"ws1\"}}}")
+  let plane = host_mesh::PlaneInbox::new()
+  let ready : Channel[Bool] = Channel::new(1)
+  spawn(s, fn() -> Unit {
+    let ok = fn(raw : String) -> host_mesh::PeerAnswer { host_mesh::PeerAnswer::of(match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }, None) }
+    let mut said = false
+    while true {
+      match plane.input.recv() {
+        None => break
+        Some(host_mesh::PlaneMessage::Rosters(to)) => to.tell(Ok(ok("{\"current\":true,\"station\":\"st-a\",\"home\":\"ws1\",\"workspaces\":[{\"workspace\":\"ws1\",\"stations\":[\"st-a\",\"st-b\"]}]}")))
+        Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, to)) => {
+          if raw.contains("\"share.status\"") {
+            let _ = asked.send(true)
+            let _ = late.recv_timeout(3000L)
+          }
+          to.tell(Ok(ok("{\"ok\":true}")))
+          if raw.contains("\"share.version\"") && !said { said = true; let _ = ready.send(true) }
+        }
+        _ => ()
+      }
+    }
+  })
+  let share = host_upkeep::ShareHandle::start(w, s, dir, plane)
+  if ready.recv_timeout(10000L) != Ok(Some(true)) { panic("the shares never began") }
+  (dir, share, plane)
+}
+
+test "pool-asks-stop: a borrowed account's status its station does not answer ends as the station stops" (w : World) {
+  station_sys::set_world(w)
+  let asked : Channel[Bool] = Channel::new(4)
+  let late : Channel[Bool] = Channel::new(4)
+  let mut said = ""
+  scope(w, fn(s : Scope) -> Unit {
+    let (dir, share, plane) = pas_borrower(w, s, asked, late)
+    let box = pas_box()
+    let pool = WaitPool::new(1, 4)
+    scope(w, fn(inner : Scope) -> Unit {
+      pool.start(w, inner, None)
+      if !pool.submit(Profile(ProfileJob::{ work: AskHost("cc-b", true, 1L, 1L, false, "", LentRead::Host), data: dir, stop: host_runtime::CancelToken::new(), box: box, share: Some(share), ask: 1L })) { panic("not taken") }
+      let _ = asked.recv()
+      pool.stop()
+    })
+    said = match box.receive() { Some(Request::Profiled(HostSaid(_, _, _, text, why, _))) => text + "|" + why; _ => "nothing" }
+    let _ = late.send(true)
+    share.stop()
+    plane.input.close()
+  })
+  // (told as the host's failure it would be kept as the account's own)
+  if said != "nothing" { panic("told " + said) }
+}

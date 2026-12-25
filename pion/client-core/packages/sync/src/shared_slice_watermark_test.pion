@@ -1,0 +1,731 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+// #14640: a whole list read under the station's event head (`stillfail-event`) told a slice at a time, on real SQLite:
+// a frame it covers heard between its slices is held for it, never written under it (a row it wrote never goes back, a
+// row it has yet to write never skipped), so its validator and head stand; a later frame is told over it; a list cut
+// short reads again whole with nothing held lost. A burst rolled back leaves what reads are judged by as it was.
+
+fn ssw_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("shared_slice_watermark_test failed: " + msg) }
+}
+
+fn ssw_digest(db : sql::Sql, id : String) -> String {
+  let rows = mt_rows_p(db, "SELECT digest FROM shared_sidecar WHERE id = ?", [base_codec::json_str(id)])
+  if rows.length() == 0 { "" } else { sql::col_text(rows[0], 0) }
+}
+
+fn ssw_shared(id : String, row : base_codec::Json) -> wire::Event {
+  wire::Event::{ id: Some(id), name: "chat-shared", data: base_codec::json_stringify(row) }
+}
+
+fn ssw_removed(id : String, cid : String) -> wire::Event {
+  wire::Event::{ id: Some(id), name: "chat-shared-removed", data: "{\"id\":\"" + cid + "\"}" }
+}
+
+/// A list of `n` rows (`rev` 2 over a baseline at 1) read whole under head `abcd.100`; after its first slice `mode`
+/// happens: `covered` (an older `sh-0`, written, and `sh-39`, still to write, at .98/.99), `removed` (`sh-39` gone at
+/// .99), `newer` (`sh-39` at .101) or `abort` (covered, then the read cut short, then read again).
+fn ssw_run(mode : String) -> Unit {
+  let n = 40
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "ssw-" + mode)
+  let ev = core.events
+  let db = ev.db
+  let base : Array[base_codec::Json] = []
+  let truth : Array[base_codec::Json] = []
+  for i in 0..<n {
+    base.push(ses_shared_row(i, rev=1))
+    truth.push(ses_shared_row(i, rev=2))
+  }
+  b6c1_seed_baseline(ev, base)
+  let _ = pcb_ok(ev.db.flush_soon())
+  let tr = StationTransport::{
+    request_k: fn(m, p, _headers, _body, k) {
+      if m == "POST" && p == "/changed/shared" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 413, headers: [], body: "too large".to_bytes() }))
+      } else if m == "GET" && p == "/chats?shared=1" {
+        let body = base_codec::json_stringify(base_codec::json_arr(truth)).to_bytes()
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("etag", "fresh"), ("stillfail-event", "abcd.100")], body }))
+      } else {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "no".to_bytes() }))
+      }
+    },
+    stream_k: fn(_p, _h, _c, _k) -> Unit {},
+  }
+  let auth = AuthGenTracker::new()
+  let sy = SyncScheduler::new("ws", ev.station, ev, tr)
+  sy.set_cred_epoch_getter(fn() -> Int64 { 1L })
+  sy.set_account_epoch_getter(fn() -> Int64 { 1L })
+  sy.set_auth_tracker(auth)
+  let answers : Array[effect::Exit[Int]] = []
+  let read = fn() -> Unit {
+    let _ = rt.fork_quiet_named("ssw-list", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      sy.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
+        answers.push(ex)
+        done(effect::Exit::Succeeded(()))
+      }, allow_cred_retry=false)
+    })
+  }
+  read()
+  let told = [false]
+  let _ = rt.run_ready_while(fn() -> Bool {
+    // (after the first slice: sh-0 written, sh-39 not yet)
+    if !told[0] && ev.woke.shared_slice_touched is Some(_) && ssw_digest(db, "sh-0") == "dig-0-2" && ssw_digest(db, "sh-39") == "dig-39-1" {
+      told[0] = true
+      let frames = match mode {
+        "covered" | "abort" => [ssw_shared("abcd.98", ses_shared_row(0, rev=5)), ssw_shared("abcd.99", ses_shared_row(39, rev=5))]
+        "removed" => [ssw_removed("abcd.99", "sh-39")]
+        _ => [ssw_shared("abcd.101", ses_shared_row(39, rev=3))]
+      }
+      let _ = pcb_ok(ev.apply_sse_batch(frames))
+      if mode == "abort" { ev.shared_epoch += 1L }
+    }
+    true
+  })
+  ssw_must(told[0], mode + ": frames told between slices")
+  ssw_must(answers.length() == 1, mode + ": settled once")
+  match mode {
+    "newer" => {
+      ssw_must(answers[0] is effect::Exit::Succeeded(_), "newer: completed")
+      ssw_must(ssw_digest(db, "sh-39") == "dig-39-3" && ssw_digest(db, "sh-0") == "dig-0-2", "newer: the later frame over the list")
+      ssw_must(ev.read_sync_tag("shared").is_none(), "newer: no validator over it")
+    }
+    "abort" => {
+      ssw_must(answers[0] is effect::Exit::Failed(_), "abort: cut short")
+      ssw_must(ssw_digest(db, "sh-0") == "dig-0-2" && ssw_digest(db, "sh-39") != "dig-39-5", "abort: a covered frame never written")
+      ssw_must(ev.read_sync_tag("shared").is_none(), "abort: no validator")
+      // (read again whole: what it says stands, the frames it covers held till then)
+      read()
+      let _ = rt.run_ready_while(fn() -> Bool { true })
+      ssw_must(answers.length() == 2 && answers[1] is effect::Exit::Succeeded(_), "abort: read again")
+      for i in 0..<n { ssw_must(ssw_digest(db, "sh-" + i.to_string()) == "dig-" + i.to_string() + "-2", "abort: row " + i.to_string() + " as read again") }
+      ssw_must(ev.read_sync_tag("shared") is Some(("fresh", _)), "abort: validator once read again")
+    }
+    _ => {
+      ssw_must(answers[0] is effect::Exit::Succeeded(_), mode + ": completed")
+      for i in 0..<n { ssw_must(ssw_digest(db, "sh-" + i.to_string()) == "dig-" + i.to_string() + "-2", mode + ": row " + i.to_string() + " as the list says") }
+      ssw_must(ev.read_sync_tag("shared") is Some(("fresh", _)), mode + ": validator kept")
+      ssw_must(ev.shared_events.length() == 0, mode + ": what was held let go of once written")
+      ssw_must(ev.cursor.since() == Some("abcd.99"), mode + ": heard")
+      // (written: a frame it covers is not told, a later one is)
+      let _ = pcb_ok(ev.apply_sse_batch([ssw_shared("abcd.100", ses_shared_row(1, rev=7))]))
+      ssw_must(ssw_digest(db, "sh-1") == "dig-1-2", mode + ": a frame at its head not told after")
+      let _ = pcb_ok(ev.apply_sse_batch([ssw_shared("abcd.102", ses_shared_row(1, rev=8))]))
+      ssw_must(ssw_digest(db, "sh-1") == "dig-1-8", mode + ": a later frame told")
+    }
+  }
+  sh.dispose()
+}
+
+test "shared slice watermark: frames a list told a slice at a time covers are held for it, never written under it" {
+  ssw_run("covered")
+}
+
+test "shared slice watermark: a removal the list covers, heard between its slices, removes nothing it lists" {
+  ssw_run("removed")
+}
+
+test "shared slice watermark: a later frame heard between the slices is told over the list and its validator dropped" {
+  ssw_run("newer")
+}
+
+test "shared slice watermark: a list cut short with frames held for it reads again whole and loses none" {
+  ssw_run("abort")
+}
+
+test "shared slice watermark: a burst rolled back leaves what reads are judged by as it was" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "ssw-rollback")
+  let ev = core.events
+  let db = ev.db
+  b6c1_seed_baseline(ev, [ses_shared_row(0, rev=1), ses_shared_row(1, rev=1)])
+  mt_run(db, store::sql_sync_tag_put(), params=[base_codec::json_str(ev.station), base_codec::json_str("shared"), base_codec::json_str("t"), base_codec::json_str("s")])
+  let _ = pcb_ok(ev.db.flush_soon())
+  // (a read out, a slice under way: what a burst may change of both)
+  ev.shared_list_read = true
+  let touched : Map[String, Bool] = Map::new()
+  touched.set("sh-9", true)
+  ev.woke.shared_slice_touched = Some(touched)
+  let gen = ev.woke.shared_dirty_gen
+  // (the row written, the validator dropped after it: refused, the burst rolled back)
+  mt_run(db, "CREATE TEMP TRIGGER ssw_fail BEFORE DELETE ON sync_tag BEGIN SELECT RAISE(ABORT, 'ssw'); END")
+  let res = ev.apply_sse_batch([ssw_shared("abcd.5", ses_shared_row(0, rev=3)), ssw_removed("abcd.6", "sh-1")])
+  ssw_must(res is sql::SqlResult::Err(_), "the burst failed")
+  ssw_must(ev.woke.sse_event_id.is_none(), "no event's head left behind")
+  ssw_must(ev.woke.shared_dirty_gen == gen && ev.woke.shared_dirty_ids.length() == 0 && !ev.woke.shared_dirty_untracked, "nothing counted written")
+  ssw_must(touched.length() == 1 && touched.contains("sh-9"), "the slice's rows as they were")
+  ssw_must(ssw_digest(db, "sh-0") == "dig-0-1" && ssw_digest(db, "sh-1") == "dig-1-1", "nothing written")
+  sh.dispose()
+}
+
+/// A station answering the shared list as `truth` under head `abcd.100`, holding what `hold` names (`GET` / `POST`).
+struct SswRig {
+  rt : effect::Runtime
+  sh : sqlite_shell::SqliteShell
+  ev : StationEvents
+  sy : SyncScheduler
+  answers : Array[effect::Exit[Int]]
+  hold : Map[String, Bool]
+  held : Array[() -> Unit]
+  // "fail": the list refused (403); "whole": what changed of it too large (413), read whole
+  mode : Array[String]
+  // the head the station's answers say, the marks it answers and every request asked (`GET /chats?shared=1`)
+  head : Array[String]
+  marks_body : Array[String]
+  asked : Array[String]
+}
+
+fn SswRig::new(name : String, base : Array[base_codec::Json], truth : Array[base_codec::Json]) -> SswRig {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, name)
+  let ev = core.events
+  b6c1_seed_baseline(ev, base)
+  let _ = pcb_ok(ev.db.flush_soon())
+  let hold : Map[String, Bool] = Map::new()
+  let held : Array[() -> Unit] = []
+  let mode = ["ok"]
+  let head = ["abcd.100"]
+  let marks_body = ["{\"reads\":{},\"pins\":{},\"kept\":[],\"hidden\":[],\"muted\":[],\"dismissed\":[],\"selves\":[\"alice@example.com\"]}"]
+  let asked : Array[String] = []
+  let tr = StationTransport::{
+    request_k: fn(m, p, _headers, body, k) {
+      asked.push(m + " " + p)
+      let answer = fn() -> Unit {
+        let heads = [("etag", "fresh"), ("stillfail-event", head[0])]
+        if mode[0] == "fail" && (p == "/changed/shared" || p == "/chats?shared=1") {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 403, headers: [], body: "{\"error\":\"no\"}".to_bytes() }))
+        } else if mode[0] == "whole" && m == "POST" && p == "/changed/shared" {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 413, headers: [], body: "too large".to_bytes() }))
+        } else if m == "POST" && p == "/changed/shared" {
+          let rep = b6c1_station_changed_reply(body, truth)
+          k(effect::Exit::Succeeded(HttpReply::{ status: rep.status, headers: heads, body: rep.body }))
+        } else if m == "GET" && p == "/chats?shared=1" {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: heads, body: base_codec::json_stringify(base_codec::json_arr(truth)).to_bytes() }))
+        } else if m == "GET" && p.starts_with("/chats?marks=1") {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: marks_body[0].to_bytes() }))
+        } else {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "no".to_bytes() }))
+        }
+      }
+      if hold.contains(m) { held.push(answer) } else { answer() }
+    },
+    stream_k: fn(_p, _h, _c, _k) -> Unit {},
+  }
+  let sy = SyncScheduler::new("ws", ev.station, ev, tr)
+  sy.set_cred_epoch_getter(fn() -> Int64 { 1L })
+  sy.set_account_epoch_getter(fn() -> Int64 { 1L })
+  sy.set_auth_tracker(AuthGenTracker::new())
+  SswRig::{ rt, sh, ev, sy, answers: [], hold, held, mode, head, marks_body, asked }
+}
+
+fn SswRig::read(self : SswRig) -> Unit {
+  let _ = self.rt.fork_quiet_named("ssw-read", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.sy.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
+      self.answers.push(ex)
+      done(effect::Exit::Succeeded(()))
+    }, allow_cred_retry=false)
+  })
+}
+
+/// The whole marks read (`fetch_marks_k`), as the stream asks it.
+fn SswRig::marks(self : SswRig) -> Unit {
+  let _ = self.rt.fork_quiet_named("ssw-marks", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.sy.fetch_marks_k(effect::priority_shown(), fn(_ex : effect::Exit[Array[String]]) -> Unit { done(effect::Exit::Succeeded(())) }, allow_cred_retry=false)
+  })
+}
+
+/// Answers what was held, each in a task of its own, then runs till `after_first` (once a slice is written) is done.
+fn SswRig::release(self : SswRig, after_first : () -> Unit) -> Unit {
+  let held = self.held.copy()
+  self.held.clear()
+  self.hold.clear()
+  for f in held {
+    let _ = self.rt.fork_quiet_named("ssw-answer", fn(_fk : (effect::Exit[Unit]) -> Unit) -> Unit { f() })
+  }
+  self.drive(after_first)
+}
+
+/// Runs till nothing is left, `after_first` once the first slice of a list is written (`sh-0` at rev 2, `sh-39` not).
+fn SswRig::drive(self : SswRig, after_first : () -> Unit) -> Unit {
+  let told = [false]
+  let _ = self.rt.run_ready_while(fn() -> Bool {
+    if !told[0] && self.ev.woke.shared_slice_touched is Some(_) && ssw_digest(self.ev.db, "sh-0") == "dig-0-2" && ssw_digest(self.ev.db, "sh-39") == "dig-39-1" {
+      told[0] = true
+      after_first()
+    }
+    true
+  })
+}
+
+fn ssw_heard(ev : StationEvents) -> Option[String] {
+  let _ = ev.db.flush_soon()
+  store::heard_read(ev.db, ev.workspace, ev.heard_address())
+}
+
+test "shared slice watermark: frames held for a list cut short keep the position heard from passing them till a read again is written" {
+  let base : Array[base_codec::Json] = []
+  let truth : Array[base_codec::Json] = []
+  for i in 0..<40 {
+    base.push(ses_shared_row(i, rev=1))
+    truth.push(ses_shared_row(i, rev=2))
+  }
+  let r = SswRig::new("ssw-refetch", base, truth)
+  r.hold.set("POST", true)
+  r.read()
+  let _ = r.rt.run_ready()
+  // (the list cut short after its first slice, a covered frame held for it)
+  r.release(fn() -> Unit {
+    let _ = pcb_ok(r.ev.apply_sse_batch([ssw_shared("abcd.99", ses_shared_row(39, rev=5))]))
+    r.ev.shared_epoch += 1L
+  })
+  ssw_must(r.answers.length() == 1 && r.answers[0] is effect::Exit::Failed(_), "cut short")
+  // (read again, held: something else heard meanwhile)
+  r.hold.set("GET", true)
+  r.read()
+  let _ = r.rt.run_ready()
+  ssw_must(r.held.length() == 1, "read again held")
+  let _ = pcb_ok(r.ev.apply_sse_batch([wire::Event::{ id: Some("abcd.105"), name: "made", data: "{}" }]))
+  ssw_must(ssw_heard(r.ev) != Some("abcd.105"), "the position heard not past the frame held: " + ssw_heard(r.ev).unwrap_or("none"))
+  r.release(fn() -> Unit { () })
+  ssw_must(r.answers.length() == 2 && r.answers[1] is effect::Exit::Succeeded(_), "read again")
+  for i in 0..<40 { ssw_must(ssw_digest(r.ev.db, "sh-" + i.to_string()) == "dig-" + i.to_string() + "-2", "row " + i.to_string() + " as read again") }
+  ssw_must(ssw_heard(r.ev) == Some("abcd.105"), "written down once read again: " + ssw_heard(r.ev).unwrap_or("none"))
+  r.sh.dispose()
+}
+
+test "shared slice watermark: what changed of the list told a slice at a time lets the frame mending a row it left out through" {
+  let base : Array[base_codec::Json] = []
+  let truth : Array[base_codec::Json] = []
+  for i in 0..<40 {
+    base.push(ses_shared_row(i, rev=1))
+    truth.push(ses_shared_row(i, rev=2))
+  }
+  base.push(ses_shared_row(50, rev=1))
+  truth.push(ses_shared_row(50, rev=1))
+  let r = SswRig::new("ssw-aba-slices", base, truth)
+  r.hold.set("POST", true)
+  r.read()
+  let _ = r.rt.run_ready()
+  ssw_must(r.held.length() == 1, "what changed held")
+  // (sh-50 changed at .98 and back by the read under .100: left out of what changed)
+  let _ = pcb_ok(r.ev.apply_sse_batch([ssw_shared("abcd.98", ses_shared_row(50, rev=3))]))
+  ssw_must(ssw_digest(r.ev.db, "sh-50") == "dig-50-3", "the event wrote sh-50")
+  r.release(fn() -> Unit {
+    let _ = pcb_ok(r.ev.apply_sse_batch([ssw_shared("abcd.97", ses_shared_row(0, rev=5)), ssw_shared("abcd.99", ses_shared_row(50, rev=1))]))
+  })
+  ssw_must(r.answers.length() == 1 && r.answers[0] is effect::Exit::Succeeded(_), "completed")
+  for i in 0..<40 { ssw_must(ssw_digest(r.ev.db, "sh-" + i.to_string()) == "dig-" + i.to_string() + "-2", "row " + i.to_string() + " as answered") }
+  ssw_must(ssw_digest(r.ev.db, "sh-50") == "dig-50-1", "sh-50 mended by its frame: " + ssw_digest(r.ev.db, "sh-50"))
+  ssw_must(r.ev.read_sync_tag("shared").is_none(), "no validator")
+  r.sh.dispose()
+}
+
+/// A base of `n` rows at rev 1 and `sh-50`, and the station's at rev 2 but `sh-50`, as it was.
+fn ssw_lists(n : Int) -> (Array[base_codec::Json], Array[base_codec::Json]) {
+  let base : Array[base_codec::Json] = []
+  let truth : Array[base_codec::Json] = []
+  for i in 0..<n {
+    base.push(ses_shared_row(i, rev=1))
+    truth.push(ses_shared_row(i, rev=if i < 4 || n > 16 { 2 } else { 1 }))
+  }
+  base.push(ses_shared_row(50, rev=1))
+  truth.push(ses_shared_row(50, rev=1))
+  (base, truth)
+}
+
+/// What changed of the list read while marks were asked again: `sh-50` changed at .97 and back at .98 (held for marks),
+/// `sh-60` made at .96 and gone at .99 (held), neither among what it wrote again; told whole or (`n` > 16) a slice at a
+/// time after marks, with `.95` (an older `sh-0`, among what it wrote) heard between its slices.
+fn ssw_marks_aba(n : Int) -> SswRig {
+  let (base, truth) = ssw_lists(n)
+  let r = SswRig::new("ssw-marks-aba-" + n.to_string(), base, truth)
+  r.hold.set("POST", true)
+  r.read()
+  let _ = r.rt.run_ready()
+  ssw_must(r.held.length() == 1, "what changed held")
+  let _ = pcb_ok(r.ev.apply_sse_batch([ssw_shared("abcd.96", ses_shared_row(60, rev=1)), ssw_shared("abcd.97", ses_shared_row(50, rev=3))]))
+  ssw_must(ssw_digest(r.ev.db, "sh-50") == "dig-50-3" && ssw_digest(r.ev.db, "sh-60") == "dig-60-1", "the events wrote sh-50 and sh-60")
+  // (marks asked again: what is heard now is held for them)
+  r.ev.marks_pending = true
+  let _ = pcb_ok(r.ev.apply_sse_batch([ssw_shared("abcd.98", ses_shared_row(50, rev=1)), ssw_removed("abcd.99", "sh-60")]))
+  r.release(fn() -> Unit { () })
+  ssw_must(r.answers.length() == 1, "what changed read, staged for marks")
+  r.marks()
+  r.drive(fn() -> Unit {
+    let _ = pcb_ok(r.ev.apply_sse_batch([ssw_shared("abcd.95", ses_shared_row(0, rev=5))]))
+  })
+  ssw_must(ssw_digest(r.ev.db, "sh-50") == "dig-50-1", "sh-50 mended by the frame held for marks: " + ssw_digest(r.ev.db, "sh-50"))
+  ssw_must(ssw_digest(r.ev.db, "sh-60") == "", "sh-60 gone by the removal held for marks")
+  ssw_must(ssw_digest(r.ev.db, "sh-0") == "dig-0-2", "sh-0 as answered: " + ssw_digest(r.ev.db, "sh-0"))
+  ssw_must(r.ev.read_sync_tag("shared").is_none(), "no validator")
+  r
+}
+
+test "shared slice watermark: frames held for marks mending rows what changed left out are told, under a small answer" {
+  let r = ssw_marks_aba(8)
+  r.sh.dispose()
+}
+
+test "shared slice watermark: frames held for marks mend rows left out of an answer told a slice at a time after marks" {
+  let r = ssw_marks_aba(40)
+  for i in 0..<40 { ssw_must(ssw_digest(r.ev.db, "sh-" + i.to_string()) == "dig-" + i.to_string() + "-2", "row " + i.to_string() + " as answered") }
+  r.sh.dispose()
+}
+
+test "shared slice watermark: a list owed and paid while a slice holds a frame never writes the position past it" {
+  let base : Array[base_codec::Json] = []
+  let truth : Array[base_codec::Json] = []
+  for i in 0..<40 {
+    base.push(ses_shared_row(i, rev=1))
+    truth.push(ses_shared_row(i, rev=2))
+  }
+  let r = SswRig::new("ssw-owed", base, truth)
+  r.hold.set("POST", true)
+  r.read()
+  let _ = r.rt.run_ready()
+  let mid : Array[Option[String]] = []
+  r.release(fn() -> Unit {
+    let _ = pcb_ok(r.ev.apply_sse_batch([ssw_shared("abcd.99", ses_shared_row(39, rev=5))]))
+    // (a list of the same reading owed, then read: paid)
+    let epoch = r.ev.heard_epoch()
+    r.ev.cursor.owe("sessions", epoch)
+    r.ev.heard_list_read("sessions", epoch, true)
+    mid.push(ssw_heard(r.ev))
+  })
+  ssw_must(mid.length() == 1 && mid[0] != Some("abcd.99"), "not written past the frame held: " + mid[0].unwrap_or("none"))
+  ssw_must(r.answers.length() == 1 && r.answers[0] is effect::Exit::Succeeded(_), "completed")
+  ssw_must(ssw_heard(r.ev) == Some("abcd.99"), "written down once the list is: " + ssw_heard(r.ev).unwrap_or("none"))
+  r.sh.dispose()
+}
+
+test "shared slice watermark: frames held for marks keep the position heard where it was till the list after them is written" {
+  let base : Array[base_codec::Json] = []
+  let truth : Array[base_codec::Json] = []
+  for i in 0..<40 {
+    base.push(ses_shared_row(i, rev=1))
+    truth.push(ses_shared_row(i, rev=2))
+  }
+  let r = SswRig::new("ssw-marks-held", base, truth)
+  let before = ssw_heard(r.ev)
+  r.hold.set("POST", true)
+  r.read()
+  let _ = r.rt.run_ready()
+  r.ev.marks_pending = true
+  let _ = pcb_ok(r.ev.apply_sse_batch([ssw_shared("abcd.99", ses_shared_row(39, rev=5))]))
+  r.release(fn() -> Unit { () })
+  let mid : Array[Option[String]] = []
+  r.marks()
+  r.drive(fn() -> Unit {
+    let _ = pcb_ok(r.ev.apply_sse_batch([wire::Event::{ id: Some("abcd.105"), name: "made", data: "{}" }]))
+    mid.push(ssw_heard(r.ev))
+  })
+  ssw_must(mid.length() == 1 && mid[0] == before, "where it was before the last slice: " + mid[0].unwrap_or("none"))
+  for i in 0..<40 { ssw_must(ssw_digest(r.ev.db, "sh-" + i.to_string()) == "dig-" + i.to_string() + "-2", "row " + i.to_string() + " as answered") }
+  ssw_must(ssw_heard(r.ev) == Some("abcd.105"), "written down once the list is: " + ssw_heard(r.ev).unwrap_or("none"))
+  r.sh.dispose()
+}
+
+test "shared slice watermark: a position not written down is offered again" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "ssw-heard-retry")
+  let ev = core.events
+  // (written at once, never held for a later commit: what failed is known as it is asked)
+  ev.heard_commit_timer = None
+  ev.cursor.heard("abcd.7")
+  mt_run(ev.db, "CREATE TEMP TRIGGER ssw_heard_ins BEFORE INSERT ON workspace_pref WHEN NEW.key LIKE 'heard:%' BEGIN SELECT RAISE(ABORT, 'ssw'); END")
+  mt_run(ev.db, "CREATE TEMP TRIGGER ssw_heard_upd BEFORE UPDATE ON workspace_pref WHEN NEW.key LIKE 'heard:%' BEGIN SELECT RAISE(ABORT, 'ssw'); END")
+  ev.keep_heard_now()
+  ssw_must(ssw_heard(ev).is_none(), "not written")
+  mt_run(ev.db, "DROP TRIGGER ssw_heard_ins")
+  mt_run(ev.db, "DROP TRIGGER ssw_heard_upd")
+  ev.keep_heard_now()
+  ssw_must(ssw_heard(ev) == Some("abcd.7"), "offered again and written: " + ssw_heard(ev).unwrap_or("none"))
+  sh.dispose()
+}
+
+fn ssw_rows(n : Int, rev : Int) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<n { out.push(ses_shared_row(i, rev~)) }
+  out
+}
+
+fn ssw_made(id : String) -> wire::Event {
+  wire::Event::{ id: Some(id), name: "made", data: "{}" }
+}
+
+test "shared slice watermark: frames held for a list read again from nothing held never let the position pass them" {
+  let r = SswRig::new("ssw-refetch-empty", ssw_rows(8, 1), ssw_rows(8, 2))
+  r.ev.shared_refetch = true
+  ssw_must(r.ev.shared_events.length() == 0, "nothing held")
+  let _ = pcb_ok(r.ev.apply_sse_batch([ssw_shared("abcd.101", ses_shared_row(1, rev=3))]))
+  let _ = pcb_ok(r.ev.apply_sse_batch([ssw_made("abcd.105")]))
+  ssw_must(ssw_heard(r.ev) != Some("abcd.105"), "not past the frame held for the list: " + ssw_heard(r.ev).unwrap_or("none"))
+  // (the list read again lets go of what is held: only its answer written brings it)
+  r.hold.set("GET", true)
+  r.read()
+  let _ = r.rt.run_ready()
+  ssw_must(r.held.length() == 1, "read again held")
+  let _ = pcb_ok(r.ev.apply_sse_batch([ssw_made("abcd.106")]))
+  let mid = ssw_heard(r.ev)
+  ssw_must(mid != Some("abcd.105") && mid != Some("abcd.106"), "still not past it as the list is read: " + mid.unwrap_or("none"))
+  r.release(fn() -> Unit { () })
+  ssw_must(r.answers.length() == 1 && r.answers[0] is effect::Exit::Succeeded(_), "read again")
+  ssw_must(ssw_heard(r.ev) == Some("abcd.106"), "written down once the list is: " + ssw_heard(r.ev).unwrap_or("none"))
+  r.sh.dispose()
+}
+
+/// A station's stream running with no viewer known yet: what is heard of its shared rows is held for marks.
+fn ssw_waiting_viewer(name : String) -> SswRig {
+  let r = SswRig::new(name, ssw_rows(8, 1), ssw_rows(8, 2))
+  r.ev.shared_viewer = None
+  r.ev.marks_pending = false
+  r.ev.stream_fiber = Some(r.rt.fork_named("ssw-stream", fn(_k : (effect::Exit[Unit]) -> Unit) -> Unit { () }))
+  ssw_must(r.ev.hold_shared_rows(), "held for the viewer")
+  r
+}
+
+test "shared slice watermark: frames held for the viewer keep the position heard till marks tell them" {
+  let r = ssw_waiting_viewer("ssw-viewer")
+  let _ = pcb_ok(r.ev.apply_sse_batch([ssw_shared("abcd.101", ses_shared_row(1, rev=3))]))
+  let _ = pcb_ok(r.ev.apply_sse_batch([ssw_made("abcd.105")]))
+  ssw_must(ssw_heard(r.ev) != Some("abcd.105"), "not past the frame held: " + ssw_heard(r.ev).unwrap_or("none"))
+  r.marks()
+  let _ = r.rt.run_ready()
+  ssw_must(ssw_digest(r.ev.db, "sh-1") == "dig-1-3", "the frame held told with marks")
+  ssw_must(ssw_heard(r.ev) == Some("abcd.105"), "written down once told: " + ssw_heard(r.ev).unwrap_or("none"))
+  r.sh.dispose()
+}
+
+test "shared slice watermark: frames a failed list read let go of hold the position and the read again past marks alone" {
+  let r = ssw_waiting_viewer("ssw-viewer-list")
+  let _ = pcb_ok(r.ev.apply_sse_batch([ssw_shared("abcd.101", ses_shared_row(1, rev=3))]))
+  // (a list read begun lets go of what was held, then fails)
+  r.mode[0] = "fail"
+  r.read()
+  let _ = r.rt.run_ready()
+  ssw_must(r.answers.length() == 1 && r.answers[0] is effect::Exit::Failed(_), "the list read failed")
+  let _ = pcb_ok(r.ev.apply_sse_batch([ssw_made("abcd.105")]))
+  r.marks()
+  let _ = r.rt.run_ready()
+  ssw_must(r.ev.shared_refetch, "marks alone leave the list to be read again")
+  ssw_must(ssw_heard(r.ev) != Some("abcd.105"), "not past the frame let go of: " + ssw_heard(r.ev).unwrap_or("none"))
+  r.mode[0] = "ok"
+  r.read()
+  let _ = r.rt.run_ready()
+  ssw_must(r.answers.length() == 2 && r.answers[1] is effect::Exit::Succeeded(_), "read again")
+  ssw_must(ssw_heard(r.ev) == Some("abcd.105"), "written down once the list is: " + ssw_heard(r.ev).unwrap_or("none"))
+  r.sh.dispose()
+}
+
+/// A list (`whole`) or what changed of it read under `.100` while marks are asked: A (`sh-1`) and A2 (`sh-2`) answered at
+/// rev 2, their older frames (.98, a removal at .99) held for marks, then B (`sh-3`) read alone as a card's row.
+fn ssw_card_row(whole : Bool) -> Unit {
+  let case = if whole { "card-whole" } else { "card-delta" }
+  let truth = ssw_rows(8, 1)
+  for i in [1, 2, 3] { truth[i] = ses_shared_row(i, rev=2) }
+  let r = SswRig::new("ssw-" + case, ssw_rows(8, 1), truth)
+  if whole { r.mode[0] = "whole" }
+  r.ev.marks_pending = true
+  r.read()
+  let _ = r.rt.run_ready()
+  ssw_must(r.answers.length() == 1 && r.ev.has_staged_shared(), case + ": staged for marks")
+  let _ = pcb_ok(r.ev.apply_sse_batch([ssw_shared("abcd.98", ses_shared_row(1, rev=5)), ssw_removed("abcd.99", "sh-2")]))
+  r.ev.commit_card_row(ses_shared_row(3, rev=4))
+  r.marks()
+  let _ = r.rt.run_ready()
+  ssw_must(ssw_digest(r.ev.db, "sh-3") == "dig-3-4", case + ": B as read alone: " + ssw_digest(r.ev.db, "sh-3"))
+  ssw_must(ssw_digest(r.ev.db, "sh-1") == "dig-1-2", case + ": A as answered, not its older frame: " + ssw_digest(r.ev.db, "sh-1"))
+  ssw_must(ssw_digest(r.ev.db, "sh-2") == "dig-2-2", case + ": A2 kept, not removed by its older frame")
+  ssw_must(r.ev.read_sync_tag("shared").is_none(), case + ": no validator over B")
+  ssw_must(!(r.ev.woke.shared_watermark is Some(("abcd.100", _))), case + ": no head kept")
+  r.sh.dispose()
+}
+
+test "shared slice watermark: a card's row read alone while a list waits for marks leaves what that list covers" {
+  ssw_card_row(true)
+  ssw_card_row(false)
+}
+
+fn ssw_hidden(db : sql::Sql, id : String) -> Bool {
+  let rows = mt_rows_p(db, "SELECT CASE WHEN coalesce(hidden, 0) = 1 THEN 'y' ELSE 'n' END FROM chat WHERE id = ?", [base_codec::json_str(id)])
+  rows.length() > 0 && sql::col_text(rows[0], 0) == "y"
+}
+
+fn ssw_asked(r : SswRig, what : String) -> Int {
+  let mut n = 0
+  for a in r.asked { if a == what { n += 1 } }
+  n
+}
+
+/// Read 1 (a list, or what changed of it) answered under `.100` and staged for marks; `.101` (A at rev 3) held for marks;
+/// read 2 of the same fence begun and refused; marks after: read 1's answer never stands for what read 2 let go of.
+fn ssw_superseded(whole : Bool) -> Unit {
+  let case = if whole { "superseded-whole" } else { "superseded-delta" }
+  let truth = ssw_rows(8, 1)
+  truth[1] = ses_shared_row(1, rev=2)
+  let r = SswRig::new("ssw-" + case, ssw_rows(8, 1), truth)
+  if whole { r.mode[0] = "whole" }
+  r.ev.cursor.heard("abcd.90")
+  r.ev.keep_heard_now()
+  r.ev.marks_pending = true
+  r.ev.handoff.restored_shared_pending = true
+  r.read()
+  let _ = r.rt.run_ready()
+  ssw_must(r.answers.length() == 1 && r.answers[0] is effect::Exit::Succeeded(_) && r.ev.has_staged_shared(), case + ": read 1 staged for marks")
+  r.ev.heard_shared_snapshot(r.ev.heard_epoch(), true)
+  ssw_must(r.ev.handoff.restored_shared_pending, case + ": restored list still owed while staged")
+  let _ = pcb_ok(r.ev.apply_sse_batch([ssw_shared("abcd.101", ses_shared_row(1, rev=3))]))
+  ssw_must(r.ev.shared_events.contains("sh-1"), case + ": .101 held for marks")
+  ssw_must(ssw_heard(r.ev) != Some("abcd.101"), case + ": not past .101 held")
+  // (read 2, same fence: refused)
+  let mode = r.mode[0]
+  r.mode[0] = "fail"
+  r.read()
+  let _ = r.rt.run_ready()
+  r.mode[0] = mode
+  ssw_must(r.answers.length() == 2 && r.answers[1] is effect::Exit::Failed(_), case + ": read 2 refused")
+  ssw_must(!r.ev.has_staged_shared(), case + ": read 1's answer let go of as read 2 began")
+  ssw_must(r.ev.shared_refetch, case + ": the list owed again")
+  ssw_must(r.ev.handoff.restored_shared_pending, case + ": restored list still owed")
+  ssw_must(ssw_heard(r.ev) != Some("abcd.101"), case + ": not past .101 after read 2")
+  let _ = pcb_ok(r.ev.apply_sse_batch([ssw_made("abcd.105")]))
+  ssw_must(ssw_heard(r.ev) != Some("abcd.101") && ssw_heard(r.ev) != Some("abcd.105"), case + ": not past .101 or .105: " + ssw_heard(r.ev).unwrap_or("none"))
+  r.marks()
+  let _ = r.rt.run_ready()
+  ssw_must(r.ev.shared_refetch, case + ": marks alone leave the list owed")
+  ssw_must(r.ev.handoff.restored_shared_pending, case + ": marks alone never pay the restored list")
+  ssw_must(ssw_digest(r.ev.db, "sh-1") != "dig-1-2", case + ": read 1's older A never written: " + ssw_digest(r.ev.db, "sh-1"))
+  ssw_must(ssw_heard(r.ev) != Some("abcd.101") && ssw_heard(r.ev) != Some("abcd.105"), case + ": not past .101 or .105 after marks: " + ssw_heard(r.ev).unwrap_or("none"))
+  // (read 3: the station as it is now, under .105)
+  truth[1] = ses_shared_row(1, rev=3)
+  r.head[0] = "abcd.105"
+  r.read()
+  let _ = r.rt.run_ready()
+  ssw_must(r.answers.length() == 3 && r.answers[2] is effect::Exit::Succeeded(_), case + ": read 3")
+  r.ev.heard_shared_snapshot(r.ev.heard_epoch(), true)
+  ssw_must(ssw_digest(r.ev.db, "sh-1") == "dig-1-3", case + ": A as read 3 says: " + ssw_digest(r.ev.db, "sh-1"))
+  ssw_must(!r.ev.shared_refetch, case + ": nothing owed")
+  ssw_must(!r.ev.handoff.restored_shared_pending, case + ": restored list paid")
+  ssw_must(ssw_heard(r.ev) == Some("abcd.105"), case + ": written down once read 3 is: " + ssw_heard(r.ev).unwrap_or("none"))
+  r.sh.dispose()
+}
+
+test "shared slice watermark: a list staged for marks never stands for frames a later read of it let go of" {
+  ssw_superseded(true)
+}
+
+test "shared slice watermark: what changed staged for marks never stands for frames a later read of it let go of" {
+  ssw_superseded(false)
+}
+
+test "shared slice watermark: a list read refused after marks told past the frames it held owes the list again" {
+  let truth = ssw_rows(8, 1)
+  let r = SswRig::new("ssw-marks-midread", ssw_rows(8, 1), truth)
+  r.ev.marks_pending = true
+  r.hold.set("POST", true)
+  r.read()
+  let _ = r.rt.run_ready()
+  ssw_must(r.held.length() == 1, "read 2 held")
+  let _ = pcb_ok(r.ev.apply_sse_batch([ssw_shared("abcd.101", ses_shared_row(1, rev=3))]))
+  ssw_must(r.ev.shared_events.contains("sh-1"), ".101 held")
+  r.marks()
+  let _ = r.rt.run_ready()
+  ssw_must(!r.ev.marks_pending && r.ev.shared_events.contains("sh-1"), "marks told while the list is out, .101 still held")
+  r.mode[0] = "fail"
+  r.release(fn() -> Unit { () })
+  r.mode[0] = "ok"
+  ssw_must(r.answers.length() == 1 && r.answers[0] is effect::Exit::Failed(_), "read 2 refused")
+  ssw_must(r.ev.shared_refetch, "the list owed again")
+  ssw_must(ssw_heard(r.ev) != Some("abcd.101"), "not past .101: " + ssw_heard(r.ev).unwrap_or("none"))
+  // (read 3: the station as it is now)
+  truth[1] = ses_shared_row(1, rev=3)
+  r.head[0] = "abcd.101"
+  r.read()
+  let _ = r.rt.run_ready()
+  ssw_must(r.answers.length() == 2 && r.answers[1] is effect::Exit::Succeeded(_), "read 3")
+  ssw_must(ssw_digest(r.ev.db, "sh-1") == "dig-1-3", "A as read 3 says: " + ssw_digest(r.ev.db, "sh-1"))
+  ssw_must(!r.ev.shared_refetch, "nothing owed")
+  ssw_must(ssw_heard(r.ev) == Some("abcd.101"), "written down once read 3 is: " + ssw_heard(r.ev).unwrap_or("none"))
+  r.sh.dispose()
+}
+
+test "shared slice watermark: what changed answered after marks owed the list whole reads it whole" {
+  let truth = ssw_rows(8, 1)
+  truth[1] = ses_shared_row(1, rev=3)
+  let r = SswRig::new("ssw-post-owed", ssw_rows(8, 1), truth)
+  r.head[0] = "abcd.101"
+  r.ev.marks_pending = true
+  let _ = pcb_ok(r.ev.apply_sse_batch([ssw_shared("abcd.101", ses_shared_row(1, rev=3))]))
+  ssw_must(r.ev.shared_events.contains("sh-1"), ".101 held before the read")
+  r.hold.set("POST", true)
+  r.read()
+  let _ = r.rt.run_ready()
+  ssw_must(r.held.length() == 1 && ssw_asked(r, "POST /changed/shared") == 1, "what changed asked and held")
+  // Marks arriving while the in-flight POST /changed/shared (gen N) satisfies NeedsList(N) apply cleanly
+  // without discarding the delta into a 0ms GET /chats?shared=1 fallback.
+  r.marks_body[0] = "{\"reads\":{},\"pins\":{},\"kept\":[],\"hidden\":[302],\"muted\":[],\"dismissed\":[],\"selves\":[\"alice@example.com\"]}"
+  r.marks()
+  let _ = r.rt.run_ready()
+  ssw_must(!r.ev.shared_refetch, "in-flight read satisfying NeedsList(N) stays delta")
+  ssw_must(ssw_hidden(r.ev.db, "sh-2"), "the new mark applies over sh-2 immediately")
+  r.release(fn() -> Unit { () })
+  ssw_must(r.answers.length() == 1 && r.answers[0] is effect::Exit::Succeeded(_), "the read completed")
+  ssw_must(ssw_asked(r, "GET /chats?shared=1") == 0, "no whole fallback while in-flight delta covers NeedsList(N): " + ssw_asked(r, "GET /chats?shared=1").to_string())
+  ssw_must(ssw_hidden(r.ev.db, "sh-2"), "sh-2 hidden as marks say")
+  ssw_must(ssw_digest(r.ev.db, "sh-1") == "dig-1-3", "A as read")
+  ssw_must(!r.ev.shared_refetch, "nothing owed")
+  ssw_must(ssw_heard(r.ev) == Some("abcd.101"), "written down once delta commits: " + ssw_heard(r.ev).unwrap_or("none"))
+  // If a newer NeedsList(N+1) arrives or shared_refetch is explicitly set while POST is in flight, it still reads whole.
+  truth[3] = ses_shared_row(3, rev=3)
+  r.head[0] = "abcd.102"
+  mt_run(r.ev.db, "DELETE FROM sync_tag WHERE station = ? AND kind = 'shared'", params=[base_codec::json_str(r.ev.station)])
+  r.ev.marks_pending = true
+  let _ = pcb_ok(r.ev.apply_sse_batch([ssw_shared("abcd.102", truth[3])]))
+  r.hold.set("POST", true)
+  r.read()
+  let _ = r.rt.run_ready()
+  ssw_must(r.held.length() == 1 && ssw_asked(r, "POST /changed/shared") == 2, "second delta held: held=" + r.held.length().to_string() + " asked=" + r.asked.length().to_string())
+  r.ev.note_shared_unwritten(SharedUnwritten::NeedsList(r.ev.shared_list_read_gen + 1L))
+  r.marks()
+  let _ = r.rt.run_ready()
+  ssw_must(r.ev.shared_refetch, "unmet NeedsList(N+1) still owes whole read")
+  r.release(fn() -> Unit { () })
+  ssw_must(ssw_asked(r, "GET /chats?shared=1") == 1, "read whole when NeedsList exceeds in-flight gen")
+  ssw_must(ssw_digest(r.ev.db, "sh-3") == "dig-3-3", "sh-3 updated by whole read")
+  ssw_must(!r.ev.shared_refetch && ssw_heard(r.ev) != Some("abcd.102"), "watermark stays held until read N+1 settles NeedsList(N+1)")
+  r.read()
+  let _ = r.rt.run_ready()
+  ssw_must(!r.ev.shared_refetch && ssw_heard(r.ev) == Some("abcd.102"), "settled after read N+1")
+  r.sh.dispose()
+}
+
+test "shared slice watermark: scoped marks while a slice holds a frame never owe the list again" {
+  let r = SswRig::new("ssw-scoped", ssw_rows(40, 1), ssw_rows(40, 2))
+  r.mode[0] = "whole"
+  r.read()
+  let mid : Array[Bool] = []
+  r.drive(fn() -> Unit {
+    let _ = pcb_ok(r.ev.apply_sse_batch([ssw_shared("abcd.99", ses_shared_row(39, rev=5))]))
+    let scoped = base_codec::json_parse("{\"reads\":{},\"pins\":{},\"kept\":[],\"hidden\":[],\"muted\":[],\"dismissed\":[],\"selves\":[\"alice@example.com\"]}")
+    match scoped {
+      base_codec::JsonParseResult::Ok(j) => { let _ = r.ev.apply_marks_to_db(j, false, scoped_threads=[310]) }
+      base_codec::JsonParseResult::Err(_) => panic("scoped marks")
+    }
+    mid.push(r.ev.shared_refetch)
+  })
+  ssw_must(mid.length() == 1 && !mid[0], "scoped marks leave the list as it is read")
+  ssw_must(r.answers.length() == 1 && r.answers[0] is effect::Exit::Succeeded(_), "the list completed")
+  for i in 0..<40 { ssw_must(ssw_digest(r.ev.db, "sh-" + i.to_string()) == "dig-" + i.to_string() + "-2", "row " + i.to_string() + " as the list says") }
+  ssw_must(!r.ev.shared_refetch, "nothing owed")
+  ssw_must(ssw_heard(r.ev) == Some("abcd.99"), "written down once the list is: " + ssw_heard(r.ev).unwrap_or("none"))
+  r.sh.dispose()
+}

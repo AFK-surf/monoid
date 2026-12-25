@@ -43,7 +43,7 @@ test "thread_digest persists across cold restart and runs zero writes in steady 
   let core1 = dk_open(rt1, sh, fs1)
   let rows = tl_rows(20, false)
   let whole = base_codec::json_stringify(base_codec::json_arr(rows)).to_bytes()
-  let ans1 = tl_read_at(core1, DL_ST, fs1, "af.1", "GET /threads")
+  let ans1 = tl_read_at(core1, DL_ST, fs1, "af.1", "GET /threads?archived=0&page=")
   fs1.reply(200, [], whole)
   let _ = rt1.run_ready()
   let _ = pcb_ok(core1.db.flush_soon())
@@ -58,7 +58,7 @@ test "thread_digest persists across cold restart and runs zero writes in steady 
   let core2 = dk_open(rt2, sh, fs2)
   let reqs2 = td_capture(core2, fs2)
   hrb_must(core2.history_link(DL_ST).thread_held.is_none(), "core2 starts with empty in-memory thread_held")
-  let ans2 = tl_read_at(core2, DL_ST, fs2, "af.2", "POST /changed/threads")
+  let ans2 = tl_read_at(core2, DL_ST, fs2, "af.2", "POST /changed/threads?archived=0")
   hrb_must(reqs2.length() == 1, "core2 asks the changes alone")
   let req_body = reqs2[0]
   // (the digests kept are what it says it holds: every thread, so the station sends none of them again)
@@ -96,7 +96,7 @@ test "thread_digest triggers atomically invalidate on raw SQL, unlist, set_read,
     nr_json("{\"id\":5,\"surface\":\"chat\",\"last\":5,\"read\":2,\"unread\":3}"),
     nr_json("{\"id\":6,\"surface\":\"chat\",\"last\":5,\"read\":2,\"unread\":3}"),
   ]
-  let ans1 = tl_read_at(core1, DL_ST, fs1, "af.1", "GET /threads")
+  let ans1 = tl_read_at(core1, DL_ST, fs1, "af.1", "GET /threads?archived=0&page=")
   fs1.reply(200, [], base_codec::json_stringify(base_codec::json_arr(rows)).to_bytes())
   let _ = rt1.run_ready()
   let _ = pcb_ok(core1.db.flush_soon())
@@ -140,7 +140,7 @@ test "thread_digest triggers atomically invalidate on raw SQL, unlist, set_read,
   let fs2 = FileStation::new()
   let core2 = dk_open(rt2, sh, fs2)
   let reqs2 = td_capture(core2, fs2)
-  let ans2 = tl_read_at(core2, DL_ST, fs2, "af.2", "POST /changed/threads")
+  let ans2 = tl_read_at(core2, DL_ST, fs2, "af.2", "POST /changed/threads?archived=0")
   let req = nr_json(bytes_to_str(reqs2[0]))
   let held = match base_codec::json_get(req, "held") { Some(o) => o; None => panic("missing held") }
   hrb_must(j_str(held, "6").length() > 0, "offered thread 6")
@@ -172,7 +172,7 @@ test "cold-start partial thread_digest still unlists listed threads missing dige
     nr_json("{\"id\":2,\"surface\":\"chat\",\"last\":1,\"read\":1,\"unread\":0}"),
     nr_json("{\"id\":3,\"surface\":\"chat\",\"last\":1,\"read\":1,\"unread\":0}"),
   ]
-  let ans1 = tl_read_at(core1, DL_ST, fs1, "af.1", "GET /threads")
+  let ans1 = tl_read_at(core1, DL_ST, fs1, "af.1", "GET /threads?archived=0&page=")
   fs1.reply(200, [], base_codec::json_stringify(base_codec::json_arr(rows)).to_bytes())
   let _ = rt1.run_ready()
   let _ = pcb_ok(core1.db.flush_soon())
@@ -187,7 +187,7 @@ test "cold-start partial thread_digest still unlists listed threads missing dige
   let rt2 = effect::Runtime::new()
   let fs2 = FileStation::new()
   let core2 = dk_open(rt2, sh, fs2)
-  let ans2 = tl_read_at(core2, DL_ST, fs2, "af.2", "POST /changed/threads")
+  let ans2 = tl_read_at(core2, DL_ST, fs2, "af.2", "POST /changed/threads?archived=0")
   fs2.reply(200, [], "{\"order\":[1,2],\"rows\":[]}".to_bytes())
   let _ = rt2.run_ready()
   let _ = pcb_ok(core2.db.flush_soon())
@@ -208,14 +208,14 @@ test "update_last_attachments tracks thread write so in-flight thread list watch
     nr_json("{\"id\":1,\"surface\":\"chat\",\"last\":5,\"read\":2,\"unread\":3}"),
     nr_json("{\"id\":2,\"surface\":\"chat\",\"last\":5,\"read\":2,\"unread\":3}"),
   ]
-  let ans1 = tl_read_at(core, DL_ST, fs, "af.1", "GET /threads")
+  let ans1 = tl_read_at(core, DL_ST, fs, "af.1", "GET /threads?archived=0&page=")
   fs.reply(200, [], base_codec::json_stringify(base_codec::json_arr(rows)).to_bytes())
   let _ = rt.run_ready()
   let _ = pcb_ok(core.db.flush_soon())
   hrb_must(ans1 == [true], "initial sync ok")
 
   // Start an in-flight POST /changed/threads.
-  let ans2 = tl_read_at(core, DL_ST, fs, "af.2", "POST /changed/threads")
+  let ans2 = tl_read_at(core, DL_ST, fs, "af.2", "POST /changed/threads?archived=0")
   let gen = core.db.table_generation("thread")
 
   // Trigger update_last_attachments while /changed/threads is in-flight.
@@ -241,7 +241,7 @@ test "update_last_attachments tracks thread write so in-flight thread list watch
   rt.advance(5000)
   let _ = rt.run_ready()
   for i in 2..<fs.seen.length() {
-    hrb_must(fs.seen[i] != "GET /threads" && fs.seen[i] != "POST /changed/threads", "no thread list retry scheduled")
+    hrb_must(fs.seen[i] != "GET /threads?archived=0&page=" && fs.seen[i] != "POST /changed/threads?archived=0", "no thread list retry scheduled")
   }
   core.stop()
   core.db.close()
@@ -258,7 +258,7 @@ test "parse_reply skips parsing large stale or broken-watch thread list replies 
   let sh1 = sqlite_shell::SqliteShell::new(rt1)
   let fs1 = FileStation::new()
   let core1 = dk_open(rt1, sh1, fs1)
-  let ans1 = tl_read_at(core1, DL_ST, fs1, "af.1", "GET /threads")
+  let ans1 = tl_read_at(core1, DL_ST, fs1, "af.1", "GET /threads?archived=0&page=")
   core1.history_link(DL_ST).lists_turn += 1
   fs1.reply(200, [], junk)
   let _ = rt1.run_ready()
@@ -275,14 +275,14 @@ test "parse_reply skips parsing large stale or broken-watch thread list replies 
   let sh2 = sqlite_shell::SqliteShell::new(rt2)
   let fs2 = FileStation::new()
   let core2 = dk_open(rt2, sh2, fs2)
-  let ans2 = tl_read_at(core2, DL_ST, fs2, "af.1", "GET /threads")
+  let ans2 = tl_read_at(core2, DL_ST, fs2, "af.1", "GET /threads?archived=0&page=")
   let _ = pcb_ok(core2.db.run("INSERT OR REPLACE INTO thread(station,id,listed,json) VALUES(?,99,1,'{\"id\":99}')", params=[base_codec::json_str(DL_ST)]))
   fs2.reply(200, [], junk)
   let _ = rt2.run_ready()
   hrb_must(ans2 == [false], "broken watch returned false")
   rt2.advance(retry_after_ms(0))
   let _ = rt2.run_ready()
-  hrb_must(fs2.seen.length() == 2 && fs2.seen[1] == "GET /threads", "broken watch still triggers retry")
+  hrb_must(fs2.seen.length() == 2 && fs2.seen[1] == "GET /threads?archived=0&page=", "broken watch still triggers retry")
   core2.stop()
   core2.db.close()
   sh2.dispose()

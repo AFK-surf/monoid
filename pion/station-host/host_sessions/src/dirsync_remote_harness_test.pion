@@ -50,6 +50,8 @@ struct DsFaults {
   mut session_close_calls : Int
   mut bulk_active : Int
   mut bulk_max_concurrent : Int
+  // The peer methods not given to their station until `release_held`.
+  hold : Array[String]
   held : Array[DsHeldReq]
   held_no_bytes : Array[host_mesh::Reply]
   methods_seen : Array[String]
@@ -74,6 +76,7 @@ fn DsFaults::new() -> DsFaults {
     session_close_calls: 0,
     bulk_active: 0,
     bulk_max_concurrent: 0,
+    hold: [],
     held: [],
     held_no_bytes: [],
     methods_seen: [],
@@ -93,6 +96,9 @@ struct DsStation {
   disk_fn : Array[() -> Option[station_ops::DiskSpace]]
   last_op : Array[String]
   pending_shell : Map[Int64, String]
+  // The patches of synced directories' changes, kept here and not made while `hold_patch`.
+  mut hold_patch : Bool
+  patches : Array[SyncPatchJob]
 }
 
 struct DsHarness {
@@ -120,13 +126,13 @@ fn ds_rm_rf(path : String) -> Unit {
 fn ds_write(path : String, text : String) -> Unit {
   let dir = nodepath::dirname("/", path)
   if dir != "" && dir != "." { let _ = station_sys::mkdir_p(dir) }
-  ds_must(station_sys::write_file_atomic(path, text.to_bytes()), "ds_write: " + path)
+  ds_must(station_sys::write_file_mode(path, text.to_bytes(), 420, false), "ds_write: " + path)
 }
 
 fn ds_write_bytes(path : String, data : Bytes) -> Unit {
   let dir = nodepath::dirname("/", path)
   if dir != "" && dir != "." { let _ = station_sys::mkdir_p(dir) }
-  ds_must(station_sys::write_file_atomic(path, data), "ds_write_bytes: " + path)
+  ds_must(station_sys::write_file_mode(path, data, 420, false), "ds_write_bytes: " + path)
 }
 
 fn ds_read(path : String) -> Option[String] {
@@ -169,12 +175,13 @@ fn ds_open_station(
   clock : Array[Int64],
   shell_id_offset : Int64,
   proc_offset : Int64,
+  world~ : Option[World] = None,
 ) -> DsStation {
   let _ = station_sys::mkdir_p(data + "/mesh")
   let _ = station_sys::mkdir_p(data + "/remote")
   let init_db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic("create db: " + e.message) }
-  let _ = init_db.exec("PRAGMA synchronous=OFF")
   ds_must(station_store::init_schema(init_db).is_ok(), "init_schema")
+  let _ = init_db.exec("PRAGMA synchronous=OFF")
   init_db.close()
   let cloud_json = base_codec::json_obj([
     ("station", base_codec::json_str(id)),
@@ -210,7 +217,7 @@ fn ds_open_station(
   let app = tr.app
   app.heard_json(base_codec::json_obj([("db", base_codec::json_str(data + "/stillfail.db"))]))
   tr.drain()
-  let engine = SessionEngine::{ app: app, tr: tr, hooks: HookFeed::new(), owns_shell: false }
+  let engine = SessionEngine::{ app: app, tr: tr, hooks: HookFeed::new(), owed: OwedEnds::new(), owns_shell: false }
   let db = match engine.app.gen().resources.db {
     Some(d) => d
     None => panic("db missing for " + id)
@@ -243,7 +250,7 @@ fn ds_open_station(
   let disk_fn : Array[() -> Option[station_ops::DiskSpace]] = [fn() -> Option[station_ops::DiskSpace] { disk_ref[0] }]
   let disk_fn_ref = disk_fn
   let remoting = open_remoting_opt(
-    None, engine, data, "", 0, db, jobs, notices, Some(plane), requests, admin, None,
+    world, engine, data, "", 0, db, jobs, notices, Some(plane), requests, admin, None,
     rig_only=true,
     now_fn=fn() -> Int64 { clock_ref[0] },
     disk_fn=Some(fn() -> Option[station_ops::DiskSpace] { (disk_fn_ref[0])() }),
@@ -260,13 +267,13 @@ fn ds_open_station(
   match remoting.hosts {
     Some(h) => {
       let _ = h.remote.start(remoting.root, fn(_ : Result[base_codec::Json, String]) -> Unit { () })
-      let _ = h.actors.call_raw("#remote", "attached", [], None, fn(_ : Result[base_codec::Json, String]) -> Unit { () })
+      let _ = h.actors.call_raw("#remote", "attached", [], fn(_ : Result[base_codec::Json, String]) -> Unit { () })
       let _ = h.jobs.memory_seen(remoting.host_pressure(), fn(_ : Result[base_codec::Json, String]) -> Unit { () })
       remoting.resume_jobs_queue()
     }
     None => panic("hosts missing")
   }
-  DsStation::{ id, data, db, engine, plane, remoting, admin, requests, disk, disk_fn, last_op, pending_shell }
+  DsStation::{ id, data, db, engine, plane, remoting, admin, requests, disk, disk_fn, last_op, pending_shell, hold_patch: false, patches: [] }
 }
 
 fn DsStation::register_session(self : DsStation, key : String, workspace : String, now : Int64) -> Unit {
@@ -493,6 +500,10 @@ fn DsHarness::pump_plane(self : DsHarness, src : DsStation) -> Bool {
               self.faults.held.push(DsHeldReq::{ ws, from_peer: src.id, to_station: peer, req, raw_bytes, reply })
               continue
             }
+            if self.faults.hold.contains(method) {
+              self.faults.held.push(DsHeldReq::{ ws, from_peer: src.id, to_station: peer, req, raw_bytes, reply })
+              continue
+            }
             let target = if peer == "station-B" { self.b } else { self.a }
             self.dispatch_to_target(src.id, target, ws, req, raw_bytes, reply)
           }
@@ -516,7 +527,7 @@ fn DsHarness::pump_plane(self : DsHarness, src : DsStation) -> Bool {
               Ok(b) => { let _ = ro.close(); Some(b) }
               Err(e) => { let _ = ro.close(); reply.tell(Err(e)); continue }
             }
-            if method == "file.put" && self.faults.hold_file_put {
+            if (method == "file.put" && self.faults.hold_file_put) || self.faults.hold.contains(method) {
               self.faults.held.push(DsHeldReq::{ ws, from_peer: src.id, to_station: peer, req, raw_bytes, reply })
               continue
             }
@@ -587,6 +598,13 @@ fn DsHarness::pump_waits(st : DsStation) -> Bool {
         job.run(trees.stop_tok)
         st.remoting.drain_place_checks()
       }
+      Ok(Some(Job::SyncPatch(job))) => {
+        let _ = trees.held.fetch_add(-1)
+        did = true
+        if st.hold_patch { st.patches.push(job) } else {
+          match host_shim::world() { Some(w) => job.run(w, trees.stop_tok); None => panic("no world for git") }
+        }
+      }
       Ok(Some(_)) => panic("unexpected job in tree pool")
       _ => break
     }
@@ -608,7 +626,7 @@ fn DsHarness::pump_waits(st : DsStation) -> Bool {
           Ok(Some(Job::PlaceCheck(job))) => {
             let _ = waits.held.fetch_add(-1)
             did = true
-            let places = host_connects::Places::new(job.is_mac, job.home, own=job.data, mounts=job.mounts, flight=Some(job.flight))
+            let places = host_connects::Places::new(job.is_mac, job.home, own=job.data, mounts=job.mounts.to_array(), flight=Some(job.flight))
             let (reason, msg) = match places.directory(job.path, host_connects::PlaceAsker::agent(self_read=true)) {
               Ok(_) => ("", "")
               Err(r) => (r.reason, r.message)
@@ -703,7 +721,14 @@ fn DsHarness::drain(self : DsHarness) -> Unit {
     self.b.remoting.fire(self.clock[0])
     self.a.engine.tr.drain()
     self.b.engine.tr.drain()
+    if self.pump_plane(self.a) { progress = true }
+    if self.pump_plane(self.b) { progress = true }
+    if DsHarness::pump_waits(self.a) { progress = true }
+    if DsHarness::pump_waits(self.b) { progress = true }
+    if DsHarness::pump_replies(self.a) { progress = true }
+    if DsHarness::pump_replies(self.b) { progress = true }
     let has_shell = self.a.pending_shell.length() > 0 || self.b.pending_shell.length() > 0
+    let has_procs = self.a.remoting.procs.length() > 0 || self.b.remoting.procs.length() > 0
     if progress {
       if self.pump_shell_events(0L) { progress = true }
     } else if has_shell {
@@ -722,7 +747,9 @@ fn DsHarness::drain(self : DsHarness) -> Unit {
           ")",
         )
       }
-    } else if self.pump_shell_events(2L) {
+    } else if has_procs {
+      if self.pump_shell_events(2L) { progress = true }
+    } else if self.pump_shell_events(0L) {
       progress = true
     }
     if !progress { break }
@@ -734,7 +761,7 @@ fn DsHarness::advance(self : DsHarness, delta_ms : Int64) -> Unit {
   self.drain()
 }
 
-fn DsHarness::release_held(self : DsHarness) -> Int {
+fn DsHarness::release_held(self : DsHarness, drain~ : Bool = true) -> Int {
   let snapshot : Array[DsHeldReq] = []
   for item in self.faults.held { snapshot.push(item) }
   self.faults.held.clear()
@@ -743,7 +770,7 @@ fn DsHarness::release_held(self : DsHarness) -> Int {
     let target = if item.to_station == "station-B" { self.b } else { self.a }
     self.dispatch_to_target(item.from_peer, target, item.ws, item.req, item.raw_bytes, item.reply)
   }
-  self.drain()
+  if drain { self.drain() }
   n
 }
 

@@ -102,7 +102,7 @@ AND c.transport='connect' AND c.outbound_mode='mcp_only' AND json_valid(c.meta_j
 AND t.project IS NULL AND t.shown_at IS NULL AND t.cloud_evicted_at IS NULL
 AND NOT EXISTS(SELECT 1 FROM thread_sessions WHERE thread=t.id AND session<>s.key)
 AND NOT EXISTS(SELECT 1 FROM thread_sessions WHERE session=s.key AND thread<>t.id)
-AND NOT EXISTS(SELECT 1 FROM deliveries WHERE session=s.key AND delivered_at IS NULL)
+AND NOT EXISTS(SELECT 1 FROM deliveries INDEXED BY deliveries_pending WHERE session=s.key AND delivered_at IS NULL)
 AND NOT EXISTS(SELECT 1 FROM jobs WHERE session_key=s.key)
 AND EXISTS(SELECT 1 FROM turns WHERE session_key=s.key AND ended_at IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM turns WHERE session_key=s.key LIMIT 1 OFFSET 1)
 AND NOT EXISTS(SELECT 1 FROM turns WHERE session_key=s.key AND (ended_at IS NULL OR outcome IS NOT 'completed' OR COALESCE(declared,'') NOT IN ('final','all_done')))

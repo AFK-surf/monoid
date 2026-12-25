@@ -2,8 +2,9 @@
 // grow with what each station has, on real SQLite (`sqlite_shell`), every statement it asks counted: four stations of
 // as many profiles each (every profile one account of four members) and ten connects. Made whole, it reads none of what
 // it let go of; a station's connects moved are read once a station, never once a connect; a run's first making reads
-// the JSON of the members it counts again in one statement however many they are; and no making commits in its own
-// turn: its writes go in the account's deferred transaction, whose loss makes it again.
+// the JSON of the members it counts again in one statement a slice of `PC_REGROUP_KEYS` accounts, however many members
+// they have; and no making commits in its own turn: its writes go in the account's deferred transaction, whose loss
+// makes it again.
 
 import "base_codec"
 import "effect"
@@ -157,19 +158,24 @@ test "pc scale: every station's connects moved are read once a station, never on
   }
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == PSS_STATIONS, "every station marked")
   let from = s.ran.length()
-  core.pc_settle(OPS_WS)
+  // (`PC_SETTLE_STATIONS` a turn, each giving way after)
+  let mut turns = 0
+  while pcs_int(core, "SELECT count(*) FROM pc_dirty") > 0 && turns < PSS_STATIONS {
+    core.pc_settle(OPS_WS)
+    turns += 1
+  }
   let to = s.ran.length()
   let a = pss_asked(s, from, to)
-  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "settled in one turn")
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "settled in " + turns.to_string() + " turns")
   pcs_must(a.connects == PSS_STATIONS, "one read of a station's connects: " + pss_said(a))
-  pcs_must(pss_count(s, from, to, "INSERT OR REPLACE INTO pc_connect", "") == PSS_STATIONS, "the one connect moved written a station")
+  pcs_must(pss_count(s, from, to, "INSERT INTO pc_connect", "") == PSS_STATIONS, "the one connect moved written a station")
   pcs_must(a.raw_one == 0 && a.raw_batch == 0 && a.commits == 0, pss_said(a))
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_connect WHERE row LIKE '%Connect 0 r1%'") == PSS_STATIONS, "kept as said now")
   pcs_same_as_whole(core, rt, "connects moved")
   core.stop()
 }
 
-test "pc scale: a run's first making reads the JSON of the members it counts again in one statement, 5 or 25 accounts" {
+test "pc scale: a run's first making reads the JSON of the members it counts again in one statement a slice, 5 or 25 accounts" {
   let batches : Array[Int] = []
   for n in [5, 25] {
     let rt = effect::Runtime::new()
@@ -182,16 +188,23 @@ test "pc scale: a run's first making reads the JSON of the members it counts aga
     let parses = core.pc.parses
     let from = s.ran.length()
     core.pc_settle(OPS_WS)
+    // (the accounts past `PC_REGROUP_KEYS` counted a slice a turn after)
+    let mut turns = 1
+    while core.pc.regroup_left.contains(OPS_WS) && turns < n {
+      core.pc_settle(OPS_WS)
+      turns += 1
+    }
     let a = pss_asked(s, from, s.ran.length())
-    pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, n.to_string() + ": settled")
-    // (each account of four counted again: its member written now parsed of what is in hand, the other three read)
-    pcs_must(core.pc.parses - parses == n * PSS_STATIONS, n.to_string() + ": every member parsed once: " + (core.pc.parses - parses).to_string())
-    pcs_must(a.raw_one == 0 && a.raw_batch == 1 && a.commits == 0, n.to_string() + ": " + pss_said(a))
+    let slices = (n + PC_REGROUP_KEYS - 1) / PC_REGROUP_KEYS
+    pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0 && turns == slices, n.to_string() + ": settled in " + turns.to_string() + " turns")
+    // (each account of four counted again: its member written now held as written, never parsed, the other three read)
+    pcs_must(core.pc.parses - parses == n * (PSS_STATIONS - 1), n.to_string() + ": every member read parsed once: " + (core.pc.parses - parses).to_string())
+    pcs_must(a.raw_one == 0 && a.raw_batch == slices && a.commits == 0, n.to_string() + ": " + pss_said(a))
     batches.push(a.raw_batch)
     pcs_same_as_whole(core, rt, n.to_string() + " profiles turned off")
     core.stop()
   }
-  pcs_must(batches[0] == batches[1], "as many reads for 25 accounts as for 5")
+  pcs_must(batches[0] == 1 && batches[1] == (25 + PC_REGROUP_KEYS - 1) / PC_REGROUP_KEYS, "one read a slice of accounts, however many members each has")
 }
 
 test "pc scale: a making whose deferred commit is lost lets go of what it held and is made again" {

@@ -39,7 +39,9 @@ import { readFile, writeFile } from "node:fs/promises";
 import { totalmem } from "node:os";
 import { log } from "../ops/log.ts";
 import { PROBE_WORD } from "./agent-scope.ts";
+import { setBackgroundWeight, setStationWeight } from "./background-weight.ts";
 import { platform } from "../platform/index.ts";
+import { productName } from "../ops/i18n.ts";
 
 const GiB = 1024 ** 3;
 
@@ -110,22 +112,23 @@ export function scopeArgv(systemdRun: string, limits: MemoryLimits, sliced = fal
 /// was killed (SIGKILL: its OOM kill takes the whole scope, the job's shell too, so nothing else says it), then the
 /// fence's argv. The scope's first shell writes the marker and execs the job's shell: no marker after systemd-run means
 /// it never ran there, and runs here instead. Where the job's shell ended without writing its exit file (the scope
-/// killed), this one writes it as the shell would (moved into place whole), so a station that took the job up after a
-/// restart reads how it ended rather than starting it again. (A stop or the machine's restart ends this shell too: it
-/// writes nothing then, and a job gone without a word still runs again.)
+/// killed by OOM SIGKILL), this one writes it as the shell would (moved into place whole), so a station that took the
+/// job up after a restart reads how it ended rather than starting it again. A SIGTERM (143, e.g. systemd stopping the
+/// user slice during machine reboot) does not synthesize an exit file so the job restarts after reboot. (A stop or the
+/// machine's restart ends this shell too: it writes nothing then, and a job gone without a word still runs again.)
 export const FENCE = [
   `{ echo ${JOB_OOM_SCORE} >/proc/self/oom_score_adj; } 2>/dev/null`,
   `n=$0 c=$1 e=$2 l=$3 i=$4 m=$5 k=$6`,
   `shift 6`,
   `"$@" /bin/sh -c ': >"$0" && exec "$@"' "$m" /bin/sh -c "$i" "$n" "$c" "$e" "$l"`,
   `code=$?`,
-  `if [ -e "$m" ]; then rm -f "$m"; if [ ! -e "$e" ]; then if [ "$code" = 137 ]; then printf '%s\\n' "$k" >>"$l"; fi; printf '%s' "$code" >"$e.tmp" && mv -f "$e.tmp" "$e"; fi; exit "$code"; fi`,
+  `if [ -e "$m" ]; then rm -f "$m"; if [ ! -e "$e" ] && [ "$code" != 143 ]; then if [ "$code" = 137 ]; then printf '%s\\n' "$k" >>"$l"; fi; printf '%s' "$code" >"$e.tmp" && mv -f "$e.tmp" "$e"; fi; exit "$code"; fi`,
   `exec /bin/sh -c "$i" "$n" "$c" "$e" "$l"`,
 ].join("\n");
 
 /// What a job's log is told when its scope was killed: at its own ceiling, or (`total`) at all the jobs' together.
 export const killedNote = (limits: MemoryLimits, total: number | null = null): string =>
-  `[still.fail] killed (SIGKILL), most likely by the kernel at this job's memory ceiling of ${Math.round(limits.max / 1024 ** 2)} MiB`
+  `[${productName()}] killed (SIGKILL), most likely by the kernel at this job's memory ceiling of ${Math.round(limits.max / 1024 ** 2)} MiB`
   + (total !== null ? ` or at all jobs' together of ${Math.round(total / 1024 ** 2)} MiB` : "");
 
 /// The job's shell (`[sh, ["-c", script, name, command, exit, log]]`) under `fence`, its marker at `marker`.
@@ -243,12 +246,15 @@ const liveIo = (): ProbeIo => ({
   }),
 });
 
+const readText = (path: string): Promise<string> => readFile(path, "utf8");
+
 let probed: Promise<Fence | null> | null = null;
 
 /// This station's fence for its jobs, probed once (the first job waits for it, ~50 ms); null: jobs run unfenced.
 export function jobFence(): Promise<Fence | null> {
   if (probed !== null) return probed;
-  probed = probeFence(liveIo()).then(
+  const io = liveIo();
+  probed = probeFence(io).then(
     ({ fence, why, alone }) => {
       if (fence !== null) log.info("jobs", "jobs fenced in cgroup scopes", { memoryMax: fence.limits.max, memoryHigh: fence.limits.high, allJobsMax: fence.total, ...(alone !== "" ? { notUnderOne: alone } : {}) });
       else if (platform.os === "linux") log.info("jobs", "jobs not fenced in cgroup scopes", { why });
@@ -256,7 +262,16 @@ export function jobFence(): Promise<Fence | null> {
     },
     () => null,
   );
+  // (once the fence is there: no job waits for a weight; jobs outside the slice are not under BACKGROUND_SLICE)
+  void probed.then(async (fence) => {
+    if (fence !== null && fence.total !== null) log.info("jobs", "the background's CPU weight", { backgroundCpuWeight: await setBackgroundWeight({ ...io, read: readText }, fence.argv) });
+  });
   return probed;
+}
+
+/// The station's own CPU weight set (Linux; nothing elsewhere): background-weight.ts.
+export async function weighSelf(): Promise<void> {
+  if (platform.os === "linux") log.info("station", "the station's CPU weight", { stationCpuWeight: await setStationWeight({ ...liveIo(), read: readText }) });
 }
 
 export type OomIo = { read: () => Promise<string>; write: (value: string) => Promise<void> };

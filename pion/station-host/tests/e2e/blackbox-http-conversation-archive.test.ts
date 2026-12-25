@@ -12,7 +12,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { ARCHIVE_SESSION_SQL, UNARCHIVE_SESSION_SQL } from "../../../../station/src/store/store.ts";
 import { AUTO, MANUAL } from "../../../../station/src/store/rows.ts";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
@@ -21,7 +21,47 @@ import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHa
 
 setupRetireHarness();
 
-test("blackbox HTTP: /threads/:id/archive, /sessions/:key/archive & DELETE /sessions/:key enforce lifecycle, RBAC & workspace isolation", { skip, timeout: 60000 }, async () => {
+// Overlap the 5 s auto-archive waits across isolated stations while keeping unindented top-level test() names for
+// run-node-http-blackbox.mjs and blackbox-suites.json.
+const hasTestFilter = process.execArgv.some(
+  (a) => a === "--test-name-pattern" || a.startsWith("--test-name-pattern=") || a === "--test-skip-pattern" || a.startsWith("--test-skip-pattern="),
+);
+const archiveCases = new Map<string, () => Promise<void>>();
+const archiveRuns = new Map<string, Promise<void>>();
+let archivePoolStarted = false;
+const startArchivePool = () => {
+  if (archivePoolStarted) return;
+  archivePoolStarted = true;
+  const order = ["auto-all-idle", "auto-whole", "rbac", "legacy-anchor", "query-plan", "two-bots"];
+  let next = 0;
+  const resolvers = new Map<string, { resolve: () => void; reject: (e: unknown) => void }>();
+  for (const id of order) {
+    const p = new Promise<void>((resolve, reject) => { resolvers.set(id, { resolve, reject }); });
+    p.catch(() => {});
+    archiveRuns.set(id, p);
+  }
+  const worker = async () => {
+    for (;;) {
+      const id = order[next++];
+      if (!id) return;
+      try {
+        await archiveCases.get(id)!();
+        resolvers.get(id)!.resolve();
+      } catch (e) {
+        resolvers.get(id)!.reject(e);
+      }
+    }
+  };
+  for (let i = 0; i < 3; i++) void worker();
+};
+const runArchiveCase = (id: string): Promise<void> => {
+  if (hasTestFilter) return archiveCases.get(id)!();
+  startArchivePool();
+  return archiveRuns.get(id)!;
+};
+after(async () => { await Promise.allSettled([...archiveRuns.values()]); });
+
+archiveCases.set("rbac", async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({
     language: "en",
@@ -174,6 +214,10 @@ test("blackbox HTTP: /threads/:id/archive, /sessions/:key/archive & DELETE /sess
   }
 });
 
+test("blackbox HTTP: /threads/:id/archive, /sessions/:key/archive & DELETE /sessions/:key enforce lifecycle, RBAC & workspace isolation", { skip, timeout: 60000 }, async () => {
+  await runArchiveCase("rbac");
+});
+
 /// A station in w1 (auto-archive after `autoArchiveDays`, none kept for being recent) with two Slack bots b1 and b2 and
 /// its owner on the member door; a development station, whose `POST /dev/inject` takes a Slack message in as the
 /// bots' Socket Mode would (Slack's Web API of the test's answers every call).
@@ -229,7 +273,9 @@ async function boot(extra: object = {}) {
     const r = await ask("POST", "/dev/inject", { connect, channel: "C1", ts, threadTs, user: "U1", text, addressed });
     assert.equal(r.status, 200, r.text);
   };
-  /// One Slack thread both bots were mentioned in: one conversation of two, b1's the anchor, its home the thread.
+  /// One Slack thread both bots were mentioned in: one conversation of two, b1's the anchor. The Slack thread is no
+  /// session's own (store.ts `openThread`): the conversation's home is the still.fail chat opened for it
+  /// (`POST /threads`, lifecycle.ts `ensureConversationChat`).
   const conversation = async (ts: string) => {
     const anchor = `b1:C1:${ts}`;
     const member = `b2:C1:${ts}`;
@@ -246,8 +292,12 @@ async function boot(extra: object = {}) {
     await given("no agent process left", () => !existsSync(runners) || readdirSync(runners).filter((n) => n.endsWith(".json")).length === 0,
       () => (existsSync(runners) ? readdirSync(runners).join(",") : "") + station.err());
     assert.equal(session(member)!.conv, anchor, "the second bot is in the first's conversation");
-    const home = (db.prepare("SELECT id FROM threads WHERE home = ? ORDER BY id LIMIT 1").get(anchor) as { id: number }).id;
-    return { anchor, member, home };
+    const slack = db.prepare("SELECT id, home FROM threads WHERE channel = 'C1' AND thread_ts = ?").get(ts) as { id: number; home: string | null };
+    assert.equal(slack.home, null, "the Slack thread is no session's own");
+    const opened = await ask("POST", "/threads", { session: anchor });
+    assert.equal(opened.status, 200, opened.text);
+    const home = (db.prepare("SELECT id FROM threads WHERE home = ? AND surface = 'chat' ORDER BY id LIMIT 1").get(anchor) as { id: number }).id;
+    return { anchor, member, home, slack: slack.id };
   };
   const close = async () => {
     db.close();
@@ -259,10 +309,10 @@ async function boot(extra: object = {}) {
   return { a, out, station, ask, db, session, thread, inject, conversation, bothJoined, close };
 }
 
-test("blackbox: a conversation is archived and brought back whole, by hand or by the station, its home chat hidden and shown with it", { skip, timeout: 90000 }, async () => {
+archiveCases.set("auto-whole", async () => {
   const s = await boot({ autoArchiveDays: 1 });
   try {
-    const { anchor, member, home } = await s.conversation("100.1");
+    const { anchor, member, home, slack } = await s.conversation("100.1");
     // Archiving through the member that is not the anchor archives both, at one time, and hides the home chat.
     const archived = await s.ask("POST", `/sessions/${encodeURIComponent(member)}/archive`, {});
     assert.equal(archived.status, 200, archived.text);
@@ -270,6 +320,7 @@ test("blackbox: a conversation is archived and brought back whole, by hand or by
     assert.equal(s.session(anchor)!.archived_at, s.session(member)!.archived_at);
     assert.equal(s.session(anchor)!.archived_by, MANUAL);
     assert.notEqual(s.thread(home).hidden_at, null);
+    assert.equal(s.thread(slack).hidden_at, null, "the Slack thread, no session's own, is not hidden with them");
     // Brought back through the anchor: both, the home chat shown.
     const back = await s.ask("DELETE", `/sessions/${encodeURIComponent(anchor)}/archive`);
     assert.equal(back.status, 200, back.text);
@@ -302,7 +353,7 @@ test("blackbox: a conversation is archived and brought back whole, by hand or by
   }
 });
 
-test("blackbox: auto-archive takes a conversation only when ALL its members are idle", { skip, timeout: 90000 }, async () => {
+archiveCases.set("auto-all-idle", async () => {
   const s = await boot({ autoArchiveDays: 1 });
   try {
     const { anchor, member, home } = await s.conversation("200.1");
@@ -327,7 +378,7 @@ test("blackbox: auto-archive takes a conversation only when ALL its members are 
   }
 });
 
-test("blackbox: archiving through a member of a conversation from before (anchor conv NULL) archives the anchor and hides its home chat", { skip, timeout: 90000 }, async () => {
+archiveCases.set("legacy-anchor", async () => {
   const s = await boot();
   try {
     const { anchor, member, home } = await s.conversation("301.1");
@@ -344,7 +395,7 @@ test("blackbox: archiving through a member of a conversation from before (anchor
   }
 });
 
-test("blackbox: the binary's database answers archiving and unarchiving by the sessions key and sessions_conv, never a scan", { skip, timeout: 60000 }, async () => {
+archiveCases.set("query-plan", async () => {
   const s = await boot();
   try {
     for (const [label, sql, params] of [
@@ -363,7 +414,7 @@ test("blackbox: the binary's database answers archiving and unarchiving by the s
 
 // hub.ts createSession keeps a multi-session connect's thread session as scope "thread", so the second bot mentioned in
 // a thread joins the first's conversation (store.ts joinThread settles a birth thread's sessions).
-test("blackbox: two bots mentioned in one Slack thread are one conversation", { skip, timeout: 60000 }, async () => {
+archiveCases.set("two-bots", async () => {
   const s = await boot();
   try {
     await s.inject("b1", "400.1", "<@B1> start");
@@ -375,4 +426,24 @@ test("blackbox: two bots mentioned in one Slack thread are one conversation", { 
   } finally {
     await s.close();
   }
+});
+
+test("blackbox: a conversation is archived and brought back whole, by hand or by the station, its home chat hidden and shown with it", { skip, timeout: 90000 }, async () => {
+  await runArchiveCase("auto-whole");
+});
+
+test("blackbox: auto-archive takes a conversation only when ALL its members are idle", { skip, timeout: 90000 }, async () => {
+  await runArchiveCase("auto-all-idle");
+});
+
+test("blackbox: archiving through a member of a conversation from before (anchor conv NULL) archives the anchor and hides its home chat", { skip, timeout: 90000 }, async () => {
+  await runArchiveCase("legacy-anchor");
+});
+
+test("blackbox: the binary's database answers archiving and unarchiving by the sessions key and sessions_conv, never a scan", { skip, timeout: 60000 }, async () => {
+  await runArchiveCase("query-plan");
+});
+
+test("blackbox: two bots mentioned in one Slack thread are one conversation", { skip, timeout: 60000 }, async () => {
+  await runArchiveCase("two-bots");
 });

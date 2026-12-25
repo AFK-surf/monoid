@@ -44,7 +44,8 @@ fn sb_rm_tree(dir : String) -> Unit {
   let _ = wqu_run_sync("/bin/rm", ["-rf", dir], "/tmp", Some(["PATH=/usr/bin:/bin"]))
 }
 
-test "parity(station-bundle): 5-platform release bundle verifies workers, pion-rules, pion-reader, station-pion, rescue, and companion binaries" {
+test "parity(station-bundle): 5-platform release bundle verifies workers, pion-rules, pion-reader, station-pion, rescue, and companion binaries" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "windows" { return }
   let repo = sb_find_repo_root()
   let script_bytes = match station_sys::read_file_strict(repo + "/scripts/station-bundle.sh") {
@@ -61,14 +62,18 @@ test "parity(station-bundle): 5-platform release bundle verifies workers, pion-r
     "natives/stillfail-screen.exe", "natives/stillfail-screen-linux", "natives/agent-desktop.exe",
     "natives/ghostty-vt.dll", "natives/stillfail-pion", "natives/stillfail-pion.exe",
     "natives/stillfail-station-pion", "natives/stillfail-station-pion.exe", "natives/stillfail-cli", "natives/stillfail-cli.exe",
-    "natives/mar", "natives/still.fail Helper.app/Contents/MacOS/helper",
+    "natives/stillfail-updater", "natives/stillfail-updater.exe",
+    "natives/mar", "natives/mar.exe", "natives/still.fail Helper.app/Contents/MacOS/helper",
+    "natives/monoid Helper.app/Contents/MacOS/helper",
   ]
   for p in fixtures { sb_write(root, p, "fixture") }
   sb_write(root, "station/dist/stale/old-worker.js", "stale")
-  let mock_node = "#!/bin/sh\nset -eu\ncase \"$1\" in\n"
+  let mock_node = "#!/bin/sh\nset -eu\n"
+  + "if [ \"$2\" = files ]; then script=$1; target=$3; shift 3; for part do \"$0\" \"$script\" file \"$part\" \"$target\"; done; exit 0; fi\n"
+  + "case \"$1\" in\n"
   + "  */native.ts) [ \"$2\" != check-win ] || { printf '%s %s %s %s\\n' \"$3\" \"$4\" \"$5\" \"$6\" >> \"$BUNDLE_TEST_ROOT/check-win.log\"; exit 0; }; case \"$3\" in\n"
   + "    launcher) name=stillfail-station ;; mesh) name=mesh.node ;; runner) name=stillfail-runner ;; rescue) name=stillfail-rescue; case \"$4\" in win32-*) name=stillfail-rescue.exe ;; esac ;;\n"
-  + "    helper) name='still.fail Helper.app' ;; pion-reader) name=stillfail-pion; case \"$4\" in win32-*) name=stillfail-pion.exe ;; esac ;; station-pion) name=stillfail-station-pion; case \"$4\" in win32-*) name=stillfail-station-pion.exe ;; esac ;; cli) name=stillfail-cli; case \"$4\" in win32-*) name=stillfail-cli.exe ;; esac ;; mar) name=mar ;; screen) name=stillfail-screen.exe ;; screen-linux) name=stillfail-screen-linux ;; agent-desktop) name=agent-desktop.exe ;;\n"
+  + "    helper) name='still.fail Helper.app' ;; pion-reader) name=stillfail-pion; case \"$4\" in win32-*) name=stillfail-pion.exe ;; esac ;; station-pion) name=stillfail-station-pion; case \"$4\" in win32-*) name=stillfail-station-pion.exe ;; esac ;; cli) name=stillfail-cli; case \"$4\" in win32-*) name=stillfail-cli.exe ;; esac ;; updater) name=stillfail-updater; case \"$4\" in win32-*) name=stillfail-updater.exe ;; esac ;; mar) name=mar; case \"$4\" in win32-*) name=mar.exe ;; esac ;; screen) name=stillfail-screen.exe ;; screen-linux) name=stillfail-screen-linux ;; agent-desktop) name=agent-desktop.exe ;;\n"
   + "    *) exit 1 ;;\n"
   + "  esac; printf '%s/natives/%s\\n' \"$BUNDLE_TEST_ROOT\" \"$name\" ;;\n"
   + "  */installers.ts) : ;;\n"
@@ -101,8 +106,13 @@ test "parity(station-bundle): 5-platform release bundle verifies workers, pion-r
     debug_assert(sb_exists(st_dir + "/" + (if win { "stillfail-station-pion.exe" } else { "stillfail-station-pion" })), platform + ": station-pion")
     debug_assert(sb_exists(st_dir + "/" + (if win { "stillfail-pion.exe" } else { "stillfail-pion" })) == !win, platform + ": Unix symlink, no Windows duplicate")
     debug_assert(sb_exists(st_dir + "/" + (if win { "stillfail-cli.exe" } else { "stillfail-cli" })), platform + ": stillfail-cli")
-    debug_assert(sb_exists(st_dir + "/mar") == !win, platform + ": mar")
+    debug_assert(sb_exists(st_dir + "/" + (if win { "stillfail-updater.exe" } else { "stillfail-updater" })), platform + ": stillfail-updater")
+    debug_assert(sb_exists(st_dir + "/" + (if win { "mar.exe" } else { "mar" })), platform + ": mar")
+    if win { debug_assert(!sb_exists(st_dir + "/mar"), platform + ": unexpected mar without .exe") }
     debug_assert(sb_exists(root + "/out/stillfail/rescue/" + (if win { "stillfail-rescue.exe" } else { "stillfail-rescue" })), platform + ": rescue")
+    for product in ["still.fail", "monoid"] {
+      debug_assert(sb_exists(st_dir + "/" + product + " Helper.app/Contents/MacOS/helper") == (platform == "darwin-arm64"), platform + ": " + product + " Helper")
+    }
     debug_assert(sb_exists(st_dir + "/stillfail-screen.exe") == win, platform + ": stillfail-screen.exe")
     debug_assert(sb_exists(st_dir + "/agent-desktop.exe") == win, platform + ": agent-desktop.exe")
     debug_assert(sb_exists(st_dir + "/ghostty-vt.dll") == (platform == "win32-arm64"), platform + ": ghostty-vt.dll")
@@ -113,7 +123,8 @@ test "parity(station-bundle): 5-platform release bundle verifies workers, pion-r
   sb_rm_tree(root)
 }
 
-test "parity(station-bundle): STILLFAIL_STATION_BUILT=1 reuses station/dist without rebuilding" {
+test "parity(station-bundle): STILLFAIL_STATION_BUILT=1 reuses station/dist without rebuilding" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "windows" { return }
   let repo = sb_find_repo_root()
   let script_bytes = match station_sys::read_file_strict(repo + "/scripts/station-bundle.sh") {
@@ -126,14 +137,16 @@ test "parity(station-bundle): STILLFAIL_STATION_BUILT=1 reuses station/dist with
   let fixtures = [
     "bin/stillfail", ".node-version", "natives/stillfail-station", "natives/mesh.node",
     "natives/stillfail-runner", "natives/stillfail-rescue", "natives/stillfail-pion",
-    "natives/stillfail-station-pion", "natives/stillfail-cli", "natives/mar", "natives/stillfail-screen-linux",
+    "natives/stillfail-station-pion", "natives/stillfail-cli", "natives/stillfail-updater", "natives/mar", "natives/stillfail-screen-linux",
     "station/dist/pion-rules/rules.wasm",
   ]
   for p in fixtures { sb_write(root, p, "fixture") }
   sb_write(root, "station/dist/main.js", "built before")
-  let mock_node = "#!/bin/sh\nset -eu\ncase \"$1\" in\n"
+  let mock_node = "#!/bin/sh\nset -eu\n"
+  + "if [ \"$2\" = files ]; then script=$1; target=$3; shift 3; for part do \"$0\" \"$script\" file \"$part\" \"$target\"; done; exit 0; fi\n"
+  + "case \"$1\" in\n"
   + "  */native.ts) case \"$3\" in\n"
-  + "    launcher) name=stillfail-station ;; mesh) name=mesh.node ;; runner) name=stillfail-runner ;; rescue) name=stillfail-rescue ;; pion-reader) name=stillfail-pion ;; station-pion) name=stillfail-station-pion ;; cli) name=stillfail-cli ;; mar) name=mar ;; screen-linux) name=stillfail-screen-linux ;; *) exit 1 ;;\n"
+  + "    launcher) name=stillfail-station ;; mesh) name=mesh.node ;; runner) name=stillfail-runner ;; rescue) name=stillfail-rescue ;; pion-reader) name=stillfail-pion ;; station-pion) name=stillfail-station-pion ;; cli) name=stillfail-cli ;; updater) name=stillfail-updater ;; mar) name=mar ;; screen-linux) name=stillfail-screen-linux ;; *) exit 1 ;;\n"
   + "  esac; printf '%s/natives/%s\\n' \"$BUNDLE_TEST_ROOT\" \"$name\" ;;\n"
   + "  */installers.ts) : ;;\n"
   + "  *) exit 1 ;;\n"

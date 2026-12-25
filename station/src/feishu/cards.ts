@@ -4,8 +4,128 @@
 // agent is doing.
 import { type Lang, tr } from "../ops/i18n.ts";
 import { splitForSlack } from "../sessions/chat.ts";
+import { inlineImages, percentDecode } from "../sessions/local-links.ts";
 
 type Json = any;
+
+export type UploadedFeishuFile = {
+  path: string;
+  name: string;
+  msgType: string;
+  keyField: "image_key" | "file_key";
+  key: string;
+};
+
+function isExternalOrResolvedDest(dest: string): boolean {
+  const trimmed = dest.trim();
+  if (trimmed === "") return true;
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("data:") || lower.startsWith("mailto:")) return true;
+  if (trimmed.startsWith("img_")) return true;
+  return false;
+}
+
+function stripFileUrlPrefix(raw: string): string {
+  const lower = raw.toLowerCase();
+  if (lower.startsWith("file://localhost/")) return raw.slice("file://localhost".length);
+  if (lower.startsWith("file://")) return raw.slice("file://".length);
+  return raw;
+}
+
+function normalizeFeishuPath(raw: string): string {
+  const slash = raw.replace(/\\/g, "/");
+  const abs = slash.startsWith("/");
+  const stack: string[] = [];
+  for (const seg of slash.split("/")) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") {
+      if (stack.length > 0 && stack[stack.length - 1] !== "..") stack.pop();
+      else if (!abs) stack.push("..");
+    } else {
+      stack.push(seg);
+    }
+  }
+  const joined = stack.join("/");
+  return abs ? `/${joined}` : joined;
+}
+
+function pathBasename(norm: string): string {
+  const idx = norm.lastIndexOf("/");
+  return idx >= 0 ? norm.slice(idx + 1) : norm;
+}
+
+/// Replaces inline Markdown image references (`![alt](dest)`) outside code blocks/spans with uploaded Feishu
+/// `image_key`s, downgrades references to non-image / oversized attachments to safe inline text (preventing
+/// Feishu 230099 invalid image keys), and merges unreferenced uploaded images into the message body when text is
+/// non-empty or a card is attached. Returns the resolved Markdown text and remaining trailing attachments.
+export function resolveFeishuImages(text: string, uploaded: UploadedFeishuFile[], hasCard: boolean): { text: string; remaining: UploadedFeishuFile[] } {
+  if (uploaded.length === 0) return { text, remaining: [] };
+  const normPaths = uploaded.map((u) => normalizeFeishuPath(u.path));
+  const nameCounts = new Map<string, number>();
+  for (const u of uploaded) nameCounts.set(u.name, (nameCounts.get(u.name) ?? 0) + 1);
+
+  const matchAttachment = (dest: string): number => {
+    if (isExternalOrResolvedDest(dest)) return -1;
+    const decoded = stripFileUrlPrefix(percentDecode(dest.trim()));
+    if (decoded === "") return -1;
+    const norm = normalizeFeishuPath(decoded);
+    // Priority 1: exact normalized path match.
+    for (let i = 0; i < normPaths.length; i++) {
+      if (normPaths[i] === norm) return i;
+    }
+    // Priority 2: unambiguous basename / filename match.
+    if (decoded.endsWith("/") || decoded.endsWith("\\")) return -1;
+    const base = pathBasename(norm);
+    if (base === "" || base === "." || base === "..") return -1;
+    if (nameCounts.get(base) !== 1) return -1;
+    return uploaded.findIndex((u) => u.name === base);
+  };
+
+  const embedded = new Set<number>();
+  const images = inlineImages(text);
+  let resolved = text;
+  if (images.length > 0) {
+    const parts: string[] = [];
+    let cursor = 0;
+    for (const img of images) {
+      const idx = matchAttachment(img.destination);
+      if (idx < 0) continue;
+      const item = uploaded[idx]!;
+      parts.push(text.slice(cursor, img.start));
+      if (item.msgType === "image" && item.keyField === "image_key" && item.key !== "") {
+        parts.push(`![${img.alt}](${item.key})`);
+        embedded.add(idx);
+      } else {
+        const alt = img.alt.trim();
+        parts.push(alt !== "" ? `${alt} (\`${item.name}\`)` : `\`${item.name}\``);
+      }
+      cursor = img.end;
+    }
+    if (cursor > 0) {
+      parts.push(text.slice(cursor));
+      resolved = parts.join("");
+    }
+  }
+
+  // Merge unreferenced uploaded images into the message body when text is non-empty or a card is attached.
+  if (resolved.trim() !== "" || hasCard) {
+    const extra: string[] = [];
+    for (let i = 0; i < uploaded.length; i++) {
+      const item = uploaded[i]!;
+      if (!embedded.has(i) && item.msgType === "image" && item.keyField === "image_key" && item.key !== "") {
+        embedded.add(i);
+        extra.push(`![](${item.key})`);
+      }
+    }
+    if (extra.length > 0) {
+      const block = extra.join("\n");
+      resolved = resolved.trim() === "" ? block : `${resolved}\n\n${block}`;
+    }
+  }
+
+  const remaining = uploaded.filter((_, i) => !embedded.has(i));
+  return { text: resolved, remaining };
+}
 
 /// The most of an agent's text one message or card carries (a card is at most 30 KB of JSON; Chinese is three bytes a
 /// character).
@@ -13,6 +133,9 @@ export const CARD_CHARS = 6000;
 
 /// What a button or a form says back when pressed: the thread it answers in (`t`), and what was chosen (`l`).
 export type Answer = { sf: "answer"; t: string; l?: string };
+
+/// What a cap-queue action button says back when pressed.
+export type CapActionValue = { sf: "cap_action"; a: "retry" | "reassign"; t: string; k: string; tid: string };
 
 const card = (elements: Json[], summary?: string, header?: Json): Json => ({
   schema: "2.0",
@@ -73,6 +196,43 @@ export function questionCard(text: string, question: Json, thread: string, lang:
     return card(elements, undefined, { title: plain(tr(lang, "station.card.asking")), template: "orange" });
   }
   return card(elements);
+}
+
+/// A cap-queue notice card: its text plus Retry (and Switch account when `switch` is true) callback buttons.
+export function capChoiceCard(text: string, c: Json, thread: string, lang: Lang): Json {
+  const elements: Json[] = [];
+  if (text.trim() !== "") elements.push(markdown(text));
+  const session = typeof c?.session === "string" ? c.session : "";
+  const turn = typeof c?.turn === "string" ? c.turn : "";
+  const canSwitch = c?.switch === true;
+  const retryVal: CapActionValue = { sf: "cap_action", a: "retry", t: thread, k: session, tid: turn };
+  elements.push({
+    tag: "button",
+    text: plain(tr(lang, "station.cap.retry")),
+    type: canSwitch ? "default" : "primary_filled",
+    width: "fill",
+    behaviors: [{ type: "callback", value: retryVal }],
+  });
+  if (canSwitch) {
+    const switchVal: CapActionValue = { sf: "cap_action", a: "reassign", t: thread, k: session, tid: turn };
+    elements.push({
+      tag: "button",
+      text: plain(tr(lang, "station.cap.switchAccount")),
+      type: "primary_filled",
+      width: "fill",
+      behaviors: [{ type: "callback", value: switchVal }],
+    });
+  }
+  return card(elements);
+}
+
+/// A cap-queue card once an action was accepted: its text, who chose what, green header, no buttons.
+export function capActedCard(text: string, who: string, actionLabel: string, lang: Lang): Json {
+  const elements: Json[] = [];
+  if (text.trim() !== "") elements.push(markdown(text));
+  const line = who.trim() !== "" ? tr(lang, "station.cap.acted", { name: who, action: actionLabel }) : actionLabel;
+  elements.push(note(line));
+  return card(elements, undefined, { title: plain(actionLabel), template: "green" });
 }
 
 /// A question's card once answered: its text, and who answered what; nothing to press any more.

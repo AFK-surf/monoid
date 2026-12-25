@@ -1,0 +1,21 @@
+// What a login that ended says of itself (logins/index.ts `exited`, `timedOut`): its program's last words, else the
+// station's.
+
+fn ended_login(said : String, end : (LoginsManager, String) -> Option[LoginView]) -> String {
+  let mgr = LoginsManager::new()
+  let by = LoginStarter::{ by: LoginPerson::{ email: "lin@example.com", name: "Lin" }, workspace: Some("w1"), chat: None, chat_title: None }
+  let id = match mgr.start_words(["gh", "auth", "login"], by, None, false, 1000L) { Ok(v) => v.id; Err(e) => panic(e.message) }
+  match mgr.get_run(id) { Some(run) => if said != "" { run.output(said) }; None => panic("no run") }
+  match end(mgr, id) { Some(v) => v.error.unwrap_or(""); None => panic("no login") }
+}
+
+test "a login that ended with no word of its own is said in the station's words" {
+  let exited = fn(code : String) -> String { "命令已退出：" + code }
+  let by_code = fn(m : LoginsManager, id : String) -> Option[LoginView] { m.finish_exit(id, Some(2), None, 2000L, exited) }
+  let by_signal = fn(m : LoginsManager, id : String) -> Option[LoginView] { m.finish_exit(id, None, Some("SIGTERM"), 2000L, exited) }
+  let by_time = fn(m : LoginsManager, id : String) -> Option[LoginView] { m.finish_timeout(id, "登录超时", 2000L) }
+  t_assert(ended_login("", by_code) == "命令已退出：2", "its code")
+  t_assert(ended_login("", by_signal) == "命令已退出：SIGTERM", "its signal")
+  t_assert(ended_login("", by_time) == "登录超时", "out of time")
+  t_assert(ended_login("error: no network\r\n", by_code).contains("no network"), "its program's words first")
+}

@@ -12,6 +12,7 @@ import {
   FLAG_FINAL, FLAG_MORE, openFrame, sealFrame, SFB1_FRAME_HEADER_LEN, SFB1_HEADER_LEN, SFB1_MAGIC,
   SFB1_SALT_LEN, SFB1_TAG_LEN, type Sfb1Context,
 } from "./crypto.ts";
+import { trimEmptyZstdFrame } from "./catalog-page.ts";
 
 const compress = promisify(zstdCompress);
 const decompress = promisify(zstdDecompress);
@@ -223,9 +224,9 @@ export async function packBundles(
         rows.push(Buffer.from(item.hash, "hex"), numberBytes(data.length));
         total += data.length;
       }
-      const body = stored ? parts[0] : await compress(Buffer.concat(parts), {
+      const body = stored ? parts[0] : trimEmptyZstdFrame(await compress(Buffer.concat(parts), {
         params: { [constants.ZSTD_c_windowLog]: 20, [constants.ZSTD_c_compressionLevel]: 3 },
-      });
+      }));
       check(body.length <= FRAME);
       const sealed = sealFrame(key, salt, ctx, frames.length, body, false);
       records.push(Buffer.concat([Buffer.from([+stored]), numberBytes(sealed.length), numberBytes(batch.length), ...rows]));

@@ -78,7 +78,7 @@ test "a chat keeps its preview requests across a workspace close but never acros
   window_shell_begin(1)
   let chat = Page::Chat(chat_ref("ws/st", "session"))
   window_shell_inherit(2, chat)
-  windows_here_show.set(2, chat)
+  windows_here_set(2, chat)
   shell_use(2)
   let read : Array[Int] = []
   let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
@@ -112,7 +112,7 @@ test "a chat keeps its preview requests across a workspace close but never acros
   let leave = enter()
   if display_in.v != 0 || read != [12, 30] { panic("late answer went to a reused window") }
   leave()
-  windows_here_show.remove(2)
+  windows_here_remove(2)
   window_shells_reset()
 }
 
@@ -165,4 +165,247 @@ test "preview bytes and streams follow their display while nested sends and down
   for done in pending { done() }
   if result != [12, 22, 32, 42, 52, 62, 70, 80] { panic("lost a send or download, or revived a closed preview") }
   window_shells_reset()
+}
+
+///|
+test "remote tabs hand off across workspace window switches and window_shell_gone releases sessions by key" {
+  reset()
+  let released : Array[Page] = []
+  let track_shell = Shell::{ ..bare_shell(), release: fn(p) { released.push(p) } }
+  shell_set(track_shell)
+  account_principal_set("u1")
+  accounts_subs_sync(["u1"])
+  workspace_owner_set("ws1", "u1")
+  workspace_owner_set("ws2", "u1")
+  workspace_owner_set("ws3", "u1")
+  // Shell 0 holds ws2's tab and bookmark while showing ws3.
+  main_workspace_note("ws3")
+  let tab_ws2 = Page::Screen(ScreenAt::{ station: "ws2/st1", screen: "desktop", title: "WS2 Desktop", until_gone: false })
+  let tab_ws2_id = remote_space_open("ws2", tab_ws2)
+  if tab_ws2_id == "" { panic("setup: ws2 tab not opened in shell 0") }
+  remote_item_bind("ws2", "bm-2", tab_ws2_id)
+  // Secondary window shell 1 starts pinned to ws1 with its own tab and bookmark.
+  window_shell_begin(1)
+  shell_set(track_shell)
+  pin_window_workspace("ws1")
+  workspace_window_said("ws1", 1)
+  let tab_ws1 = Page::Screen(ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "WS1 Desktop", until_gone: false })
+  let tab_ws1_id = remote_space_open("ws1", tab_ws1)
+  if tab_ws1_id == "" { panic("setup: ws1 tab not opened in shell 1") }
+  remote_item_bind("ws1", "bm-1", tab_ws1_id)
+  // Switching shell 1 from ws1 -> ws2 hands ws1 back to shell 0 and adopts ws2 from shell 0 with 0 releases.
+  in_shell(1, fn() {
+    if !window_workspace_to("ws2", fn(_) { }) { panic("switch ws1->ws2 failed") }
+  })
+  if !released.is_empty() { panic("unexpected release during workspace window switch: \{released.length()}") }
+  in_shell(0, fn() {
+    if remote_space_tabs("ws1").length() != 1 || remote_space_active("ws1") != tab_ws1_id || remote_item_binds_of("ws1") != [("bm-1", tab_ws1_id)] {
+      panic("shell 0 did not regain ws1 tab and bookmark binding")
+    }
+    if !remote_space_tabs("ws2").is_empty() || !remote_item_binds_of("ws2").is_empty() {
+      panic("shell 0 kept stale ws2 tab or bookmark binding after handoff")
+    }
+  })
+  in_shell(1, fn() {
+    if remote_space_tabs("ws2").length() != 1 || remote_space_active("ws2") != tab_ws2_id || remote_item_binds_of("ws2") != [("bm-2", tab_ws2_id)] {
+      panic("shell 1 did not adopt ws2 tab and bookmark binding")
+    }
+    if !remote_space_tabs("ws1").is_empty() || !remote_item_binds_of("ws1").is_empty() {
+      panic("shell 1 kept stale ws1 tab or bookmark binding after handoff")
+    }
+    // Close ws2 tab cleanly before testing direct shell close of a terminal.
+    remote_space_close("ws2", tab_ws2_id)
+  })
+  if released != [tab_ws2] { panic("expected closing tab_ws2 to release it once, got \{released.length()}") }
+  released.clear()
+  // Direct close of shell 1 releases its terminal once even when pushed onto shell 1's own nav stack.
+  let term = Page::Terminal(TerminalAt::{ station: "ws2/st1", terminal: "term-dying", watch: false, cwd: "~" })
+  in_shell(1, fn() {
+    if remote_space_open("ws2", term) == "" { panic("setup: term not opened in shell 1") }
+    app.nav.push(term)
+  })
+  window_shell_gone(1)
+  if released != [term] { panic("expected dying shell close to release term exactly once, got \{released.length()}") }
+  released.clear()
+  // Another live shell holding the same screen with different metadata blocks release on direct close.
+  let screen_tab = Page::Screen(ScreenAt::{ station: "ws1/st1", screen: "shared", title: "Tab Title", until_gone: false })
+  let screen_nav = Page::Screen(ScreenAt::{ station: "ws1/st1", screen: "shared", title: "Nav Title", until_gone: true })
+  in_shell(0, fn() { app.nav.push(screen_nav) })
+  window_shell_begin(2)
+  shell_set(track_shell)
+  pin_window_workspace("ws1")
+  workspace_window_said("ws1", 2)
+  in_shell(2, fn() {
+    if remote_space_open("ws1", screen_tab) == "" { panic("setup: screen_tab not opened in shell 2") }
+  })
+  window_shell_gone(2)
+  if !released.is_empty() { panic("expected nav holder with different metadata to keep screen alive, got \{released.length()}") }
+  // Once shell 0 drops the nav holder, closing a fresh shell holding screen_tab releases it exactly once.
+  in_shell(0, fn() { app.nav.pop() |> ignore })
+  window_shell_begin(3)
+  shell_set(track_shell)
+  pin_window_workspace("ws1")
+  workspace_window_said("ws1", 3)
+  in_shell(3, fn() {
+    if remote_space_open("ws1", screen_tab) == "" { panic("setup: screen_tab not opened in shell 3") }
+  })
+  window_shell_gone(3)
+  if released != [screen_tab] { panic("expected screen_tab released exactly once with no remaining holder, got \{released.length()}") }
+  window_shells_reset()
+  reset()
+}
+
+///|
+test "open_security pushes Security in same workspace, switches workspace when absent, and focuses existing workspace window" {
+  window_shells_reset()
+  reset()
+  window_shell_begin(0)
+  link_workspace.v = "ws1"
+  app.nav.replace(.Home)
+  let src = made_source(topic=fn(name, _) {
+    if name == "lockLive" { Some(codec::Json::Object(collections::ordered_map_new())) } else { Option::None }
+  })
+  let ws1 = Workspace::{ id: "ws1", name: "Team", emoji: "", icon: "", email: "lin@example.com" }
+  let core = settings_core(src, ws1)
+  // 1. Same workspace: pushes Security onto current stack (keeps Home underneath).
+  (core.open_security)("ws1")
+  if app.nav.top() != Page::Setting(settings::Route::Security) || app.nav.depth() != 2 {
+    panic("same-workspace open_security must push Security preserving stack (depth=\{app.nav.depth()})")
+  }
+  // Empty string also targets current workspace.
+  app.nav.pop() |> ignore
+  (core.open_security)("")
+  if app.nav.top() != Page::Setting(settings::Route::Security) || app.nav.depth() != 2 {
+    panic("empty-workspace open_security must push Security in current workspace (depth=\{app.nav.depth()})")
+  }
+  // 2. Cross-workspace shown in another window: routes to that window and opens Security there.
+  app.nav.pop() |> ignore
+  window_shell_begin(1)
+  pin_window_workspace("ws2")
+  workspace_window_said("ws2", 1)
+  app.nav.replace(.Home)
+  in_shell(0, fn() { (core.open_security)("ws2") })
+  let mut other_top : Option[Page] = Option::None
+  let mut caller_top : Option[Page] = Option::None
+  in_shell(1, fn() { other_top = Some(app.nav.top()) })
+  in_shell(0, fn() { caller_top = Some(app.nav.top()) })
+  if other_top != Some(Page::Setting(settings::Route::Security)) {
+    panic("cross-workspace open_security must open Security in ws2's existing window")
+  }
+  if caller_top != Some(Page::Home) {
+    panic("calling window must remain on Home when target workspace already has its own window")
+  }
+  // 2b. Target window already on Security with an open overlay: clears overlay, preserves stack & workspace.
+  let closed_shells : Array[Int] = []
+  let mut saved_shell : Option[Shell] = Option::None
+  in_shell(1, fn() {
+    saved_shell = Some(shell.v)
+    app.menu = true
+    shell.v = Shell::{ ..shell.v, close_overlays: fn() {
+      closed_shells.push(current_shell())
+      app.menu = false
+    } }
+  })
+  in_shell(0, fn() { (core.open_security)("ws2") })
+  let mut other_depth = 0
+  let mut other_ws = ""
+  let mut other_menu = true
+  let mut caller_ws = ""
+  in_shell(1, fn() {
+    other_top = Some(app.nav.top())
+    other_depth = app.nav.depth()
+    other_ws = shell_workspace_now()
+    other_menu = app.menu
+    match saved_shell {
+      Some(s) => shell.v = s
+      Option::None => ()
+    }
+  })
+  in_shell(0, fn() {
+    caller_top = Some(app.nav.top())
+    caller_ws = match shell_workspace_now() {
+      "" => link_workspace.v
+      w => w
+    }
+  })
+  if closed_shells != [1] || other_menu {
+    panic("cross-workspace open_security on existing Security page must close target window overlays")
+  }
+  if other_top != Some(Page::Setting(settings::Route::Security)) || other_depth != 2 || other_ws != "ws2" {
+    panic("cross-workspace open_security must keep target Security stack and workspace (depth=\{other_depth}, ws=\{other_ws})")
+  }
+  if caller_top != Some(Page::Home) || caller_ws != "ws1" {
+    panic("calling window must stay on Home in ws1 (ws=\{caller_ws})")
+  }
+  // 3. Cross-workspace with no dedicated window: switches current shell and opens Security over Home.
+  window_shell_gone(1)
+  in_shell(0, fn() {
+    link_workspace.v = "ws1"
+    app.nav.replace(.Settings)
+    open_workspace_security(src, "ws3") |> ignore
+  })
+  if app.nav.top() != Page::Setting(settings::Route::Security) {
+    panic("open_workspace_security must open Security for ws3")
+  }
+  window_shells_reset()
+  reset()
+}
+
+///|
+test "open_security in pinned secondary window uses shell workspace and leaves host link_workspace untouched" {
+  window_shells_reset()
+  reset()
+  window_shell_begin(0)
+  link_workspace.v = "ws1"
+  app.nav.replace(.Home)
+  let src = made_source(topic=fn(name, _) {
+    if name == "lockLive" { Some(codec::Json::Object(collections::ordered_map_new())) } else { Option::None }
+  })
+  let ws1 = Workspace::{ id: "ws1", name: "Team", emoji: "", icon: "", email: "lin@example.com" }
+  let core = settings_core(src, ws1)
+  window_shell_begin(1)
+  pin_window_workspace("ws2")
+  workspace_window_said("ws2", 1)
+  app.nav.replace(.Home)
+  // 1. Secondary pinned window switches to ws3 without dedicated window; host link_workspace stays ws1.
+  in_shell(1, fn() { (core.open_security)("ws3") })
+  in_shell(1, fn() {
+    if shell_workspace_now() != "ws3" {
+      panic("pinned window must switch to ws3, got: " + shell_workspace_now())
+    }
+    if app.nav.pages() != [Page::Home, Page::Setting(settings::Route::Security)] {
+      panic("pinned window must open [Home, Setting(Security)]")
+    }
+  })
+  if workspace_window_of("ws3") != Some(1) {
+    panic("ws3 owner mapping must move to window 1")
+  }
+  if workspace_window_of("ws2") is Some(_) {
+    panic("ws2 owner mapping must be released")
+  }
+  if link_workspace.v != "ws1" {
+    panic("secondary window must not overwrite host link_workspace.v (got: " + link_workspace.v + ")")
+  }
+  // 2. Host link_workspace.v equals target ws3 while window 1 is back on ws2: must not short-circuit.
+  in_shell(1, fn() {
+    if !window_workspace_to("ws2", fn(_) { }) {
+      panic("setup: switching window 1 back to ws2 failed")
+    }
+    app.nav.replace(.Home)
+  })
+  in_shell(0, fn() { link_workspace.v = "ws3" })
+  in_shell(1, fn() { (core.open_security)("ws3") })
+  in_shell(1, fn() {
+    if shell_workspace_now() != "ws3" {
+      panic("pick_workspace must not short-circuit against host link_workspace.v == ws3")
+    }
+    if app.nav.pages() != [Page::Home, Page::Setting(settings::Route::Security)] {
+      panic("pinned window must open [Home, Setting(Security)] on second switch to ws3")
+    }
+  })
+  if link_workspace.v != "ws3" {
+    panic("host link_workspace.v must remain untouched by secondary window")
+  }
+  window_shells_reset()
+  reset()
 }

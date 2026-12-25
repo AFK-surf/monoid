@@ -1,0 +1,251 @@
+import "codec"
+import "collections"
+import "signals"
+
+// A pref chosen here (home.pion's chosen) is the core's only once it keeps it and no earlier prefs.set of it is still on
+// its way: light, dark, light picked fast never shows the dark one's answer as it comes, and a choice the core already
+// kept is let go as its answer comes, so what another device sets after shows.
+
+///|
+/// The prefs as the core's topic says them (`appearance` alone), moved by `ver` as a delta comes.
+struct CpPrefs {
+  ver : signals::Signal[Int]
+  kept : signals::Ref[Option[codec::Json]]
+}
+
+///|
+fn cp_prefs(appearance : String) -> CpPrefs {
+  CpPrefs::{ ver: signals::signal(0), kept: signals::ref_new(Some(obj([("appearance", str(appearance))]))) }
+}
+
+///|
+/// A delta of the prefs topic: `appearance` kept as `v` now.
+fn CpPrefs::delta(self : CpPrefs, v : String) -> Unit {
+  self.kept.v = Some(obj([("appearance", str(v))]))
+  self.ver.set(signals::untracked(fn() { self.ver.get() }) + 1)
+}
+
+///|
+/// What a page reading the theme shows, read again as what it read changes (as the app's tree reads it).
+fn cp_reader(p : CpPrefs) -> (signals::Ref[String], () -> Unit) {
+  let shown = signals::ref_new("")
+  let stop = signals::effect(fn() {
+    p.ver.get() |> ignore
+    shown.v = pref_from(p.kept.v, "appearance")
+  })
+  (shown, stop)
+}
+
+///|
+fn cp_check(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic("chosen_pending: " + what)
+  }
+}
+
+///|
+fn cp_pending(name : String) -> Int {
+  collections::ordered_map_get_mapkey(chosen_pending, name).unwrap_or(0)
+}
+
+///|
+fn cp_ok() -> Result[codec::Json, codec::Json] {
+  Ok(codec::Json::Null)
+}
+
+///|
+fn cp_err() -> Result[codec::Json, codec::Json] {
+  Err(obj([("message", str("net"))]))
+}
+
+///|
+test "chosen: light, dark, light picked fast never shows the dark one's answer, then follows the core" {
+  reset()
+  let p = cp_prefs("light")
+  let (shown, stop) = cp_reader(p)
+  let cbs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let call = fn(_n : String, _p : codec::Json, done : (Result[codec::Json, codec::Json]) -> Unit) { cbs.push(done) }
+  set_pref_with(call, fn(_) { () }, "appearance", "dark")
+  cp_check(shown.v == "dark", "dark at once: \{shown.v}")
+  set_pref_with(call, fn(_) { () }, "appearance", "light")
+  cp_check(shown.v == "light" && appearance(p.kept.v) == "light", "light at once: \{shown.v}")
+  cp_check(chosen.get("appearance") == Some("light") && cp_pending("appearance") == 2, "light kept chosen while two are on their way")
+  (cbs[0])(cp_ok())
+  cp_check(shown.v == "light" && cp_pending("appearance") == 1, "the first answered: \{shown.v}")
+  // (the dark one's delta comes: the light one is still on its way)
+  p.delta("dark")
+  cp_check(shown.v == "light", "never back to dark as its delta comes: \{shown.v}")
+  cp_check(appearance(p.kept.v) == "light" && pref_from(p.kept.v, "appearance") == "light", "read alone: light")
+  (cbs[1])(cp_ok())
+  cp_check(shown.v == "light" && chosen.get("appearance") == Some("light") && cp_pending("appearance") == 0, "both answered, light till its delta: \{shown.v}")
+  p.delta("light")
+  cp_check(shown.v == "light" && chosen.get("appearance") is None, "the core's now: chosen let go")
+  // another device's change shows at once
+  p.delta("dark")
+  cp_check(shown.v == "dark" && appearance(p.kept.v) == "dark", "another device's dark shows: \{shown.v}")
+  stop()
+  reset()
+}
+
+///|
+test "chosen: one the core already keeps is let go as its answer comes, so another device's change shows" {
+  reset()
+  let p = cp_prefs("light")
+  let (shown, stop) = cp_reader(p)
+  let cbs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let call = fn(_n : String, _p : codec::Json, done : (Result[codec::Json, codec::Json]) -> Unit) { cbs.push(done) }
+  set_pref_with(call, fn(_) { () }, "appearance", "light")
+  cp_check(chosen.get("appearance") == Some("light"), "kept chosen while on its way")
+  cp_check(shown.v == "light" && cp_pending("appearance") == 1, "light while on its way")
+  (cbs[0])(cp_ok())
+  // (no delta: nothing of the prefs moved; the answer alone has the reader let it go)
+  cp_check(chosen.get("appearance") is None && cp_pending("appearance") == 0, "let go as it is answered, no delta")
+  p.delta("dark")
+  cp_check(shown.v == "dark", "another device's dark shows: \{shown.v}")
+  stop()
+  reset()
+}
+
+///|
+test "chosen: light, dark, light the core says no delta of (writes coalesced) is let go as the last is answered" {
+  // (client/core-ts coalesces writes within COALESCE_MS: light -> dark -> light can end as two answers and no delta)
+  reset()
+  let p = cp_prefs("light")
+  let (shown, stop) = cp_reader(p)
+  let cbs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let call = fn(_n : String, _p : codec::Json, done : (Result[codec::Json, codec::Json]) -> Unit) { cbs.push(done) }
+  set_pref_with(call, fn(_) { () }, "appearance", "dark")
+  set_pref_with(call, fn(_) { () }, "appearance", "light")
+  cp_check(shown.v == "light" && cp_pending("appearance") == 2, "light at once, two on their way: \{shown.v}")
+  (cbs[0])(cp_ok())
+  cp_check(chosen.get("appearance") == Some("light") && cp_pending("appearance") == 1, "kept chosen while the second is on its way")
+  (cbs[1])(cp_ok())
+  cp_check(chosen.get("appearance") is None && cp_pending("appearance") == 0 && chosen_pending.length() == 0, "let go as the last is answered, no delta")
+  cp_check(shown.v == "light", "light still: \{shown.v}")
+  p.delta("dark")
+  cp_check(shown.v == "dark" && appearance(p.kept.v) == "dark", "another device's dark shows: \{shown.v}")
+  stop()
+  reset()
+}
+
+///|
+test "chosen: an earlier write failing late keeps the newer choice, and nothing is left on its way" {
+  for err_first in [false, true] {
+    reset()
+    let at = "err first \{err_first}"
+    let p = cp_prefs("light")
+    let (shown, stop) = cp_reader(p)
+    let cbs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let call = fn(_n : String, _p : codec::Json, done : (Result[codec::Json, codec::Json]) -> Unit) { cbs.push(done) }
+    set_pref_with(call, fn(_) { () }, "appearance", "dark")
+    set_pref_with(call, fn(_) { () }, "appearance", "system")
+    if err_first {
+      (cbs[0])(cp_err())
+      cp_check(chosen.get("appearance") == Some("system") && cp_pending("appearance") == 1, "\{at}: system kept after the first failed")
+      (cbs[1])(cp_ok())
+    } else {
+      (cbs[1])(cp_ok())
+      (cbs[0])(cp_err())
+    }
+    cp_check(chosen.get("appearance") == Some("system") && shown.v == "system", "\{at}: the newer choice kept: \{shown.v}")
+    cp_check(cp_pending("appearance") == 0 && chosen_pending.length() == 0, "\{at}: nothing left on its way")
+    p.delta("system")
+    cp_check(chosen.get("appearance") is None && shown.v == "system", "\{at}: the core's now")
+    p.delta("dark")
+    cp_check(shown.v == "dark", "\{at}: another device's dark shows: \{shown.v}")
+    stop()
+  }
+  reset()
+}
+
+///|
+test "chosen: the only write failing lets its choice go and leaves nothing on its way" {
+  reset()
+  let p = cp_prefs("light")
+  let (shown, stop) = cp_reader(p)
+  let cbs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let call = fn(_n : String, _p : codec::Json, done : (Result[codec::Json, codec::Json]) -> Unit) { cbs.push(done) }
+  set_pref_with(call, fn(_) { () }, "appearance", "dark")
+  cp_check(shown.v == "dark", "dark at once")
+  (cbs[0])(cp_err())
+  cp_check(shown.v == "light" && chosen.get("appearance") is None && chosen_pending.length() == 0, "back to the core's light: \{shown.v}")
+  stop()
+  reset()
+}
+
+///|
+test "chosen: reset lets go of what is on its way" {
+  reset()
+  let call = fn(_n : String, _p : codec::Json, done : (Result[codec::Json, codec::Json]) -> Unit) { done(Ok(codec::Json::Null)) }
+  let held = fn(_n : String, _p : codec::Json, _done : (Result[codec::Json, codec::Json]) -> Unit) { () }
+  set_pref_with(call, fn(_) { () }, "appearance", "dark")
+  set_pref_with(held, fn(_) { () }, "accent", "teal")
+  cp_check(signals::untracked(fn() { chosen_settled_rev.get() }) > 0 && cp_pending("accent") == 1, "an answer moved it on, one on its way")
+  reset()
+  cp_check(chosen_pending.length() == 0 && signals::untracked(fn() { chosen_settled_rev.get() }) == 0 && chosen.is_empty(), "nothing left after reset")
+}
+
+///|
+test "chosen: a write answered after a reset leaves what is chosen since untouched" {
+  for ok in [true, false] {
+    reset()
+    let at = "old answered \{if ok { "ok" } else { "err" }}"
+    let cbs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let call = fn(_n : String, _p : codec::Json, done : (Result[codec::Json, codec::Json]) -> Unit) { cbs.push(done) }
+    let said : Array[String] = []
+    set_pref_with(call, fn(w) { said.push(w) }, "appearance", "dark")
+    reset()
+    set_pref_with(call, fn(w) { said.push(w) }, "appearance", "light")
+    let rev = signals::untracked(fn() { chosen_settled_rev.get() })
+    (cbs[0])(if ok { cp_ok() } else { cp_err() })
+    cp_check(chosen.get("appearance") == Some("light") && cp_pending("appearance") == 1, "\{at}: the new choice and its write untouched")
+    cp_check(signals::untracked(fn() { chosen_settled_rev.get() }) == rev && said.length() == 0, "\{at}: nothing read again, nothing said")
+    (cbs[1])(cp_ok())
+    cp_check(cp_pending("appearance") == 0 && chosen_pending.length() == 0, "\{at}: nothing left on its way")
+  }
+  reset()
+}
+
+///|
+test "chosen: one the core already keeps, another device's dark coming before its answer, stays till its own delta" {
+  reset()
+  let p = cp_prefs("light")
+  let (shown, stop) = cp_reader(p)
+  let cbs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let call = fn(_n : String, _p : codec::Json, done : (Result[codec::Json, codec::Json]) -> Unit) { cbs.push(done) }
+  set_pref_with(call, fn(_) { () }, "appearance", "light")
+  cp_check(chosen.get("appearance") == Some("light"), "kept chosen while on its way")
+  p.delta("dark")
+  cp_check(shown.v == "light", "light while its write is on its way: \{shown.v}")
+  (cbs[0])(cp_ok())
+  cp_check(shown.v == "light" && cp_pending("appearance") == 0, "answered, light till its delta: \{shown.v}")
+  p.delta("light")
+  cp_check(shown.v == "light" && chosen.get("appearance") is None, "the core's now")
+  p.delta("dark")
+  cp_check(shown.v == "dark", "another device's dark shows: \{shown.v}")
+  stop()
+  reset()
+}
+
+///|
+test "a switch of 实验性功能 turned off says false, so one on by default (commaLook) stays off; turned on says true" {
+  reset()
+  let calls : Array[(String, codec::Json)] = []
+  let core = Core::{
+    ..pw_ask_test_core(signals::signal(codec::Json::Null), []),
+    call: fn(name, params, _done) { calls.push((name, params)) },
+  }
+  let on_by_default = Some(obj([("features", obj([("commaLook", codec::Json::True)]))]))
+  set_experimental(core, "commaLook", false)
+  if calls.length() != 1 || calls[0].0 != "prefs.set" || calls[0].1.stringify() != "{\"experimental\":{\"commaLook\":false}}" {
+    panic("off: " + collections::arr_map(calls, fn(c) { c.0 + " " + c.1.stringify() }).join(", "))
+  }
+  if feature_from(on_by_default, "commaLook") {
+    panic("off shown at once, before the core keeps it")
+  }
+  set_experimental(core, "commaLook", true)
+  if calls.length() != 2 || calls[1].1.stringify() != "{\"experimental\":{\"commaLook\":true}}" || !feature_from(on_by_default, "commaLook") {
+    panic("on: " + calls[calls.length() - 1].1.stringify())
+  }
+  reset()
+}

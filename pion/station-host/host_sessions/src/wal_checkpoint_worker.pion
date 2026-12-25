@@ -1,0 +1,96 @@
+// The store's log (the WAL) written into the database off the sessions actor's thread: read/pool.ts `checkpointSoon`
+// and stillfail-pion `checkpoint`, on a connection of this worker's own.
+
+import "host_runtime"
+import "sql_db"
+
+/// How long after the last checkpoint the store's log is written into the database again, at most (read/pool.ts
+/// `CHECKPOINT_MS`): not a few seconds, since each checkpoint backfilling the whole log has the next commit restart it
+/// with an `fsync` of `stillfail.db-wal` on the writer's thread, which on a busy Btrfs disk took seconds.
+pub let WAL_CHECKPOINT_INTERVAL_MS : Int = 30000
+
+/// One look of the checkpoint worker (read/pool.ts `checkpointSoon` and stillfail-pion `checkpoint`): nothing at all
+/// unless another connection committed since `last_dv` (`PRAGMA data_version`), else the log written into the database
+/// as far as no reader holds it (`PASSIVE`). `(next_dv, ran, log_frames, checkpointed_frames)`: `next_dv` moves to what
+/// was read only once the whole log was written, so frames a reader's snapshot held back are written at the next look.
+pub fn wal_checkpoint_step(db : sql_db::Db, last_dv : Int64) -> (Int64, Bool, Int, Int) {
+  let dv = match stats_age_data_version(db) {
+    Ok(v) => v
+    Err(_) => return (last_dv, false, 0, 0)
+  }
+  if dv == last_dv { return (last_dv, false, 0, 0) }
+  let (rc, log_frames, ckpt_frames) = db.wal_checkpoint_passive()
+  if rc == 0 && (log_frames <= 0 || ckpt_frames >= log_frames) {
+    (dv, true, log_frames, ckpt_frames)
+  } else {
+    (last_dv, true, log_frames, ckpt_frames)
+  }
+}
+
+fn checkpoint_handover(handover : Option[AtomicInt]) -> Bool {
+  match handover { Some(h) => h.load() != 0; None => false }
+}
+
+fn tracked_checkpoint_step(db : sql_db::Db, last_dv : Int64, in_flight : Option[AtomicInt]) -> Int64 {
+  if let Some(flag) = in_flight { flag.store(1) }
+  let (next_dv, _, _, _) = wal_checkpoint_step(db, last_dv)
+  if let Some(flag) = in_flight { flag.store(0) }
+  next_dv
+}
+
+/// The store's log written into the database off the sessions actor's thread (read/pool.ts `checkpointSoon`), on a
+/// connection of its own, every `WAL_CHECKPOINT_INTERVAL_MS` while anything is written: the actor's connection does it
+/// itself only past 10,000 pages (`sql_db::WRITER_CONN_PRAGMAS`). Ends as `token` is cancelled.
+pub fn run_wal_checkpoint_worker(
+  w : World,
+  db_path : String,
+  token : host_runtime::CancelToken,
+  handover~ : Option[AtomicInt] = None,
+  in_flight~ : Option[AtomicInt] = None,
+) -> Unit {
+  if checkpoint_handover(handover) || host_runtime::cancelled(token) { return }
+  // Defer opening the worker's SQLite connection until the first checkpoint interval elapses
+  // so cold startup does not contend on an idle connection that immediately sleeps for 30 s.
+  // timer: the log written into the database at most once a WAL_CHECKPOINT_INTERVAL_MS (read/pool.ts CHECKPOINT_MS)
+  sleep_watch_ms(w, token, WAL_CHECKPOINT_INTERVAL_MS)
+  if host_runtime::cancelled(token) || checkpoint_handover(handover) { return }
+  let db = match wal_checkpoint_db(w, db_path, token) {
+    Some(d) => d
+    None => return
+  }
+  // Start with last_dv = -1 so the first wake checkpoints any writes made during the initial interval.
+  let mut last_dv = -1L
+  while !host_runtime::cancelled(token) {
+    if checkpoint_handover(handover) { break }
+    last_dv = tracked_checkpoint_step(db, last_dv, in_flight)
+    sql_db::rest_brief()
+    if checkpoint_handover(handover) { break }
+    // (a look with nothing committed since reads one pragma and writes nothing)
+    // timer: the log written into the database at most once a WAL_CHECKPOINT_INTERVAL_MS (read/pool.ts CHECKPOINT_MS)
+    sleep_watch_ms(w, token, WAL_CHECKPOINT_INTERVAL_MS)
+  }
+  db.close()
+}
+
+// The checkpoint worker's own connection, tried again until the store opens or the station stops.
+fn wal_checkpoint_db(w : World, db_path : String, token : host_runtime::CancelToken) -> Option[sql_db::Db] {
+  let mut failures = 0
+  while !host_runtime::cancelled(token) {
+    match sql_db::Db::attach(db_path, wait_ms=250) {
+      Ok(db) => {
+        let _ = db.set_no_ckpt_on_close(true)
+        let _ = db.set_journal_size_limit(67108864L)
+        // (neither the pragma it looks by nor a checkpoint reads the schema its opening did)
+        db.rest()
+        return Some(db)
+      }
+      Err(e) => {
+        failures = failures + 1
+        if failures % 5 == 1 { io_eprintln(w, "wal checkpoint: the store did not open; trying again: " + e.message) }
+        // timer: a retry after a failure, backing off to the checkpoint's own interval
+        sleep_watch_ms(w, token, if failures >= 5 { WAL_CHECKPOINT_INTERVAL_MS } else { 1000 * failures })
+      }
+    }
+  }
+  None
+}

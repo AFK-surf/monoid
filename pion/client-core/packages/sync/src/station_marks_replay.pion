@@ -19,14 +19,14 @@ fn station_mark_change(name : String, payload : base_codec::Json) -> Option[Shar
       None => None
     }
   }
-  if name != "read" && name != "hidden" && name != "muted" && name != "kept" && name != "dismiss" {
+  if name != "read" && name != "mentioned" && name != "hidden" && name != "muted" && name != "kept" && name != "dismiss" {
     return None
   }
   let thread = match j_opt_u64(payload, "thread") { Some(t) => t.to_string(); None => return None }
-  if name == "read" || name == "dismiss" {
+  if name == "read" || name == "mentioned" || name == "dismiss" {
     return match j_opt_u64(payload, "n") {
-      Some(n) => if name == "read" {
-        Some(SharedMarkChange::{ kind: "read", key: thread, value: Some(n.to_string()) })
+      Some(n) => if name == "read" || name == "mentioned" {
+        Some(SharedMarkChange::{ kind: name, key: thread, value: Some(n.to_string()) })
       } else {
         Some(SharedMarkChange::{ kind: "dismissed", key: thread + ":" + n.to_string(), value: Some("1") })
       }
@@ -40,8 +40,8 @@ fn station_mark_change(name : String, payload : base_codec::Json) -> Option[Shar
 }
 
 fn write_station_mark(b : sql::Burst, station : String, change : SharedMarkChange) -> sql::SqlResult[SharedMarkChange] {
-  if change.kind == "read" {
-    let previous = base_codec::parse_int64_str(read_shared_mark_in_burst(b, station, "read", change.key).unwrap_or("")).unwrap_or(0L)
+  if change.kind == "read" || change.kind == "mentioned" {
+    let previous = base_codec::parse_int64_str(read_shared_mark_in_burst(b, station, change.kind, change.key).unwrap_or("")).unwrap_or(0L)
     let next = base_codec::parse_int64_str(change.value.unwrap_or("")).unwrap_or(0L)
     if previous >= next {
       return sql::SqlResult::Ok(SharedMarkChange::{ kind: change.kind, key: change.key, value: Some(previous.to_string()) })
@@ -61,7 +61,7 @@ fn write_station_mark(b : sql::Burst, station : String, change : SharedMarkChang
 fn remember_station_marks(read : Map[String, SharedMarkChange], changes : Array[SharedMarkChange]) -> Unit {
   for change in changes {
     let key = change.kind + ":" + change.key
-    if change.kind == "read" {
+    if change.kind == "read" || change.kind == "mentioned" {
       match read.get(key) {
         Some(prev) if base_codec::parse_int64_str(prev.value.unwrap_or("")).unwrap_or(0L) >= base_codec::parse_int64_str(change.value.unwrap_or("")).unwrap_or(0L) => continue
         _ => ()
@@ -76,7 +76,11 @@ fn valid_station_marks(payload : base_codec::Json) -> Bool {
   if !(shared_field(payload, "reads") is base_codec::Json::Obj(_)) && !(shared_field(payload, "pins") is base_codec::Json::Obj(_)) {
     return false
   }
-  for key in ["reads", "pins"] {
+  if let Some(folders) = base_codec::json_get(payload, "pinFolders") {
+    guard folders is base_codec::Json::Obj(entries) else { return false }
+    for pair in entries { guard folder_mark_value(pair.1).is_some() else { return false } }
+  }
+  for key in ["reads", "pins", "mentioned"] {
     match base_codec::json_get(payload, key) {
       Some(base_codec::Json::Obj(fields)) => {
         for field in fields {
@@ -108,7 +112,7 @@ fn valid_station_marks(payload : base_codec::Json) -> Bool {
 fn retell_station_marks(payload : base_codec::Json, journal : Map[String, SharedMarkChange]) -> base_codec::Json {
   if journal.length() == 0 { return payload }
   let mut out = payload
-  for kind in ["read", "pin", "hidden", "muted", "kept", "dismissed"] {
+  for kind in ["read", "mentioned", "pin", "pinFolder", "hidden", "muted", "kept", "dismissed"] {
     let edits : Map[String, SharedMarkChange] = Map::new()
     for key in journal.keys() {
       match journal.get(key) {
@@ -117,8 +121,8 @@ fn retell_station_marks(payload : base_codec::Json, journal : Map[String, Shared
       }
     }
     if edits.length() == 0 { continue }
-    if kind == "read" || kind == "pin" {
-      let field = if kind == "read" { "reads" } else { "pins" }
+    if kind == "read" || kind == "mentioned" || kind == "pin" || kind == "pinFolder" {
+      let field = if kind == "read" { "reads" } else if kind == "mentioned" { "mentioned" } else if kind == "pinFolder" { "pinFolders" } else { "pins" }
       let items : Array[(String, base_codec::Json)] = []
       let patched_reads : Map[String, Int64] = Map::new()
       let previous = match shared_field(out, field) {
@@ -128,7 +132,7 @@ fn retell_station_marks(payload : base_codec::Json, journal : Map[String, Shared
       for item in previous {
         if edits.get(item.0).is_none() {
           items.push(item)
-        } else if kind == "read" {
+        } else if kind == "read" || kind == "mentioned" {
           match item.1 {
             base_codec::Json::Num(n, repr) => patched_reads.set(item.0, base_codec::parse_int64_str(repr).unwrap_or(n.to_int64()))
             _ => ()
@@ -139,9 +143,10 @@ fn retell_station_marks(payload : base_codec::Json, journal : Map[String, Shared
         match edits.get(key) {
           Some(change) => match change.value {
             Some(v) => {
+              if kind == "pinFolder" { if let Ok(pair) = base_codec::json_parse(v) { items.push((key,pair)) }; continue }
               let n = base_codec::parse_int64_str(v).unwrap_or(0L)
               let old = patched_reads.get(key).unwrap_or(0L)
-              items.push((key, base_codec::json_int64(if kind == "read" && old > n { old } else { n })))
+              items.push((key, base_codec::json_int64(if (kind == "read" || kind == "mentioned") && old > n { old } else { n })))
             }
             None => ()
           }
@@ -241,6 +246,33 @@ fn floor_station_reads(payload : base_codec::Json, floor : Map[Int, Int], whole 
     }
     _ => payload
   }
+}
+
+/// Whether `floor_station_reads` of a whole answer takes any of its reads higher (so it is not what was kept of it).
+fn floor_raises_reads(payload : base_codec::Json, floor : Map[Int, Int]) -> Bool {
+  if floor.length() == 0 { return false }
+  let said : Map[Int, Int64] = Map::new()
+  match shared_field(payload, "reads") {
+    base_codec::Json::Obj(fields) => {
+      for item in fields {
+        match (base_codec::parse_int64_str(item.0), item.1) {
+          (Some(th), base_codec::Json::Num(n, repr)) => said.set(th.to_int(), base_codec::parse_int64_str(repr).unwrap_or(n.to_int64()))
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  for th in floor.keys() {
+    match (floor.get(th), said.get(th)) {
+      (Some(f), Some(n)) => {
+        if f.to_int64() > n { return true }
+      }
+      (Some(_), None) => return true
+      _ => ()
+    }
+  }
+  false
 }
 
 /// The viewer's mark `kind` of `key` as a shared row is made with it: a read asked here the station has not taken yet

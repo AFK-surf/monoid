@@ -7,18 +7,21 @@
 // made of changes.
 
 /// What an entry in `MadeKept` is made of: plain text, a `Json` value compared structurally (avoiding full-page
-/// `json_stringify`), or a chat page compared structurally while ignoring each agent's `attention`.
+/// `json_stringify`), a view compared as one, or a chat page compared structurally while ignoring each agent's `attention`.
 enum MadeOf {
   Str(String)
   Json(base_codec::Json)
+  View(core_bus::TypedView)
   ChatPage(base_codec::Json)
   Pick(String, base_codec::Json)
+  LongJobs(LongJobsInput, base_codec::Json, base_codec::Json)
 }
 
 fn made_of_equal(a : MadeOf, b : MadeOf) -> Bool {
   match (a, b) {
     (MadeOf::Str(x), MadeOf::Str(y)) => x == y
     (MadeOf::Json(x), MadeOf::Json(y)) => protocol::json_equal(x, y)
+    (MadeOf::View(x), MadeOf::View(y)) => core_bus::typed_view_same(x, y)
     (MadeOf::ChatPage(x), MadeOf::ChatPage(y)) => chat_page_equal_ignoring_attention(x, y)
     (MadeOf::Pick(sx, vx), MadeOf::Pick(sy, vy)) => sx == sy && protocol::json_equal(vx, vy)
     _ => false
@@ -143,24 +146,24 @@ pub fn ClientCore::made_value(
   self : ClientCore,
   topic : protocol::Topic,
   c : present::PresentClock,
-  make : (present::PresentClock) -> base_codec::Json,
+  make : (present::PresentClock) -> core_bus::TypedView,
   ticks : Bool = true,
   said : String = "",
   again : Bool = false,
-) -> base_codec::Json {
+) -> core_bus::TypedView {
   let at = "out\u{1}" + protocol::topic_key(topic)
   let holds = made_holds(c.now, ticks, self.utc_offset_min, self.lang) + "\u{1}" + said
   if ticks { self.made.minute_at(c.now / 60000L) }
   match self.made.entries.get(at) {
     Some(e) if !again && e.holds == holds && e.at != c.now => {
       let again_v = make(present::PresentClock::{ ..c, now: e.at })
-      if made_of_equal(e.of, MadeOf::Json(again_v)) { return again_v }
+      if made_of_equal(e.of, MadeOf::View(again_v)) { return again_v }
     }
     _ => ()
   }
   let v = make(c)
   self.made.entries.remove(at)
-  let _ = self.made.made(at, MadeOf::Json(v), holds, ticks, c.now)
+  let _ = self.made.made(at, MadeOf::View(v), holds, ticks, c.now)
   v
 }
 
@@ -179,11 +182,6 @@ pub fn overview_made_of_json(overview : base_codec::Json, fields : Array[String]
   base_codec::json_obj(out)
 }
 
-/// Text form of `overview_made_of_json` (kept for callers assembling composite string keys).
-pub fn overview_made_of(overview : base_codec::Json, fields : Array[String]) -> String {
-  base_codec::json_stringify(overview_made_of_json(overview, fields))
-}
-
 /// What a station's accounts are made of, as text: its overview's profiled part as kept beside it (`data.ts`
 /// `overviewProfiled`, made again only as that changes: what `views.ts` `#stationShownOf`'s `profile` and the rows
 /// `#offeredOf` takes the logins of are made of).
@@ -192,7 +190,7 @@ pub fn ClientCore::profiled_made_of(self : ClientCore, station : String) -> Stri
 }
 
 /// `data.ts` `overviewProfiled`'s fields (`store` `station_view_part`'s `profiled`).
-let OVERVIEW_PROFILED : Array[String] = ["profiles", "sharing", "shareAllowAuto", "autoChats", "mesh", "machineLogins"]
+let OVERVIEW_PROFILED : Array[String] = ["profiles", "sharing", "shareAllowAuto", "autoChats", "mesh", "machineLogins", "profileMode"]
 
 /// `data.ts` `overviewSettings`'s fields (`store` `station_view_part`'s `settings`).
 let OVERVIEW_SETTINGS : Array[String] = ["automaticDecisions", "archiving"]

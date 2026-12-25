@@ -354,7 +354,9 @@ test "通知 made once: the preview's banner says the last notice's words on two
     let t = setting_tester(.Notifications, w, platform=platform, h=2400.0, over=fn(base) {
       sfbase::Source::{ ..base, topic_read: fn(name, params) {
         if name == "notices" {
-          let said : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("failed")), ("title", codec::Json::String("构建")), ("body", codec::Json::String(long))]))]))]))
+          let notice : Array[(String, codec::Json)] = [("kind", codec::Json::String("failed")), ("title", codec::Json::String("构建")), ("body", codec::Json::String(long)), ("at", codec::Json::Number(0.0, Option::None))]
+          for k in ["id", "station", "workspace", "stationId", "session", "tag", "url"] { notice.push((k, codec::Json::String(""))) }
+          let said : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array(notice))]))]))
           sfbase::Topic::{ value: Some(said), error: Option::None, version: 1 }
         } else {
           base.topic(name, params).get().snapshot()
@@ -427,32 +429,34 @@ test "notification window switches are independent device preferences and a fail
     t.draw()
     if switch_said(t, open) != Some(a) || switch_said(t, top) != Some(b) { panic("wrong notice preferences") }
   }
-  expect(.On, .On)
-  for step in [(open, "noticeWindow", false), (top, "noticeWindowOnTop", false), (open, "noticeWindow", true), (top, "noticeWindowOnTop", true)] {
+  expect(.Off, .On)
+  for step in [(open, "noticeWindow", true, codec::Json::String("on")), (top, "noticeWindowOnTop", false, codec::Json::String("off")), (open, "noticeWindow", false, codec::Json::Null), (top, "noticeWindowOnTop", true, codec::Json::Null)] {
     let before = calls.length()
     t.click(.Switch, label=step.0)
     t.draw()
     if calls.length() != before + 1 { panic("expected a single prefs.set") }
-    let value = if step.2 { codec::Json::Null } else { codec::Json::String("off") }
+    let value = step.3
     if calls[before].1 != settings::obj([(step.1, value)]) { panic("wrong preference payload") }
     if switch_said(t, step.0) != Some(if step.2 { view::Check::On } else { .Off }) { panic("switch did not change immediately") }
     (calls[before].2)(Ok(codec::Json::Null))
     prefs.set(notify_with(prefs.get(), [(step.1, value)]))
     t.draw()
     match before {
-      0 => expect(.Off, .On)
-      1 => expect(.Off, .Off)
-      2 => expect(.On, .Off)
-      _ => expect(.On, .On)
+      0 => expect(.On, .On)
+      1 => expect(.On, .Off)
+      2 => expect(.Off, .Off)
+      _ => expect(.Off, .On)
     }
   }
   t.click(.Switch, label=top)
-  expect(.On, .Off)
+  expect(.Off, .Off)
   (calls[4].2)(Err(settings::obj([("message", codec::Json::String("rejected"))])))
-  expect(.On, .On)
+  expect(.Off, .On)
   if !sfbase::app.toast.get().words.contains(sf::t("web-pages.settings.nav.notifications")) { panic("wrong settings error") }
   prefs.set(notify_with(prefs.get(), [("noticeWindow", codec::Json::String("off"))]))
   expect(.Off, .On)
+  prefs.set(notify_with(prefs.get(), [("noticeWindow", codec::Json::String("on"))]))
+  expect(.On, .On)
 }
 
 test "notification window switches have separate tracks and press targets" {
@@ -475,7 +479,7 @@ test "notification window switches have separate tracks and press targets" {
         let first = t.get(.Switch, label=open).rect
         let x = first.0 + first.2 / 2.0
         let bottom = first.1 + first.3
-        let check_words = fn(label : String) -> Double {
+        let check_words = fn(label : String, track : Double) -> Double {
           let lines = t.lines_of(label)
           if lines.is_empty() || lines.join("").replace(" ", "") != label.replace(" ", "") { panic("incomplete words: " + label) }
           let (_, y, _, h) = collections::opt_unwrap(t.rect_of(label))
@@ -483,7 +487,8 @@ test "notification window switches have separate tracks and press targets" {
           let mut middle = 0.0
           for run in t.text_runs() {
             if run.top >= y - 0.5 && run.bottom <= y + h + 0.5 && run.x0 < first.0 {
-              if run.x1 > first.0 { panic("words reach the switch: " + run.text) }
+              // (what is on another line than the switch's has the row's whole width)
+              if run.x1 > first.0 && run.top < track + 12.0 && run.bottom > track - 12.0 { panic("words reach the switch: " + run.text) }
               if drawn == "" { middle = (run.top + run.bottom) / 2.0 }
               drawn = drawn + run.text
             }
@@ -492,9 +497,12 @@ test "notification window switches have separate tracks and press targets" {
           middle
         }
         let check_row = fn(title : String, about : String, middle : Double) {
-          let line = check_words(title)
-          if (middle - line).abs() > 3.0 { panic("\{w} \{lang} \{scale}: \{title} first line=\{line}, switch=\{middle}") }
-          check_words(about) |> ignore
+          let line = check_words(title, middle)
+          // (on its title's first line, or where the two do not fit there on a line of its own right under it)
+          let (_, top, _, high) = collections::opt_unwrap(t.rect_of(title))
+          let under = middle - (top + high)
+          if (middle - line).abs() > 3.0 && !(under > 0.0 && under < 30.0) { panic("\{w} \{lang} \{scale}: \{title} first line=\{line}, switch=\{middle}") }
+          check_words(about, middle) |> ignore
         }
         if first.0 + first.2 > w || first.0 <= 0.0 { panic("switch outside the page") }
         check_row(open, reuse, first.1 + first.3 / 2.0)
@@ -504,18 +512,140 @@ test "notification window switches have separate tracks and press targets" {
           if gap <= 0.0 || first.0 != second.0 { panic("notification switch gap=\{gap} at \{w} \{lang}") }
           check_row(top, note, second.1 + second.3 / 2.0)
           t.tap(x, bottom + gap / 2.0)
-          if switch_said(t, open) != Some(.On) || switch_said(t, top) != Some(.On) { panic("the gap changed a preference") }
+          if switch_said(t, open) != Some(.Off) || switch_said(t, top) != Some(.On) { panic("the gap changed a preference") }
           t.tap(x, bottom - 1.0)
-          if switch_said(t, open) != Some(.Off) || switch_said(t, top) != Some(.On) { panic("the first track changed the wrong preference") }
+          if switch_said(t, open) != Some(.On) || switch_said(t, top) != Some(.On) { panic("the first track changed the wrong preference") }
           t.tap(x, second.1 + 1.0)
-          if switch_said(t, open) != Some(.Off) || switch_said(t, top) != Some(.Off) { panic("the second track changed the wrong preference") }
+          if switch_said(t, open) != Some(.On) || switch_said(t, top) != Some(.Off) { panic("the second track changed the wrong preference") }
         } else {
           if t.query(.Switch, label=top) is Some(_) || t.find(note) is Some(_) { panic("unavailable level setting") }
           t.tap(x, first.1 + first.3 / 2.0)
-          if switch_said(t, open) != Some(.Off) { panic("the single switch did not turn off") }
+          if switch_said(t, open) != Some(.On) { panic("the single switch did not turn on") }
         }
         sf::set_language(None)
       }
     }
   }
+}
+
+///|
+test "通知's 临时免打扰: an hour, three or till the morning asked of the core; resting, until when said and 立即恢复 ends it" {
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let notify : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let marks : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let calls = []
+    let t = setting_tester(.Notifications, w, platform=platform, h=2600.0, over=fn(base) {
+      notify.set(base.topic("notify", collections::ordered_map_new()).get().value)
+      notify_over(base, notify, marks, calls)
+    })
+    let now = sfbase::src_clock()
+    t.click(.Button, label=sf::t("web-pages.notifications.rest.hour1"))
+    t.draw()
+    if calls.length() != 1 || calls[0].0 != "notify.set" { panic("an hour asked: " + at) }
+    let asked = match settings::field(Some(calls[0].1), "dndUntil") { Some(codec::Json::Number(n, _)) => n; _ => -2.0 }
+    if asked < now + 3599000.0 || asked > now + 3601000.0 { panic("an hour from now: " + at + " " + asked.to_string()) }
+    t.click(.Button, label=sf::t("web-pages.notifications.rest.morning"))
+    t.draw()
+    let morning = match settings::field(Some(calls[1].1), "dndUntil") { Some(codec::Json::Number(n, _)) => n; _ => -2.0 }
+    if morning != sfbase::rest_morning(now).floor() && morning != sfbase::rest_morning(sfbase::src_clock()).floor() { panic("till 9:00 the next morning: " + at) }
+    // the core says it rests: until when, and 立即恢复
+    notify.set(notify_with(notify.get(), [("dndUntil", codec::Json::Number(asked, Option::None))]))
+    t.draw()
+    let resume = sf::t("web-pages.notifications.rest.resume")
+    t.click(.Button, label=resume)
+    t.draw()
+    if calls.length() != 3 || settings::field(Some(calls[2].1), "dndUntil") != Some(codec::Json::Number(-1.0, Option::None)) { panic("立即恢复 clears it: " + at) }
+    // not resting any more: the three ways back
+    notify.set(notify_with(notify.get(), [("dndUntil", codec::Json::Number(0.0, Option::None))]))
+    t.draw()
+    t.click(.Button, label=sf::t("web-pages.notifications.rest.hour3"))
+    t.draw()
+    if calls.length() != 4 { panic("three hours asked: " + at) }
+  }
+}
+
+///|
+test "通知's 多端策略: whether a push here waits while at a desktop turned as the core keeps it" {
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let notify : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let marks : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let calls = []
+    let t = setting_tester(.Notifications, w, platform=platform, h=2600.0, over=fn(base) {
+      notify.set(base.topic("notify", collections::ordered_map_new()).get().value)
+      notify_over(base, notify, marks, calls)
+    })
+    let label = sf::t("web-pages.notifications.devices.active")
+    if !(switch_said(t, label) == Some(view::Check::On)) { panic("on by default: " + at) }
+    t.click(.Switch, label=label)
+    t.draw()
+    if calls.length() != 1 || settings::field(Some(calls[0].1), "suppressWhenActive") != Some(codec::Json::False) { panic("asked off: " + at) }
+    notify.set(notify_with(notify.get(), [("suppressWhenActive", codec::Json::False)]))
+    t.draw()
+    if !(switch_said(t, label) == Some(.Off)) { panic("as the core says: " + at) }
+  }
+}
+
+///|
+test "通知's ways in Comma's look: the banner's and the badge's cards hold their words and their control whole on a phone of any width and size of words, and a press anywhere on a card turns it once" {
+  // (this page on an iPhone has its host hold this much, in either look: no other test of this rig draws it there)
+  ui::host_image_bytes_known([("src/sfpages/settings_rig_wbtest.mbt", 14203)])
+  for w in [320.0, 390.0, 900.0] {
+    for pair in [("zh", 1.0), ("zh", 1.3), ("en", 1.0), ("en", 1.3)] {
+      for state in ["granted", "default", "denied"] {
+        let (lang, scale) = pair
+        let at = "\{w} \{lang} \{scale} \{state}"
+        let notify : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+        let marks : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+        let calls = []
+        let over = fn(base : sfbase::Source) {
+          notify.set(notify_with(base.topic("notify", collections::ordered_map_new()).get().value, [("permission", codec::Json::String(state))]))
+          notify_over(base, notify, marks, calls)
+        }
+        let t = setting_tester(.Notifications, w, platform=1, h=2400.0, over=over, host=fn(t) {
+          sf::set_comma_look(true)
+          t.set_notice_permission(state)
+          sf::set_language(Some(lang))
+          t.set_font_scale(scale)
+        })
+        t.run_for(ui::move_most_ms)
+        let banner = sf::t("web-pages.notifications.ways.banner")
+        let badge = sf::t("web-pages.notifications.ways.badge")
+        let action = match state {
+          "default" => sf::t("web-pages.notifications.enable.allow")
+          "denied" => sf::t("web-pages.notifications.enable.open")
+          _ => ""
+        }
+        // (allowed or not, what is pressed says which way it is of)
+        let ends = [(banner, if action == "" { t.get(.Switch, label=banner).rect } else { t.get(.Button, label=banner + " " + action).rect }), (badge, t.get(.Switch, label=badge).rect)]
+        for end in ends {
+          let name = end.0
+          let (ex, ey, ew, eh) = end.1
+          let (nx, ny, nw, nh) = collections::opt_unwrap(t.rect_of(name))
+          if t.lines_of(name).length() != 1 || t.lines_of(name)[0] != name { panic("\{at}: \{name} is cut") }
+          if ex < 0.0 || ex + ew > w + 0.5 || nx < 0.0 { panic("\{at}: \{name} runs out of the page") }
+          // (beside its name, or on a line under it)
+          if nx + nw > ex + 0.5 && ey < ny + nh - 0.5 && ny < ey + eh - 0.5 { panic("\{at}: \{name} reaches its control") }
+        }
+        // (a card alone on its line where two have not their least, side by side where they have)
+        let (_, one, _, _) = collections::opt_unwrap(t.rect_of(banner))
+        let (_, two, _, _) = collections::opt_unwrap(t.rect_of(badge))
+        if (w < 480.0) != (two > one + 20.0) { panic("\{at}: the cards are \{two - one} apart") }
+        // (its name pressed, not the switch)
+        let asks = t.notice_asks()
+        let (nx, ny, _, nh) = collections::opt_unwrap(t.rect_of(banner))
+        t.tap(nx + 4.0, ny + nh / 2.0)
+        t.draw()
+        if calls.length() != (if state == "granted" { 1 } else { 0 }) { panic("\{at}: \{calls.length()} changes asked for one press") }
+        if t.notice_asks() - asks != (if state == "default" { 1 } else { 0 }) { panic("\{at}: the system asked \{t.notice_asks() - asks} times") }
+        if t.notice_settings_opened() != (if state == "denied" { 1 } else { 0 }) { panic("\{at}: settings opened \{t.notice_settings_opened()} times") }
+        sf::set_language(None)
+        sf::set_comma_look(false)
+      }
+    }
+  }
+  ui::host_image_bytes_known([("src/sfpages/settings_rig_wbtest.mbt", 10862)])
 }

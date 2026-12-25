@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "id": "monoid.stt.gemini",
+  "version": "0.1.0",
+  "name": "Google Gemini",
+  "summary": "Turns speech into text as it is spoken with the Gemini Live API's input transcription.",
+  "abi": "monoid-plugin-v1",
+  "apiVersions": { "provider.stt": "v1alpha1" },
+  "wasm": { "file": "plugin.wasm", "sha256": "7fdf9d731203c06683c342759544d517362e1961e789829a0ef65aecbbd73032", "profile": "core1+bulk+signext" },
+  "contributes": { "provider": { "kind": "stt", "mode": "stream", "formats": ["pcm_s16le"], "maxDurationSec": 300 } },
+  "capabilities": {
+    "ws": { "outbound": ["wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"], "allowPrivateIp": false },
+    "secrets": [
+      {
+        "key": "api_key",
+        "label": "Gemini API Key",
+        "mode": "inject",
+        "inject": { "hosts": ["generativelanguage.googleapis.com"], "header": "x-goog-api-key", "prefix": "" }
+      }
+    ]
+  },
+  "limits": { "maxMemoryPages": 64, "fuelPerCall": 10000000, "maxAsyncSteps": 4, "maxConcurrentOps": 2 }
+}

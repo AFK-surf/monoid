@@ -1,0 +1,107 @@
+// A station's search hits name their chat as the station sends it: "" where the client words it (a chat no one named,
+// an unnamed Slack DM), worded here in the viewer's language; a title given (even one reading 新对话) shown as it is.
+
+import "base_codec"
+import "effect"
+
+fn sht_search(lang : String, q : String, answer : String) -> base_codec::Json {
+  let rt = effect::Runtime::new()
+  let remote = HeldStation::new()
+  let core = ws_search_core(rt, remote)
+  core.lang = lang
+  let _ = ws_search(core, 1, q)
+  let _ = rt.run_ready()
+  rt.advance(SEARCH_SETTLE_MS)
+  rdc_answer(remote, "GET /search?q=" + q + "&limit=6", 0, 200, answer)
+  let _ = rt.run_ready()
+  let pushed = ws_search_pushed(core, 1)
+  core.stop()
+  ss_must(pushed != "", "the station's answer is pushed")
+  present::cj_at(search_decode(pushed), "value")
+}
+
+fn sht_chat(value : base_codec::Json, id : String) -> base_codec::Json {
+  for item in present::cj_arr(value, "items") {
+    if present::cj_text(item, "id") == Some(id) {
+      return item
+    }
+  }
+  for message in present::cj_arr(value, "messages") {
+    let chat = present::cj_at(message, "chat")
+    if present::cj_text(chat, "id") == Some(id) {
+      return chat
+    }
+  }
+  panic("no row of " + id + ": " + base_codec::json_stringify(value))
+}
+
+test "a station's untitled chat hit is a new chat in the viewer's language, never ranked by that word" {
+  let value = sht_search("en", "new", "{\"groups\":[{\"kind\":\"chat\",\"hits\":[{\"chat\":\"c1\",\"thread\":3,\"title\":\"\",\"surface\":\"stillfail\",\"text\":\"new model\"}]}]}")
+  let row = sht_chat(value, "c1")
+  ss_must(present::cj_text(row, "title") == Some("New chat"), "worded in English: " + base_codec::json_stringify(row))
+  ss_must(present::cj_true(row, "untitled"), "said untitled")
+  ss_must(!search_titled(row, ["new"]), "not ranked as titled by the placeholder")
+  // (what it was found by said beside the placeholder, which never stands for it)
+  ss_must(present::cj_text(row, "foundText").unwrap_or("").contains("new model"), "found by its text: " + base_codec::json_stringify(row))
+  ss_must(present::cj_arr(row, "foundMarks").length() > 0, "its words marked")
+  let bare = base_codec::json_obj([("title", base_codec::json_str("New chat")), ("untitled", base_codec::json_bool(true))])
+  ss_must(present::cj_text(search_title_excerpt(bare, "", ["new"]), "foundText").is_none(), "found by nothing of it: the placeholder never said as found")
+}
+
+test "a station's untitled message hit names its chat a new chat in the viewer's language" {
+  let value = sht_search("en", "deploy", "{\"groups\":[{\"kind\":\"message\",\"hits\":[{\"thread\":11,\"seq\":1,\"chat\":\"m1\",\"chatTitle\":\"\",\"surface\":\"stillfail\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"deploy it\",\"at\":1200}]}]}")
+  let chat = sht_chat(value, "m1")
+  ss_must(present::cj_text(chat, "title") == Some("New chat") && present::cj_true(chat, "untitled"), "its chat: " + base_codec::json_stringify(chat))
+}
+
+test "a chat named 新对话 by hand is shown as named, not untitled" {
+  let value = sht_search("en", "deploy", "{\"groups\":[{\"kind\":\"chat\",\"hits\":[{\"chat\":\"c2\",\"thread\":4,\"title\":\"新对话\",\"surface\":\"stillfail\",\"text\":\"deploy\"}]}]}")
+  let row = sht_chat(value, "c2")
+  ss_must(present::cj_text(row, "title") == Some("新对话") && !present::cj_true(row, "untitled"), "as named: " + base_codec::json_stringify(row))
+}
+
+test "an unnamed Slack DM's chat and message hits are a DM in the viewer's language" {
+  let answer = "{\"groups\":[{\"kind\":\"chat\",\"hits\":[{\"chat\":\"d1\",\"thread\":5,\"title\":\"\",\"surface\":\"slack\",\"channel\":\"D99\",\"text\":\"deploy\"}]},{\"kind\":\"message\",\"hits\":[{\"thread\":6,\"seq\":1,\"chat\":\"d2\",\"chatTitle\":\"\",\"surface\":\"slack\",\"channel\":\"D99\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"deploy it\",\"at\":1200}]}]}"
+  for case in [("en", "DM"), ("zh", "私信")] { // non-ui: the DM's words in Chinese
+    let (lang, word) = case
+    let value = sht_search(lang, "deploy", answer)
+    for id in ["d1", "d2"] {
+      let row = sht_chat(value, id)
+      ss_must(present::cj_text(row, "title") == Some(word) && !present::cj_true(row, "untitled"), lang + " " + id + ": " + base_codec::json_stringify(row))
+    }
+  }
+}
+
+test "a chat only its station has says when it was last active, and says it again as the clock moves" {
+  let rt = effect::Runtime::new()
+  let remote = HeldStation::new()
+  let core = ws_search_core(rt, remote)
+  core.lang = "en"
+  rt.advance(10 * 86400000)
+  let now = rt.now()
+  let at = now - 120000L
+  let _ = ws_search(core, 1, "deploy")
+  let _ = rt.run_ready()
+  rt.advance(SEARCH_SETTLE_MS)
+  rdc_answer(remote, "GET /search?q=deploy&limit=6", 0, 200, "{\"groups\":[{\"kind\":\"chat\",\"hits\":[" +
+    "{\"chat\":\"undated\",\"thread\":3,\"title\":\"deploy\",\"text\":\"\",\"at\":null,\"archived\":true}," +
+    "{\"chat\":\"older\",\"thread\":4,\"title\":\"deploy\",\"text\":\"\",\"at\":" + (at - 3600000L).to_string() + ",\"archived\":true}," +
+    "{\"chat\":\"newer\",\"thread\":5,\"title\":\"deploy\",\"text\":\"\",\"at\":" + at.to_string() + ",\"archived\":true}]}]}")
+  let _ = rt.run_ready()
+  let value = ws_search(core, 2, "deploy")
+  let ids : Array[String] = []
+  for item in present::cj_arr(value, "items") { ids.push(search_text(item, "id")) }
+  ss_must(ids.join(",") == "newer,older,undated", "the latest first: " + ids.join(","))
+  let ago = fn(v : base_codec::Json, id : String) -> String {
+    search_text(present::cj_at(present::cj_at(sht_chat(v, id), "time"), "lastActiveAt"), "ago")
+  }
+  let said = ago(value, "newer")
+  ss_must(said != "" && ago(value, "older") != "" && ago(value, "older") != said, "each says its time: " + base_codec::json_stringify(value))
+  ss_must(ago(value, "undated") == "", "one with no time says none")
+  rt.advance(300000)
+  core.refresh_search_times()
+  let after = ago(ws_search(core, 3, "deploy"), "newer")
+  let pushed = ws_search_pushed(core, 2)
+  ss_must(after != "" && after != said && pushed.contains("\"" + after + "\""), "said again as time passes: " + said + " then " + after + ": " + pushed)
+  core.stop()
+}

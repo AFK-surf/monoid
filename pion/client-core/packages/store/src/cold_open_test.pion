@@ -362,6 +362,7 @@ fn msg(
     notice: notice,
     files: files,
     letter: false,
+    edits: 0,
   }
 }
 
@@ -387,6 +388,7 @@ test "entry_min_rows and first_shown_window match TypeScript topics.ts" {
       notice: None,
       files: 0,
       letter: false,
+      edits: 0,
     })
   }
   let (f1, t1) = first_shown_window(entries, 30)
@@ -404,6 +406,7 @@ test "entry_min_rows and first_shown_window match TypeScript topics.ts" {
     notice: None,
     files: 0,
     letter: true,
+    edits: 0,
   }
   let (f4, t4) = first_shown_window(entries, 30)
   cold_open_must(f4 == 33 && t4 == 40, "letter included, not counted")
@@ -730,4 +733,63 @@ test "station parts: accepting DDL without reporting columns keeps the original 
   cold_open_must(ran.contains("PRAGMA table_info(station)"), "asked for station columns")
   cold_open_must(!ran.contains("ALTER TABLE station ADD COLUMN made INTEGER"), "no station to alter")
   cold_open_must(!db.verified_tables.contains("station_part_made"), "no verified native writer")
+}
+
+test "a chat's opening notes the keys it made for its view to take once; clear lets them go, and they stay bounded" {
+  let db = make_account(20)
+  let store = MdStore::new(unwrap_s(sql::Sql::open(db.shell, "acct")), test_station())
+  let view = unwrap_s(open_chat(store, 7, test_now()))
+  let texts : Array[String] = []
+  for e in view.entries {
+    match e.md_words() { Some(t) => if !texts.contains(t) { texts.push(t) }; None => () }
+  }
+  cold_open_must(texts.length() > 0 && store.keys_noted() == texts.length(), "a key noted for each text: " + store.keys_noted().to_string() + " of " + texts.length().to_string())
+  // (taken once: the same key as made afresh, then gone; taken again, made afresh, the same)
+  let t = texts[0]
+  cold_open_must(store.take_key_for(t) == md_key(t), "the key noted is the text's")
+  cold_open_must(store.keys_noted() == texts.length() - 1, "taken once and let go of")
+  cold_open_must(store.take_key_for(t) == md_key(t), "made afresh once taken")
+  store.clear()
+  cold_open_must(store.keys_noted() == 0, "clear lets them all go")
+  for i in 0..<(MD_KEY_MEMO_MOST + 3) {
+    let s = "text " + i.to_string()
+    store.remember_key(s, md_key(s))
+    cold_open_must(store.keys_noted() <= MD_KEY_MEMO_MOST, "bounded")
+  }
+  cold_open_must(store.keys_noted() == 3, "let go past the bound: " + store.keys_noted().to_string())
+  cold_open_must(store.take_key_for("text 514") == md_key("text 514"), "a key noted after the bound is taken")
+}
+
+test "raw Markdown belongs only to the current reading and its exact tree" {
+  let db = make_account(1)
+  let store = MdStore::new(unwrap_s(sql::Sql::open(db.shell, "acct")), test_station())
+  let trees = store.trees()
+  let text = "words"
+  let raw = "[1]"
+  let tree = base_codec::json_arr([base_codec::json_int(1)])
+  let key = store.take_key_for(text)
+  store.put_prepared(key, raw, "t:1", test_now())
+  cold_open_must(store.get(key, test_now()) == Some(raw), "current")
+  trees.put(text, tree, raw.length())
+  cold_open_must(trees.raw_if_same(text, tree) == Some(raw), "same")
+  cold_open_must(trees.raw_if_same(text, base_codec::json_arr([base_codec::json_int(1)])).is_none(), "other tree")
+  let old = older_md_keys(key)[0]
+  store.put_prepared(old, "[2]", "t:1", test_now())
+  let _ = store.take_key_for(text)
+  let _ = store.get(old, test_now())
+  trees.put(text, tree, 3)
+  cold_open_must(trees.raw_if_same(text, tree).is_none(), "older reading")
+  let _ = store.take_key_for(text)
+  let _ = store.get(key, test_now())
+  trees.put_sized(text, tree, text.length(), 3)
+  cold_open_must(trees.raw_if_same(text, tree).is_none(), "fresh")
+  let _ = store.take_key_for(text)
+  trees.clear()
+  let _ = store.get(key, test_now())
+  cold_open_must(trees.pending_raw.is_none(), "key cleared")
+  let _ = store.take_key_for(text)
+  let _ = store.get(key, test_now())
+  trees.clear()
+  trees.put(text, tree, 3)
+  cold_open_must(trees.raw_if_same(text, tree).is_none(), "raw cleared")
 }

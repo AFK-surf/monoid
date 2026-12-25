@@ -25,7 +25,7 @@ export interface Sql {
   step?<T>(budget: SqlBudget, fn: () => T): SqlWithin<T>;
 }
 
-/// A budget (client/shell/src/sql_meter.rs): at most `steps` VM steps, `ms` milliseconds, and (`yield`) none while the
+/// A budget: at most `steps` VM steps, `ms` milliseconds, and (`yield`) none while the
 /// app's messages wait for the core (the web's host cannot tell: it has none).
 export type SqlBudget = { steps?: number | undefined; ms?: number | undefined; yield?: boolean | undefined };
 /// A budget that ran out: why, the steps it saw, how long it ran, the statement's fingerprint.

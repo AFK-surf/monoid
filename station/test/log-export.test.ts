@@ -276,3 +276,67 @@ test("flushAndDetach delivers shutdown logs before transport close without closi
   await out.shutdown();
   assert.equal(closedCalls, 0);
 });
+
+/// What a hung control plane does with a batch: never answers, whatever the signal says (`settles` lets it answer).
+function hung() {
+  const signals: AbortSignal[] = [];
+  const answers: (() => void)[] = [];
+  const send = (_body: string, signal: AbortSignal) => {
+    signals.push(signal);
+    return new Promise<void>((resolve) => answers.push(resolve));
+  };
+  return { send, signals, answers };
+}
+
+test("flushAndDetach past its budget aborts the hung batch, and shutdown after it waits for nothing", async () => {
+  const out = new LogExport();
+  out.configure({ enabled: () => true, station: () => "st1", version: () => "0.1.9", home: HOME });
+  const owner = {};
+  const plane = hung();
+  out.sendWith(plane.send, owner);
+  out.add(line("station stopping"));
+  await out.flushAndDetach(owner, 50);
+  assert.equal(plane.signals.length, 1);
+  assert.equal(plane.signals[0]!.aborted, true, "the batch in flight is aborted as the sender is detached");
+  // The sender ignores its signal and never settles: shutdown still does not wait on it (it once waited 5 s more).
+  const started = performance.now();
+  await out.shutdown();
+  assert.ok(performance.now() - started < 100, `shutdown took ${performance.now() - started} ms`);
+  assert.equal(plane.signals.length, 1, "nothing more is sent");
+});
+
+test("a new owner after a detach that timed out sends at once, not behind the old hung batch", async () => {
+  const out = new LogExport();
+  out.configure({ enabled: () => true, station: () => "st1", version: () => "0.1.9", home: HOME });
+  const ownerA = {};
+  const ownerB = {};
+  const plane = hung();
+  out.sendWith(plane.send, ownerA);
+  out.add(line("first"));
+  await out.flushAndDetach(ownerA, 50);
+  const sent: string[] = [];
+  out.sendWith(async (body) => {
+    sent.push(...JSON.parse(body).resourceLogs[0].scopeLogs[0].logRecords.map((r: any) => r.body.stringValue));
+  }, ownerB);
+  out.add(line("second"));
+  await out.flush();
+  // (the hung batch's lines are put back only if it fails, so "first" stays with it)
+  assert.deepEqual(sent, ["second"]);
+  await out.shutdown();
+});
+
+test("a flush whose sender was detached sends no further batch once the one in flight answers", async () => {
+  const out = new LogExport();
+  out.configure({ enabled: () => true, station: () => "st1", version: () => "0.1.9", home: HOME });
+  const owner = {};
+  const plane = hung();
+  out.sendWith(plane.send, owner);
+  for (let i = 0; i < 700; i++) out.add(line(`line ${i}`));
+  await out.flushAndDetach(owner, 50);
+  assert.equal(plane.signals.length, 1);
+  // The first batch answers late: the second is not sent through the sender let go.
+  plane.answers[0]!();
+  for (let i = 0; i < 5; i++) await new Promise<void>((r) => setImmediate(r));
+  assert.equal(plane.signals.length, 1);
+  await out.shutdown();
+});

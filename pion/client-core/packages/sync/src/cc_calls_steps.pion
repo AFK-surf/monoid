@@ -9,10 +9,6 @@ import "present"
 import "protocol"
 import "views"
 
-pub fn is_steps_call(name : String) -> Bool {
-  name == "history.tool" || name == "chat.publishPreview"
-}
-
 fn ClientCore::call_steps(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let r = match name {
     "history.tool" => self.history_tool(params)

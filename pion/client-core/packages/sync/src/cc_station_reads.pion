@@ -17,6 +17,24 @@ enum StationGot {
   NotAnswered(String)
 }
 
+/// What a station said to a read or request, keeping structured handshake refusal errors intact.
+enum StationReply {
+  /// Its status and what it said (a refusal that is no JSON as `{ "error": <its words> }`).
+  Answered(Int, base_codec::Json)
+  /// A member-door handshake refusal (`lock_unconfirmed` / `lock_station`) with its code and localized message.
+  Refused(protocol::CoreError)
+  /// No answer: the station not reached, the link dropped (its words).
+  NotAnswered(String)
+}
+
+fn StationReply::to_got(self : StationReply) -> StationGot {
+  match self {
+    StationReply::Answered(status, body) => StationGot::Answered(status, body)
+    StationReply::Refused(ce) => StationGot::NotAnswered(ce.message)
+    StationReply::NotAnswered(why) => StationGot::NotAnswered(why)
+  }
+}
+
 /// Tracks one station's background reconnect read batch under `reconnect_bg_slots`.
 struct ReconnectBgScope {
   st : String
@@ -114,13 +132,41 @@ fn ClientCore::station_read_open(self : ClientCore, st : String) -> Bool {
 /// transport mounted (false returned, nothing sent, `k` never called, otherwise). `k` is
 /// called only while the account, the station's readability and its workspace's `authGen` are what they were as it
 /// was asked: an answer arriving after any of them changed is dropped (`on_drop` called then), and nothing is asked
-/// where `may` says no as its task runs (`on_drop` then too).
+/// where `may` says no as its task runs (`on_drop` then too). `within`: given up unanswered at a deadline, its way as
+/// without one (`request_within_k`).
 fn ClientCore::station_get_k(
   self : ClientCore,
   st : String,
   path : String,
   label : String,
   k : (StationGot) -> Unit,
+  on_drop : () -> Unit = fn() -> Unit { () },
+  may : () -> Bool = fn() -> Bool { true },
+  require_json : Bool = false,
+  bounded : Bool = false,
+  within : Bool = false,
+  on_request : Option[(RequestHandle) -> Unit] = None,
+  wake : Bool = false,
+  dial : Bool = false,
+  if_none_match : Option[String] = None,
+  on_etag : Option[(Option[String]) -> Unit] = None,
+  on_headers : Option[(Array[(String, String)]) -> Unit] = None,
+  on_raw : Option[(String) -> Unit] = None,
+  read_parent : Option[ChatOpenReadParent] = None,
+  headers : Array[(String, String)] = [],
+) -> Bool {
+  self.station_read_k(st, path, label, k, on_drop=on_drop, may=may, require_json=require_json,
+    bounded=bounded, within=within, on_request=on_request, wake=wake, dial=dial, if_none_match=if_none_match,
+    on_etag=on_etag, on_headers=on_headers, on_raw=on_raw, read_parent=read_parent, headers=headers)
+}
+
+/// As `station_get_k`, keeping member-door handshake refusals structured as `StationReply::Refused`.
+fn ClientCore::station_get_reply_k(
+  self : ClientCore,
+  st : String,
+  path : String,
+  label : String,
+  k : (StationReply) -> Unit,
   on_drop : () -> Unit = fn() -> Unit { () },
   may : () -> Bool = fn() -> Bool { true },
   require_json : Bool = false,
@@ -134,7 +180,7 @@ fn ClientCore::station_get_k(
   on_raw : Option[(String) -> Unit] = None,
   read_parent : Option[ChatOpenReadParent] = None,
 ) -> Bool {
-  self.station_read_k(st, path, label, k, on_drop=on_drop, may=may, require_json=require_json,
+  self.station_read_reply_k(st, path, label, k, on_drop=on_drop, may=may, require_json=require_json,
     bounded=bounded, on_request=on_request, wake=wake, dial=dial, if_none_match=if_none_match,
     on_etag=on_etag, on_headers=on_headers, on_raw=on_raw, read_parent=read_parent)
 }
@@ -152,6 +198,7 @@ fn ClientCore::station_read_k(
   may : () -> Bool = fn() -> Bool { true },
   require_json : Bool = false,
   bounded : Bool = false,
+  within : Bool = false,
   on_request : Option[(RequestHandle) -> Unit] = None,
   wake : Bool = false,
   dial : Bool = false,
@@ -160,6 +207,38 @@ fn ClientCore::station_read_k(
   on_headers : Option[(Array[(String, String)]) -> Unit] = None,
   on_raw : Option[(String) -> Unit] = None,
   read_parent : Option[ChatOpenReadParent] = None,
+  headers : Array[(String, String)] = [],
+  parse_reply : (Int) -> Bool = fn(_status : Int) -> Bool { true },
+) -> Bool {
+  self.station_read_reply_k(st, path, label, fn(got : StationReply) -> Unit { k(got.to_got()) },
+    held=held, on_lost_post=on_lost_post, on_drop=on_drop, may=may, require_json=require_json,
+    bounded=bounded, within=within, on_request=on_request, wake=wake, dial=dial, if_none_match=if_none_match,
+    on_etag=on_etag, on_headers=on_headers, on_raw=on_raw, read_parent=read_parent, headers=headers, parse_reply=parse_reply)
+}
+
+/// As `station_read_k`, keeping member-door handshake refusals structured as `StationReply::Refused`.
+fn ClientCore::station_read_reply_k(
+  self : ClientCore,
+  st : String,
+  path : String,
+  label : String,
+  k : (StationReply) -> Unit,
+  held : Option[Bytes] = None,
+  on_lost_post : Option[() -> Unit] = None,
+  on_drop : () -> Unit = fn() -> Unit { () },
+  may : () -> Bool = fn() -> Bool { true },
+  require_json : Bool = false,
+  bounded : Bool = false,
+  within : Bool = false,
+  on_request : Option[(RequestHandle) -> Unit] = None,
+  wake : Bool = false,
+  dial : Bool = false,
+  if_none_match : Option[String] = None,
+  on_etag : Option[(Option[String]) -> Unit] = None,
+  on_headers : Option[(Array[(String, String)]) -> Unit] = None,
+  on_raw : Option[(String) -> Unit] = None,
+  read_parent : Option[ChatOpenReadParent] = None,
+  headers : Array[(String, String)] = [],
   parse_reply : (Int) -> Bool = fn(_status : Int) -> Bool { true },
 ) -> Bool {
   if !self.station_read_open(st) {
@@ -200,12 +279,13 @@ fn ClientCore::station_read_k(
   // (waited on until it is answered: what is brought after everything else yields to it)
   let method = if held.is_some() { "POST" } else { "GET" }
   let payload = match held { Some(body) => body; None => Bytes::new(0) }
-  let waiting = self.status_begin(st, method, path)
+  let waiting = self.status_begin(st, method, path, asked=wake || read_parent.is_some())
   let base_headers = [("accept", "application/json")]
   if held.is_some() {
     base_headers.push(("content-type", "application/json"))
     base_headers.push(("stillfail-reads", "1"))
   }
+  for h in headers { base_headers.push(h) }
   if wake { base_headers.push((WAKE_HEADER, "1")) }
   if dial { base_headers.push((P2P_DIAL_HEADER, "1")) }
   match if_none_match {
@@ -245,21 +325,21 @@ fn ClientCore::station_read_k(
                   match on_etag { Some(cb) => cb(Some(eff_tag)); None => () }
                   match on_headers { Some(cb) => cb(reply.headers); None => () }
                   match on_raw { Some(take) => take(entry.raw); None => () }
-                  k(StationGot::Answered(200, entry.json))
+                  k(StationReply::Answered(200, entry.json))
                 }
                 None => {
                   match on_etag { Some(cb) => cb(resp_etag); None => () }
                   match on_headers { Some(cb) => cb(reply.headers); None => () }
-                  k(StationGot::Answered(304, base_codec::json_null()))
+                  k(StationReply::Answered(304, base_codec::json_null()))
                 }
               }
             } else {
               match on_etag { Some(cb) => cb(resp_etag); None => () }
               match on_headers { Some(cb) => cb(reply.headers); None => () }
               if reply.status == 304 {
-                k(StationGot::Answered(304, base_codec::json_null()))
+                k(StationReply::Answered(304, base_codec::json_null()))
               } else if !parse_reply(reply.status) {
-                k(StationGot::Answered(reply.status, base_codec::json_null()))
+                k(StationReply::Answered(reply.status, base_codec::json_null()))
               } else {
                 let raw = bytes_to_str(reply.body)
                 match base_codec::json_parse(raw) {
@@ -279,21 +359,21 @@ fn ClientCore::station_read_k(
                       }
                     }
                     match on_raw { Some(take) => take(raw); None => () }
-                    k(StationGot::Answered(reply.status, body))
+                    k(StationReply::Answered(reply.status, body))
                   }
                   base_codec::JsonParseResult::Err(_) => {
                     if use_etag_cache && reply.status >= 400 && reply.status < 500 {
                       let _ = self.etag_cache.delete(etag_key)
                     }
                     if reply.status >= 200 && reply.status < 300 && require_json {
-                      k(StationGot::NotAnswered("bad_response"))
+                      k(StationReply::NotAnswered("bad_response"))
                     } else {
                       let body = if raw.length() == 0 || (reply.status >= 200 && reply.status < 300) {
                         base_codec::json_obj([])
                       } else {
                         base_codec::json_obj([("error", base_codec::json_str(raw))])
                       }
-                      k(StationGot::Answered(reply.status, body))
+                      k(StationReply::Answered(reply.status, body))
                     }
                   }
                 }
@@ -302,12 +382,12 @@ fn ClientCore::station_read_k(
           }
           effect::Exit::Failed(e) => {
             match (handshake_refusal_core_error(e, self.lang, self.cloud_origin), on_lost_post) {
-              (Some(ce), _) => k(StationGot::NotAnswered(ce.message))
+              (Some(ce), _) => k(StationReply::Refused(ce))
               (None, Some(lost)) if held.is_some() && is_transient_station_transport_error(e) => lost()
-              _ => k(StationGot::NotAnswered(effect_error_text(e)))
+              _ => k(StationReply::NotAnswered(effect_error_text(e)))
             }
           }
-          effect::Exit::Interrupted => k(StationGot::NotAnswered("interrupted"))
+          effect::Exit::Interrupted => k(StationReply::NotAnswered("interrupted"))
         }
       } else {
         on_drop()
@@ -329,6 +409,7 @@ fn ClientCore::station_read_k(
     } else {
       match on_request {
         Some(started) => started(tr.request_cancelable_k(self.rt, label + ":http", method, path, headers, payload, answer, before=may))
+        None if within => tr.request_within_k(method, path, headers, payload, answer)
         None => (tr.request_k)(method, path, headers, payload, answer)
       }
     }
@@ -348,8 +429,7 @@ fn ClientCore::push_subs_where(
   names : Option[Array[String]] = None,
 ) -> Unit {
   self.router.force_matching(names, pick, fn(t, ev) {
-    let (j, b) = self.encode_sub_event(t, ev)
-    self.emit_wire_out(j, bytes=b)
+    self.emit_sub_out(t, ev)
   })
 }
 
@@ -363,8 +443,7 @@ fn ClientCore::push_subs_changed_where(
   hold : Bool = false,
 ) -> Unit {
   self.router.refresh_or_force_matching(names, pick, fn(t) { t.name == "profiles" && t.param("rows").is_none() }, hold, fn(t, ev) {
-    let (j, b) = self.encode_sub_event(t, ev)
-    self.emit_wire_out(j, bytes=b)
+    self.emit_sub_out(t, ev)
   })
 }
 
@@ -388,10 +467,7 @@ fn ClientCore::shown_again_on_confirm(self : ClientCore, topic : protocol::Topic
     let scope_ws = topic_scope(self, topic)
     return scope_ws.length() == 0 || scope_ws == ws
   }
-  if topic.name == "profilePace" {
-    return resource_key == "chats:" + topic_text(topic, "station")
-  }
-  if topic.name == "driveTransfers" || topic.name == "rigs" || topic.name == "devices" {
+  if topic.name == "driveTransfers" || topic.name == "rigs" || topic.name == "devices" || topic.name == "linkRooms" {
     return topic_text(topic, "workspace") == ws
   }
   // (its stations' use, billing/fleet, and long-running work followed again as the workspace or any of its stations is confirmed)
@@ -415,8 +491,26 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   // (the minute clock started where it stopped, as `store.ts` `subscribe` does: `#tick`)
   self.minute_clock_arm()
   if topic.name == "profilesOverview" { self.view_refresh.cancel_profiles_eviction(self.profiles_overview_scope(topic)) }
-  if topic.name == "profilePace" || topic.name == "profilesOverview" || topic.name == "modelCache" {
-    self.profile_pace_shown(topic)
+  if topic.name == "profiles" { self.view_refresh.cancel_profile_rows_eviction(self.profiles_scope(topic)) }
+  if topic.name == "profilesOverview" || topic.name == "modelCache" {
+    // (every station of it read after the page's answer, in a turn of its own, where the page still shows it: never
+    // before the answer it waits on)
+    let key = protocol::topic_key(topic)
+    let epoch = self.run_epoch
+    let _ = self.rt.fork_quiet_named("pace shown", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      // (a core stopped meanwhile reads nothing: its topics are not let go of as it stops)
+      if self.run_epoch != epoch {
+        done(effect::Exit::Succeeded(()))
+        return
+      }
+      for t in self.all_active_topics() {
+        if protocol::topic_key(t) == key {
+          self.profile_pace_shown(topic)
+          break
+        }
+      }
+      done(effect::Exit::Succeeded(()))
+    })
   }
   if topic.name == "stationSearch" {
     self.search_shown(topic, false)
@@ -428,6 +522,8 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     self.drive_transfers_shown(topic)
   } else if topic.name == "rigs" || topic.name == "devices" {
     self.rigs_devices_shown(topic)
+  } else if topic.name == "linkRooms" {
+    self.link_rooms_shown(topic)
   } else if is_plugin_topic(topic) {
     self.plugins_shown(topic)
   } else if views::owed_read_of(topic.name) == Some("machineLogins") {
@@ -461,15 +557,17 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     // (its stations' use followed while it is shown: `resourcesWatch`, a fiber of the topic's)
     self.resources_tune()
   } else if topic.name == "stationMove" {
-    // (read as its page shows it: `moveShown`; `targetsOnly` reads local workspace stations without GET /move)
-    if !move_targets_only(topic) {
-      self.move_read(topic)
-    }
+    // (read as its page shows it: `moveShown`; `targetsOnly` answers of the stations known here, without GET /move)
+    self.move_shown_read(topic)
   } else if topic.name == "memberships" {
     self.memberships_shown(topic)
   } else if topic.name == "workspaceWays" {
     // (the workspace's settings page shown: the person's Git commit identity carried, `routing.ts` `start`'s `firstShow`)
     self.gi_first_show(topic_text(topic, "workspace"))
+  } else if topic.name == "vaultGrants" {
+    // (shown: every station's grants read again, what was read showing meanwhile, `vault-grants.ts` `start`)
+    let w = topic_text(topic, "workspace")
+    self.vault_grants_shown(if w.length() > 0 { w } else { self.workspace })
   } else if topic.name == "vaults" || topic.name == "vaultItems" || topic.name == "vaultUses" {
     // (shown: the workspace's stations read again, what is held showing meanwhile, `vault.ts` `owner().start`)
     let w = topic_text(topic, "workspace")
@@ -490,7 +588,7 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
       self.read_personal_shown(ws)
       self.read_seen_k(ws, fn(_ : Option[Array[base_codec::Json]]) -> Unit { () })
       // (and the asks to be let in, of an owner or admin, as `readShown` reads them: `cc_lock_newcomers.pion`)
-      self.newcomers_read(ws)
+      self.newcomers_read(ws, again_if_busy=false)
     }
   } else if topic.name == "job" {
     // (a job's card none of which is held: read now, `jobUnheld`)
@@ -505,8 +603,14 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     }
   } else if topic.name == "usage" || topic.name == "fleet" {
     self.usage_topic_shown(topic)
+  } else if topic.name == "adbShare" {
+    // (the phone sharing page shown: the grants a stream opening left unread read now, `cc_adb_open.pion`)
+    self.adb_read_deferred(shown=true)
   } else if topic.name == "stationUpdates" {
     self.arm_station_updates_stale_wake()
+  }
+  if topic.name == "longJobs" || topic.name == "chatJobs" || topic.name == "fleet" {
+    self.jobs_surface_topic_shown(topic)
   }
 }
 
@@ -519,8 +623,12 @@ fn ClientCore::station_stream_opened(
   restored : Bool = false,
 ) -> Unit {
   self.station_contact(st).heard(self.choose_now(), self.rt, self.station_contact_due)
+  // (its inbox owed from now where its stream went on from a cursor a run before kept, till a carry settles)
+  if restored { self.inbox_mark_needed(st) }
   self.downloads_station_back(st)
-  if resumed { self.archive_tune(st) } else { self.archive_changed(st) }
+  // (an app from before the notice kept that overview, and none new may come)
+  self.notice_backup_stopped(st)
+  if resumed { self.archive_tune(st) } else { self.archive_changed(st, reconnect=true) }
   self.fill_station_back(st)
   // (and what a station from before answered of where a new chat goes asked of it again: cc_choose_place.pion)
   self.choose_place_station_back(st)
@@ -528,6 +636,12 @@ fn ClientCore::station_stream_opened(
   if !resumed {
     self.read_chat_moves(st)
     self.read_station_marks(st)
+    self.read_ws_records(st)
+  } else {
+    match store::list_moved_from_stations(self.db, [st]) {
+      sql::SqlResult::Ok(xs) if xs.length() > 0 => self.read_chat_moves(st)
+      _ => ()
+    }
   }
   // (a chat's sub-chats searched on it: asked as it is reached, `views.ts` `#chatSubchats`' `link` source)
   self.subchats_link_moved()
@@ -536,8 +650,10 @@ fn ClientCore::station_stream_opened(
   self.drive_watch_station_back(st)
   // (its screens and terminals only where something shows them, else owed till something does: `#readOrOwe`)
   self.station_memory_read_or_owe("screens", st)
-  // (its terminals once a run: a stream come back is told the list it missed, `#goesOn`)
-  if !resumed || self.screens.confirms.get(screens_key("terminals", st)).unwrap_or(0L) == 0L {
+  // (its terminals once a run: a stream come back is told the list it missed, `#goesOn`; but read where shown while it
+  // was down and not answered)
+  let terminals = screens_key("terminals", st)
+  if !resumed || self.screens.wanted.contains(terminals) || self.screens.confirms.get(terminals).unwrap_or(0L) == 0L {
     self.station_memory_read_or_owe("terminals", st)
   }
   // (its logins likewise, once read on its link; its rigs and devices only while its workspace's are shown)
@@ -551,12 +667,15 @@ fn ClientCore::station_stream_opened(
   // (foreground & shown-only stream reads NEVER wait on `reconnect_bg_slots`)
   self.usage_stream_opened(st, resumed)
   self.workloads_stream_opened(st, resumed)
+  self.link_rooms_stream_opened(st)
+  self.recaps_stream_opened(st)
   self.jobs_stream_opened(st, resumed)
   // (the logs shown read again as its stream opens: `sync.ts`' reconnect `readLog`)
   self.job_logs_opened(st)
   // (the transcripts shown read up to date: a first read may have failed while it was away, `#catchUpShown`)
   self.transcript_stream_opened(st)
   self.retry_open_chats_on_stream_open(st)
+  self.station_reached_again(st)
   // (its threads and sessions listed, then its history brought in the background: `snapshot`, `#historyStart`;
   // skipped when resumed with `stillfail-resumed: 1`)
   if resumed {
@@ -565,16 +684,17 @@ fn ClientCore::station_stream_opened(
     self.history_stream_opened(st)
   }
   // (background reconnect fan-out held to `RECONNECT_BG_BUDGET` bytes across stations, three cold at once)
-  self.start_reconnect_bg(st, resumed)
+  self.start_reconnect_bg(st, resumed, restored=restored)
 }
 
-fn ClientCore::start_reconnect_bg(self : ClientCore, st : String, resumed : Bool) -> Unit {
+fn ClientCore::start_reconnect_bg(self : ClientCore, st : String, resumed : Bool, restored : Bool = false) -> Unit {
+  // (what one queued still owes goes with whichever takes the place, one in front of the person too)
+  let (resumed, restored) = match self.reconnect_bg_queued.get(st) {
+    Some(prev) => (prev.0 && resumed, prev.1 || restored)
+    None => (resumed, restored)
+  }
   if !self.reconnect_bg_slots.take(st, front=self.focus_shows_station(st)) {
-    let next_resumed = match self.reconnect_bg_queued.get(st) {
-      Some(prev) => prev && resumed
-      None => resumed
-    }
-    self.reconnect_bg_queued.set(st, next_resumed)
+    self.reconnect_bg_queued.set(st, (resumed, restored))
     return
   }
   self.reconnect_bg_queued.remove(st)
@@ -583,7 +703,7 @@ fn ClientCore::start_reconnect_bg(self : ClientCore, st : String, resumed : Bool
   self.reconnect_bg_scopes.set(st, bg)
   let prev_active = self.active_reconnect_bg
   self.active_reconnect_bg = Some(bg)
-  self.run_reconnect_bg_block(st, resumed)
+  self.run_reconnect_bg_block(st, resumed, restored=restored)
   self.active_reconnect_bg = prev_active
   self.reconnect_bg_step_done(bg)
 }
@@ -611,10 +731,10 @@ fn ClientCore::reconnect_bg_pump(self : ClientCore) -> Unit {
   let mut turn = self.reconnect_bg_slots.turns()
   while turn.length() > 0 {
     for st in turn {
-      let resumed = self.reconnect_bg_queued.get(st).unwrap_or(false)
+      let (resumed, restored) = self.reconnect_bg_queued.get(st).unwrap_or((false, false))
       self.reconnect_bg_queued.remove(st)
       if self.station_read_open(st) && self.station_transport_of(st).is_some() {
-        self.start_reconnect_bg(st, resumed)
+        self.start_reconnect_bg(st, resumed, restored=restored)
       }
       self.reconnect_bg_slots.settle(st)
     }
@@ -631,6 +751,11 @@ fn ClientCore::slots_heard(self : ClientCore, st : String, path : String, bytes 
   if path.starts_with("/usage/workload?") {
     match self.workload_out.get(st + "\n" + path) {
       Some(k) => self.workload_places.heard(k, bytes)
+      None => ()
+    }
+  } else if path.starts_with("/usage/recap?") {
+    match self.recap_out.get(st + "\n" + path) {
+      Some(k) => self.recap_places.heard(k, bytes)
       None => ()
     }
   } else if path.starts_with("/usage?") {
@@ -694,20 +819,39 @@ fn ClientCore::reconnect_bg_clear(self : ClientCore) -> Unit {
   self.reconnect_bg_slots.clear()
 }
 
-fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : Bool) -> Unit {
-  if !resumed { self.drive_transfers_stream_opened(st) }
+fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : Bool, restored : Bool = false) -> Unit {
+  let transfers = screens_key("transfers", st)
+  let wanted = self.screens.wanted.contains(transfers)
+  self.screens.wanted.remove(transfers)
+  self.screens.wanted.remove(screens_key("inbox", st))
+  if !resumed {
+    self.drive_transfers_stream_opened(st)
+  } else if wanted && self.drive_transfers_in_use(st) {
+    // (shown while it was down and not answered: a stream gone on tells only what moved since)
+    self.read_drive_transfers(st)
+  }
   self.projects_info_station_back(st)
   self.plugins_stream_opened(st)
   self.station_choices_opened(st)
+  self.sidebar_opened(st, resumed && !restored)
+  if self.folder_scopes.contains(choose_scope_of(st)) { self.folders_opened(st) }
   // (the person's progress choice and drafts of 待派发 carried to it; a stream come back resumed is told again what it
   // missed, so only what it is owed: `progress.ts` / `board-drafts.ts` `install`'s `read` and `resumed`)
   if !resumed || self.progress_owed_to(st) {
     self.progress_carry(st)
   }
-  if !resumed || self.inbox_owed_to(st) {
-    self.inbox_carry(st)
+  if !resumed || self.reply_suggest_owed_to(st) {
+    self.reply_suggest_carry(st)
   }
-  if !resumed || self.board_owed_to(st) {
+  // (and its inbox where its stream went on from a cursor a run before kept: an event it told then may have been
+  // passed as heard before it was taken)
+  if !resumed || restored || self.inbox_owed_to(st) {
+    self.inbox_carry(st, unread=!resumed || restored, over=true)
+  }
+  // (one still out over the stream before may never be answered: this one takes its place)
+  let board_out = self.board_lanes.get(st) is Some(lane) && lane.busy
+  self.board_lanes.remove(st)
+  if !resumed || board_out || self.board_owed_to(st) {
     self.board_carry(st)
   }
   // (what it holds of the vault read again: `vault.ts` `install`'s `read`; followed by the person's own lock read
@@ -732,14 +876,18 @@ fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : 
     }
     // The vault read uses workspace authorization. Start personal sync with its current fence
     // when the vault read ends, even if the workspace entered safe mode in the meantime.
-    if self.account_epoch == open_epoch && self.station_transport_of(st).is_some() && self.adb_owner_at(st).is_some() {
-      let key = match told {
-        Some((data, again)) => self.personal_told_read(st, data, again)
-        None => None
-      }
-      match key {
-        Some(k) => self.personal_told_key(st, k)
-        None => self.personal_read_soon(Some(st), join=true)
+    if self.account_epoch == open_epoch && self.station_transport_of(st).is_some() {
+      if self.adb_owner_at(st).is_some() {
+        let key = match told {
+          Some((data, again)) => self.personal_told_read(st, data, again)
+          None => None
+        }
+        match key {
+          Some(k) => self.personal_told_key(st, k)
+          None => self.personal_read_soon(Some(st), join=true)
+        }
+      } else {
+        self.personal_note_awaiting_roster(st, true)
       }
     }
   }
@@ -760,6 +908,10 @@ fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : 
       read_personal()
     })
   }
+  // (the grants read here before read again as the stream comes back: `vault-grants.ts` `install`'s `read`, `resumed`)
+  if self.vault_grants_watched(ws) {
+    self.vault_grants_read(st)
+  }
   self.passwords_station_opened(st, resumed=resumed)
   self.ws_settings_opened(st)
   self.ways_opened(st, resumed=resumed)
@@ -779,10 +931,17 @@ fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : 
     }
   }
   self.memberships_station_back(st)
-  // (this person's chats' grants of their phone, read whole as the station is reached: `adb.ts` `readGrants`)
-  if self.adb_owner_at(st).is_some() {
-    self.adb_read_grants_k(st, fn() -> Unit { () })
-  }
+  // (this person's chats' grants of their phone, read whole as the station is reached where something wants them:
+  // `adb.ts` `readGrants`, `cc_adb_open.pion`)
+  self.adb_station_opened(st)
+}
+
+/// A station's stream that missed what changed (`missed`): its history read again as a stream opening reads it, and its
+/// person's inbox (`inboxState`), whose event it may have missed too.
+fn ClientCore::station_stream_missed(self : ClientCore, station : String) -> Unit {
+  self.sidebar_carry(station)
+  self.history_stream_opened(station)
+  self.inbox_carry(station, unread=true, over=true)
 }
 
 /// What a station told of what it holds in memory alone (`station/sync.ts` `#event`), as its stream's drain hands it.
@@ -796,6 +955,7 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
   } else if name == "usage" {
     self.read_profile_pace_if_shown(st, force=false)
     self.usage_event_told(st, data)
+    self.refresh_station_recaps_shown(st)
   } else if name == "chat-moved" {
     self.chat_move_told(st, data)
   } else if name == "session-came" {
@@ -813,10 +973,15 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     }
   } else if name == "screens" || name == "terminals" {
     self.station_memory_said(name, st, data)
+  } else if name == "link_rooms" {
+    self.link_rooms_moved(st)
   } else if name == "rigs" || name == "devices" {
     self.rigs_devices_heard(name, st, data)
   } else if name == "machine-logins" || name == "login-screen" {
     self.machine_logins_told(st, name, data)
+  } else if name == "stt.transcript" || name == "stt.ended" {
+    // (what a speech-to-text session begun here heard: `plugin-stt.ts` `installStt`'s `event`)
+    self.stt_told(st, name, data)
   } else if name == "job-log" {
     // (a job's log as it grew: `#event`'s `job-log`)
     self.job_log_told(st, data)
@@ -832,6 +997,14 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     self.station_presets_again(st)
   } else if name == "projects" || name == "projectsInfo" {
     self.projects_info_told(st, data)
+  } else if name == "ask-settled" {
+    let key = j_str(data, "key")
+    // Thread edits reach all viewers. Only the viewer who had the ask should keep the chat.
+    let waiting = if j_bool(data, "answered") { self.workspace_marks.ask_wait_thread(st, key) } else { None }
+    match waiting {
+      Some(th) => self.ask_answered(st, key, thread=Some(th))
+      None => self.ask_mark_settled(key)
+    }
   } else if name == "password-request" {
     // (an agent's request for a password manager's item, waiting or decided: `passwords.ts` `heardEvent`)
     self.passwords_heard(st, data)
@@ -880,10 +1053,25 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
       self.progress_carry(st)
     }
+  } else if name == "replySuggest" {
+    if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
+      self.reply_suggest_carry(st)
+    }
   } else if name == "inboxState" {
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
-      self.inbox_carry(st)
+      self.inbox_carry_told(st, data)
     }
+  } else if name == "wsRecords" {
+    // (the workspace's records changed there: views/ws-records.ts reads what changed since it read last)
+    if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
+      // (read on till the rev it told is reached: a page it cut short read on even with no word of more)
+      let told = match base_codec::json_get(data, "rev") { Some(base_codec::Json::Num(n, _)) => Some(n.to_int64()); _ => None }
+      self.read_ws_records(st, want=told)
+    }
+  } else if name == "folders" {
+    if cj_string(data, "workspace") == Some(choose_scope_of(st)) { self.folders_carry(st) }
+  } else if name == "sidebarOrder" {
+    if cj_string(data, "workspace") == Some(choose_scope_of(st)) { self.sidebar_carry(st) }
   } else if name == "boardDrafts" {
     // (its person's drafts of 待派发 changed: `views/board-drafts.ts` likewise)
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
@@ -907,8 +1095,9 @@ pub fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> U
     if topic.name == "project" || topic.name == "projects" || topic.name == "tags" { self.rows_memo.forget_projects() }
   }
   if topic.name == "profilesOverview" { self.profiles_overview_hidden(topic) }
-  if topic.name == "profiles" && !self.topic_held_now(key) { self.profile_rows_memo.remove(self.profiles_scope(topic)) }
+  if topic.name == "profiles" { self.profile_rows_hidden(topic) }
   if topic.name == "usage" || topic.name == "fleet" { self.usage_topic_hidden(topic) }
+  if topic.name == "usageRecap" { self.recap_topic_hidden(topic) }
   self.host_topics_moved(topic)
   self.transcripts_hidden(topic)
   self.rates_topic_moved(topic)

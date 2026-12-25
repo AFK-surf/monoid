@@ -1,0 +1,345 @@
+// The span of a message a member sent (`station.message`): one a message at most, from its request reaching the station
+// to what its agent first did for it, as a child of the request in the sender's own trace. `turn.run` and `agent.open`
+// know neither when a message came nor what it waited for. It is kept in memory alone: how long each part took, and the
+// name of the kind of wait or failure, never the message, its chat, who sent it or an error's words. A sender whose app
+// sends no usage reports asks with no sampled trace, and nothing is noted of their message.
+
+// Messages waited on at once; past it the oldest is told as it stands.
+let SENDS_MOST : Int = 256
+
+// Told whole: an answer at least this late, an agent that began at least this late. Of the rest host_mesh keeps one in 16.
+let SEND_ANSWER_SLOW_MS : Int64 = 1000L
+let SEND_BEGIN_SLOW_MS : Int64 = 5000L
+
+struct SendSpan {
+  parent : String
+  way : String
+  came : Int64
+  taken : Int64
+  // When its handler began, once its files and quoted cards were ready.
+  began : Int64
+  mut store_ms : Int64
+  mut answered : Int64
+  mut status : Int
+  mut step : String
+  mut error : String
+  // The entry it was kept as and the sessions it is for (none: nobody to wait on).
+  mut thread : Int64
+  mut n : Int64
+  mut targets : Array[String]
+  // What it waits for now and since when, and how long each wait before took.
+  mut why : String
+  mut since : Int64
+  holds : Map[String, Int64]
+  // How long the login's host waited to renew it, of the wait for a login (-1: not said).
+  mut renewed : Int64
+  // The turn it was given to (-1: not yet), begun for it or already under way (`steered`).
+  mut key : String
+  mut turn : String
+  mut runtime : String
+  mut steered : Bool
+  mut started : Int64
+  mut launched : Int64
+  mut opened : Int64
+  // Its process began to open its session, and had it open: loaded again or a new one (`session`).
+  mut asked : Int64
+  mut ready : Int64
+  mut session : String
+  mut written : Int64
+}
+
+struct SendSpans {
+  mut tell : Option[((base_codec::Json) -> Unit, () -> Int64)]
+  // When the actor took the request it is on.
+  mut taken_at : Int64
+  // The message being kept, then those whose agent has yet to begin.
+  mut current : Option[SendSpan]
+  mut waiting : Array[SendSpan]
+}
+
+fn SendSpans::new() -> SendSpans { SendSpans::{ tell: None, taken_at: 0L, current: None, waiting: [] } }
+
+fn SendSpans::now(self : SendSpans) -> Int64 { match self.tell { Some((_, now)) => now(); None => 0L } }
+
+// The actor took a member's request.
+fn SendSpans::took(self : SendSpans) -> Unit { if self.tell.is_some() { self.taken_at = self.now() } }
+
+// The handler of `ask`, taken at `taken`, begins.
+fn SendSpans::posting(self : SendSpans, ask : host_mesh::MemberAsk, taken : Int64) -> Unit {
+  self.current = None
+  if self.tell.is_none() { return }
+  let (came, way, parent) = match ask.message_trace() { Some(t) => t; None => return }
+  self.current = Some(SendSpan::of(parent, way, came, if taken < came { came } else { taken }, self.now()))
+}
+
+fn SendSpan::of(parent : String, way : String, came : Int64, taken : Int64, began : Int64) -> SendSpan {
+  SendSpan::{
+    parent, way, came, taken, began, store_ms: -1L, answered: -1L, status: 0, step: "", error: "",
+    thread: 0L, n: 0L, targets: [], why: "other", since: began, holds: Map::new(), renewed: -1L, key: "", turn: "", runtime: "",
+    steered: false, started: -1L, launched: -1L, opened: -1L, asked: -1L, ready: -1L, session: "", written: -1L,
+  }
+}
+
+// Those the plane refused before the actor could take them: starting, stopping, or as many waiting as it holds.
+fn SendSpans::turned_away(self : SendSpans, refused : ImmArray[host_mesh::RefusedMessage]) -> Unit {
+  for r in refused {
+    let s = SendSpan::of(r.parent, r.way, r.at, r.at, r.at)
+    s.answered = r.at
+    s.status = 503
+    s.step = r.why
+    s.error = if r.why == "busy" { "busy" } else { "unready" }
+    self.say(s, "refused", r.at)
+  }
+}
+
+// Its transaction, begun at `from`, ended.
+fn SendSpans::stored(self : SendSpans, from : Int64) -> Unit {
+  match self.current { Some(s) => s.store_ms = self.now() - from; None => () }
+}
+
+// It was kept as entry `n` of `thread` for `targets` to take.
+fn SendSpans::kept(self : SendSpans, thread : Int64, n : Int64, targets : Array[String]) -> Unit {
+  match self.current { Some(s) => { s.thread = thread; s.n = n; s.targets = targets }; None => () }
+}
+
+// What failed it, and at which step.
+fn SendSpans::failing(self : SendSpans, step : String, error : String) -> Unit {
+  match self.current { Some(s) => { s.step = step; s.error = error }; None => () }
+}
+
+fn SendSpans::answered(self : SendSpans, status : Int) -> Unit {
+  let s = match self.current { Some(s) => s; None => return }
+  self.current = None
+  let now = self.now()
+  s.answered = now
+  s.since = now
+  s.status = status
+  if status != 200 { self.say(s, "refused", now); return }
+  if s.targets.length() == 0 { self.say(s, "kept", now); return }
+  if self.waiting.length() >= SENDS_MOST { self.finish(self.waiting[0], "dropped", now) }
+  self.waiting.push(s)
+}
+
+// Refused before its handler began.
+fn SendSpans::refused(self : SendSpans, ask : host_mesh::MemberAsk, taken : Int64, status : Int, step : String, error : String) -> Unit {
+  self.posting(ask, taken)
+  self.failing(step, error)
+  self.answered(status)
+}
+
+// The messages for session `key` not given to a turn wait for `why` from now on.
+fn SendSpans::held(self : SendSpans, key : String, why : String) -> Unit {
+  if self.waiting.length() == 0 { return }
+  let now = self.now()
+  for s in self.waiting {
+    if s.turn == "" && s.why != why && s.targets.contains(key) { s.wait_for(why, now) }
+  }
+}
+
+// The login the messages for session `key` waited for is here, its host having waited `renewed` ms to renew it.
+fn SendSpans::lent(self : SendSpans, key : String, renewed : Option[Int64]) -> Unit {
+  for s in self.waiting {
+    if s.turn == "" && (s.why == "login" || s.holds.contains("login")) && s.targets.contains(key) { s.renewed = renewed.unwrap_or(-1L) }
+  }
+}
+
+fn SendSpan::wait_for(self : SendSpan, why : String, now : Int64) -> Unit {
+  let ms = now - self.since
+  if ms > 0L { self.holds.set(self.why, self.holds.get(self.why).unwrap_or(0L) + ms) }
+  self.why = why
+  self.since = now
+}
+
+fn SendSpan::is_of(self : SendSpan, marks : Array[InputMark]) -> Bool {
+  for m in marks {
+    if m.letter { continue }
+    match (station_store::json_i64(m.thread), station_store::json_i64(m.n)) {
+      (Some(t), Some(n)) if t == self.thread && n == self.n => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+// `marks` are given to `turn` of `key`: one that starts with them, or one under way (`steered`). One given before to a
+// turn that never took it waited for that too (`retry`). `opening`: a process was being opened for the session already.
+fn SendSpans::given(self : SendSpans, key : String, turn : String, runtime : String, marks : Array[InputMark], steered : Bool, opening~ : Bool = false) -> Unit {
+  if self.waiting.length() == 0 { return }
+  let now = self.now()
+  for s in self.waiting {
+    // (one for several sessions is told by the first of them it is given to)
+    if s.written >= 0L || (s.turn != "" && s.key != key) || !s.is_of(marks) { continue }
+    s.wait_for("retry", now)
+    s.key = key
+    s.turn = turn
+    s.runtime = runtime
+    s.steered = steered
+    s.started = now
+    s.launched = if opening { now } else { -1L }
+    s.opened = -1L
+    s.asked = -1L
+    s.ready = -1L
+    s.session = ""
+  }
+}
+
+fn SendSpans::launching(self : SendSpans, key : String, turn : String) -> Unit {
+  for s in self.waiting {
+    if s.key == key && s.turn == turn && !s.steered && s.launched < 0L { s.launched = self.now() }
+  }
+}
+
+fn SendSpans::process_opened(self : SendSpans, key : String) -> Unit {
+  for s in self.waiting {
+    if s.key == key && s.turn != "" && s.launched >= 0L && s.opened < 0L { s.opened = self.now() }
+  }
+}
+
+// The process of `key` goes on to `step` of its opening: "session" as it begins to open its session, "load" or "new" once
+// it is open. One opened again before the prompt went (a conversation that would not load) counts to the last.
+fn SendSpans::opening_step(self : SendSpans, key : String, step : String) -> Unit {
+  for s in self.waiting {
+    if s.key != key || s.turn == "" || s.steered || s.written >= 0L { continue }
+    if step == "session" {
+      if s.asked < 0L { s.asked = self.now() }
+    } else {
+      s.ready = self.now()
+      s.session = step
+    }
+  }
+}
+
+// The agent took `marks`: a turn's prompt written, or a message a turn under way took, whose own wait ends here.
+fn SendSpans::written(self : SendSpans, key : String, marks : Array[InputMark]) -> Unit {
+  if self.waiting.length() == 0 { return }
+  let now = self.now()
+  let taken : Array[SendSpan] = []
+  for s in self.waiting {
+    if s.key != key || s.written >= 0L || !s.is_of(marks) { continue }
+    s.written = now
+    if s.steered { taken.push(s) }
+  }
+  for s in taken { self.finish(s, "steered", now) }
+}
+
+// The turn begun for them says its first live step.
+fn SendSpans::live(self : SendSpans, key : String, at : Int64) -> Unit {
+  if self.waiting.length() == 0 { return }
+  self.finish_where(fn(s : SendSpan) -> Bool { s.key == key && s.turn != "" && !s.steered }, "began", at)
+}
+
+// `turn` ended with none: what it was handed as it ran and never took waits for the next one.
+fn SendSpans::turn_ended(self : SendSpans, turn : String, status : String) -> Unit {
+  if self.waiting.length() == 0 { return }
+  let now = self.now()
+  self.finish_where(
+    fn(s : SendSpan) -> Bool { s.turn == turn && !s.steered },
+    if status == "failed" { "failed" } else if status == "aborted" { "stopped" } else { "silent" },
+    now,
+  )
+  for s in self.waiting {
+    if s.turn != turn { continue }
+    s.wait_for("busy", now)
+    s.turn = ""
+    s.started = -1L
+    s.steered = false
+  }
+}
+
+// The station stops with these under way: the next process knows nothing of when they came.
+fn SendSpans::handed_over(self : SendSpans) -> Unit {
+  self.finish_where(fn(_ : SendSpan) -> Bool { true }, "handover", self.now())
+}
+
+fn SendSpans::finish_where(self : SendSpans, is_done : (SendSpan) -> Bool, outcome : String, at : Int64) -> Unit {
+  let done : Array[SendSpan] = []
+  for s in self.waiting { if is_done(s) { done.push(s) } }
+  for s in done { self.finish(s, outcome, at) }
+}
+
+fn SendSpans::finish(self : SendSpans, span : SendSpan, outcome : String, at : Int64) -> Unit {
+  let rest : Array[SendSpan] = []
+  for s in self.waiting { if s.thread != span.thread || s.n != span.n { rest.push(s) } }
+  self.waiting = rest
+  if span.started < 0L { span.wait_for("", at) }
+  self.say(span, outcome, at)
+}
+
+fn SendSpans::say(self : SendSpans, s : SendSpan, outcome : String, at : Int64) -> Unit {
+  let tell = match self.tell { Some((tell, _)) => tell; None => return }
+  let attrs : Array[(String, base_codec::Json)] = [
+    ("stillfail.path", base_codec::json_str(s.way)),
+    ("stillfail.outcome", base_codec::json_str(outcome)),
+    ("http.response.status_code", base_codec::json_int(s.status)),
+  ]
+  let part = fn(name : String, from : Int64, to : Int64) -> Unit {
+    if from < 0L || to < 0L { return }
+    attrs.push((name, base_codec::json_int64(if to > from { to - from } else { 0L })))
+  }
+  part("stillfail.queue_ms", s.came, s.taken)
+  part("stillfail.prepare_ms", s.taken, s.began)
+  if s.store_ms >= 0L { part("stillfail.store_ms", 0L, s.store_ms) }
+  part("stillfail.answer_ms", s.came, s.answered)
+  if s.status >= 500 {
+    attrs.push(("error.type", base_codec::json_str(if s.error == "" { "other" } else { s.error })))
+    if s.step != "" { attrs.push(("stillfail.step", base_codec::json_str(s.step))) }
+  }
+  if s.targets.length() > 0 {
+    part("stillfail.wait_ms", s.answered, if s.started >= 0L { s.started } else { at })
+    let mut hold = ""
+    let mut most = 0L
+    for why in s.holds.keys() { if s.holds[why] > most { hold = why; most = s.holds[why] } }
+    if hold != "" {
+      attrs.push(("stillfail.hold", base_codec::json_str(hold)))
+      part("stillfail.hold_ms", 0L, most)
+    }
+    // (one that came while the login was asked for already waited for part of the renewal alone)
+    let login = s.holds.get("login").unwrap_or(-1L)
+    part("stillfail.login_ms", 0L, login)
+    if login >= 0L { part("stillfail.renew_ms", 0L, if s.renewed > login { login } else { s.renewed }) }
+  }
+  if s.started >= 0L {
+    attrs.push(("stillfail.runtime", base_codec::json_str(s.runtime)))
+    if !s.steered {
+      part("stillfail.launch_ms", s.started, s.launched)
+      part("stillfail.open_ms", s.launched, s.opened)
+      let up = if s.opened >= 0L { s.opened } else { s.started }
+      part("stillfail.ready_ms", up, s.written)
+      part("stillfail.init_ms", up, s.asked)
+      part("stillfail.session_ms", s.asked, s.ready)
+      part("stillfail.setup_ms", s.ready, s.written)
+      if s.session != "" { attrs.push(("stillfail.opening", base_codec::json_str(s.session))) }
+      if outcome == "began" { part("stillfail.first_ms", s.written, at) }
+    } else {
+      part("stillfail.ready_ms", s.started, s.written)
+    }
+  }
+  let failed = s.status >= 500 || outcome == "failed"
+  let slow = s.answered - s.came >= SEND_ANSWER_SLOW_MS || at - s.came >= SEND_BEGIN_SLOW_MS
+  tell(base_codec::json_obj([
+    ("name", base_codec::json_str("station.message")),
+    ("parent", base_codec::json_str(s.parent)),
+    ("startMs", base_codec::json_num(s.came.to_double())),
+    ("endMs", base_codec::json_num(at.to_double())),
+    ("attributes", base_codec::json_obj(attrs)),
+    ("failed", base_codec::json_bool(failed)),
+    ("alwaysKeep", base_codec::json_bool(failed || slow || outcome == "handover")),
+  ]))
+}
+
+// What kind of failure the store met, never its words.
+fn send_store_error(e : sql_db::SqlError) -> String {
+  if sql_db::is_busy(e) { return "busy" }
+  match e.code & 255 {
+    8 => "readonly"
+    10 | 14 => "io"
+    11 | 26 => "corrupt"
+    13 => "full"
+    19 => "constraint"
+    _ => "other"
+  }
+}
+
+fn note_send_failed(owner : Option[TurnOwner], step : String, error : String) -> Unit {
+  match owner { Some(o) => o.failover.spans.sends.failing(step, error); None => () }
+}

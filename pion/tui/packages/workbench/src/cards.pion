@@ -3,6 +3,7 @@ import "cellbuf"
 import "input"
 import "richtext"
 import "widgets"
+import "tui_words"
 
 fn options_of(message : codec::Json) -> Array[codec::Json] {
   let options = list(field(message, "card"), "options")
@@ -23,7 +24,7 @@ fn card_waits(message : codec::Json, viewer : String) -> Bool {
 }
 
 fn special_card(card : codec::Json) -> String {
-  for name in ["vaultAsk", "passwordAsk", "rigAsk", "signinAsk", "phoneAsk", "pluginAsk"] {
+  for name in ["vaultAsk", "passwordAsk", "rigAsk", "signinAsk", "phoneAsk", "pluginAsk", "enrollAsk", "folderOrganizeAsk"] {
     if !(field(card, name) is codec::Json::Null) { return name }
   }
   ""
@@ -35,7 +36,7 @@ fn Workbench::message_for(self : Workbench, seq : Int64) -> codec::Json {
 }
 
 fn option_label(i : Int, option : codec::Json) -> String {
-  (i + 1).to_string() + "  " + words(option, "label") + (if flag(option, "recommended") { "  + 推荐" } else { "" })
+  (i + 1).to_string() + "  " + words(option, "label") + (if flag(option, "recommended") { "  " + tui_words::tr("tui.ui.cards.recommended") } else { "" })
 }
 
 fn Workbench::decision_params(self : Workbench, message : codec::Json) -> Array[(String, codec::Json)] {
@@ -105,15 +106,15 @@ fn Workbench::open_card(self : Workbench, message : codec::Json) -> Array[Action
   match special_card(card) {
     "vaultAsk" | "passwordAsk" => return [Action::OpenSurface("Route:Vault")]
     "rigAsk" => return [Action::OpenSurface("Route:Stations")]
-    // (a plugin ask is answered where its manifest is read and its grants shown whole: the app's card)
-    "signinAsk" | "phoneAsk" | "pluginAsk" => return [Action::OpenCardInWeb(number(message, "seq"))]
+    // (a plugin ask, station enrollment ask or folder organize proposal is answered in the app's card)
+    "signinAsk" | "phoneAsk" | "pluginAsk" | "enrollAsk" | "folderOrganizeAsk" => return [Action::OpenCardInWeb(number(message, "seq"))]
     _ => ()
   }
   self.overlay = Overlay::Card(number(message, "seq"))
   self.selection = 0
   self.card_picks = []
-  self.reset_input(first(words(card, "placeholder"), "输入回复"), false)
-  if message_card(message) == "login" { self.field.placeholder = "粘贴验证码"; self.field.masked = true }
+  self.reset_input(first(words(card, "placeholder"), tui_words::tr("tui.ui.cards.replyPlaceholder")), false)
+  if message_card(message) == "login" { self.field.placeholder = tui_words::tr("tui.ui.cards.codePlaceholder"); self.field.masked = true }
   []
 }
 
@@ -185,7 +186,7 @@ fn Workbench::draw_card(self : Workbench, screen : cellbuf::ScreenBuf, area : ce
     "options" => {
       let options = options_of(message)
       let multi = card_multiple(message)
-      let pane = widgets::modal(screen, area, theme, if multi { "待处理 · 多选回复" } else { "待处理 · 选择回复" }, 76, 6 + options.length() * 2)
+      let pane = widgets::modal(screen, area, theme, if multi { tui_words::tr("tui.ui.cards.titleMulti") } else { tui_words::tr("tui.ui.cards.titleSingle") }, 76, 6 + options.length() * 2)
       let start = widgets::clamp(self.selection - (pane.h - 3) / 2 + 1, 0, options.length())
       for i in start..<options.length() {
         let y = 1 + (i - start) * 2
@@ -196,17 +197,17 @@ fn Workbench::draw_card(self : Workbench, screen : cellbuf::ScreenBuf, area : ce
         widgets::label(screen, pane, y + 1, "    " + words(options[i], "detail"), widgets::style(theme.muted, theme.panel, 0))
       }
       let foot = if multi {
-        "Space/1–6  勾选   ↑↓  移动   Enter  提交 (" + self.card_picks.length().to_string() + ")"
+        tui_words::fill("tui.ui.cards.footerMulti", [("count", self.card_picks.length().to_string())])
       } else {
-        "1–6  选择   ↑↓  移动   Enter  提交"
+        tui_words::tr("tui.ui.cards.footerSingle")
       }
       widgets::label(screen, pane, pane.h - 1, foot, widgets::style(theme.muted, theme.panel, 0))
     }
     "text" => {
-      let pane = widgets::modal(screen, area, theme, "待处理 · 输入回复", 72, 8)
+      let pane = widgets::modal(screen, area, theme, tui_words::tr("tui.ui.cards.titleText"), 72, 8)
       widgets::label(screen, pane, 0, words(message, "text"), widgets::style(theme.text, theme.panel, 0))
       self.field.draw(screen, cellbuf::Rect::new(pane.x, pane.y + 2, pane.w, if pane.h > 2 { 1 } else { 0 }), theme)
-      widgets::label(screen, pane, 4, "Enter  提交   Esc  返回", widgets::style(theme.muted, theme.panel, 0))
+      widgets::label(screen, pane, 4, tui_words::tr("tui.ui.cards.footerText"), widgets::style(theme.muted, theme.panel, 0))
     }
     "login" => self.draw_login(screen, area, message)
     _ => ()
@@ -221,11 +222,11 @@ fn Workbench::draw_login(self : Workbench, screen : cellbuf::ScreenBuf, area : c
   let qr_url = first(words(login, "codeUrl"), url)
   let active = flag(login, "active")
   let qr_value = if active && http_url(qr_url) && words(login, "step") != "loopback" { qr_url } else { "" }
-  let pane = widgets::modal(screen, area, theme, first(words(login, "title"), "登录"), 76, if qr_value != "" { 32 } else { 10 })
-  widgets::label(screen, pane, 0, first(words(login, "endedText"), first(words(login, "statusText"), "正在获取登录状态…")), widgets::style(theme.muted, theme.panel, 0))
-  if code != "" { widgets::label(screen, pane, 2, code + "   Ctrl+C  复制设备码", widgets::style(theme.accent, theme.panel, 1)) }
+  let pane = widgets::modal(screen, area, theme, first(words(login, "title"), tui_words::tr("tui.ui.cards.loginTitle")), 76, if qr_value != "" { 32 } else { 10 })
+  widgets::label(screen, pane, 0, first(words(login, "endedText"), first(words(login, "statusText"), tui_words::tr("tui.ui.cards.loginStatusFallback"))), widgets::style(theme.muted, theme.panel, 0))
+  if code != "" { widgets::label(screen, pane, 2, tui_words::fill("tui.ui.cards.copyDeviceCode", [("code", code)]), widgets::style(theme.accent, theme.panel, 1)) }
   if http_url(url) {
-    widgets::label(screen, pane, 3, "打开 " + first(words(login, "domain"), url) + " ↗", cellbuf::Style::{fg: theme.accent, bg: theme.panel, attrs: 8, link_id: screen.link(url)})
+    widgets::label(screen, pane, 3, tui_words::fill("tui.ui.cards.openDomain", [("domain", first(words(login, "domain"), url))]), cellbuf::Style::{fg: theme.accent, bg: theme.panel, attrs: 8, link_id: screen.link(url)})
   }
   if active && flag(login, "paste") && pane.h > 5 {
     self.field.draw(screen, cellbuf::Rect::new(pane.x, pane.y + 5, pane.w, 1), theme)
@@ -239,5 +240,5 @@ fn Workbench::draw_login(self : Workbench, screen : cellbuf::ScreenBuf, area : c
       let _ = view.draw(screen, cellbuf::Rect::new(pane.x, pane.y + 7, pane.w, pane.h - 8))
     }
   }
-  widgets::label(screen, pane, pane.h - 1, if active { "Enter  继续   Esc  返回" } else { "Esc  返回" }, widgets::style(theme.muted, theme.panel, 0))
+  widgets::label(screen, pane, pane.h - 1, if active { tui_words::tr("tui.ui.cards.footerLoginActive") } else { tui_words::tr("tui.ui.common.footerBack") }, widgets::style(theme.muted, theme.panel, 0))
 }

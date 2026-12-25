@@ -184,6 +184,36 @@ fn panel(buf : cellbuf::ScreenBuf, area : cellbuf::Rect, title : String, help : 
   cellbuf::Rect::new(rect.x, rect.y + 2, rect.w, max(0, rect.h - 3))
 }
 
+/// A prompt line ("question   key action   Esc cancel") that fits `width` cells: when too long, the question is cut
+/// (with an ellipsis) and the last part, the way out, stays whole.
+fn prompt_footer(text : String, width : Int) -> String {
+  if widgets::columns(text) <= width { return text }
+  let parts = text.split("   ")
+  if parts.length() < 2 { return widgets::truncate(text, width) }
+  let tail = parts[parts.length() - 1]
+  let head = text.slice(0, text.length() - tail.length() - 3)
+  let room = width - widgets::columns(tail) - 3
+  if room < 4 { return widgets::truncate(tail, width) }
+  widgets::truncate(head, room) + "   " + tail
+}
+
+/// A footer of key hints that fits `width` cells. `atoms` come most important first, the last one (Esc, back) is always
+/// kept: the others are dropped from the end until the line fits, whole, so no hint is cut in the middle and the way
+/// out never goes. Each atom is one catalog word, e.g. "j/k Move".
+fn footer(atoms : Array[String], width : Int) -> String {
+  if atoms.length() == 0 { return "" }
+  let last = atoms[atoms.length() - 1]
+  let mut line = ""
+  let mut used = widgets::columns(last)
+  for i in 0..<atoms.length() - 1 {
+    let cost = widgets::columns(atoms[i]) + 2
+    if used + cost > width { break }
+    line = line + atoms[i] + "  "
+    used += cost
+  }
+  line + last
+}
+
 fn key(event : input::Event) -> (Int, Int) {
   match event {
     input::Event::Key(code, modifiers, kind) if kind != 3 => (code, modifiers)

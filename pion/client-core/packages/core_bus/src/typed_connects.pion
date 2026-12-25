@@ -1,0 +1,86 @@
+// The `connects` topic as the core makes it and the app and the terminal read it, whole (`view_pipe.pion`): what each row
+// draws of its connect and nothing else, its page being the `connect` topic's (`typed_connect.pion`). Its JSON's names
+// are `shared/shapes/connect.ts`' own.
+
+import "json"
+
+/// A connect as its row draws it.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedConnectBrief {
+  pub id : String
+  pub name : String
+  pub team : Option[String]
+  pub bot_image : Option[String]
+  pub kind : String
+  pub mode : String
+  pub created_by : Option[TypedConnectOwner]
+  #json(default = 0L)
+  pub sessions : Int64
+  pub status_text : String
+  pub presence : String
+  pub mode_text : String
+  pub mode_short : String
+  pub runtime_text : String
+  pub model_name : Option[String]
+  pub place_text : String
+}
+
+pub fn TypedConnectBrief::of(c : TypedConnect) -> TypedConnectBrief {
+  TypedConnectBrief::{
+    id: c.id, name: c.name, team: c.team, bot_image: c.bot_image, kind: c.kind, mode: c.mode, created_by: c.created_by,
+    sessions: c.sessions, status_text: c.status_text, presence: c.presence, mode_text: c.mode_text,
+    mode_short: c.mode_short, runtime_text: c.runtime_text, model_name: c.model_name, place_text: c.place_text,
+  }
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedConnectRow {
+  pub station : String
+  pub station_name : String
+  pub connect : TypedConnectBrief
+  pub hub_hosted : Option[Bool]
+  pub offline : Option[Bool]
+}
+
+/// A Slack app the viewer made that no connect has taken yet: never its secrets or tokens.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedMadeSlackApp {
+  pub app_id : String
+  pub name : String
+  pub team : Option[String]
+  pub install : Option[String]
+  pub installed : Bool
+  pub installed_team : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedWaitingSlackApp {
+  pub station : String
+  pub station_name : String
+  pub app : TypedMadeSlackApp
+}
+
+/// The platforms a station up offers a new connect on, in its wizard's order.
+#derive(Eq, Json)
+pub struct TypedConnectPlatforms {
+  pub station : String
+  pub platforms : Rows[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedConnectsView {
+  pub items : Rows[TypedConnectRow]
+  pub hub_can_manage : Option[Bool]
+  pub wait : Option[TypedUsageWait]
+  #json(default = Rows::of([]))
+  pub slack_apps : Rows[TypedWaitingSlackApp]
+  #json(default = false)
+  pub no_profile : Bool
+  #json(default = Rows::of([]))
+  pub offered : Rows[TypedConnectPlatforms]
+}

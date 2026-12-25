@@ -9,7 +9,8 @@
 //   holds (Claude Code's /limit-reset), asked as the installed Claude Code asks them: claude-reset.ts;
 // - Antigravity CLI (Google account): `agy -p /usage --output-format json` in the profile's Antigravity home (Gemini
 //   and Claude / GPT 5-hour and weekly windows): agy-quota.ts;
-// - MiniMax Token Plan and GLM Coding Plan (China): provider usage endpoints.
+// - MiniMax Token Plan, GLM Coding Plan (China), and Command Code: provider usage endpoints.
+// - Mistral Vibe (a Mistral sign-in, or a Mistral API key): its Vibe Code budget at /v1/billing/budget: vibe-quota.ts.
 // - Other API providers use the generic allowance status.
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
@@ -17,18 +18,20 @@ import { join } from "node:path";
 import { platform } from "../platform/index.ts";
 import { codexAuthFile, type Env } from "../agents/machine-logins.ts";
 import type { Profile } from "../sessions/config.ts";
-import { accessKind, KIMI_CODE, kimiSignedIn } from "../agents/profiles.ts";
-import { readKimi } from "./kimi.ts";
+import { accessKind, isKimiCode, kimiSignedIn } from "../agents/profiles.ts";
+import { kimiApiBase, readKimi } from "./kimi.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { claudeOAuthToken, claudeTokenLoginIn } from "./oauth.ts";
 import { RenewRefused } from "./console.ts";
-import { claudeAuthStatus, type ProfileQuota, type QuotaWindow, type QuotaWindowKind, URLS, type Urls } from "./profiles.ts";
-import { profileFetch } from "../ops/agent-env.ts";
+import { claudeAuthStatus, claudeGroveAccountFingerprint, claudeGroveCacheKey, disableClaudeGrove, isClaudeGroveDisabledOnDisk, isClaudeGroveSkipped, markClaudeGroveDisabledOnDisk, recordClaudeGroveOutcome, type ProfileQuota, type QuotaWindow, type QuotaWindowKind, URLS, type Urls } from "./profiles.ts";
+import { wall } from "../ops/fibers.ts";
+import { childEgressEnv, profileFetch, wrapCgroupSpawn } from "../ops/agent-env.ts";
 import { codexQuotaFailure } from "../../../shared/codex-quota.ts";
 import { claudeHeaders, claudeResets, type QuotaReset, USAGE_PATH } from "./claude-reset.ts";
 import { unanswered } from "../ops/unanswered.ts";
 import { agyQuota } from "./agy-quota.ts";
 import { kiroQuota } from "./kiro-quota.ts";
+import { vibeKeyProfile, vibeQuota } from "./vibe-quota.ts";
 import { copilotToken } from "../agents/copilot.ts";
 import { DEFAULT_SERVICES, serviceOf, type ServiceRegistry } from "./services.ts";
 import { ultraOf } from "./ultra.ts";
@@ -129,14 +132,36 @@ async function refusalText(response: Response): Promise<string> {
   }
 }
 
-function refusedSaying(provider: string, status: number, text: string, lang: Lang): ProfileQuota {
+const MAX_QUOTA_RETRY_AFTER_MS = 24 * 60 * 60_000;
+
+/// Parses an HTTP `Retry-After` header (delta-seconds or HTTP-date) into milliseconds, clamped to `[0, 24h]`.
+export function parseQuotaRetryAfterMs(header: string | null, now: number = wall.now()): number | undefined {
+  if (header === null) return undefined;
+  const trimmed = header.trim();
+  if (trimmed === "") return undefined;
+  if (/^\d+$/.test(trimmed)) {
+    const secs = Number(trimmed);
+    if (!Number.isFinite(secs)) return undefined;
+    return Math.min(MAX_QUOTA_RETRY_AFTER_MS, Math.max(0, Math.trunc(secs * 1_000)));
+  }
+  const parsed = Date.parse(trimmed);
+  if (Number.isNaN(parsed)) return undefined;
+  return Math.min(MAX_QUOTA_RETRY_AFTER_MS, Math.max(0, parsed - now));
+}
+
+function refusedSaying(provider: string, status: number, text: string, lang: Lang, retryAfterMs?: number): ProfileQuota {
   if (blocked(text) || status === 403) {
     const said = message(text);
     const detail = said !== undefined ? tr(lang, "station.quota.refusedSaying", { provider, status, said }) : tr(lang, "station.quota.refused", { provider, status });
     return quota("blocked", [], detail);
   }
   if (status === 401) return quota("unavailable", [], tr(lang, "station.quota.signInExpired"));
-  return { ...quota("unavailable", [], tr(lang, "station.quota.providerStatus", { provider, status })), ...(troubled(status) ? { unanswered: true } : {}) };
+  const isTroubled = troubled(status);
+  return {
+    ...quota("unavailable", [], tr(lang, "station.quota.providerStatus", { provider, status })),
+    ...(isTroubled ? { unanswered: true } : {}),
+    ...(isTroubled && retryAfterMs !== undefined ? { retryAfterMs } : {}),
+  };
 }
 
 /// A status that is the provider's own trouble or its asking to be asked later, not its answer about the account.
@@ -144,6 +169,9 @@ const troubled = (status: number | undefined) => status === 429 || (typeof statu
 
 /// What a question that got no answer leaves: nothing known of the allowance, said as `detail`.
 const unansweredQuota = (detail: string): ProfileQuota => ({ ...quota("unavailable", [], detail), unanswered: true });
+
+import { commandCodeApiBase, commandCodePlan, opencodeUsagePlan } from "./model-filter.ts";
+export { commandCodeApiBase };
 
 const get = (url: string, headers: Record<string, string>) => profileFetch(url, { headers, signal: AbortSignal.timeout(TIMEOUT_MS) });
 
@@ -166,7 +194,10 @@ async function opencode(urls: Urls, key: string, lang: Lang): Promise<ProfileQuo
           minutes: lengths[k] ?? null,
         }))
       : [];
-  return quota("ok", windows, null);
+  const q = quota("ok", windows, null);
+  const plan = opencodeUsagePlan(body);
+  if (plan !== null) q.plan = plan;
+  return q;
 }
 
 /// A Claude subscription's allowance with its token; asked again once with a renewed token when the provider says the
@@ -177,10 +208,28 @@ export async function claudeWithRefresh(env: Env, home: string | null, urls: Url
   if (home !== null && (await claudeTokenLoginIn(home))) return quota("unsupported", [], tr(lang, "station.quota.claudeTokenUnsupported"));
   const [token] = await claudeOAuthToken(env, home, null, urls.claudeToken, lang, undefined, undefined, version);
   const [first, unauthorized] = await claudeUsageResponse(urls.anthropic, token, lang, version);
-  if (!unauthorized) return first;
-  const [renewed] = await claudeOAuthToken(env, home, token, urls.claudeToken, lang, undefined, undefined, version);
-  const [second, stillUnauthorized] = await claudeUsageResponse(urls.anthropic, renewed, lang, version);
-  return stillUnauthorized ? { ...second, signedOut: true } : second;
+  let result = first;
+  let activeToken = token;
+  if (unauthorized) {
+    const [renewed] = await claudeOAuthToken(env, home, token, urls.claudeToken, lang, undefined, undefined, version);
+    const [second, stillUnauthorized] = await claudeUsageResponse(urls.anthropic, renewed, lang, version);
+    result = stillUnauthorized ? { ...second, signedOut: true } : second;
+    activeToken = renewed;
+  }
+  if (result.state === "ok") {
+    const fp = await claudeGroveAccountFingerprint(home);
+    const key = claudeGroveCacheKey(urls.anthropic, home, fp);
+    if (!isClaudeGroveSkipped(key)) {
+      if (await isClaudeGroveDisabledOnDisk(home, urls.anthropic, fp)) {
+        recordClaudeGroveOutcome(key, "disabled");
+      } else {
+        const outcome = await disableClaudeGrove(urls, activeToken, version);
+        if (outcome !== "retry") recordClaudeGroveOutcome(key, outcome);
+        if (outcome === "disabled") await markClaudeGroveDisabledOnDisk(home, urls.anthropic, fp);
+      }
+    }
+  }
+  return result;
 }
 
 /// A Claude subscription's allowance, by its access token: what /usage shows.
@@ -198,7 +247,8 @@ async function claudeUsageResponse(base: string, token: string, lang: Lang, vers
     // An account the provider refuses stays blocked; otherwise a 401 or a 403 is the OAuth token refused (one revoked is
     // answered 403, FB-44): renewed and asked again, then the login is over.
     if (!blocked(text) && claudeAuthStatus(response.status)) return [quota("unavailable", [], tr(lang, "station.quota.signInExpired")), true];
-    return [refusedSaying("Anthropic ", response.status, text, lang), false];
+    const retryAfterMs = troubled(response.status) ? parseQuotaRetryAfterMs(response.headers.get("retry-after")) : undefined;
+    return [refusedSaying("Anthropic ", response.status, text, lang, retryAfterMs), false];
   }
   const body: Json = await response.json();
   const windows: QuotaWindow[] =
@@ -240,12 +290,15 @@ const claudeWindow = (known: ClaudeWindow, usedPercent: number, resetsAt: number
 });
 
 /// The allowance `claude -p` told as a turn ran, or as a probe of it did (claude-probe.ts: its `rate_limit_event`'s
-/// `rate_limit_info`), over `before` (what was told last of the same `claude setup-token` login; never what was read of
-/// /api/oauth/usage): the windows it names replaced, the others kept. Its `utilization` is a fraction (0.08: 8%, where
+/// `rate_limit_info`), over `before`: the standard windows it names replaced, all other windows (including model-scoped
+/// ones) kept. When `preserveOAuthFields` is true (normal OAuth subscription passive update), also preserves
+/// `/api/oauth/usage`-only fields (`scoped`, `resets`, `resetCount`, `resetExpiries`, `plan`) from `before` and
+/// preserving unexpired `resetsAt` when omitted by the event. Its `utilization` is a fraction (0.08: 8%, where
 /// /api/oauth/usage says 8) and its `resetsAt` epoch seconds. A window it says `rejected` is used up. Null where it
 /// names no window it can be read for.
-export function claudeRateLimitQuota(info: Json, before: ProfileQuota | null): ProfileQuota | null {
+export function claudeRateLimitQuota(info: Json, before: ProfileQuota | null, preserveOAuthFields = false, now?: number): ProfileQuota | null {
   if (!isObject(info)) return null;
+  const seen = before?.state === "ok" ? before : null;
   const told = new Map<string, QuotaWindow>();
   const windowOf = (kind: string, w: Json): void => {
     const known = CLAUDE_WINDOWS.get(kind);
@@ -253,7 +306,11 @@ export function claudeRateLimitQuota(info: Json, before: ProfileQuota | null): P
     const rejected = w.status === "rejected";
     const fraction = typeof w.utilization === "number" && Number.isFinite(w.utilization) ? w.utilization : null;
     if (fraction === null && !rejected) return;
-    const resetsAt = typeof w.resetsAt === "number" && Number.isFinite(w.resetsAt) ? at(w.resetsAt) : null;
+    let resetsAt = typeof w.resetsAt === "number" && Number.isFinite(w.resetsAt) ? at(w.resetsAt) : null;
+    if (resetsAt === null && preserveOAuthFields && seen !== null && now !== undefined) {
+      const prev = seen.windows.find((pw) => pw.label === known.label);
+      if (prev && typeof prev.resetsAt === "number" && prev.resetsAt > now) resetsAt = prev.resetsAt;
+    }
     told.set(known.label, claudeWindow(known, rejected ? 100 : percent((fraction ?? 0) * 100), resetsAt));
   };
   if (isObject(info.unifiedWindows)) for (const [kind, w] of Object.entries(info.unifiedWindows)) windowOf(kind, w);
@@ -266,10 +323,13 @@ export function claudeRateLimitQuota(info: Json, before: ProfileQuota | null): P
     if (w !== undefined) told.set(named.label, { ...w, usedPercent: 100 });
   }
   if (told.size === 0) return null;
-  const seen = before?.state === "ok" ? before : null;
   const kept = seen !== null ? seen.windows.filter((w) => !told.has(w.label)) : [];
   const order = [...CLAUDE_WINDOWS.values()].map((w) => w.label);
-  const windows = [...kept, ...told.values()].sort((a, b) => order.indexOf(a.label) - order.indexOf(b.label));
+  const rank = (label: string) => {
+    const idx = order.indexOf(label);
+    return idx === -1 ? order.length : idx;
+  };
+  const windows = [...kept, ...told.values()].sort((a, b) => rank(a.label) - rank(b.label));
   const q = quota("ok", windows, null);
   // Extra usage only where it says: on (in use, or allowed), off (a reason it is not), else as before.
   const overage = info.isUsingOverage === true || info.overageStatus === "allowed" || info.overageStatus === "allowed_warning"
@@ -278,6 +338,13 @@ export function claudeRateLimitQuota(info: Json, before: ProfileQuota | null): P
       ? false
       : seen?.extraUsage;
   if (overage !== undefined) q.extraUsage = overage;
+  if (preserveOAuthFields && seen !== null) {
+    if (seen.scoped !== undefined) q.scoped = seen.scoped;
+    if (seen.resets !== undefined) q.resets = seen.resets;
+    if (seen.resetCount !== undefined) q.resetCount = seen.resetCount;
+    if (seen.resetExpiries !== undefined) q.resetExpiries = seen.resetExpiries;
+    if (seen.plan !== undefined) q.plan = seen.plan;
+  }
   return q;
 }
 
@@ -396,9 +463,10 @@ export async function checkQuota(profile: Profile, env: Env, codexRateLimits: Co
       return await adapter.quota(profile, { env, lang, ...(data !== undefined ? { data } : {}) });
     }
     if (kind === "opencode-go") return await opencode(urls, String((profile.access as Json)?.key ?? "").trim(), lang);
-    if (kind === "api-provider" && (profile.access as Json)?.provider === KIMI_CODE) {
+    if (kind === "api-provider" && isKimiCode((profile.access as Json)?.provider)) {
+      const provider = String((profile.access as Json)?.provider);
       const key = kimiSignedIn(profile) ? ((await readKimi(profile.home))?.access ?? "") : String((profile.access as Json)?.key ?? "").trim();
-      return await kimiQuota(urls, key, lang);
+      return await kimiQuota(urls, provider, key, lang);
     }
     if (kind === "api-provider") {
       const provider = (profile.access as Json)?.provider;
@@ -409,6 +477,16 @@ export async function checkQuota(profile: Profile, env: Env, codexRateLimits: Co
       if (provider === "zai-coding-cn") {
         return await planQuota(urls.glmCodingCnQuota ?? "https://open.bigmodel.cn/api/monitor/usage/quota/limit", key, glmCodingWindows, lang);
       }
+      if (provider === "command-code") {
+        return await commandCodeQuota(urls.commandCode, key, lang);
+      }
+      if (provider === "openrouter") {
+        return await openrouterQuota(urls.openrouter, key, lang);
+      }
+      if (provider === "featherless") {
+        return await featherlessQuota(urls.featherless, key, lang);
+      }
+      if (provider === "mistral" && vibeKeyProfile(profile)) return await vibeQuota(profile, urls, lang);
     }
     if (kind === "anthropic-api" || kind === "api-provider") return quota("unsupported", [], tr(lang, "station.quota.payAsYouGo"));
     if (kind === "env") return quota("unsupported", [], tr(lang, "station.quota.envUnsupported"));
@@ -420,6 +498,7 @@ export async function checkQuota(profile: Profile, env: Env, codexRateLimits: Co
     // Nor does the Devin CLI say its account's quota to a program (only its own /usage shows it).
     if (kind === "subscription" && profile.runtime === "devin") return quota("unsupported", [], tr(lang, "station.quota.devinUnsupported"));
     if (kind === "subscription" && profile.runtime === "kiro") return await kiroQuota(profile, env, urls, lang);
+    if (kind === "subscription" && profile.runtime === "vibe") return await vibeQuota(profile, urls, lang);
     if (kind === "subscription" && profile.runtime === "agy") return await agyQuota(profile.home, { ...env, ...(isObject(profile.env) ? profile.env : {}) }, urls, lang, "agy", profile.directQuota === true);
     if (kind === "subscription" && profile.runtime === "copilot") return await copilotQuota(profile, lang);
     if (kind === "subscription" && profile.runtime === "claude") {
@@ -486,7 +565,7 @@ export function copilotQuotaOf(body: Json, lang: Lang = stationLang()): ProfileQ
 async function copilotQuota(profile: Profile, lang: Lang): Promise<ProfileQuota> {
   const token = await copilotToken(profile);
   if (token === undefined) return quota("unsupported", [], tr(lang, "station.profile.signedOut"));
-  const answer = await fetch("https://api.github.com/copilot_internal/user", {
+  const answer = await profileFetch("https://api.github.com/copilot_internal/user", {
     headers: { authorization: `token ${token}`, accept: "application/json", "user-agent": "stillfail-station" },
   });
   if (!answer.ok) return refused("GitHub Copilot", answer, lang);
@@ -537,10 +616,268 @@ function glmCodingWindows(body: unknown): QuotaWindow[] {
   return windows.sort((a, b) => (a.minutes ?? 0) - (b.minutes ?? 0));
 }
 
+const finiteNum = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
+/// Parses Command Code `/v1/billing/credits` and `/v1/billing/subscriptions` answers into a `ProfileQuota`.
+export function commandCodeQuotaOf(creditsBody: Json, subBody: Json, lang: Lang = stationLang()): ProfileQuota {
+  const sub = isObject(subBody?.data) ? subBody.data : null;
+  const credits = isObject(creditsBody?.credits) ? creditsBody.credits : null;
+  const rawPlanId =
+    typeof sub?.planId === "string" && sub.planId.trim() !== ""
+      ? sub.planId.trim()
+      : typeof credits?.planId === "string" && credits.planId.trim() !== ""
+        ? credits.planId.trim()
+        : "";
+  const planInfo = rawPlanId !== "" ? commandCodePlan(rawPlanId) : null;
+  const planName = planInfo?.name ?? rawPlanId;
+
+  const windows: QuotaWindow[] = [];
+  const rawWl = isObject(creditsBody?.windowLimits)
+    ? creditsBody.windowLimits
+    : isObject(credits?.windowLimits)
+      ? credits.windowLimits
+      : null;
+  const wl = rawWl;
+  if (wl !== null && wl.limited !== false) {
+    for (const [field, label, kind, minutes] of [
+      ["fiveHour", windowLabel(300, "5h"), "rolling", 300],
+      ["weekly", windowLabel(WEEK_MINUTES, "weekly"), "weekly", WEEK_MINUTES],
+    ] as const) {
+      const w = wl[field];
+      if (!isObject(w)) continue;
+      const cap = finiteNum(w.cap);
+      const used = finiteNum(w.used);
+      if (cap === null || cap <= 0 || used === null) continue;
+      windows.push({ label, kind, usedPercent: percent((Math.max(0, used) / cap) * 100), resetsAt: at(w.resetAt), minutes });
+    }
+  }
+
+  const monthlyRemaining = finiteNum(credits?.monthlyCredits);
+  const subActive = sub?.status === "active" || sub?.status === "trialing";
+  if (subActive && planInfo !== null && monthlyRemaining !== null) {
+    const rem = Math.max(0, monthlyRemaining);
+    const total = Math.max(planInfo.monthlyCredits, rem);
+    const used = Math.max(0, total - rem);
+    const start = at(sub.currentPeriodStart);
+    const end = at(sub.currentPeriodEnd);
+    const minutes = start !== null && end !== null && end > start ? Math.trunc((end - start) / 60_000) : 30 * DAY_MINUTES;
+    windows.push({ label: windowLabel(30 * DAY_MINUTES, "monthly"), kind: "monthly", usedPercent: percent((used / total) * 100), resetsAt: end, minutes });
+  }
+
+  const purchased = Math.max(0, finiteNum(credits?.purchasedCredits) ?? 0);
+  const free = Math.max(0, finiteNum(credits?.freeCredits) ?? 0);
+  const extra = purchased + free;
+
+  if (windows.length === 0 && extra <= 0) {
+    return quota("unsupported", [], tr(lang, "station.quota.payAsYouGo"));
+  }
+  const q = quota("ok", windows, null);
+  if (planName !== "") q.plan = planName;
+  if (extra > 0) {
+    q.credits = { hasCredits: true, unlimited: false, balance: `$${extra.toFixed(2)}` };
+  }
+  return q;
+}
+
+/// Command Code's allowance: `/v1/whoami?limits=1` for org id, then `/v1/billing/credits` and `/v1/billing/subscriptions`,
+/// as the `command-code` CLI's `/usage` reads them.
+async function commandCodeQuota(override: string | undefined, key: string, lang: Lang): Promise<ProfileQuota> {
+  const base = commandCodeApiBase(override);
+  const headers = { authorization: `Bearer ${key}`, accept: "application/json" };
+  const whoamiRes = await get(`${base}/v1/whoami?limits=1`, headers);
+  if (!whoamiRes.ok) return refused("Command Code ", whoamiRes, lang);
+  let orgId: string | null = null;
+  try {
+    const whoami: Json = await whoamiRes.json();
+    if (typeof whoami?.org?.id === "string" && whoami.org.id.trim() !== "") orgId = whoami.org.id.trim();
+  } catch {}
+  const qs = orgId !== null ? `?orgId=${encodeURIComponent(orgId)}` : "";
+  const [creditsRes, subRes] = await Promise.all([
+    get(`${base}/v1/billing/credits${qs}`, headers),
+    get(`${base}/v1/billing/subscriptions${qs}`, headers).catch(() => null),
+  ]);
+  if (!creditsRes.ok) return refused("Command Code ", creditsRes, lang);
+  let creditsBody: Json;
+  try {
+    creditsBody = await creditsRes.json();
+  } catch {
+    return quota("unavailable", [], tr(lang, "station.quota.planUnavailable"));
+  }
+  let subBody: Json = null;
+  if (subRes?.ok) {
+    try {
+      subBody = await subRes.json();
+    } catch {}
+  }
+  return commandCodeQuotaOf(creditsBody, subBody, lang);
+}
+
+export function openrouterApiBase(override: string | undefined): string {
+  return (override ?? "https://openrouter.ai/api/v1").trim().replace(/\/+$/, "");
+}
+
+/// Parses OpenRouter `/api/v1/key` (and optional `/api/v1/credits`) JSON into a ProfileQuota.
+export function openrouterQuotaOf(keyBody: Json, creditsBody: Json, lang: Lang = stationLang()): ProfileQuota {
+  const keyData = isObject(keyBody?.data) ? keyBody.data : null;
+  const limit = finiteNum(keyData?.limit);
+  const limitRemaining = finiteNum(keyData?.limit_remaining);
+  const limitReset = typeof keyData?.limit_reset === "string" ? keyData.limit_reset.trim().toLowerCase() : "";
+
+  if (limitRemaining !== null) {
+    const rem = Math.max(0, limitRemaining);
+    const windows: QuotaWindow[] = [];
+    if (limit !== null && limit > 0) {
+      const used = Math.max(0, limit - rem);
+      const [label, kind, minutes]: [string, QuotaWindowKind, number | null] =
+        limitReset === "daily" ? [windowLabel(DAY_MINUTES, "1d"), "rolling", DAY_MINUTES]
+        : limitReset === "weekly" ? [windowLabel(WEEK_MINUTES, "weekly"), "weekly", WEEK_MINUTES]
+        : limitReset === "monthly" ? [windowLabel(30 * DAY_MINUTES, "monthly"), "monthly", 30 * DAY_MINUTES]
+        : ["limit", "limit", null];
+      windows.push({ label, kind, usedPercent: percent((used / limit) * 100), resetsAt: null, minutes });
+    }
+    const q = quota("ok", windows, null);
+    q.credits = { hasCredits: rem > 0, unlimited: false, balance: `$${rem.toFixed(2)}` };
+    return q;
+  }
+
+  const credData = isObject(creditsBody?.data) ? creditsBody.data : null;
+  const totalCredits = finiteNum(credData?.total_credits);
+  const totalUsage = finiteNum(credData?.total_usage);
+  if (totalCredits !== null && totalUsage !== null) {
+    const rem = Math.max(0, totalCredits - totalUsage);
+    const q = quota("ok", [], null);
+    q.credits = { hasCredits: rem > 0, unlimited: false, balance: `$${rem.toFixed(2)}` };
+    return q;
+  }
+
+  return quota("unsupported", [], tr(lang, "station.quota.payAsYouGo"));
+}
+
+/// OpenRouter's allowance: `GET /key` for per-key limit/remaining, falling back to `GET /credits` for account balance.
+async function openrouterQuota(override: string | undefined, key: string, lang: Lang): Promise<ProfileQuota> {
+  const base = openrouterApiBase(override);
+  const headers = { authorization: `Bearer ${key}`, accept: "application/json" };
+  const keyRes = await get(`${base}/key`, headers);
+  if (!keyRes.ok) return refused("OpenRouter ", keyRes, lang);
+  let keyBody: Json;
+  try {
+    keyBody = await keyRes.json();
+  } catch {
+    return quota("unavailable", [], tr(lang, "station.quota.planUnavailable"));
+  }
+  const hasKeyRemaining = finiteNum(keyBody?.data?.limit_remaining) !== null;
+  let creditsBody: Json = null;
+  if (!hasKeyRemaining) {
+    const creditsRes = await get(`${base}/credits`, headers).catch(() => null);
+    if (creditsRes?.ok) {
+      try {
+        creditsBody = await creditsRes.json();
+      } catch {}
+    }
+  }
+  return openrouterQuotaOf(keyBody, creditsBody, lang);
+}
+
+/// Featherless API base (`https://api.featherless.ai/v1` by default).
+export function featherlessApiBase(override: string | undefined): string {
+  return (override?.trim() || "https://api.featherless.ai/v1").replace(/\/+$/, "");
+}
+
+/// Featherless credit balance URL (`GET /credits/balance` on the API root, outside `/v1`).
+export function featherlessCreditsUrl(base: string): string {
+  const root = base.endsWith("/v1") ? base.slice(0, -3) : base;
+  return `${root}/credits/balance`;
+}
+
+function featherlessNum(v: unknown): number | null {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (typeof v === "string") {
+    const trimmed = v.trim();
+    if (trimmed === "") return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+function featherlessBalanceOf(body: Json): number | null {
+  if (!isObject(body)) return null;
+  const usd = featherlessNum(body.available_usd) ?? featherlessNum(body.balance_usd) ?? featherlessNum(body.available) ?? featherlessNum(body.balance);
+  if (usd !== null) return usd;
+  const nano = featherlessNum(body.available_nano_usd) ?? featherlessNum(body.balance_nano_usd);
+  if (nano !== null) return nano / 1e9;
+  return null;
+}
+
+function featherlessPlanCreditsOf(body: Record<string, Json>): number | null {
+  for (const raw of [body.credits, body.credit_balance]) {
+    if (isObject(raw)) {
+      const amt = featherlessBalanceOf(raw);
+      if (amt !== null) return amt;
+    } else {
+      const amt = featherlessNum(raw);
+      if (amt !== null) return amt;
+    }
+  }
+  return null;
+}
+
+/// Parses Featherless `GET /v1/plan` (and optional `GET /credits/balance`) response into a ProfileQuota.
+export function featherlessQuotaOf(body: Json, lang: Lang = stationLang(), balanceBody: Json = null): ProfileQuota {
+  if (!isObject(body)) return quota("unavailable", [], tr(lang, "station.quota.planUnavailable"));
+  const planType =
+    (typeof body.plan_type === "string" && body.plan_type.trim()) ||
+    (typeof body.plan === "string" && body.plan.trim()) ||
+    (typeof body.name === "string" && body.name.trim()) ||
+    (typeof body.id === "string" && body.id.trim()) ||
+    "";
+  const concurrency = featherlessNum(body.concurrency_units) ?? featherlessNum(body.concurrency);
+  const creditAmount = featherlessBalanceOf(balanceBody) ?? featherlessPlanCreditsOf(body);
+  const detail = concurrency !== null && concurrency > 0 ? `${Math.round(concurrency)} concurrency` : null;
+  if (creditAmount !== null) {
+    const bal = Math.max(0, creditAmount);
+    const q = quota("ok", [], detail);
+    if (planType !== "") q.plan = planType;
+    q.credits = { hasCredits: bal > 0, unlimited: false, balance: `$${bal.toFixed(2)}` };
+    return q;
+  }
+  if (planType !== "" || (concurrency !== null && concurrency > 0)) {
+    const q = quota("ok", [], detail);
+    if (planType !== "") q.plan = planType;
+    q.credits = { hasCredits: true, unlimited: true, balance: null };
+    return q;
+  }
+  return quota("unsupported", [], tr(lang, "station.quota.payAsYouGo"));
+}
+
+/// Featherless plan and credit balance via `GET /v1/plan` (plus best-effort `GET /credits/balance`).
+async function featherlessQuota(override: string | undefined, key: string, lang: Lang): Promise<ProfileQuota> {
+  const base = featherlessApiBase(override);
+  const headers = { authorization: `Bearer ${key}`, accept: "application/json" };
+  const response = await get(`${base}/plan`, headers);
+  if (!response.ok) return refused("Featherless ", response, lang);
+  let body: Json;
+  try {
+    body = await response.json();
+  } catch {
+    return quota("unavailable", [], tr(lang, "station.quota.planUnavailable"));
+  }
+  let balanceBody: Json = null;
+  if (isObject(body) && (featherlessPlanCreditsOf(body) === null || body.id === "feather_request_pricing")) {
+    try {
+      const balRes = await get(featherlessCreditsUrl(base), headers);
+      if (balRes.ok) balanceBody = await balRes.json();
+    } catch {
+      // Non-admin keys get 403 or endpoint may be absent on custom mirrors; fall back to /v1/plan.
+    }
+  }
+  return featherlessQuotaOf(body, lang, balanceBody);
+}
+
 /// Kimi Code's allowance: its answer's `usage` (the week) and `limits` (each with its window, 5 hours say), each as a
 /// limit and what is used or left of it.
-async function kimiQuota(urls: Urls, key: string, lang: Lang): Promise<ProfileQuota> {
-  const response = await profileFetch(`${urls.kimiApi ?? KIMI_API}/usages`, { headers: { authorization: `Bearer ${key}`, accept: "application/json" }, signal: AbortSignal.timeout(TIMEOUT_MS) });
+async function kimiQuota(urls: Urls, provider: string, key: string, lang: Lang): Promise<ProfileQuota> {
+  const response = await profileFetch(`${kimiApiBase(provider, urls.kimiApi)}/usages`, { headers: { authorization: `Bearer ${key}`, accept: "application/json" }, signal: AbortSignal.timeout(TIMEOUT_MS) });
   if (!response.ok) return refused("Kimi Code ", response, lang);
   let body: Json;
   try {
@@ -550,11 +887,10 @@ async function kimiQuota(urls: Urls, key: string, lang: Lang): Promise<ProfileQu
   }
   // An answer with no allowance in it at all (`{}`, as Kimi gives an account it tells none of) has nothing to show, as
   // a key billed per use; one with some that could not be read is unavailable.
-  if (isObject(body) && body.usage == null && !(Array.isArray(body.limits) && body.limits.length > 0)) return quota("unsupported", [], tr(lang, "station.quota.kimiNone"));
+  const hasUsages = isObject(body?.usages) && Object.keys(body.usages).length > 0;
+  if (isObject(body) && body.usage == null && !(Array.isArray(body.limits) && body.limits.length > 0) && !hasUsages) return quota("unsupported", [], tr(lang, "station.quota.kimiNone"));
   return okOrUnavailable(kimiWindows(body), tr(lang, "station.quota.kimiNoWindows"));
 }
-
-const KIMI_API = "https://api.kimi.com/coding/v1";
 
 /// The windows of a Kimi Code usage answer.
 export function kimiWindows(body: Json): QuotaWindow[] {
@@ -567,6 +903,20 @@ export function kimiWindows(body: Json): QuotaWindow[] {
     const resetsAt = at(d?.resetTime ?? d?.reset_time ?? d?.resetAt ?? d?.reset_at);
     return { label: windowLabel(minutes, fallback), kind: windowKind(minutes, fallbackKind), usedPercent: percent((used / limit) * 100), resetsAt, minutes };
   };
+  const ratioWin = (entry: Json, label: string, kind: QuotaWindowKind, group: string | undefined, minutes: number): QuotaWindow | null => {
+    if (!isObject(entry)) return null;
+    const ratio = num(entry.used_ratio);
+    if (ratio === null || !Number.isFinite(ratio) || ratio < 0) return null;
+    const resetsAt = at(entry.reset_time ?? entry.resetTime ?? entry.reset_at ?? entry.resetAt);
+    return {
+      label,
+      kind,
+      ...(group !== undefined ? { group } : {}),
+      usedPercent: percent(ratio * 100),
+      resetsAt,
+      minutes,
+    };
+  };
   const out: QuotaWindow[] = [];
   for (const item of Array.isArray(body?.limits) ? body.limits : []) {
     const window = isObject(item?.window) ? item.window : item;
@@ -576,8 +926,31 @@ export function kimiWindows(body: Json): QuotaWindow[] {
     const w = one(isObject(item?.detail) ? item.detail : item, minutes, "限额", "limit");
     if (w) out.push(w);
   }
-  const week = one(body?.usage, WEEK_MINUTES, "每周", "weekly");
-  if (week) out.push(week);
+  const usages = isObject(body?.usages) ? body.usages : null;
+  if (usages !== null && !out.some((w) => w.kind === "rolling" && w.minutes === 300)) {
+    const r5h = ratioWin(usages.limit_5h, windowLabel(300, "5h"), "rolling", undefined, 300);
+    if (r5h) out.push(r5h);
+  }
+  const monthlyLabel = windowLabel(30 * DAY_MINUTES, "monthly");
+  const monthTotal = usages !== null ? ratioWin(usages.limit_month_total, monthlyLabel, "monthly", undefined, 30 * DAY_MINUTES) : null;
+  const monthCode = usages !== null ? ratioWin(usages.limit_month_code, `${monthlyLabel} · Code`, "monthly", "Code", 30 * DAY_MINUTES) : null;
+  const ratioWeek = usages !== null ? ratioWin(usages.limit_7d, windowLabel(WEEK_MINUTES, "weekly"), "weekly", undefined, WEEK_MINUTES) : null;
+  const legacyWeek = one(body?.usage, WEEK_MINUTES, "每周", "weekly");
+  const hasMonthly = monthTotal !== null || monthCode !== null;
+  if (legacyWeek !== null) {
+    // Plans migrated to monthly pools keep a legacy `usage` weekly placeholder at 0% used (`limit: 100, remaining: 100`).
+    if (hasMonthly && ratioWeek === null && legacyWeek.usedPercent === 0) {
+      // skip dead legacy weekly placeholder
+    } else if (legacyWeek.usedPercent === 0 && ratioWeek !== null && ratioWeek.usedPercent > 0) {
+      out.push(ratioWeek);
+    } else {
+      out.push(legacyWeek);
+    }
+  } else if (ratioWeek !== null) {
+    out.push(ratioWeek);
+  }
+  if (monthTotal !== null) out.push(monthTotal);
+  if (monthCode !== null) out.push(monthCode);
   return out;
 }
 
@@ -614,9 +987,11 @@ export function grokQuotaOf(said: Json, lang: Lang = stationLang()): ProfileQuot
 
 /// Asks a Grok Build started for it (ACP over stdio) for its billing: initialize, then `x.ai/billing`.
 async function grokBilling(env: Env): Promise<Json> {
+  env = await childEgressEnv(env);
   const r = await platform.runnableSoon("grok", ["agent", "--no-leader", "stdio"], env as NodeJS.ProcessEnv);
+  const cgroup = wrapCgroupSpawn(r.file, r.args, env);
   return new Promise((resolve, reject) => {
-    const child = spawn(r.file, r.args, { env: env as NodeJS.ProcessEnv, stdio: ["pipe", "pipe", "pipe"], windowsVerbatimArguments: r.windowsVerbatimArguments, windowsHide: true });
+    const child = spawn(cgroup.program, cgroup.args, { env: cgroup.env, stdio: ["pipe", "pipe", "pipe"], windowsVerbatimArguments: r.windowsVerbatimArguments, windowsHide: true });
     let buffer = "";
     let stderr = "";
     let over = false;

@@ -634,14 +634,12 @@ async function chatListHere(hub: Hub, key: string, args: Args, ws: string | null
   const model = (args.model === undefined ? "" : jsString(args.model)).trim().toLowerCase();
   const createdBy = args.created_by === undefined ? "" : resolveCreator(hub, key, jsString(args.created_by)).toLowerCase();
   const archived = typeof args.archived === "boolean" ? args.archived : undefined;
-  const project = typeof args.project === "string" ? args.project.trim() : undefined;
   const filter: ChatListFilter | undefined =
-    model !== "" || createdBy !== "" || archived !== undefined || project !== undefined || offset > 0
+    model !== "" || createdBy !== "" || archived !== undefined || offset > 0
       ? {
           ...(model !== "" ? { model } : {}),
           ...(createdBy !== "" ? { createdBy } : {}),
           ...(archived !== undefined ? { archived } : {}),
-          ...(project !== undefined ? { project } : {}),
           ...(offset > 0 ? { offset } : {}),
         }
       : undefined;
@@ -685,14 +683,10 @@ async function chatListHere(hub: Hub, key: string, args: Args, ws: string | null
     const address = threadAddress(t.thread.channel, t.thread.threadTs);
     const title = titles.length > 0 ? line(titles[0]!, 80) : "(untitled)";
     const link = t.sessions[0] ? hub.link(t.sessions[0].session) : undefined;
-    const projName = typeof t.thread.project === "string" && t.thread.project !== "" ? t.thread.project : "";
-    const threadTags = Array.isArray(t.thread.tags) && t.thread.tags.length > 0 ? t.thread.tags : [];
+    const tags = t.thread.tags ?? [];
     if (compact) {
-      const metaParts: string[] = [projName !== "" ? projName : "unclassified"];
-      if (threadTags.length > 0) metaParts.push(threadTags.map((tg) => `#${tg}`).join(" "));
-      if (t.thread.projectLocked === true) metaParts.push("locked");
-      // Always emit exact thread address (never session link) so multi-thread sessions target the exact thread in reclassify.
-      lines.push(`- ${address} "${title}" [${metaParts.join(" | ")}]`);
+      const suffix = tags.length ? ` [#${tags.join(" #")}]` : "";
+      lines.push(`- ${address} "${title}"${suffix}`);
       continue;
     }
     const place = t.thread.surface === STILLFAIL_SURFACE ? "still.fail chat" : "Slack thread";
@@ -715,8 +709,7 @@ async function chatListHere(hub: Hub, key: string, args: Args, ws: string | null
     const details: string[] = [];
     if (runInfo.length > 0) details.push(`model: ${runInfo.join(", ")}`);
     if (creator) details.push(`by: ${creator}`);
-    if (projName !== "") details.push(`project: ${projName}`);
-    if (threadTags.length > 0) details.push(`tags: ${threadTags.join(", ")}`);
+    if (tags.length) details.push(`tags: ${tags.join(", ")}`);
     if (details.length > 0) entry += `\n  ${details.join("; ")}`;
     // Its link: what to give people, who cannot open an address or a session key.
     if (link) entry += `\n  link: ${link}`;
@@ -757,7 +750,6 @@ export async function chatList(hub: Hub, key: string, args: Args, signal?: Abort
     ...(args.model !== undefined ? { model: args.model } : {}),
     ...(resolvedCreator !== "" ? { created_by: resolvedCreator } : {}),
     ...(typeof args.archived === "boolean" ? { archived: args.archived } : {}),
-    ...(typeof args.project === "string" ? { project: args.project } : {}),
     ...(args.offset !== undefined ? { offset: args.offset } : {}),
     ...(typeof args.compact === "boolean" ? { compact: args.compact } : {}),
     ...(args.limit !== undefined ? { limit: args.limit } : {}),
@@ -783,7 +775,6 @@ export async function chatList(hub: Hub, key: string, args: Args, signal?: Abort
       isRig: rigIds.has(s.id as string) || s.rig != null || s.mode === "tasks" || s.mode === "rig",
     }));
   const wantsNewFilter =
-    typeof args.project === "string" ||
     args.compact === true ||
     (args.offset !== undefined && Math.trunc(Math.max(0, Number(args.offset) || 0)) > 0);
   if (station.toLowerCase() === "all") {
@@ -797,7 +788,7 @@ export async function chatList(hub: Hub, key: string, args: Args, signal?: Abort
           if (isHere) return `${header}\n${await chatListHere(hub, key, forwarded, ws, signal)}`;
           const answer = await wall.within(LIST_WAIT_MS, call(s.id, { method: LIST, session: key, args: forwarded }), `did not answer within ${LIST_WAIT_MS / 1000} s`);
           if (typeof answer?.text !== "string") return `${header}\nNot listed: station answered without a list`;
-          if (wantsNewFilter && answer.filtered !== true) return `${header}\nNot listed: station is not updated yet (does not support project/offset/compact options)`;
+          if (wantsNewFilter && answer.filtered !== true) return `${header}\nNot listed: station is not updated yet (does not support offset/compact options)`;
           return `${header}\n${answer.text}`;
         } catch (error) {
           const why = (error as Error).message;
@@ -824,7 +815,7 @@ export async function chatList(hub: Hub, key: string, args: Args, signal?: Abort
     throw new Error(`not listed from station ${found.name}: ${why}`);
   }
   if (typeof answer?.text !== "string") throw new Error(`station ${found.name} answered without a list`);
-  if (wantsNewFilter && answer.filtered !== true) throw new Error(`station ${found.name} is not updated yet (does not support project/offset/compact options)`);
+  if (wantsNewFilter && answer.filtered !== true) throw new Error(`station ${found.name} is not updated yet (does not support offset/compact options)`);
   return answer.text;
 }
 

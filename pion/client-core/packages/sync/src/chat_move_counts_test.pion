@@ -12,12 +12,13 @@ import "wire"
 test "chat move counts in one cross-station list follow the committed stream" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("move-counts")
   let reads : Array[String] = []
   let sh = shell::Shell::stood_in(rt,
     fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
     fn(op : String, args : base_codec::Json) -> shell::AskResult {
       let stmt = j_str(args, "sql")
-      if stmt.contains("FROM chat_counts AS b WHERE b.station IN") || stmt.contains("sum(t.state IS 'run')") {
+      if stmt.contains("FROM chat_counts AS b WHERE b.station IN") || stmt.contains("FROM chat_ws_counts AS b WHERE b.ws =") || stmt.contains("sum(t.state IS 'run')") {
         reads.push(sql::col_text(present::cj_arr(args, "params"), 0))
       }
       s.sh.ask(op, args)
@@ -38,7 +39,7 @@ test "chat move counts in one cross-station list follow the committed stream" {
   let both = "[\"ws/a\",\"ws/b\"]"
   let source = "[\"ws/a\"]"
   let other = "[\"ws/b\"]"
-  let check = fn(why : String, wanted : String, tags : String, rows : Int) -> Unit {
+  let check = fn(why : String, wanted : String, tags : String, rows : Int, groups : String) -> Unit {
     ts_must(mt_rows(db, "SELECT station FROM chat WHERE session='c-8'").length() == rows, why + " same id across stations")
     for mode in ["list","groups","tag"] {
       let filter = views::ChatFilter::{ ..views::chat_filter_none(), group_by_project: mode == "groups", tag: if mode == "tag" { Some("deploy") } else { None } }
@@ -53,33 +54,33 @@ test "chat move counts in one cross-station list follow the committed stream" {
       let bound = reads.join(";")
       let cold = read(views::RowsMemo::new())
       ts_must(base_codec::json_eq(got,cold), why + " cold disagreement: " + mode)
-      let expected = if mode == "tag" { tags } else if mode == "groups" && wanted != "" { wanted + ";" + wanted } else { wanted }
+      let expected = if mode == "tag" { tags } else if mode == "groups" { groups } else { wanted }
       ts_must(bound == expected, why + " " + mode + " read " + bound + " expected " + expected)
     }
   }
-  check("cold",both,both,2)
+  check("cold",both,both,2,both + ";" + both)
   let tag_gen = db.table_generation("chat_tag")
   ts_must(core.events.apply_sse_batch([away]) is sql::SqlResult::Ok(1), "move")
-  check("move",source,if db.table_generation("chat_tag") == tag_gen { source } else { both },1)
+  check("move",source,if db.table_generation("chat_tag") == tag_gen { source } else { both },1,source + ";" + source)
   ts_must(core.events.apply_sse_batch([away]) is sql::SqlResult::Ok(1), "replay")
-  check("replay",source,source,1)
+  check("replay",source,source,1,source + ";" + source)
   ts_must(core.events.apply_sse_batch([back]) is sql::SqlResult::Ok(1), "return")
-  check("return",source,source,1)
+  check("return",source,source,1,source + ";" + source)
   mt_run(db, "DELETE FROM changing WHERE station='ws/b'")
-  check("remove overlay",other,other,1)
+  check("remove overlay",other,other,1,other + ";" + other)
   mt_run(db, "UPDATE chat_tag SET hidden=hidden WHERE station='ws/b'")
-  check("tag generation","",both,1)
+  check("tag generation","",both,1,"")
   let put = wire::Event::{ name: "chat-shared", id: None, data: cf_doc(8,"c-8",8) }
   ts_must(core.events.apply_sse_batch([put]) is sql::SqlResult::Ok(1), "returned row")
-  check("restored","",source,2)
+  check("restored","",source,2,"")
   let _ = db.flush_soon()
   s.fail_commits = 1
   ts_must(core.events.apply_sse_batch([away]) is sql::SqlResult::Ok(1), "buffered move")
   ts_must(db.flush_soon() is sql::SqlResult::Err(_), "failed commit")
   core.events.handle_deferred_commit_loss()
   ts_must(mt_rows(db, "SELECT session FROM moved").length() == 0, "rollback kept the route home")
-  check("rollback",both,both,2)
-  check("warm","","",2)
+  check("rollback",both,both,2,both + ";ws")
+  check("warm","","",2,"")
   s.dispose()
 }
 

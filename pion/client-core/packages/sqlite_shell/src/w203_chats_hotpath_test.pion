@@ -1,0 +1,769 @@
+// W203 correctness matrix, SQL-plan checks, rollback safety, and `W203_BENCH=1` dual-binary
+// benchmark for `subscribe:chats` + `call:chats.window` store hot paths (Pillars 1 & 2).
+// Uses only store APIs present on both BASE and HEAD so `sf00-ab-bench.sh` compiles the exact
+// same file in both worktrees.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+extern "C" fn w203_getenv(name : Ptr) -> Ptr = "getenv"
+extern "C" fn w203_puts(line : Ptr) -> Int = "puts"
+extern "C" fn w203_mkdtemp(tmpl : Ptr) -> Ptr = "mkdtemp"
+extern "C" fn w203_unlink(path : Ptr) -> Int = "unlink"
+extern "C" fn w203_rmdir(path : Ptr) -> Int = "rmdir"
+
+fn w203_env(key : String) -> String {
+  let held = key + "\u{0}"
+  let p = w203_getenv(str_data_ptr(held))
+  if ptr_is_null(p) { "" } else { cstr_to_str(p) }
+}
+
+fn w203_say(line : String) -> Unit {
+  let held = line + "\u{0}"
+  let _ = w203_puts(str_data_ptr(held))
+}
+
+fn w203_ok[T](r : sql::SqlResult[T]) -> T {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("w203 sql err: " + e.message)
+  }
+}
+
+fn w203_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("w203: " + msg) }
+}
+
+fn w203_json_strs(xs : Array[String]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for x in xs { out.push(base_codec::json_str(x)) }
+  base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(out)))
+}
+
+fn w203_b(v : Bool) -> base_codec::Json {
+  base_codec::json_int(if v { 1 } else { 0 })
+}
+
+fn w203_fnv_step(seed : Int64, s : String) -> Int64 {
+  let b = s.to_bytes()
+  let mut h = seed
+  let prime : Int64 = 1099511628211L
+  for i in 0..<b.length() {
+    h = (h ^ (b[i].to_int() & 0xFF).to_int64()) * prime
+  }
+  (h ^ 255L) * prime
+}
+
+fn w203_hex64(v : Int64) -> String {
+  let digits = "0123456789abcdef"
+  let sb = StringBuilder::new()
+  for i in 0..<16 {
+    let shift = (15 - i) * 4
+    sb.write_byte(digits.code_unit_at(((v >> shift) & 15L).to_int()).to_byte())
+  }
+  sb.to_string()
+}
+
+fn w203_steps(db : sql::Sql) -> Int64 {
+  let m = w203_ok(sql::meter(db.shell, take=true))
+  let mut steps = 0L
+  match base_codec::json_get(m, "entries") {
+    Some(base_codec::Json::Arr(entries)) => {
+      for e in entries {
+        steps = steps + sql::col_int64([base_codec::json_get(e, "steps").unwrap_or(base_codec::json_null())], 0)
+      }
+    }
+    _ => panic("w203: missing meter entries")
+  }
+  steps
+}
+
+fn w203_wal_open(tag : String) -> (SqliteShell, sql::Sql, String, String) {
+  let mut root = w203_env("TMPDIR")
+  if root == "" { root = "/tmp" }
+  while root.ends_with("/") { root = root.slice(0, root.length() - 1) }
+  let tmpl = (root + "/" + tag + "-XXXXXX\u{0}").to_bytes()
+  if ptr_is_null(w203_mkdtemp(bytes_data_ptr(tmpl))) { panic("w203: mkdtemp") }
+  let dir = bytes_from_ptr(bytes_data_ptr(tmpl), tmpl.length() - 1).to_string()
+  let path = dir + "/account.db"
+  let s = SqliteShell::new(effect::Runtime::new())
+  seed_empty_account_file(path)
+  s.keep_wal_file(tag, path)
+  let db = w203_ok(store::open_account_db(s.sh, tag)).db
+  w203_ok(db.exec(store::sql_ensure_chat_window_indexes()))
+  (s, db, dir, path)
+}
+
+fn w203_wal_close(s : SqliteShell, db : sql::Sql, dir : String, path : String) -> Unit {
+  db.close()
+  s.dispose()
+  let _ = w203_unlink((path + "\u{0}").as_cstr())
+  let _ = w203_unlink((path + "-wal\u{0}").as_cstr())
+  let _ = w203_unlink((path + "-shm\u{0}").as_cstr())
+  let _ = w203_rmdir((dir + "\u{0}").as_cstr())
+}
+
+fn w203_ser_rows(rows : Array[store::ChatWindowRow]) -> String {
+  let sb = StringBuilder::new()
+  for r in rows {
+    sb.write_string(r.station)
+    sb.write_byte(9 as Byte)
+    sb.write_string(r.archived.to_string())
+    sb.write_byte(9 as Byte)
+    sb.write_string(r.id)
+    sb.write_byte(9 as Byte)
+    match r.pinned_at { Some(p) => sb.write_string(p.to_string()); None => sb.write_byte(45 as Byte) }
+    sb.write_byte(9 as Byte)
+    sb.write_string(r.last_active.to_string())
+    sb.write_byte(9 as Byte)
+    sb.write_string(r.ord.to_string())
+    sb.write_byte(10 as Byte)
+  }
+  sb.to_string()
+}
+
+fn w203_ser_counts_groups(counts : Map[String, (Int, Int)], groups : Map[String, Array[store::ChatGroupSum]], stations : Array[String]) -> String {
+  let uniq : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for st in stations {
+    if !seen.contains(st) { seen.set(st, true); uniq.push(st) }
+  }
+  uniq.sort()
+  let c_lines : Array[String] = []
+  let g_lines : Array[String] = []
+  for st in uniq {
+    match counts.get(st) {
+      Some((n, run)) if n > 0 => c_lines.push(st + "|" + n.to_string() + "|" + run.to_string())
+      _ => ()
+    }
+    for g in groups.get(st).unwrap_or([]) {
+      if g.chat_count == 0 { continue }
+      g_lines.push(
+        st + "|" + g.project + "|" + g.chat_count.to_string() + "|" + g.running.to_string() + "|" +
+        g.asking.to_string() + "|" + g.unread.to_string() + "|" + g.latest.to_string() + "|" +
+        g.alert.to_string() + "|" + g.active.to_string(),
+      )
+    }
+  }
+  c_lines.sort()
+  g_lines.sort()
+  c_lines.join(";") + "\n" + g_lines.join(";")
+}
+
+/// Naive reference matching `CHAT_COUNTS_LIST`/`CHAT_COUNTS_GROUPS` minus `CHAT_COUNTS_APART`
+/// (which uses `substr(k, 1, instr(k, char(1)) - 1)` and `CAST(substr(...) AS INTEGER)`).
+fn w203_ref_counts_groups(db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter) -> String {
+  let keep =
+  "c.archived = 0 AND coalesce(c.led, 0) = 0 AND c.station IN (SELECT value FROM json_each(?1)) " +
+  "AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) " +
+  "AND (?4 = 0 OR c.watched = 1) AND (?7 = 0 OR c.unread = 1) " +
+  "AND (?5 = 0 OR (?5 = 1 AND coalesce(c.project, '') = '') OR (?5 = 2 AND c.project = ?6)) " +
+  "AND NOT EXISTS (SELECT 1 FROM json_each(?8) AS k WHERE c.station = substr(k.value, 1, instr(k.value, char(1)) - 1) " +
+  "  AND c.thread = CAST(substr(k.value, instr(k.value, char(1)) + 1) AS INTEGER)) " +
+  "AND NOT EXISTS (SELECT 1 FROM json_each(?9) AS k WHERE c.station = substr(k.value, 1, instr(k.value, char(1)) - 1) " +
+  "  AND c.session = substr(k.value, instr(k.value, char(1)) + 1))"
+  let ps = [
+    w203_json_strs(q.stations), w203_b(q.mine), base_codec::json_int(q.hidden), w203_b(q.watching),
+    base_codec::json_int(f.project_mode), base_codec::json_str(f.project), w203_b(f.unread),
+    w203_json_strs(q.apart_threads), w203_json_strs(q.apart_sessions),
+  ]
+  let c_rows = w203_ok(db.all("SELECT c.station, count(*), sum(c.state IS 'run') FROM chat c WHERE " + keep + " GROUP BY c.station ORDER BY c.station", params=ps))
+  let g_rows = w203_ok(db.all(
+    "SELECT c.station, coalesce(c.project, ''), count(*), " +
+    "sum(CASE WHEN c.state IS NOT NULL THEN c.state IS 'run' ELSE coalesce(c.running, 0) = 1 END), " +
+    "sum(coalesce(c.asks = 1, 0)), sum(c.tone IS 'done'), max(c.last_active), sum(c.tone IS 'alert'), " +
+    "sum(CASE WHEN c.state IS NOT NULL OR coalesce(c.asks, 0) = 1 OR c.pinned_at IS NOT NULL OR (c.mine = 1 AND c.unread = 1) THEN 1 ELSE 0 END) " +
+    "FROM chat c WHERE " + keep + " GROUP BY c.station, coalesce(c.project, '') ORDER BY c.station, coalesce(c.project, '')",
+    params=ps,
+  ))
+  let fmt = fn(rows : Array[Array[base_codec::Json]]) -> String {
+    let out : Array[String] = []
+    for r in rows {
+      let cols : Array[String] = []
+      for i in 0..<r.length() { cols.push(sql::col_text(r, i)) }
+      out.push(cols.join("|"))
+    }
+    out.sort()
+    out.join(";")
+  }
+  fmt(c_rows) + "\n" + fmt(g_rows)
+}
+
+fn w203_ref_window(db : sql::Sql, q : store::ChatWindowQuery) -> Array[store::ChatWindowRow] {
+  let stmt = if q.mine { store::sql_chat_window_mine() } else { store::sql_chat_window() }
+  let raw = w203_ok(db.all(stmt, params=[
+    base_codec::json_str(store::in_order(q.stations)),
+    w203_b(q.mine),
+    base_codec::json_int(0),
+    base_codec::json_int(0),
+    base_codec::json_str(store::keyed_apart(q.apart_threads)),
+    base_codec::json_str(store::keyed_apart(q.apart_sessions)),
+    base_codec::json_int(q.limit),
+  ]))
+  let out : Array[store::ChatWindowRow] = []
+  for r in raw {
+    out.push(store::ChatWindowRow::{
+      station: sql::col_text(r, 0),
+      archived: sql::col_int(r, 1),
+      id: sql::col_text(r, 2),
+      pinned_at: sql::col_opt_int64(r, 3),
+      last_active: sql::col_int64(r, 4),
+      ord: sql::col_double(r, 5),
+    })
+  }
+  out
+}
+
+fn w203_same_rows(got : Array[store::ChatWindowRow], want : Array[store::ChatWindowRow], what : String) -> Unit {
+  w203_must(got.length() == want.length(), what + " len " + got.length().to_string() + "!=" + want.length().to_string())
+  for i in 0..<want.length() {
+    let a = got[i]
+    let b = want[i]
+    w203_must(
+      a.station == b.station && a.archived == b.archived && a.id == b.id &&
+      a.pinned_at == b.pinned_at && a.last_active == b.last_active && a.ord == b.ord,
+      what + " row " + i.to_string() + " mismatch",
+    )
+  }
+}
+
+fn w203_count_apart_sql(s : SqliteShell, from : Int) -> (Int, Int, Int, Int) {
+  let mut apart_n = 0
+  let mut has_union = 0
+  let mut has_j1 = 0
+  let mut overlaid_n = 0
+  for i in from..<s.ran.length() {
+    let q = s.ran[i]
+    if q.starts_with("SELECT CAST(c.rowid AS TEXT), c.station, c.project") {
+      apart_n += 1
+      if q.contains("UNION ALL") { has_union += 1 }
+      if q.contains("json_each(?1)") { has_j1 += 1 }
+    }
+    if q == store::sql_chat_overlaid() { overlaid_n += 1 }
+  }
+  (apart_n, has_union, has_j1, overlaid_n)
+}
+
+test "w203 apart prefilter: empty, dup, malformed, cross-station, zero-row, single-branch, and rollback parity" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("w203-prefilter")
+  let db = w203_ok(store::open_account_db(s.sh, "w203-prefilter")).db
+  w203_ok(db.exec(store::sql_ensure_chat_window_indexes()))
+  w203_ok(db.exec(
+    "INSERT INTO chat(station,id,archived,ord,thread,session,last_active,mine,project,led,state,running,asks,tone,pinned_at,hidden,watched,unread,json) VALUES " +
+    "('ws/st-0','a1',0,1,42,'s-a1',900,1,NULL,NULL,'run',1,0,'alert',NULL,0,0,0,'{}')," +
+    "('ws/st-0','a2',0,2,0,'s-a2',800,1,'',NULL,NULL,1,1,'done',NULL,0,0,1,'{}')," +
+    "('ws/st-0','a3',0,3,10,'s-a3',700,0,'p1',NULL,'run',1,0,NULL,5,0,1,0,'{}')," +
+    "('ws/st-0','a4',0,4,11,'s-a4',600,1,'p1',NULL,NULL,0,0,NULL,NULL,0,0,1,'{}')," +
+    "('ws/st-1','b1',0,1,42,'s-b1',950,1,NULL,NULL,'run',1,0,'done',NULL,0,0,1,'{}')," +
+    "('ws/st-1','b2',0,2,20,'s-b2',850,0,'p2',NULL,'block',0,1,'alert',NULL,0,0,0,'{}')," +
+    "('ws/st-2','c1',0,1,30,'s-c1',750,1,'p1',NULL,NULL,0,0,NULL,NULL,0,0,0,'{}')," +
+    "('ws/other','o1',0,1,99,'s-o1',990,1,NULL,NULL,'run',1,0,NULL,NULL,0,0,1,'{}')," +
+    "('','z1',0,1,7,'s-z1',500,1,NULL,NULL,NULL,0,0,NULL,NULL,0,0,0,'{}')",
+  ))
+  let filters = [
+    store::chat_list_filter_none(),
+    store::ChatListFilter::{ ..store::chat_list_filter_none(), unread: true },
+    store::ChatListFilter::{ ..store::chat_list_filter_none(), project_mode: 1 },
+    store::ChatListFilter::{ ..store::chat_list_filter_none(), project_mode: 2, project: "p1" },
+  ]
+  let cases : Array[(Array[String], Array[String], Array[String], String)] = [
+    ([], [], ["ws/st-0\u{1}42"], "empty stations"),
+    (["ws/st-0", "ws/st-1"], [], [], "empty apart"),
+    (["ws/st-0"], ["ws/st-0\u{1}42", "ws/st-0\u{1}42", "ws/st-1\u{1}20"], [], "dup + thread-only"),
+    (["ws/st-0"], [], ["ws/st-0\u{1}s-a2", "ws/st-0\u{1}s-a2", "ws/st-2\u{1}s-c1"], "dup + session-only"),
+    (["ws/st-0", "ws/st-1"], ["ws/st-0\u{1}42", "ws/st-0\u{1}10"], ["ws/st-0\u{1}s-a3", "ws/st-1\u{1}s-b2"], "both + overlap"),
+    (["ws/st-0"], ["ws/st-1\u{1}42", "ws/other\u{1}99"], ["ws/st-2\u{1}s-c1"], "cross-station only"),
+    (["ws/empty"], ["ws/empty\u{1}1"], ["ws/empty\u{1}s-e"], "zero-row station"),
+    (["ws/st-0", ""], ["no_sep", "ws/st-0\u{1}1\u{1}2", "ws/st-0\u{1}42\u{2}x", "ws/st-0\u{1}042", "ws/st-0\u{1}abc", "\u{1}7", "ws/st-0\u{1}", "ws/st-0\u{1}+42"], ["no_sep", "ws/st-0\u{1}s\u{1}x", "ws/st-0\u{1}s\u{2}x", "\u{1}s-z1", "ws/st-0\u{1}"], "malformed keys"),
+    (["ws/st-0", "ws/st-1", "ws/st-2"], ["ws/st-0\u{1}0", "ws/st-0\u{1}042", "ws/st-1\u{1}42"], ["ws/st-0\u{1}s-a1", "ws/st-2\u{1}s-c1"], "mix canonical + noncanonical"),
+  ]
+  for f in filters {
+    for c in cases {
+      let (sts, ts, ss, label) = c
+      let q = store::ChatWindowQuery::{ stations: sts, mine: false, hidden: 0, watching: false, apart_threads: ts, apart_sessions: ss, limit: 50 }
+      let counts : Map[String, (Int, Int)] = Map::new()
+      let groups : Map[String, Array[store::ChatGroupSum]] = Map::new()
+      let from = s.ran.length()
+      w203_ok(store::read_chat_counts(db, q, f, counts))
+      w203_ok(store::read_chat_group_sums_by_station(db, q, f, groups))
+      let (apart_n, has_union, has_j1, _) = w203_count_apart_sql(s, from)
+      let got = w203_ser_counts_groups(counts, groups, sts)
+      let want = w203_ref_counts_groups(db, q, f)
+      w203_must(got == want, label + " pm=" + f.project_mode.to_string() + " u=" + f.unread.to_string() + "\ngot=" + got + "\nwant=" + want)
+      w203_must(has_j1 == 0, label + " must omit json_each(?1)")
+      if label == "cross-station only" || label == "zero-row station" || label == "empty apart" || label == "empty stations" {
+        w203_must(apart_n == 0, label + " must skip CHAT_COUNTS_APART, got " + apart_n.to_string())
+      } else if label == "dup + thread-only" || label == "dup + session-only" {
+        w203_must(apart_n == 2 && has_union == 0, label + " must emit single branch without UNION ALL, got apart=" + apart_n.to_string() + " union=" + has_union.to_string())
+      } else if label == "both + overlap" {
+        w203_must(apart_n == 2 && has_union == 2, label + " must emit UNION ALL when both sides non-empty")
+      }
+      // Also verify query_chat_overlaid exact parity and 0-SQL skip for cross-station-only.
+      if f.project_mode == 0 && !f.unread {
+        let ofrom = s.ran.length()
+        let ogot = w203_ok(store::query_chat_overlaid(db, q))
+        let (_, _, _, ov_sql) = w203_count_apart_sql(s, ofrom)
+        if label == "cross-station only" || label == "empty apart" || label == "empty stations" {
+          w203_must(ov_sql == 0 && ogot.length() == 0, label + " overlaid must skip SQL")
+        }
+        let owant_rows = if sts.length() == 0 || (ts.length() == 0 && ss.length() == 0) {
+          []
+        } else {
+          let raw = w203_ok(db.all(store::sql_chat_overlaid(), params=[
+            w203_json_strs(ts), w203_json_strs(ss), w203_json_strs(sts),
+            base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0),
+          ]))
+          let tmp : Array[store::ChatWindowRow] = []
+          for r in raw {
+            tmp.push(store::ChatWindowRow::{
+              station: sql::col_text(r, 0), archived: sql::col_int(r, 1), id: sql::col_text(r, 2),
+              pinned_at: sql::col_opt_int64(r, 3), last_active: sql::col_int64(r, 4), ord: sql::col_double(r, 5),
+            })
+          }
+          tmp
+        }
+        w203_must(ogot.length() == owant_rows.length(), label + " overlaid len mismatch")
+      }
+    }
+  }
+  // Outer SQLite transaction rollback leaves no stale state.
+  let q_rb = store::ChatWindowQuery::{ stations: ["ws/st-0", "ws/st-1"], mine: false, hidden: 0, watching: false, apart_threads: ["ws/st-0\u{1}42"], apart_sessions: [], limit: 50 }
+  let c0 : Map[String, (Int, Int)] = Map::new()
+  let g0 : Map[String, Array[store::ChatGroupSum]] = Map::new()
+  w203_ok(store::read_chat_counts(db, q_rb, store::chat_list_filter_none(), c0))
+  w203_ok(store::read_chat_group_sums_by_station(db, q_rb, store::chat_list_filter_none(), g0))
+  let snap0 = w203_ser_counts_groups(c0, g0, q_rb.stations)
+  w203_ok(db.exec("BEGIN"))
+  w203_ok(db.exec("INSERT INTO chat(station,id,archived,ord,thread,session,last_active,mine,project,state,running,asks,hidden,watched,unread,json) VALUES ('ws/st-0','rb1',0,9,777,'s-rb1',9999,1,'p1','run',1,0,0,0,1,'{}')"))
+  let c1 : Map[String, (Int, Int)] = Map::new()
+  let g1 : Map[String, Array[store::ChatGroupSum]] = Map::new()
+  w203_ok(store::read_chat_counts(db, q_rb, store::chat_list_filter_none(), c1))
+  w203_ok(store::read_chat_group_sums_by_station(db, q_rb, store::chat_list_filter_none(), g1))
+  w203_must(w203_ser_counts_groups(c1, g1, q_rb.stations) != snap0, "in-tx row visible")
+  w203_ok(db.exec("ROLLBACK"))
+  let c2 : Map[String, (Int, Int)] = Map::new()
+  let g2 : Map[String, Array[store::ChatGroupSum]] = Map::new()
+  w203_ok(store::read_chat_counts(db, q_rb, store::chat_list_filter_none(), c2))
+  w203_ok(store::read_chat_group_sums_by_station(db, q_rb, store::chat_list_filter_none(), g2))
+  w203_must(w203_ser_counts_groups(c2, g2, q_rb.stations) == snap0, "post-rollback matches baseline")
+  // Confirm single-branch SQL plan stays indexed via chat_thread / chat_session.
+  let p_th = w203_ok(db.all("EXPLAIN QUERY PLAN " + "SELECT CAST(c.rowid AS TEXT), c.station, c.project FROM json_each(?8) AS k CROSS JOIN chat AS c INDEXED BY chat_thread WHERE c.station = substr(k.value, 1, instr(k.value, char(1)) - 1) AND c.thread = CAST(substr(k.value, instr(k.value, char(1)) + 1) AS INTEGER) AND c.archived = 0", params=[
+    base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), base_codec::json_null(),
+    base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), w203_json_strs(["ws/st-0\u{1}42"]),
+  ]))
+  let mut saw_idx = false
+  for r in p_th { if sql::col_text(r, 3).contains("chat_thread") { saw_idx = true } }
+  w203_must(saw_idx, "thread branch uses chat_thread")
+  db.close()
+  s.dispose()
+}
+
+test "w203 visible_window: canonical apart prefix growth, pinned/unpinned cursor, ties, and large apart_n" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("w203-window")
+  let db = w203_ok(store::open_account_db(s.sh, "w203-window")).db
+  w203_ok(db.exec(store::sql_ensure_chat_window_indexes()))
+  w203_ok(db.exec(
+    "WITH RECURSIVE st(k) AS (VALUES(0) UNION ALL SELECT k+1 FROM st WHERE k<5), " +
+    "seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<119) " +
+    "INSERT INTO chat(station,id,archived,ord,thread,session,pinned_at,last_active,mine,json) " +
+    "SELECT 'ws/st-' || st.k, printf('c_%d_%03d', st.k, seq.i), 0, seq.i % 5, st.k * 1000 + seq.i, " +
+    "'s_' || st.k || '_' || seq.i, CASE WHEN seq.i >= 116 THEN 5000000 + seq.i ELSE NULL END, " +
+    "1000000 + (seq.i / 3) * 100, (st.k + seq.i) % 2, '{}' FROM st CROSS JOIN seq",
+  ))
+  let f = store::chat_list_filter_none()
+  let apart_t : Array[String] = []
+  let apart_s : Array[String] = []
+  for i in 0..<24 {
+    apart_t.push("ws/st-" + (i % 6).to_string() + "\u{1}" + ((i % 6) * 1000 + 115 - i).to_string())
+    apart_s.push("ws/st-" + (i % 6).to_string() + "\u{1}s_" + (i % 6).to_string() + "_" + (100 - i).to_string())
+  }
+  for sts in [["ws/st-0", "ws/st-2"], ["ws/st-3", "ws/st-0", "ws/st-5", "ws/st-1", "ws/st-4", "ws/st-2"]] {
+    for mine in [false, true] {
+      let q_head = store::ChatWindowQuery::{ stations: sts, mine, hidden: 0, watching: false, apart_threads: apart_t, apart_sessions: apart_s, limit: 8 }
+      let counts : Map[String, (Int, Int)] = Map::new()
+      w203_ok(store::read_chat_counts(db, q_head, f, counts))
+      let d = store::WindowDensity::new()
+      // Pinned cursor prefix (limit 8) -> unpinned growth (limit 30) -> further tied growth (limit 80).
+      let p8 = w203_ok(store::query_chat_window_filtered(db, q_head, f, counts=Some(counts), density=Some(d)))
+      w203_same_rows(p8, w203_ref_window(db, q_head), "p8 mine=" + mine.to_string())
+      let q30 = store::ChatWindowQuery::{ ..q_head, limit: 30 }
+      let p30 = w203_ok(store::query_chat_window_filtered(db, q30, f, counts=Some(counts), prefix=Some(p8), density=Some(d)))
+      w203_same_rows(p30, w203_ref_window(db, q30), "p30 mine=" + mine.to_string())
+      let q80 = store::ChatWindowQuery::{ ..q_head, limit: 80 }
+      let from80 = s.ran.length()
+      let p80 = w203_ok(store::query_chat_window_filtered(db, q80, f, counts=Some(counts), prefix=Some(p30), density=Some(d)))
+      w203_same_rows(p80, w203_ref_window(db, q80), "p80 mine=" + mine.to_string())
+      // For 2-station canonical apart growth, merge_visible should reuse p30 (seek/seek-batch instead of full read_visible_prefix).
+      if sts.length() == 2 {
+        let mut saw_prefix_sql = false
+        let mut saw_seek_sql = false
+        for i in from80..<s.ran.length() {
+          let q = s.ran[i]
+          if q.contains("last_active <= CAST(json_extract(j.value, '$[1]') AS INTEGER)") || q.contains("last_active <= ?2") {
+            saw_seek_sql = true
+          } else if q.contains("LIMIT ?2)") {
+            saw_prefix_sql = true
+          }
+        }
+        w203_must(saw_seek_sql && !saw_prefix_sql, "2-station canonical apart reuses prefix via merge_visible")
+      }
+      // Non-canonical apart key must still match reference exactly.
+      let bad_t = apart_t.copy()
+      bad_t.push("ws/st-0\u{1}042")
+      bad_t.push("ws/st-0\u{1}abc")
+      let q_bad = store::ChatWindowQuery::{ ..q30, apart_threads: bad_t }
+      let counts_bad : Map[String, (Int, Int)] = Map::new()
+      w203_ok(store::read_chat_counts(db, q_bad, f, counts_bad))
+      let p_bad = w203_ok(store::query_chat_window_filtered(db, q_bad, f, counts=Some(counts_bad), prefix=Some(p8), density=Some(store::WindowDensity::new())))
+      w203_same_rows(p_bad, w203_ref_window(db, q_bad), "non-canonical apart")
+    }
+  }
+  // Large apart_n guardrail: 4 stations with 40 live visible rows + 300 apart rows (total=40 <= n=80, total+apart_n=340 > 96).
+  let s2 = SqliteShell::new(effect::Runtime::new())
+  s2.seed_empty_account("w203-big-apart")
+  let db2 = w203_ok(store::open_account_db(s2.sh, "w203-big-apart")).db
+  w203_ok(db2.exec(store::sql_ensure_chat_window_indexes()))
+  w203_ok(db2.exec(
+    "WITH RECURSIVE st(k) AS (VALUES(0) UNION ALL SELECT k+1 FROM st WHERE k<3), " +
+    "seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<84) " +
+    "INSERT INTO chat(station,id,archived,ord,thread,session,pinned_at,last_active,mine,json) " +
+    "SELECT 'ws/st-' || st.k, printf('b_%d_%03d', st.k, seq.i), 0, seq.i, st.k * 1000 + seq.i, " +
+    "'bs_' || st.k || '_' || seq.i, NULL, 2000000 - seq.i * 100 - st.k, 1, '{}' FROM st CROSS JOIN seq",
+  ))
+  let big_t : Array[String] = []
+  for st in 0..<4 {
+    for i in 10..<85 { big_t.push("ws/st-" + st.to_string() + "\u{1}" + (st * 1000 + i).to_string()) }
+  }
+  let sts4 = ["ws/st-0", "ws/st-1", "ws/st-2", "ws/st-3"]
+  let q_big = store::ChatWindowQuery::{ stations: sts4, mine: false, hidden: 0, watching: false, apart_threads: big_t, apart_sessions: [], limit: 80 }
+  let c_big : Map[String, (Int, Int)] = Map::new()
+  w203_ok(store::read_chat_counts(db2, q_big, f, c_big))
+  let _ = w203_ok(sql::meter(db2.shell, take=true))
+  let from_big = s2.ran.length()
+  let got_big = w203_ok(store::query_chat_window_filtered(db2, q_big, f, counts=Some(c_big), density=Some(store::WindowDensity::new())))
+  let big_steps = w203_steps(db2)
+  let mut saw_full_sort = false
+  for i in from_big..<s2.ran.length() {
+    if s2.ran[i].contains("CROSS JOIN chat c INDEXED BY chat_visible") && s2.ran[i].contains("ORDER BY c.pinned_at DESC,c.last_active DESC,k.key") {
+      saw_full_sort = true
+    }
+  }
+  w203_must(saw_full_sort, "large apart_n stays on single-pass 2b182f56 path (avoiding read_visible_prefix double scan + fallback)")
+  w203_same_rows(got_big, w203_ref_window(db2, q_big), "large apart_n")
+  // Verify vm_steps stays bounded by the single-pass 2b182f56 query.
+  let _ = w203_ok(sql::meter(db2.shell, take=true))
+  let _ = w203_ok(db2.all(
+    "SELECT c.station,c.archived,c.id,c.pinned_at,c.last_active,c.ord FROM json_each(?1) k CROSS JOIN chat c INDEXED BY chat_visible " +
+    "WHERE c.station=k.value AND archived=0 AND coalesce(led,0)=0 AND coalesce(hidden,0)=0 " +
+    "AND (?3 = '' OR c.thread IS NULL OR instr(?3, char(1) || c.station || char(2) || c.thread || char(1)) = 0) " +
+    "AND (?4 = '' OR c.session IS NULL OR instr(?4, char(1) || c.station || char(2) || c.session || char(1)) = 0) " +
+    "ORDER BY c.pinned_at DESC,c.last_active DESC,k.key,c.ord,c.id LIMIT ?2",
+    params=[w203_json_strs(sts4), base_codec::json_int(80), base_codec::json_str(store::keyed_apart(big_t)), base_codec::json_str("")],
+  ))
+  let full_sort_steps = w203_steps(db2)
+  w203_must(big_steps <= full_sort_steps, "big_steps " + big_steps.to_string() + " > full_sort_steps " + full_sort_steps.to_string())
+  db2.close()
+  s2.dispose()
+  // P0 #1 differential test: embedded NUL in apart_sessions falls back to full unmodified SQL paths.
+  let sn = SqliteShell::new(effect::Runtime::new())
+  sn.seed_empty_account("w203-nul")
+  let dbn = w203_ok(store::open_account_db(sn.sh, "w203-nul")).db
+  w203_ok(dbn.exec(store::sql_ensure_chat_window_indexes()))
+  w203_ok(dbn.exec(
+    "INSERT INTO chat(station,id,archived,ord,thread,session,pinned_at,last_active,mine,project,hidden,watched,unread,json) VALUES " +
+    "('A','a',0,0,NULL,'a',NULL,3000,1,'p1',0,0,0,'{}'), " +
+    "('A','x',0,1,NULL,'x',NULL,2000,1,'p1',0,0,0,'{}'), " +
+    "('B','b',0,0,NULL,'b',NULL,1000,1,'p1',0,0,0,'{}')",
+  ))
+  let q_nul1 = store::ChatWindowQuery::{ stations: ["A", "B"], mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: ["A\u{1}x\u{0}y"], limit: 1 }
+  let q_nul3 = store::ChatWindowQuery::{ ..q_nul1, limit: 3 }
+  let c_nul : Map[String, (Int, Int)] = Map::new()
+  let g_nul : Map[String, Array[store::ChatGroupSum]] = Map::new()
+  w203_ok(store::read_chat_counts(dbn, q_nul3, f, c_nul))
+  w203_ok(store::read_chat_group_sums_by_station(dbn, q_nul3, f, g_nul))
+  w203_must(
+    w203_ser_counts_groups(c_nul, g_nul, q_nul3.stations) == w203_ref_counts_groups(dbn, q_nul3, f),
+    "NUL apart counts/groups match reference",
+  )
+  let nul_p1 = w203_ok(store::query_chat_window_filtered(dbn, q_nul1, f, counts=Some(c_nul), density=Some(store::WindowDensity::new())))
+  w203_same_rows(nul_p1, w203_ref_window(dbn, q_nul1), "NUL p1")
+  let nul_p3 = w203_ok(store::query_chat_window_filtered(dbn, q_nul3, f, counts=Some(c_nul), prefix=Some(nul_p1), density=Some(store::WindowDensity::new())))
+  w203_same_rows(nul_p3, w203_ref_window(dbn, q_nul3), "NUL p3")
+  dbn.close()
+  sn.dispose()
+  // P0 #2 differential test: dropping an intervening inactive station key must not create an adjacent cross-key instr match.
+  let sc = SqliteShell::new(effect::Runtime::new())
+  sc.seed_empty_account("w203-cross-key")
+  let dbc = w203_ok(store::open_account_db(sc.sh, "w203-cross-key")).db
+  w203_ok(dbc.exec(store::sql_ensure_chat_window_indexes()))
+  let _ = w203_ok(dbc.run_typed(
+    "INSERT INTO chat(station,id,archived,ord,thread,session,pinned_at,last_active,mine,hidden,watched,unread,json) VALUES " +
+    "('ws/st-0','c0',0,0,NULL,?,NULL,3000,1,0,0,0,'{}')",
+    params=[sql::SqlParam::Text("x\u{1}ws/st-0\u{2}z")],
+  ))
+  w203_ok(dbc.exec(
+    "INSERT INTO chat(station,id,archived,ord,thread,session,pinned_at,last_active,mine,hidden,watched,unread,json) VALUES " +
+    "('ws/st-1','c1',0,0,NULL,'y',NULL,2000,1,0,0,0,'{}'), " +
+    "('ws/st-2','c2',0,0,NULL,'other',NULL,1000,1,0,0,0,'{}')",
+  ))
+  let q_ck = store::ChatWindowQuery::{
+    stations: ["ws/st-0", "ws/st-2"],
+    mine: false,
+    hidden: 0,
+    watching: false,
+    apart_threads: [],
+    apart_sessions: ["ws/st-0\u{1}x", "ws/st-1\u{1}y", "ws/st-0\u{1}z"],
+    limit: 10,
+  }
+  let c_ck : Map[String, (Int, Int)] = Map::new()
+  w203_ok(store::read_chat_counts(dbc, q_ck, f, c_ck))
+  let got_ck = w203_ok(store::query_chat_window_filtered(dbc, q_ck, f, counts=Some(c_ck), density=Some(store::WindowDensity::new())))
+  w203_same_rows(got_ck, w203_ref_window(dbc, q_ck), "cross-key apart_sessions")
+  let mut saw_c0 = false
+  for r in got_ck { if r.id == "c0" { saw_c0 = true } }
+  w203_must(saw_c0, "c0 must not be falsely dropped by adjacent cross-key instr match")
+  dbc.close()
+  sc.dispose()
+  // Reverse cross-key session counterexample: inactive key contributes to origin instr match.
+  let sr = SqliteShell::new(effect::Runtime::new())
+  sr.seed_empty_account("w203-rev-cross-key")
+  let dbr = w203_ok(store::open_account_db(sr.sh, "w203-rev-cross-key")).db
+  w203_ok(dbr.exec(store::sql_ensure_chat_window_indexes()))
+  let _ = w203_ok(dbr.run_typed(
+    "INSERT INTO chat(station,id,archived,ord,thread,session,pinned_at,last_active,mine,hidden,watched,unread,json) VALUES " +
+    "('ws/st-0','r0',0,0,NULL,?,NULL,3000,1,0,0,0,'{}')",
+    params=[sql::SqlParam::Text("x\u{1}ws/st-1\u{2}y")],
+  ))
+  w203_ok(dbr.exec(
+    "INSERT INTO chat(station,id,archived,ord,thread,session,pinned_at,last_active,mine,hidden,watched,unread,json) VALUES " +
+    "('ws/st-2','r2',0,0,NULL,'other',NULL,1000,1,0,0,0,'{}')",
+  ))
+  let q_rev1 = store::ChatWindowQuery::{
+    stations: ["ws/st-0", "ws/st-2"],
+    mine: false,
+    hidden: 0,
+    watching: false,
+    apart_threads: [],
+    apart_sessions: ["ws/st-0\u{1}x", "ws/st-1\u{1}y"],
+    limit: 1,
+  }
+  let q_rev10 = store::ChatWindowQuery::{ ..q_rev1, limit: 10 }
+  let c_rev : Map[String, (Int, Int)] = Map::new()
+  w203_ok(store::read_chat_counts(dbr, q_rev10, f, c_rev))
+  let rev_cold = w203_ok(store::query_chat_window_filtered(dbr, q_rev10, f, counts=Some(c_rev), density=Some(store::WindowDensity::new())))
+  w203_same_rows(rev_cold, w203_ref_window(dbr, q_rev10), "reverse cross-key cold")
+  w203_must(rev_cold.length() == 1 && rev_cold[0].id == "r2", "reverse cross-key returns only ws/st-2")
+  let rev_p1 = w203_ok(store::query_chat_window_filtered(dbr, q_rev1, f, counts=Some(c_rev), density=Some(store::WindowDensity::new())))
+  let rev_grown = w203_ok(store::query_chat_window_filtered(dbr, q_rev10, f, counts=Some(c_rev), prefix=Some(rev_p1), density=Some(store::WindowDensity::new())))
+  w203_same_rows(rev_grown, w203_ref_window(dbr, q_rev10), "reverse cross-key grown")
+  dbr.close()
+  sr.dispose()
+  // Malformed non-canonical thread key crossing station prefix must match reference verbatim.
+  let sm = SqliteShell::new(effect::Runtime::new())
+  sm.seed_empty_account("w203-malformed-thread")
+  let dbm = w203_ok(store::open_account_db(sm.sh, "w203-malformed-thread")).db
+  w203_ok(dbm.exec(store::sql_ensure_chat_window_indexes()))
+  w203_ok(dbm.exec(
+    "INSERT INTO chat(station,id,archived,ord,thread,session,pinned_at,last_active,mine,hidden,watched,unread,json) VALUES " +
+    "('ws/st-0','m0',0,0,42,'s0',NULL,3000,1,0,0,0,'{}'), " +
+    "('ws/st-2','m2',0,0,NULL,'other',NULL,1000,1,0,0,0,'{}')",
+  ))
+  let q_mal = store::ChatWindowQuery::{
+    stations: ["ws/st-0", "ws/st-2"],
+    mine: false,
+    hidden: 0,
+    watching: false,
+    apart_threads: ["ws/st-1\u{1}7\u{1}ws/st-0\u{2}42"],
+    apart_sessions: [],
+    limit: 10,
+  }
+  let c_mal : Map[String, (Int, Int)] = Map::new()
+  w203_ok(store::read_chat_counts(dbm, q_mal, f, c_mal))
+  let got_mal = w203_ok(store::query_chat_window_filtered(dbm, q_mal, f, counts=Some(c_mal), density=Some(store::WindowDensity::new())))
+  w203_same_rows(got_mal, w203_ref_window(dbm, q_mal), "malformed cross-station thread key")
+  dbm.close()
+  sm.dispose()
+  // Delimiter-bearing station name counterexample: S = "A\x027\x01B" bridges valid keys "A\x017" and "B\x0142".
+  let sd = SqliteShell::new(effect::Runtime::new())
+  sd.seed_empty_account("w203-delim-station")
+  let dbd = w203_ok(store::open_account_db(sd.sh, "w203-delim-station")).db
+  w203_ok(dbd.exec(store::sql_ensure_chat_window_indexes()))
+  let bad_st = "A\u{2}7\u{1}B"
+  let _ = w203_ok(dbd.run_typed(
+    "INSERT INTO chat(station,id,archived,ord,thread,session,pinned_at,last_active,mine,hidden,watched,unread,json) VALUES " +
+    "('C','d0',0,0,1,'sc',NULL,3000,1,0,0,0,'{}'), " +
+    "(?,'d1',0,0,42,'ss',NULL,2000,1,0,0,0,'{}')",
+    params=[sql::SqlParam::Text(bad_st)],
+  ))
+  let q_d1 = store::ChatWindowQuery::{
+    stations: ["C", bad_st],
+    mine: false,
+    hidden: 0,
+    watching: false,
+    apart_threads: ["A\u{1}7", "B\u{1}42"],
+    apart_sessions: [],
+    limit: 1,
+  }
+  let q_d3 = store::ChatWindowQuery::{ ..q_d1, limit: 3 }
+  let c_d : Map[String, (Int, Int)] = Map::new()
+  w203_ok(store::read_chat_counts(dbd, q_d3, f, c_d))
+  let ref_d3 = w203_ref_window(dbd, q_d3)
+  let d_cold = w203_ok(store::query_chat_window_filtered(dbd, q_d3, f, counts=Some(c_d), density=Some(store::WindowDensity::new())))
+  let d_p1 = w203_ok(store::query_chat_window_filtered(dbd, q_d1, f, counts=Some(c_d), density=Some(store::WindowDensity::new())))
+  let d_grown = w203_ok(store::query_chat_window_filtered(dbd, q_d3, f, counts=Some(c_d), prefix=Some(d_p1), density=Some(store::WindowDensity::new())))
+  w203_same_rows(d_cold, ref_d3, "delim station cold limit=3")
+  w203_same_rows(d_grown, ref_d3, "delim station grown 1->3")
+  w203_must(ref_d3.length() == 1 && ref_d3[0].id == "d0", "delim station returns only C")
+  dbd.close()
+  sd.dispose()
+  db.close()
+  s.dispose()
+}
+
+test "w203 bench: W203_BENCH=1 dual-binary benchmark (sqlite_shell)" {
+  if w203_env("W203_BENCH") != "1" { return }
+  let (s, db, dir, path) = w203_wal_open("w203b-main")
+  w203_ok(db.exec(
+    "WITH RECURSIVE st(k) AS (VALUES(0) UNION ALL SELECT k+1 FROM st WHERE k<19), " +
+    "seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<199) " +
+    "INSERT INTO chat(station,id,archived,ord,thread,session,pinned_at,last_active,mine,project,state,running,asks,tone,hidden,watched,unread,json) " +
+    "SELECT 'ws/st-' || st.k, printf('c_%02d_%03d', st.k, seq.i), 0, seq.i % 7, st.k * 1000 + seq.i, " +
+    "'s_' || st.k || '_' || seq.i, CASE WHEN seq.i >= 198 THEN 9000000 + seq.i ELSE NULL END, " +
+    "2000000 - seq.i * 10 - st.k, (st.k + seq.i) % 2, " +
+    "CASE WHEN seq.i % 5 = 0 THEN NULL WHEN seq.i % 5 = 1 THEN '' ELSE 'p' || (seq.i % 4) END, " +
+    "CASE WHEN seq.i % 9 = 0 THEN 'run' ELSE NULL END, seq.i % 9 = 0, seq.i % 13 = 0, " +
+    "CASE WHEN seq.i % 11 = 0 THEN 'done' WHEN seq.i % 17 = 0 THEN 'alert' ELSE NULL END, " +
+    "0, seq.i % 6 = 0, seq.i % 4 = 0, '{}' FROM st CROSS JOIN seq",
+  ))
+  let all20 : Array[String] = []
+  let apart_t : Array[String] = []
+  let apart_s : Array[String] = []
+  for k in 0..<20 {
+    all20.push("ws/st-" + k.to_string())
+    for i in 0..<10 {
+      apart_t.push("ws/st-" + k.to_string() + "\u{1}" + (k * 1000 + i).to_string())
+    }
+    if k < 19 {
+      for i in 10..<16 {
+        apart_s.push("ws/st-" + k.to_string() + "\u{1}s_" + k.to_string() + "_" + i.to_string())
+      }
+    }
+  }
+  let f = store::chat_list_filter_none()
+
+  // 1. counts_groups_apart_subset: refresh 1 station with all 20 stations' apart keys.
+  let q_sub = store::ChatWindowQuery::{ stations: ["ws/st-0"], mine: false, hidden: 0, watching: false, apart_threads: apart_t, apart_sessions: apart_s, limit: 50 }
+  let run_cg = fn(name : String, q : store::ChatWindowQuery, iters : Int) -> Unit {
+    let mut last = ""
+    let mut h = -3750763034362895579L
+    for _ in 0..<5 {
+      let c : Map[String, (Int, Int)] = Map::new()
+      let g : Map[String, Array[store::ChatGroupSum]] = Map::new()
+      w203_ok(store::read_chat_counts(db, q, f, c))
+      w203_ok(store::read_chat_group_sums_by_station(db, q, f, g))
+      last = w203_ser_counts_groups(c, g, q.stations)
+    }
+    let t0 = clock_monotonic_us()
+    for _ in 0..<iters {
+      let c : Map[String, (Int, Int)] = Map::new()
+      let g : Map[String, Array[store::ChatGroupSum]] = Map::new()
+      w203_ok(store::read_chat_counts(db, q, f, c))
+      w203_ok(store::read_chat_group_sums_by_station(db, q, f, g))
+      last = w203_ser_counts_groups(c, g, q.stations)
+    }
+    let us = clock_monotonic_us() - t0
+    h = w203_fnv_step(h, last)
+    w203_say("W203_BENCH " + name + " " + us.to_string() + " us bytes=" + last.to_bytes().length().to_string() + " fnv=" + w203_hex64(h))
+  }
+  run_cg("counts_groups_apart_subset", q_sub, 120)
+
+  // 2. counts_groups_apart_cold: full 20-station refresh with all apart keys.
+  let q_cold = store::ChatWindowQuery::{ stations: all20, mine: false, hidden: 0, watching: false, apart_threads: apart_t, apart_sessions: apart_s, limit: 50 }
+  run_cg("counts_groups_apart_cold", q_cold, 40)
+
+  // 3. counts_groups_apart_thread_only: full 20-station with thread-only apart keys.
+  let q_to = store::ChatWindowQuery::{ ..q_cold, apart_sessions: [] }
+  run_cg("counts_groups_apart_thread_only", q_to, 40)
+
+  // 4. overlaid_apart_subset: query_chat_overlaid for 1 station with 0 matching apart keys among 314.
+  let q_ov = store::ChatWindowQuery::{ stations: ["ws/st-19"], mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: apart_s, limit: 50 }
+  let mut ov_out = ""
+  for _ in 0..<5 { ov_out = w203_ser_rows(w203_ok(store::query_chat_overlaid(db, q_ov))) }
+  let t0_ov = clock_monotonic_us()
+  for _ in 0..<200 { ov_out = w203_ser_rows(w203_ok(store::query_chat_overlaid(db, q_ov))) }
+  let us_ov = clock_monotonic_us() - t0_ov
+  w203_say("W203_BENCH overlaid_apart_subset " + us_ov.to_string() + " us bytes=" + ov_out.to_bytes().length().to_string() + " fnv=" + w203_hex64(w203_fnv_step(-3750763034362895579L, ov_out)))
+
+  // 5. window_grow_apart_prefix: 6 stations with canonical apart keys, grow 50 -> 100.
+  let sts6 = ["ws/st-0", "ws/st-1", "ws/st-2", "ws/st-3", "ws/st-4", "ws/st-5"]
+  let q_g50 = store::ChatWindowQuery::{ stations: sts6, mine: false, hidden: 0, watching: false, apart_threads: apart_t, apart_sessions: apart_s, limit: 50 }
+  let c6 : Map[String, (Int, Int)] = Map::new()
+  w203_ok(store::read_chat_counts(db, q_g50, f, c6))
+  let p50 = w203_ok(store::query_chat_window_filtered(db, q_g50, f, counts=Some(c6)))
+  let q_g100 = store::ChatWindowQuery::{ ..q_g50, limit: 100 }
+  let mut g_out = ""
+  for _ in 0..<5 {
+    let d = store::WindowDensity::new()
+    g_out = w203_ser_rows(w203_ok(store::query_chat_window_filtered(db, q_g100, f, counts=Some(c6), prefix=Some(p50), density=Some(d))))
+  }
+  let t0_g = clock_monotonic_us()
+  for _ in 0..<80 {
+    let d = store::WindowDensity::new()
+    g_out = w203_ser_rows(w203_ok(store::query_chat_window_filtered(db, q_g100, f, counts=Some(c6), prefix=Some(p50), density=Some(d))))
+  }
+  let us_g = clock_monotonic_us() - t0_g
+  w203_say("W203_BENCH window_grow_apart_prefix " + us_g.to_string() + " us bytes=" + g_out.to_bytes().length().to_string() + " fnv=" + w203_hex64(w203_fnv_step(-3750763034362895579L, g_out)))
+
+  // 6. neutral_dense_no_apart: 6 dense stations, 0 apart keys, grow 50 -> 100.
+  let q_n50 = store::ChatWindowQuery::{ stations: sts6, mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 50 }
+  let cn6 : Map[String, (Int, Int)] = Map::new()
+  w203_ok(store::read_chat_counts(db, q_n50, f, cn6))
+  let pn50 = w203_ok(store::query_chat_window_filtered(db, q_n50, f, counts=Some(cn6)))
+  let q_n100 = store::ChatWindowQuery::{ ..q_n50, limit: 100 }
+  let mut n_out = ""
+  for _ in 0..<5 {
+    let d = store::WindowDensity::new()
+    n_out = w203_ser_rows(w203_ok(store::query_chat_window_filtered(db, q_n100, f, counts=Some(cn6), prefix=Some(pn50), density=Some(d))))
+  }
+  let t0_n = clock_monotonic_us()
+  for _ in 0..<80 {
+    let d = store::WindowDensity::new()
+    n_out = w203_ser_rows(w203_ok(store::query_chat_window_filtered(db, q_n100, f, counts=Some(cn6), prefix=Some(pn50), density=Some(d))))
+  }
+  let us_n = clock_monotonic_us() - t0_n
+  w203_say("W203_BENCH neutral_dense_no_apart " + us_n.to_string() + " us bytes=" + n_out.to_bytes().length().to_string() + " fnv=" + w203_hex64(w203_fnv_step(-3750763034362895579L, n_out)))
+
+  // 7. window_large_apart_n: 4 stations with total=40 live rows + 300 apart rows (limit=80).
+  let (s2, db2, dir2, path2) = w203_wal_open("w203b-big")
+  w203_ok(db2.exec(
+    "WITH RECURSIVE st(k) AS (VALUES(0) UNION ALL SELECT k+1 FROM st WHERE k<3), " +
+    "seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<84) " +
+    "INSERT INTO chat(station,id,archived,ord,thread,session,pinned_at,last_active,mine,json) " +
+    "SELECT 'ws/st-' || st.k, printf('b_%d_%03d', st.k, seq.i), 0, seq.i, st.k * 1000 + seq.i, " +
+    "'bs_' || st.k || '_' || seq.i, NULL, 2000000 - seq.i * 100 - st.k, 1, '{}' FROM st CROSS JOIN seq",
+  ))
+  let big_t : Array[String] = []
+  for st in 0..<4 {
+    for i in 10..<85 { big_t.push("ws/st-" + st.to_string() + "\u{1}" + (st * 1000 + i).to_string()) }
+  }
+  let q_big = store::ChatWindowQuery::{ stations: ["ws/st-0", "ws/st-1", "ws/st-2", "ws/st-3"], mine: false, hidden: 0, watching: false, apart_threads: big_t, apart_sessions: [], limit: 80 }
+  let c_big : Map[String, (Int, Int)] = Map::new()
+  w203_ok(store::read_chat_counts(db2, q_big, f, c_big))
+  let mut b_out = ""
+  for _ in 0..<5 {
+    b_out = w203_ser_rows(w203_ok(store::query_chat_window_filtered(db2, q_big, f, counts=Some(c_big), density=Some(store::WindowDensity::new()))))
+  }
+  let t0_b = clock_monotonic_us()
+  for _ in 0..<60 {
+    b_out = w203_ser_rows(w203_ok(store::query_chat_window_filtered(db2, q_big, f, counts=Some(c_big), density=Some(store::WindowDensity::new()))))
+  }
+  let us_b = clock_monotonic_us() - t0_b
+  w203_say("W203_BENCH window_large_apart_n " + us_b.to_string() + " us bytes=" + b_out.to_bytes().length().to_string() + " fnv=" + w203_hex64(w203_fnv_step(-3750763034362895579L, b_out)))
+
+  w203_wal_close(s2, db2, dir2, path2)
+  w203_wal_close(s, db, dir, path)
+}

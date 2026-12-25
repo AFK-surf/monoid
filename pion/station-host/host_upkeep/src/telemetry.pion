@@ -61,6 +61,7 @@ fn quote_pair_close(ch : String) -> Option[String] {
     "'" => Some("'")
     "`" => Some("`")
     "“" => Some("”")
+    // non-ui: quote pairs scrubbed from a report, matched on input
     "「" => Some("」")
     _ => None
   }

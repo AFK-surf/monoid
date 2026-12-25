@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_connects"
 import "host_upkeep"
 import "sql_db"
 
@@ -29,6 +30,15 @@ fn StoreWatch::look(self : StoreWatch, copies : Option[host_upkeep::CopiesHandle
   self.seen = now
   match copies { Some(c) => c.poke(); None => () }
   true
+}
+
+// SQLite counts writes to every table. Only named changes move chats. The counter
+// publishes its own completed batch, including usage written off the actor.
+fn StoreWatch::drain(self : StoreWatch, copies : Option[host_upkeep::CopiesHandle], counter : UsageCounter, bridge : host_connects::CommaBridge) -> Array[String] {
+  if self.look(copies) && self.legacy_said { enqueue_legacy_said() }
+  let counted = counter.take_counted()
+  if counted.length() > 0 { bridge.nudge_index(false) }
+  counted
 }
 
 // A chat's confirmed workspace (`None` = unknown/query failed; `Some("")` = confirmed home; `Some(ws)` = joined)
@@ -130,11 +140,42 @@ fn tell_removed(copies : Option[host_upkeep::CopiesHandle], db : sql_db::Db, key
   for p in gone.parents { c.session(p) }
 }
 
+fn opened_parent_rows(parent : String) -> Array[base_codec::Json] {
+  let pj = base_codec::json_str(parent)
+  [
+    base_codec::json_obj([("type", base_codec::json_str("chatMark")), ("thread", base_codec::json_null()), ("session", pj)]),
+    base_codec::json_obj([("type", base_codec::json_str("session")), ("key", pj)]),
+  ]
+}
+
+fn told_opened_parent(owner : TurnOwner, parent : String) -> Unit {
+  if parent == "" { return }
+  match owner.copies { Some(c) => c.session(parent); None => () }
+  match owner.told {
+    Some(f) => f(opened_parent_rows(parent))
+    None => ()
+  }
+}
+
 // A chat's row changed in place here (archived, its settings, its login): told as the store tells it (`session`).
 fn told_session(owner : TurnOwner, key : String) -> Unit {
   match owner.copies { Some(c) => c.session(key); None => () }
   match owner.told {
     Some(f) => f([base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(key))])])
+    None => ()
+  }
+}
+
+// What a session has yet to take, told as its messages are taken (store.ts `markDelivered`: `{ type: "session", key,
+// pending }`, a `session-pending` on members' streams): its copies are not told, a session's row is not changed by it
+// (move/station.ts `#usesMayEnd` skips it too).
+fn told_session_pending(owner : TurnOwner, key : String, pending : Int64, running~ : Bool = false) -> Unit {
+  match owner.told {
+    Some(f) => {
+      let fields = [("type", base_codec::json_str("session")), ("key", base_codec::json_str(key)), ("pending", base_codec::json_int64(pending))]
+      if running { fields.push(("running", base_codec::json_bool(true))) }
+      f([base_codec::json_obj(fields)])
+    }
     None => ()
   }
 }
@@ -151,6 +192,20 @@ fn tell_removed_events(owner : TurnOwner, db : sql_db::Db, key : String, gone : 
 
 fn shared_thread_event(t : Int64) -> base_codec::Json {
   base_codec::json_obj([("type",base_codec::json_str("thread")),("id",sql_db::int64_to_json(t)),("entries",base_codec::json_arr([]))])
+}
+
+// A chat handed here brings its people's pins and folders as rows, written with no member asking: each is told its
+// own, or a device keeps the chat out of its folder until it reads this station's marks whole again.
+fn handoff_pin_events(db : sql_db::Db, key : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  guard db.all("SELECT viewer,session,at,folder FROM pins WHERE session=?1 ORDER BY viewer", [base_codec::json_str(key)]) is Ok(rows) else { return out }
+  for row in rows {
+    out.push(base_codec::json_obj([
+      ("type", base_codec::json_str("pins")), ("viewer", sql_db::row_val(row, "viewer")), ("session", sql_db::row_val(row, "session")),
+      ("at", sql_db::row_val(row, "at")), ("folder", sql_db::row_val(row, "folder")),
+    ]))
+  }
+  out
 }
 
 fn tell_removed_events_to(f : (Array[base_codec::Json]) -> Unit, db : sql_db::Db, key : String, gone : RemovedChat) -> Unit {

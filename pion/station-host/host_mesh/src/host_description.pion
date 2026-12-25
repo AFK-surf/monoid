@@ -58,7 +58,7 @@ pub fn PlaneInbox::host_scheduling(self : PlaneInbox) -> base_codec::Json {
 }
 
 // What the station's accounts come to in each workspace, and the sessions it runs where it says a cap of them
-// (`{"summaries": {<workspace>: [bucket…]}, "activeSessions"?, "fairShare"?: {<workspace>: {…}}}` as JSON text,
+// (`{"summaries": {<workspace>: [bucket…]}, "activeSessions"?, "queuedSessions"?, "fairShare"?: {<workspace>: {…}}}` as JSON text,
 // host_sessions account_summary.pion): said
 // by the sessions actor as a turn starts or ends and as an account's standing changes. The same bytes again change
 // nothing and tell nobody (true: they changed); other bytes are said to peers and the hub at once, as a change of the
@@ -77,22 +77,23 @@ pub fn PlaneInbox::set_host_account_summary(self : PlaneInbox, said : String) ->
 // read its queue, whether or not it gives slots now (so a station given them later says what holds them at once): a
 // change is said to peers and the hub at once where it gives slots, the same again tells nobody (true: it changed).
 pub fn PlaneInbox::set_host_task_slots(self : PlaneInbox, busy : Int, queued : Int) -> Bool {
-  let was = self.task_slots.lock()
-  let changed = was.length() != 2 || was[0] != busy || was[1] != queued
-  if changed { self.task_slots.set([busy, queued]) }
-  self.task_slots.unlock()
+  let mut changed = false
+  self.task_slots.update(fn(was) {
+    changed = was.length() != 2 || was[0] != busy || was[1] != queued
+    if changed { [busy, queued] } else { was }
+  })
   let said = changed && base_codec::json_get(self.host_scheduling(),"taskCpuSlots") is Some(Num(_,_))
   if said { let _ = self.description_generation.fetch_add(1) }
   said
 }
 
-let HOST_SCHEDULING_COUNTED : Array[String] = ["accountSummary","activeSessions","busyCpuSlots","freeCpuSlots","queuedTasks","activeInWorkspace","activeByRequesterHash"]
+let HOST_SCHEDULING_COUNTED : ImmArray[String] = ["accountSummary","activeSessions","queuedSessions","busyCpuSlots","freeCpuSlots","queuedTasks","activeInWorkspace","activeByRequesterHash"]
 
 // `scheduling` as `describe` says it in `workspace`: config.json's (labels, taints, the egress group, slots, caps and
 // screen) with, where it gives task CPU slots and the sessions actor read its queue, those held and free now
 // (`busyCpuSlots`, `freeCpuSlots`: none fewer than 0) and the tasks waiting for them (`queuedTasks`), and, once the
 // sessions actor said them, that workspace's `accountSummary` alone (`[]` where it has no usable
-// account there: never another workspace's), the station's `activeSessions` and that workspace's alone of its fair
+// account there: never another workspace's), the station's `activeSessions` and `queuedSessions`, and that workspace's alone of its fair
 // share (`activeInWorkspace`, `activeByRequesterHash`). Null where neither is said: a station
 // that sets no scheduling and has not counted its accounts yet describes itself as one from before.
 pub fn PlaneInbox::host_scheduling_in(self : PlaneInbox, workspace : String) -> base_codec::Json {
@@ -100,11 +101,10 @@ pub fn PlaneInbox::host_scheduling_in(self : PlaneInbox, workspace : String) -> 
   let mut any = false
   match self.host_scheduling() {
     // (never a count this describe says itself below: a config.json that says one too would say it twice)
-    Obj(sched) => { any = true; for kv in sched { if !HOST_SCHEDULING_COUNTED.contains(kv.0) { fields.push(kv) } } }
+    Obj(sched) => { any = true; for kv in sched { if !base_codec::string_in(HOST_SCHEDULING_COUNTED, kv.0) { fields.push(kv) } } }
     _ => ()
   }
-  let held = self.task_slots.lock()
-  self.task_slots.unlock()
+  let held = self.task_slots.with_lock(fn(slots) { slots.to_imm() })
   match base_codec::json_obj_get(fields,"taskCpuSlots") {
     Some(Num(n,_)) if held.length() == 2 => {
       let free = n.to_int() - held[0]
@@ -122,10 +122,28 @@ pub fn PlaneInbox::host_scheduling_in(self : PlaneInbox, workspace : String) -> 
     let buckets = match base_codec::json_get(base_codec::json_get(said,"summaries").unwrap_or(base_codec::json_null()),workspace) { Some(Arr(bs)) => base_codec::json_arr(bs); _ => base_codec::json_arr([]) }
     fields.push(("accountSummary",buckets))
     match base_codec::json_get(said,"activeSessions") { Some(n) => match n { Num(_,_) => fields.push(("activeSessions",n)); _ => () }; None => () }
+    // (the sessions waiting here for an account's session, said only while any waits)
+    match base_codec::json_get(said,"queuedSessions") { Some(n) => match n { Num(_,_) => fields.push(("queuedSessions",n)); _ => () }; None => () }
     // (that workspace's turns here for its fair share, whose by key alone: host_sessions scheduling_fair_share.pion)
     match base_codec::json_get(base_codec::json_get(said,"fairShare").unwrap_or(base_codec::json_null()),workspace) { Some(Obj(f)) => { for kv in f { fields.push(kv) } }; _ => () }
   }
   if any { base_codec::json_obj(fields) } else { base_codec::json_null() }
+}
+
+// Sorted, deduplicated runtimes enabled for `workspace` as published by `account_summaries_text`,
+// or None when no summary (or no `runtimes` map) has been published yet.
+pub fn PlaneInbox::host_runtimes_in(self : PlaneInbox, workspace : String) -> Option[base_codec::Json] {
+  let raw = self.account_summary.lock()
+  self.account_summary.unlock()
+  if raw == "" { return None }
+  let said = decoded(raw)
+  match base_codec::json_get(said,"runtimes") {
+    Some(rts_obj) if rts_obj is Obj(_) => match base_codec::json_get(rts_obj,workspace) {
+      Some(Arr(items)) => Some(base_codec::json_arr(items))
+      _ => Some(base_codec::json_arr([]))
+    }
+    _ => None
+  }
 }
 
 fn Plane::hub_described(self : Plane, workspace : String) -> base_codec::Json {
@@ -156,8 +174,81 @@ pub fn load_pending() -> base_codec::Json {
   base_codec::json_obj([("unavailable",base_codec::json_str("first sample pending"))])
 }
 
+// The mesh can attach, change its home relay or detach between machine samples.
+fn PlaneInbox::with_live_relay(self : PlaneInbox, load : base_codec::Json) -> base_codec::Json {
+  match load {
+    Obj(fields) if base_codec::json_get(load, "unavailable").is_none() => {
+      base_codec::json_obj_set(fields, "relay", self.host_relay_load())
+      base_codec::json_obj(fields)
+    }
+    _ => load
+  }
+}
+
 pub fn PlaneInbox::host_load(self : PlaneInbox) -> base_codec::Json {
-  base_codec::json_get(self.host_snapshot(),"load").unwrap_or(load_pending())
+  self.with_live_relay(base_codec::json_get(self.host_snapshot(),"load").unwrap_or(load_pending()))
+}
+
+// How busy the machine is as the sampler last said it, for a rig to say beside how it is (`rig.describe`, `rig.hello`,
+// `rig.changed`: Node rig/module.ts `RigDeps.load`): none before its first sample or where it says it is unavailable.
+pub fn PlaneInbox::host_load_said(self : PlaneInbox) -> Option[base_codec::Json] {
+  load_said(self.host_load())
+}
+
+// A load that says the machine (an object, not `{ unavailable }`), else none.
+pub fn load_said(load : base_codec::Json) -> Option[base_codec::Json] {
+  match load {
+    Obj(_) if base_codec::json_get(load,"unavailable").is_none() => Some(load)
+    _ => None
+  }
+}
+
+/// Records the rig's latest `"station"` `SoftwareLine` JSON (an object) for `rig.describe` / `rig.hello` / `rig.changed`.
+pub fn PlaneInbox::set_host_software(self : PlaneInbox, software : base_codec::Json) -> Bool {
+  let raw = match software {
+    Obj(_) => base_codec::json_stringify(software)
+    _ => ""
+  }
+  let was = self.host_software.lock()
+  let changed = was != raw
+  if changed { self.host_software.set(raw) }
+  self.host_software.unlock()
+  changed
+}
+
+/// The rig's latest `"station"` `SoftwareLine` JSON object as last recorded, or `None`.
+pub fn PlaneInbox::host_software_said(self : PlaneInbox) -> Option[base_codec::Json] {
+  let raw = self.host_software.lock()
+  self.host_software.unlock()
+  if raw == "" { return None }
+  match decoded(raw) {
+    Obj(fs) => Some(base_codec::json_obj(fs))
+    _ => None
+  }
+}
+
+/// Records the rig's latest network settings JSON object (`dht`, `dhtDefault`, `dhtEnvOff`) for `rig.describe` / `rig.hello` / `rig.changed`.
+pub fn PlaneInbox::set_host_network(self : PlaneInbox, network : base_codec::Json) -> Bool {
+  let raw = match network {
+    Obj(_) => base_codec::json_stringify(network)
+    _ => ""
+  }
+  let was = self.host_network.lock()
+  let changed = was != raw
+  if changed { self.host_network.set(raw) }
+  self.host_network.unlock()
+  changed
+}
+
+/// The rig's latest network settings JSON object as last recorded, or `None`.
+pub fn PlaneInbox::host_network_said(self : PlaneInbox) -> Option[base_codec::Json] {
+  let raw = self.host_network.lock()
+  self.host_network.unlock()
+  if raw == "" { return None }
+  match decoded(raw) {
+    Obj(fs) => Some(base_codec::json_obj(fs))
+    _ => None
+  }
 }
 
 // The machine as members read it, as the sampler last made it: null before its first.
@@ -185,7 +276,7 @@ pub fn PlaneInbox::host_sandboxes(self : PlaneInbox, workspace : String) -> Arra
 
 fn PlaneInbox::add_host_description(self : PlaneInbox, fields : Array[(String,base_codec::Json)], workspace : String) -> Unit {
   let snapshot = self.host_snapshot()
-  base_codec::json_obj_set(fields,"load",base_codec::json_get(snapshot,"load").unwrap_or(load_pending()))
+  base_codec::json_obj_set(fields,"load",self.with_live_relay(base_codec::json_get(snapshot,"load").unwrap_or(load_pending())))
   base_codec::json_obj_set(fields,"acceptAutoChats",base_codec::json_bool(base_codec::json_get(snapshot,"acceptAutoChats") is Some(Bool(true))))
   if base_codec::json_get(snapshot,"diskLow") is Some(Bool(true)) { base_codec::json_obj_set(fields,"diskLow",base_codec::json_bool(true)) }
   match base_codec::json_get(snapshot,"sandboxes") {
@@ -206,12 +297,16 @@ fn PlaneInbox::add_host_description(self : PlaneInbox, fields : Array[(String,ba
     Obj(sched) => base_codec::json_obj_set(fields,"scheduling",base_codec::json_obj(sched))
     _ => ()
   }
+  match self.host_runtimes_in(workspace) {
+    Some(rts) => base_codec::json_obj_set(fields,"runtimes",rts)
+    None => ()
+  }
 }
 
 pub fn described_station(row : base_codec::Json, answer : base_codec::Json) -> base_codec::Json {
   match row {
     Obj(fields) => {
-      for key in ["protocol","version","os","arch","tasks","sessions","messages","reads","files","chats","acceptAutoChats","sync","smallTasks","fileChunkBytes","maxFileBytes","diskLow","load","sandboxes","rescueId","rescueBindSig","rescueDirectAddrs","rescueDirectExpiryMs","scheduling","pressure"] {
+      for key in ["protocol","version","os","arch","tasks","sessions","messages","reads","files","chats","acceptAutoChats","shareSelector","sync","smallTasks","fileChunkBytes","maxFileBytes","diskLow","load","sandboxes","rescueId","rescueBindSig","rescueDirectAddrs","rescueDirectExpiryMs","scheduling","pressure","runtimes"] {
         match base_codec::json_get(answer,key) { Some(v) => base_codec::json_obj_set(fields,key,v); None => () }
       }
       row

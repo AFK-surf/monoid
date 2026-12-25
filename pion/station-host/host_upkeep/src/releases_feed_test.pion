@@ -1,0 +1,132 @@
+import "base_codec"
+import "host_runtime"
+import "nodepath"
+import "station_common"
+import "station_sys"
+
+// What a feed that was not read says to the log (`feed_coded`'s fields), against a loopback server.
+
+extern "C" fn upkeep_copy_error(why : Ptr, out : Ptr, cap : Int) -> Unit
+
+let FEED_FAILED : String = "release download failed or did not match its signed size and SHA-256"
+
+fn feed_failure(w : World, authority : String, timeout_ms : Int) -> (Option[base_codec::Json], base_codec::Json) {
+  let source = ReleaseSource::{ origin: "http://" + authority, channel: "stable", platform: "linux-x64", trusted: Map::new(), entry: Ok(None) }
+  match source.feed_coded(w, host_runtime::CancelToken::new(), timeout_ms=timeout_ms) {
+    Ok(_) => panic("the feed was read")
+    Err((text, code, fields)) => {
+      debug_assert(text == FEED_FAILED, "the error's words stay: " + text)
+      (code, base_codec::json_obj(fields))
+    }
+  }
+}
+
+fn feed_code(code : Option[base_codec::Json]) -> String {
+  match code { Some(c) => base_codec::json_stringify(c); None => "" }
+}
+
+fn copied_error(why : String, cap : Int) -> String {
+  let out = ptr_alloc(cap.to_int64() + 1L)
+  // (a byte past the buffer, which stays as it was)
+  ptr_write_u8(out, cap.to_int64(), 0x7E)
+  upkeep_copy_error(why.as_cstr(), out, cap)
+  let mut n = 0
+  while n < cap && ptr_read_u8(out, n.to_int64()) != 0 { n += 1 }
+  debug_assert(n < cap, "NUL within the buffer")
+  debug_assert(ptr_read_u8(out, cap.to_int64()) == 0x7E, "nothing written past the buffer")
+  let text = bytes_from_ptr(out, n).to_string()
+  ptr_free(out)
+  text
+}
+
+test "a feed answered 404 says its status and no cause" (w : World) {
+  station_sys::set_world(w)
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen")
+  let port = tcp_local_port(w, lfd)
+  scope(w, fn(s) {
+    spawn(s, fn() -> Unit {
+      let cfd = tcp_accept(w, lfd)
+      if cfd >= 0 {
+        let _ = tcp_read(w, cfd, 4096)
+        let _ = tcp_write(w, cfd, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        let _ = tcp_close(w, cfd)
+      }
+    })
+    let (code, fields) = feed_failure(w, "127.0.0.1:" + port.to_string(), 15000)
+    debug_assert(base_codec::json_stringify(fields) == "{\"status\":404}", base_codec::json_stringify(fields))
+    debug_assert(feed_code(code).contains("update.feedStatus"), feed_code(code))
+  })
+  let _ = tcp_close(w, lfd)
+}
+
+test "a refused connection says its cause, without the URL's user and password" (w : World) {
+  station_sys::set_world(w)
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen")
+  let port = tcp_local_port(w, lfd)
+  let _ = tcp_close(w, lfd)
+  let (code, fields) = feed_failure(w, "lin:hunter2@127.0.0.1:" + port.to_string(), 15000)
+  let cause = station_common::json_str_field(fields, "cause").unwrap_or("")
+  debug_assert(base_codec::json_get(fields, "status").is_none(), "no status")
+  debug_assert(cause.contains("onnection refused"), cause)
+  debug_assert(!cause.contains("lin") && !cause.contains("hunter2"), cause)
+  debug_assert(feed_code(code).contains("update.feedUnreachable"), feed_code(code))
+}
+
+test "a feed not answered in time says so" (w : World) {
+  station_sys::set_world(w)
+  // (never accepted: the system takes the connection, nobody answers it)
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen")
+  let (code, fields) = feed_failure(w, "127.0.0.1:" + tcp_local_port(w, lfd).to_string(), 200)
+  let _ = tcp_close(w, lfd)
+  let cause = station_common::json_str_field(fields, "cause").unwrap_or("")
+  debug_assert(base_codec::json_get(fields, "status").is_none(), "no status")
+  // (the host's deadline or the shell's own, whichever is seen first)
+  debug_assert(cause == "timed out" || cause.starts_with("no answer within "), cause)
+  debug_assert(feed_code(code).contains("update.feedUnreachable"), feed_code(code))
+}
+
+test "a file that cannot be made is no transport error" (w : World) {
+  station_sys::set_world(w)
+  let dir = match staging_dir(w) { Ok(d) => d; Err(e) => panic(e) }
+  let token = host_runtime::CancelToken::new()
+  let wake = host_runtime::subscribe(token)
+  let status = ptr_alloc(4L)
+  let cause = ptr_alloc(64L)
+  ptr_write_u8(cause, 0L, 0x7E)
+  let path = nodepath::join(staging_sep(), [dir, "missing", "feed.json"])
+  let rc = upkeep_download_status("http://127.0.0.1:1/".as_cstr(), path.as_cstr(), 1L, "".as_cstr(), "".as_cstr(), wake, 1000, status, cause, 64)
+  let (said, first) = (ptr_read_i32(status, 0L), ptr_read_u8(cause, 0L))
+  ptr_free(status)
+  ptr_free(cause)
+  host_runtime::unsubscribe(w, token, wake)
+  let _ = station_sys::rmdir(dir)
+  debug_assert(rc == 0 && said == 0 && first == 0, "a local failure, with neither status nor cause")
+}
+
+test "a cause is cut to its buffer at a whole character" {
+  debug_assert(copied_error("timed out", 10) == "timed out", "fits exactly")
+  debug_assert(copied_error("timed out", 9) == "timed ou", "cut")
+  debug_assert(copied_error("timed out", 1) == "", "the NUL alone")
+  debug_assert(copied_error("", 8) == "", "none")
+  // (each of the two characters is three bytes)
+  debug_assert(copied_error("超时", 7) == "超时", "whole")
+  debug_assert(copied_error("超时", 6) == "超" && copied_error("超时", 4) == "超" && copied_error("超时", 3) == "", "never half a character")
+}
+
+test "a cause keeps a URL's host and path, never its user, password, query or fragment" {
+  for c in [
+    ("error sending request for url (https://dl.example.com/a/b?X-Sig=s3cret&k=1): timed out", "error sending request for url (https://dl.example.com/a/b): timed out"),
+    ("proxy http://lin:s3cret@proxy.example.com:8080 refused", "proxy http://proxy.example.com:8080 refused"),
+    ("https://lin:p@s3cret@h.example.com/x@1#s3cret", "https://h.example.com/x@1"),
+    ("https://h.example.com?s3cret, then http://lin@g.example.com/", "https://h.example.com, then http://g.example.com/"),
+    ("dns error: no such host", "dns error: no such host"),
+  ] {
+    let got = copied_error(c.0, 512)
+    debug_assert(got == c.1, got)
+  }
+  // Cleaned before it is cut: a cut inside the password would hide the `@` it ends at.
+  debug_assert(copied_error("http://lin:s3cret@h.example.com/", 14) == "http://h.exam", "cut after")
+}

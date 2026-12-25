@@ -2,13 +2,15 @@ import "collections"
 import "sf"
 import "sfbase"
 import "signals"
+import "text"
+import "ui"
 import "view"
 
 // The desktop's asking before a message that refers to chats of the viewer's other workspaces goes (still.fail web/src/
 // OutsideShare.tsx useOutsideShare, OutsideList; ChatRef.css.ts outsideList, outsideItem, outsideCannot, refChip,
-// refChipStation): the presenters' panel, 分享对话 and what sharing does, then each chat as a reference shows (`@` and its title in
-// the accent) and whose it is, those the viewer may not share saying so; 取消, and 分享并发送 (仍然发送 with none to
-// share), Enter again saying yes. What is asked of the core and what the yes does are sfbase's (outside.mbt). What it
+// refChipStation): the presenters' panel, 分享对话 and what sharing does, then each chat as a reference shows (its
+// agents' makers' marks and its title in the accent) and whose it is, those the viewer may not share saying so; 取消,
+// and 分享并发送 (仍然发送 with none to share), Enter again saying yes. What is asked of the core and what the yes does are sfbase's (outside.mbt). What it
 // holds and its buttons are nodes of the window's tree, made once as it opens (@sf.panel_nodes).
 
 ///|
@@ -30,7 +32,7 @@ fn outside_shown(src : sfbase::Source, key : String) -> Unit {
   }
   guard asking is Some(s) && s.open.get() else { return }
   let serial = signals::ref_new(-1)
-  sf::panel_nodes(sf::t("web-main.outside.title"), fn(v, close) { outside_body(v, s, close) }, from=.Unanchored, description=sf::t("web-main.outside.lead"), foot=fn(v, _) { outside_foot(v, src, s) }, gone=fn() {
+  sf::panel_nodes(sf::t("web-main.outside.title"), fn(v, close) { outside_body(v, src, s, close) }, from=.Unanchored, description=sf::t("web-main.outside.lead"), foot=fn(v, _) { outside_foot(v, src, s) }, gone=fn() {
     if collections::ordered_map_get_mapkey(outside_up, key) == Some((serial.v, s.id)) {
       outside_up.remove(key)
       sfbase::outside_no(s)
@@ -56,7 +58,7 @@ fn outside_reset() -> Unit {
 /// the viewer may not share saying so; why sharing failed under them, while it did. Decided (shared and sent, sent as
 /// it is, 取消), it closes itself (`close`), whatever composer asked it is built again or not: a new chat's first words
 /// sent make it its chat, whose composer is another draft's, and the new chat's is not built again to take it down.
-fn outside_body(v : view::View, s : sfbase::OutsideAsk, close : () -> Unit) -> Unit {
+fn outside_body(v : view::View, src : sfbase::Source, s : sfbase::OutsideAsk, close : () -> Unit) -> Unit {
   v.reacts(fn() { !s.open.get() }, fn(closed) {
     if closed {
       close()
@@ -66,15 +68,16 @@ fn outside_body(v : view::View, s : sfbase::OutsideAsk, close : () -> Unit) -> U
     sf::style_node(list, fn() { outside_list() }, loc="src/sfpages/outside.pion@stillfail")
     // (the chats an asking is about are said before it opens, and are its own: one asked again is another asking, in
     // another panel)
-    { let it = s.chats.iter(); while true { match (it.next)() { Some(x) => {
+    { let it = signals::untracked(fn() { s.chats.iter() }); while true { match (it.next)() { Some(x) => {
       list.box(fn(item) {
         sf::style_node(item, fn() { outside_item() }, loc="src/sfpages/outside.pion@stillfail")
         // (wrapping, its lines as far apart as what is on one: an old view's flow)
         item.wraps(.Is(Some(outside_item_gap.px())), loc="src/sfpages/outside.pion@stillfail") |> ignore
         item.box(fn(chip) {
           sf::style_node(chip, fn() { outside_chip() }, in_row=true, loc="src/sfpages/outside.pion@stillfail")
-          sf::words_node(chip, fn() { "@" }, fn() { outside_hash }, loc="src/sfpages/outside.pion@stillfail") |> ignore
-          sf::words_node(chip, fn() { x.title }, fn() { outside_title }, loc="src/sfpages/outside.pion@stillfail") |> ignore
+          // (its agents' makers' marks before its title in the title's ink, as a message's mention leads with them:
+          // as known here of the chat, the still.fail mark where none is; its `@` where the host drew no mark)
+          sf::runs_node(chip, fn() { outside_chip_runs(src, x, ui::style_ink(outside_title)) }, fn() { outside_title }, loc="src/sfpages/outside.pion@stillfail") |> ignore
         }, loc="src/sfpages/outside.pion@stillfail")
         |> ignore
         item.box(fn(whose) {
@@ -103,6 +106,18 @@ fn outside_body(v : view::View, s : sfbase::OutsideAsk, close : () -> Unit) -> U
     }, loc="src/sfpages/outside.pion@stillfail")
   }, loc="src/sfpages/outside.pion@stillfail")
   |> ignore
+}
+
+///|
+/// A chat asked about (`x`) as its reference reads (outside_chip's words): the marks of who made its agents' models
+/// (sfbase::refs_live_agents_at: its row as it is now) in `accent`, then its title; its `@` a little lighter where the host drew no mark.
+fn outside_chip_runs(src : sfbase::Source, x : sfbase::OutsideRef, accent : Int64) -> Array[text::Run] {
+  let out : Array[text::Run] = []
+  if !sf::mention_lead_runs(out, "", accent, sfbase::refs_live_agents_at(src, x.station, x.id)) {
+    out.push(text::span("@", color=ui::style_ink(outside_hash)))
+  }
+  out.push(text::span(x.title))
+  out
 }
 
 ///|

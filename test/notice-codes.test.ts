@@ -79,3 +79,18 @@ test("what the table says of a key is only what a client knows", () => {
   }
   assert.deepEqual(wrong, []);
 });
+
+// A push said on a device (pion/client-core views `push_notice_body`) shows the code's words plain with the client core's
+// words for a link, an image and a file, where the cloud shows its own text plain with `cloud.notice.plain.*`: one
+// notification must read the same either way, so each language says them alike.
+test("the client core's plain words for a link, an image and a file are the cloud's", () => {
+  const wrong: string[] = [];
+  for (const lang of LANGS) {
+    for (const word of ["link", "image", "file"]) {
+      const core = part(lang, "core-views.json")[`core-views.plain.${word}`];
+      const cloud = part(lang, "cloud.json")[`cloud.notice.plain.${word}`];
+      if (core === undefined || core !== cloud) wrong.push(`${lang} ${word}: ${JSON.stringify(core)} vs cloud ${JSON.stringify(cloud)}`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+});

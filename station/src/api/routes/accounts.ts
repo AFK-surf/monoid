@@ -1,6 +1,6 @@
 // The accounts' part of the admin API (admin/mod.rs): profiles made, edited,
-// checked, signed in and deleted; allowances read and reset; sign-ins for new profiles; the automatic decisions'
-// settings. Edits answer with the overview, as the Rust station's do.
+// checked, signed in and deleted; allowances read and reset; sign-ins for new profiles; how chats are archived.
+// Edits answer with the overview, as the Rust station's do.
 import { type Request, type Answer, error, segment, ok, input, param, refusedAnswer, thrownRefusal } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { type Accounts, Refusal } from "../../accounts/index.ts";
@@ -10,8 +10,7 @@ import { PoolConfigError, PoolNotKept } from "../../share/pool.ts";
 import { type Viewer, managesStation } from "../../mesh/credential.ts";
 import { tr, type Lang } from "../../ops/i18n.ts";
 import { portableName } from "../../ops/paths.ts";
-import { savePolicy } from "../../sessions/archive-policy.ts";
-import { CodedRefusal } from "../../ops/notice-code.ts";
+import { CodedRefusal, code } from "../../ops/notice-code.ts";
 
 /// Who may share: a workspace manager.
 function manager(viewer: Viewer, lang: Lang) {
@@ -32,9 +31,6 @@ export type AccountsRouteDeps = {
   sharing?: Sharing;
   /// GET /overview's answer for the request's viewer, in its language: what edits answer with.
   overview(r: Request): Promise<unknown> | unknown;
-  /// Where a joined workspace's archive policy is kept (one each), and the review of the done
-  /// chats asked again once it changed. The home workspace's is the accounts'.
-  policies?: { store: Parameters<typeof savePolicy>[0]; review(): void };
 };
 
 
@@ -45,7 +41,7 @@ const idempotencyKey = (r: Request): string | undefined => {
 };
 
 
-export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteDeps): Route[] => {
+export const routes = ({ accounts, sharing, overview }: AccountsRouteDeps): Route[] => {
   /// Answered by the accounts, their refusals as `{error}` with their status; 503 while there are none.
   const answer = async (f: (a: Accounts) => Promise<Answer> | Answer): Promise<Answer> => {
     if (accounts === undefined) return error(503, "station starting");
@@ -57,27 +53,16 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
     }
   };
   const view = async (r: Request) => overview(r);
-  /// The archive policy of the joined workspace the viewer is in, changed by one of its owners or admins.
-  const joinedPolicy = (r: Request) => {
-    if (r.viewer.role !== "owner" && r.viewer.role !== "admin") throw new Refusal(403, tr(r.lang, "station.decisions.managersOnlyPolicy"));
-    if (policies === undefined) throw new Refusal(503, "station starting");
-    let changed: string | null;
-    try {
-      changed = savePolicy(policies.store, input(r), { kind: "person", email: r.viewer.email, name: r.viewer.name || null }, r.viewer.workspace, r.lang);
-    } catch (e) {
-      if (e instanceof Refusal) throw e;
-      throw new Refusal(400, (e as Error).message);
-    }
-    if (changed !== null) policies.review();
-  };
-  // The station's accounts are every workspace's it is in alike; the archive policy is each
-  // workspace's own.
   const route = (method: string, pattern: RegExp, handle: (r: Request, args: string[]) => Promise<Answer>): Route => ({ method, pattern, handle });
+  const refuseConsoleOnly = (lang: Lang) => {
+    if (sharing?.isConsoleOnly?.() === true) throw new Refusal(403, tr(lang, "station.refused.profile.consoleManaged"), { errorCode: code("station.refused.profile.consoleManaged") });
+  };
 
   return [
     // A profile on the machine's own login.
     route("POST", /^\/profiles\/machine$/, (r) =>
       answer(async (a) => {
+        refuseConsoleOnly(r.lang);
         const id = await a.newMachineProfile(input(r), r.viewer, r.lang);
         return ok({ id, overview: await view(r) });
       }),
@@ -85,6 +70,7 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
     // A Claude subscription made of a token `claude setup-token` made, once Anthropic takes it (accounts/claude-token.ts).
     route("POST", /^\/profiles\/claude-token$/, (r) =>
       answer(async (a) => {
+        refuseConsoleOnly(r.lang);
         const id = await a.newClaudeTokenProfile(input(r), r.viewer, r.lang);
         return ok({ id, overview: await view(r) });
       }),
@@ -92,16 +78,16 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
     // A keyed profile, made once its key works.
     route("POST", /^\/profiles$/, (r) =>
       answer(async (a) => {
+        refuseConsoleOnly(r.lang);
         const id = await a.newKeyedProfile(input(r), r.viewer, r.lang);
         return ok({ id, overview: await view(r) });
       }),
     ),
     // A sign-in that makes a profile once it succeeds.
-    route("POST", /^\/logins$/, (r) => answer(async (a) => ok(await a.newLogin(input(r), r.viewer, r.lang)))),
-    route("PUT", /^\/*automatic-decisions\/*$/, (r) =>
+    route("POST", /^\/logins$/, (r) =>
       answer(async (a) => {
-        await a.putAutomaticDecisions(input(r), r.viewer, r.lang);
-        return ok(await view(r));
+        refuseConsoleOnly(r.lang);
+        return ok(await a.newLogin(input(r), r.viewer, r.lang));
       }),
     ),
     route("PUT", /^\/*archiving\/*$/, (r) =>
@@ -122,27 +108,9 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
         return ok(await view(r));
       }),
     ),
-    route("PUT", /^\/*automatic-decisions\/+policy\/*$/, (r) =>
-      answer(async (a) => {
-        if (r.viewer.home === false) joinedPolicy(r);
-        else a.putArchivePolicy(input(r), r.viewer, r.lang);
-        return ok(await view(r));
-      }),
-    ),
-    route("POST", /^\/*automatic-decisions\/+review\/*$/, (r) =>
-      answer(async (a) => {
-        const queued = await a.reviewUndecided(r.viewer, r.lang);
-        return ok({ queued, overview: await view(r) });
-      }),
-    ),
-    route("POST", /^\/*automatic-decisions\/+refresh\/*$/, (r) =>
-      answer(async (a) => {
-        await a.refreshDecisionModels(r.viewer, r.lang);
-        return ok(await view(r));
-      }),
-    ),
     route("PUT", /^\/*profiles\/+priorities\/*$/, (r) =>
       answer(async (a) => {
+        refuseConsoleOnly(r.lang);
         await a.putPriorities(input(r).priorities, r.viewer, r.lang);
         return ok(await view(r));
       }),
@@ -166,6 +134,7 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
     ),
     route("DELETE", /^\/*profiles\/+([^/]+)\/*$/, (r, [id]) =>
       answer(async (a) => {
+        refuseConsoleOnly(r.lang);
         await a.deleteProfile(segment(id!), r.viewer, r.lang);
         return ok(await view(r));
       }),
@@ -190,6 +159,10 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
     ),
     route("POST", /^\/*profiles\/+([^/]+)\/+check(?:\/.*)?$/, (r, [id]) => answer(async (a) => ok(await a.askedCheck(segment(id!), r.lang, input(r).byPerson === true, undefined, r.viewer)))),
     route("GET", /^\/*profiles\/+([^/]+)\/+fusion(?:\/.*)?$/, (_r, [id]) => answer((a) => ok({ fusion: a.fusionView(segment(id!)) }))),
+    // Short-lived Codex access token for QCC (never exports refresh_token or id_token; allowed on console-managed/pool subscriptions).
+    route("POST", /^\/*profiles\/+([^/]+)\/+codex-token(?:\/.*)?$/, (r, [id]) =>
+      answer(async (a) => ok(await a.codexToken(segment(id!), input(r).forceRefresh === true, r.viewer))),
+    ),
     route("POST", /^\/*profiles\/+([^/]+)\/+reset-quota(?:\/.*)?$/, (r, [id]) =>
       answer(async (a) => {
         const key = idempotencyKey(r);
@@ -212,16 +185,23 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
     ),
     route("DELETE", /^\/*profiles\/+([^/]+)\/+login(?:\/.*)?$/, (r, [id]) =>
       answer((a) => {
+        refuseConsoleOnly(r.lang);
         const profile = known(a, segment(id!));
         // (the pool's console's sign-in is none of a member's: never cancelled from here)
         if (a.memberJob(profile) !== null) a.logins.cancel(profile);
         return ok({ job: a.memberJob(profile) });
       }),
     ),
-    route("POST", /^\/*profiles\/+([^/]+)\/+login(?:\/.*)?$/, (r, [id]) => answer(async (a) => ok({ job: await a.startLogin(segment(id!), r.viewer, r.lang) }))),
+    route("POST", /^\/*profiles\/+([^/]+)\/+login(?:\/.*)?$/, (r, [id]) =>
+      answer(async (a) => {
+        refuseConsoleOnly(r.lang);
+        return ok({ job: await a.startLogin(segment(id!), r.viewer, r.lang) });
+      }),
+    ),
     // Signed in anew by a token `claude setup-token` made, once Anthropic takes it (accounts/claude-token.ts).
     route("POST", /^\/*profiles\/+([^/]+)\/+login-token\/*$/, (r, [id]) =>
       answer(async (a) => {
+        refuseConsoleOnly(r.lang);
         const profile = segment(id!);
         await a.giveClaudeTokenTo(profile, input(r), r.viewer, r.lang);
         return ok({ id: profile, overview: await view(r) });
@@ -229,6 +209,7 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
     ),
     route("POST", /^\/*profiles\/+([^/]+)\/+login-code(?:\/.*)?$/, (r, [id]) =>
       answer(async (a) => {
+        refuseConsoleOnly(r.lang);
         const i = input(r);
         const code = i.code === undefined || i.code === null ? "" : typeof i.code === "string" ? i.code : JSON.stringify(i.code);
         if (a.memberJob(segment(id!)) === null) throw new Refusal(400, tr(r.lang, "station.login.notWaitingForCode"));
@@ -244,6 +225,7 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
     route("POST", /^\/*profiles\/+([^/]+)\/+share\/*$/, (r, [id]) =>
       answer(async () => {
         if (!sharing) return error(503, "station starting");
+        refuseConsoleOnly(r.lang);
         manager(r.viewer, r.lang);
         const body = input(r);
         // `among`: the stations the page chose from (a workspace's): only theirs change (share/index.ts shareProfile).
@@ -261,6 +243,7 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
     route("POST", /^\/*profiles\/+([^/]+)\/+move\/*$/, (r, [id]) =>
       answer(async () => {
         if (!sharing) return error(503, "station starting");
+        refuseConsoleOnly(r.lang);
         manager(r.viewer, r.lang);
         const to = input(r).station;
         if (typeof to !== "string" || !/^[0-9a-f]{64}$/.test(to)) throw new Refusal(400, "station must be a station id");
@@ -304,6 +287,7 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
     route("PUT", /^\/*pool\/+hosts\/*$/, (r) =>
       answer(async () => {
         if (!sharing) return error(503, "station starting");
+        refuseConsoleOnly(r.lang);
         manager(r.viewer, r.lang);
         const i = input(r);
         try {
@@ -319,6 +303,7 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
     route("DELETE", /^\/*pool\/+hosts\/+([0-9a-f]{64})\/*$/, (r, [station]) =>
       answer(async () => {
         if (!sharing) return error(503, "station starting");
+        refuseConsoleOnly(r.lang);
         manager(r.viewer, r.lang);
         try {
           return ok({ hosts: await sharing.deletePoolHost(r.viewer.workspace, station!) });
@@ -332,6 +317,7 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
     // A sign-in for a new profile: dropped, or given its code. Any other id is no route.
     route("DELETE", /^\/*logins\/+([^/]+)\/*$/, (r, [id]) =>
       answer(async (a) => {
+        refuseConsoleOnly(r.lang);
         const login = segment(id!);
         if (!a.hasPending(login) || a.memberJob(login) === null) return noRoute(r);
         // (one making its profile now ends as that does)
@@ -341,6 +327,7 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
     ),
     route("POST", /^\/*logins\/+([^/]+)\/+code(?:\/.*)?$/, (r, [id]) =>
       answer(async (a) => {
+        refuseConsoleOnly(r.lang);
         const login = segment(id!);
         if (!a.hasPending(login) || a.memberJob(login) === null) return noRoute(r);
         const i = input(r);

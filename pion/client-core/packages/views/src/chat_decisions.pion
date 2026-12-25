@@ -15,7 +15,7 @@ fn live_ask(s : base_codec::Json) -> Option[String] {
     Some(v) => return Some("vault " + v)
     None => ()
   }
-  for pair in [("passwordAsk", "request", "password "), ("signinAsk", "id", "signin "), ("phoneAsk", "request", "phone "), ("rigAsk", "request", "rig "), ("pluginAsk", "request", "plugin ")] {
+  for pair in [("passwordAsk", "request", "password "), ("signinAsk", "id", "signin "), ("phoneAsk", "request", "phone "), ("rigAsk", "request", "rig "), ("pluginAsk", "request", "plugin "), ("enrollAsk", "request", "enroll "), ("folderOrganizeAsk", "request", "folderOrganize ")] {
     match base_codec::json_get(s, pair.0) {
       Some(base_codec::Json::Obj(_)) => {
         let ask = base_codec::json_get(s, pair.0).unwrap_or(base_codec::Json::Null)
@@ -27,11 +27,68 @@ fn live_ask(s : base_codec::Json) -> Option[String] {
   None
 }
 
-let LIVE_ASK_FIELDS : Array[String] = ["login", "station", "vault", "vaultAsk", "passwordAsk", "signinAsk", "phoneAsk", "rigAsk", "pluginAsk"]
+let LIVE_ASK_FIELDS : Array[String] = ["login", "station", "vault", "vaultAsk", "passwordAsk", "signinAsk", "phoneAsk", "rigAsk", "pluginAsk", "enrollAsk", "folderOrganizeAsk"]
+
+let SYSTEM_ASKS : Array[(String, String, String, String)] = [
+  ("vault", "vaultAsk", "request", "vault:"),
+  ("adb", "phoneAsk", "request", "phone:"),
+  ("rig", "rigAsk", "request", "rig:"),
+  ("password", "passwordAsk", "request", "password:"),
+  ("signin", "signinAsk", "id", "signin:"),
+  ("plugin", "pluginAsk", "request", "plugin:"),
+  ("enroll", "enrollAsk", "request", "enroll:"),
+  ("folderOrganize", "folderOrganizeAsk", "request", "folderOrganize:"),
+]
+
+fn card_ask_key(card : base_codec::Json) -> Option[String] {
+  for spec in SYSTEM_ASKS {
+    if spec.0 == "vault" {
+      if let Some(id) = card_vault_request_id(card) { return Some("vault:" + id) }
+    } else if let Some(id) = vc_trimmed(vc_get(base_codec::json_get(card, spec.0), spec.2)) {
+      return Some(spec.3 + id)
+    }
+    if let Some(id) = vc_trimmed(vc_get(base_codec::json_get(card, spec.1), spec.2)) { return Some(spec.3 + id) }
+  }
+  None
+}
+
+// The sign-in may still need a password saved even after the browser is done (sfpages signin_over).
+fn ask_over(field : String, ask : base_codec::Json) -> Bool {
+  let status = j_str(ask, "status")
+  if field != "signin" { return status != "" && status != "pending" }
+  match status {
+    "denied" | "withdrawn" | "expired" | "ended" => true
+    "done" => j_str(ask, "save") == "" || j_str(ask, "kept") != ""
+    _ => false
+  }
+}
+
+pub fn shown_card_settled(s : base_codec::Json) -> Bool {
+  for spec in SYSTEM_ASKS {
+    if let Some(ask) = base_codec::json_get(s, spec.1) { return ask_over(spec.0, ask) }
+  }
+  false
+}
+
+pub fn settled_edit_outcome(card : base_codec::Json) -> Option[(String, Bool)] {
+  for spec in SYSTEM_ASKS {
+    if let Some(outcome) = vc_get(base_codec::json_get(card, spec.0), "outcome") {
+      if !ask_over(spec.0, outcome) { continue }
+      if let Some(id) = vc_trimmed(vc_get(base_codec::json_get(card, spec.0), spec.2)) {
+        let status = j_str(outcome, "status")
+        let answered = status == "granted" || (status == "denied" && j_str(outcome, "why") == "") ||
+        status == "approved" || status == "rejected" ||
+        (spec.0 == "signin" && status == "done")
+        return Some((spec.3 + id, answered))
+      }
+    }
+  }
+  None
+}
 
 /// Whether a shown card (`project_card`, `decisions.ts` `cardShown`) is a system card: never settled by a person's
 /// message (`decisions.ts` `system`, `is_system_card`).
-fn is_shown_system_card(s : base_codec::Json) -> Bool {
+pub fn is_shown_system_card(s : base_codec::Json) -> Bool {
   j_str(s, "type") == "login" ||
   j_opt_str(s, "vault").is_some() ||
   j_is_obj(base_codec::json_get(s, "vaultAsk")) ||
@@ -39,7 +96,136 @@ fn is_shown_system_card(s : base_codec::Json) -> Bool {
   j_is_obj(base_codec::json_get(s, "signinAsk")) ||
   j_is_obj(base_codec::json_get(s, "phoneAsk")) ||
   j_is_obj(base_codec::json_get(s, "rigAsk")) ||
-  j_is_obj(base_codec::json_get(s, "pluginAsk"))
+  j_is_obj(base_codec::json_get(s, "pluginAsk")) ||
+  j_is_obj(base_codec::json_get(s, "enrollAsk")) ||
+  j_is_obj(base_codec::json_get(s, "folderOrganizeAsk"))
+}
+
+/// Whether `m` is a standalone system approval card posted by an agent (rendered in place of prose, not attached under
+/// a prose reply like `options`/`text`/`login`).
+pub fn is_standalone_approval_card(m : base_codec::Json) -> Bool {
+  let mut got_author_kind : Option[base_codec::Json] = None
+  let mut got_system : Option[base_codec::Json] = None
+  let mut got_card : Option[base_codec::Json] = None
+  if m is base_codec::Json::Obj(fields) {
+    for pair in fields {
+      match pair.0 {
+        "authorKind" => if got_author_kind.is_none() { got_author_kind = Some(pair.1) }
+        "system" => if got_system.is_none() { got_system = Some(pair.1) }
+        "card" => if got_card.is_none() { got_card = Some(pair.1) }
+        _ => ()
+      }
+    }
+  }
+  let agent = got_author_kind is Some(base_codec::Json::Str("agent"))
+  if !agent || got_system is Some(base_codec::Json::Bool(true)) {
+    return false
+  }
+  match got_card {
+    Some(card) => {
+      for spec in SYSTEM_ASKS {
+        if j_is_obj(base_codec::json_get(card, spec.1)) {
+          return true
+        }
+      }
+      false
+    }
+    None => false
+  }
+}
+
+/// Whether a raw `edit` entry moves any system approval card out of its pending state (including `signin`'s first
+/// `done` transition, which already wakes the agent before saving to the vault).
+fn edit_settles_system_ask(raw : base_codec::Json) -> Bool {
+  match base_codec::json_get(raw, "card") {
+    Some(card) => {
+      for spec in SYSTEM_ASKS {
+        if let Some(outcome) = vc_get(base_codec::json_get(card, spec.0), "outcome") {
+          let status = j_str(outcome, "status")
+          if status != "" && status != "pending" {
+            return true
+          }
+        }
+      }
+      false
+    }
+    None => false
+  }
+}
+
+/// Places standalone system approval cards after the same-agent prose reply posted in the same turn (before the card
+/// was settled), matching `options`/`text`/`login` cards and external IM order. Cards already settled before the
+/// following reply stay ahead of it; a pending card pairs only with the single immediately following prose reply.
+fn place_approval_cards_after_reply(messages : Array[base_codec::Json], settled_at : Map[Int, Int]) -> Array[base_codec::Json] {
+  let n = messages.length()
+  let mut has_standalone = false
+  for m in messages {
+    if is_standalone_approval_card(m) {
+      has_standalone = true
+      break
+    }
+  }
+  if !has_standalone {
+    return messages
+  }
+  let out : Array[base_codec::Json] = []
+  let mut i = 0
+  while i < n {
+    if !is_standalone_approval_card(messages[i]) {
+      out.push(messages[i])
+      i += 1
+      continue
+    }
+    let author = j_str(messages[i], "author")
+    if author == "" {
+      out.push(messages[i])
+      i += 1
+      continue
+    }
+    let mut j = i + 1
+    while j < n && is_standalone_approval_card(messages[j]) && j_str(messages[j], "author") == author {
+      j += 1
+    }
+    let followed_by_prose = j < n &&
+    j_str(messages[j], "authorKind") == "agent" &&
+    !j_bool(messages[j], "system") &&
+    j_str(messages[j], "author") == author &&
+    !is_standalone_approval_card(messages[j]) &&
+    base_codec::json_get(messages[j], "notice").is_none()
+    if !followed_by_prose {
+      for k in i..<j {
+        out.push(messages[k])
+      }
+      i = j
+      continue
+    }
+    let prose = messages[j]
+    let prose_seq = j_opt_int(prose, "seq").unwrap_or(0)
+    let before : Array[base_codec::Json] = []
+    let after : Array[base_codec::Json] = []
+    for k in i..<j {
+      let c = messages[k]
+      let c_seq = j_opt_int(c, "seq").unwrap_or(0)
+      let pending_at_prose = match settled_at.get(c_seq) {
+        Some(edit_seq) => prose_seq < edit_seq
+        None => !shown_card_settled(base_codec::json_get(c, "card").unwrap_or(base_codec::Json::Null))
+      }
+      if pending_at_prose {
+        after.push(c)
+      } else {
+        before.push(c)
+      }
+    }
+    for c in before {
+      out.push(c)
+    }
+    out.push(prose)
+    for c in after {
+      out.push(c)
+    }
+    i = j + 1
+  }
+  out
 }
 
 /// Parses a quoted reply to a multi-select options card against `options` (in card order), 1:1 with `decisions.ts`
@@ -102,16 +288,99 @@ fn match_multi_answer(options : Array[base_codec::Json], said : String) -> Optio
   Some(out)
 }
 
+/// Builds the resolved `decision` object for a card answered by `answer` (`cards_in_messages` `!waiting` branch).
+pub fn resolve_card_decision_from_answer(
+  card : base_codec::Json,
+  card_ts : String,
+  answer : base_codec::Json,
+  lang : String,
+) -> base_codec::Json {
+  let options = j_arr(card, "options")
+  let decision : Array[(String, base_codec::Json)] = [("resolved", base_codec::json_bool(true))]
+  let name = if j_bool(answer, "mine") {
+    i18n::tr(lang, "core-logic.decisions.you")
+  } else {
+    j_str(base_codec::json_get(answer, "by").unwrap_or(base_codec::Json::Null), "name")
+  }
+  let mut quoted = false
+  for q in j_arr(answer, "quotes") {
+    match j_opt_str(q, "ts") {
+      Some(qt) => if card_ts.length() > 0 && qt == card_ts { quoted = true }
+      None => ()
+    }
+  }
+  let said = j_str(answer, "text").trim()
+  if j_bool(card, "multiple") {
+    let matched = if quoted { match_multi_answer(options, said) } else { None }
+    match matched {
+      Some(list) if list.length() == 1 => {
+        let c = list[0]
+        decision.push(("chosen", base_codec::json_str(c)))
+        decision.push(("chosenOptions", base_codec::json_arr([base_codec::json_str(c)])))
+        decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.chose", [("name", name), ("label", c)]))))
+      }
+      Some(list) if list.length() >= 2 => {
+        let arr_json : Array[base_codec::Json] = []
+        for item in list {
+          arr_json.push(base_codec::json_str(item))
+        }
+        decision.push(("chosenOptions", base_codec::json_arr(arr_json)))
+        decision.push(
+          (
+            "text",
+            base_codec::json_str(
+              i18n::tr(
+                lang,
+                "core-logic.decisions.choseMany",
+                [
+                  ("name", name),
+                  ("first", list[0]),
+                  ("count", list.length().to_string()),
+                  ("rest", (list.length() - 1).to_string()),
+                ],
+              ),
+            ),
+          ),
+        )
+      }
+      _ => decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.replied", [("name", name)]))))
+    }
+  } else {
+    let mut chosen : Option[String] = None
+    if quoted {
+      for o in options {
+        match j_opt_str(o, "label") {
+          Some(l) => if l == said {
+            chosen = Some(l)
+            break
+          }
+          None => ()
+        }
+      }
+    }
+    match chosen {
+      Some(c) => {
+        decision.push(("chosen", base_codec::json_str(c)))
+        decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.chose", [("name", name), ("label", c)]))))
+      }
+      None => decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.replied", [("name", name)]))))
+    }
+  }
+  base_codec::json_obj(decision)
+}
+
 /// `inMessages`: each message's card (`card`, as shown) and how it stands (`decision`). `pending`: the card the chat's
 /// row waits on and whether it was let go, `None` where the row is not known, `Some(None)` where none waits. `sending`:
 /// what the viewer sent that has not come back as its entries yet (not failed): it answers the last conversational card
-/// at once, never a system card.
+/// at once, never a system card; `sending_raw`, each as its outbox keeps it where known, only a card it was sent after
+/// (`outbox_answers`), never one its station put after it.
 fn cards_in_messages(
   messages : Array[base_codec::Json],
   pending : Option[Option[(Int, Bool)]],
   sending : Array[base_codec::Json],
   lang : String,
   pending_system : Bool = false,
+  sending_raw : Array[base_codec::Json] = [],
 ) -> Unit {
   let cards : Array[Int] = []
   for i in 0..<messages.length() {
@@ -148,106 +417,54 @@ fn cards_in_messages(
         break
       }
     }
-    if answer.is_none() && !replaced && sending.length() > 0 {
-      answer = Some(cl_with(cl_with(sending[0], "authorKind", base_codec::json_str("person")), "mine", base_codec::json_bool(true)))
+    // (what was sent here that answers it, of what is on its way)
+    let mut sent : Option[base_codec::Json] = None
+    for k in 0..<sending.length() {
+      if k >= sending_raw.length() || outbox_answers(sending_raw[k], seq, ts) {
+        sent = Some(sending[k])
+        break
+      }
+    }
+    if answer.is_none() && !replaced {
+      match sent {
+        Some(o) => answer = Some(cl_with(cl_with(o, "authorKind", base_codec::json_str("person")), "mine", base_codec::json_bool(true)))
+        None => ()
+      }
     }
     let (waiting, dismissed) = match pending {
+      _ if shown_card_settled(s) => (false, false)
       None => (answer.is_none() && !replaced, false)
       Some(None) => (false, false)
       Some(Some((p, let_go))) => {
         // (an answer from here on its way settles a conversational card at once, as when the row is not known; a
         // system card is never settled by words sent here)
-        let sent_here = !replaced && sending.length() > 0 && answer.is_some() && !(pending_system && p == seq) && !is_shown_system_card(s)
+        let sent_here = !replaced && sent.is_some() && answer.is_some() && !(pending_system && p == seq) && !is_shown_system_card(s)
         (p == seq && !sent_here, p == seq && let_go && !sent_here)
       }
     }
-    let decision : Array[(String, base_codec::Json)] = [("resolved", base_codec::json_bool(!waiting))]
-    if dismissed {
-      decision.push(("dismissed", base_codec::json_bool(true)))
-      decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.dismissed"))))
-    }
-    if !waiting {
+    let decision_obj = if !waiting {
       match answer {
-        Some(a) => {
-          let name = if j_bool(a, "mine") {
-            i18n::tr(lang, "core-logic.decisions.you")
-          } else {
-            j_str(base_codec::json_get(a, "by").unwrap_or(base_codec::Json::Null), "name")
+        Some(a) => resolve_card_decision_from_answer(s, ts, a, lang)
+        None => {
+          let decision : Array[(String, base_codec::Json)] = [("resolved", base_codec::json_bool(true))]
+          if replaced {
+            decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.replaced"))))
           }
-          let mut quoted = false
-          for q in j_arr(a, "quotes") {
-            match j_opt_str(q, "ts") {
-              Some(qt) => if ts.length() > 0 && qt == ts { quoted = true }
-              None => ()
-            }
-          }
-          let said = j_str(a, "text").trim()
-          if j_bool(s, "multiple") {
-            let matched = if quoted { match_multi_answer(options, said) } else { None }
-            match matched {
-              Some(list) if list.length() == 1 => {
-                let c = list[0]
-                decision.push(("chosen", base_codec::json_str(c)))
-                decision.push(("chosenOptions", base_codec::json_arr([base_codec::json_str(c)])))
-                decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.chose", [("name", name), ("label", c)]))))
-              }
-              Some(list) if list.length() >= 2 => {
-                let arr_json : Array[base_codec::Json] = []
-                for item in list {
-                  arr_json.push(base_codec::json_str(item))
-                }
-                decision.push(("chosenOptions", base_codec::json_arr(arr_json)))
-                decision.push(
-                  (
-                    "text",
-                    base_codec::json_str(
-                      i18n::tr(
-                        lang,
-                        "core-logic.decisions.choseMany",
-                        [
-                          ("name", name),
-                          ("first", list[0]),
-                          ("count", list.length().to_string()),
-                          ("rest", (list.length() - 1).to_string()),
-                        ],
-                      ),
-                    ),
-                  ),
-                )
-              }
-              _ => decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.replied", [("name", name)]))))
-            }
-          } else {
-            let mut chosen : Option[String] = None
-            if quoted {
-              for o in options {
-                match j_opt_str(o, "label") {
-                  Some(l) => if l == said {
-                    chosen = Some(l)
-                    break
-                  }
-                  None => ()
-                }
-              }
-            }
-            match chosen {
-              Some(c) => {
-                decision.push(("chosen", base_codec::json_str(c)))
-                decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.chose", [("name", name), ("label", c)]))))
-              }
-              None => decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.replied", [("name", name)]))))
-            }
-          }
-        }
-        None => if replaced {
-          decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.replaced"))))
+          base_codec::json_obj(decision)
         }
       }
+    } else {
+      let decision : Array[(String, base_codec::Json)] = [("resolved", base_codec::json_bool(false))]
+      if dismissed {
+        decision.push(("dismissed", base_codec::json_bool(true)))
+        decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.dismissed"))))
+      }
+      base_codec::json_obj(decision)
     }
     let mut out = cl_without(m, ["options"])
     if j_str(s, "type") == "options" { out = cl_with(out, "options", base_codec::json_arr(options)) }
     out = cl_with(out, "card", s)
-    messages[i] = cl_with(out, "decision", base_codec::json_obj(decision))
+    messages[i] = cl_with(out, "decision", decision_obj)
   }
 }
 

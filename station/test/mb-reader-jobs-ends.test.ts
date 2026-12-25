@@ -13,11 +13,12 @@ import { Readers } from "../src/read/pool.ts";
 import { JOB_NOTICES_BATCH, PUSH_NOTICES_LIMIT, readJobsEnds } from "../src/store/job-ends.ts";
 import { Store } from "../src/store/store.ts";
 import { REFERENCE, readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const mb = pionBinary();
 const pion = pionBinary();
 
-test("the readers read the jobs' ends as the store does, from job_ends once it holds every job and from jobs before", { skip: mb === null ? "the reader is not built here" : false }, async () => {
+test("the readers read the jobs' ends as the store does, from job_ends once it holds every job and from jobs before", { skip: readerSkip(mb, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-jobs-ends-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const T = 1_795_580_000_000;
@@ -63,6 +64,7 @@ test("the readers read the jobs' ends as the store does, from job_ends once it h
       ended: { state: "exited", endedAt: T }, failed: { state: "failed", endedAt: T + 1 },
       running: { state: "running", endedAt: null }, remote_task: { state: "exited", endedAt: null },
     });
+    assert.deepEqual(Object.keys(JSON.parse(copied[4]!)), ["running", "ended"], "first occurrence in request order");
     assert.equal(copied[3], "{}", "an id the store has not is left out");
     for (const [name, readers] of engines) assert.deepEqual(await read(readers), copied, `${name}, job_ends complete`);
     assert.deepEqual(await engines[0]![1].jobsEnds(["ended"]), { ended: { state: "exited", endedAt: T } });

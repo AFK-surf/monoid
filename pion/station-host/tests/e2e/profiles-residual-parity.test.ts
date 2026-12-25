@@ -4,7 +4,7 @@
 // - Strict read-only (403), non-manager (403), and cross-workspace isolation
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -19,6 +19,48 @@ const baseProfile = { id: "p", name: "p", runtime: "claude", home: "homes/p", ac
 const subProfile = { id: "subp", name: "Sub", runtime: "claude", home: "homes/subp", access: { kind: "subscription" }, models: ["claude-opus-5-5"] };
 const w1OnlyProfile = { id: "w1only", name: "W1Only", runtime: "claude", home: "homes/w1only", withheld: ["w2"], access: { kind: "anthropic-api", key: "sk-ant-w1-secret-never-leak" }, models: ["claude-opus-5-5"] };
 
+/// `binOf`'s commands, its `claude auth login` one that spawns an intermediate shell that forks a grandchild deaf to
+/// HUP/TERM and exits so the grandchild is reparented while staying in the same process group, then writes both pids
+/// atomically to `$FAKE_OUT/login-pids` only after the trap is armed.
+function signInWithChild(): string {
+  const path = binOf("a-reply");
+  renameSync(join(path, "claude"), join(path, "claude-real"));
+  writeFileSync(join(path, "claude"), `#!/bin/sh
+if [ "$1" = "__grandchild" ]; then
+  trap "" HUP TERM
+  printf '%s %s\\n' "$2" "$$" > "$3.tmp"
+  mv "$3.tmp" "$3"
+  exec /bin/sleep 600
+fi
+if [ "$1" = "auth" ] && [ "$2" = "status" ]; then echo '{"loggedIn":false}'; exit 1; fi
+if [ "$1" = "auth" ]; then
+  sh -c '"$1" __grandchild "$2" "$3" </dev/null >/dev/null 2>&1 &' sh "$0" "$$" "$FAKE_OUT/login-pids"
+  echo "If the browser didn't open, visit: https://claude.com/cai/oauth/authorize?code=true&client_id=x&state=y"
+  printf "Paste code here if prompted > "
+  read code
+  exit 1
+fi
+exec "$(dirname "$0")/claude-real" "$@"
+`);
+  chmodSync(join(path, "claude"), 0o755);
+  return path;
+}
+
+const procStat = (pid: number): { ppid: number; pgid: number } | null => {
+  if (process.platform !== "linux") return null;
+  try {
+    const raw = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const rest = raw.slice(raw.lastIndexOf(")") + 2).split(" ");
+    return { ppid: Number(rest[1]), pgid: Number(rest[2]) };
+  } catch {
+    return null;
+  }
+};
+
+const alive = (pid: number) => {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+};
+
 test("Slice 2 parity: 11 /profiles/* member routes and 6 residual member routes with strict permissions", { skip, timeout: 120_000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({ language: "en", profiles: [baseProfile, subProfile, w1OnlyProfile], connects: [] });
@@ -30,7 +72,9 @@ test("Slice 2 parity: 11 /profiles/* member routes and 6 residual member routes 
     join(a.data, "mesh", "cloud.json"),
     JSON.stringify({ origin: p.origin, station: a.id, relay_url: "", relay_urls: [], revocations: [], workspace: "w1", workspace_name: "Team", name: "a", peers, grant_keys: grantKeys, joined }),
   );
-  const sa = await launch(a.data, a.app, { PATH: binOf("a-reply"), FAKE_OUT: fresh("out-s2"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+  const out = fresh("out-s2");
+  let loginPids: number[] = [];
+  const sa = await launch(a.data, a.app, { PATH: signInWithChild(), FAKE_OUT: out, FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const bind = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   const [epOwner, epMember, epViewer, epW2] = [await bind(), await bind(), await bind(), await bind()];
@@ -127,6 +171,25 @@ test("Slice 2 parity: 11 /profiles/* member routes and 6 residual member routes 
     const loginGetActive = await call(owner, "GET", "/profiles/subp/login");
     assert.equal(loginGetActive.status, 200, loginGetActive.body);
     assert.ok(loginGetActive.json.job && loginGetActive.json.job.runtime === "claude", `expected active login job: ${loginGetActive.body}`);
+    loginPids = await given("the sign-in and its reparented grandchild", () => {
+      const pids = readFileSync(join(out, "login-pids"), "utf8").trim().split(" ").map(Number);
+      if (pids.length !== 2 || !pids.every((pid) => Number.isInteger(pid) && pid > 1) || pids[0] === pids[1]) return null;
+      const g = procStat(pids[1]!);
+      if (g && g.ppid === pids[0]) return null;
+      return pids;
+    }, detail);
+    await given("the sign-in reached needs_code after reaping intermediate shell", async () => {
+      const r = await call(owner, "GET", "/profiles/subp/login");
+      return r.status === 200 && r.json?.job?.state === "needs_code" ? true : null;
+    }, detail);
+    assert.deepEqual(loginPids.map(alive), [true, true], "the sign-in and its reparented grandchild run");
+    if (process.platform === "linux") {
+      const pStat = procStat(loginPids[0]!);
+      const gStat = procStat(loginPids[1]!);
+      assert.ok(pStat && gStat, `expected /proc stat for ${loginPids}`);
+      assert.notEqual(gStat.ppid, loginPids[0], "grandchild must be reparented so only process-group kill reaches it");
+      assert.equal(gStat.pgid, pStat.pgid, "reparented grandchild must stay in the sign-in process group");
+    }
     // Read-only viewer and cross-workspace w2Owner must NOT see or mutate the active login job!
     assert.equal((await call(viewer, "GET", "/profiles/subp/login")).json.job, null, "read-only viewer must not see active login");
     assert.equal((await call(w2Owner, "GET", "/profiles/subp/login")).json.job, null, "cross-workspace viewer must not see w1 login");
@@ -138,6 +201,8 @@ test("Slice 2 parity: 11 /profiles/* member routes and 6 residual member routes 
     const loginAfterDel = await call(owner, "GET", "/profiles/subp/login");
     assert.equal(loginAfterDel.status, 200, loginAfterDel.body);
     assert.equal(loginAfterDel.json.job, null, `expected cancelled login job to be null: ${loginAfterDel.body}`);
+    // Cancelled, the whole sign-in is gone: the command and what it started.
+    await given("no process of the cancelled sign-in left", () => !loginPids.some(alive), () => `${loginPids.map(alive)}\n${detail()}`);
 
     assert.equal((await call(member, "POST", `/profiles/${pid}/move`, { station: a.id })).status, 403, "non-manager move 403");
     assert.equal((await call(owner, "POST", `/profiles/${pid}/move`, { station: "not-hex" })).status, 400);
@@ -182,13 +247,13 @@ test("Slice 2 parity: 11 /profiles/* member routes and 6 residual member routes 
 
     assert.equal((await call(viewer, "POST", "/station/restart")).status, 403, "viewer restart 403");
     assert.equal((await call(member, "POST", "/station/restart")).status, 403, "member restart 403");
-    assert.equal((await call(w2Owner, "POST", "/station/restart")).status, 403, "joined ws owner restart 403");
-    assert.equal((await call(owner, "POST", "/station/restart")).status, 202, "home owner restart via production launcher control_fd returns 202");
+    assert.equal((await call(w2Owner, "POST", "/station/restart")).status, 202, "a joined workspace's owner restarts it through the launcher's control_fd");
 
     assert.equal((await call(viewer, "POST", "/station/cloud-origin", { origin: "https://app.monoid.build" })).status, 403);
-    assert.equal((await call(w2Owner, "POST", "/station/cloud-origin", { origin: "https://app.monoid.build" })).status, 403);
+    assert.equal((await call(w2Owner, "POST", "/station/cloud-origin", { origin: "https://evil.example" })).status, 400, "a joined workspace's owner passes the gate");
     assert.equal((await call(owner, "POST", "/station/cloud-origin", { origin: "https://evil.example" })).status, 400);
   } finally {
+    for (const pid of loginPids.filter(alive)) process.kill(pid, "SIGKILL");
     await epOwner.close().catch(() => {});
     await epMember.close().catch(() => {});
     await epViewer.close().catch(() => {});

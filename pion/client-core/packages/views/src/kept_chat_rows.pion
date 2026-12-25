@@ -2,8 +2,8 @@ import "base_codec"
 import "sql"
 import "store"
 
-// A key describes the non-record inputs of build_listed_chat. Local drafts and
-// pending overlays bypass the kept row. A record write drops it in SQLite.
+// A key describes the non-record inputs of build_listed_chat. Changing overlays
+// bypass the kept row. A record write drops it in SQLite.
 fn RowsMemo::listed_key_prefix(self : RowsMemo, st : StationBrief, marks : ViewerMarks, multi : Bool, lang : String, archive_hint : String, fails_gone : Array[String] = []) -> String {
   self.listed_prefix_builds += 1
   let selves : Array[base_codec::Json] = []
@@ -33,40 +33,227 @@ fn RowsMemo::listed_key_prefix(self : RowsMemo, st : StationBrief, marks : Viewe
   store::LISTED_CHAT_KEY_PREFIX + lang + "/" + encoded.slice(0, encoded.length() - 1)
 }
 
-fn listed_key(prefix : String, wr : store::ChatWindowRow, thread : Option[Int], marks : ViewerMarks) -> String {
-  let inputs : Array[(String, base_codec::Json)] = []
-  push_opt_int64(inputs,"pin",marks.pins.get(wr.station + ":" + wr.id))
-  match thread {
-    Some(th) => {
-      let tk = wr.station + ":" + th.to_string()
-      inputs.push(("thread",base_codec::json_int(th)))
-      match marks.reads.get(tk) { Some(n) => inputs.push(("read",base_codec::json_int(n))); None => () }
-      if marks.hidden.contains(tk) { inputs.push(("hidden",base_codec::json_bool(true))) }
-      if marks.quoted_threads.contains(tk) { inputs.push(("quoted",base_codec::json_bool(true))) }
-      if marks.kept.contains(tk) { inputs.push(("kept",base_codec::json_bool(true))) }
+/// The key of a kept row: `prefix` (its station's) and what the viewer's marks say of this chat beyond its record.
+/// The marks are in memory alone, none of a station not heard in this run. So a pin that the record's own column says
+/// too is not in the key: with it, each start would make every pinned row again.
+fn listed_key(prefix : String, wr : store::ChatWindowRow, thread : Option[Int], marks : ViewerMarks, db_unread : Option[Int]) -> String {
+  let mark = if marks.pins.length() > 0 { marks.pins.get(wr.station + ":" + wr.id) } else { None }
+  let pin = if mark == wr.pinned_at { None } else { mark }
+  if pin.is_none() && thread.is_none() { return prefix + "}" }
+  let sb = StringBuilder::new()
+  sb.write_string(prefix)
+  match pin {
+    Some(p) => {
+      sb.write_string(",\"pin\":")
+      sb.write_string(p.to_string())
     }
     None => ()
   }
-  if inputs.length() == 0 { return prefix + "}" }
-  let suffix = base_codec::json_stringify(base_codec::json_obj(inputs))
-  prefix + "," + suffix.slice(1, suffix.length())
+  match thread {
+    Some(th) => {
+      sb.write_string(",\"thread\":")
+      sb.write_string(th.to_string())
+      let check_read = db_unread.is_none() && marks.reads.length() > 0
+      let check_hidden = marks.hidden.length() > 0
+      if check_read || check_hidden {
+        let tk = wr.station + ":" + th.to_string()
+        if check_read {
+          match marks.reads.get(tk) {
+            Some(n) => {
+              sb.write_string(",\"read\":")
+              sb.write_string(n.to_string())
+            }
+            None => ()
+          }
+        }
+        if check_hidden && marks.hidden.contains(tk) {
+          sb.write_string(",\"hidden\":true")
+        }
+      }
+    }
+    None => ()
+  }
+  sb.write_char('}')
+  sb.to_string()
 }
 
 // Read kept rows beside their indexed owners. A miss carries its source record
 // in the same query. A hit whose viewer inputs moved is read by key afterwards.
-fn kept_listed_payloads(db : sql::Sql, keys : Array[store::ChatWindowRow]) -> sql::SqlResult[Array[Array[base_codec::Json]]] {
-  let owners : Array[base_codec::Json] = []
-  for wr in keys {
-    owners.push(base_codec::json_arr([base_codec::json_str(wr.station), base_codec::json_int(wr.archived), base_codec::json_str(wr.id)]))
+/// A row `kept_listed_payloads` reads: its owner, its JSON where no row is kept for it, its unread, and what is kept.
+struct KeptListedRow {
+  station : String
+  id : String
+  raw_json : Option[String]
+  unread : Option[Int]
+  key : String
+  whole : String
+  sent : String
+}
+
+/// The key a station's prefix is said under in `kept_listed_payloads`' `?3`: `k` and its UTF-8 bytes in upper-case hex,
+/// as SQLite's `hex(r.station)` spells them (a plain JSON path label whatever the station's name).
+fn kept_prefix_label(station : String) -> String {
+  let digits = "0123456789ABCDEF"
+  let sb = StringBuilder::new()
+  sb.write_char('k')
+  let bytes = station.to_bytes()
+  for i in 0..<bytes.length() {
+    let v = bytes[i].to_int()
+    sb.write_string(digits.slice(v / 16, v / 16 + 1))
+    sb.write_string(digits.slice(v % 16, v % 16 + 1))
   }
-  db.all("SELECT c.station,c.id,CASE WHEN r.key IS NULL THEN c.json END,c.unread,r.key,r.whole,r.sent FROM json_each(?) j CROSS JOIN chat c LEFT JOIN chat_row r ON r.station=c.station AND r.id=c.id AND r.key GLOB ?2 WHERE c.station=j.value->>0 AND c.archived=j.value->>1 AND c.id=j.value->>2",
-    params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(owners))), base_codec::json_str(store::LISTED_CHAT_KEY_PREFIX + "*")])
+  sb.to_string()
+}
+
+// A null lookup key skips even the primary key seek. An ON condition alone is tested after that seek.
+// A shared prefix binds directly. Otherwise parse the station map once on the first hit.
+fn listed_payload_sql(active_only : Bool, shared : Bool, per_row_bypass : Bool = false) -> String {
+  if per_row_bypass {
+    let active = if active_only { "" } else { "j.value->>1=0 AND " }
+    let prefix = if shared { "?2" } else { "(SELECT jsonb(?2)) ->> ('$.k' || hex(r.station))" }
+    let archived = if active_only { "0" } else { "j.value->>1" }
+    return "SELECT j.key,c.json,c.unread,r.key,r.whole,r.sent FROM json_each(?1) j " +
+    "LEFT JOIN chat_row r ON " + active + "r.station=CASE WHEN j.value->>3 IS NULL THEN j.value->>0 END AND r.id=j.value->>2 " +
+    "AND instr(r.key," + prefix + ")=1 AND r.whole<>'' " +
+    "LEFT JOIN chat c ON c.station=CASE WHEN r.key IS NULL THEN j.value->>0 END AND c.archived=" + archived + " AND c.id=j.value->>2"
+  }
+  if active_only && shared {
+    return "SELECT j.key,c.json,c.unread,r.key,r.whole,r.sent FROM json_each(?1) j " +
+    "LEFT JOIN chat_row r ON r.station=j.value->>0 AND r.id=j.value->>2 " +
+    "AND instr(r.key,?2)=1 AND r.whole<>'' " +
+    "LEFT JOIN chat c ON c.station=CASE WHEN r.key IS NULL THEN j.value->>0 END AND c.archived=0 AND c.id=j.value->>2"
+  }
+  if active_only {
+    return "SELECT j.key,c.json,c.unread,r.key,r.whole,r.sent FROM json_each(?1) j " +
+    "LEFT JOIN chat_row r ON r.station=j.value->>0 AND r.id=j.value->>2 " +
+    "AND instr(r.key,(SELECT jsonb(?2)) ->> ('$.k' || hex(r.station)))=1 AND r.whole<>'' " +
+    "LEFT JOIN chat c ON c.station=CASE WHEN r.key IS NULL THEN j.value->>0 END AND c.archived=0 AND c.id=j.value->>2"
+  }
+  if shared {
+    return "SELECT j.key,c.json,c.unread,r.key,r.whole,r.sent FROM json_each(?1) j " +
+    "LEFT JOIN chat_row r ON j.value->>1=0 AND r.station=j.value->>0 AND r.id=j.value->>2 " +
+    "AND instr(r.key,?2)=1 AND r.whole<>'' " +
+    "LEFT JOIN chat c ON c.station=CASE WHEN r.key IS NULL THEN j.value->>0 END AND c.archived=j.value->>1 AND c.id=j.value->>2"
+  }
+  "SELECT j.key,c.json,c.unread,r.key,r.whole,r.sent FROM json_each(?1) j " +
+  "LEFT JOIN chat_row r ON j.value->>1=0 AND r.station=j.value->>0 AND r.id=j.value->>2 " +
+  "AND instr(r.key,(SELECT jsonb(?2)) ->> ('$.k' || hex(r.station)))=1 AND r.whole<>'' " +
+  "LEFT JOIN chat c ON c.station=CASE WHEN r.key IS NULL THEN j.value->>0 END AND c.archived=j.value->>1 AND c.id=j.value->>2"
+}
+
+// Find owners by their covering indexes before the payload join. If a lookup
+// fails, the caller still checks the session and thread in each saved row.
+fn resolve_overlaid_kept_ids(
+  db : sql::Sql, keys : Array[store::ChatWindowRow],
+  changing_id_map : Map[String, Map[String, ChatChangeOverlay]],
+  changing_th_map : Map[String, Map[Int, ChatChangeOverlay]],
+) -> Map[String, Bool] {
+  let ids : Map[String, Bool] = Map::new()
+  if changing_id_map.length() == 0 && changing_th_map.length() == 0 { return ids }
+  let seen : Map[String, Bool] = Map::new()
+  let sessions : Array[base_codec::Json] = []
+  let threads : Array[base_codec::Json] = []
+  for wr in keys {
+    if wr.archived != 0 { continue }
+    if row_id_has_changing_overlay(wr.station, wr.id, changing_id_map) {
+      ids.set(memo_key(wr.station, wr.id), true)
+    }
+    if seen.contains(wr.station) { continue }
+    seen.set(wr.station, true)
+    let station = base_codec::json_str(wr.station)
+    if let Some(m) = changing_id_map.get(wr.station) {
+      for key in m.keys() { sessions.push(base_codec::json_arr([station, base_codec::json_str(key)])) }
+    }
+    if let Some(m) = changing_th_map.get(wr.station) {
+      for th in m.keys() { threads.push(base_codec::json_arr([station, base_codec::json_int(th)])) }
+    }
+  }
+  let collect = fn(r : sql::SqlRow) -> Bool {
+    ids.set(memo_key(r.col_text(0), r.col_text(1)), true)
+    true
+  }
+  // During an upgrade, skip each deferred index independently. A missing
+  // index must never turn this optional lookup into a station scan.
+  let select_owner = "SELECT c.station, c.id FROM json_each(?1) AS j CROSS JOIN chat AS c INDEXED BY "
+  if sessions.length() > 0 && !db.indexes_later.contains("chat_session") {
+    let _ = db.query_each(select_owner + "chat_session WHERE c.station = j.value->>0 AND c.session = j.value->>1 AND c.archived = 0",
+      [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(sessions)))], collect)
+  }
+  if threads.length() > 0 {
+    let th_parts : Array[String] = []
+    if !db.indexes_later.contains("chat_thread") {
+      th_parts.push(select_owner + "chat_thread WHERE c.station = j.value->>0 AND c.thread = j.value->>1 AND c.archived = 0 AND c.thread IS NOT NULL")
+    }
+    if !db.indexes_later.contains("chat_origin_thread") {
+      th_parts.push(select_owner + "chat_origin_thread WHERE c.station = j.value->>0 AND c.origin_thread = j.value->>1 AND c.archived = 0 AND c.thread IS NULL AND c.origin_thread IS NOT NULL")
+    }
+    if th_parts.length() > 0 {
+      let _ = db.query_each(th_parts.join(" UNION ALL "),
+        [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(threads)))], collect)
+    }
+  }
+  ids
+}
+
+/// Bind a shared prefix or a map keyed by `kept_prefix_label` as ?2. A missing prefix
+/// accepts this version only. Check session and thread matches before reuse.
+fn kept_listed_payloads(db : sql::Sql, keys : Array[store::ChatWindowRow], prefixes : Map[String, String], overlaid_ids : Map[String, Bool]) -> sql::SqlResult[Array[KeptListedRow]] {
+  let owners : Array[base_codec::Json] = []
+  let wanted : Array[(String, base_codec::Json)] = []
+  let named : Map[String, Bool] = Map::new()
+  let mut has_bypass = false
+  let mut active_only = true
+  let mut common = ""
+  let mut shared = true
+  for wr in keys {
+    if wr.archived != 0 { active_only = false }
+    let owner = [base_codec::json_str(wr.station), base_codec::json_int(wr.archived), base_codec::json_str(wr.id)]
+    if wr.archived == 0 && overlaid_ids.length() > 0 && overlaid_ids.contains(memo_key(wr.station, wr.id)) {
+      owner.push(base_codec::json_int(1))
+      has_bypass = true
+    }
+    owners.push(base_codec::json_arr(owner))
+    if named.contains(wr.station) { continue }
+    named.set(wr.station, true)
+    let prefix = match prefixes.get(wr.station) {
+      Some(p) if p.length() > 0 => p
+      _ => store::LISTED_CHAT_KEY_PREFIX
+    }
+    if common == "" { common = prefix } else if common != prefix { shared = false }
+    wanted.push((kept_prefix_label(wr.station), base_codec::json_str(prefix)))
+  }
+  let out : Array[KeptListedRow] = []
+  match db.query_each(listed_payload_sql(active_only, shared, per_row_bypass=has_bypass),
+    [
+      sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(owners))),
+      sql::SqlParam::Text(if shared { common } else { base_codec::json_stringify(base_codec::json_obj(wanted)) }),
+    ],
+    fn(r : sql::SqlRow) -> Bool {
+      let idx = r.col_int(0)
+      if idx < 0 || idx >= keys.length() || (r.col_is_null(1) && r.col_is_null(3)) { return true }
+      let wr = keys[idx]
+      let raw_json = r.col_opt_text(1)
+      let kept = raw_json.is_none()
+      out.push(KeptListedRow::{
+        station: wr.station, id: wr.id, raw_json,
+        unread: match r.col_opt_int64(2) { Some(v) => Some(v.to_int()); None => None },
+        key: if kept { r.col_text(3) } else { "" }, whole: if kept { r.col_text(4) } else { "" }, sent: if kept { r.col_text(5) } else { "" },
+      })
+      true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+  }
 }
 
 fn RowsMemo::queue_listed(self : RowsMemo, wr : store::ChatWindowRow, key : String, e : MemoEntry) -> Unit {
   let state : Array[(String, base_codec::Json)] = [("lastActive", base_codec::json_int64(e.last_active)), ("archived", base_codec::json_bool(e.archived))]
+  if e.created_at != 0L { state.push(("createdAt", base_codec::json_int64(e.created_at))) }
   push_opt_int64(state, "pinnedAt", e.pinned_at)
   let unread = match e.db_unread { Some(n) => base_codec::json_int(n); None => base_codec::json_null() }
+  state.push(("dbUnread", unread))
+  // (what its record asks that words answer, none said as null: `answered_here.pion`)
+  state.push(("asked", match e.asked { Some(n) => base_codec::json_int(n); None => base_codec::json_null() }))
   self.pending_listed.set(memo_key(wr.station, wr.id), base_codec::json_arr([
     base_codec::json_str(wr.station), base_codec::json_str(wr.id), base_codec::json_int(wr.archived),
     base_codec::json_str(key), base_codec::json_obj(state), e.row, base_codec::json_str(e.raw_json), unread,
@@ -74,31 +261,54 @@ fn RowsMemo::queue_listed(self : RowsMemo, wr : store::ChatWindowRow, key : Stri
   ]))
 }
 
-pub fn RowsMemo::flush_listed(self : RowsMemo, db : sql::Sql) -> Unit {
+pub fn RowsMemo::flush_listed(self : RowsMemo, db : sql::Sql, in_soon : Option[((sql::Burst) -> sql::SqlResult[Unit]) -> sql::SqlResult[Unit]] = None) -> Unit {
   if self.pending_listed.length() == 0 { return }
   let batch : Array[base_codec::Json] = []
   for key in self.pending_listed.keys() {
     match self.pending_listed.get(key) { Some(v) => batch.push(v); _ => () }
   }
   self.pending_listed.clear()
-  let _ = db.run("INSERT OR REPLACE INTO chat_row(station,id,key,whole,sent) SELECT c.station,c.id,j.value->>3,j.value->4,j.value->5 FROM json_each(?) j CROSS JOIN chat c WHERE c.station=j.value->>0 AND c.id=j.value->>1 AND c.archived=j.value->>2 AND c.json=j.value->>6 AND c.unread IS j.value->>7 AND c.last_active IS j.value->>8 AND c.pinned_at IS j.value->>9",
-    params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(batch)))])
+  // (a chat kept read's state beside it (`marks_kept.pion`) stays: made of the same record)
+  let stmt = "INSERT INTO chat_row(station,id,key,whole,sent) SELECT c.station,c.id,j.value->>3,j.value->4,j.value->5 FROM json_each(?) j CROSS JOIN chat c WHERE c.station=j.value->>0 AND c.id=j.value->>1 AND c.archived=j.value->>2 AND c.json=j.value->>6 AND c.unread IS j.value->>7 AND c.last_active IS j.value->>8 AND c.pinned_at IS j.value->>9 " +
+  "ON CONFLICT(station,id) DO UPDATE SET key=excluded.key,whole=excluded.whole,sent=excluded.sent WHERE chat_row.key IS NOT excluded.key OR chat_row.whole IS NOT excluded.whole OR chat_row.sent IS NOT excluded.sent"
+  let params = [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(batch)))]
+  match in_soon {
+    None => { let _ = db.run(stmt, params~) }
+    Some(defer_write) => {
+      let _ = defer_write(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+        match b.run(stmt, params~) {
+          sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+        }
+      })
+    }
+  }
 }
+
+let KEPT_CHAT_STATE_PUT : String = store::sql_guarded_upsert("chat_row", ["station", "id"], ["key", "state", "whole", "sent"])
 
 // Remake a row that a reader already kept, under the exact viewer and station
 // inputs of that key. A new viewer or station state will miss it on the read.
 /// `members` the members of the station's workspace as its view lists them now, asked only where the key is one made
 /// with them (the caller reads its workspace's record once for all its rows).
-pub fn rewrite_kept_chat(db : sql::Sql, station : String, id : String, key : String, raw : base_codec::Json, pin : Option[Int64], last : Int64, unread : Option[Int64], members : (String) -> Members) -> sql::SqlResult[Int] {
+pub fn rewrite_kept_chat(db : sql::Sql, station : String, id : String, key : String, raw : base_codec::Json, pin : Option[Int64], last : Int64, unread : Option[Int64], members : (String) -> Members, keep_state : Bool = false, state_raw : Option[base_codec::Json] = None) -> sql::SqlResult[Int] {
   if !key.starts_with(store::LISTED_CHAT_KEY_PREFIX) { return sql::SqlResult::Ok(0) }
   let suffix = key.slice(store::LISTED_CHAT_KEY_PREFIX.length(),key.length())
   let end = suffix.index_of("/")
   if end < 1 { return sql::SqlResult::Ok(0) }
   let lang = suffix.slice(0,end)
-  let ctx = parse_json_or_null(suffix.slice(end+1,suffix.length()))
+  let count = match unread { Some(n) => Some(n.to_int()); None => None }
+  let tail = suffix.slice(end+1,suffix.length())
+  if keep_state && tail == "kept" {
+    let text = marks_kept_state_text_of_parsed(id, state_raw.unwrap_or(raw), count, lang)
+    return db.run(KEPT_CHAT_STATE_PUT,
+      params=[base_codec::json_str(station),base_codec::json_str(id),base_codec::json_str(key),base_codec::json_str(text),
+        base_codec::json_str(""),base_codec::json_str("")])
+  }
+  let ctx = parse_json_or_null(tail)
   if base_codec::json_get(ctx,"multi").is_none() || j_opt_int(ctx,"thread") != j_opt_int(raw,"thread") { return sql::SqlResult::Ok(0) }
   let st = StationBrief::{address: station, id: station, name: j_str(ctx,"name"), online: j_bool(ctx,"online"),
-    emoji: j_opt_str_any(ctx,"emoji"), icon: j_opt_str_any(ctx,"icon"), updating: false, offline_text: None, reconnecting_text: None, running: 0}
+    emoji: j_opt_str_any(ctx,"emoji"), icon: j_opt_str_any(ctx,"icon"), updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0}
   // (the workspace's members the key was made with, as its view lists them now: none else)
   let members = members(match station.index_of("/") { -1 => station; at => station.slice(0, at) })
   let marks = ViewerMarks::new(j_str(ctx,"me")).with_station_slack_users([(station, ctx)]).with_member_index(members)
@@ -112,20 +322,28 @@ pub fn rewrite_kept_chat(db : sql::Sql, station : String, id : String, key : Str
       let tk = station + ":" + th.to_string()
       match j_opt_int(ctx,"read") { Some(n) => marks.set_read(station,th,n); None => () }
       if j_bool(ctx,"hidden") { marks.hidden.set(tk,true) }
-      if j_bool(ctx,"kept") { marks.kept.set(tk,true) }
-      marks.set_quoted(station,th,j_bool(ctx,"quoted"))
     }
     None => ()
   }
-  let count = match unread { Some(n) => Some(n.to_int()); None => None }
   let fails_gone : Array[String] = []
   for k in j_arr(ctx,"failsGone") {
     match k { base_codec::Json::Str(s) => fails_gone.push(s); _ => () }
   }
-  let (sent,eff_pin,eff_last,arch,_) = build_listed_chat(st,j_bool(ctx,"multi"),id,raw,pin,last,empty_change_overlay(),false,marks,db_unread=count,archive_hint=store::archive_hint_of(ctx),lang=lang,fails_gone~)
+  let (sent,eff_pin,eff_last,arch,_) = build_listed_chat(st,j_bool(ctx,"multi"),id,raw,pin,last,empty_change_overlay(),marks,db_unread=count,archive_hint=store::archive_hint_of(ctx),lang=lang,fails_gone~)
   let state = [("lastActive",base_codec::json_int64(eff_last)), ("archived",base_codec::json_bool(arch))]
+  push_opt_int64(state,"createdAt",j_opt_int64(raw,"createdAt"))
   push_opt_int64(state,"pinnedAt",eff_pin)
+  state.push(("dbUnread", match count { Some(n) => base_codec::json_int(n); None => base_codec::json_null() }))
+  state.push(("asked", match answerable_seq(raw) { Some(n) => base_codec::json_int(n); None => base_codec::json_null() }))
+  let omit = if count.is_some() { ["read", "quoted", "kept"] } else { ["quoted", "kept"] }
+  let normalized = store::LISTED_CHAT_KEY_PREFIX + lang + "/" + base_codec::json_stringify(cl_without(ctx, omit))
+  if keep_state {
+    let text = marks_kept_state_text_of_parsed(id, state_raw.unwrap_or(raw), count, lang)
+    return db.run(KEPT_CHAT_STATE_PUT,
+      params=[base_codec::json_str(station),base_codec::json_str(id),base_codec::json_str(normalized),base_codec::json_str(text),
+        base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(state))),base_codec::json_str(base_codec::json_stringify(sent))])
+  }
   db.run("INSERT OR REPLACE INTO chat_row(station,id,key,whole,sent) VALUES (?,?,?,?,?)",
-    params=[base_codec::json_str(station),base_codec::json_str(id),base_codec::json_str(key),
+    params=[base_codec::json_str(station),base_codec::json_str(id),base_codec::json_str(normalized),
       base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(state))),base_codec::json_str(base_codec::json_stringify(sent))])
 }

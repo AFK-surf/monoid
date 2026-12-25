@@ -1,0 +1,344 @@
+// HTTP client for Monoid Garden chat syncing (`POST /api/v1/chats`, visibility, paginated JSON `/raw`,
+// and idempotent `POST /segments`) over `host_native`'s `hn_http_full_via_err` honoring `AGENT_EGRESS`.
+
+import "base64"
+import "base_codec"
+import "host_runtime"
+import "station_common"
+
+extern "C" fn hn_http_full_via_err(
+  method : Ptr,
+  url : Ptr,
+  headers : Ptr,
+  body : Ptr,
+  body_len : Int,
+  wake : Int,
+  timeout_ms : Int,
+  most : Int,
+  proxy_mode : Int,
+  proxy : Ptr,
+  status : Ptr,
+  head_len : Ptr,
+  body_out_len : Ptr,
+  out_err : Ptr,
+  out_err_cap : Int,
+) -> Ptr
+
+pub struct GardenHttpResp {
+  pub status : Int
+  pub head : String
+  pub body : String
+}
+
+pub struct GardenChatInfo {
+  pub id : String
+  pub visibility : String
+  pub segment_count : Int64
+}
+
+pub struct GardenRawPage {
+  pub raw : String
+  pub last_seq : Int64
+  pub has_more : Bool
+}
+
+pub enum GardenApiErr {
+  Auth(Int, String)
+  NotFound
+  Conflict
+  RateLimited(Option[Int64])
+  ResponseTooLarge(String)
+  Timeout(String)
+  Retryable(Int, String, Option[Int64])
+  Deterministic4xx(Int, String)
+  Cancelled
+}
+
+fn gc_read_cstr(buf : Ptr, cap : Int) -> String {
+  let mut n = 0
+  while n < cap {
+    if ptr_read_u8(buf, n.to_int64()) == 0 { break }
+    n = n + 1
+  }
+  if n == 0 { return "" }
+  bytes_from_ptr(buf, n).to_string().trim()
+}
+
+fn garden_valid_header_val(v : String) -> Bool {
+  !v.contains("\r") && !v.contains("\n") && !v.contains("\0")
+}
+
+fn garden_http_do(
+  w : World,
+  url : String,
+  method : String,
+  token : String,
+  content_type : String,
+  idem_key : String,
+  payload : Bytes,
+  stop : host_runtime::CancelToken,
+  timeout_ms : Int = GARDEN_DEFAULT_HTTP_TIMEOUT_MS,
+  most : Int = GARDEN_RAW_MAX_RESPONSE_BYTES,
+) -> Result[GardenHttpResp, GardenApiErr] {
+  if host_runtime::cancelled(stop) { return Err(GardenApiErr::Cancelled) }
+  if !garden_valid_header_val(token) || !garden_valid_header_val(content_type) || !garden_valid_header_val(idem_key) {
+    return Err(GardenApiErr::Deterministic4xx(0, "invalid Garden HTTP header"))
+  }
+  let lines = StringBuilder::new()
+  lines.write_string("authorization: Bearer " + token + "\n")
+  if content_type != "" {
+    lines.write_string("content-type: " + content_type + "\n")
+  }
+  if idem_key != "" {
+    lines.write_string("idempotency-key: " + idem_key + "\n")
+  }
+  let wake = host_runtime::subscribe(stop)
+  if wake < 0 {
+    return Err(GardenApiErr::Retryable(0, "cannot subscribe to cancel token", None))
+  }
+  let out = ptr_alloc(12L)
+  let err_cap = 256
+  let err_buf = ptr_alloc(err_cap.to_int64())
+  let (mode, proxy) = egress_now(AGENT_EGRESS, url)
+  let raw = hn_http_full_via_err(
+    method.as_cstr(),
+    url.as_cstr(),
+    lines.to_string().as_cstr(),
+    bytes_data_ptr(payload),
+    payload.length(),
+    wake,
+    timeout_ms,
+    most,
+    mode,
+    proxy.as_cstr(),
+    out,
+    ptr_offset(out, 4L),
+    ptr_offset(out, 8L),
+    err_buf,
+    err_cap,
+  )
+  let _ = payload.length()
+  host_runtime::unsubscribe(w, stop, wake)
+  if ptr_is_null(raw) {
+    let detail = gc_read_cstr(err_buf, err_cap)
+    ptr_free(err_buf)
+    ptr_free(out)
+    if host_runtime::cancelled(stop) { return Err(GardenApiErr::Cancelled) }
+    if detail.contains("too large") {
+      return Err(GardenApiErr::ResponseTooLarge(detail))
+    }
+    if detail.contains("timed out") {
+      return Err(GardenApiErr::Timeout(detail))
+    }
+    let msg = if detail != "" { detail } else { "Garden request failed" }
+    return Err(GardenApiErr::Retryable(0, msg, None))
+  }
+  ptr_free(err_buf)
+  let status = ptr_read_i32(out, 0L)
+  let head_len = ptr_read_i32(out, 4L)
+  let body_len = ptr_read_i32(out, 8L)
+  let head_str = if head_len > 0 { bytes_from_ptr(raw, head_len).to_string() } else { "" }
+  let body_str = if body_len > 0 { bytes_from_ptr(ptr_offset(raw, head_len.to_int64()), body_len).to_string() } else { "" }
+  ptr_free(out)
+  ptr_free(raw)
+  Ok(GardenHttpResp::{ status: status, head: head_str, body: body_str })
+}
+
+fn garden_classify_err(resp : GardenHttpResp) -> GardenApiErr {
+  let s = resp.status
+  let snippet = station_common::truncate_utf8(resp.body, 256)
+  if s == 401 || s == 403 { return GardenApiErr::Auth(s, snippet) }
+  if s == 404 { return GardenApiErr::NotFound }
+  if s == 409 { return GardenApiErr::Conflict }
+  if s == 429 { return GardenApiErr::RateLimited(garden_parse_retry_after_ms(resp.head)) }
+  if s == 408 || s >= 500 { return GardenApiErr::Retryable(s, snippet, garden_parse_retry_after_ms(resp.head)) }
+  if s >= 400 && s < 500 { return GardenApiErr::Deterministic4xx(s, snippet) }
+  GardenApiErr::Retryable(s, snippet, None)
+}
+
+fn garden_chat_id_encoded(chat_id : String) -> String {
+  station_common::encode_uri_component(chat_id)
+}
+
+/// `POST <origin>/api/v1/chats` -> creates or resolves a monoid chat in Garden.
+pub fn garden_create_chat(
+  w : World,
+  origin : String,
+  token : String,
+  address : String,
+  stop : host_runtime::CancelToken,
+) -> Result[GardenChatInfo, GardenApiErr] {
+  let req_body = base_codec::json_stringify(base_codec::json_obj([
+    ("source", base_codec::json_str("monoid")),
+    ("external_chat_id", base_codec::json_str(address)),
+  ]))
+  let resp = garden_http_do(w, origin + "/api/v1/chats", "POST", token, "application/json", "", req_body.to_bytes(), stop)?
+  if resp.status != 200 && resp.status != 201 {
+    return Err(garden_classify_err(resp))
+  }
+  let parsed = match gc_parse_json(resp.body) {
+    Some(j) => j
+    None => return Err(GardenApiErr::Retryable(resp.status, "invalid JSON from POST /api/v1/chats", None))
+  }
+  let id = gc_str(parsed, "id")
+  if id == "" {
+    return Err(GardenApiErr::Retryable(resp.status, "missing id in POST /api/v1/chats response", None))
+  }
+  let seg_count = gc_i64(parsed, "segment_count")
+  Ok(GardenChatInfo::{
+    id: id,
+    visibility: gc_str(parsed, "visibility"),
+    segment_count: if seg_count < 0L { 0L } else { seg_count },
+  })
+}
+
+/// `POST <origin>/api/v1/chats/<id>/visibility` with `{"visibility":"tenant"}`.
+pub fn garden_set_visibility(
+  w : World,
+  origin : String,
+  token : String,
+  chat_id : String,
+  stop : host_runtime::CancelToken,
+) -> Result[String, GardenApiErr] {
+  let url = origin + "/api/v1/chats/" + garden_chat_id_encoded(chat_id) + "/visibility"
+  let resp = garden_http_do(w, url, "POST", token, "application/json", "", "{\"visibility\":\"tenant\"}".to_bytes(), stop)?
+  if resp.status != 200 && resp.status != 201 && resp.status != 204 {
+    return Err(garden_classify_err(resp))
+  }
+  Ok("tenant")
+}
+
+/// `GET <origin>/api/v1/chats/<id>/raw` JSON pagination mode (`before_seq`/`after_seq` >= 1, `limit` 1..1000).
+/// Decodes `{"encoding":"utf-8"|"base64","raw":"...","first_seq":...,"last_seq":...,"has_more":...}`.
+pub fn garden_fetch_raw_page(
+  w : World,
+  origin : String,
+  token : String,
+  chat_id : String,
+  before_seq : Option[Int64],
+  after_seq : Option[Int64],
+  limit : Int,
+  stop : host_runtime::CancelToken,
+) -> Result[GardenRawPage, GardenApiErr] {
+  let clamped = if limit < 1 { 1 } else if limit > 1000 { 1000 } else { limit }
+  let qs = match (before_seq, after_seq) {
+    (Some(b), None) if b >= 1L => "before_seq=" + b.to_string() + "&limit=" + clamped.to_string()
+    (None, Some(a)) if a >= 1L => "after_seq=" + a.to_string() + "&limit=" + clamped.to_string()
+    _ => return Err(GardenApiErr::Deterministic4xx(0, "invalid /raw pagination cursor"))
+  }
+  let url = origin + "/api/v1/chats/" + garden_chat_id_encoded(chat_id) + "/raw?" + qs
+  let resp = garden_http_do(w, url, "GET", token, "", "", Bytes::new(0), stop, most=GARDEN_RAW_MAX_RESPONSE_BYTES)?
+  if resp.status != 200 {
+    return Err(garden_classify_err(resp))
+  }
+  let parsed = match gc_parse_json(resp.body) {
+    Some(j) => j
+    None => return Err(GardenApiErr::Retryable(resp.status, "invalid JSON from GET /raw", None))
+  }
+  let enc = gc_str(parsed, "encoding")
+  let raw_field = gc_str(parsed, "raw")
+  let decoded_raw = if enc == "base64" {
+    match base64::decode(raw_field) {
+      Ok(bytes) => bytes.to_string()
+      Err(_) => return Err(GardenApiErr::Deterministic4xx(resp.status, "invalid base64 in GET /raw"))
+    }
+  } else {
+    raw_field
+  }
+  let last_seq = gc_i64(parsed, "last_seq")
+  Ok(GardenRawPage::{
+    raw: decoded_raw,
+    last_seq: if last_seq < 0L { 0L } else { last_seq },
+    has_more: gc_bool(parsed, "has_more"),
+  })
+}
+
+/// `POST <origin>/api/v1/chats/<id>/segments` with `Content-Type: application/x-ndjson` and `Idempotency-Key`.
+pub fn garden_post_segments(
+  w : World,
+  origin : String,
+  token : String,
+  chat_id : String,
+  payload : String,
+  idem_key : String,
+  stop : host_runtime::CancelToken,
+) -> Result[Unit, GardenApiErr] {
+  let url = origin + "/api/v1/chats/" + garden_chat_id_encoded(chat_id) + "/segments"
+  let resp = garden_http_do(w, url, "POST", token, "application/x-ndjson", idem_key, payload.to_bytes(), stop)?
+  if resp.status != 200 && resp.status != 201 {
+    return Err(garden_classify_err(resp))
+  }
+  Ok(())
+}
+
+fn garden_files_url(origin : String, chat_id : String) -> String {
+  origin + "/api/v1/chats/" + garden_chat_id_encoded(chat_id) + "/files"
+}
+
+/// `PUT <origin>/api/v1/chats/<id>/files?uri=<uri>` with the file's bytes; a slow line has a second for every 64 KB.
+pub fn garden_put_file(
+  w : World,
+  origin : String,
+  token : String,
+  chat_id : String,
+  uri : String,
+  name : String,
+  bytes : Bytes,
+  stop : host_runtime::CancelToken,
+) -> Result[Unit, GardenApiErr] {
+  let url = garden_files_url(origin, chat_id) + "?uri=" + station_common::encode_uri_component(uri) +
+  "&content_type=" + station_common::encode_uri_component(station_common::mime_for_name(name))
+  let timeout_ms = GARDEN_DEFAULT_HTTP_TIMEOUT_MS + (bytes.length() + 63) / 64
+  let resp = garden_http_do(w, url, "PUT", token, "application/octet-stream", "", bytes, stop, timeout_ms=timeout_ms)?
+  if resp.status < 200 || resp.status >= 300 { Err(garden_classify_err(resp)) } else { Ok(()) }
+}
+
+/// `POST <origin>/api/v1/chats/<id>/files/missing`: why the file has no bytes (`gone`, `too_large`).
+pub fn garden_say_file_missing(
+  w : World,
+  origin : String,
+  token : String,
+  chat_id : String,
+  uri : String,
+  why : String,
+  stop : host_runtime::CancelToken,
+) -> Result[Unit, GardenApiErr] {
+  let body = base_codec::json_obj([("uri", base_codec::json_str(uri)), ("missing", base_codec::json_str(why))])
+  let resp = garden_http_do(w, garden_files_url(origin, chat_id) + "/missing", "POST", token, "application/json", "", base_codec::json_stringify(body).to_bytes(), stop)?
+  if resp.status < 200 || resp.status >= 300 { Err(garden_classify_err(resp)) } else { Ok(()) }
+}
+
+// Garden asks a model before it answers, 10 s in the middle and 21 s at most as measured. The day's first ask gathers the
+// history too: one cut off here still leaves it made for the next.
+let GARDEN_SUGGEST_TIMEOUT_MS : Int = 30000
+
+/// `POST <origin>/api/v1/prompts/suggest`: the next messages a person may want to send, made of the workspace's recent
+/// chats and `payload` (this chat's title and last messages). None where the workspace has
+/// suggestions off (409) or its Garden is from before them (404).
+pub fn garden_suggest(
+  w : World,
+  origin : String,
+  token : String,
+  payload : String,
+  stop : host_runtime::CancelToken,
+) -> Result[Array[String], GardenApiErr] {
+  let resp = garden_http_do(w, origin + "/api/v1/prompts/suggest", "POST", token, "application/json", "", payload.to_bytes(), stop, timeout_ms=GARDEN_SUGGEST_TIMEOUT_MS)?
+  if resp.status == 404 || resp.status == 409 { return Ok([]) }
+  if resp.status != 200 { return Err(garden_classify_err(resp)) }
+  garden_suggested(resp.body)
+}
+
+fn garden_suggested(body : String) -> Result[Array[String], GardenApiErr] {
+  let items = match gc_parse_json(body) {
+    Some(j) => match base_codec::json_get(j, "items") {
+      Some(base_codec::Json::Arr(xs)) => xs
+      _ => return Err(GardenApiErr::Retryable(200, "missing items in POST /prompts/suggest response", None))
+    }
+    None => return Err(GardenApiErr::Retryable(200, "invalid JSON from POST /prompts/suggest", None))
+  }
+  let out : Array[String] = []
+  for x in items {
+    match x { base_codec::Json::Str(s) if s.trim() != "" => out.push(s.trim()); _ => () }
+  }
+  Ok(out)
+}

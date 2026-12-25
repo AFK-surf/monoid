@@ -1,0 +1,707 @@
+// `core_gate perf`'s physical gate: what a real file-backed SQLite database writes to its pages and commits as the
+// core applies a station's events (`phys_sqlite.pion`, `native/sql_phys_meter.c`).
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+import "sync"
+import "views"
+import "wire"
+
+fn perf_repeat_char(ch : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n {
+    sb.write_string(ch)
+  }
+  sb.to_string()
+}
+
+fn perf_meter_obj(ps : PhysSql) -> base_codec::Json {
+  base_codec::json_obj([
+    ("dirtyPages", base_codec::json_int64(ps.dirty_pages())),
+    ("commits", base_codec::json_int64(ps.commits())),
+  ])
+}
+
+/// On a real file-backed WAL database (`db_path`), its physical dirty pages (`SQLITE_DBSTATUS_CACHE_WRITE`) and real
+/// commits (`sqlite3_commit_hook`) across identical sync replays (`replay_n` entries, letters, jobs and threads), a
+/// session's summary updated `summary_updates` times beside a `detail_bytes` detail kept apart, `burst_entries`
+/// entries come in one burst, a station's `overview_bytes` overview told again as it is, and a thread's read marks
+/// moved `meta_updates` times beside its chat's `chat_bytes` record.
+fn perf_physical_write_gate(
+  db_path : String,
+  ws : String,
+  station : String,
+  replay_n : Int,
+  summary_updates : Int,
+  detail_bytes : Int,
+  burst_entries : Int,
+  overview_bytes : Int = 122880,
+  chat_bytes : Int = 32768,
+  meta_updates : Int = 20,
+) -> Result[base_codec::Json, String] {
+  let ps = PhysSql::open(db_path)?
+  let rt = effect::Runtime::new()
+  let sh = make_phys_sqlite_shell(rt, ps)
+  let db = match store::open_account_db(sh, "real", slack_read=Some(sync::slack_read_item)) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => {
+      ps.close()
+      return Err("open_account_db: " + e.to_string())
+    }
+  }
+  let core = sync::ClientCore::new(ws, station, rt, db, noop_transport(), fn() -> Unit {})
+  let ev = core.events
+  ev.set_viewer_email("lin@example.com")
+
+  // ── A. Identical replay zero-dirty-pages gate (entry, letter, job, thread) ──
+  let entry_objs : Array[base_codec::Json] = []
+  for n in 1..=replay_n {
+    entry_objs.push(base_codec::json_obj([
+      ("n", base_codec::json_int(n)),
+      ("thread", base_codec::json_int(7)),
+      ("kind", base_codec::json_str("message")),
+      ("authorKind", base_codec::json_str("person")),
+      ("author", base_codec::json_str("lin@example.com")),
+      ("text", base_codec::json_str("identical entry payload #" + n.to_string())),
+      ("at", base_codec::json_int(10000 + n)),
+    ]))
+  }
+  let entry_data = base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_int(7)),
+    ("entries", base_codec::json_arr(entry_objs)),
+  ]))
+  let entry_batch = [wire::Event::{ id: None, name: "thread", data: entry_data }]
+
+  let letter_objs : Array[base_codec::Json] = []
+  for n in 1..=replay_n {
+    letter_objs.push(base_codec::json_obj([
+      ("n", base_codec::json_int(n)),
+      ("from", base_codec::json_str("peer")),
+      ("text", base_codec::json_str("identical letter payload #" + n.to_string())),
+      ("at", base_codec::json_int(20000 + n)),
+    ]))
+  }
+  let letter_payload = base_codec::json_obj([
+    ("id", base_codec::json_int(7)),
+    ("letters", base_codec::json_arr(letter_objs)),
+  ])
+
+  let job_batch : Array[wire::Event] = []
+  for n in 1..=replay_n {
+    let jdata = base_codec::json_stringify(base_codec::json_obj([
+      ("id", base_codec::json_str("job-" + n.to_string())),
+      ("session", base_codec::json_str("s-replay")),
+      ("state", base_codec::json_str("running")),
+      ("name", base_codec::json_str("build-" + n.to_string())),
+    ]))
+    job_batch.push(wire::Event::{ id: None, name: "job", data: jdata })
+  }
+
+  let thread_rows : Array[base_codec::Json] = []
+  for n in 1..=replay_n {
+    thread_rows.push(base_codec::json_obj([
+      ("id", base_codec::json_int(100 + n)),
+      ("last", base_codec::json_int(10)),
+      ("read", base_codec::json_int(9)),
+      ("unread", base_codec::json_int(1)),
+    ]))
+  }
+
+  // Seed initial state and commit to disk.
+  match ev.apply_sse_batch(entry_batch) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => {
+      ps.close()
+      return Err("seed entry: " + e.to_string())
+    }
+  }
+  core.letters_told(station, letter_payload)
+  match ev.apply_sse_batch(job_batch) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => {
+      ps.close()
+      return Err("seed job: " + e.to_string())
+    }
+  }
+  let _ = ev.put_threads_listed(thread_rows)
+  match core.db.flush_soon() {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => {
+      ps.close()
+      return Err("seed flush: " + e.to_string())
+    }
+  }
+
+  // Measure identical replay for each entity type independently.
+  ps.reset_meter()
+  match ev.apply_sse_batch(entry_batch) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => {
+      ps.close()
+      return Err("replay entry: " + e.to_string())
+    }
+  }
+  let _ = core.db.flush_soon()
+  let replay_entry = perf_meter_obj(ps)
+
+  ps.reset_meter()
+  core.letters_told(station, letter_payload)
+  let _ = core.db.flush_soon()
+  let replay_letter = perf_meter_obj(ps)
+
+  ps.reset_meter()
+  match ev.apply_sse_batch(job_batch) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => {
+      ps.close()
+      return Err("replay job: " + e.to_string())
+    }
+  }
+  let _ = core.db.flush_soon()
+  let replay_job = perf_meter_obj(ps)
+
+  ps.reset_meter()
+  let _ = ev.put_threads_listed(thread_rows)
+  let _ = core.db.flush_soon()
+  let replay_thread = perf_meter_obj(ps)
+
+  // ── B. session_detail split-table physical write amplification (120 KB detail + 20 summary updates) ──
+  let big_pad = perf_repeat_char("x", detail_bytes)
+  let big_detail = base_codec::json_obj([
+    ("session", base_codec::json_obj([("key", base_codec::json_str("s-big"))])),
+    ("turns", base_codec::json_arr([base_codec::json_obj([("kind", base_codec::json_str("agent")), ("text", base_codec::json_str(big_pad))])])),
+    ("jobs", base_codec::json_arr([])),
+    ("threadIds", base_codec::json_arr([])),
+  ])
+  let _ = store::session_detail_put(db, station, "s-big", big_detail)
+  let init_summary = base_codec::json_stringify(base_codec::json_obj([
+    ("key", base_codec::json_str("s-big")),
+    ("process", base_codec::json_str("running")),
+    ("turns", base_codec::json_int(1)),
+    ("pending", base_codec::json_int(0)),
+    ("workMs", base_codec::json_int(100)),
+    ("lastActiveAt", base_codec::json_int(50000)),
+  ]))
+  match ev.apply_sse_batch([wire::Event::{ id: None, name: "session", data: init_summary }]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => {
+      ps.close()
+      return Err("seed session summary: " + e.to_string())
+    }
+  }
+  let _ = core.db.flush_soon()
+  let detail_len = match db.all("SELECT length(detail) FROM session_detail WHERE station = ? AND key = 's-big'", params=[base_codec::json_str(station)]) {
+    sql::SqlResult::Ok(rs) => if rs.length() > 0 { sql::col_int(rs[0], 0) } else { 0 }
+    sql::SqlResult::Err(_) => 0
+  }
+  let inline_is_null = match db.all("SELECT detail IS NULL FROM session WHERE station = ? AND key = 's-big'", params=[base_codec::json_str(station)]) {
+    sql::SqlResult::Ok(rs) => if rs.length() > 0 { sql::col_int(rs[0], 0) == 1 } else { false }
+    sql::SqlResult::Err(_) => false
+  }
+
+  ps.reset_meter()
+  for i in 1..=summary_updates {
+    let sdata = base_codec::json_stringify(base_codec::json_obj([
+      ("key", base_codec::json_str("s-big")),
+      ("process", base_codec::json_str("running")),
+      ("turns", base_codec::json_int(1 + i)),
+      ("pending", base_codec::json_int(0)),
+      ("workMs", base_codec::json_int(100 + i * 50)),
+      ("lastActiveAt", base_codec::json_int(50000 + i * 1000)),
+    ]))
+    match ev.apply_sse_batch([wire::Event::{ id: None, name: "session", data: sdata }]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => {
+        ps.close()
+        return Err("session summary update: " + e.to_string())
+      }
+    }
+    let _ = core.db.flush_soon()
+  }
+  let split_summary = base_codec::json_obj([
+    ("dirtyPages", base_codec::json_int64(ps.dirty_pages())),
+    ("commits", base_codec::json_int64(ps.commits())),
+    ("detailLen", base_codec::json_int(detail_len)),
+    ("inlineIsNull", base_codec::json_bool(inline_is_null)),
+    ("updates", base_codec::json_int(summary_updates)),
+  ])
+
+  // Job changes must leave the snapshot and its overflow pages alone.
+  // Evict clean pages so a hidden read of the snapshot costs at least
+  // its overflow chain, even if no statement writes to that table.
+  let _ = db.exec("PRAGMA shrink_memory")
+  let before_jobs = db.table_generation("session_detail")
+  ps.reset_meter()
+  for i in 1..=summary_updates {
+    let data = base_codec::json_stringify(base_codec::json_obj([
+      ("id", base_codec::json_str("busy")),
+      ("session", base_codec::json_str("s-big")),
+      ("state", base_codec::json_str("running")),
+      ("name", base_codec::json_str(i.to_string())),
+    ]))
+    match ev.apply_sse_batch([wire::Event::{ id: None, name: "job", data }]) {
+      sql::SqlResult::Err(e) => { ps.close(); return Err(e.to_string()) }
+      _ => ()
+    }
+    let _ = db.flush_soon()
+  }
+  let jobs_meter = base_codec::json_obj([
+    ("writes", perf_meter_obj(ps)),
+    ("misses", base_codec::json_int64(ps.cache_misses())),
+  ])
+  // An open job's text stands in its `job` row alone, written in place (`job_open_text.pion`): 26 pages across 20 updates,
+  // 121 when its slot among its session's jobs was written with it.
+  if before_jobs != db.table_generation("session_detail") || ps.dirty_pages() > 2L * summary_updates.to_int64() ||
+  ps.cache_misses() > 24L || ps.commits() != summary_updates.to_int64() || store::session_jobs(db, station, "s-big").unwrap_or([]).length() != 1 {
+    ps.close()
+    return Err("session job writes exceeded their budget or lost a job " + base_codec::json_stringify(jobs_meter))
+  }
+
+  let job_runs = match perf_job_runs(ps, core, station) {
+    Ok(j) => j
+    Err(e) => {
+      ps.close()
+      return Err(e)
+    }
+  }
+
+  // ── C. Batch sync real COMMIT coalescing (50 entries in one burst) ──
+  let _ = ev.put_threads_listed([base_codec::json_obj([
+    ("id", base_codec::json_int(88)),
+    ("last", base_codec::json_int(0)),
+    ("read", base_codec::json_int(0)),
+    ("unread", base_codec::json_int(0)),
+  ])])
+  let _ = core.db.flush_soon()
+
+  let burst_objs : Array[base_codec::Json] = []
+  for n in 1..=burst_entries {
+    burst_objs.push(base_codec::json_obj([
+      ("n", base_codec::json_int(n)),
+      ("thread", base_codec::json_int(88)),
+      ("kind", base_codec::json_str("message")),
+      ("authorKind", base_codec::json_str("agent")),
+      ("author", base_codec::json_str("s-big")),
+      ("text", base_codec::json_str("burst entry #" + n.to_string() + " payload text")),
+      ("at", base_codec::json_int(80000 + n)),
+    ]))
+  }
+  let burst_data = base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_int(88)),
+    ("entries", base_codec::json_arr(burst_objs)),
+  ]))
+  ps.reset_meter()
+  match ev.apply_sse_batch([wire::Event::{ id: Some("ev.burst.50"), name: "thread", data: burst_data }]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => {
+      ps.close()
+      return Err("burst apply: " + e.to_string())
+    }
+  }
+  let _ = core.db.flush_soon()
+  let burst_dirty = ps.dirty_pages()
+  let burst_commits = ps.commits()
+  let burst_stored = match db.all("SELECT count(*) FROM entry WHERE station = ? AND thread = 88", params=[base_codec::json_str(station)]) {
+    sql::SqlResult::Ok(rs) => if rs.length() > 0 { sql::col_int(rs[0], 0) } else { 0 }
+    sql::SqlResult::Err(_) => 0
+  }
+  let burst = base_codec::json_obj([
+    ("dirtyPages", base_codec::json_int64(burst_dirty)),
+    ("commits", base_codec::json_int64(burst_commits)),
+    ("entriesStored", base_codec::json_int(burst_stored)),
+  ])
+
+  // ── D. Wide rows beside small writes (a station's whole overview told again, a thread's marks beside a wide chat) ──
+  let wide = match perf_wide_rows(ps, core, station, overview_bytes, chat_bytes, meta_updates) {
+    Ok(j) => j
+    Err(e) => {
+      ps.close()
+      return Err(e)
+    }
+  }
+
+  ps.close()
+  Ok(base_codec::json_obj([
+    ("wideReplay", wide),
+    ("replay", base_codec::json_obj([
+      ("entry", replay_entry),
+      ("letter", replay_letter),
+      ("job", replay_job),
+      ("thread", replay_thread),
+    ])),
+    ("sessionDetailSplit", split_summary),
+    ("sessionJobUpdates", jobs_meter),
+    ("jobRuns", job_runs),
+    ("burstCommit", burst),
+  ]))
+}
+
+/// A job of session `k<j>` with its latest 20 runs up to run `n`, as its station says it (some 5 KB; each run's words of
+/// a length of their own, so no text is written over in place for being as long as the one before).
+fn perf_job_with_runs(j : Int, n : Int, state : String) -> wire::Event {
+  let runs : Array[base_codec::Json] = []
+  for k in 0..<20 {
+    let r = n - k
+    runs.push(base_codec::json_obj([
+      ("id", base_codec::json_str("run_" + (1000000 + j * 1000 + r).to_string())), ("triggerKind", base_codec::json_str("notify")),
+      ("at", base_codec::json_int(100000 + r * 60)), ("endedAt", base_codec::json_int(100009 + r * 60)), ("outcome", base_codec::json_str("noop")),
+      ("turnId", base_codec::json_str("turn_" + (2000000 + j * 1000 + r).to_string())), ("messageSeq", base_codec::json_int(r)),
+      ("summary", base_codec::json_str("build " + r.to_string() + " looked at" + perf_repeat_char("w", 40 + (r * 53 + j) % 97))),
+    ]))
+  }
+  let data = base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_str("runs-" + j.to_string())), ("session", base_codec::json_str("k" + j.to_string())), ("name", base_codec::json_str("watch " + j.to_string())),
+    ("command", base_codec::json_str(perf_repeat_char("c", 200))),
+    ("state", base_codec::json_str(state)), ("port", base_codec::json_null()), ("startedAt", base_codec::json_int(1000)),
+    ("endedAt", if state == "running" { base_codec::json_null() } else { base_codec::json_int(2000) }), ("runs", base_codec::json_arr(runs)), ("runCount", base_codec::json_int(n)),
+  ]))
+  wire::Event::{ id: None, name: "job", data }
+}
+
+/// What the steps of open jobs with runs write, 60 sessions of one such job and 3 short ones over each held: 20 steps
+/// of a job each, each committed (`steps`), 10 commits of 10 jobs' (`tens`), and 20 jobs over (`ends`).
+fn perf_job_runs(ps : PhysSql, core : sync::ClientCore, station : String) -> Result[base_codec::Json, String] {
+  let db = core.db
+  let say = fn(evs : Array[wire::Event]) -> Result[Unit, String] {
+    match core.events.apply_sse_batch(evs) { sql::SqlResult::Err(e) => return Err("job runs: " + e.to_string()); _ => () }
+    perf_flushed(db, "job runs")
+  }
+  for j in 0..<60 {
+    let short : Array[base_codec::Json] = []
+    for i in 0..<3 { short.push(base_codec::json_obj([("id", base_codec::json_str("short-" + (j * 3 + i).to_string())), ("state", base_codec::json_str("exited")), ("log", base_codec::json_str(perf_repeat_char("l", 500)))])) }
+    if !store::session_detail_put(db, station, "k" + j.to_string(), base_codec::json_obj([("threads", base_codec::json_arr([])), ("jobs", base_codec::json_arr(short))])) { return Err("job runs: detail not taken") }
+    say([perf_job_with_runs(j, 30, "running")])?
+  }
+  let meter = fn(times : Int, evs : (Int) -> Array[wire::Event]) -> Result[base_codec::Json, String] {
+    ps.reset_meter()
+    for i in 0..<times { say(evs(i))? }
+    Ok(perf_meter_obj(ps))
+  }
+  let of = fn(i : Int) -> Int { i * 37 % 60 }
+  let steps = meter(20, fn(i : Int) -> Array[wire::Event] { [perf_job_with_runs(of(i), 40 + i, "running")] })?
+  let tens = meter(10, fn(i : Int) -> Array[wire::Event] {
+    let evs : Array[wire::Event] = []
+    for k in 0..<10 { evs.push(perf_job_with_runs(of(i * 10 + k), 100 + i * 10 + k, "running")) }
+    evs
+  })?
+  let last = store::session_jobs(db, station, "k" + of(99).to_string()).unwrap_or([])
+  if last.length() != 4 || base_codec::json_stringify(j_get(last[0], "runCount")) != "199" { return Err("job runs: a session's jobs are not as last said") }
+  let ends = meter(20, fn(i : Int) -> Array[wire::Event] { [perf_job_with_runs(of(i), 300 + i, "exited")] })?
+  Ok(base_codec::json_obj([("steps", steps), ("tens", tens), ("ends", ends), ("jobBytes", base_codec::json_int(base_codec::json_stringify(last[0]).length()))]))
+}
+
+/// A station's overview of `overview_bytes` told as an `overview` event, then told again as it is (`station`: what the
+/// replay writes and commits); a chat of `chat_bytes` (its last message's words) on thread 7001, then that thread's
+/// `unread`, `last` and `read` moved `updates` times, each committed (`thread`: what they write and commit, never the
+/// chat's pages).
+/// `db`'s deferred commit made, or what failed in `what`: a write never taken as none.
+fn perf_flushed(db : sql::Sql, what : String) -> Result[Unit, String] {
+  match db.flush_soon() {
+    sql::SqlResult::Err(e) => Err(what + ": " + e.to_string())
+    _ => Ok(())
+  }
+}
+
+fn perf_wide_rows(ps : PhysSql, core : sync::ClientCore, station : String, overview_bytes : Int, chat_bytes : Int, updates : Int) -> Result[base_codec::Json, String] {
+  let ev = core.events
+  let db = core.db
+  let overview = [wire::Event::{ id: None, name: "overview", data: perf_wide_overview(overview_bytes) }]
+  match ev.apply_sse_batch(overview) {
+    sql::SqlResult::Err(e) => return Err("seed overview: " + e.to_string())
+    _ => ()
+  }
+  perf_flushed(db, "seed overview")?
+  let overview_kept = perf_int_of(db, "SELECT coalesce(sum(length(json)), 0) FROM station WHERE address = ?", station)
+  ps.reset_meter()
+  match ev.apply_sse_batch(overview) {
+    sql::SqlResult::Err(e) => return Err("replay overview: " + e.to_string())
+    _ => ()
+  }
+  perf_flushed(db, "replay overview")?
+  let overview_replay = base_codec::json_obj([
+    ("dirtyPages", base_codec::json_int64(ps.dirty_pages())),
+    ("commits", base_codec::json_int64(ps.commits())),
+    ("overviewBytes", base_codec::json_int(overview_kept)),
+  ])
+
+  match core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([perf_wide_chat("phys-wide", 7001, chat_bytes, 1)]))])) {
+    sql::SqlResult::Err(e) => return Err("seed wide chat: " + e.to_string())
+    _ => ()
+  }
+  if !ev.put_threads_listed([perf_thread_marks(7001, 1, 0, 1)]) { return Err("seed thread: not taken") }
+  perf_flushed(db, "seed thread")?
+  let chat_kept = perf_int_of(db, "SELECT coalesce(max(length(json)), 0) FROM chat WHERE station = ? AND id = 'phys-wide'", station)
+  ps.reset_meter()
+  for i in 1..=updates {
+    if !ev.put_threads_listed([perf_thread_marks(7001, 1 + i, i, 1)]) { return Err("thread marks: update " + i.to_string() + " not taken") }
+    perf_flushed(db, "thread marks")?
+  }
+  let read = perf_int_of(db, "SELECT coalesce(max(read), -1) FROM thread WHERE station = ? AND id = 7001", station)
+  let thread_marks = base_codec::json_obj([
+    ("dirtyPages", base_codec::json_int64(ps.dirty_pages())),
+    ("commits", base_codec::json_int64(ps.commits())),
+    ("updates", base_codec::json_int(updates)),
+    ("chatJsonBytes", base_codec::json_int(chat_kept)),
+    ("threadRead", base_codec::json_int(read)),
+  ])
+  Ok(base_codec::json_obj([("station", overview_replay), ("thread", thread_marks)]))
+}
+
+/// An overview of a station whose fields past its name are `bytes` of words.
+fn perf_wide_overview(bytes : Int) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("name", base_codec::json_str("Phys Station")),
+    ("online", base_codec::json_bool(true)),
+    ("note", base_codec::json_str(perf_repeat_char("o", bytes))),
+  ]))
+}
+
+/// A chat `id` on `thread` whose record holds `bytes` of words no list row shows.
+fn perf_wide_chat(id : String, thread : Int, bytes : Int, ord : Int) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)), ("ord", base_codec::json_int(ord)), ("thread", base_codec::json_int(thread)),
+    ("session", base_codec::json_str(id)), ("clientKey", base_codec::json_str("ck-" + id)), ("title", base_codec::json_str("Wide " + id)),
+    ("lastActiveAt", base_codec::json_int(90000 + ord)), ("mine", base_codec::json_bool(false)), ("unread", base_codec::json_bool(false)),
+    ("last", base_codec::json_obj([("text", base_codec::json_str("Wide " + id))])),
+    // (what makes it wide is what no list row shows: the record kept whole, the row made of it small)
+    ("note", base_codec::json_str(perf_repeat_char("c", bytes))),
+  ])
+}
+
+/// A thread's row of a thread list: its last number, what was read and whether any is unread.
+fn perf_thread_marks(id : Int, last : Int, read : Int, unread : Int) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_int(id)),
+    ("last", base_codec::json_int(last)),
+    ("read", base_codec::json_int(read)),
+    ("unread", base_codec::json_int(unread)),
+  ])
+}
+
+/// The first column of the first row `q` (of one parameter, `p`) reads, -1 where none.
+fn perf_int_of(db : sql::Sql, q : String, p : String) -> Int {
+  match db.all(q, params=[base_codec::json_str(p)]) {
+    sql::SqlResult::Ok(rs) => if rs.length() > 0 { sql::col_int(rs[0], 0) } else { -1 }
+    sql::SqlResult::Err(_) => -1
+  }
+}
+
+/// What each cold read of `perf_cold_read_gate` may ask of the database file, cold, of a database holding 40 chats of
+/// 24 KB, 40 profiles of 16 KB and a 120 KB overview: its reads (`readOps`), the bytes of them at most a page each
+/// (`readBytes`), with room for another SQLite's b-trees split elsewhere (3.45 to 3.51). Each read holds to its keys and
+/// the columns it shows, never the overflow chains of what it does not show. Measured: chats 15 reads (61,440 B)
+/// against 247 (1,003,382 B) for the chats' records read whole; profiles 1 read (4,096 B) against 167 (668,310 B) for
+/// their `raw` read whole (`profileRawScan`); the station's brief and the workspace's alerts none. The ceilings may only
+/// fall.
+let PHYS_COLD_CEILING : Array[(String, Int)] = [("chats", 24), ("profiles", 8), ("stationBrief", 4), ("workspaceMarks", 4)]
+
+/// The most reads of the database file opening the account cold may take before any of them (`openReadOps`, its
+/// schema and what the open reads of its own; measured 23 reads, 93,734 B), with room for another SQLite's pages, its
+/// bytes (a page a read, 112 KB) short of a 120 KB overview read whole as it opens.
+let PHYS_COLD_OPEN_MOST : Int = 28
+
+/// The most reads of the database file the cold read `name` may take (-1: none named).
+fn phys_cold_ceiling(name : String) -> Int {
+  for p in PHYS_COLD_CEILING {
+    if p.0 == name { return p.1 }
+  }
+  -1
+}
+
+/// The most bytes it may read: a page (4 KB) a read.
+fn phys_cold_bytes_ceiling(name : String) -> Int {
+  let n = phys_cold_ceiling(name)
+  if n < 0 { -1 } else { n * 4096 }
+}
+
+/// A core over `ps` (`store::open_account_db`), its viewer named.
+fn perf_phys_core(ps : PhysSql, ws : String, station : String) -> Result[sync::ClientCore, String] {
+  let rt = effect::Runtime::new()
+  let sh = make_phys_sqlite_shell(rt, ps)
+  let db = match store::open_account_db(sh, "real", slack_read=Some(sync::slack_read_item)) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => return Err("open_account_db: " + e.to_string())
+  }
+  let core = sync::ClientCore::new(ws, station, rt, db, noop_transport(), fn() -> Unit {})
+  core.events.set_viewer_email("lin@example.com")
+  Ok(core)
+}
+
+/// A read of `perf_cold_read_gate`: the rows it answers.
+fn perf_cold_read(name : String, core : sync::ClientCore, ws : String, station : String, chats : Int) -> Result[Int, String] {
+  let db = core.db
+  if name == "chats" {
+    let brief = views::StationBrief::{ address: station, id: "st-cold", name: "Cold", emoji: None, icon: None, online: true, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 }
+    // (as the core reads it: its own memo, the rows it made kept beside their records after, `chat_row`)
+    let shown = match views::project_chats(db, ws, [brief], 100000L, core.rows_memo, core.viewer_marks, window_limit=50, lang="en") {
+      sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+      sql::SqlResult::Err(e) => return Err("project_chats: " + e.to_string())
+    }
+    core.rows_memo.flush_listed(db)
+    let mut n = 0
+    for i in 0..<chats {
+      if shown.contains("\"cold-" + i.to_string() + "\"") { n += 1 }
+    }
+    return Ok(n)
+  }
+  if name == "profiles" {
+    return match store::pc_profiles_of_station(db, station) {
+      sql::SqlResult::Ok(rs) => Ok(rs.length())
+      sql::SqlResult::Err(e) => Err("pc_profiles_of_station: " + e.to_string())
+    }
+  }
+  if name == "stationBrief" {
+    return match store::station_page_documents(db, ws, "brief") {
+      sql::SqlResult::Ok(rs) => Ok(rs.length())
+      sql::SqlResult::Err(e) => Err("station_page_documents: " + e.to_string())
+    }
+  }
+  if name == "workspaceMarks" {
+    return Ok(core.workspace_station_alerts(ws).length())
+  }
+  // (what a read must never be: every chat's or profile's record read whole)
+  let q = if name == "chatJsonScan" { "SELECT json FROM chat WHERE station = ?" } else { "SELECT raw FROM pc_profile WHERE address = ?" }
+  match db.all(q, params=[base_codec::json_str(station)]) {
+    sql::SqlResult::Ok(rs) => Ok(rs.length())
+    sql::SqlResult::Err(e) => Err(name + ": " + e.to_string())
+  }
+}
+
+/// Of a file-backed database at `path` holding `chats` chats of `chat_bytes` each, `profiles` profiles of
+/// `profile_bytes` each (`store::pc_put_profile`) and an overview of `overview_bytes`, every page let go of (the file
+/// checkpointed into its file, closed and opened again for each read): what each of `reads` asks of the database file
+/// (`readOps`, `readBytes`: `phys_meter_vfs`, overflow pages SQLite reads past its cache among them), of the cache
+/// (`cacheMisses`, b-tree pages alone) and the rows it answers (`rows`), with the sizes kept (`kept`).
+fn perf_cold_read_gate(
+  path : String,
+  ws : String,
+  station : String,
+  reads : Array[String],
+  chats : Int = 40,
+  chat_bytes : Int = 24576,
+  profiles : Int = 40,
+  profile_bytes : Int = 16384,
+  overview_bytes : Int = 122880,
+) -> Result[base_codec::Json, String] {
+  let ps = PhysSql::open(path)?
+  let core = match perf_phys_core(ps, ws, station) {
+    Ok(c) => c
+    Err(e) => {
+      ps.close()
+      return Err(e)
+    }
+  }
+  let db = core.db
+  // (each read once as the app makes it, so what it keeps beside a record is kept before the disk is let go of)
+  let made = match perf_cold_fill(core, station, chats, chat_bytes, profiles, profile_bytes, overview_bytes) {
+    Err(e) => Err(e)
+    Ok(_) => perf_cold_warm(core, ws, station, chats)
+  }
+  let kept = base_codec::json_obj([
+    ("chatJsonMin", base_codec::json_int(perf_int_of(db, "SELECT coalesce(min(length(json)), 0) FROM chat WHERE station = ?", station))),
+    ("chats", base_codec::json_int(perf_int_of(db, "SELECT count(*) FROM chat WHERE station = ?", station))),
+    ("profileRawMin", base_codec::json_int(perf_int_of(db, "SELECT coalesce(min(length(raw)), 0) FROM pc_profile WHERE address = ?", station))),
+    ("profiles", base_codec::json_int(perf_int_of(db, "SELECT count(*) FROM pc_profile WHERE address = ?", station))),
+    ("overviewBytes", base_codec::json_int(perf_int_of(db, "SELECT coalesce(sum(length(json)), 0) FROM station WHERE address = ?", station))),
+    ("chatRows", base_codec::json_int(perf_int_of(db, "SELECT count(*) FROM chat_row WHERE station = ?", station))),
+    ("chatRowMax", base_codec::json_int(perf_int_of(db, "SELECT max(length(sent) + length(whole) + coalesce(length(state), 0)) FROM chat_row WHERE station = ?", station))),
+  ])
+  // (every page put in the database file, so a cold read asks the file alone, never the WAL's frames)
+  let made = match made {
+    Ok(_) => ps.checkpoint_truncate()
+    Err(e) => Err(e)
+  }
+  ps.close()
+  match made {
+    Err(e) => return Err(e)
+    Ok(_) => ()
+  }
+  let out : Array[(String, base_codec::Json)] = [("kept", kept)]
+  for r in reads {
+    let cold = PhysSql::open(path)?
+    let c = match perf_phys_core(cold, ws, station) {
+      Ok(c) => c
+      Err(e) => {
+        cold.close()
+        return Err(e)
+      }
+    }
+    // (what opening the account read apart: a read moved into the open is no read the budget lets go of)
+    let open_ops = cold.read_ops()
+    let open_bytes = cold.read_bytes()
+    cold.reset_meter()
+    let rows = match perf_cold_read(r, c, ws, station, chats) {
+      Ok(n) => n
+      Err(e) => {
+        cold.close()
+        return Err(e)
+      }
+    }
+    let misses = cold.cache_misses()
+    let read_ops = cold.read_ops()
+    let read_bytes = cold.read_bytes()
+    cold.close()
+    out.push((r, base_codec::json_obj([
+      ("readOps", base_codec::json_int64(read_ops)),
+      ("readBytes", base_codec::json_int64(read_bytes)),
+      ("openReadOps", base_codec::json_int64(open_ops)),
+      ("openReadBytes", base_codec::json_int64(open_bytes)),
+      ("cacheMisses", base_codec::json_int64(misses)),
+      ("rows", base_codec::json_int(rows)),
+    ])))
+  }
+  Ok(base_codec::json_obj(out))
+}
+
+/// `perf_cold_read_gate`'s hot reads made once over what was written, as the app makes them first, committed.
+fn perf_cold_warm(core : sync::ClientCore, ws : String, station : String, chats : Int) -> Result[Unit, String] {
+  for r in ["chats", "profiles", "stationBrief", "workspaceMarks"] {
+    let _ = perf_cold_read(r, core, ws, station, chats)?
+  }
+  perf_flushed(core.db, "cold reads made")
+}
+
+/// `perf_cold_read_gate`'s records written as the core writes them: the chats told in a station's list, the overview
+/// as its event, the profiles kept of it in one transaction.
+fn perf_cold_fill(core : sync::ClientCore, station : String, chats : Int, chat_bytes : Int, profiles : Int, profile_bytes : Int, overview_bytes : Int) -> Result[Unit, String] {
+  let db = core.db
+  let listed : Array[base_codec::Json] = []
+  for i in 0..<chats {
+    listed.push(perf_wide_chat("cold-" + i.to_string(), 8000 + i, chat_bytes, i + 1))
+  }
+  match core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr(listed))])) {
+    sql::SqlResult::Err(e) => return Err("cold chats: " + e.to_string())
+    _ => ()
+  }
+  // (its overview names a connect in error, so the workspace's alerts read cold answers one)
+  let alerting = alerts_overview(0, "token_revoked")
+  let overview = alerting.slice(0, alerting.length() - 1) + ",\"note\":\"" + perf_repeat_char("o", overview_bytes) + "\"}"
+  match core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: overview }]) {
+    sql::SqlResult::Err(e) => return Err("cold overview: " + e.to_string())
+    _ => ()
+  }
+  perf_flushed(db, "cold chats and overview")?
+  let b = sql::Burst::new(db)
+  for i in 0..<profiles {
+    let pid = "p" + i.to_string()
+    let raw = base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_str(pid)), ("name", base_codec::json_str("Profile " + pid)), ("note", base_codec::json_str(perf_repeat_char("r", profile_bytes)))]))
+    let row = store::PcProfileRow::{ address: station, pid, at: i, raw: None, sum: "sum-" + pid, share_id: None, share_host: None }
+    match store::pc_put_profile(b, core.workspace, row, raw) {
+      sql::SqlResult::Err(e) => {
+        b.rollback()
+        return Err("cold profile: " + e.to_string())
+      }
+      _ => ()
+    }
+  }
+  match b.commit() {
+    sql::SqlResult::Err(e) => return Err("cold profiles commit: " + e.to_string())
+    _ => ()
+  }
+  match db.flush_soon() {
+    sql::SqlResult::Err(e) => Err("cold flush: " + e.to_string())
+    _ => Ok(())
+  }
+}

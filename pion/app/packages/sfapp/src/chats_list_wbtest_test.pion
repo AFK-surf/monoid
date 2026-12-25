@@ -139,8 +139,9 @@ test "a row's menu at each width and with either hand: held by a finger, right c
     if !(archive_y < share_y) { panic("assertion failed at chats_list_wbtest.mbt:127: \{at}: 归档 at \{dmath::format_double_shortest(archive_y)}, 分享 at \{dmath::format_double_shortest(share_y)}") }
     // (复制会话链接 in it, with the rest of what shares it)
     open_share(t)
-    t.tap_text("复制会话链接")
-    if !(t.clipboard().starts_with("[夜里的构建又失败了](")) { panic("assertion failed at chats_list_wbtest.mbt:131: " + at) }
+    t.tap_text("复制链接")
+    if !(t.clipboard().starts_with("http") && !t.clipboard().contains("[")) { panic("assertion failed at chats_list_wbtest.mbt:131: the bare link: " + at + ": " + t.clipboard()) }
+    if !(t.clipboard_html() == "<a href=\"" + t.clipboard() + "\">夜里的构建又失败了</a>") { panic("assertion failed at chats_list_wbtest.mbt:131: the title as a link: " + at + ": " + t.clipboard_html()) }
   }
 }
 

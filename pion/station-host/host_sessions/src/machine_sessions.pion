@@ -99,10 +99,10 @@ fn MachineDoor::new() -> MachineDoor {
 // sessions/; and Antigravity's library, which only the owner of the station's home workspace may browse
 // (`agyMachineRoot`).
 fn machine_roots(w : World, viewer : host_mesh::Viewer) -> String {
-  let home = env_get(w, "HOME").unwrap_or(".")
+  let home = match station_sys::env_homedir() { "" => "."; h => h }
   let codex = match env_get(w, "CODEX_HOME") { Some(c) if c != "" => c; _ => home + "/.codex" }
   let out = [("roots", base_codec::json_obj([("claude", base_codec::json_str(home + "/.claude/projects")), ("codex", base_codec::json_str(codex + "/sessions"))]))]
-  if viewer.role == "owner" && viewer.home {
+  if viewer.manages() && viewer.role == "owner" && viewer.home {
     let agy = match env_get(w, "ANTIGRAVITY_GEMINI_DIR") { Some(d) if d != "" => d; _ => home + "/.gemini" }
     out.push(("agyRoot", base_codec::json_str(agy)))
   }
@@ -360,14 +360,8 @@ fn open_existing_chat(db : sql_db::Db, key : String, created_by : String, title 
       Some(r) => return Ok((row_id(r, "id")?, false))
       None => ()
     }
-    let name = match title { Some(v) => base_codec::json_str(v); None => base_codec::json_null() }
     let seq = match t.first("SELECT COALESCE(MAX(id),0)+1 next FROM threads", [])? { Some(row) => row_id(row, "next")?; None => 1L }
-    let ts = base_codec::json_str(station_store::format_message_ts(now, seq))
-    let row = match t.first("INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES('chat','CHAT',?1,?2,?3,?4,?5) RETURNING id", [ts, name, base_codec::json_str(created_by), sql_db::int64_to_json(now), base_codec::json_str(anchor)])? {
-      Some(r) => r
-      None => return Err(reject("could not open the chat"))
-    }
-    let id = row_id(row, "id")?
+    let id = station_store::open_thread_of(t, "CHAT", station_store::format_message_ts(now, seq), title, Some(created_by), now, anchor)?
     let _ = join_chat(t, id, key, now)?
     Ok((id, true))
   }) {
@@ -389,8 +383,9 @@ fn trim_trailing_slash(s : String) -> String {
 }
 
 // Relative path of `path` strictly under `root`, rejecting empty, `.` and `..` segments.
-fn relative_under(root : String, path : String) -> Result[String, String] {
-  let base = trim_trailing_slash(root)
+fn relative_under(root : String, raw_path : String) -> Result[String, String] {
+  let path = local_slashes(raw_path)
+  let base = trim_trailing_slash(local_slashes(root))
   let prefix = if base == "/" { "/" } else { base + "/" }
   if !path.starts_with(prefix) || path.length() <= prefix.length() { return Err(path + " is not the machine's") }
   let rel = path.slice(prefix.length(), path.length())
@@ -548,7 +543,7 @@ fn MachineDoor::schedule_agy_cleanup(self : MachineDoor, w : World, s : Scope, o
     let q_mu = self.cleanup_q
     let wake_ch = self.cleanup_wake
     let stop_ch = self.cleanup_stop
-    spawn(s, fn() -> Unit { run_agy_cleanup_worker(w, data, box, stop, q_mu, wake_ch, stop_ch) })
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread("agy_cleanup", fn() -> Unit { run_agy_cleanup_worker(w, data, box, stop, q_mu, wake_ch, stop_ch) }) })
   }
   let release_ticket : Option[Int64] = if hold_owner && self.agy_owner.contains(ticket) { Some(ticket) } else { None }
   agy_cleanup_enqueue(self.cleanup_q, self.cleanup_wake, AgyCleanupTask::{ release_ticket: release_ticket, staged: staged, discard: discard })
@@ -714,8 +709,8 @@ fn continued(w : World, db : sql_db::Db, owner : TurnOwner, viewer : host_mesh::
   let _ = fs_mkdir_p(w, owner.data + "/repos")
   db.tx(fn(t : sql_db::Db) -> Result[(String, Int64, Int64), sql_db::SqlError] {
     let (key, thread) = new_chat(w, t, owner.data, "", base_codec::json_str(viewer.email), base_codec::json_str(found.runtime), base_codec::json_str(profile), match model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }, base_codec::json_null(), if viewer.home { base_codec::json_null() } else { base_codec::json_str(viewer.workspace) }, now)?
-    let _ = t.run("UPDATE sessions SET title = ?2, cwd = ?3, runtime_session_id = ?4 WHERE key = ?1", [base_codec::json_str(key), title, if found.cwd == "" { base_codec::json_null() } else { base_codec::json_str(found.cwd) }, base_codec::json_str(found.id)])?
-    let _ = t.run("UPDATE threads SET title = ?2 WHERE id = ?1", [sql_db::int64_to_json(thread), title])?
+    let _ = t.run_opened_view_session("UPDATE sessions SET title = ?2, cwd = ?3, runtime_session_id = ?4 WHERE key = ?1", [base_codec::json_str(key), title, if found.cwd == "" { base_codec::json_null() } else { base_codec::json_str(found.cwd) }, base_codec::json_str(found.id)], key, false)?
+    let _ = t.run_outflow_thread("UPDATE threads SET title = ?2 WHERE id = ?1", [sql_db::int64_to_json(thread), title], thread)?
     let notice_key = if found.runtime == "agy" { "station.session.imported" } else { "station.session.continued" }
     let args : Array[(String, String)] = if found.runtime == "agy" {
       [("runtime", label), ("link", "?history=" + key + at)]
@@ -726,7 +721,7 @@ fn continued(w : World, db : sql_db::Db, owner : TurnOwner, viewer : host_mesh::
     for a in args { coded.push((a.0, base_codec::json_str(a.1))) }
     let msg = station_store::NewMessage::{ thread: thread, ts: None, author_kind: "station", author: "station", agent_identity: None, text: Some(words.tr(notice_key, args)), attachments: None, quotes: None, declared: None, client: None, card: None, options: None, proposal: None, at: now }
     let (n, _) = station_store::insert_message_in_tx(t, msg, notice=Some(station_store::EntryNotice::coded(station_ops::notice_code(notice_key, args=coded))))?
-    let _ = t.run("INSERT INTO reads (viewer, thread, n, at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (viewer, thread) DO UPDATE SET n = MAX(n, excluded.n), at = excluded.at", [base_codec::json_str(viewer.email), sql_db::int64_to_json(thread), sql_db::int64_to_json(n), sql_db::int64_to_json(now)])?
+    let _ = t.run_outflow_thread("INSERT INTO reads (viewer, thread, n, at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (viewer, thread) DO UPDATE SET n = MAX(n, excluded.n), at = excluded.at", [base_codec::json_str(viewer.email), sql_db::int64_to_json(thread), sql_db::int64_to_json(n), sql_db::int64_to_json(now)], thread)?
     Ok((key, thread, n))
   })
 }

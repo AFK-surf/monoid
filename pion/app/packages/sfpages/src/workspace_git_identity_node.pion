@@ -114,7 +114,7 @@ fn workspace_git_identity_summary(git_name : String, git_email : String, outdate
   if outdated.is_empty() {
     base
   } else {
-    base + "\n" + sf::t("web-pages.workspace.gitIdentityOutdated", args=[("stations", settings::join(outdated, "、"))])
+    base + "\n" + sf::t("web-pages.workspace.gitIdentityOutdated", args=[("stations", settings::join(outdated, sf::t("web-main.list.separator")))])
   }
 }
 
@@ -191,6 +191,7 @@ fn open_workspace_git_identity_dialog(core : settings::Core, workspace_id : Stri
   let f_email = ui::Field::new(text=init_email)
   let err_msg : signals::Signal[String] = signals::signal("")
   let saving : signals::Signal[Bool] = signals::signal(false)
+  let open = signals::ref_new(true)
 
   open_dialog_nodes(sf::t("web-pages.workspace.gitIdentityEdit"), fn(v, _) {
     sf::field_node(v, fn() { sf::t("web-pages.workspace.gitIdentityName") }, fn(f) {
@@ -205,7 +206,10 @@ fn open_workspace_git_identity_dialog(core : settings::Core, workspace_id : Stri
       sf::words_node(e, fn() { err_msg.get() }, fn() { st_mcp_err }, loc="src/sfpages/workspace_git_identity_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/workspace_git_identity_node.pion@stillfail")
   }, fn(v, shut) {
-    sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, disabled=fn() { saving.get() }, loc="src/sfpages/workspace_git_identity_node.pion@stillfail") |> ignore
+    settings::dialog_leave_node(v, fn() {
+      open.v = false
+      shut()
+    }, fn() { saving.get() }, loc="src/sfpages/workspace_git_identity_node.pion@stillfail")
     sf::button_node(v, fn() { sf::t("common.save") }, fn() {
       if saving.untracked() {
         return
@@ -239,12 +243,12 @@ fn open_workspace_git_identity_dialog(core : settings::Core, workspace_id : Stri
         match res {
           Ok(_) => {
             (core.say)(sf::t("web-pages.workspace.gitIdentitySaved"))
-            shut()
+            if open.v { shut() }
           }
-          Err(e) => err_msg.set(settings::error_text(e))
+          Err(e) => settings::dialog_refused(core, open, err_msg, sf::t("web-pages.workspace.gitIdentityEdit"), e)
         }
       })
     }, tone=.Primary, busy=fn() { saving.get() }, loc="src/sfpages/workspace_git_identity_node.pion@stillfail")
     |> ignore
-  })
+  }, on_gone=fn() { open.v = false })
 }

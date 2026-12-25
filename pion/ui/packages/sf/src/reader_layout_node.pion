@@ -1,3 +1,4 @@
+import "comma_ui"
 import "collections"
 import "dmath"
 import "glass"
@@ -45,9 +46,12 @@ fn reader_layout_nodes(root : view::View, loc~ : String = "") -> Unit {
     let r = reading()
     // The reader can itself be inside the viewer's modal layer. Its panel must take input above that layer, while
     // presenters (whose serials start at 1) still open above the panel.
-    // (clear of the column of the system's bars down the window's trailing edge, an iPhone Duo's on its side, as the
-    // reader under it is: native_clear)
-    o.over(.Is(true), loc="src/controls/reader_layout_node.pion@ui").stacked(.By(fn() { layout_stack.get() }), loc="src/controls/reader_layout_node.pion@ui").padding(.By(fn() { (0.0, 0.0, native_clear(), 0.0) }), loc="src/controls/reader_layout_node.pion@ui") |> ignore
+    // (clear of the window's horizontal cutouts and the column of the system's bars down the trailing edge, an iPhone
+    // Duo's on its side, as the reader under it is: reader_sides_room + native_clear)
+    o.over(.Is(true), loc="src/controls/reader_layout_node.pion@ui").stacked(.By(fn() { layout_stack.get() }), loc="src/controls/reader_layout_node.pion@ui").padding(.By(fn() {
+      let (l, r) = reader_sides_room()
+      (l, 0.0, dmax(r, native_clear()), 0.0)
+    }), loc="src/controls/reader_layout_node.pion@ui") |> ignore
     o.box(fn(top) { top.height(.By(fn() { Some(viewer_bar_under_of(o)) }), loc="src/controls/reader_layout_node.pion@ui") |> ignore }, loc="src/controls/reader_layout_node.pion@ui") |> ignore
     reader_layout_docked(o, close(r), loc="src/controls/reader_layout_node.pion@ui")
   }, loc="src/controls/reader_layout_node.pion@ui")
@@ -64,6 +68,8 @@ fn reader_layout_nodes(root : view::View, loc~ : String = "") -> Unit {
     dock_first: false,
     focus: true,
     ruled: false,
+    foot_visible: None,
+    even_foot: false,
     fade_out_together: false,
     form: false,
     popover: false,
@@ -96,6 +102,10 @@ fn reader_layout_nodes(root : view::View, loc~ : String = "") -> Unit {
       most: Option::None,
       flush: false,
       head_end: Option::None,
+      title_one_line: false,
+      solid_ground: Option::None,
+      compact_head: false,
+      close_on_words: false,
     },
   }
   let shut = fn() {
@@ -121,6 +131,7 @@ pub fn reader_layout_docked(parent : view::View, close : () -> Unit, fits? : Boo
 
   let paper = fn() { reader_paper((viewer_host().reader_style)().paper) }
   parent.box(made_for=loc, fn(row) {
+    row.takes_back(close) |> ignore
     style_node(row, fn() { desk_panel_row }, loc="src/controls/reader_layout_node.pion@ui")
     row.box(fn(room) { style_node(room, fn() { desk_panel_room }, in_row=true, loc="src/controls/reader_layout_node.pion@ui") }, loc="src/controls/reader_layout_node.pion@ui") |> ignore
     row.box(fn(p) {
@@ -363,6 +374,7 @@ fn layout_slider_row(parent : view::View, name_key : String, label_w : () -> Dou
     |> ignore
     row.box(fn(v) {
       style_node(v, fn() { desk_slider_value_box() }, loc="src/controls/reader_layout_node.pion@ui")
+      v.width(.By(fn() { Some((ui::Space::S12.px() * v.words_scale()).ceil()) }), loc="src/controls/reader_layout_node.pion@ui") |> ignore
       words_node(v, fn() { shown(now()) }, fn() { desk_slider_value.then(ui::text_style(color=.Data(p().ink))) }, loc="src/controls/reader_layout_node.pion@ui") |> ignore
     }, loc="src/controls/reader_layout_node.pion@ui")
     |> ignore
@@ -384,6 +396,10 @@ fn slider_node(parent : view::View, label : () -> String, now : () -> Double, mi
   let disabled = match disabled { Some(v2) => v2, None => fn() { false } }
   let lens_enabled = match lens_enabled { Some(v2) => v2, None => true }
 
+  if comma_look_set.untracked() {
+    comma_ui::slider_control_node(parent, now, moved, label, least=min, most=max, step=step, height=slider_outer_h, disabled=disabled, track_color=fn() { alpha(p().ink, slider_rest) }, fill_color=fn() { p().accent }, handle_bg=fn() { if theme().dark { p().accent } else { comma_ui::colors().slider_handle_bg } }, handle_border=fn() { if theme().dark { comma_ui::colors().slider_handle_border } else { p().accent } }, on_commit=let_go, loc=loc) |> ignore
+    return
+  }
   let dd = glass::DampedDrag::new(signals::untracked(now), lo=min, hi=max, held_scale=glass::slider_thumb_held_scale)
   let sync_dd = fn() {
     let actual = signals::untracked(now)

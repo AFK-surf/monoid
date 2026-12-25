@@ -2,9 +2,14 @@ import "base_codec"
 import "sql_db"
 
 // A whole read can remove any old row of that station. Otherwise only the distinct refs named by gone can go.
+// Use the key for a keyed read only if it matches the stored task. Otherwise read the body when refs can match.
 struct CommaTaskDrop {
   drop : (base_codec::Json) -> Bool
   refs : Option[Array[String]]
+  // (a row's station, and where its task matches its key whether `named` holds that key: whether the row goes; None: its
+  // body says)
+  station_decision : (String, Option[Bool]) -> Option[Bool]
+  named : Array[String]
 }
 
 // What a build of some stations takes away of the Task index (stats.ts `#goneOf`): of each station read whole, every
@@ -22,7 +27,8 @@ fn comma_moved_drop(gone : Array[(String, Option[Array[base_codec::Json]])], unr
       Some(xs) => {
         for t in xs {
           let n = base_codec::json_stringify(t)
-          refs.set(if at == "" { n } else { n + "@" + at }, true)
+          let ref_str = if at == "" { n } else { n + "@" + at }
+          refs.set(ref_str, true)
         }
       }
     }
@@ -31,7 +37,18 @@ fn comma_moved_drop(gone : Array[(String, Option[Array[base_codec::Json]])], unr
     let at = field(row, "station")
     if !read.contains(at) { false } else if whole.contains(at) { true } else { refs.contains(field(row, "task")) }
   }
-  CommaTaskDrop::{ drop: drop, refs: if whole.length() == 0 { Some(refs.keys()) } else { None } }
+  let station_decision = fn(at : String, named : Option[Bool]) -> Option[Bool] {
+    if !read.contains(at) {
+      Some(false)
+    } else if whole.contains(at) {
+      Some(true)
+    } else if refs.length() == 0 {
+      Some(false)
+    } else {
+      named
+    }
+  }
+  CommaTaskDrop::{ drop: drop, refs: if whole.length() == 0 { Some(refs.keys()) } else { None }, station_decision: station_decision, named: refs.keys() }
 }
 
 // Read inside the write transaction. Keep rowids as Int64 and restore the full scan's order across batches:

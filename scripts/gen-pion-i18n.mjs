@@ -4,16 +4,16 @@
 // - `--station`: `pion/station-main/packages/station_ops/src/i18n_catalog.pion`, every key of `station.json` and `station.refused.json`.
 // - `--client-core`: `pion/client-core/packages/i18n/src/catalog_gen.pion`, only the keys the client core's Pion
 //   sources name as string literals, spread over files (`catalog_gen.pion`, `catalog_gen_2.pion`, …) by ranges of
-//   keys parted at fixed keys (`CLIENT_CORE_SPLITS`), each file's `catalog_entries…` handing what it lacks to the
-//   next's: a key's file never depends on the other keys, so two changes that add different keys touch different lines and merge into what this
+//   keys parted at fixed keys (`CLIENT_CORE_SPLITS`), the first file's `catalog_entries` sending a key past a split
+//   straight to the file holding it: a key's file never depends on the other keys, so two changes that add different keys touch different lines and merge into what this
 //   writes, and no file outgrows check-structure.mjs's limit (it fails a file past `CLIENT_CORE_MAX_LINES` lines),
 //   and every `station.json` and `station.refused.json` key with the words `client/i18n/notice-codes.json` gives a notice's pill: a station's
 //   notice code may be of any of them, nested in another too (`client/i18n/notice-code.ts`). What that table says of
 //   each key is `station_codes_gen.pion` beside the catalog (`notice_code_class`). Every key a `tr(lang, "<key>", …)` / `tr_branded(lang, "<key>", …)` call names
 //   must be in the catalog, and a key built by concatenation in such a call is refused: name each key whole (a table
 //   or a `match`), so scanning the sources finds every key said. A key whose words name still.fail (or `stillfail`)
-//   in any language is refused in a production plain `tr` call: it is said with `tr_branded`. `parity_cli` (the
-//   parity harness) names no keys.
+//   in any language is refused in a production plain `tr` call: it is said with `tr_branded`. `core_gate` (the
+//   gate driver) names no keys.
 //
 // Neither flag: both. `--check`: exit 1 when a target is missing or differs from what would be generated.
 
@@ -96,6 +96,7 @@ export function parseBrand(src) {
 
 const varsOf = (v) => {
   const text = typeof v === "string" ? v : [v.one ?? "", v.other ?? ""].join(" ");
+  if (!text.includes("{")) return "";
   return [...new Set([...text.matchAll(/\{([A-Za-z0-9_]*)\}/g)].map((m) => m[1]))].sort().join(",");
 };
 
@@ -127,6 +128,7 @@ export function loadCatalog(root = ROOT) {
       }
     }
     for (const key of keys) {
+      let zhVars = "";
       if (!key.startsWith(part + ".")) throw new Error(`gen-pion-i18n: ${CATALOG_DIR}/zh/${file}: key ${key} is not under ${part}.`);
       if (Object.hasOwn(partOf, key)) throw new Error(`gen-pion-i18n: key ${key} is in both ${partOf[key]}.json and ${file}`);
       partOf[key] = part;
@@ -135,8 +137,11 @@ export function loadCatalog(root = ROOT) {
         if (typeof v !== "string" && !(v && typeof v === "object" && typeof v.other === "string")) {
           throw new Error(`gen-pion-i18n: ${CATALOG_DIR}/${lang}/${file}: ${key} is neither words nor {one, other}`);
         }
-        if (varsOf(v) !== varsOf(dicts.zh[key])) {
-          throw new Error(`gen-pion-i18n: ${CATALOG_DIR}/${lang}/${file}: ${key} fills {${varsOf(v)}}, zh fills {${varsOf(dicts.zh[key])}}`);
+        // (zh is the first of LANGS)
+        const vars = varsOf(v);
+        if (lang === "zh") zhVars = vars;
+        else if (vars !== zhVars) {
+          throw new Error(`gen-pion-i18n: ${CATALOG_DIR}/${lang}/${file}: ${key} fills {${vars}}, zh fills {${zhVars}}`);
         }
         merged[lang][key] = v;
       }
@@ -145,147 +150,182 @@ export function loadCatalog(root = ROOT) {
   return { parts: parts.map((f) => f.slice(0, -".json".length)), merged, partOf };
 }
 
+// What a char is to `tokenize`, by its code below 128 (`charKind`: any): `BLANK` as `\s` has it, `NAME` what an
+// identifier begins with, `DIGIT` what one goes on with too.
+const PUNCT = 0, BLANK = 1, NAME = 2, DIGIT = 3;
+const KINDS = Uint8Array.from({ length: 128 }, (_, c) => {
+  const s = String.fromCharCode(c);
+  return /\s/.test(s) ? BLANK : /[A-Za-z_]/.test(s) ? NAME : /[0-9]/.test(s) ? DIGIT : PUNCT;
+});
+const charKind = (c) => (c < 128 ? KINDS[c] : /\s/.test(String.fromCharCode(c)) ? BLANK : PUNCT);
+const NEWLINE = 10, QUOTE = 34, HASH = 35, APOSTROPHE = 39, SLASH = 47, BACKSLASH = 92, BAR = 124;
+
 /// Pion source as tokens: string literals (`"…"` and `#|` lines) with their values, identifiers, and single
 /// punctuation characters, each with its line; comments (`//`, `///`: Pion has no block comments) and char literals
 /// (`'"'`) dropped.
 export function tokenize(src, file = "<src>") {
   const tokens = [];
+  lex(src, file, false, (kind, value, line) => tokens.push({ kind, value, line }));
+  return tokens;
+}
+
+const ESCAPES = { n: "\n", t: "\t", r: "\r", b: "\b", 0: "\0" };
+
+/// Says each of `src`'s tokens (`tokenize`) to `say(kind, value, line)`, or with `strsOnly` its string literals alone:
+/// it refuses the same sources either way.
+function lex(src, file, strsOnly, say) {
   let i = 0;
   let line = 1;
   const n = src.length;
   while (i < n) {
-    const c = src[i];
-    if (c === "\n") {
+    const c = src.charCodeAt(i);
+    if (c === NEWLINE) {
       line++;
       i++;
-    } else if (c === "/" && src[i + 1] === "/") {
-      while (i < n && src[i] !== "\n") i++;
-    } else if (c === "#" && src[i + 1] === "|") {
+      continue;
+    }
+    const kind = charKind(c);
+    if (kind === BLANK) {
+      i++;
+    } else if (kind === NAME) {
+      const from = i++;
+      while (i < n) {
+        const d = src.charCodeAt(i);
+        if (d >= 128 || KINDS[d] < NAME) break;
+        i++;
+      }
+      if (!strsOnly) say("ident", src.slice(from, i), line);
+    } else if (c === SLASH && src.charCodeAt(i + 1) === SLASH) {
+      const end = src.indexOf("\n", i);
+      i = end < 0 ? n : end;
+    } else if (c === HASH && src.charCodeAt(i + 1) === BAR) {
       let end = src.indexOf("\n", i);
       if (end < 0) end = n;
-      tokens.push({ kind: "str", value: src.slice(i + 2, end), line });
+      say("str", src.slice(i + 2, end), line);
       i = end;
-    } else if (c === '"') {
+    } else if (c === QUOTE) {
       const start = line;
       let value = "";
       i++;
       for (;;) {
-        if (i >= n || src[i] === "\n") throw new Error(`${file}:${start}: unterminated string`);
-        const d = src[i];
-        if (d === '"') {
+        const from = i;
+        let d = src.charCodeAt(i);
+        while (i < n && d !== QUOTE && d !== BACKSLASH && d !== NEWLINE) d = src.charCodeAt(++i);
+        if (i >= n || d === NEWLINE) throw new Error(`${file}:${start}: unterminated string`);
+        if (i > from) value += src.slice(from, i);
+        if (d === QUOTE) {
           i++;
           break;
         }
-        if (d !== "\\") {
-          value += d;
-          i++;
-          continue;
-        }
         const e = src[i + 1];
         if (e === "{") throw new Error(`${file}:${line}: string interpolation is not scanned; build the words with tr()`);
+        if (e !== "u" && e !== "x" && e !== "o") {
+          value += ESCAPES[e] ?? e;
+          i += 2;
+          continue;
+        }
         // \u{…}, \uXXXX, \xXX and \oOOO each in full, or the string is refused rather than read as other words.
         const esc = /^(?:u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|o([0-7]{3}))/.exec(src.slice(i + 1, i + 11));
-        if (esc) {
-          const [whole, braced, u4, x2, o3] = esc;
-          const code = braced !== undefined ? parseInt(braced, 16) : u4 !== undefined ? parseInt(u4, 16) : x2 !== undefined ? parseInt(x2, 16) : parseInt(o3, 8);
-          if (code > 0x10ffff) throw new Error(`${file}:${line}: escape \\${whole} is past U+10FFFF`);
-          value += String.fromCodePoint(code);
-          i += 1 + whole.length;
-        } else if (e === "u" || e === "x" || e === "o") {
-          throw new Error(`${file}:${line}: malformed \\${e} escape in a string`);
-        } else {
-          value += { n: "\n", t: "\t", r: "\r", b: "\b", 0: "\0" }[e] ?? e;
-          i += 2;
-        }
+        if (!esc) throw new Error(`${file}:${line}: malformed \\${e} escape in a string`);
+        const [whole, braced, u4, x2, o3] = esc;
+        const code = braced !== undefined ? parseInt(braced, 16) : u4 !== undefined ? parseInt(u4, 16) : x2 !== undefined ? parseInt(x2, 16) : parseInt(o3, 8);
+        if (code > 0x10ffff) throw new Error(`${file}:${line}: escape \\${whole} is past U+10FFFF`);
+        value += String.fromCodePoint(code);
+        i += 1 + whole.length;
       }
-      tokens.push({ kind: "str", value, line: start });
-    } else if (c === "'") {
+      say("str", value, start);
+    } else if (c === APOSTROPHE) {
       const m = /^'(?:\\(?:u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|o[0-7]{3}|.)|[^\\'\n])'/u.exec(src.slice(i, i + 16));
       if (m) i += m[0].length;
       else {
-        tokens.push({ kind: "punct", value: c, line });
+        if (!strsOnly) say("punct", "'", line);
         i++;
       }
-    } else if (/[A-Za-z_]/.test(c)) {
-      let j = i + 1;
-      while (j < n && /[A-Za-z0-9_]/.test(src[j])) j++;
-      tokens.push({ kind: "ident", value: src.slice(i, j), line });
-      i = j;
-    } else if (/\s/.test(c)) {
-      i++;
     } else {
-      tokens.push({ kind: "punct", value: c, line });
+      if (!strsOnly) say("punct", src[i], line);
       i++;
     }
   }
-  return tokens;
 }
 
 const TR_CALLS = new Set(["tr", "tr_branded"]);
+/// Matches every source with an identifier of `TR_CALLS`, and few others (one in a comment or a string).
+const NAMES_TR = /(?<![A-Za-z_])tr(?:_branded)?(?![A-Za-z0-9_])/;
 const OPEN = new Set(["(", "[", "{"]);
 const CLOSE = new Set([")", "]", "}"]);
 
 /// The keys a source says: `literals` (every string literal under a catalog part's name), and `calls` (each
 /// `tr`/`tr_branded` call's key, `{ key, line, fn }`, `key` null when it is not a literal).
 export function scanSource(src, file, parts) {
-  const tokens = tokenize(src, file);
-  const prefixes = parts.map((p) => p + ".");
+  const partSet = new Set(parts);
+  const longest = Math.max(...parts.map((p) => p.length));
+  // (whether `s` starts with a part's name and a `.`: a part's own name may hold one)
+  const underPart = (s) => {
+    for (let dot = s.indexOf("."); dot >= 0 && dot <= longest; dot = s.indexOf(".", dot + 1)) if (partSet.has(s.slice(0, dot))) return true;
+    return false;
+  };
   const literals = [];
-  for (const t of tokens) {
-    if (t.kind === "str" && prefixes.some((p) => t.value.startsWith(p))) literals.push({ key: t.value, line: t.line });
-  }
-  const calls = [];
-  for (let i = 0; i < tokens.length; i++) {
-    const t = tokens[i];
-    if (t.kind !== "ident" || !TR_CALLS.has(t.value) || tokens[i + 1]?.value !== "(") continue;
-    const prev = tokens[i - 1];
-    if (prev && (prev.value === "fn" || prev.value === ".")) continue;
-    if (prev?.value === ":" && tokens[i - 2]?.value === ":" && tokens[i - 3]?.value !== "i18n") continue;
-    // The second argument at depth 1.
-    let depth = 0;
-    let arg = 0;
-    const second = [];
-    for (let j = i + 1; j < tokens.length; j++) {
-      const u = tokens[j];
-      if (OPEN.has(u.value) && u.kind === "punct") {
-        depth++;
-        if (depth === 1) continue;
-      } else if (CLOSE.has(u.value) && u.kind === "punct") {
-        depth--;
-        if (depth === 0) break;
-      } else if (depth === 1 && u.kind === "punct" && u.value === ",") {
-        arg++;
-        if (arg > 1) break;
-        continue;
-      }
-      if (arg === 1) second.push(u);
+  // (each call found, `{ fn, line, second }`: `second` the tokens of its second argument, at depth 1, with those of the
+  // calls in it)
+  const found = [];
+  // (those whose arguments are being read, each with its `depth` and the `arg` it is in)
+  let reading = [];
+  // (whether `call` goes on after the token)
+  const read = (call, kind, value, line) => {
+    if (kind === "punct") {
+      if (OPEN.has(value)) {
+        if (++call.depth === 1) return true;
+      } else if (CLOSE.has(value)) {
+        if (--call.depth === 0) return false;
+      } else if (call.depth === 1 && value === ",") return ++call.arg <= 1;
     }
+    if (call.arg === 1) call.second.push({ kind, value, line });
+    return true;
+  };
+  // (a name of `TR_CALLS` just said, a call if a `(` is next; the last three tokens' values, the last first)
+  let named;
+  let last = "", last2 = "", last3 = "";
+  lex(src, file, !NAMES_TR.test(src), (kind, value, line) => {
+    if (kind === "str" && underPart(value)) literals.push({ key: value, line });
+    if (named !== undefined && value === "(") {
+      found.push(named);
+      reading.push(named);
+    }
+    if (reading.length) reading = reading.filter((call) => read(call, kind, value, line));
+    named = kind === "ident" && TR_CALLS.has(value) && last !== "fn" && last !== "." && !(last === ":" && last2 === ":" && last3 !== "i18n")
+      ? { fn: value, line, second: [], depth: 0, arg: 0 }
+      : undefined;
+    last3 = last2;
+    last2 = last;
+    last = value;
+  });
+  const calls = found.map(({ fn, line, second }) => {
     const strs = second.filter((u) => u.kind === "str");
-    if (strs.length === 0) calls.push({ key: null, line: t.line, fn: t.value });
-    else if (second.length === 1) calls.push({ key: strs[0].value, line: strs[0].line, fn: t.value });
-    else throw new Error(`${file}:${t.line}: ${t.value}() builds its key; name each key whole (a table or a match)`);
-  }
+    if (strs.length === 0) return { key: null, line, fn };
+    if (second.length === 1) return { key: strs[0].value, line: strs[0].line, fn };
+    throw new Error(`${file}:${line}: ${fn}() builds its key; name each key whole (a table or a match)`);
+  });
   return { literals, calls };
 }
 
 function walk(dir, out = []) {
-  for (const name of readdirSync(dir).sort()) {
-    const p = join(dir, name);
-    if (statSync(p).isDirectory()) walk(p, out);
+  for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    const p = join(dir, entry.name);
+    if (entry.isSymbolicLink() ? statSync(p).isDirectory() : entry.isDirectory()) walk(p, out);
     else out.push(p);
   }
   return out;
 }
 
 /// The client core's Pion sources: production files name the keys generated; tests may only say keys they name. The
-/// parity harness (`parity_cli`, driven by `pion/client-core/test/parity-*.test.mjs`) ships in no app, so it names none.
+/// gate driver (`core_gate`) ships in no app, so it names none.
 export function clientCoreSources(root = ROOT) {
   const base = join(root, CLIENT_CORE_PACKAGES);
   // (none of what this writes is read back as a source: a key it named would keep itself in the catalog one run more)
   const made = (p) => isClientCoreCatalog(basename(p)) || relative(root, p).split(/[\\/]/).join("/") === CLIENT_CORE_STATION_CODES_OUT;
   return walk(base)
     .filter((p) => p.endsWith(".pion") && relative(base, p).split(/[\\/]/).includes("src") && !made(p))
-    .filter((p) => !relative(base, p).split(/[\\/]/).includes("parity_cli"))
+    .filter((p) => { const parts = relative(base, p).split(/[\\/]/); return !parts.includes("core_gate"); })
     .map((p) => ({ path: relative(root, p), src: readFileSync(p, "utf8"), test: p.endsWith("_test.pion") }));
 }
 
@@ -333,14 +373,102 @@ function formatEntry(v) {
   return `CatalogEntry::Plural(${one}, ${pionStr(v.other)})`;
 }
 
-// One match arm per key carrying all five languages: a key costs one line however many languages exist.
-function lookupFn(keys, merged, name = "catalog_entries", next = null) {
-  const lines = [`pub fn ${name}(key : String) -> Option[LangEntries] {`, "  match key {"];
-  for (const k of keys) {
-    const fields = LANGS.map((l) => `${FIELDS[l]}: ${formatEntry(merged[l][k])}`).join(", ");
-    lines.push(`    ${pionStr(k)} => Some(LangEntries::{ ${fields} })`);
+// Raw #| lines are one static string. RS starts each record, US ends every field (including the last).
+// Keep multiline entries as escaped literals so every key still occupies one source line. GS separates one from other, FS means no one.
+const RS = "\x1e", US = "\x1f", GS = "\x1d", FS = "\x1c";
+function packedRow(key, merged) {
+  const checked = (s) => {
+    if (/[\x1c-\x1f\r]/.test(s)) throw new Error(`gen-pion-i18n: ${key} contains a reserved catalog separator or carriage return`);
+    return s;
+  };
+  const fields = LANGS.map((l) => {
+    const v = merged[l][key];
+    if (typeof v === "string") return checked(v);
+    return (typeof v.one === "string" ? checked(v.one) + GS : FS) + checked(v.other);
+  });
+  return RS + checked(key) + US + fields.join(US) + US;
+}
+
+const packedReader = `/// Read one US-terminated field. A missing plural one differs from an empty one.
+fn packed_field(table : String, start : Int) -> (CatalogEntry, Int) {
+  let mut end = start
+  let mut plural = -1
+  while table.code_unit_at(end) != 0x1F {
+    if table.code_unit_at(end) == 0x1D {
+      plural = end
+    }
+    end = end + 1
   }
-  lines.push(next === null ? "    _ => None" : `    _ => ${next}(key)`, "  }", "}");
+  if plural >= 0 {
+    return (CatalogEntry::Plural(Some(table.slice(start, plural)), table.slice(plural + 1, end)), end + 1)
+  }
+  if table.code_unit_at(start) == 0x1C {
+    return (CatalogEntry::Plural(None, table.slice(start + 1, end)), end + 1)
+  }
+  (CatalogEntry::Plain(table.slice(start, end)), end + 1)
+}
+
+/// Search [lo, hi) by UTF-8 byte offset. Both bounds are record starts or the end of the table.
+/// Read bytes directly: to_bytes would copy the entire table even on a miss.
+fn lookup_packed(table : String, key : String) -> Option[LangEntries] {
+  let mut lo = 0
+  let mut hi = table.length()
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    let mut row = mid
+    while row > lo && table.code_unit_at(row) != 0x1E {
+      row = row - 1
+    }
+    let start = row + 1
+    let mut i = 0
+    while i < key.length() && table.code_unit_at(start + i) != 0x1F && table.code_unit_at(start + i) == key.code_unit_at(i) {
+      i = i + 1
+    }
+    let c = table.code_unit_at(start + i)
+    if c == 0x1F && i == key.length() {
+      let (zh, a) = packed_field(table, start + i + 1)
+      let (zh_tw, b) = packed_field(table, a)
+      let (en, d) = packed_field(table, b)
+      let (ja, e) = packed_field(table, d)
+      let (ko, _) = packed_field(table, e)
+      return Some(LangEntries::{ zh, zh_tw, en, ja, ko })
+    }
+    if i == key.length() || (c != 0x1F && c > key.code_unit_at(i)) {
+      hi = row
+    } else {
+      lo = mid + 1
+      while lo < hi && table.code_unit_at(lo) != 0x1E {
+        lo = lo + 1
+      }
+    }
+  }
+  None
+}`;
+
+// Split boundaries are ASCII. Within each range sort by Pion's UTF-8 order, including non-BMP keys.
+function lookupFn(keys, merged, name = "catalog_entries", ranges = [], hot = new Set()) {
+  const lines = name === "catalog_entries" ? [packedReader, ""] : [];
+  lines.push(`pub fn ${name}(key : String) -> Option[LangEntries] {`);
+  for (const [split, fn] of ranges) lines.push(`  if key >= ${pionStr(split)} {`, `    return ${fn}(key)`, "  }");
+  const literals = [];
+  const packed = [];
+  for (const key of keys.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))) {
+    const row = packedRow(key, merged);
+    if (hot.has(key) || row.includes("\n")) literals.push(key);
+    else packed.push(row);
+  }
+  if (literals.length) {
+    lines.push("  match key {");
+    for (const k of literals) {
+      const fields = LANGS.map((l) => `${FIELDS[l]}: ${formatEntry(merged[l][k])}`).join(", ");
+      lines.push(`    ${pionStr(k)} => return Some(LangEntries::{ ${fields} })`);
+    }
+    lines.push("    _ => ()", "  }");
+  }
+  if (packed.length === 0) return [...lines, "  None", "}"];
+  lines.push("  let table =");
+  for (const row of packed) lines.push("  #|" + row);
+  lines.push("  lookup_packed(table, key)", "}");
   return lines;
 }
 
@@ -362,8 +490,8 @@ function brandFns(brand, typeNames) {
   return lines;
 }
 
-export function generateStation(root = ROOT) {
-  const { merged, partOf } = loadCatalog(root);
+export function generateStation(root = ROOT, load = loadCatalog) {
+  const { merged, partOf } = load(root);
   const keys = Object.keys(partOf).filter((k) => STATION_PARTS.has(partOf[k])).sort();
   const brand = parseBrand(readFileSync(join(root, BRAND), "utf8"));
   const lines = [
@@ -457,21 +585,30 @@ function noticeClassFn(table) {
 /// The client core's catalog files, in order (`{out, text}`): the first with the brand, each holding the keys
 /// `clientCoreFileOf` puts in it by `splits` (each at most `CLIENT_CORE_MAX_LINES` lines), then `station_codes_gen.pion`
 /// (`notice_code_class`).
-export function generateClientCoreFiles(root = ROOT, sources = clientCoreSources(root), splits = CLIENT_CORE_SPLITS) {
-  const catalog = loadCatalog(root);
+export function generateClientCoreFiles(root = ROOT, sources = clientCoreSources(root), splits = CLIENT_CORE_SPLITS, load = loadCatalog) {
+  const catalog = load(root);
   const table = noticeCodes(catalog, root);
   const keys = [...new Set([...clientCoreKeys(catalog, sources), ...stationCodeKeys(catalog, table)])].sort();
   const brand = parseBrand(readFileSync(join(root, BRAND), "utf8"));
+  // present_times repeatedly formats timestamps, quota windows and credits on every page. Keep these words
+  // immortal: a decoded string would need reference counting even on a cache hit (core-alloc-gate).
+  const timeSources = sources.filter(({ path, test }) => !test &&
+    /\/packages\/(present\/src\/present_times|views\/src\/(format_view|window_name_view|credits_text_view))\.pion$/.test(path.replaceAll("\\", "/")));
+  const hot = new Set(clientCoreKeys(catalog, timeSources));
   const unordered = splits.findIndex((s, i) => i > 0 && !(splits[i - 1] < s));
   if (unordered > 0) {
     throw new Error(`gen-pion-i18n: CLIENT_CORE_SPLITS is not strictly increasing (${JSON.stringify(splits[unordered - 1])} then ${JSON.stringify(splits[unordered])}): put them in order, each once`);
   }
+  // (Pion compares strings by their UTF-8 bytes, JavaScript by UTF-16 units: the two orders agree on a key against a
+  // split of ASCII alone, whatever the key)
+  const wide = splits.find((s) => !/^[\x20-\x7e]+$/.test(s));
+  if (wide !== undefined) throw new Error(`gen-pion-i18n: CLIENT_CORE_SPLITS ${JSON.stringify(wide)} is not printable ASCII: choose a split of ASCII alone`);
   const chunks = Array.from({ length: splits.length + 1 }, () => []);
   for (const k of keys) chunks[clientCoreFileOf(k, splits) - 1].push(k);
   const fnOf = (n) => (n === 1 ? "catalog_entries" : `catalog_entries_${n}`);
   const parts = chunks.map((chunk, i) => {
     const n = i + 1;
-    const next = n < chunks.length ? fnOf(n + 1) : null;
+    const ranges = n === 1 ? splits.map((s, j) => [s, fnOf(j + 2)]).reverse() : [];
     const head = n === 1
       ? [
           "// Code generated by `node scripts/gen-pion-i18n.mjs --client-core`. DO NOT EDIT.",
@@ -484,10 +621,10 @@ export function generateClientCoreFiles(root = ROOT, sources = clientCoreSources
         ]
       : [
           "// Code generated by `node scripts/gen-pion-i18n.mjs --client-core`. DO NOT EDIT.",
-          `// The client core's catalog from \`${splits[n - 2]}\`, asked when \`${fnOf(n - 1)}\` lacks a key (\`catalog_gen.pion\`).`,
+          `// The client core's catalog from \`${splits[n - 2]}\`${n <= splits.length ? ` up to \`${splits[n - 1]}\`` : ""}, asked by \`catalog_entries\` (\`catalog_gen.pion\`) for its keys.`,
           "",
         ];
-    return { out: clientCorePartOut(n), text: [...head, ...lookupFn(chunk, catalog.merged, fnOf(n), next), ""].join("\n") };
+    return { out: clientCorePartOut(n), text: [...head, ...lookupFn(chunk, catalog.merged, fnOf(n), ranges, hot), ""].join("\n") };
   });
   const over = parts.map((p) => [p.out, lineCount(p.text)]).filter(([, n]) => n > CLIENT_CORE_MAX_LINES);
   if (over.length) {
@@ -515,9 +652,12 @@ export const TARGETS = {
 /// Writes (or with `check`, compares) the targets; returns the problems found (none: all written or up to date).
 export function run({ targets, check, root = ROOT }) {
   const problems = [];
+  // (one reading of the catalog for every target)
+  let catalog;
+  const load = () => (catalog ??= loadCatalog(root));
   for (const name of targets) {
     const { out, generate, files } = TARGETS[name];
-    const made = files !== undefined ? files(root) : [{ out, text: generate(root) }];
+    const made = files !== undefined ? files(root, undefined, undefined, load) : [{ out, text: generate(root, load) }];
     for (const f of made) {
       const path = join(root, f.out);
       if (!check) {

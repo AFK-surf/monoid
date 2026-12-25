@@ -1,0 +1,142 @@
+import "base64"
+import "base_codec"
+import "js_json"
+import "nodepath"
+import "proc"
+import "station_sys"
+
+// Updates use the product's display name for the default task.
+pub fn default_win_task(data : String) -> String {
+  let task = default_windows_task(data)
+  if task == "monoid station" { "Monoid station" } else { task }
+}
+
+/// PowerShell wrapper run by `<task> update` (station/src/platform/windows.ts `windowsUpdateScript`), prefixed with UTF-8 BOM.
+pub fn windows_update_script(run_dir : String, given : Array[(String, String)], task : String) -> String {
+  let sb = StringBuilder()
+  sb.write_string(ps_bom())
+  for kv in given {
+    if kv.0.starts_with("STILLFAIL_") {
+      sb.write_string("$env:" + kv.0 + " = " + ps_quote(kv.1) + "\r\n")
+    }
+  }
+  sb.write_string("[Console]::OutputEncoding = [Text.Encoding]::UTF8\r\n")
+  sb.write_string("$run = " + ps_quote(run_dir) + "\r\n")
+  sb.write_string("$log = Join-Path $run 'update.log'\r\n")
+  sb.write_string("$err = Join-Path $run 'update.err'\r\n")
+  sb.write_string("$code = 1\r\n")
+  sb.write_string("Get-ChildItem -LiteralPath $run -Filter 'update.exit.*' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue\r\n")
+  sb.write_string("try {\r\n")
+  sb.write_string("  $p = Start-Process (Get-Process -Id $PID).Path -ArgumentList '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('\"' + (Join-Path $run 'install.ps1') + '\"') -RedirectStandardOutput $log -RedirectStandardError $err -NoNewWindow -PassThru\r\n")
+  sb.write_string("  $null = $p.Handle\r\n")
+  sb.write_string("  $p.WaitForExit()\r\n")
+  sb.write_string("  $code = $p.ExitCode\r\n")
+  sb.write_string("  $said = Get-Content -LiteralPath $err -Raw -Encoding UTF8\r\n")
+  sb.write_string("  if ($said) { Add-Content -LiteralPath $log -Value $said -Encoding UTF8 }\r\n")
+  sb.write_string("} catch { Add-Content -LiteralPath $log -Value ($_ | Out-String) -Encoding UTF8 }\r\n")
+  let mut named = ""
+  for kv in given { if kv.0 == "STILLFAIL_UPDATE_RUN" { named = kv.1 } }
+  if named != "" {
+    // As installer_end_shell does it.
+    sb.write_string("$began = Get-Content -LiteralPath (Join-Path $run 'update.started') -Raw -ErrorAction SilentlyContinue\r\n")
+    sb.write_string("$mine = -not $began -or $began.Contains(" + ps_quote("\"run\":\"" + named + "\"") + ")\r\n")
+    sb.write_string("if ($mine) {\r\n")
+  }
+  sb.write_string("Set-Content -LiteralPath (Join-Path $run 'update.exit') -Value $code -Encoding ASCII\r\n")
+  if named != "" {
+    sb.write_string("}\r\n")
+    sb.write_string("Set-Content -LiteralPath (Join-Path $run " + ps_quote("update.exit." + named) + ") -Value $code -Encoding ASCII\r\n")
+  }
+  sb.write_string("try { Unregister-ScheduledTask -TaskName " + ps_quote(task) + " -Confirm:$false -ErrorAction Stop } catch {}\r\n")
+  sb.to_string()
+}
+
+pub fn update_started_json(at : Int64, from : Option[String], boot_id : Option[String], to~ : Option[String] = None, run~ : Option[Int64] = None) -> base_codec::Json {
+  let fields = [("at", base_codec::json_int64(at)), ("from", match from { Some(f) => base_codec::json_str(f); None => base_codec::json_null() })]
+  match boot_id {
+    Some(b) if b != "" => fields.push(("bootId", base_codec::json_str(b)))
+    _ => ()
+  }
+  match to {
+    Some(t) if t != "" => fields.push(("to", base_codec::json_str(t)))
+    _ => ()
+  }
+  // The update's own name: what its installer is told (STILLFAIL_UPDATE_RUN) and looks for here.
+  match run { Some(r) => fields.push(("run", base_codec::json_str(r.to_string()))); None => () }
+  base_codec::json_obj(fields)
+}
+
+/// What a shell starting an installer (`$2` the run directory) clears first: how updates before it ended, and their log,
+/// taken away rather than emptied, so one whose installer still runs goes on writing to its own.
+pub fn installer_leftovers_shell() -> String { "rm -f -- \"$2/update.log\" \"$2\"/update.exit.[0-9]*\n" }
+
+/// How an installer ended (`$s`), said by that shell: in update.exit unless another update began since (`run`, the
+/// shell's parameter with this one's name; one with none always), then in update.exit.<name>, last, as whoever follows
+/// the update by its name takes it for ended then.
+pub fn installer_end_shell(run : String) -> String {
+  "w=\"$2/update.exit.writing.$$\"; case \"" + run + ":$(cat \"$2/update.started\" 2>/dev/null)\" in :*|*:|*\"\\\"run\\\":\\\"" + run + "\\\"\"*) printf '%s\\n' \"$s\" > \"$w\" && mv -f -- \"$w\" \"$2/update.exit\" ;; esac; " +
+  "[ -z \"" + run + "\" ] || { printf '%s\\n' \"$s\" > \"$w\" && mv -f -- \"$w\" \"$2/update.exit." + run + "\"; }"
+}
+
+/// Windows scheduled-task station installer (`station/src/platform/windows.ts:547` `startInstaller`).
+pub fn start_windows_installer(
+  w : World, data : String, app : String, script : String, given : Array[(String, String)], from : Option[String], at : Int64,
+  runner~ : Option[(String) -> Bool] = None, boot_id~ : Option[String] = station_sys::boot_id(), to~ : Option[String] = None,
+) -> Bool {
+  let sep = staging_sep()
+  let run_dir = nodepath::join(sep, [data, "run"])
+  let marker = nodepath::join(sep, [run_dir, "update.started"])
+  let started = update_started_json(at, from, boot_id, to=to, run=Some(at))
+  let told : Array[(String, String)] = []
+  for kv in given { told.push(kv) }
+  if station_sys::write_file_atomic(marker, base_codec::json_stringify(started).to_bytes()) { told.push(("STILLFAIL_UPDATE_RUN", at.to_string())) }
+  for name in ["update.exit", "update.step"] { let _ = fs_remove(w, nodepath::join(sep, [run_dir, name])) }
+  let ok = register_windows_installer(w, data, app, script, told, run_dir, runner)
+  if !ok { let _ = fs_remove(w, marker) }
+  ok
+}
+
+fn register_windows_installer(
+  w : World, data : String, app : String, script : String, given : Array[(String, String)], run_dir : String,
+  runner : Option[(String) -> Bool],
+) -> Bool {
+  let sep = staging_sep()
+  let mut task = default_win_task(data)
+  let mut admin = false
+  match fs_read(w, nodepath::join(sep, [data, "windows.json"])) {
+    Ok(text) => match base_codec::json_parse(text.trim()) {
+      Ok(j) => {
+        match base_codec::json_get(j, "task") { Some(Str(t)) if t != "" => task = t; _ => () }
+        if base_codec::json_get(j, "admin") is Some(Bool(true)) { admin = true }
+      }
+      Err(_) => ()
+    }
+    Err(_) => ()
+  }
+  task = task + " update"
+  let hidden = nodepath::join(sep, [run_dir, "stillfail-run-w.exe"])
+  let ps1 = nodepath::join(sep, [run_dir, "update.ps1"])
+  let install_ps1 = nodepath::join(sep, [run_dir, "install.ps1"])
+  let _ = fs_remove(w, nodepath::join(sep, [run_dir, "update.err"]))
+  let exe_bytes = match station_sys::read_file_strict(nodepath::join(sep, [app, "mesh", "target", "release", "stillfail-station-w.exe"])) { Ok(b) => b; Err(_) => return false }
+  let script_bytes = match station_sys::read_file_strict(script) { Ok(b) => b; Err(_) => return false }
+  if !station_sys::write_file_atomic(hidden, exe_bytes) || !station_sys::write_file_atomic(install_ps1, script_bytes) || !station_sys::write_file_atomic(ps1, windows_update_script(run_dir, given, task).to_bytes()) {
+    return false
+  }
+  let level = if admin { "Highest" } else { "Limited" }
+  let register = "$ErrorActionPreference = 'Stop'\r\n" +
+  "$ps = (Get-Process -Id $PID).Path\r\n" +
+  "$action = New-ScheduledTaskAction -Execute " + ps_quote(hidden) + " -Argument ('--run \"' + $ps + '\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"' + " + ps_quote(ps1) + " + '\"') -WorkingDirectory " + ps_quote(run_dir) + "\r\n" +
+  "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 7) -MultipleInstances IgnoreNew\r\n" +
+  "$principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel " + level + "\r\n" +
+  "Register-ScheduledTask -TaskName " + ps_quote(task) + " -Action $action -Settings $settings -Principal $principal -Force | Out-Null\r\n" +
+  "Start-ScheduledTask -TaskName " + ps_quote(task)
+  match runner { Some(run) => return run(register); None => () }
+  let encoded = base64::encode(js_json::utf16le_bytes(js_json::utf16_units(register)))
+  let opts = proc::spawn_options()
+  for kv in given { opts.env_set.set(kv.0, kv.1) }
+  match proc::child_spawn(w, ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], opts) {
+    Ok(child) => { let st = proc::child_wait(w, child); proc::child_close(w, child); st is Ok(Exited(0)) }
+    Err(_) => false
+  }
+}

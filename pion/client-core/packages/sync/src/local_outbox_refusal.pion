@@ -1,6 +1,6 @@
 /// A station's refusal as its code and what the person is told: its `code` (else `http_<status>`); its `errorCode` said in
 /// `lang` as the cloud at `origin` says it where that is valid (`station_error_code`), else its `recovery`, else its
-/// `error` as it wrote it.
+/// `error` as it wrote it (`away_said` in the reader's words).
 fn parse_station_error(body : Bytes, status : Int, lang : String, origin : String) -> (String, String) {
   let text = bytes_to_str(body)
   let mut code = "http_" + status.to_string()
@@ -15,7 +15,7 @@ fn parse_station_error(body : Bytes, status : Int, lang : String, origin : Strin
         Some(base_codec::Json::Str(r)) => { recovery = r }
         _ =>
         match base_codec::json_get(j, "error") {
-          Some(base_codec::Json::Str(msg)) => { recovery = msg }
+          Some(base_codec::Json::Str(msg)) => { recovery = away_said(msg, lang, status).unwrap_or(msg) }
           _ => ()
         }
       }
@@ -36,7 +36,8 @@ fn LocalOutbox::tell_send_rollback(self : LocalOutbox, msg : OutboxMessage, code
     self.set_awaiting(msg.station, slot, outbox_active(slot.value))
   }
   (self.on_thread_outbox)(msg.station, msg.thread)
-  self.outbox.tell(CoreEvent::OverlayRolledBack(msg.station, msg.client_key, "chat.send", code, reason))
+  // (told with its thread, so what reads that thread's chat alone is read again: `tally_station_event`)
+  self.tell_target(CoreEvent::OverlayRolledBack(msg.station, msg.client_key, "chat.send", code, reason), Some(msg.thread))
 }
 
 /// A send its station answered with a refusal (`views/calls.ts` `deliver`'s `outboxState`): the entry stays in the
@@ -46,16 +47,67 @@ fn LocalOutbox::tell_send_rollback(self : LocalOutbox, msg : OutboxMessage, code
 /// the person, never by its station being reached again (`unreached` is for no answer at all).
 fn LocalOutbox::keep_refused_send(self : LocalOutbox, rt : effect::Runtime, msg : OutboxMessage, status : Int, body : Bytes) -> Unit {
   let (code, recovery) = parse_station_error(body, status, self.lang, self.origin)
-  msg.state = "failed"
+  self.late_end(msg.client_key, "refused")
+  self.set_message_state(msg, "failed")
   msg.unreached = false
   msg.final_failed = status == 400
   msg.error = Some(recovery)
-  msg.raw_json = outbox_raw_coded(msg.raw_json, station_error_code(body))
-  let _ = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  // (`refused`: the station answered and kept nothing, so no entry of its is it: `chat_settle.pion`)
+  msg.raw_json = j_set_field(outbox_raw_coded(msg.raw_json, station_error_code(body)), "refused", base_codec::json_bool(true))
+  let fk = thread_flight_key(msg.station, msg.thread)
+  match sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     self.write_thread_outbox_in_burst(b, msg.station, msg.thread)
-  })
-  self.tell_send_rollback(msg, code, recovery)
-  self.pump_thread(rt, msg.station, msg.thread)
+  }) {
+    sql::SqlResult::Ok(_) => {
+      self.refusal_dirty.remove(fk)
+      self.tell_send_rollback(msg, code, recovery)
+      self.pump_thread(rt, msg.station, msg.thread)
+    }
+    sql::SqlResult::Err(_) => {
+      // (held in memory, written before anything more of the thread goes, `flush_refusal_if_dirty`)
+      self.refusal_dirty.set(fk, true)
+      self.tell_send_rollback(msg, code, recovery)
+    }
+  }
+}
+
+/// A refusal of the thread's kept in memory alone, its write having failed.
+fn LocalOutbox::has_dirty_refusal(self : LocalOutbox, station : String, thread : Int) -> Bool {
+  self.refusal_dirty.get(thread_flight_key(station, thread)).is_some()
+}
+
+/// The thread's refusal not written yet written now (no statement where there is none): false while it still cannot be.
+fn LocalOutbox::flush_refusal_if_dirty(self : LocalOutbox, station : String, thread : Int) -> Bool {
+  let fk = thread_flight_key(station, thread)
+  if self.refusal_dirty.get(fk).is_none() {
+    return true
+  }
+  match sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    self.write_thread_outbox_in_burst(b, station, thread)
+  }) {
+    sql::SqlResult::Ok(_) => {
+      self.refusal_dirty.remove(fk)
+      true
+    }
+    sql::SqlResult::Err(_) => false
+  }
+}
+
+/// The sends of the thread its station refused, by every key a page may name them by, where that is not written yet
+/// (none where it is: what is kept says it).
+fn LocalOutbox::refused_keys(self : LocalOutbox, station : String, thread : Int) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  if !self.has_dirty_refusal(station, thread) {
+    return out
+  }
+  for m in self.thread_messages(station, thread) {
+    if j_bool(m.raw_json, "refused") {
+      out.set(m.id, true)
+      out.set(m.client_key, true)
+      match j_opt_str(m.raw_json, "clientKey") { Some(k) => out.set(k, true); None => () }
+    }
+  }
+  out
 }
 
 /// Its POST about to go (`views/local.ts` `outboxDelivering`): `queued: false` kept before it goes, so what comes of it
@@ -68,14 +120,36 @@ fn LocalOutbox::keep_delivering(self : LocalOutbox, msg : OutboxMessage) -> Bool
   }
   let was = msg.raw_json
   msg.raw_json = j_set_field(msg.raw_json, "queued", base_codec::json_bool(false))
-  match sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    self.write_thread_outbox_in_burst(b, msg.station, msg.thread)
-  }) {
+  // (its first POST moves `after` up to what is known now, so an entry said while it waited is not it: only one kept
+  // as never gone out (`queued: true`); one sent again, or an older writer's with no `queued` that may have gone,
+  // keeps what it went with, so its own entry, past that, still settles it)
+  let mut read_failed : Option[sql::SqlResult[Unit]] = None
+  match base_codec::json_get(was, "queued") {
+    Some(base_codec::Json::Bool(true)) =>
+    match self.thread_after(msg.station, msg.thread) {
+      sql::SqlResult::Ok(after) => {
+        let h = match j_opt_int64(was, "after") { Some(v) => v.to_int(); None => 0 }
+        msg.raw_json = j_set_field(msg.raw_json, "after", base_codec::json_int(if after > h { after } else { h }))
+        msg.raw_json = j_set_field(msg.raw_json, "afterKnown", base_codec::json_bool(true))
+      }
+      sql::SqlResult::Err(e) => read_failed = Some(sql::SqlResult::Err(e))
+    }
+    _ => ()
+  }
+  let kept = match read_failed {
+    Some(failed) => failed
+    None => sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      self.write_thread_outbox_in_burst(b, msg.station, msg.thread)
+    })
+  }
+  match kept {
     sql::SqlResult::Ok(_) => true
     sql::SqlResult::Err(e) => {
       msg.raw_json = was
       self.send_failed(msg.station, Some(msg.thread), None, msg.client_key, SendFailure::Storage)
-      msg.state = "failed"
+      // (this device could not write it down: it goes again by the person alone, and no station refused it)
+      self.late_end(msg.client_key, "")
+      self.set_message_state(msg, "failed")
       msg.unreached = false
       msg.error = Some(OUTBOX_STORAGE + e.message)
       self.tell_send_rollback(msg, "sql_error", OUTBOX_STORAGE + e.message)
@@ -100,6 +174,10 @@ fn LocalOutbox::adopt_kept(self : LocalOutbox, station : String, thread : Int, k
       None => None
     }
     if earlier_outbox_slot(by_id, by_client) is Some(slot) {
+      // (a refusal held in memory, not written yet, is not put back by what was read before it)
+      if j_bool(slot.value.raw_json, "refused") && !j_bool(item, "refused") {
+        continue
+      }
       self.detach_uploads(slot)
       slot.value.raw_json = item
       self.attach_uploads(slot)

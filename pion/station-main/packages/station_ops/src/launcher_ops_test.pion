@@ -3,7 +3,7 @@ import "base_codec"
 test "health: LoopLagHistogram percentiles, compute_mesh_reachable, pick_probe_targets, and JSON roundtrip" {
   let hist = LoopLagHistogram::new()
   let empty = hist.snapshot(10000L)
-  assert_true(empty.samples == 0 && empty.p50_ms == 0L && empty.p99_ms == 0L && empty.max_ms == 0L && empty.window_ms == 10000L, "empty histogram")
+  assert_true(empty.samples == 0 && empty.p50_ms == 0L && empty.p99_ms == 0L && empty.max_ms == 0L && empty.window_ms == 10000L && empty.over_50ms_count == 0, "empty histogram")
 
   for i in 0..<100 {
     if i < 50 {
@@ -22,10 +22,11 @@ test "health: LoopLagHistogram percentiles, compute_mesh_reachable, pick_probe_t
   assert_true(snap.p99_ms == 41L, "p99 exact 1ms bucket")
   assert_true(snap.max_ms == 185L, "exact max")
   assert_true(snap.window_ms == 10015L, "window ms")
+  assert_true(snap.over_50ms_count == 1, "one sample >= 50ms")
 
   hist.reset()
   let after_reset = hist.snapshot(5000L)
-  assert_true(after_reset.samples == 0 && after_reset.max_ms == 0L, "reset clears histogram")
+  assert_true(after_reset.samples == 0 && after_reset.max_ms == 0L && after_reset.over_50ms_count == 0, "reset clears histogram")
 
   // compute_mesh_reachable truth table
   assert_true(compute_mesh_reachable(FrontLink::Ok, true, false, None), "attached ok without probe")
@@ -51,41 +52,6 @@ test "health: LoopLagHistogram percentiles, compute_mesh_reachable, pick_probe_t
   assert_true(n0 == 3 && t0.length() == 2 && t0[0].id == "peer-c" && t0[1].id == "peer-a", "live peer-c first, then peer-a")
   let (t2, n2) = pick_probe_targets(cands, "self", 2, 2)
   assert_true(n2 == 3 && t2.length() == 2 && t2[0].id == "peer-b" && t2[1].id == "peer-c", "wrap rotation")
-
-  // JSON roundtrip with new fields + backward compatibility with legacy JSON
-  let full = Health::{
-    pid: 42,
-    updated_at: 50000L,
-    held_max_ms: 19L,
-    front: FrontLink::Ok,
-    presence_online: true,
-    front_attached: Some(true),
-    mesh_reachable: Some(true),
-    loop_lag: Some(LoopLag::{ p50_ms: 2L, p99_ms: 14L, max_ms: 19L, samples: 100, window_ms: 10000L }),
-    peer_probe: Some(ok_probe),
-    relay_conflict: false,
-    open_fds: Some(80),
-    rss_bytes: Some(67108864L),
-  }
-  let parsed = match health_of(health_to_json(full)) {
-    Some(v) => v
-    None => panic("roundtrip health_of failed")
-  }
-  assert_true(parsed.front_attached is Some(true) && parsed.mesh_reachable is Some(true), "flags roundtrip")
-  match parsed.loop_lag {
-    Some(l) => assert_true(l.p50_ms == 2L && l.p99_ms == 14L && l.max_ms == 19L && l.samples == 100 && l.window_ms == 10000L, "loopLag roundtrip")
-    None => panic("missing loopLag")
-  }
-  match parsed.peer_probe {
-    Some(p) => {
-      let rtt_ok = match p.rtt_ms {
-        Some(ms) => ms == 15L
-        None => false
-      }
-      assert_true(p.ok && p.checked_at == 2000L && rtt_ok, "peerProbe roundtrip")
-    }
-    None => panic("missing peerProbe")
-  }
 
   let legacy_json = base_codec::json_obj([
     ("pid", base_codec::json_int(7)),

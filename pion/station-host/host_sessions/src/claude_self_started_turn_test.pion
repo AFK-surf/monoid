@@ -1,0 +1,389 @@
+import "base_codec"
+import "host_runtime"
+import "station_drivers"
+import "station_sys"
+
+fn self_turn_result(words : String) -> String {
+  "{\"type\":\"result\",\"result\":\"" + words + "\"}\n"
+}
+
+fn self_turn_answers(input : RunnerInput) -> Array[String] {
+  let answers : Array[String] = []
+  for req in rdl_drain_requests(input.sessions) {
+    match req {
+      Answer(_,turn,text) => answers.push(turn + ":" + text)
+      _ => ()
+    }
+  }
+  answers
+}
+
+test "claude_self_started_turn stops exactly at each result in a shared chunk" (w : World) {
+  let first = self_turn_result("one")
+  let init = "{\"type\":\"system\",\"subtype\":\"init\"}\r\n"
+  let assistant = "{\"type\":\"assistant\",\"message\":{\"content\":[]}}\n"
+  let all = first + init + assistant + self_turn_result("two")
+  let offsets : Array[Int64] = []
+  let io = frame_io([all.to_bytes()],offsets,[])
+  let input = warm_input("")
+  let scanner = BoundedLineScanner::new(1024)
+  let cred = ActiveCredential::{ token: None, known: true }
+  debug_assert(stream_turn_with(None,"",input,cred,"",io.write,io.read,scanner,io.consumed).is_ok())
+  debug_assert(offsets == [first.to_bytes().length().to_int64()], "only result one acknowledged")
+  debug_assert(self_turn_answers(input) == ["t-1:one"])
+  debug_assert(scanner.pending[scanner.cursor].wire_bytes() == init.to_bytes().length().to_int64())
+  let next = RunnerInput::{ ..input, turn: "t-2" }
+  debug_assert(stream_turn_with(None,"",next,cred,"",io.write,io.read,scanner,io.consumed).is_ok())
+  debug_assert(self_turn_answers(next) == ["t-2:two"])
+  debug_assert(offsets == [first.to_bytes().length().to_int64(),all.to_bytes().length().to_int64()])
+  input.inbox.release(w)
+  input.sessions.release(w)
+  input.events.release(w)
+}
+
+test "claude_self_started_turn drains a rejected turn before writing a queued user prompt" (w : World) {
+  let init = "{\"type\":\"user\"}\n"
+  let refresh = "{\"type\":\"control_request\",\"request_id\":\"id\",\"request\":{\"subtype\":\"oauth_token_refresh\"}}\n"
+  let old = init + refresh + self_turn_result("stale")
+  let writes : Array[String] = []
+  let offsets : Array[Int64] = []
+  let io = frame_io([init.to_bytes(),(refresh + self_turn_result("stale")).to_bytes(),self_turn_result("fresh").to_bytes()],offsets,writes)
+  let input = warm_input("")
+  let agent = claude_agent(w,io,None,true,"", profile_id="")
+  let idle = match agent.idle { Some(i) => i; _ => panic("Claude idle reader missing") }
+  let slot = osr_make_warm(input.key,"stamp")
+  let mut requested = false
+  let r = idle.follow(w,input,fn() -> Option[WarmTurn] {
+    debug_assert(offsets.length() == 0, "unadmitted line must replay on handover")
+    debug_assert(slot.box.send(WarmTurn::{mar:None,input:input,prompt:user_line("new"),warm_only:false}))
+    requested = true
+    None
+  })
+  debug_assert(requested && r is Ok(None))
+  debug_assert(offsets == [init.to_bytes().length().to_int64(),old.to_bytes().length().to_int64()] && writes.length() == 1 && writes[0].contains("control_response"))
+  debug_assert(!input.sessions.waiting(),"no report from rejected turn")
+  let t = match slot.box.receive() { Some(t) => t; _ => panic("queued prompt lost") }
+  debug_assert((agent.turn)(t,[]).is_ok())
+  debug_assert(writes.length() == 2 && writes[1] == user_line("new"))
+  debug_assert(self_turn_answers(input) == ["t-1:fresh"])
+  slot.box.release(w)
+  input.inbox.release(w)
+  input.sessions.release(w)
+  input.events.release(w)
+}
+
+test "claude_self_started_turn yields to a queued prompt after init and status without a result" (w : World) {
+  let init = "{\"type\":\"system\",\"subtype\":\"init\"}\n"
+  let status = "{\"type\":\"system\",\"subtype\":\"status\",\"status\":\"requesting\"}\n"
+  let writes : Array[String] = []
+  let offsets : Array[Int64] = []
+  let frames = frame_io([(init + status).to_bytes(),self_turn_result("fresh").to_bytes()],offsets,writes)
+  let mut pauses = 0
+  let io = AgentIo::{ ..frames, read: fn() -> Result[AgentOutput,String] {
+    if offsets.length() == 1 && writes.length() == 0 {
+      pauses = pauses + 1
+      if pauses > 2 { return Err("still waiting for a result") }
+      return Ok(Idle)
+    }
+    (frames.read)()
+  } }
+  let input = warm_input("")
+  let agent = claude_agent(w,io,None,true,"", profile_id="")
+  let idle = match agent.idle { Some(i) => i; _ => panic("Claude idle reader missing") }
+  let slot = osr_make_warm(input.key,"stamp")
+  let r = idle.follow(w,input,fn() -> Option[WarmTurn] {
+    debug_assert(slot.box.send(WarmTurn::{mar:None,input:input,prompt:user_line("title"),warm_only:false}))
+    None
+  })
+  debug_assert(r is Ok(None) && pauses == 2)
+  debug_assert(offsets == [(init + status).to_bytes().length().to_int64()])
+  debug_assert(writes.length() == 0 && !input.sessions.waiting())
+  let t = match slot.box.receive() { Some(t) => t; _ => panic("queued prompt lost") }
+  debug_assert((agent.turn)(t,[]).is_ok())
+  debug_assert(writes == [user_line("title")])
+  debug_assert(self_turn_answers(input) == ["t-1:fresh"])
+  slot.box.release(w)
+  input.inbox.release(w)
+  input.sessions.release(w)
+  input.events.release(w)
+}
+
+test "claude_self_started_turn live runner admits an idle turn, accepts state and steer, then handles fresh input" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let bin = match rl_runner_bin() { Some(b) => b; None => return }
+  let dir = rl_temp_dir("claude-self")
+  let key = "chat:k"
+  let db = hr_open_db(dir)
+  let owner = mbw_make_owner(dir)
+  let engine = r2_test_engine(dir,owner.events)
+  fo_seed_session(db,key,"claude","cc",0,"NULL","m")
+  debug_assert(db.exec("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'chat:k','ember',1)").is_ok())
+  r2_seed_turn(db,key,"t-1","cc","input",100L)
+  let slot = osr_make_warm(key,"warm-1")
+  let runner_stamp = slot.stamp
+  owner.warm.set(key,slot)
+  // The idle refresh response gates the unsolicited output. No prompt or
+  // wall-clock delay can make the child advance past that barrier.
+  let script = "#!/bin/sh\nset -e\n" +
+  "read -r one\n" +
+  "echo '{\"type\":\"result\",\"result\":\"one\"}'\n" +
+  "echo '{\"type\":\"system\",\"subtype\":\"task_notification\"}'\n" +
+  "echo '{\"type\":\"control_request\",\"request_id\":\"idle\",\"request\":{\"subtype\":\"oauth_token_refresh\"}}'\n" +
+  "read -r response\ncase $response in *control_response*) ;; *) exit 2 ;; esac\n" +
+  "echo '{\"type\":\"system\",\"subtype\":\"init\"}'\n" +
+  "echo '{\"type\":\"system\",\"subtype\":\"status\",\"status\":\"requesting\"}'\n" +
+  "read -r steer\ncase $steer in *followup*) ;; *) exit 3 ;; esac\n" +
+  "echo '{\"type\":\"system\",\"subtype\":\"status\",\"status\":\"requesting\"}'\n" +
+  "echo '{\"type\":\"result\",\"result\":\"steered\"}'\n" +
+  "echo '{\"type\":\"user\"}'\n" +
+  "echo '{\"type\":\"result\",\"result\":\"stale\"}'\n" +
+  "read -r two\ncase $two in *second*) ;; *) exit 4 ;; esac\n" +
+  "echo '{\"type\":\"result\",\"result\":\"two\"}'\n"
+  let (_,ready) = mbw_spawn_runner_script(bin,dir,station_drivers::RuntimeKind::Claude,"self",script,949781L)
+  let base = warm_input("")
+  let input = RunnerInput::{ ..base, data:dir, mid_turn_waits: Some(owner.retries.mid_waits), sessions:owner.box, events:owner.events }
+  let first = WarmTurn::{mar:None,input:input,prompt:user_line("first"),warm_only:false}
+  let box = slot.box
+  let stop = slot.stop
+  let leave = slot.leave
+  let told = slot.told
+  let socket = ready.socket
+  let pid = ready.runner
+  let run = r2_make_run("cc","t-2",["cc"])
+  let second = RunnerInput::{ ..input, inbox:run.input, turn:"t-2", stop:run.stop }
+  let mut self_id = ""
+  let answers : Array[String] = []
+  let mut live = false
+  scope(w,fn(s : Scope) -> Unit {
+    spawn(s,fn() -> Unit {
+      let first = move first
+      let link = match runner_link(w,socket,pid,stop) { Ok(l) => l; Err(e) => panic(e) }
+      let agent = claude_agent(w,link_io(w,link),None,true,"", profile_id="")
+      let _ = warm_session(w,runner_stamp,link,stop,leave,box,first,agent,told)
+    })
+    while true {
+      let req = match owner.box.recv_timeout(5000L) { Ok(Some(r)) => r; _ => { host_runtime::cancel(stop); panic("missing runner event") } }
+      match req {
+        Answer(_,id,text) => answers.push(id+":"+text)
+        Ended(_,"t-1",None,_) => {
+          debug_assert(db.exec("UPDATE turns SET ended_at=200,outcome='completed',declared='waiting',wait_seconds=60 WHERE id='t-1'").is_ok())
+          arm_waiting_after_turn(db,owner,key,"t-1",500L)
+          debug_assert(owner.waiting.contains(key))
+          slot.idle_at = 500L
+        }
+        SelfStarted(k,stamp,reply) if self_id != "" => {
+          // The worker has seen the first unsolicited line. The actor has
+          // already assigned the runner to the next user when it replies.
+          debug_assert(live && !owner.active.contains(k))
+          owner.active.set(k,run)
+          debug_assert(box.send(WarmTurn::{mar:None,input:second,prompt:user_line("second"),warm_only:false}))
+          let denied = self_started(w,engine,db,owner,k,stamp)
+          debug_assert(denied.is_none() && reply.send(denied))
+        }
+        SelfStarted(k,stamp,reply) => {
+          debug_assert(k == key && stamp == runner_stamp && self_id == "")
+          debug_assert(self_started(w,engine,db,owner,k,"stale").is_none())
+          let frames = capture_session_changes(engine)
+          let t = match self_started(w,engine,db,owner,k,stamp) { Some(t) => t; None => panic("self turn refused") }
+          engine.tr.drain()
+          debug_assert(frames == ["[{\"type\":\"session\",\"key\":\"chat:k\"}]"],frames.join(","))
+          self_id = t.input.turn
+          debug_assert(!owner.waiting.contains(key) && is_waiting_in_db(db,key).unwrap_or(true) == false)
+          debug_assert(slot.idle_at == -1L && hr_running_flag(db,key) == 1)
+          debug_assert(!owner.active[key].opening && owner.active[key].steerable)
+          debug_assert(self_started(w,engine,db,owner,k,stamp).is_none())
+          debug_assert(reply.send(Some(t)))
+        }
+        LiveEvent(_,step) if !live && step.contains("requesting") => {
+          live = true
+          let args = base_codec::json_obj([("kind",base_codec::json_str("all_done")),("done",base_codec::json_str("finished"))])
+          let result = post_state_at(db,owner,key,args,false,owner.wall_ms(w))
+          debug_assert(!(prop(result,"isError") is Bool(true)),base_codec::json_stringify(result))
+          debug_assert(text_column(dreg_turn_row(db,key,self_id),"declared") == "all_done")
+          let post = base_codec::json_obj([("to",base_codec::json_str("CHAT/chat:k")),("text",base_codec::json_str("done")),("kind",base_codec::json_str("all_done")),("done",base_codec::json_str("finished"))])
+          let posted = post_state_at(db,owner,key,post,true,owner.wall_ms(w))
+          debug_assert(!(prop(posted,"isError") is Bool(true)),base_codec::json_stringify(posted))
+          debug_assert(owner.active[key].steer(user_line("followup"),owner.wall_ms(w)))
+        }
+        Ended(_,id,None,_) if id == self_id => {
+          let _ = actor_handle_ended_with(Some(w),Some(s),engine,db,owner,key,id,None,dir,owner.wall_ms(w),owner.mono_ms())
+          debug_assert(!owner.active.contains(key))
+        }
+        Ended(_,"t-2",None,_) => break
+        Ended(_,_,Some(e),_) => panic(e)
+        _ => ()
+      }
+    }
+  })
+  debug_assert(live && answers == ["t-1:one",self_id+":steered","t-2:two"],answers.join(","))
+  engine.close()
+  db.close()
+  slot.box.release(w)
+  owner.box.release(w)
+  owner.events.release(w)
+  run.input.release(w)
+  base.sessions.release(w)
+  base.events.release(w)
+  base.inbox.release(w)
+  ds_rm_rf(dir)
+}
+
+test "claude_self_started_turn coalesces acks per chunk and flushes exactly through result" (w : World) {
+  let sb = StringBuilder::new()
+  let delta = "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"a\"}}}\n"
+  for _ in 0..<400 { sb.write_string(delta) }
+  let res = self_turn_result("done")
+  sb.write_string(res)
+  let through_result = sb.to_string().to_bytes().length().to_int64()
+  let trailing = "{\"type\":\"system\",\"subtype\":\"task_summary\",\"detail\":null}\n"
+  sb.write_string(trailing)
+  let chunk = sb.to_string().to_bytes()
+  let offsets : Array[Int64] = []
+  let io = frame_io([chunk],offsets,[])
+  let input = warm_input("")
+  let scanner = BoundedLineScanner::new(1024 * 1024)
+  let cred = ActiveCredential::{ token: None, known: true }
+  debug_assert(stream_turn_with(None,"",input,cred,"",io.write,io.read,scanner,io.consumed).is_ok())
+  debug_assert(offsets == [through_result], "400 stream events + result flush as a single ack through result")
+  debug_assert(scanner.pending.length() == 402 && scanner.cursor == 401, "trailing line remains queued for idle reader")
+  debug_assert(self_turn_answers(input) == ["t-1:done"])
+  input.inbox.release(w)
+  input.sessions.release(w)
+  input.events.release(w)
+}
+
+test "claude_self_started_turn flushes earlier chunk lines when oauth refresh write fails" (w : World) {
+  station_sys::set_world(w)
+  let input = warm_input("")
+  let first = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"late\"}}\n"
+  let refresh = "{\"type\":\"control_request\",\"request_id\":\"req-fail\",\"request\":{\"subtype\":\"oauth_token_refresh\"}}\n"
+  let offsets : Array[Int64] = []
+  let base = frame_io([(first + refresh).to_bytes()],offsets,[])
+  let io = AgentIo::{ ..base, write: fn(_) -> Result[Unit,String] { Err("broken pipe") } }
+  let agent = claude_agent(w,io,Some("tok"),true,"", profile_id="")
+  let idle = match agent.idle { Some(i) => i; _ => panic("Claude idle reader missing") }
+  let r = idle.follow(w,input,fn() -> Option[WarmTurn] { None })
+  debug_assert(r is Err("broken pipe"))
+  debug_assert(offsets == [first.to_bytes().length().to_int64()],"earlier line flushed while failing refresh stays unacked")
+  input.inbox.release(w)
+  input.sessions.release(w)
+  input.events.release(w)
+}
+
+test "claude_self_started_turn ignores bookkeeping and leaves the first work line unacknowledged on handover" (w : World) {
+  let input = warm_input("")
+  let bookkeeping = "{\"type\":\"rate_limit_event\"}\n{\"type\":\"system\",\"subtype\":\"task_started\"}\n{\"type\":\"system\",\"subtype\":\"task_updated\"}\n{\"type\":\"system\",\"subtype\":\"task_notification\"}\n"
+  let offsets : Array[Int64] = []
+  let io = frame_io([(bookkeeping + "{\"type\":\"assistant\",\"text\":\"" + ad_repeat("x",300) + "\"}\n").to_bytes()],offsets,[])
+  let idle = ClaudeIdle::{scanner:BoundedLineScanner::new(64),tasks:ClaudeTasks::new(),credential:ActiveCredential::{known:true,token:None},io:io}
+  let admit = fn() -> Option[WarmTurn] { host_runtime::cancel(input.stop); None }
+  for _ in 0..<4 { debug_assert(idle.follow(w,input,admit) is Ok(None)) }
+  debug_assert(!host_runtime::cancelled(input.stop))
+  debug_assert(idle.follow(w,input,admit).is_err())
+  debug_assert(host_runtime::cancelled(input.stop) && offsets.length() == 4 && offsets[3] == bookkeeping.to_bytes().length().to_int64())
+  debug_assert(idle.scanner.pending[idle.scanner.cursor] is Skipped(_,_,_))
+  let reply : Channel[Option[WarmTurn]] = Channel::new(1)
+  refuse_stopping(Request::SelfStarted(input.key,input.turn,reply))
+  debug_assert(reply.try_recv() is Ok(Some(None)))
+  input.inbox.release(w)
+  input.sessions.release(w)
+  input.events.release(w)
+}
+
+test "claude_self_started_turn refuses invalidated, reopening and expired runners before writing a turn" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("claude-self-refused")
+  let key = "chat:k"
+  let db = hr_open_db(dir)
+  let owner = mbw_make_owner(dir)
+  let engine = r2_test_engine(dir,owner.events)
+  fo_seed_session(db,key,"claude","cc",0,"NULL","m")
+  let slot = osr_make_warm(key,"stamp")
+  slot.idle_at = 500L
+  let refused = fn(r : WarmRunner) -> Unit {
+    owner.warm.set(key,r)
+    debug_assert(self_started(w,engine,db,owner,key,"stamp").is_none())
+    debug_assert(db.first("SELECT 1 FROM turns",[]) is Ok(None))
+    debug_assert(r.idle_at == 500L && !owner.active.contains(key))
+  }
+  refused(WarmRunner::{ ..slot, signature:"" })
+  owner.cmft.reopen_on_end.set(key,true)
+  refused(slot)
+  let _ = owner.cmft.reopen_on_end.remove(key)
+  let lease = station_drivers::process_bound_credential_lease("cc",Some(1L),Some(0L))
+  let expired = WarmRunner::{ ..slot, lease:Some(lease) }
+  debug_assert(warm_runner_outlived(expired,clock_now_ms(w)))
+  refused(expired)
+  engine.close()
+  db.close()
+  slot.box.release(w)
+  owner.box.release(w)
+  owner.events.release(w)
+  ds_rm_rf(dir)
+}
+
+test "claude_self_started_turn holds its process while a background task runs, never for one its turn waited on" {
+  let tasks = ClaudeTasks::new()
+  let hear = fn(raw : String) -> Option[Bool] {
+    tasks.heard(raw,match base_codec::json_parse(raw) { Ok(j) => j; _ => panic(raw) })
+    tasks.turned()
+  }
+  debug_assert(hear("{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"a\"}").is_none(),"one the turn waits on")
+  debug_assert(hear("{\"type\":\"result\",\"result\":\"ok\"}").is_none())
+  debug_assert(hear("{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"b\",\"is_backgrounded\":true}") == Some(true))
+  debug_assert(hear("{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"c\",\"task_type\":\"local_agent\"}").is_none())
+  debug_assert(hear("{\"type\":\"system\",\"subtype\":\"task_updated\",\"task_id\":\"c\",\"patch\":{\"is_backgrounded\":true}}").is_none())
+  debug_assert(hear("{\"type\":\"result\",\"result\":\"ok\"}").is_none())
+  debug_assert(hear("{\"type\":\"system\",\"subtype\":\"task_notification\",\"task_id\":\"b\",\"status\":\"completed\"}").is_none(),"the subagent still runs")
+  debug_assert(hear("{\"type\":\"system\",\"subtype\":\"task_updated\",\"task_id\":\"c\",\"patch\":{\"status\":\"killed\"}}") == Some(false))
+}
+
+test "claude_self_started_turn live runner says its background work before its turn ends, and its end while idle" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let bin = match rl_runner_bin() { Some(b) => b; None => return }
+  let dir = rl_temp_dir("claude-holds")
+  let key = "chat:k"
+  let owner = mbw_make_owner(dir)
+  let slot = osr_make_warm(key,"warm-1")
+  let script = "#!/bin/sh\nset -e\n" +
+  "read -r one\n" +
+  "echo '{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"b\",\"is_backgrounded\":true}'\n" +
+  "echo '{\"type\":\"result\",\"result\":\"one\"}'\n" +
+  "echo '{\"type\":\"system\",\"subtype\":\"task_notification\",\"task_id\":\"b\",\"status\":\"completed\"}'\n" +
+  "read -r two\n"
+  let (_,ready) = mbw_spawn_runner_script(bin,dir,station_drivers::RuntimeKind::Claude,"holds",script,949782L)
+  let input = RunnerInput::{ ..warm_input(""), data:dir, sessions:owner.box, events:owner.events }
+  let first = WarmTurn::{mar:None,input:input,prompt:user_line("first"),warm_only:false}
+  let stamp = slot.stamp
+  let box = slot.box
+  let stop = slot.stop
+  let leave = slot.leave
+  let told = slot.told
+  let socket = ready.socket
+  let pid = ready.runner
+  let seen : Array[String] = []
+  scope(w,fn(s : Scope) -> Unit {
+    spawn(s,fn() -> Unit {
+      let first = move first
+      let link = match runner_link(w,socket,pid,stop) { Ok(l) => l; Err(e) => panic(e) }
+      let agent = claude_agent(w,link_io(w,link),None,true,"", profile_id="")
+      let _ = warm_session(w,stamp,link,stop,leave,box,first,agent,told)
+    })
+    while seen.length() < 3 {
+      match owner.box.recv_timeout(5000L) {
+        Ok(Some(WarmBackground(_,st,holding))) => { debug_assert(st == stamp); seen.push(if holding { "held" } else { "free" }) }
+        Ok(Some(Ended(_,_,None,_))) => seen.push("ended")
+        Ok(Some(_)) => ()
+        _ => { host_runtime::cancel(stop); panic("missing runner event: " + seen.join(",")) }
+      }
+    }
+    host_runtime::cancel(stop)
+  })
+  debug_assert(seen.join(",") == "held,ended,free",seen.join(","))
+  slot.box.release(w)
+  owner.box.release(w)
+  owner.events.release(w)
+  ds_rm_rf(dir)
+}

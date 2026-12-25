@@ -1,0 +1,244 @@
+import "effect"
+import "store"
+
+test "opened summary: active names on a cold and warm WAL connection, aliases and dense stations" {
+  let tmp = po_getenv("TMPDIR".as_cstr())
+  let mut root = if ptr_is_null(tmp) || cstr_to_str(tmp) == "" { "/tmp" } else { cstr_to_str(tmp) }
+  while root.ends_with("/") {
+    root = root.slice(0, root.length() - 1)
+  }
+  let template = (root + "/opened-summary-XXXXXX\u{0}").to_bytes()
+  if ptr_is_null(po_mkdtemp(bytes_data_ptr(template))) { panic("mkdtemp") }
+  let dir = bytes_from_ptr(bytes_data_ptr(template), template.length() - 1).to_string()
+  let path = dir + "/account"
+  let sh = SqliteShell::new(effect::Runtime::new())
+  seed_empty_account_file(path)
+  sh.keep_wal_file("summary", path)
+  let db = cor_ok(store::open_account_db(sh.sh, "summary")).db
+  let targets : Array[(String, String)] = []
+  cor_ok(db.exec("BEGIN IMMEDIATE"))
+  cor_ok(db.exec(
+    "WITH RECURSIVE r(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM r WHERE i < 499) " +
+    "INSERT INTO chat (station, id, session, title, thread, archived, ord, mine, json) " +
+    "SELECT 'ws/a', 'child-'||i, 's-'||i, 'child-'||i, i+1, CASE WHEN i < 5 THEN 0 ELSE 1 END, CAST(i AS REAL), 0, " +
+    "json_object('id', 'child-'||i, 'session', 's-'||i, 'title', 'child-'||i, 'thread', i+1) FROM r"
+  ))
+  for i in 0..<500 { targets.push(("ws/a", "s-" + i.to_string())) }
+  cor_ok(db.exec(
+    "WITH RECURSIVE r(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM r WHERE i < 399) " +
+    "INSERT INTO chat (station, id, session, title, thread, archived, ord, mine, json) " +
+    "SELECT 'ws/a', 'other-'||i, 'other', 'more', 1000+i, 0, CAST(i AS REAL), 0, " +
+    "json_object('id', 'other-'||i, 'session', 'other', 'title', 'more', 'thread', 1000+i) FROM r"
+  ))
+  // Finish the derived columns before reopening. Otherwise both index
+  // hints can be absent while the open defers the remaining rows.
+  cor_must(!cor_ok(store::derive_chat_step_in(db, 1000)), "all rows derived")
+  cor_ok(db.exec("COMMIT"))
+  db.close()
+  let reader = cor_ok(store::open_account_db(sh.sh, "summary")).db
+  for _ in 0..<2 {
+    let found = cor_ok(store::chat_listed_active_matches(reader, targets))
+    cor_must(found.length() == 5 && found.contains(targets[0]) && found.contains(targets[1]) && found.contains(targets[2]), "five active sessions")
+    let medium : Array[(String, String)] = []
+    for i in 0..<80 { medium.push(targets[i]) }
+    for group in [[targets[0], targets[1], targets[2], targets[3], targets[4]], medium, targets] {
+      let rows = cor_ok(store::chat_opened_summary_active(reader, group))
+      cor_must(rows.length() == 5 && rows.contains("ws/a\u{1}s-4"), "five resolved sessions")
+    }
+    let direct = ("ws/a", "child-0")
+    let both = cor_ok(store::chat_opened_summary_active(reader, [direct, targets[0], direct]))
+    cor_must(both.length() == 2 && both.get("ws/a\u{1}child-0") is Some(a) && both.get("ws/a\u{1}s-0") is Some(b) && a.id == "child-0" && a.id == b.id && a.record == b.record, "both names receive the same child")
+    let small = cor_ok(store::chat_listed_active_matches(reader, [direct, targets[0], direct, targets[499]]))
+    cor_must(small.length() == 2 && small.contains(direct) && small.contains(targets[0]), "both aliases, once")
+  }
+  cor_ok(reader.exec("BEGIN IMMEDIATE"))
+  cor_ok(reader.exec(
+    "WITH RECURSIVE r(i) AS (VALUES(400) UNION ALL SELECT i+1 FROM r WHERE i < 1194) " +
+    "INSERT INTO chat (station, id, session, title, thread, archived, ord, mine, json) " +
+    "SELECT 'ws/a', 'other-'||i, 'other', 'more', 1000+i, 0, CAST(i AS REAL), 0, " +
+    "json_object('id', 'other-'||i, 'session', 'other', 'title', 'more', 'thread', 1000+i) FROM r"
+  ))
+  cor_ok(reader.exec(
+    "WITH RECURSIVE r(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM r WHERE i < 499) " +
+    "INSERT INTO chat (station, id, session, title, thread, archived, ord, mine, json) " +
+    "SELECT 'ws/b', 'foreign-'||i, 's-'||i, 'foreign', 7000+i, 0, CAST(i AS REAL), 0, " +
+    "json_object('id', 'foreign-'||i, 'session', 's-'||i, 'title', 'foreign', 'thread', 7000+i) FROM r"
+  ))
+  cor_ok(reader.exec("COMMIT"))
+  let check = fn(n : Int, scan : Bool, mixed : Bool) -> Unit {
+    let group : Array[(String, String)] = []
+    for i in 0..<n { group.push(if mixed && i == 4 { ("ws/b", "s-4") } else { targets[i] }) }
+    group.push(targets[0])
+    let start = sh.ran.length()
+    let rows = cor_ok(store::chat_opened_summary_active(reader, group))
+    let mut counted = false
+    let mut filtered = false
+    for i in start..<sh.ran.length() {
+      let q = sh.ran[i]
+      if q.contains("FROM chat_counts") { counted = true }
+      if !scan {
+        cor_must(!q.contains("INDEXED BY chat_listed_id"), "small batches use point reads")
+        if q.contains("INDEXED BY chat_named_id") && q.contains("INDEXED BY chat_session") && q.contains("json_each(s.value)") { filtered = true }
+      } else {
+        cor_must(!q.contains("INDEXED BY chat_session"), "large batches avoid archived sessions")
+        if q.contains("INDEXED BY chat_listed_id") && q.contains("c.session <> c.id") && q.contains("MATERIALIZED") { filtered = true }
+      }
+    }
+    cor_must(counted == (n >= 32), "small batches consult no counts")
+    let ran_n = sh.ran.length() - start
+    let want_n = if n >= 32 { 2 } else { 1 }
+    cor_must(ran_n == want_n, "fused single SQL n=" + n.to_string() + " ran=" + ran_n.to_string())
+    cor_must(filtered, "SQLite filters the active names")
+    let expected = cor_ok(store::chat_named_many(reader, group, false))
+    cor_must(rows.length() == 5, "only requested station pairs")
+    for t in group {
+      let key = t.0 + "\u{1}" + t.1
+      if expected.get(key) is Some(chat) && !chat.archived {
+        cor_must(rows.get(key) is Some(row) && row.id == chat.id && (row.record.is_none() || row.record == chat.json), "same active record as named lookup")
+      } else {
+        cor_must(!rows.contains(key), "archived or missing")
+      }
+    }
+  }
+  for n in [5, 8, 16, 31, 32, 37, 38, 40, 80, 127, 128, 500] { check(n, n >= 38, false) }
+  for n in [80, 500] { check(n, true, true) }
+  // Finish derived columns inserted on reader so cold_mixed opens with chat_creator verified
+  // and measures the real listed MATERIALIZED scan on a fresh cold WAL connection.
+  cor_must(!cor_ok(store::derive_chat_step_in(reader, 2000)), "all mixed rows derived")
+  let mixed_500 : Array[(String, String)] = []
+  for i in 0..<500 { mixed_500.push(if i == 4 { ("ws/b", "s-4") } else { targets[i] }) }
+  mixed_500.push(targets[0])
+  let cold_mixed = cor_ok(store::open_account_db(sh.sh, "summary")).db
+  let cold_file = match sh.db_of(cold_mixed.id) { Some(d) => d; None => panic("missing cold mixed reader") }
+  let cold_start = sh.ran.length()
+  let cold_miss0 = cold_file.cache_misses()
+  let cold_rows = cor_ok(store::chat_opened_summary_active(cold_mixed, mixed_500))
+  let cold_misses = cold_file.cache_misses() - cold_miss0
+  cor_must(cold_mixed.id != reader.id, "cold mixed uses a separate connection")
+  cor_must(sh.ran.length() - cold_start == 2, "cold mixed active summary uses 1 SQL and the counts: " + (sh.ran.length() - cold_start).to_string())
+  let cold_sql = sh.ran[cold_start + 1]
+  cor_must(cold_sql.contains("INDEXED BY chat_listed_id") && cold_sql.contains("c.session <> c.id") && cold_sql.contains("MATERIALIZED") && !cold_sql.contains("INDEXED BY chat_session"), "cold mixed uses listed materialized scan")
+  cor_must(cold_misses > 0L && cold_misses <= 60L, "cold mixed 500 page misses: " + cold_misses.to_string())
+  let cold_expected = cor_ok(store::chat_named_many(cold_mixed, mixed_500, false))
+  cor_must(cold_rows.length() == 5, "cold mixed five active pairs")
+  for t in mixed_500 {
+    let key = t.0 + "\u{1}" + t.1
+    if cold_expected.get(key) is Some(chat) && !chat.archived {
+      cor_must(cold_rows.get(key) is Some(row) && row.id == chat.id && (row.record.is_none() || row.record == chat.json), "cold mixed same active record as named lookup")
+    } else {
+      cor_must(!cold_rows.contains(key), "cold mixed archived or missing")
+    }
+  }
+  cold_mixed.close()
+  let odd = "quote\"\\\n\u{2}key"
+  cor_chat(reader, "ws/b", odd, odd, 0, 0.0, "escaped", 8000)
+  cor_chat(reader, "ws/b", "null-session", "unused", 0, 0.0, "no session", 8001)
+  cor_ok(reader.exec("UPDATE chat SET session=NULL WHERE station='ws/b' AND id='null-session'"))
+  cor_chat(reader, "ws/a", "shared-k", "local", 0, 0.0, "local", 8002)
+  let special = [("ws/b", odd), ("ws/b", odd), ("ws/b", "null-session"), ("ws/b", "shared-k"), ("ws/b", ""), targets[0], targets[5], targets[6], targets[7], targets[8]]
+  for i in 10..<20 { special.push(targets[i]) }
+  let hits = cor_ok(store::chat_listed_active_matches(reader, special))
+  cor_must(hits.length() == 3 && hits.contains(special[0]) && hits.contains(special[2]) && hits.contains(targets[0]), "escaped equal names, null session and duplicate targets")
+  let few : Array[(String, String)] = []
+  for i in 0..<8 { few.push(targets[i]) }
+  cor_ok(reader.exec("BEGIN IMMEDIATE"))
+  cor_ok(reader.exec(
+    "WITH RECURSIVE r(i) AS (VALUES(1195) UNION ALL SELECT i+1 FROM r WHERE i < 4099) " +
+    "INSERT INTO chat (station, id, session, title, thread, archived, ord, mine, json) " +
+    "SELECT 'ws/a', 'other-'||i, 'other', 'more', 1000+i, 0, CAST(i AS REAL), 0, " +
+    "json_object('id', 'other-'||i, 'session', 'other', 'title', 'more', 'thread', 1000+i) FROM r"
+  ))
+  cor_ok(reader.exec("COMMIT"))
+  // (4,105 chats listed: more than 32 a name for 128 names, fewer for 500)
+  for n in [16, 40, 80, 127, 128, 500] { check(n, n > 128, false) }
+  cor_must(cor_ok(store::chat_listed_active_matches(reader, few)).length() == 5, "dense station point reads")
+  cor_chat(reader, "ws/a", "earlier", "s-1", 0, -1.0, "earlier", 6000)
+  for i in 8..<16 { few.push(targets[i]) }
+  let alias = cor_ok(store::chat_opened_summary_active(reader, few))
+  cor_must(alias.get("ws/a\u{1}s-1") is Some(a) && a.id == "earlier", "session uses lowest ord")
+  cor_chat(reader, "ws/a", "s-1", "elsewhere", 0, 9.0, "direct", 6001)
+  let direct_hit = cor_ok(store::chat_opened_summary_active(reader, few))
+  cor_must(direct_hit.get("ws/a\u{1}s-1") is Some(b) && b.id == "s-1", "direct id wins over session")
+  cor_chat(reader, "ws/a", "tie-b", "s-tie", 0, 5.0, "tie-b", 6002)
+  cor_chat(reader, "ws/a", "tie-a", "s-tie", 0, 5.0, "tie-a", 6003)
+  cor_chat(reader, "ws/a", "z-first", "s-ord", 0, 1.0, "z-first", 6004)
+  cor_chat(reader, "ws/a", "a-second", "s-ord", 0, 2.0, "a-second", 6005)
+  let big : Array[(String, String)] = [("ws/a", "s-tie"), ("ws/a", "s-ord")]
+  for i in 0..<130 { big.push(("ws/a", "miss-" + i.to_string())) }
+  for batch in [[("ws/a", "s-tie"), ("ws/a", "s-ord")], big] {
+    let start = sh.ran.length()
+    let got = cor_ok(store::chat_opened_summary_active(reader, batch))
+    cor_must(sh.ran.length() - start == (if batch.length() >= 32 { 2 } else { 1 }), "disambiguation uses 1 SQL, and the counts for a long list")
+    cor_must(got.get("ws/a\u{1}s-tie") is Some(t) && t.id == "tie-a", "id tie-break")
+    cor_must(got.get("ws/a\u{1}s-ord") is Some(o) && o.id == "z-first", "ord tie-break")
+  }
+  cor_chat(reader, "ws/a", "s-ord", "other-ord", 0, 9.0, "direct-ord", 6006)
+  for batch in [[("ws/a", "s-ord")], big] {
+    let start = sh.ran.length()
+    let got = cor_ok(store::chat_opened_summary_active(reader, batch))
+    cor_must(sh.ran.length() - start == (if batch.length() >= 32 { 2 } else { 1 }), "exact id disambiguation uses 1 SQL, and the counts for a long list")
+    cor_must(got.get("ws/a\u{1}s-ord") is Some(o) && o.id == "s-ord", "exact id beats lower ord")
+  }
+  reader.close()
+  sh.dispose()
+  let _ = po_unlink(path.as_cstr())
+  cor_must(po_rmdir(dir.as_cstr()) == 0, "removed WAL directory")
+}
+
+test "chat_opened_summary avoids cold archive pages after listing active chats" {
+  let tmp = po_getenv("TMPDIR".as_cstr())
+  let mut root = if ptr_is_null(tmp) || cstr_to_str(tmp) == "" { "/tmp" } else { cstr_to_str(tmp) }
+  while root.ends_with("/") {
+    root = root.slice(0, root.length() - 1)
+  }
+  let template = (root + "/opened-summary-XXXXXX\u{0}").to_bytes()
+  if ptr_is_null(po_mkdtemp(bytes_data_ptr(template))) { panic("mkdtemp") }
+  let dir = bytes_from_ptr(bytes_data_ptr(template), template.length() - 1).to_string()
+  let path = dir + "/account"
+  let sh = SqliteShell::new(effect::Runtime::new())
+  seed_empty_account_file(path)
+  sh.keep_wal_file("summary", path)
+  let db = cor_ok(store::open_account_db(sh.sh, "summary")).db
+  let targets : Array[(String, String)] = []
+  cor_ok(db.exec("BEGIN IMMEDIATE"))
+  cor_ok(db.exec(
+    "WITH RECURSIVE r(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM r WHERE i < 13499) " +
+    "INSERT INTO chat (station, id, session, title, thread, archived, ord, mine, json) " +
+    "SELECT 'ws/a', 'chat-0123456789abcdef-'||i, " +
+    "CASE WHEN i%5=0 THEN 's-'||i ELSE 'chat-0123456789abcdef-'||i END, " +
+    "'讨论客户端会话列表的加载速度和历史消息归档策略', i+1, CASE WHEN i < 1500 THEN 0 ELSE 1 END, CAST(i AS REAL), 0, " +
+    "json_object('id', 'chat-0123456789abcdef-'||i, 'session', CASE WHEN i%5=0 THEN 's-'||i ELSE 'chat-0123456789abcdef-'||i END, 'title', '讨论客户端会话列表的加载速度和历史消息归档策略', 'thread', i+1) FROM r"
+  ))
+  for i in 0..<13500 {
+    let id = "chat-0123456789abcdef-" + i.to_string()
+    let session = if i % 5 == 0 { "s-" + i.to_string() } else { id }
+    // Spread the archived lookups across the session index.
+    if i < 10 || (i >= 1500 && i < 13300 && i % 20 == 0) { targets.push(("ws/a", session)) }
+  }
+  cor_must(!cor_ok(store::derive_chat_step_in(db, 13501)), "all rows derived")
+  cor_ok(db.exec("COMMIT"))
+  db.close()
+  let reader = cor_ok(store::open_account_db(sh.sh, "summary")).db
+  cor_must(ur_count(reader, "SELECT count(*) FROM chat INDEXED BY chat_listed_id WHERE station='ws/a' AND archived=0") == 1500, "warm the listed index")
+  let file = match sh.db_of(reader.id) { Some(d) => d; None => panic("missing reader") }
+  let start = sh.ran.length()
+  let before = file.cache_misses()
+  let rows = cor_ok(store::chat_opened_summary_active(reader, targets))
+  let misses = file.cache_misses() - before
+  cor_must(sh.ran.length() - start == 2, "cold active summary uses 1 SQL and the counts: " + (sh.ran.length() - start).to_string())
+  cor_must(misses <= 60L, "cold page misses: " + misses.to_string())
+  cor_must(targets.length() == 600 && rows.length() == 10, "ten active chats")
+  let expected = cor_ok(store::chat_named_many(reader, targets, false))
+  for t in targets {
+    let key = t.0 + "\u{1}" + t.1
+    if expected.get(key) is Some(chat) && !chat.archived {
+      cor_must(rows.get(key) is Some(row) && row.id == chat.id && (row.record.is_none() || row.record == chat.json), "same active record as named lookup")
+    } else {
+      cor_must(!rows.contains(key), "archived or missing")
+    }
+  }
+  reader.close()
+  sh.dispose()
+  let _ = po_unlink(path.as_cstr())
+  cor_must(po_rmdir(dir.as_cstr()) == 0, "removed WAL directory")
+}

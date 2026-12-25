@@ -7,10 +7,10 @@ import "base_codec"
 import "host_mesh"
 import "host_upkeep"
 
-fn workspace_station(plane : Option[host_mesh::PlaneInbox],workspace : Option[String],name : String) -> Result[String,String] {
+fn workspace_station(plane : Option[host_mesh::PlaneInbox],workspace : Option[String],name : String,stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[String,String] {
   if name.trim() == "" { return Ok("") }
   let directory = match plane { Some(p) => p; None => return Err("station directory unavailable") }
-  let raw = directory.list(workspace,name)?
+  let raw = directory.list(workspace,name,stop~)?
   let row = match base_codec::json_parse(raw) { Ok(v) => v; Err(e) => return Err(e) }
   match prop(row,"here") { Bool(true) => Ok(""); _ => match optional(field(row,"id")) { Some(id) => Ok(id); None => Err("station not found") } }
 }
@@ -44,13 +44,13 @@ fn query_session_running(box : host_runtime::Mailbox[Request], key : String) -> 
   ch.recv().unwrap_or(false)
 }
 
-fn measure_working(_w : World,data : String,db : sql_db::Db,box : host_runtime::Mailbox[Request],limits : host_upkeep::WorkspaceWatch,now : Int64,stop : host_runtime::CancelToken) -> Result[Unit,String] {
+fn measure_working(w : World,data : String,db : sql_db::Db,box : host_runtime::Mailbox[Request],limits : host_upkeep::WorkspaceWatch,stop : host_runtime::CancelToken) -> Result[Unit,String] {
   measure_working_with(
     data,
     db,
     box,
     limits,
-    now,
+    fn() -> Int64 { clock_now_ms(w) },
     stop,
     fn() -> Array[String] { query_running_sessions(box) },
     fn(key : String) -> Bool { query_session_running(box, key) },
@@ -62,7 +62,7 @@ fn measure_working_with(
   db : sql_db::Db,
   box : host_runtime::Mailbox[Request],
   limits : host_upkeep::WorkspaceWatch,
-  now : Int64,
+  now : () -> Int64,
   stop : host_runtime::CancelToken,
   running_in_mem : () -> Array[String],
   is_running_in_mem : (String) -> Bool,
@@ -84,7 +84,8 @@ fn measure_working_with(
     // only `<data>/sessions/<connect>/<session>/workspace` is owned by the station.
     if comma_session_room_of(data,ws_path).is_none() { continue }
     // One undeliverable notice must not prevent other chats from being warned.
-    let _ = limits.consider_disk(key,ws_path,now,working,tell)
+    // Each at its own time, not the round's: a round of minutes cut short leaves readings only as old as they are.
+    let _ = limits.consider_disk(key,ws_path,now(),working,tell,stop)
   }
   Ok(())
 }
@@ -146,8 +147,9 @@ fn rejoin_connect_online_checker(
 }
 
 // Settle any open turn for `key` via `end_cut_off_in_db` before resuming (`actor_run_lifecycle.pion:884`).
-fn settle_cut_off_open_turn_in_db(db : sql_db::Db, key : String, now_ms : Int64, words~ : Option[host_upkeep::Words] = None) -> Result[Option[String], String] {
-  let open_turn = match db.first("SELECT id FROM turns WHERE session_key=?1 AND ended_at IS NULL ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
+fn settle_cut_off_open_turn_in_db(db : sql_db::Db, key : String, now_ms : Int64, words~ : Option[host_upkeep::Words] = None, owner~ : Option[TurnOwner] = None) -> Result[Option[String], String] {
+  // Unary + keeps SQLite from walking closed turns in start order. It can still read stores without turns_by_end.
+  let open_turn = match db.first("SELECT id FROM turns WHERE session_key=?1 AND ended_at IS NULL ORDER BY +started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => text_column(r, "id")
     Ok(None) => ""
     Err(e) => return Err(e.message)
@@ -155,6 +157,7 @@ fn settle_cut_off_open_turn_in_db(db : sql_db::Db, key : String, now_ms : Int64,
   if open_turn == "" {
     return Ok(None)
   }
+  match owner { Some(o) => note_cut_off_unread(db, o, key, open_turn); None => () }
   match end_cut_off_in_db(db, key, open_turn, now_ms, words=words) {
     Ok(true) => Ok(Some(open_turn))
     Ok(false) => Ok(None)
@@ -224,6 +227,36 @@ fn back_in_workspace_with(
   }
 }
 
+// A session cut off as the station left its workspace, resumed in the thread its last turn was in (hub.ts `recover`); true
+// where it was in none: what waits for it is given it instead.
+fn recover_cut_off(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
+  let now_ms = clock_now_ms(w)
+  // (as the station stops nothing goes on: left under way for the next process, stop_window.pion)
+  if owner.leaving() { return false }
+  if owner.active.contains(key) || owner.rooms.held(key) || has_suspended_turn(owner, key) { return false }
+  match settle_cut_off_open_turn_in_db(db, key, now_ms, words=Some(host_upkeep::config_lang(w, owner.data)), owner=Some(owner)) {
+    Ok(Some(_)) => { let _ = engine.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(false)]) }
+    Ok(None) => ()
+    Err(e) => { io_eprintln(w, "workspace backIn endCutOff (" + key + "): " + e); return false }
+  }
+  // (the turn it was in is ended all the same: what is held begins the next, written_held.pion)
+  if begins_held(owner, key) { return false }
+  let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=key)", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => return false
+  }
+  match db.first("SELECT thread FROM turns WHERE session_key=?1 AND thread IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => {
+      let tid = int_column(r, "thread")
+      if tid > 0L {
+        let _ = resume_turn(w, s, engine, db, owner, srow, key, tid, cut_off_words(db, owner, key))
+      }
+    }
+    _ => return true
+  }
+  false
+}
+
 fn handle_workspace_back(
   w : World,
   s : Scope,
@@ -235,6 +268,7 @@ fn handle_workspace_back(
   ws : String,
 ) -> Unit {
   let kicked_keys : Array[String] = []
+  written_held_back(owner, fn(key : String) -> Bool { session_in_a_workspace(w, db, owner.data, key) })
   let now_ms = clock_now_ms(w)
   let check_online = rejoin_connect_online_checker(owner.data, ws, connects)
   let res = back_in_workspace_with(
@@ -248,27 +282,7 @@ fn handle_workspace_back(
       }
     },
     check_online,
-    fn(key : String) -> Unit {
-      if owner.active.contains(key) || owner.rooms.held(key) || has_suspended_turn(owner, key) { return }
-      match settle_cut_off_open_turn_in_db(db, key, now_ms, words=Some(host_upkeep::config_lang(w, owner.data))) {
-        Ok(Some(_)) => { let _ = engine.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(false)]) }
-        Ok(None) => ()
-        Err(e) => { io_eprintln(w, "workspace backIn endCutOff (" + key + "): " + e); return }
-      }
-      let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=key)", [base_codec::json_str(key)]) {
-        Ok(Some(r)) => r
-        _ => return
-      }
-      match db.first("SELECT thread FROM turns WHERE session_key=?1 AND thread IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
-        Ok(Some(r)) => {
-          let tid = int_column(r, "thread")
-          if tid > 0L {
-            let _ = resume_turn(w, s, engine, db, owner, srow, key, tid, station_drivers::RESUME_AFTER_RESTART)
-          }
-        }
-        _ => { kicked_keys.push(key) }
-      }
-    },
+    fn(key : String) -> Unit { if recover_cut_off(w, s, engine, db, owner, key) { kicked_keys.push(key) } },
     fn(key : String) -> Unit {
       if !kicked_keys.contains(key) { kicked_keys.push(key) }
     },

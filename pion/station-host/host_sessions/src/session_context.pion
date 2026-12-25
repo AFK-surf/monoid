@@ -1,5 +1,6 @@
 import "readops_local"
 import "base_codec"
+import "host_http"
 import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
@@ -64,7 +65,7 @@ fn cleared_note(db : sql_db::Db, owner : TurnOwner, key : String) -> Option[Stri
     Ok(Some(_)) => ()
     _ => return None
   }
-  let read_back = owner.read_back.get(key).unwrap_or(false)
+  let read_back = reads_back(db, owner, key)
   let none : Array[(Int64,String)] = []
   let told = match threads_told_of(db,key) { Ok(t) => t; Err(_) => (none,false) }
   let threads = told_addresses(told)
@@ -78,6 +79,27 @@ fn cleared_note(db : sql_db::Db, owner : TurnOwner, key : String) -> Option[Stri
   match told_long_chat(db, key) {
     Some(long) => Some(note + "\n\n" + long)
     None => Some(note)
+  }
+}
+
+// Whether session `key`'s next conversation reads its work back: as this process rotated it to go on afresh, or as its
+// store kept it (`session_read_back`, store.ts `setRuntimeSessionId`) over a restart or a handover from either engine:
+// a row there counts only while the session has no runtime session.
+fn reads_back(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
+  if owner.read_back.get(key).unwrap_or(false) { return true }
+  match db.first("SELECT 1 FROM session_read_back b JOIN sessions s ON s.key=b.session WHERE b.session=?1 AND COALESCE(s.runtime_session_id,'')=''", [base_codec::json_str(key)]) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
+// `reads_back` of a session row read whole (`SELECT *`): the side table asked only where the row has no runtime session.
+fn row_reads_back(db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String) -> Bool {
+  if owner.read_back.get(key).unwrap_or(false) { return true }
+  if text_column(row, "runtime_session_id") != "" { return false }
+  match db.first("SELECT 1 FROM session_read_back WHERE session=?1", [base_codec::json_str(key)]) {
+    Ok(Some(_)) => true
+    _ => false
   }
 }
 
@@ -106,13 +128,21 @@ fn told_resume_lost(db : sql_db::Db, key : String, already_has_long~ : Bool = fa
   }
 }
 
-fn acp_resume_lost_from_disk(data : String, key : String, already_has_long~ : Bool = false) -> String {
+// Where a Claude session continued from a terminal has that conversation on this machine: its own transcript there, not
+// the station's copy, which may be what failed (afresh.ts `toldResumeLost`).
+fn terminal_transcript(db : sql_db::Db, key : String, home : String) -> Option[String] {
+  let row = match db.first("SELECT s.cwd,(SELECT r.id FROM runtime_sessions r WHERE r.session_key=s.key ORDER BY r.at,r.rowid LIMIT 1) AS first FROM sessions s WHERE s.key=?1 AND s.runtime='claude'", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return None }
+  let (cwd, first) = (text_column(row, "cwd"), text_column(row, "first"))
+  if cwd == "" || first == "" { None } else { claude_transcript_at(home, first, cwd) }
+}
+
+fn acp_resume_lost_from_disk(data : String, key : String, already_has_long~ : Bool = false, claude_home~ : Option[String] = None) -> String {
   if data != "" {
     let path = data + "/stillfail.db"
     if station_sys::lstat_raw(path).is_some() {
       match sql_db::Db::attach(path, wait_ms=250) {
         Ok(rdb) => {
-          let note = told_resume_lost(rdb, key, already_has_long=already_has_long)
+          let note = told_resume_lost(rdb, key, already_has_long=already_has_long, terminal=match claude_home { Some(home) => terminal_transcript(rdb, key, home); None => None })
           rdb.close()
           return note
         }
@@ -141,7 +171,7 @@ fn handle_compacted(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
     Some(run) if (turn == "" || run.turn == turn) && run.can_steer_now() && !owner.stopping.contains(key) && !moving_here(owner, key) => {
       // (a station notice as every one is said: actor_run_events.pion `longChat`, `nextTs`)
       owner.notices.serial += 1L
-      let steer_text = station_notice_message(InboxNotice::{ id: owner.notices.serial, at: now_ms, text: long_note })
+      let steer_text = station_notice_message(InboxNotice::{ id: owner.notices.serial, at: now_ms, text: long_note, run: "" })
       if run.steer_direct(user_line(steer_text), now_ms, try_only=true) {
         return true
       }
@@ -207,20 +237,33 @@ fn noted_prompt(prompt : String, note : String) -> String {
   }
 }
 
-// The person's clear (hub.ts `clear`, `readBack`: to go on afresh): refused while it runs or holds nothing; else its
-// wait let go, its process ended, its runtime conversation kept as one it ran in (`ranIn`) and none now, said in its
-// chat. Its next turn starts a new conversation told so (`cleared_note`). A turn that said it waits but has not ended
-// (an Antigravity CLI one often goes on) is stopped as by the person's stop (`stop`), and the context cleared as that
-// same turn ends (`clear_after_stopped`).
+// The person's clear (hub.ts `clear`): refused while it runs or holds nothing; else its wait let go, its process ended,
+// its runtime conversation kept as one it ran in (`ranIn`) and none now, said in its chat. Its next turn starts a new
+// conversation told so (`cleared_note`). A turn that said it waits but has not ended (an Antigravity CLI one often goes
+// on) is stopped as by the person's stop (`stop`), and the context cleared as that same turn ends
+// (`clear_after_stopped`). `readBack`: to go on afresh, never a stop (sessions_actors `actor_run_afresh.pion`): between
+// turns its context is rotated at once, what it waits on kept; a turn under way is stopped quietly (`stop_for_afresh`)
+// and rotated as it ends, going on in the new conversation (`afresh_ended`).
 fn clear_session(w : World, db : sql_db::Db, owner : TurnOwner, key : String, body : String, lang : String, stop : () -> Result[Unit,(Int,String)]) -> Result[Unit,(Int,String)] {
   let words = host_upkeep::config_lang(w,owner.data).in_lang(lang)
   let read_back = match base_codec::json_parse(if body == "" { "{}" } else { body }) { Ok(j) => prop(j,"readBack") is Bool(true); Err(_) => false }
-  let said = host_upkeep::config_lang(w,owner.data).tr(cleared_notice(read_back),[])
+  let notice = if read_back { afresh_notice(waits_between_turns(db, owner, key)) } else { cleared_notice(false) }
+  let said = host_upkeep::config_lang(w,owner.data).tr(notice,[])
   clear_session_at(db,owner,key,read_back,clock_now_ms(w),words.tr("station.context.busy",[]),words.tr("station.context.empty",[]),said,stop)
 }
 
 fn cleared_notice(read_back : Bool) -> String {
   if read_back { "station.notice.afresh" } else { "station.notice.cleared" }
+}
+
+// What a session gone on afresh between turns is told: its wait and jobs kept where it waits (`waits`).
+fn afresh_notice(waits : Bool) -> String {
+  if waits { "station.notice.afreshWaiting" } else { "station.notice.afresh" }
+}
+
+// Whether it waits between turns now (sessions_actors `waits_now_k`): on a wait of its own, or as its last turn ended.
+fn waits_between_turns(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
+  owner.waiting.contains(key) || (match is_waiting_in_db(db, key) { Ok(b) => b; Err(_) => false })
 }
 
 fn clear_session_at(
@@ -243,6 +286,11 @@ fn clear_session_at(
   let left = text_column(row,"runtime_session_id")
   if left == "" { return Err((409,empty)) }
   match owner.active.get(key) {
+    Some(_) if read_back => {
+      // (a turn under way, at work or said to wait: stopped quietly, rotated as it ends, `afresh_ended`)
+      if owner.clearing.contains(key) || !stop_for_afresh(db, owner, key) { return Err((409,busy)) }
+      return Ok(())
+    }
     Some(run) => {
       if !turn_waits(db,key,run.turn) { return Err((409,busy)) }
       owner.clearing.set(key,(run.turn,read_back))
@@ -256,7 +304,9 @@ fn clear_session_at(
     }
     None => ()
   }
-  clear_now_at(db,owner,key,left,read_back,said,empty,now_ms)
+  // (afresh between turns: what it waits on kept for the new conversation)
+  let notice = if read_back { afresh_notice(waits_between_turns(db, owner, key)) } else { cleared_notice(false) }
+  clear_now_at(db,owner,key,left,read_back,said,empty,now_ms,notice=notice,keep_waiting=read_back)
 }
 
 // Whether the session's turn under way last said it waits (`turns.declared`).
@@ -267,32 +317,39 @@ fn turn_waits(db : sql_db::Db, key : String, turn : String) -> Bool {
   }
 }
 
-fn clear_now_at(db : sql_db::Db, owner : TurnOwner, key : String, left : String, read_back : Bool, said : String, empty : String, now_ms : Int64) -> Result[Unit,(Int,String)] {
+// `notice`: what it is said as (none: as `cleared_notice` says); `keep_waiting`: its wait and jobs kept (an afresh).
+fn clear_now_at(db : sql_db::Db, owner : TurnOwner, key : String, left : String, read_back : Bool, said : String, empty : String, now_ms : Int64, notice~ : String = "", keep_waiting~ : Bool = false) -> Result[Unit,(Int,String)] {
+  let notice = if notice == "" { cleared_notice(read_back) } else { notice }
   match db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
-    clear_context_in_tx(t,key,left,cleared_notice(read_back),said,now_ms)
+    clear_context_in_tx(t,key,left,notice,said,now_ms,read_back=read_back)
   }) {
-    Ok(true) => { context_cleared(db,owner,key,read_back); Ok(()) }
+    Ok(true) => { context_cleared(db,owner,key,read_back,keep_waiting=keep_waiting); Ok(()) }
     Ok(false) => Err((409,empty))
     Err(e) => Err((500,e.message))
   }
 }
 
 // The clear asked while `turn` waited (`clear_session`), done now that it ended stopped. One kept for another turn
-// is let go, never done later.
-fn clear_after_stopped_with(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_ms : Int64) -> Unit {
-  let read_back = match owner.clearing.get(key) { Some((_,rb)) => rb; None => return }
+// is let go, never done later. A person's afresh (`read_back`) keeps its wait and jobs and is said as going on.
+// Whether its context was let go (nothing is gone on with in the old one: `afresh_go_on`).
+fn clear_after_stopped_with(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_ms : Int64) -> Bool {
+  let read_back = match owner.clearing.get(key) { Some((_,rb)) => rb; None => return false }
   let words = match w_opt {
     Some(w) => host_upkeep::config_lang(w,owner.data)
     None => host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
   }
-  let said = words.tr(cleared_notice(read_back),[])
+  let said = words.tr(if read_back { "station.notice.afreshContinuing" } else { cleared_notice(false) },[])
   match clear_after_stopped_at(db,owner,key,turn,said,now_ms) {
-    Err((_,e)) => match w_opt { Some(w) => io_eprintln(w,"clearing " + key + " after its turn stopped failed: " + e); None => () }
-    Ok(_) => ()
+    Err((_,e)) => {
+      match w_opt { Some(w) => io_eprintln(w,"clearing " + key + " after its turn stopped failed: " + e); None => () }
+      if read_back { afresh_pending_set(db, owner, key) }
+      false
+    }
+    Ok(done) => done
   }
 }
 
-fn clear_after_stopped(w : World, db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Unit {
+fn clear_after_stopped(w : World, db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Bool {
   clear_after_stopped_with(Some(w), db, owner, key, turn, clock_now_ms(w))
 }
 
@@ -306,8 +363,128 @@ fn clear_after_stopped_at(db : sql_db::Db, owner : TurnOwner, key : String, turn
     Err(e) => return Err((500,e.message))
   }
   if left == "" { return Ok(false) }
-  clear_now_at(db,owner,key,left,read_back,said,"",now_ms)?
+  let notice = if read_back { "station.notice.afreshContinuing" } else { cleared_notice(false) }
+  clear_now_at(db,owner,key,left,read_back,said,"",now_ms,notice=notice,keep_waiting=read_back)?
   Ok(true)
+}
+
+// How a turn a person's afresh stopped (`owner.clearing` with `read_back`, `stop_for_afresh`) ended, as its end is taken
+// (`actor_handle_ended_with`): "" for none; "continue" stopped before it said a state, its stop settled as a switch's
+// (never said stopped), rotated and taken up again in the new conversation (`afresh_go_on`); "waiting" said it waits,
+// "settled" said another state: either ends as it said (its wait kept), then is rotated (`afresh_after_end`).
+// sessions_actors `afresh_end_of`.
+fn afresh_end_of(db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> String {
+  match owner.clearing.get(key) {
+    Some((t, true)) if t == turn && owner.stopping.get(key) == Some(turn) && owner.suspending.get(key) != Some(turn) => ()
+    _ => return ""
+  }
+  match db.first("SELECT declared FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), base_codec::json_str(key)]) {
+    Ok(Some(r)) => {
+      let d = text_column(r, "declared")
+      if d == "" { "continue" } else if d == "waiting" { "waiting" } else { "settled" }
+    }
+    _ => "continue"
+  }
+}
+
+// A turn a person's afresh is stopping, settled as the station hands over (handover_file.pion) or takes over one whose
+// process is gone (`resume_handed_afresh`) before it ended: one that said a state ends as it said (completed, its wait
+// kept for the next station) and is rotated; one that said none is rotated and left under way, taken up again in the
+// new conversation. Whether it is left under way (running).
+// One that said a state is told as such a turn's end is (`finish_with`: its opener, its threads, a card it asked shown
+// again), never as stopped; one whose context could not be let go of ends stopped, unsaid, never taken up again in it.
+// `handed_wait`: what was left of its wait as the station before handed it over (its snapshot's `midWaitingMs`,
+// `midWaitingSeconds`, `midWaitingDeclSeq`), where the wait is not this process's own; taken only for the very wait it
+// said then (`restore_mid_turn_waits` alike), else its wait as said now.
+fn afresh_at_handover(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_ms : Int64, now_mono_ms~ : Int64 = 0L, handed_wait~ : Option[(Int64, Int64, Int64)] = None) -> Bool {
+  // (settled once, for that very turn still under way: one ended or another's is let be, nothing said or rotated, a
+  // clear kept for another turn left as it is)
+  let (declared, dseq, db_secs) = match db.first("SELECT declared, wait_seconds, COALESCE(state_seq, 0) AS state_seq FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(turn), base_codec::json_str(key)]) {
+    Ok(Some(r)) => (text_column(r, "declared"), int_column(r, "state_seq"), wait_seconds_of(r))
+    _ => {
+      match owner.clearing.get(key) { Some((t, _)) if t == turn => { let _ = owner.clearing.remove(key) }; _ => () }
+      return false
+    }
+  }
+  let wait_left = match handed_wait {
+    Some((left, secs, seq)) if (seq > 0L && seq == dseq) || (seq <= 0L && dseq <= 1L && (db_secs <= 0L || db_secs == secs)) => Some(if left > 0L { left } else { 0L })
+    _ => None
+  }
+  if declared == "" {
+    owner.clearing.set(key, (turn, true))
+    if clear_after_stopped_with(w_opt, db, owner, key, turn, now_ms) { return true }
+    // (its context still the old one: ended stopped, never taken up again in it, rotated before it next starts)
+    let _ = finish_stopped_with(w_opt, e, db, owner.data, key, turn, now_ms, say=false)
+    return false
+  }
+  let _ = owner.clearing.remove(key)
+  let mid_left = match wait_left { Some(l) => Some(l); None => mid_turn_wait_left(owner, key, turn, now_mono_ms) }
+  cancel_mid_turn_wait(owner, key)
+  let _ = finish_with(w_opt, e, db, key, turn, None, now_ms, ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, opener=owner.opener, remote_live=owner.remote_live, owner=Some(owner), owe=true)
+  surface_asked(db, owner, key)
+  if declared == "waiting" {
+    arm_waiting_after_turn(db, owner, key, turn, now_mono_ms, w_opt=w_opt, now_wall_ms=now_ms)
+    match (owner.waiting.get(key), mid_left) {
+      (Some(t), Some(left)) => owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + left, seconds: t.seconds })
+      _ => ()
+    }
+  }
+  let _ = afresh_after_end(w_opt, db, owner, key, if declared == "waiting" { "waiting" } else { "settled" }, now_ms)
+  false
+}
+
+// A person's afresh whose context could not be rotated (its turn's end, a handover): kept to be done before anything
+// starts in it (`ensure_pending_afresh`), never gone on with in the old one.
+fn afresh_pending_set(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
+  match db.first("SELECT 1 FROM sessions WHERE key=?1 AND COALESCE(runtime_session_id,'')<>''", [base_codec::json_str(key)]) {
+    Ok(Some(_)) => owner.afresh_pending.set(key, true)
+    _ => ()
+  }
+}
+
+// An afresh kept to be done (`afresh_pending_set`), done now, before a turn starts on `row` (its session's whole row,
+// let go of its conversation as it is rotated): whether it was; an error where it still cannot be, nothing to start.
+fn ensure_pending_afresh(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, now_ms : Int64) -> Result[Bool,String] {
+  if !owner.afresh_pending.contains(key) { return Ok(false) }
+  let left = text_column(row, "runtime_session_id")
+  if left == "" { let _ = owner.afresh_pending.remove(key); return Ok(false) }
+  let words = match w_opt {
+    Some(w) => host_upkeep::config_lang(w,owner.data)
+    None => host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  }
+  let notice = afresh_notice(false)
+  match clear_now_at(db,owner,key,left,true,words.tr(notice,[]),"",now_ms,notice=notice,keep_waiting=true) {
+    Ok(_) => {
+      row.set("runtime_session_id", base_codec::json_null())
+      row.set("compactions", base_codec::json_null())
+      Ok(true)
+    }
+    Err((_, e)) => Err("its afresh is still not done: " + e)
+  }
+}
+
+// A turn a person's afresh stopped that ended saying a state ("waiting", "settled": `afresh_end_of`), ended as it said:
+// its context rotated now, before anything starts the next turn in it, its wait and jobs kept. Whether it has no
+// context of its own now (none is gone on with in the old one).
+fn afresh_after_end(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, end : String, now_ms : Int64) -> Bool {
+  let left = match db.first("SELECT runtime_session_id FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
+    Ok(Some(r)) => text_column(r,"runtime_session_id")
+    _ => return false
+  }
+  if left == "" { return true }
+  let words = match w_opt {
+    Some(w) => host_upkeep::config_lang(w,owner.data)
+    None => host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  }
+  let notice = afresh_notice(end == "waiting")
+  match clear_now_at(db,owner,key,left,true,words.tr(notice,[]),"",now_ms,notice=notice,keep_waiting=true) {
+    Err((_,e)) => {
+      match w_opt { Some(w) => io_eprintln(w,"rotating " + key + " after its turn ended failed: " + e); None => () }
+      afresh_pending_set(db, owner, key)
+      false
+    }
+    Ok(_) => true
+  }
 }
 
 // The idle delivery entry uses client/core-ts/src/cache-policy.ts. Every coldAfresh match
@@ -335,21 +512,52 @@ fn expired_above(ctx : UsageContext, runtime : String, above : Double, now : Dou
 }
 
 fn maybe_clear_cold_context(w : World, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, now : Double) -> Result[Bool,sql_db::SqlError] {
+  maybe_clear_cold_context_with(Some(w),db,owner,row,key,now)
+}
+
+// `w_opt`: none in a test block, its notices said in English. A config.json that cannot be read or parsed clears
+// nothing this turn: read as none, a station that turned going afresh off would go afresh by the defaults.
+fn maybe_clear_cold_context_with(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, now : Double) -> Result[Bool,sql_db::SqlError] {
   let left = text_column(row,"runtime_session_id")
   if left == "" { return Ok(false) }
-  let settings = context_view(config_now(w,owner.data))
+  let settings = match config_strict(owner.data) { Some(cfg) => context_view(cfg); None => return Ok(false) }
+  let words = fn() -> host_upkeep::Words {
+    match w_opt {
+      Some(w) => host_upkeep::config_lang(w,owner.data)
+      None => host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+    }
+  }
+  let limit = afresh_after_compactions_of(prop(settings,"afreshAfterCompactions"))
+  if limit > 0 && count_number(row,"compactions") >= limit.to_double() {
+    let said = words().tr("station.notice.afreshCompactions",[])
+    let cleared = db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
+      recheck_compactions_context_in_tx(t,key,left,limit,now.to_int64(),said)
+    })?
+    if cleared {
+      context_cleared(db,owner,key,true)
+      return Ok(true)
+    }
+  }
   // (nothing set to go afresh, by the chat or either switch: its usage not read)
   if sql_db::row_val(row,"afresh") is Null && !(prop(settings,"afreshWhenCold") is Bool(true)) && !(prop(settings,"agyColdAfterHour") is Bool(true)) { return Ok(false) }
   let ctx = usage_context(db,key,fn(_model : String) -> Option[readops_local::Price] { None })?
   let above = match cold_above(row,settings,ctx) { Some(v) => v; None => return Ok(false) }
   if expired_above(ctx,text_column(row,"runtime"),above,now,prop(settings,"agyColdAfterHour") is Bool(true)).is_none() { return Ok(false) }
   let models = if above > 0.0 { Some(cold_catalog_models(owner.data)) } else { None }
-  let said = host_upkeep::config_lang(w,owner.data).tr("station.notice.afreshCold",[])
+  let said = words().tr("station.notice.afreshCold",[])
   let cleared = db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
     recheck_cold_context_in_tx(t,key,left,now.to_int64(),settings,models,said)
   })?
   if cleared { context_cleared(db,owner,key,true) }
   Ok(cleared)
+}
+
+fn recheck_compactions_context_in_tx(db : sql_db::Db, key : String, left : String, limit : Int, now : Int64, said : String) -> Result[Bool,sql_db::SqlError] {
+  match db.first("SELECT runtime_session_id,running,compactions FROM sessions WHERE key=?1",[base_codec::json_str(key)])? {
+    Some(r) if text_column(r,"runtime_session_id") == left && count_number(r,"running") == 0.0 && count_number(r,"compactions") >= limit.to_double() =>
+    clear_context_in_tx(db,key,left,"station.notice.afreshCompactions",said,now)
+    _ => Ok(false)
+  }
 }
 
 // The counter commits from a different connection. Verify the same conversation and its latest call under the write lock.
@@ -373,11 +581,15 @@ fn recheck_cold_context_in_tx(db : sql_db::Db, key : String, left : String, now 
   }
 }
 
-fn clear_context_in_tx(db : sql_db::Db, key : String, left : String, notice : String, said : String, at : Int64) -> Result[Bool,sql_db::SqlError] {
+// `read_back`: its next conversation reads its work back, kept in `session_read_back` over a restart or a handover
+// (store.ts `setRuntimeSessionId`); a clear lets it go.
+fn clear_context_in_tx(db : sql_db::Db, key : String, left : String, notice : String, said : String, at : Int64, read_back~ : Bool = true) -> Result[Bool,sql_db::SqlError] {
   let k = base_codec::json_str(key)
   let id = base_codec::json_str(left)
   let changed = db.run("UPDATE sessions SET compactions=NULL,runtime_session_id=NULL WHERE key=?1 AND runtime_session_id=?2",[k,id])?
   if changed == 0 { return Ok(false) }
+  let _ = db.run(if read_back { "INSERT OR IGNORE INTO session_read_back (session) VALUES (?1)" } else { "DELETE FROM session_read_back WHERE session=?1" },[k])?
+  let _ = db.run("DELETE FROM session_compactions WHERE session=?1",[k])?
   // (its account not said, as Node's actor says none (sessions_actors `ranIn` with null): the runtime session keeps the
   // account it ran on, which the session may have left since without running on the new one yet)
   let _ = station_store::ran_in(db,key,left,None,at)?
@@ -385,55 +597,100 @@ fn clear_context_in_tx(db : sql_db::Db, key : String, left : String, notice : St
   Ok(true)
 }
 
-fn context_cleared(db : sql_db::Db, owner : TurnOwner, key : String, read_back : Bool) -> Unit {
-  cancel_waiting(owner,key)
-  let _ = stop_wait_in_db(db,key)
+// `keep_waiting`: its wait and jobs kept for the new conversation (a person's afresh).
+fn context_cleared(db : sql_db::Db, owner : TurnOwner, key : String, read_back : Bool, keep_waiting~ : Bool = false) -> Unit {
+  cancel_model_switch(owner,key)
+  if !keep_waiting {
+    abandon_waiting(owner,key)
+    net_forget(owner,key)
+    let _ = owner.failover.overloaded_retries.remove(key)
+    let _ = stop_wait_in_db(db,key)
+  }
   let _ = owner.nudging.remove(key)
   // Keep the cancelled runner's join handle so warm_start waits for its process to exit.
   match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
   if read_back { owner.read_back.set(key,true) } else { let _ = owner.read_back.remove(key) }
+  let _ = owner.afresh_pending.remove(key)
 }
 
 // The session's runtime started ahead of a message (hub.ts `warm`, the actor's `warm`): a process this host keeps warm
 // between turns (`is_warm_kind`) opened now on its runner and left waiting for its first turn, its settings and
 // sign-in as a turn's would be. Nothing where one runs or is warm already, the session is archived, held or busy, or
 // its runtime's process is a turn's own.
-fn warm_now(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Unit,String] {
+// `left_only`: a runner left running alone is taken up, none started (`settle_background`). `waiting`: whether
+// what that needs is not ready yet (its login being read or renewed, the chat held, a turn of it, its runner looked for,
+// a process that holds messages unread). `remember`: one that waits for its login is started as that comes
+// (warm_waiters.pion).
+fn warm_now(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, key : String, left_only~ : Bool = false, waiting~ : Array[Bool] = [false], remember~ : Bool = false) -> Result[Unit,String] {
   // (none kept warm here: one started would only be ended again, `trim_warm_runners`)
-  if owner.warm_count <= 0 { return Ok(()) }
-  if owner.active.contains(key) || owner.warm.contains(key) || owner.rooms.held(key) || has_suspended_turn(owner, key) { return Ok(()) }
-  let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND running=0",[base_codec::json_str(key)]) {
+  if owner.warm_count <= 0 && !left_only { return Ok(()) }
+  if owner.active.contains(key) || owner.warm.contains(key) || owner.rooms.held(key) || has_suspended_turn(owner, key) || owner.failover.held_runners.contains(key) { waiting[0] = true; return Ok(()) }
+  let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL",[base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     Ok(None) => return Ok(())
     Err(e) => return Err(e.message)
   }
+  if int_column(row,"running") != 0L { waiting[0] = true; return Ok(()) }
   let kind = match station_drivers::runtime_kind_from_str(text_column(row,"runtime")) { Some(k) => k; None => return Ok(()) }
   if !is_warm_kind(kind) { return Ok(()) }
-  let bin = match runner_binary(w,owner.assets,data=owner.data) { Some(b) if b != "" => b; _ => return Ok(()) }
+  // (gone on afresh: its new conversation is opened by the turn that reads its work back, never ahead of it, which
+  // would take `read_back` with a conversation told nothing: sessions_actors `warm` alike)
+  if row_reads_back(db, owner, row, key) { return Ok(()) }
+  let bin = match runner_binary(w,owner.assets,data=owner.data) {
+    Some(b) if b != "" => b
+    _ => { waiting[0] = runner_binary_state(w,owner.assets) is RunnerSourceState::RunnerPending; return Ok(()) }
+  }
   // (a login not ready is not waited for: none started, its read asked for the next start; the machine's is never
   // started unread, claude_handed.pion)
-  if owner.borrow.waits(w,owner,text_column(row,"profile"),text_column(row,"runtime"),text_column(row,"ws")) { return Ok(()) }
+  if owner.borrow.waits(w,owner,text_column(row,"profile"),text_column(row,"runtime"),text_column(row,"ws")) {
+    waiting[0] = true
+    if remember { owner.borrow.warm_when_ready(owner,key,text_column(row,"profile"),text_column(row,"ws")) }
+    return Ok(())
+  }
+  // (a Kimi sign-in's token due: none warmed on it, its renewal asked for the start that comes, claude_handed.pion
+  // `kimi_waiting`)
+  if kimi_waiting(w, owner, row) {
+    waiting[0] = true
+    if remember { owner.borrow.warm_when_ready(owner,key,text_column(row,"profile"),text_column(row,"ws")) }
+    return Ok(())
+  }
+  let kept = owner.borrow.loan_kept(lend_key(text_column(row,"profile"),text_column(row,"ws")))
   let (lent, renews) = match owner.borrow.take_login(w,owner,text_column(row,"profile"),text_column(row,"runtime"),text_column(row,"ws"),tui=int_column(row,"tui")==1L) {
-    Ok(v) => v
-    Err(e) => if e == CLAUDE_LOGIN_WAITING { return Ok(()) } else { return Err(e) }
+    // (the loan left for the message this is ahead of, or for any other turn: `leave_loan`)
+    Ok(v) => { if !left_only { owner.borrow.leave_loan(kept) }; v }
+    Err(e) => if e == CLAUDE_LOGIN_WAITING { waiting[0] = true; return Ok(()) } else { return Err(e) }
   }
   // (none warmed where its next start goes on afresh, on another account or runtime than its runtime session's: that
   // start is told to read back, turns.pion `turn_afresh_plan`)
   match turn_afresh_plan(db,owner,row,key,false) { (Some(_),_,_) => return Ok(()); _ => () }
-  runtime_session_opening(db,key,row,owner.wall_ms(w))
-  let (spec,home,instructions) = plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,row,lent,served_endpoint=model_server_endpoint_for_session(owner,key),mcp_servers=claude_mcp_servers_for(w,db,owner,row),lent_renews=renews,plugin_tools=claude_plugins_mounted(db,owner,row))?
+  if !left_only { runtime_session_opening(db,key,row,owner.wall_ms(w)) }
+  let mcp_mounts = claude_mcp_servers_for(w,db,owner,row)
+  let (spec,home,instructions) = plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,row,lent,served_endpoint=model_server_endpoint_for_session(owner,key),mcp_servers=mcp_mounts,lent_renews=renews,plugin_tools=claude_plugins_mounted(db,owner,row),console_only=is_console_only_mode(owner.borrow.share))?
   let inbox : host_runtime::Mailbox[String] = host_runtime::Mailbox::new(4)?
   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
-  let input = RunnerInput::{compact:false,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,db,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,skills_dir:skills_dir,resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:inbox,events:owner.events,key:key,turn:"",stop:host_runtime::CancelToken::new()}
-  match warm_start(w,s,owner,row,bin,spec,owner.read_back.contains(key),WarmTurn::{mar: if spec.runtime is Mar { spec.setup_json } else { None }, input:input,prompt:"",warm_only:true}) {
+  let input = RunnerInput::{compact:false,data:owner.data,mid_turn_waits:Some(owner.retries.mid_waits),profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,db,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,skills_dir:skills_dir,ws:text_column(row,"ws"),share:owner.borrow.share,resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:inbox,events:owner.events,key:key,turn:"",stop:host_runtime::CancelToken::new()}
+  match warm_start(w,s,owner,row,bin,spec,false,WarmTurn::{mar: if spec.runtime is Mar { spec.setup_json } else { None }, input:input,prompt:"",warm_only:true},mcp_mounts=mcp_mounts,left_only~) {
     Err(e) => { inbox.release(w); Err(e) }
     Ok(_) => {
-      match owner.warm.get(key) { Some(r) => r.idle_at = owner.mono_ms(); None => () }
+      // (no runner left to take up: none started)
+      match owner.warm.get(key) {
+        Some(r) => { r.idle_at = owner.mono_ms(); if left_only { runtime_session_opening(db,key,row,owner.wall_ms(w)) } }
+        None => inbox.release(w)
+      }
       Ok(())
     }
   }
 }
 
-fn carry_slot_key(data : String, key : String) -> String {
-  canonical_db_path(data) + "\u{0}" + key
+fn warm_ahead(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
+  match warm_now(w,s,db,owner,key,remember=true) { Err(e) => io_eprintln(w,"warming " + key + " failed: " + e); Ok(_) => () }
+}
+
+// An app makes a chat as its first message is sent (its `clientKey`): its runtime starts now, beside that message's way
+// here, rather than after it (hub.ts `POST /sessions`). A chat made otherwise waits for its first message.
+fn warm_for_first_message(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, body : String, made : host_http::Reply) -> Unit {
+  let asked = match base_codec::json_parse(body) { Ok(j) if made.status == 200 => j; _ => return }
+  if field(asked,"clientKey").trim() == "" { return }
+  let key = match base_codec::json_parse(made.body) { Ok(j) => field(j,"key"); Err(_) => "" }
+  if key != "" { warm_ahead(w,s,db,owner,key) }
 }

@@ -17,6 +17,7 @@ fn s3_partial_publish(
     client: archive.client_of(target), key: key,
     base: station_replica::s3_known_base(target.prefix,key,head.workspace,head.origin),
     stop: host_runtime::CancelToken::new(),
+    sink: None,
   }
   s3_close_publish_ok(live_sync_with(rig.db,rig.root,level,head,stamp,archive.cfg.backup,fn(_) { Ok(Map::new()) },
     fn(_) {},fn(_) {},None,fn(_) {}))
@@ -35,7 +36,7 @@ fn s3_partial_pin_case(order : String) -> Unit {
   let send_a = rig.bucket.send(a.bucket)
   let send_b = rig.bucket.send(b.bucket)
   let warnings : Array[String] = []
-  let archive = CloudArchive::new(CloudArchiveConfig::{ ..template.cfg, backup:fn() { backup },
+  let archive = ca_archive(CloudArchiveConfig::{ ..template.cfg, backup:fn() { backup },
     send:fn(method,url,headers,body) {
       let path = url.split("?")[0]
       let path_a = "http://127.0.0.1:9000/"+a.bucket
@@ -228,22 +229,27 @@ fn s3_partial_pin_case(order : String) -> Unit {
   ca_cleanup(rig.root)
 }
 
-test "S3 deletion shutdown keeps A when B's pin becomes unreadable after registration" {
+test "S3 deletion shutdown keeps A when B's pin becomes unreadable after registration" (w : World) {
+  host_shim::set_world(w)
   s3_partial_pin_case("registered")
 }
 
-test "S3 deletion shutdown exports healthy A despite an earlier unreadable B pin" {
+test "S3 deletion shutdown exports healthy A despite an earlier unreadable B pin" (w : World) {
+  host_shim::set_world(w)
   s3_partial_pin_case("before-delete")
 }
 
-test "S3 deletion shutdown offers both targets when the second ledger settles during the first re-export" {
+test "S3 deletion shutdown offers both targets when the second ledger settles during the first re-export" (w : World) {
+  host_shim::set_world(w)
   s3_partial_pin_case("healthy")
 }
 
-test "S3 deletion shutdown retains the first full offer when the next export runs out of time" {
+test "S3 deletion shutdown retains the first full offer when the next export runs out of time" (w : World) {
+  host_shim::set_world(w)
   s3_partial_pin_case("healthy-short")
 }
 
-test "S3 deletion shutdown does not add a target missing from the original stamp even after repair" {
+test "S3 deletion shutdown does not add a target missing from the original stamp even after repair" (w : World) {
+  host_shim::set_world(w)
   s3_partial_pin_case("before-delete-repaired")
 }

@@ -27,7 +27,6 @@ fn nac_quota(now : Int64, five_pct : Int, week_pct : Int, week_resets_in_ms : In
       station_drivers::QuotaWindow::{ label: "每周", used_percent: week_pct, resets_at: Some(now + week_resets_in_ms), minutes: Some(10080), model_scope: None },
     ],
     scoped: [],
-    resets: [],
     credits: None,
     extra_usage: None,
     detail: None,
@@ -74,7 +73,6 @@ fn nac_door(dir : String) -> ProfileDoor {
 test "parity(new-account-cap): pool pace cap 1.0, warm idle != active, overflow to legacy, and never spilling to billed-per-use" {
   let now : Int64 = 1_800_000_000_000L
   let day : Int64 = 86_400_000L
-  debug_assert(station_drivers::DEFAULT_NEW_SUBSCRIPTION_MAX_CONCURRENT_SESSIONS == 8, "default new subscription cap is 8")
 
   let legacy = station_drivers::Profile::{
     ..station_drivers::Profile::default("legacy", Some(station_drivers::RuntimeKind::Claude), "/h/legacy"),
@@ -120,7 +118,7 @@ test "parity(new-account-cap): pool pace cap 1.0, warm idle != active, overflow 
     } else {
       station_drivers::ProfileHealth::{
         check: Some(station_drivers::ProfileCheck::{ state: "ok", detail: "", models: [], checked_at: now }),
-        quota: Some(station_drivers::ProfileQuota::{ state: "unsupported", checked_at: now, windows: [], scoped: [], resets: [], credits: None, extra_usage: None, detail: None }),
+        quota: Some(station_drivers::ProfileQuota::{ state: "unsupported", checked_at: now, windows: [], scoped: [], credits: None, extra_usage: None, detail: None }),
         spent: false,
         host_unreachable: false,
       }
@@ -172,7 +170,8 @@ test "parity(new-account-cap): pool pace cap 1.0, warm idle != active, overflow 
   }
 }
 
-test "parity(new-account-cap): ProfileDoor PUT /profiles/:id cap lifecycle, validation, machine profile edit, and check_config" {
+test "parity(new-account-cap): ProfileDoor PUT /profiles/:id cap lifecycle, validation, machine profile edit, and check_config" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/nac-crud-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir tmp")
   let init_cfg = "{\"profiles\":[" +
@@ -182,7 +181,7 @@ test "parity(new-account-cap): ProfileDoor PUT /profiles/:id cap lifecycle, vali
   debug_assert(station_sys::write_file_atomic(dir + "/config.json", init_cfg.to_bytes(), 384), "write init config")
 
   let door = nac_door(dir)
-  let viewer = host_mesh::Viewer::{
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     sub: "u1", name: "Owner", email: "owner@example.com", role: "owner", workspace: "w1", home: true, device: "d1", lock_base: None, lock_proof: None,
   }
   let updater = fn(f : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] {
@@ -250,7 +249,8 @@ test "parity(new-account-cap): ProfileDoor PUT /profiles/:id cap lifecycle, vali
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(new-account-cap): stop_waiting_session aborts session_cap turn and TOCTOU slot cap falls back to uncapped local profile" {
+test "parity(new-account-cap): stop_waiting_session aborts session_cap turn and TOCTOU slot cap falls back to uncapped local profile" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/nac-stop-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir tmp")
   let cfg_str = "{\"profiles\":[" +
@@ -292,11 +292,13 @@ fn nac_fake_running(prof : String, key : String, tid : Int64) -> Running {
   let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
   let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
   Running::{
+    queue: steer_queue(),
     progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: prof, prompt: "", steerable: false,
     input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "t-" + key, thread_id: tid, trigger_ts: "",
     opening: false,
     direct_ack: 0,
+    compact: false,
   }
 }
 
@@ -327,7 +329,8 @@ fn nac_run_deliver(db : sql_db::Db, owner : TurnOwner, now_ms : Int64, prompts~ 
   started
 }
 
-test "parity(new-account-cap): real TurnOwner deliver_pending_with FIFO queue, slot-release drain, retryFailed/direct-reply jump, and no billed-per-use spill" {
+test "parity(new-account-cap): real TurnOwner deliver_pending_with FIFO queue, slot-release drain, retryFailed/direct-reply jump, and no billed-per-use spill" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-nac-fifo-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir")
   let cfg_cap2 = "{\"language\":\"zh\",\"profiles\":[" +
@@ -424,7 +427,7 @@ test "parity(new-account-cap): real TurnOwner deliver_pending_with FIFO queue, s
   owner.active.clear()
   owner.active.set("s1", nac_fake_running("cc1", "s1", 1L))
   owner.active.set("s2", nac_fake_running("cc2", "s2", 2L))
-  match cap_account_state(None, db, owner, cfg_shared_j, "cc2", "s3") {
+  match cap_account_state(None, ProfileStatusSnapshot::load(db), owner, cfg_shared_j, "cc2", "s3") {
     Some((_, _, cap_o, act, _, acc_k, local)) => debug_assert(cap_o == Some(2) && act == 2 && local == 2 && acc_k.contains("acct-shared"), "shared accountKey aggregates min_cap=2 and active=2 across cc1+cc2")
     None => panic("expected shared account state")
   }

@@ -835,11 +835,7 @@ pub fn ClientCore::arm_stale_build_wake(self : ClientCore) -> Unit {
     if self.own_built_at == built && views::is_build_stale(built, self.rt.now()) {
       self.stale_build_armed_for = 0L
       self.device_touch("prefs")
-      let frames = self.refresh_topic_wire("prefs")
-      for i in 0..<frames.length() {
-        let (json_text, bytes) = frames[i]
-        self.emit_wire_out(json_text, bytes=bytes)
-      }
+      self.push_topic_changes("prefs")
     }
   }, true, "prefs:stale-build")
 }
@@ -850,11 +846,7 @@ pub fn ClientCore::set_own_built_at(self : ClientCore, built_at : Int64) -> Unit
   self.stale_build_armed_for = 0L
   self.arm_stale_build_wake()
   self.device_touch("prefs")
-  let frames = self.refresh_topic_wire("prefs")
-  for i in 0..<frames.length() {
-    let (json_text, bytes) = frames[i]
-    self.emit_wire_out(json_text, bytes=bytes)
-  }
+  self.push_topic_changes("prefs")
 }
 
 /// How long what was held may go unread and still be brought up to date by its last days alone, and how far the page's

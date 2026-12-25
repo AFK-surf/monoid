@@ -120,6 +120,8 @@ export const COMPOSER_SHAPES: Record<string, Shape> = {
     ["summary", "String", { said: true, doc: "As StationRow's: said after its dot while it is away." }],
     ["online", "bool"],
     ["acceptAutoChats", "bool", { default: true, doc: "Whether this station is opted into automatic assignment for new chats and presets." }],
+    ["consoleManaged", opt("bool"), { doc: "As StationRow's." }],
+    ["profileMode", opt("String"), { doc: "As StationRow's." }],
     ["host", opt("HostRow"), { doc: "Its machine's meters, under its name while it is up." }],
     ["overview", opt("NewChatOverview"), { doc: "Once its overview is read: the page waits for it before it offers the machine's own sessions." }],
   ], { doc: "A station a new chat can start on, as its page, its presets and its choice of a station (station_facts.mbt, as\nthe stations' sidebar) read it: its mark and name, up or away, its agents at work, its machine's meters. The\n`stations` topic's rows (StationRow) have what a list's row draws besides (its state in words, its problems, how it is\nreached, its version, the rest of its overview)." }),

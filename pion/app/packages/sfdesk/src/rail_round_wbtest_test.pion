@@ -1,3 +1,6 @@
+import "codec"
+import "sfbase"
+import "sf"
 import "collections"
 import "dmath"
 import "signals"
@@ -76,4 +79,100 @@ test "rail grounds mounted before and after leaving full screen follow the same 
   t.ctx().set_full_screen(true)
   t.draw()
   check(circle)
+}
+
+///|
+test "Comma rail keys and filter keep their corners across tape, bar and full screen" {
+  for corner in [0.0, 16.0, 22.0, 26.0] {
+    let closed = signals::signal(false)
+    let key : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let t = ui::Tester::tree(fn(root) {
+      sf::set_comma_look(true)
+      root.box(fn(v) {
+        key.v = Some(v)
+        v.width(.Is(Some(rail_sq_side))).height(.Is(Some(rail_sq_side))) |> ignore
+        rail_round_node(v, fn() {
+          let at = rail_at_tape(0L)
+          RailAt::{ ..at, bar: closed.get() }
+        })
+      }) |> ignore
+    }, w=1280.0, h=800.0, platform=0, window_corner=corner)
+    for full in [false, true, false] {
+      t.ctx().set_full_screen(full)
+      for tape in [false, true] {
+        wide.tape.set(tape)
+        for bar in [false, true] {
+          closed.set(bar)
+          t.draw()
+          let k = collections::opt_unwrap(key.v)
+          if k.corners_said() != (6.0, 6.0, 6.0, 6.0) || k.corners_drawn() != (6.0, 6.0, 6.0, 6.0) {
+            panic("Comma rail ground changed corner")
+          }
+          // (the closed bar concentric with the window's corner it stands its ground's room from: rounded-xl where the
+          // window is square)
+          let bar_ok = match sf::closed_bar_of(rail_closed_ground_in) {
+            .Follow(.Window, inset, alone) => inset == rail_closed_ground_in && alone == 12.0
+            _ => false
+          }
+          let filter_corner = match filter_bar_link() { .Own(r) => r, _ => -1.0 }
+          if !bar_ok || filter_corner != 6.0 {
+            panic("Comma floating bar or filter changed corner")
+          }
+        }
+      }
+    }
+    wide.tape.set(false)
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+/// The rail of workspace ws1 whose places are 对话 and 文件, drawn in `comma`'s look with 文件 open: each key's icon
+/// drawn, by its name.
+fn rr_icons_drawn(comma : Bool) -> Array[String] {
+  sfbase::reset()
+  let o = fn(pairs : Array[(String, codec::Json)]) { codec::Json::Object(collections::ordered_map_from_array(pairs)) }
+  let s = fn(v : String) { codec::Json::String(v) }
+  let src = sfbase::made_source(topic=fn(name, _) {
+    match name {
+      "workspaces" => Some(codec::Json::Array([o([("loaded", codec::Json::True), ("account", o([("email", s("lin@example.com"))])), ("workspaces", codec::Json::Array([o([("id", s("ws1")), ("name", s("W"))])]))])]))
+      "prefs" => Some(o([("workspace", s("ws1")), ("railView", o([("all", o([("items", codec::Json::Array([s("chats"), s("files")]))]))]))]))
+      _ => Option::None
+    }
+  })
+  sfbase::app.nav.replace(.Place("files"))
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=640.0, h=480.0, platform=0, pointing=.Mouse, finish=false, loc="src/sfdesk/rail_round_wbtest_test.pion:160@stillfail")
+  ui::set_view_app(fn(root) {
+    sf::set_comma_look(comma)
+    ui::set_tree_theme(sf::ui_theme_now)
+    let popup = root.box(fn(v) { v.over(.Is(true)) |> ignore })
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    root.box(fn(r) { rail_node(r, src, tips, fn() { rail_at_tape(0L) }) }) |> ignore
+  })
+  t.run_for(ui::move_most_ms)
+  let out : Array[String] = []
+  guard ui::view_tree() is Some(tree) else { panic("missing tree") }
+  for d in tree.drawn() {
+    let name = tree.drawn_name(d.id)
+    if name.starts_with("/icon/") { out.push(name) }
+  }
+  // (its tree gone: kept, its rail would read these workspaces again in the tests after)
+  ui::set_view_app(fn(_) { })
+  t.draw()
+  sf::set_comma_look(false)
+  sfbase::app.nav.replace(.Place("chats"))
+  sfbase::reset()
+  out
+}
+
+///|
+test "the rail's open place is drawn with its filled icon in Comma's look, its outline in still.fail's" {
+  let comma = rr_icons_drawn(true)
+  if !comma.contains("/icon/folder-fill/") || comma.contains("/icon/folder/") || !comma.contains("/icon/chats/") || comma.contains("/icon/chats-fill/") {
+    panic("Comma: " + comma.join(", "))
+  }
+  let own = rr_icons_drawn(false)
+  if !own.contains("/icon/folder/") || own.contains("/icon/folder-fill/") {
+    panic("still.fail: " + own.join(", "))
+  }
 }

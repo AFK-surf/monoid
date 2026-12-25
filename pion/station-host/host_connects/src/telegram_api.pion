@@ -11,6 +11,9 @@ import "station_common"
 import "station_connects"
 import "station_sys"
 
+/// One Bot API call's deadline in ms (a file's download gets four times it); the stop test bounds its stop by it.
+pub let TG_API_DEADLINE_MS : Int = station_connects::TG_API_DEADLINE_MS
+
 pub struct TgApiError {
   pub method : String
   /// Telegram's status (0: no answer: the network, a deadline).
@@ -101,11 +104,26 @@ fn tg_i64(j : base_codec::Json, key : String) -> Option[Int64] {
   }
 }
 
-/// What Telegram answered, as a result or as an error. `status` is the HTTP status the answer came with.
-pub fn tg_answer(method : String, token : String, status : Int, text : String) -> Result[base_codec::Json, TgApiError] {
+/// A chat id as Telegram gives it, a whole number (`^-?[0-9]+$`); anything else is no chat to send to.
+fn tg_chat_id_text(s : String) -> Option[String] {
+  let b = s.to_bytes()
+  let from = if b.length() > 0 && b[0].to_int() == 45 { 1 } else { 0 }
+  if b.length() <= from { return None }
+  for i in from..<b.length() {
+    if b[i].to_int() < 48 || b[i].to_int() > 57 { return None }
+  }
+  Some(s)
+}
+
+/// What Telegram answered, as a result or as an error. `status` is the HTTP status the answer came with; `retry_after_header`
+/// is its `Retry-After` header, read for a 429 only and after the answer's own `parameters.retry_after`.
+pub fn tg_answer(method : String, token : String, status : Int, text : String, retry_after_header~ : String = "") -> Result[base_codec::Json, TgApiError] {
   let body = match base_codec::json_parse(text) {
     Ok(v) => v
-    Err(_) => return Err(TgApiError::{ method: method, status: status, description: "invalid response", retry_after: None, migrate_to: None })
+    Err(_) => {
+      let wait = if status == 429 { station_connects::tg_retry_after_header(retry_after_header) } else { None }
+      return Err(TgApiError::{ method: method, status: status, description: "invalid response", retry_after: wait, migrate_to: None })
+    }
   }
   let ok = match base_codec::json_get(body, "ok") {
     Some(base_codec::Json::Bool(b)) => b
@@ -131,14 +149,25 @@ pub fn tg_answer(method : String, token : String, status : Int, text : String) -
     Some(p) => {
       retry = tg_i64(p, "retry_after")
       match base_codec::json_get(p, "migrate_to_chat_id") {
-        Some(base_codec::Json::Num(n, repr)) => migrate = Some(if repr != "" { repr } else { n.to_int64().to_string() })
-        Some(base_codec::Json::Str(s)) => migrate = Some(s)
+        Some(base_codec::Json::Num(n, repr)) => migrate = tg_chat_id_text(if repr != "" { repr } else { n.to_int64().to_string() })
+        Some(base_codec::Json::Str(s)) => migrate = tg_chat_id_text(s)
         _ => ()
       }
     }
     None => ()
   }
+  if retry is None && code == 429 { retry = station_connects::tg_retry_after_header(retry_after_header) }
   Err(TgApiError::{ method: method, status: code, description: desc, retry_after: retry, migrate_to: migrate })
+}
+
+/// Tells the connect running on `token` (if one does) that Telegram refused it, as the poll's own 401 would. A call whose
+/// `stop` was given before its answer came belongs to a run that is over: its late 401 says nothing of the new run on the same token.
+fn tg_report_refused(token : String, e : TgApiError, stop : Option[host_runtime::CancelToken]) -> Unit {
+  let over = match stop {
+    Some(s) => host_runtime::cancelled(s)
+    None => false
+  }
+  if !over && station_connects::tg_token_refused(e.method, e.status) { telegram_token_refused(token) }
 }
 
 fn tg_transport_error(method : String, token : String, e : String) -> TgApiError {
@@ -148,39 +177,47 @@ fn tg_transport_error(method : String, token : String, e : String) -> TgApiError
   TgApiError::{ method: method, status: 0, description: desc, retry_after: None, migrate_to: None }
 }
 
-/// One Bot API method with JSON parameters. `cancel_fd`: a stop's (host_runtime::subscribe), -1 for none.
+/// One Bot API method with JSON parameters. `cancel_fd`: a stop's (host_runtime::subscribe), -1 for none. `report`: whether
+/// a refused token (`tg_token_refused`) stops the connect running on it; the requests that make a connect or check a token never do.
 pub fn tg_call(
   token : String,
   method : String,
   params : base_codec::Json,
   timeout_ms : Int,
   cancel_fd : Int,
+  report~ : Bool = true,
+  stop~ : Option[host_runtime::CancelToken] = None,
 ) -> Result[base_codec::Json, TgApiError] {
   let url = station_connects::tg_method_url(telegram_api_base(), token, method)
-  match http_request_fd("POST", url, [("Content-Type", "application/json")], base_codec::json_stringify(params), timeout_ms, cancel_fd) {
-    Ok((status, text, _)) => tg_answer(method, token, status, text)
+  let res = match http_request_bytes_hdr("POST", url, [("Content-Type", "application/json")], base_codec::json_stringify(params).to_bytes(), timeout_ms, 16 * 1024 * 1024, "retry-after", cancel_fd=cancel_fd) {
+    Ok((status, bytes, wait)) => tg_answer(method, token, status, bytes.to_string(), retry_after_header=wait)
     Err(e) => Err(tg_transport_error(method, token, e))
   }
+  if report && res is Err(e) { tg_report_refused(token, e, stop) }
+  res
 }
 
-pub fn tg_api(token : String, method : String, params : base_codec::Json) -> Result[base_codec::Json, TgApiError] {
-  tg_call(token, method, params, station_connects::TG_API_DEADLINE_MS, -1)
+/// `tg_call` at the API deadline. `cancel_fd`: a stop's (`host_runtime::subscribe`), -1 for none.
+pub fn tg_api(token : String, method : String, params : base_codec::Json, cancel_fd~ : Int = -1, report~ : Bool = true, stop~ : Option[host_runtime::CancelToken] = None) -> Result[base_codec::Json, TgApiError] {
+  tg_call(token, method, params, station_connects::TG_API_DEADLINE_MS, cancel_fd, report=report, stop=stop)
 }
 
 /// `getUpdates` from `offset` on (all pending when none): at most 100, waiting up to TG_POLL_SECONDS for one.
 pub fn tg_get_updates(token : String, offset : Option[Int64], cancel_fd : Int) -> Result[Array[base_codec::Json], TgApiError] {
   let url = station_connects::tg_method_url(telegram_api_base(), token, "getUpdates")
-  let resp = http_request_fd(
+  let resp = http_request_bytes_hdr(
     "POST",
     url,
     [("Content-Type", "application/json")],
-    station_connects::tg_get_updates_body(offset),
+    station_connects::tg_get_updates_body(offset).to_bytes(),
     station_connects::TG_POLL_DEADLINE_MS,
-    cancel_fd,
+    16 * 1024 * 1024,
+    "retry-after",
+    cancel_fd=cancel_fd,
   )
   match resp {
-    Ok((status, text, _)) => {
-      match tg_answer("getUpdates", token, status, text) {
+    Ok((status, bytes, wait)) => {
+      match tg_answer("getUpdates", token, status, bytes.to_string(), retry_after_header=wait) {
         Ok(base_codec::Json::Arr(xs)) => Ok(xs)
         Ok(_) => Ok([])
         Err(e) => Err(e)
@@ -221,30 +258,29 @@ fn tg_quote(name : String) -> String {
   if s == "" { "file" } else { s }
 }
 
-/// A file as a photo or a document (multipart), built here (the C upload is for Slack's and Feishu's fields). `kind`:
-/// "photo" or "document"; the Bot API takes up to TG_MAX_UPLOAD_BYTES.
-pub fn tg_send_file(
+/// A multipart form (built here: the C upload is for Slack's and Feishu's fields): text `fields` and `files` as
+/// `(form field, file name, bytes)`. The Bot API takes up to TG_MAX_UPLOAD_BYTES. `cancel_fd`: a stop's, -1 for none.
+pub fn tg_send_multipart(
   token : String,
-  kind : String,
-  chat : String,
-  topic : Option[String],
-  name : String,
-  data : Bytes,
+  method : String,
+  fields : Array[(String, String)],
+  files : Array[(String, String, Bytes)],
+  cancel_fd~ : Int = -1,
+  stop~ : Option[host_runtime::CancelToken] = None,
 ) -> Result[base_codec::Json, TgApiError] {
-  let method = if kind == "photo" { "sendPhoto" } else { "sendDocument" }
-  let boundary = "----stillfail" + tg_hex(clock_monotonic_us()) + tg_hex(data.length().to_int64())
+  let mut total = 0
+  for f in files { total = total + f.2.length() }
+  let boundary = "----stillfail" + tg_hex(clock_monotonic_us()) + tg_hex(total.to_int64())
   let parts : Array[Bytes] = []
-  let field = fn(k : String, v : String) -> Unit {
-    parts.push(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + k + "\"\r\n\r\n" + v + "\r\n").to_bytes())
+  for f in fields {
+    parts.push(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + f.0 + "\"\r\n\r\n" + f.1 + "\r\n").to_bytes())
   }
-  field("chat_id", chat)
-  match topic {
-    Some(t) => field("message_thread_id", t)
-    None => ()
+  for f in files {
+    parts.push(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + f.0 + "\"; filename=\"" + tg_quote(f.1) + "\"\r\nContent-Type: application/octet-stream\r\n\r\n").to_bytes())
+    parts.push(f.2)
+    parts.push("\r\n".to_bytes())
   }
-  parts.push(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + kind + "\"; filename=\"" + tg_quote(name) + "\"\r\nContent-Type: application/octet-stream\r\n\r\n").to_bytes())
-  parts.push(data)
-  parts.push(("\r\n--" + boundary + "--\r\n").to_bytes())
+  parts.push(("--" + boundary + "--\r\n").to_bytes())
   let url = station_connects::tg_method_url(telegram_api_base(), token, method)
   let resp = http_request_bytes_hdr(
     "POST",
@@ -253,17 +289,39 @@ pub fn tg_send_file(
     station_common::bytes_concat_all(parts),
     station_connects::TG_API_DEADLINE_MS * 4,
     1048576,
-    "",
+    "retry-after",
+    cancel_fd=cancel_fd,
   )
-  match resp {
-    Ok((status, bytes, _)) => tg_answer(method, token, status, bytes.to_string())
+  let res = match resp {
+    Ok((status, bytes, wait)) => tg_answer(method, token, status, bytes.to_string(), retry_after_header=wait)
     Err(e) => Err(tg_transport_error(method, token, e))
   }
+  if res is Err(e) { tg_report_refused(token, e, stop) }
+  res
+}
+
+/// A file as a photo or a document. `kind`: "photo" or "document". `cancel_fd`: a stop's, -1 for none.
+pub fn tg_send_file(
+  token : String,
+  kind : String,
+  chat : String,
+  topic : Option[String],
+  name : String,
+  data : Bytes,
+  cancel_fd~ : Int = -1,
+  stop~ : Option[host_runtime::CancelToken] = None,
+) -> Result[base_codec::Json, TgApiError] {
+  let fields : Array[(String, String)] = [("chat_id", chat)]
+  match topic {
+    Some(t) => fields.push(("message_thread_id", t))
+    None => ()
+  }
+  tg_send_multipart(token, if kind == "photo" { "sendPhoto" } else { "sendDocument" }, fields, [(kind, name, data)], cancel_fd=cancel_fd, stop=stop)
 }
 
 /// A file's bytes by its `file_id` (`getFile`, then its download), given up on past `max_bytes`.
-pub fn tg_download(token : String, file_id : String, max_bytes : Int64, cancel_fd : Int) -> Result[Bytes, TgApiError] {
-  let info = match tg_call(token, "getFile", base_codec::json_obj([("file_id", base_codec::json_str(file_id))]), station_connects::TG_API_DEADLINE_MS, cancel_fd) {
+pub fn tg_download(token : String, file_id : String, max_bytes : Int64, cancel_fd : Int, stop~ : Option[host_runtime::CancelToken] = None) -> Result[Bytes, TgApiError] {
+  let info = match tg_call(token, "getFile", base_codec::json_obj([("file_id", base_codec::json_str(file_id))]), station_connects::TG_API_DEADLINE_MS, cancel_fd, stop=stop) {
     Ok(v) => v
     Err(e) => return Err(e)
   }

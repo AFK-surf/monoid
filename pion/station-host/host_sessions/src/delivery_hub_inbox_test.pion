@@ -1,0 +1,882 @@
+// End-to-end tests for real `delivery.pion` handler (`letter_from_peer_local`):
+// - P0-1: same-tx atomic `hub_inbox_receipts` + `entries` write + `hub_inbox_pending` delete,
+//   pre-commit rollback, post-commit replay short-circuit, two-connection concurrent delivery,
+//   and non-collapsing empty `msg_id`.
+// - P1-5: typed deterministic rejection (`AnsweredRejected`) vs transient DB error (`Answered(Err)`).
+
+import "base_codec"
+import "host_mesh"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn dhi_dir(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/host-sessions-dhi-" + tag + "-" + host_shim::pid().to_string()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir dhi dir")
+  dir
+}
+
+fn dhi_init_db(data : String, ws : String, target : String) -> sql_db::Db {
+  debug_assert(station_sys::mkdir_p(data + "/remote/spool"), "mkdir spool")
+  let db = match sql_db::Db::create(data + "/stillfail.db") {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  let _ = db.set_journal_wal()
+  let _ = db.exec("PRAGMA synchronous = FULL;")
+  match station_store::init_schema(db) {
+    Ok(_) => ()
+    Err(e) => panic("init_schema: " + e.message)
+  }
+  match station_store::hub_inbox_ensure(db) {
+    Ok(_) => ()
+    Err(e) => panic("hub_inbox_ensure: " + e.message)
+  }
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'ember','thread','claude','cc',?2,?1,1,1,?3)",
+      [base_codec::json_str(target), base_codec::json_str(data + "/ws-chat"), base_codec::json_str(ws)],
+    ).is_ok(),
+    "insert target session",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO threads(surface,channel,thread_ts,home,title,created_by,created_at) VALUES('web','CHAT','ts-1',?1,'Target Chat','lin@example.com',1)",
+      [base_codec::json_str(target)],
+    ).is_ok(),
+    "insert thread",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,?1,'ember',1)",
+      [base_codec::json_str(target)],
+    ).is_ok(),
+    "link thread_sessions",
+  )
+  db
+}
+
+fn dhi_count(db : sql_db::Db, sql : String) -> Int {
+  match db.first(sql, []) {
+    Ok(Some(row)) => match row.get("n") {
+      Some(Num(v, _)) => v.to_int()
+      _ => 0
+    }
+    Ok(None) => 0
+    Err(e) => panic("count failed: " + e.message)
+  }
+}
+
+fn dhi_letter_body(ws : String, target : String, sender : String, text : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("method", base_codec::json_str("session.message")),
+    ("workspace", base_codec::json_str(ws)),
+    ("to", base_codec::json_str(target)),
+    ("session", base_codec::json_str(sender)),
+    ("text", base_codec::json_str(text)),
+    ("from", base_codec::json_obj([("title", base_codec::json_str("Sender Agent"))])),
+  ]))
+}
+
+test "delivery hub inbox P0-1: same-tx receipt, pre-commit rollback, post-commit replay, concurrent delivery, and empty msg_id" (w : World) {
+  station_sys::set_world(w)
+  let data = dhi_dir("p01")
+  let ws = "01HDDDDDDDDDDDDDDDDDDDDDDD"
+  let target = "chat-target"
+  let hub_id = "ws://hub-dhi.example/v1/hub/ws"
+  let st = "st-dhi-1"
+  let db = dhi_init_db(data, ws, target)
+  let plane = host_mesh::PlaneInbox::new()
+
+  // 1) Pre-insert pending row for seq=10, then deliver via real handler -> atomic write + receipt + pending delete.
+  let k10 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 10L, msg_id: "dhi-m10" }
+  let req10 = host_mesh::PeerRequest::local(ws, "st-peer", dhi_letter_body(ws, target, "s-1", "hello atomic"), plane).with_hub_inbox_key(k10)
+  match letter_from_peer_local(w, data, ws, req10, has_plane=false) {
+    AnsweredCommitted(Ok(_), false) => ()
+    other => panic("expected AnsweredCommitted(Ok, false) for first delivery, got unexpected outcome")
+  }
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM letters") == 1, "exactly 1 letter written")
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts WHERE outcome='applied'") == 1, "exactly 1 applied receipt")
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_pending WHERE seq=10") == 0, "pending row 10 atomically deleted")
+
+  // 2) Pre-commit fault: trigger fails receipt insert -> BOTH letter and receipt roll back atomically!
+  debug_assert(
+    db.exec("CREATE TRIGGER fail_dhi_rec BEFORE INSERT ON hub_inbox_receipts BEGIN SELECT RAISE(ABORT, 'disk full'); END;").is_ok(),
+    "install receipt fail trigger",
+  )
+  let k11 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 11L, msg_id: "dhi-m11" }
+  let req11 = host_mesh::PeerRequest::local(ws, "st-peer", dhi_letter_body(ws, target, "s-1", "must rollback"), plane).with_hub_inbox_key(k11)
+  match letter_from_peer_local(w, data, ws, req11, has_plane=false) {
+    Answered(Err(_)) => ()
+    _ => panic("expected transient Answered(Err) when receipt insert fails in-tx")
+  }
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM letters") == 1, "letter write rolled back with failed receipt")
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts") == 1, "no partial receipt committed")
+  debug_assert(db.exec("DROP TRIGGER fail_dhi_rec;").is_ok(), "drop receipt fail trigger")
+
+  // 3) Post-commit replay of same msg_id under newer seq=12 -> duplicate short-circuit, zero second letter row.
+  let k12 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 12L, msg_id: "dhi-m10" }
+  let req12 = host_mesh::PeerRequest::local(ws, "st-peer", dhi_letter_body(ws, target, "s-1", "replay duplicate"), plane).with_hub_inbox_key(k12)
+  match letter_from_peer_local(w, data, ws, req12, has_plane=false) {
+    AnsweredCommitted(Ok(_), true) => ()
+    _ => panic("expected AnsweredCommitted(Ok, true) on duplicate replay")
+  }
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM letters") == 1, "replay wrote zero duplicate letters")
+
+  // 4) Real two-connection concurrent delivery of same (scope, msg_id) -> strictly 1 letter row written.
+  let k_conc_a = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 15L, msg_id: "dhi-conc" }
+  let k_conc_b = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 16L, msg_id: "dhi-conc" }
+  let body_conc = dhi_letter_body(ws, target, "s-1", "concurrent once")
+  let ok_count = AtomicInt::new(0)
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      let req_a = host_mesh::PeerRequest::local(ws, "st-peer", body_conc, plane).with_hub_inbox_key(k_conc_a)
+      match letter_from_peer_local(w, data, ws, req_a, has_plane=false) {
+        AnsweredCommitted(Ok(_), _) => { let _ = ok_count.fetch_add(1) }
+        _ => ()
+      }
+    })
+    spawn(sc, fn() -> Unit {
+      let req_b = host_mesh::PeerRequest::local(ws, "st-peer", body_conc, plane).with_hub_inbox_key(k_conc_b)
+      match letter_from_peer_local(w, data, ws, req_b, has_plane=false) {
+        AnsweredCommitted(Ok(_), _) => { let _ = ok_count.fetch_add(1) }
+        _ => ()
+      }
+    })
+  })
+  debug_assert(ok_count.load() == 2, "both concurrent deliveries returned Ok")
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM letters") == 2, "concurrent same msg_id wrote strictly 1 letter row")
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts WHERE dedup_id='dhi-conc'") == 1, "strictly 1 receipt for concurrent msg_id")
+
+  // 5) Empty msg_id on two different seqs (20, 21) never collapse into one another.
+  let k20 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 20L, msg_id: "" }
+  let k21 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 21L, msg_id: "" }
+  let req20 = host_mesh::PeerRequest::local(ws, "st-peer", dhi_letter_body(ws, target, "s-1", "empty one"), plane).with_hub_inbox_key(k20)
+  let req21 = host_mesh::PeerRequest::local(ws, "st-peer", dhi_letter_body(ws, target, "s-1", "empty two"), plane).with_hub_inbox_key(k21)
+  match letter_from_peer_local(w, data, ws, req20, has_plane=false) {
+    AnsweredCommitted(Ok(_), false) => ()
+    _ => panic("empty msg_id seq 20 must apply")
+  }
+  match letter_from_peer_local(w, data, ws, req21, has_plane=false) {
+    AnsweredCommitted(Ok(_), false) => ()
+    _ => panic("empty msg_id seq 21 must NOT collapse with seq 20")
+  }
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM letters") == 4, "two empty msg_id deliveries wrote 2 distinct letters")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "delivery hub inbox P1-5: deterministic validation rejection vs transient DB failure" (w : World) {
+  station_sys::set_world(w)
+  let data = dhi_dir("p15")
+  let ws = "01HEEEEEEEEEEEEEEEEEEEEEEE"
+  let db = dhi_init_db(data, ws, "chat-exists")
+  let plane = host_mesh::PlaneInbox::new()
+
+  // Missing text -> typed deterministic rejection.
+  let bad_body = base_codec::json_stringify(base_codec::json_obj([
+    ("method", base_codec::json_str("session.message")),
+    ("workspace", base_codec::json_str(ws)),
+    ("to", base_codec::json_str("chat-exists")),
+    ("session", base_codec::json_str("s-1")),
+    ("text", base_codec::json_str("   ")),
+  ]))
+  let req_bad = host_mesh::PeerRequest::local(ws, "st-peer", bad_body, plane)
+  match letter_from_peer_local(w, data, ws, req_bad, has_plane=false) {
+    AnsweredRejected(_) => ()
+    _ => panic("empty text must return AnsweredRejected")
+  }
+
+  // Unknown target session -> typed deterministic rejection.
+  let req_missing = host_mesh::PeerRequest::local(ws, "st-peer", dhi_letter_body(ws, "no-such-chat", "s-1", "hi"), plane)
+  match letter_from_peer_local(w, data, ws, req_missing, has_plane=false) {
+    AnsweredRejected(_) => ()
+    _ => panic("unknown target session must return AnsweredRejected")
+  }
+
+  // Transient DB attach failure -> Answered(Err), NOT AnsweredRejected.
+  let missing_data = data + "/does-not-exist"
+  let req_db = host_mesh::PeerRequest::local(ws, "st-peer", dhi_letter_body(ws, "chat-exists", "s-1", "hi"), plane)
+  match letter_from_peer_local(w, missing_data, ws, req_db, has_plane=false) {
+    Answered(Err(_)) => ()
+    _ => panic("missing/unavailable DB must return transient Answered(Err), not AnsweredRejected")
+  }
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "delivery hub inbox P0-2: transient file I/O error returns transient Err (no receipt), ENOENT rejects, recovery succeeds once" (w : World) {
+  station_sys::set_world(w)
+  let data = dhi_dir("p02-files")
+  let ws = "01HFFFFFFFFFFFFFFFFFFFFFFF"
+  let target = "chat-files"
+  let hub_id = "ws://hub-dhi-files.example/v1/hub/ws"
+  let st = "st-dhi-files"
+  let db = dhi_init_db(data, ws, target)
+  let plane = host_mesh::PlaneInbox::new()
+
+  debug_assert(station_sys::mkdir_p(data + "/remote/staged"), "mkdir staged")
+  // Missing staged file (ENOENT) -> deterministic rejection (AnsweredRejected).
+  let missing_body = base_codec::json_stringify(base_codec::json_obj([
+    ("method", base_codec::json_str("session.message")),
+    ("workspace", base_codec::json_str(ws)),
+    ("to", base_codec::json_str(target)),
+    ("session", base_codec::json_str("s-1")),
+    ("text", base_codec::json_str("with missing file")),
+    ("files", base_codec::json_arr([base_codec::json_obj([
+      ("id", base_codec::json_str("f-missing")),
+      ("name", base_codec::json_str("missing.txt")),
+    ])])),
+  ]))
+  let req_enoent = host_mesh::PeerRequest::local(ws, "st-peer", missing_body, plane)
+  match letter_from_peer_local(w, data, ws, req_enoent, has_plane=false) {
+    AnsweredRejected(_) => ()
+    _ => panic("missing staged file (ENOENT) must return AnsweredRejected")
+  }
+
+  // Stage a real file, then make the chat's uploads directory read-only (0o555) so file creation fails with EACCES (transient FS I/O error).
+  debug_assert(station_sys::mkdir_p(data + "/remote/staged"), "mkdir staged")
+  let staged_name = peer_file_key("st-peer", "s-1", target, ws, "f-io")
+  let staged_path = data + "/remote/staged/" + staged_name
+  debug_assert((station_jobs::sys_fs().write_bytes)(staged_path, "hello file".to_bytes()), "write staged file")
+  let chat_ws_dir = data + "/ws-chat"
+  let chat_up_dir = chat_ws_dir + "/uploads"
+  let _ = (station_jobs::sys_fs().remove_dir_all)(chat_up_dir)
+  debug_assert(station_sys::mkdir_p(chat_ws_dir), "mkdir chat workspace dir")
+  debug_assert(station_sys::chmod(chat_ws_dir, 365), "chmod chat workspace dir read-only")
+  debug_assert(!station_sys::mkdir_p(chat_up_dir), "mkdir_p must fail on 0555 dir: stat=" + station_sys::lstat_raw(chat_ws_dir).unwrap_or("none"))
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM letters") == 0, "letters must be 0 before req_io")
+
+  let io_body = base_codec::json_stringify(base_codec::json_obj([
+    ("method", base_codec::json_str("session.message")),
+    ("workspace", base_codec::json_str(ws)),
+    ("to", base_codec::json_str(target)),
+    ("session", base_codec::json_str("s-1")),
+    ("text", base_codec::json_str("with file")),
+    ("files", base_codec::json_arr([base_codec::json_obj([
+      ("id", base_codec::json_str("f-io")),
+      ("name", base_codec::json_str("doc.txt")),
+    ])])),
+  ]))
+  let k_io = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 30L, msg_id: "dhi-file-io" }
+  let req_io = host_mesh::PeerRequest::local(ws, "st-peer", io_body, plane).with_hub_inbox_key(k_io)
+  match letter_from_peer_local(w, data, ws, req_io, has_plane=false) {
+    Answered(Err(_)) => ()
+    Answered(Ok(v)) => {
+      let _ = station_sys::chmod(chat_ws_dir, 493)
+      panic("expected transient Answered(Err), got Answered(Ok): " + base_codec::json_stringify(v))
+    }
+    AnsweredRejected(e) => {
+      let _ = station_sys::chmod(chat_ws_dir, 493)
+      panic("transient uploads FS I/O error MUST NOT map to AnsweredRejected: " + e)
+    }
+    AnsweredCommitted(Ok(v), d) => {
+      let _ = station_sys::chmod(chat_ws_dir, 493)
+      panic("expected transient Answered(Err), got AnsweredCommitted(Ok, " + d.to_string() + "): " + base_codec::json_stringify(v))
+    }
+    AnsweredCommitted(Err(e), d) => {
+      let _ = station_sys::chmod(chat_ws_dir, 493)
+      panic("expected transient Answered(Err), got AnsweredCommitted(Err, " + d.to_string() + "): " + e)
+    }
+    Forward(_, _, _) => {
+      let _ = station_sys::chmod(chat_ws_dir, 493)
+      panic("unexpected Forward")
+    }
+  }
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM letters") == 0, "no letter written on FS I/O failure")
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts") == 0, "no receipt written on FS I/O failure")
+
+  // Restore directory permissions (0o755) -> redelivery succeeds atomically once and commits receipt.
+  debug_assert(station_sys::chmod(chat_ws_dir, 493), "restore chat workspace dir permissions")
+  let req_ok = host_mesh::PeerRequest::local(ws, "st-peer", io_body, plane).with_hub_inbox_key(k_io)
+  match letter_from_peer_local(w, data, ws, req_ok, has_plane=false) {
+    AnsweredCommitted(Ok(_), false) => ()
+    _ => panic("expected AnsweredCommitted(Ok, false) after FS recovery")
+  }
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM letters") == 1, "exactly 1 letter after recovery")
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts WHERE dedup_id='dhi-file-io'") == 1, "receipt committed after recovery")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "delivery hub inbox P0-1: hub_inbox_required without scope fails closed without writing" (w : World) {
+  station_sys::set_world(w)
+  let data = dhi_dir("p01-no-scope")
+  let ws = "01HBBBBBBBBBBBBBBBBBBBBBBB"
+  let target = "s-noscp"
+  let db = dhi_init_db(data, ws, target)
+  let plane = host_mesh::PlaneInbox::new()
+  let req = host_mesh::PeerRequest::{
+    ..host_mesh::PeerRequest::local(ws, "st-peer", dhi_letter_body(ws, target, "s-1", "must not write"), plane),
+    hub_inbox_scope: None,
+    hub_inbox_required: true,
+  }
+  match letter_from_peer_local(w, data, ws, req, has_plane=false) {
+    Answered(Err(e)) => debug_assert(e == "missing hub inbox scope", "expected missing hub inbox scope error, got: " + e)
+    _ => panic("hub_inbox_required without scope MUST fail closed with transient Answered(Err)")
+  }
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM letters") == 0, "no letter written when scope missing")
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts") == 0, "no receipt written when scope missing")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "delivery hub inbox Contract 1: separate hub_relay_dedup isolates spoofed/cross-peer/cross-ws and deduplicates two-hop tells" (w : World) {
+  station_sys::set_world(w)
+  let data = dhi_dir("c1-relay")
+  let ws = "01HBBBBBBBBBBBBBBBBBBBBBBB"
+  let ws_other = "01HCCCCCCCCCCCCCCCCCCCCCCC"
+  let target = "s-fwd"
+  let hub_id = "ws://hub-dhi-c1.example/v1/hub/ws"
+  let st = "st-dhi-c1"
+  let db = dhi_init_db(data, ws, target)
+  debug_assert(db.run("UPDATE sessions SET came_from='st-peer-1', began_on='st-peer-2' WHERE key=?1", [base_codec::json_str(target)]).is_ok(), "seed handover provenance")
+  let plane = host_mesh::PlaneInbox::new()
+
+  let rid = "hub:relay-stable-1"
+  let make_body = fn(w_id : String, text : String) -> String {
+    base_codec::json_stringify(base_codec::json_obj([
+      ("method", base_codec::json_str("session.message")),
+      ("workspace", base_codec::json_str(w_id)),
+      ("to", base_codec::json_str(target)),
+      ("session", base_codec::json_str("s-1")),
+      ("text", base_codec::json_str(text)),
+      ("hubRelayId", base_codec::json_str(rid)),
+    ]))
+  }
+
+  // (a) Seed an unrelated pending row so we can prove hubRelayId NEVER touches hub_inbox_pending or hub_inbox_receipts.
+  debug_assert(station_store::hub_inbox_ensure(db).is_ok(), "ensure hub inbox tables")
+  let pending_key = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 5L, msg_id: "unrelated-pending" }
+  debug_assert(station_store::hub_inbox_record_transient_if_unreceipted(db, pending_key, "in_flight", 100L).is_ok(), "seed pending")
+
+  // Outside peer carrying spoofed hubRelayId cannot write hub_relay_dedup or touch receipts/pending.
+  let req_out = host_mesh::PeerRequest::{
+    ..host_mesh::PeerRequest::local(ws, "st-ext", make_body(ws, "spoof outside"), plane),
+    outside: true,
+  }
+  let _ = letter_from_peer_local(w, data, ws, req_out, has_plane=false)
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM hub_relay_dedup") == 0, "outside=true MUST NOT write hub_relay_dedup")
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts") == 0, "outside=true MUST NOT write hub_inbox_receipts")
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_pending") == 1, "outside=true MUST NOT touch hub_inbox_pending")
+  let letters_before_tells = dhi_count(db, "SELECT COUNT(*) AS n FROM letters")
+
+  // (b) Two-hop tell #1 (msgId A) -> tell #2 (msgId B) from same peer/ws with same hubRelayId:
+  // writes ONE letter while durably receipting BOTH local Hub tell hops.
+  let scope_a = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 90L, msg_id: "dhi-hop-a" }
+  let req_a = host_mesh::PeerRequest::{
+    ..host_mesh::PeerRequest::local(ws, "st-peer-1", make_body(ws, "hop message"), plane),
+    hub_inbox_scope: Some(scope_a),
+    hub_inbox_required: true,
+  }
+  match letter_from_peer_local(w, data, ws, req_a, has_plane=false) {
+    AnsweredCommitted(Ok(_), false) => ()
+    _ => panic("expected tell #1 AnsweredCommitted(Ok, false)")
+  }
+  let scope_b = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 91L, msg_id: "dhi-hop-b" }
+  let req_b = host_mesh::PeerRequest::{
+    ..host_mesh::PeerRequest::local(ws, "st-peer-1", make_body(ws, "hop message"), plane),
+    hub_inbox_scope: Some(scope_b),
+    hub_inbox_required: true,
+  }
+  match letter_from_peer_local(w, data, ws, req_b, has_plane=false) {
+    AnsweredCommitted(Ok(_), true) => ()
+    _ => panic("expected tell #2 AnsweredCommitted(Ok, true) via hub_relay_dedup")
+  }
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM letters") == letters_before_tells + 1, "two-hop tell wrote strictly 1 letter")
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM hub_relay_dedup WHERE source_peer='st-peer-1' AND relay_key='" + rid + "'") == 1, "1 relay dedup row")
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts WHERE dedup_id='dhi-hop-a'") == 1, "hop A receipt committed")
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts WHERE dedup_id='dhi-hop-b'") == 1, "hop B receipt committed")
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_pending WHERE msg_id='unrelated-pending'") == 1, "unrelated pending untouched")
+
+  // Cross-peer with same hubRelayId does NOT collide in hub_relay_dedup.
+  let scope_p2 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 92L, msg_id: "dhi-hop-p2" }
+  let req_p2 = host_mesh::PeerRequest::{
+    ..host_mesh::PeerRequest::local(ws, "st-peer-2", make_body(ws, "other peer"), plane),
+    hub_inbox_scope: Some(scope_p2),
+    hub_inbox_required: true,
+  }
+  match letter_from_peer_local(w, data, ws, req_p2, has_plane=false) {
+    AnsweredCommitted(Ok(_), false) => ()
+    _ => panic("cross-peer same hubRelayId must NOT collide")
+  }
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM letters") == letters_before_tells + 2, "cross-peer wrote its own letter")
+
+  // Cross-workspace with same source_peer and hubRelayId does NOT collide.
+  let req_ws2 = host_mesh::PeerRequest::local(ws_other, "st-peer-1", make_body(ws_other, "other ws"), plane)
+  let _ = letter_from_peer_local(w, data, ws_other, req_ws2, has_plane=false)
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM hub_relay_dedup WHERE workspace_id='" + ws + "'") == 2, "ws1 still has 2 relay rows")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "delivery hub inbox Contract 3c: deterministic claim crash recovery and restore_claimed preserves on non-EEXIST" (w : World) {
+  station_sys::set_world(w)
+  let data = dhi_dir("c3c-claim")
+  let ws = "01HBBBBBBBBBBBBBBBBBBBBBBB"
+  let target = "s-file"
+  let dest = data + "/ws-file"
+  let _ = station_sys::mkdir_p(data + "/remote/staged")
+  let _ = station_sys::mkdir_p(dest)
+  let file_key = peer_file_key("st-peer", "from-s", target, ws, "fid-crash")
+  let staged_path = data + "/remote/staged/" + file_key
+  let content = "crash-recovery-payload".to_bytes()
+  let _ = (station_jobs::sys_fs().write_bytes)(staged_path, content)
+  let given = base_codec::json_arr([base_codec::json_obj([
+    ("id", base_codec::json_str("fid-crash")),
+    ("name", base_codec::json_str("note.txt")),
+  ])])
+  let claim_key = "hub:deterministic-claim-key-1"
+
+  // (a) Simulate crash right after claim before db.tx commits: deterministic `.claim-<hash>` exists, staged does not.
+  let nonce = crypto::sha256_hex(claim_key.to_bytes()).slice(0, 16)
+  let claimed_path = data + "/remote/staged/" + file_key + ".claim-" + nonce
+  let first = match peer_claim_files(data, "st-peer", "from-s", target, ws, dest, given, claim_key=claim_key) {
+    Ok(c) => c
+    Err(e) => panic("first claim failed: " + e.message)
+  }
+  first.rollback_written()
+  debug_assert(station_sys::stat_raw(staged_path).is_none(), "staged moved to claimed path")
+  debug_assert(station_sys::stat_raw(claimed_path).is_some(), "deterministic claimed path exists on disk")
+
+  // Redelivery with same claim_key MUST recover the claimed file (NOT reject as missing).
+  let recovered = match peer_claim_files(data, "st-peer", "from-s", target, ws, dest, given, claim_key=claim_key) {
+    Ok(c) => c
+    Err(e) => panic("crash recovery claim failed: " + e.message)
+  }
+  debug_assert(recovered.written.length() == 1, "recovered claim copied file into uploads")
+  recovered.clear(data)
+  debug_assert(station_sys::stat_raw(claimed_path).is_none(), "clear removed claimed file after commit")
+
+  // (b) restore_claimed with read-only destination dir (EACCES, non-EEXIST rename failure) preserves claimed file on disk.
+  let ro_dir = data + "/remote/staged/ro-target"
+  let keep_file = data + "/remote/staged/missing-sub/gone"
+  let _ = station_sys::mkdir_p(data + "/remote/staged/missing-sub")
+  let _ = station_sys::mkdir_p(ro_dir)
+  let _ = (station_jobs::sys_fs().write_bytes)(keep_file, "preserve-me".to_bytes())
+  debug_assert(station_sys::chmod(ro_dir, 365), "chmod ro-target 0555")
+  let bad_rel = "remote/staged/missing-sub/gone"
+  let c_non_eexist = PeerClaims::{ attachments: base_codec::json_null(), claimed: [("ro-target/target", bad_rel)], dest: dest, written: [], deterministic: true }
+  c_non_eexist.restore_claimed(data)
+  let _ = station_sys::chmod(ro_dir, 493)
+  debug_assert(station_sys::stat_raw(keep_file).is_some(), "non-EEXIST restore failure MUST preserve claimed file on disk")
+
+  // (c) uploads_of_session_checked returns Policy when path is a regular file (not dir/link).
+  let bad_ws = data + "/ws-file-bad"
+  let _ = station_sys::mkdir_p(bad_ws)
+  let _ = (station_jobs::sys_fs().write_bytes)(bad_ws + "/uploads", "not-a-dir".to_bytes())
+  match uploads_of_session_checked(data, target, bad_ws) {
+    Err(UploadDirErr::Policy(_)) => ()
+    _ => panic("regular file at uploads path must return UploadDirErr::Policy")
+  }
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "delivery hub inbox R4 P1-1: cross-transport relay_key reuses existing claim without overwriting newer staged file" (w : World) {
+  station_sys::set_world(w)
+  let data = dhi_dir("r4-p11-xport")
+  let ws = "01HDDDDDDDDDDDDDDDDDDDDDDD"
+  let target = "s-xport"
+  let hub_id = "ws://hub-dhi-r4p11.example/v1/hub/ws"
+  let st = "st-dhi-r4p11"
+  let db = dhi_init_db(data, ws, target)
+  debug_assert(db.run("UPDATE sessions SET came_from='st-peer-1' WHERE key=?1", [base_codec::json_str(target)]).is_ok(), "seed xport handover provenance")
+  let plane = host_mesh::PlaneInbox::new()
+  debug_assert(station_sys::mkdir_p(data + "/remote/staged"), "mkdir staged")
+  let file_key = peer_file_key("st-peer-1", "s-1", target, ws, "fid-xport")
+  let staged_path = data + "/remote/staged/" + file_key
+  let rid = "hub:xport-stable-1"
+  let original_bytes = "original-claimed-snapshot".to_bytes()
+  debug_assert((station_jobs::sys_fs().write_bytes)(staged_path, original_bytes), "write original staged file")
+
+  let body = base_codec::json_stringify(base_codec::json_obj([
+    ("method", base_codec::json_str("session.message")),
+    ("workspace", base_codec::json_str(ws)),
+    ("to", base_codec::json_str(target)),
+    ("session", base_codec::json_str("s-1")),
+    ("text", base_codec::json_str("with attachment")),
+    ("hubRelayId", base_codec::json_str(rid)),
+    ("files", base_codec::json_arr([base_codec::json_obj([
+      ("id", base_codec::json_str("fid-xport")),
+      ("name", base_codec::json_str("snap.txt")),
+    ])])),
+  ]))
+
+  // Simulate mesh relay claiming the file using `claim_key` derived from `relay_key`, then crashing before `db.tx`.
+  let claim_key = "st-peer-1\n" + ws + "\nsession.message\n" + target + "\n" + rid
+  let nonce = crypto::sha256_hex(claim_key.to_bytes()).slice(0, 16)
+  let claimed_path = data + "/remote/staged/" + file_key + ".claim-" + nonce
+  let dest = data + "/ws-chat"
+  let given = base_codec::json_arr([base_codec::json_obj([
+    ("id", base_codec::json_str("fid-xport")),
+    ("name", base_codec::json_str("snap.txt")),
+  ])])
+  let first = match peer_claim_files(data, "st-peer-1", "s-1", target, ws, dest, given, claim_key=claim_key) {
+    Ok(c) => c
+    Err(e) => panic("first claim failed: " + e.message)
+  }
+  first.rollback_written()
+  debug_assert(station_sys::stat_raw(claimed_path).is_some(), "claimed snapshot exists")
+
+  // A newer staged upload arrives with DIFFERENT bytes at `staged_path`.
+  debug_assert((station_jobs::sys_fs().write_bytes)(staged_path, "newer-conflicting-bytes".to_bytes()), "write newer staged file")
+
+  // Redelivery now arrives carrying BOTH `hub_inbox_scope` AND `hubRelayId`:
+  // MUST prefer `relay_key` for `claim_key`, reuse `claimed_path` BEFORE renaming, preserve original bytes, and commit!
+  let hk = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 120L, msg_id: "r4-p11-hub-redeliv" }
+  let req = host_mesh::PeerRequest::{
+    ..host_mesh::PeerRequest::local(ws, "st-peer-1", body, plane),
+    hub_inbox_scope: Some(hk),
+    hub_inbox_required: true,
+  }
+  match letter_from_peer_local(w, data, ws, req, has_plane=false) {
+    AnsweredCommitted(Ok(_), false) => ()
+    _ => panic("expected cross-transport redelivery AnsweredCommitted(Ok, false)")
+  }
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM letters") == 1, "letter committed once")
+  debug_assert(station_sys::stat_raw(claimed_path).is_none(), "claimed snapshot cleared after commit")
+  let att_raw = match db.first("SELECT attachments FROM letters LIMIT 1", []) {
+    Ok(Some(r)) => match r.get("attachments") { Some(Str(s)) => s; _ => panic("missing attachments str") }
+    _ => panic("missing letter attachments row")
+  }
+  let att_path = match base_codec::json_parse(att_raw) {
+    Ok(Arr(items)) if items.length() == 1 => match prop(items[0], "path") {
+      Str(p) => p
+      _ => panic("missing attachment path")
+    }
+    _ => panic("unexpected attachments json: " + att_raw)
+  }
+  match (station_jobs::sys_fs().read_bytes)(att_path) {
+    Some(got) => debug_assert(got == original_bytes, "reused original claimed bytes without overwriting with newer staged file")
+    None => panic("missing uploaded snap.txt at " + att_path)
+  }
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "delivery hub inbox R4 P1-2: hubRelayId binds target and checks target auth before relay dedup" (w : World) {
+  station_sys::set_world(w)
+  let data = dhi_dir("r4-p12-target")
+  let ws = "01HEEEEEEEEEEEEEEEEEEEEEEE"
+  let t1 = "s-t1"
+  let t2 = "s-t2"
+  let hub_id = "ws://hub-dhi-r4p12.example/v1/hub/ws"
+  let st = "st-dhi-r4p12"
+  let db = dhi_init_db(data, ws, t1)
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'ember','thread','claude','cc',?2,?1,1,1,?3)",
+      [base_codec::json_str(t2), base_codec::json_str(data + "/ws-chat2"), base_codec::json_str(ws)],
+    ).is_ok(),
+    "insert second target session",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO threads(surface,channel,thread_ts,home,title,created_by,created_at) VALUES('web','CHAT','ts-2',?1,'Target 2','lin@example.com',1)",
+      [base_codec::json_str(t2)],
+    ).is_ok(),
+    "insert second thread",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(2,?1,'ember',1)",
+      [base_codec::json_str(t2)],
+    ).is_ok(),
+    "link second thread_sessions",
+  )
+  debug_assert(db.run("UPDATE sessions SET came_from='st-peer-1' WHERE key IN (?1, ?2)", [base_codec::json_str(t1), base_codec::json_str(t2)]).is_ok(), "seed target handover provenance")
+  let plane = host_mesh::PlaneInbox::new()
+  let rid = "hub:same-rid-two-targets"
+  let mk = fn(to_target : String, text : String) -> String {
+    base_codec::json_stringify(base_codec::json_obj([
+      ("method", base_codec::json_str("session.message")),
+      ("workspace", base_codec::json_str(ws)),
+      ("to", base_codec::json_str(to_target)),
+      ("session", base_codec::json_str("s-from")),
+      ("text", base_codec::json_str(text)),
+      ("hubRelayId", base_codec::json_str(rid)),
+    ]))
+  }
+
+  // (a) Same `(source_peer, ws, method, hubRelayId)` to TWO distinct targets `t1` and `t2`: BOTH deliver!
+  let req_t1 = host_mesh::PeerRequest::local(ws, "st-peer-1", mk(t1, "to target 1"), plane)
+  match letter_from_peer_local(w, data, ws, req_t1, has_plane=false) {
+    Answered(Ok(_)) => ()
+    _ => panic("expected target 1 delivery Ok")
+  }
+  let req_t2 = host_mesh::PeerRequest::local(ws, "st-peer-1", mk(t2, "to target 2"), plane)
+  match letter_from_peer_local(w, data, ws, req_t2, has_plane=false) {
+    Answered(Ok(_)) => ()
+    _ => panic("expected target 2 delivery Ok (must NOT collide with target 1)")
+  }
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM letters") == 2, "both targets received their own letter")
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM hub_relay_dedup WHERE relay_key='" + rid + "'") == 2, "2 distinct target rows in hub_relay_dedup")
+
+  // (b) Request to nonexistent target carrying an already-committed `hubRelayId`:
+  // MUST return AnsweredRejected (NOT duplicate:true) and write ZERO `hub_inbox_receipts`.
+  let hk_bad = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 130L, msg_id: "r4-p12-bad-target" }
+  let req_bad = host_mesh::PeerRequest::{
+    ..host_mesh::PeerRequest::local(ws, "st-peer-1", mk("s-no-such", "spoofed"), plane),
+    hub_inbox_scope: Some(hk_bad),
+    hub_inbox_required: true,
+  }
+  match letter_from_peer_local(w, data, ws, req_bad, has_plane=false) {
+    AnsweredRejected(_) => ()
+    _ => panic("nonexistent target with committed hubRelayId MUST return AnsweredRejected")
+  }
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts WHERE dedup_id='r4-p12-bad-target'") == 0, "MUST NOT write Applied receipt for unauthorized/missing target")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "delivery hub inbox R5 P1-2: transient DB and copy errors preserve deterministic claim snapshot A over newer staged B" (w : World) {
+  station_sys::set_world(w)
+  let data = dhi_dir("r5-p12-claim")
+  let ws = "01HFFFFFFFFFFFFFFFFFFFFFFF"
+  let target = "s-snap"
+  let hub_id = "ws://hub-dhi-r5p12.example/v1/hub/ws"
+  let st = "st-dhi-r5p12"
+  let db = dhi_init_db(data, ws, target)
+  let plane = host_mesh::PlaneInbox::new()
+  debug_assert(station_sys::mkdir_p(data + "/remote/staged"), "mkdir staged")
+  let file_key = peer_file_key("st-peer-1", "s-1", target, ws, "fid-ab")
+  let staged_path = data + "/remote/staged/" + file_key
+  let bytes_a = "snapshot-AAAA-original".to_bytes()
+  let bytes_b = "snapshot-BBBB-newer".to_bytes()
+  debug_assert((station_jobs::sys_fs().write_bytes)(staged_path, bytes_a), "stage A")
+
+  let body = base_codec::json_stringify(base_codec::json_obj([
+    ("method", base_codec::json_str("session.message")),
+    ("workspace", base_codec::json_str(ws)),
+    ("to", base_codec::json_str(target)),
+    ("session", base_codec::json_str("s-1")),
+    ("text", base_codec::json_str("snap test")),
+    ("files", base_codec::json_arr([base_codec::json_obj([
+      ("id", base_codec::json_str("fid-ab")),
+      ("name", base_codec::json_str("ab.txt")),
+    ])])),
+  ]))
+  let hk = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 201L, msg_id: "r5-p12-msg-a" }
+  let claim_key = hub_relay_id_of_local(hk)
+  let nonce = crypto::sha256_hex(claim_key.to_bytes()).slice(0, 16)
+  let claimed_path = data + "/remote/staged/" + file_key + ".claim-" + nonce
+  let up_dir = data + "/ws-chat/uploads"
+
+  // (1) Install transient SQLite trigger (non -1 error) on `letters` insert -> claim A moves to `.claim-<hash>`,
+  // db.tx rolls back, uploads/ orphan removed, and `.claim-<hash>` MUST stay on disk!
+  debug_assert(db.exec("CREATE TRIGGER fail_r5_entries BEFORE INSERT ON letters BEGIN SELECT RAISE(ABORT, 'disk full'); END;").is_ok(), "install letters trigger")
+  let req = host_mesh::PeerRequest::{
+    ..host_mesh::PeerRequest::local(ws, "st-peer-1", body, plane),
+    hub_inbox_scope: Some(hk),
+    hub_inbox_required: true,
+  }
+  match letter_from_peer_local(w, data, ws, req, has_plane=false) {
+    Answered(Err(_)) => ()
+    _ => panic("expected transient Answered(Err) when entries trigger fires")
+  }
+  debug_assert(station_sys::stat_raw(claimed_path).is_some(), "deterministic claim A MUST be preserved on transient DB error")
+  match (station_jobs::sys_fs().read_bytes)(claimed_path) {
+    Some(got) => debug_assert(got == bytes_a, "preserved claim holds bytes A")
+    None => panic("missing preserved claim A")
+  }
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM letters") == 0, "no letter committed on rollback")
+  // Simulate newer `session.put` staging bytes B at the shared staged path.
+  debug_assert((station_jobs::sys_fs().write_bytes)(staged_path, bytes_b), "stage newer B")
+
+  // (2) Drop trigger and retry with EXACT same `hub_inbox_scope` -> MUST deliver bytes A, leaving B at staged_path!
+  debug_assert(db.exec("DROP TRIGGER fail_r5_entries;").is_ok(), "drop entries trigger")
+  let req_retry = host_mesh::PeerRequest::{
+    ..host_mesh::PeerRequest::local(ws, "st-peer-1", body, plane),
+    hub_inbox_scope: Some(hk),
+    hub_inbox_required: true,
+  }
+  match letter_from_peer_local(w, data, ws, req_retry, has_plane=false) {
+    AnsweredCommitted(Ok(_), false) => ()
+    _ => panic("expected retry AnsweredCommitted(Ok, false)")
+  }
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM letters") == 1, "exactly 1 letter committed")
+  let att_raw = match db.first("SELECT attachments FROM letters LIMIT 1", []) {
+    Ok(Some(r)) => match r.get("attachments") { Some(Str(s)) => s; _ => panic("missing attachments str") }
+    _ => panic("missing letter attachments row")
+  }
+  let att_path = match base_codec::json_parse(att_raw) {
+    Ok(Arr(items)) if items.length() == 1 => match prop(items[0], "path") { Str(p) => p; _ => panic("missing path") }
+    _ => panic("unexpected attachments json: " + att_raw)
+  }
+  match (station_jobs::sys_fs().read_bytes)(att_path) {
+    Some(got) => debug_assert(got == bytes_a, "retry delivered original snapshot A, NOT newer staged B")
+    None => panic("missing uploaded file at " + att_path)
+  }
+  match (station_jobs::sys_fs().read_bytes)(staged_path) {
+    Some(got) => debug_assert(got == bytes_b, "newer staged B untouched at remote/staged")
+    None => panic("staged B must remain untouched")
+  }
+
+  // (3) Copy-phase transient I/O failure on deterministic claim A with newer staged B also preserves A.
+  let file_key2 = peer_file_key("st-peer-1", "s-1", target, ws, "fid-copy")
+  let staged2 = data + "/remote/staged/" + file_key2
+  let hk2 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 202L, msg_id: "r5-p12-copy" }
+  let ck2 = hub_relay_id_of_local(hk2)
+  let nonce2 = crypto::sha256_hex(ck2.to_bytes()).slice(0, 16)
+  let claimed2 = data + "/remote/staged/" + file_key2 + ".claim-" + nonce2
+  debug_assert((station_jobs::sys_fs().write_bytes)(staged2, bytes_a), "stage A2")
+  debug_assert(station_sys::mkdir_p(up_dir), "ensure up_dir")
+  debug_assert(station_sys::chmod(up_dir, 365), "chmod uploads read-only")
+  let given2 = base_codec::json_arr([base_codec::json_obj([
+    ("id", base_codec::json_str("fid-copy")),
+    ("name", base_codec::json_str("copy.txt")),
+  ])])
+  match peer_claim_files(data, "st-peer-1", "s-1", target, ws, data + "/ws-chat", given2, claim_key=ck2) {
+    Err(e) => debug_assert(e.code == 5, "copy error must be transient code=5")
+    Ok(_) => { let _ = station_sys::chmod(up_dir, 493); panic("expected copy-phase I/O error") }
+  }
+  let _ = station_sys::chmod(up_dir, 493)
+  debug_assert(station_sys::stat_raw(claimed2).is_some(), "copy-phase transient error preserves deterministic claim A2")
+  debug_assert((station_jobs::sys_fs().write_bytes)(staged2, bytes_b), "stage newer B2")
+  let rec2 = match peer_claim_files(data, "st-peer-1", "s-1", target, ws, data + "/ws-chat", given2, claim_key=ck2) {
+    Ok(c) => c
+    Err(e) => panic("recovery claim after copy error failed: " + e.message)
+  }
+  let p2 = match base_codec::json_parse(match rec2.attachments { Str(sv) => sv; _ => panic("bad att") }) {
+    Ok(Arr(arr)) if arr.length() == 1 => field(arr[0], "path")
+    _ => panic("bad att array")
+  }
+  match (station_jobs::sys_fs().read_bytes)(p2) {
+    Some(got) => debug_assert(got == bytes_a, "copy-phase retry delivered original A2, NOT B2")
+    None => panic("missing recovered copy A2")
+  }
+  rec2.clear(data)
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "delivery hub inbox R5 P1-3: non-handover session.message ignores hubRelayId and handover forward strips unverified hubRelayId" (w : World) {
+  station_sys::set_world(w)
+  let data = dhi_dir("r5-p13-prov")
+  let ws = "01HGGGGGGGGGGGGGGGGGGGGGGG"
+  let target = "s-plain"
+  let db = dhi_init_db(data, ws, target)
+  let plane = host_mesh::PlaneInbox::new()
+  let rid = "hub:unverified-spoof-rid"
+  let mk = fn(to_t : String, text : String) -> String {
+    base_codec::json_stringify(base_codec::json_obj([
+      ("method", base_codec::json_str("session.message")),
+      ("workspace", base_codec::json_str(ws)),
+      ("to", base_codec::json_str(to_t)),
+      ("session", base_codec::json_str("s-from")),
+      ("text", base_codec::json_str(text)),
+      ("hubRelayId", base_codec::json_str(rid)),
+    ]))
+  }
+
+  // (a) Plain non-handover session (`came_from IS NULL, began_on IS NULL`): `hubRelayId` ignored completely.
+  let req1 = host_mesh::PeerRequest::local(ws, "st-peer-1", mk(target, "first"), plane)
+  let req2 = host_mesh::PeerRequest::local(ws, "st-peer-1", mk(target, "second"), plane)
+  match letter_from_peer_local(w, data, ws, req1, has_plane=false) {
+    Answered(Ok(_)) => ()
+    _ => panic("expected first non-handover delivery Ok")
+  }
+  match letter_from_peer_local(w, data, ws, req2, has_plane=false) {
+    Answered(Ok(_)) => ()
+    _ => panic("expected second non-handover delivery Ok (hubRelayId ignored)")
+  }
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM letters") == 2, "non-handover duplicate hubRelayId NOT deduped")
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM hub_relay_dedup") == 0, "0 hub_relay_dedup rows for non-handover session")
+
+  // (b) Session handed from a DIFFERENT peer (`other-peer`): `st-peer-1`'s `hubRelayId` still ignored.
+  debug_assert(db.run("UPDATE sessions SET came_from='other-peer' WHERE key=?1", [base_codec::json_str(target)]).is_ok(), "set other came_from")
+  let req3 = host_mesh::PeerRequest::local(ws, "st-peer-1", mk(target, "third"), plane)
+  match letter_from_peer_local(w, data, ws, req3, has_plane=false) {
+    Answered(Ok(_)) => ()
+    _ => panic("expected third delivery Ok")
+  }
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM letters") == 3, "mismatched came_from ignores hubRelayId")
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM hub_relay_dedup") == 0, "still 0 hub_relay_dedup rows")
+
+  // (c) Handed-over target forwarded from an unverified peer: `hubRelayId` MUST be stripped from forwarded payload!
+  let fwd_target = "s-handed"
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,came_from) VALUES(?1,'ember','thread','claude','cc',?2,?1,1,1,?3,'st-real-origin')",
+      [base_codec::json_str(fwd_target), base_codec::json_str(data + "/ws-h"), base_codec::json_str(ws)],
+    ).is_ok(),
+    "insert handed session",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO handed_over(session,station,ws,at) VALUES(?1,'st-dest',?2,1)",
+      [base_codec::json_str(fwd_target), base_codec::json_str(ws)],
+    ).is_ok(),
+    "insert handed_over row",
+  )
+  let req_fwd = host_mesh::PeerRequest::local(ws, "st-unverified", mk(fwd_target, "spoof forward"), plane)
+  match letter_from_peer_local(w, data, ws, req_fwd, has_plane=true) {
+    Forward(dest, _fws, payload) => {
+      debug_assert(dest == "st-dest", "forwarded to st-dest")
+      debug_assert(field(payload, "hubRelayId") == "", "unverified peer hubRelayId MUST be stripped on handover forward")
+    }
+    _ => panic("expected Forward outcome for handed_over target")
+  }
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "delivery hub inbox R7 P1-1: round-trip A -> B -> A authorizes peer B via hub_handover_peers and ignores peer X" (w : World) {
+  station_sys::set_world(w)
+  let data = dhi_dir("r7-p11-rt")
+  let ws = "01HFFFFFFFFFFFFFFFFFFFFFFF"
+  let target = "s-rt"
+  let db = dhi_init_db(data, ws, target)
+  debug_assert(station_store::hub_inbox_ensure(db).is_ok(), "ensure hub inbox tables")
+  // Simulate A -> B -> A post-show state: came_from=NULL, began_on=NULL, handed_over empty, hub_handover_peers has (s-rt, st-b).
+  debug_assert(db.run("UPDATE sessions SET came_from=NULL, began_on=NULL WHERE key=?1", [base_codec::json_str(target)]).is_ok(), "clear live provenance")
+  debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    station_store::hub_handover_record_peer_tx(t, target, "st-b", 5000L)
+  }).is_ok(), "record peer st-b in hub_handover_peers")
+  let plane = host_mesh::PlaneInbox::new()
+  let mk = fn(txt : String, rid : String) -> String {
+    base_codec::json_stringify(base_codec::json_obj([
+      ("method", base_codec::json_str("session.message")),
+      ("session", base_codec::json_str("s-from")),
+      ("to", base_codec::json_str(target)),
+      ("toWorkspace", base_codec::json_str(ws)),
+      ("text", base_codec::json_str(txt)),
+      ("hubRelayId", base_codec::json_str(rid)),
+    ]))
+  }
+  let rid_b = "hub:r7-rt-b-1"
+  let req_b1 = host_mesh::PeerRequest::local(ws, "st-b", mk("from B", rid_b), plane)
+  match letter_from_peer_local(w, data, ws, req_b1, has_plane=false) {
+    Answered(Ok(j)) => debug_assert(!(prop(j, "duplicate") is Bool(true)), "first B delivery not dup")
+    _ => panic("expected first B delivery Ok")
+  }
+  let req_b2 = host_mesh::PeerRequest::local(ws, "st-b", mk("from B", rid_b), plane)
+  match letter_from_peer_local(w, data, ws, req_b2, has_plane=false) {
+    Answered(Ok(j)) => debug_assert(prop(j, "duplicate") is Bool(true), "replayed B delivery deduped")
+    _ => panic("expected replayed B delivery Ok(duplicate:true)")
+  }
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM letters") == 1, "B replay wrote strictly 1 letter")
+
+  let rid_x = "hub:r7-rt-x-1"
+  let req_x1 = host_mesh::PeerRequest::local(ws, "st-x", mk("from X", rid_x), plane)
+  let _ = letter_from_peer_local(w, data, ws, req_x1, has_plane=false)
+  let req_x2 = host_mesh::PeerRequest::local(ws, "st-x", mk("from X", rid_x), plane)
+  let _ = letter_from_peer_local(w, data, ws, req_x2, has_plane=false)
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM letters") == 3, "unrelated peer X hubRelayId ignored")
+  debug_assert(dhi_count(db, "SELECT COUNT(*) AS n FROM hub_relay_dedup WHERE source_peer='st-x'") == 0, "0 relay rows for peer X")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}

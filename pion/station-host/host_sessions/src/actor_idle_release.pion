@@ -1,0 +1,45 @@
+// When the sessions actor lets its store connection's page cache go (`sql_db::Db::release_memory`): the clean pages a
+// burst of work brought in (up to its 32 MiB cache) are kept while it works and let go once it has had no event for
+// past one idle trim (`host_runtime::IDLE_TRIM_WAIT_MS`), at most once a minute and once each quiet spell, or at once
+// when the host's memory is under pressure. Decided on the actor's own monotonic clock, on its own thread; no timer of
+// its own: it is looked at only as a wait of the actor's ends with nothing.
+
+let IDLE_RELEASE_EVERY_MS : Int64 = 60000L
+
+struct IdleRelease {
+  mut worked_at : Int64
+  mut released_at : Int64
+  // (let go since its last event: the next quiet spell waits for work first)
+  mut released : Bool
+}
+
+fn IdleRelease::new(now : Int64) -> IdleRelease {
+  IdleRelease::{ worked_at: now, released_at: now - IDLE_RELEASE_EVERY_MS, released: true }
+}
+
+/// An event came: the cache serves it, and the quiet after it may let it go again.
+fn IdleRelease::worked(self : IdleRelease, now : Int64) -> Unit {
+  self.worked_at = now
+  self.released = false
+}
+
+/// A wait ended with nothing: whether to let the cache go now (and it is counted let go).
+fn IdleRelease::due(self : IdleRelease, now : Int64) -> Bool {
+  if self.released || now - self.worked_at < host_runtime::IDLE_TRIM_WAIT_MS || now - self.released_at < IDLE_RELEASE_EVERY_MS {
+    return false
+  }
+  self.released = true
+  self.released_at = now
+  true
+}
+
+/// Let go now whatever the clock says (the host's memory under pressure, every idle warm process evicted).
+fn IdleRelease::now(self : IdleRelease, now : Int64) -> Unit {
+  self.released = true
+  self.released_at = now
+}
+
+/// Whether a memory pressure the host says asks the caches let go at once.
+fn pressure_releases(p : Option[String]) -> Bool {
+  p == Some("high") || p == Some("critical")
+}

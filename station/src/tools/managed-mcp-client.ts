@@ -42,7 +42,14 @@ export type McpClient = {
   readonly toolsTruncated?: boolean;
   connect(signal?: AbortSignal): Promise<UpstreamTool[]>;
   listTools(signal?: AbortSignal): Promise<UpstreamTool[]>;
-  callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal, meta?: Record<string, unknown>): Promise<ToolReply>;
+  callTool(
+    name: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+    meta?: Record<string, unknown>,
+    headersOverride?: Record<string, string>,
+    maxResultBytes?: number,
+  ): Promise<ToolReply>;
   updateHeaders?(headers: Record<string, string>): void;
   close(): Promise<void>;
 };
@@ -96,13 +103,13 @@ async function listPagedTools(
   return { tools: all, truncated: true };
 }
 
-function parseCallResult(result: unknown): ToolReply {
+function parseCallResult(result: unknown, maxResultBytes?: number): ToolReply {
   const r = result as { content?: unknown; isError?: unknown } | null;
   const rawContent: Content[] = Array.isArray(r?.content)
     ? (r!.content.filter((c): c is Content => c !== null && typeof c === "object") as Content[])
     : [{ type: "text", text: result === undefined ? "" : JSON.stringify(result) }];
   return {
-    content: truncateContent(rawContent),
+    content: truncateContent(rawContent, maxResultBytes),
     ...(r?.isError === true ? { isError: true } : {}),
   };
 }
@@ -271,9 +278,16 @@ export class StdioMcpClient implements McpClient {
     return tools;
   }
 
-  async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal, meta?: Record<string, unknown>): Promise<ToolReply> {
+  async callTool(
+    name: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+    meta?: Record<string, unknown>,
+    _headersOverride?: Record<string, string>,
+    maxResultBytes?: number,
+  ): Promise<ToolReply> {
     const result = await this.request("tools/call", { name, arguments: args, ...(meta ? { _meta: meta } : {}) }, CALL_TIMEOUT_MS, signal);
-    return parseCallResult(result);
+    return parseCallResult(result, maxResultBytes);
   }
 
   async close(): Promise<void> {
@@ -416,7 +430,15 @@ export class RemoteMcpClient implements McpClient {
   private readonly fetchImpl: FetchLike;
   private readonly closeTimeoutMs: number;
   private nextId = 1;
+  // Its `Mcp-Session-Id` (Streamable HTTP) as every request shares it: each request sends the id and generation it
+  // read, a 2xx keeps a new id only for its own generation (a late answer of an older one never writes back an id the
+  // server dropped), and a 404 for an id sent opens the next session once (`reopen`), every other request waiting for
+  // it. One that failed leaves `needsReinit` for the next request to open it again. Pion's is host_upkeep
+  // `McpSession` (mcp_session.pion).
   private sessionId: string | null = null;
+  private sessionGen = 0;
+  private needsReinit = false;
+  private reinitPromise: Promise<void> | null = null;
   private closed = false;
   private sseEndpoint: string | null = null;
   private sseAbort: AbortController | null = null;
@@ -451,8 +473,26 @@ export class RemoteMcpClient implements McpClient {
       capabilities: {},
       clientInfo: { name: "still.fail", version: "0.0.0" },
     }, HANDSHAKE_TIMEOUT_MS, signal);
-    await this.notify("notifications/initialized", {}, signal);
+    if (this.cfg.type === "http") await this.initialized(signal);
+    else await this.notify("notifications/initialized", {}, signal);
     return await this.listTools(signal);
+  }
+
+  // A Streamable HTTP session's `notifications/initialized`: taken (a 2xx), or the session does not count as open.
+  private async initialized(caller?: AbortSignal): Promise<void> {
+    const { signal, dispose } = combineSignals(HANDSHAKE_TIMEOUT_MS, caller);
+    try {
+      const res = await this.fetchImpl(this.cfg.url, {
+        method: "POST",
+        headers: this.baseHeaders(),
+        body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} }),
+        signal,
+      });
+      await res.text().catch(() => "");
+      if (!res.ok) throw new Error(`notifications/initialized: HTTP ${res.status}`);
+    } finally {
+      dispose();
+    }
   }
 
   async listTools(signal?: AbortSignal): Promise<UpstreamTool[]> {
@@ -463,9 +503,17 @@ export class RemoteMcpClient implements McpClient {
     return tools;
   }
 
-  async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal, meta?: Record<string, unknown>): Promise<ToolReply> {
-    const result = await this.request("tools/call", { name, arguments: args, ...(meta ? { _meta: meta } : {}) }, CALL_TIMEOUT_MS, signal);
-    return parseCallResult(result);
+  async callTool(
+    name: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+    meta?: Record<string, unknown>,
+    headersOverride?: Record<string, string>,
+    maxResultBytes?: number,
+  ): Promise<ToolReply> {
+    const snap = this.cfg.type === "http" && headersOverride ? { ...headersOverride } : undefined;
+    const result = await this.request("tools/call", { name, arguments: args, ...(meta ? { _meta: meta } : {}) }, CALL_TIMEOUT_MS, signal, true, snap);
+    return parseCallResult(result, maxResultBytes);
   }
 
   async close(): Promise<void> {
@@ -483,11 +531,11 @@ export class RemoteMcpClient implements McpClient {
     }
   }
 
-  private baseHeaders(): Record<string, string> {
+  private baseHeaders(headersOverride?: Record<string, string>): Record<string, string> {
     const h: Record<string, string> = {
       accept: "application/json, text/event-stream",
       "content-type": "application/json",
-      ...this.headers,
+      ...(headersOverride ?? this.headers),
     };
     if (this.sessionId) h["mcp-session-id"] = this.sessionId;
     return h;
@@ -611,7 +659,14 @@ export class RemoteMcpClient implements McpClient {
     }
   }
 
-  private async request(method: string, params: Record<string, unknown>, timeoutMs: number, caller?: AbortSignal): Promise<unknown> {
+  private async request(
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs: number,
+    caller?: AbortSignal,
+    allowReinit = true,
+    headersOverride?: Record<string, string>,
+  ): Promise<unknown> {
     if (this.closed) throw new Error(`MCP server ${this.name} is closed`);
     const id = this.nextId++;
     const body = JSON.stringify({ jsonrpc: "2.0", id, method, params });
@@ -654,51 +709,123 @@ export class RemoteMcpClient implements McpClient {
     }
 
     // Streamable HTTP (`type: "http"`)
+    const reopens = allowReinit && method !== "initialize";
+    // (every request but an opening's own goes with the id `acquireSession` gives it, its retry after a 404 too)
+    const { sid: sentSid, gen: sentGen } = method !== "initialize" ? await this.acquireSession(caller) : { sid: this.sessionId ?? "", gen: this.sessionGen };
+    let retryAfter404 = false;
     const { signal, dispose } = combineSignals(timeoutMs, caller);
     try {
+      const headers = this.baseHeaders(headersOverride);
+      delete headers["mcp-session-id"];
+      if (sentSid) headers["mcp-session-id"] = sentSid;
       const res = await this.fetchImpl(this.cfg.url, {
         method: "POST",
-        headers: this.baseHeaders(),
+        headers,
         body,
         signal,
       });
-      const sid = res.headers.get("mcp-session-id");
-      if (sid) this.sessionId = sid;
-      if (!res.ok) {
+      if (res.status >= 200 && res.status < 300) {
+        const sid = res.headers.get("mcp-session-id");
+        if (sid && !this.closed && sentGen === this.sessionGen) this.sessionId = sid;
+      }
+      if (res.status === 404 && reopens && sentSid !== "") {
+        await res.text().catch(() => "");
+        retryAfter404 = true;
+      } else if (!res.ok) {
         const snippet = (await res.text().catch(() => "")).slice(0, 300);
         throw new Error(snippet ? `HTTP ${res.status}: ${snippet}` : `HTTP ${res.status}`);
+      } else {
+        const ct = (res.headers.get("content-type") ?? "").toLowerCase();
+        if (ct.includes("text/event-stream") && res.body) {
+          let matched: { result?: unknown; error?: unknown } | null = null;
+          await readSseStream(
+            res.body,
+            (_ev, data) => {
+              let msg: any;
+              try {
+                msg = JSON.parse(data);
+              } catch {
+                return;
+              }
+              if (!msg || typeof msg !== "object") return;
+              if (msg.method === "notifications/tools/list_changed") {
+                this.events.onToolsChanged?.();
+                return;
+              }
+              if (msg.id === id) matched = msg;
+            },
+            signal,
+          );
+          if (!matched) throw new Error(`no JSON-RPC response for id ${id} in SSE stream`);
+          const m = matched as { result?: unknown; error?: { message?: string } };
+          if (m.error) throw new Error(typeof m.error?.message === "string" ? m.error.message : JSON.stringify(m.error));
+          return m.result;
+        }
+        const parsed = (await res.json()) as { result?: unknown; error?: { message?: string } };
+        if (parsed?.error) throw new Error(typeof parsed.error?.message === "string" ? parsed.error.message : JSON.stringify(parsed.error));
+        return parsed?.result;
       }
-      const ct = (res.headers.get("content-type") ?? "").toLowerCase();
-      if (ct.includes("text/event-stream") && res.body) {
-        let matched: { result?: unknown; error?: unknown } | null = null;
-        await readSseStream(
-          res.body,
-          (_ev, data) => {
-            let msg: any;
-            try {
-              msg = JSON.parse(data);
-            } catch {
-              return;
-            }
-            if (!msg || typeof msg !== "object") return;
-            if (msg.method === "notifications/tools/list_changed") {
-              this.events.onToolsChanged?.();
-              return;
-            }
-            if (msg.id === id) matched = msg;
-          },
-          signal,
-        );
-        if (!matched) throw new Error(`no JSON-RPC response for id ${id} in SSE stream`);
-        const m = matched as { result?: unknown; error?: { message?: string } };
-        if (m.error) throw new Error(typeof m.error?.message === "string" ? m.error.message : JSON.stringify(m.error));
-        return m.result;
-      }
-      const parsed = (await res.json()) as { result?: unknown; error?: { message?: string } };
-      if (parsed?.error) throw new Error(typeof parsed.error?.message === "string" ? parsed.error.message : JSON.stringify(parsed.error));
-      return parsed?.result;
     } finally {
       dispose();
+    }
+    if (retryAfter404) {
+      await this.waitOpened(this.reopen(sentGen), caller);
+      return await this.request(method, params, timeoutMs, caller, false, headersOverride);
+    }
+    throw new Error("unreachable");
+  }
+
+  // The opening a request waits for: the one under way, a new one where the last failed or the session of
+  // `expiredGen` was gone, or none. The opening is the connection's, never cancelled by one request's caller.
+  private reopen(expiredGen?: number): Promise<void> | null {
+    if (this.reinitPromise) return this.reinitPromise;
+    if (!this.needsReinit && expiredGen !== this.sessionGen) return null;
+    this.sessionGen += 1;
+    this.sessionId = null;
+    this.needsReinit = true;
+    const opening = (async () => {
+      try {
+        await this.request(
+          "initialize",
+          { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: "still.fail", version: "0.0.0" } },
+          HANDSHAKE_TIMEOUT_MS,
+          undefined,
+          false,
+        );
+        await this.initialized();
+        if (!this.closed) this.needsReinit = false;
+      } finally {
+        this.reinitPromise = null;
+      }
+    })();
+    // (a failure is each waiting request's to say; with none left waiting it is the next request's to open again)
+    opening.catch(() => {});
+    this.reinitPromise = opening;
+    return opening;
+  }
+
+  // The id a request sends and its generation, read at once with no opening under way or due: none goes out bare
+  // between an opening and its id (Pion `McpSession::acquire`).
+  private async acquireSession(caller?: AbortSignal): Promise<{ sid: string; gen: number }> {
+    for (;;) {
+      if (this.closed) throw new Error(`MCP server ${this.name} is closed`);
+      const opening = this.reopen();
+      if (opening === null) return { sid: this.sessionId ?? "", gen: this.sessionGen };
+      await this.waitOpened(opening, caller);
+    }
+  }
+
+  private async waitOpened(opening: Promise<void> | null, caller?: AbortSignal): Promise<void> {
+    if (!opening) return;
+    if (!caller) return await opening;
+    if (caller.aborted) throw caller.reason instanceof Error ? caller.reason : new Error(String(caller.reason ?? "aborted"));
+    const aborted = Promise.withResolvers<never>();
+    const onAbort = () => aborted.reject(caller.reason instanceof Error ? caller.reason : new Error(String(caller.reason ?? "aborted")));
+    caller.addEventListener("abort", onAbort, { once: true });
+    try {
+      await Promise.race([opening, aborted.promise]);
+    } finally {
+      caller.removeEventListener("abort", onAbort);
     }
   }
 }

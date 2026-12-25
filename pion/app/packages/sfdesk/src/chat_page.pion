@@ -25,6 +25,7 @@ struct ChatOwn {
   info_open : signals::Signal[Bool]
   jobs_open : signals::Signal[Bool]
   subchats_open : signals::Signal[Bool]
+  gpus_open : signals::Signal[Bool]
 }
 
 ///|
@@ -35,7 +36,7 @@ struct ChatOwn {
 /// The window whose tree asks it (@ui.current_window_id)'s own chat_own: the first's, else a chat's window of its own
 /// (sfbase's window_chat.pion), its popovers and what opens them its alone, never the first window's (windows_chat_own).
 fn own_here() -> ChatOwn {
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   guard wid > 0 else { return chat_own }
   match collections::ordered_map_get_mapkey(windows_chat_own, wid) {
     Some(o) => o
@@ -44,6 +45,7 @@ fn own_here() -> ChatOwn {
         info_open: signals::signal(false, same=fn(a, b) { a == b }),
         jobs_open: signals::signal(false, same=fn(a, b) { a == b }),
         subchats_open: signals::signal(false, same=fn(a, b) { a == b }),
+        gpus_open: signals::signal(false, same=fn(a, b) { a == b }),
       }
       windows_chat_own.set(wid, o)
       o
@@ -54,12 +56,12 @@ fn own_here() -> ChatOwn {
 ///|
 /// The window whose tree asks it's own chat_pops (own_here's).
 fn pops_here() -> ChatPops {
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   guard wid > 0 else { return chat_pops }
   match collections::ordered_map_get_mapkey(windows_chat_pops, wid) {
     Some(p) => p
     Option::None => {
-      let p = ChatPops::{ info: 0, jobs: 0, subchats: 0, left: signals::signal(0) }
+      let p = ChatPops::{ info: 0, jobs: 0, subchats: 0, gpus: 0, left: signals::signal(0) }
       windows_chat_pops.set(wid, p)
       p
     }
@@ -73,13 +75,13 @@ fn chat_page_reset() -> Unit {
   chat_own.info_open.set(false)
   chat_own.jobs_open.set(false)
   chat_own.subchats_open.set(false)
+  chat_own.gpus_open.set(false)
   chat_pops.info = 0
   chat_pops.jobs = 0
   chat_pops.subchats = 0
+  chat_pops.gpus = 0
   chat_jobs_wait.v = Option::None
   side_front_wait.v = Option::None
-  side_under_chat.v = ""
-  side_unseen.set("")
 }
 
 ///|
@@ -89,9 +91,10 @@ fn chat_page_reset() -> Unit {
 
 ///|
 /// The bar's summary of chat `r`'s services and jobs (whether it has any, none of them listed), which the bar holds,
-/// where the page reads it so (MBUI_SWR_VIEWS); None else.
+/// where the page reads it so (STILLFAIL_SWR_VIEWS); None else.
 fn jobs_summary(src : sfbase::Source, r : sfbase::ChatRef) -> Option[codec::Json] {
-  if (src.swr_views)() {
+  // (none where the workspace's org hid 后台任务 from the person)
+  if (src.swr_views)() && sfbase::jobs_allowed_at(r.station) {
     src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get().value
   } else {
     Option::None
@@ -100,11 +103,12 @@ fn jobs_summary(src : sfbase::Source, r : sfbase::ChatRef) -> Option[codec::Json
 
 ///|
 /// The chat's services' popover opened or closed by a press (its button, its keys). Opened, where the page asks so
-/// (MBUI_SWR_VIEWS), once what it lists is answered (sfbase's open_answered), the screen as it was meanwhile: never an
+/// (STILLFAIL_SWR_VIEWS), once what it lists is answered (sfbase's open_answered), the screen as it was meanwhile: never an
 /// empty list said to be none nor one growing as it comes; at once where the bar's summary says it has none, saying
 /// so; opened again, what was kept of it shows at once (@core.Client::show_kept). Pressed again while it waits, nothing
 /// opens.
 pub fn jobs_pressed(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
+  guard sfbase::jobs_allowed_at(r.station) else { return }
   let own_ = own_here()
   match chat_jobs_wait.v {
     Some(w) if w.waiting() => {
@@ -176,6 +180,34 @@ pub fn subchats_pop_open() -> Bool {
 }
 
 ///|
+pub fn open_gpus_pop() -> Unit {
+  let own_ = own_here()
+  own_.info_open.set(false)
+  own_.jobs_open.set(false)
+  own_.subchats_open.set(false)
+  own_.gpus_open.set(false)
+  own_.gpus_open.set(true)
+}
+
+///|
+pub fn toggle_gpus_pop() -> Unit {
+  let own_ = own_here()
+  let next = !own_.gpus_open.untracked()
+  if next {
+    own_.info_open.set(false)
+    own_.jobs_open.set(false)
+    own_.subchats_open.set(false)
+  }
+  own_.gpus_open.set(next)
+}
+
+///|
+pub fn gpus_pop_open() -> Bool {
+  let own_ = own_here()
+  own_.gpus_open.get()
+}
+
+///|
 /// Whether its info's popover is open, and its services' (tests).
 pub fn chat_pops_open() -> (Bool, Bool) {
   let own_ = own_here()
@@ -189,6 +221,7 @@ pub fn chat_find_open(r : sfbase::ChatRef) -> Unit {
   own_.info_open.set(false)
   own_.jobs_open.set(false)
   own_.subchats_open.set(false)
+  own_.gpus_open.set(false)
   sfpages::find_open(sfpages::chat_key(r))
 }
 
@@ -212,9 +245,15 @@ fn history_toggle(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVie
 }
 
 ///|
-/// Whether one of the chat's agents is at work (or waiting to be): what ⌘. stops.
+/// Whether one of the chat's agents is at work (or waiting to be) or keeps watch: what ⌘. stops.
 fn agents_working(v : sfbase::ChatView) -> Bool {
-  collections::arr_iter(v.agents).any(fn(a) { a.status == "running" || a.status == "queued" })
+  collections::arr_iter(v.agents).any(fn(a) { agent_stops(a) })
+}
+
+///|
+/// Whether ⌘. stops agent `a`: at work, queued or keeping watch (sfpages' agent_can_stop, of the chat's agents).
+fn agent_stops(a : sfbase::Agent) -> Bool {
+  a.status == "running" || a.status == "queued" || a.status_lead == "watch"
 }
 
 ///|
@@ -227,7 +266,7 @@ fn stop_agents(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView) 
   }
   guard !sfbase::chat_moving_refused(src, r) else { return }
   for a in v.agents {
-    if a.status == "running" || a.status == "queued" {
+    if agent_stops(a) {
       sfbase::act(src, sf::t("web-pages.chat.stop"), "", "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("key", codec::Json::String(a.key))])), done=sf::t("web-pages.chat.stopAsked"))
     }
   }
@@ -249,43 +288,64 @@ fn archive_asked(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRe
 }
 
 ///|
-/// The chat into the archive: on to the chat below it in the list (or above, at the end), so
-/// the keys go on working, the list if none (beside 待处理, on to its next: attention_advance); said at once, or why
-/// not.
-fn archive(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRef, v : sfbase::ChatView) -> Unit {
-  guard !sfbase::chat_moving_refused(src, r) else { return }
+/// Leave only the chat that was archived. A detached window can share another chat's stack.
+fn leave_archived_chat(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRef, beside_attention : Bool) -> Unit {
   let here = fn() {
     match sfbase::app.nav.top() {
       .Chat(t) => t.station == r.station && t.session == r.session
       _ => false
     }
   }
-  if here() {
-    if side_place() == "attention" {
-      attention_advance(src, w, r)
-    } else {
-      neighbour(src, w, 1)
-      if here() {
-        neighbour(src, w, -1)
-      }
-      if here() {
-        sfbase::close_page(.Chat(r)) |> ignore
-        wide.landed.set("")
-      }
-    }
+  guard here() else { return }
+  if beside_attention {
+    attention_advance(src, w, r)
   }
+  if here() { neighbour(src, w, 1) }
+  if here() { neighbour(src, w, -1) }
+  guard here() else { return }
+  // The workspace mark can still point to this chat when the wide frame next draws Home.
+  wide.landed.set(w.id)
+  sfbase::close_page(.Chat(r)) |> ignore
+  if here() {
+    (sfbase::shell.v.home)()
+    // Home pops to the root. A chat at the root must itself give way.
+    if here() { sfbase::replace_page(sfbase::app.nav.top(), .Home) |> ignore }
+  }
+}
+
+///|
+/// The chat into the archive: on to the chat below it in the list (or above, at the end), so
+/// the keys go on working, the list if none (beside 待处理, on to its next: attention_advance); said at once, or why
+/// not.
+fn archive(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRef, v : sfbase::ChatView) -> Unit {
+  guard !sfbase::chat_moving_refused(src, r) else { return }
+  // (archived beside the inbox: let go of there too once it is, kept read again as it is undone where it was: read
+  // before the list goes on from it)
+  let beside_attention = side_place() == "attention"
+  let from_inbox = beside_attention && sfbase::inbox_on(src)
+  let row = if from_inbox { attention_row_of(src, w, r) } else { Option::None }
+  let was_kept = match row {
+    Some(i) => attention_read_kept(i)
+    Option::None => false
+  }
+  let (archived, undone) = attention_archive_kept(src, r.station, r.session, from_inbox, was_kept)
+  leave_archived_chat(src, w, r, beside_attention)
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("session", codec::Json::String(r.session)), ("archived", codec::Json::True)])
   match v.thread {
     Some(th) => p.set("thread", codec::Json::Number(th, Option::None))
     Option::None => ()
   }
   // said at once, by its title (the core's list has it gone); why not, when not
-  sfbase::toast_later(sf::t("web-main.chat.archivedNamed", args=[("title", v.title)]), action=sf::t("android-chat.archived.undo"), run=sfbase::archive_undo(src, p))
+  let undo = sfbase::archive_undo(src, p)
+  sfbase::toast_later(sf::t("web-main.chat.archivedNamed", args=[("title", v.title)]), action=sf::t("android-chat.archived.undo"), run=fn() {
+    undo()
+    undone()
+  })
   let acted = sfbase::acted_here_archive(r, true)
   (src.call)("chat.archive", codec::Json::Object(p), fn(res) {
     sfbase::acted_here_done(acted, res is Ok(_))
     match res {
-      Ok(_) => ()
+      Ok(_) => archived()
       Err(e) => sfbase::toast_later(sf::t("web-pages.chat.archiveFailed", args=[("error", sfbase::error_words(e))]))
     }
   })
@@ -320,7 +380,7 @@ fn chat_bar_said(src : sfbase::Source, r : sfbase::ChatRef, top : Bool) -> (Bool
   let chat = sfbase::chat_head_json(src, r)
   let jobs = src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get().value
   (top, (sf::native_on(), column_short.get(), sfpages::find_chat() == sfpages::chat_key(r)), collections::opt_map(view, fn(v) {
-    (v.title, v.thread, v.archivable && v.moving is Option::None && !sfbase::chat_move_asked(r.station, r.session), v.archived, v.offline, collections::arr_map(v.agents, fn(a) { a.key }).join(" "), collections::arr_map(v.screens, fn(s) { s.id + (if s.agent { "*" } else { "" }) }).join(" "), sfpages::led_subchats(v.opened).length(), sfpages::opened_summary_tone(v.opened))
+    (v.title, v.thread, v.archivable && v.moving is Option::None && !sfbase::chat_move_asked(r.station, r.session), v.archived, v.offline, collections::arr_map(v.agents, fn(a) { a.key }).join(" "), collections::arr_map(v.screens, fn(s) { s.id + (if s.agent { "*" } else { "" }) }).join(" "), v.led_subchats_count(), v.opened_summary_tone())
   }), (chat, whole.value, jobs))
 }
 
@@ -350,7 +410,7 @@ fn chat_bar_hand(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRe
         []
       }
       let screens = view.screens
-      let screen = if sfbase::chat_has_remote(view) {
+      let screen = if sfbase::chat_has_remote(view) && sfbase::remote_allowed_at(r.station) {
         Some(
           (
             fn() {
@@ -473,11 +533,10 @@ fn jobs_toggle() -> Unit {
 /// The agent's card in the tile's whole (with touch, held): as a card of its own holds it, 10 in from the panel's
 /// padding (the hover's padded), the station's card under it at the padding, its rows there.
 // kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: tile_card_agent
 
 ///|
 /// The info's facts (detailRow): what it is muted in a 6em column, 12 apart; 13; at the panel's words' inset. A fact
-/// 28 high and 6 apart, as far from the next as the rows under them are (32 and 2: pengxiao, 2026-10-25, the panel's
+/// 28 high and 6 apart, as far from the next as the rows under them are (32 and 2: 2026-10-25, the panel's
 /// rows unevenly apart).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: info_facts
@@ -522,7 +581,7 @@ fn jobs_toggle() -> Unit {
 
 ///|
 /// An agent's mark and label: the mark where the rows' icons stand under it, its label where their words do (14 and
-/// 10 apart: info_row), its line under its label (pengxiao, 2026-10-25: their edges out of line).
+/// 10 apart: info_row), its line under its label (2026-10-25: their edges out of line).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: info_agent_head
 

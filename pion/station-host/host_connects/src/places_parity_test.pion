@@ -34,7 +34,8 @@ fn assert_dir_ok(got : Result[String, PlaceRefused], want : String, msg : String
   }
 }
 
-test "parity(places): protected_place classification, link-by-link walk/follow, and Helper directory check" {
+test "parity(places): protected_place classification, link-by-link walk/follow, and Helper directory check" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let h = places_test_dir("places-walk")
   // 1) Protected folder names & deepest mount classification.
@@ -112,7 +113,8 @@ test "parity(places): protected_place classification, link-by-link walk/follow, 
   helper_rm_tree(h)
 }
 
-test "parity(places): ~/.stillfail own-data symlink exemption, child probe timeout/kill, iCloud, and self_read" {
+test "parity(places): ~/.stillfail own-data symlink exemption, child probe timeout/kill, iCloud, and self_read" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let h = places_test_dir("places-own-probe")
 
@@ -151,10 +153,11 @@ test "parity(places): ~/.stillfail own-data symlink exemption, child probe timeo
     Err(e) => debug_assert(e.reason == "timeout" && e.message.starts_with("Couldn't check " + doc_dir + " within 1 seconds. macOS protects this folder"), "timeout msg: " + e.message)
     Ok(_) => panic("expected timeout")
   }
-  let pids = hung_places.started_pids.lock()
-  let pid_count = pids.length()
-  let first_pid = if pid_count > 0 { pids[0] } else { 0 }
-  hung_places.started_pids.unlock()
+  let (pid_count, first_pid) = hung_places.started_pids.with_lock(fn(pids) {
+    let pid_count = pids.length()
+    let first_pid = if pid_count > 0 { pids[0] } else { 0 }
+    (pid_count, first_pid)
+  })
   debug_assert(pid_count == 1 && first_pid > 0, "hung probe spawned 1 child")
   let kill_rc = station_sys::proc_kill(first_pid, 0, false)
   debug_assert(station_sys::proc_kill_is_esrch(kill_rc), "timed-out child process was killed (ESRCH)")
@@ -182,7 +185,8 @@ test "parity(places): ~/.stillfail own-data symlink exemption, child probe timeo
   helper_rm_tree(h)
 }
 
-test "parity(places): grant refusal wording/window dedup and file staging via Helper and child probe" {
+test "parity(places): grant refusal wording/window dedup and file staging via Helper and child probe" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let h = places_test_dir("places-grant-file")
   let top = h + "/Desktop"
@@ -273,7 +277,7 @@ test "parity(places): grant refusal wording/window dedup and file staging via He
   let deny_res = p_file.file(locked_dir + "/secret.txt", into, PlaceAsker::agent(), 1024L)
   let _ = station_sys::chmod(locked_dir, 493)
   match deny_res {
-    Err(e) => debug_assert(e.reason == "denied", "unreadable parent fails closed with denied, got: " + e.reason)
+    Err(e) => debug_assert(e.reason == "denied" && e.message.starts_with("The station can't read " + locked_dir), "unreadable parent fails closed with denied, got: " + e.reason + " " + e.message)
     Ok(p) => panic("unreadable parent must NOT fall through to Ok(" + p + ")")
   }
 

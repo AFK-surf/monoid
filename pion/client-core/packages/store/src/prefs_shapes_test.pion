@@ -1,4 +1,4 @@
-// `prefs.set` of the fields `client/core-ts/src/prefs.ts` keeps that the patch engine had refused: `listGroups`,
+// `prefs.set` of the fields `client/core-ts/src/prefs.ts` keeps that the patch engine had refused:
 // `groupCollapsed`, `groundTint`, `glass`, `screenBitrate`, `screenChroma444`, `screenGamepadMouse`, `typography`, and
 // the checks `set` makes of what it keeps.
 
@@ -42,13 +42,10 @@ fn ps_field(j : base_codec::Json, k : String) -> String {
   }
 }
 
-test "prefs.set: listGroups and groupCollapsed kept by workspace as prefs.ts keeps them" {
+test "prefs.set: listGroups refused (the Arc sidebar the one list), groupCollapsed kept by workspace as prefs.ts keeps them" {
   let empty = base_codec::json_obj([])
-  let a = ps_ok(empty, "{\"listGroups\":{\"ws1\":\"project\"}}")
-  ps_must(ps_field(a, "listGroups") == "{\"ws1\":\"project\"}", "kept: " + ps_field(a, "listGroups"))
-  ps_must(ps_err(a, "{\"listGroups\":{\"ws1\":\"time\"}}") == "invalid:listGroups.ws1", "only project")
-  let b = ps_ok(a, "{\"listGroups\":{\"ws1\":null}}")
-  ps_must(ps_field(b, "listGroups") == "{}", "null takes it back: " + ps_field(b, "listGroups"))
+  ps_must(ps_err(empty, "{\"listGroups\":{\"ws1\":\"project\"}}") == "unknown_field:listGroups", "listGroups retired")
+  ps_must(ps_err(empty, "{\"listGroups\":{\"ws1\":null}}") == "unknown_field:listGroups", "listGroups retired, null too")
   // collapsed groups: deduped, normalized; the default deletes the entry
   let c = ps_ok(empty, "{\"groupCollapsed\":{\"ws1\":\"{\\\"d\\\":false,\\\"x\\\":[\\\"p:a\\\",\\\"p:a\\\",\\\"p:b\\\"],\\\"y\\\":1}\"}}")
   ps_must(ps_field(c, "groupCollapsed") == "{\"ws1\":\"{\\\"d\\\":false,\\\"x\\\":[\\\"p:a\\\",\\\"p:b\\\"]}\"}", "normalized: " + ps_field(c, "groupCollapsed"))
@@ -88,17 +85,34 @@ test "prefs.set: listScope kept by workspace as prefs.ts listScopeOf keeps it" {
   ps_must(ps_field(b, "listScope") == "{}", "none deletes its entry: " + ps_field(b, "listScope"))
 }
 
-test "prefs.set: notification windows and keeping them on top can be disabled independently" {
+test "prefs.set: notification windows and keeping them on top can be configured independently" {
   let empty = base_codec::json_obj([])
-  let both = ps_ok(empty, "{\"noticeWindow\":\"off\",\"noticeWindowOnTop\":\"off\"}")
-  for field in ["noticeWindow", "noticeWindowOnTop"] {
-    let other = if field == "noticeWindow" { "noticeWindowOnTop" } else { "noticeWindow" }
-    ps_must(ps_field(both, field) == "\"off\"", field + " kept")
-    let cleared = ps_ok(both, "{\"" + field + "\":null}")
-    ps_must(ps_field(cleared, field) == "absent" && ps_field(cleared, other) == "\"off\"", field + " alone cleared")
-    for value in ["\"on\"", "true", "false", "0"] {
-      ps_must(ps_err(both, "{\"" + field + "\":" + value + "}") == "invalid:" + field, field + " refused " + value)
-    }
+  let both = ps_ok(empty, "{\"noticeWindow\":\"on\",\"noticeWindowOnTop\":\"off\"}")
+  ps_must(ps_field(both, "noticeWindow") == "\"on\"", "noticeWindow kept")
+  ps_must(ps_field(both, "noticeWindowOnTop") == "\"off\"", "noticeWindowOnTop kept")
+  let compat_off = ps_ok(both, "{\"noticeWindow\":\"off\"}")
+  ps_must(ps_field(compat_off, "noticeWindow") == "\"off\"" && ps_field(compat_off, "noticeWindowOnTop") == "\"off\"", "legacy noticeWindow off accepted")
+  let cleared_window = ps_ok(both, "{\"noticeWindow\":null}")
+  ps_must(ps_field(cleared_window, "noticeWindow") == "absent" && ps_field(cleared_window, "noticeWindowOnTop") == "\"off\"", "noticeWindow alone cleared")
+  let cleared_top = ps_ok(both, "{\"noticeWindowOnTop\":null}")
+  ps_must(ps_field(cleared_top, "noticeWindowOnTop") == "absent" && ps_field(cleared_top, "noticeWindow") == "\"on\"", "noticeWindowOnTop alone cleared")
+  for value in ["\"yes\"", "true", "false", "0"] {
+    ps_must(ps_err(both, "{\"noticeWindow\":" + value + "}") == "invalid:noticeWindow", "noticeWindow refused " + value)
+  }
+  for value in ["\"on\"", "true", "false", "0"] {
+    ps_must(ps_err(both, "{\"noticeWindowOnTop\":" + value + "}") == "invalid:noticeWindowOnTop", "noticeWindowOnTop refused " + value)
+  }
+}
+
+test "prefs.set: how long 延后 puts a row off for takes its three times alone" {
+  let empty = base_codec::json_obj([])
+  for value in ["1h", "3h", "tomorrow"] {
+    let kept = ps_ok(empty, "{\"snoozeFor\":\"" + value + "\"}")
+    ps_must(ps_field(kept, "snoozeFor") == "\"" + value + "\"", "snoozeFor kept " + value)
+    ps_must(ps_field(ps_ok(kept, "{\"snoozeFor\":null}"), "snoozeFor") == "absent", "snoozeFor cleared")
+  }
+  for value in ["\"2h\"", "3600000", "true"] {
+    ps_must(ps_err(empty, "{\"snoozeFor\":" + value + "}") == "invalid:snoozeFor", "snoozeFor refused " + value)
   }
 }
 
@@ -113,6 +127,7 @@ test "prefs.set: groundTint, glass and the screen's bitrate, 4:4:4 and gamepad m
   ps_must(ps_err(empty, "{\"groundTint\":\"on\"}") == "invalid:groundTint", "groundTint")
   ps_must(ps_err(empty, "{\"screenBitrate\":30}") == "invalid:screenBitrate", "bitrate")
   ps_must(ps_err(empty, "{\"screenChroma444\":\"off\"}") == "invalid:screenChroma444", "4:4:4")
+  ps_must(ps_err(empty, "{\"screenChroma444\":true}") == "invalid:screenChroma444", "4:4:4 bool")
   ps_must(ps_err(empty, "{\"screenGamepadMouse\":true}") == "invalid:screenGamepadMouse", "gamepad")
   // 长按右键: `on` kept, cleared by null, nothing else taken
   let h = ps_ok(empty, "{\"screenHoldMenu\":\"on\"}")
@@ -193,6 +208,12 @@ test "prefs.set: the maps prefs.ts checks whole are checked" {
   ps_must(ps_err(empty, "{\"jobsSeen\":{\"ws\":[1]}}") == "invalid:jobsSeen", "jobs seen are strings")
 }
 
+test "Geist Mono is a code face without CJK glyphs" {
+  let face = match font_entry("geist-mono") { Some(e) => e; None => panic("Geist Mono missing") }
+  ps_must(face.mono && !face.has_cjk, "Geist Mono classification")
+  ps_must(font_known(base_codec::json_str(face.id), "code") == Some(face.id), "Geist Mono as code")
+}
+
 test "prefs.set: fonts put place by place, a face not known and a value not an object refused, null none kept" {
   let empty = base_codec::json_obj([])
   let a = ps_ok(empty, "{\"fonts\":{\"ui\":\"inter\",\"textCjk\":\"none\"}}")
@@ -204,15 +225,47 @@ test "prefs.set: fonts put place by place, a face not known and a value not an o
   ps_must(ps_field(ps_ok(a, "{\"fonts\":null}"), "fonts") == "absent", "null: none kept")
 }
 
-test "prefs.set: rateOverlay validates size,corner pairs and clears on null" {
+test "prefs.set: rateOverlay is retired and stripped from legacy stored prefs" {
   let empty = base_codec::json_obj([])
-  let a = ps_ok(empty, "{\"rateOverlay\":\"compact,tr\"}")
-  ps_must(ps_field(a, "rateOverlay") == "\"compact,tr\"", "valid pair: " + ps_field(a, "rateOverlay"))
-  ps_must(ps_field(ps_ok(a, "{\"rateOverlay\":\"expanded,tl\"}"), "rateOverlay") == "\"expanded,tl\"", "expanded tl")
-  ps_must(ps_field(ps_ok(a, "{\"rateOverlay\":\"mini,bl\"}"), "rateOverlay") == "\"mini,bl\"", "mini bl")
-  ps_must(ps_err(empty, "{\"rateOverlay\":\"large,br\"}") == "invalid:rateOverlay", "bad size")
-  ps_must(ps_err(empty, "{\"rateOverlay\":\"mini,mid\"}") == "invalid:rateOverlay", "bad corner")
-  ps_must(ps_err(empty, "{\"rateOverlay\":\"mini\"}") == "invalid:rateOverlay", "missing corner")
-  ps_must(ps_err(empty, "{\"rateOverlay\":42}") == "invalid:rateOverlay", "wrong type")
-  ps_must(ps_field(ps_ok(a, "{\"rateOverlay\":null}"), "rateOverlay") == "absent", "null clears")
+  ps_must(ps_err(empty, "{\"rateOverlay\":\"compact,tr\"}") == "unknown_field:rateOverlay", "rateOverlay retired")
+  let legacy = ps_parse("{\"rateOverlay\":\"compact,tr\"}")
+  ps_must(ps_field(ps_ok(legacy, "{\"haptics\":\"off\"}"), "rateOverlay") == "absent", "rateOverlay stripped")
+}
+
+test "prefs.set: Comma theme and Studio are independent of the original appearance" {
+  let old = ps_ok(base_codec::json_obj([]), "{\"appearance\":\"dark\",\"accent\":\"purple\",\"groundTint\":\"off\"}")
+  for entry in [
+    ("commaTheme", ["default", "light", "signal-light", "dark", "signal-dark", "custom"], "system"),
+    ("commaCustomScheme", ["system", "light", "dark"], "default"),
+    ("commaCustomHue", ["0", "145.125", "360"], "360.00000000000000001"),
+    ("commaCustomChroma", ["0", "0.025416203507169444", "0.16"], "0.16000000000000001"),
+    ("commaCustomLightness", ["0.36", "0.5", "0.64"], "0.35999999999999999"),
+  ] {
+    let (key, choices, bad) = entry
+    let prefix = "{\"" + key + "\":"
+    for choice in choices {
+      let quoted = "\"" + choice + "\""
+      let p = ps_ok(old, prefix + quoted + "}")
+      ps_must(ps_field(p, key) == quoted, key)
+      let cleared = ps_ok(p, prefix + "null}")
+      ps_must(ps_field(cleared, key) == "absent", key)
+      for k in ["appearance", "accent", "groundTint"] {
+        ps_must(ps_field(p, k) == ps_field(old, k) && ps_field(cleared, k) == ps_field(old, k), k)
+      }
+    }
+    for invalid in [bad, "", "NaN", "Infinity", "-1", "0..1", "0.5 ", "０", "0.5000000000000000000000000000000"] {
+      ps_must(ps_err(old, prefix + "\"" + invalid + "\"}") == "invalid:" + key, invalid)
+    }
+    ps_must(ps_err(old, prefix + "1}") == "invalid:" + key, key)
+  }
+}
+
+test "prefs.set: glassFrost is retired; a kept one moves into glass as the prefs are next written" {
+  let empty = base_codec::json_obj([])
+  ps_must(ps_err(empty, "{\"glassFrost\":\"40\"}") == "unknown_field:glassFrost", "glassFrost retired")
+  let legacy = ps_parse("{\"glassFrost\":\"100\"}")
+  let next = ps_ok(legacy, "{\"haptics\":\"off\"}")
+  ps_must(ps_field(next, "glassFrost") == "absent" && ps_field(next, "glass") == "\"solid\"", "moved: " + base_codec::json_stringify(next))
+  let chosen = ps_ok(ps_parse("{\"glass\":\"frosted\",\"glassFrost\":\"100\"}"), "{\"haptics\":\"off\"}")
+  ps_must(ps_field(chosen, "glass") == "\"frosted\"" && ps_field(chosen, "glassFrost") == "absent", "glass chosen kept")
 }

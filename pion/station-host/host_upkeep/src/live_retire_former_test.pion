@@ -10,7 +10,7 @@ fn former_test_publish(rig : CaRig, client : station_replica::S3Client, head : s
   let backup = rig.cloud(include_transcripts=client.target.include_transcripts).cfg.backup
   let key = live_ok(ca_key_bytes(client.target))
   let level = S3Level::{client:client,key:key,
-    base:station_replica::s3_known_base(client.target.prefix,key,head.workspace,head.origin),stop:host_runtime::CancelToken::new()}
+    base:station_replica::s3_known_base(client.target.prefix,key,head.workspace,head.origin),stop:host_runtime::CancelToken::new(),sink:None}
   let own = live_ok(catalog_access(rig.db,client.target,head.workspace,head.origin,head.origin,[],backup))
   let _ = live_ok(Catalog::open(client,head.workspace,head.origin,Some(own)))
   let stamp = live_ok(live_stamp(rig.db,head.workspace,client.target,head.origin,backup))
@@ -145,7 +145,7 @@ fn former_test_case(mode : String) -> Unit {
       debug_assert(live_ok(cat.get(manifest_id)) == Some(manifest_text),"keep the archive manifest")
       debug_assert(live_ok(cat.get("f:"+held.meta[hash].stored_sha256)).is_none(),"clear the Live claim")
       let m = live_ok(cat.manifest(manifest_id,manifest_text))
-      let cold = CloudSource::{client:client,key:source.key,manifest:m,origin:ORIGIN,catalog:Some(cat),reopened:false,replay_owners:[]}
+      let cold = CloudSource::{client:client,sink:cat.sink,key:source.key,manifest:m,origin:ORIGIN,catalog:Some(cat),reopened:false,replay_owners:[]}
       let read = crypto::Sha256::new()
       live_ok(cold.blob(m.attachments[0],65536,false,fn(piece) { read.update(piece); Ok(()) }))
       debug_assert(read.finalize_hex() == hash,"archive attachment restores with its original bytes")
@@ -158,26 +158,31 @@ fn former_test_case(mode : String) -> Unit {
   let _ = remove_tree_under_root(rig.root,rig.root)
 }
 
-test "former Live root and exclusive attachment disappear after a complete successor publication" {
+test "former Live root and exclusive attachment disappear after a complete successor publication" (w : World) {
+  station_sys::set_world(w)
   former_test_case("complete")
 }
 
-test "former Live root in a v1 layout disappears after a complete successor publication" {
+test "former Live root in a v1 layout disappears after a complete successor publication" (w : World) {
+  station_sys::set_world(w)
   former_test_case("v1")
 }
 
-test "former Live root is kept until the successor holds the fence and publishes a complete copy" {
+test "former Live root is kept until the successor holds the fence and publishes a complete copy" (w : World) {
+  station_sys::set_world(w)
   for mode in ["unclaimed","partial","missing","new generation","same generation","v1 update"] { former_test_case(mode) }
 }
 
-test "former Live root retirement preserves an archive that shares the attachment" {
+test "former Live root retirement preserves an archive that shares the attachment" (w : World) {
+  station_sys::set_world(w)
   former_test_case("shared")
 }
 
-test "former Live root waits for the first transcript sweep before publishing" {
+test "former Live root waits for the first transcript sweep before publishing" (w : World) {
+  station_sys::set_world(w)
   let (parent,data) = rw3_tmp("former-live-transcripts")
   let copies = rsc_make_copies(data,OTHER,"w1",[OTHER])
-  let target = ca_backup_cfg(true,true,15,"kept").s3[0]
+  let target = ca_backup_cfg(true,true,15,"kept",owner="w1").s3[0]
   copies.backup.s3.push(target)
   let stamps = base_codec::json_obj([("w1\n"+target.id,base_codec::json_str("0:"))])
   let heads = base_codec::json_obj([("w1",station_replica::head_to_json(test_head(1L,[S3_BATCH],Map::new())))])
@@ -185,8 +190,7 @@ test "former Live root waits for the first transcript sweep before publishing" {
     debug_assert(!jtrue(jget(ask,"told"),"noTranscripts"),"scan requested")
     Ok(base_codec::json_obj([("heads",heads),("more",base_codec::json_bool(true))]))
   },fn(why){panic(why)},stamps=stamps)
-  let pending = copies.handle.s3.pending.lock().length()
-  copies.handle.s3.pending.unlock()
+  let pending = copies.handle.s3.pending.with_lock(fn(items) { items.length() })
   debug_assert(step.is_some() && pending == 0,"A pending sweep cannot publish a successor head")
   let _ = remove_tree_under_root(parent,data)
 }

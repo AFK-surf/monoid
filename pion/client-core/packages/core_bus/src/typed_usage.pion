@@ -1,0 +1,271 @@
+// The `usage` topic as the core makes it and the app and the terminal read it, whole (`view_pipe.pion`): what a
+// workspace spent, or its stations' prices alone (`prices_alone`). Its JSON's names are `shared/shapes/usage.ts`' own.
+
+import "json"
+
+#derive(Eq, Json)
+pub struct TypedUsageFailing {
+  pub station : String
+  pub text : String
+  pub message : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedUsageWait {
+  pub reading : Bool
+  pub text : Option[String]
+  pub failing : Rows[TypedUsageFailing]
+  pub empty : Bool
+}
+
+#derive(Eq, Json)
+pub struct TypedUsageOnly {
+  pub title : String
+}
+
+#derive(Eq, Json)
+pub struct TypedUsageTile {
+  pub label : String
+  pub value : String
+  pub change : Option[String]
+  pub sub : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedUsageSeries {
+  pub key : String
+  pub name : String
+  pub cost_text : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedUsageDay {
+  pub day : String
+  pub label : String
+  pub cost : Double
+  pub cost_text : String
+  pub calls : Option[Double]
+  pub calls_text : Option[String]
+  pub name : String
+  pub tick : String
+  pub shares : Rows[Double]
+  pub parts_text : Rows[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedUsageChat {
+  pub station : String
+  pub session : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedUsageItem {
+  pub key : String
+  pub title : String
+  pub sub : Option[String]
+  pub cost_text : String
+  pub share : Double
+  pub share_text : String
+  pub tokens_text : String
+  pub chat : Option[TypedUsageChat]
+  pub top_model : Option[String]
+  pub billing : Option[String]
+  #json(default = false)
+  pub deleted : Bool
+}
+
+#derive(Eq, Json)
+pub struct TypedUsagePart {
+  pub key : String
+}
+
+#derive(Eq, Json)
+pub struct TypedUsageList {
+  pub key : String
+  pub title : String
+  pub items : Rows[TypedUsageItem]
+  pub total : Option[Int]
+  pub parts : Rows[TypedUsagePart]
+}
+
+#derive(Eq, Json)
+pub struct TypedUsageRate {
+  pub label : String
+  pub value : String
+}
+
+#derive(Eq, Json)
+pub struct TypedUsagePriceRow {
+  pub model : String
+  pub rates : Rows[TypedUsageRate]
+}
+
+#derive(Eq, Json)
+pub struct TypedUsagePriceTable {
+  pub station : String
+  pub note : String
+  pub rows : Rows[TypedUsagePriceRow]
+}
+
+#derive(Eq, Json)
+pub struct TypedUsageFigure {
+  pub label : String
+  pub value : String
+}
+
+#derive(Eq, Json)
+pub struct TypedUsageMonth {
+  pub week : Int
+  pub label : String
+}
+
+/// How a month's days are said (`date`: 10月{day}日), of the days from `at` on, which is its `day`.
+#derive(Eq, Json)
+pub struct TypedUsageDates {
+  pub at : Int
+  pub day : Int
+  pub date : String
+}
+
+/// `tips`, `week_tips` and `running_tips`: the tokens of each day up to today, each week, and all up to each week's end,
+/// their amounts alone ("" none, "?" not known), said by `tip` in the words of `dates` and `said`: by day, by week, all
+/// up to it, an amount, none, not known.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedUsageActivity {
+  pub title : String
+  pub sub : String
+  pub views : Rows[String]
+  pub weekdays : Rows[String]
+  pub months : Rows[TypedUsageMonth]
+  pub cells : Rows[Int]
+  pub weekly : Rows[Int]
+  pub cumulative : Rows[Int]
+  pub tips : Rows[String]
+  pub week_tips : Rows[String]
+  pub running_tips : Rows[String]
+  pub dates : Rows[TypedUsageDates]
+  pub said : Rows[String]
+  pub less : String
+  pub more : String
+  pub captions : Rows[String]
+}
+
+/// What day `day` of week `week` (`how` 0), the week (1) or all up to its end (2) spent; "" where nothing is said.
+pub fn TypedUsageActivity::tip(self : TypedUsageActivity, how : Int, week : Int, day : Int) -> String {
+  let days = self.tips.items.length()
+  let (amounts, k, at) = if how == 0 {
+    (self.tips.items, week * 7 + day, week * 7 + day)
+  } else if how == 1 {
+    (self.week_tips.items, week, week * 7)
+  } else {
+    (self.running_tips.items, week, if week * 7 + 6 < days { week * 7 + 6 } else { days - 1 })
+  }
+  if k >= amounts.length() { return "" }
+  let mut date = ""
+  for d in self.dates.items {
+    if d.at <= at { date = d.date.replace("{day}", (d.day + at - d.at).to_string()) }
+  }
+  let said = self.said.items
+  let spent = match amounts[k] { "" => said[4]; "?" => said[5]; n => said[3].replace("{n}", n) }
+  said[how].replace("{date}", date).replace("{tokens}", spent)
+}
+
+#derive(Eq, Json)
+pub struct TypedUsageNamed {
+  pub name : String
+  pub value : String
+}
+
+#derive(Eq, Json)
+pub struct TypedUsageFigures {
+  pub title : String
+  pub items : Rows[TypedUsageNamed]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedUsageSummary {
+  pub title : String
+  pub figures : Rows[TypedUsageFigure]
+  pub activity : Option[TypedUsageActivity]
+  pub stations : Option[TypedUsageFigures]
+  pub places : Option[TypedUsageFigures]
+  pub as_of : String
+  pub partial : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedUsageCostBucket {
+  pub cost : Double
+  pub cost_text : String
+  pub calls : Option[Int64]
+}
+
+#derive(Eq, Json)
+pub struct TypedUsageCostSplit {
+  pub api : TypedUsageCostBucket
+  pub subscription : TypedUsageCostBucket
+  pub other : Option[TypedUsageCostBucket]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedUsageView {
+  pub split : String
+  pub only : Option[TypedUsageOnly]
+  pub wait : Option[TypedUsageWait]
+  pub empty : Bool
+  pub tiles : Rows[TypedUsageTile]
+  pub versus : String
+  pub period : String
+  pub series : Rows[TypedUsageSeries]
+  pub daily : Rows[TypedUsageDay]
+  pub many : Bool
+  pub top : Double
+  pub lists : Rows[TypedUsageList]
+  pub notes : Rows[String]
+  pub basis : String
+  pub prices : Option[Rows[TypedUsagePriceTable]]
+  pub summary : Option[TypedUsageSummary]
+  #json(default = false)
+  pub details_preparing : Bool
+  #json(default = false)
+  pub history_reading : Bool
+  #json(default = false)
+  pub partial : Bool
+  #json(default = false)
+  pub has_auto_owner : Bool
+  pub cost_split : Option[TypedUsageCostSplit]
+}
+
+/// The view of the stations' prices alone, asked for by themselves: nothing spent is said.
+pub fn TypedUsageView::prices_alone(wait : TypedUsageWait, prices : Array[TypedUsagePriceTable]) -> TypedUsageView {
+  TypedUsageView::{
+    split: "",
+    only: None,
+    wait: Some(wait),
+    empty: false,
+    tiles: Rows::of([]),
+    versus: "",
+    period: "",
+    series: Rows::of([]),
+    daily: Rows::of([]),
+    many: false,
+    top: 0.0,
+    lists: Rows::of([]),
+    notes: Rows::of([]),
+    basis: "",
+    prices: Some(Rows::of(prices)),
+    summary: None,
+    details_preparing: false,
+    history_reading: false,
+    partial: false,
+    has_auto_owner: false,
+    cost_split: None,
+  }
+}

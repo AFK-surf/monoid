@@ -1,44 +1,6 @@
 import "base_codec"
 
-test "comma_question_of sets multi_select from card.multiple" {
-  let multi_card = base_codec::json_obj([
-    ("type", base_codec::json_str("options")),
-    ("multiple", base_codec::json_bool(true)),
-    (
-      "options",
-      base_codec::json_arr([
-        base_codec::json_obj([("label", base_codec::json_str("A"))]),
-        base_codec::json_obj([("label", base_codec::json_str("B"))]),
-      ]),
-    ),
-  ])
-  match comma_question_of(multi_card, "Pick any?") {
-    Some(q) => match base_codec::json_get(q, "multi_select") {
-      Some(base_codec::Json::Bool(true)) => ()
-      _ => panic("expected multi_select=true")
-    }
-    None => panic("expected question payload")
-  }
-  let single_card = base_codec::json_obj([
-    ("type", base_codec::json_str("options")),
-    (
-      "options",
-      base_codec::json_arr([
-        base_codec::json_obj([("label", base_codec::json_str("A"))]),
-        base_codec::json_obj([("label", base_codec::json_str("B"))]),
-      ]),
-    ),
-  ])
-  match comma_question_of(single_card, "Pick one?") {
-    Some(q) => match base_codec::json_get(q, "multi_select") {
-      Some(base_codec::Json::Bool(false)) => ()
-      _ => panic("expected multi_select=false")
-    }
-    None => panic("expected question payload")
-  }
-}
-
-test "tg_format_card omits inline_keyboard and prints numbered list for multiple: true" {
+test "tg_format_card gives a multi-select card checkbox buttons and a Submit button, and numbered words past six options" {
   let card = base_codec::json_obj([
     ("type", base_codec::json_str("options")),
     ("multiple", base_codec::json_bool(true)),
@@ -54,18 +16,21 @@ test "tg_format_card omits inline_keyboard and prints numbered list for multiple
       ]),
     ),
   ])
-  let formatted = tg_format_card("Pick any", Some(card), "Reply", multi_hint="Multiple choices allowed")
-  if formatted.keyboard.is_some() {
-    panic("multi-select Telegram card must not emit inline_keyboard")
+  let formatted = tg_format_card("Pick any", Some(card), "Reply", multi_hint="Multiple choices allowed", confirm="提交")
+  if formatted.text != "Pick any\n\n1. Alpha ⭐ — First detail" {
+    panic("the text has the printed line and no hint: " + formatted.text)
   }
-  if !formatted.text.contains("1. Alpha (recommended) — First detail\n2. Beta") {
-    panic("missing numbered list with recommended marker: " + formatted.text)
+  let want = "{\"inline_keyboard\":[[{\"text\":\"☐ Alpha ⭐\",\"callback_data\":\"sf:r:0:0\"}],[{\"text\":\"☐ Beta\",\"callback_data\":\"sf:m:1:0\"}],[{\"text\":\"提交\",\"callback_data\":\"sf:ok\"}]]}"
+  match formatted.keyboard {
+    Some(k) => if base_codec::json_stringify(k) != want { panic("the keyboard: " + base_codec::json_stringify(k)) }
+    None => panic("a multi-select card has a keyboard")
   }
-  if !formatted.text.contains("Multiple choices allowed") {
-    panic("missing multi_hint: " + formatted.text)
-  }
-  let zh = tg_format_card("多选", Some(card), "回复", multi_hint="可多选", rec_tag="推荐")
-  if !zh.text.contains("1. Alpha (推荐) — First detail\n2. Beta") {
-    panic("missing custom rec_tag in numbered list: " + zh.text)
+  let seven : Array[base_codec::Json] = []
+  for c in ["A", "B", "C", "D", "E", "F", "G"] { seven.push(base_codec::json_obj([("label", base_codec::json_str(c))])) }
+  let many = base_codec::json_obj([("type", base_codec::json_str("options")), ("multiple", base_codec::json_bool(true)), ("options", base_codec::json_arr(seven))])
+  let words = tg_format_card("Pick any", Some(many), "Reply", multi_hint="Multiple choices allowed")
+  if words.keyboard.is_some() { panic("past six options there is no keyboard") }
+  if words.text != "Pick any\n\n1. A\n2. B\n3. C\n4. D\n5. E\n6. F\n7. G\n\nMultiple choices allowed" {
+    panic("numbered words and the hint: " + words.text)
   }
 }

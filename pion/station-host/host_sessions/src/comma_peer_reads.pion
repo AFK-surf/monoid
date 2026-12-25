@@ -64,15 +64,20 @@ fn index_peer_rows(item : IndexPeerRead, stop : host_runtime::CancelToken) -> Op
 // Each builder owns a separate pool. At most two replies can be in the
 // caller's window. Each worker may also have sent its reply without releasing
 // its slot yet. Reserve one such slot per worker, even across consecutive builds.
-fn index_peer_pool(s : Scope) -> host_runtime::WorkerPool[IndexPeerRead] {
-  host_runtime::WorkerPool::start(s, COMMA_PEER_PARALLEL, 2 * COMMA_PEER_PARALLEL,
-    fn(_i : Int) -> (IndexPeerRead, host_runtime::CancelToken) -> Unit {
-      fn(item : IndexPeerRead, stop : host_runtime::CancelToken) -> Unit {
-        let result = index_peer_rows(item, stop)
-        let _ = item.done.send((item.idx, result))
-      }
-    },
-  )
+fn index_peer_pool(s : Scope, spawner~ : Option[(host_runtime::LazySpawner, Int)] = None) -> host_runtime::WorkerPool[IndexPeerRead] {
+  match spawner {
+    Some((sp, slot)) => host_runtime::WorkerPool::start_lazy(sp, slot, COMMA_PEER_PARALLEL, 2 * COMMA_PEER_PARALLEL)
+    None => host_runtime::WorkerPool::start(s, COMMA_PEER_PARALLEL, 2 * COMMA_PEER_PARALLEL,
+      fn(scope_ : Scope, _i : Int, worker : host_runtime::WorkerPool[IndexPeerRead]) -> Unit {
+        spawn(scope_, fn() -> Unit { host_upkeep::sessions_thread("comma_readers", fn() -> Unit {
+          worker.run_worker(fn(item : IndexPeerRead, stop : host_runtime::CancelToken) -> Unit {
+            let result = index_peer_rows(item, stop)
+            let _ = item.done.send((item.idx, result))
+          })
+        }) })
+      },
+    )
+  }
 }
 
 pub fn comma_fetch_peers_parallel(
@@ -82,16 +87,17 @@ pub fn comma_fetch_peers_parallel(
   moved : Option[Map[String, base_codec::Json]] = None,
   gone : Array[(String, Option[Array[base_codec::Json]])] = [],
 ) -> (Array[StationRows], Array[String]) {
-  comma_fetch_with_pool(w, peer_ids, fetcher, moved=moved, gone=gone)
+  comma_fetch_with_pool(w, peer_ids, fetcher, fn(r : StationRows) -> StationRows { r }, moved=moved, gone=gone)
 }
 
 // A refusal stops admission, not collection. Drain the replies already owed
 // to this builder. Missing results stay unread for the keeper to replay.
-fn comma_peer_window(
+fn comma_peer_window[T](
   ids : Array[String],
   done : Channel[(Int, Option[(Option[String], String, Option[String])])],
-  results : Map[Int, Result[(StationRows, Option[Array[base_codec::Json]]), String]],
+  results : Map[Int, Result[(T, String, Option[Array[base_codec::Json]]), String]],
   submit : (Int) -> host_runtime::Submission,
+  keep : (StationRows) -> T,
 ) -> Unit {
   let mut next = 0
   let mut active = 0
@@ -105,24 +111,31 @@ fn comma_peer_window(
     if active == 0 { break }
     let (idx, encoded) = match done.recv() { Some(v) => v; None => break }
     active -= 1
-    if encoded is Some(payload) { results.set(idx, comma_decode_peer(ids[idx], payload)) }
+    // (what is kept of an answer is made as it comes: its parsed tree let go before the next is taken)
+    if encoded is Some(payload) {
+      results.set(idx, match comma_decode_peer(ids[idx], payload) {
+        Ok((rows, g)) => Ok((keep(rows), rows.station.unwrap_or(""), g))
+        Err(e) => Err(e)
+      })
+    }
   }
 }
 
-fn comma_fetch_with_pool(
+fn comma_fetch_with_pool[T](
   w : World,
   peer_ids : Array[String],
   fetcher : CommaPeerFetcher,
+  keep : (StationRows) -> T,
   moved : Option[Map[String, base_codec::Json]] = None,
   gone : Array[(String, Option[Array[base_codec::Json]])] = [],
   pool~ : Option[host_runtime::WorkerPool[IndexPeerRead]] = None,
   usage_from~ : Option[Int64] = None,
-) -> (Array[StationRows], Array[String]) {
+) -> (Array[T], Array[String]) {
   if peer_ids.length() == 0 { return ([], []) }
   // Only strings cross the worker boundary. No scope means a full build, missing from a scope means usage alone.
   let spent_by : Map[String, Bool] = Map::new()
   if fetcher is Plane(_, _, _, _, _, spent) { for id in spent_list(spent) { spent_by.set(id, true) } }
-  let results : Map[Int, Result[(StationRows, Option[Array[base_codec::Json]]), String]] = Map::new()
+  let results : Map[Int, Result[(T, String, Option[Array[base_codec::Json]]), String]] = Map::new()
   let done : Channel[(Int, Option[(Option[String], String, Option[String])])] = Channel::new(COMMA_PEER_PARALLEL)
   let collect = fn(work : host_runtime::WorkerPool[IndexPeerRead]) -> Unit {
     comma_peer_window(peer_ids, done, results, fn(i : Int) -> host_runtime::Submission {
@@ -137,7 +150,7 @@ fn comma_fetch_with_pool(
       }
       let item = IndexPeerRead::{ fetcher, id, idx: i, chats, raw_keys: keys, spent: spent_by.contains(id), usage_from, done }
       work.submit(item)
-    })
+    }, keep)
   }
   match pool {
     Some(work) => collect(work)
@@ -149,11 +162,11 @@ fn comma_fetch_with_pool(
   }
   done.close()
   let (got, unread) = comma_collect_peer_results(peer_ids, results)
-  let stations : Array[StationRows] = []
-  for pair in got {
-    let (rows, g) = pair
+  let stations : Array[T] = []
+  for got_one in got {
+    let (rows, station, g) = got_one
     stations.push(rows)
-    if moved is Some(_) { gone.push((rows.station.unwrap_or(""), g)) }
+    if moved is Some(_) { gone.push((station, g)) }
   }
   (stations, unread)
 }

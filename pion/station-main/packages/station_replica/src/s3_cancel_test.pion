@@ -1,0 +1,112 @@
+test "s3 cancelled request and pace sleep return Cancelled while transport failures stay Offline" {
+  let target = NormalizedS3Target::{
+    ws: "ws", legacy: true,
+    include_attachments: true,
+    id: "cancel-test",
+    name: "cancel-test",
+    kind: "s3",
+    endpoint: "http://127.0.0.1:9000",
+    region: "auto",
+    bucket: "bkt",
+    broker_domain: "",
+    broker_token: "",
+    prefix: "p",
+    force_path_style: true,
+    access_key_id: "ak",
+    secret_access_key: "sk",
+    encryption_key: "0000000000000000000000000000000000000000000000000000000000000000",
+    include_transcripts: true,
+  }
+  let cancelled_client = S3Client::new(
+    target,
+    fn() -> Int64 { 0L },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      Err("S3 request cancelled")
+    },
+  )
+  match cancelled_client.object_request("GET", "p/k", Map::new(), Bytes::new(0)) {
+    Err(S3ErrorKind::Cancelled) => ()
+    _ => panic("expected Cancelled when transport returns S3 request cancelled")
+  }
+  let offline_client = S3Client::new(
+    target,
+    fn() -> Int64 { 0L },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      Err("S3 request failed")
+    },
+  )
+  match offline_client.object_request("GET", "p/k", Map::new(), Bytes::new(0)) {
+    Err(S3ErrorKind::Offline) => ()
+    _ => panic("expected Offline on real transport failure")
+  }
+  let payload = Bytes::new(pace_slice * 5 + 7)
+  let pace = Pace::new()
+  let pace_client = S3Client::new(
+    target,
+    fn() -> Int64 { 0L },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
+    },
+    pace=Some(S3Pace::{
+      take_wait: fn(n : Int, c : Double, at : Double, r : Array[RttSample]) -> Double { pace.take_wait_ms(n, c, at, r) },
+      rate: fn() -> Double { 1000000.0 },
+      now_ms: fn() -> Double { 0.0 },
+      rtts: fn() -> Array[RttSample] { [] },
+      sleep: fn(_ms : Double) -> Bool { false },
+    }),
+  )
+  match pace_client.object_request("PUT", "p/paced", Map::new(), payload) {
+    Err(S3ErrorKind::Cancelled) => ()
+    _ => panic("expected Cancelled on cancelled pace sleep")
+  }
+}
+
+test "S3StreamUploader reports cancelled on cancel and offline on transport failure" {
+  let target = NormalizedS3Target::{
+    ws: "ws", legacy: true,
+    include_attachments: true,
+    id: "up-cancel",
+    name: "up-cancel",
+    kind: "s3",
+    endpoint: "http://127.0.0.1:9000",
+    region: "auto",
+    bucket: "bkt",
+    broker_domain: "",
+    broker_token: "",
+    prefix: "p",
+    force_path_style: true,
+    access_key_id: "ak",
+    secret_access_key: "sk",
+    encryption_key: "0000000000000000000000000000000000000000000000000000000000000000",
+    include_transcripts: true,
+  }
+  let key = Bytes::new(32)
+  let salt = Bytes::new(16)
+  let ctx = Sfb1Context::{ ws: "ws", origin: "st", logical_path: "archive/conv/a/chat" }
+  let cancel_client = S3Client::new(
+    target,
+    fn() -> Int64 { 0L },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      Err("S3 request cancelled")
+    },
+  )
+  let u1 = match S3StreamUploader::new(cancel_client, "p/obj", key, ctx, salt) { Ok(u) => u; Err(e) => panic(e) }
+  match u1.push_plain("hello".to_bytes()) { Ok(_) => (); Err(e) => panic(e) }
+  match u1.finish() {
+    Err(e) => debug_assert(e == "S3 upload failed: cancelled", "expected cancelled, got: " + e)
+    Ok(_) => panic("expected upload cancel failure")
+  }
+  let offline_client = S3Client::new(
+    target,
+    fn() -> Int64 { 0L },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      Err("S3 request failed")
+    },
+  )
+  let u2 = match S3StreamUploader::new(offline_client, "p/obj2", key, ctx, salt) { Ok(u) => u; Err(e) => panic(e) }
+  match u2.push_plain("hello".to_bytes()) { Ok(_) => (); Err(e) => panic(e) }
+  match u2.finish() {
+    Err(e) => debug_assert(e == "S3 upload failed: offline", "expected offline, got: " + e)
+    Ok(_) => panic("expected upload offline failure")
+  }
+}

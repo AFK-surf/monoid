@@ -249,6 +249,34 @@ test "d240 requests: a keyed write to a station that said it keeps writes once i
   hd_close(net, ctrl)
 }
 
+test "d240 requests: a keyed write whose stream never opens goes on a new link after 5 s, sent once" {
+  let (net, ctrl, m, link) = hd_fixture(["https://only.example.test/"])
+  let out : Array[effect::Exit[HttpReply]] = []
+  hd_request(net, ctrl, "GET", "/overview", [], out)
+  let first = hd_asked(net, "/admin/api/overview")[0]
+  net.give(first.sid, "{\"status\":200,\"headers\":{\"stillfail-idempotent\":\"1\"}}\n{}".to_bytes())
+  net.end(first.sid)
+  net.settle()
+  hd_must(out.length() == 1 && ctrl.idempotent, "the station said it keeps writes once")
+  let w : Array[effect::Exit[HttpReply]] = []
+  net.hold_ops.push("conn.openBi")
+  hd_request(net, ctrl, "POST", "/threads/1/read", [("idempotency-key", "k-1")], w)
+  net.hold_ops.clear()
+  net.settle(ms=4000)
+  hd_must(link.usable() && w.length() == 0 && hd_asked(net, "/admin/api/threads/1/read").length() == 0, "waits on its link")
+  net.settle(ms=2000)
+  let asks = hd_asked(net, "/admin/api/threads/1/read")
+  hd_must(!link.usable() && m.current(LF_B, link_scope=LF_WS).is_some(), "the stuck link gone, a new one stands")
+  hd_must(asks.length() == 1 && w.length() == 0 && asks[0].head.contains("k-1"), "sent once, on the new link")
+  net.answer(asks[0], 200, "{}")
+  net.settle()
+  hd_must(w.length() == 1 && w[0] is effect::Exit::Succeeded(_), "answered")
+  net.answer_held("conn.openBi")
+  net.settle()
+  hd_must(hd_asked(net, "/admin/api/threads/1/read").length() == 1 && w.length() == 1, "the stream that opens late carries nothing")
+  hd_close(net, ctrl)
+}
+
 test "d240 requests: a slow GET is asked on a standby way as well, a read stripped of its wire-only marks" {
   let a = "https://fast.example.test/"
   let b = "https://standby.example.test/"
@@ -342,4 +370,307 @@ test "d240 requests: a GET whose caller may no longer send once its stream opens
   let said = if out.length() == 0 { "none" } else { match out[0] { effect::Exit::Interrupted => "interrupted"; effect::Exit::Failed(e) => "failed " + effect_error_text(e); _ => "ok" } }
   hd_must(out.length() == 1 && out[0] is effect::Exit::Interrupted, "interrupted in the same turn: " + said)
   hd_close(net, ctrl)
+}
+
+test "d240 head_race: primary failing then ask(other) exiting Interrupted settles Interrupted instead of hanging" {
+  let (net, ctrl, m, _) = hd_fixture(["https://only.example.test/"])
+  let may = [true]
+  let tr = ctrl.transport(may=fn() -> Bool { may[0] })
+  let out : Array[effect::Exit[HttpReply]] = []
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (tr.request_k)("GET", "/threads", [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+      out.push(ex)
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  net.settle()
+  hd_must(hd_asked(net, "/admin/api/threads").length() == 1 && out.length() == 0, "primary asked")
+  // Hold the replacement link dial so primary fails first, then flip `may` false before `ask(other)` runs.
+  net.hold_ops.push("iroh.connect")
+  m.drop_link(LF_B, link_scope=LF_WS)
+  net.settle(ms=20)
+  hd_must(net.held_ops.length() >= 1 && out.length() == 0, "replacement dial pending while primary failed")
+  may[0] = false
+  mc_release(net)
+  net.settle(ms=200)
+  let said = if out.length() == 0 { "none" } else { match out[0] { effect::Exit::Interrupted => "interrupted"; effect::Exit::Failed(e) => "failed " + effect_error_text(e); _ => "ok" } }
+  hd_must(out.length() == 1 && out[0] is effect::Exit::Interrupted, "settled interrupted instead of hanging: " + said)
+  hd_close(net, ctrl)
+}
+
+test "d240 head_race: primary still live when standby ask(other) sees !may() settles Interrupted at once" {
+  let a = "https://fast.example.test/"
+  let b = "https://standby.example.test/"
+  let (net, ctrl, m, link) = hd_fixture([a, b])
+  m.note_speed(LF_B, a, 1048576, 500)
+  m.note_speed(LF_B, b, 1048576, 800)
+  let may = [true]
+  let tr = ctrl.transport(may=fn() -> Bool { may[0] })
+  let out : Array[effect::Exit[HttpReply]] = []
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (tr.request_k)("GET", "/threads", [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+      out.push(ex)
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  net.settle()
+  hd_must(hd_asked(net, "/admin/api/threads").length() == 1 && out.length() == 0, "primary live")
+  may[0] = false
+  net.settle(ms=m.hedge_after(link) + 300)
+  let said = if out.length() == 0 { "none" } else { match out[0] { effect::Exit::Interrupted => "interrupted"; effect::Exit::Failed(e) => "failed " + effect_error_text(e); _ => "ok" } }
+  hd_must(out.length() == 1 && out[0] is effect::Exit::Interrupted, "standby !may() settles whole race interrupted: " + said)
+  hd_close(net, ctrl)
+}
+
+test "d240 head_race: primary failing then pick exiting Interrupted surfaces primary failure without redialing" {
+  let (net, ctrl, m, link) = hd_fixture(["https://only.example.test/"])
+  let asks : Array[(effect::Exit[mesh::Reply]) -> Unit] = []
+  let picks : Array[(effect::Exit[mesh::Link]) -> Unit] = []
+  let out : Array[effect::Exit[(mesh::Link, mesh::Reply, Bool)]] = []
+  let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    ctrl.head_race_k(
+      link,
+      fn(_l : mesh::Link, done : (effect::Exit[mesh::Reply]) -> Unit) -> Unit { asks.push(done) },
+      fn(pk : (effect::Exit[mesh::Link]) -> Unit) -> Unit { picks.push(pk) },
+      false,
+      0,
+      fn(ex : effect::Exit[(mesh::Link, mesh::Reply, Bool)]) -> Unit {
+        out.push(ex)
+        fk(effect::Exit::Succeeded(()))
+      },
+    )
+  })
+  net.settle(ms=20)
+  hd_must(asks.length() == 1 && picks.length() == 0, "primary asked")
+  m.drop_link(LF_B, link_scope=LF_WS)
+  net.settle(ms=20)
+  hd_must(picks.length() == 1, "pick called once on replacement")
+  // Primary fails first, then pick exits Interrupted.
+  asks[0](effect::Exit::Failed(mesh::MeshError::new("mesh", "connection lost").to_effect_error()))
+  net.settle(ms=20)
+  hd_must(out.length() == 0, "waiting for pick")
+  picks[0](effect::Exit::Interrupted)
+  net.settle(ms=50)
+  hd_must(picks.length() == 1, "never redialled pick: " + picks.length().to_string())
+  hd_must(out.length() == 1, "settled instead of hanging")
+  match out[0] {
+    effect::Exit::Failed(e) => hd_must(mesh::said(e) == "mesh: connection lost", "primary failure surfaced: " + mesh::said(e))
+    _ => panic("d240 hedge: expected primary failure to surface")
+  }
+  hd_close(net, ctrl)
+}
+
+test "d240 head_race: pick exiting Interrupted on closed transport settles Interrupted instead of hanging" {
+  let (net, ctrl, _, _) = hd_fixture(["https://only.example.test/"])
+  let (ev, _) = hd_events(net, ctrl, headers=[(NO_HEDGE_HEADER, "1")])
+  hd_must(hd_asked(net, HD_EVENTS).length() == 1 && ev.ends.length() == 0, "events head pending")
+  hd_close(net, ctrl)
+  hd_must(ev.ends.length() == 1, "events open settled on transport close instead of hanging")
+  match ev.ends[0] {
+    effect::Exit::Interrupted => ()
+    effect::Exit::Failed(e) => panic("d240 hedge: expected Interrupted on close, got failed: " + effect_error_text(e))
+    effect::Exit::Succeeded(_) => panic("d240 hedge: expected Interrupted on close, got ok")
+  }
+}
+
+test "d240 head_race: pick exiting Interrupted while primary is live leaves primary running to settle cleanly" {
+  let (net, ctrl, m, link) = hd_fixture(["https://only.example.test/"])
+  let asks : Array[(effect::Exit[mesh::Reply]) -> Unit] = []
+  let picks : Array[(effect::Exit[mesh::Link]) -> Unit] = []
+  let out : Array[effect::Exit[(mesh::Link, mesh::Reply, Bool)]] = []
+  let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    ctrl.head_race_k(
+      link,
+      fn(_l : mesh::Link, done : (effect::Exit[mesh::Reply]) -> Unit) -> Unit { asks.push(done) },
+      fn(pk : (effect::Exit[mesh::Link]) -> Unit) -> Unit { picks.push(pk) },
+      false,
+      0,
+      fn(ex : effect::Exit[(mesh::Link, mesh::Reply, Bool)]) -> Unit {
+        out.push(ex)
+        fk(effect::Exit::Succeeded(()))
+      },
+    )
+  })
+  net.settle(ms=20)
+  m.drop_link(LF_B, link_scope=LF_WS)
+  net.settle(ms=20)
+  hd_must(picks.length() == 1, "pick called")
+  // Alternate pick aborts while primary is still running: race stays open for primary.
+  picks[0](effect::Exit::Interrupted)
+  net.settle(ms=20)
+  hd_must(out.length() == 0, "live primary not killed by alternate pick abort")
+  // Primary now fails: race settles with primary's error instead of hanging.
+  asks[0](effect::Exit::Failed(effect::EffectError::Custom("primary refused")))
+  net.settle(ms=20)
+  hd_must(out.length() == 1, "settled once primary ended")
+  match out[0] {
+    effect::Exit::Failed(e) => hd_must(effect_error_text(e) == "primary refused", "primary failure surfaced: " + effect_error_text(e))
+    _ => panic("d240 hedge: expected primary failure")
+  }
+  hd_close(net, ctrl)
+}
+
+test "d240 head_race: primary failing then race_first_k exiting Interrupted settles primary failure instead of hanging" {
+  for alt_first in [false, true] {
+    let (net, ctrl, _, link) = hd_fixture(["https://only.example.test/"])
+    let asks : Array[(effect::Exit[mesh::Reply]) -> Unit] = []
+    let alts : Array[(effect::Exit[Option[mesh::Link]]) -> Unit] = []
+    let out : Array[effect::Exit[(mesh::Link, mesh::Reply, Bool)]] = []
+    let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      ctrl.head_race_with_k(
+        link,
+        fn(_l : mesh::Link, done : (effect::Exit[mesh::Reply]) -> Unit) -> Unit { asks.push(done) },
+        fn(pk : (effect::Exit[mesh::Link]) -> Unit) -> Unit { pk(effect::Exit::Interrupted) },
+        false,
+        0,
+        fn(_m : mesh::Mesh, _pf : effect::Deferred[effect::EffectError], wk : (effect::Exit[Option[mesh::Link]]) -> Unit) -> Unit {
+          alts.push(wk)
+        },
+        fn(ex : effect::Exit[(mesh::Link, mesh::Reply, Bool)]) -> Unit {
+          out.push(ex)
+          fk(effect::Exit::Succeeded(()))
+        },
+      )
+    })
+    net.settle(ms=20)
+    hd_must(asks.length() == 1 && alts.length() == 1, "both fibers started")
+    if alt_first {
+      alts[0](effect::Exit::Interrupted)
+      net.settle(ms=20)
+      hd_must(out.length() == 0, "live primary not killed when alt watch interrupted")
+      asks[0](effect::Exit::Failed(effect::EffectError::Custom("primary refused")))
+    } else {
+      asks[0](effect::Exit::Failed(effect::EffectError::Custom("primary refused")))
+      net.settle(ms=20)
+      hd_must(out.length() == 0, "waiting for alt watch")
+      alts[0](effect::Exit::Interrupted)
+    }
+    net.settle(ms=50)
+    hd_must(out.length() == 1, "settled instead of hanging (alt_first=" + alt_first.to_string() + ")")
+    match out[0] {
+      effect::Exit::Failed(e) => hd_must(effect_error_text(e) == "primary refused", "primary failure surfaced: " + effect_error_text(e))
+      _ => panic("d240 hedge: expected primary failure to surface")
+    }
+    hd_close(net, ctrl)
+  }
+}
+
+test "d240 requests: one never answered is given up at JSON_IDLE_MS, every stream it was asked on reset" {
+  let a = "https://fast.example.test/"
+  let b = "https://standby.example.test/"
+  // (a write with no key of its own is asked on one way alone, as ever)
+  let asked : Array[(String, Array[(String, String)], Int)] = [("GET", [], 2), ("PUT", [("stillfail-reads", "1")], 2), ("PUT", [], 1)]
+  for x in asked {
+    let (net, ctrl, m, link) = hd_fixture([a, b])
+    m.note_speed(LF_B, a, 1048576, 500)
+    m.note_speed(LF_B, b, 1048576, 800)
+    let before = link.streams
+    let out : Array[effect::Exit[HttpReply]] = []
+    let tr = ctrl.transport()
+    let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      tr.request_within_k(x.0, "/inbox-state", x.1, "{}".to_bytes(), fn(ex : effect::Exit[HttpReply]) -> Unit {
+        out.push(ex)
+        k(effect::Exit::Succeeded(()))
+      })
+    })
+    net.settle(ms=JSON_IDLE_MS - 100)
+    let asks = hd_asked(net, "/admin/api/inbox-state")
+    hd_must(asks.length() == x.2 && out.length() == 0, x.0 + ": asked on " + asks.length().to_string() + " ways, waited for")
+    net.settle(ms=200)
+    hd_must(out.length() == 1, x.0 + ": given up")
+    match out[0] {
+      effect::Exit::Failed(e) => hd_must(effect_error_text(e).contains(IDLE_TIMEOUT), x.0 + ": " + effect_error_text(e))
+      _ => panic("d240 hedge: given up at its deadline")
+    }
+    for r in asks { hd_must(net.ended.contains(r.sid), x.0 + ": no stream of it left open") }
+    hd_must(link.streams == before, x.0 + ": none counted on the link")
+    net.answer(asks[0], 200, "{}")
+    net.settle()
+    hd_must(out.length() == 1 && hd_asked(net, "/admin/api/inbox-state").length() == x.2, x.0 + ": the late answer dropped, nothing asked again")
+    hd_close(net, ctrl)
+  }
+}
+
+/// A person's message to a station that said it is of `build`, its link lost once: what was asked meanwhile, up to
+/// `most` losses more, each lost as it is asked. `hub`: said over the Hub alone, nothing answered on the P2P link yet.
+fn hd_send_lost(build : String, most : Int, hub : Bool = false) -> (Int, Int) {
+  let (net, ctrl, m, _) = hd_fixture(["https://fast.example.test/", "https://standby.example.test/"])
+  let out : Array[effect::Exit[HttpReply]] = []
+  if hub {
+    ctrl.said.hear([("stillfail-build", build)])
+  } else {
+    hd_request(net, ctrl, "GET", "/overview", [], out)
+    let first = hd_asked(net, "/admin/api/overview")[0]
+    net.give(first.sid, ("{\"status\":200,\"headers\":{\"stillfail-idempotent\":\"1\",\"stillfail-build\":\"" + build + "\"}}\n{}").to_bytes())
+    net.end(first.sid)
+    net.settle()
+  }
+  let path = "/admin/api/threads/1/messages"
+  let w : Array[effect::Exit[HttpReply]] = []
+  hd_request(net, ctrl, "POST", "/threads/1/messages", [("idempotency-key", "k-1")], w)
+  hd_must(hd_asked(net, path).length() == 1, "asked on its link")
+  m.drop_link(LF_B, link_scope=LF_WS)
+  net.settle()
+  let after_loss = hd_asked(net, path).length()
+  // (asked again on the next link, which answers nothing: whether a standby is asked too)
+  net.settle(ms=5000)
+  let slow = hd_asked(net, path).length()
+  for _ in 0..<most {
+    m.drop_link(LF_B, link_scope=LF_WS)
+    net.settle(ms=2000)
+  }
+  let asks = hd_asked(net, path)
+  for a in asks { hd_must(a.head.contains("k-1"), "every one under its key") }
+  hd_must(after_loss == 2 && w.length() <= 1, "asked again as its link was lost, told once at most")
+  hd_close(net, ctrl)
+  (slow, asks.length())
+}
+
+test "d240 requests: a message asked again after a loss is raced on a standby too, only of a station that keeps its answer" {
+  hd_must(hd_send_lost("0.1.18396", 0).0 == 2, "a station from before: on the next link alone")
+  hd_must(hd_send_lost("0.1.18397", 0).0 == 3, "asked on the standby too")
+}
+
+test "d240 requests: a message to a station heard over the Hub alone is asked again as its link is lost, raced on a standby too" {
+  hd_must(hd_send_lost("0.1.18397", 0, hub=true).0 == 3, "asked again on the next link and on its standby")
+}
+
+test "d240 head_race: a link gone before its ask fails is asked again once it does, picked once, a standby in it too" {
+  let (net, ctrl, m, link) = hd_fixture(["https://fast.example.test/", "https://standby.example.test/"])
+  let asks : Array[(effect::Exit[mesh::Reply]) -> Unit] = []
+  let picks = [0]
+  let out : Array[effect::Exit[(mesh::Link, mesh::Reply, Bool)]] = []
+  let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    ctrl.head_race_k(
+      link,
+      fn(_l : mesh::Link, done : (effect::Exit[mesh::Reply]) -> Unit) -> Unit { asks.push(done) },
+      fn(pk : (effect::Exit[mesh::Link]) -> Unit) -> Unit {
+        picks[0] += 1
+        ctrl.connect_k(pk)
+      },
+      true,
+      0,
+      fn(ex : effect::Exit[(mesh::Link, mesh::Reply, Bool)]) -> Unit {
+        out.push(ex)
+        fk(effect::Exit::Succeeded(()))
+      },
+      again=true,
+    )
+  })
+  net.settle(ms=20)
+  m.drop_link(LF_B, link_scope=LF_WS)
+  net.settle(ms=20)
+  hd_must(link.ended().is_some() && asks.length() == 1 && picks[0] == 0, "its ask not failed yet: waited for, no link picked")
+  asks[0](effect::Exit::Failed(mesh::MeshError::new("mesh", "connection lost").to_effect_error()))
+  net.settle()
+  hd_must(asks.length() == 2 && picks[0] == 1, "asked on the next link, picked once")
+  net.settle(ms=5000)
+  hd_must(asks.length() == 3 && picks[0] == 1 && out.length() == 0, "and on a standby as it is slow: " + asks.length().to_string())
+  hd_close(net, ctrl)
+}
+
+test "d240 requests: a message lost over and over is asked no more often than before it was raced again" {
+  let old = hd_send_lost("0.1.18396", 6).1
+  let new = hd_send_lost("0.1.18397", 6).1
+  hd_must(new <= STATION_LOST_TRIES + 1, "asked " + new.to_string() + " times, before " + old.to_string())
 }

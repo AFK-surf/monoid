@@ -12,7 +12,7 @@ import { log } from "../ops/log.ts";
 import { KeptLog } from "./kept.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
 import { code, type NoticeArg, type NoticeCode, render } from "../ops/notice-code.ts";
-import { type Item, type ItemState, type Module, type Need, type PlanReads, type Progress, type Waits, named, sameItem, Said, sayOf } from "./module.ts";
+import { type Item, type ItemState, type Module, type Need, type PlanContext, type PlanReads, type Progress, type Waits, named, sameItem, Said, sayOf } from "./module.ts";
 
 /// An item as a plan shows it: what it is, where it stands, and what would be stopped here if it moved alone.
 export type Planned = Item & ItemState & { wouldStop: Need[] };
@@ -26,7 +26,7 @@ export type Held = { byModule: ReadonlyMap<string, readonly Planned[]>; at: Read
 /// `history`: whether a chat goes with what its runtimes ran by (`with`) or alone (`without`), as the person chose;
 /// `askHistory`: one of more than a gigabyte of it is refused until they chose (move/chats.ts `HISTORY_ASK_BYTES`,
 /// station_move's). Neither said (the app's press): it goes with it, as ever.
-export type Selection = { module?: string; item?: string; all?: boolean; withNeeds?: boolean; follow?: string[]; arriveStopped?: boolean; history?: "with" | "without"; askHistory?: boolean };
+export type Selection = { module?: string; item?: string; all?: boolean; withNeeds?: boolean; follow?: string[]; arriveStopped?: boolean; history?: "with" | "without"; askHistory?: boolean; skipModules?: string[] };
 /// What came of a move or a move back: moved in order; refused (not tried: why); stopped as their need went; the
 /// failure it stopped at.
 /// `failures`: each item whose move failed, with its words: the turn goes on past it, only what needs it not started
@@ -136,6 +136,38 @@ export class Scheduler {
     await this.#turn;
   }
 
+  #workspace: string | null = null;
+
+  paused(): boolean {
+    const p = this.#current;
+    return p !== null && this.#modules.get(p.module)?.paused?.(p.id) === true;
+  }
+
+  movingHeld(): boolean {
+    const p = this.#current;
+    return p !== null && this.#modules.get(p.module)?.movingHeld?.(p.id) === true;
+  }
+
+  pauseTurn(ws: string | null, by: string | null) {
+    if (!ws || ws !== this.#workspace) return "station.move.notRunning" as const;
+    if (this.stopping()) return "station.move.why.stopping" as const;
+    const p = this.#current;
+    if (this.movingHeld() || (p && this.#modules.get(p.module)?.switching?.(p.id))) return "station.move.pauseFinalSwitch" as const;
+    if (!p || !this.#modules.get(p.module)?.pauseFiles?.(p.id, by)) return "station.move.cannotPause" as const;
+    this.#d.changed?.();
+    this.#d.overviewChanged?.();
+    return null;
+  }
+
+  resumeTurn(ws: string | null) {
+    if (!ws || ws !== this.#workspace) return "station.move.notRunning" as const;
+    const p = this.#current;
+    if (!p || !this.#modules.get(p.module)?.resumeFiles?.(p.id)) return "station.move.notPaused" as const;
+    this.#d.changed?.();
+    this.#d.overviewChanged?.();
+    return null;
+  }
+
   /// The turn under way asked to stop by `by` (a person's email, an agent's chat's key): nothing further of it starts, the
   /// item under way gives up where it can (`abandon`). False: none is under way.
   stopTurn(by: string | null): boolean {
@@ -189,8 +221,9 @@ export class Scheduler {
       }
       await rm(turnFile(this.#d.data), { force: true });
     }
-    // (what waits here for an item that is here after all goes on: a stop between stopping it and the move)
-    await this.settleStopped();
+    // (what waits here for an item that is here after all goes on: a stop between stopping it and the move;
+    // also self-heals stale stopped entries whose chat switched to another available account)
+    await this.settleStopped(undefined, undefined, true);
     // (one that moved after all, its leaving here not saved yet as a turn ended: kept no more)
     const moved = this.#stopped.values().filter((s) => this.#modules.get(s.item.module)?.state({ module: s.item.module, id: s.item.id, label: s.item.id, needs: [] }).state === "there");
     if (moved.length > 0) await this.#letGo(moved, false);
@@ -205,9 +238,9 @@ export class Scheduler {
   /// `from`: only what waits for what is at that station (it was heard from): each need looked at once, however many
   /// wait for it. `module`: only what waits for that module's items (a login that came by another route, a share a
   /// third station widened: move/station.ts `loginsChanged`), looked at after a look under way, not folded into it.
-  async settleStopped(from?: string, module?: string): Promise<Need[]> {
+  async settleStopped(from?: string, module?: string, checkStale = false): Promise<Need[]> {
     while (this.#settling !== null) {
-      if (module === undefined) return await this.#settling;
+      if (module === undefined && !checkStale) return await this.#settling;
       await this.#settling.catch(() => {});
     }
     const run = (async () => {
@@ -221,9 +254,22 @@ export class Scheduler {
         const m = this.#modules.get(waitsFor.module);
         const bare: Item = { module: waitsFor.module, id: waitsFor.id, label: waitsFor.id, needs: [] };
         const waiting = () => this.#stopped.waitingFor(waitsFor).filter((s) => s.ws === ws).map((s) => s.item);
-        // (a module that knows by itself whether it has the item says so; else its plan here does)
+        // (a module that knows by itself whether it has the item says so; else its plan here does;
+        // stale-need self-heal runs only when `checkStale` is set (startup), keeping per-peer `heard` and
+        // `loginsChanged` O(needs) as required by `move-accounts.test.ts` bounded-stopped cost test)
+        const staleWaiting = () =>
+          !checkStale
+            ? []
+            : this.#stopped.waitingFor(waitsFor)
+                .filter((s) => s.ws === ws)
+                .filter((s) => {
+                  const itemMod = this.#modules.get(s.item.module);
+                  return itemMod?.stillNeeds !== undefined && !itemMod.stillNeeds({ module: s.item.module, id: s.item.id, label: s.item.id, needs: [s.waitsFor] }, s.waitsFor, s.ws);
+                })
+                .map((s) => s.item);
         if (m?.isHere !== undefined) {
           if (m.isHere(bare) || m.usableHere?.(bare) === true) going.push(...waiting());
+          else going.push(...staleWaiting());
           continue;
         }
         if (!plans.has(ws)) {
@@ -232,6 +278,7 @@ export class Scheduler {
         }
         const x = plans.get(ws)?.find(waitsFor);
         if (x !== undefined && (x.state === "here" || x.state === "failed" || m?.usableHere?.(x) === true)) going.push(...waiting());
+        else going.push(...staleWaiting());
       }
       // (what waits for an item a move back under way brings here is that turn's to let go, as the item arrives:
       // its outcome says it went on, `resumed`)
@@ -254,6 +301,33 @@ export class Scheduler {
   #settling: Promise<Need[]> | null = null;
   /// What the move back under way brings here (each item's name): what waits for one of them it lets go itself.
   #bringing = new Set<string>();
+
+  /// Re-evaluates a single stopped item (e.g. after `chat_configure` switches its account): if it no longer depends
+  /// on what it waited for, immediately clears its `stopped.log` entry and resumes it.
+  async settleItem(item: Need): Promise<boolean> {
+    while (this.#settling !== null) await this.#settling.catch(() => {});
+    let released = false;
+    const run = (async (): Promise<Need[]> => {
+      const s = this.#stopped.get(item);
+      if (s === undefined) return [];
+      if (this.#current !== null && named(this.#current) === named(s.waitsFor)) return [];
+      if (this.#bringing.has(named(s.waitsFor))) return [];
+      const itemMod = this.#modules.get(s.item.module);
+      if (itemMod?.stillNeeds === undefined) return [];
+      if (itemMod.stillNeeds({ module: s.item.module, id: s.item.id, label: s.item.id, needs: [s.waitsFor] }, s.waitsFor, s.ws)) return [];
+      await this.#letGo([s], true);
+      this.#d.changed?.();
+      released = true;
+      return [s.item];
+    })();
+    this.#settling = run;
+    try {
+      await run;
+      return released;
+    } finally {
+      this.#settling = null;
+    }
+  }
 
   /// How many stopped items and needs were looked at so far (a test's: a move's own work, by what is stopped).
   stoppedLooked(): number {
@@ -296,8 +370,9 @@ export class Scheduler {
   /// Item `x` of the turn's plan as it stands now: what the plan said of it, but its state, the module's and the
   /// stopped set's now.
   #now(x: Planned): Planned {
-    const { state: _s, error: _e, progress: _p, waitsFor: _w, at: _a, waits: _ws, from: _f, lentTo: _l, ...item } = x;
-    const { at, ...st } = this.#stateOf(item);
+    const { state: _s, error: _e, paused: _paused, progress: _p, waitsFor: _w, at: _a, waits: _ws, from: _f, lentTo: _l, ...item } = x;
+    const ctx = this.#held !== null ? { ws: this.#held.ws, to: this.#held.to } : undefined;
+    const { at, ...st } = this.#stateOf(item, ctx);
     return { ...item, ...st, ...(at !== undefined && at !== this.#held?.to ? { at } : {}), wouldStop: x.wouldStop };
   }
 
@@ -359,7 +434,7 @@ export class Scheduler {
       if (chain !== undefined) items[at] = { ...items[at]!, cannot: say("cycle", { chain: chain.map(called).join(" → ") }) };
     }
     const planned: Planned[] = items.map((item) => {
-      const { at, ...st } = this.#stateOf(item);
+      const { at, ...st } = this.#stateOf(item, { ws, to, reads });
       // (where it is, said only where that is neither here nor the station the plan is toward)
       return { ...item, ...st, ...(at !== undefined && at !== to ? { at } : {}), wouldStop: [] };
     });
@@ -378,8 +453,8 @@ export class Scheduler {
     return this.#modules.get(x.module)?.stop !== undefined;
   }
 
-  #stateOf(item: Item): ItemState {
-    const st = this.#modules.get(item.module)!.state(item);
+  #stateOf(item: Item, plan?: PlanContext): ItemState {
+    const st = this.#modules.get(item.module)!.state(item, plan);
     const s = this.#stopped.get(item);
     if (s !== undefined && st.state === "here") return { ...st, state: "stopped", waitsFor: s.waitsFor };
     return st;
@@ -404,6 +479,7 @@ export class Scheduler {
     const prepared = how === "move" && asked?.module === "chats" ? this.#d.preparing?.(ws, station, asked.id) : undefined;
     let letGo: (() => void) | null = null;
     const run = this.#turn.then(async () => {
+      this.#workspace = ws;
       // Clear any previous failure card for this chat as soon as a retry turn starts (before refusal/plan/withNeeds).
       // Notify only overview (never `changed` / `move` SSE) while `#current` is still null.
       if (asked?.module === "chats") {
@@ -449,6 +525,7 @@ export class Scheduler {
       (letGo as (() => void) | null)?.();
       this.#asked--;
       prepared?.();
+      this.#workspace = null;
       this.#stopping = null;
       this.#current = null;
       this.#bringing = new Set();
@@ -542,10 +619,11 @@ export class Scheduler {
     // which says what it stops)
     const chosenNames = new Set(chosen.map(named));
     const refusedWhy = new Map<string, string>();
+    const moveCtx: PlanContext = { ws, to };
     /// Why need `x` cannot be had there: its own `cannot`, or a need of its own that cannot (said one step further);
     /// `again`: of this turn only (the other did not answer). Null: it can, or is there, or usable there.
     const cannotOf = (x: Planned, seen = new Set<string>()): { why: string; again: boolean } | null => {
-      if (x.state === "there" || this.#modules.get(x.module)!.usableThere?.(x) === true) return null;
+      if (x.state === "there" || this.#modules.get(x.module)!.usableThere?.(x, moveCtx) === true) return null;
       if (x.cannot !== undefined) return { why: x.cannot, again: x.again === true };
       if (seen.has(named(x))) return null;
       seen.add(named(x));
@@ -568,32 +646,54 @@ export class Scheduler {
       if (this.#modules.get(x.module)!.usableHere?.(x) === true) return [];
       return index.needing(x).filter((y) => y.state !== "there" && !chosenNames.has(named(y)) && this.#stoppable(y));
     };
+    const skipMods = sel.all === true && sel.module === undefined && sel.skipModules !== undefined && sel.skipModules.length > 0 ? new Set(sel.skipModules) : null;
+    const activeFollow = sel.follow?.filter((m) => skipMods === null || !skipMods.has(m));
     const take = (p: Planned) => {
       const k = named(p);
       if (wanted.has(k) || taking.has(k)) return;
       taking.add(k);
+      if (p.cannot !== undefined) {
+        wanted.set(k, p);
+        return;
+      }
       // (a need that cannot go and is not usable there: what needs it is refused in its words, nothing of it tried;
       // one that cannot ever go leaves the way of arriving stopped there, waiting for it; one not answered this turn none)
-      const blocked = p.cannot === undefined ? cannotGo(p) : undefined;
+      const blocked = cannotGo(p);
       if (blocked !== undefined && (blocked.again || sel.arriveStopped !== true)) {
         refusedWhy.set(k, needCannot(blocked.x, blocked.why) + (blocked.again ? "" : say("orArrive")));
         return;
+      }
+      if (sel.withNeeds === true && sel.all !== true) {
+        for (const n of p.needs) {
+          const x = find(n);
+          if (x === undefined || x.state === "there" || this.#modules.get(x.module)!.usableThere?.(x, moveCtx) === true) continue;
+          if (this.#modules.get(x.module)!.canLend?.(x, moveCtx) === true) continue;
+          const noAuto = this.#modules.get(x.module)!.noAutoTake?.(x, moveCtx) ?? null;
+          if (noAuto !== null) {
+            refusedWhy.set(k, needCannot(x, noAuto));
+            return;
+          }
+        }
       }
       if (sel.withNeeds === true || sel.all === true) {
         for (const n of p.needs) {
           const x = find(n);
           // (a need usable there already, an account the other borrows, is not taken along: in `all` it goes as its own)
-          if (x === undefined || x.state === "there" || this.#modules.get(x.module)!.usableThere?.(x) === true) continue;
+          if (x === undefined || x.state === "there" || this.#modules.get(x.module)!.usableThere?.(x, moveCtx) === true) continue;
+          if (skipMods !== null && skipMods.has(x.module)) {
+            refusedWhy.set(k, tr(stationLang(), "station.move.why.moduleSkipped", { need: tr(stationLang(), `station.move.module.${x.module}`) }));
+            return;
+          }
           // (one that can be made usable there without moving it is lent for it: its host stays here, nothing of it can be
           // stranded on the other; it moves only asked for itself, after what needs it)
-          if (this.#modules.get(x.module)!.canLend?.(x) === true) {
+          if (this.#modules.get(x.module)!.canLend?.(x, moveCtx) === true) {
             const l = lending.get(named(x)) ?? { x, for: [] };
             l.for.push({ module: p.module, id: p.id });
             lending.set(named(x), l);
             continue;
           }
           // (a need on a round of items needing each other is refused as that round, before this rule speaks)
-          const others = sel.all === true || p.cannot !== undefined || x.cannot !== undefined ? [] : wouldStopOthers(x);
+          const others = sel.all === true || x.cannot !== undefined ? [] : wouldStopOthers(x);
           if (others.length > 0) {
             const some = others.slice(0, 3).map(called).join(tr(stationLang(), "station.list.separator"));
             const more = others.length > 3 ? say("more", { n: others.length - 3 }) : "";
@@ -609,7 +709,13 @@ export class Scheduler {
     // (an item refused by what moves nothing is refused before any need of it moves: nothing is moved for it)
     const notReady = new Map<string, string>();
     for (const p of chosen) {
-      const why = await this.#modules.get(p.module)!.ready?.(p, to);
+      const mod = this.#modules.get(p.module)!;
+      const skipWhy = skipMods !== null ? ((await mod.skipReason?.(p, skipMods, moveCtx)) ?? null) : null;
+      if (typeof skipWhy === "string") {
+        notReady.set(named(p), skipWhy);
+        continue;
+      }
+      const why = await mod.ready?.(p, to);
       if (typeof why === "string") notReady.set(named(p), why);
     }
     for (const p of chosen) {
@@ -654,7 +760,7 @@ export class Scheduler {
         const x = find(n);
         if (x === undefined || lending.has(named(n)) || thereNow.has(named(n))) continue;
         const m = this.#modules.get(x.module)!;
-        if (m.lentFor === undefined || m.state(x).lentTo !== to) continue;
+        if (m.lentFor === undefined || m.state(x, moveCtx).lentTo !== to) continue;
         await m.lentFor(x, to, [{ module: p.module, id: p.id }]).catch((e) => log.warn("move", "an item not kept as one a lent login is lent for", { item: named(p), lent: named(x), error: (e as Error).message }));
       }
       // (what it needs that is lent for it, lent now, before it goes)
@@ -671,7 +777,7 @@ export class Scheduler {
           fail(l.x, sayOf(e, named(l.x)));
         }
       }
-      const waits = p.needs.find((n) => !thereNow.has(named(n)) && find(n) !== undefined && this.#modules.get(n.module)!.usableThere?.(find(n)!) !== true);
+      const waits = p.needs.find((n) => !thereNow.has(named(n)) && find(n) !== undefined && this.#modules.get(n.module)!.usableThere?.(find(n)!, moveCtx) !== true);
       const waitsFailed = waits === undefined ? undefined : failedHere.get(named(waits));
       if (waitsFailed !== undefined) {
         out.refused.push({ item: p, why: say("waitsFailed", { need: called(find(waits!)!), why: waitsFailed }) });
@@ -688,7 +794,7 @@ export class Scheduler {
       // (kept stopped before it is held: no read sees it held and not said stopped)
       this.#current = p;
       for (const x of stops) {
-        const waitsFor: Waits = { module: p.module, id: p.id, label: p.label, at: to };
+        const waitsFor: Waits = { module: p.module, id: p.id, label: m.waitLabel?.(p) ?? p.label, at: to };
         this.#stopped.add({ item: { module: x.module, id: x.id }, waitsFor, ws });
         await this.#modules.get(x.module)!.stop!(x, waitsFor).catch((e) => {
           this.#stopped.remove(x);
@@ -698,7 +804,9 @@ export class Scheduler {
       if (stops.length > 0 || unsaved) (await this.#saveStopped(), (unsaved = false));
       try {
         const history = { ...(sel.history !== undefined ? { history: sel.history } : {}), ...(sel.askHistory === true ? { askHistory: true } : {}) };
-        await m.move(p, to, (progress) => this.#d.progress?.(p, progress), waits === undefined ? history : { stoppedFor: { module: waits.module, id: waits.id, label: find(waits)?.label }, ...history });
+        const waitsItem = waits === undefined ? undefined : find(waits);
+        const waitsLabel = waitsItem === undefined ? undefined : (this.#modules.get(waitsItem.module)?.waitLabel?.(waitsItem) ?? waitsItem.label);
+        await m.move(p, to, (progress) => this.#d.progress?.(p, progress), waits === undefined ? history : { stoppedFor: { module: waits.module, id: waits.id, label: waitsLabel }, ...history });
       } catch (e) {
         fail(p, sayOf(e, named(p)));
         await this.#letGo(stops.flatMap((x) => this.#stopped.get(x) ?? []).filter((s) => sameItem(s.waitsFor, p)), true);
@@ -737,7 +845,7 @@ export class Scheduler {
     if (out.lent !== undefined) {
       out.lent = out.lent.filter((n) => {
         const x = find(n);
-        return x !== undefined && this.#modules.get(x.module)!.state(x).lentTo !== undefined;
+        return x !== undefined && this.#modules.get(x.module)!.state(x, moveCtx).lentTo !== undefined;
       });
       if (out.lent.length === 0) delete out.lent;
     }
@@ -770,12 +878,12 @@ export class Scheduler {
       }
     }
     // (what follows what moved: the items of `follow` that need only what is there now)
-    if (sel.follow !== undefined && out.done.length > 0) {
+    if (activeFollow !== undefined && activeFollow.length > 0 && out.done.length > 0) {
       const after = await this.plan(ws, to);
       const there = new Set(after.items.filter((x) => x.state === "there").map(named));
       const done = new Set(out.done.map(named));
       const afterIndex = new Items(after.items);
-      for (const p of order(after.items.filter((x) => sel.follow!.includes(x.module) && x.state !== "there" && x.cannot === undefined && x.needs.length > 0 && x.needs.every((n) => there.has(named(n))) && x.needs.some((n) => done.has(named(n)))), (n) => afterIndex.find(n))) {
+      for (const p of order(after.items.filter((x) => activeFollow.includes(x.module) && x.state !== "there" && x.cannot === undefined && x.needs.length > 0 && x.needs.every((n) => there.has(named(n))) && x.needs.some((n) => done.has(named(n)))), (n) => afterIndex.find(n))) {
         try {
           await this.#modules.get(p.module)!.move(p, to, (progress) => this.#d.progress?.(p, progress));
           out.done.push({ module: p.module, id: p.id });
@@ -804,7 +912,7 @@ export class Scheduler {
     const backing = new Set(chosen.map(named));
     // (what follows what goes back: the items of `follow` there that need it, a chat's jobs, go back first, each arriving
     // stopped until it is here)
-    if (sel.follow !== undefined) for (const p of chosen) for (const x of index.needing(p)) if (sel.follow.includes(x.module) && x.state === "there") backing.add(named(x));
+    if (sel.follow !== undefined && sel.follow.length > 0) for (const p of chosen) for (const x of index.needing(p)) if (sel.follow.includes(x.module) && x.state === "there") backing.add(named(x));
     // (with what needs it, where the whole is asked back)
     if (sel.all === true || sel.withNeeds === true) {
       const queue = [...chosen];
@@ -827,9 +935,10 @@ export class Scheduler {
       }
       // (what it needs that is still there and cannot be had here: it comes back stopped, waiting for it)
       const waits = p.needs.map(find).find((n): n is Planned => n !== undefined && stillThere.has(named(n)) && this.#modules.get(n.module)!.usableHere?.(n) !== true);
+      const waitsLabel = waits === undefined ? undefined : (this.#modules.get(waits.module)?.waitLabel?.(waits) ?? waits.label);
       try {
         const history = { ...(sel.history !== undefined ? { history: sel.history } : {}), ...(sel.askHistory === true ? { askHistory: true } : {}) };
-        await this.#modules.get(p.module)!.back(p, from, waits === undefined ? history : { stoppedFor: { module: waits.module, id: waits.id, label: waits.label }, ...history });
+        await this.#modules.get(p.module)!.back(p, from, waits === undefined ? history : { stoppedFor: { module: waits.module, id: waits.id, label: waitsLabel }, ...history });
       } catch (e) {
         const error = sayOf(e, named(p));
         out.failures = [...(out.failures ?? []), { item: { module: p.module, id: p.id }, error }];
@@ -838,7 +947,7 @@ export class Scheduler {
         continue;
       }
       if (waits !== undefined) {
-        await this.noteStopped({ module: p.module, id: p.id }, { module: waits.module, id: waits.id, label: waits.label, at: from }, ws, false);
+        await this.noteStopped({ module: p.module, id: p.id }, { module: waits.module, id: waits.id, label: waitsLabel, at: from }, ws, false);
         out.stopped.push({ item: { module: p.module, id: p.id }, waitsFor: { module: waits.module, id: waits.id } });
       }
       stillThere.delete(named(p));
@@ -1085,7 +1194,10 @@ const say = (key: string, args: Record<string, unknown> = {}) => tr(stationLang(
 const sayCode = (key: string, args: Record<string, NoticeArg> = {}) => code(`station.move.sched.${key}`, args);
 
 function select(all: Planned[], sel: Selection): Planned[] {
-  if (sel.all === true) return all.filter((x) => sel.module === undefined || x.module === sel.module);
+  if (sel.all === true) {
+    const skip = sel.module === undefined && sel.skipModules !== undefined && sel.skipModules.length > 0 ? new Set(sel.skipModules) : null;
+    return all.filter((x) => (sel.module === undefined || x.module === sel.module) && (skip === null || !skip.has(x.module)));
+  }
   if (sel.module === undefined) return [];
   return all.filter((x) => x.module === sel.module && (sel.item === undefined || x.id === sel.item));
 }

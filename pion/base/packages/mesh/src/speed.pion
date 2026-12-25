@@ -9,6 +9,8 @@ pub let net_day_key : String = "net-day"
 pub let tally_every_ms : Int = 60000
 pub let speed_key : String = "relay-speed"
 pub let speed_min_bytes : Int = 524288
+pub let speed_slow_min_ms : Int = 3000
+pub let speed_slow_min_bytes : Int = 16384
 pub let typical_bytes : Int = 262144
 pub let speed_kept_ms : Int = 21600000
 let speed_slow_kept_ms : Int64 = 900000L
@@ -212,10 +214,18 @@ pub fn Mesh::speed(self : Mesh, peer : String, relay : String) -> Option[Double]
 }
 
 pub fn Mesh::note_speed(self : Mesh, peer : String, relay : String, bytes : Int, ms : Int) -> Unit {
-  if bytes < speed_min_bytes || ms <= 0 {
+  self.note_speed_sample(peer, relay, bytes, ms, false)
+}
+
+fn Mesh::note_speed_sample(self : Mesh, peer : String, relay : String, bytes : Int, ms : Int, finished : Bool) -> Unit {
+  if bytes <= 0 || ms <= 0 {
     return
   }
   let bps = bytes.to_double() / ms.to_double() * 1000.0
+  let slow_sample = ms >= speed_slow_min_ms && bps < bulk_slow_bps && (finished || bytes >= speed_slow_min_bytes)
+  if bytes < speed_min_bytes && !slow_sample {
+    return
+  }
   let now_fn = self.clock.now_ms
   let now = now_fn()
   self.say_speed(peer, relay, bytes, ms, now)
@@ -230,7 +240,8 @@ pub fn Mesh::note_speed(self : Mesh, peer : String, relay : String, bytes : Int,
   }
   match of.get(key) {
     Some(was) =>
-    if now - was.at < speed_fresh_ms.to_int64() && was.bps >= bps {
+    // Keep a recent fast estimate against minor dips, but always record a collapse below `bulk_slow_bps`.
+    if now - was.at < speed_fresh_ms.to_int64() && was.bps >= bps && bps >= bulk_slow_bps {
       return
     }
     None => ()
@@ -240,30 +251,14 @@ pub fn Mesh::note_speed(self : Mesh, peer : String, relay : String, bytes : Int,
     Some(prev) => bps < prev
   }
   of.set(key, Speed::{ bps: bps, at: now })
-  let ids = self.speeds.keys()
-  for i in 0..<ids.length() {
-    let id = ids[i]
-    match self.speeds.get(id) {
-      Some(relays) => {
-        let rks = relays.keys()
-        for j in 0..<rks.length() {
-          let r = rks[j]
-          match relays.get(r) {
-            Some(s) =>
-            if now - s.at >= speed_ttl(s.bps) {
-              relays.remove(r)
-            }
-            None => ()
-          }
-        }
-        if relays.length() == 0 {
-          self.speeds.remove(id)
-        }
-      }
-      None => ()
-    }
+  let exp = now + speed_ttl(bps)
+  if self.next_speed_expiry == 0L || exp < self.next_speed_expiry {
+    self.next_speed_expiry = exp
   }
-  self.keep(self.speeds_key, fn() -> Bytes { speeds_bytes(self.speeds) })
+  if now >= self.next_speed_expiry {
+    self.sweep_speeds(now)
+  }
+  self.keep_speeds()
   if !slower {
     return
   }
@@ -289,24 +284,107 @@ pub fn Mesh::note_speed(self : Mesh, peer : String, relay : String, bytes : Int,
   }
 }
 
+/// Lets go of every speed expired by `now`, and finds when the soonest of those left expires.
+fn Mesh::sweep_speeds(self : Mesh, now : Int64) -> Unit {
+  let mut soonest = 0L
+  let ids = self.speeds.keys()
+  for i in 0..<ids.length() {
+    let id = ids[i]
+    match self.speeds.get(id) {
+      Some(relays) => {
+        let rks = relays.keys()
+        for j in 0..<rks.length() {
+          let r = rks[j]
+          match relays.get(r) {
+            Some(s) => {
+              let exp = s.at + speed_ttl(s.bps)
+              if now >= exp {
+                relays.remove(r)
+              } else if soonest == 0L || exp < soonest {
+                soonest = exp
+              }
+            }
+            None => ()
+          }
+        }
+        if relays.length() == 0 {
+          self.speeds.remove(id)
+        }
+      }
+      None => ()
+    }
+  }
+  self.next_speed_expiry = soonest
+}
+
+/// Writes `speeds` as they are when the write begins: one asked while one is under way only marks them changed, and
+/// that write is followed by one more, so a burst of speeds costs two writes at most and the last one written is the
+/// latest. Writes keep `keeping`'s turn with every other kept value.
+fn Mesh::keep_speeds(self : Mesh) -> Unit {
+  if self.speeds_saving {
+    self.speeds_dirty = true
+    return
+  }
+  self.speeds_saving = true
+  let _ = self.fibers.fork_named("mesh speeds kept", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.keep_speeds_step(fk)
+  })
+}
+
+// (one write a call, each handing on to the next while the speeds changed; a write let go of, as the mesh closes,
+// leaves the next `keep_speeds` to begin again)
+fn Mesh::keep_speeds_step(self : Mesh, fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+  self.keeping.with_permit_k(
+    fn(pk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      self.speeds_dirty = false
+      let bytes = speeds_bytes(self.speeds)
+      let set_fn = self.store.set_k
+      set_fn(self.speeds_key, bytes, fn(ex : effect::Exit[Unit]) -> Unit {
+        match ex {
+          effect::Exit::Interrupted => pk(effect::Exit::Interrupted)
+          _ => pk(effect::Exit::Succeeded(()))
+        }
+      })
+    },
+    fn(ex : effect::Exit[Unit]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(_) =>
+        if self.speeds_dirty {
+          self.keep_speeds_step(fk)
+        } else {
+          self.speeds_saving = false
+          fk(ex)
+        }
+        _ => {
+          self.speeds_saving = false
+          fk(ex)
+        }
+      }
+    },
+  )
+}
+
 fn Mesh::forget_speeds(self : Mesh) -> Unit {
   if self.speeds.length() == 0 {
     return
   }
   self.speeds.clear()
-  self.keep(self.speeds_key, fn() -> Bytes { speeds_bytes(self.speeds) })
+  self.next_speed_expiry = 0L
+  self.keep_speeds()
 }
 
 struct TimedState {
   mut first : Option[Int64]
+  mut first_bytes : Int
   mut from : Int
   mut own : Int
   mut told : Bool
+  mut slow_told : Bool
 }
 
 pub fn Mesh::timed(self : Mesh, peer : String, relay : String, reply : Reply) -> Reply {
   let key = peer + " " + relay_key(relay)
-  let st = TimedState::{ first: None, from: 0, own: 0, told: false }
+  let st = TimedState::{ first: None, first_bytes: 0, from: 0, own: 0, told: false, slow_told: false }
   reply.on_piece = Some(fn(chunk : Option[Bytes]) -> Unit {
     let now = self.sh.rt.now()
     let length = match chunk {
@@ -323,13 +401,24 @@ pub fn Mesh::timed(self : Mesh, peer : String, relay : String, reply : Reply) ->
       None =>
       if chunk.is_some() {
         st.first = Some(now)
+        st.first_bytes = length
         st.from = came
       }
       Some(at) => {
         st.own += length
+        let elapsed = (now - at).to_int()
+        let came_since = came - st.from
         if st.own >= speed_min_bytes && (chunk.is_none() || !st.told) {
           st.told = true
-          self.note_speed(peer, relay, came - st.from, (now - at).to_int())
+          self.note_speed(peer, relay, came_since, elapsed)
+        } else if !st.told && !st.slow_told && elapsed >= speed_slow_min_ms {
+          let finished = chunk.is_none()
+          let measured = if came_since > 0 { came_since } else { st.first_bytes }
+          let enough = if finished { measured > 0 } else { came_since >= speed_slow_min_bytes }
+          if enough && measured.to_double() / elapsed.to_double() * 1000.0 < bulk_slow_bps {
+            st.slow_told = true
+            self.note_speed_sample(peer, relay, measured, elapsed, finished)
+          }
         }
       }
     }

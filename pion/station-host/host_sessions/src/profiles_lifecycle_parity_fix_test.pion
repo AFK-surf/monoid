@@ -1,0 +1,808 @@
+// Regression tests for Pion cutover parity batch B5:
+// - F-27: pausing a borrowed profile via `PUT /profiles/:id` retires its warm runners & Codex app-servers
+//   without running local check/recheck.
+// - F-28: `after_sign_in_for` and API key updates (`PUT /profiles/:id` access change) trigger
+//   `profile_login_changed` to restart idle warm runners, invalidate busy warm runner signatures,
+//   and drain warm Codex app-servers.
+// - F-29: confirmed quota reset (`apply_quota_reset_done` with 2xx + `notify_share=true`) wakes
+//   rate-limit waiting sessions in `owner.waiting` without touching non-rate-limit waits.
+// - F-16: `profiles_view` / `share_view` outputs real `share.reachable` from `host_upkeep`
+//   `unreachable:<host>` state instead of hardcoding `true`.
+// - F-24: Codex quota query prefers warm app-server `account/rateLimits/read` and falls back
+//   to `wham/usage` when no warm app-server is running or the RPC fails.
+
+import "base_codec"
+import "host_connects"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+fn b5_make_warm(rt : station_drivers::RuntimeKind, skey : String, idle_at : Int64) -> (WarmRunner, host_runtime::CancelToken) {
+  let wbox_res : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(4)
+  let wbox = match wbox_res { Ok(m) => m; Err(e) => panic(e) }
+  let wstop = host_runtime::CancelToken::new()
+  let r = WarmRunner::{
+    id: station_drivers::runner_id(rt, skey),
+    stamp: "b5-st-" + skey,
+    signature: "sig-initial-" + skey,
+    box: wbox,
+    stop: wstop,
+    leave: host_runtime::CancelToken::new(),
+    joined: Channel::new(1),
+    told: Channel::new(1),
+    idle_at: idle_at,
+    holding_background: false,
+    no_local_tools: false,
+    lease: None,
+  }
+  (r, wstop)
+}
+
+fn b5_insert_session(db : sql_db::Db, key : String, runtime : String, profile : String, pinned : Int, ws : String) -> Unit {
+  debug_assert(db.run(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES(?1,'ember',?1,?2,?3,?4,'m-1','/tmp/b5',?5,1,1,?6)",
+    [base_codec::json_str(key), base_codec::json_str(runtime), base_codec::json_str(profile), base_codec::json_int(pinned), base_codec::json_str("tok-" + key), base_codec::json_str(ws)],
+  ).is_ok(), "insert session " + key)
+}
+
+fn b5_insert_turn(db : sql_db::Db, id : String, session_key : String, outcome : String, detail : String, declared : Option[String], wait_secs : Option[Int64], ended_at~ : Int64 = 2000L) -> Unit {
+  let decl_j = match declared { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+  let ws_j = match wait_secs { Some(n) => sql_db::int64_to_json(n); None => base_codec::json_null() }
+  debug_assert(db.run(
+    "INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,detail,declared,wait_seconds) VALUES(?1,?2,1,'message',?7,?8,?3,?4,?5,?6)",
+    [base_codec::json_str(id), base_codec::json_str(session_key), base_codec::json_str(outcome), base_codec::json_str(detail), decl_j, ws_j, sql_db::int64_to_json(ended_at - 100L), sql_db::int64_to_json(ended_at)],
+  ).is_ok(), "insert turn " + id)
+}
+
+fn b5_open_db() -> (station_store::Store, sql_db::Db) {
+  let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  (store, store.db)
+}
+
+fn b5_overview_stub() -> () -> OverviewBuild {
+  fn() -> OverviewBuild {
+    OverviewBuild::Ready(base_codec::json_obj([]))
+  }
+}
+
+test "B5 F-27: pausing a borrowed profile retires its warm runner and Codex account without running local check" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("b5-f27-borrow-pause")
+  let cfg = "{\"profiles\":[" +
+  "{\"id\":\"p-borrow\",\"name\":\"Shared Agy\",\"runtime\":\"agy\",\"home\":\"homes/p-borrow\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-b\",\"borrowed\":true,\"host\":\"st-host\"}}," +
+  "{\"id\":\"p-borrow-cx\",\"name\":\"Shared Codex\",\"runtime\":\"codex\",\"home\":\"homes/p-borrow-cx\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-cx\",\"borrowed\":true,\"host\":\"st-host\"}}" +
+  "]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "write config")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"st-local\",\"workspace\":\"ws-1\"}".to_bytes(), 384), "write cloud")
+  let (store, db) = b5_open_db()
+  let door = nac_door(dir)
+  let owner = wt_test_owner(dir)
+
+  b5_insert_session(db, "s-b-agy", "agy", "p-borrow", 0, "ws-1")
+  let (warm_r, warm_stop) = b5_make_warm(station_drivers::RuntimeKind::Agy, "s-b-agy", 500L)
+  owner.warm.set("s-b-agy", warm_r)
+
+  let cbox_res : Result[host_runtime::Mailbox[CodexTurn], String] = host_runtime::Mailbox::new(4)
+  let cbox = match cbox_res { Ok(m) => m; Err(e) => panic(e) }
+  let cstop = host_runtime::CancelToken::new()
+  owner.accounts.set("p-borrow-cx", AccountRunner::new(cbox, cstop, Channel::new(2), id="codex-p-borrow-cx", slot=1))
+
+  // Pause borrowed agy profile -> must retire warm runner, and must NOT enqueue local CheckAny.
+  let ask1 = ar_ask("PUT", "/profiles/p-borrow", "{\"enabled\":false}", "admin")
+  let res1 = door.edit_profile(w, db, owner, "p-borrow", ask1, b5_overview_stub())
+  debug_assert(res1.is_none(), "borrowed pause answered via overview")
+  debug_assert(host_runtime::cancelled(warm_stop), "F-27: pausing borrowed profile must cancel its warm runner")
+  debug_assert(!host_runtime::cancelled(cstop), "unrelated borrowed Codex account stays alive")
+  debug_assert(door.tokens.checks.get("p-borrow").is_none(), "F-27: pausing borrowed profile must skip local check/recheck")
+
+  // Pause borrowed codex profile -> must cancel its Codex AccountRunner.
+  let ask2 = ar_ask("PUT", "/profiles/p-borrow-cx", "{\"enabled\":false}", "admin")
+  let res2 = door.edit_profile(w, db, owner, "p-borrow-cx", ask2, b5_overview_stub())
+  debug_assert(res2.is_none(), "borrowed codex pause answered via overview")
+  debug_assert(host_runtime::cancelled(cstop), "F-27: pausing borrowed Codex profile must cancel its AccountRunner")
+  store.close()
+}
+
+test "B5 F-28: after_sign_in_for and API key update trigger profile_login_changed on warm runners and Codex accounts" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("b5-f28-login-changed")
+  let cfg = "{\"profiles\":[" +
+  "{\"id\":\"p-agy\",\"name\":\"Agy\",\"runtime\":\"agy\",\"home\":\"homes/p-agy\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p-key\",\"name\":\"Claude Key\",\"runtime\":\"claude\",\"home\":\"homes/p-key\",\"enabled\":true,\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk-ant-old\"}}," +
+  "{\"id\":\"p-cx\",\"name\":\"Codex\",\"runtime\":\"codex\",\"home\":\"homes/p-cx\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p-cc-sub\",\"name\":\"Claude Sub\",\"runtime\":\"claude\",\"home\":\"homes/p-cc-sub\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p-cc-default\",\"name\":\"Claude Default\",\"home\":\"homes/p-cc-default\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"}}" +
+  "]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "write config")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"st-local\",\"workspace\":\"ws-1\"}".to_bytes(), 384), "write cloud")
+  let (store, db) = b5_open_db()
+  let door = nac_door(dir)
+  let owner = wt_test_owner(dir)
+
+  // 1) after_sign_in_for on p-agy: idle warm runner cancelled, busy warm runner signature cleared, unrelated untouched.
+  b5_insert_session(db, "s-agy-idle", "agy", "p-agy", 0, "ws-1")
+  b5_insert_session(db, "s-agy-busy", "agy", "p-agy", 0, "ws-1")
+  b5_insert_session(db, "s-key-other", "claude", "p-key", 0, "ws-1")
+  let (r_idle, stop_idle) = b5_make_warm(station_drivers::RuntimeKind::Agy, "s-agy-idle", 1000L)
+  let (r_busy, stop_busy) = b5_make_warm(station_drivers::RuntimeKind::Agy, "s-agy-busy", -1L)
+  let (r_other, stop_other) = b5_make_warm(station_drivers::RuntimeKind::Claude, "s-key-other", 1000L)
+  owner.warm.set("s-agy-idle", r_idle)
+  owner.warm.set("s-agy-busy", r_busy)
+  owner.warm.set("s-key-other", r_other)
+
+  let prof_agy = match config_profile(w, dir, "p-agy") { Some(p) => p; None => panic("missing p-agy") }
+  door.after_sign_in_for("p-agy", Some(prof_agy), db=Some(db), owner=Some(owner))
+  debug_assert(host_runtime::cancelled(stop_idle), "F-28: after_sign_in_for must cancel idle warm runner on p-agy")
+  debug_assert(!host_runtime::cancelled(stop_busy), "F-28: busy warm runner must not be aborted mid-turn")
+  debug_assert(owner.warm["s-agy-busy"].signature == "", "F-28: busy warm runner signature must be cleared for post-turn restart")
+  debug_assert(!host_runtime::cancelled(stop_other), "F-28: unrelated profile warm runner must stay untouched")
+
+  // 2) after_sign_in_for on Codex profile drains warm AccountRunner.
+  let cbox_res : Result[host_runtime::Mailbox[CodexTurn], String] = host_runtime::Mailbox::new(4)
+  let cbox = match cbox_res { Ok(m) => m; Err(e) => panic(e) }
+  let cstop = host_runtime::CancelToken::new()
+  let acct = AccountRunner::new(cbox, cstop, Channel::new(2), id="codex-p-cx", slot=2)
+  owner.accounts.set("p-cx", acct)
+  let prof_cx = match config_profile(w, dir, "p-cx") { Some(p) => p; None => panic("missing p-cx") }
+  door.after_sign_in_for("p-cx", Some(prof_cx), db=Some(db), owner=Some(owner))
+  debug_assert(acct.draining.load() != 0, "F-28: Codex sign-in must drain warm AccountRunner")
+  debug_assert(!owner.accounts.contains("p-cx"), "F-28: drained Codex AccountRunner moved off active profile key")
+
+  // 3) Metadata-only PUT /profiles/p-key does NOT cancel warm runner; API key update DOES cancel it.
+  let ask_meta = ar_ask("PUT", "/profiles/p-key", "{\"name\":\"Claude Key Renamed\"}", "admin")
+  debug_assert(door.edit_profile(w, db, owner, "p-key", ask_meta, b5_overview_stub()).is_none(), "meta edit ok")
+  debug_assert(!host_runtime::cancelled(stop_other), "F-28: metadata-only edit must not restart warm runner")
+
+  let ask_key = ar_ask("PUT", "/profiles/p-key", "{\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk-ant-new\"}}", "admin")
+  debug_assert(door.edit_profile(w, db, owner, "p-key", ask_key, b5_overview_stub()).is_none(), "key edit ok")
+  debug_assert(host_runtime::cancelled(stop_other), "F-28: API key update must cancel idle warm runner")
+
+  // 4) tick_logins (staged Agy token completion) triggers signed_in_here -> profile_login_changed.
+  b5_insert_session(db, "s-agy-tick", "agy", "p-agy", 0, "ws-1")
+  let (r_tick, stop_tick) = b5_make_warm(station_drivers::RuntimeKind::Agy, "s-agy-tick", 1000L)
+  owner.warm.set("s-agy-tick", r_tick)
+  let logins = open_profile_logins(dir)
+  let astage = dir + "/run/agy-login/p-agy-1"
+  debug_assert(station_sys::mkdir_p(astage + "/.gemini/antigravity-cli"), "mkdir agy stage")
+  let ast = AgyLoginSteps::new(true, astage)
+  ast.after = Some("")
+  ast.project = Some("proj-b5")
+  let tok_json = "{\"token\":{\"access_token\":\"agy-tok-b5\"},\"auth_method\":\"enterprise\",\"project_id\":\"proj-b5\",\"id_token_email\":\"lin@example.com\"}"
+  debug_assert(station_sys::write_file_mode(agy_stage_token_path(astage), tok_json.to_bytes(), 384, false), "write staged agy token")
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let ap = ProfileLogin::{
+    id: "p-agy",
+    runtime: "agy",
+    service: "",
+    home: dir + "/homes/p-agy",
+    fresh: false,
+    workspace: "ws-1",
+    state: "verifying",
+    url: None,
+    user_code: None,
+    error: None,
+    callback_error: None,
+    cli_missing: false,
+    started_at: 1000L,
+    expires_at: 61000L,
+    created: None,
+    create_error: None,
+    child: None,
+    event_id: PROFILE_LOGIN_EVENTS + 11L,
+    out_eof: false,
+    err_eof: false,
+    exited: false,
+    exit_code: None,
+    raw_output: "",
+    output: "",
+    opened: "",
+    page: host_connects::LoginPageLife::new(),
+    browser: false,
+    screen: None,
+    kiro: None,
+    agy: Some(ast),
+    words: words,
+    plan: "",
+  }
+  logins.pending.set(ap.id, ap)
+  debug_assert(door.tick_logins(w, logins, 1500L, db=Some(db), owner=Some(owner)), "F-28: tick_logins settles staged agy login")
+  debug_assert(host_runtime::cancelled(stop_tick), "F-28: tick_logins must trigger profile_login_changed and cancel idle warm runner")
+
+  // 5) Claude subscription sign-in (explicit runtime or omitted default) must NOT restart warm runner,
+  //    preserving in-place oauth_token_refresh.
+  b5_insert_session(db, "s-cc-sub", "claude", "p-cc-sub", 0, "ws-1")
+  b5_insert_session(db, "s-cc-def", "claude", "p-cc-default", 0, "ws-1")
+  let (r_cc_sub, stop_cc_sub) = b5_make_warm(station_drivers::RuntimeKind::Claude, "s-cc-sub", 1000L)
+  let (r_cc_def, stop_cc_def) = b5_make_warm(station_drivers::RuntimeKind::Claude, "s-cc-def", 1000L)
+  owner.warm.set("s-cc-sub", r_cc_sub)
+  owner.warm.set("s-cc-def", r_cc_def)
+  let prof_cc_sub = match config_profile(w, dir, "p-cc-sub") { Some(p) => p; None => panic("missing p-cc-sub") }
+  let prof_cc_def = match config_profile(w, dir, "p-cc-default") { Some(p) => p; None => panic("missing p-cc-default") }
+  door.after_sign_in_for("p-cc-sub", Some(prof_cc_sub), db=Some(db), owner=Some(owner))
+  debug_assert(!host_runtime::cancelled(stop_cc_sub), "F-28: Claude subscription sign-in must not cancel idle warm runner")
+  debug_assert(owner.warm["s-cc-sub"].signature != "", "F-28: Claude subscription sign-in must keep warm runner signature")
+  door.after_sign_in_for("p-cc-default", Some(prof_cc_def), db=Some(db), owner=Some(owner))
+  debug_assert(!host_runtime::cancelled(stop_cc_def), "F-28: default-runtime Claude subscription sign-in must not cancel idle warm runner")
+  debug_assert(owner.warm["s-cc-def"].signature != "", "F-28: default-runtime Claude subscription sign-in must keep warm runner signature")
+  store.close()
+}
+
+test "B5 F-29: apply_quota_reset_done resumes just-failed pinned Codex session, schedules cap_queue head, and enforces goesOnWith scope" (w : World) {
+  station_sys::set_world(w)
+  let base_dir = scratch("b5-f29-real-e2e")
+  let home_cx = base_dir + "/homes/cx1"
+  let home_cc1 = base_dir + "/homes/cc1"
+  let home_cc_alias = base_dir + "/homes/cc-alias"
+  let home_agy = base_dir + "/homes/agy1"
+  debug_assert(station_sys::mkdir_p(home_cx) && station_sys::mkdir_p(home_cc1) && station_sys::mkdir_p(home_cc_alias) && station_sys::mkdir_p(home_agy), "mkdir homes")
+  let cfg = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"cx1\",\"name\":\"Codex 1\",\"runtime\":\"codex\",\"runtimes\":[\"codex\"],\"home\":\"" + home_cx + "\",\"enabled\":true,\"models\":[\"gpt-5\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"cc1\",\"name\":\"CC 1\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_cc1 + "\",\"enabled\":true,\"models\":[\"claude-opus-5-5\"],\"withheld\":[\"ws-blocked\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"cc-alias\",\"name\":\"CC Alias\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_cc_alias + "\",\"enabled\":true,\"models\":[\"claude-opus-5-5\"],\"withheld\":[\"ws-blocked\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"agy1\",\"name\":\"Agy 1\",\"runtime\":\"agy\",\"runtimes\":[\"agy\"],\"home\":\"" + home_agy + "\",\"enabled\":true,\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"}}" +
+  "]}"
+  let (dir, engine, db) = rpf_station("b5-f29", cfg)
+  let door = nac_door(dir)
+  let launches : Channel[ActorRunnerRequest] = Channel::new(16)
+  let launched : Channel[String] = Channel::new(16)
+  let base_owner = wt_test_owner(dir)
+  let owner = TurnOwner::{ ..base_owner, port: 39998, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches), suppress_host_daemons: false }) }
+  let now_wall = owner.wall_ms(w)
+  let now_mono = owner.mono_ms()
+  let far_due = now_mono + 300_000L
+
+  // 1) P1-1: Just-failed pinned Codex session (ended_at = now_wall - 1000L, well inside 300s backoff)
+  //    must actually resume through `fire_due_waiting` after confirmed reset instead of re-arming 300s.
+  let cx_work = dir + "/sessions/s-cx-pin"
+  debug_assert(station_sys::mkdir_p(cx_work), "cx workdir")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES('s-cx-pin','ember','s-cx-pin','codex','cx1',1,'gpt-5',?1,'tok-cx',1,1,'W1')", [base_codec::json_str(cx_work)]).is_ok(), "insert s-cx-pin")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(10,'chat','CHAT','s-cx-pin.1','s-cx-pin',1)", []).is_ok(), "insert thread 10")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(10,'s-cx-pin','ember',1)", []).is_ok(), "insert ts 10")
+  debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(10,1,'message','10.1','person','lin@example.com','go',1)", []).is_ok(), "insert entry 10")
+  b5_insert_turn(db, "t-cx-1", "s-cx-pin", "failed", "rate_limit: 5h", None, None, ended_at=now_wall - 1000L)
+  owner.waiting.set("s-cx-pin", WaitingTimer::{ due_mono_ms: far_due, seconds: 300L })
+  owner.failover.refill_failures.set("s-cx-pin", 2)
+  owner.failover.mark_spent("cx1", false, now_wall)
+
+  // Unconfirmed reset (notify_share=false) must NOT wake s-cx-pin.
+  let _ = door.apply_quota_reset_done(Some(w), db, owner, 0L, "cx1", "k-0", 200, "{\"outcome\":\"alreadyRedeemed\"}", "", false)
+  debug_assert(owner.waiting["s-cx-pin"].due_mono_ms == far_due, "F-29: unconfirmed reset must not wake rate-limit wait")
+
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches, launched)
+    let ok_q = "{\"state\":\"ok\",\"windows\":[{\"label\":\"5 小时\",\"usedPercent\":0}],\"checkedAt\":" + now_wall.to_string() + "}"
+    let _ = door.apply_quota_reset_done(Some(w), db, owner, 0L, "cx1", "k-1", 200, "{\"outcome\":\"reset\"}", ok_q, true)
+    let after_cx = owner.mono_ms()
+    debug_assert(owner.waiting["s-cx-pin"].due_mono_ms <= after_cx && owner.waiting["s-cx-pin"].due_mono_ms < far_due, "P1-1: confirmed reset sets timer due now")
+    debug_assert(!owner.failover.refill_failures.contains("s-cx-pin"), "P1-1: confirmed reset clears refill_failures")
+    fire_due_waiting(w, s, engine, db, owner, after_cx)
+    let got_cx = bpr_launched(launched)
+    debug_assert(got_cx.length() == 1 && got_cx[0].starts_with("s-cx-pin:codex:"), "P1-1: just-failed pinned Codex session must actually resume via fire_due_waiting, got " + got_cx.join(","))
+    debug_assert(!owner.waiting.contains("s-cx-pin"), "P1-1: resumed session must not re-arm 300s wait")
+
+    // 2) P1-2: Empty owner.waiting + non-empty cap_queue -> confirmed reset sets cap_redeliver_pending
+    //    and fire_due_waiting dispatches deliver_pending -> cap_order_batches so head of cap_queue launches.
+    let _ = owner.active.remove("s-cx-pin")
+    rpf_insert_session(db, dir, "s-cap-head", 11L, "cc1", 1)
+    debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(11,1,'s-cap-head')", []).is_ok(), "insert pending delivery for s-cap-head")
+    b5_insert_turn(db, "t-cap-1", "s-cap-head", "failed", "other: session_cap", None, None, ended_at=now_wall - 500L)
+    let _ = owner.failover.cap_queue.enqueue("s-cap-head", CapPausedInfo::{
+      queued_auto: None,
+      profile_id: "cc1",
+      profile_name: "CC 1",
+      active: 1,
+      cap: 1,
+      protection: false,
+      newest: "hi",
+      turn: "cap:s-cap-head:1",
+      offered: false,
+      choice: None,
+      switch_wanted: None,
+    })
+    debug_assert(owner.waiting.length() == 0, "P1-2: owner.waiting is empty before reset")
+    let _ = door.apply_quota_reset_done(Some(w), db, owner, 0L, "cc1", "k-cap", 200, "{\"outcome\":\"reset\"}", ok_q, true)
+    debug_assert(owner.failover.cap_redeliver_pending, "P1-2: confirmed reset marks cap_redeliver_pending")
+    fire_due_waiting(w, s, engine, db, owner, owner.mono_ms())
+    debug_assert(!owner.failover.cap_redeliver_pending, "P1-2: fire_due_waiting consumes cap_redeliver_pending")
+    let got_cap = bpr_launched(launched)
+    debug_assert(got_cap.length() == 1 && got_cap[0].starts_with("s-cap-head:claude:"), "P1-2: cap_queue head must be scheduled and launched via deliver_pending, got " + got_cap.join(","))
+    launches.close()
+  })
+
+  // 3) P1-3: goesOnWith scope — cross-runtime takeover, account-key alias, disallowed workspace, incompatible model.
+  fo_set_status(db, "cc1", "{\"state\":\"ok\",\"account\":\"acct-shared\",\"checkedAt\":1800000000000,\"models\":[\"claude-opus-5-5\"]}", "{}")
+  fo_set_status(db, "cc-alias", "{\"state\":\"ok\",\"account\":\"acct-shared\",\"checkedAt\":1800000000000,\"models\":[\"claude-opus-5-5\"]}", "{}")
+  fo_set_status(db, "agy1", "{\"state\":\"ok\",\"account\":\"acct-agy\",\"checkedAt\":1800000000000,\"models\":[\"claude-opus-5-5\"]}", "{}")
+
+  // Alias pinned session (on cc-alias, same account key as cc1) -> MUST wake on cc1 reset.
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES('s-alias','ember','s-alias','claude','cc-alias',1,'claude-opus-5-5','/tmp/b5','t-a',1,1,'W1')", []).is_ok(), "insert s-alias")
+  b5_insert_turn(db, "t-a", "s-alias", "failed", "rate_limit: 5h", None, None, ended_at=now_wall - 1000L)
+  owner.waiting.set("s-alias", WaitingTimer::{ due_mono_ms: far_due, seconds: 300L })
+
+  // Disallowed workspace session (ws='ws-blocked', withheld from cc1) -> must NOT wake or clear backoff on cc1 reset.
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES('s-ws-bad','ember','s-ws-bad','claude','cx1',0,'claude-opus-5-5','/tmp/b5','t-w',1,1,'ws-blocked')", []).is_ok(), "insert s-ws-bad")
+  b5_insert_turn(db, "t-w", "s-ws-bad", "failed", "rate_limit: 5h", None, None, ended_at=now_wall - 1000L)
+  owner.waiting.set("s-ws-bad", WaitingTimer::{ due_mono_ms: far_due, seconds: 300L })
+  owner.failover.refill_failures.set("s-ws-bad", 4)
+
+  // Incompatible model session (model='gpt-5', cc1 only serves claude-opus-5-5) -> must NOT wake on cc1 reset.
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES('s-mod-bad','ember','s-mod-bad','claude','cx1',0,'gpt-5','/tmp/b5','t-m',1,1,'W1')", []).is_ok(), "insert s-mod-bad")
+  b5_insert_turn(db, "t-m", "s-mod-bad", "failed", "rate_limit: 5h", None, None, ended_at=now_wall - 1000L)
+  owner.waiting.set("s-mod-bad", WaitingTimer::{ due_mono_ms: far_due, seconds: 300L })
+
+  // Normal completed waiting turn -> must NOT wake.
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES('s-norm','ember','s-norm','claude','cc1',1,'claude-opus-5-5','/tmp/b5','t-n',1,1,'W1')", []).is_ok(), "insert s-norm")
+  b5_insert_turn(db, "t-n", "s-norm", "completed", "", Some("waiting"), Some(300L), ended_at=now_wall - 1000L)
+  owner.waiting.set("s-norm", WaitingTimer::{ due_mono_ms: far_due, seconds: 300L })
+
+  let ok_q2 = "{\"state\":\"ok\",\"windows\":[{\"label\":\"5 小时\",\"usedPercent\":0}],\"checkedAt\":" + now_wall.to_string() + "}"
+  let _ = door.apply_quota_reset_done(Some(w), db, owner, 0L, "cc1", "k-scope", 200, "{\"outcome\":\"reset\"}", ok_q2, true)
+  let after_scope = owner.mono_ms()
+  debug_assert(owner.waiting["s-alias"].due_mono_ms <= after_scope && owner.waiting["s-alias"].due_mono_ms < far_due, "P1-3: account-key alias session must wake on cc1 reset")
+  debug_assert(owner.waiting["s-ws-bad"].due_mono_ms == far_due && owner.failover.refill_failures.get("s-ws-bad") == Some(4), "P1-3: disallowed workspace session must NOT wake or clear backoff")
+  debug_assert(owner.waiting["s-mod-bad"].due_mono_ms == far_due, "P1-3: incompatible model session must NOT wake")
+  debug_assert(owner.waiting["s-norm"].due_mono_ms == far_due, "P1-3: normal waiting turn must NOT wake")
+
+  // Cross-runtime takeover: unpinned claude session with model='claude-opus-5-5' MUST wake when agy1 (serving claude-opus-5-5) resets,
+  // while an `ultrafast` claude session MUST NOT wake cross-runtime (Node accounts.ts:1534).
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES('s-xrt','ember','s-xrt','claude','cc1',0,'claude-opus-5-5','/tmp/b5','t-x',1,1,'W1')", []).is_ok(), "insert s-xrt")
+  b5_insert_turn(db, "t-x", "s-xrt", "failed", "rate_limit: 5h", None, None, ended_at=now_wall - 1000L)
+  owner.waiting.set("s-xrt", WaitingTimer::{ due_mono_ms: far_due, seconds: 300L })
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws,speed) VALUES('s-xrt-uf','ember','s-xrt-uf','claude','cc1',0,'claude-opus-5-5','/tmp/b5','t-xu',1,1,'W1','ultrafast')", []).is_ok(), "insert s-xrt-uf")
+  b5_insert_turn(db, "t-xu", "s-xrt-uf", "failed", "rate_limit: 5h", None, None, ended_at=now_wall - 1000L)
+  owner.waiting.set("s-xrt-uf", WaitingTimer::{ due_mono_ms: far_due, seconds: 300L })
+  let _ = door.apply_quota_reset_done(Some(w), db, owner, 0L, "agy1", "k-xrt", 200, "{\"outcome\":\"reset\"}", ok_q2, true)
+  let after_xrt = owner.mono_ms()
+  debug_assert(owner.waiting["s-xrt"].due_mono_ms <= after_xrt && owner.waiting["s-xrt"].due_mono_ms < far_due, "P1-3: cross-runtime eligible session must wake when agy1 resets")
+  debug_assert(owner.waiting["s-xrt-uf"].due_mono_ms == far_due, "P2-1: ultrafast session must NOT wake cross-runtime")
+
+  // 3b) P1-2 (Wave 2): Codex profile without `check.account` in SQLite resolves canonical account key from auth.json
+  //     and clears spent even when owner.waiting is empty (e.g. cap_queue-only scenario).
+  let home_cx_auth = dir + "/homes/cx-auth"
+  debug_assert(station_sys::mkdir_p(home_cx_auth), "mkdir cx-auth")
+  let cx_auth_jwt = "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1c2VyLTQyIn0.sig"
+  let cx_auth_key = "[\"acct-from-codex-auth\",\"user-42\"]"
+  debug_assert(station_sys::write_file_atomic(home_cx_auth + "/auth.json", ("{\"tokens\":{\"account_id\":\"acct-from-codex-auth\",\"id_token\":\"" + cx_auth_jwt + "\"}}").to_bytes()), "write cx-auth auth.json")
+  let cfg_auth = "{\"language\":\"en\",\"profiles\":[{\"id\":\"cx-auth\",\"name\":\"Codex Auth\",\"runtime\":\"codex\",\"runtimes\":[\"codex\"],\"home\":\"" + home_cx_auth + "\",\"enabled\":true,\"models\":[\"gpt-5\"],\"access\":{\"kind\":\"subscription\"}}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_auth.to_bytes()), "write cfg_auth")
+  owner.waiting.clear()
+  owner.failover.mark_spent(cx_auth_key, false, now_wall)
+  debug_assert(owner.failover.is_spent_key(cx_auth_key, None, now_wall), "P1-2W2: cx_auth_key initially spent")
+  let _ = door.apply_quota_reset_done(Some(w), db, owner, 0L, "cx-auth", "k-auth", 200, "{\"outcome\":\"reset\"}", ok_q2, true)
+  debug_assert(!owner.failover.is_spent_key(cx_auth_key, None, now_wall), "P1-2W2: reset_allowance must clear spent via Codex auth.json account key even without check.account or waiting sessions")
+
+  // 4) P1-1 (Wave 2): Borrowed-side QuotaReset via PlacedStatus::ready(..., quota_reset=true) wakes borrowed waiting,
+  //    preserves `allowance_reset_turns` across a temporary slot-claim deferral (+500ms), and launches once when slot is granted.
+  let home_borrow = dir + "/homes/p-borrow"
+  debug_assert(station_sys::mkdir_p(home_borrow), "mkdir p-borrow")
+  let b_cfg = "{\"language\":\"en\",\"profiles\":[{\"id\":\"p-borrow\",\"name\":\"Shared CC\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_borrow + "\",\"enabled\":true,\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-b\",\"borrowed\":true,\"host\":\"st-host\"}}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", b_cfg.to_bytes()), "write borrowed config")
+  rpf_insert_session(db, dir, "s-b-rl", 12L, "p-borrow", 1)
+  b5_insert_turn(db, "t-b-1", "s-b-rl", "failed", "rate_limit: 5h", None, None, ended_at=now_wall - 1000L)
+  owner.waiting.set("s-b-rl", WaitingTimer::{ due_mono_ms: far_due, seconds: 300L })
+  owner.failover.mark_spent("p-borrow", false, now_wall)
+  owner.borrow.profile_door = Some(door)
+  debug_assert(owner.borrow.statuses.try_send(host_upkeep::PlacedStatus::ready("p-borrow", "", quota_reset=true)), "enqueue borrowed quota_reset PlacedStatus")
+  let mut borrow_wakes = 0
+  owner.borrow.drain_placed_statuses(w, db, owner=Some(owner), on_wake=fn() -> Unit { borrow_wakes += 1 })
+  let after_borrow = owner.mono_ms()
+  debug_assert(!owner.failover.is_spent_key("p-borrow", None, now_wall), "F-29: borrowed quota_reset must clear spent")
+  debug_assert(owner.waiting["s-b-rl"].due_mono_ms <= after_borrow && owner.waiting["s-b-rl"].due_mono_ms < far_due, "F-29: borrowed quota_reset must wake rate-limit waiting session")
+  debug_assert(borrow_wakes == 1, "F-29: borrowed quota_reset must invoke wake()")
+
+  // Simulate in-flight SlotClaim deferral on first fire_due_waiting, then grant slot and verify second fire_due_waiting launches once.
+  let launches2 : Channel[ActorRunnerRequest] = Channel::new(8)
+  let launched2 : Channel[String] = Channel::new(8)
+  let owner2 = TurnOwner::{ ..owner, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches2), suppress_host_daemons: false }) }
+  owner2.borrow.lent.set(lend_key("p-borrow", "W1"), Ok(home_borrow))
+  owner2.borrow.lent_at.set(lend_key("p-borrow", "W1"), now_wall)
+  owner2.borrow.slot_asking.set("s-b-rl", ("p-borrow", Channel::new(1)))
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches2, launched2)
+    fire_due_waiting(w, s, engine, db, owner2, after_borrow)
+    let got_defer = bpr_launched(launched2)
+    debug_assert(got_defer.length() == 0, "P1-1W2: slot-deferred session must not launch yet")
+    debug_assert(owner2.failover.allowance_reset_turns.get("s-b-rl") == Some("t-b-1"), "P1-1W2: allowance_reset_turns must survive slot deferral")
+    debug_assert(owner2.waiting.contains("s-b-rl"), "P1-1W2: deferred session re-armed in owner.waiting")
+    // Grant the slot and fire after the 500ms deferral -> must launch once and clear the one-shot marker.
+    let _ = owner2.borrow.slot_asking.remove("s-b-rl")
+    owner2.borrow.slot_ready.set("s-b-rl", ("p-borrow", Ok("{\"ok\":true}")))
+    fire_due_waiting(w, s, engine, db, owner2, after_borrow + 600L)
+    let got_grant = bpr_launched(launched2)
+    debug_assert(got_grant.length() == 1 && got_grant[0].starts_with("s-b-rl:claude:"), "P1-1W2: granted slot must resume once without 300s backoff, got " + got_grant.join(","))
+    debug_assert(!owner2.failover.allowance_reset_turns.contains("s-b-rl"), "P1-1W2: one-shot marker cleared after start_turn_for")
+
+    // P2-1 (Wave 3) a: deleting a session during slot-claim deferral clears `allowance_reset_turns` via `cancel_waiting`.
+    rpf_insert_session(db, dir, "s-b-del", 13L, "p-borrow", 1)
+    b5_insert_turn(db, "t-b-del", "s-b-del", "failed", "rate_limit: 5h", None, None, ended_at=now_wall - 1000L)
+    owner2.waiting.set("s-b-del", WaitingTimer::{ due_mono_ms: after_borrow + 600L, seconds: 1L })
+    owner2.failover.allowance_reset_turns.set("s-b-del", "t-b-del")
+    owner2.borrow.slot_asking.set("s-b-del", ("p-borrow", Channel::new(1)))
+    fire_due_waiting(w, s, engine, db, owner2, after_borrow + 600L)
+    debug_assert(owner2.failover.allowance_reset_turns.get("s-b-del") == Some("t-b-del"), "P2-1W3: marker preserved while deferred on slot")
+    let _ = delete_session_deferred_at(Some(w), now_wall, db, abp_jobs(dir), owner2, "s-b-del", None, None, None, CloseWaiter::Retention)
+    debug_assert(!owner2.waiting.contains("s-b-del"), "P2-1W3: delete_session clears waiting timer")
+    debug_assert(!owner2.failover.allowance_reset_turns.contains("s-b-del"), "P2-1W3: delete_session clears allowance_reset_turns via cancel_waiting")
+    let _ = owner2.borrow.slot_asking.remove("s-b-del")
+
+    // P2-1 (Wave 3) b: a new user message superseding a slot-deferred session clears `allowance_reset_turns` via `cancel_waiting`.
+    rpf_insert_session(db, dir, "s-b-msg", 14L, "p-borrow", 1)
+    b5_insert_turn(db, "t-b-msg", "s-b-msg", "failed", "rate_limit: 5h", None, None, ended_at=now_wall - 1000L)
+    owner2.waiting.set("s-b-msg", WaitingTimer::{ due_mono_ms: after_borrow + 600L, seconds: 1L })
+    owner2.failover.allowance_reset_turns.set("s-b-msg", "t-b-msg")
+    owner2.borrow.slot_asking.set("s-b-msg", ("p-borrow", Channel::new(1)))
+    fire_due_waiting(w, s, engine, db, owner2, after_borrow + 600L)
+    debug_assert(owner2.failover.allowance_reset_turns.get("s-b-msg") == Some("t-b-msg"), "P2-1W3: marker preserved while s-b-msg deferred on slot")
+    let _ = owner2.borrow.slot_asking.remove("s-b-msg")
+    owner2.borrow.slot_ready.set("s-b-msg", ("p-borrow", Ok("{\"ok\":true}")))
+    debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(14,2,'message','2.1','person','lin@example.com','new user msg',2)", []).is_ok(), "insert new message for s-b-msg")
+    debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(14,2,'s-b-msg')", []).is_ok(), "insert pending delivery for s-b-msg")
+    let _ = deliver_pending(w, s, engine, db, owner2)
+    debug_assert(!owner2.waiting.contains("s-b-msg"), "P2-1W3: new message turn clears waiting timer")
+    debug_assert(!owner2.failover.allowance_reset_turns.contains("s-b-msg"), "P2-1W3: new message turn clears allowance_reset_turns via cancel_waiting")
+    launches2.close()
+  })
+  engine.close()
+}
+
+test "B5 F-16: share_view outputs real share.reachable from host_upkeep unreachable status" {
+  let seen = host_upkeep::ShareSeen::none()
+  let state = jparse("{\"borrowed\":{\"sh-1\":{\"allow\":[\"me\"]},\"sh-pool\":{\"pool\":true,\"host\":\"pool-1\",\"poolName\":\"Pool A\"}}}")
+  let copy_down = jparse("{\"id\":\"c-down\",\"share\":{\"id\":\"sh-1\",\"borrowed\":true,\"host\":\"host-down\"}}")
+  let copy_up = jparse("{\"id\":\"c-up\",\"share\":{\"id\":\"sh-1\",\"borrowed\":true,\"host\":\"host-up\"}}")
+  let pool_down = jparse("{\"id\":\"c-pool\",\"share\":{\"id\":\"sh-pool\",\"borrowed\":true,\"host\":\"pool-1\",\"origin\":\"pool\",\"poolName\":\"Pool A\"}}")
+
+  let reachable_fn = fn(host : String) -> Bool { host != "host-down" && host != "pool-1" }
+  let v_down = share_view(copy_down, state, seen, None, host_reachable=reachable_fn)
+  let v_up = share_view(copy_up, state, seen, None, host_reachable=reachable_fn)
+  let v_pool_down = share_view(pool_down, state, seen, None, host_reachable=reachable_fn)
+
+  debug_assert(prop(v_down, "reachable") is Bool(false), "F-16: unreachable borrowed host must report reachable=false")
+  debug_assert(prop(v_up, "reachable") is Bool(true), "F-16: reachable borrowed host must report reachable=true")
+  debug_assert(prop(v_pool_down, "reachable") is Bool(false), "F-16: unreachable pool host must report reachable=false")
+}
+
+test "B5 F-24: Codex quota prefers warm app-server account/rateLimits/read and falls back to wham/usage" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("b5-f24-codex-warm-quota")
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let now = 1_800_000_000_000L
+  let profile = jparse("{\"id\":\"cx-warm\",\"runtime\":\"codex\",\"home\":\"homes/cx-warm\",\"access\":{\"kind\":\"subscription\"}}")
+  let stop = host_runtime::CancelToken::new()
+
+  // 1) Parser parity: codex_rate_limits_of parses rateLimits, credits (including blocked), resets, planType.
+  let raw_res = jparse("{\"rateLimits\":{\"planType\":\"pro\",\"primary\":{\"usedPercent\":42,\"windowDurationMins\":300,\"resetsAt\":1800003600},\"secondary\":{\"usedPercent\":15,\"windowDurationMins\":10080,\"resetsAt\":1800500000},\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"12.5\"}},\"rateLimitResetCredits\":{\"availableCount\":1,\"credits\":[{\"status\":\"available\",\"expiresAt\":1800600000}]}}")
+  let parsed = codex_rate_limits_of(raw_res, words, now)
+  debug_assert(field(parsed, "state") == "ok" && field(parsed, "plan") == "pro", "F-24: parsed state=ok and plan=pro")
+  debug_assert(match prop(parsed, "windows") { Arr(ws) => ws.length() == 2 && match prop(ws[0], "usedPercent") { Num(n, _) => n.to_int() == 42; _ => false }; _ => false }, "F-24: primary window usedPercent=42")
+  debug_assert(prop(prop(parsed, "credits"), "hasCredits") is Bool(true) && field(prop(parsed, "credits"), "balance") == "12.5", "F-24: credits parsed")
+  debug_assert(match prop(parsed, "resetCount") { Num(n, _) => n.to_int() == 1; _ => false }, "F-24: resetCount=1")
+
+  // 2) Warm app-server primary path: codex_quota_with_warm hits warm channel and returns ok without touching auth.json/wham.
+  let warm_ch : host_runtime::BoundedChan[CodexRateLimitsAsk] = host_runtime::BoundedChan::new(4)
+  let warm_draining = AtomicInt::new(0)
+  codex_rate_limits_register(dir, "cx-warm", 77, warm_ch, warm_draining)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      match warm_ch.recv_timeout(2000L) {
+        Ok(Some(ask)) => {
+          let _ = ask.reply.send(Ok("{\"rateLimits\":{\"planType\":\"plus\",\"primary\":{\"usedPercent\":23,\"windowDurationMins\":300,\"resetsAt\":1800003600}}}"))
+        }
+        _ => ()
+      }
+    })
+    let q_warm = codex_quota_with_warm(w, stop, dir, profile, dir + "/missing-auth.json", words, now)
+    debug_assert(field(q_warm, "state") == "ok" && field(q_warm, "plan") == "plus", "F-24: warm app-server path returned ok plan=plus, got " + base_codec::json_stringify(q_warm))
+    debug_assert(match prop(q_warm, "windows") { Arr(ws) => ws.length() == 1 && match prop(ws[0], "usedPercent") { Num(n, _) => n.to_int() == 23; _ => false }; _ => false }, "F-24: warm window usedPercent=23")
+  })
+
+  // 3) Fallback when warm app-server returns RPC error: falls back to wham/usage (missing auth.json -> codexLogin).
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      match warm_ch.recv_timeout(2000L) {
+        Ok(Some(ask)) => {
+          let _ = ask.reply.send(Err("rpc error"))
+        }
+        _ => ()
+      }
+    })
+    let q_err = codex_quota_with_warm(w, stop, dir, profile, dir + "/missing-auth.json", words, now)
+    debug_assert(field(q_err, "state") == "unavailable" && field(q_err, "detail") == words.tr("station.quota.codexLogin", []), "F-24: warm RPC error must fall back to wham/usage, got " + base_codec::json_stringify(q_err))
+  })
+
+  // 3b) Draining Codex runner is skipped so stale credentials are never queried.
+  warm_draining.store(1)
+  debug_assert(codex_warm_rate_limits_chan(dir, "cx-warm").is_none(), "F-24: draining runner must be skipped by codex_warm_rate_limits_chan")
+  let q_draining = codex_quota_with_warm(w, stop, dir, profile, dir + "/missing-auth.json", words, now)
+  debug_assert(field(q_draining, "state") == "unavailable" && field(q_draining, "detail") == words.tr("station.quota.codexLogin", []), "F-24: draining runner must fall back to wham/usage")
+  codex_rate_limits_unregister(dir, "cx-warm", 77)
+
+  // 3c) Full BoundedChan (simulating hung app-server after 4 unread probes) fails fast non-blocking without hanging.
+  let full_ch : host_runtime::BoundedChan[CodexRateLimitsAsk] = host_runtime::BoundedChan::new(4)
+  let full_draining = AtomicInt::new(0)
+  for _ in 0..<4 {
+    debug_assert(full_ch.try_send(CodexRateLimitsAsk::{ reply: Channel::new(1), deadline_us: clock_monotonic_us() + 60_000_000L }), "fill bounded chan slot")
+  }
+  codex_rate_limits_register(dir, "cx-warm", 79, full_ch, full_draining)
+  let full_res = codex_warm_rate_limits(stop, dir, "cx-warm", timeout_ms=2000L)
+  debug_assert(match full_res { Some(Err(msg)) => msg.contains("busy"); _ => false }, "F-24: full BoundedChan must return busy immediately without blocking")
+  let q_full = codex_quota_with_warm(w, stop, dir, profile, dir + "/missing-auth.json", words, now)
+  debug_assert(field(q_full, "state") == "unavailable" && field(q_full, "detail") == words.tr("station.quota.codexLogin", []), "F-24: full BoundedChan must fall back to wham/usage")
+  codex_rate_limits_unregister(dir, "cx-warm", 79)
+
+  // 4) Fallback when no warm app-server is registered: falls back directly to wham/usage.
+  let q_cold = codex_quota_with_warm(w, stop, dir, profile, dir + "/missing-auth.json", words, now)
+  debug_assert(field(q_cold, "state") == "unavailable" && field(q_cold, "detail") == words.tr("station.quota.codexLogin", []), "F-24: cold path must fall back to wham/usage")
+
+  // 5) Real codex_actor_loop_on handles account.rate_limits by emitting `account/rateLimits/read` RPC and returning the reply.
+  let abox_res : Result[host_runtime::Mailbox[CodexTurn], String] = host_runtime::Mailbox::new(4)
+  let abox = match abox_res { Ok(m) => m; Err(e) => panic(e) }
+  let astop = host_runtime::CancelToken::new()
+  let account = AccountRunner::new(abox, astop, Channel::new(2), id="codex-cx-loop", slot=78)
+  let sbox_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let sbox = match sbox_res { Ok(m) => m; Err(e) => panic(e) }
+  let sent_rpc : Channel[String] = Channel::new(8)
+  let reply_feed : Channel[String] = Channel::new(8)
+  codex_rate_limits_register(dir, "cx-loop", 78, account.rate_limits, account.draining)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let state = CodexState::{ profile: "cx-loop", sessions: sbox, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: true, waits: CodexWaits::new() }
+      let io = AgentIo::{
+        pid: 0,
+        write: fn(line : String) -> Result[Unit, String] {
+          let _ = sent_rpc.send(line)
+          if line.contains("\"method\":\"account/rateLimits/read\"") {
+            let req_id = match base_codec::json_parse(line) { Ok(j) => rpc_int_id(j).unwrap_or(2); Err(_) => 2 }
+            let resp = "{\"jsonrpc\":\"2.0\",\"id\":" + req_id.to_string() + ",\"result\":{\"rateLimits\":{\"planType\":\"team\",\"primary\":{\"usedPercent\":11,\"windowDurationMins\":300,\"resetsAt\":1800003600}}}}\n"
+            let _ = reply_feed.send(resp)
+          }
+          Ok(())
+        },
+        read: fn() -> Result[AgentOutput, String] {
+          match reply_feed.recv_timeout(20L) {
+            Ok(Some(s_line)) => Ok(AgentOutput::Out(s_line.to_bytes()))
+            _ => Ok(AgentOutput::Idle)
+          }
+        },
+        consumed: fn(_ : Int64) -> Unit { () },
+      }
+      let _ = codex_actor_loop_on(io, account, state, None, CodexRun::none())
+    })
+    let prof_loop = jparse("{\"id\":\"cx-loop\",\"runtime\":\"codex\",\"home\":\"homes/cx-loop\",\"access\":{\"kind\":\"subscription\"}}")
+    let q_loop = codex_quota_with_warm(w, stop, dir, prof_loop, dir + "/missing-auth.json", words, now)
+    host_runtime::cancel(astop)
+    debug_assert(field(q_loop, "state") == "ok" && field(q_loop, "plan") == "team", "F-24: codex_actor_loop_on must answer account/rateLimits/read with plan=team, got " + base_codec::json_stringify(q_loop))
+    let mut saw_rate_limits_rpc = false
+    for _ in 0..<4 {
+      match sent_rpc.recv_timeout(200L) {
+        Ok(Some(line)) if line.contains("\"method\":\"account/rateLimits/read\"") => { saw_rate_limits_rpc = true; break }
+        Ok(Some(_)) => ()
+        _ => break
+      }
+    }
+    debug_assert(saw_rate_limits_rpc, "F-24: codex_actor_loop_on must write account/rateLimits/read JSON-RPC")
+  })
+  codex_rate_limits_unregister(dir, "cx-loop", 78)
+
+  // 6) P2-2: Successful reset-detail enrichment when warm app-server omits resetExpiries.
+  let enrich_ch : host_runtime::BoundedChan[CodexRateLimitsAsk] = host_runtime::BoundedChan::new(4)
+  let enrich_draining = AtomicInt::new(0)
+  codex_rate_limits_register(dir, "cx-enrich", 80, enrich_ch, enrich_draining)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      match enrich_ch.recv_timeout(2000L) {
+        Ok(Some(ask)) => {
+          let _ = ask.reply.send(Ok("{\"rateLimits\":{\"planType\":\"pro\",\"primary\":{\"usedPercent\":50,\"windowDurationMins\":300,\"resetsAt\":1800003600}},\"rateLimitResetCredits\":{\"availableCount\":2}}"))
+        }
+        _ => ()
+      }
+    })
+    let prof_enrich = jparse("{\"id\":\"cx-enrich\",\"runtime\":\"codex\",\"home\":\"homes/cx-enrich\",\"access\":{\"kind\":\"subscription\"}}")
+    let direct_ok = jparse("{\"state\":\"ok\",\"windows\":[{\"label\":\"5 小时\",\"usedPercent\":50}],\"resetCount\":2,\"resetExpiries\":[1800600000000,1800700000000],\"plan\":\"pro\",\"checkedAt\":1800000000000}")
+    let q_en = codex_quota_with_warm(w, stop, dir, prof_enrich, dir + "/missing-auth.json", words, now, direct_read=Some(fn() -> base_codec::Json { direct_ok }))
+    debug_assert(match prop(q_en, "resetExpiries") { Arr(xs) => xs.length() == 2; _ => false }, "P2-2: warm quota with missing resetExpiries must enrich from direct read, got " + base_codec::json_stringify(q_en))
+  })
+  codex_rate_limits_unregister(dir, "cx-enrich", 80)
+
+  // 7) P2-2 (Wave 2): Deterministic clock + write confirmation for consecutive timeouts, enqueued-already-expired drop,
+  //    sweeping `state.pending` to 0, ignoring late reply for exact captured req_id, and succeeding on 4th request.
+  let tbox_res : Result[host_runtime::Mailbox[CodexTurn], String] = host_runtime::Mailbox::new(4)
+  let tbox = match tbox_res { Ok(m) => m; Err(e) => panic(e) }
+  let tstop = host_runtime::CancelToken::new()
+  let taccount = AccountRunner::new(tbox, tstop, Channel::new(2), id="codex-cx-timeout", slot=81)
+  let tsbox_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let tsbox = match tsbox_res { Ok(m) => m; Err(e) => panic(e) }
+  let treply_feed : Channel[String] = Channel::new(8)
+  let pending_after_sweep : Channel[Int] = Channel::new(2)
+  let seen_req_ids : Channel[Int] = Channel::new(8)
+  let fake_clock : Mutex[Array[Int64]] = Mutex::new([1_000_000L])
+  let clock_now = fn() -> Int64 {
+    let mut cur = 0L
+    fake_clock.with_lock(fn(a) { cur = a[0] })
+    cur
+  }
+  let clock_advance = fn(delta_us : Int64) -> Unit {
+    fake_clock.with_lock(fn(a) { a[0] = a[0] + delta_us })
+  }
+  codex_rate_limits_register(dir, "cx-timeout", 81, taccount.rate_limits, taccount.draining)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let tstate = CodexState::{ profile: "cx-timeout", sessions: tsbox, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: true, waits: CodexWaits::new() }
+      let mut count = 0
+      let tio = AgentIo::{
+        pid: 0,
+        write: fn(line : String) -> Result[Unit, String] {
+          if line.contains("\"method\":\"account/rateLimits/read\"") {
+            count += 1
+            let req_id = match base_codec::json_parse(line) { Ok(j) => match rpc_int_id(j) { Some(id) => id; None => panic("missing rpc id") }; Err(e) => panic(e) }
+            let _ = seen_req_ids.send(req_id)
+            // First 3 written requests go unanswered (timeout); 4th written request gets a normal reply.
+            if count == 4 {
+              let resp = "{\"jsonrpc\":\"2.0\",\"id\":" + req_id.to_string() + ",\"result\":{\"rateLimits\":{\"planType\":\"pro\",\"primary\":{\"usedPercent\":7,\"windowDurationMins\":300,\"resetsAt\":1800003600}}}}\n"
+              let _ = treply_feed.send(resp)
+            }
+          }
+          Ok(())
+        },
+        read: fn() -> Result[AgentOutput, String] {
+          match treply_feed.recv_timeout(10L) {
+            Ok(Some(s_line)) => Ok(AgentOutput::Out(s_line.to_bytes()))
+            _ => Ok(AgentOutput::Idle)
+          }
+        },
+        consumed: fn(_ : Int64) -> Unit { () },
+      }
+      let _ = codex_actor_loop_on(tio, taccount, tstate, None, CodexRun::none(), now_us=fn() -> Int64 {
+        let mut cur = 0L
+        fake_clock.with_lock(fn(a) { cur = a[0] })
+        cur
+      })
+      let _ = pending_after_sweep.send(tstate.pending.length())
+    })
+    // 7a) Enqueued item already expired before dequeue -> dropped with timeout and NEVER written to io.write.
+    let exp_reply : Channel[Result[String, String]] = Channel::new(1)
+    debug_assert(taccount.rate_limits.try_send(CodexRateLimitsAsk::{ reply: exp_reply, deadline_us: clock_now() }), "enqueue already-expired ask")
+    debug_assert(match exp_reply.recv_timeout(2000L) { Ok(Some(Err(msg))) => msg.contains("timed out"); _ => false }, "P2-2W2: already-expired queued item must time out on dequeue")
+    debug_assert(!(seen_req_ids.try_recv() is Ok(Some(_))), "P2-2W2: already-expired queued item must NOT be written to io.write")
+
+    // 7b) 3 consecutive written & unanswered requests: wait for io.write confirmation, then advance fake clock past deadline.
+    let written_ids : Array[Int] = []
+    for _ in 0..<3 {
+      let res_ch : Channel[String] = Channel::new(1)
+      spawn(s, fn() -> Unit {
+        let r = codex_warm_rate_limits(stop, dir, "cx-timeout", timeout_ms=50L, now_us=fn() -> Int64 {
+          let mut cur = 0L
+          fake_clock.with_lock(fn(a) { cur = a[0] })
+          cur
+        })
+        let tag = match r {
+          Some(Err(msg)) => "err:" + msg
+          Some(Ok(_)) => "ok"
+          None => "none"
+        }
+        let _ = res_ch.send(tag)
+      })
+      let req_id = match seen_req_ids.recv_timeout(2000L) { Ok(Some(id)) => id; _ => panic("P2-2W2: expected actor to write account/rateLimits/read") }
+      written_ids.push(req_id)
+      clock_advance(100_000L)
+      let r = match res_ch.recv_timeout(2000L) { Ok(Some(v)) => v; _ => panic("P2-2W2: expected timeout result") }
+      debug_assert(r.starts_with("err:") && r.contains("timed out"), "P2-2W2: written unanswered warm RPC must time out, got " + r)
+    }
+    // Deliver a late reply for the exact captured 1st timed-out request id (no default fallback) -> safely ignored.
+    let first_id = written_ids[0]
+    let _ = treply_feed.send("{\"jsonrpc\":\"2.0\",\"id\":" + first_id.to_string() + ",\"result\":{\"rateLimits\":{\"planType\":\"stale\"}}}\n")
+    // 4th request runs in a spawned coroutine with its own cancel token + frozen fake clock; bounded by recv_timeout so a lost reply cannot hang.
+    let qstop = host_runtime::CancelToken::new()
+    let r4_ch : Channel[String] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      let r4 = codex_warm_rate_limits(qstop, dir, "cx-timeout", timeout_ms=2000L, now_us=fn() -> Int64 {
+        let mut cur = 0L
+        fake_clock.with_lock(fn(a) { cur = a[0] })
+        cur
+      })
+      let tag = match r4 {
+        Some(Ok(j)) => "ok:" + field(prop(j, "rateLimits"), "planType")
+        Some(Err(msg)) => "err:" + msg
+        None => "none"
+      }
+      let _ = r4_ch.send(tag)
+    })
+    let r4_tag = match r4_ch.recv_timeout(2000L) {
+      Ok(Some(v)) => v
+      _ => {
+        host_runtime::cancel(qstop)
+        host_runtime::cancel(tstop)
+        panic("P2-2W3: 4th warm RPC did not complete within 2000ms")
+      }
+    }
+    if r4_tag != "ok:pro" {
+      host_runtime::cancel(qstop)
+      host_runtime::cancel(tstop)
+      panic("P2-2W3: 4th request after deterministic timeouts + late reply must succeed with planType=pro, got " + r4_tag)
+    }
+    host_runtime::cancel(tstop)
+    let rem = match pending_after_sweep.recv_timeout(2000L) { Ok(Some(n)) => n; _ => -1 }
+    debug_assert(rem == 0, "P2-2W2: state.pending must be swept to 0 (no leak), got " + rem.to_string())
+  })
+  codex_rate_limits_unregister(dir, "cx-timeout", 81)
+
+  // 8) Regression: recv_timeout(poll_ms) returning Err(_) (poll timeout) must keep looping until deadline,
+  //    not report "codex app-server closed"; Ok(None) (closed reply channel) must report closed.
+  let poll_ch : host_runtime::BoundedChan[CodexRateLimitsAsk] = host_runtime::BoundedChan::new(2)
+  let poll_draining = AtomicInt::new(0)
+  codex_rate_limits_register(dir, "cx-poll", 82, poll_ch, poll_draining)
+  // 8a) Poll timeout continues looping and succeeds once reply arrives.
+  let poll_calls : Mutex[Array[Int]] = Mutex::new([0])
+  let poll_sent : Mutex[Array[Bool]] = Mutex::new([false])
+  let poll_res = codex_warm_rate_limits(
+    stop,
+    dir,
+    "cx-poll",
+    timeout_ms=2000L,
+    poll_ms=5L,
+    now_us=fn() -> Int64 {
+      let mut n = 0
+      poll_calls.with_lock(fn(a) {
+        a[0] = a[0] + 1
+        n = a[0]
+      })
+      if n >= 3 {
+        let mut should_send = false
+        poll_sent.with_lock(fn(a) {
+          if !a[0] {
+            a[0] = true
+            should_send = true
+          }
+        })
+        if should_send {
+          match poll_ch.try_recv() {
+            Ok(Some(ask)) => {
+              let _ = ask.reply.send(Ok("{\"rateLimits\":{\"planType\":\"plus\",\"primary\":{\"usedPercent\":25,\"windowDurationMins\":300,\"resetsAt\":1800003600}}}"))
+            }
+            _ => panic("P2-2W4: expected captured warm rateLimits ask in poll_ch")
+          }
+        }
+      }
+      1_000_000L
+    },
+  )
+  let mut total_poll_calls = 0
+  poll_calls.with_lock(fn(a) { total_poll_calls = a[0] })
+  debug_assert(total_poll_calls >= 3, "P2-2W4: expected at least 3 now_us calls proving poll timeout looped, got " + total_poll_calls.to_string())
+  debug_assert(
+    match poll_res {
+      Some(Ok(j)) => field(prop(j, "rateLimits"), "planType") == "plus"
+      _ => false
+    },
+    "P2-2W4: poll timeout must not misreport closed and must return Ok(plus)",
+  )
+  // 8b) Closed reply channel returns Some(Err("codex app-server closed")).
+  let closed_res_ch : Channel[String] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let cr = codex_warm_rate_limits(stop, dir, "cx-poll", timeout_ms=2000L, poll_ms=5L, now_us=fn() -> Int64 { 1_000_000L })
+      let tag = match cr {
+        Some(Err(msg)) => "err:" + msg
+        Some(Ok(_)) => "ok"
+        None => "none"
+      }
+      let _ = closed_res_ch.send(tag)
+    })
+    match poll_ch.recv_timeout(2000L) {
+      Ok(Some(ask)) => ask.reply.close()
+      _ => panic("P2-2W4: expected captured warm rateLimits ask before close")
+    }
+    let closed_tag = match closed_res_ch.recv_timeout(2000L) {
+      Ok(Some(v)) => v
+      _ => panic("P2-2W4: expected closed error result")
+    }
+    debug_assert(closed_tag == "err:codex app-server closed", "P2-2W4: closed reply channel must return codex app-server closed, got " + closed_tag)
+  })
+  codex_rate_limits_unregister(dir, "cx-poll", 82)
+}

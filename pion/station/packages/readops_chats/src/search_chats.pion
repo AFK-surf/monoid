@@ -16,10 +16,20 @@ let SEARCH_CHAT_MEMBERS : String = "(SELECT json_group_array(json_object('sessio
 "       FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session WHERE m.thread = t.id\n" +
 "       ORDER BY m.joined_at, m.rowid) x) AS members"
 
+let CHAT_SAID : String = "LEFT JOIN thread_state s ON s.thread = t.id\n" +
+"  LEFT JOIN entries e ON e.thread = t.id AND e.n = s.said_n AND e.kind = 'message'"
+
 let CHAT_FROM : String = "FROM threads t\n" +
 "  LEFT JOIN sessions h ON h.key = t.home\n" +
-"  LEFT JOIN thread_state s ON s.thread = t.id\n" +
-"  LEFT JOIN entries e ON e.thread = t.id AND e.n = s.said_n AND e.kind = 'message'"
+"  " + CHAT_SAID
+
+// Neither a workspace nor the archive reads the home session: no lookup of it a chat.
+let CHAT_FROM_NO_HOME : String = "FROM threads t\n" +
+"  " + CHAT_SAID
+
+fn chat_from(scoped : Bool, archived_mode : Int) -> String {
+  if scoped || archived_mode != 0 { CHAT_FROM } else { CHAT_FROM_NO_HOME }
+}
 
 let CHAT_SCOPE : String = "?1 IS NULL OR CASE\n" +
 "    WHEN t.home IS NOT NULL THEN COALESCE(h.ws, ?2) = ?1\n" +
@@ -28,38 +38,207 @@ let CHAT_SCOPE : String = "?1 IS NULL OR CASE\n" +
 "                 WHERE m.thread = t.id AND COALESCE(a.ws, ?2) = ?1)\n" +
 "  END"
 
-let CHAT_ORDER : String = "ORDER BY COALESCE(e.at, t.created_at) DESC, COALESCE(e.at, 0) DESC, t.created_at DESC, t.id DESC"
-
 let PAGE_ORDER : String = "ORDER BY p.stamp DESC, p.said DESC, p.created_at DESC, p.id DESC"
 
-let SEARCH_CHAT_DETAILS : String = SEARCH_CHAT_MEMBERS + "\n  " + CHAT_FROM + "\n  WHERE " + CHAT_SCOPE + " " + CHAT_ORDER
+// The search reads each scoped chat's narrow keys and its words once, with no order, no `t.*` and no members: the
+// matched alone are ordered in memory (`search_hit_cmp`), and only the page's rows read whole.
+// entries.text precedes entries.at on disk. Read text first so SQLite can reuse
+// the overflow page offsets for at with SQLITE_DIRECT_OVERFLOW_READ enabled.
+let SEARCH_SCAN_HEAD : String = "t.id, t.title, t.auto_title, t.created_by, t.created_at"
+let SEARCH_SCAN_STAMPS : String = ", COALESCE(e.at, t.created_at) AS stamp, COALESCE(e.at, 0) AS said"
 
-let SEARCH_CHAT_LIST_SQL : String = "SELECT t.*, e.at AS said_at,\n" +
-"    CASE WHEN e.n IS NULL THEN NULL ELSE COALESCE((SELECT m.text FROM merged m WHERE m.thread = t.id AND m.n = s.said_n), '') END AS said_text,\n" +
-"    (SELECT substr(m.text, 1, 300) FROM merged m WHERE m.thread = t.id AND m.n = s.person_n) AS first_text,\n" +
-"    " + SEARCH_CHAT_DETAILS
+// A schema missing a column the narrow scan names reads `t.*`, and its filters are applied in memory as before.
+let SEARCH_SCAN_WIDE : String = "t.*, COALESCE(e.at, t.created_at) AS stamp, COALESCE(e.at, 0) AS said"
 
-let SEARCH_CHAT_LIST_KEYS_SQL : String = "SELECT t.*, e.at AS said_at, " + SEARCH_CHAT_DETAILS
+let SEARCH_SCAN_TEXTS : String = ",\n    CASE WHEN e.n IS NULL THEN NULL ELSE COALESCE((SELECT m.text FROM merged m WHERE m.thread = t.id AND m.n = s.said_n), '') END AS said_text,\n" +
+"    (SELECT substr(m.text, 1, 300) FROM merged m WHERE m.thread = t.id AND m.n = s.person_n) AS first_text"
 
-// One snapshot for the narrow count and page. Reapply the four keys after joining
-// the wide rows. An archived home counts only if it belongs to this thread.
-let SEARCH_CHAT_PAGE_SQL : String = "WITH scoped AS MATERIALIZED (\n" +
-"  SELECT t.id, COALESCE(e.at, t.created_at) AS stamp, COALESCE(e.at, 0) AS said, t.created_at\n" +
-"  " + CHAT_FROM + "\n  WHERE (" + CHAT_SCOPE + ")\n" +
-"    AND (?3 IS NULL OR (CASE WHEN typeof(t.project) = 'text' THEN t.project ELSE '' END) = ?3)\n" +
-"    AND (?4 IS NULL OR (t.hidden_at IS NOT NULL OR\n" +
-"      (h.archived_at IS NOT NULL AND EXISTS (\n" +
-"        SELECT 1 FROM thread_sessions m WHERE m.thread = t.id AND m.session = t.home))) = ?4)\n" +
-"), page AS MATERIALIZED (\n" +
-"  SELECT p.* FROM scoped p " + PAGE_ORDER + " LIMIT ?5 OFFSET ?6\n" +
-")\n" +
-"SELECT c.page_total, t.*, " + SEARCH_CHAT_MEMBERS + "\n" +
-"FROM (SELECT COUNT(*) AS page_total FROM scoped) c\n" +
-"LEFT JOIN page p ON TRUE\n" +
-"LEFT JOIN threads t ON t.id = p.id\n" +
-PAGE_ORDER
+// The same words read from the message rows alone, where the store's edits are few enough to lay over them after
+// (`EDITS_OVER_SQL`): `merged` would look up every chat's latest edit of each message, though nearly none has one.
+let SAID_DIRECT : String = "CASE WHEN e.n IS NULL THEN NULL ELSE COALESCE(e.text, '') END AS said_text"
+
+fn first_direct(thread : String) -> String {
+  "CASE WHEN s.person_n IS NULL THEN NULL\n" +
+  "      WHEN s.person_n = s.said_n AND e.n IS NOT NULL THEN substr(e.text, 1, 300)\n" +
+  "      ELSE (SELECT substr(m.text, 1, 300) FROM entries m WHERE m.thread = " + thread + " AND m.n = s.person_n AND m.kind = 'message') END AS first_text"
+}
+
+let SEARCH_SCAN_TEXTS_DIRECT : String = ",\n    " + SAID_DIRECT + ",\n    " + first_direct("t.id")
+
+// `merged`'s edit lookup: a view without it (an old store's, or one of its own) is read through `merged` alone.
+let NATIVE_EDIT_LATEST : String = "SELECT MAX(x.n) FROM entries x WHERE x.thread = m.thread AND x.target = m.n"
+
+let ANY_EDIT_SQL : String = "SELECT 1 FROM entries INDEXED BY entries_edits WHERE target IS NOT NULL LIMIT 1"
+
+// Past as many edits as chats read (or this many), the edits are sought by the chats (`EDITS_OVER_OF_SQL`) rather
+// than read whole (`EDITS_OVER_SQL`).
+let EDITS_OVER_MOST : Int = 2048
+
+let MANY_EDITS_AT_SQL : String = "SELECT 1 FROM entries INDEXED BY entries_edits WHERE target IS NOT NULL LIMIT 1 OFFSET ?1"
+
+// Each chat's latest or first words an edit changed, as `merged` reads them: the latest edit of a message (its
+// `kind`), laid over the words read from the message itself.
+let EDITS_OVER_SQL : String = "SELECT ed.thread, ed.target = s.said_n AS said, ed.target = s.person_n AS first,\n" +
+"    COALESCE(x.text, '') AS said_text, substr(x.text, 1, 300) AS first_text\n" +
+"  FROM (SELECT thread, target, MAX(n) AS edit_n FROM entries INDEXED BY entries_edits\n" +
+"    WHERE target IS NOT NULL GROUP BY thread, target) ed\n" +
+"  CROSS JOIN thread_state s ON s.thread = ed.thread AND (ed.target = s.said_n OR ed.target = s.person_n)\n" +
+"  JOIN entries orig ON orig.thread = ed.thread AND orig.n = ed.target AND orig.kind = 'message'\n" +
+"  JOIN entries x ON x.thread = ed.thread AND x.n = ed.edit_n"
+
+// The same, sought by the chats named (`?1`, their ids): each one's latest and first words' latest edit, if any.
+let EDITS_OVER_OF_SQL : String = "SELECT s.thread, 1 AS said, CASE WHEN s.person_n = s.said_n THEN 1 ELSE 0 END AS first,\n" +
+"    COALESCE(x.text, '') AS said_text, substr(x.text, 1, 300) AS first_text\n" +
+"  FROM json_each(?1) j\n" +
+"  CROSS JOIN thread_state s ON s.thread = CAST(j.value AS INTEGER)\n" +
+"  CROSS JOIN entries x ON x.thread = s.thread\n" +
+"    AND x.n = (SELECT MAX(n) FROM entries INDEXED BY entries_edits WHERE thread = s.thread AND target = s.said_n AND target IS NOT NULL)\n" +
+"  CROSS JOIN entries orig ON orig.thread = s.thread AND orig.n = s.said_n AND orig.kind = 'message'\n" +
+"  WHERE s.said_n IS NOT NULL\n" +
+"UNION ALL\n" +
+"SELECT s.thread, 0 AS said, 1 AS first, '' AS said_text, substr(x.text, 1, 300) AS first_text\n" +
+"  FROM json_each(?1) j\n" +
+"  CROSS JOIN thread_state s ON s.thread = CAST(j.value AS INTEGER)\n" +
+"  CROSS JOIN entries x ON x.thread = s.thread\n" +
+"    AND x.n = (SELECT MAX(n) FROM entries INDEXED BY entries_edits WHERE thread = s.thread AND target = s.person_n AND target IS NOT NULL)\n" +
+"  CROSS JOIN entries orig ON orig.thread = s.thread AND orig.n = s.person_n AND orig.kind = 'message'\n" +
+"  WHERE s.person_n IS NOT NULL AND (s.said_n IS NULL OR s.person_n <> s.said_n)"
+
+// How a search reads the chats' words: through `merged` (a view not the native one), from the message rows with no
+// edit, or with the edits laid over.
+let WORDS_MERGED : Int = 0
+
+let WORDS_DIRECT : Int = 1
+
+let WORDS_OVER : Int = 2
+
+fn words_of(db : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+  match db.has_schema("index", "entries_edits") {
+    Ok(true) => ()
+    Ok(false) => return Ok(WORDS_MERGED)
+    Err(e) => return Err(e)
+  }
+  match db.sqlite_master_sql("view", "merged") {
+    Ok(Some(v)) => if !v.contains(NATIVE_EDIT_LATEST) || v.contains("legacy_edit_meta") { return Ok(WORDS_MERGED) }
+    Ok(None) => return Ok(WORDS_MERGED)
+    Err(e) => return Err(e)
+  }
+  match db.first(ANY_EDIT_SQL, []) {
+    Ok(None) => Ok(WORDS_DIRECT)
+    Ok(Some(_)) => Ok(WORDS_OVER)
+    Err(e) => Err(e)
+  }
+}
+
+/// Lays the edits over the words read directly, by chat id (`texts`: those the search read, `(first, said)`): every
+/// edit read once where there are no more of them than chats, else each chat's sought.
+fn lay_edits(db : sql_db::Db, texts : Map[String, (base_codec::Json, base_codec::Json)]) -> Result[Unit, sql_db::SqlError] {
+  let over = fn(cur : sql_db::RowCursor) -> Unit {
+    let k = readops_core::id_key(cur.json(0))
+    match texts.get(k) {
+      Some((first, said)) => {
+        let s = if cur.is_truthy(1) { cur.json(3) } else { said }
+        let f = if cur.is_truthy(2) { cur.json(4) } else { first }
+        texts.set(k, (f, s))
+      }
+      None => ()
+    }
+  }
+  let ids = texts.keys()
+  let at = if ids.length() < EDITS_OVER_MOST { ids.length() } else { EDITS_OVER_MOST }
+  match db.first(MANY_EDITS_AT_SQL, [base_codec::json_int(at)]) {
+    Ok(None) => return db.each_row(EDITS_OVER_SQL, [], over)
+    Ok(Some(_)) => ()
+    Err(e) => return Err(e)
+  }
+  let mut start = 0
+  while start < ids.length() {
+    let mut end = start + SEARCH_TEXT_BATCH_SIZE
+    if end > ids.length() {
+      end = ids.length()
+    }
+    let chunk : Array[base_codec::Json] = []
+    for i in start..<end {
+      chunk.push(base_codec::json_str(ids[i]))
+    }
+    match db.each_row(EDITS_OVER_OF_SQL, [readops_core::ids_json(chunk)], over) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    start = end
+  }
+  Ok(())
+}
+
+// Who is in the scanned chats, in no order, without a correlated subquery: by their ids for a few, whole for many.
+let SEARCH_MEMBERS_OF_SQL : String = "SELECT m.thread, m.session, m.joined_at, m.rowid, a.title, a.model, a.created_by, a.archived_at\n" +
+"  FROM json_each(?1) j\n" +
+"  JOIN thread_sessions m ON m.thread = CAST(j.value AS INTEGER)\n" +
+"  LEFT JOIN sessions a ON a.key = m.session"
+
+let SEARCH_MEMBERS_ALL_SQL : String = "SELECT thread, session, joined_at, rowid FROM thread_sessions"
+
+let SEARCH_SESSION_TITLES_SQL : String = "SELECT key, title FROM sessions WHERE title IS NOT NULL"
+
+let SEARCH_SESSION_FACTS_SQL : String = "SELECT key, title, model, created_by, archived_at FROM sessions"
+
+// The page's rows read whole, by their ids.
+let SEARCH_PAGE_ROWS_SQL : String = "SELECT t.*, " + SEARCH_CHAT_MEMBERS + "\nFROM json_each(?1) j\nJOIN threads t ON t.id = CAST(j.value AS INTEGER)"
+
+let SEARCH_MEMBERS_BY_ID : Int = 500
+
+// Project: absent, empty, named. Archive: absent, active, archived.
+// Only a named project needs a parameter. Spell out the partial index predicate for SQLite.
+fn search_where(scoped : Bool, project_mode : Int, archived_mode : Int) -> (String, Int) {
+  let terms : Array[String] = []
+  let mut next = if scoped { 3 } else { 1 }
+  if project_mode == 2 {
+    terms.push("t.project IS NOT NULL AND t.project != '' AND t.project = ?" + next.to_string() + " AND typeof(t.project) = 'text'")
+    next = next + 1
+  }
+  if project_mode == 1 {
+    terms.push("(CASE WHEN typeof(t.project) = 'text' THEN t.project ELSE '' END) = ''")
+  }
+  let member = "(SELECT 1 FROM thread_sessions m WHERE m.thread = t.id AND m.session = t.home)"
+  if archived_mode == 1 {
+    terms.push("t.hidden_at IS NULL AND (h.archived_at IS NULL OR NOT EXISTS " + member + ")")
+  }
+  if archived_mode == 2 {
+    terms.push("(t.hidden_at IS NOT NULL OR (h.archived_at IS NOT NULL AND EXISTS " + member + "))")
+  }
+  if scoped { terms.push("(" + CHAT_SCOPE + ")") }
+  let clause = if terms.length() == 0 { "" } else { "\n  WHERE " + terms.join("\n    AND ") }
+  (clause, next)
+}
+
+// `direct`: the words read from the message rows alone; `scoped` false reads every workspace's chats, binding no scope.
+fn search_scan_sql(wide : Bool, texts : Bool, direct : Bool, scoped : Bool, project_mode : Int, archived_mode : Int) -> String {
+  let (clause, _) = search_where(scoped, project_mode, archived_mode)
+  let words = if !texts { "" } else if direct { SEARCH_SCAN_TEXTS_DIRECT } else { SEARCH_SCAN_TEXTS }
+  let cols = if wide { SEARCH_SCAN_WIDE + words } else { SEARCH_SCAN_HEAD + words + SEARCH_SCAN_STAMPS }
+  "SELECT " + cols + "\n  " + chat_from(scoped, archived_mode) + clause
+}
+
+// Count and page the same keys. Restore the order after joining the wide rows.
+fn search_chat_page_sql(scoped : Bool, project_mode : Int, archived_mode : Int) -> String {
+  let (clause, next) = search_where(scoped, project_mode, archived_mode)
+  "WITH scoped AS MATERIALIZED (\n" +
+  "  SELECT t.id, COALESCE(e.at, t.created_at) AS stamp, COALESCE(e.at, 0) AS said, t.created_at\n" +
+  "  " + chat_from(scoped, archived_mode) + clause + "\n" +
+  "), page AS MATERIALIZED (\n" +
+  "  SELECT p.* FROM scoped p " + PAGE_ORDER + " LIMIT ?" + next.to_string() + " OFFSET ?" + (next + 1).to_string() + "\n" +
+  ")\n" +
+  "SELECT c.page_total, t.*, " + SEARCH_CHAT_MEMBERS + "\n" +
+  "FROM (SELECT COUNT(*) AS page_total FROM scoped) c\n" +
+  "LEFT JOIN page p ON TRUE\n" +
+  "LEFT JOIN threads t ON t.id = p.id\n" +
+  PAGE_ORDER
+}
 
 let SEARCH_CHAT_TEXTS_BATCH_SQL : String = "SELECT CAST(j.value AS INTEGER) AS id,\n    CASE WHEN e.n IS NULL THEN NULL ELSE COALESCE((SELECT m.text FROM merged m WHERE m.thread = s.thread AND m.n = s.said_n), '') END AS said_text,\n    (SELECT substr(m.text, 1, 300) FROM merged m WHERE m.thread = s.thread AND m.n = s.person_n) AS first_text\n  FROM json_each(?1) j\n  LEFT JOIN thread_state s ON s.thread = CAST(j.value AS INTEGER)\n  LEFT JOIN entries e ON e.thread = s.thread AND e.n = s.said_n AND e.kind = 'message'"
+
+let SEARCH_CHAT_TEXTS_BATCH_DIRECT_SQL : String = "SELECT CAST(j.value AS INTEGER) AS id,\n    " + SAID_DIRECT + ",\n    " + first_direct("s.thread") +
+"\n  FROM json_each(?1) j\n  LEFT JOIN thread_state s ON s.thread = CAST(j.value AS INTEGER)\n  LEFT JOIN entries e ON e.thread = s.thread AND e.n = s.said_n AND e.kind = 'message'"
 
 let SEARCH_TEXT_BATCH_SIZE : Int = 500
 
@@ -147,23 +326,387 @@ fn page_args(args : base_codec::Json, limit : Double, offset : Int) -> Bool {
   }
 }
 
+/// One person in a scanned chat, as much of them as the search's matching and filters read.
+struct SearchMember {
+  session : base_codec::Json
+  joined : base_codec::Json
+  rowid : base_codec::Json
+  title : base_codec::Json
+  model : base_codec::Json
+  creator : base_codec::Json
+  archived : base_codec::Json
+}
+
+/// A session's columns the scan of every member reads (title, model, created_by, archived_at).
+struct SearchSession {
+  title : base_codec::Json
+  model : base_codec::Json
+  creator : base_codec::Json
+  archived : base_codec::Json
+}
+
+/// A scanned chat: its narrow keys and words; `whole`, its row as `t.*` read it on an old schema (else empty).
+struct SearchRow {
+  id : base_codec::Json
+  title : base_codec::Json
+  auto_title : base_codec::Json
+  created_by : base_codec::Json
+  created_at : base_codec::Json
+  stamp : base_codec::Json
+  said : base_codec::Json
+  said_text : base_codec::Json
+  first_text : base_codec::Json
+  whole : Map[String, base_codec::Json]
+}
+
+fn search_row_of(r : Map[String, base_codec::Json]) -> SearchRow {
+  let f = fn(k : String) -> base_codec::Json { readops_core::field(r, k) }
+  SearchRow::{
+    id: f("id"), title: f("title"), auto_title: f("auto_title"), created_by: f("created_by"), created_at: f("created_at"),
+    stamp: f("stamp"), said: f("said"), said_text: f("said_text"), first_text: f("first_text"), whole: r,
+  }
+}
+
+// Who began the chats of `rows` and the sessions in them, and the home of each chat whose email says no more by itself
+// (`Accounts::unsure`), by its id: two statements at most.
+fn begun_of(db : sql_db::Db, rows : Array[SearchRow], members_of : Map[String, Array[SearchMember]]) -> Result[(readops_core::Begun, Map[String, base_codec::Json]), readops_core::ReadError] {
+  let accounts = match readops_core::accounts_of(db) { Ok(a) => a; Err(e) => return Err(readops_core::map_sql_err(e)) }
+  let homes : Map[String, base_codec::Json] = Map::new()
+  let ids : Array[base_codec::Json] = []
+  let sessions : Array[String] = []
+  for r in rows {
+    if accounts.unsure(readops_core::js_text(r.created_by)) { ids.push(r.id) }
+    match members_of.get(readops_core::id_key(r.id)) {
+      Some(ms) => { for m in ms { if accounts.unsure(readops_core::js_text(m.creator)) { sessions.push(readops_core::js_text(m.session)) } } }
+      None => ()
+    }
+  }
+  if ids.length() > 0 {
+    match db.all("SELECT t.id, t.home FROM json_each(?1) j CROSS JOIN threads t ON t.id = j.value", [readops_core::ids_json(ids)]) {
+      Ok(rs) => {
+        for r in rs {
+          let home = readops_core::field(r, "home")
+          homes.set(readops_core::id_key(readops_core::field(r, "id")), home)
+          match home { base_codec::Json::Str(h) => sessions.push(h); _ => () }
+        }
+      }
+      Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+  }
+  Ok((accounts.begun(db, sessions)?, homes))
+}
+
+fn sql_rank(v : base_codec::Json) -> Int {
+  match v {
+    base_codec::Json::Null => 0
+    base_codec::Json::Num(_, _) | base_codec::Json::Bool(_) => 1
+    base_codec::Json::Str(_) => 2
+    _ => 3
+  }
+}
+
+/// SQLite's order of two values as ORDER BY sorts them (NULL, numbers, text by its bytes, BLOB).
+fn sql_cmp(a : base_codec::Json, b : base_codec::Json) -> Int {
+  let ra = sql_rank(a)
+  let rb = sql_rank(b)
+  if ra != rb {
+    return ra - rb
+  }
+  match a {
+    base_codec::Json::Num(x, _) => {
+      let y = readops_core::num(b)
+      if x < y { -1 } else if x > y { 1 } else { 0 }
+    }
+    base_codec::Json::Str(x) => {
+      match b {
+        base_codec::Json::Str(y) => readops_core::by_bytes(x, y)
+        _ => 0
+      }
+    }
+    _ => 0
+  }
+}
+
+/// The scan's order of two matched chats: `COALESCE(e.at, t.created_at) DESC, COALESCE(e.at, 0) DESC, t.created_at DESC, t.id DESC`.
+fn search_hit_cmp(a : SearchRow, b : SearchRow) -> Int {
+  let c1 = sql_cmp(b.stamp, a.stamp)
+  if c1 != 0 {
+    return c1
+  }
+  let c2 = sql_cmp(b.said, a.said)
+  if c2 != 0 {
+    return c2
+  }
+  let c3 = sql_cmp(b.created_at, a.created_at)
+  if c3 != 0 {
+    return c3
+  }
+  sql_cmp(b.id, a.id)
+}
+
+/// The first `k` of `xs` in `cmp`'s order, as sorting them all would give (ties keep their order): a page needs only
+/// the matched before its end, not every match sorted.
+fn search_first(xs : Array[SearchRow], k : Int) -> Array[SearchRow] {
+  if k <= 0 {
+    return []
+  }
+  if k * 4 >= xs.length() {
+    return readops_core::stable_sort(xs, search_hit_cmp)
+  }
+  let best : Array[SearchRow] = []
+  for i in 0..<xs.length() {
+    let x = xs[i]
+    if best.length() == k && search_hit_cmp(x, best[k - 1]) >= 0 {
+      continue
+    }
+    // After every one not later than it, so equal ones keep the order they came in.
+    let mut lo = 0
+    let mut hi = best.length()
+    while lo < hi {
+      let mid = (lo + hi) / 2
+      if search_hit_cmp(best[mid], x) <= 0 { lo = mid + 1 } else { hi = mid }
+    }
+    if best.length() < k {
+      best.push(x)
+    }
+    let mut j = best.length() - 1
+    while j > lo {
+      best[j] = best[j - 1]
+      j = j - 1
+    }
+    best[lo] = x
+  }
+  best
+}
+
+fn search_member_cmp(a : SearchMember, b : SearchMember) -> Int {
+  let c = sql_cmp(a.joined, b.joined)
+  if c != 0 { c } else { sql_cmp(a.rowid, b.rowid) }
+}
+
+fn search_empty() -> base_codec::Json {
+  base_codec::json_obj([
+    ("threads", base_codec::json_arr([])),
+    ("sessions", base_codec::json_arr([])),
+    ("total", base_codec::json_num(0.0)),
+  ])
+}
+
+/// A listed chat as the search answers it: its people (SEARCH_CHAT_MEMBERS) into `sessions` in the order first seen,
+/// its latest words, and its first words where it has no title and nothing was searched.
+fn search_push_listed(
+  sp_db : sql_db::Db,
+  row : Map[String, base_codec::Json],
+  first_found : base_codec::Json,
+  query : String,
+  threads : Array[base_codec::Json],
+  sessions : Map[String, base_codec::Json],
+  session_order : Array[String],
+) -> Result[Unit, readops_core::ReadError] {
+  let id = readops_core::field(row, "id")
+  let members : Array[base_codec::Json] = match readops_core::field(row, "members") {
+    base_codec::Json::Str(s) => {
+      match sql_db::parse_json(s) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(ms)) => ms
+        _ => []
+      }
+    }
+    _ => []
+  }
+  let member = fn(m : base_codec::Json, k : String) -> base_codec::Json {
+    readops_core::json_val_or_null(m, k)
+  }
+  let mut first_words = first_found
+  let title_null = readops_core::field(row, "title") is base_codec::Json::Null
+  let auto_null = readops_core::field(row, "auto_title") is base_codec::Json::Null
+  if query == "" && title_null && auto_null {
+    first_words = match readops_core::first_text(sp_db, id) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+  }
+  for j in 0..<members.length() {
+    let m = members[j]
+    let present = match member(m, "present") {
+      base_codec::Json::Num(n, _) => n != 0.0
+      base_codec::Json::Null => false
+      base_codec::Json::Bool(b) => b
+      _ => true
+    }
+    if present {
+      let key = readops_core::js_text(member(m, "session"))
+      let running = match member(m, "running") {
+        base_codec::Json::Num(n, _) => base_codec::json_bool(n != 0.0)
+        base_codec::Json::Bool(true) => base_codec::json_bool(true)
+        _ => base_codec::json_bool(false)
+      }
+      let runtime = match member(m, "runtime") {
+        base_codec::Json::Str(s) => base_codec::json_str(s)
+        _ => base_codec::json_str("")
+      }
+      if !sessions.contains(key) {
+        session_order.push(key)
+      }
+      sessions.set(
+        key,
+        base_codec::json_obj([
+          ("key", member(m, "session")),
+          ("title", member(m, "title")),
+          ("archivedAt", member(m, "archivedAt")),
+          ("ws", member(m, "ws")),
+          ("runtime", runtime),
+          ("model", member(m, "model")),
+          ("effort", member(m, "effort")),
+          ("running", running),
+          ("createdBy", member(m, "createdBy")),
+        ]),
+      )
+    }
+  }
+  let mem_objs : Array[base_codec::Json] = []
+  for j in 0..<members.length() {
+    let m = members[j]
+    mem_objs.push(
+      base_codec::json_obj([
+        ("thread", id),
+        ("session", member(m, "session")),
+        ("connect", member(m, "connect")),
+        ("joinedAt", member(m, "joinedAt")),
+      ]),
+    )
+  }
+  let lm = match readops_core::last_said(sp_db, id) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  threads.push(
+    base_codec::json_obj([
+      ("thread", readops_core::thread_json(row)),
+      ("sessions", base_codec::json_arr(mem_objs)),
+      ("lastMessage", lm),
+      ("firstText", first_words),
+    ]),
+  )
+  Ok(())
+}
+
+fn search_answer(
+  threads : Array[base_codec::Json],
+  sessions : Map[String, base_codec::Json],
+  session_order : Array[String],
+  total : Int,
+) -> base_codec::Json {
+  let sess_list : Array[base_codec::Json] = []
+  for i in 0..<session_order.length() {
+    match sessions.get(session_order[i]) {
+      Some(s) => sess_list.push(s)
+      None => ()
+    }
+  }
+  base_codec::json_obj([
+    ("threads", base_codec::json_arr(threads)),
+    ("sessions", base_codec::json_arr(sess_list)),
+    ("total", base_codec::json_num(total.to_double())),
+  ])
+}
+
+/// Who is in each of the scanned chats (`rows`), by chat id, each chat's people as SEARCH_CHAT_MEMBERS orders them
+/// (`joined_at`, then `rowid`). `facts`: their model, creator and archived mark too, not only their title. `narrowed`:
+/// the scan kept only the chats a filter names, so a few are read by their ids; a scan of every chat reads them whole,
+/// at any size of the station.
+fn search_members(
+  sp_db : sql_db::Db,
+  rows : Array[SearchRow],
+  facts : Bool,
+  narrowed : Bool,
+) -> Result[Map[String, Array[SearchMember]], readops_core::ReadError] {
+  let out : Map[String, Array[SearchMember]] = Map::new()
+  let add = fn(thread : base_codec::Json, m : SearchMember) -> Unit {
+    let k = readops_core::id_key(thread)
+    match out.get(k) {
+      Some(ms) => ms.push(m)
+      None => out.set(k, [m])
+    }
+  }
+  if narrowed && rows.length() <= SEARCH_MEMBERS_BY_ID {
+    let ids : Array[base_codec::Json] = []
+    for i in 0..<rows.length() {
+      ids.push(base_codec::json_str(readops_core::id_key(rows[i].id)))
+    }
+    match sp_db.each_row(SEARCH_MEMBERS_OF_SQL, [readops_core::ids_json(ids)], fn(cur : sql_db::RowCursor) -> Unit {
+      add(cur.json(0), SearchMember::{
+        session: cur.json(1), joined: cur.json(2), rowid: cur.json(3), title: cur.json(4),
+        model: cur.json(5), creator: cur.json(6), archived: cur.json(7),
+      })
+    }) {
+      Ok(_) => ()
+      Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+  } else {
+    // Most of the station: two scans joined here cost less than a lookup of each member.
+    let known : Map[String, SearchSession] = Map::new()
+    match sp_db.each_row(if facts { SEARCH_SESSION_FACTS_SQL } else { SEARCH_SESSION_TITLES_SQL }, [], fn(cur : sql_db::RowCursor) -> Unit {
+      known.set(readops_core::js_text(cur.json(0)), SearchSession::{
+        title: cur.json(1),
+        model: if facts { cur.json(2) } else { base_codec::json_null() },
+        creator: if facts { cur.json(3) } else { base_codec::json_null() },
+        archived: if facts { cur.json(4) } else { base_codec::json_null() },
+      })
+    }) {
+      Ok(_) => ()
+      Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+    let none = SearchSession::{ title: base_codec::json_null(), model: base_codec::json_null(), creator: base_codec::json_null(), archived: base_codec::json_null() }
+    match sp_db.each_row(SEARCH_MEMBERS_ALL_SQL, [], fn(cur : sql_db::RowCursor) -> Unit {
+      let session = cur.json(1)
+      let s = match session {
+        base_codec::Json::Str(k) => known.get(k).unwrap_or(none)
+        _ => none
+      }
+      add(cur.json(0), SearchMember::{
+        session: session, joined: cur.json(2), rowid: cur.json(3), title: s.title,
+        model: s.model, creator: s.creator, archived: s.archived,
+      })
+    }) {
+      Ok(_) => ()
+      Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+  }
+  let keys = out.keys()
+  for i in 0..<keys.length() {
+    match out.get(keys[i]) {
+      Some(ms) => if ms.length() >= 2 { out.set(keys[i], readops_core::stable_sort(ms, search_member_cmp)) }
+      None => ()
+    }
+  }
+  Ok(out)
+}
+
 /// `ops-sessions.ts` `searchChatList`.
 pub fn search_chat_list(
   db : sql_db::Db,
   args : base_codec::Json,
+) -> Result[base_codec::Json, readops_core::ReadError] {
+  search_chat_list_at(db, args, host_shim::now_ms())
+}
+
+enum SearchStep {
+  Done(base_codec::Json)
+  RetrySnap
+}
+
+/// `search_chat_list` at an explicit wall clock `now_ms` (for deterministic recheck-window tests).
+pub fn search_chat_list_at(
+  db : sql_db::Db,
+  args : base_codec::Json,
+  now_ms : Int64,
 ) -> Result[base_codec::Json, readops_core::ReadError] {
   let limit = match readops_core::json_val(args, "limit") {
     Some(base_codec::Json::Num(n, _)) => n
     _ => readops_core::nan()
   }
   if limit == 0.0 {
-    return Ok(
-      base_codec::json_obj([
-        ("threads", base_codec::json_arr([])),
-        ("sessions", base_codec::json_arr([])),
-        ("total", base_codec::json_num(0.0)),
-      ]),
-    )
+    return Ok(search_empty())
   }
   let query = readops_core::js_text(
     match readops_core::json_val(args, "query") {
@@ -195,322 +738,411 @@ pub fn search_chat_list(
     readops_core::json_val_or_null(args, "ws"),
     readops_core::json_val_or_null(args, "home"),
   ]
-  db.savepoint_swallow_err(
-    "search_chat_list_read",
-    fn(sp_db : sql_db::Db) -> Result[base_codec::Json, readops_core::ReadError] {
-      let ready = match builders_legacy::merged_read_ready(sp_db) {
-        Ok(b) => b
-        Err(e) => return Err(readops_core::map_step_err(e))
+  for snap_try in 0..<3 {
+    let can_retry_snap = snap_try < 2
+    // Capture cache generations before `savepoint_swallow_err` opens an implicit transaction (where `autocommit()` is false).
+    let cache_snap = if SEARCH_CORPUS_OFF.load() == 0 {
+      match (db.outflow_chats_cache_gen(), db.opened_view_cache_gens(), db.thread_project_cache_gens()) {
+        (Some((og, oring)), Some((vg, vring)), Some((pg, pring))) => Some((db.path(), db.conn_token(), og, oring, vg, vring, pg, pring))
+        _ => None
       }
-      let summarized = !ready
-      let has_filter = filter_archived is Some(_) || filter_project is Some(_) || filter_model is Some(_) || filter_creator is Some(_)
-      let need_texts_in_sql = !summarized && query != "" && !has_filter
-      let use_batch_texts = !summarized && query != "" && has_filter
-      let threads : Array[base_codec::Json] = []
-      let sessions : Map[String, base_codec::Json] = Map::new()
-      let session_order : Array[String] = []
-      let mut total = 0
-      let sql = if need_texts_in_sql { SEARCH_CHAT_LIST_SQL } else { SEARCH_CHAT_LIST_KEYS_SQL }
-      let page = if query == "" && page_args(args, limit, offset) {
+    } else {
+      None
+    }
+    let step = db.savepoint_swallow_err(
+      "search_chat_list_read",
+      fn(sp_db : sql_db::Db) -> Result[SearchStep, readops_core::ReadError] {
+        let ready = match builders_legacy::merged_read_ready(sp_db) {
+          Ok(b) => b
+          Err(e) => return Err(readops_core::map_step_err(e))
+        }
+        let summarized = !ready
+        let threads : Array[base_codec::Json] = []
+        let sessions : Map[String, base_codec::Json] = Map::new()
+        let session_order : Array[String] = []
+        let project_mode = match filter_project { None => 0, Some("") => 1, Some(_) => 2 }
+        let archived_mode = match filter_archived { None => 0, Some(false) => 1, Some(true) => 2 }
         let project = readops_core::json_val_or_null(args, "project")
-        let archived = match filter_archived {
-          Some(b) => base_codec::json_int(if b { 1 } else { 0 })
-          None => base_codec::json_null()
-        }
-        match sp_db.all(SEARCH_CHAT_PAGE_SQL, [
-          ws_scope[0], ws_scope[1], project, archived, base_codec::json_int(limit.to_int()), base_codec::json_int(offset),
-        ]) {
-          Ok(rs) => Some(rs)
-          // Only SQLite name resolution of the new predicates on an old schema.
-          Err(e) if e.code == 1 && (e.message == "no such column: t.project" || e.message == "no such column: t.hidden_at") => None
-          Err(e) => return Err(readops_core::map_sql_err(e))
-        }
-      } else { None }
-      let paged = page is Some(_)
-      let rows = match page {
-        Some(rs) => rs
-        None => match sp_db.all(sql, ws_scope) {
-          Ok(rs) => rs
-          Err(e) => return Err(readops_core::map_sql_err(e))
-        }
-      }
-      let member = fn(m : base_codec::Json, k : String) -> base_codec::Json {
-        readops_core::json_val_or_null(m, k)
-      }
-      let candidates : Array[(Map[String, base_codec::Json], Array[base_codec::Json])] = []
-      for i in 0..<rows.length() {
-        let row = rows[i]
-        if paged {
-          // COUNT(*) supplies one row even for an empty or out-of-range page.
-          match readops_core::field(row, "page_total") {
-            base_codec::Json::Num(n, _) => total = n.to_int()
-            _ => ()
+        if query == "" && page_args(args, limit, offset) {
+          let scoped = !(ws_scope[0] is base_codec::Json::Null)
+          let params : Array[base_codec::Json] = if scoped { [ws_scope[0], ws_scope[1]] } else { [] }
+          if project_mode == 2 { params.push(project) }
+          params.push(base_codec::json_int(limit.to_int()))
+          params.push(base_codec::json_int(offset))
+          match sp_db.all(search_chat_page_sql(scoped, project_mode, archived_mode), params) {
+            Ok(rs) => {
+              let mut total = 0
+              for i in 0..<rs.length() {
+                // COUNT(*) supplies one row even for an empty or out-of-range page.
+                match readops_core::field(rs[i], "page_total") {
+                  base_codec::Json::Num(n, _) => total = n.to_int()
+                  _ => ()
+                }
+                if readops_core::field(rs[i], "id") is base_codec::Json::Null { continue }
+                match search_push_listed(sp_db, rs[i], base_codec::json_null(), query, threads, sessions, session_order) {
+                  Ok(_) => ()
+                  Err(e) => return Err(e)
+                }
+              }
+              return Ok(SearchStep::Done(search_answer(threads, sessions, session_order, total)))
+            }
+            // Only SQLite name resolution of the new predicates on an old schema.
+            Err(e) if e.code == 1 && (e.message == "no such column: t.project" || e.message == "no such column: t.hidden_at") => ()
+            Err(e) => return Err(readops_core::map_sql_err(e))
           }
-          if readops_core::field(row, "id") is base_codec::Json::Null { continue }
         }
-        let members : Array[base_codec::Json] = match readops_core::field(row, "members") {
-          base_codec::Json::Str(s) => {
-            match sql_db::parse_json(s) {
-              base_codec::JsonParseResult::Ok(base_codec::Json::Arr(ms)) => ms
-              _ => []
+        if ready {
+          match cache_snap {
+            Some((path, conn_id, og, oring, vg, vring, pg, pring)) if search_corpus_gens_stand(og, vg, pg) => {
+              match search_chat_list_cached(
+                sp_db, path, conn_id, og, oring, vg, vring, pg, pring, now_ms,
+                query, ws_scope, project_mode, filter_project, archived_mode,
+                filter_model, filter_creator, limit, offset, can_retry_snap,
+              ) {
+                Ok(CachedSearchOutcome::Answer(ans)) => return Ok(SearchStep::Done(ans))
+                Ok(CachedSearchOutcome::RetrySnap) => return Ok(SearchStep::RetrySnap)
+                Ok(CachedSearchOutcome::Fallback) => ()
+                Err(e) => return Err(e)
+              }
+            }
+            Some(_) => if can_retry_snap { return Ok(SearchStep::RetrySnap) }
+            None => ()
+          }
+        }
+        let has_filter = filter_archived is Some(_) || filter_project is Some(_) || filter_model is Some(_) || filter_creator is Some(_)
+        let need_texts_in_sql = !summarized && query != "" && !has_filter
+        let use_batch_texts = !summarized && query != "" && has_filter
+        // 1. The scoped chats' narrow keys, the page read's filters in SQL.
+        let scoped = !(ws_scope[0] is base_codec::Json::Null)
+        let params : Array[base_codec::Json] = if scoped { [ws_scope[0], ws_scope[1]] } else { [] }
+        if project_mode == 2 { params.push(project) }
+        let mut wide = false
+        let rows : Array[SearchRow] = []
+        let none : Map[String, base_codec::Json] = Map::new()
+        let texts = need_texts_in_sql
+        let words = if texts {
+          match words_of(sp_db) {
+            Ok(w) => w
+            Err(e) => return Err(readops_core::map_sql_err(e))
+          }
+        } else {
+          WORDS_MERGED
+        }
+        let direct = words != WORDS_MERGED
+        match sp_db.each_row(search_scan_sql(false, texts, direct, scoped, project_mode, archived_mode), params, fn(cur : sql_db::RowCursor) -> Unit {
+          rows.push(SearchRow::{
+            id: cur.json(0), title: cur.json(1), auto_title: cur.json(2), created_by: cur.json(3), created_at: cur.json(4),
+            said_text: if texts { cur.json(5) } else { base_codec::json_null() },
+            first_text: if texts { cur.json(6) } else { base_codec::json_null() },
+            stamp: if texts { cur.json(7) } else { cur.json(5) },
+            said: if texts { cur.json(8) } else { cur.json(6) },
+            whole: none,
+          })
+        }) {
+          Ok(_) => {
+            if words == WORDS_OVER && rows.length() > 0 {
+              let over : Map[String, (base_codec::Json, base_codec::Json)] = Map::new()
+              for i in 0..<rows.length() {
+                over.set(readops_core::id_key(rows[i].id), (rows[i].first_text, rows[i].said_text))
+              }
+              match lay_edits(sp_db, over) {
+                Ok(_) => ()
+                Err(e) => return Err(readops_core::map_sql_err(e))
+              }
+              for i in 0..<rows.length() {
+                match over.get(readops_core::id_key(rows[i].id)) {
+                  Some((f, s)) => rows[i] = SearchRow::{ ..rows[i], said_text: s, first_text: f }
+                  None => ()
+                }
+              }
             }
           }
-          _ => []
-        }
-        if paged {
-          candidates.push((row, members))
-          continue
-        }
-        match filter_archived {
-          Some(want_archived) => {
-            let hidden = match readops_core::field(row, "hidden_at") {
-              base_codec::Json::Null => false
-              _ => true
+          // An old schema: the original read of `t.*`, filtered in memory.
+          Err(e) if e.code == 1 && e.message.starts_with("no such column: t.") => {
+            wide = true
+            match sp_db.all(search_scan_sql(true, texts, false, true, 0, 0), ws_scope) {
+              Ok(rs) => {
+                for i in 0..<rs.length() {
+                  rows.push(search_row_of(rs[i]))
+                }
+              }
+              Err(e2) => return Err(readops_core::map_sql_err(e2))
             }
-            let home_archived = match readops_core::field(row, "home") {
-              base_codec::Json::Str(h) => {
-                let mut found = false
-                for j in 0..<members.length() {
-                  let m = members[j]
-                  if readops_core::js_text(member(m, "session")) == h {
-                    match member(m, "archivedAt") {
-                      base_codec::Json::Null => ()
-                      _ => {
+          }
+          Err(e) => return Err(readops_core::map_sql_err(e))
+        }
+        if rows.length() == 0 {
+          return Ok(SearchStep::Done(search_empty()))
+        }
+        // 2. Who is in them, only where the match or a filter reads it.
+        let archived_here = wide && filter_archived is Some(_)
+        let facts = filter_model is Some(_) || filter_creator is Some(_) || archived_here
+        let members_of = if query != "" || facts {
+          match search_members(sp_db, rows, facts, !wide && (filter_project is Some(_) || filter_archived is Some(_))) {
+            Ok(m) => m
+            Err(e) => return Err(e)
+          }
+        } else {
+          Map::new()
+        }
+        // Whose the emails are, only for a search by who began a chat.
+        let begun = if filter_creator is Some(_) { Some(begun_of(sp_db, rows, members_of)?) } else { None }
+        let nobody : Array[SearchMember] = []
+        let candidates : Array[(SearchRow, Array[SearchMember])] = []
+        for i in 0..<rows.length() {
+          let row = rows[i]
+          let members = members_of.get(readops_core::id_key(row.id)).unwrap_or(nobody)
+          if archived_here {
+            match filter_archived {
+              Some(want_archived) => {
+                let hidden = !(readops_core::field(row.whole, "hidden_at") is base_codec::Json::Null)
+                let home_archived = match readops_core::field(row.whole, "home") {
+                  base_codec::Json::Str(h) => {
+                    let mut found = false
+                    for j in 0..<members.length() {
+                      if readops_core::js_text(members[j].session) == h && !(members[j].archived is base_codec::Json::Null) {
                         found = true
                         break
                       }
                     }
+                    found
                   }
+                  _ => false
                 }
-                found
+                if (hidden || home_archived) != want_archived {
+                  continue
+                }
               }
-              _ => false
-            }
-            if (hidden || home_archived) != want_archived {
-              continue
+              None => ()
             }
           }
-          None => ()
-        }
-        match filter_project {
-          Some(want_project) => {
-            let cur_project = match readops_core::col(row, "project") {
-              Some(base_codec::Json::Str(p)) => p
-              _ => ""
-            }
-            if want_project == "" {
-              if cur_project != "" {
-                continue
+          if wide {
+            match filter_project {
+              Some(want_project) => {
+                let cur_project = match readops_core::col(row.whole, "project") {
+                  Some(base_codec::Json::Str(p)) => p
+                  _ => ""
+                }
+                if cur_project != want_project {
+                  continue
+                }
               }
-            } else if cur_project != want_project {
-              continue
+              None => ()
             }
           }
-          None => ()
-        }
-        match filter_model {
-          Some(want_model) => {
-            let mut has_model = false
-            for j in 0..<members.length() {
-              if (jscase::lower(readops_core::js_text(member(members[j], "model")))).contains(want_model) {
-                has_model = true
-                break
-              }
-            }
-            if !has_model {
-              continue
-            }
-          }
-          None => ()
-        }
-        match filter_creator {
-          Some(want_creator) => {
-            let thread_creator = jscase::lower(readops_core::js_text(readops_core::field(row, "created_by")))
-            let mut matches_creator = thread_creator != "" && thread_creator.contains(want_creator)
-            if !matches_creator {
+          match filter_model {
+            Some(want_model) => {
+              let mut has_model = false
               for j in 0..<members.length() {
-                let c = jscase::lower(readops_core::js_text(member(members[j], "createdBy")))
-                if c != "" && c.contains(want_creator) {
-                  matches_creator = true
+                if (jscase::lower(readops_core::js_text(members[j].model))).contains(want_model) {
+                  has_model = true
                   break
                 }
               }
+              if !has_model {
+                continue
+              }
             }
-            if !matches_creator {
-              continue
-            }
+            None => ()
           }
-          None => ()
+          match filter_creator {
+            Some(want_creator) => {
+              let (by, homes) = match begun { Some(b) => b; None => continue }
+              let thread_creator = by.by(readops_core::js_text(row.created_by), row.created_at, readops_core::field(homes, readops_core::id_key(row.id)))
+              let mut matches_creator = thread_creator != "" && thread_creator.contains(want_creator)
+              if !matches_creator {
+                for j in 0..<members.length() {
+                  let c = by.by(readops_core::js_text(members[j].creator), base_codec::json_null(), members[j].session)
+                  if c != "" && c.contains(want_creator) {
+                    matches_creator = true
+                    break
+                  }
+                }
+              }
+              if !matches_creator {
+                continue
+              }
+            }
+            None => ()
+          }
+          candidates.push((row, members))
         }
-        candidates.push((row, members))
-      }
-      let batch_texts : Map[String, (base_codec::Json, base_codec::Json)] = Map::new()
-      if use_batch_texts && candidates.length() > 0 {
-        let mut start = 0
-        while start < candidates.length() {
-          let mut end = start + SEARCH_TEXT_BATCH_SIZE
-          if end > candidates.length() {
-            end = candidates.length()
-          }
-          let chunk : Array[base_codec::Json] = []
-          for ci in start..<end {
-            chunk.push(base_codec::json_str(readops_core::id_key(readops_core::field(candidates[ci].0, "id"))))
-          }
-          match sp_db.each_row(SEARCH_CHAT_TEXTS_BATCH_SQL, [readops_core::ids_json(chunk)], fn(cur : sql_db::RowCursor) -> Unit {
-            batch_texts.set(readops_core::id_key(cur.json(0)), (cur.json(2), cur.json(1)))
-          }) {
-            Ok(_) => ()
+        let batch_texts : Map[String, (base_codec::Json, base_codec::Json)] = Map::new()
+        if use_batch_texts && candidates.length() > 0 {
+          let batch_words = match words_of(sp_db) {
+            Ok(w) => w
             Err(e) => return Err(readops_core::map_sql_err(e))
           }
-          start = end
-        }
-      }
-      for i in 0..<candidates.length() {
-        let (row, members) = candidates[i]
-        let id = readops_core::field(row, "id")
-        let mut first_words = base_codec::json_null()
-        if query != "" {
-          let (fw, said) = if summarized {
-            let f = match readops_core::first_text(sp_db, id) {
-              Ok(v) => v
-              Err(e) => return Err(e)
+          let batch_sql = if batch_words == WORDS_MERGED { SEARCH_CHAT_TEXTS_BATCH_SQL } else { SEARCH_CHAT_TEXTS_BATCH_DIRECT_SQL }
+          let mut start = 0
+          while start < candidates.length() {
+            let mut end = start + SEARCH_TEXT_BATCH_SIZE
+            if end > candidates.length() {
+              end = candidates.length()
             }
-            let s = match last_said_text(sp_db, id) {
-              Ok(v) => v
-              Err(e) => return Err(e)
+            let chunk : Array[base_codec::Json] = []
+            for ci in start..<end {
+              chunk.push(base_codec::json_str(readops_core::id_key(candidates[ci].0.id)))
             }
-            (f, s)
-          } else if use_batch_texts {
-            batch_texts.get(readops_core::id_key(id)).unwrap_or((base_codec::json_null(), base_codec::json_null()))
-          } else {
-            (readops_core::field(row, "first_text"), readops_core::field(row, "said_text"))
-          }
-          first_words = fw
-          let title_parts : Array[String] = []
-          let base_titles = [readops_core::field(row, "title"), readops_core::field(row, "auto_title"), first_words]
-          for j in 0..<base_titles.length() {
-            match base_titles[j] {
-              base_codec::Json::Null => ()
-              t => title_parts.push(readops_core::js_text(t))
+            match sp_db.each_row(batch_sql, [readops_core::ids_json(chunk)], fn(cur : sql_db::RowCursor) -> Unit {
+              batch_texts.set(readops_core::id_key(cur.json(0)), (cur.json(2), cur.json(1)))
+            }) {
+              Ok(_) => ()
+              Err(e) => return Err(readops_core::map_sql_err(e))
             }
+            start = end
           }
-          for j in 0..<members.length() {
-            let mt = member(members[j], "title")
-            match mt {
-              base_codec::Json::Null => ()
-              t => title_parts.push(readops_core::js_text(t))
+          if batch_words == WORDS_OVER {
+            match lay_edits(sp_db, batch_texts) {
+              Ok(_) => ()
+              Err(e) => return Err(readops_core::map_sql_err(e))
             }
-          }
-          let sess_parts : Array[String] = []
-          for j in 0..<members.length() {
-            sess_parts.push(readops_core::js_text(member(members[j], "session")))
-          }
-          let haystack = jscase::lower(
-            host_shim::join_strings(title_parts, " ") +
-            " " +
-            readops_core::js_text(said) +
-            " " +
-            host_shim::join_strings(sess_parts, " "),
-          )
-          if !haystack.contains(query) {
-            continue
           }
         }
-        if !paged { total = total + 1 }
-        if paged || (total > offset && threads.length().to_double() < limit) {
-          let title_null = match readops_core::field(row, "title") {
-            base_codec::Json::Null => true
-            _ => false
-          }
-          let auto_null = match readops_core::field(row, "auto_title") {
-            base_codec::Json::Null => true
-            _ => false
-          }
-          if query == "" && title_null && auto_null {
-            first_words = match readops_core::first_text(sp_db, id) {
-              Ok(v) => v
-              Err(e) => return Err(e)
-            }
-          }
-          for j in 0..<members.length() {
-            let m = members[j]
-            let present = match member(m, "present") {
-              base_codec::Json::Num(n, _) => n != 0.0
-              base_codec::Json::Null => false
-              base_codec::Json::Bool(b) => b
-              _ => true
-            }
-            if present {
-              let key = readops_core::js_text(member(m, "session"))
-              let running = match member(m, "running") {
-                base_codec::Json::Num(n, _) => base_codec::json_bool(n != 0.0)
-                base_codec::Json::Bool(true) => base_codec::json_bool(true)
-                _ => base_codec::json_bool(false)
+        // 3. Match in memory, order only the matched, read only the page whole.
+        let hits : Array[SearchRow] = []
+        let found_first : Map[String, base_codec::Json] = Map::new()
+        for i in 0..<candidates.length() {
+          let (row, members) = candidates[i]
+          let id = row.id
+          if query != "" {
+            let (fw, said) = if summarized {
+              let f = match readops_core::first_text(sp_db, id) {
+                Ok(v) => v
+                Err(e) => return Err(e)
               }
-              let runtime = match member(m, "runtime") {
-                base_codec::Json::Str(s) => base_codec::json_str(s)
-                _ => base_codec::json_str("")
+              let s = match last_said_text(sp_db, id) {
+                Ok(v) => v
+                Err(e) => return Err(e)
               }
-              if !sessions.contains(key) {
-                session_order.push(key)
+              (f, s)
+            } else if use_batch_texts {
+              batch_texts.get(readops_core::id_key(id)).unwrap_or((base_codec::json_null(), base_codec::json_null()))
+            } else {
+              (row.first_text, row.said_text)
+            }
+            let matched = if !query.contains(" ") {
+              let mut hit = false
+              let base_titles = [row.title, row.auto_title, fw]
+              for j in 0..<base_titles.length() {
+                match base_titles[j] {
+                  base_codec::Json::Null => ()
+                  t => if jscase::lower(readops_core::js_text(t)).contains(query) {
+                    hit = true
+                    break
+                  }
+                }
               }
-              sessions.set(
-                key,
-                base_codec::json_obj([
-                  ("key", member(m, "session")),
-                  ("title", member(m, "title")),
-                  ("archivedAt", member(m, "archivedAt")),
-                  ("ws", member(m, "ws")),
-                  ("runtime", runtime),
-                  ("model", member(m, "model")),
-                  ("effort", member(m, "effort")),
-                  ("running", running),
-                  ("createdBy", member(m, "createdBy")),
-                ]),
-              )
+              if !hit {
+                for j in 0..<members.length() {
+                  match members[j].title {
+                    base_codec::Json::Null => ()
+                    t => if jscase::lower(readops_core::js_text(t)).contains(query) {
+                      hit = true
+                      break
+                    }
+                  }
+                }
+              }
+              if !hit && jscase::lower(readops_core::js_text(said)).contains(query) {
+                hit = true
+              }
+              if !hit {
+                for j in 0..<members.length() {
+                  if jscase::lower(readops_core::js_text(members[j].session)).contains(query) {
+                    hit = true
+                    break
+                  }
+                }
+              }
+              hit
+            } else {
+              let sb = StringBuilder::new()
+              let mut wrote_title = false
+              let base_titles = [row.title, row.auto_title, fw]
+              for j in 0..<base_titles.length() {
+                match base_titles[j] {
+                  base_codec::Json::Null => ()
+                  t => {
+                    if wrote_title { sb.write_string(" ") }
+                    sb.write_string(readops_core::js_text(t))
+                    wrote_title = true
+                  }
+                }
+              }
+              for j in 0..<members.length() {
+                match members[j].title {
+                  base_codec::Json::Null => ()
+                  t => {
+                    if wrote_title { sb.write_string(" ") }
+                    sb.write_string(readops_core::js_text(t))
+                    wrote_title = true
+                  }
+                }
+              }
+              sb.write_string(" ")
+              sb.write_string(readops_core::js_text(said))
+              sb.write_string(" ")
+              for j in 0..<members.length() {
+                if j > 0 { sb.write_string(" ") }
+                sb.write_string(readops_core::js_text(members[j].session))
+              }
+              jscase::lower(sb.to_string()).contains(query)
+            }
+            if !matched {
+              continue
+            }
+            found_first.set(readops_core::id_key(id), fw)
+          }
+          hits.push(row)
+        }
+        let total = hits.length()
+        let page_ids : Array[base_codec::Json] = []
+        if offset < total {
+          // The page ends at `offset` plus what `limit` lets in (a fraction lets one more in, NaN none).
+          let mut k = offset
+          while k < total && (k - offset).to_double() < limit {
+            k = k + 1
+          }
+          let sorted = search_first(hits, k)
+          let mut i = offset
+          while i < k {
+            page_ids.push(base_codec::json_str(readops_core::id_key(sorted[i].id)))
+            i = i + 1
+          }
+        }
+        if page_ids.length() > 0 {
+          let whole : Map[String, Map[String, base_codec::Json]] = Map::new()
+          match sp_db.all(SEARCH_PAGE_ROWS_SQL, [readops_core::ids_json(page_ids)]) {
+            Ok(rs) => {
+              for i in 0..<rs.length() {
+                whole.set(readops_core::id_key(readops_core::field(rs[i], "id")), rs[i])
+              }
+            }
+            Err(e) => return Err(readops_core::map_sql_err(e))
+          }
+          for i in 0..<page_ids.length() {
+            let k = readops_core::js_text(page_ids[i])
+            match whole.get(k) {
+              Some(row) => {
+                match search_push_listed(sp_db, row, found_first.get(k).unwrap_or(base_codec::json_null()), query, threads, sessions, session_order) {
+                  Ok(_) => ()
+                  Err(e) => return Err(e)
+                }
+              }
+              None => ()
             }
           }
-          let mem_objs : Array[base_codec::Json] = []
-          for j in 0..<members.length() {
-            let m = members[j]
-            mem_objs.push(
-              base_codec::json_obj([
-                ("thread", id),
-                ("session", member(m, "session")),
-                ("connect", member(m, "connect")),
-                ("joinedAt", member(m, "joinedAt")),
-              ]),
-            )
-          }
-          let lm = match readops_core::last_said(sp_db, id) {
-            Ok(v) => v
-            Err(e) => return Err(e)
-          }
-          threads.push(
-            base_codec::json_obj([
-              ("thread", readops_core::thread_json(row)),
-              ("sessions", base_codec::json_arr(mem_objs)),
-              ("lastMessage", lm),
-              ("firstText", first_words),
-            ]),
-          )
         }
-      }
-      let sess_list : Array[base_codec::Json] = []
-      for i in 0..<session_order.length() {
-        match sessions.get(session_order[i]) {
-          Some(s) => sess_list.push(s)
-          None => ()
-        }
-      }
-      Ok(
-        base_codec::json_obj([
-          ("threads", base_codec::json_arr(threads)),
-          ("sessions", base_codec::json_arr(sess_list)),
-          ("total", base_codec::json_num(total.to_double())),
-        ]),
-      )
-    },
-    readops_core::map_sql_err,
-  )
+        Ok(SearchStep::Done(search_answer(threads, sessions, session_order, total)))
+      },
+      readops_core::map_sql_err,
+    )
+    match step {
+      Ok(SearchStep::Done(ans)) => return Ok(ans)
+      Ok(SearchStep::RetrySnap) => continue
+      Err(e) => return Err(e)
+    }
+  }
+  Err(readops_core::map_sql_err(sql_db::sql_error(1, "search_chat_list retry exhausted")))
 }

@@ -133,11 +133,11 @@ test "bounded steps: what held the thread is said by its own time, a part inside
   let st = CoreSteps::new()
   // a frame of 10 ms, 7 of them a topic it said again
   st.note_part("frame", "", 0L, 10000L)
-  st.note_part("refresh", "chats", 2000L, 9000L)
+  st.note_part("refresh", "chats:event", 2000L, 9000L)
   st.taken_at = 12000L
   match st.longest_before(12L) {
     Some((name, us)) => {
-      rbs_must(name == "refresh:chats", "the topic said again, not the frame: " + name)
+      rbs_must(name == "refresh:chats:event", "the topic said again, not the frame: " + name)
       rbs_must(us == 7000L, "its 7 ms: " + us.to_string())
     }
     None => rbs_must(false, "a step held it")
@@ -242,7 +242,7 @@ test "bounded steps: a station answer told by its task is the step, by its route
       h.sh.call_k("rbs.http", base_codec::json_obj([("path", base_codec::json_str(p))]), fn(_a : effect::Exit[shell::Answer]) -> Unit {
         // (reading it holds the thread 5 ms)
         pion_rt_test_set_mono_us(pion_core_mono_us() + 5000L)
-        let body = if p.starts_with("/chats?marks") { srp_marks(20) } else if p == "/threads" || p == "/sessions" { "[]" } else { "{}" }
+        let body = if p.starts_with("/chats?marks") { srp_marks(20) } else if p == "/threads?archived=0&page=" || p == "/sessions" { "[]" } else { "{}" }
         k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
       })
     },

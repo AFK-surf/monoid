@@ -1,0 +1,105 @@
+import "host_runtime"
+
+// The plane reports its container sizes once per round. A heap snapshot reads only the atomic counts.
+
+struct PlaneLive {
+  front_asks : host_runtime::Told
+  forwards : host_runtime::Told
+  forward_conns : host_runtime::Told
+  front_socks : host_runtime::Told
+  front_calls : host_runtime::Told
+  front_incoming : host_runtime::Told
+  front_draining : host_runtime::Told
+  member_doors : host_runtime::Told
+  member_calls : host_runtime::Told
+  member_asked : host_runtime::Told
+  member_streams : host_runtime::Told
+  member_duplex : host_runtime::Told
+  peer_active : host_runtime::Told
+  peer_pool_conns : host_runtime::Told
+  peer_pool_calls : host_runtime::Told
+  peer_pending : host_runtime::Told
+  hub_streams : host_runtime::Told
+  hub_asks : host_runtime::Told
+  hub_outbox : host_runtime::Told
+}
+
+fn PlaneLive::new() -> PlaneLive {
+  PlaneLive::{
+    front_asks: host_runtime::Told::new(host_runtime::Live::MeshFrontAsks),
+    forwards: host_runtime::Told::new(host_runtime::Live::MeshForwards),
+    forward_conns: host_runtime::Told::new(host_runtime::Live::MeshForwardConns),
+    front_socks: host_runtime::Told::new(host_runtime::Live::MeshFrontSocks),
+    front_calls: host_runtime::Told::new(host_runtime::Live::MeshFrontCalls),
+    front_incoming: host_runtime::Told::new(host_runtime::Live::MeshFrontIncoming),
+    front_draining: host_runtime::Told::new(host_runtime::Live::MeshFrontDraining),
+    member_doors: host_runtime::Told::new(host_runtime::Live::MeshMemberDoors),
+    member_calls: host_runtime::Told::new(host_runtime::Live::MeshMemberCalls),
+    member_asked: host_runtime::Told::new(host_runtime::Live::MeshMemberAsked),
+    member_streams: host_runtime::Told::new(host_runtime::Live::MeshMemberStreams),
+    member_duplex: host_runtime::Told::new(host_runtime::Live::MeshMemberDuplex),
+    peer_active: host_runtime::Told::new(host_runtime::Live::MeshPeerActive),
+    peer_pool_conns: host_runtime::Told::new(host_runtime::Live::MeshPeerPoolConns),
+    peer_pool_calls: host_runtime::Told::new(host_runtime::Live::MeshPeerPoolCalls),
+    peer_pending: host_runtime::Told::new(host_runtime::Live::MeshPeerPending),
+    hub_streams: host_runtime::Told::new(host_runtime::Live::MeshHubStreams),
+    hub_asks: host_runtime::Told::new(host_runtime::Live::MeshHubAsks),
+    hub_outbox: host_runtime::Told::new(host_runtime::Live::MeshHubOutbox),
+  }
+}
+
+fn PlaneLive::tell(self : PlaneLive, p : Plane) -> Unit {
+  match p.front {
+    Some(f) => {
+      self.front_asks.set(f.asks.length())
+      self.front_socks.set(f.socks.length())
+      self.front_calls.set(f.calls.length())
+      self.front_incoming.set(f.incoming.length())
+      self.front_draining.set(f.draining.length())
+    }
+    None => {
+      self.front_asks.set(0)
+      self.front_socks.set(0)
+      self.front_calls.set(0)
+      self.front_incoming.set(0)
+      self.front_draining.set(0)
+    }
+  }
+  self.forwards.set(p.forwards.by_local.length())
+  self.forward_conns.set(p.forwards.conns.length())
+  self.member_doors.set(p.members.doors.length())
+  self.member_calls.set(p.members.calls.length() + p.members.frames.length())
+  self.member_asked.set(p.members.asked.length())
+  self.member_streams.set(p.members.streams.length())
+  self.member_duplex.set(p.members.duplex.length())
+  self.peer_active.set(p.net.active.length() + p.net.waiting.length())
+  self.peer_pool_conns.set(p.net.pool.by_conn.length() + p.net.pool.closing_by_conn.length() + p.net.pool.inbound.length())
+  self.peer_pool_calls.set(p.net.pool.by_call.length() + p.net.pool.dials_by_call.length() + p.net.pool.draining_reads.length())
+  self.peer_pending.set(p.net.bus.pending.length() + p.net.bus.slot_waiting.length())
+  self.hub_streams.set(p.hub.streams.length() + p.hub.connector_streams.length())
+  self.hub_asks.set(p.hub.asks.length() + p.hub.connector_asks.length() + p.hub.inbound.length())
+  self.hub_outbox.set(p.hub.outbox.length() + p.hub.output.length())
+}
+
+// The plane has stopped: what it told is taken back.
+fn PlaneLive::forget(self : PlaneLive) -> Unit {
+  self.front_asks.forget()
+  self.forwards.forget()
+  self.forward_conns.forget()
+  self.front_socks.forget()
+  self.front_calls.forget()
+  self.front_incoming.forget()
+  self.front_draining.forget()
+  self.member_doors.forget()
+  self.member_calls.forget()
+  self.member_asked.forget()
+  self.member_streams.forget()
+  self.member_duplex.forget()
+  self.peer_active.forget()
+  self.peer_pool_conns.forget()
+  self.peer_pool_calls.forget()
+  self.peer_pending.forget()
+  self.hub_streams.forget()
+  self.hub_asks.forget()
+  self.hub_outbox.forget()
+}

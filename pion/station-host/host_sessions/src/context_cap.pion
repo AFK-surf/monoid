@@ -1,0 +1,98 @@
+import "base_codec"
+import "sql_db"
+import "station_common"
+import "station_ops"
+
+// Claude Code requires autoCompactWindow >= 100K. The 67 KB MCP tool budget (~18K tokens)
+// plus instructions and memory (~6–10K) can take 24–28K before the first turn. Codex
+// compacts at 90% of 32K (28.8K). Lower limits such as 12K risk a compaction loop.
+// For windows below 128K, scale the floor to one quarter of the window.
+fn context_min_for(runtime : String, window : Option[Int]) -> Int {
+  if runtime == "claude" { return 100000 }
+  match window {
+    Some(n) if n > 0 && n < 128000 => if n < 4 { 1 } else { n / 4 }
+    _ => 32000
+  }
+}
+
+fn context_window(data : String, model : String, cap : base_codec::Json) -> Option[Int] {
+  if cap is Null || model == "" { return None }
+  model_window(catalog_models_in(data),model)
+}
+
+// Check the multiplier bound on each digit, before the next multiplication.
+fn suffix_window(model : String) -> Int {
+  let s = station_common::ascii_lower(model.trim())
+  let unit = if s.ends_with("m]") { 1000000 } else if s.ends_with("k]") { 1000 } else { return 0 }
+  let end = s.length() - 2
+  let mut start = end
+  while start > 0 && s.code_unit_at(start - 1) != 91 { start = start - 1 }
+  if start == 0 || start == end { return 0 }
+  let mut n = 0
+  for i in start..<end {
+    let digit = s.code_unit_at(i) - 48
+    if digit < 0 || digit > 9 { return 0 }
+    n = n * 10 + digit
+    if n > 2147483647 / unit { return 0 }
+  }
+  n * unit
+}
+
+fn model_window(models : Option[base_codec::Json], model : String) -> Option[Int] {
+  model_window_by(fn(id : String) -> Option[base_codec::Json] { match models { Some(all) => base_codec::json_get(all,id); None => None } },model)
+}
+
+fn model_window_by(find : (String) -> Option[base_codec::Json], model : String) -> Option[Int] {
+  let suffix = suffix_window(model)
+  if catalog_lookup(find,model) is Some(entry) {
+    if prop(entry,"context") is Num(n,_) && n > suffix.to_double() && n <= 2147483647.0 && n == n.floor() { return Some(n.to_int()) }
+  }
+  if suffix > 0 { Some(suffix) } else { None }
+}
+
+fn context_model(cfg : base_codec::Json, id : String, model : String) -> String {
+  if model != "" { return model }
+  match profile_entry_of(cfg,id) { Some(p) => field(p,"model"); None => "" }
+}
+
+fn context_suggestion(window : Int) -> String {
+  ((window.to_int64() * 3L + 9L) / 10L).to_string()
+}
+
+fn context_problem(v : base_codec::Json, runtime : String, model : String, window : Option[Int], defer_floor~ : Bool = false) -> Option[OpenLocalErr] {
+  if v is Null { return None }
+  let least = context_min_for(runtime,window)
+  let bad = fn() -> OpenLocalErr { open_err_coded("station.session.badContext",args=[("least",least.to_string())]) }
+  guard context_default_of(v,least=1) is Some(n) else { return Some(bad()) }
+  if runtime != "" && !base_codec::string_in(CONTEXT_RUNTIMES,runtime) { return Some(open_err_coded("station.session.contextRuntimes")) }
+  if defer_floor || n >= least { return None }
+  guard window is Some(w) else { return Some(bad()) }
+  Some(open_err_coded("station.session.contextTooSmall",args=[
+    ("context",n.to_string()),("model",model),("window",w.to_string()),("suggested",context_suggestion(w)),("least",least.to_string()),
+  ]))
+}
+
+fn context_asked(v : base_codec::Json, runtime : String, model : String, window : Option[Int], refusals~ : Array[OpenLocalErr] = []) -> Result[Unit,sql_db::SqlError] {
+  if context_problem(v,runtime,model,window) is Some(e) {
+    return Err(refuse_change(refusals,e))
+  }
+  Ok(())
+}
+
+fn low_context_warning(model : String, window : Option[Int], cap : base_codec::Json) -> Option[String] {
+  guard window is Some(n) else { return None }
+  guard context_default_of(cap,least=1) is Some(c) else { return None }
+  if model == "" || n <= 0 || c.to_int64() * 10L >= n.to_int64() * 3L { return None }
+  let percent = c.to_int64() * 100L / n.to_int64()
+  Some("Warning: context " + c.to_string() + " is " + percent.to_string() + "% (<30%) of " + model + "'s " + n.to_string() + "-token window (30% is " + context_suggestion(n) + "). Frequent compactions are possible. Verify the limit or update it with chat_configure.")
+}
+
+fn warning_line(warning : Option[String]) -> String {
+  match warning { Some(s) if s != "" => "\n" + s; _ => "" }
+}
+
+fn configured_answer(updated : Bool, before : base_codec::Json, after : base_codec::Json, warning : Option[String]) -> base_codec::Json {
+  let fields = [("updated",base_codec::json_bool(updated)),("before",before),("after",after)]
+  if warning is Some(s) { fields.push(("contextWarning",base_codec::json_str(s))) }
+  base_codec::json_obj(fields)
+}

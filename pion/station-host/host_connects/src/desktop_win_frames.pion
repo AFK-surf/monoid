@@ -1,8 +1,6 @@
 import "base_codec"
 import "host_runtime"
 import "js_json"
-import "net"
-import "proc"
 import "station_common"
 import "station_sys"
 
@@ -268,7 +266,7 @@ fn WinInputState::convert(self : WinInputState, portal : base_codec::Json, mac :
 }
 
 fn win_screen_binary(w : World, assets : String) -> String {
-  let given = env_get(w, "STILLFAIL_SCREEN").unwrap_or("")
+  let given = connects_env_get(w, "STILLFAIL_SCREEN").unwrap_or("")
   let candidates = [
     given,
     assets + "/" + WIN_SCREEN_BINARY,
@@ -317,59 +315,21 @@ pub fn[T] with_win_frames_exec(w : World, stop : host_runtime::CancelToken, args
 
 fn[T] with_win_frames_command(w : World, stop : host_runtime::CancelToken, args : Array[String], options : DesktopVideoOptions, codec : String, agent_view : Bool, use : (DesktopFrames) -> Result[T, String]) -> Result[T, String] {
   let ask = base_codec::json_stringify(base_codec::json_obj(win_screen_ask_fields(options, codec, agent_view))) + "\n"
+  let process = WinProcess::new(args, ask, stop)
   let mut answer : Result[T, String] = Err("the Windows desktop helper did not start")
-  let run = host_runtime::with_child(w, args, proc::spawn_options(), fn(child : proc::Child) -> Result[Unit, String] {
-    let tree = host_runtime::child_tree(child)
-    let finished : Result[host_runtime::Mailbox[Unit], String] = host_runtime::Mailbox::new(1)
-    let done = match finished {
-      Ok(box) => box
-      Err(e) => { tree.close(); return Err(e) }
+  scope(w, fn(s : Scope) -> Unit {
+    if let Err(e) = process.begin(w, s) {
+      answer = Err(e)
+      process.end(w)
+      return
     }
-    let mut write_err : Option[String] = None
-    scope(w, fn(s : Scope) -> Unit {
-      spawn(s, fn() -> Unit {
-        let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
-        if let Ok(wait) = opened {
-          if wait.add(w, done.fd, 0, net::EV_READ) { let _ = wait.wait(w, -1) }
-          wait.close(w)
-        }
-        // Kill the child process tree immediately on shutdown/cancel so any blocked stdin write fails out promptly.
-        if host_runtime::cancelled(stop) { tree.kill() }
-      })
-      let write = fn(text : String) -> Result[Unit, String] {
-        if host_runtime::cancelled(stop) { return Err("station stopping") }
-        let n = proc::child_write_stdin_str(w, child, text)?
-        if n == text.to_bytes().length() { Ok(()) } else { Err("the Windows desktop helper closed before taking input") }
-      }
-      let read = fn(wait : Int) -> Result[Option[Bytes], String] {
-        let until = clock_monotonic_us() + wait.to_int64() * 1000L
-        while !host_runtime::cancelled(stop) {
-          let left = (until - clock_monotonic_us() + 999L) / 1000L
-          if left <= 0L { return Ok(None) }
-          // timer: the external Windows screen process has a deadline and sees cancellation promptly.
-          match proc::child_read_stdout_timeout(w, child, 32768, if left < 100L { left.to_int() } else { 100 })? {
-            Data(bytes) => return Ok(Some(bytes))
-            Eof => return Err("the Windows desktop helper closed before sending a picture")
-            Timeout => ()
-          }
-        }
-        Err("station stopping")
-      }
-      match write(ask) {
-        Ok(_) => {
-          let frames = desktop_pipe(stop, WinNative(WinInputState::new()), options, codec, read, write)
-          answer = use(frames)
-          if let Some(pads) = frames.pads { pads.release(write) }
-        }
-        Err(e) => write_err = Some(e)
-      }
-      proc::child_close_stdin(w, child)
-      let _ = done.try_send(())
-    })
-    done.stop()
-    done.release(w)
-    tree.close()
-    match write_err { Some(e) => Err(e); None => Ok(()) }
+    let write = fn(text : String) -> Result[Unit, String] { process.write(w, text) }
+    let read = fn(wait : Int) -> Result[Option[Bytes], String] { process.read(w, wait) }
+    let lasting = DesktopLasting::{ again: fn() -> Result[Unit, String] { process.again(w, s) }, ready: false }
+    let frames = DesktopFrames::{ ..desktop_pipe(stop, WinNative(WinInputState::new()), options, codec, read, write), lasting: Some(lasting) }
+    answer = use(frames)
+    if let Some(pads) = frames.pads { pads.release(write) }
+    process.end(w)
   })
-  match run { Ok(_) => answer; Err(e) => Err(e) }
+  answer
 }

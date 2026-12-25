@@ -1,3 +1,4 @@
+import "sessions_remote"
 import "base_codec"
 import "effect"
 import "host_shim"
@@ -23,6 +24,8 @@ struct SessionEngine {
   tr : station_sessions_host::InProcessSessionsTransport
   // What its writes are to the plugins' event hooks (plugin_hooks_door.pion).
   hooks : HookFeed
+  // The ends of turns the store has yet to take (owed_ends.pion).
+  owed : OwedEnds
   // Whether this engine acquired the process-wide native shell and must release it on close.
   mut owns_shell : Bool
 }
@@ -34,9 +37,13 @@ struct SessionEngine {
 // use `station_store::try_now_db` (`PRAGMA busy_timeout = 0`).
 let HOST_DB_BUSY_TIMEOUT_MS : Int = 5000
 
+// A short-lived writer's connection (vault cards, sign-ins): its commits leave the log to the resident writer and the
+// checkpoint worker (`sql_db::WRITER_WAL_PRAGMAS`).
 fn attach_host_db(path : String) -> Result[sql_db::Db, sql_db::SqlError] {
   match sql_db::Db::attach(path, HOST_DB_BUSY_TIMEOUT_MS) {
     Ok(db) => {
+      // (set before the timing, so the heartbeat's window counts the store's statements alone)
+      let _ = db.set_writer_wal_pragmas()
       db.enable_global_timing(true)
       Ok(db)
     }
@@ -44,18 +51,32 @@ fn attach_host_db(path : String) -> Result[sql_db::Db, sql_db::SqlError] {
   }
 }
 
-fn attach(data : String, admin : host_runtime::Mailbox[host_http::Publication]) -> Result[SessionEngine,String] {
+// The sessions actor's connection, the store's one resident writer (store.ts `open`: `sql_db::WRITER_CONN_PRAGMAS`).
+fn attach_primary_host_db(path : String) -> Result[sql_db::Db, sql_db::SqlError] {
+  match sql_db::Db::attach(path, HOST_DB_BUSY_TIMEOUT_MS) {
+    Ok(db) => {
+      // (set before the timing, so the heartbeat's window counts the store's statements alone)
+      let _ = db.set_writer_pragmas()
+      db.enable_global_timing(true)
+      Ok(db)
+    }
+    Err(e) => Err(e)
+  }
+}
+
+fn attach(data : String, admin : host_runtime::Mailbox[host_http::Publication], dedup : Option[sessions_remote::DedupWorker] = None) -> Result[SessionEngine,String] {
   if !host_native::acquire_shell(data + "/shell") { return Err("cannot start the sessions shell") }
-  let live = sessions_core::HostTransport::live()
+  let transport = sessions_core::HostTransport::live()
+  let live = match dedup { Some(worker) => worker.transport(transport); None => transport }
   let base = sessions_core::HostTransport::{
     ..live,
-    attach_db:fn(path : String, _ : Int) -> Result[sql_db::Db,sql_db::SqlError] { attach_host_db(path) },
+    attach_db:fn(path : String, _ : Int) -> Result[sql_db::Db,sql_db::SqlError] { attach_primary_host_db(path) },
     exit_process:fn(_ : Int) -> Unit { wake() },
   }
   let tr = station_sessions_host::InProcessSessionsTransport::new_with(effect::Runtime::live(live.now_ms),base,"/",sessions_actors::default_sql_store_db,js_json::num_text)
   (tr.as_transport().set_on_frame)(fn(frame : station_sessions_host::SaidFrame) -> Unit {
     match base_codec::json_get(frame.head,"changes") {
-      Some(Arr(rows)) if rows.length() > 0 => { let _ = admin.send(host_http::Publication::{name:"changes",data:base_codec::json_stringify(base_codec::json_arr(rows))}) }
+      Some(Arr(rows)) if rows.length() > 0 => { let _ = admin.try_send(host_http::Publication::{name:"changes",data:base_codec::json_stringify(base_codec::json_arr(rows))}) }
       _ => ()
     }
   })
@@ -63,7 +84,7 @@ fn attach(data : String, admin : host_runtime::Mailbox[host_http::Publication]) 
   let app = tr.app
   app.heard_json(base_codec::json_obj([("db",base_codec::json_str(data + "/stillfail.db"))]))
   tr.drain()
-  let engine = SessionEngine::{app:app,tr:tr,hooks:HookFeed::new(),owns_shell:true}
+  let engine = SessionEngine::{app:app,tr:tr,hooks:HookFeed::new(),owed:OwedEnds::new(),owns_shell:true}
   if app.gen().resources.db.is_none() {
     engine.close()
     return Err("sessions could not attach the station database")

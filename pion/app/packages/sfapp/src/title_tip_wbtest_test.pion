@@ -1,0 +1,296 @@
+import "codec"
+import "collections"
+import "motion"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "ui"
+import "view"
+
+// A chat's title cut short where it stands, on 大屏 with a mouse (FB-158): in its row of the chats' list, in the open
+// chat's bar and in the composer's `@` menu, the pointer resting on it shows all of it in a tip; a title that shows
+// whole shows none; a press on its row, or its row's title opened as a field to rename it, shuts it.
+
+///|
+/// A title too long for any row or bar it stands in.
+fn title_tip_long() -> String {
+  "整理发布清单：把安卓、iOS、桌面和网页四端的安装包、签名、变更日志与回归结果逐项核对后再统一发出去"
+}
+
+///|
+/// A title that shows whole wherever it stands.
+fn title_tip_short() -> String {
+  "短标题"
+}
+
+///|
+/// The tips shown now that say `label`.
+fn title_tips(t : ui::Tester, label : String) -> Int {
+  collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Tooltip && s.label == label && !s.hidden }).length()
+}
+
+///|
+/// The fixture's Home on 大屏 with a mouse, its list two chats: one titled `title_tip_long()`, one `title_tip_short()`.
+fn title_tip_home() -> ui::Tester {
+  new_run()
+  let base = sffixture::fixture("home")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    guard name == "chats" else { return (base.topic_read)(name, params) }
+    let rows = [
+      sffixture::row("c1", title_tip_long(), "ws1/st1", "2 分钟前", collections::ordered_map_new()),
+      sffixture::row("c2", title_tip_short(), "ws1/st1", "5 分钟前", collections::ordered_map_new()),
+    ]
+    sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("days", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("daysAgo", codec::Json::Number(0.0, Option::None)), ("items", codec::Json::Array(rows))]))]))]))), error: Option::None, version: 1 }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/title_tip_wbtest_test.pion:41@stillfail")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+/// The pointer come to rest at `at`, as long as a tip waits and its way in takes.
+fn title_tip_rest(t : ui::Tester, at : (Double, Double)) -> Unit {
+  t.move_to(at.0, at.1)
+  t.frame()
+  t.run_for(sf::tip_delay_ms + ui::move_most_ms)
+}
+
+///|
+/// Where the words `words` stand in the chats' list (their node's middle), or the test fails.
+fn title_tip_at(t : ui::Tester, words : String) -> (Double, Double) {
+  match t.find(words) {
+    Some(p) => p
+    Option::None => panic("no \{words} in the list")
+  }
+}
+
+///|
+test "大屏: a row's title cut short shows all of it in a tip as a mouse rests on it; a press on the row shuts it" {
+  let t = title_tip_home()
+  let at = title_tip_at(t, title_tip_long())
+  if title_tips(t, title_tip_long()) != 0 {
+    panic("a tip before the pointer came")
+  }
+  title_tip_rest(t, at)
+  if title_tips(t, title_tip_long()) != 1 {
+    panic("the cut title's tip did not show")
+  }
+  // (the pointer over it the row's: the arrow, invar 15c627e5: hands defaults false)
+  if !(t.cursor() == .Arrow) {
+    panic("the title showed no arrow")
+  }
+  // (pressed: shut at once, the press its row's)
+  t.press_at(at.0, at.1)
+  t.frame()
+  if title_tips(t, title_tip_long()) != 0 {
+    panic("the tip stayed as its row was pressed")
+  }
+}
+
+///|
+test "大屏: a row's title that shows whole shows no tip as a mouse rests on it" {
+  let t = title_tip_home()
+  title_tip_rest(t, title_tip_at(t, title_tip_short()))
+  if title_tips(t, title_tip_short()) != 0 {
+    panic("a whole title showed a tip")
+  }
+  if collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Tooltip && !s.hidden }).length() != 0 {
+    panic("some tip showed over a whole title")
+  }
+}
+
+///|
+test "大屏: a row's title opened to rename it shows no tip of the title" {
+  let t = title_tip_home()
+  let at = title_tip_at(t, title_tip_long())
+  title_tip_rest(t, at)
+  if title_tips(t, title_tip_long()) != 1 {
+    panic("the cut title's tip did not show")
+  }
+  t.right_click(at.0, at.1)
+  t.run_for(ui::move_most_ms)
+  if title_tips(t, title_tip_long()) != 0 {
+    panic("the tip stayed under the row's menu")
+  }
+  // (重命名 under the menu's 标题)
+  open_chat_group(t, "标题")
+  match t.query(.MenuItem, label=sf::t("web-main.chat.rename")) {
+    Some(n) => {
+      let (x, y, w, h) = n.rect
+      t.tap(x + w / 2.0, y + h / 2.0)
+    }
+    Option::None => panic("no rename in the row's menu")
+  }
+  t.run_for(ui::move_most_ms)
+  // (the row's own field, said 重命名, where its title stood: the pointer resting on its middle)
+  match t.query(.TextField, label=sf::t("web-main.chat.rename")) {
+    Some(f) => {
+      let (x, y, w, h) = f.rect
+      if !((y <= at.1 && at.1 <= y + h)) {
+        panic("the rename field is not on the row's line")
+      }
+      title_tip_rest(t, (x + w / 2.0, y + h / 2.0))
+    }
+    Option::None => panic("the row's title was not opened as a field")
+  }
+  if title_tips(t, title_tip_long()) != 0 {
+    panic("the field showed the title's tip")
+  }
+}
+
+///|
+/// The fixture's chat on 大屏 (a Windows window drawn to its edges where `inset`), its title `title`.
+fn title_tip_bar(title : String, inset? : Bool) -> ui::Tester {
+  let inset = inset.unwrap_or(false)
+  wide_bar_at([], over=wide_bar_chat_field("title", fn(_) { codec::Json::String(title) }), platform=if inset { 3 } else { 0 }, inset=inset)
+}
+
+///|
+test "大屏: the bar's title cut short shows all of it in a tip as a mouse rests on it; a whole one none" {
+  let t = title_tip_bar(title_tip_long())
+  match wide_bar_title_at(t, title_tip_long()) {
+    Some((x, y, w, h)) => {
+      title_tip_rest(t, (x + w / 2.0, y + h / 2.0))
+      if title_tips(t, title_tip_long()) != 1 {
+        panic("the bar's cut title showed no tip")
+      }
+      // (the pointer over it the bar's: the arrow, nothing to press there)
+      if !(t.cursor() == .Arrow) {
+        panic("the bar's title showed another pointer")
+      }
+    }
+    Option::None => panic("no bar title")
+  }
+  let t = title_tip_bar(title_tip_short())
+  match wide_bar_title_at(t, title_tip_short()) {
+    Some((x, y, w, h)) => {
+      title_tip_rest(t, (x + w / 2.0, y + h / 2.0))
+      if title_tips(t, title_tip_short()) != 0 {
+        panic("the bar's whole title showed a tip")
+      }
+    }
+    Option::None => panic("no bar title")
+  }
+}
+
+///|
+test "大屏: a press on the bar's cut title still drags a Windows window" {
+  let t = title_tip_bar(title_tip_long(), inset=true)
+  match wide_bar_title_at(t, title_tip_long()) {
+    Some((x, y, w, h)) => {
+      if !t.drags_window_at(x + w / 2.0, y + h / 2.0) {
+        panic("the title took the window's drag")
+      }
+    }
+    Option::None => panic("no bar title")
+  }
+}
+
+///|
+/// A title longer than any `@` menu's row is wide.
+fn title_tip_ref_long() -> String {
+  title_tip_long() + "，再把每一张配图按深色和浅色各重新截一遍，最后对照四端逐项回归并写进发布说明"
+}
+
+///|
+/// What the `@` menu finds: a title longer than its row, and a short one (made-up names).
+fn title_tip_refs(name : String, topic : sfbase::Topic) -> sfbase::Topic {
+  guard name == "chatSearch" else { return topic }
+  let rows = [
+    sffixture::row("tip-1", title_tip_ref_long(), "ws1/st1", "17 分钟前", collections::ordered_map_new()),
+    sffixture::row("tip-2", title_tip_short(), "ws1/st1", "20 分钟前", collections::ordered_map_new()),
+  ]
+  sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(rows))]))) }
+}
+
+///|
+/// The fixture's chat on 大屏 with a mouse, `@` typed in its composer: its menu open at rest.
+fn title_tip_refs_open(calls : Array[Made]) -> ui::Tester {
+  let t = fake_core(calls, over=title_tip_refs, platform=0)
+  t.resize(1280.0, 800.0)
+  t.run_for(ui::move_most_ms)
+  t.tap_text("发消息")
+  t.type_text("@")
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+/// Where an `@` menu's row said `label` has its title drawn (its middle), or the test fails.
+fn title_tip_ref_at(t : ui::Tester, label : String) -> (Double, Double) {
+  let (x, y, w, h) = ref_drawn(t, label, label)
+  (x + w / 2.0, y + h / 2.0)
+}
+
+///|
+test "大屏: an `@` menu's title cut short shows all of it in a tip as a mouse rests on it, the arrow over it; picked, it goes in and the tip with the menu" {
+  let calls : Array[Made] = []
+  let t = title_tip_refs_open(calls)
+  let at = title_tip_ref_at(t, title_tip_ref_long())
+  title_tip_rest(t, at)
+  if title_tips(t, title_tip_ref_long()) != 1 {
+    panic("the cut title's tip did not show")
+  }
+  // invar 15c627e5: hands defaults false, so menu rows show Arrow.
+  if !(t.cursor() == .Arrow) {
+    panic("the title showed no arrow")
+  }
+  t.tap(at.0, at.1)
+  t.run_for(motion::pop_out_ms)
+  if title_tips(t, title_tip_ref_long()) != 0 {
+    panic("the tip stayed as its row was picked")
+  }
+  // (in as its mark, a long title's cut as a mark's is, the menu gone)
+  let (_, words, _, _) = t.ime()
+  if !(words.starts_with("@整理发布清单") && words.ends_with(" ")) {
+    panic("the pick put in " + words)
+  }
+  if !(t.find("引用对话") is Option::None) {
+    panic("the menu stayed")
+  }
+}
+
+///|
+test "大屏: an `@` menu's title shown whole shows no tip as a mouse rests on it" {
+  let calls : Array[Made] = []
+  let t = title_tip_refs_open(calls)
+  title_tip_rest(t, title_tip_ref_at(t, title_tip_short()))
+  if collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Tooltip && !s.hidden }).length() != 0 {
+    panic("a whole title showed a tip")
+  }
+}
+
+///|
+test "大屏: the pointer moved straight onto an `@` menu's second title chooses that chat; Enter puts it in, not the first" {
+  let calls : Array[Made] = []
+  let t = title_tip_refs_open(calls)
+  // (from the composer, where it pressed, straight onto the second's title: none of its row's room passed)
+  let at = title_tip_ref_at(t, title_tip_short())
+  t.move_to(at.0, at.1)
+  t.frame()
+  t.key(ui::key_code_enter)
+  t.run_for(motion::pop_out_ms)
+  let (_, words, _, _) = t.ime()
+  if !(words == "@" + title_tip_short() + " ") {
+    panic("Enter put in " + words)
+  }
+}
+
+///|
+test "大屏: ↑ moves an `@` menu's choice from the title the pointer rests on; the still pointer takes it not back, Enter puts in the first" {
+  let calls : Array[Made] = []
+  let t = title_tip_refs_open(calls)
+  let at = title_tip_ref_at(t, title_tip_short())
+  t.move_to(at.0, at.1)
+  t.frame()
+  t.key(ui::key_code_up)
+  t.frame()
+  t.frame()
+  t.key(ui::key_code_enter)
+  t.run_for(motion::pop_out_ms)
+  let (_, words, _, _) = t.ime()
+  if !(words.starts_with("@整理发布清单") && words.ends_with(" ")) {
+    panic("Enter put in " + words)
+  }
+}

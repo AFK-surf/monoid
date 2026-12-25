@@ -364,8 +364,20 @@ fn ClientCore::adb_signed_grant_k(
   request : String,
   sc : String,
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+  fresh~ : Bool = false,
 ) -> Unit {
   if self.adb.old.contains(st) {
+    // (what is held of it may be from before the station was brought up to date, its grants left unread as its stream
+    // opened since: read once, then judged again, `cc_adb_open.pion`)
+    if !fresh && self.adb.deferred.contains(st) {
+      self.adb_read_grants_k(st, fn() -> Unit {
+        match self.adb_cap_error(st, cap) {
+          Some(e) => k(Err(e))
+          None => self.adb_signed_grant_k(st, cap, request, sc, k, fresh=true)
+        }
+      })
+      return
+    }
     k(Err(personal_err("personal_old_station", i18n::tr(self.lang, "core-misc.personal.oldStation"))))
     return
   }
@@ -458,8 +470,11 @@ fn ClientCore::adb_decide_k(self : ClientCore, st : String, request : String, sc
       match r {
         Ok(answer) => {
           match base_codec::json_get(answer, "request") {
-            Some(d) => self.adb_heard(st, d, Some(cap))
-            None => ()
+            Some(d) if adb_str(d, "id").is_some() => self.adb_heard(st, d, Some(cap))
+            _ => if self.adb_cap_valid(st, cap) {
+              let session = match self.adb_grant_of(st, request) { Some(g) => adb_str(g, "session").unwrap_or(""); None => "" }
+              self.ask_answered(st, "phone:" + request, session=session)
+            }
           }
           k(Ok(()))
         }
@@ -970,7 +985,8 @@ fn ClientCore::adb_personal_join_k(
         return
       }
     }
-    self.personal_begin_k(None, k, begin_seq=Some(seq))
+    let join = if self.device_kind == "app" && self.personal_standing() == "outside" { Some(fence) } else { None }
+    self.personal_begin_k(None, k, begin_seq=Some(seq), join_workspaces=join)
   }
   self.personal_refresh_with_pin_k(fence, None, start)
 }

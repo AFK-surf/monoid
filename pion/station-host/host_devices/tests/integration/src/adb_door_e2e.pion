@@ -133,7 +133,7 @@ fn test_adb_door_half_close_cwd_and_gone_server(w : World) -> Unit {
       let opts = proc::SpawnOptions::{ ..proc::spawn_options(), cwd: cwd }
       let child = match proc::child_spawn(w, ["node", "-e", js], opts) {
         Ok(c) => c
-        Err(e) => panic("spawn node child: " + e)
+        Err(e) => panic("spawn node child: " + e.to_string())
       }
       proc::child_close_stdin(w, child)
       let out = StringBuilder()
@@ -228,7 +228,7 @@ fn test_adb_door_half_close_cwd_and_gone_server(w : World) -> Unit {
       let opts = proc::SpawnOptions::{ ..proc::spawn_options(), cwd: cwd }
       let child = match proc::child_spawn(w, ["node", "-e", js], opts) {
         Ok(c) => c
-        Err(e) => panic("spawn mcp node child: " + e)
+        Err(e) => panic("spawn mcp node child: " + e.to_string())
       }
       proc::child_close_stdin(w, child)
       let out = StringBuilder()

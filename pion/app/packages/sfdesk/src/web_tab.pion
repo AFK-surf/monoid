@@ -95,10 +95,13 @@ pub fn web_page_beside(src : sfbase::Source, r : sfbase::ChatRef, url : String, 
 ///|
 /// What a web tab of chat `r` offers as `way` draws it (sfpages' WebKeys): 引用到对话 into the chat's draft everywhere;
 /// beside the chat 全屏; over the whole window 移到侧边, 在新窗口打开 and × (`back`); in a window of its own 移到侧边
-/// (`beside`).
-fn web_tab_keys(src : sfbase::Source, r : sfbase::ChatRef, tab : String, way : sfpages::WebPageIn, back : () -> Unit) -> sfpages::WebKeys {
+/// (`beside`). `app_src`: the app's own source, outliving the layer's node, that its new window is kept by;
+/// `move_beside`: what 移到侧边 does over the whole window (tab_full_node's).
+fn web_tab_keys(src : sfbase::Source, r : sfbase::ChatRef, tab : String, way : sfpages::WebPageIn, back : () -> Unit, app_src? : sfbase::Source, move_beside? : () -> Unit) -> sfpages::WebKeys {
+  let app_src = app_src.unwrap_or(src)
+  let move_beside = move_beside.unwrap_or(back)
   let quote : Option[(sfbase::WebSession) -> Unit] = Some(fn(s) { sfbase::web_quote(s, r) })
-  let window = Some((fn() { tab_window_offered(r, tab) }, fn() { tab_window_open(src, r, tab) |> ignore }))
+  let window = Some((fn() { tab_window_offered(r, tab) }, fn() { tab_window_open(app_src, r, tab) |> ignore }))
   match way {
     // (its new windows: tabs of the same chat's beside it, over the whole window there too where it is)
     sfpages::WebPageIn::Side => sfpages::WebKeys::{ ..sfpages::web_keys(), full: full_of(r, tab), quote: quote, window: window, open_tab: Some(fn(url) { web_open_beside(src, r, tab, url, false) }) }
@@ -106,7 +109,7 @@ fn web_tab_keys(src : sfbase::Source, r : sfbase::ChatRef, tab : String, way : s
     sfpages::WebKeys::{
       ..sfpages::web_keys(),
       close: Some(back),
-      beside: Some(fn() { side_put_beside(r) }),
+      beside: Some(move_beside),
       window: window,
       quote: quote,
       open_tab: Some(fn(url) { web_open_beside(src, r, tab, url, true) }),
@@ -140,8 +143,9 @@ fn web_open_beside(src : sfbase::Source, r : sfbase::ChatRef, from : String, url
 fn web_tab_page_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, tab : String, way : sfpages::WebPageIn, back : () -> Unit, on_back : () -> Unit, keys? : sfpages::WebKeys) -> Unit {
   guard web_tab(tab) is Some((id, url, owner)) else { return }
   let keys = keys.unwrap_or(web_tab_keys(src, r, tab, way, back))
+  let top = if way == sfpages::WebPageIn::Side { fn() { 0.0 } } else { fn() { ui::system_bars().top } }
   // (its account's alone: the chat's workspace's owner now, else none opens)
-  sfpages::web_tab_node(q, id, url, fn() { if web_tab_owner(r) == owner { owner } else { "" } }, way, keys, on_back, fn() { 0.0 })
+  sfpages::web_tab_node(q, id, url, fn() { if web_tab_owner(r) == owner { owner } else { "" } }, way, keys, on_back, top)
 }
 
 ///|
@@ -205,7 +209,7 @@ fn web_window_tab_key(by : Int) -> Bool {
 /// its address typed and gone to makes its page in its place, of the same account.
 fn web_window_tabs_node(n : view::View, app_src : sfbase::Source, src : sfbase::Source, r : sfbase::ChatRef, first : String, on_close : () -> Unit) -> Unit {
   let w = WebWindowTabs::{ tabs: signals::signal([first], same=fn(a, b) { a == b }), front: signals::signal(first), blanks: collections::ordered_map_new() }
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   // (its page's, registered with the window: closed as its account leaves)
   let hold = fn(tab : String) {
     match web_tab(tab) {
@@ -385,7 +389,7 @@ fn web_window_tabs_node(n : view::View, app_src : sfbase::Source, src : sfbase::
       .padding(.By(fn() {
         let start = if ui::window_keys_left_now() { web_window_keys_in } else { 8.0 }
         let end = if ui::window_keys_own_now() { sf::window_keys_room(roots=ui::tree_corner_roots_now()) } else { 8.0 }
-        (start, sf::window_keys_bar_over_now() + 4.0, end, 0.0)
+        (start, sf::dmax(ui::system_bars().top, sf::window_keys_bar_over_now()) + 4.0, end, 0.0)
       }))
       |> ignore
       sf::tab_strip_node(row, sf::TabStripSpec::{
@@ -427,7 +431,7 @@ fn web_window_tabs_node(n : view::View, app_src : sfbase::Source, src : sfbase::
             ui::set_window_title_of(wid, sf::t("web-pages.screen.newTab"))
           }
           let keys = sfpages::WebKeys::{ ..sfpages::web_keys(), close: Some(fn() { close_tab(tab) }), under_top: Some(fn() { w.tabs.get().length() > 1 }) }
-          sfpages::web_blank_node(b, blank.field, sfpages::WebPageIn::Lone, keys, fn(url) { blank_went(tab, url) })
+          sfpages::web_blank_node(b, blank.field, sfpages::WebPageIn::Lone, keys, fn(url) { blank_went(tab, url) }, top=fn() { ui::system_bars().top })
           return
         }
         Option::None => ()
@@ -503,7 +507,7 @@ fn web_side_set(r : sfbase::ChatRef, tabs : Array[String], front : String) -> Un
 }
 
 ///|
-/// A change of chat `r`'s side tabs asked (side_change_from's, side_under's, its tabs `before`): its pages of the open
+/// A change of chat `r`'s side tabs asked (side_change_from's, its tabs `before`): its pages of the open
 /// web changed here alone, never the core's (what it keeps on this device holds none of them); the rest of it asked of
 /// the core (side_ask) as before, a change it needs not (all it would close a page of the open web) not asked.
 fn web_side_change(src : sfbase::Source, r : sfbase::ChatRef, action : String, tab : Option[String], before : Array[String]) -> Unit {

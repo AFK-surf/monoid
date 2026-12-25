@@ -21,6 +21,7 @@ fn tcc_must(cond : Bool, msg : String) -> Unit {
 }
 
 fn tcc_open(rt : effect::Runtime, s : sqlite_shell::SqliteShell, asked : Array[String]) -> ClientCore {
+  seed_empty_account(s, "tcc")
   let h = match store::open_account_db(s.sh, "tcc") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("open: " + e.message)

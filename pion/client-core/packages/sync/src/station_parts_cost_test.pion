@@ -34,7 +34,8 @@ fn parts_cost(native : Bool) -> Array[Int64] {
   ce_send(core, OR_ST, "overview", raw)
   or_patch(core, [("name", base_codec::json_str("Station"))])
   let totals : Array[Int64] = []
-  for step in ["counts", "name", "full", "profiles"] {
+  // (counts last: held, never written, they would go with the next write)
+  for step in ["name", "full", "profiles", "counts"] {
     let (before, _) = store::station_part_revisions(sql::Burst::new(core.db), OR_ST)
     let _ = or_asked(s)
     let start = s.ran.length()
@@ -42,7 +43,9 @@ fn parts_cost(native : Bool) -> Array[Int64] {
       "counts" => or_patch(core, [("counts", store::station_part_parsed("{\"sessions\":0,\"running\":1,\"warm\":0}"))])
       "name" => or_patch(core, [("name", base_codec::json_str("Desk")), ("icon", base_codec::json_str("pc"))])
       "full" => {
-        let next = j_set_field(j_set_field(doc, "name", base_codec::json_str("Desk")), "icon", base_codec::json_str("pc"))
+        // (its counts moved beside what its row shows otherwise, `features`: written whole, counts with it)
+        let shown = j_set_field(j_set_field(doc, "name", base_codec::json_str("Desk")), "icon", base_codec::json_str("pc"))
+        let next = j_set_field(j_set_field(shown, "counts", store::station_part_parsed("{\"sessions\":0,\"running\":1,\"warm\":0}")), "features", store::station_part_parsed("[\"projects\"]"))
         ce_send(core, OR_ST, "overview", base_codec::json_stringify(next))
       }
       _ => or_patch(core, [("profiles", present::cj_at(parts_large(true), "profiles"))])
@@ -61,16 +64,24 @@ fn parts_cost(native : Bool) -> Array[Int64] {
     let (after, _) = store::station_part_revisions(sql::Burst::new(core.db), OR_ST)
     let changed = store::station_parts_changed(before, after)
     cw_say("parts-cost native=" + native.to_string() + " " + step + " sql=" + calls.to_string() + " vm=" + steps.to_string() + " station=" + upsert.to_string() + " hot=" + hot.to_string() + " cold=" + cold.to_string() + " changed=" + changed.join(","))
-    ch_must(upsert > 0L && before.keys().length() == 11 && after.keys().length() == 11, step + " wrote overview")
+    // (profiles moved in their places over a row the native writer proved: its slots alone, no `station` statement)
+    // (counts as `SH_Counts` reads them: held over the row kept, nothing written, `overview_readings.pion`)
+    let skipped = (native && step == "profiles") || step == "counts"
+    ch_must((if skipped { upsert == 0L } else { upsert > 0L }) && before.keys().length() == 12 && after.keys().length() == 12, step + " wrote overview")
     let expected = match step {
-      "name" => ""
+      "counts" => ""
+      "name" => "brief"
       "profiles" => "profiles,profiled"
+      // (`features` read by the chats' part too)
+      "full" => "part,row,chat"
       _ => "part,row"
     }
-    ch_must(changed.join(",") == expected, step + " revisions")
+    ch_must(changed.join(",") == expected, step + " revisions: " + changed.join(",") + " hot=" + hot.to_string())
     for col in changed { ch_must(after.get(col) == Some(before.get(col).unwrap_or(-2L) + 1L), step + " " + col) }
     if native {
-      ch_must(hot == (if step == "name" { 0 } else { 1 }), step + " hot statements")
+      // (a name moves the brief alone; profiles that keep their connects and alerts as they project ask station_part
+      // nothing)
+      ch_must(hot == (if step == "profiles" || step == "counts" { 0 } else { 1 }), step + " hot statements: " + hot.to_string())
       ch_must(cold == (if step == "profiles" { 1 } else { 0 }), step + " cold statements")
     }
     totals.push(steps)
@@ -82,5 +93,7 @@ fn parts_cost(native : Bool) -> Array[Int64] {
 test "station parts: measure the same 25 profiles with and without the native writer" {
   let baseline = parts_cost(false)
   let native = parts_cost(true)
-  for i in 0..<4 { ch_must(native[i] < baseline[i], "parts-cost VM steps " + i.to_string()) }
+  // (counts are held by both, nothing written: as cheap either way)
+  for i in 0..<3 { ch_must(native[i] < baseline[i], "parts-cost VM steps " + i.to_string()) }
+  ch_must(native[3] <= baseline[3], "parts-cost VM steps 3")
 }

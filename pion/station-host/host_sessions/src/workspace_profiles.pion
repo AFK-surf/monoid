@@ -31,15 +31,25 @@ fn open_local_config(w : World, data : String) -> Result[base_codec::Json, Strin
   }
 }
 
+fn workspace_pool_console_only(data : String) -> Bool {
+  if data == "" { return false }
+  match pace_read_json_file(data + "/share/pool.json") {
+    Some(j) => field(j, "profile_mode") == "console_only" && field(j, "role") != "pool"
+    None => false
+  }
+}
+
 fn workspace_profile_refusal_code(
   cfg : base_codec::Json,
-  _data : String,
+  data : String,
   mode : String,
   wanted : Array[String],
   ws : Option[String],
   home : Option[String],
+  console_only~ : Bool = false,
 ) -> Option[(String, Array[(String, String)])] {
   let raw = match prop(cfg, "profiles") { Arr(v) => v; _ => return None }
+  let locked = console_only || workspace_pool_console_only(data)
   let home_str = home.unwrap_or("")
   let at = match ws { Some(v) if v != "" => v; _ => home_str }
   let mut total_for_rt = 0
@@ -52,6 +62,7 @@ fn workspace_profile_refusal_code(
   for entry in raw {
     let id = field(entry, "id")
     if id == "" || !profile_entry_supports_runtime(entry, mode) { continue }
+    if locked && !is_pool_borrowed_profile(entry) { continue }
     total_for_rt += 1
     if prop(entry, "enabled") is Bool(false) {
       disabled_for_rt += 1
@@ -114,9 +125,11 @@ fn session_open_profile_refusal_with_cfg(
     _ => ()
   }
   let raw = match prop(cfg, "profiles") { Arr(v) => v; _ => return None }
+  let locked = workspace_pool_console_only(data)
   let for_rt : Array[(String, String, Bool)] = []
   for entry in raw {
     let id = field(entry, "id")
+    if locked && !is_pool_borrowed_profile(entry) { continue }
     if id != "" && profile_entry_supports_runtime(entry, mode) {
       let enabled = !(prop(entry, "enabled") is Bool(false))
       for_rt.push((id, profile_entry_label(entry, id), enabled))

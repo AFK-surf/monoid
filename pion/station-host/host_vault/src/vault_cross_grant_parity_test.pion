@@ -217,7 +217,7 @@ test "parity(vault-cross-workspace): browse -> ask -> adversarial POST /grants -
   let opened_box : Result[host_runtime::Mailbox[Read], String] = host_runtime::Mailbox::new(4)
   let reads = match opened_box { Ok(b) => b; Err(e) => panic(e) }
   let stop = host_runtime::CancelToken::new()
-  let actor = VaultActor::{ reads: reads, path: path, stop: stop, held: Mutex::new(Map::new()), unsaved: Mutex::new(Map::new()), browser_changes: Mutex::new(Map::new()), handover: VaultHandover::new() }
+  let actor = VaultActor::{ reads: reads, path: path, stop: stop, held: Mutex::new(Map::new()), unsaved: Mutex::new(Map::new()), browser_changes: Mutex::new(Map::new()), request_changes: Mutex::new(Map::new()), card_outbox_dirty: AtomicInt::new(0), handover: VaultHandover::new() }
   let door = VaultDoor::{ actor: actor, data: dir, stop: stop, station: "st1" }
   let lock_fn = fn(_w : String) -> Option[lock::LockState] { Some(lock_st) }
   let plain_no = fn() -> Bool { false }
@@ -291,9 +291,16 @@ test "parity(vault-cross-workspace): browse -> ask -> adversarial POST /grants -
   }
   debug_assert(st_after_spoof_deny == "pending", "request stays pending after spoofed denial so owner can still decide")
 
-  // P1-1b: Direct approve_locked with empty viewer_email MUST fail closed (never skip owner check)
+  // P1-1b: One from before says no account (`ownerSub`): approve_locked with empty viewer_email MUST fail closed (never
+  // skip owner check). One that says it goes by it alone.
+  let own_sub = fn(sql : String) -> Unit { let _ = fc_ok(db.run(sql, [text(ws_b), text(asked.request)]), "owner sub") }
+  own_sub("UPDATE vault_requests SET body=json_set(body,'$.ownerSub','bob') WHERE ws=? AND id=?")
+  let not_hers = actor.approve_locked(ws_b, ws_b, "alice", station_vault::lock_view_of(lock_st), make_grant(alice_seed, ws_a, "once", grant_now + 600L), grant_now, roster=Some(lock_st))
+  debug_assert(match not_hers { Err(Refused(403, msg)) => msg.contains("only the owner"); _ => false }, "another account's, whatever email")
+  own_sub("UPDATE vault_requests SET body=json_remove(body,'$.ownerSub') WHERE ws=? AND id=?")
   let direct_empty = actor.approve_locked(ws_b, ws_b, "alice", station_vault::lock_view_of(lock_st), make_grant(alice_seed, ws_a, "once", grant_now + 600L), grant_now)
   debug_assert(match direct_empty { Err(Refused(403, msg)) => msg.contains("only the owner"); _ => false }, "empty viewer_email fails closed")
+  own_sub("UPDATE vault_requests SET body=json_set(body,'$.ownerSub','alice') WHERE ws=? AND id=?")
 
   // P1-1c: Listing whose owner does not match request owner fails closed on approve_locked
   let saved_cl = match db.first("SELECT body FROM vault_cross_listings WHERE ws=? AND session='s1' AND item=?", [text(ws_b), text(item_a)]) { Ok(Some(r)) => row_text(r, "body"); _ => panic("saved_cl") }
@@ -623,7 +630,7 @@ test "parity(vault-cross-workspace): cross-workspace browser lease with collidin
   let opened_box : Result[host_runtime::Mailbox[Read], String] = host_runtime::Mailbox::new(4)
   let reads = match opened_box { Ok(b) => b; Err(e) => panic(e) }
   let stop = host_runtime::CancelToken::new()
-  let actor = VaultActor::{ reads: reads, path: path, stop: stop, held: Mutex::new(Map::new()), unsaved: Mutex::new(Map::new()), browser_changes: Mutex::new(Map::new()), handover: VaultHandover::new() }
+  let actor = VaultActor::{ reads: reads, path: path, stop: stop, held: Mutex::new(Map::new()), unsaved: Mutex::new(Map::new()), browser_changes: Mutex::new(Map::new()), request_changes: Mutex::new(Map::new()), card_outbox_dirty: AtomicInt::new(0), handover: VaultHandover::new() }
   let caller = Caller::{ token: "tok1", workspace: ws_b }
   let now_sec = 1700002000L
   let q = UseRequest::{ id: "r_cb1", item: same_item, mode: "browser", hosts: ["example.com"], reason: "sign in", command: "", timeout: ("idle", 3600) }
@@ -641,7 +648,7 @@ test "parity(vault-cross-workspace): cross-workspace browser lease with collidin
     ("scope", form::Json::Str("hour")), ("timeout", form::Json::Obj([("kind", form::Json::Str("idle")), ("seconds", form::Json::Num(3600.0))])),
     ("exp", form::Json::Num((now_sec + 3600L).to_double())), ("secret", form::Json::Str(sealed)), ("at", form::Json::Num(now_sec.to_double())),
   ]), station_vault::TAG_GRANT, alice_seed)
-  match actor.approve_locked(ws_b, ws_b, "alice", station_vault::lock_view_of(lock_st), grant_json, now_sec, viewer_email="alice@x.com") {
+  match actor.approve_locked(ws_b, ws_b, "alice", station_vault::lock_view_of(lock_st), grant_json, now_sec, roster=Some(lock_st)) {
     Ok(_) => ()
     Err(e) => panic("approve cross browser: " + grant_error(e))
   }

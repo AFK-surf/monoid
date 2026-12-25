@@ -113,15 +113,6 @@ fn give_relay_token(sess : RuntimeSession, dev_id : String, mc : sync::MemberCre
   station_mesh_of(sess).relay_token(dev_id, mc.relay_token, mc.relay_token_expires_at)
 }
 
-fn relay_among(relays : Array[String], r : String) -> Bool {
-  for m in relays {
-    if sync::same_relay(m, r) {
-      return true
-    }
-  }
-  false
-}
-
 /// The session's one mesh to its stations (`mesh-wire.ts` `meshWire`), made as it is first needed (and again after it
 /// was closed with the account it was made under).
 fn station_mesh_of(sess : RuntimeSession) -> sync::StationMesh {
@@ -259,8 +250,8 @@ fn relay_source_ways(sess : RuntimeSession) -> (Array[String], Array[mesh::Relay
 /// The ways a station is dialled through beside the mesh's home, the one rule its attaching and every retune of its
 /// workspace's ways go by: its workspace's own relays and the ways it turned off (`workspace_ways`), and the relays it
 /// was connected with (`station.connect`'s, or those the cloud lists it with), always, as the home may move off them.
-fn station_dial_ways(sess : RuntimeSession, ws : String, relays : Array[String]) -> (Array[String], Array[String]) {
-  let (ws_theirs, off) = workspace_ways(sess, ws)
+fn station_dial_ways(sess : RuntimeSession, ws : String, relays : Array[String], ws_ways : Option[(Array[String], Array[String])] = None) -> (Array[String], Array[String]) {
+  let (ws_theirs, off) = match ws_ways { Some(w) => w; None => workspace_ways(sess, ws) }
   let theirs : Array[String] = []
   for r in ws_theirs {
     theirs.push(r)
@@ -328,8 +319,8 @@ fn runtime_station_get_cred_k(
     ck(effect::Exit::Interrupted)
     return
   }
-  // (the mesh asks for a credential once it holds this device's key: its id is known from here)
-  publish_mesh_device_id(sess, dev_id)
+  // (the mesh asks for a credential once it holds this device's key: its base key id is `claim.device`, never a pinned endpoint's)
+  publish_mesh_device_id(sess, if claim.device.length() > 0 { claim.device } else { dev_id })
   if !core_ref.can_read_workspace(target_ws) {
     ck(effect::Exit::Failed(mesh::MeshError::new("forbidden", "workspace access revoked").to_effect_error()))
     return
@@ -395,30 +386,27 @@ fn runtime_station_get_cred_k(
   }
 }
 
-fn runtime_attach_mesh_station(
+/// A temporary recap link and a background link use the same membership
+/// checks and transport settings. Their mesh keys must stay distinct.
+fn station_mesh_config(
   sess : RuntimeSession,
+  sm : sync::StationMesh,
   target_ws : String,
   target_st : String,
   peer_id : String,
   relays : Array[String],
-  // (the relays a host connected it with, the mesh's home while `/v1/me` names none: `station.connect` alone; a
-  // reconcile retuned the mesh once before its stations)
-  home_on_relays : Bool = false,
-) -> Unit {
+  link_key : String,
+  ws_ways : Option[(Array[String], Array[String])] = None,
+) -> sync::MeshStationConfig {
   let core_ref = sess.core
   let epoch = core_ref.account_epoch
   let current = fn() -> Bool { !sess.stopped && core_ref.account_epoch == epoch }
   let get_cred = fn(dev_id : String, fresh : Bool, claim : sync::EndpointClaim, ck : (effect::Exit[String]) -> Unit) -> Unit {
     runtime_station_get_cred_k(sess, target_ws, epoch, dev_id, fresh, claim, ck)
   }
-  // (on the session's one mesh, its links to this workspace's stations kept apart from another workspace's: `mesh.link`
-  // by the station's address)
-  if home_on_relays {
-    retune_station_mesh(sess, fallback=relays)
-  }
-  let sm = station_mesh_of(sess)
-  let (theirs, off) = station_dial_ways(sess, target_ws, relays)
-  let cfg = sync::MeshStationConfig::new(
+  let (theirs, off) = station_dial_ways(sess, target_ws, relays, ws_ways=ws_ways)
+  let station = target_st.slice(target_ws.length() + 1, target_st.length())
+  sync::MeshStationConfig::new(
     target_ws,
     peer_id,
     relays,
@@ -428,6 +416,9 @@ fn runtime_attach_mesh_station(
     off=Some(off),
     on_admission=Some(fn(adm : sync::MeshAdmission) -> Unit {
       if current() { runtime_mesh_admitted(sess, target_ws, target_st, adm) }
+    }),
+    on_station_removed=Some(fn() -> Unit {
+      if current() { note_station_removed(sess, target_ws, station) }
     }),
     get_lock_carry=Some(fn() -> sync::MeshLockCarry {
       if current() { sync::mesh_lock_carry_for_core(core_ref, workspace=target_ws, station=target_st) } else { sync::MeshLockCarry::new() }
@@ -440,41 +431,65 @@ fn runtime_attach_mesh_station(
     }),
     // (one base key for every endpoint of this device: drawn once, never by each link on a first start)
     store=Some(runtime_mesh_store(sess)),
-    link_scope=target_ws,
+    link_scope=link_key,
     get_mesh_k=Some(fn(k : (effect::Exit[mesh::Mesh]) -> Unit) -> Unit { sm.get_k(k) }),
     // (its requests and streams keep it active: an idle station is on fewer relays and pinged less)
     activity=Some(sm.activity()),
   )
+}
+
+fn runtime_attach_mesh_station(
+  sess : RuntimeSession,
+  target_ws : String,
+  target_st : String,
+  peer_id : String,
+  relays : Array[String],
+  // (the relays a host connected it with, the mesh's home while `/v1/me` names none: `station.connect` alone; a
+  // reconcile retuned the mesh once before its stations)
+  home_on_relays : Bool = false,
+  batched : Bool = false,
+  ws_ways : Option[(Array[String], Array[String])] = None,
+  kept_last_seen : Option[Option[Int64]] = None,
+) -> Unit {
+  let core_ref = sess.core
+  // (on the session's one mesh, its links to this workspace's stations kept apart from another workspace's: `mesh.link`
+  // by the station's address)
+  if home_on_relays {
+    retune_station_mesh(sess, fallback=relays)
+  }
+  let sm = station_mesh_of(sess)
+  let station = target_st.slice(target_ws.length() + 1, target_st.length())
+  let cfg = station_mesh_config(sess, sm, target_ws, target_st, peer_id, relays, target_ws, ws_ways=ws_ways)
+  let get_cred = cfg.get_credential_k
   // (a workspace's stations behind one that admitted this device asked through it saying this core's build)
   sm.leaf().set_build(sess.core.device_build)
-  match sess.mesh_transports.get(target_st) {
-    Some(old_ctrl) => {
-      sess.core.detach_station_transport(target_st)
-      old_ctrl.close_k(fn(_ : effect::Exit[Unit]) -> Unit {})
-    }
-    None => ()
+  let mut use_last_seen = kept_last_seen
+  if sess.mesh_transports.get(target_st) is Some(old_ctrl) {
+    use_last_seen = None
+    sess.core.detach_station_transport(target_st)
+    old_ctrl.close_k(fn(_ : effect::Exit[Unit]) -> Unit {})
   }
   let (ctrl, tr) = sync::shell_mesh_transport(sess.sh, cfg)
   core_ref.bind_mesh_reporting(ctrl)
   sess.mesh_transports.set(target_st, ctrl)
-  let station = target_st.slice(target_ws.length() + 1, target_st.length())
-  let wrapped = wrap_hub_station(sess, sm, ctrl, target_ws, target_st, station, tr, get_cred)
+  let endpoint = station_transport_for(sess, sm, ctrl, target_ws, target_st, station, tr, get_cred)
   sess.core.attach_station_transport(
     target_st,
-    wrapped.transport(),
+    endpoint.transport(),
     workspace=target_ws,
     on_request_done=Some(record_station_request(sm, target_st, e2e_request_observer(peer_id))),
     admitted_cred_epoch_getter=Some(fn() -> Int64 { ctrl.live_admitted_cred_epoch() }),
     serving_link_getter=Some(fn() -> (Int, Int64) { ctrl.live_link_identity() }),
     // (a part of a file read as it comes, a view's stream both ways: over the same link)
-    streams=Some(wrapped.streams()),
+    streams=Some(endpoint.streams()),
     upload_wrote_k=Some(fn(method_name : String, path : String, headers : Array[(String, String)], body : Bytes, wrote : (Int) -> Unit, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
-      wrapped.request_wrote_k(method_name, path, headers, body, wrote, k)
+      endpoint.request_wrote_k(method_name, path, headers, body, wrote, k)
     }),
-    event_stream=Some(record_station_events(wrapped.event_stream(), target_st, sm.inbound())),
+    event_stream=Some(record_station_events(endpoint.event_stream(), target_st, sm.inbound())),
     mesh_lock_retry_at=Some(fn() -> Option[Int64] { ctrl.ordinary_lock_retry_at() }),
-    hub_alive=Some(fn() -> Bool { wrapped.hub_alive() }),
-    hub_established=Some(fn() -> Unit { wrapped.note_events_established() }),
+    mesh_lock_wait_k=Some(fn(refused : (effect::EffectError, Option[Int]) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.wait_ordinary_lock_k(refused, k) }),
+    hub_alive=Some(fn() -> Bool { endpoint.hub_alive() }),
+    hub_established=Some(fn() -> Unit { endpoint.note_events_established() }),
     mesh_health_k=Some(fn(was : Bool, k : (effect::Exit[Bool]) -> Unit) -> Unit {
       match sm.now() {
         Some(m) => m.health_change_k(peer_id, was, k, link_scope=target_ws)
@@ -485,19 +500,20 @@ fn runtime_attach_mesh_station(
     // is replaced: `link.ts` `lost`, `wire.replaced`)
     way_idle_reset=Some(fn() -> Unit { ctrl.drop_events_way() }),
     mesh_replaced_k=Some(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.events_replaced_k(k) }),
+    persist_bindings=!batched, refresh_wants=!batched, kept_last_seen=use_last_seen,
   )
   // (how it is reached: the current link's way, read while what shows it is shown, `topics.ts` `#sampleNet`)
-  sess.core.set_station_way_reader(target_st, fn() -> Option[(Option[String], Option[String])] { wrapped.way() })
+  sess.core.set_station_way_reader(target_st, fn() -> Option[(Option[String], Option[String])] { endpoint.way() })
   // (its figures, sampled while its connection's card is shown: `#sampleNet`'s `net`)
-  sess.core.set_station_net_reader(target_st, fn() -> Option[base_codec::Json] { wrapped.net() })
+  sess.core.set_station_net_reader(target_st, fn() -> Option[base_codec::Json] { endpoint.net() })
   // (whether its own P2P link is up, the Hub's aside: what is brought in the background never dials one, `wire.coldP2p`)
   sess.core.set_station_p2p_reader(target_st, fn() -> Bool { ctrl.net().is_some() })
   sess.core.set_station_diag_reader(target_st, fn() -> Option[mesh::PeerDiag] { ctrl.diag() })
   // (a Hub-routed station's P2P link warmed and held while its detail or diagnostics page is open)
-  sess.core.set_station_p2p_warmer(target_st, fn() -> (() -> Unit) { wrapped.warm_p2p() })
+  sess.core.set_station_p2p_warmer(target_st, fn() -> (() -> Unit) { endpoint.warm_p2p() })
   // (its ways dialled and pinged again as a person asks, `station.measure`: `mesh.ts` `remeasure`)
-  sess.core.set_station_measurer(target_st, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { wrapped.measure_k(k) })
-  sess.core.host_wants_again_all()
+  sess.core.set_station_measurer(target_st, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { endpoint.measure_k(k) })
+  if !batched { sess.core.host_wants_again_all() }
 }
 
 /// Answer `station.connect`: bind the station to its workspace, attach it over the mesh (`peerId`)
@@ -579,7 +595,8 @@ fn handle_station_connect_call(sess : RuntimeSession, id : Int64, params : base_
         peer_id: peer_id,
         relays: relays,
       })
-      runtime_attach_mesh_station(sess, target_ws, target_st, peer_id, relays, home_on_relays=true)
+      // (a sign-in taken over whose lock is not written down yet: linked as it is, `open_handover_gate`)
+      if !sess.core.handover_sync_blocked { runtime_attach_mesh_station(sess, target_ws, target_st, peer_id, relays, home_on_relays=true) }
       mode = "mesh"
     }
     None => if attach_loopback_transport(sess) {
@@ -674,12 +691,29 @@ fn readmit_unless_hub_carried(
 
 /// Re-fetch the member credential of every live mesh link of `ws` after the cloud asked for a refresh,
 /// dropping and re-admitting the link when the credential, its epoch or the workspace changed meanwhile (re-admitted at
-/// once only where the Hub does not carry the station: `readmit_unless_hub_carried`).
+/// once only where the Hub does not carry the station: `readmit_unless_hub_carried`), and have the streams the Hub carries
+/// follow it.
 fn refresh_workspace_mesh_credentials(sess : RuntimeSession, ws : String) -> Unit {
   reconcile_hub_routes(sess)
-  match sess.cloud {
-    Some(cs) => {
+  let fetch : Option[(String, Option[sync::EndpointClaim], (effect::Exit[sync::MemberCredential]) -> Unit) -> Unit] = match (sess.comma, sess.cloud) {
+    (Some(comma), _) => {
+      comma_let_go_credential(sess, comma, ws)
+      Some(fn(dev_id, _, k) { runtime_comma_credential_k(sess, comma, ws, dev_id, true, k) })
+    }
+    (None, Some(cs)) => {
       cs.invalidate_workspace_credential(ws)
+      Some(fn(dev_id, claim, k) {
+        let said = match claim {
+          Some(c) => Some(sess.core.credential_said(c))
+          None => None
+        }
+        cs.fetch_member_credential_k(ws, dev_id, pion_core_wall_now_ms() / 1000L, k, fresh=true, said=said)
+      })
+    }
+    (None, None) => None
+  }
+  match fetch {
+    Some(fetch_k) => {
       let mkeys = sess.mesh_transports.keys()
       for i in 0..<mkeys.length() {
         let st = mkeys[i]
@@ -691,10 +725,9 @@ fn refresh_workspace_mesh_credentials(sess : RuntimeSession, ws : String) -> Uni
               if dev_id.length() > 0 && ctrl.link().is_some() {
                 let captured_epoch = sess.core.membership.cred_epoch_of(ws)
                 let _ = sess.core.rt.fork_quiet_named("cred-refresh:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                  cs.fetch_member_credential_k(
-                    ws,
+                  fetch_k(
                     dev_id,
-                    pion_core_wall_now_ms() / 1000L,
+                    ctrl.endpoint_claim(),
                     fn(ex : effect::Exit[sync::MemberCredential]) -> Unit {
                       if sess.session_gen != req_session_gen || sess.core.membership.cred_epoch_of(ws) != captured_epoch || !sess.core.can_read_workspace(ws) {
                         ctrl.drop_link(reason="cred_epoch_changed")
@@ -738,11 +771,6 @@ fn refresh_workspace_mesh_credentials(sess : RuntimeSession, ws : String) -> Uni
                         }
                       }
                     },
-                    fresh=true,
-                    said=match ctrl.endpoint_claim() {
-                      Some(c) => Some(sess.core.credential_said(c))
-                      None => None
-                    },
                   )
                 })
               } else {
@@ -757,10 +785,13 @@ fn refresh_workspace_mesh_credentials(sess : RuntimeSession, ws : String) -> Uni
     }
     None => ()
   }
+  // (each stream the Hub carries: taken over by one opened with the new credential)
+  sess.core.streams_follow_credential(ws)
 }
 
 /// Attach again every station `station.connect` asked for whose workspace the mounted account can read.
 fn reattach_desired_mesh_stations(sess : RuntimeSession) -> Unit {
+  if sess.core.handover_sync_blocked { return }
   let dkeys = sess.desired_mesh_stations.keys()
   for i in 0..<dkeys.length() {
     let st_addr = dkeys[i]
@@ -773,4 +804,30 @@ fn reattach_desired_mesh_stations(sess : RuntimeSession) -> Unit {
       None => ()
     }
   }
+}
+
+fn wire_recap_read(sess : RuntimeSession) -> Unit {
+  sess.core.set_recap_read(sync::RecapRead::{ get: fn(t, req_id, path, headers, done) {
+    if !autodial_enabled(sess) {
+      done(effect::Exit::Failed(effect::EffectError::Custom("station unavailable")))
+      return
+    }
+    let sm = station_mesh_of(sess)
+    let link_key = "recap:" + sess.db.id.to_string() + ":" + req_id.to_string() + ":" + t.workspace
+    let cfg = station_mesh_config(sess, sm, t.workspace, t.address, t.peer_id, t.relays, link_key)
+    let (ctrl, tr) = sync::shell_mesh_transport(sess.sh, cfg)
+    let pool = hub_client_pool(sess, temporary=true)
+    if sess.core.hub_routes().get(t.workspace) is Some(url) {
+      let route : Map[String, String] = Map::new()
+      route.set(t.workspace, url)
+      pool.configure(route)
+    }
+    let endpoint = station_transport_for(sess, sm, ctrl, t.workspace, t.address, t.peer_id, tr, cfg.get_credential_k, request_pool=Some(pool))
+    let transport = sess.core.with_own_build(endpoint.transport())
+    (transport.request_k)("GET", path, headers, "".to_bytes(), fn(reply) {
+      pool.close()
+      ctrl.close_k(fn(_ : effect::Exit[Unit]) -> Unit {})
+      done(reply)
+    })
+  } })
 }

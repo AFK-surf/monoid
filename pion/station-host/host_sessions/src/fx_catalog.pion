@@ -19,10 +19,12 @@ struct FxWalk {
   mut picker : String
   mut asked : String
   mut done : Bool
+  mut runtime : String
+  mut error : Option[String]
 }
 
-fn FxWalk::new() -> FxWalk {
-  FxWalk::{ session: "", models: [], efforts: [], left: [], next: 0, picker: "", asked: "", done: false }
+fn FxWalk::new(runtime~ : String = "fx") -> FxWalk {
+  FxWalk::{ session: "", models: [], efforts: [], left: [], next: 0, picker: "", asked: "", done: false, runtime: runtime, error: None }
 }
 
 fn fx_walk_ask(id : String, method : String, params : base_codec::Json) -> String {
@@ -55,18 +57,34 @@ fn FxWalk::heard(self : FxWalk, frame : base_codec::Json, cwd : String) -> Optio
   if field(frame, "method") != "" { return None }
   let refused = match prop(frame, "error") { Null => false; _ => true }
   if id == "init" {
-    if refused { self.done = true; return None }
+    if refused {
+      self.error = Some(field(prop(frame, "error"), "message"))
+      self.done = true
+      return None
+    }
+    if self.runtime == "vibe" && !station_drivers::vibe_version_ok(prop(frame, "result")) {
+      self.error = Some("too_old")
+      self.done = true
+      return None
+    }
     return Some(fx_walk_ask("open", "session/new", base_codec::json_obj([("cwd", base_codec::json_str(cwd)), ("mcpServers", base_codec::json_arr([]))])))
   }
   if id == "open" {
+    if refused {
+      self.error = Some(field(prop(frame, "error"), "message"))
+      self.done = true
+      return None
+    }
     let options = prop(prop(frame, "result"), "configOptions")
     self.session = field(prop(frame, "result"), "sessionId")
-    match station_drivers::fx_option_catalog(options) {
-      Some((models, efforts)) if !refused && self.session != "" => {
+    let catalog = if self.runtime == "vibe" { station_drivers::vibe_option_catalog(options) } else { station_drivers::fx_option_catalog(options) }
+    match catalog {
+      Some((models, efforts)) if self.session != "" => {
         for m in models { self.models.push(m) }
         for e in efforts { self.efforts.push(e) }
         match station_drivers::kiro_option(options, "model") { Some(p) => self.picker = field(p, "id"); None => () }
-        if self.models.length() <= station_drivers::FX_WALK_MOST && self.picker != "" { for m in self.models { self.left.push(m) } }
+        let limit = if self.runtime == "vibe" { station_drivers::VIBE_WALK_MOST } else { station_drivers::FX_WALK_MOST }
+        if self.models.length() <= limit && self.picker != "" { for m in self.models { self.left.push(m) } }
         return self.next_set()
       }
       _ => { self.done = true; return None }
@@ -74,7 +92,9 @@ fn FxWalk::heard(self : FxWalk, frame : base_codec::Json, cwd : String) -> Optio
   }
   if id == "config" {
     if !refused {
-      match station_drivers::fx_option_catalog(prop(prop(frame, "result"), "configOptions")) {
+      let opts = prop(prop(frame, "result"), "configOptions")
+      let catalog = if self.runtime == "vibe" { station_drivers::vibe_option_catalog(opts) } else { station_drivers::fx_option_catalog(opts) }
+      match catalog {
         Some((_, efforts)) => { for e in efforts { if e.0 == self.asked { self.efforts.push(e) } } }
         None => ()
       }
@@ -92,41 +112,33 @@ fn FxWalk::model_efforts(self : FxWalk) -> base_codec::Json {
     for l in e.1 { levels.push(base_codec::json_str(l)) }
     per.push((e.0, base_codec::json_arr(levels)))
   }
-  base_codec::json_obj([("fx", base_codec::json_obj(per))])
+  base_codec::json_obj([(self.runtime, base_codec::json_obj(per))])
 }
 
-// fx's home of a profile at `home`, absolute (fx.ts `fxHome`, which `resolve`s it against the station's directory): fx
-// refuses a relative FX_HOME, and a profile's home under a relative `--data` is one. Every FX_HOME the station hands fx
-// goes through it (`fx_env_abs`): a session's, an account's check and probe, the Google AI Ultra plan's sign-in.
-fn fx_home_abs(home : String) -> String {
-  fx_abs_path(station_drivers::fx_home(home, "/"))
+fn vibe_home_abs(home : String) -> String {
+  fx_abs_path(station_drivers::vibe_home(home, "/"))
 }
 
-fn fx_abs_path(p : String) -> String {
-  if p.starts_with("/") { return p }
-  match station_sys::getcwd() { Some(cwd) => cwd + "/" + p; None => p }
-}
-
-// `env` with its FX_HOME absolute (`fx_home_abs`).
-fn fx_env_abs(env : Array[(String, String)]) -> Array[(String, String)] {
+fn vibe_env_abs(env : Array[(String, String)]) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
-  for kv in env { out.push(if kv.0 == "FX_HOME" { (kv.0, fx_abs_path(kv.1)) } else { kv }) }
+  for kv in env { out.push(if kv.0 == "VIBE_HOME" { (kv.0, fx_abs_path(kv.1)) } else { kv }) }
   out
 }
 
-// Runs the probe for `profile` (config.json's) in its home: its models and `modelEfforts`, None where it read none.
-fn fx_catalog(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json) -> Option[(Array[String], base_codec::Json)] {
-  let p = match profile_config(w, data, field(profile, "id"), "fx") { Ok(p) => p; Err(_) => return None }
-  let _ = station_sys::mkdir_p(fx_home_abs(p.home))
-  let base = station_drivers::OpenOptions::new("models-" + p.id, p, p.home, "http://127.0.0.1:1/mcp", "", env_get(w, "HOME").unwrap_or(""), fn(path : String) -> Bool { fs_exists(w, path) }, fn() -> String { new_id(w) })
-  let opts = station_drivers::OpenOptions::{ ..base, route: "model-discovery", os_name: station_sys::os_name(), data_dir: data, station_env: station_environment() }
-  let spec = match station_drivers::build_fx_launch(opts) { Ok(s) => s; Err(_) => return None }
+fn vibe_catalog(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json) -> Result[(Array[String], base_codec::Json), String] {
+  let p = checked_profile(profile, data, "vibe")?
+  let _ = station_sys::mkdir_p(vibe_home_abs(p.home))
+  let base = station_drivers::OpenOptions::new("models-" + p.id, p, p.home, "http://127.0.0.1:1/mcp", "", station_sys::env_homedir(), fn(path : String) -> Bool { fs_exists(w, path) }, fn() -> String { new_id(w) })
+  let opts = station_drivers::OpenOptions::{ ..base, probe: true, route: "model-discovery", os_name: station_sys::os_name(), data_dir: data, station_env: station_environment(), agent_env: agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null())) }
+  let spec = match station_drivers::build_vibe_launch(opts) { Ok(s) => s; Err(e) => return Err(e) }
   let env : Map[String, String] = Map::new()
-  for kv in fx_env_abs(spec.env) { env.set(kv.0, kv.1) }
+  for kv in vibe_env_abs(spec.env.to_array()) { env.set(kv.0, kv.1) }
   let argv = [spec.program]
   for a in spec.args { argv.push(a) }
-  let walk = FxWalk::new()
-  let _ = host_runtime::with_child(w, argv, proc::SpawnOptions::{ ..proc::spawn_options(), cwd: p.home, env_set: env, clear_env: true }, fn(child : proc::Child) -> Result[Unit, String] {
+  apply_pool_egress_to_env_map(w, data, p.id, field(prop(profile, "share"), "id"), env, pool_borrowed=Some(host_upkeep::is_pool_borrowed_profile(profile)))?
+  let run_argv = pool_cgroup_prepare_spawn(w, argv, env, [])?
+  let walk = FxWalk::new(runtime="vibe")
+  let run_res = host_runtime::with_child(w, run_argv, proc::SpawnOptions::{ ..proc::spawn_options(), cwd: p.home, env_set: env, clear_env: true }, fn(child : proc::Child) -> Result[Unit, String] {
     match walk.heard(base_codec::json_null(), p.home) { Some(line) => write_line(w, child, line)?; None => () }
     let scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES)
     let deadline = clock_now_ms(w) + 60000L
@@ -150,11 +162,94 @@ fn fx_catalog(w : World, stop : host_runtime::CancelToken, data : String, profil
             }
           }
         }
-        Eof => return Ok(())
+        Eof => {
+          if !walk.done && walk.error.is_none() { walk.error = Some("probe_exited") }
+          return Ok(())
+        }
+        Timeout => ()
+      }
+    }
+    if !walk.done && walk.error.is_none() {
+      walk.error = Some("probe_timed_out")
+    }
+    Ok(())
+  })
+  match run_res {
+    Err(e) => return Err(e)
+    Ok(_) => ()
+  }
+  match walk.error {
+    Some(err) => Err(err)
+    None => Ok((walk.models, walk.model_efforts()))
+  }
+}
+
+// fx's home of a profile at `home`, absolute (fx.ts `fxHome`, which `resolve`s it against the station's directory): fx
+// refuses a relative FX_HOME, and a profile's home under a relative `--data` is one. Every FX_HOME the station hands fx
+// goes through it (`fx_env_abs`): a session's, an account's check and probe, the Google AI Ultra plan's sign-in.
+fn fx_home_abs(home : String) -> String {
+  fx_abs_path(station_drivers::fx_home(home, "/"))
+}
+
+fn fx_abs_path(p : String) -> String {
+  if station_sys::is_abs_path(p) { return p }
+  match station_sys::getcwd() { Some(cwd) => cwd + "/" + p; None => p }
+}
+
+// `env` with its FX_HOME absolute (`fx_home_abs`).
+fn fx_env_abs(env : Array[(String, String)]) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for kv in env { out.push(if kv.0 == "FX_HOME" { (kv.0, fx_abs_path(kv.1)) } else { kv }) }
+  out
+}
+
+// Runs the probe for `profile` in its home: its models and `modelEfforts`, or the failure.
+fn fx_catalog(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json) -> Result[(Array[String], base_codec::Json), String] {
+  let p = checked_profile(profile, data, "fx")?
+  let _ = station_sys::mkdir_p(fx_home_abs(p.home))
+  let base = station_drivers::OpenOptions::new("models-" + p.id, p, p.home, "http://127.0.0.1:1/mcp", "", station_sys::env_homedir(), fn(path : String) -> Bool { fs_exists(w, path) }, fn() -> String { new_id(w) })
+  let opts = station_drivers::OpenOptions::{ ..base, route: "model-discovery", os_name: station_sys::os_name(), data_dir: data, station_env: station_environment(), agent_env: agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null())) }
+  let spec = match station_drivers::build_fx_launch(opts) { Ok(s) => s; Err(e) => return Err(e) }
+  let env : Map[String, String] = Map::new()
+  for kv in fx_env_abs(spec.env.to_array()) { env.set(kv.0, kv.1) }
+  let argv = [spec.program]
+  for a in spec.args { argv.push(a) }
+  apply_pool_egress_to_env_map(w, data, p.id, field(prop(profile, "share"), "id"), env, pool_borrowed=Some(host_upkeep::is_pool_borrowed_profile(profile)))?
+  let run_argv = pool_cgroup_prepare_spawn(w, argv, env, [])?
+  let walk = FxWalk::new()
+  let run_res = host_runtime::with_child(w, run_argv, proc::SpawnOptions::{ ..proc::spawn_options(), cwd: p.home, env_set: env, clear_env: true }, fn(child : proc::Child) -> Result[Unit, String] {
+    match walk.heard(base_codec::json_null(), p.home) { Some(line) => write_line(w, child, line)?; None => () }
+    let scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES)
+    let deadline = clock_now_ms(w) + 60000L
+    while !walk.done && !host_runtime::cancelled(stop) && clock_now_ms(w) < deadline {
+      let _ = proc::child_read_stderr_timeout(w, child, 65536, 0)
+      match proc::child_read_stdout_timeout(w, child, 65536, 50)? {
+        Data(bytes) => {
+          let (lines,_) = scanner.push(bytes)
+          for item in lines {
+            let raw = match item {
+              Whole(b) => b
+              Skipped(_,head,_) => {
+                let id = extract_json_rpc_str_id(head)
+                if (id == Some("init") || id == Some("open") || id == Some("config")) && field(rpc_head(head),"method") == "" { return Err("oversized_reply") }
+                continue
+              }
+            }
+            match base_codec::json_parse(raw.to_string()) {
+              Ok(frame) => match walk.heard(frame, p.home) { Some(line) => write_line(w, child, line)?; None => () }
+              Err(_) => ()
+            }
+          }
+        }
+        Eof => return Err("probe_exited")
         Timeout => ()
       }
     }
     Ok(())
   })
-  if walk.models.length() == 0 { None } else { Some((walk.models, walk.model_efforts())) }
+  if !walk.models.is_empty() { return Ok((walk.models, walk.model_efforts())) }
+  match walk.error { Some(err) => return Err(err); None => () }
+  match run_res { Err(err) => return Err(err); Ok(_) => () }
+  if !walk.done { return Err("probe_timed_out") }
+  Err("empty_catalog")
 }

@@ -16,7 +16,7 @@ let LOGS_ANY_FROM_BUILD : Int64 = 9275L
 // shared/moved-from.ts `SETTINGS_FROM_BUILD`: the first build whose rules take a chain's `settings` entry.
 let SETTINGS_FROM_BUILD : Int64 = 13751L
 let LOGS_BEFORE : Int = 256
-pub let OLDEST_CORE : Int64 = 7917L
+pub let OLDEST_CORE : Int64 = 11846L
 let BUILD_COUNTED_FROM : Int64 = 1000L
 let DEVICE_BUILDS_DAY_SECS : Int64 = 86400L
 
@@ -62,13 +62,17 @@ fn builds_sql_err(e : sql_db::SqlError) -> String {
 fn open_builds_db_raw(store : station_cloud::CloudStore) -> Result[Option[sql_db::Db], String] {
   let path = db_path_of(store)
   if !(store.fs.exists)(path) { return Ok(None) }
-  match sql_db::Db::create(path, wait_ms=1000) {
+  match sql_db::Db::attach_brief(path, wait_ms=1000) {
     Ok(db) => Ok(Some(db))
     Err(e) => Err(builds_sql_err(e))
   }
 }
 
 fn ensure_builds_tables(db : sql_db::Db) -> Result[Unit, String] {
+  match db.has_schemas([("table", "device_builds"), ("table", "device_builds_since")]) {
+    Ok(got) if got.length() == 2 && got[0] && got[1] => return Ok(())
+    _ => ()
+  }
   match db.exec(
     "CREATE TABLE IF NOT EXISTS device_builds (id TEXT PRIMARY KEY, build INTEGER NOT NULL, at INTEGER NOT NULL); " +
     "CREATE TABLE IF NOT EXISTS device_builds_since (one INTEGER PRIMARY KEY CHECK (one = 1), at INTEGER NOT NULL);",
@@ -117,7 +121,7 @@ fn DeviceBuilds::ensure_loaded_checked(self : DeviceBuilds, store : station_clou
     }
     None => {
       let prev_timeout = read_busy_timeout(db)
-      let _ = db.exec("PRAGMA busy_timeout = 1000")
+      let _ = db.set_busy_timeout_ms(1000)
       let write_res : Result[Unit, String] = match ensure_builds_tables(db) {
         Err(e) => Err(e)
         Ok(_) => match db.tx_err(
@@ -133,7 +137,7 @@ fn DeviceBuilds::ensure_loaded_checked(self : DeviceBuilds, store : station_clou
           Err(e) => Err(e)
         }
       }
-      let _ = db.exec("PRAGMA busy_timeout = " + prev_timeout.to_string())
+      let _ = db.set_busy_timeout_ms(prev_timeout.to_int())
       match write_res {
         Err(e) => {
           db.close()
@@ -172,12 +176,9 @@ fn DeviceBuilds::ensure_loaded_checked(self : DeviceBuilds, store : station_clou
 fn open_builds_db(store : station_cloud::CloudStore, wait_ms : Int = BUILDS_DB_WAIT_MS) -> Option[sql_db::Db] {
   let path = db_path_of(store)
   if !(store.fs.exists)(path) { return None }
-  match sql_db::Db::create(path, wait_ms=wait_ms) {
+  match sql_db::Db::attach_brief(path, wait_ms=wait_ms) {
     Ok(db) => {
-      match db.exec(
-        "CREATE TABLE IF NOT EXISTS device_builds (id TEXT PRIMARY KEY, build INTEGER NOT NULL, at INTEGER NOT NULL); " +
-        "CREATE TABLE IF NOT EXISTS device_builds_since (one INTEGER PRIMARY KEY CHECK (one = 1), at INTEGER NOT NULL);",
-      ) {
+      match ensure_builds_tables(db) {
         Ok(_) => Some(db)
         Err(_) => { db.close(); None }
       }
@@ -424,33 +425,10 @@ pub fn parse_build_number(raw : String) -> Option[Int64] {
   parse_nonneg_int64_saturating(num_str)
 }
 
-fn header_lang_of(head : base_codec::Json) -> String {
-  let said = station_ops::core_lang(base_codec::json_get(head, "headers").unwrap_or(base_codec::json_null()))
-  station_common::ascii_lower(js_json::trim_js(said)).replace("_", "-")
-}
-
-/// 1:1 with `station_ops::lang_of` + `station.admin.updateApp` (`serve.ts` `langOfCore`).
+/// `station.admin.updateApp` in the asking app's language (`serve.ts` `langOfCore`).
 fn update_app_message(head : base_codec::Json) -> String {
-  let l = header_lang_of(head)
-  if l == "" || l.starts_with("zh-hans") {
-    "这个 app 版本太旧，这台 station 已不再支持。请更新 app。"
-  } else if l.starts_with("zh-hant") ||
-  l == "zh-tw" ||
-  l == "zh-hk" ||
-  l == "zh-mo" ||
-  l.starts_with("zh-tw-") ||
-  l.starts_with("zh-hk-") ||
-  l.starts_with("zh-mo-") {
-    "這個 app 版本太舊，這台 station 已不再支援。請更新 app。"
-  } else if l.starts_with("zh") {
-    "这个 app 版本太旧，这台 station 已不再支持。请更新 app。"
-  } else if l == "ja" || l.starts_with("ja-") {
-    "このアプリのバージョンは古いため、この station ではサポートされていません。アプリをアップデートしてください。"
-  } else if l == "ko" || l.starts_with("ko-") {
-    "앱 버전이 너무 오래되어 이 station에서 더 이상 지원하지 않습니다. 앱을 업데이트하세요."
-  } else {
-    "This app is too old for this station. Update the app."
-  }
+  let said = station_ops::core_lang(base_codec::json_get(head, "headers").unwrap_or(base_codec::json_null()))
+  station_ops::tr_with_product(station_ops::lang_of(Some(said)), station_ops::stillfail_product(), "station.admin.updateApp", [])
 }
 
 pub fn header_build_of(head : base_codec::Json) -> Option[Int64] {
@@ -527,6 +505,7 @@ fn moved_workspace_floor(store : station_cloud::CloudStore, ws : String, ws_opt 
   floor
 }
 
+// `oldest`: a test's, to hold a moved workspace's floors alone (each under OLDEST_CORE since it rose to 11846).
 fn DeviceBuilds::check_floor_and_record(
   self : DeviceBuilds,
   store : station_cloud::CloudStore,
@@ -535,8 +514,9 @@ fn DeviceBuilds::check_floor_and_record(
   secs : Int64,
   lock_id : Option[String] = None,
   now_ms : Int64 = -1L,
+  oldest~ : Int64 = OLDEST_CORE,
 ) -> Option[(Int, String)] {
-  if core_too_old(head) {
+  if core_too_old(head, oldest=oldest) {
     let payload = base_codec::json_obj([
       ("error", base_codec::json_str(update_app_message(head))),
       ("update", base_codec::json_bool(true)),

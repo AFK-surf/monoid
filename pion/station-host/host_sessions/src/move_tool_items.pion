@@ -1,8 +1,13 @@
 import "base_codec"
 import "host_mesh"
+import "host_native"
 import "host_runtime"
 import "host_upkeep"
+import "jscase"
 import "sql_db"
+import "station_cloud"
+import "station_rules_bridge"
+import "station_store"
 import "station_sys"
 
 // Single-item `move` and `back` execution for `repos`, `jobs`, and `settings` modules in `station_move` / `move.tool`,
@@ -29,47 +34,40 @@ fn MoveHandle::move_single_repo(self : MoveHandle, w : World, data : String, pla
     return failed_item("repos", item, "repository " + item + " is not here")
   }
   self.set("moving", base_codec::json_obj([("module", base_codec::json_str("repos")), ("id", base_codec::json_str(item)), ("label", base_codec::json_str(label)), ("progress", base_codec::json_null()), ("ws", base_codec::json_str(ws))]))
-  let waiter = repo_made_register(url)
-  let mk_res = ask_station(lang, plane, ws, to, base_codec::json_obj([
+  let stopping = move_words(lang, "station.move.why.stopping", [])
+  let made = base_codec::json_obj([
     ("method", base_codec::json_str("move.repo.make")),
     ("workspace", base_codec::json_str(ws)),
     ("url", base_codec::json_str(url)),
     ("name", base_codec::json_str(label)),
-  ]), None)
-  match mk_res {
-    Err(e) => { repo_made_unregister(url); return failed_item("repos", item, e) }
-    Ok(ans) => {
-      if prop(ans, "cloning") is Bool(true) {
-        let waited = waiter.recv_timeout(120000L)
-        repo_made_unregister(url)
-        match waited {
-          Ok(Some(Ok(_))) => ()
-          Ok(Some(Err(e))) => return failed_item("repos", item, e)
-          _ => return failed_item("repos", item, "clone of " + url + " timed out on target station")
-        }
-      } else {
-        repo_made_unregister(url)
-      }
-    }
-  }
+  ])
+  let stop = self.told_to_leave()
+  let waiter = repo_made_register(url)
+  // (a stop said before it waited here woke nobody)
+  if self.stopping() || self.usage_stop.load() != 0 { repo_made_stopped() }
+  let there = match station_of(plane, ws, to) { Some(p) => p.1; None => to }
+  let asks = StepPlane::of(plane)
+  let waited = clone_waited(waiter, stop, stopping, clone_late(lang, url, there, CLONE_WAIT_MS), fn() -> Result[base_codec::Json, (String, Bool)] {
+    asks.ask(fn(plane : host_mesh::PlaneInbox) -> Result[base_codec::Json, (String, Bool)] { ask_station_said(lang, plane, ws, to, made, stop=stop) })
+  })
+  repo_made_unregister(url)
+  match waited { Err(e) => return failed_item("repos", item, e); Ok(_) => () }
   let _ = station_sys::mkdir_p(data + "/move")
   let bundle = data + "/move/" + host_upkeep::random_hex(4) + ".bundle"
-  let made_bundle = match host_upkeep::repo_git(w, repo_dir, ["bundle", "create", "-q", bundle, "--branches", "--tags", "--not", "--remotes"]) { Ok(_) => true; Err(_) => false }
-  if made_bundle {
-    match station_sys::file_open_ro(bundle) {
-      Ok(f) => {
-        if f.size > 0L {
-          let req = base_codec::json_obj([("method", base_codec::json_str("move.repo.bundle")), ("workspace", base_codec::json_str(ws)), ("url", base_codec::json_str(url))])
-          let sent = ask_station_file(lang, plane, ws, to, req, f)
-          let _ = station_sys::unlink(bundle)
-          match sent { Err(e) => return failed_item("repos", item, e); Ok(_) => () }
-        } else {
-          let _ = f.close()
-          let _ = station_sys::unlink(bundle)
-        }
-      }
-      Err(_) => { let _ = station_sys::unlink(bundle) }
-    }
+  let bundled = host_upkeep::repo_git(w, repo_dir, ["bundle", "create", "-q", bundle, "--branches", "--tags", "--not", "--remotes"], stop=stop)
+  if host_runtime::cancelled(stop) {
+    let _ = station_sys::unlink(bundle)
+    let _ = station_sys::unlink(bundle + ".lock")
+    return failed_item("repos", item, stopping)
+  }
+  // (none made: nothing there that no remote has)
+  let has_bytes = bundled.is_ok() && match station_sys::file_open_ro(bundle) { Ok(f) => { let n = f.size; let _ = f.close(); n > 0L }; Err(_) => false }
+  if has_bytes {
+    let told = "repobundle:" + host_upkeep::random_hex(6)
+    let req = base_codec::json_obj([("method", base_codec::json_str("move.repo.bundle")), ("workspace", base_codec::json_str(ws)), ("url", base_codec::json_str(url)), ("told", base_codec::json_str(told))])
+    let sent = self.ask_step(lang, plane, ws, to, req, told, stop=stop, file=Some(fn(plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken) -> Result[base_codec::Json, (String, Bool)] { send_repo_bundle(lang, plane, ws, to, req, url, bundle, stop) }))
+    let _ = station_sys::unlink(bundle)
+    match sent { Err(e) => return failed_item("repos", item, e); Ok(_) => () }
   } else {
     let _ = station_sys::unlink(bundle)
   }
@@ -108,10 +106,11 @@ fn MoveHandle::move_single_job_with(
   done : Array[base_codec::Json],
   lent : Array[String],
   failures : Array[base_codec::Json],
-  jobs_up_of : (String) -> Array[base_codec::Json],
+  jobs_up_of : (String) -> Result[Array[base_codec::Json], String],
   stop_job : (String) -> Result[Unit, String],
   start_job : (base_codec::Json) -> Unit,
-  ask_start : (base_codec::Json) -> Result[Unit, String],
+  // (its failure, and whether the job may run there: where it cannot, it goes on here)
+  ask_start : (base_codec::Json) -> Result[Unit, (String, Bool)],
   ensure_vaults : (String) -> Result[Unit, String],
   lend_one : (String) -> Result[host_upkeep::ChatLend, String],
   undo_lend : (String, host_upkeep::ChatLend) -> Unit,
@@ -119,6 +118,10 @@ fn MoveHandle::move_single_job_with(
   hand_end_one : (String) -> host_upkeep::HandEnd,
   on_partial_went : (String) -> Unit,
   told_unused_one : (String) -> Unit,
+  peer_accounts~ : Option[base_codec::Json] = None,
+  peer_accounts_err~ : String = "",
+  here~ : String = "",
+  w_opt~ : Option[World] = None,
 ) -> base_codec::Json {
   let hash_i = item.index_of("#")
   if hash_i <= 0 || hash_i + 1 >= item.length() {
@@ -132,8 +135,12 @@ fn MoveHandle::move_single_job_with(
     None => false
   }
   if !has_job {
-    for up in jobs_up_of(session) {
-      if field(up, "name") == name { has_job = true; break }
+    let ups = match jobs_up_of(session) {
+      Ok(xs) => xs
+      Err(e) => return failed_item("jobs", item, e)
+    }
+    for up in ups {
+      if job_item_of(session, up) == item { has_job = true; break }
     }
   }
   if !has_job {
@@ -172,6 +179,7 @@ fn MoveHandle::move_single_job_with(
           if !(f is Null) { failures.push(f) }
         }
       },
+      peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, here=here, w_opt=w_opt,
     ) {
       Ok(_) => ()
       Err(e) => return failed_item("chats", session, e)
@@ -183,41 +191,52 @@ fn MoveHandle::move_single_job_with(
     Some(entry) => match prop(entry, "kept") { Obj(_) => carried = prop(entry, "kept"); _ => () }
     None => ()
   }
-  if carried is Null {
-    for up in jobs_up_of(session) {
-      if field(up, "name") == name {
-        stop_id = field(up, "id")
-        let fs : Array[(String, base_codec::Json)] = [
-          ("session", base_codec::json_str(session)),
-          ("name", base_codec::json_str(name)),
-          ("command", base_codec::json_str(field(up, "command"))),
-        ]
-        if field(up, "cwd") != "" { fs.push(("cwd", base_codec::json_str(field(up, "cwd")))) }
-        match prop(up, "port") { Num(p, _) => fs.push(("port", base_codec::json_int(p.to_int()))); _ => () }
-        if prop(up, "watch") is Bool(true) { fs.push(("watch", base_codec::json_bool(true))) }
-        carried = base_codec::json_obj(fs)
-        break
-      }
+  let ups_now = match jobs_up_of(session) {
+    Ok(xs) => xs
+    Err(e) => return failed_item("jobs", item, e)
+  }
+  for up in ups_now {
+    if job_item_of(session, up) == item {
+      stop_id = field(up, "id")
+      if carried is Null { carried = carried_of_up(session, up) }
+      break
     }
   }
   if carried is Null {
     return failed_item("jobs", item, "job " + item + " is not kept here")
   }
   self.set("moving", base_codec::json_obj([("module", base_codec::json_str("jobs")), ("id", base_codec::json_str(item)), ("label", base_codec::json_str(name)), ("progress", base_codec::json_null()), ("ws", base_codec::json_str(ws))]))
-  if stop_id != "" {
-    match stop_job(stop_id) {
+  let was_up = stop_id != ""
+  let eff_stop_id = if stop_id != "" { stop_id } else { field(prop(carried, "schedule"), "id") }
+  if eff_stop_id != "" {
+    match stop_job(eff_stop_id) {
       Err(e) => return failed_item("jobs", item, e)
       Ok(_) => ()
     }
   }
-  match ask_start(carried) {
-    Err(e) => {
-      if stop_id != "" { start_job(carried) }
+  let lease = match prop(carried, "schedule") {
+    Obj(_) => match field(prop(carried, "schedule"), "lease") {
+      "" => host_upkeep::random_hex(16)
+      kept => kept
+    }
+    _ => ""
+  }
+  let sending = if lease != "" { with_schedule_lease(carried, lease) } else { carried }
+  match ask_start(sending) {
+    Err((e, may_run)) => {
+      // (it cannot run there: it goes on here as it was; where it may, it is kept here stopped, a move asked again
+      // finding it there as it is, never run on both)
+      if may_run {
+        let _ = host_upkeep::move_jobs_set_kept(data, item, sending)
+      } else if was_up {
+        start_job(carried)
+      }
       return failed_item("jobs", item, e)
     }
     Ok(_) => ()
   }
-  match host_upkeep::move_jobs_set_moved(data, item, carried, to) {
+  let moved_job = if lease != "" { without_schedule_lease(carried) } else { carried }
+  match host_upkeep::move_jobs_set_moved(data, item, moved_job, to, op=lease) {
     Err(e) => return failed_item("jobs", item, e)
     Ok(_) => ()
   }
@@ -225,31 +244,29 @@ fn MoveHandle::move_single_job_with(
   base_codec::json_null()
 }
 
-fn MoveHandle::move_single_job(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], to : String, to_name : String, ws : String, item : String, with_needs : Bool, done : Array[base_codec::Json], lent : Array[String], failures : Array[base_codec::Json]) -> base_codec::Json {
-  let (_, home) = here_of(plane)
+fn MoveHandle::move_single_job(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], to : String, to_name : String, ws : String, item : String, with_needs : Bool, done : Array[base_codec::Json], lent : Array[String], failures : Array[base_codec::Json], peer_accounts~ : Option[base_codec::Json] = None, peer_accounts_err~ : String = "", here~ : String = "", w_opt~ : Option[World] = None) -> base_codec::Json {
+  let (here_id, home) = here_of(plane)
+  let eff_here = if here != "" { here } else { here_id }
+  let eff_w = match w_opt { Some(_) => w_opt; None => Some(w) }
   let lang = host_upkeep::config_lang(w, data)
   let hash_i = item.index_of("#")
   let session = if hash_i > 0 { item.slice(0, hash_i) } else { item }
   self.move_single_job_with(
     data, home, lang, to, ws, item, with_needs, done, lent, failures,
-    fn(s : String) -> Array[base_codec::Json] { jobs_up(box, s) },
+    fn(s : String) -> Result[Array[base_codec::Json], String] { jobs_up_or(box, s) },
     fn(stop_id : String) -> Result[Unit, String] {
       let sr = ask_jobs(box, Command::StopJob(stop_id))
       if sr.status != 200 { Err(reply_error(sr)) } else { Ok(()) }
     },
-    fn(carried : base_codec::Json) -> Unit {
-      let port = match prop(carried, "port") { Num(p, _) => Some(p.to_int()); _ => None }
-      let watch = prop(carried, "watch") is Bool(true)
-      let _ = ask_jobs(box, Command::StartJobRaw(field(carried, "session"), field(carried, "name"), field(carried, "command"), field(carried, "cwd"), port, watch))
-    },
-    fn(carried : base_codec::Json) -> Result[Unit, String] {
+    fn(carried : base_codec::Json) -> Unit { start_carried(box, carried) },
+    fn(carried : base_codec::Json) -> Result[Unit, (String, Bool)] {
       let req = base_codec::json_obj([
         ("method", base_codec::json_str("move.job.start")),
         ("workspace", base_codec::json_str(ws)),
         ("fromData", base_codec::json_str(data)),
-        ("job", carried),
+        ("job", restoring(carried)),
       ])
-      match ask_station(lang, plane, ws, to, req, None) {
+      match ask_station_may_run(lang, plane, ws, to, req) {
         Ok(_) => Ok(())
         Err(e) => Err(e)
       }
@@ -263,6 +280,7 @@ fn MoveHandle::move_single_job(self : MoveHandle, w : World, data : String, plan
     fn(k : String) -> host_upkeep::HandEnd { self.hand_end(data, k, to) },
     fn(e : String) -> Unit { io_eprintln(w, "move: " + session + " went, not all of it answered yet: " + e) },
     fn(k : String) -> Unit { self.told_unused(w, data, plane, ws, k) },
+    peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, here=eff_here, w_opt=eff_w,
   )
 }
 
@@ -273,13 +291,46 @@ fn MoveHandle::back_single_job(self : MoveHandle, w : World, data : String, plan
   let carried = match prop(entry, "moved") { Obj(_) => prop(entry, "moved"); _ => return Err("job " + item + " did not move from here") }
   let session = field(carried, "session")
   let name = field(carried, "name")
-  let req = base_codec::json_obj([
+  // (a schedule by its id alone, taken back as it is there now: its runs, slot and pause since; one stopped there by its
+  // chat's people stays stopped; a station from before says nothing of it: as it went)
+  let id = match prop(carried, "schedule") { Obj(_) => field(prop(carried, "schedule"), "id"); _ => "" }
+  // (its stop's own key, kept before it is asked: asked again, its answer lost, that station answers the same)
+  let op = match field(entry, "op") {
+    "" => {
+      let fresh = host_upkeep::random_hex(16)
+      if id != "" { host_upkeep::move_jobs_set_moved(data, item, carried, field(entry, "to"), op=fresh)? }
+      fresh
+    }
+    kept => kept
+  }
+  let fs : Array[(String, base_codec::Json)] = [
     ("method", base_codec::json_str("move.job.stop")),
     ("workspace", base_codec::json_str(ws)),
     ("session", base_codec::json_str(session)),
     ("name", base_codec::json_str(name)),
-  ])
-  let _ = ask_station(lang, plane, ws, from, req, None)?
+  ]
+  if id != "" {
+    fs.push(("id", base_codec::json_str(id)))
+    fs.push(("op", base_codec::json_str(op)))
+  }
+  let said = ask_station(lang, plane, ws, from, base_codec::json_obj(fs), None)?
+  if id != "" && prop(said, "gone") is Bool(true) {
+    host_upkeep::move_jobs_delete(data, item)?
+    return Ok(())
+  }
+  let carried = match prop(said, "job") {
+    Obj(_) if id != "" && prop(prop(said, "job"), "schedule") is Obj(_) => {
+      let there = prop(prop(said, "job"), "schedule")
+      let sf : Array[(String, base_codec::Json)] = []
+      match there { Obj(xs) => { for kv in xs { if kv.0 != "id" { sf.push(kv) } } }; _ => () }
+      sf.push(("id", base_codec::json_str(id)))
+      let cf : Array[(String, base_codec::Json)] = []
+      match carried { Obj(xs) => { for kv in xs { if kv.0 != "schedule" { cf.push(kv) } } }; _ => () }
+      cf.push(("schedule", base_codec::json_obj(sf)))
+      base_codec::json_obj(cf)
+    }
+    _ => carried
+  }
   // (if the chat is still handed away, keep the job stopped locally; otherwise start it here again)
   let handed = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(db) => {
@@ -292,10 +343,15 @@ fn MoveHandle::back_single_job(self : MoveHandle, w : World, data : String, plan
   if handed {
     host_upkeep::move_jobs_set_kept(data, item, carried)?
   } else {
-    host_upkeep::move_jobs_delete(data, item)?
-    let port = match prop(carried, "port") { Num(p, _) => Some(p.to_int()); _ => None }
-    let watch = prop(carried, "watch") is Bool(true)
-    let _ = ask_jobs(box, Command::StartJobRaw(session, name, field(carried, "command"), field(carried, "cwd"), port, watch))
+    // (a schedule taken up again by its id as it is now: `start_carried`'s AdoptSchedule, never a plain job's start;
+    // the record let go of only once it runs here, else kept, stopped, as it is now)
+    match start_carried_or(box, carried) {
+      Ok(_) => host_upkeep::move_jobs_delete(data, item)?
+      Err(e) => {
+        host_upkeep::move_jobs_set_kept(data, item, carried)?
+        return Err(e)
+      }
+    }
   }
   Ok(())
 }
@@ -351,44 +407,78 @@ fn MoveHandle::back_single_setting(self : MoveHandle, w : World, data : String, 
 }
 
 // Stops and keeps running jobs of `session` in `move/jobs.log` before handing over the chat (Node `jobs.ts:86-95`).
-fn keep_jobs_for_chat(w : World, data : String, box : host_runtime::Mailbox[Request], session : String) -> Array[String] {
+// Persists `kept` before stopping each job; if writing `kept` fails, never stops that job; if stopping fails, keeps
+// the persisted `kept` entry on disk and returns `Err((err_msg, already_stopped_kept_ids))`.
+fn keep_jobs_for_chat_with(
+  data : String,
+  session : String,
+  jobs_up_of : (String) -> Result[Array[base_codec::Json], String],
+  stop_job : (String) -> Result[Unit, String],
+  wait_settled : () -> Unit,
+) -> Result[Array[String], (String, Array[String])] {
   let kept_ids : Array[String] = []
-  for up in jobs_up(box, session) {
+  let ups = match jobs_up_of(session) {
+    Ok(xs) => xs
+    Err(e) => return Err((e, kept_ids))
+  }
+  for up in ups {
     let jid = field(up, "id")
     let name = field(up, "name")
     if jid == "" || name == "" { continue }
-    let item_id = session + "#" + name
-    let fs : Array[(String, base_codec::Json)] = [
-      ("session", base_codec::json_str(session)),
-      ("name", base_codec::json_str(name)),
-      ("command", base_codec::json_str(field(up, "command"))),
-    ]
-    if field(up, "cwd") != "" { fs.push(("cwd", base_codec::json_str(field(up, "cwd")))) }
-    match prop(up, "port") { Num(p, _) => fs.push(("port", base_codec::json_int(p.to_int()))); _ => () }
-    if prop(up, "watch") is Bool(true) { fs.push(("watch", base_codec::json_bool(true))) }
-    let carried = base_codec::json_obj(fs)
-    let _ = host_upkeep::move_jobs_set_kept(data, item_id, carried)
-    let _ = ask_jobs(box, Command::StopJob(jid))
-    kept_ids.push(item_id)
-  }
-  if kept_ids.length() > 0 {
-    let mut tries = 0
-    while tries < 40 && jobs_up(box, session).length() > 0 {
-      sleep_ms(w, 50)
-      tries += 1
+    let item_id = job_item_of(session, up)
+    let carried = carried_of_up(session, up)
+    // (persist kept snapshot first; if disk write fails, never stop the job)
+    match host_upkeep::move_jobs_set_kept(data, item_id, carried) {
+      Err(e) => return Err((e, kept_ids))
+      Ok(_) => ()
+    }
+    match stop_job(jid) {
+      Err(e) => return Err((e, kept_ids))
+      Ok(_) => kept_ids.push(item_id)
     }
   }
-  kept_ids
+  if kept_ids.length() > 0 { wait_settled() }
+  Ok(kept_ids)
+}
+
+fn keep_jobs_for_chat(w : World, data : String, box : host_runtime::Mailbox[Request], session : String) -> Result[Array[String], (String, Array[String])] {
+  keep_jobs_for_chat_with(
+    data,
+    session,
+    fn(s : String) -> Result[Array[base_codec::Json], String] { jobs_up_or(box, s) },
+    fn(jid : String) -> Result[Unit, String] {
+      let sr = ask_jobs(box, Command::StopJob(jid))
+      if sr.status != 200 { Err(reply_error(sr)) } else { Ok(()) }
+    },
+    fn() -> Unit {
+      let mut tries = 0
+      while tries < 40 && jobs_up(box, session).length() > 0 {
+        sleep_ms(w, 50)
+        tries += 1
+      }
+    },
+  )
 }
 
 fn handover_left_session_here(data : String, session : String) -> Bool {
+  session_still_here(data, session) == Some(true)
+}
+
+/// Whether `session` is a chat of this station still; None where the store could not be read, which says neither.
+fn session_still_here(data : String, session : String) -> Option[Bool] {
   match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(db) => {
-      let stayed = db.first("SELECT 1 FROM sessions s WHERE s.key=?1 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key)", [base_codec::json_str(session)]) is Ok(Some(_))
+      let stayed = match db.first(
+        "SELECT 1 FROM sessions s WHERE s.key=?1 AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%' AND s.ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key)",
+        [base_codec::json_str(session)],
+      ) {
+        Ok(row) => Some(row is Some(_))
+        Err(_) => None
+      }
       db.close()
       stayed
     }
-    Err(_) => false
+    Err(_) => None
   }
 }
 
@@ -398,11 +488,12 @@ fn restore_kept_jobs_for_chat(data : String, box : host_runtime::Mailbox[Request
     match host_upkeep::move_jobs_get(data, item_id) {
       Some(entry) => match prop(entry, "kept") {
         Obj(_) => {
+          // (let go of only once it runs here again: one not started kept, stopped)
           let carried = prop(entry, "kept")
-          let _ = host_upkeep::move_jobs_delete(data, item_id)
-          let port = match prop(carried, "port") { Num(p, _) => Some(p.to_int()); _ => None }
-          let watch = prop(carried, "watch") is Bool(true)
-          let _ = ask_jobs(box, Command::StartJobRaw(field(carried, "session"), field(carried, "name"), field(carried, "command"), field(carried, "cwd"), port, watch))
+          match start_carried_or(box, carried) {
+            Ok(_) => { let _ = host_upkeep::move_jobs_delete(data, item_id) }
+            Err(_) => ()
+          }
         }
         _ => ()
       }
@@ -468,7 +559,7 @@ fn MoveHandle::follow_jobs_back_with(
   sessions : Array[String],
   done : Array[base_codec::Json],
   back_one : (String) -> Result[Unit, String],
-  start_kept : (base_codec::Json) -> Unit,
+  start_kept : (base_codec::Json) -> Result[Unit, String],
 ) -> Unit {
   let _ = self
   for kv in host_upkeep::move_jobs_load(data) {
@@ -486,9 +577,11 @@ fn MoveHandle::follow_jobs_back_with(
       }
       _ => match prop(entry, "kept") {
         Obj(_) => {
-          let carried = prop(entry, "kept")
-          let _ = host_upkeep::move_jobs_delete(data, item_id)
-          start_kept(carried)
+          // (let go of only once it runs here again: one not started kept, stopped)
+          match start_kept(prop(entry, "kept")) {
+            Ok(_) => { let _ = host_upkeep::move_jobs_delete(data, item_id) }
+            Err(_) => ()
+          }
         }
         _ => ()
       }
@@ -500,25 +593,30 @@ fn MoveHandle::follow_jobs_back(self : MoveHandle, w : World, data : String, pla
   self.follow_jobs_back_with(
     data, from, sessions, done,
     fn(item_id : String) -> Result[Unit, String] { self.back_single_job(w, data, plane, box, from, ws, item_id) },
-    fn(carried : base_codec::Json) -> Unit {
-      let port = match prop(carried, "port") { Num(p, _) => Some(p.to_int()); _ => None }
-      let watch = prop(carried, "watch") is Bool(true)
-      let _ = ask_jobs(box, Command::StartJobRaw(field(carried, "session"), field(carried, "name"), field(carried, "command"), field(carried, "cwd"), port, watch))
-    },
+    fn(carried : base_codec::Json) -> Result[Unit, String] { start_carried_or(box, carried) },
   )
 }
 
 // Pure wiring core of `fetch_peer_accounts`: builds `move.accounts` via `move_accounts_request_for`,
-// invokes `ask` when non-empty, and maps peer failure to `(None, err)` so `account_items` fails closed.
-fn fetch_peer_accounts_with(data : String, cfg : base_codec::Json, here : String, to : String, ask : (base_codec::Json) -> Result[base_codec::Json, String]) -> (Option[base_codec::Json], String) {
+// invokes `ask` when non-empty (or when `probe_empty` is true for live chats with zero local profiles),
+// and maps peer failure to `(None, err)` so `account_items` fails closed.
+fn fetch_peer_accounts_with(data : String, cfg : base_codec::Json, here : String, to : String, ask : (base_codec::Json) -> Result[base_codec::Json, String], probe_empty~ : Bool = false) -> (Option[base_codec::Json], String) {
   if to == "" { return (None, "") }
   let req = match host_upkeep::move_accounts_request_for(data, cfg, here) {
     Some(r) => r
+    None if probe_empty => base_codec::json_obj([("method", base_codec::json_str("move.accounts")), ("accounts", base_codec::json_obj([])), ("machines", base_codec::json_obj([]))])
     None => return (Some(base_codec::json_obj([("here", base_codec::json_obj([])), ("hosts", base_codec::json_obj([])), ("machines", base_codec::json_obj([]))])), "")
   }
   match ask(req) {
     Ok(ans) => (Some(ans), "")
     Err(e) => (None, if e != "" { e } else { "peer did not answer move.accounts" })
+  }
+}
+
+fn has_owned_sessions_in_ws(db : sql_db::Db, home : String, ws : String) -> Bool {
+  match station_store::owned_sessions_page_of_ws(db, home, ws, "", 1) {
+    Ok(rows) => rows.length() > 0
+    Err(_) => false
   }
 }
 
@@ -530,9 +628,12 @@ fn fetch_peer_accounts(w : World, data : String, plane : host_mesh::PlaneInbox, 
   if to == "" { return (None, "") }
   let cfg = base_codec::json_obj(read_config_obj(w, data))
   let lang = host_upkeep::config_lang(w, data)
-  fetch_peer_accounts_with(data, cfg, here, to, fn(req : base_codec::Json) -> Result[base_codec::Json, String] {
-    ask_station(lang, plane, ws, to, req, None)
-  })
+  let (_, home) = here_of(plane)
+  let has_owned = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(db) => { let ok = has_owned_sessions_in_ws(db, home, ws); db.close(); ok }
+    Err(_) => false
+  }
+  fetch_peer_accounts_with(data, cfg, here, to, fn(req : base_codec::Json) -> Result[base_codec::Json, String] { ask_station(lang, plane, ws, to, req, None) }, probe_empty=has_owned || host_upkeep::config_has_bound_connect_in_ws(cfg, home, ws))
 }
 
 // Fetches peer `to`'s values for all local MOVED_SETTINGS so `plan`/`status` marks conflicts as `cannot` (Node `settings.ts:63`).
@@ -585,6 +686,7 @@ fn MoveHandle::move_single_vault(self : MoveHandle, w : World, data : String, pl
     Ok(rows) => { for r in rows { match sql_db::row_val(r, "body") { Str(b) => match base_codec::json_parse(b) { Ok(j) => plain_all.push(j); Err(_) => () }; _ => () } } }
     Err(_) => ()
   }
+  let library = match host_vault::moved_library_said(db, ws, owner) { Ok(f) => f; Err(e) => { db.close(); return failed_item("vault", item, e) } }
   let vaults_all : Array[(String, base_codec::Json)] = []
   match db.all("SELECT id, body FROM vaults WHERE ws=?1 AND json_extract(body,'$.owner')=?2", [base_codec::json_str(ws), base_codec::json_str(owner)]) {
     Ok(rows) => {
@@ -601,7 +703,9 @@ fn MoveHandle::move_single_vault(self : MoveHandle, w : World, data : String, pl
     let batch : Array[base_codec::Json] = []
     let end = if i + 200 < plain_all.length() { i + 200 } else { plain_all.length() }
     for j in i..<end { batch.push(plain_all[j]) }
-    let req = base_codec::json_obj([("method", base_codec::json_str("move.vault.put")), ("workspace", base_codec::json_str(ws)), ("ws", base_codec::json_str(ws)), ("owner", base_codec::json_str(owner)), ("plain", base_codec::json_arr(batch))])
+    let said = [("method", base_codec::json_str("move.vault.put")), ("workspace", base_codec::json_str(ws)), ("ws", base_codec::json_str(ws)), ("owner", base_codec::json_str(owner)), ("plain", base_codec::json_arr(batch))]
+    for kv in library { said.push(kv) }
+    let req = base_codec::json_obj(said)
     match ask_station(lang, plane, ws, to, req, None) { Err(e) => { db.close(); return failed_item("vault", item, e) }; Ok(_) => () }
     i += 200
   }
@@ -620,6 +724,111 @@ fn MoveHandle::move_single_vault(self : MoveHandle, w : World, data : String, pl
       let req = base_codec::json_obj([("method", base_codec::json_str("move.vault.put")), ("workspace", base_codec::json_str(ws)), ("ws", base_codec::json_str(ws)), ("owner", base_codec::json_str(owner)), ("vault", vj), ("items", base_codec::json_arr(batch))])
       match ask_station(lang, plane, ws, to, req, None) { Err(e) => { db.close(); return failed_item("vault", item, e) }; Ok(_) => () }
       k += 200
+    }
+  }
+  // P0-4: Send ONLY `owner_sub`'s `vault_resets` with matching `resetChains`,
+  // distinguish `"no such table"` from real DB errors, and verify the receiver supports `vault-reset`.
+  let mut owner_sub = ""
+  if !owner.contains("@") {
+    owner_sub = owner
+  } else {
+    let lower_owner = jscase::lower(owner)
+    match station_sys::read_file_strict(data + "/mesh/seen-devices.json") {
+      Ok(raw_seen) => {
+        match base_codec::json_parse(raw_seen.to_string()) {
+          Ok(Arr(items)) => {
+            for it in items {
+              if field(it, "workspace") == ws && jscase::lower(field(it, "email").trim()) == lower_owner {
+                let s = field(it, "sub").trim()
+                if s != "" { owner_sub = s; break }
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+      Err(_) => ()
+    }
+    if owner_sub == "" {
+      for vp in vaults_all {
+        let s = field(vp.1, "owner").trim()
+        if s != "" && !s.contains("@") { owner_sub = s; break }
+      }
+    }
+  }
+  let resets_all : Array[base_codec::Json] = []
+  if owner_sub != "" {
+    match db.all("SELECT body FROM vault_resets WHERE ws=?1 AND sub=?2 ORDER BY gen ASC, hash ASC", [base_codec::json_str(ws), base_codec::json_str(owner_sub)]) {
+      Ok(rows) => {
+        for r in rows {
+          match sql_db::row_val(r, "body") {
+            Str(b) => match base_codec::json_parse(b) { Ok(j) => resets_all.push(j); Err(e) => { db.close(); return failed_item("vault", item, "corrupt vault_resets row: " + e) } }
+            _ => ()
+          }
+        }
+      }
+      Err(e) => {
+        if !jscase::lower(e.message).contains("no such table") {
+          db.close()
+          return failed_item("vault", item, "failed reading vault_resets: " + e.message)
+        }
+      }
+    }
+  }
+  if resets_all.length() > 0 {
+    let files = host_native::cloud_files(w)
+    let st = station_cloud::CloudStore::open(data, files)
+    let reset_chains_fields : Array[(String, base_codec::Json)] = []
+    let seen_roots : Map[String, Bool] = Map::new()
+    for rr in resets_all {
+      for rk in [field(rr, "to"), field(rr, "from")] {
+        if rk == "" || seen_roots.contains(rk) { continue }
+        seen_roots.set(rk, true)
+        for kv in st.person_chains {
+          if kv.0 == rk && kv.1.length() > 0 {
+            let arr_b : Array[base_codec::Json] = []
+            for entry in kv.1 { arr_b.push(station_rules_bridge::form_to_base(entry)) }
+            reset_chains_fields.push((rk, base_codec::json_arr(arr_b)))
+            break
+          }
+        }
+      }
+    }
+    let reset_chains_json = base_codec::json_obj(reset_chains_fields)
+    let mut ri = 0
+    while ri < resets_all.length() {
+      let batch : Array[base_codec::Json] = []
+      let end = if ri + 200 < resets_all.length() { ri + 200 } else { resets_all.length() }
+      for j in ri..<end { batch.push(resets_all[j]) }
+      let req = base_codec::json_obj([
+        ("method", base_codec::json_str("move.vault.put")),
+        ("workspace", base_codec::json_str(ws)),
+        ("ws", base_codec::json_str(ws)),
+        ("owner", base_codec::json_str(owner)),
+        ("ownerSub", base_codec::json_str(owner_sub)),
+        ("resets", base_codec::json_arr(batch)),
+        ("resetChains", reset_chains_json),
+      ])
+      match ask_station(lang, plane, ws, to, req, None) {
+        Err(e) => { db.close(); return failed_item("vault", item, e) }
+        Ok(ans) => {
+          let mut supports_reset = false
+          match prop(ans, "serves") {
+            Arr(svs) => {
+              for sv in svs {
+                match sv { Str("vault-reset") => supports_reset = true; _ => () }
+              }
+            }
+            _ => ()
+          }
+          let has_count = match prop(ans, "resetsAccepted") { Num(_, _) => true; _ => false }
+          if !supports_reset || !has_count {
+            db.close()
+            return failed_item("vault", item, "destination station does not support vault-reset")
+          }
+        }
+      }
+      ri += 200
     }
   }
   db.close()
@@ -677,7 +886,8 @@ fn MoveHandle::back_single_vault_with_deps(self : MoveHandle, w : World, data : 
         ("to", base_codec::json_str(here)),
         ("told", base_codec::json_str(told)),
       ])
-      match self.ask_step(lang, plane, ws, from, req, told) {
+      let came = match self.ask_step(lang, plane, ws, from, req, told) { Ok(_) => chat_back_shown(data, lang, plane, ws, from, ck); Err(e) => Err(e) }
+      match came {
         Ok(_) => {
           done_back.push(named(ck))
           self.finish_chat_back_with(
@@ -708,4 +918,91 @@ fn MoveHandle::back_single_vault_with_deps(self : MoveHandle, w : World, data : 
   let _ = ask_station(lang, plane, ws, from, req, None)?
   let _ = host_upkeep::move_vault_moved_set(data, item, false)
   Ok(true)
+}
+
+// A job's item as the move says it (move/jobs.ts `jobItemId`): `<session>#<name>`; a schedule's with its id after, so
+// two of one name are two items and one is the same however often it moves.
+fn job_item_of(session : String, up : base_codec::Json) -> String {
+  match prop(up, "schedule") {
+    Obj(_) if field(prop(up, "schedule"), "id") != "" => session + "#" + field(up, "name") + "#" + field(prop(up, "schedule"), "id")
+    _ => session + "#" + field(up, "name")
+  }
+}
+
+// What a move carries of job `up` (replica/carry.ts `CarriedJob`): what it takes to run again, a schedule's whole.
+fn carried_of_up(session : String, up : base_codec::Json) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("session", base_codec::json_str(session)),
+    ("name", base_codec::json_str(field(up, "name"))),
+    ("command", base_codec::json_str(field(up, "command"))),
+  ]
+  if field(up, "cwd") != "" { fs.push(("cwd", base_codec::json_str(field(up, "cwd")))) }
+  match prop(up, "port") { Num(p, _) => fs.push(("port", base_codec::json_int(p.to_int()))); _ => () }
+  if prop(up, "watch") is Bool(true) { fs.push(("watch", base_codec::json_bool(true))) }
+  match prop(up, "schedule") { Obj(_) => fs.push(("schedule", prop(up, "schedule"))); _ => () }
+  base_codec::json_obj(fs)
+}
+
+// Job `carried` run here again (a move that did not go, or went back): a schedule by its id, its stopped copy here
+// taken up again as it is carried (`restoring`).
+fn start_carried(box : host_runtime::Mailbox[Request], carried : base_codec::Json) -> Unit {
+  let _ = start_carried_or(box, carried)
+}
+
+fn start_carried_or(box : host_runtime::Mailbox[Request], carried : base_codec::Json) -> Result[Unit, String] {
+  let r = match prop(carried, "schedule") {
+    Obj(_) => ask_jobs(box, Command::AdoptSchedule(field(carried, "session"), field(carried, "name"), field(carried, "command"), field(carried, "cwd"), base_codec::json_stringify(prop(restoring(without_schedule_lease(carried)), "schedule"))))
+    _ => {
+      let port = match prop(carried, "port") { Num(p, _) => Some(p.to_int()); _ => None }
+      let watch = prop(carried, "watch") is Bool(true)
+      ask_jobs(box, Command::StartJobRaw(field(carried, "session"), field(carried, "name"), field(carried, "command"), field(carried, "cwd"), port, watch))
+    }
+  }
+  if r.status != 200 { Err(reply_error(r)) } else { Ok(()) }
+}
+
+fn with_schedule_lease(carried : base_codec::Json, lease : String) -> base_codec::Json {
+  match prop(carried, "schedule") {
+    Obj(xs) => {
+      let sf : Array[(String, base_codec::Json)] = []
+      for kv in xs { if kv.0 != "lease" { sf.push(kv) } }
+      sf.push(("lease", base_codec::json_str(lease)))
+      let cf : Array[(String, base_codec::Json)] = []
+      match carried { Obj(cs) => { for kv in cs { if kv.0 != "schedule" { cf.push(kv) } } } _ => () }
+      cf.push(("schedule", base_codec::json_obj(sf)))
+      base_codec::json_obj(cf)
+    }
+    _ => carried
+  }
+}
+
+fn without_schedule_lease(carried : base_codec::Json) -> base_codec::Json {
+  match prop(carried, "schedule") {
+    Obj(xs) => {
+      let sf : Array[(String, base_codec::Json)] = []
+      for kv in xs { if kv.0 != "lease" { sf.push(kv) } }
+      let cf : Array[(String, base_codec::Json)] = []
+      match carried { Obj(cs) => { for kv in cs { if kv.0 != "schedule" { cf.push(kv) } } } _ => () }
+      cf.push(("schedule", base_codec::json_obj(sf)))
+      base_codec::json_obj(cf)
+    }
+    _ => carried
+  }
+}
+
+// A job as a move starts it again here or there (move/jobs.ts `restoring`): a schedule's stopped copy of its id taken
+// up again, as it was left by its moving away; never one of another chat or kind.
+fn restoring(carried : base_codec::Json) -> base_codec::Json {
+  match prop(carried, "schedule") {
+    Obj(xs) => {
+      let sf : Array[(String, base_codec::Json)] = []
+      for kv in xs { if kv.0 != "restore" { sf.push(kv) } }
+      sf.push(("restore", base_codec::json_bool(true)))
+      let cf : Array[(String, base_codec::Json)] = []
+      match carried { Obj(cs) => { for kv in cs { if kv.0 != "schedule" { cf.push(kv) } } } _ => () }
+      cf.push(("schedule", base_codec::json_obj(sf)))
+      base_codec::json_obj(cf)
+    }
+    _ => carried
+  }
 }

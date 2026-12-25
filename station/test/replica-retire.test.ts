@@ -118,6 +118,7 @@ class Mesh {
   add(nid: string, made?: { data: string; store: Store }): Node {
     const data = made?.data ?? dataDir(nid.slice(0, 4));
     const store = made?.store ?? Store.open(join(data, "stillfail.db"), join(data, "archive"));
+    store.db.exec("PRAGMA synchronous = OFF;");
     const bus = new PeerBus({ sleep: async () => {} });
     const node = {
       id: nid, data, store, bus, quieted: [], unquieted: [], retired: [], moved: [], connects: [], bindings: {}, took: [], down: false, free: 1e15, git: true, placeFails: 0, gathers: 0, restores: 0, gathered: null, hang: false, accounts: [], unmovable: new Set(), events: [], most: 0, answer: 0, homeIs: HOME,
@@ -169,6 +170,7 @@ class Mesh {
       runner: node.runner,
       fibers: node.fibers,
       changed: () => {},
+      backup: () => ({ mode: "auto", stations: [], acceptOthers: true, s3: [] }),
       restart: async () => {
         node.restores++;
         return null;
@@ -298,6 +300,7 @@ class Mesh {
       node.store.close();
       takeBack(node.data, join(node.data, "stillfail.db"), 0);
       node.store = Store.open(join(node.data, "stillfail.db"), join(node.data, "archive"));
+      node.store.db.exec("PRAGMA synchronous = OFF;");
     }
     this.parts(node);
     await node.copies.start();
@@ -337,6 +340,7 @@ async function setup() {
   a.accounts = [{ id: "max", name: "Claude Max" }, { id: "kept", name: "Kept" }];
   const bData = dataDir("b");
   const bStore = Store.open(join(bData, "stillfail.db"), join(bData, "archive"));
+  bStore.db.exec("PRAGMA synchronous = OFF;");
   for (const k of ["chat:m1", "chat:m2", "chat:m3", "chat:m4", "chat:m5"]) chat(bStore, bData, k, null, 2);
   const b = mesh.add(B, { data: bData, store: bStore });
   for (const s of all) if (s !== A && s !== B) mesh.add(s);
@@ -987,7 +991,7 @@ test("a linked worktree whose branch was deleted on its remote is made again wit
   const to = dataDir("to");
   const files = sent(g);
   await place(to, g.index, files);
-  assert.deepEqual(await rebuildGits(to, join(to, "repos"), index, files, gitAsync), { made: 1, failed: 0 });
+  assert.deepEqual(await rebuildGits(to, join(to, "repos"), index, files, gitAsync), { made: 1, failed: 0, localFailed: 0 });
   const there = join(to, wt.slice(from.length + 1));
   // (the clone it made keeps git from starting gc or maintenance by itself in it, ops/repo-branches.ts)
   for (const [key, value] of [["gc.auto", "0"], ["gc.autodetach", "false"], ["maintenance.auto", "false"], ["repack.writebitmaps", "false"]]) assert.equal(git(join(to, "repos", "r"), "config", "--local", "--get", key!), value);
@@ -1051,7 +1055,7 @@ test("a chat's linked worktrees made again on a station whose clone its remote h
   };
   // each alone, then the three together
   const alone: [string, string][] = [];
-  const counts: Record<string, { made: number; failed: number }> = {};
+  const counts: Record<string, { made: number; failed: number; localFailed: number }> = {};
   for (const one of index.gits) {
     const to = await there();
     const name = one.dir.slice(ws.length + 1);
@@ -1060,7 +1064,7 @@ test("a chat's linked worktrees made again on a station whose clone its remote h
   }
   const to = await there();
   counts.together = await rebuildGits(to, join(to, "repos"), index, files, gitAsync, { clone: false });
-  assert.deepEqual(counts, { "a-bundle": { made: 1, failed: 0 }, "b-ahead": { made: 1, failed: 0 }, "c-locked": { made: 1, failed: 0 }, together: { made: 3, failed: 0 } });
+  assert.deepEqual(counts, { "a-bundle": { made: 1, failed: 0, localFailed: 0 }, "b-ahead": { made: 1, failed: 0, localFailed: 0 }, "c-locked": { made: 1, failed: 0, localFailed: 0 }, together: { made: 3, failed: 0, localFailed: 0 } });
   for (const [at, name] of alone) madeThere(at, name);
   for (const name of Object.keys(wants)) madeThere(to, name);
   assert.doesNotMatch(git(join(to, "repos", "r"), "worktree", "list", "--porcelain"), /git-carrying/, "the locked one git kept is gone");

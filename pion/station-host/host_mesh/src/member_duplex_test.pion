@@ -1,7 +1,14 @@
+import "host_runtime"
+import "net"
+import "station_sys"
 import "base_codec"
+import "station_common"
+
+extern "C" fn mesh_get_sock_buf(fd : Int, is_rcv : Int) -> Int
+extern "C" fn mesh_abort_rst(fd : Int) -> Int
 
 fn duplex_test_viewer(role : String, ws : String) -> Viewer {
-  Viewer::{
+  Viewer::{ managed_by_org: false, org_mode: "",
     sub: "alice",
     email: "alice@example.com",
     name: "Alice",
@@ -111,13 +118,14 @@ test "member duplex: close_on_app_eof drains peer trailing data and reclaims fro
     sid: sid,
     key: "k1",
     is_peer: false,
+    full_peer: false,
     in_box: in_box,
     cancel: host_runtime::CancelToken::new(),
     plane_done: plane_done,
     in_inflight: 0,
     in_reading: true,
     in_eof: false,
-    out_queue: [],
+    out_queue: station_common::FifoQueue::new(),
     out_queued: 0,
     out_writing: false,
     out_finishing: true,
@@ -184,11 +192,11 @@ test "member duplex: draining read-half reset/error via real front_link sock_giv
     client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: test_seed(1), id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }),
     version: "test",
     serial: 0L,
-    stale_open: false,
+    dark_wake_paused: false, stale_open: false,
     opening: 0L,
     reading: 0L,
     sending: 0L,
-    queued: [],
+    queued: station_common::FifoQueue::new(),
     next: 0L,
     last: "",
     said: [],
@@ -216,7 +224,7 @@ test "member duplex: draining read-half reset/error via real front_link sock_giv
 }
 
 test "peer rig duplex: forbidden on member door, single-stream reclaim preserves control conn, and peer_duplex_check cuts on ws exit" {
-  let rw = Viewer::{ sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "ws-1", device: "dev-1", home: true, lock_base: None, lock_proof: None }
+  let rw = Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "ws-1", device: "dev-1", home: true, lock_base: None, lock_proof: None }
   match authorize_member_duplex(MemberDuplexKind::PeerRig, rw, "POST", "/admin/api/terminals/new/view") {
     Err((404, _)) => ()
     _ => debug_assert(false, "PeerRig must never be authorized on member door")
@@ -234,11 +242,11 @@ test "peer rig duplex: forbidden on member door, single-stream reclaim preserves
     client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: test_seed(2), id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }),
     version: "test",
     serial: 0L,
-    stale_open: false,
+    dark_wake_paused: false, stale_open: false,
     opening: 0L,
     reading: 0L,
     sending: 0L,
-    queued: [],
+    queued: station_common::FifoQueue::new(),
     next: 0L,
     last: "",
     said: [],
@@ -269,6 +277,7 @@ test "peer rig duplex: forbidden on member door, single-stream reclaim preserves
   let o1 = match q.recv() { Some(o) => o; None => { debug_assert(false, "expected open 1"); return } }
   let o2 = match q.recv() { Some(o) => o; None => { debug_assert(false, "expected open 2"); return } }
   debug_assert(o1.kind is MemberDuplexKind::PeerRig && o1.viewer.device == peer_id && o1.viewer.workspace == "ws-1", "authenticated peer identity preserved")
+  debug_assert(o1.asked_at > 0L && o1.asked_at <= o2.asked_at && o2.asked_at <= clock_monotonic_us(), "each says when it was asked")
   // Reclaim stream 1 cleanly -> control connection `conn` and stream 2 MUST stay alive!
   match plane.members.duplex.get(o1.token) {
     Some(d1) => { d1.out_finished = true }
@@ -303,11 +312,11 @@ test "front_link subscribes conn.closed per accepted conn and cleans takers/Forw
     client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: test_seed(3), id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }),
     version: "test",
     serial: 0L,
-    stale_open: false,
+    dark_wake_paused: false, stale_open: false,
     opening: 0L,
     reading: 0L,
     sending: 0L,
-    queued: [],
+    queued: station_common::FifoQueue::new(),
     next: 0L,
     last: "",
     said: [],
@@ -330,7 +339,9 @@ test "front_link subscribes conn.closed per accepted conn and cleans takers/Forw
   // Register an AcceptingPeer waiter on conn=42.
   plane.forwards.conns.set(42L, "peer-x")
   plane.forwards.calls.set(-20L, AcceptingPeer(42L))
-  fl.takers.set(42L, [-20L])
+  let waiting : station_common::FifoQueue[Int64] = station_common::FifoQueue::new()
+  waiting.push(-20L)
+  fl.takers.set(42L, waiting)
   // Simulate front notifying `conn.closed` for conn=42 -> front_forget wakes waiter and cleans maps.
   let closed_ask_id = fl.closed_asks.keys()[0]
   plane.front_line("{\"id\":" + closed_ask_id.to_string() + ",\"ok\":{\"kind\":\"peer\",\"reason\":\"gone\"}}")
@@ -360,4 +371,396 @@ test "front_link subscribes conn.closed per accepted conn and cleans takers/Forw
   latch.notify()
   debug_assert(latch.wait_timeout(0L), "interleaved notify after timeout wakes without blocking")
   debug_assert(!latch.wait_timeout(0L), "drained cleanly after interleaved wakeup")
+}
+
+test "reverse phone stream returns the current door viewer after agent promotion" (w : World) {
+  station_sys::set_world(w)
+  let p = hub_test_plane()
+  let old = duplex_test_viewer("owner", "w1")
+  let door = org_test_door(old)
+  p.members.doors.set(door.conn, door)
+  let reply : Channel[Result[(Int64, host_runtime::Mailbox[DuplexIn], Channel[Bool], Viewer), String]] = Channel::new(1)
+  p.members.reverse_pending.set(7L, ReverseBiReq::{ conn: door.conn, viewer_key: viewer_key(old), cancel: host_runtime::CancelToken::new(), reply })
+  let state = match p.client.store.state { Some(s) => s; None => panic("state") }
+  state.org = Some(org_test_policy("agent"))
+  debug_assert(p.member_gone(door, 10L) is Allow, "agent")
+  p.reverse_open_done(w, 7L, 12L, "")
+  match reply.try_recv() {
+    Ok(Some(Ok((token, box, _, viewer)))) => {
+      debug_assert(viewer.managed_by_org && viewer.org_mode == "agent" && !viewer.manages_station(), "current authority")
+      p.streams_held(door)
+      debug_assert(p.members.duplex.contains(token), "duplex kept")
+      p.duplex_cut(token, p.members.duplex[token])
+      box.release(w)
+    }
+    _ => panic("reverse stream did not open")
+  }
+}
+
+test "open_screen_duplex_socketpair raises SO_SNDBUF and writes 64 KiB without blocking" (w : World) {
+  let (a, b) = match open_screen_duplex_socketpair() {
+    Ok(pair) => pair
+    Err(e) => panic(e)
+  }
+  debug_assert(mesh_set_buf_pair(a, b, 0) == -1, "non-positive buffer size rejected")
+  let sa = mesh_get_sock_buf(a, 0)
+  let sb = mesh_get_sock_buf(b, 0)
+  debug_assert(sa > 8192 && sb > 8192, "screen duplex socketpair SO_SNDBUF raised above 8 KiB default")
+  debug_assert(tcp_set_nonblock(w, a, true), "set sender nonblocking")
+  let buf = StringBuilder::new()
+  for i in 0..<65536 { buf.write_char((65 + (i % 26)).unsafe_to_char()) }
+  let payload = buf.to_string()
+  let written = tcp_write(w, a, payload)
+  debug_assert(written > 8192, "nonblocking write must exceed macOS 8 KiB default, got: " + written.to_string())
+  let mut got = ""
+  while got.length() < written {
+    let part = tcp_read(w, b, 65536)
+    if part == "" { panic("unexpected EOF while draining written bytes") }
+    got = got + part
+  }
+  debug_assert(got == payload.slice(0, written), "received bytes match written payload")
+  tcp_close(w, a)
+  tcp_close(w, b)
+}
+
+test "member duplex: Screen coalesces 128 KiB read and emits single DuplexFinish" (w : World) {
+  let viewer = duplex_test_viewer("member", "w1")
+  let (open, in_box, plane_done, inbox) = match open_member_duplex_channel(
+    MemberDuplexKind::Screen,
+    viewer,
+    "POST",
+    "/admin/api/screens/desktop/view",
+    "{\"screen\":{\"codecs\":[\"h264\"]}}",
+    "",
+    true,
+    -801L,
+  ) {
+    Ok(q) => q
+    Err(e) => panic(e)
+  }
+  let (mesh_fd, app_fd) = match open_screen_duplex_socketpair() {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  let total_bytes = 131072
+  let sb = StringBuilder::new()
+  for i in 0..<total_bytes { sb.write_char((65 + (i % 26)).unsafe_to_char()) }
+  let payload = sb.to_string()
+  let mut off = 0
+  while off < total_bytes {
+    let n = tcp_write(w, app_fd, payload.slice(off, total_bytes))
+    if n <= 0 { panic("write 128 KiB failed") }
+    off += n
+  }
+  let _ = host_runtime::shutdown_write(app_fd)
+  tcp_close(w, app_fd)
+
+  let pump_res : Channel[Result[Unit, String]] = Channel::new(1)
+  let write_count = AtomicInt::new(0)
+  let fin_count = AtomicInt::new(0)
+  let got_match = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = pump_res.send(open.pump_socket(w, mesh_fd, close_on_app_eof=true))
+    })
+    spawn(s, fn() -> Unit {
+      let out = StringBuilder::new()
+      while true {
+        match inbox.input.recv_timeout(5000L) {
+          Ok(Some(PlaneMessage::DuplexWrite(_, chunk))) => {
+            let _ = write_count.fetch_add(1)
+            out.write_string(chunk)
+            let _ = in_box.send(DuplexIn::OutAck(true))
+          }
+          Ok(Some(PlaneMessage::DuplexFinish(_))) => {
+            let _ = fin_count.fetch_add(1)
+            let _ = in_box.send(DuplexIn::OutAck(true))
+          }
+          Ok(Some(PlaneMessage::DuplexClosed(_))) => {
+            in_box.stop()
+            let _ = plane_done.send(true)
+            break
+          }
+          _ => break
+        }
+      }
+      if out.to_string() == payload { got_match.store(1) }
+    })
+  })
+  if station_sys::os_name() != "win32" {
+    debug_assert(write_count.load() == 1, "128 KiB must coalesce into exactly 1 DuplexWrite, got: " + write_count.load().to_string())
+  } else {
+    debug_assert(write_count.load() >= 1, "at least 1 DuplexWrite emitted")
+  }
+  debug_assert(got_match.load() == 1, "128 KiB payload matches byte-for-byte")
+  debug_assert(fin_count.load() == 1, "exactly 1 DuplexFinish emitted")
+  debug_assert(pump_res.recv() == Some(Ok(())), "pump_socket returned Ok")
+}
+
+test "member duplex: Screen 512 KiB byte window pauses reactor and re-delivers EOF" (w : World) {
+  let viewer = duplex_test_viewer("member", "w1")
+  let (open, in_box, plane_done, inbox) = match open_member_duplex_channel(
+    MemberDuplexKind::Screen,
+    viewer,
+    "POST",
+    "/admin/api/screens/desktop/view",
+    "{\"screen\":{\"codecs\":[\"h264\"]}}",
+    "",
+    false,
+    -802L,
+  ) {
+    Ok(q) => q
+    Err(e) => panic(e)
+  }
+  let (mesh_fd, app_fd) = match open_screen_duplex_socketpair() {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  let b384 = StringBuilder::new()
+  for i in 0..<393216 { b384.write_char((65 + (i % 26)).unsafe_to_char()) }
+  let prefix384 = b384.to_string()
+  let b128 = StringBuilder::new()
+  for i in 0..<131072 { b128.write_char((77 + (i % 14)).unsafe_to_char()) }
+  let chunk128 = b128.to_string()
+  let b32 = StringBuilder::new()
+  for i in 0..<32768 { b32.write_char((97 + (i % 26)).unsafe_to_char()) }
+  let chunk32 = b32.to_string()
+
+  // Pre-write 128 KiB (< Linux default wmem_max 212992 and macOS/Windows 256 KiB) before pump_socket
+  // starts; combined with prefix_to_client=384 KiB this deterministically saturates the 512 KiB window.
+  let mut pre_off = 0
+  while pre_off < chunk128.length() {
+    let n = tcp_write(w, app_fd, chunk128.slice(pre_off, chunk128.length()))
+    if n <= 0 { panic("pre-write 128 KiB failed") }
+    pre_off += n
+  }
+
+  let step2 : Channel[Bool] = Channel::new(1)
+  let wrote_tail : Channel[Bool] = Channel::new(1)
+  let synced : Channel[Bool] = Channel::new(1)
+  let pump_res : Channel[Result[Unit, String]] = Channel::new(1)
+  let max_bytes = AtomicInt::new(0)
+  let max_msgs = AtomicInt::new(0)
+  let saturated_by_bytes = AtomicInt::new(0)
+  let over_window = AtomicInt::new(0)
+  let got_sync_ok = AtomicInt::new(0)
+  let timed_out = AtomicInt::new(0)
+  let fin_count = AtomicInt::new(0)
+  let total_got = AtomicInt::new(0)
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = pump_res.send(open.pump_socket(w, mesh_fd, prefix_to_client=prefix384, close_on_app_eof=true))
+    })
+    spawn(s, fn() -> Unit {
+      match step2.recv_timeout(5000L) {
+        Ok(Some(true)) => ()
+        _ => {
+          tcp_close(w, app_fd)
+          let _ = wrote_tail.send(false)
+          let _ = synced.send(false)
+          return
+        }
+      }
+      let mut off = 0
+      while off < chunk32.length() {
+        let n = tcp_write(w, app_fd, chunk32.slice(off, chunk32.length()))
+        if n <= 0 { break }
+        off += n
+      }
+      let _ = host_runtime::shutdown_write(app_fd)
+      let _ = wrote_tail.send(true)
+      // Causal barrier: wait until pump_socket processes DuplexIn::Data("SYNC") and writes it here,
+      // proving pump_socket completed a full reactor turn while the outbound byte window was full.
+      let mut got_sync = ""
+      while got_sync.length() < 4 {
+        let part = tcp_read(w, app_fd, 16)
+        if part == "" { break }
+        got_sync = got_sync + part
+      }
+      if got_sync == "SYNC" { got_sync_ok.store(1) }
+      tcp_close(w, app_fd)
+      let _ = synced.send(true)
+    })
+    spawn(s, fn() -> Unit {
+      let mut inflight_bytes = 0
+      let mut inflight_msgs = 0
+      let sizes : station_common::FifoQueue[Int] = station_common::FifoQueue::new()
+      let mut total = 0
+      let mut sent_s2 = false
+      let mut released = false
+      while true {
+        match inbox.input.recv_timeout(5000L) {
+          Ok(Some(PlaneMessage::DuplexWrite(_, chunk))) => {
+            total += chunk.length()
+            inflight_bytes += chunk.length()
+            inflight_msgs += 1
+            sizes.push(chunk.length())
+            if inflight_bytes > max_bytes.load() { max_bytes.store(inflight_bytes) }
+            if inflight_msgs > max_msgs.load() { max_msgs.store(inflight_msgs) }
+            if !sent_s2 && total >= 524288 {
+              sent_s2 = true
+              if inflight_bytes >= DUPLEX_SCREEN_OUT_BYTES_MAX { saturated_by_bytes.store(1) }
+              let _ = step2.send(true)
+              if wrote_tail.recv_timeout(5000L) != Ok(Some(true)) {
+                timed_out.store(1)
+                host_runtime::cancel(open.cancel)
+                continue
+              }
+              // Drive one full pump_socket reactor turn via an inbound message, then assert zero
+              // over-window DuplexWrite/DuplexFinish was emitted before releasing an OutAck.
+              let _ = in_box.send(DuplexIn::Data("SYNC"))
+              if synced.recv_timeout(5000L) != Ok(Some(true)) {
+                timed_out.store(1)
+                host_runtime::cancel(open.cancel)
+                continue
+              }
+              while true {
+                match inbox.input.try_recv() {
+                  Ok(Some(PlaneMessage::DuplexReadAck(_))) => ()
+                  Ok(Some(_)) => {
+                    over_window.store(1)
+                    host_runtime::cancel(open.cancel)
+                    break
+                  }
+                  _ => break
+                }
+              }
+              // Release the head ACK (prefix384 = 384 KiB), opening 384 KiB so tail 32 KiB stays <= 512 KiB.
+              match sizes.pop() { Some(sz) => { inflight_bytes -= sz }; None => () }
+              inflight_msgs -= 1
+              released = true
+              let _ = in_box.send(DuplexIn::OutAck(true))
+              continue
+            }
+            if !sent_s2 && inflight_msgs >= DUPLEX_OUT_WINDOW {
+              match sizes.pop() { Some(sz) => { inflight_bytes -= sz }; None => () }
+              inflight_msgs -= 1
+              let _ = in_box.send(DuplexIn::OutAck(true))
+              continue
+            }
+            if released {
+              match sizes.pop() { Some(sz) => { inflight_bytes -= sz }; None => () }
+              inflight_msgs -= 1
+              let _ = in_box.send(DuplexIn::OutAck(true))
+            }
+          }
+          Ok(Some(PlaneMessage::DuplexReadAck(_))) => ()
+          Ok(Some(PlaneMessage::DuplexFinish(_))) => {
+            let _ = fin_count.fetch_add(1)
+            inflight_msgs += 1
+            if inflight_msgs > max_msgs.load() { max_msgs.store(inflight_msgs) }
+            while inflight_msgs > 0 {
+              match sizes.pop() { Some(sz) => { inflight_bytes -= sz }; None => () }
+              inflight_msgs -= 1
+              let _ = in_box.send(DuplexIn::OutAck(true))
+            }
+          }
+          Ok(Some(PlaneMessage::DuplexClosed(_))) => {
+            in_box.stop()
+            let _ = plane_done.send(true)
+            break
+          }
+          _ => {
+            timed_out.store(1)
+            host_runtime::cancel(open.cancel)
+            in_box.stop()
+            let _ = plane_done.send(true)
+            break
+          }
+        }
+      }
+      total_got.store(total)
+    })
+  })
+  debug_assert(timed_out.load() == 0, "byte-window test timed out")
+  debug_assert(got_sync_ok.load() == 1, "pump_socket must still forward inbound data while outbound window is paused")
+  debug_assert(over_window.load() == 0, "pump_socket must not read past 512 KiB window before OutAck")
+  debug_assert(total_got.load() == 557056, "all 544 KiB delivered without loss, got: " + total_got.load().to_string())
+  if station_sys::os_name() != "win32" {
+    debug_assert(saturated_by_bytes.load() == 1, "test must deterministically saturate the 512 KiB byte window")
+  }
+  debug_assert(max_bytes.load() <= DUPLEX_SCREEN_OUT_BYTES_MAX, "inflight bytes never exceeded 512 KiB, got: " + max_bytes.load().to_string())
+  debug_assert(max_msgs.load() <= DUPLEX_OUT_WINDOW, "inflight msgs never exceeded window 8")
+  debug_assert(fin_count.load() == 1, "level-triggered EOF delivered exactly once after window reopened")
+  debug_assert(pump_res.recv() == Some(Ok(())), "pump_socket returned Ok")
+}
+
+test "member duplex: Screen flushes trailing bytes before aborting on read error" (w : World) {
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen loopback")
+  let port = tcp_local_port(w, lfd)
+  let app_fd = tcp_connect(w, "127.0.0.1", port)
+  debug_assert(app_fd >= 0, "connect loopback")
+  let mesh_fd = tcp_accept(w, lfd)
+  debug_assert(mesh_fd >= 0, "accept loopback")
+  tcp_close(w, lfd)
+  debug_assert(tcp_set_nonblock(w, mesh_fd, true), "set mesh_fd nonblocking")
+
+  let tail = "TRAILING-ERR-BYTES"
+  debug_assert(tcp_write(w, app_fd, tail) == tail.length(), "write trailing bytes")
+  // Wait deterministically for kernel delivery into mesh_fd's receive buffer before sending RST.
+  let probe_tok = host_runtime::CancelToken::new()
+  let probe_opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, probe_tok)
+  let probe = match probe_opened { Ok(r) => r; Err(e) => panic(e) }
+  debug_assert(probe.add(w, mesh_fd, 0, net::EV_READ), "watch mesh_fd")
+  let mut ready = false
+  for ev in match probe.wait(w, 2000) { Ok(xs) => xs; Err(e) => panic(e) } {
+    match ev { host_runtime::Ready::Source(0, _) => { ready = true }; _ => () }
+  }
+  probe.close(w)
+  debug_assert(ready, "trailing bytes arrived on mesh_fd before RST")
+  let _ = mesh_abort_rst(app_fd)
+
+  let viewer = duplex_test_viewer("member", "w1")
+  let (open, in_box, plane_done, inbox) = match open_member_duplex_channel(
+    MemberDuplexKind::Screen,
+    viewer,
+    "POST",
+    "/admin/api/screens/desktop/view",
+    "{\"screen\":{\"codecs\":[\"h264\"]}}",
+    "",
+    true,
+    -803L,
+  ) {
+    Ok(q) => q
+    Err(e) => panic(e)
+  }
+  let pump_res : Channel[Result[Unit, String]] = Channel::new(1)
+  let got_tail = AtomicInt::new(0)
+  let got_fin = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = pump_res.send(open.pump_socket(w, mesh_fd, close_on_app_eof=true))
+    })
+    spawn(s, fn() -> Unit {
+      let out = StringBuilder::new()
+      while true {
+        match inbox.input.recv_timeout(5000L) {
+          Ok(Some(PlaneMessage::DuplexWrite(_, chunk))) => {
+            out.write_string(chunk)
+            let _ = in_box.send(DuplexIn::OutAck(true))
+          }
+          Ok(Some(PlaneMessage::DuplexFinish(_))) => {
+            let _ = got_fin.fetch_add(1)
+            let _ = in_box.send(DuplexIn::OutAck(true))
+          }
+          Ok(Some(PlaneMessage::DuplexClosed(_))) => {
+            in_box.stop()
+            let _ = plane_done.send(true)
+            break
+          }
+          _ => break
+        }
+      }
+      if out.to_string() == tail { got_tail.store(1) }
+    })
+  })
+  // Windows tcpip.sys discards unread receive-buffer bytes on TCP RST (WSAECONNRESET on first recv),
+  // whereas macOS/Linux preserve already-queued bytes before surfacing ECONNRESET.
+  if station_sys::os_name() != "win32" {
+    debug_assert(got_tail.load() == 1, "trailing bytes must be flushed before aborting on RST")
+  }
+  debug_assert(got_fin.load() == 0, "RST must never emit clean DuplexFinish")
+  debug_assert(pump_res.recv() == Some(Err("local duplex socket read failed")), "pump_socket must return read error")
 }

@@ -1,6 +1,7 @@
 import "collections"
 import "dmath"
 import "paint"
+import "settings"
 import "sf"
 import "sfbase"
 import "ui"
@@ -40,7 +41,7 @@ pub fn moving_row_words(m : sfbase::ChatMoving) -> String {
 /// Chat `r`'s move in `v` (its foot's, in its composer's place, `w` as wide; `corner` the composer box's corner): a card
 /// of the floating glass the composer is drawn in, as wide; in it 原站 → 目标 and 迁移期间只读 at its end, what it does now
 /// under it (wrapping, never cut), and, where the step is measured, a line of how far with its share and the core's
-/// measure and share apart after it (none made up where it is not). Nothing in it is pressed.
+/// measure and share apart after it (none made up where it is not). Only managers can control the transfer.
 pub fn chat_moving_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, moving : () -> Option[sfbase::ChatMoving], w : () -> Double, corner : () -> Double) -> Unit {
   let station = sfbase::chat_station_held(src, r)
   let from = fn() {
@@ -72,6 +73,7 @@ pub fn chat_moving_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
     .gap(.Is(ui::Space::S1_5.px()), loc="src/sfpages/chat_moving_node.pion@stillfail")
     .says(.By(fn() { Some(view::said(.Group, label=route() + " " + sf::t("web-main.chat.movingReadOnly"))) }), loc="src/sfpages/chat_moving_node.pion@stillfail")
     |> ignore
+    sfbase::toast_keeps_off(card, chat=Some((r.station, r.session)))
     // (原站 → 目标, 迁移期间只读 at its end; wrapping under it where the row has not the room)
     card.box(fn(line) {
       line
@@ -142,6 +144,47 @@ pub fn chat_moving_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
       }, loc="src/sfpages/chat_moving_node.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/chat_moving_node.pion@stillfail")
+    card.show(fn() { !src.read_only && collections::opt_map(moving(), fn(m) { m.can_move }).unwrap_or(false) }, at_once=true, fn(actions) {
+      actions.padding(.By(fn() { (words_in(), 0.0, 0.0, 0.0) }), loc="src/sfpages/chat_moving_node.pion@stillfail")
+      .gap(.Is(ui::Space::S1_5.px()), loc="src/sfpages/chat_moving_node.pion@stillfail")
+      |> ignore
+      let held = fn() { collections::opt_map(moving(), fn(m) { m.held }).unwrap_or(false) }
+      let stopped = fn() { collections::opt_map(moving(), fn(m) { m.stopping }).unwrap_or(false) }
+      let paused = fn() { collections::opt_map(moving(), fn(m) { m.paused }).unwrap_or(false) }
+      actions.show(fn() { held() && !stopped() }, at_once=true, fn(note) {
+        sf::words_node(note, fn() { sf::t("web-pages.stations.move.switching") }, fn() { moving_detail_words }, loc="src/sfpages/chat_moving_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/chat_moving_node.pion@stillfail")
+      move_controls(actions, fn() { held() || paused() || collections::opt_map(moving(), fn(m) { m.can_pause }).unwrap_or(false) }, held, paused, stopped, fn(op) {
+        // (stopped by the chat it is: one still waiting for its turn never ends another's move)
+        let of_chat = [("station", settings::str(r.station))]
+        if op == "move.stop" && r.session != "" { of_chat.push(("item", settings::str(r.session))) }
+        (src.call)(op, settings::obj(of_chat), fn(res) {
+          match res {
+            Err(e) => { ui::haptic(.Reject); sfbase::toast_later(sfbase::error_words(e)) }
+            Ok(_) => ()
+          }
+        })
+      }, fn(op) { sfbase::core_doing(src, [op], [("station", r.station)]) })
+    }, loc="src/sfpages/chat_moving_node.pion@stillfail")
+  }, loc="src/sfpages/chat_moving_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// One set of actions for the station page and the chat foot. Don't mount hidden targets.
+fn move_controls(parent : view::View, files : () -> Bool, held : () -> Bool, paused : () -> Bool, stopping : () -> Bool, call : (String) -> Unit, asking : (String) -> Bool) -> Unit {
+  parent.box(fn(row) {
+    row.row(.Is(true), loc="src/sfpages/chat_moving_node.pion@stillfail")
+    .wraps(.Is(Some(ui::Space::S1_5.px())), loc="src/sfpages/chat_moving_node.pion@stillfail")
+    .gap(.Is(ui::Space::S2.px()), loc="src/sfpages/chat_moving_node.pion@stillfail")
+    |> ignore
+    row.show(fn() { files() && !stopping() && (!paused() || held()) }, at_once=true, fn(b) {
+      sf::button_node(b, fn() { sf::t("web-pages.stations.move.pause") }, fn() { call("move.pause") }, disabled=held, busy=fn() { asking("move.pause") }, loc="src/sfpages/chat_moving_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/chat_moving_node.pion@stillfail")
+    row.show(fn() { files() && paused() && !held() && !stopping() }, at_once=true, fn(b) {
+      sf::button_node(b, fn() { sf::t("web-pages.stations.move.resume") }, fn() { call("move.resume") }, tone=.Primary, busy=fn() { asking("move.resume") }, loc="src/sfpages/chat_moving_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/chat_moving_node.pion@stillfail")
+    sf::button_node(row, fn() { sf::t(if stopping() { "web-pages.stations.move.stopping" } else { "web-pages.stations.move.stop" }) }, fn() { call("move.stop") }, tone=.Ghost, busy=fn() { stopping() || asking("move.stop") }, disabled=stopping, loc="src/sfpages/chat_moving_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/chat_moving_node.pion@stillfail")
   |> ignore
 }

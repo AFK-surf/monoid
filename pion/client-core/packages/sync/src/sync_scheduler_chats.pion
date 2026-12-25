@@ -3,6 +3,7 @@
 import "base_codec"
 import "effect"
 import "sql"
+import "views"
 
 fn parse_chat_peek_thread_id_sync(key : String) -> Option[Int] {
   let raw = if key.starts_with("t:") { key.slice(2, key.length()) } else { key }
@@ -77,7 +78,7 @@ fn chat_peek_last_from_lm(lm : base_codec::Json, fallback_author : String) -> ba
     ("author", match base_codec::json_get(lm, "author") { Some(v) => v; None => base_codec::json_str(fallback_author) }),
     ("authorName", match base_codec::json_get(lm, "authorName") { Some(v) => v; None => base_codec::json_str("") }),
     ("text", match j_opt_str(lm, "text") {
-      Some(_) => base_codec::json_str(if text0.length() > 200 { text0.slice(0, 200) } else { text0 })
+      Some(_) => base_codec::json_str(cap_utf8_bytes(text0, 200))
       None => base_codec::json_null()
     }),
     ("createdAt", base_codec::json_int64(j_int64(lm, "createdAt", fallback=0L))),
@@ -129,39 +130,12 @@ fn chat_row_from_session_json(detail : base_codec::Json, fallback_key : String) 
     Some(lm) => chat_peek_last_from_lm(lm, id)
     None => base_codec::json_null()
   }
-  let title = {
-    let mut t = ""
-    match own {
-      Some(o) => {
-        match j_opt_str(o, "title") {
-          Some(x) => {
-            let tx = trim_ascii_str_sync(x)
-            if tx.length() > 0 { t = tx }
-          }
-          None => ()
-        }
-        if t.length() == 0 {
-          match j_opt_str(o, "autoTitle") {
-            Some(x) => {
-              let tx = trim_ascii_str_sync(x)
-              if tx.length() > 0 { t = tx }
-            }
-            None => ()
-          }
-        }
-      }
-      None => ()
+  let title = match match own { Some(o) => views::given_title_of(o); None => None } {
+    Some(t) => t
+    None => match views::title_text(s, "title") {
+      Some(t) => t
+      None => ""
     }
-    if t.length() == 0 {
-      match j_opt_str(s, "title") {
-        Some(x) => {
-          let tx = trim_ascii_str_sync(x)
-          if tx.length() > 0 { t = tx }
-        }
-        None => ()
-      }
-    }
-    t
   }
   let mut last_active = j_int64(s, "lastActiveAt", fallback=0L)
   match lm_opt {
@@ -220,11 +194,14 @@ fn chat_row_from_session_json(detail : base_codec::Json, fallback_key : String) 
         Some(tid) => fields.push(("thread", base_codec::json_int64(tid)))
         None => ()
       }
-      fields.push(("named", base_codec::json_obj([
-        ("thread", o),
-        ("firstText", match j_opt_str(o, "firstText") { Some(ft) => base_codec::json_str(ft); None => base_codec::json_null() }),
-        ("channelName", match j_opt_str(o, "channelName") { Some(cn) => base_codec::json_str(cn); None => base_codec::json_null() }),
-      ])))
+      // (what it names only where it has no title: in words it would be said over the one it has)
+      if title.length() == 0 {
+        fields.push(("named", base_codec::json_obj([
+          ("thread", o),
+          ("firstText", match j_opt_str(o, "firstText") { Some(ft) => base_codec::json_str(ft); None => base_codec::json_null() }),
+          ("channelName", match j_opt_str(o, "channelName") { Some(cn) => base_codec::json_str(cn); None => base_codec::json_null() }),
+        ])))
+      }
       match base_codec::json_get(o, "creator") {
         Some(c) => fields.push(("creator", c))
         None => match base_codec::json_get(s, "creator") { Some(c) => fields.push(("creator", c)); None => () }
@@ -263,15 +240,7 @@ fn chat_row_from_thread_json(view : base_codec::Json, thread_id : Int, fallback_
     Some(lm) => chat_peek_last_from_lm(lm, id)
     None => base_codec::json_null()
   }
-  let title = match j_opt_str(view, "title") {
-    Some(x) => {
-      let tx = trim_ascii_str_sync(x)
-      if tx.length() > 0 { tx } else {
-        match j_opt_str(view, "autoTitle") { Some(a) => trim_ascii_str_sync(a); None => "" }
-      }
-    }
-    None => match j_opt_str(view, "autoTitle") { Some(a) => trim_ascii_str_sync(a); None => "" }
-  }
+  let title = views::given_title_of(view).unwrap_or("")
   let mut last_active = j_int64(view, "createdAt", fallback=0L)
   match lm_opt {
     Some(lm) => {
@@ -285,16 +254,19 @@ fn chat_row_from_thread_json(view : base_codec::Json, thread_id : Int, fallback_
     ("id", base_codec::json_str(id)),
     ("thread", base_codec::json_int64(eff_tid)),
     ("title", base_codec::json_str(title)),
-    ("named", base_codec::json_obj([
-      ("thread", view),
-      ("firstText", match j_opt_str(view, "firstText") { Some(ft) => base_codec::json_str(ft); None => base_codec::json_null() }),
-      ("channelName", match j_opt_str(view, "channelName") { Some(cn) => base_codec::json_str(cn); None => base_codec::json_null() }),
-    ])),
     ("agents", base_codec::json_arr([])),
     ("last", last_j),
     ("unread", base_codec::json_bool(false)),
     ("lastActiveAt", base_codec::json_int64(last_active)),
   ]
+  // (what it names only where it has no title: in words it would be said over the one it has)
+  if title.length() == 0 {
+    fields.push(("named", base_codec::json_obj([
+      ("thread", view),
+      ("firstText", match j_opt_str(view, "firstText") { Some(ft) => base_codec::json_str(ft); None => base_codec::json_null() }),
+      ("channelName", match j_opt_str(view, "channelName") { Some(cn) => base_codec::json_str(cn); None => base_codec::json_null() }),
+    ])))
+  }
   match home_opt {
     Some(h) => fields.push(("session", base_codec::json_str(h)))
     None => ()

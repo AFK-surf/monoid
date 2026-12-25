@@ -51,6 +51,7 @@ export type Sending = {
   most: number;
   /// The most serialized JSON bytes one `lacking` batch carries (LACK_MAX_BYTES; a test's smaller).
   lackBytes?: number;
+  pauseGate?(): Promise<void> | undefined;
   /// Whether to stop between files (a cancel, the process closing).
   stopping(): boolean;
   /// The bytes the index names, as it is read (`total`), and `done` of them as each goes (or was there).
@@ -68,6 +69,7 @@ async function lackingBytes(index: CarryIndex, to: Sending): Promise<number> {
   const ask = async (batch: { hash: string; path: string; size: number; mtimeMs?: number; room?: string }[]) => {
     if (batch.length === 0 || to.stopping()) return;
     const asked = [...new Set(batch.map((f) => f.hash))];
+    if (to.pauseGate) await to.pauseGate();
     const answer = await to.lacking(asked, batch);
     const lacking = new Set<string>(Array.isArray(answer?.lacking) ? answer.lacking : asked);
     for (const f of batch) {
@@ -150,8 +152,10 @@ export async function sendGathered(g: Gathered, to: Sending, strict: boolean, jo
   index.jobs = jobs as CarryIndex["jobs"];
   const text = Buffer.from(JSON.stringify(index));
   const hash = createHash("sha256").update(text).digest("hex");
-  await to.put(hash, oneBytes(text), "", text.length).catch((e) => {
+  if (to.pauseGate) await to.pauseGate();
+  await to.put(hash, oneBytes(text), "", text.length).catch(async (e) => {
     if (!(e instanceof AskAgain)) throw e;
+    if (to.pauseGate) await to.pauseGate();
     return to.put(hash, oneBytes(text), "", text.length);
   });
   return hash;
@@ -161,6 +165,7 @@ export async function sendGathered(g: Gathered, to: Sending, strict: boolean, jo
 async function sendBatch(to: Sending, batch: { hash: string; path: string; size: number; mtimeMs?: number; room?: string }[], strict: boolean): Promise<void> {
   if (batch.length === 0 || to.stopping()) return;
   const asked = [...new Set(batch.map((f) => f.hash))];
+  if (to.pauseGate) await to.pauseGate();
   const answer = await to.lacking(asked, batch);
   const lacking = new Set<string>(Array.isArray(answer?.lacking) ? answer.lacking : asked);
   // (a station that takes packs: what it lacks of the batch goes a pack at a time; one from before, a file a request)
@@ -179,8 +184,10 @@ async function sendBatch(to: Sending, batch: { hash: string; path: string; size:
       }
       try {
         // (its request meeting the other's connection gone, the first time in a turn: sent again from its start)
-        await to.put(f.hash, fileBytes(f.path, 0, size), f.path, size).catch((e) => {
+        if (to.pauseGate) await to.pauseGate();
+        await to.put(f.hash, fileBytes(f.path, 0, size), f.path, size).catch(async (e) => {
           if (!(e instanceof AskAgain)) throw e;
+          if (to.pauseGate) await to.pauseGate();
           return to.put(f.hash, fileBytes(f.path, 0, size), f.path, size);
         });
       } catch (e) {
@@ -232,6 +239,7 @@ async function sendPacked(to: Sending, batch: { hash: string; path: string; size
 async function sendPack(to: Sending, pack: PackEntry[], strict: boolean): Promise<Set<string>> {
   const put = async (entries: PackEntry[]) => {
     const took: PackEntry[] = [];
+    if (to.pauseGate) await to.pauseGate();
     await to.putPack!(entries, packBytes(entries, strict, took, () => to.stopping()), strict);
     return took;
   };
@@ -244,6 +252,7 @@ async function sendPack(to: Sending, pack: PackEntry[], strict: boolean): Promis
     let rest = pack;
     if (pack.length > 1) {
       const hashes = pack.map((f) => f.hash);
+      if (to.pauseGate) await to.pauseGate();
       const answer = await to.lacking(hashes, pack);
       const lacking = new Set<string>(Array.isArray(answer?.lacking) ? answer.lacking : hashes);
       rest = pack.filter((f) => lacking.has(f.hash));

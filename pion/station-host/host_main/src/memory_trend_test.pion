@@ -1,0 +1,655 @@
+// The station's memory trend (memory_trend.pion): /proc/self/status read, the file appended across processes and cut
+// to its newest half past its bound, its slopes and its releases summed up, and `stillfail heap` carrying the summary.
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "os"
+import "station_sys"
+
+fn mt_dir(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/stillfail-mt-" + tag + "-" + host_shim::pid().to_string()
+  let _ = station_sys::mkdir_p(dir)
+  let _ = station_sys::unlink(dir + "/" + TREND_FILE)
+  dir
+}
+
+// O_APPEND as fs_append does it, for a test without a World.
+fn mt_append(path : String, text : String) -> Bool {
+  let before = match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => "" }
+  station_sys::write_file_atomic(path, (before + text).to_bytes(), mode=420)
+}
+
+fn mt_alloc(pages : Int64, chunk : Int64 = 65536L) -> os::AllocatorStats {
+  os::AllocatorStats::{ slab_mapped_pages: pages, slab_chunk_bytes: chunk, slab_shared_partial_pages: 0L, slab_shared_remote_lists: 0L, med_cached_bytes: 0L, tls_thread_count: 3L, trim_epoch: 9L, slab_advised_bytes: pages * 1024L, slab_live_bytes: pages * 32768L, slab_live_objects: pages * 512L, med_live_bytes: pages * 2048L, large_live_bytes: pages * 8192L, large_cached_bytes: 1064960L, trim_pending_threads: 2L }
+}
+
+fn mt_sample(pid : Int, boot : Int64, ts : Int64, version : String, vm : Int64, anon : Int64, phys : Int64 = 0L) -> TrendSample {
+  TrendSample::{ ts_ms: ts, pid, boot_ms: boot, version, commit: "c-" + version, rss: anon + 1048576L, vm_data: vm, rss_anon: anon, phys_footprint: phys, threads: 12, open_fds: 40, alloc: mt_alloc(anon / 4096L), pressure: "normal", sqlite_used: 3145728L, sqlite_highwater: 4194304L, sqlite_conns: 7L, c_heap: host_shim::MallocStats::{ ok: true, arena: 268435456L, used: 201326592L, free: 67108864L, mmap: 8388608L }, turns_active: 3, runners_warm: 5, jobs_in_memory: 2, loop_lag_samples: 30, loop_lag_over_50ms: 1, loop_lag_max_ms: 85L }
+}
+
+fn mt_get(j : base_codec::Json, path : Array[String]) -> base_codec::Json {
+  let mut cur = j
+  for k in path { cur = base_codec::json_get(cur, k).unwrap_or(base_codec::json_null()) }
+  cur
+}
+
+fn mt_num(j : base_codec::Json, path : Array[String]) -> Double {
+  match mt_get(j, path) { Num(n, _) => n; _ => -999999.0 }
+}
+
+test "memory trend: /proc/self/status read for VmData, RssAnon and Threads" {
+  let status = "Name:\tstillfail-stati\nUmask:\t0022\nState:\tS (sleeping)\nVmPeak:\t 3355904 kB\nVmData:\t  812340 kB\nVmStk:\t     132 kB\nRssAnon:\t  401220 kB\nRssFile:\t   20480 kB\nThreads:\t37\nSigQ:\t0/63360\n"
+  let (vm, anon, threads) = parse_proc_status_memory(status)
+  debug_assert(vm == 812340L * 1024L && anon == 401220L * 1024L && threads == 37, "read: " + vm.to_string() + " " + anon.to_string() + " " + threads.to_string())
+  debug_assert(parse_proc_status_memory("") == (0L, 0L, 0), "nothing said: zeros")
+  debug_assert(parse_proc_status_memory("VmData:\tlots kB\nRssAnon:\t-5 kB\nThreads:\tx\n") == (0L, 0L, 0), "what does not read: zeros")
+  debug_assert(parse_proc_status_memory("VmData: 10 kB") == (10240L, 0L, 0), "no newline at the end")
+}
+
+test "memory trend: both byte limits leave 15% for growth with full-width numbers" {
+  let n = 9223372036854775807L
+  let count = 2147483647
+  // Keep all three times at 19 digits, including the uptime that trend_line computes.
+  let line = trend_line(TrendSample::{
+    ts_ms: n, pid: count, boot_ms: 1000000000000000000L, version: "0.1.15056", commit: "0123456789abcdef0123456789abcdef01234567",
+    rss: n, vm_data: n, rss_anon: n, phys_footprint: n, threads: count, open_fds: count,
+    alloc: os::AllocatorStats::{
+      slab_mapped_pages: n, slab_chunk_bytes: n, slab_shared_partial_pages: n, slab_shared_remote_lists: n,
+      med_cached_bytes: n, tls_thread_count: n, trim_epoch: n, slab_advised_bytes: n, slab_live_bytes: n,
+      slab_live_objects: n, med_live_bytes: n, large_live_bytes: n, large_cached_bytes: n, trim_pending_threads: n,
+    },
+    pressure: "critical", sqlite_used: n, sqlite_highwater: n, sqlite_conns: n,
+    c_heap: host_shim::MallocStats::{ ok: true, arena: n, used: n, free: n, mmap: n },
+    turns_active: count, runners_warm: count, jobs_in_memory: count,
+    loop_lag_samples: count, loop_lag_over_50ms: count, loop_lag_max_ms: n,
+  })
+  let bytes = line.length().to_int64() + 1L
+  debug_assert(TREND_MOST_BYTES >= TREND_MOST_LINES.to_int64() * bytes * 115L / 100L, "72 h limit too small, bytes per line: " + bytes.to_string())
+  debug_assert(TREND_KEEP_BYTES >= TREND_KEEP_LINES.to_int64() * bytes * 115L / 100L, "36 h limit too small, bytes per line: " + bytes.to_string())
+}
+
+test "memory trend: a line says each field, appends across processes, and is cut to its newest 4320 past 8640" (w : World) {
+  station_sys::set_world(w)
+  let dir = mt_dir("rotate")
+  let line = trend_line(mt_sample(42, 1000L, 61000L, "0.1.5", 2097152L, 1048576L, phys=3145728L))
+  match base_codec::json_parse(line) {
+    Ok(j) => {
+      let keys : Array[String] = []
+      match j { Obj(fs) => { for f in fs { keys.push(f.0) } }; _ => () }
+      debug_assert(keys.join(",") == "tsMs,pid,bootMs,uptimeMs,version,commit,rssBytes,vmDataBytes,rssAnonBytes,physFootprintBytes,threads,openFds,slabMappedPages,slabChunkBytes,slabSharedPartialPages,slabSharedRemoteLists,medCachedBytes,tlsThreadCount,trimEpoch,slabAdvisedBytes,slabLiveBytes,slabLiveObjects,medLiveBytes,largeLiveBytes,largeCachedBytes,trimPendingThreads,pressure,sqliteBytes,sqliteHighwaterBytes,sqliteConns,cHeapArenaBytes,cHeapUsedBytes,cHeapFreeBytes,cHeapMmapBytes,turnsActive,runnersWarm,jobsInMemory,loopLagSamples,loopLagOver50msCount,loopLagMaxMs", "fields: " + keys.join(","))
+      debug_assert(mt_num(j, ["uptimeMs"]) == 60000.0 && mt_num(j, ["slabMappedPages"]) == 256.0 && mt_num(j, ["trimEpoch"]) == 9.0 && mt_num(j, ["physFootprintBytes"]) == 3145728.0, "values")
+      debug_assert(mt_num(j, ["slabAdvisedBytes"]) == 262144.0 && mt_num(j, ["slabLiveBytes"]) == 8388608.0 && mt_num(j, ["slabLiveObjects"]) == 131072.0, "the slabs' advised and live part")
+      debug_assert(mt_num(j, ["medLiveBytes"]) == 524288.0 && mt_num(j, ["largeLiveBytes"]) == 2097152.0 && mt_num(j, ["largeCachedBytes"]) == 1064960.0 && mt_num(j, ["trimPendingThreads"]) == 2.0, "the medium and large blocks' part")
+      debug_assert(mt_num(j, ["sqliteBytes"]) == 3145728.0 && mt_num(j, ["sqliteHighwaterBytes"]) == 4194304.0 && mt_num(j, ["sqliteConns"]) == 7.0, "SQLite's part")
+      debug_assert(mt_num(j, ["cHeapArenaBytes"]) == 268435456.0 && mt_num(j, ["cHeapUsedBytes"]) == 201326592.0 && mt_num(j, ["cHeapFreeBytes"]) == 67108864.0 && mt_num(j, ["cHeapMmapBytes"]) == 8388608.0, "the C heap's part")
+      debug_assert(mt_num(j, ["turnsActive"]) == 3.0 && mt_num(j, ["runnersWarm"]) == 5.0 && mt_num(j, ["jobsInMemory"]) == 2.0, "the load it came with")
+      debug_assert(mt_num(j, ["loopLagSamples"]) == 30.0 && mt_num(j, ["loopLagOver50msCount"]) == 1.0 && mt_num(j, ["loopLagMaxMs"]) == 85.0, "loop lag trend fields")
+    }
+    Err(e) => panic("line json: " + e)
+  }
+
+  // A line from before SQLite's part was said still reads, its fields as they were.
+  match trend_point("{\"tsMs\":5,\"pid\":3,\"rssAnonBytes\":8}") {
+    Some(p) => debug_assert(p.ts == 5L && p.pid == 3L && p.rss_anon == 8L && p.phys_footprint == 0L && p.slab_advised == 0L && p.slab_live == 0L && p.slab_live_objects == 0L && p.med_live == 0L && p.large_live == 0L && p.large_cached == 0L, "an older line read")
+    None => panic("an older line not read")
+  }
+
+  // Short lines, so the line bound comes first; the bulk appended as the station does (O_APPEND), not rewritten whole.
+  let fast = fn(path : String, text : String) -> Bool { fs_append(w, path, text) is Ok(_) }
+  let short = fn(pid : Int, k : Int) -> String { "{\"tsMs\":" + k.to_string() + ",\"pid\":" + pid.to_string() + "}" }
+  let first = MemoryTrendLog::new(dir)
+  for k in 0..<10 { debug_assert(first.append(short(1, k), mt_append) is Ok(_), "append") }
+  // The next process (a hand-over) counts what is there and goes on in the same file.
+  let bulk = StringBuilder()
+  for k in 10..<8630 {
+    bulk.write_string(short(2, k))
+    bulk.write_string("\n")
+  }
+  debug_assert(fast(dir + "/" + TREND_FILE, bulk.to_string()), "append bulk")
+  let second = MemoryTrendLog::new(dir)
+  for k in 8630..<8640 { debug_assert(second.append(short(2, k), fast) is Ok(_), "append 2") }
+  debug_assert(read_memory_trend(dir).length() == 8640 && second.lines == 8640, "both kept: " + read_memory_trend(dir).length().to_string())
+  debug_assert(second.append(short(2, 8640), mt_append) is Ok(_), "append past the bound")
+  let kept = read_memory_trend(dir)
+  debug_assert(kept.length() == 4320, "cut to 4320: " + kept.length().to_string())
+  debug_assert(kept[0] == short(2, 4321) && kept[kept.length() - 1] == short(2, 8640), "the newest kept, in order")
+  debug_assert(second.lines == 4320, "counted anew")
+
+  // Twenty-eight lines just over 512 KiB exceed 14 MiB. Only thirteen fit in 7 MiB.
+  let dir2 = mt_dir("bytes")
+  let big = MemoryTrendLog::new(dir2)
+  let pad = StringBuilder()
+  for _ in 0..<524288 { pad.write_string("x") }
+  for k in 0..<28 { let _ = big.append("{\"tsMs\":" + k.to_string() + ",\"pid\":1,\"pad\":\"" + pad.to_string() + "\"}", fast) }
+  let left = read_memory_trend(dir2)
+  debug_assert(big.bytes <= TREND_KEEP_BYTES, "bounded in bytes: " + big.bytes.to_string())
+  debug_assert(big.lines == 13 && left.length() == big.lines, "thirteen lines after the cut: " + big.lines.to_string())
+  debug_assert(left[left.length() - 1].starts_with("{\"tsMs\":27,"), "the newest kept")
+  debug_assert(trend_keep_latest("a\nbb\nccc\n", 9, 7L) == "bb\nccc\n", "at most 7 bytes, newest first")
+  debug_assert(trend_keep_latest("a\nbb\nccc\n", 1, 100L) == "ccc\n", "at most 1 line")
+  match station_sys::read_file_strict(dir2 + "/" + TREND_FILE) {
+    Ok(b) => debug_assert(b.length().to_int64() <= TREND_KEEP_BYTES, "file within 7 MiB after the cut")
+    Err(_) => panic("trend file")
+  }
+  debug_assert(big.append("x", fn(_ : String, _ : String) -> Bool { false }) is Err(_), "a failed append is said, never thrown")
+}
+
+test "memory trend: slopes after warm-up tell a leak from a sawtooth, and releases are grouped across processes" {
+  let lines : Array[String] = []
+  let mib = 1048576L
+  // Process 7 on 0.1.6: 3 h at 30 s; +120 MiB/h of VmData after a 15 min warm-up that grows 500 MiB.
+  let boot7 = 1000000L
+  for k in 0..<361 {
+    let t = boot7 + k.to_int64() * 30000L
+    let up = t - boot7
+    let warm = if up < 900000L { up * 500L * mib / 900000L } else { 500L * mib + (up - 900000L) * 120L * mib / 3600000L }
+    // RssAnon: a sawtooth of 64 MiB every 10 min on a flat base.
+    let saw = (up % 600000L) * 64L * mib / 600000L
+    lines.push(trend_line(mt_sample(7, boot7, t, "0.1.6", 200L * mib + warm, 300L * mib + saw)))
+  }
+  // Process 5 on 0.1.5 before it, and a line that does not read.
+  for k in 0..<20 { lines.push(trend_line(mt_sample(5, 0L, k.to_int64() * 30000L, "0.1.5", 100L * mib, 100L * mib))) }
+  lines.push("{not json")
+  let sum = summarize_memory_trend(lines, 7)
+  let vm_slope = mt_num(sum, ["samePid", "vmDataMiBPerHour"])
+  let anon_slope = mt_num(sum, ["samePid", "rssAnonMiBPerHour"])
+  debug_assert(vm_slope > 119.9 && vm_slope < 120.1, "leak +120 MiB/h: " + vm_slope.to_string())
+  debug_assert(anon_slope > -5.0 && anon_slope < 5.0, "sawtooth under 5 MiB/h: " + anon_slope.to_string())
+  debug_assert(mt_num(sum, ["samePid", "sampleCount"]) == 361.0 && mt_num(sum, ["samePid", "postWarmupCount"]) == 331.0, "warm-up left out of the slope")
+  debug_assert(mt_num(sum, ["samePid", "spanHours"]) == 3.0, "3 h")
+  debug_assert(mt_num(sum, ["samePid", "latestVmDataBytes"]) == (200L * mib + 500L * mib + 330L * mib).to_double(), "latest")
+  // With no warm-up left out, the first 15 min's 500 MiB pulls the slope far off: the warm-up matters.
+  let raw = mt_num(summarize_memory_trend(lines, 7, warmup_ms=0L), ["samePid", "vmDataMiBPerHour"])
+  debug_assert(raw > 150.0 && raw < 165.0, "warm-up included skews it: " + raw.to_string())
+
+  debug_assert(mt_num(sum, ["crossPid", "distinctPids"]) == 2.0 && mt_num(sum, ["crossPid", "totalSamples"]) == 381.0, "two processes, the bad line left out")
+  let releases = match mt_get(sum, ["crossPid", "releases"]) { Arr(xs) => xs; _ => [] }
+  debug_assert(releases.length() == 2, "two releases")
+  debug_assert(mt_get(releases[0], ["version"]) is Str(v) && v == "0.1.6" && mt_get(releases[0], ["commit"]) is Str(c) && c == "c-0.1.6", "in the order first seen")
+  debug_assert(mt_num(releases[0], ["maxUptimeMs"]) == 10800000.0 && mt_num(releases[0], ["samples"]) == 361.0, "its longest uptime")
+  debug_assert(mt_num(releases[0], ["byUptime", "0-15m", "samples"]) == 30.0, "0-15m")
+  debug_assert(mt_num(releases[0], ["byUptime", "15-60m", "samples"]) == 90.0, "15-60m")
+  debug_assert(mt_num(releases[0], ["byUptime", "1-6h", "samples"]) == 241.0, "1-6h")
+  debug_assert(mt_get(releases[0], ["byUptime", "6h+", "meanVmDataBytes"]) is Null, "6h+ empty")
+  debug_assert(mt_num(releases[1], ["medianVmDataBytes"]) == (100L * mib).to_double(), "the other's median")
+
+  // Slab pages are the runtime's chunks (`slabChunkBytes`), never 4 KiB pages: +48 chunks an hour is 3 MiB/h at
+  // 64 KiB and 12 MiB/h at 256 KiB.
+  for chunk in [65536L, 262144L] {
+    let slab_lines : Array[String] = []
+    for k in 0..<13 {
+      let t = 900000L + k.to_int64() * 300000L
+      slab_lines.push(trend_line(TrendSample::{ ts_ms: t, pid: 9, boot_ms: 0L, version: "0.1.7", commit: "c", rss: mib, vm_data: mib, rss_anon: mib, phys_footprint: 0L, threads: 1, open_fds: 1, alloc: mt_alloc(100L + 4L * k.to_int64(), chunk=chunk), pressure: "normal", sqlite_used: 0L, sqlite_highwater: 0L, sqlite_conns: 0L, c_heap: zero_malloc_stats(), turns_active: 0, runners_warm: 0, jobs_in_memory: 0, loop_lag_samples: 0, loop_lag_over_50ms: 0, loop_lag_max_ms: 0L }))
+    }
+    let slab_sum = summarize_memory_trend(slab_lines, 9)
+    let slab = mt_num(slab_sum, ["samePid", "slabMappedMiBPerHour"])
+    let want = if chunk == 65536L { 3.0 } else { 12.0 }
+    debug_assert(slab == want, "slab MiB/h at " + chunk.to_string() + ": " + slab.to_string())
+    // Live slab bytes are bytes, whatever the chunk: +48 pages of 32 KiB live an hour is 1.5 MiB/h.
+    let live = mt_num(slab_sum, ["samePid", "slabLiveMiBPerHour"])
+    debug_assert(live == 1.5, "slab live MiB/h at " + chunk.to_string() + ": " + live.to_string())
+    // Resident is mapped less advised: +48 pages an hour, each 1 KiB of it advised.
+    let resident = mt_num(slab_sum, ["samePid", "slabResidentMiBPerHour"])
+    let want_res = if chunk == 65536L { 2.953 } else { 11.953 }
+    debug_assert(resident == want_res && resident < slab, "slab resident MiB/h at " + chunk.to_string() + ": " + resident.to_string())
+    debug_assert(mt_num(slab_sum, ["samePid", "latestSlabAdvisedBytes"]) == (148L * 1024L).to_double(), "latest advised")
+    debug_assert(mt_num(slab_sum, ["samePid", "latestSlabLiveBytes"]) == (148L * 32768L).to_double(), "latest live bytes")
+    debug_assert(mt_num(slab_sum, ["samePid", "latestSlabLiveObjects"]) == (148L * 512L).to_double(), "latest live objects")
+    debug_assert(mt_num(slab_sum, ["samePid", "latestMedLiveBytes"]) == (148L * 2048L).to_double(), "latest medium live bytes")
+    debug_assert(mt_num(slab_sum, ["samePid", "latestLargeLiveBytes"]) == (148L * 8192L).to_double(), "latest large live bytes")
+    debug_assert(mt_num(slab_sum, ["samePid", "latestLargeCachedBytes"]) == 1064960.0, "latest large cached bytes")
+  }
+
+  let none = summarize_memory_trend([], 1)
+  debug_assert(mt_num(none, ["samePid", "sampleCount"]) == 0.0 && mt_get(none, ["samePid", "vmDataMiBPerHour"]) is Null && mt_get(none, ["samePid", "slabLiveMiBPerHour"]) is Null, "nothing kept: null slopes")
+  debug_assert(mt_get(none, ["samePid", "latestSlabLiveBytes"]) is Null && mt_get(none, ["samePid", "latestLargeLiveBytes"]) is Null, "nothing kept: no latest")
+}
+
+test "memory trend: slab resident is held at none where more is advised than mapped, and older lines still read" {
+  let mib = 1048576L
+  let over : Array[String] = []
+  for k in 0..<13 {
+    let pages = 100L + 4L * k.to_int64()
+    let alloc = os::AllocatorStats::{ ..mt_alloc(pages), slab_advised_bytes: pages * 65536L + 4096L }
+    over.push(trend_line(TrendSample::{ ..mt_sample(9, 0L, 900000L + k.to_int64() * 300000L, "0.1.7", mib, mib), alloc }))
+  }
+  let sum = summarize_memory_trend(over, 9)
+  debug_assert(mt_num(sum, ["samePid", "slabMappedMiBPerHour"]) == 3.0, "mapped still rises")
+  debug_assert(mt_num(sum, ["samePid", "slabResidentMiBPerHour"]) == 0.0, "none resident, never below: " + mt_num(sum, ["samePid", "slabResidentMiBPerHour"]).to_string())
+
+  // Lines from before the load or the advised bytes were said: read, resident is all of mapped.
+  let old : Array[String] = []
+  for k in 0..<13 {
+    let t = 900000L + k.to_int64() * 300000L
+    old.push("{\"tsMs\":" + t.to_string() + ",\"pid\":9,\"bootMs\":0,\"uptimeMs\":" + t.to_string() + ",\"slabMappedPages\":" + (100L + 4L * k.to_int64()).to_string() + ",\"slabChunkBytes\":65536}")
+  }
+  let old_sum = summarize_memory_trend(old, 9)
+  debug_assert(mt_num(old_sum, ["samePid", "sampleCount"]) == 13.0, "older lines read")
+  debug_assert(mt_num(old_sum, ["samePid", "slabResidentMiBPerHour"]) == 3.0 && mt_num(old_sum, ["samePid", "slabMappedMiBPerHour"]) == 3.0, "resident is mapped with none advised")
+  let few = summarize_memory_trend([old[0]], 9)
+  debug_assert(mt_get(few, ["samePid", "slabResidentMiBPerHour"]) is Null, "one point: null")
+}
+
+test "memory trend: stillfail heap carries memoryTrend beside every field it had" (w : World) {
+  station_sys::set_world(w)
+  let dir = mt_dir("heap")
+  for f in ["heap.request", "heap.answer"] { let _ = station_sys::unlink(dir + "/" + f) }
+  let log = MemoryTrendLog::new(dir)
+  for k in 0..<3 { let _ = log.append(trend_line(mt_sample(42, 0L, k.to_int64() * 30000L, "0.1.6", 1048576L, 1048576L)), mt_append) }
+  let _ = station_sys::write_file_atomic(dir + "/heap.request", "42".to_bytes())
+  let handled = heap_request_at(dir, 42, fn() -> Int64 { 1700000001000L }, 1700000000000L, fn() -> (Int64, Int) { (2097152L, 14) }, memory_trend=fn() -> String { memory_trend_summary_text(dir, 42) })
+  debug_assert(handled, "answered")
+  let answer = match station_sys::read_file_strict(dir + "/heap.answer") { Ok(b) => b.to_string(); Err(_) => panic("answer") }
+  let path = match base_codec::json_parse(answer) { Ok(j) => match base_codec::json_get(j, "path") { Some(Str(p)) => p; _ => panic("path") }; Err(_) => panic("answer json") }
+  let snap = match station_sys::read_file_strict(path) { Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(j) => j; Err(e) => panic(e) }; Err(_) => panic("snapshot") }
+  let keys : Array[String] = []
+  match snap { Obj(fs) => { for f in fs { keys.push(f.0) } }; _ => () }
+  debug_assert(keys.join(",") == "format,runtime,pid,rssBytes,openFds,uptimeMs,allocator,sqlite,cHeap,memoryTrend,containers,slabClasses", "fields: " + keys.join(","))
+  debug_assert(mt_get(snap, ["format"]) is Str(f) && f == "pion-diag-v1" && mt_num(snap, ["rssBytes"]) == 2097152.0, "the fields it had")
+  debug_assert(mt_num(snap, ["memoryTrend", "samePid", "sampleCount"]) == 3.0, "the trend summed up")
+  debug_assert(mt_get(snap, ["slabClasses"]) is Arr(cs) && cs.length() == 0, "no classes sampled: an empty array")
+  debug_assert(mt_num(snap, ["allocator", "slabLiveBytes"]) == 0.0 && mt_num(snap, ["allocator", "slabAdvisedBytes"]) == 0.0 && mt_num(snap, ["allocator", "slabLiveObjects"]) == 0.0 && mt_num(snap, ["allocator", "medLiveBytes"]) == 0.0 && mt_num(snap, ["allocator", "largeLiveBytes"]) == 0.0 && mt_num(snap, ["allocator", "largeCachedBytes"]) == 0.0, "no allocator sampled: zeros")
+}
+
+test "memory trend: lines from before the C heap was said are summed beside newer ones" {
+  let lines : Array[String] = []
+  let mib = 1048576L
+  for k in 0..<40 {
+    let t = k.to_int64() * 30000L
+    let line = trend_line(mt_sample(8, 0L, t, "0.1.8", 100L * mib + k.to_int64() * mib, 100L * mib))
+    // (the older half as a release before this one wrote them: no cHeap fields)
+    lines.push(if k < 20 {
+      match base_codec::json_parse(line) {
+        Ok(Obj(fs)) => {
+          let kept : Array[(String, base_codec::Json)] = []
+          for f in fs { if !f.0.starts_with("cHeap") { kept.push(f) } }
+          base_codec::json_stringify(base_codec::json_obj(kept))
+        }
+        _ => panic("line json")
+      }
+    } else {
+      line
+    })
+  }
+  debug_assert(match base_codec::json_parse(lines[0]) { Ok(j) => base_codec::json_get(j, "cHeapUsedBytes") is None; _ => false }, "an older line")
+  debug_assert(match base_codec::json_parse(lines[39]) { Ok(j) => mt_num(j, ["cHeapUsedBytes"]) == 201326592.0; Err(_) => false }, "a newer line")
+  let sum = summarize_memory_trend(lines, 8, warmup_ms=0L)
+  debug_assert(mt_num(sum, ["samePid", "sampleCount"]) == 40.0, "every line summed: " + mt_num(sum, ["samePid", "sampleCount"]).to_string())
+  let slope = mt_num(sum, ["samePid", "vmDataMiBPerHour"])
+  debug_assert(slope > 119.9 && slope < 120.1, "+1 MiB a sample, 120 MiB/h: " + slope.to_string())
+}
+
+test "memory trend: macOS' and Windows' footprint is said, sloped and read beside lines from before it" {
+  let lines : Array[String] = []
+  let mib = 1048576L
+  for k in 0..<40 {
+    let t = 900000L + k.to_int64() * 30000L
+    // +1 MiB of footprint a sample (120 MiB/h) on a flat RssAnon, as a macOS station's line says it.
+    let line = trend_line(mt_sample(6, 0L, t, "0.1.9", 100L * mib, 100L * mib, phys=200L * mib + k.to_int64() * mib))
+    // (the first as a release before this one wrote it: no physFootprintBytes, read as 0)
+    lines.push(if k == 0 {
+      match base_codec::json_parse(line) {
+        Ok(Obj(fs)) => {
+          let kept : Array[(String, base_codec::Json)] = []
+          for f in fs { if f.0 != "physFootprintBytes" { kept.push(f) } }
+          base_codec::json_stringify(base_codec::json_obj(kept))
+        }
+        _ => panic("line json")
+      }
+    } else {
+      line
+    })
+  }
+  match trend_point(lines[0]) { Some(p) => debug_assert(p.phys_footprint == 0L, "an older line: none"); None => panic("older line") }
+  match trend_point(lines[39]) { Some(p) => debug_assert(p.phys_footprint == 239L * mib, "a newer line"); None => panic("newer line") }
+  let newer : Array[String] = []
+  for k in 1..<lines.length() { newer.push(lines[k]) }
+  let sum = summarize_memory_trend(newer, 6)
+  let phys = mt_num(sum, ["samePid", "physFootprintMiBPerHour"])
+  debug_assert(phys > 119.9 && phys < 120.1, "+120 MiB/h: " + phys.to_string())
+  debug_assert(mt_num(sum, ["samePid", "rssAnonMiBPerHour"]) == 0.0, "RssAnon flat")
+  debug_assert(mt_num(sum, ["samePid", "latestPhysFootprintBytes"]) == (239L * mib).to_double(), "latest")
+  debug_assert(mt_num(summarize_memory_trend(lines, 6), ["samePid", "sampleCount"]) == 40.0, "an older line still summed")
+  // A Linux station says none: a flat 0, as rssAnonMiBPerHour is where RssAnon is not read.
+  let linux : Array[String] = []
+  for k in 0..<5 { linux.push(trend_line(mt_sample(4, 0L, 900000L + k.to_int64() * 30000L, "0.1.9", mib, mib))) }
+  let lsum = summarize_memory_trend(linux, 4)
+  debug_assert(mt_num(lsum, ["samePid", "physFootprintMiBPerHour"]) == 0.0 && mt_num(lsum, ["samePid", "latestPhysFootprintBytes"]) == 0.0, "Linux: zeros")
+  debug_assert(mt_get(summarize_memory_trend([], 1), ["samePid", "physFootprintMiBPerHour"]) is Null, "nothing kept: null")
+}
+
+test "memory trend: the thread count read here is never negative, and none on Linux" {
+  let threads = host_thread_count()
+  debug_assert(threads >= 0, "never negative: " + threads.to_string())
+  if station_sys::os_name() == "linux" {
+    debug_assert(threads == 0, "Linux reads /proc/self/status instead")
+  } else {
+    debug_assert(threads > 0, "said here: " + threads.to_string())
+  }
+}
+
+test "memory heartbeat: report the last sample and reset peaks and lag every ten ticks" {
+  let heartbeat = MemoryHeartbeatState::new()
+  for tick in 1..<21 {
+    let ts = 1000L + tick.to_int64() * 30000L
+    let sample = mt_sample(7, 1000L, ts, "test", 0L, tick.to_int64(), phys=100L + tick.to_int64())
+    let current = if tick == 3 {
+      TrendSample::{ ..sample, rss_anon: 900L, phys_footprint: 800L, loop_lag_over_50ms: 2, loop_lag_max_ms: 240L }
+    } else { sample }
+    let report = heartbeat.on_sample(current)
+    if tick == 10 || tick == 20 {
+      let j = base_codec::json_obj(report.unwrap_or([]))
+      if tick == 10 {
+        debug_assert(mt_num(j, ["uptimeMs"]) == 300000.0, "five minutes")
+        debug_assert(mt_num(j, ["rssAnonBytes"]) == 10.0 && mt_num(j, ["physFootprintBytes"]) == 110.0, "last sample")
+        debug_assert(mt_num(j, ["windowMaxRssAnonBytes"]) == 900.0 && mt_num(j, ["windowMaxPhysFootprintBytes"]) == 800.0, "third sample")
+        debug_assert(mt_num(j, ["loopLagOver50msCount"]) == 11.0 && mt_num(j, ["loopLagMaxMs"]) == 240.0, "first window")
+      } else {
+        debug_assert(mt_num(j, ["windowMaxRssAnonBytes"]) == 20.0 && mt_num(j, ["windowMaxPhysFootprintBytes"]) == 120.0, "fresh peaks include tick twenty")
+        debug_assert(mt_num(j, ["loopLagOver50msCount"]) == 10.0 && mt_num(j, ["loopLagMaxMs"]) == 85.0, "fresh lag")
+      }
+    } else {
+      debug_assert(report is None, "early report at tick " + tick.to_string())
+    }
+  }
+  let early = mt_sample(7, 1000L, 999L, "test", 0L, 0L)
+  debug_assert(mt_num(base_codec::json_obj(memory_heartbeat_fields(early, 0L, 0L, 0, 0L)), ["uptimeMs"]) == 0.0, "clock moved back")
+}
+
+test "memory heartbeat: OTLP keeps all field names, types and values" {
+  let heartbeat = MemoryHeartbeatState::new()
+  let sample = mt_sample(7, 1000L, 301000L, "test", 0L, 4096L, phys=8192L)
+  for _ in 0..<9 { let _ = heartbeat.on_sample(sample) }
+  let fields = heartbeat.on_sample(sample).unwrap_or([])
+  debug_assert(fields.length() == 27, "heartbeat field count")
+  let line = host_upkeep::LogLine::{ ms: sample.ts_ms, level: host_upkeep::LogLevel::Info, at: "memory", message: "memory heartbeat", fields }
+  let record = host_upkeep::log_record(line, "/Users/lin")
+  debug_assert(mt_get(record, ["severityText"]) is Str(level) && level == "INFO", "severity")
+  debug_assert(mt_get(record, ["body", "stringValue"]) is Str(body) && body == "memory heartbeat", "message")
+  let attrs : Array[(String, base_codec::Json)] = []
+  match mt_get(record, ["attributes"]) {
+    Arr(items) => {
+      for item in items {
+        if mt_get(item, ["key"]) is Str(key) { attrs.push((key, mt_get(item, ["value"]))) }
+      }
+    }
+    _ => debug_assert(false, "missing attributes")
+  }
+  let values = base_codec::json_obj(attrs)
+  debug_assert(mt_get(values, ["log.target", "stringValue"]) is Str(target) && target == "memory", "target")
+  debug_assert(mt_get(values, ["log.pressure", "stringValue"]) is Str(pressure) && pressure == "normal", "pressure")
+  let expected : Array[(String, String)] = [
+    ("pid", "7"), ("bootMs", "1000"), ("uptimeMs", "300000"), ("rssBytes", "1052672"),
+    ("rssAnonBytes", "4096"), ("physFootprintBytes", "8192"), ("windowMaxRssAnonBytes", "4096"),
+    ("windowMaxPhysFootprintBytes", "8192"), ("slabLiveBytes", "32768"), ("medLiveBytes", "2048"),
+    ("largeLiveBytes", "8192"), ("sqliteBytes", "3145728"), ("cHeapUsedBytes", "201326592"),
+    ("sqliteConns", "7"), ("medCachedBytes", "0"), ("largeCachedBytes", "1064960"), ("slabMappedPages", "1"),
+    ("slabAdvisedBytes", "1024"),
+    ("cHeapArenaBytes", "268435456"), ("turnsActive", "3"), ("runnersWarm", "5"), ("jobsInMemory", "2"),
+    ("threads", "12"), ("openFds", "40"), ("loopLagOver50msCount", "10"), ("loopLagMaxMs", "85"),
+  ]
+  for pair in expected {
+    debug_assert(mt_get(values, ["log." + pair.0, "intValue"]) is Str(value) && value == pair.1, pair.0)
+  }
+}
+
+test "memory heartbeat: the governor can report with no station log" (w : World) {
+  host_upkeep::set_station_log(None)
+  let heartbeat = MemoryHeartbeatState::new()
+  let sample = mt_sample(7, 0L, 300000L, "test", 0L, 4096L)
+  for tick in 1..<11 {
+    let emitted = emit_memory_heartbeat_if_due(w, heartbeat, sample)
+    debug_assert(emitted == (tick == 10), "tick " + tick.to_string())
+  }
+}
+
+fn mt_heartbeat_window(heartbeat : MemoryHeartbeatState, sample : TrendSample) -> Array[(String, base_codec::Json)] {
+  for _ in 0..<9 { let _ = heartbeat.on_sample(sample) }
+  heartbeat.on_sample(sample).unwrap_or([])
+}
+
+test "memory heartbeat: skip both readers before a report and on a normal report" {
+  let heartbeat = MemoryHeartbeatState::new()
+  let sample = mt_sample(7, 1000L, 301000L, "test", 0L, 4096L)
+  for tick in 1..<11 {
+    let current = if tick < 10 { TrendSample::{ ..sample, pressure: "critical" } } else { sample }
+    let report = heartbeat.on_sample(
+      current,
+      sample_slab_classes=fn() -> Array[os::SlabClassStats] { panic("unexpected slab read") },
+      sample_slab_slots=fn(_ : Int, _ : Int, _ : Int) -> os::SlabSampleReport { panic("unexpected slab sample") },
+      read_live_count=fn(_ : host_runtime::Live) -> Int { panic("unexpected count read") },
+    )
+    if tick == 10 { debug_assert(report.unwrap_or([]).length() == 27, "normal report") }
+    else { debug_assert(report is None, "no early report") }
+  }
+}
+
+test "memory heartbeat: each threshold applies to the last sample alone" {
+  let sample = mt_sample(7, 1000L, 301000L, "test", 0L, 4096L)
+  let mib = 1048576L
+  let below = TrendSample::{ ..sample, rss_anon: 512L * mib - 1L, phys_footprint: 512L * mib - 1L,
+    alloc: os::AllocatorStats::{ ..sample.alloc, slab_live_bytes: 128L * mib - 1L } }
+  debug_assert(mt_heartbeat_window(MemoryHeartbeatState::new(), below).length() == 27, "below all thresholds")
+  for current in [
+    TrendSample::{ ..sample, alloc: mt_alloc(4096L) },
+    TrendSample::{ ..sample, rss_anon: 512L * mib },
+    TrendSample::{ ..sample, phys_footprint: 512L * mib },
+    TrendSample::{ ..sample, pressure: "warning" },
+  ] {
+    let fields = mt_heartbeat_window(MemoryHeartbeatState::new(), current)
+    debug_assert(fields.length() == 33, "threshold reached")
+    debug_assert(mt_num(base_codec::json_obj(fields), ["slabDeltaBytes"]) == 0.0, "no previous report")
+  }
+}
+
+test "memory heartbeat: compare slab bytes across reports and return to normal after a flat window" {
+  let heartbeat = MemoryHeartbeatState::new()
+  let sample = mt_sample(7, 1000L, 301000L, "test", 0L, 4096L)
+  let first = TrendSample::{ ..sample, alloc: mt_alloc(1024L) }
+  let next = TrendSample::{ ..sample, alloc: mt_alloc(1536L) }
+  debug_assert(heartbeat.prev_slab_live == -1L, "no baseline")
+  debug_assert(mt_heartbeat_window(heartbeat, first).length() == 27, "32 MiB at start")
+  debug_assert(!memory_heartbeat_is_elevated(next, 16777215L, true), "one byte below the jump")
+  let jump = mt_heartbeat_window(heartbeat, next)
+  debug_assert(jump.length() == 33 && mt_num(base_codec::json_obj(jump), ["slabDeltaBytes"]) == 16777216.0, "16 MiB jump")
+  debug_assert(mt_heartbeat_window(heartbeat, next).length() == 27, "flat")
+  let drop = mt_heartbeat_window(heartbeat, TrendSample::{ ..first, pressure: "critical" })
+  debug_assert(mt_num(base_codec::json_obj(drop), ["slabDeltaBytes"]) == -16777216.0, "signed decrease")
+}
+
+fn mt_class(size : Int64, count : Int64) -> os::SlabClassStats {
+  os::SlabClassStats::{ class_bytes: size, mapped_pages: 1L, advised_bytes: 0L, live_objects: count, live_bytes: size * count }
+}
+
+test "memory heartbeat: rank live classes by bytes then class size without changing the snapshot" {
+  let classes = [
+    mt_class(16L, 1L), mt_class(32L, 0L), mt_class(64L, 2L), mt_class(8L, 16L),
+    mt_class(128L, 2L), mt_class(256L, 2L), mt_class(512L, 2L), mt_class(1024L, 2L),
+  ]
+  let top = "1024:2:2048,512:2:1024,256:2:512,128:2:256,8:16:128,64:2:128"
+  debug_assert(format_top_slab_classes(classes, MEMORY_HEARTBEAT_TOP_SLAB_CLASSES) == top, "top six")
+  debug_assert(format_top_slab_classes(classes, 10) == top + ",16:1:16", "skip the empty class")
+  debug_assert(format_top_slab_classes(classes, 0) == "" && format_top_slab_classes(classes, -1) == "", "no slots")
+  debug_assert(format_top_slab_classes([classes[1]], 6) == "", "none live")
+  let sizes : Array[String] = []
+  for c in classes { sizes.push(c.class_bytes.to_string()) }
+  debug_assert(sizes.join(",") == "16,32,64,8,128,256,512,1024", "original order")
+}
+
+fn mt_count(k : host_runtime::Live) -> Int {
+  match k {
+    JobsInMemory => 3
+    JobsActive => -1
+    EventStreams => 2
+    _ => 0
+  }
+}
+
+test "memory heartbeat: list positive counts in runtime order" {
+  debug_assert(format_live_containers(mt_count) == "jobsInMemory=3,eventStreams=2", "runtime order")
+  debug_assert(format_live_containers(fn(_ : host_runtime::Live) -> Int { 0 }) == "", "none live")
+}
+
+fn mt_bucket(name : String, drop_kind : Int, drop_key : Int64, code_off : Int64, count : Int64, frozen : Int64, payload0 : Int64) -> os::SlabSampleBucket {
+  os::SlabSampleBucket::{
+    type_tag: 4,
+    type_name: name,
+    drop_kind,
+    drop_key,
+    closure_code_offset: code_off,
+    sample_count: count,
+    frozen_count: frozen,
+    sample_payload0: payload0,
+  }
+}
+
+test "memory heartbeat: slab sample stride clamps cleanly" {
+  debug_assert(slab_sample_stride(0L, 4096) == 1, "zero live")
+  debug_assert(slab_sample_stride(4096L, 4096) == 1, "at max slots")
+  debug_assert(slab_sample_stride(4097L, 4096) == 1, "floor division 1")
+  debug_assert(slab_sample_stride(8192L, 4096) == 2, "stride 2")
+  debug_assert(slab_sample_stride(12287L, 4096) == 2, "floor division 2")
+  debug_assert(slab_sample_stride(20000L, 4096) == 4, "stride 4")
+  debug_assert(slab_sample_stride(99999999L, 4096) == MEMORY_HEARTBEAT_SAMPLE_MAX_STRIDE, "clamped max")
+  debug_assert(slab_sample_stride(10000L, 0) == 1 && slab_sample_stride(10000L, -5) == 1, "invalid max slots")
+}
+
+test "memory heartbeat: format top slab samples keeps original class index, top four classes, and top six buckets" {
+  let classes = [
+    mt_class(16L, 1L), // idx 0: 16B (ranked 6th, excluded)
+    mt_class(32L, 0L), // idx 1: empty (skipped)
+    os::SlabClassStats::{ class_bytes: 999L, mapped_pages: 1L, advised_bytes: 0L, live_objects: 0L, live_bytes: 99999L }, // idx 2: zero live_objects (skipped)
+    mt_class(64L, 2L), // idx 3: 128B (ranked 5th, tie broken after 8B -> excluded)
+    mt_class(8L, 16L), // idx 4: 128B (ranked 4th, st=1)
+    mt_class(128L, 8192L), // idx 5: 1048576B (ranked 2nd, st=2)
+    mt_class(48L, 20000L), // idx 6: 960000B (ranked 3rd, st=4)
+    mt_class(40L, 30000L), // idx 7: 1200000B (ranked 1st, st=7)
+  ]
+  let calls : Array[String] = []
+  let sample_fn = fn(ci : Int, st : Int, ms : Int) -> os::SlabSampleReport {
+    calls.push(ci.to_string() + ":" + st.to_string() + ":" + ms.to_string())
+    if ci == 7 {
+      let buckets = [
+        mt_bucket("String", 0, 0L, 0L, 9L, 1L, 100L),
+        mt_bucket("Closure", 1, -12L, 44L, 8L, 2L, 200L),
+        mt_bucket("Struct", 2, 3L, 0L, 7L, 0L, 300L),
+        mt_bucket("Enum", 3, 55L, 0L, 6L, 0L, 400L),
+        mt_bucket("Array", 0, 0L, 0L, 5L, 1L, 500L),
+        mt_bucket("Bytes", 0, 0L, 0L, 4L, 0L, 600L),
+        mt_bucket("Map", 0, 0L, 0L, 3L, 0L, 700L),
+      ]
+      os::SlabSampleReport::{ class_index: ci, class_bytes: 40L, anchor_addr: 1000L, sampled_slots: 100L, live_slots: 42L, skipped_slots: 58L, buckets }
+    } else if ci == 5 {
+      os::SlabSampleReport::{ class_index: ci, class_bytes: 128L, anchor_addr: 1000L, sampled_slots: 50L, live_slots: 20L, skipped_slots: 30L, buckets: [mt_bucket("Struct", 1, 88L, 0L, 20L, 4L, 900L)] }
+    } else if ci == 6 {
+      os::SlabSampleReport::{ class_index: ci, class_bytes: 48L, anchor_addr: 1000L, sampled_slots: 25L, live_slots: 10L, skipped_slots: 15L, buckets: [] }
+    } else {
+      os::SlabSampleReport::{ class_index: ci, class_bytes: 8L, anchor_addr: 1000L, sampled_slots: 16L, live_slots: 16L, skipped_slots: 0L, buckets: [mt_bucket("Bytes", 0, 0L, 0L, 16L, 0L, 0L)] }
+    }
+  }
+  let got = format_top_slab_samples(classes, sample_fn)
+  debug_assert(calls.join(",") == "7:7:4096,5:2:4096,6:4:4096,4:1:4096", "original indices and strides: " + calls.join(","))
+  let want = "40@42/100(skip=58,st=7):String:0:0:0:9:1:100|Closure:1:-12:44:8:2:200|Struct:2:3:0:7:0:300|Enum:3:55:0:6:0:400|Array:0:0:0:5:1:500|Bytes:0:0:0:4:0:600;128@20/50(skip=30,st=2):Struct:1:88:0:20:4:900;48@10/25(skip=15,st=4):;8@16/16(skip=0,st=1):Bytes:0:0:0:16:0:0"
+  debug_assert(got == want, "format mismatch: " + got)
+  debug_assert(format_top_slab_samples(classes, sample_fn, class_limit=0) == "", "class_limit 0")
+  debug_assert(format_top_slab_samples(classes, sample_fn, max_slots=0) == "", "max_slots 0")
+  debug_assert(format_top_slab_samples([classes[1], classes[2]], sample_fn) == "", "all skipped")
+}
+
+struct MtSmokeObj {
+  a : Int64
+  b : Int64
+  label : String
+}
+
+test "memory heartbeat: real runtime slab sampler reports live objects in topSlabSamples" (w : World) {
+  let kept : Array[MtSmokeObj] = []
+  for i in 0..<256 {
+    kept.push(MtSmokeObj::{ a: i.to_int64(), b: (i * 3).to_int64(), label: "slab-smoke-" + i.to_string() })
+  }
+  let classes = os::allocator_slab_class_stats(w)
+  debug_assert(classes.length() > 0, "expected slab classes from runtime")
+  let mut saw_live = false
+  let formatted = format_top_slab_samples(classes, fn(ci : Int, st : Int, ms : Int) -> os::SlabSampleReport {
+    let rep = os::allocator_slab_sample(w, ci, stride=st, max_slots=ms)
+    if rep.live_slots > 0L { saw_live = true }
+    rep
+  })
+  // Keep allocated objects live across the sampler call.
+  debug_assert(kept.length() == 256 && kept[255].label == "slab-smoke-255", "kept alive")
+  debug_assert(saw_live, "expected live_slots > 0 from runtime sampler")
+  debug_assert(formatted != "", "expected non-empty topSlabSamples")
+  let has_type_name =
+  formatted.contains("String:") ||
+  formatted.contains("Bytes:") ||
+  formatted.contains("Array:") ||
+  formatted.contains("Struct:") ||
+  formatted.contains("Enum:") ||
+  formatted.contains("Closure:") ||
+  formatted.contains("Map:") ||
+  formatted.contains("StrBuf:")
+  debug_assert(has_type_name, "expected real type_name in topSlabSamples: " + formatted)
+}
+
+test "memory heartbeat: OTLP keeps all 30 elevated fields" {
+  let heartbeat = MemoryHeartbeatState::new()
+  let base = mt_sample(7, 1000L, 301000L, "test", 0L, 4096L, phys=8192L)
+  let sample = TrendSample::{ ..base, pressure: "critical" }
+  for _ in 0..<9 { let _ = heartbeat.on_sample(sample) }
+  let fields = heartbeat.on_sample(
+    sample,
+    sample_slab_classes=fn() -> Array[os::SlabClassStats] { [mt_class(32L, 3L), mt_class(64L, 2L)] },
+    sample_slab_slots=fn(ci : Int, _st : Int, _ms : Int) -> os::SlabSampleReport {
+      if ci == 1 {
+        os::SlabSampleReport::{ class_index: 1, class_bytes: 64L, anchor_addr: 100L, sampled_slots: 2L, live_slots: 2L, skipped_slots: 0L, buckets: [mt_bucket("Struct", 2, 1L, 0L, 2L, 0L, 7L)] }
+      } else {
+        os::SlabSampleReport::{ class_index: 0, class_bytes: 32L, anchor_addr: 100L, sampled_slots: 3L, live_slots: 3L, skipped_slots: 0L, buckets: [mt_bucket("String", 0, 0L, 0L, 3L, 1L, 9L)] }
+      }
+    },
+    read_live_count=mt_count,
+  ).unwrap_or([])
+  debug_assert(fields.length() == 33, "heartbeat field count")
+  let line = host_upkeep::LogLine::{ ms: sample.ts_ms, level: host_upkeep::LogLevel::Info, at: "memory", message: "memory heartbeat", fields }
+  let record = host_upkeep::log_record(line, "/Users/lin")
+  debug_assert(mt_get(record, ["severityText"]) is Str(level) && level == "INFO", "severity")
+  debug_assert(mt_get(record, ["body", "stringValue"]) is Str(body) && body == "memory heartbeat", "message")
+  let attrs : Array[(String, base_codec::Json)] = []
+  match mt_get(record, ["attributes"]) {
+    Arr(items) => {
+      for item in items {
+        if mt_get(item, ["key"]) is Str(key) { attrs.push((key, mt_get(item, ["value"]))) }
+      }
+    }
+    _ => debug_assert(false, "missing attributes")
+  }
+  let values = base_codec::json_obj(attrs)
+  debug_assert(mt_get(values, ["log.target", "stringValue"]) is Str(target) && target == "memory", "target")
+  debug_assert(mt_get(values, ["log.pressure", "stringValue"]) is Str(pressure) && pressure == "critical", "pressure")
+  debug_assert(mt_get(values, ["log.topSlab", "stringValue"]) is Str(top) && top == "64:2:128,32:3:96", "topSlab")
+  debug_assert(mt_get(values, ["log.topSlabSamples", "stringValue"]) is Str(samples) && samples == "64@2/2(skip=0,st=1):Struct:2:1:0:2:0:7;32@3/3(skip=0,st=1):String:0:0:0:3:1:9", "topSlabSamples")
+  debug_assert(mt_get(values, ["log.liveContainers", "stringValue"]) is Str(counts) && counts == "jobsInMemory=3,eventStreams=2", "liveContainers")
+  let expected : Array[(String, String)] = [
+    ("pid", "7"), ("bootMs", "1000"), ("uptimeMs", "300000"), ("rssBytes", "1052672"),
+    ("rssAnonBytes", "4096"), ("physFootprintBytes", "8192"), ("windowMaxRssAnonBytes", "4096"),
+    ("windowMaxPhysFootprintBytes", "8192"), ("slabLiveBytes", "32768"), ("medLiveBytes", "2048"),
+    ("largeLiveBytes", "8192"), ("sqliteBytes", "3145728"), ("cHeapUsedBytes", "201326592"),
+    ("cHeapArenaBytes", "268435456"), ("turnsActive", "3"), ("runnersWarm", "5"), ("jobsInMemory", "2"),
+    ("threads", "12"), ("openFds", "40"), ("loopLagOver50msCount", "10"), ("loopLagMaxMs", "85"),
+    ("slabLiveObjects", "512"), ("slabMappedPages", "1"), ("slabAdvisedBytes", "1024"),
+    ("trimPendingThreads", "2"), ("slabDeltaBytes", "0"),
+  ]
+  for pair in expected {
+    debug_assert(mt_get(values, ["log." + pair.0, "intValue"]) is Str(value) && value == pair.1, pair.0)
+  }
+}
+
+test "memory heartbeat: the governor samples elevated memory with no station log" (w : World) {
+  host_upkeep::set_station_log(None)
+  let heartbeat = MemoryHeartbeatState::new()
+  let base = mt_sample(7, 0L, 300000L, "test", 0L, 4096L)
+  let sample = TrendSample::{ ..base, pressure: "critical" }
+  for tick in 1..<11 {
+    let emitted = emit_memory_heartbeat_if_due(w, heartbeat, sample)
+    debug_assert(emitted == (tick == 10), "tick " + tick.to_string())
+  }
+}

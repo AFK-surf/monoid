@@ -1,6 +1,6 @@
 // Host-level parity tests for `station/test/instructions.test.ts`:
 // - Fixed prompts (NUDGE, RESUME_AFTER_RESTART, GO_ON_AFTER_AUTH, GO_ON_AFTER_SPENT,
-//   GO_ON_AFTER_STALL, wait_over_prompt, silent_progress_words, session_context starts_afresh_for)
+//   wait_over_prompt, silent_progress_words, session_context starts_afresh_for)
 // - `session_person` email normalization & rejection of non-emails (`local`, `""`, `"not an email"`)
 // - `launch_instructions` forwarding `site_instructions`, `ownName` (`<station-memory>`), and `person` (`<person-memory>`)
 // - `InputBatch::add_delivery` emitting `sent_at` (epoch-encoded ts) vs `recorded_at` (opaque/comma ts)
@@ -39,7 +39,6 @@ test "parity(instructions): fixed prompt constants, wait_over_prompt, silent_pro
   debug_assert(station_drivers::RESUME_AFTER_RESTART.length() > 20, "RESUME_AFTER_RESTART")
   debug_assert(station_drivers::GO_ON_AFTER_AUTH.length() > 20, "GO_ON_AFTER_AUTH")
   debug_assert(station_drivers::GO_ON_AFTER_SPENT.length() > 20, "GO_ON_AFTER_SPENT")
-  debug_assert(station_drivers::GO_ON_AFTER_STALL.length() > 20, "GO_ON_AFTER_STALL")
 
   let wo = wait_over_prompt(90L)
   debug_assert(wo.contains("(90 seconds)"), "wait_over_prompt(90): " + wo)
@@ -51,7 +50,8 @@ test "parity(instructions): fixed prompt constants, wait_over_prompt, silent_pro
   debug_assert(req != rem, "require and remind differ")
 }
 
-test "parity(instructions): session_person normalizes emails, resolves slack creators, and rejects non-emails" {
+test "parity(instructions): session_person normalizes emails, resolves slack creators, and rejects non-emails" (w : World) {
+  station_sys::set_world(w)
   let dir = ihp_temp_dir("instr-person")
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   // (what tells an external user's chat, plugin_external.pion: none here)
@@ -83,7 +83,8 @@ test "parity(instructions): session_person normalizes emails, resolves slack cre
   ihp_rm_tree(dir)
 }
 
-test "parity(instructions): launch_instructions forwards site instructions, ownName station-memory, and person-memory" {
+test "parity(instructions): launch_instructions forwards site instructions, ownName station-memory, and person-memory" (w : World) {
+  station_sys::set_world(w)
   let dir = ihp_temp_dir("instr-launch")
   let data = dir + "/data"
   let ws = dir + "/ws"
@@ -133,7 +134,8 @@ test "parity(instructions): launch_instructions forwards site instructions, ownN
   ihp_rm_tree(dir)
 }
 
-test "parity(instructions): InputBatch::add_delivery emits sent_at for epoch ts and recorded_at for opaque or comma ts" {
+test "parity(instructions): InputBatch::add_delivery emits sent_at for epoch ts and recorded_at for opaque or comma ts" (w : World) {
+  station_sys::set_world(w)
   let dir = ihp_temp_dir("instr-delivery")
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   let _ = db.exec("CREATE TABLE inbound_files (thread INTEGER, n INTEGER, id TEXT, name TEXT, size INTEGER, mime TEXT, path TEXT, fetched_at INTEGER)")
@@ -167,8 +169,9 @@ test "parity(instructions): InputBatch::add_delivery emits sent_at for epoch ts 
     person: None,
     notices_upto: 0L,
     hinted: Map::new(),
-    human_texts: [],
+    human_texts: [], human_at: 0L,
     commands: [],
+    unresolved_remote_users: [],
   }
   batch.add_delivery(db, make_delivery("chat", "CHAT", "1794667432.279000", "1794667432.279000", 1794667434000L))
   batch.add_delivery(db, make_delivery("chat", "CHAT", "1794667432", "1794667432", 1794667434000L))
@@ -305,7 +308,8 @@ test "parity(instructions): chats.pion thread_lines_in_tx emits sent_at/recorded
   db.close()
 }
 
-test "parity(instructions): acp.pion lazily reads resume_lost on session/load error and unresumable fallback without duplicating long_chat" {
+test "parity(instructions): acp.pion lazily reads resume_lost on session/load error and unresumable fallback without duplicating long_chat" (w : World) {
+  station_sys::set_world(w)
   let dir = ihp_temp_dir("instr-acp-rl")
   let db_path = dir + "/stillfail.db"
   let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -356,7 +360,7 @@ test "parity(instructions): acp.pion lazily reads resume_lost on session/load er
     }
   })
   // Case 1: session/load fails -> retries session/new -> lazily attaches stillfail.db via input.data and prepends resume_lost.
-  let input = RunnerInput::{ ..warm_input("stale-conv"), data: dir, profile_home: dir, key: "chat:rl" }
+  let input = RunnerInput::{ ..warm_input("stale-conv"), data: dir, mid_turn_waits: None, profile_home: dir, key: "chat:rl" }
   let p = AcpProcess::new(script.io(), spec, input, AgyState::unwatched())
   let res = acp_exchange(None, p, spec, user_line("continue please"), input, host_runtime::CancelToken::new())
   debug_assert(res.is_ok(), "acp_exchange should succeed after session/new fallback: " + match res { Err(e) => e; Ok(_) => "ok" })
@@ -395,7 +399,7 @@ test "parity(instructions): acp.pion lazily reads resume_lost on session/load er
       _ => None
     }
   })
-  let missing_in = RunnerInput::{ ..warm_input("absent-conv"), data: dir, profile_home: dir, key: "chat:rl" }
+  let missing_in = RunnerInput::{ ..warm_input("absent-conv"), data: dir, mid_turn_waits: None, profile_home: dir, key: "chat:rl" }
   let p_miss = AcpProcess::new(missing_script.io(), spec, missing_in, AgyState::unwatched())
   let res_miss = acp_exchange(None, p_miss, spec, user_line("continue missing"), missing_in, host_runtime::CancelToken::new())
   debug_assert(res_miss.is_ok(), "unresumable fallback ok")
@@ -449,7 +453,8 @@ test "parity(instructions): acp.pion lazily reads resume_lost on session/load er
   ihp_rm_tree(dir)
 }
 
-test "parity(instructions): build_turn_prompt wraps first turn of terminal-continued session with continued_here" {
+test "parity(instructions): build_turn_prompt wraps first turn of terminal-continued session with continued_here" (w : World) {
+  station_sys::set_world(w)
   let dir = ihp_temp_dir("instr-continued")
   let data = dir + "/data"
   let ws = dir + "/ws"

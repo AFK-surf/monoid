@@ -1,8 +1,8 @@
 import "codec"
 import "collections"
 import "settings"
+import "sf"
 import "sfbase"
-import "sfpages"
 import "signals"
 import "ui"
 import "view"
@@ -46,10 +46,17 @@ fn zoom_do(src : sfbase::Source, action : String, kept? : Bool) -> Unit {
 }
 
 ///|
+/// A detached window shares its shell, but not the panels over that shell.
+fn window_keys_covered() -> Bool {
+  let wid = ui::current_window_id()
+  signals::untracked(fn() {
+    sf::presenting() || (wid == sfbase::window_shell_of(wid) && (switcher_open() || wide.keys_open.get() || wide.attention_open.get()))
+  })
+}
+
+///|
 fn install_window_key_handler(src : sfbase::Source) -> Unit {
-  if !ui::window_zoom_supported() {
-    return
-  }
+  guard ui::platform() == 0 || ui::platform() == 3 || ui::platform() == 5 else { return }
   ui::set_window_key_handler(fn(code, mods) {
     let prefs = signals::untracked(fn() { src.topic("prefs", collections::ordered_map_new()).get().value })
     if signals::untracked(fn() {
@@ -57,13 +64,20 @@ fn install_window_key_handler(src : sfbase::Source) -> Unit {
     }) {
       return false
     }
+    let covered = window_keys_covered()
+    if ui::platform() != 0 && ui::key_catching() {
+      return false
+    }
     // Let the visible side panel or board chat take ⌘W before the Mac's close-window menu; only a remote-screen key
     // catcher (key_catching_close) keeps ⌘W for the remote desktop, while a focused terminal still closes its panel/window.
-    if ui::platform() == 0 && code == ui::key_of_char('w') && mods == ui::mod_cmd {
+    if !covered && code == ui::key_of_char('w') && mods == (if ui::keys_system() == 0 { ui::mod_cmd } else { ui::mod_ctrl }) {
       if ui::key_catching_close() {
         return false
       }
-      return ui::view_action("window.close_panel")
+      if sfbase::surface_act("web.close") {
+        return true
+      }
+      return ui::platform() == 0 && ui::view_action("window.close_panel")
     }
     // While a key catcher (remote screen, terminal) holds focus, let it receive zoom shortcuts instead of stealing them.
     if ui::key_catching() {
@@ -82,25 +96,20 @@ fn install_window_key_handler(src : sfbase::Source) -> Unit {
     let is_tab = code == ui::key_tab || (mac && (code == ui::key_of_char('\t') || code == ui::key_of_char('\u{19}')))
     // (⌃Tab ⌃⇧Tab: a window of its own's tabs, as a browser's, wherever its keyboard's focus is: web_window_tab_key;
     // no binding names Tab)
-    if is_tab && (mods == ui::mod_ctrl || mods == (ui::mod_ctrl | ui::mod_shift_key)) && web_window_tab_key(if mods == ui::mod_ctrl { 1 } else { -1 }) {
+    if !covered && is_tab && (mods == ui::mod_ctrl || mods == (ui::mod_ctrl | ui::mod_shift_key)) && web_window_tab_key(if mods == ui::mod_ctrl { 1 } else { -1 }) {
       return true
     }
     guard settings::binding_of(code, mods) is Some(binding) else { return false }
-    // (a page of the open web with the keyboard's focus in it still takes the app's keys for it, the page of this
-    // window's: web_window_key. Off a Mac WebView2's and WebKitGTK's accelerators are told here; on a Mac its keys come
-    // here before the window's tree, so only where no field of the app's has the focus, never a chat's own ⌘F)
-    if ui::keys_system() != 0 && web_window_key(src, binding, prefs) {
-      return true
-    }
-    if ui::platform() == 0 && !ui::field_has_focus() && web_mac_key(binding, prefs) && web_window_key(src, binding, prefs) {
+    if !covered && !ui::field_has_focus() && web_window_key(binding, prefs) {
       return true
     }
     for action in ["zoom.in", "zoom.out", "zoom.reset"] {
       if settings::keys_of(prefs, action).contains(binding) {
-        // (the keyboard's focus in a page of the open web: that page's size, not the window's: sfpages' web_act)
-        if ui::view_action(if action == "zoom.in" { "web.zoom_in" } else if action == "zoom.out" { "web.zoom_out" } else { "web.zoom_reset" }) {
+        let page = if action == "zoom.in" { "web.zoom_in" } else if action == "zoom.out" { "web.zoom_out" } else { "web.zoom_reset" }
+        if !covered && (sfbase::surface_act(page, sole_only=true) || ui::view_action(page)) {
           return true
         }
+        guard ui::window_zoom_supported() else { return false }
         zoom_do(src, action)
         return true
       }
@@ -111,10 +120,8 @@ fn install_window_key_handler(src : sfbase::Source) -> Unit {
 
 ///|
 pub fn window_zoom_keys(c : ui::Ctx, src : sfbase::Source) -> Unit {
-  if !ui::window_zoom_supported() {
-    return
-  }
   install_window_key_handler(src)
+  guard ui::window_zoom_supported() else { return }
   let zoom = sfbase::window_zoom_levels[zoom_at(src)].1
   if ui::window_zoom() != zoom {
     c.after_build("window-zoom", fn() { ui::set_window_zoom(zoom) })
@@ -140,70 +147,20 @@ pub fn zoom_actions(v : view::View, src : sfbase::Source, kept? : Bool) -> Unit 
 }
 
 ///|
-/// Whether this window is a page of the open web's own (a page of the stack's, a chat's tab of it: sfbase's
-/// window_here_page), whatever the first window shows.
-fn web_window_own() -> Bool {
-  let wid = ui::current_window_id()
-  wid > 0 && (match signals::untracked(fn() { sfbase::window_here_page(wid) }) {
-    Some(.WebPage(_)) => true
-    Some(.SideTab(f)) => sfbase::web_tab_parse(f.tab) is Some(_)
-    _ => false
-  })
-}
-
-///|
-/// Whether the page of the open web in this window is what is in view, no chat under it: a window of its own, a page
-/// of the stack, one over the whole window (a chat's own ⌘F and way back its own).
-fn web_sole() -> Bool {
-  web_window_own() || !(sfbase::app.nav.top() is .Chat(_)) || sfbase::tab_full.untracked() is Some(_)
-}
-
-///|
-/// Whether key `binding` is one the keymap (`prefs`) gives action `action`.
-fn web_key_is(prefs : Option[codec::Json], action : String, binding : String) -> Bool {
-  settings::keys_of(prefs, action).contains(binding)
-}
-
-///|
-/// Whether a Mac's key `binding` goes to the page of the open web in this window where no field of the app's has the
-/// focus (window_zoom_keys's): its address, its reload, a window of its own's tabs, back and on (the keymap's
-/// `nav.back`, `nav.forward`: `prefs`), and ⌘F in a window of its own or where no chat is in view under it (a chat's ⌘F
-/// its own).
-fn web_mac_key(binding : String, prefs : Option[codec::Json]) -> Bool {
+/// A chat keeps find and history unless focus is inside the page's Web context.
+fn web_window_key(binding : String, prefs : Option[codec::Json]) -> Bool {
   match binding {
-    "Mod+L" | "Mod+R" | "Mod+T" | "Shift+Mod+[" | "Shift+Mod+]" => true
-    "Mod+F" => web_sole()
-    _ => web_key_is(prefs, "nav.back", binding) || web_key_is(prefs, "nav.forward", binding)
-  }
-}
-
-///|
-/// Key `binding` taken by the page of the open web drawn last in this window (sfpages' web_act): Mod+L its address,
-/// Mod+R loaded again, Mod+F its find bar, Mod+T and Shift+Mod+[ ] a window of its own's tabs, Mod+W it closed where
-/// it is (a tab, the whole window's layer, a page, a window of its own: never the window it is not alone in), Alt+← and
-/// Alt+→ back and on in its own history; the keymap's `nav.back` and `nav.forward` (`prefs`) its history's while it
-/// can go there, where it is what is in view (web_sole; off a Mac in a window of its own alone). Whether one took it.
-fn web_window_key(src : sfbase::Source, binding : String, prefs : Option[codec::Json]) -> Bool {
-  match binding {
-    // (a window of its own's tabs: its new one, one before, the next: web_window_tab_key)
     "Mod+T" => web_window_tab_key(0)
     "Shift+Mod+[" => web_window_tab_key(-1)
     "Shift+Mod+]" => web_window_tab_key(1)
-    "Mod+L" => sfpages::web_act("web.address")
-    "Mod+R" => sfpages::web_act("web.reload")
-    "Mod+F" => sfpages::web_act("web.find")
-    "Mod+W" => sfpages::web_act("web.close") || (sfpages::web_shown_here() && web_close(src))
-    "Alt+Left" => sfpages::web_act("nav.back")
-    "Alt+Right" => sfpages::web_act("nav.forward")
-    _ =>
-    if web_key_is(prefs, "nav.back", binding) || web_key_is(prefs, "nav.forward", binding) {
-      let action = if web_key_is(prefs, "nav.back", binding) { "nav.back" } else { "nav.forward" }
-      // (only where a page is drawn here and it is what is in view (Mod+F's): its history while it can go there, at its
-      // end the window's tree's as ever; off a Mac the tree has them from the web view already but in a window of its
-      // own)
-      sfpages::web_shown_here() && (web_window_own() || (ui::platform() == 0 && web_sole())) && sfpages::web_act(action)
-    } else {
-      false
-    }
+    "Mod+L" => sfbase::surface_act("web.address")
+    "Mod+R" | "Shift+Mod+R" => sfbase::surface_act("web.reload")
+    "F5" if ui::keys_system() != 0 => sfbase::surface_act("web.reload")
+    "Mod+F" => sfbase::surface_act("web.find", sole_only=true) || sfbase::surface_modal_shown()
+    "Alt+Left" if ui::keys_system() != 0 => sfbase::surface_act("nav.back")
+    "Alt+Right" if ui::keys_system() != 0 => sfbase::surface_act("nav.forward")
+    _ if settings::keys_of(prefs, "nav.back").contains(binding) => sfbase::surface_act("nav.back", sole_only=true)
+    _ if settings::keys_of(prefs, "nav.forward").contains(binding) => sfbase::surface_act("nav.forward", sole_only=true)
+    _ => false
   }
 }

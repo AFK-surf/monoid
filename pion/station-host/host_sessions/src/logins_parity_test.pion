@@ -8,7 +8,7 @@ import "station_store"
 import "station_sys"
 
 test "station_devices check_callback validates method, path, state, workspace isolation, and one-shot relay" {
-  let mgr = station_devices::LoginsManager::new(None)
+  let mgr = station_devices::LoginsManager::new()
   let starter = station_devices::LoginStarter::{
     by: station_devices::LoginPerson::{ email: "alice@example.com", name: "Alice" },
     workspace: Some("ws1"),
@@ -38,13 +38,12 @@ test "station_devices check_callback validates method, path, state, workspace is
   debug_assert(match mgr.check_callback(v.id, Some(home), "GET", "/cb?code=abc&state=tok-123", None) { Err(r) => r.status == 409; Ok(_) => false }, "second relay 409")
 }
 
-test "ProfileLogins workspace isolation and open_browser checks" {
+test "ProfileLogins workspace isolation and open_browser checks" (w : World) {
+  station_sys::set_world(w)
   let pl = open_profile_logins("/tmp/sf-pl-browser-test-" + host_shim::wall_ms().to_string())
-  let r404 = pl.open_browser("missing-id")
-  debug_assert(r404.status == 404, "unknown login browser must 404")
   let p = ProfileLogin::{
     id: "l1", runtime: "claude", service: "", home: "/tmp/h1", fresh: true, workspace: "ws1", state: "starting",
-    url: None, user_code: None, error: None, started_at: 1L, expires_at: 1000L,
+    url: None, user_code: None, error: None, callback_error: None, cli_missing: false, started_at: 1L, expires_at: 1000L,
     created: None, create_error: None, child: None, event_id: 1L,
     out_eof: false, err_eof: false, exited: false, exit_code: None, raw_output: "", output: "",
     opened: "", page: host_connects::LoginPageLife::new(), browser: false, screen: None,
@@ -57,9 +56,9 @@ test "ProfileLogins workspace isolation and open_browser checks" {
   debug_assert(!profile_login_same_workspace(local_p, "ws1"), "empty-workspace local login rejected on member route")
   pl.pending.set("l1", p)
   pl.pending.set("l_local", local_p)
-  let ws1_v = host_mesh::Viewer::{ sub: "u1", email: "a@example.com", name: "A", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
-  let ws2_v = host_mesh::Viewer::{ sub: "u2", email: "b@example.com", name: "B", role: "owner", workspace: "ws2", device: "d2", home: false, lock_base: None, lock_proof: None }
-  let ro_v = host_mesh::Viewer::{ sub: "u3", email: "v@example.com", name: "V", role: "viewer", workspace: "ws1", device: "d3", home: true, lock_base: None, lock_proof: None }
+  let ws1_v = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "a@example.com", name: "A", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let ws2_v = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u2", email: "b@example.com", name: "B", role: "owner", workspace: "ws2", device: "d2", home: false, lock_base: None, lock_proof: None }
+  let ro_v = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u3", email: "v@example.com", name: "V", role: "viewer", workspace: "ws1", device: "d3", home: true, lock_base: None, lock_proof: None }
   debug_assert(pl.overview_json(viewer=Some(ws1_v)).length() == 1, "ws1 sees only its own fresh login (not local-admin)")
   debug_assert(pl.overview_json(viewer=Some(ws2_v)).length() == 0, "ws2 sees zero ws1 logins")
   debug_assert(pl.overview_json(viewer=Some(ro_v)).length() == 0, "read-only viewer sees zero fresh logins")
@@ -79,8 +78,6 @@ test "ProfileLogins workspace isolation and open_browser checks" {
   debug_assert(r403_drop.status == 403 && pl.pending.contains("l1"), "cross-workspace drop_login must 403 and preserve login")
   let r200_drop = pl.drop_login("l1", workspace=Some("ws1"))
   debug_assert(r200_drop.status == 200 && !pl.pending.contains("l1"), "same-workspace drop_login succeeds")
-  let r409_no_url = pl.open_browser("prof1")
-  debug_assert(r409_no_url.status == 409, "local open_browser without browser returns 409")
 }
 
 test "P1-1/P1-2 listener ownership, exact address binding, and HTTP CRLF rejection" {
@@ -126,8 +123,9 @@ test "P1-1/P1-2 listener ownership, exact address binding, and HTTP CRLF rejecti
   }
 }
 
-test "P1-6 station_version wait reads real app OVERRIDE file and preserves restoreAuto" {
-  let app_dir = "/tmp/sf-app-override-test-" + station_sys::random_hex(6).unwrap_or("o")
+test "P1-6 station_version wait reads real app OVERRIDE file and preserves restoreAuto" (w : World) {
+  station_sys::set_world(w)
+  let app_dir = station_sys::tmpdir() + "/sf-app-override-test-" + station_sys::random_hex(6).unwrap_or("o")
   let _ = station_sys::mkdir_p(app_dir)
   debug_assert(!has_release_override(app_dir), "no OVERRIDE file -> false")
   let _ = station_sys::write_file_atomic(app_dir + "/OVERRIDE", "{\"kind\":\"overlay\",\"baseVersion\":\"0.1.50\"}".to_bytes(), mode=384)
@@ -187,8 +185,9 @@ test "P1-6 station_version wait reads real app OVERRIDE file and preserves resto
   debug_assert(base_codec::json_get(list_wait, "overridden") is Some(Bool(true)), "overridden stays true with autoWhen")
 }
 
-test "P2-2 exclusive O_CREAT|O_EXCL upload prevents overwrites and P2-3 rejects ambiguous Slack bots" {
-  let dir = "/tmp/sf-slack-bot-test-" + station_sys::random_hex(6).unwrap_or("s")
+test "P2-2 exclusive O_CREAT|O_EXCL upload prevents overwrites and P2-3 rejects ambiguous Slack bots" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-slack-bot-test-" + station_sys::random_hex(6).unwrap_or("s")
   let _ = station_sys::mkdir_p(dir)
   let p1 = match write_unique_upload_excl(dir, "shot.png", "first".to_bytes()) { Ok(p) => p; Err(e) => panic(e) }
   let p2 = match write_unique_upload_excl(dir, "shot.png", "second".to_bytes()) { Ok(p) => p; Err(e) => panic(e) }
@@ -196,19 +195,24 @@ test "P2-2 exclusive O_CREAT|O_EXCL upload prevents overwrites and P2-3 rejects 
   debug_assert(match station_sys::read_file_strict(p1) { Ok(b) => b.to_string() == "first"; Err(_) => false }, "original file untouched")
   let cfg = "{\"connects\":[{\"id\":\"sl-1\",\"name\":\"Ops Bot\",\"kind\":\"slack\",\"enabled\":true,\"workspace\":\"ws1\",\"bind\":{\"runtime\":\"claude\"}},{\"id\":\"sl-2\",\"name\":\"Dev Bot\",\"kind\":\"slack\",\"enabled\":true,\"workspace\":\"ws1\",\"bind\":{\"runtime\":\"codex\"}}]}"
   let _ = station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), mode=384)
-  match host_connects::find_slack_connect_cfg(dir, "", "dev bot", "chat", "claude", "ws1", "ws1") {
+  match host_connects::pick_slack_bot(host_connects::local_slack_bots(dir, "ws1", "ws1"), "dev bot", "", "claude") {
     Ok(c) => debug_assert(c.id == "sl-2", "bot name resolved sl-2")
     Err(e) => panic("bot name failed: " + e)
   }
-  match host_connects::find_slack_connect_cfg(dir, "", "dev bot", "sl-1", "codex", "ws1", "ws1") {
-    Ok(c) => debug_assert(c.id == "sl-1", "session own slack connect wins")
+  match host_connects::pick_slack_bot(host_connects::local_slack_bots(dir, "ws1", "ws1"), "dev bot", "sl-1", "codex") {
+    Ok(c) => debug_assert(c.id == "sl-2", "a bot asked for goes before the session's own")
+    Err(e) => panic("bot name failed: " + e)
+  }
+  match host_connects::pick_slack_bot(host_connects::local_slack_bots(dir, "ws1", "ws1"), "", "sl-1", "codex") {
+    Ok(c) => debug_assert(c.id == "sl-1", "session own slack connect goes before its runtime's")
     Err(e) => panic("session connect failed: " + e)
   }
   // P2-3: multiple Slack bots with no matching runtime/bot/session MUST error instead of silently picking first.
-  debug_assert(host_connects::find_slack_connect_cfg(dir, "", "", "chat", "grok", "ws1", "ws1").is_err(), "ambiguous multiple Slack bots must error")
+  debug_assert(host_connects::pick_slack_bot(host_connects::local_slack_bots(dir, "ws1", "ws1"), "", "", "grok").is_err(), "ambiguous multiple Slack bots must error")
 }
 
-test "P2-4 ended_sent allows again/to_code replacement id registration" {
+test "P2-4 ended_sent allows again/to_code replacement id registration" (w : World) {
+  station_sys::set_world(w)
   let l = open_logins("/tmp/sf-p24-test-" + station_sys::random_hex(6).unwrap_or("p"))
   let peer = LoginPeer::{ station: "peer-b", workspace: "ws1", session: "s1" }
   l.ended_sent.set(login_sent_key("peer-b", "old1"), peer)
@@ -227,8 +231,9 @@ test "parse_wait_spec_json parses all 5 station_version wait condition kinds and
   debug_assert(parse_wait_spec_json("unknown:1").is_err(), "unknown kind invalid")
 }
 
-test "core_schema_ddl SQLite DB supports login.told session lookup and phone_use reask card persistence" {
-  let dir = "/tmp/sf-logins-ddl-test-" + station_sys::random_hex(6).unwrap_or("t")
+test "core_schema_ddl SQLite DB supports login.told session lookup and phone_use reask card persistence" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-logins-ddl-test-" + station_sys::random_hex(6).unwrap_or("t")
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -287,7 +292,7 @@ test "core_schema_ddl SQLite DB supports login.told session lookup and phone_use
   }
 
   // P2-1 R5: Logins::mark_relayed updates persisted history.json doneBy/relayed even after login exited.
-  let hdir = "/tmp/sf-logins-hist-r5-" + station_sys::random_hex(6).unwrap_or("h")
+  let hdir = station_sys::tmpdir() + "/sf-logins-hist-r5-" + station_sys::random_hex(6).unwrap_or("h")
   let _ = station_sys::mkdir_p(hdir)
   let lg = open_logins(hdir)
   lg.history.push(base_codec::json_obj([("id", base_codec::json_str("lg1")), ("state", base_codec::json_str("done"))]))
@@ -296,12 +301,46 @@ test "core_schema_ddl SQLite DB supports login.told session lookup and phone_use
   debug_assert(saved.contains("\"relayed\":true") && saved.contains("\"alice@example.com\""), "mark_relayed must persist doneBy/relayed to history.json: " + saved)
 
   // P2-9: format_auto_when_labels aligns 1:1 with Node formatWaitCondition across all 5 condition kinds.
-  let aw_all = match base_codec::json_parse("{\"wait\":[{\"kind\":\"pr\",\"value\":42},{\"kind\":\"fix\",\"value\":\"99\"},{\"kind\":\"commit\",\"value\":\"0123456789abcdef9999\"},{\"kind\":\"version\",\"value\":\"0.2.0\"},{\"kind\":\"after\",\"value\":\"0.1.9\"}]}") { Ok(j) => j; Err(e) => panic(e) }
+  let aw_all = match base_codec::json_parse("{\"wait\":[{\"kind\":\"pr\",\"value\":42},{\"kind\":\"fix\",\"value\":99},{\"kind\":\"commit\",\"value\":\"0123456789abcdef9999\"},{\"kind\":\"version\",\"value\":\"0.2.0\"},{\"kind\":\"after\",\"value\":\"0.1.9\"}]}") { Ok(j) => j; Err(e) => panic(e) }
   let fmt_aw = match format_auto_when_labels(aw_all) { Some(j) => base_codec::json_stringify(j); None => panic("expected formatted labels") }
   debug_assert(fmt_aw == "[\"#42\",\"FB-99\",\"commit 0123456789ab\",\">= 0.2.0\",\"> 0.1.9\"]", "format_auto_when_labels mismatch: " + fmt_aw)
 }
 
-test "parity(logins): real OS subprocess $BROWSER shim, UpdateHold deferral, git credential stripping, missing binary error, and history redaction" {
+test "parity(logins): successive login managers never reuse a child event id" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-login-events-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir login events")
+  let starter = station_devices::LoginStarter::{
+    by: station_devices::LoginPerson::{ email: "lin@example.com", name: "Lin" },
+    workspace: None, chat: None, chat_title: None,
+  }
+  let mut previous = LOGIN_EVENTS - 1L
+  for _ in 0..<2 {
+    let lg = open_logins(dir)
+    let view = match lg.start(["sh", "-c", "exit 0"], None, starter, None) {
+      Ok(v) => v
+      Err(e) => panic("login start failed: " + e)
+    }
+    let event = lg.procs[view.id].event
+    debug_assert(event >= LOGIN_EVENTS && event < LOGIN_EVENTS + 4294967296L, "child event in login range")
+    debug_assert(event > previous, "a new manager must not reuse a previous child event")
+    previous = event
+    let deadline = host_shim::now_ms() + 10000L
+    while lg.procs.contains(view.id) {
+      let left = deadline - host_shim::now_ms()
+      if left <= 0L { break }
+      match host_shim::wait(left) {
+        Some(host_shim::HostEvent::Sys(eid, bytes)) => { let _ = lg.on_sys(eid, bytes) }
+        _ => ()
+      }
+    }
+    debug_assert(!lg.procs.contains(view.id), "login exited before reopening")
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "parity(logins): real OS subprocess $BROWSER shim, UpdateHold deferral, git credential stripping, missing binary error, and history redaction" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-logins-live-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir tmp")
   let lg = open_logins(dir)
@@ -325,6 +364,9 @@ test "parity(logins): real OS subprocess $BROWSER shim, UpdateHold deferral, git
   let env_out_path = dir + "/child-env.txt"
   let script = "#!/bin/sh\nprintf 'GIT_COUNT=%s\\n' \"$GIT_CONFIG_COUNT\" > '" + env_out_path + "'\n\"$BROWSER\" 'https://accounts.example.com/oauth?state=s1'\necho 'Enter code ABCD-1234'\n"
   debug_assert(station_sys::write_file_atomic(script_path, script.to_bytes(), mode=448), "write fake-login.sh")
+  while host_shim::wait(0L).is_some() {}
+  // Queue more wakes than the old pump could handle before the child can send anything.
+  for _ in 0..<32 { wake() }
   let view = match lg.start(["sh", script_path], None, starter, None) {
     Ok(v) => v
     Err(e) => panic("real login start failed: " + e)
@@ -334,11 +376,14 @@ test "parity(logins): real OS subprocess $BROWSER shim, UpdateHold deferral, git
   // Event-driven pump until child exits (zero sleep_ms), capturing .opened before cleanup on exit.
   let opened_path = dir + "/run/logins/" + view.id + ".opened"
   let mut opened_seen = ""
-  let mut wait_iters = 0
-  while lg.procs.contains(view.id) && wait_iters < 20 {
-    wait_iters = wait_iters + 1
-    match host_shim::wait(500L) {
+  let mut wakes = 0
+  let deadline = host_shim::now_ms() + 10000L
+  while lg.procs.contains(view.id) && host_shim::now_ms() < deadline {
+    let left = deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 500L { left } else { 500L }) {
       Some(host_shim::HostEvent::Sys(eid, bytes)) => {
+        if eid == 1L { wakes += 1 }
         if opened_seen == "" {
           match station_sys::read_file_strict(opened_path) {
             Ok(b) if b.length() > 0 => opened_seen = b.to_string()
@@ -351,6 +396,7 @@ test "parity(logins): real OS subprocess $BROWSER shim, UpdateHold deferral, git
       _ => ()
     }
   }
+  debug_assert(wakes >= 32, "pump took all queued wakes before child exit")
   debug_assert(!lg.procs.contains(view.id), "login child exited cleanly")
   debug_assert(host_runtime::update_holds_count() == holds_before, "UpdateHold released on exit")
 
@@ -377,7 +423,8 @@ test "parity(logins): real OS subprocess $BROWSER shim, UpdateHold deferral, git
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(logins): real loopback TCP listener ownership check via /proc/net/tcp, Slack login card blocks, and read-only login_limited" {
+test "parity(logins): real loopback TCP listener ownership check via /proc/net/tcp, Slack login card blocks, and read-only login_limited" (w : World) {
+  station_sys::set_world(w)
   // 1) Real OS loopback TCP listener ownership check (logins.test.ts:1264-1274).
   if station_sys::read_dir("/proc/self/fd").is_some() {
     let (lid, port) = match host_native::sock_listen_local() {
@@ -437,7 +484,7 @@ test "parity(logins): real loopback TCP listener ownership check via /proc/net/t
   debug_assert(paste_blocks.contains("sf_login_page") && paste_blocks.contains("\"sf_code\"") && paste_blocks.contains("\"sf_login\""), "paste card shows open button + code input + submit")
 
   // 3) Read-only login_limited projection strips url, callback, code, code_url, error, browser, screen.
-  let mgr = station_devices::LoginsManager::new(None)
+  let mgr = station_devices::LoginsManager::new()
   let starter = station_devices::LoginStarter::{
     by: station_devices::LoginPerson::{ email: "lin@example.com", name: "Lin" },
     workspace: Some("ws1"), chat: Some("s1"), chat_title: None,

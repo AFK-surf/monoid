@@ -7,9 +7,10 @@ import { test, type TestContext } from "node:test";
 import { Clock, Effect, Fiber, Layer, Stream, SubscriptionRef } from "effect";
 import { MeshLive } from "../src/mesh/mesh.ts";
 import { PeerBus } from "../src/mesh/bus.ts";
+import { ScreenHub } from "../src/screens/hub.ts";
 import { StationKey } from "../src/cloud/key.ts";
 import { Net } from "../src/jobs/load.ts";
-import { AdminApi, ControlPlane, Events, Key, MeshNative, MeshSide, Own, Parts, Paths, Peers, Previous, RigSide, ScreenRegistry, StationConfig, Store, Up } from "../src/services.ts";
+import { AdminApi, ControlPlane, DarkWake, Events, Key, MeshNative, MeshSide, Own, Parts, Paths, Peers, Previous, RigSide, ScreenRegistry, StationConfig, Store, Up } from "../src/services.ts";
 import type { Endpoint, Mesh } from "../src/mesh/native.ts";
 import { ALPN } from "../src/mesh/serve.ts";
 import { hearLines, type Line } from "../src/ops/log.ts";
@@ -18,7 +19,7 @@ import { StationParts } from "../src/parts.ts";
 import { Store as DbStore } from "../src/store/store.ts";
 import { given, settle, testClock } from "./hub-fakes.ts";
 
-function startup(t: TestContext, bindAddr: string | undefined, congestion?: "cubic" | "bbr", scenario: { front?: boolean; failures?: number; ended?: number; store?: DbStore; clock?: Clock.Clock; peers?: PeerBus; beforePeersClose?: () => Promise<void> } = {}) {
+function startup(t: TestContext, bindAddr: string | undefined, congestion?: "cubic" | "bbr", scenario: { front?: boolean; failures?: number; ended?: number; store?: DbStore; clock?: Clock.Clock; peers?: PeerBus; screens?: ScreenHub; beforePeersClose?: () => Promise<void> } = {}) {
   const original = process.env.STILLFAIL_MESH_BIND_ADDR;
   const originalFront = process.env.STILLFAIL_MESH_FRONT;
   if (bindAddr === undefined) delete process.env.STILLFAIL_MESH_BIND_ADDR;
@@ -43,7 +44,7 @@ function startup(t: TestContext, bindAddr: string | undefined, congestion?: "cub
   let boundCongestion: string | undefined;
   // The cloud's state as the mesh reads it once bound: a workspace, no relays, no other stations.
   // (`data`: where it keeps what the mesh keeps of the locks, mesh/person-chains.ts)
-  const cloud = { state: { workspace_name: "ws" }, data: mkdtempSync(join(tmpdir(), "mesh-handover-")), relays: () => [], memberships: () => [], fullMemberships: () => [], rigIn: () => null, peersCurrent: false, listen: () => () => {}, toolCalls: null, removed: () => false };
+  const cloud = { state: { workspace_name: "ws" }, data: mkdtempSync(join(tmpdir(), "mesh-handover-")), relays: () => [], memberships: () => [], fullMemberships: () => [], rigIn: () => null, peersCurrent: false, listen: () => () => {}, toolCalls: null, removed: () => false, isRigOnly: () => false };
   // The mesh it is bound on: what a test binds there too reaches it.
   const mesh = memoryMesh();
   const store = scenario.store ?? DbStore.open(":memory:");
@@ -84,7 +85,7 @@ function startup(t: TestContext, bindAddr: string | undefined, congestion?: "cub
       return endpoint;
     } } as unknown as Mesh),
     Layer.succeed(Store)(store), Layer.succeed(AdminApi)(null!), Layer.succeed(Events)({ tell: () => {} } as never),
-    Layer.succeed(Up)(Effect.runSync(SubscriptionRef.make(true))), Layer.succeed(ScreenRegistry)(null!),
+    DarkWake.layer, Layer.succeed(Up)(Effect.runSync(SubscriptionRef.make(true))), Layer.succeed(ScreenRegistry)(scenario.screens ?? null!),
     RigSide.layer,
   );
   const run = Effect.scoped(Effect.gen(function* () {
@@ -208,7 +209,7 @@ test("a connection is served as it comes beside the others, said as its serving 
     // One whose control stream ends with no hello: its serving fails, which is said, and it is closed.
     await (await wordless.openBi()).finish();
     assert.equal(await wordless.closed(), "station stopping");
-    assert.deepEqual(lines.map((l) => [l.level, l.fields]), [["INFO", { error: "Error: no credential" }]]);
+    assert.deepEqual(lines.map((l) => [l.level, { ...l.fields, lasted: typeof l.fields?.lasted }]), [["INFO", { error: "Error: no credential", device: device.id().slice(0, 12), lasted: "number" }]]);
     assert.equal(quiet.isClosed(), false);
     // The station stops: the one still being served is closed by it, before its endpoint is.
     await stop();
@@ -345,6 +346,22 @@ test("MeshLive shutdown closes PeerBus so post-shutdown asks fail immediately in
     await assert.rejects(peers.ask("a".repeat(64), { method: "describe" }), /station stopping/);
     assert.equal(sleeps, 0, "post-shutdown ask rejected immediately without entering waitMs");
   } finally {
+    await Effect.runPromise(Fiber.interrupt(s.running));
+  }
+});
+
+test("MeshLive shutdown closes ScreenRegistry before tearing down the mesh", async (t) => {
+  const screens = new ScreenHub();
+  let stopped = 0;
+  const off = screens.whenStopping(() => { stopped++; });
+  const s = startup(t, undefined, undefined, { screens });
+  try {
+    await given(s.accepting.promise, "mesh accepts connections");
+    assert.equal(stopped, 0);
+    await Effect.runPromise(Fiber.interrupt(s.running));
+    assert.equal(stopped, 1);
+  } finally {
+    off();
     await Effect.runPromise(Fiber.interrupt(s.running));
   }
 });

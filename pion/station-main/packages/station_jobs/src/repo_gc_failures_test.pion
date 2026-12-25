@@ -90,40 +90,29 @@ test "a failing clone is kept failing across restarts, told as an error on its t
   let gc_ok = [false]
   let warns : Array[String] = []
   let errors : Array[String] = []
-  let hooks = UpkeepHooks::{
-    ..empty_upkeep_hooks(),
-    repo_git: Some(rgf_git_log(calls, gc_ok, false)),
-    on_warn: Some(fn(m : String) -> Unit { warns.push(m) }),
-    on_error: Some(fn(m : String) -> Unit { errors.push(m) }),
-  }
-  let drive_round = fn(u : Upkeep, at : Int64) -> Unit {
-    let cur = u.begin_round(at, hooks)
-    for _ in 0..<200 {
-      match u.step_upkeep(cur, 128) {
-        UpkeepStep::Done(_) => break
-        UpkeepStep::Yielded(_) => ()
-      }
-    }
+  let git = rgf_git_log(calls, gc_ok, false)
+  // A round as host_upkeep `run_repo_packs_upkeep` runs one: the failures read from and kept in the state's text.
+  let state = [base_codec::json_stringify(repo_gc_failures_to_json(Map::new()))]
+  let drive_round = fn(at : Int64, daily : Bool) -> Unit {
+    let kept = repo_gc_failures_from_json(match base_codec::json_parse(state[0]) { Ok(j) => Some(j); Err(_) => None })
+    keep_all_shared_clone_packs(fs, "/data", daily, at, kept, fn() -> Bool { false }, git, on_warn=Some(fn(m : String) -> Unit { warns.push(m) }), on_error=Some(fn(m : String) -> Unit { errors.push(m) }))
+    state[0] = base_codec::json_stringify(repo_gc_failures_to_json(kept))
   }
   let gcs = fn() -> Int {
     let mut n = 0
     for c in calls { if rgf_verb(c) == "gc" { n = n + 1 } }
     n
   }
-  let first = Upkeep::new("/data", 42, fs)
-  drive_round(first, now)
+  drive_round(now, true)
   expect(gcs() == 1 && warns.length() == 1, "the first round fails")
-  let kept = match read_upkeep_state(fs, "/data").repo_gc_failures { base_codec::Json::Obj(fields) => fields.length(); _ => 0 }
-  expect(kept == 1, "kept in upkeep-state.json")
+  expect(state[0].contains("/data/repos/r1"), "kept with the state")
   // (the station restarts)
-  let second = Upkeep::new("/data", 43, fs)
-  drive_round(second, now + HOUR_MS)
+  drive_round(now + HOUR_MS, false)
   expect(gcs() == 1, "a restart does not run again what failed")
-  drive_round(second, now + DAY_MS)
+  drive_round(now + DAY_MS, true)
   expect(gcs() == 2 && warns.length() == 2 && errors.length() == 0, "the next day's round tries it again")
   // Four tries within one day (daily rounds asked of it): the third told as an error, the fourth not.
-  let failures = repo_gc_failures_from_json(Some(read_upkeep_state(fs, "/data").repo_gc_failures))
-  let git = rgf_git_log(calls, gc_ok, false)
+  let failures = repo_gc_failures_from_json(match base_codec::json_parse(state[0]) { Ok(j) => Some(j); Err(_) => None })
   let at = now + 3L * DAY_MS
   keep_all_shared_clone_packs(fs, "/data", true, at, failures, fn() -> Bool { false }, git, on_warn=Some(fn(m : String) -> Unit { warns.push(m) }), on_error=Some(fn(m : String) -> Unit { errors.push(m) }))
   keep_all_shared_clone_packs(fs, "/data", true, at + HOUR_MS, failures, fn() -> Bool { false }, git, on_warn=Some(fn(m : String) -> Unit { warns.push(m) }), on_error=Some(fn(m : String) -> Unit { errors.push(m) }))
@@ -138,9 +127,10 @@ test "a failing clone is kept failing across restarts, told as an error on its t
 }
 
 test "repoGcFailures reads as the Node station writes it, and drops what is not a failure" {
-  let text = "{\"idleMeasuredVersion\":3,\"idleMeasured\":{},\"lastRepoBranchesAt\":1,\"lastOrphanRoomsAt\":null,\"lastFullRelieveAt\":null,\"lastArchiveUpkeepAt\":null,\"lastExternalCachesAt\":null,\"repoGcFailures\":{\"/d/repos/a\":{\"count\":2,\"firstAt\":5,\"error\":\"fatal: x\",\"errorAt\":null},\"/d/repos/b\":{\"count\":0,\"firstAt\":5}}}"
-  let state = parse_upkeep_state(text)
-  expect(serialize_upkeep_state(state) == "{\"idleMeasuredVersion\":3,\"idleMeasured\":{},\"lastRepoBranchesAt\":1,\"lastOrphanRoomsAt\":null,\"lastFullRelieveAt\":null,\"lastArchiveUpkeepAt\":null,\"lastExternalCachesAt\":null,\"repoGcFailures\":{\"/d/repos/a\":{\"count\":2,\"firstAt\":5,\"error\":\"fatal: x\",\"errorAt\":null}}}", serialize_upkeep_state(state))
+  let text = "{\"/d/repos/a\":{\"count\":2,\"firstAt\":5,\"error\":\"fatal: x\",\"errorAt\":null},\"/d/repos/b\":{\"count\":0,\"firstAt\":5}}"
+  let kept = repo_gc_failures_from_json(match base_codec::json_parse(text) { Ok(j) => Some(j); Err(_) => None })
+  let said = base_codec::json_stringify(repo_gc_failures_to_json(kept))
+  expect(said == "{\"/d/repos/a\":{\"count\":2,\"firstAt\":5,\"error\":\"fatal: x\",\"errorAt\":null}}", said)
 }
 
 test "P1: partial clone detection recognizes partialclonefilter-only and fails closed on config errors" {
@@ -297,4 +287,92 @@ test "P2: SHA-256 62-hex loose objects in objects/17 are counted by loose_estima
   let calls : Array[Array[String]] = []
   keep_all_shared_clone_packs(fs, "/data", false, now, Map::new(), fn() -> Bool { false }, rgf_git_log(calls, [true], false))
   expect(calls.length() == 1 && rgf_verb(calls[0]) == "gc", "SHA-256 loose objects past limit trigger maintenance")
+}
+
+fn rgf_index(v2 : Bool, width : Int, large : Int, extra : Int) -> Bytes {
+  let start = if v2 { 1032 } else { 1028 }
+  let size = start + 3 * width + (if v2 { 8 } else { 0 }) + large + extra
+  let data = Bytes::new(size)
+  if v2 {
+    data[0] = 255.to_byte()
+    data[1] = 116.to_byte()
+    data[2] = 79.to_byte()
+    data[3] = 99.to_byte()
+    data[7] = 2.to_byte()
+    if large > 0 { data[start + width + 4] = 128.to_byte() }
+  }
+  data[if v2 { 1031 } else { 1023 }] = 1.to_byte()
+  for i in 0..<width { data[start + i] = 255.to_byte() }
+  data
+}
+
+test "pack index IDs require a valid version, monotone fanout and exact length" {
+  for variant in 0..<4 {
+    let v2 = variant != 0
+    let width = if variant == 2 { 32 } else { 20 }
+    let large = if variant == 3 { 8 } else { 0 }
+    let idx = rgf_index(v2, width, large, 0)
+    let ids = parse_pack_index_oids(idx).unwrap_or([])
+    let mut expected = ""
+    for _ in 0..<width { expected = expected + "ff" }
+    expect(ids.length() == 1 && ids[0] == expected, "object ID")
+    expect(parse_pack_index_oids(idx.slice(0, idx.length() - 1)).is_none(), "truncated")
+    expect(parse_pack_index_oids(rgf_index(v2, width, large, 1)).is_none(), "extra byte")
+    idx[103] = 2.to_byte()
+    expect(parse_pack_index_oids(idx).is_none(), "decreasing fanout")
+    if v2 {
+      idx[103] = 0.to_byte()
+      idx[7] = 3.to_byte()
+      expect(parse_pack_index_oids(idx).is_none(), "bad version")
+      idx[7] = 2.to_byte()
+      idx[0] = 0.to_byte()
+      expect(parse_pack_index_oids(idx).is_none(), "bad magic")
+    }
+  }
+}
+
+test "old git rejects stdin-packs once across both groups" {
+  let mem = MemFs::new(1L)
+  let fs = mem.to_port()
+  let dir = "/demo/.git/objects/pack/pack-"
+  rgf_packs(mem, "/demo", 4, 1L)
+  for i in 0..<4 {
+    let base = dir + (1000 + i).to_string()
+    if i < 2 { mem.put_file(base + ".promisor", "") }
+    expect((fs.write_file_mode)(base + ".idx", rgf_index(true, 20, 0, 0), 420, false), "index")
+  }
+  let calls = [0, 0]
+  let git = fn(_dir : String, args : Array[String], _timeout : Int64, _bg : Bool, input : String) -> (Bool, String) {
+    if args.contains("--stdin-packs") {
+      calls[0] = calls[0] + 1
+      return (false, "usage: pack-objects --stdin-packs")
+    }
+    if !args.contains("pack-objects") { return (true, "") }
+    expect(!args.contains("--unpacked") && input.length() == 82, "two IDs, duplicates allowed")
+    calls[1] = calls[1] + 1
+    let name = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + calls[1].to_string()
+    mem.put_file(dir + name + ".pack", "pack")
+    mem.put_file(dir + name + ".idx", "index")
+    (true, name)
+  }
+  let (ok, err) = roll_up_packs(fs, "/demo", git, 60000L)
+  expect(ok && calls[0] == 1 && calls[1] == 2, "two groups, one probe: " + err)
+}
+
+test "a pack failure other than option rejection keeps the packs without retry" {
+  let mem = MemFs::new(1L)
+  let fs = mem.to_port()
+  rgf_packs(mem, "/demo", 2, 1L)
+  let calls : Array[Array[String]] = []
+  let git = fn(_dir : String, args : Array[String], _timeout : Int64, _bg : Bool, _input : String) -> (Bool, String) {
+    calls.push(args)
+    (false, "fatal: out of memory")
+  }
+  let (ok, err) = roll_up_packs(fs, "/demo", git, 60000L)
+  expect(!ok && err == "fatal: out of memory", "keep the original error")
+  expect(calls.length() == 1 && calls[0].contains("pack-objects") && calls[0].contains("--stdin-packs"), "one attempt")
+  for base in ["pack-1000", "pack-1001"] {
+    let path = "/demo/.git/objects/pack/" + base
+    expect((fs.stat)(path + ".pack").is_some() && (fs.stat)(path + ".idx").is_some(), "keep " + base)
+  }
 }

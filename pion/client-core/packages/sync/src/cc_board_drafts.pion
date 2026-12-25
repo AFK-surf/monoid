@@ -262,7 +262,7 @@ fn board_held_of(raw : base_codec::Json) -> BoardHeld {
 }
 
 /// `#write`: kept whole, the `boardDrafts` topic told; one that could not be written down an error, the topic not told.
-fn ClientCore::board_write(self : ClientCore, ws : String, h : BoardHeld) -> Result[Unit, String] {
+fn ClientCore::board_write(self : ClientCore, ws : String, h : BoardHeld, staged : Bool = false) -> Result[Unit, String] {
   if self.db.is_non_durable() || self.db.is_read_only() {
     return Err("local account database is not writable")
   }
@@ -281,7 +281,8 @@ fn ClientCore::board_write(self : ClientCore, ws : String, h : BoardHeld) -> Res
     ("files", base_codec::json_obj(fs)),
     ("took", base_codec::json_bool(h.took)),
   ])
-  match store::put_workspace_pref(self.db, ws, "boardDrafts", base_codec::json_stringify(rec)) {
+  let raw = base_codec::json_stringify(rec)
+  match if staged { self.put_workspace_pref_soon_staged(ws, "boardDrafts", raw) } else { self.put_workspace_pref_soon(ws, "boardDrafts", raw) } {
     sql::SqlResult::Ok(_) => {
       self.device_touch("boardDrafts")
       Ok(())
@@ -291,25 +292,15 @@ fn ClientCore::board_write(self : ClientCore, ws : String, h : BoardHeld) -> Res
 }
 
 /// `#mark`: station `id` put in or taken out of `owed` / `met` where it changed.
-fn ClientCore::board_mark(self : ClientCore, ws : String, owed_list : Bool, id : String, on : Bool) -> Unit {
+fn ClientCore::board_mark(self : ClientCore, ws : String, id : String, owed? : Bool, met? : Bool) -> Unit {
   let h = match self.board_held_read(ws) {
     Ok(h) => h
     Err(_) => return
   }
-  let list = if owed_list { h.owed } else { h.met }
-  if list.contains(id) == on {
-    return
-  }
-  let next : Array[String] = []
-  for x in list {
-    if x != id {
-      next.push(x)
-    }
-  }
-  if on {
-    next.push(id)
-  }
-  let _ = self.board_write(ws, if owed_list { BoardHeld::{ ..h, owed: next } } else { BoardHeld::{ ..h, met: next } })
+  let next_owed = match owed { Some(on) => carry_listed(h.owed, id, on); None => None }
+  let next_met = match met { Some(on) => carry_listed(h.met, id, on); None => None }
+  if next_owed is None && next_met is None { return }
+  let _ = self.board_write(ws, BoardHeld::{ ..h, owed: next_owed.unwrap_or(h.owed), met: next_met.unwrap_or(h.met) }, staged=true)
 }
 
 /// The files station `station` said it keeps (`#files`), written where they changed.
@@ -335,7 +326,7 @@ fn ClientCore::board_files(self : ClientCore, ws : String, station : String, sai
     return
   }
   next.push((station, given))
-  let _ = self.board_write(ws, BoardHeld::{ ..h, files: next })
+  let _ = self.board_write(ws, BoardHeld::{ ..h, files: next }, staged=true)
 }
 
 /// The files a station keeps (`held.files[station]`).
@@ -447,7 +438,7 @@ fn ClientCore::board_take(self : ClientCore, ws : String, given : Array[views::B
   if !merged.changed {
     return false
   }
-  match self.board_write(ws, BoardHeld::{ ..h, drafts: merged.drafts }) {
+  match self.board_write(ws, BoardHeld::{ ..h, drafts: merged.drafts }, staged=true) {
     Ok(_) => ()
     Err(_) => return false
   }
@@ -505,6 +496,7 @@ fn board_lacking(kept : Array[views::BoardDraftRecord], said : Array[views::Boar
 
 /// `carry`: the person's drafts carried to station `address`: its own read and the newer of each kept, then brought
 /// what it lacks or holds older; then the files of drafts to run there that this device holds and it does not, put up.
+/// One a station at a time: one asked meanwhile runs once after it.
 fn ClientCore::board_carry(self : ClientCore, address : String) -> Unit {
   if !self.stars_reached(address) {
     return
@@ -519,19 +511,35 @@ fn ClientCore::board_carry(self : ClientCore, address : String) -> Unit {
     Err(_) => return
   }
   let id = present::choose_station_id(address)
-  let _ = self.station_get_k(address, "/board/drafts", "board-drafts", fn(got : StationGot) -> Unit {
+  let lane = match self.board_lanes.get(address) {
+    Some(l) => l
+    None => {
+      let l = BoardLane::{ busy: false, again: false }
+      self.board_lanes.set(address, l)
+      l
+    }
+  }
+  if lane.busy {
+    lane.again = true
+    return
+  }
+  lane.busy = true
+  let over = fn() -> Unit { self.board_carried(address, lane) }
+  let dropped = fn() -> Unit { self.board_carry_dropped(address, lane) }
+  let sent = self.station_get_k(address, "/board/drafts", "board-drafts", fn(got : StationGot) -> Unit {
+    if !self.board_lane_stands(address, lane) { return }
     match got {
-      StationGot::NotAnswered(_) => self.board_mark(ws, true, id, true)
+      StationGot::NotAnswered(_) => {
+        self.board_mark(ws, id, owed=true)
+        over()
+      }
       StationGot::Answered(status, said) =>
       if status < 200 || status >= 300 {
         // (one from before keeps none: owed nothing)
         let before = stars_from_before(status, said)
-        if before {
-          self.board_mark(ws, false, id, true)
-        }
-        self.board_mark(ws, true, id, !before)
+        self.board_mark(ws, id, owed=!before, met?=if before { Some(true) } else { None })
+        over()
       } else {
-        self.board_mark(ws, false, id, true)
         let there = board_drafts_of(base_codec::json_get(said, "drafts"))
         self.board_files(ws, id, base_codec::json_get(said, "files"))
         if self.board_take(ws, there, sub) {
@@ -539,14 +547,50 @@ fn ClientCore::board_carry(self : ClientCore, address : String) -> Unit {
         }
         let bring = board_lacking(self.board_held(ws).drafts, there, sub)
         if bring.length() == 0 {
-          self.board_mark(ws, true, id, false)
+          self.board_mark(ws, id, owed=false, met=true)
           self.board_put_up(ws, address)
+          over()
           return
         }
-        self.carry_board_put_turns(ws, id, sub, address, board_draft_turns(bring), 0)
+        self.board_mark(ws, id, met=true)
+        self.carry_board_put_turns(ws, id, sub, address, lane, board_draft_turns(bring), 0)
       }
     }
-  })
+  }, on_drop=dropped)
+  if !sent { dropped() }
+}
+
+/// A station's carry of drafts: whether one is out, and whether another was asked since it began.
+struct BoardLane {
+  mut busy : Bool
+  mut again : Bool
+}
+
+/// Whether `lane` is still station `address`'s: no stream of its opened anew, nor the account went, meanwhile.
+fn ClientCore::board_lane_stands(self : ClientCore, address : String, lane : BoardLane) -> Bool {
+  self.board_lanes.get(address) is Some(now) && physical_equal(now, lane)
+}
+
+/// The carry out on `lane` over, however it ended: the one asked meanwhile begun.
+fn ClientCore::board_carried(self : ClientCore, address : String, lane : BoardLane) -> Unit {
+  lane.busy = false
+  if lane.again && self.board_lane_stands(address, lane) {
+    lane.again = false
+    if self.stars_reached(address) {
+      self.board_carry(address)
+    } else {
+      self.board_mark(choose_scope_of(address), present::choose_station_id(address), owed=true)
+    }
+  }
+}
+
+/// The carry out on `lane` let go of with no answer (its link or its workspace's authorization went): the station is
+/// owed it, as a stream come back resumed carries only what is owed.
+fn ClientCore::board_carry_dropped(self : ClientCore, address : String, lane : BoardLane) -> Unit {
+  if self.board_lane_stands(address, lane) {
+    self.board_mark(choose_scope_of(address), present::choose_station_id(address), owed=true)
+  }
+  self.board_carried(address, lane)
 }
 
 /// `board-drafts.ts` `draftTurns`: split drafts into PUT /board/drafts batches of at most `most` records and `bytes` UTF-8 bytes.
@@ -582,30 +626,37 @@ fn ClientCore::carry_board_put_turns(
   id : String,
   sub : String,
   address : String,
+  lane : BoardLane,
   chunks : Array[Array[views::BoardDraftRecord]],
   idx : Int,
 ) -> Unit {
   if idx >= chunks.length() {
-    self.board_mark(ws, true, id, false)
+    self.board_mark(ws, id, owed=false)
     self.board_put_up(ws, address)
+    self.board_carried(address, lane)
     return
+  }
+  let failed = fn() -> Unit {
+    self.board_mark(ws, id, owed=true)
+    self.board_carried(address, lane)
   }
   let body = base_codec::json_obj([("drafts", board_drafts_json(chunks[idx]))])
   let sent = self.station_send_k(address, "PUT", "/board/drafts", body, "board-drafts-put", fn(put : StationGot) -> Unit {
+    if !self.board_lane_stands(address, lane) { return }
     match put {
       StationGot::Answered(s2, back) =>
       if s2 >= 200 && s2 < 300 {
         let _ = self.board_take(ws, board_drafts_of(base_codec::json_get(back, "drafts")), sub)
         self.board_files(ws, id, base_codec::json_get(back, "files"))
-        self.carry_board_put_turns(ws, id, sub, address, chunks, idx + 1)
+        self.carry_board_put_turns(ws, id, sub, address, lane, chunks, idx + 1)
       } else {
-        self.board_mark(ws, true, id, true)
+        failed()
       }
-      StationGot::NotAnswered(_) => self.board_mark(ws, true, id, true)
+      StationGot::NotAnswered(_) => failed()
     }
-  })
+  }, on_drop=fn() -> Unit { self.board_carry_dropped(address, lane) })
   if !sent {
-    self.board_mark(ws, true, id, true)
+    failed()
   }
 }
 
@@ -664,7 +715,7 @@ fn ClientCore::board_put_file(self : ClientCore, ws : String, address : String, 
   }
   let failed = fn() -> Unit {
     self.board_going.remove(f.id)
-    self.board_mark(ws, true, station, true)
+    self.board_mark(ws, station, owed=true)
   }
   let tr = match self.station_transport_of(address) {
     Some(tr) => tr
@@ -716,7 +767,7 @@ fn ClientCore::board_carry_all(self : ClientCore, ws : String, besides : Option[
       continue
     }
     if !self.stars_reached(address) {
-      self.board_mark(ws, true, id, true)
+      self.board_mark(ws, id, owed=true)
       continue
     }
     self.board_carry(address)

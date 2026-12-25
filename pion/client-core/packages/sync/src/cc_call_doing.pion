@@ -1,11 +1,11 @@
 // The `doing` topic's one way in and one way out for every call, 1:1 with `client/core-ts/src/core.ts` `#call` (one
 // `doing.start` as a call begins, settled as it is answered: ended, or failed and kept `FAILED_SHOWN_MS`) and
 // `core/calls.ts` `counts` (which calls a person does and waits on). What a call is shown as is decided here alone,
-// off `client/core-ts/src/write-classes.json` (`scripts/check-structure.mjs` rule 10 holds the two together):
+// off `pion/client-core/scripts/write-classes.json` (`scripts/check-structure.mjs` rule 10 holds the two together):
 //
 // - `TrackInFlight`: under way from the press till its answer (`begin_call_doing` in `handle_call`, `finish_call` on
 //   every way a call is answered: at once, `reply_later`, the vault's answer, the runtime's `emit_reply`).
-// - `OptimisticFailOnly`: shown at once by its own engine (`cc_puts.pion`, `cc_ws_renames.pion`), so never under way
+// - `OptimisticFailOnly`: shown at once by its own engine (`cc_puts.pion`, `cc_ws_renames.pion`, `cc_tag_writes.pion`), so never under way
 //   here; refused, said failed for a moment (`doing_fail_brief`). One its engine does not take goes as any write.
 // - `Silent`: a read, this device's own, live input, or a quiet or heavy write (`doing_quiet`, `doing_is_heavy`).
 //
@@ -61,12 +61,11 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "account.claimReferral" | "account.removePicture" | "account.setPicture" | "adb.grant" | "adb.pair" |
     "agentEnv.form.save" |
     "agentEnv.set" | "auth.begin" | "auth.cancel" | "auth.complete" | "auth.deleteAccount" |
-    "auth.password" | "automaticDecisions.form.save" | "automaticDecisions.policy" | "automaticDecisions.policy.save" | "automaticDecisions.refresh" |
-    "automaticDecisions.review" | "board.drafts" | "chat.archive" | "chat.classify" | "chat.create" |
+    "auth.password" | "board.drafts" | "chat.archive" | "chat.classify" | "chat.create" |
     "chat.discard" | "chat.forSession" | "chat.hide" | "chat.keep" | "chat.mute" |
     "chat.outsideShare" | "chat.pin" | "chat.regenerateTitle" | "chat.relay" | "chat.rename" |
     "chat.report" | "chat.retry" | "chat.xshare" | "chat.xshareAdd" |
-    "comma.createConnect" | "connect.bindSession" | "connect.create" | "connect.delete" | "connect.drain" |
+    "comma.createConnect" | "connect.bindSession" | "connect.create" | "connect.drain" |
     "connect.flow.config" | "connect.flow.create" | "connect.flow.make" | "connect.flow.pair" | "connect.flow.register" | "connect.flow.verify" |
     "connect.hubDelete" | "connect.hubMoveIn" | "connect.hubMoveOut" | "connect.hubReconnect" | "connect.hubResume" |
     "connect.hubUpsert" | "connect.hubVerify" | "connect.move" | "connect.putSlackApp" | "connect.reconnect" |
@@ -78,55 +77,58 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "drive.stage" | "drive.transfer" | "drive.transfer.cancel" | "drive.transfer.retry" | "drive.zip" |
     "elevation.set" | "feishu.cancelRegistration" | "feishu.createConnect" | "feishu.putSecret" | "feishu.register" |
     "feishu.verify" | "gitIdentity.clearMine" | "gitIdentity.delete" | "gitIdentity.retry" | "gitIdentity.set" |
-    "gitIdentity.setMine" | "group.createConnect" | "invitation.accept" | "invitation.decline" | "job.stop" |
+    "gitIdentity.setMine" | "group.createConnect" | "invitation.accept" | "invitation.decline" | "job.pause" | "job.resume" | "job.stop" | "job.trigger" |
     "lock.addStation" | "lock.adoptNewRoot" | "lock.confirmSigner" | "lock.disable" | "lock.handOver" |
-    "lock.joinStation" | "lock.open" | "lock.readyNewcomer" | "lock.removeDevice" | "lock.renew" |
-    "lock.restartOwn" | "lock.switchToMonoid" | "lockPrompt.approvePending" | "login.browser" | "login.code" | "login.new" |
+    "lock.joinStation" | "lock.open" | "lock.readyNewcomer" | "lock.removeDevice" | "lock.removeStation" | "lock.renew" |
+    "lock.restartOwn" | "lock.returnToLinear" | "lock.switchToMonoid" | "lockPrompt.approvePending" | "login.browser" | "login.code" | "login.new" |
     "loginSession.revoke" | "machineLogin.again" | "machineLogin.answer" | "machineLogin.browser" | "machineLogin.cancel" |
-    "machineLogin.code" | "machineSessions.continue" | "mcpServers.reload" | "mcpServers.save" | "memory.create" |
-    "memory.delete" | "memory.put" | "move.back" | "move.start" | "move.stop" |
+    "machineLogin.code" | "local.give" | "machineSessions.continue" | "mcpServers.reload" | "memory.create" |
+    "memory.put" | "move.back" | "move.start" | "move.pause" | "move.resume" | "move.stop" |
     "password.approve" | "password.connect" | "password.deny" | "password.disconnect" | "password.saveFromVault" |
     "password.setEnabled" | "password.setSettings" | "password.sync" | "password.unlock" | "permissions.request" |
     "pick.borrow" | "pick.repick" | "pick.save" | "plugin.approveInstall" | "plugin.clearQuarantine" |
-    "plugin.rejectInstall" | "plugin.resignHead" | "plugin.setEnabled" | "plugin.uninstall" | "preset.add" |
+    "plugin.rejectInstall" | "plugin.resignHead" | "plugin.setEnabled" | "plugin.stt.device.end" | "plugin.stt.device.start" | "plugin.stt.end" | "plugin.stt.start" | "plugin.uninstall" | "preset.add" |
     "preset.clone" | "preset.cloneDrop" | "preset.copy" | "preset.delete" | "preset.put" |
-    "preset.setProject" | "process.end" | "profile.add" | "profile.cancelLogin" | "profile.check" |
-    "profile.delete" | "profile.flow.submit" | "profile.fusion" | "profile.login" | "profile.loginBrowser" |
+    "preset.setProject" | "process.end" | "profile.add" | "profile.cancelLogin" | "profile.check" | "projects.organizeApply" |
+    "folder.create" | "folder.update" | "folder.delete" | "folder.reorder" | "folders.decideOrganize" | "folders.organizeApply" | "folders.organizeUndo" |
+    "profile.flow.submit" | "profile.codexToken" | "profile.fusion" | "profile.login" | "profile.loginBrowser" |
     "profile.loginCode" | "profile.loginToken" | "profile.move" | "profile.newClaudeToken" | "profile.quota" |
-    "profile.resetQuota" | "profile.setPriorities" | "profile.useMachineLogin" | "profiles.reorder" | "progress.set" |
-    "inbox.dismiss" | "inbox.snooze" |
-    "rig.add" | "rig.decide" | "rig.revoke" | "rig.setMode" | "rig.setOpen" |
-    "rig.vouch" | "screen.back" | "screen.biometrics" | "screen.chrome" | "screen.close" |
+    "profile.resetQuota" | "profile.retryLimit" | "profile.setPriorities" | "profile.useMachineLogin" | "profiles.reorder" | "progress.set" | "replySuggest.set" |
+    "inbox.clearRead" | "inbox.dismiss" | "inbox.keep" | "inbox.snooze" | "wsRecords.batch" |
+    "rig.add" | "rig.checkUpdates" | "rig.decide" | "rig.revoke" | "rig.setAutoUpdate" | "rig.setDht" | "rig.setMode" | "rig.setOffline" | "rig.setOpen" | "rig.update" |
+    "rig.vouch" | "scheduling.setPolicy" | "scheduling.setStation" | "screen.back" | "screen.biometrics" | "screen.chrome" | "screen.close" |
     "screen.endView" | "screen.endViews" | "screen.forward" | "screen.install" | "screen.location" |
     "screen.openBrowser" | "screen.openUrl" | "screen.push" | "screen.recordStart" | "screen.recordStop" |
     "screen.relaunch" | "screen.reload" | "screen.setSetting" | "screen.sleep" | "screen.statusBar" |
     "screen.uninstall" | "screen.watchOnly" | "screenService.set" | "session.cancelRetry" | "session.clear" |
-    "session.compact" | "session.delete" | "session.evict" | "session.new" | "session.reassign" |
-    "session.retry" | "session.settings" | "session.stop" | "signin.deny" | "signin.self" |
-    "slack.addConfigToken" | "slack.dropApp" | "slack.installed" | "slack.makeApp" | "slack.removeConfigToken" |
-    "slack.tokens.verify" | "slack.verify" | "software.check" | "software.uninstall" | "software.update" |
-    "software.updateAll" | "software.wait" | "station.dismissInterrupted" | "station.join" | "station.restart" |
-    "station.resumeInterrupted" | "station.switchToMonoid" | "tag.delete" | "tag.rename" | "telegram.cancelPairing" |
-    "telegram.createConnect" | "telegram.pair" | "telegram.setToken" | "telegram.unbind" | "telegram.verify" | "terminal.end" |
+    "session.compact" | "session.delete" | "session.evict" | "session.handoff" | "session.handoffBatch" | "session.new" | "session.reassign" |
+    "session.retry" | "session.settings" | "session.stop" | "session.unlockAuto" | "signin.deny" | "signin.self" |
+    "slack.addConfigToken" | "slack.installed" | "slack.makeApp" | "slack.removeConfigToken" |
+    "slack.tokens.verify" | "slack.verify" | "software.cancel" | "software.check" | "software.uninstall" | "software.update" |
+    "software.updateAll" | "software.wait" | "station.decideEnroll" | "station.dismissInterrupted" | "station.join" | "station.pair" | "station.pairConfirm" | "station.restart" |
+    "station.resumeInterrupted" | "station.switchToMonoid" | "telegram.cancelPairing" |
+    "telegram.createConnect" | "telegram.pair" | "telegram.setToken" | "telegram.verify" | "terminal.end" |
     "tools.setAccess" | "vault.acceptTofu" | "vault.addDevice" | "vault.addMember" | "vault.approve" |
     "vault.ask" | "vault.cancelJoin" | "vault.confirmRecovery" | "vault.create" | "vault.delete" |
-    "vault.deleteItem" | "vault.deny" | "vault.migrate" | "vault.oauthBegin" | "vault.oauthComplete" |
-    "vault.putItem" | "vault.recover" | "vault.rejectTofu" | "vault.removeMember" | "vault.requestJoin" |
+    "vault.amendGrant" | "vault.deleteItem" | "vault.deny" | "vault.migrate" | "vault.oauthBegin" | "vault.oauthComplete" |
+    "vault.putItem" | "vault.recover" | "vault.rejectTofu" | "vault.removeMember" | "vault.requestJoin" | "vault.reset" | "vault.revertReset" | "vault.revokeGrant" |
     "vault.setLasts" | "vault.setMembers" | "vault.setup" | "weixin.cancelRegistration" | "weixin.createConnect" |
-    "weixin.register" | "weixin.verify" | "workspace.addMembers" | "workspace.addServerless" | "workspace.connectL4es" |
-    "workspace.create" | "workspace.createProvisionKey" | "workspace.delete" | "workspace.deleteL4es" | "workspace.deleteServerless" |
-    "workspace.enroll" | "workspace.feedbackReply" | "workspace.finishL4es" | "workspace.invite" | "workspace.removeAdded" |
-    "workspace.removeMember" | "workspace.removeStation" | "workspace.renameStation" | "workspace.revokeInvitation" | "workspace.setRelays" |
+    "weixin.register" | "weixin.verify" | "workspace.addMembers" | "workspace.addServerless" | "workspace.connectGarden" | "workspace.connectL4es" |
+    "workspace.create" | "org.createProvisionKey" | "workspace.createProvisionKey" | "workspace.delete" | "workspace.deleteGarden" | "workspace.deleteL4es" | "workspace.deleteServerless" |
+    "workspace.enroll" | "workspace.feedbackReply" | "workspace.finishGarden" | "workspace.finishL4es" | "workspace.invite" | "workspace.removeAdded" |
+    "workspace.removeMember" | "workspace.removeStation" | "workspace.renameStation" | "workspace.revokeInvitation" | "workspace.revokeOperatorProvision" | "workspace.revokeProvisionKey" | "workspace.setRelays" |
     "workspace.setRole" | "workspace.setWay" | "workspaceSettings.set" => Some(CallDoingPolicy::TrackInFlight)
-    "archiving.save" | "autoChats.save" | "automaticDecisions.save" | "connect.put" | "context.setAfresh" |
-    "diagnostics.setLogs" | "drive.setRoots" | "network.setCongestion" | "profile.addModel" | "profile.put" |
+    "archiving.save" | "autoChats.save" | "connect.put" | "context.setAfresh" |
+    "diagnostics.setLogs" | "drive.setRoots" | "network.setCongestion" | "network.setDht" | "profile.addModel" | "profile.delete" | "profile.put" |
     "profile.share" | "runtime.setEnabled" | "search.setPersonal" | "skill.share" | "slack.identity" |
-    "software.auto" | "software.channel" | "workspace.rename" | "project.merge" | "project.rename" | "project.updateInfo" => Some(CallDoingPolicy::OptimisticFailOnly)
+    "software.auto" | "software.channel" | "workspace.rename" | "project.delete" | "project.merge" | "project.rename" | "project.updateInfo" |
+    "connect.delete" | "slack.dropApp" | "memory.delete" | "telegram.unbind" | "mcpServers.save" | "tag.delete" | "tag.rename" => Some(CallDoingPolicy::OptimisticFailOnly)
     "adb.decide" | "adb.personalConfirm" | "adb.personalJoin" | "adb.personalOpen" | "adb.personalRemove" |
     "adb.personalRestart" | "adb.revoke" | "chat.send" | "connect.flow.go" | "connect.hubAdmin" |
     "lock.pair" | "lock.toggle" | "lockPrompt.deny" | "login.drop" | "newChat.create" |
+    "auth.identityToken" | "linkRoom.ask" |
     "newChat.place" | "password.lock" | "password.signinFill" | "proposal.resolve" | "session.warm" |
-    "signin.fill" | "station.upload" | "vault.open" | "widget.setState" => Some(CallDoingPolicy::Silent)
+    "signin.fill" | "station.pairEnd" | "station.upload" | "vault.open" | "widget.setState" => Some(CallDoingPolicy::Silent)
     _ => None
   }
 }
@@ -135,7 +137,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
 /// (`calls.ts` `counts`): a read or this device's own whose answer is asked far.
 fn call_doing_asked(name : String, params : base_codec::Json) -> Bool {
   match name {
-    "station.measure" | "chat.latest" | "machineLogin.open" | "notify.set" | "auth.signOut" => true
+    "station.measure" | "chat.latest" | "machineLogin.open" | "notify.set" | "auth.signOut" | "projects.organizePlan" | "folders.organizePlan" => true
     "client.wake" => j_bool(params, "retry")
     _ => false
   }
@@ -144,6 +146,7 @@ fn call_doing_asked(name : String, params : base_codec::Json) -> Bool {
 /// How call `name` is shown on `doing` (`calls.ts` `counts`). An account's models set (`profile.put` of `models`) is
 /// no `put` (`cc_profile_models.pion`): under way as any write.
 pub fn call_doing_policy(name : String, params : base_codec::Json) -> CallDoingPolicy {
+  if name == "session.delete" && !j_bool(params, "cascade") { return CallDoingPolicy::OptimisticFailOnly }
   if is_profile_models_call(name, params) {
     return CallDoingPolicy::TrackInFlight
   }
@@ -173,13 +176,15 @@ fn doing_ends_quietly(code : String) -> Bool {
 pub fn ClientCore::begin_call_doing(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Unit {
   match call_doing_policy(name, params) {
     CallDoingPolicy::TrackInFlight => self.doing_track(id, name, params)
-    _ => ()
+    CallDoingPolicy::OptimisticFailOnly => self.asked_calls.set(id, true)
+    CallDoingPolicy::Silent => if call_asked_unshown(name) { self.asked_calls.set(id, true) }
   }
 }
 
 /// Non-sensitive locator keys kept on the `doing` topic for UI matching (`core_doing` / `core_failed`).
 /// Credentials, recovery phrases (`words`), tokens, secrets, and free-text fields are excluded by default;
-/// `option` and `title` are allowed only for the specific calls whose UI matches or displays them.
+/// `option` and `title` are allowed only for the specific calls whose UI matches or displays them, as are a restore's
+/// copy (`origin`, `gen`) and the process an end is of (`pid`, a number said as its words).
 fn is_doing_public_param(call : String, k : String) -> Bool {
   match k {
     "account" | "appId" | "ask" | "base" | "box" | "connect" | "device" | "email" | "form" | "grant" |
@@ -189,6 +194,9 @@ fn is_doing_public_param(call : String, k : String) -> Bool {
     "way" | "workspace" => true
     "option" => call == "decision.answer"
     "title" => call == "chat.rename"
+    "origin" | "gen" => call == "copies.restore"
+    "pid" => call == "process.end"
+    "asleep" => call == "client.wake"
     _ => false
   }
 }
@@ -246,6 +254,8 @@ fn ClientCore::finish_call(self : ClientCore, ev : protocol::CoreEvent, coalesce
   // A shared ask settled its own row. Its id may already name a different call.
   if coalesced { return }
   self.finish_call_doing(ev)
+  // (a run shown under way at once settled by its answer: cc_puts_begun.pion)
+  self.begun_answered(ev)
   // (a move of one chat its station took: that chat shut from now, cc_moving_gate.pion)
   self.move_start_answered(ev)
 }
@@ -258,11 +268,17 @@ pub fn ClientCore::finish_call_doing(self : ClientCore, ev : protocol::CoreEvent
     protocol::CoreEvent::Err(id, e) | protocol::CoreEvent::CodedErr(id, e, _, _) => (id, Some(e))
     _ => return
   }
+  let asked = self.asked_calls.contains(id)
+  if asked { self.asked_calls.remove(id) }
   let c = match self.doing_calls.get(id) {
     Some(c) => c
-    None => return
+    None => {
+      if asked { self.inbox_carry_resume() }
+      return
+    }
   }
   self.doing_calls.remove(id)
+  self.inbox_carry_resume()
   if c.epoch != self.account_epoch {
     return
   }
@@ -301,9 +317,14 @@ fn ClientCore::doing_fail_brief(self : ClientCore, name : String, params : base_
 /// Call `id` stopped (`call_cancel`): its row let go of at once; one waiting on an ask on its way answered
 /// `cancelled` and taken off it alone (true then).
 fn ClientCore::cancel_call_doing(self : ClientCore, id : Int64) -> Bool {
+  if self.asked_calls.contains(id) {
+    self.asked_calls.remove(id)
+    self.inbox_carry_resume()
+  }
   match self.doing_calls.get(id) {
     Some(c) => {
       self.doing_calls.remove(id)
+      self.inbox_carry_resume()
       if c.epoch == self.account_epoch {
         self.doing.end(c.entry)
         self.push_topic_changes("doing")
@@ -317,6 +338,7 @@ fn ClientCore::cancel_call_doing(self : ClientCore, id : Int64) -> Bool {
 /// The account let go of: no row of its calls, and no ask on its way, kept (its timers end by its epoch).
 fn ClientCore::call_doing_let_go(self : ClientCore) -> Unit {
   self.doing_calls.clear()
+  self.asked_calls.clear()
   self.coalesced_asks.clear()
   self.coalesced_calls.clear()
 }
@@ -457,6 +479,8 @@ fn ClientCore::coalesce_settle(self : ClientCore, key : String, run : CoalescedA
       Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e), coalesced=true)
     }
   }
+  // (its calls left `doing_calls` as they joined it: what gave way to it goes on now)
+  self.inbox_carry_resume()
 }
 
 // Only an id waiting on multiple asks needs the original map's key order to break the tie.
@@ -500,6 +524,7 @@ fn ClientCore::coalesce_cancel(self : ClientCore, id : Int64) -> Bool {
       _ => ()
     }
   }
+  self.inbox_carry_resume()
   self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "cancelled", message: i18n::tr(self.lang, "core-misc.call.cancelled") }), coalesced=true)
   true
 }

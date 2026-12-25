@@ -14,8 +14,10 @@ import "sql_db"
 import "station_replica"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
-test "parity(cloud-archive): P1-1 mid-eviction same-anchor ask deferred while unrelated anchor answered immediately, touched_at aborts stale evict, and recover single-flight" {
+test "parity(cloud-archive): P1-1 mid-eviction same-anchor ask deferred while unrelated anchor answered immediately, touched_at aborts stale evict, and recover single-flight" (w : World) {
+  host_shim::set_world(w)
   let rig = CaRig::new()
   let (tr_x, _, _) = rig.add_archived("sX", 1L, 1000L, "rt-x")
   let _ = rig.add_archived("sY", 2L, 1000L, "rt-y")
@@ -73,7 +75,7 @@ test "parity(cloud-archive): P1-1 mid-eviction same-anchor ask deferred while un
     targets: ["r2"],
     evicted_threads: [],
     evicted_sessions: [],
-    max_touched_at: -1L,
+    max_touched_at: -1L, transcripts: [], receipt: None,
   }
   debug_assert(match station_store::cloud_evict(rig.db, stale_plan, rig.now_ref[0]) { Ok(v) => !v; Err(_) => false }, "stale max_touched_at aborts cloud_evict")
 
@@ -85,7 +87,8 @@ test "parity(cloud-archive): P1-1 mid-eviction same-anchor ask deferred while un
   ca_cleanup(rig.root)
 }
 
-test "parity(cloud-archive): CancelToken aborts upkeep immediately, on_evicted notifies changes, and real transcript discovery and a streamed multipart upload" {
+test "parity(cloud-archive): CancelToken aborts upkeep immediately, on_evicted notifies changes, and real transcript discovery and a streamed multipart upload" (w : World) {
+  host_shim::set_world(w)
   let rig = CaRig::new()
   let ws_dir = rig.root + "/sessions/thread/s-codex/workspace"
   debug_assert(station_sys::mkdir_p(ws_dir + "/uploads"), "mkdir uploads")
@@ -122,7 +125,8 @@ test "parity(cloud-archive): CancelToken aborts upkeep immediately, on_evicted n
   // Use REAL production `locate_sources_with_hints` (no stub) to locate Codex rollout transcript.
   let stop = host_runtime::CancelToken::new()
   let evicted_threads : Array[Int64] = []
-  let cloud = CloudArchive::new(CloudArchiveConfig::{
+  let cloud = ca_archive(CloudArchiveConfig::{
+    joined: fn() { None }, disk: fn() { None }, changed: fn() { }, home_again_most: 16,
     data: rig.root,
     origin: CA_ORIGIN,
     home: fn() -> Option[String] { Some("ws") },
@@ -130,6 +134,7 @@ test "parity(cloud-archive): CancelToken aborts upkeep immediately, on_evicted n
     backup: fn() -> station_replica::NormalizedBackupConfig { ca_backup_cfg(true, true, 15, "kept") },
     now: fn() -> Int64 { rig.now_ref[0] },
     send: rig.bucket.send("kept"),
+    abort_send: None,
     pace: fn() -> Option[station_replica::S3Pace] { None },
     config_held: fn(f : () -> Result[Bool, String]) -> Result[Bool, String] { f() },
     restoring: fn(_ : String) -> Bool { false },
@@ -144,7 +149,13 @@ test "parity(cloud-archive): CancelToken aborts upkeep immediately, on_evicted n
     log_warn: fn(_ : String) -> Unit {},
     check_most: CLOUD_CHECK_MOST,
     seal_most: CLOUD_SEAL_MOST,
+    seal_wait_ms: CLOUD_SEAL_WAIT_MS,
+    seal_step_ms: CLOUD_SEAL_STEP_MS,
     evict_most: CLOUD_EVICT_MOST,
+    evict_every_ms: CLOUD_EVICT_EVERY_MS,
+    disk_low: fn() -> Bool { false },
+    disk_low_evict_most: CLOUD_DISK_LOW_EVICT_MOST,
+    disk_low_evict_every_ms: CLOUD_DISK_LOW_EVICT_EVERY_MS,
   })
   rig.now_ref[0] = 1000L + 16L * CLOUD_DAY_MS
   let r = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
@@ -172,7 +183,8 @@ test "parity(cloud-archive): CancelToken aborts upkeep immediately, on_evicted n
   ca_cleanup(rig.root)
 }
 
-test "parity(cloud-archive): a truncated, corrupt, or changed chat is refused with no rows written" {
+test "parity(cloud-archive): a truncated, corrupt, or changed chat is refused with no rows written" (w : World) {
+  host_shim::set_world(w)
   let rig = CaRig::new()
   let (tr, _, _) = rig.add_archived("s1", 1L, 1000L, "rt-x1")
   let cloud = rig.cloud()

@@ -11,6 +11,7 @@ extern "C" fn upkeep_rm_rf_one_fs(trusted_root : Ptr, path : Ptr, wake : Int, ti
 extern "C" fn upkeep_rm_rf_one_fs_checked(trusted_root : Ptr, path : Ptr, require_dev : Int64, wake : Int, timeout_ms : Int) -> Int
 extern "C" fn upkeep_workspace_manifest(path : Ptr, length : Ptr, wake : Int, timeout_ms : Int) -> Ptr
 extern "C" fn upkeep_compare_trees(src : Ptr, dst : Ptr, wake : Int, timeout_ms : Int) -> Int
+extern "C" fn upkeep_ascii_folded_contains(hay : Ptr, hay_len : Int64, needle : Ptr, needle_len : Int64) -> Int
 
 fn file_size(path : String) -> Int64 { upkeep_file_size(path.as_cstr()) }
 
@@ -126,18 +127,31 @@ fn within(path : String, root : String) -> Bool {
 // Resolve the deepest existing ancestor too: a missing .git can still sit
 // below a symlink into a local room. Unreadable ancestors retain the record.
 fn resolved_parent(path : String) -> Option[String] {
+  resolved_parent_with(path, fn(p : String) -> Int { stat(p).kind }, real)
+}
+
+fn resolved_parent_with(path : String, stat_kind : (String) -> Int, real_fn : (String) -> Option[String]) -> Option[String] {
   if !safe_absolute(path) { return None }
-  let parts = path.split("/")
-  let mut current = ""
+  let win = is_win_absolute(path)
+  let norm = slashed_on(path, win)
+  let root = if win { norm.slice(0, 3) } else { "" }
+  let mut current = root
   let mut missing = false
-  for part in parts {
+  if win {
+    match stat_kind(root) {
+      0 => missing = true
+      -1 => return None
+      _ => current = real_fn(root)?
+    }
+  }
+  for part in norm.slice(root.length(), norm.length()).split("/") {
     if part == "" { continue }
-    current = current + "/" + part
+    current = if win && current.ends_with("/") { current + part } else { current + "/" + part }
     if !missing {
-      match stat(current).kind {
+      match stat_kind(current) {
         0 => missing = true
         -1 => return None
-        _ => current = real(current)?
+        _ => current = real_fn(current)?
       }
     }
   }
@@ -185,6 +199,17 @@ pub fn remove_tree_under_root(root : String,path : String) -> Result[Unit,String
   } else {
     Err("failed to remove " + path)
   }
+}
+
+/// As `remove_tree_under_root`, let go part way once `t` is cancelled: what is left is the next round's.
+fn remove_tree_under_root_until(t : host_runtime::CancelToken, root : String, path : String) -> Result[Unit, String] {
+  if !safe_absolute(root) || !safe_absolute(path) || path == "/" || is_win_drive_root(path) || path == root || !within(path, root) {
+    return Err("refusing to remove invalid path")
+  }
+  let rc = host_runtime::with_wake(t, fn(wake : Int) -> Int { upkeep_rm_rf_one_fs(root.as_cstr(), path.as_cstr(), wake, 60000) })
+  let _ = root.length()
+  let _ = path.length()
+  if rc == 0 { Ok(()) } else { Err("failed to remove " + path) }
 }
 
 fn remove_tree_under_root_cancellable(w : World,t : host_runtime::CancelToken,root : String,path : String,timeout_ms : Int) -> Result[Unit,String] {

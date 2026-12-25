@@ -47,30 +47,29 @@ fn expiry_worker(db : sql_db::Db, dir : String, id : String, cfg : base_codec::J
   key
 }
 
-// A test block has no World. The entry-point check runs these cases with a
-// World as well, through expire_archived_workspaces on the sessions actor.
-fn expiry_pass_cases(world : Option[World], paged : Bool) -> Unit {
-  let dir = lw_temp_dir("cmft-pass")
+// The fixture needs a World even when the sweep uses the injected expiry settings.
+fn expiry_pass_cases(w : World, actor_world : Option[World], paged : Bool) -> Unit {
+  let dir = lw_temp_dir(w, "cmft-pass")
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   debug_assert(station_store::init_schema(db).is_ok() && cmft_ensure_tables(db).is_ok(), "new station")
   debug_assert(db.exec(station_store::CLOUD_ARCHIVE_DDL).is_ok(), "receipts")
   let config = "{\"archivedWorkspaceDays\":0,\"connects\":[{\"kind\":\"comma\",\"id\":\"visible\"},{\"kind\":\"comma\",\"id\":\"hidden\",\"defaultVisibility\":\"hide\"}]}"
-  debug_assert(station_sys::write_file_atomic(dir + "/config.json", config.to_bytes()), "settings")
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", config.to_bytes(), 420, false), "settings")
   let cfg = match base_codec::json_parse(config) { Ok(v) => v; Err(_) => panic("expiry config") }
-  let days = archived_workspace_days_from_cfg(cfg)
-  debug_assert(days == 0.0, "ordinary expiry disabled")
+  debug_assert(archive_policy_age(dir) == Some(0L), "ordinary expiry disabled")
   let owner = wt_test_owner(dir)
   let jobs = abp_jobs(dir)
   let cursor = ExpireArchivedCursor::new()
   let pool = WaitPool::new(1, 8)
   let sweep = fn(now : Int64, expected : String, id : String) -> Unit {
-    match world {
+    match actor_world {
       Some(w) => {
         debug_assert(expire_archived_workspaces(w, db, jobs, owner, dir, now, cursor, pool).is_none(), "workspace expiry off")
       }
       None => {
         debug_assert(expire_archived_step(None, db, jobs, owner, now, cursor, pool,
-          fn() -> Double { days }).is_none(), "workspace expiry off")
+          fn() -> Option[Int64] { Some(0L) }).is_none(), "workspace expiry off")
       }
     }
     if expected != "" {
@@ -144,7 +143,7 @@ fn expiry_pass_cases(world : Option[World], paged : Bool) -> Unit {
   lw_rm(dir)
 }
 
-test "CMFT maintenance keeps shown and touched workers and passes a full busy page with workspace expiry off" {
-  expiry_pass_cases(None, false)
-  expiry_pass_cases(None, true)
+test "CMFT maintenance keeps shown and touched workers and passes a full busy page with workspace expiry off" (w : World) {
+  expiry_pass_cases(w, None, false)
+  expiry_pass_cases(w, None, true)
 }

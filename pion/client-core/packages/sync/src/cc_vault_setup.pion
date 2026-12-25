@@ -140,6 +140,10 @@ fn ClientCore::vault_their_recovery(self : ClientCore, ws : String, lock : vault
 fn ClientCore::vault_setup_k(self : ClientCore, ws : String, params : base_codec::Json, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
   let epoch = self.account_epoch
   let sub = self.membership.effective_sub()
+  if !self.vault_safe(ws) && self.vault_has_untrusted_personal_vault(ws, sub) {
+    k(Err(vault_err("vault_orphaned", i18n::tr(self.lang, "core-misc.vault.orphaned", []))))
+    return
+  }
   // (the workspace's standing and its vaults' generation taken as it is asked: every step only while they stand)
   let ws_cap = self.auth.capture_workspace(ws, track_vault_global=true, track_ws_vault=true, sub=Some(sub))
   let ok = fn() -> Bool { self.vault_ws_cap_ok(ws_cap, epoch) && self.membership.effective_sub() == sub }

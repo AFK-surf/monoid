@@ -7,7 +7,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, write
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
-import { changedKeysFromMemos, Events, type EventsDeps, mergeOverviewPatchJson, OVERVIEW_COUNTS_ONLY_LEGACY_MS, OVERVIEW_VIEWER_BATCH, overviewChangedKeys, overviewComparable, overviewComparableMemo, serializeRawOverview } from "../src/api/events.ts";
+import { changedKeysFromMemos, Events, type EventsDeps, mergeOverviewPatchJson, OVERVIEW_VIEWER_BATCH, overviewChangedKeys, overviewComparable, overviewComparableMemo, overviewProjectedTag, serializeRawOverview } from "../src/api/events.ts";
 import { log } from "../src/ops/log.ts";
 import { KEPT_MS } from "../src/api/event-log.ts";
 import type { StoreChange } from "../src/store/rows.ts";
@@ -70,6 +70,28 @@ function reader(body: AsyncIterable<Buffer>) {
     })());
   more();
   return { got, close: () => it.return?.() };
+}
+/// Each overview a stream was told, whole (`overview`) or as a patch over the one before (`overview-patch`, every stream
+/// takes since OLDEST_CORE 11846): `data` the overview as its client holds it then, `patch` whether it came as one.
+function toldOverviews(got: { id?: string; event?: string; data?: any }[]) {
+  const out: { id?: string; event: string; patch: boolean; data: any }[] = [];
+  let now: any = undefined;
+  for (const e of got) {
+    if (e.event === "overview") now = structuredClone(e.data);
+    else if (e.event === "overview-patch") {
+      now = { ...(now ?? {}), ...(e.data.set ?? {}) };
+      for (const k of e.data.del ?? []) delete now[k];
+      const rows = e.data.profilesPatch?.set ?? [];
+      // (a copy: the snapshot before keeps its own rows)
+      if (rows.length > 0) now.profiles = [...(now.profiles ?? [])];
+      for (const row of rows) {
+        const at = now.profiles.findIndex((p: any) => p?.id === row.id);
+        if (at >= 0) now.profiles[at] = row;
+      }
+    } else continue;
+    out.push({ id: e.id, event: e.event, patch: e.event === "overview-patch", data: now });
+  }
+  return out;
 }
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
@@ -179,7 +201,7 @@ test("handover updates only changed shared rows from an older row version", asyn
   const handed = JSON.parse(readFileSync(file, "utf8"));
   const corrected = { id: "1", ws: "w", lastActiveAt: 10 };
   before.rows["a@x"] = [stable, corrected];
-  for (const rowVersion of [undefined, 2]) {
+  for (const rowVersion of [undefined, 2, 3, 4, 5]) {
     handed.shared.rowVersion = rowVersion;
     writeFileSync(file, JSON.stringify(handed));
     const after = setup(time.clock, { file, previous: previous() }, before);
@@ -187,7 +209,7 @@ test("handover updates only changed shared rows from an older row version", asyn
     await Promise.resolve();
     await after.events.handOver();
     assert.deepEqual(after.reads.filter((op) => op === "sharedOf"), ["sharedOf"]);
-    assert.equal(JSON.parse(readFileSync(file, "utf8")).shared.rowVersion, 1);
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).shared.rowVersion, 6);
     const next = setup(time.clock, { file, previous: previous() }, after);
     const back = await opened(next.events, heard);
     await settle();
@@ -195,6 +217,38 @@ test("handover updates only changed shared rows from an older row version", asyn
     assert.deepEqual(back.got.filter((e) => e.event === "chat-shared").map((e) => e.data), [corrected]);
     assert.ok(!next.reads.includes("sharedOf"), "same version reuses the baseline");
     await back.close();
+  }
+});
+
+test("rows handed over as running are read again once the sessions are taken up, whichever comes first", async () => {
+  const row = (process: string, pending: number) => ({ id: "1", ws: "w", agents: [{ key: "s1", process, pending }] });
+  for (const upFirst of [true, false]) {
+    for (const gone of [true, false]) {
+      const time = testClock();
+      const file = join(mkdtempSync(join(tmpdir(), "events-")), "run", "events.json");
+      const before = setup(time.clock, { file, previous: previous() });
+      before.rows["a@x"] = [row("running", 0), { id: "2", ws: "w", agents: [{ key: "s2", process: "cold", pending: 0 }] }];
+      const lost = await opened(before.events);
+      before.change({ type: "session", key: "s1" });
+      await settle();
+      const heard = lost.got.findLast((e) => e.id)!.id!;
+      await before.events.handOver();
+      await lost.close();
+      let end = () => {};
+      const next = setup(time.clock, { file, previous: previous(new Promise<void>((r) => (end = r))) }, before);
+      // (its process did not live through the hand-over, or it did and nothing of it changed)
+      if (gone) before.rows["a@x"]![0] = row("cold", 2);
+      if (upFirst) next.events.sessionsTakenUp();
+      end();
+      await settle();
+      if (!upFirst) next.events.sessionsTakenUp();
+      const back = await opened(next.events, heard);
+      await settle();
+      assert.equal(back.resumed, true);
+      assert.ok(next.reads.includes("sharedOf"), "read again");
+      assert.deepEqual(back.got.filter((e) => e.event === "chat-shared").map((e) => e.data), gone ? [row("cold", 2)] : []);
+      await back.close();
+    }
   }
 });
 
@@ -433,12 +487,12 @@ test("what a viewer marks is told as written to their streams alone", async () =
   change({ type: "muted", viewer: "a@x", thread: 3, muted: true });
   await settle();
   const told = (got: { event?: string; data?: any }[]) => got.filter((e) => e.event === "pin" || e.event === "dismiss" || e.event === "kept" || e.event === "hidden" || e.event === "muted").map((e) => [e.event, e.data]);
-  assert.deepEqual(told(a.got), [["pin", { session: "s", at: 5 }], ["dismiss", { thread: 3, n: 7 }], ["kept", { thread: 3, kept: false }], ["hidden", { thread: 3, hidden: true }], ["muted", { thread: 3, muted: true }]]);
+  assert.deepEqual(told(a.got), [["pin", { session: "s", at: 5, pinned: true, folder: null }], ["dismiss", { thread: 3, n: 7 }], ["kept", { thread: 3, kept: false }], ["hidden", { thread: 3, hidden: true }], ["muted", { thread: 3, muted: true }]]);
   assert.deepEqual(told(b.got), []);
   // What is written of a chat beside what is said in it, to those who see it.
-  change({ type: "chatMark", thread: 3, session: "s", archive: { suggested: 4 } });
+  change({ type: "chatMark", thread: 3, session: "s", opened: { thread: 4 } });
   await settle();
-  assert.deepEqual(a.got.filter((e) => e.event === "chat-mark").map((e) => e.data), [{ thread: 3, session: "s", archive: { suggested: 4 } }]);
+  assert.deepEqual(a.got.filter((e) => e.event === "chat-mark").map((e) => e.data), [{ thread: 3, session: "s", opened: { thread: 4 } }]);
   await a.close();
   await b.close();
 });
@@ -717,13 +771,13 @@ test("what says a thing whole is kept as it was last told only", async () => {
     if (i % 2 === 1) change({ type: "thread", id: 4, entries: [{ n: i } as any] });
     await settle();
   }
-  assert.equal(other.got.filter((e) => e.event === "overview").length, 5, "one following hears each as it is told");
+  assert.equal(toldOverviews(other.got).length, 5, "one following hears each as it is told");
   const back = reader((await events.open(viewer("a@x"), "zh", false, [], [], heard)).body as AsyncIterable<Buffer>);
   await settle();
   const count = (name: string) => back.got.filter((e) => e.event === name).length;
   // Every thing said in a thread (each adds to it); the session and the overview once, as they were last told.
   assert.deepEqual([count("thread"), count("session"), count("overview")], [3, 1, 1]);
-  assert.deepEqual(back.got.find((e) => e.event === "overview")!.data, { running: 5 });
+  assert.deepEqual(toldOverviews(back.got)[0]!.data, { running: 5 });
   await back.close();
   await other.close();
 });
@@ -810,7 +864,7 @@ test("the sidebar's rows are made from the shared list and what is told: no per-
   change({ type: "dismissed", viewer: "a@x", card: { thread: 4, n: 1 } });
   await settle();
   assert.deepEqual(reads, ["sharedOf", "summary", "sharedOf"], "only the session summary and shared chat list");
-  assert.deepEqual(theirs.got.filter((e) => e.event === "pin").map((e) => e.data), [{ session: "s1", at: 5 }], "what it makes them of, told");
+  assert.deepEqual(theirs.got.filter((e) => e.event === "pin").map((e) => e.data), [{ session: "s1", at: 5, pinned: true, folder: null }], "what it makes them of, told");
   // Nor what changes which rows there are (a chat's sessions, a chat gone): told that, it reads what it needs itself.
   change({ type: "thread", id: 4, entries: [] });
   change({ type: "threadRemoved", id: 5 });
@@ -1160,6 +1214,45 @@ test("a host sample that fails is no rejection, as a stream joins or on the beat
   assert.deepEqual(unhandled, []);
 });
 
+test("spare rates forget a released key even when it restarts before another stream opens", async () => {
+  const { events } = setup(testClock().clock);
+  events.follow({ held: () => ["A", "B"], heldNow: async () => ({}) });
+  events.heldTold("A", { type: "rate", tokensPerSecond: 10 });
+  events.heldTold("B", { type: "rate", tokensPerSecond: 20 });
+  events.heldChanged(["B"]);
+  events.heldChanged(["A", "B"]);
+  const answer = await events.open(viewer("lin@example.com"), "zh", false, [], [], null, true, [], true, [], { rates: true });
+  const stream = reader(answer.body as AsyncIterable<Buffer>);
+  await settle();
+  assert.deepEqual(stream.got.filter(e => e.event === "live").map(e => e.data), [
+    { key: "B", type: "rate", tokensPerSecond: 20 },
+  ]);
+  await stream.close();
+});
+
+test("spare rates recheck visibility and never duplicate rates for open sessions", async () => {
+  const { events } = setup(testClock().clock);
+  let hidden = "B";
+  (events as any).deps.seen = (_viewer: unknown, target: { session?: string }) => target.session !== hidden;
+  events.follow({ held: () => ["A", "B"], heldNow: async () => ({ A: [{ type: "steps", steps: [] }] }) });
+  events.heldTold("B", { type: "rate", tokensPerSecond: 10 });
+  const answer = await events.open(viewer("lin@example.com"), "zh", false, [], [], null, true, [], true, ["A"], { rates: true });
+  const stream = reader(answer.body as AsyncIterable<Buffer>);
+  await settle();
+  events.heldTold("A", { type: "rate", tokensPerSecond: 20 });
+  events.heldTold("B", { type: "rate", tokensPerSecond: 30 });
+  hidden = "A";
+  events.heldTold("A", { type: "clear" });
+  events.heldTold("B", { type: "rate", tokensPerSecond: 40 });
+  await settle();
+  assert.deepEqual(stream.got.filter(e => e.event === "live").map(e => e.data), [
+    { key: "A", type: "steps", steps: [] },
+    { key: "A", type: "rate", tokensPerSecond: 20 },
+    { key: "B", type: "rate", tokensPerSecond: 40 },
+  ]);
+  await stream.close();
+});
+
 test("spare=1 filters live snapshots and heldTold events to open sessions, sets stillfail-spared, and cuts live traffic", async () => {
   const { events } = setup(testClock().clock);
   const keys = ["A", "B", "C", "D", "E"];
@@ -1168,12 +1261,15 @@ test("spare=1 filters live snapshots and heldTold events to open sessions, sets 
     held: () => keys,
     heldNow: async (asked) => {
       heldNowAsked.push([...asked]);
-      return Object.fromEntries(asked.map((key) => [key, [{ type: "timeline", start: 10, entries: [], usage: null }, { type: "steps", steps: [], phase: null }]]));
+      return Object.fromEntries(asked.map((key) => [key, [{ type: "timeline", start: 10, entries: [], usage: null }, { type: "steps", steps: [], phase: null }, { type: "rate", tokensPerSecond: key === "B" ? 12 : 0 }]]));
     },
   });
-  const spareA = await events.open(viewer("a@x"), "zh", false, [], [], null, true, [], true, ["A"]);
-  const spareNone = await events.open(viewer("a@x"), "zh", false, [], [], null, true, [], true, []);
-  const full = await events.open(viewer("a@x"), "zh", false, [], [], null, true, [], true, null);
+  events.heldTold("B", { type: "rate", tokensPerSecond: 12 });
+  const rates = await events.open(viewer("lin@example.com"), "zh", false, [], [], null, true, [], true, [], { rates: true });
+  assert.equal(rates.headers["stillfail-spare-rates"], "1");
+  const spareA = await events.open(viewer("lin@example.com"), "zh", false, [], [], null, true, [], true, ["A"]);
+  const spareNone = await events.open(viewer("lin@example.com"), "zh", false, [], [], null, true, [], true, []);
+  const full = await events.open(viewer("lin@example.com"), "zh", false, [], [], null, true, [], true, null);
   assert.equal(spareA.headers?.["stillfail-spared"], "1");
   assert.equal(spareNone.headers?.["stillfail-spared"], "1");
   assert.equal(full.headers?.["stillfail-spared"], undefined);
@@ -1201,6 +1297,7 @@ test("spare=1 filters live snapshots and heldTold events to open sessions, sets 
     return { got, bytes: () => bytes, close: async () => { await it.return?.(); await loop; } };
   };
 
+  const rRates = rawBytes(rates.body as AsyncIterable<Buffer>);
   const rA = rawBytes(spareA.body as AsyncIterable<Buffer>);
   const rNone = rawBytes(spareNone.body as AsyncIterable<Buffer>);
   const rFull = rawBytes(full.body as AsyncIterable<Buffer>);
@@ -1226,14 +1323,25 @@ test("spare=1 filters live snapshots and heldTold events to open sessions, sets 
   const liveNone = rNone.got.filter((e) => e.event === "live");
   const liveFull = rFull.got.filter((e) => e.event === "live");
 
-  // (a) spare=1&open=A: only A's live events (2 snapshot + 20 timeline = 22), 0 from B..E
+  // (a) spare=1&open=A: only A's live events (3 snapshot + 20 timeline = 23), 0 from B..E
   assert.ok(liveA.every((e) => e.data.key === "A"));
-  assert.equal(liveA.length, 22);
+  assert.equal(liveA.length, 23);
   assert.equal(liveA.filter((e) => e.data.key !== "A").length, 0);
   // (b) spare=1 with no open: 0 live events
   assert.equal(liveNone.length, 0);
-  // (c) without spare: all 5 sessions (5*2 snapshot + 5*20 timeline = 110)
-  assert.equal(liveFull.length, 110);
+  // (c) without spare: all 5 sessions (5*3 snapshot + 5*20 timeline = 115)
+  assert.equal(liveFull.length, 115);
+  events.heldTold("B", { type: "rate", tokensPerSecond: 30 });
+  events.heldTold("B", { type: "clear" });
+  await settle();
+  assert.deepEqual(rRates.got.filter(e => e.event === "live").map(e => e.data), [
+    { type: "rate", tokensPerSecond: 12, key: "B" },
+    { type: "rate", tokensPerSecond: 30, key: "B" },
+    { type: "clear", key: "B" },
+  ]);
+  assert.ok(rRates.bytes() < rFull.bytes() / 10);
+  console.log({ full: rFull.bytes(), rates: rRates.bytes() });
+  await rRates.close();
 
   console.log(`[spare-live stats] full: ${liveFull.length} live events, ${rFull.bytes()} bytes | spare(open=A): ${liveA.length} live events, ${rA.bytes()} bytes | spare(no open): ${liveNone.length} live events, ${rNone.bytes()} bytes`);
 
@@ -1324,7 +1432,7 @@ test("background overview changes coalesce into one trailing push and volatile t
   // First background change fires immediately.
   change({ type: "processes" } as StoreChange);
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, 1);
+  assert.equal(toldOverviews(stream.got).length, 1);
 
   // Burst of background changes within 10 s coalesces into a single trailing overview after the window.
   for (let i = 2; i <= 5; i++) {
@@ -1332,10 +1440,10 @@ test("background overview changes coalesce into one trailing push and volatile t
     events.overviewSoon();
     await settle();
   }
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, 1, "burst held back until window ends");
+  assert.equal(toldOverviews(stream.got).length, 1, "burst held back until window ends");
   await time.adjust(10_000);
   await settle();
-  const afterBurst = stream.got.filter((e) => e.event === "overview");
+  const afterBurst = toldOverviews(stream.got);
   assert.equal(afterBurst.length, 2, "one trailing overview after burst");
   assert.equal(afterBurst[1]!.data.processes[0].pid, 5);
 
@@ -1345,36 +1453,36 @@ test("background overview changes coalesce into one trailing push and volatile t
   state.machine.uptime = 999;
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, 2, "volatile telemetry drift suppressed");
+  assert.equal(toldOverviews(stream.got).length, 2, "volatile telemetry drift suppressed");
 
   // Crossing into and out of the 10 GiB low-disk threshold on a 100 GiB disk emits both ways.
   const GiB = 1024 ** 3;
   state.disk = { freeBytes: 20 * GiB, totalBytes: 100 * GiB };
   events.overviewChanged();
   await settle();
-  const beforeWarn100 = stream.got.filter((e) => e.event === "overview").length;
+  const beforeWarn100 = toldOverviews(stream.got).length;
   state.disk = { freeBytes: 8 * GiB, totalBytes: 100 * GiB };
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, beforeWarn100 + 1, "100 GiB disk entering <= 10 GiB warning emits");
+  assert.equal(toldOverviews(stream.got).length, beforeWarn100 + 1, "100 GiB disk entering <= 10 GiB warning emits");
   state.disk = { freeBytes: 20 * GiB, totalBytes: 100 * GiB };
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, beforeWarn100 + 2, "100 GiB disk leaving warning emits");
+  assert.equal(toldOverviews(stream.got).length, beforeWarn100 + 2, "100 GiB disk leaving warning emits");
 
   // Crossing into and out of the 10% low-disk threshold on a 1000 GiB disk emits both ways.
   state.disk = { freeBytes: 120 * GiB, totalBytes: 1000 * GiB };
   events.overviewChanged();
   await settle();
-  const beforeWarn1000 = stream.got.filter((e) => e.event === "overview").length;
+  const beforeWarn1000 = toldOverviews(stream.got).length;
   state.disk = { freeBytes: 80 * GiB, totalBytes: 1000 * GiB };
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, beforeWarn1000 + 1, "1000 GiB disk entering <= 10% warning emits");
+  assert.equal(toldOverviews(stream.got).length, beforeWarn1000 + 1, "1000 GiB disk entering <= 10% warning emits");
   state.disk = { freeBytes: 120 * GiB, totalBytes: 1000 * GiB };
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, beforeWarn1000 + 2, "1000 GiB disk leaving warning emits");
+  assert.equal(toldOverviews(stream.got).length, beforeWarn1000 + 2, "1000 GiB disk leaving warning emits");
 
   await stream.close();
 });
@@ -1405,7 +1513,7 @@ test("large low-percent disk jitter and routine healthy copies ticks do not trig
 
   events.overviewChanged();
   await settle();
-  let base = stream.got.filter((e) => e.event === "overview").length;
+  let base = toldOverviews(stream.got).length;
   assert.equal(base, 1);
 
   // Small +/-200 MiB fluctuations on a 1858 GiB drive with 94 GiB free (5.1%) stay in the same 1% bucket.
@@ -1415,7 +1523,7 @@ test("large low-percent disk jitter and routine healthy copies ticks do not trig
   state.disk.freeBytes += 200 * MiB;
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, base, "small jitter on large <10% drive suppressed");
+  assert.equal(toldOverviews(stream.got).length, base, "small jitter on large <10% drive suppressed");
 
   // Healthy backup copy progress ticks (`to`, `chats`, `at`) do not trigger pushes.
   state.copies.to = 1001;
@@ -1426,58 +1534,58 @@ test("large low-percent disk jitter and routine healthy copies ticks do not trig
   state.copies.backup.s3[0].at = 1_795_520_030_000;
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, base, "healthy routine copies progress suppressed");
+  assert.equal(toldOverviews(stream.got).length, base, "healthy routine copies progress suppressed");
 
   // When a place was last level is what its row says ("N minutes ago"): told again once it moved on by a step.
   state.copies.keepers[0].at = 1_795_520_000_000 + 11 * 60_000;
   state.copies.backup.s3[0].at = 1_795_520_000_000 + 11 * 60_000;
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, base + 1, "a later backup time is told within ten minutes");
+  assert.equal(toldOverviews(stream.got).length, base + 1, "a later backup time is told within ten minutes");
   base += 1;
 
   // A large drive's free space as a warning says it is never more than 4 GiB off.
   state.disk.freeBytes -= 5 * GiB;
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, base + 1, "5 GiB less on a large low drive emits");
+  assert.equal(toldOverviews(stream.got).length, base + 1, "5 GiB less on a large low drive emits");
   base += 1;
 
   // The first chat on a station changes what is offered on it.
   state.copies.chats = 0;
   events.overviewChanged();
   await settle();
-  base = stream.got.filter((e) => e.event === "overview").length;
+  base = toldOverviews(stream.got).length;
   state.copies.chats = 1;
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, base + 1, "its first chat emits");
+  assert.equal(toldOverviews(stream.got).length, base + 1, "its first chat emits");
   base += 1;
 
   // Crossing into <= 10 GiB still emits.
   state.disk.freeBytes = 8 * GiB;
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, base + 1, "crossing <= 10 GiB emits");
+  assert.equal(toldOverviews(stream.got).length, base + 1, "crossing <= 10 GiB emits");
 
   // A keeper error still emits.
   state.copies.keepers[0].error = "disk full";
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, base + 2, "keeper error emits");
+  assert.equal(toldOverviews(stream.got).length, base + 2, "keeper error emits");
 
   // Clearing the error and falling behind (keeper.to < copies.to) still emits.
   state.copies.keepers[0].error = null;
   state.copies.keepers[0].to = 900;
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, base + 3, "keeper synced->behind emits");
+  assert.equal(toldOverviews(stream.got).length, base + 3, "keeper synced->behind emits");
 
   // `copies.formerly` change still emits.
   state.copies.formerly = ["ws/old"];
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, base + 4, "copies.formerly change emits");
+  assert.equal(toldOverviews(stream.got).length, base + 4, "copies.formerly change emits");
 
   await stream.close();
 });
@@ -1496,7 +1604,7 @@ test("free-disk step hysteresis suppresses boundary oscillation while warning tr
 
   events.overviewChanged();
   await settle();
-  let count = stream.got.filter((e) => e.event === "overview").length;
+  let count = toldOverviews(stream.got).length;
   assert.equal(count, 1);
 
   // Synthetic trace across a 512 MiB step boundary (1 MiB each side every 10 s for one hour): 0 extra overviews.
@@ -1506,49 +1614,49 @@ test("free-disk step hysteresis suppresses boundary oscillation while warning tr
     await time.adjust(10_000);
     await settle();
   }
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, count, "low-step boundary oscillation suppressed");
+  assert.equal(toldOverviews(stream.got).length, count, "low-step boundary oscillation suppressed");
 
   // Moving past the downward hysteresis margin (128 MiB for a 512 MiB step) emits once, then holds against +/-1 MiB jitter.
   state.disk.freeBytes = 8 * GiB - 127 * MiB;
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, count, "within downward margin holds bucket");
+  assert.equal(toldOverviews(stream.got).length, count, "within downward margin holds bucket");
 
   state.disk.freeBytes = 8 * GiB - 128 * MiB;
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, ++count, "past downward margin emits");
+  assert.equal(toldOverviews(stream.got).length, ++count, "past downward margin emits");
 
   for (let i = 0; i < 10; i++) {
     state.disk.freeBytes = 8 * GiB - 128 * MiB + (i % 2 === 0 ? 1 * MiB : -1 * MiB);
     events.overviewChanged();
     await settle();
   }
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, count, "oscillation around new bucket suppressed");
+  assert.equal(toldOverviews(stream.got).length, count, "oscillation around new bucket suppressed");
 
   // Moving back up requires crossing the upward hysteresis margin (+128 MiB past 8 GiB) before emitting.
   state.disk.freeBytes = 8 * GiB + 127 * MiB;
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, count, "within upward margin holds bucket");
+  assert.equal(toldOverviews(stream.got).length, count, "within upward margin holds bucket");
 
   state.disk.freeBytes = 8 * GiB + 128 * MiB;
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, ++count, "past upward margin emits");
+  assert.equal(toldOverviews(stream.got).length, ++count, "past upward margin emits");
 
   for (let i = 0; i < 10; i++) {
     state.disk.freeBytes = 8 * GiB + 128 * MiB + (i % 2 === 0 ? -1 * MiB : 1 * MiB);
     events.overviewChanged();
     await settle();
   }
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, count, "oscillation around upward threshold suppressed");
+  assert.equal(toldOverviews(stream.got).length, count, "oscillation around upward threshold suppressed");
 
   // Large drive pct bucket (1858 GiB total, 4 GiB step, 1 GiB margin) around 92 GiB (pct:23).
   state.disk = { freeBytes: 92 * GiB + 1 * MiB, totalBytes: 1858 * GiB };
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, ++count, "entering pct:23 emits");
+  assert.equal(toldOverviews(stream.got).length, ++count, "entering pct:23 emits");
 
   for (let i = 0; i < 360; i++) {
     state.disk.freeBytes = i % 2 === 0 ? 92 * GiB - 1 * MiB : 92 * GiB + 1 * MiB;
@@ -1556,73 +1664,73 @@ test("free-disk step hysteresis suppresses boundary oscillation while warning tr
     await time.adjust(10_000);
     await settle();
   }
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, count, "pct-step boundary oscillation suppressed");
+  assert.equal(toldOverviews(stream.got).length, count, "pct-step boundary oscillation suppressed");
 
   state.disk.freeBytes = 91 * GiB + 1 * MiB;
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, count, "within pct downward margin holds bucket");
+  assert.equal(toldOverviews(stream.got).length, count, "within pct downward margin holds bucket");
 
   state.disk.freeBytes = 91 * GiB;
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, ++count, "past pct downward margin emits pct:22");
+  assert.equal(toldOverviews(stream.got).length, ++count, "past pct downward margin emits pct:22");
 
   state.disk.freeBytes = 92 * GiB + 1 * GiB - 1 * MiB;
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, count, "within pct upward margin holds bucket");
+  assert.equal(toldOverviews(stream.got).length, count, "within pct upward margin holds bucket");
 
   state.disk.freeBytes = 93 * GiB;
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, ++count, "past pct upward margin emits pct:23");
+  assert.equal(toldOverviews(stream.got).length, ++count, "past pct upward margin emits pct:23");
 
   // Warning-level transitions (ok <-> low, ok <-> pct, pct <-> low) still emit immediately at 1 MiB boundaries.
   state.disk = { freeBytes: 10 * GiB + 1 * MiB, totalBytes: 100 * GiB };
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, ++count);
+  assert.equal(toldOverviews(stream.got).length, ++count);
 
   state.disk.freeBytes = 10 * GiB;
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, ++count, "ok -> low warning emits immediately");
+  assert.equal(toldOverviews(stream.got).length, ++count, "ok -> low warning emits immediately");
 
   state.disk.freeBytes = 10 * GiB + 1 * MiB;
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, ++count, "low -> ok warning emits immediately");
+  assert.equal(toldOverviews(stream.got).length, ++count, "low -> ok warning emits immediately");
 
   state.disk = { freeBytes: 100 * GiB + 1 * MiB, totalBytes: 1000 * GiB };
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, ++count);
+  assert.equal(toldOverviews(stream.got).length, ++count);
 
   state.disk.freeBytes = 100 * GiB;
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, ++count, "ok -> pct warning emits immediately");
+  assert.equal(toldOverviews(stream.got).length, ++count, "ok -> pct warning emits immediately");
 
   state.disk.freeBytes = 100 * GiB + 1 * MiB;
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, ++count, "pct -> ok warning emits immediately");
+  assert.equal(toldOverviews(stream.got).length, ++count, "pct -> ok warning emits immediately");
 
   state.disk = { freeBytes: 10 * GiB + 1 * MiB, totalBytes: 1000 * GiB };
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, ++count);
+  assert.equal(toldOverviews(stream.got).length, ++count);
 
   state.disk.freeBytes = 10 * GiB;
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, ++count, "pct -> low warning emits immediately");
+  assert.equal(toldOverviews(stream.got).length, ++count, "pct -> low warning emits immediately");
 
   state.disk.freeBytes = 10 * GiB + 1 * MiB;
   events.overviewChanged();
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, ++count, "low -> pct warning emits immediately");
+  assert.equal(toldOverviews(stream.got).length, ++count, "low -> pct warning emits immediately");
 
   await stream.close();
 });
@@ -1642,7 +1750,7 @@ test("handover preserves free-disk step hysteresis for resumed streams", async (
   const lost = await opened(before.events);
   before.events.overviewChanged();
   await settle();
-  assert.equal(lost.got.filter((e) => e.event === "overview").length, 1);
+  assert.equal(toldOverviews(lost.got).length, 1);
   const heard = lost.got.findLast((e) => e.id)!.id!;
   await before.events.handOver();
 
@@ -1655,12 +1763,12 @@ test("handover preserves free-disk step hysteresis for resumed streams", async (
   state.disk.freeBytes = 8 * GiB - 1 * MiB;
   after.events.overviewChanged();
   await settle();
-  assert.equal(back.got.filter((e) => e.event === "overview").length, 0, "handover keeps disk step hysteresis");
+  assert.equal(toldOverviews(back.got).length, 0, "handover keeps disk step hysteresis");
 
   state.disk.freeBytes = 8 * GiB - 128 * MiB;
   after.events.overviewChanged();
   await settle();
-  assert.equal(back.got.filter((e) => e.event === "overview").length, 1, "crossing margin after handover emits");
+  assert.equal(toldOverviews(back.got).length, 1, "crossing margin after handover emits");
 
   await lost.close();
   await back.close();
@@ -1703,7 +1811,7 @@ test("background overview triggers coalesce with sessionRemoved while immediate 
   // First background change when quiet emits immediately.
   events.overviewSoon("move");
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, 1);
+  assert.equal(toldOverviews(stream.got).length, 1);
 
   // Burst of move + config + sessionRemoved within 10s coalesces overview, while session-removed still emits immediately.
   state.move.chats = ["c1"];
@@ -1714,11 +1822,11 @@ test("background overview triggers coalesce with sessionRemoved while immediate 
   change({ type: "sessionRemoved", key: "s1", ws: "w" } as StoreChange);
   await settle();
   assert.equal(stream.got.filter((e) => e.event === "session-removed").length, 1, "session-removed stays immediate");
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, 1, "burst overview held for 10s window");
+  assert.equal(toldOverviews(stream.got).length, 1, "burst overview held for 10s window");
 
   await time.adjust(10_000);
   await settle();
-  const afterCoalesce = stream.got.filter((e) => e.event === "overview");
+  const afterCoalesce = toldOverviews(stream.got);
   assert.equal(afterCoalesce.length, 2, "single trailing overview after burst");
   assert.equal(afterCoalesce[1]!.data.counts.sessions, 2);
   assert.equal(afterCoalesce[1]!.data.configTag, "b");
@@ -1727,17 +1835,17 @@ test("background overview triggers coalesce with sessionRemoved while immediate 
   state.counts.running = 2;
   events.overviewSoon("processes");
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, 2);
+  assert.equal(toldOverviews(stream.got).length, 2);
 
   state.configTag = "c";
   events.overviewChanged("admin:network");
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, 3, "immediate admin trigger flushes right away");
+  assert.equal(toldOverviews(stream.got).length, 3, "immediate admin trigger flushes right away");
 
   // Advancing 10s must not fire a redundant trailing push.
   await time.adjust(10_000);
   await settle();
-  assert.equal(stream.got.filter((e) => e.event === "overview").length, 3, "cancelled trailing timer does not double-push");
+  assert.equal(toldOverviews(stream.got).length, 3, "cancelled trailing timer does not double-push");
 
   await stream.close();
 });
@@ -1877,7 +1985,7 @@ test("a viewer's overview is told against what it was told without parsing it ag
     const before = setup(time.clock, { file, previous: previous() });
     before.events.follow({ overview: async () => structuredClone(state) });
     const stream = await opened(before.events);
-    const told = () => stream.got.filter((e) => e.event === "overview").length;
+    const told = () => toldOverviews(stream.got).length;
     before.events.overviewChanged();
     await settle();
     assert.equal(told(), 1);
@@ -1895,7 +2003,6 @@ test("a viewer's overview is told against what it was told without parsing it ag
 
     // A field and, past the margin, the bucket change: told, its keys said, nothing parsed.
     pushed.length = 0;
-    await time.adjust(OVERVIEW_COUNTS_ONLY_LEGACY_MS);
     const changed = await parsesIn(async () => {
       state.counts.running = 2;
       before.events.overviewChanged("direct");
@@ -1926,7 +2033,7 @@ test("a viewer's overview is told against what it was told without parsing it ag
     }, /previousDiskBucket|overviewChangedKeys/);
     assert.equal(back.resumed, true);
     assert.equal(first, 1, "what was handed over is parsed once, for its disk bucket, as the stream comes back");
-    const toldBack = () => back.got.filter((e) => e.event === "overview").length;
+    const toldBack = () => toldOverviews(back.got).length;
     assert.equal(toldBack(), 0, "handed-over hysteresis holds");
     const baseline = toldBack();
     pushed.length = 0;
@@ -1940,8 +2047,7 @@ test("a viewer's overview is told against what it was told without parsing it ag
       state.disk.freeBytes = 8 * GiB - 127 * MiB;
       after.events.overviewChanged();
       await settle();
-      await time.adjust(OVERVIEW_COUNTS_ONLY_LEGACY_MS);
-      state.counts.running = 4;
+        state.counts.running = 4;
       after.events.overviewChanged();
       await settle();
     });
@@ -1986,7 +2092,7 @@ test("an overview told to many viewers is made a few at a time, the event loop l
   assert.deepEqual(between, [OVERVIEW_VIEWER_BATCH], "the loop was let go after the first viewers");
   assert.equal(made.length, n);
   for (let i = 0; i < n; i++) {
-    const told = streams[i]!.got.filter((e) => e.event === "overview");
+    const told = toldOverviews(streams[i]!.got);
     assert.deepEqual(told.map((e) => e.data), [{ who: `v${i}@x` }], `v${i}@x is told its own overview once`);
   }
   for (const s of streams) await s.close();
@@ -2015,7 +2121,7 @@ test("a handover while an overview is told to many viewers waits for all of them
   holding = true;
   before.events.overviewChanged();
   await settle();
-  const toldBy = () => streams.filter((s) => s.got.some((e) => e.event === "overview")).length;
+  const toldBy = () => streams.filter((s) => (toldOverviews(s.got).length > 0)).length;
   // The held one's few are built but for it; the next few are not begun, and emission coalesces at the end of the round.
   assert.equal(started, 2 * OVERVIEW_VIEWER_BATCH, "only the first two batches have started");
   assert.equal(built, 2 * OVERVIEW_VIEWER_BATCH - 1, "the first few are built, the rest wait");
@@ -2059,7 +2165,7 @@ test("the first overview a taken-up stream is told, changed, says its changed ke
     }, /previousDiskBucket|overviewChangedKeys/);
     assert.equal(back.resumed, true);
     assert.equal(first, 3, "what was handed over is parsed once for its disk bucket, and with the new one for what changed");
-    assert.deepEqual(back.got.filter((e) => e.event === "overview").map((e) => e.data.counts.running), [2]);
+    assert.deepEqual(toldOverviews(back.got).map((e) => e.data.counts.running), [2]);
     assert.deepEqual(pushed.map((p) => p.changedKeys), [["counts"]]);
 
     pushed.length = 0;
@@ -2106,30 +2212,30 @@ test("two devices of the same person track overview independently: reconnect ord
   events.overviewChanged();
   await settle();
   assert.equal(sharedBuilds, 1, "both devices share one round computation");
-  assert.equal(sA1.got.filter((e) => e.event === "overview").length, 1);
-  assert.equal(sB.got.filter((e) => e.event === "overview").length, 1);
-  assert.equal(sA1.got.find((e) => e.event === "overview")!.data.viewer.device, "dev-a");
-  assert.equal(sB.got.find((e) => e.event === "overview")!.data.viewer.device, "dev-b");
+  assert.equal(toldOverviews(sA1.got).length, 1);
+  assert.equal(toldOverviews(sB.got).length, 1);
+  assert.equal(toldOverviews(sA1.got)[0]!.data.viewer.device, "dev-a");
+  assert.equal(toldOverviews(sB.got)[0]!.data.viewer.device, "dev-b");
 
   // Reconnect dev-a behind dev-b so client order flips (dev-b is now first): neither device gets a spurious push.
   const heardA = sA1.got.findLast((e) => e.id)!.id!;
   await sA1.close();
   const sA2 = reader((await events.open(devAViewer, "zh", false, [], [], heardA)).body as AsyncIterable<Buffer>);
   await settle();
-  assert.equal(sA2.got.filter((e) => e.event === "overview").length, 0, "reconnecting dev-a unchanged causes no push");
+  assert.equal(toldOverviews(sA2.got).length, 0, "reconnecting dev-a unchanged causes no push");
   events.overviewChanged();
   await settle();
-  assert.equal(sA2.got.filter((e) => e.event === "overview").length, 0, "broadcast after client reorder causes no push to dev-a");
-  assert.equal(sB.got.filter((e) => e.event === "overview").length, 1, "broadcast after client reorder causes no push to dev-b");
+  assert.equal(toldOverviews(sA2.got).length, 0, "broadcast after client reorder causes no push to dev-a");
+  assert.equal(toldOverviews(sB.got).length, 1, "broadcast after client reorder causes no push to dev-b");
 
   // Only dev-a's lockDevice changes (e.g. approved in safe mode): pushed to dev-a alone, not dev-b.
   locks.set("dev-a", { base: "base-a2", proof: "proof-a2" });
   events.overviewChanged();
   await settle();
-  const aUpdates = sA2.got.filter((e) => e.event === "overview");
+  const aUpdates = toldOverviews(sA2.got);
   assert.equal(aUpdates.length, 1, "dev-a receives its lockDevice update");
   assert.deepEqual(aUpdates[0]!.data.viewer.lockDevice, { base: "base-a2", proof: "proof-a2" });
-  assert.equal(sB.got.filter((e) => e.event === "overview").length, 1, "dev-b receives nothing when only dev-a's lockDevice changes");
+  assert.equal(toldOverviews(sB.got).length, 1, "dev-b receives nothing when only dev-a's lockDevice changes");
 
   await sA2.close();
   await sB.close();
@@ -2180,7 +2286,7 @@ test("large per-device overviews do not exhaust EventLog KEPT_BYTES and resuming
   count = 2;
   before.events.overviewChanged();
   await settle();
-  assert.equal(sibling.got.filter((e) => e.event === "overview").length, 1);
+  assert.equal(toldOverviews(sibling.got).length, 1);
   // Hand over to next process; device 0 resumes from heardBefore even though 60 x 160 KB overviews were sent.
   await before.events.handOver();
   const after = setup(time.clock, { file, previous: previous() }, before);
@@ -2198,7 +2304,7 @@ test("large per-device overviews do not exhaust EventLog KEPT_BYTES and resuming
   assert.equal((ansBack.headers as Record<string, string>)["stillfail-resumed"], "1", "EventLog was not evicted by 60 x 160 KB overviews");
   const back = reader(ansBack.body as AsyncIterable<Buffer>);
   await settle();
-  const ovs = back.got.filter((e) => e.event === "overview");
+  const ovs = toldOverviews(back.got);
   assert.equal(ovs.length, 1, "resuming stream receives the missed overview after handover");
   assert.equal(ovs[0]!.data.counts.running, 2);
   await back.close();
@@ -2222,7 +2328,7 @@ test("missed overview catch-up on resume emits a strictly increasing id and does
   await settle();
   change({ type: "thread", id: 9, entries: [{ n: 1 } as any] });
   await settle();
-  const siblingOvsBefore = sibling.got.filter((e) => e.event === "overview").length;
+  const siblingOvsBefore = toldOverviews(sibling.got).length;
   assert.equal(siblingOvsBefore, 1);
 
   // s1 resumes from heard1: receives replayed thread, then catch-up overview with strictly larger id.
@@ -2234,8 +2340,8 @@ test("missed overview catch-up on resume emits a strictly increasing id and does
     assert.ok(seqs[i]! > seqs[i - 1]!, `expected strictly increasing ids, got ${JSON.stringify(seqs)}`);
   }
   assert.equal(s2.got.filter((e) => e.event === "thread").length, 1);
-  assert.equal(s2.got.filter((e) => e.event === "overview").length, 1);
-  assert.equal(sibling.got.filter((e) => e.event === "overview").length, siblingOvsBefore, "sibling does not get a duplicate overview");
+  assert.equal(toldOverviews(s2.got).length, 1);
+  assert.equal(toldOverviews(sibling.got).length, siblingOvsBefore, "sibling does not get a duplicate overview");
 
   // Reconnecting again from s2's last id must not replay the thread event or push another overview.
   const heard2 = s2.got.findLast((e) => e.id)!.id!;
@@ -2243,13 +2349,13 @@ test("missed overview catch-up on resume emits a strictly increasing id and does
   const s3 = reader((await events.open(v, "zh", false, [], [], heard2)).body as AsyncIterable<Buffer>);
   await settle();
   assert.equal(s3.got.filter((e) => e.event === "thread").length, 0, "no duplicate thread replay after catch-up");
-  assert.equal(s3.got.filter((e) => e.event === "overview").length, 0, "no duplicate overview after catch-up");
+  assert.equal(toldOverviews(s3.got).length, 0, "no duplicate overview after catch-up");
 
   await s3.close();
   await sibling.close();
 });
 
-test("legacy device-less handover keys are used on first compare and dropped on the next handover", async () => {
+test("an overview handed over by viewer alone (no device) is no baseline: the device is told it whole, and no such key is handed on", async () => {
   const time = testClock();
   const file = join(mkdtempSync(join(tmpdir(), "events-")), "run", "events.json");
   const before = setup(time.clock, { file, previous: previous() });
@@ -2258,7 +2364,8 @@ test("legacy device-less handover keys are used on first compare and dropped on 
   await settle();
   const heard = s0.got.findLast((e) => e.id)!.id!;
   await before.events.handOver();
-  // Rewrite handed-over overviews to legacy 3-part viewerKey (without device), plus an offline legacy key.
+  // Rewrite handed-over overviews to 3-part viewerKeys (without device, as a process before devices were kept apart
+  // wrote them), one of a viewer offline.
   const legacy = JSON.parse(readFileSync(file, "utf8"));
   legacy.overviews = [
     ["a@x\0w\0zh", JSON.stringify({ running: 0 })],
@@ -2270,17 +2377,18 @@ test("legacy device-less handover keys are used on first compare and dropped on 
   const after = setup(time.clock, { file, previous: previous() }, before);
   const back = await opened(after.events, heard);
   await settle();
-  assert.equal(back.got.filter((e) => e.event === "overview").length, 0, "legacy key suppresses unchanged overview");
+  assert.deepEqual(back.got.filter((e) => e.event === "overview").map((e) => e.data), [{ running: 0 }], "told whole, a viewer's key read as none");
+  assert.equal(back.got.filter((e) => e.event === "overview-patch").length, 0);
   await after.events.handOver();
 
   const nextHanded = JSON.parse(readFileSync(file, "utf8"));
-  assert.ok(nextHanded.overviews.every(([k]: [string, string]) => k.split("\0").length === 4), `no legacy keys carried over: ${JSON.stringify(nextHanded.overviews)}`);
+  assert.ok(nextHanded.overviews.every(([k]: [string, string]) => k.split("\0").length === 4), `no device-less keys carried over: ${JSON.stringify(nextHanded.overviews)}`);
   assert.ok(nextHanded.overviews.some(([k]: [string, string]) => k === "a@x\0w\0zh\0d"));
   await s0.close();
   await back.close();
 });
 
-test("overviewPatch=1 emits full overview on baseline, then overview-patch with refreshed normalized fields, del, and null values", async () => {
+test("every stream is told its overview whole on baseline, then overview-patch with only what moved comparably, del, and null values", async () => {
   const { events } = setup(testClock().clock);
   const GiB = 1024 ** 3;
   const state: Record<string, any> = {
@@ -2294,15 +2402,16 @@ test("overviewPatch=1 emits full overview on baseline, then overview-patch with 
   };
   events.follow({ overview: async () => structuredClone(state) });
   const v = { ...viewer("a@x"), device: "dev-mix" };
-  const optedIn = reader((await events.open(v, "zh", false, [], [], null, false, [], false, null, true)).body as AsyncIterable<Buffer>);
-  const legacy = reader((await events.open(v, "zh", false, [], [], null, false, [], false, null, false)).body as AsyncIterable<Buffer>);
+  const optedIn = reader((await events.open(v, "zh", false, [], [], null, false, [], false, null)).body as AsyncIterable<Buffer>);
+  // (every stream takes patches since OLDEST_CORE 11846: the route reads no `overviewPatch=1`)
+  const sibling = reader((await events.open(v, "zh", false, [], [], null, false, [], false, null)).body as AsyncIterable<Buffer>);
 
   // Initial push: both streams receive full `overview` to establish baseline.
   events.overviewChanged();
   await settle();
   assert.equal(optedIn.got.filter((e) => e.event === "overview").length, 1);
   assert.equal(optedIn.got.filter((e) => e.event === "overview-patch").length, 0);
-  assert.equal(legacy.got.filter((e) => e.event === "overview").length, 1);
+  assert.equal(sibling.got.filter((e) => e.event === "overview").length, 1);
 
   // Only `counts` changes comparably, `interrupted` disappears, and normalized/stripped fields move within their buckets.
   state.counts.running = 2;
@@ -2316,28 +2425,37 @@ test("overviewPatch=1 emits full overview on baseline, then overview-patch with 
   await settle();
 
   const patches = optedIn.got.filter((e) => e.event === "overview-patch");
-  assert.equal(patches.length, 1, "opted-in stream gets overview-patch");
-  assert.equal(optedIn.got.filter((e) => e.event === "overview").length, 1, "opted-in stream does not get full overview");
-  assert.equal(legacy.got.filter((e) => e.event === "overview").length, 2, "legacy stream still gets full overview");
-  assert.equal(legacy.got.filter((e) => e.event === "overview-patch").length, 0);
+  assert.equal(patches.length, 1, "the stream gets overview-patch");
+  assert.equal(optedIn.got.filter((e) => e.event === "overview").length, 1, "the stream does not get full overview");
+  assert.equal(sibling.got.filter((e) => e.event === "overview").length, 1, "nor its sibling");
+  assert.deepEqual(sibling.got.filter((e) => e.event === "overview-patch").map((e) => e.raw), patches.map((e) => e.raw), "its sibling the same patch");
   assert.deepEqual(patches[0]!.data.set.counts, { sessions: 3, running: 2, warm: 2 });
   assert.equal(patches[0]!.data.set.profiles, undefined, "unchanged large keys omitted from patch");
   assert.deepEqual(patches[0]!.data.del, ["interrupted"]);
-  assert.equal(patches[0]!.data.set.processes[0].rssMb, 345, "processes[].rssMb refreshed with latest raw value");
-  assert.equal(patches[0]!.data.set.disk.freeBytes, 49 * GiB, "disk.freeBytes refreshed with latest raw value");
-  assert.equal(patches[0]!.data.set.copies.to, 12, "copies progress refreshed with latest raw value");
-  assert.equal(patches[0]!.data.set.machine.cpu, 77, "machine refreshed with latest raw value");
+  // Readings that moved within their step ride along no more (the Pion station's `overview_delta.pion` alike).
+  assert.deepEqual(Object.keys(patches[0]!.data.set), ["counts"], "readings moving within their step stay out of a counts tick");
+  assert.ok(patches[0]!.raw.endsWith('data: {"set":{"counts":{"sessions":3,"running":2,"warm":2}},"del":["interrupted"]}\n\n'));
+
+  // A reading whose compared form moves goes raw: the disk across its step, a process come.
+  state.disk.freeBytes = 5 * GiB;
+  state.processes.push({ pgid: 43, runtime: "codex", rssMb: 80 });
+  events.overviewChanged();
+  await settle();
+  const moved = optedIn.got.filter((e) => e.event === "overview-patch")[1]!;
+  assert.deepEqual(Object.keys(moved.data.set).sort(), ["disk", "processes"]);
+  assert.equal(moved.data.set.disk.freeBytes, 5 * GiB);
+  assert.equal(moved.data.set.processes[0].rssMb, 345, "a reading that goes is sent raw");
 
   // Legitimate top-level `null` value goes into `set`, never `del`.
   state.disk = null;
   events.overviewChanged();
   await settle();
-  const patch2 = optedIn.got.filter((e) => e.event === "overview-patch")[1]!;
+  const patch2 = optedIn.got.filter((e) => e.event === "overview-patch")[2]!;
   assert.equal(patch2.data.set.disk, null);
   assert.equal(patch2.data.del, undefined);
 
   await optedIn.close();
-  await legacy.close();
+  await sibling.close();
 });
 
 test("same-device afresh stream resets memo so opted-in sibling receives full overview before patches resume", async () => {
@@ -2346,7 +2464,7 @@ test("same-device afresh stream resets memo so opted-in sibling receives full ov
   events.follow({ overview: async () => structuredClone(state) });
   const v = { ...viewer("a@x"), device: "dev-tabs" };
 
-  const tab1 = reader((await events.open(v, "zh", false, [], [], null, false, [], false, null, true)).body as AsyncIterable<Buffer>);
+  const tab1 = reader((await events.open(v, "zh", false, [], [], null, false, [], false, null)).body as AsyncIterable<Buffer>);
   events.overviewChanged();
   await settle();
   assert.equal(tab1.got.filter((e) => e.event === "overview").length, 1);
@@ -2357,7 +2475,7 @@ test("same-device afresh stream resets memo so opted-in sibling receives full ov
   assert.equal(tab1.got.filter((e) => e.event === "overview-patch").length, 1);
 
   // Second tab on the same device connects afresh (`since = null`), clearing the shared device memo.
-  const tab2 = reader((await events.open(v, "zh", false, [], [], null, false, [], false, null, true)).body as AsyncIterable<Buffer>);
+  const tab2 = reader((await events.open(v, "zh", false, [], [], null, false, [], false, null)).body as AsyncIterable<Buffer>);
   state.counts.running = 3;
   events.overviewChanged();
   await settle();
@@ -2383,11 +2501,11 @@ test("resuming overviewPatch stream gets full overview first (never replayed pat
   events.follow({ overview: async () => structuredClone(state) });
   const v = { ...viewer("a@x"), device: "dev-resume-patch" };
 
-  const s1 = reader((await events.open(v, "zh", false, [], [], null, false, [], false, null, true)).body as AsyncIterable<Buffer>);
+  const s1 = reader((await events.open(v, "zh", false, [], [], null, false, [], false, null)).body as AsyncIterable<Buffer>);
   events.overviewChanged();
   await settle();
   const heard1 = s1.got.findLast((e) => e.id)!.id!;
-  const sibling = reader((await events.open(v, "zh", false, [], [], heard1, false, [], false, null, true)).body as AsyncIterable<Buffer>);
+  const sibling = reader((await events.open(v, "zh", false, [], [], heard1, false, [], false, null)).body as AsyncIterable<Buffer>);
   await s1.close();
 
   // While s1 is disconnected: two overview-patches happen interleaved with two thread events.
@@ -2405,7 +2523,7 @@ test("resuming overviewPatch stream gets full overview first (never replayed pat
   const siblingFullBefore = sibling.got.filter((e) => e.event === "overview").length;
 
   // s1 resumes from heard1: replays both thread events, 0 patches, then full overview with id > all replayed ids.
-  const s2 = reader((await events.open(v, "zh", false, [], [], heard1, false, [], false, null, true)).body as AsyncIterable<Buffer>);
+  const s2 = reader((await events.open(v, "zh", false, [], [], heard1, false, [], false, null)).body as AsyncIterable<Buffer>);
   await settle();
   assert.equal(s2.got.filter((e) => e.event === "thread").length, 2);
   assert.equal(s2.got.filter((e) => e.event === "overview-patch").length, 0, "missed patches are never replayed");
@@ -2430,13 +2548,13 @@ test("resuming overviewPatch stream gets full overview first (never replayed pat
   await sibling.close();
 });
 
-test("GET /events route enables overviewPatch for any client passing overviewPatch=1 (runtime-compat projects patches)", async () => {
+test("GET /events route patches every stream whatever it says (runtime-compat projects patches); profilePatch=1 alone chooses profile rows", async () => {
   const { routes } = await import("../src/api/routes/events.ts");
   const { RUNTIME_KINDS } = await import("../src/agents/runtime.ts");
-  const calls: boolean[] = [];
+  const calls: [number, boolean][] = [];
   const fakeEvents = {
     open: async (...args: any[]) => {
-      calls.push(Boolean(args[10]));
+      calls.push([args.length, args[10]?.profilePatch === true]);
       return { status: 200, headers: {}, body: Buffer.from("") };
     },
   } as any;
@@ -2450,199 +2568,53 @@ test("GET /events route enables overviewPatch for any client passing overviewPat
     body: Buffer.from(""),
   };
   const preKiroRuntimes = RUNTIME_KINDS.filter((k) => k !== "kiro").join(",");
-  // Legacy core (no runtime/profile-services headers) opting into overviewPatch=1: enabled (projected by runtime-compat).
+  const modern = { "stillfail-runtimes": RUNTIME_KINDS.join(","), "stillfail-profile-services": "1" };
+  // A core saying no runtimes, a pre-Kiro one, one missing the profile-services header: patched (runtime-compat).
   await route.handle({ ...baseReq, headers: {} }, []);
-  // Pre-Kiro client opting into overviewPatch=1: enabled (projected by runtime-compat).
   await route.handle({ ...baseReq, headers: { "stillfail-runtimes": preKiroRuntimes, "stillfail-profile-services": "1" } }, []);
-  // Core missing profile-services header opting into overviewPatch=1: enabled (projected by runtime-compat).
   await route.handle({ ...baseReq, headers: { "stillfail-runtimes": RUNTIME_KINDS.join(",") } }, []);
-  // Full modern core without overviewPatch=1: stays full overview.
-  await route.handle({ ...baseReq, query: [], headers: { "stillfail-runtimes": RUNTIME_KINDS.join(","), "stillfail-profile-services": "1" } }, []);
-  // Full modern core with overviewPatch=1: enabled.
-  await route.handle({ ...baseReq, headers: { "stillfail-runtimes": RUNTIME_KINDS.join(","), "stillfail-profile-services": "1" } }, []);
-  assert.deepEqual(calls, [true, true, true, false, true]);
+  // Saying no `overviewPatch=1` chooses nothing; `profilePatch=1`, with it or alone, profile rows.
+  await route.handle({ ...baseReq, query: [], headers: modern }, []);
+  await route.handle({ ...baseReq, query: [["overviewPatch", "1"], ["profilePatch", "1"]], headers: modern }, []);
+  await route.handle({ ...baseReq, query: [["profilePatch", "1"]], headers: modern }, []);
+  assert.deepEqual(calls, [[11, false], [11, false], [11, false], [11, false], [11, true], [11, true]]);
 });
-
-test("legacy streams coalesce counts-only overview updates to 30s without resetting window on suppressed compares", async () => {
-  const time = testClock();
-  const { events } = setup(time.clock);
-  const state = { counts: { sessions: 5, running: 1, warm: 2 }, profiles: [{ id: "p1" }] };
-  events.follow({ overview: async () => structuredClone(state) });
-  const v = { ...viewer("a@x"), device: "dev-legacy-counts" };
-  const legacy = reader((await events.open(v, "zh", false, [], [], null, false, [], false, null, false)).body as AsyncIterable<Buffer>);
-
-  // t=0: baseline full overview.
-  events.overviewChanged();
-  await settle();
-  assert.equal(legacy.got.filter((e) => e.event === "overview").length, 1);
-
-  // t=10s: counts changes 1 -> 2 -> deferred until t=30s.
-  await time.adjust(10_000);
-  state.counts.running = 2;
-  events.overviewSoon("sessionState");
-  await settle();
-  assert.equal(legacy.got.filter((e) => e.event === "overview").length, 1, "deferred at 10s");
-
-  // t=15s: counts bounces back to 1 (suppressed compare must NOT refresh lastFullSentAt).
-  await time.adjust(5_000);
-  state.counts.running = 1;
-  events.overviewChanged();
-  await settle();
-  assert.equal(legacy.got.filter((e) => e.event === "overview").length, 1, "unchanged bounce suppressed");
-
-  // t=20s: counts changes 1 -> 3 -> still deferred to original t=30s deadline (10s left, not 30s from t=15s).
-  await time.adjust(5_000);
-  state.counts.running = 3;
-  events.overviewSoon("sessionState");
-  await settle();
-  assert.equal(legacy.got.filter((e) => e.event === "overview").length, 1, "still deferred at 20s");
-
-  // t=25s: counts changes 3 -> 4 -> does not schedule a duplicate timer; still 1 overview.
-  await time.adjust(5_000);
-  state.counts.running = 4;
-  events.overviewChanged();
-  await settle();
-  assert.equal(legacy.got.filter((e) => e.event === "overview").length, 1, "still deferred at 25s");
-
-  // t=30s: single trailing full overview arrives with the latest counts (running=4).
-  await time.adjust(5_000);
-  await settle();
-  const ovs = legacy.got.filter((e) => e.event === "overview");
-  assert.equal(ovs.length, 2, "at most one full overview delivered at 30s boundary");
-  assert.equal(ovs[1]!.data.counts.running, 4);
-
-  // Advancing further with no new changes emits nothing extra.
-  await time.adjust(OVERVIEW_COUNTS_ONLY_LEGACY_MS);
-  await settle();
-  assert.equal(legacy.got.filter((e) => e.event === "overview").length, 2);
-
-  await legacy.close();
-});
-
-test("co-scheduled deferred legacy devices flush together in one shared OverviewRound at 30s", async () => {
-  const time = testClock();
-  const { events } = setup(time.clock);
-  const state = { counts: { running: 1 }, profiles: [{ id: "p1" }] };
-  let sharedBuilds = 0;
-  events.follow({
-    overview: async (v, _lang, round) => {
-      let base = round?.get("base") as typeof state | undefined;
-      if (base === undefined) {
-        sharedBuilds++;
-        base = structuredClone(state);
-        round?.set("base", base);
-      }
-      return { ...base, viewer: { via: "mesh", ...v } };
-    },
-  });
-  const s1 = reader((await events.open({ ...viewer("a@x"), device: "dev-1" }, "zh", false, [], [], null, false, [], false, null, false)).body as AsyncIterable<Buffer>);
-  const s2 = reader((await events.open({ ...viewer("a@x"), device: "dev-2" }, "zh", false, [], [], null, false, [], false, null, false)).body as AsyncIterable<Buffer>);
-  const s3 = reader((await events.open({ ...viewer("a@x"), device: "dev-3" }, "zh", false, [], [], null, false, [], false, null, false)).body as AsyncIterable<Buffer>);
-
-  events.overviewChanged();
-  await settle();
-  assert.equal(sharedBuilds, 1);
-
-  await time.adjust(10_000);
-  state.counts.running = 2;
-  events.overviewSoon("sessionState");
-  await settle();
-  assert.equal(s1.got.filter((e) => e.event === "overview").length, 1);
-  assert.equal(s2.got.filter((e) => e.event === "overview").length, 1);
-  assert.equal(s3.got.filter((e) => e.event === "overview").length, 1);
-
-  const buildsBefore30s = sharedBuilds;
-  await time.adjust(20_000);
-  await settle();
-  assert.equal(sharedBuilds, buildsBefore30s + 1, "all 3 deferred devices share one OverviewRound at 30s");
-  assert.equal(s1.got.filter((e) => e.event === "overview").length, 2);
-  assert.equal(s2.got.filter((e) => e.event === "overview").length, 2);
-  assert.equal(s3.got.filter((e) => e.event === "overview").length, 2);
-
-  await s1.close();
-  await s2.close();
-  await s3.close();
-});
-
-test("non-counts change within 30s flushes legacy overview immediately with latest counts and cancels trailing timer", async () => {
-  const time = testClock();
-  const { events } = setup(time.clock);
-  const state = { counts: { running: 1 }, profiles: [{ id: "p1", name: "old" }] };
-  events.follow({ overview: async () => structuredClone(state) });
-  const v = { ...viewer("a@x"), device: "dev-legacy-early" };
-  const legacy = reader((await events.open(v, "zh", false, [], [], null, false, [], false, null, false)).body as AsyncIterable<Buffer>);
-
-  // t=0: baseline.
-  events.overviewChanged();
-  await settle();
-  assert.equal(legacy.got.filter((e) => e.event === "overview").length, 1);
-
-  // t=10s: counts-only change is deferred (trailing timer set for t=30s).
-  await time.adjust(10_000);
-  state.counts.running = 2;
-  events.overviewSoon("sessionState");
-  await settle();
-  assert.equal(legacy.got.filter((e) => e.event === "overview").length, 1);
-
-  // t=15s: profiles also changes -> immediately pushes full overview carrying BOTH latest profiles and latest counts.
-  await time.adjust(5_000);
-  state.counts.running = 3;
-  state.profiles[0]!.name = "new";
-  events.overviewChanged("accounts");
-  await settle();
-  const ovs = legacy.got.filter((e) => e.event === "overview");
-  assert.equal(ovs.length, 2, "non-counts change pushes immediately");
-  assert.equal(ovs[1]!.data.profiles[0].name, "new");
-  assert.equal(ovs[1]!.data.counts.running, 3);
-
-  // Advancing past the old t=30s deadline (and beyond) must not fire a redundant push.
-  await time.adjust(20_000);
-  await settle();
-  assert.equal(legacy.got.filter((e) => e.event === "overview").length, 2, "cancelled trailing timer does not re-fire");
-
-  await legacy.close();
-});
-
-test("overviewPatch=1 streams receive counts-only patches immediately while legacy devices coalesce to 30s", async () => {
+test("counts-only changes reach every device at once as overview-patch, none held back", async () => {
   const time = testClock();
   const { events } = setup(time.clock);
   const state = { counts: { running: 1 }, profiles: [{ id: "p1" }] };
   events.follow({ overview: async () => structuredClone(state) });
   const vPatch = { ...viewer("a@x"), device: "dev-patch" };
-  const vLegacy = { ...viewer("a@x"), device: "dev-legacy" };
-  const patchStream = reader((await events.open(vPatch, "zh", false, [], [], null, false, [], false, null, true)).body as AsyncIterable<Buffer>);
-  const legacyStream = reader((await events.open(vLegacy, "zh", false, [], [], null, false, [], false, null, false)).body as AsyncIterable<Buffer>);
+  const vQuiet = { ...viewer("a@x"), device: "dev-quiet" };
+  const patchStream = reader((await events.open(vPatch, "zh", false, [], [], null, false, [], false, null)).body as AsyncIterable<Buffer>);
+  const quietStream = reader((await events.open(vQuiet, "zh", false, [], [], null, false, [], false, null)).body as AsyncIterable<Buffer>);
 
   // t=0: baseline for both devices.
   events.overviewChanged();
   await settle();
   assert.equal(patchStream.got.filter((e) => e.event === "overview").length, 1);
-  assert.equal(legacyStream.got.filter((e) => e.event === "overview").length, 1);
+  assert.equal(quietStream.got.filter((e) => e.event === "overview").length, 1);
 
-  // t=10s and t=20s: counts-only changes reach patchStream immediately as overview-patch; legacyStream stays held.
+  // t=10s and t=20s: counts-only changes reach both devices at once as overview-patch.
   for (const nextRunning of [2, 3]) {
     await time.adjust(10_000);
     state.counts.running = nextRunning;
     events.overviewSoon("sessionState");
     await settle();
   }
-  const patches = patchStream.got.filter((e) => e.event === "overview-patch");
-  assert.deepEqual(patches.map((p) => p.data.set.counts.running), [2, 3], "patch stream unaffected by legacy 30s debounce");
-  assert.equal(patchStream.got.filter((e) => e.event === "overview").length, 1);
-  assert.equal(legacyStream.got.filter((e) => e.event === "overview").length, 1, "legacy device held during 30s window");
+  for (const stream of [patchStream, quietStream]) {
+    assert.deepEqual(stream.got.filter((e) => e.event === "overview-patch").map((p) => p.data.set.counts.running), [2, 3]);
+    assert.equal(stream.got.filter((e) => e.event === "overview").length, 1);
+  }
 
-  // t=30s: legacyStream gets its coalesced full overview with running=3; patchStream gets nothing extra.
+  // t=30s: nothing comes late.
   await time.adjust(10_000);
   await settle();
-  const legacyOvs = legacyStream.got.filter((e) => e.event === "overview");
-  assert.equal(legacyOvs.length, 2);
-  assert.equal(legacyOvs[1]!.data.counts.running, 3);
-  assert.equal(patchStream.got.filter((e) => e.event === "overview-patch").length, 2);
+  for (const stream of [patchStream, quietStream]) assert.equal(toldOverviews(stream.got).length, 3);
 
   await patchStream.close();
-  await legacyStream.close();
+  await quietStream.close();
 });
-
 test("overview broadcast shares one EventLog seq across devices with identical payloads, keeps distinct seqs for distinct payloads, and preserves Last-Event-ID resume", async () => {
   const { events, change } = setup(testClock().clock);
   let profiles = [{ id: "p1" }];
@@ -2659,9 +2631,9 @@ test("overview broadcast shares one EventLog seq across devices with identical p
   const vb = { ...viewer("a@x"), device: "dev-b" };
   const vc = { ...viewer("a@x"), device: "dev-c" };
 
-  const sa = reader((await events.open(va, "zh", false, [], [], null, false, [], false, null, true)).body as AsyncIterable<Buffer>);
-  const sb = reader((await events.open(vb, "zh", false, [], [], null, false, [], false, null, true)).body as AsyncIterable<Buffer>);
-  const sc = reader((await events.open(vc, "zh", false, [], [], null, false, [], false, null, true)).body as AsyncIterable<Buffer>);
+  const sa = reader((await events.open(va, "zh", false, [], [], null, false, [], false, null)).body as AsyncIterable<Buffer>);
+  const sb = reader((await events.open(vb, "zh", false, [], [], null, false, [], false, null)).body as AsyncIterable<Buffer>);
+  const sc = reader((await events.open(vc, "zh", false, [], [], null, false, [], false, null)).body as AsyncIterable<Buffer>);
 
   // Round 1: initial full overviews differ by `device` field -> 3 distinct seq ids.
   events.overviewChanged();
@@ -2692,7 +2664,7 @@ test("overview broadcast shares one EventLog seq across devices with identical p
   await sa.close();
   change({ type: "thread", id: 42, entries: [{ n: 1 } as any] });
   await settle();
-  const sa2 = reader((await events.open(va, "zh", false, [], [], sharedId, false, [], false, null, true)).body as AsyncIterable<Buffer>);
+  const sa2 = reader((await events.open(va, "zh", false, [], [], sharedId, false, [], false, null)).body as AsyncIterable<Buffer>);
   await settle();
   assert.equal(sa2.got.filter((e) => e.event === "thread").length, 1);
   assert.equal(sa2.got.filter((e) => e.event === "overview" || e.event === "overview-patch").length, 0, "overview unchanged since sharedId");
@@ -2700,7 +2672,7 @@ test("overview broadcast shares one EventLog seq across devices with identical p
   assert.ok(seqs1[0]! > Number(sharedId.split(".")[1]));
 
   // Keep a second tab on dev-a so dev-a's overviewToldSeq advances while sa is disconnected.
-  const saSibling = reader((await events.open(va, "zh", false, [], [], sharedId, false, [], false, null, true)).body as AsyncIterable<Buffer>);
+  const saSibling = reader((await events.open(va, "zh", false, [], [], sharedId, false, [], false, null)).body as AsyncIterable<Buffer>);
   await settle();
 
   // Disconnect sa2, advance overview (seen by saSibling, raising dev-a's overviewToldSeq > sharedId) + another thread event,
@@ -2711,7 +2683,7 @@ test("overview broadcast shares one EventLog seq across devices with identical p
   await settle();
   change({ type: "thread", id: 42, entries: [{ n: 2 } as any] });
   await settle();
-  const sa3 = reader((await events.open(va, "zh", false, [], [], sharedId, false, [], false, null, true)).body as AsyncIterable<Buffer>);
+  const sa3 = reader((await events.open(va, "zh", false, [], [], sharedId, false, [], false, null)).body as AsyncIterable<Buffer>);
   await settle();
   assert.equal(sa3.got.filter((e) => e.event === "thread").length, 2);
   const catchUp = sa3.got.filter((e) => e.event === "overview" || e.event === "overview-patch");
@@ -2748,7 +2720,7 @@ test("afresh stream opening mid-round across overview batch yields forces full o
   // 5 devices so flush spans 2 batches (OVERVIEW_VIEWER_BATCH = 4).
   const devs = ["dev-0", "dev-1", "dev-2", "dev-3", "dev-4"].map((device) => ({ ...viewer("a@x"), device }));
   const streams = await Promise.all(
-    devs.map(async (v) => reader((await events.open(v, "zh", false, [], [], null, false, [], false, null, true)).body as AsyncIterable<Buffer>)),
+    devs.map(async (v) => reader((await events.open(v, "zh", false, [], [], null, false, [], false, null)).body as AsyncIterable<Buffer>)),
   );
   events.overviewChanged();
   await settle();
@@ -2759,7 +2731,7 @@ test("afresh stream opening mid-round across overview batch yields forces full o
   while (!hitChunk1) await new Promise<void>((r) => setImmediate(r));
 
   // While round 2 is mid-flight, a fresh (`since = null`) stream opens for dev-0, clearing its overviewMemo.
-  const freshDev0 = reader((await events.open(devs[0]!, "zh", false, [], [], null, false, [], false, null, true)).body as AsyncIterable<Buffer>);
+  const freshDev0 = reader((await events.open(devs[0]!, "zh", false, [], [], null, false, [], false, null)).body as AsyncIterable<Buffer>);
   releaseChunk1();
   await settle();
 
@@ -2805,31 +2777,25 @@ test("slow client coalesces 100 consecutive overview changes into at most 1-2 sn
     return out;
   };
 
-  // Three slow clients:
-  // - slowLegacy (overviewPatch=false): reads baseline #1, then stalls across 100 changes -> receives 2 snapshots (#1, #101).
-  // - slowPatch  (overviewPatch=true):  reads baseline #1, then stalls across 100 changes -> merges into 1 overview-patch (#101), never amplifying to full.
-  // - stalledFromStart (overviewPatch=true): never reads before 101 rounds finish -> pending full stays full, receives 1 full snapshot (#101).
-  const vLegacy = { ...viewer("a@x"), device: "dev-slow-legacy" };
+  // Two slow clients:
+  // - slowPatch: reads baseline #1, then stalls across 100 changes -> merges into 1 overview-patch (#101), never amplifying to full.
+  // - stalledFromStart: never reads before 101 rounds finish -> pending full stays full, receives 1 full snapshot (#101).
   const vPatch = { ...viewer("a@x"), device: "dev-slow-patch" };
   const vStalled = { ...viewer("a@x"), device: "dev-stalled-start" };
 
-  const itLegacy = ((await events.open(vLegacy, "zh", false, [], [], null, false, [], false, null, false)).body as AsyncIterable<Buffer>)[Symbol.asyncIterator]();
-  const itPatch = ((await events.open(vPatch, "zh", false, [], [], null, false, [], false, null, true)).body as AsyncIterable<Buffer>)[Symbol.asyncIterator]();
-  const itStalled = ((await events.open(vStalled, "zh", false, [], [], null, false, [], false, null, true)).body as AsyncIterable<Buffer>)[Symbol.asyncIterator]();
+  const itPatch = ((await events.open(vPatch, "zh", false, [], [], null, false, [], false, null)).body as AsyncIterable<Buffer>)[Symbol.asyncIterator]();
+  const itStalled = ((await events.open(vStalled, "zh", false, [], [], null, false, [], false, null)).body as AsyncIterable<Buffer>)[Symbol.asyncIterator]();
 
   // Baseline round 1.
   events.overviewChanged();
   await settle();
 
-  // slowLegacy and slowPatch read retry + made + id + baseline overview (4 pieces), then stall.
-  const initLegacy = await drainAvailable(itLegacy, 4);
+  // slowPatch reads retry + made + id + baseline overview (4 pieces), then stalls.
   const initPatch = await drainAvailable(itPatch, 4);
-  assert.equal(initLegacy[3]!.event, "overview");
-  assert.equal(initLegacy[3]!.data.counts.running, 1);
   assert.equal(initPatch[3]!.event, "overview");
   assert.equal(initPatch[3]!.data.counts.running, 1);
 
-  // Fire 100 consecutive overview changes while all three slow streams do NOT read,
+  // Fire 100 consecutive overview changes while both slow streams do NOT read,
   // interleaving 3 thread events to verify order & Last-Event-ID monotonicity.
   for (let i = 2; i <= 101; i++) {
     rev = i;
@@ -2841,29 +2807,18 @@ test("slow client coalesces 100 consecutive overview changes into at most 1-2 sn
     }
   }
 
-  // Drain slowLegacy: 3 thread events + 1 latest overview snapshot (#101) = 4 frames.
-  const afterLegacy = await drainAvailable(itLegacy, 4);
-  assert.deepEqual(
-    afterLegacy.map((e) => e.event),
-    ["thread", "thread", "thread", "overview"],
-    "slow legacy client gets only 1 coalesced overview snapshot at the tail after interleaved threads",
-  );
-  assert.equal(afterLegacy[3]!.data.counts.running, 101);
-  assert.equal(afterLegacy[3]!.data.profiles[0].id, "p-101");
-
   // Drain slowPatch: 3 thread events + 1 merged overview-patch (#101) = 4 frames (never amplified to full).
   const afterPatch = await drainAvailable(itPatch, 4);
   assert.deepEqual(
     afterPatch.map((e) => e.event),
     ["thread", "thread", "thread", "overview-patch"],
-    "slow overviewPatch client merges queued patches into 1 overview-patch instead of amplifying to full",
+    "slow client merges queued patches into 1 overview-patch instead of amplifying to full",
   );
   assert.equal(afterPatch[3]!.data.set.counts.running, 101);
   assert.equal(afterPatch[3]!.data.set.profiles[0].id, "p-101");
 
   // Verify strictly increasing Last-Event-ID across baseline + interleaved threads + coalesced overview.
   for (const [label, seqEvents] of [
-    ["legacy", [...initLegacy, ...afterLegacy]],
     ["patch", [...initPatch, ...afterPatch]],
   ] as const) {
     const seqs = seqEvents.filter((e) => e.id).map((e) => Number(e.id!.split(".")[1]));
@@ -2890,7 +2845,6 @@ test("slow client coalesces 100 consecutive overview changes into at most 1-2 sn
   assert.equal(resumedStalled[0]!.event, "overview-patch");
   assert.equal(resumedStalled[0]!.data.set.counts.running, 102);
 
-  await itLegacy.return?.();
   await itPatch.return?.();
   await itStalled.return?.();
 });
@@ -2928,8 +2882,8 @@ test("two back-to-back overview-patches merge set/del into one patch matching st
 
   const vFast = { ...viewer("a@x"), device: "dev-fast-ref" };
   const vBurst = { ...viewer("a@x"), device: "dev-burst-merge" };
-  const itFast = ((await events.open(vFast, "zh", false, [], [], null, false, [], false, null, true)).body as AsyncIterable<Buffer>)[Symbol.asyncIterator]();
-  const itBurst = ((await events.open(vBurst, "zh", false, [], [], null, false, [], false, null, true)).body as AsyncIterable<Buffer>)[Symbol.asyncIterator]();
+  const itFast = ((await events.open(vFast, "zh", false, [], [], null, false, [], false, null)).body as AsyncIterable<Buffer>)[Symbol.asyncIterator]();
+  const itBurst = ((await events.open(vBurst, "zh", false, [], [], null, false, [], false, null)).body as AsyncIterable<Buffer>)[Symbol.asyncIterator]();
 
   // Baseline round 0.
   events.overviewChanged();
@@ -3068,8 +3022,8 @@ test("profiles checkedAt-only changes are suppressed; profilePatch=1 emits per-p
   };
   events.follow({ overview: async () => structuredClone(state) });
 
-  const itemPatchStream = reader((await events.open({ ...viewer("a@x"), device: "d-item" }, "zh", false, [], [], null, false, [], false, null, true, { profilePatch: true })).body as AsyncIterable<Buffer>);
-  const legacyPatchStream = reader((await events.open({ ...viewer("a@x"), device: "d-legacy" }, "zh", false, [], [], null, false, [], false, null, true, { profilePatch: false })).body as AsyncIterable<Buffer>);
+  const itemPatchStream = reader((await events.open({ ...viewer("a@x"), device: "d-item" }, "zh", false, [], [], null, false, [], false, null, { profilePatch: true })).body as AsyncIterable<Buffer>);
+  const legacyPatchStream = reader((await events.open({ ...viewer("a@x"), device: "d-legacy" }, "zh", false, [], [], null, false, [], false, null, { profilePatch: false })).body as AsyncIterable<Buffer>);
   try {
     events.overviewChanged();
     await settle();
@@ -3156,7 +3110,7 @@ test("back-to-back profilesPatch events merge by id, fold into set.profiles, and
   };
   events.follow({ overview: async () => structuredClone(snap) });
 
-  const itBurst = ((await events.open({ ...viewer("a@x"), device: "d-burst" }, "zh", false, [], [], null, false, [], false, null, true, { profilePatch: true })).body as AsyncIterable<Buffer>)[Symbol.asyncIterator]();
+  const itBurst = ((await events.open({ ...viewer("a@x"), device: "d-burst" }, "zh", false, [], [], null, false, [], false, null, { profilePatch: true })).body as AsyncIterable<Buffer>)[Symbol.asyncIterator]();
   const parseBlock = (chunk: string) => {
     let event = "";
     let data = "";
@@ -3225,7 +3179,7 @@ test("profilePatch falls back to set.profiles on visibility field change and pre
     ],
   };
   events.follow({ overview: async () => structuredClone(state) });
-  const stream = reader((await events.open({ ...viewer("a@x"), device: "d-vis" }, "zh", false, [], [], null, false, [], false, null, true, { profilePatch: true })).body as AsyncIterable<Buffer>);
+  const stream = reader((await events.open({ ...viewer("a@x"), device: "d-vis" }, "zh", false, [], [], null, false, [], false, null, { profilePatch: true })).body as AsyncIterable<Buffer>);
   try {
     events.overviewChanged();
     await settle();
@@ -3268,6 +3222,198 @@ test("profilePatch falls back to set.profiles on visibility field change and pre
   }
 });
 
+test("__quotaNewer only flips when check.plan and quota.plan are distinct non-empty strings", async () => {
+  const makeState = (checkPlan: unknown, quotaPlan: unknown, checkAt: number, quotaAt: number, hasCheckPlan: boolean, hasQuotaPlan: boolean) => {
+    const check: Record<string, unknown> = { state: "ok", checkedAt: checkAt };
+    const quota: Record<string, unknown> = { state: "ok", checkedAt: quotaAt };
+    if (hasCheckPlan) check.plan = checkPlan;
+    if (hasQuotaPlan) quota.plan = quotaPlan;
+    return { profiles: [{ id: "p1", runtime: "claude", check, quota }, { id: "p2", runtime: "claude" }] };
+  };
+  const silentCases: Array<[string, boolean, unknown, boolean, unknown]> = [
+    ["identical", true, "max_20x", true, "max_20x"],
+    ["trimmed identical", true, " max_20x ", true, "max_20x"],
+    ["ascii ws identical", true, " \t\r\npro\n ", true, "pro"],
+    ["both missing", false, undefined, false, undefined],
+    ["check missing", false, undefined, true, "max_20x"],
+    ["quota missing", true, "max_20x", false, undefined],
+    ["check empty", true, "", true, "max_20x"],
+    ["quota empty", true, "max_20x", true, ""],
+    ["check whitespace", true, "   ", true, "max_20x"],
+    ["quota whitespace", true, "max_20x", true, "   "],
+    ["check null", true, null, true, "max_20x"],
+    ["quota number", true, "max_20x", true, 123],
+    ["check bool", true, true, true, "max_20x"],
+    ["quota array", true, "max_20x", true, ["max_20x"]],
+  ];
+  for (const [label, hasC, cPlan, hasQ, qPlan] of silentCases) {
+    const s1 = makeState(cPlan, qPlan, 200, 100, hasC, hasQ);
+    const s2 = makeState(cPlan, qPlan, 200, 300, hasC, hasQ);
+    const s3 = makeState(cPlan, qPlan, 200, 50, hasC, hasQ);
+    const c1 = overviewComparable(s1);
+    const c2 = overviewComparable(s2);
+    const c3 = overviewComparable(s3);
+    assert.equal(Object.hasOwn(JSON.parse(c1).profiles[0], "__quotaNewer"), false, `${label}: before omits __quotaNewer`);
+    assert.equal(Object.hasOwn(JSON.parse(c2).profiles[0], "__quotaNewer"), false, `${label}: after omits __quotaNewer`);
+    assert.equal(Object.hasOwn(JSON.parse(c3).profiles[0], "__quotaNewer"), false, `${label}: back omits __quotaNewer`);
+    assert.equal(c1, c2, `${label}: normalized before==after`);
+    assert.equal(c2, c3, `${label}: normalized after==back`);
+    const { events } = setup(testClock().clock);
+    let current = s1;
+    events.follow({ overview: async () => structuredClone(current) });
+    const stream = reader((await events.open({ ...viewer("lin@example.com"), device: "d-qn" }, "zh", false, [], [], null, false, [], false, null, { profilePatch: true })).body as AsyncIterable<Buffer>);
+    try {
+      events.overviewChanged();
+      await settle();
+      for (const next of [s2, s3]) {
+        current = next;
+        events.overviewChanged();
+        await settle();
+        assert.equal(stream.got.filter((e) => e.event === "overview-patch").length, 0, `${label}: must not emit overview-patch`);
+      }
+    } finally {
+      await stream.close();
+    }
+  }
+  const distinctCases: Array<[string, string, string]> = [
+    ["Pro vs Max", "Pro", "Max"],
+    ["case-sensitive pro vs Pro", "pro", "Pro"],
+    ["unicode nbsp pro vs \\u00a0pro", "pro", "\u00a0pro"],
+    ["unicode nbsp-only check", "\u00a0", "pro"],
+  ];
+  for (const [label, cPlan, qPlan] of distinctCases) {
+    const s1 = makeState(cPlan, qPlan, 200, 100, true, true);
+    const s2 = makeState(cPlan, qPlan, 200, 300, true, true);
+    const s3 = makeState(cPlan, qPlan, 200, 50, true, true);
+    assert.equal(JSON.parse(overviewComparable(s1)).profiles[0].__quotaNewer, false, `${label}: before false`);
+    assert.equal(JSON.parse(overviewComparable(s2)).profiles[0].__quotaNewer, true, `${label}: after true`);
+    assert.equal(JSON.parse(overviewComparable(s3)).profiles[0].__quotaNewer, false, `${label}: back false`);
+    const { events } = setup(testClock().clock);
+    let current = s1;
+    events.follow({ overview: async () => structuredClone(current) });
+    const stream = reader((await events.open({ ...viewer("lin@example.com"), device: "d-qn" }, "zh", false, [], [], null, false, [], false, null, { profilePatch: true })).body as AsyncIterable<Buffer>);
+    try {
+      events.overviewChanged();
+      await settle();
+      current = s2;
+      events.overviewChanged();
+      await settle();
+      const first = stream.got.filter((e) => e.event === "overview-patch");
+      assert.equal(first.length, 1, `${label}: qa>ca emits overview-patch`);
+      assert.equal(first[0]!.data.profilesPatch?.set?.[0]?.id, "p1", `${label}: qa>ca emits profilesPatch`);
+      current = s3;
+      events.overviewChanged();
+      await settle();
+      const second = stream.got.filter((e) => e.event === "overview-patch");
+      assert.equal(second.length, 2, `${label}: qa<ca emits overview-patch`);
+      assert.equal(second[1]!.data.profilesPatch?.set?.[0]?.id, "p1", `${label}: qa<ca emits profilesPatch`);
+    } finally {
+      await stream.close();
+    }
+  }
+});
+
+test("first check.checkedAt transitions (0/absent <-> nonzero) emit profilesPatch while nonzero ticks stay silent", async () => {
+  const mk = (checkAt: number | undefined, quotaAt: number) => ({
+    profiles: [
+      {
+        id: "p1",
+        runtime: "claude",
+        check: checkAt === undefined ? { state: "ok" } : { state: "ok", checkedAt: checkAt },
+        quota: { state: "ok", checkedAt: quotaAt },
+      },
+      { id: "p2", runtime: "claude" },
+    ],
+  });
+  const sAbsent = mk(undefined, 100);
+  const sZero = mk(0, 100);
+  const s200 = mk(200, 100);
+  const s300 = mk(300, 100);
+  const s300q350 = mk(300, 350);
+  assert.equal(overviewComparable(sAbsent), overviewComparable(sZero), "absent == 0");
+  assert.notEqual(overviewComparable(sZero), overviewComparable(s200), "0 != 200");
+  assert.notEqual(overviewComparable(sAbsent), overviewComparable(s200), "absent != 200");
+  assert.notEqual(overviewComparable(s200), overviewComparable(sZero), "200 != 0");
+  assert.equal(overviewComparable(s200), overviewComparable(s300), "200 == 300");
+  assert.equal(overviewComparable(s300), overviewComparable(s300q350), "300 + quota 100->350 same hour equal");
+
+  const { events } = setup(testClock().clock);
+  let current = sAbsent;
+  events.follow({ overview: async () => structuredClone(current) });
+  const stream = reader((await events.open({ ...viewer("lin@example.com"), device: "d-fc" }, "zh", false, [], [], null, false, [], false, null, { profilePatch: true })).body as AsyncIterable<Buffer>);
+  try {
+    events.overviewChanged();
+    await settle();
+    const steps: Array<[string, typeof sAbsent, number]> = [
+      ["absent -> 0 silent", sZero, 0],
+      ["0 -> 200 emits", s200, 1],
+      ["200 -> 300 silent", s300, 1],
+      ["quota 100 -> 350 same hour silent", s300q350, 1],
+      ["200 -> 0 emits", sZero, 2],
+      ["0 -> absent silent", sAbsent, 2],
+      ["absent -> 200 emits", s200, 3],
+    ];
+    for (const [label, next, want] of steps) {
+      current = next;
+      events.overviewChanged();
+      await settle();
+      const patches = stream.got.filter((e) => e.event === "overview-patch");
+      assert.equal(patches.length, want, label);
+      if (want > 0) assert.equal(patches[want - 1]!.data.profilesPatch?.set?.[0]?.id, "p1", `${label}: profilesPatch`);
+    }
+  } finally {
+    await stream.close();
+  }
+});
+
+test("profilePatch compares quota.seenAt by hour and sends exact turn readings", async () => {
+  const time = testClock();
+  const { events } = setup(time.clock);
+  const quota: { state: string; checkedAt?: number; seenAt?: number | null; windows: { usedPercent: number }[] } = {
+    state: "ok", checkedAt: 100, seenAt: 100, windows: [{ usedPercent: 10 }],
+  };
+  const profile = { id: "p1", runtime: "claude", quota };
+  const state = { profiles: [profile, { id: "p2", runtime: "claude" }] };
+  events.follow({ overview: async () => structuredClone(state) });
+  const stream = reader((await events.open({ ...viewer("a@x"), device: "d-seen" }, "zh", false, [], [], null, false, [], false, null, { profilePatch: true })).body as AsyncIterable<Buffer>);
+  const refresh = async (emit: boolean) => {
+    const start = stream.got.length;
+    events.overviewChanged();
+    await settle();
+    const changes = stream.got.slice(start).filter((e) => e.event === "overview" || e.event === "overview-patch");
+    assert.deepEqual(changes.map((e) => e.event), emit ? ["overview-patch"] : []);
+    if (emit) assert.deepEqual(changes[0]!.data.profilesPatch.set, [profile]);
+  };
+  try {
+    events.overviewChanged();
+    await settle();
+    assert.equal(stream.got.filter((e) => e.event === "overview").length, 1);
+    quota.checkedAt = quota.seenAt = 200;
+    await refresh(false);
+    quota.seenAt = 3_600_200;
+    await refresh(true);
+    quota.seenAt++;
+    await refresh(false);
+    quota.windows[0]!.usedPercent++;
+    quota.seenAt++;
+    await refresh(true);
+    delete quota.seenAt;
+    await refresh(true);
+    quota.seenAt = null;
+    await refresh(false);
+    quota.seenAt = 3_600_203;
+    await refresh(true);
+    delete quota.checkedAt;
+    await refresh(true);
+    quota.seenAt++;
+    await refresh(false);
+    quota.seenAt += 3_600_000;
+    await refresh(true);
+  } finally {
+    await stream.close();
+  }
+});
+
 test("overview comparable normalization suppresses sub-minute resetsAt/expiry jitter and emits real shifts", async () => {
   const time = testClock();
   const boundaryT = 1_800_000_600_000;
@@ -3299,7 +3445,7 @@ test("overview comparable normalization suppresses sub-minute resetsAt/expiry ji
     ],
   };
   events.follow({ overview: async () => structuredClone(state) });
-  const stream = reader((await events.open({ ...viewer("a@x"), device: "d-jitter" }, "zh", false, [], [], null, false, [], false, null, true, { profilePatch: true })).body as AsyncIterable<Buffer>);
+  const stream = reader((await events.open({ ...viewer("a@x"), device: "d-jitter" }, "zh", false, [], [], null, false, [], false, null, { profilePatch: true })).body as AsyncIterable<Buffer>);
   try {
     events.overviewChanged();
     await settle();
@@ -3399,7 +3545,7 @@ test("unchanged profile resetsAt never re-emits when wall clock crosses t-60s, t
     ],
   };
   events.follow({ overview: async () => structuredClone(state) });
-  const stream = reader((await events.open({ ...viewer("a@x"), device: "d-stable" }, "zh", false, [], [], null, false, [], false, null, true, { profilePatch: true })).body as AsyncIterable<Buffer>);
+  const stream = reader((await events.open({ ...viewer("a@x"), device: "d-stable" }, "zh", false, [], [], null, false, [], false, null, { profilePatch: true })).body as AsyncIterable<Buffer>);
   try {
     events.overviewChanged();
     await settle();
@@ -3470,8 +3616,8 @@ test("baseline profileStamps track actually delivered frames: partial profilesPa
     ],
   };
   events.follow({ overview: async () => structuredClone(state) });
-  const partialStream = reader((await events.open({ ...viewer("a@x"), device: "d-partial" }, "zh", false, [], [], null, false, [], false, null, true, { profilePatch: true })).body as AsyncIterable<Buffer>);
-  const fullPatchStream = reader((await events.open({ ...viewer("a@x"), device: "d-fullpatch" }, "zh", false, [], [], null, false, [], false, null, true, { profilePatch: false })).body as AsyncIterable<Buffer>);
+  const partialStream = reader((await events.open({ ...viewer("a@x"), device: "d-partial" }, "zh", false, [], [], null, false, [], false, null, { profilePatch: true })).body as AsyncIterable<Buffer>);
+  const fullPatchStream = reader((await events.open({ ...viewer("a@x"), device: "d-fullpatch" }, "zh", false, [], [], null, false, [], false, null, { profilePatch: false })).body as AsyncIterable<Buffer>);
   try {
     events.overviewChanged();
     await settle();
@@ -3532,8 +3678,8 @@ test("mixed profilePatch=1 and profilePatch=0 streams on the same device share o
   events.follow({ overview: async () => structuredClone(state) });
   // Same viewer AND same device ("d-shared") with both profilePatch=1 and profilePatch=0 open simultaneously.
   const sameViewer = { ...viewer("a@x"), device: "d-shared" };
-  const s1 = reader((await events.open(sameViewer, "zh", false, [], [], null, false, [], false, null, true, { profilePatch: true })).body as AsyncIterable<Buffer>);
-  const s0 = reader((await events.open(sameViewer, "zh", false, [], [], null, false, [], false, null, true, { profilePatch: false })).body as AsyncIterable<Buffer>);
+  const s1 = reader((await events.open(sameViewer, "zh", false, [], [], null, false, [], false, null, { profilePatch: true })).body as AsyncIterable<Buffer>);
+  const s0 = reader((await events.open(sameViewer, "zh", false, [], [], null, false, [], false, null, { profilePatch: false })).body as AsyncIterable<Buffer>);
   try {
     events.overviewChanged();
     await settle();
@@ -3563,7 +3709,10 @@ test("mixed profilePatch=1 and profilePatch=0 streams on the same device share o
     const s0p2 = s0.got.filter((e) => e.event === "overview-patch");
     assert.equal(s1p2.length, 2, "profilePatch=1 stream must receive bounce-back to t-410");
     assert.equal(s0p2.length, 2, "profilePatch=0 stream must receive bounce-back to t-410");
-    assert.equal(s1p2[1]!.data.set.profiles[0].quota.windows[0].resetsAt, targetT - 410);
+    // The profilePatch=1 stream gets the one row, whatever its sibling takes.
+    assert.equal(s1p2[1]!.data.set?.profiles, undefined);
+    assert.deepEqual(s1p2[1]!.data.profilesPatch.set.map((p: any) => p.id), ["p1"]);
+    assert.equal(s1p2[1]!.data.profilesPatch.set[0].quota.windows[0].resetsAt, targetT - 410);
     assert.equal(s0p2[1]!.data.set.profiles[0].quota.windows[0].resetsAt, targetT - 410);
   } finally {
     await s1.close();
@@ -3588,8 +3737,8 @@ test("mixed full-overview and overviewPatch streams on the same device sync prof
   };
   events.follow({ overview: async () => structuredClone(state) });
   const sameViewer = { ...viewer("a@x"), device: "d-full-and-patch" };
-  const fullStream = reader((await events.open(sameViewer, "zh", false, [], [], null, false, [], false, null, false)).body as AsyncIterable<Buffer>);
-  const patchStream = reader((await events.open(sameViewer, "zh", false, [], [], null, false, [], false, null, true, { profilePatch: true })).body as AsyncIterable<Buffer>);
+  const fullStream = reader((await events.open(sameViewer, "zh", false, [], [], null, false, [], false, null)).body as AsyncIterable<Buffer>);
+  const patchStream = reader((await events.open(sameViewer, "zh", false, [], [], null, false, [], false, null, { profilePatch: true })).body as AsyncIterable<Buffer>);
   const applyFrames = (got: readonly { event?: string; data?: any }[]) => {
     let cur: any = null;
     for (const f of got) {
@@ -3642,7 +3791,7 @@ test("held followers merge in join order, recheck visibility and exclude named l
   const join = async (id: string, spare: string[] | null, running = true) => {
     const controller = new AbortController();
     controllers.set(id, controller);
-    const answer = await events.open(viewer(id), "zh", false, [["k", 0, null]], [], null, false, [], running, spare, false, { signal: controller.signal });
+    const answer = await events.open(viewer(id), "zh", false, [["k", 0, null]], [], null, false, [], running, spare, { signal: controller.signal });
     const stream = answer.body as unknown as { relay(send: (text: string) => void, end: () => void): void };
     stream.relay((text) => {
       if (!text.startsWith("event: live")) return;
@@ -3674,7 +3823,7 @@ test("a host sample goes to current subscribers and the first ping listener star
   let samples = 0;
   const { events } = setup(time.clock, undefined, undefined, async () => ++samples === 2 ? pending.promise : { cpu: samples });
   const join = async (host: boolean, noping: boolean) => reader(
-    (await events.open(viewer("a@x"), "zh", host, [], [], null, false, [], false, null, false, { noping })).body as AsyncIterable<Buffer>,
+    (await events.open(viewer("a@x"), "zh", host, [], [], null, false, [], false, null, { noping })).body as AsyncIterable<Buffer>,
   );
   const idle = await join(false, true);
   const first = await join(true, false);
@@ -3705,44 +3854,6 @@ test("a host sample goes to current subscribers and the first ping listener star
   await idle.close();
 });
 
-test("only the last stream cancels a device's deferred counts, without delaying the next deadline", async () => {
-  const time = testClock();
-  const { events } = setup(time.clock);
-  const made: string[] = [];
-  events.follow({ overview: async (v) => (made.push(v.email), { running: 0 }) });
-  const join = async (id: string) => reader((await events.open(viewer(id), "zh", false, [], [])).body as AsyncIterable<Buffer>);
-  const a = await join("a");
-  const twin = await join("a");
-  const b = await join("b");
-  const c = await join("c");
-  await settle();
-  made.length = 0;
-  const source = events as any;
-  const now = source.time.now();
-  const later = (id: string, ms: number) => source.deferLegacyCounts(id + "\0w\0zh\0d", now + ms);
-  later("b", 300);
-  later("a", 100);
-  later("c", 400);
-  later("b", 200);
-  await a.close();
-  assert.equal(source.overviewCountsDue.size, 3);
-  await twin.close();
-  assert.equal(source.overviewCountsDue.size, 2);
-  await time.adjust(100);
-  await settle();
-  assert.deepEqual(made, []);
-  await time.adjust(100);
-  await settle();
-  assert.deepEqual(made, ["b"]);
-  await c.close();
-  assert.equal(source.overviewCountsDue.size, 0);
-  assert.equal(source.overviewCountsTimer, null);
-  await time.adjust(300);
-  await settle();
-  assert.deepEqual(made, ["b"]);
-  await b.close();
-});
-
 test("broadcast keeps its snapshot when a stop callback reopens the same device", async () => {
   const { events } = setup(testClock().clock);
   const seen: string[] = [];
@@ -3752,7 +3863,7 @@ test("broadcast keeps its snapshot when a stop callback reopens the same device"
   const join = async (id: string, label: string, live = false) => {
     const controller = new AbortController();
     controllers.push(controller);
-    const answer = await events.open(viewer(id), "zh", false, live ? [["k", 0, null]] : [], [], null, false, [], false, null, false, { signal: controller.signal });
+    const answer = await events.open(viewer(id), "zh", false, live ? [["k", 0, null]] : [], [], null, false, [], false, null, { signal: controller.signal });
     const stream = answer.body as unknown as { relay(send: (text: string) => void, end: () => void): void };
     stream.relay((text) => {
       if (!text.startsWith("event: sample")) return;
@@ -3763,8 +3874,6 @@ test("broadcast keeps its snapshot when a stop callback reopens the same device"
   let reopened: Promise<void> | undefined;
   events.follow({ live: () => () => {
     reopened = join("b", "replacement");
-    const source = events as any;
-    source.deferLegacyCounts("b\0w\0zh\0d", source.time.now() + 500);
   } });
   await join("a", "first");
   await join("b", "original", true);
@@ -3774,12 +3883,10 @@ test("broadcast keeps its snapshot when a stop callback reopens the same device"
   await reopened;
   assert.deepEqual(seen.splice(0), ["a", "b", "c"]);
   assert.deepEqual(heard.splice(0), ["first", "last"]);
-  assert.equal((events as any).overviewCountsDue.size, 1);
   controllers[0]!.abort();
   events.sendLive("sample", {}, { sees: { session: "k" } });
   assert.deepEqual(heard, ["last", "replacement"]);
   for (const controller of controllers) controller.abort();
-  assert.equal((events as any).overviewCountsTimer, null);
 });
 
 test("missed overview waits for the read and catches up only the original streams still connected, in order", async () => {
@@ -3804,7 +3911,7 @@ test("missed overview waits for the read and catches up only the original stream
   const caught: string[] = [];
   const join = async (name: string, cursor: string) => {
     const controller = new AbortController();
-    const answer = await events.open(v, "zh", false, [], [], cursor, false, [], false, null, false, { signal: controller.signal });
+    const answer = await events.open(v, "zh", false, [], [], cursor, false, [], false, null, { signal: controller.signal });
     const frames: string[] = [];
     const stream = answer.body as unknown as { relay(send: (text: string) => void, end: () => void): void };
     stream.relay((text) => {
@@ -3839,7 +3946,7 @@ test("a long stream backlog keeps every thread in order and moves only the newes
   let revision = 0;
   events.follow({ overview: async () => ({ counts: { running: revision }, profiles: [{ id: "p" + revision }] }) });
   const controller = new AbortController();
-  const answer = await events.open(viewer("a@x"), "zh", false, [], [], null, false, [], false, null, true, { signal: controller.signal });
+  const answer = await events.open(viewer("a@x"), "zh", false, [], [], null, false, [], false, null, { signal: controller.signal });
   const stream = answer.body as AsyncIterableIterator<Buffer>;
   const take = async () => {
     const item = await stream.next();
@@ -3886,7 +3993,7 @@ test("a long stream backlog keeps every thread in order and moves only the newes
 test("overview replacement, failed merge and relay detach leave no pending frame behind", async () => {
   const { events } = setup(testClock().clock);
   const controller = new AbortController();
-  const answer = await events.open(viewer("a@x"), "zh", false, [], [], null, false, [], false, null, true, { signal: controller.signal });
+  const answer = await events.open(viewer("a@x"), "zh", false, [], [], null, false, [], false, null, { signal: controller.signal });
   const stream = answer.body as unknown as AsyncIterableIterator<Buffer> & { relay(send: (text: string) => void, end: () => void): void };
   for (let i = 0; i < 3; i++) await given(stream.next(), "opening");
   // Drive the stream's internal sink to cover combinations the normal patch producer avoids.
@@ -3929,7 +4036,7 @@ test("overview replacement, failed merge and relay detach leave no pending frame
 test("pending patches keep each stream's own profile rows across batches and serialize only the latest frame on relay", async () => {
   const { events } = setup(testClock().clock);
   const open = async () => {
-    const answer = await events.open(viewer("a@x"), "zh", false, [], [], null, false, [], false, null, true);
+    const answer = await events.open(viewer("a@x"), "zh", false, [], [], null, false, [], false, null);
     const stream = answer.body as unknown as AsyncIterableIterator<Buffer> & { relay(send: (text: string) => void, end: () => void): void };
     for (let i = 0; i < 3; i++) await given(stream.next(), "opening");
     const client = [...(events as any).clients].at(-1);
@@ -3968,7 +4075,7 @@ test("pending patches keep each stream's own profile rows across batches and ser
 
 test("a new profiles array invalidates positions and a failed queued merge restarts with the incoming bytes", async () => {
   const { events } = setup(testClock().clock);
-  const answer = await events.open(viewer("a@x"), "zh", false, [], [], null, false, [], false, null, true);
+  const answer = await events.open(viewer("a@x"), "zh", false, [], [], null, false, [], false, null);
   const stream = answer.body as unknown as AsyncIterableIterator<Buffer>;
   for (let i = 0; i < 3; i++) await given(stream.next(), "opening");
   const client = (events as any).clients.values().next().value;
@@ -4018,10 +4125,10 @@ test("resumed devices use the first remaining stream in join order across batche
   const join = async (device: string, name = device, since: string | null = null) => {
     const c = new AbortController();
     controllers.push(c);
-    const answer = await events.open({ ...viewer("a@x"), device, name }, "zh", false, [], [], since, false, [], false, null, false, { signal: c.signal, noping: true });
+    const answer = await events.open({ ...viewer("a@x"), device, name }, "zh", false, [], [], since, false, [], false, null, { signal: c.signal, noping: true });
     const stream = answer.body as unknown as { relay(send: (text: string) => void, end: () => void): void };
     stream.relay((text) => {
-      if (text.includes("\nevent: overview\n")) told.push([name, Number(text.split("\n")[0]!.split(".")[1])]);
+      if (/\nevent: overview(-patch)?\n/.test(text)) told.push([name, Number(text.split("\n")[0]!.split(".")[1])]);
     }, () => {});
     return c;
   };
@@ -4055,41 +4162,533 @@ test("resumed devices use the first remaining stream in join order across batche
   events.overviewChanged();
   await settle();
   assert.deepEqual(reads, [...selected.slice(0, -1), ...idle, "new"]);
-  assert.deepEqual(told.map(([name]) => name), ["b", "second", "third", "c", "d", "e", ...idle, "new"]);
+  // (those with a baseline told it as a patch first, those without whole after: emitOverviewBatch)
+  assert.deepEqual(told.map(([name]) => name), ["b", "second", "third", "c", "d", "e", "new", ...idle]);
   for (const c of controllers) c.abort();
 });
 
-test("sparse deadlines preserve registration order through nested opens and snapshot later batches before reading", async () => {
+test("a chat let go to the cloud archive (quiet) is not told chat-changed, its shared row still read again", async () => {
+  // Told chat-changed as it was evicted, devices read it and brought it straight back from the archive.
+  const { events, change, reads } = setup(testClock().clock);
+  const theirs = reader((await events.open(viewer("a@x"), "zh", false, [], [], null)).body as AsyncIterable<Buffer>);
+  await settle();
+  assert.deepEqual(reads, ["sharedOf"]);
+  change({ type: "thread", id: 4, entries: [], quiet: true });
+  await settle();
+  assert.deepEqual(reads, ["sharedOf", "sharedOf"], "the shared chat list still hears it");
+  assert.deepEqual(theirs.got.filter((e) => e.event === "chat-changed"), [], "evicted: no chat-changed");
+  change({ type: "thread", id: 4, entries: [] });
+  await settle();
+  assert.deepEqual(theirs.got.filter((e) => e.event === "chat-changed").map((e) => e.data), [{ thread: 4 }], "not quiet: told");
+  await theirs.close();
+});
+
+test("a shared watermark waits through the right read and fails open on a lost baseline", async () => {
+  const { events, change, readers, rows } = setup(testClock().clock);
+  assert.equal(events.eventHead(), null);
+  assert.equal(await events.whenSharedFlushed(), null);
+  const stream = await opened(events);
+  const read = readers.read;
+  const first = Promise.withResolvers<void>();
+  const second = Promise.withResolvers<void>();
+  const gates = [first, second];
+  readers.read = async (op: string, args: unknown) => {
+    const text = await read(op, args);
+    if (op === "sharedOf") await gates.shift()!.promise;
+    return text;
+  };
+  const write = (title: string) => {
+    rows["a@x"] = [{ id: "1", title }];
+    change({ type: "thread", id: 1, entries: [] });
+    return events.whenSharedFlushed();
+  };
+  const a = write("A");
+  await settle();
+  let answered = false;
+  const b = write("B").then((at) => { answered = true; return at; });
+  first.resolve();
+  const at = await given(a, "first diff");
+  await settle();
+  assert.equal(answered, false);
+  assert.equal(at, stream.got.find((f) => f.event === "chat-shared" && f.data.title === "A")?.id);
+  second.resolve();
+  const next = await given(b, "second diff");
+  await settle();
+  assert.equal(next, stream.got.find((f) => f.event === "chat-shared" && f.data.title === "B")?.id);
+  assert.equal(await given(events.whenSharedFlushed(), "no-op"), next);
+  readers.read = async () => { throw new Error("reader failed"); };
+  assert.equal(await given(write("C"), "failed diff"), null);
+  await stream.close();
+});
+
+/// A station's `overview` as a busy one says it, in miniature: readings the size a real station's are, and `n` accounts.
+function busyOverview(n: number) {
+  const GiB = 1024 ** 3;
+  return {
+    counts: { sessions: 40, running: 3, warm: 5 },
+    profiles: Array.from({ length: n }, (_, i) => ({
+      id: `p${i}`,
+      name: `account ${i}`,
+      runtime: i % 2 === 0 ? "claude" : "agy",
+      models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "gemini-4-neon"],
+      usage: { turns: 10 * i, lastUsed: 1_700_000_000_000 + i },
+      quota: { state: "ok", checkedAt: 1_700_000_000_000, windows: [{ label: "5h", usedPercent: i, resetsAt: 1_900_000_000_000 + i * 1_000 }] },
+    })),
+    machine: { cpu: 12.5, cores: 24, memory: 128 * GiB, freeMemory: 40 * GiB, load: [3.1, 2.9, 2.7], os: "darwin", arch: "arm64", host: "station-0" },
+    disk: { freeBytes: 500 * GiB, totalBytes: 2000 * GiB, path: "/" },
+    processes: Array.from({ length: 12 }, (_, i) => ({ pgid: 4000 + i, startedAt: 1_700_000_000_000 + i, runtime: "claude", label: `chat ${i} of the station`, rssMb: 300 + i })),
+    copies: { to: 3, chats: 120, keepers: [{ id: "k1", to: 3, at: 60_000 }, { id: "k2", to: 3, at: 60_000 }] },
+  };
+}
+
+test("a counts tick on a busy station is told as its counts alone, the readings moving within their step left out", async () => {
+  const { events } = setup(testClock().clock);
+  const state = busyOverview(8);
+  events.follow({ overview: async () => structuredClone(state) });
+  const s = reader((await events.open({ ...viewer("a@x"), device: "dev-c" }, "zh", false, [], [], null, false, [], false, null, { profilePatch: true })).body as AsyncIterable<Buffer>);
+  try {
+    events.overviewChanged();
+    await settle();
+    state.counts.running = 4;
+    state.machine.cpu = 47.25;
+    state.machine.freeMemory -= 1024 ** 3;
+    for (const p of state.processes) p.rssMb += 7;
+    state.disk.freeBytes -= 1024 ** 2;
+    events.overviewChanged();
+    await settle();
+    const patch = s.got.find((e) => e.event === "overview-patch")!;
+    const after = JSON.stringify(patch.data);
+    // What the station told before: the same counts and every reading again, raw.
+    const before = JSON.stringify({ set: { copies: state.copies, counts: state.counts, disk: state.disk, machine: state.machine, processes: state.processes } });
+    assert.equal(after, '{"set":{"counts":{"sessions":40,"running":4,"warm":5}}}');
+    assert.equal(Buffer.byteLength(after), 55);
+    assert.equal(Buffer.byteLength(before), 1632);
+  } finally {
+    await s.close();
+  }
+});
+
+test("a profilePatch stream beside a table stream of its device is told one account that moved, not the whole table", async () => {
   const time = testClock();
   const { events } = setup(time.clock);
-  const source = events as any;
-  const reads: string[] = [];
-  const streams = new Map<string, AbortController>();
-  const join = async (id: string, live = false) => {
-    const c = new AbortController();
-    streams.set(id, c);
-    await events.open(viewer(id), "zh", false, live ? [["k", 0, null]] : [], [], null, false, [], false, null, false, { signal: c.signal, noping: true });
+  const state = busyOverview(77);
+  events.follow({ overview: async () => structuredClone(state) });
+  const device = { ...viewer("a@x"), device: "dev-mixed" };
+  const rows = reader((await events.open(device, "zh", false, [], [], null, false, [], false, null, { profilePatch: true })).body as AsyncIterable<Buffer>);
+  // A stream of the same device that says no `profilePatch=1` (told `set.profiles`).
+  const table = reader((await events.open(device, "zh", false, [], [], null, false, [], false, null)).body as AsyncIterable<Buffer>);
+  const applied = (got: readonly { event?: string; data?: any }[]) => {
+    let cur: any = null;
+    for (const f of got) {
+      if (f.event === "overview") cur = structuredClone(f.data);
+      else if (f.event === "overview-patch" && cur) {
+        if (f.data.set) Object.assign(cur, f.data.set);
+        if (f.data.del) for (const k of f.data.del) delete cur[k];
+        if (f.data.profilesPatch?.set) {
+          const byId = new Map(f.data.profilesPatch.set.map((p: any) => [p.id, p]));
+          cur.profiles = cur.profiles.map((p: any) => byId.get(p.id) ?? p);
+        }
+      }
+    }
+    return cur;
   };
-  for (let i = 0; i < 24; i++) await join("idle" + i);
-  let nested: Promise<void> | undefined;
-  events.follow({
-    live: () => {
-      nested = join("inner");
-      return () => {};
-    },
-    overview: async (v) => {
-      reads.push(v.email);
-      if (v.email === "inner") streams.get("last")!.abort();
-      return { device: v.email };
-    },
+  try {
+    events.overviewChanged();
+    await settle();
+    state.profiles[5]!.usage.lastUsed += 60_000;
+    state.profiles[5]!.usage.turns += 1;
+    events.overviewChanged();
+    await settle();
+    const patch = rows.got.filter((e) => e.event === "overview-patch")[0]!;
+    assert.equal(patch.data.set, undefined);
+    assert.deepEqual(patch.data.profilesPatch.set.map((p: any) => p.id), ["p5"]);
+    const after = Buffer.byteLength(JSON.stringify(patch.data));
+    const before = Buffer.byteLength(JSON.stringify({ set: { profiles: state.profiles } }));
+    assert.equal(after, 321);
+    assert.equal(before, 23_044);
+
+    // Reset stamps far from now drift on one account alone while counts move: the table stream takes them, the rows
+    // stream the one row, so both end on the station's bytes and a later bounce back reaches both.
+    state.counts.running = 9;
+    state.profiles[7]!.quota.windows[0]!.resetsAt += 5_000;
+    events.overviewChanged();
+    await settle();
+    const drift = rows.got.filter((e) => e.event === "overview-patch")[1]!;
+    assert.deepEqual(drift.data.profilesPatch.set.map((p: any) => p.id), ["p7"]);
+    state.profiles[7]!.quota.windows[0]!.resetsAt -= 5_000;
+    state.counts.running = 10;
+    events.overviewChanged();
+    await settle();
+    assert.deepEqual(applied(rows.got), state);
+    assert.deepEqual(applied(table.got), state);
+  } finally {
+    await rows.close();
+    await table.close();
+  }
+});
+
+/// What a stream holds after the frames it was told, as a core applies them.
+function appliedOverview(got: readonly { event?: string; data?: any }[]) {
+  let cur: any = null;
+  for (const f of got) {
+    if (f.event === "overview") cur = structuredClone(f.data);
+    else if (f.event === "overview-patch" && cur) {
+      if (f.data.set) Object.assign(cur, f.data.set);
+      if (f.data.del) for (const k of f.data.del) delete cur[k];
+      if (f.data.profilesPatch?.set) {
+        const byId = new Map(f.data.profilesPatch.set.map((p: any) => [p.id, p]));
+        cur.profiles = cur.profiles.map((p: any) => byId.get(p.id) ?? p);
+      }
+    }
+  }
+  return cur;
+}
+
+for (const bounce of [true, false]) {
+  test(`a stream coming back is told whole while its sibling takes the row that drifted, so ${bounce ? "a bounce back" : "a stamp kept"} near the reset reaches both`, async () => {
+    const time = testClock();
+    const T = 1_800_000_600_000;
+    await time.adjust(T - 600_000);
+    const { events, change } = setup(time.clock);
+    const state: any = {
+      counts: { running: 0 },
+      profiles: [
+        { id: "p1", runtime: "claude", quota: { state: "ok", checkedAt: T - 600_000, windows: [{ label: "5h", usedPercent: 50, resetsAt: T }] } },
+        { id: "p2", runtime: "claude", quota: { state: "ok", checkedAt: T - 600_000, windows: [{ label: "5h", usedPercent: 5, resetsAt: T + 7_200_000 }] } },
+      ],
+    };
+    events.follow({ overview: async () => structuredClone(state) });
+    const device = { ...viewer("a@x"), device: "dev-back" };
+    const open = async (since: string | null) =>
+      reader((await events.open(device, "zh", false, [], [], since, false, [], false, null, { profilePatch: true })).body as AsyncIterable<Buffer>);
+    const stay = await open(null);
+    let away = await open(null);
+    try {
+      events.overviewChanged();
+      await settle();
+      change({ type: "session", key: "s1" });
+      await settle();
+      const heard = away.got.findLast((e) => e.id)!.id!;
+      await away.close();
+      // While it is away: a patch it misses.
+      state.counts.running = 1;
+      events.overviewChanged();
+      await settle();
+      // It comes back as the reset drifts within its minute, far from now (nothing moves as compared).
+      state.profiles[0].quota.windows[0].resetsAt = T + 20_000;
+      away = await open(heard);
+      await settle();
+      assert.equal(away.got.filter((e) => e.event === "overview").length, 1, "told whole as it came back");
+      const row = stay.got.filter((e) => e.event === "overview-patch").at(-1)!;
+      assert.deepEqual(row.data.profilesPatch?.set.map((p: any) => p.id), ["p1"], "the sibling takes the drifted row");
+      assert.deepEqual(appliedOverview(stay.got), state);
+      assert.deepEqual(appliedOverview(away.got), state);
+      // Near the reset: the provider bounces it back, or keeps it.
+      await time.adjust(590_000);
+      if (bounce) state.profiles[0].quota.windows[0].resetsAt = T;
+      state.counts.running = 2;
+      events.overviewChanged();
+      await settle();
+      assert.deepEqual(appliedOverview(stay.got), state);
+      assert.deepEqual(appliedOverview(away.got), state);
+      await time.adjust(60_000);
+      events.overviewChanged();
+      await settle();
+      assert.deepEqual(appliedOverview(stay.got), state);
+      assert.deepEqual(appliedOverview(away.got), state);
+    } finally {
+      await stay.close();
+      await away.close();
+    }
   });
-  await join("outer", true);
-  await nested;
-  for (const id of ["a", "b", "last"]) await join(id);
-  for (const id of ["last", "b", "a", "outer", "inner"]) source.deferLegacyCounts(id + "\0w\0zh\0d", source.time.now() + 100);
-  await time.adjust(100);
+}
+
+test("row and table patch streams of one device both take a row whose bytes alone moved", async () => {
+  const { events } = setup(testClock().clock);
+  const state: any = {
+    counts: { running: 0 },
+    profiles: [
+      { id: "p1", runtime: "claude", usage: { turns: 1 }, quota: { state: "ok", checkedAt: 1_000, windows: [] } },
+      { id: "p2", runtime: "claude", usage: { turns: 1 }, quota: { state: "ok", checkedAt: 1_000, windows: [] } },
+      { id: "p3", runtime: "claude", usage: { turns: 1 }, quota: { state: "ok", checkedAt: 1_000, windows: [] } },
+    ],
+  };
+  events.follow({ overview: async () => structuredClone(state) });
+  const device = { ...viewer("a@x"), device: "dev-two" };
+  const rows = reader((await events.open(device, "zh", false, [], [], null, false, [], false, null, { profilePatch: true })).body as AsyncIterable<Buffer>);
+  const other = reader((await events.open(device, "zh", false, [], [], null, false, [], false, null)).body as AsyncIterable<Buffer>);
+  try {
+    events.overviewChanged();
+    await settle();
+    // Counts move while p2's `checkedAt` moves alone (compared as nothing).
+    state.counts.running = 1;
+    state.profiles[1].quota.checkedAt = 2_000;
+    events.overviewChanged();
+    await settle();
+    assert.deepEqual(rows.got.filter((e) => e.event === "overview-patch").at(-1)!.data.profilesPatch.set.map((p: any) => p.id), ["p2"]);
+    assert.deepEqual(appliedOverview(rows.got), state);
+    assert.deepEqual(appliedOverview(other.got), state);
+    // An account's use moves beside another's `checkedAt`: both rows.
+    state.profiles[0].usage.turns = 2;
+    state.profiles[2].quota.checkedAt = 3_000;
+    events.overviewChanged();
+    await settle();
+    assert.deepEqual(rows.got.filter((e) => e.event === "overview-patch").at(-1)!.data.profilesPatch.set.map((p: any) => p.id), ["p1", "p3"]);
+    assert.deepEqual(appliedOverview(rows.got), state);
+    assert.deepEqual(appliedOverview(other.got), state);
+  } finally {
+    await rows.close();
+    await other.close();
+  }
+});
+
+test("machine coming or going alone is told as a patch, never lost", async () => {
+  const { events } = setup(testClock().clock);
+  const state: any = { counts: { running: 0 } };
+  events.follow({ overview: async () => structuredClone(state) });
+  const s = reader((await events.open({ ...viewer("a@x"), device: "dev-m" }, "zh", false, [], [], null, false, [], false, null, { profilePatch: true })).body as AsyncIterable<Buffer>);
+  try {
+    events.overviewChanged();
+    await settle();
+    state.machine = { cores: 8 };
+    events.overviewChanged();
+    await settle();
+    assert.deepEqual(s.got.filter((e) => e.event === "overview-patch").at(-1)!.data, { set: { machine: { cores: 8 } } });
+    delete state.machine;
+    events.overviewChanged();
+    await settle();
+    assert.deepEqual(s.got.filter((e) => e.event === "overview-patch").at(-1)!.data, { del: ["machine"] });
+    assert.deepEqual(appliedOverview(s.got), state);
+  } finally {
+    await s.close();
+  }
+});
+
+test("a whole stream beside a stream coming back takes the drifted rows too, so a stamp kept near the reset reaches it", async () => {
+  const time = testClock();
+  const T = 1_800_000_600_000;
+  await time.adjust(T - 600_000);
+  const { events, change } = setup(time.clock);
+  const state: any = {
+    note: 0,
+    profiles: [
+      { id: "p1", runtime: "claude", quota: { state: "ok", checkedAt: T - 600_000, windows: [{ label: "5h", usedPercent: 50, resetsAt: T }] } },
+      { id: "p2", runtime: "claude", quota: { state: "ok", checkedAt: T - 600_000, windows: [{ label: "5h", usedPercent: 5, resetsAt: T + 7_200_000 }] } },
+    ],
+  };
+  events.follow({ overview: async () => structuredClone(state) });
+  const device = { ...viewer("a@x"), device: "dev-whole" };
+  const whole = reader((await events.open(device, "zh", false, [], [], null, false, [], false, null)).body as AsyncIterable<Buffer>);
+  const open = async (since: string | null) =>
+    reader((await events.open(device, "zh", false, [], [], since, false, [], false, null, { profilePatch: true })).body as AsyncIterable<Buffer>);
+  let away = await open(null);
+  try {
+    events.overviewChanged();
+    await settle();
+    change({ type: "session", key: "s1" });
+    await settle();
+    const heard = away.got.findLast((e) => e.id)!.id!;
+    await away.close();
+    // While it is away: a frame it misses (not counts).
+    state.note = 1;
+    events.overviewChanged();
+    await settle();
+    // It comes back as the reset drifts within its minute, far from now.
+    state.profiles[0].quota.windows[0].resetsAt = T + 20_000;
+    away = await open(heard);
+    await settle();
+    assert.deepEqual(appliedOverview(whole.got), state);
+    assert.deepEqual(appliedOverview(away.got), state);
+    // Into the reset's minute with nothing changed: both still hold the station's.
+    await time.adjust(590_000);
+    events.overviewChanged();
+    await settle();
+    assert.deepEqual(appliedOverview(whole.got), state);
+    assert.deepEqual(appliedOverview(away.got), state);
+  } finally {
+    await whole.close();
+    await away.close();
+  }
+});
+
+test("overview resume opt-in merges missed changes above replay without advancing the device", async () => {
+  const { events, change } = setup(testClock().clock);
+  const state = { counts: { running: 0 }, stable: "x".repeat(500), profiles: [{ id: "p1", value: 0 }, { id: "p2" }] };
+  events.follow({ overview: async () => structuredClone(state) });
+  const v = { ...viewer("lin@example.com"), device: "resume" };
+  const open = async (since: string | null) => reader((await events.open(v, "zh", false, [], [], since, false, [], false, null,
+    { profilePatch: true, overviewResumePatch: true })).body as AsyncIterable<Buffer>);
+  const sibling = await open(null);
+  events.overviewChanged();
   await settle();
-  assert.deepEqual(reads, ["inner", "outer", "a", "b", "last"]);
-  assert.equal(source.overviewCountsTimer, null);
-  for (const c of streams.values()) c.abort();
+  const heard = sibling.got.findLast(e => e.id)!.id!;
+  state.profiles[0]!.value = 1;
+  events.overviewChanged();
+  await settle();
+  state.counts.running++;
+  events.overviewChanged();
+  await settle();
+  change({ type: "thread", id: 9, entries: [{ n: 1 } as any] });
+  await settle();
+  const back = await open(heard);
+  await settle();
+  const frames = back.got.filter(e => e.event === "overview" || e.event === "overview-patch");
+  assert.deepEqual(frames.map(e => e.event), ["overview-patch"]);
+  assert.deepEqual(frames[0]!.data.set.counts, state.counts);
+  assert.deepEqual(frames[0]!.data.profilesPatch.set, [state.profiles[0]]);
+  assert.ok(Number(frames[0]!.id!.split(".")[1]) > Number(back.got.find(e => e.event === "thread")!.id!.split(".")[1]));
+  await back.close();
+  await sibling.close();
+});
+
+test("overview resume opt-in validates projected tags, preserves siblings and expires history", async () => {
+  const { runtimeCompatible } = await import("../src/api/runtime-compat.ts");
+  const time = testClock();
+  const { events } = setup(time.clock);
+  const v = viewer("lin@example.com");
+  const state = {
+    counts: { running: 0 },
+    disk: { freeBytes: 500 * 2 ** 30, totalBytes: 1000 * 2 ** 30 },
+    processes: [{ pid: 7, rssMb: 100 }],
+    profiles: [{ id: "p", runtime: "claude", check: { checkedAt: 10 } }, { id: "q", runtime: "hermes" }],
+  };
+  const drift = () => {
+    state.disk.freeBytes -= 2 ** 30;
+    state.processes[0]!.rssMb++;
+    state.profiles[0]!.check!.checkedAt++;
+  };
+  events.follow({ overview: async () => structuredClone(state) });
+  const headers = { "stillfail-runtimes": "codex,claude", "stillfail-profile-services": "1" };
+  const tag = () => {
+    const projected = runtimeCompatible({ method: "GET", path: "/overview", viewer: v, lang: "zh", query: [], headers, body: Buffer.alloc(0) },
+      { status: 200, headers: { "content-type": "application/json" }, body: Buffer.from(JSON.stringify(state)) });
+    assert.ok(Buffer.isBuffer(projected.body));
+    return overviewProjectedTag(v, headers, projected.body);
+  };
+  const open = async (since: string | null, overviewTag = tag()) => reader((await events.open(v, "zh", false, [], [], since, false, [], false, null,
+    { overviewResumePatch: true, overviewTag, headers })).body as AsyncIterable<Buffer>);
+  const initial = tag();
+  drift();
+  const first = await open("old.1", initial);
+  await settle();
+  const heard = events.eventHead()!;
+  const change = async () => {
+    state.counts.running++;
+    events.overviewChanged();
+    await settle();
+  };
+  await change();
+  assert.equal(first.got.findLast(e => e.id)?.event, "overview-patch");
+  const second = await open(null);
+  const current = tag();
+  drift();
+  const back = await open(heard, current);
+  await settle();
+  assert.ok(!back.got.some(e => e.event?.startsWith("overview")));
+  const older = await open(heard, "old");
+  await settle();
+  assert.equal(older.got.findLast(e => e.id)?.event, "overview-patch");
+  await change();
+  assert.equal(second.got.findLast(e => e.id)?.event, "overview-patch");
+  state.counts.running++;
+  const different = await open(null);
+  await change();
+  assert.equal(different.got.findLast(e => e.id)?.event, "overview");
+  const wrong = await open(null, "wrong");
+  await change();
+  assert.equal(wrong.got.findLast(e => e.id)?.event, "overview");
+  for (const stream of [first, second, back, older, different, wrong]) await stream.close();
+  const healthy = tag();
+  state.disk.freeBytes = 9 * 2 ** 30;
+  const low = await open(null, healthy);
+  await change();
+  assert.equal(low.got.findLast(e => e.id)?.event, "overview");
+  await low.close();
+  assert.equal(events["overviewPatchLog"].size, 1);
+  await time.adjust(KEPT_MS + 1000);
+  assert.equal(events["overviewPatchLog"].size, 0);
+});
+
+test("overview resume opt-in tells siblings only the current change and falls back across gaps", async () => {
+  for (const reason of ["changed", "table", "eviction", "oversize", "invalid"]) {
+    const { events } = setup(testClock().clock);
+    const state = { counts: { running: 0 }, stable: "x".repeat(500), profiles: [{ id: "a", v: 1 }, { id: "b", v: 1 }] };
+    events.follow({ overview: async () => structuredClone(state) });
+    const v = viewer("lin@example.com");
+    const open = async (since: string | null, profilePatch = true) => reader((await events.open(v, "zh", false, [], [], since, false, [], false, null,
+      { profilePatch, overviewResumePatch: true })).body as AsyncIterable<Buffer>);
+    const sibling = await open(null);
+    const publish = async () => { events.overviewChanged(); await settle(); };
+    await publish();
+    const heard = sibling.got.findLast(e => e.id)!.id!;
+    state.profiles[0]!.v++;
+    await publish();
+    const ring = [...events["overviewPatchLog"].values()][0]!;
+    if (reason === "eviction") {
+      for (let i = 0; i < 32; i++) { state.counts.running++; await publish(); }
+      assert.equal(ring.entries.length, 32);
+    } else if (reason === "oversize") {
+      state.stable = "雪".repeat(22000);
+      await publish();
+      assert.equal([...events["overviewPatchLog"].values()][0]!.entries.length, 0);
+    } else if (reason === "invalid") {
+      state.counts.running++;
+      await publish();
+      ring.entries[0]!.patchJson = JSON.stringify({ del: ["profiles"] });
+      ring.entries[1]!.patchJson = JSON.stringify({ profilesPatch: { set: state.profiles } });
+    } else if (reason === "changed") state.counts.running++;
+    const back = await open(heard, reason !== "table");
+    await settle();
+    const caught = back.got.filter(e => e.event === "overview" || e.event === "overview-patch");
+    assert.deepEqual(caught.map(e => e.event), [reason === "changed" ? "overview-patch" : "overview"], reason);
+    if (reason === "changed") {
+      assert.deepEqual(caught[0]!.data.profilesPatch.set, [state.profiles[0]]);
+      assert.deepEqual(caught[0]!.data.set.counts, state.counts);
+      const latest = sibling.got.findLast(e => e.event === "overview-patch")!;
+      assert.deepEqual(latest.data.set.counts, state.counts);
+      assert.equal(latest.data.profilesPatch, undefined);
+      assert.equal(ring.entries.length, 2);
+      assert.equal(ring.entries[1]!.usesProfilesPatch, false);
+    }
+    await back.close();
+    await sibling.close();
+  }
+});
+
+test("shared slim separates live relay recipients and replay without changing the event log", async () => {
+  const { events, rows, change } = setup(testClock().clock);
+  const controller = new AbortController();
+  const sinks: string[][] = [];
+  const send = (ids: number[], text: string) => { for (const id of ids) sinks[id]!.push(text); };
+  const relay = async (slim: boolean, since: string | null) => {
+    const frames: string[] = [];
+    const hub = { id: sinks.push(frames) - 1, send };
+    const headers: Record<string, string> = slim ? { "Stillfail-Shared-Slim": "1" } : {};
+    const answer = await events.open(viewer("lin@example.com"), "en", false, [], [], since, false, [], false, null, { hub, headers, signal: controller.signal });
+    (answer.body as unknown as { relay(send: (s: string) => void, ended: () => void): void }).relay((text) => frames.push(text), () => {});
+    return frames;
+  };
+  try {
+    const full = await relay(false, null);
+    const compact = await relay(true, null);
+    change({ type: "session", key: "1" });
+    await settle();
+    const at = events.eventHead()!;
+    const row = { id: "2", ws: "w", opened: [{ led: true, active: true, asks: true }], answered: [], answeredBy: "lin@example.com" };
+    rows["a@x"]!.push(row);
+    change({ type: "session", key: "2" });
+    await settle();
+    const replay = await relay(true, at);
+    const legacy = await relay(false, at);
+    await settle();
+    const data = (xs: string[]) => xs.join("").split("event: chat-shared\ndata: ").at(-1)!.split("\n")[0];
+    assert.equal(data(full), JSON.stringify(row));
+    assert.equal(data(legacy), data(full));
+    const projected = JSON.parse(data(compact)!);
+    assert.deepEqual(projected.openedCounts, [1, 1, 1]);
+    assert.ok(projected.openedDigest && !projected.opened && !projected.answered && !projected.answeredBy);
+    assert.equal(data(replay), data(compact));
+  } finally {
+    controller.abort();
+  }
 });

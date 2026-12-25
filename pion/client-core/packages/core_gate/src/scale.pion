@@ -1,0 +1,64 @@
+// Shared fixture and event helpers. Only actual wire frames cross the core's JSON boundary.
+import "base_codec"
+import "flate"
+import "protocol"
+
+/// A recorded corpus's text with its lists grouped by project asked as the Arc sidebar's: the one grouped list the
+/// core serves since `groupBy: "project"` was retired (the values recorded stand as the grouped list's).
+fn arc_asked(s : String) -> String {
+  s.replace("\"groupBy\":\"project\"", "\"groupBy\":\"arc\"")
+}
+
+fn fixture_bytes(w : World, path : String) -> Result[Bytes, String] {
+  let data = fs_read_bytes(w, path)?
+  match flate::gzip_decompress_with_limit(data, 67108864) {
+    Ok(b) => Ok(b)
+    Err(_) => Err("cannot decompress " + path)
+  }
+}
+
+fn frames_of(xs : Array[base_codec::Json], id : Int) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for x in xs { if j_i(x, "id") == id { out.push(x) } }
+  out
+}
+
+fn held_after(v : base_codec::Json, frames : Array[base_codec::Json]) -> base_codec::Json {
+  let mut held = v
+  for f in frames {
+    if has(f, "value") { held = j_get(f, "value") }
+    else if has(f, "delta") { held = protocol::apply_keyed(held, get_arr(f, "delta")) }
+    else if !has(f, "same") && has(f, "kept") { held = protocol::apply_keyed(held, get_arr(f, "kept")) }
+  }
+  held
+}
+
+fn append_frames(out : Array[base_codec::Json], fs : Array[base_codec::Json]) -> Unit {
+  for f in fs { out.push(f) }
+}
+
+fn delta(st : String, rows : Array[base_codec::Json]) -> base_codec::Json {
+  jobj([("station", js(st)), ("rows", jarr(rows)), ("gone", jarr([]))])
+}
+
+fn scale_main(w : World, cmd : String, root : String) -> Int {
+  let dir = match temp_dir(w) {
+    Ok(d) => d
+    Err(e) => {
+      io_eprintln(w, e)
+      return 1
+    }
+  }
+  let start = clock_now_ms(w)
+  let res = if cmd == "view-work" { view_work(w, root, dir) } else { pc_scale(w, root, dir) }
+  let rc = gate_rm_rf(dir.as_cstr())
+  match res {
+    Err(e) => {
+      io_eprintln(w, "not ok - " + cmd + ": " + e)
+      return 1
+    }
+    Ok(_) => ()
+  }
+  io_println(w, cmd + " " + (clock_now_ms(w) - start).to_string() + "ms")
+  if rc == 0 { 0 } else { 1 }
+}

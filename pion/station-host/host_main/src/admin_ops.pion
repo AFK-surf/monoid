@@ -58,39 +58,33 @@ fn machine_info() -> (Int, Int64, Int64, Int64, Int64) {
   (station_sys::available_parallelism(), host_mem_total(), host_mem_used(), host_swap_used(), host_uptime_sec())
 }
 
-fn read_cpu_model(w : World) -> String {
-  match fs_read(w, "/proc/cpuinfo") {
-    Ok(text) => {
-      for line in text.split("\n") {
-        if line.starts_with("model name") {
-          let colon = line.index_of(":")
-          if colon > 0 { return line.slice(colon + 1, line.length()).trim() }
+fn admin_round2(x : Double) -> Double {
+  if x <= 0.0 { 0.0 } else { (x * 100.0 + 0.5).to_int64().to_double() / 100.0 }
+}
+
+fn stats_cpu_model(stats : base_codec::Json) -> String {
+  match base_codec::json_get(stats, "cpus") {
+    Some(Arr(cs)) if cs.length() > 0 => match base_codec::json_get(cs[0], "model") {
+      Some(Str(m)) => m.trim()
+      _ => ""
+    }
+    _ => ""
+  }
+}
+
+fn stats_load_avg(stats : base_codec::Json) -> (Double, Array[Double]) {
+  let out : Array[Double] = [0.0, 0.0, 0.0]
+  match base_codec::json_get(stats, "loadavg") {
+    Some(Arr(la)) => {
+      for i in 0..<3 {
+        if i < la.length() {
+          match la[i] { Num(d, _) => out[i] = d; _ => () }
         }
       }
-      ""
     }
-    Err(_) => ""
+    _ => ()
   }
-}
-
-fn parse_num(s : String) -> Double {
-  match base_codec::json_parse(s) {
-    Ok(Num(d, _)) => d
-    _ => 0.0
-  }
-}
-
-fn read_load_avg(w : World) -> (Double, Array[Double]) {
-  match fs_read(w, "/proc/loadavg") {
-    Ok(text) => {
-      let parts = text.trim().split(" ")
-      let a = if parts.length() >= 1 { parse_num(parts[0]) } else { 0.0 }
-      let b = if parts.length() >= 2 { parse_num(parts[1]) } else { 0.0 }
-      let c = if parts.length() >= 3 { parse_num(parts[2]) } else { 0.0 }
-      (a, [a, b, c])
-    }
-    Err(_) => (0.0, [0.0, 0.0, 0.0])
-  }
+  (out[0], out)
 }
 
 fn plane_cpu_busy_share(load : base_codec::Json) -> Option[Double] {
@@ -107,6 +101,7 @@ fn plane_cpu_busy_share(load : base_codec::Json) -> Option[Double] {
 }
 
 fn host_sample_body(
+  w : World,
   now : Int64,
   data : String,
   hostname : String,
@@ -119,22 +114,42 @@ fn host_sample_body(
 ) -> base_codec::Json {
   let (cpus, mem_total, mem_used, swap_used, uptime) = machine_info()
   let (disk_free, disk_total) = host_upkeep::disk_space(data).unwrap_or((0L, 0L))
-  let rss = host_rss_bytes()
-  let load_arr = [base_codec::json_num(load_avg[0]), base_codec::json_num(load_avg[1]), base_codec::json_num(load_avg[2])]
+  let rss = host_rss_bytes(w)
+  let load_per_core = admin_round2(load1 / (if cpus > 0 { cpus } else { 1 }).to_double())
+  let load_avg_json = if station_sys::os_name() == "win32" {
+    base_codec::json_null()
+  } else {
+    base_codec::json_arr([
+      base_codec::json_num(admin_round2(load_avg[0])),
+      base_codec::json_num(admin_round2(load_avg[1])),
+      base_codec::json_num(admin_round2(load_avg[2])),
+    ])
+  }
   let cpu_busy_json = match cpu_busy { Some(v) => base_codec::json_num(v); None => base_codec::json_null() }
+  let swap_json = if station_sys::os_name() == "win32" { base_codec::json_null() } else { base_codec::json_int64(swap_used) }
   let info = base_codec::json_obj([
     ("hostname", base_codec::json_str(hostname)),
     ("os", base_codec::json_str(station_sys::os_name())),
     ("arch", base_codec::json_str(station_sys::arch_name())),
     ("cpus", base_codec::json_int(cpus)),
     ("cpuModel", base_codec::json_str(cpu_model)),
-    ("load", base_codec::json_num(load1)),
-    ("loadAvg", base_codec::json_arr(load_arr)),
+    ("load", base_codec::json_num(load_per_core)),
+    ("loadAvg", load_avg_json),
     ("cpuBusy", cpu_busy_json),
     ("uptimeSec", base_codec::json_int64(uptime)),
+    ("memory", base_codec::json_obj([
+      ("totalBytes", base_codec::json_int64(mem_total)),
+      ("usedBytes", base_codec::json_int64(mem_used)),
+      ("swapUsedBytes", swap_json),
+    ])),
+    ("disk", base_codec::json_obj([
+      ("path", base_codec::json_str(data)),
+      ("totalBytes", base_codec::json_int64(disk_total)),
+      ("freeBytes", base_codec::json_int64(disk_free)),
+    ])),
     ("memTotalBytes", base_codec::json_int64(mem_total)),
     ("memUsedBytes", base_codec::json_int64(mem_used)),
-    ("swapUsedBytes", base_codec::json_int64(swap_used)),
+    ("swapUsedBytes", swap_json),
     ("diskPath", base_codec::json_str(data)),
     ("diskTotalBytes", base_codec::json_int64(disk_total)),
     ("diskFreeBytes", base_codec::json_int64(disk_free)),
@@ -145,6 +160,11 @@ fn host_sample_body(
   host_upkeep::host_sample_attach(info, gpus, egress)
 }
 
+fn strip_local_hostname(raw : String) -> String {
+  let trimmed = if raw.ends_with(".local") { raw.slice(0, raw.length() - 6) } else { raw }
+  if trimmed != "" { trimmed } else { "localhost" }
+}
+
 fn host_sample_json(
   w : World,
   data : String,
@@ -152,10 +172,11 @@ fn host_sample_json(
   egress : Option[host_upkeep::Egress] = None,
   cpu_busy : Option[Double] = None,
 ) -> base_codec::Json {
-  let hostname = fs_read(w, "/proc/sys/kernel/hostname").unwrap_or("localhost").trim()
-  let cpu_model = read_cpu_model(w)
-  let (load1, load_avg) = read_load_avg(w)
-  host_sample_body(clock_now_ms(w), data, hostname, cpu_model, load1, load_avg, gpus, egress=egress, cpu_busy=cpu_busy)
+  let hostname = strip_local_hostname(station_sys::hostname())
+  let stats = match base_codec::json_parse(station_sys::machine_stats_json()) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+  let cpu_model = stats_cpu_model(stats)
+  let (load1, load_avg) = stats_load_avg(stats)
+  host_sample_body(w, clock_now_ms(w), data, hostname, cpu_model, load1, load_avg, gpus, egress=egress, cpu_busy=cpu_busy)
 }
 
 fn attach_plane_cpu_busy(info : base_codec::Json, cpu_busy : Option[Double]) -> base_codec::Json {
@@ -175,24 +196,27 @@ fn attach_plane_cpu_busy(info : base_codec::Json, cpu_busy : Option[Double]) -> 
   }
 }
 
-fn host_sample_cached(
+enum HostRefresh {
+  RefreshInfo
+  RefreshEgress(host_upkeep::EgressLook)
+}
+
+fn sample_with_refresh(
   now : Int64,
-  spawn_bg : (() -> Unit) -> Unit,
-  info_read : () -> base_codec::Json,
   plane_load : base_codec::Json,
   cache : host_upkeep::HostSampleCache,
   egress : Option[host_upkeep::EgressLook],
-  run_look : (host_upkeep::EgressLook) -> Unit,
+  start : (HostRefresh) -> Unit,
   info_wait_ms : Int64 = host_upkeep::INFO_WAIT_MS,
 ) -> base_codec::Json {
   match egress {
-    Some(e) if e.start_if_due(now) => spawn_bg(fn() -> Unit { run_look(e) })
+    Some(e) if e.start_if_due(now) => start(RefreshEgress(e))
     _ => ()
   }
   let info_step = cache.begin_info(now)
   match info_step {
     WaitCold(_, true) | WaitWithStale(_, _, true) => {
-      spawn_bg(fn() -> Unit { cache.finish_info(now, base_codec::json_stringify(info_read())) })
+      start(RefreshInfo)
     }
     _ => ()
   }
@@ -212,24 +236,27 @@ fn register_host_routes(w : World, s : Scope, stop : host_runtime::CancelToken, 
     routes.get("/admin-api/host", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
       let now = clock_now_ms(w)
       let load = plane.host_load()
-      let body = host_sample_cached(
-        now,
-        fn(job : () -> Unit) -> Unit { spawn(s, job) },
-        fn() -> base_codec::Json {
-          host_sample_json(w, data, base_codec::json_null(), egress=None)
-        },
-        load,
-        cache,
-        egress,
-        fn(e : host_upkeep::EgressLook) -> Unit { e.run_started_until(w, stop) },
-      )
+      let start = fn(job : HostRefresh) -> Unit {
+        let target = cache
+        spawn(s, fn() -> Unit {
+          let local_cache = move target
+          match move job {
+            RefreshEgress(e) => e.run_started_until(w, stop)
+            RefreshInfo => {
+              let info = host_sample_json(w, data, base_codec::json_null(), egress=None)
+              local_cache.finish_info(now, base_codec::json_stringify(info))
+            }
+          }
+        })
+      }
+      let body = sample_with_refresh(now, load, cache, egress, start)
       host_http::Handler::Respond(host_http::Reply::{status:200,body:base_codec::json_stringify(body)})
     }))
   }
   if parts {
     routes.get("/parts/overview/machine", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
       let (cpus, mem_total, mem_used, _, _) = machine_info()
-      let rss = host_rss_bytes()
+      let rss = host_rss_bytes(w)
       let body = base_codec::json_obj([
         ("cpus", base_codec::json_int(cpus)),
         ("totalmem", base_codec::json_int64(mem_total)),

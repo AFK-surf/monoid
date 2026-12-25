@@ -33,7 +33,7 @@ fn uninstall_rig(row : codec::Json, turns_off : Bool, manager? : Bool, w? : Doub
   } }
   let core = sfbase::settings_core(src, rig_workspace)
   let t = station_part_tester(fn(p) {
-    software_row_node(p, core, "ws1/st1", fn() { Some(row) }, manager, fn() { false }, fn() { false }, fn() { true }, sf::TipLayer::new(fn() { Option::None }), supports_disable=fn() { turns_off })
+    software_row_node(p, core, "ws1/st1", fn() { typed_software_of(row) }, manager, fn() { false }, fn() { false }, fn() { true }, sf::TipLayer::new(fn() { Option::None }), supports_disable=fn() { turns_off })
   }, w=w, h=600.0, platform=platform)
   (t, calls)
 }

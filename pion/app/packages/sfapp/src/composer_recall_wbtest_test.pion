@@ -412,3 +412,60 @@ test "composer history: another chat in its pane lets it go, the draft back whol
   recall_up(t)
   if !(f.text() == b2) { panic("assert_eq failed at composer_recall_wbtest.mbt:312: the change still there") }
 }
+
+///|
+/// What the core says the viewer said, `words` oldest first (seqs 3, 4, …), all of it (`first`).
+fn said_answer(words : Array[String]) -> Result[codec::Json, codec::Json] {
+  let items : Array[codec::Json] = []
+  for i, x in words {
+    items.push(codec::Json::Object(collections::ordered_map_from_array([
+      ("key", codec::Json::String("s:\{i + 3}")),
+      ("seq", codec::Json::Number((i + 3).to_double(), Option::None)),
+      ("text", codec::Json::String(x)),
+      ("when", codec::Json::String("14:0\{i}")),
+    ])))
+  }
+  Ok(codec::Json::Object(collections::ordered_map_from_array([
+    ("items", codec::Json::Array(items)),
+    ("first", codec::Json::True),
+    ("ceiling", codec::Json::Number((words.length() + 3).to_double(), Option::None)),
+  ])))
+}
+
+///|
+test "composer history: ↑ with nothing said yet, then a message sent, ↑ shows it" {
+  let calls : Array[Made] = []
+  let said_now : Array[String] = []
+  let (t, src) = recall_tester(calls, said=fn(_) { Some(said_answer(said_now)) })
+  let f = recall_field(src)
+  recall_up(t)
+  if f.text() != "" { panic("nothing said yet: nothing shown") }
+  t.type_text("先看发布清单")
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  said_now.push("先看发布清单")
+  if f.text() != "" { panic("sent: the field empty, got \{f.text()}") }
+  recall_up(t)
+  if f.text() != "先看发布清单" { panic("↑ after sending shows what was sent, got \{utf16::debug_quote(f.text())}") }
+}
+
+///|
+test "composer history: a read left unshown is read again once a message is sent" {
+  let calls : Array[Made] = []
+  let (t, src) = recall_tester(calls, hold_history=true)
+  let f = recall_field(src)
+  t.type_text("草稿")
+  recall_up(t)
+  t.type_text("继续写")
+  (named(calls, "chat.said.mine")[0].done)(said_answer(["更早的一句"]))
+  t.run_for(motion::pop_ms)
+  if f.text() != "草稿继续写" { panic("the reply after typing leaves the draft") }
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  recall_up(t)
+  let asked = named(calls, "chat.said.mine")
+  if asked.length() != 2 { panic("↑ after sending reads again, asked \{asked.length()}") }
+  (asked[1].done)(said_answer(["更早的一句", "草稿继续写"]))
+  t.run_for(motion::pop_ms)
+  if f.text() != "草稿继续写" { panic("↑ after sending shows the newest, got \{utf16::debug_quote(f.text())}") }
+}

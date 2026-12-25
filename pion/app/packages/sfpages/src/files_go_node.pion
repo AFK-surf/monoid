@@ -300,6 +300,8 @@ fn go_body(v : view::View, src : sfbase::Source, ws : String, here : sfbase::Dri
   sf::combo_node(v, fn() { sf::t("web-pages.files.goTo") }, fn() { collections::arr_map(rows(), fn(x) { x.0 }) }, go.at, fn(at, picked) { enter_now(at, picked) }, fn(c) {
     c.box(fn(b) {
       sf::style_node(b, fn() { go_field_box() }, loc="src/sfpages/files_go_node.pion@stillfail")
+      // (in Comma's look an input's ring and shadow-xs, as every field's: InputBase)
+      sf::search_field_rim(b)
       // (round its words the field's to a press too: a tap its caret and its menu to paste, a long press its 粘贴)
       ui::field_backdrop(b, go.field)
       let f = ui::field(b, go.field, placeholder=sf::t("web-pages.files.goToPlaceholder"), font_size=go_font, line=go_line, max_lines=1, enter_sends=true, leaves=[ui::key_code_down, ui::key_code_up, ui::key_tab], colors_by=fn() {
@@ -402,7 +404,7 @@ fn station_switch_node(parent : view::View, src : sfbase::Source, ws : String, a
     let stations = drive_stations(src, ws).0.unwrap_or([])
     let choices = collections::arr_map(stations, fn(s) {
       let meta : Array[String] = []
-      if s.station == here {
+      if sfbase::same_machine(s.station, here) {
         meta.push(sf::t("web-pages.files.thisMachine"))
       }
       if s.station == at.station {

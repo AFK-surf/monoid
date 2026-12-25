@@ -1,0 +1,284 @@
+// Unit tests for Monoid Christmas ("Noel") portable shaders, geometry, camera, timeline, and sorting.
+
+import "dmath"
+import "ui"
+
+fn noel_test_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("noel_scene_test failed: " + msg)
+  }
+}
+
+test "noel_shaders_pass_portable_lint" {
+  let shaders : Array[(String, String)] = [
+    ("bg", noel_bg_shader_src()),
+    ("ice", noel_ice_shader_src()),
+    ("atlas", noel_atlas_shader_src()),
+    ("bloom_down", noel_bloom_down_shader_src()),
+    ("bloom_blur", noel_bloom_blur_shader_src()),
+    ("comp", noel_comp_shader_src()),
+  ]
+  let mut i = 0
+  while i < shaders.length() {
+    let (name, src) = shaders[i]
+    let diags = ui::ShaderSource::lint_portable(src)
+    if !diags.is_empty() {
+      panic("portable shader '" + name + "' lint failed: " + diags.join("; "))
+    }
+    i = i + 1
+  }
+}
+
+test "noel_math_primitives_and_tree_profile" {
+  noel_test_check(noel_clamp(-2.0, 0.0, 1.0) == 0.0, "clamp low")
+  noel_test_check(noel_clamp(3.0, 0.0, 1.0) == 1.0, "clamp high")
+  noel_test_check((noel_ss(0.0, 1.0, 0.5) - 0.5).abs() < 1.0e-9, "smoothstep midpoint")
+  noel_test_check((noel_sm(0.0, 1.0, 0.5) - 0.5).abs() < 1.0e-9, "smootherstep midpoint")
+  noel_test_check(noel_fold_h(noel_t_fold0) == 0.0, "fold_h start")
+  noel_test_check((noel_fold_h((noel_t_fold0 + noel_t_fold1) * 0.5) - 0.5).abs() < 1.0e-9, "fold_h mid")
+  noel_test_check(noel_fold_h(noel_t_fold1) == 1.0, "fold_h end")
+
+  let h_a = noel_hash12(12.0, -7.0)
+  let h_b = noel_hash12(12.0, -7.0)
+  noel_test_check(h_a == h_b && h_a >= 0.0 && h_a < 1.0, "hash12 deterministic in [0,1)")
+
+  let r_base = noel_tree_r(0.0)
+  let r_mid = noel_tree_r(0.5)
+  let r_tip = noel_tree_r(1.0)
+  noel_test_check(r_base > r_mid && r_mid > r_tip, "tree radius tapers upward")
+  noel_test_check((r_tip - 0.04).abs() < 1.0e-6, "tree tip radius")
+}
+
+test "noel_hex_grid_matches_prototype_count" {
+  let asp = 2240.0 / 1400.0
+  let (ox, oy) = noel_to_plane(2167.0 / 2240.0, 1316.0 / 1400.0, asp)
+  let cells = noel_build_cells(asp, ox, oy)
+  noel_test_check(cells.length() == 1435, "16:10 hex grid must produce 1435 cells")
+
+  let mut i = 0
+  while i < cells.length() {
+    let c = cells[i]
+    noel_test_check(c.th_norm >= 0.0 && c.th_norm <= 1.0, "cell height in [0,1]")
+    noel_test_check(c.dep >= noel_t_shatter, "dep >= shatter")
+    noel_test_check(c.dep < c.t_land && c.t_land < c.t_i0 && c.t_i0 < c.t_i1 && c.t_i1 < c.arr, "phase ordering")
+    i = i + 1
+  }
+}
+
+test "noel_camera_projection_and_tree_hit" {
+  let asp = 1.6
+  // At trigger t=3.3, camera frames the [-asp, asp] x [-1, 1] plane
+  let c0 = noel_cam_at(noel_t_enter, noel_t_enter, 0.0, 0.0, asp)
+  let (ok_tr, nx_tr, ny_tr, _) = noel_project(c0, asp, 1.0, 0.0)
+  noel_test_check(ok_tr && (nx_tr - 1.0).abs() < 1.0e-4 && (ny_tr - 1.0).abs() < 1.0e-4, "plane top-right projects to (1,1)")
+
+  // In orbit phase [14.2, 28.18], camera is independent of t (depends only on a, yaw, pitch)
+  let c_a = noel_cam_at(21.5, 25.0, 0.4, 0.1, asp)
+  let c_b = noel_cam_at(26.0, 25.0, 0.4, 0.1, asp)
+  noel_test_check(
+    (c_a.ex - c_b.ex).abs() < 1.0e-9 && (c_a.ey - c_b.ey).abs() < 1.0e-9 && (c_a.ez - c_b.ez).abs() < 1.0e-9,
+    "orbit camera independent of t during interactive hold",
+  )
+
+  // Center ray hits the tree skin near radius tree_r(h) + 0.05
+  let (dx, dy, dz) = noel_ray_dir(c_a, 0.5, 0.5)
+  let (hx, hy, hz) = noel_tree_hit(c_a, dx, dy, dz)
+  noel_test_check(hy >= noel_gy && hy <= noel_gy + noel_th, "tree_hit y inside tree height")
+  let h = (hy - noel_gy) / noel_th
+  let rr = dmath::sqrt(hx * hx + (hz - noel_tz) * (hz - noel_tz))
+  let expected_r = noel_tree_r(h) + 0.05
+  noel_test_check((rr - expected_r).abs() < 0.08, "tree_hit lands on tree skin")
+}
+
+test "noel_tile_lifecycle_rotation_and_depth_sort" {
+  let asp = 1.6
+  let (ox, oy) = noel_to_plane(0.9, 0.9, asp)
+  let cells = noel_build_cells(asp, ox, oy)
+  let c = cells[cells.length() / 2]
+
+  let p_before = noel_eval_tile_pose(c, c.dep - 0.1, ox, oy, 0.0, noel_star_y, noel_tz, 0.0)
+  noel_test_check(!p_before.visible, "hidden before departure")
+
+  let p_fly = noel_eval_tile_pose(c, (c.dep + c.t_land) * 0.5, ox, oy, 0.0, noel_star_y, noel_tz, 0.0)
+  noel_test_check(p_fly.visible, "visible in flight")
+
+  let p_tree = noel_eval_tile_pose(c, 23.0, ox, oy, 0.0, noel_star_y, noel_tz, 1.0)
+  noel_test_check(p_tree.visible && (p_tree.scl - noel_ts).abs() < 1.0e-9 && p_tree.lit > 0.99, "settled & lit on tree at t=23")
+
+  let p_implode = noel_eval_tile_pose(c, (c.t_i0 + c.t_i1) * 0.5, ox, oy, 0.0, noel_star_y, noel_tz, 1.0)
+  noel_test_check(p_implode.visible && p_implode.scl < noel_ts, "shrinking during implode")
+
+  let p_gap = noel_eval_tile_pose(c, c.t_i1 + 0.1, ox, oy, 0.0, noel_star_y, noel_tz, 1.0)
+  noel_test_check(!p_gap.visible, "hidden between implode end and burst")
+
+  let p_ret = noel_eval_tile_pose(c, (noel_t_burst + c.arr) * 0.5, ox, oy, 0.0, noel_star_y, noel_tz, 1.0)
+  noel_test_check(p_ret.visible, "visible during return")
+
+  let p_after = noel_eval_tile_pose(c, c.arr + 0.1, ox, oy, 0.0, noel_star_y, noel_tz, 1.0)
+  noel_test_check(!p_after.visible, "hidden after arrival")
+
+  // Rotation basis is orthonormal
+  let (c0x, c0y, c0z, c1x, c1y, c1z, c2x, c2y, c2z) = noel_rot_basis(0.7, -0.36, 1.2)
+  let l0 = c0x * c0x + c0y * c0y + c0z * c0z
+  let l1 = c1x * c1x + c1y * c1y + c1z * c1z
+  let l2 = c2x * c2x + c2y * c2y + c2z * c2z
+  let d01 = c0x * c1x + c0y * c1y + c0z * c1z
+  let d02 = c0x * c2x + c0y * c2y + c0z * c2z
+  noel_test_check((l0 - 1.0).abs() < 1.0e-9 && (l1 - 1.0).abs() < 1.0e-9 && (l2 - 1.0).abs() < 1.0e-9, "unit basis vectors")
+  noel_test_check(d01.abs() < 1.0e-9 && d02.abs() < 1.0e-9, "orthogonal basis vectors")
+
+  // Descending depth sort
+  let n = 64
+  let idx = FixedArray::make(n, 0)
+  let keys = FixedArray::make(n, 0.0)
+  let rng = NoelRng::new(123L)
+  let mut i = 0
+  while i < n {
+    idx[i] = i
+    keys[i] = rng.next() * 20.0
+    i = i + 1
+  }
+  noel_sort_desc(idx, keys, n)
+  i = 1
+  while i < n {
+    noel_test_check(keys[idx[i - 1]] >= keys[idx[i]], "sort_desc non-increasing")
+    i = i + 1
+  }
+
+  // Garland & snow builders
+  let g = noel_build_garland(noel_ng)
+  noel_test_check(g.length() == noel_ng && g[0].u == 0.0 && (g[noel_ng - 1].u - 1.0).abs() < 1.0e-9, "garland bounds")
+  let sn = noel_build_snow(noel_nsnow)
+  noel_test_check(sn.length() == noel_nsnow * 4, "snow seed buffer size")
+}
+
+test "noel_extreme_pitch_camera_never_penetrates_ground" {
+  let ground_y = noel_gy - 0.15
+  let pitches : Array[Double] = [-2.0, -0.5, -0.25, noel_min_pitch, 0.0, noel_max_pitch, 1.5]
+  let asps : Array[Double] = [320.0 / 800.0, 390.0 / 844.0, 1.6, 32.0 / 9.0]
+  let times : Array[Double] = [noel_t_enter, 11.0, 14.2, 23.0, 28.5, noel_t_burst]
+  let mut ai = 0
+  while ai < asps.length() {
+    let asp = asps[ai]
+    let mut pi = 0
+    while pi < pitches.length() {
+      let upitch = pitches[pi]
+      let mut ti = 0
+      while ti < times.length() {
+        let cam = noel_cam_at(times[ti], 25.0, 0.7, upitch, asp)
+        noel_test_check(cam.ey > ground_y + 0.4, "camera eye stays strictly above snow ground")
+        ti = ti + 1
+      }
+      pi = pi + 1
+    }
+    ai = ai + 1
+  }
+  let c_low = noel_cam_at(23.0, 25.0, 0.3, -1.0, 1.6)
+  let c_min = noel_cam_at(23.0, 25.0, 0.3, noel_min_pitch, 1.6)
+  noel_test_check((c_low.ey - c_min.ey).abs() < 1.0e-9 && (c_low.ez - c_min.ez).abs() < 1.0e-9, "pitch clamps at noel_min_pitch (-0.20)")
+  let c_high = noel_cam_at(23.0, 25.0, 0.3, 1.5, 1.6)
+  let c_max = noel_cam_at(23.0, 25.0, 0.3, noel_max_pitch, 1.6)
+  noel_test_check((c_high.ey - c_max.ey).abs() < 1.0e-9 && (c_high.ez - c_max.ez).abs() < 1.0e-9, "pitch clamps at noel_max_pitch (0.50)")
+  let bg = noel_bg_shader_src()
+  noel_test_check(bg.contains("if (y < -0.00001 && eye.y > gy - 0.15)"), "ground intersection guards grazing rays and below-ground eye")
+  noel_test_check(bg.contains("min(length(hc - orig), 4.5)"), "bg shader clamps dist_o in sync with CPU")
+}
+
+test "noel_portrait_tree_base_projection_and_ray_consistency" {
+  let base_cam_desktop = noel_cam_at(23.0, 25.0, 0.0, 0.0, 1.6)
+  let expected_desktop_tan = noel_tan(34.0 * noel_pi / 360.0)
+  noel_test_check((base_cam_desktop.tan_h - expected_desktop_tan).abs() < 1.0e-9, "desktop 1.6 tan_h unchanged")
+
+  let portrait_asps : Array[Double] = [390.0 / 844.0, 320.0 / 800.0]
+  let base_r = noel_tree_r(0.0)
+  let mut ai = 0
+  while ai < portrait_asps.length() {
+    let asp = portrait_asps[ai]
+    // Entry (k=0) and exit (k=0) preserve exact 1:1 plane framing.
+    let c_enter = noel_cam_at(noel_t_enter, noel_t_enter, 0.0, 0.0, asp)
+    let (ok_e, nx_e, ny_e, _) = noel_project(c_enter, asp, 1.0, 0.0)
+    noel_test_check(ok_e && (nx_e - 1.0).abs() < 1.0e-4 && (ny_e - 1.0).abs() < 1.0e-4, "portrait entry plane corner projects to (1,1)")
+    let c_exit = noel_cam_at(noel_t_burst, noel_t_burst, 0.0, 0.0, asp)
+    let (ok_x, nx_x, ny_x, _) = noel_project(c_exit, asp, 1.0, 0.0)
+    noel_test_check(ok_x && (nx_x - 1.0).abs() < 1.0e-4 && (ny_x - 1.0).abs() < 1.0e-4, "portrait exit plane corner projects to (1,1)")
+
+    // Hold (k=1) scales tan_h by 0.60 / asp so full tree base and star fit inside [-1, 1].
+    let c_hold = noel_cam_at(23.0, 25.0, 0.0, noel_min_pitch, asp)
+    let expected_tan = expected_desktop_tan * (noel_portrait_asp_min / asp)
+    noel_test_check((c_hold.tan_h - expected_tan).abs() < 1.0e-9, "portrait hold tan_h uses 0.60 / asp multiplier")
+    noel_test_check(c_hold.ey > noel_gy - 0.15 + 0.4, "portrait hold camera stays above ground")
+
+    let mut k = 0
+    while k < 16 {
+      let ang = k.to_double() * noel_tau / 16.0
+      let wx = dmath::cos(ang) * base_r
+      let wz = noel_tz + dmath::sin(ang) * base_r
+      let (ok_b, nx_b, ny_b, _) = noel_project(c_hold, wx, noel_gy, wz)
+      noel_test_check(ok_b && nx_b.abs() < 0.95 && ny_b.abs() < 0.95, "portrait tree base ring fits inside viewport")
+      k = k + 1
+    }
+    let (ok_s, nx_s, ny_s, _) = noel_project(c_hold, 0.0, noel_star_y, noel_tz)
+    noel_test_check(ok_s && nx_s.abs() < 0.95 && ny_s.abs() < 0.95, "portrait star fits inside viewport")
+
+    // Ray-cast and projection agree at screen center.
+    let (dx, dy, dz) = noel_ray_dir(c_hold, 0.5, 0.5)
+    let (hx, hy, hz) = noel_tree_hit(c_hold, dx, dy, dz)
+    let (ok_h, nx_h, ny_h, _) = noel_project(c_hold, hx, hy, hz)
+    noel_test_check(ok_h && nx_h.abs() < 0.05 && ny_h.abs() < 0.05, "portrait ray hit projects back to click point")
+    ai = ai + 1
+  }
+}
+
+test "noel_ultrawide_and_narrow_cell_coverage_and_aspect_limits" {
+  // Supported range [0.25, 4.0] vs extreme fallback rejection.
+  noel_test_check(noel_asp_supported(0.25), "0.25 supported")
+  noel_test_check(noel_asp_supported(320.0 / 800.0), "320x800 supported")
+  noel_test_check(noel_asp_supported(390.0 / 844.0), "390x844 supported")
+  noel_test_check(noel_asp_supported(1.6), "1.6 supported")
+  noel_test_check(noel_asp_supported(32.0 / 9.0), "32:9 supported")
+  noel_test_check(noel_asp_supported(4.0), "4.0 supported")
+  noel_test_check(!noel_asp_supported(0.24), "<0.25 rejected for static star fallback")
+  noel_test_check(!noel_asp_supported(4.01), ">4.0 rejected for static star fallback")
+  noel_test_check(!noel_asp_supported(0.0), "0.0 rejected")
+  noel_test_check(!noel_asp_supported(-1.0), "negative asp rejected")
+  noel_test_check(!noel_asp_supported(0.0 / 0.0), "NaN asp rejected")
+
+  // Ultra-wide 32:9: cells cover full real aspect (> 3.0) and every cell keeps dep < t_land.
+  let wide_asp = 32.0 / 9.0
+  let (wox, woy) = noel_to_plane(0.97, 0.94, wide_asp)
+  let wide_cells = noel_build_cells(wide_asp, wox, woy)
+  noel_test_check(wide_cells.length() > 2800 && wide_cells.length() < 4000, "32:9 cell count bounded and scales with aspect")
+  let mut wide_max_x = 0.0
+  let mut wi = 0
+  while wi < wide_cells.length() {
+    let c = wide_cells[wi]
+    if c.cx.abs() > wide_max_x {
+      wide_max_x = c.cx.abs()
+    }
+    noel_test_check(c.dep >= noel_t_shatter, "32:9 dep >= shatter")
+    noel_test_check(c.dep <= noel_plane_hide_t, "32:9 dep covered by plane_vis cutoff")
+    noel_test_check(c.dep + 0.25 < c.t_land, "32:9 dep + pop-out strictly before t_land")
+    noel_test_check(c.t_land < c.t_i0 && c.t_i0 < c.t_i1 && c.t_i1 < c.arr, "32:9 phase ordering")
+    noel_test_check(c.arr < noel_t_melt1, "32:9 arr finishes before melt end")
+    wi = wi + 1
+  }
+  noel_test_check(wide_max_x >= wide_asp - noel_hr, "32:9 cells cover full edge past 3.0 without clamping")
+
+  // Narrow portrait 320x800 (asp=0.40): cells match real aspect without 0.5 lower clamp.
+  let narrow_asp = 320.0 / 800.0
+  let (nox, noy) = noel_to_plane(0.92, 0.94, narrow_asp)
+  let narrow_cells = noel_build_cells(narrow_asp, nox, noy)
+  noel_test_check(narrow_cells.length() > 250 && narrow_cells.length() < 550, "320x800 cell count scales with narrow aspect")
+  let mut narrow_max_x = 0.0
+  let mut ni = 0
+  while ni < narrow_cells.length() {
+    let c = narrow_cells[ni]
+    if c.cx.abs() > narrow_max_x {
+      narrow_max_x = c.cx.abs()
+    }
+    noel_test_check(c.cx.abs() <= narrow_asp + noel_hr + 1.0e-9, "320x800 cells do not overshoot real aspect")
+    noel_test_check(c.dep < c.t_land && c.t_land < c.t_i0 && c.t_i0 < c.t_i1 && c.t_i1 < c.arr, "320x800 phase ordering")
+    ni = ni + 1
+  }
+  noel_test_check(narrow_max_x >= narrow_asp - noel_hr && narrow_max_x < 0.48, "320x800 coverage matches 0.40 without 0.5 clamp")
+}

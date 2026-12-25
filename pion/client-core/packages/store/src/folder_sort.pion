@@ -1,0 +1,82 @@
+// How this device orders the chats of a personal folder: `folderSort` of its prefs, none by hand (`folder.reorder`'s
+// order), else `created:asc|desc`, `updated:asc|desc` or `status`, whose order is `folderStatusOrder`'s (statuses first
+// to last, by commas; kept while another sort is chosen). The order by hand is kept whatever these say.
+
+import "base_codec"
+
+/// Every status a chat's row says, in the order they go before a person moves one: what waits on them first.
+pub fn folder_sort_statuses() -> Array[String] {
+  ["wait", "alert", "done", "busy", "waiting", "watch", "idle", "settled"]
+}
+
+pub enum FolderSort {
+  Manual
+  Created(Bool)
+  Updated(Bool)
+  Status(Array[String])
+}
+
+/// The statuses `s` names in its order, each it does not (one a later app adds) after the one it comes after unmoved, first
+/// where there is none; none where it names one twice or one there is not.
+fn folder_status_order(s : String) -> Option[Array[String]] {
+  let all = folder_sort_statuses()
+  let out : Array[String] = []
+  for w in s.split(",") {
+    if !all.contains(w) || out.contains(w) { return None }
+    out.push(w)
+  }
+  for i in 0..<all.length() {
+    if out.contains(all[i]) { continue }
+    let mut at = 0
+    if i > 0 { for k in 0..<out.length() { if out[k] == all[i - 1] { at = k + 1 } } }
+    out.insert(at, all[i])
+  }
+  Some(out)
+}
+
+/// What `folder_sort_text` says, read (a time's `true` is oldest first); by hand where it is nothing that says.
+pub fn folder_sort_parse(s : String) -> FolderSort {
+  match s {
+    "created:asc" => FolderSort::Created(true)
+    "created:desc" => FolderSort::Created(false)
+    "updated:asc" => FolderSort::Updated(true)
+    "updated:desc" => FolderSort::Updated(false)
+    _ => {
+      if !s.starts_with("status:") { return FolderSort::Manual }
+      match folder_status_order(s.slice(7, s.length())) { Some(order) => FolderSort::Status(order); None => FolderSort::Manual }
+    }
+  }
+}
+
+fn folder_sort_known(s : String) -> Bool {
+  s == "status" || s == "created:asc" || s == "created:desc" || s == "updated:asc" || s == "updated:desc"
+}
+
+/// The sort the prefs say as one text (`status:` with its order), "" by hand: what a list was made under.
+pub fn folder_sort_text(prefs : base_codec::Json) -> String {
+  match base_codec::json_get(prefs, "folderSort") {
+    Some(base_codec::Json::Str("status")) => {
+      let order = match base_codec::json_get(prefs, "folderStatusOrder") {
+        Some(base_codec::Json::Str(s)) => folder_status_order(s)
+        _ => None
+      }
+      "status:" + order.unwrap_or(folder_sort_statuses()).join(",")
+    }
+    Some(base_codec::Json::Str(s)) if folder_sort_known(s) => s
+    _ => ""
+  }
+}
+
+/// The field of the two that says nothing this app writes, none where both are right or gone.
+fn folder_sort_refused(sort : Option[base_codec::Json], order : Option[base_codec::Json]) -> Option[String] {
+  match sort {
+    None => ()
+    Some(base_codec::Json::Str(s)) if folder_sort_known(s) => ()
+    Some(_) => return Some("folderSort")
+  }
+  match order {
+    None => None
+    Some(base_codec::Json::Str(s)) if folder_status_order(s) is Some(_) => None
+    Some(_) => Some("folderStatusOrder")
+  }
+}

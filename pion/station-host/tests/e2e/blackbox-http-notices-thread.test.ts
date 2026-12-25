@@ -16,6 +16,8 @@ setupRetireHarness();
 
 type Json = any;
 const MARK = "⁣";
+// The fake agent's failure, whole: a random station id in a session link may hold "502" too.
+const FAILED = "502 upstream gateway refused";
 
 /// A PATH whose `claude` fails each turn as a gateway refusing it (`fail`), or asks to keep a secret typed in
 /// (`save`: secret_save through the station's tools, for whoever started the chat) and ends its turn.
@@ -70,13 +72,15 @@ test("a failed turn's notice is said in its Slack thread, marked as the station'
   try {
     await given("the Slack socket", () => fake.sockets.some((w) => w.readyState === w.OPEN) || null, s.err);
     fake.event("ev1", { type: "app_mention", channel: "C1", user: "U42", ts: "11.000001", thread_ts: "11.000001", text: "<@UBOT> deploy it" });
-    const notice = await given("the failure said in the thread", () => fake.calls("chat.postMessage").find((c) => (c.params.text ?? "").endsWith(MARK) && (c.params.text ?? "").includes("502")) ?? null, s.err);
+    const notice = await given("the failure said in the thread", () => fake.calls("chat.postMessage").find((c) => (c.params.text ?? "").endsWith(MARK) && (c.params.text ?? "").includes(FAILED)) ?? null, s.err);
     assert.equal(notice.params.channel, "C1");
     assert.equal(notice.params.thread_ts, "11.000001");
-    const kept = rows<Json>(st.data, "SELECT e.text, e.notice FROM entries e JOIN threads t ON t.id = e.thread WHERE t.surface = 'slack:T1' AND e.author_kind = 'station' AND e.text LIKE '%502%'");
+    const kept = rows<Json>(st.data, "SELECT e.text, e.notice FROM entries e JOIN threads t ON t.id = e.thread WHERE t.surface = 'slack:T1' AND e.author_kind = 'station' AND e.text LIKE '%502 upstream gateway refused%'");
     assert.equal(kept.length, 1, JSON.stringify(kept));
     assert.equal(kept[0].text + MARK, notice.params.text, "kept as said, unmarked");
     assert.match(kept[0].notice, /"station\.notice\.modelWhy"/);
+    // A Slack thread is no session's own chat (hub.ts `openSlackThread`, store.ts `openThread`): no home, no title.
+    assert.deepEqual(rows<Json>(st.data, "SELECT home, title FROM threads WHERE surface = 'slack:T1'").map((r) => [r.home, r.title]), [[null, null]]);
   } finally {
     await s.stop();
     await fake.close();
@@ -93,11 +97,13 @@ test("a failed turn's notice is said in its Feishu thread, marked as the station
     await given("the Feishu socket", () => feishu.sockets.length > 0 || null, s.err);
     feishu.message({ id: "om_1", text: "deploy it", at: true });
     const said = () => feishu.seen.filter((x) => x.method === "POST" && /\/open-apis\/im\/v1\/messages/.test(x.path)).map((x) => JSON.stringify(x.body));
-    const notice = await given("the failure said in the thread", () => said().find((b) => b.includes("502") && b.includes("\\u2063")) ?? said().find((b) => b.includes("502") && b.includes(MARK)) ?? null, () => `${JSON.stringify(said())} ${s.err()}`);
+    const notice = await given("the failure said in the thread", () => said().find((b) => b.includes(FAILED) && b.includes("\\u2063")) ?? said().find((b) => b.includes(FAILED) && b.includes(MARK)) ?? null, () => `${JSON.stringify(said())} ${s.err()}`);
     assert.ok(notice.length > 0);
-    const kept = rows<Json>(st.data, "SELECT e.text FROM entries e JOIN threads t ON t.id = e.thread WHERE t.surface LIKE 'feishu:%' AND e.author_kind = 'station' AND e.text LIKE '%502%'");
+    const kept = rows<Json>(st.data, "SELECT e.text FROM entries e JOIN threads t ON t.id = e.thread WHERE t.surface LIKE 'feishu:%' AND e.author_kind = 'station' AND e.text LIKE '%502 upstream gateway refused%'");
     assert.equal(kept.length, 1, JSON.stringify(kept));
     assert.ok(!kept[0].text.endsWith(MARK), "kept unmarked");
+    // A Feishu thread is no session's own chat (conversations.ts `openThread`): no home, no title.
+    assert.deepEqual(rows<Json>(st.data, "SELECT home, title FROM threads WHERE surface LIKE 'feishu:%'").map((r) => [r.home, r.title]), [[null, null]]);
   } finally {
     await s.stop();
     await feishu.close();
@@ -149,7 +155,7 @@ test("a Slack slow to say who began a chat holds its first turn a while, never f
     fake.event("ev1", { type: "app_mention", channel: "C1", user: "U42", ts: "13.000001", thread_ts: "13.000001", text: "<@UBOT> deploy it" });
     await given("Slack asked who began it", () => fake.calls("users.info").some((c) => c.params.user === "U42") || null, s.err);
     // The turn ran (its failure said in the thread) while Slack had not answered: the wait ran out, the chat went on.
-    await given("the turn ran without the answer", () => fake.calls("chat.postMessage").find((c) => (c.params.text ?? "").includes("502")) ?? null, () => `${JSON.stringify(fake.calls("chat.postMessage").map((c) => c.params.text))} ${s.err()}`);
+    await given("the turn ran without the answer", () => fake.calls("chat.postMessage").find((c) => (c.params.text ?? "").includes(FAILED)) ?? null, () => `${JSON.stringify(fake.calls("chat.postMessage").map((c) => c.params.text))} ${s.err()}`);
   } finally {
     release();
     await s.stop();

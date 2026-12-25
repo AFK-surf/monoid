@@ -44,3 +44,28 @@ test "download-ring arrow stays inside coming_ring and ring_shapes matches the 2
   let r0 = ((pts[0] - size / 2.0) * (pts[0] - size / 2.0) + (pts[1] - size / 2.0) * (pts[1] - size / 2.0)).sqrt()
   if !((r0 - coming_ring / 2.0 * size / 24.0).abs() < 1.0e-6) { panic("assertion failed at icon_stroke_wbtest.mbt:42: ring_shapes radius \{dmath::format_double_shortest(r0)}") }
 }
+
+///|
+test "an icon alone in a round key has its weight in its middle" {
+  // (a folder's drawing stands in the middle of its box, a chevron's is moved towards its point)
+  for name in ["folder", "folder-open", "folder-plus"] {
+    let mut top = 24.0
+    let mut bottom = 0.0
+    for sh in icon_drawn(name, 24.0, 0x000000FFL, weighed=true) {
+      for line in sh.outlines {
+        for i, v in line.0 {
+          if i % 2 == 1 {
+            if v < top { top = v }
+            if v > bottom { bottom = v }
+          }
+        }
+      }
+    }
+    if top >= bottom || ((top + bottom) * 0.5 - 12.0).abs() > 0.5 {
+      panic("\{name} stands off its middle: \{dmath::format_double_shortest((top + bottom) * 0.5)}")
+    }
+  }
+  let plain = icon_drawn("chevron-left", 24.0, 0x000000FFL)[0].outlines[0].0
+  let moved = icon_drawn("chevron-left", 24.0, 0x000000FFL, weighed=true)[0].outlines[0].0
+  if moved[0] != plain[0] - 1.0 || moved[1] != plain[1] { panic("a chevron is not moved towards its point") }
+}

@@ -1,0 +1,727 @@
+// `GET /profiles/pace`'s station-wide read (1:1 with `station/src/accounts/index.ts` `#pacePlan` / `#paceCommit` /
+// `#applyQuotaMutation`): what the store says of every profile's quota hours, spend hours, speed quarters and cache
+// statistic, kept unfiltered a data directory (`PACE_READ_CACHE`), each view put together of it in memory for its viewer
+// with the config and model catalog as they are then. A minute's first ask reads again only the last two hours of every
+// part (spend, speed and both cache statistic windows); every `PACE_SPEND_FULL_REFRESH_MS` the hours before are read
+// again too, unless what says they changed says none did since they were last read (`pace_spend_kept`,
+// `pace_cache_kept`: then from where the last full refresh read alone), and all of them whatever it says each
+// `PACE_HIST_TRUST_MS` and when the clock went back; within a minute only the quota hours' last two,
+// and only where another connection wrote since (`PRAGMA data_version` on the sessions actor's connection); the actor's
+// own quota writes are told here as they commit (`pace_read_note_quota_upsert`, `pace_read_note_quota_delete`). Its
+// `version` moves only when what it holds changed, so `PACE_KEPT` and an ETag outlive writes that changed none of it.
+// What it holds is never changed in place: each commit puts new arrays, so a view put together outside the lock reads
+// one version whole.
+import "base_codec"
+import "builders_usage"
+import "host_mesh"
+import "js_json"
+import "readops_core"
+import "sql_db"
+
+let PACE_READ_MOST : Int = 8
+let PACE_SPEND_FULL_REFRESH_MS : Int64 = 900000L
+
+struct PaceQuotaRow {
+  profile : String
+  hour : Int64
+  at : Int64
+  // (as the store keeps it, "\u{0}" for none: parsed as a view is put together, so what is kept stays `Send`)
+  windows_json : String
+}
+
+fn PaceQuotaRow::windows(self : PaceQuotaRow) -> base_codec::Json {
+  pace_windows_of(if self.windows_json == "\u{0}" { None } else { Some(self.windows_json) })
+}
+
+struct PaceSpendRow {
+  hour : Int64
+  profile : String
+  runtime : String
+  model : String
+  fast : Int64
+  inp : Int64
+  cr : Int64
+  cw : Int64
+  cwl : Int64
+  outp : Int64
+  gm : Int64
+  go : Int64
+}
+
+struct PaceSpeedRow {
+  quarter : Int64
+  profile : String
+  model : String
+  gm : Int64
+  go : Int64
+}
+
+/// A row of builders_usage `usage_cache_read`: its key and its sums in `PACE_CACHE_OF_METRICS`' order.
+struct PaceCacheRow {
+  at : Int64
+  ws : String
+  profile : String
+  runtime : String
+  model : String
+  fast : Int64
+  m : ImmArray[Int64]
+}
+
+struct PaceReadState {
+  mut version : Int64
+  mut quota_hour : Int64
+  mut spend_minute : Int64
+  mut spend_hour : Int64
+  mut spend_full_at : Int64
+  mut last_data_version : Int64
+  mut has_15m : Bool
+  mut has_scope_totals : Bool
+  mut has_cache : Bool
+  mut quotas : Array[PaceQuotaRow]
+  mut spend : Array[PaceSpendRow]
+  mut speed_quarters : Array[PaceSpeedRow]
+  mut cache_hours : Array[PaceCacheRow]
+  mut cache_quarters : Array[PaceCacheRow]
+  mut spend_hist : Option[PaceSpendHist]
+  mut cache_hist : Option[PaceCacheHist]
+  mut used : Int64
+}
+
+enum PaceQuotaMut {
+  Upsert(PaceQuotaRow)
+  Drop(String)
+}
+
+struct PaceReadBook {
+  states : Map[String, PaceReadState]
+  // (one refresh at a time a data directory, never under this lock: it reads the store)
+  flights : Map[String, Mutex[Int]]
+  // (the quota writes told while a refresh of the data directory is under way, put again on what it read)
+  muts : Map[String, Array[PaceQuotaMut]]
+  mut tick : Int64
+  mut next_version : Int64
+}
+
+let PACE_READ_CACHE : Mutex[PaceReadBook] = Mutex::new(PaceReadBook::{ states: Map::new(), flights: Map::new(), muts: Map::new(), tick: 0L, next_version: 1L })
+
+/// What a view is put together of: one version of what is kept.
+struct PaceReadSnap {
+  version : Int64
+  quotas : Array[PaceQuotaRow]
+  spend : Array[PaceSpendRow]
+  speed_quarters : Array[PaceSpeedRow]
+  cache_hours : Array[PaceCacheRow]
+  cache_quarters : Array[PaceCacheRow]
+}
+
+struct PaceReadPlan {
+  now : Int64
+  initial : Bool
+  full : Bool
+  next_minute : Bool
+  quota_tail : Bool
+  minute : Int64
+  now_hour : Int64
+  from_hour : Int64
+  prev_from_hour : Int64
+  tail_from_hour : Int64
+  speed_qtr_from : Int64
+  /// What is kept may stand on what was read (the clock not back since).
+  hist_ok : Bool
+}
+
+struct PaceFetched {
+  full : Bool
+  has_15m : Bool
+  has_scope_totals : Bool
+  has_cache : Bool
+  quotas : Option[Array[PaceQuotaRow]]
+  spend : Option[Array[PaceSpendRow]]
+  speed_quarters : Option[Array[PaceSpeedRow]]
+  cache_hours : Option[Array[PaceCacheRow]]
+  cache_quarters : Option[Array[PaceCacheRow]]
+  /// Where each was read from (the hours or quarters before as kept).
+  spend_from : Int64
+  speed_from : Int64
+  cache_from : Int64
+  cache_q_from : Int64
+  spend_hist : Option[PaceSpendHist]
+  cache_hist : Option[PaceCacheHist]
+}
+
+fn pace_snap_of(s : PaceReadState) -> PaceReadSnap {
+  PaceReadSnap::{ version: s.version, quotas: s.quotas.copy(), spend: s.spend.copy(), speed_quarters: s.speed_quarters.copy(), cache_hours: s.cache_hours.copy(), cache_quarters: s.cache_quarters.copy() }
+}
+
+/// The sessions actor's look (one `PRAGMA data_version` on its own connection, no table read): the version kept of
+/// `data` where it is still what the store says at `now` (this minute's, and no other connection wrote since), and the
+/// data version it saw (-1 unread).
+fn pace_read_actor_version(data : String, db : sql_db::Db, now : Int64) -> (Option[Int64], Int64) {
+  let dv = match stats_age_data_version(db) { Ok(v) => v; Err(_) => -1L }
+  let minute = now / 60000L
+  let now_hour = now / PACE_HOUR_MS
+  let out = PACE_READ_CACHE.with_lock(fn(book) {
+    let out = match book.states.get(data) {
+      Some(s) if dv >= 0L && s.spend_minute == minute && s.quota_hour == now_hour && s.last_data_version == dv => Some(s.version)
+      _ => None
+    }
+    out
+  })
+  (out, dv)
+}
+
+/// What a refresh at `now` reads, given what is kept (`#pacePlan`), and the quota hours' last two besides where the
+/// actor saw another connection write (`dv` not the one read with what is kept).
+fn pace_read_plan(s : Option[PaceReadState], now : Int64, dv : Int64) -> PaceReadPlan {
+  let minute = now / 60000L
+  let now_hour = now / PACE_HOUR_MS
+  let from_hour = now_hour - PACE_HOURS_WINDOW
+  let tail_from_hour = if now_hour - 1L > from_hour { now_hour - 1L } else { from_hour }
+  let speed_qtr_from = (now_hour - PACE_SPEED_QUARTER_HOURS) * 4L
+  match s {
+    None => PaceReadPlan::{ now, initial: true, full: true, next_minute: true, quota_tail: true, minute: minute, now_hour: now_hour, from_hour: from_hour, prev_from_hour: from_hour, tail_from_hour: tail_from_hour, speed_qtr_from: speed_qtr_from, hist_ok: false }
+    Some(st) => {
+      let next_minute = st.spend_minute != minute
+      // (all 192 hours again: every PACE_SPEND_FULL_REFRESH_MS, and when the clock went back)
+      let back = now < st.spend_full_at || now_hour < st.spend_hour || now_hour < st.quota_hour
+      let full = (next_minute && (now - st.spend_full_at >= PACE_SPEND_FULL_REFRESH_MS || back)) || now_hour < st.quota_hour
+      let quota_tail = dv < 0L || dv != st.last_data_version
+      PaceReadPlan::{ now, initial: false, full: full, next_minute: next_minute, quota_tail: quota_tail, minute: minute, now_hour: now_hour, from_hour: from_hour, prev_from_hour: st.quota_hour - PACE_HOURS_WINDOW, tail_from_hour: tail_from_hour, speed_qtr_from: speed_qtr_from, hist_ok: !back }
+    }
+  }
+}
+
+fn PaceReadPlan::reads(self : PaceReadPlan) -> Bool {
+  self.full || self.next_minute || self.quota_tail
+}
+
+fn pace_quota_key(profile : String, hour : Int64) -> String {
+  profile + "\u{0}" + hour.to_string()
+}
+
+fn pace_read_quotas(db : sql_db::Db, from_hour : Int64, prev : Array[PaceQuotaRow]) -> Result[Array[PaceQuotaRow], String] {
+  let raw : Array[(String, Int64, Int64, String)] = []
+  match db.each_row(readops_core::QUOTA_HOURS_READ_SQL, [sql_db::int64_to_json(from_hour)], fn(cur : sql_db::RowCursor) -> Unit {
+    raw.push((cur.str(0), cur.i64(1, 0L), cur.i64(2, 0L), cur.opt_str(3).unwrap_or("\u{0}")))
+  }) {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  // (an hour kept as it was read before keeps its row)
+  let before : Map[String, PaceQuotaRow] = Map::new()
+  for q in prev {
+    before.set(pace_quota_key(q.profile, q.hour), q)
+  }
+  let out : Array[PaceQuotaRow] = []
+  for r in raw {
+    let (pid, h, at, wj) = r
+    match before.get(pace_quota_key(pid, h)) {
+      Some(q) if q.at == at && q.windows_json == wj => out.push(q)
+      _ => out.push(PaceQuotaRow::{ profile: pid, hour: h, at: at, windows_json: wj })
+    }
+  }
+  pace_sort_quotas(out)
+  Ok(out)
+}
+
+fn pace_read_spend(db : sql_db::Db, has_15m : Bool, has_scope_totals : Bool, from_hour : Int64) -> Result[Array[PaceSpendRow], String] {
+  let out : Array[PaceSpendRow] = []
+  if has_15m && has_scope_totals {
+    let rows = match readops_core::read_spend_hours(db, from_hour) { Ok(rows) => rows; Err(e) => return Err(readops_core::read_error_message(e)) }
+    for r in rows {
+      out.push(PaceSpendRow::{ hour: r.hour, profile: r.profile, runtime: r.runtime, model: r.model, fast: r.fast, inp: r.sums[1], cr: r.sums[2], cw: r.sums[3], cwl: r.sums[4], outp: r.sums[5], gm: r.sums[6], go: r.sums[7] })
+    }
+    pace_sort_spend(out)
+    return Ok(out)
+  }
+  let arg = if has_15m { from_hour * 4L } else { from_hour * PACE_HOUR_MS }
+  match db.each_row(pace_spend_sql(has_15m, has_scope_totals), [sql_db::int64_to_json(arg)], fn(cur : sql_db::RowCursor) -> Unit {
+    out.push(PaceSpendRow::{
+      hour: cur.i64(0, 0L), profile: cur.str(1), runtime: cur.str(2), model: cur.str(3), fast: cur.i64(4, 0L),
+      inp: cur.i64(6, 0L), cr: cur.i64(7, 0L), cw: cur.i64(8, 0L), cwl: cur.i64(9, 0L), outp: cur.i64(10, 0L), gm: cur.i64(11, 0L), go: cur.i64(12, 0L),
+    })
+  }) {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  pace_sort_spend(out)
+  Ok(out)
+}
+
+fn pace_read_speed(db : sql_db::Db, has_15m : Bool, has_scope_totals : Bool, speed_qtr_from : Int64) -> Result[Array[PaceSpeedRow], String] {
+  let out : Array[PaceSpeedRow] = []
+  let arg = if has_15m { speed_qtr_from } else { speed_qtr_from * PACE_QUARTER_MS }
+  match db.each_row(pace_speed_sql(has_15m, has_scope_totals), [sql_db::int64_to_json(arg)], fn(cur : sql_db::RowCursor) -> Unit {
+    out.push(PaceSpeedRow::{ quarter: cur.i64(0, 0L), profile: cur.str(1), model: cur.str(2), gm: cur.i64(3, 0L), go: cur.i64(4, 0L) })
+  }) {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  Ok(out)
+}
+
+fn pace_cache_rows_of(rows : Array[builders_usage::UsageCacheBucket]) -> Array[PaceCacheRow] {
+  let out : Array[PaceCacheRow] = []
+  for r in rows {
+    // (the sums but `calls`, in `PACE_CACHE_OF_METRICS`' order)
+    let m : Array[Int64] = []
+    for i in 1..<r.sums.length() {
+      m.push(r.sums[i])
+    }
+    out.push(PaceCacheRow::{ at: r.at, ws: r.ws, profile: r.profile, runtime: r.runtime, model: r.model, fast: r.fast, m: m.take_imm() })
+  }
+  out
+}
+
+/// What `plan` reads, in one snapshot of the store (the caller's): a change of which usage tables there are reads all
+/// again. Each part read from the last two hours on in a minute's first ask; in a full refresh from where what is kept
+/// stands (`pace_spend_kept`, `pace_cache_kept`), else all 192 hours. `own`: the snapshot is begun for it, nothing read
+/// in it yet; else nothing it reads is stood on by the next.
+fn pace_read_fetch(db : sql_db::Db, plan : PaceReadPlan, prev_quotas : Array[PaceQuotaRow], prev_flags : Option[(Bool, Bool, Bool)], prev_hist : (Option[PaceSpendHist], Option[PaceCacheHist]), own : Bool) -> Result[PaceFetched, String] {
+  // (before the snapshot's first read: a commit told after it is asked of again by the next full refresh)
+  let range_gen = sql_db::usage_range_gen()
+  let mut full = plan.full
+  let mut moved = false
+  let usage = plan.full || plan.next_minute
+  let (has_15m, has_scope_totals, has_cache) = if usage {
+    let (h15, hst) = pace_spend_schema(db)
+    let hc = match builders_usage::has_usage_cache(db) { Ok(true) => true; _ => false }
+    match prev_flags {
+      Some((a, b, c)) if a != h15 || b != hst || c != hc => {
+        full = true
+        moved = true
+      }
+      _ => ()
+    }
+    (h15, hst, hc)
+  } else {
+    prev_flags.unwrap_or((false, false, false))
+  }
+  let quotas = if full { Some(pace_read_quotas(db, plan.from_hour, prev_quotas)?) } else if plan.quota_tail { Some(pace_read_quotas(db, plan.tail_from_hour, prev_quotas)?) } else { None }
+  if !usage {
+    return Ok(PaceFetched::{ full: false, has_15m: has_15m, has_scope_totals: has_scope_totals, has_cache: has_cache, quotas: quotas, spend: None, speed_quarters: None, cache_hours: None, cache_quarters: None, spend_from: plan.from_hour, speed_from: plan.speed_qtr_from, cache_from: plan.from_hour, cache_q_from: plan.speed_qtr_from, spend_hist: None, cache_hist: None })
+  }
+  let totals = has_15m && has_scope_totals
+  // (what was kept of a store with other tables is none to stand on)
+  let (prev_spend, prev_cache) = if full && !moved { prev_hist } else { (None, None) }
+  // (the calls and tokens before a quarter read once for both, and for what the next full refresh stands on)
+  let sigs = pace_sigs(db)
+  let spend_from = if !full { plan.tail_from_hour } else if totals { pace_spend_kept(sigs, plan, prev_spend).unwrap_or(plan.from_hour) } else { plan.from_hour }
+  let speed_from = if spend_from * 4L > plan.speed_qtr_from { spend_from * 4L } else { plan.speed_qtr_from }
+  let (spend, speed) = if totals {
+    let (rows, quarters) = match readops_core::read_spend_and_speed(db, spend_from, speed_from) { Ok(r) => r; Err(e) => return Err(readops_core::read_error_message(e)) }
+    let spend : Array[PaceSpendRow] = []
+    for r in rows {
+      spend.push(PaceSpendRow::{ hour: r.hour, profile: r.profile, runtime: r.runtime, model: r.model, fast: r.fast, inp: r.sums[1], cr: r.sums[2], cw: r.sums[3], cwl: r.sums[4], outp: r.sums[5], gm: r.sums[6], go: r.sums[7] })
+    }
+    pace_sort_spend(spend)
+    let speed : Array[PaceSpeedRow] = []
+    for r in quarters {
+      speed.push(PaceSpeedRow::{ quarter: r.quarter, profile: r.profile, model: r.model, gm: r.gen_ms, go: r.gen_output })
+    }
+    (spend, speed)
+  } else {
+    (pace_read_spend(db, has_15m, has_scope_totals, spend_from)?, pace_read_speed(db, has_15m, has_scope_totals, speed_from)?)
+  }
+  let cache_from = if !full { plan.tail_from_hour } else if has_cache { pace_cache_kept(sigs, totals, plan, prev_cache).unwrap_or(plan.from_hour) } else { plan.from_hour }
+  let cache_q_from = if cache_from * 4L > plan.speed_qtr_from { cache_from * 4L } else { plan.speed_qtr_from }
+  let (cache_hours, cache_quarters) = if has_cache {
+    match builders_usage::usage_cache_read_buckets_both(db, cache_from * 4L, cache_q_from) {
+      Ok((a, b)) => (pace_cache_rows_of(a), pace_cache_rows_of(b))
+      Err(e) => return Err(e.message)
+    }
+  } else {
+    ([], [])
+  }
+  // (what the next full refresh stands on: the calls and tokens before the last two hours, as this snapshot reads them)
+  let (spend_hist, cache_hist) = if full && own {
+    let whole_of = fn(from : Int64, prev : Option[Int64]) -> Int64 {
+      if from == plan.from_hour { plan.now } else { prev.unwrap_or(plan.now) }
+    }
+    let sig = if totals { sigs.before(plan.tail_from_hour * 4L) } else { None }
+    let sh = match sig {
+      Some((calls, tokens, since)) => Some(PaceSpendHist::{ tail_hour: plan.tail_from_hour, calls, tokens, since, range_gen, whole_at: whole_of(spend_from, match prev_spend { Some(h) => Some(h.whole_at); None => None }) })
+      None => None
+    }
+    // (where the totals are kept and could not be read, nothing to stand on)
+    let ch = if has_cache && (!totals || sig.is_some()) { Some(PaceCacheHist::{ tail_hour: plan.tail_from_hour, range_gen, whole_at: whole_of(cache_from, match prev_cache { Some(h) => Some(h.whole_at); None => None }), usage_sig: sig }) } else { None }
+    (sh, ch)
+  } else {
+    (None, None)
+  }
+  Ok(PaceFetched::{ full: full, has_15m: has_15m, has_scope_totals: has_scope_totals, has_cache: has_cache, quotas: quotas, spend: Some(spend), speed_quarters: Some(speed), cache_hours: Some(cache_hours), cache_quarters: Some(cache_quarters), spend_from, speed_from, cache_from, cache_q_from, spend_hist, cache_hist })
+}
+
+fn pace_sort_quotas(rows : Array[PaceQuotaRow]) -> Unit {
+  pace_sort(rows, fn(a : PaceQuotaRow, b : PaceQuotaRow) -> Int {
+    let c = js_json::js_compare(a.profile, b.profile)
+    if c != 0 { c } else if a.hour < b.hour { -1 } else if a.hour > b.hour { 1 } else { 0 }
+  })
+}
+
+/// By profile and hour, stably: what one hour of one profile sums keeps the order it was read in.
+fn pace_sort_spend(rows : Array[PaceSpendRow]) -> Unit {
+  pace_sort(rows, fn(a : PaceSpendRow, b : PaceSpendRow) -> Int {
+    let c = js_json::js_compare(a.profile, b.profile)
+    if c != 0 { c } else if a.hour < b.hour { -1 } else if a.hour > b.hour { 1 } else { 0 }
+  })
+}
+
+/// `applyQuotaMutation`: a quota write committed, put on rows kept from `from_hour` on (a new array).
+fn pace_quota_apply(rows : Array[PaceQuotaRow], m : PaceQuotaMut, from_hour : Int64) -> Array[PaceQuotaRow] {
+  let out : Array[PaceQuotaRow] = []
+  match m {
+    Drop(p) => {
+      for q in rows {
+        if q.profile != p { out.push(q) }
+      }
+    }
+    Upsert(row) => {
+      let least = if row.hour - PACE_HOURS_WINDOW > from_hour { row.hour - PACE_HOURS_WINDOW } else { from_hour }
+      for q in rows {
+        if q.profile == row.profile && (q.hour < least || q.hour == row.hour) { continue }
+        out.push(q)
+      }
+      if row.hour >= from_hour { out.push(row) }
+      pace_sort_quotas(out)
+    }
+  }
+  out
+}
+
+fn pace_quotas_same(a : Array[PaceQuotaRow], b : Array[PaceQuotaRow]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    let x = a[i]
+    let y = b[i]
+    if x.profile != y.profile || x.hour != y.hour || x.at != y.at || x.windows_json != y.windows_json { return false }
+  }
+  true
+}
+
+fn pace_spend_same(a : Array[PaceSpendRow], b : Array[PaceSpendRow]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    let x = a[i]
+    let y = b[i]
+    if x.hour != y.hour || x.profile != y.profile || x.runtime != y.runtime || x.model != y.model || x.fast != y.fast || x.inp != y.inp || x.cr != y.cr || x.cw != y.cw || x.cwl != y.cwl || x.outp != y.outp || x.gm != y.gm || x.go != y.go {
+      return false
+    }
+  }
+  true
+}
+
+fn pace_speed_same(a : Array[PaceSpeedRow], b : Array[PaceSpeedRow]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    let x = a[i]
+    let y = b[i]
+    if x.quarter != y.quarter || x.profile != y.profile || x.model != y.model || x.gm != y.gm || x.go != y.go { return false }
+  }
+  true
+}
+
+fn pace_cache_rows_same(a : Array[PaceCacheRow], b : Array[PaceCacheRow]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    let x = a[i]
+    let y = b[i]
+    if x.at != y.at || x.ws != y.ws || x.profile != y.profile || x.runtime != y.runtime || x.model != y.model || x.fast != y.fast { return false }
+    for j in 0..<x.m.length() {
+      if x.m[j] != y.m[j] { return false }
+    }
+  }
+  true
+}
+
+/// The hours of `old` in [from, before), then `fresh` (read from `before` on).
+fn pace_tail_merge[T](old : Array[T], fresh : Array[T], hour_of : (T) -> Int64, from : Int64, before : Int64) -> Array[T] {
+  let out : Array[T] = []
+  for r in old {
+    let h = hour_of(r)
+    if h >= from && h < before { out.push(r) }
+  }
+  for r in fresh {
+    out.push(r)
+  }
+  out
+}
+
+/// `#paceCommit` under the book's lock: what was read put on what is kept, the quota writes told meanwhile put again,
+/// and the version moved only where anything changed.
+fn pace_read_commit(book : PaceReadBook, data : String, plan : PaceReadPlan, f : PaceFetched, muts : Array[PaceQuotaMut], now : Int64, dv : Int64) -> PaceReadState {
+  let prev = book.states.get(data)
+  let (q0, s0, sq0, ch0, cq0) = match prev {
+    Some(s) => (s.quotas, s.spend, s.speed_quarters, s.cache_hours, s.cache_quarters)
+    None => ([], [], [], [], [])
+  }
+  let usage = f.spend.is_some()
+  let mut quotas = match f.quotas {
+    Some(read) if f.full => read
+    Some(read) => {
+      let merged = pace_tail_merge(q0, read, fn(q : PaceQuotaRow) -> Int64 { q.hour }, plan.from_hour, plan.tail_from_hour)
+      pace_sort_quotas(merged)
+      merged
+    }
+    None => {
+      let kept : Array[PaceQuotaRow] = []
+      for q in q0 {
+        if q.hour >= plan.from_hour { kept.push(q) }
+      }
+      kept
+    }
+  }
+  for m in muts {
+    quotas = pace_quota_apply(quotas, m, plan.from_hour)
+  }
+  let spend = match f.spend {
+    Some(read) if f.spend_from == plan.from_hour => read
+    Some(read) => {
+      let merged = pace_tail_merge(s0, read, fn(r : PaceSpendRow) -> Int64 { r.hour }, plan.from_hour, f.spend_from)
+      pace_sort_spend(merged)
+      merged
+    }
+    None => s0
+  }
+  // (each part: what is kept of it before where it was read from, in its window, then what was read)
+  let speed = match f.speed_quarters {
+    Some(read) => pace_tail_merge(sq0, read, fn(r : PaceSpeedRow) -> Int64 { r.quarter }, plan.speed_qtr_from, f.speed_from)
+    None => sq0
+  }
+  let cache_hours = match f.cache_hours {
+    Some(read) => pace_tail_merge(ch0, read, fn(r : PaceCacheRow) -> Int64 { r.at }, plan.from_hour, f.cache_from)
+    None => ch0
+  }
+  let cache_quarters = match f.cache_quarters {
+    Some(read) => pace_tail_merge(cq0, read, fn(r : PaceCacheRow) -> Int64 { r.at }, plan.speed_qtr_from, f.cache_q_from)
+    None => cq0
+  }
+  let changed = match prev {
+    None => true
+    Some(_) => plan.from_hour != plan.prev_from_hour || !pace_quotas_same(q0, quotas) || !pace_spend_same(s0, spend) || !pace_speed_same(sq0, speed) || !pace_cache_rows_same(ch0, cache_hours) || !pace_cache_rows_same(cq0, cache_quarters)
+  }
+  book.tick += 1L
+  let st = match prev {
+    Some(s) => s
+    None => {
+      if book.states.length() >= PACE_READ_MOST {
+        let mut oldest : Option[(String, Int64)] = None
+        for k in book.states.keys() {
+          let u = book.states[k].used
+          match oldest {
+            Some((_, at)) if at <= u => ()
+            _ => oldest = Some((k, u))
+          }
+        }
+        match oldest {
+          Some((k, _)) => {
+            book.states.remove(k)
+            book.flights.remove(k)
+          }
+          None => ()
+        }
+      }
+      let fresh = PaceReadState::{
+        version: 0L, quota_hour: plan.now_hour, spend_minute: plan.minute, spend_hour: plan.now_hour, spend_full_at: now,
+        last_data_version: dv, has_15m: f.has_15m, has_scope_totals: f.has_scope_totals, has_cache: f.has_cache,
+        quotas: [], spend: [], speed_quarters: [], cache_hours: [], cache_quarters: [], spend_hist: None, cache_hist: None, used: book.tick,
+      }
+      book.states.set(data, fresh)
+      fresh
+    }
+  }
+  st.quotas = quotas
+  st.quota_hour = plan.now_hour
+  if f.quotas.is_some() { st.last_data_version = dv }
+  if usage {
+    st.spend = spend
+    st.speed_quarters = speed
+    st.cache_hours = cache_hours
+    st.cache_quarters = cache_quarters
+    st.spend_minute = plan.minute
+    st.spend_hour = plan.now_hour
+    st.has_15m = f.has_15m
+    st.has_scope_totals = f.has_scope_totals
+    st.has_cache = f.has_cache
+    if f.full {
+      st.spend_full_at = now
+      st.spend_hist = f.spend_hist
+      st.cache_hist = f.cache_hist
+    }
+  }
+  st.used = book.tick
+  if changed {
+    st.version = book.next_version
+    book.next_version += 1L
+  }
+  st
+}
+
+/// The one refresh at a time of `data`'s: its lock, made as first asked for.
+fn pace_read_flight(data : String) -> Mutex[Int] {
+  let m = PACE_READ_CACHE.with_lock(fn(book) {
+    let m = match book.flights.get(data) {
+      Some(m) => m
+      None => {
+        let m : Mutex[Int] = Mutex::new(0)
+        book.flights.set(data, m)
+        m
+      }
+    }
+    m
+  })
+  m
+}
+
+/// `data`'s kept read brought up to `now` (`dv` the data version the sessions actor saw) and what it holds then. The
+/// store is opened (`open`, closed with `close`) only where it must be read, with nothing held but this data
+/// directory's refresh lock; a refresh asked meanwhile waits for it and reads what it brought. Nothing read once `stop`
+/// was said is kept.
+fn pace_read_ensure(data : String, now : Int64, dv : Int64, open : () -> Result[sql_db::Db, String], close : (sql_db::Db) -> Unit, stop~ : Option[IndexStop] = None) -> Result[PaceReadSnap, String] {
+  let flight = pace_read_flight(data)
+  let _ = flight.lock()
+  let out = pace_read_ensure_held(data, now, dv, open, close, stop)
+  flight.unlock()
+  out
+}
+
+fn pace_read_ensure_held(data : String, now : Int64, dv : Int64, open : () -> Result[sql_db::Db, String], close : (sql_db::Db) -> Unit, stop : Option[IndexStop]) -> Result[PaceReadSnap, String] {
+  let mut prev_quotas : Array[PaceQuotaRow] = []
+  let mut prev_hist : (Option[PaceSpendHist], Option[PaceCacheHist]) = (None, None)
+  let mut cached : Option[PaceReadSnap] = None
+  let (plan, prev_flags) = PACE_READ_CACHE.with_lock(fn(book) {
+    let prev = book.states.get(data)
+    let plan = pace_read_plan(prev, now, dv)
+    let flags = match prev {
+      Some(s) => {
+        if plan.reads() {
+          prev_quotas = s.quotas.copy()
+          prev_hist = (s.spend_hist, s.cache_hist)
+        } else {
+          book.tick += 1L
+          s.used = book.tick
+          cached = Some(pace_snap_of(s))
+        }
+        Some((s.has_15m, s.has_scope_totals, s.has_cache))
+      }
+      None => None
+    }
+    if plan.reads() { book.muts.set(data, []) }
+    (plan, flags)
+  })
+  if !plan.reads() { return match cached { Some(s) => Ok(s); None => Err("nothing kept") } }
+  let fetched = match open() {
+    Ok(db) => {
+      let own = db.autocommit()
+      let r = pace_in_snapshot(db, fn() -> Result[PaceFetched, String] { pace_read_fetch(db, plan, prev_quotas, prev_flags, prev_hist, own) })
+      close(db)
+      if index_stop_said(stop) { Err(READ_STOPPED) } else { r }
+    }
+    Err(e) => Err(e)
+  }
+  let mut out : Result[PaceReadSnap, String] = Err("nothing kept")
+  PACE_READ_CACHE.with_lock(fn(book2) {
+    let muts = book2.muts.get(data).unwrap_or([])
+    book2.muts.remove(data)
+    out = match fetched {
+      Ok(f) => Ok(pace_snap_of(pace_read_commit(book2, data, plan, f, muts, now, dv)))
+      Err(e) => Err(e)
+    }
+  })
+  out
+}
+
+/// A quota hour the sessions actor committed (usage.pion `keep_usage_actor`), put on what is kept of `data` at once.
+fn pace_read_note_quota_upsert(data : String, profile : String, hour : Int64, at : Int64, windows_json : String) -> Unit {
+  let row = PaceQuotaRow::{ profile: profile, hour: hour, at: at, windows_json: windows_json }
+  pace_read_note(data, PaceQuotaMut::Upsert(row))
+}
+
+/// A profile's quota hours the sessions actor deleted with it, taken off what is kept of `data` at once.
+fn pace_read_note_quota_delete(data : String, profile : String) -> Unit {
+  pace_read_note(data, PaceQuotaMut::Drop(profile))
+}
+
+fn pace_read_note(data : String, m : PaceQuotaMut) -> Unit {
+  PACE_READ_CACHE.with_lock(fn(book) {
+    match book.muts.get(data) {
+      Some(list) => list.push(m)
+      None => ()
+    }
+    match book.states.get(data) {
+      Some(s) => {
+        let next = pace_quota_apply(s.quotas, m, s.quota_hour - PACE_HOURS_WINDOW)
+        if !pace_quotas_same(s.quotas, next) {
+          s.quotas = next
+          s.version = book.next_version
+          book.next_version += 1L
+        }
+      }
+      None => ()
+    }
+  })
+}
+
+/// The cache rows of allowed profiles the viewer sees (`ws`, the home one's '' where `home`) from `from` on, added
+/// together by (`at`, runtime, model, speed) as `pace_cache_merged_batch` gives them.
+fn pace_cached_cache_rows(rows : Array[PaceCacheRow], allowed : Map[String, String], ws : String, home : Bool, from : Int64) -> Array[Map[String, base_codec::Json]] {
+  let keys : Array[String] = []
+  let heads : Map[String, (Int64, String, String, Int64)] = Map::new()
+  let sums : Map[String, Array[Int64]] = Map::new()
+  for r in rows {
+    if r.at < from || r.model == "" || !allowed.contains(r.profile) || !(r.ws == ws || (home && r.ws == "")) { continue }
+    let k = pace_cache_key(r.at, r.runtime, r.model) + "\u{0}" + r.fast.to_string()
+    if !heads.contains(k) {
+      keys.push(k)
+      heads.set(k, (r.at, r.runtime, r.model, r.fast))
+      sums.set(k, [0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L])
+    }
+    let v = sums[k]
+    for i in 0..<PACE_CACHE_OF_METRICS.length() {
+      v[i] = v[i] + r.m[i]
+    }
+  }
+  let out : Array[Map[String, base_codec::Json]] = []
+  for k in keys {
+    let (at, rt, m, fast) = heads[k]
+    let row : Map[String, base_codec::Json] = Map::new()
+    row.set("at", sql_db::int64_to_json(at))
+    row.set("rt", base_codec::json_str(rt))
+    row.set("m", base_codec::json_str(m))
+    row.set("fast", sql_db::int64_to_json(fast))
+    let v = sums[k]
+    for i in 0..<PACE_CACHE_OF_METRICS.length() {
+      row.set(PACE_CACHE_OF_METRICS[i].0, sql_db::int64_to_json(v[i]))
+    }
+    out.push(row)
+  }
+  out
+}
+
+/// `build_profile_pace_v1_in`'s view of what `snap` holds, for `viewer` at `now`, with no read of the store.
+fn profile_pace_cached_v1(data : String, viewer : host_mesh::Viewer, now : Int64, snap : PaceReadSnap) -> base_codec::Json {
+  let now_hour = now / PACE_HOUR_MS
+  let from_hour = now_hour - PACE_HOURS_WINDOW
+  let speed_qtr_from = (now_hour - PACE_SPEED_QUARTER_HOURS) * 4L
+  let seen = pace_allowed_in(data, viewer)
+  let allowed = seen.allowed
+  let acc = pace_acc()
+  let models = catalog_models_in(data)
+  if seen.ids.length() > 0 {
+    for q in snap.quotas {
+      if q.hour >= from_hour && allowed.contains(q.profile) { acc.quota(q.profile, q.hour, q.at, q.windows()) }
+    }
+    for r in snap.spend {
+      if r.hour >= from_hour && allowed.contains(r.profile) {
+        acc.spend(models, allowed, r.profile, r.hour, r.runtime, r.model, r.fast, r.inp, r.cr, r.cw, r.cwl, r.outp, r.gm, r.go)
+      }
+    }
+    for r in snap.speed_quarters {
+      if r.quarter >= speed_qtr_from && allowed.contains(r.profile) { acc.speed_quarter(r.quarter, r.model, r.gm, r.go) }
+    }
+    let ws = if viewer.workspace != "" { viewer.workspace } else { seen.home }
+    pace_cache_add(models, acc.cache_hours, pace_cached_cache_rows(snap.cache_hours, allowed, ws, viewer.home, from_hour))
+    pace_cache_add(models, acc.cache_quarters, pace_cached_cache_rows(snap.cache_quarters, allowed, ws, viewer.home, speed_qtr_from))
+  }
+  pace_v1_out(acc, seen.ids, now, from_hour)
+}

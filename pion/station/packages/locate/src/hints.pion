@@ -325,3 +325,37 @@ pub fn HintSnapshot::merge(self : HintSnapshot, finder : Finder, found : base_co
   }
   true
 }
+
+// The shared cache owns only the six hint collections. The shell client and
+// filesystem caches belong to a single operation, never to the mutex.
+pub struct HintStore {
+  elsewhere : Map[String, Option[String]]
+  elsewhere_keys : Array[String]
+  rollouts : Map[String, String]
+  rollouts_keys : Array[String]
+  said : Map[String, SaidById]
+  said_ids : Array[String]
+}
+
+pub fn HintStore::new() -> HintStore {
+  HintStore::{ elsewhere: Map::new(), elsewhere_keys: [], rollouts: Map::new(), rollouts_keys: [], said: Map::new(), said_ids: [] }
+}
+
+fn HintStore::finder(self : HintStore) -> Finder {
+  Finder::{ ..Finder::new(builders_core::ShellClient::new(), "/"),
+    elsewhere: self.elsewhere, elsewhere_keys: self.elsewhere_keys,
+    rollouts: self.rollouts, rollouts_keys: self.rollouts_keys,
+    said: self.said, said_ids: self.said_ids }
+}
+
+pub fn HintStore::remember(self : HintStore, home : String, id : String, path : String, resolved : Option[String]) -> Option[String] {
+  self.finder().remember_codex_rollout(home, id, path, resolved_sessions_dir=resolved)
+}
+
+pub fn HintStore::snapshot(self : HintStore, data : String, profiles : Array[(String, String)], sources : Array[Source]) -> HintSnapshot {
+  self.finder().snapshot_hints(data, profiles, sources)
+}
+
+pub fn HintStore::merge(self : HintStore, snapshot : HintSnapshot, found : base_codec::Json) -> Bool {
+  snapshot.merge(self.finder(), found)
+}

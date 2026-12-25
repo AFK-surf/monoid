@@ -233,7 +233,8 @@ export function taggedSigValid(key: string, sig: string, tag: string, digest: st
   }
 }
 
-const crypto = { sha256Hex: (s: string) => sha256(s).toString("hex"), sigValid, validKeyId, endpointProof, taggedSigValid };
+export const lockRulesCrypto = { sha256Hex: (s: string) => sha256(s).toString("hex"), sigValid, validKeyId, endpointProof, taggedSigValid };
+const crypto = lockRulesCrypto;
 const held = new WeakMap<LockState, unknown>();
 // A lock state is a snapshot: apply makes a new one. These groups are made as its maps are copied, not at a lookup.
 const people = new WeakMap<LockState, { emails: Map<string, Member[]>; devices: Map<string, string[]> }>();
@@ -519,7 +520,9 @@ export function state4(ws: string, root: string, chains: unknown[][], bodies: un
 /// does not fold or did not move: `no root`. A member it bound to no log is bound by their own `bind`
 /// (pion/rules/packages/lock/src/roster.pion `binds_of`).
 /// `rootIn`: whether the root's person is bound by `~root` (pion/rules/packages/lock/src/state4.pion `root_in`).
-export function state4Moved(ws: string, chain: Entry[], chains: unknown[][], bodies: unknown[], now: number): { on: "on" | "off" | "not on" | "no root"; state: LockState; rootIn: boolean } {
+/// `successors`: each `{from, successor}` an owner as the list stands now said `succeed` of (the moved chain's genesis and
+/// the linear chain's that follows it), only while the workspace is on (pion/rules/packages/lock/src/state4.pion `successors`).
+export function state4Moved(ws: string, chain: Entry[], chains: unknown[][], bodies: unknown[], now: number): { on: "on" | "off" | "not on" | "no root"; state: LockState; rootIn: boolean; successors: Successor[] } {
   let out: any;
   try {
     out = rules.state4_carried_js(ws, carriedOf(chain), chains, bodies, now, crypto);
@@ -528,7 +531,74 @@ export function state4Moved(ws: string, chain: Entry[], chains: unknown[][], bod
     carriedKept.delete(chain);
     out = rules.state4_carried_js(ws, carriedOf(chain), chains, bodies, now, crypto);
   }
-  return { on: out.on, state: taken(out), rootIn: out.root_in === true };
+  return { on: out.on, state: taken(out), rootIn: out.root_in === true, successors: out.successors ?? [] };
+}
+
+export type Successor = { from: string; successor: string };
+
+/// The UTF-8 length of `s` in bytes, as a request's body is counted (cloud/src/auth.ts `body`).
+export const utf8Bytes = (s: string): number => new TextEncoder().encode(s).byteLength;
+
+/// The log of the owner who said a succession, as carried with it (`movedReturn.log`, the cloud's, trusted for nothing):
+/// whether `log` is a person's chain (`person:<sub>`, 2 to 1024 entries, 2 MiB at most: a person's lock as the cloud keeps
+/// it whole, cloud/src/personal-lock.ts `MAX_ENTRIES`) that holds by itself, is not
+/// retired and commits to `body` under workspace `ws`'s tag in it. Who that person is in the workspace is the rules'.
+export function succeedLogOk(log: unknown, sub: string, ws: string, body: unknown): log is Entry[] {
+  if (!Array.isArray(log) || log.length < 2 || log.length > 1024 || utf8Bytes(JSON.stringify(log)) > 2 * 1024 * 1024) return false;
+  if (log.some((e) => asEntry(e) === null || (e as Entry).ws !== `person:${sub}`)) return false;
+  const h = bodyHash(body);
+  if (h === null) return false;
+  let p: Person;
+  try {
+    p = personFold(log, sub);
+  } catch {
+    return false;
+  }
+  if (p.retired === true) return false;
+  const t = wsTag(ws, p.genesis);
+  return (log as Entry[]).some((e, i) => i > 0 && e.kind === "ws" && e.body?.t === t && e.body?.h === h);
+}
+
+/// The person logs `chains` (each from its genesis) with a log carried beside a succession (`movedReturn.log`) for the
+/// rules to read once, never kept: one of a genesis none of `chains` has is added; one that goes on from the chain kept
+/// of its genesis (each entry kept the same, more after) is read in its place; any other (shorter, or parting from the
+/// kept one: a cloud hiding a later `off`, `device.remove` or `chain.retire`) changes nothing.
+export function chainsWithLog(chains: readonly (readonly Entry[])[], log: unknown): Entry[][] {
+  const out = chains.map((c) => [...c]);
+  if (!Array.isArray(log) || log.length === 0 || log.some((e) => asEntry(e) === null)) return out;
+  const given = log as Entry[];
+  const g = entryHash(given[0]!);
+  const at = out.findIndex((c) => c.length > 0 && entryHash(c[0]!) === g);
+  if (at < 0) return [...out, given];
+  const kept = out[at]!;
+  if (given.length > kept.length && kept.every((e, i) => entryHash(e) === entryHash(given[i]!))) out[at] = given;
+  return out;
+}
+
+/// The linear chain `next` follows the moved chain `old` of workspace `ws` (pion/rules/packages/lock/src/state4.pion
+/// `moved_return_ok`): read with the people's logs `chains` and kept `bodies` at `now`, an owner as the list stands now
+/// said `succeed` from `old`'s genesis to `next`'s, the moved workspace on, `next` a linear chain of `ws` neither moved
+/// nor turned off. `next`'s fold, or why not.
+export function movedReturnOk(ws: string, old: Entry[], next: Entry[], chains: unknown[][], bodies: unknown[], now: number): { state: LockState } | { refusal: string } {
+  const out = rules.moved_return_ok_js(ws, old, next, chains, bodies, now, crypto);
+  if ("refusal" in out) return { refusal: out.refusal };
+  if ("error" in out) return { refusal: out.error };
+  return { state: taken(out) };
+}
+
+/// A succession's body as one carried apart from its log (the cloud's `movedReturn`, `lock_moved_returns`): `{ws, kind:
+/// "succeed", from, successor, prev, salt}` and nothing else, as pion/rules/packages/lock/src/body.pion `body_why` takes
+/// one (no person in it), naming `ws` and, where given, `from` and `successor`. Whether an owner said it is the rules'
+/// (`movedReturnOk`), never this.
+export function succeedBodyOk(body: unknown, ws: string, from?: string, successor?: string): body is { ws: string; kind: "succeed"; from: string; successor: string; prev: string | null; salt: string } {
+  const hex = (v: unknown, n: number) => typeof v === "string" && v.length === n && /^[0-9a-f]+$/.test(v);
+  if (body === null || typeof body !== "object" || Array.isArray(body)) return false;
+  const b = body as Record<string, unknown>;
+  const keys = Object.keys(b).sort();
+  return keys.join(",") === "from,kind,prev,salt,successor,ws" && b.kind === "succeed" && b.ws === ws
+    && hex(b.from, 64) && hex(b.successor, 64) && b.from !== b.successor && hex(b.salt, 32)
+    && (b.prev === null || hex(b.prev, 64))
+    && (from === undefined || b.from === from) && (successor === undefined || b.successor === successor);
 }
 
 /// A chain that did not move (`s`, its fold) read with its members' own logs (pion/rules/packages/lock/src/linear.pion

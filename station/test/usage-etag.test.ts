@@ -3,15 +3,17 @@
 // - Node 9-file async stat + `names` + `catalog().version` + `usageDbSig()` 304 pre-check (0 reader calls on hit, immediate invalidation on change)
 // - Bounded `thread_sessions_thread_joined` covering index (installs on <= 64 rows, skips large legacy stores > 64 rows).
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { usageRoutes } from "../src/api/routes/usage.ts";
+import { matchAuxSig, USAGE_AUX_FILES, usageRoutes, type AuxSig, type FileSig } from "../src/api/routes/usage.ts";
 import { json, type Request, type Answer } from "../src/api/request.ts";
 import type { Tools } from "../src/api/admin.ts";
 import { Store } from "../src/store/store.ts";
 import { learn as learnCatalog } from "../src/accounts/catalog.ts";
+import { wall } from "../src/ops/fibers.ts";
 
 function req(
   pathStr: string,
@@ -309,4 +311,321 @@ test("GET /usage/workload: ETag of the window and asker but its asOf, 304 on it;
   const l4 = await live(now - 400, { "if-none-match": l3.headers?.etag as string });
   assert.equal(l4.status, 200, "a turn under way: as of later is another answer");
   assert.notEqual(l4.headers?.etag, l3.headers?.etag);
+});
+
+test("GET /usage aux fileSig handles same-tick same-length edits and fails closed for freshly modified files > 256 KiB", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "station-usage-racy-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const slackPath = path.join(dir, "slack-names.json");
+  const catPath = path.join(dir, "model-catalog.json");
+  fs.writeFileSync(slackPath, JSON.stringify({ U1: "Alice 1" }));
+  const store = Store.open(path.join(dir, "station.db"));
+  t.after(() => store.close());
+
+  let readCalls = 0;
+  const tools = {
+    data: dir,
+    store,
+    names: new Map<string, string>(),
+    read: async (_r: Request, op: string): Promise<Answer> => {
+      assert.equal(op, "usage");
+      readCalls++;
+      const slack = JSON.parse(fs.readFileSync(slackPath, "utf8"));
+      const catMark = fs.existsSync(catPath) ? fs.readFileSync(catPath, "utf8").slice(0, 1) : "";
+      return json(200, JSON.stringify({ name: slack.U1, catMark }));
+    },
+    host: { flushWorkload: async () => {} },
+  } as unknown as Tools;
+
+  const mtimeMsOf = (p: string) => Number(fs.statSync(p, { bigint: true }).mtimeNs / 1_000_000n);
+  const origNow = wall.now;
+  let nowMs = mtimeMsOf(slackPath) + 10;
+  wall.now = () => nowMs;
+  t.after(() => {
+    wall.now = origNow;
+  });
+
+  const route = usageRoutes(tools, () => false).find((rt) => rt.pattern.test("/usage"))!;
+  const get = (headers: Record<string, string> = {}) =>
+    route.handle(req("/usage", [["from", "1000"], ["to", "2000"], ["tz", "0"], ["remoteRuns", "0"]], headers), []);
+
+  // 1. Consecutive same-tick same-length edits to a small file (<= 256 KiB) always invalidate and still 304 when unchanged.
+  let prev = await get();
+  assert.equal(prev.status, 200);
+  for (let i = 2; i <= 5; i++) {
+    fs.writeFileSync(slackPath, JSON.stringify({ U1: `Alice ${i}` }));
+    nowMs = mtimeMsOf(slackPath) + 10;
+    const next = await get({ "if-none-match": prev.headers.etag as string });
+    assert.equal(next.status, 200, `same-length edit ${i} must never return stale 304`);
+    assert.notEqual(next.headers.etag, prev.headers.etag);
+    assert.equal(JSON.parse((next.body as Buffer).toString("utf8")).name, `Alice ${i}`);
+    prev = next;
+  }
+  const beforeUnchanged = readCalls;
+  const hit = await get({ "if-none-match": prev.headers.etag as string });
+  assert.equal(hit.status, 304);
+  assert.equal(readCalls, beforeUnchanged, "unchanged fresh file must still hit 304 via h: hash sig");
+
+  // 2. Large file (> 256 KiB): fails closed ("?") while within the 50ms racy window, then caches via m: once aged.
+  const largeSize = 256 * 1024 + 1;
+  fs.writeFileSync(catPath, Buffer.alloc(largeSize, 0x61));
+  nowMs = mtimeMsOf(catPath) + 10;
+  const l1 = await get({ "if-none-match": prev.headers.etag as string });
+  assert.equal(l1.status, 200);
+  assert.equal(JSON.parse((l1.body as Buffer).toString("utf8")).catMark, "a");
+  // Same-tick same-length overwrite while fresh must still re-read and return 200.
+  fs.writeFileSync(catPath, Buffer.alloc(largeSize, 0x62));
+  nowMs = mtimeMsOf(catPath) + 10;
+  const beforeFreshEdit = readCalls;
+  const lFreshEdit = await get({ "if-none-match": l1.headers.etag as string });
+  assert.equal(lFreshEdit.status, 200, "same-tick same-length edit of > 256 KiB file must never return stale 304");
+  assert.equal(JSON.parse((lFreshEdit.body as Buffer).toString("utf8")).catMark, "b");
+  assert.equal(readCalls, beforeFreshEdit + 1);
+  // Unchanged while fresh: HTTP 304 is still valid, but pre-check must NOT hit etagCache (still calls reader).
+  const beforeFreshSame = readCalls;
+  const lFreshSame = await get({ "if-none-match": lFreshEdit.headers.etag as string });
+  assert.equal(lFreshSame.status, 304);
+  assert.equal(readCalls, beforeFreshSame + 1, "freshly written file > 256 KiB must not be cached while inside racy window");
+
+  // Advance the station wall clock past the 50ms racy window without sleeping.
+  // First read after aging still misses etagCache (nothing was cached while fresh), then populates it with m:.
+  nowMs = mtimeMsOf(catPath) + 100;
+  const beforeAged1 = readCalls;
+  const lAged1 = await get({ "if-none-match": lFreshSame.headers.etag as string });
+  assert.equal(lAged1.status, 304);
+  assert.equal(readCalls, beforeAged1 + 1, "aged read after fresh window must re-read once to populate m: cache");
+  const beforeAgedHit = readCalls;
+  const lAged2 = await get({ "if-none-match": lAged1.headers.etag as string });
+  assert.equal(lAged2.status, 304, "aged file > 256 KiB must hit 304 via m: metadata sig");
+  assert.equal(readCalls, beforeAgedHit, "aged 304 pre-check must make 0 reader calls");
+
+  fs.writeFileSync(catPath, Buffer.alloc(largeSize, 0x63));
+  nowMs = mtimeMsOf(catPath) + 10;
+  const lReplaced = await get({ "if-none-match": lAged2.headers.etag as string });
+  assert.equal(lReplaced.status, 200, "same-length overwrite of > 256 KiB file must never return stale 304");
+  assert.equal(JSON.parse((lReplaced.body as Buffer).toString("utf8")).catMark, "c");
+  assert.notEqual(lReplaced.headers.etag, lAged2.headers.etag);
+});
+
+for (const endpoint of [
+  { name: "GET /usage", path: "/usage", op: "usage", query: [["from", "1000"], ["to", "2000"], ["tz", "0"], ["remoteRuns", "0"]] as [string, string][] },
+  { name: "GET /usage/recap", path: "/usage/recap", op: "usageRecap", query: [["year", "2026"], ["tz", "0"]] as [string, string][] },
+]) {
+  test(`${endpoint.name} promotes fresh aux signatures to aged without losing 304, missing edits, racing DB/cache, or caching symlinks`, async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "station-usage-promote-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const cfgPath = path.join(dir, "config.json");
+    const slackPath = path.join(dir, "slack-names.json");
+    fs.writeFileSync(cfgPath, JSON.stringify({ v: 1 }));
+    fs.writeFileSync(slackPath, JSON.stringify({ U1: "Alice 1" }));
+    const store = Store.open(path.join(dir, "station.db"));
+    t.after(() => store.close());
+
+    const statOf = (p: string) => fs.statSync(p, { bigint: true });
+    const origNow = wall.now;
+    let nowMs = Number(statOf(slackPath).mtimeNs / 1_000_000n) + 10;
+    wall.now = () => nowMs;
+    t.after(() => {
+      wall.now = origNow;
+    });
+
+    const origDbSig = store.usageDbSig.bind(store);
+    let dbSigHook: (() => string | null) | null = null;
+    store.usageDbSig = () => (dbSigHook ? dbSigHook() : origDbSig());
+    t.after(() => {
+      store.usageDbSig = origDbSig;
+    });
+
+    let readCalls = 0;
+    let overrideName: string | null = null;
+    let onRead: ((callIdx: number) => Promise<void> | void) | null = null;
+    const tools = {
+      data: dir,
+      store,
+      names: new Map<string, string>(),
+      read: async (_r: Request, op: string): Promise<Answer> => {
+        assert.equal(op, endpoint.op);
+        const callIdx = ++readCalls;
+        const slack = JSON.parse(fs.readFileSync(slackPath, "utf8"));
+        const name = overrideName ?? slack.U1;
+        await onRead?.(callIdx);
+        return json(200, JSON.stringify({ op, name }));
+      },
+      host: { flushWorkload: async () => {} },
+    } as unknown as Tools;
+
+    const route = usageRoutes(tools, () => false).find((rt) => rt.pattern.test(endpoint.path))!;
+    const get = (headers: Record<string, string> = {}) =>
+      route.handle(req(endpoint.path, endpoint.query, headers), []);
+
+    // 1. Case B (fresh -> aged across requests, unchanged): r1 caches while fresh, r2 ages past 50ms and still hits 304 with 0 reader calls.
+    const u1 = await get();
+    assert.equal(u1.status, 200);
+    nowMs = Number(statOf(slackPath).ctimeNs / 1_000_000n) + 100;
+    const beforeU2 = readCalls;
+    const u2 = await get({ "if-none-match": u1.headers.etag as string });
+    assert.equal(u2.status, 304);
+    assert.equal(readCalls, beforeU2, `${endpoint.name} fresh->aged transition must make 0 reader calls when bytes match`);
+    const u3 = await get({ "if-none-match": u2.headers.etag as string });
+    assert.equal(u3.status, 304);
+    assert.equal(readCalls, beforeU2, `${endpoint.name} steady aged hit after promotion must make 0 reader calls`);
+
+    // 2. Case B with equal-length edit before aging (no retry loop): must return 200 with new bytes and new ETag.
+    fs.writeFileSync(slackPath, JSON.stringify({ U1: "Alice 2" }));
+    const s2a = statOf(slackPath);
+    nowMs = Number(s2a.ctimeNs / 1_000_000n) + 10;
+    const base = await get();
+    assert.equal(base.status, 200);
+    assert.equal(JSON.parse((base.body as Buffer).toString("utf8")).name, "Alice 2");
+    fs.writeFileSync(slackPath, JSON.stringify({ U1: "Alice 3" }));
+    const s2b = statOf(slackPath);
+    nowMs = Number((s2a.ctimeNs > s2b.ctimeNs ? s2a.ctimeNs : s2b.ctimeNs) / 1_000_000n) + 100;
+    const beforeMiss = readCalls;
+    const res = await get({ "if-none-match": base.headers.etag as string });
+    assert.equal(res.status, 200, "equal-length edit before aging must never return stale 304");
+    assert.notEqual(res.headers.etag, base.headers.etag);
+    assert.equal(readCalls, beforeMiss + 1);
+    assert.equal(JSON.parse((res.body as Buffer).toString("utf8")).name, "Alice 3");
+
+    // 3. Case A (fresh -> aged inside the first request, unchanged): must still populate cache so the next 304 makes 0 reader calls.
+    fs.writeFileSync(slackPath, JSON.stringify({ U1: "Alice 4" }));
+    nowMs = Number(statOf(slackPath).ctimeNs / 1_000_000n) + 45;
+    onRead = () => {
+      nowMs += 100;
+    };
+    const uStraddle = await get();
+    onRead = null;
+    assert.equal(uStraddle.status, 200);
+    assert.equal(JSON.parse((uStraddle.body as Buffer).toString("utf8")).name, "Alice 4");
+    const beforeStraddleHit = readCalls;
+    const uStraddleHit = await get({ "if-none-match": uStraddle.headers.etag as string });
+    assert.equal(uStraddleHit.status, 304);
+    assert.equal(readCalls, beforeStraddleHit, `${endpoint.name} fresh->aged straddle inside r1 must still cache for 0-reader 304`);
+
+    // 4. Case A with edit inside the first request: must not poison cache with stale response.
+    fs.writeFileSync(slackPath, JSON.stringify({ U1: "Alice 5" }));
+    const s5 = statOf(slackPath);
+    nowMs = Number(s5.ctimeNs / 1_000_000n) + 45;
+    onRead = () => {
+      fs.writeFileSync(slackPath, JSON.stringify({ U1: "Alice 6" }));
+      const s6 = statOf(slackPath);
+      nowMs = Number((s5.ctimeNs > s6.ctimeNs ? s5.ctimeNs : s6.ctimeNs) / 1_000_000n) + 100;
+    };
+    const uStraddleEdit = await get();
+    onRead = null;
+    assert.equal(uStraddleEdit.status, 200);
+    assert.equal(JSON.parse((uStraddleEdit.body as Buffer).toString("utf8")).name, "Alice 5");
+    const uAfterStraddleEdit = await get({ "if-none-match": uStraddleEdit.headers.etag as string });
+    assert.equal(uAfterStraddleEdit.status, 200, "edit during fresh->aged straddle must never return stale 304");
+    assert.equal(JSON.parse((uAfterStraddleEdit.body as Buffer).toString("utf8")).name, "Alice 6");
+
+    // 5. P1-1a: DB changes during promotion re-check in pre-check must NOT return stale 304; must fall through to read() and return 200.
+    fs.writeFileSync(slackPath, JSON.stringify({ U1: "Alice 7" }));
+    nowMs = Number(statOf(slackPath).ctimeNs / 1_000_000n) + 10;
+    const uPromoBase = await get();
+    assert.equal(uPromoBase.status, 200);
+    nowMs = Number(statOf(slackPath).ctimeNs / 1_000_000n) + 100;
+    let dbChecks = 0;
+    dbSigHook = () => {
+      dbChecks++;
+      if (dbChecks === 2) {
+        fs.writeFileSync(slackPath, JSON.stringify({ U1: "Alice 8" }));
+        return "999:999";
+      }
+      return origDbSig();
+    };
+    const beforeDbRace = readCalls;
+    const uDbRace = await get({ "if-none-match": uPromoBase.headers.etag as string });
+    dbSigHook = null;
+    assert.equal(uDbRace.status, 200, "DB change during promotion re-check must fall through to read() and return 200");
+    assert.equal(readCalls, beforeDbRace + 1);
+    assert.equal(JSON.parse((uDbRace.body as Buffer).toString("utf8")).name, "Alice 8");
+
+    // 6. P1-1b: An older in-flight read finishing after a newer read populated etagCache must NOT overwrite the newer entry
+    // even when DB and aux file signatures stayed identical.
+    fs.writeFileSync(slackPath, JSON.stringify({ U1: "Alice 9" }));
+    nowMs = Number(statOf(slackPath).ctimeNs / 1_000_000n) + 100;
+    let nestedAnswer: Answer | null = null;
+    let inSlowRead = true;
+    onRead = async (callIdx) => {
+      if (inSlowRead) {
+        inSlowRead = false;
+        overrideName = "Alice B";
+        nestedAnswer = await get();
+        overrideName = null;
+      } else {
+        assert.ok(callIdx > 0);
+      }
+    };
+    const uOld = await get();
+    onRead = null;
+    assert.equal(uOld.status, 200);
+    assert.equal(JSON.parse((uOld.body as Buffer).toString("utf8")).name, "Alice 9");
+    assert.ok(nestedAnswer !== null && (nestedAnswer as Answer).status === 200);
+    const newerEtag = (nestedAnswer as Answer).headers.etag as string;
+    assert.notEqual(uOld.headers.etag, newerEtag);
+    const beforeNewerHit = readCalls;
+    const uNewerHit = await get({ "if-none-match": newerEtag });
+    assert.equal(uNewerHit.status, 304, "newer cache entry must not be overwritten by older request");
+    assert.equal(readCalls, beforeNewerHit);
+
+    // 7. P1-2: Symlink aux file fails closed (never cached) both when fresh and when aged.
+    const realSlack = path.join(dir, "real-slack-names.json");
+    fs.writeFileSync(realSlack, JSON.stringify({ U1: "Alice S" }));
+    fs.rmSync(slackPath);
+    fs.symlinkSync(realSlack, slackPath);
+    nowMs = Number(statOf(realSlack).ctimeNs / 1_000_000n) + 10;
+    const sFresh1 = await get();
+    assert.equal(sFresh1.status, 200);
+    const beforeSymFresh = readCalls;
+    const sFresh2 = await get({ "if-none-match": sFresh1.headers.etag as string });
+    assert.equal(sFresh2.status, 304);
+    assert.equal(readCalls, beforeSymFresh + 1, "fresh symlink must bypass pre-check cache");
+    nowMs = Number(statOf(realSlack).ctimeNs / 1_000_000n) + 100;
+    const beforeSymAged = readCalls;
+    const sAged = await get({ "if-none-match": sFresh1.headers.etag as string });
+    assert.equal(sAged.status, 304);
+    assert.equal(readCalls, beforeSymAged + 1, "aged symlink must bypass pre-check cache");
+    const beforeSymAged2 = readCalls;
+    const sAged2 = await get({ "if-none-match": sAged.headers.etag as string });
+    assert.equal(sAged2.status, 304);
+    assert.equal(readCalls, beforeSymAged2 + 1, "aged symlink must not populate pre-check cache");
+  });
+}
+
+test("matchAuxSig rejects identical metadata with mismatched hash and promotes matching hash to aged", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "station-usage-match-aux-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const slackIdx = USAGE_AUX_FILES.findIndex((parts) => parts.length === 1 && parts[0] === "slack-names.json");
+  assert.ok(slackIdx >= 0);
+  const slackPath = path.join(dir, "slack-names.json");
+  const bytes = Buffer.from(JSON.stringify({ U1: "Alice Real" }));
+  fs.writeFileSync(slackPath, bytes);
+  const s = fs.lstatSync(slackPath, { bigint: true });
+  const meta = `${s.ino}:${s.mtimeNs}:${s.ctimeNs}:${s.size}`;
+  const realHash = createHash("sha256").update(bytes).digest("hex").slice(0, 16);
+  const wrongHash = realHash === "0000000000000000" ? "1111111111111111" : "0000000000000000";
+
+  const makeAux = (slot: FileSig): AuxSig => ({
+    base: "0\x00\x000",
+    files: USAGE_AUX_FILES.map((_, i) => (i === slackIdx ? slot : { kind: "missing" })),
+  });
+  const agedNext = makeAux({ kind: "aged", meta });
+
+  // Same exact meta string (ino:mtimeNs:ctimeNs:size), mismatched cached content hash: must refuse promotion.
+  const rejected = await matchAuxSig(
+    dir,
+    makeAux({ kind: "fresh", meta, ino: s.ino, size: s.size, hash: wrongHash }),
+    agedNext,
+  );
+  assert.equal(rejected, null, "identical metadata with different content hash must return null");
+
+  // Same exact meta string, matching cached content hash: must promote slot to aged.
+  const promoted = await matchAuxSig(
+    dir,
+    makeAux({ kind: "fresh", meta, ino: s.ino, size: s.size, hash: realHash }),
+    agedNext,
+  );
+  assert.ok(promoted !== null, "identical metadata with matching content hash must promote to aged");
+  assert.deepEqual(promoted.files[slackIdx], { kind: "aged", meta });
 });

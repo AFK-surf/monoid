@@ -112,7 +112,8 @@ test "a new session's listing as model_tiers.pion takes it: by its deadline what
   dh_check(parse_decision_many(c, [(TIER_QUESTION, tier_question())], ok("listed")).is_err(), "none reading: fails")
 }
 
-test "default-visibility parity: joining existing chat skips begun/listing, and dropped tier still applies listing before deadline" {
+test "default-visibility parity: joining existing chat skips begun/listing, and dropped tier still applies listing before deadline" (w : World) {
+  station_sys::set_world(w)
   let data = station_sys::tmpdir() + "/host-sessions-dh-join-" + host_shim::pid().to_string()
   dh_check(station_sys::mkdir_p(data), "mkdir")
   let cfg_text = "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\"},{\"id\":\"cx\",\"runtime\":\"codex\"}],\"connects\":[{\"id\":\"sl\",\"kind\":\"slack\",\"bind\":{\"runtime\":\"claude\",\"profile\":\"cc\"}},{\"id\":\"gpt\",\"kind\":\"slack\",\"defaultVisibility\":\"hide\",\"bind\":{\"runtime\":\"codex\",\"profile\":\"cx\"}}]}"
@@ -127,6 +128,8 @@ test "default-visibility parity: joining existing chat skips begun/listing, and 
     explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
     quoted: "",
     from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
   dh_check(handle_connect_inbound_in_db(db, data, None, 1700001000000L, ev1, made=made1, begun=begun1) == Ok(true), "first bot started thread")
   dh_check(begun1.length() == 1 && made1.length() == 1, "new thread recorded in begun")
@@ -142,6 +145,8 @@ test "default-visibility parity: joining existing chat skips begun/listing, and 
     explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
     quoted: "",
     from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
   dh_check(handle_connect_inbound_in_db(db, data, None, 1700001000100L, ev2, made=made2, begun=begun2) == Ok(true), "second session joined existing thread")
   dh_check(begun2.length() == 0, "joining existing thread leaves begun empty")

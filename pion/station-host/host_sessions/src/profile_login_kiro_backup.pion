@@ -9,7 +9,7 @@ import "station_sys"
 // finalize queue, Kiro menu/link parsers, macOS Kiro auth-home isolation, and Claude `--claudeai --email`
 // / ANSI OSC stripping helpers (`station/src/accounts/login.ts`).
 
-let KIRO_SIGN_IN_FILES : Array[String] = ["data.sqlite3", "data.sqlite3-wal", "data.sqlite3-shm"]
+let KIRO_SIGN_IN_FILES : ImmArray[String] = ["data.sqlite3", "data.sqlite3-wal", "data.sqlite3-shm"]
 
 struct KiroPendingFinalize {
   gen : Int64
@@ -32,25 +32,6 @@ fn kiro_dec_active_locked(book : KiroDirBook, data_dir : String) -> Unit {
   if n <= 0 { let _ = book.active.remove(data_dir) } else { book.active.set(data_dir, n) }
 }
 
-fn kiro_mark_active(data_dir : String) -> Unit {
-  let book = KIRO_DIR_STATE.lock()
-  book.active.set(data_dir, book.active.get(data_dir).unwrap_or(0) + 1)
-  KIRO_DIR_STATE.unlock()
-}
-
-fn kiro_unmark_active(data_dir : String) -> Unit {
-  let book = KIRO_DIR_STATE.lock()
-  kiro_dec_active_locked(book, data_dir)
-  KIRO_DIR_STATE.unlock()
-}
-
-fn kiro_is_active(data_dir : String) -> Bool {
-  let book = KIRO_DIR_STATE.lock()
-  let active = book.active.get(data_dir).unwrap_or(0) > 0 || book.pending.contains(data_dir)
-  KIRO_DIR_STATE.unlock()
-  active
-}
-
 fn kiro_finish_aside_inner(data_dir : String, succeeded : Bool, created_mac_home : String) -> Result[Unit, String] {
   let res = kiro_finish_aside(data_dir, succeeded)
   if created_mac_home != "" {
@@ -67,91 +48,97 @@ fn kiro_finish_aside_inner(data_dir : String, succeeded : Bool, created_mac_home
 // worker becomes a no-op), increments active count BEFORE backing up existing Kiro DB files, and returns
 // the monotonic generation for this login attempt.
 fn kiro_begin_aside(data_dir : String) -> Result[Int64, String] {
-  let book = KIRO_DIR_STATE.lock()
-  match book.pending.get(data_dir) {
-    Some(pend) => {
-      let _ = book.pending.remove(data_dir)
-      let _ = kiro_finish_aside_inner(data_dir, pend.succeeded, pend.created_mac_home)
-      kiro_dec_active_locked(book, data_dir)
+  let (next_gen, res) = KIRO_DIR_STATE.with_lock(fn(book) {
+    match book.pending.get(data_dir) {
+      Some(pend) => {
+        let _ = book.pending.remove(data_dir)
+        let _ = kiro_finish_aside_inner(data_dir, pend.succeeded, pend.created_mac_home)
+        kiro_dec_active_locked(book, data_dir)
+      }
+      None => ()
     }
-    None => ()
-  }
-  let next_gen = book.gen.get(data_dir).unwrap_or(0L) + 1L
-  book.gen.set(data_dir, next_gen)
-  book.active.set(data_dir, book.active.get(data_dir).unwrap_or(0) + 1)
-  let res = kiro_set_aside(data_dir)
-  if res.is_err() { kiro_dec_active_locked(book, data_dir) }
-  KIRO_DIR_STATE.unlock()
+    let next_gen = book.gen.get(data_dir).unwrap_or(0L) + 1L
+    book.gen.set(data_dir, next_gen)
+    book.active.set(data_dir, book.active.get(data_dir).unwrap_or(0) + 1)
+    let res = kiro_set_aside(data_dir)
+    if res.is_err() { kiro_dec_active_locked(book, data_dir) }
+    (next_gen, res)
+  })
   match res { Ok(_) => Ok(next_gen); Err(e) => Err(e) }
 }
 
 // Registers an off-actor deferred finalize for `(data_dir, gen)`. Keeps `active` held until either the
 // worker runs `kiro_run_scheduled_finalize` or a newer `kiro_begin_aside` drains it synchronously.
 fn kiro_schedule_finalize(data_dir : String, gen : Int64, succeeded : Bool, created_mac_home : String) -> Bool {
-  let book = KIRO_DIR_STATE.lock()
-  let ok = if gen > 0L && book.gen.get(data_dir).unwrap_or(0L) == gen {
-    book.pending.set(data_dir, KiroPendingFinalize::{ gen: gen, succeeded: succeeded, created_mac_home: created_mac_home })
-    true
-  } else {
-    false
-  }
-  KIRO_DIR_STATE.unlock()
+  let ok = KIRO_DIR_STATE.with_lock(fn(book) {
+    let ok = if gen > 0L && book.gen.get(data_dir).unwrap_or(0L) == gen {
+      book.pending.set(data_dir, KiroPendingFinalize::{ gen: gen, succeeded: succeeded, created_mac_home: created_mac_home })
+      true
+    } else {
+      false
+    }
+    ok
+  })
   ok
 }
 
 fn kiro_is_pending_gen(data_dir : String, gen : Int64) -> Bool {
-  let book = KIRO_DIR_STATE.lock()
-  let still = match book.pending.get(data_dir) { Some(p) => p.gen == gen; None => false }
-  KIRO_DIR_STATE.unlock()
+  let still = KIRO_DIR_STATE.with_lock(fn(book) {
+    let still = match book.pending.get(data_dir) { Some(p) => p.gen == gen; None => false }
+    still
+  })
   still
 }
 
 // Executes a deferred finalize ONLY if `(data_dir, gen)` is still the active pending finalize; returns
 // `false` (no-op) when a newer `kiro_begin_aside` already drained and superseded it.
 fn kiro_run_scheduled_finalize(data_dir : String, gen : Int64) -> Bool {
-  let book = KIRO_DIR_STATE.lock()
-  let ran = match book.pending.get(data_dir) {
-    Some(pend) if pend.gen == gen => {
-      let _ = book.pending.remove(data_dir)
-      let _ = kiro_finish_aside_inner(data_dir, pend.succeeded, pend.created_mac_home)
-      kiro_dec_active_locked(book, data_dir)
-      true
+  let ran = KIRO_DIR_STATE.with_lock(fn(book) {
+    let ran = match book.pending.get(data_dir) {
+      Some(pend) if pend.gen == gen => {
+        let _ = book.pending.remove(data_dir)
+        let _ = kiro_finish_aside_inner(data_dir, pend.succeeded, pend.created_mac_home)
+        kiro_dec_active_locked(book, data_dir)
+        true
+      }
+      _ => false
     }
-    _ => false
-  }
-  KIRO_DIR_STATE.unlock()
+    ran
+  })
   ran
 }
 
 // Finalizes `.before-sign-in` synchronously and decrements active count under lock (no-op if superseded).
 fn kiro_finish_aside_and_unmark(data_dir : String, gen : Int64, succeeded : Bool, created_mac_home~ : String = "") -> Result[Unit, String] {
-  let book = KIRO_DIR_STATE.lock()
-  if gen > 0L && book.gen.get(data_dir).unwrap_or(0L) != gen {
-    KIRO_DIR_STATE.unlock()
-    return Ok(())
-  }
-  match book.pending.get(data_dir) {
-    Some(pend) if pend.gen == gen => { let _ = book.pending.remove(data_dir) }
-    _ => ()
-  }
-  let res = kiro_finish_aside_inner(data_dir, succeeded, created_mac_home)
-  kiro_dec_active_locked(book, data_dir)
-  KIRO_DIR_STATE.unlock()
-  res
+  KIRO_DIR_STATE.with_lock(fn(book) {
+    if gen > 0L && book.gen.get(data_dir).unwrap_or(0L) != gen {
+      Ok(())
+    } else {
+      match book.pending.get(data_dir) {
+        Some(pend) if pend.gen == gen => { let _ = book.pending.remove(data_dir) }
+        _ => ()
+      }
+      let res = kiro_finish_aside_inner(data_dir, succeeded, created_mac_home)
+      kiro_dec_active_locked(book, data_dir)
+      res
+    }
+  })
 }
 
 // Restores a stranded Kiro `.before-sign-in` backup unless a Kiro sign-in (or pending finalize) for `home`
 // is currently active. Holds `KIRO_DIR_STATE` across the check and restore.
 fn kiro_restore_if_idle(home : String) -> Result[Unit, String] {
   let data_dir = kiro_data_dir(home)
-  let book = KIRO_DIR_STATE.lock()
-  if book.active.get(data_dir).unwrap_or(0) > 0 || book.pending.contains(data_dir) {
-    KIRO_DIR_STATE.unlock()
-    return Ok(())
-  }
-  let res = kiro_put_back(data_dir)
-  KIRO_DIR_STATE.unlock()
-  res
+  // (a profile on the machine's login links to the machine's own: nothing there is the station's to put back)
+  if station_sys::readlink(data_dir).is_some() { return Ok(()) }
+  KIRO_DIR_STATE.with_lock(fn(book) {
+    if book.active.get(data_dir).unwrap_or(0) > 0 || book.pending.contains(data_dir) {
+      Ok(())
+    } else {
+      let res = kiro_put_back(data_dir)
+      res
+    }
+  })
 }
 
 // Prepares `<home>/kiro/mac-home` on macOS via `station_drivers::prepare_kiro_mac_auth_home_with`
@@ -263,6 +250,14 @@ fn kiro_method_noted(home : String) -> String {
     }
     Err(_) => "builder-id"
   }
+}
+
+// How `kiro-cli whoami --format json` says the account is signed in: its account's type (kiro.ts `kiroMethodOf`), ""
+// where it says none this station signs in by.
+fn kiro_method_in(whoami : String) -> String {
+  let j = match base_codec::json_parse(whoami.trim()) { Ok(v) => v; Err(_) => return "" }
+  let said = station_common::ascii_lower({ let t = field(j, "accountType"); if t != "" { t } else { field(prop(j, "account"), "accountType") } })
+  if said.contains("google") { "google" } else if said.contains("github") { "github" } else if said.contains("builder") { "builder-id" } else { "" }
 }
 
 fn kiro_note_account(home : String, email : String, method : String) -> Unit {

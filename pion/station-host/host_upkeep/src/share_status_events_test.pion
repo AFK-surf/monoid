@@ -6,10 +6,13 @@
 
 import "base_codec"
 import "host_mesh"
+import "host_runtime"
+import "sql_db"
 import "station_sys"
 
-test "share_status_events: serve share.status routes HostStatusAsk async, not_lent emits BorrowUnavailable, recovery emits HostRecovered, and full queue fails open" {
-  let root = "/tmp/stillfail-share-ev-" + clock_monotonic_us().to_string()
+test "share_status_events: serve share.status routes HostStatusAsk async, not_lent emits BorrowUnavailable, recovery emits HostRecovered, and full queue fails open" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-ev-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(root + "/share"), "mkdir root")
   let cfg = base_codec::json_obj([
     ("profiles", base_codec::json_arr([base_codec::json_obj([
@@ -22,6 +25,16 @@ test "share_status_events: serve share.status routes HostStatusAsk async, not_le
         ("allow", base_codec::json_arr([base_codec::json_str("st-b")])),
         ("workspaces", base_codec::json_arr([base_codec::json_str("w1")])),
       ])),
+    ]), base_codec::json_obj([
+      ("id", base_codec::json_str("diana-pool")),
+      ("runtime", base_codec::json_str("claude")),
+      ("home", base_codec::json_str("homes/diana-pool")),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+      ("share", base_codec::json_obj([
+        ("id", base_codec::json_str("sh-dianapool01")),
+        ("allow", base_codec::json_arr([])),
+        ("workspaces", base_codec::json_arr([base_codec::json_str("w1")])),
+      ])),
     ])])),
   ])
   debug_assert(station_sys::write_file_atomic(root + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write config")
@@ -32,6 +45,7 @@ test "share_status_events: serve share.status routes HostStatusAsk async, not_le
     answers: host_mesh::ReplyQueue::new(4),
     state: empty_state(),
     rosters: parse_rosters(share_json("{\"current\":true,\"station\":\"st-host\",\"home\":\"w1\",\"workspaces\":[{\"workspace\":\"w1\",\"stations\":[\"st-host\",\"st-b\"]}]}")),
+    rosters_unreadable: false,
     asks: Map::new(),
     next: 0L,
     passing: false,
@@ -62,7 +76,7 @@ test "share_status_events: serve share.status routes HostStatusAsk async, not_le
     slot_freed: AtomicInt::new(0),
     skill_watch: None,
     watched: Map::new(),
-    sel:ShareSelectors::new(),pool:pool_empty(),pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,pool_c:PoolConsumer::new(),
+    sel:ShareSelectors::new(),pool: pool_empty(), pool_read_error: None, pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,pool_c:PoolConsumer::new(),status_db:None,pool_moves_inflight:Map::new(),pool_move_retries:Map::new(),
   }
   let ev_q = ShareEventQueue::new()
   sharing.lending.events = Some(ev_q)
@@ -75,8 +89,8 @@ test "share_status_events: serve share.status routes HostStatusAsk async, not_le
   let evs1 = ev_q.drain()
   debug_assert(evs1.length() == 1, "1 HostStatusAsk queued")
   match evs1[0] {
-    ShareEvent::HostStatusAsk(pid, recheck, restricted, preq) => {
-      debug_assert(pid == "diana" && !recheck && restricted == "Verification Portal", "HostStatusAsk fields match")
+    ShareEvent::HostStatusAsk(pid, recheck, restricted, verify_restricted, preq) => {
+      debug_assert(pid == "diana" && !recheck && restricted == "Verification Portal" && !verify_restricted, "HostStatusAsk fields match")
       answer_json(preq, base_codec::json_obj([("ok", base_codec::json_bool(true))]))
     }
     _ => panic("expected HostStatusAsk event")
@@ -127,4 +141,570 @@ test "share_status_events: serve share.status routes HostStatusAsk async, not_le
   sharing.note_host_reachability("st-host", false)
   let drained = ev_q.drain()
   debug_assert(drained.length() == SHARE_STATUS_ASK_CAP + 2, "all 64 status asks + coalesced BorrowUnavailable + HostRecovered preserved")
+
+  // 5. Outside pool borrower `share.status` with restricted wording passes `restricted=""` (never trusts borrower text)
+  //    and sets `recheck=true` + `verify_restricted=true`, while non-restriction text leaves `verify_restricted=false`.
+  let pool_peer = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  sharing.pool = match parse_pool_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[{\"profile_id\":\"diana-pool\",\"share_id\":\"sh-dianapool01\",\"targets\":[{\"workspace\":\"ws-cust\",\"station\":\"" + pool_peer + "\"}]}]}") {
+    Ok(v) => v
+    Err(e) => panic("parse_pool_config: " + e)
+  }
+  let out_plane1 = host_mesh::PlaneInbox::new()
+  let out_req1 = host_mesh::PeerRequest::{
+    ..host_mesh::PeerRequest::local("w1", pool_peer, "{\"method\":\"share.status\",\"id\":\"sh-dianapool01\",\"as\":\"ws-cust\",\"restricted\":\"This organization has been disabled.\"}", out_plane1),
+    outside: true,
+  }
+  sharing.serve(None, out_req1)
+  let out_evs1 = ev_q.drain()
+  debug_assert(out_evs1.length() == 1, "outside restricted share.status enqueues 1 HostStatusAsk")
+  match out_evs1[0] {
+    ShareEvent::HostStatusAsk(pid, recheck, restricted, verify_restricted, preq) => {
+      debug_assert(pid == "diana-pool" && recheck && restricted == "" && verify_restricted, "outside restricted sets restricted=\"\", recheck=true, verify_restricted=true")
+      answer_json(preq, base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+    }
+    _ => panic("expected outside HostStatusAsk")
+  }
+  let out_plane2 = host_mesh::PlaneInbox::new()
+  let out_req2 = host_mesh::PeerRequest::{
+    ..host_mesh::PeerRequest::local("w1", pool_peer, "{\"method\":\"share.status\",\"id\":\"sh-dianapool01\",\"as\":\"ws-cust\",\"restricted\":\"transient network timeout\"}", out_plane2),
+    outside: true,
+  }
+  sharing.serve(None, out_req2)
+  let out_evs2 = ev_q.drain()
+  debug_assert(out_evs2.length() == 1, "outside non-restricted share.status enqueues 1 HostStatusAsk")
+  match out_evs2[0] {
+    ShareEvent::HostStatusAsk(pid, recheck, restricted, verify_restricted, preq) => {
+      debug_assert(pid == "diana-pool" && !recheck && restricted == "" && !verify_restricted, "outside non-restricted leaves verify_restricted=false")
+      answer_json(preq, base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+    }
+    _ => panic("expected outside non-restricted HostStatusAsk")
+  }
+}
+
+test "share.get carries the current check and quota to the local copy only" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-snapshot-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(root + "/share"), "host")
+  let host = sp_sharing(root)
+  let config = "{\"profiles\":[{\"id\":\"sub\",\"name\":\"Claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-1234567890\",\"allow\":[\"st-mate\"],\"workspaces\":[\"pool-ws\"]}}]}"
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", config.to_bytes(), mode=384), "host config")
+  let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.exec("CREATE TABLE profile_status (profile TEXT PRIMARY KEY, check_json TEXT, quota_json TEXT)").is_ok(), "table")
+  let status = share_json(br_host_status())
+  debug_assert(db.run("INSERT INTO profile_status VALUES ('sub', ?1, ?2)", [base_codec::json_str(base_codec::json_stringify(jget(status, "check"))), base_codec::json_str(base_codec::json_stringify(jget(status, "quota")))]).is_ok(), "status")
+  db.close()
+  let inbox = host_mesh::PlaneInbox::new()
+  host.serve(None, host_mesh::PeerRequest::local("pool-ws", "st-mate", "{\"method\":\"share.get\",\"id\":\"sh-1234567890\"}", inbox))
+  let got = match spc_take_ans(inbox) { Some(Ok(a)) => a.json(); Some(Err(e)) => panic(e); None => panic("no share.get answer") }
+  debug_assert(base_codec::json_stringify(jget(got, "status")) == br_host_status(), "host snapshot")
+  host.close_status_db()
+  let borrower = sp_sharing(root + "/borrower")
+  debug_assert(station_sys::mkdir_p(borrower.data), "borrower")
+  let queue : host_runtime::BoundedChan[PlacedStatus] = host_runtime::BoundedChan::new(1)
+  borrower.statuses = Some(queue)
+  borrower.state.borrowed.set("sh-1234567890", [("host", base_codec::json_str("st-pool"))])
+  debug_assert(queue.try_send(PlacedStatus::ready("other", "")), "fill the queue")
+  borrower.place(None, "sh-1234567890", "st-pool", got)
+  debug_assert(borrower.pending && profile_by_id_disk(borrower.data, "sh-1234567890").is_none(), "retry without exposing a copy")
+  let _ = queue.try_recv()
+  borrower.place(None, "sh-1234567890", "st-pool", got)
+  debug_assert(match queue.try_recv() { Ok(Some(item)) => item.id == "sh-1234567890" && item.status == br_host_status() && item.written.load() == 1; _ => false }, "local id and status")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+fn br_host_status() -> String {
+  "{\"check\":{\"state\":\"ok\",\"models\":[\"claude-opus-4-1\"]},\"quota\":{\"state\":\"ok\",\"windows\":[]}}"
+}
+
+fn sr_check(cond : Bool, msg : String) -> Result[Unit, String] {
+  if cond { Ok(()) } else { Err(msg) }
+}
+
+fn sr_pop_reply(plane : host_mesh::PlaneInbox) -> Result[host_mesh::Reply, String] {
+  match plane.input.try_recv() {
+    Ok(Some(host_mesh::PlaneMessage::Ask(_, _, _, _, _, reply))) => Ok(reply)
+    _ => Err("expected PlaneMessage::Ask on plane.input")
+  }
+}
+
+fn sr_pop_heard(sharing : Sharing) -> Result[host_mesh::PeerReply, String] {
+  match sharing.answers.try_recv() {
+    Ok(Some(r)) => Ok(r)
+    _ => Err("expected PeerReply on sharing.answers")
+  }
+}
+
+fn sr_clean_not_lent(e : String) -> Bool {
+  says_not_lent(e) && !e.contains("stillfail:") && !e.contains("borrow-no-mark")
+}
+
+fn sr_run_reachability_tests(root : String) -> Result[Unit, String] {
+  let cfg = "{\"profiles\":[{\"id\":\"p-1\",\"runtime\":\"claude\",\"home\":\"homes/p-1\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-1\",\"host\":\"st-peer\",\"borrowed\":true}}]}"
+  sr_check(station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes(), mode=384), "write borrowed config")?
+  let sharing = sp_sharing(root)
+  let ev_q = ShareEventQueue::new()
+  sharing.lending.events = Some(ev_q)
+  let host = "st-peer"
+  sharing.state.borrowed.set("sh-1", [("host", base_codec::json_str(host))])
+  sr_check(borrowed_of(None, root, "p-1").is_some(), "borrowed_of finds p-1")?
+  sr_check(sharing.lend_stands("sh-1", host, 0), "lend_stands holds for sh-1")?
+
+  let lend_q = host_mesh::ReplyQueue::new(4)
+  let lend_reply = host_mesh::Reply::{ queue: lend_q, token: 99L, wake: 0L }
+  let cases : Array[(String, Asked)] = [
+    ("LendUp", LendUp("p-1", host, "sh-1", 0, false, lend_reply)),
+    ("SlotRenewed", SlotRenewed(host)),
+    ("PoolGet", PoolGet("sh-pool", host, 0)),
+    ("Version", Version("sh-ver", host, 0)),
+    ("Get", Get("sh-get", host, 0)),
+  ]
+  let req = base_codec::json_obj([("method", base_codec::json_str("share.get"))])
+
+  // 1. All 5 Asked variants: stale unreached failure does not flip unreachable or emit BorrowUnavailable/HostRecovered;
+  //    fresh unreached failure marks unreachable (and emits BorrowUnavailable for LendUp), then recovers once.
+  for pair in cases {
+    let name = pair.0
+    let asked = pair.1
+
+    let s0 = sharing.slots.host_reach_seq
+    sharing.ask(host, Some("w1"), req, asked)
+    let ask_reply = sr_pop_reply(sharing.plane)?
+    let tok = ask_reply.token
+    sr_check(sharing.slots.ask_reach_seq.get(tok) == Some((host, s0)), name + ": ask records (host, host_reach_seq S0)")?
+    sharing.note_host_reachability(host, false)
+    let s1 = sharing.slots.host_reach_seq
+    sr_check(s1 > s0 && sharing.slots.host_last_reached.get(host) == Some(s1), name + ": recovery bumps host_last_reached to S1 > S0")?
+    sr_check(ev_q.drain().length() == 0, name + ": reachable baseline emits no events")?
+
+    ask_reply.tell_unreached("dial timeout")
+    let heard_stale = sr_pop_heard(sharing)?
+    sharing.handle_heard(None, heard_stale)
+    sr_check(sharing.asks.is_empty() && sharing.slots.ask_reach_seq.is_empty(), name + ": stale handle_heard clears asks and ask_reach_seq")?
+    sr_check(!sharing.is_host_unreachable_now(host), name + ": stale unreached failure must not mark host unreachable")?
+    sr_check(ev_q.drain().length() == 0, name + ": stale unreached failure emits no BorrowUnavailable or HostRecovered")?
+    if name == "LendUp" {
+      let lr = match lend_q.try_recv() {
+        Ok(Some(r)) => r
+        _ => return Err("LendUp: stale failure must still reply to original caller")
+      }
+      sr_check(match lr.result { Err(e) => sr_clean_not_lent(e); Ok(_) => false }, "LendUp: stale failure replies clean Err(not_lent)")?
+    }
+    sharing.note_host_reachability(host, false)
+    sr_check(ev_q.drain().length() == 0, name + ": subsequent reachable emits no fake HostRecovered")?
+
+    let s_fresh = sharing.slots.host_reach_seq
+    sr_check(sharing.slots.host_last_reached.get(host) == Some(s_fresh), name + ": host_last_reached equals S_fresh")?
+    sharing.ask(host, Some("w1"), req, asked)
+    let ask_reply2 = sr_pop_reply(sharing.plane)?
+    let tok2 = ask_reply2.token
+    sr_check(sharing.slots.ask_reach_seq.get(tok2) == Some((host, s_fresh)), name + ": fresh ask records (host, S_fresh)")?
+
+    ask_reply2.tell_unreached("dial timeout")
+    let heard_fresh = sr_pop_heard(sharing)?
+    sharing.handle_heard(None, heard_fresh)
+    sr_check(sharing.asks.is_empty() && sharing.slots.ask_reach_seq.is_empty(), name + ": fresh handle_heard clears asks and ask_reach_seq")?
+    sr_check(sharing.is_host_unreachable_now(host), name + ": fresh unreached failure must mark host unreachable")?
+    let fresh_evs = ev_q.drain()
+    if name == "LendUp" {
+      sr_check(fresh_evs.length() == 1, "LendUp: fresh failure emits exactly 1 BorrowUnavailable")?
+      match fresh_evs[0] {
+        ShareEvent::BorrowUnavailable(pid, not_renewed) => sr_check(pid == "p-1" && !not_renewed, "LendUp: BorrowUnavailable matches p-1")?
+        _ => return Err("LendUp: expected BorrowUnavailable event")
+      }
+      let lr2 = match lend_q.try_recv() {
+        Ok(Some(r)) => r
+        _ => return Err("LendUp: fresh failure must reply to original caller")
+      }
+      sr_check(match lr2.result { Err(e) => sr_clean_not_lent(e); Ok(_) => false }, "LendUp: fresh failure replies clean Err(not_lent)")?
+    } else {
+      sr_check(fresh_evs.length() == 0, name + ": fresh failure emits no ShareEvent")?
+    }
+    sharing.note_host_reachability(host, false)
+    let rec_evs = ev_q.drain()
+    sr_check(rec_evs.length() == 1, name + ": recovery after fresh failure emits exactly 1 HostRecovered")?
+    match rec_evs[0] {
+      ShareEvent::HostRecovered(h) => sr_check(h == host, name + ": HostRecovered matches host")?
+      _ => return Err(name + ": expected HostRecovered after fresh failure")
+    }
+  }
+
+  // 2. Local cancel does not advance host_last_reached or mark unreachable, so a concurrent seq=0 timeout still marks unreachable.
+  let s_cancel = sp_sharing(root)
+  let ev_q_c = ShareEventQueue::new()
+  s_cancel.lending.events = Some(ev_q_c)
+  let host_c = "st-cancel"
+  s_cancel.ask(host_c, Some("w1"), req, Get("sh-c1", host_c, 0))
+  let c_reply1 = sr_pop_reply(s_cancel.plane)?
+  s_cancel.ask(host_c, Some("w1"), req, Get("sh-c2", host_c, 0))
+  let c_reply2 = sr_pop_reply(s_cancel.plane)?
+  sr_check(s_cancel.slots.ask_reach_seq.get(c_reply1.token) == Some((host_c, 0L)), "cancel ask1 starts at seq 0")?
+  sr_check(s_cancel.slots.ask_reach_seq.get(c_reply2.token) == Some((host_c, 0L)), "cancel ask2 starts at seq 0")?
+  c_reply1.tell(Err("peer membership changed"))
+  s_cancel.handle_heard(None, sr_pop_heard(s_cancel)?)
+  sr_check(s_cancel.slots.host_last_reached.get(host_c).is_none() && s_cancel.slots.host_reach_seq == 0L, "local cancel must not advance host_last_reached")?
+  sr_check(!s_cancel.is_host_unreachable_now(host_c), "local cancel must not mark host unreachable")?
+  sr_check(ev_q_c.drain().length() == 0, "local cancel emits no events")?
+  sr_check(s_cancel.asks.length() == 1 && s_cancel.slots.ask_reach_seq.length() == 1, "cancel leaves second ask pending")?
+  c_reply2.tell_unreached("dial timeout")
+  s_cancel.handle_heard(None, sr_pop_heard(s_cancel)?)
+  sr_check(s_cancel.asks.is_empty() && s_cancel.slots.ask_reach_seq.is_empty(), "second ask clears asks and ask_reach_seq")?
+  sr_check(s_cancel.is_host_unreachable_now(host_c), "concurrent timeout after local cancel must mark host unreachable")?
+
+  // 3. Explicit peer refusal clears unreachable, advances host_last_reached, and emits HostRecovered.
+  s_cancel.ask(host_c, Some("w1"), req, Get("sh-c3", host_c, 0))
+  let c_reply3 = sr_pop_reply(s_cancel.plane)?
+  c_reply3.tell_refused("not for this station")
+  s_cancel.handle_heard(None, sr_pop_heard(s_cancel)?)
+  sr_check(s_cancel.asks.is_empty() && s_cancel.slots.ask_reach_seq.is_empty(), "refused reply clears asks and ask_reach_seq")?
+  sr_check(!s_cancel.is_host_unreachable_now(host_c), "explicit refusal clears unreachable")?
+  sr_check(match s_cancel.slots.host_last_reached.get(host_c) { Some(n) => n > 0L; None => false }, "explicit refusal advances host_last_reached")?
+  let ref_evs = ev_q_c.drain()
+  sr_check(ref_evs.length() == 1, "explicit refusal emits exactly 1 HostRecovered")?
+  match ref_evs[0] {
+    ShareEvent::HostRecovered(h) => sr_check(h == host_c, "explicit refusal HostRecovered matches host")?
+    _ => return Err("expected HostRecovered on explicit refusal")
+  }
+
+  // 4. Version moved=st-peer-2 migrates share and bumps gen while LendUp is in flight;
+  //    late LendUp timeout hits early exit with clean not_lent and 0 BorrowUnavailable.
+  let s_move = sp_sharing(root)
+  let ev_q_m = ShareEventQueue::new()
+  s_move.lending.events = Some(ev_q_m)
+  s_move.state.borrowed.set("sh-1", [("host", base_codec::json_str(host))])
+  let move_lend_q = host_mesh::ReplyQueue::new(4)
+  let move_lend_reply = host_mesh::Reply::{ queue: move_lend_q, token: 101L, wake: 0L }
+  s_move.ask(host, Some("w1"), req, LendUp("p-1", host, "sh-1", 0, false, move_lend_reply))
+  let m_lend_req = sr_pop_reply(s_move.plane)?
+  s_move.ask(host, Some("w1"), req, Version("sh-1", host, 0))
+  let m_ver_req = sr_pop_reply(s_move.plane)?
+  m_ver_req.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("moved", base_codec::json_str("st-peer-2"))]), None)))
+  s_move.handle_heard(None, sr_pop_heard(s_move)?)
+  sr_check(match s_move.slots.host_last_reached.get(host) { Some(n) => n > 0L; None => false }, "Version moved advances old host_last_reached")?
+  sr_check(match s_move.state.borrowed.get("sh-1") { Some(had) => jstr(base_codec::json_obj(had), "host") == "st-peer-2"; None => false }, "Version moved migrates share host")?
+  sr_check(s_move.lending.gens.get("sh-1") == Some(1), "Version moved bumps lend gen")?
+  m_lend_req.tell_unreached("dial timeout")
+  s_move.handle_heard(None, sr_pop_heard(s_move)?)
+  sr_check(s_move.asks.is_empty() && s_move.slots.ask_reach_seq.is_empty(), "moved LendUp clears asks and ask_reach_seq")?
+  sr_check(!s_move.is_host_unreachable_now(host), "moved LendUp timeout must not mark old host unreachable")?
+  sr_check(ev_q_m.drain().length() == 0, "moved LendUp early exit emits 0 BorrowUnavailable")?
+  let move_lr = match move_lend_q.try_recv() {
+    Ok(Some(r)) => r
+    _ => return Err("moved LendUp must still reply to original caller")
+  }
+  sr_check(match move_lr.result { Err(e) => sr_clean_not_lent(e); Ok(_) => false }, "moved LendUp replies clean not_lent")?
+
+  // 5. LendUp local cancel does not advance host_last_reached, mark unreachable, or emit BorrowUnavailable.
+  let s_lc = sp_sharing(root)
+  let ev_q_lc = ShareEventQueue::new()
+  s_lc.lending.events = Some(ev_q_lc)
+  s_lc.state.borrowed.set("sh-1", [("host", base_codec::json_str(host))])
+  let lc_lend_q = host_mesh::ReplyQueue::new(4)
+  let lc_lend_reply = host_mesh::Reply::{ queue: lc_lend_q, token: 102L, wake: 0L }
+  s_lc.ask(host, Some("w1"), req, LendUp("p-1", host, "sh-1", 0, false, lc_lend_reply))
+  let lc_req = sr_pop_reply(s_lc.plane)?
+  lc_req.tell(Err("peer membership changed"))
+  s_lc.handle_heard(None, sr_pop_heard(s_lc)?)
+  sr_check(s_lc.asks.is_empty() && s_lc.slots.ask_reach_seq.is_empty(), "LendUp local cancel clears maps")?
+  sr_check(s_lc.slots.host_last_reached.get(host).is_none() && s_lc.slots.host_reach_seq == 0L, "LendUp local cancel does not advance host_last_reached")?
+  sr_check(!s_lc.is_host_unreachable_now(host), "LendUp local cancel does not mark unreachable")?
+  sr_check(ev_q_lc.drain().length() == 0, "LendUp local cancel emits 0 BorrowUnavailable")?
+  let lc_lr = match lc_lend_q.try_recv() {
+    Ok(Some(r)) => r
+    _ => return Err("LendUp local cancel must reply to caller")
+  }
+  sr_check(match lc_lr.result { Err(e) => sr_clean_not_lent(e); Ok(_) => false }, "LendUp local cancel replies clean not_lent")?
+
+  // 6. PEER_TRANSPORT_BUSY and "station mesh stopped" on fresh Get and LendUp neither mark unreachable nor emit BorrowUnavailable.
+  let s_busy = sp_sharing(root)
+  let ev_q_b = ShareEventQueue::new()
+  s_busy.lending.events = Some(ev_q_b)
+  s_busy.state.borrowed.set("sh-1", [("host", base_codec::json_str(host))])
+  let b_lend_q = host_mesh::ReplyQueue::new(4)
+  let b_lend_reply = host_mesh::Reply::{ queue: b_lend_q, token: 103L, wake: 0L }
+  s_busy.ask(host, Some("w1"), req, Get("sh-busy", host, 0))
+  let b_get_req = sr_pop_reply(s_busy.plane)?
+  s_busy.ask(host, Some("w1"), req, LendUp("p-1", host, "sh-1", 0, false, b_lend_reply))
+  let b_lend_req = sr_pop_reply(s_busy.plane)?
+  b_get_req.tell_unreached(host_mesh::PEER_TRANSPORT_BUSY)
+  s_busy.handle_heard(None, sr_pop_heard(s_busy)?)
+  b_lend_req.tell_unreached(host_mesh::PEER_TRANSPORT_BUSY)
+  s_busy.handle_heard(None, sr_pop_heard(s_busy)?)
+  sr_check(!s_busy.is_host_unreachable_now(host), "PEER_TRANSPORT_BUSY must not mark host unreachable")?
+  sr_check(s_busy.slots.host_last_reached.get(host).is_none(), "PEER_TRANSPORT_BUSY must not advance host_last_reached")?
+  sr_check(ev_q_b.drain().length() == 0, "PEER_TRANSPORT_BUSY emits 0 BorrowUnavailable")?
+  let b_lr = match b_lend_q.try_recv() {
+    Ok(Some(r)) => r
+    _ => return Err("PEER_TRANSPORT_BUSY LendUp must reply to caller")
+  }
+  sr_check(match b_lr.result { Err(e) => sr_clean_not_lent(e); Ok(_) => false }, "PEER_TRANSPORT_BUSY LendUp replies clean not_lent")?
+  s_busy.ask(host, Some("w1"), req, Get("sh-stopped", host, 0))
+  let stp_get_req = sr_pop_reply(s_busy.plane)?
+  s_busy.ask(host, Some("w1"), req, LendUp("p-1", host, "sh-1", 0, false, b_lend_reply))
+  let stp_lend_req = sr_pop_reply(s_busy.plane)?
+  stp_get_req.tell_unreached("station mesh stopped")
+  s_busy.handle_heard(None, sr_pop_heard(s_busy)?)
+  stp_lend_req.tell_unreached("station mesh stopped")
+  s_busy.handle_heard(None, sr_pop_heard(s_busy)?)
+  sr_check(s_busy.asks.is_empty() && s_busy.slots.ask_reach_seq.is_empty(), "stopped/busy clears maps")?
+  sr_check(!s_busy.is_host_unreachable_now(host), "station mesh stopped must not mark host unreachable")?
+  sr_check(ev_q_b.drain().length() == 0, "station mesh stopped emits 0 BorrowUnavailable")?
+  let stp_lr = match b_lend_q.try_recv() {
+    Ok(Some(r)) => r
+    _ => return Err("station mesh stopped LendUp must reply to caller")
+  }
+  sr_check(match stp_lr.result { Err(e) => sr_clean_not_lent(e); Ok(_) => false }, "station mesh stopped LendUp replies clean not_lent")?
+
+  // 7. Status refusal and CopilotLeaseAsked Ok advance host_last_reached so in-flight Get timeouts do not mark down.
+  let s_ack = sp_sharing(root)
+  let ev_q_a = ShareEventQueue::new()
+  s_ack.lending.events = Some(ev_q_a)
+  let host_st = "st-status"
+  let host_cp = "st-copilot"
+  let st_ch : Channel[Result[String, String]] = Channel::new(1)
+  let cp_ch : Channel[Result[CopilotLease, String]] = Channel::new(1)
+  s_ack.ask(host_st, Some("w1"), req, Get("sh-st", host_st, 0))
+  let st_get_req = sr_pop_reply(s_ack.plane)?
+  s_ack.ask(host_cp, Some("w1"), req, Get("sh-cp", host_cp, 0))
+  let cp_get_req = sr_pop_reply(s_ack.plane)?
+  s_ack.ask(host_st, Some("w1"), req, Status(host_st, st_ch))
+  let st_req = sr_pop_reply(s_ack.plane)?
+  s_ack.ask(host_cp, Some("w1"), req, CopilotLeaseAsked("sh-cp", host_cp, 0, cp_ch))
+  let cp_req = sr_pop_reply(s_ack.plane)?
+  st_req.tell_refused("denied")
+  s_ack.handle_heard(None, sr_pop_heard(s_ack)?)
+  cp_req.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([
+    ("token", base_codec::json_str("cp-tok")),
+    ("expiresAt", base_codec::json_int64(9999999999999L)),
+    ("api", base_codec::json_str("https://api.githubcopilot.com")),
+  ]), None)))
+  s_ack.handle_heard(None, sr_pop_heard(s_ack)?)
+  sr_check(match s_ack.slots.host_last_reached.get(host_st) { Some(n) => n > 0L; None => false }, "Status refusal advances host_last_reached")?
+  sr_check(match s_ack.slots.host_last_reached.get(host_cp) { Some(n) => n > 0L; None => false }, "CopilotLeaseAsked Ok advances host_last_reached")?
+  st_get_req.tell_unreached("dial timeout")
+  s_ack.handle_heard(None, sr_pop_heard(s_ack)?)
+  cp_get_req.tell_unreached("dial timeout")
+  s_ack.handle_heard(None, sr_pop_heard(s_ack)?)
+  sr_check(s_ack.asks.is_empty() && s_ack.slots.ask_reach_seq.is_empty(), "Status/Copilot tests clear maps")?
+  sr_check(!s_ack.is_host_unreachable_now(host_st), "stale Get after Status refusal must not mark host down")?
+  sr_check(!s_ack.is_host_unreachable_now(host_cp), "stale Get after CopilotLeaseAsked Ok must not mark host down")?
+
+  // 8. SlotReleased, QuotaResetSent, SkillPut, and PoolList confirmed Ok replies advance host_last_reached
+  //    so an older in-flight Get timeout cannot flip the host unreachable; a failed reply does not advance it.
+  let s_p2 = sp_sharing(root)
+  let ev_q_p2 = ShareEventQueue::new()
+  s_p2.lending.events = Some(ev_q_p2)
+  let host_fail = "st-p2-fail"
+  s_p2.ask(host_fail, Some("w1"), req, SlotReleased)
+  let p2_fail_req = sr_pop_reply(s_p2.plane)?
+  p2_fail_req.tell(Err("peer membership changed"))
+  s_p2.handle_heard(None, sr_pop_heard(s_p2)?)
+  sr_check(s_p2.slots.host_last_reached.get(host_fail).is_none(), "failed SlotReleased must not advance host_last_reached")?
+  let p2_cases : Array[(String, Asked)] = [
+    ("SlotReleased", SlotReleased),
+    ("QuotaResetSent", QuotaResetSent("sh-q", "k-q")),
+    ("SkillPut", SkillPut("sk-1", "st-p2-SkillPut", 0, "h1")),
+    ("PoolList", PoolList("st-p2-PoolList", "w1", "w1")),
+  ]
+  for pair in p2_cases {
+    let cname = pair.0
+    let chost = "st-p2-" + cname
+    s_p2.ask(chost, Some("w1"), req, Get("sh-old-" + cname, chost, 0))
+    let old_get = sr_pop_reply(s_p2.plane)?
+    s_p2.ask(chost, Some("w1"), req, pair.1)
+    let ok_req = sr_pop_reply(s_p2.plane)?
+    ok_req.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None)))
+    s_p2.handle_heard(None, sr_pop_heard(s_p2)?)
+    sr_check(match s_p2.slots.host_last_reached.get(chost) { Some(n) => n > 0L; None => false }, cname + " Ok advances host_last_reached")?
+    old_get.tell_unreached("dial timeout")
+    s_p2.handle_heard(None, sr_pop_heard(s_p2)?)
+    sr_check(!s_p2.is_host_unreachable_now(chost), cname + " Ok suppresses older Get timeout down flip")?
+  }
+  sr_check(s_p2.asks.is_empty() && s_p2.slots.ask_reach_seq.is_empty(), "P2-1 clears asks and ask_reach_seq")?
+
+  // 9. Local unsent errors from host_mesh::is_local_unsent_peer_error neither mark host down nor emit BorrowUnavailable,
+  //    and LendUp replies clean Err(not_lent).
+  s_p2.state.borrowed.set("sh-1", [("host", base_codec::json_str(host))])
+  let p2_lend_q = host_mesh::ReplyQueue::new(4)
+  let p2_lend_reply = host_mesh::Reply::{ queue: p2_lend_q, token: 301L, wake: 0L }
+  for msg in [
+    "station stopping",
+    "station mesh is not ready",
+    "the Hub is not connected",
+    "Hub outbox full",
+    "request is too large for the Hub",
+    "peer transport unavailable: the station is not on the mesh yet",
+  ] {
+    s_p2.ask(host, Some("w1"), req, Get("sh-loc", host, 0))
+    let lg = sr_pop_reply(s_p2.plane)?
+    s_p2.ask(host, Some("w1"), req, LendUp("p-1", host, "sh-1", 0, false, p2_lend_reply))
+    let ll = sr_pop_reply(s_p2.plane)?
+    lg.tell_unreached(msg)
+    s_p2.handle_heard(None, sr_pop_heard(s_p2)?)
+    ll.tell_unreached(msg)
+    s_p2.handle_heard(None, sr_pop_heard(s_p2)?)
+    sr_check(!s_p2.is_host_unreachable_now(host), msg + " must not mark host unreachable")?
+    sr_check(ev_q_p2.drain().length() == 0, msg + " emits 0 BorrowUnavailable")?
+    let lr = match p2_lend_q.try_recv() {
+      Ok(Some(r)) => r
+      _ => return Err(msg + " LendUp must reply to caller")
+    }
+    sr_check(match lr.result { Err(e) => sr_clean_not_lent(e); Ok(_) => false }, msg + " replies clean not_lent")?
+  }
+  sr_check(s_p2.asks.is_empty() && s_p2.slots.ask_reach_seq.is_empty(), "local unsent tests clear asks and ask_reach_seq")?
+
+  // 10. AutoDescribe Ok, AutoTold/Tell/TakePolicyDescribed direct Ok & refused advance host_last_reached
+  //     exactly once while Hub queued tell.ok does not.
+  let s_desc = sp_sharing(root)
+  let h_desc = "st-r8-desc"
+  s_desc.state.auto_peers.set(h_desc, false)
+  s_desc.sel.said.set(h_desc, base_codec::json_obj([]))
+  s_desc.ask(h_desc, Some("w1"), req, Get("sh-d", h_desc, 0))
+  let d_old = sr_pop_reply(s_desc.plane)?
+  s_desc.ask(h_desc, Some("w1"), req, AutoDescribe(h_desc, false, 0L))
+  let d_req = sr_pop_reply(s_desc.plane)?
+  d_req.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("sessions", base_codec::json_bool(true))]), None)))
+  s_desc.handle_heard(None, sr_pop_heard(s_desc)?)
+  sr_check(s_desc.slots.host_last_reached.get(h_desc).unwrap_or(0L) > 0L, "AutoDescribe Ok advances host_last_reached")?
+  d_old.tell_unreached("dial timeout")
+  s_desc.handle_heard(None, sr_pop_heard(s_desc)?)
+  sr_check(!s_desc.is_host_unreachable_now(h_desc), "AutoDescribe Ok suppresses older Get timeout")?
+  sr_check(s_desc.asks.is_empty() && s_desc.slots.ask_reach_seq.is_empty(), "AutoDescribe test clears maps")?
+
+  let s_r9 = sp_sharing(root)
+  let h_told_q = "st-r8-told-queued"
+  s_r9.ask(h_told_q, Some("w1"), req, AutoTold(h_told_q))
+  let tq_req = sr_pop_reply(s_r9.plane)?
+  tq_req.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("queued", base_codec::json_bool(true))]), None)))
+  s_r9.handle_heard(None, sr_pop_heard(s_r9)?)
+  sr_check(s_r9.slots.host_last_reached.get(h_told_q).is_none(), "Hub tell.ok queued=true must not advance host_last_reached")?
+
+  let h_told_ok = "st-r8-told-ok"
+  s_r9.ask(h_told_ok, Some("w1"), req, AutoTold(h_told_ok))
+  let to_req = sr_pop_reply(s_r9.plane)?
+  to_req.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None)))
+  s_r9.handle_heard(None, sr_pop_heard(s_r9)?)
+  sr_check(s_r9.slots.host_last_reached.get(h_told_ok).unwrap_or(0L) > 0L, "AutoTold direct Ok advances host_last_reached")?
+
+  let h_told_ref = "st-r8-told-ref"
+  s_r9.ask(h_told_ref, Some("w1"), req, AutoTold(h_told_ref))
+  let tr_req = sr_pop_reply(s_r9.plane)?
+  tr_req.tell_refused("denied")
+  s_r9.handle_heard(None, sr_pop_heard(s_r9)?)
+  sr_check(s_r9.slots.host_last_reached.get(h_told_ref).unwrap_or(0L) > 0L, "AutoTold refused advances host_last_reached")?
+
+  let h_tell = "st-r9-tell"
+  let before_tell = s_r9.slots.host_reach_seq
+  s_r9.ask(h_tell, Some("w1"), req, Get("sh-t", h_tell, 0))
+  let tell_old = sr_pop_reply(s_r9.plane)?
+  s_r9.ask(h_tell, Some("w1"), req, Tell("sh-t", h_tell, base_codec::json_int(1)))
+  let tell_req = sr_pop_reply(s_r9.plane)?
+  tell_req.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("queued", base_codec::json_bool(true))]), None)))
+  s_r9.handle_heard(None, sr_pop_heard(s_r9)?)
+  sr_check(s_r9.slots.host_last_reached.get(h_tell).is_none(), "Tell queued=true must not advance host_last_reached")?
+  s_r9.ask(h_tell, Some("w1"), req, Tell("sh-t", h_tell, base_codec::json_int(2)))
+  let tell_ok = sr_pop_reply(s_r9.plane)?
+  tell_ok.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None)))
+  s_r9.handle_heard(None, sr_pop_heard(s_r9)?)
+  sr_check(s_r9.slots.host_reach_seq == before_tell + 1L && s_r9.slots.host_last_reached.get(h_tell) == Some(before_tell + 1L), "Tell direct Ok advances host_reach_seq exactly once")?
+  tell_old.tell_unreached("dial timeout")
+  s_r9.handle_heard(None, sr_pop_heard(s_r9)?)
+  sr_check(!s_r9.is_host_unreachable_now(h_tell), "Tell direct Ok suppresses older Get timeout")?
+
+  let h_tpd = "st-r9-tpd"
+  let tpd_ch : Channel[Result[(String, String), String]] = Channel::new(1)
+  let before_tpd = s_r9.slots.host_reach_seq
+  s_r9.ask(h_tpd, Some("w1"), req, Get("sh-p", h_tpd, 0))
+  let tpd_old = sr_pop_reply(s_r9.plane)?
+  s_r9.ask(h_tpd, Some("w1"), req, TakePolicyDescribed("p-1", h_tpd, "w1", tpd_ch, ""))
+  let tpd_req = sr_pop_reply(s_r9.plane)?
+  tpd_req.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None)))
+  s_r9.handle_heard(None, sr_pop_heard(s_r9)?)
+  sr_check(s_r9.slots.host_reach_seq == before_tpd + 1L && s_r9.slots.host_last_reached.get(h_tpd) == Some(before_tpd + 1L), "TakePolicyDescribed direct Ok advances host_reach_seq exactly once")?
+  tpd_old.tell_unreached("dial timeout")
+  s_r9.handle_heard(None, sr_pop_heard(s_r9)?)
+  sr_check(!s_r9.is_host_unreachable_now(h_tpd), "TakePolicyDescribed direct Ok suppresses older Get timeout")?
+  sr_check(s_r9.asks.is_empty() && s_r9.slots.ask_reach_seq.is_empty(), "R9/R11 tests clear maps")?
+  Ok(())
+}
+
+test "share_reachability: handle_heard preserves started_seq, separates local cancel from refusal, and suppresses stale LendUp BorrowUnavailable" (w : World) {
+  station_sys::set_world(w)
+  let tmp = station_sys::tmpdir()
+  let root = tmp + "/stillfail-share-reach-seq-" + clock_monotonic_us().to_string()
+  if !station_sys::mkdir_p(root + "/share") { panic("mkdir root") }
+  let res = sr_run_reachability_tests(root)
+  let cleaned = remove_tree_under_root(tmp, root)
+  if !cleaned.is_ok() {
+    panic("failed to clean tempdir " + root + ": " + match cleaned { Err(e) => e; Ok(_) => "" })
+  }
+  match res {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+}
+
+test "share_status: reused status_db sees WAL updates/deletes immediately, leaves checkpoint unblocked, and reconnects on error or replacement" (w : World) {
+  station_sys::set_world(w)
+  let tmp = station_sys::tmpdir()
+  let root = tmp + "/stillfail-share-status-db-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(root + "/share"), "mkdir root")
+  let db_path = root + "/stillfail.db"
+  let init_db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(init_db.exec("PRAGMA journal_mode=WAL; CREATE TABLE profile_status (profile TEXT PRIMARY KEY, check_json TEXT, quota_json TEXT)").is_ok(), "wal + table")
+  debug_assert(init_db.run("INSERT INTO profile_status VALUES ('sub', '{\"state\":\"ok\",\"models\":[\"m1\"]}', '{\"state\":\"ok\"}')", []).is_ok(), "insert m1")
+  init_db.close()
+
+  let host = sp_sharing(root)
+  let p = share_json("{\"id\":\"sub\"}")
+  let ans1 = host.status_answer(p)
+  debug_assert(base_codec::json_stringify(jget(ans1, "check")).contains("\"m1\""), "initial m1")
+  let tok1 = match host.status_db { Some(s) => s.db.conn_token(); None => panic("status_db opened") }
+
+  let ans2 = host.status_answer(p)
+  debug_assert(base_codec::json_stringify(jget(ans2, "check")).contains("\"m1\""), "repeat m1")
+  let hashes1 = host.hosted_models_hashes(["sub"])
+  debug_assert(hashes1.get("sub").unwrap_or("") != "", "hosted_models_hashes populated")
+  let tok2 = match host.status_db { Some(s) => s.db.conn_token(); None => panic("status_db kept") }
+  debug_assert(tok2 == tok1, "same status_db connection reused")
+
+  let writer = match sql_db::Db::attach(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(writer.run("UPDATE profile_status SET check_json='{\"state\":\"ok\",\"models\":[\"m2\"]}' WHERE profile='sub'", []).is_ok(), "update m2")
+  let ans3 = host.status_answer(p)
+  debug_assert(base_codec::json_stringify(jget(ans3, "check")).contains("\"m2\""), "external update immediately visible")
+  debug_assert(match host.status_db { Some(s) => s.db.conn_token() == tok1; None => false }, "update kept same handle")
+
+  debug_assert(writer.run("DELETE FROM profile_status WHERE profile='sub'", []).is_ok(), "delete row")
+  let ans4 = host.status_answer(p)
+  debug_assert(jget(ans4, "check") is Null && jget(ans4, "quota") is Null, "external delete immediately visible")
+
+  debug_assert(writer.run("INSERT INTO profile_status VALUES ('sub', '{\"state\":\"ok\",\"models\":[\"m3\"]}', '{\"state\":\"ok\"}')", []).is_ok(), "insert m3")
+  let ans5 = host.status_answer(p)
+  debug_assert(base_codec::json_stringify(jget(ans5, "check")).contains("\"m3\""), "re-insert immediately visible")
+  let (ckpt_rc, ckpt_log, ckpt_done) = writer.wal_checkpoint_truncate()
+  debug_assert(ckpt_rc == 0 && ckpt_log == ckpt_done, "reused connection does not block WAL checkpoint")
+
+  debug_assert(writer.exec("DROP TABLE profile_status").is_ok(), "drop table")
+  let ans_err = host.status_answer(p)
+  debug_assert(jget(ans_err, "check") is Null && host.status_db is None, "query error closes and clears status_db")
+  debug_assert(writer.exec("CREATE TABLE profile_status (profile TEXT PRIMARY KEY, check_json TEXT, quota_json TEXT); INSERT INTO profile_status VALUES ('sub', '{\"state\":\"ok\",\"models\":[\"m4\"]}', '{\"state\":\"ok\"}')").is_ok(), "recreate m4")
+  let ans6 = host.status_answer(p)
+  debug_assert(base_codec::json_stringify(jget(ans6, "check")).contains("\"m4\""), "reconnected handle sees m4")
+  let tok3 = match host.status_db { Some(s) => s.db.conn_token(); None => panic("status_db reopened") }
+  writer.close()
+
+  let new_path = db_path + ".new"
+  let repl = match sql_db::Db::create(new_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(repl.exec("PRAGMA journal_mode=WAL; CREATE TABLE profile_status (profile TEXT PRIMARY KEY, check_json TEXT, quota_json TEXT); INSERT INTO profile_status VALUES ('sub', '{\"state\":\"ok\",\"models\":[\"m5\"]}', '{\"state\":\"ok\"}')").is_ok(), "new db m5")
+  repl.close()
+  debug_assert(station_sys::rename(new_path, db_path), "replace db file")
+  let _ = station_sys::unlink(db_path + "-wal")
+  let _ = station_sys::unlink(db_path + "-shm")
+  let ans7 = host.status_answer(p)
+  let tok4 = match host.status_db { Some(s) => s.db.conn_token(); None => panic("status_db reopened on replacement") }
+  debug_assert(tok4 != tok3, "inode replacement opened a new handle")
+  debug_assert(base_codec::json_stringify(jget(ans7, "check")).contains("\"m5\""), "inode replacement reopens and sees m5, got " + base_codec::json_stringify(ans7))
+
+  host.close_status_db()
+  debug_assert(host.status_db is None, "close_status_db clears handle")
+  let _ = remove_tree_under_root(tmp, root)
 }

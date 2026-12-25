@@ -136,7 +136,8 @@ trap cleanup EXIT
 printf '%s\n' "$DISPLAY_OUT" > "$TMP_DIR/display.dump"
 printf '%s\n' "$SF_OUT" > "$TMP_DIR/sf.dump"
 
-DISPLAY_HZ="$(python3 - "$TMP_DIR/display.dump" "$TMP_DIR/sf.dump" "$DISPLAY_ID" "$REQUIRE_HZ" << 'PY'
+# (the heredoc outside $( ), which macOS's bash 3.2 cannot parse: check-shell-syntax.py)
+python3 - "$TMP_DIR/display.dump" "$TMP_DIR/sf.dump" "$DISPLAY_ID" "$REQUIRE_HZ" << 'PY' > "$TMP_DIR/hz.out"
 import re, sys
 
 disp_txt = open(sys.argv[1], "r", encoding="utf-8", errors="replace").read()
@@ -197,7 +198,7 @@ if require_hz > 0.0 and (hz <= 0.0 or abs(hz - require_hz) > 2.0):
 
 print(f"{hz:.2f}")
 PY
-)"
+DISPLAY_HZ="$(cat "$TMP_DIR/hz.out")"
 
 # 3. Optional cold APK install via `pm install -r` (never run `cmd package compile`)
 INSTALLED_MODE="existing"

@@ -1,0 +1,259 @@
+import "base_codec"
+import "crypto"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+fn ha_check(ok : Bool, why : String) -> Unit {
+  if !ok {
+    panic(why)
+  }
+}
+
+fn ha_tmpdir(tag : String) -> String {
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-ha-" + tag + "-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
+  ha_check(station_sys::mkdir_p(dir), "mkdir tmpdir: " + dir)
+  dir
+}
+
+fn ha_cleanup(dir : String) -> Unit {
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+fn ha_words() -> Words {
+  Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+}
+
+fn ha_init_station(dir : String) -> sql_db::Db {
+  let cfg = "{\"language\":\"en\",\"profiles\":[{\"id\":\"cc\",\"name\":\"Demo\",\"runtime\":\"claude\",\"share\":{\"id\":\"S-DEMO\"}}]}"
+  ha_check(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "write config.json")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  ha_check(station_store::init_schema(db, wait_ms=1).is_ok(), "init_schema")
+  db
+}
+
+fn ha_ins(data : String, here : String) -> HandIns {
+  HandIns::{
+    data: data,
+    here: here,
+    home: "w1",
+    lang: ha_words(),
+    shown: fn(_ : Array[String]) -> Unit { () },
+    hold: fn(_ : String) -> Bool { true },
+    release: fn(_ : String) -> Unit { () },
+    machines: fn() -> Map[String, Bool] { Map::new() },
+    update_holds: Mutex::new(Map::new()),
+    in_index: Mutex::new(HandInIndex::new()),
+    stop: host_runtime::CancelToken::new(),
+  }
+}
+
+fn ha_spooled(root : String, f : station_sys::ReadOnlyFile) -> Option[host_mesh::Spooled] {
+  let rel = HANDOVER_SPOOL + "/" + f.handle.to_string() + ".part"
+  let out = match station_sys::create_excl_open_under_nofollow(root, rel) {
+    Ok(h) => h
+    Err(_) => {
+      let _ = f.close()
+      return None
+    }
+  }
+  let h = crypto::Sha256::new()
+  let mut at = 0L
+  while at < f.size {
+    match f.pread(at, 65536L) {
+      Ok(b) if b.length() > 0 => {
+        let _ = station_sys::file_pwrite(out, at, b)
+        h.update(b)
+        at = at + b.length().to_int64()
+      }
+      _ => break
+    }
+  }
+  let _ = f.close()
+  let _ = station_sys::file_rw_close(out)
+  Some(host_mesh::Spooled::{ path: root + "/" + rel, sha256: h.finalize_hex(), error: "" })
+}
+
+fn ha_noop_flush(_dir : String) -> Result[Unit, String] {
+  Ok(())
+}
+
+test "archived chat_movable boundaries: archived and empty-ws home chats allowed, invalid prefixes and handed_over refused" {
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  ha_check(station_store::init_schema(db, wait_ms=1).is_ok(), "init_schema")
+  ha_check(
+    db.exec(
+      "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws, archived_at) VALUES " +
+      "('chat:arch-null', 'chat', 'thread', 'claude', 'cc', '/w/1', 't1', 1, 1, NULL, 1700000100)," +
+      "('chat:arch-empty', 'chat', 'thread', 'claude', 'cc', '/w/2', 't2', 1, 1, '', 1700000101)," +
+      "('chat:live-empty', 'chat', 'thread', 'claude', 'cc', '/w/3', 't3', 1, 1, '', NULL)," +
+      "('chat:arch-w2', 'chat', 'thread', 'claude', 'cc', '/w/4', 't4', 1, 1, 'w2', 1700000102)," +
+      "('chat:handed-row', 'chat', 'thread', 'claude', 'cc', '/w/5', 't5', 1, 1, 'w1', 1700000103)," +
+      "('chat:handed-ws', 'chat', 'thread', 'claude', 'cc', '/w/6', 't6', 1, 1, 'handed:w1', 1700000104)," +
+      "('chat:coming-ws', 'chat', 'thread', 'claude', 'cc', '/w/7', 't7', 1, 1, 'coming:w1', 1700000105)," +
+      "('chat:retired-ws', 'chat', 'thread', 'claude', 'cc', '/w/8', 't8', 1, 1, 'retired:w1', 1700000106);" +
+      "INSERT INTO handed_over (session, station, ws, thread, there, at) VALUES ('chat:handed-row', 'st-b', 'w1', 1, 1, 1);",
+    ).is_ok(),
+    "seed sessions",
+  )
+
+  ha_check(chat_movable(db, "w1", "w1", "chat:arch-null").is_ok(), "archived NULL home ws movable")
+  ha_check(chat_movable(db, "w1", "w1", "chat:arch-empty").is_ok(), "archived empty home ws movable")
+  ha_check(chat_movable(db, "w1", "w1", "chat:live-empty").is_ok(), "live empty home ws movable")
+  ha_check(chat_movable(db, "w1", "w2", "chat:arch-w2").is_ok(), "archived explicit ws movable in own ws")
+
+  ha_check(chat_movable(db, "w1", "w1", "chat:arch-w2").is_err(), "cross-ws archived chat refused")
+  ha_check(chat_movable(db, "w1", "w2", "chat:arch-empty").is_err(), "empty-ws home chat refused from non-home ws")
+  ha_check(chat_movable(db, "w1", "w1", "chat:handed-row").is_err(), "handed_over archived chat refused")
+  ha_check(chat_movable(db, "w1", "w1", "chat:handed-ws").is_err(), "handed:<ws> session refused")
+  ha_check(chat_movable(db, "w1", "w1", "chat:coming-ws").is_err(), "coming:<ws> session refused")
+  ha_check(chat_movable(db, "w1", "w1", "chat:retired-ws").is_err(), "retired:<ws> session refused")
+
+  // Defensive rejection of empty or reserved ws parameters.
+  ha_check(chat_movable(db, "w1", "", "chat:live-empty").is_err(), "empty target ws refused")
+  ha_check(chat_movable(db, "w1", "handed:w1", "chat:handed-ws").is_err(), "handed: target ws refused")
+  ha_check(chat_movable(db, "w1", "coming:w1", "chat:coming-ws").is_err(), "coming: target ws refused")
+  ha_check(chat_movable(db, "w1", "retired:w1", "chat:retired-ws").is_err(), "retired: target ws refused")
+
+  db.close()
+}
+
+test "HandOut to HandIns e2e: archived empty-ws chat carries packed .tar.zst, preserves archived_at, and handover.held sees it without meta" (w : World) {
+  host_shim::set_world(w)
+  let src = ha_tmpdir("arch-src")
+  let dst = ha_tmpdir("arch-dst")
+  let db_a = ha_init_station(src)
+  let db_b = ha_init_station(dst)
+  db_b.close()
+
+  let key = "chat:arch-1"
+  let session_dir = src + "/sessions/chat/arch-1"
+  let room = session_dir + "/workspace"
+  let packed = session_dir + "/workspace.tar.zst"
+  ha_check(station_sys::mkdir_p(session_dir), "mkdir session dir")
+  let packed_body = "zstd-packed-archived-workspace-bytes"
+  ha_check(station_sys::write_file_atomic(packed, packed_body.to_bytes()), "write packed .tar.zst")
+
+  let archived_at : Int64 = 1700000123L
+  ha_check(
+    db_a.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,archived_at,title) VALUES(?1,'chat',?1,'claude','cc',?2,'tok-arch',1000,1100,'',?3,'Archived Chat')",
+      [base_codec::json_str(key), base_codec::json_str(room), base_codec::json_int64(archived_at)],
+    ).is_ok(),
+    "insert archived empty-ws session",
+  )
+  ha_check(
+    db_a.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'chat','CHAT','100.1',1000,?1)",
+      [base_codec::json_str(key)],
+    ).is_ok(),
+    "insert chat thread",
+  )
+  ha_check(
+    db_a.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,?1,'chat',1000)",
+      [base_codec::json_str(key)],
+    ).is_ok(),
+    "insert thread_session",
+  )
+  ha_check(
+    db_a.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES(1,1,'100.1','message','person','lin@example.com','archived note','[]',1001)",
+      [],
+    ).is_ok(),
+    "insert entry",
+  )
+
+  let ins = ha_ins(dst, "st-b")
+  let hooks = HandoverHooks::{
+    hold: fn(_ : String) -> Bool { true },
+    release: fn(_ : String) -> Unit { () },
+    release_stopped: fn(_ : String) -> Unit { () },
+    changed: fn(_ : Array[String]) -> Unit { () },
+  }
+  let out = HandOut::{
+    data: src,
+    here: "st-a",
+    home: "w1",
+    id: "h-arch-e2e",
+    to: "st-b",
+    to_name: "beta",
+    ws: "w1",
+    keys: [key],
+    lang: ha_words(),
+    stopped_for: "",
+    no_history: false,
+  }
+  let ask = fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+    ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), bytes, flushing=Some(ha_noop_flush))
+  }
+  let ask_file = sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    let sp = ha_spooled(dst, f)
+    ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), None, spool=sp, flushing=Some(ha_noop_flush))
+  })
+  match hand_over(w, out, hooks, ask, ask_file) {
+    Ok(_) => ()
+    Err(e) => panic("archived hand_over failed: " + e)
+  }
+
+  // Destination DB preserves archived_at and maps ws to NULL (home ws).
+  let dst_db = match sql_db::Db::attach(dst + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  match dst_db.first("SELECT ws, archived_at FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => {
+      ha_check(sql_db::row_val(r, "ws") is Null, "dst session ws must be NULL (home ws)")
+      match sql_db::row_val(r, "archived_at") {
+        Num(n, _) => ha_check(n.to_int64() == archived_at, "dst archived_at preserved: " + n.to_int64().to_string())
+        other => panic("dst archived_at missing: " + base_codec::json_stringify(other))
+      }
+    }
+    _ => panic("dst archived session missing")
+  }
+  dst_db.close()
+
+  // Packed .tar.zst landed on destination with identical contents.
+  let dst_packed = dst + "/sessions/chat/arch-1/workspace.tar.zst"
+  ha_check(fs_exists(w, dst_packed), "packed .tar.zst landed on dst")
+  match fs_read(w, dst_packed) {
+    Ok(text) => ha_check(text == packed_body, "packed .tar.zst bytes match")
+    Err(e) => panic("read dst packed .tar.zst failed: " + e)
+  }
+
+  // Source DB marked handed:w1 and recorded in handed_over.
+  match db_a.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => ha_check(sql_db::row_val(r, "ws") is Str("handed:w1"), "src session marked handed:w1")
+    _ => panic("src session missing")
+  }
+  match db_a.first("SELECT station FROM handed_over WHERE session=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => ha_check(sql_db::row_val(r, "station") is Str("st-b"), "src handed_over recorded")
+    _ => panic("src handed_over missing")
+  }
+  db_a.close()
+
+  // Without meta file, handover.held must still recognize the arrived archived session (never false-negative held: false).
+  let _ = station_sys::unlink(in_meta(dst, "h-arch-e2e"))
+  let held_req = base_codec::json_obj([
+    ("method", base_codec::json_str("handover.held")),
+    ("id", base_codec::json_str("h-arch-e2e")),
+    ("workspace", base_codec::json_str("w1")),
+    ("origin", base_codec::json_str("st-a")),
+    ("keys", base_codec::json_arr([base_codec::json_str(key)])),
+  ])
+  match ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(held_req), None) {
+    Err(msg) => ha_check(msg.contains("no record here though its chat is in sight"), "unexpected handover.held error: " + msg)
+    Ok(ans) => panic("handover.held must not report held:false for arrived archived chat: " + base_codec::json_stringify(ans))
+  }
+
+  ha_cleanup(src)
+  ha_cleanup(dst)
+}

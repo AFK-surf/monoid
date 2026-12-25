@@ -2,7 +2,6 @@
 // 1:1 aligned with `station/src/tools/mcp.ts` and `station/test/speaks.test.ts`.
 
 import "base_codec"
-import "station_common"
 
 /// Tools that reach outside the station, refused while unbound from a workspace.
 pub fn outward_tools() -> Array[String] {
@@ -15,12 +14,12 @@ pub fn outward_tools() -> Array[String] {
     "station_file",
     "station_rescue",
     "peer_forward",
-    "project_manage",
+    "org_control",
   ]
 }
 
 /// Refusal message returned for outward tool calls while the station is unbound.
-pub let UNBOUND_REFUSAL : String = "Refused: this station is not in a still.fail workspace right now (it was removed from it, or has not joined one), so it does not post to chats or Slack, call Slack, or start jobs. Nothing was sent. Stop here and do not retry: when the station is back in its workspace, the interrupted work resumes and you can post then."
+pub let UNBOUND_REFUSAL : String = "Refused: this station is not in a still.fail workspace right now (it was removed from it, or has not joined one), so it cannot post to chats or Slack, call Slack, or start jobs. Nothing was sent. Ask a workspace owner or admin to re-add this station; once it rejoins, interrupted work resumes and you can post then."
 
 /// Tools declared first regardless of runtime tool budget.
 pub fn core_tools() -> Array[String] {
@@ -42,6 +41,9 @@ pub fn core_tools() -> Array[String] {
 /// Tools declared next when fitting a runtime budget, before sorting the rest by size.
 pub fn priority_tools() -> Array[String] {
   [
+    // (only in a session of a monoid.link room, which can do nothing there without them)
+    "link_read",
+    "link_send",
     "search",
     "chat_list",
     "chat_create",
@@ -69,12 +71,12 @@ pub fn hidden_tools() -> Array[String] {
 /// call: its owner's contract has it answer only through the owner's MCP tools (1:1 with `station/src/tools/mcp.ts`
 /// `HOST_CHAT_TOOLS`). It keeps chat_state, chat_create, session_send and the rest.
 pub fn host_chat_tools() -> Array[String] {
-  ["chat_post", "chat_configure", "project_manage", "chat_leave", "chat_archive"]
+  ["chat_post", "chat_configure", "chat_leave", "chat_archive"]
 }
 
 /// Tools called on every turn (marked always-loaded for runtimes that defer tool loading).
 pub fn every_turn_tools() -> Array[String] {
-  ["chat_post", "chat_state"]
+  ["chat_post", "chat_state", "link_read", "link_send"]
 }
 
 /// Tools by which a session speaks or acts in chats as itself (refused for subagents).
@@ -87,7 +89,6 @@ pub fn speaks_tools() -> Array[String] {
     "chat_leave",
     "chat_archive",
     "chat_configure",
-    "project_manage",
   ]
 }
 
@@ -99,24 +100,6 @@ pub let INDIRECT_TOOL : String = "station_tool"
 
 /// Default tool-list byte budget for Antigravity CLI (`AGY_TOOL_BUDGET`).
 pub let AGY_TOOL_BUDGET : Int = 22000
-
-/// Slack Web API methods (or method prefixes) that write to a thread.
-pub fn slack_writes() -> Array[String] {
-  [
-    "chat.postMessage",
-    "chat.postEphemeral",
-    "chat.scheduleMessage",
-    "chat.update",
-    "chat.delete",
-    "chat.meMessage",
-    "reactions.add",
-    "reactions.remove",
-    "pins.add",
-    "pins.remove",
-    "files.completeUploadExternal",
-    "assistant.threads.",
-  ]
-}
 
 pub fn str_in_list(list : Array[String], needle : String) -> Bool {
   for i in 0..<list.length() {
@@ -178,16 +161,6 @@ pub fn is_every_turn(name : String) -> Bool {
   str_in_list(every_turn_tools(), name)
 }
 
-pub fn is_slack_write(method : String) -> Bool {
-  let writes = slack_writes()
-  for i in 0..<writes.length() {
-    if station_common::str_has_prefix(method, writes[i]) {
-      return true
-    }
-  }
-  false
-}
-
 /// Caller context used by the `/mcp` endpoint's workspace gate (`station/src/tools/mcp.ts`).
 /// Subagent `SPEAKS` isolation is enforced in each runtime driver's hook layer rather than by
 /// session token on `/mcp`, because subagent calls arrive with the parent session's bearer token.
@@ -213,52 +186,4 @@ pub fn check_call_guard(
     }
   }
   None
-}
-
-/// Whether `tool_name` is withheld from this session altogether: neither declared nor callable (`mcp.ts`
-/// `SessionToolsSnapshot.withheld`).
-pub fn is_withheld_in_context(ctx : CallContext, tool_name : String) -> Bool {
-  ctx.host_isolated && str_in_list(host_chat_tools(), tool_name)
-}
-
-/// Whether `tool_name` is included in `tools/list` (`!HIDDEN`, 1:1 with `mcp.ts:231`) for this session.
-pub fn is_visible_in_context(ctx : CallContext, tool_name : String) -> Bool {
-  !is_hidden(tool_name) && !is_withheld_in_context(ctx, tool_name)
-}
-
-/// Claude Code `_meta` marking EVERY_TURN tools always loaded.
-pub fn claude_tool_loaded_meta() -> base_codec::Json {
-  base_codec::json_obj([("anthropic/alwaysLoad", base_codec::json_bool(true))])
-}
-
-/// Claude Code `_meta` ending the turn on a successful tool result.
-pub fn claude_turn_ended_meta() -> base_codec::Json {
-  base_codec::json_obj([("claude/endTurn", base_codec::json_bool(true))])
-}
-
-/// Runtime-specific listing options (`station/src/sessions/agents.ts` `listingFor`).
-pub struct Listing {
-  pub budget : Option[Int]
-  pub loaded : Option[base_codec::Json]
-  pub ended : Option[base_codec::Json]
-}
-
-pub fn listing_for(runtime : String, tui : Bool) -> Option[Listing] {
-  if runtime == "agy" {
-    Some(Listing::{ budget: Some(AGY_TOOL_BUDGET), loaded: None, ended: None })
-  } else if runtime == "claude" {
-    if tui {
-      Some(Listing::{ budget: None, loaded: Some(claude_tool_loaded_meta()), ended: None })
-    } else {
-      Some(
-        Listing::{
-          budget: None,
-          loaded: Some(claude_tool_loaded_meta()),
-          ended: Some(claude_turn_ended_meta()),
-        },
-      )
-    }
-  } else {
-    None
-  }
 }

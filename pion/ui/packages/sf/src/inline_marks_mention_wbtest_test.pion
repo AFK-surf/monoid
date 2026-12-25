@@ -1,0 +1,294 @@
+// A chat reference's inline marks (mention_monoid_drawing, mention_maker_drawing): outlines filled even-odd made to
+// fill the same under the non-zero rule an inline drawing is filled by (normalize_nonzero_winding), the still.fail mark
+// with its eyes cut out, a maker's mark by its maker or runtime, and the still.fail mark where there is none.
+
+import "collections"
+import "pixels"
+
+fn mm_layer(d : String, even_odd : Bool) -> pixels::VectorPath {
+  pixels::VectorPath::{ d, fill: 0x000000FFL, stroke: 0x00000000L, width: 0.0, even_odd, sx: 1.0, sy: 1.0, tx: 0.0, ty: 0.0 }
+}
+
+/// Drawables as a host registers them: a maker's ring (a square with a square hole, one layer filled even-odd, both
+/// running the same way), another maker's solid mark, and the still.fail mark (a square, eyes as layers of their own).
+fn mm_register() -> Unit {
+  let v = fn(layers : Array[pixels::VectorPath]) { pixels::Vector::{ w: 24.0, h: 24.0, layers } }
+  register_drawables(collections::ordered_map_from_array([
+    ("maker_anthropic", v([mm_layer("M 2 2 H 22 V 22 H 2 Z M 8 8 H 16 V 16 H 8 Z", true)])),
+    ("maker_gemini", v([mm_layer("M 12 1 L 23 12 L 12 23 L 1 12 Z", false)])),
+    ("maker_hermes", v([pixels::VectorPath::{ d: "M6,4v16M18,4v16M6,12h12", fill: 0x00000000L, stroke: 0x000000FFL, width: 2.0, even_odd: false, sx: 1.0, sy: 1.0, tx: 0.0, ty: 0.0 }])),
+    ("stillfail_mark", v([mm_layer("M 0 0 H 24 V 24 H 0 Z", false), mm_layer("M 6 8 H 9 V 11 H 6 Z", false), mm_layer("M 15 8 H 18 V 11 H 15 Z", false)])),
+  ]))
+}
+
+fn mm_area(pts : Array[Double]) -> Double {
+  outline_area2(pts)
+}
+
+/// Every outline of `d` with whether it runs clockwise (seen y down), in order.
+fn mm_turns(d : text::InlineDrawing) -> Array[Bool] {
+  let out : Array[Bool] = []
+  for g in d.paths {
+    for one in g {
+      out.push(mm_area(one.0) > 0.0)
+    }
+  }
+  out
+}
+
+fn mm_bools(xs : Array[Bool]) -> String {
+  collections::arr_map(xs, fn(x) { if x { "cw" } else { "ccw" } }).join(",")
+}
+
+fn mm_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("mention marks: " + msg)
+  }
+}
+
+test "normalize_nonzero_winding: an outline in an even number of others clockwise, in an odd number anticlockwise" {
+  let square = fn(x0 : Double, y0 : Double, x1 : Double, y1 : Double, cw : Bool) -> (Array[Double], Bool) {
+    (if cw { [x0, y0, x1, y0, x1, y1, x0, y1] } else { [x0, y0, x0, y1, x1, y1, x1, y0] }, true)
+  }
+  // (an outer edge, a hole in it, an island in the hole, and another outer edge beside: all anticlockwise as drawn)
+  let subs = [square(0.0, 0.0, 10.0, 10.0, false), square(2.0, 2.0, 8.0, 8.0, false), square(4.0, 4.0, 6.0, 6.0, false), square(12.0, 0.0, 14.0, 2.0, false)]
+  let out = normalize_nonzero_winding(subs)
+  let turns = collections::arr_map(out, fn(one) { mm_area(one.0) > 0.0 })
+  mm_must(turns == [true, false, true, true], "depth 0, 1, 2, 0: " + mm_bools(turns))
+  // (as they were drawn, where already so: the same points)
+  mm_must(out[1].0 == subs[1].0, "a hole already anticlockwise kept as it is")
+  // (one already right stays; too few points to be an outline kept as they are)
+  let again = normalize_nonzero_winding(out)
+  mm_must(collections::arr_map(again, fn(one) { one.0 }) == collections::arr_map(out, fn(one) { one.0 }), "settled")
+  let short = normalize_nonzero_winding([([1.0, 2.0], false)])
+  mm_must(short[0].0 == [1.0, 2.0], "a point kept")
+}
+
+test "mention_monoid_drawing: the still.fail mark in one path, its eyes cut out, 0.78 em across by default" {
+  let prev = drawables.v
+  mm_register()
+  match mention_monoid_drawing() {
+    Some(d) => {
+      mm_must(d.paths.length() == 1, "one path: " + d.paths.length().to_string())
+      mm_must(mm_turns(d) == [true, false, false], "its square clockwise, its eyes anticlockwise: " + mm_bools(mm_turns(d)))
+      mm_must((d.width - (0.78 + 0.24)).abs() < 1.0e-6 && d.baseline == pill_mark_baseline && d.height == 0.90, "0.78 em and 0.24 em after it: " + d.width.to_string())
+      // (its ink's middle on the capsule's marks' middle)
+      let mut y0 = 1.0e9
+      let mut y1 = -1.0e9
+      for one in d.paths[0] {
+        let mut j = 1
+        while j < one.0.length() {
+          y0 = dmin(y0, one.0[j])
+          y1 = dmax(y1, one.0[j])
+          j += 2
+        }
+      }
+      mm_must(((y0 + y1) / 2.0 - 0.44).abs() < 1.0e-6, "centred on 0.44 em: " + ((y0 + y1) / 2.0).to_string())
+    }
+    Option::None => panic("mention marks: none drawn")
+  }
+  match (mention_monoid_drawing(icon_em=0.86, gap_em=0.14), mention_monoid_drawing()) {
+    (Some(a), Some(b)) => mm_must((a.width - 1.0).abs() < 1.0e-6 && (b.width - 1.02).abs() < 1.0e-6, "kept apart by size and room")
+    _ => panic("mention marks: none drawn")
+  }
+  register_drawables(prev)
+}
+
+test "mention_maker_drawing: a maker's mark with its holes open, by its maker or runtime; the still.fail mark for mar or none drawn" {
+  let prev = drawables.v
+  mm_register()
+  match mention_maker_drawing("anthropic", "claude") {
+    Some(d) => {
+      mm_must(mm_turns(d) == [true, false], "its ring's hole anticlockwise: " + mm_bools(mm_turns(d)))
+      mm_must((d.width - (20.0 / 24.0 * 0.86 + 0.24)).abs() < 1.0e-6, "0.86 em across its viewport, its ink's width and 0.24 em: " + d.width.to_string())
+    }
+    Option::None => panic("mention marks: no anthropic")
+  }
+  // (by runtime where no maker is said: agy's own mark, none drawn here, so the still.fail mark)
+  match (mention_maker_drawing("gemini", "agy", gap_em=0.14), mention_maker_drawing("", "mar"), mention_maker_drawing("unknown-maker", "agy", gap_em=0.14), mention_monoid_drawing(gap_em=0.14), mention_monoid_drawing()) {
+    (Some(g), Some(mar), Some(unknown), Some(m14), Some(m)) => {
+      mm_must(mm_turns(g) == [true] && (g.width - (22.0 / 24.0 * 0.86 + 0.14)).abs() < 1.0e-6, "gemini's: " + g.width.to_string())
+      mm_must(mar == m && unknown == m14, "mar's and one with no drawable the still.fail mark, with the room asked")
+    }
+    _ => panic("mention marks: none drawn")
+  }
+  // (drawables registered again: what was made of the old let go of)
+  register_drawables(collections::ordered_map_new())
+  mm_must(mention_maker_drawing("anthropic", "claude").is_none() && mention_monoid_drawing().is_none(), "none without drawables")
+  register_drawables(prev)
+}
+
+test "mention_maker_drawing: a mark drawn as a stroke filled as its outline, clockwise; a runtime not known the still.fail mark, never another maker's" {
+  let prev = drawables.v
+  mm_register()
+  match (mention_maker_drawing("", "hermes"), mention_monoid_drawing(), mention_maker_drawing("", "future-rt"), mention_maker_drawing("anthropic", "claude")) {
+    (Some(h), Some(m), Some(unknown), Some(a)) => {
+      mm_must(h != m && h.paths.length() == 1, "hermes's own mark, one path")
+      // (its three strokes' quads and the joint where the bar meets nothing: every piece clockwise)
+      mm_must(mm_turns(h).length() >= 3 && collections::arr_iter(mm_turns(h)).all(fn(cw) { cw }), "every piece clockwise: " + mm_bools(mm_turns(h)))
+      // (as wide as its strokes' ink: 12 units between its stems' middles and a stroke's width, 2 units, of 24)
+      mm_must((h.width - (14.0 / 24.0 * 0.86 + 0.24)).abs() < 1.0e-6, "its strokes' ink across: " + h.width.to_string())
+      mm_must(unknown == m && unknown != a, "a runtime not known: the still.fail mark, not Anthropic's")
+    }
+    _ => panic("mention marks: none drawn")
+  }
+  mm_must(mention_maker_key("", "future-rt") == "stillfail_mark" && mention_maker_key("", "claude") == "maker_anthropic" && mention_maker_key("anthropic", "claude") == "maker_anthropic", "keys by what is drawn")
+  mm_must(mention_maker_key("", "mar") == "stillfail_mark" && mention_maker_key("", "hermes") == "maker_hermes", "mar's and hermes's keys")
+  register_drawables(prev)
+}
+
+/// How many runs of `runs` are drawings, and the words of the rest joined.
+fn mm_lead_shape(runs : Array[text::Run]) -> (Int, String) {
+  let mut drawn = 0
+  let sb = StringBuilder()
+  for r in runs {
+    if r.drawing is Some(_) {
+      drawn += 1
+    } else {
+      sb.write_string(r.text)
+    }
+  }
+  (drawn, sb.to_string())
+}
+
+test "mention_lead_runs: one mark a maker, the first three then +N, agents drawn alike once, the still.fail mark for none" {
+  let prev = drawables.v
+  mm_register()
+  let link = "https://app.example.com/o/ws1/st1/c-1"
+  let lead = fn(agents : Array[(String, String)]) {
+    let out : Array[text::Run] = []
+    mm_must(mention_lead_runs(out, link, 0x2563EBFFL, agents), "drawn")
+    mm_must(collections::arr_iter(out).all(fn(r) { r.link == link && r.color != 0L }), "every run its link, in the accent")
+    (out, mm_lead_shape(out))
+  }
+  // (none known: the still.fail mark, 0.24 em after it)
+  let (none, none_shape) = lead([])
+  mm_must(none_shape == (1, "") && none[0].drawing == mention_monoid_drawing(), "none: the still.fail mark")
+  // (one: its maker's mark; two alike by maker and runtime: one mark)
+  let (one, one_shape) = lead([("anthropic", "claude"), ("", "claude")])
+  mm_must(one_shape == (1, "") && one[0].drawing == mention_maker_drawing("anthropic", "claude"), "one maker once")
+  let (_, two_shape) = lead([("anthropic", "claude"), ("gemini", "agy")])
+  mm_must(two_shape == (2, ""), "two makers two marks")
+  // (three: the last 0.24 em after it, those before 0.14)
+  let (three, three_shape) = lead([("anthropic", "claude"), ("gemini", "agy"), ("", "hermes")])
+  mm_must(three_shape == (3, ""), "three marks")
+  mm_must(three[0].drawing == mention_maker_drawing("anthropic", "claude", gap_em=0.14) && three[2].drawing == mention_maker_drawing("", "hermes"), "rooms between and after")
+  // (four: three marks then +1, the last mark's room 0.14 before it)
+  let (four, four_shape) = lead([("anthropic", "claude"), ("gemini", "agy"), ("", "hermes"), ("", "future-rt")])
+  mm_must(four_shape == (3, "+1 "), "+1 after three: " + four_shape.1)
+  mm_must(four[2].drawing == mention_maker_drawing("", "hermes", gap_em=0.14) && four[3].scale == 0.80 && four[3].weight == 500, "+N smaller, room before it")
+  // (on a primary bubble's capsule: the +N smaller and lighter, every run on the capsule given)
+  let g = Some(text::Ground::{ room: 0.3, height: 1.4, corner: 0.4, after: 0.1 })
+  let on : Array[text::Run] = []
+  mm_must(mention_lead_runs(on, link, 0xFFFFFFFFL, [("anthropic", "claude"), ("gemini", "agy"), ("", "hermes"), ("", "future-rt"), ("", "mar")], scale=0.9, bg=0x11223344L, ground=g, on_primary=true), "drawn")
+  // (future-rt and mar both the still.fail mark: one, so +1)
+  mm_must(mm_lead_shape(on) == (3, "+1 ") && on[3].scale == 11.0 / 15.0 && on[3].color == alpha(0xFFFFFFFFL, 0.85), "on primary +N")
+  mm_must(collections::arr_iter(on).all(fn(r) { r.bg == 0x11223344L && r.ground == g }), "every run on the capsule")
+  mm_must(on[0].scale == 0.9, "the marks at the title's scale")
+  register_drawables(prev)
+}
+
+test "mention_lead_runs: nothing pushed and false where the host drew no mark, so the caller writes its @" {
+  let prev = drawables.v
+  register_drawables(collections::ordered_map_new())
+  let out : Array[text::Run] = []
+  mm_must(!mention_lead_runs(out, "https://app.example.com/o/ws1/st1/c-1", 0x2563EBFFL, [("anthropic", "claude")]) && out.is_empty(), "no mark: false, nothing")
+  mm_must(!mention_lead_runs(out, "https://app.example.com/o/ws1/st1/c-1", 0x2563EBFFL, []) && out.is_empty(), "none known and no mark: false")
+  register_drawables(prev)
+}
+
+test "a chat link in Markdown, bare or with its own words, leads with its agents' marks; the still.fail mark where none is known" {
+  let prev = drawables.v
+  mm_register()
+  let a = "https://app.example.com/o/ws1/st1/c-a"
+  let b = "https://app.example.com/o/ws1/st1/c-b"
+  let c = "https://app.example.com/o/ws1/st1/c-c"
+  let agents : collections::OrderedMap[String, Array[(String, String)]] = collections::ordered_map_from_array([
+    (a, [("anthropic", "claude")]),
+    (b, [("anthropic", "claude"), ("gemini", "agy"), ("", "hermes"), ("", "future-rt")]),
+  ])
+  let titles : collections::OrderedMap[String, String] = collections::ordered_map_from_array([(c, "巡检")])
+  let xs = [
+    MdInline::Link(a, [MdInline::Text("排查 @ 引用胶囊未居中")], LinkTo::{ ..no_link_to, chat: true }),
+    MdInline::Text(" "),
+    MdInline::Strong([MdInline::Link(b, [MdInline::Text("发布")], LinkTo::{ ..no_link_to, chat: true })]),
+    MdInline::Text(" "),
+    MdInline::Link(c, [MdInline::Text(c)], LinkTo::{ ..no_link_to, chat: true, bare: true }),
+  ]
+  let out : Array[text::Run] = []
+  runs_of(xs, out, false, false, false, "", 0x2563EBFFL, 0L, titles, collections::ordered_map_new(), false, agents=agents)
+  let of = fn(link : String) { mm_lead_shape(collections::arr_filter(out, fn(r) { r.link == link })) }
+  mm_must(of(a) == (1, "排查 @ 引用胶囊未居中"), "labeled: its maker's mark, its words, no @: " + of(a).1)
+  mm_must(of(b) == (3, "+1 发布"), "three marks, +1, its words: " + of(b).1)
+  mm_must(of(c) == (1, "巡检"), "bare, none known: the still.fail mark and its title")
+  let bold_mark = collections::arr_filter(out, fn(r) { r.link == b && r.drawing is Some(_) })
+  mm_must(collections::arr_iter(bold_mark).all(fn(r) { r.weight >= 600 }), "within strong: bold carried")
+  // (the links collected for their agents: bare and labeled, each once, within emphasis too)
+  let links : Array[String] = []
+  chat_links(xs, links)
+  chat_links([MdInline::Link(a, [], LinkTo::{ ..no_link_to, chat: true })], links)
+  mm_must(links == [a, b, c], "chat_links: " + links.join(","))
+  // (a paragraph with a chat link is not laid out ahead with nothing told of it)
+  mm_must(!md_prewarm_words_alone([MdInline::Text("见 "), xs[0]]) && md_prewarm_words_alone([MdInline::Text("见 "), MdInline::Text("它")]), "prewarm skips a chat link")
+  register_drawables(prev)
+}
+
+test "markdown_node's chat_agents: each chat link of a paragraph, labeled or bare, asked of it for its marks" {
+  let prev = drawables.v
+  mm_register()
+  let a = "https://app.example.com/o/ws1/st1/c-a"
+  let c = "https://app.example.com/o/ws1/st1/c-c"
+  let asked : Array[String] = []
+  let md = MdNode::{
+    ..md_prewarm_node(13.0, md_typography_default, false),
+    chat_agents: fn(h) {
+      asked.push(h)
+      if h == a { [("anthropic", "claude"), ("gemini", "agy")] } else { [] }
+    },
+  }
+  let xs = [
+    MdInline::Text("已创建对话："),
+    MdInline::Link(a, [MdInline::Text("排查")], LinkTo::{ ..no_link_to, chat: true }),
+    MdInline::Text(" "),
+    MdInline::Link(c, [MdInline::Text(c)], LinkTo::{ ..no_link_to, chat: true, bare: true }),
+  ]
+  let runs = md_inlines_runs(md, xs, 400)
+  mm_must(asked == [a, c], "asked: " + asked.join(","))
+  let of = fn(link : String) { mm_lead_shape(collections::arr_filter(runs, fn(r) { r.link == link })) }
+  mm_must(of(a) == (2, "排查"), "labeled: two marks, its words: " + of(a).1)
+  mm_must(of(c).0 == 1 && !of(c).1.contains("@"), "bare, none known: the still.fail mark")
+  register_drawables(prev)
+}
+
+test "station_lead_runs: draws station glyph in its colour (or accent on primary), emoji, or monitor/server fallback" {
+  let prev_glyphs = station_glyphs.v
+  let prev_icons = asset_state.v.icons
+  register_station_glyphs(collections::ordered_map_from_array([
+    ("laptop", "💻|M5 15V6H19V15 M4 16H20L19 20H5Z|"),
+  ]))
+  let link = "https://app.example.com/w/ws1/s/st2"
+  let accent = 0xD95F02FFL
+  let on_p = 0xFFFFFFFFL
+  let glyph_out : Array[text::Run] = []
+  mm_must(station_lead_runs(glyph_out, link, accent, "💻", "glyph:laptop:teal", false), "glyph drawn")
+  mm_must(glyph_out.length() == 1 && glyph_out[0].drawing == station_glyph_drawing("laptop"), "laptop drawing")
+  mm_must(glyph_out[0].color == glyph_color("teal", theme().dark).unwrap_or(0L), "glyph keeps its teal colour")
+  let primary_out : Array[text::Run] = []
+  mm_must(station_lead_runs(primary_out, link, on_p, "💻", "glyph:laptop:teal", false, on_primary=true), "primary glyph drawn")
+  mm_must(primary_out[0].color == on_p, "primary bubble overrides glyph tint for contrast")
+  let emoji_out : Array[text::Run] = []
+  mm_must(station_lead_runs(emoji_out, link, accent, "🌿", "", false), "emoji drawn")
+  mm_must(emoji_out.length() == 1 && emoji_out[0].drawing.is_none() && emoji_out[0].text == "🌿 ", "emoji run")
+  let local_out : Array[text::Run] = []
+  mm_must(station_lead_runs(local_out, link, accent, "", "", true), "monitor fallback drawn")
+  mm_must(local_out[0].drawing == icon_inline_drawing("monitor") && local_out[0].color == accent, "this machine uses monitor")
+  let remote_out : Array[text::Run] = []
+  mm_must(station_lead_runs(remote_out, link, accent, "", "", false), "server fallback drawn")
+  mm_must(remote_out[0].drawing == icon_inline_drawing("server") && remote_out[0].color == accent, "other station uses server")
+  register_station_glyphs(collections::ordered_map_new())
+  register_icons(Map::new())
+  let empty_out : Array[text::Run] = []
+  mm_must(station_lead_runs(empty_out, link, accent, "", "", false) && empty_out.length() == 1, "the library's own server drawn with no icons registered")
+  register_station_glyphs(prev_glyphs)
+  register_icons(prev_icons)
+}

@@ -1,27 +1,13 @@
 import "base_codec"
+import "core_bus"
 
 // `modeChanges` (client/core-ts/test/present.test.ts "a_telegram_connects_mode_changes_are_said_in_its_own_words"): a
 // Telegram connect's mode changes in the words of its own chats, Slack's in Slack's.
 
 fn sp_effects(kind : String, mode : String, session : Bool, next : String, mention : Bool) -> Array[String] {
-  let c = base_codec::json_obj([
-    ("kind", base_codec::json_str(kind)),
-    ("mode", base_codec::json_str(mode)),
-    ("requireMention", base_codec::json_bool(true)),
-    ("session", base_codec::json_str(if session { "s1" } else { "" })),
-  ])
-  let ways = match mode_changes(c, 0, "en") {
-    base_codec::Json::Arr(xs) => xs
-    _ => []
-  }
-  for w in ways {
-    if cj_string(w, "mode") == Some(next) && cj_true(w, "requireMention") == mention {
-      let out : Array[String] = []
-      for e in cj_arr(w, "effects") {
-        out.push(cj_text_of(e).unwrap_or(""))
-      }
-      return out
-    }
+  let c = core_bus::TypedConnect::{ ..core_bus::TypedConnect::none(), kind, mode, session: Some(if session { "s1" } else { "" }) }
+  for w in mode_changes(c, 0, "en").items {
+    if w.mode == next && w.require_mention == mention { return w.effects.items.to_array() }
   }
   panic("no such way: " + next)
 }

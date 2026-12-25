@@ -1,0 +1,807 @@
+// Regression tests for Pion cutover batch B4 (F-01, F-14, and Astra review P1/P2 fixes):
+// - F-01 + P2-4: 10m TTL `clientKeysMade` injected into `member_reads` (`chats`, `chatMarks`) + generation-guarded unregister.
+// - F-14.1 + P2-5: `billed-fallback` live SSE on Comma plane via direct actor sink (`owner.failover.tell_live`) into live stream.
+// - F-14.2 + P1-3: `RigsRefreshState` single-flight per workspace, dirty coalescing, pool-full retry, `run_rigs_snapshot` -> `RigsSnapshotDone`.
+// - F-14.3 + F-14.6 + P1-1 + P1-2 + P2-1: unified `wire_job_sse` across `persist_job_state` (incl. `running -> running` no workload),
+//   `jobs_store_dispatch_op("jobEnded")`, `schedule_insert`, `schedule_manage`, `handle_stop_schedule_job_at`, `stop_archived_session_jobs`, `clear_ended_jobs`.
+// - F-14.4: `MovingOut::tell()` -> `Request::MoveShown` -> `"move"` SSE with replay.
+// - F-14.5 + P2-2: `MemberEvents` 60s leading+trailing throttle for `usage` (min `from`, `None`-wins) & `workload` + `UsageCounter`.
+import "base_codec"
+import "host_devices"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "job_runs"
+import "sql_db"
+import "station_drivers"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn b4_reset_workload_throttle(ev : MemberEvents) -> Unit {
+  ev.shared.workload_told = -WORKLOAD_EVERY_MS
+  ev.shared.workload_due = -1L
+  ev.shared.workload_pending = false
+}
+
+fn b4_drain_live(out : host_runtime::Mailbox[String]) -> Array[String] {
+  let frames : Array[String] = []
+  while true {
+    match out.try_recv() {
+      Ok(Some(chunk)) => frames.push(chunk)
+      _ => break
+    }
+  }
+  frames
+}
+
+fn b4_repeat(ch : String, n : Int) -> String {
+  let sb = StringBuilder()
+  for _ in 0..<n { sb.write_string(ch) }
+  sb.to_string()
+}
+
+test "F-01: clientKeysMade 10m TTL, member_reads injection, and generation-guarded unregister" (w : World) {
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  let dir = scratch("b4-f01-clientkeys")
+  let db = events_db(dir)
+  clear_client_keys_for(dir)
+  let t0 : Int64 = 1796000000000L
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws) VALUES('chat:c-f01','ember','chat:c-f01','claude','p1',?1,'tok-f01',?2,?2,'lin@example.com',NULL)",
+      [base_codec::json_str(dir), sql_db::int64_to_json(t0)],
+    ).is_ok(),
+    "seed session",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,home,title,created_by,created_at) VALUES(101,'chat','CHAT','101.1','chat:c-f01','hello','lin@example.com',?1)",
+      [sql_db::int64_to_json(t0)],
+    ).is_ok(),
+    "seed thread",
+  )
+  debug_assert(
+    db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(101,'chat:c-f01','ember',?1)", [sql_db::int64_to_json(t0)]).is_ok(),
+    "seed thread_sessions",
+  )
+
+  // Generation-guarded unregister (P2-4): old generation unregistering after new generation must NOT clear new keys.
+  let sp1 = StatusProcesses::new()
+  let gen1 = register_read_status_procs(dir, sp1)
+  let sp2 = StatusProcesses::new()
+  let gen2 = register_read_status_procs(dir, sp2)
+  let long_ck = "ck-" + b4_repeat("a", 130)
+  record_client_key(dir, "chat:c-f01", long_ck, t0)
+  unregister_read_status_procs(dir, gen1)
+  let want_ck = head_chars(long_ck, 120)
+  debug_assert(want_ck.length() == 120, "truncated to 120 chars")
+  debug_assert(read_client_keys_for(dir, t0 + 1000L).length() == 1, "stale gen unregister kept new gen keys")
+
+  let conn = ReadConn::of(db)
+  let viewer = base_codec::json_obj([
+    ("email", base_codec::json_str("lin@example.com")),
+    ("sub", base_codec::json_str("u-lin")),
+    ("workspace", base_codec::json_str("w1")),
+    ("home", base_codec::json_bool(true)),
+    ("role", base_codec::json_str("owner")),
+  ])
+  let cancel = host_runtime::CancelToken::new()
+
+  // Within 10-minute TTL (`t0 + 599_999`): both `chats` and `chatMarks` carry `clientKey`.
+  let rep_chats = answer_read_at_with_cancel(conn, dir, Map::new(), "zh", "chats", [("viewer", viewer)], t0 + 599999L, cancel)
+  debug_assert(rep_chats.status == 200, "chats status 200: " + rep_chats.body)
+  debug_assert(rep_chats.body.contains("\"clientKey\":\"" + want_ck + "\""), "chats row carries clientKey: " + rep_chats.body)
+
+  let rep_marks = answer_read_at_with_cancel(conn, dir, Map::new(), "zh", "chatMarks", [("viewer", viewer)], t0 + 599999L, cancel)
+  debug_assert(rep_marks.status == 200, "chatMarks status 200: " + rep_marks.body)
+  debug_assert(rep_marks.body.contains("\"clientKeys\":{\"chat:c-f01\":\"" + want_ck + "\"}"), "chatMarks carries clientKeys: " + rep_marks.body)
+
+  // At 10-minute TTL boundary (`t0 + 600_000`): expired and omitted.
+  let rep_expired = answer_read_at_with_cancel(conn, dir, Map::new(), "zh", "chats", [("viewer", viewer)], t0 + 600000L, cancel)
+  debug_assert(rep_expired.status == 200 && !rep_expired.body.contains("\"clientKey\""), "expired clientKey omitted: " + rep_expired.body)
+  debug_assert(read_client_keys_for(dir, t0 + 600000L).length() == 0, "expired entry pruned")
+
+  // Active generation unregister clears the bucket cleanly.
+  record_client_key(dir, "chat:c-f01", "ck-gen2", t0)
+  unregister_read_status_procs(dir, gen2)
+  debug_assert(read_client_keys_for(dir, t0 + 1000L).length() == 0, "matching gen unregister cleared keys")
+
+  // Real production `open_local` create + idempotent retry records clientKey into `clientKeysMade` and injects into `member_reads`.
+  let seen_open : Array[String] = []
+  let owner_open = dpe_owner(dir, seen_open)
+  let open_body = "{\"runtime\":\"claude\",\"clientKey\":\"ck-real-open-1\"}"
+  let r_create = open_local(w, db, owner_open, open_body, "lin@example.com", Some("w1"))
+  debug_assert(r_create.status == 200, "open_local create 200: " + r_create.body)
+  let created_key = match base_codec::json_parse(r_create.body) { Ok(j) => field(j, "key"); Err(_) => "" }
+  debug_assert(created_key.starts_with("chat:c-"), "created session key: " + created_key)
+  let now_real = host_shim::wall_ms()
+  let rep_real_chats = answer_read_at_with_cancel(conn, dir, Map::new(), "zh", "chats", [("viewer", viewer)], now_real + 1000L, cancel)
+  debug_assert(rep_real_chats.status == 200 && rep_real_chats.body.contains("\"clientKey\":\"ck-real-open-1\""), "open_local create injected clientKey into chats: " + rep_real_chats.body)
+  // Clear and verify idempotent retry re-records clientKey via `open_local` retry branch.
+  clear_client_keys_for(dir)
+  let r_retry = open_local(w, db, owner_open, open_body, "lin@example.com", Some("w1"))
+  debug_assert(r_retry.status == 200 && r_retry.body.contains(created_key), "open_local idempotent retry 200: " + r_retry.body)
+  let rep_retry_marks = answer_read_at_with_cancel(conn, dir, Map::new(), "zh", "chatMarks", [("viewer", viewer)], host_shim::wall_ms() + 1000L, cancel)
+  debug_assert(rep_retry_marks.status == 200 && rep_retry_marks.body.contains("\"ck-real-open-1\""), "open_local retry injected clientKey into chatMarks: " + rep_retry_marks.body)
+  clear_client_keys_for(dir)
+  db.close()
+}
+
+test "F-14.1: billed-fallback delivers live SSE on Comma plane via direct actor sink without mailbox drop" (w : World) {
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  let dir = scratch("b4-f14-billed-fallback")
+  let _ = station_sys::mkdir_p(dir + "/mesh")
+  let comma_cloud = "{\"provider\":\"comma\",\"origin\":\"http://127.0.0.1:9999\",\"station\":\"s1\",\"workspace\":\"ws-comma\",\"name\":\"willow\",\"joined\":[]}"
+  debug_assert(station_sys::write_file_mode(dir + "/mesh/cloud.json", comma_cloud.to_bytes(), 420, false), "write comma cloud.json")
+  let db = events_db(dir)
+  let t0 : Int64 = 1796100000000L
+  let cfg_str = "{\"profiles\":[{\"id\":\"sub-p\",\"name\":\"Pro Sub\",\"runtime\":\"claude\",\"home\":\"" + dir + "/sub\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"}},{\"id\":\"api-p\",\"name\":\"Anthropic API\",\"runtime\":\"claude\",\"home\":\"" + dir + "/api\",\"enabled\":true,\"access\":{\"kind\":\"apiKey\"}}]}"
+  let cfg = match base_codec::json_parse(cfg_str) { Ok(j) => j; Err(e) => panic(e) }
+  let next_p = match parse_profile_config(cfg, dir, "api-p", "claude") { Ok(p) => p; Err(e) => panic(e) }
+  let seen : Array[String] = []
+  let owner = dpe_owner(dir, seen)
+  let ev = open_member_events(dir, db, None)
+  let before = ev.log.at()
+
+  // Wire direct actor sink (matching `actor.pion` production wiring) and open a live local manager stream.
+  owner.failover.tell_live = Some(fn(name : String, payload : base_codec::Json, to : base_codec::Json) -> Unit {
+    ev.tell_now(name, payload, to)
+  })
+  let local_out_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
+  let local_out = match local_out_r { Ok(m) => m; Err(e) => panic(e) }
+  let _ = ev.open_local("", None, local_out)
+  // Drain opening frames.
+  while local_out.try_recv() is Ok(Some(_)) {}
+
+  // Fire production hook on Comma plane.
+  cloud_notify_billed_fallback_for(Some(w), db, cfg, owner, "chat:c-bf", Some("ws-comma"), "claude", "sub-p", "claude", next_p, t0)
+
+  // Cloud push notifier stays empty on Comma plane.
+  let cloud_j = match base_codec::json_parse(comma_cloud) { Ok(j) => j; Err(_) => panic("cloud") }
+  debug_assert(owner.failover.cloud_notifier.take_due_batches(db, cloud_j, t0 + 2000L).length() == 0, "cloud push suppressed on Comma")
+
+  // Live manager stream received `event: billed-fallback` directly; replay log stayed empty (ephemeral).
+  let mut got_frame = ""
+  while true {
+    match local_out.try_recv() {
+      Ok(Some(chunk)) => if chunk.contains("event: billed-fallback") { got_frame = chunk }
+      _ => break
+    }
+  }
+  debug_assert(
+    got_frame.contains("event: billed-fallback\n") &&
+    got_frame.contains("\"runtime\":\"claude\"") &&
+    got_frame.contains("\"profile\":\"Anthropic API\"") &&
+    got_frame.contains("\"stationName\":\"willow\""),
+    "live local manager stream received billed-fallback: " + got_frame,
+  )
+  debug_assert(ev.log.after(before).length() == 0, "billed-fallback is ephemeral (not in replay log)")
+
+  // Audience targeting: workspace manager reached, non-manager and other workspace excluded.
+  let to_j = base_codec::json_obj([("managers", base_codec::json_bool(true)), ("workspace", base_codec::json_str("ws-comma"))])
+  debug_assert(ev.reaches(viewer_of("ws-comma", true, "owner"), "zh", to_j), "workspace manager reached")
+  debug_assert(!ev.reaches(viewer_of("ws-comma", true, "member"), "zh", to_j), "non-manager not reached")
+  debug_assert(!ev.reaches(viewer_of("ws-other", false, "owner"), "zh", to_j), "other workspace manager not reached")
+
+  // Second call within 4h cooldown is suppressed.
+  cloud_notify_billed_fallback_for(Some(w), db, cfg, owner, "chat:c-bf", Some("ws-comma"), "claude", "sub-p", "claude", next_p, t0 + 60000L)
+  let dup_frame = match local_out.try_recv() { Ok(Some(c)) => c; _ => "" }
+  debug_assert(dup_frame == "", "4h cooldown suppresses duplicate billed-fallback: " + dup_frame)
+  db.close()
+}
+
+test "F-14.2: RigsRefreshState enforces single-flight per workspace, dirty re-fetch, pool-full retry, and RigsSnapshotDone" (w : World) {
+  host_shim::set_world(w)
+  let dir = scratch("b4-f14-rigs")
+  let db = events_db(dir)
+  let ev = open_member_events(dir, db, None)
+
+  // 1) Pool-full keeps dirty set with backoff; once backoff expires & capacity opens, single-flight starts 1 fetch and coalesces in-flight dirty events.
+  let rr = RigsRefreshState::new()
+  let mut t : Int64 = 10000L
+  debug_assert(rr.delay(t) == -1L, "empty rigs refresh has no wait")
+  let had = tell_device_changes(
+    ev,
+    [
+      host_devices::DeviceEvent::{ name: "rig.changed", data_json: "{\"workspace\":\"w1\",\"at\":1}", workspace: "w1", email: "", key: "rig.changed\u{0}w1" },
+      host_devices::DeviceEvent::{ name: "rig.grant", data_json: "{\"workspace\":\"w1\",\"at\":2}", workspace: "w1", email: "", key: "rig.grant\u{0}w1" },
+    ],
+    on_rigs=Some(fn(ws : String) -> Unit { rr.mark_dirty(ws) }),
+  )
+  debug_assert(had && rr.has_dirty() && rr.delay(t) == 0L, "rig.* marked w1 dirty immediately")
+  // Pool full -> submit returns false -> w1 stays dirty and backs off for RIGS_RETRY_MS (no hot loop).
+  debug_assert(rr.pump_with(t, fn(_) { false }) == 0 && rr.has_dirty(), "pool full preserves dirty state")
+  debug_assert(rr.delay(t) == RIGS_RETRY_MS, "pool full schedules backoff delay")
+  debug_assert(rr.pump_with(t + 500L, fn(_) { true }) == 0, "backoff blocks immediate retry before retry_at")
+  debug_assert(rr.delay(t + 500L) == RIGS_RETRY_MS - 500L, "remaining backoff delay shrinks")
+  // Backoff elapsed & capacity available -> starts exactly 1 in-flight fetch.
+  t = t + RIGS_RETRY_MS
+  let dispatched : Array[String] = []
+  debug_assert(rr.pump_with(t, fn(ws : String) -> Bool { dispatched.push(ws); true }) == 1, "started 1 in-flight fetch after backoff")
+  debug_assert(!rr.has_dirty() && rr.delay(t) == -1L, "no second concurrent fetch while in flight")
+  // Another rig.* arrives while in-flight -> marks dirty, does NOT start a 2nd concurrent fetch.
+  rr.mark_dirty("w1")
+  debug_assert(rr.pump_with(t, fn(ws : String) -> Bool { dispatched.push(ws); true }) == 0, "single-flight blocks concurrent fetch")
+  // Finish first fetch with Ok -> dirty triggers immediate follow-up fetch (no backoff on Ok).
+  rr.finish("w1", true, t + 10L)
+  debug_assert(rr.has_dirty() && rr.delay(t + 10L) == 0L, "Ok finish clears backoff for dirty follow-up")
+  debug_assert(rr.pump_with(t + 10L, fn(ws : String) -> Bool { dispatched.push(ws); true }) == 1, "dirty triggers follow-up after finish")
+  // Finish second fetch with Err -> re-marks dirty WITH RIGS_RETRY_MS backoff (prevents 100% CPU loop).
+  let t_err = t + 20L
+  rr.finish("w1", false, t_err)
+  debug_assert(rr.has_dirty() && rr.delay(t_err) == RIGS_RETRY_MS, "Err finish sets backoff delay")
+  debug_assert(rr.pump_with(t_err, fn(ws : String) -> Bool { dispatched.push(ws); true }) == 0, "Err backoff blocks immediate re-pump")
+  debug_assert(rr.pump_with(t_err + RIGS_RETRY_MS, fn(ws : String) -> Bool { dispatched.push(ws); true }) == 1, "Err retry dispatches after backoff")
+  debug_assert(dispatched.length() == 3 && dispatched[0] == "w1" && dispatched[1] == "w1" && dispatched[2] == "w1", "three sequential fetches")
+
+  // 2) Production worker `run_rigs_snapshot` sends `Request::RigsSnapshotDone("w1", Some(body))` via `box.send`.
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+  let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+  run_rigs_snapshot(None, "w1", box, None)
+  let snap_body = match box.try_recv() {
+    Ok(Some(Request::RigsSnapshotDone("w1", Some(body)))) => body
+    _ => panic("expected Request::RigsSnapshotDone for w1")
+  }
+  debug_assert(snap_body.contains("\"workspace\":\"w1\"") && snap_body.contains("\"rigs\":[]"), "snapshot body: " + snap_body)
+
+  // 3) P1-1: Strict rigs snapshot builder rejects roster / snapshot / local failures instead of emitting partial snapshots,
+  //    while accepting a real empty workspace rigs list.
+  let ok_roster = base_codec::json_obj([("rigs", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("r1")), ("name", base_codec::json_str("rig1"))])]))])
+  let empty_roster = base_codec::json_obj([("rigs", base_codec::json_arr([]))])
+  debug_assert(
+    build_member_rigs_list_from(Err("roster timeout"), fn(_) { Ok("{}") }, fn() { Ok("{\"rigs\":[]}") }, "w1", true).is_err(),
+    "strict rigs snapshot fails on roster timeout",
+  )
+  debug_assert(
+    build_member_rigs_list_from(Ok(ok_roster), fn(_) { Err("snapshot rpc failed") }, fn() { Ok("{\"rigs\":[]}") }, "w1", true).is_err(),
+    "strict rigs snapshot fails on device snapshot error",
+  )
+  debug_assert(
+    build_member_rigs_list_from(Ok(empty_roster), fn(_) { Ok("{}") }, fn() { Err("local devices failed") }, "w1", true).is_err(),
+    "strict rigs snapshot fails on local get_rigs error",
+  )
+  match build_member_rigs_list_from(Ok(empty_roster), fn(_) { Ok("{}") }, fn() { Ok("{\"rigs\":[]}") }, "w1", true) {
+    Ok(raw) => debug_assert(raw.contains("\"workspace\":\"w1\"") && raw.contains("\"rigs\":[]"), "strict allows real empty rigs: " + raw)
+    Err(e) => panic("real empty rigs should succeed: " + e)
+  }
+  db.close()
+}
+
+test "F-14.3+F-14.6: unified wire_job_sse emits job and exact running-transition workload across all job lifecycle paths" (w : World) {
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  let dir = scratch("b4-f14-job")
+  let _ = station_sys::mkdir_p(dir + "/mesh")
+  debug_assert(
+    station_sys::write_file_mode(
+      dir + "/mesh/cloud.json",
+      "{\"provider\":\"stillfail\",\"origin\":\"http://127.0.0.1:9999\",\"station\":\"s1\",\"workspace\":\"w1\",\"name\":\"willow\",\"joined\":[]}".to_bytes(),
+      420,
+      false,
+    ),
+    "write w1 cloud.json",
+  )
+  let db = events_db(dir)
+  let t0 : Int64 = 1796200000000L
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws) VALUES('chat:c-job','ember','chat:c-job','claude','p1',?1,'tok-job',?2,?2,'lin@example.com','w1')",
+      [base_codec::json_str(dir), sql_db::int64_to_json(t0)],
+    ).is_ok(),
+    "seed session",
+  )
+  let ev = open_member_events(dir, db, None)
+  let schedule = JobSchedule::new()
+  let jobs_mgr = open_jobs(w, dir, 0, db, schedule, InboxNotices::new())
+  let clean_committed : Array[String] = []
+  wire_job_sse(jobs_mgr, ev, next=Some(fn(id : String) -> Unit { clean_committed.push(id) }))
+  let notices = InboxNotices::new()
+  let job = station_jobs::JobRecord::{
+    id: "j-sse-1",
+    session: "chat:c-job",
+    name: "build",
+    command: "echo hi",
+    cwd: dir,
+    port: None,
+    token: "tok-1",
+    state: station_jobs::JobState::Running,
+    pgid: Some(1234),
+    start_time_ms: Some(t0),
+    exit_code: None,
+    started_at: t0,
+    ended_at: None,
+    restarts: 0,
+    log_path: dir + "/j-sse-1.log",
+    watch: true,
+    queued: false,
+    screen: false,
+    small: false,
+    ran_at: Some(t0),
+    notices: [],
+    next_restart_at: None,
+    stop_deadline_at: None,
+  }
+  debug_assert(station_store::insert_job(db, saved_job(job)).is_ok(), "insert job")
+
+  // 1) P2-1 + P2-3: `running -> running` (`Stopping` persists as `"running"`) routes via `jobs_mgr.on_job_sse`, emits `job` WITHOUT `workload`!
+  let before_same = ev.log.at()
+  let stopping = station_jobs::JobRecord::{ ..job, state: station_jobs::JobState::Stopping }
+  debug_assert(persist_job_state(db, schedule, stopping, jobs=Some(jobs_mgr)).is_none(), "persist stopping succeeds")
+  let mut saw_same_job = false
+  let mut saw_same_wl = false
+  for e in ev.log.after(before_same) {
+    if e.text.contains("event: job\n") && e.text.contains("\"id\":\"j-sse-1\"") { saw_same_job = true }
+    if e.text.contains("event: workload\n") { saw_same_wl = true }
+  }
+  debug_assert(saw_same_job && !saw_same_wl && !ev.shared.workload_pending, "running->running emits job without workload")
+
+  // 2) `running -> exited` emits both `job` and `workload`!
+  let before = ev.log.at()
+  let updated = station_jobs::JobRecord::{ ..job, state: station_jobs::JobState::Exited, exit_code: Some(0), ended_at: Some(t0 + 5000L) }
+  debug_assert(persist_job_state(db, schedule, updated, jobs=Some(jobs_mgr)).is_none(), "persist_job_state succeeds")
+  let w1_v = viewer_of("w1", false, "member")
+  let w2_v = viewer_of("w2", false, "member")
+  let mut saw_job = false
+  let mut saw_wl = false
+  for e in ev.log.after(before) {
+    if e.text.contains("event: job\n") && e.text.contains("\"id\":\"j-sse-1\"") && e.text.contains("\"state\":\"exited\"") {
+      debug_assert(ev.replays(w1_v, "zh", e), "w1 viewer sees job SSE")
+      debug_assert(!ev.replays(w2_v, "zh", e), "w2 viewer isolated from job SSE")
+      saw_job = true
+    }
+    if e.text.contains("event: workload\ndata: {}\n") { saw_wl = true }
+  }
+  debug_assert(saw_job && saw_wl, "leaving running emits both job and workload SSE")
+
+  // 3) `exited -> stopped` (non-running -> non-running) emits `job` WITHOUT `workload`.
+  ev.shared.workload_told = -WORKLOAD_EVERY_MS
+  ev.shared.workload_due = -1L
+  ev.shared.workload_pending = false
+  let before2 = ev.log.at()
+  let stopped = station_jobs::JobRecord::{ ..updated, state: station_jobs::JobState::Stopped }
+  debug_assert(persist_job_state(db, schedule, stopped, jobs=Some(jobs_mgr)).is_none(), "persist stopped succeeds")
+  let mut saw_job2 = false
+  let mut saw_wl2 = false
+  for e in ev.log.after(before2) {
+    if e.text.contains("event: job\n") && e.text.contains("\"state\":\"stopped\"") { saw_job2 = true }
+    if e.text.contains("event: workload\n") { saw_wl2 = true }
+  }
+  debug_assert(saw_job2 && !saw_wl2 && !ev.shared.workload_pending, "non-running to non-running emits job without workload")
+
+  // 4) Unified `wire_job_sse` (without passing optional `events`): covers `addJobNotice` (P1-2), `jobEnded`, `schedule_insert`,
+  //    `schedule_manage` (pause/paused-trigger/no-op/resume), `schedules_wait` unreadable update (P2-2),
+  //    `handle_stop_schedule_job_at` (P1-1), and `stop_archived_session_jobs` (P1-1),
+  //    while keeping `jobs.on_notice_committed` receiving clean `id` (no `\u{0}` tag).
+  let remote_job = station_jobs::JobRecord::{ ..job, id: "j-sse-remote", token: "tok-remote", state: station_jobs::JobState::Running, pgid: None, ended_at: None, exit_code: None }
+  debug_assert(station_store::insert_job(db, saved_job(remote_job)).is_ok(), "insert unheld remote job")
+
+  // Open live local subscriber before `addJobNotice` so exact delivered frame counts are verified (not key-deduped `ev.log`).
+  let live_out_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(32)
+  let live_out = match live_out_r { Ok(m) => m; Err(e) => panic(e) }
+  let _ = ev.open_local("", None, live_out)
+  let _ = b4_drain_live(live_out)
+
+  // P1-2 + Wave 4 P2-2: `addJobNotice` persists notice and emits EXACTLY 1 live listed `job` SSE containing the new notice text,
+  // without re-firing `on_notice_committed`.
+  let committed_before_notice = clean_committed.length()
+  debug_assert(add_job_notice_store_op(db, jobs_mgr, "j-sse-remote", "build step done", t0 + 500L).is_ok(), "addJobNotice ok")
+  let mut notice_live_jobs = 0
+  let mut saw_notice_text = false
+  for frame in b4_drain_live(live_out) {
+    if frame.contains("event: job\n") && frame.contains("\"id\":\"j-sse-remote\"") {
+      notice_live_jobs += 1
+      if frame.contains("build step done") { saw_notice_text = true }
+    }
+  }
+  debug_assert(
+    notice_live_jobs == 1 && saw_notice_text && clean_committed.length() == committed_before_notice,
+    "addJobNotice emitted exactly 1 live job SSE with notice text without double-firing on_notice_committed",
+  )
+  ev.shared.workload_told = -WORKLOAD_EVERY_MS
+  let before4 = ev.log.at()
+  match jobs_store_dispatch_op("jobEnded", db, jobs_mgr, Map::new(), [base_codec::json_str("j-sse-remote"), base_codec::json_str("exited"), base_codec::json_int(0)]) {
+    Some(Ok(_)) => ()
+    _ => panic("jobEnded dispatch failed")
+  }
+  let mut saw_job4 = false
+  let mut saw_wl4 = false
+  for e in ev.log.after(before4) {
+    if e.text.contains("event: job\n") && e.text.contains("\"id\":\"j-sse-remote\"") && e.text.contains("\"state\":\"exited\"") { saw_job4 = true }
+    if e.text.contains("event: workload\ndata: {}\n") { saw_wl4 = true }
+  }
+  debug_assert(saw_job4 && saw_wl4, "jobEnded emits job + workload via wire_job_sse without events param")
+
+  // Schedule create -> pause -> resume -> stop via `handle_stop_schedule_job_at` (production `actor.pion:1395` path).
+  let spec = match job_runs::parse_schedule(w, "every 1m", "UTC", "wake", t0) { Ok(s) => s; Err(e) => panic(e) }
+  let spec_json = job_runs::schedule_json(spec)
+  ev.shared.workload_told = -WORKLOAD_EVERY_MS
+  let before5 = ev.log.at()
+  let sid = match schedule_insert(db, jobs_mgr, "sched-sse-1", "chat:c-job", "nightly", "", dir, spec_json, "ping", Some(t0 + 60000L), t0) {
+    Ok(Some(id)) => id
+    _ => panic("schedule_insert failed")
+  }
+  let mut saw_sjob = false
+  let mut saw_swl = false
+  for e in ev.log.after(before5) {
+    if e.text.contains("event: job\n") && e.text.contains("\"id\":\"" + sid + "\"") { saw_sjob = true }
+    if e.text.contains("event: workload\ndata: {}\n") { saw_swl = true }
+  }
+  debug_assert(saw_sjob && saw_swl, "schedule_insert emits job + workload")
+
+  // `schedule_manage("pause")` (running -> paused) emits job + workload.
+  ev.shared.workload_told = -WORKLOAD_EVERY_MS
+  let before_pause = ev.log.at()
+  debug_assert(schedule_manage(db, jobs_mgr, notices, sid, "pause", base_codec::json_obj([]), t0 + 1000L).is_ok(), "pause ok")
+  let mut saw_pjob = false
+  let mut saw_pwl = false
+  for e in ev.log.after(before_pause) {
+    if e.text.contains("event: job\n") && e.text.contains("\"state\":\"paused\"") { saw_pjob = true }
+    if e.text.contains("event: workload\ndata: {}\n") { saw_pwl = true }
+  }
+  debug_assert(saw_pjob && saw_pwl, "schedule_manage pause emits job + workload")
+
+  // P2-1: already-paused `pause` returns Ok(false) -> emits 0 SSE.
+  b4_reset_workload_throttle(ev)
+  let before_noop_pause = ev.log.at()
+  debug_assert(schedule_manage(db, jobs_mgr, notices, sid, "pause", base_codec::json_obj([]), t0 + 1100L).is_ok(), "idempotent pause ok")
+  debug_assert(ev.log.after(before_noop_pause).length() == 0, "no-op pause emits zero SSE")
+
+  // P2-1: manual `trigger` while `paused` emits EXACTLY 1 `job` SSE and 0 `workload` SSE on a live subscriber (not key-deduped log).
+  let _ = b4_drain_live(live_out)
+  b4_reset_workload_throttle(ev)
+  debug_assert(schedule_manage(db, jobs_mgr, notices, sid, "trigger", base_codec::json_obj([]), t0 + 1200L).is_ok(), "paused trigger ok")
+  let mut ptrig_jobs = 0
+  let mut ptrig_wls = 0
+  for frame in b4_drain_live(live_out) {
+    if frame.contains("event: job\n") && frame.contains("\"id\":\"" + sid + "\"") { ptrig_jobs += 1 }
+    if frame.contains("event: workload\n") { ptrig_wls += 1 }
+  }
+  debug_assert(ptrig_jobs == 1 && ptrig_wls == 0 && !ev.shared.workload_pending, "paused manual trigger emits exactly 1 live job SSE and 0 workload SSE")
+
+  // `schedule_manage("resume")` (paused -> running) emits job + workload.
+  ev.shared.workload_told = -WORKLOAD_EVERY_MS
+  let before_resume = ev.log.at()
+  debug_assert(schedule_manage(db, jobs_mgr, notices, sid, "resume", base_codec::json_obj([]), t0 + 2000L).is_ok(), "resume ok")
+  let mut saw_rjob = false
+  let mut saw_rwl = false
+  for e in ev.log.after(before_resume) {
+    if e.text.contains("event: job\n") && e.text.contains("\"state\":\"running\"") { saw_rjob = true }
+    if e.text.contains("event: workload\ndata: {}\n") { saw_rwl = true }
+  }
+  debug_assert(saw_rjob && saw_rwl, "schedule_manage resume emits job + workload")
+
+  // `handle_stop_schedule_job_at` (production `actor.pion:1395` path) emits job + workload without optional events arg!
+  ev.shared.workload_told = -WORKLOAD_EVERY_MS
+  let before_hstop = ev.log.at()
+  let pending_stops : Array[PendingMoveStop] = []
+  let dummy_pending = host_http::Pending::waiting(Channel::new(1))
+  match handle_stop_schedule_job_at(t0 + 3000L, db, jobs_mgr, pending_stops, sid, dummy_pending) {
+    Some(rep) => debug_assert(rep.status == 200, "handle_stop_schedule_job_at 200: " + rep.body)
+    None => panic("expected immediate 200 for wake schedule stop")
+  }
+  let mut saw_hjob = false
+  let mut saw_hwl = false
+  for e in ev.log.after(before_hstop) {
+    if e.text.contains("event: job\n") && e.text.contains("\"id\":\"" + sid + "\"") && e.text.contains("\"state\":\"stopped\"") { saw_hjob = true }
+    if e.text.contains("event: workload\ndata: {}\n") { saw_hwl = true }
+  }
+  debug_assert(saw_hjob && saw_hwl, "handle_stop_schedule_job_at emits job + workload")
+
+  // `stop_archived_session_jobs` (`chats.pion:703`) emits job + workload for stopped schedules.
+  let sid2 = match schedule_insert(db, jobs_mgr, "sched-sse-2", "chat:c-job", "arch-sched", "", dir, spec_json, "ping", Some(t0 + 60000L), t0) {
+    Ok(Some(id)) => id
+    _ => panic("schedule_insert 2 failed")
+  }
+  b4_reset_workload_throttle(ev)
+  let before_arch = ev.log.at()
+  debug_assert(stop_archived_session_jobs(db, jobs_mgr, "chat:c-job", t0 + 4000L).is_ok(), "stop_archived_session_jobs ok")
+  let mut saw_ajob = false
+  let mut saw_awl = false
+  for e in ev.log.after(before_arch) {
+    if e.text.contains("event: job\n") && e.text.contains("\"id\":\"" + sid2 + "\"") && e.text.contains("\"state\":\"stopped\"") { saw_ajob = true }
+    if e.text.contains("event: workload\ndata: {}\n") { saw_awl = true }
+  }
+  debug_assert(saw_ajob && saw_awl, "stop_archived_session_jobs emits job + workload")
+
+  // P2-2: due schedule with unreadable schedule_json updates `next_run_at = NULL` without opening a run and emits exactly 1 live `job` SSE.
+  let sid3 = match schedule_insert(db, jobs_mgr, "sched-sse-unreadable", "chat:c-job", "bad-sched", "", dir, spec_json, "ping", Some(t0 + 1000L), t0) {
+    Ok(Some(id)) => id
+    _ => panic("schedule_insert 3 failed")
+  }
+  debug_assert(db.run("UPDATE jobs SET schedule_json = '{bad' WHERE id = ?1", [base_codec::json_str(sid3)]).is_ok(), "corrupt schedule_json")
+  b4_reset_workload_throttle(ev)
+  let _ = b4_drain_live(live_out)
+  let _ = schedules_wait(db, jobs_mgr, notices, t0 + 2000L)
+  let mut unreadable_live_jobs = 0
+  for frame in b4_drain_live(live_out) {
+    if frame.contains("event: job\n") && frame.contains("\"id\":\"" + sid3 + "\"") { unreadable_live_jobs += 1 }
+  }
+  debug_assert(unreadable_live_jobs == 1, "unreadable due schedule update emits exactly 1 live job SSE")
+
+  // Wave 3 P2-1: stopping a Queued job (no active process) via `admin_stop_job` emits EXACTLY 1 live `stopped` job SSE (no duplicate persist/SSE).
+  let q_job = station_jobs::JobRecord::{
+    ..job,
+    id: "j-queued-1",
+    name: "queued-task",
+    token: "tok-queued",
+    state: station_jobs::JobState::Queued,
+    pgid: None,
+    queued: true,
+    ended_at: None,
+    exit_code: None,
+  }
+  debug_assert(station_store::insert_job(db, saved_job(q_job)).is_ok(), "insert queued job")
+  debug_assert(jobs_mgr.adopt_from_store(q_job, t0), "adopt queued job without active process")
+  b4_reset_workload_throttle(ev)
+  let _ = b4_drain_live(live_out)
+  let stop_rep = admin_stop_job(w, db, jobs_mgr, "j-queued-1")
+  debug_assert(stop_rep.status == 200, "admin_stop_job queued 200: " + stop_rep.body)
+  let mut q_stopped_live = 0
+  for frame in b4_drain_live(live_out) {
+    if frame.contains("event: job\n") && frame.contains("\"id\":\"j-queued-1\"") && frame.contains("\"state\":\"stopped\"") {
+      q_stopped_live += 1
+    }
+  }
+  debug_assert(q_stopped_live == 1, "stopping queued job emits exactly 1 live stopped job SSE, got " + q_stopped_live.to_string())
+
+  // Wave 4 P2-1: synchronous MCP `job_stop` on a Queued job when DB write fails returns exact DB error,
+  // emits 0 live `job` frames, and leaves `schedule.sync_stop_capture` reset to `None`.
+  let q_fail_job = station_jobs::JobRecord::{
+    ..job,
+    id: "j-queued-fail",
+    name: "queued-fail",
+    token: "tok-queued-fail",
+    state: station_jobs::JobState::Queued,
+    pgid: None,
+    queued: true,
+    ended_at: None,
+    exit_code: None,
+  }
+  debug_assert(station_store::insert_job(db, saved_job(q_fail_job)).is_ok(), "insert queued fail job")
+  debug_assert(jobs_mgr.adopt_from_store(q_fail_job, t0), "adopt queued fail job without active process")
+  debug_assert(
+    db.run("CREATE TRIGGER block_qfail_update BEFORE UPDATE ON jobs WHEN NEW.id = 'j-queued-fail' BEGIN SELECT RAISE(ABORT, 'sync stop db err'); END", []).is_ok(),
+    "create queued fail trigger",
+  )
+  let _ = b4_drain_live(live_out)
+  let mcp_stop_res = job_tool_with(
+    t0 + 4500L,
+    fn(_) { false },
+    db,
+    jobs_mgr,
+    schedule,
+    RoomUses::new(),
+    "chat:c-job",
+    "job_stop",
+    base_codec::json_obj([("id", base_codec::json_str("j-queued-fail"))]),
+    base_codec::json_int(1),
+    host_http::Pending::waiting(Channel::new(1)),
+  )
+  let mcp_stop_str = match mcp_stop_res { Some(v) => base_codec::json_stringify(v); None => "" }
+  debug_assert(
+    mcp_stop_str.contains("failed to persist stopped state") && mcp_stop_str.contains("sync stop db err") && mcp_stop_str.contains("\"isError\":true"),
+    "MCP job_stop surfaced DB error: " + mcp_stop_str,
+  )
+  debug_assert(schedule.sync_stop_capture is None, "sync_stop_capture reset to None after MCP job_stop")
+  let mut qfail_live_jobs = 0
+  for frame in b4_drain_live(live_out) {
+    if frame.contains("event: job\n") && frame.contains("j-queued-fail") { qfail_live_jobs += 1 }
+  }
+  debug_assert(qfail_live_jobs == 0, "failed MCP job_stop emitted 0 live job frames")
+  debug_assert(db.run("DROP TRIGGER block_qfail_update", []).is_ok(), "drop queued fail trigger")
+  debug_assert(db.run("UPDATE jobs SET state = 'stopped', ended_at = ?1 WHERE id = 'j-queued-fail'", [sql_db::int64_to_json(t0 + 4600L)]).is_ok(), "clean up queued fail job row")
+
+  // Wave 3 P2-2: `stop_archived_session_jobs` fallback UPDATE propagates DB errors and treats 0-row no-op as 0 SSE.
+  let unheld_job = station_jobs::JobRecord::{ ..job, id: "j-arch-unheld", token: "tok-arch-u", state: station_jobs::JobState::Running, pgid: None, ended_at: None, exit_code: None }
+  debug_assert(station_store::insert_job(db, saved_job(unheld_job)).is_ok(), "insert unheld job for archive")
+  // Trigger ABORT on UPDATE jobs -> error must propagate and emit 0 SSE.
+  debug_assert(
+    db.run("CREATE TRIGGER block_arch_update BEFORE UPDATE ON jobs WHEN NEW.id = 'j-arch-unheld' BEGIN SELECT RAISE(ABORT, 'disk full'); END", []).is_ok(),
+    "create abort trigger",
+  )
+  let _ = b4_drain_live(live_out)
+  debug_assert(stop_archived_session_jobs(db, jobs_mgr, "chat:c-job", t0 + 5000L).is_err(), "fallback UPDATE error propagates")
+  for frame in b4_drain_live(live_out) {
+    debug_assert(!frame.contains("j-arch-unheld"), "failed fallback UPDATE must emit 0 SSE for j-arch-unheld: " + frame)
+  }
+  debug_assert(db.run("DROP TRIGGER block_arch_update", []).is_ok(), "drop abort trigger")
+  // Now allow UPDATE -> succeeds and emits 1 stopped job SSE.
+  b4_reset_workload_throttle(ev)
+  let _ = b4_drain_live(live_out)
+  debug_assert(stop_archived_session_jobs(db, jobs_mgr, "chat:c-job", t0 + 5100L).is_ok(), "fallback UPDATE succeeds")
+  let mut arch_u_jobs = 0
+  for frame in b4_drain_live(live_out) {
+    if frame.contains("event: job\n") && frame.contains("\"id\":\"j-arch-unheld\"") && frame.contains("\"state\":\"stopped\"") { arch_u_jobs += 1 }
+  }
+  debug_assert(arch_u_jobs == 1, "fallback UPDATE emits 1 stopped job SSE")
+  // Second archive stop on already-stopped job (0 rows) -> Ok(()) and 0 SSE.
+  let _ = b4_drain_live(live_out)
+  debug_assert(stop_archived_session_jobs(db, jobs_mgr, "chat:c-job", t0 + 5200L).is_ok(), "0-row fallback no-op ok")
+  let noop_frames = b4_drain_live(live_out)
+  debug_assert(noop_frames.length() == 0, "0-row fallback emits 0 SSE, got: " + (if noop_frames.length() > 0 { noop_frames[0] } else { "" }))
+
+  // P2-3: clearing `jobs_mgr.on_job_sse` (as in `Remoting::close`) stops `persist_job_state` from emitting any bypass SSE.
+  jobs_mgr.on_job_sse = fn(_ : String, _ : Option[Bool]) -> Unit {}
+  let before_closed = ev.log.at()
+  debug_assert(persist_job_state(db, schedule, stopped, jobs=Some(jobs_mgr)).is_none(), "persist after close ok")
+  debug_assert(ev.log.after(before_closed).length() == 0, "no bypass SSE after on_job_sse cleared")
+
+  debug_assert(clean_committed.contains("j-sse-remote") && clean_committed.contains(sid) && clean_committed.contains(sid2) && clean_committed.contains(sid3), "on_notice_committed received clean job IDs without null-byte tags")
+  for cid in clean_committed {
+    debug_assert(!cid.contains("\u{0}"), "on_notice_committed id must not contain NUL tag: " + cid)
+  }
+  db.close()
+}
+
+test "F-14.4: MovingOut::tell wakes MoveShown and move SSE carries changed:true with replay" (w : World) {
+  host_shim::set_world(w)
+  let dir = scratch("b4-f14-move")
+  let db = events_db(dir)
+  let ev = open_member_events(dir, db, None)
+  let v = viewer_of("w1", true, "member")
+  let live_out_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
+  let live_out = match live_out_r { Ok(m) => m; Err(e) => panic(e) }
+  let _ = ev.open_local("", None, live_out)
+  let _ = b4_drain_live(live_out)
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+  let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+  let shown = MovingOut::new(Some(box))
+  shown.tell()
+  let mut published = 0
+  let before = ev.log.at()
+  // Real actor `Some(MoveShown)` dispatch helper consumes Request::MoveShown from mailbox.
+  match box.try_recv() {
+    Ok(Some(Request::MoveShown)) => {
+      let _ = actor_handle_move_shown(Some(shown), ev, fn() -> Unit { published += 1 })
+    }
+    _ => panic("MovingOut::tell did not enqueue Request::MoveShown")
+  }
+  debug_assert(published == 1, "actor_handle_move_shown triggered publish")
+  let live_frames = b4_drain_live(live_out)
+  let mut live_moves = 0
+  for frame in live_frames {
+    if frame.contains("event: move\ndata: {\"changed\":true}\n") { live_moves += 1 }
+  }
+  debug_assert(live_moves == 1, "live subscriber received 1 move SSE frame")
+  let logged = ev.log.after(before)
+  debug_assert(logged.length() == 1 && logged[0].text.contains("event: move\ndata: {\"changed\":true}\n"), "move logged: " + logged.length().to_string())
+  debug_assert(ev.replays(v, "zh", logged[0]), "move replays to reconnecting viewer")
+  db.close()
+}
+
+test "F-14.5+P2-2: usage and workload SSE enforce 60s leading+trailing throttle with min-from and None-wins" (w : World) {
+  host_shim::set_world(w)
+  let dir = scratch("b4-f14-usage")
+  let db = events_db(dir)
+  let ev = open_member_events(dir, db, None)
+  let v = viewer_of("w1", true, "member")
+  let live_out_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(16)
+  let live_out = match live_out_r { Ok(m) => m; Err(e) => panic(e) }
+  let _ = ev.open_local("", None, live_out)
+  let _ = b4_drain_live(live_out)
+
+  // 1) Real sweep answer -> `UsageCounter::record_sweep_answer` -> `actor_drain_usage_event` -> live subscriber SSE.
+  let counter = UsageCounter::new()
+  debug_assert(counter.take_usage_event() is None, "initially empty")
+  let sweep1 = base_codec::json_obj([("added", base_codec::json_int(2)), ("from", sql_db::int64_to_json(20000L))])
+  let sweep2 = base_codec::json_obj([("added", base_codec::json_int(1)), ("from", sql_db::int64_to_json(15000L))])
+  let sweep3 = base_codec::json_obj([("added", base_codec::json_int(1)), ("from", sql_db::int64_to_json(30000L))])
+  debug_assert(counter.record_sweep_answer(sweep1), "first sweep wakes")
+  debug_assert(!counter.record_sweep_answer(sweep2), "second sweep coalesces to min")
+  debug_assert(!counter.record_sweep_answer(sweep3), "later from does not overwrite min")
+  actor_drain_usage_event(counter, ev)
+  let mut saw_actor_usage = 0
+  for frame in b4_drain_live(live_out) {
+    if frame.contains("event: usage\ndata: {\"from\":15000}\n") { saw_actor_usage += 1 }
+  }
+  debug_assert(saw_actor_usage == 1, "actor_drain_usage_event emitted coalesced min from:15000 to live subscriber")
+  // Reset usage throttle for deterministic virtual-clock window tests below.
+  ev.shared.usage_told = -USAGE_EVERY_MS
+  ev.shared.usage_due = -1L
+  ev.shared.usage_pending = false
+
+  // 2) MemberEvents 60s leading+trailing throttle for `usage`:
+  //    t = 100_000 -> emits immediately (`from: 15000`).
+  let before1 = ev.log.at()
+  ev.note_usage_at(Some(15000L), 100000L)
+  let l1 = ev.log.after(before1)
+  debug_assert(l1.length() == 1 && l1[0].text.contains("event: usage\ndata: {\"from\":15000}\n") && ev.replays(v, "zh", l1[0]), "leading usage emitted")
+
+  //    Burst within 60s (`t = 110_000`, `120_000`) -> held, coalescing min `from` (12000 < 18000).
+  let before2 = ev.log.at()
+  ev.note_usage_at(Some(18000L), 110000L)
+  ev.note_usage_at(Some(12000L), 120000L)
+  debug_assert(ev.log.after(before2).length() == 0, "burst within 60s held")
+  debug_assert(ev.throttled_delay(120000L) == 40000L, "delay until window end is 40s")
+  //    At `t = 160_000` -> trailing flush emits min `from: 12000`.
+  ev.tick_throttled(160000L)
+  let l2 = ev.log.after(before2)
+  debug_assert(l2.length() == 1 && l2[0].text.contains("event: usage\ndata: {\"from\":12000}\n"), "trailing usage emitted min from: " + l2[0].text)
+
+  //    Within next 60s window: `Some(9000)` then `None` -> `None` wins -> emits `{}` at `t = 220_000`.
+  let before3 = ev.log.at()
+  ev.note_usage_at(Some(9000L), 170000L)
+  ev.note_usage_at(None, 175000L)
+  debug_assert(ev.log.after(before3).length() == 0, "second burst held")
+  ev.tick_throttled(220000L)
+  let l3 = ev.log.after(before3)
+  debug_assert(l3.length() == 1 && l3[0].text.contains("event: usage\ndata: {}\n"), "None widens trailing usage to {}: " + l3[0].text)
+
+  // 3) MemberEvents 60s leading+trailing throttle for `workload`:
+  let before_w1 = ev.log.at()
+  ev.note_workload_at(300000L)
+  debug_assert(ev.log.after(before_w1).length() == 1, "leading workload emitted")
+  let before_w2 = ev.log.at()
+  ev.note_workload_at(310000L)
+  ev.note_workload_at(320000L)
+  debug_assert(ev.log.after(before_w2).length() == 0 && ev.throttled_delay(320000L) == 40000L, "workload burst held for 60s window")
+  ev.tick_throttled(360000L)
+  let lw2 = ev.log.after(before_w2)
+  debug_assert(lw2.length() == 1 && lw2[0].text.contains("event: workload\ndata: {}\n"), "trailing workload emitted once")
+  db.close()
+}
+
+test "F-14.6: clear_ended_jobs dispatches workload SSE alongside job-removed" (w : World) {
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  let dir = scratch("b4-f14-workload")
+  let db = events_db(dir)
+  let t0 : Int64 = 1796300000000L
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws) VALUES('chat:c-wl','ember','chat:c-wl','claude','p1',?1,'tok-wl',?2,?2,'lin@example.com','w1')",
+      [base_codec::json_str(dir), sql_db::int64_to_json(t0)],
+    ).is_ok(),
+    "seed session",
+  )
+  let ended_job = station_store::JobRecord::{
+    id: "j-ended-1",
+    session_key: "chat:c-wl",
+    name: "done",
+    command: "true",
+    cwd: dir,
+    port: None,
+    token: "tok-wl",
+    state: "exited",
+    pgid: None,
+    exit_code: Some(0L),
+    started_at: t0,
+    ended_at: Some(t0 + 1000L),
+    restarts: 0L,
+    log: dir + "/j-ended-1.log",
+    watch: false,
+    queued: Some(0L),
+    screen: Some(0L),
+    size: None,
+    small: Some(0L),
+    ran_at: Some(t0),
+  }
+  debug_assert(station_store::insert_job(db, ended_job).is_ok(), "insert ended job")
+  let ev = open_member_events(dir, db, None)
+  let jobs = open_jobs(w, dir, 0, db, JobSchedule::new(), InboxNotices::new())
+  let before = ev.log.at()
+  let waits = WaitPool::new(1, 1)
+  let said : Channel[(Int, String)] = Channel::new(1)
+  debug_assert(clear_ended_jobs_async(db, jobs, ev, "chat:c-wl", waits, ClearAnswer::Chan(said)).is_none(), "answered by the pool")
+  match waits.queue.try_recv() { Ok(Some(Job::ClearEndedUnlink(job))) => job.run(); _ => panic("expected the unlink") }
+  let cleared = match said.try_recv() { Ok(Some((200, body))) => body; _ => panic("clear_ended_jobs_async failed") }
+  waits.stop()
+  debug_assert(cleared.contains("\"j-ended-1\""), "removed ended job: " + cleared)
+  let logged = ev.log.after(before)
+  let v = viewer_of("w1", false, "member")
+  let mut saw_removed = false
+  let mut saw_workload = false
+  for e in logged {
+    if e.text.contains("event: job-removed\n") && e.text.contains("\"id\":\"j-ended-1\"") { saw_removed = true }
+    if e.text.contains("event: workload\ndata: {}\n") {
+      debug_assert(ev.replays(v, "zh", e), "workload replays")
+      saw_workload = true
+    }
+  }
+  debug_assert(saw_removed && saw_workload, "clear_ended_jobs emitted both job-removed and workload SSE")
+  db.close()
+}

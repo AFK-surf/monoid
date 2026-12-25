@@ -97,7 +97,7 @@ pub struct ViewTab {
 pub fn view_tab_file(tab : String) -> Option[ViewTab] {
   if tab.starts_with("file:") {
     match (match codec::parse_json(utf16::exact_view(tab, start=utf16::len("file:"))) { Ok(x) => Some(x), Err(_) => None }) {
-      j => match j { Some(codec::Json::Array(arr)) => if arr.length() == 3 { let el = arr[0]; let item = arr[1]; let first = arr[2]; match (el, item, first) { (codec::Json::String(session0), codec::Json::String(path0), codec::Json::String(name0)) => if ({ let session = session0; let path = path0; let name = name0; (is_mbui_viz(name) || is_mbui_viz(path)) && path != "" }) { { let session = session0; let path = path0; let name = name0; {
+      j => match j { Some(codec::Json::Array(arr)) => if arr.length() == 3 { let el = arr[0]; let item = arr[1]; let first = arr[2]; match (el, item, first) { (codec::Json::String(session0), codec::Json::String(path0), codec::Json::String(name0)) => if ({ let session = session0; let path = path0; let name = name0; (is_widget_viz(name) || is_widget_viz(path)) && path != "" }) { { let session = session0; let path = path0; let name = name0; {
         let file : Attachment = Attachment::{
           name: if name != "" { name } else { base_name(path) },
           path: path,
@@ -308,7 +308,7 @@ pub fn tab_viewer(chat : String, tab : String) -> Option[Viewer] {
 ///|
 /// Tab `tab` of chat `chat` about to move between its panel and the whole window (tab_full.mbt): what it plays goes on
 /// there as it was, playing or paused, not paused as the node that drew it goes.
-fn tab_viewer_moves(chat : String, tab : String) -> Unit {
+pub fn tab_viewer_moves(chat : String, tab : String) -> Unit {
   let id = tab_viewer_id(chat, tab)
   match collections::ordered_map_get_mapkey(tab_viewers, id) {
     Some(t) => {
@@ -755,7 +755,7 @@ pub fn viewer_tab_node(q : view::View, src : Source, chat : String, tab : String
     })
     let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
     let tips = sf::TipLayer::new(fn() { tips_at.v })
-    if tools && !is_mbui_viz(vw.file.name) {
+    if tools && !is_widget_viz(vw.file.name) {
       q.box(fn(row) { tab_tools_node(row, src, vw, full, tips) }, loc="src/sfbase/viewer_tab.pion@stillfail") |> ignore
     }
     q.box(fn(s) {
@@ -777,10 +777,10 @@ pub fn viewer_tab_node(q : view::View, src : Source, chat : String, tab : String
       let picture = fn() { vw.markable() }
       s.show(picture, fn(p) { tab_picture_node(p, src, vw, chat, tab) }, loc="src/sfbase/viewer_tab.pion@stillfail")
       let stage = fn() { vw.outer_stage() }
-      let mbui = fn() { !played && !picture() && stage() == Hosted && viewer_mbui_rendered(vw) }
-      s.show(mbui, fn(m) { viewer_mbui_node(m, src, vw) }, loc="src/sfbase/viewer_tab.pion@stillfail")
+      let widget = fn() { !played && !picture() && stage() == Hosted && viewer_widget_rendered(vw) }
+      s.show(widget, fn(m) { viewer_widget_node(m, src, vw) }, loc="src/sfbase/viewer_tab.pion@stillfail")
       // (what its stage's nodes show of it, its words picked as a page's are: viewer_stage_node)
-      s.show(fn() { !played && !picture() && stage() == Hosted && !viewer_mbui_rendered(vw) }, fn(h) {
+      s.show(fn() { !played && !picture() && stage() == Hosted && !viewer_widget_rendered(vw) }, fn(h) {
         viewer_stage_node(h, src, vw, width, panel=tools)
       }, loc="src/sfbase/viewer_tab.pion@stillfail")
       s.show(fn() { !played && !picture() && stage() != Hosted }, fn(note) {
@@ -818,7 +818,7 @@ fn tab_tools_node(row : view::View, src : Source, vw : Viewer, full : Option[() 
   .says(.Is(Some(view::said(.Toolbar, label=vw.file.name))), loc="src/sfbase/viewer_tab.pion@stillfail")
   |> ignore
   let ink = fn() { sf::page_viewer_ink() }
-  let corner : view::Live[Double] = .Is(sf::tool_side / 2.0)
+  let corner : view::Live[Double] = .Is(sf::icon_key_corner(sf::tool_side / 2.0))
   // its name and the line about it, giving way to the tools
   row.box(fn(f) {
     f
@@ -900,7 +900,7 @@ fn tab_keys_node(r : view::View, src : Source, vw : Viewer, ink : () -> sf::View
       |> ignore
     }, loc="src/sfbase/viewer_tab.pion@stillfail")
   }
-  // 预览 / 源码: a table's, a page's, an mbui widget's, once read (the library's segmented choice, what it chooses told:
+  // 预览 / 源码: a table's, a page's, a `.mbui` widget's, once read (the library's segmented choice, what it chooses told:
   // Viewer::set_source)
   let sourced = fn() { vw.bytes.get() is Some(_) && vf_has_source(vw) }
   slot(tab_keys_drop_source, sourced, fn() {
@@ -919,11 +919,14 @@ fn tab_keys_node(r : view::View, src : Source, vw : Viewer, ink : () -> sf::View
     |> ignore
   })
   // the reader's panels, opened from here (the layout's in the tab's stage; scroll-to-bottom floats at bottom-right)
-  let panels = [
-    (sf::ReaderPanel::Contents, "list", sf::t("web-pages.drive.reader.contents"), tab_keys_drop_contents),
-    (sf::ReaderPanel::Find, "search", sf::t("web-pages.drive.reader.find"), tab_keys_drop_find),
-    (sf::ReaderPanel::Layout, "text", sf::t("web-pages.drive.reader.layout"), tab_keys_drop_layout),
-  ]
+  // (their names in the words in use as the keys are made: a creation snapshot, untracked)
+  let panels = signals::untracked(fn() {
+    [
+      (sf::ReaderPanel::Contents, "list", sf::t("web-pages.drive.reader.contents"), tab_keys_drop_contents),
+      (sf::ReaderPanel::Find, "search", sf::t("web-pages.drive.reader.find"), tab_keys_drop_find),
+      (sf::ReaderPanel::Layout, "text", sf::t("web-pages.drive.reader.layout"), tab_keys_drop_layout),
+    ]
+  })
   for p in panels {
     let (panel, icon, label, k) = p
     slot(k, fn() { vf_reads(vw) }, fn() { Some(sf::menu_item_of(label, fn() { sf::reader_panel_toggle(vw.read_key(), panel) }, icon=icon)) }, fn(x) {
@@ -939,7 +942,8 @@ fn tab_keys_node(r : view::View, src : Source, vw : Viewer, ink : () -> sf::View
   // 复制: the whole picture on the clipboard, a check a moment after (as the whole window's bar has it: image_tools)
   let copy_image = fn() { vw.ask_copy() }
   slot(tab_keys_drop_copy, fn() { (gives || !vw.upgrading()) && vw.bytes.get() is Some(_) && vw.shown_kind() == Some(KImage) }, fn() { Some(sf::menu_item_of(sf::t("common.copy"), fn() { copy_image() |> ignore }, icon="copy")) }, fn(x) { sf::copy_tool_node(x, ink, corner, copy_image, tip=tips, loc="src/sfbase/viewer_tab.pion@stillfail") |> ignore })
-  if vw.video_copy_action(src) is Some(copy) {
+  // (whether a video's copy is offered, as the keys are made (what it shows then): a creation snapshot, untracked)
+  if signals::untracked(fn() { vw.video_copy_action(src) }) is Some(copy) {
     slot(tab_keys_drop_copy, fn() { gives || !vw.upgrading() }, fn() { Some(sf::menu_item_of(sf::t("web-main.preview.copyVideo"), copy, icon="copy")) }, fn(x) {
       sf::tool_node(x, fn() { sf::ToolSaid::{ icon: "copy", label: sf::t("web-main.preview.copyVideo"), on: false, disabled: false } }, ink, corner, copy, tip=tips, loc="src/sfbase/viewer_tab.pion@stillfail") |> ignore
     })
@@ -952,13 +956,13 @@ fn tab_keys_node(r : view::View, src : Source, vw : Viewer, ink : () -> sf::View
   // 下载: what is here saved at once; one told of, read whole first; a ring while the core downloads it
   let dl = fn() { vw.download(src) }
   let saving = fn() {
-    // (a film or a song played as it comes: read whole as it is asked)
-    vw.bytes.get() is Some(_) || ((vw.told_of() || vw.played()) && !vw.asked_now())
+    // (a film or a song played as it comes, or text and code read a part at a time: read whole as it is asked)
+    vw.bytes.get() is Some(_) || ((vw.told_of() || vw.played() || vw.flows()) && !vw.asked_now())
   }
   slot(tab_keys_drop_download, fn() { (gives || !vw.upgrading()) && !vw.coming() }, fn() {
     Some(sf::menu_item_of(sf::t("web-main.preview.download"), fn() { vw.save_now() }, icon="download", disabled=!signals::untracked(saving)),)
   }, fn(x) {
-    sf::tool_node(x, fn() { sf::ToolSaid::{ icon: "download", label: sf::t("web-main.preview.download"), on: false, disabled: !saving() } }, ink, corner, fn() { vw.save_now() }, tip=tips, progress=fn() { if downloading(dl()) { Some(settings::number(dl(), "progress")) } else { Option::None } }, loc="src/sfbase/viewer_tab.pion@stillfail")
+    sf::tool_node(x, fn() { sf::ToolSaid::{ icon: "download", label: sf::t("web-main.preview.download"), on: false, disabled: !saving() } }, ink, corner, fn() { vw.save_now() }, tip=tips, progress=fn() { match dl() { Some(d) if d.active => Some(d.progress); _ => Option::None } }, loc="src/sfbase/viewer_tab.pion@stillfail")
     |> ignore
   })
   // what left it, in its ⋯ at its end (there only while something did)
@@ -1379,7 +1383,7 @@ fn tab_picture_node(s : view::View, src : Source, vw : Viewer, chat : String, ta
   }, loc="src/sfbase/viewer_tab.pion@stillfail")
   |> ignore
   // (查看原图 at its foot: a big image's preview shown, Viewer::big_previewed)
-  s.show(fn() { !marked() && vw.whole_offered() && !vw.image_loading() }, fn(h) { whole_offer_node(h, vw, fn() { 0.0 }, fn() { 1.0 }) })
+  s.show(fn() { !marked() && (vw.thumb_only.get() || vw.whole_offered()) && !vw.image_loading() }, fn(h) { whole_offer_node(h, vw, fn() { 0.0 }, fn() { 1.0 }) })
   // marking's tools under it while it is marked, the stage giving them their room
   s.show(marked, fn(f) { tab_marks_foot_node(f) }, loc="src/sfbase/viewer_tab.pion@stillfail")
   // (what is beside it read ahead once its own has come (or failed), the tab's own: as what is beside it is said)
@@ -1430,7 +1434,7 @@ fn tab_step(src : Source, vw : Viewer, chat : String, tab : String, dir : Int) -
     Some(i) => (utf16::exact_view(chat, end=i), utf16::exact_view(chat, start=i + 1))
     None => ("", chat)
   }
-  if signals::untracked(fn() { window_here_tab_viewing(ui::current_window_id(), TabFull::{ chat: ChatRef::{ station: station, session: session, title: "", station_name: "" }, tab: tab }) }) {
+  if signals::untracked(fn() { window_here_tab_viewing(ui::reactive_window_id(), TabFull::{ chat: ChatRef::{ station: station, session: session, title: "", station_name: "" }, tab: tab }) }) {
     return
   }
   let kept = match collections::ordered_map_get_mapkey(tab_viewers, tab_viewer_id(chat, tab)) {
@@ -1451,31 +1455,31 @@ fn tab_step(src : Source, vw : Viewer, chat : String, tab : String, dir : Int) -
 ///|
 /// A `.mbui` / `.wasm` side-panel tab's resolved `(title, icon)`, kicking off `vw.fetch(src)` if not yet started so
 /// synchronous fixtures resolve on the very first frame and background `.mbui` tabs show their app title and icon.
-pub fn tab_mbui_meta(src : Source, chat : String, tab : String, f : ViewTab, fallback_station : String) -> (String, String) {
+pub fn tab_widget_meta(src : Source, chat : String, tab : String, f : ViewTab, fallback_station : String) -> (String, String) {
   let station = if f.station != "" { f.station } else { fallback_station }
   tab_viewer_revokes.get() |> ignore
-  guard tab_viewer(chat, tab) is Some(vw) else { return viz_mbui_meta_of(station, f.key, f.file.path, f.file.name, None) }
+  guard tab_viewer(chat, tab) is Some(vw) else { return viz_widget_meta_of(station, f.key, f.file.path, f.file.name, None) }
   if vw.bytes.untracked() is None && !vw.fetching.untracked() && vw.error.untracked() is None {
     vw.fetch(src)
   }
-  viz_mbui_meta_of(vw.station, vw.key, vw.file.path, vw.file.name, vw.bytes.get())
+  viz_widget_meta_of(vw.station, vw.key, vw.file.path, vw.file.name, vw.bytes.get())
 }
 
 ///|
 /// Whether viewer `vw` shows a rendered native `.mbui` / `.wasm` widget in the window's tree.
-pub fn viewer_mbui_rendered(vw : Viewer) -> Bool {
+pub fn viewer_widget_rendered(vw : Viewer) -> Bool {
   vw.source_told.get() |> ignore
-  vw.shown_kind() == Some(KMbui) &&
+  vw.shown_kind() == Some(KWidget) &&
   !vw.source &&
   !vw.told_of() &&
   vw.bytes.get() is Some(b) &&
-  viz_mbui_parse_bytes(vw.file.name, b) is Some(_)
+  viz_widget_parse_bytes(vw.file.name, b) is Some(_)
 }
 
 ///|
 /// A rendered `.mbui` / `.wasm` widget in viewer `vw`'s stage (`bars`: true over the whole window under `image_bar`,
 /// false in a side-panel tab under `tab_tools_node`).
-pub fn viewer_mbui_node(parent : view::View, src : Source, vw : Viewer, bars? : Bool) -> Unit {
+pub fn viewer_widget_node(parent : view::View, src : Source, vw : Viewer, bars? : Bool) -> Unit {
   let bars = match bars { Some(v) => v, None => false }
 
   parent.over(.Is(true), loc="src/sfbase/viewer_tab.pion@stillfail") |> ignore
@@ -1515,9 +1519,9 @@ pub fn viewer_mbui_node(parent : view::View, src : Source, vw : Viewer, bars? : 
       sf::style_node(p, fn() { ui::style(w=.Full) }, loc="src/sfbase/viewer_tab.pion@stillfail")
       match vw.bytes.untracked() {
         Some(b) =>
-        match viz_mbui_parse_bytes(vw.file.name, b) {
+        match viz_widget_parse_bytes(vw.file.name, b) {
           Some(widget) =>
-          viz_mbui_node(p, place, widget, fn() { state_sig.get().unwrap_or(codec::Json::Null) }, VizHears::{
+          viz_widget_node(p, place, widget, fn() { state_sig.get().unwrap_or(codec::Json::Null) }, VizHears::{
             keep: if vw.station != "" && vw.key != "" {
               Some(fn(st) { viz_keep(src, vw.station, vw.key, vw.file.path, st) })
             } else {
@@ -1573,11 +1577,22 @@ pub fn Viewer::window_offered(self : Viewer) -> Bool {
 fn Viewer::hand_to(self : Viewer, to : Viewer) -> Unit {
   to.bytes.set(self.bytes.untracked())
   to.sniffed.set(self.sniffed.untracked())
+  to.thumb_mime = self.thumb_mime
+  to.thumb_only.set(self.thumb_only.untracked())
   to.previewed.set(self.previewed.untracked())
   to.whole_wanted.set(self.whole_wanted.untracked())
   to.whole_failed.set(self.whole_failed.untracked())
   to.no_preview.set(self.no_preview.untracked())
+  to.stand_in_kept.set(self.stand_in_kept.untracked())
   to.got.set(self.got.untracked())
+  to.download_asked_purposes = self.download_asked_purposes
+  self.download_asked_purposes = []
+  to.install_after = self.install_after
+  to.share_after = self.share_after
+  to.save_after = self.save_after
+  self.install_after = false
+  self.share_after = false
+  self.save_after = false
   to.error.set(self.error.untracked())
   to.asked = self.asked
   to.media = self.media
@@ -1644,14 +1659,15 @@ pub fn Viewer::to_window(self : Viewer) -> Bool {
   // (no window after all: the whole window's viewer again, with what it held)
   tab_windows_viewing.remove(key)
   viewer_window_steps.remove(f.tab)
-  viewer_from_tab(f)
+  viewer_from_tab(f, display_in.v)
   false
 }
 
 ///|
 /// Chat tab `f`'s viewer (one from the whole window's viewer in a window of its own) handed back to a whole window's
-/// viewer, opened over the first window as it is (移回主窗口), the tab's let go of: whether it was.
-fn viewer_from_tab(f : TabFull) -> Bool {
+/// viewer, display `to`'s (window_shell.pion), opened over what that one shows (移回主窗口), the tab's let go of in the
+/// display in place: whether it was. Every window has a viewer of its own: one set in the tab's window goes with it.
+fn viewer_from_tab(f : TabFull, to : Int) -> Bool {
   let chat = f.chat.station + ":" + f.chat.session
   let id = tab_viewer_id(chat, f.tab)
   guard collections::ordered_map_get_mapkey(tab_viewers, id) is Some(t) else { return false }
@@ -1663,9 +1679,12 @@ fn viewer_from_tab(f : TabFull) -> Bool {
   tab_viewers.remove(id)
   tab_viewer_revokes.set(tab_viewer_revokes.untracked() + 1)
   was.let_go()
-  close_now()
-  preview_choice.v += 1
-  viewer.set(Some(v))
+  // (what was open there closed, and a preview asked for there before this one left unanswered)
+  in_shell(to, fn() {
+    close_now()
+    preview_choice.v += 1
+    viewer.set(Some(v))
+  })
   true
 }
 
@@ -1680,6 +1699,6 @@ pub fn viewer_window_back(f : TabFull) -> Unit {
   // (by the account the window was opened under, whichever is current now)
   tab_windows_viewing.remove(window_here_tab_key(wid, f))
   window_gives_back(wid)
-  viewer_from_tab(f) |> ignore
+  viewer_from_tab(f, front) |> ignore
   hostapi::window_front_id(front) |> ignore
 }

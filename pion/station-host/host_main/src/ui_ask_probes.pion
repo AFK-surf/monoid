@@ -299,7 +299,7 @@ fn execute_ui_ask_probe(
     "test.groupLeftBehind" => {
       let child_res = proc::child_spawn(w, ["/bin/sh", "-c", "sleep 30 &"], proc::spawn_options())
       match child_res {
-        Err(e) => ui_err("Error", base_codec::json_str(e))
+        Err(e) => ui_err("Error", base_codec::json_str(e.to_string()))
         Ok(child) => {
           let pid = proc::child_pid(child)
           let _ = proc::child_wait(w, child)

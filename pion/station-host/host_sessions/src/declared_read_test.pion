@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_runtime"
 import "sql_db"
@@ -21,11 +22,12 @@ fn declared_read_wait(db : sql_db::Db, owner : TurnOwner, at : Int64) -> Unit {
   debug_assert(!(prop(result, "isError") is Bool(true)), base_codec::json_stringify(result))
   let row = declared_read_row(db)
   debug_assert(text_column(row, "declared") == "waiting" && int_column(row, "wait_seconds") == 900L, "waiting recorded")
-  debug_assert(snapshot_mid_turn_waits(owner.data, at).contains("chat:read"), "mid-turn timer armed")
+  debug_assert(owner.retries.mid_waits.snapshot(at).contains("chat:read"), "mid-turn timer armed")
 }
 
 // Feed the actual stream parser. At each read the actor handles the reports from the preceding frame in FIFO order.
-fn declared_read_claude(steer : Bool) -> Unit {
+// `carried`: the reply under way ends before the notice written is read, and Claude Code goes on with it by itself.
+fn declared_read_claude(steer : Bool, carried~ : Bool = false) -> Unit {
   let dir = fo_temp("declare-read")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
@@ -46,6 +48,7 @@ fn declared_read_claude(steer : Bool) -> Unit {
   let mut phase = 0
   let mut kept = false
   let mut cleared = false
+  let mut owes_reply = carried
   let read = fn() -> Result[AgentOutput, String] {
     phase += 1
     let at = 1000L + phase.to_int64() * 100L
@@ -57,7 +60,7 @@ fn declared_read_claude(steer : Bool) -> Unit {
         }
         Read(k, t) => {
           trace.push("read")
-          debug_assert(!handle_turn_read(db, owner, k, t), "no queued successor")
+          debug_assert(handle_turn_read(db, owner, k, t) is Ok(false), "no queued successor")
         }
         _ => ()
       }
@@ -78,19 +81,24 @@ fn declared_read_claude(steer : Bool) -> Unit {
       return Ok(Out(requesting.to_bytes()))
     }
     if phase == 3 && steer {
-      debug_assert(writes.length() == 2 && writes[1].contains("follow-up") && run.pending.is_none() && run.unread, "notice written")
-      debug_assert(!owner.notices.pending.contains(key), "notice acknowledged")
+      debug_assert(writes.length() == 2 && writes[1].contains("follow-up") && run.pending.is_some() && run.has_steer_written() && run.unread, "notice written, awaiting Read")
+      debug_assert(owner.notices.pending.contains(key), "notice pending until Read")
+      if owes_reply {
+        owes_reply = false
+        phase -= 1
+        return Ok(Out("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"first\"}\n".to_bytes()))
+      }
       return Ok(Out(requesting.to_bytes()))
     }
     if phase == 4 && steer {
-      cleared = !run.unread && text_column(declared_read_row(db), "declared") == "" && !snapshot_mid_turn_waits(dir, at).contains(key)
+      cleared = !run.unread && run.pending.is_none() && !run.has_steer_written() && !owner.notices.pending.contains(key) && text_column(declared_read_row(db), "declared") == "" && !owner.retries.mid_waits.snapshot(at).contains(key)
       declared_read_wait(db, owner, at)
       trace.push("state")
       return Ok(Out(requesting.to_bytes()))
     }
     debug_assert(phase == (if steer { 5 } else { 3 }), "bounded frame sequence")
     let row = declared_read_row(db)
-    kept = !owes_state(row, run.progress_post) && snapshot_mid_turn_waits(dir, at).contains(key)
+    kept = !owes_state(row, run.progress_post) && owner.retries.mid_waits.snapshot(at).contains(key)
     Ok(Out("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}\n".to_bytes()))
   }
   let write = fn(line : String) -> Result[Unit, String] { writes.push(line); Ok(()) }
@@ -119,12 +127,19 @@ fn declared_read_claude(steer : Bool) -> Unit {
     "requesting lost wait: " + trace.join(",") + " seq=" + seq.to_string() + " declared=" + state + " seconds=" + seconds.to_string() + " timer=" + timer.to_string() + " recover=" + recover.to_string())
 }
 
-test "declared read: Claude requesting after a tool preserves the wait through completion" {
+test "declared read: Claude requesting after a tool preserves the wait through completion" (w : World) {
+  station_sys::set_world(w)
   declared_read_claude(false)
 }
 
-test "declared read: Claude consumes one notice and repeated requesting preserves the next wait" {
+test "declared read: Claude consumes one notice and repeated requesting preserves the next wait" (w : World) {
+  station_sys::set_world(w)
   declared_read_claude(true)
+}
+
+test "declared read: a notice Claude goes on with after its reply is read once, and the state said on it is kept" (w : World) {
+  station_sys::set_world(w)
+  declared_read_claude(true, carried=true)
 }
 
 // An early status can still belong to the preceding request. Neither it nor a late status of another turn
@@ -162,17 +177,17 @@ fn declared_read_delivery(letter : Bool, reverse : Bool = false) -> Unit {
   if reverse {
     queue()
     debug_assert(run.input.try_recv() is Ok(Some(_)))
-    debug_assert(!handle_turn_read(db, owner, key, "old") && run.unread)
-    debug_assert(!handle_turn_read(db, owner, key, "t"))
+    debug_assert(handle_turn_read(db, owner, key, "old") is Ok(false) && run.unread)
+    debug_assert(handle_turn_read(db, owner, key, "t") is Ok(false))
     debug_assert(!run.unread && run.pending.is_some() && stamp() == -1L, "a strong Read can arrive first")
-    debug_assert(!snapshot_mid_turn_waits(dir, 1300L).contains(key) && matches_null(sql_db::row_val(declared_read_row(db), "declared")))
+    debug_assert(!owner.retries.mid_waits.snapshot(1300L).contains(key) && matches_null(sql_db::row_val(declared_read_row(db), "declared")))
     declared_read_wait(db, owner, 1350L)
-    debug_assert(!handle_turn_read(db, owner, key, "t"))
+    debug_assert(handle_turn_read(db, owner, key, "t") is Ok(false))
     debug_assert(pt_deliver(db, owner, key, [], [], 1360L).is_ok())
     debug_assert(!(run.input.try_recv() is Ok(Some(_))))
     debug_assert(handle_turn_written(db, owner, key, "t", 1400L) is Ok(true))
     debug_assert(stamp() == 1400L && run.pending.is_none() && !run.unread)
-    debug_assert(snapshot_mid_turn_waits(dir, 1400L).contains(key) && text_column(declared_read_row(db), "declared") == "waiting")
+    debug_assert(owner.retries.mid_waits.snapshot(1400L).contains(key) && text_column(declared_read_row(db), "declared") == "waiting")
   } else {
     // The actor queues input while the resumed stream is already reading an older batch of frames.
     let (template, sessions, events) = rdl_make_input(dir, key, "t", "opus", "", "", "", false, host_runtime::CancelToken::new())
@@ -202,15 +217,15 @@ fn declared_read_delivery(letter : Bool, reverse : Bool = false) -> Unit {
           }
           Read(k, t) => {
             trace.push("read")
-            debug_assert(handle_turn_read(db, owner, k, t), "only a consumed steer wakes B")
+            debug_assert(handle_turn_read(db, owner, k, t, at_ms=1400L) is Ok(true), "only a consumed steer wakes B")
           }
           _ => ()
         }
       }
       if phase == 2 {
-        debug_assert(writes == 1 && stamp() == 1400L && run.pending.is_none() && run.has_unread_in(1L))
-        debug_assert(!handle_turn_read(db, owner, key, "old"))
-        debug_assert(text_column(declared_read_row(db), "declared") == "waiting" && snapshot_mid_turn_waits(dir, 1400L).contains(key))
+        debug_assert(writes == 1 && stamp() == -1L && run.pending.is_some() && run.has_steer_written() && run.has_unread_in(1L))
+        debug_assert(handle_turn_read(db, owner, key, "old") is Ok(false))
+        debug_assert(text_column(declared_read_row(db), "declared") == "waiting" && owner.retries.mid_waits.snapshot(1400L).contains(key))
         debug_assert(pt_deliver(db, owner, key, [], [], 1410L).is_ok() && !(run.input.try_recv() is Ok(Some(_))))
         return Ok(Out(batch))
       }
@@ -227,12 +242,12 @@ fn declared_read_delivery(letter : Bool, reverse : Bool = false) -> Unit {
   }
   if !reverse {
     let cleared = declared_read_row(db)
-    debug_assert(!run.unread && run.unread_threads.length() == 0 && !snapshot_mid_turn_waits(dir, 1500L).contains(key))
+    debug_assert(!run.unread && run.unread_threads.length() == 0 && !owner.retries.mid_waits.snapshot(1500L).contains(key))
     debug_assert(matches_null(sql_db::row_val(cleared, "declared")) && matches_null(sql_db::row_val(cleared, "wait_seconds")))
   }
   let done = base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("finished"))])
   let _ = post_state_at(db, owner, key, done, false, 1600L, now_mono_ms=1600L)
-  debug_assert(handle_turn_read(db, owner, key, "t"), "a duplicate may still wake the queue")
+  debug_assert(handle_turn_read(db, owner, key, "t", at_ms=1600L) is Ok(true), "a duplicate may still wake the queue")
   debug_assert(text_column(declared_read_row(db), "declared") == "all_done" && stamp() == 1400L, "same input cannot cancel twice")
   debug_assert(pt_deliver(db, owner, key, [], [], 1700L).is_ok())
   match run.input.try_recv() {
@@ -241,25 +256,29 @@ fn declared_read_delivery(letter : Bool, reverse : Bool = false) -> Unit {
   }
   debug_assert(!(run.input.try_recv() is Ok(Some(_))))
   debug_assert(handle_turn_written(db, owner, key, "t", 1800L) is Ok(false))
-  debug_assert(!handle_turn_read(db, owner, key, "t"))
+  debug_assert(handle_turn_read(db, owner, key, "t", at_ms=1800L) is Ok(false))
   debug_assert(text_column(declared_read_row(db), "declared") == "", "new input cancels all_done")
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "declared read: an early status cannot consume an unwritten message" {
+test "declared read: an early status cannot consume an unwritten message" (w : World) {
+  station_sys::set_world(w)
   declared_read_delivery(false)
 }
 
-test "declared read: an early status cannot consume an unwritten letter" {
+test "declared read: an early status cannot consume an unwritten letter" (w : World) {
+  station_sys::set_world(w)
   declared_read_delivery(true)
 }
 
-test "declared read: a strong Read before Written releases the successor once" {
+test "declared read: a strong Read before Written releases the successor once" (w : World) {
+  station_sys::set_world(w)
   declared_read_delivery(false, reverse=true)
 }
 
-test "declared read: replay without a steer preserves need_help until a new message is consumed" {
+test "declared read: replay without a steer preserves need_help until a new message is consumed" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("read-help")
   let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
@@ -277,22 +296,23 @@ test "declared read: replay without a steer preserves need_help until a new mess
   let question = declared_read_row(db)
   debug_assert(text_column(question, "declared") == "need_help")
   debug_assert(int_column(question, "about_thread") == 1L && int_column(question, "about_n") == 1L && text_column(question, "about_ts") == "1.1")
-  debug_assert(!handle_turn_read(db, owner, key, "t"))
+  debug_assert(handle_turn_read(db, owner, key, "t") is Ok(false))
   debug_assert(handle_turn_written(db, owner, key, "t", 1300L) is Ok(false))
-  debug_assert(!handle_turn_read(db, owner, key, "t"))
+  debug_assert(handle_turn_read(db, owner, key, "t") is Ok(false))
   debug_assert(text_column(declared_read_row(db), "declared") == "need_help", "opening and replay are not a steer")
   debug_assert(db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,2,'1.400001','message','person','lin@example.com','answer',1400); INSERT INTO deliveries(thread,n,session) VALUES(1,2,'chat:read')").is_ok())
   debug_assert(pt_deliver(db, owner, key, [], [], 1400L).is_ok())
   debug_assert(run.input.try_recv() is Ok(Some(_)))
   debug_assert(handle_turn_written(db, owner, key, "t", 1500L) is Ok(false))
-  debug_assert(run.has_unread_in(1L) && text_column(declared_read_row(db), "declared") == "need_help")
-  debug_assert(!handle_turn_read(db, owner, key, "t"))
-  debug_assert(!run.unread && matches_null(sql_db::row_val(declared_read_row(db), "declared")))
+  debug_assert(run.pending.is_some() && run.has_steer_written() && run.has_unread_in(1L) && text_column(declared_read_row(db), "declared") == "need_help")
+  debug_assert(handle_turn_read(db, owner, key, "t", at_ms=1500L) is Ok(false))
+  debug_assert(!run.unread && run.pending.is_none() && !run.has_steer_written() && matches_null(sql_db::row_val(declared_read_row(db), "declared")))
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "declared read: draining and replay keep the original turn's remaining wait" {
+test "declared read: draining and replay keep the original turn's remaining wait" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("read-handover")
   let db = hr_open_db(dir)
   let owner = wt_test_owner(dir)
@@ -309,7 +329,7 @@ test "declared read: draining and replay keep the original turn's remaining wait
   let _ = slot.joined.send(false)
   let (handed, _) = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 2000L }, wait_ms=0L)
   debug_assert(handed.get(key) == Some("t"))
-  let waits = snapshot_mid_turn_waits(dir, 2000L)
+  let waits = owner.retries.mid_waits.snapshot(2000L)
   debug_assert(waits.contains(key))
   let (left, seconds, seq) = waits[key]
   debug_assert(left == 899200L && seconds == 900L && seq == 1L)
@@ -321,7 +341,7 @@ test "declared read: draining and replay keep the original turn's remaining wait
   restore_mid_turn_waits(db, successor, snapshot, 3000L)
   let _ = handle_turn_read(db, successor, key, "t")
   debug_assert(text_column(declared_read_row(db), "declared") == "waiting")
-  let (remaining, _, _) = snapshot_mid_turn_waits(dir, 3100L)[key]
+  let (remaining, _, _) = successor.retries.mid_waits.snapshot(3100L)[key]
   debug_assert(remaining == left - 100L)
   cancel_mid_turn_wait(successor, key)
   engine.close()

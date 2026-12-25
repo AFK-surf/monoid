@@ -11,17 +11,39 @@ import type { ConfigFile } from "../../ops/config.ts";
 import type { Copies, RestoreFrom } from "../../replica/copies.ts";
 import type { Retire } from "../../replica/retire.ts";
 import { type HandedOff, type HandoffAsk, HandoffRefused } from "../../replica/handoff.ts";
-import { applyBackupUpdate, normalizeS3Target, readBackupConfig, s3ConfigVersion, targetsMoved } from "../../replica/backup-config.ts";
+import { type NormalizedBackupConfig, type NormalizedS3Target, applyBackupUpdate, keptSigner, normalizeS3Target, readBackupConfig, s3ConfigVersion, takesWs, targetsMoved } from "../../replica/backup-config.ts";
 import { backupRefusalCode, restoreRefusalCode, retireRefusalCode } from "../../replica/refusal-codes.ts";
 import { deleteTargetScope } from "../../replica/catalog-access.ts";
 import { UNVERIFIED_BACKUP } from "../../store/cloud-archive.ts";
-import { compactStatus } from "../../replica/cloud-deletes.ts";
+import { backupStatus } from "../../replica/cloud-deletes.ts";
 import { WORKSPACE } from "../../replica/format.ts";
 import { S3Client, S3ConnectionError } from "../../replica/s3.ts";
 import { Refused } from "../../mesh/bus.ts";
 import { tr } from "../../ops/i18n.ts";
 
 type Binding = [string, string];
+
+/// Why a change of the targets was refused as other workspaces' conversations are read from one of them: how many.
+class HeldOthers extends Error {
+  readonly n: number;
+  readonly code: "archiveHeldOthers" | "heldUnreachable";
+  constructor(n: number, code: "archiveHeldOthers" | "heldUnreachable") {
+    super(code === "archiveHeldOthers"
+      ? `${n} archived conversation(s) of other workspaces are still only in a target this would remove or change: this station is bringing them back, try again once none is left`
+      : `${n} archived conversation(s) of other workspaces are still only in this target, and it cannot be read with these settings: check the access key and secret`);
+    this.n = n;
+    this.code = code;
+  }
+}
+
+/// The targets of `before` that `after` signs or reaches otherwise in the same place: read there as before, if the bucket
+/// takes it.
+const reachedOtherwise = (before: NormalizedBackupConfig, after: NormalizedBackupConfig): NormalizedS3Target[] =>
+  after.s3.filter((n) => {
+    const t = before.s3.find((x) => x.id === n.id);
+    return t !== undefined && n.legacy && deleteTargetScope(t) === deleteTargetScope(n)
+      && (t.accessKeyId !== n.accessKeyId || t.secretAccessKey !== n.secretAccessKey || t.region !== n.region || t.forcePathStyle !== n.forcePathStyle);
+  });
 
 export function removalToken(before: Binding[], removed: Binding[]) {
   const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
@@ -45,6 +67,7 @@ export const routes = ({
   retire,
   starts,
   config,
+  home = () => null,
   changed,
   handoff,
   quiet,
@@ -59,12 +82,15 @@ export const routes = ({
   retire: Retire;
   starts: boolean;
   config?: Pick<ConfigFile, "raw" | "updateSoon">;
+  /// The station's home workspace: whose a target is while config.json does not say.
+  home?: () => string | null;
   changed?: () => void;
   handoff?: (a: HandoffAsk) => Promise<HandedOff>;
   /// Whether this station hands workspace `ws`'s chats to another now (replica/retire.ts): no chat is opened there then.
   quiet?: (ws: string) => boolean;
-  /// How many conversations let go to the cloud the targets named would leave with no archive (store `cloudStranded`).
-  cloudStranded?: (change: { before: [string, string][]; after: [string, string][] }) => number;
+  /// How many conversations let go to the cloud the targets named would leave with no archive (store `cloudStranded`);
+  /// `not`: those of every workspace but this.
+  cloudStranded?: (change: { before: [string, string][]; after: [string, string, (string | null)?][] }, not?: string) => number;
   /// How many deleted conversations still have pending remote cloud-archive deletions on the targets named.
   cloudDeletePending?: (gone: readonly string[]) => number;
   pendingCompaction?: (scope: string) => boolean;
@@ -148,7 +174,7 @@ export const routes = ({
     pattern: /^\/copies\/settings$/,
     handle: async (r: Request) => {
       if (!managesStation(r.viewer)) return codedError(403, "only the workspace's owners and admins manage backup settings", "station.refused.copies.settingsManagersOnly");
-      return json(200, JSON.stringify(compactStatus(copies.backupView(r.viewer.workspace), !!compact)));
+      return json(200, JSON.stringify(backupStatus(copies.backupView(r.viewer.workspace), !!compact, true)));
     },
   },
   {
@@ -163,6 +189,26 @@ export const routes = ({
       if (expectedS3Version !== undefined && typeof expectedS3Version !== "string") return error(400, "Set expectedS3Version to a string.");
       if (typeof forceRemovePending !== "boolean") return error(400, "Set forceRemovePending to true or false.");
       if (forceRemoveToken !== undefined && typeof forceRemoveToken !== "string") return error(400, "Set forceRemoveToken to a string.");
+      const ws = r.viewer.workspace ?? home();
+      const read = (raw: unknown) => readBackupConfig(raw, home());
+      const own = (c: NormalizedBackupConfig) => c.s3.filter((t) => takesWs(t, ws));
+      const reach = (t: NormalizedS3Target): Binding => [t.id, deleteTargetScope(t)];
+      const othersIn = (t: NormalizedS3Target) => cloudStranded?.({ before: [reach(t)], after: [] }, ws ?? "") ?? 0;
+      // (another key or secret for a target other workspaces' conversations are still read from: tried before it is
+      // saved, off the config's lock, and only what was tried is taken there)
+      const tried = new Set<string>();
+      try {
+        const now = config.raw();
+        for (const t of reachedOtherwise(read(now), read(applyBackupUpdate(now, changes, ws, home())))) {
+          const n = othersIn(t);
+          if (n === 0) continue;
+          await new S3Client(t).testConnection().catch(() => { throw new HeldOthers(n, "heldUnreachable"); });
+          tried.add(JSON.stringify(t));
+        }
+      } catch (e) {
+        if (e instanceof HeldOthers) return codedError(409, e.message, "station.refused.copies.heldUnreachable", { n: e.n });
+        // (what is wrong with the change itself is said as it is applied below)
+      }
       let forceToken: string | undefined;
       let generatedKeys: Record<string, string> = {};
       let stranded = 0;
@@ -173,25 +219,36 @@ export const routes = ({
         await config.updateSoon((raw) => {
           // (a target that holds conversations let go to it stays as it is while nothing else holds them: they are read
           // back from there alone; checked against the config as it is written)
-          const before = readBackupConfig(raw);
-          if (expectedS3Version !== undefined && expectedS3Version !== s3ConfigVersion(before.s3)) {
+          const before = read(raw);
+          if (expectedS3Version !== undefined && expectedS3Version !== s3ConfigVersion(own(before))) {
             throw new Refused("Backup settings changed. Reload and try again.");
           }
-          const updated = applyBackupUpdate(raw, changes);
+          const updated = applyBackupUpdate(raw, changes, ws, home());
           generatedKeys = updated.generatedKeys;
-          const gone = targetsMoved(before, updated.backup);
-          const after = readBackupConfig({ backup: updated.backup });
+          const after = read(updated);
+          const put = () => {
+            raw.backup = updated.backup;
+            if (updated.workspaceBackups === undefined) delete raw.workspaceBackups;
+            else raw.workspaceBackups = updated.workspaceBackups;
+          };
+          for (const t of reachedOtherwise(before, after)) {
+            if (!tried.has(JSON.stringify(t)) && othersIn(t) > 0) throw new Refused("Backup settings changed. Reload and try again.");
+          }
+          const gone = targetsMoved(before, after);
           if (gone.length || forceRemovePending) {
-            const bindings = (config: typeof before) => config.s3.map((t): Binding => [t.id, deleteTargetScope(t)]);
+            const bindings = (config: typeof before) => config.s3.map(reach);
             const current = bindings(before);
             const next = bindings(after);
             const kept = new Set(next.map(([, scope]) => scope));
             const removed = current.filter(([, scope]) => !kept.has(scope));
             forceToken = removalToken(current, removed);
-            stranded = cloudStranded?.({ before: current, after: next }) ?? 0;
+            const change = { before: current, after: after.s3.map((t): [string, string, string | null] => [...reach(t), t.legacy ? null : t.ws]) };
+            const others = cloudStranded?.(change, ws ?? "") ?? 0;
+            stranded = (cloudStranded?.(change) ?? 0) - others;
             if (stranded > 0) throw new Error(`${stranded} archived conversation(s) are kept only in the cloud archive of a target this would remove or change: show them again first, or keep that target as it is`);
+            if (others > 0) throw new HeldOthers(others, "archiveHeldOthers");
             if (forceRemovePending && forceRemoveToken === forceToken) {
-              raw.backup = updated.backup;
+              put();
               return;
             }
             const ids = removed.map(([id]) => id);
@@ -207,9 +264,10 @@ export const routes = ({
               throw new Error("Run Clean up now and wait for remote cleanup. If the bucket is unreachable, force removal can leave old objects in it.");
             }
           }
-          raw.backup = updated.backup;
+          put();
         });
       } catch (e) {
+        if (e instanceof HeldOthers) return codedError(409, e.message, `station.refused.copies.${e.code}`, { n: e.n });
         // (coded, so the person reads it in their language: the target left as it is, the chats to show again first)
         if (stranded > 0) return codedError(409, (e as Error).message, "station.refused.copies.archiveHeld", { n: stranded });
         if (e instanceof Refused) return error(409, e.message);
@@ -222,7 +280,7 @@ export const routes = ({
       }
       copies.configChanged();
       changed?.();
-      const view = compactStatus(copies.backupView(r.viewer.workspace), !!compact);
+      const view = backupStatus(copies.backupView(r.viewer.workspace), !!compact, true);
       return json(200, JSON.stringify({ ...view, generatedKeys }));
     },
   },
@@ -249,8 +307,11 @@ export const routes = ({
       if (!managesStation(r.viewer)) return codedError(403, "only the workspace's owners and admins test backup targets", "station.refused.copies.testManagersOnly");
       const b = body(r);
       if (b === null || typeof b !== "object" || Array.isArray(b)) return error(400, "invalid JSON");
-      const saved = config === undefined ? [] : readBackupConfig(config.raw()).s3;
+      // (what is kept of the asker's workspace's own targets alone, and its key and secret only for the same endpoint)
+      const ws = r.viewer.workspace ?? home();
+      const saved = config === undefined ? [] : readBackupConfig(config.raw(), home()).s3.filter((t) => takesWs(t, ws));
       const prev = typeof b.id === "string" && b.id !== "" ? saved.find((t) => t.id === b.id) : undefined;
+      const signer = keptSigner(prev, b.endpoint ?? prev?.endpoint);
       let target;
       try {
         target = normalizeS3Target(
@@ -262,10 +323,11 @@ export const routes = ({
             bucket: b.bucket ?? prev?.bucket,
             prefix: b.prefix ?? prev?.prefix,
             forcePathStyle: b.forcePathStyle ?? prev?.forcePathStyle,
-            accessKeyId: typeof b.accessKeyId === "string" && b.accessKeyId.trim() !== "" ? b.accessKeyId.trim() : prev?.accessKeyId,
-            secretAccessKey: typeof b.secretAccessKey === "string" && b.secretAccessKey !== "" ? b.secretAccessKey : prev?.secretAccessKey,
+            accessKeyId: typeof b.accessKeyId === "string" && b.accessKeyId.trim() !== "" ? b.accessKeyId.trim() : signer?.accessKeyId,
+            secretAccessKey: typeof b.secretAccessKey === "string" && b.secretAccessKey !== "" ? b.secretAccessKey : signer?.secretAccessKey,
             // encryptionKey is not needed to test S3 connectivity; use a valid dummy 64-hex if absent.
             encryptionKey: typeof b.encryptionKey === "string" && b.encryptionKey !== "" ? b.encryptionKey : (prev?.encryptionKey ?? "0".repeat(64)),
+            includeAttachments: b.includeAttachments ?? prev?.includeAttachments,
             includeTranscripts: b.includeTranscripts ?? prev?.includeTranscripts,
           },
           0,

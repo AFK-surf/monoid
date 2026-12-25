@@ -145,13 +145,14 @@ test("blackbox HTTP: the machine's sessions are listed with the station session 
         const names = Object.keys(row);
         w.prepare(`INSERT INTO sessions (${names.join(",")}) VALUES (${names.map(() => "?").join(",")})`).run(...(names.map((n) => row[n]) as any[]));
       };
+      const baseAt = Date.now() - 60_000;
       w.exec("BEGIN IMMEDIATE");
-      put("earlier-first", "claude", owned.id, 10);
-      put("earlier-last", "claude", owned.id, 10);
-      put("inherited-runtime", "codex", inherited, 40);
+      put("earlier-first", "claude", owned.id, baseAt + 10);
+      put("earlier-last", "claude", owned.id, baseAt + 10);
+      put("inherited-runtime", "codex", inherited, baseAt + 40);
       w.prepare("UPDATE sessions SET original_runtime = 'claude' WHERE key = ?").run("inherited-runtime");
       w.prepare("INSERT INTO runtime_sessions (session_key, id, at, runtime) VALUES (?, ?, ?, NULL)").run("inherited-runtime", inherited, 1);
-      for (let i = 0; i < 200; i++) put(`unrelated-${i}`, "claude", `other-${i}`, 100 + i);
+      for (let i = 0; i < 200; i++) put(`unrelated-${i}`, "claude", `other-${i}`, baseAt + 100 + i);
       w.exec("COMMIT");
     } finally { w.close(); }
     const unowned = "44444444-aaaa-bbbb-cccc-000000000004";

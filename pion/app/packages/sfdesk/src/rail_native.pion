@@ -233,10 +233,10 @@ fn bar_action(id : String, title : String, icon : String, act : () -> Unit, raw?
       break
     }
   }
-  // Even the short system column needs its entries to the chat's info and menu. (Read as the page is built: the column
-  // come to be short or no longer, what built it builds again and hands as it is now, what it handed before not left
-  // in the bars.)
-  if !sf::native_on() || (column_short.get() && id != "chat/info" && id != "chat/more") {
+  // Even the short system column needs its entries to the chat's info and menu, plus new-chat files (the sole action on
+  // NewChat). (Read as the page is built: the column come to be short or no longer, what built it builds again and hands
+  // as it is now, what it handed before not left in the bars.)
+  if !sf::native_on() || (column_short.get() && id != "chat/info" && id != "chat/more" && id != "new/files") {
     return false
   }
   let data = match raw {
@@ -474,16 +474,16 @@ fn native_side_now() -> Unit {
 }
 
 ///|
-/// Whether the column's cards are logged as they change (MBUI_NAV_LOG=1).
+/// Whether the column's cards are logged as they change (STILLFAIL_NAV_LOG=1).
 fn nav_logged() -> Bool {
   if nav_log_on.v < 0 {
-    { let r = nav_log_on; r.v = (if ui::env("MBUI_NAV_LOG") == "1" { 1 } else { 0 }) }
+    { let r = nav_log_on; r.v = (if ui::env("STILLFAIL_NAV_LOG") == "1" { 1 } else { 0 }) }
   }
   nav_log_on.v == 1
 }
 
 ///|
-/// MBUI_NAV_LOG as the process was given it, asked once (-1: not yet).
+/// STILLFAIL_NAV_LOG as the process was given it, asked once (-1: not yet).
 // kept across runs: the process's environment, the same for each
 // moved to 00_init_order.pion: nav_log_on
 
@@ -733,9 +733,14 @@ fn rail_nav(src : sfbase::Source, w : sfbase::Workspace, _all : Array[sfbase::Wo
   // (the host knows the overflow tab by its menu: every overflow place plus 设置 a row, the one shown ticked)
   tabs.push(hostapi::NavItem::{ ..more_item, menu: more_rows })
   let at = if sf::native_side() { "act/" } else { "lead/" }
-  // (待处理 a popover over the page, as the bell's: pressed, never chosen; in the column down the side, upright at the
-  // bar's lead, left of the top, on the status bar's row: the user 2026-10-27)
-  tabs.push(hostapi::NavItem::{ ..item(at + "attention", rail_label(src, "attention"), "bell"), dot: bell_lit(src, w) })
+  // (待处理: with inbox_on it is a sidebar place, so light the bell as prominent bell-fill while active and keep
+  // selected="" so the host dims the tab bar; legacy popover stays unlit "bell")
+  let inbox_lit = sfbase::inbox_on(src) && lit == "attention"
+  tabs.push(hostapi::NavItem::{
+    ..item(at + "attention", rail_label(src, "attention"), if inbox_lit { "bell-fill" } else { "bell" }),
+    dot: bell_lit(src, w),
+    prominent: inbox_lit,
+  })
   let selected = tab_of_place(slots.slots(), lit)
   let t = sf::theme()
   let new_item : hostapi::NavItem = hostapi::NavItem::{
@@ -766,7 +771,7 @@ fn rail_nav(src : sfbase::Source, w : sfbase::Workspace, _all : Array[sfbase::Wo
 /// The places the system's tabs hold, always using the fixed default bars (@sfbase.bars_in ignores saved barsBy/bars on
 /// iPhone Duo): the first three a tab each, the rest the last tab's overflow menu.
 fn native_slots(src : sfbase::Source, ws : String) -> sfbase::BarSlots {
-  let flat = sfbase::bars_flat(sfbase::bars_in(src, ws).0)
+  let flat = sfbase::bars_shown_flat(src, ws)
   sfbase::bar_slots_of(flat, ws, Some(native_place_shown(flat)))
 }
 
@@ -856,7 +861,8 @@ fn rail_native_taps(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace) ->
     // as the system's tab apps have it: the user, 2026-10-26)
     let slots = native_slots(src, w.id)
     let now = tab_of_place(slots.slots(), lit_place())
-    if (id.starts_with("place/") || id == "settings") && id != now {
+    let inbox_enter = (id == "act/attention" || id == "lead/attention") && sfbase::inbox_on(src) && lit_place() != "attention"
+    if ((id.starts_with("place/") || id == "settings") && id != now) || inbox_enter {
       if now.starts_with("place/") {
         tabs_kept.set(tab_kept_key(w.id, now), sfbase::app.nav.pages())
       }
@@ -864,6 +870,7 @@ fn rail_native_taps(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace) ->
       chat_own.info_open.set(false)
       chat_own.jobs_open.set(false)
       chat_own.subchats_open.set(false)
+      chat_own.gpus_open.set(false)
       sf::close_all_presented()
     }
     if id == now {
@@ -893,15 +900,12 @@ fn rail_native_taps(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace) ->
           }
         }
         sfpages::filter_menu(from, if now == "chats" { "all" } else { now }, fn(pick) {
-          rail_go_told(src, w, if pick == "all" { "chats" } else { pick }, fn(_, g) { g() })
+          rail_go_told(src, w, pick, fn(_, g) { g() })
         }, src=Some(src), ws=w.id, archive=Some(archive_side_filter(src, w.id)))
         native_filter_opener.v.mark()
       }
     } else if id.starts_with("sidebar/filter/") {
-      match utf16::slice(id, 15, utf16::len(id)) {
-        "all" => rail_go(c, src, w, "chats")
-        f => rail_go(c, src, w, f)
-      }
+      rail_go(c, src, w, utf16::slice(id, 15, utf16::len(id)))
     } else if id.starts_with("ws/") {
       let ws = utf16::slice(id, 3, utf16::len(id))
       if ws != w.id {
@@ -958,7 +962,18 @@ fn rail_native_taps(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace) ->
         }
       }
     } else if id == "act/attention" || id == "lead/attention" {
-      rail_go(c, src, w, "attention")
+      if sfbase::inbox_on(src) {
+        if lit_place() != "attention" {
+          rail_go(c, src, w, "attention")
+          if wide.tape.untracked() && wide.tape_at.untracked() != Side {
+            wide.tape_ask.set(Some(TapePane::Side))
+          }
+        } else if wide.tape.untracked() && wide.tape_at.untracked() != Side {
+          wide.tape_ask.set(Some(TapePane::Side))
+        }
+      } else {
+        rail_go(c, src, w, "attention")
+      }
     }
   }
   cleanup()
@@ -987,7 +1002,7 @@ fn bar_gap_now() -> Double {
 }
 
 ///|
-/// What MBUI_NAV_LOG said last of the page's actions (a probe: said again only as they change).
+/// What STILLFAIL_NAV_LOG said last of the page's actions (a probe: said again only as they change).
 // moved to 00_init_order.pion: nav_log_was
 
 ///|

@@ -1,0 +1,213 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "station_sys"
+
+fn backoff_fixture(w : World, latest : Option[String], started : Option[base_codec::Json], exit_code : Option[String], backoff_text : Option[String]) -> Updates {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-backoff-" + station_sys::random_hex(8).unwrap_or("0000")
+  let dir = root + "/run"
+  let app = root + "/app"
+  debug_assert(station_sys::mkdir_p(dir), "create run directory")
+  debug_assert(station_sys::mkdir_p(app), "create app directory")
+  debug_assert(station_sys::write_file_atomic(app + "/BUILD", "17248\n".to_bytes()), "write BUILD")
+  debug_assert(station_sys::write_file_atomic(app + "/CHANNEL", "stable\n".to_bytes()), "write CHANNEL")
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", "{\"autoUpdate\":true,\"updateChannel\":\"stable\"}\n".to_bytes()), "write config.json")
+  match started {
+    Some(j) => debug_assert(station_sys::write_file_atomic(dir + "/update.started", base_codec::json_stringify(j).to_bytes()), "write update.started")
+    None => ()
+  }
+  match exit_code {
+    Some(c) => debug_assert(station_sys::write_file_atomic(dir + "/update.exit", c.to_bytes()), "write update.exit")
+    None => ()
+  }
+  match backoff_text {
+    Some(t) => debug_assert(station_sys::write_file_atomic(dir + "/update-backoff.json", t.to_bytes()), "write update-backoff.json")
+    None => ()
+  }
+  let u = Updates::new(w, root, app, host_upkeep::UpdatesDoor::new(), host_runtime::CancelToken::new(), host_upkeep::MachineLogins::new(), station_only=true)
+  match u.items.get("station") {
+    Some(i) => {
+      i.installed = true
+      i.version = Some("0.1.17248")
+      i.channel = Some("stable")
+      i.latest = latest
+      i.note = None
+    }
+    None => ()
+  }
+  u
+}
+
+fn close_backoff_fixture(u : Updates) -> Unit {
+  u.door.stop()
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), u.data)
+}
+
+fn new_restarted_updates(w : World, data : String, app : String, latest : Option[String]) -> Updates {
+  let u = Updates::new(w, data, app, host_upkeep::UpdatesDoor::new(), host_runtime::CancelToken::new(), host_upkeep::MachineLogins::new(), station_only=true)
+  match u.items.get("station") {
+    Some(i) => {
+      i.installed = true
+      i.version = Some("0.1.17248")
+      i.channel = Some("stable")
+      i.latest = latest
+      i.note = None
+    }
+    None => ()
+  }
+  u
+}
+
+test "update_started_json writes target version when present and omits when empty" {
+  let with_to = update_started_json(123L, Some("0.1.17248"), Some("boot-a"), to=Some("0.1.17681"))
+  debug_assert(base_codec::json_get(with_to, "to") is Some(Str("0.1.17681")), "writes to")
+  debug_assert(base_codec::json_get(with_to, "from") is Some(Str("0.1.17248")), "keeps from")
+  debug_assert(base_codec::json_get(with_to, "bootId") is Some(Str("boot-a")), "keeps bootId")
+  for empty_to in [None, Some("")] {
+    let j = update_started_json(123L, Some("0.1.17248"), Some("boot-a"), to=empty_to)
+    debug_assert(base_codec::json_get(j, "to") is None, "omits empty/none to")
+  }
+}
+
+test "handoff failure after restart persists 5m backoff and blocks immediate auto-update loop" (w : World) {
+  let started = update_started_json(clock_now_ms(w), Some("0.1.17248"), None, to=Some("0.1.17681"))
+  let u = backoff_fixture(w, Some("0.1.17681"), Some(started), Some("1\n"), None)
+  let before = clock_now_ms(w)
+  u.follow_started(w)
+  debug_assert(u.tried == Some("0.1.17681"), "restores tried from update.started.to")
+  match u.following {
+    Some(st) => debug_assert(st.version == "0.1.17681", "restores StartedUpdate.version from to")
+    None => panic("expected following to be restored")
+  }
+  u.look_follow(w)
+  let saved = read_update_backoff(w, u.data)
+  match saved {
+    Some(b) => {
+      debug_assert(b.version == "0.1.17681", "backoff targets 0.1.17681")
+      debug_assert(b.failures == 1, "first failure count is 1")
+      debug_assert(b.next_retry_at >= before + UPDATE_BACKOFF_1_MS, "5m backoff deadline written")
+      debug_assert(u.retry_at == b.next_retry_at, "retry_at tracks backoff deadline")
+      debug_assert(u.next_look == b.next_retry_at, "next_look tracks backoff deadline")
+    }
+    None => panic("expected update-backoff.json to be persisted")
+  }
+  debug_assert(u.to_update_to(w) is None, "auto-update blocked during 5m backoff window")
+  debug_assert(u.to_update_to_state("stable", true, None, before + UPDATE_BACKOFF_1_MS - 1L) is None, "blocked 1ms before expiry")
+  close_backoff_fixture(u)
+}
+
+test "consecutive handoff failures escalate backoff 5m -> 15m -> 60m -> 60m and timeout records backoff" (w : World) {
+  debug_assert(update_backoff_delay_ms(1) == 300000L, "failure 1 -> 5m")
+  debug_assert(update_backoff_delay_ms(2) == 900000L, "failure 2 -> 15m")
+  debug_assert(update_backoff_delay_ms(3) == 3600000L, "failure 3 -> 60m")
+  debug_assert(update_backoff_delay_ms(4) == 3600000L, "failure 4 -> 60m cap")
+
+  let u = backoff_fixture(w, Some("0.1.17681"), None, None, None)
+  let now = clock_now_ms(w)
+  let expected = [(1, 300000L), (2, 900000L), (3, 3600000L), (4, 3600000L)]
+  for step in expected {
+    let dir = u.data + "/run"
+    let started = update_started_json(now, Some("0.1.17248"), None, to=Some("0.1.17681"))
+    debug_assert(station_sys::write_file_atomic(dir + "/update.started", base_codec::json_stringify(started).to_bytes()), "write started")
+    debug_assert(station_sys::write_file_atomic(dir + "/update.exit", "1\n".to_bytes()), "write exit")
+    let r = new_restarted_updates(w, u.data, u.app, Some("0.1.17681"))
+    r.follow_started(w)
+    r.look_follow(w)
+    match read_update_backoff(w, u.data) {
+      Some(b) => {
+        debug_assert(b.failures == step.0, "failure count escalated")
+        debug_assert(b.next_retry_at >= now + step.1, "delay matches ladder")
+      }
+      None => panic("expected persisted backoff")
+    }
+    r.door.stop()
+  }
+
+  // Timeout (no exit file, started older than STATION_LIMIT_MS) falls back to self.tried and escalates to 5.
+  let stale_at = clock_now_ms(w) - STATION_LIMIT_MS - 1000L
+  u.tried = Some("0.1.17681")
+  u.following = Some(StartedUpdate::{ version: "", from: Some("0.1.17248"), at: stale_at })
+  let _ = fs_remove(w, u.data + "/run/update.exit")
+  u.look_follow(w)
+  match read_update_backoff(w, u.data) {
+    Some(b) => {
+      debug_assert(b.version == "0.1.17681", "timeout fell back to self.tried")
+      debug_assert(b.failures == 5, "timeout incremented failures")
+      debug_assert(b.next_retry_at >= clock_now_ms(w) + 3600000L - 1000L, "timeout capped at 60m")
+      debug_assert(u.retried is None, "timeout with backoff keeps retry eligible after deadline")
+    }
+    None => panic("expected persisted backoff on timeout")
+  }
+  close_backoff_fixture(u)
+}
+
+test "backoff expiry, newer release, success exit, and manual clear all unblock auto-update" (w : World) {
+  let now = clock_now_ms(w)
+  let active = "{\"version\":\"0.1.17681\",\"failures\":1,\"nextRetryAt\":" + (now + 300000L).to_string() + "}"
+
+  // 1. Restart with unexpired backoff arms tried & retry_at; expiry alone never bypasses tried until on_retry_tick fires.
+  let u1 = backoff_fixture(w, Some("0.1.17681"), None, None, Some(active))
+  debug_assert(u1.tried == Some("0.1.17681"), "restart with unexpired backoff sets tried")
+  debug_assert(u1.retry_at == now + 300000L, "restart with unexpired backoff arms retry_at")
+  debug_assert(u1.to_update_to_state("stable", true, None, now + 299999L) is None, "still blocked before expiry")
+  debug_assert(u1.to_update_to_state("stable", true, None, now + 300000L) is None, "expired backoff does not bypass tried without retry_due")
+  debug_assert(u1.on_retry_tick(now + 300000L) == Some("0.1.17681"), "retry tick arms retry_due at expiry")
+  debug_assert(u1.to_update_to_state("stable", true, None, now + 300000L) == Some("0.1.17681"), "unblocked via on_retry_tick at expiry")
+  // Simulating Started(Err) where retry_due is cleared leaves tried blocking immediate loop.
+  u1.retry_due = None
+  debug_assert(u1.to_update_to_state("stable", true, None, now + 300000L) is None, "no immediate loop after retry attempt fails before follow")
+  close_backoff_fixture(u1)
+
+  // 1b. Restart with already-expired backoff leaves tried unset so first check retries once.
+  let expired = "{\"version\":\"0.1.17681\",\"failures\":1,\"nextRetryAt\":" + (now - 1000L).to_string() + "}"
+  let u1b = backoff_fixture(w, Some("0.1.17681"), None, None, Some(expired))
+  debug_assert(u1b.tried is None && u1b.retry_at == -1L, "already-expired backoff does not hold first check")
+  debug_assert(u1b.to_update_to(w) == Some("0.1.17681"), "already-expired backoff allows one retry on startup")
+  close_backoff_fixture(u1b)
+
+  // 2. Newer release clears persisted backoff file immediately.
+  let u2 = backoff_fixture(w, Some("0.1.17682"), None, None, Some(active))
+  debug_assert(u2.to_update_to(w) == Some("0.1.17682"), "newer release bypasses and clears old backoff")
+  debug_assert(u2.backoff is None, "in-memory backoff cleared on newer release")
+  debug_assert(fs_read(w, u2.data + UPDATE_BACKOFF_FILE) is Err(_), "backoff file removed on newer release")
+  close_backoff_fixture(u2)
+
+  // 3. Successful update (exit 0) clears persisted backoff.
+  let started = update_started_json(now, Some("0.1.17248"), None, to=Some("0.1.17681"))
+  let u3 = backoff_fixture(w, Some("0.1.17681"), Some(started), Some("0\n"), Some(active))
+  u3.follow_started(w)
+  u3.look_follow(w)
+  debug_assert(u3.backoff is None, "in-memory backoff cleared on exit 0")
+  debug_assert(fs_read(w, u3.data + UPDATE_BACKOFF_FILE) is Err(_), "backoff file removed on exit 0")
+  close_backoff_fixture(u3)
+
+  // 4. Manual update clear removes persisted backoff and allows immediate update.
+  let u4 = backoff_fixture(w, Some("0.1.17681"), None, None, Some(active))
+  debug_assert(u4.to_update_to(w) is None, "blocked before manual clear")
+  u4.clear_backoff(w)
+  debug_assert(u4.backoff is None, "in-memory backoff cleared manually")
+  debug_assert(fs_read(w, u4.data + UPDATE_BACKOFF_FILE) is Err(_), "backoff file removed manually")
+  debug_assert(u4.to_update_to(w) == Some("0.1.17681"), "unblocked after manual clear")
+  close_backoff_fixture(u4)
+}
+
+test "legacy update.started without to and corrupt update-backoff.json fail open" (w : World) {
+  let legacy = update_started_json(clock_now_ms(w), Some("0.1.17248"), None)
+  let u_legacy = backoff_fixture(w, Some("0.1.17681"), Some(legacy), Some("1\n"), None)
+  u_legacy.follow_started(w)
+  match u_legacy.following {
+    Some(st) => debug_assert(st.version == "", "legacy missing to leaves version empty")
+    None => panic("expected legacy update.started to still be followed")
+  }
+  u_legacy.look_follow(w)
+  debug_assert(fs_read(w, u_legacy.data + UPDATE_BACKOFF_FILE) is Err(_), "no target version means no bogus backoff file")
+  close_backoff_fixture(u_legacy)
+
+  for bad in ["{not-json", "{\"version\":\"\",\"failures\":1,\"nextRetryAt\":9999999999999}", "{\"version\":\"0.1.17681\",\"failures\":0,\"nextRetryAt\":9999999999999}", "{\"version\":\"0.1.17681\",\"failures\":2}"] {
+    let u_bad = backoff_fixture(w, Some("0.1.17681"), None, None, Some(bad))
+    debug_assert(u_bad.backoff is None, "corrupt backoff ignored")
+    debug_assert(u_bad.to_update_to(w) == Some("0.1.17681"), "corrupt backoff fails open")
+    close_backoff_fixture(u_bad)
+  }
+}

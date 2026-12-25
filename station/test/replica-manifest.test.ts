@@ -1,14 +1,14 @@
-// Regression tests for D72a: 2-level 256-bucket `transcriptManifest` read-side pipeline,
-// compact local `WorkPassed.heads` IPC vs inline disk `head.json` invariant, fail-closed `drop()`,
+// Regression tests for the 2-level 256-bucket `transcriptManifest` pipeline: compact `WorkPassed.heads` IPC and
+// disk `head.json` naming the same manifest (an inline one from before still rebuilt), fail-closed `drop()`,
 // FolderPlace closure validation, S3Place manifest protection & `hasUnverifiedHead`,
 // `handOver`/`holdsAllLogical` partial rejection & logical equivalence, `restore`, manifest GC,
 // and `Known` manifest cache without skipping chat attachment `oldFiles` or pending `drop()` pages.
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { after, test } from "node:test";
 import { zstdCompressSync } from "node:zlib";
 import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
@@ -36,16 +36,17 @@ import { S3Place } from "../src/replica/s3.ts";
 import type { NormalizedS3Target } from "../src/replica/backup-config.ts";
 import { Fibers } from "../src/ops/fibers.ts";
 import { Store } from "../src/store/store.ts";
-import { Exporter, nothingTold } from "./reference/replica-export.ts";
+import { Exporter, nothingTold, readHead } from "./reference/replica-export.ts";
 import { takeBack, takeBackSoon } from "./reference/replica-restore.ts";
 import { InlineRunner } from "./reference/replica-work.ts";
 import { HOME, attach, dataDir } from "./replica-fakes.ts";
 import { testClock } from "./hub-fakes.ts";
+import { readerSkip } from "./prereq.ts";
 
 const sid = (ch: string) => ch.repeat(64);
 
 const binary = pionBinary();
-const skipMb = binary === null ? "the reader is not built here" : false;
+const skipMb = readerSkip(binary, "the reader is not built here");
 const closing: (() => Promise<void> | void)[] = [];
 after(async () => {
   for (const fn of closing.splice(0)) await fn();
@@ -103,6 +104,8 @@ class MiniS3Server {
 
   target(encKeyHex: string, includeTranscripts = true): NormalizedS3Target {
     return {
+      ws: HOME,
+      legacy: true,
       id: "s3-test",
       name: "S3 Test",
       endpoint: `http://127.0.0.1:${this.port}`,
@@ -181,7 +184,7 @@ function makeTranscriptStation(label: string) {
   return { data, db, store, thread, trPath, att };
 }
 
-test("1. Canonical manifest codec, empty set, MoonBit/TS parity, compact IPC vs inline disk head.json, and strict fallback rebuild", async () => {
+test("1. Canonical manifest codec, empty set, MoonBit/TS parity, compact IPC and disk head.json, fail-closed own fallback, and legacy inline rebuild", async () => {
   // Empty set canonical JSON
   const empty = encodeTranscriptManifest({});
   assert.equal(empty.rootBytes.toString("utf8"), '{"v":1,"buckets":{}}');
@@ -199,12 +202,12 @@ test("1. Canonical manifest codec, empty set, MoonBit/TS parity, compact IPC vs 
   const leaf00 = enc.leaves.get(enc.buckets["00"]!)!;
   assert.equal(leaf00.bytes.toString("utf8"), `{"v":1,"files":{"${h00a}":1,"${h00b}":2}}`);
 
-  // TS Exporter vs MoonBit Exporter parity: compact IPC + inline disk head.json
+  // TS Exporter (head.json naming the manifest, `compactDiskHeads`) vs Pion's runner (`--compact-disk-heads`: the same)
   const s = makeTranscriptStation("d72a-parity");
   const tsReplica = join(s.data, "replica-ts");
   const mbReplica = join(s.data, "replica-mb");
   const now = 1_700_000_000_000;
-  const exp = new Exporter({ db: s.db, replica: tsReplica, dataDir: s.data, origin: sid("a"), now: () => now, chunkBytes: 1024, compactHeads: true });
+  const exp = new Exporter({ db: s.db, replica: tsReplica, dataDir: s.data, origin: sid("a"), now: () => now, chunkBytes: 1024, compactHeads: true, compactDiskHeads: true });
   closing.push(() => exp.close());
   exp.setPlaces({ home: HOME, workspaces: [{ workspace: HOME, name: "src" }] });
   const tsPass = exp.pass(nothingTold());
@@ -212,42 +215,52 @@ test("1. Canonical manifest codec, empty set, MoonBit/TS parity, compact IPC vs 
   assert.equal(tsHead.transcriptFiles, undefined, "TS IPC head omits transcriptFiles");
   assert.ok(typeof tsHead.transcriptManifest === "string", "TS IPC head carries transcriptManifest");
 
-  // Disk head.json keeps inline transcriptFiles and NO transcriptManifest
-  const tsDiskHead = JSON.parse(readFileSync(join(tsReplica, "own", HOME, tsHead.gen, "head.json"), "utf8")) as Head;
-  assert.equal(tsDiskHead.transcriptManifest, undefined, "disk head.json must NOT carry transcriptManifest in D72a");
-  assert.ok(tsDiskHead.transcriptFiles !== undefined && Object.keys(tsDiskHead.transcriptFiles).length > 0);
+  // Disk head.json names the very manifest the IPC head does, written to manifests/ before it, and carries no inline
+  // transcriptFiles.
+  const tsDiskPath = join(tsReplica, "own", HOME, tsHead.gen, "head.json");
+  const tsDiskHead = JSON.parse(readFileSync(tsDiskPath, "utf8")) as Head;
+  assert.equal(tsDiskHead.transcriptManifest, tsHead.transcriptManifest, "disk head.json names the IPC head's manifest");
+  assert.equal(tsDiskHead.transcriptFiles, undefined, "disk head.json carries no inline transcriptFiles");
   const tsResolved = await loadLocalTranscriptFiles(tsReplica, tsHead);
-  assert.deepEqual(tsResolved, tsDiskHead.transcriptFiles);
+  assert.ok(Object.keys(tsResolved).length > 0);
+  assert.equal(encodeTranscriptManifest(tsResolved).rootHash, tsHead.transcriptManifest);
 
-  // Fallback rebuild from own head.json when local manifests/ deleted: succeeds iff hash matches
+  // manifests/ gone: a disk head naming the manifest alone has nothing else to rebuild it from -> fail closed.
+  const manifestsBackup = join(s.data, "manifests-backup");
+  cpSync(join(tsReplica, "manifests"), manifestsBackup, { recursive: true });
   rmSync(join(tsReplica, "manifests"), { recursive: true, force: true });
-  const rebuilt = await loadLocalTranscriptFiles(tsReplica, tsHead);
-  assert.deepEqual(rebuilt, tsDiskHead.transcriptFiles, "rebuilds from own head.json when canonical root hash matches");
+  await assert.rejects(() => loadLocalTranscriptFiles(tsReplica, tsHead), /names it alone/, "compact own head.json never rebuilds");
 
-  // Tamper disk head.json transcriptFiles -> recomputed hash mismatches -> MUST throw!
-  const tamperedDisk = { ...tsDiskHead, transcriptFiles: { [hex64("aa")]: 999 } };
-  writeFileSync(join(tsReplica, "own", HOME, tsHead.gen, "head.json"), JSON.stringify(tamperedDisk));
+  // An inline head.json from before (upgrade): rebuilds from its own transcriptFiles iff the canonical root hash matches.
+  const { transcriptManifest: _m, ...legacyRest } = tsDiskHead;
+  writeFileSync(tsDiskPath, JSON.stringify({ ...legacyRest, transcriptFiles: tsResolved }, null, 1));
+  assert.deepEqual(await loadLocalTranscriptFiles(tsReplica, tsHead), tsResolved, "rebuilds from a legacy inline own head.json");
+  writeFileSync(tsDiskPath, JSON.stringify({ ...legacyRest, transcriptFiles: { [hex64("aa")]: 999 } }, null, 1));
   await assert.rejects(
     () => loadLocalTranscriptFiles(tsReplica, tsHead),
     /does not match/,
     "mismatching own head.json must throw and never silently drop files",
   );
+  rmSync(join(tsReplica, "manifests"), { recursive: true, force: true });
+  cpSync(manifestsBackup, join(tsReplica, "manifests"), { recursive: true });
 
-  // MoonBit parity when binary is present
+  // Pion parity when the binary is present: the same manifest, named by both heads.
   if (binary !== null) {
     const runner = new ProgramRunner({ db: s.db, replica: mbReplica, dataDir: s.data, origin: sid("a"), chunkBytes: 1024 }, exportThread);
     closing.push(() => runner.close());
     await runner.places({ home: HOME, workspaces: [{ workspace: HOME, name: "src" }] });
     const mbPass = await runner.pass(nothingTold());
     const mbHead = mbPass.heads[HOME]!;
-    assert.equal(mbHead.transcriptFiles, undefined, "MB IPC head omits transcriptFiles");
-    assert.ok(typeof mbHead.transcriptManifest === "string", "MB IPC head carries transcriptManifest");
+    assert.equal(mbHead.transcriptFiles, undefined, "Pion IPC head omits transcriptFiles");
+    assert.ok(typeof mbHead.transcriptManifest === "string", "Pion IPC head carries transcriptManifest");
+    // The station's runner passes `--compact-disk-heads`: head.json names the manifest, as TS `compactDiskHeads` does.
     const mbDiskHead = JSON.parse(readFileSync(join(mbReplica, "own", HOME, mbHead.gen, "head.json"), "utf8")) as Head;
-    assert.equal(mbDiskHead.transcriptManifest, undefined, "MB disk head.json keeps inline transcriptFiles");
-    assert.ok(mbDiskHead.transcriptFiles !== undefined);
-    // Canonical manifest root hash computed by TS on MB's transcriptFiles MUST match MB's root hash byte-for-byte!
-    assert.equal(encodeTranscriptManifest(mbDiskHead.transcriptFiles).rootHash, mbHead.transcriptManifest);
-    assert.deepEqual(await loadLocalTranscriptFiles(mbReplica, mbHead), mbDiskHead.transcriptFiles);
+    assert.equal(mbDiskHead.transcriptManifest, mbHead.transcriptManifest, "Pion's head.json names the IPC head's manifest");
+    assert.equal(mbDiskHead.transcriptFiles, undefined, "Pion's head.json carries no inline transcriptFiles");
+    assert.equal(mbHead.transcriptManifest, tsHead.transcriptManifest, "Pion and TS make the same manifest root");
+    assert.deepEqual(await loadLocalTranscriptFiles(mbReplica, mbHead), tsResolved);
+    rmSync(join(mbReplica, "manifests"), { recursive: true, force: true });
+    await assert.rejects(() => loadLocalTranscriptFiles(mbReplica, mbHead), /names it alone/, "Pion's compact head.json never rebuilds");
   }
 });
 
@@ -320,15 +333,22 @@ test("3 & 4. Dual-field coexistence (union protection), FolderPlace closure vali
   await place.putFile(HOME, origin, enc.rootHash, enc.rootBytes);
   await assert.rejects(() => place.put(HOME, origin, headM.gen, "head", "head.json", Buffer.from(JSON.stringify(headM))), /missing/);
 
-  // Put leaf, missing chunk -> rejected
-  for (const [lh, { bytes }] of enc.leaves) await place.putFile(HOME, origin, lh, bytes);
-  await assert.rejects(() => place.put(HOME, origin, headM.gen, "head", "head.json", Buffer.from(JSON.stringify(headM))), /not here yet/);
+  // A leaf of other bytes under its name -> rejected
+  const [leafH, { bytes: leafB }] = [...enc.leaves][0]!;
+  await place.putFile(HOME, origin, leafH, Buffer.from(leafB.toString("utf8").replace("50", "51")));
+  await assert.rejects(() => place.put(HOME, origin, headM.gen, "head", "head.json", Buffer.from(JSON.stringify(headM))), /hash mismatch/);
+  rmSync(join(place.dir(HOME, origin), "files", leafH));
 
-  // Put chunks + inline-only chunk + unreferenced chunk -> put(head) succeeds!
+  // Root and every leaf whole, the chunks it names skipped (a keeper skips transcripts, as inline heads name them) ->
+  // put(head) succeeds
+  for (const [lh, { bytes }] of enc.leaves) await place.putFile(HOME, origin, lh, bytes);
+  await place.put(HOME, origin, headM.gen, "head", "head.json", Buffer.from(JSON.stringify(headM)));
+  assert.equal(await place.pathOf(HOME, origin, null, cManifest), null, "the chunk it names need not be here");
+
+  // Chunks + inline-only chunk + unreferenced chunk come later
   await place.putFile(HOME, origin, cManifest, Buffer.from("m"));
   await place.putFile(HOME, origin, cInlineOnly, Buffer.from("i"));
   await place.putFile(HOME, origin, cUnref, Buffer.from("u"));
-  await place.put(HOME, origin, headM.gen, "head", "head.json", Buffer.from(JSON.stringify(headM)));
 
   // Dual-field coexistence protection: drop() protects union (root + leaf + cManifest + cInlineOnly) and deletes only cUnref
   const leafHash = [...enc.leaves.keys()][0]!;
@@ -350,8 +370,7 @@ test("3 & 4. Dual-field coexistence (union protection), FolderPlace closure vali
     place.put(HOME, origin, head2.gen, "head", "head.json", Buffer.from(JSON.stringify(head2))),
     place.drop(HOME, origin, head2.gen, [], [cNew]),
   ]);
-  // Whether drop ran before or after put(head2), if put(head2) won, cNew is still present OR if drop ran before put(head2), put(head2) would reject missing cNew.
-  // In our serial order put(head2) was queued first, so cNew MUST survive!
+  // put(head2) was queued first, so drop() sees head2 naming cNew under the same lock: cNew MUST survive.
   assert.notEqual(await place.pathOf(HOME, origin, null, cNew), null, "serialized put(head) + drop() protects new chunk");
 
   // Fail-closed drop(): corrupting manifest leaf aborts drop() and deletes NOTHING
@@ -726,8 +745,8 @@ test("9. Known manifest cache hit skips loadTranscriptFiles on unchanged transcr
   await assert.rejects(() => level(fakePlace, HOME, makeOwn(head1), null, { dropFilesPage: 1 }), /simulated drop page failure/);
   assert.equal(loadCalls, 1);
   assert.equal(putHeadCount, 1);
-  // Wire head MUST be inline transcriptFiles (D72a iron law)!
-  assert.equal(lastWireHead!.transcriptManifest, undefined, "wire head must NOT carry transcriptManifest in D72a");
+  // A place saying nothing of manifest heads (`takesManifest`: a keeper from before) gets the transcripts inline.
+  assert.equal(lastWireHead!.transcriptManifest, undefined, "wire head to a place not taking manifest heads is inline");
   assert.deepEqual(lastWireHead!.transcriptFiles, { [c1]: 10, [c2]: 20 });
 
   // Build Known representing confirmed manifest + pending attOld2 still in place
@@ -1265,7 +1284,7 @@ test("17. R1: mid-flight configChanged() switching includeTranscripts does not w
   assert.equal(held.gens.length, 1);
   const h = held.gens[0]!.head!;
   const diskHeadPath = join(s.data, "replica", "own", HOME, h.gen, "head.json");
-  const expectedTf = (JSON.parse(readFileSync(diskHeadPath, "utf8")) as Head).transcriptFiles ?? {};
+  const expectedTf = readHead(dirname(diskHeadPath))?.transcriptFiles ?? {};
   const expectedHashes = Object.keys(expectedTf);
   assert.ok(expectedHashes.length > 0, "expected at least one transcript chunk");
   const heldFiles = new Set(held.files);
@@ -1364,10 +1383,24 @@ test("19. R2: same-to conflicting full heads do not overwrite destination + dual
   });
   await fromB.put(HOME, origin, gen, "head", "head.json", Buffer.from(JSON.stringify(dualHead)));
 
+  // To a keeper taking manifest heads: the head goes as it is, both fields, its manifest's parts there before it.
   assert.equal(await handOver(fromB, toB, HOME, origin), true);
   const dstHead = (await toB.held(HOME, origin)).gens[0]!.head!;
-  assert.equal(dstHead.transcriptManifest, undefined, "handOver wire head is inline");
-  assert.deepEqual(dstHead.transcriptFiles, { [cMine]: 4, [cInline]: 6 }, "dual-field handOver preserves union of manifest and inline-only refs");
+  assert.equal(dstHead.transcriptManifest, enc.rootHash, "handOver wire head names the manifest to a keeper taking it");
+  assert.deepEqual(dstHead.transcriptFiles, { [cInline]: 6 }, "dual-field handOver keeps the inline-only refs beside it");
+  assert.notEqual(await toB.pathOf(HOME, origin, null, enc.rootHash), null, "the manifest's root went first");
+
+  // 19c. To a keeper from before manifest heads (`heads` without `manifest`): inline union, as before.
+  class OldKeeper extends FolderPlace {
+    override takesManifest(): boolean {
+      return false;
+    }
+  }
+  const toC = new OldKeeper(dataDir("d72a-r2-dual-to-old"));
+  assert.equal(await handOver(fromB, toC, HOME, origin), true);
+  const oldHead = (await toC.held(HOME, origin)).gens[0]!.head!;
+  assert.equal(oldHead.transcriptManifest, undefined, "handOver wire head is inline to a keeper from before");
+  assert.deepEqual(oldHead.transcriptFiles, { [cMine]: 4, [cInline]: 6 }, "dual-field handOver preserves union of manifest and inline-only refs");
 });
 
 test("20. R2: gc_manifests preserves grace state across readdir errors and grants full 10-min grace to old-mtime orphans after restart", () => {
@@ -2429,6 +2462,7 @@ test("PeerPlace + serve negotiate zstd wire compression, preserve legacy/rollbac
   const handler = serve({
     place: serverPlace,
     inWorkspace: () => true,
+    acceptOthers: () => true,
     hello: (_p, _ws, _f, _a, enc) => {
       lastHelloEncodings = enc;
       return [];
@@ -2590,6 +2624,7 @@ test("PeerPlace + serve negotiate zstd wire compression, preserve legacy/rollbac
   const guardedHandler = serve({
     place: serverPlace,
     inWorkspace: () => true,
+    acceptOthers: () => true,
     hello: () => [],
     guardWrite: async (_ws, _orig, fn) => {
       guardDepth++;

@@ -1,4 +1,4 @@
-// Unit tests for `sfbench`: verifies the canonical scenarios (S1–S5 and S2 in the dark) and B4-b's, JSON schema
+// Unit tests for `sfbench`: verifies the canonical scenarios (S1–S5, S1 grouped by project and S2 in the dark) and B4-b's, JSON schema
 // validity, non-zero rendering, S4 3-phase breakdown, MBFB1 write/load roundtrip, recordings with no group header
 // left, and that another chat finishing lays out nothing of the long chat being flung.
 
@@ -37,6 +37,9 @@ test "sfbench: S1-S5 deterministic fake mode runs, renders non-zero instances, a
             }
           }
         }
+        if name == "S2_mobile_chat_scroll" {
+          s2_counts_check(r)
+        }
         recording_check(name, r.fbuf_path, r.drawn_frames)
         results.push(r)
       }
@@ -44,8 +47,8 @@ test "sfbench: S1-S5 deterministic fake mode runs, renders non-zero instances, a
     }
   }
   ignore(remove_dir(dir))
-  if results.length() != 6 {
-    panic("sfbench test: expected 6 scenarios, got \{results.length()}")
+  if results.length() != 7 {
+    panic("sfbench test: expected 7 scenarios, got \{results.length()}")
   }
   let js = format_scenarios_json("fake", results, [], 1024L)
   match codec::parse_json(js) {
@@ -55,11 +58,27 @@ test "sfbench: S1-S5 deterministic fake mode runs, renders non-zero instances, a
         _ => panic("sfbench test: unexpected schema field in JSON")
       }
       match root.get("scenarios") {
-        Some(codec::Json::Array(arr)) if arr.length() == 6 => ()
-        _ => panic("sfbench test: expected 6 scenarios in JSON array")
+        Some(codec::Json::Array(arr)) if arr.length() == 7 => ()
+        _ => panic("sfbench test: expected 7 scenarios in JSON array")
       }
     }
     _ => panic("sfbench test: invalid JSON output:\n" + js)
+  }
+}
+
+// S2's fling counted, never timed: what it makes, lays out and draws may grow at most a tenth past what it does now
+// (390 frames; 989 made, 2373 laid, at most 30 laid in a frame; 1754 instances at p95, 2013 at most), so a change that
+// lays out or draws far more of a long chat as it is flung fails here, whatever the machine's speed.
+fn s2_counts_check(r : ScenarioResult) -> Unit {
+  let over : Array[String] = []
+  if r.drawn_frames != 390 { over.push("drawn_frames \{r.drawn_frames} != 390") }
+  if r.total_made > 1088 { over.push("total_made \{r.total_made} > 1088") }
+  if r.total_laid > 2610 { over.push("total_laid \{r.total_laid} > 2610") }
+  if r.max_frame_laid > 33 { over.push("max_frame_laid \{r.max_frame_laid} > 33") }
+  if r.p95_insts > 1929.0 { over.push("p95_insts \{r.p95_insts} > 1929") }
+  if r.max_insts > 2214 { over.push("max_insts \{r.max_insts} > 2214") }
+  if over.length() > 0 {
+    panic("sfbench test: S2_mobile_chat_scroll grew past its counts: " + over.join(", "))
   }
 }
 
@@ -279,4 +298,30 @@ test "sfbench: GPU replay JSON explicitly tags offscreen_fbo and excludes_partia
     }
     _ => panic("sfbench test: invalid GPU JSON")
   }
+}
+
+test "B5_recv_during_drag is opt-in, records each mode and applies two pushes per drag together" {
+  view::faults_stop.v = false
+  let cases = scenario_names_for("B5_recv_during_drag")
+  if cases.length() != 24 || scenario_names_for("") != every_scenario_name() { panic("B5 registry") }
+  for n in [50,300,3000] {
+    for w in [351,692] {
+      for mode in ["page","top","new","marks"] {
+        if !cases.contains("B5_recv_during_drag_\{n}_\{w}_\{mode}") { panic("missing B5 case") }
+      }
+    }
+  }
+  let dir = make_temp_dir("sfbench-b5")
+  if dir == "" { panic("B5 recording directory") }
+  let opts = RunOptions::{mode:"fake",dump_fbuf_dir:dir,trace_frames:false}
+  for mode in ["page","top","new","marks"] {
+    let name = "B5_recv_during_drag_50_351_" + mode
+    guard run_any_scenario(name,opts) is Some((r,_)) else { panic(name) }
+    if r.drawn_frames != 390 { panic("\{name} drew \{r.drawn_frames} of 390 frames") }
+    if r.max_insts == 0 { panic("\{name} rendered zero instances") }
+    if r.phases.length() != 1 { panic("\{name} reported \{r.phases.length()} phases, expected one") }
+    if r.phases[0].drawn_frames != 10 { panic("\{name} applied \{r.phases[0].drawn_frames} updates, expected ten") }
+    recording_check(name,r.fbuf_path,r.drawn_frames)
+  }
+  ignore(remove_dir(dir))
 }

@@ -5,11 +5,16 @@ import "station_replica"
 
 fn s3_multipart_pace_case(w : World, endpoint : String) -> Result[Unit, String] {
   let target = station_replica::NormalizedS3Target::{
+    ws: "ws", legacy: true,
+    include_attachments: true,
     id: "mp-http",
     name: "mp-http",
+    kind: "s3",
     endpoint: endpoint,
     region: "auto",
     bucket: "bkt",
+    broker_domain: "",
+    broker_token: "",
     prefix: "p",
     force_path_style: true,
     access_key_id: "ak",
@@ -65,8 +70,8 @@ fn s3_multipart_pace_case(w : World, endpoint : String) -> Result[Unit, String] 
     abort_send=Some(abort_send),
   )
   match cancel_client.object_request("PUT", "p/cancel.bin", Map::new(), big) {
-    Err(station_replica::S3ErrorKind::Offline) => ()
-    _ => return Err("s3 multipart cancel after part 1 did not return Offline")
+    Err(station_replica::S3ErrorKind::Cancelled) => ()
+    _ => return Err("s3 multipart cancel after part 1 did not return Cancelled")
   }
 
   // 3. Paced PUT over real HTTP: 65536 * 5 + 7 bytes at 8.0 Mbps (1,000,000 B/s).
@@ -76,7 +81,7 @@ fn s3_multipart_pace_case(w : World, endpoint : String) -> Result[Unit, String] 
     target,
     fn() -> Int64 { clock_now_ms(w) },
     send,
-    pace=Some(host_upkeep::s3_pace(Some(w), stop, pace, 8.0, fn() -> Array[station_replica::RttSample] { [] })),
+    pace=Some(host_upkeep::s3_pace(Some(w), stop, pace, fn() { 8.0 }, fn() -> Array[station_replica::RttSample] { [] })),
   )
   let body_len = station_replica::pace_slice * 5 + 7
   let paced_body = Bytes::new(body_len)
@@ -98,7 +103,8 @@ fn s3_multipart_pace_case(w : World, endpoint : String) -> Result[Unit, String] 
   //    ADJUST_MS (250ms, zero test sleep) backs Pace down via DOWN=0.75 and slows the next
   //    real HTTP PUT measurably while keeping exact Content-Length & non-chunked framing.
   let plane = host_mesh::PlaneInbox::new()
-  plane.record_peer_rtt("peer-k", 20.0)
+  plane.peer_rtts.on_conn_open(1L, "peer-k")
+  plane.peer_rtts.said(1L, "peer-k", "", 20.0)
   let rtt_sampler = fn() -> Array[station_replica::RttSample] {
     let out : Array[station_replica::RttSample] = []
     for pair in plane.sample_peer_rtts() {
@@ -115,7 +121,7 @@ fn s3_multipart_pace_case(w : World, endpoint : String) -> Result[Unit, String] 
     target,
     fn() -> Int64 { clock_now_ms(w) },
     send,
-    pace=Some(host_upkeep::s3_pace(Some(w), stop, ledbat_pace, 8.0, rtt_sampler, now_ms=Some(paced_now_ms))),
+    pace=Some(host_upkeep::s3_pace(Some(w), stop, ledbat_pace, fn() { 8.0 }, rtt_sampler, now_ms=Some(paced_now_ms))),
   )
   let t_base0 = clock_monotonic_us() / 1000L
   match ledbat_client.object_request("PUT", "p/paced-ledbat-base.bin", Map::new(), paced_body) {
@@ -131,7 +137,7 @@ fn s3_multipart_pace_case(w : World, endpoint : String) -> Result[Unit, String] 
   }
   let rate_before = ledbat_pace.rate(station_replica::bytes_per_second(8.0), paced_now_ms(), rtt_sampler())
   // Spike uplink RTT to 250ms (230ms queueing delay > TARGET_MS=60ms) and advance virtual clock past ADJUST_MS (250ms) with zero sleep.
-  plane.record_peer_rtt("peer-k", 250.0)
+  plane.peer_rtts.said(1L, "peer-k", "", 250.0)
   let _ = clock_offset_ms.fetch_add(2050)
   let t_high0 = clock_monotonic_us() / 1000L
   let small_body = Bytes::new(station_replica::pace_slice * 3 + 7)

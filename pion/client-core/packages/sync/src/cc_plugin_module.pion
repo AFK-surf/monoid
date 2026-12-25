@@ -144,60 +144,81 @@ fn ClientCore::call_plugin_module(self : ClientCore, id : Int64, a : PluginAsk, 
 }
 
 fn ClientCore::plugin_module_go(self : ClientCore, id : Int64, a : PluginAsk, f : PluginFence, viewer : PluginsViewer, sub : String, read : PluginsRead) -> Unit {
+  self.plugin_module_had_k(a, f, viewer, sub, read, fn(r : Result[PmHad, protocol::CoreError]) -> Unit {
+    match r {
+      Ok(h) => self.reply_later(plugin_module_said(id, a, h.size, h.path, h.bytes, h.cached, h.entry))
+      Err(err) => self.plugin_fail(id, a, err)
+    }
+  })
+}
+
+/// A module as `plugin.module` has it: its entry, its bytes (hashed as the registry names them), where it is kept as a
+/// file, and whether it was kept before this ask.
+struct PmHad {
+  entry : reg::InstalledPlugin
+  size : Int64
+  path : Option[String]
+  bytes : Bytes
+  cached : Bool
+}
+
+/// The module of `read`'s entry `a` names, as `plugin.module` has it (`runModule`): what is kept of it, else read of the
+/// station and kept; why not where it is not to be had (the entry, the fence, the station).
+fn ClientCore::plugin_module_had_k(self : ClientCore, a : PluginAsk, f : PluginFence, viewer : PluginsViewer, sub : String, read : PluginsRead, k : (Result[PmHad, protocol::CoreError]) -> Unit) -> Unit {
   let e = match self.plugin_module_entry(read, a, viewer.locked) {
     Ok(e) => e
-    Err(err) => return self.plugin_fail(id, a, err)
+    Err(err) => return k(Err(err))
   }
   let size = e.wasm_size
   let kept_id = plugin_kept_id(sub, a.ws, a.sha256)
   self.plugin_module_kept_k(kept_id, size, a.sha256, fn(kept : PmKept) -> Unit {
     match self.plugin_fence_err(f) {
-      Some(err) => return self.plugin_fail(id, a, err)
+      Some(err) => return k(Err(err))
       None => ()
     }
     match kept {
       PmKept::PmBytes(b, verified, path) =>
       if verified || crypto::sha256_hex(b) == a.sha256 {
         self.drive_kept.touch(kept_id)
-        return self.reply_later(plugin_module_said(id, a, size, path, b, true, e))
+        return k(Ok(PmHad::{ entry: e, size, path, bytes: b, cached: true }))
       } else {
         // (changed on the device: let go, and read again)
-        self.drive_kept.forget_k(kept_id, fn() -> Unit { self.plugin_module_fetch(id, a, f, kept_id, size, e) })
+        self.drive_kept.forget_k(kept_id, fn() -> Unit { self.plugin_module_fetch(a, f, kept_id, size, e, k) })
       }
-      PmKept::PmDamaged => self.drive_kept.forget_k(kept_id, fn() -> Unit { self.plugin_module_fetch(id, a, f, kept_id, size, e) })
-      PmKept::PmNone => self.plugin_module_fetch(id, a, f, kept_id, size, e)
+      PmKept::PmDamaged => self.drive_kept.forget_k(kept_id, fn() -> Unit { self.plugin_module_fetch(a, f, kept_id, size, e, k) })
+      PmKept::PmNone => self.plugin_module_fetch(a, f, kept_id, size, e, k)
     }
   })
 }
 
 /// The module read of the station a piece at a time, then kept (`put`), and said where it is.
-fn ClientCore::plugin_module_fetch(self : ClientCore, id : Int64, a : PluginAsk, f : PluginFence, kept_id : String, size : Int64, e : reg::InstalledPlugin) -> Unit {
+fn ClientCore::plugin_module_fetch(self : ClientCore, a : PluginAsk, f : PluginFence, kept_id : String, size : Int64, e : reg::InstalledPlugin, k : (Result[PmHad, protocol::CoreError]) -> Unit) -> Unit {
   let st = a.ws + "/" + a.station
   self.plugin_module_k(st, f, "sha256=" + a.sha256, size.to_int(), a.sha256, fn(r : Result[Bytes, protocol::CoreError]) -> Unit {
     let bytes = match r {
       Ok(b) => b
       Err(err) =>
-      return self.plugin_fail(id, a, if err.code == "plugin_tampered" {
+      return k(Err(if err.code == "plugin_tampered" {
         plugins_err("plugin_tampered", i18n::tr(self.lang, "core-misc.plugin.moduleTampered"))
       } else {
         err
-      })
+      }))
     }
     match self.plugin_fence_err(f) {
-      Some(err) => return self.plugin_fail(id, a, err)
+      Some(err) => return k(Err(err))
       None => ()
     }
     self.drive_kept.keep_k(kept_id, "plugin", 0L, size, "application/wasm", 0L, bytes, fn() -> Unit {
       // (the account or its standing moved while it was written: nothing of it is kept for another)
       match self.plugin_fence_err(f) {
-        Some(err) => return self.drive_kept.forget_k(kept_id, fn() -> Unit { self.plugin_fail(id, a, err) })
+        Some(err) => return self.drive_kept.forget_k(kept_id, fn() -> Unit { k(Err(err)) })
         None => ()
       }
       let path = match self.drive_kept.part_key(kept_id, size) {
         Some(key) => self.plugin_module_path(key)
         None => None
       }
-      self.reply_later(plugin_module_said(id, a, size, path, bytes, false, e))
+      k(Ok(PmHad::{ entry: e, size, path, bytes, cached: false }))
     })
   })
 }

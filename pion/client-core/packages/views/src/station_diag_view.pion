@@ -5,7 +5,7 @@
 // peer (`PeerDiag`: its relays, addresses and dial attempts) the chain's middle node is the relays as one and no route
 // is listed; without its link's record (`LinkDiag`) no retry is said.
 
-import "base_codec"
+import "core_bus"
 import "i18n"
 
 /// The link to the station as `views.ts` `link` says it: `online` | `connecting` | `offline` | `error`, why it is down
@@ -16,6 +16,8 @@ pub struct DiagLink {
   pub message : Option[String]
   /// Its state before (`connecting` after `offline` is down).
   pub last : Option[String]
+  /// Of `update_late`: the minutes it has not been reached for.
+  pub late : Int
 }
 
 /// The link's own record (`client/core-ts/src/station/link.ts` `LinkDiag`).
@@ -65,7 +67,7 @@ pub struct StationDiagInput {
 
 /// `down`: the link is down (gone for its update from the moment it goes).
 pub fn diag_link_down(link : DiagLink) -> Bool {
-  if link.state != "online" && link.cause == Some("updating") {
+  if link.state != "online" && (link.cause == Some("updating") || link.cause == Some("update_late")) {
     return true
   }
   link.state == "offline" || (link.state == "connecting" && link.last == Some("offline"))
@@ -120,7 +122,10 @@ fn sd_relay_host(url : String) -> String {
   if host.length() > 0 { host } else { url }
 }
 
-fn sd_cause_summary(lang : String, cause : String, brand : String) -> String {
+fn sd_cause_summary(lang : String, cause : String, brand : String, late : Int) -> String {
+  if cause == "update_late" {
+    return i18n::tr(lang, "core-views.station.diag.summary.update_late", args=[("n", late.to_string())])
+  }
   let key = match cause {
     "network" => "core-views.station.diag.summary.network"
     "unreached" => "core-views.station.diag.summary.unreached"
@@ -138,6 +143,7 @@ fn sd_chain(lang : String, chain : String, station : String) -> String {
     "network" => "core-views.station.diag.chain.network"
     "relays_down" => "core-views.station.diag.chain.relays_down"
     "updating" => "core-views.station.diag.chain.updating"
+    "update_late" => "core-views.station.diag.chain.update_late"
     "lock" => "core-views.station.diag.chain.lock"
     "error" => "core-views.station.diag.chain.error"
     "station" => "core-views.station.diag.chain.station"
@@ -203,22 +209,14 @@ fn sd_way_name(input : StationDiagInput, via : String) -> String {
   }
 }
 
-/// An option said only where there is one (`conform.ts` leaves an absent one out).
-fn sd_opt(out : Array[(String, base_codec::Json)], k : String, v : Option[String]) -> Unit {
-  match v {
-    Some(s) => out.push((k, base_codec::json_str(s)))
-    None => ()
-  }
-}
-
 /// The `stationDiag` topic's value (`StationDiag`).
-pub fn project_station_diag(input : StationDiagInput) -> base_codec::Json {
+pub fn project_station_diag(input : StationDiagInput) -> core_bus::TypedStationDiag {
   let lang = input.lang
   let link = input.link
   let is_down = diag_link_down(link)
   let cause = if is_down {
     match link.cause {
-      Some(c) => if c == "network" || c == "unreached" || c == "station" || c == "lock" || c == "updating" { c } else if input.cloud_down { "network" } else { "station" }
+      Some(c) => if c == "network" || c == "unreached" || c == "station" || c == "lock" || c == "updating" || c == "update_late" { c } else if input.cloud_down { "network" } else { "station" }
       None => if input.cloud_down { "network" } else { "station" }
     }
   } else if link.state == "error" {
@@ -226,7 +224,7 @@ pub fn project_station_diag(input : StationDiagInput) -> base_codec::Json {
   } else {
     "silent"
   }
-  let summary = sd_cause_summary(lang, cause, input.brand)
+  let summary = sd_cause_summary(lang, cause, input.brand, link.late)
   let detail : Option[String] = match link.message {
     Some(m) => if m != "" { Some(m) } else { None }
     None => None
@@ -332,7 +330,7 @@ pub fn project_station_diag(input : StationDiagInput) -> base_codec::Json {
     }
   }
   let all_onto_failed = not_interrupted > 0 && all_onto_failed
-  let relays_unreachable = (cause == "unreached" || cause == "station") &&
+  let relays_unreachable = (cause == "unreached" || cause == "station" || cause == "update_late") &&
   ((relays_total > 0 && relays_up == 0) || (relays_up == 0 && all_onto_failed))
   let hop1_down = cause == "network" || relays_unreachable
   let relay_node_text = if cause == "network" {
@@ -347,6 +345,8 @@ pub fn project_station_diag(input : StationDiagInput) -> base_codec::Json {
     (("unknown", sd_hop_label(lang, "untested")), if cause == "network" { "network" } else { "relays_down" })
   } else if cause == "updating" {
     (("wait", sd_hop_label(lang, "updating")), "updating")
+  } else if cause == "update_late" {
+    (("error", sd_hop_label(lang, "unreachable")), "update_late")
   } else if cause == "lock" {
     (("warn", sd_hop_label(lang, "blocked")), "lock")
   } else if cause == "error" {
@@ -359,7 +359,7 @@ pub fn project_station_diag(input : StationDiagInput) -> base_codec::Json {
     (("error", sd_hop_label(lang, "unreachable")), "unreached")
   }
   let hops_summary = sd_chain(lang, chain, input.name)
-  let ways : Array[(String, String, String)] = []
+  let ways : Array[core_bus::TypedDiagWay] = []
   let mut ways_kind : Option[String] = None
   if attempts.length() > 0 {
     ways_kind = Some("attempts")
@@ -380,7 +380,7 @@ pub fn project_station_diag(input : StationDiagInput) -> base_codec::Json {
         Some(e) => if e != "" && (a.outcome == "error" || a.outcome == "refused") { base + " · " + e } else { base }
         None => base
       }
-      ways.push((sd_way_name(input, a.via), status, result))
+      ways.push(core_bus::TypedDiagWay::{ name: sd_way_name(input, a.via), status, result_text: result })
     }
   } else if relays.length() > 0 {
     ways_kind = Some("relays")
@@ -391,11 +391,11 @@ pub fn project_station_diag(input : StationDiagInput) -> base_codec::Json {
       let (url, up) = relays[i]
       let host = sd_relay_host(url)
       let said = if up { "core-views.station.diag.relay_up" } else { "core-views.station.diag.relay_down" }
-      ways.push((
-        (input.relay_name)(host).unwrap_or(host),
-        if up { "ok" } else { "down" },
-        i18n::tr(lang, said),
-      ))
+      ways.push(core_bus::TypedDiagWay::{
+        name: (input.relay_name)(host).unwrap_or(host),
+        status: if up { "ok" } else { "down" },
+        result_text: i18n::tr(lang, said),
+      })
     }
   }
   let lines : Array[String] = [
@@ -425,49 +425,21 @@ pub fn project_station_diag(input : StationDiagInput) -> base_codec::Json {
   }
   if ways.length() > 0 {
     lines.push(if ways_kind == Some("relays") { "Local relays:" } else { "Routes:" })
-    for i in 0..<ways.length() {
-      let (n, s, r) = ways[i]
-      lines.push("  - [" + s + "] " + n + ": " + r)
+    for w in ways {
+      lines.push("  - [" + w.status + "] " + w.name + ": " + w.result_text)
     }
   }
-  let out : Array[(String, base_codec::Json)] = [
-    ("cause", base_codec::json_str(cause)),
-    ("summary", base_codec::json_str(summary)),
-  ]
-  sd_opt(out, "detail", detail)
-  sd_opt(out, "lastOnlineText", last_online_text)
-  out.push(("cloudStatus", base_codec::json_str(cloud_status)))
-  sd_opt(out, "retryText", retry_text)
-  sd_opt(out, "lastNetText", last_net_text)
-  let addr_j : Array[base_codec::Json] = []
-  for i in 0..<addresses.length() {
-    addr_j.push(base_codec::json_str(addresses[i]))
+  core_bus::TypedStationDiag::{
+    detail,
+    cloud_status,
+    retry_text,
+    last_net_text,
+    addresses: core_bus::Rows::of(addresses),
+    relay_node_text: Some(relay_node_text),
+    hops_summary: Some(hops_summary),
+    hops: core_bus::Rows::of([core_bus::TypedDiagHop::{ status: hop1.0 }, core_bus::TypedDiagHop::{ status: hop2.0 }]),
+    ways_kind,
+    ways: core_bus::Rows::of(ways),
+    copy_text: lines.join("\n"),
   }
-  out.push(("addresses", base_codec::json_arr(addr_j)))
-  out.push(("relayNodeText", base_codec::json_str(relay_node_text)))
-  out.push(("hopsSummary", base_codec::json_str(hops_summary)))
-  out.push((
-    "hops",
-    base_codec::json_arr([
-      base_codec::json_obj([
-        ("kind", base_codec::json_str("local_relay")),
-        ("status", base_codec::json_str(hop1.0)),
-        ("label", base_codec::json_str(hop1.1)),
-      ]),
-      base_codec::json_obj([
-        ("kind", base_codec::json_str("relay_station")),
-        ("status", base_codec::json_str(hop2.0)),
-        ("label", base_codec::json_str(hop2.1)),
-      ]),
-    ]),
-  ))
-  sd_opt(out, "waysKind", ways_kind)
-  let ways_j : Array[base_codec::Json] = []
-  for i in 0..<ways.length() {
-    let (n, s, r) = ways[i]
-    ways_j.push(base_codec::json_obj([("name", base_codec::json_str(n)), ("status", base_codec::json_str(s)), ("resultText", base_codec::json_str(r))]))
-  }
-  out.push(("ways", base_codec::json_arr(ways_j)))
-  out.push(("copyText", base_codec::json_str(lines.join("\n"))))
-  base_codec::json_obj(out)
 }

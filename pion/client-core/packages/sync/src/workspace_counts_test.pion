@@ -1,0 +1,92 @@
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+test "workspace counts follow nested station upserts, a rebuild and an interrupted fill" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let open = fn(ready : Bool, readonly : Bool) -> sql::Sql {
+    let h = match store::open_account_db(sh.sh, "workspace-counts") {
+      sql::SqlResult::Err(e) => panic(e.message)
+      sql::SqlResult::Ok(handle) => handle
+    }
+    prb_must(h.read_only == readonly && h.db.verified_tables.contains("chat_ws_counts") == ready, "workspace readiness")
+    h.db
+  }
+  let q = store::ChatWindowQuery::{ stations: ["w/a","w/b"], mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 10 }
+  let f = store::chat_list_filter_none()
+  let check = fn(db : sql::Sql, n : Int) -> Unit {
+    let expected = "SELECT substr(station,1,instr(station,'/')-1),project,project_null,mine,hidden,watched,unread,sum(n),sum(group_run),sum(asks),sum(done),sum(alert),sum(active) FROM chat_counts WHERE instr(station,'/')>1 GROUP BY 1,2,3,4,5,6,7"
+    let actual = "SELECT * FROM chat_ws_counts"
+    for diff in [expected + " EXCEPT " + actual, actual + " EXCEPT " + expected] {
+      prb_must(prb_count(db, "SELECT count(*) FROM (" + diff + ")") == 0, "station buckets agree")
+    }
+    prb_must(store::workspace_groups(db, q, f, n).is_some(), "all visible rows")
+  }
+  let db = open(true, false)
+  prb_exec(db, "PRAGMA recursive_triggers=OFF; INSERT INTO chat(station,id,archived,ord,json,made,project,last_active) VALUES ('w/a','1',0,1,'{}',5,NULL,2),('w/a','2',0,2,'{}',5,NULL,3),('w/b','3',0,3,'{}',5,'',4),('other','4',0,4,'{}',5,NULL,9)")
+  check(db, 3)
+  let groups = store::workspace_groups(db,q,f,3).unwrap_or([])
+  prb_must(groups.length() == 1 && groups[0].unclassified && groups[0].chat_count == 3 && groups[0].latest == 4L, "empty and null projects")
+  for stations in [["w/a"],["w/a","x/b"],["w/a","w/a"],["w/a","w/"],["w/a","other"],["a","b"]] {
+    prb_must(store::workspace_groups(db, store::ChatWindowQuery::{ ..q, stations }, f, 3).is_none(), "invalid scope")
+  }
+  prb_must(store::workspace_groups(db,store::ChatWindowQuery::{ ..q, apart_threads: ["x"] }, f, 3).is_none(), "threads apart")
+  prb_must(store::workspace_groups(db,store::ChatWindowQuery::{ ..q, apart_sessions: ["x"] }, f, 3).is_none(), "sessions apart")
+  prb_must(store::workspace_groups(db,q,store::ChatListFilter::{ ..f, tag: Some("x") },3).is_none(), "tag")
+  prb_exec(db, "UPDATE chat SET station='w/gone',state='run',tone='alert' WHERE id='1'")
+  prb_must(store::workspace_groups(db,q,f,2).is_none(), "excluded station contributes")
+  prb_exec(db, "UPDATE chat SET hidden=1 WHERE id='1'")
+  check(db, 2)
+  prb_exec(db, "UPDATE chat SET archived=1 WHERE id='1'; UPDATE chat SET mine=1,unread=1,asks=1,state='run' WHERE id='2'")
+  check(db, 2)
+  match store::maint_chat_counts(db,None) {
+    store::MaintStepped::More(false) => check(db, 2)
+    _ => panic("rebuild")
+  }
+  prb_exec(db, "DROP TRIGGER chat_ws_counts_set; DROP INDEX chat_ws_group")
+  db.close()
+  let old = open(false,false)
+  prb_must(old.indexes_later.contains("chat_ws_group") && prb_count(old,"SELECT count(*) FROM chat_ws_counts") == 0, "no cold build")
+  match store::maint_workspace_counts(old,None,1) {
+    store::MaintStepped::More(true) => ()
+    _ => panic("first page")
+  }
+  prb_exec(old, "UPDATE chat SET project='moved' WHERE id='2'; PRAGMA user_version=99")
+  old.close()
+  let ro = open(false,true)
+  prb_must(store::workspace_groups(ro,q,f,2).is_none(), "incomplete")
+  ro.close()
+  let raw = prb_open(sh,"workspace-counts")
+  prb_exec(raw,"PRAGMA user_version=1")
+  raw.close()
+  let resumed = open(false,false)
+  match store::maint_workspace_counts(resumed,None,20) {
+    store::MaintStepped::More(false) => ()
+    _ => panic("finish")
+  }
+  prb_must(store::workspace_groups(resumed,q,f,2).is_none(), "missing index")
+  let _ = store::ensure_chat_later_step(resumed,0)
+  check(resumed,2)
+  prb_exec(resumed,"DROP INDEX chat_ws_group; CREATE INDEX chat_ws_group ON chat (substr(station,1,instr(station,'/')-1),project,last_active DESC,mine,hidden,watched,unread,station,archived,led) WHERE archived = 0 AND coalesce(led, 0) = 0")
+  resumed.close()
+  let drift = open(true,false)
+  prb_must(drift.indexes_later.contains("chat_ws_group") && store::workspace_groups(drift,q,f,2).is_none(), "old index waits")
+  match store::query_chat_group_sums(drift,q,f) {
+    sql::SqlResult::Ok(rows) => prb_must(rows.length() == 2, "station fallback")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let _ = store::ensure_chat_later_step(drift,0)
+  check(drift,2)
+  prb_must(prb_count(drift,"SELECT count(*) FROM sqlite_master WHERE name='chat_ws_group' AND sql LIKE '%coalesce(unread = 1, 0),last_active DESC)%'") == 1, "new index")
+  prb_exec(drift,"PRAGMA user_version=99")
+  drift.close()
+  let whole = open(true,true)
+  check(whole,2)
+  whole.close()
+  let broken = prb_open(sh,"workspace-counts")
+  prb_exec(broken,"DROP INDEX chat_ws_group")
+  broken.close()
+  open(false,true).close()
+  sh.dispose()
+}

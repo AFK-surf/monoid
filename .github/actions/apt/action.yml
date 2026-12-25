@@ -13,6 +13,14 @@ inputs:
   name:
     description: the cache's name (the jobs that install the same packages share it)
     required: true
+  background:
+    description: On exact cache hit, unpack cached .debs in the background and write the exit code to $RUNNER_TEMP/apt-<name>.rc
+    required: false
+    default: 'false'
+  unpack-only:
+    description: On exact cache hit, run dpkg --no-triggers --unpack and ldconfig instead of postinst and triggers (for compile/link jobs that do not run GUI/fontconfig/GSettings/MIME loaders)
+    required: false
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -40,6 +48,18 @@ runs:
         d="$GITHUB_WORKSPACE/.ci/apt"
         mkdir -p "$d/partial"
         matched="${{ steps.debs.outputs.cache-matched-key }}"
+        bg="${{ inputs.background }}"
+        unpack_only="${{ inputs.unpack-only }}"
+        rc_base="$RUNNER_TEMP/apt-${{ inputs.name }}"
+        if [ "$bg" = "true" ]; then
+          rm -f "${rc_base}.rc" "${rc_base}.rc.tmp" "${rc_base}.log"
+        fi
+        write_rc() {
+          if [ "$bg" = "true" ]; then
+            printf '%s\n' "$1" > "${rc_base}.rc.tmp"
+            mv "${rc_base}.rc.tmp" "${rc_base}.rc"
+          fi
+        }
         # Nothing of the packages' manuals, docs and translations is unpacked, and man-db does not index what was: the
         # -dev packages' tens of thousands of small files and man-db's trigger took 25-35 s of 66 (preview's linux (x64),
         # run 44356246478). These runners are GitHub's, made anew for each job, so dpkg does not sync each file it
@@ -60,22 +80,118 @@ runs:
         if [ -z "$want" ]; then
           echo "apt: every package asked is installed already"
           echo "APT_KEY=$matched" >> "$GITHUB_ENV"
+          write_rc 0
           exit 0
         fi
         # What the .debs installed must have installed: dpkg forced past what they lack, or a cache cut short, is not
         # taken as done.
         complete() {
-          for p in $want; do installed "$p" || { echo "apt: $p is not installed"; return 1; }; done
+          local mode="${1:-install}" st
+          for p in $want; do
+            st="$(dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null || true)"
+            if [ "$mode" = "unpack" ]; then
+              case "$st" in
+                installed|unpacked) ;;
+                *) echo "apt: $p is not unpacked (${st:-missing})"; return 1 ;;
+              esac
+            else
+              [ "$st" = installed ] || { echo "apt: $p is not installed"; return 1; }
+            fi
+          done
         }
         # The cache kept for this image and these packages: installed as it is, no mirror asked. Where dpkg refuses it
         # (a package the image updated since), apt is asked as below.
         case "$matched" in
           "apt-${{ inputs.name }}-$APT_SPEC-"*)
-            if ls "$d"/*.deb > /dev/null 2>&1 &&
-              sudo dpkg --install --force-depends --skip-same-version "$d"/*.deb &&
-              sudo dpkg --configure --pending && complete; then
+            if [ "$bg" = "true" ] && ls "$d"/*.deb > /dev/null 2>&1; then
+              echo "APT_KEY=$matched" >> "$GITHUB_ENV"
+              nohup bash -c '
+                d="$1"; base="$2"; spec="$3"; want="$4"; unpack_only="$5"
+                rc=1
+                finish() {
+                  if [ ! -f "${base}.rc" ]; then
+                    printf "%s\n" "$rc" > "${base}.rc.tmp" && mv "${base}.rc.tmp" "${base}.rc"
+                  fi
+                }
+                trap finish EXIT
+                {
+                  set -o pipefail
+                  rc=0
+                  t0="$(date +%s%3N)"
+                  t1="$t0"; t2="$t0"; t3="$t0"
+                  if [ "$unpack_only" = "true" ]; then
+                    if sudo dpkg --force-unsafe-io --no-triggers --unpack --force-depends --skip-same-version "$d"/*.deb; then
+                      t1="$(date +%s%3N)"
+                      if sudo ldconfig; then
+                        t2="$(date +%s%3N)"
+                        for p in $want; do
+                          st="$(dpkg-query -W -f="\${db:Status-Status}" "$p" 2>/dev/null || true)"
+                          case "$st" in
+                            installed|unpacked) ;;
+                            *)
+                              echo "apt: $p is not unpacked (${st:-missing})"
+                              rc=1
+                              break
+                              ;;
+                          esac
+                        done
+                        t3="$(date +%s%3N)"
+                      else
+                        rc=$?
+                        [ "$rc" -ne 0 ] || rc=1
+                      fi
+                    else
+                      rc=$?
+                      [ "$rc" -ne 0 ] || rc=1
+                    fi
+                    if [ "$rc" -eq 0 ]; then
+                      echo "apt: unpacked the .debs kept for $spec (background; unpack=$((t1 - t0))ms ldconfig=$((t2 - t1))ms verify=$((t3 - t2))ms total=$((t3 - t0))ms)"
+                    fi
+                  else
+                    if sudo dpkg --force-unsafe-io --install --force-depends --skip-same-version "$d"/*.deb; then
+                      t1="$(date +%s%3N)"
+                      if sudo dpkg --force-unsafe-io --configure --pending; then
+                        t2="$(date +%s%3N)"
+                        for p in $want; do
+                          if [ "$(dpkg-query -W -f="\${db:Status-Status}" "$p" 2>/dev/null)" != installed ]; then
+                            echo "apt: $p is not installed"
+                            rc=1
+                            break
+                          fi
+                        done
+                        t3="$(date +%s%3N)"
+                      else
+                        rc=$?
+                        [ "$rc" -ne 0 ] || rc=1
+                      fi
+                    else
+                      rc=$?
+                      [ "$rc" -ne 0 ] || rc=1
+                    fi
+                    if [ "$rc" -eq 0 ]; then
+                      echo "apt: installed the .debs kept for $spec (background; install=$((t1 - t0))ms configure=$((t2 - t1))ms verify=$((t3 - t2))ms total=$((t3 - t0))ms)"
+                    fi
+                  fi
+                } > "${base}.log" 2>&1
+              ' apt-bg "$d" "$rc_base" "$APT_SPEC" "$want" "$unpack_only" > /dev/null 2>&1 &
+              echo "apt: unpacking cached .debs for $APT_SPEC in background (${rc_base}.rc)"
+              exit 0
+            fi
+            if [ "$unpack_only" = "true" ]; then
+              if ls "$d"/*.deb > /dev/null 2>&1 &&
+                sudo dpkg --force-unsafe-io --no-triggers --unpack --force-depends --skip-same-version "$d"/*.deb &&
+                sudo ldconfig && complete unpack; then
+                echo "apt: unpacked the .debs kept for $APT_SPEC"
+                echo "APT_KEY=$matched" >> "$GITHUB_ENV"
+                write_rc 0
+                exit 0
+              fi
+            elif ls "$d"/*.deb > /dev/null 2>&1 &&
+              sudo dpkg --force-unsafe-io --install --force-depends --skip-same-version "$d"/*.deb &&
+              sudo dpkg --force-unsafe-io --configure --pending && complete; then
               echo "apt: installed the .debs kept for $APT_SPEC"
               echo "APT_KEY=$matched" >> "$GITHUB_ENV"
+              write_rc 0
               exit 0
             fi
             echo "apt: the .debs kept for $APT_SPEC did not install; asking apt" ;;
@@ -172,7 +288,7 @@ runs:
         }
         # shellcheck disable=SC2086 # the packages are words, split on purpose
         if { [ "$mirror_ok" = 1 ] || [ "$have_debs" != 1 ]; } && fetch &&
-          sudo apt-get install --no-download -f -y -q --no-install-recommends -o Dir::Cache::Archives="$d" $want; then
+          sudo apt-get install --no-download -f -y -q --no-install-recommends -o Dpkg::Options::=--force-unsafe-io -o Dir::Cache::Archives="$d" $want; then
           sudo apt-get autoclean -q -o Dir::Cache::Archives="$d"
           # Only what is installed now, at that version, is kept: a .deb of a cache from before that this run did not
           # install (an upgrade of the image's own packages) would be unpacked by every run that installs the cache.
@@ -187,11 +303,12 @@ runs:
         else
           echo "::warning::apt: Ubuntu's mirrors did not answer in time; the .debs kept in the cache are installed as they are"
           ls "$d"/*.deb > /dev/null
-          sudo dpkg --install --force-depends --skip-same-version "$d"/*.deb
-          sudo dpkg --configure --pending
+          sudo dpkg --force-unsafe-io --install --force-depends --skip-same-version "$d"/*.deb
+          sudo dpkg --force-unsafe-io --configure --pending
           complete
           echo "APT_KEY=$matched" >> "$GITHUB_ENV"
         fi
+        write_rc 0
     - if: github.ref == 'refs/heads/main' && env.APT_KEY != steps.debs.outputs.cache-matched-key
       uses: actions/cache/save@v6
       with:

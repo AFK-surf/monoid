@@ -112,6 +112,68 @@ fn ClientCore::forget_observation(self : ClientCore, st : String, name : String)
   }
 }
 
+/// Read only hosts that the point read could ask for. A failed batch leaves every observation unread.
+fn ClientCore::preload_hosts(self : ClientCore, stations : Array[present::StationInfo]) -> Unit {
+  if stations.length() < 2 || !workspace_db_trusted(self.db) || self.station_observation_fences.contains("") { return }
+  let missing : Map[String, StationObservation] = Map::new()
+  let addresses : Array[base_codec::Json] = []
+  for s in stations {
+    let st = s.address
+    if self.host_reading(st).is_some() { continue }
+    match self.station_observations.get(st + "\nhost") {
+      Some(rec) if rec.looked => continue
+      _ => ()
+    }
+    if !self.station_read_open(st) || self.observations_fenced(st) || missing.contains(st) { continue }
+    missing.set(st, self.observation(st, "host"))
+    addresses.push(base_codec::json_str(st))
+  }
+  if addresses.length() < 2 { return }
+  let rows = match store::rows_typed(self.db,
+    "SELECT station.address, station.json FROM json_each(?1) CROSS JOIN station ON station.address = json_each.value AND station.kind = ?2",
+    [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(addresses))), sql::SqlParam::Text("memory\nhost")],
+    fn(r : sql::SqlRow) -> (String, String) { (r.col_text(0), r.col_text(1)) }) {
+    sql::SqlResult::Err(_) => return
+    sql::SqlResult::Ok(rs) => rs
+  }
+  for st in missing.keys() {
+    if missing.get(st) is Some(rec) {
+      rec.looked = true
+      rec.value = base_codec::Json::Null
+    }
+  }
+  for row in rows {
+    if missing.get(row.0) is Some(rec) {
+      if base_codec::json_parse(row.1) is base_codec::JsonParseResult::Ok(v) { rec.value = v }
+    }
+  }
+}
+
+fn ClientCore::read_kept_station_memories(self : ClientCore, st : String, names : Array[String]) -> Option[Map[String, base_codec::Json]] {
+  let out : Map[String, base_codec::Json] = Map::new()
+  if !self.station_is_accounts(st) || !self.station_read_open(st) { return Some(out) }
+  let seen : Map[String, Bool] = Map::new()
+  let need_disk : Array[String] = []
+  let fenced = self.observations_fenced(st)
+  for name in names {
+    if seen.contains(name) { continue }
+    seen.set(name, true)
+    match self.station_observations.get(st + "\n" + name) {
+      Some(rec) if rec.looked => if !present::cj_none(rec.value) { out.set(name, rec.value) }
+      _ => if !fenced { need_disk.push(name) }
+    }
+  }
+  if need_disk.length() == 0 { return Some(out) }
+  if need_disk.length() < 2 || !workspace_db_trusted(self.db) { return None }
+  let pairs : Array[(String, String)] = []
+  for name in need_disk { pairs.push((st, "memory\n" + name)) }
+  let rows = match store::get_station_docs_many(self.db, pairs) { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(_) => return None }
+  for k in rows.keys() {
+    if rows.get(k) is Some(row) && row.kind.starts_with("memory\n") && base_codec::json_parse(row.json) is base_codec::JsonParseResult::Ok(v) && !present::cj_none(v) { out.set(row.kind.slice(7, row.kind.length()), v) }
+  }
+  Some(out)
+}
+
 fn ClientCore::kept_observation(self : ClientCore, st : String, name : String) -> base_codec::Json {
   if !self.station_read_open(st) {
     return base_codec::json_null()

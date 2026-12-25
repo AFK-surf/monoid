@@ -1,7 +1,6 @@
 import "codec"
 import "collections"
 import "dmath"
-import "halt"
 import "motion"
 import "pixels"
 import "settings"
@@ -154,7 +153,7 @@ fn board_sidebars_said(src : sfbase::Source, key : String) -> String {
 ///|
 test "大屏: the board in place of the list, its five columns; the rail's 对话 back to the list and 看板 to it again, neither moving, the chat open as it was left" {
   let (t, src) = board_at("board", 1440.0, 900.0)
-  for f in board_faults(t) { halt::println((f).to_string()) }
+  for f in board_faults(t) { ui::log((f).to_string()) }
   for w in ["待派发", "等你处理", "进行中", "待收口", "监控中", "整理发布清单", "盯着 CI，绿了告诉我"] {
     if !(board_words_at(t, w) is Some(_)) { panic("assertion failed at board_wbtest.mbt:130: \{w} on the board") }
   }
@@ -589,9 +588,7 @@ fn board_side_over(t : ui::Tester) -> Unit {
 
 ///|
 test "中屏 760: on the tape the rail's 看板 brings the board's panel over, 对话 the list beside the chat open as 看板 was pressed, the rail where it is" {
-  // (the rail on the tape stands off its sidebar's corner, a fault known on every screen with the rail there and
-  // nothing moving: corners_known_wbtest's corners_tape_rail; the board's own held by board_faults)
-  let (t, src) = board_at("board", 760.0, 800.0, corners_held=false)
+  let (t, src) = board_at("board", 760.0, 800.0)
   if !(sfdesk::wide.tape_at.get() is Page) { panic("assertion failed at board_wbtest.mbt:535: expected true") }
   for w in ["显示", "新待办"] {
     if !(board_words_at(t, w) is Some(_)) { panic("assertion failed at board_wbtest.mbt:537: \{w} on the board") }
@@ -1209,12 +1206,21 @@ test "小屏 360: Home's bar crowded: the stations' releases leave first, then �
 /// it on 大屏).
 fn board_menu_said(t : ui::Tester) -> Array[String] {
   let out = []
-  for n in t.semantics() {
+  let nodes = t.semantics()
+  for i, n in nodes {
     if (match n.role { .MenuItem | .MenuItemCheckbox | .MenuItemRadio => true, _ => false }) {
       out.push(n.label)
     } else if n.role is view::Role::Dialog {
-      for w in n.label.split(" ") {
-        out.push(w)
+      // invar#2480 no longer concatenates child labels into Dialog.label; collect descendant labels directly.
+      if n.label != "" {
+        out.push(n.label)
+      }
+      let mut j = i + 1
+      while j < nodes.length() && nodes[j].depth > n.depth {
+        if nodes[j].label != "" {
+          out.push(nodes[j].label)
+        }
+        j = j + 1
       }
     }
   }
@@ -1272,7 +1278,7 @@ test "the board keeps its cards until an empty mine list is answered and drops a
         match (action, name, got.value) {
           ("pick all", "chats", Some(.Object(fields))) => {
             let fields = fields.copy()
-            fields.set("projects", codec::Json::True)
+            fields.set("folders", codec::Json::True)
             sfbase::Topic::{ ..got, value: Some(codec::Json::Object(fields)) }
           }
           _ => got
@@ -1682,21 +1688,33 @@ fn board_wide_foot_holds(w : Double, h : Double) -> Unit {
   for c in lists {
     let (x0, _, x1, y1) = c
     if !(y1 > h - 16.0) { panic("assertion failed at board_wbtest.mbt:1579: a column cut at \{dmath::format_double_shortest(y1)}, the page's margin or more over the foot \{dmath::format_double_shortest(h)}") }
-    for _ in 0..<12 {
-      t.wheel((x0 + x1) / 2.0, y1 - 100.0, 900.0)
-      t.run_for(ui::move_most_ms)
-    }
-    let mut last = 0.0
-    for n in t.semantics() {
-      if n.role == .Button && n.rect.0 >= x0 - 1.0 && n.rect.0 + n.rect.2 <= x1 + 1.0 && n.rect.2 > 150.0 {
-        if n.rect.1 + n.rect.3 > last {
-          last = n.rect.1 + n.rect.3
+    let col_last_y = fn() -> Double {
+      let mut m = 0.0
+      for n in t.semantics() {
+        if n.role == .Button && n.rect.0 >= x0 - 1.0 && n.rect.0 + n.rect.2 <= x1 + 1.0 && n.rect.2 > 150.0 {
+          if n.rect.1 + n.rect.3 > m {
+            m = n.rect.1 + n.rect.3
+          }
         }
       }
+      m
     }
+    let mut prev_last = col_last_y()
+    for _ in 0..<12 {
+      t.wheel((x0 + x1) / 2.0, y1 - 100.0, 900.0)
+      t.frame()
+      let cur_last = col_last_y()
+      if cur_last == prev_last {
+        break
+      }
+      prev_last = cur_last
+    }
+    t.run_for(ui::move_most_ms)
+    let last = col_last_y()
     if last > y1 - 40.0 {
       scrolled += 1
-      if !((last - (y1 - 16.0)).abs() < 0.5) { panic("assertion failed at board_wbtest.mbt:1594: the last card's foot \{dmath::format_double_shortest(last)}, not 16 over the foot \{dmath::format_double_shortest(y1)}") }
+      // (within half a point: a card's foot falls on a whole or half point, the column's on its own)
+      if !((last - (y1 - 16.0)).abs() <= 0.5) { panic("assertion failed at board_wbtest.mbt:1594: the last card's foot \{dmath::format_double_shortest(last)}, not 16 over the foot \{dmath::format_double_shortest(y1)}") }
     }
   }
   if !(scrolled > 0) { panic("assertion failed at board_wbtest.mbt:1597: no column scrolled to its end") }
@@ -1869,6 +1887,16 @@ test "小屏 and 大屏: a chat's card held long, or right clicked, offers the c
 }
 
 ///|
+fn board_wait_menu_settled(t : ui::Tester) -> Unit {
+  let rem = sf::presented_rest() - t.time()
+  if rem > 0.0 {
+    t.run_for(rem)
+  } else {
+    t.frame()
+  }
+}
+
+///|
 test "大屏: a right click across a waiting chat's card opens its menu when its whole row comes back" {
   new_run()
   let base = sffixture::fixture("board")
@@ -1882,10 +1910,12 @@ test "大屏: a right click across a waiting chat's card opens its menu when its
 
         for at in [(0.15, 0.2), (0.5, 0.2), (0.85, 0.2), (0.15, 0.5), (0.5, 0.5), (0.85, 0.5), (0.15, 0.8), (0.5, 0.8), (0.85, 0.8)] {
           t.right_click(x + w * at.0, y + h * at.1)
-          t.run_for(150.0 + ui::move_most_ms)
+          t.run_for(150.0)
+          t.frame()
+          board_wait_menu_settled(t)
           if !(board_menu_said(t).contains("标题")) { panic("assertion failed at board_wbtest.mbt:1736: \{title} at \{repr_tuple([dmath::format_double_shortest(at.0), dmath::format_double_shortest(at.1)])}: \{repr_array(collections::arr_map(board_menu_said(t), fn(e) { utf16::debug_quote(e) }))}") }
           t.key(ui::key_escape)
-          t.run_for(ui::move_most_ms)
+          board_wait_menu_settled(t)
         }
       }
       _ => { { panic("abort: fail at board_wbtest.mbt:1732: no card: \{title}") } }
@@ -1907,10 +1937,12 @@ test "大屏: right clicking a busy board's waiting cards, including after scrol
       Some((x, y, w, h)) => {
 
         t.right_click(x + w / 2.0, y + h / 2.0)
-        t.run_for(150.0 + ui::move_most_ms)
+        t.run_for(150.0)
+        t.frame()
+        board_wait_menu_settled(t)
         if !(board_menu_said(t).contains("标题")) { panic("assertion failed at board_wbtest.mbt:1756: \{title}: \{repr_array(collections::arr_map(board_menu_said(t), fn(e) { utf16::debug_quote(e) }))}") }
         t.key(ui::key_escape)
-        t.run_for(ui::move_most_ms)
+        board_wait_menu_settled(t)
       }
       _ => { { panic("abort: fail at board_wbtest.mbt:1753: no card: \{title}") } }
     }
@@ -1924,7 +1956,9 @@ test "大屏: right clicking a busy board's waiting cards, including after scrol
         Some((x, y, w, h)) => {
 
           t.right_click(x + w / 2.0, y + h / 2.0)
-          t.run_for(150.0 + ui::move_most_ms)
+          t.run_for(150.0)
+          t.frame()
+          board_wait_menu_settled(t)
           if !(board_menu_said(t).contains("标题")) { panic("assertion failed at board_wbtest.mbt:1766: scrolled: \{repr_array(collections::arr_map(board_menu_said(t), fn(e) { utf16::debug_quote(e) }))}") }
           if !(board_faults(t) == []) { panic("assert_eq failed at board_wbtest.mbt:1767") }
         }
@@ -1956,10 +1990,12 @@ test "大屏: waiting cards still offer their menu while a chat is open beside t
           t.move_to(px, py)
           t.run_for(sf::tip_delay_ms + ui::move_most_ms)
           t.right_click(px, py)
-          t.run_for(150.0 + ui::move_most_ms)
+          t.run_for(150.0)
+          t.frame()
+          board_wait_menu_settled(t)
           if !(board_menu_said(t).contains("标题")) { panic("assertion failed at board_wbtest.mbt:1790: \{title} at \{repr_tuple([dmath::format_double_shortest(at.0), dmath::format_double_shortest(at.1)])}: \{repr_array(collections::arr_map(board_menu_said(t), fn(e) { utf16::debug_quote(e) }))}") }
           t.key(ui::key_escape)
-          t.run_for(ui::move_most_ms)
+          board_wait_menu_settled(t)
         }
       }
       _ => { { panic("abort: fail at board_wbtest.mbt:1782: no card: \{title}") } }
@@ -2595,228 +2631,3 @@ test "待派发: a draft's picture the device reads late comes to its tile, and 
 }
 
 ///|
-test "大屏: 看板按项目分组：仅在 workspace 开启 projects 时出现，按未归类与项目名分列并持久化，长项目名与筛选/显示空列/1.3x 字号/英文下审计全清" {
-  // projects 未开启的 workspace：不展示按项目，直接写入 project 也安全回退为按状态
-  let (t0, src0) = board_at("board", 1440.0, 900.0)
-  board_display_open(t0)
-  if !(t0.query(.Radio, label="按项目") is Option::None) { panic("assertion failed at board_wbtest.mbt:2365: expected true") }
-  sfbase::set_board_group(src0, "ws1", "project")
-  t0.run_for(ui::move_most_ms)
-  if !(signals::untracked(fn() { sfbase::board_group_of(src0, "ws1") }) == "state") { panic("assert_eq failed at board_wbtest.mbt:2368") }
-  if !(board_faults(t0) == []) { panic("assert_eq failed at board_wbtest.mbt:2369") }
-
-  // projects 已开启：显示面板出现 4 个分组选项，切换到按项目后分列并持久化
-  let (t, src) = board_at("board-projects", 1440.0, 900.0)
-  board_display_open(t)
-  for w in ["分组方式", "按状态", "按机器", "按成员", "按项目", "显示空列"] {
-    if !(board_words_at(t, w) is Some(_)) { panic("assertion failed at board_wbtest.mbt:2375: \{w} in 显示's panel") }
-  }
-  // 4 项分组使用 2×2 网格而非 4 项单行平铺
-  match (board_words_at(t, "按状态"), board_words_at(t, "按机器"), board_words_at(t, "按成员"), board_words_at(t, "按项目")) {
-    (Some(r_state), Some(r_station), Some(r_person), Some(r_project)) => {
-
-      if !((r_state.1 - r_station.1).abs() < 4.0 && r_station.0 > r_state.0) { panic("assertion failed at board_wbtest.mbt:2382: row 1 should be 按状态 | 按机器") }
-      if !((r_person.1 - r_project.1).abs() < 4.0 && r_project.0 > r_person.0) { panic("assertion failed at board_wbtest.mbt:2383: row 2 should be 按成员 | 按项目") }
-      if !(r_person.1 > r_state.1 + 16.0) { panic("assertion failed at board_wbtest.mbt:2384: row 2 should sit below row 1 in 2x2 grid") }
-      if !(board_faults(t) == []) { panic("assert_eq failed at board_wbtest.mbt:2385") }
-      t.click(.Radio, label="按项目")
-      t.run_for(ui::move_most_ms)
-      if !(signals::untracked(fn() { sfbase::board_group_of(src, "ws1") }) == "project") { panic("assert_eq failed at board_wbtest.mbt:2388") }
-      if !(collections::ordered_map_get_mapkey(collections::opt_unwrap(collections::ordered_map_get_mapkey(sffixture::board_prefs, "boardGroups")), "ws1") is Some(codec::Json::String("project"))) { panic("assertion failed at board_wbtest.mbt:2389: expected true") }
-      if !(board_faults(t) == []) { panic("assert_eq failed at board_wbtest.mbt:2390") }
-      t.key(ui::key_escape)
-      t.run_for(ui::move_most_ms)
-      if !(t.query(.Button, label="按项目") is Some(_)) { panic("assertion failed at board_wbtest.mbt:2393: expected true") }
-      // 列序：未归类在最左（含本地待派发），其次按项目名排序（board < monoid < 80字长项目名）
-      let x_unclass = collections::opt_map(board_words_at(t, "未归类"), fn(r) { r.0 }).unwrap_or(-1.0)
-      let x_board = collections::opt_map(board_words_at(t, "board"), fn(r) { r.0 }).unwrap_or(-1.0)
-      let x_monoid = collections::opt_map(board_words_at(t, "monoid"), fn(r) { r.0 }).unwrap_or(-1.0)
-      if !(x_unclass >= 0.0 && x_board > x_unclass && x_monoid > x_board) { panic("assertion failed at board_wbtest.mbt:2398: unclass=\{dmath::format_double_shortest(x_unclass)} board=\{dmath::format_double_shortest(x_board)} monoid=\{dmath::format_double_shortest(x_monoid)}") }
-      if !(board_words_at(t, "Willow · 待派发") is Some(_)) { panic("assertion failed at board_wbtest.mbt:2399: expected true") }
-      // 长 80 字项目名列头宽度被收敛在列宽内（macOS CoreText 保留逻辑文本由绘字省略，Linux 返回省略后文本，两者布局宽均严格受限于列宽），
-      // 且右侧计数「2」未被压缩、不与标题重叠
-      let long_heads = collections::arr_filter(t.words(), fn(w) { w.0.starts_with("monoid-cross-platform-") && w.2 < 120.0 })
-      match ({ let xs = long_heads; if xs.length() >= 1 { let lh = xs[0]; Option::Some({
-
-        if !(lh.3 > 80.0 && lh.3 <= 320.0) { panic("assertion failed at board_wbtest.mbt:2404: long header width should clamp inside column: w=\{dmath::format_double_shortest(lh.3)} text=\{lh.0}") }
-        let long_counts = collections::arr_filter(t.words(), fn(w) {
-          w.0 == "2" && (w.2 - lh.2).abs() < 12.0 && w.1 >= lh.1 + lh.3 - 1.0 && w.1 < lh.1 + lh.3 + 40.0
-        })
-        if !(long_counts.length() > 0 && long_counts[0].3 > 0.0) { panic("assertion failed at board_wbtest.mbt:2408: long column count missing or shrunk near \{lh.0}") }
-        if !(board_faults(t) == []) { panic("assert_eq failed at board_wbtest.mbt:2409") }
-
-        // 重启恢复：从 core prefs 读回 project 分组
-        sfbase::board_reset()
-        t.run_for(ui::move_most_ms)
-        if !(signals::untracked(fn() { sfbase::board_group_of(src, "ws1") }) == "project") { panic("assert_eq failed at board_wbtest.mbt:2414") }
-
-        // 按单项目筛选：仅展示该项目列，不冒出空的未归类列
-        sfbase::set_project_filter("ws1", .Named("monoid"))
-        t.run_for(ui::move_most_ms)
-        if !(board_words_at(t, "monoid") is Some(_)) { panic("assertion failed at board_wbtest.mbt:2419: expected true") }
-        if !(board_words_at(t, "未归类") is Option::None) { panic("assertion failed at board_wbtest.mbt:2420: expected true") }
-        if !(board_words_at(t, "board") is Option::None) { panic("assertion failed at board_wbtest.mbt:2421: expected true") }
-        if !(board_faults(t) == []) { panic("assert_eq failed at board_wbtest.mbt:2422") }
-
-        // 按未归类筛选：仅展示未归类列
-        sfbase::set_project_filter("ws1", .Unclassified)
-        t.run_for(ui::move_most_ms)
-        if !(board_words_at(t, "未归类") is Some(_)) { panic("assertion failed at board_wbtest.mbt:2427: expected true") }
-        if !(board_words_at(t, "monoid") is Option::None) { panic("assertion failed at board_wbtest.mbt:2428: expected true") }
-        if !(board_faults(t) == []) { panic("assert_eq failed at board_wbtest.mbt:2429") }
-        sfbase::set_project_filter("ws1", sfbase::ProjectFilter::All)
-        t.run_for(ui::move_most_ms)
-
-        // 在按项目分组下按 ⌘N 切回按状态并打开待派发输入框
-        t.ctx().blur()
-        t.key(ui::key_of_char('n'), mods=ui::mod_cmd)
-        t.run_for(ui::move_most_ms)
-        if !(signals::untracked(fn() { sfbase::board_group_of(src, "ws1") }) == "state") { panic("assert_eq failed at board_wbtest.mbt:2437") }
-        if !(sfbase::board_adding.untracked()) { panic("assertion failed at board_wbtest.mbt:2438: expected true") }
-        if !(board_faults(t) == []) { panic("assert_eq failed at board_wbtest.mbt:2439") }
-      }) } else { Option::None } }) { Option::Some(v) => v, Option::None => { { panic("abort: fail at board_wbtest.mbt:2403: missing ellipsized long project column header") } } }
-    }
-    _ => {
-      panic("abort: fail at board_wbtest.mbt:2380: missing 4 grouping options in 显示's panel")
-    }
-  }
-}
-
-///|
-test "大屏: 看板按项目分组在 1.3x 字号与英文界面下无截断溢出与审计报错" {
-  let (t, _) = board_at("board-projects-grouped", 1440.0, 900.0)
-  t.set_font_scale(1.3)
-  t.run_for(ui::move_most_ms)
-  // 1.3x 字号下先验按项目分列的列视图本身无截断溢出与审计报错
-  if !(board_words_at(t, "未归类") is Some(_)) { panic("assertion failed at board_wbtest.mbt:2448: expected true") }
-  if !(board_words_at(t, "board") is Some(_)) { panic("assertion failed at board_wbtest.mbt:2449: expected true") }
-  if !(board_words_at(t, "monoid") is Some(_)) { panic("assertion failed at board_wbtest.mbt:2450: expected true") }
-  if !(board_faults(t) == []) { panic("assert_eq failed at board_wbtest.mbt:2451") }
-  board_display_open(t)
-  if !(board_words_at(t, "按项目") is Some(_)) { panic("assertion failed at board_wbtest.mbt:2453: expected true") }
-  if !(board_faults(t) == []) { panic("assert_eq failed at board_wbtest.mbt:2454") }
-  // 英文界面：通过 prefs.lang = "en" 验证 4 项分组按钮与未归类列均无截断溢出
-  new_run()
-  let base = sffixture::fixture("board-projects-grouped")
-  let en_src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(topic, params) {
-    let got = base.topic(topic, params).get().snapshot()
-    match (topic, got.value) {
-      ("prefs", Some(.Object(m))) => {
-        let m = m.copy()
-        m.set("lang", codec::Json::String("en"))
-        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(m)) }
-      }
-      _ => got
-    }
-  } }
-  open_fixture_over("board-projects-grouped", en_src)
-  let t_en = ui::Tester::new(fn(c) { view(c, en_src) }, tree=app_tree(en_src), w=1440.0, h=900.0, platform=0, corners_held=true, loc="src/sfapp/board_wbtest.mbt:2473:14-2473:129@stillfail")
-  t_en.run_for(ui::move_most_ms)
-  if !(board_words_at(t_en, "Unclassified") is Some(_)) { panic("assertion failed at board_wbtest.mbt:2475: expected true") }
-  if !(t_en.query(.Button, label="Project") is Some(_)) { panic("assertion failed at board_wbtest.mbt:2476: expected true") }
-  t_en.click(.Button, label="Project")
-  t_en.run_for(ui::move_most_ms)
-  for w in ["Grouping", "Status", "Station", "People", "Project", "Show empty columns"] {
-    if !(board_words_at(t_en, w) is Some(_)) { panic("assertion failed at board_wbtest.mbt:2480: \{w} in en Display panel") }
-  }
-  if !(board_faults(t_en) == []) { panic("assert_eq failed at board_wbtest.mbt:2482") }
-}
-
-///|
-test "大屏: 看板按项目分列遵循核心 collator 排序（混合大小写与中文）且显示面板随能力响应切换 2×2 网格" {
-  // 1. 核心 chats(groupBy="project") 返回混合大小写 + 中文拼音 collator 顺序：
-  //    AFFiNE < board < group < Monoid < 阿波罗 < 中文项目
-  //    （若用码位排序，小写 board/group 会排到 Monoid 后，且 中(U+4E2D) 会排到 阿(U+963F) 前）
-  new_run()
-  let base = sffixture::fixture("board-projects-grouped")
-  let ordered_projects = ["AFFiNE", "board", "group", "Monoid", "阿波罗", "中文项目"]
-  let mk_coll_row = fn(idx : Int, proj : String, pinned : Bool, last_at : Int) -> codec::Json {
-    codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1/st1/coll-" + idx.to_string())), ("session", codec::Json::String("coll-" + idx.to_string())), ("station", codec::Json::String("ws1/st1")), ("stationName", codec::Json::String("Willow")), ("title", codec::Json::String("会话 " + proj)), ("project", codec::Json::String(proj)), ("state", codec::Json::String("idle")), ("pinned", (if pinned { codec::Json::True } else { codec::Json::False })), ("unread", codec::Json::False), ("time", codec::Json::Object(collections::ordered_map_from_array([("lastActiveAt", codec::Json::Number(last_at.to_double(), Option::None))])))]))
-  }
-  let collated_src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(topic, params) {
-    let got = base.topic(topic, params).get().snapshot()
-    if topic == "chats" {
-      match got.value {
-        Some(codec::Json::Object(m)) => {
-          let m2 = m.copy()
-          if collections::ordered_map_get_mapkey(params, "groupBy") == Some(codec::Json::String("project")) {
-            let groups : Array[codec::Json] = []
-            for idx, proj in ordered_projects {
-              let pinned = proj == "中文项目"
-              let last_at = 1796300000 + idx * 60
-              groups.push(codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("project:" + proj)), ("kind", codec::Json::String("project")), ("label", codec::Json::String(proj)), ("project", codec::Json::String(proj)), ("chatCount", codec::Json::Number(1.0, Option::None)), ("items", codec::Json::Array([mk_coll_row(idx, proj, pinned, last_at)]))])))
-            }
-            m2.set("days", codec::Json::Array([]))
-            m2.set("groups", codec::Json::Array(groups))
-          } else {
-            // 按全局时间顺序：置顶的「中文项目」最前，其余按 lastActiveAt 倒序（阿波罗 > Monoid > group > board > AFFiNE）
-            let by_time : Array[codec::Json] = [mk_coll_row(5, "中文项目", true, 1796300300), mk_coll_row(4, "阿波罗", false, 1796300240), mk_coll_row(3, "Monoid", false, 1796300180), mk_coll_row(2, "group", false, 1796300120), mk_coll_row(1, "board", false, 1796300060), mk_coll_row(0, "AFFiNE", false, 1796300000)]
-            m2.set("days", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("今天")), ("items", codec::Json::Array(by_time))]))]))
-            m2.remove("groups")
-          }
-          sfbase::Topic::{ ..got, value: Some(codec::Json::Object(m2)) }
-        }
-        _ => got
-      }
-    } else {
-      got
-    }
-  } }
-  open_fixture_over("board-projects-grouped", collated_src)
-  let t = ui::Tester::new(fn(c) { view(c, collated_src) }, tree=app_tree(collated_src), w=2200.0, h=900.0, platform=0, corners_held=true, loc="src/sfapp/board_wbtest.mbt:2555:11-2555:138@stillfail")
-  t.run_for(ui::move_most_ms)
-  let mut prev_x = collections::opt_map(board_words_at(t, "未归类"), fn(r) { r.0 }).unwrap_or(-1.0)
-  if !(prev_x >= 0.0) { panic("assertion failed at board_wbtest.mbt:2558: 未归类 column missing") }
-  for proj in ordered_projects {
-    let x = collections::opt_map(board_words_at(t, proj), fn(r) { r.0 }).unwrap_or(-1.0)
-    if !(x > prev_x) { panic("assertion failed at board_wbtest.mbt:2561: project \{proj} x=\{dmath::format_double_shortest(x)} should be > prev_x=\{dmath::format_double_shortest(prev_x)}") }
-    prev_x = x
-  }
-  if !(board_faults(t) == []) { panic("assert_eq failed at board_wbtest.mbt:2564") }
-
-  // 1b. 宽屏处于「按项目」分组时缩成窄屏：窄屏按状态分列，卡片仍保持全局置顶优先 + 最近活动倒序，不被项目分组打散
-  t.resize(420.0, 900.0)
-  t.run_for(ui::move_most_ms)
-  t.click(.Tab, label="进行中 6")
-  t.run_for(ui::move_most_ms)
-  let y_zh = collections::opt_map(board_words_at(t, "会话 中文项目"), fn(r) { r.1 }).unwrap_or(-1.0)
-  let y_apollo = collections::opt_map(board_words_at(t, "会话 阿波罗"), fn(r) { r.1 }).unwrap_or(-1.0)
-  let y_monoid = collections::opt_map(board_words_at(t, "会话 Monoid"), fn(r) { r.1 }).unwrap_or(-1.0)
-  let y_affine = collections::opt_map(board_words_at(t, "会话 AFFiNE"), fn(r) { r.1 }).unwrap_or(-1.0)
-  if !(y_zh >= 0.0 && y_apollo > y_zh && y_monoid > y_apollo && y_affine > y_monoid) { panic("assertion failed at board_wbtest.mbt:2575: narrow lane should keep global pinned+recency order: zh=\{dmath::format_double_shortest(y_zh)} apollo=\{dmath::format_double_shortest(y_apollo)} monoid=\{dmath::format_double_shortest(y_monoid)} affine=\{dmath::format_double_shortest(y_affine)}") }
-  if !(board_faults(t) == []) { panic("assert_eq failed at board_wbtest.mbt:2579") }
-
-  // 2. 显示面板打开期间 projects 能力从 Off -> On 时，面板宽度响应式扩展而不挤压 4 个分段选项
-  let cap_on : signals::Signal[Bool] = signals::signal(false)
-  new_run()
-  let base2 = sffixture::fixture("board")
-  let dyn_src : sfbase::Source = sfbase::Source::{ ..base2, topic_read: fn(topic, params) {
-    let got = base2.topic(topic, params).get().snapshot()
-    if topic == "chats" && cap_on.get() {
-      match got.value {
-        Some(codec::Json::Object(m)) => {
-          let m2 = m.copy()
-          m2.set("projects", codec::Json::True)
-          sfbase::Topic::{ ..got, value: Some(codec::Json::Object(m2)) }
-        }
-        _ => got
-      }
-    } else {
-      got
-    }
-  } }
-  open_fixture_over("board", dyn_src)
-  let t2 = ui::Tester::new(fn(c) { view(c, dyn_src) }, tree=app_tree(dyn_src), w=1440.0, h=900.0, platform=0, corners_held=true, loc="src/sfapp/board_wbtest.mbt:2604:12-2604:129@stillfail")
-  t2.run_for(ui::move_most_ms)
-  board_display_open(t2)
-  let rect_before = t2.get(.Dialog, label="显示").rect
-  if !(rect_before.2 >= 284.0 && rect_before.2 <= 292.0) { panic("assertion failed at board_wbtest.mbt:2608: 3-option panel width=\{dmath::format_double_shortest(rect_before.2)}") }
-  if !(t2.query(.Radio, label="按项目") is Option::None) { panic("assertion failed at board_wbtest.mbt:2609: expected true") }
-  cap_on.set(true)
-  t2.run_for(ui::move_most_ms)
-  let rect_after = t2.get(.Dialog, label="显示").rect
-  if !(rect_after.2 >= 284.0 && rect_after.2 <= 292.0) { panic("assertion failed at board_wbtest.mbt:2613: 4-option panel width should stay compact 288pt, got \{dmath::format_double_shortest(rect_after.2)}") }
-  if !(rect_after.3 > rect_before.3 + 16.0) { panic("assertion failed at board_wbtest.mbt:2614: 4-option 2x2 grid should expand height: before=\{dmath::format_double_shortest(rect_before.3)} after=\{dmath::format_double_shortest(rect_after.3)}") }
-  if !(t2.query(.Radio, label="按项目") is Some(_)) { panic("assertion failed at board_wbtest.mbt:2615: expected true") }
-  if !(board_faults(t2) == []) { panic("assert_eq failed at board_wbtest.mbt:2616") }
-}

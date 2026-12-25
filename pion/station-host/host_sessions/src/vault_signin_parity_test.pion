@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests for `station/test/vault-signin.test.ts` against production
 // `site_signin.pion`, `site_signin_member.pion`, `site_signin_outbox.pion`,
 // and `site_signin_save_index.pion`.
@@ -58,6 +59,7 @@ fn vsp_owner() -> TurnOwner {
   let rq_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
   let req_box = match rq_r { Ok(b) => b; Err(e) => panic(e) }
   TurnOwner::{
+    runners_stop: host_runtime::CancelToken::new(),
     signin_values: Map::new(),
     memory: None,
     mcp: None,
@@ -67,14 +69,14 @@ fn vsp_owner() -> TurnOwner {
     tiers: TierWaits::new(),
     told: None,
     connect_bots: Map::new(), people: None,
-    projects_told: Map::new(),
-    failover: FailoverState::new(), chat_made: None, model_servers: ModelServersHub::new(),
+    tags_told: Map::new(),
+    failover: FailoverState::new(), chat_made: None, sayer: None, model_servers: ModelServersHub::new(), said_turns: Map::new(), device_tunnels: LocalDeviceTunnels::new(), link: LinkRooms::new(), retries: SessionRetries::new(),
     site_instructions: "",
     rooms: RoomUses::new(),
     inbox_changed: false,
     assets: "",
     notices: InboxNotices::new(),
-    failed_input: Map::new(),
+    status_procs: None, failed_input: Map::new(),
     quota_generation: Map::new(),
     warm: Map::new(),
     left: Map::new(),
@@ -91,7 +93,7 @@ fn vsp_owner() -> TurnOwner {
     progress_reminded: Map::new(),
     active_progress: Map::new(),
     interrupted: Map::new(),
-    read_back: Map::new(), long_chat_pending: Map::new(), hooks: None,
+    read_back: Map::new(), afresh_pending: Map::new(), long_chat_pending: Map::new(), hooks: None,
     waiting: Map::new(),
     archived: [],
     borrow: Borrowing::new(None),
@@ -255,7 +257,8 @@ test "parity(vault-signin): active lookup and archive sweep use signin_asks_by_s
   db_err.close()
 }
 
-test "parity(vault-signin): expiry, reask card-occupied guard, cancel, and fresh ask lifecycle" {
+test "parity(vault-signin): expiry, reask card-occupied guard, cancel, and fresh ask lifecycle" (w : World) {
+  station_sys::set_world(w)
   let db = vsp_db()
   let owner = vsp_owner()
   let words = vsp_words()
@@ -345,7 +348,8 @@ test "parity(vault-signin): expiry, reask card-occupied guard, cancel, and fresh
   db.close()
 }
 
-test "parity(vault-signin): member fill, code, left, self, stuck, deny, and fill-for (Farview, plain HTTP, expiry) isolation" {
+test "parity(vault-signin): member fill, code, left, self, stuck, deny, and fill-for (Farview, plain HTTP, expiry) isolation" (w : World) {
+  station_sys::set_world(w)
   let db = vsp_db()
   let owner = vsp_owner()
   let words = vsp_words()
@@ -600,7 +604,8 @@ fn vsp_ready_req(session : String, site : String, reason : String, tab : String)
   }
 }
 
-test "parity(vault-signin-latest-bounded): concurrent two-ask dedupe, removed session during prep/inspection, and failed preparation post nothing" {
+test "parity(vault-signin-latest-bounded): concurrent two-ask dedupe, removed session during prep/inspection, and failed preparation post nothing" (w : World) {
+  station_sys::set_world(w)
   let words = vsp_words()
   let t0 = 1800000000000L
   let noop_ext = fn(_row : base_codec::Json, _target : Map[String, base_codec::Json], _ok : String) -> Result[Unit, String] { Ok(()) }
@@ -683,7 +688,8 @@ test "parity(vault-signin-latest-bounded): concurrent two-ask dedupe, removed se
   }
 }
 
-test "parity(vault-signin): external Slack non-card post includes screen/browser%3AT1 link without card and rolls back on failure" {
+test "parity(vault-signin): external Slack non-card post includes screen/browser%3AT1 link without card and rolls back on failure" (w : World) {
+  station_sys::set_world(w)
   let db = vsp_db()
   let owner = vsp_owner()
   vsp_assert(db.run("UPDATE sessions SET created_by='pat@example.com' WHERE key='s1'", []).is_ok(), "set starter")

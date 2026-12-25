@@ -7,75 +7,21 @@ import "i18n"
 import "protocol"
 import "present"
 
-/// How a model would run, as `formatUsual` says it.
-struct UsualR {
-  runtime : Option[String]
-  effort : Option[String]
-  tui : Bool
-  speed : Option[String]
-  fast : Option[Bool]
-  context : Option[Double]
-}
-
-fn usual_of(r : present::Resolved) -> UsualR {
-  UsualR::{ runtime: r.runtime, effort: r.effort, tui: r.tui, speed: r.speed, fast: r.fast, context: r.context }
-}
-
-/// A choice of fields as `resolve` takes one (`{ model, runtime, effort, fast, speed?, tui?, context }`).
-fn ran_choice(model : String, runtime : base_codec::Json, ran : base_codec::Json, tui : Option[Bool]) -> base_codec::Json {
-  let fields : Array[(String, base_codec::Json)] = [
-    ("model", base_codec::json_str(model)),
-    ("runtime", runtime),
-    ("effort", present::cj_at(ran, "effort")),
-    ("fast", present::cj_at(ran, "fast")),
-  ]
-  present::push_speed(fields, present::model_speed_of(present::cj_get(ran, "speed")))
-  match tui {
-    Some(true) => fields.push(("tui", base_codec::json_bool(true)))
-    _ => ()
-  }
-  fields.push(("context", present::cj_at(ran, "context")))
-  base_codec::json_obj(fields)
-}
-
-/// `widerUsual`: the wider of two words (`usualTextSpan`, then the longer).
-fn wider_usual(a : Option[String], b : Option[String]) -> Option[String] {
-  match (a, b) {
-    (None, _) => b
-    (_, None) => a
-    (Some(x), Some(y)) => {
-      let wa = present::usual_text_span(x)
-      let wb = present::usual_text_span(y)
-      if wb > wa || (wb == wa && present::js_length(y) > present::js_length(x)) {
-        b
-      } else {
-        a
-      }
-    }
-  }
-}
-
-/// The runtimes of an option.
-fn option_runtimes(o : Option[base_codec::Json]) -> Array[String] {
-  match o {
-    Some(x) => present::ch_strings(present::cj_arr(x, "runtimes"))
-    None => []
-  }
-}
-
 /// `#pick`: the `pick` topic's value of control `of_name` on `station` (`PickView`, before it is shaped); `Ok(None)`
 /// while what it runs on is not known.
-fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : String) -> Result[Option[base_codec::Json], protocol::CoreError] {
+fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : String, full : Bool = true, memo : Bool = true) -> Result[Option[base_codec::Json], protocol::CoreError] {
   let lang = self.lang
   let o = match present::choose_of(of_name, lang) {
     Ok(x) => x
     Err(e) => return Err(invalid_params(e))
   }
-  let now = match self.choose_now_of(station, o) {
+  let agg = self.choose_auto_of(station, o)
+  let now = match self.choose_now_of(station, o, auto_options=agg, auto_checked=true) {
     Ok(Some(n)) => n
     Ok(None) => return Ok(None)
     Err(e) => return Err(e)
   }
+  self.choose_note_auto_pick(station, o, agg.is_some())
   let own = now.options
   let value = now.value
   let current = now.current
@@ -85,16 +31,28 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   let value_rt = cj_string(value, "runtime")
   let scope_ws = choose_scope_of(station)
   let overview = self.choose_model_overview_or_null(station)
-  let stations = self.choose_station_metas(scope_ws)
-  let here_options = present::sourced_options(own, overview, stations, lang)
+  // (its profiles read once: by id, fast, Ultrafast as each account offers it)
+  let ov_ix = self.choose_ov_index_cached(station, overview)
+  let all_stations = self.choose_station_metas(scope_ws)
+  let stations = auto_outside(agg, all_stations, station)
+  let here_options = if agg.is_some() { own } else { self.choose_sourced_options(station, scope_ws, choose_station_is_joined(all_stations, station), own, overview, stations) }
   let fixed_rt = if fixed { value_rt } else { None }
   let is_new = match o { present::ChooseOf::New => true; _ => false }
   let is_board = match o { present::ChooseOf::Board(_) => true; _ => false }
   let is_session = match o { present::ChooseOf::Session(_) => true; _ => false }
-  let is_preset = match o { present::ChooseOf::ConnectNew(f) => f == "preset"; _ => false }
+  let is_preset = choose_is_preset(o)
   let can_context = is_new || is_board || is_session || is_preset
   let key = choose_pick_key(station, of_name)
-  let other_stations = self.choose.other_stations.get(key).is_some()
+  // A later external change must compare against the station again once
+  // its snapshot has caught up to our last write.
+  if self.choose.saved_next.get(key) is Some(sent) {
+    if self.choose.saving.get(key).is_none() && choose_same_fields(sent, value) {
+      self.choose.saved_next.remove(key)
+    }
+  }
+  // (`Some(false)`: its panel is open and lists this station's alone)
+  let looked = self.choose.other_stations.get(key)
+  let other_stations = looked == Some(true)
   // (a model borrowed from it on its way here: picked in it still, `#lent`)
   let lent = match self.choose_lent_for(station, of_name) {
     Some(p) => p
@@ -106,7 +64,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   }
   let draft_model_raw = picked_of("model")
   let preset_fallback_model : Option[String] = if draft_model_raw.is_none() && is_preset {
-    let (_, r0) = self.choose_on_station(station)
+    let r0 = match agg { Some(a) => a.resolve_choice(lang); None => self.choose_on_station(station).1 }
     match r0.entry {
       Some(e) => present::cj_text(e, "model")
       None => None
@@ -130,26 +88,19 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   let value_model_str = present::cj_text(value, "model")
   // Build full borrowable options only when the user opened "other stations", a borrowable model is
   // drafted/active/lent, or a preset has no local options to fall back on; otherwise a fast O(1)-exit check suffices.
-  let need_borrowable = other_stations ||
-  (draft_model_raw.is_none() && is_preset && preset_fallback_model.is_none() && here_options.length() == 0) ||
-  (check_m.is_some() && present::option_of(here_options, check_m, lang).is_none()) ||
-  (check_lead_m.is_some() && check_lead_m != check_m && present::option_of(here_options, check_lead_m, lang).is_none()) ||
-  (value_model_str.is_some() && present::option_of(here_options, value_model_str, lang).is_none())
+  // (a Hub connect's: its stations' models alone, none lent)
+  let is_hub = choose_hub_workspace(station) != ""
+  let fusion_value = match value_model_str { Some(id) => present::split_devin_fusion(present::model_key(id)).is_some(); None => false }
+  let need_borrowable = !is_hub && ((other_stations && (full || check_fusion.is_some() || fusion_value)) ||
+    (draft_model_raw.is_none() && is_preset && preset_fallback_model.is_none() && here_options.length() == 0) ||
+    (check_m.is_some() && present::option_of(here_options, check_m, lang).is_none()) ||
+    (check_lead_m.is_some() && check_lead_m != check_m && present::option_of(here_options, check_lead_m, lang).is_none()) ||
+    (value_model_str.is_some() && present::option_of(here_options, value_model_str, lang).is_none()))
   let borrow_ov = fn(st : String) -> base_codec::Json { self.choose_borrow_overview_for(station, overview, st) }
   let mut any_borrowable = false
-  let options : Array[base_codec::Json] = if need_borrowable {
-    let borrowed = present::borrowable_options(
-      stations,
-      station,
-      own,
-      fixed_rt,
-      self.choose_now(),
-      lang,
-      make_lent=Some(fn(st : String, ov : base_codec::Json, p : base_codec::Json, fr : Array[String]) -> Array[base_codec::Json] {
-        self.choose_lent_models(st, ov, p, fr)
-      }),
-      overview_of=Some(borrow_ov),
-    )
+  let mut options : Array[base_codec::Json] = if need_borrowable {
+    self.preload_borrow_overviews(station, stations)
+    let borrowed = self.choose_borrowable(scope_ws, station, own, stations, fixed_rt, borrow_ov)
     any_borrowable = borrowed.length() > 0
     if borrowed.length() > 0 {
       let all : Array[base_codec::Json] = []
@@ -164,10 +115,36 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       here_options
     }
   } else {
-    any_borrowable = present::has_borrowable_options_lazy(stations, station, borrow_ov(station), own, fixed_rt, fn(st : String) -> base_codec::Json {
-      self.choose_borrow_overview(st)
+    let preloaded = [false]
+    any_borrowable = full && !is_hub && present::has_borrowable_options_lazy(stations, station, borrow_ov(station), own, fixed_rt, fn(st : String) -> base_codec::Json {
+      self.choose_borrow_overview_lazy(station, stations, st, preloaded)
     })
     here_options
+  }
+  // Those had by going to their station: listed as the others' are, or as one of them is picked, never for what runs now
+  // alone; else, as the panel opens, only whether there is one.
+  let uninstalled = present::uninstalled_runtimes(overview)
+  // (another station chosen for it: had there, whatever is left here by now; `choose_spent_here` offers the choice)
+  let asked_key = choose_asked_key(draft, value, check_m)
+  let (asked, multi) = choose_asked_accounts(draft, value)
+  let went = agg.is_none() && self.choose.elsewhere.contains(key)
+  let left = fn(opt : base_codec::Json) -> Bool { went && present::elsewhere_key(opt) == asked_key }
+  let unrunnable_here = fn(opt : base_codec::Json) -> Bool { choose_cannot_run(uninstalled, agg.is_some(), opt) || left(opt) }
+  let gone_drafted = (present::cj_in(draft, "model") || other_stations || went) && choose_gone_from(here_options, check_m, asked_key, lang, runtime, unrunnable_here)
+  let lists_elsewhere = (other_stations && full) || gone_drafted
+  if !is_hub && (is_new || is_session) && present::cj_fields(lent).length() == 0 && (lists_elsewhere || (full && looked.is_some() && !any_borrowable)) {
+    let mut ready = false
+    for x in here_options { if left(x) && !choose_cannot_run(uninstalled, agg.is_some(), x) { ready = true } }
+    let (all, any) = self.choose_with_elsewhere(station, o, here_options.length(), options, all_stations, list=lists_elsewhere, unrunnable=unrunnable_here, asked=if gone_drafted { asked_key } else { "" }, key~, runtime~, ready~)
+    options = all
+    any_borrowable = any_borrowable || any
+  }
+  let option_by_model : Map[String, base_codec::Json] = Map::new()
+  for i in 0..<options.length() {
+    match cj_string(options[i], "model") {
+      Some(om) => if !option_by_model.contains(om) { option_by_model.set(om, options[i]) }
+      None => ()
+    }
   }
   let raw_m = match draft_model_raw {
     Some(x) => Some(x)
@@ -194,6 +171,18 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     None => []
   }
   let history_newest = build_history_newest(history)
+  // (each runtime's runs of the history, in its order)
+  let history_on : Map[String, Array[base_codec::Json]] = Map::new()
+  for i in 0..<history.length() {
+    match cj_string(history[i], "runtime") {
+      Some(hr) => if history_on.contains(hr) {
+        match history_on.get(hr) { Some(hs) => hs.push(history[i]); None => () }
+      } else {
+        history_on.set(hr, [history[i]])
+      }
+      None => ()
+    }
+  }
   // The model a runtime picked alone runs where the one picked does not run on it: the one a new chat here last
   // started on with it, else its first. None of another station's: that is borrowed first.
   let model_on = fn(rt : String) -> Option[base_codec::Json] {
@@ -206,11 +195,9 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     let mut newest : Option[base_codec::Json] = None
     let mut last_at = -1.0
     let mut has_last = false
-    for i in 0..<history.length() {
-      let h = history[i]
-      if cj_string(h, "runtime") != Some(rt) {
-        continue
-      }
+    let hs = match history_on.get(rt) { Some(x) => x; None => [] }
+    for i in 0..<hs.length() {
+      let h = hs[i]
       let hm = present::cj_text(h, "model")
       let tiered = if rt == "agy" || rt == "devin" { present::match_tiered(runs, hm, lang) } else { None }
       let ran = match tiered {
@@ -241,23 +228,14 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     None => lead_m
   }
   let none_picked = present::cj_in(draft, "profiles") && (match present::cj_get(draft, "profiles") { Some(base_codec::Json::Arr(_)) => true; _ => false }) && present::norm_profiles(present::cj_get(draft, "profiles")).is_none()
-  let (asked, multi) = if present::cj_in(draft, "profiles") {
-    match present::norm_profiles(present::cj_get(draft, "profiles")) {
-      Some(ps) => (ps, true)
-      None => ([], false)
-    }
-  } else if present::cj_in(draft, "profile") {
-    match present::cj_text(draft, "profile") {
-      Some(p) => ([p], false)
-      None => ([], false)
-    }
-  } else {
-    present::choice_accounts(value)
-  }
   let draft_profile = if present::cj_in(draft, "profile") { present::cj_text(draft, "profile") } else { present::cj_text(value, "profile") }
   let draft_rt = match runtime { Some(r) => Some(r); None => value_rt }
   let option = present::option_of(options, m, lang, runtime=draft_rt, profile=draft_profile)
-  let value_option = present::option_of(options, cj_string(value, "model"), lang, runtime=value_rt, profile=present::cj_text(value, "profile"))
+  // (what it is set to is said as this station has it, whoever else could run it)
+  let value_in = fn(of : Array[base_codec::Json]) -> Option[base_codec::Json] {
+    present::option_of(of, cj_string(value, "model"), lang, runtime=value_rt, profile=present::cj_text(value, "profile"))
+  }
+  let value_option = match value_in(here_options) { Some(x) => Some(x); None => value_in(options) }
   let fusion_split = match m {
     Some(x) => present::split_devin_fusion(x)
     None => None
@@ -278,10 +256,14 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   let panel_option : Option[String] = match option {
     None => None
     Some(x) => {
-      let mut listed_as_is = false
-      for i in 0..<options.length() {
-        if present::cj_eq(present::cj_at(options[i], "model"), present::cj_at(x, "model")) {
-          listed_as_is = true
+      let xm = cj_string(x, "model")
+      let mut listed_as_is = match xm { Some(s) => option_by_model.contains(s); None => false }
+      if xm.is_none() {
+        for i in 0..<options.length() {
+          if present::cj_eq(present::cj_at(options[i], "model"), present::cj_at(x, "model")) {
+            listed_as_is = true
+            break
+          }
         }
       }
       if listed_as_is {
@@ -334,7 +316,9 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     Some(x) => present::ch_strings(present::cj_arr(present::cj_at(x, "efforts"), on_name))
     None => if fixed || is_session { present::reasoning_fallback(on_name) } else { [] }
   }
-  let (p0, ps0, dropped) = present::resolve_accounts(accounts, asked, multi)
+  // (going to its station, the account it runs on here is not kept)
+  let goes = option is Some(x) && present::elsewhere_route(x) != ""
+  let (p0, ps0, dropped) = present::resolve_accounts(accounts, if goes { [] } else { asked }, multi)
   let (profile, profiles) = present::lock_acp_account(on, option, accounts, p0, ps0)
   let profiles_set : Option[Map[String, Bool]] = match profiles {
     Some(ps) => {
@@ -367,7 +351,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       None => ()
     }
   }
-  let effort = match picked_of("effort") {
+  let mut effort = match picked_of("effort") {
     Some(e) => if present::ch_has(efforts, e) { Some(e) } else { None }
     None => None
   }
@@ -377,9 +361,15 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     None => []
   }
   let c_picked = present::context_of(if present::cj_in(draft, "context") { present::cj_get(draft, "context") } else { present::cj_get(value, "context") })
-  let context = match c_picked {
+  let mut context = match c_picked {
     Some(c) => if present::ch_has_num(contexts, c) { Some(c) } else { None }
     None => None
+  }
+  if agg is Some(a) && effort.is_some() && context.is_some() {
+    let mid = match option { Some(x) => cj_string(x, "model"); None => None }
+    if !a.offers(mid, on_name, "combo", lang, effort=effort, context=context) {
+      if auto_prefer_context(draft, value) { effort = None } else { context = None }
+    }
   }
   let next_model : base_codec::Json = match option {
     Some(x) if present::cj_true(x, "acpDefault") => base_codec::Json::Null
@@ -416,17 +406,29 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   }
   let mut fast_available = false
   if present::fast_runtime(Some(on_name)) && can_context {
-    for i in 0..<overview_profiles.length() {
-      let p = overview_profiles[i]
-      let pid = cj_string(p, "id")
-      if present::cj_bool(p, "fast").is_some() && in_allowed(pid) && (match pid { Some(x) => account_by_id_map.contains(x); None => false }) {
-        fast_available = true
-        break
+    for i in 0..<accounts.length() {
+      match cj_string(accounts[i], "id") {
+        Some(x) => if ov_ix.fast_said.contains(x) && in_allowed(Some(x)) {
+          fast_available = true
+          break
+        }
+        None => ()
       }
     }
   }
-  let offers_tui = present::cj_true(overview, "claudeTui") && can_context
-  let claude_mode_available = offers_tui && on_name == "claude"
+  let auto_offers = fn(mid : Option[String], rt : String, capability : String) -> Bool {
+    match agg { Some(a) => a.offers(mid, rt, capability, lang); None => false }
+  }
+  let mid = present::cj_text_of(next_model)
+  let selected_offers = fn(capability : String) -> Bool {
+    match agg {
+      Some(a) => a.offers(mid, on_name, capability, lang, effort=effort, context=context)
+      None => false
+    }
+  }
+  if present::fast_runtime(Some(on_name)) && selected_offers("fast") { fast_available = true }
+  let offers_tui = can_context
+  let claude_mode_available = offers_tui && on_name == "claude" && (agg.is_none() || auto_offers(mid, on_name, "tui"))
   let device_tui = offers_tui && (match self.choose_record("defaultTui") { Some(base_codec::Json::Bool(true)) => true; _ => false })
   let bound_model = match self.choose_bound(scope_ws) {
     Some((_, Some(_), _)) => true
@@ -448,23 +450,8 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       None => present::cj_true(value, "tui")
     }
   })
-  let option_by_model : Map[String, base_codec::Json] = Map::new()
-  for i in 0..<options.length() {
-    match cj_string(options[i], "model") {
-      Some(om) => if !option_by_model.contains(om) { option_by_model.set(om, options[i]) }
-      None => ()
-    }
-  }
   let ultrafast_offered_for = fn(candidates : Array[base_codec::Json], id : String) -> Bool {
-    if candidates.length() == 0 {
-      return false
-    }
-    let (sp, sps, _) = present::resolve_accounts(candidates, asked, multi)
-    let allowed = match sps {
-      Some(x) => Some(x)
-      None => match sp { Some(p) => Some([p]); None => None }
-    }
-    present::offers_ultrafast(overview, Some(id), candidates, allowed=allowed)
+    auto_offers(Some(id), "codex", "ultrafast") || ov_ix.uf_offered_for(candidates, id, asked, multi)
   }
   let ultrafast_offered = fn(id : String) -> Bool {
     let found = match option_by_model.get(id) {
@@ -477,7 +464,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     }
     ultrafast_offered_for(candidates, id)
   }
-  let ultrafast_available = fast_available && on_name == "codex" && present::offers_ultrafast(overview, present::cj_text_of(next_model), accounts, allowed=allowed_ids)
+  let ultrafast_available = fast_available && on_name == "codex" && (selected_offers("ultrafast") || ov_ix.uf_offers(mid, accounts, allowed=allowed_ids))
   // How fast it runs where none is picked: its account's own (the one drafted, else the one it is on).
   let current_in_pool = match current_id {
     Some(cid) => if in_allowed(Some(cid)) { Some(cid) } else { None }
@@ -490,12 +477,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       None => match profiles { Some(ps) => if ps.length() > 0 { Some(ps[0]) } else { None }; None => None }
     }
   }
-  let mut fast_plan = false
-  for i in 0..<overview_profiles.length() {
-    if plan_fast_of.is_some() && cj_string(overview_profiles[i], "id") == plan_fast_of && present::cj_true(overview_profiles[i], "fast") {
-      fast_plan = true
-    }
-  }
+  let fast_plan = selected_offers("plan") || (match plan_fast_of { Some(p) => ov_ix.fast_on.contains(p); None => false })
   let fast_raw = if present::cj_in(draft, "fast") { present::cj_get(draft, "fast") } else { present::cj_get(value, "fast") }
   let speed = if present::fast_runtime(Some(on_name)) { present::model_speed_of(if present::cj_in(draft, "speed") { present::cj_get(draft, "speed") } else { present::cj_get(value, "speed") }) } else { None }
   let fast : Option[Bool] = match speed {
@@ -543,6 +525,64 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       }
     }
   }
+  // A chat's account picked again now (`pick.repick`), beside 全选: when at least two accounts can take it.
+  let most = if runnable > accounts.length() { runnable } else { accounts.length() }
+  let repick = if on_name != "acp" && !none_picked && !present::cj_none(current) && profile.is_none() && most > 1 && on == value_rt { Some(i18n::tr(lang, "core-logic.choose.account.repick")) } else { None }
+  let borrow = match option {
+    Some(x) => if cj_string(x, "availability") == Some("borrowable") {
+      let view = self.choose_borrow_view(station, x)
+      // (the model and what it runs on are part of what is confirmed: another by the press is another way)
+      present::cj_with(view, "way", base_codec::json_str(cj_string(view, "way").unwrap_or("") + " " + on_name + " " + cj_string(x, "model").unwrap_or("")))
+    } else { base_codec::Json::Null }
+    None => base_codec::Json::Null
+  }
+  let out : Array[(String, base_codec::Json)] = [("fastAvailable", base_codec::json_bool(fast_available))]
+  if claude_mode_available {
+    if device_tui {
+      out.push(("defaultTui", base_codec::json_bool(true)))
+    }
+    out.push(("claudeModeAvailable", base_codec::json_bool(true)))
+  }
+  if ultrafast_available {
+    out.push(("ultrafastAvailable", base_codec::json_bool(true)))
+  }
+  let draft_fields : Array[(String, base_codec::Json)] = [("model", present::cj_opt_str(m)), ("runtime", present::cj_opt_str(on)), ("effort", present::cj_opt_str(effort)), ("profile", present::cj_opt_str(profile))]
+  if none_picked {
+    draft_fields.push(("profiles", base_codec::json_arr([])))
+  } else {
+    match profiles {
+      Some(ps) => draft_fields.push(("profiles", present::ch_str_arr(ps)))
+      None => ()
+    }
+  }
+  draft_fields.push(("fast", present::cj_opt_bool(fast)))
+  present::push_speed(draft_fields, speed)
+  if tui {
+    draft_fields.push(("tui", base_codec::json_bool(true)))
+  }
+  draft_fields.push(("context", present::cj_opt_num(context)))
+  // The most context it can be kept to, each said ("" its whole window, first), and the one picked.
+  let ctx_levels : Array[base_codec::Json] = []
+  if contexts.length() > 0 {
+    ctx_levels.push(base_codec::json_obj([("id", base_codec::json_str("")), ("text", base_codec::json_str(present::whole_window(option, on_name, lang)))]))
+    for i in 0..<contexts.length() {
+      ctx_levels.push(base_codec::json_obj([("id", base_codec::json_str(present::ch_num_text(contexts[i]))), ("text", base_codec::json_str(present::compact_number(contexts[i])))]))
+    }
+  }
+  if !full {
+    // Only the decision fields consumed by save, repick and borrow.
+    out.push(("borrowOption", if present::cj_none(borrow) { base_codec::Json::Null } else { match option { Some(x) => x; None => base_codec::Json::Null } }))
+    out.push(("value", value))
+    out.push(("draft", base_codec::json_obj(draft_fields)))
+    out.push(("option", present::cj_opt_str(panel_option)))
+    out.push(("contexts", base_codec::json_arr(ctx_levels)))
+    out.push(("accounts", base_codec::json_arr(accounts)))
+    out.push(("repick", present::cj_opt_str(repick)))
+    out.push(("changed", base_codec::json_bool(changed)))
+    out.push(("next", next))
+    out.push(("borrow", borrow))
+    return Ok(Some(base_codec::json_obj(out)))
+  }
   let (kept, kept_profiles, low, account_view) = present::named_account(value, value_option, current, quiet, lang)
   let fast_text = if can_context {
     let accts = if is_session { [] } else {
@@ -551,7 +591,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
         None => []
       }
     }
-    present::speed_mark_text(value, current, fn(id : String) -> base_codec::Json { present::overview_profile(overview, id) }, accounts=accts)
+    present::speed_mark_text(value, current, fn(id : String) -> base_codec::Json { ov_ix.profile(id) }, accounts=accts)
   } else {
     None
   }
@@ -616,18 +656,17 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   } else {
     i18n::tr(lang, "core-logic.choose.account.auto_note")
   }
-  // A chat's account picked again now (`pick.repick`), beside 全选: when at least two accounts can take it.
-  let most = if runnable > accounts.length() { runnable } else { accounts.length() }
-  let repick = if on_name != "acp" && !none_picked && !present::cj_none(current) && profile.is_none() && most > 1 && on == value_rt { Some(i18n::tr(lang, "core-logic.choose.account.repick")) } else { None }
   let option_name = match option {
     Some(x) => cj_string(x, "name")
     None => None
   }
-  let name_of = fn(x : Option[String]) -> Option[String] {
+  let name_of = fn(x : Option[String], rt : Option[String], pid : Option[String]) -> Option[String] {
     match x {
       None => None
       Some(id) =>
-      if cj_string(value, "model") == Some(id) {
+      if rt == Some("acp") && pid is Some(p) {
+        Some(present::qoder_model_title(ov_ix.profile(p), id).unwrap_or(id))
+      } else if cj_string(value, "model") == Some(id) {
         Some(present::model_name(id, lang))
       } else {
         let found = match option_by_model.get(id) {
@@ -673,13 +712,16 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   }
   let moves_off = !none_picked && profile.is_none() && kept.is_none() && m.is_some() && !present::cj_none(current) && !on_current
   let model_name_now = match option {
-    Some(x) if present::cj_true(x, "acpDefault") => option_name
-    _ => name_of(m)
+    Some(x) if goes || present::cj_true(x, "acpDefault") => option_name
+    _ => name_of(m, on, profile)
   }
-  let effort_text = match effort {
-    Some(e) => e
-    None => i18n::tr(lang, "core-logic.choose.default_effort")
+  let level_text = fn(level : Option[String], rt : Option[String], pid : Option[String]) -> String {
+    match level {
+      Some(e) => if rt == Some("acp") && pid is Some(p) && present::qoder_profile_edition(ov_ix.profile(p)).is_some() { present::effort_label(e, lang) } else { e }
+      None => i18n::tr(lang, "core-logic.choose.default_effort")
+    }
   }
+  let effort_text = level_text(effort, on, profile)
   let chosen_text = if none_picked {
     i18n::tr(lang, "core-logic.choose.account.none")
   } else if profile.is_some() {
@@ -691,8 +733,8 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     }
   }
   let was : Array[String] = [
-    match name_of(cj_string(value, "model")) { Some(n) => n; None => i18n::tr(lang, "core-logic.format.default_model") },
-    match present::cj_text(value, "effort") { Some(e) => e; None => i18n::tr(lang, "core-logic.choose.default_effort") },
+    match name_of(cj_string(value, "model"), value_rt, present::cj_text(value, "profile")) { Some(n) => n; None => i18n::tr(lang, "core-logic.format.default_model") },
+    level_text(present::cj_text(value, "effort"), value_rt, present::cj_text(value, "profile")),
     match kept {
       Some(_) => current_name
       None =>
@@ -735,23 +777,33 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   } else {
     account_text(if asked.length() > 0 { Some(asked[0]) } else { None })
   }
-  let force = if dropped {
+  // (none that can run it is within reach: said of the stations to choose among, not as a switch to one that can)
+  let away = !goes && option is Some(x) && choose_is_away(overview, x, asked, runtime)
+  let mut force = if dropped {
     Some(i18n::tr(lang, "core-logic.choose.force.dropped", args=[("account", dropped_account), ("model", match model_name_now { Some(n) => n; None => "" })]))
-  } else if moves_off {
+  } else if moves_off && !away {
     Some(i18n::tr(lang, "core-logic.choose.force.moves_off", args=[("account", current_name), ("model", match model_name_now { Some(n) => n; None => "" })]))
   } else {
     None
   }
-  let borrow = match option {
-    Some(x) => if cj_string(x, "availability") == Some("borrowable") { self.choose_borrow_view(station, x) } else { base_codec::Json::Null }
-    None => base_codec::Json::Null
+  let current_acp_profile = match present::cj_text(value, "profile") { Some(p) => Some(p); None => current_id }
+  let acp_profile_switch = on == Some("acp") && profile.is_some() && current_acp_profile.is_some() && profile != current_acp_profile
+  if is_session && changed && ((value_rt == Some("acp")) != (on == Some("acp")) || acp_profile_switch) {
+    let reset = i18n::tr(lang, "core-logic.choose.force.acp_reset")
+    force = Some(match force {
+      Some(note) => i18n::tr(lang, "core-logic.choose.force.combined", args=[("account", note), ("reset", reset)])
+      None => reset
+    })
   }
   // Each model as it would run picked in the panel (`usual`).
-  let raw_liked = self.choose_liked(scope_ws, Some(station), stations=Some(stations))
+  let (raw_liked, starred_combos) = present::part_stars(self.choose_liked(scope_ws, Some(station), stations=Some(all_stations)))
+  let keys_by_id : Map[String, String] = Map::new()
   let option_keys : Map[String, Bool] = Map::new()
   let agy_keys : Map[String, Bool] = Map::new()
   for i in 0..<options.length() {
-    let k = present::model_key(match present::cj_get(options[i], "model") { Some(base_codec::Json::Str(s)) => s; _ => "" })
+    let raw_id = match present::cj_get(options[i], "model") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    let k = present::model_key(raw_id)
+    keys_by_id.set(raw_id, k)
     option_keys.set(k, true)
     if present::ch_has(present::ch_strings(present::cj_arr(options[i], "runtimes")), "agy") {
       agy_keys.set(k, true)
@@ -776,52 +828,6 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       liked_set.set(nk, true)
       liked_keys.push(nk)
     }
-  }
-  let hand = self.choose.hand.get(key)
-  let hand_j = match hand {
-    Some(h) => h
-    None => base_codec::Json::Null
-  }
-  // What a model never run here takes of what was set by hand in the panel.
-  let by_hand = fn(opt : base_codec::Json) -> Option[base_codec::Json] {
-    let h = match hand {
-      Some(x) => x
-      None => return None
-    }
-    let rts = present::ch_strings(present::cj_arr(opt, "runtimes"))
-    let hand_rt = cj_string(h, "runtime")
-    let rt = if !fixed && (match hand_rt { Some(x) => present::ch_has(rts, x); None => false }) { hand_rt } else { None }
-    let at : Option[String] = if fixed { value_rt } else { match rt { Some(x) => Some(x); None => if rts.length() > 0 { Some(rts[0]) } else { None } } }
-    let has = fn(field : String) -> Array[base_codec::Json] {
-      match at {
-        Some(a) => present::cj_arr(present::cj_at(opt, field), a)
-        None => []
-      }
-    }
-    let e = present::cj_text(h, "effort")
-    let c = present::context_of(present::cj_get(h, "context"))
-    let fallback_speed = present::fast_runtime(at) && cj_string(h, "speed") == Some("ultrafast") && (at != Some("codex") || !ultrafast_offered_for(present::cj_arr(present::cj_at(opt, "accounts"), "codex"), match present::cj_get(opt, "model") { Some(base_codec::Json::Str(s)) => s; _ => "" }))
-    let took_effort = match e {
-      Some(x) => if present::ch_has(present::ch_strings(has("efforts")), x) { Some(x) } else { None }
-      None => None
-    }
-    let took_fast : Option[Bool] = if fallback_speed { Some(false) } else if present::fast_runtime(at) { present::cj_bool(h, "fast") } else { None }
-    let took_tui = at == Some("claude") && present::cj_true(h, "tui")
-    let took_speed : Option[String] = if fallback_speed { Some("standard") } else if present::fast_runtime(at) { present::model_speed_of(present::cj_get(h, "speed")) } else { None }
-    let took_context = match c {
-      Some(x) => if can_context && present::ch_has_num(present::ch_numbers(has("contexts")), x) { Some(x) } else { None }
-      None => None
-    }
-    if rt.is_none() && took_effort.is_none() && took_fast.is_none() && !took_tui && took_speed.is_none() && took_context.is_none() {
-      return None
-    }
-    let fields : Array[(String, base_codec::Json)] = [("runtime", present::cj_opt_str(rt)), ("effort", present::cj_opt_str(took_effort)), ("fast", present::cj_opt_bool(took_fast))]
-    if took_tui {
-      fields.push(("tui", base_codec::json_bool(true)))
-    }
-    present::push_speed(fields, took_speed)
-    fields.push(("context", present::cj_opt_num(took_context)))
-    Some(base_codec::json_obj(fields))
   }
   let here = here_options
   let listed = if other_stations { options } else { here }
@@ -861,16 +867,31 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       offered[pos] = seen[i]
     }
   }
-  let hand_runtime = if !fixed { cj_string(hand_j, "runtime") } else { None }
-  let narrowed = match hand_runtime {
-    Some(h) => if on == Some(h) { Some(h) } else { None }
-    None => None
+  // (a model no runtime installed here runs: left out unless asked for, the one picked or running kept)
+  let show_unrunnable = self.choose.show_unrunnable.get(key).is_some()
+  let kept_models : Array[String] = []
+  for x in [option, value_option] {
+    match x { Some(o) => match cj_string(o, "model") { Some(km) => kept_models.push(km); None => () }; None => () }
   }
+  let unavailable : Map[String, Bool] = Map::new()
+  let mut unrunnable = 0
   let shown : Array[base_codec::Json] = []
   for i in 0..<listed.length() {
-    if narrowed.is_none() || present::runs_on(Some(listed[i]), narrowed) {
-      shown.push(listed[i])
+    let opt = listed[i]
+    let missing = match agg {
+      Some(a) if cj_string(opt, "availability") != Some("borrowable") => {
+        let n = present::cj_arr(opt, "runtimes").length()
+        n > 0 && a.missing(opt, lang).length() == n
+      }
+      // (had by going there, it runs there)
+      _ => present::elsewhere_route(opt) == "" && present::option_unrunnable_in(uninstalled, opt)
     }
+    if missing {
+      unavailable.set(auto_option_key(opt), true)
+      unrunnable += 1
+      if !show_unrunnable && !present::ch_has(kept_models, cj_string(listed[i], "model").unwrap_or("")) { continue }
+    }
+    shown.push(listed[i])
   }
   let format_usual = fn(opt : base_codec::Json, r : Option[UsualR], fallback_speed : Bool, codex_ultrafast : Bool) -> Option[String] {
     let rts = present::ch_strings(present::cj_arr(opt, "runtimes"))
@@ -967,15 +988,6 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       add_sweep(mo, match mo { Some(x) => cj_string(x, "model"); None => None })
     }
   }
-  let fast_profile_ids : Map[String, Bool] = Map::new()
-  for i in 0..<overview_profiles.length() {
-    if present::cj_bool(overview_profiles[i], "fast").is_some() {
-      match cj_string(overview_profiles[i], "id") {
-        Some(id) => fast_profile_ids.set(id, true)
-        None => ()
-      }
-    }
-  }
   let fast_available_for = fn(rt : String) -> Bool {
     if !present::fast_runtime(Some(rt)) || !can_context {
       return false
@@ -984,10 +996,11 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       return true
     }
     for i in 0..<sweeps.length() {
+      if auto_offers(sweeps[i].1, rt, "fast") { return true }
       let rt_accounts = present::cj_arr(present::cj_at(sweeps[i].0, "accounts"), rt)
       for j in 0..<rt_accounts.length() {
         match cj_string(rt_accounts[j], "id") {
-          Some(id) => if fast_profile_ids.contains(id) { return true }
+          Some(id) => if ov_ix.fast_said.contains(id) { return true }
           None => ()
         }
       }
@@ -1021,10 +1034,6 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       }
     }
   }
-  match cj_string(hand_j, "effort") {
-    Some(e) => if !present::ch_has(panel_efforts, e) { panel_efforts.push(e) }
-    None => ()
-  }
   let panel_contexts : Array[Double] = []
   for i in 0..<contexts.length() {
     panel_contexts.push(contexts[i])
@@ -1041,26 +1050,32 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       }
     }
   }
-  match present::context_of(present::cj_get(hand_j, "context")) {
-    Some(hc) => if can_context && !present::ch_has_num(panel_contexts, hc) { panel_contexts.push(hc) }
-    None => ()
-  }
-  let panel_tui = claude_mode_available || new_tui == Some(true) || (can_switch_rt && offers_tui && present::ch_has(switch_rts, "claude")) || (is_new && offers_tui && !bound_model && present::cj_true(hand_j, "tui"))
-  let mut panel_fast = fast_available || present::cj_true(hand_j, "fast") || cj_string(hand_j, "speed") == Some("fast")
+  let panel_tui = claude_mode_available || new_tui == Some(true) || (can_switch_rt && offers_tui && present::ch_has(switch_rts, "claude"))
+  let mut panel_fast = fast_available
   for i in 0..<switch_rts.length() {
-    if fast_available_for(switch_rts[i]) {
+    if !panel_fast && fast_available_for(switch_rts[i]) {
       panel_fast = true
     }
   }
   let mut sweep_ultrafast = false
   for i in 0..<sweeps.length() {
-    if present::offers_ultrafast(overview, sweeps[i].1, present::cj_arr(present::cj_at(sweeps[i].0, "accounts"), "codex")) {
+    if auto_offers(sweeps[i].1, "codex", "ultrafast") || ov_ix.uf_offers(sweeps[i].1, present::cj_arr(present::cj_at(sweeps[i].0, "accounts"), "codex")) {
       sweep_ultrafast = true
+      break
     }
   }
-  let panel_ultrafast = ultrafast_available || (present::ch_has(switch_rts, "codex") && fast_available_for("codex") && sweep_ultrafast) || cj_string(hand_j, "speed") == Some("ultrafast")
+  let panel_ultrafast = ultrafast_available || (present::ch_has(switch_rts, "codex") && fast_available_for("codex") && sweep_ultrafast)
   let annotated : Array[base_codec::Json] = []
   let annotated_by_key : Map[String, base_codec::Json] = Map::new()
+  let switched : Map[String, Bool] = Map::new()
+  for rt in switch_rts { switched.set(rt, true) }
+  let labels : Map[String, PickLabel] = Map::new()
+  for e in panel_efforts { labels.set(e, pick_label(present::effort_label(e, lang))) }
+  let widths : Map[String, PickLabel] = Map::new()
+  for c in panel_contexts { widths.set(present::ch_num_text(c), pick_label(present::compact_number(c))) }
+  // Include each model’s Ultrafast and fallback support in both memo keys.
+  let plain_text : Map[String, (Option[String], Option[String])] = Map::new()
+  let candidates : Map[String, Option[String]] = Map::new()
   for oi in 0..<shown.length() {
     let opt = shown[oi]
     if present::cj_true(opt, "acpDefault") {
@@ -1073,12 +1088,26 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     }
     let current_option = Some(id) == m || Some(id) == panel_option
     let hist = self.choose_usual(scope_ws, id, history, history_newest=Some(history_newest))
-    // (as it last ran here, but on the runtime set by hand in the panel where it runs on that one too)
-    let handed = match (hand_runtime, hist) {
-      (Some(hr), Some(h)) => cj_string(h, "runtime") != Some(hr) && present::runs_on(Some(opt), Some(hr))
-      _ => false
+    let id_key = match keys_by_id.get(id) { Some(k) => k; None => present::model_key(id) }
+    if !annotated_by_key.contains(id_key) {
+      annotated_by_key.set(id_key, present::cj_at(opt, "model"))
     }
-    let last = if current_option || handed { None } else { hist }
+    let opt_codex = present::cj_arr(present::cj_at(opt, "accounts"), "codex")
+    let (opt_ultrafast, codex_can_ultrafast, codex_can_fallback) = if auto_offers(Some(id), "codex", "ultrafast") {
+      (true, true, true)
+    } else { ov_ix.uf_codex(opt_codex, id, asked, multi) }
+    let reusable = memo
+    let signature = if reusable { pick_option_sig(opt, opt_ultrafast, codex_can_ultrafast, codex_can_fallback) } else { "" }
+    let common = reusable && !current_option && hist.is_none()
+    if common {
+      match plain_text.get(signature) {
+        Some((text, widest)) => {
+          annotated.push(present::pick_option_view(opt, extra=Some((base_codec::Json::Null, text, widest, liked_set.contains(id_key)))))
+          continue
+        }
+        None => ()
+      }
+    }
     let ran : Option[base_codec::Json] = if current_option {
       let fs : Array[(String, base_codec::Json)] = [("runtime", present::cj_opt_str(on)), ("effort", present::cj_opt_str(effort)), ("fast", present::cj_opt_bool(fast))]
       present::push_speed(fs, speed)
@@ -1088,10 +1117,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       fs.push(("context", present::cj_opt_num(context)))
       Some(base_codec::json_obj(fs))
     } else {
-      match last {
-        Some(l) => Some(l)
-        None => by_hand(opt)
-      }
+      hist
     }
     let tui_for = fn(src : base_codec::Json) -> Option[Bool] {
       if !offers_tui {
@@ -1107,18 +1133,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       None => None
       Some(rn) => Some(present::resolve_choice_entry(Some(opt), ran_choice(id, if fixed { present::cj_at(value, "runtime") } else { present::cj_at(rn, "runtime") }, rn, tui_for(rn))))
     }
-    let opt_codex = present::cj_arr(present::cj_at(opt, "accounts"), "codex")
-    let opt_ultrafast = opt_codex.length() > 0 && ultrafast_offered_for(opt_codex, id)
-    let hand_fallback = !current_option && last.is_none() && cj_string(hand_j, "speed") == Some("ultrafast") && (match r { Some(rr) => rr.speed == Some("standard"); None => false })
-    let usual_text = format_usual(opt, match r { Some(rr) => Some(usual_of(rr)); None => None }, hand_fallback, opt_ultrafast)
-    let codex_can_ultrafast = opt_ultrafast || (opt_codex.length() > 0 && present::offers_ultrafast(overview, Some(id), opt_codex))
-    let mut codex_can_fallback = !opt_ultrafast
-    for a in 0..<opt_codex.length() {
-      let aid = match cj_string(opt_codex[a], "id") { Some(x) => x; None => "" }
-      if !present::offers_ultrafast(overview, Some(id), opt_codex, allowed=Some([aid])) {
-        codex_can_fallback = true
-      }
-    }
+    let usual_text = format_usual(opt, match r { Some(rr) => Some(usual_of(rr)); None => None }, false, opt_ultrafast)
     // (`usualMost` bounds what this option displays as a non-current row)
     let mut usual_most = if current_option { None } else { usual_text }
     match hist {
@@ -1158,105 +1173,117 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     }
     let mut other_rt = false
     for i in 0..<rts.length() {
-      if Some(rts[i]) != hist_rt && present::ch_has(switch_rts, rts[i]) {
+      if Some(rts[i]) != hist_rt && switched.contains(rts[i]) {
         other_rt = true
       }
     }
     if hist.is_none() || (can_switch_rt && other_rt) {
-      if hist.is_none() {
-        usual_most = wider_usual(usual_most, format_usual(opt, None, false, opt_ultrafast))
-      }
-      let cand_rts : Array[String] = []
-      let add_rt = fn(rt : Option[String]) -> Unit {
-        match rt {
-          Some(x) => if x.length() > 0 && !present::ch_has(cand_rts, x) && (hist.is_none() || Some(x) != hist_rt) { cand_rts.push(x) }
-          None => ()
-        }
-      }
-      if fixed {
-        add_rt(value_rt)
-      } else {
-        add_rt(if rts.length() > 0 { Some(rts[0]) } else { None })
-        if can_switch_rt {
-          for i in 0..<switch_rts.length() {
-            if present::ch_has(rts, switch_rts[i]) {
-              add_rt(Some(switch_rts[i]))
+      // Distinguish missing history from a record with no named runtime.
+      let candidate_key = if reusable && hist.is_some() {
+        base_codec::json_stringify(present::cj_opt_str(hist_rt)) + signature
+      } else { signature }
+      let best = match (if reusable { candidates.get(candidate_key) } else { None }) {
+        Some(kept) => kept
+        None => {
+          let mut bound : Option[String] = None
+          if hist.is_none() {
+            bound = wider_usual(bound, format_usual(opt, None, false, opt_ultrafast))
+          }
+          let cand_rts : Array[String] = []
+          let add_rt = fn(rt : Option[String]) -> Unit {
+            match rt {
+              Some(x) => if x.length() > 0 && !present::ch_has(cand_rts, x) && (hist.is_none() || Some(x) != hist_rt) { cand_rts.push(x) }
+              None => ()
             }
           }
-        }
-        match cj_string(hand_j, "runtime") {
-          Some(hr) => if present::ch_has(rts, hr) { add_rt(Some(hr)) }
-          None => ()
-        }
-      }
-      for ci in 0..<cand_rts.length() {
-        let at = cand_rts[ci]
-        let mut best_eff : Option[String] = None
-        let mut best_eff_label : Option[String] = None
-        let es = present::cj_arr(present::cj_at(opt, "efforts"), at)
-        for k in 0..<es.length() {
-          match es[k] {
-            base_codec::Json::Str(lvl) => if present::ch_has(panel_efforts, lvl) {
-              let lbl = present::effort_label(lvl, lang)
-              if best_eff_label.is_none() || wider_usual(best_eff_label, Some(lbl)) == Some(lbl) {
-                best_eff = Some(lvl)
-                best_eff_label = Some(lbl)
-              }
-            }
-            _ => ()
-          }
-        }
-        let best_tui = at == "claude" && panel_tui
-        let mut best_ctx : Option[Double] = None
-        let mut best_ctx_label : Option[String] = None
-        if can_context {
-          let cs = present::cj_arr(present::cj_at(opt, "contexts"), at)
-          for k in 0..<cs.length() {
-            match cs[k] {
-              base_codec::Json::Num(cv, _) => if present::ch_has_num(panel_contexts, cv) {
-                let lbl = present::compact_number(cv)
-                if best_ctx_label.is_none() || wider_usual(best_ctx_label, Some(lbl)) == Some(lbl) {
-                  best_ctx = Some(cv)
-                  best_ctx_label = Some(lbl)
+          if fixed {
+            add_rt(value_rt)
+          } else {
+            add_rt(if rts.length() > 0 { Some(rts[0]) } else { None })
+            if can_switch_rt {
+              for i in 0..<switch_rts.length() {
+                if present::ch_has(rts, switch_rts[i]) {
+                  add_rt(Some(switch_rts[i]))
                 }
               }
-              _ => ()
             }
           }
-        }
-        // (each speed it could be shown at: `{ speed, fast, fb, uf }`)
-        let cands : Array[(Option[String], Option[Bool], Bool, Bool)] = []
-        if present::fast_runtime(Some(at)) {
-          if panel_ultrafast {
-            if at == "codex" {
-              if codex_can_ultrafast {
-                cands.push((Some("ultrafast"), Some(true), false, true))
+          for ci in 0..<cand_rts.length() {
+            let at = cand_rts[ci]
+            let mut best_eff : Option[String] = None
+            let mut best_eff_label : Option[PickLabel] = None
+            let es = present::cj_arr(present::cj_at(opt, "efforts"), at)
+            for k in 0..<es.length() {
+              match es[k] {
+                base_codec::Json::Str(lvl) => match labels.get(lvl) {
+                  Some(lbl) => if pick_wider(best_eff_label, lbl) {
+                    best_eff = Some(lvl)
+                    best_eff_label = Some(lbl)
+                  }
+                  None => ()
+                }
+                _ => ()
               }
-              if codex_can_fallback {
-                cands.push((Some("standard"), Some(false), true, false))
+            }
+            let best_tui = at == "claude" && panel_tui
+            let mut best_ctx : Option[Double] = None
+            let mut best_ctx_label : Option[PickLabel] = None
+            if can_context {
+              let cs = present::cj_arr(present::cj_at(opt, "contexts"), at)
+              for k in 0..<cs.length() {
+                match cs[k] {
+                  base_codec::Json::Num(cv, _) => match widths.get(present::ch_num_text(cv)) {
+                    Some(lbl) => if pick_wider(best_ctx_label, lbl) {
+                      best_ctx = Some(cv)
+                      best_ctx_label = Some(lbl)
+                    }
+                    None => ()
+                  }
+                  _ => ()
+                }
               }
-            } else {
-              cands.push((Some("standard"), Some(false), true, false))
+            }
+            // (each speed it could be shown at: `{ speed, fast, fb, uf }`)
+            let cands : Array[(Option[String], Option[Bool], Bool, Bool)] = []
+            if present::fast_runtime(Some(at)) {
+              if panel_ultrafast {
+                if at == "codex" {
+                  if codex_can_ultrafast {
+                    cands.push((Some("ultrafast"), Some(true), false, true))
+                  }
+                  if codex_can_fallback {
+                    cands.push((Some("standard"), Some(false), true, false))
+                  }
+                } else {
+                  cands.push((Some("standard"), Some(false), true, false))
+                }
+              }
+              if panel_fast {
+                cands.push((Some("fast"), Some(true), false, false))
+              }
+            }
+            if cands.length() == 0 {
+              cands.push((None, None, false, opt_ultrafast))
+            }
+            let rt_switched = can_switch_rt && switched.contains(at)
+            for si in 0..<cands.length() {
+              let (sc_speed, sc_fast, sc_fb, sc_uf) = cands[si]
+              let has_any = rt_switched || best_eff.is_some() || best_tui || sc_fast.is_some() || sc_speed.is_some() || best_ctx.is_some()
+              if !has_any {
+                continue
+              }
+              bound = wider_usual(bound, format_usual(opt, Some(UsualR::{ runtime: Some(at), effort: best_eff, tui: best_tui, speed: sc_speed, fast: sc_fast, context: best_ctx }), sc_fb, sc_uf))
             }
           }
-          if panel_fast {
-            cands.push((Some("fast"), Some(true), false, false))
-          }
-        }
-        if cands.length() == 0 {
-          cands.push((None, None, false, opt_ultrafast))
-        }
-        let rt_switched = can_switch_rt && present::ch_has(switch_rts, at)
-        for si in 0..<cands.length() {
-          let (sc_speed, sc_fast, sc_fb, sc_uf) = cands[si]
-          let has_any = rt_switched || best_eff.is_some() || best_tui || sc_fast.is_some() || sc_speed.is_some() || best_ctx.is_some()
-          if !has_any {
-            continue
-          }
-          usual_most = wider_usual(usual_most, format_usual(opt, Some(UsualR::{ runtime: Some(at), effort: best_eff, tui: best_tui, speed: sc_speed, fast: sc_fast, context: best_ctx }), sc_fb, sc_uf))
+          if reusable { candidates.set(candidate_key, bound) }
+          bound
         }
       }
+      // wider_usual breaks equal spans and lengths in favour of the left
+      // operand, so fold the candidates in their original order first.
+      usual_most = wider_usual(usual_most, best)
     }
+    if common { plain_text.set(signature, (usual_text, usual_most)) }
     let usual = match r {
       None => base_codec::Json::Null
       Some(rr) => {
@@ -1269,12 +1296,8 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
         base_codec::json_obj(fs)
       }
     }
-    let id_key = present::model_key(id)
     let view = present::pick_option_view(opt, extra=Some((usual, usual_text, usual_most, liked_set.contains(id_key))))
     annotated.push(view)
-    if !annotated_by_key.contains(id_key) {
-      annotated_by_key.set(id_key, present::cj_at(opt, "model"))
-    }
   }
   // The configurations new chats here started on most, and the starred models; then every model by its maker.
   let draft_now = present::Resolved::{
@@ -1291,27 +1314,10 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     contexts,
     accounts,
   }
-  let combos : Array[base_codec::Json] = []
-  if can_context {
-    let cs = present::frequent_combos(history, here_options, draft_now, if fixed && value_rt.is_some() { value_rt } else { narrowed }, multi_runtime, ultrafast_offered, offers_tui, lang)
-    for i in 0..<cs.length() {
-      let c = cs[i]
-      let fs : Array[(String, base_codec::Json)] = [
-        ("model", present::cj_at(c, "model")),
-        ("runtime", present::cj_at(c, "runtime")),
-        ("effort", present::cj_at(c, "effort")),
-        ("fast", present::cj_at(c, "fast")),
-      ]
-      present::push_speed(fs, present::model_speed_of(present::cj_get(c, "speed")))
-      if present::cj_true(c, "tui") {
-        fs.push(("tui", base_codec::json_bool(true)))
-      }
-      fs.push(("context", present::cj_at(c, "context")))
-      fs.push(("name", present::cj_at(c, "name")))
-      fs.push(("text", present::cj_at(c, "text")))
-      fs.push(("selected", present::cj_at(c, "selected")))
-      combos.push(base_codec::json_obj(fs))
-    }
+  let (used_combos, pins) = if can_context {
+    present::offered_combos(history, starred_combos, here_options, draft_now, if fixed { value_rt } else { None }, multi_runtime, ultrafast_offered, offers_tui, lang)
+  } else {
+    ([], [])
   }
   let liked : Array[base_codec::Json] = []
   for i in 0..<liked_keys.length() {
@@ -1334,27 +1340,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     Some(x) => match cj_string(x, "model") { Some(s) => s; None => match base_lead { Some(b) => b; None => "" } }
     None => match base_lead { Some(b) => b; None => "" }
   }
-  let sidekicks : Array[base_codec::Json] = []
-  match base_lead {
-    Some(bl) => if avail_sides.length() > 0 {
-      sidekicks.push(base_codec::json_obj([
-        ("id", base_codec::json_str("")),
-        ("text", base_codec::json_str(i18n::tr(lang, "core-logic.choose.sidekick.none"))),
-        ("model", base_codec::json_str(lead_model_id)),
-        ("maker", base_codec::Json::Null),
-      ]))
-      for i in 0..<avail_sides.length() {
-        let s = avail_sides[i]
-        sidekicks.push(base_codec::json_obj([
-          ("id", base_codec::json_str(s)),
-          ("text", base_codec::json_str(present::sidekick_name(s, lang))),
-          ("model", base_codec::json_str("fusion-" + bl + "-sidekick-" + s)),
-          ("maker", present::model_maker_said(Some(s), base_codec::Json::Null, lang)),
-        ]))
-      }
-    }
-    None => ()
-  }
+  let sidekicks = choose_sidekicks(base_lead, avail_sides, lead_model_id, lang)
   let sidekick_now = match fusion_split {
     Some((_, _, side)) => if on_name == "devin" { side } else { "" }
     None => ""
@@ -1370,21 +1356,25 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   if changed && fast_available {
     save_text = save_text + " · " + speed_text(fast, speed)
   }
-  let block = self.choose_safe_mode_block(station, None)
-  let out : Array[(String, base_codec::Json)] = [("fastAvailable", base_codec::json_bool(fast_available))]
-  if claude_mode_available {
-    out.push(("claudeModeAvailable", base_codec::json_bool(true)))
-    if device_tui {
-      out.push(("defaultTui", base_codec::json_bool(true)))
+  let mut level = present::effort_default(overview, on_name, match option { Some(x) => cj_string(x, "model"); None => None }, allowed_ids)
+  if agg is Some(a) {
+    out.push(("pendingStations", base_codec::json_int(self.choose_pending_stations(scope_ws, a))))
+    level = None
+    if option is Some(opt) && a.by_key.get(auto_option_key(opt)) is Some(entries) {
+      for pair in entries {
+        let (src, o) = pair
+        if present::runs_on(Some(o), Some(on_name)) {
+          level = present::effort_default(src.raw, on_name, cj_string(o, "model"), None)
+          if level.is_some() { break }
+        }
+      }
     }
   }
-  if ultrafast_available {
-    out.push(("ultrafastAvailable", base_codec::json_bool(true)))
+  if unrunnable > 0 {
+    for i in 0..<annotated.length() {
+      if unavailable.contains(auto_option_key(annotated[i])) { annotated[i] = j_set_field(annotated[i], "unrunnable", base_codec::json_bool(true)) }
+    }
   }
-  if !present::cj_none(block) {
-    out.push(("safeModeBlock", block))
-  }
-  let level = present::effort_default(overview, on_name, match option { Some(x) => cj_string(x, "model"); None => None }, allowed_ids)
   out.push(("effortDefault", match level { Some(l) => if present::ch_has(efforts, l) { base_codec::json_str(l) } else { base_codec::Json::Null }; None => base_codec::Json::Null }))
   out.push(("fastPlan", base_codec::json_bool(fast_plan)))
   out.push(("fastText", present::cj_opt_str(fast_text)))
@@ -1392,51 +1382,25 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   if any_borrowable {
     out.push(("otherStations", base_codec::json_bool(other_stations)))
   }
-  // (the borrow call needs the drafted option even after the list is filtered back to this station)
-  out.push(("borrowOption", if present::cj_none(borrow) { base_codec::Json::Null } else { match option { Some(x) => x; None => base_codec::Json::Null } }))
-  out.push(("combos", base_codec::json_arr(combos)))
-  out.push(("liked", base_codec::json_arr(liked)))
-  out.push(("makers", base_codec::json_arr(makers)))
   out.push(("runtimeFixed", base_codec::json_bool(fixed)))
   if multi_runtime {
     out.push(("showRuntime", base_codec::json_bool(true)))
   }
   out.push(("value", value))
-  out.push(("valueOption", match value_option { Some(x) => present::pick_option_view(x); None => base_codec::Json::Null }))
+  out.push(("valueOption", match value_option { Some(x) => present::pick_option_view(present::selected_option(x, value, overview)); None => base_codec::Json::Null }))
   out.push(("account", account_view))
-  let draft_fields : Array[(String, base_codec::Json)] = [("model", present::cj_opt_str(m)), ("runtime", present::cj_opt_str(on)), ("effort", present::cj_opt_str(effort)), ("profile", present::cj_opt_str(profile))]
-  if none_picked {
-    draft_fields.push(("profiles", base_codec::json_arr([])))
-  } else {
-    match profiles {
-      Some(ps) => draft_fields.push(("profiles", present::ch_str_arr(ps)))
-      None => ()
-    }
-  }
-  draft_fields.push(("fast", present::cj_opt_bool(fast)))
-  present::push_speed(draft_fields, speed)
-  if tui {
-    draft_fields.push(("tui", base_codec::json_bool(true)))
-  }
-  draft_fields.push(("context", present::cj_opt_num(context)))
   out.push(("draft", base_codec::json_obj(draft_fields)))
   out.push(("option", present::cj_opt_str(panel_option)))
   out.push(("runtimes", present::ch_str_arr(if offered.length() > 1 { offered } else { [] })))
+  out.push(("efforts", present::ch_str_arr(efforts)))
+  let (effort_note, details) = present::pick_effort_diag(efforts, none_picked, on, option, borrow, overview, accounts, in_allowed, fn(id) { ov_ix.profile(id) }, lang, station, stations)
+  if effort_note != "" { out.push(("effortNote", base_codec::json_str(effort_note))); out.push(("effortDetails", base_codec::json_arr(details))) }
+  out.push(("contexts", base_codec::json_arr(ctx_levels)))
+  out.push(("contextNow", base_codec::json_str(match context { Some(c) => present::ch_num_text(c); None => "" })))
   if sidekicks.length() > 0 {
     out.push(("sidekicks", base_codec::json_arr(sidekicks)))
     out.push(("sidekickNow", base_codec::json_str(sidekick_now)))
   }
-  out.push(("efforts", present::ch_str_arr(efforts)))
-  // The most context it can be kept to, each said ("" its whole window, first), and the one picked.
-  let ctx_levels : Array[base_codec::Json] = []
-  if contexts.length() > 0 {
-    ctx_levels.push(base_codec::json_obj([("id", base_codec::json_str("")), ("text", base_codec::json_str(present::whole_window(option, on_name, lang)))]))
-    for i in 0..<contexts.length() {
-      ctx_levels.push(base_codec::json_obj([("id", base_codec::json_str(present::ch_num_text(contexts[i]))), ("text", base_codec::json_str(present::compact_number(contexts[i])))]))
-    }
-  }
-  out.push(("contexts", base_codec::json_arr(ctx_levels)))
-  out.push(("contextNow", base_codec::json_str(match context { Some(c) => present::ch_num_text(c); None => "" })))
   out.push(("accounts", base_codec::json_arr(accounts)))
   out.push(("dropped", if dropped {
     base_codec::json_str(i18n::tr(lang, "core-logic.choose.dropped", args=[("model", match option_name { Some(n) => n; None => match present::cj_get(next, "model") { Some(base_codec::Json::Str(s)) => s; _ => "" } })]))
@@ -1446,7 +1410,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   out.push(("who", base_codec::json_str(who)))
   out.push(("whoLevel", who_level))
   out.push(("autoNote", base_codec::json_str(auto_note)))
-  out.push(("repick", present::cj_opt_str(repick)))
+  out.push(("repick", present::cj_opt_str(if changed { None } else { repick })))
   out.push(("changed", base_codec::json_bool(changed)))
   out.push(("was", present::ch_str_arr(was)))
   out.push(("becomes", present::ch_str_arr(becomes)))
@@ -1474,8 +1438,45 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   })))
   out.push(("accountWarn", base_codec::json_bool(none_picked || dropped || moves_off)))
   out.push(("saveText", base_codec::json_str(save_text)))
+  let (borrow_said, stay) = if looked.is_some() && !is_hub && agg.is_none() && present::cj_fields(lent).length() == 0 && (goes || present::cj_none(borrow)) && option is Some(x) {
+    self.choose_spent_here(station, o, here_options, present::elsewhere_key(x), all_stations, borrow,
+      spent=fn(opt) { goes || choose_is_spent(opt, asked, runtime) }, runs=fn(opt) { !choose_cannot_run(uninstalled, false, opt) }, away~)
+  } else { (borrow, base_codec::Json::Null) }
+  out.push(("borrow", borrow_said))
+  if !present::cj_none(stay) { out.push(("stay", choose_stay_said(stay, value, base_codec::json_obj(draft_fields)))) }
+  out.push(("combos", choose_combo_views(used_combos)))
+  if pins.length() > 0 { out.push(("pins", choose_combo_views(pins))) }
+  out.push(("liked", base_codec::json_arr(liked)))
+  out.push(("makers", base_codec::json_arr(makers)))
+  let block = if choose_hub_workspace(station) != "" { base_codec::Json::Null } else { self.choose_safe_mode_block(station, None) }
+  if !present::cj_none(block) {
+    out.push(("safeModeBlock", block))
+  }
+  // (a Hub connect's: the model picked run on its runtime by some of the stations it routes to alone)
+  if choose_hub_workspace(station) != "" {
+    match option {
+      Some(x) => {
+        let on_n = match present::cj_get(present::cj_at(x, "stationsOn"), on_name) { Some(base_codec::Json::Num(n, _)) => n; _ => 0.0 }
+        let targets = match present::cj_get(x, "targets") { Some(base_codec::Json::Num(n, _)) => n; _ => 0.0 }
+        if on_n < targets { out.push(("partial", base_codec::json_bool(true))) }
+      }
+      None => ()
+    }
+  }
+  let missing_runtimes = match (agg, option) {
+    (Some(a), Some(opt)) => a.missing(opt, lang)
+    _ => if offered.length() > 1 { present::runtimes_missing(overview, offered) } else { [] }
+  }
+  if missing_runtimes.length() > 0 {
+    out.push(("runtimesMissing", present::ch_str_arr(missing_runtimes)))
+  }
+  if unrunnable > 0 {
+    out.push(("unrunnable", base_codec::json_num(unrunnable.to_double())))
+    out.push(("showUnrunnable", base_codec::json_bool(show_unrunnable)))
+  }
+  // (the borrow call needs the drafted option even after the list is filtered back to this station)
+  out.push(("borrowOption", if present::cj_none(borrow) { base_codec::Json::Null } else { match option { Some(x) => x; None => base_codec::Json::Null } }))
   out.push(("next", next))
-  out.push(("borrow", borrow))
   let _ = option_model_of
   Ok(Some(base_codec::json_obj(out)))
 }

@@ -1,32 +1,36 @@
-// Features not yet rolled out to everyone, 1:1 with `client/core-ts/src/features.ts`: one registry for the core, the
+// Features not yet rolled out to everyone, 1:1 with `shared/features.ts`: one registry for the core, the
 // app and the station (`FEATURES`), what the prefs say of it (`experimental`, `features`, `experimentalItems`) and
 // which graduated capabilities a station's overview advertises (`stationHasCapability`). Pure.
 
 import "base_codec"
 
 /// A feature's stage and how it is offered (`FeatureSpec`): `beta` on the test channel alone, never a switch;
-/// `experimental` off by default, a per-device switch in 设置 › 实验性功能 (`beta_only`: its switch shown on the test
-/// channel alone). `station`: a `beta` feature whose code runs on the station, the station's channel deciding it.
+/// `experimental` off by default, an account-synced switch in 设置 › 实验性功能 (`beta_only`: its switch shown on the test
+/// channel alone; `default_on`: on until turned off, its explicit `false` kept). `station`: a `beta` feature whose
+/// code runs on the station, the station's channel deciding it.
 pub struct FeatureSpec {
   pub id : String
   pub stage : String
   pub beta_only : Bool
   pub station : Bool
+  pub default_on : Bool
 }
 
 /// `FEATURES`, in registry order.
 pub fn features() -> Array[FeatureSpec] {
   [
-    FeatureSpec::{ id: "board", stage: "experimental", beta_only: false, station: false },
-    FeatureSpec::{ id: "cmdQuote", stage: "experimental", beta_only: false, station: false },
-    FeatureSpec::{ id: "plugins", stage: "experimental", beta_only: false, station: false },
-    FeatureSpec::{ id: "rateOverlay", stage: "experimental", beta_only: false, station: false },
-    FeatureSpec::{ id: "commaLook", stage: "experimental", beta_only: false, station: false },
-    FeatureSpec::{ id: "winTextPolish", stage: "experimental", beta_only: false, station: false },
-    FeatureSpec::{ id: "telegram", stage: "experimental", beta_only: false, station: false },
-    FeatureSpec::{ id: "inbox", stage: "experimental", beta_only: false, station: false },
-    FeatureSpec::{ id: "backupSlowTiming", stage: "beta", beta_only: false, station: false },
-    FeatureSpec::{ id: "stationBackupSlowTiming", stage: "beta", beta_only: false, station: true },
+    FeatureSpec::{ id: "board", stage: "experimental", beta_only: false, station: false, default_on: false },
+    FeatureSpec::{ id: "cmdQuote", stage: "experimental", beta_only: false, station: false, default_on: false },
+    FeatureSpec::{ id: "plugins", stage: "experimental", beta_only: false, station: false, default_on: false },
+    FeatureSpec::{ id: "commaLook", stage: "experimental", beta_only: false, station: false, default_on: true },
+    FeatureSpec::{ id: "winTextPolish", stage: "experimental", beta_only: false, station: false, default_on: false },
+    FeatureSpec::{ id: "telegram", stage: "experimental", beta_only: false, station: false, default_on: false },
+    FeatureSpec::{ id: "inbox", stage: "experimental", beta_only: false, station: false, default_on: false },
+    FeatureSpec::{ id: "remoteWorkspace", stage: "experimental", beta_only: false, station: false, default_on: false },
+    FeatureSpec::{ id: "agentClickModel", stage: "experimental", beta_only: false, station: false, default_on: false },
+    FeatureSpec::{ id: "monoidLink", stage: "experimental", beta_only: true, station: false, default_on: false },
+    FeatureSpec::{ id: "backupSlowTiming", stage: "beta", beta_only: false, station: false, default_on: false },
+    FeatureSpec::{ id: "stationBackupSlowTiming", stage: "beta", beta_only: false, station: true, default_on: false },
   ]
 }
 
@@ -47,15 +51,30 @@ pub fn is_experimental_feature(id : String, registry : Array[FeatureSpec] = feat
   }
 }
 
-/// `experimentalOf`: the experimental switches turned on on this device (`prefs.experimental`), ignoring unknown or
-/// graduated ids, in the order they are kept.
-pub fn experimental_of(prefs : base_codec::Json, registry : Array[FeatureSpec] = features()) -> Array[String] {
-  let out : Array[String] = []
+/// `defaultOn`: whether the experimental feature `id` is on where the device said nothing of it.
+pub fn feature_default_on(id : String, registry : Array[FeatureSpec] = features()) -> Bool {
+  match feature_spec(registry, id) {
+    Some(s) => s.stage == "experimental" && s.default_on
+    None => false
+  }
+}
+
+/// `experimentalOf`: the experimental switches this device set away from their default (`prefs.experimental`): one
+/// turned on, or one on by default turned off; ignoring unknown or graduated ids and what says the default, in the
+/// order they are kept (the first said of an id).
+pub fn experimental_of(prefs : base_codec::Json, registry : Array[FeatureSpec] = features()) -> Array[(String, Bool)] {
+  let out : Array[(String, Bool)] = []
+  let seen : Array[String] = []
   match base_codec::json_get(prefs, "experimental") {
     Some(base_codec::Json::Obj(fs)) => {
       for f in fs {
         match f.1 {
-          base_codec::Json::Bool(true) => if is_experimental_feature(f.0, registry=registry) && !out.contains(f.0) { out.push(f.0) }
+          base_codec::Json::Bool(b) => if is_experimental_feature(f.0, registry=registry) && !seen.contains(f.0) {
+            seen.push(f.0)
+            if b != feature_default_on(f.0, registry=registry) {
+              out.push((f.0, b))
+            }
+          }
           _ => ()
         }
       }
@@ -65,11 +84,11 @@ pub fn experimental_of(prefs : base_codec::Json, registry : Array[FeatureSpec] =
   out
 }
 
-/// `experimentalOf` as the prefs say it: `{ id: true }` of each.
+/// `experimentalOf` as the prefs say it: `{ id: true }` of one turned on, `{ id: false }` of one on by default turned off.
 pub fn experimental_json(prefs : base_codec::Json, registry : Array[FeatureSpec] = features()) -> base_codec::Json {
   let fs : Array[(String, base_codec::Json)] = []
-  for id in experimental_of(prefs, registry=registry) {
-    fs.push((id, base_codec::json_bool(true)))
+  for o in experimental_of(prefs, registry=registry) {
+    fs.push((o.0, base_codec::json_bool(o.1)))
   }
   base_codec::json_obj(fs)
 }
@@ -90,7 +109,12 @@ pub fn feature_enabled(id : String, prefs : base_codec::Json, test_channel : Boo
   if spec.beta_only && !test_channel {
     return false
   }
-  experimental_of(prefs, registry=registry).contains(id)
+  for o in experimental_of(prefs, registry=registry) {
+    if o.0 == id {
+      return o.1
+    }
+  }
+  spec.default_on
 }
 
 /// `featuresOf`: every one of the device's own features (not those a station decides) on this device.
@@ -106,11 +130,10 @@ pub fn features_of(prefs : base_codec::Json, test_channel : Bool, registry : Arr
 
 /// `experimentalItemsOf`: the items visible in 设置 › 实验性功能 on this channel, in registry order.
 pub fn experimental_items_of(prefs : base_codec::Json, test_channel : Bool, registry : Array[FeatureSpec] = features()) -> base_codec::Json {
-  let on = experimental_of(prefs, registry=registry)
   let out : Array[base_codec::Json] = []
   for s in registry {
     if s.stage == "experimental" && (!s.beta_only || test_channel) {
-      out.push(base_codec::json_obj([("id", base_codec::json_str(s.id)), ("enabled", base_codec::json_bool(on.contains(s.id)))]))
+      out.push(base_codec::json_obj([("id", base_codec::json_str(s.id)), ("enabled", base_codec::json_bool(feature_enabled(s.id, prefs, test_channel, registry=registry)))]))
     }
   }
   base_codec::json_arr(out)
@@ -135,6 +158,26 @@ pub fn station_has_capability(overview : base_codec::Json, id : String) -> Bool 
     }
     _ => false
   }
+}
+
+/// Whether the station of `overview` can hand a native chat to another station (`POST /sessions/:key/handoff`,
+/// `/sessions/unlock-auto`, `/sessions/handoff-batch`, `GET /switchable-chats`) and take one handed to it. Only the Pion
+/// station can, and only it says `scheduling`. A session's `stationAuto` does not tell: the Node station reads its
+/// sessions with the same reader, so it says the field too, and answers `no route` to the switch.
+pub fn station_switches_chats(overview : base_codec::Json) -> Bool {
+  station_has_capability(overview, "scheduling")
+}
+
+/// Whether it can hand one over with the model to run there (`settings` of `POST /sessions/:key/handoff`); one that does
+/// not say so would hand the chat over and drop the model, or take one and drop some of what was picked with it.
+pub fn station_moves_with_model(overview : base_codec::Json) -> Bool {
+  station_has_capability(overview, "chatModelHandoff")
+}
+
+/// Whether `session.retry` and `session.reassign` accept `auth:` failures; older stations reject retry with 409 and
+/// silently no-op reassign, so clients must not replace the notice's sign-in button on them.
+pub fn station_acts_on_auth(overview : base_codec::Json) -> Bool {
+  station_has_capability(overview, "authActions")
 }
 
 /// `stationFeatureIds`: the `beta` features a station decides (`station: true`).

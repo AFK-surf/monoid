@@ -545,6 +545,42 @@ static void test_process_utils(void) {
     sth_free(info);
 }
 
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define STH_TEST_SANITIZED 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define STH_TEST_SANITIZED 1
+#endif
+#endif
+#ifndef STH_TEST_SANITIZED
+#define STH_TEST_SANITIZED 0
+#endif
+
+// glibc's counts where the running C library has `mallinfo2` (a live block is counted in use), all 0 elsewhere.
+static void test_malloc_stats(void) {
+    char *held = (char *)malloc(1 << 20);
+    assert(held != NULL);
+    memset(held, 1, 1 << 20);
+    int64_t arena = -1, used = -1, freed = -1, mmapped = -1;
+    int32_t ok = sth_malloc_stats(&arena, &used, &freed, &mmapped);
+#if defined(__linux__) && defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 33))
+    // (built and run against one glibc that has it: the weak symbol is bound)
+    assert(ok == 1);
+    assert(arena >= 0 && used >= 0 && freed >= 0 && mmapped >= 0);
+#if !STH_TEST_SANITIZED
+    // (the 1 MiB block is in use, in an arena or mmap'd as the threshold stands; under ASan or TSan `malloc` is the
+    // sanitizer's, never glibc's arenas, so glibc counts none of it)
+    assert(arena > 0 && used > 0 && used + mmapped >= (1 << 20));
+#endif
+#else
+    if (ok == 0) {
+        assert(arena == 0 && used == 0 && freed == 0 && mmapped == 0);
+    }
+#endif
+    assert(sth_malloc_stats(NULL, NULL, NULL, NULL) == ok);
+    free(held);
+}
+
 static void test_read_file_slice(void) {
     char path[256];
     snprintf(path, sizeof(path), "/tmp/sth_slice_test_%d.bin", (int)sth_pid());
@@ -598,9 +634,155 @@ static void test_read_file_slice(void) {
     assert(b == NULL && n == -1);
 }
 
+extern int64_t sth_dd_register(const char *, int);
+extern void sth_dd_finish(int64_t);
+extern int sth_dd_cancel(const char *, int, int);
+extern int sth_dd_stopped(int64_t);
+
+static void *registration_task(void *unused) {
+    (void)unused;
+    for (int i = 0; i < 500; ++i) {
+        int64_t token = sth_dd_register("busy", 4);
+        assert(sth_dd_cancel("busy", 4, 0) >= 1);
+        assert(sth_dd_stopped(token));
+        sth_dd_finish(token);
+    }
+    return NULL;
+}
+
+static void test_dedup_registration(void) {
+    int64_t a = sth_dd_register("ws:a", 4), b = sth_dd_register("ws:a", 4);
+    int64_t other = sth_dd_register("ws:b", 4);
+    assert(sth_dd_cancel("ws:a", 4, 0) == 2);
+    assert(sth_dd_stopped(a) && sth_dd_stopped(b) && !sth_dd_stopped(other));
+    sth_dd_finish(b);
+    int64_t next = sth_dd_register("ws:a", 4);
+    sth_dd_finish(a);
+    assert(!sth_dd_stopped(next) && sth_dd_cancel("", 0, 1) == 2);
+    assert(sth_dd_stopped(next) && sth_dd_stopped(other));
+    sth_dd_finish(other);
+    sth_dd_finish(next);
+    pthread_t threads[8];
+    for (int i = 0; i < 8; ++i) assert(!pthread_create(&threads[i], NULL, registration_task, NULL));
+    for (int i = 0; i < 8; ++i) assert(!pthread_join(threads[i], NULL));
+    assert(!sth_dd_cancel("", 0, 1));
+}
+
+#ifdef __linux__
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+extern int sth_dd_root(const char *, int64_t *);
+extern int64_t sth_dd_free(const char *);
+extern DIR *sth_dd_dir(const char *, const char *, int64_t, int64_t *);
+extern void sth_dd_end(DIR *);
+extern int sth_dd_file(int, const char *, int64_t, int64_t, int64_t, int64_t, int64_t, int, int64_t);
+
+static int open_fixture(int root, const char *rel, struct stat *s) {
+    return sth_dd_file(root, rel, s->st_dev, s->st_ino, s->st_size,
+                       s->st_mtim.tv_sec, s->st_mtim.tv_nsec, 0, 0);
+}
+
+static void test_dedup_paths(void) {
+    char tmp[] = "/tmp/sth-dd-XXXXXX";
+    int cwd = open(".", O_DIRECTORY | O_RDONLY);
+    assert(cwd >= 0 && mkdtemp(tmp) && !chdir(tmp));
+    assert(!mkdir("parent", 0700) && !symlink("parent", "through"));
+    const char *root = "through/root";
+    assert(!mkdir(root, 0700) && !mkdir("parent/root/sub", 0700));
+    int f = open("parent/root/sub/file", O_CREAT | O_EXCL | O_WRONLY, 0600);
+    struct stat s;
+    assert(f >= 0 && !fstat(f, &s));
+    close(f);
+    int64_t meta[2], cursor[3] = {0};
+    int fd = sth_dd_root(root, meta);
+    assert(fd >= 0 && meta[0] == (int64_t)s.st_dev && sth_dd_free(root) >= 0);
+    DIR *dir = sth_dd_dir(root, "sub", meta[0], cursor);
+    assert(dir);
+    sth_dd_end(dir);
+    f = open_fixture(fd, "sub/file", &s);
+    assert(f >= 0);
+    close(f);
+    const char *dirs[] = {"sub/../sub", "sub/.", "/sub"};
+    const char *files[] = {"sub/../sub/file", "sub/./file", "/sub/file"};
+    for (size_t i = 0; i < 3; ++i) {
+        errno = 0;
+        assert(!sth_dd_dir(root, dirs[i], meta[0], cursor) && errno == EINVAL);
+        errno = 0;
+        assert(open_fixture(fd, files[i], &s) < 0 && errno == EINVAL);
+    }
+    close(fd);
+    assert(!symlink(root, "alias"));
+    const char *links[] = {"alias", "alias/", "alias/.", "alias/./", "alias///././"};
+    for (size_t i = 0; i < sizeof(links) / sizeof(*links); ++i) {
+        assert(sth_dd_root(links[i], meta) < 0 && meta[0] == ELOOP && !meta[1]);
+        assert(sth_dd_free(links[i]) < 0);
+    }
+    assert(!symlink("missing", "dangling") && !symlink("parent/root/sub/file", "regular"));
+    const char *skip[] = {"missing", "dangling", "regular", "parent/root/sub/file"};
+    for (size_t i = 0; i < sizeof(skip) / sizeof(*skip); ++i) {
+        meta[0] = meta[1] = 1;
+        assert(sth_dd_root(skip[i], meta) < 0 && !meta[0] && !meta[1]);
+    }
+    assert(!unlink("dangling") && !unlink("regular") && !unlink("alias") && !unlink("through"));
+    assert(!unlink("parent/root/sub/file") && !rmdir("parent/root/sub") && !rmdir("parent/root"));
+    assert(!rmdir("parent") && !fchdir(cwd) && !rmdir(tmp));
+    close(cwd);
+}
+
+extern int sth_dd_hash(int, uint8_t *, uint8_t *, int64_t, int64_t);
+
+static void test_hash_resume(const uint8_t *data, int64_t n, const char *want) {
+    FILE *f = tmpfile();
+    assert(f && fwrite(data, 1, (size_t)n, f) == (size_t)n);
+    rewind(f);
+    uint8_t *buf = malloc(262144), state[32];
+    assert(buf);
+    int64_t off = 0;
+    do {
+        assert(lseek(fileno(f), off, SEEK_SET) == off);
+        int got = sth_dd_hash(fileno(f), buf, state, off, n);
+        assert(got >= 0 && (got || n == 0));
+        off += got;
+    } while (off < n);
+    char digest[65];
+    for (int i = 0; i < 32; ++i) snprintf(digest + 2*i, 3, "%02x", state[i]);
+    assert(!strcmp(digest, want));
+    free(buf);
+    fclose(f);
+}
+#endif
+
+#ifdef __linux__
+#include "station_sha256.h"
+
+static void check_scalar_sha(const uint8_t *data, size_t n, const char *hex) {
+    uint32_t st[8] = {0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
+                      0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
+    size_t padded = (n + 9 + 63) & ~(size_t)63;
+    uint8_t *msg = calloc(padded, 1);
+    if (!msg) abort();
+    memcpy(msg, data, n);
+    msg[n] = 0x80;
+    for (int i = 0; i < 8; ++i) msg[padded-1-i] = (uint8_t)(((uint64_t)n * 8) >> (8*i));
+    for (size_t i = 0; i < padded; i += 64) sth_sha256_block(st, msg + i);
+    free(msg);
+    char ref[65];
+    for (int i = 0; i < 8; ++i) snprintf(ref + 8*i, 9, "%08x", st[i]);
+    if (memcmp(ref, hex, sizeof(ref))) {
+        fprintf(stderr, "SHA-256 mismatch at %zu bytes: scalar %s, dispatch %s\n", n, ref, hex);
+        abort();
+    }
+}
+#endif
+
 static void test_sha256_hex(void) {
     char hex[65];
     sth_sha256_hex((const uint8_t *)"abc", 3, hex);
+#ifdef __linux__
+    check_scalar_sha((const uint8_t *)"abc", 3, hex);
+#endif
     if (strcmp(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") != 0) { fprintf(stderr, "sha256(abc) = %s\n", hex); abort(); }
     static const struct { int64_t n; const char *want; } cases[] = {
         {0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
@@ -619,7 +801,13 @@ static void test_sha256_hex(void) {
     if (buf == NULL) { abort(); }
     for (int64_t i = 0; i < 1000000; i++) { buf[i] = (uint8_t)((i * 7 + 3) & 0xff); }
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+#ifdef __linux__
+        test_hash_resume(buf, cases[c].n, cases[c].want);
+#endif
         sth_sha256_hex(buf, cases[c].n, hex);
+#ifdef __linux__
+        check_scalar_sha(buf, cases[c].n, hex);
+#endif
         if (strcmp(hex, cases[c].want) != 0) { fprintf(stderr, "sha256 of %lld bytes = %s\n", (long long)cases[c].n, hex); abort(); }
     }
     free(buf);
@@ -654,7 +842,7 @@ static void test_side_lane(void) {
     stub_wait_all_workers_done();
 }
 
-// The same cases as the Node station's runner (station/native/runner/src/job_memory.rs tests): both engines fence a
+// The same cases as the standalone runner (pion/runner/packages/stillfail_runner/src/job_memory.pion): both fence a
 // job alike.
 static void test_job_memory_limit(void) {
     const uint64_t MIB = (uint64_t)1 << 20, GIB = (uint64_t)1 << 30;
@@ -711,7 +899,49 @@ static void test_job_memory_limit(void) {
         L"STILLFAIL_JOB_MEMORY_LIMIT_BYTES=0000000000000000000000000000000000000000000000000000000000000001\0", out)) == 12 * GIB);
 }
 
+static void test_power(void) {
+    // XNU can publish full wake before it replaces the old dark capabilities (CPU + network).
+    assert(sth_power_state_step(STH_POWER_SLEEP, STH_PWR_EV_HAS_POWERED_ON, 1, 9, 0) == STH_POWER_FULL);
+    for (int cur = 0; cur <= STH_POWER_DARK; ++cur) {
+        for (unsigned caps = 0; caps < 16; ++caps) {
+            for (int ok = 0; ok <= 1; ++ok) {
+                for (int prevent = 0; prevent <= 1; ++prevent) {
+                    int dark = ok && !(caps & 2) && !prevent;
+                    assert(sth_power_state_step(cur, STH_PWR_EV_INIT, ok, caps, prevent) == STH_POWER_FULL);
+                    assert(sth_power_state_step(cur, STH_PWR_EV_PAUSED_RECHECK, ok, caps, prevent) ==
+                           (dark ? cur : STH_POWER_FULL));
+                    assert(sth_power_state_step(cur, STH_PWR_EV_WILL_SLEEP, ok, caps, prevent) == STH_POWER_SLEEP);
+                    assert(sth_power_state_step(cur, STH_PWR_EV_WILL_NOT_SLEEP, ok, caps, prevent) == STH_POWER_FULL);
+                    assert(sth_power_state_step(cur, STH_PWR_EV_HAS_POWERED_ON, ok, caps, prevent) == STH_POWER_FULL);
+                }
+            }
+        }
+    }
+#ifdef __APPLE__
+    assert(setenv("STILLFAIL_IGNORE_DARK_WAKE", "1", 1) == 0);
+    assert(sth_power_watch_open() == -1);
+    assert(unsetenv("STILLFAIL_IGNORE_DARK_WAKE") == 0);
+    int baseline = -1;
+    for (int i = 0; i < 16; ++i) {
+        int fd = sth_power_watch_open();
+        assert(fd >= 0);
+        assert(sth_power_watch_read(fd) == STH_POWER_FULL);
+        assert(sth_power_watch_read(fd) == -1);
+        sth_power_watch_close(fd);
+        // The frameworks may retain process-wide descriptors after their first load.
+        if (!i) baseline = sth_open_fd_count();
+        assert(baseline >= 0 && sth_open_fd_count() == baseline);
+    }
+#else
+    assert(sth_power_watch_open() == -1);
+#endif
+}
+
 int main(void) {
+    test_power();
+#ifdef __linux__
+    test_dedup_paths();
+#endif
     test_job_memory_limit();
     test_stdin_backpressure_strict_cap();
     test_sth_stop_preserves_stdin_and_eof();
@@ -724,7 +954,9 @@ int main(void) {
     test_process_utils();
     sth_disable_thp();
     sth_malloc_trim();
+    test_malloc_stats();
     test_read_file_slice();
+    test_dedup_registration();
     test_sha256_hex();
     printf("host_shim_test: ALL PASSED\n");
     return 0;

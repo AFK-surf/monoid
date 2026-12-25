@@ -1,4 +1,4 @@
-// What the launcher kept of what it did to recover (station/native/launcher/src/lifecycle.rs `record`), said by the
+// What the launcher kept of what it did to recover (pion/launcher/launcher/src/lifecycle.pion), said by the
 // station that comes up next (src/ops/launcher-events.ts): each event once, with only its own fields, at its level.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
@@ -21,34 +21,61 @@ function heard() {
   return { said, emit: (level: "error" | "warn", message: string, fields: Record<string, unknown>) => void said.push({ level, message, fields }) };
 }
 
+/// Every event said is kept at once; each carries `event`, told apart here.
+function bare(fields: Record<string, unknown>): Record<string, unknown> {
+  const { event, ...rest } = fields;
+  assert.match(String(event), /^[0-9a-f]{16}$/);
+  return rest;
+}
+const report = (data: string, emit: (level: "error" | "warn", message: string, fields: Record<string, unknown>) => void) =>
+  reportLauncherEvents(data, async (events) => {
+    for (const e of events) emit(e.level, e.kind, bare(e.fields));
+    return true;
+  });
+const reportCrash = (data: string, emit: (fields: Record<string, unknown>) => void) =>
+  reportNodeCrash(data, async (fields) => {
+    emit(bare(fields));
+    return true;
+  });
+
 const HUNG = { at: 1795091426000, kind: "node_hung_killed", level: "error", pid: 4242, version: "0.1.1000", uptimeMs: 3600000, heartbeatTimeoutMs: 90000, healthAgeMs: 92000, rssBytes: 734003200, openFds: 812, heldMaxMs: 1200, front: "ok", presenceOnline: true, relayConflict: false };
+
+test("launcher events keep the engine and retry delay and filter unknown fields", () => {
+  const fields = { kind: "engine_self_heal_retry_failed", engine: "pion", delayMs: 1800000 };
+  assert.deepEqual(launcherEventOf(JSON.stringify({ ...fields, unknown: true }))?.fields, fields);
+});
+
+test("pre-ready crashes keep the startup duration and reason", () => {
+  const fields = { kind: "node_crashed", startMs: 60003, reason: "ready_timeout" };
+  assert.deepEqual(launcherEventOf(JSON.stringify(fields)), { kind: fields.kind, level: "error", fields });
+});
 
 test("each event is said once at its level, and the file is gone", async () => {
   const data = dataWith([JSON.stringify(HUNG), JSON.stringify({ at: 1, kind: "front_gone", level: "warn", retries: 2 })]);
   const { said, emit } = heard();
-  assert.equal(await reportLauncherEvents(data, emit), 2);
+  assert.equal(await report(data, emit), 2);
   const { level: _, ...fields } = HUNG;
   assert.deepEqual(said, [
     { level: "error", message: "node_hung_killed", fields },
     { level: "warn", message: "front_gone", fields: { at: 1, kind: "front_gone", retries: 2 } },
   ]);
   assert.deepEqual(readdirSync(join(data, "run")), [], "neither the file nor the one taken is left");
-  assert.equal(await reportLauncherEvents(data, emit), 0, "said once");
+  assert.equal(await report(data, emit), 0, "said once");
   assert.equal(said.length, 2);
 });
 
 test("no file: nothing said", async () => {
   const data = dataWith(null);
   const { said, emit } = heard();
-  assert.equal(await reportLauncherEvents(data, emit), 0);
+  assert.equal(await report(data, emit), 0);
   assert.deepEqual(said, []);
-  assert.equal(await reportLauncherEvents(join(data, "none"), emit), 0, "nor a run/ at all");
+  assert.equal(await report(join(data, "none"), emit), 0, "nor a run/ at all");
 });
 
 test("lines that are not events are passed over", async () => {
   const data = dataWith(["{\"at\":1,\"kind\":\"node_cra", "", "[1,2]", "null", "{\"at\":2}", JSON.stringify({ at: 3, kind: "handoff_failed", level: "warn", reason: "the new station exited with 1 before it was ready" })]);
   const { said, emit } = heard();
-  assert.equal(await reportLauncherEvents(data, emit), 1);
+  assert.equal(await report(data, emit), 1);
   assert.deepEqual(said, [{ level: "warn", message: "handoff_failed", fields: { at: 3, kind: "handoff_failed", reason: "the new station exited with 1 before it was ready" } }]);
   assert.equal(existsSync(join(data, "run", "launcher-events.jsonl")), false);
 });
@@ -56,6 +83,24 @@ test("lines that are not events are passed over", async () => {
 test("only the launcher's own fields are said", () => {
   const event = launcherEventOf(JSON.stringify({ at: 5, kind: "node_crashed", level: "error", pid: 7, how: "was ended by signal 9", taken: true, failures: 0, home: "/Users/someone", token: "secret", nested: { a: 1 } }));
   assert.deepEqual(event, { level: "error", kind: "node_crashed", fields: { at: 5, kind: "node_crashed", pid: 7, how: "was ended by signal 9", taken: true, failures: 0 } });
+});
+
+test("the engine circuit breaker's own fields are said, nothing else of it", () => {
+  const crashes = [{ atMs: 1795091400000, how: "exited with 70", pid: 41 }];
+  // Falling back to the last known good Pion: its version is said beside the one that tripped.
+  const toPrev = { at: 1795091426000, kind: "engine_circuit_breaker_tripped", level: "warn", trippedAtMs: 1795091426000, reason: "stillfail-station-pion crashed 3 times within 300s (last: exited with 70)", crashes, fallbackEngine: "pion-prev", pionVersion: "0.1.1", pionStamp: "stamp-2", fallbackPionVersion: "0.1.0", fallbackPionStamp: "stamp-1", home: "/Users/someone", token: "secret" };
+  assert.deepEqual(launcherEventOf(JSON.stringify(toPrev)), {
+    level: "warn",
+    kind: "engine_circuit_breaker_tripped",
+    fields: { kind: "engine_circuit_breaker_tripped", at: 1795091426000, reason: "stillfail-station-pion crashed 3 times within 300s (last: exited with 70)", pionVersion: "0.1.1", fallbackEngine: "pion-prev", fallbackPionVersion: "0.1.0" },
+  });
+  // Straight to Node with no level written: a warning, and no fallback Pion version made up.
+  const toNode = { at: 1795091426000, kind: "engine_circuit_breaker_tripped", trippedAtMs: 1795091426000, reason: "stillfail-station-pion crashed 3 times within 300s (last: exited with 70)", crashes, fallbackEngine: "node", pionVersion: "0.1.1", pionStamp: "stamp-2" };
+  assert.deepEqual(launcherEventOf(JSON.stringify(toNode)), {
+    level: "warn",
+    kind: "engine_circuit_breaker_tripped",
+    fields: { kind: "engine_circuit_breaker_tripped", at: 1795091426000, reason: "stillfail-station-pion crashed 3 times within 300s (last: exited with 70)", pionVersion: "0.1.1", fallbackEngine: "node" },
+  });
 });
 
 test("hung diagnostics fields pass through while unknown fields stay filtered", () => {
@@ -92,18 +137,18 @@ test("a crash kept is said once by the next station, and the file is gone", asyn
   const data = dataWith(null);
   recordNodeCrash(data, { origin: "uncaughtException", error: "Error: boom\n    at x (main.js:1:1)", version: "0.1.1000", pid: 4242, at: 1795091426000 });
   const { said, emit } = crashes();
-  assert.equal(await reportNodeCrash(data, emit), true);
+  assert.equal(await reportCrash(data, emit), true);
   assert.deepEqual(said, [{ at: 1795091426000, pid: 4242, version: "0.1.1000", origin: "uncaughtException", error: "Error: boom\n    at x (main.js:1:1)" }]);
   assert.deepEqual(readdirSync(join(data, "run")), [], "neither the file nor the one taken is left");
-  assert.equal(await reportNodeCrash(data, emit), false, "said once");
+  assert.equal(await reportCrash(data, emit), false, "said once");
   assert.equal(said.length, 1);
 });
 
 test("no crash kept: nothing said", async () => {
   const data = dataWith(null);
   const { said, emit } = crashes();
-  assert.equal(await reportNodeCrash(data, emit), false);
-  assert.equal(await reportNodeCrash(join(data, "none"), emit), false, "nor a run/ at all");
+  assert.equal(await reportCrash(data, emit), false);
+  assert.equal(await reportCrash(join(data, "none"), emit), false, "nor a run/ at all");
   assert.deepEqual(said, []);
 });
 
@@ -111,7 +156,7 @@ test("a crash is kept where run/ is not there yet, with this process's pid", asy
   const data = join(dataWith(null), "fresh");
   recordNodeCrash(data, { origin: "fiberExit", error: "Exit.die", version: "0.1.2" });
   const { said, emit } = crashes();
-  assert.equal(await reportNodeCrash(data, emit), true);
+  assert.equal(await reportCrash(data, emit), true);
   assert.equal(said[0]?.pid, process.pid);
   assert.equal(typeof said[0]?.at, "number");
 });
@@ -127,7 +172,7 @@ test("a long error is kept to its first 4000 characters", async () => {
   const data = dataWith(null);
   recordNodeCrash(data, { origin: "uncaughtException", error: "x".repeat(10_000), version: "0.1.4", pid: 1, at: 1 });
   const { said, emit } = crashes();
-  assert.equal(await reportNodeCrash(data, emit), true);
+  assert.equal(await reportCrash(data, emit), true);
   assert.equal((said[0]?.error as string).length, 4_000);
 });
 
@@ -136,7 +181,7 @@ test("a file that is not a crash is passed over and removed", async () => {
     const data = dataWith(null);
     writeFileSync(join(data, "run", "node-crash.json"), text);
     const { said, emit } = crashes();
-    assert.equal(await reportNodeCrash(data, emit), false, text);
+    assert.equal(await reportCrash(data, emit), false, text);
     assert.deepEqual(said, [], text);
     assert.deepEqual(readdirSync(join(data, "run")), [], text);
   }

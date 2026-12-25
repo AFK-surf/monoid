@@ -50,6 +50,7 @@ fn s3_read_head(client : station_replica::S3Client, base : String, key : Bytes, 
     Ok(data) => data
     Err(NotFound) => return Ok(None)
     Err(Offline) => return Err(S3Failure::{why:"S3 request failed or timed out",reason:"offline"})
+    Err(Cancelled) => return Err(S3Failure::{why:"S3 request cancelled",reason:"cancelled"})
     Err(_) => return Err(s3_failed("Cannot read the current S3 backup head. Check the bucket permissions."))
   }
   let ctx = station_replica::Sfb1Context::{ws:own.workspace,origin:station_replica::s3_origin_tag(key,own.origin),logical_path:path}
@@ -72,6 +73,7 @@ struct S3Level {
   key : Bytes
   base : String
   stop : host_runtime::CancelToken
+  sink : Option[station_replica::ReplicaSink]
 }
 
 fn S3Level::put(self : S3Level, ws : String, origin : String, logical : String, remote : String, bytes : Bytes) -> Result[Unit, S3Failure] {
@@ -90,7 +92,7 @@ fn S3Level::put_head(self : S3Level, head : station_replica::Head, known : S3Hol
   for h in head.files.keys() {
     match known.meta.get(h) { Some(m) => meta.set(h,m); None => () }
   }
-  let bytes = base_codec::json_stringify(station_replica::head_with_file_meta(head,meta)).to_bytes()
+  let bytes = station_replica::head_with_file_meta_bytes(head,meta)
   self.put(head.workspace, station_replica::s3_origin_tag(self.key,head.origin), path, path, bytes)?
   known.head = Some(head)
   known.heads.set(head.gen, true)
@@ -102,6 +104,7 @@ fn s3_delete_keys(client : station_replica::S3Client, keys : Array[String]) -> R
   let res = match client.delete_objects(keys) {
     Ok(r) => r
     Err(Offline) => return Err(S3Failure::{ why: "S3 DeleteObjects failed or timed out", reason: "offline" })
+    Err(Cancelled) => return Err(S3Failure::{ why: "S3 request cancelled", reason: "cancelled" })
     Err(_) => return Err(s3_failed("S3 DeleteObjects failed"))
   }
   let removed : Array[String] = []
@@ -139,6 +142,7 @@ fn s3_verify_head_gen(level : S3Level, ws : String, origin : String, g : String,
     Ok(data) => data
     Err(NotFound) => return Ok(None)
     Err(Offline) => return Err(S3Failure::{ why: "S3 request failed or timed out", reason: "offline" })
+    Err(Cancelled) => return Err(S3Failure::{ why: "S3 request cancelled", reason: "cancelled" })
     Err(_) => return Ok(None)
   }
   let ctx = station_replica::Sfb1Context::{ ws: ws, origin: station_replica::s3_origin_tag(level.key, origin), logical_path: path }
@@ -173,7 +177,7 @@ fn s3_collect_head_tags(level : S3Level, h : station_replica::Head, out : Map[St
   let pin = fn(hash : String) -> Unit {
     cas.set(station_replica::cas_key(level.client.target.prefix,level.key,h.workspace,h.origin,hash),true)
   }
-  for hash in h.files.keys() { out.set(station_replica::s3_file_tag(level.key, hash), true) }
+  for hash in h.attachments(true).keys() { out.set(station_replica::s3_file_tag(level.key, hash), true) }
   match h.transcript_files {
     Some(tf) => { for hash in tf.keys() { pin(hash); out.set(station_replica::s3_file_tag(level.key, hash), true) } }
     None => ()
@@ -349,11 +353,13 @@ fn s3_file_bytes(path : String, hash : String) -> Result[Option[Bytes], S3Failur
 }
 
 fn level_s3(
-  level : S3Level, data : String, head : station_replica::Head, known : S3Holding,
+  level : S3Level, data : String, input : station_replica::Head, known : S3Holding,
   sources : (Array[String]) -> Result[Map[String,String], String],
   published : (Int64) -> Unit,
   retire_older_gens : Bool = false,
 ) -> Result[Int, S3Failure] {
+  let head = station_replica::Head::{..input,files:input.attachments(true)}
+  let selected = input.attachments(level.client.target.include_attachments)
   // A restarted host can be running from an older local copy. Keep the head that S3 already holds.
   match known.head {
     Some(h) if h.to > head.to || (h.to == head.to && h.made > head.made) =>
@@ -372,14 +378,14 @@ fn level_s3(
     known.batches.set(rel, true)
   }
   let tf = if tx {
-    match own_transcripts(data, head) { Ok(v) => v; Err(_) => return Err(s3_failed("Cannot read the local transcript manifest")) }
+    match own_transcripts(data, head, stopped=fn() { host_runtime::cancelled(level.stop) }) { Ok(v) => v; Err(_) => return Err(s3_failed("Cannot read the local transcript manifest")) }
   } else { None }
   let chunks = tf.unwrap_or(Map::new())
   let lacking_chats : Array[(String, String)] = []
   let lacking_transcripts : Array[(String, String)] = []
   let held_transcripts : Map[String, Bool] = Map::new()
   let needed : Array[String] = []
-  for hash in head.files.keys() {
+  for hash in selected.keys() {
     if host_runtime::cancelled(level.stop) { return Err(s3_failed("S3 backup cancelled")) }
     let tag = station_replica::s3_file_tag(level.key, hash)
     if !known.files.contains(tag) {
@@ -389,7 +395,7 @@ fn level_s3(
   }
   for hash in chunks.keys() {
     if host_runtime::cancelled(level.stop) { return Err(s3_failed("S3 backup cancelled")) }
-    if head.files.contains(hash) { continue }
+    if selected.contains(hash) { continue }
     let tag = station_replica::s3_file_tag(level.key, hash)
     if known.files.contains(tag) { held_transcripts.set(hash, true) }
     else { lacking_transcripts.push((hash, tag)); needed.push(hash) }

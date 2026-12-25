@@ -1,8 +1,9 @@
 // Shared workspace project metadata (`PROJECTS.jsonl`) synced across stations via `share/memory.ts`
 // (same sync path as `MEMORY.md` and workspace skills).
-// Each line is one compact JSON object `{ name, note?, refs?, updatedAt? }`, sorted by `name` UTF-8 bytes,
+// Each line is one compact JSON object `{ name, note?, refs?, icon?, updatedAt? }`, sorted by `name` UTF-8 bytes,
 // ending with `\n`. This makes 3-way and 2-way line-level merges deterministic and valid JSONL.
-import { chmod, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { renameSync } from "node:fs";
+import { chmod, mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { workspaceAgentHomePath } from "../sessions/agent-home.ts";
 import { log } from "../ops/log.ts";
@@ -10,9 +11,11 @@ import { CodedRefusal, code } from "../ops/notice-code.ts";
 import { byBytes, normalizeProject } from "../store/rows.ts";
 
 export const PROJECTS_INFO_FILE = "PROJECTS.jsonl";
-export const MAX_PROJECT_NOTE = 2000;
+export const MAX_PROJECT_NOTE = 4000;
 export const MAX_PROJECT_REFS = 32;
 export const MAX_PROJECT_REF_LEN = 512;
+/// A folder's icon (`glyph:<name>[:<colour>]` or an emoji) is short: room for a ZWJ emoji, never an image.
+export const MAX_PROJECT_ICON = 64;
 const MAX_APPLIED_OP_IDS = 64;
 const PROPOSAL_OP_ID_PREFIX = "proposal:";
 const isProposalReceiptOpId = (id: string): boolean => id.startsWith(PROPOSAL_OP_ID_PREFIX);
@@ -32,6 +35,10 @@ export type ProjectInfoEntry = {
   updatedAt?: number;
   noteClearedAt?: number;
   refsClearedAt?: number;
+  /// The folder's own icon shown in place of the default folder (never told agents: their prompt is `note` and `refs`).
+  icon?: string;
+  iconAt?: number;
+  iconClearedAt?: number;
   /// Internal idempotency log of rename `opId`s atomically committed into this entry (stripped from public HTTP responses).
   appliedOpIds?: string[];
 };
@@ -115,6 +122,8 @@ function maxEntryTimestamp(e: ProjectInfoEntry | undefined): number {
     e.refsAt ?? -Infinity,
     e.noteClearedAt ?? -Infinity,
     e.refsClearedAt ?? -Infinity,
+    e.iconAt ?? -Infinity,
+    e.iconClearedAt ?? -Infinity,
   );
   if (e.refAts) {
     for (const v of Object.values(e.refAts)) {
@@ -182,6 +191,33 @@ export function normalizeNote(raw: unknown, strict = false): string | undefined 
   if (s.length > MAX_PROJECT_NOTE) {
     if (strict) throw new CodedRefusal(`note must be at most ${MAX_PROJECT_NOTE} characters`, { errorCode: code("station.refused.project.noteTooLong", { limit: MAX_PROJECT_NOTE }) });
     return s.slice(0, MAX_PROJECT_NOTE);
+  }
+  return s;
+}
+
+/// A folder's icon as kept: trimmed, none when empty (a clear). `glyph:<name>` or `glyph:<name>:<colour>` (name ASCII
+/// letters, digits and `-`; colour ASCII lower-case letters), else any short text such as an emoji; never a control
+/// character, a link or `data:`. One that is not refused when `strict`, else read as none.
+export function normalizeProjectIcon(raw: unknown, strict = false): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const refuse = (msg: string): undefined => {
+    if (strict) throw new Error(msg);
+    return undefined;
+  };
+  if (typeof raw !== "string") return refuse("icon must be a string");
+  const s = raw.trim();
+  if (s === "") return undefined;
+  if (s.length > MAX_PROJECT_ICON) return refuse(`icon must be at most ${MAX_PROJECT_ICON} characters`);
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x20 || (c >= 0x7f && c <= 0x9f)) return refuse("icon must not contain control characters");
+  }
+  if (/^(data|https?):/i.test(s)) return refuse("icon must be a glyph or an emoji, not a link or data");
+  if (s.startsWith("glyph:")) {
+    const parts = s.slice(6).split(":");
+    const nameOk = parts[0] !== undefined && /^[A-Za-z0-9-]+$/.test(parts[0]);
+    const colourOk = parts.length === 1 || (parts.length === 2 && /^[a-z]+$/.test(parts[1]!));
+    if (!nameOk || !colourOk) return refuse("icon glyph must be glyph:<name> or glyph:<name>:<colour>");
   }
   return s;
 }
@@ -271,6 +307,16 @@ function mergeProjectEntries(a: ProjectInfoEntry, b: ProjectInfoEntry): ProjectI
       if (Number.isFinite(maxRa) && maxRa >= 0) out.refsAt = maxRa;
     }
   }
+  const aHasIcon = a.icon !== undefined && a.icon !== "";
+  const bHasIcon = b.icon !== undefined && b.icon !== "";
+  if (aHasIcon || bHasIcon) {
+    const aIconAt = a.iconAt ?? a.updatedAt ?? -1;
+    const bIconAt = b.iconAt ?? b.updatedAt ?? -1;
+    const bWins = !aHasIcon || (bHasIcon && (bIconAt !== aIconAt ? bIconAt > aIconAt : b.icon! > a.icon!));
+    out.icon = bWins ? b.icon : a.icon;
+    const winAt = bWins ? (b.iconAt ?? b.updatedAt) : (a.iconAt ?? a.updatedAt);
+    if (winAt !== undefined) out.iconAt = winAt;
+  }
   const aAt = a.updatedAt ?? -1;
   const bAt = b.updatedAt ?? -1;
   const maxAt = Math.max(aAt, bAt);
@@ -286,7 +332,7 @@ function sameEntry(a: ProjectInfoEntry, b: ProjectInfoEntry): boolean {
   const br = b.refs ?? [];
   if (ar.length !== br.length) return false;
   for (let i = 0; i < ar.length; i++) if (ar[i] !== br[i]) return false;
-  return true;
+  return (a.icon ?? "") === (b.icon ?? "");
 }
 
 export function emptyTombstonesMap(): Record<string, number> {
@@ -347,6 +393,8 @@ export function parseProjectsJsonlWithRaw(
     const deletedAt = typeof obj.deletedAt === "number" && Number.isFinite(obj.deletedAt) ? obj.deletedAt : undefined;
     const noteClearedAt = typeof obj.noteClearedAt === "number" && Number.isFinite(obj.noteClearedAt) ? obj.noteClearedAt : undefined;
     const refsClearedAt = typeof obj.refsClearedAt === "number" && Number.isFinite(obj.refsClearedAt) ? obj.refsClearedAt : undefined;
+    const iconAt = typeof obj.iconAt === "number" && Number.isFinite(obj.iconAt) ? obj.iconAt : undefined;
+    const iconClearedAt = typeof obj.iconClearedAt === "number" && Number.isFinite(obj.iconClearedAt) ? obj.iconClearedAt : undefined;
     const appliedOpIds = dedupOpIds(obj.appliedOpIds);
     if (obj.deleted === true) {
       const delAt = updatedAt ?? 0;
@@ -387,9 +435,16 @@ export function parseProjectsJsonlWithRaw(
       }
       if (hasAny) entry.refAts = map;
     }
+    const icon = normalizeProjectIcon(obj.icon);
+    if (icon !== undefined) {
+      entry.icon = icon;
+      const effIconAt = iconAt ?? updatedAt;
+      if (effIconAt !== undefined) entry.iconAt = effIconAt;
+    }
     if (updatedAt !== undefined) entry.updatedAt = updatedAt;
     if (noteClearedAt !== undefined) entry.noteClearedAt = noteClearedAt;
     if (refsClearedAt !== undefined) entry.refsClearedAt = refsClearedAt;
+    if (iconClearedAt !== undefined) entry.iconClearedAt = iconClearedAt;
     if (appliedOpIds !== undefined) entry.appliedOpIds = appliedOpIds;
     parsedLive.push({ name, entry });
   }
@@ -398,6 +453,7 @@ export function parseProjectsJsonlWithRaw(
   const surviving: { name: string; entry: ProjectInfoEntry }[] = [];
   const maxNoteCleared = emptyTombstonesMap();
   const maxRefsCleared = emptyTombstonesMap();
+  const maxIconCleared = emptyTombstonesMap();
   for (const item of parsedLive) {
     const maxDel = tombstones[item.name];
     if (maxDel !== undefined && (item.entry.updatedAt ?? -1) <= maxDel) {
@@ -414,6 +470,10 @@ export function parseProjectsJsonlWithRaw(
       const prev = maxRefsCleared[item.name];
       if (prev === undefined || item.entry.refsClearedAt > prev) maxRefsCleared[item.name] = item.entry.refsClearedAt;
     }
+    if (item.entry.iconClearedAt !== undefined) {
+      const prev = maxIconCleared[item.name];
+      if (prev === undefined || item.entry.iconClearedAt > prev) maxIconCleared[item.name] = item.entry.iconClearedAt;
+    }
   }
 
   // Pass 2: filter fields older than or equal to max(clear watermark, project deletion watermark)
@@ -424,6 +484,8 @@ export function parseProjectsJsonlWithRaw(
     const rc = maxRefsCleared[name];
     const noteCut = nc !== undefined && delCut !== undefined ? Math.max(nc, delCut) : (nc ?? delCut);
     const refsCut = rc !== undefined && delCut !== undefined ? Math.max(rc, delCut) : (rc ?? delCut);
+    const ic = maxIconCleared[name];
+    const iconCut = ic !== undefined && delCut !== undefined ? Math.max(ic, delCut) : (ic ?? delCut);
     const effNoteAt = entry.noteAt ?? entry.updatedAt ?? -1;
     const filtered: ProjectInfoEntry = {};
     if (entry.note !== undefined && (noteCut === undefined || effNoteAt > noteCut)) {
@@ -456,6 +518,12 @@ export function parseProjectsJsonlWithRaw(
         }
       }
     }
+    const effIconAt = entry.iconAt ?? entry.updatedAt ?? -1;
+    if (entry.icon !== undefined && (iconCut === undefined || effIconAt > iconCut)) {
+      filtered.icon = entry.icon;
+      if (entry.iconAt !== undefined) filtered.iconAt = entry.iconAt;
+      else if (entry.updatedAt !== undefined) filtered.iconAt = entry.updatedAt;
+    }
     if (entry.updatedAt !== undefined) filtered.updatedAt = entry.updatedAt;
     if (entry.appliedOpIds !== undefined) filtered.appliedOpIds = entry.appliedOpIds;
     const prev = projects[name];
@@ -466,6 +534,8 @@ export function parseProjectsJsonlWithRaw(
     if (nc !== undefined) projects[name]!.noteClearedAt = nc;
     const rc = maxRefsCleared[name];
     if (rc !== undefined) projects[name]!.refsClearedAt = rc;
+    const icx = maxIconCleared[name];
+    if (icx !== undefined) projects[name]!.iconClearedAt = icx;
     // Preserve any tombstone appliedOpIds on a live entry that superseded an older tombstone.
     if (tombstoneOpIds[name] !== undefined) {
       const mergedOps = mergeOpIdsLossless([projects[name]!.appliedOpIds, tombstoneOpIds[name]]);
@@ -531,10 +601,16 @@ export function serializeProjectsJsonl(
           rec.refAts = orderedAts;
         }
       }
+      if (e.icon !== undefined && e.icon !== "") {
+        rec.icon = e.icon;
+        const ia = e.iconAt ?? e.updatedAt;
+        if (typeof ia === "number" && Number.isFinite(ia)) rec.iconAt = ia;
+      }
       if (typeof e.updatedAt === "number" && Number.isFinite(e.updatedAt)) rec.updatedAt = e.updatedAt;
       if (typeof delAt === "number" && Number.isFinite(delAt)) rec.deletedAt = delAt;
       if (typeof e.noteClearedAt === "number" && Number.isFinite(e.noteClearedAt)) rec.noteClearedAt = e.noteClearedAt;
       if (typeof e.refsClearedAt === "number" && Number.isFinite(e.refsClearedAt)) rec.refsClearedAt = e.refsClearedAt;
+      if (typeof e.iconClearedAt === "number" && Number.isFinite(e.iconClearedAt)) rec.iconClearedAt = e.iconClearedAt;
       const liveOps = mergeOpIds([e.appliedOpIds, tombstoneOpIds[name]], keepOpIds);
       if (liveOps !== undefined && liveOps.length > 0) rec.appliedOpIds = liveOps;
       lines.push(JSON.stringify(rec));
@@ -686,7 +762,10 @@ async function writeProjectsFileUnlocked(
   tombstones: Record<string, number>,
   tombstoneOpIds: Record<string, string[]> = emptyOpIdsMap(),
   keepOpIds?: ReadonlySet<string>,
-): Promise<ProjectsInfoDoc> {
+  /// Asked last, as the file is put in place (false: nothing put, null answered): nothing runs between its answer and
+  /// the file published.
+  publish?: () => boolean,
+): Promise<ProjectsInfoDoc | null> {
   const text = serializeProjectsJsonl(doc, preservedRawLines, tombstones, tombstoneOpIds, keepOpIds);
   await mkdir(dirname(path), { recursive: true });
   // Preserve owner-only private permissions (e.g. 0600) so private files are never silently widened to 0644.
@@ -694,6 +773,14 @@ async function writeProjectsFileUnlocked(
   const tmp = `${path}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
   await writeFile(tmp, text, { mode: targetMode });
   await chmod(tmp, targetMode).catch(() => {});
+  if (publish !== undefined) {
+    if (!publish()) {
+      await unlink(tmp).catch(() => {});
+      return null;
+    }
+    renameSync(tmp, path); // sync: what was asked last and the file it lets be put in one step, nothing run between
+    return doc;
+  }
   await rename(tmp, path);
   return doc;
 }
@@ -707,8 +794,13 @@ export async function updateProjectInfo(
   agentHome: string,
   ws: string | null,
   home: string | null,
-  input: { name: string; note?: string | null; refs?: string[] | null; delete?: boolean; now: number; keepOpIds?: ReadonlySet<string> },
-): Promise<{ doc: ProjectsInfoDoc; changed: boolean }> {
+  input: {
+    name: string; note?: string | null; refs?: string[] | null; icon?: string | null; delete?: boolean; createOnly?: boolean; ifUpdatedAt?: number;
+    /// A delete's last word, asked as its file is put in place (false: still in use, nothing written): `onlyIfEmpty`.
+    checkBeforeDelete?: () => boolean;
+    now: number; keepOpIds?: ReadonlySet<string>;
+  },
+): Promise<{ doc: ProjectsInfoDoc; changed: boolean; exists?: true; modified?: true; notEmpty?: true }> {
   const name = normalizeProject(input.name);
   if (name === "") throw new CodedRefusal("project name is required", { errorCode: code("station.refused.project.nameNeeded") });
   const path = projectsInfoPath(agentHome, ws, home);
@@ -716,7 +808,12 @@ export async function updateProjectInfo(
     for (let attempt = 0; attempt < MAX_STAT_RETRIES; attempt++) {
       const { doc, tombstones, tombstoneOpIds, preservedRawLines, snap } = await readProjectsForWrite(path);
       const existing = doc.projects[name];
+      // (only made where there is none: a folder kept is never written over by one asked made)
+      if (input.createOnly === true && input.delete !== true && existing !== undefined) return { doc, changed: false, exists: true };
       if (input.delete === true) {
+        // (`ifUpdatedAt`: let go of only as it was then, judged on what is written now, under the lock: one edited since,
+        // as by another device, is kept)
+        if (input.ifUpdatedAt !== undefined && existing !== undefined && existing.updatedAt !== input.ifUpdatedAt) return { doc, changed: false, modified: true };
         const delAt = Math.max(input.now, maxEntryTimestamp(existing), tombstones[name] ?? -Infinity);
         if (existing === undefined && tombstones[name] !== undefined && tombstones[name]! >= delAt) {
           return { doc, changed: false };
@@ -726,7 +823,9 @@ export async function updateProjectInfo(
         delete doc.projects[name];
         tombstones[name] = delAt;
         if (!(await statMatches(path, snap))) continue;
-        await writeProjectsFileUnlocked(path, doc, preservedRawLines, snap, tombstones, tombstoneOpIds, input.keepOpIds);
+        if ((await writeProjectsFileUnlocked(path, doc, preservedRawLines, snap, tombstones, tombstoneOpIds, input.keepOpIds, input.checkBeforeDelete)) === null) {
+          return { doc, changed: false, notEmpty: true };
+        }
         return { doc, changed: true };
       }
       const next: ProjectInfoEntry = existing ? { ...existing } : {};
@@ -757,11 +856,26 @@ export async function updateProjectInfo(
           refsCleared = true;
         }
       }
+      // (`icon`: none leaves it, "" or null clears it, a value sets it)
+      let iconCleared = false;
+      let iconSet = false;
+      if (input.icon !== undefined) {
+        const ic = input.icon === null ? undefined : normalizeProjectIcon(input.icon, true);
+        if (ic !== undefined) {
+          next.icon = ic;
+          iconSet = true;
+        } else {
+          delete next.icon;
+          delete next.iconAt;
+          iconCleared = true;
+        }
+      }
       // Explicit clear on a locally empty field must still persist `noteClearedAt` / `refsClearedAt`
       // unless an equal or newer clear watermark is already recorded.
       const needsNoteClearWrite = noteCleared && (existing === undefined || existing.note !== undefined || existing.noteClearedAt === undefined || existing.noteClearedAt < input.now);
       const needsRefsClearWrite = refsCleared && (existing === undefined || existing.refs !== undefined || existing.refsClearedAt === undefined || existing.refsClearedAt < input.now);
-      if (existing !== undefined && sameEntry(existing, next) && !needsNoteClearWrite && !needsRefsClearWrite) {
+      const needsIconClearWrite = iconCleared && (existing === undefined || existing.icon !== undefined || existing.iconClearedAt === undefined || existing.iconClearedAt < input.now);
+      if (existing !== undefined && sameEntry(existing, next) && !needsNoteClearWrite && !needsRefsClearWrite && !needsIconClearWrite) {
         return { doc, changed: false };
       }
       // Ensure writeAt strictly exceeds all existing timestamps on this entry and any prior deletion watermark.
@@ -797,6 +911,8 @@ export async function updateProjectInfo(
         next.refs = sortRefsByAt(newRefAts);
       }
       if (refsCleared) next.refsClearedAt = Math.max(next.refsClearedAt ?? -Infinity, writeAt);
+      if (iconSet) next.iconAt = writeAt;
+      if (iconCleared) next.iconClearedAt = Math.max(next.iconClearedAt ?? -Infinity, writeAt);
       next.updatedAt = writeAt;
       const carriedOps = mergeOpIds([existing?.appliedOpIds, tombstoneOpIds[name]], input.keepOpIds);
       if (carriedOps !== undefined) next.appliedOpIds = carriedOps;
@@ -1008,6 +1124,7 @@ export async function renameProjectInfo(
             moved.refs = sortRefsByAt(refAts);
             moved.refsAt = nextAt;
           }
+          if (moved.icon !== undefined && moved.icon !== "") moved.iconAt = nextAt;
           if (nextOps !== undefined) moved.appliedOpIds = nextOps;
           else delete moved.appliedOpIds;
           doc.projects[to] = moved;
@@ -1027,10 +1144,18 @@ export async function renameProjectInfo(
             merged.refs = sortRefsByAt(refAts);
             merged.refsAt = nextAt;
           }
+          // (the folder merged into keeps its own icon, else takes the other's)
+          const icon = dst.icon !== undefined && dst.icon !== "" ? dst.icon : src.icon !== undefined && src.icon !== "" ? src.icon : undefined;
+          if (icon !== undefined) {
+            merged.icon = icon;
+            merged.iconAt = nextAt;
+          }
           const nc = Math.max(dst.noteClearedAt ?? -Infinity, src.noteClearedAt ?? -Infinity);
           if (Number.isFinite(nc)) merged.noteClearedAt = nc;
           const rc = Math.max(dst.refsClearedAt ?? -Infinity, src.refsClearedAt ?? -Infinity);
           if (Number.isFinite(rc)) merged.refsClearedAt = rc;
+          const icc = Math.max(dst.iconClearedAt ?? -Infinity, src.iconClearedAt ?? -Infinity);
+          if (Number.isFinite(icc)) merged.iconClearedAt = icc;
           if (nextOps !== undefined) merged.appliedOpIds = nextOps;
           doc.projects[to] = merged;
         }

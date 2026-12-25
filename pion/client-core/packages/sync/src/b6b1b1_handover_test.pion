@@ -404,6 +404,7 @@ test "b6b1b1 lock-handover [1]-[8]: explicit lock.handOver carries unbound, web,
   ho_must(w7.a.moved_root().is_none(), "not moved while r2 log missing")
   w7.b.bring_log(w7.bob.log)
   ho_must(lw_ok(Some(hf_call_done(w7.rt, w7.core, 2, "lock.handOver", "{\"workspace\":\"" + LW_WS + "\"}"))), "moved once B keeps r2 log")
+  ho_reset()
 }
 
 test "b6b1b1 lock-handover [9]-[12]: forbidden for admin/otherKey/unpinned, unknown_call before HO_LEGACY_FROM, and web-only member first app PAKE" {
@@ -462,6 +463,7 @@ test "b6b1b1 lock-handover [9]-[12]: forbidden for admin/otherKey/unpinned, unkn
     }
     None => panic("no eff")
   }
+  ho_reset()
 }
 
 test "b6b1b1 lock-handover [13]: two owners hand over concurrently on split stations, converge on meet, and enforce lock_root_only" {
@@ -520,6 +522,7 @@ test "b6b1b1 lock-handover [13]: two owners hand over concurrently on split stat
       ho_must(w.core.personal_pinned().length() == own_len && w.host.asked.length() == 0, "nothing signed or asked on root_only refusal")
     }
   }
+  ho_reset()
 }
 
 test "b6b1b1 lock-handover [15]-[24]: own-build gate, 14-day second-owner hold vs lowered first owner" {
@@ -548,6 +551,7 @@ test "b6b1b1 lock-handover [15]-[24]: own-build gate, 14-day second-owner hold v
   hc_read(w_low.rt, w_low.core)
   hc_read(w_low.rt, w_low.core)
   ho_must(w_low.a.moved_root() == Some(w_low.g_me), "second owner moved immediately when s0 lowered")
+  ho_reset()
 }
 
 test "b6b1b1 lock-handover [25]-[35]: station gates, upgrade.lines overview states, moved disable/open, confirmSigner, carried removal" {
@@ -708,6 +712,7 @@ test "b6b1b1 lock-handover [25]-[35]: station gates, upgrade.lines overview stat
     Some(ef) => ho_must(!ef.state.devices.contains(cph_id), "carried app out in force")
     None => panic("no eff")
   }
+  ho_reset()
 }
 
 test "b6b1b1 lock-handover [36]-[42]: carried unbound piggyback bind and no-log 1-ask begin + bind across removeDevice, removeMember, web & app PAKE" {
@@ -853,4 +858,5 @@ test "b6b1b1 lock-handover [36]-[42]: carried unbound piggyback bind and no-log 
     Some(ef) => ho_must(ef.state.persons.get("u-alice") == w42.core.personal_root() && !ef.state.devices.contains(w42.web_me), "bound and carried web page out")
     None => panic("no eff")
   }
+  ho_reset()
 }

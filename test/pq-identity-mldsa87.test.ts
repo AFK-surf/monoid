@@ -21,8 +21,7 @@ import { entryHash, fold, sigValid, signedBytes as lockSignedBytes, validKeyId }
 import { STILLFAIL } from "../station/src/cloud/provider.ts";
 import { verifyMember } from "../station/src/mesh/credential.ts";
 import { sigOver, sigShapeOk, signedBytes as vaultSignedBytes, signedOk } from "../station/src/secret-run/seal.ts";
-import { checkLock } from "../client/core-ts/src/vault/lock-check.ts";
-import { TAG, signedOk as coreSignedOk } from "../client/core-ts/src/vault/crypto.ts";
+import { TAG } from "../station/src/vault/crypto.ts";
 // @ts-expect-error -- untyped Pion Wasm rules wrapper
 import * as pionRules from "../pion/rules/js/rules-wasm.mjs";
 
@@ -124,11 +123,7 @@ describe("PQ Identity: ML-DSA-87 Credentials, Lock Chains, and Vault Records", (
     const st = fold([entry], 1000);
     assert.equal(st.devices.get(devId)?.sign_key, NODE_KEY_ID);
 
-    // 2. Client core-ts checkLock (@noble/post-quantum verifying Node OpenSSL 3.5 signature!)
-    const checked = checkLock([entry as any], 1000);
-    assert.equal(checked.devices.get(devId)?.sign_key, NODE_KEY_ID);
-
-    // 3. Vault BoxCert signed with ML-DSA-87 verified by Node, Core-TS, and Pion Wasm rules
+    // 2. Vault BoxCert signed with ML-DSA-87 verified by Node and Pion Wasm rules
     const certBody = {
       v: 1 as const,
       ws: "ws_pq",
@@ -141,7 +136,6 @@ describe("PQ Identity: ML-DSA-87 Credentials, Lock Chains, and Vault Records", (
 
     assert.equal(sigShapeOk(cert.sig), true);
     assert.equal(signedOk(cert, TAG.box), true);
-    assert.equal(coreSignedOk(cert, TAG.box), true);
 
     const lockView = {
       ws: st.ws,

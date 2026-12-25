@@ -1,3 +1,4 @@
+import "station_sys"
 import "host_http"
 import "host_runtime"
 import "js_json"
@@ -86,7 +87,8 @@ test "handover publication: a bridge keeps both success and failure after a live
   }
 }
 
-test "handover publication: Claude leaves a running turn and its partial result for the next station" {
+test "handover publication: Claude leaves a running turn and its partial result for the next station" (w : World) {
+  station_sys::set_world(w)
   let input = publication_input("closed")
   let slot = osr_make_warm(input.key, input.turn)
   let step = publication_step()
@@ -100,7 +102,8 @@ test "handover publication: Claude leaves a running turn and its partial result 
     host_runtime::cancel(slot.stop)
     Err("agent stopped")
   }
-  let agent = WarmAgent::{
+  let agent = WarmAgent::{ idle: None,
+    bg: None,
     turn: fn(t : WarmTurn, _ : Array[TurnFailKind]) -> Result[Unit, String] {
       publication_stream(t.input, AgentIo::{ ..io, read: read })
     },
@@ -114,7 +117,7 @@ test "handover publication: Claude leaves a running turn and its partial result 
     fn(_ : host_runtime::Mailbox[String]) -> Unit {}, fn() -> Unit {}, fn() -> Bool { true },
   )
   debug_assert(kept && !exited, "leave the runner alive")
-  debug_assert(offsets == [step.to_bytes().length().to_int64()], "only whole output lines acknowledged")
+  debug_assert(offsets == [step.to_bytes().length().to_int64()], "ack all whole output lines in the chunk and leave the partial result")
   let dir = scratch("handover-live-publication")
   let owner = wt_test_owner(dir)
   let db = hr_open_db(dir)

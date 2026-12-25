@@ -12,6 +12,7 @@ import "builders_requested"
 import "readops_core"
 import "sql_db"
 import "station_store"
+import "host_shim"
 
 test "parity(chat-history-cards-bounded): thread_lines card pending/no-longer-pending labels and observer bounded query across 80 intervening edits" {
   let db = history_db()
@@ -54,9 +55,9 @@ test "parity(chat-history-cards-bounded): thread_lines card pending/no-longer-pe
     Err(e) => panic("thread_lines earlier: " + e.message)
   }
   db.set_query_observer(None)
-  debug_assert(full.contains("first") && full.contains("Answer card: no longer pending (First)"), "first card: " + full)
-  debug_assert(full.contains("second") && full.contains("Answer card: pending (Second)"), "second card: " + full)
-  debug_assert(earlier.contains("first") && earlier.contains("Answer card: no longer pending (First)"), "earlier card: " + earlier)
+  debug_assert(full.contains("first") && full.contains("[Answer card: no longer pending; {\"type\":\"options\",\"options\":[{\"label\":\"First\"}]}]"), "first card: " + full)
+  debug_assert(full.contains("second") && full.contains("[Answer card: pending; {\"type\":\"options\",\"options\":[{\"label\":\"Second\"}]}]"), "second card: " + full)
+  debug_assert(earlier.contains("first") && earlier.contains("[Answer card: no longer pending; {\"type\":\"options\",\"options\":[{\"label\":\"First\"}]}]"), "earlier card: " + earlier)
   debug_assert(!earlier.contains("second") && !earlier.contains("Second"), "earlier excludes second")
   debug_assert(max_entry_rows <= 2, "must read <=2 entries between messages, got " + max_entry_rows.to_string())
   db.close()
@@ -84,14 +85,15 @@ test "parity(chat-history-pending-card): every system card still waiting is pend
     Ok(s) => s
     Err(e) => panic(e.message)
   }
-  debug_assert(page.contains("first secret\nAnswer card: pending\n"), "first vault card waits: " + page)
-  debug_assert(page.contains("second secret\nAnswer card: pending\n"), "second vault card waits: " + page)
-  debug_assert(page.contains("decided secret\nAnswer card: no longer pending"), "decided vault card: " + page)
-  debug_assert(page.contains("answered question\nAnswer card: no longer pending"), "answered question: " + page)
+  debug_assert(page.contains("first secret\n[Answer card: pending; {\"request\":\"first\"}]\n"), "first vault card waits: " + page)
+  debug_assert(page.contains("second secret\n[Answer card: pending; {\"request\":\"second\"}]\n"), "second vault card waits: " + page)
+  debug_assert(page.contains("decided secret\n[Answer card: no longer pending"), "decided vault card: " + page)
+  debug_assert(page.contains("answered question\n[Answer card: no longer pending"), "answered question: " + page)
   db.close()
 }
 
-test "parity(chat-history-pending-card): cardless page skips pending lookup, two-conn snapshot isolation, and unprepared legacy_edit_meta scanned==0" {
+test "parity(chat-history-pending-card): cardless page skips pending lookup, two-conn snapshot isolation, and unprepared legacy_edit_meta scanned==0" (w : World) {
+  host_shim::set_world(w)
   // 1. Cardless page does not call pending_card_number (zero card_posts / closed_cards queries).
   let db = history_db()
   let card = "{\"type\":\"options\",\"options\":[{\"label\":\"Pick\"}]}"
@@ -191,7 +193,8 @@ test "parity(chat-history-pending-card): cardless page skips pending lookup, two
   ltb_rm_dir(dir)
 }
 
-test "parity(chat-history-reader): before=unknown refusal and two-connection boundary-page snapshot isolation" {
+test "parity(chat-history-reader): before=unknown refusal and two-connection boundary-page snapshot isolation" (w : World) {
+  host_shim::set_world(w)
   let dir = ltb_tmp_dir("history-reader-snap")
   let path = dir + "/stillfail.db"
   let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -242,7 +245,8 @@ test "parity(chat-history-reader): before=unknown refusal and two-connection bou
   ltb_rm_dir(dir)
 }
 
-test "parity(chat-row-scope-read): observer-bounded marks/shares/openers, openJobs 300-chat scope, archived zero-existence oracle, foreign/handed Slack origin, and 200-msg said_other_known=0" {
+test "parity(chat-row-scope-read): observer-bounded marks/shares/openers, openJobs 300-chat scope, archived zero-existence oracle, foreign/handed Slack origin, and 200-msg said_other_known=0" (w : World) {
+  host_shim::set_world(w)
   let db = conv_db()
   mk_sess(db, "k", "chat", 10L, sc="all")
   mk_sess(db, "old", "chat", 5L, sc="all")
@@ -446,7 +450,8 @@ test "parity(chat-share-index): recursive OFF/ON replacements, rowid replacement
   db_rb.close()
 }
 
-test "parity(chat-share-index): two-connection WAL single-snapshot read for live, due, and lapsed share queries" {
+test "parity(chat-share-index): two-connection WAL single-snapshot read for live, due, and lapsed share queries" (w : World) {
+  host_shim::set_world(w)
   let idle = station_store::XSHARE_IDLE_MS
   let now = 10_000L + idle
   let mk_json = fn(ws : String, used : Int64) -> String {

@@ -1,0 +1,97 @@
+// A level a model's accounts do not take, and Fast on a runtime with none, are refused wherever a chat's settings are
+// asked for, and nothing of the ask is kept (effort_allowed.pion).
+
+import "base_codec"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+fn ea_station(w : World, tag : String) -> (String, sql_db::Db, TurnOwner) {
+  let dir = fo_temp(tag)
+  let db = ccpp_setup(dir, "{\"profiles\":[" +
+    "{\"id\":\"cc-1\",\"name\":\"cc-1\",\"runtime\":\"claude\",\"home\":\"homes/cc-1\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\",\"claude-haiku-5-5\"]}," +
+    "{\"id\":\"cu-1\",\"name\":\"cu-1\",\"runtime\":\"cursor\",\"home\":\"homes/cu-1\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"auto\"]}]}")
+  let now = clock_now_ms(w)
+  let check = "{\"state\":\"ok\",\"account\":\"sub-1\",\"models\":[\"claude-opus-5-6\",\"claude-haiku-5-5\"],\"modelEfforts\":{\"claude\":{\"claude-opus-5-6\":[\"low\",\"high\"],\"claude-haiku-5-5\":[]}},\"checkedAt\":" + now.to_string() + "}"
+  fo_set_status(db, "cc-1", check, ccpp_quota_ok(now, 0, 0))
+  fo_set_status(db, "cu-1", ccpp_check_ok(now, "[\"auto\"]", "sub-2"), ccpp_quota_ok(now, 0, 0))
+  (dir, db, wt_test_owner(dir))
+}
+
+fn ea_count(db : sql_db::Db) -> Int64 {
+  match db.first("SELECT COUNT(*) AS n FROM sessions", []) { Ok(Some(r)) => int_column(r, "n"); _ => -1L }
+}
+
+test "a new chat with a level its model takes not is refused with those it takes, in the app and by an agent" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner) = ea_station(w, "effort-new")
+  let before = ea_count(db)
+  let open = fn(effort : String) -> host_http::Reply {
+    open_local(w, db, owner, "{\"runtime\":\"claude\",\"model\":\"claude-opus-5-6\",\"effort\":\"" + effort + "\"}", "lin@example.com", Some("ws1"))
+  }
+  let bad = open("max")
+  ds_must(bad.status == 400 && bad.body.contains("effort must be one of low, high"), "POST /sessions: " + bad.status.to_string() + " " + bad.body)
+  match create_chat(w, db, dir, "parent", ccpp_args("bad", [("model", base_codec::json_str("claude-opus-5-6")), ("effort", base_codec::json_str("max"))]), owner=Some(owner)) {
+    Ok(s) => panic("chat_create took max: " + s)
+    Err(e) => ds_must(e.message.contains("effort must be one of low, high"), "chat_create: " + e.message)
+  }
+  ds_must(ea_count(db) == before, "no chat was made")
+  ds_must(open("high").status == 200, "one it takes is made")
+  match create_chat(w, db, dir, "parent", ccpp_args("good", [("model", base_codec::json_str("claude-opus-5-6")), ("effort", base_codec::json_str("low"))]), owner=Some(owner)) {
+    Ok(_) => ()
+    Err(e) => panic("chat_create low: " + e.message)
+  }
+  ds_must(ea_count(db) == before + 2L, "both were made")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "a chat's settings: a level or Fast its model takes not is refused in words, and another model leaves the level behind" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner) = ea_station(w, "effort-change")
+  let now = clock_now_ms(w)
+  let _ = db.run("UPDATE sessions SET profile='cc-1', effort='high' WHERE key='parent'", [])
+  let _ = db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,created_at,last_active_at,created_by,ws) VALUES('cur','ember','cur','cursor','cu-1','auto',?1,'tok2',100,100,'lin@example.com','ws1')", [base_codec::json_str(dir)])
+  let ask = fn(key : String, change : String) -> (String, String) {
+    let refusals : Array[OpenLocalErr] = []
+    match configure_settings_db(Some(w), db, owner, key, pk_json(change), now, refusals~) {
+      Ok(_) => ("", "")
+      Err(e) => (e.message, if refusals.length() > 0 { open_err_reply(parity_words().in_lang("zh"), refusals[0]).body } else { "" })
+    }
+  }
+  let kept = fn(key : String) -> (String, String) {
+    match db.first("SELECT model, effort FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+      Ok(Some(r)) => (text_column(r, "model"), text_column(r, "effort"))
+      _ => panic("no " + key)
+    }
+  }
+  let (said, shown) = ask("parent", "{\"effort\":\"max\"}")
+  ds_must(said.contains("Claude Code effort levels: low, high"), "an agent is told: " + said)
+  ds_must(shown.contains("low、high"), "a person is told in their language: " + shown)
+  ds_must(kept("parent") == ("claude-opus-5-6", "high"), "the chat runs as it did")
+  let (fast, _) = ask("cur", "{\"fast\":true}")
+  ds_must(fast.contains("Fast is only for Codex and Claude Code"), "Fast on Cursor: " + fast)
+  ds_must(ask("parent", "{\"effort\":\"low\"}").0 == "" && kept("parent").1 == "low", "one it takes is set")
+  // (Haiku takes none: what was said of Opus is not carried to it)
+  ds_must(ask("parent", "{\"model\":\"claude-haiku-5-5\"}").0 == "", "another model")
+  ds_must(kept("parent") == ("claude-haiku-5-5", ""), "with no level of the one before: " + kept("parent").1)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "Fast asked of a new chat is kept only where its runtime has it" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, _) = ea_station(w, "effort-fast")
+  for of in [("claude", 1L), ("codex", 1L), ("cursor", 0L), ("agy", 0L)] {
+    let (runtime, kept) = of
+    let opts = match parse_open_local_options(runtime, pk_json("{\"runtime\":\"" + runtime + "\",\"fast\":true}"), fn(_ : String) -> Option[base_codec::Json] { None }) { Ok(o) => o; Err(e) => panic(e.key) }
+    debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'ember',?1,?2,'p',?3,?1,1,1,'ws1')", [base_codec::json_str("f-" + runtime), base_codec::json_str(runtime), base_codec::json_str(dir)]).is_ok(), "a chat")
+    match apply_open_local_options(db, "f-" + runtime, runtime, "lin@example.com", "sub-lin", opts) { Ok(_) => (); Err(e) => panic(e.message) }
+    match db.first("SELECT fast FROM sessions WHERE key=?1", [base_codec::json_str("f-" + runtime)]) {
+      Ok(Some(r)) => debug_assert(if kept == 1L { int_column(r, "fast") == 1L } else { matches_null(sql_db::row_val(r, "fast")) }, runtime)
+      _ => panic("no chat")
+    }
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

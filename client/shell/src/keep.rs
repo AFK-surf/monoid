@@ -16,8 +16,12 @@ use iroh::endpoint::presets::Minimal;
 const ALPN: &[u8] = b"stillfail/keep/1";
 /// How long a keeper may take to be on its relay, and the station to reach it there.
 const SETUP: Duration = Duration::from_secs(20);
-/// The longest wait before trying a relay again; a hold that lasted this long starts the waits over.
-const MAX_BACKOFF: Duration = Duration::from_secs(60);
+/// Initial wait before trying a relay again after a failure or short hold.
+const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
+/// The longest wait before trying a relay again (15 minutes).
+const MAX_BACKOFF: Duration = Duration::from_secs(900);
+/// Minimum time an established hold must stay connected before retry backoff resets.
+const HOLD_RESET_MIN: Duration = Duration::from_secs(60);
 /// How long an endpoint of this file's is given to close: iroh's graceful close waits on every connection (up to some
 /// 12 s), which held the next hold (or a probe's answer) that long.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -53,19 +57,29 @@ fn alone_on(endpoint: &Endpoint, relay: &RelayUrl, entries: Vec<RelayUrl>, aux: 
     RelayMode::Custom(RelayMap::from_iter([config]))
 }
 
+/// Computes `(sleep_for, next_backoff)` after a hold attempt.
+/// Only an established connection (`held_for = Some(d)`) lasting at least `HOLD_RESET_MIN` resets `sleep_for` to
+/// `INITIAL_BACKOFF`; the subsequent failure then backs off from `sleep_for * 2` (`1s, 2s, 4s, ...`).
+fn backoff_step(current: Duration, held_for: Option<Duration>) -> (Duration, Duration) {
+    let sleep_for = match held_for {
+        Some(held) if held >= HOLD_RESET_MIN => INITIAL_BACKOFF,
+        _ => current,
+    };
+    let next = sleep_for.saturating_mul(2).min(MAX_BACKOFF);
+    (sleep_for, next)
+}
+
 /// Holds the station on one relay for good, starting over (with backoff) whenever the hold breaks.
 pub async fn keep(endpoint: Endpoint, relay: RelayUrl, entries: Entries, token: Token) {
-    let mut backoff = Duration::from_secs(1);
+    let mut backoff = INITIAL_BACKOFF;
     loop {
-        let started = Instant::now();
-        if let Err(error) = hold(&endpoint, &relay, entries(&relay).await, token()).await {
+        let (held_for, outcome) = hold(&endpoint, &relay, entries(&relay).await, token()).await;
+        if let Err(error) = outcome {
             crate::log::info(&format!("mesh: not held on {relay}: {error}"));
         }
-        if started.elapsed() >= MAX_BACKOFF {
-            backoff = Duration::from_secs(1);
-        }
-        tokio::time::sleep(backoff).await;
-        backoff = (backoff * 2).min(MAX_BACKOFF);
+        let (sleep_for, next) = backoff_step(backoff, held_for);
+        tokio::time::sleep(sleep_for).await;
+        backoff = next;
     }
 }
 
@@ -81,9 +95,10 @@ async fn close_endpoint_bounded(endpoint: Endpoint, limit: Duration) {
 }
 
 /// One hold: a keeper on the relay, the station connected to it through the relay, until that connection ends.
-async fn hold(endpoint: &Endpoint, relay: &RelayUrl, entries: Vec<RelayUrl>, token: Option<String>) -> Result<(), String> {
+/// Returns the elapsed duration spent after the connection was established (`None` if setup/connect failed).
+async fn hold(endpoint: &Endpoint, relay: &RelayUrl, entries: Vec<RelayUrl>, token: Option<String>) -> (Option<Duration>, Result<(), String>) {
     let key = SecretKey::generate();
-    let keeper = tokio::time::timeout(
+    let keeper = match tokio::time::timeout(
         SETUP,
         mesh_transport::pq_endpoint_builder()
             .secret_key(key.clone())
@@ -95,8 +110,12 @@ async fn hold(endpoint: &Endpoint, relay: &RelayUrl, entries: Vec<RelayUrl>, tok
             .bind(),
     )
     .await
-    .map_err(|_| format!("keeper bind timed out after {SETUP:?}"))?
-    .map_err(|e| format!("keeper: {e}"))?;
+    {
+        Ok(Ok(keeper)) => keeper,
+        Ok(Err(e)) => return (None, Err(format!("keeper: {e}"))),
+        Err(_) => return (None, Err(format!("keeper bind timed out after {SETUP:?}"))),
+    };
+    let mut held_at = None;
     let held = async {
         tokio::time::timeout(SETUP, keeper.online()).await.map_err(|_| format!("keeper not on the relay after {SETUP:?}"))?;
         let addr = EndpointAddr::new(keeper.id()).with_relay_url(relay.clone());
@@ -119,12 +138,14 @@ async fn hold(endpoint: &Endpoint, relay: &RelayUrl, entries: Vec<RelayUrl>, tok
             .await
             .map_err(|_| format!("no connection through the relay after {SETUP:?}"))??;
         crate::log::info(&format!("mesh: held on {relay}"));
+        held_at = Some(Instant::now());
         let reason = conn.closed().await;
         Err::<(), _>(format!("connection through the relay ended: {reason}"))
     }
     .await;
+    let held_for = held_at.map(|at| at.elapsed());
     close_endpoint_bounded(keeper, CLOSE_TIMEOUT).await;
-    held
+    (held_for, held)
 }
 
 /// What a probe of the station's endpoint through one relay found (`probe`).
@@ -268,5 +289,33 @@ mod tests {
         c2.close(0u32.into(), b"done");
         station.close().await;
         keeper.close().await;
+    }
+
+    #[test]
+    fn backoff_ramps_to_900s_and_only_resets_after_60s_established_hold() {
+        let mut backoff = INITIAL_BACKOFF;
+        let expected_sleeps = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 900, 900];
+        for secs in expected_sleeps {
+            let (sleep_for, next) = backoff_step(backoff, None);
+            assert_eq!(sleep_for, Duration::from_secs(secs));
+            backoff = next;
+        }
+        // Setup/connect failure never resets backoff even after repeated failures.
+        assert_eq!(backoff_step(Duration::from_secs(128), None), (Duration::from_secs(128), Duration::from_secs(256)));
+        assert_eq!(backoff_step(MAX_BACKOFF, None), (MAX_BACKOFF, MAX_BACKOFF));
+        // Established hold shorter than HOLD_RESET_MIN keeps backing off.
+        assert_eq!(
+            backoff_step(Duration::from_secs(128), Some(Duration::from_secs(59))),
+            (Duration::from_secs(128), Duration::from_secs(256))
+        );
+        assert_eq!(backoff_step(MAX_BACKOFF, Some(Duration::from_secs(59))), (MAX_BACKOFF, MAX_BACKOFF));
+        // Established hold >= HOLD_RESET_MIN sleeps 1s once, then the next failure sleeps 2s (never 1s twice).
+        let (sleep_for, next) = backoff_step(MAX_BACKOFF, Some(HOLD_RESET_MIN));
+        assert_eq!((sleep_for, next), (INITIAL_BACKOFF, Duration::from_secs(2)));
+        assert_eq!(backoff_step(next, None), (Duration::from_secs(2), Duration::from_secs(4)));
+        assert_eq!(
+            backoff_step(Duration::from_secs(128), Some(Duration::from_secs(180))),
+            (INITIAL_BACKOFF, Duration::from_secs(2))
+        );
     }
 }

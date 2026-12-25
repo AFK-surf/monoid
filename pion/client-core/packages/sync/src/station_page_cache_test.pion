@@ -1,0 +1,176 @@
+// A station's page made again as its link, machine or way moves (`cc_topics_station.pion`, `overview_full_shown.pion`):
+// its decorated overview put through the page's shape and its profiles summed up once for what it was decorated as,
+// what it says byte for byte what a page made whole says, through every change of what it is made of and for.
+
+import "base_codec"
+import "present"
+import "protocol"
+
+/// Maple's overview with an account lent by Elm (`st2`: its state on the page is of Elm's link and name) and
+/// `running` agents at work.
+fn spc_overview(running : Int, extra : String = "") -> String {
+  let checked = (MM_MINUTE - 263000L).to_string()
+  let lent = "{\"id\":\"lent\",\"name\":\"Lent\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]," +
+  "\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"home\":\"/h/lent\",\"homeExists\":true,\"env\":[],\"usedBy\":[],\"loginCommand\":\"claude\"," +
+  "\"check\":{\"state\":\"ok\",\"detail\":\"\",\"checkedAt\":" + checked + "},\"share\":{\"id\":\"sh1\",\"role\":\"user\",\"host\":\"st2\",\"reachable\":true},\"serves\":true}"
+  mm_overview(extra)
+  .replace("\"running\":0", "\"running\":" + running.to_string())
+  .replace("\"profiles\":[", "\"profiles\":[" + lent + ",")
+}
+
+fn spc_page_topic() -> String {
+  "{\"topic\":\"station\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st1") + "\"}"
+}
+
+/// The workspace's stations, Elm named `elm`.
+fn spc_stations(core : ClientCore, elm : String) -> Unit {
+  let raw = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"" + elm + "\"},{\"id\":\"st3\",\"name\":\"Oak\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw), base_codec::json_int64(1000L)])
+}
+
+fn spc_link(core : ClientCore, sid : String, state : String) -> Unit {
+  core.station_links.set(ch_st(sid), StationLinkSeen::{
+    state,
+    last: None,
+    cause: None,
+    message: None,
+    old: None,
+    retrying: false,
+    told: true,
+    misses: 0,
+    retry_at: None,
+    down_at: None,
+    let_go: false,
+    net_only: false,
+    late: 0,
+    opening: false,
+  })
+}
+
+/// The page's own fields walked again with its overview as decorated, the item whole as the page's shape walks it: what
+/// the page said, byte for byte (its overview put through its field's shape apart and back in its place).
+fn spc_whole(core : ClientCore, page : base_codec::Json, what : String) -> Unit {
+  let st = ch_st("st1")
+  let shown = match core.overview_cache.full_shown.get(st) {
+    Some(e) => e.shown
+    None => return
+  }
+  let item = present::cj_with(present::cj_without(page, "overview"), "overview", shown)
+  let whole = match present::conform_ty(present::SchTy::Opt(present::SchTy::Named("StationView")), item) {
+    Some(v) => v
+    None => base_codec::Json::Null
+  }
+  ch_must(base_codec::json_stringify(whole) == base_codec::json_stringify(page), what + ": the page as walked whole: " + base_codec::json_stringify(page))
+}
+
+/// The station's page as the core makes it, not read back from what it sends.
+fn spc_page(core : ClientCore) -> base_codec::Json {
+  let t = protocol::Topic::{ name: "station", params: [("scope", base_codec::json_str(CH_WS)), ("station", base_codec::json_str(ch_st("st1")))] }
+  match core.evaluate_station_topic(1L, t) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("no station page")
+  }
+}
+
+fn spc_step(kept : ClientCore, made : ClientCore, what : String) -> String {
+  fs_same(kept, made, what)
+  let page = ch_topic(kept, 1, spc_page_topic())
+  spc_whole(kept, page, what)
+  base_codec::json_stringify(page)
+}
+
+test "station page cache: a page and its parts say what each made whole would, through every change" {
+  let now = [MM_MINUTE + 1000L]
+  let kept = mm_core(now)
+  let made = mm_core(now)
+  let both = fn(f : (ClientCore) -> Unit) { f(kept); f(made) }
+  both(fn(c) { ch_overview(c, "st1", spc_overview(1)) })
+  let first = spc_step(kept, made, "first")
+  ch_must(first.contains("\"lent\""), "the lent account on the page: " + first)
+  // (its link moving, the overview as it was)
+  both(fn(c) { spc_link(c, "st1", "connecting") })
+  let reconnecting = spc_step(kept, made, "Maple reconnecting")
+  ch_must(reconnecting != first, "the page says it reconnects")
+  both(fn(c) { spc_link(c, "st1", "online") })
+  ch_must(spc_step(kept, made, "Maple back") == first, "as it was")
+  // (the lending station down, renamed, back: the lent account's state on the page moves with it)
+  both(fn(c) { spc_link(c, "st2", "offline") })
+  let away = spc_step(kept, made, "Elm offline")
+  ch_must(away != first && away.contains("Elm"), "the lent account away, named by Elm: " + away)
+  both(fn(c) { spc_stations(c, "Elm Tree") })
+  let renamed = spc_step(kept, made, "Elm renamed")
+  ch_must(renamed.contains("Elm Tree"), "named by its new name: " + renamed)
+  both(fn(c) { spc_link(c, "st2", "online") })
+  let _ = spc_step(kept, made, "Elm back")
+  // (another language, offset, product; the next minute)
+  both(fn(c) { c.lang = "en" })
+  let _ = spc_step(kept, made, "another language")
+  both(fn(c) { c.set_utc_offset(480) })
+  let _ = spc_step(kept, made, "another offset")
+  now[0] = MM_MINUTE + 61000L
+  let _ = spc_step(kept, made, "the next minute")
+  // (its overview moving: its counts, one account, an account added, gone, the accounts in another order)
+  both(fn(c) { ch_overview(c, "st1", spc_overview(3)) })
+  let running = spc_step(kept, made, "counts")
+  ch_must(running.contains("3"), "three at work: " + running)
+  both(fn(c) { ch_overview(c, "st1", spc_overview(3).replace("\"usedPercent\":20", "\"usedPercent\":70")) })
+  let _ = spc_step(kept, made, "one account's quota")
+  let more = "{\"id\":\"more\",\"name\":\"More\",\"runtime\":\"codex\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6.2-sol\"],\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"home\":\"/h/more\",\"homeExists\":true,\"env\":[],\"usedBy\":[],\"loginCommand\":\"codex\"}"
+  both(fn(c) { ch_overview(c, "st1", spc_overview(3).replace("\"profiles\":[", "\"profiles\":[" + more + ",")) })
+  let added = spc_step(kept, made, "an account added")
+  ch_must(added.contains("\"more\""), "the added account: " + added)
+  both(fn(c) { ch_overview(c, "st1", mm_overview("").replace("\"profiles\":[", "\"profiles\":[" + more + ",")) })
+  ch_must(!spc_step(kept, made, "the lent account gone").contains("\"lent\""), "the lent account gone")
+  both(fn(c) { ch_overview(c, "st1", spc_overview(3).replace("\"profiles\":[", "\"profiles\":[" + more + ",").replace(",\"profiles\":[", ",\"autoChats\":{\"enabled\":true},\"profiles\":[")) })
+  let _ = spc_step(kept, made, "another field before the accounts")
+  // (one this core cannot read: none of it said; readable again; let go of)
+  both(fn(c) { ch_overview(c, "st1", "{\"profiles\":7,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0}}") })
+  let unreadable = spc_step(kept, made, "unreadable")
+  ch_must(!unreadable.contains("\"overview\""), "no overview said: " + unreadable)
+  both(fn(c) { ch_overview(c, "st1", spc_overview(2)) })
+  let _ = spc_step(kept, made, "readable again")
+  both(fn(c) { c.invalidate_overview_cache(ch_st("st1")) })
+  let _ = spc_step(kept, made, "its overview let go of")
+  // (let go of for room: more stations' overviews decorated than are kept)
+  let raw = match base_codec::json_parse(mm_overview("")) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("parsed") }
+  for i in 0..<(FULL_SHOWN_MOST + 3) {
+    let _ = kept.full_overview_shown(ch_st("s" + i.to_string()), raw, kept.station_clock())
+  }
+  ch_must(!kept.overview_cache.full_shown.contains(ch_st("st1")), "Maple's let go of for room")
+  let _ = spc_step(kept, made, "after being let go of for room")
+}
+
+test "station page cache: a page made again of the same overview walks and sums up none of it again" {
+  let now = [MM_MINUTE + 1000L]
+  let core = mm_core(now)
+  ch_overview(core, "st1", spc_overview(1))
+  let st = ch_st("st1")
+  let first = spc_page(core)
+  let held = match core.overview_cache.full_shown.get(st) { Some(e) => e; None => panic("kept") }
+  let shaped = match held.station_overview { Some(Some(o)) => o; _ => panic("its page's overview kept") }
+  let summed = match held.summary { Some((_, s)) => s; None => panic("its summary kept") }
+  // (its link moving and back, the same minute: the same overview and summary, not walked again)
+  spc_link(core, "st1", "connecting")
+  let again = spc_page(core)
+  ch_must(base_codec::json_stringify(again) != base_codec::json_stringify(first), "the page moved")
+  ch_must(physical_equal(present::cj_at(again, "overview"), shaped), "its overview taken as kept")
+  match held.summary {
+    Some((_, s)) => ch_must(physical_equal(s.0, summed.0) && physical_equal(s.1, summed.1), "its summary taken as kept")
+    None => panic("its summary let go of")
+  }
+  // (another station's link moving: summed up again, its overview still as kept)
+  spc_link(core, "st2", "offline")
+  let _ = spc_page(core)
+  match held.summary {
+    Some((_, s)) => ch_must(!physical_equal(s.0, summed.0), "summed up again as Elm went down")
+    None => panic("its summary let go of")
+  }
+  ch_must(match held.station_overview { Some(Some(o)) => physical_equal(o, shaped); _ => false }, "its page's overview still as kept")
+}
+
+test "station page cache: the page's shape refuses an overview that does not fit it, and none is none" {
+  // (a profile the page's shape refuses, though the overview's takes it: the page none, as the item walked whole)
+  let shown = base_codec::json_obj([("profiles", base_codec::json_arr([base_codec::json_int(7)]))])
+  ch_must(present::station_overview_shaped(shown) is None, "refused")
+  ch_must(match present::station_overview_shaped(base_codec::Json::Null) { Some(base_codec::Json::Null) => true; _ => false }, "none is none")
+}

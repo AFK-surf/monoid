@@ -9,6 +9,11 @@ import "station_sys"
 
 // Keep this version with station/assets/screens/scrcpy-server.
 let ANDROID_SCRCPY_VERSION : String = "5.0.1"
+// What of a view's opening a person may be told, besides a program's or adb's own words (Node's the same).
+let ANDROID_LATE : String = "the view did not open in time"
+let ANDROID_LEFT : String = "the device left adb as the view opened"
+// How long a device's leaving adb is waited for once a step of its view's opening broke.
+let ANDROID_TOLD_MS : Int = 100
 let ANDROID_ROTATE : String = "case \"$(wm user-rotation)\" in \"lock 1\") n=2;; \"lock 2\") n=3;; \"lock 3\") n=0;; *) n=1;; esac; wm user-rotation lock $n"
 
 pub fn android_screen_id(raw : String) -> Option[String] {
@@ -19,12 +24,6 @@ pub fn android_screen_id(raw : String) -> Option[String] {
     if c <= 32 || c == 127 || c == 47 || c == 92 || c == 63 || c == 35 { return None }
   }
   Some(id)
-}
-
-fn AndroidScreens::find(self : AndroidScreens, id : String) -> Option[AndroidScreen] {
-  self.asked()
-  for screen in self.shown() { if screen.id == id { return Some(screen) } }
-  None
 }
 
 fn android_video_args(options : DesktopVideoOptions) -> Array[String] {
@@ -65,12 +64,32 @@ fn AndroidScreen::size_changed(self : AndroidScreen, views : ScreenViews, width 
   if changed { views.changed() }
 }
 
-fn android_frames(w : World, video : SocketStream, control : SocketStream, device : AndroidScreen, views : ScreenViews, child : proc::Child, use : (ScreenCapture) -> Result[Unit,String]) -> Result[Unit,String] {
+fn android_frames(w : World, video : SocketStream, control : SocketStream, device : AndroidScreen, views : ScreenViews, child : proc::Child, trace : AndroidTrace, open_by : Int64, use : (ScreenCapture) -> Result[Unit,String]) -> Result[Unit,String] {
+  android_frames_with_drain(w,video,control,device,views,trace,open_by,fn() -> Unit { android_drain(w,child,trace,0,true) },use)
+}
+
+/// Test helper exposing the real `android_frames_with_drain` + `AndroidVideo` path over socketpairs.
+pub fn with_android_socket_capture(w : World, video : SocketStream, control : SocketStream, views : ScreenViews, use : (ScreenCapture) -> Result[Unit,String]) -> Result[Unit,String] {
+  let device = AndroidScreen::{
+    id: "android:test", adb: "", serial: Mutex::new("test"), title: "Android Test", model: "Test",
+    panels: [], size: Mutex::new((0, 0)), since: 0L, stop: video.stop,
+    presence: AtomicInt::new(1), strikes: Mutex::new(android_strikes_new()),
+  }
+  android_frames_with_drain(w,video,control,device,views,AndroidTrace::new(),clock_monotonic_us()+8000000L,fn() -> Unit { () },use)
+}
+
+fn android_frames_with_drain(w : World, video : SocketStream, control : SocketStream, device : AndroidScreen, views : ScreenViews, trace : AndroidTrace, open_by : Int64, drain_child : () -> Unit, use : (ScreenCapture) -> Result[Unit,String]) -> Result[Unit,String] {
   let decoder = AndroidVideo::new()
   let input = AndroidInput::{finger:false}
   let pending : Array[ScreenVideo] = []
   let mut pos = 0
-  let next = fn(first : Bool, force : Bool) -> Result[Option[ScreenVideo],String] {
+  // What ends the capture while neither its client's link nor its device has gone is the capture's own: its program, its
+  // sockets, what scrcpy sent. A view so ended is opened again by its client, never said gone.
+  let fail = fn(reason : String) -> String {
+    if !host_runtime::cancelled(video.stop) && !host_runtime::cancelled(device.stop) { trace.fail(reason) }
+    reason
+  }
+  let pull = fn(first : Bool, force : Bool) -> Result[Option[ScreenVideo],String] {
     if force && !first {
       pending.clear()
       pos = 0
@@ -84,14 +103,14 @@ fn android_frames(w : World, video : SocketStream, control : SocketStream, devic
     }
     pending.clear()
     pos = 0
-    let until = clock_monotonic_us()+8000000L
+    // (the first picture is of the opening: by its deadline too)
+    let until = if first { android_sooner(8000000L,open_by) } else { clock_monotonic_us() }
     while !host_runtime::cancelled(video.stop) && !host_runtime::cancelled(device.stop) {
-      let _ = proc::child_read_stdout_timeout(w,child,4096,0)
-      let _ = proc::child_read_stderr_timeout(w,child,4096,0)
-      control.wait_input(w,0)?
+      drain_child()
+      if first { control.wait_input(w,0)? } else { control.try_read_nb(w)? }
       control.received = ""
       if control.eof { return Err("the Android control channel closed") }
-      video.wait_input(w,if first { 100 } else { 0 })?
+      if first { video.wait_input(w,android_left_ms(100,until))? } else { video.try_read_nb(w)? }
       let data = video.received.to_bytes()
       video.received = ""
       if video.eof && data.length() == 0 { return Err("the Android video channel closed") }
@@ -107,85 +126,231 @@ fn android_frames(w : World, video : SocketStream, control : SocketStream, devic
     }
     Err("the Android screen disconnected")
   }
+  let next = fn(first : Bool, force : Bool) -> Result[Option[ScreenVideo],String] {
+    match pull(first,force) {
+      Ok(frame) => Ok(frame)
+      Err(e) => Err(fail(e))
+    }
+  }
+  let send = fn(doc : base_codec::Json) -> Result[Unit,String] {
+    if host_runtime::cancelled(device.stop) { return Err("the Android screen disconnected") }
+    if tab_string(doc,"t") == "device" && tab_string(doc,"name") == "rotate" {
+      device.rotate(w,video.stop)
+      return Ok(())
+    }
+    for message in input.messages(doc,decoder.width,decoder.height) { control.write(w,message.to_string())? }
+    Ok(())
+  }
   let capture = ScreenCapture::{
+    access: None,
+    made: Some(ScreenMade::new("scrcpy")),
     next,input:fn(_mac : base_codec::Json,_linux : base_codec::Json,doc : base_codec::Json) -> Result[Unit,String] {
-      if host_runtime::cancelled(device.stop) { return Err("the Android screen disconnected") }
-      if tab_string(doc,"t") == "device" && tab_string(doc,"name") == "rotate" {
-        let _ = android_adb_output(w,video.stop,device.adb,device.serial,["shell",ANDROID_ROTATE],timeout=2000L)
-        return Ok(())
+      match send(doc) {
+        Ok(_) => Ok(())
+        Err(e) => Err(fail(e))
       }
-      for message in input.messages(doc,decoder.width,decoder.height) { control.write(w,message.to_string())? }
-      Ok(())
     },volume:Some(fn(level : Option[Int]) -> Option[base_codec::Json] { device.media_volume(w,video.stop,level) }),
-    desktop:None,browser_clip:None,browser_mic:None,browser_login:None,browser_passkeys:None,rate:None,screen:device.id,title:device.title,address:"",owner:"",farview:false,
+    desktop:None,browser_clip:None,browser_mic:None,browser_login:None,browser_passkeys:None,rate:None,screen:device.id,title:device.title,address:"",owner:"",farview:false,meta:None,gone:None,
+    wake:Some(ScreenSourceWake::{
+      fd:video.fd,
+      can_watch:fn() -> Bool { !video.eof && !control.eof },
+      has_buffered:fn() -> Bool { pos < pending.length() || video.eof || control.eof },
+    }),
   }
   use(capture)
 }
 
-fn android_attach(w : World, stop : host_runtime::CancelToken, device : AndroidScreen, views : ScreenViews, port : Int, child : proc::Child, use : (ScreenCapture) -> Result[Unit,String]) -> Result[Unit,String] {
-  let until = clock_monotonic_us()+8000000L
+// What the program said so far, kept as its tail (`AndroidTrace`): never left unread, never dropped. A bounded loop (at
+// most 16 chunks and 64 KB of each call), the first read of each waiting `ms` for what is on its way as the program ends.
+// `stdout` is false where it is the data's (adb's list), not words.
+fn android_drain(w : World, child : proc::Child, trace : AndroidTrace, ms : Int, stdout : Bool) -> Unit {
+  let mut chunks = 0
+  let mut total = 0
+  while chunks < 16 && total < 65536 {
+    let wait = if chunks == 0 { ms } else { 0 }
+    let mut got = false
+    if stdout {
+      match proc::child_read_stdout_timeout(w,child,4096,wait) {
+        Ok(Data(bytes)) => {
+          trace.hear(bytes)
+          total += bytes.length()
+          got = true
+        }
+        _ => ()
+      }
+    }
+    match proc::child_read_stderr_timeout(w,child,4096,wait) {
+      Ok(Data(bytes)) => {
+        trace.hear(bytes)
+        total += bytes.length()
+        got = true
+      }
+      _ => ()
+    }
+    if !got { break }
+    chunks += 1
+  }
+}
+
+// `most` us from now, or `by` (the monotonic clock) where that is sooner.
+fn android_sooner(most : Int64, by : Int64) -> Int64 {
+  let until = clock_monotonic_us()+most
+  if until < by { until } else { by }
+}
+
+// `most` ms, or what is left until `by` (the monotonic clock) where that is less.
+fn android_left_ms(most : Int, by : Int64) -> Int {
+  let left = (by-clock_monotonic_us()+999L)/1000L
+  if left < 0L { 0 } else if left < most.to_int64() { left.to_int() } else { most }
+}
+
+fn android_attach(w : World, stop : host_runtime::CancelToken, device : AndroidScreen, views : ScreenViews, port : Int, child : proc::Child, trace : AndroidTrace, open_by : Int64, use : (ScreenCapture) -> Result[Unit,String]) -> Result[Unit,String] {
+  let until = android_sooner(8000000L,open_by)
   while clock_monotonic_us() < until && !host_runtime::cancelled(stop) && !host_runtime::cancelled(device.stop) {
     let mut connected = false
     let result = android_socket(w,stop,port,fn(video : SocketStream) -> Result[Unit,String] {
-      video.wait_input(w,250)?
+      video.wait_input(w,android_left_ms(250,until))?
       if video.received == "" { return Err("the Android video channel is not ready") }
       connected = true
       android_socket(w,stop,port,fn(control : SocketStream) -> Result[Unit,String] {
-        android_frames(w,video,control,device,views,child,use)
+        android_frames(w,video,control,device,views,child,trace,open_by,use)
       })
     })
     if connected { return result }
+    android_drain(w,child,trace,0,true)
     if proc::child_try_wait(w,child)? is Some(_) { break }
-    let _ = proc::child_read_stderr_timeout(w,child,4096,0)
     // timer: adb forwards accept before scrcpy's server listens on the device.
-    let _ = sleep_ms(w,100)
+    let _ = sleep_ms(w,android_left_ms(100,until))
   }
-  Err("scrcpy did not open the Android screen")
+  Err(if clock_monotonic_us() >= open_by { ANDROID_LATE } else { "scrcpy did not open the Android screen" })
 }
 
-fn android_capture(w : World, stop : host_runtime::CancelToken, device : AndroidScreen, views : ScreenViews, assets : String, options : DesktopVideoOptions, use : (ScreenCapture) -> Result[Unit,String]) -> Result[Unit,String] {
+// A view's tunnel taken off: at `port`, or (none) where its making was stopped before adb said its port, which adb may have
+// made all the same: the one to `name`. It has its own time (2 s in all), not the opening's: what an opening leaves is
+// taken off however it ended.
+fn android_untunnel(w : World, adb : String, serial : String, port : Option[Int], name : String) -> Unit {
+  let until = clock_monotonic_us()+2000000L
+  let stop = host_runtime::CancelToken::new()
+  let mut local = ""
+  match port {
+    Some(known) => local = "tcp:"+known.to_string()
+    None => {
+      for row in android_adb_output(w,stop,adb,serial,["forward","--list"],timeout=2000L).unwrap_or("").split("\n") {
+        let words = row.trim().split(" ")
+        if words.length() == 3 && words[2] == name { local = words[1] }
+      }
+    }
+  }
+  if local != "" { let _ = android_adb_output(w,stop,adb,serial,["forward","--remove",local],timeout=(until-clock_monotonic_us())/1000L) }
+}
+
+// Opens a view's capture and uses it. All the steps of the opening end by `open_by` (the monotonic clock), and none begins
+// once it is past, the client or the station is gone (`stop`), or the device is not where it was as it began: its serial is
+// another device's perhaps. Whatever ended it, its program is ended and its file and its tunnel are taken off, on a thread
+// of `s` that the one who asked does not wait for: what came of the view is told its client first.
+fn android_capture(w : World, s : Scope, stop : host_runtime::CancelToken, device : AndroidScreen, views : ScreenViews, assets : String, options : DesktopVideoOptions, trace : AndroidTrace, open_by : Int64, use : (ScreenCapture) -> Result[Unit,String]) -> Result[Unit,String] {
   let file = assets+"/scrcpy-server"
   if !fs_exists(w,file) { return Err("the bundled scrcpy server is not installed") }
+  let (serial,turn) = match device.here() { Some(here) => here; None => return Err(ANDROID_LEFT) }
+  // What a command that begins now may take (ms), `cap` at most.
+  let time = fn(cap : Int64) -> Result[Int64,String] {
+    let left = (open_by-clock_monotonic_us())/1000L
+    if host_runtime::cancelled(stop) || host_runtime::cancelled(device.stop) { return Err("the view ended while it opened") }
+    if left < 1L { return Err(ANDROID_LATE) }
+    if device.presence.load() != turn { return Err(ANDROID_LEFT) }
+    Ok(if left < cap { left } else { cap })
+  }
+  let adb = device.adb
+  let ask = fn(args : Array[String]) -> Result[String,String] {
+    match android_adb_output(w,stop,adb,serial,args,timeout=time(10000L)?) {
+      Ok(said) => Ok(said)
+      Err(e) => Err(if clock_monotonic_us() >= open_by { ANDROID_LATE } else { e })
+    }
+  }
   let scid = "1"+station_sys::random_hex(4)?.slice(0,7)
   let jar = "/data/local/tmp/stillfail-scrcpy-"+scid+".jar"
-  let adb = device.adb
-  let serial = device.serial
-  let cleanup = host_runtime::CancelToken::new()
-  let result = fn() -> Result[Unit,String] {
-    let _ = android_adb_output(w,stop,adb,serial,["push",file,jar])?
-    let forward = android_adb_output(w,stop,adb,serial,["forward","tcp:0","localabstract:scrcpy_"+scid])?.trim()
-    let port = base_codec::parse_int64_str(forward).unwrap_or(0L)
+  let name = "localabstract:scrcpy_"+scid
+  let _ = time(10000L)?
+  // What the cleanup finds to do: whether adb was asked for a tunnel, the port it said, and the program.
+  let mut tunnelled = false
+  let mut tunnel : Option[Int] = None
+  let mut program : Option[proc::Child] = None
+  let run = fn() -> Result[Unit,String] {
+    let _ = ask(["push",file,jar])?
+    let _ = time(10000L)?
+    tunnelled = true
+    let port = base_codec::parse_int64_str(ask(["forward","tcp:0",name])?.trim()).unwrap_or(0L)
     if port < 1L || port > 65535L { return Err("adb did not give a port for the Android screen") }
+    tunnel = Some(port.to_int())
     let shell = ["CLASSPATH="+jar,"app_process","/","com.genymobile.scrcpy.Server",ANDROID_SCRCPY_VERSION,
       "scid="+scid,"log_level=warn","audio=false","control=true","tunnel_forward=true","cleanup=false","video_codec=h264"]
     for arg in android_video_args(options) { shell.push(arg) }
-    let result = host_runtime::with_child(w,[adb,"-s",serial,"shell",shell.join(" ")],android_adb_options(),fn(child : proc::Child) -> Result[Unit,String] {
-      proc::child_close_stdin(w,child)
-      android_attach(w,stop,device,views,port.to_int(),child,use)
-    })
-    let _ = android_adb_output(w,cleanup,adb,serial,["forward","--remove","tcp:"+forward],timeout=2000L)
-    result
+    let _ = time(10000L)?
+    let child = proc::child_spawn(w,[adb,"-s",serial,"shell",shell.join(" ")],android_adb_options())?
+    program = Some(child)
+    proc::child_close_stdin(w,child)
+    let attached = android_attach(w,stop,device,views,port.to_int(),child,trace,open_by,use)
+    // (what the program said as it ended)
+    android_drain(w,child,trace,50,true)
+    attached
   }
-  let outcome = result()
-  let _ = android_adb_output(w,cleanup,adb,serial,["shell","rm","-f",jar],timeout=2000L)
+  let outcome = run()
+  let (asked,port,child) = (tunnelled,tunnel,program)
+  spawn(s,fn() -> Unit {
+    if let Some(running) = child {
+      let _ = proc::child_kill_tree(w,running)
+      let _ = proc::child_wait(w,running)
+      proc::child_close(w,running)
+    }
+    if asked { android_untunnel(w,adb,serial,port,name) }
+    let _ = android_adb_output(w,host_runtime::CancelToken::new(),adb,serial,["shell","rm","-f",jar],timeout=2000L)
+  })
   outcome
 }
 
-pub fn ConnectsHandle::serve_android_screen(self : ConnectsHandle, w : World, stop : host_runtime::CancelToken, fd : Int, assets : String, id : String, reader : ScreenReader, ask : String, read_only : Bool, datagrams : Int64 = 0L, paths : Option[host_mesh::MemberScreenPaths] = None) -> Unit {
+// Whether a view that did not open is opened once more: its device left adb since (`turn` was its presence then) and is back,
+// waited for at most till `open_by`, and there is time left, a client and a station to open it for.
+fn android_open_again(w : World, android : AndroidScreens, device : AndroidScreen, stop : host_runtime::CancelToken, id : String, turn : Int, open_by : Int64) -> Bool {
+  if host_runtime::cancelled(stop) { return false }
+  // timer: a deadline (adb's tracking tells that a device left a moment after what was asked of it broke).
+  android.wait_for(w,stop,android_left_ms(ANDROID_TOLD_MS,open_by).to_int64(),fn() -> Bool { device.presence.load() != turn })
+  if device.here() is None && !android.wait_back(w,stop,id,open_by) { return false }
+  match device.here() {
+    Some((_,now)) => now != turn && !host_runtime::cancelled(stop) && clock_monotonic_us() < open_by
+    None => false
+  }
+}
+
+// `asked_at`: when the client asked (the monotonic clock; 0: now), which the opening's time is counted from.
+pub fn ConnectsHandle::serve_android_screen(self : ConnectsHandle, w : World, stop : host_runtime::CancelToken, fd : Int, assets : String, id : String, reader : ScreenReader, ask : String, read_only : Bool, datagrams : Int64 = 0L, paths : Option[host_mesh::MemberScreenPaths] = None, asked_at : Int64 = 0L) -> Unit {
+  let open_by = (if asked_at > 0L { asked_at } else { clock_monotonic_us() })+ANDROID_OPEN_WAIT_US
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
   if let Ok(reactor) = opened {
     if tcp_set_nonblock(w,fd,true) && reactor.add(w,fd,0,net::EV_READ) {
       let link = SocketStream::{fd,reactor,stream:host_runtime::Stream::new(fd),stop,received:"",eof:false}
-      let _ = self.android_screen_link(w,link,assets,id,reader,ask,read_only,datagrams,paths)
+      // (the scope holds the threads that clean up after its captures: the client is answered, and its stream ended, before
+      // they are waited for)
+      scope(w,fn(s : Scope) -> Unit {
+        let _ = self.android_screen_link(w,s,link,assets,id,reader,ask,read_only,datagrams,paths,open_by)
+        let _ = host_runtime::shutdown_write(fd)
+      })
     }
     reactor.close(w)
   }
   tcp_close(w,fd)
 }
 
-fn ConnectsHandle::android_screen_link(self : ConnectsHandle, w : World, link : SocketStream, assets : String, id : String, reader : ScreenReader, ask : String, read_only : Bool, datagrams : Int64, paths : Option[host_mesh::MemberScreenPaths]) -> Result[Unit,String] {
+// What came of one try at a view: `end` says how its stream ends, once it had opened (none: it did not).
+struct AndroidTried {
+  result : Result[Unit,String]
+  end : Option[AndroidEnd]
+}
+
+fn ConnectsHandle::android_screen_link(self : ConnectsHandle, w : World, s : Scope, link : SocketStream, assets : String, id : String, reader : ScreenReader, ask : String, read_only : Bool, datagrams : Int64, paths : Option[host_mesh::MemberScreenPaths], open_by : Int64) -> Result[Unit,String] {
   let android = match self.android_screens { Some(screens) => screens; None => return screen_failure(link,w,404,"no such Android screen") }
-  let device = match android.find(id) { Some(screen) => screen; None => return screen_failure(link,w,404,"no such Android screen") }
+  // (a device away for the moment, or its first list not read yet, is waited for, a little: with each step of the opening,
+  // and the opening once more, at most ANDROID_OPEN_WAIT_US in all)
+  let device = match android.find(w,link.stop,id,open_by) { Some(screen) => screen; None => return screen_failure(link,w,404,"no such Android screen") }
   let doc = match base_codec::json_parse(ask) { Ok(doc) => doc; Err(_) => base_codec::json_null() }
   let options = desktop_video_options(doc)
   let words = host_upkeep::config_lang(w,self.data_dir)
@@ -198,20 +363,52 @@ fn ConnectsHandle::android_screen_link(self : ConnectsHandle, w : World, link : 
   let views = self.screen_views
   let control = !read_only && !options.peek && station_common::json_bool_field(doc,"control").unwrap_or(false)
   let taken = station_common::json_bool_field(doc,"taken").unwrap_or(false)
-  let mut started = false
-  let outcome = android_capture(w,link.stop,device,views,assets,options,fn(capture : ScreenCapture) -> Result[Unit,String] {
-    let first = capture.first_picture()?
-    screen_reply(link,w,datagrams)?
-    started = true
-    let view = if options.peek { None } else { Some(views.join(id,reader,control,taken,hc_wall_ms())) }
-    let result = run_screen_stream(w,link,views,view,capture,first,options,if options.peek { 500 } else { 16 },words,ScreenLinkStats::new(paths))
-    if let Some(v) = view { views.leave(v.id) }
-    result
-  })
+  let attempt = fn(screen : AndroidScreen, trace : AndroidTrace) -> AndroidTried {
+    let mut end : Option[AndroidEnd] = None
+    let result = android_capture(w,s,link.stop,screen,views,assets,options,trace,open_by,fn(capture : ScreenCapture) -> Result[Unit,String] {
+      let first = capture.first_picture()?
+      screen_reply(link,w,datagrams)?
+      let opened_at = clock_monotonic_us()
+      let view = if options.peek { None } else { Some(views.join(id,reader,control,taken,hc_wall_ms())) }
+      let writer_failed = AtomicInt::new(0)
+      let result = run_screen_stream(w,link,views,view,capture,first,options,if options.peek { 500 } else { 16 },words,ScreenLinkStats::new(paths),writer_failed=Some(writer_failed))
+      // The client's link outranks what the capture or its device did: its writer failed, it closed, or the station stops.
+      let broken = host_runtime::cancelled(link.stop) || link.eof || writer_failed.load() > 0
+      end = Some(if result.is_ok() { AndroidEnd::Quiet } else { screen.view_over(trace,broken,opened_at) })
+      if let Some(v) = view { views.leave(v.id) }
+      result
+    })
+    AndroidTried::{result,end}
+  }
+  let mut trace = AndroidTrace::new()
+  let turn = device.presence.load()
+  let mut tried = attempt(device,trace)
+  // Failed to open as its device left adb (adb's tracking tells a moment after the push or the forward broke): once more
+  // when it is back within its grace, as it may be already. Failed with the device on adb all along: as it is.
+  if tried.result.is_err() && tried.end is None && android_open_again(w,android,device,link.stop,id,turn,open_by) {
+    if let Some(back) = android.lookup(id) {
+      trace = AndroidTrace::new()
+      tried = attempt(back,trace)
+    }
+  }
   if options.peek { let _ = android.previews.fetch_add(-1) }
-  match outcome {
-    Err(e) if !started && !host_runtime::cancelled(link.stop) => screen_failure(link,w,503,"The Android screen could not be opened: "+e)
-    Err(_) if started && !host_runtime::cancelled(link.stop) => link.write(w,screen_ended("gone"))
-    other => other
+  let e = match tried.result { Ok(_) => return Ok(()); Err(e) => e }
+  let broken = host_runtime::cancelled(link.stop) || link.eof
+  match tried.end.unwrap_or(android_link_end(false,broken,false,false,true,android.away_since(id).is_some())) {
+    Quiet => Err(e)
+    Gone => link.write(w,screen_ended("gone"))
+    Again => {
+      host_upkeep::station_log_info(w,"screens","an Android view's capture ended; the client opens it again",[("screen",base_codec::json_str(id)),("why",base_codec::json_str(trace.reason()))])
+      Ok(())
+    }
+    Said => {
+      host_upkeep::station_log_warn(w,"screens","an Android view's capture ended again and again",[("screen",base_codec::json_str(id)),("why",base_codec::json_str(trace.reason()))])
+      link.write(w,screen_ended(words.tr("station.screen.failed",[("said",trace.reason())])))
+    }
+    Refuse | Retry => {
+      let said = if trace.words() == "" { e } else { e+": "+trace.words() }
+      host_upkeep::station_log_warn(w,"screens","an Android view did not open",[("screen",base_codec::json_str(id)),("error",base_codec::json_str(android_words(said)))])
+      screen_failure(link,w,503,words.tr("station.screen.failed",[("said",android_words(said))]))
+    }
   }
 }

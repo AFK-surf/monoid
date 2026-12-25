@@ -4,37 +4,80 @@ import "host_runtime"
 import "net"
 import "terminals_proto"
 
-fn hub_read_until(w : World, fd : Int, needle : String, max_rounds : Int) -> String {
+// One poll of a hub wait, and the most bytes one wait takes in: twice `TERM_RUNNER_LINE_MAX`, so past any screen, and
+// only a stream that never goes quiet is cut by it.
+let HUB_POLL_MS : Int = 100
+let HUB_WAIT_MOST_BYTES : Int = 67108864
+
+// Reads `fd`, giving each piece to `take`, until `take` says what is waited for came. Says why it ended: "matched",
+// "eof", "quiet for <n> ms", or what failed. How long the bytes take in all never fails a wait: a busy machine may
+// bring them as slowly as it likes, and the wait fails only once `quiet_ms` of polls in a row brought none. The polls
+// are counted, not the clock, so a test process that was given no CPU is not taken for a stream that stopped.
+// (`poll_ms` and `on_empty`, run after a poll that brought nothing, are for the test of this wait.)
+fn hub_pump(
+  w : World,
+  fd : Int,
+  quiet_ms : Int,
+  take : (String) -> Bool,
+  poll_ms~ : Int = HUB_POLL_MS,
+  on_empty~ : () -> Unit = fn() -> Unit { () },
+) -> String {
   let tok = host_runtime::CancelToken::new()
   let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, tok)
   let r = match opened {
     Ok(x) => x
-    Err(_) => return ""
+    Err(e) => return "reactor open failed: " + e
   }
-  if !r.add(w, fd, 1, net::EV_READ) { r.close(w); return "" }
-  let mut rx = ""
-  // (`max_rounds` of 100 ms each, by the clock: a flood of small reads, as a slow runner's shell redrawing its prompt
-  // on every resize gives, takes no rounds of its own and never cuts the wait short)
-  let deadline = clock_monotonic_us() / 1000L + max_rounds.to_int64() * 100L
-  let mut ended = false
-  while !ended && clock_monotonic_us() / 1000L < deadline && !rx.contains(needle) {
-    match r.wait(w, 100) {
+  if !r.add(w, fd, 1, net::EV_READ) { r.close(w); return "reactor add failed" }
+  let mut end = ""
+  let mut quiet = 0
+  let mut got = 0
+  while end == "" {
+    match r.wait(w, poll_ms) {
       Ok(xs) => {
         for ev in xs {
           match ev {
             host_runtime::Ready::Source(1, _) => {
-              let sb = StringBuilder()
-              let n = tcp_read_nb(w, fd, sb, 16384)
-              if n == 0 { ended = true } else if n > 0 { rx = rx + sb.to_string() }
+              while end == "" {
+                let sb = StringBuilder()
+                let n = tcp_read_nb(w, fd, sb, 65536)
+                if n > 0 {
+                  quiet = 0
+                  got += n
+                  if take(sb.to_string()) {
+                    end = "matched"
+                  } else if got >= HUB_WAIT_MOST_BYTES {
+                    end = "no match in " + got.to_string() + " bytes"
+                  }
+                } else if n == net::IO_AGAIN {
+                  break
+                } else {
+                  end = if n == 0 { "eof" } else { "read failed" }
+                }
+              }
+            }
+            host_runtime::Ready::Timeout => {
+              quiet += poll_ms
+              if quiet >= quiet_ms { end = "quiet for " + quiet.to_string() + " ms" } else { on_empty() }
             }
             _ => ()
           }
         }
       }
-      Err(_) => break
+      Err(e) => end = "reactor wait failed: " + e
     }
   }
   r.close(w)
+  end
+}
+
+// Reads until `needle` came, the stream ended, or `quiet_rounds` polls in a row brought nothing.
+fn hub_read_until(w : World, fd : Int, needle : String, quiet_rounds : Int) -> String {
+  let mut rx = ""
+  let _ = hub_pump(w, fd, quiet_rounds * HUB_POLL_MS, fn(piece : String) -> Bool {
+    rx = rx + piece
+    rx.contains(needle)
+  })
   rx
 }
 
@@ -56,7 +99,11 @@ fn hub_extract_term_id(rx : String) -> String {
 struct HubStream {
   fd : Int
   mut saw_head : Bool
-  mut wire : String
+  // what was read and not decoded yet, in pieces, and its length: a screen of megabytes comes in hundreds of reads, so
+  // the pieces are joined and decoded only once `wire_need` bytes are here (the frame begun, whole), never on each read
+  mut wire : StringBuilder
+  mut wire_len : Int
+  mut wire_need : Int
   mut out_buf : String
   mut state_buf : String
   mut screen_buf : String
@@ -66,7 +113,7 @@ struct HubStream {
   mut out_bytes : Int
   mut screens : Int
   mut screen_max : Int
-  // why the last wait ended: "matched", "eof", "deadline", or the reactor's failure
+  // why the last wait ended (`hub_pump`)
   mut last_end : String
 }
 
@@ -74,7 +121,9 @@ fn HubStream::new(fd : Int) -> HubStream {
   HubStream::{
     fd: fd,
     saw_head: false,
-    wire: "",
+    wire: StringBuilder(),
+    wire_len: 0,
+    wire_need: 1,
     out_buf: "",
     state_buf: "",
     screen_buf: "",
@@ -88,25 +137,28 @@ fn HubStream::new(fd : Int) -> HubStream {
   }
 }
 
-fn HubStream::pump_frames(self : HubStream, keep_out : Int) -> Unit {
+// Takes a piece read; says whether it ended a frame (or the stream, one unreadable).
+fn HubStream::take(self : HubStream, piece : String) -> Bool {
+  self.wire.write_string(piece)
+  self.wire_len += piece.length()
+  if self.wire_len < self.wire_need { return false }
+  let mut wire = self.wire.to_string()
+  let before = self.frames
   if !self.saw_head {
-    let nl = self.wire.index_of("\n")
-    if nl < 0 { return }
-    self.saw_head = true
-    self.wire = self.wire.slice(nl + 1, self.wire.length())
+    let nl = wire.index_of("\n")
+    if nl >= 0 {
+      self.saw_head = true
+      wire = wire.slice(nl + 1, wire.length())
+    }
   }
-  while true {
-    match host_connects::decode_terminal_frame(self.wire, max_len=16777216) {
+  while self.saw_head && !self.frame_err {
+    match host_connects::decode_terminal_frame(wire, max_len=16777216) {
       Ok(Some((kind, payload, rest))) => {
-        self.wire = rest
+        wire = rest
         self.frames += 1
         if kind == host_connects::TERM_KIND_OUT {
           self.out_bytes += payload.length()
           self.out_buf = self.out_buf + payload
-          if keep_out > 0 && self.out_buf.length() > keep_out * 4 {
-            let cut = self.out_buf.length() - keep_out
-            self.out_buf = self.out_buf.slice(cut, self.out_buf.length())
-          }
         } else if kind == host_connects::TERM_KIND_STATE {
           self.state_buf = self.state_buf + payload + "\n"
           if self.state_buf.length() > 32768 {
@@ -122,72 +174,59 @@ fn HubStream::pump_frames(self : HubStream, keep_out : Int) -> Unit {
         }
       }
       Ok(None) => break
-      Err(_) => {
-        self.frame_err = true
-        self.eof = true
-        break
-      }
+      Err(_) => self.frame_err = true
     }
+  }
+  self.wire = StringBuilder()
+  self.wire.write_string(wire)
+  self.wire_len = wire.length()
+  self.wire_need = if self.saw_head { hub_frame_need(wire) } else { wire.length() + 1 }
+  self.frames != before || self.frame_err
+}
+
+// The bytes the frame `wire` begins with takes in all; until its 5-byte header is here, the header's.
+fn hub_frame_need(wire : String) -> Int {
+  if wire.length() < 5 { return 5 }
+  let at = fn(i : Int) -> Int { wire.code_unit_at(i) & 255 }
+  5 + ((at(1) << 24) | (at(2) << 16) | (at(3) << 8) | at(4))
+}
+
+fn HubStream::trim_out(self : HubStream, keep_out : Int) -> Unit {
+  if keep_out > 0 && self.out_buf.length() > keep_out * 4 {
+    self.out_buf = self.out_buf.slice(self.out_buf.length() - keep_out, self.out_buf.length())
   }
 }
 
-fn HubStream::pump_until(self : HubStream, w : World, timeout_ms : Int, keep_out : Int, check : () -> Bool) -> Bool {
-  self.pump_frames(0)
+// Waits until `check` holds over what the frames said; fails as `hub_pump` does, `quiet_ms` being how long the stream
+// may bring nothing. With `keep_out` only about that much of the output's end is kept while waiting.
+fn HubStream::pump_until(
+  self : HubStream,
+  w : World,
+  quiet_ms : Int,
+  keep_out : Int,
+  check : () -> Bool,
+  poll_ms~ : Int = HUB_POLL_MS,
+  on_empty~ : () -> Unit = fn() -> Unit { () },
+) -> Bool {
   if check() { self.last_end = "matched"; return true }
-  if keep_out > 0 && self.out_buf.length() > keep_out * 4 {
-    let cut = self.out_buf.length() - keep_out
-    self.out_buf = self.out_buf.slice(cut, self.out_buf.length())
-  }
-  let tok = host_runtime::CancelToken::new()
-  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, tok)
-  let r = match opened {
-    Ok(x) => x
-    Err(e) => { self.last_end = "reactor open failed: " + e; return false }
-  }
-  if !r.add(w, self.fd, 1, net::EV_READ) { r.close(w); self.last_end = "reactor add failed"; return false }
-  let deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
+  self.trim_out(keep_out)
+  if self.eof { self.last_end = "eof"; return false }
   let mut matched = false
-  let mut wait_failed = ""
-  while !self.eof && !matched && clock_monotonic_us() < deadline {
-    match r.wait(w, 100) {
-      Ok(xs) => {
-        for ev in xs {
-          match ev {
-            host_runtime::Ready::Source(1, _) => {
-              while !self.eof && !matched {
-                let sb = StringBuilder()
-                let n = tcp_read_nb(w, self.fd, sb, 65536)
-                if n == 0 {
-                  self.eof = true
-                } else if n > 0 {
-                  self.wire = self.wire + sb.to_string()
-                  self.pump_frames(0)
-                  if check() {
-                    matched = true
-                  } else if keep_out > 0 && self.out_buf.length() > keep_out * 4 {
-                    let cut = self.out_buf.length() - keep_out
-                    self.out_buf = self.out_buf.slice(cut, self.out_buf.length())
-                  }
-                } else {
-                  break
-                }
-              }
-            }
-            _ => ()
-          }
-        }
-      }
-      Err(e) => { wait_failed = "reactor wait failed: " + e; break }
+  let end = hub_pump(w, self.fd, quiet_ms, fn(piece : String) -> Bool {
+    if self.take(piece) {
+      matched = check()
+      if !matched { self.trim_out(keep_out) }
     }
-  }
-  r.close(w)
-  self.last_end = if matched { "matched" } else if wait_failed != "" { wait_failed } else if self.eof { "eof" } else { "deadline" }
+    matched || self.frame_err
+  }, poll_ms=poll_ms, on_empty=on_empty)
+  if end == "eof" || self.frame_err { self.eof = true }
+  self.last_end = if self.frame_err && !matched { "unreadable frame" } else { end }
   matched
 }
 
 // A view's stream ended as the hub ends one: its end read, every frame before it whole (none cut short or unreadable).
 fn hub_stream_ended_whole(st : HubStream) -> Bool {
-  st.eof && !st.frame_err && st.wire == ""
+  st.eof && !st.frame_err && st.wire_len == 0
 }
 
 // What `hub_stream_ended_whole` takes for an end: a whole frame then the end, never a frame cut short by it.
@@ -220,9 +259,49 @@ fn test_terminal_hub_stream_end_whole_or_cut(w : World) -> Result[Unit, String] 
   }
 }
 
-fn HubStream::wait_out(self : HubStream, w : World, needle : String, timeout_ms : Int) -> Bool {
+// What a hub wait is failed by: the stream going quiet, never the time a slow one takes in all. The writer here is the
+// wait's own `on_empty`, so nothing is timed: a piece of a screen comes only after 2 polls brought nothing, 3 in a row
+// being the end. The whole screen takes many times those 3 and is waited for; one that stops coming halfway fails the
+// wait, which says how far it got.
+fn test_terminal_hub_wait_ends_by_quiet_alone(w : World) -> Result[Unit, String] {
+  let fill = StringBuilder()
+  for _ in 0..<6400 { fill.write_string("0123456789ABCDEF") }
+  fill.write_string("SLOW_DONE")
+  let screen = host_connects::encode_terminal_frame(host_connects::TERM_KIND_SCREEN, fill.to_string())
+  let read_slowly = fn(upto : Int) -> Result[HubStream, String] {
+    let (a, b) = match host_runtime::socketpair(true) {
+      Ok(p) => p
+      Err(e) => return Err("socketpair failed: " + e)
+    }
+    let _ = tcp_write(w, a, "{\"opened\":true}\n")
+    let st = HubStream::new(b)
+    let mut sent = 0
+    let mut empty = 0
+    let _ = st.pump_until(w, 3, 0, fn() -> Bool { st.screen_buf.contains("SLOW_DONE") }, poll_ms=1, on_empty=fn() -> Unit {
+      empty += 1
+      if empty % 2 == 0 && sent < upto {
+        let next = if sent + 4096 < upto { sent + 4096 } else { upto }
+        let _ = tcp_write(w, a, screen.slice(sent, next))
+        sent = next
+      }
+    })
+    tcp_close(w, a)
+    tcp_close(w, b)
+    Ok(st)
+  }
+  let slow = read_slowly(screen.length())?
+  if slow.last_end != "matched" || slow.screens != 1 { return Err("a screen coming slowly was not waited for: " + slow.diag()) }
+  let half = screen.length() / 2
+  let cut = read_slowly(half)?
+  if cut.last_end != "quiet for 3 ms" || cut.eof || !cut.diag().contains(" wire_rem=" + half.to_string() + " of " + screen.length().to_string() + " ") {
+    return Err("a screen that stopped coming did not end the wait with how far it got: " + cut.diag())
+  }
+  Ok(())
+}
+
+fn HubStream::wait_out(self : HubStream, w : World, needle : String, quiet_ms : Int) -> Bool {
   let keep = if needle.length() + 256 > 512 { needle.length() + 256 } else { 512 }
-  let ok = self.pump_until(w, timeout_ms, keep, fn() -> Bool { self.out_buf.index_of(needle) >= 0 })
+  let ok = self.pump_until(w, quiet_ms, keep, fn() -> Bool { self.out_buf.index_of(needle) >= 0 })
   if ok {
     let idx = self.out_buf.index_of(needle)
     if idx >= 0 {
@@ -235,8 +314,8 @@ fn HubStream::wait_out(self : HubStream, w : World, needle : String, timeout_ms 
 // Waits for `needle` in decoded `TERM_KIND_OUT` without discarding prior `out_buf` content, returning
 // the matched window (`..needle`) so callers can assert both presence of `needle` and absence of a
 // forbidden earlier marker without frame-boundary split blind spots.
-fn HubStream::wait_out_capture(self : HubStream, w : World, needle : String, timeout_ms : Int) -> Option[String] {
-  let ok = self.pump_until(w, timeout_ms, 0, fn() -> Bool { self.out_buf.index_of(needle) >= 0 })
+fn HubStream::wait_out_capture(self : HubStream, w : World, needle : String, quiet_ms : Int) -> Option[String] {
+  let ok = self.pump_until(w, quiet_ms, 0, fn() -> Bool { self.out_buf.index_of(needle) >= 0 })
   if !ok { return None }
   let idx = self.out_buf.index_of(needle)
   if idx < 0 { return None }
@@ -246,14 +325,14 @@ fn HubStream::wait_out_capture(self : HubStream, w : World, needle : String, tim
   Some(captured)
 }
 
-fn HubStream::wait_screen_or_out(self : HubStream, w : World, needle : String, timeout_ms : Int) -> Bool {
-  self.pump_until(w, timeout_ms, 0, fn() -> Bool {
+fn HubStream::wait_screen_or_out(self : HubStream, w : World, needle : String, quiet_ms : Int) -> Bool {
+  self.pump_until(w, quiet_ms, needle.length() + 512, fn() -> Bool {
     self.screen_buf.contains(needle) || self.out_buf.contains(needle)
   })
 }
 
-fn HubStream::wait_state(self : HubStream, w : World, needle : String, timeout_ms : Int) -> Option[String] {
-  let ok = self.pump_until(w, timeout_ms, 512, fn() -> Bool { self.state_buf.index_of(needle) >= 0 })
+fn HubStream::wait_state(self : HubStream, w : World, needle : String, quiet_ms : Int) -> Option[String] {
+  let ok = self.pump_until(w, quiet_ms, 512, fn() -> Bool { self.state_buf.index_of(needle) >= 0 })
   if !ok { return None }
   let idx = self.state_buf.index_of(needle)
   if idx < 0 { return None }
@@ -286,7 +365,7 @@ fn HubStream::diag(self : HubStream) -> String {
   " frame_err=" + self.frame_err.to_string() +
   " frames=" + self.frames.to_string() +
   " out_bytes=" + self.out_bytes.to_string() +
-  " wire_rem=" + self.wire.length().to_string() +
+  " wire_rem=" + self.wire_len.to_string() + " of " + self.wire_need.to_string() +
   " screens=" + self.screens.to_string() +
   " last_end=" + self.last_end +
   " screen_max=" + self.screen_max.to_string() +
@@ -307,18 +386,6 @@ fn test_terminal_hub_channel_gate_spectate_and_reconnect(w : World, base : Strin
     }
     let http_tok = host_runtime::CancelToken::new()
     let ready : Channel[Bool] = Channel::new(1)
-    let routes = host_http::Routes::new()
-    let viewer_of = fn(req : host_http::Request) -> host_connects::TerminalViewer {
-      match req.head.header("x-test-role") {
-        Some("rw") => host_connects::TerminalViewer::{ name: "alice", email: "alice@example.com", workspace: "ws-hub", read_only: false }
-        Some("ro") => host_connects::TerminalViewer::{ name: "bob", email: "bob@example.com", workspace: "ws-hub", read_only: true }
-        Some("other") => host_connects::TerminalViewer::{ name: "eve", email: "eve@example.com", workspace: "ws-other", read_only: false }
-        _ => host_connects::TerminalViewer::{ name: "", email: "", workspace: "", read_only: true }
-      }
-    }
-    host_connects::ConnectsRoutes::new(h.clone(), viewer_of)
-    .with_offered(fn() -> Bool { offered_flag.load() != 0 })
-    .register(routes)
     let head_json = terminals_proto::TerminalHead::{
       terminal: terminals_proto::TerminalHeadInner::{
         cols: 80, rows: 24, control: Some(true), taken: Some(true), cwd: Some("/tmp"), chat: None,
@@ -327,7 +394,17 @@ fn test_terminal_hub_channel_gate_spectate_and_reconnect(w : World, base : Strin
 
     scope(w, fn(s : Scope) -> Unit {
       spawn(s, fn() -> Unit {
-        let _ = host_http::serve_routes(w, None, http_tok, listener, host_http::Door::Admin, inbox, fn() -> String { "{}" }, ready, move routes)
+        let routes = host_http::Routes::new()
+        let viewer_of = fn(req : host_http::Request) -> host_connects::TerminalViewer {
+          match req.head.header("x-test-role") {
+            Some("rw") => host_connects::TerminalViewer::{ name: "alice", email: "alice@example.com", workspace: "ws-hub", read_only: false }
+            Some("ro") => host_connects::TerminalViewer::{ name: "bob", email: "bob@example.com", workspace: "ws-hub", read_only: true }
+            Some("other") => host_connects::TerminalViewer::{ name: "eve", email: "eve@example.com", workspace: "ws-other", read_only: false }
+            _ => host_connects::TerminalViewer::{ name: "", email: "", workspace: "", read_only: true }
+          }
+        }
+        mount_terminals(routes, h.clone(), viewer_of, offered=fn() -> Bool { offered_flag.load() != 0 })
+        let _ = host_http::serve_routes(w, None, http_tok, listener, host_http::Door::Admin, inbox, fn() -> String { "{}" }, ready, routes)
         inbox.stop()
       })
       if ready.recv() != Some(true) {

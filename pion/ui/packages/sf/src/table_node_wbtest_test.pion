@@ -307,7 +307,7 @@ test "a table shown, its reading pushed out of the texts read lately by others: 
   for i in 0..=parsed_most {
     blocks_of("tn-other-\{i}", Some(codec::Json::Array([]))) |> ignore
   }
-  let pushed = collections::ordered_map_contains_mapkey(parsed, tn_text) || collections::ordered_map_contains_mapkey(core_parsed, tn_text) || collections::ordered_map_contains_mapkey(markdown_asked, tn_text)
+  let pushed = collections::ordered_map_contains_mapkey(parsed, tn_text) || md_from_core(tn_text) || collections::ordered_map_contains_mapkey(markdown_asked, tn_text)
   // (another of the same words come: what the first holds, nothing asked)
   second.set(true)
   tt.draw()

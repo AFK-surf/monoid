@@ -10,12 +10,12 @@ export const ORIGIN = "a1".repeat(32);
 export const SUCCESSOR = "b2".repeat(32);
 
 /// The backup config of one target `r2` at the bucket (`includeTranscripts` as said).
-export const targetConfig = (o: { includeTranscripts?: boolean; bucket?: string; days?: number; prefix?: string } = {}) => ({
+export const targetConfig = (o: { includeAttachments?: boolean; includeTranscripts?: boolean; bucket?: string; days?: number; prefix?: string; encryptionKey?: string } = {}) => ({
   backup: {
     ...(o.days !== undefined ? { evictArchivedAfterDays: o.days } : {}),
     s3: [{
       id: "r2", name: "R2", endpoint: "https://s3.example.com", region: "auto", bucket: o.bucket ?? "kept", accessKeyId: "AK", secretAccessKey: "SK",
-      prefix: o.prefix, encryptionKey: KEY, includeTranscripts: o.includeTranscripts ?? true,
+      prefix: o.prefix, encryptionKey: o.encryptionKey ?? KEY, includeAttachments: o.includeAttachments, includeTranscripts: o.includeTranscripts ?? true,
     }],
   },
 });
@@ -67,7 +67,7 @@ export class Bucket {
     return Object.assign(new BucketS3Client(target, { now }), this.client(target));
   }
 
-  client(target: NormalizedS3Target = readBackupConfig(targetConfig()).s3[0]!) {
+  client(target: NormalizedS3Target = readBackupConfig(targetConfig(), "ws").s3[0]!) {
     const self = this;
     const objects = self.objectsFor(target.bucket);
     const checkRead = (key: string) => {

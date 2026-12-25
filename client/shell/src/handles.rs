@@ -247,6 +247,7 @@ mod tests {
             ack_dgram: Default::default(),
             ack_in: Default::default(),
             ack_ready: tokio::sync::watch::channel(false).0,
+            send_order: Arc::default(),
         })
     }
 

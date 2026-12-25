@@ -1,0 +1,158 @@
+import "host_connects"
+import "sql_db"
+import "station_connects"
+import "station_store"
+
+// A Telegram message the sessions actor keeps failing to take, passed so it does not hold the bot's other messages
+// back for ever (the reader keeps an offset until its update is acked, `telegram_live.pion`). Node's `hub.ts`
+// `passOrHold` is the same judgment: the failures of one message are counted in memory, and the message is passed
+// (acked, its thread told it was skipped) only when every guard holds:
+//   - the station is not stopping, and the error is not the station's own (`tg_failure_transient`: a store busy, full or unreadable, a handover, a
+//     station full, circuits open, a stop) and not a refusal for good (that has its own settlement);
+//   - it failed `TG_PASS_AFTER_FAILURES` times and the first was `TG_PASS_AFTER_MS` ago (`tg_pass_due`);
+//   - a real write to the store goes through (`tg_write_probe`: a table made, given some pages and dropped in a
+//     `BEGIN IMMEDIATE` transaction, never waiting on a lock): a store that is full, read only or busy fails every message, so none is passed;
+//   - no more than `TG_PASS_PER_HOUR` messages of the connect were passed in the last `TG_PASS_RATE_WINDOW_MS`.
+// The notice in the thread is best effort: the message is passed whether or not it goes. A restart forgets the counts,
+// which only makes the station hold longer.
+
+// How many failing messages are counted at most, the oldest dropped (as `AWAY_TOLD_MAX`).
+let TG_FAILING_MAX : Int = 4096
+
+// A failing message's key -> (failures, the first one's time, its order for dropping the oldest).
+let TG_FAILING : Mutex[Map[String, (Int, Int64, Int)]] = Mutex::new(Map::new())
+let TG_FAILING_SEQ : AtomicInt = AtomicInt::new(0)
+// A connect's id -> the times its messages were passed in the last window.
+let TG_PASSED : Mutex[Map[String, Array[Int64]]] = Mutex::new(Map::new())
+
+// Whether the event is a Telegram update's: a message or a button as "telegram", an edit as "telegram-edit", which
+// the forwarding rewrites to "slack-edit" (connect_peer_forward.pion) and leaves its `surface`.
+fn is_telegram_inbound(ev : host_connects::ConnectInboundEvent) -> Bool {
+  ev.kind == "telegram" || ev.kind == "telegram-edit" || ev.surface.starts_with("telegram:")
+}
+
+// The kind of an update as Node's counts it apart: a message (or a button) or a changed one.
+fn tg_failing_kind(ev : host_connects::ConnectInboundEvent) -> String {
+  if ev.kind == "telegram" { "telegram" } else { "telegram-edit" }
+}
+
+fn tg_failing_key(ws : String, ev : host_connects::ConnectInboundEvent) -> String {
+  away_key_of(ws, ev.connect_id, ev.channel, ev.thread_ts) + "\u{0}" + tg_failing_kind(ev) + "\u{0}" + ev.message_ts
+}
+
+// One more failure of the message: how many so far and when the first was.
+fn tg_failing_note(key : String, now : Int64) -> (Int, Int64) {
+  let seq = TG_FAILING_SEQ.fetch_add(1) + 1
+  let mut out = (1, now)
+  TG_FAILING.with_lock(fn(m : Map[String, (Int, Int64, Int)]) -> Unit {
+    let (n, first) = match m.get(key) { Some(v) => (v.0 + 1, v.1); None => (1, now) }
+    m.set(key, (n, first, seq))
+    out = (n, first)
+    if m.length() > TG_FAILING_MAX {
+      let mut oldest = ""
+      let mut at = seq
+      for k in m.keys() {
+        let s = match m.get(k) { Some(v) => v.2; None => seq }
+        if s < at { at = s; oldest = k }
+      }
+      if oldest != "" { let _ = m.remove(oldest) }
+    }
+  })
+  out
+}
+
+fn tg_failing_clear(key : String) -> Unit {
+  TG_FAILING.with_lock(fn(m : Map[String, (Int, Int64, Int)]) -> Unit { let _ = m.remove(key) })
+}
+
+fn tg_failing_count() -> Int {
+  let mut n = 0
+  TG_FAILING.with_lock(fn(m : Map[String, (Int, Int64, Int)]) -> Unit { n = m.length() })
+  n
+}
+
+// Whether one more message of the connect may be passed now (read only: nothing is counted).
+fn tg_pass_rate_room(connect : String, now : Int64) -> Bool {
+  let mut n = 0
+  TG_PASSED.with_lock(fn(m : Map[String, Array[Int64]]) -> Unit {
+    for t in m.get(connect).unwrap_or([]) {
+      if now - t < station_connects::TG_PASS_RATE_WINDOW_MS { n = n + 1 }
+    }
+  })
+  n < station_connects::TG_PASS_PER_HOUR
+}
+
+// A write the store really takes, or why not: a table made and dropped in one immediate transaction, so a full store
+// (`max_page_count`), a read only one or a locked one refuses it; an empty transaction dirties no page and proves
+// nothing. Never waits for a lock (`busy_timeout` 0): it runs on the sessions actor.
+fn tg_write_probe(db : sql_db::Db) -> Bool {
+  let done = station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] {
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      t.exec("CREATE TABLE tg_pass_probe (x BLOB)")?
+      // (some pages of data, so a store whose free pages ran out is refused, not only one with no page for a table)
+      t.exec("INSERT INTO tg_pass_probe VALUES (zeroblob(65536))")?
+      t.exec("DROP TABLE tg_pass_probe")?
+      Ok(())
+    })
+  })
+  done is Ok(_)
+}
+
+// Whether one more message of the connect may be passed now; if so, it is counted.
+fn tg_pass_rate_take(connect : String, now : Int64) -> Bool {
+  let mut ok = false
+  TG_PASSED.with_lock(fn(m : Map[String, Array[Int64]]) -> Unit {
+    let kept : Array[Int64] = []
+    for t in m.get(connect).unwrap_or([]) {
+      if now - t < station_connects::TG_PASS_RATE_WINDOW_MS { kept.push(t) }
+    }
+    if kept.length() < station_connects::TG_PASS_PER_HOUR {
+      kept.push(now)
+      ok = true
+    }
+    m.set(connect, kept)
+  })
+  ok
+}
+
+// Tells the thread its message was skipped, on the pool, and acks nothing: the update is acked by the caller whether
+// or not the notice goes.
+fn telegram_passed_told(owner : TurnOwner, home : Option[String], ev : host_connects::ConnectInboundEvent, error : String) -> Unit {
+  let home_ws = home.unwrap_or("")
+  let ws = if ev.workspace != "" { ev.workspace } else { home_ws }
+  let job = ConnectRefusedJob::{
+    data: owner.data, home_ws, ws, connect_id: ev.connect_id, kind: "telegram",
+    channel: ev.channel, thread_ts: ev.thread_ts, groups: Some(owner.group_bridge), hub: None, error, passed: true,
+    ack: None, away: "",
+  }
+  let _ = match owner.cmft.pool { Some(pool) => pool.submit(Job::ConnectRefused(job)); None => false }
+}
+
+// A Telegram message the actor failed to take (`error`) as its settlement takes it: true when it is passed (its update
+// acked true, its thread told), false when it is held as before (the caller acks false). `now`: the actor's wall clock.
+fn telegram_pass_settled(w : Option[World], db : sql_db::Db, owner : TurnOwner, home : Option[String], ev : host_connects::ConnectInboundEvent, error : String, now : Int64) -> Bool {
+  // (a stop, and a refusal of the station's routing or accounts, are never the message's: held, not counted)
+  if !is_telegram_inbound(ev) || ev.ack.is_none() || host_runtime::cancelled(owner.stop) || error.starts_with(CONNECT_REFUSED) { return false }
+  if inbound_refused_for_good(error) || station_connects::tg_failure_transient(error) { return false }
+  let ws = if ev.workspace != "" { ev.workspace } else { home.unwrap_or("") }
+  let key = tg_failing_key(ws, ev)
+  let (failures, first) = tg_failing_note(key, now)
+  if !station_connects::tg_pass_due(failures, first, now) { return false }
+  // (the hour's share first, read only; then the write probe; only then is a pass counted)
+  if !tg_pass_rate_room(ev.connect_id, now) { return false }
+  // (a store that cannot be written holds every message: a failure of the station, never of this message)
+  if !tg_write_probe(db) { return false }
+  // (a stop that came while the probe ran: nothing is passed or counted)
+  if host_runtime::cancelled(owner.stop) { return false }
+  if !tg_pass_rate_take(ev.connect_id, now) { return false }
+  // (a button's card is not shown answered: its reader answers the press and leaves the card as it was)
+  if ev.message_ts.starts_with("cb-") { host_connects::telegram_mark_passed(ev.connect_id, ev.message_ts) }
+  tg_failing_clear(key)
+  match w {
+    Some(world) => io_eprintln(world, "connect inbound: a Telegram message passed after " + failures.to_string() + " failures (" + ev.connect_id + " " + ev.message_ts + "): " + error)
+    None => ()
+  }
+  telegram_passed_told(owner, home, ev, error)
+  match ev.ack { Some(ch) => { let _ = ch.send(true) }; None => () }
+  true
+}

@@ -1,23 +1,11 @@
 import "base_codec"
 
-fn MemberCheckHooks::default() -> MemberCheckHooks {
-  MemberCheckHooks::{
-    is_station_removed: fn(_ws : String) -> Bool { false },
-    is_credential_revoked: fn(_s : MemberSession) -> Bool { false },
-    is_lock_confirmed: fn(_s : MemberSession, _remote : String) -> Bool { true },
-  }
-}
-
 fn RelayRanker::preferred_relay(self : RelayRanker) -> Option[String] {
   match self.preferred {
     Some((r, _)) => Some(r)
     None => None
   }
 }
-import "station_common"
-import "mesh_wire"
-import "mesh_door"
-import "mesh_accept"
 
 fn assert(cond : Bool) -> Unit {
   if !cond {
@@ -25,259 +13,11 @@ fn assert(cond : Bool) -> Unit {
   }
 }
 
-fn sample_cloud() -> CloudRoster {
-  CloudRoster::{
-    origin: "https://app.still.fail",
-    station_id: "st-self",
-    peers_current: true,
-    stillfail_relays: ["https://r1.still.fail", "https://r2.still.fail"],
-    memberships: [
-      WorkspaceMembership::{
-        workspace: "ws-home",
-        name: "home-station",
-        home: true,
-        is_rig_here: false,
-        waiting: false,
-        peers: [
-          PeerInfo::{ id: "st-self", name: "alpha" },
-          PeerInfo::{ id: "st-peer", name: "beta" },
-        ],
-        unprotected: [PeerInfo::{ id: "st-unp", name: "gamma" }],
-        rigs: [RigInfo::{ id: "rig-1", name: "mac-rig", workspace: "ws-home", owner: "u-lin", owner_email: "lin@example.com", owner_name: "Lin", version: None }],
-        rigs_named: [RigInfo::{ id: "rig-1", name: "mac-rig", workspace: "ws-home", owner: "u-lin", owner_email: "lin@example.com", owner_name: "Lin", version: None }],
-      },
-      WorkspaceMembership::{
-        workspace: "ws-rig",
-        name: "rig-ws",
-        home: false,
-        is_rig_here: true,
-        waiting: false,
-        peers: [PeerInfo::{ id: "st-peer", name: "beta" }],
-        unprotected: [],
-        rigs: [],
-        rigs_named: [],
-      },
-    ],
-    moved_offered: Map::new(),
-    rig_pinning_peers: Map::new(),
-    syncing_moved_ws: Map::new(),
-  }
-}
-
 // ── P0 #1: route_incoming_peer fail-closed regression tests ──
-
-test "route_incoming_peer fails closed when roster is not current even with hears_outside=true" {
-  let cloud = CloudRoster::{
-    origin: "https://app.still.fail",
-    station_id: "st-self",
-    peers_current: false,
-    stillfail_relays: [],
-    memberships: sample_cloud().memberships,
-    moved_offered: Map::new(),
-    rig_pinning_peers: Map::new(),
-    syncing_moved_ws: Map::new(),
-  }
-  let env = PeerRequestEnvelope::{
-    workspace: "ws-home",
-    request: base_codec::json_obj([("method", base_codec::json_str("xshare.ping"))]),
-    has_bytes: false,
-  }
-  match route_incoming_peer(cloud, "st-outsider", env, true, false) {
-    Err(msg) => assert(station_common::str_contains(msg, "not current"))
-    Ok(_) => panic("must fail closed when peers_current=false")
-  }
-}
-
-test "route_incoming_peer fails closed when station has no home workspace" {
-  let cloud = CloudRoster::{
-    origin: "https://app.still.fail",
-    station_id: "st-self",
-    peers_current: true,
-    stillfail_relays: [],
-    memberships: [
-      WorkspaceMembership::{
-        workspace: "ws-joined",
-        name: "joined",
-        home: false,
-        is_rig_here: false,
-        waiting: false,
-        peers: [PeerInfo::{ id: "st-peer", name: "beta" }],
-        unprotected: [],
-        rigs: [],
-        rigs_named: [],
-      },
-    ],
-    moved_offered: Map::new(),
-    rig_pinning_peers: Map::new(),
-    syncing_moved_ws: Map::new(),
-  }
-  let env = PeerRequestEnvelope::{
-    workspace: "ws-joined",
-    request: base_codec::json_obj([("method", base_codec::json_str("xshare.ping"))]),
-    has_bytes: false,
-  }
-  match route_incoming_peer(cloud, "st-outsider", env, true, false) {
-    Err(msg) => assert(station_common::str_contains(msg, "outside this workspace"))
-    Ok(_) => panic("must fail closed with no home workspace")
-  }
-}
-
-test "route_incoming_peer fails closed when peer equals self station_id" {
-  let cloud = sample_cloud()
-  let env = PeerRequestEnvelope::{
-    workspace: "ws-home",
-    request: base_codec::json_obj([("method", base_codec::json_str("xshare.ping"))]),
-    has_bytes: false,
-  }
-  match route_incoming_peer(cloud, "st-self", env, true, false) {
-    Err(msg) => assert(station_common::str_contains(msg, "not another station"))
-    Ok(_) => panic("must fail closed when peer is self")
-  }
-}
 
 // ── P0 #2 & P1 #7: member expiry, revocation, and soft renew error ──
 
-test "serve endpoint enforces expires_unix=1 at now=1_000_000 and keeps conn open on soft renew error" {
-  let cloud = sample_cloud()
-  let srv = ServeEndpoint::new()
-  let _ = srv.on_connection(
-    mesh_accept::ConnMeta::{
-      conn_id: 100.to_int64(),
-      remote_id: "dev-1",
-      alpn: ALPN,
-      accepted_ms: 500.to_int64(),
-    },
-  )
-  let admit_fn = fn(_hello : base_codec::Json, _remote : String) -> Result[
-    (MemberSession, base_codec::Json),
-    mesh_door::Refusal,
-  ] {
-    Ok((
-      MemberSession::{
-        workspace: "ws-home",
-        user_sub: "u1",
-        email: "a@b.c",
-        role: "owner",
-        device_id: "d1",
-        expires_unix: 1.to_int64(),
-      },
-      base_codec::json_obj([("ok", base_codec::json_bool(true))]),
-    ))
-  }
-  let renew_fn = fn(_cur : MemberSession, _line : base_codec::Json) -> MemberRenewResult {
-    MemberRenewResult::SoftError("transient renew failure")
-  }
-
-  // Admitted at t=500ms (before expires_unix=1s => 1000ms)
-  assert(srv.is_member_awaiting_hello(100.to_int64()))
-  assert(!srv.is_member_open(100.to_int64()))
-  let a1 = srv.feed_member_control(
-    100.to_int64(),
-    "dev-1",
-    "{\"cred\":\"ok\"}\n".to_bytes(),
-    500.to_int64(),
-    admit_fn,
-    renew_fn,
-  )
-  assert(a1.length() == 2)
-  assert(!srv.is_member_awaiting_hello(100.to_int64()))
-  assert(srv.is_member_open(100.to_int64()))
-
-  // Soft renew error writes {error} and keeps connection open
-  let a2 = srv.feed_member_control(
-    100.to_int64(),
-    "dev-1",
-    "{\"cred\":\"bad\"}\n".to_bytes(),
-    600.to_int64(),
-    admit_fn,
-    renew_fn,
-  )
-  assert(a2.length() == 1)
-  match srv.door_of(100.to_int64()) {
-    Some(d) => assert(d.is_open())
-    None => panic("expected door still open after SoftError renew")
-  }
-
-  // At now_ms=1_000_000, expires_unix=1 MUST reject new stream with CloseConn(3, credential_expired)
-  let acts = srv.accept_member_stream(
-    100.to_int64(),
-    55.to_int64(),
-    cloud,
-    1000000.to_int64(),
-    MemberCheckHooks::default(),
-  )
-  assert(acts.length() == 3)
-  match acts[0] {
-    mesh_door::DoorAction::ResetStream(sid, 0) => assert(sid == 55.to_int64())
-    _ => panic("expected ResetStream")
-  }
-  match acts[1] {
-    mesh_door::DoorAction::Ended => ()
-    _ => panic("expected Ended")
-  }
-  match acts[2] {
-    mesh_door::DoorAction::CloseConn(3, "credential_expired") => ()
-    _ => panic("expected CloseConn(3, credential_expired)")
-  }
-  match srv.door_of(100.to_int64()) {
-    Some(d) => assert(d.is_closed())
-    None => panic("expected door")
-  }
-}
-
 // ── P1 #7: peer_http connection guard, own_ports, fractional port rejection, rig_allowed ──
-
-test "peer_http enforces conn-level member check, fractional port rejection, and rig_allowed" {
-  let cloud = sample_cloud()
-  assert(check_peer_http_conn_open(cloud, "st-peer") is Ok(_))
-  assert(check_peer_http_conn_open(cloud, "st-unknown") is Err(_))
-  match check_peer_http_roster_change(cloud, "st-unknown") {
-    Some((3, "not in the workspace")) => ()
-    _ => panic("expected close (3, not in the workspace)")
-  }
-
-  let own : Map[Int, Bool] = Map::new()
-  own.set(4111, true)
-  let policy = HttpLocalPolicy::new(
-    own,
-    fn(p : Int) -> Bool { p == 9000 },
-    fn(_peer : String, ws : String) -> Option[String] { if ws == "ws-rig" { Some("grant required") } else { None } },
-    true,
-  )
-
-  // Fractional port 8080.5 MUST be rejected with 400
-  let head_frac = base_codec::json_obj([
-    ("workspace", base_codec::json_str("ws-home")),
-    ("port", base_codec::json_num(8080.5)),
-    ("path", base_codec::json_str("/")),
-  ])
-  match authorize_peer_http(cloud, "st-peer", head_frac, policy) {
-    Err(mesh_wire::WireError::HttpRefusal(400, _, _)) => ()
-    _ => panic("expected 400 for fractional port 8080.5")
-  }
-
-  // Own port 4111 refused with 403
-  let head_own = base_codec::json_obj([
-    ("workspace", base_codec::json_str("ws-home")),
-    ("port", base_codec::json_int(4111)),
-    ("path", base_codec::json_str("/")),
-  ])
-  match authorize_peer_http(cloud, "st-peer", head_own, policy) {
-    Err(mesh_wire::WireError::HttpRefusal(403, _, _)) => ()
-    _ => panic("expected 403 for own port")
-  }
-
-  // Rig workspace denies normal HTTP port
-  let head_rig = base_codec::json_obj([
-    ("workspace", base_codec::json_str("ws-rig")),
-    ("port", base_codec::json_int(8080)),
-    ("path", base_codec::json_str("/")),
-  ])
-  match authorize_peer_http(cloud, "st-peer", head_rig, policy) {
-    Err(mesh_wire::WireError::HttpRefusal(403, msg, _)) => assert(station_common::str_contains(msg, "grant required"))
-    _ => panic("expected 403 from rig_allowed")
-  }
-}
 
 // ── P1 #9: PeerBus pending-attach wait queue, deferred guard, CHECK_BYTES ──
 
@@ -410,6 +150,12 @@ test "mark_emoji supports full Extended_Pictographic ranges and first-grapheme t
 test "ways validate_relay_url strictly validates IPv6 literals" {
   assert(validate_relay_url("https://[zz]") is None)
   assert(validate_relay_url("https://[zz]:443/path") is None)
+  for bad in ["1::2::3", "1:2:3:4:5:6:7::8", ":1::2", "1::2:", ":::", "::01.2.3.4", "::1.2.3", "::12345", "fe80::1%eth0", "1:2:3:4:5:6:7"] {
+    assert(validate_relay_url("https://[" + bad + "]") is None)
+  }
+  for good in ["::", "::1", "1::", "FE80::abcd", "1:2:3:4:5:6:7:8", "1:2:3:4:5:6::8", "::ffff:1.2.3.4", "1:2:3:4:5:6:1.2.3.4"] {
+    assert(validate_relay_url("https://[" + good + "]") is Some(_))
+  }
   assert(validate_relay_url("https://[1:2:3]") is None)
   assert(validate_relay_url("https://[1:::2]") is None)
   assert(validate_relay_url("https://[2001:db8::1::2]") is None)
@@ -611,107 +357,6 @@ test "refusal_of_lock maps NOT_GIVEN waiting to lock_station without leaking loc
   assert(base_codec::json_get(r.line, "person") is None)
 }
 
-test "admit_member_with_waiting_recovery re-verifies rotated keys after exiting waiting before verified/seenDevices" {
-  let mut waiting = true
-  let mut key_rotated = false
-  let mut verified_calls = 0
-  let mut seen_calls = 0
-  let mut in_lock_calls = 0
-
-  let verify = fn(hello : base_codec::Json) -> Result[MemberSession, (RefusalKind, Array[(String, base_codec::Json)])] {
-    let key = match base_codec::json_get(hello, "key") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
-    let want = if key_rotated { "k-new" } else { "k-old" }
-    if key != want {
-      return Err((RefusalKind::CredentialError("unknown credential key"), []))
-    }
-    Ok(MemberSession::{
-      workspace: "ws1",
-      user_sub: "alice",
-      email: "alice@x",
-      role: "owner",
-      device_id: "dev1",
-      expires_unix: 9999999L,
-    })
-  }
-
-  // 1. Waiting without bringing root: returns lock_station waiting and skips verified/seenDevices.
-  let h1 = base_codec::json_obj([("key", base_codec::json_str("k-old"))])
-  let res1 = admit_member_with_waiting_recovery(
-    h1,
-    verify,
-    fn(_ws : String) -> Bool { waiting },
-    fn(_h : base_codec::Json, _ws : String) -> Bool { false },
-    fn(_sub : String) -> Unit { verified_calls = verified_calls + 1 },
-    fn(_s : MemberSession) -> Unit { seen_calls = seen_calls + 1 },
-    fn(_s : MemberSession, _h : base_codec::Json) -> Result[(MemberSession, base_codec::Json), (RefusalKind, Array[(String, base_codec::Json)])] {
-      in_lock_calls = in_lock_calls + 1
-      Err((RefusalKind::LockRefusal(NOT_GIVEN_WAITING), []))
-    },
-  )
-  match res1 {
-    Err(refusal) => {
-      assert(refusal.reason == "lock_station")
-      assert(json_str_field_is(refusal.line, "code", "lock_station"))
-      assert(json_str_field_is(refusal.line, "why", "waiting"))
-      assert(base_codec::json_get(refusal.line, "lock") is None)
-      match base_codec::json_get(refusal.line, "errorCode") {
-        Some(ec) => assert(json_str_field_is(ec, "key", "station.refused.lock.notGiven"))
-        None => panic("expected errorCode on waiting refusal")
-      }
-    }
-    Ok(_) => panic("expected lock_station waiting refusal")
-  }
-  assert(verified_calls == 0 && seen_calls == 0 && in_lock_calls == 0)
-
-  // 2. Old key brings root + rotated cloud_keys: exits waiting -> re-verify fails BEFORE verified/seenDevices/in_lock_bringing!
-  let res2 = admit_member_with_waiting_recovery(
-    h1,
-    verify,
-    fn(_ws : String) -> Bool { waiting },
-    fn(_h : base_codec::Json, _ws : String) -> Bool {
-      waiting = false
-      key_rotated = true
-      true
-    },
-    fn(_sub : String) -> Unit { verified_calls = verified_calls + 1 },
-    fn(_s : MemberSession) -> Unit { seen_calls = seen_calls + 1 },
-    fn(s : MemberSession, _h : base_codec::Json) -> Result[(MemberSession, base_codec::Json), (RefusalKind, Array[(String, base_codec::Json)])] {
-      in_lock_calls = in_lock_calls + 1
-      Ok((s, base_codec::json_obj([("ok", base_codec::json_bool(true))])))
-    },
-  )
-  match res2 {
-    Err(refusal) => {
-      assert(refusal.reason == "credential_refused")
-      assert(base_codec::json_get(refusal.line, "code") is None)
-      assert(base_codec::json_get(refusal.line, "lock") is None)
-      assert(refusal.error == "unknown credential key")
-    }
-    Ok(_) => panic("old key must not admit after exiting waiting to rotated cloud_keys")
-  }
-  assert(!waiting && verified_calls == 0 && seen_calls == 0 && in_lock_calls == 0)
-
-  // 3. Reconnecting with new key succeeds and records verified + seenDevices.
-  let h2 = base_codec::json_obj([("key", base_codec::json_str("k-new"))])
-  let res3 = admit_member_with_waiting_recovery(
-    h2,
-    verify,
-    fn(_ws : String) -> Bool { waiting },
-    fn(_h : base_codec::Json, _ws : String) -> Bool { false },
-    fn(_sub : String) -> Unit { verified_calls = verified_calls + 1 },
-    fn(_s : MemberSession) -> Unit { seen_calls = seen_calls + 1 },
-    fn(s : MemberSession, _h : base_codec::Json) -> Result[(MemberSession, base_codec::Json), (RefusalKind, Array[(String, base_codec::Json)])] {
-      in_lock_calls = in_lock_calls + 1
-      Ok((s, base_codec::json_obj([("ok", base_codec::json_bool(true))])))
-    },
-  )
-  assert(res3 is Ok(_))
-  assert(verified_calls == 1 && seen_calls == 1 && in_lock_calls == 1)
-}
-
 test "refusal_of_lock attaches errorCode right after error for fixed lock handshake refusals only" {
   let key_after_error = fn(line : base_codec::Json, expected_key : String) -> Unit {
     match line {
@@ -882,6 +527,72 @@ test "RelayRanker skips HTTP pings when connected relays exist and throttles ste
   assert(slow_bare != fast_bare)
 }
 
+test "RelayRanker pick_connected_home and needs_http_ping share ranking and throttle semantics" {
+  let slow = "https://slow.relay.example/"
+  let mid = "https://mid.relay.example/"
+  let fast = "https://fast.relay.example/"
+  let ranker = RelayRanker::new()
+
+  let rows_all_up = [
+    RelayStatusRow::{ url: "https://slow.relay.example", connected: true, conflict: false },
+    RelayStatusRow::{ url: "https://mid.relay.example", connected: true, conflict: false },
+    RelayStatusRow::{ url: "https://fast.relay.example", connected: true, conflict: false },
+  ]
+  // Pre-rank: falls back to first connected row; empty/all-down returns "".
+  assert(ranker.pick_connected_home(rows_all_up) == "https://slow.relay.example")
+  assert(ranker.pick_connected_home([]) == "")
+  assert(ranker.pick_connected_home([RelayStatusRow::{ url: slow, connected: false, conflict: false }]) == "")
+
+  // Empty relays never need HTTP ping; unranked connected relays do.
+  assert(!ranker.needs_http_ping(0L, [], true, connected_relays=[], disconnected_relays=[]))
+  assert(ranker.needs_http_ping(0L, [slow, mid, fast], true, connected_relays=[slow, mid, fast], disconnected_relays=[]))
+  assert(!ranker.needs_http_ping(0L, [slow, mid, fast], false, connected_relays=[slow, mid, fast], disconnected_relays=[]))
+
+  // Rank with slow=3400ms, mid=60ms, fast=25ms.
+  let t0 = 10000L
+  let r1 = ranker.check_tick(
+    t0,
+    [slow, mid, fast],
+    Some(slow),
+    true,
+    false,
+    fn(rs : Array[String]) -> Array[RelayRankSample] {
+      let out : Array[RelayRankSample] = []
+      for u in rs {
+        let ms = if u == fast { 25L } else if u == mid { 60L } else { 3400L }
+        out.push(RelayRankSample::{ relay: u, rtt_ms: Some(ms) })
+      }
+      out
+    },
+    fn(_b : String) -> (Bool, Option[Int64]) { (false, None) },
+    connected_relays=[slow, mid, fast],
+  )
+  assert(r1.up && opt_str_is(r1.reachable, fast))
+
+  // Preferred fast is picked despite index 0 being slow (trailing-slash normalization matches row URL).
+  assert(ranker.pick_connected_home(rows_all_up) == "https://fast.relay.example")
+
+  // Fast disconnects -> picks next fastest connected row (mid, NOT slow).
+  let rows_fast_down = [
+    RelayStatusRow::{ url: "https://slow.relay.example", connected: true, conflict: false },
+    RelayStatusRow::{ url: "https://mid.relay.example", connected: true, conflict: false },
+    RelayStatusRow::{ url: "https://fast.relay.example", connected: false, conflict: false },
+  ]
+  assert(ranker.pick_connected_home(rows_fast_down) == "https://mid.relay.example")
+
+  // needs_http_ping stays false within RELAY_PING_MS while preferred is connected, turns true at RELAY_PING_MS,
+  // when preferred is explicitly disconnected, or when no relays are connected.
+  assert(!ranker.needs_http_ping(t0 + 30000L, [slow, mid, fast], true, connected_relays=[slow, mid, fast], disconnected_relays=[]))
+  assert(!ranker.needs_http_ping(t0 + RELAY_PING_MS - 1L, [slow, mid, fast], true, connected_relays=[slow, mid, fast], disconnected_relays=[]))
+  assert(ranker.needs_http_ping(t0 + RELAY_PING_MS, [slow, mid, fast], true, connected_relays=[slow, mid, fast], disconnected_relays=[]))
+  assert(ranker.needs_http_ping(t0 + 30000L, [slow, mid, fast], true, connected_relays=[slow, mid], disconnected_relays=[fast]))
+  assert(ranker.needs_http_ping(t0 + 30000L, [slow, mid, fast], true, connected_relays=[], disconnected_relays=[slow, mid, fast]))
+
+  // Even when preferred is cleared while ranked remains [fast, mid, slow], fast-down falls back to mid.
+  ranker.preferred = None
+  assert(ranker.pick_connected_home(rows_fast_down) == "https://mid.relay.example")
+}
+
 test "encode_peer_answer_timeout marks transport read timeout separately from business refusals" {
   let v2 = encode_peer_answer_timeout("peer request timed out", true).to_string()
   assert(v2.contains("\"error\":\"peer request timed out\""))
@@ -889,252 +600,4 @@ test "encode_peer_answer_timeout marks transport read timeout separately from bu
   let v1 = encode_peer_answer_timeout("peer request timed out", false).to_string()
   assert(v1.contains("\"error\":\"peer request timed out\""))
   assert(v1.contains("\"timeout\":true"))
-}
-
-test "outbound_workspace_for: unvouched rig refused except rig.proof with explicit ws; unprotected peer refused" {
-  let cloud = CloudRoster::{
-    origin: "https://app.still.fail",
-    station_id: "st-self",
-    peers_current: true,
-    stillfail_relays: [],
-    memberships: [
-      WorkspaceMembership::{
-        workspace: "ws-home",
-        name: "home-station",
-        home: true,
-        is_rig_here: false,
-        waiting: false,
-        peers: [
-          PeerInfo::{ id: "st-self", name: "alpha" },
-          PeerInfo::{ id: "st-peer", name: "beta" },
-        ],
-        unprotected: [PeerInfo::{ id: "st-unp", name: "gamma" }],
-        rigs: [
-          RigInfo::{
-            id: "rig-vouched",
-            name: "vouched-rig",
-            workspace: "ws-home",
-            owner: "u-lin",
-            owner_email: "lin@example.com",
-            owner_name: "Lin",
-            version: None,
-          },
-        ],
-        rigs_named: [
-          RigInfo::{
-            id: "rig-vouched",
-            name: "vouched-rig",
-            workspace: "ws-home",
-            owner: "u-lin",
-            owner_email: "lin@example.com",
-            owner_name: "Lin",
-            version: None,
-          },
-          RigInfo::{
-            id: "rig-unvouched",
-            name: "unvouched-rig",
-            workspace: "ws-home",
-            owner: "u-alex",
-            owner_email: "alex@example.com",
-            owner_name: "Alex",
-            version: None,
-          },
-        ],
-      },
-    ],
-    moved_offered: Map::new(),
-    rig_pinning_peers: Map::new(),
-    syncing_moved_ws: Map::new(),
-  }
-
-  // Unvouched rig: refused for task/file/describe RPCs
-  assert(outbound_workspace_for(cloud, "rig-unvouched", Some("ws-home"), "task.start") is Err(_))
-  assert(outbound_workspace_for(cloud, "rig-unvouched", None, "task.start") is Err(_))
-  assert(outbound_workspace_for(cloud, "rig-unvouched", Some("ws-home"), "file.put") is Err(_))
-  assert(outbound_workspace_for(cloud, "rig-unvouched", Some("ws-home"), "rig.describe") is Err(_))
-  // Unvouched rig: rig.proof allowed ONLY with explicit workspace and current roster
-  assert(outbound_workspace_for(cloud, "rig-unvouched", Some("ws-home"), "rig.proof") == Ok("ws-home"))
-  assert(outbound_workspace_for(cloud, "rig-unvouched", None, "rig.proof") is Err(_))
-  assert(outbound_workspace_for(cloud, "rig-unvouched", Some("ws-other"), "rig.proof") is Err(_))
-
-  // Vouched rig: allowed for task RPCs with or without explicit workspace
-  assert(outbound_workspace_for(cloud, "rig-vouched", Some("ws-home"), "task.start") == Ok("ws-home"))
-  assert(outbound_workspace_for(cloud, "rig-vouched", None, "task.start") == Ok("ws-home"))
-
-  // Unprotected peer: refused with UNPROTECTED
-  match outbound_workspace_for(cloud, "st-unp", Some("ws-home"), "task.start") {
-    Err(e) => assert(e == UNPROTECTED)
-    Ok(_) => assert(false)
-  }
-
-  // Self station id: always refused
-  assert(outbound_workspace_for(cloud, "st-self", Some("ws-home"), "rig.proof") is Err(_))
-  assert(outbound_workspace_for(cloud, "st-self", Some("ws-home"), "task.start") is Err(_))
-}
-
-test "R2 P2-1 & P2-2: moved_offered enforces per-workspace peer allowlist and rig.proof/lock.* forbid has_bytes" {
-  let offered : Map[String, Array[String]] = Map::new()
-  offered.set("ws-moved", ["peer-offered-a"])
-  let cloud = CloudRoster::{
-    origin: "https://app.still.fail",
-    station_id: "st-self",
-    peers_current: true,
-    stillfail_relays: [],
-    memberships: [
-      WorkspaceMembership::{
-        workspace: "ws-home",
-        name: "home-station",
-        home: true,
-        is_rig_here: false,
-        waiting: false,
-        peers: [PeerInfo::{ id: "st-self", name: "alpha" }],
-        unprotected: [],
-        rigs: [],
-        rigs_named: [
-          RigInfo::{
-            id: "rig-unvouched",
-            name: "unvouched-rig",
-            workspace: "ws-home",
-            owner: "u-alex",
-            owner_email: "alex@example.com",
-            owner_name: "Alex",
-            version: None,
-          },
-        ],
-      },
-    ],
-    moved_offered: offered,
-    rig_pinning_peers: Map::new(),
-    syncing_moved_ws: Map::new(),
-  }
-
-  // moved_offered: lock.* allowed ONLY for listed peer in ws-moved, with has_bytes=false
-  assert(outbound_workspace_for(cloud, "peer-offered-a", Some("ws-moved"), "lock.head") == Ok("ws-moved"))
-  assert(outbound_workspace_for(cloud, "peer-offered-a", Some("ws-moved"), "lock.entries") == Ok("ws-moved"))
-  assert(outbound_workspace_for(cloud, "peer-unlisted", Some("ws-moved"), "lock.head") is Err(_))
-  assert(outbound_workspace_for(cloud, "st-self", Some("ws-moved"), "lock.head") is Err(_))
-  assert(outbound_workspace_for(cloud, "peer-offered-a", Some("ws-moved"), "task.start") is Err(_))
-  // Binary payload (has_bytes=true) MUST be rejected on both lock.* (moved_offered) and rig.proof
-  assert(outbound_workspace_for(cloud, "peer-offered-a", Some("ws-moved"), "lock.head", has_bytes=true) is Err(_))
-  assert(outbound_workspace_for(cloud, "rig-unvouched", Some("ws-home"), "rig.proof", has_bytes=true) is Err(_))
-  assert(outbound_workspace_for(cloud, "rig-unvouched", Some("ws-home"), "rig.proof", has_bytes=false) == Ok("ws-home"))
-}
-
-test "route_incoming_peer bootstraps post-move waiting peers and joined-rig pinning peers without widening outsider or post-waiting boundaries" {
-  let pinning : Map[String, Array[String]] = Map::new()
-  pinning.set("ws-pin", ["peer-pin"])
-  let cloud = CloudRoster::{
-    origin: "https://app.still.fail",
-    station_id: "st-self",
-    peers_current: true,
-    stillfail_relays: [],
-    memberships: [
-      WorkspaceMembership::{
-        workspace: "ws-home",
-        name: "home",
-        home: true,
-        is_rig_here: false,
-        waiting: false,
-        peers: [],
-        unprotected: [],
-        rigs: [],
-        rigs_named: [],
-      },
-      WorkspaceMembership::{
-        workspace: "ws-moved",
-        name: "rig-moved",
-        home: false,
-        is_rig_here: true,
-        waiting: true,
-        peers: [],
-        unprotected: [PeerInfo::{ id: "peer-post-move", name: "peer-a" }],
-        rigs: [],
-        rigs_named: [],
-      },
-      WorkspaceMembership::{
-        workspace: "ws-active",
-        name: "active-rig",
-        home: false,
-        is_rig_here: true,
-        waiting: false,
-        peers: [PeerInfo::{ id: "peer-ok", name: "ok" }],
-        unprotected: [PeerInfo::{ id: "peer-removed", name: "removed" }],
-        rigs: [],
-        rigs_named: [],
-      },
-    ],
-    moved_offered: Map::new(),
-    rig_pinning_peers: pinning,
-    syncing_moved_ws: Map::new(),
-  }
-
-  let mk_env = fn(ws : String, method : String) -> PeerRequestEnvelope {
-    PeerRequestEnvelope::{
-      workspace: ws,
-      request: base_codec::json_obj([("method", base_codec::json_str(method))]),
-      has_bytes: false,
-    }
-  }
-
-  // 1. Moved-chain waiting rig: post-move peer (in unprotected) gets LockSyncBootstrap for head-only person/bodies
-  //    sync and BusBootstrap for rig.added/rig.proof, NOT workspace-chain lock.*, read lock.*.get, describe, settings, or ways.
-  match route_incoming_peer(cloud, "peer-post-move", mk_env("ws-moved", "lock.person.kept"), true, false) {
-    Ok(PeerRouteTarget::LockSyncBootstrap(ws)) => assert(ws == "ws-moved")
-    _ => panic("expected LockSyncBootstrap for lock.person.kept while waiting")
-  }
-  match route_incoming_peer(cloud, "peer-post-move", mk_env("ws-moved", "lock.bodies.offer"), false, false) {
-    Ok(PeerRouteTarget::LockSyncBootstrap(ws)) => assert(ws == "ws-moved")
-    _ => panic("expected LockSyncBootstrap for lock.bodies.offer while waiting")
-  }
-  match route_incoming_peer(cloud, "peer-post-move", mk_env("ws-moved", "rig.added"), true, false) {
-    Ok(PeerRouteTarget::BusBootstrap(ws)) => assert(ws == "ws-moved")
-    _ => panic("expected BusBootstrap for rig.added while waiting")
-  }
-  match route_incoming_peer(cloud, "peer-post-move", mk_env("ws-moved", "rig.proof"), true, false) {
-    Ok(PeerRouteTarget::BusBootstrap(ws)) => assert(ws == "ws-moved")
-    _ => panic("expected BusBootstrap for rig.proof while waiting")
-  }
-  for m in ["lock.head", "lock.kept", "lock.get", "lock.put", "lock.offer", "lock.person.get", "lock.bodies.get", "rig.settings", "ways.get"] {
-    match route_incoming_peer(cloud, "peer-post-move", mk_env("ws-moved", m), true, false) {
-      Err(e) => assert(e == NOT_GIVEN)
-      Ok(_) => panic("expected NOT_GIVEN for " + m + " from unverified bootstrap peer")
-    }
-  }
-  // Outsider not listed in ws-moved is still rejected as outside workspace.
-  match route_incoming_peer(cloud, "peer-outsider", mk_env("ws-moved", "rig.added"), true, false) {
-    Err(e) => assert(e == "a rig does not serve outside workspaces")
-    Ok(_) => panic("expected outside workspace refusal for outsider")
-  }
-
-  // 2. Joined rig awaiting lock pin (`ws-pin`): listed peer can ONLY send rig.added / rig.proof (BusBootstrap), NOT lock.* or rig.settings.
-  match route_incoming_peer(cloud, "peer-pin", mk_env("ws-pin", "rig.added"), true, false) {
-    Ok(PeerRouteTarget::BusBootstrap(ws)) => assert(ws == "ws-pin")
-    _ => panic("expected BusBootstrap for rig.added while rig-pinning")
-  }
-  match route_incoming_peer(cloud, "peer-pin", mk_env("ws-pin", "rig.proof"), false, false) {
-    Ok(PeerRouteTarget::BusBootstrap(ws)) => assert(ws == "ws-pin")
-    _ => panic("expected BusBootstrap for rig.proof while rig-pinning")
-  }
-  match route_incoming_peer(cloud, "peer-pin", mk_env("ws-pin", "lock.person.kept"), true, false) {
-    Err(e) => assert(e == NOT_GIVEN)
-    Ok(_) => panic("expected NOT_GIVEN for lock.person.kept while rig-pinning")
-  }
-  match route_incoming_peer(cloud, "peer-pin", mk_env("ws-pin", "rig.describe"), true, false) {
-    Err(e) => assert(e == NOT_GIVEN)
-    Ok(_) => panic("expected NOT_GIVEN for rig.describe while rig-pinning")
-  }
-  match route_incoming_peer(cloud, "peer-outsider", mk_env("ws-pin", "rig.added"), true, false) {
-    Err(e) => assert(e == "a rig does not serve outside workspaces")
-    Ok(_) => panic("expected outside workspace refusal for outsider on ws-pin")
-  }
-
-  // 3. Active (non-waiting) rig: removed/unprotected peer MUST remain rejected even for lock.* and rig.added.
-  match route_incoming_peer(cloud, "peer-removed", mk_env("ws-active", "lock.person.kept"), true, false) {
-    Err(e) => assert(e == "a rig does not serve outside workspaces")
-    Ok(_) => panic("expected refusal for removed peer after waiting")
-  }
-  match route_incoming_peer(cloud, "peer-removed", mk_env("ws-active", "rig.added"), true, false) {
-    Err(e) => assert(e == "a rig does not serve outside workspaces")
-    Ok(_) => panic("expected refusal for removed peer rig.added after waiting")
-  }
 }

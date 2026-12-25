@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DiskLowGate, type DiskTier, nextDiskLowPaused } from "../src/ops/disk.ts";
+import { DiskLowGate, type DiskSpace, nextDiskLowPaused } from "../src/ops/disk.ts";
 import { REMOTE_DISK_LOW_REFUSAL, isRemoteDiskWriteMethod } from "../src/jobs/remote.ts";
 
 test("DiskLowGate caches probes within TTL, single-flights concurrent probes, enforces hysteresis, and fails open", async () => {
   let now = 1_000;
   let probes = 0;
-  let current: DiskTier = "ok";
+  let current: DiskSpace = { free: 40 * 2 ** 30, total: 100 * 2 ** 30 };
   let releaseProbe: (() => void) | null = null;
   let shouldThrow = false;
 
@@ -33,7 +33,7 @@ test("DiskLowGate caches probes within TTL, single-flights concurrent probes, en
   assert.equal(probes, 1);
 
   // 2. Within TTL -> cached, no second probe
-  current = "low";
+  current = { free: 1 * 2 ** 30, total: 100 * 2 ** 30 };
   now += 5_000;
   assert.equal(await gate.isPaused(), false);
   assert.equal(probes, 1);
@@ -56,7 +56,7 @@ test("DiskLowGate caches probes within TTL, single-flights concurrent probes, en
   assert.equal(probes, 2);
 
   // 4. Hysteresis: low -> soft stays paused
-  current = "soft";
+  current = { free: 12 * 2 ** 30, total: 100 * 2 ** 30 };
   now += 10_000;
   assert.equal(await gate.isPaused(), true);
   assert.equal(probes, 3);
@@ -69,19 +69,19 @@ test("DiskLowGate caches probes within TTL, single-flights concurrent probes, en
 
   // 6. Recovery to ok clears pause
   shouldThrow = false;
-  current = "ok";
+  current = { free: 40 * 2 ** 30, total: 100 * 2 ** 30 };
   now += 10_000;
   assert.equal(await gate.isPaused(), false);
   assert.equal(probes, 5);
 
   // 7. External update() applies hysteresis immediately and refreshes TTL
-  assert.equal(gate.update("low"), true);
+  assert.equal(gate.update({ free: 1 * 2 ** 30, total: 100 * 2 ** 30 }), true);
   assert.equal(gate.paused(), true);
   assert.equal(await gate.isPaused(), true);
   assert.equal(probes, 5, "external update refreshes cache TTL");
-  assert.equal(gate.update("soft"), true, "soft holds paused");
-  assert.equal(gate.update("ok"), false, "ok clears paused");
-  assert.equal(nextDiskLowPaused(true, "soft"), true);
+  assert.equal(gate.update({ free: 12 * 2 ** 30, total: 100 * 2 ** 30 }), true, "soft holds paused");
+  assert.equal(gate.update({ free: 40 * 2 ** 30, total: 100 * 2 ** 30 }), false, "ok clears paused");
+  assert.equal(nextDiskLowPaused(true, { free: 12 * 2 ** 30, total: 100 * 2 ** 30 }), true);
 });
 
 test("isRemoteDiskWriteMethod gates task/mirror/upload writes while leaving read, stop, download, and cleanup open", () => {
@@ -124,4 +124,24 @@ test("isRemoteDiskWriteMethod gates task/mirror/upload writes while leaving read
 
   assert.match(REMOTE_DISK_LOW_REFUSAL, /disk is low/i);
   assert.match(REMOTE_DISK_LOW_REFUSAL, /station_list/i);
+});
+
+test("resume and emergency are independent of proactive cleanup", () => {
+  const g = 2 ** 30;
+  for (const total of [20, 58.5, 100, 590, 4096].map(n => n * g)) {
+    const low = Math.min(20 * g, total / 10);
+    const resume = low + Math.min(5 * g, low / 2);
+    const gate = new DiskLowGate(async () => ({ free: low, total }));
+    const update = (free: number) => gate.update({ free, total });
+    assert.equal(update(low), false);
+    assert.equal(update(low - 1), true);
+    assert.equal(update(low), true);
+    assert.equal(update(resume - 1), true);
+    assert.equal(update(resume), false);
+    const floor = Math.min(2 * g, total / 50);
+    update(floor - 1);
+    assert.equal(gate.isEmergency(), true);
+    update(floor);
+    assert.equal(gate.isEmergency(), false);
+  }
 });

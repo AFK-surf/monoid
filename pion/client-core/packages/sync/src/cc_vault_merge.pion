@@ -300,14 +300,6 @@ fn vault_take(h : VaultHeldEdit, v : base_codec::Json, fit : VaultFits) -> Unit 
   }
 }
 
-/// Whether box certificate `c` is held over `had` (`heldOver`).
-fn vault_box_over(fit : VaultFits, had : Option[base_codec::Json], c : base_codec::Json) -> Bool {
-  match had {
-    None => true
-    Some(x) => vault_over(fit.cert(c), fit.cert(x), vj_num(x, "at") <= vj_num(c, "at"))
-  }
-}
-
 /// `c` put among the box certificates (`mergeBox`): one by each `(device, signer)`, those signed by another key on the
 /// same device id kept apart (`extraBoxes`).
 fn vault_merge_box(h : VaultHeldEdit, c : base_codec::Json, fit : VaultFits) -> Unit {
@@ -404,14 +396,6 @@ fn vault_merge_box(h : VaultHeldEdit, c : base_codec::Json, fit : VaultFits) -> 
   let extras = extras_raw.copy()
   base_codec::json_obj_set(extras, c_key, best)
   h.set_in("extraBoxes", device, Some(base_codec::json_obj(extras)))
-}
-
-/// Whether ask `a` is kept over `had` (`heldAskOver`): only those the rules take, advancing by `at`.
-fn vault_ask_over(fit : VaultFits, had : Option[base_codec::Json], a : base_codec::Json) -> Bool {
-  fit.ask(a) && (match had {
-    None => true
-    Some(x) => !fit.ask(x) || vj_num(x, "at") <= vj_num(a, "at")
-  })
 }
 
 /// A device's ask for a vault's key put among those held (`mergeAsk`).
@@ -827,6 +811,13 @@ fn ClientCore::vault_heard(self : ClientCore, address : String, name : String, d
       None => ()
     }
     "vault-joins-changed" => self.vault_read_joins(address, fn() -> Unit { () })
+    "vault-grants-changed" => self.vault_grants_read(address)
+    "vault-reset" => {
+      // P0-6: Immediately re-read `/vault/boxes` + `/vault/resets` + `/vault/vaults` on live reset push
+      // so old devices surface the strong alert and `canRevertReset` without waiting for manual refresh.
+      self.vault_read_station(address, true)
+      self.vault_touched(ws)
+    }
     "vault-item" =>
     match (vj_field(d, "vault"), vj_field(d, "id")) {
       (Some(vid), Some(iid)) => {
@@ -888,7 +879,23 @@ fn ClientCore::vault_heard(self : ClientCore, address : String, name : String, d
       Some(id) => {
         let row = vj_fields(Some(d)).copy()
         base_codec::json_obj_set(row, "station", base_codec::json_str(station))
-        let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit { h.set_in("plain", id, Some(base_codec::json_obj(row))) })
+        let stations = self.vault_plain_stations(ws, station)
+        let others : Array[String] = []
+        let saved = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
+          if vault_plain_takes(h, stations, station, id, d, written=true) {
+            let had = h.get_in("plain", id).unwrap_or(base_codec::json_null())
+            if vj_true(d, "deleted") && vj_text(had, "station") == station && !vj_true(had, "deleted") {
+              for s in h.strings("plainOn") {
+                if s != station { others.push(s) }
+              }
+            }
+            h.set_in("plain", id, Some(base_codec::json_obj(row)))
+          }
+        })
+        if saved {
+          // (deleted by the station it was kept of: another may still have a copy, as `vault_read_station_once`)
+          for s in others { self.vault_read_station(ws + "/" + s, false) }
+        }
       }
       None => ()
     }
@@ -899,6 +906,7 @@ fn ClientCore::vault_heard(self : ClientCore, address : String, name : String, d
       }
       let status = vj_text(d, "status")
       if status == "granted" || status == "denied" {
+        if !self.vault.settled.contains(id) { self.vault_keep_asking_chat(ws, id) }
         if vj_is_obj(base_codec::json_get(d, "cross")) {
           self.vault_read_cross_uses(address)
         } else if vj_text(d, "vault").length() > 0 {
@@ -939,6 +947,7 @@ fn ClientCore::vault_deleted_here(self : ClientCore, ws : String, id : String) -
 
 /// A request answered here, never shown as waiting again (`markSettled`, `SETTLED_KEEP` of them).
 fn ClientCore::vault_mark_settled(self : ClientCore, id : String) -> Unit {
+  self.ask_mark_settled("vault:" + id)
   if self.vault.settled.contains(id) {
     return
   }
@@ -957,6 +966,6 @@ fn ClientCore::vault_mark_settled(self : ClientCore, id : String) -> Unit {
 
 /// Whether `name` is a station's event of the vault (`heard`'s names).
 fn is_vault_event(name : String) -> Bool {
-  name == "vault" || name == "vault-gone" || name == "vault-discover" || name == "vault-joins-changed" || name == "vault-item" ||
+  name == "vault" || name == "vault-gone" || name == "vault-discover" || name == "vault-joins-changed" || name == "vault-grants-changed" || name == "vault-reset" || name == "vault-item" ||
   name == "vault-box" || name == "vault-ask" || name == "vault-plain" || name == "vault-request"
 }

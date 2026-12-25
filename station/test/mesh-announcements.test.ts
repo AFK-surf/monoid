@@ -438,7 +438,7 @@ async function peerExchange(answer: (request: any) => Promise<unknown>, meshConf
 const updateFailed = <T extends { level: string; message: string }>(said: T[]) => said.filter((l) => l.level === "WARN" && /mesh directory update failed/.test(l.message));
 
 test("a peer from before the directory exchange is not tried again on a timer, and is no warning", async () => {
-  for (const refusal of ["session and task key are required (at most 256 / 128 bytes)", "unsupported peer method meshRelays.exchange"]) {
+  for (const refusal of ["session and task key are required (at most 256 / 128 bytes)", "unsupported peer method meshRelays.exchange", "meshRelays.exchange is not open to other workspaces: only reading and writing in the chats shared with them"]) {
     const t = await peerExchange(async () => { throw new Error(refusal); });
     try {
       await t.settled();
@@ -447,6 +447,14 @@ test("a peer from before the directory exchange is not tried again on a timer, a
       assert.deepEqual(updateFailed(t.said), [], JSON.stringify(t.said));
     } finally { await t.close(); }
   }
+});
+
+test("a peer missing a blob or record is no peer from before: tried again on the backoff", async () => {
+  const t = await peerExchange(async () => { throw new Error("blob not found"); });
+  try {
+    await t.timers(1);
+    assert.deepEqual(t.waits, [5_000]);
+  } finally { await t.close(); }
 });
 
 test("a peer that does not answer is said at INFO and tried again from 5 s, doubling to 10 min", async () => {

@@ -14,7 +14,7 @@ let about_local : String =
 #|{"data":"~/.stillfail","runner":"service","version":"0.1.1288","service":{"kind":"launchd","name":"fail.still.station"},"workspace":{"id":"ws1","station":"st1","name":"星火工作室","stationName":"Willow","removed":false}}
 
 // origin: accounts_wbtest.mbt:1687:1:39:54
-let whitelisted_three : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st1")), ("name", codec::Json::String("Willow")), ("online", codec::Json::True), ("acceptAutoChats", codec::Json::False)])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st2")), ("name", codec::Json::String("Maple")), ("online", codec::Json::True), ("acceptAutoChats", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st3")), ("name", codec::Json::String("Birch")), ("online", codec::Json::True), ("acceptAutoChats", codec::Json::False)]))]
+let whitelisted_three : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st1")), ("name", codec::Json::String("Willow")), ("online", codec::Json::True), ("acceptAutoChats", codec::Json::False)])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st2")), ("name", codec::Json::String("Maple")), ("online", codec::Json::True), ("acceptAutoChats", codec::Json::True), ("labels", codec::Json::Object(collections::ordered_map_from_array([("工作区白名单", codec::Json::String("true"))])))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st3")), ("name", codec::Json::String("Birch")), ("online", codec::Json::True), ("acceptAutoChats", codec::Json::False)]))]
 
 // origin: agent_card_node_wbtest.mbt:9:1:25:25
 let agent_at : String = "s-c1"
@@ -373,6 +373,13 @@ let root_said : String = "安全模式由 Ana 开启"
 let rig_workspace : sfbase::Workspace = sfbase::Workspace::{ id: "ws1", name: "星火工作室", emoji: "", icon: "", email: "" }
 
 // origin: settings_rig_wbtest.mbt:176:1:41:41
+// (stations_overview_wbtest_test.pion) the overview's releases' dialog as a test gives it, none where it gives none
+let so_test_open_updates : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
+
+// (stations_overview_wbtest_test.pion) the workspace the overview is shown for, as the wide frame moves it under a page
+// it keeps: none, the tests' own
+let so_test_ws : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+
 let page_cases : Array[(Double, Int)] = [(390.0, 2), (390.0, 0), (720.0, 0), (1100.0, 2), (1280.0, 0)]
 
 // origin: sizes_across_known_wbtest.mbt:7:1:9:57
@@ -396,7 +403,7 @@ let viz_node_widget : String = "{\"title\":\"看板\",\"root\":{\"type\":\"card\
 let way_test_room : ui::Style = ui::css("w=Full px=S4")
 
 // origin: workspace_page_wbtest.mbt:136:1:57:57
-let ws_screens : Array[(String, Int, Double, Double)] = [("sheet", 2, 390.0, 960.0), ("mouse sheet", 0, 390.0, 960.0), ("wide", 0, 1200.0, 960.0)]
+let ws_screens : Array[(String, Int, Double, Double)] = [("sheet", 2, 390.0, 1200.0), ("mouse sheet", 0, 390.0, 1200.0), ("wide", 0, 1200.0, 1200.0)]
 
 // (账号's time on top in setting_tester: a test brings it on top again by raising it)
 let me_stint : signals::Signal[Int] = signals::signal(0)

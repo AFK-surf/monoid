@@ -20,15 +20,16 @@ test("a station release includes every worker built, including workers in new di
       "natives/stillfail-station-w.exe", "natives/mesh.node", "natives/stillfail-runner", "natives/stillfail-rescue", "natives/stillfail-rescue.exe",
       "natives/stillfail-screen.exe", "natives/stillfail-screen-linux", "natives/agent-desktop.exe", "natives/ghostty-vt.dll",
       "natives/stillfail-pion", "natives/stillfail-pion.exe", "natives/stillfail-station-pion", "natives/stillfail-station-pion.exe", "natives/stillfail-cli", "natives/stillfail-cli.exe",
-      "natives/mar", "natives/still.fail Helper.app/Contents/MacOS/helper"]) file(path);
+      "natives/stillfail-updater", "natives/mar", "natives/stillfail-updater.exe", "natives/mar.exe", "natives/still.fail Helper.app/Contents/MacOS/helper", "natives/monoid Helper.app/Contents/MacOS/helper"]) file(path);
     // A release may run after a different build in the same checkout; its files must not leak into this one.
     file("station/dist/stale/old-worker.js");
     file("mock-bin/node", `#!/bin/sh
 set -eu
+if [ "$2" = files ]; then script=$1; target=$3; shift 3; for part do "$0" "$script" file "$part" "$target"; done; exit 0; fi
 case "$1" in
   */native.ts) [ "$2" != check-win ] || { printf '%s %s %s %s\\n' "$3" "$4" "$5" "$6" >> "$BUNDLE_TEST_ROOT/check-win.log"; exit 0; }; case "$3" in
     launcher) name=stillfail-station ;; mesh) name=mesh.node ;; runner) name=stillfail-runner ;; rescue) name=stillfail-rescue; case "$4" in win32-*) name=stillfail-rescue.exe ;; esac ;;
-    helper) name='still.fail Helper.app' ;; pion-reader) name=stillfail-pion; case "$4" in win32-*) name=stillfail-pion.exe ;; esac ;; station-pion) name=stillfail-station-pion; case "$4" in win32-*) name=stillfail-station-pion.exe ;; esac ;; cli) name=stillfail-cli; case "$4" in win32-*) name=stillfail-cli.exe ;; esac ;; mar) name=mar ;; screen) name=stillfail-screen.exe ;; screen-linux) name=stillfail-screen-linux ;; agent-desktop) name=agent-desktop.exe ;;
+    helper) name='still.fail Helper.app' ;; pion-reader) name=stillfail-pion; case "$4" in win32-*) name=stillfail-pion.exe ;; esac ;; station-pion) name=stillfail-station-pion; case "$4" in win32-*) name=stillfail-station-pion.exe ;; esac ;; cli) name=stillfail-cli; case "$4" in win32-*) name=stillfail-cli.exe ;; esac ;; updater) name=stillfail-updater; case "$4" in win32-*) name=stillfail-updater.exe ;; esac ;; mar) name=mar; case "$4" in win32-*) name=mar.exe ;; esac ;; screen) name=stillfail-screen.exe ;; screen-linux) name=stillfail-screen-linux ;; agent-desktop) name=agent-desktop.exe ;;
     *) exit 1 ;;
   esac; printf '%s/natives/%s\\n' "$BUNDLE_TEST_ROOT" "$name" ;;
   */installers.ts) : ;;
@@ -63,8 +64,11 @@ done
       assert.ok(existsSync(join(station, win ? "stillfail-station-pion.exe" : "stillfail-station-pion")), `${platform}: the Pion station`);
       assert.equal(existsSync(join(station, win ? "stillfail-pion.exe" : "stillfail-pion")), !win, `${platform}: Unix symlink, no Windows duplicate`);
       assert.ok(existsSync(join(station, win ? "stillfail-cli.exe" : "stillfail-cli")), `${platform}: stillfail-cli, each job's stillfail-job`);
-      assert.equal(existsSync(join(station, "mar")), !win, `${platform}: mar`);
+      assert.ok(existsSync(join(station, win ? "stillfail-updater.exe" : "stillfail-updater")), `${platform}: stillfail-updater`);
+      assert.ok(existsSync(join(station, win ? "mar.exe" : "mar")), `${platform}: mar`);
+      if (win) assert.ok(!existsSync(join(station, "mar")), `${platform}: unexpected mar without .exe`);
       assert.ok(existsSync(join(root, "out/stillfail/rescue", win ? "stillfail-rescue.exe" : "stillfail-rescue")), `${platform}: the rescue daemon seed`);
+      for (const product of ["still.fail", "monoid"]) assert.equal(existsSync(join(station, `${product} Helper.app`, "Contents/MacOS/helper")), platform === "darwin-arm64", `${platform}: ${product} Helper`);
       assert.equal(existsSync(join(station, "stillfail-screen.exe")), win, `${platform}: the Windows screen helper`);
       assert.equal(existsSync(join(station, "agent-desktop.exe")), win, `${platform}: agent-desktop`);
       // Windows on ARM64's runner links ghostty-vt.dll (scripts/native.ts withGhosttyVt): beside it
@@ -88,14 +92,15 @@ test("a bundle told the station is built reuses station/dist", { skip: process.p
     mkdirSync(join(root, "scripts"), { recursive: true });
     cpSync(fileURLToPath(new URL("../../scripts/station-bundle.sh", import.meta.url)), join(root, "scripts/station-bundle.sh"));
     for (const path of ["bin/stillfail", ".node-version", "natives/stillfail-station", "natives/mesh.node", "natives/stillfail-runner",
-      "natives/stillfail-rescue", "natives/stillfail-pion", "natives/stillfail-station-pion", "natives/stillfail-cli", "natives/mar", "natives/stillfail-screen-linux",
+      "natives/stillfail-rescue", "natives/stillfail-pion", "natives/stillfail-station-pion", "natives/stillfail-cli", "natives/stillfail-updater", "natives/mar", "natives/stillfail-screen-linux",
       "station/dist/pion-rules/rules.wasm"]) file(path);
     file("station/dist/main.js", "built before");
     file("mock-bin/node", `#!/bin/sh
 set -eu
+if [ "$2" = files ]; then script=$1; target=$3; shift 3; for part do "$0" "$script" file "$part" "$target"; done; exit 0; fi
 case "$1" in
   */native.ts) [ "$2" != check-win ] || { printf '%s %s %s %s\\n' "$3" "$4" "$5" "$6" >> "$BUNDLE_TEST_ROOT/check-win.log"; exit 0; }; case "$3" in
-    launcher) name=stillfail-station ;; mesh) name=mesh.node ;; runner) name=stillfail-runner ;; rescue) name=stillfail-rescue ;; pion-reader) name=stillfail-pion ;; station-pion) name=stillfail-station-pion ;; cli) name=stillfail-cli ;; mar) name=mar ;;
+    launcher) name=stillfail-station ;; mesh) name=mesh.node ;; runner) name=stillfail-runner ;; rescue) name=stillfail-rescue ;; pion-reader) name=stillfail-pion ;; station-pion) name=stillfail-station-pion ;; cli) name=stillfail-cli ;; updater) name=stillfail-updater ;; mar) name=mar ;;
     screen-linux) name=stillfail-screen-linux ;; *) exit 1 ;;
   esac; printf '%s/natives/%s\\n' "$BUNDLE_TEST_ROOT" "$name" ;;
   */installers.ts) : ;;

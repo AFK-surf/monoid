@@ -7,38 +7,73 @@ import "station_store"
 // Station notices for automatic account/runtime failover (`station/src/sessions/run-change.ts`)
 // and shared rate-limit failure classification (`failover.pion` / `turns.pion`).
 
+// Maps a structured `TurnFailKind` to its `FailureReason`, falling back to text classification
+// (`station_drivers::failure_of`) when `fail_kind` is `Model` or `Other`.
+fn turn_fail_reason(fail_kind : TurnFailKind, error_msg : String) -> station_drivers::FailureReason {
+  match fail_kind {
+    TurnFailKind::ModelUnsupported => station_drivers::FailureReason::Model
+    TurnFailKind::RateLimit => station_drivers::FailureReason::RateLimit
+    TurnFailKind::Overloaded => station_drivers::FailureReason::Overloaded
+    TurnFailKind::Auth => station_drivers::FailureReason::Auth
+    TurnFailKind::Refused => station_drivers::FailureReason::Refused
+    TurnFailKind::Blocked => station_drivers::FailureReason::Blocked
+    TurnFailKind::Denied => station_drivers::FailureReason::Denied
+    TurnFailKind::Network => station_drivers::FailureReason::Network
+    TurnFailKind::Context => station_drivers::FailureReason::Context
+    TurnFailKind::Exited => station_drivers::FailureReason::Exited
+    TurnFailKind::OpenTimeout | TurnFailKind::Silent => station_drivers::FailureReason::Network
+    TurnFailKind::RuntimeMissing(_) | TurnFailKind::Unanswered => station_drivers::FailureReason::Other
+    TurnFailKind::Model | TurnFailKind::Other => station_drivers::failure_of(error_msg, station_drivers::FailureWords::empty())
+  }
+}
+
 fn is_rate_limit_failure(fail_kind : TurnFailKind, msg : String) -> Bool {
   if upstream_failed(fail_kind, msg) { return false }
   match fail_kind {
     TurnFailKind::RateLimit => true
-    TurnFailKind::Auth | TurnFailKind::ModelUnsupported | TurnFailKind::Overloaded => false
+    TurnFailKind::Auth | TurnFailKind::Refused | TurnFailKind::Blocked | TurnFailKind::Denied | TurnFailKind::Network | TurnFailKind::Context | TurnFailKind::Exited | TurnFailKind::ModelUnsupported | TurnFailKind::Overloaded | TurnFailKind::OpenTimeout | TurnFailKind::Unanswered | TurnFailKind::Silent => false
     _ => station_drivers::failure_of(msg, station_drivers::FailureWords::empty()) is station_drivers::FailureReason::RateLimit
   }
 }
 
 // The reasons a failed turn's `detail` begins with (`<reason>: <message>`, sessions_actors `actor_run_turn.pion`),
 // as the cores' `failureText` and `station_sessions` `is_failed_again` / `is_failed_continue` read them.
-let FAILURE_DETAIL_REASONS : Array[String] = ["auth", "refused", "blocked", "denied", "rate_limit", "overloaded", "network", "context", "model", "model_unsupported", "exited", "other", "limit"]
+let FAILURE_DETAIL_REASONS : ImmArray[String] = ["auth", "refused", "blocked", "denied", "rate_limit", "overloaded", "network", "context", "model", "model_unsupported", "exited", "other", "limit"]
 
 // A failed turn's `detail` as the Node station keeps it (sessions_actors `actor_run_turn.pion`): `<reason>: <message>`.
 // One its runtime ended (`ran`) leads with its failure's kind, else what the message says (`station_drivers::failure_of`,
 // `runtime.ts` `failureOf`); one the station failed itself (its process not opened, its files not restored) with
 // `other`, as the actor's `start_turn_handle_error` says it, but for a limit, which waits for its refill. One already
-// led by a reason is kept as it came.
+// led by a reason is kept as it came, but a limit, whose readers look for `rate_limit` (`session_refills`, a retry).
 fn failure_detail(fail_kind : TurnFailKind, msg : String, ran~ : Bool = true) -> String {
+  if fail_kind is TurnFailKind::RuntimeMissing(_) { return "other: " + msg }
   let colon = msg.index_of(":")
-  if colon > 0 && FAILURE_DETAIL_REASONS.contains(msg.slice(0, colon)) { return msg }
+  if colon > 0 && base_codec::string_in(FAILURE_DETAIL_REASONS, msg.slice(0, colon)) {
+    let lead = msg.slice(0, colon)
+    if !(fail_kind is TurnFailKind::RateLimit) || lead == "rate_limit" || lead == "limit" { return msg }
+  }
   let reason = if is_rate_limit_failure(fail_kind, msg) {
     "rate_limit"
-  } else if !ran {
+  } else if !ran || (fail_kind is TurnFailKind::Other && msg == AGY_STATE_DIR_INVALID) {
     "other"
   } else if upstream_failed(fail_kind, msg) {
     "overloaded"
   } else {
     match fail_kind {
       TurnFailKind::Auth => "auth"
+      TurnFailKind::Refused => "refused"
+      TurnFailKind::Blocked => "blocked"
+      TurnFailKind::Denied => "denied"
+      TurnFailKind::Network => "network"
+      TurnFailKind::Context => "context"
+      TurnFailKind::Exited => "exited"
       TurnFailKind::ModelUnsupported => "model_unsupported"
-      TurnFailKind::Model => "model"
+      TurnFailKind::Silent => "network"
+      TurnFailKind::OpenTimeout | TurnFailKind::Unanswered => "other"
+      TurnFailKind::Model => match station_drivers::failure_of(msg, station_drivers::FailureWords::empty()) {
+        station_drivers::FailureReason::Other => "model"
+        r => station_drivers::failure_reason_to_str(r)
+      }
       _ => station_drivers::failure_reason_to_str(station_drivers::failure_of(msg, station_drivers::FailureWords::empty()))
     }
   }
@@ -53,7 +88,21 @@ fn insert_station_notice(db : sql_db::Db, key : String, said : String, notice : 
   })
 }
 
-fn post_account_switch_notice(w : Option[World], db : sql_db::Db, data : String, key : String, from_label : String, to_label : String, now_ms : Int64) -> Unit {
+// Whether another account alone, picked for `key`, is the choice of its first one: it had no turn, and no process of it
+// opened but one started ahead of its first message, so there is no conversation to say it in (hub.ts `notifyMoved`).
+fn first_account_pick(db : sql_db::Db, key : String) -> Bool {
+  match db.first(
+    "SELECT 1 FROM sessions s WHERE s.key=?1 AND COALESCE(s.profile_pinned,0)=0 AND COALESCE(s.cwd,'')='' AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.session_key=s.key) AND (COALESCE(s.runtime_session_id,'')<>'' OR NOT EXISTS (SELECT 1 FROM runtime_sessions r WHERE r.session_key=s.key))",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
+// `asked`: a person chose it, which is always said.
+fn post_account_switch_notice(w : Option[World], db : sql_db::Db, data : String, key : String, from_label : String, to_label : String, now_ms : Int64, asked~ : Bool = false) -> Unit {
+  if !asked && first_account_pick(db, key) { return }
   let lang = failover_words(w, data)
   let said = lang.tr("station.notice.runAccountChanged", [("was", from_label), ("now", to_label)])
   let code = station_ops::notice_code(
@@ -134,6 +183,41 @@ struct ConfigureEffect {
   after : RunShown
   updated : Bool
   afresh_only : Bool
+  by : String
+  afresh : Option[base_codec::Json]
+}
+
+fn session_configured_log(key : String, eff : ConfigureEffect) -> Option[(String, Array[(String, base_codec::Json)])] {
+  if eff.afresh_only {
+    let afresh_val = match eff.afresh {
+      Some(Bool(b)) => base_codec::json_bool(b)
+      _ => base_codec::json_str("station's")
+    }
+    let fields : Array[(String, base_codec::Json)] = [
+      ("session", base_codec::json_str(key)),
+      ("afresh", afresh_val),
+    ]
+    if eff.by != "" { fields.push(("by", base_codec::json_str(eff.by))) }
+    return Some(("going on afresh once its cache is over set", fields))
+  }
+  if !eff.updated { return None }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("session", base_codec::json_str(key)),
+    ("profile", base_codec::json_str(eff.after.profile)),
+    ("pinned", base_codec::json_bool(eff.after.pinned)),
+    ("model", match eff.after.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }),
+    ("effort", match eff.after.effort { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }),
+    ("context", match eff.after.context { Some(c) => sql_db::int64_to_json(c); None => base_codec::json_str("") }),
+  ]
+  if eff.by != "" { fields.push(("by", base_codec::json_str(eff.by))) }
+  Some(("session changed", fields))
+}
+
+fn emit_session_configured_log(w : World, key : String, eff : ConfigureEffect) -> Unit {
+  match session_configured_log(key, eff) {
+    Some((msg, fields)) => host_upkeep::station_log_info(w, "hub", msg, fields)
+    None => ()
+  }
 }
 
 fn RunShown::empty() -> RunShown {
@@ -301,7 +385,7 @@ fn post_run_changed_notice(w : Option[World], db : sql_db::Db, data : String, ke
 
 // Unified post-configure finisher shared across all 5 configure channels (App member settings,
 // local Settings, MCP `chat_configure`, peer `session.configure`, and single-session connect bind sync):
-// 1. Posts `station.notice.runChanged` (before `switch_now` when stopping a live turn, else after `evict_idle`);
+// 1. Posts `station.notice.runChanged` (before `stop_for_switch_now` when stopping a live turn, else after `evict_idle`);
 // 2. Runs `try_compact_to_cap`;
 // 3. When idle after a `rate_limit` or `overloaded`/`network:` waiting failure, immediately clears expired
 //    waits and delivers pending input or resumes the session (`lifecycle.ts:475-496`, `actor_run_lifecycle.pion:3234-3270`).
@@ -318,9 +402,15 @@ fn after_session_configured_with(
   on_resume~ : Option[(Map[String, base_codec::Json], Int64, String) -> Bool] = None,
 ) -> Unit {
   if !eff.updated {
-    if eff.afresh_only { told_session(owner, key) }
+    if eff.afresh_only {
+      told_session(owner, key)
+      match w_opt { Some(w) => emit_session_configured_log(w, key, eff); None => () }
+    }
     return
   }
+  cancel_model_switch(owner,key)
+  refused_over(owner,key)
+  let _ = owner.failover.overloaded_retries.remove(key)
   let ran_anew = run_shown_changed(eff.before, eff.after)
   let acp_switch = eff.after.runtime == "acp" && eff.before.runtime == "acp" && eff.before.profile != eff.after.profile
   let context_changed = eff.before.context != eff.after.context
@@ -334,6 +424,7 @@ fn after_session_configured_with(
     let _ = stop_for_switch_now(db, owner, key)
     told_session(owner, key)
   } else {
+    note_run_changed(owner, key, Some(eff.before.identity()))
     if context_changed || runtime_changed || acp_switch || mode_changed {
       evict_idle(owner, key)
     }
@@ -343,7 +434,42 @@ fn after_session_configured_with(
     told_session(owner, key)
   }
   match on_compact { Some(f) => f(key); None => () }
-  if owner.active.contains(key) || has_suspended_turn(owner, key) || owner.rooms.held(key) || moving_here(owner, key) {
+  // If this chat (or its `handover_together` group) was move-stopped waiting on an account it no longer needs
+  // after configure, clear stopped.log + release every group member's stopped hold immediately, delivering queued
+  // pending messages once (or notifying the session if none are pending; lifecycle.ts `configure`).
+  let mut released_delivered_self = false
+  let group_keys = host_upkeep::handover_together(db, key)
+  let mut any_held = owner.rooms.held(key)
+  if !any_held {
+    for gk in group_keys {
+      if owner.rooms.held(gk) { any_held = true; break }
+    }
+  }
+  if any_held {
+    let home = failover_home_ws(w_opt, owner.data).unwrap_or("")
+    match host_upkeep::take_stopped_if_unneeded(owner.data, db, "", home, key) {
+      Ok(released) => {
+        for rk in released {
+          let rel_keys = host_upkeep::handover_together(db, rk)
+          if !rel_keys.contains(rk) { rel_keys.push(rk) }
+          for gk in rel_keys {
+            owner.rooms.end_stopped(gk)
+            if !owner.rooms.held(gk) {
+              if can_give(db, owner, gk) {
+                if gk == key { released_delivered_self = true }
+                match on_deliver { Some(f) => f(gk); None => () }
+              } else {
+                told_session(owner, gk)
+              }
+            }
+          }
+        }
+      }
+      Err(_) => ()
+    }
+  }
+  match w_opt { Some(w) => emit_session_configured_log(w, key, eff); None => () }
+  if released_delivered_self || owner.active.contains(key) || has_suspended_turn(owner, key) || owner.rooms.held(key) || moving_here(owner, key) {
     return
   }
   let srow = match db.first(
@@ -360,11 +486,27 @@ fn after_session_configured_with(
     Ok(Some(r)) => r
     _ => return
   }
+  if eff.before.profile != eff.after.profile {
+    for item in borrow_items(owner, BorrowQueueKind::AutoResume) {
+      if item.key == key {
+        borrow_forget(owner, key)
+        if can_give(db, owner, key) && on_deliver is Some(deliver) {
+          deliver(key)
+          return
+        }
+        if on_resume is Some(resume) && resume(srow, item.tid, cut_off_words(db, owner, key)) { return }
+        manual_resume_notice(w_opt, db, owner, key, item.turn, now_ms)
+        return
+      }
+    }
+  }
   if text_column(last, "outcome") != "failed" { return }
   let detail = text_column(last, "detail")
   let declared = text_column(last, "declared")
   let is_overloaded_retry = detail.starts_with("overloaded") && declared == "waiting"
-  let is_network_retry = detail.starts_with("network:") && declared == "waiting"
+  let is_borrow_retry = detail.starts_with("borrow_not_lent:") && declared == "waiting"
+  if is_borrow_retry { clear_failed_input(owner, key) }
+  let is_network_retry = (detail.starts_with("network:") || is_borrow_retry) && declared == "waiting"
   let is_rate_limit = detail.starts_with("rate_limit")
   if !is_rate_limit && !is_overloaded_retry && !is_network_retry { return }
   let words = if is_overloaded_retry {
@@ -374,10 +516,12 @@ fn after_session_configured_with(
   } else {
     station_drivers::GO_ON_AFTER_SPENT
   }
-  if has_pending_delivery(db, key, notices=Some(owner.notices)) {
+  let words = with_unread_words(words, detail.ends_with(WORDS_UNREAD))
+  if can_give(db, owner, key) {
     cancel_waiting(owner, key)
     net_forget(owner, key)
     let _ = owner.failover.refill_failures.remove(key)
+    let _ = owner.failover.overloaded_retries.remove(key)
     match on_deliver { Some(f) => f(key); None => () }
     return
   }
@@ -394,6 +538,7 @@ fn after_session_configured_with(
   cancel_waiting(owner, key)
   net_forget(owner, key)
   let _ = owner.failover.refill_failures.remove(key)
+  let _ = owner.failover.overloaded_retries.remove(key)
 }
 
 fn after_session_configured(

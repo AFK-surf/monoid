@@ -76,11 +76,11 @@ fn read_profile_status_map(data : String) -> Map[String, base_codec::Json] {
   let map : Map[String, base_codec::Json] = Map::new()
   match sql_db::Db::attach(data + "/stillfail.db") {
     Ok(db) => {
-      match db.all("SELECT profile, check_json FROM profile_status", []) {
+      // (kept for the process by the store's file: this short connection reads the table only as it changed)
+      match host_sessions::profile_status_load_rows(db) {
         Ok(rows) => {
           for r in rows {
-            let id = match r.get("profile") { Some(Str(s)) => s; _ => "" }
-            let raw = match r.get("check_json") { Some(Str(s)) => s; _ => "" }
+            let (id, raw, _) = r
             if id != "" && raw != "" {
               match base_codec::json_parse(raw) { Ok(j) => map.set(id, j); Err(_) => () }
             }
@@ -129,7 +129,7 @@ fn read_acp_line(w : World, child : proc::Child, buf : Array[String]) -> Option[
 fn check_vertex_agy_profile(w : World, data : String, profile : base_codec::Json) -> (String, Array[String]) {
   let raw_home = station_common::json_str_field(profile, "home").unwrap_or("")
   if raw_home == "" { return ("failed", []) }
-  let home = if raw_home.starts_with("/") { raw_home } else { data + "/" + raw_home }
+  let home = station_sys::resolve_under(data, raw_home)
   let access = base_codec::json_get(profile, "access").unwrap_or(base_codec::json_null())
   let key_text = station_common::json_str_field(access, "key").unwrap_or("")
   if key_text == "" { return ("failed", []) }
@@ -143,16 +143,17 @@ fn check_vertex_agy_profile(w : World, data : String, profile : base_codec::Json
   if !station_sys::write_file_atomic(creds_path, key_text.to_bytes()) { return ("failed", []) }
 
   let env : Map[String, String] = Map::new()
-  for entry in station_sys::env_all() {
-    let eq = entry.index_of("=")
-    if eq > 0 { env.set(entry.slice(0, eq), entry.slice(eq + 1, entry.length())) }
-  }
   env.set("AGY_ADC_AUTH", "1")
   if project_id != "" { env.set("GOOGLE_CLOUD_PROJECT", project_id) }
   env.set("GOOGLE_APPLICATION_CREDENTIALS", creds_path)
-  let opts = proc::SpawnOptions::{ ..proc::spawn_options(), cwd: home, env_set: env, clear_env: true }
+  let unset : Array[String] = []
+  let argv = match host_sessions::account_child_env(w, data, station_common::json_str_field(profile, "id").unwrap_or(""), env, unset) {
+    Ok(_) => match host_sessions::pool_cgroup_prepare_spawn(w, ["agy", "acp"], env, unset) { Ok(a) => a; Err(_) => return ("failed", []) }
+    Err(_) => return ("failed", [])
+  }
+  let opts = proc::SpawnOptions::{ ..proc::spawn_options(), cwd: home, env_set: env, env_unset: unset }
   let models : Array[String] = []
-  let ok = match host_runtime::with_child(w, ["agy", "acp"], opts, fn(child : proc::Child) -> Result[Unit, String] {
+  let ok = match host_runtime::with_child(w, argv, opts, fn(child : proc::Child) -> Result[Unit, String] {
     let buf : Array[String] = [""]
     let _ = proc::child_write_stdin_str(w, child, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1}}\n")?
     let _ = read_acp_line(w, child, buf)
@@ -218,7 +219,7 @@ fn claude_token_reply(w : World, creds_path : String, rejected : String) -> host
 
 fn compute_profile_fp(w : World, data : String, profile : base_codec::Json) -> String {
   let raw_home = station_common::json_str_field(profile, "home").unwrap_or("")
-  let home = if raw_home.starts_with("/") { raw_home } else { data + "/" + raw_home }
+  let home = station_sys::resolve_under(data, raw_home)
   let toml = fs_read(w, home + "/config.toml").unwrap_or("")
   let env_s = match base_codec::json_get(profile, "env") { Some(v) => base_codec::json_stringify(v); None => "" }
   crypto::sha256_hex((toml + "\n" + env_s).to_bytes())
@@ -281,7 +282,7 @@ fn register_admin_parts(
     }
     let home = parts_home_ws(w, data)
     let viewer = host_upkeep::UpkeepViewer::{ workspace: home, home: true, scopes: ["write"], email: "", lang: "", manage: true }
-    let sreq = AdminSearchReq::{ query: q, viewer: viewer, kinds: kinds, has_kinds: has_kinds, limit: limit, offset: offset, archived: archived, typist: "", again: false }
+    let sreq = AdminSearchReq::{ query: q, viewer: viewer, kinds: kinds, has_kinds: has_kinds, limit: limit, offset: offset, archived: archived, typist: "", again: false, typing_seq: 0 }
     host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit {
       submit_or_503(pool, AdminTask::Search(sreq, done), done)
     })
@@ -327,7 +328,8 @@ fn register_admin_parts(
       let offset = match base_codec::json_get(opts, "offset") { Some(Num(d, _)) => d.to_int(); _ => 0 }
       let archived = station_common::json_bool_field(opts, "archived")
       let viewer = host_upkeep::UpkeepViewer::{ workspace: ws, home: is_home, scopes: scopes.to_imm(), email: "", lang: "", manage: false }
-      let sreq = AdminSearchReq::{ query: q, viewer: viewer, kinds: kinds, has_kinds: has_kinds, limit: limit, offset: offset, archived: archived, typist: typist, again: again }
+      let typing_seq = host_upkeep::next_db_search_seq()
+      let sreq = AdminSearchReq::{ query: q, viewer: viewer, kinds: kinds, has_kinds: has_kinds, limit: limit, offset: offset, archived: archived, typist: typist, again: again, typing_seq: typing_seq }
       submit_or_503(pool, AdminTask::Search(sreq, done), done)
     })
   }))
@@ -387,7 +389,7 @@ fn register_admin_parts(
       let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => return parts_err(400, "invalid JSON") }
       let prof = base_codec::json_get(j, "profile").unwrap_or(base_codec::json_null())
       let raw_home = station_common::json_str_field(prof, "home").unwrap_or("")
-      let home = if raw_home.starts_with("/") { raw_home } else { data + "/" + raw_home }
+      let home = station_sys::resolve_under(data, raw_home)
       let rejected = station_common::json_str_field(j, "rejected").unwrap_or("")
       claude_token_reply(w, home + "/.credentials.json", rejected)
     })
@@ -397,7 +399,7 @@ fn register_admin_parts(
     host_http::Handler::Text(fn(raw : String) -> host_http::Reply {
       let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
       let rejected = station_common::json_str_field(j, "rejected").unwrap_or("")
-      let home = env_get(w, "HOME").unwrap_or("")
+      let home = station_sys::env_homedir()
       claude_token_reply(w, home + "/.claude/.credentials.json", rejected)
     })
   }))
@@ -407,16 +409,17 @@ fn register_admin_parts(
       let arr = match base_codec::json_parse(raw) { Ok(Arr(xs)) if xs.length() >= 1 => xs; _ => return parts_err(400, "invalid args") }
       let prof = arr[0]
       let pid = station_common::json_str_field(prof, "id").unwrap_or("")
-      let m = fp_cache.lock()
-      let cached = m.get(pid)
-      fp_cache.unlock()
+      let cached = fp_cache.with_lock(fn(m) {
+        let cached = m.get(pid)
+        cached
+      })
       match cached {
         Some(fp) => parts_json_ok(base_codec::json_str(fp))
         None => {
           let fp = compute_profile_fp(w, data, prof)
-          let m2 = fp_cache.lock()
-          m2.set(pid, fp)
-          fp_cache.unlock()
+          fp_cache.with_lock(fn(m2) {
+            m2.set(pid, fp)
+          })
           parts_json_ok(base_codec::json_str(fp))
         }
       }
@@ -429,9 +432,9 @@ fn register_admin_parts(
       let prof = arr[0]
       let pid = station_common::json_str_field(prof, "id").unwrap_or("")
       let fp = compute_profile_fp(w, data, prof)
-      let m = fp_cache.lock()
-      m.set(pid, fp)
-      fp_cache.unlock()
+      fp_cache.with_lock(fn(m) {
+        m.set(pid, fp)
+      })
       parts_json_ok(base_codec::json_obj([("fingerprint", base_codec::json_str(fp))]))
     })
   }))
@@ -440,7 +443,8 @@ fn register_admin_parts(
     host_http::Handler::Text(fn(raw : String) -> host_http::Reply {
       let arr = match base_codec::json_parse(raw) { Ok(Arr(xs)) if xs.length() >= 1 => xs; _ => return parts_err(400, "invalid args") }
       let opts = arr[0]
-      let lang = if arr.length() >= 2 { match arr[1] { Str(s) => s; _ => "en" } } else { "en" }
+      // (the person's language when the call gives one, else the station's: lifecycle.ts `newSession`)
+      let lang = if arr.length() >= 2 { match arr[1] { Str(s) => s; _ => "" } } else { "" }
       let pid = station_common::json_str_field(opts, "profile").unwrap_or("")
       let runtime = station_common::json_str_field(opts, "runtime").unwrap_or("claude")
       let model = station_common::json_str_field(opts, "model").unwrap_or("")
@@ -474,11 +478,7 @@ fn register_admin_parts(
           None => ()
         }
         if !allowed.contains(model) {
-          let msg = if lang.starts_with("zh") {
-            "「" + pname + "」无法运行 " + model
-          } else {
-            pname + " cannot run " + model
-          }
+          let msg = host_upkeep::config_lang(w, data).in_lang(lang).tr("station.profile.modelOff", [("profile", pname), ("model", model)])
           return parts_err(400, msg)
         }
       }

@@ -1,5 +1,7 @@
+import "base_codec"
 import "crypto"
 import "host_connects"
+import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
 import "station_common"
@@ -24,11 +26,13 @@ struct NodeBuild {
 }
 
 /// A Node unpacked under `<data>/node/<dist>` for npm installs when the machine has no npm (`runtimes.ts` `OwnNode`).
+/// Global packages are installed under `global` (`<data>/node/global`), separate from `at`.
 struct OwnNode {
   version : String
   build : NodeBuild
   at : String
   bin : String
+  global : String
 }
 
 fn os_path_sep(os : String) -> String { if os == "win32" { "\\" } else { "/" } }
@@ -62,6 +66,40 @@ fn own_node_home_for(data : String, os : String) -> String {
   path_join_os(os_path_sep(os), data, "node")
 }
 
+/// `ownNodeGlobal(data)`: station-owned npm global prefix (`<data>/node/global`).
+fn own_node_global_for(data : String, os : String) -> String {
+  host_upkeep::own_node_global_for(data, os)
+}
+
+fn normalize_own_dir(p : String, os : String) -> String {
+  let mut s = p.replace("\\", "/")
+  while s.length() > 1 && s.ends_with("/") { s = s.slice(0, s.length() - 1) }
+  if os == "win32" { station_common::ascii_lower(s) } else { s }
+}
+
+/// Whether `dir` is a station-owned versioned Node directory (`<data>/node/node-v*`).
+fn is_own_node_dir(dir : String, data : String, os : String) -> Bool {
+  if data == "" { return false }
+  let home = normalize_own_dir(own_node_home_for(data, os), os)
+  let d = normalize_own_dir(dir, os)
+  let prefix = home + "/"
+  if !d.starts_with(prefix) { return false }
+  let rest = d.slice(prefix.length(), d.length())
+  rest.starts_with("node-v") && !rest.contains("/")
+}
+
+/// Whether `cmd_path` is a command inside a station-owned versioned Node directory (`<data>/node/node-v*`).
+fn is_own_node_command(cmd_path : String, node : Option[OwnNode], os : String) -> Bool {
+  match node {
+    None => false
+    Some(own) => {
+      let home = normalize_own_dir(dirname_of(own.at), os)
+      let c = normalize_own_dir(cmd_path, os)
+      c.starts_with(home + "/node-v")
+    }
+  }
+}
+
 /// `ownNode(data, version)` for an explicit platform target.
 fn own_node_for(data : String, version : String, os : String, arch : String, system_root : String) -> Option[OwnNode] {
   let v = version.trim()
@@ -70,7 +108,8 @@ fn own_node_for(data : String, version : String, os : String, arch : String, sys
   let sep = os_path_sep(os)
   let at = path_join_os(sep, own_node_home_for(data, os), build.dist)
   let bin = path_join_os(sep, at, build.bin)
-  Some(OwnNode::{ version: v, build: build, at: at, bin: bin })
+  let global = own_node_global_for(data, os)
+  Some(OwnNode::{ version: v, build: build, at: at, bin: bin, global: global })
 }
 
 /// Reads `<app>/NODE_VERSION` (trimmed), falling back to `DEFAULT_OWN_NODE_VERSION`.
@@ -86,13 +125,8 @@ fn own_node_version_in(app : String) -> String {
 
 /// `Updates.ownNodeSoon`: the station's own Node target for the current host and release.
 fn own_node_for_app(w : World, data : String, app : String) -> Option[OwnNode] {
-  let sys_root = env_get(w, "SystemRoot").unwrap_or("")
+  let sys_root = main_env_get(w, "SystemRoot").unwrap_or("")
   own_node_for(data, own_node_version_in(app), station_sys::os_name(), station_sys::arch_name(), sys_root)
-}
-
-/// Appends `dir` to `path` if not already present (case-insensitive on Windows, exact on POSIX).
-fn append_path_for_os(path : String, dir : String, os : String) -> String {
-  host_upkeep::append_path_for_os(path, dir, os)
 }
 
 /// Prepends `dir` to `path` (`platform.prependPath`), so an own-Node's npm runs on its own node first.
@@ -100,12 +134,6 @@ fn prepend_path_for_os(path : String, dir : String, os : String) -> String {
   if dir == "" { return path }
   let sep = os_path_list_sep(os)
   if path == "" { dir } else { dir + sep + path }
-}
-
-/// `putOwnNodes` / `putOwnNodesSoon`: appends every installed `<data>/node/node-v*` bin (newest first) to `path`,
-/// behind anything already on the machine's PATH.
-fn put_own_nodes_in_path(path : String, data : String, os : String, arch : String) -> String {
-  host_upkeep::path_with_own_nodes_for(path, data, os, arch)
 }
 
 fn path_with_own_nodes(path : String, data : String) -> String {
@@ -132,13 +160,16 @@ fn run_lines_cwd(
   if os == "win32" { "." } else { "/tmp" }
 }
 
+fn own_node_link_matches(target : String, data : String, os : String) -> Bool {
+  win_path_starts_under(target, own_node_home_for(data, os), os)
+}
+
 /// `removeOwnNodeLinks`: removes legacy symlinks in `<home>/.local/bin` pointing into `<data>/node/`, leaving
 /// everything else untouched.
 fn remove_own_node_links(home : String, data : String, os : String) -> Unit {
   if home == "" { return }
   let sep = os_path_sep(os)
   let bin = path_join_os(sep, path_join_os(sep, home, ".local"), "bin")
-  let own_prefix = own_node_home_for(data, os) + sep
   let names : Array[String] = ["node", "npm", "npx"]
   for k in station_drivers::runtime_kinds() {
     if !(k is Acp) && !(k is Mar) { names.push(kind_command(station_drivers::runtime_kind_to_str(k))) }
@@ -148,7 +179,7 @@ fn remove_own_node_links(home : String, data : String, os : String) -> Unit {
     match station_sys::lstat_raw(link) {
       Some(raw) if raw.starts_with("link|") => {
         match station_sys::readlink(link) {
-          Some(target) if target.starts_with(own_prefix) => { let _ = station_sys::unlink(link) }
+          Some(target) if own_node_link_matches(target, data, os) => { let _ = station_sys::unlink(link) }
           _ => ()
         }
       }
@@ -236,9 +267,45 @@ fn install_own_node_with(
   remove_tree : (String, String) -> Result[Unit, String],
 ) -> Result[Unit, host_upkeep::Said] {
   let _ = lock.lock()
+  if host_runtime::cancelled(stop) {
+    lock.unlock()
+    return Err(host_upkeep::Said::Text("cancelled"))
+  }
   let res = place_own_node_with(stop, data, node, node_dist, os, on_progress, fetch_sums, download_archive, extract_archive, remove_tree)
   lock.unlock()
   res
+}
+
+/// What a download with nothing coming in for `STALLED_AFTER_MS` fails with.
+let DOWNLOAD_STALLED : String = "download stalled"
+let STALLED_AFTER_MS : Int64 = 60000L
+
+/// Whether a file last seen to grow at `since` has stood still for too long at `now` (ms).
+fn download_stalled(since : Int64, now : Int64) -> Bool { now - since >= STALLED_AFTER_MS }
+
+/// `Updates.download`: `fetch` writes `dest`; a minute without anything coming in ends it.
+fn fetch_unstalled(w : World, stop : host_runtime::CancelToken, dest : String, fetch : (host_runtime::CancelToken) -> Result[Unit, String]) -> Result[Unit, String] {
+  let until = host_runtime::CancelToken::child(stop)
+  let over = host_runtime::CancelToken::new()
+  let stalled = AtomicInt::new(0)
+  let mut res : Result[Unit, String] = Err(DOWNLOAD_STALLED)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let mut last = -1L
+      let mut since = clock_monotonic_us() / 1000L
+      while !host_runtime::cancelled(until) && !host_runtime::cancelled(over) {
+        let got = file_size(dest).unwrap_or(0L)
+        let now = clock_monotonic_us() / 1000L
+        if got != last { last = got; since = now }
+        if download_stalled(since, now) { stalled.store(1); host_runtime::cancel(until); break }
+        // timer: a sample of this machine (the file the download's native thread writes, which says nothing as it goes)
+        sleep_ms(w, 100)
+      }
+    })
+    res = fetch(until)
+    host_runtime::cancel(over)
+  })
+  if stalled.load() != 0 && !host_runtime::cancelled(stop) && res.is_err() { Err(DOWNLOAD_STALLED) } else { res }
 }
 
 /// `Updates.installNode`: downloads, verifies, and unpacks `node` into `<data>/node/<dist>` using real HTTP + tar.
@@ -268,7 +335,9 @@ fn install_own_node(
       }
     },
     fn(url : String, dest : String) -> Result[Unit, String] {
-      host_upkeep::fetch_file(w, stop, url, "", dest, OWN_NODE_ARCHIVE_MAX, "", 300000)
+      fetch_unstalled(w, stop, dest, fn(until : host_runtime::CancelToken) -> Result[Unit, String] {
+        host_upkeep::fetch_file(w, until, url, "", dest, OWN_NODE_ARCHIVE_MAX, "", 300000)
+      })
     },
     fn(tar_prog : String, archive_file : String, unpacked_dir : String) -> Result[Unit, host_upkeep::Said] {
       let tar_plan = How::{ program: tar_prog, args: ["-xf", archive_file, "-C", unpacked_dir].to_imm(), node: None, no_update: None }
@@ -282,10 +351,23 @@ fn install_own_node(
     },
   )
   match res {
-    Ok(_) => io_eprintln(w, "updates: Node installed for npm: " + node.at)
+    Ok(_) => host_upkeep::station_log_info(w, "updates", "Node installed for npm", [("at", base_codec::json_str(node.at))])
     Err(_) => ()
   }
   res
+}
+
+fn clean_old_own_node_dirs(home : String, sep : String, remove_tree : (String, String) -> Result[Unit, String]) -> Unit {
+  match station_sys::read_dir(home) {
+    Some(entries) => {
+      for name in entries {
+        if name.starts_with(".old-") {
+          let _ = remove_tree(home, path_join_os(sep, home, name))
+        }
+      }
+    }
+    None => ()
+  }
 }
 
 /// `Updates.placeNode`: downloads nodejs.org's archive for `node`, verifies it against `SHASUMS256.txt`,
@@ -327,7 +409,7 @@ fn place_own_node_with(
     Ok(_) => ()
     Err(e) => {
       let _ = station_sys::unlink(file)
-      return Err(host_upkeep::Said::Text(e))
+      return Err(if e == DOWNLOAD_STALLED { said("station.updates.downloadStalled", []) } else { host_upkeep::Said::Text(e) })
     }
   }
   let got_sha = sha256_file_under(home, archive, stop)
@@ -362,8 +444,13 @@ fn place_own_node_with(
     match remove_tree(home, node.at) {
       Ok(_) => ()
       Err(e) => {
-        let _ = remove_tree(home, unpacked)
-        return Err(host_upkeep::Said::Text(e))
+        // On Windows, a running node.exe inside `node.at` makes unlink fail with EPERM, while renaming
+        // the directory within the same parent succeeds. Move it aside so the fresh unpack can take its place.
+        let aside = path_join_os(sep, home, ".old-" + dist + "-" + station_sys::random_hex(4).unwrap_or("0000"))
+        if !station_sys::rename(node.at, aside) {
+          let _ = remove_tree(home, unpacked)
+          return Err(host_upkeep::Said::Text(e))
+        }
       }
     }
   }
@@ -373,6 +460,7 @@ fn place_own_node_with(
     let _ = remove_tree(home, node.at)
     return Err(said("station.updates.nodeUnverified", []))
   }
+  clean_old_own_node_dirs(home, sep, remove_tree)
   Ok(())
 }
 
@@ -393,13 +481,27 @@ fn how_to_install_for_os(path : String, node : Option[OwnNode], kind : String, o
     }
     "kiro" => if os == "win32" { Plan::Unable("station.updates.kiroUnsupported", []) } else { how("/bin/sh", ["-c", "curl -fsSL https://cli.kiro.dev/install | bash"]) }
     "fx" => if os == "win32" { Plan::Unable("station.updates.fxUnsupported", []) } else { how("/bin/sh", ["-c", "curl -fsSL https://fx.sh/setup.sh | bash"]) }
+    "vibe" => match find_command(path, "uv") {
+      Some(uv) => how(uv.on_path, ["tool", "install", "mistral-vibe"])
+      None => Plan::Unable("station.updates.vibeNoUv", [])
+    }
     "devin" => devin_install_for_os(os)
-    "dsh" | "grok" => npm_install_for_os(path, node, ["install", "-g", kind_package(kind) + "@latest"], kind_name(kind), os)
+    "dsh" | "grok" | "qoder" | "qodercn" => npm_install_for_os(path, node, ["install", "-g", kind_package(kind) + "@latest"], kind_name(kind), os)
     "pi" => npm_install_for_os(path, node, ["install", "-g", "--ignore-scripts", kind_package(kind) + "@latest"], kind_name(kind), os)
     _ => {
       let args = ["install", "-g", "@openai/codex@latest"]
       match find_command_for_os(path, "npm", os) {
-        Some(npm) => how(npm.on_path, args)
+        Some(npm) => {
+          let out_args : Array[String] = []
+          for a in args { out_args.push(a) }
+          if is_own_node_command(npm.on_path, node, os) {
+            match node {
+              Some(own) => { out_args.push("--prefix"); out_args.push(own.global) }
+              None => ()
+            }
+          }
+          how(npm.on_path, out_args)
+        }
         None => {
           if os != "win32" {
             let script = "set -eu\ninstaller=$(curl -fsSL https://chatgpt.com/codex/install.sh)\nCODEX_NON_INTERACTIVE=1 sh -c \"$installer\" -- --release latest"
@@ -419,11 +521,21 @@ fn how_to_install(path : String, node : Option[OwnNode], kind : String) -> Plan 
   how_to_install_for_os(path, node, kind, station_sys::os_name())
 }
 
-/// `npmInstallSoon`: the machine's npm running `args`, else the station's own Node's npm (into `node.at` unless
+/// `npmInstallSoon`: the machine's npm running `args`, else the station's own Node's npm (into `own.global` unless
 /// `args` already gives `--prefix`), else why it cannot be from here.
 fn npm_install_for_os(path : String, node : Option[OwnNode], args : Array[String], name : String, os : String) -> Plan {
   match find_command_for_os(path, "npm", os) {
-    Some(npm) => how(npm.on_path, args)
+    Some(npm) => {
+      let out_args : Array[String] = []
+      for a in args { out_args.push(a) }
+      if !args.contains("--prefix") && is_own_node_command(npm.on_path, node, os) {
+        match node {
+          Some(own) => { out_args.push("--prefix"); out_args.push(own.global) }
+          None => ()
+        }
+      }
+      how(npm.on_path, out_args)
+    }
     None => match node {
       Some(own) => {
         let sep = os_path_sep(os)
@@ -432,7 +544,7 @@ fn npm_install_for_os(path : String, node : Option[OwnNode], args : Array[String
         for a in args { out_args.push(a) }
         if !args.contains("--prefix") {
           out_args.push("--prefix")
-          out_args.push(own.at)
+          out_args.push(own.global)
         }
         Plan::Do(How::{ program: prog, args: out_args.to_imm(), node: Some(own), no_update: None })
       }

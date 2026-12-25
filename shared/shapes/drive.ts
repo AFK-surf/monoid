@@ -64,9 +64,11 @@ export const DRIVE_SHAPES: Record<string, Shape> = {
     ["transfers", vec("DriveTransferShown"), { doc: "The viewer's own, newest first." }],
   ], { doc: "The copies into a station's drive the viewer asked (the `driveTransfers` topic)." }),
   DownloadState: words(["going","waiting","ready","saving","failed"], { doc: "How a download stands: coming, waiting for its station to be reached (it goes on once it is), all here to be saved, being saved, or failed." }),
+  DownloadPurpose: words(["install","share"]),
   DownloadShown: struct([
     ["id", "String", { doc: "Its own (`download.take`, `download.cancel`)." }],
     ["station", "String"],
+    ["purpose", opt("DownloadPurpose"), { doc: "A temporary action. Omitted for saves, which survive a restart." }],
     ["key", opt("String"), { doc: "A chat's file's: the session that keeps it." }],
     ["root", opt("String"), { doc: "A drive's file's or folder's: the root it is in." }],
     ["path", opt("String"), { doc: "A drive's file's or folder's: where it is in its root." }],

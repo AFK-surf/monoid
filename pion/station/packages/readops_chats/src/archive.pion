@@ -19,6 +19,8 @@ pub let ARCHIVE_LAST_TAIL_SQL : String = "WITH tail AS MATERIALIZED (\n    SELEC
 /// entries.
 pub let ARCHIVE_LAST_FIRSTS_SQL : String = "SELECT j.key AS i, CASE WHEN e.kind='message' THEN e.at END AS at\n  FROM json_each(?1) j CROSS JOIN entries e ON e.thread=j.value AND e.n=(SELECT MAX(x.n) FROM entries x WHERE x.thread=j.value)"
 
+pub let ARCHIVE_PAUSED_SCHEDULES_SQL : String = "SELECT DISTINCT session_key FROM jobs INDEXED BY jobs_schedule_paused WHERE kind = 'schedule' AND state = 'paused' AND session_key IN (SELECT value FROM json_each(?1))"
+
 pub let ARCHIVE_LAST_GUARD_SQL : String = "SELECT CAST(g.before_n AS TEXT) AS n,g.at FROM archive_last_meta m CROSS JOIN archive_last_guard g\n  WHERE m.id=1 AND g.thread=? AND g.epoch=m.epoch AND g.ready=1"
 
 fn is_one(v : Option[base_codec::Json]) -> Bool {
@@ -76,6 +78,27 @@ pub fn session_json(r : Map[String, base_codec::Json]) -> base_codec::Json {
     Some(base_codec::Json::Num(n, raw)) => {
       if n > 0.0 {
         out.push(("compactions", base_codec::Json::Num(n, raw)))
+      }
+    }
+    _ => ()
+  }
+  match readops_core::col(r, "compaction_times") {
+    Some(base_codec::Json::Str(s)) =>
+    if s.length() > 0 {
+      match base_codec::json_parse(s) {
+        Ok(base_codec::Json::Arr(items)) => {
+          let nums : Array[base_codec::Json] = []
+          for item in items {
+            match item {
+              base_codec::Json::Num(_, _) => nums.push(item)
+              _ => ()
+            }
+          }
+          if nums.length() > 0 {
+            out.push(("compactionTimes", base_codec::json_arr(nums)))
+          }
+        }
+        _ => ()
       }
     }
     _ => ()
@@ -860,6 +883,11 @@ fn archive_facts_of(
       }
     }
   }
+  let paused_schedules = match held_of(db, ARCHIVE_PAUSED_SCHEDULES_SQL, here_keys, "session_key") {
+    Ok(h) => h
+    Err(readops_core::ReadError::Sql(e)) if e.message.contains("no such index: jobs_schedule_paused") || e.message.contains("no such column: kind") => Map::new()
+    Err(e) => return Err(e)
+  }
   let up_jobs = match held_of(db, "SELECT DISTINCT session FROM session_up_job_rows WHERE session IN (SELECT value FROM json_each(?1))", ready_keys, "session") {
     Ok(h) => h
     Err(e) => return Err(e)
@@ -900,7 +928,7 @@ fn archive_facts_of(
         chats: chats_of.get(k).unwrap_or([]),
         pinned: pinned,
         bound: if bindings { base_codec::json_bool(bound_keys.contains(k)) } else { base_codec::json_null() },
-        up_job: if ready.contains(k) { base_codec::json_bool(up_jobs.contains(k)) } else { base_codec::json_null() },
+        up_job: if paused_schedules.contains(k) { base_codec::json_bool(true) } else if ready.contains(k) { base_codec::json_bool(up_jobs.contains(k)) } else { base_codec::json_null() },
         conv_members: conv_members,
       }),
     )

@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { harness } from "./harness.ts";
-import { ROLLUP_SQL } from "../src/relay-load-rollup";
+import { LOAD_SQL, PRUNE_SQL, ROLLUP_SQL } from "../src/relay-load-rollup";
 
 // deno-lint-ignore no-explicit-any
 type J = any;
@@ -168,6 +168,59 @@ test("a view's reads go by the samples' key: no read of a week of samples, none 
       assert.ok(plan.every((line) => !/^SCAN /.test(line)), `${name}: ${plan.join(" | ")}`);
       assert.ok(plan.some((line) => /^SEARCH .* USING (COVERING )?INDEX (sqlite_autoindex_samples_1|sqlite_autoindex_relay_buckets_1|sqlite_autoindex_relay_daily_1|sqlite_autoindex_relay_rollup_meta_1|sqlite_autoindex_relay_rollup_dirty_1)/.test(line)), `${name}: ${plan.join(" | ")}`);
     }
+  } finally {
+    await h.close();
+  }
+});
+
+test("pruning and the relays' latest samples go by their keys: no table scanned", async () => {
+  const h = await harness();
+  try {
+    const loads = await h.object("RELAY_LOAD", "primary");
+    const now = h.now();
+    await loads.recordAt("https://a.relay.example", stream(now - DAY, now, 1, false));
+    const plans: Record<string, [string, unknown[]]> = {
+      "prune buckets": [PRUNE_SQL.buckets, ["r", 300, 1]],
+      "prune daily": [PRUNE_SQL.daily, ["r", 1]],
+      "latest sample": [LOAD_SQL.latest, ["r"]],
+    };
+    for (const [name, [query, args]] of Object.entries(plans)) {
+      const plan = plain(await loads.queryPlan(query, ...args)) as string[];
+      assert.ok(plan.every((line) => !/^SCAN /.test(line)), `${name}: ${plan.join(" | ")}`);
+      assert.ok(plan.some((line) => /^SEARCH .* USING (COVERING )?INDEX (sqlite_autoindex_samples_1|sqlite_autoindex_relay_buckets_1|sqlite_autoindex_relay_daily_1)/.test(line)), `${name}: ${plan.join(" | ")}`);
+    }
+    // (the relays known: one search of each small table, none of samples)
+    const known = plain(await loads.queryPlan(LOAD_SQL.known)) as string[];
+    assert.ok(known.every((line) => !/\bsamples\b/.test(line)), known.join(" | "));
+  } finally {
+    await h.close();
+  }
+});
+
+test("a prune takes off each relay's buckets and days that end before its oldest sample kept, and the latest samples say each relay's newest", async () => {
+  const h = await harness();
+  try {
+    const loads = await h.object("RELAY_LOAD", "primary");
+    const now = h.now();
+    const KEEP = 8 * DAY;
+    const [a, b] = ["https://a.relay.example", "https://b.relay.example"];
+    // Two relays across more than KEEP, hours apart, so the hourly prune runs as they come.
+    await loads.recordAt(a, stream(now - 10 * DAY, now - 9 * DAY, 2, false, 600));
+    await loads.recordAt(b, stream(now - 10 * DAY, now - 9 * DAY, 3, false, 600));
+    await loads.recordAt(a, stream(now - 2 * 3600, now - 600, 4, false));
+    await loads.recordAt(b, stream(now - 2 * 3600, now - 60, 5, false));
+    const oldest = now - 60 - KEEP;
+    for (const relay of [a, b]) {
+      const stale = plain(await loads.sqlRows("SELECT COUNT(*) AS n FROM relay_buckets WHERE relay = ? AND (bucket + 1) * step <= ?", relay, oldest - 3600))[0].n;
+      assert.equal(stale, 0, `${relay}: buckets older than its oldest sample`);
+      const days = plain(await loads.sqlRows("SELECT COUNT(*) AS n FROM relay_daily WHERE relay = ? AND (day + 1) * ? <= ?", relay, DAY, oldest - 3600))[0].n;
+      assert.equal(days, 0, `${relay}: days older than its oldest sample`);
+      assert.ok(plain(await loads.rollupRows(relay)).buckets > 0, `${relay}: its recent buckets kept`);
+    }
+    await compared(loads, [a, b], "pruned");
+    const latest = plain(await loads.sqlRows("SELECT relay, MAX(at) AS at FROM samples GROUP BY relay ORDER BY relay")) as { relay: string; at: number }[];
+    const snapshot = plain(await loads.healthSnapshot([a, b, "https://none.relay.example"]));
+    assert.deepEqual(snapshot.lastSampled, { [a]: latest[0]!.at, [b]: latest[1]!.at, "https://none.relay.example": null });
   } finally {
     await h.close();
   }

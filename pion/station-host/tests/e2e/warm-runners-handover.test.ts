@@ -164,7 +164,9 @@ async function warmStation(twins: Twins, kind: "node" | "pion" = "node", cold = 
     assert.ok(fake.includes(transcript));
     const step = '  [ -n "$what" ] || what=nudge';
     assert.ok(fake.includes(step));
-    writeFileSync(claude, fake.replace(transcript, ">> /dev/null").replace(step, `${step}
+    const runScript = 'URL="$url" TO="$to" SID="$sid" N="$k" /bin/sh "$FAKE_SCRIPTS/$what.sh"';
+    assert.ok(fake.includes(runScript));
+    writeFileSync(claude, fake.replace(transcript, ">> /dev/null").replace(runScript, `${runScript} 3>&1`).replace(step, `${step}
   say '{"type":"system","subtype":"status","status":"requesting"}'
   if [ "$what" = cache-steer ]; then continue; fi`));
   }
@@ -570,9 +572,12 @@ describe("warm runners handover", { concurrency: 2 }, () => {
         const compactId = seed(compact, "claude", "claude-opus-5-5", coldAt, 500_000);
         const compacted = await s.ask("POST", `/sessions/${encodeURIComponent(compact.key)}/compact`);
         assert.equal(compacted.status, 200, compacted.text);
+        // (a compaction keeps no turn, as the Node station keeps none: it is done once its chat is told and the session is idle)
+        const turnsBefore = db.prepare("SELECT id, outcome FROM turns WHERE session_key=? ORDER BY started_at, rowid").all(compact.key);
         await until("the compaction finished on the existing conversation", () => db.prepare(
-          "SELECT 1 FROM turns WHERE session_key=? AND kind='compact' AND outcome='completed' AND ended_at IS NOT NULL",
-        ).get(compact.key), s.tail);
+          "SELECT 1 FROM entries e JOIN sessions s ON s.key=? WHERE e.thread=? AND json_extract(e.notice,'$.key')='station.notice.compacted' AND s.running=0",
+        ).get(compact.key, compact.thread), s.tail);
+        assert.deepEqual(db.prepare("SELECT id, outcome FROM turns WHERE session_key=? ORDER BY started_at, rowid").all(compact.key), turnsBefore, "no turn kept for the compaction");
         assert.equal(runtimeId(compact), compactId);
         assert.equal(notices(compact), 0);
 
@@ -597,7 +602,10 @@ describe("warm runners handover", { concurrency: 2 }, () => {
         const busyHeld = join(s.out, "busy-held");
         const busyRelease = join(s.out, "busy-release");
         writeFileSync(join(twins.scripts, "cache-busy.sh"),
-          `/bin/echo ready > "${busyHeld}"\nwhile [ ! -f "${busyRelease}" ]; do /bin/sleep 0.1; done\n` +
+          `/bin/echo ready > "${busyHeld}"\n` +
+          `while IFS= read -r _steered; do case "$_steered" in *'"type":"user"'*) break ;; esac; done\n` +
+          `printf '%s\\n' '{"type":"system","subtype":"status","status":"requesting"}' >&3\n` +
+          `while [ ! -f "${busyRelease}" ]; do /bin/sleep 0.1; done\n` +
           script([["end", mcp(1, "chat_state", { kind: "all_done", done: "the busy turn was released" })]]));
         const started = await s.ask("POST", `/threads/${busy.thread}/messages`, { text: "do: cache-busy" });
         assert.ok(started.status >= 200 && started.status < 300, started.text);

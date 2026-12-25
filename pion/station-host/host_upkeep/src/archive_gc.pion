@@ -13,85 +13,103 @@ fn archive_matches(t : station_replica::NormalizedS3Target,id : String,binding :
   if binding == "" { id == t.id } else { binding == delete_target_scope(t) }
 }
 
-fn CloudArchive::drain_delete_queue(self : CloudArchive, db : sql_db::Db,limit : Int = 64,recovered : Bool = false) -> Result[Int,String] {
+/// `try_only`: a background round declines a catalog another writer holds rather than queue behind it; what it
+/// declined stays queued as it was (no attempt counted) for the deletion worker or the next round.
+fn CloudArchive::drain_delete_queue(self : CloudArchive, db : sql_db::Db,limit : Int = 64,recovered : Bool = false,try_only : Bool = false) -> Result[Int,String] {
   let most = if limit>512 { 512 } else { limit }
   if most<=0 { return Ok(0) }
   // A migrated receipt has only a target ID. Group it with later deletions
   // from the same destination, but still check its original path and ID.
   let targets = self.targets(false)
-  let all = archive_busy.lock()
-  let busy = all.get(self.cfg.data).unwrap_or(Map::new())
-  let items = station_store::cloud_delete_queue_list(db,limit=most,ready_only=true,busy=busy.keys())
   let groups : Map[String,Array[station_store::CloudDeleteItem]] = Map::new()
-  match items {
-    Err(e) => { archive_busy.unlock(); return Err(e.message) }
-    Ok(rows) => {
-      let mut group = ""
-      for item in rows {
-        // A chain is contiguous. Validate each receipt again in delete_batch.
-        if busy.contains(item.chain) { groups[group].push(item); continue }
-        busy.set(item.chain,true)
-        let mut domain = item.target_scope
-        if domain=="" {
-          domain="id:"+item.target_id
-          for t in targets {
-            if t.id==item.target_id && assert_delete_target(item,t).is_ok() { domain=delete_target_scope(t); break }
+  let listed = archive_busy.with_lock(fn(all) {
+    let busy = all.get(self.cfg.data).unwrap_or(Map::new())
+    let items = station_store::cloud_delete_queue_list(db,limit=most,ready_only=true,busy=busy.keys())
+    match items {
+      Err(e) => Err(e.message)
+      Ok(rows) => {
+        let mut group = ""
+        for item in rows {
+          // A chain is contiguous. Validate each receipt again in delete_batch.
+          if busy.contains(item.chain) { groups[group].push(item); continue }
+          busy.set(item.chain,true)
+          let mut domain = item.target_scope
+          if domain=="" {
+            domain="id:"+item.target_id
+            for t in targets {
+              if t.id==item.target_id && station_replica::reads_ws(t,item.ws) && assert_delete_target(item,t).is_ok() { domain=delete_target_scope(t); break }
+            }
           }
+          group=cloud_delete_group(domain,item.ws,item.origin)
+          if !groups.contains(group) { groups.set(group,[]) }
+          groups[group].push(item)
         }
-        group=cloud_delete_group(domain,item.ws,item.origin)
-        if !groups.contains(group) { groups.set(group,[]) }
-        groups[group].push(item)
+        if rows.length()>0 { all.set(self.cfg.data,busy) }
+        Ok(())
       }
-      if rows.length()>0 { all.set(self.cfg.data,busy) }
     }
-  }
-  archive_busy.unlock()
+  })
+  if let Err(e) = listed { return Err(e) }
   let mut searched = recovered
   let mut done = 0
   for group in groups.keys() {
     let jobs = groups[group]
     let failed : Map[Int64,String] = Map::new()
-    if !searched {
+    if !searched && !self.is_stopping() {
       let first = jobs[0]
       for t in targets {
-        if archive_matches(t,first.target_id,first.target_scope) && self.has_unverified_recovery(db,t).unwrap_or(true) {
+        if station_replica::reads_ws(t,first.ws) && archive_matches(t,first.target_id,first.target_scope) && self.has_unverified_recovery(db,t).unwrap_or(true) {
           searched=true
           if let Err(e) = self.recover_receipts(db) { (self.cfg.log_warn)(e) }
           break
         }
       }
     }
-    let result = self.delete_batch(db,jobs,failed)
-    // A failed local acknowledgement must keep the rest of its chain too.
-    let blocked : Map[String,String] = Map::new()
-    for job in jobs {
-      if let Some(e) = blocked.get(job.chain) { failed.set(job.id,e) }
-      let status = match failed.get(job.id) { Some(e) => Err(e); None => result }
-      match status {
-        Ok(_) => match station_store::cloud_delete_queue_done(db,job.id) {
-          Ok(_) => done+=1
-          Err(e) => { blocked.set(job.chain,e.message); (self.cfg.log_warn)(e.message) }
+    let result = self.delete_batch(db,jobs,failed,try_only=try_only)
+    let declined = try_only && result == Err(catalog_busy)
+    // What a stop cut short is no failure of its target: its rows stay as they are, no attempt counted, and the next
+    // process goes on in the same order. The rest is kept whole or, the store stopped already, not at all: a deletion
+    // published and still queued is found done when it is tried again.
+    let stopped = self.is_stopping()
+    if !declined && (!stopped || result.is_ok()) {
+      let _ = self.settled(fn() -> Result[Unit,String] {
+        // A failed local acknowledgement must keep the rest of its chain too.
+        let blocked : Map[String,String] = Map::new()
+        for job in jobs {
+          if let Some(e) = blocked.get(job.chain) { failed.set(job.id,e) }
+          let status = match failed.get(job.id) { Some(e) => Err(e); None => result }
+          match status {
+            Ok(_) => match station_store::cloud_delete_queue_done(db,job.id) {
+              Ok(_) => done+=1
+              Err(e) => { blocked.set(job.chain,e.message); (self.cfg.log_warn)(e.message) }
+            }
+            Err(e) => { blocked.set(job.chain,e); if !stopped { let _ = station_store::cloud_delete_queue_fail(db,job.id,e) } }
+          }
         }
-        Err(e) => { blocked.set(job.chain,e); let _ = station_store::cloud_delete_queue_fail(db,job.id,e) }
-      }
+        Ok(())
+      })
     }
-    let held = archive_busy.lock()
-    let active = held[self.cfg.data]
-    for job in jobs { let _ = active.remove(job.chain) }
-    if active.length()==0 { let _ = held.remove(self.cfg.data) }
-    archive_busy.unlock()
+    archive_busy.with_lock(fn(held) {
+      let active = held[self.cfg.data]
+      for job in jobs { let _ = active.remove(job.chain) }
+      if active.length()==0 { let _ = held.remove(self.cfg.data) }
+    })
     cloud_delete_group_settled(self.cfg.data,group)
-    match result { Err(e) => (self.cfg.log_warn)("Archive deletion deferred: "+e); Ok(_) => wake_manual_compaction() }
+    match result {
+      Err(_) if stopped => (self.cfg.log_info)("Archive deletion cancelled")
+      Err(e) => (self.cfg.log_warn)("Archive deletion deferred: "+e)
+      Ok(_) => wake_manual_compaction()
+    }
   }
   Ok(done)
 }
 
-fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[station_store::CloudDeleteItem],failed : Map[Int64,String]) -> Result[Unit,String] {
+fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[station_store::CloudDeleteItem],failed : Map[Int64,String],try_only : Bool = false) -> Result[Unit,String] {
   let first = jobs[0]
   if self.is_stopping() { return Err("Archive cancelled") }
   let targets = self.targets(false)
   for t in targets {
-    if !archive_matches(t,first.target_id,first.target_scope) { continue }
+    if !station_replica::reads_ws(t,first.ws) || !archive_matches(t,first.target_id,first.target_scope) { continue }
     for job in jobs {
       let mut target = t
       if job.target_scope=="" && job.target_id!=t.id {
@@ -104,26 +122,28 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
     let defer_shared = self.has_unverified_recovery(db,t)?
     if defer_shared && self.has_unverified_recovery(db,t,allow_partial=true)? { return Err("Archive recovery is incomplete") }
     let origin = if first.origin=="" { self.cfg.origin } else { first.origin }
-    let cat = self.catalog(db,t,first.ws,origin)?
-    self.display=None
-    let texts : Map[String,String] = Map::new()
-    let mut ready = cat.ready_deletes(jobs,failed,texts)?
-    if failed.length()>0 {
-      // A transfer can depend on a failed predecessor even without a shared name.
-      let deferred : Map[String,String] = Map::new()
-      ready=[]
-      for job in jobs {
-        if let Some(e) = deferred.get(job.chain) { failed.set(job.id,e) }
-        match failed.get(job.id) { Some(e) => deferred.set(job.chain,e); None => ready.push(job) }
+    let stopping = fn() { self.is_stopping() }
+    with_catalog_write_lock(t,first.ws,origin,stopping,fn() -> Result[Unit,String] {
+      let cat = self.catalog(db,t,first.ws,origin)?
+      self.display=None
+      let texts : Map[String,String] = Map::new()
+      let mut ready = cat.ready_deletes(jobs,failed,texts)?
+      if failed.length()>0 {
+        // A transfer can depend on a failed predecessor even without a shared name.
+        let deferred : Map[String,String] = Map::new()
+        ready=[]
+        for job in jobs {
+          if let Some(e) = deferred.get(job.chain) { failed.set(job.id,e) }
+          match failed.get(job.id) { Some(e) => deferred.set(job.chain,e); None => ready.push(job) }
+        }
       }
-    }
-    if ready.length()==0 { return Err(failed.get(first.id).unwrap_or(catalog_bad)) }
-    self.mark_archives(db,cat,ready,texts=texts,defer_shared=defer_shared)?
-    let now = (self.cfg.now)()
-    if !cat.compaction_due(now,false)? { return Ok(()) }
-    let next = self.catalog(db,t,first.ws,origin)?
-    next.compact_bundles(now,false)?
-    if next.changed() { next.commit([],now)? }
+      if ready.length()==0 { return Err(failed.get(first.id).unwrap_or(catalog_bad)) }
+      self.mark_archives(db,cat,ready,texts=texts,defer_shared=defer_shared)?
+      Ok(())
+    },try_only=try_only,on_wait=self.cfg.yield_asks,op="delete_batch")?
+    // The deletion holds once its tombstones are committed. What it leaves dead in bundles shared with archives that
+    // stay is marked pending (`Catalog::pending_work`, `compact_needed_locally`) and compacted once due by the archive
+    // thread's next round (`compact_due`): never under a second hold of the catalog from here.
     return Ok(())
   }
   Err("Archive target unavailable")
@@ -143,9 +163,10 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
       if self.has_unverified_recovery(db,t)? { return Err("Archive recovery is incomplete") }
     }
     for pair in cloud_catalog_scopes(db,t)? {
-      if workspace!="" && workspace!=pair.0 { continue }
-      if force && self.is_stopping() { return Err("Backup cleanup stopped") }
-      let result = fn() -> Result[Unit,String] {
+      if (workspace!="" && workspace!=pair.0) || !station_replica::reads_ws(t,pair.0) { continue }
+      if self.is_stopping() { return if force { Err("Backup cleanup stopped") } else { Ok(()) } }
+      if !force && !compact_needed_locally(db, t, pair.0, pair.1, now)? { continue }
+      let result = with_catalog_write_lock(t,pair.0,pair.1,fn() { self.is_stopping() },fn() -> Result[Unit,String] {
         let cat = self.catalog(db,t,pair.0,pair.1)?
         if cat.root_rows.contains("v:pending") {
           let domain = delete_target_scope(t)+"\n"+cat.base
@@ -155,12 +176,12 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
         let sweep = !force && sweep_due(db,cat,now)?
         if !sweep && !cat.root_rows.contains("v:pending") && !cat.compaction_due(now,force)? { return Ok(()) }
         self.mark_archives(db,cat,[],sweep_at=if sweep { Some(now) } else { None })?
-        if force && self.is_stopping() { return Err("Backup cleanup stopped") }
+        if self.is_stopping() { return Err("Backup cleanup stopped") }
         cat.compact_bundles(now,force)?
         if cat.changed() { cat.commit([],now)? }
         if sweep { record_sweep(db,cat,now)? }
         Ok(())
-      }()
+      },try_only=!force,on_wait=self.cfg.yield_asks,op="compact")
       match result { Err(e) => failure=Some(e); Ok(_) => () }
     }
   }
@@ -229,6 +250,7 @@ fn CloudArchive::mark_archives(self : CloudArchive, db : sql_db::Db,cat : Catalo
     }
   }
   let visit = fn(m : station_replica::CloudManifest,text : String,old : Bool) -> Result[Unit,String] {
+    self.going()?
     let id = m.archive_id
     let sha = crypto::sha256_hex(text.to_bytes())
     let receipt = receipts.get(id)
@@ -339,22 +361,30 @@ fn CloudArchive::mark_archives(self : CloudArchive, db : sql_db::Db,cat : Catalo
     }
   }
   self.finish_legacy(db,cat,roots,receipts,legacy,false,defer_shared=defer_shared)?
-  cat.commit(events,at)?
-  for pair in changed {
-    let m = pair.0
-    let prior = pair.2
-    for r in catalog_sql(station_store::cloud_receipts(db,prior.conversation_key))? {
-      if r.archive_id!=m.archive_id || r.ws!=m.ws || r.origin!=m.origin || r.manifest_sha256!=prior.manifest_sha256 { continue }
-      if !archive_matches(t,r.target_id,receipt_target_scope(db,r)?) { continue }
-      // Only update the receipt that still names this archive. Never recreate
-      // a receipt that another deletion removed during publication.
-      let _ = catalog_sql(db.run("UPDATE cloud_archives SET manifest_key=?1,manifest_sha256=?2,max_entry_n_json=?3,target_scope=?4 " +
-        "WHERE conversation_key=?5 AND target_id=?6 AND archive_id=?7 AND manifest_sha256=?8 AND ws=?9 AND origin=?10 " +
-        "AND (target_scope=?4 OR target_scope='') AND (evicted_at IS NOT NULL OR touched_at IS NOT NULL)",
-        [base_codec::json_str("a:"+m.archive_id),base_codec::json_str(pair.1),base_codec::json_str(base_codec::json_stringify(m.max_entry_n_json)),
-          base_codec::json_str(binding),base_codec::json_str(r.conversation_key),base_codec::json_str(r.target_id),
-          base_codec::json_str(m.archive_id),base_codec::json_str(r.manifest_sha256),base_codec::json_str(m.ws),base_codec::json_str(m.origin)]))?
+  let receipted = fn() -> Result[Unit,String] {
+    for pair in changed {
+      let m = pair.0
+      let prior = pair.2
+      for r in catalog_sql(station_store::cloud_receipts(db,prior.conversation_key))? {
+        if r.archive_id!=m.archive_id || r.ws!=m.ws || r.origin!=m.origin || r.manifest_sha256!=prior.manifest_sha256 { continue }
+        if !archive_matches(t,r.target_id,receipt_target_scope(db,r)?) { continue }
+        // Only update the receipt that still names this archive. Never recreate
+        // a receipt that another deletion removed during publication.
+        let _ = catalog_sql(db.run("UPDATE cloud_archives SET manifest_key=?1,manifest_sha256=?2,max_entry_n_json=?3,target_scope=?4 " +
+          "WHERE conversation_key=?5 AND target_id=?6 AND archive_id=?7 AND manifest_sha256=?8 AND ws=?9 AND origin=?10 " +
+          "AND (target_scope=?4 OR target_scope='') AND (evicted_at IS NOT NULL OR touched_at IS NOT NULL)",
+          [base_codec::json_str("a:"+m.archive_id),base_codec::json_str(pair.1),base_codec::json_str(base_codec::json_stringify(m.max_entry_n_json)),
+            base_codec::json_str(binding),base_codec::json_str(r.conversation_key),base_codec::json_str(r.target_id),
+            base_codec::json_str(m.archive_id),base_codec::json_str(r.manifest_sha256),base_codec::json_str(m.ws),base_codec::json_str(m.origin)]))?
+      }
     }
+    Ok(())
   }
-  Ok(())
+  // (a deletion of what this commit retired that fails, or that a stop cuts, leaves the queue's rows for another try)
+  cat.commit(events,at,publish=fn(step) {
+    self.settled(fn() {
+      self.during("publish",step)?
+      self.during("receipts",receipted)
+    })
+  })
 }

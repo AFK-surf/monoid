@@ -243,11 +243,6 @@ fn screen_corner_end(style : ui::Style, top? : Bool) -> ui::Style {
 // ── the stage ─────────────────────────────────────────────────────────────
 
 ///|
-/// Over: the screen's place gone dark, what happened in its middle.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: over_box
-
-///|
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: stage_center
 
@@ -295,44 +290,6 @@ fn screen_corner_end(style : ui::Style, top? : Bool) -> ui::Style {
 ///|
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: wait_pill_words
-
-///|
-/// What happened (16 on 22, semibold, white) and why (13 on 18, white at 70%, 4 under), 24 in, 320 at most.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: ended_box
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: ended_title
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: ended_why
-
-///|
-/// Its capsules side by side, 8 between; one a line of its own where the box is too narrow for both (English on a
-/// phone).
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: ended_keys
-
-///|
-/// 重新打开 (16 in, 12 more under the words): the ink with the page's colour on it in
-/// the dark theme, a solid light grey with the ink on it in the light one (on the screen's dark veil, not the page: the
-/// neutral ground, the ink at an opacity, came out as dark as the veil, 1.2 to 1 under its words).
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: again_solid
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: again_soft
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: again_solid_words
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: again_soft_words
 
 // ── the files sent ────────────────────────────────────────────────────────
 

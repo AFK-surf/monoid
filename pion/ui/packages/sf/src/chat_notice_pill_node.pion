@@ -1,3 +1,4 @@
+import "comma_ui"
 import "headless"
 import "text"
 import "ui"
@@ -10,7 +11,7 @@ import "view"
 // (round on the neutral ground, a failure's red, open or closed as it is pressed, how many alike it folds, ×n, and what
 // it ends in: a word that acts on it, after a dot); a time or a few words pressed to say them the other way; marking's
 // colours (a swatch, and the palette of them to pick one: a radio group) and the news and the update's cards over a
-// chats' list. What each is to the hand, the keyboard and a screen reader is mbui's headless part's (a button, a
+// chats' list. What each is to the hand, the keyboard and a screen reader is Invar's headless part's (a button, a
 // disclosure, a radio group); here only their look.
 
 ///|
@@ -43,12 +44,21 @@ pub fn labeled_rule_node(parent : view::View, words : () -> String, loc~ : Strin
 
 ///|
 /// A page of a list coming (the one before it where `older` says so, as it is now, else the one after it): a spinner
-/// in the middle, the room round it the side's it comes on. The node.
+/// in the middle while `active` says a fetch is in flight, else a same-size calm spacer so toggling active causes zero
+/// layout shift and runs no idle animation. The room round it is the side's it comes on. The node.
 
-pub fn list_coming_node(parent : view::View, older : () -> Bool, loc~ : String = "") -> view::View {
+pub fn list_coming_node(parent : view::View, older : () -> Bool, active : () -> Bool = fn() { true }, loc~ : String = "") -> view::View {
   parent.box(made_for=loc, fn(r) {
     style_node(r, fn() { if older() { list_older_row() } else { list_newer_row() } }, loc="src/controls/chat_notice_pill_node.pion@ui")
-    spinner_node(r, loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
+    r.pick(active, at_once=true, fn(p, spinning) {
+      if spinning {
+        spinner_node(p, loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
+      } else {
+        p.box(fn(s) {
+          s.width(.Is(Some(14.0)), loc="src/controls/chat_notice_pill_node.pion@ui").height(.Is(Some(14.0)), loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
+        }, loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
+      }
+    }, loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
   }, loc="src/controls/chat_notice_pill_node.pion@ui")
 }
 
@@ -156,6 +166,35 @@ pub fn notice_end_layout(v : view::View, width : Double, short : String, count :
 }
 
 ///|
+/// The inner padding of a lightweight inline notice card, chosen so nested action buttons stay concentric with the
+/// card's corner in both Comma and Liquid Glass looks.
+pub fn notice_card_inset() -> Double {
+  if comma_look_set.untracked() {
+    comma_tokens::radius_xl - comma_tokens::radius_md
+  } else {
+    10.0
+  }
+}
+
+///|
+/// Decorate `v` as a calm, lightweight inline notice surface (Comma: lifted hairline surface at `radius_xl`;
+/// Liquid Glass: soft neutral wash at `card_corner` with no heavy divider tray).
+pub fn notice_card_surface(v : view::View) -> Unit {
+  if comma_look_set.untracked() {
+    comma_ui::host_surface_decorate(v, radius=comma_tokens::radius_xl, ground=fn() {
+      if theme().dark { theme().p.raised } else { comma_ui::colors().bg_popup_primary }
+    }, level=.Xs, clips=true)
+    |> ignore
+  } else {
+    v
+    .radius(.Is(card_corner), loc="src/controls/chat_notice_pill_node.pion@ui")
+    .ground(.By(fn() { theme().p.chip }), loc="src/controls/chat_notice_pill_node.pion@ui")
+    .clips(.Is(true), loc="src/controls/chat_notice_pill_node.pion@ui")
+    |> ignore
+  }
+}
+
+///|
 /// What still.fail says in a chat, as its pill: as wide as its words, round at its ends on the hover's ground (16 once
 /// `open`; a failure's, `failed`, on the danger's), named `label`, a disclosure open while `open` says, `press` done as
 /// it is pressed. On its line: what `words` puts in a room cut to it, giving way along the line to what follows; how
@@ -166,22 +205,22 @@ pub fn notice_end_layout(v : view::View, width : Double, short : String, count :
 /// the foot of their first line where `md_led` says they are Markdown (its line at the notice's leading, at the
 /// system's size of words). The node.
 
-pub fn notice_pill_node(parent : view::View, label : () -> String, open : () -> Bool, failed : () -> Bool, count : () -> Int, press : () -> Unit, words : (view::View) -> Unit, md_led? : () -> Bool, end? : (view::View, () -> Double) -> Unit, end_below? : () -> Bool, detailed? : () -> Bool, detail? : (view::View) -> Unit, loc~ : String = "") -> view::View {
+pub fn notice_pill_node(parent : view::View, label : () -> String, open : () -> Bool, failed : () -> Bool, count : () -> Int, press : () -> Unit, words : (view::View) -> Unit, md_led? : () -> Bool, meta? : (view::View, () -> Double) -> Unit, end? : (view::View, () -> Double) -> Unit, end_below? : () -> Bool, detailed? : () -> Bool, detail? : (view::View) -> Unit, loc~ : String = "") -> view::View {
   let md_led = match md_led { Some(v) => v, None => fn() { false } }
   let end = match end { Some(v) => v, None => fn(_, _) { } }
   let below = match end_below { Some(v) => v, None => fn() { false } }
   let detailed = match detailed { Some(v) => v, None => fn() { false } }
   let detail = match detail { Some(v) => v, None => fn(_) { } }
 
-  let ink = fn() -> ui::Color { if failed() { ui::Color::Danger } else if comma_look() { .Muted } else { .Fg } }
-  // (saying whether it is open: pressed, it stays where it was pressed as it opens or closes, the framework's
-  // press_stays)
-  action_box_node(loc=loc, parent, label, expanded=open, fn(_) { press() }, fn(p) {
+  // (made in Comma's look: comma_ui's notice pill, its ground, corner, pad, outline while open, cursor and ring its own)
+  let comma = comma_look_set.untracked()
+  let ink = fn() -> ui::Color { if comma_look() { .Muted } else { .Fg } }
+  let column = fn() { open() || below() }
+  let body = fn(p : view::View) {
     // (at a chat's list's foot, what it opens to seen as it opens, the list following its foot, never left under the
     // composer: View::opens_in_sight)
     p.opens_in_sight() |> ignore
-    let column = fn() { open() || below() }
-    style_node(p, fn() { notice_pill_of(failed(), column()) }, in_row=true, loc="src/controls/chat_notice_pill_node.pion@ui")
+    style_node(p, fn() { if comma { notice_pill_comma() } else { notice_pill_of(failed(), column()) } }, in_row=true, loc="src/controls/chat_notice_pill_node.pion@ui")
     p.row(.By(fn() { !column() }), loc="src/controls/chat_notice_pill_node.pion@ui").fits(.By(fn() { !column() }), loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
     // (closed, giving way to the width it is given, so its stepped short words are cut short and what it ends in stays
     // in sight where even they and it are wider than that; open, as wide as what it holds)
@@ -189,17 +228,6 @@ pub fn notice_pill_node(parent : view::View, label : () -> String, open : () -> 
     |> ignore
     // (what it holds cut to its ground as that is drawn on its way: its words and what more there is never past it)
     p.clips(.Is(true), loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
-    if comma_look_set.untracked() {
-      p.edge(.By(fn() {
-        if comma_look() && open() {
-          let t = theme().p
-          (1.0, if failed() { alpha(t.red, 0.28) } else { t.line })
-        } else {
-          (0.0, 0L)
-        }
-      }), loc="src/controls/chat_notice_pill_node.pion@ui")
-      |> ignore
-    }
     // (what follows its words held to the foot of their first line)
     let strut = fn() {
       if md_led() {
@@ -228,6 +256,9 @@ pub fn notice_pill_node(parent : view::View, label : () -> String, open : () -> 
         style_node(n, fn() { notice_pill_count_room().then(ui::style(min_h=.Fixed(strut()))) }, in_row=true, loc="src/controls/chat_notice_pill_node.pion@ui")
         words_node(n, fn() { "×\{count()}" }, fn() { notice_pill_count_words.then(ui::text_style(color=ink())) }, loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
       }, loc="src/controls/chat_notice_pill_node.pion@ui")
+      if meta is Some(put_meta) {
+        put_meta(line, strut)
+      }
       if end_below is Some(_) {
         line.show(fn() { !below() }, along_row=true, fn(e) {
           style_node(e, fn() { notice_pill_end() }, in_row=true, loc="src/controls/chat_notice_pill_node.pion@ui")
@@ -250,7 +281,14 @@ pub fn notice_pill_node(parent : view::View, label : () -> String, open : () -> 
       style_node(d, fn() { notice_pill_detail_room() }, loc="src/controls/chat_notice_pill_node.pion@ui")
       detail(d)
     }, loc="src/controls/chat_notice_pill_node.pion@ui")
-  })
+  }
+  if comma {
+    return comma_ui::notice_pill_node(parent, label, open, fn(_) { press() }, failed=failed, radius=comma_tokens::radius_xl,
+      edge_color=fn() { theme().p.line }, failed_edge=fn() { alpha(theme().p.red, 0.28) }, loc=loc, fn(p, _) { body(p) })
+  }
+  // (saying whether it is open: pressed, it stays where it was pressed as it opens or closes, the framework's
+  // press_stays)
+  action_box_node(loc=loc, parent, label, expanded=open, fn(_) { press() }, body)
 }
 
 ///|
@@ -303,6 +341,12 @@ pub fn notice_end_action_node(parent : view::View, action : () -> String, failed
 ///|
 // kept across runs: a value (never changed)
 // moved to 00_init_order.pion: notice_pill_leading
+
+///|
+/// Its pill in Comma's look, whose ground, corner and pad are comma_ui's: never wider than where it is.
+fn notice_pill_comma() -> ui::Style {
+  css_kept(457, "max_w=Full")
+}
 
 ///|
 /// Its pill: as wide as its words, 6 by 14 in, round at its ends (16 once opened); the hover
@@ -465,19 +509,28 @@ pub fn color_swatches_node(row : view::View, label : () -> String, colors : Arra
 /// stands over the list (the theme's band_in from its sides): on the surface, round by a card's corner; pressed whole,
 /// `press` done (read out as `label` says), its words rippled where it is pressed: `icon` and `title` over what `body`
 /// puts under them. Where `close` is given (its tip's layer, its words, what it does), its × in its top right corner,
-/// concentric with it, the words kept clear of it. The node.
+/// concentric with it, the words kept clear of it. No icon where `icon` is "". `look` grounds and rounds the card where
+/// the surface would not show on the page. The node.
 
-pub fn news_card_node(parent : view::View, icon : String, title : () -> String, label : () -> String, press : () -> Unit, body : (view::View) -> Unit, close? : (TipLayer, () -> String, () -> Unit), loc~ : String = "") -> view::View {
+pub fn news_card_node(parent : view::View, icon : String, title : () -> String, label : () -> String, press : () -> Unit, body : (view::View) -> Unit, close? : (TipLayer, () -> String, () -> Unit), look? : (view::View) -> Unit, loc~ : String = "") -> view::View {
   parent.box(made_for=loc, fn(room) {
     style_node(room, fn() { news_card_room().then(ui::style(px=room_of(theme().chat_list.band_in))) }, loc="src/controls/chat_notice_pill_node.pion@ui")
     room.box(made_for=loc, fn(card) {
-      style_node(card, fn() { news_card_ground() }, loc="src/controls/chat_notice_pill_node.pion@ui")
+      match look {
+        Some(f) => {
+          card.width_share(.Is(1.0), loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
+          f(card)
+        }
+        Option::None => style_node(card, fn() { news_card_ground() }, loc="src/controls/chat_notice_pill_node.pion@ui")
+      }
       card.box(made_for=loc, fn(words) {
         style_node(words, fn() { if close is Some(_) { news_card_words_by_close() } else { news_card_words() } }, loc="src/controls/chat_notice_pill_node.pion@ui")
         rippled_node(loc=loc, words, press, 0.0, label)
         words.box(made_for=loc, fn(head) {
           style_node(head, fn() { news_card_head() }, loc="src/controls/chat_notice_pill_node.pion@ui")
-          icon_node(head, icon, 16.0, .By(fn() { theme().p.text }), loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
+          if icon != "" {
+            icon_node(head, icon, 16.0, .By(fn() { theme().p.text }), loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
+          }
           words_node(head, title, fn() { news_card_title }, loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
         }, loc="src/controls/chat_notice_pill_node.pion@ui")
         |> ignore
@@ -491,7 +544,7 @@ pub fn news_card_node(parent : view::View, icon : String, title : () -> String, 
           place.over(.Is(true), loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
           place.box(made_for=loc, fn(x) {
             style_node(x, fn() { news_card_close() }, loc="src/controls/chat_notice_pill_node.pion@ui")
-            rippled_node(loc=loc, x, gone, news_card_close_side / 2.0, said)
+            rippled_node(loc=loc, x, gone, icon_key_corner(news_card_close_side / 2.0), said)
             icon_node(x, "close", 16.0, .By(fn() { theme().p.muted }), loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
             // (over it)
             tip_node(tips, x, said, side=view::Side::Top) |> ignore

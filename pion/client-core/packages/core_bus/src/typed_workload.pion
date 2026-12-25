@@ -1,0 +1,79 @@
+// The `usageWorkload` view as the core makes it and the app reads it: machines' load by time, whole, no JSON of it
+// beside. Its JSON (a browser's core and app are two threads that share no object) is `#derive(Json)`'s, in the names
+// `shared/shapes/schema.ts` gives. A field a recording from before leaves out reads as its default, one it says that is
+// not here is let be, and a count that is not whole (none was ever said) refuses the view rather than reads as another.
+
+import "json"
+
+/// The most of a moment at once, said of one station alone: many stations' are at no one moment.
+#derive(Eq, Json)
+pub struct TypedWorkloadPeaks {
+  pub work : Int64
+  pub cpu : Option[Int64]
+  pub mem : Option[Int64]
+}
+
+#derive(Eq, Json)
+pub struct TypedWorkloadBucket {
+  pub at : Int64
+  pub label : String
+  #json(default = "")
+  pub tick : String
+  pub agent : Int64
+  pub job : Int64
+  pub task : Int64
+  pub cpu : Option[Int64]
+  pub mem : Option[Int64]
+  pub peaks : Option[TypedWorkloadPeaks]
+  #json(default = "")
+  pub st : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedWorkloadStation {
+  pub id : String
+  pub name : String
+  pub online : Bool
+  pub reported : Bool
+  pub peak_text : String
+  pub cpu_text : String
+  pub cpu_warn : Bool
+  pub mem_text : String
+  pub mem_warn : Bool
+  pub cpus : Option[Int64]
+  pub mem_total_kib : Option[Int64]
+}
+
+/// A row of the chart as its head and scale say it. `top` and `cap` are finite: the core makes them so.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedWorkloadSummary {
+  pub title : String
+  pub peak_label : String
+  pub peak_value : String
+  pub avg_label : String
+  pub avg_value : String
+  pub cap_value : Option[String]
+  pub top : Double
+  pub cap : Option[Double]
+  pub top_label : String
+  pub zero_label : String
+  pub empty : Bool
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedWorkloadView {
+  pub title : String
+  pub station : String
+  pub station_name : String
+  pub empty : Bool
+  pub concurrent : TypedWorkloadSummary
+  pub cpu : TypedWorkloadSummary
+  pub memory : TypedWorkloadSummary
+  pub series : Rows[String]
+  pub buckets : Rows[TypedWorkloadBucket]
+  pub stations : Rows[TypedWorkloadStation]
+  pub notes : Rows[String]
+}

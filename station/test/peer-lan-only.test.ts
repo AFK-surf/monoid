@@ -5,8 +5,8 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { Cloud } from "../src/cloud/state.ts";
-import { CHECK_BYTES, LAN_ONLY, REUSE_ONLY, NoLink, NotLan, withBytes } from "../src/mesh/bus.ts";
-import { isLanAddress, onLan } from "../src/mesh/lan.ts";
+import { CHECK_BYTES, LAN_ONLY, PATH_LIMIT, NotDirect, METER, type Meter, REUSE_ONLY, NoLink, NotLan, withBytes } from "../src/mesh/bus.ts";
+import { isLanAddress, onLan, pathTier } from "../src/mesh/lan.ts";
 import { PEER_ALPN, PEER_BYTES_ALPN, PeerGone, mayHaveRun, peerCall, servePeer } from "../src/mesh/peer.ts";
 import type { Connection, Endpoint } from "../src/mesh/native.ts";
 import { given } from "./hub-fakes.ts";
@@ -54,6 +54,7 @@ test("local network addresses: private, link-local, loopback and unique-local; n
   assert.equal(onLan([{ selected: true, ip: "192.168.1.2:1" }]), true);
   assert.equal(onLan([{ selected: true, relay: "https://relay.example/", ip: null }, { selected: false, ip: "192.168.1.2:1" }]), false, "a relay chosen");
   assert.equal(onLan([{ selected: true, ip: "35.1.2.3:1" }]), false, "direct across the internet");
+  assert.equal(pathTier([{ selected: true }, { selected: false, ip: "8.8.8.8:1" }]), "unknown");
   assert.equal(onLan([]), false, "no path said");
   // (a mesh scope's own way names neither relay nor address: its underlay may go through our relays)
   assert.equal(onLan([{ selected: true, relay: null, ip: null }]), false, "a scope's way alone is not local");
@@ -77,6 +78,21 @@ test("a request that may go only on the local network is not sent through a rela
   let paths: Path[] = [{ selected: true, relay: "https://relay.example/", ip: null }];
   const call = peerCall(goingBy(source, () => paths), cloudOf(source.id(), [target.id()]), (id) => ({ id }), undefined, 60_000, { checkMs: 60_000, lanWaitMs: 0 });
   try {
+    const meter: Meter = { sent: 0, recv: 0, path: "unknown" };
+    const ask = (limit: string) => call(target.id(), "ws", { method: "replica.hello", [PATH_LIMIT]: limit, [METER]: meter });
+    await assert.rejects(ask("direct"), NotDirect);
+    assert.equal(meter.sent, 0);
+    await ask("any");
+    assert.equal(meter.tier, "relay");
+    for (const ip of ["100.64.0.1:1", "8.8.8.8:1"]) {
+      paths = [{ selected: true, ip }];
+      await assert.rejects(ask("lan"), NotLan);
+      await ask("direct");
+      assert.equal(meter.tier, "direct");
+    }
+    assert.equal(heard.length, 3);
+    heard.length = 0;
+    paths = [{ selected: true, relay: "https://relay.example/", ip: null }];
     const relayed = await given(call(target.id(), "ws", { method: "replica.put", [LAN_ONLY]: true }).then(() => null, (e: Error) => e), "refused");
     assert.ok(relayed instanceof NotLan, `told NotLan: ${relayed}`);
     assert.deepEqual(await given(call(target.id(), "ws", { method: "replica.hello" }), "a hello goes"), { ok: true });

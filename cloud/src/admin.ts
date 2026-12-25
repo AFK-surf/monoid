@@ -5,6 +5,7 @@
 // /v1/admin/accounts and /v1/admin/relay routes use ADMIN_TOKEN instead; see index.ts.)
 // A cloud with Cloudflare Access in front of the console's host (ACCESS_TEAM_DOMAIN, ACCESS_AUD: monoid's) lets in
 // its team instead, whoever Access's policy lets through, signed in to that cloud as themselves.
+import { cloudEnterprise } from "./enterprise";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { clock, nowSeconds } from "./auth";
 import type { Env } from "./env";
@@ -81,13 +82,14 @@ const RE_USER_BLOCK = /^\/v1\/admin\/users\/[A-Za-z0-9_-]{1,128}\/block$/;
 const RE_WS_PROVISION_KEYS = /^\/v1\/admin\/workspaces\/[A-Za-z0-9_-]{1,64}\/provision-keys$/;
 const RE_WS_PROVISION = /^\/v1\/admin\/workspaces\/[A-Za-z0-9_-]{1,64}\/(limits|added\/remove|enrollments|provision-keys)$/;
 const RE_WS_PROVISION_REVOKE = /^\/v1\/admin\/workspaces\/[A-Za-z0-9_-]{1,64}\/provision-keys\/[A-Za-z0-9_-]{1,64}\/revoke$/;
-const RE_WS_ADMIN = /^\/v1\/admin\/workspaces\/[A-Za-z0-9_-]{1,64}\/(owners|delete|hub)$/;
+const RE_WS_ADMIN = /^\/v1\/admin\/workspaces\/[A-Za-z0-9_-]{1,64}\/(owners|delete|hub|ui-config)$/;
 const RE_KEYS_REVOKE = /^\/v1\/admin\/keys\/[A-Za-z0-9_-]{1,64}\/revoke$/;
 const RE_ACCOUNTS_SUB = /^\/v1\/admin\/accounts\/[^/]+$/;
 /** One user's page (its sub, or `email:<address>` URL-encoded: an email given rights, up to 64@190 characters each
  * written as nine), one workspace's. */
 export const RE_USER_ITEM = /^\/v1\/admin\/users\/([^/]{1,2400})$/;
 export const RE_WS_ITEM = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})$/;
+export const RE_WS_DEVICES = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/devices$/;
 const RELAY_ADMIN_CALLS = new Set(["list", "put", "remove", "mesh-remove", "mesh-token", "token", "token/revoke"]);
 
 /**
@@ -95,6 +97,8 @@ const RELAY_ADMIN_CALLS = new Set(["list", "put", "remove", "mesh-remove", "mesh
  * Returns `null` for any unmapped route so callers fail closed with 403 `insufficient_scope`.
  */
 export function adminRouteScope(method: string, path: string): AdminRouteScope | null {
+  const extra = cloudEnterprise().adminRouteScope?.(method, path);
+  if (extra) return extra;
   if (method === "GET") {
     if (path === "/v1/admin/me") return { required: "read", allow: ADMIN_KEY_SCOPES };
     if (
@@ -102,8 +106,10 @@ export function adminRouteScope(method: string, path: string): AdminRouteScope |
       path === "/v1/admin/audit" ||
       path === "/v1/admin/workspaces" ||
       path === "/v1/admin/overview" ||
+      path === "/v1/admin/locks" ||
       RE_USER_ITEM.test(path) ||
       RE_WS_ITEM.test(path) ||
+      RE_WS_DEVICES.test(path) ||
       path === "/v1/admin/hub/load" ||
       path === "/v1/admin/client-metrics"
     ) {
@@ -190,6 +196,8 @@ export function redactAuditTarget(action: string, target: string): string {
 
 /** Normalizes `/v1/admin/*` paths to route templates so denial logs never record invite codes or other dynamic params. */
 export function adminRouteTemplate(path: string): string {
+  const extra = cloudEnterprise().adminAuditInfo?.(path);
+  if (extra) return extra;
   if (
     path === "/v1/admin/me" ||
     path === "/v1/admin/users" ||
@@ -198,6 +206,7 @@ export function adminRouteTemplate(path: string): string {
     path === "/v1/admin/audit" ||
     path === "/v1/admin/workspaces" ||
     path === "/v1/admin/overview" ||
+    path === "/v1/admin/locks" ||
     path === "/v1/admin/hub" ||
     path === "/v1/admin/hub/rotate-key" ||
     path === "/v1/admin/hub/load" ||
@@ -231,8 +240,10 @@ export function adminRouteTemplate(path: string): string {
   if (RE_WS_ADMIN.test(path)) {
     if (path.endsWith("/owners")) return "/v1/admin/workspaces/:id/owners";
     if (path.endsWith("/delete")) return "/v1/admin/workspaces/:id/delete";
+    if (path.endsWith("/ui-config")) return "/v1/admin/workspaces/:id/ui-config";
     return "/v1/admin/workspaces/:id/hub";
   }
+  if (RE_WS_DEVICES.test(path)) return "/v1/admin/workspaces/:id/devices";
   if (RE_WS_ITEM.test(path) || path.startsWith("/v1/admin/workspaces/")) return "/v1/admin/workspaces/:id";
   if (RE_FEEDBACK_MUTATE.test(path)) return path.endsWith("/status") ? "/v1/admin/feedback/:id/status" : "/v1/admin/feedback/:id/reply";
   if (RE_FEEDBACK_ITEM.test(path)) return "/v1/admin/feedback/:id";

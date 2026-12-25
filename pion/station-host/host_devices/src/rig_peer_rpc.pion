@@ -10,6 +10,11 @@ import "rig_signed_proto"
 import "rig_use_proto"
 import "station_rig"
 
+pub struct RigRpcError {
+  pub message : String
+  pub refused : Bool
+}
+
 pub enum RigHostOp {
   PersistPendingLock(String, String, Channel[Result[Unit, String]])
   PersistFullPending(String, Int64, Channel[Result[Unit, String]])
@@ -17,7 +22,8 @@ pub enum RigHostOp {
   VerifyAdd(String, String, Channel[Option[Bool]])
   DropRigAddIfMatches(String, String, String, Channel[Result[Bool, String]])
   HealMissingProof(String, String, String)
-  ForwardRigGrant(String, String, String, Channel[Result[String, String]])
+  ForwardRigGrant(String, String, String, Channel[Result[String, RigRpcError]])
+  SendCloudFrame(String)
 }
 
 fn push_rig_device_event(event_subs : Array[DeviceEventsQueue], workspace : String, name : String, now_ms : Int64) -> Unit {
@@ -406,6 +412,12 @@ fn make_station_rig_module(w : World, cfg : DevicesConfig, rigs : Map[String, Ri
     is_rig_workspace: fn(ws : String) -> Bool { find_rig_for_workspace(rigs, ws).is_some() },
     owner_meta: fn(ws : String) -> Option[station_rig::RigOwnerMeta] { read_rig_owner_meta(cloud_path, ws) },
     on_pending_lock: fn(ws : String, hash : String) -> Result[Unit, String] {
+      let raw = match device_roles(cfg.db_path) { Some(text) => text; None => return Err("cannot read workspace roles") }
+      let cloud = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return Err("invalid workspace roles") }
+      match base_codec::json_get(cloud, "org") {
+        None | Some(Null) => ()
+        _ => return Err("organization-managed stations do not support workspace locks")
+      }
       let target = if ws == cfg.home_workspace { data_dir + "/mesh/lock-pending.json" } else { data_dir + "/mesh/joined/" + ws + "/lock-pending.json" }
       if fs_exists(w, target) { return Ok(()) }
       let dir = parent_dir_of(target)
@@ -415,6 +427,23 @@ fn make_station_rig_module(w : World, cfg : DevicesConfig, rigs : Map[String, Ri
     on_full_pending: fn(_ws : String, _at : Int64) -> Result[Unit, String] { Err("rig.full requires cloud store bridge") },
     on_join: fn(_tok : String, _person : String, _lock : Option[String], _ws : String) -> Result[station_rig::JoinResult, String] {
       Err("rig.join requires live control-plane bridge")
+    },
+    on_software: fn(_ws : String, body : station_rig::SoftwareBody) -> Result[form::Json, String] {
+      let fs : Array[(String, form::Json)] = [
+        ("verified", form::Json::Bool(true)),
+        ("action", form::Json::Str(body.action)),
+      ]
+      match body.auto {
+        Some(on) => fs.push(("auto", form::Json::Bool(on)))
+        None => ()
+      }
+      Ok(form::Json::Obj(fs))
+    },
+    on_network: fn(_ws : String, body : station_rig::NetworkBody) -> Result[form::Json, String] {
+      Ok(form::Json::Obj([
+        ("verified", form::Json::Bool(true)),
+        ("dht", form::Json::Bool(body.dht)),
+      ]))
     },
     reach_device: fn(_d : station_rig::Device) -> Result[() -> Unit, String] { Err("handled by host_devices tunnel") },
     stop_session: fn(_ws : String, _st : String, _sess : String) -> Unit { () },
@@ -478,20 +507,7 @@ fn recheck_rig_tunnels_ws(
   for tid in cut_ids { let _ = rig_tunnels.remove(tid) }
 }
 
-fn handle_check_rig_session_access(
-  w : World,
-  cfg : DevicesConfig,
-  store : DevicesStore,
-  rigs : Map[String, RigState],
-  rig_mod : station_rig::Rig,
-  now_secs : Int64,
-  workspace : String,
-  rig_id : String,
-  station : String,
-  session : String,
-  touch : Bool,
-  reply : Channel[Result[Unit, String]],
-) -> Unit {
+fn handle_check_rig_session_access(w : World, cfg : DevicesConfig, store : DevicesStore, rigs : Map[String, RigState], rig_mod : station_rig::Rig, cloud_revokes : RigCloudRevokeState, now_ms : Int64, now_secs : Int64, workspace : String, rig_id : String, station : String, session : String, touch : Bool, peer_rev_seq : Int64, for_running : Bool, reply : Channel[Result[Unit, String]]) -> Unit {
   let rig = match rigs.get(rig_map_key(workspace, rig_id)) {
     Some(r) => r
     None => { let _ = reply.send(Err("rig not active in workspace")); return }
@@ -503,45 +519,45 @@ fn handle_check_rig_session_access(
     rig_proto::StationMode::Full => { let _ = reply.send(Err("station is in full mode")); return }
   }
   if rig.open { let _ = reply.send(Ok(())); return }
+  let mut matched : Option[(String, VerifiedRigGrant)] = None
   for req_id in rig.verified_grants.keys() {
     match rig.verified_grants.get(req_id) {
       Some(vg) => {
         let b = vg.signed.body
         let until_secs = rig_grant_until_secs(vg)
         if b.ws == workspace && b.rig == rig.rig_id && b.station == station && b.session == session && b.device is None && until_secs > now_secs {
-          if touch && now_secs > vg.last_used_at_secs {
-            vg.last_used_at_secs = now_secs
-            rig.verified_grants.set(req_id, vg)
-            let _ = store.save_rig_grant_last_used(workspace, req_id, now_secs)
-            persist_rig_grant_used_at_json(parent_dir_of(cfg.db_path) + "/rig/grants.json", workspace, req_id, now_secs * 1000L)
-            rig_mod.grants.reload()
-          }
-          let _ = reply.send(Ok(()))
-          return
+          matched = Some((req_id, vg))
+          break
         }
       }
       None => ()
     }
   }
-  let _ = reply.send(Err("this chat has no owner-signed grant of this rig: ask for one with station_use"))
+  let (req_id, vg) = match matched {
+    Some(pair) => pair
+    None => {
+      let _ = reply.send(Err("this chat has no owner-signed grant of this rig: ask for one with station_use"))
+      return
+    }
+  }
+  match rig_freshness_check_session(store, rigs, rig, rig_mod, cloud_revokes, station, peer_rev_seq, for_running, now_ms) {
+    Some(msg) => {
+      let _ = reply.send(Err(msg))
+      return
+    }
+    None => ()
+  }
+  if touch && now_secs > vg.last_used_at_secs {
+    vg.last_used_at_secs = now_secs
+    rig.verified_grants.set(req_id, vg)
+    let _ = store.save_rig_grant_last_used(workspace, req_id, now_secs)
+    persist_rig_grant_used_at_json(parent_dir_of(cfg.db_path) + "/rig/grants.json", workspace, req_id, now_secs * 1000L)
+    rig_mod.grants.reload()
+  }
+  let _ = reply.send(Ok(()))
 }
 
-fn handle_rig_peer_rpc(
-  w : World,
-  cfg : DevicesConfig,
-  store : DevicesStore,
-  rigs : Map[String, RigState],
-  rig_tunnels : Map[Int64, ActiveRigTunnel],
-  rig_mod : station_rig::Rig,
-  event_subs : Array[DeviceEventsQueue],
-  now_ms : Int64,
-  now_secs : Int64,
-  workspace : String,
-  peer : String,
-  req_json : String,
-  require_person_trust : Bool,
-  reply : Channel[Result[String, String]],
-) -> Unit {
+fn handle_rig_peer_rpc(w : World, cfg : DevicesConfig, store : DevicesStore, rigs : Map[String, RigState], rig_tunnels : Map[Int64, ActiveRigTunnel], rig_mod : station_rig::Rig, cloud_revokes : RigCloudRevokeState, event_subs : Array[DeviceEventsQueue], now_ms : Int64, now_secs : Int64, workspace : String, peer : String, req_json : String, require_person_trust : Bool, reply : Channel[Result[String, String]]) -> Unit {
   let req_form = match form::parse_json(req_json) {
     Ok(v) => v
     Err(e) => { let _ = reply.send(Err("invalid request: " + e)); return }
@@ -553,7 +569,7 @@ fn handle_rig_peer_rpc(
   let rig_opt = find_rig_for_workspace(rigs, workspace)
   match rig_opt {
     None => {
-      if method == "rig.describe" { let _ = reply.send(Ok("{}")) }
+      if method == "rig.describe" { let _ = reply.send(Ok(store.org_description(cfg.db_path, workspace).unwrap_or("{}"))) }
       else { let _ = reply.send(Err("this rig is of another workspace")) }
       return
     }
@@ -578,8 +594,11 @@ fn handle_rig_peer_rpc(
         } else {
           match rig_opt {
             Some(r) => {
+              let was_offline = r.offline
+              let was_open = r.open
               let _ = reload_one_rig(cfg, store, r, rig_tunnels, now_secs)
               recheck_rig_tunnels_ws(rigs, rig_tunnels, workspace, r.rig_id, now_secs)
+              if method == "rig.settings" { rig_freshness_on_settings_changed(store, rigs, rig_mod, cloud_revokes, now_ms, reset_swept=(was_offline && !r.offline) || (was_open && !r.open)) }
             }
             None => ()
           }
@@ -635,6 +654,13 @@ pub fn DevicesService::set_rig_host_bridge(
   let _ = self.mailbox.send(DeviceCommand::SetRigHostBridge(bridge))
 }
 
+pub fn DevicesService::notify_rig_changed(
+  self : DevicesService,
+  workspace : String,
+) -> Unit {
+  let _ = self.mailbox.send(DeviceCommand::NotifyRigChanged(workspace))
+}
+
 pub fn DevicesService::ask_station_use_mcp_json(
   self : DevicesService,
   session : String,
@@ -685,7 +711,7 @@ pub fn DevicesService::release_station_use_mcp_json(
   device_opt : Option[String],
 ) -> Result[String, String] {
   let reply : Channel[Result[String, String]] = Channel::new(1)
-  if !self.mailbox.send(DeviceCommand::ReleaseStationUseMcp(session, rig_id_opt, device_opt, None, None, true, reply)) {
+  if !self.mailbox.send(DeviceCommand::ReleaseStationUseMcp(session, rig_id_opt, device_opt, None, None, None, true, reply)) {
     return Err("devices actor stopped")
   }
   reply.recv().unwrap_or(Err("devices actor stopped"))
@@ -713,33 +739,21 @@ pub fn DevicesService::check_rig_session_access(
   station : String,
   session : String,
   touch : Bool,
+  peer_rev_seq~ : Int64 = 0L,
+  for_running~ : Bool = false,
 ) -> Result[Unit, String] {
   let reply : Channel[Result[Unit, String]] = Channel::new(1)
-  if !self.mailbox.send(DeviceCommand::CheckRigSessionAccess(workspace, rig_id, station, session, touch, reply)) {
+  if !self.mailbox.send(DeviceCommand::CheckRigSessionAccess(workspace, rig_id, station, session, touch, peer_rev_seq, for_running, reply)) {
     return Err("devices actor stopped")
   }
   reply.recv().unwrap_or(Err("devices actor stopped"))
 }
 
-pub fn DevicesService::record_rig_command(
-  self : DevicesService,
-  workspace : String,
-  station : String,
-  session : String,
-  key : String,
-  name : String,
-  command : String,
-  secret : Bool = false,
-) -> Unit {
+pub fn DevicesService::record_rig_command(self : DevicesService, workspace : String, station : String, session : String, key : String, name : String, command : String, secret : Bool = false) -> Unit {
   let _ = self.mailbox.send(DeviceCommand::RecordRigCommand(workspace, station, session, key, name, command, secret))
 }
 
-pub fn DevicesService::on_rig_heard(
-  self : DevicesService,
-  workspace : String,
-  rig_id : String,
-  describe_json : String,
-) -> Unit {
+pub fn DevicesService::on_rig_heard(self : DevicesService, workspace : String, rig_id : String, describe_json : String) -> Unit {
   let _ = self.mailbox.send(DeviceCommand::RigHeard(workspace, rig_id, describe_json))
 }
 

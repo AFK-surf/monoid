@@ -15,12 +15,12 @@ test "acp runtime labels and acp-custom tile gating" {
   let ov_no = base_codec::json_obj([
     ("updates", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("acp")), ("installed", base_codec::json_bool(true))])])),
   ])
-  let gs_no = fm_groups_of(ov_no, "en")
+  let gs_no = fm_groups(fm_offers(ov_no), "en")
   acp_must(fm_find_tile(gs_no, "acp-custom").is_none(), "hidden without canManageAcp")
   acp_must(fm_find_tile(gs_no, "env-acp").is_none(), "no duplicate env-acp")
 
   let ov_yes = cj_with(ov_no, "canManageAcp", base_codec::json_bool(true))
-  let gs_yes = fm_groups_of(ov_yes, "en")
+  let gs_yes = fm_groups(fm_offers(ov_yes), "en")
   acp_must(fm_find_tile(gs_yes, "acp-custom").is_some(), "shown with canManageAcp")
   acp_must(fm_find_tile(gs_yes, "env-acp").is_none(), "no duplicate env-acp with canManageAcp")
 }
@@ -30,11 +30,11 @@ test "acp-custom profile flow validates command and emits profile.add payload" {
     ("canManageAcp", base_codec::json_bool(true)),
     ("updates", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("acp")), ("installed", base_codec::json_bool(true))])])),
   ])
-  let d = FormProfile::{ value: fm_profile_blank(), pending: false, rev: 1 }
+  let d = fm_profile_new()
   let _ = fm_profile_edit(d, ov, base_codec::json_obj([("provider", base_codec::json_str("acp-custom"))]), "en")
-  let v0 = fm_profile_view("ws1/st1", d.value, ov, true, d.rev, "en")
-  acp_must(cj_true(v0, "showAcp"), "showAcp true")
-  acp_must(!cj_true(v0, "canSubmit"), "empty command cannot submit")
+  let v0 = fm_profile_view(d, ov, true, "en")
+  acp_must(v0.show_acp, "showAcp true")
+  acp_must(!v0.can_submit, "empty command cannot submit")
 
   let _ = fm_profile_edit(d, ov, base_codec::json_obj([
     ("acpName", base_codec::json_str("  Custom ACP  ")),
@@ -42,16 +42,16 @@ test "acp-custom profile flow validates command and emits profile.add payload" {
     ("acpArgs", base_codec::json_str(" --stdio \n\n --fast \r\n")),
     ("acpEnv", base_codec::json_str("INVALID_LINE\n")),
   ]), "en")
-  let v_bad = fm_profile_view("ws1/st1", d.value, ov, true, d.rev, "en")
-  acp_must(!cj_true(v_bad, "canSubmit"), "invalid acpEnv blocks submit")
-  acp_must(cj_string(v_bad, "error").is_some(), "invalid acpEnv reports error")
+  let v_bad = fm_profile_view(d, ov, true, "en")
+  acp_must(!v_bad.can_submit, "invalid acpEnv blocks submit")
+  acp_must(v_bad.error is Some(_), "invalid acpEnv reports error")
 
   let _ = fm_profile_edit(d, ov, base_codec::json_obj([
     ("acpEnv", base_codec::json_str("\n# comment\nACP_API_KEY=sk-test-1\nexport ACP_REGION=\"us-east\"\n")),
   ]), "en")
-  let v1 = fm_profile_view("ws1/st1", d.value, ov, true, d.rev, "en")
-  acp_must(cj_true(v1, "canSubmit"), "valid command + env can submit")
-  match fm_profile_begin(d, "ws1/st1", ov, "en") {
+  let v1 = fm_profile_view(d, ov, true, "en")
+  acp_must(v1.can_submit, "valid command + env can submit")
+  match fm_profile_begin(d, ov, "en") {
     Ok(payload) => {
       acp_must(cj_string(payload, "runtime") == Some("acp"), "payload runtime")
       acp_must(cj_string(payload, "name") == Some("Custom ACP"), "payload name")
@@ -182,7 +182,7 @@ test "option_of prefers matching runtime when codex and acp expose the same mode
 }
 
 test "fm_profile_edit rejects oversized ACP draft fields before mutating draft" {
-  let d = FormProfile::{ value: fm_profile_blank(), pending: false, rev: 1 }
+  let d = fm_profile_new()
   let ov = base_codec::json_obj([
     ("canManageAcp", base_codec::json_bool(true)),
     ("updates", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("acp")), ("installed", base_codec::json_bool(true))])])),
@@ -199,13 +199,146 @@ test "fm_profile_edit rejects oversized ACP draft fields before mutating draft" 
   let mut big = "A="
   for _i in 0..<32768 { big = big + "x" }
   acp_must(fm_profile_edit(d, ov, base_codec::json_obj([("acpEnv", base_codec::json_str(big))]), "en").is_err(), "32KB acpEnv rejected")
-  acp_must(cj_string(d.value, "acpEnv") == Some("A=1"), "draft acpEnv unchanged")
+  acp_must(d.value.acp_env == "A=1", "draft acpEnv unchanged")
   // Multi-byte UTF-8: 86 * 3 = 258 bytes > 256 byte limit, 85 * 3 = 255 bytes <= 256
   let mut cjk86 = ""
   for _i in 0..<86 { cjk86 = cjk86 + "中" }
   acp_must(fm_profile_edit(d, ov, base_codec::json_obj([("acpName", base_codec::json_str(cjk86))]), "en").is_err(), "258-byte CJK acpName rejected")
-  acp_must(cj_string(d.value, "acpName") == Some("Internal ACP"), "draft acpName unchanged")
+  acp_must(d.value.acp_name == "Internal ACP", "draft acpName unchanged")
   let mut cjk85 = ""
   for _i in 0..<85 { cjk85 = cjk85 + "中" }
   acp_must(fm_profile_edit(d, ov, base_codec::json_obj([("acpName", base_codec::json_str(cjk85))]), "en").is_ok(), "255-byte CJK acpName accepted")
+}
+
+test "Qoder editions install separately and bind a new chat to the selected account" {
+  let software = fn(id : String, installed : Bool) {
+    base_codec::json_obj([("id", base_codec::json_str(id)), ("installed", base_codec::json_bool(installed)), ("updatable", base_codec::json_bool(true))])
+  }
+  let profiles : Array[base_codec::Json] = []
+  for pair in [("qoder", "qodercli"), ("qodercn", "qoderclicn")] {
+    let (edition, command) = pair
+    let missing = base_codec::json_obj([
+      ("canManageAcp", base_codec::json_bool(true)),
+      ("updates", base_codec::json_arr([software("acp", true), software(edition, false)])),
+    ])
+    let joined = cj_with(missing, "canManageAcp", base_codec::json_bool(false))
+    acp_must(fm_find_tile(fm_groups(fm_offers(joined), "en"), "qoder").is_none(), "an older station requires a home manager")
+    let modern = cj_with(joined, "qoderProfiles", base_codec::json_bool(true))
+    let groups = fm_groups(fm_offers(modern), "en")
+    acp_must(fm_find_tile(groups, "qoder").is_some() && fm_find_tile(groups, "acp-custom").is_none(), "joined workspace can add only the built-in harness")
+    let draft = fm_profile_new()
+    let _ = fm_profile_edit(draft, missing, base_codec::json_obj([("provider", base_codec::json_str("qoder"))]), "en")
+    let view = fm_profile_view(draft, missing, true, "en")
+    acp_must(view.region == Some(edition) && view.regions.items.length() == 1, "use the edition this station offers")
+    acp_must(view.install is Some(on) && on.runtime == edition && !view.can_submit, "install the selected edition first")
+    let other = if edition == "qoder" { "qodercn" } else { "qoder" }
+    let mixed = cj_with(missing, "updates", base_codec::json_arr([software("acp", true), software(other, true), software(edition, false)]))
+    let initial = fm_profile_view(draft, mixed, true, "en")
+    acp_must(initial.region == Some(other) && initial.can_submit, "prefer the installed edition")
+    let legacy = FormProfile::{ value: { ..draft.value, region: edition }, pending: false, rev: 1 }
+    let to_install = fm_profile_view(legacy, mixed, true, "en")
+    acp_must(to_install.install is Some(on) && on.runtime == edition && !to_install.can_submit, "install only the selected region")
+    let both = base_codec::json_arr([software("acp", true), software("qoder", true), software("qodercn", true)])
+    let installed = cj_with(modern, "updates", both)
+    let old = match fm_profile_begin(legacy, cj_with(missing, "updates", both), "en") { Ok(v) => v; Err(_) => panic("older station") }
+    acp_must(cj_string(cj_at(old, "acp"), "command") == Some(command) && qoder_profile_edition(old) == Some(edition), "home manager can still add on an older station")
+    acp_must(fm_find_tile(fm_groups(fm_offers(installed), "en"), "qodercn").is_none(), "only one Qoder tile for both editions")
+    let patch = base_codec::json_obj([("region", base_codec::json_str(edition))])
+    acp_must(fm_profile_edit(draft, installed, patch, "en").is_ok(), "switch region")
+    let switched = fm_profile_view(draft, installed, true, "en")
+    acp_must(switched.regions.items.length() == 2 && switched.region == Some(edition), "active region")
+    acp_must(switched.hint.contains(command + " login") && switched.uses_line.contains(runtime_label(edition)), "region-specific login and account use")
+    let payload = match fm_profile_begin(draft, installed, "en") { Ok(v) => v; Err(_) => panic("Qoder account not ready") }
+    acp_must(cj_string(payload, "runtime") == Some("acp") && qoder_profile_edition(payload) == Some(edition), "built-in ACP account")
+    acp_must(cj_string(cj_at(payload, "acp"), "builtin") == Some(edition) && base_codec::json_get(cj_at(payload, "acp"), "command").is_none(), "station selects the executable")
+    acp_must(cj_string(payload, "name") == Some(runtime_label(edition)), "name the saved account by edition")
+    let profile = cj_with(cj_with(payload, "id", base_codec::json_str(edition)), "runtimes", ch_str_arr(["acp"]))
+    profiles.push(cj_with(cj_with(profile, "models", ch_str_arr(["shared-model"])), "enabled", base_codec::json_bool(true)))
+  }
+  let overview = base_codec::json_obj([("profiles", base_codec::json_arr(profiles))])
+  let options = station_models(overview, 1700000000000L, "en")
+  acp_must(option_of_acp_default(options, Some("acp"), Some("another-account")).is_none(), "keep explicit accounts on their own harness")
+  for pair in [("qoder", "Qoder"), ("qodercn", "Qoder CN")] {
+    let (edition, name) = pair
+    let option = option_of_acp_default(options, Some("acp"), Some(edition)).unwrap_or(base_codec::Json::Null)
+    acp_must(cj_string(option, "name") == Some(name) && cj_string(option, "acpProfile") == Some(edition), "preserve the edition even with overlapping model catalogs")
+  }
+}
+
+test "Qoder labels and reasoning follow the model and account in both pickers" {
+  let cn = unknown_json("{\"id\":\"cn\",\"runtime\":\"acp\",\"runtimes\":[\"acp\"],\"enabled\":true,\"acp\":{\"builtin\":\"qodercn\"},\"models\":[\"dfmodel\",\"qmodel_latest\",\"raw\"],\"check\":{\"acpModelNames\":{\"dfmodel\":\"DeepSeek-Flash\",\"qmodel_latest\":\"Qwen4-Max (default)\"},\"modelEfforts\":{\"acp\":{\"dfmodel\":[\"high\",\"max\",\"low\",\"none\"],\"qmodel_latest\":[\"xhigh\",\"high\",\"low\",\"none\"]}},\"modelEffortDefaults\":{\"acp\":{\"dfmodel\":\"high\",\"qmodel_latest\":\"xhigh\"}}}}")
+  let global = unknown_json("{\"id\":\"global\",\"runtime\":\"acp\",\"runtimes\":[\"acp\"],\"enabled\":true,\"acp\":{\"builtin\":\"qoder\"},\"models\":[\"dfmodel\"],\"check\":{\"acpModelNames\":{\"dfmodel\":\"DeepSeek-Flash\"},\"modelEfforts\":{\"acp\":{\"dfmodel\":[\"low\",\"medium\"]}},\"modelEffortDefaults\":{\"acp\":{\"dfmodel\":\"medium\"}}}}")
+  let session = unknown_json("{\"runtime\":\"acp\",\"profile\":\"cn\",\"model\":\"dfmodel\"}")
+  let only = base_codec::json_obj([("profiles",base_codec::json_arr([cn]))])
+  let both = base_codec::json_obj([("profiles",base_codec::json_arr([cn,global]))])
+  let now = 1700000000000L
+  for options in [station_models(only,now,"en"),session_choices(only,session,now,"en")] {
+    let selected = resolve_choice(options,session,"en")
+    acp_must(selected.efforts == ["none","low","high","max"],"increasing effort across the slider")
+    for pair in [("dfmodel","DeepSeek-Flash · Qoder CN"),("qmodel_latest","Qwen4-Max · Qoder CN"),("raw","raw")] {
+      let row = option_of_by_runtime(options,pair.0,Some("acp")).unwrap_or(base_codec::json_null())
+      acp_must(cj_string(row,"name") == Some(pair.1) && ch_strings(cj_arr(row,"ids")).contains(pair.0),"display name and raw ID")
+    }
+  }
+  for options in [station_models(both,now,"en"),session_choices(both,session,now,"en")] {
+    for pair in [("cn","dfmodel","max"),("cn","dfmodel","none"),("cn","qmodel_latest","xhigh"),("global","dfmodel","medium")] {
+      let (profile,model,level) = pair
+      let choice = cj_with(cj_with(cj_with(session,"profile",base_codec::json_str(profile)),"model",base_codec::json_str(model)),"effort",base_codec::json_str(level))
+      let picked = picked_value(resolve_choice(options,choice,"en"))
+      acp_must(cj_string(picked,"model") == Some(model) && cj_string(picked,"profile") == Some(profile) && cj_string(picked,"effort") == Some(level),"send the exact profile, model and level")
+    }
+    let wrong = resolve_choice(options,cj_with(session,"effort",base_codec::json_str("medium")),"en")
+    acp_must(!wrong.efforts.contains("medium"),"no levels borrowed from the other region")
+  }
+  acp_must(effort_default(both,"acp",Some("dfmodel"),Some(["global"])) == Some("medium"),"profile default")
+}
+
+test "Kimi Code short IDs have a maker only for the right provider" {
+  let ids = ["k3", "k3-256k", "k3.1-pro", "k3.1-pro-highspeed", "k3.2-flash", "k3.2-flash-highspeed", "kimi-for-coding", "kimi-for-coding-highspeed"]
+  let base = unknown_json("{\"id\":\"p\",\"name\":\"My account\",\"runtimes\":[\"claude\",\"codex\",\"mar\"],\"enabled\":true}")
+  let session = unknown_json("{\"runtime\":\"claude\",\"profile\":\"p\",\"model\":\"k3\"}")
+  for provider in ["kimi-code", "kimi-code-global", "other"] {
+    let access = base_codec::json_obj([("kind",base_codec::json_str("api-provider")),("provider",base_codec::json_str(provider))])
+    let p = cj_with(cj_with(base, "models", ch_str_arr(ids)), "access", access)
+    let ov = base_codec::json_obj([("profiles",base_codec::json_arr([p]))])
+    let now = 1700000000000L
+    let shown = present_profile(p, "en")
+    for options in [station_models(ov, now, "en"), session_choices(ov, session, now, "en")] {
+      for id in ids {
+        let opt = option_of_by_runtime(options, id, Some("claude")).unwrap_or(base_codec::json_null())
+        let expected = if provider == "other" && id.starts_with("k3") { None } else { Some("kimi") }
+        acp_must(cj_text(opt, "model") == Some(id), "retain ID " + id)
+        acp_must(cj_text(cj_at(opt, "maker"), "id") == expected, provider + " picker " + id)
+        acp_must(cj_text(cj_at(cj_at(shown, "makers"), id), "id") == expected, provider + " profile " + id)
+      }
+    }
+    let said = cj_with(ov, "modelMakers", unknown_json("{\"k3\":{\"maker\":\"alibaba\"}}"))
+    let row = option_of_by_runtime(station_models(said, now, "en"), "k3", Some("claude")).unwrap_or(base_codec::json_null())
+    acp_must(cj_text(cj_at(row, "maker"), "id") == Some("qwen"), "station maker wins")
+  }
+}
+
+test "Qoder shows one title per name and uses only the selected account on a button" {
+  let cn = unknown_json("{\"id\":\"cn\",\"runtime\":\"acp\",\"acp\":{\"builtin\":\"qodercn\"},\"models\":[\"qmodel_latest\"],\"check\":{\"acpModelNames\":{\"qmodel_latest\":\"Qwen4-Max (default)\"}}}")
+  let global = cj_with(cj_with(cn,"id",base_codec::json_str("global")),"acp",unknown_json("{\"builtin\":\"qoder\"}"))
+  let diff = cj_with(global, "check", unknown_json("{\"acpModelNames\":{\"qmodel_latest\":\"Qwen Next\"}}"))
+  let custom = cj_with(cj_with(cn,"id",base_codec::json_str("custom")), "acp", unknown_json("{\"command\":\"third-party\"}"))
+  let model = "qmodel_latest"
+  let title = acp_model_name(model, [cn, global])
+  acp_must(title == "Qwen4-Max · Qoder CN / Qoder", "one title shared by two editions")
+  acp_must(acp_model_name(model, [cn, diff]) == "Qwen4-Max · Qoder CN / Qwen Next · Qoder", "different titles")
+  let overview = base_codec::json_obj([("profiles",base_codec::json_arr([cn,diff,custom]))])
+  let opt = base_codec::json_obj([("model",base_codec::json_str(model)),("name",base_codec::json_str(title))])
+  let catalogs = ProfileCatalogs::{ entries: Map::new(), makers: Map::new(), names: Map::new() }
+  for pair in [(cn,"Qwen4-Max"),(diff,"Qwen Next"),(custom,model)] {
+    let (p, name) = pair
+    let v = cj_with(unknown_json("{\"model\":\"qmodel_latest\",\"runtime\":\"acp\",\"effort\":\"xhigh\"}"),"profile",cj_at(p,"id"))
+    let selected = selected_option(opt, v, overview)
+    acp_must(cj_text(selected,"name") == Some(name) && cj_text(selected,"model") == Some(model), "closed picker " + name)
+    acp_must(cj_text(opt,"name") == Some(title), "search label unchanged")
+    let shown = present_profile_core(p, "en", true, catalogs=Some(catalogs))
+    acp_must(cj_text(cj_at(shown,"names"),model) == Some(name), "profile " + name)
+    let preset = preset_meta(base_codec::json_obj([("model",v)]),Map::new(),"en",title=qoder_model_title(p,model))
+    acp_must(preset.summary == Some(name + " Extra high"), "preset " + name)
+  }
 }

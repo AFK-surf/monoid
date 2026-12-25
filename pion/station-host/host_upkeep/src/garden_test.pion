@@ -1,0 +1,193 @@
+import "base_codec"
+import "host_native"
+import "host_shim"
+import "proc"
+import "station_cloud"
+import "station_drivers"
+import "station_sys"
+
+fn garden_test_dir(w : World, tag : String) -> String {
+  station_sys::set_world(w)
+  let base = station_sys::tmpdir() + "/sf-pion-garden-" + tag + "-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let _ = station_sys::mkdir_p(base + "/mesh")
+  base
+}
+
+// Runs `argv` to its end within `timeout_ms`: (exit code, stdout, stderr), -2 on the deadline, -1 on a spawn failure
+// or a signal. Each pipe is read until its EOF, then the exit is waited for: a child closes its pipes before the kernel
+// lets it be reaped, so a pipe at EOF says nothing of the exit (`process.pion` `run_lines` reads the same way).
+fn garden_run_cmd(w : World, argv : Array[String], env_pairs : Array[(String, String)], cwd : String, timeout_ms : Int64) -> (Int, String, String) {
+  let env_map : Map[String, String] = Map::new()
+  env_map.set("PATH", "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin")
+  env_map.set("HOME", cwd)
+  for p in env_pairs {
+    env_map.set(p.0, p.1)
+  }
+  let opts = proc::SpawnOptions::{ ..proc::spawn_options(), cwd, env_set: env_map, clear_env: true }
+  let child = match proc::child_spawn(w, argv, opts) {
+    Ok(c) => c
+    Err(e) => return (-1, "", "spawn failed: " + e.to_string())
+  }
+  proc::child_close_stdin(w, child)
+  let out = StringBuilder()
+  let err = StringBuilder()
+  let open = [true, true]
+  let deadline = clock_now_ms(w) + timeout_ms
+  while open[0] || open[1] {
+    let left = deadline - clock_now_ms(w)
+    if left <= 0L {
+      let _ = proc::child_kill_tree(w, child)
+      let _ = proc::child_wait(w, child)
+      proc::child_close(w, child)
+      return (-2, out.to_string(), err.to_string())
+    }
+    let slice = if left < 25L { left.to_int() } else { 25 }
+    for which in [0, 1] {
+      if !open[which] { continue }
+      let got = if which == 0 { proc::child_read_stdout_timeout(w, child, 65536, slice) } else { proc::child_read_stderr_timeout(w, child, 65536, slice) }
+      match got {
+        Ok(Data(b)) => if which == 0 { out.write_string(host_shim::decode_utf8_lossy_bytes(b)) } else { err.write_string(host_shim::decode_utf8_lossy_bytes(b)) }
+        Ok(Timeout) => ()
+        Ok(Eof) | Err(_) => open[which] = false
+      }
+    }
+  }
+  while true {
+    match proc::child_try_wait(w, child) {
+      Ok(Some(Exited(n))) => { proc::child_close(w, child); return (n, out.to_string(), err.to_string()) }
+      Ok(Some(_)) | Err(_) => { proc::child_close(w, child); return (-1, out.to_string(), err.to_string()) }
+      Ok(None) => ()
+    }
+    if clock_now_ms(w) >= deadline {
+      let _ = proc::child_kill_tree(w, child)
+      let _ = proc::child_wait(w, child)
+      proc::child_close(w, child)
+      return (-2, out.to_string(), err.to_string())
+    }
+    sleep_ms(w, 10) // timer: poll the exit of a child whose pipes reached EOF, up to the deadline
+  }
+  (-1, out.to_string(), err.to_string())
+}
+
+fn garden_run_git(w : World, args : Array[String], env_pairs : Array[(String, String)], home : String) -> (Int, String, String) {
+  let argv : Array[String] = ["git"]
+  for a in args {
+    argv.push(a)
+  }
+  let env : Array[(String, String)] = [("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_CONFIG_GLOBAL", "/dev/null")]
+  for p in env_pairs {
+    env.push(p)
+  }
+  garden_run_cmd(w, argv, env, home, 15000L)
+}
+
+fn garden_said(code : Int, out : String, err : String) -> String {
+  " (code " + code.to_string() + ", stdout " + out + ", stderr " + err + ")"
+}
+
+test "garden_run_cmd: pipes closed before the exit still give the exit code" (w : World) {
+  station_sys::set_world(w)
+  let (code, out, err) = garden_run_cmd(w, ["/bin/sh", "-c", "printf ok; printf err >&2; exec >&- 2>&-; sleep 0.05; exit 0"], [], station_sys::tmpdir(), 15000L)
+  debug_assert(code == 0 && out == "ok" && err == "err", "exit after EOF" + garden_said(code, out, err))
+}
+
+test "garden_run_cmd: a nonzero exit and stderr come back" (w : World) {
+  station_sys::set_world(w)
+  let (code, out, err) = garden_run_cmd(w, ["/bin/sh", "-c", "printf oops >&2; exit 7"], [], station_sys::tmpdir(), 15000L)
+  debug_assert(code == 7 && out == "" && err == "oops", "nonzero exit" + garden_said(code, out, err))
+}
+
+test "garden: cloud.json persistence, rig/oneway stripping, gitconfig 0600, MCP sync, real git urlmatch, and prompt line" (w : World) {
+  let data = garden_test_dir(w, "parity")
+  let hex_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let hex_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let raw_cloud = "{\"origin\":\"https://app.still.fail\",\"station\":\"" + hex_a + "\",\"workspace\":\"ws_home\",\"workspace_name\":\"Home\",\"name\":\"S1\",\"relay_url\":\"https://relay.still.fail\",\"relay_urls\":[\"https://relay.still.fail\"],\"grant_keys\":{},\"peers\":[],\"revocations\":[],\"garden\":{\"origin\":\"https://monoid.garden/\",\"tenant_slug\":\"acme\",\"handle\":\"monoid-bot\",\"token\":\"mg_tok_pion_1\"},\"joined\":[{\"workspace\":\"ws_rig\",\"workspace_name\":\"Rig\",\"name\":\"S1\",\"peers\":[],\"revocations\":[],\"rig\":{\"owner\":\"u1\",\"owner_email\":\"a@example.com\",\"owner_name\":\"Alice\",\"person\":\"" + hex_b + "\"},\"garden\":{\"origin\":\"https://monoid.garden\",\"tenant_slug\":\"acme\",\"handle\":\"bot\",\"token\":\"mg_tok_rig\"}},{\"workspace\":\"ws_oneway\",\"workspace_name\":\"Oneway\",\"name\":\"S1\",\"access\":\"oneway\",\"peers\":[],\"revocations\":[],\"garden\":{\"origin\":\"https://monoid.garden\",\"tenant_slug\":\"acme\",\"handle\":\"bot\",\"token\":\"mg_tok_oneway\"}}]}"
+  let parsed = match station_cloud::parse_cloud_state(raw_cloud) {
+    Ok(st) => st
+    Err(e) => panic("parse_cloud_state failed: " + e)
+  }
+  // Origin normalized; rig & oneway stripped.
+  match parsed.garden_for(Some("ws_home")) {
+    Some(g) => {
+      debug_assert(g.origin == "https://monoid.garden", "normalized origin")
+      debug_assert(g.tenant_slug == "acme" && g.handle == "monoid-bot" && g.token == "mg_tok_pion_1", "garden fields")
+    }
+    None => panic("expected ws_home garden")
+  }
+  debug_assert(parsed.garden_for(Some("ws_rig")).is_none(), "rig must not have garden")
+  debug_assert(parsed.garden_for(Some("ws_oneway")).is_none(), "oneway must not have garden")
+
+  // Round-trip through serialize_cloud_state -> cloud.json -> parse_cloud_state.
+  let serialized = station_cloud::serialize_cloud_state(parsed)
+  debug_assert(station_sys::write_file_atomic(data + "/mesh/cloud.json", serialized.to_bytes(), mode=384), "write cloud.json")
+  let reparsed = match station_cloud::parse_cloud_state(serialized) {
+    Ok(st) => st
+    Err(e) => panic("reparse failed: " + e)
+  }
+  debug_assert(reparsed.garden_for(Some("ws_home")).is_some(), "round-trip keeps ws_home garden")
+  debug_assert(reparsed.garden_for(Some("ws_rig")).is_none(), "round-trip strips rig garden")
+
+  // Injection & invalid origin/token guards.
+  debug_assert(station_cloud::valid_garden_origin("https://monoid.garden/") == Some("https://monoid.garden"), "https ok")
+  debug_assert(station_cloud::valid_garden_origin("http://127.0.0.1:8787") == Some("http://127.0.0.1:8787"), "loopback ok")
+  debug_assert(station_cloud::valid_garden_origin("http://monoid.garden").is_none(), "non-loopback http rejected")
+  debug_assert(station_cloud::valid_garden_origin("https://monoid.garden/sub").is_none(), "path rejected")
+  debug_assert(station_cloud::valid_garden_origin("https://monoid.garden\"]\n[core]").is_none(), "injection rejected")
+  debug_assert(station_cloud::garden_gitconfig_content("https://monoid.garden", "bad token\nline").is_none(), "bad token rejected")
+
+  // Reconcile gitconfig + ManagedMcp dynamic server.
+  let mgr = snap_manager(data)
+  let changed = mgr.sync_garden(w)
+  debug_assert(changed, "initial sync_garden registers garden:ws_home")
+
+  // Verify dynamic MCP entry registered for ws_home only.
+  mgr.dynamic.with_lock(fn(m) {
+    match m.get("garden:ws_home") {
+      Some(e) => {
+        debug_assert(e.name == "garden" && e.workspace == Some("ws_home"), "dynamic name & workspace")
+        debug_assert(e.cfg.url == "https://monoid.garden/mcp", "dynamic url")
+        debug_assert(e.cfg.headers.length() == 1 && e.cfg.headers[0].0 == "Authorization" && e.cfg.headers[0].1 == "Bearer mg_tok_pion_1", "dynamic auth header")
+        debug_assert(e.cfg.enabled && !e.cfg.shared, "enabled and not shared")
+      }
+      None => panic("expected garden:ws_home dynamic MCP")
+    }
+    debug_assert(!m.contains("garden:ws_rig"), "rig must not register dynamic MCP")
+  })
+
+  // Real git config --get-urlmatch WITHOUT member git identity.
+  let no_member = station_drivers::resolve_session_git_env_from_json(data, "", Some("ws_home"), None)
+  let env_no_member = station_drivers::apply_git_identity_env([("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "core.pager"), ("GIT_CONFIG_VALUE_0", "cat")], no_member)
+  let (code1, out1, err1) = garden_run_git(w, ["config", "--get-urlmatch", "http.extraheader", "https://monoid.garden/acme/repo.git"], env_no_member, data)
+  debug_assert(code1 == 0 && out1.trim() == "Authorization: Bearer mg_tok_pion_1", "git urlmatch matched without member identity" + garden_said(code1, out1, err1))
+  let (code_other, out_other, err_other) = garden_run_git(w, ["config", "--get-urlmatch", "http.extraheader", "https://github.com/org/repo.git"], env_no_member, data)
+  debug_assert(code_other != 0 && out_other.trim() == "", "different origin must not match" + garden_said(code_other, out_other, err_other))
+
+  // Codex config entries include include.path without member identity.
+  let codex_entries = station_drivers::codex_git_identity_config_entries(no_member)
+  debug_assert(codex_entries.length() == 3, "codex count + key + value without member")
+
+  // Disconnect clears gitconfig and dynamic MCP; git silently ignores missing include.path!
+  let disc_cloud = "{\"origin\":\"https://app.still.fail\",\"station\":\"" + hex_a + "\",\"workspace\":\"ws_home\",\"workspace_name\":\"Home\",\"name\":\"S1\",\"relay_url\":\"https://relay.still.fail\",\"relay_urls\":[\"https://relay.still.fail\"],\"grant_keys\":{},\"peers\":[],\"revocations\":[]}"
+  debug_assert(station_sys::write_file_atomic(data + "/mesh/cloud.json", disc_cloud.to_bytes(), mode=384), "write disconnected cloud.json")
+  let changed2 = mgr.sync_garden(w)
+  debug_assert(changed2, "disconnect clears garden:ws_home")
+  let (code_after, out_after, err_after) = garden_run_git(w, ["config", "--get-urlmatch", "http.extraheader", "https://monoid.garden/acme/repo.git"], env_no_member, data)
+  debug_assert(code_after != 0 && out_after.trim() == "" && err_after.trim() == "", "missing gitconfig silently ignored" + garden_said(code_after, out_after, err_after))
+
+  // Re-populate then mark station removed_at: active_garden_bindings must return empty and clear gitconfig + MCP!
+  debug_assert(station_sys::write_file_atomic(data + "/mesh/cloud.json", serialized.to_bytes(), mode=384), "restore cloud.json")
+  debug_assert(mgr.sync_garden(w), "re-sync restores garden:ws_home")
+  let removed_cloud = "{\"origin\":\"https://app.still.fail\",\"station\":\"" + hex_a + "\",\"workspace\":\"ws_home\",\"workspace_name\":\"Home\",\"name\":\"S1\",\"relay_url\":\"https://relay.still.fail\",\"relay_urls\":[\"https://relay.still.fail\"],\"grant_keys\":{},\"peers\":[],\"revocations\":[],\"removed_at\":1700000000,\"garden\":{\"origin\":\"https://monoid.garden\",\"tenant_slug\":\"acme\",\"handle\":\"monoid-bot\",\"token\":\"mg_tok_pion_1\"}}"
+  debug_assert(station_sys::write_file_atomic(data + "/mesh/cloud.json", removed_cloud.to_bytes(), mode=384), "write removed cloud.json")
+  debug_assert(mgr.sync_garden(w), "removed_at clears garden:ws_home")
+  mgr.dynamic.with_lock(fn(m) {
+    debug_assert(!m.contains("garden:ws_home"), "removed_at clears dynamic MCP")
+  })
+
+  // Prompt line parity.
+  let hint = station_cloud::garden_prompt_line("https://monoid.garden", "acme", "monoid-bot")
+  let instr = station_drivers::session_instructions("/ws", None, "/repos", "/m/MEMORY.md", "", "", "S1", true, true, "", garden_hint=Some(hint))
+  debug_assert(instr.contains("Monoid Garden is connected at https://monoid.garden (workspace acme, agent monoid-bot): use the sf-garden MCP tools directly; git and git-lfs are authenticated for https://monoid.garden with this agent's current permissions; fetch https://monoid.garden/SKILL.md when you need full Garden workflows."), "prompt line present")
+  debug_assert(remove_tree_under_root(station_sys::tmpdir(), data).is_ok(), "remove test dir " + data)
+  debug_assert(station_sys::read_file_strict(data + "/mesh/cloud.json").is_err(), "test dir removed")
+}

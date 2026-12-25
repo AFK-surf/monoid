@@ -2,11 +2,12 @@ import "codec"
 import "collections"
 import "dmath"
 import "pixels"
+import "signals"
 import "ui"
 import "utf16"
 import "view"
 
-// App-registered vector drawables and station glyphs (register_drawables / register_station_glyphs): mbui's
+// App-registered vector drawables and station glyphs (register_drawables / register_station_glyphs): Invar's
 // @pixels.Vector, drawn by the GPU as shapes (@ui.vector_shapes) at the size they show at, or made into pixels on the
 // CPU (@pixels.Vector::rgba) for a picture to hand on.
 
@@ -24,13 +25,180 @@ import "view"
 /// Register the host app's vector drawables (brand marks, illustrations, etc.) for `drawable_node` / `drawable_vector`.
 pub fn register_drawables(items : collections::OrderedMap[String, pixels::Vector]) -> Unit {
   drawables.v = items
+  drawable_lines.v = LinesTable::{ text: "", at: Option::None }
+  mention_drawings.clear()
+}
+
+///|
+/// Register the host app's vector drawables as text, each read only as it is first asked for (`register_drawables`'s,
+/// with nothing made as the app starts): one drawable a line, its name, width and height (`<name> <w> <h>`, a space
+/// between), then each of its layers as nine fields, each after a `|`: its path's `d`, its fill and stroke (RRGGBBAA
+/// in hex), its stroke's width, even_odd (`0` or `1`), sx, sy, tx and ty. Numbers are decimals (`-18`, `0.96`).
+pub fn register_drawable_lines(text : String) -> Unit {
+  drawables.v = collections::ordered_map_new()
+  drawable_lines.v = LinesTable::{ text: text, at: Option::None }
+  mention_drawings.clear()
 }
 
 ///|
 /// Register the host app's station glyph definitions (`"emoji|line;line|dot;dot"`) for `station_mark_node`.
 pub fn register_station_glyphs(items : collections::OrderedMap[String, String]) -> Unit {
   station_glyphs.v = items
+  glyph_lines.v = LinesTable::{ text: "", at: Option::None }
   glyphs_read.clear()
+  mention_drawings.clear()
+}
+
+///|
+/// Register the host app's station glyphs as text (`register_station_glyphs`'s, each read only as it is first asked
+/// for): one a line, its name, a space, then its definition.
+pub fn register_station_glyph_lines(text : String) -> Unit {
+  station_glyphs.v = collections::ordered_map_new()
+  glyph_lines.v = LinesTable::{ text: text, at: Option::None }
+  glyphs_read.clear()
+  mention_drawings.clear()
+}
+
+///|
+/// Entries registered as text, one a line (`<name> <rest>`): where each name's rest is, found as the first is asked for.
+struct LinesTable {
+  text : String
+  at : Option[collections::OrderedMap[String, (Int, Int)]]
+}
+
+///|
+/// The rest of `name`'s line in what `table` holds, or None where no line is so named.
+fn line_of(table : signals::Ref[LinesTable], name : String) -> Option[String] {
+  let t = table.v
+  if t.text == "" {
+    return Option::None
+  }
+  let at = match t.at {
+    Some(at) => at
+    Option::None => {
+      let at = lines_at(t.text)
+      table.v = LinesTable::{ text: t.text, at: Some(at) }
+      at
+    }
+  }
+  match collections::ordered_map_get_mapkey(at, name) {
+    Some((from, end)) => Some(t.text.slice(from, end))
+    Option::None => Option::None
+  }
+}
+
+///|
+/// Where each line of `text` begins its rest, after its name and a space, and where it ends.
+fn lines_at(text : String) -> collections::OrderedMap[String, (Int, Int)] {
+  let at : collections::OrderedMap[String, (Int, Int)] = collections::ordered_map_new()
+  let n = text.length()
+  let mut i = 0
+  while i < n {
+    let mut end = i
+    while end < n && text.code_unit_at(end) != 0x0a {
+      end += 1
+    }
+    let mut gap = i
+    while gap < end && text.code_unit_at(gap) != 0x20 {
+      gap += 1
+    }
+    if gap > i && gap < end {
+      at.set(text.slice(i, gap), (gap + 1, end))
+    }
+    i = end + 1
+  }
+  at
+}
+
+///|
+/// A drawable from the rest of its line (`register_drawable_lines`), None where it does not read as one.
+fn drawable_read(line : String) -> Option[pixels::Vector] {
+  let parts = collections::arr_map(line.split("|"), fn(p) { p })
+  if parts.length() < 1 || (parts.length() - 1) % 9 != 0 {
+    return Option::None
+  }
+  let size = collections::arr_map(parts[0].split(" "), fn(p) { p })
+  guard size.length() == 2 && decimal_read(size[0]) is Some(w) && decimal_read(size[1]) is Some(h) else { return Option::None }
+  let layers : Array[pixels::VectorPath] = []
+  let mut k = 1
+  while k < parts.length() {
+    guard hex_read(parts[k + 1]) is Some(fill) && hex_read(parts[k + 2]) is Some(stroke) && decimal_read(parts[k + 3]) is Some(width) && (parts[k + 4] == "0" || parts[k + 4] == "1") && decimal_read(parts[k + 5]) is Some(sx) && decimal_read(parts[k + 6]) is Some(sy) && decimal_read(parts[k + 7]) is Some(tx) && decimal_read(parts[k + 8]) is Some(ty) else { return Option::None }
+    layers.push(pixels::VectorPath::{ d: parts[k], fill, stroke, width, even_odd: parts[k + 4] == "1", sx, sy, tx, ty })
+    k += 9
+  }
+  Some(pixels::Vector::{ w, h, layers })
+}
+
+///|
+/// A decimal (`-18`, `0.96`) as the double nearest it, as a literal is read: its digits as a whole number over a power
+/// of ten, both exact for the digits a drawable's numbers have (fewer than 16, at most 22 after the point), so the one
+/// division rounds once. None where it is not one.
+fn decimal_read(s : String) -> Option[Double] {
+  let n = s.length()
+  let mut i = 0
+  let negative = n > 0 && s.code_unit_at(0) == 0x2d
+  if negative {
+    i = 1
+  }
+  let mut whole = 0L
+  let mut digits = 0
+  let mut after = -1
+  while i < n {
+    let c = s.code_unit_at(i)
+    if c == 0x2e && after < 0 {
+      after = 0
+    } else if c >= 0x30 && c <= 0x39 {
+      whole = whole * 10L + (c - 0x30).to_int64()
+      digits += 1
+      if after >= 0 {
+        after += 1
+      }
+    } else {
+      return Option::None
+    }
+    i += 1
+  }
+  if digits == 0 || digits > 15 || after == 0 || after > 22 {
+    return Option::None
+  }
+  let mut ten = 1.0
+  let mut k = after
+  while k > 0 {
+    ten = ten * 10.0
+    k -= 1
+  }
+  let v = whole.to_double() / ten
+  Some(if negative { -v } else { v })
+}
+
+///|
+/// Eight hex digits (RRGGBBAA) as a colour, None where they are not.
+fn hex_read(s : String) -> Option[Int64] {
+  if s.length() != 8 {
+    return Option::None
+  }
+  let mut v = 0L
+  for i in 0..<8 {
+    let c = s.code_unit_at(i)
+    let d = if c >= 0x30 && c <= 0x39 {
+      c - 0x30
+    } else if c >= 0x41 && c <= 0x46 {
+      c - 0x41 + 10
+    } else {
+      return Option::None
+    }
+    v = v * 16L + d.to_int64()
+  }
+  Some(v)
+}
+
+///|
+/// Station glyph `name`'s text (`"emoji|line;line|dot;dot"`), registered either way.
+fn station_glyph_text(name : String) -> Option[String] {
+  match collections::ordered_map_get_mapkey(station_glyphs.v, name) {
+    Some(text) => Some(text)
+    Option::None => line_of(glyph_lines, name)
+  }
 }
 
 ///|
@@ -38,7 +206,7 @@ pub fn register_station_glyphs(items : collections::OrderedMap[String, String]) 
 /// width, height and pixels (RGBA, straight, rows from the top), to make another picture with; None when there is no
 /// such picture.
 pub fn drawable_pixels(name : String, px : Int, tint? : Int64) -> Option[(Int, Int, FixedArray[Byte])] {
-  match collections::ordered_map_get_mapkey(drawables.v, name) {
+  match drawable_vector(name) {
     Some(d) => {
       let ph = dmath::round_half_up((px.to_double() * d.h / d.w)).to_int()
       let ph = if ph < 1 { 1 } else { ph }
@@ -52,25 +220,28 @@ pub fn drawable_pixels(name : String, px : Int, tint? : Int64) -> Option[(Int, I
 /// Whether the app has the picture `name` (its drawable's name: maker_openai,
 /// illus_sign_in…).
 pub fn has_drawable(name : String) -> Bool {
-  collections::ordered_map_contains_mapkey(drawables.v, name)
+  collections::ordered_map_contains_mapkey(drawables.v, name) || line_of(drawable_lines, name) is Some(_)
 }
 
 ///|
-/// The picture `name` drawn `w` wide (as tall as it is for that), in its own
-/// colours (a maker's mark, an illustration: their colours asked no contrast,
-/// @ui's own_colours) or all in `tint`.
 /// How tall drawable `name` is drawn `w` wide (`drawable`'s; as wide as tall when there is none so named).
 pub fn drawable_height(name : String, w : Double) -> Double {
-  match collections::ordered_map_get_mapkey(drawables.v, name) {
+  match drawable_vector(name) {
     Some(d) => w * d.h / d.w
     Option::None => w
   }
 }
 
 ///|
-/// Drawable `name`'s picture (None: there is none so named), for a node of the window's tree to draw (View::picture).
+/// Drawable `name`'s picture (None: there is none so named), for a node of the window's tree to draw (View::picture),
+/// read from its line the first time it is asked for and kept.
 pub fn drawable_vector(name : String) -> Option[pixels::Vector] {
-  collections::ordered_map_get_mapkey(drawables.v, name)
+  if collections::ordered_map_get_mapkey(drawables.v, name) is Some(d) {
+    return Some(d)
+  }
+  guard line_of(drawable_lines, name) is Some(line) && drawable_read(line) is Some(d) else { return Option::None }
+  drawables.v.set(name, d)
+  Some(d)
 }
 
 ///|
@@ -104,7 +275,7 @@ pub fn glyph_color(name : String, dark : Bool) -> Option[Int64] {
     "orange" => 0xB75400FFL
     "amber" => 0xA16700FFL
     "green" => 0x0E8C41FFL
-    "teal" => 0x008A8DFFL
+    "teal" => 0x008588FFL
     "blue" => 0x2D74CAFFL
     "purple" => 0x835CBEFFL
     "pink" => 0xB24981FFL
@@ -190,13 +361,13 @@ fn imin(a : Int, b : Int) -> Int {
 }
 
 ///|
-/// Station glyph `name`'s lines and dots, from its text registered via `register_station_glyphs`
+/// Station glyph `name`'s lines and dots, from its text registered via `register_station_glyphs` or its lines
 /// ("emoji|line;line|dot;dot"), read the first time it is asked for.
 fn glyph_paths(name : String) -> Option[(Array[String], Array[String])] {
   if collections::ordered_map_get_mapkey(glyphs_read, name) is Some(g) {
     return Some(g)
   }
-  guard collections::ordered_map_get_mapkey(station_glyphs.v, name) is Some(text) else { return Option::None }
+  guard station_glyph_text(name) is Some(text) else { return Option::None }
   let parts = (collections::arr_map(text.split("|"), fn(p) { p }))
   let paths = fn(i : Int) -> Array[String] {
     if i < parts.length() && parts[i] != "" {

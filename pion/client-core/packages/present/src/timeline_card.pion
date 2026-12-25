@@ -9,8 +9,8 @@ struct RecentLines {
   newest : Array[Int]
 }
 
-pub fn TimelineLog::card(self : TimelineLog, agent : base_codec::Json, fields : base_codec::Json,
-  stations : Array[(String, String)], lang : String) -> base_codec::Json {
+pub fn TimelineLog::card(self : TimelineLog, agent : CardAgent, fields : base_codec::Json,
+  stations : Array[(String, String)], lang : String, now : Double = 0.0) -> base_codec::Json {
   let end = self.entries.length()
   for i in self.task_end..<end { tasks_of_entry(self.entries[i], self.tasks) }
   self.task_end = end
@@ -39,5 +39,5 @@ pub fn TimelineLog::card(self : TimelineLog, agent : base_codec::Json, fields : 
   if end != prior.through { self.recent = Some(RecentLines::{ through: end, newest: positions }) }
   let recent : Array[base_codec::Json] = []
   for j in 0..<lines.length() { recent.push(lines[lines.length() - 1 - j]) }
-  br_card(agent, fields, br_latest(agent, fields, recent), lang)
+  br_card(agent, fields, br_latest(agent, fields, recent), lang, now=now)
 }

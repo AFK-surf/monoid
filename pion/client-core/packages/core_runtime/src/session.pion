@@ -2,8 +2,10 @@
 // viewer helpers, and the session-wide teardown `stop_runtime_session`.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "i18n"
+import "mesh"
 import "protocol"
 import "shell"
 import "shell_native"
@@ -23,6 +25,7 @@ struct RuntimeSub {
   // the refusal last said of it (its code and words), so one that did not change is not said again
   mut last_err : Option[String]
   mut unseen_change : Bool
+  mut unseen_focus_val : Option[base_codec::Json]
   mut kept_token : Option[String]
   // the `authGen` / `vaultGen` its `last_val` went under (`store.ts` `Entry.authGen` / `vaultGen`), so a `from` of
   // it held under others is not taken (`#firstFrom`)
@@ -31,6 +34,15 @@ struct RuntimeSub {
   // what it was asked with (`have`, `from`) while its first value has not gone yet (it went `Waiting`), taken as
   // that value goes (`store.ts` `#have` / `#from` till `#first`); let go of by a refusal, a boundary or a switch
   mut asked : Option[(Option[String], Option[Int64])]
+  // where its values go typed (`bus_out.pion` `typed_sub`): each row as last read, by its key, with the JSON it was
+  // read of (`core_bus::typed_chats_from_base`), and the view that went last (none where the app holds no value of it)
+  mut chats_memo : Map[String, (base_codec::Json, core_bus::TypedChatItem)]
+  mut last_typed : Option[core_bus::TypedChatsView]
+  // the same of a `chat`'s messages (`core_bus::typed_chat_from_base`), each by its seq and what it was sent as
+  mut chat_memo : core_bus::ChatMemo
+  mut last_typed_chat : Option[core_bus::TypedChatView]
+  // the `handover` that went last
+  mut last_typed_handover : Option[core_bus::TypedHandoverView]
 }
 
 struct DesiredMeshStation {
@@ -52,6 +64,8 @@ struct SignOutRoutes {
 
 struct RuntimeSession {
   device_writes : DeviceWrites
+  /// A person going on in monoid with the account they have in still.fail, either side of it (`handover_state.pion`).
+  handover : HandoverDevice
   dir : String
   owner_lock_handle : Int64
   sh : shell::Shell
@@ -72,7 +86,13 @@ struct RuntimeSession {
   prefs_reread_in_flight : Array[Bool]
   prefs_reread_gen : Array[Int]
   station_online : Map[String, Bool]
+  deferred_subs : Array[(Int64, protocol::CoreRequest)]
   runtime_subs : protocol::Subscriptions[RuntimeSub]
+  /// What this session's chats were read typed as lately, whichever chat (`core_bus::ChatEmitCache`, `emit_typed`): a
+  /// chat opened again reads none of it again. Let go of as the account mounted changes and as the session stops.
+  chat_emit_cache : core_bus::ChatEmitCache
+  /// What went typed of its router's subscriptions (`bus_out.pion` `install_bus_sinks`).
+  router_typed : RouterTyped
   md_stores : Map[String, store::MdStore]
   mesh_transports : Map[String, sync::MeshStationTransport]
   sign_out_routes : Map[Int64, SignOutRoutes]
@@ -95,6 +115,20 @@ struct RuntimeSession {
   ws_detail_inflight : Map[String, Array[Int64]]
   /// The workspaces whose `/v1/workspaces/<ws>` committed fresh in this session, as `<session_gen>|<ws>` (`station_autodial.pion`).
   ws_detail_fetched : Map[String, Bool]
+  /// Monotonic timestamp (ms) of the last Hub-triggered refresh for a workspace with an uncached online station, as `<session_gen>|<ws>`.
+  hub_missing_station_refresh_at : Map[String, Int64]
+  /// Monotonic timestamp (ms) of the last `station_removed`-triggered refresh for a workspace whose station is still cached as full, as `<session_gen>|<ws>`.
+  station_removed_refresh_at : Map[String, Int64]
+  /// The workspaces whose views committed in the background since their pages were last told and their stations last
+  /// dialled (`cloud_ops.pion` `cloud_commit_told_soon`): a wave of reads told once, after it, in one task.
+  cloud_told_soon : Map[String, Bool]
+  /// The session generation the task telling `cloud_told_soon` was forked under, where one is out.
+  mut cloud_told_soon_gen : Int64
+  /// How many times the stations the cloud lists were reconciled (`reconcile_station_autodial`), for tests to count.
+  mut autodial_runs : Int
+  /// A delayed station dial needs another pass when a window shows again.
+  mut autodial_paused_hidden : Bool
+  mut push_primary_known : Bool
   /// The workspaces read again of the cloud (`trigger_workspace_confirm_fetch`), each with who waits for its end.
   inflight_ws_confirm : Map[String, Array[() -> Unit]]
   pending_live_ws_replay_seq : Map[String, Int64]
@@ -109,13 +143,21 @@ struct RuntimeSession {
   mut origin : String
   mut session_gen : Int64
   mut login_gen : Int64
+  /// An account was signed out here (`auth.signOut`): the next `auth.begin` asks the identity provider which account
+  /// (`prompt=select_account`), once, even with no account left; kept on the device's session (`slot_dev`), in
+  /// memory alone.
+  mut select_account_next : Bool
   mut active_account_gen : Int64
   mut bearer_gen : Int64
   mut stopped : Bool
   mut device_conn_seq : Int64
+  mut device_auth_epoch : Int64
+  mut persisted_auth_epoch : Int64
+  mut pending_auth_epoch_gen : Int
+  mut pending_auth_epoch_target : Int64
+  mut auth_epoch_persist_failed : Bool
   mut live_sync_enabled : Bool
   mut desired_live_sync : Bool
-  mut reconcile_requeue_pending : Bool
   mut accounts_dir_sync_needed : Bool
   mut startup_sync_pending : Bool
   /// A read again of `device/choice` that could not be read at start is on its way (`try_hydrate_device_choice`).
@@ -129,18 +171,25 @@ struct RuntimeSession {
   device_seed : DeviceSeed
   // the wakes heard (`client.wake`, wake.pion): each told to the stations by its count
   mut wakes : Int
+  /// A person's asks to wake a serverless station not yet answered, by `<workspace>/<station>` (the primary's alone,
+  /// wake_asleep.pion `AsleepCall`).
+  asleep_calls : Map[String, AsleepCall]
   /// The topics a frame said again, waiting their turn after the app's messages (`drain.pion` `FrameRefreshes`).
   refreshes : FrameRefreshes
   // what this run read of each account's sign-ins, by its sub (login_sessions.pion)
   login_sessions : Map[String, LoginSessionsRead]
   // `(sub + ":" + ws_id)` whose disk `cred:<ws>` deletion/overwrite failed; survives `account.switch` A -> B -> A.
   cred_disk_delete_failed : Map[String, Bool]
+  /// The hidden app's checkpoint of the account's log waiting (wal_checkpoint.pion), told apart by its generation.
+  mut wal_ckpt_gen : Int
+  mut wal_ckpt_fiber : Option[effect::Fiber[Unit]]
 }
 
 struct WorkerRoot {
   mut session : Option[RuntimeSession]
   secure_waiting : Map[Int64, SecureCall]
   mut secure_next : Int64
+  secure_v2 : SecureV2State
   mut shadow_saying : Bool
   mut shadow_holding : Bool
   shadow_held : Map[String, Bool]
@@ -159,6 +208,7 @@ fn new_worker_root() -> WorkerRoot {
     session: None,
     secure_waiting: Map::new(),
     secure_next: 0L,
+    secure_v2: SecureV2State::new(),
     shadow_saying: false,
     shadow_holding: false,
     shadow_held: Map::new(),
@@ -168,7 +218,7 @@ fn new_worker_root() -> WorkerRoot {
 fn worker_root_opt() -> Option[WorkerRoot] {
   if pion_core_worker_root_has() != 0 {
     // Seed the 1-slot local transfer array with a worker-owned placeholder rather than a top-level
-    // main-thread `let`: in `STILLFAIL_CORE=dual`, a non-immortal main-thread global would be
+    // main-thread `let`: a non-immortal main-thread global would be
     // cross-thread `pion_rc_inc`/`pion_rc_dec`'d by `pion_core_worker_root_read_into`, triggering
     // premature destruction and double-free on the worker thread's slab freelist.
     let slot : Array[WorkerRoot] = [new_worker_root()]
@@ -231,6 +281,8 @@ fn clear_worker_root() -> Unit {
     Some(r) => {
       r.session = None
       r.secure_waiting.clear()
+      r.secure_v2.drop_held()
+      r.secure_v2.reset()
       r.shadow_saying = false
       r.shadow_holding = false
       r.shadow_held.clear()
@@ -240,6 +292,7 @@ fn clear_worker_root() -> Unit {
   pion_core_worker_root_clear()
 }
 
+let g_last_device_auth_epoch : Array[Int64] = [0L]
 let g_last_device_conn_seq : Array[Int64] = [0L]
 let g_last_conn_seq_persist_err : Array[Option[String]] = [None]
 
@@ -273,6 +326,10 @@ fn opt_str_param(params : base_codec::Json, key : String) -> Option[String] {
 }
 
 fn effect_err_msg(e : effect::EffectError) -> String {
+  match mesh::mesh_error_of(e) {
+    Some(me) => return me.message
+    None => ()
+  }
   match e {
     effect::EffectError::Custom(m) => m
     _ => "effect error"
@@ -293,18 +350,22 @@ fn is_loopback_http_url(url : String) -> Bool {
   url.starts_with("http://[::1]/")
 }
 
-fn flush_session_md_stores(sess : RuntimeSession) -> Bool {
-  sess.core.flush_all_md_stores()
-  sess.core.rows_memo.flush_listed(sess.core.db)
+// Whether `md_kept` has eviction pages left, and whether the core's held writes stopped short of the rest (`yield_now`).
+fn flush_session_md_stores(sess : RuntimeSession, yield_now : () -> Bool = fn() -> Bool { false }) -> (Bool, Bool) {
+  if sess.core.flush_md_stores_turn(yield_now=yield_now) {
+    return (sess.core.md_evicting(), true)
+  }
+  sess.core.flush_listed_rows_soon()
+  sess.core.flush_entry_media()
   // `sess.core.router.md_stores` shares the same `MdStores` instance as `sess.core.md_stores`:
   // pass `allow_evict=false` so one flush turn never evicts two pages back-to-back.
-  sess.core.router.flush_md_stores(allow_evict=false)
+  sess.core.flush_router_md_stores_soon()
   let mut more = sess.core.md_evicting()
   let ks = sess.md_stores.keys()
   for i in 0..<ks.length() {
     match sess.md_stores.get(ks[i]) {
       Some(ms) => {
-        let _ = ms.flush_turn()
+        sess.core.flush_md_store_soon(ms)
         if ms.evicting() {
           more = true
         }
@@ -312,7 +373,7 @@ fn flush_session_md_stores(sess : RuntimeSession) -> Bool {
       None => ()
     }
   }
-  more
+  (more, false)
 }
 
 fn take_account_routes(sess : RuntimeSession) -> AccountRoutes {
@@ -406,6 +467,8 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
   autodial_waits_let_go(sess)
   sess.ws_detail_inflight.clear()
   sess.ws_detail_fetched.clear()
+  sess.hub_missing_station_refresh_at.clear()
+  sess.station_removed_refresh_at.clear()
   ws_confirm_let_go(sess)
   clear_all_ws_confirm_401_state(sess)
   let mdks = sess.md_stores.keys()
@@ -418,6 +481,7 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
   sess.md_stores.clear()
   sess.station_online.clear()
   sess.core.router.invalidate_kept_where(fn(_ : protocol::Topic) -> Bool { true })
+  clear_chat_stamps(sess)
   for sub in sess.runtime_subs.all() {
     sub.last_val = None
     if sub.kept_token.is_some() { sess.runtime_subs.note_token(sub.id, false) }
@@ -430,7 +494,12 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
 }
 
 fn bump_runtime_session_gen(sess : RuntimeSession) -> Int64 {
+  sess.deferred_subs.clear()
+  sess.core.profiles_let_go_all()
   sess.session_gen += 1L
+  // (what an earlier session's reads left to tell is let go of with it)
+  sess.cloud_told_soon.clear()
+  sess.cloud_told_soon_gen = -1L
   sess.core.clear_client_spans()
   sess.telemetry.clear(sess.core.client_trace_generation())
   // Retire every old socket. A same-account sign-in can reuse the pool and its attached station wrappers, which stay
@@ -499,6 +568,12 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   // (the other accounts' slots first: the device's own is let go of last, by the primary)
   stop_other_slots(sess)
   sess.stopped = true
+  sess.core.auth.set_auth_epoch_bumper(None)
+  sess.device_writes.on_conn_seq_floor_done = None
+  sess.chat_emit_cache.clear()
+  clear_chat_stamps(sess)
+  sess.router_typed.forget(None)
+  wal_hidden_let_go(sess)
   sess.core.clear_call_wire_gens()
   sess.startup_trace = None
   match sess.comma { Some(comma) => { sess.comma = None; comma.stop() }; None => () }
@@ -519,6 +594,8 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   sess.autodialed.clear()
   sess.ws_detail_inflight.clear()
   sess.ws_detail_fetched.clear()
+  sess.hub_missing_station_refresh_at.clear()
+  sess.station_removed_refresh_at.clear()
   ws_confirm_let_go(sess)
   clear_all_ws_confirm_401_state(sess)
   match sess.cloud {
@@ -529,18 +606,17 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
     Some(sub) if !sess.core.db.temporary && !sess.core.db.is_read_only() => { let _ = sess.core.replay_pending_me(sub, session_now(sess, sub).unwrap_or("")) }
     _ => ()
   }
+  sess.core.auth.set_auth_epoch_tx(None, None)
   sess.core.clear_all_md_stores()
   sess.core.stop()
   for err in runtime_flush_device(sess, fn(done : () -> Bool, ms : Int64) -> Bool { shell_native::drain_until(sess.sh, done, timeout_ms=ms) }) {
     log_runtime_warn(err)
   }
   close_session_dbs(sess)
-  match sess.identity {
-    Some(identity) => identity.forget()
-    None => ()
-  }
+  close_device_identity(sess)
   secure_close()
   shell_native::stop()
+  log_runtime_close()
   pion_core_dir_owner_lock_release(sess.owner_lock_handle)
   sess.slots.primary = None
   clear_worker_root()
@@ -582,6 +658,7 @@ fn new_runtime_session(
   core.router.set_unseen_later(true)
   let sess = RuntimeSession::{
     device_writes: match device_writes { Some(w) => w; None => DeviceWrites::new(sh) },
+    handover: HandoverDevice::new(),
     dir: dir,
     owner_lock_handle: owner_lock,
     sh: sh,
@@ -599,9 +676,13 @@ fn new_runtime_session(
     prefs_reread_in_flight: [false],
     prefs_reread_gen: [0],
     station_online: Map::new(),
+    deferred_subs: [],
     runtime_subs: protocol::Subscriptions::new(),
+    chat_emit_cache: core_bus::ChatEmitCache::new(),
+    router_typed: RouterTyped::new(),
     md_stores: Map::new(),
     mesh_transports: Map::new(),
+    asleep_calls: Map::new(),
     sign_out_routes: Map::new(),
     hub_pool: None,
     slots: SlotSet::new(),
@@ -611,6 +692,13 @@ fn new_runtime_session(
     autodial_wait_turn: 0,
     ws_detail_inflight: Map::new(),
     ws_detail_fetched: Map::new(),
+    hub_missing_station_refresh_at: Map::new(),
+    station_removed_refresh_at: Map::new(),
+    cloud_told_soon: Map::new(),
+    cloud_told_soon_gen: -1L,
+    autodial_runs: 0,
+    autodial_paused_hidden: false,
+    push_primary_known: false,
     inflight_ws_confirm: Map::new(),
     pending_live_ws_replay_seq: Map::new(),
     ws_confirm_401_rotated_count: Map::new(),
@@ -624,13 +712,18 @@ fn new_runtime_session(
     origin: origin,
     session_gen: 1L,
     login_gen: 1L,
+    select_account_next: false,
     active_account_gen: 1L,
     bearer_gen: 1L,
     stopped: false,
     device_conn_seq: device_conn_seq,
+    device_auth_epoch: 0L,
+    persisted_auth_epoch: 0L,
+    pending_auth_epoch_gen: 0,
+    pending_auth_epoch_target: 0L,
+    auth_epoch_persist_failed: false,
     live_sync_enabled: false,
     desired_live_sync: false,
-    reconcile_requeue_pending: false,
     accounts_dir_sync_needed: false,
     startup_sync_pending: startup_sync_pending,
     choice_hydrating: false,
@@ -643,6 +736,8 @@ fn new_runtime_session(
     refreshes: FrameRefreshes::new(),
     login_sessions: Map::new(),
     cred_disk_delete_failed: match cred_disk_delete_failed { Some(m) => m; None => Map::new() },
+    wal_ckpt_gen: 0,
+    wal_ckpt_fiber: None,
   }
   sess.slots.primary = Some(sess)
   wire_workspaces_merge(sess)
@@ -670,6 +765,9 @@ fn persist_accounts_doc(db : sql::Sql, core : sync::ClientCore) -> Unit {
 /// vaults, which are read of the database mounted, so a sign-out the cloud forced (a `401`, the session gone) that
 /// leaves the signed-out database in its place says them again as a mount does.
 fn emit_account_switch_refresh(sess : RuntimeSession) -> Unit {
+  // (nothing another account's chats were read as kept past it)
+  sess.chat_emit_cache.clear()
+  clear_chat_stamps(sess)
   emit_refresh_for(sess, sync::RefreshCause::AccountSwitch)
   emit_topic_refresh(sess, "prefs")
   emit_topic_refresh(sess, "vaults")

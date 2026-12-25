@@ -8,6 +8,7 @@ import { after, test } from "node:test";
 import { pionBinary } from "../src/read/mb-reader.ts";
 import { measureRoom } from "../src/sessions/footprint.ts";
 import { measureRoomReference } from "./footprint-reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const tempDirs: string[] = [];
 after(() => {
@@ -20,7 +21,7 @@ function freshDir(prefix: string): string {
   return dir;
 }
 
-test("measureRoom by stillfail-pion matches the TS oracle 0-diff", { skip: pionBinary() === null ? "stillfail-pion not given here (native.ts run pion-reader)" : false }, async () => {
+test("measureRoom by stillfail-pion matches the TS oracle 0-diff", { skip: readerSkip(pionBinary(), "stillfail-pion not given here (native.ts run pion-reader)") }, async () => {
   const tree = freshDir("footprint-real-pion-");
   mkdirSync(join(tree, "app/node_modules/pkg"), { recursive: true });
   writeFileSync(join(tree, "app/node_modules/pkg/index.js"), Buffer.alloc(8192, 0x61));

@@ -43,6 +43,93 @@ pub struct SiteSigninReady {
   done : host_http::Pending
 }
 
+struct SiteSigninRecheck {
+  connects : host_connects::ConnectsHandle
+  box : host_runtime::Mailbox[Request]
+  id : String
+  session : String
+  site : String
+  current_tab : String
+  requested_tab : String
+  args_json : String
+  rid : String
+  done : host_http::Pending
+}
+
+pub enum SiteSigninTabOutcome {
+  Alive
+  Rebind(host_connects::SigninPage)
+  Gone(String)
+}
+
+pub struct SiteSigninRechecked {
+  id : String
+  session : String
+  site : String
+  expected_tab : String
+  args_json : String
+  outcome : SiteSigninTabOutcome
+  rid : String
+  done : host_http::Pending
+}
+
+fn signin_strip_browser_prefix(target : String) -> String {
+  let clean = target.trim()
+  if clean.starts_with("browser:") { clean.slice(8, clean.length()) } else { clean }
+}
+
+fn signin_probe_tab_with(
+  current_tab : String,
+  requested_tab : String,
+  check_alive : (String) -> Result[Bool, String],
+  find_page : (String) -> Result[host_connects::SigninPage, String],
+) -> Result[SiteSigninTabOutcome, String] {
+  let current = signin_strip_browser_prefix(current_tab)
+  let requested = signin_strip_browser_prefix(requested_tab)
+  if requested != "" && requested != current {
+    return match find_page(requested) {
+      Ok(page) => Ok(SiteSigninTabOutcome::Rebind(page))
+      Err(why) => match check_alive(current) {
+        Ok(true) => Err(why)
+        Ok(false) => Ok(SiteSigninTabOutcome::Gone(why))
+        Err(probe_err) => Err(probe_err)
+      }
+    }
+  }
+  match check_alive(current) {
+    Ok(true) => Ok(SiteSigninTabOutcome::Alive)
+    Ok(false) => match find_page("") {
+      Ok(page) => Ok(SiteSigninTabOutcome::Rebind(page))
+      Err(why) => Ok(SiteSigninTabOutcome::Gone(why))
+    }
+    Err(probe_err) => Err(probe_err)
+  }
+}
+
+fn SiteSigninRecheck::run(self : SiteSigninRecheck, w : World) -> Unit {
+  let outcome = match signin_probe_tab_with(
+    self.current_tab,
+    self.requested_tab,
+    fn(target : String) -> Result[Bool, String] { self.connects.signin_tab_alive(self.session, target) },
+    fn(target : String) -> Result[host_connects::SigninPage, String] { self.connects.find_signin_page(w, self.session, target, self.site) },
+  ) {
+    Ok(outcome) => outcome
+    Err(why) => { answer(self.rid, Err(why), self.done); return }
+  }
+  let checked = SiteSigninRechecked::{
+    id: self.id,
+    session: self.session,
+    site: self.site,
+    expected_tab: self.current_tab,
+    args_json: self.args_json,
+    outcome,
+    rid: self.rid,
+    done: self.done,
+  }
+  if self.box.try_send(Request::SiteSigninRechecked(checked)) { wake() }
+  else { answer(self.rid, Err("the station is busy or stopping"), self.done) }
+}
+
 fn prepare_signin_latest_thread_on(db : sql_db::Db, session : String, stop : host_runtime::CancelToken) -> Result[Unit,String] {
   let s = base_codec::json_str(session)
   let mut has_meta = false
@@ -214,6 +301,20 @@ fn signin_record_state(db : sql_db::Db, now : Int64, row : base_codec::Json, sta
   }
 }
 
+fn signin_record_kept(db : sql_db::Db, now : Int64, row : base_codec::Json, kept : String, box : Option[host_runtime::Mailbox[Request]] = None) -> Result[Unit,String] {
+  let fields = match row { Obj(fields) => fields; _ => return Err("the sign-in request could not be read") }
+  base_codec::json_obj_set(fields,"kept",base_codec::json_str(kept))
+  let body = base_codec::json_obj(fields)
+  let result = db.tx(fn(tx : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+    let _ = tx.run("UPDATE signin_asks SET body=?2 WHERE id=?1",[base_codec::json_str(field(row,"id")),base_codec::json_str(base_codec::json_stringify(body))])?
+    queue_signin_card_in_tx(tx,now,body,true)
+  })
+  match result {
+    Ok(_) => { wake_signin_outbox(box); Ok(()) }
+    Err(e) => Err(e.message)
+  }
+}
+
 let SIGNIN_LATEST_THREAD_SQL : String =
 "SELECT t.id,t.surface,t.channel,t.thread_ts,m.connect FROM latest_thread_rows r CROSS JOIN thread_sessions m ON m.session=r.session AND m.thread=r.thread CROSS JOIN threads t ON t.id=r.thread WHERE r.session=?1 AND m.left_at IS NULL AND COALESCE(t.hidden_by,'')!='manual' ORDER BY r.has_last DESC,r.last_delivery DESC,r.joined_at DESC,r.member_rowid DESC LIMIT 1"
 
@@ -263,7 +364,7 @@ fn signin_thread(db : sql_db::Db, session : String) -> Result[Map[String,base_co
   match found { Ok(Some(target)) => Ok(target); Ok(None) => Err("This session has no chat to ask in."); Err(e) => Err(e.message) }
 }
 
-fn site_signin_post_with(db : sql_db::Db, owner : TurnOwner, row : base_codec::Json, target : Map[String,base_codec::Json], empty : Bool, now : Int64, words : host_upkeep::Words) -> Result[Unit,String] {
+fn site_signin_post_with(db : sql_db::Db, owner : TurnOwner, row : base_codec::Json, target : Map[String,base_codec::Json], empty : Bool, now : Int64, words : host_upkeep::Words, close_previous : Option[base_codec::Json] = None) -> Result[Unit,String] {
   let id = field(row,"id")
   let session = field(row,"session")
   let email = field(row,"owner")
@@ -282,12 +383,16 @@ fn site_signin_post_with(db : sql_db::Db, owner : TurnOwner, row : base_codec::J
   if origin != "" { sign_in.push(("origin",base_codec::json_str(origin))) }
   let card = base_codec::json_obj([("type",base_codec::json_str("options")),("options",options),("assignee",base_codec::json_str(email)),("signin",base_codec::json_obj(sign_in))])
   let card_raw = base_codec::json_stringify(card)
+  let wake_outbox = empty || close_previous.is_some()
   let posted = db.tx(fn(tx : sql_db::Db) -> Result[(Int64,base_codec::Json),sql_db::SqlError] {
     if tx.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL LIMIT 1",[base_codec::json_str(session)])? is None {
       return Err(reject("This chat is archived or gone."))
     }
     let thread = row_id(target,"id")?
     if text_column(target,"surface") != "chat" { return Err(reject("Open the chat in the station to ask for a sign-in card.")) }
+    if let Some(prev) = close_previous {
+      queue_signin_card_in_tx(tx,now,prev,true)?
+    }
     if empty {
       match readops_core::pending_card_number(tx,base_codec::json_int64(thread)) {
         Ok(Num(_,_)) => return Err(reject(CARD_OCCUPIED))
@@ -299,19 +404,19 @@ fn site_signin_post_with(db : sql_db::Db, owner : TurnOwner, row : base_codec::J
       thread,ts:None,author_kind:"agent",author:session,agent_identity:None,text:Some(text),
       attachments:None,quotes:None,declared:None,client:None,card:Some(card_raw),options:None,proposal:None,at:now,
     }
-    let (n,_) = station_store::insert_message_in_tx(tx,message)?
+    let (n,_) = station_store::insert_agent_message_in_tx(tx,message)?
     let fields = match row { Obj(fields) => fields; _ => [] }
     base_codec::json_obj_set(fields,"thread",base_codec::json_int64(thread))
     let ts = station_store::format_message_ts(now,n)
     base_codec::json_obj_set(fields,"cardTs",base_codec::json_str(ts))
     base_codec::json_obj_set(fields,"chat",base_codec::json_str(text_column(target,"channel")+"/"+text_column(target,"thread_ts")))
-    let _ = tx.run("INSERT INTO signin_asks(id,session,owner,status,body) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+    let _ = tx.run("INSERT INTO signin_asks(id,session,owner,status,body) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET status=excluded.status,body=excluded.body",
       [base_codec::json_str(id),base_codec::json_str(session),base_codec::json_str(email),base_codec::json_str(field(row,"status")),base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(fields)))])?
-    if empty { queue_signin_card_in_tx(tx,now,base_codec::json_obj(fields),false)? }
+    if wake_outbox { queue_signin_card_in_tx(tx,now,base_codec::json_obj(fields),false)? }
     Ok((thread,card_thread_entry(thread,n,ts,session,text,card,now)))
   })
   match posted {
-    Ok((thread,entry)) => { thread_told(Some(owner.box),thread,[entry]); if empty { wake_signin_outbox(Some(owner.box)) }; Ok(()) }
+    Ok((thread,entry)) => { thread_told(Some(owner.box),thread,[entry]); if wake_outbox { wake_signin_outbox(Some(owner.box)) }; Ok(()) }
     Err(e) => Err(e.message)
   }
 }
@@ -421,22 +526,35 @@ fn site_signin_mcp(w : World, db : sql_db::Db, owner : TurnOwner, pool : WaitPoo
   let site = match host_connects::signin_site(field(args,"site")) { Ok(site) => site; Err(e) => return Some(text_result(e,true)) }
   match active_site_signin(db,session,site) {
     Ok(Some(row)) => {
-      if prop(args,"done") is Bool(true) && !(prop(args,"cancel") is Bool(true)) && !(prop(row,"keep") is Bool(false)) && !signin_expired(row,clock_now_ms(w)) {
-        return site_signin_keep(w,db,owner,pool,connects,vault,row,args,workspace,token,rid,done)
+      let now = clock_now_ms(w)
+      if signin_expired(row, now) || (prop(args,"cancel") is Bool(true)) {
+        return Some(match site_signin_change(w,db,owner,row,args) { Ok(text) => text_result(text,false); Err(e) => text_result(e,true) })
       }
-      if field(row,"status") == "left" && prop(args,"cancel") is Null && prop(args,"done") is Null && prop(args,"stuck") is Null {
-        if let (Some(held),Some(connects)) = (owner.signin_values.get(field(row,"id")),connects) {
-          let now = clock_now_ms(w)
-          if held.until > now {
-            let attempt = match station_sys::random_hex(12) { Ok(attempt) => attempt; Err(_) => return Some(text_result("could not start the sign-in again",true)) }
-            let again = SigninHeld::{ ..held, attempt, used:[], stop:host_runtime::CancelToken::new() }
-            let rep = signin_fill_queue(w,db,owner,pool,connects,row,again)
-            if rep.status != 200 { return Some(text_result(field(signin_parse_json_or(rep.body,base_codec::json_null()),"error"),true)) }
-            return Some(text_result("The sign-in to "+site+" is being filled again. "+UNDECIDED,false))
-          }
+      if prop(args,"done") is Bool(true) {
+        if !(prop(row,"keep") is Bool(false)) {
+          return site_signin_keep(w,db,owner,pool,connects,vault,row,args,workspace,token,rid,done)
         }
+        return Some(match site_signin_change(w,db,owner,row,args) { Ok(text) => text_result(text,false); Err(e) => text_result(e,true) })
       }
-      return Some(match site_signin_change(w,db,owner,row,args) { Ok(text) => text_result(text,false); Err(e) => text_result(e,true) })
+      match connects {
+        Some(c) => {
+          let job = SiteSigninRecheck::{
+            connects: c,
+            box: owner.box,
+            id: field(row,"id"),
+            session,
+            site,
+            current_tab: field(row,"tab"),
+            requested_tab: field(args,"tab"),
+            args_json: base_codec::json_stringify(args),
+            rid: base_codec::json_stringify(rid),
+            done,
+          }
+          if pool.submit(SiteSigninRecheck(job)) { return None }
+          return Some(text_result("the station's browser is busy",true))
+        }
+        None => return Some(match site_signin_change(w,db,owner,row,args) { Ok(text) => text_result(text,false); Err(e) => text_result(e,true) })
+      }
     }
     Err(e) => return Some(text_result(e.message,true))
     Ok(None) => ()
@@ -505,4 +623,133 @@ fn site_signin_found_with(
   }
   site_signin_post_with(db, owner, row, target, false, now, words)?
   Ok(Some(success))
+}
+
+fn site_signin_rechecked(
+  w : World,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  pool : WaitPool,
+  connects : Option[host_connects::ConnectsHandle],
+  value : SiteSigninRechecked,
+) -> Unit {
+  let now = clock_now_ms(w)
+  let words = host_upkeep::config_lang(w, owner.data)
+  let res = site_signin_rechecked_with(
+    db,
+    owner,
+    value,
+    now,
+    words,
+    refill_left=Some(fn(row : base_codec::Json, held : SigninHeld) -> Result[String, String] {
+      match connects {
+        Some(c) => {
+          let attempt = match station_sys::random_hex(12) { Ok(a) => a; Err(_) => return Err("could not start the sign-in again") }
+          let again = SigninHeld::{ ..held, attempt, used: [], stop: host_runtime::CancelToken::new() }
+          let rep = signin_fill_queue(w, db, owner, pool, c, row, again)
+          if rep.status != 200 { return Err(field(signin_parse_json_or(rep.body, base_codec::json_null()), "error")) }
+          Ok("The sign-in to " + field(row, "site") + " is being filled again. " + UNDECIDED)
+        }
+        None => Err("the station's browser is unavailable")
+      }
+    }),
+  )
+  answer(value.rid, res, value.done)
+}
+
+fn site_signin_rechecked_with(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  value : SiteSigninRechecked,
+  now : Int64,
+  words : host_upkeep::Words,
+  refill_left : Option[(base_codec::Json, SigninHeld) -> Result[String, String]] = None,
+  prepare_hook : Option[(Int64) -> Result[Unit, String]] = None,
+) -> Result[String, String] {
+  if !signin_live_session(db, value.session) { return Err("This chat is archived or gone.") }
+  let row = match signin_by_id(db, value.id) {
+    Some(r) if field(r, "session") == value.session && field(r, "site") == value.site => r
+    _ => return Err("The sign-in to " + value.site + " is no longer active.")
+  }
+  let status = field(row, "status")
+  if !["pending", "filling", "code", "person", "left"].contains(status) {
+    return Err("The sign-in to " + value.site + " (" + value.id + ") is already " + status + ".")
+  }
+  if signin_expired(row, now) {
+    signin_record_state(db, now, row, "expired", close=true, box=Some(owner.box))?
+    return Err("The sign-in to " + value.site + " expired. Ask for a new sign-in if it is still needed.")
+  }
+  let args = signin_parse_json_or(value.args_json, base_codec::json_obj([]))
+  match value.outcome {
+    Alive => {
+      if status == "left" && prop(args, "cancel") is Null && prop(args, "done") is Null && prop(args, "stuck") is Null {
+        if let (Some(held), Some(do_refill)) = (owner.signin_values.get(value.id), refill_left) {
+          if held.until > now {
+            return do_refill(row, held)
+          }
+        }
+      }
+      site_signin_change_with(db, owner, row, args, now, words, prepare_hook=prepare_hook)
+    }
+    Gone(why) => {
+      if field(row, "tab") != value.expected_tab {
+        return Ok(signin_waiting(row))
+      }
+      signin_record_state(db, now, row, "ended", close=true, box=Some(owner.box))?
+      drop_signin_values(owner, value.id)
+      Err("The sign-in to " + value.site + " (" + value.id + ") could not continue because tab " + field(row, "tab") + " is closed; its card has been closed. " + why)
+    }
+    Rebind(page) => {
+      let stuck = station_common::json_str_field(args, "stuck")
+      if field(row, "tab") != value.expected_tab && field(row, "tab") == page.target && stuck.is_none() {
+        if signin_open_card(db, row).unwrap_or(false) {
+          return Ok(signin_waiting(row))
+        }
+      }
+      let old_row = signin_parse_json_or(base_codec::json_stringify(row), row)
+      let fields = match row { Obj(fs) => fs; _ => return Err("the sign-in request could not be read") }
+      base_codec::json_obj_set(fields, "tab", base_codec::json_str(page.target))
+      base_codec::json_obj_set(fields, "origin", base_codec::json_str(page.origin))
+      base_codec::json_obj_set(fields, "farview", base_codec::json_bool(page.farview))
+      let mut next_status = if status == "filling" || status == "left" || status == "code" { "pending" } else { status }
+      let mut next_why = if next_status == "pending" { "" } else { field(row, "why") }
+      let mut next_said = if next_status == "pending" { "" } else { field(row, "said") }
+      if let Some(what) = stuck {
+        next_status = "person"
+        next_why = "agent"
+        next_said = tail_utf8_bytes(what.trim(), 500)
+      }
+      base_codec::json_obj_set(fields, "status", base_codec::json_str(next_status))
+      base_codec::json_obj_set(fields, "why", base_codec::json_str(next_why))
+      base_codec::json_obj_set(fields, "said", base_codec::json_str(next_said))
+      let updated = base_codec::json_obj(fields)
+      if prop(old_row, "external") is Bool(true) {
+        signin_record_state(db, now, updated, next_status, why=next_why, said=next_said, box=Some(owner.box))?
+        drop_signin_values(owner, value.id)
+        return Ok("Rebound sign-in to " + value.site + " (" + value.id + ") to tab " + page.target + ". " + UNDECIDED)
+      }
+      let target = signin_saved_thread(db, old_row)?
+      let tid = match row_id(target, "id") { Ok(v) => v; Err(e) => return Err(e.message) }
+      let prep_thread = fn(t : Int64) -> Result[Unit, String] {
+        match prepare_hook {
+          Some(f) => f(t)
+          None => prepare_card_posts_for_thread(db, t)
+        }
+      }
+      match readops_core::pending_card_number(db, base_codec::json_int64(tid)) {
+        Err(_) => {
+          prep_thread(tid)?
+          if !signin_live_session(db, value.session) { return Err("This chat is archived or gone.") }
+        }
+        _ => ()
+      }
+      site_signin_post_with(db, owner, updated, target, true, now, words, close_previous=Some(old_row))?
+      drop_signin_values(owner, value.id)
+      if stuck.is_some() {
+        Ok("Rebound sign-in to " + value.site + " (" + value.id + ") to tab " + page.target + ". The card now gives " + field(updated, "owner") + " tab " + page.target + "'s screen, saying what is left. " + UNDECIDED)
+      } else {
+        Ok("Rebound sign-in to " + value.site + " (" + value.id + ") to tab " + page.target + " and refreshed its card. " + UNDECIDED)
+      }
+    }
+  }
 }

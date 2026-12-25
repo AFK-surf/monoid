@@ -252,3 +252,19 @@ test "vault_cards_memo: personal lock cache survives heard/place workspace_pref 
   vt_must(!lock_raw.devices.contains(vs_bob_device()), "raw SQL write must immediately reflect cleared teammate chain")
   core.stop()
 }
+
+test "vault settlement: local outcome resolves only its own ask immediately" {
+  let core = vt_core(effect::Runtime::new(), "vault-local-settled", VtStation::new(), VtHost::new(), box_ready=false)
+  let view = match base_codec::json_parse("{\"decision\":{\"seq\":7},\"asks\":[{\"seq\":7}],\"messages\":[{\"seq\":7,\"asked\":true,\"decision\":{\"resolved\":false},\"card\":{\"vault\":\"r1\",\"vaultAsk\":{\"name\":\"GH\"}}}]}") {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  let _ = core.take_device_touched()
+  core.vault_settled(LW_WS, "r1", base_codec::json_obj([("status", base_codec::json_str("granted"))]))
+  let shown = core.with_vault_cards(view, vt_addr())
+  let text = base_codec::json_stringify(shown)
+  vt_must(text.contains("\"status\":\"granted\"") && text.contains("\"resolved\":true") && !text.contains("\"asked\"") && text.contains("\"asks\":[]") && base_codec::json_get(shown, "decision").is_none(), text)
+  vt_must(core.take_device_touched().contains("workspaceMarks"), "local marks")
+  core.station_memory_told(vt_addr(), "vault-request", base_codec::json_obj([("id", base_codec::json_str("r2")), ("status", base_codec::json_str("granted"))]))
+  vt_must(core.take_device_touched().contains("workspaceMarks"), "remote marks")
+}

@@ -674,6 +674,7 @@ test "lock handOver and confirmSigner: no call before its time; moved, done; els
   let _ = rt2.run_ready()
   lw_must(lw_ok(lw_frame(lw_frames(core2), 4)), "moved already: done")
   LW_NOW.clear()
+  ho_reset()
 }
 
 test "lock open R2: a genesis sent without its answer known is kept on disk, and the same genesis after a restart is never deleted" {

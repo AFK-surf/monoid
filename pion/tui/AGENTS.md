@@ -9,3 +9,12 @@
 - Send DA1 last in the startup probe batch. Ignore later capability replies outside pasted data. Explicitly flush a standalone Esc only when the caller can disambiguate it.
 - Take the screen buffer, the VT emulator and terminal widths from `AFK-surf/pion-packages` (`cellbuf`, `vt100`, `unicode_width`), and the terminal engine packages (`tty`, `input`, `widgets`, `tuitest`) from `AFK-surf/pion-tui`. Measure a grapheme only with `unicode_width::grapheme_width`, so the buffer and the emulator agree on every cell. Fix them upstream and bump the pin, never fork them here.
 - Run `pionc test --release --locked pion/tui` and `sh pion/tui/scripts/test-posix.sh` on Linux or macOS. Use `scripts/test-demo.py` with the shell-free `demo` and `tuitest` executables to check the engine's real PTY output. Use `tuitest --cells` after the capture's file argument for per-cell RGB and attributes.
+
+## Words
+
+- Every word a person reads goes through `tui_words::tr("tui.ui.…")`, with the whole key written as one literal and present in `client/i18n/catalog/*/tui.json`. `node pion/tui/scripts/gen-words.mjs` writes `tui_words`' table from the catalog and rejects missing and dead keys. `tui.ui.*` keys belong to the TUI catalog only.
+- State stores codes and raw data, never worded text. Words are taken at render, so a language change shows at once.
+- Tests set the language with `tui_words::set_lang`, never relying on the machine's.
+- The language comes from `prefs.language`, else the device locale or prefs language, else POSIX `LC_ALL`, `LC_MESSAGES`, `LANG` in that order.
+- A CJK literal never shown to a person carries `// non-ui: <reason>`. `scripts/i18n-words.ts --target pion-tui` holds the rest to an empty list.
+- `exec --jsonl` and the CLI `--help` stay English.

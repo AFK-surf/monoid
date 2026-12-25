@@ -24,6 +24,7 @@ fn pj_move_frame(core : ClientCore) -> Int {
   }
   for told in core.station_tally_refresh(stations, chats, subs) {
     match told {
+      ChatRefresh::All(name) => core.refresh_topic_out(name)
       ChatRefresh::Topic(name, only) => core.refresh_topic_out(name, include=only)
       ChatRefresh::Made(sent) => {
         for pair in sent {
@@ -63,6 +64,7 @@ fn pj_only_target(id : Int, row : base_codec::Json, merge : Bool, read : Bool, r
 fn pj_move_order(mode : String, read_after : Int) -> Unit {
   let rt = effect::Runtime::new()
   let shell = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(shell, DK_ACCT)
   let h = match store::open_account_db(shell.sh, DK_ACCT) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic(e.message)

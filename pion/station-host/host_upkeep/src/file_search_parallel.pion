@@ -1,0 +1,637 @@
+// Concurrent Spotlight / Helper / preflight helpers for machine file search (`file_search.pion`).
+
+import "base_codec"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "station_sys"
+
+/// Still-Send Spotlight request passed to a test mock channel when verifying concurrent `mdfind` calls.
+/// `reply` carries `(paths, timed_out)`.
+struct SpotAsk {
+  pub query : String
+  pub dirs : ImmArray[String]
+  pub limit : Int
+  pub stop : host_runtime::CancelToken
+  pub reply : Channel[(ImmArray[String], Bool)]
+}
+
+/// Send-safe clock cell used by deterministic cross-thread preflight tests.
+struct FileSearchClockCell {
+  mut ms : Int64
+}
+
+struct FileSearchClock {
+  cell : Mutex[FileSearchClockCell]
+}
+
+fn FileSearchClock::new(ms : Int64) -> FileSearchClock {
+  FileSearchClock::{ cell: Mutex::new(FileSearchClockCell::{ ms }) }
+}
+
+fn FileSearchClock::get(self : FileSearchClock) -> Int64 {
+  self.cell.with_lock(fn(c) { c.ms })
+}
+
+fn FileSearchClock::set(self : FileSearchClock, ms : Int64) -> Unit {
+  self.cell.with_lock(fn(c) { c.ms = ms })
+}
+
+/// Send-safe Spotlight backend: native macOS `mdfind` (zero mutex, safe to call concurrently from `spawn`)
+/// or a channel-backed mock for deterministic parallel tests.
+enum SpotRunner {
+  Native(World, Int64)
+  Mock(Channel[SpotAsk])
+}
+
+/// Deferred main-thread Helper ask signalled right after cache check; on the preflight path the Helper runs on
+/// the main thread after DB scanning finishes, overlapping `mdfind` only when DB finishes before `mdfind`.
+struct FileSearchHelperGate {
+  pub guarded : ImmArray[String]
+  pub protect : ImmArray[String]
+  pub hq : String
+  pub turn_tok : host_runtime::CancelToken
+}
+
+/// Partial file-search result produced off the main thread so Helper paths can be merged before ranking/caching.
+/// The file-search slot is already released before this value is returned; `typing_held` only guards `end_typing`.
+struct FileSearchPreflight {
+  pub cached : Option[String]
+  pub cached_hit : Bool
+  pub cached_incomplete : Bool
+  pub searched : Bool
+  pub typing_held : Bool
+  pub turn_id : Int
+  pub turn_tok : host_runtime::CancelToken
+  pub key : String
+  pub t_now : Int64
+  pub home : String
+  pub writer : Bool
+  pub pinned : ImmArray[String]
+  pub protect : ImmArray[String]
+  pub norm_protect : ImmArray[String]
+  pub personal_on : Bool
+  pub words : ImmArray[String]
+  pub limit : Int
+  pub raw_paths : ImmArray[String]
+  pub left : Bool
+  pub cut : Bool
+  pub visited : Int
+  pub max_depth : Int
+  pub read_bytes : Int64
+  pub hit_visit_cap : Bool
+  pub spot_ms : Int64
+  pub spot_end_us : Int64
+  pub spot_deadline_hit : Bool
+}
+
+fn file_search_run_spot_one(
+  runner : SpotRunner,
+  query : String,
+  dirs : ImmArray[String],
+  lim : Int,
+  tok : host_runtime::CancelToken,
+) -> (ImmArray[String], Bool) {
+  if host_runtime::cancelled(tok) { return (ImmArray::from_array([]), false) }
+  match runner {
+    Native(spot_w, spot_deadline) => {
+      let rest = spot_deadline - host_shim::now_ms()
+      if rest <= 0L { return (ImmArray::from_array([]), true) }
+      let ms = if rest < FILE_SEARCH_MS { rest } else { FILE_SEARCH_MS }
+      let (paths, hit_deadline) = run_mdfind(spot_w, query, dirs.to_array(), lim, tok, ms=ms)
+      (ImmArray::from_array(paths), hit_deadline)
+    }
+    Mock(ask_ch) => {
+      let reply : Channel[(ImmArray[String], Bool)] = Channel::new(1)
+      let _ = ask_ch.send(SpotAsk::{ query, dirs, limit: lim, stop: tok, reply })
+      match reply.recv() {
+        Some((xs, hit_deadline)) => (xs, hit_deadline)
+        None => (ImmArray::from_array([]), false)
+      }
+    }
+  }
+}
+
+fn file_search_run_helper(
+  h : FileSearchHelper,
+  guarded : Array[String],
+  protect : Array[String],
+  hq : String,
+  combined_cancelled : () -> Bool,
+  time_ok : () -> Bool,
+  ask_ms : () -> Int,
+) -> (Array[String], Bool) {
+  let out : Array[String] = []
+  if !time_ok() { return (out, true) }
+  let via_helper = (h.granted)(guarded, ask_ms())
+  let mut hit_deadline = false
+  for top in via_helper {
+    if combined_cancelled() { break }
+    if !time_ok() { hit_deadline = true; break }
+    for p in (h.search)(top, hq, 100, protect, ask_ms()) { out.push(p) }
+  }
+  (out, hit_deadline)
+}
+
+fn file_search_spawn_spot_only(
+  w : World,
+  runner : SpotRunner,
+  writer : Bool,
+  home : String,
+  open_pinned : ImmArray[String],
+  name_q : String,
+  said_q : Option[String],
+  eff_tok : host_runtime::CancelToken,
+) -> (Array[String], Bool) {
+  let raw_paths : Array[String] = []
+  let mut left = false
+  if writer {
+    let ch_said : Channel[(ImmArray[String], Bool)] = Channel::new(1)
+    let ch_apps : Channel[(ImmArray[String], Bool)] = Channel::new(1)
+    let has_said = said_q.is_some()
+    let mut name_res : (ImmArray[String], Bool) = (ImmArray::from_array([]), false)
+    scope(w, fn(s : Scope) -> Unit {
+      match said_q {
+        Some(sq) => {
+          let dirs = ImmArray::from_array([home])
+          spawn(s, fn() -> Unit {
+            let _ = ch_said.send(file_search_run_spot_one(runner, sq, dirs, 100, eff_tok))
+          })
+        }
+        None => ()
+      }
+      spawn(s, fn() -> Unit {
+        let _ = ch_apps.send(file_search_run_spot_one(runner, name_q, FILE_SEARCH_APPS, 50, eff_tok))
+      })
+      name_res = file_search_run_spot_one(runner, name_q, ImmArray::from_array([home]), 1000, eff_tok)
+    })
+    if name_res.1 { left = true }
+    for p in name_res.0 { raw_paths.push(p) }
+    if has_said {
+      match ch_said.recv() {
+        Some((paths, hit)) => { if hit { left = true }; for p in paths { raw_paths.push(p) } }
+        None => ()
+      }
+    }
+    match ch_apps.recv() {
+      Some((paths, hit)) => { if hit { left = true }; for p in paths { raw_paths.push(p) } }
+      None => ()
+    }
+  } else if open_pinned.length() > 0 {
+    let (paths, hit) = file_search_run_spot_one(runner, said_q.unwrap_or(name_q), open_pinned, 1000, eff_tok)
+    if hit { left = true }
+    for p in paths { raw_paths.push(p) }
+  }
+  (raw_paths, left)
+}
+
+fn file_search_run_spot_runner(
+  runner : SpotRunner,
+  world : Option[World],
+  home : String,
+  protect : Array[String],
+  pinned : Array[String],
+  words : Array[String],
+  writer : Bool,
+  helper : Option[FileSearchHelper],
+  eff_tok : host_runtime::CancelToken,
+  combined_cancelled : () -> Bool,
+  time_ok : () -> Bool,
+  in_time : () -> Bool,
+  ask_ms : () -> Int,
+) -> (Array[String], Bool) {
+  let raw_paths : Array[String] = []
+  let mut left = false
+  let guarded : Array[String] = []
+  let open_pinned : Array[String] = []
+  if writer {
+    for top in FILE_SEARCH_PROTECTED_TOP { guarded.push(home + "/" + top) }
+  } else {
+    for d in pinned {
+      if file_search_protected_top(d, home).is_some() { guarded.push(d) } else { open_pinned.push(d) }
+    }
+  }
+  let name_q = spotlight_query(words, content=false).unwrap_or("")
+  let said_q = spotlight_query(words, content=true)
+  let hq = said_q.unwrap_or(name_q)
+  match world {
+    Some(w) if in_time() => {
+      // Run mdfind branches in parallel on Send-safe workers and helper serially on this thread in the same scope.
+      let ch_name : Channel[(ImmArray[String], Bool)] = Channel::new(1)
+      let ch_said : Channel[(ImmArray[String], Bool)] = Channel::new(1)
+      let ch_apps : Channel[(ImmArray[String], Bool)] = Channel::new(1)
+      let ch_open : Channel[(ImmArray[String], Bool)] = Channel::new(1)
+      let mut helper_paths : Array[String] = []
+      let mut helper_left = false
+      let mut direct_name : Option[(ImmArray[String], Bool)] = None
+      let has_said = said_q.is_some()
+      let has_helper = helper.is_some()
+      let has_open = !writer && open_pinned.length() > 0
+      scope(w, fn(s : Scope) -> Unit {
+        if writer {
+          if has_helper {
+            let dirs_n = ImmArray::from_array([home])
+            spawn(s, fn() -> Unit {
+              let _ = ch_name.send(file_search_run_spot_one(runner, name_q, dirs_n, 1000, eff_tok))
+            })
+          }
+          match said_q {
+            Some(sq) => {
+              let dirs_s = ImmArray::from_array([home])
+              spawn(s, fn() -> Unit {
+                let _ = ch_said.send(file_search_run_spot_one(runner, sq, dirs_s, 100, eff_tok))
+              })
+            }
+            None => ()
+          }
+          spawn(s, fn() -> Unit {
+            let _ = ch_apps.send(file_search_run_spot_one(runner, name_q, FILE_SEARCH_APPS, 50, eff_tok))
+          })
+          match helper {
+            Some(h) => {
+              let (hp, hl) = file_search_run_helper(h, guarded, protect, hq, combined_cancelled, time_ok, ask_ms)
+              helper_paths = hp
+              helper_left = hl
+            }
+            None => {
+              direct_name = Some(file_search_run_spot_one(runner, name_q, ImmArray::from_array([home]), 1000, eff_tok))
+            }
+          }
+        } else if has_open {
+          let open_imm = ImmArray::from_array(open_pinned)
+          spawn(s, fn() -> Unit {
+            let _ = ch_open.send(file_search_run_spot_one(runner, hq, open_imm, 1000, eff_tok))
+          })
+          match helper {
+            Some(h) => {
+              let (hp, hl) = file_search_run_helper(h, guarded, protect, hq, combined_cancelled, time_ok, ask_ms)
+              helper_paths = hp
+              helper_left = hl
+            }
+            None => ()
+          }
+        } else {
+          match helper {
+            Some(h) => {
+              let (hp, hl) = file_search_run_helper(h, guarded, protect, hq, combined_cancelled, time_ok, ask_ms)
+              helper_paths = hp
+              helper_left = hl
+            }
+            None => ()
+          }
+        }
+      })
+      // Merge strictly in deterministic order: name_home -> said_home -> apps -> helper (or open_pinned -> helper).
+      if writer {
+        let name_res = match direct_name {
+          Some(r) => r
+          None => ch_name.recv().unwrap_or((ImmArray::from_array([]), false))
+        }
+        if name_res.1 { left = true }
+        for p in name_res.0 { raw_paths.push(p) }
+        if has_said {
+          match ch_said.recv() {
+            Some((paths, hit)) => { if hit { left = true }; for p in paths { raw_paths.push(p) } }
+            None => ()
+          }
+        }
+        match ch_apps.recv() {
+          Some((paths, hit)) => { if hit { left = true }; for p in paths { raw_paths.push(p) } }
+          None => ()
+        }
+      } else if has_open {
+        match ch_open.recv() {
+          Some((paths, hit)) => { if hit { left = true }; for p in paths { raw_paths.push(p) } }
+          None => ()
+        }
+      }
+      if helper_left { left = true }
+      for p in helper_paths { raw_paths.push(p) }
+    }
+    Some(_) => { left = true }
+    None => {
+      let via_helper = match helper { Some(h) if in_time() => (h.granted)(guarded, ask_ms()); _ => [] }
+      if writer {
+        if in_time() {
+          let (sp, sl) = file_search_run_spot_one(runner, name_q, ImmArray::from_array([home]), 1000, eff_tok)
+          if sl { left = true }
+          for p in sp { raw_paths.push(p) }
+        }
+        match said_q {
+          Some(sq) => if in_time() {
+            let (sp, sl) = file_search_run_spot_one(runner, sq, ImmArray::from_array([home]), 100, eff_tok)
+            if sl { left = true }
+            for p in sp { raw_paths.push(p) }
+          }
+          None => ()
+        }
+        if in_time() {
+          let (sp, sl) = file_search_run_spot_one(runner, name_q, FILE_SEARCH_APPS, 50, eff_tok)
+          if sl { left = true }
+          for p in sp { raw_paths.push(p) }
+        }
+      } else if open_pinned.length() > 0 {
+        if in_time() {
+          let (sp, sl) = file_search_run_spot_one(runner, hq, ImmArray::from_array(open_pinned), 1000, eff_tok)
+          if sl { left = true }
+          for p in sp { raw_paths.push(p) }
+        }
+      }
+      match helper {
+        Some(h) => {
+          for top in via_helper {
+            if !combined_cancelled() && in_time() {
+              for p in (h.search)(top, hq, 100, protect, ask_ms()) { raw_paths.push(p) }
+            }
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  (raw_paths, left)
+}
+
+fn file_search_preflight_with(
+  w : World,
+  data : String,
+  viewer : UpkeepViewer,
+  words_imm : ImmArray[String],
+  limit : Int,
+  stop : host_runtime::CancelToken,
+  deadline : Int64,
+  typist : Option[String],
+  again : Bool,
+  helper_gate : Channel[Option[FileSearchHelperGate]],
+  state : FileSearchState = GLOBAL_FILE_SEARCH,
+  spot_runner~ : Option[SpotRunner] = None,
+  clock~ : Option[FileSearchClock] = None,
+  home_override~ : Option[String] = None,
+  use_spot_override~ : Option[Bool] = None,
+) -> FileSearchPreflight {
+  let ft0 = clock_monotonic_us()
+  let now_fn = fn() -> Int64 {
+    match clock {
+      Some(c) => c.get()
+      None => host_shim::now_ms()
+    }
+  }
+  let words = words_imm.to_array()
+  if words.length() == 0 {
+    let _ = helper_gate.send(None)
+    let end_us = clock_monotonic_us()
+    let ms = (end_us - ft0) / 1000L
+    let t_end = now_fn()
+    return FileSearchPreflight::{
+      cached: None, cached_hit: false, cached_incomplete: false, searched: false,
+      typing_held: false, turn_id: 0, turn_tok: host_runtime::CancelToken::new(),
+      key: "", t_now: t_end, home: "", writer: viewer.scopes.contains("write"),
+      pinned: ImmArray::from_array([]), protect: ImmArray::from_array([]),
+      norm_protect: ImmArray::from_array([]), personal_on: false, words: words_imm, limit,
+      raw_paths: ImmArray::from_array([]), left: false, cut: false,
+      visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false,
+      spot_ms: if ms < 0L { 0L } else { ms }, spot_end_us: end_us, spot_deadline_hit: t_end >= deadline,
+    }
+  }
+  let cfg_text = match host_native::station_text(w, data + "/config.json") { Ok(t) => Some(t); Err(_) => None }
+  let pinned = drive_roots_for_viewer_from(cfg_text, viewer)
+  let home = match home_override {
+    Some(h) if h != "" => h
+    _ => match station_sys::env_homedir() {
+      "" => if pinned.length() > 0 { pinned[0] } else { "" }
+      h => h
+    }
+  }
+  let protect = protected_search_dirs_from(data, cfg_text)
+  let norm_protect = file_search_normalize_protect(protect)
+  let personal_on = search_personal_enabled_from(cfg_text)
+  let writer = viewer.scopes.contains("write")
+  let eff_typist = match typist { Some(t) if t != "" => Some(t); _ => None }
+  let asker = FileSearchAsker::{ workspace: viewer.workspace, home: viewer.home, scopes: viewer.scopes.to_array(), typist: eff_typist, again: again }
+  let key = file_search_cache_key(words, asker, writer, limit, personal_on, pinned, norm_protect)
+  let empty_tok = host_runtime::CancelToken::new()
+  let done_empty = fn(cached : Option[String], hit_deadline : Bool) -> FileSearchPreflight {
+    let end_us = clock_monotonic_us()
+    let ms = (end_us - ft0) / 1000L
+    FileSearchPreflight::{
+      cached, cached_hit: false, cached_incomplete: false, searched: false,
+      typing_held: false, turn_id: 0, turn_tok: empty_tok, key, t_now: now_fn(),
+      home, writer, pinned: ImmArray::from_array(pinned), protect: ImmArray::from_array(protect),
+      norm_protect: ImmArray::from_array(norm_protect), personal_on, words: words_imm, limit,
+      raw_paths: ImmArray::from_array([]), left: false, cut: false,
+      visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false,
+      spot_ms: if ms < 0L { 0L } else { ms }, spot_end_us: end_us, spot_deadline_hit: hit_deadline,
+    }
+  }
+  let done_cached = fn(cached : Option[String], cached_incomplete : Bool) -> FileSearchPreflight {
+    let end_us = clock_monotonic_us()
+    let ms = (end_us - ft0) / 1000L
+    FileSearchPreflight::{
+      cached, cached_hit: true, cached_incomplete, searched: false,
+      typing_held: false, turn_id: 0, turn_tok: empty_tok, key, t_now: now_fn(),
+      home, writer, pinned: ImmArray::from_array(pinned), protect: ImmArray::from_array(protect),
+      norm_protect: ImmArray::from_array(norm_protect), personal_on, words: words_imm, limit,
+      raw_paths: ImmArray::from_array([]), left: cached_incomplete, cut: cached_incomplete,
+      visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false,
+      spot_ms: if ms < 0L { 0L } else { ms }, spot_end_us: end_us, spot_deadline_hit: cached_incomplete,
+    }
+  }
+  if home == "" && pinned.length() == 0 {
+    let _ = helper_gate.send(None)
+    return done_empty(None, now_fn() >= deadline)
+  }
+  let t_now = now_fn()
+  let (kept_opt, guessed, cache_hit) = file_search_lookup_cache(state, key, t_now, asker, protect, norm_protect)
+  if cache_hit {
+    let _ = helper_gate.send(None)
+    let (cached_text, cached_incomplete) = match kept_opt {
+      Some(k) => (k.result, k.incomplete)
+      None => (None, false)
+    }
+    return done_cached(cached_text, cached_incomplete)
+  }
+  let effective_typist = if asker.again || guessed { None } else { asker.typist }
+  let (turn_id, turn_tok) = state.begin_typing(effective_typist, words.join(" "))
+  let eff_tok = host_runtime::CancelToken::any(stop, turn_tok)
+  let rem = deadline - t_now
+  let walk_ms = if rem < FILE_SEARCH_MS { rem } else { FILE_SEARCH_MS }
+  let own_end = t_now + (if walk_ms > 0L { walk_ms } else { 0L })
+  let slot_deadline = if deadline < own_end { deadline } else { own_end }
+  let walk_left = fn() -> Int64 {
+    let rest = deadline - now_fn()
+    if rest <= 0L { 0L } else if rest < walk_ms { rest } else { walk_ms }
+  }
+  if (!writer && pinned.length() == 0) || (writer && home == "") || !state.acquire_slot(turn_id, stop, turn_tok, slot_deadline, now_fn) {
+    state.end_typing(turn_id)
+    let _ = helper_gate.send(None)
+    return done_empty(None, now_fn() >= deadline)
+  }
+  if walk_left() <= 0L {
+    state.release_slot()
+    state.end_typing(turn_id)
+    let _ = helper_gate.send(None)
+    return done_empty(None, true)
+  }
+  let raw_paths : Array[String] = []
+  let mut left = false
+  let mut cut = false
+  let mut searched = false
+  let mut visited = 0
+  let mut max_depth = 0
+  let mut read_bytes = 0L
+  let mut hit_visit_cap = false
+  let use_spot = match use_spot_override {
+    Some(v) => v
+    None => spot_runner.is_some() || station_sys::os_name() == "darwin"
+  }
+  if use_spot {
+    searched = true
+    let guarded : Array[String] = []
+    let open_pinned : Array[String] = []
+    if writer {
+      for top in FILE_SEARCH_PROTECTED_TOP { guarded.push(home + "/" + top) }
+    } else {
+      for d in pinned {
+        if file_search_protected_top(d, home).is_some() { guarded.push(d) } else { open_pinned.push(d) }
+      }
+    }
+    let name_q = spotlight_query(words, content=false).unwrap_or("")
+    let said_q = spotlight_query(words, content=true)
+    if guarded.length() > 0 && walk_left() > 0L {
+      let _ = helper_gate.send(Some(FileSearchHelperGate::{
+        guarded: ImmArray::from_array(guarded),
+        protect: ImmArray::from_array(protect),
+        hq: said_q.unwrap_or(name_q),
+        turn_tok,
+      }))
+    } else {
+      let _ = helper_gate.send(None)
+    }
+    let runner = match spot_runner {
+      Some(r) => r
+      None => SpotRunner::Native(w, deadline)
+    }
+    let (sp, sl) = file_search_spawn_spot_only(w, runner, writer, home, ImmArray::from_array(open_pinned), name_q, said_q, eff_tok)
+    if sl { left = true; cut = true }
+    for p in sp { raw_paths.push(p) }
+  } else {
+    let _ = helper_gate.send(None)
+    let listable = file_search_make_listable(home, protect, norm_protect, pinned, personal_on, writer)
+    let tops = if writer { [home] } else { pinned }
+    let walked = walk_files(
+      tops, words, protect, 1000, walk_left(), now_fn, eff_tok,
+      enough_named=if tops.length() == 1 { Some(limit + 1) } else { None },
+      kept=Some(listable),
+    )
+    left = walked.left
+    cut = walked.cut
+    visited = walked.visited
+    max_depth = walked.max_depth
+    read_bytes = walked.read_bytes
+    searched = walked.roots_entered > 0
+    hit_visit_cap = walked.hit_visit_cap
+    for p in walked.paths { raw_paths.push(p) }
+  }
+  // Release the file-search concurrency slot immediately before DB finishes so slow DB scans never block peers.
+  state.release_slot()
+  let end_us = clock_monotonic_us()
+  let ms = (end_us - ft0) / 1000L
+  FileSearchPreflight::{
+    cached: None, cached_hit: false, cached_incomplete: false, searched,
+    typing_held: true, turn_id, turn_tok, key, t_now,
+    home, writer, pinned: ImmArray::from_array(pinned), protect: ImmArray::from_array(protect),
+    norm_protect: ImmArray::from_array(norm_protect), personal_on, words: words_imm, limit,
+    raw_paths: ImmArray::from_array(raw_paths), left, cut,
+    visited, max_depth, read_bytes, hit_visit_cap,
+    spot_ms: if ms < 0L { 0L } else { ms }, spot_end_us: end_us, spot_deadline_hit: now_fn() >= deadline,
+  }
+}
+
+fn file_search_preflight_native(
+  w : World,
+  data : String,
+  viewer : UpkeepViewer,
+  words_imm : ImmArray[String],
+  limit : Int,
+  stop : host_runtime::CancelToken,
+  deadline : Int64,
+  typist : Option[String],
+  again : Bool,
+  helper_gate : Channel[Option[FileSearchHelperGate]],
+) -> FileSearchPreflight {
+  file_search_preflight_with(w, data, viewer, words_imm, limit, stop, deadline, typist, again, helper_gate)
+}
+
+fn file_search_release_preflight(pre : FileSearchPreflight, state : FileSearchState = GLOBAL_FILE_SEARCH) -> Unit {
+  if pre.typing_held {
+    state.end_typing(pre.turn_id)
+  }
+}
+
+fn file_search_finish_preflight(
+  pre : FileSearchPreflight,
+  helper_paths : Array[String],
+  helper_left : Bool,
+  stop : host_runtime::CancelToken,
+  deadline : Int64,
+  now_ms : () -> Int64,
+  state : FileSearchState = GLOBAL_FILE_SEARCH,
+) -> (Option[base_codec::Json], Bool, FileSearchStats) {
+  if !pre.typing_held {
+    let cached_opt = match pre.cached {
+      Some(text) => match base_codec::json_parse(text) { Ok(j) => Some(j); Err(_) => None }
+      None => None
+    }
+    let stats = if pre.cached_hit {
+      FileSearchStats::{
+        visited: 0,
+        max_depth: 0,
+        read_bytes: 0L,
+        complete: !pre.cached_incomplete,
+        from_cache: true,
+        cached_incomplete: pre.cached_incomplete,
+      }
+    } else {
+      FileSearchStats::{
+        visited: 0,
+        max_depth: 0,
+        read_bytes: 0L,
+        complete: !pre.spot_deadline_hit && !pre.cut,
+        from_cache: false,
+        cached_incomplete: false,
+      }
+    }
+    return (cached_opt, false, stats)
+  }
+  let combined_cancelled = host_runtime::cancelled(stop) || host_runtime::cancelled(pre.turn_tok)
+  let (res, rank_deadline_hit) = if combined_cancelled {
+    (None, false)
+  } else {
+    let raw_paths = pre.raw_paths.to_array()
+    for p in helper_paths { raw_paths.push(p) }
+    let protect = pre.protect.to_array()
+    let norm_protect = pre.norm_protect.to_array()
+    let pinned = pre.pinned.to_array()
+    let listable = file_search_make_listable(pre.home, protect, norm_protect, pinned, pre.personal_on, pre.writer)
+    let walk_left = fn() -> Int64 {
+      let rest = deadline - now_ms()
+      if rest <= 0L { 0L } else { rest }
+    }
+    file_search_rank_group(pre.home, pinned, pre.words.to_array(), pre.limit, pre.writer, raw_paths, pre.left || helper_left, listable, true, walk_left)
+  }
+  state.end_typing(pre.turn_id)
+  let incomplete = combined_cancelled || rank_deadline_hit || pre.cut || helper_left || pre.spot_deadline_hit || pre.hit_visit_cap
+  if pre.searched && !combined_cancelled {
+    let result_json = match res { Some(j) => Some(base_codec::json_stringify(j)); None => None }
+    file_search_store_cache(state, pre.key, pre.t_now, result_json, incomplete)
+  }
+  let stats = FileSearchStats::{
+    visited: pre.visited,
+    max_depth: pre.max_depth,
+    read_bytes: pre.read_bytes,
+    complete: !incomplete,
+    from_cache: false,
+    cached_incomplete: false,
+  }
+  (res, rank_deadline_hit, stats)
+}

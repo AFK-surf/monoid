@@ -2,33 +2,35 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
     <!-- images from http(s) URLs -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- mbui's NetworkWatch: the default network as it changes, told to the core (client.wake {network}: src/sfapp/app.mbt) -->
+    <!-- Invar's NetworkWatch: the default network as it changes, told to the core (client.wake {network}: src/sfapp/app.mbt) -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <!-- mbui's MainActivity holds a multicast lock while on screen: the core's mDNS hears a station on the LAN answer -->
+    <!-- Invar's MainActivity holds a multicast lock while on screen: the core's mDNS hears a station on the LAN answer -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <!-- LoginService: the app held up while a loopback listener waits for the browser (BrowserLogin, the core's listen.*) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <!-- 共享调试 lent again for chats' grants as the phone starts again (AdbBoot) -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <!-- the system's notifications (mbui's Notices: a chat's notices, as still.fail's Android app shows them) -->
+    <!-- the system's notifications (Invar's Notices: a chat's notices, as still.fail's Android app shows them) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Android 16+ Live Updates (LiveWatchService: promoted ongoing notification for a user-selected watched chat) -->
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <!-- 共享调试 (AdbShare.java): Wireless debugging turned on by the app itself, once the station's adb granted it
          (adb.grant): pm grant takes only what is asked for here. -->
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
-    <!-- mbui's Updates: a newer build of the app handed to the system's installer (the person agrees) -->
+    <!-- Invar's Updates: a newer build of the app handed to the system's installer (the person agrees) -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <!-- mbui's Updates: the app's own newer build installed without the system asking the person each time (Android 12+:
+    <!-- Invar's Updates: the app's own newer build installed without the system asking the person each time (Android 12+:
          PackageInstaller USER_ACTION_NOT_REQUIRED takes effect only with this) -->
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <!-- CoreHost's secure.* (a secret's use allowed, the workspace's lock): the system's BiometricPrompt asks the person
          (biometrics or the screen lock), which no library's manifest brings in: the app's own to ask for -->
+    <!-- the composer's voice input (SpeechCapture): the microphone only while its button is held -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
-    <!-- Passkeys (mbui's Passkeys.java, Android 14+): CredentialManager asked with the page's origin and clientDataHash -->
+    <!-- Passkeys (Invar's Passkeys.java, Android 14+): CredentialManager asked with the page's origin and clientDataHash -->
     <uses-permission android:name="android.permission.CREDENTIAL_MANAGER_SET_ORIGIN" />
-    <!-- ＋'s recent photos and videos (mbui's Gallery.java, as still.fail's Attach.kt): the gallery's, all or those chosen -->
+    <!-- ＋'s recent photos and videos (Invar's Gallery.java, as still.fail's Attach.kt): the gallery's, all or those chosen -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
@@ -36,7 +38,7 @@
     <!-- androidx.core's own (its manifest's, merged here: apk.json "merged") -->
     <permission android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" android:protectionLevel="signature" />
     <uses-permission android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
-    <!-- BrowserLogin and Host.openUrl query browsers and host-scoped app handlers; Passkeys checks providers -->
+    <!-- BrowserLogin and Host.openUrl query browsers and host-scoped app handlers; Passkeys checks providers; SpeechCapture the recognizer -->
     <queries>
         <intent>
             <action android:name="android.intent.action.VIEW" />
@@ -61,10 +63,19 @@
         <intent>
             <action android:name="android.service.credentials.CredentialProviderService" />
         </intent>
+        <!-- SpeechCapture: the system's recognizer (Android 11+ sees none it does not query) -->
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <!-- Handover: still.fail and monoid, each looking at whose app the other is -->
+        <package android:name="fail.still.android" />
+        <package android:name="fail.still.android.beta" />
+        <package android:name="build.monoid.android" />
+        <package android:name="build.monoid.android.beta" />
     </queries>
     <!-- Not backed up (as still.fail's app): the core's data and sealed files restored elsewhere would not match this
          device's Keystore keys. Plain HTTP to a local still.fail alone (xml/local_network.xml). -->
-    <application android:name=".StillfailApp" android:label="${appLabel}" android:icon="@mipmap/ic_launcher" android:hasCode="true" android:enableOnBackInvokedCallback="true" android:allowBackup="false" android:networkSecurityConfig="@xml/local_network" android:theme="@style/Theme.StillFail">
+    <application android:name=".StillfailApp" android:label="${appLabel}" android:icon="@mipmap/ic_launcher" android:hasCode="true" android:enableOnBackInvokedCallback="true" android:allowBackup="false" android:dataExtractionRules="@xml/data_extraction_rules" android:fullBackupContent="@xml/backup_rules" android:networkSecurityConfig="@xml/local_network" android:theme="@style/Theme.StillFail">
         <!-- singleTask, as still.fail's: coming back (BrowserLogin, or the page's link) closes the Custom Tab above it -->
         <activity android:name=".MainActivity" android:exported="true"
             android:launchMode="singleTask"
@@ -74,7 +85,7 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- The build's own scheme, its package: still.fail cloud's sign-in comes back on <package>://auth/callback (mbui's
+            <!-- The build's own scheme, its package: still.fail cloud's sign-in comes back on <package>://auth/callback (Invar's
                  WebAuth, the core's auth_redirect), and a browser login's page, once the browser has come back, links
                  to <package>://back -->
             <intent-filter>
@@ -86,11 +97,11 @@
             </intent-filter>
             <!-- still.fail's links, as still.fail's Android app takes them (apps/android/app/src/main/AndroidManifest.xml):
                  an item's link (a session's link in Slack), verified by still.fail cloud's assetlinks.json (served on both
-                 hosts: app.still.fail, and ember.3720.org from before the rename), which lists this app's package; mbui's
+                 hosts: app.still.fail, and ember.3720.org from before the rename), which lists this app's package; Invar's
                  Notices keeps the link for the app (@hostapi.link_opened), which asks the core what it opens (src/sfapp/links.mbt). -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.action.DEFAULT" />
+                <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="${appHost}" android:pathPrefix="/o/" />
                 <data android:scheme="https" android:host="app.monoid.build" android:pathPrefix="/o/" />
@@ -130,8 +141,8 @@
                 <data android:scheme="https" android:host="ember.3720.org" android:pathPattern="/w/.*/s/.*/login/.*" />
             </intent-filter>
         </activity>
-        <!-- What another app shares (a link, some text, files: the system's share sheet), into a chat (mbui's Shares.java):
-             a sheet over that app (mbui's OverActivity, as still.fail's ShareActivity), in a task of its own and out of the
+        <!-- What another app shares (a link, some text, files: the system's share sheet), into a chat (Invar's Shares.java):
+             a sheet over that app (Invar's OverActivity, as still.fail's ShareActivity), in a task of its own and out of the
              recent apps, so going back lands where the person was. -->
         <activity android:name=".OverActivity" android:exported="true"
             android:theme="@style/Theme.StillFail.Share"
@@ -139,7 +150,7 @@
             android:excludeFromRecents="true"
             android:windowSoftInputMode="adjustNothing"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection|colorMode|touchscreen|mcc|mnc">
-            <!-- What another app shares (a link, some text, files: the system's share sheet), into a chat (mbui's Shares.java) -->
+            <!-- What another app shares (a link, some text, files: the system's share sheet), into a chat (Invar's Shares.java) -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -151,9 +162,14 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
-        <!-- mbui's Shares: a file handed to another app, read only (the cache's shared/) -->
+        <!-- Handover: going on in monoid with still.fail's account. still.fail's two are open to other apps and answer
+             monoid's alone, by its package and certificate (HandoverPeers), looked at before a word is read. -->
+        <provider android:name=".HandoverProvider" android:authorities="${applicationId}.handover" android:exported="true" />
+        <activity android:name=".HandoverActivity" android:exported="true" android:theme="@style/Theme.StillFail.Share" />
+        <activity android:name=".HandoverAsk" android:exported="false" android:theme="@style/Theme.StillFail.Share" />
+        <!-- Invar's Shares: a file handed to another app, read only (the cache's shared/) -->
         <provider android:name=".Shares$Files" android:authorities="${applicationId}.shared" android:exported="false" android:grantUriPermissions="true" />
-        <!-- mbui's Updates: what the installer says of a newer build handed to it -->
+        <!-- Invar's Updates: what the installer says of a newer build handed to it -->
         <receiver android:name=".Updates$InstallResult" android:exported="false" />
         <!-- Updates: what is asked for downloaded on a network that is not metered; the build ready put in while away -->
         <service android:name=".Updates$Job" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
@@ -163,11 +179,11 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
-        <!-- the app's environment's defaults (mbui's MainActivity): the release's update feed (build.gradle.kts) -->
-        <meta-data android:name="dev.mbui.env" android:value="${mbuiEnv}" />
-        <!-- what shows under the system bars, light and dark (mbui's MainActivity): the page's paper (src/sf tokens) -->
-        <meta-data android:name="dev.mbui.ground" android:value="#F6F4F0,#16181D" />
-        <meta-data android:name="dev.mbui.edge" android:value="true" />
+        <!-- the app's environment's defaults (Invar's MainActivity): the release's update feed (build.gradle.kts) -->
+        <meta-data android:name="dev.invar.env" android:value="${appEnv}" />
+        <!-- what shows under the system bars, light and dark (Invar's MainActivity): the page's paper (src/sf tokens) -->
+        <meta-data android:name="dev.invar.ground" android:value="#FFFFFF,#0E0F11" />
+        <meta-data android:name="dev.invar.edge" android:value="true" />
         <!-- The core's JS sampled for a while, asked from adb (CoreProfileReceiver.java): the shell holds DUMP, apps do not. -->
         <receiver android:name=".CoreProfileReceiver" android:exported="true" android:permission="android.permission.DUMP" />
         <service android:name=".LoginService" android:exported="false" android:foregroundServiceType="specialUse">

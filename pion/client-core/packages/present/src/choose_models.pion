@@ -3,6 +3,7 @@
 // `contextSteps`, `contextWindow`, `effortDefault`, `subsetEfforts`, `quotaFor`, `spentUntil`, `overageCredits`,
 // `quotaLine`, `spentView`, `sourced`, `borrowable`, `lends`).
 
+import "account_rules"
 import "base_codec"
 import "i18n"
 
@@ -39,20 +40,52 @@ fn enabled_profiles_of(overview : base_codec::Json) -> Array[base_codec::Json] {
   out
 }
 
+/// Only these check results remove a profile from the picker and the list of loans.
+pub fn unavailable_check_state(check : base_codec::Json) -> Option[String] {
+  match cj_string(check, "state") {
+    Some("failed") if cj_string(check, "reason") == Some("transient") => None
+    Some(state) if state == "failed" || state == "login" || state == "needs_login" => Some(state)
+    _ => None
+  }
+}
+
+fn profile_available(p : base_codec::Json) -> Bool {
+  !cj_false(p, "enabled") && unavailable_check_state(cj_at(p, "check")).is_none()
+}
+
+/// Keep the bound account visible in existing chats even when a check prevents a new choice.
+fn available_profiles_of(overview : base_codec::Json) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for p in all_profiles_of(overview) {
+    if profile_available(p) {
+      out.push(p)
+    }
+  }
+  out
+}
+
 /// `runs`: whether a profile runs on `runtime`.
 fn profile_runs(p : base_codec::Json, runtime : String) -> Bool {
   ch_has(ch_strings(cj_arr(p, "runtimes")), runtime)
 }
 
+fn model_metadata(v : base_codec::Json) -> Map[String, base_codec::Json] {
+  let out : Map[String, base_codec::Json] = Map::new()
+  for pair in cj_fields(v) {
+    let (id, value) = pair
+    if !out.contains(id) { out.set(id, value) }
+  }
+  out
+}
+
 /// `madeBy`: what the station's catalog says of a model it lists as any of `ids`.
-fn made_by(overview : base_codec::Json, ids : Array[String]) -> base_codec::Json {
-  let said = cj_at(overview, "modelMakers")
+fn made_by(said : Map[String, base_codec::Json], ids : Array[String]) -> base_codec::Json {
   for i in 0..<ids.length() {
-    match cj_get(said, ids[i]) {
+    match said.get(ids[i]) {
       Some(x) => return x
       None => ()
     }
-    match cj_get(said, devin_fusion_lead(ids[i])) {
+    match said.get(devin_fusion_lead(ids[i])) {
       Some(x) => return x
       None => ()
     }
@@ -60,9 +93,37 @@ fn made_by(overview : base_codec::Json, ids : Array[String]) -> base_codec::Json
   base_codec::Json::Null
 }
 
+// Kimi Code also advertises short IDs with no "kimi" prefix. They are
+// meaningful only within that provider. A station's catalog takes priority.
+pub fn kimi_code_profile(p : base_codec::Json) -> Bool {
+  match cj_string(cj_at(p, "access"), "provider") {
+    Some("kimi-code") | Some("kimi-code-global") => true
+    _ => false
+  }
+}
+
+fn kimi_code_model(id : String) -> Bool {
+  match id {
+    "k3" | "k3-256k" | "k3.1-pro" | "k3.1-pro-highspeed" | "k3.2-flash" | "k3.2-flash-highspeed" => true
+    _ => false
+  }
+}
+
+fn offered_maker(id : String, said : base_codec::Json, offered : Array[(String, Array[base_codec::Json])]) -> base_codec::Json {
+  if !kimi_code_model(id) || cj_text(said, "maker").is_some() { return said }
+  let mut found = false
+  for pair in offered {
+    for p in pair.1 {
+      if !kimi_code_profile(p) { return said }
+      found = true
+    }
+  }
+  if found { cj_with(said, "maker", base_codec::json_str("moonshotai")) } else { said }
+}
+
 /// `makerFamily`: its series as still.fail names it first, and its maker.
-fn push_maker_family(out : Array[(String, base_codec::Json)], m : String, said : base_codec::Json, lang : String) -> Unit {
-  let family = match model_family(m, lang) {
+fn push_maker_family(out : Array[(String, base_codec::Json)], m : String, said : base_codec::Json, lang : String, unnamed : Bool = false) -> Unit {
+  let family = match (if unnamed { None } else { model_family(m, lang) }) {
     Some(f) => Some(f)
     None => cj_string(said, "family")
   }
@@ -118,32 +179,52 @@ fn sort_model_order(keys : Array[String], lang : String) -> Array[String] {
 
 let CONTEXT_STEPS : Array[Double] = [500000.0, 400000.0, 300000.0, 200000.0]
 
-/// `contextSteps`: how much less context than its whole window a model can run with on `runtime`, the most first.
-fn context_steps(overview : base_codec::Json, runtime : String, ids : Array[String], profiles : Array[base_codec::Json]) -> Array[Double] {
+/// `RUNTIME_DEFAULT_CONTEXT`: the runtimes whose own default window may be less than a model's whole window (Codex), so
+/// a chat that chose none there runs with that default and the whole window is a step of its own.
+let RUNTIME_DEFAULT_CONTEXT : Array[String] = ["codex"]
+
+/// `stepsUnder`: the steps under `window` on `runtime`, the most first; none where its station does not say it takes a
+/// cap or the window is not known.
+fn steps_under(overview : base_codec::Json, runtime : String, window : Option[Double]) -> Option[Array[Double]] {
   let caps = cj_at(overview, "contextCaps")
   if !ch_has(ch_strings(cj_arr(caps, "runtimes")), runtime) {
-    return []
+    return None
+  }
+  let w = match window {
+    Some(x) => x
+    None => return None
   }
   let least = match cj_num(caps, "least") {
     Some(n) => n
     None => 0.0
   }
-  match context_window(overview, ids) {
-    None => []
-    Some(window) => {
-      // `contextSteps`: where its profiles keep chats that chose none to less, the whole window first, a step of its own.
-      let out : Array[Double] = match profiles_context_default(profiles, Some(window)) {
-        Some(_) => [window]
-        None => []
+  let out : Array[Double] = []
+  for i in 0..<CONTEXT_STEPS.length() {
+    let s = CONTEXT_STEPS[i]
+    if s >= least && s < w {
+      out.push(s)
+    }
+  }
+  Some(out)
+}
+
+/// `contextSteps`: how much less context than its whole window a model can run with on `runtime`, the most first.
+fn context_steps(overview : base_codec::Json, runtime : String, window : Option[Double], profiles : Array[base_codec::Json]) -> Array[Double] {
+  match (steps_under(overview, runtime, window), window) {
+    (Some(steps), Some(w)) => {
+      // `contextSteps`: where its profiles keep chats that chose none to less, or the runtime to its own default, the
+      // whole window first, a step of its own.
+      let whole = profiles_context_default(profiles, Some(w)) is Some(_) || (ch_has(RUNTIME_DEFAULT_CONTEXT, runtime) && steps.length() > 0)
+      if !whole {
+        return steps
       }
-      for i in 0..<CONTEXT_STEPS.length() {
-        let s = CONTEXT_STEPS[i]
-        if s >= least && s < window {
-          out.push(s)
-        }
+      let out : Array[Double] = [w]
+      for i in 0..<steps.length() {
+        out.push(steps[i])
       }
       out
     }
+    _ => []
   }
 }
 
@@ -180,13 +261,23 @@ fn profiles_context_default(profiles : Array[base_codec::Json], window : Option[
   if same { said[0] } else { Some(0.0) }
 }
 
-/// `defaultsOf`: each runtime's `profilesContextDefault` where it says one, as an option's `contextDefaults`.
-fn push_context_defaults(fields : Array[(String, base_codec::Json)], window : Option[Double], by_runtime : Array[(String, Array[base_codec::Json])]) -> Unit {
+/// `defaultsOf`: each runtime's `profilesContextDefault` where it says one, else 0 where the runtime keeps chats to its
+/// own default (`RUNTIME_DEFAULT_CONTEXT`) and the model offers steps, as an option's `contextDefaults`.
+fn push_context_defaults(fields : Array[(String, base_codec::Json)], overview : base_codec::Json, window : Option[Double], by_runtime : Array[(String, Array[base_codec::Json])]) -> Unit {
   let out : Array[(String, base_codec::Json)] = []
   for i in 0..<by_runtime.length() {
+    let r = by_runtime[i].0
     match profiles_context_default(by_runtime[i].1, window) {
-      Some(d) => out.push((by_runtime[i].0, cj_opt_num(Some(d))))
-      None => ()
+      Some(d) => out.push((r, cj_opt_num(Some(d))))
+      None => {
+        let runs_default = ch_has(RUNTIME_DEFAULT_CONTEXT, r) && (match steps_under(overview, r, window) {
+          Some(steps) => steps.length() > 0
+          None => false
+        })
+        if runs_default {
+          out.push((r, cj_opt_num(Some(0.0))))
+        }
+      }
     }
   }
   if out.length() > 0 {
@@ -195,13 +286,12 @@ fn push_context_defaults(fields : Array[(String, base_codec::Json)], window : Op
 }
 
 /// `contextWindow`: a model's whole context window, as its station's catalog says it.
-fn context_window(overview : base_codec::Json, ids : Array[String]) -> Option[Double] {
-  let windows = cj_at(cj_at(overview, "contextCaps"), "windows")
+fn context_window(windows : Map[String, base_codec::Json], ids : Array[String]) -> Option[Double] {
   let mut window : Option[Double] = None
   for i in 0..<ids.length() {
-    let w = match cj_get(windows, ids[i]) {
+    let w = match windows.get(ids[i]) {
       Some(x) => Some(x)
-      None => cj_get(windows, devin_fusion_lead(ids[i]))
+      None => windows.get(devin_fusion_lead(ids[i]))
     }
     match w {
       Some(base_codec::Json::Num(n, _)) => {
@@ -217,6 +307,17 @@ fn context_window(overview : base_codec::Json, ids : Array[String]) -> Option[Do
   window
 }
 
+// Qoder lists the selected level first. Keep the slider in increasing order
+// when all of this model's levels have a known rank.
+fn profile_levels(p : base_codec::Json, runtime : String, m : Option[String], catalog : base_codec::Json, index : Option[EffortIndex] = None) -> Option[Array[String]] {
+  let reported = reasoning_reported(runtime, m, catalog, index=index)
+  if runtime != "acp" || qoder_profile_edition(p).is_none() { return reported }
+  let levels = match reported { Some(xs) => xs; None => return None }
+  let ordered : Array[String] = []
+  for level in REASONING_LEVELS { if levels.contains(level) { ordered.push(level) } }
+  if ordered.length() == levels.length() { Some(ordered) } else { reported }
+}
+
 /// `profileEfforts`: a profile's levels for model `m` on `runtime`.
 fn profile_efforts(p : base_codec::Json, runtime : String, m : Option[String]) -> Array[String] {
   let catalog = cj_at(cj_at(p, "check"), "modelEfforts")
@@ -224,7 +325,7 @@ fn profile_efforts(p : base_codec::Json, runtime : String, m : Option[String]) -
     Some(x) => Some(x)
     None => cj_string(p, "model")
   }
-  reasoning_available(runtime, model, catalog)
+  match profile_levels(p, runtime, model, catalog) { Some(xs) => xs; None => reasoning_fallback(runtime) }
 }
 
 /// `effortDefault`: the model's own reasoning level on `runtime` (its account's where `allow` names it, else the
@@ -244,7 +345,7 @@ pub fn effort_default(overview : base_codec::Json, runtime : String, m : Option[
   } else {
     id
   }
-  let profiles = enabled_profiles_of(overview)
+  let profiles = available_profiles_of(overview)
   for i in 0..<profiles.length() {
     let p = profiles[i]
     if !profile_runs(p, runtime) {
@@ -255,6 +356,9 @@ pub fn effort_default(overview : base_codec::Json, runtime : String, m : Option[
       None => ()
     }
     let levels = cj_at(cj_at(cj_at(p, "check"), "modelEffortDefaults"), runtime)
+    if runtime == "acp" {
+      match cj_string(levels, id) { Some(level) => return Some(level); None => continue }
+    }
     let fs = cj_fields(levels)
     for j in 0..<fs.length() {
       if model_same(fs[j].0, id) || (base != id && model_same(fs[j].0, base)) {
@@ -288,7 +392,7 @@ fn common_efforts(profiles : Array[base_codec::Json], runtime : String, m : Opti
       Some(x) => Some(x)
       None => cj_string(profiles[i], "model")
     }
-    match reasoning_reported(runtime, model, cj_at(cj_at(profiles[i], "check"), "modelEfforts")) {
+    match profile_levels(profiles[i], runtime, model, cj_at(cj_at(profiles[i], "check"), "modelEfforts")) {
       Some(levels) => said.push(levels)
       None => ()
     }
@@ -305,49 +409,7 @@ fn common_efforts(profiles : Array[base_codec::Json], runtime : String, m : Opti
 
 /// `profilesRunning`: the profiles that run model `m` on `runtime`, as lines.
 fn profiles_running(overview : base_codec::Json, runtime : String, m : Option[String], current : Option[String], now : Int64, lang : String) -> Array[base_codec::Json] {
-  let base = match m {
-    Some(id) =>
-    if runtime == "agy" {
-      match split_agy_tier(id) {
-        Some((b, _)) => Some(b)
-        None => Some(id)
-      }
-    } else if runtime == "devin" {
-      Some(devin_fusion_lead(id))
-    } else {
-      Some(id)
-    }
-    None => None
-  }
-  let picked : Array[base_codec::Json] = []
-  let profiles = enabled_profiles_of(overview)
-  for i in 0..<profiles.length() {
-    let p = profiles[i]
-    if !profile_runs(p, runtime) {
-      continue
-    }
-    match m {
-      None => picked.push(p)
-      Some(id) => {
-        let xs = ch_strings(cj_arr(p, "models"))
-        let mut any = false
-        for j in 0..<xs.length() {
-          let b_ok = match base {
-            Some(b) => b != id && model_same(xs[j], b)
-            None => false
-          }
-          if (runtime == "acp" && xs[j] == id) || (runtime != "acp" && (model_same(xs[j], id) || b_ok)) {
-            any = true
-            break
-          }
-        }
-        if any {
-          picked.push(p)
-        }
-      }
-    }
-  }
-  profile_lines(picked, runtime, m, current, now, lang)
+  profile_lines(profiles_running_raw(overview, runtime, m), runtime, m, current, now, lang)
 }
 
 /// `runnableOn`: the profiles a session can run on.
@@ -367,40 +429,9 @@ fn profile_lines(profiles : Array[base_codec::Json], runtime : String, m : Optio
   let out : Array[base_codec::Json] = []
   for i in 0..<profiles.length() {
     let p = profiles[i]
-    let id = match cj_string(p, "id") {
-      Some(s) => s
-      None => ""
-    }
-    let profile_runtime = cj_text(p, "runtime")
-    let model = match m {
-      Some(x) => Some(x)
-      None => cj_string(p, "model")
-    }
-    let quota = quota_for(cj_at(p, "quota"), model)
-    let spent = match spent_until(quota) {
-      Some(at) => spent_view(at, now, lang)
-      None => base_codec::Json::Null
-    }
-    let line : Array[(String, base_codec::Json)] = [
-      ("id", base_codec::json_str(id)),
-      ("name", base_codec::json_str(profile_name_of(p))),
-      ("current", base_codec::json_bool(Some(id) == current)),
-      ("spent", spent),
-      ("efforts", ch_str_arr(profile_efforts(p, runtime, m))),
-      ("kind", cj_opt_str(cj_string(cj_at(p, "access"), "kind"))),
-      ("runtime", cj_opt_str(profile_runtime)),
-      ("quota", quota),
-      ("quotaLine", quota_line(quota, lang)),
-    ]
-    match cj_string(p, "providerMark") {
-      Some(mark) => line.push(("mark", base_codec::json_str(mark)))
-      None => ()
-    }
-    let plan = profile_plan_text(p, lang)
-    if plan.length() > 0 {
-      line.push(("planText", base_codec::json_str(plan)))
-    }
-    out.push(base_codec::json_obj(line))
+    let model = match m { Some(x) => Some(x); None => cj_string(p, "model") }
+    let quota = quota_for(profile_quota(p), model)
+    out.push(profile_line(p, quota, ch_str_arr(profile_efforts(p, runtime, m)), current, now, lang))
   }
   out
 }
@@ -435,47 +466,15 @@ fn models_key_prio(p : base_codec::Json) -> Double {
   }
 }
 
-/// `compareProfiles`: subscriptions first, then keys by priority.
-fn models_compare_profiles(a : base_codec::Json, b : base_codec::Json) -> Int {
-  let sa = models_subscription(a)
-  let sb = models_subscription(b)
-  if sa != sb {
-    return if sa { -1 } else { 1 }
-  }
-  if !sa && !sb {
-    let pa = models_key_prio(a)
-    let pb = models_key_prio(b)
-    if pa != pb {
-      return if pa < pb { -1 } else { 1 }
-    }
-  }
-  0
-}
-
-/// `bestRank`: the best tier and priority among `list`.
-fn models_best_rank(list : Array[base_codec::Json]) -> (Int, Double) {
-  let mut tier = 2
-  let mut prio = CH_FOREVER * 10.0
-  for i in 0..<list.length() {
-    let t = if models_subscription(list[i]) { 0 } else { 1 }
-    let pr = if t == 0 { 0.0 } else { models_key_prio(list[i]) }
-    if t < tier || (t == tier && pr < prio) {
-      tier = t
-      prio = pr
-    }
-  }
-  (tier, prio)
-}
-
 /// What `models` gathers of one model across the profiles.
-struct ModelGather {
+struct ModelGather[T] {
   runtimes : Array[String]
   backs : Array[Option[Double]]
   ids : Array[String]
-  by_runtime : Array[(String, Array[base_codec::Json])]
+  by_runtime : Array[(String, Array[T])]
 }
 
-fn gather_profiles_of(g : ModelGather, r : String) -> Array[base_codec::Json] {
+fn gather_profiles_of[T](g : ModelGather[T], r : String) -> Array[T] {
   for i in 0..<g.by_runtime.length() {
     if g.by_runtime[i].0 == r {
       return g.by_runtime[i].1
@@ -484,7 +483,7 @@ fn gather_profiles_of(g : ModelGather, r : String) -> Array[base_codec::Json] {
   []
 }
 
-/// A profile-level default option for an enabled custom ACP profile whose model catalog is empty.
+/// A choice bound to one ACP profile. The agent selects its default model.
 fn acp_default_option(p : base_codec::Json, now : Int64, lang : String, include_accounts : Bool, current : Option[String] = None) -> base_codec::Json {
   let id = match cj_string(p, "id") {
     Some(x) => x
@@ -510,31 +509,54 @@ fn acp_default_option(p : base_codec::Json, now : Int64, lang : String, include_
 
 /// `models`: the models the station can run, each with the runtimes it runs on, the levels, contexts and accounts
 /// of each, and whether every account of it has used up its allowance.
-pub fn station_models(overview : base_codec::Json, now : Int64, lang : String, include_accounts : Bool = true) -> Array[base_codec::Json] {
+pub fn station_models(overview : base_codec::Json, now : Int64, lang : String, include_accounts : Bool = true, sort : Bool = true) -> Array[base_codec::Json] {
   let keys : Array[String] = []
-  let on : Map[String, ModelGather] = Map::new()
+  let on : Map[String, ModelGather[ModelAccount]] = Map::new()
   let acp_defaults : Array[base_codec::Json] = []
-  let profiles = enabled_profiles_of(overview)
-  for i in 0..<profiles.length() {
-    let p = profiles[i]
+  let keys_of : Map[String, String] = Map::new()
+  let words : Map[String, Array[String]] = Map::new()
+  let profiles : Array[ModelAccount] = []
+  let fallback_efforts : Map[String, base_codec::Json] = Map::new()
+  for p in available_profiles_of(overview) {
     let rts = sorted_set_keep(ch_strings(cj_arr(p, "runtimes")))
     if rts.length() == 0 {
       continue
     }
-    let seen : Array[String] = []
-    let ms = cj_arr(p, "models")
-    let mut has_model = false
-    for j in 0..<ms.length() {
-      let m = match ms[j] {
-        base_codec::Json::Str(s) => s
-        _ => continue
+    let ms = ch_strings(cj_arr(p, "models"))
+    if ch_has(rts, "acp") && (ms.is_empty() || qoder_profile_edition(p).is_some()) {
+      acp_defaults.push(acp_default_option(p, now, lang, include_accounts))
+    }
+    if ms.is_empty() { continue }
+    let def_eff = if include_accounts && rts.length() == 1 {
+      let rt0 = rts[0]
+      let ej = match fallback_efforts.get(rt0) {
+        Some(x) => x
+        None => {
+          let x = ch_str_arr(reasoning_fallback(rt0))
+          fallback_efforts.set(rt0, x)
+          x
+        }
       }
-      has_model = true
-      let k = if rts.length() == 1 && rts[0] == "acp" { "acp\u{0}" + m } else { model_key(m) }
+      Some(ej)
+    } else {
+      None
+    }
+    profiles.push(model_account(p, rts, ms, lang, keys_of, default_efforts=def_eff))
+  }
+  // Every bucket is a subsequence of this stable order. Empty ACP options keep their input order above.
+  let seen_at : Map[String, Int] = Map::new()
+  let sorted_profiles = ps_stable_sort(profiles, model_account_order)
+  for pi in 0..<sorted_profiles.length() {
+    let account = sorted_profiles[pi]
+    let rts = account.rts
+    let ms = account.models
+    for j in 0..<ms.length() {
+      let m = ms[j]
+      let k = if rts.length() == 1 && rts[0] == "acp" { "acp\u{0}" + m } else { catalog_key(keys_of, m) }
       let entry = match on.get(k) {
         Some(e) => e
         None => {
-          let e = ModelGather::{ runtimes: [], backs: [], ids: [], by_runtime: [] }
+          let e : ModelGather[ModelAccount] = ModelGather::{ runtimes: [], backs: [], ids: [], by_runtime: [] }
           on.set(k, e)
           keys.push(k)
           e
@@ -548,29 +570,46 @@ pub fn station_models(overview : base_codec::Json, now : Int64, lang : String, i
       if !ch_has(entry.ids, m) {
         entry.ids.push(m)
       }
-      if !ch_has(seen, k) {
-        seen.push(k)
-        entry.backs.push(spent_until(quota_for(cj_at(p, "quota"), Some(m))))
+      if seen_at.get(k) != Some(pi) {
+        seen_at.set(k, pi)
+        entry.backs.push(account.allowance(m, keys_of, words, now, lang, false).0)
         for r in 0..<rts.length() {
           let mut found = false
           for q in 0..<entry.by_runtime.length() {
             if entry.by_runtime[q].0 == rts[r] {
-              entry.by_runtime[q].1.push(p)
+              entry.by_runtime[q].1.push(account)
               found = true
               break
             }
           }
           if !found {
-            entry.by_runtime.push((rts[r], [p]))
+            entry.by_runtime.push((rts[r], [account]))
           }
         }
       }
     }
-    if !has_model && ch_has(rts, "acp") {
-      acp_defaults.push(acp_default_option(p, now, lang, include_accounts))
+  }
+  let uninstalled = uninstalled_runtimes(overview)
+  let makers = model_metadata(cj_at(overview, "modelMakers"))
+  let windows = model_metadata(cj_at(cj_at(overview, "contextCaps"), "windows"))
+  // Lending sorts the union by model key. Keep the stable inner order
+  // for ACP buckets, noncanonical keys and fusion's lead~side ties.
+  let mut ordered_here = sort
+  if !sort {
+    for k in keys {
+      if model_key(k) != k || k.starts_with("acp\u{0}") || split_devin_fusion(mn_split(k, 91)[0]).is_some() {
+        ordered_here = true
+        break
+      }
     }
   }
-  let ordered = sort_model_order(sorted_set(keys), lang)
+  let ordered = if ordered_here {
+    let sk = keys.copy()
+    sk.sort()
+    sort_model_order(sk, lang)
+  } else {
+    keys
+  }
   let out : Array[base_codec::Json] = []
   for i in 0..<ordered.length() {
     let key = ordered[i]
@@ -578,30 +617,32 @@ pub fn station_models(overview : base_codec::Json, now : Int64, lang : String, i
       Some(e) => e
       None => continue
     }
-    let (m, spelled) = spellings(key, g.ids)
-    // (the runtimes by their best profile's rank, then as they are offered)
-    let rts0 = sorted_set(g.runtimes)
-    let rts : Array[String] = []
-    for a in 0..<rts0.length() {
-      let r = rts0[a]
-      let (tr, pr) = models_best_rank(gather_profiles_of(g, r))
-      let mut pos = rts.length()
-      while pos > 0 {
-        let (tp, pp) = models_best_rank(gather_profiles_of(g, rts[pos - 1]))
-        let c = if tp != tr { tp - tr } else if pp != pr { if pp < pr { -1 } else { 1 } } else { runtime_rank(rts[pos - 1]) - runtime_rank(r) }
-        if c > 0 {
-          pos -= 1
-        } else {
-          break
+    let (m, spelled) = if g.ids.length() == 1 { (g.ids[0], g.ids) } else { spellings(key, g.ids) }
+    let window = context_window(windows, spelled)
+    // (the runtimes by their best profile's rank, then as they are offered; one not installed here after every one that
+    // is, so a chat naming none starts on one that can run)
+    let rts : Array[String] = if g.runtimes.length() <= 1 { g.runtimes } else {
+      let rts0 = sorted_set(g.runtimes)
+      let sorted_rts : Array[String] = []
+      let ranks : Map[String, ModelAccount] = Map::new()
+      for a in 0..<rts0.length() {
+        let r = rts0[a]
+        let best = gather_profiles_of(g, r)[0]
+        ranks.set(r, best)
+        let mut pos = sorted_rts.length()
+        while pos > 0 {
+          let prev = sorted_rts[pos - 1]
+          let order = model_account_order(ranks.get(prev).unwrap_or(best), best)
+          let gone = uninstalled.has(prev)
+          let after = if gone != uninstalled.has(r) { gone } else { (if order != 0 { order } else { runtime_rank(prev) - runtime_rank(r) }) > 0 }
+          if after { pos -= 1 } else { break }
         }
+        sorted_rts.push(r)
+        let mut q = sorted_rts.length() - 1
+        while q > pos { sorted_rts[q] = sorted_rts[q - 1]; q -= 1 }
+        sorted_rts[pos] = r
       }
-      rts.push(r)
-      let mut q = rts.length() - 1
-      while q > pos {
-        rts[q] = rts[q - 1]
-        q -= 1
-      }
-      rts[pos] = r
+      sorted_rts
     }
     let mut all_back = true
     let mut spent_min = CH_FOREVER * 10.0
@@ -617,35 +658,75 @@ pub fn station_models(overview : base_codec::Json, now : Int64, lang : String, i
     let by_runtime : Array[(String, Array[base_codec::Json])] = []
     for a in 0..<rts.length() {
       let r = rts[a]
-      let offered = stable_sorted_profiles(gather_profiles_of(g, r))
+      let offered : Array[base_codec::Json] = []
+      let lines : Array[base_codec::Json] = []
+      let reported : Array[Array[String]] = []
+      for account in gather_profiles_of(g, r) {
+        offered.push(account.profile)
+        let rep = profile_levels(account.profile, r, Some(m), account.catalog, index=Some(account.efforts))
+        match rep {
+          Some(xs) => reported.push(xs)
+          None => ()
+        }
+        if include_accounts {
+          let line = account.allowance(m, keys_of, words, now, lang, true).1
+          match rep {
+            Some(xs) => lines.push(cj_with(line, "efforts", ch_str_arr(xs)))
+            None =>
+            if account.default_efforts.is_some() {
+              lines.push(line)
+            } else {
+              let ej = match fallback_efforts.get(r) {
+                Some(x) => x
+                None => {
+                  let x = ch_str_arr(reasoning_fallback(r))
+                  fallback_efforts.set(r, x)
+                  x
+                }
+              }
+              lines.push(cj_with(line, "efforts", ej))
+            }
+          }
+        }
+      }
       by_runtime.push((r, offered))
-      efforts.push((r, ch_str_arr(common_efforts(offered, r, Some(m)))))
-      let steps = context_steps(overview, r, spelled, offered)
+      efforts.push((r, ch_str_arr(reasoning_common(reported, r))))
+      let steps = context_steps(overview, r, window, offered)
       let cs : Array[base_codec::Json] = []
       for s in 0..<steps.length() {
         cs.push(cj_opt_num(Some(steps[s])))
       }
       contexts.push((r, base_codec::json_arr(cs)))
-      accounts.push((r, base_codec::json_arr(if include_accounts { profile_lines(offered, r, Some(m), None, now, lang) } else { [] })))
+      accounts.push((r, base_codec::json_arr(lines)))
     }
     let is_acp_only = rts.length() == 1 && rts[0] == "acp"
-    let fields : Array[(String, base_codec::Json)] = [("model", base_codec::json_str(m)), ("name", base_codec::json_str(if is_acp_only { m } else { model_name(m, lang) }))]
-    if !is_acp_only {
-      match short_if_shorter(m, lang) {
-        Some(s) => fields.push(("shortName", base_codec::json_str(s)))
-        None => ()
+    // On a canonical id without a context suffix the name lookup also
+    // tells us whether series_of can find a family.
+    let (name, unnamed) = if is_acp_only {
+      (acp_model_name(m, by_runtime[0].1), false)
+    } else if key == m && !m.contains("[") {
+      match base_codec::named_model_with(m, SIDE_EFFORTS, fn(e : String) -> Option[String] { side_effort_name(e, lang) }) {
+        Some(n) => (n, false)
+        None => (m.trim(), true)
       }
+    } else {
+      (model_name(m, lang), false)
+    }
+    let fields : Array[(String, base_codec::Json)] = [("model", base_codec::json_str(m)), ("name", base_codec::json_str(name))]
+    if !is_acp_only {
+      let short = model_short_name(m, lang, known_name=Some(name))
+      if short != name { fields.push(("shortName", base_codec::json_str(short))) }
     }
     fields.push(("ids", ch_str_arr(spelled)))
     fields.push(("runtimes", ch_str_arr(rts)))
-    push_maker_family(fields, m, made_by(overview, spelled), lang)
+    push_maker_family(fields, m, offered_maker(m, made_by(makers, spelled), by_runtime), lang, unnamed=unnamed)
     fields.push(("efforts", base_codec::json_obj(efforts)))
     fields.push(("contexts", base_codec::json_obj(contexts)))
-    match context_window(overview, spelled) {
+    match window {
       Some(w) => fields.push(("contextWindow", cj_opt_num(Some(w))))
       None => ()
     }
-    push_context_defaults(fields, context_window(overview, spelled), by_runtime)
+    push_context_defaults(fields, overview, window, by_runtime)
     fields.push(("accounts", base_codec::json_obj(accounts)))
     fields.push(("spent", if all_back && g.backs.length() > 0 { spent_view(spent_min, now, lang) } else if all_back { spent_view(CH_FOREVER, now, lang) } else { base_codec::Json::Null }))
     out.push(base_codec::json_obj(fields))
@@ -667,25 +748,6 @@ pub fn sorted_set_keep(xs : Array[String]) -> Array[String] {
   out
 }
 
-/// Profiles sorted by `compareProfiles` (a stable sort).
-fn stable_sorted_profiles(xs : Array[base_codec::Json]) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
-  for i in 0..<xs.length() {
-    let mut pos = out.length()
-    while pos > 0 && models_compare_profiles(out[pos - 1], xs[i]) > 0 {
-      pos -= 1
-    }
-    out.push(xs[i])
-    let mut q = out.length() - 1
-    while q > pos {
-      out[q] = out[q - 1]
-      q -= 1
-    }
-    out[pos] = xs[i]
-  }
-  out
-}
-
 /// `choices`: the models a session can move to, as a model control offers them (its runtime alone).
 pub fn session_choices(overview : base_codec::Json, session : base_codec::Json, now : Int64, lang : String) -> Array[base_codec::Json] {
   let runtime = match cj_string(session, "runtime") {
@@ -697,17 +759,16 @@ pub fn session_choices(overview : base_codec::Json, session : base_codec::Json, 
   let ids_of : Map[String, Array[String]] = Map::new()
   let profiles_of : Map[String, Array[base_codec::Json]] = Map::new()
   let acp_defaults : Array[base_codec::Json] = []
-  let profiles = enabled_profiles_of(overview)
+  let profiles = available_profiles_of(overview)
   for i in 0..<profiles.length() {
     let p = profiles[i]
     if !profile_runs(p, runtime) {
       continue
     }
-    let seen : Array[String] = []
+    let seen : Map[String, Bool] = Map::new()
     let ms = ch_strings(cj_arr(p, "models"))
-    if ms.length() == 0 && runtime == "acp" {
+    if runtime == "acp" && (ms.is_empty() || qoder_profile_edition(p).is_some()) {
       acp_defaults.push(acp_default_option(p, now, lang, true, current=current))
-      continue
     }
     for j in 0..<ms.length() {
       let k = if runtime == "acp" { ms[j] } else { model_key(ms[j]) }
@@ -724,8 +785,8 @@ pub fn session_choices(overview : base_codec::Json, session : base_codec::Json, 
       if !ch_has(ids, ms[j]) {
         ids.push(ms[j])
       }
-      if !ch_has(seen, k) {
-        seen.push(k)
+      if !seen.contains(k) {
+        seen.set(k, true)
         match profiles_of.get(k) {
           Some(ps) => ps.push(p)
           None => ()
@@ -733,38 +794,40 @@ pub fn session_choices(overview : base_codec::Json, session : base_codec::Json, 
       }
     }
   }
+  let makers = model_metadata(cj_at(overview, "modelMakers"))
+  let windows = model_metadata(cj_at(cj_at(overview, "contextCaps"), "windows"))
   let ordered = sort_model_order(sorted_set(keys), lang)
   let out : Array[base_codec::Json] = []
   for i in 0..<ordered.length() {
     let key = ordered[i]
     let (m, ids) = spellings(key, match ids_of.get(key) { Some(x) => x; None => [] })
+    let window = context_window(windows, ids)
     let offered = match profiles_of.get(key) {
       Some(x) => x
       None => []
     }
     let is_acp_only = runtime == "acp"
-    let fields : Array[(String, base_codec::Json)] = [("model", base_codec::json_str(m)), ("name", base_codec::json_str(if is_acp_only { m } else { model_name(m, lang) }))]
+    let name = if is_acp_only { acp_model_name(m, offered) } else { model_name(m, lang) }
+    let fields : Array[(String, base_codec::Json)] = [("model", base_codec::json_str(m)), ("name", base_codec::json_str(name))]
     if !is_acp_only {
-      match short_if_shorter(m, lang) {
-        Some(s) => fields.push(("shortName", base_codec::json_str(s)))
-        None => ()
-      }
+      let short = model_short_name(m, lang, known_name=Some(name))
+      if short != name { fields.push(("shortName", base_codec::json_str(short))) }
     }
     fields.push(("ids", ch_str_arr(ids)))
-    push_maker_family(fields, m, made_by(overview, ids), lang)
+    push_maker_family(fields, m, offered_maker(m, made_by(makers, ids), [(runtime, offered)]), lang)
     fields.push(("runtimes", ch_str_arr([runtime])))
     fields.push(("efforts", base_codec::json_obj([(runtime, ch_str_arr(common_efforts(offered, runtime, Some(m))))])))
-    let steps = context_steps(overview, runtime, ids, offered)
+    let steps = context_steps(overview, runtime, window, offered)
     let cs : Array[base_codec::Json] = []
     for s in 0..<steps.length() {
       cs.push(cj_opt_num(Some(steps[s])))
     }
     fields.push(("contexts", base_codec::json_obj([(runtime, base_codec::json_arr(cs))])))
-    match context_window(overview, ids) {
+    match window {
       Some(w) => fields.push(("contextWindow", cj_opt_num(Some(w))))
       None => ()
     }
-    push_context_defaults(fields, context_window(overview, ids), [(runtime, offered)])
+    push_context_defaults(fields, overview, window, [(runtime, offered)])
     fields.push(("accounts", base_codec::json_obj([(runtime, base_codec::json_arr(profile_lines(offered, runtime, Some(m), current, now, lang)))])))
     out.push(base_codec::json_obj(fields))
   }
@@ -874,43 +937,16 @@ pub fn quota_for(quota : base_codec::Json, m : Option[String]) -> base_codec::Js
 
 /// `overageCredits`: whether a subscription's allowance reports usable credits past its windows.
 pub fn overage_credits(quota : base_codec::Json) -> Bool {
-  if cj_string(quota, "state") != Some("ok") {
-    return false
-  }
-  let c = cj_at(quota, "credits")
-  if !cj_is_obj(c) || !cj_true(c, "hasCredits") {
-    return false
-  }
-  if cj_true(c, "unlimited") || cj_true(c, "overage") {
-    return true
-  }
-  let bal = match cj_string(c, "balance") {
-    Some(b) => b
-    None => return false
-  }
-  if bal.contains("/") {
-    return false
-  }
-  let mut cleaned = bal.trim()
-  if cleaned.starts_with("$") {
-    cleaned = cleaned.slice(1, cleaned.length())
-  }
-  if cleaned.length() == 0 {
-    return false
-  }
-  match base_codec::json_parse(cleaned) {
-    base_codec::JsonParseResult::Ok(base_codec::Json::Num(n, _)) => n > 0.0 && n < CH_FOREVER
-    _ => false
-  }
+  account_rules::overage_credits_json(quota)
 }
 
 /// `spentUntil`: when an allowance with a window used up can be run on again; `None` when nothing is used up or
-/// credits cover it (`CH_FOREVER` where no one knows when).
-fn spent_until(quota : base_codec::Json) -> Option[Double] {
+/// credits cover it (`CH_FOREVER` where no one knows when). A window whose time to refill has come (`now`) holds nothing.
+fn spent_until(quota : base_codec::Json, now : Int64) -> Option[Double] {
   if cj_string(quota, "state") != Some("ok") || overage_credits(quota) {
     return None
   }
-  let wins = cj_arr(quota, "windows")
+  let wins = cj_arr(quota_known(quota, now), "windows")
   let mut any = false
   let mut max = 0.0
   for i in 0..<wins.length() {
@@ -994,30 +1030,6 @@ fn quota_line(quota : base_codec::Json, lang : String) -> base_codec::Json {
 
 // ── the workspace's models on a station (借用) ──
 
-/// `stationsOf`: the rows a model's choice reads.
-fn choose_stations_of(stations : Array[base_codec::Json]) -> Array[ChooseStation] {
-  let out : Array[ChooseStation] = []
-  for i in 0..<stations.length() {
-    let s = stations[i]
-    match (cj_string(s, "station"), cj_string(s, "id")) {
-      (Some(st), Some(id)) =>
-      out.push(ChooseStation::{
-        station: st,
-        id,
-        name: match cj_string(s, "name") { Some(n) => n; None => if id.length() > 8 { id.slice(0, 8) } else { id } },
-        online: cj_true(s, "online"),
-        joined: cj_true(s, "joined"),
-        unprotected: cj_true(s, "unprotected"),
-        overview: cj_at(s, "overview"),
-        emoji: cj_string(s, "emoji"),
-        icon: cj_string(s, "icon"),
-      })
-      _ => ()
-    }
-  }
-  out
-}
-
 /// `markOf`: a station as an option names it.
 fn station_mark_of(s : Option[ChooseStation], name : String) -> base_codec::Json {
   match s {
@@ -1039,66 +1051,70 @@ fn station_mark_of(s : Option[ChooseStation], name : String) -> base_codec::Json
 
 /// `sourced`: each option said where its accounts are: `here`, else `borrowed` from the station that shares them.
 pub fn sourced_options(options : Array[base_codec::Json], overview : base_codec::Json, stations : Array[ChooseStation], lang : String) -> Array[base_codec::Json] {
-  let profiles = enabled_profiles_of(overview)
-  // (`byId`: the last profile of that id wins, as a Map built of them does)
-  let by_id : Map[String, base_codec::Json] = Map::new()
-  for q in 0..<profiles.length() {
-    let pid = match cj_string(profiles[q], "id") {
-      Some(s) => s
-      None => ""
-    }
-    by_id.set(pid, profiles[q])
-  }
-  let by_station : Map[String, ChooseStation] = Map::new()
-  for s in 0..<stations.length() {
-    by_station.set(stations[s].id, stations[s])
+  sourced_options_tracked(options, overview, stations, lang).0
+}
+
+/// Same as `sourced_options`, also reporting whether any borrowed option read `stations`.
+pub fn sourced_options_tracked(options : Array[base_codec::Json], overview : base_codec::Json, stations : Array[ChooseStation], lang : String) -> (Array[base_codec::Json], Bool) {
+  let all = all_profiles_of(overview)
+  let mut any_lent = false
+  for q in 0..<all.length() {
+    if !cj_false(all[q], "enabled") && cj_string(cj_at(all[q], "share"), "role") == Some("user") { any_lent = true; break }
   }
   let out : Array[base_codec::Json] = []
+  let here_val = base_codec::json_str("here")
+  if !any_lent {
+    for i in 0..<options.length() { out.push(cj_with(options[i], "availability", here_val)) }
+    return (out, false)
+  }
+  // (`byId`: the last enabled profile of that id wins, as a Map built of them does)
+  let by_id : Map[String, base_codec::Json] = Map::new()
+  for q in 0..<all.length() {
+    if !cj_false(all[q], "enabled") { by_id.set(cj_string(all[q], "id").unwrap_or(""), all[q]) }
+  }
+  let mut by_station : Option[Map[String, ChooseStation]] = None
+  let mut used_stations = false
+  let borrowed_val = base_codec::json_str("borrowed")
   for i in 0..<options.length() {
     let o = options[i]
-    let hosts : Array[Option[String]] = []
+    let mut local = false
+    let mut lent : Option[base_codec::Json] = None
     let accts = cj_fields(cj_at(o, "accounts"))
     for a in 0..<accts.length() {
       let list = cj_arr_of(accts[a].1)
       for b in 0..<list.length() {
-        let id = match cj_string(list[b], "id") {
-          Some(s) => s
-          None => ""
-        }
-        let p = match by_id.get(id) {
-          Some(found) => found
-          None => base_codec::Json::Null
-        }
-        let share = cj_at(p, "share")
-        hosts.push(if cj_string(share, "role") == Some("user") { Some(match cj_string(share, "host") { Some(h) => h; None => "" }) } else { None })
+        let share = cj_at(by_id.get(cj_string(list[b], "id").unwrap_or("")).unwrap_or(base_codec::Json::Null), "share")
+        if cj_string(share, "role") != Some("user") { local = true; break }
+        if lent.is_none() { lent = Some(share) }
+      }
+      if local { break }
+    }
+    if local || lent.is_none() { out.push(cj_with(o, "availability", here_val)); continue }
+    let map = match by_station {
+      Some(m) => m
+      None => {
+        let m : Map[String, ChooseStation] = Map::new()
+        for s in 0..<stations.length() { m.set(stations[s].id, stations[s]) }
+        by_station = Some(m)
+        m
       }
     }
-    let mut here = hosts.length() == 0
-    for h in 0..<hosts.length() {
-      if hosts[h].is_none() {
-        here = true
-      }
+    used_stations = true
+    let mark = lender_mark(lent.unwrap_or(base_codec::Json::Null), map, lang)
+    let name = cj_string(mark, "name").unwrap_or("")
+    let fs = cj_fields(o).copy()
+    let patch : Array[(String, base_codec::Json)] = [
+      ("availability", borrowed_val), ("from", base_codec::json_str(name)), ("fromStation", mark),
+      ("fromText", base_codec::json_str(i18n::tr(lang, "core-views.models.borrowed_from", args=[("station", name)]))),
+    ]
+    for p in patch {
+      let mut put = false
+      for fi in 0..<fs.length() { if fs[fi].0 == p.0 { fs[fi] = p; put = true } }
+      if !put { fs.push(p) }
     }
-    if here {
-      out.push(cj_with(o, "availability", base_codec::json_str("here")))
-      continue
-    }
-    let host = match hosts[0] {
-      Some(h) => h
-      None => ""
-    }
-    let by = by_station.get(host)
-    let mark = station_mark_of(by, if host.length() > 8 { host.slice(0, 8) } else { host })
-    let name = match cj_string(mark, "name") {
-      Some(n) => n
-      None => ""
-    }
-    let o2 = cj_with(o, "availability", base_codec::json_str("borrowed"))
-    let o3 = cj_with(o2, "from", base_codec::json_str(name))
-    let o4 = cj_with(o3, "fromStation", mark)
-    out.push(cj_with(o4, "fromText", base_codec::json_str(i18n::tr(lang, "core-views.models.borrowed_from", args=[("station", name)]))))
+    out.push(base_codec::json_obj(fs))
   }
-  out
+  (out, used_stations)
 }
 
 /// `copiesHere`: the shares a station has copies of.
@@ -1112,6 +1128,15 @@ fn copies_here(overview : base_codec::Json) -> Array[String] {
     }
   }
   out
+}
+
+// The recipient contributes only its set of share ids, never its quotas.
+pub fn same_copies_here(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  let xs = sorted_set(copies_here(a))
+  let ys = sorted_set(copies_here(b))
+  if xs.length() != ys.length() { return false }
+  for i in 0..<xs.length() { if xs[i] != ys[i] { return false } }
+  true
 }
 
 fn copies_here_map(overview : base_codec::Json) -> Map[String, Bool] {
@@ -1190,7 +1215,7 @@ pub fn has_borrowable_options_lazy(
     if !cj_true(ov, "sharing") {
       continue
     }
-    let profiles = enabled_profiles_of(ov)
+    let profiles = available_profiles_of(ov)
     for j in 0..<profiles.length() {
       let p = profiles[j]
       if !profile_lent_map(p, own_here) {
@@ -1224,27 +1249,9 @@ pub fn has_borrowable_options_lazy(
   false
 }
 
-/// `hasBorrowable`: whether `borrowable_options` would return at least one model without building any lent options.
-pub fn has_borrowable_options(stations : Array[ChooseStation], here : String, have : Array[base_codec::Json], runtime : Option[String]) -> Bool {
-  let by_st : Map[String, base_codec::Json] = Map::new()
-  let mut self_ov = base_codec::Json::Null
-  let mut has_self = false
-  for i in 0..<stations.length() {
-    let s = stations[i]
-    if !by_st.contains(s.station) {
-      by_st.set(s.station, s.overview)
-    }
-    if s.station == here && !has_self {
-      self_ov = s.overview
-      has_self = true
-    }
-  }
-  has_borrowable_options_lazy(stations, here, self_ov, have, runtime, fn(st : String) -> base_codec::Json {
-    match by_st.get(st) {
-      Some(ov) => ov
-      None => base_codec::Json::Null
-    }
-  })
+pub struct BorrowOrder {
+  mut keys : Array[String]
+  mut indices : Array[Int]
 }
 
 /// `borrowable`: the models the workspace's other stations up now offer that `here` does not, each with the profile
@@ -1257,6 +1264,7 @@ pub fn borrowable_options(
   now : Int64,
   lang : String,
   make_lent : Option[(String, base_codec::Json, base_codec::Json, Array[String]) -> Array[base_codec::Json]] = None,
+  order : Option[BorrowOrder] = None,
   overview_of : Option[(String) -> base_codec::Json] = None,
 ) -> Array[base_codec::Json] {
   let mut self_st : Option[ChooseStation] = None
@@ -1269,6 +1277,7 @@ pub fn borrowable_options(
     Some(s) => if s.joined { return [] } else { s }
     None => return []
   }
+  let ordered_keys : Array[String] = []
   let taken : Map[String, Bool] = Map::new()
   for i in 0..<have.length() {
     taken.set(model_key(match cj_string(have[i], "model") { Some(m) => m; None => "" }), true)
@@ -1291,7 +1300,10 @@ pub fn borrowable_options(
     if !cj_true(ov, "sharing") {
       continue
     }
-    let profiles = enabled_profiles_of(ov)
+    let mark = station_mark_of(Some(s), s.name)
+    let from_text = base_codec::json_str(i18n::tr(lang, "core-views.models.on_station", args=[("station", s.name)]))
+    let from_name = base_codec::json_str(s.name)
+    let profiles = available_profiles_of(ov)
     for j in 0..<profiles.length() {
       let p = profiles[j]
       if !profile_lent_map(p, own_here) {
@@ -1325,11 +1337,27 @@ pub fn borrowable_options(
       }
       let lone = match make_lent {
         Some(f) => f(s.station, ov, p, fresh)
-        None => station_models(cj_with(ov, "profiles", base_codec::json_arr([cj_with(p, "models", ch_str_arr(fresh))])), now, lang, include_accounts=false)
+        None => station_models(cj_with(ov, "profiles", base_codec::json_arr([cj_with(p, "models", ch_str_arr(fresh))])), now, lang, include_accounts=false, sort=false)
       }
+      let shared = cj_string(share, "id").is_some() && cj_string(share, "role") == Some("host")
+      let allow_said = cj_null(share, "allow")
+      let allow = cj_at(share, "allow")
+      let borrow : Array[(String, base_codec::Json)] = [
+        ("station", base_codec::json_str(s.station)),
+        ("stationName", base_codec::json_str(s.name)),
+        ("profile", base_codec::json_str(match cj_string(p, "id") { Some(x) => x; None => "" })),
+        ("profileName", base_codec::json_str(match cj_string(p, "name") { Some(x) => x; None => "" })),
+      ]
+      if plan.length() > 0 {
+        borrow.push(("planText", base_codec::json_str(plan)))
+      }
+      borrow.push(("subscription", base_codec::json_bool(cj_string(cj_at(p, "access"), "kind") == Some("subscription"))))
+      borrow.push(("pending", base_codec::json_bool(shared && allow_said)))
+      borrow.push(("allow", ch_str_arr(if shared { ch_strings(cj_arr_of(allow)) } else { [] })))
+      let borrowing = base_codec::json_obj(borrow)
       for k in 0..<lone.length() {
         let o = lone[k]
-        let o_rts = ch_strings(cj_arr(o, "runtimes"))
+        let o_rts = if runtime.is_some() { ch_strings(cj_arr(o, "runtimes")) } else { [] }
         match runtime {
           Some(r) => if !ch_has(o_rts, r) { continue }
           None => ()
@@ -1339,7 +1367,7 @@ pub fn borrowable_options(
           continue
         }
         taken.set(key, true)
-        let shared = cj_string(share, "id").is_some() && cj_string(share, "role") == Some("host")
+        ordered_keys.push(key)
         let rts = match runtime {
           Some(r) => [r]
           None => o_rts
@@ -1348,37 +1376,41 @@ pub fn borrowable_options(
         for r in 0..<rts.length() {
           accounts.push((rts[r], base_codec::json_arr([])))
         }
-        let allow_said = cj_null(share, "allow")
-        let allow = cj_at(share, "allow")
-        let borrow : Array[(String, base_codec::Json)] = [
-          ("station", base_codec::json_str(s.station)),
-          ("stationName", base_codec::json_str(s.name)),
-          ("profile", base_codec::json_str(match cj_string(p, "id") { Some(x) => x; None => "" })),
-          ("profileName", base_codec::json_str(match cj_string(p, "name") { Some(x) => x; None => "" })),
-        ]
-        if plan.length() > 0 {
-          borrow.push(("planText", base_codec::json_str(plan)))
+        // station_models supplies runtimes and accounts in place. Keep
+        // those positions, then append the five lending fields in wire order.
+        let fields : Array[(String, base_codec::Json)] = []
+        for pair in cj_fields(o) {
+          // Unrestricted lent models already have empty accounts on every runtime.
+          if runtime.is_none() { fields.push(pair); continue }
+          match pair.0 {
+            "runtimes" => fields.push(("runtimes", ch_str_arr(rts)))
+            "accounts" => fields.push(("accounts", base_codec::json_obj(accounts)))
+            _ => fields.push(pair)
+          }
         }
-        borrow.push(("subscription", base_codec::json_bool(cj_string(cj_at(p, "access"), "kind") == Some("subscription"))))
-        borrow.push(("pending", base_codec::json_bool(shared && allow_said)))
-        borrow.push(("allow", ch_str_arr(if shared { ch_strings(cj_arr_of(allow)) } else { [] })))
-        let o2 = cj_with(o, "runtimes", ch_str_arr(rts))
-        let o3 = cj_with(o2, "accounts", base_codec::json_obj(accounts))
-        let o4 = cj_with(o3, "availability", base_codec::json_str("borrowable"))
-        let o5 = cj_with(o4, "from", base_codec::json_str(s.name))
-        let o6 = cj_with(o5, "fromStation", station_mark_of(Some(s), s.name))
-        let o7 = cj_with(o6, "fromText", base_codec::json_str(i18n::tr(lang, "core-views.models.on_station", args=[("station", s.name)])))
-        out.push(cj_with(o7, "borrow", base_codec::json_obj(borrow)))
+        fields.push(("availability", base_codec::json_str("borrowable")))
+        fields.push(("from", from_name))
+        fields.push(("fromStation", mark))
+        fields.push(("fromText", from_text))
+        fields.push(("borrow", borrowing))
+        out.push(base_codec::json_obj(fields))
       }
     }
   }
-  // (by `compareOrder` of their keys, stable O(N log N) over precomputed OrderKeys)
-  let order_keys : Array[OrderKey] = []
-  for i in 0..<out.length() {
-    let ki = model_key(match cj_string(out[i], "model") { Some(m) => m; None => "" })
-    order_keys.push(order_key_of(ki, lang))
+  let prior = match order { Some(o) => o; None => BorrowOrder::{ keys: [], indices: [] } }
+  let mut same = prior.keys.length() == ordered_keys.length()
+  if same {
+    for i in 0..<ordered_keys.length() {
+      if prior.keys[i] != ordered_keys[i] { same = false; break }
+    }
   }
-  let idx = sort_order_key_indices(order_keys)
+  if !same {
+    let order_keys : Array[OrderKey] = []
+    for k in ordered_keys { order_keys.push(order_key_of(k, lang)) }
+    prior.keys = ordered_keys
+    prior.indices = sort_order_key_indices(order_keys)
+  }
+  let idx = prior.indices
   let sorted : Array[base_codec::Json] = []
   for i in 0..<idx.length() {
     sorted.push(out[idx[i]])
@@ -1420,7 +1452,7 @@ pub fn station_lends(stations : Array[base_codec::Json], here : String, overview
     if !cj_true(o, "sharing") {
       continue
     }
-    let profiles = enabled_profiles_of(o)
+    let profiles = available_profiles_of(o)
     for j in 0..<profiles.length() {
       if profile_lent(profiles[j], own_here) && ch_strings(cj_arr(profiles[j], "models")).length() > 0 {
         return true

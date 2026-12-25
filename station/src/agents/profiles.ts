@@ -3,6 +3,8 @@
 // needs there plus the profile's own variables, which win). A profile here is config.json's, its home made absolute.
 import { join } from "node:path";
 import { KIMI_TOKEN_FILE } from "../accounts/kimi.ts";
+import { POOL_CGROUP_ENV_KEY, getPoolEgressProxyEnv, stripPoolProxyEnv } from "../ops/agent-env.ts";
+import { platform } from "../platform/index.ts";
 import { acpLocal } from "./generic-acp-profile.ts";
 import { runtimeKind, type Profile, type RuntimeKind } from "./runtime.ts";
 import { cleanEndpoint, endpoints, find, runtimesOf, type Endpoints, type Source } from "./providers.ts";
@@ -23,20 +25,27 @@ const access = (p: Profile): ProfileAccess => (p.access && typeof p.access === "
 export const accessKind = (p: Profile): AccessKind => access(p).kind ?? "env";
 /// The service id of a service profile (`access.kind === "service"`).
 export const profileService = (p: Profile): string | undefined => (accessKind(p) === "service" ? str(access(p).service) : undefined);
-/// The provider of Kimi Code's membership (providers.ts).
+/// The providers of Kimi Code's membership (providers.ts): China (`kimi-code`, api.kimi.com) and Global (`kimi-code-global`, api.kimi.ai).
 export const KIMI_CODE = "kimi-code";
+export const KIMI_CODE_GLOBAL = "kimi-code-global";
+export const isKimiCode = (provider: unknown): boolean => provider === KIMI_CODE || provider === KIMI_CODE_GLOBAL;
 /// Whether a profile's account is billed for what it uses, not paid for already: an Anthropic key, a provider's key
 /// (but Kimi Code's membership), or a runtime's own variables (a gateway of one's own). The pool runs on these only when
 /// no account paid for already can (sessions/pool.ts).
 export const billedPerUse = (p: Profile): boolean => {
   const kind = accessKind(p);
-  return kind === "anthropic-api" || kind === "env" || (kind === "api-provider" && access(p).provider !== KIMI_CODE);
+  return kind === "anthropic-api" || kind === "env" || (kind === "api-provider" && !isKimiCode(access(p).provider));
 };
 /// A Kimi Code profile signed in to the person's Kimi account (accounts/kimi.ts): its token, renewed every few minutes,
-/// is in its home, never its key; Claude Code reads it there for each request (`keyFile`).
-export const kimiSignedIn = (p: Profile): boolean => accessKind(p) === "api-provider" && access(p).provider === KIMI_CODE && access(p).login === true;
+/// is in its home, never its key; Claude Code, Codex and MAR read it there (`keyFile`).
+export const kimiSignedIn = (p: Profile): boolean => accessKind(p) === "api-provider" && isKimiCode(access(p).provider) && access(p).login === true;
 /// The file a profile's runtime reads its current key from, where it has one (a Kimi sign-in's token: KIMI_TOKEN_FILE).
 export const keyFile = (p: Profile): string | undefined => (kimiSignedIn(p) ? join(p.home, KIMI_TOKEN_FILE) : undefined);
+/// The command Claude Code runs for its key (`apiKeyHelper`), on the shell it runs it with: `cat` where that is a POSIX
+/// one, `type` under the cmd.exe Windows gives it — whose PATH has no `cat` (Git adds only its `cmd`, not `usr/bin`), and
+/// where a missing `cat` fails every request of the session as a sign-in that needs renewing (pion `claude_key_helper`).
+export const keyHelperCommand = (file: string, on: string = platform.os): string =>
+  on === "windows" ? `cmd /c type "${file.replaceAll('"', "")}"` : `cat '${file.replaceAll("'", `'\\''`)}'`;
 /// Where a Google Vertex AI profile's service account JSON is written for `agy` (`GOOGLE_APPLICATION_CREDENTIALS`).
 export const vertexKeyFile = (home: string): string => join(home, "agy", "vertex-credentials.json");
 /// Parses a Google Cloud service account JSON key; returns its project id when valid, else null.
@@ -121,6 +130,8 @@ export function accessEnv(runtime: Runtime, kind: AccessKind, key: string, model
   if (runtime === "grok") return kind === "api-provider" && via.provider === "xai" ? { XAI_API_KEY: key } : {};
   // The Antigravity CLI signed in to a Google account keeps it in its own home (agy.ts); on a Gemini key, it is given it.
   if (runtime === "agy") return kind === "api-provider" && via.provider === "google" ? { GEMINI_API_KEY: key } : {};
+  // Mistral Vibe signed in to a Mistral account keeps it in its own home (vibe.ts); on a Mistral API key, it is given it.
+  if (runtime === "vibe") return kind === "api-provider" && via.provider === "mistral" ? { MISTRAL_API_KEY: key } : {};
   if (kind === "anthropic-api") return { ANTHROPIC_API_KEY: key };
   if (kind === "api-provider") return apiEnv(runtime, key, model, via);
   return {};
@@ -158,17 +169,29 @@ function apiEnv(runtime: Runtime, key: string, model: string | undefined, via: V
   return env;
 }
 
-/// Codex features the station's agents have no use for, off for every profile: apps starts the ChatGPT connectors' MCP
-/// server (about 1.5 s of a new thread's start); recommended_plugins lists plugins not installed (KBs of prompt).
-const CODEX_FEATURES_OFF: [string, string][] = [
-  ["features.apps", "false"],
+/// Default Codex overrides for every profile: disable recommended_plugins (lists uninstalled plugins, KBs of prompt)
+/// and enable apps only for the allowlisted Sound and Video Understanding connectors so no other ChatGPT connector
+/// (Slack, Gmail, Linear, etc.) is exposed. Text-only threads still override `features.apps` to `false`.
+const CODEX_BASE_OVERRIDES: [string, string][] = [
+  ["apps._default.enabled", "false"],
+  ["apps.connector_openai_audiogen.enabled", "true"],
+  ["apps.connector_openai_video_tool.enabled", "true"],
+  ["features.apps", "true"],
   ["features.recommended_plugins", "false"],
 ];
 
 /// Codex reads its model provider from config; the station passes it as `-c` overrides when it starts the app-server,
 /// so config.toml stays the user's. Values are TOML. In key order (a BTreeMap in Rust).
-export function codexOverrides(kind: AccessKind, model: string | undefined, via: Via): [string, string][] {
-  const out = new Map<string, string>(CODEX_FEATURES_OFF);
+/// When `keyFilePath` is given (a Kimi Code OAuth sign-in), Codex reads the rotating token via `model_providers.api.auth`
+/// command-backed bearer auth (refreshed every 60 s and on 401) instead of a static `env_key`.
+export function codexOverrides(
+  kind: AccessKind,
+  model: string | undefined,
+  via: Via,
+  keyFilePath?: string,
+  readFileCmd: (path: string) => { command: string; args: string[] } = (p) => platform.readFileCommand(p),
+): [string, string][] {
+  const out = new Map<string, string>(CODEX_BASE_OVERRIDES);
   const sorted = () => [...out.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   if (kind === "api-provider") {
     // Codex keeps its own names for the providers it has built in (openai among them): this one is just `api`.
@@ -179,7 +202,14 @@ export function codexOverrides(kind: AccessKind, model: string | undefined, via:
     if (model !== undefined) out.set("model", JSON.stringify(model));
     out.set("model_providers.api.name", JSON.stringify(source.name));
     out.set("model_providers.api.base_url", JSON.stringify(at.responses));
-    out.set("model_providers.api.env_key", `"${CODEX_KEY}"`);
+    if (keyFilePath !== undefined) {
+      const reader = readFileCmd(keyFilePath);
+      out.set("model_providers.api.auth.command", JSON.stringify(reader.command));
+      out.set("model_providers.api.auth.args", JSON.stringify(reader.args));
+      out.set("model_providers.api.auth.refresh_interval_ms", "60000");
+    } else {
+      out.set("model_providers.api.env_key", `"${CODEX_KEY}"`);
+    }
     out.set("model_providers.api.wire_api", '"responses"');
     if (source.sessionHeader) out.set("model_providers.api.env_http_headers", '{"x-opencode-session"="OPENCODE_SESSION"}');
     return sorted();
@@ -218,6 +248,25 @@ export function dshRoute(p: Profile): DshRoute | null {
   if (at.anthropic !== undefined) return pi("anthropic-messages", at.anthropic);
   if (at.responses !== undefined) return pi("openai-responses", at.responses);
   return null;
+}
+
+/// Whether a model is one of Kimi's K3 family (`k3`, `k3.1-pro`, `moonshotai/Kimi-K3.1-Pro`), whose own API refuses with
+/// HTTP 400 a history where an assistant message lacks its `reasoning_content`, an empty one included: K3.1 Pro may call a
+/// tool with no reasoning at all, and every request after it then fails.
+export const isKimiK3 = (model: string) => /(?:^|\/)(?:kimi-)?k3(?:\.\d+)?(?:-|$)/i.test(model);
+
+/// What pi-ai (Pi and DeepSeek Harness) is told of a Kimi K3 on Chat Completions, as Pi's own catalog says of it. With no
+/// effort chosen none is sent, and Kimi takes its own.
+export const kimiK3Compat = (effort: string | undefined) => ({ requiresReasoningContentOnAssistantMessages: true, thinkingFormat: "openai", supportsReasoningEffort: effort !== undefined });
+
+/// Whether a model is a Claude one that thinks adaptively (4.6 and every one since): Anthropic's protocol then takes its
+/// effort in `output_config.effort`, and 4.7 on refuse `thinking.type: "enabled"` with HTTP 400 (FB-269). pi-ai (dsh's and
+/// Pi's) knows it only of the models in its own catalog, never of one on the station's own provider.
+export function thinksAdaptively(model: string): boolean {
+  const version = /claude-[a-z]+-(\d+)(?:[-.](\d{1,2})(?!\d))?/.exec(model.toLowerCase());
+  if (version === null) return false;
+  const major = Number(version[1]);
+  return major > 4 || (major === 4 && Number(version[2] ?? 0) >= 6);
 }
 
 /// Where a Pi session's model requests go: the profile's provider on pi-ai, as DeepSeek Harness's routes go
@@ -259,14 +308,14 @@ export function profileRuntimes(p: Profile): Runtime[] {
   if (kind === "api-provider") {
     const found = apiSource(profileVia(p));
     if (!found) return [];
-    // Both reload the Kimi sign-in on each request.
-    if (kimiSignedIn(p)) return ["claude", "mar"];
+    // Claude Code (`apiKeyHelper`), Codex (`model_providers.api.auth`), and MAR (`key_file`) reload the Kimi sign-in token.
+    if (kimiSignedIn(p)) return ["claude", "codex", "mar"];
     // Servers speaking just Anthropic run through Claude Code and MAR (Portato, Ollama, llama.cpp,
     // LM Studio); one speaking all protocols (Splash) runs every runtime its endpoints support.
     if (found[0].served && found[0].protocols.length === 1 && found[0].protocols[0] === "anthropic") return ["claude", "mar"];
     // A Google Vertex AI service account runs the Antigravity CLI alone; a Gemini key runs it too.
     if (found[0].id === "google-vertex") return ["agy"];
-    return runtimesOf(found[1], found[0].id === "xai" ? ["grok"] : found[0].id === "google" ? ["agy"] : []);
+    return runtimesOf(found[1], found[0].id === "xai" ? ["grok"] : found[0].id === "google" ? ["agy"] : found[0].id === "mistral" ? ["vibe"] : []);
   }
   if (kind === "opencode-go") return ["claude", "codex", "dsh", "pi", "mar"];
   if (kind === "anthropic-api") return ["claude", "dsh", "pi", "mar"];
@@ -308,12 +357,19 @@ export function profileEnv(p: Profile, runtime: Runtime): Record<string, string>
       env.GOOGLE_APPLICATION_CREDENTIALS = vertexKeyFile(p.home);
     }
   }
-  // Its key read from a file instead (`keyFile`): none given, or Claude Code would take it over the file's.
+  // Its key read from a file instead (`keyFile`): none given, or Claude Code / Codex would take it over the file's.
   if (keyFile(p) !== undefined) {
     delete env.ANTHROPIC_AUTH_TOKEN;
     delete env.ANTHROPIC_API_KEY;
+    delete env[CODEX_KEY];
   }
-  return { ...env, ...custom };
+  const egress = getPoolEgressProxyEnv(p);
+  if (egress === null) return { ...env, ...custom };
+  const merged = { ...env, ...custom, ...egress };
+  if (typeof egress[POOL_CGROUP_ENV_KEY] === "string" && egress[POOL_CGROUP_ENV_KEY] !== "") {
+    return { ...stripPoolProxyEnv(merged), [POOL_CGROUP_ENV_KEY]: egress[POOL_CGROUP_ENV_KEY] };
+  }
+  return merged;
 }
 
 export const expandRoute = (env: Record<string, string>, route: string): Record<string, string> =>

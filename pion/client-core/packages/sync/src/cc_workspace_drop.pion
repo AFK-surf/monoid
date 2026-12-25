@@ -4,6 +4,7 @@ import "base_codec"
 import "outbox"
 import "protocol"
 import "sql"
+import "store"
 import "views"
 
 fn ClientCore::collect_attached_stations_for_workspace(self : ClientCore, ws : String) -> Array[String] {
@@ -120,6 +121,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
     }
   }
   self.drop_workspace_workloads(ws, stations)
+  self.drop_workspace_recaps(ws, stations)
   self.membership.workspace_event_base.remove(ws)
   self.archive_forget_where(fn(st) { station_set.contains(st) || choose_scope_of(st) == ws })
   for st in self.archives_unconfirmed.keys() {
@@ -129,6 +131,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   // (what was kept of its pages let go of, a new chat's: `cc_new_chat_retained.pion`)
   self.router.forget_retained_where(fn(t : protocol::Topic) -> Bool { protocol::topic_workspace(t) == Some(ws) })
   self.forget_profile_rows_workspace(ws, stations=stations, drop_parts=true)
+  self.chat_gpus_kept.forget(ws, stations=stations)
   self.pc.forget_parsed(ws)
   self.pc.made.remove(ws)
   self.search_stamps.clear()
@@ -157,7 +160,12 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
     if of_ws(st) { self.chat_rows_moved.remove(st) }
   }
   self.forget_drawn_workspace(ws)
+  // (what every page found of its stations' moves, links and files let go of with it, whatever its rows say after)
+  self.moved_cache.clear()
+  self.linked_meta_asks.kept.clear()
+  self.file_kept_cache.clear()
   self.opened_kept_forget_workspace(ws, stations)
+  self.opened_pack.forget(ws, stations)
   self.forget_chat_pages_for_stations(ws + "/", station_set, soh_prefixes)
   for k in self.pending_drawn_pages_by_station.keys() {
     if of_ws(k) {
@@ -263,6 +271,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
     purge_map_by_station_colon(self.viewer_marks.kept, station_set, colon_prefixes)
     purge_map_by_station_colon(self.viewer_marks.hidden, station_set, colon_prefixes)
     purge_map_by_station_colon(self.viewer_marks.muted, station_set, colon_prefixes)
+    purge_map_by_station_colon(self.viewer_marks.mentioned, station_set, colon_prefixes)
     purge_map_by_station_colon(self.viewer_marks.dismissed, station_set, colon_prefixes)
     purge_map_by_station_colon(self.viewer_marks.quoted_threads, station_set, colon_prefixes)
     let cwks = self.chat_windows.keys()
@@ -271,19 +280,21 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
         self.chat_windows.remove(cwks[k])
       }
     }
-    let cpks = self.chat_places.keys()
+    let cpks = self.chat_places.seen.keys()
     for k in 0..<cpks.length() {
       if key_matches_station_soh(cpks[k], station_set, soh_prefixes) {
-        self.chat_places.remove(cpks[k])
+        self.chat_places.seen.remove(cpks[k])
       }
     }
   }
   self.rows_memo = views::RowsMemo::new()
+  self.archive_shown = ArchiveShown::new()
   self.clear_dirty_rows()
   self.downloads_drop_workspace(stations)
   self.plugin_modules_drop_workspace(ws)
   self.fill_drop_stations(stations)
   self.memberships.drop_workspace(ws, stations)
+  self.forget_update_downs(fn(st : String) -> Bool { st.starts_with(prefix) || station_set.contains(st) })
   let lks = self.station_links.keys()
   for i in 0..<lks.length() {
     if lks[i].starts_with(prefix) || station_set.contains(lks[i]) {
@@ -292,6 +303,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   }
   self.xshare.drop_workspace(ws)
   self.extra_locks.remove(ws)
+  self.lock_writes.note_seen_put(ws, None)
   self.lock_digest_by_ws.remove(ws)
   self.lock_sec_digest_by_ws.remove(ws)
   self.moved_span.remove(ws)
@@ -373,6 +385,8 @@ fn ClientCore::drop_workspace_locked(
   emit_boundary : Bool = true,
 ) -> Result[Array[String], String] {
   let stations = self.collect_stations_to_purge(ws)
+  // (what was found of its kept rows is let go of with it, whichever way it is dropped)
+  self.ws_inventory_clean.remove(ws)
   let snap = self.membership.snapshot_for_tx()
   let op_gen = self.membership.latch_purge(ws, stations)
 
@@ -398,8 +412,22 @@ fn ClientCore::drop_workspace_locked(
   let _ = self.membership.complete_purge(ws, op_gen)
   let has_bound_sub = self.membership.effective_sub().length() > 0
 
+  // (a workspace's records' reads begun before it went take nothing of their answers, every other workspace's
+  // taken as ever: cc_ws_records.pion)
+  self.ws_records_ws_gone(ws)
+  let tx_auth_epoch = if !self.auth.has_auth_epoch_bumper() {
+    self.auth.allocate_tx_auth_epoch()
+  } else {
+    0L
+  }
   let burst = sql::Burst::new(self.db)
   let tx_res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    if self.db.verified_tables.contains(store::CHAT_OPENED_PACK) {
+      match drop_opened_packs(b, ws, stations) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
     match run_drop_plan_in_burst(b, plan) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
@@ -415,10 +443,19 @@ fn ClientCore::drop_workspace_locked(
         sql::SqlResult::Ok(_) => ()
       }
     }
+    if tx_auth_epoch > 0L {
+      match store::put_account_doc_in_burst(b, "auth_epoch", tx_auth_epoch.to_string()) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
     sql::SqlResult::Ok(())
   })
   match tx_res {
-    sql::SqlResult::Ok(_) => Ok(stations)
+    sql::SqlResult::Ok(_) => {
+      self.auth.note_tx_auth_epoch_committed(tx_auth_epoch)
+      Ok(stations)
+    }
     sql::SqlResult::Err(e) => {
       // Roll back bindings & completed_purge_gen while keeping `revoked[ws]` + `pending_purges[ws]` latched!
       self.membership.restore_from_snapshot(snap)

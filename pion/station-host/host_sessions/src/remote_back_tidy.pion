@@ -100,7 +100,7 @@ fn tidy_back_workspaces(
 }
 
 struct RemoteBackTidyJob {
-  workspaces : Array[String]
+  workspaces : ImmArray[String]
   now_ms : Int64
   // When >= 0L, deterministic completion timestamp for tests; when < 0L (production), reads `host_shim::wall_ms()` after the sweep finishes.
   done_ms_override : Int64
@@ -110,9 +110,10 @@ struct RemoteBackTidyJob {
 }
 
 fn RemoteBackTidyJob::is_stopped(self : RemoteBackTidyJob) -> Bool {
-  let g = self.stopped.lock()
-  let v = g.length() > 0 && g[0]
-  self.stopped.unlock()
+  let v = self.stopped.with_lock(fn(g) {
+    let v = g.length() > 0 && g[0]
+    v
+  })
   v
 }
 
@@ -123,7 +124,7 @@ fn RemoteBackTidyJob::run(self : RemoteBackTidyJob) -> Unit {
   }
   let completed = tidy_back_workspaces(
     station_jobs::sys_fs(),
-    self.workspaces,
+    self.workspaces.to_array(),
     self.now_ms,
     fn() -> Bool { self.is_stopped() },
   )
@@ -139,9 +140,9 @@ fn RemoteBackTidyJob::refuse(self : RemoteBackTidyJob) -> Unit {
 }
 
 fn RemoteBackTidyJob::record_done(self : RemoteBackTidyJob, completed : Bool, finished_at : Int64) -> Unit {
-  let g = self.done.lock()
-  g[0] = Some((completed, finished_at))
-  self.done.unlock()
+  self.done.with_lock(fn(g) {
+    g[0] = Some((completed, finished_at))
+  })
 }
 
 struct BackTidyState {
@@ -163,23 +164,25 @@ fn BackTidyState::new(remote_root : String) -> BackTidyState {
 }
 
 fn BackTidyState::is_stopped(self : BackTidyState) -> Bool {
-  let g = self.stopped.lock()
-  let v = g.length() > 0 && g[0]
-  self.stopped.unlock()
+  let v = self.stopped.with_lock(fn(g) {
+    let v = g.length() > 0 && g[0]
+    v
+  })
   v
 }
 
 fn BackTidyState::stop(self : BackTidyState) -> Unit {
-  let g = self.stopped.lock()
-  if g.length() > 0 { g[0] = true }
-  self.stopped.unlock()
+  self.stopped.with_lock(fn(g) {
+    if g.length() > 0 { g[0] = true }
+  })
 }
 
 fn BackTidyState::drain_done(self : BackTidyState) -> Unit {
-  let g = self.done.lock()
-  let got = g[0]
-  g[0] = None
-  self.done.unlock()
+  let got = self.done.with_lock(fn(g) {
+    let got = g[0]
+    g[0] = None
+    got
+  })
   match got {
     Some((_, at_ms)) => {
       self.in_flight = false
@@ -230,7 +233,7 @@ fn BackTidyState::tick(
   }
   let workspaces = live_session_workspaces(db)
   let job = RemoteBackTidyJob::{
-    workspaces: workspaces,
+    workspaces: workspaces.to_imm(),
     now_ms: now_ms,
     done_ms_override: done_ms_override,
     record_path: self.record_path,

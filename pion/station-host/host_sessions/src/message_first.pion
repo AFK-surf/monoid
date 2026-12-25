@@ -1,0 +1,269 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "sql_db"
+import "station_common"
+import "station_sys"
+
+// A message that comes while an agent waits on something is read at once (a profile's `backgroundOnMessage`, on unless
+// turned off): Claude Code (runner.pion), the Monoid Agent Runtime (mar.pion) and Grok Build (grok_background.pion) are
+// asked to move their own commands to the background (Copilot moves its own by itself as it is given one), and the
+// station moves the calls of its tools and of the servers it connects itself. Why the second: Claude Code moves no MCP
+// call, so a message waited out a minute of `station_task log` to a slow station. The station's half is every runtime's
+// that takes a message into its running turn: each reads it only once the call it is in was answered.
+
+// Whether a new message goes before what the agent of `id` waits on (hub.ts `backgroundOnMessage`). Read as each message
+// comes, so a switch turned meanwhile holds for the turn under way.
+fn message_first(w : World, data : String, id : String) -> Bool {
+  !(prop(profile_entry_json(w, data, id), "backgroundOnMessage") is Bool(false))
+}
+
+// Claude Code asked to move what its turn waits on to the background (claude.ts `backgroundTools`, its ctrl+b): each such
+// call returns at once, and a message written after it is read then. A CLI without it answers an error, and the message
+// waits as before.
+fn background_request(turn : String, n : Int) -> String {
+  base_codec::json_stringify(base_codec::json_obj([("type",base_codec::json_str("control_request")),("request_id",base_codec::json_str("background-" + turn + "-" + n.to_string())),("request",base_codec::json_obj([("subtype",base_codec::json_str("background_tasks"))]))])) + "\n"
+}
+
+// A command or subagent the turn itself now waits on. Claude Code knows one as a task only some seconds after it began
+// and answers a background_tasks before that as done, moving nothing: a message that came by then asks again here. One
+// that says nothing of the background is the turn's (as parse_claude reads it).
+fn claude_holds_turn(frame : base_codec::Json) -> Bool {
+  field(frame,"type") == "system" && field(frame,"subtype") == "task_started" && !(prop(frame,"is_backgrounded") is Bool(true)) && !(prop(frame,"owned_by_subagent") is Bool(true))
+}
+
+struct HeldCall {
+  id : String
+  name : String
+  done : host_http::Pending
+  // The actor's clock as it began.
+  since : Int64
+  // The turn's agent took a message while it went on, and does not say as it reads one.
+  mut asked : Bool
+}
+
+// The turn's agent has a message. Claude Code, Codex, Vibe and the Monoid Agent Runtime say as they read it (`enabled`):
+// till then it is in `written`. Of any other, the calls it waits on now are the ones it reads it after. Told only once
+// the agent has it: a call answered before would have it go on without the message.
+fn SteerQueue::message_given(self : SteerQueue) -> Unit {
+  if self.enabled { return }
+  for c in self.calls { c.asked = true }
+}
+
+// A call in the background: `n`, the number its agent was told, and the turn that made it.
+struct MovedCall {
+  n : Int
+  key : String
+  turn : String
+  name : String
+  done : host_http::Pending
+}
+
+// How long a call may keep a new message waiting: one that ends at once gives its own answer.
+let HOLDS_MESSAGE_MS : Int64 = 1000L
+
+// The most of an answer told in words; the rest is in a file.
+let MOVED_SAYS_MOST : Int = 50000
+
+// Every tool call of a turn, the station's own tool or another's, as it begins, in the list `place` (`mcp_scope_of`);
+// one answered at once is dropped at the next look. Not what speaks for the turn: its answer says whether
+// the turn may end; nor a station_move, which answers before its move ends and tells the rest itself.
+fn hold_call(owner : TurnOwner, session : String, place : String, name : String, args : base_codec::Json, id : base_codec::Json, done : host_http::Pending, since : Int64) -> Unit {
+  let q = match owner.active.get(session) { Some(r) => r.queue; _ => return }
+  let name = if name == "station_tool" { field(args, "name").trim() } else { name }
+  if station_scope(place) && (name == "chat_post" || name == "chat_state" || name == "station_move") { return }
+  let left : Array[HeldCall] = []
+  for c in q.calls { if !c.done.answered() { left.push(c) } }
+  left.push(HeldCall::{ id: base_codec::json_stringify(id), name, done, since, asked: false })
+  q.calls = left
+}
+
+// Moves to the background the calls that keep a message from being read: one given to the turn's agent and not read
+// yet, whichever came first. Each goes on, and its answer is told the agent as a station notice (`tell_moved_calls`).
+// Says how long until the next is due, -1 for none.
+fn move_held_calls(w : World, owner : TurnOwner, now : Int64) -> Int64 {
+  let mut next = -1L
+  for key in owner.active.keys() {
+    let r = owner.active[key]
+    let q = r.queue
+    if q.calls.length() == 0 { continue }
+    // (a turn told to end ends its calls with it)
+    if owner.stopping.get(key) == Some(r.turn) { continue }
+    // (config.json is read only where a call is to be moved)
+    let mut on : Option[Bool] = None
+    let left : Array[HeldCall] = []
+    for c in q.calls {
+      if c.done.answered() || c.done.is_gone() { continue }
+      if q.written.length() == 0 && !c.asked { left.push(c); continue }
+      let due = c.since + HOLDS_MESSAGE_MS - now
+      if due > 0L {
+        left.push(c)
+        if next < 0L || due < next { next = due }
+        continue
+      }
+      if on.is_none() { on = Some(message_first(w, owner.data, r.profile)) }
+      if on != Some(true) { left.push(c); continue }
+      let n = owner.notices.moves + 1
+      let id = match base_codec::json_parse(c.id) { Ok(v) => v; Err(_) => base_codec::json_null() }
+      let said = "Moved to the background as #" + n.to_string() + ", as a new message came. It goes on there, and its answer comes to you by itself in a message from the station: do not call it again or wait for it."
+      if c.done.move_on(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result(said, false) }.to_json())) {
+        owner.notices.moves = n
+        owner.notices.moved.push(MovedCall::{ n, key, turn: r.turn, name: c.name, done: c.done })
+      }
+    }
+    q.calls = left
+  }
+  next
+}
+
+// Session `key`'s calls in the background ended and never told: a person stopped it, or it is archived or gone.
+fn InboxNotices::forget_calls(self : InboxNotices, key : String) -> Unit {
+  let left : Array[MovedCall] = []
+  for c in self.moved { if c.key == key { c.done.let_go() } else { left.push(c) } }
+  self.moved = left
+}
+
+// Whether a call of session `key` goes on in the background: its answer comes to this station, so the chat stays on it
+// till then, as with a job.
+fn calls_behind(owner : TurnOwner, key : String) -> Bool {
+  for c in owner.notices.moved { if c.key == key { return true } }
+  false
+}
+
+fn moved_call_said(c : MovedCall, text : String, error : Bool) -> String {
+  "#" + c.n.to_string() + " (" + c.name + "), moved to the background before, " + (if error { "failed" } else { "ended" }) + ":\n" + text
+}
+
+fn moved_file(c : MovedCall, at : Int64) -> String { at.to_string() + "-" + c.n.to_string() }
+
+// The answers come since of calls in the background, each told its session's agent, on the station that has it now. Says
+// whether any was told here. One that could not be is told at the actor's next look.
+fn tell_moved_calls(w : World, db : sql_db::Db, owner : TurnOwner) -> Bool {
+  if owner.notices.moved.length() == 0 { return false }
+  let left : Array[MovedCall] = []
+  let mut told = false
+  for c in owner.notices.moved {
+    let body = match c.done.said_behind() { Some(b) => b; None => { left.push(c); continue } }
+    // (a chat on its way to another station: told once it is known where it is)
+    if owner.failover.handoff_in_flight.contains(c.key) { left.push(c); continue }
+    let now = clock_now_ms(w)
+    let settled = match notices_live(db, c.key) {
+      Ok(true) => {
+        let (text, error) = moved_answer(body, session_workspace_dir(db, c.key), moved_file(c, now))
+        match owner.notices.push(db, c.key, moved_call_said(c, text, error), now) {
+          Ok(pushed) => { told = told || pushed; Ok(true) }
+          Err(e) => Err(e)
+        }
+      }
+      Ok(false) => tell_moved_away(db, owner, c, body)
+      Err(e) => Err(e)
+    }
+    match settled {
+      Ok(true) => ()
+      Ok(false) => left.push(c)
+      Err(e) => { io_eprintln(w, "could not tell a call's answer: " + e.message); left.push(c) }
+    }
+  }
+  owner.notices.moved = left
+  told
+}
+
+// The answer of a call whose chat was handed to another station meanwhile, told there. False: not now.
+fn tell_moved_away(db : sql_db::Db, owner : TurnOwner, c : MovedCall, body : String) -> Result[Bool, sql_db::SqlError] {
+  let row = match db.first("SELECT station, COALESCE(ws,'') AS ws FROM handed_over WHERE session=?1", [base_codec::json_str(c.key)])? {
+    Some(r) => r
+    None => return Ok(true)
+  }
+  let (pool, plane) = match (owner.failover.handoff_pool, owner.failover.handoff_plane) { (Some(p), Some(q)) => (p, q); _ => return Ok(true) }
+  // (this station's files are not there: what words cannot carry is said so)
+  let (text, error) = moved_answer(body, "", "")
+  Ok(pool.submit(Job::HandoffWork(HandoffPoolJob::TellMoved(MovedAnswerJob::{
+    plane, to: text_column(row, "station"), ws: text_column(row, "ws"), key: c.key, text: moved_call_said(c, text, error),
+  }))))
+}
+
+pub struct MovedAnswerJob {
+  plane : host_mesh::PlaneInbox
+  to : String
+  ws : String
+  key : String
+  text : String
+}
+
+fn moved_answer_ask(ws : String, key : String, text : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("method", base_codec::json_str("move.result")), ("workspace", base_codec::json_str(ws)),
+    ("session", base_codec::json_str(key)), ("call", base_codec::json_bool(true)), ("text", base_codec::json_str(text)),
+  ])
+}
+
+fn MovedAnswerJob::run(self : MovedAnswerJob, w : World, forwards : PeerForwards) -> Unit {
+  let ws = if self.ws != "" { self.ws } else { here_of(self.plane).1 }
+  forwards.ask(w, self.plane, self.to, ws, moved_answer_ask(ws, self.key, self.text), KeptTold("a call's answer did not reach the station its chat went to"))
+}
+
+// A tool's answer in words, and whether it failed. What words cannot carry (a picture, a long text) is kept in a file
+// of the session's workspace, named in its place.
+fn moved_answer(body : String, workspace : String, name : String) -> (String, Bool) {
+  let mut files = 0
+  let keep = fn(bytes : Bytes, ext : String) -> Option[String] {
+    files += 1
+    keep_moved_answer(workspace, name + "-" + files.to_string() + ext, bytes)
+  }
+  let answer = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => return (moved_words(body, keep), true) }
+  let result = prop(answer, "result")
+  if result is Null {
+    let why = field(prop(answer, "error"), "message")
+    return (moved_words(if why != "" { why } else { body }, keep), true)
+  }
+  let said : Array[String] = []
+  match prop(result, "content") {
+    Arr(items) => {
+      for item in items {
+        let kind = field(item, "type")
+        if kind == "text" { said.push(field(item, "text")); continue }
+        let data = field(item, "data")
+        match (if data == "" { None } else { base_codec::base64_decode(data) }) {
+          Some(bytes) => said.push(match keep(bytes, moved_ext(field(item, "mimeType"))) {
+            Some(path) => "[" + kind + ": " + path + "]"
+            None => "[" + kind + ", which could not be kept: call again if you need it]"
+          })
+          None => said.push(base_codec::json_stringify(item))
+        }
+      }
+    }
+    _ => ()
+  }
+  if said.length() == 0 {
+    match prop(result, "structuredContent") { Null => (); v => said.push(base_codec::json_stringify(v)) }
+  }
+  (moved_words(said.join("\n"), keep), prop(result, "isError") is Bool(true))
+}
+
+fn moved_words(text : String, keep : (Bytes, String) -> Option[String]) -> String {
+  if text.length() <= MOVED_SAYS_MOST { return text }
+  let start = station_common::truncate_utf8(text, MOVED_SAYS_MOST / 10)
+  match keep(text.to_bytes(), ".txt") {
+    Some(path) => start + "\n[cut here: the whole answer is in " + path + "]"
+    None => start + "\n[cut here: the rest could not be kept, call again if you need it]"
+  }
+}
+
+fn moved_ext(mime : String) -> String {
+  match mime {
+    "image/png" => ".png"
+    "image/jpeg" => ".jpg"
+    "image/gif" => ".gif"
+    "image/webp" => ".webp"
+    _ => ".bin"
+  }
+}
+
+// (its own directory, kept out of a repository the workspace is; its agent writes there too, so no link is followed)
+fn keep_moved_answer(workspace : String, name : String, bytes : Bytes) -> Option[String] {
+  if workspace == "" { return None }
+  if station_sys::write_atomic_under_nofollow(workspace, ".stillfail-answers/.gitignore", "*\n".to_bytes()) is Err(_) { return None }
+  let rel = ".stillfail-answers/" + name
+  if station_sys::write_atomic_under_nofollow(workspace, rel, bytes) is Err(_) { return None }
+  Some(workspace + "/" + rel)
+}

@@ -16,7 +16,9 @@ import "collections"
 import "effect"
 import "protocol"
 import "shell"
+import "signals"
 import "sql"
+import "sqlite_shell"
 import "store"
 import "sync"
 
@@ -295,6 +297,7 @@ fn E2eStation::transport(self : E2eStation) -> sync::StationTransport {
 
 fn E2eStation::streams(self : E2eStation) -> sync::StationStreams {
   sync::StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(_m : String, path : String, h : Array[(String, String)], _b : Bytes, on_head : (Int, Array[(String, String)]) -> Unit, on_piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
       self.reads.push(E2eStreamRead::{ path, headers: h, on_head, on_piece, k })
@@ -1016,4 +1019,291 @@ test "inline preview arrives in the same authenticated chat event from the Pion 
   send(protocol::CoreEvent::Delta(chat.id.to_int64(), ops, None, false))
   e2e_must(collections::opt_unwrap(chat.value).stringify() == "{\"messages\":[{\"seq\":1,\"text\":\"hello\"},{\"seq\":2,\"text\":\"again\"}],\"inlinePreviews\":{\"/a.mbui\":\"新\"}}", "one complete delta")
   e2e_must(first.stringify() == page && chat.version == 2, "kept base unchanged")
+}
+
+///|
+/// Where in `raw` (from `start`) subscription `sub`'s delta setting `appearance` to `v` came, else -1.
+fn e2e_appearance_delta_at(raw : Array[String], start : Int, sub : Int, v : String) -> Int {
+  let head = "{\"id\":" + sub.to_string() + ",\"delta\":"
+  for i in start..<raw.length() {
+    if raw[i].starts_with(head) && raw[i].contains("\"path\":[\"appearance\"],\"set\":\"" + v + "\"") {
+      return i
+    }
+  }
+  -1
+}
+
+///|
+test "E2E pion/app <-> pion/client-core: prefs.set written fast, each write's prefs delta comes before its own answer" {
+  // What settings' chosen theme rests on (pion/app/packages/settings home.pion's chosen_pending): the core says
+  // what a write changed before it answers that write, so light -> dark -> light never comes as ok(1), ok(2),
+  // delta(dark), delta(light).
+  let p = E2ePair::new()
+  let s = p.client.subscribe("prefs")
+  let _ = p.rt.run_ready()
+  let _ = p.client.call("prefs.set", params=e2e_obj([("appearance", codec::Json::String("light"))]))
+  let _ = p.rt.run_ready()
+  match s.value {
+    Some(v) => e2e_must(v.stringify().contains("\"appearance\":\"light\""), "prefs starts light: " + v.stringify())
+    None => e2e_must(false, "prefs value missing")
+  }
+  let start = p.raw_in.length()
+  let answered : Array[(Int, Int)] = []
+  let _ = p.client.call(
+    "prefs.set",
+    params=e2e_obj([("appearance", codec::Json::String("dark"))]),
+    on_done=fn(r) {
+      e2e_must(r is Ok(_), "write 1 accepted")
+      answered.push((1, p.raw_in.length() - 1))
+    },
+  )
+  let _ = p.client.call(
+    "prefs.set",
+    params=e2e_obj([("appearance", codec::Json::String("light"))]),
+    on_done=fn(r) {
+      e2e_must(r is Ok(_), "write 2 accepted")
+      answered.push((2, p.raw_in.length() - 1))
+    },
+  )
+  let _ = p.rt.run_ready()
+  let said : Array[String] = []
+  for i in start..<p.raw_in.length() {
+    said.push(p.raw_in[i])
+  }
+  e2e_must(answered.length() == 2 && answered[0].0 == 1 && answered[1].0 == 2, "both writes answered in order: " + said.join("\n"))
+  let ok1 = answered[0].1
+  let ok2 = answered[1].1
+  let dark = e2e_appearance_delta_at(p.raw_in, start, s.id, "dark")
+  let light = e2e_appearance_delta_at(p.raw_in, start, s.id, "light")
+  e2e_must(dark >= 0 && light >= 0, "each write's delta said: " + said.join("\n"))
+  e2e_must(dark < ok1 && dark < ok2, "write 1's delta before ok(1) and ok(2): " + said.join("\n"))
+  e2e_must(light < ok2, "write 2's delta before ok(2): " + said.join("\n"))
+  match s.value {
+    Some(v) => e2e_must(v.stringify().contains("\"appearance\":\"light\""), "prefs ends light: " + v.stringify())
+    None => e2e_must(false, "prefs value missing")
+  }
+}
+
+///|
+test "E2E pion/app <-> pion/client-core: prefs written fast while a finger drags wait, and show the last at once" {
+  // The app's own client (serve) over the real core: with a drag on, both writes' prefs deltas wait (Sub.drag_later)
+  // before the second write is answered, and are taken in one batch as the finger rests, never showing dark between.
+  let p = E2ePair::new()
+  // (nothing left of a test before: no client state, no move of a finger said)
+  client.reset()
+  clear_wire_moving()
+  let now = signals::ref_new(1000.0)
+  let timers : Array[() -> Unit] = []
+  let fwd = fn(j : String, b : Option[Bytes]) -> Unit {
+    p.raw_in.push(j)
+    if !receive_said(j, b) {
+      receive(j, b)
+    }
+  }
+  let _ = serve(fn(t) {
+    match p.core.handle_wire(t) {
+      Some((j, b)) => fwd(j, b)
+      None => ()
+    }
+  })
+  decode_clock_override.v = Some(fn() { now.v })
+  set_drag_flush_scheduler(Some(fn(_, run) { timers.push(run) }))
+  p.core.set_wire_sink(fwd)
+  let _ = p.core.emit_auth_handshake()
+  let s = subscribe("prefs")
+  let _ = p.rt.run_ready()
+  call("prefs.set", params=e2e_obj([("appearance", codec::Json::String("light"))]))
+  let _ = p.rt.run_ready()
+  let shown = fn() -> String {
+    match s.value {
+      Some(v) => if v.stringify().contains("\"appearance\":\"dark\"") { "dark" } else if v.stringify().contains("\"appearance\":\"light\"") { "light" } else { "?" }
+      None => "-"
+    }
+  }
+  e2e_must(shown() == "light", "prefs starts light")
+  let seen : Array[String] = []
+  let w = signals::watch(fn() { seen.push(shown()) })
+  w.read(fn() { s.changes.get() }) |> ignore
+  seen.clear()
+  set_wire_moving()
+  let waited_at_ok2 : Array[Bool] = []
+  call("prefs.set", params=e2e_obj([("appearance", codec::Json::String("dark"))]))
+  call(
+    "prefs.set",
+    params=e2e_obj([("appearance", codec::Json::String("light"))]),
+    on_done=fn(r) {
+      e2e_must(r is Ok(_), "write 2 accepted")
+      waited_at_ok2.push(has_drag_deferred() && shown() == "light")
+    },
+  )
+  let _ = p.rt.run_ready()
+  e2e_must(waited_at_ok2 == [true], "both deltas wait before ok(2), light still shown: " + p.raw_in.join("\n"))
+  e2e_must(seen.length() == 0 && shown() == "light", "nothing shown while the finger drags: " + seen.join(","))
+  // The finger rests: the turn set runs past the move's 100 ms.
+  now.v = now.v + 200.0
+  let due = timers.copy()
+  timers.clear()
+  for run in due {
+    run()
+  }
+  e2e_must(timers.length() == 0, "no turn set again once the finger rests")
+  e2e_must(!has_drag_deferred(), "nothing waits once the finger rests")
+  e2e_must(shown() == "light", "light shown at the end")
+  e2e_must(seen == ["light"], "taken in one batch, dark never shown: " + seen.join(","))
+  w.stop()
+  clear_wire_moving()
+  set_drag_flush_scheduler(None)
+  decode_clock_override.v = None
+  serve_end()
+  client.reset()
+}
+
+///|
+// A chat a press read ahead of its page, on real SQLite, then read by something that says nothing of showing it (no
+// `client.focus`, no call of its own): it is still caught up with its station.
+let CAP_WS : String = "ws"
+let CAP_ST : String = "ws/s1"
+
+fn cap_must(ok : Bool, why : String) -> Unit {
+  if !ok { panic("pion_client_core_e2e_test failed: " + why) }
+}
+
+fn cap_entry(n : Int) -> String {
+  let n = n.to_string()
+  "{\"n\":" + n + ",\"thread\":7,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"agent-1\",\"authorName\":\"Agent\",\"text\":\"msg-" + n + "\",\"at\":1700000000000}"
+}
+
+fn cap_json(text : String) -> base_codec::Json {
+  guard base_codec::json_parse(text) is base_codec::JsonParseResult::Ok(j) else { panic("bad json: " + text) }
+  j
+}
+
+struct CapPair {
+  rt : effect::Runtime
+  core : sync::ClientCore
+  client : Client
+  shell : sqlite_shell::SqliteShell
+  gets : Array[String]
+  sent : Array[String]
+}
+
+/// Chat 7 with entries 1..`held` kept of `last`; what is read of its entries at the station told in `gets`.
+fn CapPair::new(name : String, held : Int, last : Int) -> CapPair {
+  let rt = effect::Runtime::new()
+  let shell = sqlite_shell::SqliteShell::new(rt)
+  let db = match store::open_account_db(shell.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let gets : Array[String] = []
+  let summary = "{\"id\":7,\"title\":\"Thread 7\",\"surface\":\"chat\",\"last\":" + last.to_string() + ",\"read\":" + last.to_string() + ",\"unread\":0,\"createdAt\":1700000000000,\"updatedAt\":1700000010000,\"people\":[],\"lastMessage\":null}"
+  let ok = fn(k : (effect::Exit[sync::HttpReply]) -> Unit, body : String) -> Unit {
+    k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: body.to_bytes() }))
+  }
+  let station = sync::StationTransport::{
+    request_k: fn(_m, path, _h, _b, k) -> Unit {
+      if path.starts_with("/threads/7/entries") {
+        gets.push(path)
+        let rows : Array[String] = []
+        for n in (if path.contains("after=") { held + 1 } else { 1 })..<(last + 1) { rows.push(cap_entry(n)) }
+        ok(k, "{\"entries\":[" + rows.join(",") + "],\"last\":" + last.to_string() + "}")
+        return
+      }
+      if path.starts_with("/threads/7") { ok(k, summary); return }
+      if path == "/changed/shared" || path == "/batch" {
+        k(effect::Exit::Succeeded(sync::HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route POST\"}".to_bytes() }))
+        return
+      }
+      // (the background sweep held, so what is read of the chat is its opening's)
+      if path == "/threads?archived=0&page=" { return }
+      ok(k, if path.starts_with("/chats?marks=1") { "{\"reads\":{},\"pins\":{},\"kept\":[],\"hidden\":[],\"muted\":[],\"dismissed\":[],\"selves\":[]}" } else { "[]" })
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+  let _ = store::upsert_workspace(db, CAP_WS, "{\"id\":\"ws\",\"name\":\"WS\",\"rev\":1,\"members\":[],\"stations\":[{\"id\":\"s1\",\"name\":\"studio\",\"online\":true}]}", confirmed=Some(1000L))
+  let core = sync::ClientCore::new(CAP_WS, CAP_ST, rt, db, station, fn() -> Unit { })
+  let _ = core.set_db_account_sub("u-alice")
+  core.attach_station_transport(CAP_ST, station, workspace=CAP_WS)
+  let _ = core.events.put_threads_listed([cap_json(summary)])
+  for n in 1..<(held + 1) {
+    match db.run(sync::sql_entry_put(), params=[base_codec::json_str(CAP_ST), base_codec::json_int(7), base_codec::json_int(n), base_codec::json_str(cap_entry(n))]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  let sent : Array[String] = []
+  let client_at : Array[Client] = []
+  let deliver = fn(text : String, bytes : Option[Bytes]) -> Unit {
+    guard parse_wire_json(text) is Some(msg) else { panic("bad frame: " + text) }
+    for c in client_at { c.receive_json(msg, bytes=bytes) }
+  }
+  let client = Client::new(fn(text) {
+    sent.push(text)
+    // (as `core_runtime` takes a subscription, read ahead or not)
+    let msg = cap_json(text)
+    if base_codec::json_get(msg, "subscribe") is Some(_) && base_codec::json_get(msg, "id") is Some(base_codec::Json::Num(n, _)) {
+      let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(CAP_ST)), ("thread", base_codec::json_int(7))] }
+      if base_codec::json_get(msg, "ahead") is Some(_) { core.chat_ahead_began(n.to_int64()) } else { core.note_fresh_chat_subscribe(topic) }
+    }
+    match core.handle_wire(text) { Some((reply, bytes)) => deliver(reply, bytes); None => () }
+  })
+  client_at.push(client)
+  core.set_wire_sink(deliver)
+  let _ = core.emit_auth_handshake()
+  core.start()
+  let p = CapPair::{ rt, core, client, shell, gets, sent }
+  p.pump(200)
+  gets.clear()
+  p
+}
+
+fn CapPair::pump(self : CapPair, ms : Int) -> Unit {
+  let _ = self.rt.run_ready()
+  for _ in 0..<(ms / 50) {
+    self.rt.advance(50)
+    let _ = self.rt.run_ready()
+  }
+}
+
+/// A reader of the chat, as a source's is: a press's, ahead of its page, or any other's.
+fn CapPair::reader(self : CapPair, ahead : Bool) -> signals::Watch {
+  let params = collections::ordered_map_from_array([("station", codec::Json::String(CAP_ST)), ("thread", codec::Json::Number(7.0, None))])
+  let read = fn() { self.client.follow_topic("chat", params=params) |> ignore }
+  let w = signals::watch(fn() { })
+  w.read(fn() { if ahead { self.client.reading_ahead(read) } else { read() } }) |> ignore
+  w
+}
+
+fn CapPair::shown(self : CapPair) -> Int {
+  collections::arr_filter(self.sent, fn(s) { s.contains("\"shown\":true") }).length()
+}
+
+///|
+/// Read ahead for a while (nothing of the station's), then by a reader that says nothing: caught up, once.
+fn cap_worst_case(name : String, held : Int, asks : String) -> Unit {
+  let p = CapPair::new(name, held, 45)
+  let press = p.reader(true)
+  p.pump(5000)
+  cap_must(p.gets.length() == 0 && p.shown() == 0, name + ": a press reads nothing of the station: " + p.gets.join(" "))
+  let page = p.reader(false)
+  let other = p.reader(false)
+  press.stop()
+  p.pump(5000)
+  cap_must(p.shown() == 1, name + ": told once: " + p.sent.join(" "))
+  cap_must(p.gets.length() == 1 && p.gets[0].contains(asks), name + ": what it lacks is read, once: " + p.gets.join(" "))
+  cap_must(p.core.chat_held(CAP_ST, 7).2, name + ": its history is caught up")
+  page.stop()
+  other.stop()
+  p.core.stop()
+  p.shell.dispose()
+}
+
+///|
+test "a chat a press read ahead and nothing says shows is caught up, some of it kept" {
+  cap_worst_case("cap-some", 20, "after=20")
+}
+
+///|
+test "a chat a press read ahead and nothing says shows is caught up, none of it kept" {
+  cap_worst_case("cap-none", 0, "limit=")
 }

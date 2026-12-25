@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "gallery"
 import "hostapi"
@@ -16,7 +17,7 @@ import "view"
 
 // A file of a chat opened over the whole screen (still.fail apps/android chat/screens/FilePreview.kt, VideoViewer.kt,
 // FileKinds.kt kindOf, ChatFiles.kt FileData; web/src/FilePreview.tsx): images to zoom (a double tap, the bar's − and
-// +, the wheel) and pan (mbui's @motion.Zoom); videos played by the system's player (a native view over the
+// +, the wheel) and pan (Invar's @motion.Zoom); videos played by the system's player (a native view over the
 // canvas, src/ui/native.mbt), its bytes read through the core a part at a time (`station.file.part`); PDFs drawn by the
 // system page by page; HTML in a page of its own (a native web view: its scripts on, nothing of the app's reachable);
 // Markdown rendered; CSV as a table; code and text as they are. Anything else says it cannot be shown and offers the
@@ -24,7 +25,7 @@ import "view"
 // pointer, clicking blank space outside a sized picture (and outside active side arrow zones) closes it while clicking
 // the picture toggles bars and arrows, never hidden by themselves for the hand resting; with touch (including iPhone Duo
 // fitted view), tapping anywhere toggles bars and arrows while dragging down or a trackpad's two fingers going down
-// closes it (zuozijian, 2026-11-25, superseding the 2026-11-15 #6550 tap-picture-to-close rule and the idle auto-fade).
+// closes it (2026-11-25, superseding the 2026-11-15 #6550 tap-picture-to-close rule and the idle auto-fade).
 //
 // An image or a video flies from the chat's thumbnail and back into it; a video closed
 // so keeps the frame it was left at, which its thumbnail shows and where it goes on from when opened again
@@ -66,7 +67,7 @@ pub enum PKind {
   KMarkdown
   KCsv
   KHtml
-  KMbui
+  KWidget
   KCode
   KText
 }
@@ -111,8 +112,8 @@ pub fn preview_kind(name : String) -> (Option[PKind], String, String) {
     "csv" => Some((.KCsv, "text/csv"))
     "tsv" => Some((.KCsv, "text/tab-separated-values"))
     "html" | "htm" => Some((.KHtml, "text/html"))
-    "mbui" => Some((.KMbui, "application/json"))
-    "wasm" => Some((.KMbui, "application/wasm"))
+    "mbui" => Some((.KWidget, "application/json"))
+    "wasm" => Some((.KWidget, "application/wasm"))
     _ => Option::None
   }
   match media {
@@ -199,20 +200,25 @@ pub struct Viewer {
   pub sniffed : signals::Signal[Option[Bool]]
   pub sniffing : signals::Signal[Bool]
   pub bytes : signals::Signal[Option[Bytes]]
+  pub thumb_only : signals::Signal[Bool]
+  mut thumb_mime : String
   pub previewed : signals::Signal[Bool]
   pub zoomed_in : signals::Signal[Bool]
   pub whole_wanted : signals::Signal[Bool]
   pub whole_failed : signals::Signal[Bool]
   pub no_preview : signals::Signal[Bool]
+  pub stand_in_kept : signals::Signal[Bool]
   pub fetching : signals::Signal[Bool]
   pub got : signals::Signal[Option[(Double, Option[Double])]]
   pub error : signals::Signal[Option[String]]
   pub mut asked : Bool
+  // the system's foot band as last seen with no keyboard up (Viewer::foot_over)
+  pub mut foot_held : Double
   pub mut save_after : Bool
   pub mut share_after : Bool
   pub mut copy_after : Bool
   pub mut marks_after : Option[Bool]
-  pub mut download_asked : Bool
+  pub mut download_asked_purposes : Array[String]
   pub asked_told : signals::Signal[Int]
   pub mut install_after : Bool
   pub mut awake : Bool
@@ -249,6 +255,9 @@ pub struct Viewer {
   pub mut started : Bool
   pub mut closing : Bool
   pub fade : motion::Way
+  /// How much ground a preview of its colour closed under it drew as this one opened (open_preview), taken over again as
+  /// its way in is told (tree_way_told): -1, none.
+  pub mut ground_carried : Double
   pub mut held : Bool
   pub mut last_x : Double
   pub mut last_y : Double
@@ -625,7 +634,7 @@ fn route_way(from : (Double, Double, Double, Double), clear : Option[(Double, Do
 /// How the viewer's picture flies from a thumbnail of a chat's page made as nodes and back into it (View::shared's
 /// `route`, said here, the app's: the user, 2026-11-17, 「应该让使用的地方去控制飞行轨迹和高度（层级）」): out from under
 /// the chat's bar or composer at its own size first, as far as route_lift says, what of it is seen meanwhile no more
-/// than what they leave clear (mbui's Tree::stays_bounds), then grown to where the viewer shows it, over all of the
+/// than what they leave clear (Invar's Tree::stays_bounds), then grown to where the viewer shows it, over all of the
 /// page; one Move as long as all of it is far, the going out its share by how far it goes, the one handed to the other
 /// (route_handed) so that nothing stops or sets off in a step where they meet. What is seen of the thumbnail opened as
 /// it grows. `window`: the window's size. With it, how far what goes with the flight it is told of is at each moment
@@ -861,6 +870,13 @@ pub fn open_preview(station : String, key : String, a : Attachment, drive? : Opt
   if key != "" && tab_window_front(ChatRef::{ station: station, session: key, title: "", station_name: "" }, view_tab_key(station, key, a, drive, named)) is Some(_) {
     return
   }
+  // (opened again while the one closed still goes back, over a ground of its colour: its ground goes on from as much of
+  // it as was drawn (its fade, as far as it was taken down), never from none (a flash of the page under it) nor from
+  // more; its moment the event's, else none kept)
+  let carried = match (return_to_viewer, viewer.untracked(), pv_leaving.untracked(), ui::tree_cause()) {
+    (false, Option::None, Some(old), Some(now)) => Some((old, old.ground_alpha_at(now)))
+    _ => Option::None
+  }
   if return_to_viewer {
     match viewer.get() {
       Some(prev) => {
@@ -888,6 +904,11 @@ pub fn open_preview(station : String, key : String, a : Attachment, drive? : Opt
   if start >= 0.0 {
     v.start_at = start
   }
+  // (on up from there to whole as it sets out or its flight is told: set_out, tree_way_told)
+  match carried {
+    Some((old, alpha)) if alpha > 0.0 && old.ground_ink() == v.ground_ink() => v.carry_ground(alpha)
+    _ => ()
+  }
   viewer.set(Some(v))
 }
 
@@ -911,20 +932,24 @@ pub fn new_viewer(station : String, key : String, a : Attachment, drive : Option
     sniffed: signals::signal(Option::None),
     sniffing: signals::signal(false),
     bytes: signals::signal(Option::None),
+    thumb_only: signals::signal(false),
+    thumb_mime: "image/jpeg",
     previewed: signals::signal(false),
     zoomed_in: signals::signal(false),
     whole_wanted: signals::signal(false),
     whole_failed: signals::signal(false),
     no_preview: signals::signal(false),
+    stand_in_kept: signals::signal(false),
     fetching: signals::signal(false),
     got: signals::signal(Option::None),
     error: signals::signal(Option::None),
     asked: false,
+    foot_held: 0.0,
     save_after: false,
     share_after: false,
     copy_after: false,
     marks_after: Option::None,
-    download_asked: false,
+    download_asked_purposes: [],
     install_after: false,
     awake: true,
     awake_told: signals::signal(0),
@@ -967,6 +992,7 @@ pub fn new_viewer(station : String, key : String, a : Attachment, drive : Option
     started: false,
     closing: false,
     fade: motion::Way::new(0.0),
+    ground_carried: -1.0,
     held: false,
     last_x: 0.0,
     last_y: 0.0,
@@ -1491,6 +1517,59 @@ pub fn preview_video_open() -> Bool {
 }
 
 ///|
+/// Opacity threshold at which the full-window video viewer's black cinema ground switches window caption buttons
+/// between light and dark polarity (midpoint over a light page).
+let preview_video_dark_from : Double = 0.5
+
+///|
+/// Whether a full-window video viewer's black cinema ground is opaque enough (`>= 0.5`) on node `on`'s current frame
+/// to wear dark window controls, sampling `fade` and `zoom` pull-down via `on.drawn_while` so the buttons flip in
+/// lockstep with the painted backdrop instead of snapping on open or staying dark until `pv_leaving` clears.
+pub fn preview_video_dark(on : view::View) -> Bool {
+  let leaving = match pv_leaving.get() {
+    Some(v) if v.shown_kind() == Some(KVideo) => Some(v)
+    _ => Option::None
+  }
+  let open = match viewer.get() {
+    Some(v) if v.shown_kind() == Some(KVideo) => Some(v)
+    _ => Option::None
+  }
+  match (leaving, open) {
+    (Option::None, Option::None) => false
+    _ => {
+      match leaving {
+        Some(v) => { v.fade.said(); v.zoom.told() }
+        Option::None => ()
+      }
+      match open {
+        Some(v) => { v.fade.said(); v.zoom.told() }
+        Option::None => ()
+      }
+      let t = on.drawn_while(fn(at) {
+        let lg = match leaving {
+          Some(v) => v.fade.goes_at(at) || v.zoom.goes_at(at)
+          Option::None => false
+        }
+        let og = match open {
+          Some(v) => v.fade.goes_at(at) || v.zoom.goes_at(at)
+          Option::None => false
+        }
+        lg || og
+      })
+      let la = match leaving {
+        Some(v) => v.ground_alpha_at(t)
+        Option::None => 0.0
+      }
+      let oa = match open {
+        Some(v) => v.ground_alpha_at(t)
+        Option::None => 0.0
+      }
+      sf::dmax(la, oa) >= preview_video_dark_from
+    }
+  }
+}
+
+///|
 /// The kind it shows as, once known.
 pub fn Viewer::shown_kind(self : Viewer) -> Option[PKind] {
   match self.kind {
@@ -1512,7 +1591,7 @@ pub fn Viewer::told_of(self : Viewer) -> Bool {
     // (shown as it comes, however big)
     // (shown as it comes, however big)
     Some(_) if self.flows() => false
-    Some(_) => self.file.size > big_file && !self.big_previewed()
+    Some(_) => self.file.size > big_file && !self.big_previewed() && !self.stand_in_kept.get()
   }
 }
 
@@ -1541,8 +1620,12 @@ fn previewed_kind(name : String) -> Bool {
 /// Whether 查看原图 is offered: a big image's preview shown, the image itself not yet asked for (or its read failed:
 /// offered again, Viewer::whole_failed).
 pub fn Viewer::whole_offered(self : Viewer) -> Bool {
+  if self.thumb_only.get() { return false }
   self.asked_told.get() |> ignore
-  (self.big_previewed() || self.whole_failed.get()) && self.previewed.get() && !self.whole_wanted.get() && !self.asked
+  (((self.big_previewed() || self.whole_failed.get()) && self.previewed.get()) ||
+    (self.stand_in_kept.get() && self.bytes.get() is Option::None)) &&
+  !self.whole_wanted.get() &&
+  !self.asked
 }
 
 ///|
@@ -1996,14 +2079,16 @@ fn Viewer::wants_preview(self : Viewer) -> Bool {
 /// Whether the image itself is to be read in place of the preview it shows: zoomed into, or asked for (a big one's
 /// asked for alone: Viewer::big_previewed).
 pub fn Viewer::whole_due(self : Viewer) -> Bool {
+  if self.thumb_only.get() { return false }
   self.asked_told.get() |> ignore
-  self.previewed.get() &&
-  (self.asked || self.whole_wanted.get() || (self.zoomed_in.get() && !self.big_previewed() && !self.whole_failed.get()))
+  (self.previewed.get() || self.stand_in_kept.get()) &&
+  (self.asked || self.whole_wanted.get() || (self.zoomed_in.get() && !self.big_previewed() && !self.no_preview.get() && !self.whole_failed.get()))
 }
 
 ///|
 /// Its bytes as they are here to be saved, shared or installed: none while what is here is a preview.
 fn Viewer::whole_here(self : Viewer) -> Option[Bytes] {
+  if self.thumb_only.untracked() { return self.bytes.untracked() }
   if self.previewed.untracked() {
     Option::None
   } else {
@@ -2016,13 +2101,18 @@ fn Viewer::whole_here(self : Viewer) -> Option[Bytes] {
 pub fn Viewer::read_whole(self : Viewer, src : Source, done : (Result[Bytes, codec::Json]) -> Unit) -> Unit {
   // (its answer one change, whoever asked (the one shown, or read ahead beside it): what came, or that it failed, told
   // with its no longer being read, never what follows either running between them and asking again)
+  let thumb_only = signals::ref_new(false)
+  let thumb_mime = signals::ref_new("image/jpeg")
   let previewed = signals::ref_new(false)
   let done : (Result[Bytes, codec::Json]) -> Unit = fn(r) {
     signals::start_batch()
     self.got.set(Option::None)
     // (a read that failed changes nothing of what is shown: a preview's still a preview)
     if r is Ok(_) {
+      self.thumb_mime = thumb_mime.v
+      self.thumb_only.set(thumb_only.v)
       self.previewed.set(previewed.v)
+      self.stand_in_kept.set(false)
       self.whole_failed.set(false)
     }
     done(r)
@@ -2062,35 +2152,53 @@ pub fn Viewer::read_whole(self : Viewer, src : Source, done : (Result[Bytes, cod
           p.set("previewOnly", codec::Json::True)
         }
       }
-      (src.read_going)(
-        "station.file",
-        codec::Json::Object(p),
-        fn(v) {
-          if stale() { return }
-          match settings::field(Some(v), "loaded") {
-            Some(codec::Json::Number(n, _)) =>
-            self.got.set(Some((n, match settings::field(Some(v), "total") {
-              Some(codec::Json::Number(t, _)) => Some(t)
-              _ => Option::None
-            }),))
-            _ => ()
+      let progress = fn(v : codec::Json) {
+        if stale() { return }
+        match settings::field(Some(v), "loaded") {
+          Some(codec::Json::Number(n, _)) =>
+          self.got.set(Some((n, match settings::field(Some(v), "total") {
+            Some(codec::Json::Number(t, _)) => Some(t)
+            _ => Option::None
+          }),))
+          _ => ()
+        }
+      }
+      let accept = fn(answer : codec::Json, bytes : Bytes) {
+        if load is Some(l) && l.version != "" && !preview_bytes_match(bytes, l.version) {
+          done(Err(codec::Json::String(viz_tr("android-chat.preview.unreadable", args=[("name", self.file.name)]))))
+          return
+        }
+        thumb_only.v = settings::field(Some(answer), "thumbOnly") is Some(codec::Json::True)
+        if thumb_only.v {
+          thumb_mime.v = match settings::text(Some(answer), "type") {
+            "image/png" => "image/png"
+            "image/webp" => "image/webp"
+            _ => "image/jpeg"
           }
-        },
-        fn(r) {
-          if stale() { return }
-          match r {
-            Ok((answer, bytes)) => {
-              if load is Some(l) && l.version != "" && !preview_bytes_match(bytes, l.version) {
-                done(Err(codec::Json::String(viz_tr("android-chat.preview.unreadable", args=[("name", self.file.name)]))))
-                return
+        }
+        previewed.v = thumb_only.v || settings::field(Some(answer), "preview") is Some(codec::Json::True)
+        done(Ok(bytes))
+      }
+      (src.read_going)("station.file", codec::Json::Object(p), progress, fn(r) {
+        if stale() { return }
+        match r {
+          Ok((answer, bytes)) => accept(answer, bytes)
+          // Lightweight backups can omit originals below the viewer's normal preview threshold.
+          Err(e) if !preview && self.shown_kind() == Some(KImage) && settings::text(Some(e), "code") == "http_404" => {
+            let retry = p.copy()
+            retry.set("preview", codec::Json::True)
+            retry.set("previewOnly", codec::Json::True)
+            (src.read_going)("station.file", codec::Json::Object(retry), progress, fn(fallback) {
+              if stale() { return }
+              match fallback {
+                Ok((answer, bytes)) => accept(answer, bytes)
+                Err(_) => done(Err(e))
               }
-              previewed.v = preview && settings::field(Some(answer), "preview") is Some(codec::Json::True)
-              done(Ok(bytes))
-            }
-            Err(e) => done(Err(e))
+            })
           }
-        },
-      )
+          Err(e) => done(Err(e))
+        }
+      })
     }
     Some(_) => {
       let parts : Array[Bytes] = []
@@ -2242,7 +2350,7 @@ pub fn Viewer::fetch(self : Viewer, src : Source) -> Unit {
     }
     return
   }
-  let want = !v.told_of() || v.asked
+  let want = (!v.told_of() && (!v.stand_in_kept.get() || v.whole_wanted.get())) || v.asked
   // (a preview shown: the image itself once it is zoomed into or asked for, the preview shown till it comes)
   if want && !v.file.path.starts_with("draft:") && (v.bytes.get() is Option::None || v.whole_due()) && !v.fetching.get() &&
   v.error.get() is Option::None &&
@@ -2261,7 +2369,7 @@ pub fn Viewer::fetch(self : Viewer, src : Source) -> Unit {
             keep_read(v.id(), bytes)
           }
         }
-        Err(e) => v.read_failed(e)
+        Err(e) => v.read_failed(src, e)
       }
     })
   }
@@ -2272,7 +2380,7 @@ pub fn Viewer::fetch(self : Viewer, src : Source) -> Unit {
 /// before (`no_preview`, Viewer::big_previewed); a big image itself not come in its preview's place, the preview shown
 /// still with no failure on it, said in a toast, 查看原图 offered again (Viewer::whole_offered) and what asked for it
 /// (to save, share, copy) let go of; else the failure, where it is shown.
-fn Viewer::read_failed(self : Viewer, e : codec::Json) -> Unit {
+fn Viewer::read_failed(self : Viewer, src : Source, e : codec::Json) -> Unit {
   let said = match settings::text(Some(e), "message") {
     "" => e.stringify()
     m => m
@@ -2280,8 +2388,11 @@ fn Viewer::read_failed(self : Viewer, e : codec::Json) -> Unit {
   signals::start_batch()
   let waiting_marks = self.marks_after is Some(_)
   if settings::text(Some(e), "code") == "no_preview" && self.big_previewed() {
+    if self.has_real_stand_in(src) {
+      self.stand_in_kept.set(true)
+    }
     self.no_preview.set(true)
-  } else if self.previewed.untracked() && self.bytes.untracked() is Some(_) {
+  } else if (self.previewed.untracked() && self.bytes.untracked() is Some(_)) || self.stand_in_kept.untracked() {
     // (nothing of what was asked of the image itself done: keep the decoded preview visible,
     // clear zoom/whole trigger so fetch does not loop, toast why, and offer 查看原图 to retry)
     self.whole_wanted.set(false)
@@ -2290,6 +2401,9 @@ fn Viewer::read_failed(self : Viewer, e : codec::Json) -> Unit {
     self.asked = false
     self.save_after = false
     self.share_after = false
+    if self.copy_after {
+      ui::log("copy-image: read-failed source=viewer-deferred name=\{self.file.name} error=\{said}")
+    }
     self.copy_after = false
     self.install_after = false
     self.marks_after = Option::None
@@ -2444,6 +2558,12 @@ fn Viewer::tree_way_told(self : Viewer, start : Double, end : Double, grown : (D
   guard ms > 0.0 else { return }
   self.tree_way_end.set(end)
   self.tree_way.set(true)
+  // (its ground taken over from the one closed under it: as much of it drawn by the way it is drawn flying)
+  if !self.tree_back.untracked() && self.ground_carried >= 0.0 {
+    let alpha = self.ground_carried
+    self.ground_carried = -1.0
+    self.fade.put(self.fade_for_ground_alpha(alpha), loc="src/sfbase/viewer.pion@stillfail")
+  }
   if self.tree_back.untracked() {
     self.fade.go(0.0, motion::tween_to(duration=ms, ease=fn(x) { 1.0 - grown(start + x * ms) }), at=start, loc="src/sfbase/viewer.pion@stillfail")
   } else {
@@ -2687,7 +2807,7 @@ pub fn Viewer::bars_locked(self : Viewer) -> Bool {
   marks_said()
   marking.on ||
   self.image_loading() ||
-  ((self.shown_kind() == Some(KHtml) || self.shown_kind() == Some(KMbui)) && !self.source) ||
+  ((self.shown_kind() == Some(KHtml) || self.shown_kind() == Some(KWidget)) && !self.source) ||
   ui::screen_reader_on() ||
   ((self.shown_kind() != Some(KImage) || !self.manual_hidden) && self.near_bar) ||
   self.menu_open ||
@@ -2836,7 +2956,7 @@ pub fn Viewer::marks_came(self : Viewer, keep : (String, String, Bytes) -> Unit,
 ///|
 /// An image still coming (its thumbnail in its place meanwhile).
 pub fn Viewer::coming(self : Viewer) -> Bool {
-  self.shown_kind() == Some(KImage) && !self.file.path.starts_with("draft:") && self.bytes.get() is Option::None && self.error.get() is Option::None
+  self.shown_kind() == Some(KImage) && !self.file.path.starts_with("draft:") && self.bytes.get() is Option::None && self.error.get() is Option::None && (!self.stand_in_kept.get() || self.fetching.get())
 }
 
 ///|
@@ -2873,6 +2993,7 @@ pub fn Viewer::ask_install(self : Viewer) -> Unit {
   self.bytes.get() |> ignore
   match self.whole_here() {
     Some(b) => ui::install_package(self.file.name, b)
+    Option::None if self.core_downloadable() => self.request_download("install")
     Option::None => {
       self.error.set(Option::None)
       self.asked = true
@@ -2883,18 +3004,28 @@ pub fn Viewer::ask_install(self : Viewer) -> Unit {
 }
 
 ///|
-/// 下载: the file into the system's downloads (on a phone a picture or a film into its photo album: keep_way_of), once
-/// it is here. A chat's not read yet is downloaded by the core
-/// (downloads.mbt): on by itself whatever becomes of this viewer, how far it has come said here and on its message,
-/// kept once it is all here; a drive's is fetched first.
-pub fn Viewer::ask_save(self : Viewer) -> Unit {
-  self.bytes.get() |> ignore
-  match self.whole_here() {
-    // kept as keep_way_of says, said once the host has answered (keep.mbt)
-    // kept as keep_way_of says, said once the host has answered (keep.mbt)
-    Some(b) => keep_now_with(self.file.name, self.mime, b, fn(at) { self.note_saved(at) })
-    Option::None => self.ask_whole()
+/// Match the exported name and type to the available bytes, even when the original is absent.
+fn Viewer::export_file(self : Viewer) -> (String, String) {
+  if !self.thumb_only.untracked() { return (self.file.name, self.mime) }
+  let base = match utf16::rev_find(self.file.name, ".") {
+    Some(i) if i > 0 => utf16::exact_view(self.file.name, end=i)
+    _ => self.file.name
   }
+  let ext = match self.thumb_mime {
+    "image/png" => ".png"
+    "image/webp" => ".webp"
+    _ => ".jpg"
+  }
+  (base + "-thumb" + ext, self.thumb_mime)
+}
+
+///|
+/// 下载: the file into the system's downloads (on a phone a picture or a film into its photo album: keep_way_of), once
+/// it is here. Chat and drive files are downloaded by the core
+/// (downloads.mbt): on by itself whatever becomes of this viewer, how far it has come said here and on its message,
+/// kept once it is all here.
+pub fn Viewer::ask_save(self : Viewer) -> Unit {
+  self.save_now()
 }
 
 ///|
@@ -2911,7 +3042,13 @@ pub fn shares_out() -> Bool {
 /// nothing takes it.
 pub fn Viewer::ask_share(self : Viewer) -> Unit {
   match self.whole_here() {
-    Some(b) => if !ui::share("", self.file.name, self.mime, b) { toast_later(sf::t("android-misc.drive.noApp")) }
+    Some(b) => {
+      let (name, mime) = self.export_file()
+      if !ui::share("", name, mime, b) {
+        if ui::platform() == 4 { keep_now(name, mime, b) } else { toast_later(sf::t("android-misc.drive.noApp")) }
+      }
+    }
+    Option::None if self.core_downloadable() => self.request_download("share")
     Option::None => {
       self.error.set(Option::None)
       self.asked = true
@@ -2933,7 +3070,7 @@ pub fn Viewer::share_came(self : Viewer) -> Unit {
 ///|
 /// Ask for the whole image in place of its preview (e.g. when entering marking).
 pub fn Viewer::request_whole(self : Viewer) -> Unit {
-  if !self.file.path.starts_with("draft:") && self.previewed.untracked() && !self.asked {
+  if !self.thumb_only.untracked() && !self.file.path.starts_with("draft:") && self.previewed.untracked() && !self.asked {
     self.error.set(Option::None)
     self.asked = true
     self.asked_told.set(self.asked_told.untracked() + 1)
@@ -2945,17 +3082,31 @@ pub fn Viewer::request_whole(self : Viewer) -> Unit {
 pub fn Viewer::ask_copy(self : Viewer) -> Bool {
   match self.whole_here() {
     Some(b) => {
-      if !ui::clipboard_set_image(b, natural_side=self.copy_natural_side()) { return false }
+      let side = self.copy_natural_side()
+      ui::log("copy-image: start source=viewer name=\{self.file.name} mime=\{self.mime} bytes=\{b.length()} natural_side=\{side}")
+      if !ui::clipboard_set_image(b, natural_side=side) {
+        ui::log("copy-image: clipboard-failed source=viewer name=\{self.file.name} mime=\{self.mime} bytes=\{b.length()} natural_side=\{side}")
+        copy_failed_said()
+        return false
+      }
+      ui::log("copy-image: ok source=viewer name=\{self.file.name} bytes=\{b.length()}")
       ui::haptic(.KeyboardTap)
       self.copied += 1
       true
     }
     Option::None => {
-      if self.bytes.untracked() is Some(_) {
-        self.error.set(Option::None)
-        self.asked = true
-        self.copy_after = true
-        self.asked_told.set(self.asked_told.untracked() + 1)
+      match self.bytes.untracked() {
+        Some(prev) => {
+          ui::log("copy-image: deferred-whole source=viewer name=\{self.file.name} mime=\{self.mime} preview_bytes=\{prev.length()}")
+          self.error.set(Option::None)
+          self.asked = true
+          self.copy_after = true
+          self.asked_told.set(self.asked_told.untracked() + 1)
+        }
+        Option::None => {
+          ui::log("copy-image: no-bytes source=viewer name=\{self.file.name} mime=\{self.mime}")
+          copy_failed_said()
+        }
       }
       false
     }
@@ -2969,10 +3120,9 @@ pub fn Viewer::copy_came(self : Viewer) -> Unit {
     match self.whole_here() {
       Some(b) => {
         self.copy_after = false
-        if !ui::clipboard_set_image(b, natural_side=self.copy_natural_side()) { return }
-        ui::haptic(ui::Haptic::KeyboardTap)
-        self.copied += 1
-        toast_later(sf::t("common.copied"))
+        let side = self.copy_natural_side()
+        ui::log("copy-image: start source=viewer-deferred name=\{self.file.name} mime=\{self.mime} bytes=\{b.length()} natural_side=\{side}")
+        copy_image_then("viewer-deferred", b, natural_side=side, toast_ok=false, done=fn() { self.copied += 1 })
       }
       Option::None => ()
     }
@@ -2999,45 +3149,58 @@ pub fn Viewer::marks_finish_came(self : Viewer) -> Unit {
 pub fn Viewer::save_now(self : Viewer) -> Unit {
   self.bytes.get() |> ignore
   match self.whole_here() {
-    Some(b) => keep_now_with(self.file.name, self.mime, b, fn(at) { self.note_saved(at) })
+    Some(b) => {
+      let (name, mime) = self.export_file()
+      keep_now_with(name, mime, b, fn(at) { self.note_saved(at) })
+    }
     Option::None => self.ask_whole()
   }
 }
 
 ///|
-/// 下载 of what is not here yet: a chat's file downloaded by the core, anything else read whole first (Viewer::ask_save's).
-fn Viewer::ask_whole(self : Viewer) -> Unit {
-  if self.chat_file() {
-    self.download_asked = true
-  } else {
-    self.error.set(Option::None)
-    self.asked = true
-    self.save_after = true
+fn Viewer::core_downloadable(self : Viewer) -> Bool {
+  !self.named && !self.file.path.starts_with("draft:") && (self.chat_file() || self.drive is Some(_))
+}
+
+fn Viewer::request_download(self : Viewer, purpose : String) -> Unit {
+  self.error.set(None)
+  if !self.download_asked_purposes.contains(purpose) {
+    self.download_asked_purposes.push(purpose)
   }
   self.asked_told.set(self.asked_told.untracked() + 1)
 }
 
-///|
-/// The core's download of this chat's file while it is listed (under way, ready, failed): None for a drive's.
-pub fn Viewer::download(self : Viewer, src : Source) -> Option[codec::Json] {
-  if !self.chat_file() {
-    return Option::None
+fn Viewer::ask_whole(self : Viewer) -> Unit {
+  if self.core_downloadable() {
+    self.request_download("save")
+  } else {
+    self.error.set(None)
+    self.asked = true
+    self.save_after = true
+    self.asked_told.set(self.asked_told.untracked() + 1)
   }
-  download_of(src, self.station, self.key, self.name)
+}
+
+pub fn Viewer::download(self : Viewer, src : Source) -> Option[core_bus::TypedDownload] {
+  if !self.core_downloadable() { return None }
+  match self.drive {
+    Some(d) => download_of_drive(src, d.station, d.root, d.path)
+    None => download_of(src, self.station, self.key, self.name)
+  }
 }
 
 ///|
 /// Whether the core has the download `dl` under way (going, waiting for its station, ready, being saved).
-pub fn downloading(dl : Option[codec::Json]) -> Bool {
-  settings::flag(dl, "active")
+pub fn downloading(dl : Option[core_bus::TypedDownload]) -> Bool {
+  dl is Some(d) && d.active
 }
 
 ///|
 /// The core's download of the file this viewer shows called off (✕ under how far it has come: a press on a node of the
 /// window's tree, viewer_tree.mbt), as it is pressed.
-pub fn Viewer::cancel_download(self : Viewer, src : Source, dl : Option[codec::Json]) -> Unit {
+pub fn Viewer::cancel_download(self : Viewer, src : Source, dl : Option[core_bus::TypedDownload]) -> Unit {
   ignore(self)
-  download_cancel(src, settings::text(dl, "id"))
+  if dl is Some(d) { download_cancel(src, d.id) }
 }
 
 // ── an image ───────────────────────────────────────────────────────────
@@ -3307,6 +3470,23 @@ pub fn Viewer::picture(self : Viewer, src : Source) -> String {
   self.stand_in(src)
 }
 
+fn Viewer::has_real_stand_in(self : Viewer, src : Source) -> Bool {
+  if self.preview_image != "" && self.image != self.preview_image {
+    return true
+  }
+  if self.chat_file() {
+    match sent_picture_told(self.station, self.file) {
+      Some(k) if k != "" && k != "!" => return true
+      _ => ()
+    }
+  }
+  let thumb = match self.draft_id() {
+    Some(id) => writing_picture_told(id).unwrap_or("")
+    Option::None => if self.chat_file() { src.file_told(self.station, self.key, self.name) } else { "" }
+  }
+  thumb != "" && thumb != "!"
+}
+
 ///|
 /// What stands in for an image until its whole picture is here and decoded: the picture it was picked as here (one
 /// sent, one still in a draft: never asked of a station), else the station's thumbnail of it, else its likeness; ""
@@ -3359,7 +3539,12 @@ pub fn Viewer::read_near(self : Viewer, src : Source, before : Option[Viewer], a
               }
               Err(e) =>
               if settings::text(Some(e), "code") == "no_preview" {
+                signals::start_batch()
+                if n.has_real_stand_in(src) {
+                  n.stand_in_kept.set(true)
+                }
                 n.no_preview.set(true)
+                signals::end_batch()
               } else {
                 let said = match settings::text(Some(e), "message") {
                   "" => e.stringify()
@@ -3392,14 +3577,15 @@ pub fn Viewer::read_near(self : Viewer, src : Source, before : Option[Viewer], a
 
 ///|
 /// Where a picture of (nw, nh) shows fitted on a stage of (bw, bh) (the viewer's fit: a margin round it, never
-/// enlarged).
-pub fn fitted_rect(nw : Double, nh : Double, bw : Double, bh : Double, bar? : Double) -> Option[(Double, Double, Double, Double)] {
+/// enlarged), clear of `bar` at its top and `foot` at its foot.
+pub fn fitted_rect(nw : Double, nh : Double, bw : Double, bh : Double, bar? : Double, foot? : Double) -> Option[(Double, Double, Double, Double)] {
   let bar = match bar { Some(v) => v, None => 0.0 }
+  let foot = match foot { Some(v) => v, None => 0.0 }
 
   // (a zoom of its own, told once and nothing moving on it: the same at any moment)
   let z = motion::Zoom::new()
   z.boxed(bw, bh, at=0.0)
-  z.under_bars(bar, 0.0, at=0.0)
+  z.under_bars(bar, foot, at=0.0)
   z.natural(nw, nh, at=0.0)
   z.rect_at(0.0)
 }
@@ -3446,6 +3632,8 @@ pub fn Viewer::go(self : Viewer, c : ui::Ctx, src : Source, dir : Int, velocity 
       n.awake = self.awake
       n.manual_hidden = false
       n.awake_said()
+      // (the foot band kept while a phone's browser says none for its keyboard: where this one rests, the next rests)
+      n.foot_held = self.foot_held
       viewer.set(Some(n))
       pv_strip.near.remove(n.thumb_id())
       // (its whole picture let go of once the strip no longer slides it out: pv_previews_gone)
@@ -4041,7 +4229,7 @@ fn Viewer::check_saved(self : Viewer, src : Source) -> Unit {
     Some(d) => drive_file_here(src, d.station, d.root, d.path, d.size, d.mtime, apply)
     Option::None =>
     if self.named {
-      if self.station != "" && self.station == this_machine() && path_whole(self.file.path) {
+      if is_this_machine(self.station) && path_whole(self.file.path) {
         apply(self.file.path)
       }
     } else {

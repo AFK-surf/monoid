@@ -8,7 +8,7 @@ import "signals"
 import "ui"
 import "view"
 
-// Signed in with a workspace in view, laid out Small: the shell as nodes of the window's tree (mbui's view package,
+// Signed in with a workspace in view, laid out Small: the shell as nodes of the window's tree (Invar's view package,
 // the way there's 4), made once and changed as the app's state does, the pages and what floats over
 // them old views (islands) in it:
 //
@@ -18,7 +18,7 @@ import "view"
 //     waits) is its own (view_in);
 //   - the pages: the stack (app.nav) a node, each page on it a node of its own made as it is put on and let go as it
 //     leaves (what it made forgotten), the page in it built while it shows (an island), where it is drawn bound to its
-//     slide, which sets out at its cause's moment, once the core has given what the page shows (mbui's nav_view.mbt);
+//     slide, which sets out at its cause's moment, once the core has given what the page shows (Invar's nav/nav_view.pion);
 //   - over them, the bottom bar (bar_glass_node, bar_node.mbt) and what is open over the pages, nodes too (the
 //     presenters and the loupe over all of it: app_tree's).
 //
@@ -75,8 +75,7 @@ fn shell_is(src : sfbase::Source, width : Double) -> ShellIs {
 ///|
 /// The narrow shell (above), in node `v`.
 fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
-  // (on the window's ground, as the old view whole is (app_state_tree's): what no page covers, a page sliding, shows it)
-  v.ground(.By(fn() { sf::theme().p.bg }), loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
+  // nav_view paints each page. When a page slides, set_clear in app.pion supplies the same background underneath.
   // the window's top dragging it where nothing over it takes the press, as a way in's (entry_tree)
   v.show(fn() { ui::window_inset_now() }, fn(o) {
     o.over(.Is(true), loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
@@ -94,6 +93,16 @@ fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
     })
     |> ignore
   }, loc="src/sfapp/narrow_shell.pion@stillfail")
+  // back while the page in view holds it itself (sfbase's hold_back): neither the stack's nor the root's then, the page
+  // asked first, and gone back only where it lets it go. A node outside the pages, so that the swipe from a page's edge
+  // comes to it too (the stack follows neither while back is held); far enough across to be meant, as a hint shows
+  let held_hint = sfdesk::back_hint_new(v)
+  v.show(at_once=true, narrow_back_held, fn(b) {
+    b.follows_back(fn(step) { if held_hint.step(step) { sfbase::go_back() |> ignore } }) |> ignore
+    // (let go of by the page under the finger: the hint goes, and letting go does nothing)
+    b.owns(fn() { held_hint.step(view::BackStep::CalledOff) |> ignore }) |> ignore
+  }, loc="src/sfapp/narrow_shell.pion@stillfail")
+  v.owns(fn() { held_hint.clear() }) |> ignore
   // trackpad left-swipe forward along the app's history on web/desktop narrow windows, mirroring wide frames
   let fwd_hint = sfdesk::back_hint_new(v)
   let fwd_held : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
@@ -123,13 +132,26 @@ fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
   })
   |> ignore
   sfbase::configure_narrow_kept_left()
-  ui::nav_view(v, sfbase::app.nav, fn(_c, _page) { }, bg=fn() { sf::theme().p.bg }, ready=fn(page) {
+  // Back held by the page (hold_back) while the finger or the system's gesture already drags it off (a plugin's sheet or
+  // room come up by itself): the drag is called off, the page goes back to its place, and letting go does nothing.
+  // Not to be taken out as doing nothing: turning input off is what lets go of a drag and of a back gesture (Invar's
+  // View::presses), and nothing else public does both. Without it a touch goes on and leaves the page as it is let go;
+  // on Android the stack stops taking back at that moment and its gesture hears no more, so the page stays where the
+  // finger had it. Input is on again at once, at the same cause. Said before the pages are made, so that it runs before
+  // the stack lets back go: after, no gesture is left to call off. Where nothing holds back, no page is touched by this.
+  let pages : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  v.reacts(fn() { sfbase::back_held_now() && sfbase::app.nav.in_gesture() }, fn(on) {
+    if on && pages.v is Some(p) {
+      p.presses(.Is(false)).presses(.Is(true)) |> ignore
+    }
+  })
+  |> ignore
+  pages.v = Some(ui::nav_view(v, sfbase::app.nav, fn(_c, _page) { }, bg=fn() { sf::theme().p.bg }, ready=fn(page) {
     match sfbase::workspace_in_view(src).0 {
       Some(w) => page_ready(src, w, page)
       Option::None => true
     }
-  }, most=page_local_ms, made=fn(page) { covered_parked(narrow_made(src, page)) }, keeps_made=true, keeps_left=sfbase::chat_page_left_key, transition=ui::NavTransition::layered(), tab_moves_slot=false)
-  |> ignore
+  }, most=page_local_ms, made=fn(page) { covered_parked(narrow_made(src, page)) }, keeps_made=true, keeps_left=sfbase::chat_page_left_key, transition=ui::NavTransition::layered(), tab_moves_slot=false))
   // (a page pushed that waits for what it shows timed as a wait of the interaction that pushed it)
   sfbase::stack_waits_timed(v, src, fn(page) {
     match sfbase::workspace_in_view(src).0 {
@@ -174,7 +196,7 @@ fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
   v.reacts(fn() {
     match sfbase::workspace_in_view(src).0 {
       Some(w) => {
-        let active = place_of(sfbase::app.nav.top())
+        let active = bar_place_now()
         // (the width of the box it is laid out in, this node's: the window's less the system's bars beside it, as
         // the root's sides say it, told as either changes)
         let (left, right) = sides_room()
@@ -188,6 +210,9 @@ fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
       None => ()
     }
   })
+  // 远程's tabs not on top (sfbase's remote_space): a small tag floating over the pages at the window's side, never a
+  // bar pushing them down (active_strip.pion)
+  active_float_node(v, src)
   // ⌘K's search over a page other than the lists (sfdesk's keys.mbt, sfpages' search.mbt), under the bars: on the
   // page's ground, nothing of the page under it seen
   v.show(at_once=true, sfpages::search_over_on, fn(k) {
@@ -195,9 +220,6 @@ fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
     sfpages::search_over_ground_node(k)
     sfpages::search_page_node(k, src, fn() { sfbase::workspace_in_view(src).0 }, fn() { status_top_now(k.window_w()) }, .Whole)
   }, loc="src/sfapp/narrow_shell.pion@stillfail")
-  // the first-page splash & whole-icon squircle zoom-through over the pages, right beneath the floating bottom bar
-  // (which stays hidden while `first_page_waits` and glides in smoothly above the opening squircle on release)
-  first_splash_node(v)
   // the bottom bar over the pages: its glass, a finger on it the bar's at each event's moment, the bar drawn in it
   // (bar_node.mbt); on a place's top page with nothing over it (narrow_bar_shown); none while this device waits to be
   // confirmed in the workspace's safe mode (its Home is the wait: lock_gate)
@@ -205,6 +227,7 @@ fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
   if ui::platform() != 1 && ui::platform() != 2 {
     sfdesk::back_hint_node(v, fwd_hint)
   }
+  sfdesk::back_hint_node(v, held_hint)
   // ⌘K's panel over the pages (sfdesk's switcher.mbt), over what the old view puts over them
   sfdesk::switcher_node(v, src)
   // ⌘/'s shortcuts, presented as the shell's keys_open says (sfdesk's shortcuts.mbt)
@@ -287,7 +310,19 @@ fn narrow_lists(c : ui::Ctx) -> Unit {
 /// back to the chats): nothing pushed on the stack, no menu, sheet or presenter over it. All it reads is told as it
 /// changes (the stack, the presenters).
 fn narrow_takes_back() -> Bool {
-  sfbase::app.nav.depth() == 1 && sfbase::app.nav.top() != .Home && !sfbase::app.menu && !sheet_open() && !sf::presenting()
+  sfbase::app.nav.depth() == 1 && sfbase::app.nav.top() != .Home && !sfbase::back_held_now() && narrow_back_free()
+}
+
+///|
+/// Whether back is the page's in view, which holds it itself (sfbase's back_held_now), with nothing over it.
+fn narrow_back_held() -> Bool {
+  sfbase::back_held_now() && narrow_back_free()
+}
+
+///|
+/// Whether nothing over the narrow stack takes back first: no menu, sheet or presenter.
+fn narrow_back_free() -> Bool {
+  !sfbase::app.menu && !sheet_open() && !sf::presenting()
 }
 
 ///|
@@ -295,8 +330,8 @@ fn narrow_takes_back() -> Bool {
 /// confirmed in the workspace's safe mode (its Home is the wait: lock_gate).
 fn narrow_bar_shown(src : sfbase::Source, w : sfbase::Workspace) -> Bool {
   let root = sfbase::app.nav.top()
-  let waiting = root == .Home && settings::lock_waiting(sfbase::settings_core(src, w), w.id)
-  sfbase::app.nav.depth() == 1 && place_of(root) is Some(_) && !sfpages::search_bar_away() && !waiting
+  let waiting = narrow_gate_kind(src, w, root) != .None
+  sfbase::app.nav.depth() == 1 && place_of(root) is Some(_) && root != .Place("monoid-link") && !sfpages::search_bar_away() && !waiting
 }
 
 ///|
@@ -376,6 +411,7 @@ fn narrow_made(src : sfbase::Source, page : sfbase::Page) -> Option[(String, (vi
     // (a place of the bottom bar's whose page is one of those: that page under the place's top bar, place_page's, made
     // under its own kind)
     sfbase::Page::Place("remote") => narrow_made_as(src, .Place("remote"), true)
+    sfbase::Page::Place("monoid-link") => narrow_made_as(src, page, false)
     // (待处理: the bottom bar's place at the root of the stack, else a page over another, Home's 等我处理)
     sfbase::Page::Place("attention") =>
     narrow_made_as(src, page, signals::untracked(fn() { sfbase::app.nav.is_root_place(.Place("attention")) }))
@@ -404,7 +440,7 @@ fn narrow_made(src : sfbase::Source, page : sfbase::Page) -> Option[(String, (vi
 /// covered rest keeps them warm): 账号's 设置 under 关于 was told each station's change of the stations', the accounts',
 /// the connects', the vaults' and the workspace's lists, and Home under a chat each of the chats', each message parsed
 /// on the frame's thread while the page on top scrolled (sfapp_realsize's scroll_scale_test). Through the slide both
-/// pages are drawn whole. Replays of traces from before keep each held (`MBUI_COVERED_PARK`).
+/// pages are drawn whole. Replays of traces from before keep each held (`STILLFAIL_COVERED_PARK`).
 fn covered_parked(made : Option[(String, (view::View, () -> sfbase::Page, Option[sfbase::Page], () -> Int, Int) -> Unit)]) -> Option[(String, (view::View, () -> sfbase::Page, Option[sfbase::Page], () -> Int, Int) -> Unit)] {
   match made {
     Some((kind, f)) if (sfbase::covered_park_enabled.v)() =>
@@ -469,7 +505,7 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
             // of the bottom bar's under the top bar, which names it, over the bottom bar: place_page's)
             if place {
               let width = v.window_w()
-              sf::PageFrame::{ back: Option::None, top: status_top_now(width) + bar_h + 8.0, foot: nav_foot() + bar_room_at(width), named: true }
+              sf::PageFrame::{ back: Option::None, top: status_top_now(width) + bar_h_now() + 8.0, foot: nav_foot() + bar_room_at(width), named: true }
             } else {
               sf::PageFrame::{ back: collections::opt_map(under, sfbase::back_label), top: status_top_now(v.window_w()), foot: nav_foot(), named: false }
             }
@@ -477,10 +513,13 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
           let home_waiting : signals::Signal[Bool] = signals::signal(false)
           v.pick(fn() {
             sfbase::workspace_owners_version.get() |> ignore
-            collections::opt_map(sfbase::workspace_in_view(src).0, fn(w) { (w.id, sfbase::workspace_explicit_owner_of(w.id)) })
+            collections::opt_map(sfbase::workspace_in_view(src).0, fn(w) {
+              let gate = if place && under is None && kind != "home" { narrow_gate_kind(src, w, page()) } else { sfbase::PaneGate::None }
+              (w.id, sfbase::workspace_explicit_owner_of(w.id), gate)
+            })
           }, fn(p, id) {
             match id {
-              Some((ws_id, _)) => sfbase::record_entry_identity(serial, ws_id)
+              Some((ws_id, _, _)) => sfbase::record_entry_identity(serial, ws_id)
               None => ()
             }
             let last_gen = signals::ref_new(0)
@@ -488,6 +527,13 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
               let gen = next_place_actions_gen()
               last_gen.v = gen
               page_actions.set(Some((make, gen)))
+              // (let go of with what gave it, not only with the page: a part of the page made again in place (远程's
+              // list as 实验性功能's remoteWorkspace turns off) takes its keys off the bar with it)
+              signals::on_cleanup(fn() {
+                if page_actions.untracked() is Some((_, g)) && g == gen {
+                  page_actions.set(Option::None)
+                }
+              })
             }
             p.owns(fn() {
               if last_gen.v > 0 && page_actions.untracked() is Some((_, g)) && g == last_gen.v {
@@ -501,7 +547,7 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
                 let here = fn() { settings::here_of(core, w.id, w.name) }
                 settings::frame(core, signals::untracked(here))
                 // (a dialog a fixture's mode puts up over its page, before the page is made: setting_page's)
-                sfdesk::settings_fixture(src, core)
+                sfdesk::run_settings_fixture(src, core)
                 // (its words in pieces picked with the mouse, as an old view's page's in this frame are (narrow_page's
                 // c.selectable), before what it holds is made)
                 ui::words_picked(p)
@@ -509,26 +555,41 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
                   let tips = sf::TipLayer::new(fn() { Option::None })
                   p.grow(.Is(1.0), loc="src/sfapp/narrow_shell.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/narrow_shell.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/narrow_shell.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
                   bar_built_node(p, fn() { .Home })
-                  p.pick(fn() { collections::opt_map(sfbase::workspace_in_view(src).0, fn(ws) { settings::lock_waiting(core, ws.id) }).unwrap_or(false) }, fn(q, waiting) {
+                  p.pick(fn() { narrow_gate_kind(src, w, page()) }, fn(q, gate) {
+                    let waiting = gate != .None
                     if home_waiting.untracked() != waiting {
                       home_waiting.set(waiting)
                     }
                     q.grow(.Is(1.0), loc="src/sfapp/narrow_shell.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/narrow_shell.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/narrow_shell.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
                     if waiting {
-                      lock_gate_node(q, src, core)
+                      workspace_gate_node(q, src, core, gate)
                     } else {
                       home_node(q, src, tips, stint, serial=serial, shown=fn() { sfbase::app.nav.shows(serial) })
                     }
                   }, loc="src/sfapp/narrow_shell.pion@stillfail")
                 } else {
-                  f(p, core, here, frame, stint, acts, serial)
+                  let gate = match id { Some((_, _, g)) => g, None => sfbase::PaneGate::None }
+                  if home_waiting.untracked() != (gate != .None) {
+                    home_waiting.set(gate != .None)
+                  }
+                  if gate == .None {
+                    f(p, core, here, frame, stint, acts, serial)
+                  } else {
+                    p.grow(.Is(1.0), loc="src/sfapp/narrow_shell.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/narrow_shell.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/narrow_shell.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
+                    workspace_gate_node(p, src, core, gate)
+                    p.box(fn(bar) {
+                      bar.over(.Is(true), loc="src/sfapp/narrow_shell.pion@stillfail").lies_along(.Is(.Start), loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
+                      home_top_bar_node(bar, src, sf::TipLayer::new(fn() { Option::None }), fn() { sfbase::workspace_in_view(src).0 }, fn() { Option::None }, bell=fn() { false }, shown=fn() { sfbase::app.nav.shows(serial) })
+                    }, loc="src/sfapp/narrow_shell.pion@stillfail")
+                    |> ignore
+                  }
                 }
               }
               Option::None => ()
             }
           }, loc="src/sfapp/narrow_shell.pion@stillfail")
           // Home, a place, and pushed sub-pages draw their own top bar / scroll-edge backdrop under the status bar.
-          narrow_made_top(outer, has_top=place || kind == "home" || (under is Some(_) && kind != "screen"))
+          narrow_made_top(outer, has_top=place || kind == "home" || kind == "place/monoid-link" || (under is Some(_) && kind != "screen"))
           // Home's top bar and search overlay stay mounted on `outer` across workspace switches so the workspace
           // switcher liquid-glass pill stays alive for the 610ms popover close morph and top-bar pills never remount.
           if kind == "home" {
@@ -586,14 +647,15 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
             outer.box(fn(o) {
               o
               .over(.Is(true), loc="src/sfapp/narrow_shell.pion@stillfail")
+              .laid_nowhere(.By(fn() { home_waiting.get() }), loc="src/sfapp/narrow_shell.pion@stillfail")
               .alpha(.By(fn() { if sfbase::app.nav.is_swapping_out(serial) { 0.0 } else { 1.0 } }), loc="src/sfapp/narrow_shell.pion@stillfail")
               |> ignore
               place_top_bar_node(o, fn() {
-                match page() {
+                place_title(src, match page() {
                   sfbase::Page::Place(n) => n
                   sfbase::Page::Files => "files"
                   _ => ""
-                }
+                })
               }, fn() { page_actions.get() }, title_alpha=fn(n) { sfbase::app.nav.tab_title_alpha(serial, fn() { sfbase::app.nav.tab_moment(n) }) })
               |> ignore
             }, loc="src/sfapp/narrow_shell.pion@stillfail")
@@ -628,10 +690,7 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
       })
       |> ignore
     }),)
-    // the chats' lists under Home's top bar (home_node); a device waiting to be confirmed in the workspace's safe mode
-    // sees that instead (lock_gate_node)
-    // the chats' lists under Home's top bar (home_node); a device waiting to be confirmed in the workspace's safe mode
-    // sees that instead (lock_gate_node)
+    // Home shows chats under its top bar unless workspace_gate_node shows confirmation or first-station setup.
     sfbase::Page::Home => made_at("home", place, fn(_p, _core, _here, _frame, _stint, _acts, _serial) { () })
     .Settings | .Setting(settings::Route::Home) =>
     made("settings", fn(p, core, here, frame, stint, _acts) {
@@ -671,15 +730,6 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     made("station-move/" + st, fn(p, core, here, frame, _stint, _acts) {
       sfpages::station_move_node(p, core, here, st, on_back=core.pop, frame=frame)
     })
-    .Setting(.AutoDecisions) =>
-    made("auto-decisions", fn(p, core, here, frame, _stint, _acts) {
-      sfpages::decisions_node(p, core, here, on_back=core.pop, frame=frame)
-    })
-    .Setting(.AutoCompletion) =>
-    // (what it does in its place's top bar as a place; at its head as a page of the stack)
-    made("auto-completion", fn(p, core, here, frame, _stint, acts) {
-      sfpages::completion_node(p, core, here, on_back=core.pop, frame=frame, bar_actions?=if place { Some(acts) } else { Option::None })
-    })
     .Setting(.Usage) =>
     // (what it does in its place's top bar as a place; at its head as a page of the stack)
     made("usage", fn(p, core, here, frame, _stint, acts) {
@@ -702,20 +752,20 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     made("memory-doc/" + address + "/" + skill + "/" + at.to_string(), fn(p, core, here, frame, _stint, _acts) {
       sfpages::memory_doc_node(p, core, here, address, skill, at, on_back=core.pop, frame=frame)
     })
-    .Setting(.AutoPolicy(st)) =>
-    made("auto-policy/" + st, fn(p, core, here, frame, _stint, _acts) { sfpages::policy_node(p, core, here, st, on_back=core.pop, frame=frame) })
     .Setting(.Appearance) =>
     made("appearance", fn(p, core, _here, frame, _stint, _acts) { sfpages::appearance_node(p, core, on_back=core.pop, frame=frame) })
     .Setting(.Experimental) =>
     made("experimental", fn(p, core, here, frame, _stint, _acts) { sfpages::experimental_node(p, core, here, on_back=core.pop, frame=frame) })
-    .Setting(.Projects) =>
-    made("projects", fn(p, core, here, frame, _stint, _acts) { sfpages::projects_page_node(p, src, core, here(), on_back=core.pop, frame=frame) })
-    .Setting(.Project(name)) =>
-    made("project/" + name, fn(p, core, here, frame, _stint, _acts) { sfpages::project_detail_page_node(p, src, core, here(), name, on_back=core.pop, frame=frame) })
+    .Setting(.Classic) =>
+    made("classic", fn(p, core, here, frame, _stint, _acts) { sfpages::classic_node(p, core, here, on_back=core.pop, frame=frame) })
+    .Setting(.Tags) =>
+    made("tags", fn(p, core, here, frame, _stint, _acts) { sfpages::tags_page_node(p, src, core, here(), on_back=core.pop, frame=frame) })
     .Setting(.LocalStation) =>
     made("local-station", fn(p, core, _here, frame, _stint, _acts) { sfpages::local_station_node(p, core, on_back=core.pop, frame=frame) })
+    .Setting(.Skydive) =>
+    made("skydive", fn(p, core, here, frame, _stint, _acts) { sfpages::skydive_node(p, core, here, on_back=core.pop, frame=frame) })
     .Setting(.Permissions) =>
-    made("permissions", fn(p, core, _here, frame, _stint, _acts) { sfpages::permissions_node(p, core, on_back=core.pop, frame=frame) })
+    made("permissions", fn(p, core, here, frame, _stint, _acts) { sfpages::permissions_node(p, core, here, on_back=core.pop, frame=frame) })
     .Setting(.Me) =>
     made("me", fn(p, core, here, frame, stint, _acts) { sfpages::me_node(p, core, here, on_back=core.pop, frame=frame, stint=stint) })
     .Setting(.Fonts) => made("fonts", fn(p, core, _here, frame, _stint, _acts) { sfpages::fonts_node(p, core, on_back=core.pop, frame=frame) })
@@ -729,8 +779,12 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     })
     .Setting(settings::Route::Workspace) =>
     made("workspace", fn(p, core, here, frame, stint, _acts) { sfpages::workspace_node(p, core, here, on_back=core.pop, frame=frame, stint=stint) })
+    .Setting(settings::Route::Members) =>
+    made("members", fn(p, core, here, frame, stint, _acts) { sfpages::members_node(p, core, here, on_back=core.pop, frame=frame, stint=stint) })
     .Setting(.VaultItems) =>
     made("vault-items", fn(p, core, here, frame, _stint, _acts) { sfpages::vault_items_node(p, core, here, on_back=core.pop, frame=frame) })
+    .Setting(.VaultGrants) =>
+    made("vault-grants", fn(p, core, here, frame, _stint, _acts) { sfpages::vault_grants_node(p, core, here, on_back=core.pop, frame=frame) })
     .Setting(.KeptFiles) => made("kept", fn(p, core, _here, frame, _stint, _acts) { settings::kept_node(p, core, on_back=core.pop, frame=frame) })
     // (by its station and thread: another chat's another page)
     // (by its station and thread: another chat's another page)
@@ -785,8 +839,9 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     .Drive(at) =>
     made_at("drive/" + at.station + "/" + at.root.unwrap_or("") + "/" + at.path, false, fn(p, _core, _here, frame, _stint, _acts, serial) {
       guard sfbase::workspace_in_view(src).0 is Some(w) else { return }
+      let drive_ws = sfbase::account_scope(w.id, at.station)
       let under = sfbase::app.nav.under()
-      sfpages::drive_page_node(p, src, w.id, fn() { at }, frame=fn() {
+      sfpages::drive_page_node(p, src, drive_ws, fn() { at }, frame=fn() {
         let f : sf::PageFrame = frame()
         sf::PageFrame::{ ..f, back: collections::opt_map(under, fn(u) { drive_back_label(src, w, u) }) }
       }, width=fn() { p.window_w() }, on_back=fn() { sfbase::go_back() |> ignore }, go=drive_go_back_to, shown=fn() { sfbase::app.nav.shows(serial) })
@@ -823,12 +878,20 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     // a station's terminal: the whole window, its bar under the status bar (terminal_node)
     sfbase::Page::Terminal(at) =>
     made("terminal/" + at.station + "/" + at.terminal, fn(p, core, _here, frame, _stint, _acts) {
-      sfpages::terminal_pane_node(p, src, at, back=fn() { frame().back.unwrap_or(sf::t("common.back")) }, on_back=core.pop, top=fn() { frame().top }, on_switch_page=fn(next) { sfbase::app.nav.replace(next) })
+      sfpages::terminal_pane_node(p, src, at, back=fn() { frame().back.unwrap_or(sf::t("common.back")) }, on_back=core.pop, top=fn() { frame().top }, on_resolved=fn(real_id, real_cwd) { terminal_named(at, real_id, real_cwd) }, on_switch_page=fn(next) { sfbase::app.nav.replace(next) })
     })
     // a page of the open web: the whole window, its one bar at the foot (sfpages' web_page_node)
     .WebPage(at) =>
     made("web/" + at.url, fn(p, core, _here, frame, _stint, _acts) {
       sfpages::web_page_node(p, at, sfpages::WebPageIn::Narrow, fn() { frame().back.unwrap_or(sf::t("common.back")) }, core.pop, fn() { frame().top }, foot=fn() { frame().foot })
+    })
+    sfbase::Page::Place("monoid-link") =>
+    made("place/monoid-link", fn(p, _core, _here, frame, _stint, _acts) {
+      p.grow(.Is(1.0), loc="src/sfapp/narrow_shell.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/narrow_shell.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/narrow_shell.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
+      if sfbase::monoid_link_available() {
+        // (the page whole: the plugin draws the bar and keeps clear of the window's insets itself)
+        sfbase::monoid_link_mount_node(p, src, true, top=fn() { frame().top })
+      }
     })
     sfbase::Page::Place("attention") =>
     made("place/attention", fn(p, core, _here, frame, _stint, acts) {
@@ -838,8 +901,22 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
       }
     })
     sfbase::Page::Place("remote") =>
-    made("place/remote", fn(p, _core, here, frame, stint, _acts) {
-      sfpages::remote_page_node(p, src, fn() { here().workspace }, frame=frame, stint=stint)
+    made("place/remote", fn(p, core, here, frame, stint, acts) {
+      // (实验性功能's remoteWorkspace off: its page as it was, each station's views under it)
+      p.pick(at_once=true, fn() { sfbase::remote_workspace_on(src) }, fn(b, on) {
+        b.grow(.Is(1.0), loc="src/sfapp/narrow_shell.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
+        if on {
+          sfpages::remote_arc_page_node(b, src, fn() { here().workspace }, on_back=core.pop, frame=frame, shown=fn() { sfbase::app.nav.top() == .Place("remote") }, bar_actions?=if place { Some(acts) } else { Option::None })
+        } else {
+          sfpages::remote_page_node(b, src, fn() { here().workspace }, frame=frame, stint=stint)
+        }
+      }, loc="src/sfapp/narrow_shell.pion@stillfail")
+    })
+    // (连接远程: 远程's machines as a page of their own over 远程, as a new chat is over the chats; what it opens takes its
+    // place on the stack)
+    sfbase::Page::RemoteConnect =>
+    made("remote-connect", fn(p, core, here, frame, _stint, _acts) {
+      sfpages::remote_connect_page_node(p, src, fn() { here().workspace }, on_back=core.pop, frame=frame)
     })
     // (by its station: another station's another page, not this one become it)
     // (by its station: another station's another page, not this one become it)
@@ -858,7 +935,7 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     .Setting(.Presets) =>
     made("presets", fn(p, core, here, frame, _stint, _acts) { sfpages::presets_page_node(p, src, core, here, on_back=core.pop, frame=frame) })
     .Setting(.Jobs) =>
-    made("jobs", fn(p, core, here, frame, _stint, _acts) { sfpages::jobs_page_node(p, core, here, on_back=core.pop, frame=frame) })
+    made("jobs", fn(p, core, here, frame, _stint, _acts) { sfpages::jobs_page_node(p, core, here, src=src, on_back=core.pop, frame=frame) })
     .Setting(.Memory(address)) =>
     made("memory/" + address, fn(p, core, here, frame, _stint, _acts) {
       sfpages::memory_node(p, core, here, address, on_back=core.pop, frame=frame)
@@ -892,11 +969,11 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     // stations (sfpages' stations_list.mbt, profiles_list.mbt); as a place of the bottom bar's, their ＋ the bar's notch
     .Setting(.Stations) =>
     made_at("stations", place, fn(p, core, here, frame, _stint, _acts, serial) {
-      sfpages::stations_list_node(p, core, here, on_back=core.pop, frame=frame, shown=fn() { sfbase::app.nav.shows(serial) })
+      sfpages::stations_list_node(p, core, here, src=src, on_back=core.pop, frame=frame, shown=fn() { sfbase::app.nav.shows(serial) })
     })
     .Setting(.StationsOverview) =>
     made("stations-overview", fn(p, core, here, frame, _stint, acts) {
-      sfpages::stations_overview_node(p, core, here, on_back=core.pop, frame=frame, bar_actions?=if place { Some(acts) } else { Option::None })
+      sfpages::stations_overview_node(p, core, here, open_updates=fn() { sfpages::station_updates_dialog(src, core, here().workspace) }, on_back=core.pop, frame=frame, bar_actions?=if place { Some(acts) } else { Option::None })
     })
     .Setting(.Hub) =>
     made("hub", fn(p, core, here, frame, _stint, _acts) {
@@ -908,7 +985,7 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     })
     .Setting(.Profiles("")) =>
     made("profiles/", fn(p, core, here, frame, _stint, acts) {
-      sfpages::profiles_list_node(p, core, here, "", on_back=core.pop, frame=frame, bar_actions?=if place { Some(acts) } else { Option::None })
+      sfpages::profiles_list_node(p, core, here, "", on_back=core.pop, frame=frame, bar_actions?=if place { Some(acts) } else { Option::None }, bar_owns_add=place)
     })
     .Setting(.ProfilesOverview) =>
     made("profiles-overview", fn(p, core, here, frame, _stint, acts) {
@@ -978,19 +1055,19 @@ fn narrow_made_top(v : view::View, has_top~ : Bool) -> Unit {
 ///|
 /// A place's top bar as nodes, over a page made once at a place of the bottom bar's (place_top_bar's): on the bar's
 /// glass, under the status bar, 16 in, 10 apart, as high as a top bar at least; the place's name (the page's entry as it
-/// is now, `place`), what its page does at its end where it gave the bar any (`actions`: made again as the page that
+/// is now, `title`: place_title's), what its page does at its end where it gave the bar any (`actions`: made again as the page that
 /// gave them is, laid out narrow at a head's end: head_end's), settings at the right edge (as at Home's).
-fn place_top_bar_node(v : view::View, place : () -> String, actions : () -> Option[((view::View) -> Unit, Int)], title_alpha? : (view::View) -> Double) -> Unit {
+fn place_top_bar_node(v : view::View, title : () -> String, actions : () -> Option[((view::View) -> Unit, Int)], title_alpha? : (view::View) -> Double) -> Unit {
   let title_alpha = match title_alpha { Some(x) => x, None => fn(_) { 1.0 } }
 
   // (over the page, as place_page draws it: nothing of it cut but its name)
-  place_top_bar_glass(v, place, actions, title_alpha=title_alpha)
+  place_top_bar_glass(v, title, actions, title_alpha=title_alpha)
 }
 
 ///|
 /// Progressive blur soft scroll-edge backdrop for floating-pill narrow top bars (iOS 26 UIScrollEdgeEffect.soft):
 /// blurs and veils scrolled content progressively over the lower `fade_h` pt down to `base_h`, degrading to a
-/// solid `p.bg` alpha fade under `MBUI_GLASS=solid`.
+/// solid `p.bg` alpha fade under `INVAR_GLASS=solid`.
 fn narrow_bar_scrim_node(parent : view::View, base_h : (view::View) -> Double, fade_h : (view::View) -> Double) -> Unit {
   sf::top_scroll_edge_node(parent, base_h, fade_h, bg=fn() { sf::theme().p.bg }, shield=true, loc="src/sfapp/narrow_shell.pion@stillfail")
   |> ignore
@@ -999,7 +1076,7 @@ fn narrow_bar_scrim_node(parent : view::View, base_h : (view::View) -> Double, f
 ///|
 /// place_top_bar_node's bar in `v`: soft bottom-fade scrim behind the title (no full-width `glass_bar()` to avoid
 /// glass-on-glass) with the right-side settings action inside a floating liquid glass circle.
-fn place_top_bar_glass(v : view::View, place : () -> String, actions : () -> Option[((view::View) -> Unit, Int)], title_alpha? : (view::View) -> Double) -> Unit {
+fn place_top_bar_glass(v : view::View, title : () -> String, actions : () -> Option[((view::View) -> Unit, Int)], title_alpha? : (view::View) -> Double) -> Unit {
   let title_alpha = match title_alpha { Some(x) => x, None => fn(_) { 1.0 } }
 
   v.box(fn(g) {
@@ -1019,12 +1096,12 @@ fn place_top_bar_glass(v : view::View, place : () -> String, actions : () -> Opt
         .basis(.Is(Some(0.0)), loc="src/sfapp/narrow_shell.pion@stillfail")
         .keeps_held(.Is(true), loc="src/sfapp/narrow_shell.pion@stillfail")
         .fits(.Is(true), loc="src/sfapp/narrow_shell.pion@stillfail")
-        .height(.Is(Some(34.0)), loc="src/sfapp/narrow_shell.pion@stillfail")
+        .height(.Is(Some(sf::nav_pill_key())), loc="src/sfapp/narrow_shell.pion@stillfail")
         .row(.Is(true), loc="src/sfapp/narrow_shell.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfapp/narrow_shell.pion@stillfail")
         .alpha(.By(fn() { title_alpha(t) }), loc="src/sfapp/narrow_shell.pion@stillfail")
         |> ignore
-        sf::top_bar_title_node(t, fn() { place_label(place()) }, loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
+        sf::top_bar_title_node(t, title, loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
       }, loc="src/sfapp/narrow_shell.pion@stillfail")
       |> ignore
       row.show(fn() { actions() is Some(_) }, fn(a) {
@@ -1043,12 +1120,12 @@ fn place_top_bar_glass(v : view::View, place : () -> String, actions : () -> Opt
           }
         }, loc="src/sfapp/narrow_shell.pion@stillfail")
       }, loc="src/sfapp/narrow_shell.pion@stillfail")
-      // settings at the right edge, as at Home's: standalone 40pt liquid glass circle
-      sf::bar_pill_group_node(row, height=40.0, pad=3.0, gap=0.0, adaptive=true, fn(set_pill) {
+      // settings at the right edge, as at Home's: standalone liquid glass circle
+      sf::nav_pill_group_node(row, gap=0.0, adaptive=true, fn(set_pill) {
         sf::round_key_node(set_pill, "settings", fn() { sfbase::tr("android-chat.home.settings") }, fn() {
           sfbase::history_push()
           sfbase::app.nav.push(sfbase::Page::Settings)
-        }, loc="src/sfapp/narrow_shell.pion@stillfail")
+        }, icon_size=sf::nav_icon_size(touch_size=22.0), loc="src/sfapp/narrow_shell.pion@stillfail")
       }, loc="src/sfapp/narrow_shell.pion@stillfail")
       |> ignore
     }, loc="src/sfapp/narrow_shell.pion@stillfail")
@@ -1066,4 +1143,15 @@ fn place_top_bar_glass(v : view::View, place : () -> String, actions : () -> Opt
 fn next_place_actions_gen() -> Int {
   place_actions_made.v += 1
   place_actions_made.v
+}
+
+///|
+fn narrow_gate_kind(src : sfbase::Source, w : sfbase::Workspace, root : sfbase::Page) -> sfbase::PaneGate {
+  if place_of(root) is None || (root == .Place("attention") && sfbase::inbox_on(src)) {
+    .None
+  } else if root == .Home || sfbase::workspace_station_count(src, w.id) == Some(0) {
+    sfbase::workspace_gate(src, w)
+  } else {
+    .None
+  }
 }

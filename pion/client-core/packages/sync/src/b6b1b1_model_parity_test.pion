@@ -939,7 +939,7 @@ fn rm_run_m7(cc : RmCryptoCache, seed : Int, away : Bool, attack_opt : Option[St
   look(w, "m7 seed " + seed.to_string() + ", at the end", [])
 }
 
-fn rm_run_m8(cc : RmCryptoCache, seed : Int, away : Bool, look : (RmWorld4, String, Array[form::Json]) -> Unit) -> Unit {
+fn rm_run_m8(cc : RmCryptoCache, seed : Int, away : Bool, look : (RmWorld4, String, Array[form::Json]) -> Unit, moved_only~ : Bool = false) -> Unit {
   let opts = RmW4Options::{ ..rm_default_options(), bare: true, carry: true }
   let w = RmWorld4::new(cc, seed, true, "free", opts)
   let r = RmRng::new(seed * 15485863 + 3)
@@ -1076,6 +1076,9 @@ fn rm_run_m8(cc : RmCryptoCache, seed : Int, away : Bool, look : (RmWorld4, Stri
   }
   let _ = w.level(Map::new())
   look(w, "m8 seed " + seed.to_string() + ", moved", [])
+  if moved_only {
+    return
+  }
 
   let skip : Map[Int, Bool] = Map::new()
   if away {
@@ -1281,8 +1284,8 @@ test "b6b1b1 lock-handover-model [1]: hand_over_plan matches m8 across 24 seeds 
   }
 
   for seed in 1..<25 {
-    rm_run_m8(cc, seed, false, check_at)
-    rm_run_m8(cc, seed, true, check_at)
+    rm_run_m8(cc, seed, false, check_at, moved_only=true)
+    rm_run_m8(cc, seed, true, check_at, moved_only=true)
   }
   b6mp_must(planned[0] == 48 && refused[0] == 0 && members_compared[0] > 0, "expected 48 planned worlds and 0 refused, got planned=" + planned[0].to_string() + " refused=" + refused[0].to_string())
   b6mp_must(rows.length() == 0, "hand_over_plan differed from m8 model: " + (if rows.length() > 0 { rows[0] } else { "" }))

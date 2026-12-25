@@ -11,7 +11,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { type Fs, type Stat, direct } from "../drive/fs.ts";
 import { BATCH, GEN, HASH, STATION, WORKSPACE, type Head, asHead, genMade, isHex64 } from "./format.ts";
-import { MANIFEST_MAX_BYTES, type ResolvedManifest, loadTranscriptManifest, manifestAllRefs, readStreamBounded } from "./manifest.ts";
+import { MANIFEST_MAX_BYTES, MANIFEST_MAX_ENTRIES, type ManifestBudget, type ResolvedManifest, loadTranscriptManifest, manifestAllRefs, parseLeafManifest, parseRootManifest, readFileBounded, readStreamBounded } from "./manifest.ts";
 import { isSkippableSendFileError, openVerifiedFile } from "./verified-file.ts";
 import { HEAD_PATCH_MOST, applyPatch } from "./patch.ts";
 import { HeadMoved } from "./head-moved.ts";
@@ -43,6 +43,10 @@ export interface Place {
   /// Optional retirement of older generations' heads/batches once `currentGen` is fully synced (e.g. S3Place),
   /// releasing `k.others` protection on deleted sessions' attachments.
   retireOldGens?(ws: string, origin: string, currentGen: string): Promise<string[]>;
+  /// Whether it takes a head naming its transcripts by `transcriptManifest`, the manifest's root and leaves put before
+  /// it, the chunks skipped (a keeper saying `manifest` in its `heads`; never S3, which keeps its own catalog).
+  takesLight?(): boolean;
+  takesManifest?(): boolean;
 }
 
 function check(ws: string, origin: string, gen?: string): void {
@@ -61,6 +65,49 @@ const MAX_META_ENTRIES = 512;
 const MAX_FILES_ENTRIES = 8;
 const MAX_CACHED_FILE_HASHES = 500_000;
 
+/// What a held head's manifest names (its root, leaves and chunks), asked one hash at a time: a `Set` or a `ManifestView`.
+type ManifestRefs = { has(hash: string): boolean; readonly size: number };
+
+/// A manifest leaf as read and checked once (`FolderPlace.#leaves`): its bucket, its file as it was looked at then (its
+/// length and time), and its chunks.
+type LeafRead = { bucket: string; bytes: number; mtimeMs: number; chunks: Map<string, number> };
+
+/// A manifest held here, resolved with its leaves read once each (`FolderPlace.#resolveManifest`): a leaf named again by
+/// a later root is looked at (there, as long) and not read again, so a head put each pass reads only the buckets that
+/// changed. Its chunks as one map only when asked (`files`).
+class ManifestView implements ManifestRefs {
+  readonly rootHash: string;
+  readonly leafHashes: string[];
+  readonly #byBucket: Map<string, LeafRead>;
+  readonly #parts: Set<string>;
+  readonly size: number;
+  #files: Record<string, number> | undefined;
+  constructor(rootHash: string, leaves: [string, string, LeafRead][]) {
+    this.rootHash = rootHash;
+    this.leafHashes = leaves.map(([, lh]) => lh);
+    this.#byBucket = new Map(leaves.map(([b, , l]) => [b, l]));
+    this.#parts = new Set([rootHash, ...this.leafHashes]);
+    let n = this.#parts.size;
+    for (const [, , l] of leaves) n += l.chunks.size;
+    this.size = n;
+  }
+  has(hash: string): boolean {
+    return this.#parts.has(hash) || this.#byBucket.get(hash.slice(0, 2))?.chunks.has(hash) === true;
+  }
+  /// The root and leaves (`[...leafHashes, rootHash]` is what a sender puts before the head naming them).
+  parts(): string[] {
+    return [...this.leafHashes, this.rootHash];
+  }
+  get files(): Record<string, number> {
+    if (this.#files === undefined) {
+      const out: Record<string, number> = {};
+      for (const l of this.#byBucket.values()) for (const [h, size] of l.chunks) out[h] = size;
+      this.#files = out;
+    }
+    return this.#files;
+  }
+}
+
 type HeadMeta = { mtimeMs: number; size: number; to: number; partial: boolean; batches: string[]; manifestRoot?: string; lastRun?: { run: string; from: number } };
 type HeadFilesEntry = {
   mtimeMs: number;
@@ -68,12 +115,13 @@ type HeadFilesEntry = {
   files: Record<string, number>;
   transcriptFiles?: Record<string, number>;
   manifestRoot?: string;
-  manifestRefs?: Set<string>;
+  manifestRefs?: ManifestRefs;
   count: number;
 };
 
-function countHeadFiles(head: Head, manifestRefs?: Set<string>): number {
+function countHeadFiles(head: Head, manifestRefs?: ManifestRefs): number {
   let count = 0;
+  count += Object.keys(head.lightFiles ?? {}).length;
   for (const h in head.files) if (Object.hasOwn(head.files, h)) count++;
   if (head.transcriptFiles !== undefined) {
     for (const h in head.transcriptFiles) if (Object.hasOwn(head.transcriptFiles, h)) count++;
@@ -103,6 +151,11 @@ export class FolderPlace implements Place {
   readonly #headFiles = new Map<string, HeadFilesEntry>();
   readonly #locks = new Map<string, Promise<void>>();
   #cachedHashes = 0;
+  /// Manifest leaves read and checked, by copy and hash (`ws\0origin\0hash`), the last used last (`#resolveManifest`),
+  /// their chunks at most `MAX_CACHED_FILE_HASHES` in all: taken again only from that copy's file, still the one read
+  /// (a file, its length and time unchanged).
+  readonly #leaves = new Map<string, LeafRead>();
+  #leafChunks = 0;
   constructor(root: string, fs: Fs = direct) {
     this.root = root;
     this.fs = fs;
@@ -158,7 +211,7 @@ export class FolderPlace implements Place {
     key: string,
     st: Stat,
     head: Head,
-    manifestRefs?: Set<string>,
+    manifestRefs?: ManifestRefs,
     cacheFiles = true,
   ): { meta: HeadMeta; files: HeadFilesEntry | null } {
     const meta: HeadMeta = {
@@ -178,7 +231,7 @@ export class FolderPlace implements Place {
     const files: HeadFilesEntry = {
       mtimeMs: st.mtimeMs,
       size: st.size,
-      files: head.files,
+      files: head.lightFiles ? { ...head.files, ...head.lightFiles } : head.files,
       ...(head.transcriptFiles !== undefined ? { transcriptFiles: head.transcriptFiles } : {}),
       ...(head.transcriptManifest !== undefined ? { manifestRoot: head.transcriptManifest } : {}),
       ...(manifestRefs !== undefined ? { manifestRefs } : {}),
@@ -226,9 +279,69 @@ export class FolderPlace implements Place {
     return this.#readBoundedPath(join(this.dir(ws, origin), "files", hash), maxBytes);
   }
 
-  async #resolveHeadManifest(ws: string, origin: string, head: Head): Promise<ResolvedManifest | null> {
+  async #resolveHeadManifest(ws: string, origin: string, head: Head): Promise<ManifestView | null> {
     if (head.transcriptManifest === undefined) return null;
-    return loadTranscriptManifest(head.transcriptManifest, (h, maxBytes) => this.#readManifestObject(ws, origin, h, maxBytes));
+    return this.#resolveManifest(ws, origin, head.transcriptManifest);
+  }
+
+  /// The manifest `rootHash` held of `origin`'s copy, checked whole as `loadTranscriptManifest` checks it (its root and
+  /// every leaf there, each hashing to its name, canonical, of its bucket, within the bounds), each leaf read only the
+  /// first time it is named (`#leaves`): one read before is looked at, there and as long, its checked chunks taken again.
+  async #resolveManifest(ws: string, origin: string, rootHash: string): Promise<ManifestView> {
+    const budget: ManifestBudget = { bytes: 0, entries: 0 };
+    const rootBytes = await this.#readManifestObject(ws, origin, rootHash, MANIFEST_MAX_BYTES);
+    if (rootBytes === null) throw new Error(`transcript manifest root ${rootHash} is missing`);
+    const root = parseRootManifest(rootBytes, rootHash, budget);
+    const leaves: [string, string, LeafRead][] = [];
+    const filesDir = join(this.dir(ws, origin), "files");
+    for (const bucket of Object.keys(root.buckets).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+      const lh = root.buckets[bucket]!;
+      const remaining = MANIFEST_MAX_BYTES - budget.bytes;
+      if (remaining <= 0) throw new Error(`transcript manifest exceeds max bytes (${MANIFEST_MAX_BYTES})`);
+      const key = `${ws}\0${origin}\0${lh}`;
+      let st: Stat | null = null;
+      try {
+        st = await this.fs.stat(join(filesDir, lh));
+      } catch (e) {
+        if (!isMissingFsError(e)) throw e;
+      }
+      if (st === null) throw new Error(`transcript manifest leaf ${lh} (bucket ${bucket}) is missing`);
+      const known = this.#leaves.get(key);
+      if (known !== undefined && known.bucket === bucket && st.file && st.size === known.bytes && st.mtimeMs === known.mtimeMs) {
+        budget.bytes += known.bytes;
+        budget.entries += known.chunks.size;
+        if (budget.bytes > MANIFEST_MAX_BYTES) throw new Error(`transcript manifest exceeds max bytes (${MANIFEST_MAX_BYTES})`);
+        if (budget.entries > MANIFEST_MAX_ENTRIES) throw new Error(`transcript manifest exceeds max entries (${MANIFEST_MAX_ENTRIES})`);
+        this.#leaves.delete(key);
+        this.#leaves.set(key, known);
+        leaves.push([bucket, lh, known]);
+        continue;
+      }
+      const leafBytes = await this.#readManifestObject(ws, origin, lh, remaining);
+      if (leafBytes === null) throw new Error(`transcript manifest leaf ${lh} (bucket ${bucket}) is missing`);
+      const leaf = parseLeafManifest(leafBytes, lh, bucket, budget);
+      // (kept as the file was looked at before it was read: one changed between them is read again next time)
+      const read: LeafRead = { bucket, bytes: leafBytes.length, mtimeMs: st.size === leafBytes.length ? st.mtimeMs : -1, chunks: new Map(Object.entries(leaf.files)) };
+      this.#keepLeaf(key, read);
+      leaves.push([bucket, lh, read]);
+    }
+    return new ManifestView(rootHash, leaves);
+  }
+
+  #keepLeaf(key: string, read: LeafRead): void {
+    const old = this.#leaves.get(key);
+    if (old !== undefined) {
+      this.#leafChunks -= old.chunks.size;
+      this.#leaves.delete(key);
+    }
+    this.#leaves.set(key, read);
+    this.#leafChunks += read.chunks.size;
+    while (this.#leafChunks > MAX_CACHED_FILE_HASHES) {
+      const oldest = this.#leaves.keys().next().value;
+      if (oldest === undefined) break;
+      this.#leafChunks -= this.#leaves.get(oldest)!.chunks.size;
+      this.#leaves.delete(oldest);
+    }
   }
 
   dir(ws: string, origin: string): string {
@@ -320,7 +433,17 @@ export class FolderPlace implements Place {
       return null;
     }
     const cached = this.#meta.get(key);
-    if (cached !== undefined && cached.mtimeMs === st.mtimeMs && cached.size === st.size && cached.manifestRoot === undefined) {
+    if (cached !== undefined && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+      // (a head naming a manifest: kept only while the manifest is still whole here, looked at again as leaves read once)
+      if (cached.manifestRoot !== undefined) {
+        try {
+          await this.#resolveManifest(ws, origin, cached.manifestRoot);
+        } catch (e) {
+          this.#meta.delete(key);
+          this.#deleteFiles(key);
+          throw e;
+        }
+      }
       this.#meta.delete(key);
       this.#meta.set(key, cached);
       return { meta: cached };
@@ -333,7 +456,7 @@ export class FolderPlace implements Place {
       this.#deleteFiles(key);
       throw e;
     }
-    let manifestRefs: Set<string> | undefined;
+    let manifestRefs: ManifestRefs | undefined;
     if (head.transcriptManifest !== undefined) {
       try {
         const resolved = await this.#resolveHeadManifest(ws, origin, head);
@@ -342,7 +465,7 @@ export class FolderPlace implements Place {
           this.#deleteFiles(key);
           throw new Error(`transcript manifest root ${head.transcriptManifest} could not be resolved`);
         }
-        manifestRefs = manifestAllRefs(resolved);
+        manifestRefs = resolved;
       } catch (e) {
         this.#meta.delete(key);
         this.#deleteFiles(key);
@@ -376,13 +499,13 @@ export class FolderPlace implements Place {
       this.#deleteFiles(key);
       return null;
     }
-    let manifestRefs: Set<string> | undefined;
+    let manifestRefs: ManifestRefs | undefined;
     let cacheFiles = true;
     if (head.transcriptManifest !== undefined) {
       try {
         const resolved = await this.#resolveHeadManifest(ws, origin, head);
         if (resolved === null) cacheFiles = false;
-        else manifestRefs = manifestAllRefs(resolved);
+        else manifestRefs = resolved;
       } catch {
         cacheFiles = false;
       }
@@ -414,11 +537,11 @@ export class FolderPlace implements Place {
       this.#deleteFiles(key);
       throw new Error(`corrupted head.json for ${ws}/${origin}/${gen}`);
     }
-    let manifestRefs: Set<string> | undefined;
+    let manifestRefs: ManifestRefs | undefined;
     if (head.transcriptManifest !== undefined) {
       try {
         const resolved = await this.#resolveHeadManifest(ws, origin, head);
-        if (resolved !== null) manifestRefs = manifestAllRefs(resolved);
+        if (resolved !== null) manifestRefs = resolved;
       } catch (e) {
         this.#deleteFiles(key);
         throw e;
@@ -552,26 +675,22 @@ export class FolderPlace implements Place {
       if (behind(head, { gens: [{ gen, head: existing, batches: [] }], files: [] })) throw new Error("head base mismatch: the head held is of another run");
     }
     for (const b of head.batches) if (!(await this.#exists(join(dir, "log", b)))) throw new Error(`batch ${b} is not here yet`);
-    let resolvedIncoming: ResolvedManifest | undefined;
-    let manifestRefs: Set<string> | undefined;
+    // A manifest is taken only whole here (its root and every leaf, checked); the chunks it names need not be: a keeper
+    // skips transcripts, as a head naming them inline names chunks it does not hold (replica/AGENTS.md).
+    let resolvedIncoming: ManifestView | undefined;
+    let manifestRefs: ManifestRefs | undefined;
     if (head.transcriptManifest !== undefined) {
       const resolved = await this.#resolveHeadManifest(ws, origin, head);
       if (resolved === null) throw new Error("transcript manifest could not be resolved");
-      const filesDir = join(this.dir(ws, origin), "files");
-      for (const chunkHash in resolved.files) {
-        if (Object.hasOwn(resolved.files, chunkHash) && !(await this.#exists(join(filesDir, chunkHash)))) {
-          throw new Error(`transcript chunk ${chunkHash} is not here yet`);
-        }
-      }
       resolvedIncoming = resolved;
-      manifestRefs = manifestAllRefs(resolved);
+      manifestRefs = resolved;
     }
     if (was !== null && was.to === head.to) {
       // Under #withLock, reuse the head already read on cache miss (avoiding redundant readAll) or read strictly.
       const existing = wasInfo?.head ?? await this.#readHeadStrict(join(dir, "head.json"), ws, origin, gen);
       let existingTf: Record<string, number>;
       if (existing.transcriptManifest !== undefined) {
-        let resolvedExisting: ResolvedManifest | null;
+        let resolvedExisting: ManifestView | null;
         try {
           resolvedExisting = await this.#resolveHeadManifest(ws, origin, existing);
         } catch {
@@ -751,6 +870,17 @@ export class FolderPlace implements Place {
     for (const key of this.#headFiles.keys()) {
       if (key.startsWith(prefix)) this.#deleteFiles(key);
     }
+    const leafPrefix = origin === undefined ? `${ws}\0` : `${ws}\0${origin}\0`;
+    for (const [key, l] of this.#leaves) {
+      if (!key.startsWith(leafPrefix)) continue;
+      this.#leafChunks -= l.chunks.size;
+      this.#leaves.delete(key);
+    }
+  }
+
+  /// It takes heads naming their transcripts by manifest (peers.ts `REPLICA_HEADS` `manifest`).
+  takesManifest(): boolean {
+    return true;
   }
 
   /// All it holds of a workspace (a station that left it), or of one station's copies there, let go.
@@ -768,6 +898,9 @@ export type Own = {
   sources(hashes: string[]): Promise<Map<string, string>>;
   /// Resolves a local compact `head.transcriptManifest` into its validated `chunkHash -> compSize` map.
   loadTranscriptFiles?(): Promise<Record<string, number>>;
+  /// Where a manifest's root or leaf is on this station (`<replica>/manifests/<hash>`), to put to a place taking heads
+  /// that name it (`Place.takesManifest`).
+  manifestPath?(hash: string): string;
 };
 
 /// What a place holds of this station's generation, as this station last left it there (it alone writes that
@@ -799,9 +932,12 @@ export type Known = {
     gen: string;
     strategy: "with-transcripts" | "no-transcripts";
     rootHash: string;
-    transcriptFiles: Record<string, number>;
+    /// Its chunks' names, where they were read (a keeper taking the head naming the manifest asks for none).
+    transcriptFiles?: Record<string, number>;
     tfCount: number;
     complete: boolean;
+    /// Its leaves then its root (`compactParts`), where read to be put beside a head naming it.
+    parts?: string[];
   };
 };
 
@@ -865,10 +1001,21 @@ async function putHeadTo(place: Place, ws: string, origin: string, gen: string, 
   k.head = bytes.length <= HEAD_PATCH_MOST ? { digest, bytes } : { digest };
 }
 
+// Transcript chunks are asked for this many at a time (4 MiB each), well under the exporter's 64 MiB chunk cache,
+// so a first upload of every chunk never makes them all again on disk at once.
+export const CHUNK_SOURCE_BATCH = 8;
+// Local attachments are asked for this many at a time: thousands in one `sources` ask hold the exporter's pipe for
+// seconds, and every pass waits behind it.
+export const LOCAL_SOURCE_BATCH = 32;
+
+const isEnoent = (e: unknown): boolean =>
+  (e as { code?: unknown } | null)?.code === "ENOENT" || (e instanceof Error && e.message.startsWith("ENOENT:"));
+
 /// Brings `place` level with this station's own copy of `ws`: its batches and the chats' files first, a partial head
 /// while transcripts are lacking (`partialHead`), the transcripts, its head, then what is not named any more goes.
 /// `known`: what the place held after it was levelled last (null: asked of it now). `onPartial`: told as the partial
-/// head is put, how far it goes and how many transcripts are still to send. `onProgress`: told what the place holds as it
+/// head is put, how far it goes and at most how many transcripts are still to send (those lacking but the ones found
+/// missing so far: later batches are not asked for ahead, which would make the whole chunk cache again). `onProgress`: told what the place holds as it
 /// is known and after each batch or file sent, with how many this call sent, so a caller can go on from there when a
 /// later step fails.
 export async function level(
@@ -877,6 +1024,8 @@ export async function level(
   own: Own,
   known: Known | null = null,
   opts: {
+    tier?: "chat" | "full";
+    includeAttachments?: boolean;
     includeTranscripts?: boolean;
     /// Explicitly retire older generations on S3 once current gen is fully synced (set after privacy deletion).
     retireOlderGens?: boolean;
@@ -891,7 +1040,9 @@ export async function level(
 }
 
 async function publish(place: Place, ws: string, own: Own, known: Known | null, opts: NonNullable<Parameters<typeof level>[4]>): Promise<Levelled> {
-  const includeTranscripts = opts.includeTranscripts !== false;
+  const chat = opts.tier === "chat";
+  const originals = !chat && opts.includeAttachments !== false;
+  const includeTranscripts = !chat && opts.includeTranscripts !== false;
   const retireOlderGens = opts.retireOlderGens === true;
   const strategy = includeTranscripts ? "with-transcripts" : "no-transcripts";
   const origin = own.head.origin;
@@ -915,6 +1066,7 @@ async function publish(place: Place, ws: string, own: Own, known: Known | null, 
         unverifiedGens.add(g.gen);
         continue;
       }
+      for (const h of Object.keys(g.head.lightFiles ?? {})) others.add(h);
       for (const h in g.head.files) if (Object.hasOwn(g.head.files, h)) others.add(h);
       if (g.head.transcriptFiles !== undefined) {
         for (const h in g.head.transcriptFiles) if (Object.hasOwn(g.head.transcriptFiles, h)) others.add(h);
@@ -958,10 +1110,43 @@ async function publish(place: Place, ws: string, own: Own, known: Known | null, 
     uploaded++;
     opts.onProgress?.(k, uploaded);
   }
-  const ownFiles = own.head.files;
+  const declared = own.head;
+  const light = place.takesLight?.() !== false;
+  if (!light || chat) {
+    const { lightFiles, ...head } = own.head;
+    own = { ...own, head: { ...head, ...(light && lightFiles ? { lightFiles } : {}),
+      ...(chat ? { transcriptFiles: undefined, transcriptManifest: undefined, partial: true } : {}) } };
+  }
+  const ownFiles = originals
+    ? (own.head.lightFiles ? { ...own.head.files, ...own.head.lightFiles } : own.head.files)
+    : light ? own.head.lightFiles ?? {} : Object.fromEntries(Object.entries(own.head.files).filter(([,size]) => size <= 256 * 1024));
   let resolvedTf: Record<string, number> | undefined;
   let tfCount = 0;
   let manifestCacheHit = false;
+  let cachedParts: string[] | undefined;
+  // (a keeper taking a head that names the manifest, holding the chats alone, needs none of its chunks' names: they are
+  // read only where something asks for them, `needTf`)
+  const named = !includeTranscripts && !place.withPublication && place.takesManifest?.() === true && own.manifestPath !== undefined;
+  let tfRead = false;
+  // (what the manifest names, kept by its root in `Known.manifest`; a head carrying both has its inline ones added only
+  // where they are used, `withInline`: the same root may come with other inline ones)
+  let manifestTf: Record<string, number> | undefined;
+  const withInline = (m: Record<string, number>): Record<string, number> =>
+    own.head.transcriptManifest !== undefined && own.head.transcriptFiles !== undefined ? { ...m, ...own.head.transcriptFiles } : m;
+  const needTf = async (): Promise<void> => {
+    if (tfRead || own.head.transcriptManifest === undefined || resolvedTf !== undefined) return;
+    tfRead = true;
+    if (own.loadTranscriptFiles !== undefined) {
+      manifestTf = await own.loadTranscriptFiles();
+    } else if (own.head.transcriptFiles !== undefined) {
+      manifestTf = own.head.transcriptFiles;
+    } else {
+      throw new Error("own.loadTranscriptFiles is required to resolve compact transcriptManifest");
+    }
+    resolvedTf = withInline(manifestTf);
+    tfCount = 0;
+    for (const h in resolvedTf) if (Object.hasOwn(resolvedTf, h)) tfCount++;
+  };
   if (own.head.transcriptManifest !== undefined) {
     const cached = k.manifest;
     if (
@@ -970,18 +1155,16 @@ async function publish(place: Place, ws: string, own: Own, known: Known | null, 
       cached.strategy === strategy &&
       cached.rootHash === own.head.transcriptManifest
     ) {
-      resolvedTf = cached.transcriptFiles;
+      manifestTf = cached.transcriptFiles;
+      resolvedTf = manifestTf === undefined ? undefined : withInline(manifestTf);
       tfCount = cached.tfCount;
-      manifestCacheHit = cached.complete;
-    } else {
-      if (own.loadTranscriptFiles !== undefined) {
-        resolvedTf = await own.loadTranscriptFiles();
-      } else if (own.head.transcriptFiles !== undefined) {
-        resolvedTf = own.head.transcriptFiles;
-      } else {
-        throw new Error("own.loadTranscriptFiles is required to resolve compact transcriptManifest");
+      if (resolvedTf !== undefined && resolvedTf !== manifestTf) {
+        tfCount = 0;
+        for (const h in resolvedTf) if (Object.hasOwn(resolvedTf, h)) tfCount++;
       }
-      for (const h in resolvedTf) if (Object.hasOwn(resolvedTf, h)) tfCount++;
+      // (a head carrying inline ones too is looked at whole: the same root may come with other inline ones)
+      manifestCacheHit = cached.complete && own.head.transcriptFiles === undefined;
+      cachedParts = cached.parts;
     }
   } else {
     resolvedTf = own.head.transcriptFiles;
@@ -989,6 +1172,7 @@ async function publish(place: Place, ws: string, own: Own, known: Known | null, 
       for (const h in resolvedTf) if (Object.hasOwn(resolvedTf, h)) tfCount++;
     }
   }
+  if (!named) await needTf();
   const ownTf = includeTranscripts ? resolvedTf : undefined;
   // (the chats' own files first, then the transcripts: a transcript a file also names is the chat's)
   const lackingChat: string[] = [];
@@ -1012,26 +1196,38 @@ async function publish(place: Place, ws: string, own: Own, known: Known | null, 
       }
     }
   }
-  const lackingCount = lackingChat.length + lackingTranscripts.length;
-  const sources = lackingCount === 0
-    ? new Map<string, string>()
-    : await own.sources(lackingTranscripts.length === 0 ? lackingChat : lackingChat.length === 0 ? lackingTranscripts : [...lackingChat, ...lackingTranscripts]);
-  let sendableTranscripts = 0;
-  for (const h of lackingTranscripts) if (sources.has(h)) sendableTranscripts++;
+  // Transcript chunks come from the exporter's bounded chunk cache, which keeps each asked-for chunk until the next ask:
+  // asked a few at a time (`CHUNK_SOURCE_BATCH`, as live-publish.ts), never all at once, or a first copy of a station's
+  // transcripts grows the cache back to all of them before one is sent.
+  // (an attachment a transcript also names comes from the chunk cache too, kept or not: asked for as the chunks)
+  if (lackingChat.length > 0) await needTf();
+  const isChunk = (h: string) => resolvedTf !== undefined && Object.hasOwn(resolvedTf, h);
+  const localChat = lackingChat.filter((h) => !isChunk(h));
+  const sharedChat = lackingChat.filter(isChunk);
   let missing = 0;
   let missingTranscripts = 0;
-  const send = async (hash: string, isTranscript: boolean): Promise<void> => {
-    const source = sources.get(hash);
+  const putFile = (hash: string, source: string) =>
+    place.putFile(ws, origin, hash, source, Object.hasOwn(ownFiles, hash) ? "attachment" : "chunk", ownFiles[hash] ?? ownTf?.[hash]);
+  // `isTranscript`: one this place is to hold as a transcript, never skipped when gone; `chunk`: one the chunk cache may
+  // have evicted since it was named, asked for again once.
+  const send = async (hash: string, isTranscript: boolean, chunk: boolean, source: string | undefined): Promise<void> => {
     if (source === undefined) {
       missing++;
       if (isTranscript) missingTranscripts++;
       return;
     }
     try {
-      await place.putFile(ws, origin, hash, source, Object.hasOwn(ownFiles, hash) ? "attachment" : "chunk", ownFiles[hash] ?? ownTf?.[hash]);
+      try {
+        await putFile(hash, source);
+      } catch (e) {
+        // (the chunk cache evicted the file since it was named: named again, it is made again)
+        if (!(chunk && isEnoent(e))) throw e;
+        const again = (await own.sources([hash])).get(hash);
+        if (again === undefined) throw e;
+        await putFile(hash, again);
+      }
     } catch (e) {
-      const enoent = (e as { code?: unknown } | null)?.code === "ENOENT" || (e instanceof Error && e.message.startsWith("ENOENT:"));
-      if (isSkippableSendFileError(e) && !(enoent && isTranscript)) {
+      if (isSkippableSendFileError(e) && !(isEnoent(e) && isTranscript)) {
         log.warn("replica", "skipping single unverified/missing file during level", { hash: hash.slice(0, 12), error: (e as Error).message });
         missing++;
         if (isTranscript) missingTranscripts++;
@@ -1043,27 +1239,77 @@ async function publish(place: Place, ws: string, own: Own, known: Known | null, 
     uploaded++;
     opts.onProgress?.(k, uploaded);
   };
-  for (const hash of lackingChat) await send(hash, ownTf !== undefined && Object.hasOwn(ownTf, hash));
+  for (let i = 0; i < localChat.length; i += LOCAL_SOURCE_BATCH) {
+    const batch = localChat.slice(i, i + LOCAL_SOURCE_BATCH);
+    const found = await own.sources(batch);
+    for (const hash of batch) await send(hash, false, false, found.get(hash));
+  }
+  for (let i = 0; i < sharedChat.length; i += CHUNK_SOURCE_BATCH) {
+    const batch = sharedChat.slice(i, i + CHUNK_SOURCE_BATCH);
+    const found = await own.sources(batch);
+    for (const hash of batch) await send(hash, ownTf !== undefined && Object.hasOwn(ownTf, hash), true, found.get(hash));
+  }
   // The chats as far as they go now, before the transcripts still to send: a first copy of a station's transcripts is
   // hundreds of thousands of files, and its chats waited behind them for a day (2026-11-23). This head names only the
-  // transcripts the place holds, and says it is partial, so that the whole one is put after them.
-  if (sendableTranscripts > 0 && k.to !== own.head.to) {
-    const partial = partialHead(own.head, k.files, resolvedTf);
-    await putHeadTo(place, ws, origin, own.head.gen, partial, k);
-    k.to = own.head.to;
-    k.made = -1;
-    k.keptTargetFiles = undefined;
-    k.keptTargetHead = undefined;
-    opts.onPartial?.(own.head.to, sendableTranscripts);
+  // transcripts the place holds, and says it is partial, so that the whole one is put after them. It is put before the
+  // first transcript there is to send; none to send, none is put.
+  let partialSent = false;
+  for (let i = 0; i < lackingTranscripts.length; i += CHUNK_SOURCE_BATCH) {
+    const batch = lackingTranscripts.slice(i, i + CHUNK_SOURCE_BATCH);
+    const found = await own.sources(batch);
+    if (!partialSent && k.to !== own.head.to && batch.some((h) => found.has(h))) {
+      partialSent = true;
+      let unfound = 0;
+      for (const h of batch) if (!found.has(h)) unfound++;
+      const partial = partialHead(own.head, k.files, resolvedTf);
+      await putHeadTo(place, ws, origin, own.head.gen, partial, k);
+      k.to = own.head.to;
+      k.made = -1;
+      k.keptTargetFiles = undefined;
+      k.keptTargetHead = undefined;
+      opts.onPartial?.(own.head.to, lackingTranscripts.length - i - unfound);
+    }
+    for (const hash of batch) await send(hash, true, true, found.get(hash));
   }
-  for (const hash of lackingTranscripts) await send(hash, true);
-  // D72a invariant: outgoing wire `put("head")` continues to carry inline `transcriptFiles` (never switches wire to
-  // `transcriptManifest`) so any rollback to an older station never misinterprets the head, and copies at the same
-  // `to` across targets with different `includeTranscripts` settings never conflict.
+  // A keeper taking heads that name their transcripts by manifest (`Place.takesManifest`; S3 keeps its own catalog) is
+  // put the manifest's leaves and root it lacks, then the head naming it: a pass's changed buckets' leaves and a root,
+  // not every chunk's name again. One saying nothing of it (a station from before), or a part not to be read here, is
+  // put the head with them inline.
+  let compactParts: string[] | undefined;
+  const manifestRoot = own.head.transcriptManifest;
+  if (manifestRoot !== undefined && !place.withPublication && place.takesManifest?.() === true && own.manifestPath !== undefined) {
+    compactParts = cachedParts ?? await ownManifestParts(own.manifestPath, manifestRoot);
+    for (const h of compactParts ?? []) {
+      if (k.files.has(h)) continue;
+      try {
+        await place.putFile(ws, origin, h, own.manifestPath(h));
+      } catch (e) {
+        if (!isSkippableSendFileError(e)) throw e;
+        log.warn("replica", "manifest part not sent: its head goes inline", { hash: h.slice(0, 12), error: (e as Error).message });
+        compactParts = undefined;
+        break;
+      }
+      k.files.add(h);
+      uploaded++;
+      opts.onProgress?.(k, uploaded);
+    }
+  }
+  if (compactParts === undefined) await needTf();
   let wireHead: Head = own.head;
-  if (own.head.transcriptManifest !== undefined) {
-    const { transcriptManifest: _, ...rest } = own.head;
-    wireHead = resolvedTf !== undefined && tfCount > 0 ? { ...rest, transcriptFiles: resolvedTf } : rest;
+  if (manifestRoot !== undefined) {
+    const { transcriptManifest: _, transcriptFiles: inline, ...rest } = own.head;
+    if (compactParts !== undefined) {
+      wireHead = { ...rest, ...(inline !== undefined ? { transcriptFiles: inline } : {}), transcriptManifest: manifestRoot };
+    } else {
+      // (the union where it carries both)
+      const tf = inline === undefined ? resolvedTf : { ...(resolvedTf ?? {}), ...inline };
+      let any = false;
+      for (const _ in tf) {
+        any = true;
+        break;
+      }
+      wireHead = any ? { ...rest, transcriptFiles: tf } : rest;
+    }
   }
   if (!includeTranscripts && place.withPublication) {
     // An S3 generation must only name chunks this target keeps. An existing same-to
@@ -1074,6 +1320,7 @@ async function publish(place: Place, ws: string, own: Own, known: Known | null, 
   const selfUnverified = k.unverifiedGens?.has(own.head.gen) === true;
   let preserveTargetHead = false;
   if (initialHoldingHead !== null && initialHoldingHead.to === own.head.to && !selfUnverified) {
+    await needTf();
     const sameCore = sameBatches(own.head.batches, initialHoldingHead.batches) && sameFileMap(own.head.files, initialHoldingHead.files);
     const ownAllTf = own.head.transcriptManifest !== undefined
       ? { ...(own.head.transcriptFiles ?? {}), ...(resolvedTf ?? {}) }
@@ -1102,6 +1349,7 @@ async function publish(place: Place, ws: string, own: Own, known: Known | null, 
       k.to = own.head.to;
       k.made = own.head.made;
       const kept = new Set<string>();
+      for (const h of Object.keys(initialHoldingHead.lightFiles ?? {})) kept.add(h);
       for (const h in initialHoldingHead.files) if (Object.hasOwn(initialHoldingHead.files, h)) kept.add(h);
       if (targetManifestMeta !== undefined) {
         for (const h of targetManifestMeta) kept.add(h);
@@ -1132,14 +1380,16 @@ async function publish(place: Place, ws: string, own: Own, known: Known | null, 
       }
     }
   }
-  if (own.head.transcriptManifest !== undefined && resolvedTf !== undefined) {
+  // (kept by the root alone: a head carrying inline ones too keeps none, its count being theirs too)
+  if (own.head.transcriptManifest !== undefined && own.head.transcriptFiles === undefined && (manifestTf !== undefined || compactParts !== undefined)) {
     k.manifest = {
       gen: own.head.gen,
       strategy,
       rootHash: own.head.transcriptManifest,
-      transcriptFiles: resolvedTf,
+      transcriptFiles: manifestTf,
       tfCount,
       complete: !includeTranscripts || missingTranscripts === 0,
+      ...(compactParts !== undefined ? { parts: compactParts } : {}),
     };
   } else {
     k.manifest = undefined;
@@ -1153,11 +1403,15 @@ async function publish(place: Place, ws: string, own: Own, known: Known | null, 
   }
   const oldBatches = [...k.batches].filter((b) => !own.head.batches.includes(b));
   const oldFiles: string[] = [];
-  if (!k.hasUnverifiedHead && k.files.size > wantedCount - missing) {
+  const parts = new Set(compactParts ?? []);
+  for (const h of parts) if (!Object.hasOwn(ownFiles, h)) wantedCount++;
+  if (!k.hasUnverifiedHead && k.files.size > (originals ? wantedCount - missing : 0)) {
     for (const f of k.files) {
       if (
-        !Object.hasOwn(ownFiles, f) &&
+        !Object.hasOwn(declared.files, f) &&
+        !(declared.lightFiles && Object.hasOwn(declared.lightFiles, f)) &&
         !(ownTf !== undefined && Object.hasOwn(ownTf, f)) &&
+        !parts.has(f) &&
         !k.others.has(f) &&
         !(k.keptTargetFiles?.has(f) === true)
       ) {
@@ -1193,6 +1447,20 @@ async function publish(place: Place, ws: string, own: Own, known: Known | null, 
   return { behind: false, to: own.head.to, missing, known: k };
 }
 
+/// The leaves (in their buckets' order) then the root of the manifest `rootHash` on this station, as its root there
+/// names them; undefined where the root cannot be read or checked here (the head then goes with its transcripts inline).
+async function ownManifestParts(pathOf: (hash: string) => string, rootHash: string): Promise<string[] | undefined> {
+  try {
+    const bytes = await readFileBounded(pathOf(rootHash), MANIFEST_MAX_BYTES);
+    if (bytes === null) return undefined;
+    const root = parseRootManifest(bytes, rootHash);
+    const buckets = Object.keys(root.buckets).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    return [...buckets.map((b) => root.buckets[b]!), rootHash];
+  } catch {
+    return undefined;
+  }
+}
+
 function sameBatches(a: readonly string[], b: readonly string[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
@@ -1200,6 +1468,7 @@ function sameBatches(a: readonly string[], b: readonly string[]): boolean {
 }
 
 function sameFileMap(a: Record<string, number> | undefined, b: Record<string, number> | undefined): boolean {
+  if (a === b) return true;
   let countA = 0;
   if (a !== undefined) {
     for (const k in a) {
@@ -1223,6 +1492,7 @@ function hasAllBatches(present: readonly string[], needed: readonly string[]): b
 }
 
 function isSubsetFileMap(sub: Record<string, number> | undefined, sup: Record<string, number> | undefined): boolean {
+  if (sub === sup) return true;
   if (sub === undefined) return true;
   for (const k in sub) {
     if (!Object.hasOwn(sub, k)) continue;
@@ -1311,6 +1581,8 @@ export async function handOver(from: FolderPlace, to: Place, ws: string, origin:
   const readMine: ReadPlaceObject = (hash, maxBytes) => from.readBounded(ws, origin, null, hash, maxBytes);
   const readTheirs = placeObjectReader(to, ws, origin);
   const files = mine.files.length > 0 ? new Set(theirs.files) : undefined;
+  // (what `to` holds of the files now: a head naming a manifest goes as it is only where all of its parts are there)
+  const there = new Set(theirs.files);
   let uploaded = false;
   for (const hash of mine.files) {
     if (files!.has(hash)) continue;
@@ -1318,6 +1590,7 @@ export async function handOver(from: FolderPlace, to: Place, ws: string, origin:
     if (path !== null) {
       try {
         await to.putFile(ws, origin, hash, path);
+        there.add(hash);
         uploaded = true;
       } catch (e) {
         if (isSkippableSendFileError(e)) {
@@ -1353,10 +1626,12 @@ export async function handOver(from: FolderPlace, to: Place, ws: string, origin:
     const theirsFull = t?.head != null && t.head.partial !== true;
     const mineFull = g.head.partial !== true;
     let resolvedMineTf: Record<string, number> | undefined;
+    let mineParts: string[] = [];
     const getMineTf = async (): Promise<Record<string, number>> => {
       if (resolvedMineTf !== undefined) return resolvedMineTf;
       if (g.head!.transcriptManifest !== undefined) {
         const resolved = await loadTranscriptManifest(g.head!.transcriptManifest, readMine);
+        mineParts = [...resolved.leafHashes, resolved.rootHash];
         resolvedMineTf = { ...(g.head!.transcriptFiles ?? {}), ...resolved.files };
       } else {
         resolvedMineTf = g.head!.transcriptFiles ?? {};
@@ -1381,18 +1656,21 @@ export async function handOver(from: FolderPlace, to: Place, ws: string, origin:
       }
     }
     if (!shouldPutHead) continue;
-    // D72a invariant: outgoing wire `put("head")` always sends inline `transcriptFiles` (never `transcriptManifest`),
-    // taking the union of inline `transcriptFiles` and `transcriptManifest` for dual-field source heads.
+    // A head naming a manifest goes as it is to a keeper taking such heads (`Place.takesManifest`) holding every part of
+    // it now; else with its transcripts inline, the union of both where it carries both.
     let wireHead: Head = g.head;
     if (g.head.transcriptManifest !== undefined) {
       const tf = await getMineTf();
-      const { transcriptManifest: _, ...rest } = g.head;
-      let hasTf = false;
-      for (const _ in tf) {
-        hasTf = true;
-        break;
+      const named = !to.withPublication && to.takesManifest?.() === true && mineParts.every((h) => there.has(h));
+      if (!named) {
+        const { transcriptManifest: _, ...rest } = g.head;
+        let hasTf = false;
+        for (const _ in tf) {
+          hasTf = true;
+          break;
+        }
+        wireHead = hasTf ? { ...rest, transcriptFiles: tf } : rest;
       }
-      wireHead = hasTf ? { ...rest, transcriptFiles: tf } : rest;
     }
     try {
       await to.put(ws, origin, g.gen, "head", "head.json", Buffer.from(JSON.stringify(wireHead)), wireHead);
@@ -1509,6 +1787,10 @@ export async function holdsAllLogical(
       }
       if (!isSubsetFileMap(mineTf, theirsTf)) return false;
     }
+  }
+  for (const g of mine.gens) {
+    const replacement = theirs.gens.find(t => t.gen === g.gen)?.head;
+    if (g.head?.lightFiles && (!replacement || !isSubsetFileMap(g.head.lightFiles, replacement.lightFiles ?? {}))) return false;
   }
   if (mine.files.length > 0) {
     const theirsFiles = opts.theirsFiles ?? new Set(theirs.files);

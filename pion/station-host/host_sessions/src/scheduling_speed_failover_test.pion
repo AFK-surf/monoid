@@ -1,0 +1,277 @@
+// A session keeps its speed when the account changes, including without a routing policy.
+import "base_codec"
+import "sql_db"
+import "station_drivers"
+import "station_sys"
+
+fn speed_failover_station(tag : String) -> (sql_db::Db, TurnOwner) {
+  let (db, owner) = summary_station(tag, speed_cfg())
+  speed_checks(db)
+  sched_must(db.run("INSERT INTO profile_status(profile,check_json,checked_at) VALUES('plain','{\"state\":\"ok\",\"codexUltrafastModels\":[]}',1)", []) is Ok(_), "plain subscription")
+  (db, owner)
+}
+
+fn speed_route(speed : String, id : String) -> String {
+  "{\"id\":\"speed\",\"match\":{\"kind\":\"turn_account_route\",\"speed\":[\"" + speed + "\"]},\"tiers\":[{\"name\":\"selected\",\"constraints\":[\"account.id == \\\"" + id + "\\\"\"]}],\"spilloverOn\":[]}"
+}
+
+test "speed failover: Ultrafast filters the pool with and without a matching route" (w : World) {
+  station_sys::set_world(w)
+  let (db, owner) = speed_failover_station("speed-at")
+  for policy in [false, true] {
+    if policy { cb_policy(db, 1L, speed_route("ultrafast", "quick")) }
+    for ids in [["plain"], ["plain", "quick"]] {
+      let result = select_profile_at(Some(w), db, owner, "codex", Some("gpt-6-astra"), Some("w1"), ids, [], true, SCHED_PLACE_T_NOW, speed="ultrafast")
+      match result {
+        Ok(p) => sched_must(ids.length() == 2 && p.id == "quick", "only the checked subscription")
+        Err(e) => sched_must(ids.length() == 1, e)
+      }
+    }
+  }
+  db.close()
+}
+
+test "speed failover: Ultrafast cannot cross to Claude for the same model" (w : World) {
+  station_sys::set_world(w)
+  let cfg = sched_j("{\"profiles\":[{\"id\":\"other\",\"runtime\":\"claude\",\"home\":\"homes/other\",\"access\":{\"kind\":\"subscription\"},\"model\":\"gpt-6-astra\"}]}")
+  let (db, owner) = summary_station("speed-across", cfg)
+  for speed in ["", "ultrafast"] {
+    let result = select_profile_across_with_config(None, db, owner, cfg, Some("w1"), SCHED_PLACE_T_NOW, "codex", Some("gpt-6-astra"), Some("w1"), [], [], true, speed~)
+    match result {
+      Ok((rt, _)) => sched_must(speed == "" && rt == "claude", "only without Ultrafast")
+      Err(e) => sched_must(speed == "ultrafast", e)
+    }
+  }
+  db.close()
+}
+
+fn speed_session(db : sql_db::Db, profile : String, speed : String) -> Map[String, base_codec::Json] {
+  jno_must_run(db, "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,created_at,last_active_at,ws,speed) VALUES('chat','ember','chat','codex',?,'gpt-6-astra','/w','tok',1,1,'w1',?)", [base_codec::json_str(profile), base_codec::json_str(speed)])
+  cap_row(db)
+}
+
+test "speed failover: a cap alternative matches the session's fast route" (w : World) {
+  station_sys::set_world(w)
+  let (db, owner) = speed_failover_station("speed-cap")
+  let row = speed_session(db, "key", "fast")
+  for id in ["plain", "quick"] {
+    cb_policy(db, if id == "plain" { 1L } else { 2L }, speed_route("fast", id))
+    match cap_alternative(None, db, owner, speed_cfg(), Some("w1"), row, "codex", "key", SCHED_PLACE_T_NOW) {
+      Some(p) => sched_must(p.id == id, "expected " + id + ", got " + p.id)
+      None => panic("no cap alternative")
+    }
+  }
+  db.close()
+}
+
+test "speed failover: before a turn only an Ultrafast subscription can replace a missing account" (w : World) {
+  station_sys::set_world(w)
+  for enabled in [true, false] {
+    let (db, owner) = speed_failover_station(if enabled { "speed-turn" } else { "speed-stay" })
+    if !enabled { jno_must_run(db, "UPDATE profile_status SET check_json='{\"state\":\"ok\",\"codexUltrafastModels\":[]}' WHERE profile='quick'", []) }
+    let row = speed_session(db, "gone", "ultrafast")
+    let (rt, id) = maybe_failover_before_turn_with_config(None, db, owner, speed_cfg(), Some("w1"), SCHED_PLACE_T_NOW, row, "chat", "codex", "gone", false)
+    let expected = if enabled { "quick" } else { "gone" }
+    sched_must(rt == "codex" && id == expected && text_column(cap_row(db), "profile") == expected, "pre-turn pick " + id)
+    db.close()
+  }
+}
+
+test "speed failover: standard and fast can move to agy but Ultrafast stays on Codex" (w : World) {
+  station_sys::set_world(w)
+  let cfg = sched_j("{\"profiles\":[{\"id\":\"other\",\"runtime\":\"agy\",\"home\":\"homes/other\",\"access\":{\"kind\":\"subscription\"},\"model\":\"claude-opus-5-5\"}]}")
+  let (db, owner) = summary_station("speed-agy", cfg)
+  for speed in ["standard", "fast", "ultrafast"] {
+    let from_rt = if speed == "ultrafast" { "codex" } else { "claude" }
+    let result = select_profile_across_with_config(None, db, owner, cfg, Some("w1"), SCHED_PLACE_T_NOW, from_rt, Some("claude-opus-5-5"), Some("w1"), [], [], true, speed~)
+    match result {
+      Ok((rt, p)) => sched_must(speed != "ultrafast" && rt == "agy" && p.id == "other", speed)
+      Err(e) => sched_must(speed == "ultrafast", e)
+    }
+  }
+  db.close()
+}
+
+test "speed failover: chat_configure respects Ultrafast on repick, pin and speed changes" (w : World) {
+  station_sys::set_world(w)
+  let (db, owner) = speed_failover_station("speed-configure")
+  let _ = speed_session(db, "plain", "ultrafast")
+  let configure_chat = fn(args : String) -> Result[Unit, sql_db::SqlError] {
+    let _ = configure_here(db, sched_j("{\"workspace\":\"w1\",\"station\":\"station-a\"}"), Some("w1"), "chat", sched_j(args), SCHED_PLACE_T_NOW, no_presets, profile_picker_at(Some(w), db, owner, "w1", SCHED_PLACE_T_NOW))?
+    Ok(())
+  }
+  jno_must_run(db, "UPDATE sessions SET profiles='[\"plain\",\"quick\"]' WHERE key='chat'", [])
+  match configure_chat("{\"repick\":true}") { Ok(_) => (); Err(e) => panic(e.message) }
+  sched_must(text_column(cap_row(db), "profile") == "quick" && text_column(cap_row(db), "speed") == "ultrafast", "repick keeps speed")
+  match configure_chat("{\"profile\":\"plain\"}") {
+    Err(e) => sched_must(e.message.contains("does not support Ultrafast"), e.message)
+    Ok(_) => panic("pinned an incompatible account")
+  }
+  for rt in ["claude", "agy"] {
+    match configure_chat("{\"runtime\":\"" + rt + "\",\"speed\":\"ultrafast\"}") {
+      Err(e) => sched_must(e.message.contains("only supported on codex"), e.message)
+      Ok(_) => panic("accepted Ultrafast on " + rt)
+    }
+  }
+  match configure_chat("{\"runtime\":\"agy\",\"speed\":\"fast\"}") {
+    Err(e) => sched_must(e.message.contains("only supported on claude and codex"), e.message)
+    Ok(_) => panic("accepted fast on agy")
+  }
+  jno_must_run(db, "UPDATE sessions SET profile='plain',profiles=NULL,speed=NULL WHERE key='chat'", [])
+  match configure_chat("{\"speed\":\"ultrafast\"}") { Ok(_) => (); Err(e) => panic(e.message) }
+  sched_must(text_column(cap_row(db), "profile") == "quick", "speed alone chooses a compatible subscription")
+  db.close()
+}
+
+test "speed failover: local and handoff model changes drop only inherited Ultrafast" (w : World) {
+  station_sys::set_world(w)
+  let cfg = sched_j("{\"profiles\":[{\"id\":\"quick\",\"runtime\":\"codex\",\"runtimes\":[\"codex\"],\"home\":\"homes/quick\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"gpt-6-astra\",\"gpt-5.4\"]}]}")
+  let (db, owner) = summary_station("speed-model", cfg)
+  speed_checks(db)
+  let _ = speed_session(db, "quick", "ultrafast")
+  jno_must_run(db, "UPDATE sessions SET fast=1 WHERE key='chat'", [])
+  let original = handoff_row_to_json(cap_row(db))
+  let change = sched_j("{\"model\":\"gpt-5.4\"}")
+  let target = apply_handoff_target(original, Some(change))
+  sched_must(prop(target, "speed") is Null && prop(target, "fast") is Null, "clear inherited speed on transfer")
+  sched_must(model_change_local_usable(w, db, owner, "w1", "w1", target, SCHED_PLACE_T_NOW), "the model is available at ordinary speed")
+  let explicit = apply_handoff_target(original, Some(sched_j("{\"model\":\"gpt-5.4\",\"speed\":\"ultrafast\"}")))
+  sched_must(field(explicit, "speed") == "ultrafast" && !model_change_local_usable(w, db, owner, "w1", "w1", explicit, SCHED_PLACE_T_NOW), "explicit Ultrafast needs a different station")
+  match configure_settings_db(Some(w), db, owner, "chat", change, SCHED_PLACE_T_NOW) { Ok(_) => (); Err(e) => panic(e.message) }
+  let row = cap_row(db)
+  sched_must(text_column(row, "model") == "gpt-5.4" && sql_db::row_val(row, "speed") is Null && sql_db::row_val(row, "fast") is Null, "clear both columns locally")
+  db.close()
+}
+
+test "speed failover: handoff admission and pool return both require Ultrafast" (w : World) {
+  station_sys::set_world(w)
+  let req = handoff_request("chat","a","turn_start","codex","gpt-6-astra","key","bot","slack","c","ts",speed="ultrafast")
+  sched_must(field(req, "speed") == "ultrafast", "scheduler sees speed")
+  for enabled in [false, true] {
+    let (db, owner) = speed_failover_station(if enabled { "speed-admit" } else { "speed-no-admit" })
+    if !enabled { jno_must_run(db, "UPDATE profile_status SET check_json='{\"state\":\"ok\",\"codexUltrafastModels\":[]}' WHERE profile='quick'", []) }
+    let row = speed_session(db, "key", "ultrafast")
+    let model = Some("gpt-6-astra")
+    for exact in [true, false] {
+      match handoff_admit_local(None, db, owner, speed_cfg(), Some("w1"), SCHED_PLACE_T_NOW, "codex", model, "w1", exact~, speed=field(req, "speed")) {
+        Ok((rt, p)) => sched_must(enabled && rt == "codex" && p.id == "quick", "only quick can admit")
+        Err(e) => sched_must(!enabled, e)
+      }
+    }
+    let back = maybe_return_to_pool(None, db, owner, speed_cfg(), Some("w1"), SCHED_PLACE_T_NOW, row, "chat", "codex", "key", model, ["plain", "quick"], Some("w1"))
+    sched_must(back == (if enabled { Some("quick") } else { None }), "return only to a compatible account")
+    db.close()
+  }
+}
+
+test "unrelated settings keep an Ultrafast session on its account even after support ends" (w : World) {
+  station_sys::set_world(w)
+  for pinned in [0, 1] {
+    let (db, owner) = speed_failover_station("speed-settings-" + pinned.to_string())
+    let _ = speed_session(db, "plain", "ultrafast")
+    jno_must_run(db, "UPDATE sessions SET profile_pinned=?,afresh=0 WHERE key='chat'", [base_codec::json_int(pinned)])
+    for args in ["{\"effort\":\"high\"}", "{\"context\":200000}", "{\"afresh\":true}"] {
+      match configure_settings_db(Some(w), db, owner, "chat", sched_j(args), SCHED_PLACE_T_NOW) {
+        Ok(_) => ()
+        Err(e) => panic(e.message)
+      }
+      let row = cap_row(db)
+      sched_must(text_column(row, "profile") == "plain" && text_column(row, "speed") == "ultrafast" && int_column(row, "profile_pinned") == pinned.to_int64(), args)
+    }
+    let row = cap_row(db)
+    sched_must(text_column(row, "effort") == "high" && int_column(row, "context") == 200000L && int_column(row, "afresh") == 1L, "settings applied")
+    match configure_settings_db(Some(w), db, owner, "chat", sched_j("{\"speed\":\"ultrafast\"}"), SCHED_PLACE_T_NOW) {
+      Ok(_) => sched_must(pinned == 0 && text_column(cap_row(db), "profile") == "quick", "explicit speed repicks")
+      Err(e) => sched_must(pinned == 1 && e.message.contains("does not support Ultrafast"), e.message)
+    }
+    db.close()
+  }
+}
+
+test "local and peer chat creation check speed against the selected runtime" (w : World) {
+  station_sys::set_world(w)
+  let harness = DsHarness::open("create-speed")
+  let db = harness.a.db
+  let dir = harness.a.data
+  let cloud = parity_cloud("ws1", "station-a")
+  jno_must_run(db, "INSERT INTO sessions(key,connect,scope,runtime,profile,model,created_by,workspace,token,ws,created_at,last_active_at) VALUES('s-opener','chat','thread','claude','claude','opus','lin@example.com',?,'tok-op','ws1',1,1)", [base_codec::json_str(dir + "/sessions/op/workspace")])
+  ds_write(harness.b.data + "/config.json", "{\"profiles\":[" +
+    "{\"id\":\"claude\",\"runtime\":\"claude\",\"home\":\"homes/cc\",\"models\":[\"opus\"]}," +
+    "{\"id\":\"agy\",\"runtime\":\"agy\",\"home\":\"homes/ag\",\"models\":[\"opus\"]}," +
+    "{\"id\":\"codex\",\"runtime\":\"codex\",\"home\":\"homes/cx\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"gpt-6-astra\"]}]}")
+  let pick = fn(_ws : String, _home : String, rt : String, _m : Option[String]) -> Result[station_drivers::Profile, sql_db::SqlError] {
+    Ok(lo_profile(rt, rt, []))
+  }
+  let preset = fn(_n : String, _ws : Option[String]) -> Option[base_codec::Json] { None }
+  for item in [
+    ("claude", "ultrafast", "only supported on codex"), ("agy", "fast", "only supported on claude and codex"),
+    ("codex", "ultrafast", ""), ("claude", "fast", ""),
+  ] {
+    let (rt, speed, refusal) = item
+    let key = rt + "-" + speed
+    let args = with_key(with_key(cap_create_args(key, rt, None), "method", base_codec::json_str("session.create.speed")), "speed", base_codec::json_str(speed))
+    let local = create_chat_in_db(db, dir, "s-opener", args, SCHED_PLACE_T_NOW, parity_words(), cloud, preset, pick, fn(p : String) -> Bool { station_sys::mkdir_p(p) })
+    let peer = peer_create(w, harness.b.remoting, cloud, "ws1", "station-a", args)
+    for msg in [match local { Ok(_) => ""; Err(e) => e.message }, match peer { Ok(_) => ""; Err(e) => e.message }] {
+      sched_must(if refusal == "" { msg == "" } else { msg.contains(refusal) }, key + ": " + msg)
+    }
+    for store in [db, harness.b.db] {
+      match store.first("SELECT runtime,speed FROM sessions JOIN opened_chats ON sessions.key=opened_chats.child WHERE opened_chats.key=?", [base_codec::json_str(key)]) {
+        Ok(Some(r)) => sched_must(refusal == "" && text_column(r, "runtime") == rt && text_column(r, "speed") == speed, key)
+        Ok(None) => sched_must(refusal != "", key)
+        Err(e) => panic(e.message)
+      }
+    }
+  }
+  harness.close()
+}
+
+test "handoff scheduling omits stale speeds that the runtime cannot use" {
+  for item in [("codex", " ultrafast ", "ultrafast"), ("claude", " fast ", "fast"), ("agy", "fast", ""), ("claude", " ultrafast ", "")] {
+    let (rt, speed, expected) = item
+    let req = handoff_request("chat", "a", "turn_start", rt, "model", "key", "bot", "slack", "c", "ts", speed~)
+    sched_must(if expected == "" { base_codec::json_get(req, "speed").is_none() } else { field(req, "speed") == expected }, rt + speed)
+  }
+}
+
+test "chat and connect handoff targets keep speed only within a runtime" (w : World) {
+  station_sys::set_world(w)
+  for rt in ["codex", "claude"] {
+    let cfg = sched_j("{\"profiles\":[{\"id\":\"prof-1\",\"runtime\":\"claude\",\"home\":\"homes/cc\",\"model\":\"claude-sonnet-4-6\"}],\"connects\":[{\"id\":\"feishu-1\",\"kind\":\"feishu\",\"workspace\":\"ws-1\",\"mode\":\"multi-session\",\"enabled\":true}]}")
+    let (db, owner) = summary_station("speed-handoff-" + rt, cfg)
+    let dir = owner.data
+    csh_chat_seed_profile_ok(db)
+    let key = "chat:c-speed"
+    for chat in [true, false] {
+      let req = if chat { cso_prep(key, "speed-chat", Some(true)) } else { chr_prepare_req("speed-connect", "ts", "Title", "") }
+      let sess = with_key(with_key(prop(req, "session"), "runtime", base_codec::json_str(rt)), "speed", base_codec::json_str("fast"))
+      let ask = with_key(req, "session", sess)
+      let target = if chat {
+        match handoff_handle_chat_prepare(Some(w), db, owner, dir, cso_cloud("station-b"), "station-b", "B", "station-a", "ws-1", ask, SCHED_PLACE_T_NOW) {
+          Ok(_) => key
+          Err(e) => panic(e)
+        }
+      } else { chr_prepare(db, owner, dir, ask, SCHED_PLACE_T_NOW) }
+      let row = htsc_first(db, "SELECT runtime,speed FROM sessions WHERE key=?", [base_codec::json_str(target)])
+      sched_must(text_column(row, "runtime") == "claude", target)
+      sched_must(if rt == "claude" { text_column(row, "speed") == "fast" } else { sql_db::row_val(row, "speed") is Null }, target)
+    }
+    db.close()
+  }
+}
+
+test "auth failover never replaces an Ultrafast account with a plain subscription" (w : World) {
+  station_sys::set_world(w)
+  for enabled in [true, false] {
+    let (db, owner) = speed_failover_station(if enabled { "speed-auth" } else { "speed-auth-none" })
+    let _ = speed_session(db, "key", "ultrafast")
+    jno_must_run(db, "UPDATE sessions SET profile_pinned=0,profiles='[\"plain\",\"quick\"]' WHERE key='chat'", [])
+    if !enabled { jno_must_run(db, "UPDATE profile_status SET check_json='{\"state\":\"ok\",\"codexUltrafastModels\":[]}' WHERE profile='quick'", []) }
+    match auth_failure_outcome(Some(w), db, owner, "chat", "key", "message", "401 Unauthorized", SCHED_PLACE_T_NOW, tried=["key"]) {
+      AuthSwitched(id, _, _) => sched_must(enabled && id == "quick", id)
+      _ => sched_must(!enabled, "missed the compatible account")
+    }
+    sched_must(text_column(cap_row(db), "profile") == (if enabled { "quick" } else { "key" }), "stored account")
+    db.close()
+  }
+}

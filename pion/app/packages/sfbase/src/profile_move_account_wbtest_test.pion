@@ -1,0 +1,66 @@
+import "codec"
+import "settings"
+
+// A subscription moved between a station from before, which keys it by its address alone, and one keying it by the
+// account its login is too (`account`, FB-170): its row there is found by the id it had, never another account of the
+// address.
+
+///|
+fn pma_row(station : String, key : String, id : String) -> codec::Json {
+  match codec::parse_json("{\"station\":\"" + station + "\",\"key\":\"" + key + "\",\"profile\":{\"id\":\"" + id + "\"}}") {
+    Ok(v) => v
+    Err(_) => panic("not JSON")
+  }
+}
+
+///|
+fn pma_move(account_key : String, was_there : Option[Array[String]]) -> ProfileMove {
+  ProfileMove::{ seq: 1, ws: "w", from_station: "w/old", from_id: "cx", to_station: "w/new", account_key, target_id: "", landed: true, was_there }
+}
+
+///|
+fn pma_found(items : Array[codec::Json], m : ProfileMove) -> String {
+  match profile_move_find_in_list(items, m) {
+    Some(settings::Route::Profile(st, id)) => st + " " + id
+    _ => "none"
+  }
+}
+
+///|
+fn pma_must(got : String, want : String, what : String) -> Unit {
+  if got != want { panic(what + ": " + got) }
+}
+
+///|
+test "a subscription moved from a station keying it by its address alone is found where its account is marked" {
+  let bare = "sub:codex:lin@example.com"
+  let arrived = [pma_row("w/new", bare + ":aaaa", "cx")]
+  pma_must(pma_found(arrived, pma_move(bare, Some([]))), "w/new cx", "from a station from before")
+  pma_must(pma_found([pma_row("w/new", bare, "cx")], pma_move(bare + ":aaaa", Some([]))), "w/new cx", "to a station from before")
+  pma_must(pma_found(arrived, pma_move(bare, None)), "none", "with nothing known of what was there, no guess")
+}
+
+///|
+test "a subscription moved where another account of its address keeps its id is found only as its own row comes" {
+  let bare = "sub:codex:lin@example.com"
+  let had = Some(["id:cx", "key:" + bare + ":bbbb"])
+  let before = [pma_row("w/new", bare + ":bbbb", "cx")]
+  pma_must(pma_found(before, pma_move(bare, had)), "none", "the Team account there before is never taken for it")
+  let after = [pma_row("w/new", bare + ":bbbb", "cx"), pma_row("w/new", bare + ":aaaa", "cx-2")]
+  pma_must(pma_found(after, pma_move(bare, had)), "w/new cx-2", "its own row as it comes")
+  let two = [pma_row("w/new", bare + ":bbbb", "cx"), pma_row("w/new", bare + ":aaaa", "cx-2"), pma_row("w/new", bare + ":cccc", "cx-3")]
+  pma_must(pma_found(two, pma_move(bare, had)), "none", "two new rows of the address: no guess between them")
+}
+
+///|
+test "an account the list had elsewhere as the move began is never taken for it, whichever station comes to stand for it" {
+  let bare = "sub:codex:lin@example.com"
+  // (the Team account stood for by station C as the move to B began; B's copy of it not in the list)
+  let began = [pma_row("w/c", bare + ":bbbb", "team")]
+  let had = profile_move_ids_there(began, "w/new")
+  pma_must(had.join(","), "key:" + bare + ":bbbb", "what the list had")
+  let c_off = [pma_row("w/new", bare + ":bbbb", "team-copy")]
+  pma_must(pma_found(c_off, pma_move(bare, Some(had))), "none", "C away, B stands for the Team account: not taken for it")
+  let arrived = [pma_row("w/new", bare + ":bbbb", "team-copy"), pma_row("w/new", bare + ":aaaa", "cx-2")]
+  pma_must(pma_found(arrived, pma_move(bare, Some(had))), "w/new cx-2", "its own row as it comes")
+}

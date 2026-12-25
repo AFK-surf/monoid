@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_shim"
 import "station_common"
@@ -37,7 +38,8 @@ fn slots_replies(q : ReplyQueue) -> Array[PeerReply] {
 // Three remote tasks stopped at once ask one station `task.stop` and then `sync.changes` (remote_bring_back.pion):
 // six ordinary asks against its four slots. The fifth and sixth once came back "peer transport busy" at once, their
 // mirrors' results never brought back and the mirrors kept busy (pion-station-main faults-1, dirsync-remote-task).
-test "ordinary asks past a station's slot budget wait for a slot in order instead of failing busy" {
+test "ordinary asks past a station's slot budget wait for a slot in order instead of failing busy" (w : World) {
+  station_sys::set_world(w)
   let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let p = stream_test_plane(spool_scratch("slots-wait"), peer, true)
   let secs = 1800000000L
@@ -116,7 +118,8 @@ test "ordinary asks past a station's slot budget wait for a slot in order instea
   debug_assert(p.net.bus.slot_waiting.length() == 0, "background asks never wait for a slot")
 }
 
-test "a station stopping answers the asks waiting for a slot" {
+test "a station stopping answers the asks waiting for a slot" (w : World) {
+  station_sys::set_world(w)
   let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let p = stream_test_plane(spool_scratch("slots-stop"), peer, true)
   let secs = 1800000000L
@@ -132,7 +135,8 @@ test "a station stopping answers the asks waiting for a slot" {
   match got[0].result { Err(e) => debug_assert(e == "station mesh stopped", e); Ok(_) => panic("expected stop") }
 }
 
-test "an ordinary ask over a Hub with no fallback waits for the Hub's slot" {
+test "an ordinary ask over a Hub with no fallback waits for the Hub's slot" (w : World) {
+  station_sys::set_world(w)
   let peer = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
   let p = stream_test_plane(spool_scratch("slots-hub"), peer, true)
   p.net.endpoint = 1L
@@ -166,7 +170,8 @@ test "an ordinary ask over a Hub with no fallback waits for the Hub's slot" {
   debug_assert(p.net.bus.slot_waiting.length() == 0 && p.hub.outbox.length() == outbox + 1, "sent through the Hub once its slot freed")
 }
 
-test "a station's notifications never wait behind its ordinary asks, and none waits once the station stops" {
+test "a station's notifications never wait behind its ordinary asks, and none waits once the station stops" (w : World) {
+  station_sys::set_world(w)
   let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let p = stream_test_plane(spool_scratch("slots-lanes"), peer, true)
   let secs = 1800000000L
@@ -198,7 +203,8 @@ test "a station's notifications never wait behind its ordinary asks, and none wa
 
 // A dial failing says the station was not reached; a stream reset on a pooled connection or one ask's own short
 // deadline (`LIST_MS`) says nothing of it, though both end their exchange with no connection (`peer_pool.pion`).
-test "only a failed direct dial answers the asks waiting for its station" {
+test "only a failed direct dial answers the asks waiting for its station" (w : World) {
+  station_sys::set_world(w)
   let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let p = stream_test_plane(spool_scratch("slots-dial-failed"), peer, true)
   let secs = 1800000000L
@@ -222,7 +228,8 @@ test "only a failed direct dial answers the asks waiting for its station" {
   debug_assert(p.net.bus.slot_waiting.length() == 0 && slots_dials(p, peer).length() == MAX_NORMAL_PER_PEER, "both waiting asks took the freed slots")
 }
 
-test "a failed direct dial answers a waiting ask the Hub does not carry, never one it carries now" {
+test "a failed direct dial answers a waiting ask the Hub does not carry, never one it carries now" (w : World) {
+  station_sys::set_world(w)
   let peer = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
   let p = stream_test_plane(spool_scratch("slots-hub-dial"), peer, true)
   p.net.endpoint = 1L
@@ -270,7 +277,8 @@ test "a failed direct dial answers a waiting ask the Hub does not carry, never o
 // its next pass, 60 s to 5 min on (scheduling-policy-stations.test.ts: a login lent by a selector neither taken back
 // nor lent again after the owner changed the labels). It waits for a background slot instead, in a lane of its own,
 // and goes as soon as one frees; the syncs keep their immediate refusal.
-test "a station's word on itself waits for a background slot and goes as soon as one frees" {
+test "a station's word on itself waits for a background slot and goes as soon as one frees" (w : World) {
+  station_sys::set_world(w)
   let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let p = stream_test_plane(spool_scratch("slots-told"), peer, true)
   let secs = 1800000000L
@@ -323,7 +331,8 @@ test "a station's word on itself waits for a background slot and goes as soon as
   debug_assert(late.length() == 1 && late[0].token == 3L && (match late[0].result { Err(e) => e == PEER_TRANSPORT_BUSY; Ok(_) => false }), "refused busy at its deadline")
 }
 
-test "a station's word on itself over a Hub with no fallback waits for the Hub's background slot" {
+test "a station's word on itself over a Hub with no fallback waits for the Hub's background slot" (w : World) {
+  station_sys::set_world(w)
   let peer = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
   let p = stream_test_plane(spool_scratch("slots-hub-told"), peer, true)
   p.net.endpoint = 1L
@@ -366,4 +375,162 @@ test "a station's word on itself over a Hub with no fallback waits for the Hub's
     Err(e) => debug_assert(told[0].unreached && e == "the Hub is not connected", "said as the Hub not connected, got: " + e)
     Ok(_) => panic("a Hub that is down cannot answer")
   }
+}
+
+test "mcp catalog sync asks wait for a background slot and expire before PEER_LIST_MS" (w : World) {
+  station_sys::set_world(w)
+  let peer = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  let p = stream_test_plane(spool_scratch("slots-mcp"), peer, true)
+  let secs = 1800000000L
+  p.attach_transport(11L, 1000L, secs)
+  let q = ReplyQueue::new(16)
+  for i in 0..<MAX_BACKGROUND_PER_PEER {
+    p.ask(Some("w1"), peer, slots_req("memory.get", "m" + i.to_string()), None, None, Reply::{ queue: q, token: (10 + i).to_int64(), wake: 0L }, 1000L, secs)
+  }
+  let methods = ["mcp.digest", "mcp.changed", "mcp.list"]
+  for i in 0..<methods.length() {
+    p.ask(Some("w1"), peer, slots_req(methods[i], "mcp" + i.to_string()), None, None, Reply::{ queue: q, token: (100 + i).to_int64(), wake: 0L }, 1001L, secs, background=true)
+  }
+  debug_assert(slots_replies(q).length() == 0, "mcp sync asks must not be refused while background slots are held")
+  debug_assert(p.net.bus.slot_waiting.length() == 3 && p.net.bus.slot_waits_for(slot_lane(peer, "mcp.digest")), "all three wait in the background lane")
+  // Free one background slot: only the head waiter (mcp.digest) dials immediately in FIFO order.
+  let mut bgid = -1L
+  for id in slots_dials(p, peer) { match p.net.active.get(id) { Some(x) if x.background && bgid < 0L => bgid = id; _ => () } }
+  let b = match p.net.active.get(bgid) { Some(x) => x; None => panic("a background dial") }
+  p.remove_active(b)
+  p.end_exchange(b, Ok(PeerAnswer::of(base_codec::json_obj([]), None)), 1100L)
+  let _ = slots_replies(q)
+  p.slot_waits_tick(1100L, secs)
+  debug_assert(p.net.bus.slot_waiting.length() == 2, "only the head mcp waiter takes the freed slot")
+  let mut dialed_digest = false
+  for id in slots_dials(p, peer) { match p.net.active.get(id) { Some(x) if x.method == "mcp.digest" && x.background => dialed_digest = true; _ => () } }
+  debug_assert(dialed_digest, "mcp.digest is dialed in a background slot")
+  // At 1001 + MCP_SLOT_WAIT_MS (1500 ms, strictly below PEER_LIST_MS 2000 ms), remaining waiters expire cleanly.
+  p.slot_waits_tick(1001L + 1499L, secs)
+  debug_assert(slots_replies(q).length() == 0 && p.net.bus.slot_waiting.length() == 2, "still waiting before deadline")
+  p.slot_waits_tick(1001L + 1500L, secs)
+  let late = slots_replies(q)
+  debug_assert(late.length() == 2 && p.net.bus.slot_waiting.length() == 0, "remaining mcp waiters expire at 1500 ms")
+  for r in late {
+    debug_assert(match r.result { Err(e) => e == PEER_TRANSPORT_BUSY; Ok(_) => false }, "expired mcp waiter reports PEER_TRANSPORT_BUSY")
+  }
+}
+
+test "mcp catalog sync asks over a Hub with no fallback wait for the Hub's background slot and expire at 1500 ms" (w : World) {
+  station_sys::set_world(w)
+  let peer = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+  let p = stream_test_plane(spool_scratch("slots-hub-mcp"), peer, true)
+  p.net.endpoint = 1L
+  p.hub.handle = Some(1)
+  p.hub.sending = 1L
+  p.hub.settings = Some(station_mesh::HubSettings::{ url: "wss://hub.example/v1/hub/ws", mode: "resident", token: None, fallback: false })
+  p.hub.workspaces.push("w1")
+  p.hub.machine.welcomed = true
+  p.hub.announced.push("w1")
+  let qh = ReplyQueue::new(8)
+  for i in 0..<MAX_BACKGROUND_PER_PEER {
+    let key = "m" + i.to_string()
+    p.hub.asks.set(key, HubAsk::{
+      ws: "w1", peer: peer, request: slots_req("memory.get", key), listed: None,
+      answer: Reply::{ queue: qh, token: i.to_int64(), wake: 0L }, fallback: false, telling: false, background: true, deadline: 30000L,
+    })
+  }
+  let q = ReplyQueue::new(8)
+  let outbox = p.hub.outbox.length()
+  p.ask(Some("w1"), peer, slots_req("mcp.changed", "c1"), None, None, Reply::{ queue: q, token: 1L, wake: 0L }, 1000L, 1000L, background=true)
+  p.ask(Some("w1"), peer, slots_req("mcp.list", "l1"), None, None, Reply::{ queue: q, token: 2L, wake: 0L }, 1000L, 1000L, background=true)
+  debug_assert(slots_replies(q).length() == 0 && p.net.bus.slot_waiting.length() == 2, "mcp asks wait on Hub background slots")
+  let _ = p.hub.asks.remove("m0")
+  p.slot_waits_tick(1100L, 1000L)
+  debug_assert(p.net.bus.slot_waiting.length() == 1 && p.hub.outbox.length() == outbox + 1, "mcp.changed sent through Hub once a slot freed")
+  p.slot_waits_tick(2500L, 1000L)
+  let late = slots_replies(q)
+  debug_assert(late.length() == 1 && late[0].token == 2L && p.net.bus.slot_waiting.length() == 0, "mcp.list expires at 1500 ms on Hub")
+  debug_assert(match late[0].result { Err(e) => e == PEER_TRANSPORT_BUSY; Ok(_) => false }, "expired Hub mcp waiter reports PEER_TRANSPORT_BUSY")
+}
+
+// An install's offer while other syncs hold both background slots on a dial that never connects: once refused, it was
+// asked again only after a backoff that doubled, long after a slot had freed.
+test "a plugin sync refused for a slot is told once when its budget has room, and holds nothing meanwhile" (w : World) {
+  station_sys::set_world(w)
+  let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let p = stream_test_plane(spool_scratch("slots-turned"), peer, true)
+  let secs = 1800000000L
+  p.attach_transport(11L, 1000L, secs)
+  let q = ReplyQueue::new(16)
+  let latch = RosterLatch::new()
+  p.net.bus.slot_watchers.push(latch)
+  let ask = fn(method : String, key : String, token : Int64, now : Int64) -> Unit {
+    p.ask(Some("w1"), peer, slots_req(method, key), None, None, Reply::{ queue: q, token: token, wake: 0L }, now, secs)
+  }
+  ask("mcp.digest", "a", 1L, 1000L)
+  ask("share.autoChats", "b", 2L, 1000L)
+  let held = slots_dials(p, peer)
+  debug_assert(held.length() == MAX_BACKGROUND_PER_PEER, "both background slots held")
+  let end_one = fn(id : Int64, now : Int64) -> Unit {
+    match p.net.active.get(id) {
+      Some(x) => {
+        p.remove_active(x)
+        p.end_exchange(x, Ok(PeerAnswer::of(base_codec::json_obj([]), None)), now)
+      }
+      None => panic("a dial under way")
+    }
+    let _ = slots_replies(q)
+    p.slot_waits_tick(now, secs)
+  }
+  for i in 0..<3 { ask("plugin.registry.offer", "o" + i.to_string(), 10L + i.to_int64(), 1001L) }
+  let refused = slots_replies(q)
+  debug_assert(refused.length() == 3 && p.net.bus.slot_waiting.length() == 0, "refused at once, none kept waiting")
+  debug_assert(p.net.bus.slot_turned.length() == 1, "one mark a station, however many were refused")
+  p.slot_waits_tick(1100L, secs)
+  debug_assert(!latch.wait_timeout(0L), "nobody woken while both are held")
+  // What people wait for goes beside it as before.
+  ask("session.put", "person", 20L, 1101L)
+  debug_assert(slots_replies(q).length() == 0 && p.net.bus.slot_waiting.length() == 0 && slots_dials(p, peer).length() == held.length() + 1, "an ordinary ask is dialed at once")
+  end_one(held[0], 1200L)
+  debug_assert(latch.wait_timeout(0L) && p.net.bus.slot_turned.length() == 0, "woken as a background slot freed")
+  // (a slot freed that nobody was refused wakes nobody)
+  end_one(held[1], 1300L)
+  debug_assert(!latch.wait_timeout(0L), "not woken with nothing refused")
+
+  // The other station not reached: its dial's end frees the slots, so the next ask goes and meets that failure itself.
+  ask("mcp.digest", "c", 3L, 2000L)
+  ask("ways.get", "d", 4L, 2000L)
+  ask("plugin.registry.head", "h", 5L, 2001L)
+  debug_assert(p.net.bus.slot_turned.length() == 1, "refused again")
+  let mut background = -1L
+  for id in slots_dials(p, peer) { match p.net.active.get(id) { Some(x) if x.background && background < 0L => background = id; _ => () } }
+  let _ = p.peer_completed(host_shim::ShellDone::{ id: background, error: "connect failed", json: "{}", bytes: None }, 2100L, secs)
+  p.slot_waits_tick(2100L, secs)
+  debug_assert(latch.wait_timeout(0L), "woken as the dial failed")
+}
+
+test "a plugin sync refused for the Hub's slot is told as that one frees, not a direct one" (w : World) {
+  station_sys::set_world(w)
+  let peer = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  let p = stream_test_plane(spool_scratch("slots-hub-turned"), peer, true)
+  p.net.endpoint = 1L
+  p.hub.handle = Some(1)
+  p.hub.sending = 1L
+  p.hub.settings = Some(station_mesh::HubSettings::{ url: "wss://hub.example/v1/hub/ws", mode: "resident", token: None, fallback: false })
+  p.hub.workspaces.push("w1")
+  p.hub.machine.welcomed = true
+  p.hub.announced.push("w1")
+  let q = ReplyQueue::new(8)
+  for i in 0..<MAX_BACKGROUND_PER_PEER {
+    p.hub.asks.set("m" + i.to_string(), HubAsk::{
+      ws: "w1", peer: peer, request: slots_req("memory.get", "m"), listed: None,
+      answer: Reply::{ queue: q, token: 9L, wake: 0L }, fallback: false, telling: false, background: true, deadline: 30000L,
+    })
+  }
+  let latch = RosterLatch::new()
+  p.net.bus.slot_watchers.push(latch)
+  p.ask(Some("w1"), peer, slots_req("plugin.registry.head", "h"), None, None, Reply::{ queue: q, token: 1L, wake: 0L }, 1000L, 1000L)
+  let refused = slots_replies(q)
+  debug_assert(refused.length() == 1 && refused[0].unreached && (match refused[0].result { Err(e) => e == PEER_TRANSPORT_BUSY; Ok(_) => false }), "refused at once as busy")
+  p.slot_waits_tick(1050L, 1000L)
+  debug_assert(!latch.wait_timeout(0L), "the direct slots are free, the Hub's not")
+  let _ = p.hub.asks.remove("m0")
+  p.slot_waits_tick(1100L, 1000L)
+  debug_assert(latch.wait_timeout(0L), "woken as the Hub's slot freed")
 }

@@ -86,7 +86,7 @@ fn MockEnv::transport(self : MockEnv) -> builders_core::MuxTransport {
     },
     write_stdout_frame: fn(_head : Array[(String, base_codec::Json)], _body : Bytes) -> Bool { true },
     now_ms: fn() -> Int64 { self.now },
-    wall_ms: fn() -> Int64 { 1700000000000.to_int64() },
+    wall_ms: fn() -> Int64 { 1700000000000L },
     wait: fn(_ms : Int64) -> Option[host_shim::HostEvent] {
       if self.event_head < self.events.length() {
         let ev = self.events[self.event_head]
@@ -277,6 +277,66 @@ test "forward: listen-fd sends tcp.listen with fd" {
 }
 
 // ── `mesh` mock ShellMux state machine tests ──
+
+test "mesh: openBi and openUni on a connection the shell let go of say the connection is closed" {
+  assert(open_stream_err("no handle 224182") == "the connection is closed")
+  assert(open_stream_err("stream failed") == "stream failed")
+  let env = MockEnv::new()
+  let ended : Array[Bool] = []
+  let (runner, accept_id) = boot_mesh(env, ended)
+
+  env.push_done(accept_id, "{\"id\":101}")
+  drain_mesh(runner)
+  let read1 = match env.find_last_op("tcp.read") {
+    Some(c) => c
+    None => panic("expected read1")
+  }
+  let reqs = "{\"id\":1,\"op\":\"openBi\",\"conn\":900}\n{\"id\":2,\"op\":\"openUni\",\"conn\":900}\n{\"id\":3,\"op\":\"openBi\",\"conn\":901}\n"
+  env.push_done(read1.id, "{}", bytes=Some(reqs.to_bytes()))
+  drain_mesh(runner)
+  let mut bi : Array[MockCall] = []
+  for c in env.async_calls {
+    if c.op == "conn.openBi" {
+      bi.push(c)
+    }
+  }
+  assert(bi.length() == 2)
+  let uni_call = match env.find_last_op("conn.openUni") {
+    Some(c) => c
+    None => panic("expected conn.openUni")
+  }
+  env.push_done(bi[0].id, "", error="no handle 900")
+  env.push_done(uni_call.id, "", error="no handle 900")
+  env.push_done(bi[1].id, "", error="stream failed")
+  drain_mesh(runner)
+  // Replies go out one write at a time: finish each as it is written.
+  let mut done_writes : Array[Int64] = []
+  for _ in 0..<8 {
+    match env.find_last_op("tcp.write") {
+      Some(w) =>
+      if !done_writes.contains(w.id) {
+        done_writes.push(w.id)
+        env.push_done(w.id, "{}")
+        drain_mesh(runner)
+      }
+      None => ()
+    }
+  }
+  let writes = env.all_writes_text()
+  let mut closed = 0
+  let mut failed = 0
+  for w in writes {
+    assert(!w.contains("no handle"))
+    if w.contains("the connection is closed") {
+      closed = closed + 1
+    }
+    if w.contains("stream failed") {
+      failed = failed + 1
+    }
+  }
+  assert(closed == 2)
+  assert(failed == 1)
+}
 
 fn boot_mesh(env : MockEnv, accept_ended_ref : Array[Bool]) -> (MeshRunner, Int64) {
   let mux = builders_core::ShellMux::new(env.transport(), start_stdin=true)
@@ -592,6 +652,27 @@ test "mesh: waiting queue caps at 256 dropping oldest; stdin EOF exits 0; transi
   drain_mesh(runner)
   assert(!runner.is_running())
   assert(runner.exit_code() == 0)
+}
+
+test "mesh: waiting queue drops oldest first in O(1), empties taken slots and keeps its backing array bounded" {
+  let env = MockEnv::new()
+  let ended : Array[Bool] = []
+  let (runner, _) = boot_mesh(env, ended)
+  for i in 0..<2000 {
+    runner.give(base_codec::json_obj([("conn", base_codec::json_int(5000 + i))]))
+    assert(runner.waiting_len() == (if i < MESH_WAITING_MOST { i + 1 } else { MESH_WAITING_MOST }))
+    assert(runner.waiting.length() <= 2 * MESH_WAITING_MOST + 16)
+  }
+  assert(env.count_op("conn.close") == 2000 - MESH_WAITING_MOST)
+  // The last dropped is the one just before the newest 256.
+  assert((env.async_calls[env.async_calls.length() - 1].json).contains((5000 + 2000 - MESH_WAITING_MOST - 1).to_string()))
+  for i in 0..<runner.waiting_head {
+    assert(runner.waiting[i].is_none())
+  }
+  let all = runner.waiting_take_all()
+  assert(all.length() == MESH_WAITING_MOST && runner.waiting_len() == 0 && runner.waiting_head == 0)
+  assert(base_codec::json_stringify(all[0]).contains((5000 + 2000 - MESH_WAITING_MOST).to_string()))
+  assert(base_codec::json_stringify(all[MESH_WAITING_MOST - 1]).contains("6999"))
 }
 
 // ── R1 regression tests (P1-1, P1-2, P1-3, P2-5, P2-6, P2-7, P2-8, P2-9) ──
@@ -1780,4 +1861,93 @@ test "mesh route syncs conn.routes live with ack flag and removes on part" {
     }
   }
   assert(saw_remove)
+}
+
+fn expect_op(env : MockEnv, op : String) -> MockCall {
+  match env.find_last_op(op) {
+    Some(c) => c
+    None => panic("expected " + op)
+  }
+}
+
+/// A client (sock 101) asks its bind `id` with `options`.
+fn ask_bind(env : MockEnv, runner : MeshRunner, id : Int, options : String) -> Unit {
+  let line = "{\"id\":" + id.to_string() + ",\"op\":\"bind\",\"streams\":\"/tmp/s1.sock\",\"key\":\"aa\",\"options\":" + options + "}\n"
+  env.push_done(expect_op(env, "tcp.read").id, "{}", bytes=Some(line.to_bytes()))
+  drain_mesh(runner)
+}
+
+/// The client's bind subscribed and its reply written: whether the reply is an answer, not a refusal.
+fn bind_answered(env : MockEnv, runner : MeshRunner, id : Int) -> Bool {
+  env.push_done(expect_op(env, "iroh.meshSubscribe").id, "{}")
+  drain_mesh(runner)
+  env.push_done(expect_op(env, "tcp.write").id, "{}")
+  drain_mesh(runner)
+  let writes = env.all_writes_text()
+  let last = writes[writes.length() - 1]
+  last.contains("\"id\":" + id.to_string()) && !last.contains("\"error\"")
+}
+
+/// A front whose client bound endpoint 501 with `options`.
+fn front_bound(env : MockEnv, ended : Array[Bool], options : String) -> MeshRunner {
+  let (runner, accept_id) = boot_mesh(env, ended)
+  env.push_done(accept_id, "{\"id\":101}")
+  drain_mesh(runner)
+  ask_bind(env, runner, 1, options)
+  env.push_done(expect_op(env, "iroh.bind").id, "{\"id\":501}")
+  drain_mesh(runner)
+  assert(bind_answered(env, runner, 1))
+  runner
+}
+
+test "mesh: a bind with the DHT put on or off changes it on the endpoint there, never binding another" {
+  let env = MockEnv::new()
+  let runner = front_bound(env, [], "{\"discovery\":true,\"dht\":false,\"alpns\":[\"61\"]}")
+
+  // Off to on, a protocol more beside it.
+  ask_bind(env, runner, 2, "{\"discovery\":true,\"alpns\":[\"61\",\"62\"]}")
+  assert(expect_op(env, "iroh.setDht").json == "{\"id\":501,\"on\":true}")
+  env.push_done(expect_op(env, "iroh.setDht").id, "{}")
+  drain_mesh(runner)
+  env.push_done(expect_op(env, "iroh.setAlpns").id, "{}")
+  drain_mesh(runner)
+  assert(bind_answered(env, runner, 2))
+  assert(env.count_op("iroh.setDht") == 1)
+
+  // On as it is: nothing to change.
+  ask_bind(env, runner, 3, "{\"discovery\":true,\"dht\":true,\"alpns\":[\"61\",\"62\"]}")
+  assert(bind_answered(env, runner, 3))
+  assert(env.count_op("iroh.setDht") == 1)
+
+  // On to off, refused: said, the bind answered all the same, and asked again by the next.
+  let off = "{\"discovery\":true,\"dht\":false,\"alpns\":[\"61\",\"62\"]}"
+  ask_bind(env, runner, 4, off)
+  assert(expect_op(env, "iroh.setDht").json == "{\"id\":501,\"on\":false}")
+  env.push_done(expect_op(env, "iroh.setDht").id, "", error="no")
+  drain_mesh(runner)
+  assert(bind_answered(env, runner, 4))
+  assert(env.notes[env.notes.length() - 1].contains("the DHT not changed: no"))
+  ask_bind(env, runner, 5, off)
+  assert(env.count_op("iroh.setDht") == 3)
+  env.push_done(expect_op(env, "iroh.setDht").id, "{}")
+  drain_mesh(runner)
+  assert(bind_answered(env, runner, 5))
+
+  assert(env.count_op("iroh.bind") == 1)
+  assert(env.count_op("iroh.close") == 0)
+  assert(!runner.bind_lock_busy())
+}
+
+test "mesh: without discovery a change of the DHT does nothing at all" {
+  let env = MockEnv::new()
+  let runner = front_bound(env, [], "{\"discovery\":false,\"dht\":false,\"alpns\":[\"61\"]}")
+  let mut id = 2
+  for options in ["{\"discovery\":false,\"alpns\":[\"61\"]}", "{\"discovery\":false,\"dht\":true,\"alpns\":[\"61\"]}", "{\"discovery\":false,\"dht\":false,\"alpns\":[\"61\"]}"] {
+    ask_bind(env, runner, id, options)
+    assert(bind_answered(env, runner, id))
+    id = id + 1
+  }
+  assert(env.count_op("iroh.setDht") == 0)
+  assert(env.count_op("iroh.bind") == 1)
+  assert(env.count_op("iroh.close") == 0)
 }

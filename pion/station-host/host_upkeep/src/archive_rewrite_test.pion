@@ -11,7 +11,8 @@ fn archive_bundle_keys(objects : Map[String,Bytes]) -> Array[String] {
 }
 
 // Read the old snapshot before a new seal can replace it.
-test "backup removal: a shared picture keeps its bytes after the author leaves" {
+test "backup removal: a shared picture keeps its bytes after the author leaves" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let cloud = rig.cloud()
@@ -21,7 +22,7 @@ test "backup removal: a shared picture keeps its bytes after the author leaves" 
   cb_run(db,"UPDATE threads SET home='s1' WHERE id=1")
   cb_run(db,"INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s2','cl',2)")
   cb_run(db,"UPDATE entries SET attachments='[{\"path\":\""+old_path+"\",\"name\":\"image.png\"}]' WHERE thread=1 AND n=2")
-  let now = 1000L+14L*CLOUD_DAY_MS
+  let now = 1000L+6L*CLOUD_DAY_MS
   rig.now_ref[0]=now
   debug_assert(live_ok(cloud.upkeep(db,now)).sealed==1,"sealed shared conversation")
   debug_assert(live_ok(cloud.evict_now(db,"s1")),"move the conversation to the archive")
@@ -38,7 +39,7 @@ test "backup removal: a shared picture keeps its bytes after the author leaves" 
   let cat = ca_catalog(cloud,receipt)
   let m = live_ok(cat.manifest(receipt.manifest_key,ca_catalog_value(cat,receipt.manifest_key)))
   debug_assert(m.members==["s2"] && m.conversation_key=="s2","only survivor")
-  let src = CloudSource::{client:cat.client,key:cat.key,origin:cat.origin,manifest:m,catalog:Some(cat),reopened:false,replay_owners:[]}
+  let src = CloudSource::{client:cat.client,sink:cat.sink,key:cat.key,origin:cat.origin,manifest:m,catalog:Some(cat),reopened:false,replay_owners:[]}
   let found : Array[String] = []
   for a in m.attachments {
     debug_assert(a.session=="s2","no attachment belongs to the deleted member")
@@ -69,7 +70,8 @@ test "backup removal: a shared picture keeps its bytes after the author leaves" 
   ca_cleanup(rig.root)
 }
 
-test "backup removal: automatic upkeep compacts another bucket at twenty hours when the first is down" {
+test "backup removal: automatic upkeep compacts another bucket at twenty hours when the first is down" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let backup = ca_backup_cfg(true,true,15,"kept")
@@ -78,7 +80,7 @@ test "backup removal: automatic upkeep compacts another bucket at twenty hours w
   let other_send = rig.bucket.send("other")
   let mut offline = false
   let mut refused = 0
-  let archive = CloudArchive::new(CloudArchiveConfig::{..rig.cloud().cfg,
+  let archive = ca_archive(CloudArchiveConfig::{..rig.cloud().cfg,
     backup:fn(){ station_replica::NormalizedBackupConfig::{..backup,s3:[backup.s3[0],other]} },
     send:fn(method,url,headers,body) {
       let path = url.split("?")[0]
@@ -120,7 +122,8 @@ test "backup removal: automatic upkeep compacts another bucket at twenty hours w
   ca_cleanup(rig.root)
 }
 
-test "backup removal: one upkeep publishes twelve chats and restores one from bounded ranges" {
+test "backup removal: one upkeep publishes twelve chats and restores one from bounded ranges" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let send = rig.bucket.send("kept")
@@ -129,7 +132,7 @@ test "backup removal: one upkeep publishes twelve chats and restores one from bo
     if method=="GET" && (url.ends_with("/fence.enc") || url.contains("/idx/")) { catalog_reads += 1 }
     send(method,url,h,body)
   }
-  let archive = CloudArchive::new(CloudArchiveConfig::{..rig.cloud().cfg,send:counted})
+  let archive = ca_archive(CloudArchiveConfig::{..rig.cloud().cfg,send:counted})
   let (tr, upload, _) = rig.add_archived("s1",1L,1000L,"rt-1")
   let history = station_sys::read_file_strict(tr).unwrap_or(Bytes::new(0))
   debug_assert(history.length()>0,"transcript fixture")
@@ -137,7 +140,7 @@ test "backup removal: one upkeep publishes twelve chats and restores one from bo
     let id = i.to_string()
     let _ = rig.add_archived("s"+id,i.to_int64(),1000L,"rt-"+id)
   }
-  let now = 1000L+14L*CLOUD_DAY_MS
+  let now = 1000L+6L*CLOUD_DAY_MS
   rig.now_ref[0] = now
   let result = live_ok(archive.upkeep(db,now))
   debug_assert(result.sealed==12 && result.evicted==0,"twelve published in one upkeep")
@@ -161,7 +164,8 @@ test "backup removal: one upkeep publishes twelve chats and restores one from bo
   ca_cleanup(rig.root)
 }
 
-test "backup removal: a reader verifies the new pin after compaction and rejects a deleted member" {
+test "backup removal: a reader verifies the new pin after compaction and rejects a deleted member" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let cloud = rig.cloud()
@@ -186,7 +190,8 @@ test "backup removal: a reader verifies the new pin after compaction and rejects
   ca_cleanup(rig.root)
 }
 
-test "backup removal: replace a root, a leaf, or a stream while reading a surviving upload" {
+test "backup removal: replace a root, a leaf, or a stream while reading a surviving upload" (w : World) {
+  station_sys::set_world(w)
   for phase in [1,2,3] {
     let rig = CaRig::new()
     let db = rig.db

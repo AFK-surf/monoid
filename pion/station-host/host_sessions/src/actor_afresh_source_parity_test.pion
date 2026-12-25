@@ -78,7 +78,8 @@ fn aas_first_row(db : sql_db::Db, sql : String, params : Array[base_codec::Json]
   }
 }
 
-test "parity(actor-afresh-source): top-level failover switches profile/runtime_session_id with <=2 runtime_sessions rows across 513 rows" {
+test "parity(actor-afresh-source): top-level failover switches profile/runtime_session_id with <=2 runtime_sessions rows across 513 rows" (w : World) {
+  host_shim::set_world(w)
   let dir = aas_temp_dir("failover-513")
   let home1 = dir + "/profiles/cc"
   let home2 = dir + "/profiles/cc2"
@@ -113,12 +114,13 @@ test "parity(actor-afresh-source): top-level failover switches profile/runtime_s
     ("is_error", base_codec::json_bool(true)),
     ("result", base_codec::json_str("usage limit reached (rate_limit_error)")),
   ])
-  debug_assert(result_failure(rl_frame) == "rate_limit", "result_failure must classify rate_limit")
+  debug_assert(result_failure_typed(rl_frame).0 is TurnFailKind::RateLimit, "a limit by its kind")
 
   let owner = wt_test_owner(dir)
   let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
   let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
   let run = Running::{
+    queue: steer_queue(),
     progress_post: false, progress_seq: 0L,
     pending: None,
     tried: ["cc"],
@@ -134,6 +136,7 @@ test "parity(actor-afresh-source): top-level failover switches profile/runtime_s
     thread_id: 1L,
     trigger_ts: "1.1", opening: false,
     direct_ack: 0,
+    compact: false,
   }
   let mut runtime_rows_read = 0
   let mut runtime_queries = 0
@@ -143,15 +146,16 @@ test "parity(actor-afresh-source): top-level failover switches profile/runtime_s
       runtime_rows_read += rows
     }
   }))
-  let switched = apply_account_switch(db, owner, key, run, "cc2", 1000L)
-  debug_assert(switched.is_some(), "apply_account_switch must succeed for unpinned cc -> cc2")
+  let switched = commit_account_switch_tx(db, owner, key, run.profile, "cc2", 1000L)
+  debug_assert(switched.is_some(), "commit_account_switch_tx must succeed for unpinned cc -> cc2")
   // (its runtime session kept, recorded on the account it ran on: the next start goes on afresh, told once, as
   // afresh.ts `startsAfresh` reads that record, turns.pion `turn_afresh_plan`)
   match switched {
-    Some((next_row, next_prompt)) => {
+    Some((next_row, note)) => {
+      let next_prompt = failover_prompt(run.prompt, station_drivers::GO_ON_AFTER_FAILOVER)
+      debug_assert(note.is_none(), "the note is the start's, not the switch's")
       debug_assert(text_column(next_row, "profile") == "cc2", "returned row has profile cc2")
       debug_assert(text_column(next_row, "runtime_session_id") == from_id, "its runtime session kept")
-      debug_assert(!next_prompt.contains("This is a new conversation"), "the note is the start's, not the switch's")
       let (_, resume, _, started) = build_turn_prompt(db, owner, next_row, key, next_prompt, false)
       debug_assert(resume == "" && started.split("This is a new conversation").length() == 2, "its start afresh, told once: " + started)
     }
@@ -188,25 +192,18 @@ test "parity(actor-afresh-source): top-level failover switches profile/runtime_s
     db.exec("CREATE TRIGGER test_block_runtime_sessions BEFORE INSERT ON runtime_sessions WHEN NEW.session_key='chat:afresh-blocked' BEGIN SELECT RAISE(ABORT, 'blocked'); END;").is_ok(),
     "create blocking trigger",
   )
-  let blocked_res = apply_account_switch(db, owner, blocked_key, run, "cc2", 1001L)
-  debug_assert(blocked_res.is_none(), "apply_account_switch must fail closed when runtime_sessions insert aborts")
+  let blocked_res = commit_account_switch_tx(db, owner, blocked_key, run.profile, "cc2", 1001L)
+  debug_assert(blocked_res.is_none(), "commit_account_switch_tx must fail closed when runtime_sessions insert aborts")
   let blocked_after = aas_first_row(db, "SELECT profile, runtime_session_id FROM sessions WHERE key=?1", [base_codec::json_str(blocked_key)])
   debug_assert(text_column(blocked_after, "profile") == "cc", "rolled-back switch must keep profile=cc")
   debug_assert(text_column(blocked_after, "runtime_session_id") == blocked_id, "rolled-back switch must keep old runtime_session_id")
-
-  // Regression: owner.stopping check must take precedence over rate_limit failover so a stopped turn
-  // never switches profile or restarts a new runner even when a backup profile (cc2) exists.
-  owner.stopping.set(blocked_key, "turn-stop")
-  debug_assert(ended_failover_reason(owner, blocked_key, "turn-stop", Some("rate_limit")).is_none(), "stopped turn must not trigger rate_limit failover")
-  debug_assert(ended_failover_reason(owner, blocked_key, "turn-other", Some("rate_limit")) == Some("rate_limit"), "non-stopped turn still classifies rate_limit failover")
-  let still_cc = aas_first_row(db, "SELECT profile FROM sessions WHERE key=?1", [base_codec::json_str(blocked_key)])
-  debug_assert(text_column(still_cc, "profile") == "cc", "stopped turn keeps original profile cc")
 
   engine.close()
   aas_rm(dir)
 }
 
-test "parity(actor-afresh-source): production rate-limit failover carries Claude subagents via WaitPool across 4 source modes and fails closed on SQL error" {
+test "parity(actor-afresh-source): production rate-limit failover carries Claude subagents via WaitPool across 4 source modes and fails closed on SQL error" (w : World) {
+  host_shim::set_world(w)
   let modes = [
     ("without point lookup", false, false, false, true),
     ("missing", true, true, false, true),
@@ -260,10 +257,12 @@ test "parity(actor-afresh-source): production rate-limit failover carries Claude
     let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
     let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
     let run = Running::{
+      queue: steer_queue(),
       progress_post: false, progress_seq: 0L, pending: None, tried: ["cc"], profile: "cc", prompt: user_line("continue"),
       steerable: true, input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
       stop: host_runtime::CancelToken::new(), turn: "turn-rl", thread_id: 1L, trigger_ts: "1.1", opening: false,
       direct_ack: 0,
+      compact: false,
     }
     let launched_prompts : Array[String] = []
     let launched_profiles : Array[String] = []

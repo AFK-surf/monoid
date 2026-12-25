@@ -225,7 +225,7 @@ test "pc index to profiles window keeps external pool account online, handles re
   ppa_must(!ppa_bool(borrow_row1, "usable") && ppa_bool(borrow_row1, "look"), "normal borrow with missing host must remain offline")
   let borrow_state = present::cj_at(borrow_row1, "state")
   ppa_must(ppa_text(borrow_state, "tone") == "red", "normal borrow offline tone must be red")
-  ppa_must(ppa_text(borrow_state, "text").contains("misshost"), "normal borrow offline names missing host prefix")
+  ppa_must(ppa_text(borrow_state, "text").contains("另一台 station") && !ppa_text(borrow_state, "text").contains("misshost"), "normal borrow offline says another station, never its id")
 
   // 2) Pool account transitions to reachable=false: truly offline, names poolName (not short host id), attention increments.
   let pool_down = ppa_sub_profile("p-pool", "Pool Claude", "lin@example.com", Some(ppa_pool_share("sh-pool-1", pool_host, "AFK Pool", false)))
@@ -328,7 +328,7 @@ test "stale accounts-v3 rows are rebuilt when profiles falls back before the ind
     params=[base_codec::json_str(DL_ST)],
   ))
   ppa_must(stored.length() == 1, "the fallback read must keep one replacement row")
-  ppa_must(sql::col_text(stored[0], 0) == "pion/1/zh/accounts-v5", "the replacement row must use accounts-v5")
+  ppa_must(sql::col_text(stored[0], 0) == "pion/1/zh/accounts-v8", "the replacement row must use accounts-v8")
   ppa_must(sql::col_text(stored[0], 1) == "pool" && sql::col_text(stored[0], 2) == "AFK Pool", "the replacement row must retain both pool fields")
 }
 
@@ -376,4 +376,50 @@ test "stale pc_view sig from before pool index fix is invalidated and rebuilt cl
     None => panic("rebuilt index must contain pool:sh-pool-1")
   }
   ppa_must(ppa_bool(pool_row, "usable") && !ppa_bool(pool_row, "look") && ppa_null(present::cj_at(pool_row, "state")), "rebuilt pool row must be online")
+}
+
+test "a pc_view kept by pc-v2 is made again, its seed saying where a pool turned its copy off" {
+  let rt = effect::Runtime::new()
+  let share = present::cj_with(ppa_pool_share("sh-pool-1", "poolhost12345678", "Team pool", true), "hostOff", base_codec::json_bool(true))
+  let off = present::cj_with(ppa_sub_profile("p-pool", "Pool Claude", "lin@example.com", Some(share)), "enabled", base_codec::json_bool(false))
+  let core = ppa_open(rt, [off])
+
+  // (as pc-v2 kept it: its signature, and a seed of no `off`, which read alone says a stop by hand)
+  let old_sig = crypto::sha256_hex(("pc-v2\u{1}" + DL_ST + "\u{0}st1\u{0}1\u{1}").to_bytes())
+  let b = sql::Burst::new(core.db)
+  let _ = store::pc_clear_dirty(b, DL_ST)
+  let old_seed = "{\"several\":false,\"usable\":false,\"anyServes\":true,\"avail\":[],\"away\":[],\"awayOnly\":false,\"host\":\"poolhost12345678\",\"trouble\":null,\"canBatchShare\":false}"
+  let old_acc = store::PcAccount::{
+    key: "pool:sh-pool-1",
+    members: 1,
+    owners: 0,
+    rep_address: DL_ST,
+    rep_pid: "p-pool",
+    host: None,
+    order: store::PcOrder::{ rank: 0, mid: 0.0, title16: "006c", first: 0, key: "pool:sh-pool-1" },
+    look: false,
+    seed: old_seed,
+  }
+  let _ = store::pc_put_account(b, OPS_WS, old_acc)
+  let _ = store::pc_put_view(b, OPS_WS, 1L, old_sig)
+  ppa_must(match b.commit() { sql::SqlResult::Ok(_) => true; _ => false }, "seed pc-v2 pc_view commit")
+
+  let roster = match core.pc_roster(OPS_WS) {
+    Some(r) => r
+    None => panic("missing roster")
+  }
+  ppa_must(roster.sig != old_sig, "pc-v5's signature must differ from pc-v2's")
+  ppa_must(core.pc_standing(OPS_WS, roster) == "stale", "a pc-v2 pc_view must be stale")
+
+  rt.advance(10)
+  let _ = rt.run_ready()
+
+  ppa_must(core.pc_standing(OPS_WS, roster) == "fresh", "made again to fresh")
+  let win = ppa_value(core.pw_profiles_window(10L, ppa_window(), OPS_WS), "window after pc-v5 rebuild")
+  let row = match ppa_find(win, "pool:sh-pool-1") {
+    Some(r) => r
+    None => panic("the pool's row wanted")
+  }
+  let state = present::cj_at(row, "state")
+  ppa_must(present::cj_string(state, "kind") == Some("host") && present::cj_string(state, "tone") == Some("amber"), "its pool's stop, never one by hand: " + base_codec::json_stringify(state))
 }

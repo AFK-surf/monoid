@@ -1,0 +1,617 @@
+// Unit tests for single-station stuck native chat switch prompt derivation (`switchStation`),
+// local dismissal (`chat.dismissSwitchStation`), and ops wiring (`session.handoff`, `session.unlockAuto`,
+// `session.handoffBatch`, `station.switchableChats`).
+
+import "account_rules"
+import "base_codec"
+import "effect"
+import "i18n"
+import "present"
+import "protocol"
+import "sql"
+import "store"
+
+fn sws_must(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("switch_station test: " + msg)
+  }
+}
+
+fn sws_link(state : String) -> StationLinkSeen {
+  let down = state != "online"
+  StationLinkSeen::{ ..link_seen(state, None, None, if down { 3 } else { 0 }, None, None), told: true }
+}
+
+fn sws_seed_chat(core : ClientCore, _st : String, key : String, agent_json : String) -> Unit {
+  let row = match base_codec::json_parse("{\"id\":\"" + key + "\",\"session\":\"" + key + "\",\"thread\":1,\"title\":\"Stuck chat\",\"connect\":\"chat\",\"lastActiveAt\":2000,\"agents\":[" + agent_json + "]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad chat json")
+  }
+  let _ = core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([row]))]))
+}
+
+/// What the overview of a Pion station says it can do, and a Node station's: only the first says `scheduling`.
+let SWS_PION : String = "[\"terminal\",\"projects\",\"folders\",\"stationMove\",\"scheduling\",\"plugins\",\"memberMentions\"]"
+let SWS_NODE : String = "[\"terminal\",\"projects\",\"folders\",\"stationMove\",\"memberMentions\"]"
+
+fn sws_core_with_peer(
+  rt : effect::Runtime,
+  st : FileStation,
+  sim_db : SimAccountDb,
+  ws : String,
+  peer_online : Bool,
+  peer_profiles : String,
+  features~ : String = SWS_PION,
+  peer_features~ : String = SWS_PION,
+) -> ClientCore {
+  let core = lt_core_on(rt, st, sim_db)
+  let peer_id = "st2"
+  let peer_addr = ws + "/" + peer_id
+  let stations = "[{\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"mode\":\"default\"},{\"id\":\"" + peer_id + "\",\"name\":\"Maple\",\"online\":" + (if peer_online { "true" } else { "false" }) + ",\"mode\":\"default\"}]"
+  let doc = "{\"id\":\"" + ws + "\",\"name\":\"Demo\",\"role\":\"member\",\"rev\":1,\"members\":[],\"stations\":" + stations + "}"
+  let _ = store::upsert_workspace(core.db, ws, doc, confirmed=Some(1000L))
+  let _ = store::upsert_station_doc(core.db, ws + "/st1", "overview", "{\"id\":\"st1\",\"name\":\"Willow\",\"features\":" + features + "}", confirmed=Some(1000L))
+  if peer_online {
+    let _ = store::upsert_station_doc(core.db, peer_addr, "overview", "{\"id\":\"" + peer_id + "\",\"name\":\"Maple\",\"features\":" + peer_features + ",\"profiles\":" + peer_profiles + "}", confirmed=Some(1000L))
+    core.station_links.set(peer_addr, sws_link("online"))
+  } else {
+    core.station_links.set(peer_addr, sws_link("offline"))
+  }
+  core
+}
+
+test "switch_station: single-station stuck shown, unlocked/missing/offline hidden, dismissed respected" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let sim_db = SimAccountDb::new(rt)
+  sim_db.user_version = Some(store::schema_version())
+  let core = sws_core_with_peer(rt, st, sim_db, OPS_WS, true, "[{\"id\":\"p2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"}}]")
+  let locked_stuck = "{\"key\":\"k-sw\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota exhausted\",\"startedAt\":4000,\"endedAt\":5000}}"
+  sws_seed_chat(core, DL_ST, "k-sw", locked_stuck)
+  let topic = "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-sw\"}"
+  let shown = lt_page(core, 1, topic)
+  sws_must(shown.contains("\"switchStation\":{"), "stuck single-station shows switchStation: " + shown)
+  sws_must(shown.contains("\"reason\":\"rate_limit\""), "reason is rate_limit: " + shown)
+  sws_must(shown.contains("\"id\":\"st2\",\"name\":\"Maple\",\"fit\":\"ready\""), "best-fit peer target listed: " + shown)
+
+  // Unlocked (`stationAuto: true`) -> hidden.
+  let unlocked = "{\"key\":\"k-sw\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":true,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota\",\"startedAt\":4000,\"endedAt\":5000}}"
+  sws_seed_chat(core, DL_ST, "k-sw", unlocked)
+  sws_must(!lt_page(core, 2, topic).contains("\"switchStation\""), "unlocked hides switchStation")
+
+  // Older station omitting `stationAuto` -> hidden.
+  let legacy = "{\"key\":\"k-sw\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota\",\"startedAt\":4000,\"endedAt\":5000}}"
+  sws_seed_chat(core, DL_ST, "k-sw", legacy)
+  sws_must(!lt_page(core, 3, topic).contains("\"switchStation\""), "missing stationAuto hides switchStation")
+
+  // Dismissed -> hidden until a newer failing turn arrives.
+  sws_seed_chat(core, DL_ST, "k-sw", locked_stuck)
+  let ans = dl_call(core, 4, "chat.dismissSwitchStation", "{\"station\":\"" + DL_ST + "\",\"session\":\"k-sw\",\"at\":5000}")
+  sws_must(ans == "{\"id\":4,\"ok\":null}", "dismiss ok: " + ans)
+  sws_must(!lt_page(core, 5, topic).contains("\"switchStation\""), "dismissed hides switchStation")
+  let newer = "{\"key\":\"k-sw\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"auth:expired\",\"startedAt\":6000,\"endedAt\":7000}}"
+  sws_seed_chat(core, DL_ST, "k-sw", newer)
+  let reshown = lt_page(core, 6, topic)
+  sws_must(reshown.contains("\"switchStation\":{") && reshown.contains("\"reason\":\"auth\""), "newer failure re-shows switchStation: " + reshown)
+
+  // No other online station -> hidden.
+  core.station_links.set(OPS_WS + "/st2", sws_link("offline"))
+  sws_must(!lt_page(core, 7, topic).contains("\"switchStation\""), "no online peer hides switchStation")
+}
+
+test "switch_station: ops request routes and doing policy" {
+  let req1 = ops_request("session.handoff", base_codec::json_obj([
+    ("station", base_codec::json_str("ws/st1")),
+    ("key", base_codec::json_str("chat:1")),
+    ("to", base_codec::json_str("st2")),
+    ("unlockAuto", base_codec::json_bool(true)),
+    ("resumeUnanswered", base_codec::json_bool(true)),
+    ("settings", base_codec::json_obj([("model", base_codec::json_str("claude-opus-5-5"))])),
+  ]))
+  match req1 {
+    OpResult::Ok(r) => {
+      sws_must(r.method == "POST" && r.path == "/sessions/chat%3A1/handoff", "session.handoff route: " + r.path)
+      let settings = match r.body { Some(b) => present::cj_at(b, "settings"); None => base_codec::Json::Null }
+      sws_must(cj_string(settings, "model") == Some("claude-opus-5-5"), "session.handoff says the model to run there")
+    }
+    _ => sws_must(false, "session.handoff should succeed")
+  }
+  let req2 = ops_request("session.unlockAuto", base_codec::json_obj([
+    ("station", base_codec::json_str("ws/st1")),
+    ("keys", base_codec::json_arr([base_codec::json_str("chat:1")])),
+  ]))
+  match req2 {
+    OpResult::Ok(r) => sws_must(r.method == "POST" && r.path == "/sessions/unlock-auto", "session.unlockAuto route: " + r.path)
+    _ => sws_must(false, "session.unlockAuto should succeed")
+  }
+  let req3 = ops_request("session.handoffBatch", base_codec::json_obj([
+    ("station", base_codec::json_str("ws/st1")),
+    ("keys", base_codec::json_arr([base_codec::json_str("chat:1")])),
+    ("to", base_codec::json_str("st2")),
+    ("unlockAuto", base_codec::json_bool(true)),
+  ]))
+  match req3 {
+    OpResult::Ok(r) => sws_must(r.method == "POST" && r.path == "/sessions/handoff-batch", "session.handoffBatch route: " + r.path)
+    _ => sws_must(false, "session.handoffBatch should succeed")
+  }
+  let req4 = ops_request("station.switchableChats", base_codec::json_obj([
+    ("station", base_codec::json_str("ws/st1")),
+  ]))
+  match req4 {
+    OpResult::Ok(r) => sws_must(r.method == "GET" && r.path == "/switchable-chats", "station.switchableChats route: " + r.path)
+    _ => sws_must(false, "station.switchableChats should succeed")
+  }
+  sws_must(call_doing_policy("session.handoff", base_codec::json_obj([])) is CallDoingPolicy::TrackInFlight, "handoff tracked")
+  sws_must(call_doing_policy("session.unlockAuto", base_codec::json_obj([])) is CallDoingPolicy::TrackInFlight, "unlockAuto tracked")
+  sws_must(call_doing_policy("session.handoffBatch", base_codec::json_obj([])) is CallDoingPolicy::TrackInFlight, "handoffBatch tracked")
+  sws_must(call_doing_policy("station.switchableChats", base_codec::json_obj([])) is CallDoingPolicy::Silent, "switchableChats silent")
+}
+
+test "switch_station: real production wire shape (null connect, summary-only stationAuto, thread.surface)" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let sim_db = SimAccountDb::new(rt)
+  // `None` takes the `session_agent_rows_many -> session_summary` path stubbed by `SimAccountDb`,
+  // proving `chat_agent_shown` emits `out.agents[0].stationAuto` and `switch_station_view` fires.
+  sim_db.user_version = None
+  let core = sws_core_with_peer(rt, st, sim_db, OPS_WS, true, "[{\"id\":\"p2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"}}]")
+  // Production GET /chats emits connect:null and row_agents WITHOUT stationAuto/connect.
+  let row_raw = "{\"id\":\"k-prod\",\"session\":\"k-prod\",\"thread\":1,\"title\":\"Prod chat\",\"connect\":null,\"lastActiveAt\":2000,\"agents\":[{\"key\":\"k-prod\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota exhausted\",\"startedAt\":4000,\"endedAt\":5000}}]}"
+  let row = match base_codec::json_parse(row_raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad prod chat json")
+  }
+  let _ = core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([row]))]))
+  // Production GET /sessions/:key summary carries stationAuto:false and connect:"chat".
+  let sum = "{\"key\":\"k-prod\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota exhausted\",\"startedAt\":4000,\"endedAt\":5000}}"
+  sim_db.sessions.set(DL_ST + ":k-prod", sum)
+  sim_db.tr_listed.set(DL_ST + ":k-prod", 0)
+  let topic = "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-prod\"}"
+  let shown = lt_page(core, 10, topic)
+  sws_must(shown.contains("\"switchStation\":{"), "production wire shape shows switchStation: " + shown)
+  sws_must(shown.contains("\"reason\":\"rate_limit\""), "production wire shape reason: " + shown)
+  sws_must(shown.contains("\"id\":\"st2\",\"name\":\"Maple\",\"fit\":\"ready\""), "production wire shape target: " + shown)
+  // Verify `chat_agent_shown` emits `stationAuto: false` when present and omits it when absent (`skipNone: true`).
+  let sum_json = match base_codec::json_parse(sum) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad sum json")
+  }
+  let shown_agent = base_codec::json_stringify(views::chat_agent_shown(session_state::raw_session(sum_json), None, views::ChatReads::none(), lang="zh").as_json())
+  sws_must(shown_agent.contains("\"stationAuto\":false"), "chat_agent_shown emits stationAuto:false: " + shown_agent)
+  let legacy_json = match base_codec::json_parse("{\"key\":\"k-legacy\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\"}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad legacy json")
+  }
+  let shown_legacy = base_codec::json_stringify(views::chat_agent_shown(session_state::raw_session(legacy_json), None, views::ChatReads::none(), lang="zh").as_json())
+  sws_must(!shown_legacy.contains("stationAuto"), "chat_agent_shown omits stationAuto when absent (skipNone): " + shown_legacy)
+  // Also verify summary fallback when `out.agents[0]` omits `stationAuto` and `connect` (using `thread.surface`).
+  let sum_no_conn = "{\"key\":\"k-prod\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false}"
+  sim_db.sessions.set(DL_ST + ":k-prod", sum_no_conn)
+  let out_surface = match base_codec::json_parse("{\"thread\":{\"surface\":\"chat\"},\"agents\":[{\"session\":{\"key\":\"k-prod\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\"}}]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad out_surface json")
+  }
+  let row_agents = present::cj_arr(row, "agents")
+  let host = TopicHost::{ ..core.own_topic_host(), now_ms: 10000L, is_online: Some(fn(_) { true }) }
+  match core.switch_station_view(DL_ST, out_surface, row_agents, host) {
+    Some(sw) => {
+      let s = base_codec::json_stringify(sw)
+      sws_must(s.contains("\"reason\":\"rate_limit\""), "surface fallback reason: " + s)
+    }
+    None => sws_must(false, "expected switchStation via fallback summary + thread.surface=chat")
+  }
+  // Verify non-native Slack surface stays hidden.
+  let slack_row = match base_codec::json_parse("{\"id\":\"k-sl\",\"session\":\"k-sl\",\"thread\":2,\"title\":\"Slack chat\",\"connect\":\"slack\",\"lastActiveAt\":2000,\"agents\":[{\"key\":\"k-sl\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota exhausted\",\"startedAt\":4000,\"endedAt\":5000}}]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad slack json")
+  }
+  let _ = core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([slack_row]))]))
+  let sum_sl = "{\"key\":\"k-sl\",\"connect\":\"slack\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false}"
+  sim_db.sessions.set(DL_ST + ":k-sl", sum_sl)
+  sim_db.tr_listed.set(DL_ST + ":k-sl", 1)
+  let slack_shown = lt_page(core, 11, "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-sl\"}")
+  sws_must(!slack_shown.contains("\"switchStation\""), "non-native slack stays hidden: " + slack_shown)
+}
+
+test "switch_station: healthy peer ranks ahead of blocked and quota-exhausted peers" {
+  let now_ms = 100000.0
+  let p_blocked = match base_codec::json_parse("[{\"id\":\"pb\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"blocked\"}}]") {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => panic("bad blocked")
+  }
+  let p_spent = match base_codec::json_parse("[{\"id\":\"ps\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100,\"resetsAt\":200000}]}}]") {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => panic("bad spent")
+  }
+  let p_trouble = match base_codec::json_parse("[{\"id\":\"pt\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"},\"trouble\":{\"kind\":\"auth\"}}]") {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => panic("bad trouble")
+  }
+  let p_reset = match base_codec::json_parse("[{\"id\":\"pr\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100,\"resetsAt\":50000}]}}]") {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => panic("bad reset")
+  }
+  let p_other_rt = match base_codec::json_parse("[{\"id\":\"po\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6\"],\"check\":{\"state\":\"ok\"}}]") {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => panic("bad other_rt")
+  }
+  let p_other_model = match base_codec::json_parse("[{\"id\":\"pm\",\"runtimes\":[\"claude\"],\"models\":[\"claude-haiku-4-5\"],\"check\":{\"state\":\"ok\"}}]") {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => panic("bad other_model")
+  }
+  let p_cross_rt = match base_codec::json_parse("[{\"id\":\"pc\",\"runtimes\":[\"pi\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"}}]") {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => panic("bad cross_rt")
+  }
+  let p_disabled_model = match base_codec::json_parse("[{\"id\":\"pd\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"disabledModels\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"}}]") {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => panic("bad disabled_model")
+  }
+  let p_other_ws = match base_codec::json_parse("[{\"id\":\"pw\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"workspaces\":[\"ws-other\"],\"check\":{\"state\":\"ok\"}}]") {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => panic("bad other_ws")
+  }
+  let p_singular_rt = match base_codec::json_parse("[{\"id\":\"ps2\",\"runtime\":\"agy\",\"check\":{\"state\":\"ok\",\"models\":[\"gemini-4-neon\"]}}]") {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => panic("bad singular_rt")
+  }
+  let fit_of = fn(ps : Array[base_codec::Json], rt : String, md : String, now : Double, ws : String) -> Option[account_rules::SwitchFit] {
+    account_rules::profile_list_fit(ps, rt, md, now, present::profile_quota, present::team_refuses, ws~)
+  }
+  sws_must(fit_of(p_blocked, "claude", "claude-sonnet-4-6", now_ms, "").is_none(), "blocked excluded")
+  sws_must(fit_of(p_spent, "claude", "claude-sonnet-4-6", now_ms, "").is_none(), "100% future reset excluded")
+  sws_must(fit_of(p_trouble, "claude", "claude-sonnet-4-6", now_ms, "").is_none(), "trouble excluded")
+  sws_must(sws_fit(fit_of(p_reset, "claude", "claude-sonnet-4-6", now_ms, "")) == Some((0, "ready")), "past reset ready")
+  sws_must(match fit_of(p_reset, "claude", "claude-sonnet-4-6", now_ms, "") { Some(f) => f.profile == "pr" && f.left == Some(100.0); None => false }, "its account named, whole again")
+  sws_must(fit_of(p_other_rt, "claude", "claude-sonnet-4-6", now_ms, "").is_none(), "unrelated runtime excluded")
+  sws_must(fit_of(p_other_model, "claude", "claude-sonnet-4-6", now_ms, "").is_none(), "same runtime without requested model excluded")
+  sws_must(sws_fit(fit_of(p_cross_rt, "claude", "claude-sonnet-4-6", now_ms, "")) == Some((1, "compatible")), "cross-runtime supporting model is compatible")
+  sws_must(fit_of(p_cross_rt, "acp", "claude-sonnet-4-6", now_ms, "").is_none(), "acp does not cross-runtime match")
+  sws_must(fit_of(p_disabled_model, "claude", "claude-sonnet-4-6", now_ms, "").is_none(), "disabledModels excluded")
+  sws_must(fit_of(p_other_ws, "claude", "claude-sonnet-4-6", now_ms, "ws-here").is_none(), "other workspace profile excluded")
+  sws_must(sws_fit(fit_of(p_other_ws, "claude", "claude-sonnet-4-6", now_ms, "ws-other")) == Some((0, "ready")), "matching workspace profile ready")
+  sws_must(sws_fit(fit_of(p_singular_rt, "agy", "gemini-4-neon", now_ms, "")) == Some((0, "ready")), "singular runtime + check.models ready")
+  sws_must(fit_of(p_singular_rt, "claude", "claude-sonnet-4-6", now_ms, "").is_none(), "singular runtime mismatch excluded")
+  // End-to-end target filtering & ordering: st2 (Alpha, exhausted) excluded, st4 (Cedar, unloaded profiles) excluded, st5 (Delta, unrelated runtime) excluded, st6 (Echo, cross-runtime compatible) behind st3 (Beta, ready).
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let sim_db = SimAccountDb::new(rt)
+  sim_db.user_version = Some(store::schema_version())
+  let core = lt_core_on(rt, st, sim_db)
+  let ws = OPS_WS
+  let stations = "[{\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"mode\":\"default\"},{\"id\":\"st2\",\"name\":\"Alpha\",\"online\":true,\"mode\":\"default\"},{\"id\":\"st3\",\"name\":\"Beta\",\"online\":true,\"mode\":\"default\"},{\"id\":\"st4\",\"name\":\"Cedar\",\"online\":true,\"mode\":\"default\"},{\"id\":\"st5\",\"name\":\"Delta\",\"online\":true,\"mode\":\"default\"},{\"id\":\"st6\",\"name\":\"Echo\",\"online\":true,\"mode\":\"default\"}]"
+  let doc = "{\"id\":\"" + ws + "\",\"name\":\"Demo\",\"role\":\"member\",\"rev\":1,\"members\":[],\"stations\":" + stations + "}"
+  let _ = store::upsert_workspace(core.db, ws, doc, confirmed=Some(1000L))
+  let _ = store::upsert_station_doc(core.db, ws + "/st1", "overview", "{\"id\":\"st1\",\"name\":\"Willow\",\"features\":" + SWS_PION + "}", confirmed=Some(1000L))
+  let _ = store::upsert_station_doc(core.db, ws + "/st2", "overview", "{\"id\":\"st2\",\"name\":\"Alpha\",\"features\":" + SWS_PION + ",\"profiles\":[{\"id\":\"p2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"blocked\"}}]}", confirmed=Some(1000L))
+  let _ = store::upsert_station_doc(core.db, ws + "/st3", "overview", "{\"id\":\"st3\",\"name\":\"Beta\",\"features\":" + SWS_PION + ",\"profiles\":[{\"id\":\"p3\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":20}]}}]}", confirmed=Some(1000L))
+  let _ = store::upsert_station_doc(core.db, ws + "/st4", "overview", "{\"id\":\"st4\",\"name\":\"Cedar\",\"features\":" + SWS_PION + "}", confirmed=Some(1000L))
+  let _ = store::upsert_station_doc(core.db, ws + "/st5", "overview", "{\"id\":\"st5\",\"name\":\"Delta\",\"features\":" + SWS_PION + ",\"profiles\":[{\"id\":\"p5\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6\"],\"check\":{\"state\":\"ok\"}}]}", confirmed=Some(1000L))
+  let _ = store::upsert_station_doc(core.db, ws + "/st6", "overview", "{\"id\":\"st6\",\"name\":\"Echo\",\"features\":" + SWS_PION + ",\"profiles\":[{\"id\":\"p6\",\"runtimes\":[\"pi\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"}}]}", confirmed=Some(1000L))
+  core.station_links.set(ws + "/st2", sws_link("online"))
+  core.station_links.set(ws + "/st3", sws_link("online"))
+  core.station_links.set(ws + "/st4", sws_link("online"))
+  core.station_links.set(ws + "/st5", sws_link("online"))
+  core.station_links.set(ws + "/st6", sws_link("online"))
+  let locked_stuck = "{\"key\":\"k-rank\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota exhausted\",\"startedAt\":4000,\"endedAt\":5000}}"
+  sws_seed_chat(core, DL_ST, "k-rank", locked_stuck)
+  let shown = lt_page(core, 20, "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-rank\"}")
+  let i_beta = shown.index_of("\"id\":\"st3\"")
+  let i_echo = shown.index_of("\"id\":\"st6\"")
+  sws_must(i_beta >= 0, "fresh peer st3 present: " + shown)
+  sws_must(!shown.contains("\"id\":\"st2\""), "all-blocked peer st2 excluded: " + shown)
+  sws_must(!shown.contains("\"id\":\"st4\""), "unloaded-profiles peer st4 excluded: " + shown)
+  sws_must(!shown.contains("\"id\":\"st5\""), "unrelated-runtime peer st5 excluded: " + shown)
+  sws_must(i_echo > i_beta && shown.contains("\"id\":\"st6\",\"name\":\"Echo\",\"fit\":\"compatible\""), "cross-runtime compatible peer st6 ranked behind st3: " + shown)
+}
+
+test "switch_station: multi-agent chat suppresses single-session switchStation" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let sim_db = SimAccountDb::new(rt)
+  sim_db.user_version = Some(store::schema_version())
+  let core = sws_core_with_peer(rt, st, sim_db, OPS_WS, true, "[{\"id\":\"p2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"}}]")
+  let agents = "{\"key\":\"k-ok\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"completed\",\"detail\":\"\",\"startedAt\":1000,\"endedAt\":2000}},{\"key\":\"k-bad\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota\",\"startedAt\":4000,\"endedAt\":5000}}"
+  sws_seed_chat(core, DL_ST, "k-multi", agents)
+  let shown = lt_page(core, 30, "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-multi\"}")
+  sws_must(!shown.contains("\"switchStation\""), "multi-agent linked chat suppresses switchStation: " + shown)
+}
+
+test "switch_station: a Node station neither offers the switch nor is offered as a target" {
+  let ok_profile = "[{\"id\":\"p2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"}}]"
+  let stuck = "{\"key\":\"k-node\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota exhausted\",\"startedAt\":4000,\"endedAt\":5000}}"
+  let topic = "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-node\"}"
+  let page = fn(features : String, peer_features : String) -> String {
+    let rt = effect::Runtime::new()
+    let sim_db = SimAccountDb::new(rt)
+    sim_db.user_version = Some(store::schema_version())
+    let core = sws_core_with_peer(rt, FileStation::new(), sim_db, OPS_WS, true, ok_profile, features=features, peer_features=peer_features)
+    sws_seed_chat(core, DL_ST, "k-node", stuck)
+    lt_page(core, 40, topic)
+  }
+  let both = page(SWS_PION, SWS_PION)
+  sws_must(both.contains("\"switchStation\":{") && both.contains("\"stationAuto\":false"), "two Pion stations: the switch is offered: " + both)
+  // A Node station says `stationAuto` too, but answers `no route` to the switch and the unlock.
+  let from_node = page(SWS_NODE, SWS_PION)
+  sws_must(from_node.contains("\"k-node\"") && !from_node.contains("\"switchStation\""), "a chat on a Node station: no card: " + from_node)
+  sws_must(!from_node.contains("\"stationAuto\""), "a chat on a Node station: nothing for the chat's menu to offer: " + from_node)
+  // A Node station cannot take a chat: as the only other station it leaves nothing to switch to.
+  let to_node = page(SWS_PION, SWS_NODE)
+  sws_must(to_node.contains("\"stationAuto\":false") && !to_node.contains("\"switchStation\""), "a Node peer is no target: " + to_node)
+}
+
+fn sws_fit(fit : Option[account_rules::SwitchFit]) -> Option[(Int, String)] {
+  match fit { Some(f) => Some((f.rank, f.fit)); None => None }
+}
+
+/// A Claude account `id`, its windows used `used` percent (by window, with when each resets).
+fn sws_account(id : String, windows : Array[(Int, Int64)], runtimes~ : String = "[\"claude\"]", models~ : String = "[\"claude-sonnet-4-6\"]") -> String {
+  let mut ws = ""
+  for w in windows {
+    if ws != "" { ws = ws + "," }
+    ws = ws + "{\"usedPercent\":" + w.0.to_string() + ",\"resetsAt\":" + w.1.to_string() + "}"
+  }
+  "{\"id\":\"" + id + "\",\"runtimes\":" + runtimes + ",\"models\":" + models + ",\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"ok\",\"windows\":[" + ws + "]}}"
+}
+
+/// Where the resets of these tests stand: past any clock of theirs.
+let SWS_LATER : Int64 = 4000000000000L
+
+fn sws_put_accounts(core : ClientCore, id : String, name : String, accounts : Array[String]) -> Unit {
+  let mut ps = ""
+  for a in accounts {
+    if ps != "" { ps = ps + "," }
+    ps = ps + a
+  }
+  let _ = store::upsert_station_doc(core.db, OPS_WS + "/" + id, "overview", "{\"id\":\"" + id + "\",\"name\":\"" + name + "\",\"features\":" + SWS_PION + ",\"profiles\":[" + ps + "]}", confirmed=Some(1000L))
+}
+
+fn sws_stuck(key : String, extra : String, detail~ : String = "rate_limit:quota exhausted") -> String {
+  "{\"key\":\"" + key + "\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false" + extra + ",\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"" + detail + "\",\"startedAt\":4000,\"endedAt\":5000}}"
+}
+
+test "switch_station: the station with the most quota left first, by its best account" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  sim_db.user_version = Some(store::schema_version())
+  let core = lt_core_on(rt, FileStation::new(), sim_db)
+  let stations = "[{\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"mode\":\"default\"},{\"id\":\"st2\",\"name\":\"Alpha\",\"online\":true,\"mode\":\"default\"},{\"id\":\"st3\",\"name\":\"Beta\",\"online\":true,\"mode\":\"default\"},{\"id\":\"st4\",\"name\":\"Cedar\",\"online\":true,\"mode\":\"default\"}]"
+  let _ = store::upsert_workspace(core.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"Demo\",\"role\":\"member\",\"rev\":1,\"members\":[],\"stations\":" + stations + "}", confirmed=Some(1000L))
+  sws_put_accounts(core, "st1", "Willow", [])
+  // (each window counts: the least left of an account's is what it has)
+  sws_put_accounts(core, "st2", "Alpha", [sws_account("a1", [(10, SWS_LATER), (70, SWS_LATER)])])
+  sws_put_accounts(core, "st3", "Beta", [sws_account("b1", [(95, SWS_LATER)]), sws_account("b2", [(16, SWS_LATER)]), sws_account("b3", [(100, SWS_LATER)])])
+  // (no reading of its quota: after those known)
+  sws_put_accounts(core, "st4", "Cedar", ["{\"id\":\"c1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"}}"])
+  for id in ["st2", "st3", "st4"] { core.station_links.set(OPS_WS + "/" + id, sws_link("online")) }
+  sws_seed_chat(core, DL_ST, "k-left", sws_stuck("k-left", ""))
+  let shown = lt_page(core, 50, "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-left\"}")
+  sws_must(shown.contains("\"targets\":[{\"id\":\"st3\",\"name\":\"Beta\",\"fit\":\"ready\",\"profile\":\"b2\",\"left\":84},{\"id\":\"st2\",\"name\":\"Alpha\",\"fit\":\"ready\",\"profile\":\"a1\",\"left\":30},{\"id\":\"st4\",\"name\":\"Cedar\",\"fit\":\"ready\",\"profile\":\"c1\"}]"), "by quota left: " + shown)
+}
+
+test "switch_station: refillsAt is when the chat's own quota is given again, or sooner on another it may go on on" {
+  let page = fn(accounts : Array[String], agent : String) -> String {
+    let rt = effect::Runtime::new()
+    let sim_db = SimAccountDb::new(rt)
+    sim_db.user_version = Some(store::schema_version())
+    let core = sws_core_with_peer(rt, FileStation::new(), sim_db, OPS_WS, false, "[]")
+    sws_put_accounts(core, "st1", "Willow", accounts)
+    sws_seed_chat(core, DL_ST, "k-re", agent)
+    lt_page(core, 60, "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-re\"}")
+  }
+  let at = fn(ms : Int64) -> String { "\"refillsAt\":" + (SWS_LATER + ms).to_string() }
+  let own = sws_account("p1", [(100, SWS_LATER + 1000L), (100, SWS_LATER + 9000L), (20, SWS_LATER + 99000L)])
+  let other = sws_account("p2", [(100, SWS_LATER + 3000L)])
+  // Its used-up windows' last reset, with nowhere to switch to.
+  let alone = page([own], sws_stuck("k-re", ",\"profile\":\"p1\""))
+  sws_must(alone.contains(at(9000L)) && !alone.contains("\"switchStation\""), "its own refill: " + alone)
+  sws_must(page([own, other], sws_stuck("k-re", ",\"profile\":\"p1\"")).contains(at(3000L)), "the sooner of those it may go on on")
+  sws_must(page([own, other], sws_stuck("k-re", ",\"profile\":\"p1\",\"profilePinned\":true")).contains(at(9000L)), "pinned: its own alone")
+  sws_must(page([own, sws_account("p2", [(100, SWS_LATER)], runtimes="[\"codex\"]")], sws_stuck("k-re", ",\"profile\":\"p1\"")).contains(at(9000L)), "never another runtime's")
+  // Nothing said where nothing is known, or it is not its quota it is stuck on.
+  sws_must(!page([sws_account("p1", [(40, SWS_LATER)])], sws_stuck("k-re", ",\"profile\":\"p1\"")).contains("refillsAt"), "quota there: no wait")
+  sws_must(!page([own], sws_stuck("k-re", ",\"profile\":\"p1\"", detail="auth:expired")).contains("refillsAt"), "signed out: no wait")
+}
+
+test "switch_station: gone on, a chat is stuck no more though its last turn is still the failed one" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  sim_db.user_version = Some(store::schema_version())
+  let core = sws_core_with_peer(rt, FileStation::new(), sim_db, OPS_WS, true, "[]")
+  sws_put_accounts(core, "st1", "Willow", [sws_account("p1", [(100, SWS_LATER)])])
+  sws_put_accounts(core, "st2", "Maple", [sws_account("p2", [(16, SWS_LATER)])])
+  let page = fn(id : Int, extra : String) -> String {
+    sws_seed_chat(core, DL_ST, "k-on", sws_stuck("k-on", ",\"profile\":\"p1\"" + extra))
+    lt_page(core, id, "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-on\"}")
+  }
+  let stuck = page(65, "")
+  sws_must(stuck.contains("\"switchStation\":{") && stuck.contains("\"refillsAt\":"), "stuck: " + stuck)
+  for on in [(66, ",\"process\":\"running\""), (67, ",\"pending\":1")] {
+    let shown = page(on.0, on.1)
+    sws_must(!shown.contains("\"switchStation\"") && !shown.contains("\"refillsAt\""), "gone on" + on.1 + ": " + shown)
+  }
+  sws_must(page(68, ",\"process\":\"idle\",\"pending\":0").contains("\"switchStation\":{"), "stuck again")
+}
+
+test "switch_station: a stuck chat's page is made again as a peer's accounts or link move; another chat's is not" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  sim_db.user_version = Some(store::schema_version())
+  let core = sws_core_with_peer(rt, FileStation::new(), sim_db, OPS_WS, true, "[]")
+  sws_put_accounts(core, "st2", "Maple", [sws_account("p2", [(16, SWS_LATER)])])
+  let peer = OPS_WS + "/st2"
+  let open = fn(id : Int, agent : String) -> String {
+    sws_seed_chat(core, DL_ST, "k-live", agent)
+    match core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-live\"}}") {
+      Some((txt, _)) => txt
+      None => ""
+    }
+  }
+  sws_must(!open(70, "{\"key\":\"k-live\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"completed\",\"detail\":\"\",\"startedAt\":4000,\"endedAt\":5000}}").contains("switchStation"), "healthy")
+  // Whether what was told since makes the page of the chat `key` again.
+  let again = fn(key : String) -> Bool {
+    let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(DL_ST)), ("session", base_codec::json_str(key))] }
+    let mut hit = false
+    for told in core.touched_refresh() {
+      if told.0 == "chat" && (told.1)(topic) { hit = true }
+    }
+    hit
+  }
+  let _ = again("k-live")
+  core.overview_profile_readings_changed(peer)
+  sws_must(!again("k-live"), "a healthy chat reads no accounts")
+  let _ = core.handle_wire("{\"id\":70,\"unsubscribe\":true}")
+  sws_must(open(71, sws_stuck("k-live", "")).contains("\"left\":84"), "stuck, 84% there")
+  let _ = again("k-live")
+  core.overview_profile_readings_changed(peer)
+  sws_must(again("k-live"), "a reading of the peer's quota")
+  sws_must(!again("k-live"), "told once")
+  core.overview_profile_readings_changed(peer)
+  sws_must(!again("k-other"), "another chat's page")
+  core.frame_noted(CoreEvent::ConnectionChanged(peer, ConnectionState::Connected))
+  sws_must(again("k-live"), "the peer's link")
+  let _ = core.handle_wire("{\"id\":71,\"unsubscribe\":true}")
+  core.overview_profile_readings_changed(peer)
+  sws_must(!again("k-live"), "no longer shown")
+}
+
+test "switch_station: a station whose account Google refuses is not offered till it is tried again, nor its quota believed then" {
+  let page = fn(limit : String) -> String {
+    let rt = effect::Runtime::new()
+    let sim_db = SimAccountDb::new(rt)
+    sim_db.user_version = Some(store::schema_version())
+    let core = sws_core_with_peer(rt, FileStation::new(), sim_db, OPS_WS, true, "[]")
+    let account = sws_account("g1", [(32, SWS_LATER)], runtimes="[\"agy\"]", models="[\"gemini-4-neon\"]")
+    sws_put_accounts(core, "st2", "Maple", [account.slice(0, account.length() - 1) + limit + "}"])
+    sws_seed_chat(core, DL_ST, "k-team", sws_stuck("k-team", "").replace("\"claude\"", "\"agy\"").replace("claude-sonnet-4-6", "gemini-4-neon"))
+    lt_page(core, 80, "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-team\"}")
+  }
+  let later = SWS_LATER.to_string()
+  sws_must(page("").contains("\"left\":68"), "no limit: by its quota")
+  sws_must(!page(",\"teamLimit\":{\"nextTryAt\":" + later + "}").contains("\"switchStation\""), "refused: nowhere to go")
+  sws_must(!page(",\"teamLimit\":{\"nextTryAt\":" + later + ",\"groups\":{\"gemini\":" + later + "}}").contains("\"switchStation\""), "its own models refused")
+  sws_must(page(",\"teamLimit\":{\"nextTryAt\":" + later + ",\"groups\":{\"3p\":" + later + "}}").contains("\"left\":68"), "the other models' alone")
+  // (these tests' clock stands at 0)
+  let due = page(",\"teamLimit\":{\"nextTryAt\":0,\"groups\":{\"gemini\":0}}")
+  sws_must(due.contains("\"id\":\"st2\"") && !due.contains("\"left\""), "to be tried again: offered, what is left not known: " + due)
+}
+
+test "switch_station: a station with no account for the chat is told in the person's words, from an older station too" {
+  let words = i18n::tr("zh", "station.refused.chat.noAccountThere")
+  for body in [
+    "{\"error\":\"no usable account on target station\",\"errorCode\":{\"key\":\"station.refused.chat.noAccountThere\"}}",
+    "{\"error\":\"no usable account on target station\"}",
+    "{\"error\":\"no usable subscription account on target station\"}",
+  ] {
+    let e = station_http_error("zh", 409, body.to_bytes())
+    sws_must(e.code == "http_409" && e.message == words, e.message)
+  }
+}
+
+test "switch_station: handoffStage projects onto ChatView, activating locks composer via moving, and SessionChanged refreshes live" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let sim_db = SimAccountDb::new(rt)
+  sim_db.user_version = None
+  let core = sws_core_with_peer(rt, st, sim_db, OPS_WS, true, "[{\"id\":\"p2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"}}]")
+  let row_raw = "{\"id\":\"k-hs\",\"session\":\"k-hs\",\"thread\":1,\"title\":\"Switching chat\",\"connect\":\"chat\",\"lastActiveAt\":2000,\"agents\":[{\"key\":\"k-hs\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota exhausted\",\"startedAt\":4000,\"endedAt\":5000}}]}"
+  let row = match base_codec::json_parse(row_raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad chat json")
+  }
+  let _ = core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([row]))]))
+  let topic = "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-hs\"}"
+  let topic_obj = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(DL_ST)), ("session", base_codec::json_str("k-hs"))] }
+
+  // Open a single subscription and never reopen it across all stage transitions.
+  let idle_sum = "{\"key\":\"k-hs\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false}"
+  sim_db.sessions.set(DL_ST + ":k-hs", idle_sum)
+  let idle_page = match core.handle_wire("{\"id\":90,\"subscribe\":" + topic + "}") {
+    Some((txt, _)) => txt
+    None => panic("missing initial chat page")
+  }
+  sws_must(idle_page.contains("\"switchStation\":{"), "idle stuck chat shows switchStation: " + idle_page)
+  sws_must(!idle_page.contains("handoffStage"), "idle stuck chat omits handoffStage: " + idle_page)
+  sws_must(!idle_page.contains("\"moving\":{"), "idle stuck chat omits moving: " + idle_page)
+
+  let push_stage = fn(sum_json : String, why : String) -> String {
+    sim_db.sessions.set(DL_ST + ":k-hs", sum_json)
+    let _ = core.touched_refresh()
+    sws_must(core.tally_station_event(StationTally::new(), ChatTally::new(), CoreEvent::SessionChanged(DL_ST, "k-hs", false)), why + ": tallied SessionChanged")
+    let mut matched = false
+    for told in core.touched_refresh() {
+      if told.0 == "chat" && (told.1)(topic_obj) { matched = true }
+    }
+    sws_must(matched, why + ": touched_refresh includes open chat topic via session_touch/chat_reads_touched")
+    let mut pushed = ""
+    for pair in core.refresh_topic_wire("chat") {
+      if pair.0.contains("\"id\":90") { pushed = pair.0 }
+    }
+    pushed
+  }
+
+  // Pre-commit transferring stage: delta sets handoffStage alone (switchStation untouched, moving absent).
+  let tr_sum = "{\"key\":\"k-hs\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"handoffStage\":{\"stage\":\"transferring\",\"done\":1,\"total\":2,\"toName\":\"Maple\"}}"
+  let tr_page = push_stage(tr_sum, "transferring")
+  sws_must(tr_page != "", "transferring pushed live delta on subscription 90")
+  sws_must(!tr_page.contains("\"switchStation\""), "transferring leaves switchStation untouched: " + tr_page)
+  sws_must(!tr_page.contains("\"moving\""), "transferring must not set moving: " + tr_page)
+  sws_must(tr_page.contains("\"path\":[\"handoffStage\"],\"set\":{\"stage\":\"transferring\",\"done\":1,\"total\":2,\"toName\":\"Maple\"}"), "transferring delta projected: " + tr_page)
+  sws_must(!tr_page.contains("\"agents\""), "transferring delta does not leak handoffStage on agents[]: " + tr_page)
+
+  // Post-Fence-2 activating stage: delta sets moving (reusing ChatMoving + existing i18n) and removes switchStation.
+  let act_sum = "{\"key\":\"k-hs\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"handoffStage\":{\"stage\":\"activating\",\"done\":2,\"total\":2,\"toName\":\"Maple\"}}"
+  let act_page = push_stage(act_sum, "activating")
+  sws_must(act_page != "", "activating pushed live delta on subscription 90")
+  sws_must(!act_page.contains("\"agents\""), "activating delta does not leak handoffStage on agents[]: " + act_page)
+  sws_must(act_page.contains("\"path\":[\"switchStation\"]") && !act_page.contains("\"path\":[\"switchStation\"],\"set\""), "activating removes switchStation: " + act_page)
+  sws_must(act_page.contains("\"path\":[\"moving\"],\"set\":{"), "activating sets moving: " + act_page)
+  sws_must(act_page.contains("\"to\":\"Maple\"") && act_page.contains("\"held\":false"), "activating moving reuses to/held: " + act_page)
+  sws_must(act_page.contains(i18n::tr("en", "core-logic.looks.moving", [("station", "Maple")])) || act_page.contains(i18n::tr("zh", "core-logic.looks.moving", [("station", "Maple")])), "activating moving text reuses core-logic.looks.moving: " + act_page)
+  sws_must(act_page.contains(i18n::tr("en", "core-logic.looks.moving.stage.show")) || act_page.contains(i18n::tr("zh", "core-logic.looks.moving.stage.show")), "activating detail reuses moving.stage.show: " + act_page)
+
+  // Still activating after a failed activation retry: no delta emitted (view remains locked).
+  let retry_page = push_stage(act_sum, "activating retry")
+  sws_must(retry_page == "", "activating retry keeps view locked with no unlock delta: " + retry_page)
+
+  // Cleared once recovery omits handoffStage: moving and handoffStage removed, switchStation restored.
+  let cleared_page = push_stage(idle_sum, "recovery clear")
+  sws_must(cleared_page != "", "recovery clear pushed live delta on subscription 90")
+  sws_must(cleared_page.contains("\"path\":[\"moving\"]") && !cleared_page.contains("\"path\":[\"moving\"],\"set\""), "moving disappears after stage clear: " + cleared_page)
+  sws_must(cleared_page.contains("\"path\":[\"handoffStage\"]") && !cleared_page.contains("\"path\":[\"handoffStage\"],\"set\""), "handoffStage removed once omitted: " + cleared_page)
+  sws_must(cleared_page.contains("\"path\":[\"switchStation\"],\"set\":{"), "switchStation restored after clear: " + cleared_page)
+
+  // Activating projects moving independently of switch_station_view (e.g. stationAuto == true).
+  let unlocked_row = match base_codec::json_parse("{\"id\":\"k-auto\",\"session\":\"k-auto\",\"thread\":2,\"title\":\"Auto chat\",\"connect\":\"chat\",\"lastActiveAt\":2000,\"agents\":[{\"key\":\"k-auto\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":true}]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad auto chat json")
+  }
+  let _ = core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([unlocked_row]))]))
+  sim_db.sessions.set(DL_ST + ":k-auto", "{\"key\":\"k-auto\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":true,\"handoffStage\":{\"stage\":\"activating\",\"done\":1,\"total\":1,\"toName\":\"Maple\"}}")
+  let auto_page = lt_page(core, 91, "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-auto\"}")
+  sws_must(auto_page.contains("\"moving\":{") && !auto_page.contains("\"switchStation\":{"), "activating locks even without switchStation: " + auto_page)
+  match base_codec::json_parse(auto_page) {
+    base_codec::JsonParseResult::Ok(doc) => {
+      sws_must(base_codec::json_get(present::cj_at(doc, "value"), "handoffStage").is_some() || base_codec::json_get(doc, "handoffStage").is_some(), "auto_page has top-level handoffStage: " + auto_page)
+      let ags = present::cj_arr(present::cj_at(doc, "value"), "agents")
+      let ags2 = if ags.length() > 0 { ags } else { present::cj_arr(doc, "agents") }
+      sws_must(ags2.length() > 0, "auto_page has agents: " + auto_page)
+      for a in ags2 {
+        sws_must(base_codec::json_get(a, "handoffStage").is_none(), "handoffStage stripped from agents[]: " + auto_page)
+      }
+    }
+    _ => sws_must(false, "bad auto_page json: " + auto_page)
+  }
+
+  // Summary diff treats handoffStage as durable (not silently dropped as unknown).
+  sws_must(summary_diff_key("handoffStage") == "handoffStage", "summary_diff_key knows handoffStage")
+  let incoming = match base_codec::json_parse(tr_sum) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad incoming json")
+  }
+  match summary_volatile_diff(idle_sum, incoming) {
+    VolatileDiff::Durable(reason) => sws_must(reason.contains("handoffStage"), "durable diff mentions handoffStage: " + reason)
+    VolatileDiff::VolatileOnly(_, _) => sws_must(false, "handoffStage must be Durable, not VolatileOnly")
+  }
+  let _ = core.handle_wire("{\"id\":90,\"unsubscribe\":true}")
+}

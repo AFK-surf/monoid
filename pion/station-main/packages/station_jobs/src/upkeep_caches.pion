@@ -71,221 +71,55 @@ pub fn rotate_in_place(
 // Bounded cleanup primitives (`keepNewest`, `removeStale`, `capByAge`, etc.)
 // ---------------------------------------------------------------------------
 
-struct DatedName {
-  name : String
-  mtime_ms : Int64
-}
-
-pub fn keep_newest(fs : FsPort, dir : String, prefix : String, kept : Int) -> Array[String] {
-  let names = match (fs.read_dir)(dir) {
-    Some(ns) => ns
-    None => return []
-  }
-  let dated : Array[DatedName] = []
-  for i in 0..<names.length() {
-    let n = names[i]
-    if !station_common::str_has_prefix(n, prefix) {
-      continue
-    }
-    let p = nodepath::join(fs.sep, [dir, n])
-    let mtime = match (fs.stat)(p) {
-      Some(st) => st.mtime_ms
-      None => 0.to_int64()
-    }
-    dated.push(DatedName::{ name: n, mtime_ms: mtime })
-  }
-  for i in 1..<dated.length() {
-    let cur = dated[i]
-    let mut j = i - 1
-    while j >= 0 && dated[j].mtime_ms < cur.mtime_ms {
-      dated[j + 1] = dated[j]
-      j = j - 1
-    }
-    dated[j + 1] = cur
-  }
-  let gone : Array[String] = []
-  let start = if kept < 0 { 0 } else { kept }
-  for i in start..<dated.length() {
-    let n = dated[i].name
-    match storage_entry(n) {
-      Some(e) if e.class is StorageClass::Authoritative => continue
-      _ => ()
-    }
-    let p = nodepath::join(fs.sep, [dir, n])
-    let _ = (fs.remove_dir_all)(p)
-    gone.push(n)
-  }
-  gone
-}
-
-pub fn remove_stale(
-  fs : FsPort,
-  dir : String,
-  prefix : String,
-  max_age_ms : Int64,
-  now_ms : Int64,
-) -> Array[String] {
-  let names = match (fs.read_dir)(dir) {
-    Some(ns) => ns
-    None => return []
-  }
-  let gone : Array[String] = []
-  for i in 0..<names.length() {
-    let n = names[i]
-    if !station_common::str_has_prefix(n, prefix) {
-      continue
-    }
-    let p = nodepath::join(fs.sep, [dir, n])
-    let st = match (fs.lstat)(p) {
-      Some(s) => s
-      None => continue
-    }
-    if now_ms - st.mtime_ms < max_age_ms {
-      continue
-    }
-    let _ = (fs.remove_dir_all)(p)
-    gone.push(n)
-  }
-  gone
-}
-
 struct AgedFile {
   path : String
   bytes : Int64
   mtime_ms : Int64
 }
 
-pub fn cap_by_age(fs : FsPort, dir : String, max_bytes : Int64) -> Int64 {
+/// The files of `dir` held to `max_bytes` (`let_oldest_go`). How many bytes went. Once `stop` says so no other file is
+/// looked at or let go.
+pub fn cap_by_age(fs : FsPort, dir : String, max_bytes : Int64, stop : () -> Bool = fn() -> Bool { false }) -> Int64 {
   let names = match (fs.read_dir)(dir) {
     Some(ns) => ns
     None => return 0.to_int64()
   }
   let files : Array[AgedFile] = []
-  let mut total : Int64 = 0.to_int64()
   for i in 0..<names.length() {
+    if stop() { return 0L }
     let p = nodepath::join(fs.sep, [dir, names[i]])
-    let st = match (fs.lstat)(p) {
-      Some(s) => s
-      None => continue
+    match (fs.lstat)(p) {
+      Some(st) if st.is_file() && !st.is_symlink() => files.push(AgedFile::{ path: p, bytes: st.size, mtime_ms: st.mtime_ms })
+      _ => ()
     }
-    if !st.is_file() || st.is_symlink() {
-      continue
-    }
-    total = total + st.size
-    files.push(AgedFile::{ path: p, bytes: st.size, mtime_ms: st.mtime_ms })
   }
-  if total <= max_bytes {
-    return 0.to_int64()
-  }
-  for i in 1..<files.length() {
-    let cur = files[i]
-    let mut j = i - 1
-    while j >= 0 && files[j].mtime_ms > cur.mtime_ms {
-      files[j + 1] = files[j]
-      j = j - 1
-    }
-    files[j + 1] = cur
-  }
-  let mut freed : Int64 = 0.to_int64()
+  let_oldest_go(fs, files, max_bytes, stop)
+}
+
+// Of `files`, those written longest ago let go until the rest are within `max_bytes`; those written at one time in the
+// order of their paths. How many bytes went.
+fn let_oldest_go(fs : FsPort, files : Array[AgedFile], max_bytes : Int64, stop : () -> Bool) -> Int64 {
+  let mut total = 0L
+  for i in 0..<files.length() { total = total + files[i].bytes }
+  if total <= max_bytes { return 0L }
+  // (a time as text of one length, whatever its sign: the text's order is the time's)
+  let by_age : Map[String, AgedFile] = Map::new()
+  let order : Array[String] = []
   for i in 0..<files.length() {
-    if total <= max_bytes {
-      break
-    }
-    let f = files[i]
+    let key = (4000000000000000000L + files[i].mtime_ms).to_string() + "\u{0}" + files[i].path
+    by_age.set(key, files[i])
+    order.push(key)
+  }
+  order.sort()
+  let mut freed = 0L
+  for i in 0..<order.length() {
+    if total <= max_bytes || stop() { break }
+    let f = match by_age.get(order[i]) { Some(f) => f; None => continue }
     let _ = (fs.remove_file)(f.path)
     total = total - f.bytes
     freed = freed + f.bytes
   }
   freed
-}
-
-pub fn gone_board_files(
-  fs : FsPort,
-  dir : String,
-  max_age_ms : Int64,
-  now_ms : Int64,
-) -> Array[String] {
-  let people = match (fs.read_dir)(dir) {
-    Some(ns) => ns
-    None => return []
-  }
-  let gone : Array[String] = []
-  for pi in 0..<people.length() {
-    let person = people[pi]
-    let aside = nodepath::join(fs.sep, [dir, person, ".gone"])
-    let drafts = match (fs.read_dir)(aside) {
-      Some(ds) => ds
-      None => continue
-    }
-    for di in 0..<drafts.length() {
-      let draft = drafts[di]
-      let draft_dir = nodepath::join(fs.sep, [aside, draft])
-      let files = match (fs.read_dir)(draft_dir) {
-        Some(fs_list) => fs_list
-        None => continue
-      }
-      let mut left = files.length()
-      for fi in 0..<files.length() {
-        let f = files[fi]
-        let fp = nodepath::join(fs.sep, [draft_dir, f])
-        let st = match (fs.lstat)(fp) {
-          Some(s) => s
-          None => continue
-        }
-        if now_ms - st.mtime_ms < max_age_ms {
-          continue
-        }
-        let _ = (fs.remove_dir_all)(fp)
-        gone.push(person + "/" + draft + "/" + f)
-        left = left - 1
-      }
-      if left == 0 {
-        let _ = (fs.rmdir)(draft_dir)
-      }
-    }
-  }
-  gone
-}
-
-pub fn orphan_marks(fs : FsPort, dir : String) -> Array[String] {
-  let names = match (fs.read_dir)(dir) {
-    Some(ns) => ns
-    None => return []
-  }
-  let gone : Array[String] = []
-  for i in 0..<names.length() {
-    let n = names[i]
-    if !station_common::str_has_suffix(n, ".json") {
-      continue
-    }
-    let file = nodepath::join(fs.sep, [dir, n])
-    let target_opt : Option[String] = match (fs.read_file)(file) {
-      Some(text) => {
-        match base_codec::json_parse(text) {
-          base_codec::JsonParseResult::Ok(j) => {
-            match base_codec::json_get(j, "state") {
-              Some(st) => {
-                station_common::json_str_field(st, "path")
-              }
-              None => None
-            }
-          }
-          _ => None
-        }
-      }
-      None => None
-    }
-    // 1:1 with `storage.ts` `orphanMarks`: a transcript put away (its `.zst` beside) is not gone.
-    let still_there = match target_opt {
-      Some(tp) => (fs.exists)(tp) || (fs.exists)(tp + ".zst")
-      None => false
-    }
-    if !still_there {
-      let _ = (fs.remove_file)(file)
-      gone.push(n)
-    }
-  }
-  gone
 }
 
 pub enum FlockProbeOutcome {
@@ -338,6 +172,7 @@ pub fn sys_dedicated_cache_ports() -> DedicatedCachePorts {
 
 pub struct DedicatedCacheCleanResult {
   pub tier : String
+  pub cache_entries_removed : Int
   pub mbc_units_removed : Int
   pub logical_bytes_removed : Int64
   pub no_gain_backoff_triggered : Bool
@@ -350,11 +185,17 @@ pub struct DedicatedMbcCursor {
   is_pressure : Bool
   no_gain_active : Bool
   free_before_opt : Option[Int64]
-  mbc_dir : String
-  mbc_dev : Int64
+  home : String
+  roots : Array[CacheRoot]
+  mut root_idx : Int
+  mut root : String
+  mut phase : String
+  mut native : NativeInventory
+  mut cache_removed : Int
+  home_dev : Int64
   uid : Int
   idle_ms : Int64
-  buckets : Array[String]
+  mut buckets : Array[String]
   mut bucket_idx : Int
   mut cur_bucket : String
   mut cur_bucket_path : String
@@ -363,6 +204,7 @@ pub struct DedicatedMbcCursor {
   mut mbc_removed : Int
   mut bytes_removed : Int64
   ports : DedicatedCachePorts
+  stop : () -> Bool
 }
 
 fn is_lower_hex_exact(s : String, expected_len : Int) -> Bool {
@@ -400,7 +242,285 @@ fn verify_owned_real_dir(
   Some(st)
 }
 
-/// Initializes a cooperative bounded cursor for `<home>/stillfail-ci/mbui/mbc/<2hex>/<40hex>` eviction.
+// The roots are independent. In particular a machine with no mbc cache can have both cache roots.
+struct CacheRoot {
+  base : String
+  kind : String
+}
+
+struct NativeEntry {
+  part : String
+  name : String
+  slot : String
+  used : Int64
+  bytes : Int64
+}
+
+struct NativeInventory {
+  newest : Map[String, NativeEntry]
+  by_time : Map[String, Array[NativeEntry]]
+  times : Array[Int64]
+  mut total : Int64
+  mut ordered : Array[NativeEntry]
+  mut next : Int
+}
+
+fn inventory() -> NativeInventory {
+  NativeInventory::{ newest: Map::new(), by_time: Map::new(), times: [], total: 0L, ordered: [], next: 0 }
+}
+
+fn cache_dir(fs : FsPort, c : DedicatedMbcCursor, path : String) -> Option[FsStat] {
+  verify_owned_real_dir(fs, c.ports, path, c.uid, Some(c.home_dev))
+}
+
+// Recheck parent directories after yielding or acquiring a producer lock.
+fn valid_cache_base(fs : FsPort, c : DedicatedMbcCursor, base : String) -> Bool {
+  if cache_dir(fs, c, c.home) is None { return false }
+  if base == c.home + "/Library/Caches" && cache_dir(fs, c, c.home + "/Library") is None { return false }
+  if base.starts_with(c.home + "/stillfail-ci/") && cache_dir(fs, c, c.home + "/stillfail-ci") is None { return false }
+  cache_dir(fs, c, base) is Some(_)
+}
+
+fn owned_file(fs : FsPort, c : DedicatedMbcCursor, path : String) -> Option[FsStat] {
+  let st = (fs.lstat)(path)?
+  if st.is_file() && !st.is_symlink() && st.dev == c.home_dev && uid_matches_port(c.ports, path, c.uid) {
+    Some(st)
+  } else { None }
+}
+
+fn protected_cache(name : String) -> Bool {
+  let lower = ascii_lower_str(name)
+  lower.starts_with("vf-") || lower.starts_with("vesperforge-")
+}
+
+// Share the visit limit across all children of a target. Count bytes even for partial removal. A stop (`stop`) ends it
+// as the limit does; None where an entry must go whole.
+struct RemovalBudget {
+  mut left : Int
+  mut removed_any : Bool
+  stop : Option[() -> Bool]
+}
+
+fn removal_budget(stop : Option[() -> Bool] = None) -> RemovalBudget {
+  RemovalBudget::{ left: 65536, removed_any: false, stop }
+}
+
+fn RemovalBudget::spent(self : RemovalBudget) -> Bool {
+  if self.left > 0 { match self.stop { Some(f) if f() => self.left = 0; _ => () } }
+  self.left <= 0
+}
+
+fn remove_owned_tree_bounded(
+  fs : FsPort,
+  c : DedicatedMbcCursor,
+  parent : String,
+  name : String,
+  budget : RemovalBudget,
+  depth : Int = 0,
+) -> Bool {
+  if budget.spent() || depth > 64 { return false }
+  budget.left = budget.left - 1
+  if depth == 0 && (protected_cache(name) || name.ends_with(".lock") || name == ".cargo-lock") { return false }
+  let path = nodepath::join(fs.sep, [parent, name])
+  let st = match (fs.lstat)(path) { Some(s) => s; None => return false }
+  if st.dev != c.home_dev || !uid_matches_port(c.ports, path, c.uid) { return false }
+  if st.is_symlink() || st.is_file() {
+    if !(fs.remove_file)(path) { return false }
+    budget.removed_any = true
+    if st.is_file() { c.bytes_removed = c.bytes_removed + st.size }
+    return true
+  }
+  if cache_dir(fs, c, path) is None { return false }
+  if (st.mode & 448) != 448 { let _ = (fs.chmod)(path, 448) }
+  let children = match (fs.read_dir)(path) { Some(ns) => ns; None => return false }
+  for i in 0..<children.length() {
+    if budget.left <= 0 { break }
+    let _ = remove_owned_tree_bounded(fs, c, path, children[i], budget, depth=depth + 1)
+  }
+  if !(fs.rmdir)(path) { return false }
+  budget.removed_any = true
+  true
+}
+
+fn cache_limit(c : DedicatedMbcCursor, normal : Int64, soft : Int64, low : Int64) -> Int64 {
+  if c.eff_tier == "low" { low } else if c.eff_tier == "soft" { soft } else { normal }
+}
+
+fn cargo_idle(fs : FsPort, c : DedicatedMbcCursor, path : String) -> Bool {
+  let dir = match cache_dir(fs, c, path) { Some(s) => s; None => return false }
+  let tag = path + "/CACHEDIR.TAG"
+  let lock = match owned_file(fs, c, path + "/.cargo-lock") { Some(s) => s; None => return false }
+  match owned_file(fs, c, tag) {
+    Some(s) if s.size <= 4096L => ()
+    _ => return false
+  }
+  if !(fs.read_file)(tag).unwrap_or("").starts_with("Signature: 8a477f597d28d172789f06886806bc55") { return false }
+  let mut used = if dir.mtime_ms > lock.mtime_ms { dir.mtime_ms } else { lock.mtime_ms }
+  let markers = [".rustc_info.json", "debug", "release"]
+  for i in 0..<markers.length() {
+    let p = path + "/" + markers[i]
+    match (fs.lstat)(p) {
+      Some(s) if !s.is_symlink() && s.dev == c.home_dev && uid_matches_port(c.ports, p, c.uid) && s.mtime_ms > used => used = s.mtime_ms
+      _ => ()
+    }
+  }
+  c.now_ms - used >= cache_limit(c, 168L, 48L, 12L) * HOUR_MS
+}
+
+fn clean_cargo(fs : FsPort, c : DedicatedMbcCursor, path : String, is_dedicated : () -> Bool) -> Unit {
+  if !cargo_idle(fs, c, path) { return }
+  let lock_path = path + "/.cargo-lock"
+  let ino = match owned_file(fs, c, lock_path) { Some(s) => s.ino; None => return }
+  match (c.ports.try_flock)(lock_path, false) {
+    FlockProbeOutcome::Acquired(release) => {
+      if is_dedicated() && valid_cache_base(fs, c, c.root) && cargo_idle(fs, c, path) && (match owned_file(fs, c, lock_path) { Some(s) => s.ino == ino; None => false }) {
+        let children = (fs.read_dir)(path).unwrap_or([])
+        let budget = removal_budget(stop=Some(c.stop))
+        for i in 0..<children.length() {
+          if budget.left <= 0 { break }
+          let name = children[i]
+          if name != "CACHEDIR.TAG" && name != ".cargo-lock" {
+            let _ = remove_owned_tree_bounded(fs, c, path, name, budget)
+          }
+        }
+        if budget.removed_any { c.cache_removed = c.cache_removed + 1 }
+      }
+      release()
+    }
+    _ => ()
+  }
+}
+
+fn native_bytes(fs : FsPort, c : DedicatedMbcCursor, path : String, depth : Int) -> Int64 {
+  let names = (fs.read_dir)(path).unwrap_or([])
+  let mut total = 0L
+  for i in 0..<names.length() {
+    if protected_cache(names[i]) { continue }
+    let p = path + "/" + names[i]
+    match owned_file(fs, c, p) {
+      Some(st) => total = total + st.size
+      None => if depth > 1 && cache_dir(fs, c, p) is Some(_) {
+        total = total + native_bytes(fs, c, p, depth - 1)
+      }
+    }
+  }
+  total
+}
+
+fn native_record(fs : FsPort, c : DedicatedMbcCursor, part : String, name : String) -> Option[FsStat] {
+  let access = c.root + "/.access"
+  let _ = cache_dir(fs, c, access)?
+  let _ = cache_dir(fs, c, access + "/" + part)?
+  owned_file(fs, c, access + "/" + part + "/" + name)
+}
+
+fn native_used(fs : FsPort, c : DedicatedMbcCursor, part : String, name : String) -> Option[Int64] {
+  let dir = c.root + "/" + part
+  let path = dir + "/" + name
+  let _ = cache_dir(fs, c, c.root)?
+  let _ = cache_dir(fs, c, dir)?
+  if (fs.lstat)(path + ".lock") is Some(_) { return None }
+  let entry = cache_dir(fs, c, path)?
+  match native_record(fs, c, part, name) {
+    Some(s) if s.mtime_ms > entry.mtime_ms => Some(s.mtime_ms)
+    _ => Some(entry.mtime_ms)
+  }
+}
+
+fn account_native(fs : FsPort, c : DedicatedMbcCursor, part : String, name : String) -> Unit {
+  let n = name.length()
+  if n <= 25 || protected_cache(name) || name.slice(n - 25, n - 24) != "-" || !is_lower_hex_exact(name.slice(n - 24, n), 24) { return }
+  let target = name.slice(0, n - 25)
+  let bs = target.to_bytes()
+  for i in 0..<bs.length() {
+    let b = bs[i].to_int()
+    if b != 45 && !(b >= 48 && b <= 57) && !(b >= 97 && b <= 122) { return }
+  }
+  let used = match native_used(fs, c, part, name) { Some(t) => t; None => return }
+  let size = native_bytes(fs, c, c.root + "/" + part + "/" + name, 2)
+  let slot = part + "/" + target
+  let entry = NativeEntry::{ part: part, name: name, slot: slot, used: used, bytes: size }
+  let inv = c.native
+  inv.total = inv.total + size
+  match inv.newest.get(slot) {
+    Some(prev) if prev.used > used || (prev.used == used && prev.name > name) => ()
+    _ => inv.newest.set(slot, entry)
+  }
+  match inv.by_time.get(used.to_string()) {
+    Some(group) => group.push(entry)
+    None => {
+      inv.times.push(used)
+      inv.by_time.set(used.to_string(), [entry])
+    }
+  }
+}
+
+fn evict_native(fs : FsPort, c : DedicatedMbcCursor, e : NativeEntry) -> Unit {
+  match c.native.newest.get(e.slot) {
+    Some(latest) if latest.name != e.name => ()
+    _ => return
+  }
+  let age = c.now_ms - e.used
+  if age < 6L * HOUR_MS { return }
+  if age < cache_limit(c, 72L, 12L, 6L) * HOUR_MS && c.native.total <= cache_limit(c, 8L, 4L, 2L) * 1073741824L { return }
+  let dir = c.root + "/" + e.part
+  if native_used(fs, c, e.part, e.name) != Some(e.used) || (fs.lstat)(c.root + "/.prune.lock") is Some(_) || (fs.lstat)(dir + "/" + e.name + ".lock") is Some(_) { return }
+  if remove_owned_tree_bounded(fs, c, dir, e.name, removal_budget()) {
+    c.native.total = c.native.total - e.bytes
+    c.cache_removed = c.cache_removed + 1
+    if native_record(fs, c, e.part, e.name) is Some(_) {
+      let _ = (fs.remove_file)(c.root + "/.access/" + e.part + "/" + e.name)
+    }
+  }
+}
+
+fn clean_go(fs : FsPort, c : DedicatedMbcCursor, name : String) -> Unit {
+  if name.length() != 66 || !(name.ends_with("-a") || name.ends_with("-d")) || !is_lower_hex_exact(name.slice(0, 64), 64) { return }
+  let path = c.cur_bucket_path + "/" + name
+  match owned_file(fs, c, path) {
+    Some(st) if c.now_ms - st.mtime_ms >= cache_limit(c, 120L, 24L, 6L) * HOUR_MS => {
+      if (fs.remove_file)(path) {
+        c.bytes_removed = c.bytes_removed + st.size
+        c.cache_removed = c.cache_removed + 1
+      }
+    }
+    _ => ()
+  }
+}
+
+// Advance through missing roots in the same tick. Each native inventory belongs to one producer root.
+fn next_cache_root(fs : FsPort, c : DedicatedMbcCursor) -> Bool {
+  while c.root_idx < c.roots.length() {
+    let r = c.roots[c.root_idx]
+    c.root_idx = c.root_idx + 1
+    if !valid_cache_base(fs, c, r.base) { continue }
+    let root = if r.kind == "cargo" { r.base } else { r.base + "/" + r.kind }
+    if cache_dir(fs, c, root) is None { continue }
+    if r.kind == "stillfail-native" && (fs.lstat)(root + "/.prune.lock") is Some(_) { continue }
+    let names = (fs.read_dir)(root).unwrap_or([])
+    let selected : Array[String] = []
+    for i in 0..<names.length() {
+      let n = names[i]
+      if protected_cache(n) { continue }
+      if r.kind == "cargo" {
+        if n.ends_with("-target") || n.starts_with("rust-target-") || n.starts_with("cargo-target-") { selected.push(n) }
+      } else if r.kind == "go-build" || r.kind == "mbc" {
+        if is_lower_hex_exact(n, 2) { selected.push(n) }
+      } else if !n.starts_with(".") { selected.push(n) }
+    }
+    if selected.length() == 0 { continue }
+    if r.kind == "mbc" { sort_strings_asc(selected) }
+    c.root = root
+    c.phase = r.kind
+    c.buckets = selected
+    c.bucket_idx = 0
+    c.native = inventory()
+    return true
+  }
+  false
+}
+
+/// Start a bounded pass over mbc, native, Go and Cargo caches.
 /// Returns `None` immediately (zero `$HOME` syscalls) when `!is_dedicated` or on Windows (`fs.sep == "\\"`, where `mbc_lock` is a no-op).
 pub fn begin_dedicated_mbc_cursor(
   fs : FsPort,
@@ -410,6 +530,7 @@ pub fn begin_dedicated_mbc_cursor(
   now_ms : Int64,
   no_gain_until_cell : Array[Int64],
   ports : DedicatedCachePorts,
+  stop : () -> Bool = fn() -> Bool { false },
 ) -> Option[DedicatedMbcCursor] {
   if !is_dedicated || fs.sep == "\\" {
     return None
@@ -421,20 +542,34 @@ pub fn begin_dedicated_mbc_cursor(
   let uid = (ports.current_uid)()
   let home_st = verify_owned_real_dir(fs, ports, home, uid, None)?
   let ci_dir = nodepath::join(fs.sep, [home, "stillfail-ci"])
-  let mbui_dir = nodepath::join(fs.sep, [ci_dir, "mbui"])
-  let mbc_dir = nodepath::join(fs.sep, [mbui_dir, "mbc"])
-  let mbc_st = match (
-    verify_owned_real_dir(fs, ports, ci_dir, uid, Some(home_st.dev)),
-    verify_owned_real_dir(fs, ports, mbui_dir, uid, Some(home_st.dev)),
-    verify_owned_real_dir(fs, ports, mbc_dir, uid, Some(home_st.dev)),
-  ) {
-    (Some(_), Some(_), Some(s)) => s
-    _ => return None
+  let valid = fn(p : String) -> Bool { verify_owned_real_dir(fs, ports, p, uid, Some(home_st.dev)) is Some(_) }
+  // mbc first, under each app cache root (the old name and the new alike)
+  let roots : Array[CacheRoot] = []
+  if valid(ci_dir) {
+    let app_dirs = [MBC_APP_DIR_OLD, MBC_APP_DIR_NEW]
+    for i in 0..<app_dirs.length() {
+      let app_ci_dir = nodepath::join(fs.sep, [ci_dir, app_dirs[i]])
+      if valid(app_ci_dir) && valid(nodepath::join(fs.sep, [app_ci_dir, "mbc"])) {
+        roots.push(CacheRoot::{ base: app_ci_dir, kind: "mbc" })
+      }
+    }
   }
+  let mbc = roots.length() > 0
+  let cache = home + "/.cache"
+  let library = home + "/Library"
+  let has_cache = valid(cache)
+  let has_library = valid(library) && valid(library + "/Caches")
+  if !mbc && !has_cache && !has_library { return None }
+  let producers = ["stillfail-native", "go-build"]
+  for i in 0..<producers.length() {
+    if has_cache { roots.push(CacheRoot::{ base: cache, kind: producers[i] }) }
+    if has_library { roots.push(CacheRoot::{ base: library + "/Caches", kind: producers[i] }) }
+  }
+  if has_cache { roots.push(CacheRoot::{ base: cache, kind: "cargo" }) }
 
   let real_data = (fs.realpath)(data_dir).unwrap_or(data_dir)
   let same_vol_as_data = match (fs.lstat)(real_data) {
-    Some(dst) => mbc_st.dev == dst.dev
+    Some(dst) => dst.is_dir() && home_st.dev == dst.dev
     None => false
   }
   let is_pressure = (tier == "soft" || tier == "low") && same_vol_as_data
@@ -452,20 +587,6 @@ pub fn begin_dedicated_mbc_cursor(
   } else {
     MBC_IDLE_OK_MS
   }
-  let raw_buckets = match (fs.read_dir)(mbc_dir) {
-    Some(bs) => {
-      let filtered : Array[String] = []
-      for i in 0..<bs.length() {
-        if is_lower_hex_exact(bs[i], 2) {
-          filtered.push(bs[i])
-        }
-      }
-      sort_strings_asc(filtered)
-      filtered
-    }
-    None => return None
-  }
-
   Some(DedicatedMbcCursor::{
     tier: tier,
     eff_tier: eff_tier,
@@ -473,11 +594,17 @@ pub fn begin_dedicated_mbc_cursor(
     is_pressure: is_pressure,
     no_gain_active: no_gain_active,
     free_before_opt: free_before_opt,
-    mbc_dir: mbc_dir,
-    mbc_dev: mbc_st.dev,
+    home: home,
+    root: "",
+    phase: "",
+    roots: roots,
+    root_idx: 0,
+    native: inventory(),
+    cache_removed: 0,
+    home_dev: home_st.dev,
     uid: uid,
     idle_ms: idle_ms,
-    buckets: raw_buckets,
+    buckets: [],
     bucket_idx: 0,
     cur_bucket: "",
     cur_bucket_path: "",
@@ -486,12 +613,13 @@ pub fn begin_dedicated_mbc_cursor(
     mbc_removed: 0,
     bytes_removed: 0L,
     ports: ports,
+    stop: stop,
   })
 }
 
-/// Steps `DedicatedMbcCursor` by at most `max_buckets` `<2hex>` buckets and `max_units` `<40hex>` units
+/// Visit at most `max_buckets` directories and `max_units` entries, or one Cargo target,
 /// per event-loop tick so `whole_daemon` / `rig_daemon` heartbeats never stall.
-/// Returns `Some(result)` when the pass completes, or `None` while more buckets/units remain.
+/// Returns `Some(result)` when the pass completes, or `None` while more buckets/units remain or once its `stop` says so.
 pub fn step_dedicated_mbc_cursor(
   fs : FsPort,
   data_dir : String,
@@ -499,13 +627,20 @@ pub fn step_dedicated_mbc_cursor(
   no_gain_until_cell : Array[Int64],
   max_buckets : Int = 4,
   max_units : Int = 64,
+  is_dedicated : () -> Bool = fn() -> Bool { true },
 ) -> Option[DedicatedCacheCleanResult] {
   let b_limit = if max_buckets > 0 { max_buckets } else { 4 }
   let u_limit = if max_units > 0 { max_units } else { 64 }
   let mut buckets_opened = 0
   let mut units_checked = 0
 
+  if cur.root_idx > 0 && !valid_cache_base(fs, cur, cur.roots[cur.root_idx - 1].base) {
+    cur.unit_idx = cur.units.length()
+    cur.bucket_idx = cur.buckets.length()
+    cur.native = inventory()
+  }
   while true {
+    if (cur.stop)() { return None }
     if cur.unit_idx < cur.units.length() {
       if units_checked >= u_limit {
         return None
@@ -514,8 +649,13 @@ pub fn step_dedicated_mbc_cursor(
       cur.unit_idx = cur.unit_idx + 1
       units_checked = units_checked + 1
 
+      if cur.phase != "mbc" {
+        if cache_dir(fs, cur, cur.root) is None || cache_dir(fs, cur, cur.cur_bucket_path) is None { continue }
+        if cur.phase == "go-build" { clean_go(fs, cur, uname) } else { account_native(fs, cur, cur.cur_bucket, uname) }
+        continue
+      }
       let upath = nodepath::join(fs.sep, [cur.cur_bucket_path, uname])
-      let ust = match verify_owned_real_dir(fs, cur.ports, upath, cur.uid, Some(cur.mbc_dev)) {
+      let ust = match verify_owned_real_dir(fs, cur.ports, upath, cur.uid, Some(cur.home_dev)) {
         Some(s) => s
         None => continue
       }
@@ -535,7 +675,7 @@ pub fn step_dedicated_mbc_cursor(
         FlockProbeOutcome::Acquired(unlock_fn) => {
           // Re-verify unit directory under the exclusive lock and NEVER unlink `.lock`
           // (preserving POSIX inode identity for concurrent `mbc_lock` waiters).
-          match verify_owned_real_dir(fs, cur.ports, upath, cur.uid, Some(cur.mbc_dev)) {
+          match verify_owned_real_dir(fs, cur.ports, upath, cur.uid, Some(cur.home_dev)) {
             Some(re_st) => {
               if cur.now_ms - re_st.mtime_ms >= cur.idle_ms {
                 match (fs.read_dir)(upath) {
@@ -552,7 +692,7 @@ pub fn step_dedicated_mbc_cursor(
                       let cpath = nodepath::join(fs.sep, [upath, cname])
                       match (fs.lstat)(cpath) {
                         Some(cst) => {
-                          if !cst.is_file() || cst.is_symlink() || cst.dev != cur.mbc_dev || !uid_matches_port(cur.ports, cpath, cur.uid) {
+                          if !cst.is_file() || cst.is_symlink() || cst.dev != cur.home_dev || !uid_matches_port(cur.ports, cpath, cur.uid) {
                             valid_unit = false
                             break
                           }
@@ -593,7 +733,24 @@ pub fn step_dedicated_mbc_cursor(
     }
 
     if cur.bucket_idx >= cur.buckets.length() {
-      break
+      if cur.phase == "stillfail-native" {
+        let inv = cur.native
+        if inv.ordered.length() == 0 {
+          inv.times.sort()
+          for i in 0..<inv.times.length() {
+            let group = inv.by_time.get(inv.times[i].to_string()).unwrap_or([])
+            for j in 0..<group.length() { inv.ordered.push(group[j]) }
+          }
+        }
+        while inv.next < inv.ordered.length() {
+          if units_checked >= u_limit || (cur.stop)() { return None }
+          evict_native(fs, cur, inv.ordered[inv.next])
+          inv.next = inv.next + 1
+          units_checked = units_checked + 1
+        }
+      }
+      if !next_cache_root(fs, cur) { break }
+      continue
     }
     if buckets_opened >= b_limit {
       return None
@@ -601,8 +758,14 @@ pub fn step_dedicated_mbc_cursor(
     let bname = cur.buckets[cur.bucket_idx]
     cur.bucket_idx = cur.bucket_idx + 1
     buckets_opened = buckets_opened + 1
-    let bpath = nodepath::join(fs.sep, [cur.mbc_dir, bname])
-    if verify_owned_real_dir(fs, cur.ports, bpath, cur.uid, Some(cur.mbc_dev)) is None {
+    let bpath = nodepath::join(fs.sep, [cur.root, bname])
+    if cur.phase == "cargo" {
+      if cache_dir(fs, cur, cur.root) is Some(_) { clean_cargo(fs, cur, bpath, is_dedicated) }
+      if cur.bucket_idx < cur.buckets.length() { return None }
+      continue
+    }
+    if cache_dir(fs, cur, cur.root) is None { continue }
+    if verify_owned_real_dir(fs, cur.ports, bpath, cur.uid, Some(cur.home_dev)) is None {
       continue
     }
     match (fs.read_dir)(bpath) {
@@ -610,7 +773,7 @@ pub fn step_dedicated_mbc_cursor(
         let filtered : Array[String] = []
         for ui in 0..<us.length() {
           let u = us[ui]
-          if is_lower_hex_exact(u, 40) && station_common::str_has_prefix(u, bname) {
+          if cur.phase != "mbc" || (is_lower_hex_exact(u, 40) && station_common::str_has_prefix(u, bname)) {
             filtered.push(u)
           }
         }
@@ -641,10 +804,8 @@ pub fn step_dedicated_mbc_cursor(
   Some(DedicatedCacheCleanResult::{
     tier: cur.eff_tier,
     mbc_units_removed: cur.mbc_removed,
+    cache_entries_removed: cur.cache_removed,
     logical_bytes_removed: cur.bytes_removed,
     no_gain_backoff_triggered: triggered_backoff,
   })
 }
-
-/// Evicts idle rebuildable `<home>/stillfail-ci/mbui/mbc/<2hex>/<40hex>` units ONLY when `is_dedicated` is true.
-/// Strictly zero syscalls outside `<data>` when `is_dedicated == false` (`personal` role).

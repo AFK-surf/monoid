@@ -1,0 +1,2499 @@
+// Zero-CDP Linux X11 + OS netns backend for pool sign-in browsers (`PoolBrowserHandle`).
+// Mirrors `station/src/browser/pool-x11-browser.ts`: launches Chromium inside an isolated netns
+// via `pool-netns` with no `--remote-debugging-port`, no CDP Fetch interception, and no JS hooks.
+import "base_codec"
+import "host_runtime"
+import "js_json"
+import "net"
+import "proc"
+import "station_common"
+import "station_sys"
+
+extern "C" fn hc_gid() -> Int64
+
+let DEFAULT_POOL_NETNS_HELPER : String = "/usr/lib/monoid/pool-netns"
+let X11_POOL_DISPLAY_MIN : Int = 100
+let X11_POOL_DISPLAY_MAX : Int = 199
+let X11_POOL_PRIMARY_TAB : String = "x11-primary"
+let X11_POOL_FB_WIDTH : Int = 1280
+let X11_POOL_FB_HEIGHT : Int = 900
+let X11_POOL_H264_FPS : Int = 60
+let X11_POOL_H264_INIT_BITRATE : Int = 2000000
+let X11_POOL_H264_MIN_BITRATE : Int = 400000
+let X11_POOL_PREFLIGHT_TIMEOUT_MS : Int = 10000
+let X11_POOL_PREFLIGHT_LOOPBACK_URL : String = "http://127.0.0.1:80/"
+let X11_POOL_PREFLIGHT_TRACE_URL : String = "https://cloudflare.com/cdn-cgi/trace"
+let X11_POOL_WEBRTC_ARG : String = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+
+let X11_POOL_ALLOCATED_DISPLAYS : Mutex[Map[Int, Bool]] = Mutex::new(Map::new())
+
+/// Parses `STILLFAIL_POOL_BROWSER_BACKEND` (`x11` | `cdp` | `auto`), defaulting to `auto`.
+fn parse_pool_browser_backend(raw : String) -> String {
+  match station_common::ascii_lower(raw.trim()) {
+    "x11" => "x11"
+    "cdp" => "cdp"
+    _ => "auto"
+  }
+}
+
+fn resolve_pool_netns_helper(get_env : (String) -> Option[String]) -> String {
+  match get_env("STILLFAIL_POOL_NETNS_HELPER") {
+    Some(v) if v.trim() != "" => v.trim()
+    _ => DEFAULT_POOL_NETNS_HELPER
+  }
+}
+
+/// Returns the managed policy directory for supported Chrome/Chromium binaries, or `None` for unsupported browsers.
+fn pool_browser_policy_dir(binary : String) -> Option[String] {
+  let trimmed = binary.trim()
+  if trimmed == "" { return None }
+  let mut slash = -1
+  for i in 0..<trimmed.length() {
+    let c = trimmed.code_unit_at(i)
+    if c == 47 || c == 92 { slash = i }
+  }
+  let base = station_common::ascii_lower(trimmed.slice(slash + 1, trimmed.length()))
+  if base.starts_with("google-chrome") || base == "chrome" {
+    return Some("/etc/opt/chrome/policies/managed")
+  }
+  if base.starts_with("chromium") {
+    return Some("/etc/chromium/policies/managed")
+  }
+  None
+}
+
+/// Decides whether a pool login should use the zero-CDP X11 + netns backend.
+/// In `auto` mode requires: Linux, executable `pool-netns` helper + non-root uid/gid + sudo,
+/// Xvfb/openbox/ffmpeg/xdotool/xclip, supported Chrome/Chromium binary with managed policy directory,
+/// and no non-empty (or unreadable) `stillfail-passkeys.json`.
+fn should_use_x11_pool_browser_with(
+  os_name : String,
+  get_env : (String) -> Option[String],
+  uid : Int64,
+  gid : Int64,
+  binary : String,
+  is_exec : (String) -> Bool,
+  sudo_ok : () -> Bool,
+  find_tool : (String) -> Bool,
+  dir_exists : (String) -> Bool,
+  passkeys : Option[Int],
+) -> Bool {
+  let mode = parse_pool_browser_backend(get_env("STILLFAIL_POOL_BROWSER_BACKEND").unwrap_or(""))
+  if mode == "cdp" { return false }
+  if mode == "x11" { return true }
+  if os_name != "linux" { return false }
+  let helper = resolve_pool_netns_helper(get_env)
+  if !is_exec(helper) { return false }
+  // pool-netns strictly refuses --uid 0 / --gid 0; auto mode requires non-root uid/gid + sudo -n.
+  if uid <= 0L || gid <= 0L { return false }
+  if !sudo_ok() { return false }
+  for tool in ["Xvfb", "openbox", "ffmpeg", "xdotool", "xclip"] {
+    if !find_tool(tool) { return false }
+  }
+  if binary != "" {
+    match pool_browser_policy_dir(binary) {
+      Some(policy_dir) => if !dir_exists(policy_dir) { return false }
+      None => return false
+    }
+  }
+  match passkeys {
+    Some(0) => true
+    _ => false
+  }
+}
+
+fn x11_pool_find_on_path(w : World, tool : String) -> Bool {
+  let path_env = env_get(w, "PATH").unwrap_or("/usr/local/bin:/usr/bin:/bin")
+  for dir in path_env.split(":") {
+    if dir == "" { continue }
+    let full = dir + "/" + tool
+    if hc_is_executable(full.as_cstr()) == 1 { return true }
+  }
+  false
+}
+
+fn should_use_x11_pool_browser(w : World, home : String, binary : String) -> Bool {
+  let passkey_count = match account_passkeys(home) {
+    Some(m) => Some(m.length())
+    None => None
+  }
+  should_use_x11_pool_browser_with(
+    station_sys::os_name(),
+    fn(k : String) -> Option[String] { env_get(w, k) },
+    hc_uid(),
+    hc_gid(),
+    binary,
+    fn(p : String) -> Bool { hc_is_executable(p.as_cstr()) == 1 },
+    fn() -> Bool {
+      let stop = host_runtime::CancelToken::new()
+      linux_run_group_command(w, stop, ["sudo", "-n", "true"], Map::new(), 3000, 1024).is_ok()
+    },
+    fn(tool : String) -> Bool { x11_pool_find_on_path(w, tool) },
+    fn(p : String) -> Bool {
+      let sz_p = ptr_alloc(8L)
+      let mt_p = ptr_alloc(8L)
+      let rc = hc_path_stat(p.as_cstr(), 1, sz_p, mt_p)
+      ptr_free(sz_p)
+      ptr_free(mt_p)
+      rc == 2
+    },
+    passkey_count,
+  )
+}
+
+/// Fail-closed gate:
+/// - when `egress_strict` is true and neither `egress_proxy_url` nor `egress_source_ip` is set, refuse launch;
+/// - when `egress_proxy_url` or `egress_source_ip` is requested without X11 backend, refuse unbound CDP fallback.
+fn pool_browser_egress_refusal(
+  use_x11 : Bool,
+  egress_source_ip : Option[String],
+  egress_proxy_url~ : Option[String] = None,
+  egress_strict~ : Bool = false,
+) -> Option[String] {
+  if egress_strict && egress_proxy_url.is_none() && egress_source_ip.is_none() {
+    return Some("egress_strict requires egress_proxy_url or egress_source_ip for pool browser launch")
+  }
+  if !use_x11 && egress_proxy_url.is_some() {
+    return Some("egress_proxy_url requires the zero-CDP X11 pool-netns browser backend (cannot fall back to unbound browser)")
+  }
+  if !use_x11 && egress_source_ip.is_some() {
+    return Some("egress_source_ip requires the zero-CDP X11 pool-netns browser backend (cannot fall back to unbound browser)")
+  }
+  None
+}
+
+fn x11_pool_u16be_push(out : Array[Byte], v : Int) -> Unit {
+  out.push(((v >> 8) & 255).to_byte())
+  out.push((v & 255).to_byte())
+}
+
+fn x11_pool_xauth_entry(out : Array[Byte], family : Int, addr : Bytes, num : Bytes, proto : Bytes, cookie : Bytes) -> Unit {
+  x11_pool_u16be_push(out, family)
+  x11_pool_u16be_push(out, addr.length())
+  for i in 0..<addr.length() { out.push(addr[i]) }
+  x11_pool_u16be_push(out, num.length())
+  for i in 0..<num.length() { out.push(num[i]) }
+  x11_pool_u16be_push(out, proto.length())
+  for i in 0..<proto.length() { out.push(proto[i]) }
+  x11_pool_u16be_push(out, cookie.length())
+  for i in 0..<cookie.length() { out.push(cookie[i]) }
+}
+
+/// Builds a binary `.Xauthority` (MIT-MAGIC-COOKIE-1) payload with both FamilyLocal and FamilyWild entries.
+fn x11_pool_build_xauth(host : String, display_num : Int, cookie : Bytes) -> Bytes {
+  let out : Array[Byte] = []
+  let num = display_num.to_string().to_bytes()
+  let proto = "MIT-MAGIC-COOKIE-1".to_bytes()
+  x11_pool_xauth_entry(out, 256, host.to_bytes(), num, proto, cookie)
+  x11_pool_xauth_entry(out, 65535, Bytes::new(0), num, proto, cookie)
+  let bytes = Bytes::new(out.length())
+  for i in 0..<out.length() { bytes[i] = out[i] }
+  bytes
+}
+
+/// Computes Chromium `intl.accept_languages` / `intl.selected_languages` for a BCP-47 tag.
+fn x11_pool_accept_languages(lang : String) -> String {
+  let trimmed = lang.trim()
+  let dash = trimmed.index_of("-")
+  let base = if dash > 0 { trimmed.slice(0, dash) } else { trimmed }
+  let base_lower = station_common::ascii_lower(base)
+  if base_lower == "en" {
+    if station_common::ascii_lower(trimmed) == "en" { return "en" }
+    return trimmed + ",en"
+  }
+  trimmed + "," + base_lower + ",en-US,en"
+}
+
+fn x11_pool_norm_locale(raw : String) -> String {
+  let s = station_common::ascii_lower(raw.trim())
+  let mut out = ""
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    let keep = (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95
+    if keep { out = out + s.slice(i, i + 1) }
+  }
+  out
+}
+
+/// Resolves POSIX `LANG`/`LC_ALL` and `LANGUAGE` values from a BCP-47 language tag.
+/// When `available_locales` (from `locale -a`) is supplied and does not contain the candidate,
+/// falls back to `en_US.UTF-8` if present, otherwise `C.UTF-8`.
+fn x11_pool_resolve_posix_locale(
+  egress_lang : String,
+  available_locales : Option[Array[String]] = None,
+) -> (String, String) {
+  let trimmed = egress_lang.trim()
+  let dash = trimmed.index_of("-")
+  let base = if dash > 0 { trimmed.slice(0, dash) } else { trimmed }
+  let posix_base = trimmed.replace("-", "_")
+  let candidate = posix_base + ".UTF-8"
+  let language = if trimmed == base { base } else { posix_base + ":" + base }
+  match available_locales {
+    Some(avail) => {
+      let has = fn(loc : String) -> Bool {
+        let target = x11_pool_norm_locale(loc)
+        for entry in avail {
+          if x11_pool_norm_locale(entry) == target { return true }
+        }
+        false
+      }
+      if has(candidate) { return (candidate, language) }
+      if has("en_US.UTF-8") { return ("en_US.UTF-8", language) }
+      ("C.UTF-8", language)
+    }
+    None => (candidate, language)
+  }
+}
+
+fn x11_pool_list_system_locales(w : World, env_map : Map[String, String]) -> Array[String] {
+  let stop = host_runtime::CancelToken::new()
+  match linux_run_group_command(w, stop, ["locale", "-a"], env_map, 2000, 131072) {
+    Ok(out) => {
+      let res : Array[String] = []
+      for raw_line in out.split("\n") {
+        let line = raw_line.trim()
+        if line != "" { res.push(line) }
+      }
+      res
+    }
+    Err(_) => []
+  }
+}
+
+fn x11_pool_merge_json_obj(
+  base : base_codec::Json,
+  updates : Array[(String, base_codec::Json)],
+) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  let keys_updated : Array[String] = []
+  for kv in updates {
+    let (k, _) = kv
+    keys_updated.push(k)
+  }
+  match base {
+    Obj(fields) => {
+      for kv in fields {
+        let (k, v) = kv
+        if !keys_updated.contains(k) { out.push((k, v)) }
+      }
+    }
+    _ => ()
+  }
+  for kv in updates { out.push(kv) }
+  base_codec::json_obj(out)
+}
+
+/// Pre-writes `<profile_dir>/Default/Preferences` (`0700` dir, `0600` file), shallow-merging any existing JSON.
+/// Always enables third-party cookies for OAuth flows and disables non-proxied WebRTC UDP.
+fn x11_pool_write_preferences(profile_dir : String, egress_lang : String = "") -> Result[Unit, String] {
+  let default_dir = profile_dir + "/Default"
+  let prefs_path = default_dir + "/Preferences"
+  if !station_sys::mkdir_p(default_dir) {
+    return Err("could not create pool browser Default directory")
+  }
+  let _ = station_sys::chmod(default_dir, 448)
+  let existing = match station_sys::read_file_strict(prefs_path) {
+    Ok(bytes) => match base_codec::json_parse(bytes.to_string()) {
+      Ok(Obj(fields)) => base_codec::json_obj(fields)
+      _ => base_codec::json_obj([])
+    }
+    Err(_) => base_codec::json_obj([])
+  }
+  let cur_profile = base_codec::json_get(existing, "profile").unwrap_or(base_codec::json_obj([]))
+  let cur_webrtc = base_codec::json_get(existing, "webrtc").unwrap_or(base_codec::json_obj([]))
+  let new_profile = x11_pool_merge_json_obj(cur_profile, [("cookie_controls_mode", base_codec::json_int(0))])
+  let new_webrtc = x11_pool_merge_json_obj(cur_webrtc, [
+    ("ip_handling_policy", base_codec::json_str("disable_non_proxied_udp")),
+    ("multiple_routes_enabled", base_codec::json_bool(false)),
+    ("nonproxied_udp_enabled", base_codec::json_bool(false)),
+  ])
+  let updates : Array[(String, base_codec::Json)] = [
+    ("profile", new_profile),
+    ("webrtc", new_webrtc),
+  ]
+  let lang = egress_lang.trim()
+  if lang != "" {
+    let accept = x11_pool_accept_languages(lang)
+    let cur_intl = base_codec::json_get(existing, "intl").unwrap_or(base_codec::json_obj([]))
+    let new_intl = x11_pool_merge_json_obj(cur_intl, [
+      ("accept_languages", base_codec::json_str(accept)),
+      ("selected_languages", base_codec::json_str(accept)),
+    ])
+    updates.push(("intl", new_intl))
+  }
+  let merged = x11_pool_merge_json_obj(existing, updates)
+  let payload = (base_codec::json_stringify(merged) + "\n").to_bytes()
+  if !station_sys::write_file_mode(prefs_path, payload, 384) {
+    return Err("could not write pool browser Preferences")
+  }
+  let _ = station_sys::chmod(prefs_path, 384)
+  Ok(())
+}
+
+fn x11_pool_redact_proxy_url(s : String) -> String {
+  let scheme_end = s.index_of("://")
+  if scheme_end < 1 { return "[redacted]" }
+  let rest = s.slice(scheme_end + 3, s.length())
+  let mut end = rest.length()
+  for i in 0..<rest.length() {
+    let c = rest.code_unit_at(i)
+    if c == 47 || c == 63 || c == 35 {
+      end = i
+      break
+    }
+  }
+  let authority = rest.slice(0, end)
+  let mut at = -1
+  for i in 0..<authority.length() {
+    if authority.code_unit_at(i) == 64 { at = i }
+  }
+  let host_port = if at >= 0 { authority.slice(at + 1, authority.length()) } else { authority }
+  if host_port == "" { "[redacted]" } else { host_port }
+}
+
+fn x11_pool_is_ip_literal(s : String) -> Bool {
+  let n = s.length()
+  if n < 2 || n > 45 { return false }
+  if s.contains(":") {
+    for i in 0..<n {
+      let c = s.code_unit_at(i)
+      let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102) || c == 58 || c == 46
+      if !ok { return false }
+    }
+    return true
+  }
+  let parts = s.split(".")
+  if parts.length() != 4 { return false }
+  for p in parts {
+    if p.length() < 1 || p.length() > 3 { return false }
+    if p.length() > 1 && p.code_unit_at(0) == 48 { return false }
+    let mut v = 0
+    for i in 0..<p.length() {
+      let c = p.code_unit_at(i)
+      if c < 48 || c > 57 { return false }
+      v = v * 10 + (c - 48)
+    }
+    if v > 255 { return false }
+  }
+  true
+}
+
+/// Parses the `ip=` line from a Cloudflare `/cdn-cgi/trace` response body.
+fn x11_pool_parse_trace_ip(body : String) -> Option[String] {
+  for raw_line in body.split("\n") {
+    let line = raw_line.trim()
+    if !line.starts_with("ip=") { continue }
+    let v = line.slice(3, line.length()).trim()
+    if x11_pool_is_ip_literal(v) { return Some(v) }
+    return None
+  }
+  None
+}
+
+fn x11_pool_parse_ipv4_octets(s : String) -> Option[Array[Int]] {
+  let parts = s.split(".")
+  if parts.length() != 4 { return None }
+  let out : Array[Int] = []
+  for p in parts {
+    if p.length() < 1 || p.length() > 3 { return None }
+    if p.length() > 1 && p.code_unit_at(0) == 48 { return None }
+    let mut v = 0
+    for i in 0..<p.length() {
+      let c = p.code_unit_at(i)
+      if c < 48 || c > 57 { return None }
+      v = v * 10 + (c - 48)
+    }
+    if v > 255 { return None }
+    out.push(v)
+  }
+  Some(out)
+}
+
+fn x11_pool_parse_hex16(s : String) -> Option[Int] {
+  if s.length() < 1 || s.length() > 4 { return None }
+  let mut v = 0
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    let d = if c >= 48 && c <= 57 { c - 48 }
+    else if c >= 65 && c <= 70 { c - 55 }
+    else if c >= 97 && c <= 102 { c - 87 }
+    else { return None }
+    v = v * 16 + d
+  }
+  Some(v)
+}
+
+fn x11_pool_parse_ipv6_half(part : String) -> Option[Array[Int]] {
+  let out : Array[Int] = []
+  if part == "" { return Some(out) }
+  let toks = part.split(":")
+  for i in 0..<toks.length() {
+    let tok = toks[i]
+    if tok.contains(".") {
+      if i != toks.length() - 1 { return None }
+      let v4 = match x11_pool_parse_ipv4_octets(tok) {
+        Some(b) => b
+        None => return None
+      }
+      out.push(v4[0])
+      out.push(v4[1])
+      out.push(v4[2])
+      out.push(v4[3])
+    } else {
+      let w16 = match x11_pool_parse_hex16(tok) {
+        Some(v) => v
+        None => return None
+      }
+      out.push((w16 >> 8) & 255)
+      out.push(w16 & 255)
+    }
+  }
+  Some(out)
+}
+
+fn x11_pool_parse_ipv6_bytes(s : String) -> Option[Array[Int]] {
+  let trimmed = s.trim()
+  let dcolon = trimmed.index_of("::")
+  if dcolon >= 0 {
+    let right_raw = trimmed.slice(dcolon + 2, trimmed.length())
+    if right_raw.contains("::") { return None }
+    let left_raw = trimmed.slice(0, dcolon)
+    let left = match x11_pool_parse_ipv6_half(left_raw) { Some(b) => b; None => return None }
+    let right = match x11_pool_parse_ipv6_half(right_raw) { Some(b) => b; None => return None }
+    if left.length() + right.length() > 16 { return None }
+    let out : Array[Int] = []
+    for b in left { out.push(b) }
+    let pad = 16 - left.length() - right.length()
+    for _ in 0..<pad { out.push(0) }
+    for b in right { out.push(b) }
+    return Some(out)
+  }
+  let full = match x11_pool_parse_ipv6_half(trimmed) { Some(b) => b; None => return None }
+  if full.length() != 16 { return None }
+  Some(full)
+}
+
+fn x11_pool_same_ip(a : String, b : String) -> Bool {
+  let ta = a.trim()
+  let tb = b.trim()
+  if ta.contains(":") && tb.contains(":") {
+    match (x11_pool_parse_ipv6_bytes(ta), x11_pool_parse_ipv6_bytes(tb)) {
+      (Some(ba), Some(bb)) => {
+        for i in 0..<16 {
+          if ba[i] != bb[i] { return false }
+        }
+        return true
+      }
+      _ => return false
+    }
+  }
+  station_common::ascii_lower(ta) == station_common::ascii_lower(tb)
+}
+
+/// Fail-closed egress proxy preflight (injectable HTTP requester for offline unit tests).
+fn x11_pool_run_egress_preflight_with(
+  proxy_url : String,
+  expected_ip : Option[String],
+  get_env : (String) -> Option[String],
+  http_get : (String, String, Int) -> Result[(Int, String), String],
+) -> Result[String, String] {
+  if get_env("STILLFAIL_POOL_EGRESS_PREFLIGHT_SKIP").unwrap_or("") == "1" {
+    return Ok(expected_ip.unwrap_or("0.0.0.0"))
+  }
+  let loopback_url = match get_env("STILLFAIL_POOL_EGRESS_PREFLIGHT_LOOPBACK_URL") {
+    Some(u) if u.trim() != "" => u.trim()
+    _ => X11_POOL_PREFLIGHT_LOOPBACK_URL
+  }
+  let trace_url = match get_env("STILLFAIL_POOL_EGRESS_PREFLIGHT_TRACE_URL") {
+    Some(u) if u.trim() != "" => u.trim()
+    _ => X11_POOL_PREFLIGHT_TRACE_URL
+  }
+  let safe_proxy = x11_pool_redact_proxy_url(proxy_url)
+
+  // Check 1: loopback target through proxy must NOT return 2xx.
+  match http_get(loopback_url, proxy_url, X11_POOL_PREFLIGHT_TIMEOUT_MS) {
+    Ok((status, _)) if status >= 200 && status < 300 => {
+      return Err("egress proxy preflight failed: loopback target was reachable")
+    }
+    _ => ()
+  }
+
+  // Check 2: upstream trace liveness and IP check.
+  let trace_body = match http_get(trace_url, proxy_url, X11_POOL_PREFLIGHT_TIMEOUT_MS) {
+    Ok((status, body)) if status >= 200 && status < 300 => body
+    _ => return Err("egress proxy preflight failed: upstream trace unreachable via " + safe_proxy)
+  }
+  let ip = match x11_pool_parse_trace_ip(trace_body) {
+    Some(v) => v
+    None => return Err("egress proxy preflight failed: empty egress ip via " + safe_proxy)
+  }
+  match expected_ip {
+    Some(exp) if exp.trim() != "" && !x11_pool_same_ip(ip, exp) => {
+      return Err("egress proxy preflight failed: egress ip " + ip + " did not match expected " + exp.trim() + " via " + safe_proxy)
+    }
+    _ => ()
+  }
+  Ok(ip)
+}
+
+fn x11_pool_run_egress_preflight(
+  w : World,
+  stop : host_runtime::CancelToken,
+  proxy_url : String,
+  expected_ip : Option[String],
+) -> Result[String, String] {
+  x11_pool_run_egress_preflight_with(
+    proxy_url,
+    expected_ip,
+    fn(k : String) -> Option[String] { env_get(w, k) },
+    fn(url : String, pxy : String, timeout_ms : Int) -> Result[(Int, String), String] {
+      match http_request_cancel_proxy(w, stop, "GET", url, [], "", timeout_ms, HttpProxyMode::Proxy(pxy)) {
+        Ok((status, body, _)) => Ok((status, body))
+        Err(e) => Err(e)
+      }
+    },
+  )
+}
+
+fn x11_pool_remove_tree(w : World, path : String) -> Unit {
+  if path == "" || path == "/" { return }
+  match station_sys::read_dir(path) {
+    Some(names) => {
+      for name in names {
+        if name == "." || name == ".." { continue }
+        x11_pool_remove_tree(w, path + "/" + name)
+      }
+      let _ = station_sys::rmdir(path)
+    }
+    None => {
+      let _ = fs_remove(w, path)
+    }
+  }
+}
+
+/// Builds Chromium arguments for zero-CDP X11 pool sign-in (never includes `--remote-debugging-port`).
+/// When `transparent_egress` is true (`pool-netns` transparent veth+SNAT mode), omits `--proxy-server`
+/// and `--proxy-bypass-list` so Chromium connects directly inside its isolated netns without proxy flags.
+fn x11_pool_chromium_args(
+  profile : String,
+  initial_url : String,
+  width : Int = 1280,
+  height : Int = 900,
+  transparent_egress : Bool = false,
+  egress_lang : String = "",
+) -> Array[String] {
+  let args = ["--user-data-dir=" + profile]
+  if !transparent_egress {
+    args.push("--proxy-server=@POOL_PROXY_URL@")
+    args.push("--proxy-bypass-list=<-loopback>")
+  }
+  args.push(X11_POOL_WEBRTC_ARG)
+  let lang_trim = egress_lang.trim()
+  if lang_trim != "" {
+    args.push("--lang=" + lang_trim)
+  }
+  args.push("--window-position=0,0")
+  args.push("--window-size=" + width.to_string() + "," + height.to_string())
+  args.push("--no-first-run")
+  args.push("--no-default-browser-check")
+  args.push("--disable-background-timer-throttling")
+  for arg in ACCOUNT_CHROME_ARGS { args.push(arg) }
+  args.push(initial_url)
+  args
+}
+
+/// Builds the full `sudo -n <helper> ... --env DISPLAY=... -- <chromium> ...` argv for launching isolated Chromium.
+/// When `egress_source_ip` is non-empty, passes `--egress-source-ip` (and optional `--egress-dns`) to `pool-netns`
+/// and launches Chromium without `--proxy-server` (transparent veth+SNAT mode).
+fn x11_pool_launch_args(
+  helper : String,
+  uid : Int64,
+  gid : Int64,
+  proxy_sock : String,
+  chromium : String,
+  profile : String,
+  initial_url : String,
+  display : String,
+  xauthority : String,
+  home : String = "",
+  lang : String = "en_US.UTF-8",
+  width : Int = 1280,
+  height : Int = 900,
+  egress_source_ip : String = "",
+  egress_dns : String = "",
+  callback_port : Int = 0,
+  egress_timezone : String = "",
+  egress_lang : String = "",
+  available_locales : Option[Array[String]] = None,
+) -> (String, Array[String]) {
+  let src_ip = egress_source_ip.trim()
+  let dns_ip = egress_dns.trim()
+  let tz_val = egress_timezone.trim()
+  let elang = egress_lang.trim()
+  let transparent_egress = src_ip != ""
+  let args = [
+    "-n",
+    helper,
+    "--uid",
+    uid.to_string(),
+    "--gid",
+    gid.to_string(),
+    "--proxy-sock",
+    proxy_sock,
+  ]
+  if transparent_egress {
+    args.push("--egress-source-ip")
+    args.push(src_ip)
+    if dns_ip != "" {
+      args.push("--egress-dns")
+      args.push(dns_ip)
+    }
+    if callback_port >= 1024 && callback_port <= 65535 {
+      args.push("--callback-port")
+      args.push(callback_port.to_string())
+    }
+  }
+  args.push("--watch-stdin")
+  args.push("--env")
+  args.push("DISPLAY=" + display)
+  args.push("--env")
+  args.push("XAUTHORITY=" + xauthority)
+  if home != "" {
+    args.push("--env")
+    args.push("HOME=" + home)
+  }
+  if elang != "" {
+    let (posix, language) = x11_pool_resolve_posix_locale(elang, available_locales=available_locales)
+    args.push("--env")
+    args.push("LANG=" + posix)
+    args.push("--env")
+    args.push("LC_ALL=" + posix)
+    args.push("--env")
+    args.push("LANGUAGE=" + language)
+  } else {
+    args.push("--env")
+    args.push("LANG=" + (if lang != "" { lang } else { "en_US.UTF-8" }))
+  }
+  if tz_val != "" {
+    args.push("--env")
+    args.push("TZ=" + tz_val)
+  }
+  args.push("--")
+  args.push(chromium)
+  for arg in x11_pool_chromium_args(profile, initial_url, width, height, transparent_egress, egress_lang=elang) { args.push(arg) }
+  ("sudo", args)
+}
+
+/// Builds `sudo -n <helper> --no-policy --env ... -- <chromium> --user-data-dir=<profile> <url>` for opening a new tab.
+fn x11_pool_open_tab_args(
+  helper : String,
+  uid : Int64,
+  gid : Int64,
+  chromium : String,
+  profile : String,
+  url : String,
+  display : String,
+  xauthority : String,
+  home : String = "",
+  lang : String = "en_US.UTF-8",
+  egress_timezone : String = "",
+  egress_lang : String = "",
+  available_locales : Option[Array[String]] = None,
+) -> (String, Array[String]) {
+  let tz_val = egress_timezone.trim()
+  let elang = egress_lang.trim()
+  let args = [
+    "-n",
+    helper,
+    "--uid",
+    uid.to_string(),
+    "--gid",
+    gid.to_string(),
+    "--no-policy",
+    "--env",
+    "DISPLAY=" + display,
+    "--env",
+    "XAUTHORITY=" + xauthority,
+  ]
+  if home != "" {
+    args.push("--env")
+    args.push("HOME=" + home)
+  }
+  if elang != "" {
+    let (posix, language) = x11_pool_resolve_posix_locale(elang, available_locales=available_locales)
+    args.push("--env")
+    args.push("LANG=" + posix)
+    args.push("--env")
+    args.push("LC_ALL=" + posix)
+    args.push("--env")
+    args.push("LANGUAGE=" + language)
+  } else {
+    args.push("--env")
+    args.push("LANG=" + (if lang != "" { lang } else { "en_US.UTF-8" }))
+  }
+  if tz_val != "" {
+    args.push("--env")
+    args.push("TZ=" + tz_val)
+  }
+  args.push("--")
+  args.push(chromium)
+  args.push("--user-data-dir=" + profile)
+  args.push(url)
+  ("sudo", args)
+}
+
+/// Fits and even-aligns a target X11 pool output frame size inside `360..1280 x 300..900`
+/// while preserving the fixed `1280:900` framebuffer aspect ratio so text/CAPTCHAs never stretch.
+fn x11_pool_clamp_size(width : Int, height : Int) -> (Int, Int) {
+  let clamp = fn(v : Int, lo : Int, hi : Int) -> Int {
+    if v < lo { lo } else if v > hi { hi } else { v }
+  }
+  let fw = clamp(width, 360, X11_POOL_FB_WIDTH)
+  let fh = clamp(height, 300, X11_POOL_FB_HEIGHT)
+  let sx = fw.to_double() / X11_POOL_FB_WIDTH.to_double()
+  let sy = fh.to_double() / X11_POOL_FB_HEIGHT.to_double()
+  let s = if sx < sy { sx } else { sy }
+  let ow = ((X11_POOL_FB_WIDTH.to_double() * s) / 2.0).to_int() * 2
+  let oh = ((X11_POOL_FB_HEIGHT.to_double() * s) / 2.0).to_int() * 2
+  (if ow < 2 { 2 } else { ow }, if oh < 2 { 2 } else { oh })
+}
+
+fn x11_pool_reserve_display(w : World) -> Option[Int] {
+  X11_POOL_ALLOCATED_DISPLAYS.with_lock(fn(m) {
+    let mut picked : Option[Int] = None
+    for num in X11_POOL_DISPLAY_MIN..<(X11_POOL_DISPLAY_MAX + 1) {
+      if m.contains(num) { continue }
+      let sock = "/tmp/.X11-unix/X" + num.to_string()
+      if fs_exists(w, sock) { continue }
+      m.set(num, true)
+      picked = Some(num)
+      break
+    }
+    picked
+  })
+}
+
+fn x11_pool_release_display(num : Int) -> Unit {
+  X11_POOL_ALLOCATED_DISPLAYS.with_lock(fn(m) {
+    let _ = m.remove(num)
+  })
+}
+
+fn x11_pool_stop_child(w : World, child : Option[station_sys::ChildProcess], graceful_ms : Int64, close_stdin_first : Bool = false) -> Unit {
+  let c = match child { Some(p) => p; None => return }
+  let pid = c.pid
+  if host_proc_is_live(pid) == 1 && close_stdin_first {
+    // Signal `pool-netns --watch-stdin` via stdin EOF so root helper gracefully SIGTERMs Chromium (5s) then SIGKILLs.
+    let _ = c.close_stdin()
+    let until = clock_monotonic_us() + (graceful_ms + 1000L) * 1000L
+    // timer: waiting for pool-netns --watch-stdin graceful Chromium shutdown.
+    while host_proc_is_live(pid) == 1 && clock_monotonic_us() < until { let _ = sleep_ms(w, 25) }
+  }
+  if host_proc_is_live(pid) == 1 {
+    let _ = c.kill(15, false)
+    let until = clock_monotonic_us() + graceful_ms * 1000L
+    // timer: waiting for graceful child exit (e.g. Chromium cookies/profile flush).
+    while host_proc_is_live(pid) == 1 && clock_monotonic_us() < until { let _ = sleep_ms(w, 25) }
+    if host_proc_is_live(pid) == 1 {
+      let _ = c.kill(9, true)
+      let killed = clock_monotonic_us() + 2000000L
+      // timer: waiting for OS reaping after SIGKILL.
+      while host_proc_is_live(pid) == 1 && clock_monotonic_us() < killed { let _ = sleep_ms(w, 25) }
+    }
+  }
+  let _ = c.close()
+}
+
+fn x11_pool_env_list(w : World, display : String, xauth : String) -> Array[String] {
+  let out : Array[String] = []
+  for key in ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "XDG_RUNTIME_DIR"] {
+    if let Some(v) = env_get(w, key) { out.push(key + "=" + v) }
+  }
+  out.push("DISPLAY=" + display)
+  out.push("XAUTHORITY=" + xauth)
+  out
+}
+
+fn x11_pool_env_map(w : World, display : String, xauth : String) -> Map[String, String] {
+  let m : Map[String, String] = Map::new()
+  for key in ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "XDG_RUNTIME_DIR"] {
+    if let Some(v) = env_get(w, key) { m.set(key, v) }
+  }
+  m.set("DISPLAY", display)
+  m.set("XAUTHORITY", xauth)
+  m
+}
+
+/// Builds the child environment for `stillfail-screen-linux view` against an isolated pool Xvfb.
+/// Explicitly strips `XDG_SESSION_TYPE` and `WAYLAND_DISPLAY` because `view.rs` probes Wayland first.
+fn x11_pool_sanitize_screen_env(base : Map[String, String], display : String, xauth : String) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  for key in base.keys() {
+    if key == "XDG_SESSION_TYPE" || key == "WAYLAND_DISPLAY" { continue }
+    out.set(key, base[key])
+  }
+  out.set("DISPLAY", display)
+  out.set("XAUTHORITY", xauth)
+  out
+}
+
+/// Resolves `stillfail-screen-linux` from `STILLFAIL_SCREEN_LINUX` or beside the station executable.
+fn x11_pool_screen_linux_binary(w : World) -> Option[String] {
+  match env_get(w, "STILLFAIL_SCREEN_LINUX") {
+    Some(p) if p.trim() != "" && fs_exists(w, p.trim()) => return Some(p.trim())
+    _ => ()
+  }
+  match term_exe_dir() {
+    Some(dir) => {
+      let sibling = dir + "/stillfail-screen-linux"
+      if fs_exists(w, sibling) { return Some(sibling) }
+      let nested = dir + "/../station/stillfail-screen-linux"
+      if fs_exists(w, nested) { return Some(nested) }
+    }
+    None => ()
+  }
+  None
+}
+
+/// Encodes a pool browser wire frame directly from `Bytes` without intermediate `jpg.to_string()` copies.
+fn x11_pool_bytes_frame(kind : Int, payload : Bytes) -> Result[String, String] {
+  let n = payload.length()
+  let most = if kind == 7 { POOL_BROWSER_PASTE } else { POOL_BROWSER_OUT }
+  if n > most { return Err("pool browser frame too large") }
+  let out = Bytes::new(5 + n)
+  out[0] = kind.to_byte()
+  out[1] = ((n >> 24) & 255).to_byte()
+  out[2] = ((n >> 16) & 255).to_byte()
+  out[3] = ((n >> 8) & 255).to_byte()
+  out[4] = (n & 255).to_byte()
+  if n > 0 { payload.blit_to(out, 0, 5, n) }
+  Ok(out.to_string())
+}
+
+/// Tracks held buttons, modifiers, and fractional wheel ticks for persistent `stillfail-screen-linux` `IN_INPUT`.
+struct X11PoolNativeInput {
+  mut buttons : Int
+  mut last_x : Double
+  mut last_y : Double
+  mut wheel_x : Double
+  mut wheel_y : Double
+  held_keys : Map[Int, Bool]
+}
+
+fn X11PoolNativeInput::new() -> X11PoolNativeInput {
+  X11PoolNativeInput::{ buttons: 0, last_x: 0.0, last_y: 0.0, wheel_x: 0.0, wheel_y: 0.0, held_keys: Map::new() }
+}
+
+fn x11_pool_btn_of_bit(bit : Int) -> Int {
+  if bit == 2 { 2 } else if bit == 4 { 1 } else { 0 }
+}
+
+fn x11_pool_is_mod_evdev(evdev : Int) -> Bool {
+  evdev == 56 || evdev == 100 || evdev == 29 || evdev == 97 || evdev == 125 || evdev == 126 || evdev == 42 || evdev == 54
+}
+
+fn X11PoolNativeInput::ops(self : X11PoolNativeInput, ev : base_codec::Json) -> Array[base_codec::Json] {
+  let key_op = fn(evdev : Int, down : Bool) -> base_codec::Json {
+    base_codec::json_obj([input_word("op", "key"), input_int("evdev", evdev), ("down", base_codec::json_bool(down))])
+  }
+  match tab_string(ev, "t") {
+    "pointer" => {
+      let before = self.buttons
+      let next_btns = station_common::json_int_field(ev, "buttons").unwrap_or(0) & 7
+      self.buttons = next_btns
+      let x = member_num(ev, "x").unwrap_or(0.0)
+      let y = member_num(ev, "y").unwrap_or(0.0)
+      self.last_x = x
+      self.last_y = y
+      let kind = tab_string(ev, "kind")
+      if kind == "move" {
+        return [base_codec::json_obj([input_word("op", "mouse"), input_word("type", "move"), ("x", base_codec::json_num(x)), ("y", base_codec::json_num(y)), input_int("button", 0)])]
+      }
+      if kind == "down" {
+        let added = next_btns & (7 ^ before)
+        let bit = if added != 0 { added & (-added) } else { 1 }
+        self.buttons = self.buttons | bit
+        return [base_codec::json_obj([input_word("op", "mouse"), input_word("type", "down"), ("x", base_codec::json_num(x)), ("y", base_codec::json_num(y)), input_int("button", x11_pool_btn_of_bit(bit))])]
+      }
+      let gone = before & (7 ^ next_btns)
+      let bit = if gone != 0 { gone & (-gone) } else if before != 0 { before & (-before) } else { 1 }
+      self.buttons = self.buttons & (7 ^ bit)
+      [base_codec::json_obj([input_word("op", "mouse"), input_word("type", "up"), ("x", base_codec::json_num(x)), ("y", base_codec::json_num(y)), input_int("button", x11_pool_btn_of_bit(bit))])]
+    }
+    "wheel" => {
+      let x = member_num(ev, "x").unwrap_or(0.0)
+      let y = member_num(ev, "y").unwrap_or(0.0)
+      self.wheel_x += member_num(ev, "dx").unwrap_or(0.0) / 100.0
+      self.wheel_y += member_num(ev, "dy").unwrap_or(0.0) / 100.0
+      let dx = self.wheel_x.to_int()
+      let dy = self.wheel_y.to_int()
+      self.wheel_x -= dx.to_double()
+      self.wheel_y -= dy.to_double()
+      if dx == 0 && dy == 0 { [] } else {
+        [base_codec::json_obj([input_word("op", "wheel"), ("x", base_codec::json_num(x)), ("y", base_codec::json_num(y)), input_int("dx", dx), input_int("dy", dy)])]
+      }
+    }
+    "key" => {
+      let kind = tab_string(ev, "kind")
+      let code = tab_string(ev, "code")
+      let key = tab_string(ev, "key")
+      let mods = station_common::json_int_field(ev, "mods").unwrap_or(0) & 15
+      match desktop_keycodes(code) {
+        None => {
+          if kind == "down" && (mods & 6) == 0 && js_json::points(key).length() == 1 {
+            return [base_codec::json_obj([input_word("op", "text"), input_word("text", key)])]
+          }
+          []
+        }
+        Some((_, evdev)) => {
+          let down = kind == "down"
+          if x11_pool_is_mod_evdev(evdev) {
+            if down { self.held_keys.set(evdev, true) } else { let _ = self.held_keys.remove(evdev) }
+            return [key_op(evdev, down)]
+          }
+          if !down {
+            let _ = self.held_keys.remove(evdev)
+            return [key_op(evdev, false)]
+          }
+          let temp = linux_temp_mods(self.held_keys, evdev, mods)
+          let ops : Array[base_codec::Json] = []
+          for m in temp { ops.push(key_op(m, true)) }
+          self.held_keys.set(evdev, true)
+          ops.push(key_op(evdev, true))
+          let mut i = temp.length() - 1
+          while i >= 0 { ops.push(key_op(temp[i], false)); i -= 1 }
+          ops
+        }
+      }
+    }
+    "text" => {
+      let text = tab_string(ev, "text")
+      if text == "" { [] } else { [base_codec::json_obj([input_word("op", "text"), input_word("text", text)])] }
+    }
+    _ => []
+  }
+}
+
+fn X11PoolNativeInput::release(self : X11PoolNativeInput) -> Array[base_codec::Json] {
+  let ops : Array[base_codec::Json] = []
+  for bit in [1, 2, 4] {
+    if (self.buttons & bit) != 0 {
+      ops.push(base_codec::json_obj([input_word("op", "mouse"), input_word("type", "up"), ("x", base_codec::json_num(self.last_x)), ("y", base_codec::json_num(self.last_y)), input_int("button", x11_pool_btn_of_bit(bit))]))
+    }
+  }
+  for evdev in self.held_keys.keys() {
+    ops.push(base_codec::json_obj([input_word("op", "key"), input_int("evdev", evdev), ("down", base_codec::json_bool(false))]))
+  }
+  self.buttons = 0
+  self.held_keys.clear()
+  ops
+}
+
+/// Operations queued on the dedicated native writer thread so every input, Nav, and ICCCM
+/// clipboard Paste executes strictly in FIFO order across `stillfail-screen-linux`'s single Rust `input_queue`.
+enum X11PoolWriteOp {
+  Packet(String)
+  Paste(String, Int64)
+}
+
+/// Result of enqueueing an op to the native `stillfail-screen-linux` writer mailbox:
+/// distinguishes healthy enqueue (`Sent`), helper already faulted (`Fallback`), and true queue saturation (`Full`).
+enum X11PoolWriteRes {
+  Sent
+  Fallback
+  Full
+}
+
+fn x11_pool_join_packets(pkts : Array[String]) -> String {
+  let sb = StringBuilder()
+  for p in pkts { sb.write_string(p) }
+  sb.to_string()
+}
+
+/// Builds an `IN_INPUT` (kind=3) `InputOp::Paste` packet for `stillfail-screen-linux`'s ICCCM clipboard owner.
+fn x11_pool_paste_packet(id : Int64, text : String) -> String {
+  let payload = base_codec::json_stringify(base_codec::json_obj([
+    input_word("op", "paste"),
+    ("id", base_codec::json_int(id.to_int())),
+    input_word("text", text),
+  ]))
+  screen_packet(3, payload)
+}
+
+fn x11_pool_should_skip_paste(enqueued_us : Int64, drop_before_us : Int64) -> Bool {
+  drop_before_us > 0L && enqueued_us <= drop_before_us
+}
+
+fn x11_pool_native_combo_packets(input : X11PoolNativeInput, code : String, key : String, mods : Int) -> Array[String] {
+  let pkts : Array[String] = []
+  let down = base_codec::json_obj([
+    input_word("t", "key"), input_word("kind", "down"), input_word("code", code), input_word("key", key), input_int("mods", mods),
+  ])
+  let up = base_codec::json_obj([
+    input_word("t", "key"), input_word("kind", "up"), input_word("code", code), input_word("key", key), input_int("mods", mods),
+  ])
+  for op in input.ops(down) { pkts.push(screen_packet(3, base_codec::json_stringify(op))) }
+  for op in input.ops(up) { pkts.push(screen_packet(3, base_codec::json_stringify(op))) }
+  pkts
+}
+
+fn x11_pool_native_nav_packets(input : X11PoolNativeInput, dir : String) -> Array[String] {
+  if dir == "back" {
+    x11_pool_native_combo_packets(input, "ArrowLeft", "ArrowLeft", 1)
+  } else if dir == "forward" {
+    x11_pool_native_combo_packets(input, "ArrowRight", "ArrowRight", 1)
+  } else {
+    x11_pool_native_combo_packets(input, "KeyR", "r", 2)
+  }
+}
+
+/// Coalesces consecutive pointer-move commands with matching `buttons` state for the same viewer within a drained batch.
+fn x11_pool_coalesce_commands(batch : Array[PoolBrowserCommand]) -> Array[PoolBrowserCommand] {
+  let out : Array[PoolBrowserCommand] = []
+  for cmd in batch {
+    match cmd {
+      PoolBrowserCommand::Input(id, kind, raw) => {
+        if let Some(btns) = pool_stream_pointer_move_buttons(kind, raw) {
+          let mut replaced = false
+          if out.length() > 0 {
+            if let PoolBrowserCommand::Input(prev_id, prev_kind, prev_raw) = out[out.length() - 1] {
+              if prev_id == id && pool_stream_pointer_move_buttons(prev_kind, prev_raw) == Some(btns) {
+                out[out.length() - 1] = cmd
+                replaced = true
+              }
+            }
+          }
+          if !replaced { out.push(cmd) }
+        } else {
+          out.push(cmd)
+        }
+      }
+      _ => out.push(cmd)
+    }
+  }
+  out
+}
+
+/// Enqueues a native `stillfail-screen-linux` writer op without blocking the main loop.
+/// Returns `Fallback` when the helper has already faulted (`cap_state.fallback`), `Sent` when enqueued or
+/// dropping an overflow hover move (`buttons == 0`), and `Full` on true non-hover queue saturation.
+fn x11_pool_send_native_op(wb : host_runtime::Mailbox[X11PoolWriteOp], cap_state : Mutex[X11PoolCapState], op : X11PoolWriteOp, is_hover_move : Bool) -> X11PoolWriteRes {
+  let paste_gen : Option[Int] = if op is X11PoolWriteOp::Paste(_, _) {
+    Some(cap_state.with_lock(fn(st) {
+      st.pastes_inflight += 1
+      st.gen
+    }))
+  } else {
+    None
+  }
+  if wb.try_send(op) { return X11PoolWriteRes::Sent }
+  let has_fb = cap_state.with_lock(fn(st) {
+    if let Some(g) = paste_gen { st.finish_paste(g) }
+    st.fallback
+  })
+  if has_fb { return X11PoolWriteRes::Fallback }
+  if is_hover_move { return X11PoolWriteRes::Sent }
+  X11PoolWriteRes::Full
+}
+
+fn x11_pool_clipboard_poll_allowed(cap_state : Mutex[X11PoolCapState], native_active : Bool) -> Bool {
+  !(native_active && cap_state.with_lock(fn(st) { st.pastes_inflight > 0 }))
+}
+
+/// Bounded command drain so continuous input bursts never starve frame delivery.
+fn x11_pool_drain_commands(box : host_runtime::Mailbox[PoolBrowserCommand], limit : Int) -> Array[PoolBrowserCommand] {
+  let batch : Array[PoolBrowserCommand] = []
+  let cap = if limit < 1 { 1 } else { limit }
+  while batch.length() < cap {
+    match box.receive() {
+      Some(cmd) => batch.push(cmd)
+      None => break
+    }
+  }
+  x11_pool_coalesce_commands(batch)
+}
+
+enum X11PoolFd { Cmd; Cap }
+enum X11PoolWriteFd { Box }
+
+struct X11PoolCapFrame {
+  key : Bool
+  data : Bytes
+  config_seq : Int
+}
+
+struct X11PoolCapConfig {
+  seq : Int
+  width : Int
+  height : Int
+  avcc : Bytes
+}
+
+/// Builds the startup request JSON line sent to `stillfail-screen-linux view` stdin.
+fn x11_pool_screen_start_json(h264 : Bool, max_w : Int, max_h : Int, bitrate : Int = X11_POOL_H264_INIT_BITRATE) -> String {
+  if h264 {
+    base_codec::json_stringify(base_codec::json_obj([
+      input_word("codec", "h264"),
+      input_int("maxWidth", max_w),
+      input_int("maxHeight", max_h),
+      input_int("fps", X11_POOL_H264_FPS),
+      input_int("bitrate", bitrate),
+    ])) + "\n"
+  } else {
+    base_codec::json_stringify(base_codec::json_obj([
+      input_word("codec", "jpeg"),
+      input_int("maxWidth", max_w),
+      input_int("maxHeight", max_h),
+      input_int("fps", 15),
+    ])) + "\n"
+  }
+}
+
+fn x11_pool_reduced_bitrate(current_bps : Int) -> Int {
+  let next = (current_bps * 7) / 10
+  if next < X11_POOL_H264_MIN_BITRATE { X11_POOL_H264_MIN_BITRATE } else { next }
+}
+
+fn x11_pool_rate_packet(bps : Int) -> String {
+  let rate = Bytes::new(4)
+  for i in 0..<4 { rate[i] = ((bps >> ((3 - i) * 8)) & 255).to_byte() }
+  screen_packet(7, rate.to_string())
+}
+
+fn x11_pool_keyframe_packet() -> String {
+  screen_packet(2, "")
+}
+
+/// Extracts the wire payload for `Kind.frame` from a `stillfail-screen-linux` `OUT_FRAME` payload:
+/// H.264 preserves the 9-byte `[key:u8][ts_us:u64be]` header + AVCC NALUs; JPEG strips it to raw JPEG bytes.
+fn x11_pool_native_frame_bytes(want_h264 : Bool, payload : Bytes) -> Bytes {
+  if want_h264 { payload } else { payload.slice(9, payload.length()) }
+}
+
+/// Validates that `data[offset..]` is a non-empty sequence of 4-byte big-endian length-prefixed AVCC NALUs.
+fn x11_pool_valid_avcc(data : Bytes, offset : Int) -> Bool {
+  let total = data.length()
+  if offset < 0 || total <= offset + 4 { return false }
+  let mut pos = offset
+  let mut count = 0
+  while pos < total {
+    if pos + 4 > total { return false }
+    let nalu_len = screen_u32(data, pos)
+    pos += 4
+    if nalu_len <= 0L || pos.to_int64() + nalu_len > total.to_int64() { return false }
+    pos += nalu_len.to_int()
+    count += 1
+  }
+  count > 0
+}
+
+enum X11PoolFrameAction {
+  Keep
+  Drop
+  BadAvcc
+  Oversized
+  Send
+}
+
+/// Pure codec/keyframe gating and resize state for `X11PoolBrowser` H.264 negotiation.
+struct X11PoolH264Gate {
+  mut viewer_h264 : Bool
+  mut active_h264 : Bool
+  mut config_sent : Bool
+  mut sent_config_seq : Int
+  mut pending_jpeg_config : Option[String]
+  mut await_idr : Bool
+  mut bitrate : Int
+  mut requested_bounds_w : Int
+  mut requested_bounds_h : Int
+  mut encoded_w : Int
+  mut encoded_h : Int
+}
+
+fn X11PoolH264Gate::new() -> X11PoolH264Gate {
+  X11PoolH264Gate::{
+    viewer_h264: false,
+    active_h264: false,
+    config_sent: false,
+    sent_config_seq: 0,
+    pending_jpeg_config: None,
+    await_idr: false,
+    bitrate: X11_POOL_H264_INIT_BITRATE,
+    requested_bounds_w: 1280,
+    requested_bounds_h: 900,
+    encoded_w: 1280,
+    encoded_h: 900,
+  }
+}
+
+fn X11PoolH264Gate::reset_for_viewer(self : X11PoolH264Gate, want_h264 : Bool, w : Int = 1280, h : Int = 900) -> Unit {
+  self.viewer_h264 = want_h264
+  self.active_h264 = false
+  self.config_sent = false
+  self.sent_config_seq = 0
+  self.pending_jpeg_config = None
+  self.await_idr = false
+  self.bitrate = X11_POOL_H264_INIT_BITRATE
+  self.requested_bounds_w = w
+  self.requested_bounds_h = h
+  self.encoded_w = w
+  self.encoded_h = h
+}
+
+fn X11PoolH264Gate::on_capture_started(self : X11PoolH264Gate, native_h264 : Bool) -> Unit {
+  self.active_h264 = native_h264
+  self.config_sent = false
+  self.sent_config_seq = 0
+  self.pending_jpeg_config = None
+  self.await_idr = native_h264
+}
+
+fn X11PoolH264Gate::on_fallback_jpeg(self : X11PoolH264Gate, w : Int = 0, h : Int = 0) -> Unit {
+  self.active_h264 = false
+  self.config_sent = false
+  self.sent_config_seq = 0
+  self.await_idr = false
+  let cw = if w > 0 { w } else { self.requested_bounds_w }
+  let ch = if h > 0 { h } else { self.requested_bounds_h }
+  if self.viewer_h264 {
+    self.encoded_w = cw
+    self.encoded_h = ch
+    self.pending_jpeg_config = Some(pool_browser_config_json(cw, ch, 1.0, codec=Some("jpeg")))
+  } else if cw != self.encoded_w || ch != self.encoded_h {
+    self.encoded_w = cw
+    self.encoded_h = ch
+    self.pending_jpeg_config = Some(pool_browser_config_json(cw, ch, 1.0))
+  }
+}
+
+/// Computes target dimensions when falling back from `stillfail-screen-linux` to ffmpeg JPEG:
+/// default legacy JPEG keeps the last announced encoded dimensions (`8ef01c299` parity),
+/// while H.264-negotiated streams use the viewer's requested bounds.
+fn x11_pool_fallback_dims(gate : X11PoolH264Gate) -> (Int, Int) {
+  if !gate.viewer_h264 {
+    if gate.encoded_w > 0 && gate.encoded_h > 0 {
+      return (gate.encoded_w, gate.encoded_h)
+    }
+  }
+  (gate.requested_bounds_w, gate.requested_bounds_h)
+}
+
+fn X11PoolH264Gate::prepare_config(self : X11PoolH264Gate, latest_cfg : Option[X11PoolCapConfig], dpr : Double) -> Option[(Int, String)] {
+  if self.active_h264 {
+    if let Some(cfg) = latest_cfg {
+      if !self.config_sent || cfg.seq != self.sent_config_seq {
+        if cfg.width <= 0 || cfg.height <= 0 || cfg.avcc.length() == 0 { return None }
+        self.encoded_w = cfg.width
+        self.encoded_h = cfg.height
+        let desc = base_codec::base64_encode(cfg.avcc)
+        return Some((cfg.seq, pool_browser_config_json(cfg.width, cfg.height, dpr, codec=Some("h264"), description=Some(desc))))
+      }
+    }
+    return None
+  }
+  if let Some(cfg) = latest_cfg {
+    if cfg.seq != self.sent_config_seq {
+      self.sent_config_seq = cfg.seq
+      if cfg.width > 0 && cfg.height > 0 && (cfg.width != self.encoded_w || cfg.height != self.encoded_h) {
+        self.encoded_w = cfg.width
+        self.encoded_h = cfg.height
+        let codec_opt = if self.viewer_h264 { Some("jpeg") } else { None }
+        self.pending_jpeg_config = Some(pool_browser_config_json(cfg.width, cfg.height, dpr, codec=codec_opt))
+      }
+    }
+  }
+  match self.pending_jpeg_config {
+    Some(cfg_json) => Some((self.sent_config_seq, cfg_json))
+    None => None
+  }
+}
+
+fn X11PoolH264Gate::mark_config_sent(self : X11PoolH264Gate, seq : Int = 0) -> Unit {
+  if self.active_h264 {
+    self.config_sent = true
+    if seq > 0 { self.sent_config_seq = seq }
+    self.await_idr = true
+  } else {
+    self.pending_jpeg_config = None
+  }
+}
+
+/// In H.264 mode, compares viewer resize against `requested_bounds_w/h` (never even-aligned `encoded_w/h`)
+/// and pairs `IN_BOUNDS` with `IN_KEYFRAME`. In default JPEG mode, compares against `encoded_w/h` to keep
+/// baseline `Kind.config` behavior.
+fn X11PoolH264Gate::maybe_resize(self : X11PoolH264Gate, fit_w : Int, fit_h : Int) -> Option[(Int, Int, Option[String])] {
+  let (nw, nh) = x11_pool_clamp_size(fit_w, fit_h)
+  if self.active_h264 {
+    if nw == self.requested_bounds_w && nh == self.requested_bounds_h { return None }
+    self.requested_bounds_w = nw
+    self.requested_bounds_h = nh
+    self.await_idr = true
+    let bounds_json = base_codec::json_stringify(base_codec::json_obj([input_int("maxWidth", nw), input_int("maxHeight", nh)]))
+    return Some((nw, nh, Some(screen_packet(8, bounds_json) + x11_pool_keyframe_packet())))
+  }
+  if nw == self.encoded_w && nh == self.encoded_h { return None }
+  self.requested_bounds_w = nw
+  self.requested_bounds_h = nh
+  self.encoded_w = nw
+  self.encoded_h = nh
+  let codec_opt = if self.viewer_h264 { Some("jpeg") } else { None }
+  self.pending_jpeg_config = Some(pool_browser_config_json(nw, nh, 1.0, codec=codec_opt))
+  Some((nw, nh, None))
+}
+
+fn X11PoolH264Gate::on_oversized_frame(self : X11PoolH264Gate) -> Option[(Int, String)] {
+  if !self.active_h264 { return None }
+  self.bitrate = x11_pool_reduced_bitrate(self.bitrate)
+  self.await_idr = true
+  Some((self.bitrate, x11_pool_rate_packet(self.bitrate) + x11_pool_keyframe_packet()))
+}
+
+fn X11PoolH264Gate::can_consume_frame(self : X11PoolH264Gate, frame : X11PoolCapFrame) -> Bool {
+  if self.active_h264 {
+    // Valid OUT_CONFIG sequences start at 1; a config_seq == 0 frame arrived before any OUT_CONFIG
+    // and must be consumed and dropped so it never stalls `native_asked`.
+    if frame.config_seq == 0 { return true }
+    if !self.config_sent { return false }
+    if frame.config_seq > self.sent_config_seq { return false }
+    return true
+  }
+  self.pending_jpeg_config.is_none()
+}
+
+fn X11PoolH264Gate::decide_frame(self : X11PoolH264Gate, frame : X11PoolCapFrame) -> X11PoolFrameAction {
+  if !self.can_consume_frame(frame) { return X11PoolFrameAction::Keep }
+  if self.active_h264 && frame.config_seq == 0 {
+    self.await_idr = true
+    return X11PoolFrameAction::Drop
+  }
+  if frame.data.length() > POOL_BROWSER_OUT { return X11PoolFrameAction::Oversized }
+  if self.active_h264 {
+    if frame.config_seq < self.sent_config_seq { return X11PoolFrameAction::Drop }
+    if !x11_pool_valid_avcc(frame.data, 9) {
+      self.await_idr = true
+      return X11PoolFrameAction::BadAvcc
+    }
+    if self.await_idr {
+      if !frame.key { return X11PoolFrameAction::Drop }
+      self.await_idr = false
+    }
+    return X11PoolFrameAction::Send
+  }
+  X11PoolFrameAction::Send
+}
+
+/// Generation-guarded persistent capture state shared between capture/writer threads and the main loop.
+/// All authoritative state lives here under one `Mutex`; the separate `cap_wake` mailbox is wake-only so
+/// dropping redundant wake notifications can never lose `ready`, `fallback`, `frame`, `cursor`, or `config`.
+struct X11PoolCapState {
+  mut gen : Int
+  mut ready : Bool
+  mut fallback : Bool
+  mut bad_frame : Bool
+  mut paste_id : Int64
+  mut paste_ok : Bool
+  mut pastes_inflight : Int
+  mut frame : Option[X11PoolCapFrame]
+  mut cursor : Option[String]
+  mut config_seq : Int
+  mut latest_config : Option[X11PoolCapConfig]
+}
+
+fn X11PoolCapState::new() -> X11PoolCapState {
+  X11PoolCapState::{
+    gen: 0,
+    ready: false,
+    fallback: false,
+    bad_frame: false,
+    paste_id: 0L,
+    paste_ok: false,
+    pastes_inflight: 0,
+    frame: None,
+    cursor: None,
+    config_seq: 0,
+    latest_config: None,
+  }
+}
+
+fn X11PoolCapState::bump_gen(self : X11PoolCapState) -> Int {
+  self.gen += 1
+  self.ready = false
+  self.fallback = false
+  self.bad_frame = false
+  self.paste_id = 0L
+  self.paste_ok = false
+  self.pastes_inflight = 0
+  self.frame = None
+  self.cursor = None
+  self.config_seq = 0
+  self.latest_config = None
+  self.gen
+}
+
+fn X11PoolCapState::finish_paste(self : X11PoolCapState, gen : Int) -> Unit {
+  if self.gen == gen && self.pastes_inflight > 0 { self.pastes_inflight -= 1 }
+}
+
+fn X11PoolCapState::mark_paste(self : X11PoolCapState, gen : Int, id : Int64, ok : Bool) -> Bool {
+  if self.gen != gen { return false }
+  if id >= self.paste_id {
+    self.paste_id = id
+    self.paste_ok = ok
+  }
+  true
+}
+
+fn x11_pool_wait_paste(w : World, cap_state : Mutex[X11PoolCapState], gen : Int, id : Int64, stop : host_runtime::CancelToken, timeout_ms : Int64) -> Option[Bool] {
+  let until = clock_monotonic_us() + timeout_ms * 1000L
+  while !host_runtime::cancelled(stop) {
+    let status = cap_state.with_lock(fn(st) {
+      if st.gen != gen || st.fallback { -1 } else if st.paste_id >= id { if st.paste_ok { 2 } else { 1 } } else { 0 }
+    })
+    if status == 2 { return Some(true) }
+    if status == 1 { return Some(false) }
+    if status == -1 || clock_monotonic_us() >= until { return None }
+    // timer: bounded wait for ICCCM clipboard paste delivery acknowledgement from stillfail-screen-linux.
+    let _ = sleep_ms(w, 5)
+  }
+  None
+}
+
+fn X11PoolCapState::set_ready(self : X11PoolCapState, gen : Int) -> Bool {
+  if self.gen != gen { return false }
+  self.ready = true
+  true
+}
+
+fn X11PoolCapState::set_fallback(self : X11PoolCapState, gen : Int) -> Bool {
+  if self.gen != gen { return false }
+  self.fallback = true
+  true
+}
+
+fn X11PoolCapState::set_bad_frame(self : X11PoolCapState, gen : Int) -> Bool {
+  if self.gen != gen { return false }
+  self.bad_frame = true
+  true
+}
+
+/// Ingests a `stillfail-screen-linux` `OUT_CONFIG` (`kind == 2`) payload into `X11PoolCapState`:
+/// in H.264 mode, empty `avcC` is ignored without bumping `config_seq` so pre-config frames never stall.
+fn x11_pool_ingest_native_config(st : X11PoolCapState, gen : Int, want_h264 : Bool, payload : Bytes) -> Bool {
+  if payload.length() < 8 { return false }
+  let cw = screen_u32(payload, 0).to_int()
+  let ch = screen_u32(payload, 4).to_int()
+  if cw <= 0 || ch <= 0 { return false }
+  let avcc = if payload.length() > 8 { payload.slice(8, payload.length()) } else { Bytes::new(0) }
+  if want_h264 && avcc.length() == 0 { return false }
+  st.set_config(gen, cw, ch, avcc)
+}
+
+/// Ingests a `stillfail-screen-linux` `OUT_FRAME` (`kind == 3`) payload into `X11PoolCapState`:
+/// truncated (`< 9` bytes) or invalid-AVCC H.264 payloads set `bad_frame` so `native_asked` never stalls.
+fn x11_pool_ingest_native_frame(st : X11PoolCapState, gen : Int, want_h264 : Bool, payload : Bytes) -> Bool {
+  if payload.length() < 9 || (want_h264 && !x11_pool_valid_avcc(payload, 9)) {
+    return st.set_bad_frame(gen)
+  }
+  let is_key = (payload[0].to_int() & 1) == 1
+  let frame_bytes = x11_pool_native_frame_bytes(want_h264, payload)
+  st.set_frame(gen, is_key, frame_bytes)
+}
+
+fn X11PoolCapState::set_frame(self : X11PoolCapState, gen : Int, key : Bool, data : Bytes) -> Bool {
+  if self.gen != gen { return false }
+  self.frame = Some(X11PoolCapFrame::{ key, data, config_seq: self.config_seq })
+  true
+}
+
+fn X11PoolCapState::set_cursor(self : X11PoolCapState, gen : Int, shape : String) -> Bool {
+  if self.gen != gen { return false }
+  self.cursor = Some(shape)
+  true
+}
+
+fn X11PoolCapState::set_config(self : X11PoolCapState, gen : Int, w : Int, h : Int, avcc : Bytes) -> Bool {
+  if self.gen != gen { return false }
+  self.config_seq += 1
+  self.latest_config = Some(X11PoolCapConfig::{ seq: self.config_seq, width: w, height: h, avcc })
+  true
+}
+
+/// Writes `text` to an atomic `0600` file inside `run_dir` and loads it into X11 clipboard via `xclip -i <file>`
+/// with `Stdio::Null` (zero blocking pipe writes) and a bounded 3s + cancel wait. Always removes the temp file.
+/// Returns `Ok(true)` on `Exited(0)`, `Ok(false)` if cancelled, `Err(...)` on error/timeout.
+fn x11_pool_run_xclip_set(w : World, stop : host_runtime::CancelToken, env : Map[String, String], run_dir : String, fname : String, text : String) -> Result[Bool, String] {
+  if host_runtime::cancelled(stop) { return Ok(false) }
+  let full = run_dir + "/" + fname
+  if station_sys::write_atomic_under_nofollow(run_dir, fname, text.to_bytes()).is_err() {
+    let _ = fs_remove(w, full)
+    return Err("could not write pool paste temp file")
+  }
+  let opts = proc::SpawnOptions::{
+    ..linux_desktop_options(env),
+    stdin: proc::Stdio::Null,
+    stdout: proc::Stdio::Null,
+    stderr: proc::Stdio::Null,
+  }
+  let child = match proc::start(w, ["xclip", "-selection", "clipboard", "-i", full], opts) {
+    Ok(c) => c
+    Err(e) => {
+      let _ = fs_remove(w, full)
+      return Err(e.to_string())
+    }
+  }
+  let until = clock_monotonic_us() + 3000000L
+  let mut ok = false
+  // timer: waiting for xclip exit status with cancellation bound.
+  while clock_monotonic_us() < until && !host_runtime::cancelled(stop) {
+    match proc::child_try_wait(w, child) {
+      Ok(Some(Exited(0))) => { ok = true; break }
+      Ok(Some(_)) => break
+      Ok(None) => { let _ = sleep_ms(w, 15) }
+      Err(_) => break
+    }
+  }
+  if !ok {
+    linux_x11_kill_child(w, child)
+    let _ = fs_remove(w, full)
+    return if host_runtime::cancelled(stop) { Ok(false) } else { Err("xclip did not exit 0") }
+  }
+  let _ = fs_remove(w, full)
+  // Release parent-side PionProc handle without killing xclip's forked clipboard owner.
+  proc::child_close(w, child)
+  Ok(true)
+}
+
+fn x11_pool_run_xclip_paste(w : World, stop : host_runtime::CancelToken, env : Map[String, String], run_dir : String, gen : Int, seq : Int64, text : String) -> Result[Unit, String] {
+  let fname = "paste-fb-g" + gen.to_string() + "-" + seq.to_string()
+  match x11_pool_run_xclip_set(w, stop, env, run_dir, fname, text)? {
+    true => linux_x11_run_xdotool(w, stop, "xdotool", env, ["key", "--clearmodifiers", "ctrl+v"])
+    false => Ok(())
+  }
+}
+
+fn x11_pool_read_clipboard(w : World, env : Map[String, String]) -> Option[String] {
+  let stop = host_runtime::CancelToken::new()
+  match linux_run_group_command(w, stop, ["xclip", "-selection", "clipboard", "-o"], env, 1500, POOL_BROWSER_PASTE + 1024) {
+    Ok(out) if out != "" && out.length() <= POOL_BROWSER_PASTE => Some(out)
+    _ => None
+  }
+}
+
+fn x11_pool_window_title(w : World, env : Map[String, String]) -> String {
+  let stop = host_runtime::CancelToken::new()
+  match linux_run_group_command(w, stop, ["xdotool", "getactivewindow", "getwindowname"], env, 1500, 2048) {
+    Ok(raw) => pool_tab_title(raw, "")
+    Err(_) => ""
+  }
+}
+
+fn x11_pool_tabs_json(title : String) -> String {
+  let tab = base_codec::json_obj([
+    input_word("id", X11_POOL_PRIMARY_TAB),
+    input_word("host", ""),
+    input_word("title", title),
+    ("primary", base_codec::json_bool(true)),
+  ])
+  base_codec::json_stringify(base_codec::json_obj([
+    input_word("active", X11_POOL_PRIMARY_TAB),
+    ("tabs", base_codec::json_arr([tab])),
+  ]))
+}
+
+fn x11_pool_state_json(title : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    input_word("tabId", X11_POOL_PRIMARY_TAB),
+    input_word("host", ""),
+    input_word("title", title),
+    ("canBack", base_codec::json_bool(true)),
+    ("canForward", base_codec::json_bool(true)),
+    ("loading", base_codec::json_bool(false)),
+  ]))
+}
+
+/// Runs a zero-CDP X11 + netns pool browser behind `PoolBrowserHandle`.
+fn run_pool_x11(
+  w : World,
+  s : Scope,
+  ask : LoginPageAsk,
+  home : String,
+  profile : String,
+  chromium : String,
+  run_dir : String,
+  browser : PoolBrowserHandle,
+  ready : Channel[Result[String, String]],
+  done : Channel[Bool],
+) -> Unit {
+  let _ = home
+  run_pool_x11_in(w, s, ask, profile, chromium, run_dir, browser, ready)
+  let _ = done.send(true)
+}
+
+fn run_pool_x11_in(
+  w : World,
+  s : Scope,
+  ask : LoginPageAsk,
+  profile : String,
+  chromium : String,
+  run_dir : String,
+  browser : PoolBrowserHandle,
+  ready : Channel[Result[String, String]],
+) -> Unit {
+  if !pool_request_allowed(ask.url, ask.pool_port) {
+    browser.end("error")
+    browser.commands.release(w)
+    let _ = ready.send(Err("the sign-in did not give an allowed browser URL"))
+    return
+  }
+  if let Some(proxy_url) = ask.egress_proxy_url {
+    if proxy_url.trim() != "" {
+      match x11_pool_run_egress_preflight(w, ask.life.stop, proxy_url, ask.egress_expected_ip) {
+        Ok(_) => ()
+        Err(msg) => {
+          browser.end("error")
+          browser.commands.release(w)
+          let _ = ready.send(Err(msg))
+          return
+        }
+      }
+    }
+  }
+  let _ = station_sys::mkdir_p(run_dir)
+  let _ = station_sys::chmod(run_dir, 448)
+  // Ephemeral profile inside run_dir so it is always destroyed on browser exit (no residual cookies/history).
+  let _ = profile
+  let ephemeral_profile = run_dir + "/profile"
+  let _ = station_sys::mkdir_p(ephemeral_profile)
+  let _ = station_sys::chmod(ephemeral_profile, 448)
+  let egress_tz = ask.egress_timezone.unwrap_or("")
+  let egress_lg = ask.egress_lang.unwrap_or("")
+  if let Err(pref_err) = x11_pool_write_preferences(ephemeral_profile, egress_lang=egress_lg) {
+    x11_pool_remove_tree(w, run_dir)
+    browser.end("error")
+    browser.commands.release(w)
+    let _ = ready.send(Err(pref_err))
+    return
+  }
+  let display_num = match x11_pool_reserve_display(w) {
+    Some(n) => n
+    None => {
+      browser.end("error")
+      browser.commands.release(w)
+      let _ = ready.send(Err("no free X11 display available for pool sign-in"))
+      return
+    }
+  }
+  let display = ":" + display_num.to_string()
+  let xauth_path = run_dir + "/xauth"
+  let egress_sock = run_dir + "/egress.sock"
+  let cookie_hex = station_sys::random_hex(16).unwrap_or("0123456789abcdef0123456789abcdef")
+  let cookie = base_codec::hex_decode(cookie_hex).unwrap_or(Bytes::new(16))
+  let xauth_bytes = x11_pool_build_xauth("localhost", display_num, cookie)
+  if station_sys::write_atomic_under_nofollow(run_dir, "xauth", xauth_bytes).is_err() {
+    x11_pool_release_display(display_num)
+    browser.end("error")
+    browser.commands.release(w)
+    let _ = ready.send(Err("could not write pool Xauthority file"))
+    return
+  }
+  let width = X11_POOL_FB_WIDTH
+  let height = X11_POOL_FB_HEIGHT
+  let xvfb_opts = station_sys::SpawnOptions::{
+    program: "Xvfb",
+    args: [display, "-screen", "0", width.to_string() + "x" + height.to_string() + "x24", "-nolisten", "tcp", "-auth", xauth_path, "+extension", "RANDR"],
+    cwd: run_dir,
+    env: None,
+    new_pgid: true,
+    strip_malloc_space_efficient: false,
+    pipe_stdin: false,
+    pipe_stdout: false,
+    pipe_stderr: false,
+  }
+  let xvfb = match station_sys::proc_spawn(0L, xvfb_opts) {
+    Ok(c) => Some(c)
+    Err(e) => {
+      x11_pool_release_display(display_num)
+      browser.end("error")
+      browser.commands.release(w)
+      let _ = ready.send(Err("could not start Xvfb: " + e))
+      return
+    }
+  }
+  let unix_sock = "/tmp/.X11-unix/X" + display_num.to_string()
+  let xvfb_until = clock_monotonic_us() + 5000000L
+  // timer: waiting for Xvfb display socket readiness.
+  while !fs_exists(w, unix_sock) && clock_monotonic_us() < xvfb_until { let _ = sleep_ms(w, 25) }
+  if !fs_exists(w, unix_sock) {
+    x11_pool_stop_child(w, xvfb, 500L)
+    x11_pool_release_display(display_num)
+    browser.end("error")
+    browser.commands.release(w)
+    let _ = ready.send(Err("Xvfb did not create X11 display socket"))
+    return
+  }
+  let env_list = x11_pool_env_list(w, display, xauth_path)
+  let env_map = x11_pool_env_map(w, display, xauth_path)
+  let openbox = match station_sys::proc_spawn(0L, station_sys::SpawnOptions::{
+    program: "openbox", args: [], cwd: run_dir, env: Some(env_list),
+    new_pgid: true, strip_malloc_space_efficient: false, pipe_stdin: false, pipe_stdout: false, pipe_stderr: false,
+  }) { Ok(c) => Some(c); Err(_) => None }
+
+  let life = ask.life
+  let proxy = match PoolEgressProxy::start(w, s, egress_sock, ask.pool_port, Some(life), None, upstream_proxy_url=ask.egress_proxy_url) {
+    Ok(p) => p
+    Err(e) => {
+      x11_pool_stop_child(w, openbox, 1000L)
+      x11_pool_stop_child(w, xvfb, 1000L)
+      x11_pool_release_display(display_num)
+      browser.end("error")
+      browser.commands.release(w)
+      let _ = ready.send(Err(e))
+      return
+    }
+  }
+
+  let helper = resolve_pool_netns_helper(fn(k : String) -> Option[String] { env_get(w, k) })
+  let uid = hc_uid()
+  let gid = hc_gid()
+  let host_home = env_get(w, "HOME").unwrap_or("")
+  let host_lang = env_get(w, "LANG").unwrap_or("en_US.UTF-8")
+  let use_upstream_proxy = ask.egress_proxy_url.is_some()
+  let launch_src_ip = if use_upstream_proxy { "" } else { ask.egress_source_ip.unwrap_or("") }
+  let launch_dns = if use_upstream_proxy { "" } else { ask.egress_dns.unwrap_or("") }
+  let avail_locales : Option[Array[String]] = if egress_lg.trim() != "" { Some(x11_pool_list_system_locales(w, env_map)) } else { None }
+  let (launch_prog, launch_argv) = x11_pool_launch_args(helper, uid, gid, egress_sock, chromium, ephemeral_profile, ask.url, display, xauth_path, home=host_home, lang=host_lang, width=width, height=height, egress_source_ip=launch_src_ip, egress_dns=launch_dns, callback_port=ask.pool_port.unwrap_or(0), egress_timezone=egress_tz, egress_lang=egress_lg, available_locales=avail_locales)
+  // Keep pipe_stderr: false because Pion has no background stderr drain thread here (piping without a reader risks a 64 KiB pipe deadlock).
+  let chromium_child = match station_sys::proc_spawn(0L, station_sys::SpawnOptions::{
+    program: launch_prog, args: launch_argv, cwd: run_dir, env: Some(env_list),
+    new_pgid: true, strip_malloc_space_efficient: false, pipe_stdin: true, pipe_stdout: false, pipe_stderr: false,
+  }) {
+    Ok(c) => c
+    Err(e) => {
+      proxy.close(w)
+      x11_pool_stop_child(w, openbox, 1000L)
+      x11_pool_stop_child(w, xvfb, 1000L)
+      x11_pool_release_display(display_num)
+      browser.end("error")
+      browser.commands.release(w)
+      let _ = ready.send(Err("could not launch isolated Chromium: " + e))
+      return
+    }
+  }
+
+  let cap_wake_opened : Result[host_runtime::Mailbox[Unit], String] = host_runtime::Mailbox::new(4)
+  let cap_wake = match cap_wake_opened {
+    Ok(b) => b
+    Err(e) => {
+      x11_pool_stop_child(w, Some(chromium_child), 5000L, close_stdin_first=true)
+      x11_pool_stop_child(w, openbox, 1500L)
+      x11_pool_stop_child(w, xvfb, 1500L)
+      proxy.close(w)
+      x11_pool_release_display(display_num)
+      let _ = fs_remove(w, xauth_path)
+      let _ = fs_remove(w, egress_sock)
+      let _ = fs_remove(w, run_dir)
+      browser.end("error")
+      browser.commands.release(w)
+      let _ = ready.send(Err("could not open pool capture wake mailbox: " + e))
+      return
+    }
+  }
+  let reactor_opened : Result[host_runtime::Reactor[X11PoolFd], String] = host_runtime::Reactor::open(w, ask.life.stop)
+  let reactor : Option[host_runtime::Reactor[X11PoolFd]] = match reactor_opened {
+    Ok(r) => {
+      let _ = r.add(w, browser.commands.fd, X11PoolFd::Cmd, net::EV_READ)
+      let _ = r.add(w, cap_wake.fd, X11PoolFd::Cap, net::EV_READ)
+      Some(r)
+    }
+    Err(_) => None
+  }
+
+  let init_tabs = x11_pool_tabs_json("")
+  browser.tabs.set(init_tabs)
+  ask.life.notify_pool_browser()
+  let _ = ready.send(Ok("browser:" + X11_POOL_PRIMARY_TAB))
+
+  let input_state = LinuxX11InputState::new()
+  let native_input = X11PoolNativeInput::new()
+  let screen_linux_bin = x11_pool_screen_linux_binary(w)
+  let mut use_native = screen_linux_bin.is_some()
+  let mut native_child : Option[proc::Child] = None
+  let mut native_write_box : Option[host_runtime::Mailbox[X11PoolWriteOp]] = None
+  let mut native_ready = false
+  let mut native_asked = false
+  let h264_gate = X11PoolH264Gate::new()
+  let mut last_cursor = "default"
+  let mut viewer : Option[PoolBrowserViewer] = None
+  let mut sent = 0
+  let mut quality_idx = 0
+  let mut out_w = width
+  let mut out_h = height
+  let mut last_clip = ""
+  let mut fb_paste_seq = 0L
+  let mut clip_gesture = 0L
+  let mut clip_due = 0L
+  let mut cap_stop : Option[host_runtime::CancelToken] = None
+  let cap_state : Mutex[X11PoolCapState] = Mutex::new(X11PoolCapState::new())
+
+  let send_frame = fn(v : Option[PoolBrowserViewer], kind : Int, payload : String) -> Bool {
+    match v {
+      Some(cur) => match pool_browser_frame(kind, payload) {
+        Ok(bytes) => cur.out.try_send(bytes)
+        Err(_) => false
+      }
+      None => false
+    }
+  }
+
+  let write_native_op = fn(op : X11PoolWriteOp, is_hover_move : Bool) -> X11PoolWriteRes {
+    match native_write_box {
+      Some(wb) => x11_pool_send_native_op(wb, cap_state, op, is_hover_move)
+      None => X11PoolWriteRes::Fallback
+    }
+  }
+
+  let write_native = fn(pkt : String, is_hover_move : Bool) -> X11PoolWriteRes {
+    write_native_op(X11PoolWriteOp::Packet(pkt), is_hover_move)
+  }
+
+  let start_ffmpeg_capture = fn(gen : Int, cap_w : Int, cap_h : Int, scale_w : Int, scale_h : Int, q_idx : Int) -> host_runtime::CancelToken {
+    let tok = host_runtime::CancelToken::new()
+    let q_levels = [5, 9, 14, 20, 28]
+    let q = q_levels[if q_idx >= q_levels.length() { q_levels.length() - 1 } else { q_idx }]
+    let cap_display = display
+    let cap_xauth = xauth_path
+    let cap_size = cap_w.to_string() + "x" + cap_h.to_string()
+    let cap_vf = "scale=" + scale_w.to_string() + ":" + scale_h.to_string() + ":flags=fast_bilinear"
+    let cap_q = q.to_string()
+    spawn(s, fn() -> Unit {
+      let args = [
+        "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "x11grab", "-draw_mouse", "0", "-framerate", "15",
+        "-video_size", cap_size, "-i", cap_display,
+        "-vf", cap_vf,
+        "-c:v", "mjpeg", "-q:v", cap_q, "-threads", "1", "-f", "image2pipe", "pipe:1",
+      ]
+      let cap_env = x11_pool_env_map(w, cap_display, cap_xauth)
+      let opts = linux_desktop_options(cap_env)
+      let child = match proc::child_spawn(w, args, opts) { Ok(c) => c; Err(_) => return }
+      let scanner = LinuxMjpegScanner::new()
+      while !host_runtime::cancelled(tok) {
+        // timer: ffmpeg x11grab stdout read with cancellation bound.
+        match proc::child_read_stdout_timeout(w, child, 32768, 100) {
+          Ok(Data(chunk)) => {
+            if scanner.push(chunk).is_err() { break }
+            while true {
+              match scanner.take_frame() {
+                Some(jpg) => {
+                  let updated = cap_state.with_lock(fn(st) { st.set_frame(gen, true, jpg) })
+                  if updated { let _ = cap_wake.try_send(()) }
+                }
+                None => break
+              }
+            }
+          }
+          Ok(Timeout) => ()
+          _ => break
+        }
+      }
+      linux_x11_kill_child(w, child)
+    })
+    tok
+  }
+
+  let start_native_capture = fn(gen : Int, bin : String, scale_w : Int, scale_h : Int, want_h264 : Bool, bitrate : Int) -> Option[(host_runtime::CancelToken, proc::Child, host_runtime::Mailbox[X11PoolWriteOp])] {
+    let wb_opened : Result[host_runtime::Mailbox[X11PoolWriteOp], String] = host_runtime::Mailbox::new(512)
+    let wb = match wb_opened { Ok(b) => b; Err(_) => return None }
+    let cap_env = x11_pool_sanitize_screen_env(env_map, display, xauth_path)
+    let opts = linux_desktop_options(cap_env)
+    let child = match proc::child_spawn(w, [bin, "view"], opts) {
+      Ok(c) => c
+      Err(_) => {
+        wb.stop()
+        wb.release(w)
+        return None
+      }
+    }
+    let ask_json = x11_pool_screen_start_json(want_h264, scale_w, scale_h, bitrate=bitrate)
+    if !wb.try_send(X11PoolWriteOp::Packet(ask_json)) {
+      wb.stop()
+      wb.release(w)
+      linux_x11_kill_child(w, child)
+      return None
+    }
+    let tok = host_runtime::CancelToken::new()
+    // Dedicated FIFO writer thread for stdin packets and ICCCM clipboard pastes (zero xclip on native path).
+    spawn(s, fn() -> Unit {
+      let wr_opened : Result[host_runtime::Reactor[X11PoolWriteFd], String] = host_runtime::Reactor::open(w, tok)
+      let wr : Option[host_runtime::Reactor[X11PoolWriteFd]] = match wr_opened {
+        Ok(r) => {
+          let _ = r.add(w, wb.fd, X11PoolWriteFd::Box, net::EV_READ)
+          Some(r)
+        }
+        Err(_) => None
+      }
+      let mut paste_seq = 0L
+      let mut drop_pastes_before_us = 0L
+      while !host_runtime::cancelled(tok) {
+        let mut wrote_any = false
+        let mut failed = false
+        while !host_runtime::cancelled(tok) {
+          match wb.receive() {
+            Some(X11PoolWriteOp::Packet(pkt)) => {
+              wrote_any = true
+              let ok = match proc::child_write_stdin_str(w, child, pkt) {
+                Ok(n) => n == pkt.to_bytes().length()
+                Err(_) => false
+              }
+              if !ok {
+                failed = true
+                break
+              }
+            }
+            Some(X11PoolWriteOp::Paste(text, enqueued_us)) => {
+              wrote_any = true
+              // Never overwrite an unconfirmed previous clipboard selection with a queued back-to-back paste.
+              if x11_pool_should_skip_paste(enqueued_us, drop_pastes_before_us) {
+                cap_state.with_lock(fn(st) { st.finish_paste(gen) })
+                continue
+              }
+              paste_seq += 1L
+              let pid = paste_seq
+              let pkt = x11_pool_paste_packet(pid, text)
+              let ok = match proc::child_write_stdin_str(w, child, pkt) {
+                Ok(n) => n == pkt.to_bytes().length()
+                Err(_) => false
+              }
+              if !ok {
+                cap_state.with_lock(fn(st) { st.finish_paste(gen) })
+                failed = true
+                break
+              }
+              match x11_pool_wait_paste(w, cap_state, gen, pid, tok, 4000L) {
+                Some(true) => cap_state.with_lock(fn(st) { st.finish_paste(gen) })
+                Some(false) => {
+                  drop_pastes_before_us = clock_monotonic_us()
+                  cap_state.with_lock(fn(st) { st.finish_paste(gen) })
+                }
+                None => {
+                  cap_state.with_lock(fn(st) { st.finish_paste(gen) })
+                  if !host_runtime::cancelled(tok) { failed = true }
+                  break
+                }
+              }
+            }
+            None => break
+          }
+        }
+        if failed {
+          if !host_runtime::cancelled(tok) {
+            let updated = cap_state.with_lock(fn(st) { st.set_fallback(gen) })
+            if updated { let _ = cap_wake.try_send(()) }
+            host_runtime::cancel(tok)
+          }
+          break
+        }
+        if !wrote_any {
+          match wr {
+            Some(r) => { let _ = r.wait(w, 250) }
+            None => {
+              // timer: fallback writer wait when reactor could not open.
+              let _ = sleep_ms(w, 10)
+            }
+          }
+        }
+      }
+      if let Some(r) = wr { r.close(w) }
+      wb.stop()
+      wb.release(w)
+    })
+    // Reader thread for 5-byte framed messages on `stillfail-screen-linux` stdout.
+    spawn(s, fn() -> Unit {
+      let mut buf = Bytes::new(0)
+      while !host_runtime::cancelled(tok) {
+        // timer: stillfail-screen-linux stdout read with cancellation bound.
+        match proc::child_read_stdout_timeout(w, child, 32768, 100) {
+          Ok(Data(chunk)) => {
+            buf = linux_x11_concat(buf, chunk)
+            while buf.length() >= 5 {
+              let kind = buf[0].to_int() & 255
+              let plen = screen_u32(buf, 1).to_int()
+              if plen < 0 || plen > MAX_X11_FRAME_BYTES {
+                buf = Bytes::new(0)
+                break
+              }
+              if buf.length() < 5 + plen { break }
+              let payload = buf.slice(5, 5 + plen)
+              buf = buf.slice(5 + plen, buf.length())
+              if kind == 1 {
+                if let Ok(doc) = base_codec::json_parse(payload.to_string()) {
+                  if station_common::json_str_field(doc, "error").is_some() {
+                    let updated = cap_state.with_lock(fn(st) { st.set_fallback(gen) })
+                    if updated { let _ = cap_wake.try_send(()) }
+                    host_runtime::cancel(tok)
+                    break
+                  }
+                  let updated = cap_state.with_lock(fn(st) { st.set_ready(gen) })
+                  if updated { let _ = cap_wake.try_send(()) }
+                }
+              } else if kind == 2 {
+                let updated = cap_state.with_lock(fn(st) { x11_pool_ingest_native_config(st, gen, want_h264, payload) })
+                if updated { let _ = cap_wake.try_send(()) }
+              } else if kind == 3 {
+                let updated = cap_state.with_lock(fn(st) { x11_pool_ingest_native_frame(st, gen, want_h264, payload) })
+                if updated { let _ = cap_wake.try_send(()) }
+              } else if kind == 4 {
+                if let Ok(doc) = base_codec::json_parse(payload.to_string()) {
+                  if tab_string(doc, "op") == "paste" {
+                    if let Some(Num(n, _)) = base_codec::json_get(doc, "id") {
+                      if n >= 0.0 {
+                        let ok = station_common::json_bool_field(doc, "ok").unwrap_or(false)
+                        let _ = cap_state.with_lock(fn(st) { st.mark_paste(gen, n.to_int64(), ok) })
+                      }
+                    }
+                  }
+                }
+              } else if kind == 6 {
+                if let Ok(doc) = base_codec::json_parse(payload.to_string()) {
+                  let shape = cursor_css(tab_string(doc, "shape"))
+                  let updated = cap_state.with_lock(fn(st) { st.set_cursor(gen, shape) })
+                  if updated { let _ = cap_wake.try_send(()) }
+                }
+              }
+            }
+          }
+          Ok(Timeout) => ()
+          _ => {
+            if !host_runtime::cancelled(tok) {
+              let updated = cap_state.with_lock(fn(st) { st.set_fallback(gen) })
+              if updated { let _ = cap_wake.try_send(()) }
+              host_runtime::cancel(tok)
+            }
+            break
+          }
+        }
+      }
+      linux_x11_kill_child(w, child)
+    })
+    Some((tok, child, wb))
+  }
+
+  let stop_capture = fn() -> Unit {
+    let _ = cap_state.with_lock(fn(st) { st.bump_gen() })
+    if let Some(wb) = native_write_box {
+      let rel_pkts : Array[String] = []
+      for op in native_input.release() {
+        rel_pkts.push(screen_packet(3, base_codec::json_stringify(op)))
+      }
+      if rel_pkts.length() > 0 {
+        let _ = wb.try_send(X11PoolWriteOp::Packet(x11_pool_join_packets(rel_pkts)))
+      }
+      wb.stop()
+      native_write_box = None
+    }
+    if let Some(t) = cap_stop {
+      host_runtime::cancel(t)
+      cap_stop = None
+    }
+    if let Some(nc) = native_child {
+      // Closing stdin & killing unblocks both reader and writer threads immediately.
+      proc::child_close_stdin(w, nc)
+      native_child = None
+      native_ready = false
+      native_asked = false
+    }
+  }
+
+  let start_capture = fn(scale_w : Int, scale_h : Int, q_idx : Int) -> Unit {
+    stop_capture()
+    let gen = cap_state.with_lock(fn(st) { st.bump_gen() })
+    if use_native {
+      if let Some(bin) = screen_linux_bin {
+        if let Some((tok, child, wb)) = start_native_capture(gen, bin, scale_w, scale_h, h264_gate.viewer_h264, h264_gate.bitrate) {
+          cap_stop = Some(tok)
+          native_child = Some(child)
+          native_write_box = Some(wb)
+          native_ready = false
+          native_asked = false
+          h264_gate.on_capture_started(h264_gate.viewer_h264)
+          return
+        }
+      }
+      use_native = false
+    }
+    h264_gate.on_fallback_jpeg(w=scale_w, h=scale_h)
+    if let Some((cfg_seq, cfg_json)) = h264_gate.prepare_config(None, 1.0) {
+      if send_frame(viewer, 1, cfg_json) {
+        h264_gate.mark_config_sent(seq=cfg_seq)
+      }
+    }
+    cap_stop = Some(start_ffmpeg_capture(gen, width, height, scale_w, scale_h, q_idx))
+  }
+
+  let fallback_native = fn() -> Unit {
+    if use_native {
+      use_native = false
+      if viewer.is_some() {
+        let (fb_w, fb_h) = x11_pool_fallback_dims(h264_gate)
+        out_w = fb_w
+        out_h = fb_h
+        start_capture(fb_w, fb_h, quality_idx)
+      } else {
+        h264_gate.on_fallback_jpeg(w=h264_gate.requested_bounds_w, h=h264_gate.requested_bounds_h)
+      }
+    }
+  }
+
+  let abort_native_overflow = fn() -> Unit {
+    stop_capture()
+    if let Some(cur) = viewer { cur.end("error") }
+    viewer = None
+    clip_due = 0L
+  }
+
+  while browser.reason() == "" && !host_runtime::cancelled(ask.life.stop) && host_proc_is_live(chromium_child.pid) == 1 {
+    // Bounded command drain + move coalescing: never `continue` past frame delivery below.
+    let cmds = x11_pool_drain_commands(browser.commands, 32)
+    for cmd in cmds {
+      match cmd {
+        PoolBrowserCommand::Join(v) => {
+          if let Some(old) = viewer { old.end("replaced") }
+          stop_capture()
+          let want_h264 = v.h264
+          viewer = Some(v)
+          use_native = screen_linux_bin.is_some()
+          h264_gate.reset_for_viewer(want_h264, w=width, h=height)
+          sent = 0
+          quality_idx = 0
+          out_w = width
+          out_h = height
+          last_cursor = "default"
+          clip_due = 0L
+          let title = x11_pool_window_title(w, env_map)
+          let _ = send_frame(viewer, 6, x11_pool_tabs_json(title))
+          let _ = send_frame(viewer, 3, x11_pool_state_json(title))
+          if !want_h264 {
+            let _ = send_frame(viewer, 1, pool_browser_config_json(out_w, out_h, 1.0))
+          }
+          let _ = send_frame(viewer, 4, base_codec::json_stringify(base_codec::json_obj([input_word("shape", "default")])))
+          start_capture(out_w, out_h, quality_idx)
+        }
+        PoolBrowserCommand::Leave(id) => {
+          if let Some(cur) = viewer {
+            if cur.id == id {
+              let had_native = native_child.is_some()
+              stop_capture()
+              if !had_native { input_state.release_all(w, "xdotool", env_map) }
+              clip_due = 0L
+              viewer = None
+            }
+          }
+        }
+        PoolBrowserCommand::Input(id, kind, raw) => {
+          let is_cur = match viewer { Some(cur) => cur.id == id; None => false }
+          if is_cur {
+            match pool_browser_action(kind, raw) {
+              Some(PoolBrowserAction::Ack) => { if sent > 0 { sent -= 1 } }
+              Some(PoolBrowserAction::Paste(text)) => {
+                if text != "" {
+                  let enqueued_us = clock_monotonic_us()
+                  clip_due = 0L
+                  clip_gesture = enqueued_us
+                  last_clip = text
+                  if native_child.is_some() {
+                    match write_native_op(X11PoolWriteOp::Paste(text, enqueued_us), false) {
+                      X11PoolWriteRes::Sent => ()
+                      X11PoolWriteRes::Fallback => {
+                        fallback_native()
+                        fb_paste_seq += 1L
+                        let cur_gen = cap_state.with_lock(fn(st) { st.gen })
+                        let _ = x11_pool_run_xclip_paste(w, ask.life.stop, env_map, run_dir, cur_gen, fb_paste_seq, text)
+                      }
+                      X11PoolWriteRes::Full => abort_native_overflow()
+                    }
+                  } else {
+                    fb_paste_seq += 1L
+                    let cur_gen = cap_state.with_lock(fn(st) { st.gen })
+                    let _ = x11_pool_run_xclip_paste(w, ask.life.stop, env_map, run_dir, cur_gen, fb_paste_seq, text)
+                  }
+                }
+              }
+              Some(PoolBrowserAction::Nav(dir)) => {
+                if native_child.is_some() {
+                  let wire = x11_pool_join_packets(x11_pool_native_nav_packets(native_input, dir))
+                  if wire != "" {
+                    match write_native(wire, false) {
+                      X11PoolWriteRes::Sent => ()
+                      X11PoolWriteRes::Fallback => {
+                        fallback_native()
+                        let combo = if dir == "back" { "alt+Left" } else if dir == "forward" { "alt+Right" } else { "ctrl+r" }
+                        let _ = linux_x11_run_xdotool(w, ask.life.stop, "xdotool", env_map, ["key", "--clearmodifiers", combo])
+                      }
+                      X11PoolWriteRes::Full => abort_native_overflow()
+                    }
+                  }
+                } else {
+                  let combo = if dir == "back" { "alt+Left" } else if dir == "forward" { "alt+Right" } else { "ctrl+r" }
+                  let _ = linux_x11_run_xdotool(w, ask.life.stop, "xdotool", env_map, ["key", "--clearmodifiers", combo])
+                }
+              }
+              Some(PoolBrowserAction::Resize(fit)) => {
+                // Keep Xvfb framebuffer and Chromium window fixed at 1280x900 so normalized coordinates never drift;
+                // scale output frames via `stillfail-screen-linux` `IN_BOUNDS` or ffmpeg `-vf scale=out_w:out_h`.
+                if let Some((nw, nh, h264_pkt)) = h264_gate.maybe_resize(fit.width, fit.height) {
+                  out_w = nw
+                  out_h = nh
+                  if let Some(pkt) = h264_pkt {
+                    if native_child.is_some() {
+                      match write_native(pkt, false) {
+                        X11PoolWriteRes::Sent => ()
+                        X11PoolWriteRes::Fallback => fallback_native()
+                        X11PoolWriteRes::Full => abort_native_overflow()
+                      }
+                    }
+                  } else {
+                    if let Some((cfg_seq, cfg_json)) = h264_gate.prepare_config(None, 1.0) {
+                      if send_frame(viewer, 1, cfg_json) {
+                        h264_gate.mark_config_sent(seq=cfg_seq)
+                      }
+                    }
+                    if native_child.is_some() {
+                      let bounds_json = base_codec::json_stringify(base_codec::json_obj([input_int("maxWidth", out_w), input_int("maxHeight", out_h)]))
+                      match write_native(screen_packet(8, bounds_json), false) {
+                        X11PoolWriteRes::Sent => ()
+                        X11PoolWriteRes::Fallback => fallback_native()
+                        X11PoolWriteRes::Full => abort_native_overflow()
+                      }
+                    } else {
+                      start_capture(out_w, out_h, quality_idx)
+                    }
+                  }
+                }
+              }
+              Some(PoolBrowserAction::Open(raw_url)) => {
+                if let Some(u) = pool_resolve_tab_url(raw_url) {
+                  let (op_prog, op_argv) = x11_pool_open_tab_args(helper, uid, gid, chromium, ephemeral_profile, u, display, xauth_path, home=host_home, lang=host_lang, egress_timezone=egress_tz, egress_lang=egress_lg, available_locales=avail_locales)
+                  let cmd_all = [op_prog]
+                  for a in op_argv { cmd_all.push(a) }
+                  let _ = linux_run_group_command(w, ask.life.stop, cmd_all, env_map, 10000, 4096)
+                }
+              }
+              Some(PoolBrowserAction::Input(ev)) => {
+                let t = tab_string(ev, "t")
+                let k = tab_string(ev, "kind")
+                if (t == "pointer" && (k == "down" || k == "up")) || (t == "key" && k == "down") || (t == "text" && tab_string(ev, "text") != "") {
+                  clip_gesture = clock_monotonic_us()
+                  if let Some(cur) = viewer {
+                    if cur.clipboard && x11_pool_clipboard_poll_allowed(cap_state, native_child.is_some()) {
+                      clip_due = clip_gesture + 400000L
+                    } else {
+                      clip_due = 0L
+                    }
+                  }
+                }
+                if native_child.is_some() {
+                  // Compute pure hover-move BEFORE `native_input.ops(ev)` mutates `native_input.buttons`.
+                  let ev_btns = station_common::json_int_field(ev, "buttons").unwrap_or(0) & 7
+                  let is_hover_move = t == "pointer" && k == "move" && native_input.buttons == 0 && ev_btns == 0
+                  let op_pkts : Array[String] = []
+                  for op in native_input.ops(ev) {
+                    op_pkts.push(screen_packet(3, base_codec::json_stringify(op)))
+                  }
+                  if op_pkts.length() > 0 {
+                    match write_native(x11_pool_join_packets(op_pkts), is_hover_move) {
+                      X11PoolWriteRes::Sent => ()
+                      X11PoolWriteRes::Fallback => {
+                        fallback_native()
+                        let wrapped = base_codec::json_stringify(base_codec::json_obj([input_word("op", "input"), ("event", ev)]))
+                        let _ = linux_x11_handle_input(w, ask.life.stop, "xdotool", env_map, width, height, input_state, wrapped)
+                      }
+                      X11PoolWriteRes::Full => abort_native_overflow()
+                    }
+                  }
+                } else {
+                  let wrapped = base_codec::json_stringify(base_codec::json_obj([input_word("op", "input"), ("event", ev)]))
+                  let _ = linux_x11_handle_input(w, ask.life.stop, "xdotool", env_map, width, height, input_state, wrapped)
+                }
+              }
+              _ => ()
+            }
+          }
+        }
+      }
+    }
+    // Drain pure wake notifications; read control flags first so `fallback_native()` can `bump_gen()`
+    // before any `latest_config` snapshot is read for the viewer.
+    while cap_wake.receive().is_some() {}
+    let mut got_ready = false
+    let mut got_fallback = false
+    let mut got_bad_frame = false
+    let mut got_cursor : Option[String] = None
+    cap_state.with_lock(fn(st) {
+      if st.ready { got_ready = true; st.ready = false }
+      if st.fallback { got_fallback = true; st.fallback = false }
+      if st.bad_frame { got_bad_frame = true; st.bad_frame = false }
+      if st.cursor.is_some() { got_cursor = st.cursor; st.cursor = None }
+    })
+    if got_ready && native_child.is_some() { native_ready = true }
+    if got_bad_frame && native_child.is_some() {
+      native_asked = false
+      if h264_gate.active_h264 {
+        h264_gate.await_idr = true
+        match write_native(x11_pool_keyframe_packet(), false) {
+          X11PoolWriteRes::Sent => ()
+          X11PoolWriteRes::Fallback => fallback_native()
+          X11PoolWriteRes::Full => abort_native_overflow()
+        }
+      }
+    }
+    if let Some(shape) = got_cursor {
+      if shape != last_cursor {
+        last_cursor = shape
+        let _ = send_frame(viewer, 4, base_codec::json_stringify(base_codec::json_obj([input_word("shape", shape)])))
+      }
+    }
+    if got_fallback { fallback_native() }
+
+    if let Some(cur) = viewer {
+      if !cur.clipboard { clip_due = 0L }
+      // Read `latest_config` AFTER `fallback_native()` / `got_bad_frame` so pre-fallback helper
+      // configs can never leak into a newly started fallback JPEG stream.
+      let mut fresh_cfg : Option[X11PoolCapConfig] = None
+      let mut peeked_frame : Option[X11PoolCapFrame] = None
+      cap_state.with_lock(fn(st) {
+        fresh_cfg = st.latest_config
+        if sent < 2 { peeked_frame = st.frame }
+      })
+      if let Some((cfg_seq, cfg_json)) = h264_gate.prepare_config(fresh_cfg, 1.0) {
+        if send_frame(viewer, 1, cfg_json) {
+          h264_gate.mark_config_sent(seq=cfg_seq)
+        }
+      }
+      if sent < 2 {
+        if let Some(peeked) = peeked_frame {
+          if h264_gate.can_consume_frame(peeked) {
+            let mut frame_opt : Option[X11PoolCapFrame] = None
+            cap_state.with_lock(fn(st) {
+              if let Some(f) = st.frame {
+                if h264_gate.can_consume_frame(f) {
+                  frame_opt = Some(f)
+                  st.frame = None
+                }
+              }
+            })
+            if let Some(cap_frame) = frame_opt {
+              // Always clear `native_asked` on frame consumption so a dropped wake notification never deadlocks `IN_NEXT`.
+              if native_child.is_some() { native_asked = false }
+              match h264_gate.decide_frame(cap_frame) {
+                X11PoolFrameAction::Keep => ()
+                X11PoolFrameAction::Drop => ()
+                X11PoolFrameAction::BadAvcc => {
+                  if native_child.is_some() {
+                    match write_native(x11_pool_keyframe_packet(), false) {
+                      X11PoolWriteRes::Sent => ()
+                      X11PoolWriteRes::Fallback => fallback_native()
+                      X11PoolWriteRes::Full => abort_native_overflow()
+                    }
+                  }
+                }
+                X11PoolFrameAction::Oversized => {
+                  if let Some((_, recovery_pkt)) = h264_gate.on_oversized_frame() {
+                    if native_child.is_some() {
+                      match write_native(recovery_pkt, false) {
+                        X11PoolWriteRes::Sent => ()
+                        X11PoolWriteRes::Fallback => fallback_native()
+                        X11PoolWriteRes::Full => abort_native_overflow()
+                      }
+                    }
+                  } else if native_child.is_some() {
+                    let (sw, sh) = x11_pool_clamp_size(h264_gate.requested_bounds_w * 4 / 5, h264_gate.requested_bounds_h * 4 / 5)
+                    out_w = sw
+                    out_h = sh
+                    h264_gate.requested_bounds_w = sw
+                    h264_gate.requested_bounds_h = sh
+                    let bounds_json = base_codec::json_stringify(base_codec::json_obj([input_int("maxWidth", out_w), input_int("maxHeight", out_h)]))
+                    match write_native(screen_packet(8, bounds_json), false) {
+                      X11PoolWriteRes::Sent => ()
+                      X11PoolWriteRes::Fallback => fallback_native()
+                      X11PoolWriteRes::Full => abort_native_overflow()
+                    }
+                  } else {
+                    if quality_idx < 4 { quality_idx += 1 }
+                    else {
+                      let (sw, sh) = x11_pool_clamp_size(h264_gate.requested_bounds_w * 4 / 5, h264_gate.requested_bounds_h * 4 / 5)
+                      out_w = sw
+                      out_h = sh
+                      h264_gate.requested_bounds_w = sw
+                      h264_gate.requested_bounds_h = sh
+                    }
+                    start_capture(out_w, out_h, quality_idx)
+                  }
+                }
+                X11PoolFrameAction::Send => {
+                  if let Ok(wire) = x11_pool_bytes_frame(2, cap_frame.data) {
+                    if cur.out.try_send(wire) {
+                      sent += 1
+                    } else if h264_gate.active_h264 && native_child.is_some() {
+                      h264_gate.await_idr = true
+                      let _ = write_native(x11_pool_keyframe_packet(), false)
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      if native_child.is_some() && native_ready && sent < 2 && !native_asked {
+        match write_native(screen_packet(1, ""), false) {
+          X11PoolWriteRes::Sent => native_asked = true
+          X11PoolWriteRes::Fallback => fallback_native()
+          X11PoolWriteRes::Full => abort_native_overflow()
+        }
+      }
+      if cur.clipboard && clip_due > 0L && clock_monotonic_us() >= clip_due {
+        clip_due = 0L
+        if x11_pool_clipboard_poll_allowed(cap_state, native_child.is_some()) {
+          if let Some(clip) = x11_pool_read_clipboard(w, env_map) {
+            if clip != last_clip && pool_clipboard_accept(true, clip_gesture, clock_monotonic_us(), clip) {
+              last_clip = clip
+              let _ = send_frame(Some(cur), 7, clip)
+            }
+          }
+        }
+      }
+    } else {
+      clip_due = 0L
+    }
+    if !browser.commands.waiting() && !cap_wake.waiting() {
+      let mut wait_ms = 250
+      if clip_due > 0L {
+        let rem = ((clip_due - clock_monotonic_us() + 999L) / 1000L).to_int()
+        wait_ms = if rem <= 1 { 1 } else if rem < wait_ms { rem } else { wait_ms }
+      }
+      match reactor {
+        Some(r) => { let _ = r.wait(w, wait_ms) }
+        None => {
+          // timer: fallback liveness wait if reactor could not open.
+          let _ = sleep_ms(w, 50)
+        }
+      }
+    }
+  }
+
+  let had_native_end = native_child.is_some()
+  stop_capture()
+  if !had_native_end { input_state.release_all(w, "xdotool", env_map) }
+  if let Some(r) = reactor { r.close(w) }
+  cap_wake.stop()
+  cap_wake.release(w)
+  browser.end(if host_runtime::cancelled(ask.life.stop) { "cancelled" } else if host_proc_is_live(chromium_child.pid) != 1 { "tab_closed" } else { "error" })
+  if let Some(cur) = viewer { cur.end(browser.reason()) }
+  x11_pool_stop_child(w, Some(chromium_child), 5000L, close_stdin_first=true)
+  x11_pool_stop_child(w, openbox, 1500L)
+  x11_pool_stop_child(w, xvfb, 1500L)
+  proxy.close(w)
+  x11_pool_release_display(display_num)
+  x11_pool_remove_tree(w, run_dir)
+  browser.commands.release(w)
+  ask.life.notify_pool_browser()
+}

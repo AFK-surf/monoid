@@ -1,6 +1,7 @@
 import "codec"
 import "collections"
 import "dmath"
+import "hostapi"
 import "settings"
 import "sf"
 import "sfbase"
@@ -89,9 +90,9 @@ test "stale build prompt on iOS (no update source) opens TestFlight via itms-bet
 }
 
 ///|
-/// The App Store's build (MBUI_STORE=appstore, apple_engine.m) with the same over-7-day prefs: no prompt, no TestFlight.
+/// The App Store's build (STILLFAIL_STORE=appstore, apple_engine.m) with the same over-7-day prefs: no prompt, no TestFlight.
 test "stale build prompt on iOS from the App Store: none shown, TestFlight never opened" {
-  let t = wide_tester([], mode="home-stale-build", w=390.0, h=844.0, platform=1, env=[("MBUI_STORE", "appstore")], before=fn(_) {
+  let t = wide_tester([], mode="home-stale-build", w=390.0, h=844.0, platform=1, env=[("STILLFAIL_STORE", "appstore")], before=fn(_) {
     sfbase::set_update_source(Option::None)
     sfbase::update_version.v = 0
   })
@@ -127,10 +128,10 @@ test "stale station over 7 days shows detail in stationUpdates dialog with zero 
     core.v = Some(sfbase::settings_core(src, sfbase::Workspace::{ id: "ws1", name: "星火工作室", emoji: "", icon: "", email: "lin@example.com" }))
   })
   t.run_for(ui::move_most_ms)
-  let read = fn() { sfpages::station_updates_now(collections::opt_unwrap(core.v), "ws1") }
+  let read = fn() { sfpages::station_updates_said(collections::opt_unwrap(core.v), "ws1") }
   ignore(read())
   t.frame()
-  let label = settings::text(read(), "labelText")
+  let label = read()
   if !(label.ends_with("台 station 需要更新")) { panic("assertion failed at stale_build_wbtest.mbt:134: " + label) }
   let key = t.query(.Button, label=label)
   if !(key is Some(_)) { panic("assertion failed at stale_build_wbtest.mbt:136: " + (label + ": " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|"))) }
@@ -144,100 +145,188 @@ test "stale station over 7 days shows detail in stationUpdates dialog with zero 
 }
 
 ///|
-test "monoid migration hint card appears on Small and Large with zero new audit faults, opens guide dialog, and dismisses via close button" {
+test "in a workspace switched to monoid the card shows on Small and Large, 现在换 opens monoid or where it is had, and its close lets it go for good" {
   for win in [
-    (390.0, 844.0, 2, "home-monoid-hint-stable", [], "下载 monoid", "https://app.monoid.build/releases/latest/android"),
-    (1280.0, 800.0, 0, "home-monoid-hint-stable", [], "下载 monoid", "https://app.monoid.build/releases/latest/mac"),
-    (1280.0, 800.0, 3, "home-monoid-hint-stable", [], "下载 monoid", "https://app.monoid.build/releases/latest/win"),
-    (1280.0, 800.0, 3, "home-monoid-hint-stable", [("MBUI_UPDATE_FEED", "win-arm64")], "下载 monoid", "https://app.monoid.build/releases/latest/win-arm64"),
-    (1280.0, 800.0, 4, "home-monoid-hint-stable", [], "打开 app.monoid.build", "https://app.monoid.build"),
-    (390.0, 844.0, 1, "home-monoid-hint-stable", [], "前往 monoid.build", "https://monoid.build/"),
-    (390.0, 844.0, 2, "home-monoid-hint", [], "下载 monoid.zone", "https://app.monoid.build/releases/latest/android-beta"),
-    (1280.0, 800.0, 0, "home-monoid-hint", [], "下载 monoid.zone", "https://app.monoid.build/releases/latest/mac-beta"),
-    (1280.0, 800.0, 3, "home-monoid-hint", [], "下载 monoid.zone", "https://app.monoid.build/releases/latest/win-beta"),
-    (1280.0, 800.0, 3, "home-monoid-hint", [("MBUI_UPDATE_FEED", "win-arm64")], "下载 monoid.zone", "https://app.monoid.build/releases/latest/win-arm64-beta"),
-    (1280.0, 800.0, 4, "home-monoid-hint", [], "打开 app.monoid.zone", "https://app.monoid.zone"),
-    (390.0, 844.0, 1, "home-monoid-hint", [], "前往 monoid.zone", "https://monoid.zone/"),
+    (390.0, 844.0, 2, "home-monoid-hint-stable", [], ["build.monoid.android://back", "build.monoid.android.beta://back", "https://app.monoid.build/releases/latest/android"]),
+    (1280.0, 800.0, 0, "home-monoid-hint-stable", [], ["monoid://back", "monoid-beta://back", "https://app.monoid.build/releases/latest/mac"]),
+    (1280.0, 800.0, 3, "home-monoid-hint-stable", [], ["monoid://back", "monoid-beta://back", "https://app.monoid.build/releases/latest/win"]),
+    (1280.0, 800.0, 3, "home-monoid-hint-stable", [("STILLFAIL_UPDATE_FEED", "win-arm64")], ["monoid://back", "monoid-beta://back", "https://app.monoid.build/releases/latest/win-arm64"]),
+    (1280.0, 800.0, 4, "home-monoid-hint-stable", [], ["https://app.monoid.build"]),
+    (1280.0, 800.0, 5, "home-monoid-hint-stable", [], ["https://monoid.build/"]),
+    (390.0, 844.0, 1, "home-monoid-hint-stable", [], ["https://monoid.build/"]),
+    (390.0, 844.0, 2, "home-monoid-hint", [], ["build.monoid.android.beta://back", "build.monoid.android://back", "https://app.monoid.build/releases/latest/android-beta"]),
+    (1280.0, 800.0, 0, "home-monoid-hint", [], ["monoid-beta://back", "monoid://back", "https://app.monoid.build/releases/latest/mac-beta"]),
+    (1280.0, 800.0, 3, "home-monoid-hint", [("STILLFAIL_UPDATE_FEED", "win-arm64")], ["monoid-beta://back", "monoid://back", "https://app.monoid.build/releases/latest/win-arm64-beta"]),
+    (1280.0, 800.0, 4, "home-monoid-hint", [], ["https://app.monoid.zone"]),
+    (390.0, 844.0, 1, "home-monoid-hint", [], ["https://monoid.zone/"]),
   ] {
-    let (w, h, platform, mode, env, action_label, expected_url) = win
+    let (w, h, platform, mode, env, ways) = win
     let at = "\{dmath::format_double_shortest(w)} platform \{platform} \{mode}"
-    let base = wide_tester([], mode="home", w=w, h=h, platform=platform, env=env)
-    base.run_for(ui::move_most_ms)
-    let known = base.audit()
-    let added = fn(faults : Array[String]) {
-      collections::arr_filter(faults, fn(f) {
-        !known.contains(f) && !(f.contains("sfapp/bar.pion") && f.contains("drawn over each other"))
+    let known = home_faults(w, h, platform, env)
+    let calls : Array[Made] = []
+    let t = wide_tester(calls, mode=mode, w=w, h=h, platform=platform, env=env)
+    t.run_for(ui::move_most_ms)
+    if !(t.query(.Button, label="换到 monoid") is Some(_) && t.find("聊天都在，登录一次就好。") is Some(_)) { panic("the card shows: " + at) }
+    let faults = new_faults(t, known)
+    if !(faults.is_empty()) { panic("no new fault: " + at + ": " + faults.join(" | ")) }
+    // (the host here takes every link: the app's own first where the platform can say it is not there)
+    t.click(.Button, label="现在换")
+    t.run_for(ui::move_most_ms)
+    if !(t.opened() == [ways[0]]) { panic("opens " + ways[0] + ": " + at + ": " + t.opened().join(",")) }
+    // (no app takes a link: each way in turn, the last a page the browser takes)
+    let tried : Array[String] = []
+    t.run_for(monoid_wait_ms)
+    sfbase::monoid_open(open=fn(url) {
+      tried.push(url)
+      url.starts_with("https://")
+    })
+    if !(tried == ways) { panic("its ways in turn: " + at + ": " + tried.join(",")) }
+    t.click(.Button, label="不再提示")
+    t.run_for(ui::move_most_ms)
+    if !(t.query(.Button, label="换到 monoid") is Option::None) { panic("gone once closed: " + at) }
+    let set = named(calls, "prefs.set")
+    if !(set.length() > 0 && settings::flag(Some(set[set.length() - 1].params), "monoidHintDismissed")) { panic("kept in the prefs: " + at) }
+  }
+  // (let go of before, it stays gone; never on monoid itself; a workspace never switched has none)
+  for case in [("home-monoid-hint", [("monoidHintDismissed", codec::Json::True)], []), ("home-monoid-hint", [], [("STILLFAIL_PRODUCT", "monoid")]), ("home", [], [])] {
+    let (mode, prefs, env) = case
+    for win in [(390.0, 844.0, 2), (1280.0, 800.0, 0)] {
+      let t = wide_tester([], mode=mode, w=win.0, h=win.1, platform=win.2, env=env, before=fn(src) {
+        if prefs.length() > 0 {
+          (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array(prefs)), fn(_) { () })
+        }
       })
+      t.run_for(ui::move_most_ms)
+      if !(t.query(.Button, label="换到 monoid") is Option::None) { panic("no card: " + mode + " " + prefs.length().to_string() + " " + env.length().to_string()) }
     }
-
-    let t = wide_tester([], mode=mode, w=w, h=h, platform=platform, env=env)
-    t.run_for(ui::move_most_ms)
-    if !(t.query(.Button, label="迁移至 monoid") is Some(_)) { panic("assertion failed at stale_build_wbtest.mbt:162: " + at) }
-    if !(t.find("密钥与授权已在 monoid，在新客户端用当前设备批准一次即可。点击查看指引。") is Some(_)) { panic("assertion failed at stale_build_wbtest.mbt:163: " + at) }
-    if !(t.query(.Button, label="暂不提示") is Some(_)) { panic("assertion failed at stale_build_wbtest.mbt:164: " + at) }
-    let faults = added(t.audit())
-    if !(faults.is_empty()) { panic("assertion failed at stale_build_wbtest.mbt:166: " + at + ": " + faults.join(" | ")) }
-
-    // Pressing the card opens the migration guide dialog with all 3 points and platform-adaptive primary button
-    t.click(.Button, label="迁移至 monoid")
-    t.run_for(ui::move_most_ms)
-    if !(sf::presenting()) { panic("assertion failed at stale_build_wbtest.mbt:171: " + at) }
-    if !(t.find("无需迁移数据") is Some(_)) { panic("assertion failed at stale_build_wbtest.mbt:172: " + at) }
-    if !(t.find("批准一次即完成") is Some(_)) { panic("assertion failed at stale_build_wbtest.mbt:173: " + at) }
-    if !(t.find("不要混用两个客户端") is Some(_)) { panic("assertion failed at stale_build_wbtest.mbt:174: " + at) }
-    if !(t.query(.Button, label=action_label) is Some(_)) { panic("assertion failed at stale_build_wbtest.mbt:175: " + at) }
-    t.click(.Button, label=action_label)
-    t.run_for(ui::move_most_ms)
-    if !(t.opened().contains(expected_url)) { panic("assertion failed at stale_build_wbtest.mbt:178: " + at + ": " + t.opened().join(",")) }
-    if sf::presenting() { panic("assertion failed at stale_build_wbtest.mbt:179: " + at) }
-
-    // Dismissing the workspace hint card removes it immediately
-    t.click(.Button, label="暂不提示")
-    t.run_for(ui::move_most_ms)
-    if !(t.query(.Button, label="迁移至 monoid") is Option::None) { panic("assertion failed at stale_build_wbtest.mbt:184: " + at) }
   }
 }
 
 ///|
-test "monoid mixed-brand hint card dismisses for good on still.fail and is suppressed on monoid" {
-  for win in [(390.0, 844.0, 2), (1280.0, 800.0, 0)] {
-    let (w, h, platform) = win
-    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    let base = wide_tester([], mode="home", w=w, h=h, platform=platform)
-    base.run_for(ui::move_most_ms)
-    let known = base.audit()
-    let added = fn(faults : Array[String]) {
-      collections::arr_filter(faults, fn(f) {
-        !known.contains(f) && !(f.contains("sfapp/bar.pion") && f.contains("drawn over each other"))
-      })
+/// What the audit finds on the home without the card (read whole before the next Tester is made).
+fn home_faults(w : Double, h : Double, platform : Int, env : Array[(String, String)]) -> Array[String] {
+  let base = wide_tester([], mode="home", w=w, h=h, platform=platform, env=env)
+  base.run_for(ui::move_most_ms)
+  base.audit()
+}
+
+///|
+/// What `t`'s audit finds past `known`.
+fn new_faults(t : ui::Tester, known : Array[String]) -> Array[String] {
+  collections::arr_filter(t.audit(), fn(f) { !known.contains(f) && !(f.contains("sfapp/bar.pion") && f.contains("drawn over each other")) })
+}
+
+///|
+test "Android says late that no app took the link: the next way to monoid is opened, and another link's failure is only said" {
+  let failed = "{\"url_failed\":true}"
+  let t = wide_tester([], mode="home-monoid-hint-stable", w=390.0, h=844.0, platform=2)
+  t.run_for(ui::move_most_ms)
+  let said = fn() { t.find(sf::t("android-misc.link.cantOpen")) is Some(_) }
+  t.click(.Button, label="现在换")
+  t.run_for(ui::move_most_ms)
+  let ways = ["build.monoid.android://back"]
+  for next in ["build.monoid.android.beta://back", "https://app.monoid.build/releases/latest/android"] {
+    t.post(hostapi::system_channel, failed)
+    t.run_for(ui::move_most_ms)
+    ways.push(next)
+    if !(t.opened() == ways && !said()) { panic("then " + next + ": " + t.opened().join(",")) }
+  }
+  // (no browser either: said, nothing more opened)
+  t.post(hostapi::system_channel, failed)
+  t.run_for(ui::move_most_ms)
+  if !(t.opened() == ways && said()) { panic("the last failed: " + t.opened().join(",")) }
+
+  // (monoid opened and left again: a link that fails after is another's)
+  let back = to_monoid_tester()
+  back.post(hostapi::system_channel, "{\"shown\":{\"away\":5000}}")
+  back.post(hostapi::system_channel, failed)
+  back.run_for(ui::move_most_ms)
+  if !(back.opened() == ["build.monoid.android://back"]) { panic("nothing more opened: " + back.opened().join(",")) }
+}
+
+///|
+/// How long a way to monoid is waited on (sfbase's `monoid_way_ms`).
+let monoid_wait_ms : Double = 5000.0
+
+///|
+/// An Android phone where 「现在换」 was just pressed, monoid's app opened beside it (split screen): the app is never told
+/// it was left, so nothing but time and the next link says the way was good.
+fn to_monoid_tester() -> ui::Tester {
+  let t = wide_tester([], mode="home-monoid-hint-stable", w=390.0, h=844.0, platform=2)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="现在换")
+  t.frame()
+  if !(t.opened() == ["build.monoid.android://back"]) { panic("monoid's app first: " + t.opened().join(",")) }
+  t
+}
+
+///|
+test "a link that fails once monoid's app had its time is another's: said, and no download page opened" {
+  let failed = "{\"url_failed\":true}"
+  let said = fn(t : ui::Tester) { t.find(sf::t("android-misc.link.cantOpen")) is Some(_) }
+  let t = to_monoid_tester()
+  t.run_for(monoid_wait_ms)
+  t.post(hostapi::system_channel, failed)
+  t.run_for(ui::move_most_ms)
+  if !(t.opened() == ["build.monoid.android://back"] && said(t)) { panic("late: " + t.opened().join(",")) }
+
+  // (just inside it, the failure is still the app's; and the next way has its own time, counted from when it is tried)
+  let near = to_monoid_tester()
+  near.run_for(monoid_wait_ms - 200.0)
+  near.post(hostapi::system_channel, failed)
+  near.frame()
+  near.run_for(monoid_wait_ms - 200.0)
+  near.post(hostapi::system_channel, failed)
+  near.run_for(ui::move_most_ms)
+  let all = ["build.monoid.android://back", "build.monoid.android.beta://back", "https://app.monoid.build/releases/latest/android"]
+  if !(near.opened() == all && !said(near)) { panic("in time: " + near.opened().join(",")) }
+}
+
+///|
+test "pressed twice, monoid is opened once; pressed again later, it is opened again" {
+  let first = "build.monoid.android://back"
+  let t = to_monoid_tester()
+  t.click(.Button, label="现在换")
+  t.run_for(ui::move_most_ms)
+  if !(t.opened() == [first]) { panic("twice: " + t.opened().join(",")) }
+  t.run_for(monoid_wait_ms)
+  t.click(.Button, label="现在换")
+  t.frame()
+  if !(t.opened() == [first, first]) { panic("later: " + t.opened().join(",")) }
+}
+
+///|
+test "another link or tab opened after monoid: its failure is only said" {
+  let failed = "{\"url_failed\":true}"
+  let first = "build.monoid.android://back"
+  let link = "https://example.com/doc"
+  for open in [ui::open_url, ui::open_tab] {
+    let t = to_monoid_tester()
+    open(link) |> ignore
+    t.post(hostapi::system_channel, failed)
+    t.run_for(ui::move_most_ms)
+    if !(t.opened() == [first, link] && t.find(sf::t("android-misc.link.cantOpen")) is Some(_)) { panic("another's: " + t.opened().join(",")) }
+  }
+}
+
+///|
+test "the card's words fit the narrowest phone, larger words and every language" {
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+    let say = fn(src : sfbase::Source) { (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("language", codec::Json::String(lang))])), fn(_) { () }) }
+    for scale in [1.0, 1.3] {
+      let at = lang + " x" + dmath::format_double_shortest(scale)
+      let known = {
+        let base = wide_tester([], mode="home", w=320.0, h=568.0, platform=2, before=say)
+        base.set_font_scale(scale)
+        base.run_for(ui::move_most_ms)
+        base.audit()
+      }
+      let t = wide_tester([], mode="home-monoid-hint", w=320.0, h=568.0, platform=2, before=say)
+      t.set_font_scale(scale)
+      t.run_for(ui::move_most_ms)
+      if !(t.find(sf::t("web-main.monoidHint.body")) is Some(_) && t.query(.Button, label=sf::t("web-main.monoidHint.now")) is Some(_)) { panic("the card shows: " + at) }
+      let faults = new_faults(t, known)
+      if !(faults.is_empty()) { panic("no new fault: " + at + ": " + faults.join(" | ")) }
     }
-
-    let calls : Array[Made] = []
-    let t = wide_tester(calls, mode="home-monoid-mixed", w=w, h=h, platform=platform)
-    t.run_for(ui::move_most_ms)
-    if !(t.query(.Button, label="请勿混用两个客户端") is Some(_)) { panic("assertion failed at stale_build_wbtest.mbt:204: " + at) }
-    if !(t.find("检测到你已有 monoid 设备，混用 still.fail 与 monoid 会导致审批发错应用。确认正常后请停用 still.fail。") is Some(_)) { panic("assertion failed at stale_build_wbtest.mbt:205: " + at) }
-    if !(t.query(.Button, label="暂不提示") is Some(_)) { panic("assertion failed at stale_build_wbtest.mbt:206: " + at + ": mixed hint is dismissible") }
-    let faults = added(t.audit())
-    if !(faults.is_empty()) { panic("assertion failed at stale_build_wbtest.mbt:208: " + at + ": " + faults.join(" | ")) }
-
-    // Dismissing it hides it at once and keeps it gone once the prefs say so (the workspace hint's pref untouched)
-    t.click(.Button, label="暂不提示")
-    t.run_for(ui::move_most_ms)
-    if !(t.query(.Button, label="请勿混用两个客户端") is Option::None) { panic("mixed hint gone after dismiss: " + at) }
-    let set = named(calls, "prefs.set")
-    if !(set.length() > 0 && settings::flag(Some(set[set.length() - 1].params), "monoidMixedDismissed")) { panic("monoidMixedDismissed set: " + at) }
-    if collections::arr_iter(set).any(fn(c) { settings::field(Some(c.params), "monoidHintDismissed") is Some(_) }) { panic("monoidHintDismissed untouched: " + at) }
-    let kept = wide_tester([], mode="home-monoid-mixed", w=w, h=h, platform=platform, before=fn(src) {
-      (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("monoidMixedDismissed", codec::Json::True)])), fn(_) { () })
-    })
-    kept.run_for(ui::move_most_ms)
-    if !(kept.query(.Button, label="请勿混用两个客户端") is Option::None) { panic("mixed hint stays gone by prefs: " + at) }
-
-    // Never shown on monoid builds
-    let on_monoid = wide_tester([], mode="home-monoid-mixed", w=w, h=h, platform=platform, env=[("MBUI_PRODUCT", "monoid")])
-    on_monoid.run_for(ui::move_most_ms)
-    if !(on_monoid.query(.Button, label="请勿混用两个客户端") is Option::None) { panic("assertion failed at stale_build_wbtest.mbt:213: " + at + ": suppressed on monoid") }
-    if !(on_monoid.query(.Button, label="迁移至 monoid") is Option::None) { panic("assertion failed at stale_build_wbtest.mbt:214: " + at + ": suppressed on monoid") }
   }
 }

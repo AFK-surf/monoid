@@ -1,0 +1,470 @@
+// A request kept on one trusted device (`cc_lock_pair_pending.pion`) whose device was let in by another since and took
+// another key: approved late, it would put back the key that device let go of. Looked at as it is offered, as it is
+// pressed, and again for each signing.
+
+import "base_codec"
+import "effect"
+import "form"
+import "lock"
+import "mesh"
+import "protocol"
+import "sql"
+import "store"
+
+fn ov_must(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("pair_pending_overtaken_test: " + msg)
+  }
+}
+
+let OV_K2 : Int = 241
+
+/// `chain` with the new device put in by alice's phone, the second trusted device, from a request of its own with `key`.
+fn ov_phone_admits(name : String, chain : Array[form::Json], k : PtKeys, key : Bytes) -> Array[form::Json] {
+  let rt = effect::Runtime::new()
+  let phone = pt_core(rt, name, "u-alice", "alice@example.com", "owner", chain, k.a2_base, Some(k.a2_sign), LwStation::new(rt))
+  let cloud = LwCloud::new(rt)
+  cloud.wire(phone)
+  let id = match phone.pair_pending_keep(ov_ask(phone, k, key)) { Ok(Some(i)) => i; _ => panic("the phone keeps it") }
+  pt_call(phone, 1, "lockPrompt.approvePending", "{\"id\":\"" + id + "\"}")
+  pt_settle(rt)
+  ov_must(cloud.waiting() == 1, "the phone signs it in")
+  let out = chain.copy()
+  for e in lw_posted_entries(cloud.asked[cloud.asked.length() - 1].3) {
+    out.push(e)
+  }
+  out
+}
+
+fn ov_ask(core : ClientCore, k : PtKeys, key : Bytes) -> PairAsking {
+  let place = PairPlace::{ ws: PT_WS, sub: "u-alice", joins: false, moved: false, admit: None }
+  PairAsking::{ ..llw_asking("app", [place]), epoch: core.account_epoch, device: lw_pub_hex(k.n_base), label: "Pixel 9", sign_key: Some(ed25519_key_id(key)) }
+}
+
+/// `chain` with the new device's key there now `key`, said by itself with `with_key`, as a shared key is replaced.
+fn ov_replaces(chain : Array[form::Json], k : PtKeys, with_key : Bytes, key : Bytes) -> Array[form::Json] {
+  let out = chain.copy()
+  out.push(lw_entry(with_key, PT_WS, chain.length(), Some(lw_hash(chain[chain.length() - 1])), 2.0, "device", form::Json::Obj([
+    ("id", lw_s(lw_pub_hex(k.n_base))), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Pixel 9")), ("sign_key", lw_s(ed25519_key_id(key))),
+  ])))
+  out
+}
+
+fn ov_takes(core : ClientCore, chain : Array[form::Json]) -> Unit {
+  match core.apply_lock_chain(chain, lw_hash(chain[0])) {
+    Ok(_) => ()
+    Err(e) => panic("chain: " + e)
+  }
+}
+
+/// The key the new device signs with in the workspace's lock held by `core`.
+fn ov_key(core : ClientCore, k : PtKeys) -> String {
+  match core.held_lock_state(PT_WS) {
+    Some(st) => match st.devices.get(lw_pub_hex(k.n_base)) {
+      Some(d) => d.sign_key.unwrap_or("")
+      None => "not in"
+    }
+    None => "no lock"
+  }
+}
+
+/// The rows as `core` keeps them, each without what its device signed with then: as a core before this one kept it.
+fn ov_as_kept_before(core : ClientCore) -> Unit {
+  let items : Array[base_codec::Json] = []
+  match core.pair_pending_read() {
+    Ok(xs) => {
+      for x in xs {
+        match x {
+          base_codec::Json::Obj(fs) => {
+            let left : Array[(String, base_codec::Json)] = []
+            for f in fs {
+              if f.0 != "signers" {
+                left.push(f)
+              }
+            }
+            items.push(base_codec::json_obj(left))
+          }
+          _ => panic("row")
+        }
+      }
+    }
+    Err(e) => panic(e)
+  }
+  ov_must(core.pair_pending_write(items) is Ok(_), "written")
+}
+
+/// The Mac pressed on request `id`: refused as one that no longer stands, with words to ask again, nothing signed.
+fn ov_refused(core : ClientCore, cloud : LwCloud, rt : effect::Runtime, id : String, why : String) -> Unit {
+  let posts = rg_posts(cloud)
+  let out : Array[Result[base_codec::Json, protocol::CoreError]] = []
+  core.pair_pending_approve_k(id, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { out.push(r) })
+  pt_settle(rt)
+  ov_gone(out, core, why)
+  ov_must(rg_posts(cloud) == posts, why + ": nothing signed")
+}
+
+fn ov_gone(out : Array[Result[base_codec::Json, protocol::CoreError]], core : ClientCore, why : String) -> Unit {
+  ov_must(out.length() == 1, why + ": answered once")
+  match out[0] {
+    Err(e) => ov_must(e.code == "not_found" && e.message == core.pair_gone_err().message, why + ": " + e.code + " " + e.message)
+    Ok(j) => panic(why + ": approved " + base_codec::json_stringify(j))
+  }
+}
+
+/// The new device's code proved on the Mac, the approval there interrupted: the request as it is kept.
+fn ov_interrupted(name : String, chain : Array[form::Json], k : PtKeys) -> (PtWorld, String) {
+  let w = pt_world(name, "u-alice", "alice@example.com", "owner", chain, k)
+  w.trusted.set_lock_signer(Some(fn(_ : Bytes) -> Option[Bytes] { None }))
+  pt_call(w.fresh, 1, "lock.pair", pt_ws_param(PT_WS))
+  pt_settle(w.rt)
+  pt_call(w.fresh, 2, "lock.pairCode", pt_code_param(PT_WS, pt_code(w.trusted)))
+  pt_settle(w.rt)
+  w.trusted.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] { Some(mesh::ed25519_sign(k.a1_sign, b).1) }))
+  let rows = pt_pending_approvals(w.trusted)
+  ov_must(rows.length() == 1, "kept and offered")
+  (w, pair_jstr(rows[0], "id").unwrap_or(""))
+}
+
+/// The lock as the phone left it: the new device let in with K1, which it replaced since, or let in with K2 at once.
+fn ov_since(name : String, chain : Array[form::Json], k : PtKeys, replaced : Bool) -> Array[form::Json] {
+  let k2 = lw_seed(OV_K2)
+  if replaced {
+    ov_replaces(ov_phone_admits(name, chain, k, k.n_sign), k, k.n_sign, k2)
+  } else {
+    ov_phone_admits(name, chain, k, k2)
+  }
+}
+
+test "pair pending overtaken: let in by another trusted device and on K2 since, a request kept with K1 is gone on the first, its lock stays on K2" {
+  let k = pt_keys()
+  let k2 = ed25519_key_id(lw_seed(OV_K2))
+  for replaced in [true, false] {
+    for before in [false, true] {
+      let name = "overtaken-" + replaced.to_string() + before.to_string()
+      let g = [pt_genesis(k, PT_WS, [])]
+      let since = ov_since(name + "-phone", g, k, replaced)
+      let (w, id) = ov_interrupted(name, g, k)
+      if before {
+        ov_as_kept_before(w.trusted)
+      }
+      ov_must(pt_pending_approvals(w.trusted).length() == 1, "offered while the lock says nothing else")
+      ov_takes(w.trusted, since)
+      ov_must(ov_key(w.trusted, k) == k2, "the lock on K2: " + ov_key(w.trusted, k))
+      ov_must(pt_pending_approvals(w.trusted).is_empty(), "no longer offered")
+      ov_refused(w.trusted, w.t_cloud, w.rt, id, "pressed late")
+      ov_must(ov_key(w.trusted, k) == k2, "still on K2")
+      ov_must(store::get_account_doc(w.trusted.db, PAIR_PENDING_DOC) is sql::SqlResult::Ok(None), "the row gone")
+    }
+  }
+}
+
+test "pair pending overtaken: the lock on K2 only after the press: looked at again before it is signed, and once it lost its place" {
+  let k = pt_keys()
+  let k2 = ed25519_key_id(lw_seed(OV_K2))
+  for replaced in [true, false] {
+    let name = "overtaken-late-" + replaced.to_string()
+    let g = [pt_genesis(k, PT_WS, [])]
+    let since = ov_since(name + "-phone", g, k, replaced)
+    // Its turn comes after another write of the lock's: what it was pressed on changed, so that press signs nothing, and
+    // the next one is told to ask again.
+    let (w, id) = ov_interrupted(name, g, k)
+    let turn : Array[() -> Unit] = []
+    w.trusted.in_lock_turn(PT_WS, fn(done : () -> Unit) -> Unit { turn.push(done) })
+    let out : Array[Result[base_codec::Json, protocol::CoreError]] = []
+    w.trusted.pair_pending_approve_k(id, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { out.push(r) })
+    pt_settle(w.rt)
+    ov_must(turn.length() == 1 && out.length() == 0, "waiting for its turn")
+    ov_takes(w.trusted, since)
+    (turn[0])()
+    pt_settle(w.rt)
+    ov_must(out.length() == 1 && out[0] is Err(_), "its turn came: refused")
+    ov_must(rg_posts(w.t_cloud) == 0 && ov_key(w.trusted, k) == k2, "nothing signed over K2")
+    ov_must(pt_pending_approvals(w.trusted).is_empty(), "not offered again")
+    ov_refused(w.trusted, w.t_cloud, w.rt, id, "pressed again")
+    // Signed, and the cloud keeps the phone's instead.
+    let (w, id) = ov_interrupted(name + "-lost", g, k)
+    let out : Array[Result[base_codec::Json, protocol::CoreError]] = []
+    w.trusted.pair_pending_approve_k(id, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { out.push(r) })
+    pt_settle(w.rt)
+    ov_must(w.t_cloud.waiting() == 1 && rg_posts(w.t_cloud) == 1, "signed over the lock it knew")
+    w.t_cloud.reply(409, lw_conflict("lock_does_not_follow", since))
+    pt_settle(w.rt)
+    ov_must(out.length() == 1 && out[0] is Err(_), "refused")
+    ov_must(rg_posts(w.t_cloud) == 1 && ov_key(w.trusted, k) == k2, "never signed again over K2")
+    ov_must(pt_pending_approvals(w.trusted).is_empty(), "not offered again once lost")
+  }
+}
+
+test "pair pending overtaken: a device asking with a new key goes on: from what was kept with the old one there, and on its line" {
+  let k = pt_keys()
+  let k2 = lw_seed(OV_K2)
+  let g = [pt_genesis(k, PT_WS, [])]
+  // In the lock with an older key already as it asked: kept, then approved as it is.
+  let old = ov_phone_admits("upgrade-phone", g, k, k2)
+  let w = pt_world("upgrade-kept", "u-alice", "alice@example.com", "owner", old, k)
+  let id = match w.trusted.pair_pending_keep(ov_ask(w.trusted, k, k.n_sign)) { Ok(Some(i)) => i; _ => panic("kept") }
+  ov_must(pt_pending_approvals(w.trusted).length() == 1, "the key it had as it asked is no newer one")
+  pt_call(w.trusted, 9, "lockPrompt.approvePending", "{\"id\":\"" + id + "\"}")
+  pt_commit(w)
+  ov_must(pt_ok(pt_answer(w.trusted, 9)) && ov_key(w.trusted, k) == ed25519_key_id(k.n_sign), "upgraded")
+  // The same on its line: the older key was there as its code proved.
+  let w = pt_world("upgrade-live", "u-alice", "alice@example.com", "owner", old, k)
+  pt_call(w.fresh, 1, "lock.pair", pt_ws_param(PT_WS))
+  pt_settle(w.rt)
+  pt_call(w.fresh, 2, "lock.pairCode", pt_code_param(PT_WS, pt_code(w.trusted)))
+  pt_commit(w)
+  ov_must(ov_key(w.trusted, k) == ed25519_key_id(k.n_sign), "upgraded on its line: " + ov_key(w.trusted, k))
+}
+
+/// Alice's Mac on her own lock, her phone on it too and the workspace's lock binding her to it.
+fn ov_own_bound(name : String) -> (PtWorld, PlHost, Array[form::Json], Array[form::Json]) {
+  let k = pt_keys()
+  let seed = lw_seed(821)
+  let own = pp_genesis(seed, k.a1_base, k.a1_sign)
+  let log = [own, lw_entry(seed, "person:u-alice", 1, Some(lw_hash(own)), 0.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(lw_seed(824)))), ("id", lw_s(lw_pub_hex(k.a2_base))), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(ed25519_key_id(k.a2_sign))),
+  ]))]
+  let (w, th, _) = pp_world(name, log, seed, lw_seed(822))
+  let genesis = pt_genesis(k, PT_WS, [])
+  let bound = [genesis, lw_entry(k.a1_sign, PT_WS, 1, Some(lw_hash(genesis)), 1.0, "person", form::Json::Obj([("sub", lw_s("u-alice")), ("person", lw_s(lw_hash(own)))]))]
+  ov_takes(w.trusted, bound)
+  pt_settle(w.rt)
+  while w.t_cloud.waiting() > 0 {
+    let path = w.t_cloud.asked[w.t_cloud.next].2
+    w.t_cloud.reply(200, lw_chain_json(if path == PERSONAL_LOCK_PATH { log } else { bound }))
+    pt_settle(w.rt)
+  }
+  ov_must(w.trusted.personal_signs_bound(PT_WS).is_some(), "bound, and the Mac signs there")
+  ov_must(rg_posts(w.t_cloud) == 0, "every device of hers stays")
+  (w, th, log, bound)
+}
+
+/// `ov_own_bound`, and a new device's request kept there to be put on hers (`there`: into the workspace as well).
+fn ov_own_world(name : String, there : Bool = false) -> (PtWorld, PlHost, Array[form::Json], Array[form::Json], String) {
+  let k = pt_keys()
+  let (w, th, log, bound) = ov_own_bound(name)
+  let asked = ov_ask(w.trusted, k, k.n_sign)
+  let a = PairAsking::{ ..asked, places: if there { asked.places } else { [] }, personal: Some(PairAskPersonal::{ subs: ["u-alice"], key: ed25519_key_id(lw_seed(822)), later: false }) }
+  let id = match w.trusted.pair_pending_keep(a) { Ok(Some(i)) => i; _ => panic("kept") }
+  ov_must(pt_pending_approvals(w.trusted).length() == 1, "offered")
+  (w, th, log, bound, id)
+}
+
+test "pair pending overtaken: the person's own lock: a request kept with K1 is gone once a lock it would be written into has the device on K2" {
+  let k = pt_keys()
+  let k2 = lw_seed(OV_K2)
+  // Let in by the phone to the workspace alone, her own lock without it: approved, it would be put on hers with K1 and
+  // the workspace's lock put back to K1 after it.
+  let (w, th, _, bound, id) = ov_own_world("own-bound")
+  let since = ov_phone_admits("own-bound-phone", bound, k, k2)
+  ov_takes(w.trusted, since)
+  ov_must(pt_pending_approvals(w.trusted).is_empty(), "no longer offered")
+  ov_refused(w.trusted, w.t_cloud, w.rt, id, "her own lock")
+  ov_must(th.asked.length() == 0 && ov_key(w.trusted, k) == ed25519_key_id(k2), "nobody asked, the workspace on K2")
+  // On her own lock under another key of its own, signing with K2.
+  let (w, _, own, _, id) = ov_own_world("own-log")
+  let on = own.copy()
+  on.push(lw_entry(lw_seed(821), "person:u-alice", own.length(), Some(lw_hash(own[own.length() - 1])), 1.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(lw_seed(823)))), ("id", lw_s(lw_pub_hex(k.n_base))), ("label", lw_s("Pixel 9")), ("sign_key", lw_s(ed25519_key_id(k2))),
+  ])))
+  ov_must(w.trusted.load_person_lock_json(lw_codec(on), "u-alice"), "her lock read")
+  ov_must(pt_pending_approvals(w.trusted).is_empty(), "no longer offered beside the newer entry")
+  ov_refused(w.trusted, w.t_cloud, w.rt, id, "her own lock's newer entry")
+}
+
+test "pair pending overtaken: the person's own lock: looked at again once she said yes, and for each workspace written after it" {
+  let k = pt_keys()
+  let k2 = lw_seed(OV_K2)
+  // While she is asked: neither her own lock nor, after it, the workspace it asked into is signed.
+  let (w, th, _, bound, id) = ov_own_world("own-asked", there=true)
+  let since = ov_phone_admits("own-asked-phone", bound, k, k2)
+  th.hold_unseal = true
+  let out : Array[Result[base_codec::Json, protocol::CoreError]] = []
+  w.trusted.pair_pending_approve_k(id, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { out.push(r) })
+  pt_settle(w.rt)
+  ov_must(th.unseal_held.length() == 1 && out.length() == 0, "she is asked")
+  ov_takes(w.trusted, since)
+  (th.unseal_held[0])()
+  pt_settle(w.rt)
+  ov_gone(out, w.trusted, "once she said yes")
+  ov_must(rg_posts(w.t_cloud) == 0 && ov_key(w.trusted, k) == ed25519_key_id(k2), "nothing signed")
+  // While her own lock's entry is on its way: that one stands, the workspace's is left as it is.
+  let (w, _, _, _, id) = ov_own_world("own-after")
+  let out : Array[Result[base_codec::Json, protocol::CoreError]] = []
+  w.trusted.pair_pending_approve_k(id, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { out.push(r) })
+  pt_settle(w.rt)
+  ov_must(w.t_cloud.waiting() == 1 && rg_posts(w.t_cloud) == 1 && w.t_cloud.asked[w.t_cloud.asked.length() - 1].2 == PERSONAL_LOCK_PATH, "her own lock first")
+  ov_takes(w.trusted, since)
+  w.t_cloud.reply(200, base_codec::json_obj([]))
+  w.rt.advance(LOCK_ASKED_MS)
+  pt_settle(w.rt)
+  w.rt.advance(LOCK_ASKED_MS)
+  pt_settle(w.rt)
+  ov_must(out.length() == 1, "answered")
+  for i in 0..<w.t_cloud.asked.length() {
+    ov_must(w.t_cloud.asked[i].1 != "POST" || w.t_cloud.asked[i].2 == PERSONAL_LOCK_PATH, "no entry put on the workspace over K2")
+  }
+  ov_must(ov_key(w.trusted, k) == ed25519_key_id(k2), "the workspace on K2")
+}
+
+/// The one request kept, still being approved on its line: its id, and what that approval answers once it is over.
+fn ov_live_answer(core : ClientCore) -> Array[Result[base_codec::Json, protocol::CoreError]] {
+  let rows = match core.pair_pending_read() { Ok(xs) => xs; Err(e) => panic(e) }
+  ov_must(rows.length() == 1, "one kept")
+  let id = pair_jstr(rows[0], "id").unwrap_or("")
+  ov_must(core.pair.approving.contains(id), "being approved on its line")
+  let out : Array[Result[base_codec::Json, protocol::CoreError]] = []
+  core.pair_pending_approve_k(id, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { out.push(r) })
+  out
+}
+
+/// The new device's line gone.
+fn ov_hangs_up(w : PtWorld) -> Unit {
+  match w.ends[w.ends.length() - 1].1.on {
+    Some(f) => f(None)
+    None => panic("no line")
+  }
+}
+
+/// The lock of `ws` after `g`: the new device let in with K1, another of hers with the same key, the new one on K2 since
+/// and that other taken off. Nothing there has K1 any more, so no rule against a key two devices have refuses it.
+fn ov_shared_gone(ws : String, g : form::Json, k : PtKeys) -> Array[form::Json] {
+  let out = [g]
+  let twin = lw_pub_hex(lw_seed(831))
+  let put = fn(by : Bytes, kind : String, body : form::Json) -> Unit {
+    out.push(lw_entry(by, ws, out.length(), Some(lw_hash(out[out.length() - 1])), out.length().to_double(), kind, body))
+  }
+  let device = fn(id : String, label : String, key : Bytes) -> form::Json {
+    form::Json::Obj([("id", lw_s(id)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s(label)), ("sign_key", lw_s(ed25519_key_id(key)))])
+  }
+  put(k.a2_sign, "device", device(lw_pub_hex(k.n_base), "Pixel 9", k.n_sign))
+  put(k.a2_sign, "device", device(twin, "Pixel 9 (copy)", k.n_sign))
+  put(k.n_sign, "device", device(lw_pub_hex(k.n_base), "Pixel 9", lw_seed(OV_K2)))
+  put(k.a2_sign, "device.remove", form::Json::Obj([("id", lw_s(twin))]))
+  out
+}
+
+test "pair pending overtaken: the other device that had K1 taken off since: a request kept with K1 is not signed" {
+  let k = pt_keys()
+  let k2 = ed25519_key_id(lw_seed(OV_K2))
+  let g = pt_genesis(k, PT_WS, [])
+  let (w, id) = ov_interrupted("shared-gone", [g], k)
+  let since = ov_shared_gone(PT_WS, g, k)
+  ov_takes(w.trusted, since)
+  ov_must(w.trusted.lock_kept_entries().length() == since.length() && ov_key(w.trusted, k) == k2, "the lock on K2, K1 nobody's")
+  ov_refused(w.trusted, w.t_cloud, w.rt, id, "pressed late")
+  ov_must(ov_key(w.trusted, k) == k2, "still on K2")
+}
+
+test "pair pending overtaken: approved on its line, an earlier workspace's write on its way: on K2 in the later one meanwhile, the other device that had K1 taken off, it stays on K2" {
+  let k = pt_keys()
+  let g = pt_genesis(k, PT_WS, [])
+  let other = pt_genesis(k, PT_WS2, [])
+  let w = pt_world("live-ws", "u-alice", "alice@example.com", "owner", [g], k)
+  for core in [w.trusted, w.fresh] {
+    core.membership.set_role(PT_WS2, "owner")
+    match core.apply_lock_chain_for_workspace(PT_WS2, [other], lw_hash(other)) { Ok(_) => (); Err(e) => panic(e) }
+  }
+  pt_call(w.fresh, 1, "lock.pair", pt_ws_param(PT_WS))
+  pt_settle(w.rt)
+  pt_call(w.fresh, 2, "lock.pairCode", pt_code_param(PT_WS, pt_code(w.trusted)))
+  pt_settle(w.rt)
+  ov_must(rg_posts(w.t_cloud) == 1 && w.t_cloud.asked[w.t_cloud.asked.length() - 1].2 == workspace_lock_path(PT_WS), "this workspace first")
+  let out = ov_live_answer(w.trusted)
+  ov_hangs_up(w)
+  pt_settle(w.rt)
+  let since = ov_shared_gone(PT_WS2, other, k)
+  match w.trusted.apply_lock_chain_for_workspace(PT_WS2, since, lw_hash(other)) { Ok(_) => (); Err(e) => panic(e) }
+  for _ in 0..<4 {
+    while w.t_cloud.waiting() > 0 {
+      let (_, m, path, _) = w.t_cloud.asked[w.t_cloud.next]
+      if m == "GET" && path.contains(PT_WS2) {
+        w.t_cloud.reply(200, lw_chain_json(since))
+      } else {
+        w.t_cloud.reply(200, base_codec::json_obj([]))
+      }
+      pt_settle(w.rt)
+    }
+    w.rt.advance(LOCK_ASKED_MS)
+    pt_settle(w.rt)
+  }
+  ov_must(out.length() == 1, "answered once")
+  match out[0] {
+    Ok(j) => {
+      let failed = match base_codec::json_get(j, "failed") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+      ov_must(pair_jstrs(base_codec::json_get(j, "workspaces")) == [PT_WS], "the first workspace let it in")
+      ov_must(failed.length() == 1 && pair_jstr(failed[0], "ws") == Some(PT_WS2) && pair_jstr(failed[0], "error") == Some(w.trusted.pair_gone_err().message), "the later one says to ask again")
+    }
+    Err(e) => panic(e.message)
+  }
+  for i in 0..<w.t_cloud.asked.length() {
+    ov_must(w.t_cloud.asked[i].1 != "POST" || w.t_cloud.asked[i].2 != workspace_lock_path(PT_WS2), "nothing signed over K2")
+  }
+  let there = match w.trusted.held_lock_state(PT_WS2) { Some(st) => st.devices.get(lw_pub_hex(k.n_base)); None => None }
+  ov_must(match there { Some(d) => d.sign_key == Some(ed25519_key_id(lw_seed(OV_K2))); None => false }, "still on K2")
+  ov_must(pt_pending_approvals(w.trusted).is_empty(), "nothing left to press")
+}
+
+test "pair pending overtaken: approved on its line, she is asked: let in by the phone and on K2 meanwhile, neither lock is signed; the same code again neither" {
+  let k = pt_keys()
+  let k2 = lw_seed(OV_K2)
+  for again in [false, true] {
+    let name = "live-own-" + again.to_string()
+    let (w, th, log, bound) = ov_own_bound(name)
+    let since = ov_replaces(ov_phone_admits(name + "-phone", bound, k, k.n_sign), k, k.n_sign, k2)
+    pt_call(w.fresh, 1, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
+    pp_cloud_says(w, log)
+    let code = "{\"code\":\"" + pt_code(w.trusted) + "\"}"
+    if again {
+      // The prompt interrupted, the code still good: what was kept stays what it goes by.
+      th.refuse = Some("user_cancelled")
+      pt_call(w.fresh, 2, "adb.personalCode", code)
+      pt_settle(w.rt)
+      ov_must(th.asked.length() == 1 && pt_pairing(w.trusted).length() == 1, "interrupted, its code still shown")
+      th.refuse = None
+      ov_takes(w.trusted, since)
+    }
+    th.hold_unseal = true
+    pt_call(w.fresh, 3, "adb.personalCode", code)
+    pt_settle(w.rt)
+    ov_must(th.unseal_held.length() == 1, "she is asked")
+    let out = ov_live_answer(w.trusted)
+    if !again {
+      ov_hangs_up(w)
+      pt_settle(w.rt)
+      ov_takes(w.trusted, since)
+    }
+    (th.unseal_held[0])()
+    pt_settle(w.rt)
+    ov_gone(out, w.trusted, name)
+    ov_must(rg_posts(w.t_cloud) == 0 && ov_key(w.trusted, k) == ed25519_key_id(k2), name + ": nothing signed, still on K2")
+    ov_must(pt_pending_approvals(w.trusted).is_empty(), name + ": nothing left to press")
+  }
+}
+
+test "pair pending overtaken: made again from its row and kept again, it goes by what was kept first, a row that says none too" {
+  let k = pt_keys()
+  let old = lw_seed(OV_K2 + 1)
+  for before in [false, true] {
+    let name = "kept-again-" + before.to_string()
+    // In the lock with an older key as it asked.
+    let had = ov_phone_admits(name + "-phone", [pt_genesis(k, PT_WS, [])], k, old)
+    let w = pt_world(name, "u-alice", "alice@example.com", "owner", had, k)
+    ov_must(w.trusted.pair_pending_keep(ov_ask(w.trusted, k, k.n_sign)) is Ok(Some(_)), "kept")
+    if before {
+      ov_as_kept_before(w.trusted)
+    }
+    let row = fn() -> base_codec::Json {
+      match w.trusted.pair_pending_read() { Ok(xs) if xs.length() == 1 => xs[0]; _ => panic("one row") }
+    }
+    let first = row()
+    let kept = pair_pending_signers(first).get(PT_WS).unwrap_or([])
+    ov_must(kept == (if before { [] } else { [ed25519_key_id(old)] }), "as it was kept first")
+    ov_takes(w.trusted, ov_replaces(had, k, old, lw_seed(OV_K2)))
+    let id = match w.trusted.pair_pending_keep(w.trusted.pair_pending_asking(first)) { Ok(Some(i)) => i; _ => panic("kept again") }
+    ov_must(pair_jstr(row(), "id") == Some(id) && Some(id) != pair_jstr(first, "id"), "a row of its own")
+    ov_must(pair_pending_signers(row()).get(PT_WS).unwrap_or([]) == kept, "what it goes by unchanged")
+    ov_must(pt_pending_approvals(w.trusted).is_empty(), "not offered")
+    ov_refused(w.trusted, w.t_cloud, w.rt, id, "kept again")
+  }
+}

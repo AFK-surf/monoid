@@ -8,7 +8,7 @@ import { wall } from "../ops/fibers.ts";
 import { openVerifiedFile } from "./verified-file.ts";
 import { oneBytes } from "../mesh/files.ts";
 import { type Pace, SLICE } from "./pace.ts";
-import type { NormalizedS3Target } from "./backup-config.ts";
+import type { S3Connection } from "./backup-config.ts";
 import {
   FRAME_PLAIN_MAX,
   SFB1_FRAME_HEADER_LEN,
@@ -104,7 +104,7 @@ export function extractAllXmlTags(xml: string, tag: string): string[] {
 
 export type S3ClientOptions = {
   signal?: AbortSignal;
-  collectCas?: (target: NormalizedS3Target, ws: string, origin: string, candidates: string[]) => Promise<void>;
+  collectCas?: (target: S3Connection, ws: string, origin: string, candidates: string[]) => Promise<void>;
   now?: () => number;
   multipartThreshold?: number;
   multipartPartSize?: number;
@@ -205,14 +205,14 @@ export function isS3Conflict(error: unknown): boolean {
 }
 
 export class S3Client {
-  readonly target: NormalizedS3Target;
+  readonly target: S3Connection;
   readonly #signal: AbortSignal | undefined;
   readonly #now: () => number;
   readonly #multipartThreshold: number;
   readonly #multipartPartSize: number;
   readonly #pace: Pace | null;
 
-  constructor(target: NormalizedS3Target, opts: S3ClientOptions = {}) {
+  constructor(target: S3Connection, opts: S3ClientOptions = {}) {
     this.target = target;
     this.#signal = opts.signal;
     this.#now = opts.now ?? (() => wall.now());
@@ -568,7 +568,7 @@ export class S3Client {
   }
 
   async putObject(key: string, bytes: Buffer, onTag?: (tag: string | null) => void): Promise<void> {
-    const res = await this.#fetch("PUT", key, {}, bytes, { "content-type": "application/octet-stream" });
+    const res = await this.#fetch("PUT", key, {}, bytes, { "content-type": "application/octet-stream", "accept-encoding": "identity" });
     const { etag } = await this.#uploadResponse(res, "PUT", 0);
     onTag?.(writeTag(etag));
   }
@@ -579,6 +579,8 @@ export class S3Client {
     return write;
   }
 
+  // fetch asks for gzip unless told otherwise and keeps content-encoding after decoding, which #version refuses:
+  // every request read through it asks for identity (R2 compresses its XML answers).
   async #uploadResponse(res: Response, operation: string, limit: number) {
     try {
       if (res.status !== 200) throw new S3HttpError(res.status, "S3 " + operation + " failed (" + res.status + ")");
@@ -620,14 +622,14 @@ export class S3Client {
 
     const flushPart = async (data: Buffer): Promise<void> => {
       const partNumber = parts.length + 1;
-      const res = await this.#fetch("PUT", key, { partNumber: String(partNumber), uploadId: uploadId! }, data);
+      const res = await this.#fetch("PUT", key, { partNumber: String(partNumber), uploadId: uploadId! }, data, { "accept-encoding": "identity" });
       const { etag } = await this.#uploadResponse(res, "UploadPart", 0);
       if (!etag) throw new Error("Missing S3 part ETag");
       parts.push({ partNumber, etag: /[<&>]/.test(etag) ? escapeXml(etag) : etag });
     };
 
     const startMultipart = async (): Promise<void> => {
-      const res = await this.#fetch("POST", key, { uploads: "" }, Buffer.alloc(0), { "content-type": "application/octet-stream" });
+      const res = await this.#fetch("POST", key, { uploads: "" }, Buffer.alloc(0), { "content-type": "application/octet-stream", "accept-encoding": "identity" });
       const xml = (await this.#uploadResponse(res, "CreateMultipartUpload", 65536)).body.toString("utf8");
       const id = extractXmlTag(xml, "UploadId");
       if (id === null || id === "") throw new Error("S3 CreateMultipartUpload returned no UploadId");
@@ -666,7 +668,7 @@ export class S3Client {
         await flushPart(Buffer.concat(buf, bufLen));
       }
       const completeXml = `<CompleteMultipartUpload>${parts.map((p) => `<Part><PartNumber>${p.partNumber}</PartNumber><ETag>${p.etag}</ETag></Part>`).join("")}</CompleteMultipartUpload>`;
-      const res = await this.#fetch("POST", key, { uploadId }, Buffer.from(completeXml, "utf8"), { "content-type": "application/xml" });
+      const res = await this.#fetch("POST", key, { uploadId }, Buffer.from(completeXml, "utf8"), { "content-type": "application/xml", "accept-encoding": "identity" });
       const { body, etag: header } = await this.#uploadResponse(res, "CompleteMultipartUpload", 65536);
       const tag = completedTag(new TextDecoder("utf-8", { fatal: true }).decode(body), key, this.target.bucket);
       if (tag && header !== null && tag !== header) throw new Error("Conflicting S3 CompleteMultipartUpload ETags");
@@ -741,7 +743,7 @@ async function* oneChunk(bytes: Buffer): AsyncIterable<Buffer> {
 
 /// End-to-end encrypted S3/R2 place implementing `Place` + discovery (`origins`) and streaming restore (`read`).
 export class S3Place implements Place {
-  readonly target: NormalizedS3Target;
+  readonly target: S3Connection;
   readonly client: S3Client;
   readonly #key: Buffer;
   /// Cached present `fileTag`s per `${ws}\n${origin}` from the last `held()` listing.
@@ -793,7 +795,7 @@ export class S3Place implements Place {
     return roots;
   }
 
-  constructor(target: NormalizedS3Target, opts: S3ClientOptions = {}, client?: S3Client) {
+  constructor(target: S3Connection, opts: S3ClientOptions = {}, client?: S3Client) {
     this.target = target;
     this.#collect = opts.collectCas;
     this.client = client ?? new S3Client(target, opts);
@@ -941,7 +943,7 @@ export class S3Place implements Place {
       if (head !== null) {
         const manifestRefs = manifestRefsByGen.get(gen);
         const manifestMeta = manifestMetaByGen.get(gen);
-        for (const h of Object.keys(head.files)) {
+        for (const h of Object.keys({ ...head.files, ...head.lightFiles })) {
           const tag = this.fileTag(h);
           referencedTags.add(tag);
           const meta = head.fileMeta?.[h];
@@ -960,7 +962,7 @@ export class S3Place implements Place {
           }
         }
         byGen.set(gen, {
-          files: head.files,
+          files: head.lightFiles ? { ...head.files, ...head.lightFiles } : head.files,
           transcriptFiles: head.transcriptFiles,
           ...(manifestRefs !== undefined ? { manifestRefs } : {}),
           ...(manifestMeta !== undefined ? { manifestMeta } : {}),
@@ -1017,12 +1019,16 @@ export class S3Place implements Place {
     }
     const prev = this.#lastOrphanHead.get(scopeKey);
     const incremental = prev !== undefined && prev.gen === head.gen && prev.transcriptManifest === head.transcriptManifest;
-    for (const h in head.files) {
-      if (!Object.hasOwn(head.files, h)) continue;
-      if (incremental && Object.hasOwn(prev.files, h)) continue;
-      orphans.delete(this.fileTag(h));
-      if (orphans.size === 0) break;
+    // (the very files as before, as the copies' process gives them back unchanged: none new to look at)
+    if (!(incremental && prev.files === head.files)) {
+      for (const h in head.files) {
+        if (!Object.hasOwn(head.files, h)) continue;
+        if (incremental && Object.hasOwn(prev.files, h)) continue;
+        orphans.delete(this.fileTag(h));
+        if (orphans.size === 0) break;
+      }
     }
+    for (const h of Object.keys(head.lightFiles ?? {})) orphans.delete(this.fileTag(h));
     if (orphans.size > 0 && head.transcriptFiles !== undefined) {
       const prevTf = incremental ? prev.transcriptFiles : undefined;
       for (const h in head.transcriptFiles) {
@@ -1081,7 +1087,7 @@ export class S3Place implements Place {
       }
       if (parsed) {
         const fileMeta: Record<string, FileMeta> = {};
-        for (const h of Object.keys(parsed.files)) {
+        for (const h of Object.keys({ ...parsed.files, ...parsed.lightFiles })) {
           const m = this.#meta.get(this.#cas(ws,origin,h));
           if (m) fileMeta[h] = m;
         }
@@ -1103,7 +1109,7 @@ export class S3Place implements Place {
         // Current gen only needs `files` (and verified `manifestRefs`/`manifestMeta`, which already unions any dual-field `transcriptFiles`)
         // protected in `drop()` (never retains 246k inline `transcriptFiles` on inline-only heads).
         byGen.set(gen, {
-          files: parsed.files,
+          files: parsed.lightFiles ? { ...parsed.files, ...parsed.lightFiles } : parsed.files,
           ...(manifestRefs !== undefined ? { manifestRefs } : {}),
           ...(manifestMeta !== undefined ? { manifestMeta } : {}),
         });

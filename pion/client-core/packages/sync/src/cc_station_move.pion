@@ -7,9 +7,12 @@
 // held as the cards are (`LinkCards`, by its topic's key, the latest `FILE_PEEKS_KEPT` of a station) and kept in the
 // account's database as the link's memory keeps it (`memory\n<topic key>`), shown after a restart.
 
+import "account_rules"
 import "base_codec"
 import "present"
 import "protocol"
+import "sql"
+import "store"
 
 /// One read of `GET /move` on its way: its pages so far.
 struct MoveRun {
@@ -58,7 +61,7 @@ fn ClientCore::move_page_k(self : ClientCore, run : MoveRun) -> Unit {
       None => ""
     }
   }
-  let _ = self.station_get_k(run.st, path, "move", fn(got : StationGot) -> Unit {
+  let _ = self.station_get_reply_k(run.st, path, "move", fn(got : StationReply) -> Unit {
     if self.link_cards.seqs.get(run.key) != Some(run.seq) {
       return
     }
@@ -71,8 +74,9 @@ fn ClientCore::move_page_k(self : ClientCore, run : MoveRun) -> Unit {
       }
     }
     let answer = match got {
-      StationGot::Answered(status, said) => if status >= 200 && status < 300 { said } else { return failed(self.station_refusal(status, said)) }
-      StationGot::NotAnswered(text) => return failed(host_failure(self.lang, text))
+      StationReply::Answered(status, said) => if status >= 200 && status < 300 { said } else { return failed(self.station_refusal(status, said)) }
+      StationReply::Refused(ce) => return failed(ce)
+      StationReply::NotAnswered(text) => return failed(host_failure(self.lang, text))
     }
     if run.first.is_none() {
       run.first = Some(answer)
@@ -135,6 +139,49 @@ fn ClientCore::move_held(self : ClientCore, run : MoveRun, gen : Int) -> Unit {
   self.push_subs_where(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == run.key })
 }
 
+/// What moving chat `item` of a `targetsOnly` topic takes, read of its station (`GET /move/size`) and kept as its card.
+fn ClientCore::move_size_read(self : ClientCore, topic : protocol::Topic) -> Unit {
+  let st = topic_text(topic, "station")
+  let item = topic_text(topic, "item")
+  if st == "" || item == "" {
+    return
+  }
+  let key = protocol::topic_key(topic)
+  self.link_cards.next += 1L
+  let seq = self.link_cards.next
+  self.link_cards.seqs.set(key, seq)
+  let _ = self.station_get_reply_k(st, "/move/size?item=" + encode_uri_component(item), "move", fn(got : StationReply) -> Unit {
+    if self.link_cards.seqs.get(key) != Some(seq) {
+      return
+    }
+    match got {
+      StationReply::Answered(status, said) if status >= 200 && status < 300 => {
+        self.link_cards.errors.remove(key)
+        if self.card_now(st, "stationMove\n" + key) is Some(was) && present::cj_eq(was, said) {
+          return
+        }
+        self.keep_card(st, "stationMove\n" + key, said)
+      }
+      // (a station from before says no size: none is shown, and the move goes on as it is)
+      StationReply::Answered(status, said) => self.link_cards.errors.set(key, (self.station_refusal(status, said), self.station_gen(st)))
+      StationReply::Refused(ce) => self.link_cards.errors.set(key, (ce, self.station_gen(st)))
+      StationReply::NotAnswered(text) => self.link_cards.errors.set(key, (host_failure(self.lang, text), self.station_gen(st)))
+    }
+    self.push_subs_where(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == key })
+  })
+}
+
+/// The size as it is shown: measuring till its station said one, none where it says none.
+fn ClientCore::move_size_value(self : ClientCore, topic : protocol::Topic) -> Option[core_bus::TypedMoveSize] {
+  if topic_text(topic, "item") == "" || move_no_size(topic) {
+    return None
+  }
+  let st = topic_text(topic, "station")
+  let key = protocol::topic_key(topic)
+  let failed = match self.link_cards.errors.get(key) { Some((_, g)) => g == self.station_gen(st); None => false }
+  present::move_size_shown(self.card_now(st, "stationMove\n" + key), failed, self.lang)
+}
+
 fn move_targets_only(topic : protocol::Topic) -> Bool {
   match topic.param("targetsOnly") {
     Some(base_codec::Json::Bool(true)) => true
@@ -142,40 +189,231 @@ fn move_targets_only(topic : protocol::Topic) -> Bool {
   }
 }
 
+/// Whether what is asked is where a chat of a station not reached may go on from its backup (`handoff`, `copies.handoff`):
+/// answered while that station is down.
+fn move_hands_off(topic : protocol::Topic) -> Bool {
+  topic.param("handoff") is Some(base_codec::Json::Bool(true))
+}
+
+/// Whether the size of the topic's chat is left out (`noSize`): measuring it walks its files on its station.
+fn move_no_size(topic : protocol::Topic) -> Bool {
+  topic.param("noSize") is Some(base_codec::Json::Bool(true))
+}
+
+/// A `stationMove` shown: read whole, or where `targetsOnly` (its stations need no read) the size of its chat alone.
+fn ClientCore::move_shown_read(self : ClientCore, topic : protocol::Topic) -> Unit {
+  if !move_targets_only(topic) { self.move_read(topic) } else if !move_no_size(topic) { self.move_size_read(topic) }
+}
+
 /// `#movesShown`: each `stationMove` of `st` shown read again (told it changed, or a move asked).
 pub fn ClientCore::moves_again(self : ClientCore, st : String) -> Unit {
   let seen : Array[String] = []
   for t in self.all_active_topics() {
-    if t.name == "stationMove" && topic_text(t, "station") == st && !move_targets_only(t) {
+    if t.name == "stationMove" && topic_text(t, "station") == st {
       let k = protocol::topic_key(t)
       if !seen.contains(k) {
         seen.push(k)
-        self.move_read(t)
+        self.move_shown_read(t)
       }
     }
   }
 }
 
+/// A target uses only move, updates and disk. Keep readings and optimistic writes outside the stored part.
+fn ClientCore::move_overviews(self : ClientCore, ws : String, source : String, stations : Array[present::StationInfo]) -> Map[String, base_codec::Json] {
+  let out : Map[String, base_codec::Json] = Map::new()
+  let missing : Array[String] = []
+  self.sync_overview_cache()
+  for s in stations {
+    let st = s.address
+    if st == source || !s.online || !self.can_read_station_key(st, "chats:" + st) { continue }
+    self.note_overview_read(st)
+    let hit = match self.overview_row_gen(st) {
+      Some(gen) => self.overview_cache.kept_at_gen(self.db.id, st, gen)
+      None => None
+    }
+    match hit {
+      Some(Some(doc)) => out.set(st, doc)
+      Some(None) => ()
+      None => match self.warm_overview_fields(st) {
+        Some((_, fields)) => out.set(st, base_codec::json_obj(fields))
+        None => missing.push(st)
+      }
+    }
+  }
+  if missing.length() > 0 {
+    match store::station_part_chat_for_ws(self.db, ws, missing) {
+      sql::SqlResult::Ok(rows) => {
+        for st in rows.keys() {
+          let doc = store::station_part_parsed(rows.get(st).unwrap_or(""))
+          if present::cj_is_obj(doc) { out.set(st, doc) }
+        }
+      }
+      sql::SqlResult::Err(_) => {
+        for st in missing {
+          match self.overview_raw_cached(st) {
+            Some(doc) => out.set(st, doc)
+            None => ()
+          }
+        }
+      }
+    }
+  }
+  out
+}
+
+/// Whether two spellings may name one model: `model_key`'s, which drops a provider, a region, a version stamp, a date
+/// and a Devin Fusion's effort, less its context and its effort, one within the other. Looser than the station's own
+/// comparison, never stricter.
+fn models_may_match(a : String, b : String) -> Bool {
+  let bare = fn(model : String) -> String {
+    let key = base_codec::model_key(model)
+    let at = key.index_of("[")
+    let m = if at >= 0 { key.slice(0, at) } else { key }
+    for tail in ["-none", "-minimal", "-low", "-medium", "-high", "-xhigh", "-max"] {
+      if m.ends_with(tail) && m.length() > tail.length() { return m.slice(0, m.length() - tail.length()) }
+    }
+    m
+  }
+  let (x, y) = (bare(a), bare(b))
+  x != "" && y != "" && (x.contains(y) || y.contains(x))
+}
+
+/// Whether account `p` may take a chat of `model` on `runtime` handed to its station, its quota aside: false only where
+/// that station would surely refuse it (`handoff_admit_local`). An account of the chat's own runtime takes a model it
+/// does not list, unless it keeps to a list of its own, or is Antigravity's and its last check listed others alone; one
+/// of another runtime must list it. This keeps a station from being chosen, so in doubt it is true:
+/// `profile_runs_rank`, which only recommends, is stricter.
+fn profile_may_take(p : base_codec::Json, runtime : String, model : String) -> Bool {
+  let off = fn(name : String) -> Bool { base_codec::json_get(p, name) is Some(base_codec::Json::Bool(false)) }
+  if off("enabled") || off("serves") { return false }
+  let chk = present::cj_at(p, "check")
+  let state = cj_string(chk, "state").unwrap_or("")
+  if state == "failed" || state == "login" { return false }
+  if runtime == "" || model == "" { return true }
+  let rts = present::ch_strings(present::cj_arr(p, "runtimes"))
+  if rts.length() == 0 {
+    match cj_string(p, "runtime") { Some(rt) if rt != "" => rts.push(rt); _ => return true }
+  }
+  let own = rts.contains(runtime)
+  let checked = present::ch_strings(present::cj_arr(chk, "models"))
+  let loose = own && cj_string(p, "modelPolicy") != Some("allowlist")
+  if loose && (runtime != "agy" || state != "ok" || checked.length() == 0) { return true }
+  let mut native = false
+  for rt in rts { if rt != "acp" { native = true } }
+  if !own && (runtime == "acp" || !native) { return false }
+  if present::ch_strings(present::cj_arr(p, "disabledModels")).contains(model) { return false }
+  let listed = checked
+  if !loose {
+    for m in present::ch_strings(present::cj_arr(p, "models")) { listed.push(m) }
+    match cj_string(p, "model") { Some(m) if m != "" => listed.push(m); _ => () }
+  }
+  if listed.length() == 0 { return true }
+  for m in listed { if models_may_match(m, model) { return true } }
+  false
+}
+
+/// Whether a full move of a chat whose agent is `agent` brings `to_profiles`' station an account to run it on
+/// (`lend_for_chat`): the one it runs on at `from_profiles`' station, lent there where it can be, is not there yet and
+/// has some allowance left. False only where nothing would surely come; what is not read yet may.
+fn full_move_lends(from_profiles : Option[Array[base_codec::Json]], to_profiles : Array[base_codec::Json], agent : base_codec::Json, ws : String, now_ms : Double, to_station~ : String = "") -> Bool {
+  let id = cj_string(agent, "profile").unwrap_or("")
+  guard from_profiles is Some(ps) && id != "" else { return true }
+  for p in ps {
+    if cj_string(p, "id") != Some(id) { continue }
+    let no = fn(name : String) -> Bool { base_codec::json_get(p, name) is Some(base_codec::Json::Bool(false)) }
+    if no("shareable") || no("enabled") || present::cj_true(p, "machine") { return false }
+    if present::ch_strings(present::cj_arr(p, "withheld")).contains(ws) { return false }
+    let state = cj_string(present::cj_at(p, "check"), "state").unwrap_or("")
+    if state == "failed" || state == "login" { return false }
+    let share_obj = present::cj_at(p, "share")
+    let share = cj_string(share_obj, "id").unwrap_or("")
+    // Matches station PR 1: unshared profiles are never auto-shared on a move, and restricted allow lists are never widened.
+    if share == "" || present::cj_true(share_obj, "borrowed") { return false }
+    if to_station != "" {
+      let auto_allow = present::cj_true(share_obj, "allowAuto")
+      match base_codec::json_get(share_obj, "allow") {
+        Some(base_codec::Json::Arr(allowed)) => {
+          if !present::ch_strings(allowed).contains(to_station) { return false }
+        }
+        _ => if auto_allow { return false }
+      }
+    }
+    for q in to_profiles { if cj_string(present::cj_at(q, "share"), "id") == Some(share) { return false } }
+    return !account_rules::quota_exhausted(present::profile_quota(p), cj_string(agent, "model").unwrap_or(""), now_ms)
+  }
+  true
+}
+
+/// Why the chat of `agent` on `st` cannot go to station `to` now, by any move and light ("": it can, or nothing here says
+/// it cannot). Light, that station takes no chat handed to it, or refuses this one for want of an account (its
+/// `handoff_admit_local`); a full move is held back too where it would bring no account the chat could go on with.
+fn ClientCore::move_chat_why(self : ClientCore, st : String, to : String, agent : Option[base_codec::Json]) -> (String, String) {
+  let there = self.choose_overview(to)
+  let old = match there {
+    Some(o) if !store::station_switches_chats(o) => i18n::tr(self.lang, "core-views.move.why.old")
+    _ => ""
+  }
+  // (not read yet: nothing says it would refuse)
+  guard agent is Some(a) && self.choose_readable_profiles(to) is Some(profiles) else { return ("", old) }
+  let (runtime, model) = (cj_string(a, "runtime").unwrap_or(""), cj_string(a, "model").unwrap_or(""))
+  let now_ms = self.choose_now().to_double()
+  let mut taken = false
+  for p in profiles {
+    if !profile_may_take(p, runtime, model) { continue }
+    if !account_rules::quota_exhausted(present::profile_quota(p), model, now_ms) { return ("", old) }
+    taken = true
+  }
+  let none = if taken { i18n::tr(self.lang, "core-views.move.why.quota") } else { i18n::tr(self.lang, "core-views.move.why.account") }
+  // (one whose accounts Monoid Console manages borrows none: host_upkeep share_serve.pion)
+  let managed = there is Some(o) && cj_string(o, "profileMode") == Some("console_only")
+  let to_id = if to.contains("/") { to.slice(to.index_of("/") + 1, to.length()) } else { to }
+  if !managed && full_move_lends(self.choose_readable_profiles(st), profiles, a, present::choose_scope_of(st), now_ms, to_station=to_id) { return ("", if old != "" { old } else { none }) }
+  (none, none)
+}
+
+/// Why station `to` surely could not go on with a chat from its backup ("": it can, or nothing here says it cannot): a
+/// chat of its own opens there on any runtime and model it runs (`handoff_open`), so only where no account of its is of
+/// use, or every one is used up whatever it runs.
+fn ClientCore::handoff_why(self : ClientCore, to : String) -> String {
+  guard self.choose_readable_profiles(to) is Some(profiles) else { return "" }
+  let now_ms = self.choose_now().to_double()
+  let mut taken = false
+  for p in profiles {
+    if !profile_may_take(p, "", "") { continue }
+    // (an account of two windows, one for Gemini and one for the rest, is used up only where both are)
+    let quota = present::profile_quota(p)
+    if !account_rules::quota_exhausted(quota, "gemini", now_ms) || !account_rules::quota_exhausted(quota, "claude", now_ms) { return "" }
+    taken = true
+  }
+  if taken { i18n::tr(self.lang, "core-views.move.why.quota") } else { i18n::tr(self.lang, "core-views.move.why.noAccount") }
+}
+
 /// `#moveShown`: what was read as the page draws it, with the workspace's other stations as it has them now.
-fn ClientCore::move_value(self : ClientCore, topic : protocol::Topic, raw : base_codec::Json) -> base_codec::Json {
+fn ClientCore::move_value(self : ClientCore, topic : protocol::Topic, raw : base_codec::Json) -> core_bus::TypedView {
   let st = topic_text(topic, "station")
   let ws = present::choose_scope_of(st)
   let to = topic_text(topic, "to")
-  let first : Array[base_codec::Json] = []
-  let rest : Array[base_codec::Json] = []
+  let first : Array[core_bus::TypedMoveTarget] = []
+  let rest : Array[core_bus::TypedMoveTarget] = []
   let names : Array[(String, String)] = []
-  for s in self.station_infos(ws).unwrap_or([]) {
+  let stations = self.station_infos(ws, with_last_seen=false).unwrap_or([])
+  let docs = self.move_overviews(ws, st, stations)
+  let hands_off = move_hands_off(topic)
+  let item = if move_targets_only(topic) { topic_text(topic, "item") } else { "" }
+  let agent = if item != "" { self.agent_session(st, item) } else { None }
+  for s in stations {
     if s.address == st {
       continue
     }
-    let overview = match self.choose_overview(s.address) { Some(o) => o; None => base_codec::Json::Null }
-    let why = present::move_why(s.online, overview, self.lang)
-    let row = base_codec::json_obj([
-      ("station", base_codec::json_str(s.id)),
-      ("name", base_codec::json_str(s.name)),
-      ("free", base_codec::json_str(if s.online { present::move_free_text(overview, self.lang) } else { "" })),
-      ("why", base_codec::json_str(why)),
-    ])
+    let overview = match self.overview_with_held(s.address, docs.get(s.address)) {
+      Some(o) => self.puts_overview_shown(s.address, o, whole=false)
+      None => base_codec::Json::Null
+    }
+    let (chat_why, light) = if hands_off { ("", if s.online { self.handoff_why(s.address) } else { "" }) } else if s.online && item != "" { self.move_chat_why(st, s.address, agent) } else { ("", "") }
+    let there_why = present::move_why(s.online, overview, self.lang)
+    let why = if there_why != "" { there_why } else { chat_why }
+    let row = core_bus::TypedMoveTarget::{ station: s.id, name: s.name, free: if s.online { present::move_free_text(overview, self.lang) } else { "" }, why, light }
     names.push((s.id, s.name))
     if why == "" { first.push(row) } else { rest.push(row) }
   }
@@ -186,17 +424,23 @@ fn ClientCore::move_value(self : ClientCore, topic : protocol::Topic, raw : base
   let to_id = if to != "" { to } else { cj_string(present::cj_at(raw, "last"), "station").unwrap_or("") }
   let mut to_name = ""
   if to_id != "" {
-    to_name = self.station_display_name(ws + "/" + to_id)
+    let mut found = false
     for n in names {
       if n.0 == to_id {
+        found = true
         to_name = n.1
         break
       }
     }
+    if !found { to_name = self.station_display_name(ws + "/" + to_id) }
   }
   let role = self.choose_role(ws)
-  let asked = present::MoveAsked::{ to, to_name, module: topic_text(topic, "module"), targets: first, can_move: role == "owner" || role == "admin" }
-  present::as_shaped("MoveView", present::move_shown(raw, asked, self.lang))
+  // (as the move itself is refused by, `light_move_gate`; its overview not read yet says nothing of it)
+  let ov_opt = self.choose_overview(st)
+  let full_only = match ov_opt { Some(ov) => !store::station_has_capability(ov, "lightMove"); None => false }
+  let can_skip_modules = match ov_opt { Some(ov) => store::station_has_capability(ov, "moveSkipModules"); None => false }
+  let asked = present::MoveAsked::{ to, to_name, module: topic_text(topic, "module"), targets: first, can_move: role == "owner" || role == "admin", full_only, can_skip_modules, size: self.move_size_value(topic) }
+  core_bus::TypedView::StationMove(present::move_shown(raw, asked, self.lang))
 }
 
 /// The `stationMove` topic: as the station said it last in this authorization, shown as its page draws it; else a
@@ -205,6 +449,9 @@ fn ClientCore::evaluate_station_move_topic(self : ClientCore, id : Int64, topic 
   let st = topic_text(topic, "station")
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || st.length() == 0 || !self.can_read_station(st) {
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+  }
+  if move_targets_only(topic) && move_hands_off(topic) {
+    return Some(protocol::CoreEvent::View(id, self.move_value(topic, base_codec::json_obj([]))))
   }
   if !self.station_read_open(st) {
     return Some(protocol::CoreEvent::Waiting(id))
@@ -216,11 +463,11 @@ fn ClientCore::evaluate_station_move_topic(self : ClientCore, id : Int64, topic 
         message: i18n::tr(self.lang, "core-views.station.offline", [("name", self.station_name_of(st, self.own_topic_host()))]),
       }))
     }
-    return Some(protocol::CoreEvent::Value(id, self.move_value(topic, base_codec::json_obj([])), None))
+    return Some(protocol::CoreEvent::View(id, self.move_value(topic, base_codec::json_obj([]))))
   }
   let key = protocol::topic_key(topic)
   match self.card_now(st, "stationMove\n" + key) {
-    Some(v) => return Some(protocol::CoreEvent::Value(id, self.move_value(topic, v), None))
+    Some(v) => return Some(protocol::CoreEvent::View(id, self.move_value(topic, v)))
     None => ()
   }
   match self.drive_offline(st) {

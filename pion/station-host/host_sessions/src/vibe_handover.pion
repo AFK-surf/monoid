@@ -1,0 +1,258 @@
+// Mistral Vibe handover helpers aligned with Node `actor_run_lifecycle.pion` (`vibeSteerBatches` at
+// session top level paired 1:1 with `agent.vibePendingReads`, plus exact `agent.vibeInFlight` refs).
+
+import "base_codec"
+import "sql_db"
+
+// Looks up an entry's `ts` on demand by exact `(thread, n)` without scanning undelivered deliveries or storing text.
+fn vibe_entry_ts(db : sql_db::Db, thread : base_codec::Json, n : base_codec::Json) -> base_codec::Json {
+  match db.first("SELECT ts FROM entries WHERE thread=?1 AND n=?2", [thread, n]) {
+    Ok(Some(row)) => {
+      let v = sql_db::row_val(row, "ts")
+      match v { Str(s) if s != "" => base_codec::json_str(s); _ => base_codec::json_null() }
+    }
+    _ => base_codec::json_null()
+  }
+}
+
+fn vibe_batch_marks(db : sql_db::Db, marks : Array[InputMark]) -> base_codec::Json {
+  let entries : Array[base_codec::Json] = []
+  for m in marks {
+    let ts = if m.letter { base_codec::json_null() } else { vibe_entry_ts(db, m.thread, m.n) }
+    entries.push(base_codec::json_obj([
+      ("thread", m.thread),
+      ("n", m.n),
+      ("apart", base_codec::json_bool(m.letter)),
+      ("ts", ts),
+    ]))
+  }
+  base_codec::json_arr(entries)
+}
+
+// Match Node's pending reads in FIFO order. Only an old or incomplete snapshot
+// needs the conservative aggregate guard on the last read.
+fn vibe_steer_batches_json(db : sql_db::Db, run : Running, count : Int) -> base_codec::Json {
+  let batches : Array[base_codec::Json] = []
+  if count > 0 && count == run.queue.written.length() {
+    for b in run.queue.written { batches.push(vibe_batch_marks(db, b.pending.deliveries)) }
+  } else {
+    for _ in 0..<(count - 1) { batches.push(base_codec::json_arr([])) }
+    let marks : Array[InputMark] = []
+    for tid in run.unread_threads.keys() {
+      for m in run.unread_threads[tid] { marks.push(m) }
+    }
+    batches.push(vibe_batch_marks(db, marks))
+  }
+  base_codec::json_arr(batches)
+}
+
+// Enriches Vibe handover session snapshots:
+// - When `agent.vibePendingReads` is non-empty, writes top-level `vibeSteerBatches` (1:1 with Node's format).
+// - When `agent.vibeInFlight` is non-empty, attaches exact `run.pending` references + `directAck` (no text).
+fn with_vibe_handover_refs(db : sql_db::Db, owner : TurnOwner, handed : Map[String, String], out : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let enriched : Array[base_codec::Json] = []
+  for snap in out {
+    let key = field(snap, "key")
+    let run_opt = match (handed.get(key), owner.active.get(key)) {
+      (Some(t), Some(r)) if r.turn == t => Some(r)
+      _ => None
+    }
+    match (snap, run_opt) {
+      (Obj(sfs), Some(run)) => {
+        let agent = prop(snap, "agent")
+        match agent {
+          Obj(afs) if field(agent, "runtime") == "vibe" => {
+            let vif = prop(agent, "vibeInFlight")
+            let has_vif = vif is Obj(_) && field(vif, "id").starts_with("vibe:")
+            let vpr_count = match prop(agent, "vibePendingReads") { Arr(xs) => xs.length(); _ => 0 }
+            if !has_vif && vpr_count == 0 {
+              enriched.push(snap)
+              continue
+            }
+            let new_afs : Array[(String, base_codec::Json)] = []
+            for f in afs {
+              if f.0 == "vibeInFlight" && has_vif {
+                let vfields : Array[(String, base_codec::Json)] = match vif {
+                  Obj(vfs) => {
+                    let cp : Array[(String, base_codec::Json)] = []
+                    for vf in vfs { cp.push(vf) }
+                    cp
+                  }
+                  _ => []
+                }
+                vfields.push(("directAck", base_codec::json_int(run.direct_ack)))
+                match run.pending {
+                  Some(pi) => {
+                    vibe_pending_fields(vfields, pi)
+                  }
+                  None => ()
+                }
+                new_afs.push(("vibeInFlight", base_codec::json_obj(vfields)))
+              } else {
+                new_afs.push(f)
+              }
+            }
+            // Keep the legacy unread marks below. New hosts also need the uncommitted
+            // input for each delivery so that a read after takeover commits it once.
+            if vpr_count > 0 && vpr_count == run.queue.written.length() {
+              let refs : Array[base_codec::Json] = []
+              for b in run.queue.written {
+                let fields : Array[(String, base_codec::Json)] = []
+                vibe_pending_fields(fields, b.pending)
+                refs.push(base_codec::json_obj(fields))
+              }
+              new_afs.push(("vibeWrittenInputs", base_codec::json_arr(refs)))
+            }
+            let new_sfs : Array[(String, base_codec::Json)] = []
+            for sf in sfs {
+              if sf.0 == "agent" {
+                new_sfs.push(("agent", base_codec::json_obj(new_afs)))
+              } else if sf.0 != "vibeSteerBatches" {
+                new_sfs.push(sf)
+              }
+            }
+            if vpr_count > 0 {
+              new_sfs.push(("vibeSteerBatches", vibe_steer_batches_json(db, run, vpr_count)))
+            }
+            enriched.push(base_codec::json_obj(new_sfs))
+          }
+          _ => enriched.push(snap)
+        }
+      }
+      _ => enriched.push(snap)
+    }
+  }
+  enriched
+}
+
+// Restores exact Vibe handover references (`vibePendingReads` + `vibeSteerBatches`, and `vibeInFlight`)
+// from the handed agent JSON (carrying top-level `vibeSteerBatches` forwarded by `handed_agents`).
+// Never queries SQLite deliveries, and never sets `unread` from batches without matching `vibePendingReads`.
+fn restore_vibe_handover_refs(said_json : base_codec::Json, turn : String) -> (Option[PendingInput], Int, Bool, Array[InputMark]) {
+  let has_vpr = match prop(said_json, "vibePendingReads") { Arr(xs) => xs.length() > 0; _ => false }
+  let unread_marks : Array[InputMark] = []
+  if has_vpr {
+    match prop(said_json, "vibeSteerBatches") {
+      Arr(batches) => {
+        for b in batches {
+          match b {
+            Arr(entries) => {
+              for e in entries {
+                let th = prop(e, "thread")
+                let n = prop(e, "n")
+                if !matches_null(th) && !matches_null(n) {
+                  unread_marks.push(InputMark::{ thread: th, n: n, letter: prop(e, "apart") is Bool(true) })
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  let vif = prop(said_json, "vibeInFlight")
+  if !(vif is Obj(_)) || !field(vif, "id").starts_with("vibe:") {
+    return (None, 0, has_vpr, unread_marks)
+  }
+  let direct_ack = match prop(vif, "directAck") { Num(d, _) => d.to_int(); _ => 0 }
+  let has_pending = prop(vif, "deliveries") is Arr(_) || prop(vif, "noticesUpto") is Num(_, _) || prop(vif, "choices") is Arr(_) || prop(vif, "widgets") is Arr(_) || prop(vif, "moved") is Bool(_)
+  if !has_pending {
+    return (None, direct_ack, has_vpr, unread_marks)
+  }
+  let pi = vibe_pending_from_fields(vif, turn)
+  (Some(pi), direct_ack, has_vpr || pi.deliveries.length() > 0, unread_marks)
+}
+
+// Whether a left Vibe runner was started via `vibe-bridge.py` (old non-bridged `vibe-acp` processes must not
+// enable mid-turn steering on adoption).
+fn is_bridged_vibe_runner(runners : String, id : String) -> Bool {
+  match left_agent_argv(runners, id) {
+    Some(args) => {
+      for arg in args {
+        if arg == "vibe-bridge.py" || arg.ends_with("/vibe-bridge.py") || arg.ends_with("\\vibe-bridge.py") {
+          return true
+        }
+      }
+      false
+    }
+    None => false
+  }
+}
+
+fn vibe_pending_fields(vfields : Array[(String, base_codec::Json)], pi : PendingInput) -> Unit {
+  let ds : Array[base_codec::Json] = []
+  for m in pi.deliveries {
+    ds.push(base_codec::json_obj([("thread", m.thread), ("n", m.n), ("letter", base_codec::json_bool(m.letter))]))
+  }
+  let cs : Array[base_codec::Json] = []
+  for c in pi.choices {
+    cs.push(base_codec::json_obj([("thread", sql_db::row_val(c, "thread")), ("n", sql_db::row_val(c, "n"))]))
+  }
+  let ws : Array[base_codec::Json] = []
+  for w in pi.widgets {
+    ws.push(base_codec::json_arr([base_codec::json_str(w.0), base_codec::json_str(w.1)]))
+  }
+  vfields.push(("deliveries", base_codec::json_arr(ds)))
+  vfields.push(("noticesUpto", sql_db::int64_to_json(pi.notices_upto)))
+  vfields.push(("choices", base_codec::json_arr(cs)))
+  vfields.push(("widgets", base_codec::json_arr(ws)))
+  vfields.push(("moved", base_codec::json_bool(pi.moved)))
+  vfields.push(("newest", base_codec::json_str(pi.newest)))
+}
+
+fn vibe_pending_from_fields(vif : base_codec::Json, turn : String) -> PendingInput {
+  let deliveries : Array[InputMark] = []
+  match prop(vif, "deliveries") {
+    Arr(xs) => {
+      for x in xs {
+        deliveries.push(InputMark::{ thread: prop(x, "thread"), n: prop(x, "n"), letter: prop(x, "letter") is Bool(true) })
+      }
+    }
+    _ => ()
+  }
+  let choices : Array[Map[String, base_codec::Json]] = []
+  match prop(vif, "choices") {
+    Arr(xs) => {
+      for x in xs {
+        let m : Map[String, base_codec::Json] = Map::new()
+        m.set("thread", prop(x, "thread"))
+        m.set("n", prop(x, "n"))
+        choices.push(m)
+      }
+    }
+    _ => ()
+  }
+  let widgets : Array[(String, String)] = []
+  match prop(vif, "widgets") {
+    Arr(xs) => {
+      for x in xs {
+        match x { Arr(ps) if ps.length() >= 2 => widgets.push((match ps[0] { Str(s) => s; _ => "" }, match ps[1] { Str(s) => s; _ => "" })); _ => () }
+      }
+    }
+    _ => ()
+  }
+  let notices_upto = match prop(vif, "noticesUpto") { Num(d, repr) => sql_db::parse_int64_strict(repr).unwrap_or(d.to_int64()); _ => 0L }
+  let moved = prop(vif, "moved") is Bool(true)
+  let newest_raw = field(vif, "newest")
+  let newest = if newest_raw != "" { newest_raw } else { turn }
+  let pi = PendingInput::{ deliveries: deliveries, notices_upto: notices_upto, choices: choices, widgets: widgets, moved: moved, newest: newest }
+  pi
+}
+
+// Rebase both sides of the mailbox on the same FIFO. Without matching refs,
+// retain the old aggregate unread guard until the old runner drains it.
+fn restore_vibe_queue(run : Running, agent : base_codec::Json) -> Unit {
+  match (prop(agent, "vibePendingReads"), prop(agent, "vibeWrittenInputs")) {
+    (Arr(ids), Arr(refs)) if refs.length() > 0 && ids.length() == refs.length() => {
+      for ref in refs {
+        run.queue.seq += 1
+        run.queue.written.push(WrittenInput::{ seq: run.queue.seq, pending: vibe_pending_from_fields(ref, run.turn), text: "" })
+      }
+      if run.pending.is_some() { run.queue.seq += 1 }
+      run.refresh_unread()
+    }
+    _ => ()
+  }
+}

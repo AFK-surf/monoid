@@ -26,9 +26,12 @@ let MEMBER_DISCARD_MAX : Int64 = 134217728L
 let ASKED_MS : Int64 = 120000L
 // Fail-open monotonic cap for refused/ending control streams while awaiting QUIC FIN ACK (`istream.stopped`).
 let REFUSED_CLOSE_CAP_MS : Int64 = 2000L
+let MEMBER_BUSY_WARN_INTERVAL_MS : Int64 = 10000L
 
 // Who a member's request is from, as the credential and the lock let them in (credential.ts `Viewer`).
 pub struct Viewer {
+  pub managed_by_org : Bool
+  pub org_mode : String
   pub sub : String
   pub email : String
   pub name : String
@@ -46,8 +49,29 @@ pub struct Viewer {
 // May read but not write (credential.ts `readOnly`).
 pub fn Viewer::read_only(self : Viewer) -> Bool { self.role == "viewer" }
 
-// Manages the station itself (credential.ts `managesStation`).
-pub fn Viewer::manages(self : Viewer) -> Bool { self.role == "owner" || self.role == "admin" }
+// Whether the organization that manages a station leaves its workspaces' owners and admins nothing to manage there.
+pub fn org_alone_manages(managed_by_org : Bool, org_mode : String) -> Bool { managed_by_org && org_mode != "agent" }
+
+// Workspace managers keep their tools when the organization takes control of an agent station.
+pub fn Viewer::manages(self : Viewer) -> Bool {
+  !org_alone_manages(self.managed_by_org, self.org_mode) && (self.role == "owner" || self.role == "admin")
+}
+
+pub fn Viewer::manages_station(self : Viewer) -> Bool {
+  !self.managed_by_org && (self.role == "owner" || self.role == "admin")
+}
+
+fn can_promote_org_agent_in_place(viewer : Viewer, store : station_cloud::CloudStore) -> Bool {
+  !viewer.managed_by_org && store.managed_by_org() && store.org_mode() == "agent" && viewer.home
+}
+
+fn recheck_management(viewer : Viewer, store : station_cloud::CloudStore) -> Option[Viewer] {
+  if viewer.managed_by_org == store.managed_by_org() && viewer.org_mode == store.org_mode() { return Some(viewer) }
+  if can_promote_org_agent_in_place(viewer, store) && store.home() == Some(viewer.workspace) {
+    return Some(Viewer::{ ..viewer, managed_by_org: true, org_mode: store.org_mode() })
+  }
+  None
+}
 
 // A member's request: its path after `/admin/api`, its query included. Answer it once.
 pub struct MemberAsk {
@@ -68,14 +92,85 @@ pub struct MemberAsk {
   // Shared per-request flag set once `MemberNote::Gone` has been emitted for this ask,
   // so an already-enqueued late `Streamed` message never emits a duplicate `Gone`.
   gone : AtomicInt
+  came : MemberCame
 }
 
+// When the whole request was here (wall ms), the way it came (`direct`, `relay`, `hub`, `local`) and, where its headers no
+// longer say it, its sender's `traceparent`.
+struct MemberCame {
+  at : Int64
+  way : String
+  parent : String
+}
+
+fn MemberCame::now(way : String, parent~ : String = "") -> MemberCame { MemberCame::{ at: clock_now_ms_host(), way, parent } }
+
 // Who asked: the device's door the plane told a stream of theirs went with (`MemberNote::Gone`).
-pub fn MemberAsk::new(viewer : Viewer, method : String, path : String, headers : String, body : String, token : Int64, inbox : PlaneInbox) -> MemberAsk {
-  MemberAsk::{ viewer: viewer, method: method, path: path, headers: headers, body: body, token: token, inbox: inbox, completion: None, once: None, cancel: host_runtime::CancelToken::new(), gone: AtomicInt::new(0) }
+pub fn MemberAsk::new(viewer : Viewer, method : String, path : String, headers : String, body : String, token : Int64, inbox : PlaneInbox, came~ : Option[(Int64, String)] = None) -> MemberAsk {
+  MemberAsk::{ viewer: viewer, method: method, path: path, headers: headers, body: body, token: token, inbox: inbox, completion: None, once: None, cancel: host_runtime::CancelToken::new(), gone: AtomicInt::new(0), came: match came { Some((at, way)) => MemberCame::{ at, way, parent: "" }; None => MemberCame::now("local") } }
 }
 
 pub fn MemberAsk::token(self : MemberAsk) -> Int64 { self.token }
+
+// A message posted to a chat (`POST /threads/:id/messages`).
+fn is_message_post(method : String, path : String) -> Bool {
+  if method != "POST" || !path.starts_with("/threads/") { return false }
+  let bare = match path.index_of("?") { i if i >= 0 => path.slice(0, i); _ => path }
+  bare.split("/").length() == 4 && bare.ends_with("/messages")
+}
+
+fn message_trace_of(method : String, path : String, headers : String, came : MemberCame) -> Option[(Int64, String, String)] {
+  if !is_message_post(method, path) { return None }
+  let parent = if came.parent != "" { came.parent } else {
+    match base_codec::json_parse(headers) { Ok(h) => header_of(h, "traceparent"); Err(_) => "" }
+  }
+  match parse_parent(parent) { Some(p) if p.sampled => Some((came.at, came.way, parent)); _ => None }
+}
+
+/// When a posted message was here, the way it came and its sender's `traceparent`; None where the sender's app lets
+/// nothing of it be told, or says no trace.
+pub fn MemberAsk::message_trace(self : MemberAsk) -> Option[(Int64, String, String)] {
+  message_trace_of(self.method, self.path, self.headers, self.came)
+}
+
+/// A posted message the plane refused with no `MemberAsk` handed on: when it was here, the way it came, its sender's
+/// `traceparent` and why (`starting`, `busy`, `stopping`). The part that serves members tells it, as it keeps the traces.
+pub struct RefusedMessage {
+  at : Int64
+  way : String
+  parent : String
+  why : String
+}
+
+// Those kept until told; more are not.
+let REFUSED_MESSAGES_MOST : Int = 32
+
+fn Plane::message_refused(self : Plane, method : String, path : String, headers : String, came : MemberCame, why : String) -> Unit {
+  let (at, way, parent) = match message_trace_of(method, path, headers, came) { Some(t) => t; None => return }
+  let refused = RefusedMessage::{ at, way, parent, why }
+  match self.members.sink {
+    Some((queue, _)) => queue.refused.with_lock(fn(kept) { if kept.length() < REFUSED_MESSAGES_MOST { kept.push(refused) } })
+    None => if self.members.refused.length() < REFUSED_MESSAGES_MOST { self.members.refused.push(refused) }
+  }
+}
+
+/// The messages the plane refused since last asked.
+pub fn MemberQueue::take_refused(self : MemberQueue) -> ImmArray[RefusedMessage] {
+  self.refused.with_lock(fn(kept) {
+    let taken = kept.to_imm()
+    kept.clear()
+    taken
+  })
+}
+
+// Only admitted requests can leave a terminal reply here, one per caller or keyed waiter.
+fn PlaneInbox::send_told(self : PlaneInbox, token : Int64, status : Int, kind : String, body : String) -> Unit {
+  if self.input.try_send(PlaneMessage::Told(token, status, kind, body)) { return }
+  let fallback = PlaneMessage::Told(token, status, kind, body)
+  if self.actor_answers.send(move fallback) {
+    let _ = self.input.try_send(PlaneMessage::ProbeWake)
+  }
+}
 
 pub fn MemberAsk::answer(self : MemberAsk, status : Int, content_type : String, body : String, no_cache : Bool = false) -> Unit {
   self.told(status, content_type, body, no_cache=no_cache)
@@ -92,8 +187,7 @@ pub fn MemberAsk::answer_projected(
 ) -> Unit {
   let (ps, pk, pb) = project_once_reply(Some(project), self.path, self.headers, self.body, status, content_type, body)
   let (fs, fk, fb) = apply_s1a_get_tag(self.viewer, self.method, self.path, self.headers, ps, pk, pb)
-  let message = PlaneMessage::Told(self.token, fs, fk, fb)
-  let _ = self.inbox.input.send(move message)
+  self.inbox.send_told(self.token, fs, fk, fb)
   match self.once {
     Some((slot, book)) => book.answered(slot, status, content_type, body, self.inbox, project=Some(project))
     None => ()
@@ -111,8 +205,7 @@ pub fn MemberAsk::answer_headers(self : MemberAsk, status : Int, headers : Array
 // Told the door, a keyed write settled with the same `kind` (`told_headers`) its waiters and a retry are given.
 fn MemberAsk::told(self : MemberAsk, status : Int, kind : String, body : String, no_cache : Bool = false) -> Unit {
   let (fs, fk, fb) = apply_s1a_get_tag(self.viewer, self.method, self.path, self.headers, status, kind, body)
-  let message = PlaneMessage::Told(self.token, fs, fk, fb)
-  let _ = self.inbox.input.send(move message)
+  self.inbox.send_told(self.token, fs, fk, fb)
   match self.once {
     Some((slot, book)) => book.answered(slot, status, kind, body, self.inbox, no_cache=no_cache)
     None => ()
@@ -138,6 +231,7 @@ pub fn MemberAsk::json(self : MemberAsk) -> base_codec::Json {
 pub enum MemberNote {
   Asked(MemberAsk)
   Gone(Int64)
+  AgentPromoted(Int64)
   Ready(Int64)
   // An event for the members' streams of a workspace the plane keeps (its name, data JSON, workspace, key).
   Told(String, String, String, String)
@@ -152,21 +246,25 @@ pub enum MemberNote {
 pub struct MemberQueue {
   notes : Channel[MemberNote]
   queued : AtomicInt
+  asked_queued : AtomicInt
   // Coalesce duplicate `Told` events by key (e.g. `ways\0<ws>`) while one is already queued untaken,
   // avoiding unbounded queue growth if the sessions actor stalls.
   told_keys : Mutex[Map[String, Bool]]
   // Latest-wins coalescing for `ToldTo` events by key (e.g. `lock\0<ws>`, `person\0<genesis>`).
   told_to_latest : Mutex[Map[String, (String, String, String)]]
+  refused : Mutex[Array[RefusedMessage]]
 }
 
-pub let MEMBER_QUEUED_MOST : Int = 64
+pub let MEMBER_QUEUED_MOST : Int = 256
 
 pub fn MemberQueue::new() -> MemberQueue {
   MemberQueue::{
     notes: Channel::new(0),
     queued: AtomicInt::new(0),
+    asked_queued: AtomicInt::new(0),
     told_keys: Mutex::new(Map::new()),
     told_to_latest: Mutex::new(Map::new()),
+    refused: Mutex::new([]),
   }
 }
 
@@ -176,17 +274,22 @@ pub fn MemberQueue::try_take(self : MemberQueue) -> Option[MemberNote] {
     Ok(Some(n)) => {
       let _ = self.queued.fetch_add(-1)
       match n {
+        Asked(_) => {
+          let _ = self.asked_queued.fetch_add(-1)
+          Some(n)
+        }
         Told(_, _, _, key) => {
-          let keys = self.told_keys.lock()
-          let _ = keys.remove(key)
-          self.told_keys.unlock()
+          self.told_keys.with_lock(fn(keys) {
+            let _ = keys.remove(key)
+          })
           Some(n)
         }
         ToldTo(_, _, _, key) if key != "" => {
-          let latest = self.told_to_latest.lock()
-          let cur = latest.get(key)
-          let _ = latest.remove(key)
-          self.told_to_latest.unlock()
+          let cur = self.told_to_latest.with_lock(fn(latest) {
+            let cur = latest.get(key)
+            let _ = latest.remove(key)
+            cur
+          })
           match cur {
             Some((name, data, to_j)) => Some(MemberNote::ToldTo(name, data, to_j, key))
             None => Some(n)
@@ -204,21 +307,19 @@ pub fn MemberQueue::put(self : MemberQueue, note : MemberNote) -> Bool {
   let mut told_to_key : Option[String] = None
   match note {
     Told(_, _, _, key) => {
-      let keys = self.told_keys.lock()
-      if keys.contains(key) {
-        self.told_keys.unlock()
-        // Coalesced with an already-queued untaken `Told` of the same key: return false so the caller skips a redundant wake.
-        return false
-      }
-      keys.set(key, true)
-      self.told_keys.unlock()
+      let added = self.told_keys.with_lock(fn(keys) {
+        if keys.contains(key) { false } else { keys.set(key, true); true }
+      })
+      // A queued Told with this key already has a wake.
+      if !added { return false }
       told_key = Some(key)
     }
     ToldTo(name, data, to_j, key) if key != "" => {
-      let latest = self.told_to_latest.lock()
-      let already = latest.contains(key)
-      latest.set(key, (name, data, to_j))
-      self.told_to_latest.unlock()
+      let already = self.told_to_latest.with_lock(fn(latest) {
+        let already = latest.contains(key)
+        latest.set(key, (name, data, to_j))
+        already
+      })
       if already {
         // Coalesced keeping latest payload: already queued untaken, skip redundant slot and wake.
         return false
@@ -227,24 +328,27 @@ pub fn MemberQueue::put(self : MemberQueue, note : MemberNote) -> Bool {
     }
     _ => ()
   }
+  let is_asked = match note { Asked(_) => true; _ => false }
   let _ = self.queued.fetch_add(1)
+  if is_asked { let _ = self.asked_queued.fetch_add(1) }
   if self.notes.send(move note) {
     true
   } else {
     let _ = self.queued.fetch_add(-1)
+    if is_asked { let _ = self.asked_queued.fetch_add(-1) }
     match told_key {
       Some(key) => {
-        let keys = self.told_keys.lock()
-        let _ = keys.remove(key)
-        self.told_keys.unlock()
+        self.told_keys.with_lock(fn(keys) {
+          let _ = keys.remove(key)
+        })
       }
       None => ()
     }
     match told_to_key {
       Some(key) => {
-        let latest = self.told_to_latest.lock()
-        let _ = latest.remove(key)
-        self.told_to_latest.unlock()
+        self.told_to_latest.with_lock(fn(latest) {
+          let _ = latest.remove(key)
+        })
       }
       None => ()
     }
@@ -252,9 +356,13 @@ pub fn MemberQueue::put(self : MemberQueue, note : MemberNote) -> Bool {
   }
 }
 
-// Whether a member's request is to be refused busy: as many wait untaken as it holds.
+// Whether a member's request is to be refused busy: as many `Asked` requests wait untaken as it holds.
 fn MemberQueue::full(self : MemberQueue) -> Bool {
-  self.queued.load() >= MEMBER_QUEUED_MOST
+  self.asked_queued.load() >= MEMBER_QUEUED_MOST
+}
+
+pub fn MemberQueue::asked_len(self : MemberQueue) -> Int {
+  self.asked_queued.load()
 }
 
 pub fn MemberQueue::len(self : MemberQueue) -> Int {
@@ -271,6 +379,9 @@ pub fn PlaneInbox::members(self : PlaneInbox, queue : MemberQueue, wake : Int64)
 // is set, so callers and tests synchronize on the real handoff instead of retrying `503`.
 fn Plane::install_members(self : Plane, queue : MemberQueue, wake : Int64) -> Unit {
   let was_none = self.members.sink is None
+  let refused = self.members.refused.copy()
+  self.members.refused.clear()
+  if refused.length() > 0 { queue.refused.with_lock(fn(kept) { for r in refused { kept.push(r) } }) }
   self.members.sink = Some((queue, wake))
   if was_none { self.said.push("mesh member door serving") }
 }
@@ -282,7 +393,7 @@ struct Door {
   state : mesh_door::DoorConn
   mut control : Int64
   mut writing : Bool
-  mut queue : Array[mesh_door::ShellEnvelope]
+  queue : station_common::FifoQueue[mesh_door::ShellEnvelope]
   mut viewer : Option[Viewer]
   mut lock_id : Option[String]
   // The role the credential named, the lock's may only lower it.
@@ -300,17 +411,21 @@ struct MemberAsked {
   key : String
   // Whether the client asked for zstd compression (`accept-encoding: zstd`) and the path permits it.
   zstd : Bool
+  // Whether this request targets `/preview/` (used to strip reserved wire-encoding headers from upstream responses).
+  is_preview : Bool
+  // Whether the client asked for transport-only zstd on `/preview/` (`x-stillfail-wire-encoding: zstd`).
+  wire_zstd : Bool
   cancel : host_runtime::CancelToken
   gone : AtomicInt
 }
 
 // Who a member is to what is told them: their person, workspace and role (a renewal or a check that changes any of
 // them ends what was opened before it).
-fn viewer_key(v : Viewer) -> String { v.sub + "\u{0}" + v.workspace + "\u{0}" + v.role + "\u{0}" + v.email + "\u{0}" + (if v.home { "home" } else { "joined" }) }
+// A home agent keeps the same workspace streams and duplex openers. Recheck the direction of
+// the transition separately, including on credential renewal. Response caches still distinguish modes.
+fn viewer_key(v : Viewer) -> String { v.sub + "\u{0}" + v.workspace + "\u{0}" + v.role + "\u{0}" + (if v.managed_by_org && !(v.home && v.org_mode == "agent") { "org:" + v.org_mode } else { "local" }) + "\u{0}" + v.email + "\u{0}" + (if v.home { "home" } else { "joined" }) }
 
 struct Members {
-  // `STILLFAIL_ALLOW_MOVED_FOR_TESTS=1` (scripts/e2e-local.sh's stations alone): POST /lock takes a new `moved`.
-  mut allow_moved : Bool
   doors : Map[Int64,Door]
   calls : Map[Int64,MemberCall]
   frames : Map[Int64,Frame]
@@ -322,16 +437,22 @@ struct Members {
   asked : Map[Int64,MemberAsked]
   // Internal device-tool admin requests (`session.start`, `session.say`) answered by token.
   tool_asks : Map[Int64,Channel[(Int,String)]]
+  // The app here, with no account (local_member.pion).
+  local : Map[Int64,LocalAsked]
   joins : Map[Int64,Joining]
   // Answers told as they go, by their request's token.
   streams : Map[Int64,MemberStream]
   // Full-duplex member streams (Terminal, Phone), by their token.
   duplex : Map[Int64,MemberDuplex]
+  // The lent phones' connections, asked whether they are there, by their offer's token (phone_silence.pion).
+  phone_beats : Map[Int64,PhoneBeat]
   mut duplex_sink : Option[DuplexQueue[MemberDuplexOpen]]
   // Pending reverse conn.openBi() requests from authorized Phone actors.
   reverse_reqs : Channel[ReverseBiReq]
   reverse_pending : Map[Int64,ReverseBiReq]
   mut sink : Option[(MemberQueue,Int64)]
+  // Messages refused before `sink` was there.
+  refused : Array[RefusedMessage]
   // A person's own lock was kept anew: every door is checked again as the call that kept it is done.
   mut recheck : Bool
   // (each part told as a lock or the cloud's word on members changes)
@@ -354,11 +475,35 @@ struct Members {
   refusal_watching : Map[Int64,Bool]
   refusal_stopped : Map[Int64,Bool]
   door_meta : Map[Int64,(String,Int64)]
+  // When each door's connection came, and what is behind its end where it ends before it is let in (the shell's error,
+  // the refusal's words).
+  door_came : Map[Int64,Int64]
+  door_cause : Map[Int64,String]
   // Doors whose device closed its connection, while why is asked: until when, and what the accept said (member_reply.pion).
   closing_why : Map[Int64,(Int64,String)]
+  mut busy_warn_at : Int64
+  mut busy_suppressed : Int
 }
 
-fn Members::new() -> Members { Members::{allow_moved:false,doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),tool_asks:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,authority:[],quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new(),lock_events:LockEvents::new(),refusal_watching:Map::new(),refusal_stopped:Map::new(),door_meta:Map::new(),closing_why:Map::new()} }
+fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),tool_asks:Map::new(),local:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),phone_beats:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,refused:[],recheck:false,authority:[],quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new(),lock_events:LockEvents::new(),refusal_watching:Map::new(),refusal_stopped:Map::new(),door_meta:Map::new(),door_came:Map::new(),door_cause:Map::new(),closing_why:Map::new(),busy_warn_at:-1L,busy_suppressed:0} }
+
+fn Plane::warn_member_busy(self : Plane, via : String, path : String, queue : MemberQueue, now_ms : Int64 = -1L) -> Unit {
+  let at = if now_ms >= 0L { now_ms } else { clock_monotonic_us() / 1000L }
+  if self.members.busy_warn_at < 0L || at - self.members.busy_warn_at >= MEMBER_BUSY_WARN_INTERVAL_MS {
+    let safe_path = trace_route(path)
+    self.emit_mesh_log("WARN", "member request refused busy", [
+      ("via", base_codec::json_str(via)),
+      ("path", base_codec::json_str(safe_path)),
+      ("askedQueued", base_codec::json_int(queue.asked_len())),
+      ("totalQueued", base_codec::json_int(queue.len())),
+      ("suppressed", base_codec::json_int(self.members.busy_suppressed)),
+    ])
+    self.members.busy_warn_at = at
+    self.members.busy_suppressed = 0
+  } else {
+    self.members.busy_suppressed += 1
+  }
+}
 
 fn Plane::conn_via(self : Plane, conn : Int64) -> String {
   let raw = self.conn_value(conn,"via")
@@ -377,14 +522,24 @@ fn short_device_id(device : String) -> String {
 }
 
 // A member's device connected (serve.ts `serve`).
-fn Plane::member_accepted(self : Plane, handle : Int64, device : String) -> Unit {
-  if self.client.store.removed() || device == "" {
+fn Plane::member_accepted(self : Plane, handle : Int64, device : String, secs : Int64 = 0L) -> Unit {
+  if self.inbox.is_dark_wake() {
+    self.said.push("INFO mesh: member connection refused during macOS dark wake device=" + short_device_id(device))
+    self.release_accepted_conn(handle)
+    let _ = self.issue(mesh_door::direct_conn_close(handle, 0, "station_sleeping"))
+    return
+  }
+  let store = self.client.store
+  let at_secs = (if secs > 0L { secs } else { clock_now_ms_host() / 1000L }).to_double()
+  if store.removed() || device == "" || (store.rig_memberships(at_secs).length() > 0 && store.full_memberships(at_secs).length() == 0) {
     self.release_accepted_conn(handle); let _ = self.issue(mesh_door::direct_conn_close(handle,2,"station_removed"))
     return
   }
-  let door = Door::{conn:handle,device:device,state:mesh_door::DoorConn::new(handle),control:-1L,writing:false,queue:[],viewer:None,lock_id:None,named:"",exp:0L,iat:0L,sid:""}
+  let door = Door::{conn:handle,device:device,state:mesh_door::DoorConn::new(handle),control:-1L,writing:false,queue:station_common::FifoQueue::new(),viewer:None,lock_id:None,named:"",exp:0L,iat:0L,sid:""}
   self.members.doors.set(handle,door)
+  self.members.door_came.set(handle,clock_now_ms_host())
   self.member_issue(handle,Credentials,mesh_door::direct_conn_accept_bi(handle))
+  self.ask_older(handle,device)
 }
 
 fn refused(why : String, reason : String) -> mesh_door::Refusal {
@@ -442,7 +597,7 @@ fn Plane::verify_member(self : Plane, line : base_codec::Json, device : String, 
   // closed, once this hello's answer is out: `member_completed`)
   if kept.anew { self.members.recheck = true }
   match role {
-    Ok(r) => Ok((Viewer::{..viewer,role:r},kept.lock_id,named,exp,iat,sid))
+    Ok(r) => Ok((Viewer::{..viewer,managed_by_org:store.managed_by_org(),org_mode:store.org_mode(),role:r},kept.lock_id,named,exp,iat,sid))
     Err((why,reason)) => Err((Some(viewer),why,reason))
   }
 }
@@ -461,6 +616,8 @@ fn credential_member(line : base_codec::Json, accepted : station_cloud::Accepted
     return Err(("not a member's credential","credential_refused"))
   }
   let ws = station_common::json_str_field(claims,"ws").unwrap_or("")
+  // (this machine's own chats are no workspace's: whatever names it, nobody is let in to them from outside)
+  if ws == LOCAL_WORKSPACE { return Err(("credential is for another workspace","credential_refused")) }
   let mut member : Option[station_cloud::Membership] = None
   for m in memberships { if m.workspace == ws && ws != "" { member = Some(m); break } }
   let membership = match member { Some(m) => m; None => return Err(("credential is for another workspace","credential_refused")) }
@@ -513,7 +670,8 @@ fn credential_member(line : base_codec::Json, accepted : station_cloud::Accepted
   if named != "owner" && named != "admin" && named != "member" && named != "viewer" { return Err(("not a member's credential","credential_refused")) }
   let proof = base_codec::json_get(line,"lock").unwrap_or(base_codec::json_null())
   let base = match station_common::json_str_field(proof,"device") { Some(d) if d.length() == 64 => Some(d); _ => station_common::json_str_field(proof,"base") }
-  Ok((Viewer::{sub:text("sub"),email:text("email"),name:text("name"),role:named,workspace:ws,device:device,home:home,lock_base:base,lock_proof:station_common::json_str_field(proof,"proof")},named,exp,iat,sid))
+  note_credential_issued(ws,text("sub"),text("email"),iat)
+  Ok((Viewer::{ managed_by_org: false, org_mode: "",sub:text("sub"),email:text("email"),name:text("name"),role:named,workspace:ws,device:device,home:home,lock_base:base,lock_proof:station_common::json_str_field(proof,"proof")},named,exp,iat,sid))
 }
 
 fn rank(role : String) -> Int { match role { "owner" => 3; "admin" => 2; "member" => 1; _ => 0 } }
@@ -573,10 +731,13 @@ fn Plane::member_line(self : Plane, door : Door, line : base_codec::Json, first 
       Err(build_lock_refusal(self.client.store,viewer_opt,why,reason,asked,secs))
     }
     Ok((viewer,lock_id,named,exp,iat,sid)) => {
-      door.viewer = Some(viewer)
+      match door.viewer {
+        Some(old) if recheck_management(old, self.client.store) is None => return Err(build_lock_refusal(self.client.store,None,"station management changed","credential_revoked",asked,secs))
+        _ => ()
+      }
+      self.set_member_viewer(door, viewer)
       door.lock_id = lock_id
       self.members.seen.saw(self.client.store.data,secs,viewer,base_codec::json_get(asked,"lock"),verify_fn=self.client.store.verify_fn,sync_persist=false)
-      self.streams_held(door)
       door.named = named
       door.exp = exp
       door.iat = iat
@@ -608,7 +769,11 @@ fn Plane::member_gone(self : Plane, door : Door, secs : Int64) -> mesh_door::Str
   let viewer = match door.viewer { Some(v) => v; None => return mesh_door::StreamGuardVerdict::Close(3,"credential_refused") }
   let store = self.client.store
   let membership = if store.removed() || store.rig_in(viewer.workspace).is_some() { None } else { store.membership(viewer.workspace,secs.to_double()) }
-  let m = match membership { Some(m) => m; None => return mesh_door::StreamGuardVerdict::Close(2,"station_removed") }
+  let m = match membership { Some(m) if !m.is_restricted() => m; _ => return mesh_door::StreamGuardVerdict::Close(2,"station_removed") }
+  let viewer = match recheck_management(viewer, store) {
+    Some(v) => v
+    None => return mesh_door::StreamGuardVerdict::Close(3,"credential_revoked")
+  }
   for r in m.revocations {
     if door.iat <= r.at && ((r.kind == "sub" && r.id == viewer.sub) || (r.kind == "sid" && r.id == door.sid)) { return mesh_door::StreamGuardVerdict::Close(3,"credential_revoked") }
   }
@@ -618,7 +783,7 @@ fn Plane::member_gone(self : Plane, door : Door, secs : Int64) -> mesh_door::Str
   let viewer = Viewer::{..viewer,home:store.home() == Some(viewer.workspace)}
   let kept = person_kept(self.members.quarantined)
   match lock_role_in(self.client.store,viewer,door.named,None,kept,secs) {
-    Ok(role) => { door.viewer = Some(Viewer::{..viewer,role:role}); door.lock_id = kept.lock_id; self.streams_held(door); mesh_door::StreamGuardVerdict::Allow }
+    Ok(role) => { self.set_member_viewer(door, Viewer::{..viewer,role:role}); door.lock_id = kept.lock_id; mesh_door::StreamGuardVerdict::Allow }
     Err(_) => mesh_door::StreamGuardVerdict::Close(3,"lock_unconfirmed")
   }
 }
@@ -640,11 +805,8 @@ fn Plane::member_actions(self : Plane, door : Door, actions : Array[mesh_door::D
 }
 
 fn Plane::member_flush(self : Plane, door : Door) -> Unit {
-  if door.writing || door.queue.length() == 0 { return }
-  let next = door.queue[0]
-  let rest : Array[mesh_door::ShellEnvelope] = []
-  for i in 1..<door.queue.length() { rest.push(door.queue[i]) }
-  door.queue = rest
+  if door.writing { return }
+  let next = match door.queue.pop() { Some(e) => e; None => return }
   door.writing = true
   self.member_issue(door.conn,CredentialWrite,next)
 }
@@ -657,13 +819,17 @@ fn Plane::member_close(self : Plane, door : Door, code : Int, reason : String) -
   let _ = self.members.closing_why.remove(door.conn)
   let meta = self.members.door_meta.get(door.conn)
   let _ = self.members.door_meta.remove(door.conn)
+  let came_ms = self.members.door_came.get(door.conn).unwrap_or(0L)
+  let _ = self.members.door_came.remove(door.conn)
+  let cause = self.members.door_cause.get(door.conn).unwrap_or("")
+  let _ = self.members.door_cause.remove(door.conn)
+  let now_ms = clock_now_ms_host()
+  let lasted_since = fn(since_ms : Int64) -> Int64 { if since_ms > 0L && now_ms >= since_ms { now_ms - since_ms } else { 0L } }
   if door.viewer.is_some() {
     let (trace, since_ms) = match meta { Some(m) => m; None => ("", 0L) }
-    let now_ms = clock_now_ms_host()
-    let lasted_ms = if since_ms > 0L && now_ms >= since_ms { now_ms - since_ms } else { 0L }
-    self.log_member_ended(door.device,trace,reason,lasted_ms,None,None)
+    self.log_member_ended(door.device,trace,reason,lasted_since(since_ms),None,None)
   } else {
-    self.log_connection_ended(reason)
+    self.log_connection_ended(door.device,reason,cause,lasted_since(came_ms))
   }
   for token in self.members.asked.keys() {
     if self.members.asked[token].conn == door.conn {
@@ -695,9 +861,10 @@ fn Plane::member_control_done(self : Plane, door : Door, step : MemberStep, d : 
   match step {
     CredentialRead => {
       let was_pending = door.state.is_pending_close()
+      if d.error != "" && door.viewer.is_none() && !was_pending { self.members.door_cause.set(door.conn,d.error) }
       let actions = match d.bytes {
         Some(b) if d.error == "" => door.state.feed_control(b,clock_now_ms_host(),fn(hello : base_codec::Json) -> mesh_door::AdmitResult {
-          match self.member_line(door,hello,true,secs) { Ok(l) => mesh_door::AdmitResult::Admitted(l,Some(door.exp*1000L)); Err(r) => mesh_door::AdmitResult::Refused(r) }
+          match self.member_line(door,hello,true,secs) { Ok(l) => mesh_door::AdmitResult::Admitted(l,Some(door.exp*1000L)); Err(r) => { self.members.door_cause.set(door.conn,r.error); mesh_door::AdmitResult::Refused(r) } }
         },fn(line : base_codec::Json) -> mesh_door::RenewOutcome {
           match self.member_line(door,line,false,secs) { Ok(l) => mesh_door::RenewOutcome::Reply(l,Some(door.exp*1000L)); Err(r) => mesh_door::RenewOutcome::SoftError(r.error) }
         })
@@ -743,6 +910,7 @@ fn Plane::member_completed(self : Plane, w : Option[World], d : host_shim::Shell
     DuplexMedia(token,answer) => { self.duplex_media_done(token,answer,d.error == "" && decoded(d.json) is Bool(true)); return true }
     DuplexPathsReply(answer) => { let _ = answer.send(if d.error == "" { d.json } else { "[]" }); return true }
     ReverseOpen(req_id) => { match w { Some(world) => self.reverse_open_done(world,req_id,read_handle(decoded(d.json)),d.error); None => () }; return true }
+    PhoneAnswers(token) => { self.phone_beat_answered(token,d.error != "" || decoded(d.json) is Bool(true),now); return true }
     StreamZstdOpen(token) => { self.stream_zstd_opened(token, d); return true }
     StreamZstdPush(token, finishing) => { self.stream_zstd_pushed(token, finishing, d); return true }
     _ => ()
@@ -751,9 +919,14 @@ fn Plane::member_completed(self : Plane, w : Option[World], d : host_shim::Shell
   let handle = read_handle(decoded(d.json))
   match call.step {
     Closing => ()
+    OlderAnswers => self.older_answered(door,d)
     ClosedWhy => { self.member_closed_why(door,d); return true }
     Credentials => {
-      if d.error != "" || handle < 0L { self.member_close(door,0,"no credential"); return true }
+      if d.error != "" || handle < 0L {
+        if d.error != "" { self.members.door_cause.set(door.conn,d.error) }
+        self.member_close(door,0,"no credential")
+        return true
+      }
       door.control = handle
       self.member_issue(door.conn,CredentialRead,mesh_door::direct_istream_read(handle))
     }
@@ -774,7 +947,13 @@ fn Plane::member_completed(self : Plane, w : Option[World], d : host_shim::Shell
     }
     AskRead(sid) => {
       let frame = match self.members.frames.get(sid) { Some(f) => f; None => return true }
-      if d.error != "" { self.drop_frame(sid); door.state.finish_request_stream(sid); return true }
+      if d.error != "" {
+        // (cut before it was read whole: nothing else is asked of its stream, so its socket is let go here)
+        self.drop_frame(sid)
+        let _ = self.issue(mesh_door::direct_istream_reset(sid,0))
+        door.state.finish_request_stream(sid)
+        return true
+      }
       match d.bytes {
         Some(b) => {
           match self.member_ask_read_chunk(door,sid,frame,b,secs,now) {
@@ -837,7 +1016,7 @@ fn Plane::member_completed(self : Plane, w : Option[World], d : host_shim::Shell
         }
       }
     }
-    AskStopped(token) => self.member_ask_stopped(door,token)
+    AskStopped(token) => self.member_ask_stopped(token, code=if d.error == "" { station_common::json_int64_field(decoded(d.json), "code") } else { None })
     AnswerWrite(sid) => self.member_issue(door.conn,AnswerEnd(sid),mesh_door::direct_istream_finish(sid))
     AnswerEnd(sid) => {
       match self.members.discarding.get(sid) {
@@ -850,9 +1029,9 @@ fn Plane::member_completed(self : Plane, w : Option[World], d : host_shim::Shell
     }
     ZstdWhole(sid, status, headers_json, raw_body) => self.member_zstd_whole_done(door, sid, status, headers_json, raw_body, d)
     StreamZstdOpen(_) | StreamZstdPush(_, _) => ()
-    StreamWrite(token) => self.stream_written(door,token,d.error == "")
+    StreamWrite(token) => self.stream_written(token,d.error == "")
     StreamEnd(token) => { match self.members.streams.get(token) { Some(st) => { self.stream_close_zstd(st); door.state.finish_request_stream(st.sid) }; None => () }; let _ = self.members.streams.remove(token) }
-    DuplexRead(_) | DuplexWrite(_) | DuplexEnd(_) | DuplexMedia(_,_) | DuplexPathsReply(_) | ReverseOpen(_) => ()
+    DuplexRead(_) | DuplexWrite(_) | DuplexEnd(_) | DuplexMedia(_,_) | DuplexPathsReply(_) | ReverseOpen(_) | PhoneAnswers(_) => ()
   }
   true
 }
@@ -958,7 +1137,9 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
   }
   let api = if path.starts_with("/admin/api/") { path.slice(10,path.length()) } else if path == "/admin/api" { "/" } else { path }
   let head_headers = base_codec::json_get(head,"headers").unwrap_or(base_codec::json_obj([]))
-  let want_zstd = accepts_zstd_json(head_headers) && !api.starts_with("/preview/")
+  let is_preview = api.starts_with("/preview/")
+  let want_zstd = accepts_zstd_json(head_headers) && !is_preview
+  let want_wire_zstd = is_preview && station_common::ascii_lower(method) != "head" && accepts_zstd_wire(head_headers)
   let headers = base_codec::json_stringify(head_headers)
   // (a keyed write answered once, whatever answers it: member_once.pion)
   let slot = self.member_once(door,sid,viewer,method,headers,api,now)
@@ -993,6 +1174,11 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
     match self.workspaces_route(door,sid,viewer,method,api,frame.body().to_string(),secs) { Some((status,answer)) => reply_s1a(status, answer, want_zstd); None => () }
     return
   }
+  if is_records_route(api) {
+    let (status,answer) = self.ws_records_route(viewer,method,api,frame.body().to_string())
+    reply_s1a(status, answer, want_zstd)
+    return
+  }
   if api == "/station-marks" || api == "/station-mark" {
     let (status,answer) = self.hub_marks_route(viewer,method,api,frame.body().to_string())
     reply_s1a(status, answer, false)
@@ -1011,5 +1197,5 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
     self.leaf_route(door,sid,viewer,method,frame.body(),secs)
     return
   }
-  self.member_dispatch_ask(door,sid,viewer,method,api,headers,frame.body().to_string(),want_zstd,now)
+  self.member_dispatch_ask(door,sid,viewer,method,api,headers,frame.body().to_string(),want_zstd,is_preview,want_wire_zstd,now)
 }

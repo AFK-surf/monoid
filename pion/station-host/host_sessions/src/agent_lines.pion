@@ -5,9 +5,9 @@ let AGENT_FRAME_MAX_BYTES : Int = 16 * 1024 * 1024
 let CODEX_FRAME_MAX_BYTES : Int = 32 * 1024 * 1024
 
 // codex.ts UNTOLD. Neither notification changes the state of a turn.
-let CODEX_DROP_PREFIXES : Array[Bytes] = [
-  "{\"method\":\"turn/diff/updated\"".to_bytes(),
-  "{\"method\":\"item/commandExecution/outputDelta\"".to_bytes(),
+let CODEX_DROP_PREFIXES : ImmArray[String] = [
+  "{\"method\":\"turn/diff/updated\"",
+  "{\"method\":\"item/commandExecution/outputDelta\"",
 ]
 
 enum ScannedLine {
@@ -21,22 +21,31 @@ fn ScannedLine::wire_bytes(self : ScannedLine) -> Int64 {
 }
 
 struct BoundedLineScanner {
+  // Complete stdout lines beyond a Claude result belong to the next turn.
+  mut pending : Array[ScannedLine]
+  mut cursor : Int
+  // Wire bytes consumed in the current `pending` batch, flushed once per batch or at turn boundaries.
+  mut unacked : Int64
   parts : pieces::Pieces
   max_bytes : Int
-  drop_prefixes : Array[Bytes]
+  drop_prefixes : ImmArray[String]
   mut skipping : Bool
   mut skip_oversized : Bool
   mut skip_bytes : Int64
   head : Array[Byte]
 }
 
-fn BoundedLineScanner::new(max_bytes : Int, drop_prefixes~ : Array[Bytes] = []) -> BoundedLineScanner {
-  BoundedLineScanner::{ parts: pieces::Pieces::new(), max_bytes: max_bytes, drop_prefixes: drop_prefixes,
+fn BoundedLineScanner::new(max_bytes : Int, drop_prefixes~ : ImmArray[String] = []) -> BoundedLineScanner {
+  BoundedLineScanner::{ pending: [], cursor: 0, unacked: 0L, parts: pieces::Pieces::new(), max_bytes: max_bytes, drop_prefixes: drop_prefixes,
     skipping: false, skip_oversized: false, skip_bytes: 0L, head: [] }
 }
 
 fn BoundedLineScanner::pending_bytes(self : BoundedLineScanner) -> Int64 {
   self.parts.size.to_int64() + self.skip_bytes
+}
+
+fn BoundedLineScanner::at_line_boundary(self : BoundedLineScanner) -> Bool {
+  self.pending.length() == 0 && self.pending_bytes() == 0L && !self.skipping
 }
 
 // Group short reads into blocks. Even one byte per read must not cost one allocation per byte.
@@ -64,7 +73,7 @@ fn BoundedLineScanner::drop(self : BoundedLineScanner, bytes : Bytes, start : In
     let mut i = 0
     while i < n {
       let b = if i < saved { self.parts.parts[i / LINE_BLOCK][i % LINE_BLOCK] } else { bytes[start+(i-saved)] }
-      if b != prefix[i] { break }
+      if b.to_int() != prefix.code_unit_at(i) { break }
       i += 1
     }
     if i == n { return true }
@@ -198,10 +207,6 @@ fn rpc_int_id(frame : base_codec::Json) -> Option[Int] {
     Num(n,"") if n >= -2147483648.0 && n <= 2147483647.0 => Some(n.to_int())
     _ => None
   }
-}
-
-fn extract_json_rpc_int_id(head : String) -> Option[Int] {
-  rpc_int_id(rpc_head(head))
 }
 
 fn extract_json_rpc_str_id(head : String) -> Option[String] {

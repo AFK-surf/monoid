@@ -50,6 +50,38 @@ struct ChatRead {
 }
 
 ///|
+/// Highest message sequence at or before `idx` in `rs`, walking across any trailing `joined` rows
+/// (such as standalone approval cards placed after a higher-seq same-turn reply) to include their head.
+fn chat_read_max_seq_through(rs : ChatBodyNow, idx : Int) -> Double {
+  let mut best = -1.0
+  let mut i = idx
+  while i >= 0 {
+    match rs.get(rs.keys[i]) {
+      Option::Some(at) => match at.entry {
+        .Said(m) => {
+          if m.notice_last_seq > best {
+            best = m.notice_last_seq
+          }
+          if !m.joined {
+            break
+          }
+          i = i - 1
+        }
+        .NoticeGroup(g) => {
+          if g.last_notice_seq > best {
+            best = g.last_notice_seq
+          }
+          break
+        }
+        _ => i = i - 1
+      }
+      _ => i = i - 1
+    }
+  }
+  best
+}
+
+///|
 /// Last wholly-read message sequence at or before the last occurrence of `w` in `rs`.
 /// A multi-slice message at `w` counts only when `whole_slice` reaches its last slice.
 fn chat_read_whole_seq(rs : ChatBodyNow, w : String, whole_slice : Int) -> Double {
@@ -57,12 +89,12 @@ fn chat_read_whole_seq(rs : ChatBodyNow, w : String, whole_slice : Int) -> Doubl
   while i >= 0 {
     match rs.get(rs.keys[i]) {
       Option::Some(at) => match at.entry {
-        .Said(m) => if rs.keys[i] != w || whole_slice >= rs.slices(w) - 1 {
-          return m.notice_last_seq
-        } else {
+        .Said(_) => if rs.keys[i] == w && whole_slice < rs.slices(w) - 1 {
           i = i - 1
+        } else {
+          return chat_read_max_seq_through(rs, i)
         }
-        .NoticeGroup(g) => return g.last_notice_seq
+        .NoticeGroup(_) => return chat_read_max_seq_through(rs, i)
         _ => i = i - 1
       }
       _ => i = i - 1
@@ -93,7 +125,7 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
   let k = chat_read_key(r, quiet)
   // (the window it is drawn in, taken as it is made: what it tells as shown is that window's being shown, sfbase's
   // in_front_of; a chat's window of its own shown while the first is not)
-  let here_wid = ui::current_window_id()
+  let here_wid = ui::window_of_view(v).unwrap_or(ui::reactive_window_id())
   // (the chat's while it is open: a page made again for it, as another comes over it and goes, goes on from it)
   let a : ChatRead = match collections::ordered_map_get_mapkey(chat_reads, k) {
     Some(was) => was
@@ -134,44 +166,17 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
       a.scale = signals::untracked(fn() { v.pixel_scale() })
     }
     // (the last message its rows have: what its end is as it is left, whatever of the chat is let go of by then)
-    let mut j = rs.keys.length() - 1
-    while j >= 0 {
-      match collections::opt_map(rs.get(rs.keys[j]), fn(row) { row.entry }) {
-        Some(.Said(m)) => {
-          a.last = m.notice_last_seq
-          break
-        }
-        Some(.NoticeGroup(g)) => {
-          a.last = g.last_notice_seq
-          break
-        }
-        _ => j = j - 1
-      }
+    let tail_seq = chat_read_max_seq_through(rs, rs.keys.length() - 1)
+    if tail_seq >= 0.0 {
+      a.last = tail_seq
     }
     // (the last message laid out in this Sight `s` itself — anchored at `s.last`, never `rs.keys`'s tail — so a newer
     // ChatView arriving before a stale `on_sight` callback never advances `endSeq` past what was actually laid out;
     // folded notices carry `notice_last_seq`)
-    let mut end_seq = -1.0
-    match rs.index_of(s.last) {
-      Some(idx) => {
-        let mut k = idx
-        while k >= 0 {
-          match collections::opt_map(rs.get(rs.keys[k]), fn(row) { row.entry }) {
-            Some(.Said(m)) => {
-              end_seq = m.notice_last_seq
-              break
-            }
-            Some(.NoticeGroup(g)) => {
-              end_seq = g.last_notice_seq
-              break
-            }
-            _ => k = k - 1
-          }
-        }
-      }
-      Option::None => ()
+    a.sight_end_seq = match rs.index_of(s.last) {
+      Some(idx) => chat_read_max_seq_through(rs, idx)
+      Option::None => -1.0
     }
-    a.sight_end_seq = end_seq
     // the message at the top, its top under the list's: where the reader is (chat_reader_at: what is read under the bar,
     // not a tail of what was over it, nor a row of no message), as a go-to and the outline take it (else as it was)
     match chat_reader_at(s, rs, place, signals::untracked(cover), signals::untracked(top)) {
@@ -295,6 +300,10 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
     a.wid = here_wid
     a.view = view
     a.page = Some(v)
+    // (a chat handed here ahead of this page (sfbase's chat_focus_handed) is this page's to tell from now on)
+    if !quiet {
+      sfbase::chat_focus_handoff_taken(here_wid, r)
+    }
     if place.sight_now() is Some(s) {
       seen(s)
     }
@@ -348,7 +357,7 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
         }
       })
     }
-    if a.page is Some(pv) && pv.id() == v.id() {
+    if a.page is Some(pv) && pv.tree_id() == v.tree_id() && pv.id() == v.id() {
       a.page = Option::None
     }
   }, wake=fn() {
@@ -429,17 +438,13 @@ fn chat_nodes_find_list(r : sfbase::ChatRef) -> FindList {
         _ => return (-1.0, -1.0)
       }
       let mut first = -1.0
-      for let mut i = from; i <= to; i = i + 1 {
-        if first_seq_of(rs.keys[i]) is Some(q) {
-          first = q
-          break
-        }
-      }
       let mut last = -1.0
-      for let mut i = to; i >= from; i = i - 1 {
-        if last_seq_of(rs.keys[i]) is Some(q) {
+      for let mut i = from; i <= to; i = i + 1 {
+        if first_seq_of(rs.keys[i]) is Some(q) && (first < 0.0 || q < first) {
+          first = q
+        }
+        if last_seq_of(rs.keys[i]) is Some(q) && q > last {
           last = q
-          break
         }
       }
       (first, last)
@@ -607,10 +612,8 @@ fn chat_read_place(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVi
         // the chat read again for it)
         a.last
       } else {
-        match chat_said_ends(src, r, fn() { v }).1 {
-          Some(m) => m.notice_last_seq
-          Option::None => a.last
-        }
+        let q = chat_said_latest_notice(src, r, fn() { v })
+        if q >= 0.0 { q } else { a.last }
       },
     })
     Option::None => ()
@@ -692,6 +695,7 @@ pub fn chat_read_left(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfba
     let mk = r.station + "\u{1}" + r.session
     sfbase::go_tos.remove(mk)
     sfbase::go_to_passages.remove(mk)
+    sfbase::go_to_asks.remove(mk)
     sfbase::go_to_words.remove(mk)
     sfbase::go_back_offsets.remove(mk)
     sfbase::go_back_pieces.remove(mk)
@@ -701,7 +705,9 @@ pub fn chat_read_left(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfba
   }
   match v {
     Some(view) if !src.read_only => {
-      if told_left {
+      // (a window of its own closed since it read it: told nothing, or the core would keep that window again; where
+      // it is now said it is left as it went, sfbase's chat_focus_handoff_cancel)
+      if told_left && sfbase::focus_window_live(a.wid) {
         sfbase::focus_said_of(src, a.wid, collections::ordered_map_from_array([("left", sfbase::focus_chat(r, view, Option::None))]))
       }
       chat_read_place(src, r, view, a, exact=true, leaving=true)

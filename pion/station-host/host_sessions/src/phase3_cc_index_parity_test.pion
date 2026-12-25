@@ -6,6 +6,7 @@ import "readops_core"
 import "readops_views"
 import "sql_db"
 import "station_store"
+import "host_shim"
 
 fn p3_cc_open_db(dir : String) -> sql_db::Db {
   let db = match sql_db::Db::create(dir + "/stillfail.db") {
@@ -167,7 +168,8 @@ fn p3_assert_pairs_eq(got : Array[(Int64, String)], exp : Array[(Int64, String)]
   }
 }
 
-test "parity(cc-thread-index): batch prep, shared dispatch, finite boundary, multi-session merge, non-int times, recursive rowid/oid fuzz, EXPLAIN, incompatible version, and two-connection snapshot" {
+test "parity(cc-thread-index): batch prep, shared dispatch, finite boundary, multi-session merge, non-int times, recursive rowid/oid fuzz, EXPLAIN, incompatible version, and two-connection snapshot" (w : World) {
+  host_shim::set_world(w)
   // 1. Seed data BEFORE install_cc_index; batch prep stays current across older writes behind cursor and after boundary
   let d1 = p3_dir("cc-idx-1")
   let db1 = p3_cc_open_db(d1)
@@ -506,7 +508,8 @@ test "parity(cc-thread-index): batch prep, shared dispatch, finite boundary, mul
   p3_cleanup(d5)
 }
 
-test "parity(cc-threads-bounded): shared membership order, 25->20 dedup cap, tie-breaking by created_at and numeric thread id, and 40 vs 400 observer visit/VM-step invariance" {
+test "parity(cc-threads-bounded): shared membership order, 25->20 dedup cap, tie-breaking by created_at and numeric thread id, and 40 vs 400 observer visit/VM-step invariance" (w : World) {
+  host_shim::set_world(w)
   let d = p3_dir("cc-bounded")
   let db = p3_cc_open_db(d)
   debug_assert(station_store::install_cc_index(db).is_ok(), "install_cc_index")
@@ -679,7 +682,8 @@ test "parity(cc-threads-bounded): shared membership order, 25->20 dedup cap, tie
   p3_cleanup(d)
 }
 
-test "perf(thread-views): pending cc_missing_sessions fails fast before heavy list_threads scans" {
+test "perf(thread-views): pending cc_missing_sessions fails fast before heavy list_threads scans" (w : World) {
+  host_shim::set_world(w)
   let d = p3_dir("cc-thread-views-fail-fast")
   let db = p3_cc_open_db(d)
   debug_assert(station_store::install_cc_index(db).is_ok(), "install_cc_index")

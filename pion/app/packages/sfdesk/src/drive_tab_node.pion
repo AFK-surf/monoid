@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "sf"
 import "sfbase"
 import "sfpages"
@@ -116,7 +117,7 @@ fn tab_drag_node(v : view::View, item : () -> sfbase::Dragged, live : () -> Bool
 /// station's 文件 tab), where it is kept by `scope`; it starts at the chat's station's home for one who browses every
 /// folder, else at its one folder pinned, else at the places. 添加 at its foot as `foot` lays it (in the panel's foot
 /// corner, concentric with it). What is said of what the pointer rests on, in `tips`.
-pub fn files_tab_node(v : view::View, src : sfbase::Source, ws : String, chat : String, station : String, foot : () -> ui::Style, tips : sf::TipLayer, only_station? : Bool, scope_? : String) -> Unit {
+pub fn files_tab_node(v : view::View, src : sfbase::Source, ws : String, chat : String, station : String, foot : () -> ui::Style, tips : sf::TipLayer, only_station? : Bool, scope_? : String, action_src? : sfbase::Source) -> Unit {
   let only_station = match only_station { Some(x) => x, None => false }
   let scope_ = match scope_ { Some(x) => x, None => ws }
 
@@ -152,7 +153,7 @@ pub fn files_tab_node(v : view::View, src : sfbase::Source, ws : String, chat : 
           let st = fn() {
             ftab_station_in(stations(), at.station).unwrap_or(sfbase::dv_station(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(at.station))]))))
           }
-          ftab_folder_node(b, src, ws, chat, scope_, at, st, tips)
+          ftab_folder_node(b, src, ws, chat, scope_, at, st, tips, action_src?=action_src)
         }
       }
     }, loc="src/sfdesk/drive_tab_node.pion@stillfail")
@@ -351,7 +352,8 @@ enum TabFolderShows {
 /// name the way back to the places, then the way to it from the home, the disk's top or the folder pinned) and what is
 /// done to it at the trail's end (收藏, the preview, 复制路径, 在此处打开终端 where this device opens the station's terminals, 刷新); its list as the tab shows it, the folder as a whole
 /// over its rows; the preview under it while it is shown. Nothing here changes the files.
-fn ftab_folder_node(v : view::View, src : sfbase::Source, ws : String, chat : String, scope_ : String, at : sfbase::DriveAt, st : () -> sfbase::DvStation, tips : sf::TipLayer) -> Unit {
+fn ftab_folder_node(v : view::View, src : sfbase::Source, ws : String, chat : String, scope_ : String, at : sfbase::DriveAt, st : () -> sfbase::DvStation, tips : sf::TipLayer, action_src? : sfbase::Source) -> Unit {
+  let act = action_src.unwrap_or(src)
   let root = at.root.unwrap_or("")
   let here = sfbase::dv_absolute(root, at.path)
   let b = ntab_browse_of(scope_, at)
@@ -426,7 +428,7 @@ fn ftab_folder_node(v : view::View, src : sfbase::Source, ws : String, chat : St
         }
       }, tips=tips, ink=fn() { lit(kept()) }, on=kept, loc="src/sfdesk/drive_tab_node.pion@stillfail")
       |> ignore
-      sf::icon_button_node(a, "panel-open", fn() { sf::t(if previewing() { "web-pages.files.hidePreview" } else { "web-pages.files.showPreview" }) }, fn() { sfpages::set_preview_shown(src, "tab", !signals::untracked(previewing)) }, tips=tips, icon_now=fn() { if previewing() { "panel-close" } else { "panel-open" } }, ink=fn() { lit(previewing()) }, on=previewing, loc="src/sfdesk/drive_tab_node.pion@stillfail")
+      sf::icon_button_node(a, "panel-open", fn() { sf::t(if previewing() { "web-pages.files.hidePreview" } else { "web-pages.files.showPreview" }) }, fn() { sfpages::set_preview_shown(src, "tab", !signals::untracked(previewing)) }, tips=tips, icon_now=fn() { if previewing() { "panel-close" } else { "panel-open" } }, ink=fn() { lit(previewing()) }, on=previewing, pane=.Now(previewing), loc="src/sfdesk/drive_tab_node.pion@stillfail")
       |> ignore
       sf::icon_button_node(a, "copy", fn() { sf::t("web-pages.drive.copyPath") }, fn() { sfpages::copy_path(here) }, tips=tips, loc="src/sfdesk/drive_tab_node.pion@stillfail") |> ignore
       // (a terminal opened in this folder, where this device opens a station's terminals and the station has them)
@@ -440,18 +442,18 @@ fn ftab_folder_node(v : view::View, src : sfbase::Source, ws : String, chat : St
     |> ignore
   }, loc="src/sfdesk/drive_tab_node.pion@stillfail")
   |> ignore
-  let dragged_of = fn(in_ : sfbase::DriveAt, e : sfbase::DvEntry) -> sfbase::Dragged {
+  let dragged_of = fn(in_ : sfbase::DriveAt, e : core_bus::TypedDriveEntry) -> sfbase::Dragged {
     let path = sfbase::dv_join(in_.path, e.name)
     sfbase::Dragged::{ station: in_.station, station_name: st().name, root: root, path: path, abs: sfbase::dv_absolute(root, path), name: e.name, size: e.size, dir: e.dir }
   }
-  let open = fn(in_ : sfbase::DriveAt, e : sfbase::DvEntry) {
+  let open = fn(in_ : sfbase::DriveAt, e : core_bus::TypedDriveEntry) {
     // (a folder's entries as shown, for a preview to step through the pictures beside it: the one shown's)
     let near = if in_.path == at.path { b.arranged(src, in_.path).unwrap_or([]) } else { [] }
-    sfpages::open_entry(src, "tab", in_, e, near, fn(to) { go_in(to.station, to.root.unwrap_or(""), to.path) })
+    sfpages::open_entry(act, "tab", in_, e, near, fn(to) { go_in(to.station, to.root.unwrap_or(""), to.path) })
   }
   // a press: a folder gone into (once what it shows is read, the one shown as it is meanwhile: browse_switch), a file
   // picked (or no longer)
-  let pressed = fn(in_ : sfbase::DriveAt, e : sfbase::DvEntry) {
+  let pressed = fn(in_ : sfbase::DriveAt, e : core_bus::TypedDriveEntry) {
     if e.dir {
       let path = sfbase::dv_join(in_.path, e.name)
       sfpages::browse_switch(src, [(b, sfpages::BrowseTo::{ view: "list", at: sfbase::DriveAt::{ ..at, path, } })], b.key, fn(_, _) { [path] }, fn() { go_in(at.station, root, path) })
@@ -459,8 +461,9 @@ fn ftab_folder_node(v : view::View, src : sfbase::Source, ws : String, chat : St
       ntab_pick(chat, dragged_of(in_, e))
     }
   }
-  let items = fn(in_ : sfbase::DriveAt, e : sfbase::DvEntry) -> Array[Option[sf::MenuItem]] {
+  let items = fn(in_ : sfbase::DriveAt, e : core_bus::TypedDriveEntry) -> Array[Option[sf::MenuItem]] {
     let abs = sfbase::dv_absolute(root, sfbase::dv_join(in_.path, e.name))
+    let dragged = dragged_of(in_, e)
     let out : Array[Option[sf::MenuItem]] = []
     // (a file is opened from here: a press picks it)
     if !e.dir {
@@ -470,10 +473,10 @@ fn ftab_folder_node(v : view::View, src : sfbase::Source, ws : String, chat : St
       Some(f) => out.push(Some(sf::menu_item_of(sf::t("web-main.preview.openBeside"), icon="panel-open", f)))
       Option::None => ()
     }
-    out.push(Some(sf::menu_item_of(sf::t("web-pages.drive.sendToChat"), icon="send", fn() { sfbase::files_into(chat, dragged_of(in_, e)) })))
+    out.push(Some(sf::menu_item_of(sf::t("web-pages.drive.sendToChat"), icon="send", fn() { sfbase::files_into(chat, dragged) })))
     out.push(Some(sf::menu_item_of(sf::t("web-pages.drive.copyPath"), icon="copy", fn() { sfpages::copy_path(abs) })))
     if !e.dir {
-      out.push(Some(sf::menu_item_of(sf::t("web-pages.drive.download"), icon="download", fn() { sfpages::save_entry(src, in_, e) })))
+      out.push(Some(sf::menu_item_of(sf::t("web-pages.drive.download"), icon="download", fn() { sfpages::save_entry(act, in_, e) })))
     }
     if e.dir {
       if sfpages::terminals_here() && (src.asks_terminals)() && abs != "" {
@@ -482,12 +485,12 @@ fn ftab_folder_node(v : view::View, src : sfbase::Source, ws : String, chat : St
         })))
       }
       let path = sfbase::dv_join(in_.path, e.name)
-      let saved = sfpages::favorite_has(sfpages::favorites_in(src, ws, [st()]), at.station, root, path)
+      let saved = sfpages::favorite_has(sfpages::favorites_in(act, ws, [st()]), at.station, root, path)
       out.push(Some(sf::menu_item_of(sf::t(if saved { "web-pages.files.unfavorite" } else { "web-pages.files.favorite" }, args=[("name", e.name)]), icon="star", fn() {
         if saved {
-          sfpages::favorite_remove(src, ws, at.station, root, path)
+          sfpages::favorite_remove(act, ws, at.station, root, path)
         } else {
-          sfpages::favorite_add(src, ws, sfpages::Favorite::{ station: at.station, root: root, path: path, name: e.name })
+          sfpages::favorite_add(act, ws, sfpages::Favorite::{ station: at.station, root: root, path: path, name: e.name })
         }
       })))
     }

@@ -1,0 +1,656 @@
+// A subscription's session whose subscriptions here are spent goes to another station's subscription before any
+// billed-per-use key here (handoff_subscription.pion): before a turn, at a turn's rate limit, on the target's admission,
+// and back to the key here only once no station has one.
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn hs_dir(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/hs-sub-" + tag + "-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir temp")
+  debug_assert(station_sys::write_file_mode(dir + "/mesh/cloud.json", "{\"workspace\":\"ws1\",\"station\":\"st1\",\"name\":\"Station 1\"}".to_bytes(), 384, false), "write cloud.json")
+  dir
+}
+
+// Profiles `a` (and `b` with `two_subs`) are subscriptions, `or` an OpenRouter key (with `with_or`).
+fn hs_config(dir : String, two_subs : Bool, with_or : Bool) -> Unit {
+  let profs : Array[String] = ["{\"id\":\"a\",\"name\":\"a\",\"runtime\":\"claude\",\"home\":\"homes/a\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"opus\"]}"]
+  if two_subs {
+    profs.push("{\"id\":\"b\",\"name\":\"b\",\"runtime\":\"claude\",\"home\":\"homes/b\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"opus\"]}")
+  }
+  if with_or {
+    profs.push("{\"id\":\"or\",\"name\":\"OpenRouter\",\"runtime\":\"claude\",\"home\":\"homes/or\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"openrouter\",\"key\":\"sk-or\"},\"models\":[\"opus\"]}")
+  }
+  let cfg = "{\"profiles\":[" + profs.join(",") + "],\"connects\":[{\"id\":\"feishu-1\",\"kind\":\"feishu\",\"workspace\":\"ws1\",\"mode\":\"multi-session\",\"enabled\":true}]}"
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", cfg.to_bytes(), 384, false), "write config")
+}
+
+fn hs_store(dir : String) -> station_store::Store {
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let _ = store.db.exec("PRAGMA synchronous = OFF;")
+  debug_assert(sched_policy_ensure(store.db).is_ok(), "policies table")
+  let ok_chk = "{\"state\":\"ok\",\"checkedAt\":100}"
+  let q0 = "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":0}],\"checkedAt\":100}"
+  for p in ["a", "b", "or"] { fo_set_status(store.db, p, ok_chk, q0) }
+  store
+}
+
+fn hs_owner(dir : String) -> TurnOwner {
+  let owner = wt_test_owner(dir)
+  owner.failover.handoff_pool = Some(WaitPool::new(1, 16))
+  owner.failover.handoff_plane = Some(host_mesh::PlaneInbox::new())
+  owner
+}
+
+fn hs_seed_connect(db : sql_db::Db, key : String, prof : String, thread_ts : String) -> Unit {
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES(?1,'feishu-1','thread','T','lin@example.com','claude',?2,0,'opus','/w',?3,1,1,'ws1')",
+      [base_codec::json_str(key), base_codec::json_str(prof), base_codec::json_str("tok-" + key)],
+    ).is_ok(),
+    "seed connect session",
+  )
+  let _ = db.run("INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at) VALUES('feishu:feishu-1','oc_1',?1,'T','lin@example.com',1)", [base_codec::json_str(thread_ts)])
+  let tid = match db.first("SELECT id FROM threads WHERE thread_ts=?1", [base_codec::json_str(thread_ts)]) { Ok(Some(r)) => int_column(r, "id"); _ => panic("thread") }
+  let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(?1,?2,'feishu-1',1,NULL)", [sql_db::int64_to_json(tid), base_codec::json_str(key)])
+  let _ = db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message','m-1','person','lin@example.com','hi',2)", [sql_db::int64_to_json(tid)])
+}
+
+fn hs_spend(db : sql_db::Db, owner : TurnOwner, dir : String, prof : String, now : Int64) -> Unit {
+  let cfg = match failover_disk_json(None, dir + "/config.json") { Ok(c) => c; Err(e) => panic(e) }
+  owner.failover.mark_spent(resolve_account_key_by_id(None, db, cfg, dir, prof, "claude"), false, now)
+}
+
+fn hs_row(db : sql_db::Db, key : String) -> Map[String, base_codec::Json] {
+  match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => panic("row " + key) }
+}
+
+// The handoff job queued on the owner's pool: (reason, subscription_only, native chat).
+fn hs_take_job(owner : TurnOwner) -> Option[(String, Bool, Bool)] {
+  let pool = match owner.failover.handoff_pool { Some(p) => p; None => return None }
+  match pool.queue.try_recv() {
+    Ok(Some(Job::HandoffWork(HandoffPoolJob::Start(j)))) => Some((j.reason, j.subscription_only, false))
+    Ok(Some(Job::HandoffWork(HandoffPoolJob::StartChat(j)))) => Some((j.reason, j.subscription_only, true))
+    _ => None
+  }
+}
+
+fn hs_preturn(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, now : Int64) -> Bool {
+  let row = hs_row(db, key)
+  preturn_prepare_turn(w_opt, db, owner, row, key, text_column(row, "runtime"), text_column(row, "profile"), false, now)
+}
+
+// A peer's `describe`: `billing` of its one bucket ("" none said), `modern` saying `sessionSubscriptionHandoff`.
+fn hs_desc(billing : String, modern~ : Bool = true, zone~ : String = "", open~ : Bool = false) -> base_codec::Json {
+  let bucket : Array[(String, base_codec::Json)] = [("runtime", base_codec::json_str("claude")), ("usable", base_codec::json_bool(true)), ("usableCount", base_codec::json_int(1))]
+  if billing != "" { bucket.push(("billing", base_codec::json_str(billing))) }
+  if open { bucket.push(("circuit", base_codec::json_str("open"))) }
+  let sched : Array[(String, base_codec::Json)] = [("accountSummary", base_codec::json_arr([base_codec::json_obj(bucket)]))]
+  if zone != "" { sched.push(("labels", base_codec::json_obj([("zone", base_codec::json_str(zone))]))) }
+  let fs : Array[(String, base_codec::Json)] = [
+    ("mode", base_codec::json_str("full")),
+    ("sessions", base_codec::json_bool(true)),
+    ("connectRouteCas", base_codec::json_bool(true)),
+    ("sessionHandoff", base_codec::json_bool(true)),
+    ("sessionChatHandoff", base_codec::json_bool(true)),
+    ("load", base_codec::json_obj([("running", base_codec::json_obj([("turns", base_codec::json_int(0))]))])),
+    ("scheduling", base_codec::json_obj(sched)),
+  ]
+  if modern { fs.push(("sessionSubscriptionHandoff", base_codec::json_bool(true))) }
+  base_codec::json_obj(fs)
+}
+
+// A rate-limited turn of session `key` on `prof`, as the actor has it when the turn ends.
+fn hs_turn(eng : SessionEngine, db : sql_db::Db, key : String, turn : String, prof : String) -> Unit {
+  eng.app.gen().counters.now = 1000.0
+  let tid = match db.first("SELECT id FROM threads WHERE home=?1 OR thread_ts=?1 LIMIT 1", [base_codec::json_str(key)]) { Ok(Some(r)) => int_column(r, "id"); _ => 1L }
+  debug_assert(eng.store("startTurnFor", [
+    base_codec::json_str(turn), base_codec::json_str(key), base_codec::json_str("message"),
+    base_codec::json_obj([("profile", base_codec::json_str(prof)), ("thread", sql_db::int64_to_json(tid))]),
+  ]).is_ok(), "start turn " + turn)
+  let _ = db.run("UPDATE sessions SET running=1 WHERE key=?1", [base_codec::json_str(key)])
+}
+
+fn hs_turn_end(db : sql_db::Db, turn : String) -> (String, String) {
+  match db.first("SELECT outcome, detail FROM turns WHERE id=?1 AND ended_at IS NOT NULL", [base_codec::json_str(turn)]) {
+    Ok(Some(r)) => (text_column(r, "outcome"), text_column(r, "detail"))
+    _ => ("", "")
+  }
+}
+
+fn hs_rate_limit_notices(db : sql_db::Db, key : String) -> Int {
+  let mut n = 0
+  for tn in fo_notices(db, key) {
+    if tn.1.contains("rateLimit") || tn.1.contains("rate_limit") || tn.0.contains("rate limit") { n = n + 1 }
+  }
+  n
+}
+
+test "handoff subscription: pre-turn with spent subscriptions hands off (Connect and native chat) instead of taking the OpenRouter key" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("pre")
+  hs_config(dir, false, true)
+  let store = hs_store(dir)
+  let db = store.db
+  let owner = hs_owner(dir)
+  let now = 1700000000000L
+  hs_spend(db, owner, dir, "a", now)
+
+  fo_seed_session(db, "s-native", "claude", "a", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-native")
+  debug_assert(!hs_preturn(Some(w), db, owner, "s-native", now), "native chat waits for its handoff")
+  debug_assert(hs_take_job(owner) == Some(("pre_turn_exhausted", true, true)), "native chat handoff asks subscriptions alone")
+  debug_assert(fo_session_profile(db, "s-native") == "a", "OpenRouter not taken before the handoff")
+  debug_assert(owner.failover.handoff_in_flight.contains("s-native"), "handoff in flight")
+
+  hs_seed_connect(db, "s-conn", "a", "om_conn")
+  debug_assert(!hs_preturn(Some(w), db, owner, "s-conn", now), "connect chat waits for its handoff")
+  debug_assert(hs_take_job(owner) == Some(("pre_turn_exhausted", true, false)), "connect handoff asks subscriptions alone")
+  debug_assert(fo_session_profile(db, "s-conn") == "a", "OpenRouter not taken before the connect handoff")
+
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff subscription: a borrowed lease taken back (profile gone) looks for a subscription elsewhere before OpenRouter" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("gone")
+  hs_config(dir, false, true)
+  let store = hs_store(dir)
+  let db = store.db
+  let owner = hs_owner(dir)
+  let now = 1700000000000L
+  hs_spend(db, owner, dir, "a", now)
+  fo_seed_session(db, "s-gone", "claude", "lease-gone", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-gone")
+  let cfg = match failover_disk_json(None, dir + "/config.json") { Ok(c) => c; Err(e) => panic(e) }
+  debug_assert(!handoff_profile_is_billed_api(Some(w), cfg, dir, "lease-gone", "claude"), "a profile gone is no billed key")
+  debug_assert(!hs_preturn(Some(w), db, owner, "s-gone", now), "waits for its handoff")
+  debug_assert(hs_take_job(owner) == Some(("pre_turn_exhausted", true, true)), "handoff asks subscriptions alone")
+  debug_assert(fo_session_profile(db, "s-gone") == "lease-gone", "no account taken before the handoff, got " + fo_session_profile(db, "s-gone"))
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff subscription: pre-turn handoff that fails or cannot start falls back to OpenRouter here, never stuck" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("pre-fb")
+  hs_config(dir, false, true)
+  let store = hs_store(dir)
+  let db = store.db
+  let owner = hs_owner(dir)
+  let now = 1700000000000L
+  hs_spend(db, owner, dir, "a", now)
+
+  // (a handoff refused at once: no station identity to hand off from, so OpenRouter in the same pick)
+  fo_seed_session(db, "s-now", "claude", "a", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-now")
+  debug_assert(hs_preturn(None, db, owner, "s-now", now), "the turn starts here")
+  debug_assert(fo_session_profile(db, "s-now") == "or", "OpenRouter runs it, got " + fo_session_profile(db, "s-now"))
+  debug_assert(!owner.failover.handoff_in_flight.contains("s-now") && hs_take_job(owner).is_none(), "no handoff left")
+
+  // (an asynchronous failure: no station had a subscription free, as the handoff's end marks it)
+  fo_seed_session(db, "s-late", "claude", "a", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-late")
+  debug_assert(!hs_preturn(Some(w), db, owner, "s-late", now), "handoff first")
+  debug_assert(hs_take_job(owner) == Some(("pre_turn_exhausted", true, true)), "subscriptions alone")
+  let _ = owner.failover.handoff_in_flight.remove("s-late")
+  owner.failover.handoff_failed_at.set("s-late", now)
+  owner.failover.handoff_skip_preturn.set("s-late", "skip")
+  let _ = hs_preturn(Some(w), db, owner, "s-late", now + 1L)
+  debug_assert(fo_session_profile(db, "s-late") == "or", "OpenRouter after the failed handoff")
+  debug_assert(hs_take_job(owner).is_none() && !owner.failover.handoff_skip_preturn.contains("s-late"), "no second handoff, skip mark used")
+
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff subscription: a turn's rate limit on the last subscription hands off with subscriptions alone, OpenRouter after a refusal" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("rl")
+  hs_config(dir, false, true)
+  let store = hs_store(dir)
+  let db = store.db
+  let owner = hs_owner(dir)
+  let eng = r2_test_engine(dir, owner.events)
+  let now = 1700000000000L
+  let started : Array[String] = []
+  let open_cb = fn(row : Map[String, base_codec::Json], _turn : String, _prompt : String, _tried : Array[String]) -> Result[Unit, String] {
+    started.push(text_column(row, "profile"))
+    Ok(())
+  }
+
+  fo_seed_session(db, "s-rl", "claude", "a", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-rl")
+  hs_turn(eng, db, "s-rl", "t-rl", "a")
+  debug_assert(
+    handle_turn_ended_failover_with(Some(w), None, eng, db, owner, "s-rl", r2_make_run("a", "t-rl", ["a"]), "rate_limit", now, 1000L, on_start=Some(open_cb), fail_kind=TurnFailKind::RateLimit),
+    "handled by a handoff",
+  )
+  debug_assert(hs_take_job(owner) == Some(("rate_limit", true, true)), "rate-limit handoff asks subscriptions alone")
+  debug_assert(started.length() == 0 && fo_session_profile(db, "s-rl") == "a", "OpenRouter not taken before the handoff")
+  match (owner.failover.handoff_rate_limit_runs.get("s-rl"), owner.failover.handoff_in_flight.get("s-rl")) {
+    (Some(p), Some(t)) => debug_assert(p.token == t && p.run.turn == "t-rl", "the turn held for its handoff")
+    _ => panic("rate-limited turn not held")
+  }
+  debug_assert(hs_turn_end(db, "t-rl").0 == "" && hs_rate_limit_notices(db, "s-rl") == 0, "no rate-limit end while the handoff is under way")
+
+  // (its handoff failed a moment ago: the next limit is no handoff to any account, keys included)
+  let tok_rl = owner.failover.handoff_in_flight.get("s-rl").unwrap_or(-1L)
+  let _ = owner.failover.handoff_in_flight.remove("s-rl")
+  let _ = owner.failover.handoff_rate_limit_runs.remove("s-rl")
+  owner.failover.handoff_failed_at.set("s-rl", now)
+  debug_assert(tok_rl > 0L, "token")
+  let cfg_no_or = "{\"profiles\":[{\"id\":\"a\",\"name\":\"a\",\"runtime\":\"claude\",\"home\":\"homes/a\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"opus\"]}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_no_or.to_bytes(), 384), "config without OpenRouter")
+  debug_assert(
+    !handle_turn_ended_failover_with(Some(w), None, eng, db, owner, "s-rl", r2_make_run("a", "t-rl", ["a"]), "rate_limit", now + 5L, 1500L, on_start=Some(open_cb), fail_kind=TurnFailKind::RateLimit),
+    "ends as rate-limited in the cooldown",
+  )
+  debug_assert(hs_take_job(owner).is_none() && !owner.failover.handoff_in_flight.contains("s-rl"), "no handoff (subscriptions alone or any) in the cooldown")
+  // (a clock set back lets the mark go rather than keep it the longer)
+  owner.failover.handoff_failed_at.set("s-rl", now + 60000L)
+  debug_assert(!handoff_in_cooldown(owner, "s-rl", now) && !owner.failover.handoff_failed_at.contains("s-rl"), "clock set back clears the cooldown")
+  hs_config(dir, false, true)
+
+  // (the handoff refused at once: OpenRouter takes the turn in the same step)
+  fo_seed_session(db, "s-rl-now", "claude", "a", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-rl-now")
+  debug_assert(
+    handle_turn_ended_failover_with(None, None, eng, db, owner, "s-rl-now", r2_make_run("a", "t-rl-now", ["a"]), "rate_limit", now, 2000L, on_start=Some(open_cb), fail_kind=TurnFailKind::RateLimit),
+    "handled here",
+  )
+  debug_assert(started == ["or"] && fo_session_profile(db, "s-rl-now") == "or", "OpenRouter goes on with the turn")
+  debug_assert(hs_take_job(owner).is_none() && !owner.failover.handoff_rate_limit_runs.contains("s-rl-now"), "nothing held")
+
+  eng.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff subscription: a failed rate-limit handoff goes on here on OpenRouter (Connect and native chat), no rate-limit error first" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("rl-fb")
+  hs_config(dir, false, true)
+  let store = hs_store(dir)
+  let db = store.db
+  let owner = hs_owner(dir)
+  let eng = r2_test_engine(dir, owner.events)
+  let now = 1700000000000L
+  let started : Array[String] = []
+  let open_cb = fn(row : Map[String, base_codec::Json], _turn : String, _prompt : String, _tried : Array[String]) -> Result[Unit, String] {
+    started.push(text_column(row, "profile"))
+    Ok(())
+  }
+
+  // Native chat: the real turn-end path parks the turn, the handoff's end resumes it on OpenRouter.
+  fo_seed_session(db, "s-nat", "claude", "a", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-nat")
+  hs_turn(eng, db, "s-nat", "t-nat", "a")
+  debug_assert(handle_turn_ended_failover_with(Some(w), None, eng, db, owner, "s-nat", r2_make_run("a", "t-nat", ["a"]), "rate_limit", now, 1000L, on_start=Some(open_cb), fail_kind=TurnFailKind::RateLimit), "handoff first")
+  let _ = hs_take_job(owner)
+  let tok_nat = owner.failover.handoff_in_flight.get("s-nat").unwrap_or(-1L)
+  scope(w, fn(s : Scope) -> Unit {
+    handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, NativeChatHandoffOutcome::{
+      deferred:false, resolved_runtime:"", choice: None, token: tok_nat, key: "s-nat", ws: "ws1", home_ws: "ws1", reason: "rate_limit", ok: false, retain_in_flight: false,
+      to: "", to_name: "", thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L,
+      error: "no usable subscription account on target station", turn: "t-nat", error_msg: "rate_limit",
+      fail_kind: TurnFailKind::RateLimit, pending_reply: None, subscription_only: true,
+    })
+  })
+  debug_assert(started == ["or"] && fo_session_profile(db, "s-nat") == "or", "native chat goes on on OpenRouter")
+  debug_assert(!owner.failover.handoff_rate_limit_runs.contains("s-nat") && !owner.failover.handoff_in_flight.contains("s-nat"), "held turn and flight cleared")
+  debug_assert(owner.failover.handoff_failed_at.contains("s-nat"), "a failed rate-limit handoff cools down before the next ask")
+  debug_assert(hs_turn_end(db, "t-nat").0 == "" && hs_rate_limit_notices(db, "s-nat") == 0, "no rate-limit failure said before going on")
+
+  // Connect: same on `handle_cross_station_handoff_done`.
+  hs_seed_connect(db, "s-con", "a", "om_con")
+  // (a connect chat's turn kept in the store alone: its actor would post the thread's live card)
+  r2_seed_turn(db, "s-con", "t-con", "a", "message", 1000L)
+  debug_assert(handle_turn_ended_failover_with(Some(w), None, eng, db, owner, "s-con", r2_make_run("a", "t-con", ["a"]), "rate_limit", now + 10L, 2000L, on_start=Some(open_cb), fail_kind=TurnFailKind::RateLimit), "connect handoff first")
+  debug_assert(hs_take_job(owner) == Some(("rate_limit", true, false)), "connect handoff asks subscriptions alone")
+  let tok_con = owner.failover.handoff_in_flight.get("s-con").unwrap_or(-1L)
+  scope(w, fn(s : Scope) -> Unit {
+    handle_cross_station_handoff_done(w, s, eng, db, owner, dir, None, CrossStationHandoffOutcome::{
+      deferred:false, resolved_runtime:"", choice: None, token: tok_con, key: "s-con", ws: "ws1", reason: "rate_limit", ok: false, retain_in_flight: false,
+      to: "", to_name: "", target_session: "", target_link: "", handoff_id: "", error: "no eligible peer station available for handoff",
+      threads: ImmArray::from_array([]), triggers: ImmArray::from_array([]),
+      turn: "t-con", error_msg: "rate_limit", fail_kind: TurnFailKind::RateLimit, pending_reply: None, subscription_only: true,
+    })
+  })
+  debug_assert(started == ["or", "or"] && fo_session_profile(db, "s-con") == "or", "connect chat goes on on OpenRouter")
+  debug_assert(!owner.failover.handoff_rate_limit_runs.contains("s-con"), "held connect turn cleared")
+  debug_assert(hs_turn_end(db, "t-con").0 == "" && hs_rate_limit_notices(db, "s-con") == 0, "no rate-limit failure said on the connect chat")
+
+  // A turn a person stopped while its handoff was under way is not taken up again on OpenRouter.
+  fo_seed_session(db, "s-stop", "claude", "a", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-stop")
+  hs_turn(eng, db, "s-stop", "t-stop", "a")
+  debug_assert(handle_turn_ended_failover_with(Some(w), None, eng, db, owner, "s-stop", r2_make_run("a", "t-stop", ["a"]), "rate_limit", now + 20L, 3000L, on_start=Some(open_cb), fail_kind=TurnFailKind::RateLimit), "stop case handoff first")
+  let _ = hs_take_job(owner)
+  let tok_stop = owner.failover.handoff_in_flight.get("s-stop").unwrap_or(-1L)
+  let jobs = waiting_jobs(dir)
+  debug_assert(stop_session_at(db, owner, "s-stop", jobs, now + 21L, fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), "the person's stop")
+  debug_assert(!owner.failover.handoff_rate_limit_runs.contains("s-stop") && owner.failover.handoff_stopped_tokens.get("s-stop") == Some(tok_stop), "held turn let go, its handoff marked stopped")
+  scope(w, fn(s : Scope) -> Unit {
+    handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, NativeChatHandoffOutcome::{
+      deferred:false, resolved_runtime:"", choice: None, token: tok_stop, key: "s-stop", ws: "ws1", home_ws: "ws1", reason: "rate_limit", ok: false, retain_in_flight: false,
+      to: "", to_name: "", thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L,
+      error: "no eligible peer station available for handoff", turn: "t-stop", error_msg: "rate_limit",
+      fail_kind: TurnFailKind::RateLimit, pending_reply: None, subscription_only: true,
+    })
+  })
+  debug_assert(started.length() == 2 && fo_session_profile(db, "s-stop") == "a", "a stopped turn stays stopped, got " + fo_session_profile(db, "s-stop"))
+  debug_assert(!owner.failover.handoff_stopped_tokens.contains("s-stop") && owner.failover.handoff_failed_at.contains("s-stop"), "stop mark used, cooldown set")
+  debug_assert(hs_turn_end(db, "t-stop") == ("aborted", "other: stopped") && hs_rate_limit_notices(db, "s-stop") == 0, "ended as stopped, no rate-limit failure: " + hs_turn_end(db, "t-stop").1)
+
+  // A handoff that may have run on its target (`retain_in_flight`) never goes on here on OpenRouter.
+  fo_seed_session(db, "s-ret", "claude", "a", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-ret")
+  debug_assert(handle_turn_ended_failover_with(Some(w), None, eng, db, owner, "s-ret", r2_make_run("a", "t-ret", ["a"]), "rate_limit", now + 30L, 4000L, on_start=Some(open_cb), fail_kind=TurnFailKind::RateLimit), "retain case handoff first")
+  let _ = hs_take_job(owner)
+  let tok_ret = owner.failover.handoff_in_flight.get("s-ret").unwrap_or(-1L)
+  let parked_ret = take_parked_rate_limit_run(owner, "s-ret", tok_ret)
+  debug_assert(parked_ret.is_some(), "retain case held")
+  // (the settling step alone: its handler then ends the turn as rate-limited, `finish_with`)
+  scope(w, fn(s : Scope) -> Unit {
+    debug_assert(!rate_limit_handoff_failed_settle(w, s, eng, db, owner, dir, "s-ret", "t-ret", parked_ret, false, true, true, "rate_limit", now + 31L), "an uncertain handoff is not settled here")
+  })
+  debug_assert(started.length() == 2 && fo_session_profile(db, "s-ret") == "a", "uncertain handoff takes no key here")
+
+  eng.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff subscription: subscriptionOnly skips metered peers, a key-only target refuses it, and the next station takes it" (w : World) {
+  station_sys::set_world(w)
+  debug_assert(peer_summary_capacity(hs_desc("metered"), "claude", Some("opus"), subscription_only=true) == "none", "metered bucket is none")
+  debug_assert(peer_summary_capacity(hs_desc("metered"), "claude", Some("opus")) == "usable", "metered counts for any handoff")
+  debug_assert(peer_summary_capacity(hs_desc("prepaid"), "claude", Some("opus"), subscription_only=true) == "usable", "prepaid usable")
+  debug_assert(peer_summary_capacity(hs_desc(""), "claude", Some("opus"), subscription_only=true) == "usable", "an older station saying no billing still counts")
+
+  let open_sub = handoff_desc_without_metered(hs_desc("prepaid", open=true))
+  match prop(prop(open_sub, "scheduling"), "accountSummary") {
+    Arr(xs) => debug_assert(xs.length() == 1 && field(xs[0], "circuit") == "open", "a subscription's open circuit is kept for the policy")
+    _ => panic("summary kept")
+  }
+  match prop(prop(handoff_desc_without_metered(hs_desc("metered")), "scheduling"), "accountSummary") {
+    Arr(xs) => debug_assert(xs.length() == 0, "metered buckets left out")
+    _ => panic("summary kept as a list")
+  }
+
+  // Initiator: B says only metered (skipped), E is from before (skipped), D says no billing and refuses on admission,
+  // C takes it.
+  let dir = hs_dir("target")
+  let job = CrossStationHandoffJob::{ ..csh_make_job(dir, "s-t", "rate_limit", [("station-b", "B"), ("station-e", "E"), ("station-d", "D"), ("station-c", "C")], 1700000000000L), subscription_only: true }
+  let asked : Array[String] = []
+  let out = execute_cross_station_handoff_with(
+    job,
+    fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      let m = field(req, "method")
+      if m == "describe" {
+        return Ok(if dest == "station-b" { hs_desc("metered") } else if dest == "station-e" { hs_desc("prepaid", modern=false) } else if dest == "station-d" { hs_desc("") } else { hs_desc("prepaid") })
+      }
+      if m == HANDOFF_PREPARE {
+        debug_assert(prop(req, "subscriptionOnly") is Bool(true), "prepare says subscriptionOnly")
+        asked.push(dest)
+        if dest == "station-d" { return Err("no usable subscription account on target station") }
+        return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("session", base_codec::json_str("sc")), ("link", base_codec::json_str("l"))]))
+      }
+      Err("unexpected")
+    },
+    fn(_c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] { Ok(()) },
+  )
+  debug_assert(out.ok && out.to == "station-c" && out.subscription_only, "C takes it")
+  debug_assert(!asked.contains("station-b") && !asked.contains("station-e") && asked.contains("station-d"), "B and E never asked, D refused")
+  let _ = station_sys::unlink(handoff_out_path(dir, "s-t"))
+
+  // Native chat initiator: the same gate.
+  let chat_store = match station_store::Store::open(dir + "/chat.db") { Ok(st) => st; Err(e) => panic(e.message) }
+  let chat_tid = csh_chat_seed_native(chat_store.db, dir, "s-tc", "ws1", 2)
+  let chat_job = NativeChatHandoffJob::{ ..csh_chat_make_job(dir, chat_store.db, "s-tc", chat_tid, [("station-e", "E"), ("station-b", "B")], 1700000000000L), subscription_only: true }
+  let chat_asked : Array[String] = []
+  let chat_out = execute_native_chat_handoff_with(chat_job, fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+    if field(req, "method") == "describe" { return Ok(if dest == "station-b" { hs_desc("metered") } else { hs_desc("prepaid", modern=false) }) }
+    chat_asked.push(dest)
+    Err("unexpected " + dest)
+  })
+  debug_assert(!chat_out.ok && chat_asked.length() == 0, "a native chat asks neither the old nor the metered station")
+  chat_store.close()
+
+  // Enforced two-tier policy (edge, then core on spillover): an edge station with metered accounts alone, or with its
+  // subscription's circuit open, spills the subscription handoff over to core station C.
+  let spill_pol = "{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\"name\":\"edge\",\"labels\":{\"zone\":\"edge\"}},{\"name\":\"core\",\"labels\":{\"zone\":\"core\"}}],\"rules\":[{\"id\":\"sub\",\"match\":{\"kind\":\"session_handoff\"},\"tiers\":[{\"name\":\"edge\",\"pool\":\"edge\"},{\"name\":\"core\",\"pool\":\"core\"}],\"spilloverOn\":[\"no_candidate\",\"circuit_open\",\"capacity\"]}]}"
+  let enforced_pol = match sched_kept(spill_pol).enforced() { Some(p) => base_codec::json_stringify(p); None => panic("policy") }
+  for edge_open in [false, true] {
+    let pol_job = CrossStationHandoffJob::{
+      ..csh_make_job(dir, "s-tp", "rate_limit", [("station-b", "B"), ("station-c", "C")], 1700000000000L),
+      connect: "connect-edge", policy_json: enforced_pol, subscription_only: true,
+    }
+    let pol_asked : Array[String] = []
+    let pol_out = execute_cross_station_handoff_with(
+      pol_job,
+      fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+        if field(req, "method") == "describe" {
+          return Ok(if dest == "station-b" { if edge_open { hs_desc("prepaid", zone="edge", open=true) } else { hs_desc("metered", zone="edge") } } else { hs_desc("prepaid", zone="core") })
+        }
+        pol_asked.push(dest)
+        if field(req, "method") == HANDOFF_PREPARE {
+          return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("session", base_codec::json_str("sc")), ("link", base_codec::json_str("l"))]))
+        }
+        Err("unexpected")
+      },
+      fn(_c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] { Ok(()) },
+    )
+    debug_assert(pol_out.ok && pol_out.to == "station-c" && !pol_asked.contains("station-b"), "the policy spills over to core C (edge open: " + edge_open.to_string() + "): " + pol_out.error)
+    let _ = station_sys::unlink(handoff_out_path(dir, "s-tp"))
+  }
+  debug_assert(!may_have_run_handoff_error("no usable subscription account on target station"), "a subscription refusal ran nothing")
+
+  // Target: a station with OpenRouter alone refuses a subscriptionOnly handoff, takes any other.
+  hs_config(dir, false, true)
+  let store = hs_store(dir)
+  let owner = wt_test_owner(dir)
+  let now = 1700000000000L
+  hs_spend(store.db, owner, dir, "a", now)
+  let cfg = match failover_disk_json(None, dir + "/config.json") { Ok(c) => c; Err(e) => panic(e) }
+  match handoff_admit_local(None, store.db, owner, cfg, Some("ws1"), now, "claude", Some("opus"), "ws1", subscription_only=true) {
+    Err(e) => debug_assert(e.contains("no usable subscription account"), "refusal says why: " + e)
+    Ok(_) => panic("OpenRouter-only target must refuse subscriptionOnly")
+  }
+  match handoff_admit_local(None, store.db, owner, cfg, Some("ws1"), now, "claude", Some("opus"), "ws1") {
+    Ok((_, p)) => debug_assert(p.id == "or", "any handoff may take OpenRouter")
+    Err(e) => panic("plain handoff refused: " + e)
+  }
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff subscription: sessions on a key, pinned ones and manual handoffs keep their ways; a free subscription here goes first" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("keep")
+  hs_config(dir, true, true)
+  let store = hs_store(dir)
+  let db = store.db
+  let owner = hs_owner(dir)
+  let now = 1700000000000L
+
+  fo_seed_session(db, "s-or", "claude", "or", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-or")
+  fo_seed_session(db, "s-pin", "claude", "a", 1, "NULL", "opus")
+  ss_keep_auto(db, "s-pin")
+  fo_seed_session(db, "s-sub", "claude", "a", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-sub")
+  let cfg = match failover_disk_json(None, dir + "/config.json") { Ok(c) => c; Err(e) => panic(e) }
+  debug_assert(handoff_profile_is_billed_api(Some(w), cfg, dir, "or", "claude") && !handoff_profile_is_billed_api(Some(w), cfg, dir, "a", "claude"), "billed judged by billed_per_use")
+  debug_assert(!handoff_session_eligible(db, owner, hs_row(db, "s-pin"), true), "a pinned session is never handed off")
+  debug_assert(handoff_session_eligible(db, owner, hs_row(db, "s-sub"), false), "a subscription's session may be")
+  // (a session already on OpenRouter whose turn hits its limit picks as before: no handoff asked first)
+  match spend_profile_commit(None, db, owner, "s-or", "or", "rate_limit", now, subscription_first=true) {
+    (Switched(_, _, _, next), _) => debug_assert(next == "a" || next == "b", "a subscription next, got " + next)
+    _ => panic("expected a switch off OpenRouter")
+  }
+
+  // (b free here: a's session moves to b, no handoff)
+  hs_spend(db, owner, dir, "a", now)
+  let _ = hs_preturn(Some(w), db, owner, "s-sub", now)
+  debug_assert(fo_session_profile(db, "s-sub") == "b" && hs_take_job(owner).is_none(), "local subscription first, no handoff")
+  // (its rate limit on a with b free: b, no handoff)
+  fo_seed_session(db, "s-sub2", "claude", "a", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-sub2")
+  match spend_profile_commit(None, db, owner, "s-sub2", "a", "rate_limit", now, subscription_first=true) {
+    (Switched(_, _, _, next), _) => debug_assert(next == "b", "b next, got " + next)
+    _ => panic("expected a switch to b")
+  }
+  // (a pinned subscription session at its limit: no handoff of any kind, as before)
+  match spend_profile_commit(None, db, owner, "s-pin", "a", "rate_limit", now, subscription_first=true) {
+    (Exhausted, _) => ()
+    _ => panic("pinned stays exhausted")
+  }
+
+  // (a manual handoff asks any account)
+  owner.failover.handoff_failed_at.clear()
+  debug_assert(try_submit_cross_station_handoff(Some(w), db, owner, "s-or", "manual", "", now, "", "", TurnFailKind::Other, None).is_ok(), "manual submitted")
+  debug_assert(hs_take_job(owner) == Some(("manual", false, true)), "manual handoff is not subscriptionOnly")
+
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff subscription: a stopped turn whose handoff went through is not taken up on the target" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("stop-ok")
+  hs_config(dir, false, true)
+  let store = hs_store(dir)
+  let db = store.db
+  let owner = hs_owner(dir)
+  let eng = r2_test_engine(dir, owner.events)
+  let now = 1700000000000L
+  let jobs = waiting_jobs(dir)
+  let no_start = fn(_row : Map[String, base_codec::Json], _turn : String, _prompt : String, _tried : Array[String]) -> Result[Unit, String] { Err("not started") }
+
+  // Connect: the stopped turn's message is not handed on; one that came after it is.
+  hs_seed_connect(db, "s-cok", "a", "om_cok")
+  // (a connect chat's turn kept in the store alone: its actor would post the thread's live card)
+  r2_seed_turn(db, "s-cok", "t-cok", "a", "message", 1000L)
+  debug_assert(handle_turn_ended_failover_with(Some(w), None, eng, db, owner, "s-cok", r2_make_run("a", "t-cok", ["a"]), "rate_limit", now, 1000L, on_start=Some(no_start), fail_kind=TurnFailKind::RateLimit), "connect handoff first")
+  let _ = hs_take_job(owner)
+  let tok_c = owner.failover.handoff_in_flight.get("s-cok").unwrap_or(-1L)
+  debug_assert(stop_session_at(db, owner, "s-cok", jobs, now + 1L, fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), "stop")
+  let tid = match db.first("SELECT id FROM threads WHERE thread_ts='om_cok'", []) { Ok(Some(r)) => int_column(r, "id"); _ => panic("tid") }
+  let _ = db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,2,'message','m-after','person','lin@example.com','after the stop',3)", [sql_db::int64_to_json(tid)])
+  // (the test's engine has no Feishu to post the thread's live card to as the turn ends: the session ends as a chat's)
+  let _ = db.run("UPDATE sessions SET connect='chat' WHERE key='s-cok'", [])
+  let _ = handoff_write_json(handoff_out_path(dir, "s-cok"), base_codec::json_obj([("handoffId", base_codec::json_str("ho-cok")), ("session", base_codec::json_str("s-cok")), ("state", base_codec::json_str("preparing"))]))
+  scope(w, fn(s : Scope) -> Unit {
+    handle_cross_station_handoff_done(w, s, eng, db, owner, dir, None, CrossStationHandoffOutcome::{
+      deferred:false, resolved_runtime:"", choice: None, token: tok_c, key: "s-cok", ws: "ws1", reason: "rate_limit", ok: true, retain_in_flight: false,
+      to: "station-b", to_name: "B", target_session: "sb", target_link: "l", handoff_id: "ho-cok", error: "",
+      threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: tid, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_cok", title: "T", auto_title: "", connect: "feishu-1", captured_max_n: 1L }]),
+      triggers: ImmArray::from_array([HandoffTriggerMsg::{ channel: "oc_1", thread_ts: "om_cok", ts: "m-1", author: "lin@example.com", text: "hi", attachments: "" }]),
+      turn: "t-cok", error_msg: "rate_limit", fail_kind: TurnFailKind::RateLimit, pending_reply: None, subscription_only: true,
+    })
+  })
+  let sent : Array[String] = []
+  match handoff_read_json(handoff_out_path(dir, "s-cok")) {
+    Some(rec) => { for m in values(prop(rec, "triggeringMessages")) { sent.push(field(m, "ts")) } }
+    None => panic("out file")
+  }
+  debug_assert(sent == ["m-after"], "only what came after the stop goes on: " + sent.join(","))
+  debug_assert(hs_turn_end(db, "t-cok") == ("aborted", "other: stopped"), "connect turn ended as stopped: " + hs_turn_end(db, "t-cok").1)
+
+  eng.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff subscription: a stopped native chat turn whose staging went through is not committed" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("stop-nok")
+  hs_config(dir, false, true)
+  let store = hs_store(dir)
+  let db = store.db
+  let owner = hs_owner(dir)
+  let eng = r2_test_engine(dir, owner.events)
+  let now = 1700000000000L
+  let jobs = waiting_jobs(dir)
+  let no_start = fn(_row : Map[String, base_codec::Json], _turn : String, _prompt : String, _tried : Array[String]) -> Result[Unit, String] { Err("not started") }
+
+  // Native chat: nothing committed, the turn ended as stopped, the target's staging left to the recovery to abort.
+  fo_seed_session(db, "s-nok", "claude", "a", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-nok")
+  hs_turn(eng, db, "s-nok", "t-nok", "a")
+  debug_assert(handle_turn_ended_failover_with(Some(w), None, eng, db, owner, "s-nok", r2_make_run("a", "t-nok", ["a"]), "rate_limit", now + 2L, 2000L, on_start=Some(no_start), fail_kind=TurnFailKind::RateLimit), "native handoff first")
+  let _ = hs_take_job(owner)
+  let tok_n = owner.failover.handoff_in_flight.get("s-nok").unwrap_or(-1L)
+  debug_assert(stop_session_at(db, owner, "s-nok", jobs, now + 3L, fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), "stop")
+  scope(w, fn(s : Scope) -> Unit {
+    handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, NativeChatHandoffOutcome::{
+      deferred:false, resolved_runtime:"", choice: None, token: tok_n, key: "s-nok", ws: "ws1", home_ws: "ws1", reason: "rate_limit", ok: true, retain_in_flight: false,
+      to: "station-b", to_name: "B", thread_a: 1L, thread_b: 7L, target_link: "l", handoff_id: "ho-nok", exported_max_n: 1L, exported_max_letter_n: 0L,
+      error: "", turn: "t-nok", error_msg: "rate_limit", fail_kind: TurnFailKind::RateLimit, pending_reply: None, subscription_only: true,
+    })
+  })
+  let handed = match db.first("SELECT COUNT(*) AS c FROM handed_over WHERE session='s-nok'", []) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
+  debug_assert(handed == 0L, "nothing committed for a stopped turn")
+  debug_assert(hs_turn_end(db, "t-nok") == ("aborted", "other: stopped"), "native turn ended as stopped: " + hs_turn_end(db, "t-nok").1)
+  debug_assert(owner.failover.handoff_in_flight.contains("s-nok"), "kept in flight for the recovery to abort the target's staging")
+  eng.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff subscription: the last resort takes a key on another runtime, one with no runtime named too; a refill keeps to subscriptions" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("last")
+  let cfg_text = "{\"profiles\":[" +
+  "{\"id\":\"cx\",\"name\":\"cx\",\"runtime\":\"codex\",\"home\":\"homes/cx\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"opus\"]}," +
+  "{\"id\":\"ant\",\"name\":\"ant\",\"home\":\"homes/ant\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk-ant\"},\"models\":[\"opus\"]}" +
+  "]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_text.to_bytes(), 384), "write config")
+  let store = hs_store(dir)
+  let db = store.db
+  fo_set_status(db, "cx", "{\"state\":\"ok\",\"checkedAt\":100}", "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":0}],\"checkedAt\":100}")
+  fo_set_status(db, "ant", "{\"state\":\"ok\",\"checkedAt\":100}", "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":0}],\"checkedAt\":100}")
+  let owner = hs_owner(dir)
+  let now = 1700000000000L
+  fo_seed_session(db, "s-cx", "codex", "cx", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-cx")
+  fo_seed_session(db, "s-cx2", "codex", "cx", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-cx2")
+  match spend_profile_commit(None, db, owner, "s-cx", "cx", "rate_limit", now) {
+    (Exhausted, _) => ()
+    _ => panic("a subscription never takes a key on another runtime but as the last resort")
+  }
+  match spend_profile_commit(None, db, owner, "s-cx2", "cx", "rate_limit", now, mark_spent=false, paid_fallback=true) {
+    (Switched(_, _, rt, next), _) => debug_assert(next == "ant" && rt != "codex", "the key with no runtime named, on another runtime: " + rt + "/" + next)
+    _ => panic("the last resort takes the key on another runtime")
+  }
+  store.close()
+
+  // Refill: a lease taken back goes on with any account here rather than none; a subscription kept stays.
+  let dir2 = hs_dir("refill")
+  hs_config(dir2, false, true)
+  let store2 = hs_store(dir2)
+  let db2 = store2.db
+  let owner2 = hs_owner(dir2)
+  hs_spend(db2, owner2, dir2, "a", now)
+  let cfg2 = match failover_disk_json(None, dir2 + "/config.json") { Ok(c) => c; Err(e) => panic(e) }
+  fo_seed_session(db2, "s-gone", "claude", "lease-gone", 0, "NULL", "opus")
+  ss_keep_auto(db2, "s-gone")
+  fo_seed_session(db2, "s-kept", "claude", "a", 0, "NULL", "opus")
+  ss_keep_auto(db2, "s-kept")
+  let (_, p_gone) = refill_failover(None, db2, owner2, cfg2, Some("ws1"), now, hs_row(db2, "s-gone"), "s-gone", false)
+  debug_assert(p_gone == "or", "a lease gone goes on rather than start on none, got " + p_gone)
+  let (_, p_kept) = refill_failover(None, db2, owner2, cfg2, Some("ws1"), now, hs_row(db2, "s-kept"), "s-kept", false)
+  debug_assert(p_kept == "a" && fo_session_profile(db2, "s-kept") == "a", "a subscription kept takes no key on its refill, got " + p_kept)
+  store2.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir2)
+}

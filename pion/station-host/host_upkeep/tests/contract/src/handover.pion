@@ -18,7 +18,27 @@ let MACHINE : host_upkeep::MachineLogins = host_upkeep::MachineLogins::new()
 fn station_dir(w : World, data : String, notes : Bool) -> Result[Unit,String] {
   if !fs_mkdir_p(w,data + "/mesh") { return Err("cannot make " + data) }
   fs_write(w,data + "/config.json","{\"language\":\"en\",\"profiles\":[{\"id\":\"cc\",\"name\":\"Claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk-test\"}}]}")?
-  let store = match station_store::Store::open(data + "/stillfail.db") { Ok(s) => s; Err(e) => return Err(e.message) }
+  let db_path = data + "/stillfail.db"
+  if clone_template_db(db_path) {
+    if !notes { return Ok(()) }
+    let ws = data + "/sessions/chat/c-1/workspace"
+    if !fs_mkdir_p(w,ws) { return Err("cannot make " + ws) }
+    fs_write(w,ws + "/notes.md","# notes\n")?
+    let db = match sql_db::Db::attach(db_path, wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+    let _ = db.exec("PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON")
+    let r = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+      station_store::insert_session_in(t,station_store::NewSession::{key:KEY,connect:"stillfail",sess_scope:"thread",title:Some("one"),created_by:None,created_by_sub:None,runtime:"claude",profile:"cc",model:None,effort:None,workspace:ws,cwd:None,token:"t-1",created_at:1L,last_active_at:1L,ws:None,told_notes:0L,profile_pinned:None,profiles:None,runtime_session_id:None,fast:None,context:None,speed:None,tui:false})?
+      let thread = station_store::open_thread_of(t,"chat","c-1",Some("one"),None,1L,KEY)?
+      let _ = station_store::join_thread(t,thread,KEY,"stillfail",1L)?
+      for text in ["first","alpha-reply-1"] {
+        let _ = station_store::insert_message_in_tx(t,station_store::NewMessage::{thread:thread,ts:None,author_kind:"person",author:"ada",agent_identity:None,text:Some(text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:2L})?
+      }
+      Ok(())
+    })
+    db.close()
+    return match r { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+  }
+  let store = match station_store::Store::open(db_path) { Ok(s) => s; Err(e) => return Err(e.message) }
   if !notes { store.close(); return Ok(()) }
   let ws = data + "/sessions/chat/c-1/workspace"
   if !fs_mkdir_p(w,ws) { return Err("cannot make " + ws) }
@@ -39,6 +59,24 @@ fn station_dir(w : World, data : String, notes : Bool) -> Result[Unit,String] {
   match r { Ok(_) => Ok(()); Err(e) => Err(e.message) }
 }
 
+// A station's store held open for a case, as its sessions actor holds it while the station runs: each of the case's
+// own short connections closing is then never the file's last, so SQLite does not checkpoint, delete and make its WAL
+// again (three syncs a close) where the station it plays would not.
+fn hold_stores(datas : Array[String]) -> Result[Array[sql_db::Db],String] {
+  let held : Array[sql_db::Db] = []
+  for data in datas {
+    match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+      Ok(d) => held.push(d)
+      Err(e) => { let_go(held); return Err(e.message) }
+    }
+  }
+  Ok(held)
+}
+
+fn let_go(held : Array[sql_db::Db]) -> Unit {
+  for d in held { d.close() }
+}
+
 fn one(data : String, sql : String) -> base_codec::Json {
   match sql_db::Db::attach(data + "/stillfail.db") {
     Ok(db) => { let v = match db.first(sql,[base_codec::json_str(KEY)]) { Ok(Some(r)) => sql_db::row_val(r,"v"); _ => base_codec::json_str("<none>") }; db.close(); v }
@@ -49,6 +87,13 @@ fn one(data : String, sql : String) -> base_codec::Json {
 fn said(j : base_codec::Json) -> String { base_codec::json_stringify(j) }
 
 fn jget(j : base_codec::Json, k : String) -> base_codec::Json { base_codec::json_get(j,k).unwrap_or(base_codec::json_null()) }
+
+// A sender of files none of whose failures is to be sent again (`SendFail`), of one that says only why.
+fn sent_plain(send : (base_codec::Json, station_sys::ReadOnlyFile) -> Result[base_codec::Json, String]) -> ((base_codec::Json, station_sys::ReadOnlyFile) -> Result[base_codec::Json, host_upkeep::SendFail]) {
+  fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, host_upkeep::SendFail] {
+    match send(req, f) { Ok(a) => Ok(a); Err(e) => Err(host_upkeep::send_failed(e)) }
+  }
+}
 
 // A file sent as the mesh takes it in (host_mesh peer_stream.pion): written and hashed as it is read into a file of its
 // own in the hand-overs' spool, handed on by its path and hash; the file closed as the plane closes it.
@@ -91,9 +136,9 @@ fn hand(w : World, a : String, b : String, cut : String, again : Bool) -> Result
     let text = base_codec::json_stringify(req)
     if again && method == "handover.rows" { let _ = ins.answer_from(w,"A","w1",text,bytes,flushing=Some(contract_noop_flush)) }
     ins.answer_from(w,"A","w1",text,bytes,flushing=Some(contract_noop_flush))
-  },fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
+  },sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
     ins.answer_from(w,"A","w1",base_codec::json_stringify(req),None,spool=spooled(b,f),flushing=Some(contract_noop_flush))
-  })
+  }))
   ins.release_all_update_holds()
   debug_assert(saw_active_hold, "hand_over held UpdateHold during execution")
   debug_assert(host_runtime::update_holds_count() == base_holds, "hand_over and HandIns released all UpdateHolds")
@@ -101,16 +146,33 @@ fn hand(w : World, a : String, b : String, cut : String, again : Bool) -> Result
 }
 
 pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,String] {
+  // (these make their own stations under root: none of alpha's and beta's)
+  if case == "w7b-handover-history" { return w7b_handover_history_case(w,root) }
+  if case == "w7b-handover-history-1" { return w7b_handover_history_pair1(w,root) }
+  if case == "w7b-handover-history-2" { return w7b_handover_history_pair2(w,root) }
+  if case == "w7b-handover-conversation" { return w7b_handover_conversation_case(w,root) }
+  if case == "w7b-handover-flush" { return w7b_handover_flush_case(w,root) }
+  if case == "w7b-handover-flush-30" { return w7b_flush_packed_case(w,root,30) }
+  if case == "w7b-handover-flush-60" { return w7b_flush_packed_case(w,root,60) }
+  if case == "w7b-handover-flush-fail" { return w7b_flush_fail_case(w,root) }
+  if case == "w7b-handover-flush-reboot" { return w7b_flush_reboot_case(w,root) }
+  if case == "w18-handover-told-back-flush" { return w18_handover_case(w,root) }
+  if case == "w18-handover-p1" { return w18_part1_kept_sends(w,root) }
+  if case == "w18-handover-p2" { return w18_part2_handed_return(w,root) }
+  if case == "w18-handover-p3" { return w18_part3_mend_and_drop(w,root) }
   let a = root + "/alpha"
   let b = root + "/beta"
   station_dir(w,a,true)?
   station_dir(w,b,false)?
+  let held = hold_stores([a,b])?
+  let r = handover_case_held(w,root,a,b,case)
+  let_go(held)
+  r
+}
+
+fn handover_case_held(w : World, root : String, a : String, b : String, case : String) -> Result[Unit,String] {
   if case.starts_with("lend-") { return lend_case(w,a,case) }
   if case.starts_with("connect-") { return connect_case(w,a,b,case) }
-  if case == "w7b-handover-history" { return w7b_handover_history_case(w,root) }
-  if case == "w7b-handover-conversation" { return w7b_handover_conversation_case(w,root) }
-  if case == "w7b-handover-flush" { return w7b_handover_flush_case(w,root) }
-  if case == "w18-handover-told-back-flush" { return w18_handover_case(w,root) }
   if case == "w5-handover-parity" { return w5_handover_parity_case(w,a,b,root) }
   if case == "move-accounts-machines" {
     // (a plan asking after this machine's Claude Code and Codex logins at once: one reading of both, both mapped)
@@ -178,7 +240,8 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
   }
   if case == "gone-answer-lost" || case == "not-gone" {
     // (a login lent for the chat as the mover lends it, then its hand-over failing: as the mover ends it)
-    fs_write(w,a + "/config.json","{\"language\":\"en\",\"profiles\":[{\"id\":\"cc\",\"name\":\"Claude\",\"runtime\":\"claude\"}]}")?
+    fs_write(w,a + "/config.json","{\"language\":\"en\",\"profiles\":[{\"id\":\"cc\",\"name\":\"Claude\",\"runtime\":\"claude\",\"share\":{\"id\":\"sh-0123456789ab\",\"allow\":[\"A\",\"B\"]}}]}")?
+    fs_write(w,b + "/config.json","{\"language\":\"en\",\"profiles\":[{\"id\":\"cc\",\"name\":\"Claude\",\"runtime\":\"claude\",\"share\":{\"id\":\"sh-0123456789ab\",\"borrowed\":true,\"host\":\"A\"}}]}")?
     let db = match sql_db::Db::attach(a + "/stillfail.db") { Ok(d) => d; Err(e) => return Err(e.message) }
     let share = "sh-0123456789ab"
     let l = host_upkeep::lend_for_chat(w,a,db,"A","w1","w1","B",KEY,fn(_ : base_codec::Json) -> Result[base_codec::Json,String] { Ok(base_codec::json_obj([])) },fn(_ : String) -> Result[host_upkeep::LentShare,String] { Ok(host_upkeep::LentShare::{share:share,made:true,widened:false}) },fn(_ : host_upkeep::LentShare) -> Bool { true })?
@@ -446,7 +509,7 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     let r = host_upkeep::hand_over(w,o,hooks,fn(req : base_codec::Json, _bytes : Option[String]) -> Result[base_codec::Json,String] {
       asked.push(base_codec::json_stringify(req))
       Err("not asked")
-    },fn(_req : base_codec::Json, _f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] { Err("not asked") })
+    },sent_plain(fn(_req : base_codec::Json, _f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] { Err("not asked") }))
     match r { Ok(_) => return Err("handed over from a cloud archive this station does not read"); Err(e) => debug_assert(e.contains("cloud archive"),e) }
     debug_assert(asked.length() == 0,"nothing asked of the other station")
     debug_assert(said(one(a,"SELECT cloud_evicted_at v FROM sessions WHERE key=?1")) == "5","here as it was")
@@ -467,9 +530,9 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
       }
       let answer = ins.answer_from(w,"A","w1",base_codec::json_stringify(req),bytes,flushing=Some(contract_noop_flush))?
       Ok(if method == "handover.begin" { match answer { Obj(f) => { let c : Array[(String,base_codec::Json)] = []; for x in f { let (k,_) = x; if k != "letterDeliveries" { c.push(x) } }; base_codec::json_obj(c) }; o2 => o2 } } else { answer })
-    },fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
+    },sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
       ins.answer_from(w,"A","w1",base_codec::json_stringify(req),None,spool=spooled(b,f),flushing=Some(contract_noop_flush))
-    })
+    }))
     match r { Ok(_) => return Err("went without the letter that came as it went"); Err(e) => debug_assert(e.contains("goes on here"),e) }
     debug_assert(said(one(a,"SELECT COUNT(*) v FROM letter_deliveries WHERE session=?1 AND delivered_at IS NULL")) == "1","the letter still to be taken here")
     debug_assert(said(one(a,"SELECT COUNT(*) v FROM handed_over WHERE session=?1")) == "0","not said gone")
@@ -542,9 +605,9 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     let ins_a = host_upkeep::HandIns::{data:a,here:"A",home:"w1",lang:host_upkeep::config_lang(w,a),shown:fn(_ : Array[String]) -> Unit { () },hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },machines:fn() -> Map[String,Bool] { MACHINE.snapshot(w) },update_holds:Mutex::new(Map::new()),in_index:Mutex::new(host_upkeep::HandInIndex::new()),stop:host_runtime::CancelToken::new()}
     let hooks = host_upkeep::HandoverHooks::{hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },release_stopped:fn(_ : String) -> Unit { () },changed:fn(_ : Array[String]) -> Unit { () }}
     let o = host_upkeep::HandOut::{data:b,here:"B",home:"w1",id:"h-back",to:"A",to_name:"alpha",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,b),stopped_for:"",no_history:false}
-    host_upkeep::hand_over(w,o,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { ins_a.answer_from(w,"B","w1",base_codec::json_stringify(req),bytes,flushing=Some(contract_noop_flush)) },fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
+    host_upkeep::hand_over(w,o,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { ins_a.answer_from(w,"B","w1",base_codec::json_stringify(req),bytes,flushing=Some(contract_noop_flush)) },sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
       ins_a.answer_from(w,"B","w1",base_codec::json_stringify(req),None,spool=spooled(a,f),flushing=Some(contract_noop_flush))
-    })?
+    }))?
     debug_assert(!fs_exists(w,a + "/sessions/chat/c-1/workspace/notes.md"),"a file removed there stays removed when it comes back")
     // (a file git ignores in its checkout here is no file of the copy's: it never went, and stays)
     debug_assert(fs_read(w,a + "/sessions/chat/c-1/workspace/local.env").unwrap_or("") == "SECRET=here\n","an ignored file of this station's checkout stays")
@@ -611,9 +674,9 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     let fail_res = host_upkeep::hand_over(w,o_show_fail,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] {
       match base_codec::json_get(req,"method") { Some(Str("handover.show")) => return Err("peer dropped before show"); _ => () }
       ins.answer_from(w,"A","w1",base_codec::json_stringify(req),bytes,flushing=Some(contract_noop_flush))
-    },fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
+    },sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
       ins.answer_from(w,"A","w1",base_codec::json_stringify(req),None,spool=spooled(b,f),flushing=Some(contract_noop_flush))
-    })
+    }))
     debug_assert(fail_res.is_err(),"hand_over fails when handover.show fails")
     debug_assert(hold_calls == 1 && release_calls == 1 && !move_held,"orthogonal move hold acquired and released")
     debug_assert(release_stopped_calls == 0 && stopped_held,"stopped hold NOT released when show failed")
@@ -632,9 +695,9 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     let o_ok = host_upkeep::HandOut::{data:a,here:"A",home:"w1",id:"h-held-ok",to:"B",to_name:"beta",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,a),stopped_for:"",no_history:false}
     host_upkeep::hand_over(w,o_ok,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] {
       ins.answer_from(w,"A","w1",base_codec::json_stringify(req),bytes,flushing=Some(contract_noop_flush))
-    },fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
+    },sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
       ins.answer_from(w,"A","w1",base_codec::json_stringify(req),None,spool=spooled(b,f),flushing=Some(contract_noop_flush))
-    })?
+    }))?
     debug_assert(hold_calls == 2 && release_calls == 2 && !move_held,"move hold acquired and released on success")
     debug_assert(release_stopped_calls == 1 && !stopped_held,"release_stopped called once after peer show succeeded")
     debug_assert(host_upkeep::arrived_stopped(a).length() == 0,"stopped.log forgotten after peer show succeeded")

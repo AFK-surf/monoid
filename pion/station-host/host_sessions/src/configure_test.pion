@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "sql_db"
 import "station_drivers"
@@ -25,11 +26,11 @@ fn test_args(text : String) -> base_codec::Json {
 // Every runtime has the one login `p-<runtime>`; a login named that is not one refused.
 fn test_picker(picked : Array[String]) -> (String) -> Picker {
   fn(ws : String) -> Picker {
-    Picker::{run:fn(runtime : String, _model : Option[String], named : String) -> Result[station_drivers::Profile,sql_db::SqlError] {
+    Picker::{run:fn(runtime : String, _model : Option[String], named : String, _speed : String) -> Result[station_drivers::Profile,sql_db::SqlError] {
       picked.push(ws + ":" + runtime + ":" + named)
       if named != "" && named != "p-" + runtime { return Err(reject("no " + runtime + " profile available in this workspace")) }
       Ok(station_drivers::Profile::default("p-" + runtime,station_drivers::runtime_kind_from_str(runtime),"/h"))
-    },repick_in:fn(_runtime : String, _model : Option[String], _pool : Array[String]) -> Result[station_drivers::Profile,sql_db::SqlError] { Err(reject("fallback")) },runtimes:fn(model : String) -> Array[String] { if model.starts_with("gpt") { ["codex"] } else if model == "both" { ["codex","cursor"] } else { ["claude"] } },check_runtime_models:fn(_runtime : String, _model : Option[String]) -> Result[Unit,sql_db::SqlError] { Ok(()) }}
+    },repick_in:fn(_runtime : String, _model : Option[String], _pool : Array[String], _speed : String) -> Result[station_drivers::Profile,sql_db::SqlError] { Err(reject("fallback")) },runtimes:fn(model : String) -> Array[String] { if model.starts_with("gpt") { ["codex"] } else if model == "both" { ["codex","cursor"] } else { ["claude"] } },check_runtime_models:fn(_runtime : String, _model : Option[String]) -> Result[Unit,sql_db::SqlError] { Ok(()) }}
   }
 }
 
@@ -46,7 +47,7 @@ test "chat_configure reads itself by self, by its link and by its thread's addre
     match here(db,"me","{\"chat\":\"" + chat + "\"}",picked) {
       Ok((target,out)) => {
         debug_assert(target == "me","resolved: " + chat)
-        debug_assert(field(out,"runtime") == "claude" && field(out,"project") == "Pion","described: " + base_codec::json_stringify(out))
+        debug_assert(field(out,"runtime") == "claude" && prop(out,"project") is Null && prop(out,"project_locked") is Null,"described: " + base_codec::json_stringify(out))
         debug_assert(base_codec::json_stringify(prop(out,"tags")) == "[\"ui\"]","tags")
       }
       Err(e) => panic(chat + ": " + e.message)
@@ -69,7 +70,7 @@ test "another runtime keeps the run it leaves and takes a login of its own, its 
   match db.first("SELECT runtime,profile,model,effort,speed,fast,tui,context,context_before,original_runtime,runtime_session_id FROM sessions WHERE key='me'",[]) {
     Ok(Some(r)) => {
       debug_assert(text_column(r,"runtime") == "codex" && text_column(r,"profile") == "p-codex","runtime and login")
-      debug_assert(text_column(r,"model") == "gpt-6" && text_column(r,"effort") == "high","model, effort kept")
+      debug_assert(text_column(r,"model") == "gpt-6" && matches_null(sql_db::row_val(r,"effort")),"the model asked, at its own effort")
       debug_assert(matches_null(sql_db::row_val(r,"speed")) && matches_null(sql_db::row_val(r,"tui")) && matches_null(sql_db::row_val(r,"fast")),"speed, mode reset")
       debug_assert(matches_null(sql_db::row_val(r,"context")) && matches_null(sql_db::row_val(r,"context_before")),"context reset")
       debug_assert(text_column(r,"original_runtime") == "claude","original runtime kept")
@@ -101,7 +102,8 @@ test "repick hands the login back to the station; a bad change is refused whole"
   db.close()
 }
 
-test "a preset of this station sets its model config; model, speed and context as asked" {
+test "a preset of this station sets its model config; model, speed and context as asked" (w : World) {
+  station_sys::set_world(w)
   let db = configure_store()
   let picked : Array[String] = []
   let presets = fn() -> Array[base_codec::Json] { [test_args("{\"id\":\"p1\",\"name\":\"Deep\",\"model\":{\"runtime\":\"codex\",\"model\":\"gpt-6\",\"effort\":\"xhigh\"}}")] }
@@ -194,15 +196,16 @@ test "a lead change is said in the led chat, coded, naming its leader" {
   db.close()
 }
 
-test "runtime switch pre-checks models enabled: mixed profiles pass, all-off refuses with omitted model and explicit profile" {
+test "runtime switch pre-checks models enabled: mixed profiles pass, all-off refuses with omitted model and explicit profile" (w : World) {
+  station_sys::set_world(w)
   let db = configure_store()
   // Session `me` starts on claude with model "opus"; switching to codex omitting `model` passes `None` to check_runtime_models.
   let seen_models : Array[String] = []
   let pick_ok = Picker::{
-    run: fn(rt : String, _m : Option[String], _n : String) -> Result[station_drivers::Profile, sql_db::SqlError] {
+    run: fn(rt : String, _m : Option[String], _n : String, _speed : String) -> Result[station_drivers::Profile, sql_db::SqlError] {
       Ok(station_drivers::Profile::default("p-" + rt, station_drivers::runtime_kind_from_str(rt), "/h"))
     },
-    repick_in: fn(_rt : String, _m : Option[String], _pool : Array[String]) -> Result[station_drivers::Profile, sql_db::SqlError] { Err(reject("fallback")) },
+    repick_in: fn(_rt : String, _m : Option[String], _pool : Array[String], _speed : String) -> Result[station_drivers::Profile, sql_db::SqlError] { Err(reject("fallback")) },
     runtimes: fn(_m : String) -> Array[String] { ["codex"] },
     check_runtime_models: fn(rt : String, m : Option[String]) -> Result[Unit, sql_db::SqlError] {
       seen_models.push(rt + ":" + m.unwrap_or("<none>"))
@@ -219,7 +222,8 @@ test "runtime switch pre-checks models enabled: mixed profiles pass, all-off ref
   }
   debug_assert(seen_models.length() == 2 && seen_models[0] == "codex:<none>" && seen_models[1] == "codex:<none>", "omitted model passed None")
   // Direct config check for mixed vs all-disabled profiles in a workspace:
-  let dir = station_sys::tmpdir() + "/stillfail-rt-models-check"
+  let suffix = match station_sys::random_hex(6) { Ok(h) => h; Err(e) => panic("random_hex failed: " + e) }
+  let dir = station_sys::tmpdir() + "/stillfail-rt-models-check-" + suffix
   let _ = station_sys::mkdir_p(dir)
   let all_off = "{\"profiles\":[{\"id\":\"c1\",\"name\":\"C1\",\"runtime\":\"claude\",\"home\":\"h1\",\"modelPolicy\":\"allowlist\",\"allowedModels\":[],\"models\":[\"opus\"]}]}"
   let _ = station_sys::write_file_atomic(dir + "/config.json", all_off.to_bytes())
@@ -231,7 +235,24 @@ test "runtime switch pre-checks models enabled: mixed profiles pass, all-off ref
   let mixed = "{\"profiles\":[{\"id\":\"c1\",\"name\":\"C1\",\"runtime\":\"claude\",\"home\":\"h1\",\"modelPolicy\":\"allowlist\",\"allowedModels\":[],\"models\":[\"opus\"]},{\"id\":\"c2\",\"name\":\"C2\",\"runtime\":\"claude\",\"home\":\"h2\",\"models\":[\"opus\"]}]}"
   let _ = station_sys::write_file_atomic(dir + "/config.json", mixed.to_bytes())
   debug_assert(runtime_models_check_at(None, db, dir, "ws1", "ws1", "claude", None).is_ok(), "mixed profiles must not false-positive noModelEnabled")
-  let _ = station_sys::unlink(dir + "/config.json")
-  let _ = station_sys::rmdir(dir)
+  let cleaned = station_sys::unlink(dir + "/config.json") && station_sys::rmdir(dir)
+  debug_assert(cleaned, "cleanup temp dir")
+  db.close()
+}
+
+test "configure model change: a preset without an account and explicit unpin honor the preferred account" {
+  let db = configure_store()
+  let presets = fn() -> Array[base_codec::Json] { [test_args("{\"id\":\"p1\",\"name\":\"Deep\",\"model\":{\"runtime\":\"codex\",\"model\":\"gpt-6\"}}")] }
+  let preset = match parse_change(test_args("{\"preset\":\"p1\"}"),presets) { Ok(Some(c)) => c; _ => panic("preset") }
+  for change in [preset,test_args("{\"runtime\":\"codex\",\"model\":\"gpt-6\",\"profile\":null}")] {
+    let _ = db.run("UPDATE sessions SET profile='prior',profile_pinned=1 WHERE key='kid'",[])
+    let picked : Array[String] = []
+    match apply_session_change(db,"kid",change,1000L,test_picker(picked)("ws1"),preferred_account="p-codex") {
+      Err(e) => panic(e.message)
+      Ok(_) => ()
+    }
+    let row = hs_row(db,"kid")
+    debug_assert(picked[0] == "ws1:codex:p-codex" && text_column(row,"profile") == "p-codex" && int_column(row,"profile_pinned") == 0L,"selected without pin")
+  }
   db.close()
 }

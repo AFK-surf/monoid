@@ -10,6 +10,7 @@ import "sql_db"
 import "station_jobs"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn d2_eqp_text(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> String {
   let rows = match db.all("EXPLAIN QUERY PLAN " + sql, args) {
@@ -57,7 +58,7 @@ fn d2_measure_vm(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) 
   (rows, steps)
 }
 
-test "domain2(profile-hours-bounded): vm_steps invariance old=100 vs 1000 across 4 SQLs, p25 skip invariance, and post-ANALYZE ordering" {
+test "domain2(profile-hours-bounded): vm_steps invariance old=100 vs 1000 across 3 SQLs, p25 skip invariance, and post-ANALYZE ordering" {
   let hour_ms = 3600000L
   let pace_hours = 192L
   let speed_hours = 48L
@@ -65,7 +66,7 @@ test "domain2(profile-hours-bounded): vm_steps invariance old=100 vs 1000 across
   let from_h = now_hour - pace_hours
   let speed_from = (now_hour - speed_hours) * 4L
 
-  let vms : Array[(Int, Int, Int, Int)] = []
+  let vms : Array[(Int, Int, Int)] = []
   for old in [100L, 1000L] {
     let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
     debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
@@ -96,13 +97,11 @@ test "domain2(profile-hours-bounded): vm_steps invariance old=100 vs 1000 across
     match seed_r { Ok(_) => (); Err(e) => panic("seed profile-hours: " + e.message) }
 
     let (q_rows, q_vm) = d2_measure_vm(db, readops_core::QUOTA_HOURS_READ_SQL, [sql_db::int64_to_json(from_h)])
-    let (o_rows, o_vm) = d2_measure_vm(db, PROFILES_PACE_QUOTA_SQL, [base_codec::json_str("p3"), sql_db::int64_to_json(from_h)])
     let (s_rows, s_vm) = d2_measure_vm(db, readops_core::SPEND_HOURS_READ_SQL, [sql_db::int64_to_json(from_h * 4L)])
     let (v_rows, v_vm) = d2_measure_vm(db, readops_core::SPEED_QUARTERS_READ_SQL, [sql_db::int64_to_json(speed_from)])
-    vms.push((q_vm, o_vm, s_vm, v_vm))
-    debug_assert(q_vm > 0 && o_vm > 0 && s_vm > 0 && v_vm > 0, "observer captured positive vm_steps")
+    vms.push((q_vm, s_vm, v_vm))
+    debug_assert(q_vm > 0 && s_vm > 0 && v_vm > 0, "observer captured positive vm_steps")
     debug_assert(q_rows.length() == ((pace_hours + 1L) * 5L).to_int(), "quota rows")
-    debug_assert(o_rows.length() == (pace_hours + 1L).to_int(), "one profile rows")
     debug_assert(s_rows.length() == ((pace_hours + 1L) * 5L).to_int(), "spend rows")
     debug_assert(v_rows.length() == ((speed_hours + 1L) * 5L).to_int(), "speed rows")
 
@@ -146,9 +145,8 @@ test "domain2(profile-hours-bounded): vm_steps invariance old=100 vs 1000 across
     db.close()
   }
   debug_assert(vms[0].0 == vms[1].0, "QUOTA_HOURS_READ_SQL vm_steps invariant: " + vms[0].0.to_string() + " vs " + vms[1].0.to_string())
-  debug_assert(vms[0].1 == vms[1].1, "PROFILES_PACE_QUOTA_SQL vm_steps invariant: " + vms[0].1.to_string() + " vs " + vms[1].1.to_string())
-  debug_assert(vms[0].2 == vms[1].2, "SPEND_HOURS_READ_SQL vm_steps invariant: " + vms[0].2.to_string() + " vs " + vms[1].2.to_string())
-  debug_assert(vms[0].3 == vms[1].3, "SPEED_QUARTERS_READ_SQL vm_steps invariant: " + vms[0].3.to_string() + " vs " + vms[1].3.to_string())
+  debug_assert(vms[0].1 == vms[1].1, "SPEND_HOURS_READ_SQL vm_steps invariant: " + vms[0].1.to_string() + " vs " + vms[1].1.to_string())
+  debug_assert(vms[0].2 == vms[1].2, "SPEED_QUARTERS_READ_SQL vm_steps invariant: " + vms[0].2.to_string() + " vs " + vms[1].2.to_string())
 
   // Ascending (profile, hour) order without TEMP B-TREE both before and after ANALYZE.
   let db2 = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -175,7 +173,8 @@ test "domain2(profile-hours-bounded): vm_steps invariance old=100 vs 1000 across
   db2.close()
 }
 
-test "domain2(profile-quota-hours): pace_spend_scopes, spend weight, and real keep_usage_at 193-hour retention + no-window skip" {
+test "domain2(profile-quota-hours): pace_spend_scopes, spend weight, and real keep_usage_actor_at 193-hour retention + no-window skip" (w : World) {
+  host_shim::set_world(w)
   // Spend weights (opus=20, fast=40, unknown=6.1).
   debug_assert(pace_spend_weight(None, "claude-opus-5-5", 0L, 0L, 1000000L, 0L, 0L, 0L) == 20.0, "opus output 1M == 20")
   debug_assert(pace_spend_weight(None, "claude-opus-5-5", 1L, 0L, 1000000L, 0L, 0L, 0L) == 40.0, "opus fast output 1M == 40")
@@ -196,7 +195,7 @@ test "domain2(profile-quota-hours): pace_spend_scopes, spend weight, and real ke
   debug_assert(pace_spend_scopes("agy", "gpt-6.1-terra") == ["3p"], "agy gpt 3p")
   debug_assert(pace_spend_scopes("agy", "grok-5") == ["3p"], "agy grok 3p")
 
-  // Drive real production `keep_usage_at` (`usage.pion:51`) directly.
+  // Drive the production `keep_usage_actor_at` (`usage.pion`) directly.
   let data = lrm_tmp_dir("d2-pqh")
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
@@ -210,6 +209,7 @@ test "domain2(profile-quota-hours): pace_spend_scopes, spend weight, and real ke
   let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(2)
   let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
   owner.active.set("chat:pqh", Running::{
+    queue: steer_queue(),
     progress_post: false, progress_seq: 0L,
     pending: None,
     tried: ["cc"],
@@ -225,8 +225,10 @@ test "domain2(profile-quota-hours): pace_spend_scopes, spend weight, and real ke
     thread_id: 1L,
     trigger_ts: "", opening: false,
     direct_ack: 0,
+    compact: false,
   })
-  let tokens = TokenQuotas::new()
+  debug_assert(station_sys::mkdir_p(data + "/door"), "mkdir door")
+  let (door, aux) = ar_make_door(data + "/door")
   let tok_fn = fn(id : String) -> Option[String] { if id == "cc" { Some(tok_cc) } else { None } }
 
   let start_h = 500000L
@@ -242,11 +244,11 @@ test "domain2(profile-quota-hours): pace_spend_scopes, spend weight, and real ke
       writes_valid.push(sql)
     }
   }))
-  debug_assert(match keep_usage_at(db, owner, tokens, "chat:pqh", "t-pqh", gen_cc, raw_20, start_ms + 60000L, tok_fn) { Ok(Some(("cc", _))) => true; _ => false }, "first reading kept")
+  debug_assert(match keep_usage_actor_at(db, owner, door, "chat:pqh", "t-pqh", gen_cc, raw_20, start_ms + 60000L, start_ms + 60000L, tok_fn) { Ok(Some(("cc", _, _))) => true; _ => false }, "first reading kept")
   db.set_query_observer(None)
   debug_assert(writes_valid.length() == 3 && writes_valid[0].contains("profile_status") && writes_valid[1].contains("profile_quota_hours") && writes_valid[2].contains("DELETE FROM profile_quota_hours"), "status + hour + prune committed together")
 
-  debug_assert(match keep_usage_at(db, owner, tokens, "chat:pqh", "t-pqh", gen_cc, raw_36, start_ms + 1800000L, tok_fn) { Ok(Some(("cc", _))) => true; _ => false }, "second same-hour reading kept")
+  debug_assert(match keep_usage_actor_at(db, owner, door, "chat:pqh", "t-pqh", gen_cc, raw_36, start_ms + 1800000L, start_ms + 1800000L, tok_fn) { Ok(Some(("cc", _, _))) => true; _ => false }, "second same-hour reading kept")
 
   // Reading with no windows / unavailable: returns Ok(None), writes nothing to profile_status or profile_quota_hours.
   let mut writes_empty = 0
@@ -255,7 +257,7 @@ test "domain2(profile-quota-hours): pace_spend_scopes, spend weight, and real ke
       writes_empty = writes_empty + 1
     }
   }))
-  debug_assert(match keep_usage_at(db, owner, tokens, "chat:pqh", "t-pqh", gen_cc, "{\"status\":\"unavailable\"}", start_ms + 2400000L, tok_fn) { Ok(None) => true; _ => false }, "no-window reading skipped")
+  debug_assert(match keep_usage_actor_at(db, owner, door, "chat:pqh", "t-pqh", gen_cc, "{\"status\":\"unavailable\"}", start_ms + 2400000L, start_ms + 2400000L, tok_fn) { Ok(None) => true; _ => false }, "no-window reading skipped")
   db.set_query_observer(None)
   debug_assert(writes_empty == 0, "no-window reading performs zero writes")
 
@@ -265,19 +267,21 @@ test "domain2(profile-quota-hours): pace_spend_scopes, spend weight, and real ke
   }
   debug_assert(h0.contains("\"usedPercent\":36"), "same-hour last reading kept (36%): " + h0)
 
-  // Write 193 more consecutive hours via real keep_usage_at (total 194 hours): oldest pruned, 193 kept.
+  // Write 193 more consecutive hours via real keep_usage_actor_at (total 194 hours): oldest pruned, 193 kept.
   for offset in 1..<194 {
     let at = start_ms + offset.to_int64() * hour_ms + 60000L
-    match keep_usage_at(db, owner, tokens, "chat:pqh", "t-pqh", gen_cc, raw_36, at, tok_fn) {
-      Ok(Some(("cc", _))) => ()
-      _ => panic("keep_usage_at failed at offset " + offset.to_string())
+    match keep_usage_actor_at(db, owner, door, "chat:pqh", "t-pqh", gen_cc, raw_36, at, at, tok_fn) {
+      Ok(Some(("cc", _, _))) => ()
+      _ => panic("keep_usage_actor_at failed at offset " + offset.to_string())
     }
   }
+  debug_assert(door.flush_status_writes(db, start_ms + 400L * hour_ms).is_ok(), "the last hour flushed")
   let kept = match db.all("SELECT hour FROM profile_quota_hours WHERE profile = 'cc' ORDER BY hour ASC", []) { Ok(r) => r; Err(e) => panic(e.message) }
   debug_assert(kept.length() == 193, "193 hours kept (PACE_HOURS + 1): " + kept.length().to_string())
   debug_assert(count_number(kept[0], "hour").to_int64() == start_h + 1L, "oldest hour pruned")
   debug_assert(count_number(kept[192], "hour").to_int64() == start_h + 193L, "newest hour kept")
 
+  aux.close()
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
@@ -353,7 +357,8 @@ test "domain2(outflow-index): zero-usage-read install/step batches of 2 and prod
   debug_assert(seek_vms[1] < 200 && seek_vms[1] <= seek_vms[0] + 60, "5000 tied rows cursor seek bounded: 50=" + seek_vms[0].to_string() + " 5000=" + seek_vms[1].to_string())
 }
 
-test "domain2(stats-reads): usage fields, outflow_chats attention/pagination/no-unread/no-pending/no-scan, thread_people PK plans, and outflow_messages" {
+test "domain2(stats-reads): usage fields, outflow_chats attention/pagination/no-unread/no-pending/no-scan, thread_people PK plans, and outflow_messages" (w : World) {
+  host_shim::set_world(w)
   let root = lrm_tmp_dir("d2-stats-reads")
   debug_assert(host_native::acquire_shell(root), "acquire_shell")
   debug_assert(station_sys::write_file_atomic(root + "/config.json", "{\"connects\":[{\"id\":\"fs\",\"kind\":\"feishu\",\"feishu\":{}}]}".to_bytes()), "write config.json")
@@ -544,7 +549,8 @@ test "domain2(stats-reads): usage fields, outflow_chats attention/pagination/no-
   lrm_rm_dir(root)
 }
 
-test "parity(stats-reads): peerRead outflow.read overrides forged ws, serves outflowChats/outflowUsage, rejects unknown op & missing ws" {
+test "parity(stats-reads): peerRead outflow.read overrides forged ws, serves outflowChats/outflowUsage, rejects unknown op & missing ws" (w : World) {
+  host_shim::set_world(w)
   let root = lrm_tmp_dir("p-stats-peer-read")
   debug_assert(host_native::acquire_shell(root), "acquire_shell")
   debug_assert(station_sys::mkdir_p(root + "/mesh"), "mkdir mesh")

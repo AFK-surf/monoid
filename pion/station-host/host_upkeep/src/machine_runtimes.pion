@@ -1,0 +1,243 @@
+import "base_codec"
+import "host_runtime"
+import "station_common"
+import "station_drivers"
+import "station_sys"
+
+// Where the runtimes beside Claude Code and Codex keep the login a person made in a terminal, and whether there is one
+// (machine_logins.pion asks). A profile on it runs on that login where it is, never on a copy, so a renewal is the
+// machine's own: Grok Build by its `GROK_AUTH_PATH`, Devin and Kiro by a link to their data directory, Cursor and
+// GitHub Copilot as the terminal's own command line over ACP. Antigravity CLI alone is copied: it keeps its login in the
+// OS keyring, and the station's homes keep theirs in a file (agy.ts `AGY_FILE_TOKENS`). Its refresh token is Google's,
+// which renewing does not replace, so a copy and the machine's go on side by side.
+
+/// The runtimes read in a second round, once Claude Code's and Codex's are told: some ask their own service.
+fn later_runtimes() -> Array[String] { ["grok","devin","kiro","agy","cursor","copilot"] }
+
+/// The command line a runtime's login on this machine is used through over ACP, for one the station has no home of its
+/// own to put the machine's login in. (Cursor refuses a folder no one trusted at its own prompt: a chat's workspace, or the
+/// folder its person picked, is trusted by its being theirs, as every other runtime here takes it.)
+pub fn machine_acp_command(runtime : String) -> Option[(String, Array[String])] {
+  match runtime {
+    "cursor" => Some(("cursor-agent",["--trust","acp"]))
+    "copilot" => Some(("copilot",["--acp"]))
+    _ => None
+  }
+}
+
+fn machine_xdg_data(get : (String) -> Option[String], home : String) -> String {
+  match get("XDG_DATA_HOME") { Some(d) if d.starts_with("/") => d; _ => home + "/.local/share" }
+}
+
+/// The directory a runtime keeps this machine's login in, which a profile's home links to; none for one not linked so.
+pub fn machine_login_dir_of(os : String, get : (String) -> Option[String], home : String, runtime : String) -> Option[String] {
+  if os == "win32" || home == "" { return None }
+  match runtime {
+    "devin" => Some(machine_xdg_data(get,home) + "/devin")
+    "kiro" => Some(if os == "darwin" { home + "/Library/Application Support/kiro-cli" } else { machine_xdg_data(get,home) + "/kiro-cli" })
+    _ => None
+  }
+}
+
+pub fn machine_login_dir(w : World, runtime : String) -> Option[String] {
+  machine_login_dir_of(station_sys::os_name(),fn(k : String) -> Option[String] { env_of(w,k) },user_home(w),runtime)
+}
+
+/// Where Grok Build keeps this machine's login.
+pub fn grok_machine_auth(w : World) -> String {
+  station_drivers::grok_machine_auth(fn(k : String) -> Option[String] { env_of(w,k) },user_home(w),"/")
+}
+
+/// Whether `kiro-cli whoami` says a login, and its email.
+pub fn kiro_whoami_in(text : String) -> (Bool, String) {
+  let j = match base_codec::json_parse(text.trim()) { Ok(v) => v; Err(_) => return (false,"") }
+  let email = { let e = jstr(j,"email"); if e != "" { e } else { jstr(jget(j,"account"),"email") } }
+  (jtrue(j,"loggedIn") || jtrue(j,"authenticated") || email != "",email)
+}
+
+/// Whether an Antigravity CLI token file is ready for use (`agents/agy.ts` `agyTokenReady`).
+pub fn agy_token_ready(text : String) -> Bool {
+  let j = match base_codec::json_parse(text) { Ok(v) => v; Err(_) => return false }
+  if jstr(jget(j,"token"),"access_token") == "" { return false }
+  let method = station_common::ascii_lower(jstr(j,"auth_method"))
+  if method == "company" || method == "enterprise" { return jstr(j,"project_id") != "" }
+  true
+}
+
+// Who `~/.grok/auth.json` is signed in as: an entry for each way of signing in, none signed out.
+fn grok_login_in(text : String) -> (Bool, Option[String]) {
+  match base_codec::json_parse(text) {
+    Ok(Obj(fs)) => {
+      for kv in fs { let e = jstr(kv.1,"email"); if e != "" { return (true,Some(e)) } }
+      (fs.length() > 0,None)
+    }
+    _ => (false,None)
+  }
+}
+
+// What `cursor-agent status` says ("✓ Logged in as <email>", "Not logged in").
+fn cursor_status_in(text : String) -> (Bool, Option[String]) {
+  let said = station_common::ascii_lower(text)
+  if !said.contains("logged in") || said.contains("not logged in") { return (false,None) }
+  for line in text.split("\n") {
+    for word in line.trim().split(" ") { if word.contains("@") && !word.starts_with("@") { return (true,Some(word.trim())) } }
+  }
+  (true,None)
+}
+
+// Who Copilot CLI's `config.json` (comment lines before its JSON) says is signed in.
+fn copilot_login_in(text : String) -> Bool {
+  let kept = StringBuilder::new()
+  for line in text.split("\n") { if !line.trim().starts_with("//") { kept.write_string(line + "\n") } }
+  let j = match base_codec::json_parse(kept.to_string()) { Ok(v) => v; Err(_) => return false }
+  for key in ["loggedInUsers","logged_in_users"] {
+    match jget(j,key) { Arr(us) if us.length() > 0 => return true; _ => () }
+  }
+  for key in ["lastLoggedInUser","last_logged_in_user"] {
+    match jget(j,key) { Obj(fs) if fs.length() > 0 => return true; Str(s) if s != "" => return true; _ => () }
+  }
+  false
+}
+
+// This machine's Antigravity CLI login as last read.
+enum AgyLogin {
+  Found(String)
+  Missing
+  // It may be there: a keyring locked or not answering. What a profile has is left.
+  Unread
+}
+
+// ("found": its text, "missing": none; empty: not known)
+let AGY_LOGIN : Mutex[Map[String,String]] = Mutex::new(Map::new())
+
+// go-keyring's stored value as `agy` wrote it: base64 or hex behind a prefix, else as it is (agy.ts `goKeyringValue`).
+fn go_keyring_value(stored : String) -> String {
+  let b64 = "go-keyring-base64:"
+  let hex = "go-keyring-encoded:"
+  if stored.starts_with(b64) {
+    match base_codec::base64_decode(stored.slice(b64.length(),stored.length())) { Some(b) => b.to_string(); None => "" }
+  } else if stored.starts_with(hex) {
+    match base_codec::hex_decode(stored.slice(hex.length(),stored.length())) { Some(b) => b.to_string(); None => "" }
+  } else { stored }
+}
+
+// agy.ts `LINUX_KEYRING_PY`: the item read over D-Bus without asking anyone to unlock a keyring; 3 with no PyGObject,
+// 4 with no such item, 1 where one is locked or cannot be read.
+let AGY_KEYRING_PY : String = "import sys\ntry:\n    from gi.repository import Gio, GLib\nexcept Exception:\n    sys.exit(3)\nbus = Gio.bus_get_sync(Gio.BusType.SESSION, None)\nN = 'org.freedesktop.secrets'\nsvc = Gio.DBusProxy.new_sync(bus, Gio.DBusProxyFlags.NONE, None, N, '/org/freedesktop/secrets', 'org.freedesktop.Secret.Service', None)\ndef call(m, a):\n    return svc.call_sync(m, a, Gio.DBusCallFlags.NONE, 3000, None).unpack()\n_, session = call('OpenSession', GLib.Variant('(sv)', ('plain', GLib.Variant('s', ''))))\nunlocked, locked = call('SearchItems', GLib.Variant('(a{ss})', ({'service': 'gemini', 'username': 'antigravity'},)))\nif not unlocked:\n    sys.exit(1 if locked else 4)\nsecrets, = call('GetSecrets', GLib.Variant('(aoo)', ([unlocked[0]], session)))\nsecret = secrets.get(unlocked[0])\nif secret is None:\n    sys.exit(1)\nsys.stdout.buffer.write(bytes(secret[2]))\n"
+
+// The keyring's item, `None` where there is none, or no keyring at all.
+fn agy_keyring(w : World, t : host_runtime::CancelToken) -> Result[Option[String], Unit] {
+  let os = station_sys::os_name()
+  if os == "darwin" {
+    let script = "out=$(/usr/bin/security find-generic-password -s gemini -a antigravity -w 2>/dev/null); rc=$?; printf '%d\\n%s' \"$rc\" \"$out\""
+    return match command(w,t,["/bin/sh","-c",script],10000) {
+      Ok(text) => match parse_keychain_output(text) { Found(s) => Ok(Some(s)); Missing => Ok(None); Unreadable => Err(()) }
+      Err(_) => Err(())
+    }
+  }
+  if os != "linux" { return Err(()) }
+  let bus = env_of(w,"DBUS_SESSION_BUS_ADDRESS").unwrap_or("").trim() != "" ||
+  (match env_of(w,"XDG_RUNTIME_DIR") { Some(d) if d != "" => fs_exists(w,d + "/bus"); _ => false })
+  if !bus { return Ok(None) }
+  match command(w,t,["python3","-c",AGY_KEYRING_PY],10000) {
+    Ok(text) => Ok(if text.trim() == "" { None } else { Some(text) })
+    Err(e) if e == "exit 4" => Ok(None)
+    Err(e) if e == "exit 3" || e.starts_with("ENOENT") => match command(w,t,["secret-tool","lookup","service","gemini","username","antigravity"],5000) {
+      Ok(text) if text.trim() != "" => Ok(Some(text))
+      Ok(_) => Ok(None)
+      // (no such tool, or no such item: what it says of a locked one is the same)
+      Err(_) => Err(())
+    }
+    Err(_) => Err(())
+  }
+}
+
+// Reads the login anew: the keyring's, else the file `agy` keeps where it has no keyring.
+fn agy_machine_login_read(w : World, t : host_runtime::CancelToken, home : String) -> AgyLogin {
+  let kept = agy_keyring(w,t)
+  let found = match kept {
+    Ok(Some(raw)) if agy_token_ready(go_keyring_value(raw.trim())) => AgyLogin::Found(go_keyring_value(raw.trim()))
+    _ => match station_sys::read_file_strict(home + "/.gemini/antigravity-cli/antigravity-oauth-token") {
+      Ok(b) if agy_token_ready(b.to_string()) => AgyLogin::Found(b.to_string())
+      _ => if kept is Err(_) { AgyLogin::Unread } else { AgyLogin::Missing }
+    }
+  }
+  AGY_LOGIN.with_lock(fn(l) {
+    l.clear()
+    match found { Found(text) => l.set("found",text); Missing => l.set("missing","1"); Unread => () }
+  })
+  found
+}
+
+// Whether two token files are of one login: `agy` renews the access token in each by itself.
+fn same_agy_login(a : String, b : String) -> Bool {
+  let key = fn(text : String) -> String {
+    let j = match base_codec::json_parse(text) { Ok(v) => v; Err(_) => return "" }
+    let t = jget(j,"token")
+    let r = jstr(t,"refresh_token")
+    (if r != "" { r } else { jstr(t,"access_token") }) + "\n" + jstr(j,"project_id")
+  }
+  key(a) == key(b)
+}
+
+/// Profile `home` given this machine's Antigravity CLI login as last read, or its copy taken away where the machine is
+/// signed out; left as it is where that is not known. Whether the home has a login now.
+pub fn agy_machine_login_kept(home : String) -> Bool {
+  let login = AGY_LOGIN.with_lock(fn(l) {
+    match l.get("found") { Some(text) => AgyLogin::Found(text); None => if l.contains("missing") { AgyLogin::Missing } else { AgyLogin::Unread } }
+  })
+  agy_machine_login_put(home,login)
+}
+
+fn agy_machine_login_put(home : String, login : AgyLogin) -> Bool {
+  let file = agy_token_file(home)
+  let has = match station_sys::read_file_strict(file) { Ok(b) => Some(b.to_string()); Err(_) => None }
+  match login {
+    Found(text) => {
+      match has { Some(mine) if same_agy_login(mine,text) => return true; _ => () }
+      station_sys::mkdir_p(home + "/agy/.gemini/antigravity-cli") && write_private(file,text).is_ok()
+    }
+    Missing => { if has.is_some() { let _ = station_sys::unlink(file) }; false }
+    Unread => has.is_some()
+  }
+}
+
+// A runtime's login read: its email and whether a profile here can run on it; none signed out.
+fn MachineLogins::later_login(self : MachineLogins, w : World, runtime : String, path : String) -> Option[Option[String]] {
+  let t = self.stopping
+  let home = user_home(w)
+  if home == "" { return None }
+  let some_email = fn(e : String) -> Option[String] { if e != "" { Some(e) } else { None } }
+  match runtime {
+    "grok" => match fs_read(w,grok_machine_auth(w)) {
+      Ok(text) => { let (yes,email) = grok_login_in(text); if yes { Some(email) } else { None } }
+      Err(_) => None
+    }
+    "devin" => {
+      let dir = machine_login_dir(w,runtime)?
+      match fs_read(w,dir + "/credentials.toml") { Ok(text) if station_drivers::devin_key_of(text).is_some() => Some(None); _ => None }
+    }
+    "kiro" => {
+      let dir = machine_login_dir(w,runtime)?
+      // (never started where it has no data: it makes its database as it starts)
+      if !fs_exists(w,dir + "/data.sqlite3") { return None }
+      match account_command(w,t,self.data,["env","-u","KIRO_HOME","-u","KIRO_DATA_DIR","-u","KIRO_API_KEY","KIRO_NO_AUTO_UPDATE=1","KIRO_DISABLE_TELEMETRY=1","PATH=" + path,"kiro-cli","whoami","--format","json"],CLI_MS) {
+        Ok(text) => { let (yes,email) = kiro_whoami_in(text); if yes { Some(some_email(email)) } else { None } }
+        Err(_) => None
+      }
+    }
+    "agy" => match agy_machine_login_read(w,t,home) {
+      Found(text) => match base_codec::json_parse(text) { Ok(j) => Some(some_email(jstr(j,"id_token_email"))); Err(_) => None }
+      _ => None
+    }
+    "cursor" => match account_command(w,t,self.data,["env","-u","CURSOR_API_KEY","-u","CURSOR_AUTH_TOKEN","PATH=" + path,"cursor-agent","status"],CLI_MS) {
+      Ok(text) => { let (yes,email) = cursor_status_in(text); if yes { Some(email) } else { None } }
+      Err(_) => None
+    }
+    "copilot" => {
+      let dir = match env_of(w,"COPILOT_HOME") { Some(d) if d != "" => d; _ => home + "/.copilot" }
+      match fs_read(w,dir + "/config.json") { Ok(text) if copilot_login_in(text) => Some(None); _ => None }
+    }
+    _ => None
+  }
+}

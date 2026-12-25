@@ -18,7 +18,7 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: npm
-    directories: ["/", "/cloud", "/client/core-ts", "/station"]
+    directories: ["/", "/cloud", "/station"]
     schedule:
       interval: weekly
       day: monday
@@ -35,10 +35,10 @@ updates:
       - "/client"
       - "/cloud/dht-node"
       - "/libs/mesh-transport"
-      - "/station/native/launcher"
+      - "/pion/launcher/tests/blackbox"
+      - "/pion/runner/tests/blackbox"
       - "/station/native/mesh"
       - "/station/native/rescue"
-      - "/station/native/runner"
       - "/station/native/screen"
       - "/station/native/screen-linux"
       - "/station/test/archive-rs"

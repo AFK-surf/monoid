@@ -15,13 +15,29 @@ extern "C" fn usleep(us : Int) -> Int
 
 let PRESENCE_STDIN_MOST : Int = 67108864
 
+// A tool process's input waiting for its writer, changed in place only while `stdin_mu` is held: the queue never
+// leaves the lock, and a chunk taken from it leaves no slot behind.
 struct StdinBox {
-  chunks : ImmArray[String]
-  queued_bytes : Int
-  eof : Bool
-  stop : Bool
-  killed : Bool
-  closed : Bool
+  chunks : station_common::FifoQueue[String]
+  mut queued_bytes : Int
+  mut eof : Bool
+  mut stop : Bool
+  mut killed : Bool
+  mut closed : Bool
+}
+
+fn StdinBox::new() -> StdinBox {
+  StdinBox::{ chunks: station_common::FifoQueue::new(), queued_bytes: 0, eof: false, stop: false, killed: false, closed: false }
+}
+
+/// Closed: whatever was queued dropped.
+fn StdinBox::shut(self : StdinBox, stop : Bool, killed : Bool) -> Unit {
+  self.chunks.clear()
+  self.queued_bytes = 0
+  self.eof = false
+  self.stop = stop
+  self.killed = killed
+  self.closed = true
 }
 
 struct OutSnap {
@@ -117,21 +133,6 @@ pub fn PresenceTools::new(
   }
 }
 
-fn imm_push(xs : ImmArray[String], v : String) -> ImmArray[String] {
-  let out : Array[String] = []
-  for i in 0..<xs.length() { out.push(xs[i]) }
-  out.push(v)
-  out.to_imm()
-}
-
-fn imm_pop(xs : ImmArray[String]) -> (Option[String], ImmArray[String]) {
-  if xs.length() == 0 { return (None, xs) }
-  let head = xs[0]
-  let rest : Array[String] = []
-  for i in 1..<xs.length() { rest.push(xs[i]) }
-  (Some(head), rest.to_imm())
-}
-
 fn out_snap_push(snap : OutSnap, chunk : String) -> OutSnap {
   if chunk.length() == 0 { return snap }
   let chunks : Array[String] = []
@@ -207,26 +208,20 @@ fn run_presence_stdin_writer(
     let mut chunk_opt : Option[String] = None
     let mut should_close = false
     {
-      let box = stdin_mu.lock()
-      if box.stop || box.closed {
-        should_close = true
-        if !box.closed {
-          stdin_mu.set(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: box.stop, killed: box.killed, closed: true })
-        }
-      } else {
-        let (head_opt, tail) = imm_pop(box.chunks)
-        match head_opt {
-          Some(c) => {
-            chunk_opt = Some(c)
-            stdin_mu.set(StdinBox::{ ..box, chunks: tail })
-          }
-          None => if box.eof {
-            should_close = true
-            stdin_mu.set(StdinBox::{ ..box, closed: true })
+      stdin_mu.with_lock(fn(box) {
+        if box.stop || box.closed {
+          should_close = true
+          if !box.closed { box.shut(box.stop, box.killed) }
+        } else {
+          match box.chunks.pop() {
+            Some(c) => chunk_opt = Some(c)
+            None => if box.eof {
+              should_close = true
+              box.closed = true
+            }
           }
         }
-      }
-      stdin_mu.unlock()
+      })
     }
     if should_close {
       pt_proc_close_stdin(h)
@@ -237,16 +232,16 @@ fn run_presence_stdin_writer(
         let raw = s.to_bytes()
         let n = raw.length()
         let ok = if fd < 0 && station_sys::os_name() == "win32" { pt_write_all_proc(h, raw, stdin_stop) } else { pt_write_all(fd, raw, stdin_stop) }
-        let box = stdin_mu.lock()
-        let next_q = if box.queued_bytes > n { box.queued_bytes - n } else { 0 }
+        stdin_mu.with_lock(fn(box) {
+          if ok {
+            box.queued_bytes = if box.queued_bytes > n { box.queued_bytes - n } else { 0 }
+          } else {
+            box.shut(box.stop, box.killed)
+          }
+        })
         if !ok {
-          stdin_mu.set(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: box.stop, killed: box.killed, closed: true })
-          stdin_mu.unlock()
           pt_proc_close_stdin(h)
           break
-        } else {
-          stdin_mu.set(StdinBox::{ ..box, queued_bytes: next_q })
-          stdin_mu.unlock()
         }
       }
       // (nothing to write: woken by the next write, its end, a stop or the child's exit, never on a clock)
@@ -318,10 +313,10 @@ fn run_presence_proc_worker(
       let mut stop_now = false
       let mut killed_now = false
       {
-        let box = stdin_mu.lock()
-        stop_now = box.stop
-        killed_now = box.killed
-        stdin_mu.unlock()
+        stdin_mu.with_lock(fn(box) {
+          stop_now = box.stop
+          killed_now = box.killed
+        })
       }
       if stop_now {
         stdin_stop.store(1)
@@ -377,9 +372,9 @@ fn run_presence_proc_worker(
           let snap = out_mu.lock()
           out_mu.set(OutSnap::{ ..snap, exited: true, exit_code: Some(code) })
           out_mu.unlock()
-          let box = stdin_mu.lock()
-          stdin_mu.set(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: box.stop, killed: box.killed, closed: true })
-          stdin_mu.unlock()
+          stdin_mu.with_lock(fn(box) {
+            box.shut(box.stop, box.killed)
+          })
           stdin_stop.store(1)
           stdin_wake.notify()
           break
@@ -440,9 +435,7 @@ fn PresenceTools::evict_exited(self : PresenceTools) -> Unit {
 }
 
 fn stop_kept_proc(p : KeptPresenceProc) -> Unit {
-  let _ = p.stdin_mu.lock()
-  p.stdin_mu.set(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: true, killed: true, closed: true })
-  p.stdin_mu.unlock()
+  p.stdin_mu.with_lock(fn(box) { box.shut(true, true) })
   signal_proc_group_guarded(p.pid, p.kill_mu, station_sys::SIG_KILL)
   p.stdin_wake.notify()
 }
@@ -549,7 +542,7 @@ pub fn PresenceTools::dispatch_process_op(
       None => return Some(station_devices::dt_err("unavailable", "process scope unavailable"))
     }
     let started : Channel[Result[Int, String]] = Channel::new(1)
-    let stdin_mu = Mutex::new(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: false, killed: false, closed: false })
+    let stdin_mu = Mutex::new(StdinBox::new())
     let stdin_wake = RosterLatch::new()
     let out_mu = Mutex::new(OutSnap::{ chunks: [].to_imm(), base: 0, total: 0, exited: false, exit_code: None })
     let kill_mu = Mutex::new(false)
@@ -604,24 +597,18 @@ pub fn PresenceTools::dispatch_process_op(
     let mut overflow = false
     let mut already_closed = false
     {
-      let box = p.stdin_mu.lock()
-      if box.killed || box.closed || box.stop {
-        already_closed = true
-      } else if box.queued_bytes + data_len > PRESENCE_STDIN_MOST {
-        overflow = true
-        p.stdin_mu.set(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: true, killed: true, closed: true })
-      } else {
-        let next_chunks = if data_len > 0 { imm_push(box.chunks, data.to_string()) } else { box.chunks }
-        p.stdin_mu.set(StdinBox::{
-          chunks: next_chunks,
-          queued_bytes: box.queued_bytes + data_len,
-          eof: box.eof || close_after,
-          stop: false,
-          killed: false,
-          closed: false,
-        })
-      }
-      p.stdin_mu.unlock()
+      p.stdin_mu.with_lock(fn(box) {
+        if box.killed || box.closed || box.stop {
+          already_closed = true
+        } else if box.queued_bytes + data_len > PRESENCE_STDIN_MOST {
+          overflow = true
+          box.shut(true, true)
+        } else {
+          if data_len > 0 { box.chunks.push(data.to_string()) }
+          box.queued_bytes = box.queued_bytes + data_len
+          box.eof = box.eof || close_after
+        }
+      })
     }
     if already_closed {
       return Some(station_devices::dt_err("failed", "process input is closed"))
@@ -652,9 +639,7 @@ pub fn PresenceTools::dispatch_process_op(
       ])))
     }
     {
-      let _ = p.stdin_mu.lock()
-      p.stdin_mu.set(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: true, killed: false, closed: true })
-      p.stdin_mu.unlock()
+      p.stdin_mu.with_lock(fn(box) { box.shut(true, false) })
     }
     // Immediate SIGTERM to process group; worker escalates to SIGKILL after 200 ms.
     signal_proc_group_guarded(p.pid, p.kill_mu, station_sys::SIG_TERM)
@@ -858,7 +843,7 @@ pub fn PresenceTools::handle_async(
         }
       }
       let started : Channel[Result[Int, String]] = Channel::new(1)
-      let stdin_mu = Mutex::new(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: false, killed: false, closed: false })
+      let stdin_mu = Mutex::new(StdinBox::new())
       let stdin_wake = RosterLatch::new()
       let out_mu = Mutex::new(OutSnap::{ chunks: [].to_imm(), base: 0, total: 0, exited: false, exit_code: None })
       let kill_mu = Mutex::new(false)

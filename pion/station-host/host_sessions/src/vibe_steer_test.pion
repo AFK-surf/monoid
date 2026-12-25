@@ -1,0 +1,640 @@
+// Targeted regression tests for Vibe mid-turn steering (`_monoid/steer` + `_monoid/steered`),
+// launch resolution (`apply_vibe_bridge_to_launch`), adoption gating, rejection fallback,
+// `asked_stop >= 0` gating, and handover `vibePendingReads` FIFO state.
+
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_drivers"
+import "station_sys"
+
+fn vs_vibe_spec(cwd : String, path_env : String) -> station_drivers::DriverLaunchSpec {
+  station_drivers::DriverLaunchSpec::{
+    runtime: station_drivers::RuntimeKind::Vibe,
+    program: "vibe-acp",
+    args: [].to_imm(),
+    env: [("PATH", path_env)].to_imm(),
+    cwd: cwd,
+    bridge_script: None,
+    mcp_config_json: Some("[]"),
+    settings_json: None,
+    setup_json: None,
+    patch_yaml: None,
+    opening_meta_json: None,
+    rules_dir: None,
+    silent_subagents_enabled: false,
+    pty_mode: false,
+    no_local_tools: false,
+    codex_turn_tier: None,
+  }
+}
+
+fn vs_count_substr(hay : String, needle : String) -> Int {
+  if needle == "" { return 0 }
+  let mut count = 0
+  let mut pos = 0
+  while pos + needle.length() <= hay.length() {
+    let sub = hay.slice(pos, hay.length())
+    let idx = sub.index_of(needle)
+    if idx < 0 { break }
+    count = count + 1
+    pos = pos + idx + needle.length()
+  }
+  count
+}
+
+test "vibe_steer: launch requires upstream entrypoint + pyvenv.cfg, handles spaces/Chinese paths, win32 launcher, and fallbacks" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let dir = rl_temp_dir("vibe-launch")
+  let assets = dir + "/assets"
+  let bridge = assets + "/vibe-bridge.py"
+  debug_assert(station_sys::mkdir_p(assets), "mkdir assets")
+  debug_assert(station_sys::write_file_mode(bridge, "# bridge\n".to_bytes(), 420, false), "write bridge")
+
+  // 1. POSIX uv tool install with spaces & Chinese characters in venv path; venv/bin/python is a symlink
+  // to sys/bin/python3.12 and MUST NOT be realpath'd to system python.
+  let sys_bin = dir + "/sys/bin"
+  let venv_root = dir + "/uv tools/中文 路径/mistral-vibe"
+  let venv_bin = venv_root + "/bin"
+  let local_bin = dir + "/local/bin"
+  debug_assert(station_sys::mkdir_p(sys_bin), "mkdir sys_bin")
+  debug_assert(station_sys::mkdir_p(venv_bin), "mkdir venv_bin")
+  debug_assert(station_sys::mkdir_p(local_bin), "mkdir local_bin")
+  debug_assert(station_sys::write_file_mode(venv_root + "/pyvenv.cfg", "home = /usr/bin\n".to_bytes(), 420, false), "write pyvenv.cfg")
+  let sys_py = sys_bin + "/python3.12"
+  debug_assert(station_sys::write_file_mode(sys_py, "#!/bin/sh\n".to_bytes(), 493, false), "write sys_py")
+  let venv_py = venv_bin + "/python"
+  debug_assert(station_sys::symlink(sys_py, venv_py), "symlink venv python -> sys python")
+  let real_venv_py = station_sys::realpath(venv_root).unwrap_or(venv_root) + "/bin/python"
+  let vibe_script = "#!/bin/sh\n'''exec' '" + real_venv_py + "' \"$0\" \"$@\"\nimport sys\nfrom vibe.acp.entrypoint import main\nif __name__ == '__main__':\n    sys.exit(main())\n"
+  let venv_vibe = venv_bin + "/vibe-acp"
+  debug_assert(station_sys::write_file_mode(venv_vibe, vibe_script.to_bytes(), 493, false), "write venv_vibe")
+  debug_assert(station_sys::symlink(venv_vibe, local_bin + "/vibe-acp"), "symlink local vibe-acp")
+
+  let spec_uv = apply_vibe_bridge_to_launch(vs_vibe_spec(dir, local_bin), assets, "", "darwin")
+  debug_assert(spec_uv.program == real_venv_py, "must use venv python itself without realpathing to system python: got " + spec_uv.program)
+  debug_assert(!spec_uv.program.ends_with("python3.12"), "must never realpath python to system interpreter")
+  debug_assert(spec_uv.args.length() == 2 && spec_uv.args[0] == "-I" && spec_uv.args[1] == bridge, "args must be [-I, bridge]")
+  debug_assert(spec_uv.bridge_script == Some(bridge), "bridge_script must be set")
+
+  // 2. Direct absolute shebang with upstream entrypoint + pyvenv.cfg also resolves.
+  let direct_bin = dir + "/direct/bin"
+  debug_assert(station_sys::mkdir_p(direct_bin), "mkdir direct_bin")
+  let direct_script = "#!" + real_venv_py + "\nfrom vibe.acp.entrypoint import main\n"
+  debug_assert(station_sys::write_file_mode(direct_bin + "/vibe-acp", direct_script.to_bytes(), 493, false), "write direct vibe-acp")
+  let spec_direct = apply_vibe_bridge_to_launch(vs_vibe_spec(dir, direct_bin), assets, "", "darwin")
+  debug_assert(spec_direct.program == real_venv_py && spec_direct.bridge_script == Some(bridge), "direct shebang with spaces+Chinese resolves")
+
+  // 3. Unrecognized entrypoint (missing `from vibe.acp.entrypoint import main`) MUST keep original vibe-acp.
+  let unrec_bin = dir + "/unrec/bin"
+  debug_assert(station_sys::mkdir_p(unrec_bin), "mkdir unrec_bin")
+  let unrec_script = "#!" + real_venv_py + "\nprint('custom fake')\n"
+  debug_assert(station_sys::write_file_mode(unrec_bin + "/vibe-acp", unrec_script.to_bytes(), 493, false), "write unrec vibe-acp")
+  let spec_unrec = apply_vibe_bridge_to_launch(vs_vibe_spec(dir, unrec_bin), assets, "", "darwin")
+  debug_assert(spec_unrec.program == "vibe-acp" && spec_unrec.bridge_script.is_none(), "unrecognized entrypoint must keep vibe-acp")
+
+  // 4. Missing pyvenv.cfg MUST keep original vibe-acp even with upstream entrypoint marker.
+  let nocfg_bin = dir + "/nocfg/bin"
+  debug_assert(station_sys::mkdir_p(nocfg_bin), "mkdir nocfg_bin")
+  let nocfg_py = nocfg_bin + "/python3"
+  debug_assert(station_sys::write_file_mode(nocfg_py, "#!/bin/sh\n".to_bytes(), 493, false), "write nocfg_py")
+  let nocfg_script = "#!" + nocfg_py + "\nfrom vibe.acp.entrypoint import main\n"
+  debug_assert(station_sys::write_file_mode(nocfg_bin + "/vibe-acp", nocfg_script.to_bytes(), 493, false), "write nocfg vibe-acp")
+  let spec_nocfg = apply_vibe_bridge_to_launch(vs_vibe_spec(dir, nocfg_bin), assets, "", "darwin")
+  debug_assert(spec_nocfg.program == "vibe-acp" && spec_nocfg.bridge_script.is_none(), "missing pyvenv.cfg must keep vibe-acp")
+
+  // 5. Missing assets/vibe-bridge.py and `/usr/bin/env python3` both fall back to original vibe-acp.
+  let no_assets = dir + "/empty-assets"
+  debug_assert(station_sys::mkdir_p(no_assets), "mkdir empty-assets")
+  let spec_no_bridge = apply_vibe_bridge_to_launch(vs_vibe_spec(dir, local_bin), no_assets, "", "darwin")
+  debug_assert(spec_no_bridge.program == "vibe-acp" && spec_no_bridge.bridge_script.is_none(), "missing bridge must keep vibe-acp")
+
+  let fake_bin = dir + "/fake/bin"
+  debug_assert(station_sys::mkdir_p(fake_bin), "mkdir fake_bin")
+  debug_assert(station_sys::write_file_mode(fake_bin + "/vibe-acp", "#!/usr/bin/env python3\nfrom vibe.acp.entrypoint import main\n".to_bytes(), 493, false), "write env fake")
+  let spec_fake = apply_vibe_bridge_to_launch(vs_vibe_spec(dir, fake_bin), assets, "", "darwin")
+  debug_assert(spec_fake.program == "vibe-acp" && spec_fake.bridge_script.is_none(), "env python fake must keep original vibe-acp")
+
+  // 5b. Non-`bin/` dir or non-`python(3[.digits])` basename MUST keep original vibe-acp.
+  let weird_root = dir + "/weird-venv"
+  let weird_dir = weird_root + "/custom"
+  debug_assert(station_sys::mkdir_p(weird_dir), "mkdir weird_dir")
+  debug_assert(station_sys::write_file_mode(weird_root + "/pyvenv.cfg", "home = /usr/bin\n".to_bytes(), 420, false), "write weird pyvenv.cfg")
+  let weird_py = weird_dir + "/python3"
+  debug_assert(station_sys::write_file_mode(weird_py, "#!/bin/sh\n".to_bytes(), 493, false), "write weird_py")
+  debug_assert(station_sys::write_file_mode(weird_dir + "/vibe-acp", ("#!" + weird_py + "\nfrom vibe.acp.entrypoint import main\n").to_bytes(), 493, false), "write weird vibe-acp")
+  let spec_weird = apply_vibe_bridge_to_launch(vs_vibe_spec(dir, weird_dir), assets, "", "darwin")
+  debug_assert(spec_weird.program == "vibe-acp" && spec_weird.bridge_script.is_none(), "non-bin python path must keep vibe-acp")
+  let badname_py = venv_bin + "/python3.12-beta"
+  debug_assert(station_sys::write_file_mode(badname_py, "#!/bin/sh\n".to_bytes(), 493, false), "write badname_py")
+  let badname_dir = dir + "/badname/bin"
+  debug_assert(station_sys::mkdir_p(badname_dir), "mkdir badname_dir")
+  debug_assert(station_sys::write_file_mode(badname_dir + "/vibe-acp", ("#!" + badname_py + "\nfrom vibe.acp.entrypoint import main\n").to_bytes(), 493, false), "write badname vibe-acp")
+  let spec_badname = apply_vibe_bridge_to_launch(vs_vibe_spec(dir, badname_dir), assets, "", "darwin")
+  debug_assert(spec_badname.program == "vibe-acp" && spec_badname.bridge_script.is_none(), "non-digit python3 suffix must keep vibe-acp")
+
+  // 6. Windows embedded `__main__.py` + `#!<path>\python.exe` launcher (with pyvenv.cfg + upstream main import).
+  let win_root = dir + "/win venv"
+  let win_scripts = win_root + "/Scripts"
+  debug_assert(station_sys::mkdir_p(win_scripts), "mkdir win_scripts")
+  debug_assert(station_sys::write_file_mode(win_root + "/pyvenv.cfg", "home = C:\\Python312\n".to_bytes(), 420, false), "write win pyvenv.cfg")
+  let win_py = win_scripts + "/python.exe"
+  debug_assert(station_sys::write_file_mode(win_py, "MZ".to_bytes(), 420, false), "write win python.exe")
+  let win_launcher_text = "MZ_STUB\n__main__.py#!" + win_py + "\r\nfrom vibe.acp.entrypoint import main\n"
+  debug_assert(vibe_python_from_win_launcher(win_launcher_text, win_launcher_text.to_bytes()) == Some(win_py), "Windows embedded launcher must extract exact python.exe")
+
+  // 7. Adoption gate: non-bridged runner must NOT enable steerable; bridged runner MUST.
+  let runners = dir + "/runners"
+  debug_assert(station_sys::mkdir_p(runners), "mkdir runners")
+  let old_meta = base_codec::json_stringify(base_codec::json_obj([("program", base_codec::json_str("vibe-acp")), ("args", base_codec::json_arr([]))]))
+  debug_assert(station_sys::write_file_mode(runners + "/r-old.json", old_meta.to_bytes(), 420, false), "write r-old.json")
+  debug_assert(!is_bridged_vibe_runner(runners, "r-old"), "old non-bridged runner must return false")
+  let new_meta = base_codec::json_stringify(base_codec::json_obj([("program", base_codec::json_str(real_venv_py)), ("args", base_codec::json_arr([base_codec::json_str("-I"), base_codec::json_str(bridge)]))]))
+  debug_assert(station_sys::write_file_mode(runners + "/r-new.json", new_meta.to_bytes(), 420, false), "write r-new.json")
+  debug_assert(is_bridged_vibe_runner(runners, "r-new"), "bridged runner must return true")
+
+  rl_rm_tree(dir)
+}
+
+test "vibe_steer: live acp_exchange delivers 2 Chinese+card steers in both notification orders and ignores stale/dup/wrong-session" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let dir = rl_temp_dir("vibe-live-2steers")
+  let home = dir + "/home"
+  debug_assert(station_sys::mkdir_p(home), "mkdir home")
+  let log_path = dir + "/vibe.log"
+  // Deterministic fake Vibe bridge script:
+  // - Keeps `session/prompt` open while handling 2 `_monoid/steer` calls.
+  // - Steer 1: replies `accepted: true` FIRST, emits duplicate response + wrong-session + stale `_monoid/steered`,
+  //   then emits matching `_monoid/steered` + duplicate `_monoid/steered`.
+  // - Steer 2: emits matching `_monoid/steered` FIRST, THEN replies `accepted: true`, then finishes `session/prompt`.
+  let script =
+  "#!/bin/sh\n" +
+  "pid=''\n" +
+  "steer_n=0\n" +
+  "while IFS= read -r line; do\n" +
+  "  printf '%s\\n' \"$line\" >> '" + log_path + "'\n" +
+  "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n" +
+  "  case \"$line\" in\n" +
+  "    *'\"method\":\"initialize\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"vibe\",\"version\":\"3.2.7\"}}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/new\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"sessionId\":\"vibe-s1\",\"modes\":{\"currentModeId\":\"auto-approve\"}}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/set_mode\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/prompt\"'*)\n" +
+  "      pid=\"$id\"\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"vibe-s1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"LONG_TURN_START\"}}}}\\n'\n" +
+  "      ;;\n" +
+  "    *'\"method\":\"_monoid/steer\"'*)\n" +
+  "      steer_n=$((steer_n + 1))\n" +
+  "      if [ \"$steer_n\" -eq 1 ]; then\n" +
+  "        printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"accepted\":true}}\\n' \"$id\"\n" +
+  "        printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"accepted\":true}}\\n' \"$id\"\n" +
+  "        printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"other-session\",\"deliveryId\":\"%s\"}}\\n' \"$id\"\n" +
+  "        printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-s1\",\"deliveryId\":\"vibe:stale-0000-0000-0000-000000000000\"}}\\n'\n" +
+  "        printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-s1\",\"deliveryId\":\"%s\"}}\\n' \"$id\"\n" +
+  "        printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-s1\",\"deliveryId\":\"%s\"}}\\n' \"$id\"\n" +
+  "      else\n" +
+  "        printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-s1\",\"deliveryId\":\"%s\"}}\\n' \"$id\"\n" +
+  "        printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"accepted\":true}}\\n' \"$id\"\n" +
+  "        printf '{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"vibe-s1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"LONG_TURN_DONE\"}}}}\\n'\n" +
+  "        printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"stopReason\":\"end_turn\"}}\\n' \"$pid\"\n" +
+  "        exit 0\n" +
+  "      fi\n" +
+  "      ;;\n" +
+  "    *) [ -n \"$id\" ] && printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"error\":{\"code\":-32601,\"message\":\"unexpected\"}}\\n' \"$id\" ;;\n" +
+  "  esac\n" +
+  "done\n"
+
+  let stop = host_runtime::CancelToken::new()
+  let (cp, io) = rdl_spawn_script_io(981001L, dir, "fake-vibe-2steers.sh", script, stop)
+  let (input, sessions, _) = rdl_make_input(home, "k-vibe-2", "t-long", "", "", "", "", false, stop)
+  let msg1 = "第一条中文消息 <card id=\"c-zh-1\" title=\"确认部署\">请先检查日志</card>"
+  let msg2 = "第二条中文补充 <card id=\"c-zh-2\" choice=\"继续\">保持后台运行</card>"
+  debug_assert(input.inbox.send(rdl_prompt_json(msg1)), "queue steer 1")
+  debug_assert(input.inbox.send(rdl_prompt_json(msg2)), "queue steer 2")
+  let spec = acp_live_spec(station_drivers::RuntimeKind::Vibe, dir, None)
+  let p = AcpProcess::new(io, spec, input, AgyState::unwatched())
+  let res = acp_exchange(None, p, spec, rdl_prompt_json("initial long prompt"), input, stop)
+  let _ = cp.close()
+  debug_assert(res.is_ok(), "vibe 2-steer exchange must succeed: " + match res { Ok(_) => "ok"; Err(e) => e })
+
+  // Verify wire RPCs: 2 `_monoid/steer` calls with `vibe:` id == deliveryId, no concurrent `session/prompt`.
+  let wire = match station_sys::read_file_strict(log_path) { Ok(b) => b.to_string(); Err(_) => panic("read wire log") }
+  debug_assert(vs_count_substr(wire, "\"method\":\"session/prompt\"") == 1, "must never send concurrent session/prompt")
+  debug_assert(vs_count_substr(wire, "\"method\":\"_monoid/steer\"") == 2, "must send 2 _monoid/steer RPCs")
+  let mut checked_steers = 0
+  for line in wire.split("\n") {
+    if !line.contains("\"_monoid/steer\"") { continue }
+    let frame = match base_codec::json_parse(line) { Ok(j) => j; Err(_) => panic("parse steer frame") }
+    let id = field(frame, "id")
+    let params = prop(frame, "params")
+    debug_assert(id.starts_with("vibe:"), "rpc id must start with vibe: got " + id)
+    debug_assert(field(params, "deliveryId") == id, "deliveryId must equal rpc id")
+    debug_assert(field(params, "sessionId") == "vibe-s1", "sessionId must match active session")
+    checked_steers += 1
+  }
+  debug_assert(checked_steers == 2, "verified both steer frames")
+  debug_assert(wire.contains("第一条中文消息") && wire.contains("c-zh-1"), "steer 1 Chinese+card preserved")
+  debug_assert(wire.contains("第二条中文补充") && wire.contains("c-zh-2"), "steer 2 Chinese+card preserved")
+
+  // Verify Requests: 1 initial Written + 2 steer Writtens = 3 Written, exactly 2 Read, 0 SteerRejected.
+  let mut written_n = 0
+  let mut read_n = 0
+  let mut rejected_n = 0
+  let order : Array[String] = []
+  for r in rdl_drain_requests(sessions) {
+    match r {
+      Request::Written(_, _) => { written_n += 1; order.push("W") }
+      Request::Read(_, _) => { read_n += 1; order.push("R") }
+      Request::SteerRejected(_, _) => rejected_n += 1
+      _ => ()
+    }
+  }
+  debug_assert(written_n == 3, "expected 3 Written (1 prompt + 2 steers), got " + written_n.to_string())
+  debug_assert(read_n == 2, "expected exactly 2 Read (1 per steer), got " + read_n.to_string())
+  debug_assert(rejected_n == 0, "expected 0 SteerRejected")
+  debug_assert(order.join(",") == "W,W,R,W,R", "expected exact W,W,R,W,R ordering, got " + order.join(","))
+
+  // Verify kept transcript has exactly 2 steered user entries and both Chinese+card texts.
+  let kept_path = home + "/vibe/sessions/vibe-s1.jsonl"
+  let kept_raw = match station_sys::read_file_strict(kept_path) { Ok(b) => b.to_string(); Err(_) => panic("read kept transcript") }
+  debug_assert(vs_count_substr(kept_raw, "\"steered\":true") == 2, "must record exactly 2 steered user entries")
+  debug_assert(kept_raw.contains("第一条中文消息") && kept_raw.contains("第二条中文补充"), "kept transcript contains both steered messages")
+
+  rl_rm_tree(dir)
+}
+
+test "vibe_steer: rejected steer (-32601 and accepted=false) emits SteerRejected, never fakes Written/Read, unblocks chat_post, and preserves delivery for next turn" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let dir = rl_temp_dir("vibe-reject")
+  let home = dir + "/home"
+  debug_assert(station_sys::mkdir_p(home), "mkdir home")
+
+  // Case A: -32601 Method not found (old Vibe / non-bridged fake)
+  let script_err =
+  "#!/bin/sh\n" +
+  "pid=''\n" +
+  "while IFS= read -r line; do\n" +
+  "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n" +
+  "  case \"$line\" in\n" +
+  "    *'\"method\":\"initialize\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"vibe\",\"version\":\"3.2.7\"}}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/new\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"sessionId\":\"vibe-rej-1\",\"modes\":{\"currentModeId\":\"auto-approve\"}}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/set_mode\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/prompt\"'*) pid=\"$id\" ;;\n" +
+  "    *'\"method\":\"_monoid/steer\"'*)\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}\\n' \"$id\"\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-rej-1\",\"deliveryId\":\"%s\"}}\\n' \"$id\"\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"stopReason\":\"end_turn\"}}\\n' \"$pid\"\n" +
+  "      exit 0\n" +
+  "      ;;\n" +
+  "  esac\n" +
+  "done\n"
+  let stop1 = host_runtime::CancelToken::new()
+  let (cp1, io1) = rdl_spawn_script_io(981002L, dir, "fake-vibe-rej-err.sh", script_err, stop1)
+  let (input1, sessions1, _) = rdl_make_input(home, "k-vibe-rej1", "t-rej1", "", "", "", "", false, stop1)
+  debug_assert(input1.inbox.send(rdl_prompt_json("rejected err steer")), "queue steer")
+  let spec = acp_live_spec(station_drivers::RuntimeKind::Vibe, dir, None)
+  let p1 = AcpProcess::new(io1, spec, input1, AgyState::unwatched())
+  debug_assert(acp_exchange(None, p1, spec, rdl_prompt_json("initial"), input1, stop1).is_ok(), "turn completes cleanly after -32601")
+  let _ = cp1.close()
+  let mut w1 = 0
+  let mut r1 = 0
+  let mut rej1 = 0
+  for req in rdl_drain_requests(sessions1) {
+    match req {
+      Request::Written(_, _) => w1 += 1
+      Request::Read(_, _) => r1 += 1
+      Request::SteerRejected(_, _) => rej1 += 1
+      _ => ()
+    }
+  }
+  debug_assert(w1 == 1 && r1 == 0 && rej1 == 1, "error steer must emit only prompt Written + SteerRejected, no steer Written/Read")
+
+  // Case B: result.accepted == false even with early `_monoid/steered` notification
+  let script_false =
+  "#!/bin/sh\n" +
+  "pid=''\n" +
+  "while IFS= read -r line; do\n" +
+  "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n" +
+  "  case \"$line\" in\n" +
+  "    *'\"method\":\"initialize\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"vibe\",\"version\":\"3.2.7\"}}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/new\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"sessionId\":\"vibe-rej-2\",\"modes\":{\"currentModeId\":\"auto-approve\"}}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/set_mode\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/prompt\"'*) pid=\"$id\" ;;\n" +
+  "    *'\"method\":\"_monoid/steer\"'*)\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-rej-2\",\"deliveryId\":\"%s\"}}\\n' \"$id\"\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"accepted\":false}}\\n' \"$id\"\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"stopReason\":\"end_turn\"}}\\n' \"$pid\"\n" +
+  "      exit 0\n" +
+  "      ;;\n" +
+  "  esac\n" +
+  "done\n"
+  let stop2 = host_runtime::CancelToken::new()
+  let (cp2, io2) = rdl_spawn_script_io(981003L, dir, "fake-vibe-rej-false.sh", script_false, stop2)
+  let (input2, sessions2, _) = rdl_make_input(home, "k-vibe-rej2", "t-rej2", "", "", "", "", false, stop2)
+  debug_assert(input2.inbox.send(rdl_prompt_json("rejected false steer")), "queue steer")
+  let p2 = AcpProcess::new(io2, spec, input2, AgyState::unwatched())
+  debug_assert(acp_exchange(None, p2, spec, rdl_prompt_json("initial"), input2, stop2).is_ok(), "turn completes cleanly after accepted=false")
+  let _ = cp2.close()
+  let mut w2 = 0
+  let mut r2 = 0
+  let mut rej2 = 0
+  for req in rdl_drain_requests(sessions2) {
+    match req {
+      Request::Written(_, _) => w2 += 1
+      Request::Read(_, _) => r2 += 1
+      Request::SteerRejected(_, _) => rej2 += 1
+      _ => ()
+    }
+  }
+  debug_assert(w2 == 1 && r2 == 0 && rej2 == 1, "accepted=false steer must emit only prompt Written + SteerRejected, no steer Written/Read")
+  let kept2 = match station_sys::read_file_strict(home + "/vibe/sessions/vibe-rej-2.jsonl") { Ok(b) => b.to_string(); Err(_) => panic("read kept2") }
+  debug_assert(!kept2.contains("\"steered\":true"), "rejected steer must not write steered transcript")
+
+  // Case C: Actor-level `handle_turn_steer_rejected` clears unread (unblocking chat_post), clears pending
+  // (keeping SQLite delivered_at IS NULL for next turn), and sets steerable=false.
+  let db = afb_open_db(dir + "/stillfail.db")
+  let owner = wt_test_owner(dir + "/data")
+  afb_seed_session(db, "s-vibe-rej", "vibe", "p1", None)
+  r2_seed_turn(db, "s-vibe-rej", "t-rej", "p1", "message", 1000L)
+  debug_assert(db.exec("INSERT INTO deliveries(thread,n,session) VALUES(1,201,'s-vibe-rej')").is_ok(), "seed delivery")
+  let run = Running::{ ..r2_make_run("p1", "t-rej", ["p1"]), steerable: true }
+  let mark = InputMark::{ thread: base_codec::json_int(1), n: base_codec::json_int(201), letter: false }
+  run.pending = Some(PendingInput::{ deliveries: [mark], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "t-rej" })
+  run.mark_unread_deliveries([mark])
+  owner.active.set("s-vibe-rej", run)
+  debug_assert(run.has_unread_in(1L) && run.steerable, "precondition: unread and steerable")
+
+  handle_turn_steer_rejected(owner, "s-vibe-rej", "t-rej")
+  debug_assert(run.pending.is_none(), "pending must be cleared")
+  debug_assert(!run.unread && !run.has_unread_in(1L), "unread must be cleared so chat_post is not held")
+  debug_assert(!run.steerable, "steerable must be disabled for rest of turn")
+  let undeliv = match db.first("SELECT delivered_at FROM deliveries WHERE thread=1 AND n=201 AND session='s-vibe-rej'", []) {
+    Ok(Some(drow)) => matches_null(sql_db::row_val(drow, "delivered_at"))
+    _ => false
+  }
+  debug_assert(undeliv, "delivery must remain undelivered in SQLite for the next turn")
+
+  db.close()
+  rl_rm_tree(dir)
+}
+
+test "vibe_steer: handover preserves vibePendingReads FIFO, prevents old Read clearing new batch, and next warm turn succeeds" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let dir = rl_temp_dir("vibe-handover")
+  let home = dir + "/home"
+  debug_assert(station_sys::mkdir_p(home), "mkdir home")
+
+  // 1. Handover snapshot round-trip of `vibePendingReads: [{id, read}]` + FIFO draining:
+  // Suppose batch 1 (vibe:old-1, read=false) and batch 2 (vibe:old-2, read=true — later batch arrived first)
+  // are handed over. After `take(snap)`, receiving `_monoid/steered` for an unrelated id or duplicate `old-2`
+  // must NOT emit Read; only receiving `vibe:old-1` drains BOTH old batches in order (2 Reads), and a subsequent
+  // warm turn on `p2` succeeds cleanly!
+  let script =
+  "#!/bin/sh\n" +
+  "while IFS= read -r line; do\n" +
+  "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n" +
+  "  case \"$line\" in\n" +
+  "    *'\"method\":\"initialize\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"vibe\",\"version\":\"3.2.7\"}}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/new\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"sessionId\":\"vibe-ho-1\",\"modes\":{\"currentModeId\":\"auto-approve\"}}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/set_mode\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/prompt\"'*)\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"stopReason\":\"end_turn\"}}\\n' \"$id\"\n" +
+  "      ;;\n" +
+  "    *'\"method\":\"_monoid/steer\"'*)\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"accepted\":true}}\\n' \"$id\"\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-ho-1\",\"deliveryId\":\"vibe:old-1\"}}\\n'\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-ho-1\",\"deliveryId\":\"%s\"}}\\n' \"$id\"\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"prompt:ho-orig\",\"result\":{\"stopReason\":\"end_turn\"}}\\n'\n" +
+  "      exit 0\n" +
+  "      ;;\n" +
+  "  esac\n" +
+  "done\n"
+  let stop = host_runtime::CancelToken::new()
+  let (cp, io) = rdl_spawn_script_io(981004L, dir, "fake-vibe-ho.sh", script, stop)
+  let spec = acp_live_spec(station_drivers::RuntimeKind::Vibe, dir, None)
+  let (input1, _, _) = rdl_make_input(home, "k-vibe-ho", "t-ho-1", "", "", "", "", false, stop)
+  let p1 = AcpProcess::new(io, spec, input1, AgyState::unwatched())
+  // Complete turn 1 to establish live warm session `vibe-ho-1`.
+  debug_assert(acp_exchange(None, p1, spec, rdl_prompt_json("turn 1"), input1, stop).is_ok(), "turn 1 establishes session")
+  // Simulate mid-turn state at handover: Written received for old-1 (not read yet) and old-2 (already read out-of-order),
+  // with active prompt owner `prompt:ho-orig`.
+  p1.owner = "prompt:ho-orig"
+  p1.kept.session.turn.busy = true
+  p1.warm.vibe_pending_reads = [("vibe:old-1", false), ("vibe:old-2", true)]
+  let snap = acp_test_json(p1.snapshot("vibe-r1"))
+  let vpr = prop(snap, "vibePendingReads")
+  debug_assert(match vpr { Arr(xs) => xs.length() == 2; _ => false }, "snapshot must persist vibePendingReads")
+
+  // Adopt into p2 (`prompt == ""` follows active turn), send a new steer batch after handover:
+  // old-1's `_monoid/steered` drains old-1 + old-2 (still waiting on new steer), then new steer's `_monoid/steered`
+  // empties vibe_pending_reads and emits Request::Read.
+  let (input2, sessions2, _) = rdl_make_input(home, "k-vibe-ho", "t-ho-2", "", "", "", "vibe-ho-1", false, stop)
+  debug_assert(input2.inbox.send(rdl_prompt_json("new steer after handover")), "queue post-handover steer")
+  let p2 = AcpProcess::new(io, spec, input2, AgyState::unwatched())
+  p2.take(snap, "vibe-ho-1", "http://127.0.0.1:4750/mcp", true)
+  debug_assert(p2.session == "vibe-ho-1" && p2.warm.vibe_pending_reads.length() == 2, "take restores session and vibePendingReads")
+  debug_assert(acp_exchange(None, p2, spec, "", input2, stop).is_ok(), "adopted mid-turn finishes cleanly")
+  let mut w_n = 0
+  let mut r_n = 0
+  for req in rdl_drain_requests(sessions2) {
+    match req {
+      Request::Written(_, _) => w_n += 1
+      Request::Read(_, _) => r_n += 1
+      _ => ()
+    }
+  }
+  debug_assert(w_n == 1 && r_n == 1, "expected 1 new Written + 1 Read once all FIFO pending batches drain, got W=" + w_n.to_string() + " R=" + r_n.to_string())
+  debug_assert(p2.warm.vibe_pending_reads.length() == 0, "all pending reads drained")
+  let _ = cp.close()
+
+  // 1b. Handover with in-flight (sent, unacked) Vibe steer: snapshot stores `vibeInFlight: {id, steered}` with NO text,
+  // and successor awaits that exact RPC id without re-sending.
+  let script_if =
+  "#!/bin/sh\n" +
+  "printf '{\"jsonrpc\":\"2.0\",\"id\":\"vibe:inflight-1\",\"result\":{\"accepted\":true}}\\n'\n" +
+  "printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-if-1\",\"deliveryId\":\"vibe:inflight-1\"}}\\n'\n" +
+  "printf '{\"jsonrpc\":\"2.0\",\"id\":\"prompt:if-orig\",\"result\":{\"stopReason\":\"end_turn\"}}\\n'\n" +
+  "exit 0\n"
+  let stop_if = host_runtime::CancelToken::new()
+  let (cp_if, io_if) = rdl_spawn_script_io(981006L, dir, "fake-vibe-if.sh", script_if, stop_if)
+  let (input_if, sessions_if, _) = rdl_make_input(home, "k-vibe-if", "t-if", "", "", "", "vibe-if-1", false, stop_if)
+  let p_if1 = AcpProcess::new(io_if, spec, input_if, AgyState::unwatched())
+  p_if1.session = "vibe-if-1"
+  p_if1.owner = "prompt:if-orig"
+  p_if1.kept.session.turn.busy = true
+  p_if1.warm.vibe_in_flight = Some(("vibe:inflight-1", false))
+  let snap_if_raw = p_if1.snapshot("vibe-r-if")
+  debug_assert(!snap_if_raw.contains("\"text\""), "handover snapshot must not contain steer message text")
+  let snap_if = acp_test_json(snap_if_raw)
+  let p_if2 = AcpProcess::new(io_if, spec, input_if, AgyState::unwatched())
+  p_if2.take(snap_if, "vibe-if-1", "http://127.0.0.1:4750/mcp", true)
+  debug_assert(p_if2.warm.vibe_in_flight == Some(("vibe:inflight-1", false)), "take restores vibeInFlight id without text")
+  debug_assert(acp_exchange(None, p_if2, spec, "", input_if, stop_if).is_ok(), "successor receives in-flight ack + steered and finishes cleanly")
+  let _ = cp_if.close()
+  let mut w_if = 0
+  let mut r_if = 0
+  for req in rdl_drain_requests(sessions_if) {
+    match req {
+      Request::Written(_, _) => w_if += 1
+      Request::Read(_, _) => r_if += 1
+      _ => ()
+    }
+  }
+  debug_assert(w_if == 1 && r_if == 1, "successor must emit Written + Read for in-flight RPC id, got W=" + w_if.to_string() + " R=" + r_if.to_string())
+
+  // 1c. Handover with A in-flight while B arrives later: `with_vibe_handover_refs` + `restore_vibe_handover_refs`
+  // must mark ONLY A delivered on A's Written ack, leaving B undelivered in SQLite.
+  let db_ho = afb_open_db(dir + "/ho-ab.db")
+  let owner_old = wt_test_owner(dir + "/ho-old")
+  afb_seed_session(db_ho, "s-vibe-ab", "vibe", "p1", None)
+  r2_seed_turn(db_ho, "s-vibe-ab", "t-ab", "p1", "message", 2000L)
+  debug_assert(db_ho.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,301,'1700.301','message','person','lin@example.com','msg A',2001); INSERT INTO deliveries(thread,n,session) VALUES(1,301,'s-vibe-ab')").is_ok(), "seed delivery A")
+  let run_old = r2_make_run("p1", "t-ab", ["p1"])
+  let mark_a = InputMark::{ thread: base_codec::json_int(1), n: base_codec::json_int(301), letter: false }
+  run_old.pending = Some(PendingInput::{ deliveries: [mark_a], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "t-ab" })
+  run_old.mark_unread_deliveries([mark_a])
+  owner_old.active.set("s-vibe-ab", run_old)
+  let handed_ab : Map[String, String] = Map::new()
+  handed_ab.set("s-vibe-ab", "t-ab")
+  let raw_snap_ab = base_codec::json_obj([
+    ("key", base_codec::json_str("s-vibe-ab")),
+    ("agent", base_codec::json_obj([
+      ("runtime", base_codec::json_str("vibe")),
+      ("vibeInFlight", base_codec::json_obj([("id", base_codec::json_str("vibe:ab-1")), ("steered", base_codec::json_bool(false))])),
+    ])),
+  ])
+  let enriched_ab = with_vibe_handover_refs(db_ho, owner_old, handed_ab, [raw_snap_ab])
+  debug_assert(enriched_ab.length() == 1, "enriched snapshot returned")
+  debug_assert(matches_null(prop(enriched_ab[0], "vibeSteerBatches")), "no top-level vibeSteerBatches without vibePendingReads")
+  let agent_ab = prop(enriched_ab[0], "agent")
+  debug_assert(!base_codec::json_stringify(agent_ab).contains("msg A"), "no message text in handover refs")
+
+  // Message B arrives in SQLite AFTER A went in-flight.
+  debug_assert(db_ho.exec("INSERT INTO deliveries(thread,n,session) VALUES(1,302,'s-vibe-ab')").is_ok(), "seed delivery B")
+
+  // Successor restores ONLY exact references from snapshot, holds `has_unread_in(1L)`, and acks A.
+  let (restored_pending, restored_direct, restored_unread, restored_marks) = restore_vibe_handover_refs(agent_ab, "t-ab")
+  let owner_new = wt_test_owner(dir + "/ho-new")
+  let run_new = Running::{ ..r2_make_run("p1", "t-ab", ["p1"]), pending: restored_pending, direct_ack: restored_direct, unread: restored_unread }
+  if restored_marks.length() > 0 { run_new.mark_unread_deliveries(restored_marks) }
+  match restored_pending { Some(pi) if pi.deliveries.length() > 0 => run_new.mark_unread_deliveries(pi.deliveries); _ => () }
+  owner_new.active.set("s-vibe-ab", run_new)
+  debug_assert(run_new.has_unread_in(1L), "successor must preserve unread_threads for has_unread_in")
+  debug_assert(handle_turn_written(db_ho, owner_new, "s-vibe-ab", "t-ab", 2500L) is Ok(false), "handle_turn_written for A waits for Read")
+  debug_assert(run_new.pending.is_some() && run_new.has_steer_written() && run_new.has_unread_in(1L), "A waits for paired Read after Written")
+  let a_before_read = match db_ho.first("SELECT delivered_at FROM deliveries WHERE thread=1 AND n=301 AND session='s-vibe-ab'", []) {
+    Ok(Some(r)) => matches_null(sql_db::row_val(r, "delivered_at"))
+    _ => false
+  }
+  debug_assert(a_before_read, "A (n=301) must remain undelivered before paired Read")
+  debug_assert(handle_turn_read(db_ho, owner_new, "s-vibe-ab", "t-ab", at_ms=2500L) is Ok(false), "paired Read for A commits A")
+  let a_deliv = match db_ho.first("SELECT delivered_at FROM deliveries WHERE thread=1 AND n=301 AND session='s-vibe-ab'", []) {
+    Ok(Some(r)) => !matches_null(sql_db::row_val(r, "delivered_at"))
+    _ => false
+  }
+  let b_undeliv = match db_ho.first("SELECT delivered_at FROM deliveries WHERE thread=1 AND n=302 AND session='s-vibe-ab'", []) {
+    Ok(Some(r)) => matches_null(sql_db::row_val(r, "delivered_at"))
+    _ => false
+  }
+  debug_assert(a_deliv, "A (n=301) must be marked delivered on A's ack")
+  debug_assert(b_undeliv, "B (n=302) arriving after A must remain undelivered in SQLite")
+
+  // 1d. Bidirectional cross-engine handover:
+  // (a) Pion -> Node: 2 `vibePendingReads` emits top-level `vibeSteerBatches: [[], [{thread,n,apart,ts}]]` with no text.
+  let raw_p2n = base_codec::json_obj([
+    ("key", base_codec::json_str("s-vibe-ab")),
+    ("agent", base_codec::json_obj([
+      ("runtime", base_codec::json_str("vibe")),
+      ("vibePendingReads", base_codec::json_arr([
+        base_codec::json_obj([("id", base_codec::json_str("vibe:p2n-1")), ("read", base_codec::json_bool(false))]),
+        base_codec::json_obj([("id", base_codec::json_str("vibe:p2n-2")), ("read", base_codec::json_bool(false))]),
+      ])),
+    ])),
+  ])
+  let out_p2n = with_vibe_handover_refs(db_ho, owner_old, handed_ab, [raw_p2n])
+  let batches_p2n = prop(out_p2n[0], "vibeSteerBatches")
+  match batches_p2n {
+    Arr(bs) => {
+      debug_assert(bs.length() == 2, "vibeSteerBatches length must match vibePendingReads (2)")
+      debug_assert(match bs[0] { Arr(e0) => e0.length() == 0; _ => false }, "leading placeholder batch must be empty []")
+      match bs[1] {
+        Arr(e1) => {
+          debug_assert(e1.length() == 1, "final batch must carry 1 InputMark")
+          debug_assert(field(e1[0], "ts") == "1700.301" && prop(e1[0], "apart") is Bool(false), "final batch entry must carry exact ts and apart=false")
+        }
+        _ => panic("expected array for batch 1")
+      }
+    }
+    _ => panic("expected top-level vibeSteerBatches array")
+  }
+  debug_assert(!base_codec::json_stringify(out_p2n[0]).contains("msg A"), "Pion->Node snapshot must never include message text")
+
+  // (b) Node -> Pion: `handed_agents` forwards top-level `vibeSteerBatches` to Vibe `restore_vibe_handover_refs`,
+  // restoring `has_unread_in` for all threads; orphaned batches without `vibePendingReads` do NOT set `unread`.
+  let node_snap = base_codec::json_obj([
+    ("key", base_codec::json_str("s-n2p")),
+    ("vibeSteerBatches", base_codec::json_arr([
+      base_codec::json_arr([base_codec::json_obj([("thread", base_codec::json_int(1)), ("n", base_codec::json_int(401)), ("apart", base_codec::json_bool(false)), ("ts", base_codec::json_str("1700.401"))])]),
+      base_codec::json_arr([base_codec::json_obj([("thread", base_codec::json_int(2)), ("n", base_codec::json_int(402)), ("apart", base_codec::json_bool(false)), ("ts", base_codec::json_str("1700.402"))])]),
+    ])),
+    ("agent", base_codec::json_obj([
+      ("runtime", base_codec::json_str("vibe")),
+      ("vibePendingReads", base_codec::json_arr([
+        base_codec::json_obj([("id", base_codec::json_str("vibe:n2p-1")), ("read", base_codec::json_bool(false))]),
+        base_codec::json_obj([("id", base_codec::json_str("vibe:n2p-2")), ("read", base_codec::json_bool(false))]),
+      ])),
+    ])),
+  ])
+  let handed_map = handed_agents([node_snap])
+  let n2p_agent = acp_test_json(handed_map.get("s-n2p").unwrap_or(""))
+  let (_, _, n2p_unread, n2p_marks) = restore_vibe_handover_refs(n2p_agent, "t-n2p")
+  let run_n2p = Running::{ ..r2_make_run("p1", "t-n2p", ["p1"]), unread: n2p_unread }
+  if n2p_marks.length() > 0 { run_n2p.mark_unread_deliveries(n2p_marks) }
+  debug_assert(run_n2p.has_unread_in(1L) && run_n2p.has_unread_in(2L), "Node->Pion must restore unread for both threads 1 and 2")
+
+  let orphan_snap = base_codec::json_obj([
+    ("runtime", base_codec::json_str("vibe")),
+    ("vibeSteerBatches", base_codec::json_arr([
+      base_codec::json_arr([base_codec::json_obj([("thread", base_codec::json_int(1)), ("n", base_codec::json_int(403)), ("apart", base_codec::json_bool(false)), ("ts", base_codec::json_str("1700.403"))])]),
+    ])),
+  ])
+  let (_, _, orphan_unread, orphan_marks) = restore_vibe_handover_refs(orphan_snap, "t-orph")
+  debug_assert(!orphan_unread && orphan_marks.length() == 0, "batches without vibePendingReads must not block new messages")
+
+  db_ho.close()
+
+  // 2. `asked_stop >= 0` (turn aborting via `warm.aborting=true` / `input.stop`) MUST NOT confirm Written/Read.
+  let script_stop =
+  "#!/bin/sh\n" +
+  "printf '{\"jsonrpc\":\"2.0\",\"id\":\"vibe:cancel-1\",\"result\":{\"accepted\":true}}\\n'\n" +
+  "printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-stop-1\",\"deliveryId\":\"vibe:cancel-1\"}}\\n'\n" +
+  "printf '{\"jsonrpc\":\"2.0\",\"id\":\"prompt:stop-1\",\"result\":{\"stopReason\":\"cancelled\"}}\\n'\n" +
+  "exit 0\n"
+  let stop3 = host_runtime::CancelToken::new()
+  let (cp3, io3) = rdl_spawn_script_io(981005L, dir, "fake-vibe-stop.sh", script_stop, stop3)
+  let turn_stop3 = host_runtime::CancelToken::new()
+  let (input3, sessions3, _) = rdl_make_input(home, "k-vibe-stop", "t-stop", "", "", "", "", false, turn_stop3)
+  let p3 = AcpProcess::new(io3, spec, input3, AgyState::unwatched())
+  p3.session = "vibe-stop-1"
+  p3.owner = "prompt:stop-1"
+  p3.warm.aborting = true
+  p3.warm.vibe_in_flight = Some(("vibe:cancel-1", false))
+  host_runtime::cancel(turn_stop3)
+  debug_assert(acp_exchange(None, p3, spec, "", input3, stop3).is_ok(), "aborting turn finishes cleanly")
+  let _ = cp3.close()
+  let mut w3 = 0
+  let mut r3 = 0
+  for req in rdl_drain_requests(sessions3) {
+    match req {
+      Request::Written(_, _) => w3 += 1
+      Request::Read(_, _) => r3 += 1
+      _ => ()
+    }
+  }
+  debug_assert(w3 == 0 && r3 == 0, "asked_stop >= 0 must never confirm Written or Read")
+
+  rl_rm_tree(dir)
+}

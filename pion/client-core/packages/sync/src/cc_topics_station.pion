@@ -18,6 +18,11 @@ fn ClientCore::station_clock(self : ClientCore) -> present::PresentClock {
   present::PresentClock::{ now: self.choose_now(), offset_min: self.utc_offset_min, lang: self.lang, origin: self.cloud_origin }
 }
 
+/// Decorate a topic value's timestamps (`present::present_times`) with `host`'s clock, offset and language.
+pub fn ClientCore::present_times_for_host(self : ClientCore, value : base_codec::Json, host : TopicHost) -> base_codec::Json {
+  present::present_times(value, present::PresentClock::{ now: host.now_ms, offset_min: host.utc_offset_min, lang: host.lang, origin: self.cloud_origin })
+}
+
 /// A station's link as this core knows it: its stream's state as the runtime drained it, else up where the host's link
 /// is and being opened otherwise (`views.ts` `linkValue`).
 fn ClientCore::station_link_of(self : ClientCore, st : String) -> (String, Option[String], Option[String]) {
@@ -27,9 +32,17 @@ fn ClientCore::station_link_of(self : ClientCore, st : String) -> (String, Optio
   }
 }
 
+/// The minutes a station down for `update_late` has not been reached for (0 of any other).
+fn ClientCore::station_late(self : ClientCore, st : String) -> Int {
+  match self.station_links.get(st) {
+    Some(seen) => seen.late
+    None => 0
+  }
+}
+
 /// Older stations used this credential refusal while waiting for a moved lock.
 fn ClientCore::station_legacy_lock_wait(self : ClientCore, st : String, cause : Option[String], message : Option[String]) -> Bool {
-  if cause == Some("network") || cause == Some("updating") || cause == Some("lock") ||
+  if cause == Some("network") || cause == Some("updating") || cause == Some("update_late") || cause == Some("lock") ||
   !message.unwrap_or("").contains("unknown credential key") {
     return false
   }
@@ -44,7 +57,7 @@ fn ClientCore::station_legacy_lock_wait(self : ClientCore, st : String, cause : 
 
 /// `views.ts` `stations(scope)`: the workspace's stations as its view lists them (`None`: its view not here, or not
 /// one this account may read now).
-fn ClientCore::station_infos(self : ClientCore, ws : String, is_online : Option[(String) -> Bool] = None) -> Option[Array[present::StationInfo]] {
+fn ClientCore::station_infos(self : ClientCore, ws : String, is_online : Option[(String) -> Bool] = None, with_last_seen : Bool = true) -> Option[Array[present::StationInfo]] {
   let view = match self.workspace_doc_or_none(ws) {
     Some(j) => j
     None => return None
@@ -52,6 +65,8 @@ fn ClientCore::station_infos(self : ClientCore, ws : String, is_online : Option[
   let out : Array[present::StationInfo] = []
   let systems = self.kept_os(ws)
   let listed = present::cj_arr(self.station_marks_view(ws, view), "stations")
+  let offline : Array[String] = []
+  let stations : Array[(base_codec::Json, String, String, Bool)] = []
   for i in 0..<listed.length() {
     let s = listed[i]
     let id = match cj_string(s, "id") {
@@ -61,9 +76,15 @@ fn ClientCore::station_infos(self : ClientCore, ws : String, is_online : Option[
     let address = ws + "/" + id
     let (state, last, cause) = self.station_link_of(address)
     let online = match is_online {
-      Some(f) => f(address)
+      Some(f) => !self.station_link_shown(address, f(address)).down
       None => !present::link_down(state, last, cause)
     }
+    if with_last_seen && !online { offline.push(address) }
+    stations.push((s, id, address, online))
+  }
+  if with_last_seen && offline.length() > 1 { self.preload_station_last_seen(ws, offline) }
+  for row in stations {
+    let (s, id, address, online) = row
     let emoji = present::cj_text(s, "emoji")
     let own = present::cj_text(s, "icon")
     // (none given it: its system's, where that is known, `station-os.ts`)
@@ -84,7 +105,7 @@ fn ClientCore::station_infos(self : ClientCore, ws : String, is_online : Option[
       os_icon: os.is_some(),
       online,
       // (`#stationsOf`'s `lastSeen`: the cloud's where it is up, else the later of the cloud's and this device's last contact)
-      last_seen: if online { present::pt_u64(present::cj_get(s, "last_seen")) } else { self.station_last_seen_with_cloud(address, present::cj_get(s, "last_seen")) },
+      last_seen: if !with_last_seen { None } else if online { present::pt_u64(present::cj_get(s, "last_seen")) } else { self.station_last_seen_with_cloud(address, present::cj_get(s, "last_seen")) },
       version: match present::cj_get(s, "version") { Some(v) => v; None => base_codec::Json::Null },
       joined: present::cj_true(s, "joined"),
     })
@@ -223,6 +244,7 @@ fn ClientCore::evaluate_station_topic(self : ClientCore, id : Int64, topic : pro
         link_state: state,
         link_last: last,
         link_cause: cause,
+        link_late: self.station_late(address),
         link_message,
         legacy_lock_wait: !online && !present::cj_none(safe_mode_block) && self.station_legacy_lock_wait(address, cause, link_message),
         link_retrying: match self.station_links.get(s.address) { Some(seen) => seen.retrying; None => false },
@@ -237,12 +259,20 @@ fn ClientCore::evaluate_station_topic(self : ClientCore, id : Int64, topic : pro
         silent: fn(unreadable : Bool) -> Bool { self.host_silent(address, online, host_none, unreadable, now) },
       }
       // (its overview's words of the moment it was first decorated in this minute, while it is the same: `views.ts`
-      // `#stationShownOf`'s `full`, through `present.ts` `made`)
-      let overview_clock = match input.overview {
-        Some(o) => Some(self.made_clock_json("overview", address, o))
-        None => None
+      // `#stationShownOf`'s `full`, through `present.ts` `made`; decorated once for the page and its parts while it and
+      // that moment hold: `overview_full_shown.pion`)
+      // (and put through the page's shape and summed up once for what it was decorated as: the page made again as its
+      // link, machine or way moves walks none of it again)
+      let c = self.station_clock()
+      let (overview_clock, decorated, station_overview, profile_summary) = match input.overview {
+        Some(o) => {
+          let oc = self.made_clock_json("overview", address, o)
+          let e = self.full_overview_entry(address, o, oc)
+          (Some(oc), Some(e.shown), Some(full_shown_station_overview(e)), Some(full_shown_summary(e, s, stations, c.lang)))
+        }
+        None => (None, None, None, None)
       }
-      Some(protocol::CoreEvent::Value(id, present::station_page_view(input, self.station_clock(), overview_clock~), None))
+      Some(protocol::CoreEvent::Value(id, present::station_page_view(input, c, overview_clock~, decorated~, station_overview~, profile_summary~), None))
     }
   }
 }
@@ -262,6 +292,7 @@ fn ClientCore::evaluate_overview_topic(self : ClientCore, id : Int64, topic : pr
   }
   match self.station_overview_read(st) {
     Some(ov) => {
+      // (of now, not of the moment the page's was made: decorated apart, never over what the page and its parts keep)
       self.overview_cache.overviews_decorated += 1
       Some(protocol::CoreEvent::Value(id, present::overview_shown(ov, self.station_clock(), st), None))
     }
@@ -277,21 +308,21 @@ fn ClientCore::evaluate_station_part_topic(self : ClientCore, id : Int64, topic 
       self.overview_cache.station_part_runs += 1
       self.with_overview_read_scope(fn() -> Option[protocol::CoreEvent] {
         let part = topic_text(topic, "part")
-        let is_settings = part == "archiving" || part == "automaticDecisions"
+        let is_settings = part == "archiving"
         let is_profiled = part == "profiles" || part == "machineLogins"
         if is_profiled {
           match self.overview_readable(s.address) {
             Some(true) => {
               // (of the moment its profiled slice was first decorated in this minute while it is the same: `views.ts`
               // `#stationShownOf`'s `profile` through `present.ts` `made`)
-              let (shown, c) = match self.overview_profiled(s.address) {
+              let value = match self.overview_profiled(s.address) {
                 Some(p) => {
                   let c = self.made_clock_json("overview.profiled", s.address, p)
-                  (self.profiled_overview_shown(s.address, p, c), c)
+                  self.profiled_overview_part(s.address, p, part, c)
                 }
-                None => (base_codec::Json::Null, self.station_clock())
+                None => base_codec::Json::Null
               }
-              return Some(protocol::CoreEvent::Value(id, present::station_part_from_shown(shown, part, c), None))
+              return Some(protocol::CoreEvent::Value(id, value, None))
             }
             Some(false) => return Some(protocol::CoreEvent::Value(id, base_codec::Json::Null, None))
             None => ()
@@ -302,9 +333,6 @@ fn ClientCore::evaluate_station_part_topic(self : ClientCore, id : Int64, topic 
           Some(true) => self.overview_part(s.address, "settings")
           Some(false) => None
           None => self.station_overview_read(s.address)
-        }
-        if fit.is_none() && overview.is_some() {
-          self.overview_cache.overviews_decorated += 1
         }
         // (decorated as its page's overview is, of the part `#stationShownOf` makes it of: its settings, its profiled
         // slice or the whole, each of the moment it was first decorated in this minute while it is the same)
@@ -319,7 +347,17 @@ fn ClientCore::evaluate_station_part_topic(self : ClientCore, id : Int64, topic 
           Some(o) => self.made_clock_json(kind, s.address, overview_made_of_json(o, fields))
           None => self.station_clock()
         }
-        Some(protocol::CoreEvent::Value(id, present::station_part(overview, s.address, part, c, settings_only=fit == Some(true)), None))
+        let value = match overview {
+          // (the whole, of the page's moment, decorated once for the page and its parts: `overview_full_shown.pion`)
+          Some(o) if !is_settings && !is_profiled => self.full_overview_part(s.address, o, part, c)
+          _ => {
+            if fit.is_none() && overview.is_some() {
+              self.overview_cache.overviews_decorated += 1
+            }
+            present::station_part(overview, s.address, part, c, settings_only=fit == Some(true))
+          }
+        }
+        Some(protocol::CoreEvent::Value(id, value, None))
       })
     }
   }

@@ -1,0 +1,54 @@
+import "base_codec"
+import "host_mesh"
+
+fn rgsw_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("check failed: " + msg) }
+}
+
+fn rgsw_j(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) { Ok(j) => j; Err(_) => panic("not JSON: " + text) }
+}
+
+fn rgsw_eq(opt : Option[base_codec::Json], expected : base_codec::Json) -> Bool {
+  match opt {
+    Some(v) => base_codec::json_stringify(v) == base_codec::json_stringify(expected)
+    None => false
+  }
+}
+
+test "rig_described_with_load: includes software beside load on rig.describe" {
+  let load = rgsw_j("{\"os\":\"linux\",\"cpus\":8}")
+  let sw = rgsw_j("{\"id\":\"station\",\"name\":\"Station\",\"installed\":true,\"version\":\"0.1.15800\",\"latest\":\"0.1.16289\",\"newer\":true,\"auto\":false,\"updatable\":true,\"state\":\"idle\"}")
+  let described = rgsw_j("{\"boot\":\"b1\",\"rev\":2,\"rig\":{\"open\":true}}")
+  let both = rig_described_with_load(described, Some(load), software=Some(sw))
+  rgsw_must(rgsw_eq(base_codec::json_get(both, "load"), load), "load preserved")
+  rgsw_must(rgsw_eq(base_codec::json_get(both, "software"), sw), "software attached")
+  let sw_only = rig_described_with_load(described, None, software=Some(sw))
+  rgsw_must(base_codec::json_get(sw_only, "load").is_none(), "no load when None")
+  rgsw_must(rgsw_eq(base_codec::json_get(sw_only, "software"), sw), "software attached without load")
+  rgsw_must(base_codec::json_stringify(rig_described_with_load(rgsw_j("{}"), Some(load), software=Some(sw))) == "{}", "empty describe stays empty")
+}
+
+test "rig_heard_software: extracts top-level software object only" {
+  let sw = rgsw_j("{\"id\":\"station\",\"version\":\"0.1.16289\"}")
+  let got = rig_heard_software(rgsw_j("{\"boot\":\"b\",\"rig\":{},\"software\":{\"id\":\"station\",\"version\":\"0.1.16289\"}}"))
+  rgsw_must(rgsw_eq(got, sw), "top-level software object extracted")
+  rgsw_must(rig_heard_software(rgsw_j("{\"boot\":\"b\",\"rig\":{}}")).is_none(), "missing software")
+  rgsw_must(rig_heard_software(rgsw_j("{\"software\":null}")).is_none(), "null software")
+  rgsw_must(rig_heard_software(rgsw_j("{\"software\":[1]}")).is_none(), "array software ignored")
+  rgsw_must(rig_heard_software(rgsw_j("{\"rig\":{\"software\":{\"id\":\"station\"}}}")).is_none(), "nested rig.software ignored")
+}
+
+test "PlaneInbox host_software_said tracks changes and rejects non-objects" {
+  let plane = host_mesh::PlaneInbox::new()
+  rgsw_must(plane.host_software_said().is_none(), "empty initially")
+  let sw1 = rgsw_j("{\"id\":\"station\",\"version\":\"0.1.15800\",\"auto\":false}")
+  rgsw_must(plane.set_host_software(sw1), "first set reports changed")
+  rgsw_must(!plane.set_host_software(sw1), "same bytes reports unchanged")
+  rgsw_must(rgsw_eq(plane.host_software_said(), sw1), "reads back stored object")
+  let sw2 = rgsw_j("{\"id\":\"station\",\"version\":\"0.1.15800\",\"auto\":true}")
+  rgsw_must(plane.set_host_software(sw2), "updated software reports changed")
+  rgsw_must(rgsw_eq(plane.host_software_said(), sw2), "reads back updated object")
+  rgsw_must(plane.set_host_software(base_codec::json_null()), "clearing via null reports changed")
+  rgsw_must(plane.host_software_said().is_none(), "cleared back to None")
+}

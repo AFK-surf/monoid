@@ -1,0 +1,341 @@
+test "self-heal uses station provider, channel, language and build numbers" {
+  let config = parse("{\"language\":\"ZH-CN\",\"updateChannel\":\"beta\"}")
+  debug_assert(heal_origin(parse("{\"origin\":\"https://a///\",\"provider\":\"comma\"}")) == "https://a/stations", "comma")
+  debug_assert(heal_origin(parse("{\"origin\":\"https://a/\",\"provider\":\"stillfail\"}")) == "https://a", "stillfail")
+  debug_assert(heal_lang(config) == "zh" && heal_lang(parse("{}")) == "en", "lang")
+  debug_assert(heal_channel(config, "stable") == "beta" && heal_channel(parse("{}"), "beta\n") == "beta" && heal_channel(parse("{}"), "nightly") == "stable", "channel")
+  let record = parse("{\"pionVersion\":\"0.1.16818\",\"fallbackPionVersion\":\"0.1.16817\"}")
+  debug_assert(current_build("42\n", record) == "42" && current_build("?", record) == "16818" && current_build("", config) == "0", "build")
+  debug_assert(bad_builds(record) == "16818,16817" && bad_builds(parse("{\"pionVersion\":\"0.1.3\",\"fallbackPionVersion\":\"0.1.3\"}")) == "3", "bad builds")
+}
+
+test "with nothing else to run a breaker is kept until a new binary and backs off between plans" (w : World) {
+  let base = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/heal-" + pid().to_string()
+  let app = base + "/app"
+  let run = base + "/run/"
+  let c = Config::{ app : app, data : base, run : run, raw : [], cache : [], latch : "", durable : false }
+  let s = initial(c, fixture().ports, times(w), "", never)
+  debug_assert(fs_mkdir_p(w, run) && fs_mkdir_p(w, app + "/station"), "mkdir")
+  debug_assert(put(app + "/station/main.js", "test"), "a Node station in the release is no fallback")
+  let e = Engine::{ program : "", kind : "pion", version : "0.1.16818", key : "bad" }
+  let a = child(101, -1, e, 0L, never)
+  for t in [1L, 2L, 3L] { let _ = crash(w, s, a, t, 1) }
+  let rec = breaker(c.latch)
+  debug_assert(str(rec, "fallbackEngine") == "none" && holds(rec, e) && !holds(rec, none_engine(e.version, "new")), "latch")
+  debug_assert(station(w, c, "run").kind == "none", "run waits")
+  debug_assert(put(app + "/OVERRIDE", "local"), "local")
+  enter_self_heal(w, s, 0L)
+  debug_assert(s.heal_at == 60000L, "one minute")
+  heal_tick(w, s, 60000L)
+  debug_assert(s.heal_at == 180000L && !read(w, run + "launcher-events.jsonl").contains("engine_self_heal_failed"), "local skip")
+  apply_plan(w, s, parse("{\"ok\":true,\"update\":false}"), "", "")
+  debug_assert(read(w, run + "launcher-events.jsonl").contains("engine_self_heal_checked") && s.heal_delay == 300000L, "capped")
+  apply_plan(w, s, parse("bad"), "", "")
+  apply_plan(w, s, parse("{\"ok\":true,\"update\":true,\"env\":{}}"), "script", "")
+  let events = read(w, run + "launcher-events.jsonl")
+  debug_assert(events.contains("station-plan failed") && events.contains("incomplete station-plan") && s.heal_delay == 300000L, "fail closed")
+  for name in ["engine-circuit-breaker.json", "station.json", "launcher-events.jsonl"] { forget(run + name) }
+  forget(app + "/OVERRIDE")
+  forget(app + "/station/main.js")
+}
+
+test "station-plan leaves the current build to the version check" {
+  debug_assert(plan_bad_builds("16818,16817", "16818") == "16817", "keep the other failed build")
+  debug_assert(plan_bad_builds("16818", "16818") == "", "omit empty flag")
+  debug_assert(plan_bad_builds("16818,16817", "0") == "16818,16817", "unknown current")
+}
+
+test "same-version trials keep the breaker through publication and back off independently" (w : World) {
+  let base = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/heal-retry-" + pid().to_string()
+  let run = base + "/run/"
+  debug_assert(fs_mkdir_p(w, run), "mkdir")
+  let file = run + "engine-circuit-breaker.json"
+  let record = "{\"trippedAtMs\":1,\"reason\":\"test\",\"pionVersion\":\"0.1.16818\",\"fallbackEngine\":\"none\"}"
+  debug_assert(put(file, record), "breaker")
+  let c = Config::{ app : base + "/app", data : base, run : run, raw : [], cache : [], latch : record, durable : true }
+  let s = initial(c, fixture().ports, fixture().times, "", never)
+  enter_self_heal(w, s, 10L)
+  debug_assert(s.heal_retry_at == 900010L, "first retry")
+  apply_plan(w, s, parse("{\"ok\":true,\"update\":false}"), "", "")
+  debug_assert(s.heal_retry_at == 900010L, "no update")
+  enter_self_heal(w, s, 300010L)
+  debug_assert(s.heal_retry_at == 900010L, "same deadline")
+  s.heal_installing = true
+  s.heal_install_deadline = 910010L
+  heal_tick(w, s, 900010L)
+  debug_assert(s.heal_installing && s.heal_retry_at == 900010L && s.heal_at == never, "installer first")
+  clear_heal(s)
+  s.heal_retry_at = never
+  let e = Engine::{ program : "", kind : "pion", version : "0.1.16818", key : "bad" }
+  let a = child(101, -1, e, 900010L, never)
+  a.heal_trial = true
+  a.ready = 900011L
+  a.admin = 1
+  a.mcp = 2
+  a.version = e.version
+  s.current = a
+  publish(w, s)
+  debug_assert(a.taken && str(parse(read(w, run + "station.json")), "version") == e.version, "published")
+  debug_assert(s.heal_delay == 300000L && s.heal_retry_delay == 1800000L && read(w, file) == record && c.latch == record, "still on trial")
+  ended(w, s, a, 900012L, 1)
+  let offline = parse(read(w, run + "station.json"))
+  debug_assert(num(offline, "pid") == pid() && num(offline, "startedAt") == 0 && str(offline, "version") == "", "offline")
+  debug_assert(s.failures == 0 && s.history.length() == 0 && s.restart == never, "no restart loop")
+  debug_assert(s.heal_retry_at == 2700012L && s.heal_retry_delay == 3600000L, "double")
+  debug_assert(read(w, run + "launcher-events.jsonl").contains("engine_self_heal_retry_failed"), "failure event")
+  fail_heal_retry(w, s, 2700012L, e.version, "ready_timeout")
+  debug_assert(s.heal_retry_at == 6300012L && s.heal_retry_delay == 3600000L, "cap")
+  debug_assert(c.durable && c.latch == record && read(w, file) == record, "breaker unchanged")
+  finish_heal_retry(w, s, a)
+  debug_assert(!a.heal_trial && !fs_exists(w, file) && c.latch == "" && !c.durable, "recovered")
+  debug_assert(s.heal_retry_at == never && s.heal_retry_delay == 3600000L && s.heal_delay == 60000L, "reset, but for the wait")
+  let soon = s.healed_at + 60000L
+  enter_self_heal(w, s, soon)
+  debug_assert(s.heal_retry_at == soon + 3600000L, "down again soon: the wait it had")
+  finish_heal_retry(w, s, a)
+  let late = s.healed_at + 3600000L
+  enter_self_heal(w, s, late)
+  debug_assert(s.heal_retry_at == late + 900000L && s.heal_retry_delay == 1800000L, "held for an hour: from the start")
+  debug_assert(read(w, run + "launcher-events.jsonl").contains("engine_self_heal_recovered"), "recovery event")
+  let disabled = initial(c, fixture().ports, fixture_with_retry(0L).times, "", never)
+  enter_self_heal(w, disabled, 0L)
+  debug_assert(disabled.heal_at == 60000L && disabled.heal_retry_at == never, "only plan checks")
+  debug_assert(schedule_heal_retry(disabled, 1L) == 0L && disabled.heal_retry_at == never, "disabled")
+  forget(run + "station.json")
+  forget(run + "launcher-events.jsonl")
+}
+
+test "a release that healed and crashes again keeps its wait, another release starts from the first" (w : World) {
+  let base = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/heal-again-" + pid().to_string()
+  let run = base + "/run/"
+  debug_assert(fs_mkdir_p(w, run), "mkdir")
+  let c = Config::{ app : base + "/app", data : base, run : run, raw : [], cache : [], latch : "", durable : false }
+  let e = Engine::{ program : "", kind : "pion", version : "0.1.16818", key : "bad" }
+  let serving = fn(s : State, e : Engine) -> Child {
+    let a = child(101, -1, e, now(), never)
+    a.ready = now()
+    a.admin = 1
+    a.mcp = 2
+    a.version = e.version
+    s.current = a
+    a
+  }
+  // (the first try held after two waits: the next one is four times the first)
+  let healed = fn() -> State {
+    let s = initial(c, fixture().ports, times(w), "", never)
+    s.heal_retry_delay = 240000L
+    let a = serving(s, e)
+    a.heal_trial = true
+    publish(w, s)
+    finish_heal_retry(w, s, a)
+    ended(w, s, a, now(), 1)
+    debug_assert(s.history.length() == 1 && s.current.id == 0 && s.restart != never, "one crash: started again")
+    s
+  }
+  let next_wait = fn(s : State) -> Int64 {
+    let t = now()
+    enter_self_heal(w, s, t)
+    s.heal_retry_at - t
+  }
+  let s = healed()
+  let since = s.healed_at
+  let _ = serving(s, e)
+  publish(w, s)
+  debug_assert(s.current.taken && s.healed_at == since && s.heal_retry_at == never && s.heal_at == never && s.heal_delay == 60000L, "the same release")
+  debug_assert(next_wait(s) == 240000L && s.heal_retry_delay == 480000L, "goes on from the wait it had")
+  let kept = healed()
+  let _ = serving(kept, Engine::{ program : "", kind : "pion-prev", version : "0.1.16817", key : "good" })
+  publish(w, kept)
+  debug_assert(next_wait(kept) == 240000L, "the last good one served between")
+  for other in [Engine::{ program : "", kind : "pion", version : "0.1.16819", key : "new" }, Engine::{ program : "", kind : "pion", version : "0.1.16818", key : "built again" }] {
+    let fresh = healed()
+    let _ = serving(fresh, other)
+    publish(w, fresh)
+    debug_assert(fresh.healed_at == never && fresh.healed_identity == "" && next_wait(fresh) == 60000L, "another release: " + release_name(other))
+  }
+  let held = healed()
+  held.healed_at = now() - heal_retry_cap(held)
+  let _ = serving(held, e)
+  publish(w, held)
+  debug_assert(held.healed_at == never && next_wait(held) == 60000L, "held for an hour")
+  for name in ["station.json", "launcher-events.jsonl"] { forget(run + name) }
+}
+
+// The release before is back, with no Pion this launcher can start and a launcher of its own.
+test "a release put back while the launcher waits is given to its own launcher" (w : World) {
+  let base = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/heal-back-" + pid().to_string()
+  let run = base + "/run/"
+  let c = Config::{ app : base + "/app", data : base, run : run, raw : [], cache : [], latch : "", durable : false }
+  let theirs = release_launcher(c)
+  debug_assert(fs_mkdir_p(w, run) && fs_mkdir_p(w, base + "/app/mesh/target/release"), "mkdir")
+  let waiting = fn() -> State {
+    let s = initial(c, fixture().ports, times(w), "this one", never)
+    launch(w, s, false)
+    debug_assert(s.heal_at != never && !s.stopping, "nothing to run")
+    s.heal_at = never
+    s
+  }
+  let s = waiting()
+  heal_tick(w, s, s.heal_retry_at)
+  debug_assert(!s.giving && !s.stopping && s.heal_retry_at != never, "no launcher there: it waits on")
+  debug_assert(put(theirs, "theirs"), "the release before")
+  heal_tick(w, s, s.heal_retry_at)
+  debug_assert(s.giving && s.stopping, "given back at the next try, with no signal")
+  let installed = waiting()
+  installed.heal_installing = true
+  debug_assert(put(run + "update.exit", "0\n"), "the installer ended")
+  heal_tick(w, installed, installed.heal_retry_at)
+  debug_assert(installed.giving && installed.stopping, "given back as the installer ends")
+  for name in ["update.exit", "station.json", "launcher-events.jsonl"] { forget(run + name) }
+  forget(theirs)
+}
+
+test "nothing to run: tried again after a minute, then after twice as long each time, an hour at most" (w : World) {
+  let tm = times(w)
+  let s = initial(fixture().c, fixture().ports, tm, "", never)
+  let waits : Array[String] = []
+  for _ in 0..<8 { waits.push((schedule_heal_retry(s, 0L) / 60000L).to_string()) }
+  debug_assert(waits.join(",") == "1,2,4,8,16,32,60,60", waits.join(","))
+  // (with a last good Pion serving, the release's is tried again as seldom as before)
+  debug_assert(tm.stall_retry == 3600000L && tm.stall_retry_max == 86400000L, "beside a serving one")
+}
+
+test "events: the self-heal's own make room before what led there" {
+  let line = fn(kind : String, i : Int) -> String { "{\"at\":" + i.to_string() + ",\"kind\":\"" + kind + "\"}" }
+  let lines : Array[String] = []
+  for i in 0..<4 { lines.push(line("node_crashed", i)) }
+  for i in 4..<60 { lines.push(line("engine_self_heal_checked", i)) }
+  let kept = kept_events(lines.join("\n") + "\n")
+  debug_assert(kept.length() == 49 && kept[0] == lines[0] && kept[3] == lines[3] && kept[4] == lines[15] && kept[48] == lines[59], "the crashes and the newest")
+  let crashes : Array[String] = []
+  for i in 0..<60 { crashes.push(line("node_crashed", i)) }
+  let last = kept_events(crashes.join("\n"))
+  debug_assert(last.length() == 49 && last[0] == crashes[11] && last[48] == crashes[59], "the newest")
+  debug_assert(kept_events("").length() == 0 && kept_events(lines[0]).length() == 1, "few")
+}
+
+test "self-heal selects a localized installer for the host" {
+  let exists = fn(p : String) -> Bool { p == "app/bin/install.zh.sh" || p == "app/bin/install.zh.ps1" }
+  debug_assert(self_heal_script_path("app", "zh", ".sh", exists) == "app/bin/install.zh.sh", "Unix")
+  debug_assert(self_heal_script_path("app", "zh", ".ps1", exists) == "app/bin/install.zh.ps1", "Windows")
+  debug_assert(self_heal_script_path("app", "fr", ".ps1", exists) == "app/bin/install.en.ps1", "fallback")
+}
+
+test "Windows self-heal uses the station task name and privileges" {
+  debug_assert(win_native_path("C:/run/\\") == "C:\\run" && win_native_path("C:/") == "C:\\", "paths")
+  let (a, b) = win_self_heal_task_spec("C:/.stillfail/", parse(""))
+  debug_assert(a == "still.fail station update" && !b, "still.fail")
+  let (c, d) = win_self_heal_task_spec("C:\\User\\.MONOID\\\\", parse("{\"task\":\"\"}"))
+  debug_assert(c == "Monoid station update" && !d, "Monoid")
+  let (e, f) = win_self_heal_task_spec(".monoid", parse("{\"task\":\"Work\",\"admin\":true}"))
+  debug_assert(e == "Work update" && f, "admin")
+  let (g, h) = win_self_heal_task_spec(".stillfail", parse("{\"task\":\"Home\",\"admin\":false}"))
+  debug_assert(g == "Home update" && !h, "limited")
+}
+
+test "Windows self-heal quotes environment values and rejects invalid names" {
+  let ps = win_self_heal_update_ps1("C:\\O'Neil", ["STILLFAIL_X2_a=it's=a", "PATH=bad", "STILLFAIL_A;whoami=1", "STILLFAIL_MISSING"], "O'Neil update")
+  debug_assert(ps.starts_with(ps_bom() + "$env:STILLFAIL_X2_a = 'it''s=a'\r\n[Console]"), "environment")
+  debug_assert(!ps.contains("whoami") && !ps.contains("PATH") && !ps.contains("MISSING"), "invalid names")
+  debug_assert(ps.contains("$run = 'C:\\O''Neil'") && ps.contains("'install.ps1'") && ps.contains("'update.exit'"), "installer")
+  debug_assert(ps.contains("Unregister-ScheduledTask -TaskName 'O''Neil update'"), "cleanup")
+}
+
+test "Windows self-heal registers the copied wrapper at the configured run level" {
+  for admin in [false, true] {
+    let ps = win_self_heal_register_ps1("O'Neil\\app.exe", "stillfail-run-w.exe", "update.ps1", "run", "Work update", admin)
+    debug_assert(ps.starts_with(ps_bom() + "$ErrorActionPreference = 'Stop'\r\nCopy-Item -LiteralPath 'O''Neil\\app.exe' -Destination 'stillfail-run-w.exe' -Force\r\n"), "copy")
+    debug_assert(ps.contains("New-ScheduledTaskAction -Execute 'stillfail-run-w.exe'") && ps.contains("'update.ps1'"), "action")
+    let level = if admin { "Highest" } else { "Limited" }
+    debug_assert(ps.contains("-RunLevel " + level + "\r\nRegister-ScheduledTask -TaskName 'Work update'") && ps.contains("Start-ScheduledTask -TaskName 'Work update'"), "start")
+  }
+}
+
+test "put preserves the UTF-8 BOM and non-ASCII script bytes" (w : World) {
+  let file = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/heal-utf8-" + pid().to_string() + ".ps1"
+  let bom = ps_bom()
+  debug_assert(bom.length() == 3 && bom.code_unit_at(0) == 239 && bom.code_unit_at(1) == 187 && bom.code_unit_at(2) == 191, "UTF-8 BOM")
+  let text = bom + "更新\r\n"
+  debug_assert(text.length() == 11 && put(file, text), "write bytes")
+  let actual = read(w, file)
+  forget(file)
+  debug_assert(actual == text, "complete script")
+}
+
+test "idle upgrade replaces cache, resets self-heal and reports an unusable update" (w : World) {
+  let base = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/heal-idle-" + pid().to_string()
+  let run = base + "/run/"
+  let record = "{\"trippedAtMs\":1,\"reason\":\"test\",\"pionVersion\":\"0.1.16818\",\"fallbackEngine\":\"none\"}"
+  debug_assert(fs_mkdir_p(w, run) && put(run + "engine-circuit-breaker.json", record), "breaker")
+  let c = Config::{ app : base + "/app", data : base, run : run, raw : [], cache : [], latch : record, durable : true }
+  let s = initial(c, fixture().ports, fixture().times, "", never)
+  c.cache.push(Probe::{ path : "old", metadata : "old", until : never, words : [] })
+  s.heal_installing = true
+  s.restart = 1234L
+  debug_assert(!replace_idle(w, s, false), "ordinary switch")
+  debug_assert(s.heal_installing && s.restart == 1234L && c.cache.length() == 1, "state unchanged")
+  s.current = child(101, -1, empty_engine(), 0L, never)
+  debug_assert(!replace_idle(w, s, true), "active station")
+  s.current = vacant()
+  debug_assert(replace_idle(w, s, true), "idle handover")
+  debug_assert(c.cache.length() == 0 && !s.heal_installing && s.restart == never, "reset")
+  debug_assert(read(w, run + "handoff-failed").contains("cannot run stillfail-station-pion after update"), "installer failure")
+  debug_assert(read(w, run + "launcher-events.jsonl").contains("handoff_failed") && s.heal_at != never, "waiting again")
+  for name in ["engine-circuit-breaker.json", "station.json", "launcher-events.jsonl", "handoff-failed"] { forget(run + name) }
+}
+
+// What an older launcher left: its breaker fell back to Node, in this same release, and config.json may name Node too.
+// The launcher waits as with `none`, tries the release's Pion again when it is due, and forgets the record once that is
+// stable.
+test "a breaker an older launcher latched at Node heals itself, whatever engine config.json names" (w : World) {
+  if win { return }
+  for named in ["", "node", "moonbit"] {
+    let base = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/heal-node-" + named + pid().to_string()
+    let app = base + "/app"
+    let run = base + "/run/"
+    let path = app + "/station/" + pion_file
+    let file = run + "engine-circuit-breaker.json"
+    debug_assert(fs_mkdir_p(w, run) && fs_mkdir_p(w, app + "/station"), "mkdir")
+    // (it blocks on its control socket until it is told to stop)
+    debug_assert(save_script(w, path, "#!/bin/sh\n[ \"$1\" != --version ] || { echo 'stillfail-station-pion 0.1.7 roles:whole commands:status'; exit 0; }\nread line <&5\n"), "the release's Pion")
+    debug_assert(put(app + "/station/main.js", "main"), "a Node station in the release")
+    if named != "" { debug_assert(put(base + "/config.json", "{\"engine\":\"" + named + "\"}"), "config") }
+    let record = "{\"trippedAtMs\":1,\"reason\":\"three crashes within 900 seconds\",\"pionVersion\":\"0.1.7\",\"pionStamp\":" + quote(stamp(path).split("/")[0]) + ",\"fallbackEngine\":\"node\"}\n"
+    debug_assert(put(file, record), "breaker")
+    let c = Config::{ app : app, data : base, run : run, raw : [], cache : [], latch : "", durable : false }
+    // An older launcher chose Node over a Pion it kept only once that one had crashed too: it is not run again.
+    let kept = run + "pion-last-good/"
+    debug_assert(fs_mkdir_p(w, kept + "station") && save_script(w, kept_binary(kept), "#!/bin/sh\necho 'stillfail-station-pion 0.1.6 roles:whole commands:status'\n"), "the one kept")
+    debug_assert(put(kept + "meta.json", "{\"version\":\"0.1.6\",\"stamp\":\"before\"}") && previous(w, c, "", "", "", "whole").version == "0.1.6", "it could run")
+    // (a station is started here: the descriptors it is handed must be open ones)
+    let s = initial(c, Ports::{ lock : 10, mcp : 1, admin : 2, parent : 2 }, fixture().times, "", never)
+    launch(w, s, false)
+    debug_assert(s.current.id == 0 && !s.stopping && s.heal_retry_at != never, named + ": nothing runs, and it is tried again")
+    debug_assert(num(parse(read(w, run + "station.json")), "startedAt") == 0 && read(w, run + "launcher-events.jsonl").contains("engine_self_heal_waiting"), named + ": said")
+    s.heal_at = never
+    let due = s.heal_retry_at
+    heal_tick(w, s, due - 1L)
+    debug_assert(s.current.id == 0, named + ": not before it is due")
+    heal_tick(w, s, due)
+    let a = s.current
+    debug_assert(a.id > 1 && a.heal_trial && a.engine.kind == "pion" && a.engine.version == "0.1.7", named + ": the release's Pion is tried")
+    debug_assert(read(w, file) == record, named + ": the record stands through the trial")
+    a.version = a.engine.version
+    a.ready = due
+    a.admin = 1
+    a.mcp = 2
+    publish(w, s)
+    debug_assert(str(parse(read(w, run + "station.json")), "version") == "0.1.7" && str(parse(read(w, run + "station.json")), "engine") == "pion", named + ": it serves")
+    finish_heal_retry(w, s, a)
+    debug_assert(!fs_exists(w, file) && c.latch == "" && station(w, c, "run").kind == "pion", named + ": over")
+    tell(a, "stop")
+    while reap(a.id) < 0 {}
+    let _ = close_fd(a.fd)
+    for name in ["station.json", "launcher-events.jsonl"] { forget(run + name) }
+    for name in [path, app + "/station/main.js", base + "/config.json", kept + "meta.json", kept_binary(kept)] { forget(name) }
+  }
+}
+
+extern "C" fn chmod(path : Ptr, mode : Int) -> Int = "chmod"
+
+fn save_script(_w : World, path : String, text : String) -> Bool { put(path, text) && chmod(path.as_cstr(), 493) == 0 }

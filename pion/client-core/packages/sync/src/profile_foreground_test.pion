@@ -14,7 +14,7 @@ import "store"
 
 /// Whether statement `q` writes what is kept of the accounts (a mark asked, `INSERT OR IGNORE INTO pc_dirty`, is not).
 fn pf_kept_write(q : String) -> Bool {
-  q.starts_with("INSERT OR REPLACE INTO pc_") || q.starts_with("DELETE FROM pc_") || q.starts_with("UPDATE pc_") ||
+  q.starts_with("INSERT OR REPLACE INTO pc_") || q.starts_with("INSERT INTO pc_") || q.starts_with("DELETE FROM pc_") || q.starts_with("UPDATE pc_") ||
   q.starts_with("INSERT OR IGNORE INTO pc_share_allow")
 }
 
@@ -112,7 +112,8 @@ test "profile foreground: a run stopped and begun again leaves no settling stand
   core.pc_station_written(OPS_WS)
   pcs_turns(rt)
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "the run now's settling made it: " + pcs_int(core, "SELECT count(*) FROM pc_dirty").to_string() + " left marked")
-  pcs_must(core.pc.made.get(OPS_WS).unwrap_or(0) - made <= 1 && !core.pc.scheduled.contains(OPS_WS), "once, nothing asked left")
+  // (once: a settling's makings, its two marked stations a slice at a time, and nothing asked left)
+  pcs_must(core.pc.made.get(OPS_WS).unwrap_or(0) - made == pf_makings(2) && !core.pc.scheduled.contains(OPS_WS), "once, nothing asked left: " + (core.pc.made.get(OPS_WS).unwrap_or(0) - made).to_string())
   pcs_same_as_whole(core, rt, "begun again")
   core.stop()
 }
@@ -126,7 +127,7 @@ test "profile foreground: a settling asked before the workspace's authorization 
   let made = core.pc.made.get(OPS_WS).unwrap_or(0)
   let _ = core.auth.bump_workspace(OPS_WS)
   pcs_turns(rt)
-  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0 && core.pc.made.get(OPS_WS).unwrap_or(0) - made == 1, "made once under the authorization now")
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0 && core.pc.made.get(OPS_WS).unwrap_or(0) - made == pf_makings(2), "made once under the authorization now")
   pcs_must(!core.pc.scheduled.contains(OPS_WS) && rt.idle(), "nothing asked left, nothing ready")
   // (moved, and asked again since: the one before lets go of no mark but its own, the one after makes it once)
   pf_write_all(core, 2, 2)
@@ -135,7 +136,7 @@ test "profile foreground: a settling asked before the workspace's authorization 
   core.pc_station_written(OPS_WS)
   let made = core.pc.made.get(OPS_WS).unwrap_or(0)
   pcs_turns(rt)
-  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0 && core.pc.made.get(OPS_WS).unwrap_or(0) - made == 1, "made once, by the settling asked after: " + (core.pc.made.get(OPS_WS).unwrap_or(0) - made).to_string())
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0 && core.pc.made.get(OPS_WS).unwrap_or(0) - made == pf_makings(2), "made once, by the settling asked after: " + (core.pc.made.get(OPS_WS).unwrap_or(0) - made).to_string())
   pcs_must(!core.pc.scheduled.contains(OPS_WS) && rt.idle(), "nothing asked left, nothing ready")
   pcs_same_as_whole(core, rt, "authorization moved")
   core.stop()
@@ -276,7 +277,10 @@ test "profile foreground: the list whole read by page is the list read one accou
     }
     pf_station_profiles(core, rt, i, ps)
   }
-  let _ = pf_same_lists(core, s, "20x20")
+  let warm = pf_same_lists(core, s, "20x20")
+  for query in warm {
+    pcs_must(!query.contains("pc_profile"), "warm page touched a profile: " + query)
+  }
   let team = match store::pc_account_row(core.db, OPS_WS, "sub:claude:team@example.com") {
     sql::SqlResult::Ok(Some(r)) => r
     _ => panic("profile foreground: no shared account")
@@ -288,6 +292,56 @@ test "profile foreground: the list whole read by page is the list read one accou
     _ => ()
   }
   let _ = pf_same_lists(core, s, "20x20, a row gone")
+  let _ = pcb_ok(core.db.run("DELETE FROM pc_profile WHERE address = ? AND pid = 'team'", params=[base_codec::json_str(pcs_address(2))]))
+  let _ = pf_same_lists(core, s, "20x20, troubled member gone")
+  core.stop()
+}
+
+fn pf_page_frame(core : ClientCore, driver : sqlite_shell::SqliteShell, sums : Int, raw : Int) -> String {
+  let start = driver.ran.length()
+  let event = match core.pw_profiles_whole(14L, OPS_WS) {
+    Some(value) => value
+    None => panic("profile foreground: no profiles")
+  }
+  let mut reads = 0
+  let mut bodies = 0
+  for index in start..<driver.ran.length() {
+    let query = driver.ran[index]
+    if query.contains("pc_profile") {
+      pcs_must(query.starts_with("SELECT p.address, p.pid, p.sum"), "unexpected profile read: " + query)
+      if query.contains("p.raw") { bodies += 1 } else { reads += 1 }
+    }
+  }
+  pcs_must(reads == sums && bodies == raw, "profile reads: sums " + reads.to_string() + ", raw " + bodies.to_string())
+  protocol::encode_core_event(event).0
+}
+
+test "profile foreground: reuse and held sums read no profiles; cold profiles read their sums with their bodies" {
+  let rt = effect::Runtime::new()
+  let (core, driver) = pcs_open(rt, 5)
+  let profiles = pcs_profiles(1)
+  profiles[0] = pcs_sub("p-1", "Renamed", "1@example.com", true)
+  pf_station_profiles(core, rt, 1, profiles)
+  let kept = core.pc.pw_kept
+  let made = core.pc.pw_made
+  let frame = pf_page_frame(core, driver, 0, 0)
+  pcs_must(core.pc.pw_kept == kept + 5 && core.pc.pw_made == made + 1, "only the renamed account remade")
+  core.pc.whole.clear()
+  pcs_must(pf_page_frame(core, driver, 0, 0) == frame, "warm frame")
+  core.pc.forget_parsed_all()
+  pcs_must(pf_page_frame(core, driver, 0, 1) == frame, "cold frame")
+  core.pc.whole.clear()
+  pcs_must(pf_page_frame(core, driver, 0, 0) == frame, "parsed alone, of this reading of what is kept: asked nothing")
+  // (a write not of a making, of nothing parsed: what is parsed asked again once, its sums alone, then taken unasked)
+  let _ = pcb_ok(core.db.exec("DELETE FROM pc_dirty WHERE address = 'none'"))
+  pcs_must(pf_page_frame(core, driver, 1, 0) == frame, "parsed alone, after a write not of a making")
+  core.pc.whole.clear()
+  pcs_must(pf_page_frame(core, driver, 0, 0) == frame, "parsed alone, asked again")
+  let _ = pcb_ok(core.db.run("UPDATE pc_profile SET sum = 'changed', raw = json_set(raw, '$.name', 'Changed') WHERE pid = 'p-1'"))
+  let changed = pf_page_frame(core, driver, 1, 1)
+  pcs_must(changed != frame, "stale parsed row not used")
+  core.pc.forget_parsed_all()
+  pcs_must(pf_page_frame(core, driver, 0, 1) == changed, "updated frame")
   core.stop()
 }
 
@@ -390,6 +444,7 @@ test "profile foreground: the list whole takes up what no making touched, and is
   s.fail_commits = 1
   pcs_must(core.db.flush_soon() is sql::SqlResult::Err(_), "its deferred commit refused")
   core.pc_sync_losses()
+  pcs_must(core.pc.profile_sums.length() == 0 && core.pc.parsed.length() == 0, "rolled back: no held profile or sum")
   pcs_must(core.pc.whole.get(OPS_WS).is_none(), "rolled back: the list before let go of")
   pcs_turns(rt)
   let _ = pf_reused_as_whole(core, "rolled back")

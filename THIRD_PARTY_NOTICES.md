@@ -2,18 +2,23 @@
 
 The root MIT license covers this project's original work. It does not replace licenses or copyright notices for third-party code and assets.
 
-## Central Icons (UI icons)
+## Invar icons (UI icons)
 
-142 UI icons in `design/icons/*.svg` (and their outputs in `pion/ui/packages/sf_assets_native`, `pion/ui/packages/sf` and `web/ui/src/icons.tsx`) are sourced from **Central Icons** by David & Storm GbR - iconists (`@central-icons-react/round-outlined-radius-2-stroke-2` and `@central-icons-react/round-filled-radius-2-stroke-2`, v1.2.31, <https://iconists.co/central>). They are embedded under the commercial [Iconists License Agreement](https://iconists.co/license) and are **excluded from the root MIT License**; they may not be extracted or redistributed separately as an icon library or asset pack.
+The UI icons in `design/icons/*.svg` whose first line names them (and the same icons in `pion/ui/packages/sf`, `web/ui/src/icons.tsx` and the pictures of the app in `website/index.html`) are **Invar icons**, from [invar-ui](https://github.com/AFK-surf/invar-ui)'s `invar_icons` (MIT, Copyright (c) 2026 AFK-surf contributors).
+
+## Central Icons (one UI icon)
+
+`design/icons/cursor.svg` (and its output in `pion/ui/packages/sf_assets_data`) is sourced from **Central Icons** by David & Storm GbR - iconists (`@central-icons-react/round-outlined-radius-2-stroke-2`, v1.2.31, <https://iconists.co/central>). It is embedded under the commercial [Iconists License Agreement](https://iconists.co/license) and is **excluded from the root MIT License**; it may not be extracted or redistributed separately as an icon library or asset pack.
 
 ## Vendored Rust crates
 
-These patched crates come from the corresponding crates.io releases. The iroh, iroh-mdns-address-lookup, and netwatch MIT/Apache license texts were restored from the upstream revisions recorded in those releases’ `.cargo_vcs_info.json` (`f2eb930dda3779c6d852b72f3712aacd6e573ab1`, `87fdd7ea1a902845695f8f685c1905f096b3d02d`, and `0030e57fc70981895bb86212ff0f059cc41c8a4e`). Preserve their license files when redistributing them; local changes are described in [vendor/README.md](vendor/README.md).
+These patched crates come from the corresponding crates.io releases. The iroh, iroh-mainline-address-lookup, iroh-mdns-address-lookup, and netwatch MIT/Apache license texts were restored from the upstream revisions recorded in those releases’ `.cargo_vcs_info.json` (`f2eb930dda3779c6d852b72f3712aacd6e573ab1`, `a0cc9dbfc292ba338216a5df42bceba87c5fe541`, `87fdd7ea1a902845695f8f685c1905f096b3d02d`, and `0030e57fc70981895bb86212ff0f059cc41c8a4e`). Preserve their license files when redistributing them; local changes are described in [vendor/README.md](vendor/README.md).
 
 | Crate | Version | Upstream license | Included notices |
 | --- | --- | --- | --- |
 | iroh | 1.0.3 | MIT OR Apache-2.0; BSD-3-Clause for the separately attributed code | [MIT](https://github.com/zzj3720/iroh/blob/stillfail/LICENSE-MIT), [Apache](https://github.com/zzj3720/iroh/blob/stillfail/LICENSE-APACHE), [BSD](https://github.com/zzj3720/iroh/blob/stillfail/iroh/LICENSE-BSD3) |
 | iroh-relay | 1.3.0 | MIT OR Apache-2.0; BSD-3-Clause for the separately attributed code | [MIT](https://github.com/zzj3720/iroh/blob/stillfail/LICENSE-MIT), [Apache](https://github.com/zzj3720/iroh/blob/stillfail/LICENSE-APACHE), [BSD](https://github.com/zzj3720/iroh/blob/stillfail/iroh-relay/LICENSE-BSD3) |
+| iroh-mainline-address-lookup | 0.5.0 | MIT OR Apache-2.0 | [MIT](vendor/iroh-mainline-address-lookup/LICENSE-MIT), [Apache](vendor/iroh-mainline-address-lookup/LICENSE-APACHE) |
 | iroh-mdns-address-lookup | 0.4.0 | MIT OR Apache-2.0 | [MIT](vendor/iroh-mdns-address-lookup/LICENSE-MIT), [Apache](vendor/iroh-mdns-address-lookup/LICENSE-APACHE) |
 | netwatch | 0.19.3 | MIT OR Apache-2.0 | [MIT](vendor/netwatch/LICENSE-MIT), [Apache](vendor/netwatch/LICENSE-APACHE) |
 | noq-udp | 1.3.0 | MIT OR Apache-2.0 | [MIT](vendor/noq-udp/LICENSE-MIT), [Apache](vendor/noq-udp/LICENSE-APACHE) |
@@ -71,7 +76,7 @@ still.fail's apps (`pion/app`, on the component library `pion/ui`) are written i
 
 ## Installed dependencies
 
-JavaScript, Rust and Android dependencies are recorded in their package manifests and lockfiles and retain their respective licenses. Inter is supplied by `@fontsource-variable/inter` under the SIL Open Font License. The apps carry JetBrains Mono (`pion/app/assets/fonts/jetbrains_mono.ttf`, Copyright 2020 The JetBrains Mono Project Authors) under the SIL Open Font License 1.1, whose text is below. Electron and application bundles include additional third-party components; preserve the notices distributed with them.
+JavaScript, Rust and Android dependencies are recorded in their package manifests and lockfiles and retain their respective licenses. Inter is supplied by `@fontsource-variable/inter` under the SIL Open Font License. The apps carry JetBrains Mono (`pion/ui/packages/sf_assets_data/src/jetbrains_mono.ttf`, Copyright 2020 The JetBrains Mono Project Authors) under the SIL Open Font License 1.1, whose text is below. Electron and application bundles include additional third-party components; preserve the notices distributed with them.
 
 The core bundles [alien-signals](https://github.com/stackblitz/alien-signals) 3.2.1 under this license:
 

@@ -1,0 +1,76 @@
+import "base_codec"
+import "core_bus"
+import "protocol"
+
+/// The machines' load as one machine's answer says it: one bucket, labelled `label`.
+fn rtw_view(label : String) -> core_bus::TypedView {
+  let row = "{\"title\":\"t\",\"peakLabel\":\"p\",\"peakValue\":\"1\",\"avgLabel\":\"a\",\"avgValue\":\"1\",\"top\":1000,\"topLabel\":\"1\",\"zeroLabel\":\"0\",\"empty\":false}"
+  match core_bus::view_read("usageWorkload", "{\"title\":\"load\",\"station\":\"\",\"stationName\":\"\",\"empty\":false,\"concurrent\":" + row + ",\"cpu\":" + row + ",\"memory\":" + row + ",\"series\":[],\"buckets\":[{\"at\":1796997600000,\"label\":\"" + label + "\",\"agent\":1,\"job\":0,\"task\":0}],\"stations\":[],\"notes\":[]}") {
+    Some(v) => v
+    None => panic("made-up load")
+  }
+}
+
+/// What the bus was handed of it: the struct itself (its bucket's label), never a JSON tree of it.
+fn rtw_frames(stage : String) -> String {
+  let out = StringBuilder::new()
+  for f in rtc_frames() {
+    if core_bus::frame_id(f) != 43L { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::UsageWorkload(v)) => {
+        if v.buckets.items.length() != 1 { panic(stage + ": buckets") }
+        out.write_string(v.buckets.items[0].label)
+      }
+      core_bus::CoreFrameKind::Same(_) => out.write_string("same")
+      _ => panic(stage + ": another frame")
+    }
+  }
+  out.to_string()
+}
+
+test "runtime: a workload crosses the bus as the struct it was made as, and as text where the app takes none" {
+  let h = Harness::new()
+  let sess = rtc_session(h, 1)
+  let now = [rtw_view("t1")]
+  sess.core.router.set_topic_evaluator(fn(id, topic) {
+    if topic.name == "usageWorkload" { Some(protocol::CoreEvent::View(id, now[0])) } else { None }
+  })
+  let ask = fn() {
+    pion_rt_test_emitted_clear()
+    send(h, sess, "{\"id\":43,\"subscribe\":{\"topic\":\"usageWorkload\",\"scope\":\"" + IT_WS1 + "\",\"days\":7},\"keyed\":true}")
+    let _ = drain_and_emit(sess)
+  }
+  let refresh = fn(label : String) {
+    now[0] = rtw_view(label)
+    pion_rt_test_emitted_clear()
+    emit_topic_refresh(sess, "usageWorkload")
+    let _ = h.rt.run_ready()
+    h.rt.advance(50)
+    let _ = h.rt.run_ready()
+    let _ = drain_and_emit(sess)
+  }
+  let _ = core_bus::enable(typed=true)
+  ask()
+  if rtw_frames("first") != "t1" { panic("first: " + emitted_text()) }
+  refresh("t1")
+  if rtw_frames("alike") != "" { panic("said again alike") }
+  refresh("t2")
+  if rtw_frames("changed") != "t2" { panic("changed") }
+  // (no struct taken: its text)
+  let _ = core_bus::enable(typed=false)
+  refresh("t3")
+  if emitted("\"id\":43,\"value\":{\"title\":") != 1 || emitted("\"t3\"") != 1 || emitted("\"view\":\"usageWorkload\"") != 1 { panic("typed off: " + emitted_text()) }
+  let _ = core_bus::enable(typed=true)
+  refresh("t4")
+  if rtw_frames("typed on") != "t4" { panic("typed on") }
+  send(h, sess, "{\"id\":43,\"unsubscribe\":true}")
+  let _ = drain_and_emit(sess)
+  ask()
+  if rtw_frames("asked again") != "t4" { panic("asked again") }
+  sess.core.router.switch_db(sess.core.db)
+  refresh("refill")
+  if rtw_frames("another database") != "refill" { panic("another database") }
+  core_bus::disable()
+  refresh("t5")
+  if emitted("\"id\":43,") != 1 || emitted("\"t5\"") != 1 { panic("bus off: " + emitted_text()) }
+}

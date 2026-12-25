@@ -1,10 +1,12 @@
 import "base_codec"
+import "sqlite_ffi"
 import "crypto"
 import "host_devices"
 import "host_runtime"
 import "rig_proto"
 import "rig_signed_proto"
 import "rig_use_proto"
+import "station_sys"
 
 fn sign_rig_json_obj(seed : Bytes, key_id : String, kind : String, body : base_codec::Json) -> base_codec::Json {
   let msg = match host_devices::rig_signed_bytes(kind, body) {
@@ -82,7 +84,7 @@ fn signed_grant_entry_json(
 }
 
 fn test_rig_cloud_json_persistence_isolation_probe_and_leave(w : World) -> Unit {
-  let data_dir = "/tmp/host_devices_rig_cloud_" + host_devices::os_self_pid().to_string() + "_" + clock_now_ms(w).to_string()
+  let data_dir = station_sys::tmpdir() + "/host_devices_rig_cloud_" + host_devices::os_self_pid().to_string() + "_" + clock_now_ms(w).to_string()
   let _ = hd_mkdir_p((data_dir + "/mesh").as_cstr())
   let _ = hd_mkdir_p((data_dir + "/rig").as_cstr())
   let db = data_dir + "/stillfail.db"
@@ -119,6 +121,7 @@ fn test_rig_cloud_json_persistence_isolation_probe_and_leave(w : World) -> Unit 
     let g_home = signed_grant_entry_json(seed, key_id, "ws-home", rig_id, station_id, "req-home-1", "sess-home", dev_home, now_secs, initial_used_ms)
     let g_joined = signed_grant_entry_json(seed, key_id, "ws-joined", rig_id, station_id, "req-joined-1", "sess-joined", dev_joined, now_secs, initial_used_ms)
     let grants_doc = base_codec::json_obj([
+      ("revCheckedAt", base_codec::json_int64(clock_now_ms(w))),
       ("chains", base_codec::json_obj([(genesis_hash, chain_val)])),
       ("devices", base_codec::json_obj([
         ("ws-home", base_codec::json_obj([(dev_home, d_home)])),
@@ -182,6 +185,7 @@ fn test_rig_cloud_json_persistence_isolation_probe_and_leave(w : World) -> Unit 
 
     // 5. Real-time `reload_rig_grants_ws` after adding `scopedReleased` in `rig/grants.json` IMMEDIATELY cuts `ws-home` tunnel & blocks replay!
     let grants_released = base_codec::json_obj([
+      ("revCheckedAt", base_codec::json_int64(clock_now_ms(w))),
       ("chains", base_codec::json_obj([(genesis_hash, chain_val)])),
       ("devices", base_codec::json_obj([("ws-home", base_codec::json_obj([(dev_home, d_home)]))])),
       ("scopedReleased", base_codec::json_obj([("ws-home", base_codec::json_obj([("req-home-1", base_codec::json_int64(now_secs + 7200L))]))])),
@@ -202,6 +206,7 @@ fn test_rig_cloud_json_persistence_isolation_probe_and_leave(w : World) -> Unit 
     let g_shared_home = signed_grant_entry_json(seed, key_id, "ws-home", rig_id, station_id, "req-shared", "sess-shared", dev_home, now_secs, initial_used_ms)
     let g_legacy_home = signed_grant_entry_json(seed, key_id, "ws-home", rig_id, station_id, "req-legacy", "sess-legacy", dev_home, now_secs, initial_used_ms)
     let grants_mixed = base_codec::json_obj([
+      ("revCheckedAt", base_codec::json_int64(clock_now_ms(w))),
       ("chains", base_codec::json_obj([(genesis_hash, chain_val)])),
       ("devices", base_codec::json_obj([("ws-home", base_codec::json_obj([(dev_home, d_home)]))])),
       ("scopedRevoked", base_codec::json_obj([("ws-other", base_codec::json_obj([("req-shared", base_codec::json_int64(now_secs + 7200L))]))])),
@@ -295,7 +300,6 @@ fn test_rig_heal_missing_proof_concurrent_no_deadlock(w : World) -> Unit {
     debug_assert(heal_entered.recv_timeout(5000L) == Ok(Some(true)), "HealMissingProof entered spawned worker")
 
     // 2. While `HealMissingProof` is held behind `heal_release`, concurrently call `rig_workspace_snapshot`
-    //    which synchronously blocks `DevicesActor` on `ForwardRigGrant` over the SAME bridge!
     //    Must complete immediately without deadlocking.
     let snap_res = svc.rig_workspace_snapshot(ws, [rig_other])
     debug_assert(snap_res.is_ok(), "concurrent RigWorkspaceSnapshot completed without deadlocking bridge")
@@ -309,4 +313,83 @@ fn test_rig_heal_missing_proof_concurrent_no_deadlock(w : World) -> Unit {
   })
   cleanup_db(w, db)
   io_println(w, "PASS 14: HealMissingProof spawns off bridge with fire-and-forget enqueue (concurrent RigWorkspaceSnapshot deadlock-free)")
+}
+
+// Hold the real bridge reply channels until the actor has served the next request.
+fn test_rig_slow_peers(w : World) -> Unit {
+  let db = temp_db_path(w, "rig_slow_peers")
+  cleanup_db(w, db)
+  let ws = "slow"
+  let token = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let cfg = host_devices::DevicesConfig::{ db_path: db, home_workspace: ws, self_pid: host_devices::os_self_pid() }
+    let svc = match host_devices::DevicesService::start(w, s, cfg, token) {
+      Ok(v) => v
+      Err(e) => panic(e)
+    }
+    let bridge : Channel[host_devices::RigHostOp] = Channel::new(16)
+    svc.set_rig_host_bridge(bridge)
+    let events = host_devices::DeviceEventsQueue::new()
+    svc.subscribe_device_events(events)
+    let ids = ["r1", "r2", "r3"]
+    let first = svc.rig_workspace_snapshot(ws, ids)
+    debug_assert(first.is_ok(), "snapshot returned before any peer replied")
+    let gates : Map[String, Channel[Result[String, host_devices::RigRpcError]]] = Map::new()
+    for _id in ids {
+      match bridge.recv_timeout(5000L) {
+        Ok(Some(host_devices::RigHostOp::ForwardRigGrant(workspace, rid, req, reply))) => {
+          debug_assert(workspace == ws && req.contains("rig.describe") && !gates.contains(rid), "one describe per rig")
+          gates.set(rid, reply)
+        }
+        _ => panic("expected rig.describe")
+      }
+    }
+    debug_assert(svc.list_phones_for_workspace_json(ws) == "[]", "phone list while all describes wait")
+    debug_assert(svc.rig_workspace_snapshot(ws, ids) == first, "pending snapshot stays stable")
+    for rid in ids {
+      let gate = match gates.get(rid) { Some(ch) => ch; None => panic("missing gate") }
+      let _ = gate.send(if rid == "r1" { Ok("{\"boot\":\"b1\",\"rev\":1,\"rig\":{\"proof\":true,\"grants\":[]}}") } else { Err(host_devices::RigRpcError::{ message: "dial timeout", refused: false }) })
+      debug_assert(events.wait(retry_ms=5000L) == Some(true), "describe completion woke subscriber")
+      let batch = events.drain()
+      debug_assert(batch.length() == 1 && batch[0].workspace == ws && batch[0].name == "rig.changed", "rig.changed for this workspace")
+    }
+    let last = match svc.rig_workspace_snapshot(ws, ids) { Ok(raw) => raw; Err(e) => panic(e) }
+    let parsed = match base_codec::json_parse(last) { Ok(v) => v; Err(_) => panic(last) }
+    for rid in ids {
+      let item = match base_codec::json_get(parsed, rid) { Some(v) => v; None => panic(last) }
+      match base_codec::json_get(item, "reached") {
+        Some(Bool(ok)) => debug_assert(ok == (rid == "r1"), last)
+        _ => panic(last)
+      }
+    }
+    debug_assert(bridge.try_recv() is Err(_), "no duplicate describes or offline redials")
+    io_println(w, "PASS 15: three pending describes leave the devices actor responsive")
+
+    let writer = svc.clone()
+    let done : Channel[Result[Bool, String]] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      let dev = move writer
+      let _ = done.send(dev.rig_outbox_enqueue_and_flush(ws, "r1", "settings", "{}"))
+    })
+    match bridge.recv_timeout(5000L) {
+      Ok(Some(host_devices::RigHostOp::ForwardRigGrant(_, rid, req, reply))) => {
+        debug_assert(rid == "r1" && req.contains("rig.settings"), req)
+        debug_assert(svc.list_phones_for_workspace_json(ws) == "[]", "phone list while settings waits")
+        debug_assert(done.try_recv() is Err(_), "enqueue waits for delivery")
+        let _ = reply.send(Ok("{}"))
+      }
+      _ => panic("expected rig.settings")
+    }
+    debug_assert(done.recv_timeout(5000L) == Ok(Some(Ok(true))), "settings delivered")
+    let check = match host_devices::DevicesStore::open(db, ws) { Ok(v) => v; Err(e) => panic(e) }
+    let stmt = match check.db.prepare("SELECT n FROM rig_outbox") { Ok(v) => v; Err(_) => panic("read outbox") }
+    debug_assert(stmt.step() == sqlite_ffi::SQLITE_DONE, "delivered row deleted before reply")
+    let _ = stmt.finalize()
+    check.close()
+    bridge.close()
+    svc.stop()
+    events.close()
+  })
+  cleanup_db(w, db)
+  io_println(w, "PASS 16: settings delivery leaves the devices actor responsive")
 }

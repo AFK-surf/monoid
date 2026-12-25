@@ -1,0 +1,658 @@
+// Wave 194 tests & dual-arm physical 4 KiB WAL AB/BA benchmark for `notices` 60s coalescing:
+//   - Core 60s coalescing semantics + memory immediacy + `stop()` early flush & timer cancel
+//   - R16 1: 10,000-round interleaved churn bound (held ws cap, unheld/read-only never arm, drop cancels timer)
+//   - R16 2: outer `soon_tx` COMMIT failure rollback & savepoint rollback auto-recovery + direct Err retry
+//   - R16 3: cold restart rehydration of 50 real-sized UTF-8 notices incl. missing optional fields
+//   - `W194_BENCH=1` 5-round AB/BA physical 4 KiB SQLite WAL benchmark (FNV-1a64 10/10 exact parity)
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn w194_fnv1a64(s : String) -> Int64 {
+  let bs = s.to_bytes()
+  let mut h : Int64 = -3750763034362895579L
+  let prime : Int64 = 1099511628211L
+  for i in 0..<bs.length() {
+    h = h ^ (bs[i].to_int() & 0xFF).to_int64()
+    h = h * prime
+  }
+  h
+}
+
+fn w194_hex64(v : Int64) -> String {
+  let digits = "0123456789abcdef"
+  let sb = StringBuilder::new()
+  for i in 0..<16 {
+    let shift = (15 - i) * 4
+    let nib = ((v >> shift) & 15L).to_int()
+    sb.write_byte(digits.code_unit_at(nib).to_byte())
+  }
+  sb.to_string()
+}
+
+fn w194_is_notices_sql(op : String, args : base_codec::Json) -> Bool {
+  op == "sql.run" && j_str(args, "sql").contains("INSERT INTO notice_item")
+}
+
+// What is kept of `ws`'s notices, as one text.
+fn w194_kept(db : sql::Sql, ws : String) -> String {
+  base_codec::json_stringify(base_codec::json_arr(wpk_ok(store::notice_items_kept(db, ws), "read kept")))
+}
+
+fn w194_param_bytes(args : base_codec::Json) -> Int64 {
+  let mut total = 0L
+  match base_codec::json_get(args, "params") {
+    Some(base_codec::Json::Arr(ps)) => {
+      for p in ps {
+        if let base_codec::Json::Str(s) = p {
+          total += s.to_bytes().length().to_int64()
+        }
+      }
+    }
+    _ => ()
+  }
+  total
+}
+
+fn w194_det_random(seed : Array[Int64], n : Int) -> Bytes {
+  let out = Bytes::new(n)
+  let mut s = seed[0]
+  for i in 0..<n {
+    s = s * 6364136223846793005L + 1442695040888963407L
+    out[i] = ((s >> 32) & 0xFFL).to_int().to_byte()
+  }
+  seed[0] = s
+  out
+}
+
+fn w194_pad(tag : String, target_len : Int) -> String {
+  let mut s = tag
+  while s.length() < target_len {
+    s = s + "-" + tag
+  }
+  s.slice(0, target_len)
+}
+
+fn w194_setup_core(
+  rt : effect::Runtime,
+  sh : sqlite_shell::SqliteShell,
+  db_name : String,
+  sql_n : Array[Int64],
+  bound : Array[Int64],
+  fail_insert : Array[Bool],
+  seed : Array[Int64],
+  made~ : Bool = true,
+) -> ClientCore {
+  let bridge = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
+    if w194_is_notices_sql(op, args) {
+      if fail_insert[0] {
+        return shell::AskResult::Err(shell::ShellError::{ message: "injected notices insert fail" })
+      }
+      sql_n[0] += 1L
+      bound[0] += w194_param_bytes(args)
+    }
+    sh.sh.ask(op, args)
+  }, fn(n) { w194_det_random(seed, n) })
+  let db = wpk_ok(store::open_account_db(bridge, db_name), "open " + db_name).db
+  // (the table stands already: the first keeping, a transaction of its own, is notice_rows_test.pion's)
+  if made { mt_exec(db, store::NOTICE_ITEM_DDL) }
+  let c = ClientCore::new(CH_WS, ch_st("st1"), rt, db, ChStation::new().transport(), fn() -> Unit {})
+  let _ = c.set_db_account_sub("u-alice")
+  wpk_must(c.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(CH_WS, "Core", "owner")]), req_seq=1L).is_ok(), "me committed")
+  c.set_viewer("lin@example.com", sub="u-alice", role="owner")
+  let ws_raw = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}]}"
+  wpk_ok(store::upsert_workspace(db, CH_WS, ws_raw, confirmed=Some(1000L)), "ws row")
+  c.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1000000L + rt.now() })
+  c
+}
+
+fn w194_seed_ring(c : ClientCore, ws : String, count : Int, body_len : Int) -> Unit {
+  let st = ch_st("st1")
+  for i in 0..<count {
+    let idx = i.to_string()
+    let id = "seed-" + idx
+    let item = views::NoticeItemInput::{
+      id,
+      kind: "done",
+      station: st,
+      workspace: ws,
+      station_id: "st1",
+      session: "sess-" + idx,
+      thread: Some(100 + i),
+      seq: Some(i + 1),
+      title: "Seeded notice " + idx,
+      body: w194_pad("payload-" + idx, body_len),
+      tag: ws + "/st1/sess-" + idx,
+      url: "/o/" + ws + "/st1/sess-" + idx + "?message=" + (i + 1).to_string(),
+      at: 1000000L + i.to_int64() * 1000L,
+      station_name: Some("Maple"),
+      target: Some(base_codec::json_obj([
+        ("route", base_codec::json_str("chat")),
+        ("station", base_codec::json_str(st)),
+        ("session", base_codec::json_str("sess-" + idx)),
+        ("note", base_codec::json_str(w194_pad("meta-" + idx, 96))),
+      ])),
+    }
+    c.notices.heard.push_system(ws, item)
+  }
+}
+
+fn w194_emit_chat_notice(c : ClientCore, n : Int) -> Unit {
+  let st = ch_st("st1")
+  let sid = "live-" + n.to_string()
+  let th = 500 + n
+  let before = nr_json(nr_row(sid, th, "run", 1, true, "agent", "working"))
+  let after = nr_json(nr_row(sid, th, "", 2, true, "agent", "finished step " + n.to_string()))
+  c.notices_rows_changed(st, [RowTold::{ opened: None, counts: None, id: sid, before: Some(before), after: Some(after) }], false)
+}
+
+test "w194 notices coalesces 9 arrivals over 54s into 1 write at 60s and stop() flushes early" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("w194-coalesce")
+  let sql_n = [0L]
+  let bound = [0L]
+  let fail_insert = [false]
+  let seed = [42L]
+  let c = w194_setup_core(rt, sh, "w194-coalesce", sql_n, bound, fail_insert, seed)
+  let db = c.db
+
+  // Pre-fill full 50-item ring and persist baseline cleanly.
+  w194_seed_ring(c, CH_WS, 50, 120)
+  c.notices_save_ws_soon(CH_WS)
+  c.flush_notices_saves()
+  wpk_ok(db.flush_soon(), "baseline commit")
+  wpk_must(sql_n[0] == 1L, "baseline wrote 1 row, got " + sql_n[0].to_string())
+  sql_n[0] = 0L
+
+  // 9 arrivals spaced 6s apart (covering t=0..48s, then advancing to t=54s < 60s).
+  for i in 0..<9 {
+    w194_emit_chat_notice(c, i)
+    let items = c.notices_items(Some(CH_WS))
+    wpk_must(items.length() == 50 && items[49].session == "live-" + i.to_string(), "in-memory immediate visibility step " + i.to_string())
+    rt.advance(6000)
+    wpk_must(sql_n[0] == 0L, "0 SQL writes before 60s at step " + i.to_string())
+  }
+  // At t=54s still strictly below 60s: even flushing soon_tx produces 0 notices writes.
+  wpk_ok(db.flush_soon(), "noop flush at 54s")
+  wpk_must(sql_n[0] == 0L, "still 0 SQL writes at t=54s")
+  wpk_must(c.notices.save_armed, "60s timer stays armed at t=54s")
+
+  // Reaching t=60s triggers the coalesced save once.
+  rt.advance(6000)
+  wpk_must(!c.notices.save_armed, "timer disarmed at 60s")
+  wpk_must(db.has_soon_open(), "in the deferred batch at 60s")
+  wpk_ok(db.flush_soon(), "commit at 60s")
+  wpk_must(sql_n[0] == 1L, "expected exactly 1 write at 60s, got " + sql_n[0].to_string())
+  let saved1 = w194_kept(db, CH_WS)
+  wpk_must(saved1.contains("live-8"), "saved latest notice live-8")
+
+  // Another 60s with no new notice -> 0 extra writes.
+  rt.advance(NOTICES_SAVE_COALESCE_MS)
+  wpk_ok(db.flush_soon(), "flush idle")
+  wpk_must(sql_n[0] == 1L, "0 extra writes in next 60s")
+
+  // stop() at t=6s flushes immediately in the same flush_soon() and cancels the timer.
+  w194_emit_chat_notice(c, 99)
+  rt.advance(6000)
+  wpk_must(sql_n[0] == 1L && c.notices.save_armed, "pending before stop")
+  c.stop()
+  wpk_must(!c.notices.save_armed && c.notices.dirty_ws.length() == 0, "stop cleared timer and dirty")
+  wpk_must(sql_n[0] == 2L, "stop flushed immediately, got " + sql_n[0].to_string())
+  let saved2 = w194_kept(db, CH_WS)
+  wpk_must(saved2.contains("live-99"), "stop persisted live-99")
+  rt.advance(NOTICES_SAVE_COALESCE_MS)
+  wpk_ok(db.flush_soon(), "after stop advance")
+  wpk_must(sql_n[0] == 2L, "no second write after stop timer cancelled")
+
+  db.close()
+  sh.dispose()
+}
+
+test "w194 R16 10000-round interleaved churn stays bounded and guards unheld/read-only/drop" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("w194-churn")
+  let sql_n = [0L]
+  let bound = [0L]
+  let fail_insert = [false]
+  let seed = [7L]
+  let c = w194_setup_core(rt, sh, "w194-churn", sql_n, bound, fail_insert, seed)
+  let db = c.db
+
+  // Bind a second held workspace (`ws-b`) so max held workspace count is 2.
+  let ws_b = "ws-b"
+  let me_two = mt_make_me("u-alice", "lin@example.com", [(CH_WS, "Core", "owner"), (ws_b, "Ops", "owner")])
+  wpk_must(c.commit_cloud_me(me_two, req_seq=2L).is_ok(), "me two ws")
+  wpk_ok(store::upsert_workspace(db, ws_b, "{\"id\":\"" + ws_b + "\",\"name\":\"Ops\",\"role\":\"owner\",\"stations\":[{\"id\":\"st2\",\"name\":\"Elm\"}]}", confirmed=Some(2000L)), "ws-b row")
+
+  // Unheld workspace never dirties or arms timer.
+  c.notices_save_ws_soon("ws-nope")
+  wpk_must(c.notices.dirty_ws.length() == 0 && !c.notices.save_armed && c.notices.save_fiber.is_none(), "unheld never arms")
+
+  // Read-only DB keeps dirty_ws without arming timer, serializing, or issuing SQL.
+  db.set_read_only(true)
+  c.notices_save_ws_soon(CH_WS)
+  wpk_must(c.notices.dirty_ws.contains(CH_WS) && !c.notices.save_armed && c.notices.save_fiber.is_none() && sql_n[0] == 0L, "read-only keeps dirty without arming")
+  db.set_read_only(false)
+  c.flush_notices_saves()
+  wpk_ok(db.flush_soon(), "flush read-only dirty")
+  wpk_must(c.notices.dirty_ws.length() == 0 && !c.notices.save_armed && c.notices.save_fiber.is_none(), "clean after read-only flush")
+
+  // Dropping the last dirty workspace immediately cancels `save_armed` and interrupts `save_fiber`.
+  let gen_before = c.notices.save_gen
+  c.notices_save_ws_soon(CH_WS)
+  wpk_must(c.notices.save_armed && c.notices.save_fiber.is_some() && c.notices.dirty_ws.length() == 1, "armed for CH_WS")
+  c.notices_drop_workspace(CH_WS)
+  wpk_must(!c.notices.save_armed && c.notices.save_fiber.is_none() && c.notices.dirty_ws.length() == 0 && c.notices.save_gen > gen_before, "drop cancelled orphan timer")
+  let _ = rt.run_ready()
+  wpk_must(rt.root().running() == 0 && rt.next_timer().is_none(), "drop left 0 sleeping fibers: running=" + rt.root().running().to_string())
+
+  // Read-only flush retains dirty_ws without serializing or writing SQL.
+  let ro_sql0 = sql_n[0]
+  c.notices_save_ws_soon(CH_WS)
+  db.set_read_only(true)
+  c.flush_notices_saves()
+  wpk_must(!c.notices.save_armed && c.notices.save_fiber.is_none() && c.notices.dirty_ws.contains(CH_WS) && sql_n[0] == ro_sql0, "read-only flush kept dirty_ws with 0 SQL")
+  db.set_read_only(false)
+  c.flush_notices_saves()
+  wpk_ok(db.flush_soon(), "flush after leaving read-only")
+  let _ = rt.run_ready()
+  wpk_must(c.notices.dirty_ws.length() == 0 && !c.notices.save_armed && c.notices.save_fiber.is_none() && rt.root().running() == 0, "clean after recovery")
+
+  // 10,000 interleaved rounds across held, unheld, drop, flush, and read-only flips.
+  for i in 0..<10000 {
+    let m = i % 10
+    if m == 0 {
+      c.notices_save_ws_soon(CH_WS)
+    } else if m == 1 {
+      c.notices_save_ws_soon(ws_b)
+    } else if m == 2 || m == 3 {
+      c.notices_save_ws_soon("ws-unheld-" + i.to_string())
+    } else if m == 4 {
+      c.notices_drop_workspace(ws_b)
+    } else if m == 5 {
+      db.set_read_only(true)
+      c.notices_save_ws_soon(CH_WS)
+      c.flush_notices_saves()
+      wpk_must(!c.notices.save_armed && c.notices.save_fiber.is_none(), "save_armed and save_fiber cleared under read-only flush")
+      db.set_read_only(false)
+    } else if m == 6 {
+      c.flush_notices_saves()
+      wpk_must(!c.notices.save_armed && c.notices.save_fiber.is_none(), "save_armed and save_fiber cleared after flush")
+    } else if m == 7 {
+      c.notices_drop_workspace(CH_WS)
+    } else {
+      c.notices_save_ws_soon(if i % 2 == 0 { CH_WS } else { ws_b })
+    }
+    let _ = rt.run_ready()
+    let expected_fibers = (if c.notices.save_fiber.is_some() { 1 } else { 0 }) + (if db.has_soon_open() { 1 } else { 0 })
+    wpk_must(c.notices.dirty_ws.length() <= 2, "dirty_ws bounded <= 2 at iter " + i.to_string())
+    wpk_must(c.notices.staged_ws.length() <= 2, "staged_ws bounded <= 2 at iter " + i.to_string())
+    wpk_must(rt.root().running() == expected_fibers, "live fibers exact at iter " + i.to_string() + ": got " + rt.root().running().to_string() + " want " + expected_fibers.to_string())
+  }
+  c.flush_notices_saves()
+  wpk_ok(db.flush_soon(), "final churn flush")
+  let _ = rt.run_ready()
+  wpk_must(!c.notices.save_armed && c.notices.save_fiber.is_none() && c.notices.dirty_ws.length() == 0 && c.notices.staged_ws.length() <= 2, "bounded after 10k commit")
+  wpk_must(rt.root().running() == 0 && rt.next_timer().is_none(), "0 sleeping notices fibers after final flush")
+  c.flush_notices_saves()
+  wpk_must(!c.notices.save_armed && c.notices.save_fiber.is_none() && c.notices.dirty_ws.length() == 0 && c.notices.staged_ws.length() == 0, "clean after reconcile")
+
+  db.close()
+  sh.dispose()
+}
+
+test "w194 R16 read-only first arrival retained across notices_rows_changed and notice_billed" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("w194-ro-first")
+  let sql_n = [0L]
+  let bound = [0L]
+  let fail_insert = [false]
+  let seed = [31L]
+  let c = w194_setup_core(rt, sh, "w194-ro-first", sql_n, bound, fail_insert, seed)
+  let db = c.db
+
+  // Clean held workspace switches to read-only before any notice arrives.
+  db.set_read_only(true)
+  w194_emit_chat_notice(c, 41)
+  wpk_must(c.notices.dirty_ws.contains(CH_WS) && !c.notices.save_armed && c.notices.save_fiber.is_none() && sql_n[0] == 0L, "rows_changed kept dirty under read-only")
+  c.flush_notices_saves()
+  wpk_must(c.notices.dirty_ws.contains(CH_WS) && sql_n[0] == 0L, "flush under read-only kept dirty")
+
+  // `notice_billed` direct save path while read-only also retains dirty_ws with 0 SQL.
+  let billed = nr_json("{\"runtime\":\"claude\",\"profile\":\"Work\",\"stationName\":\"Maple\",\"at\":99}")
+  c.station_memory_told(ch_st("st1"), "billed-fallback", billed)
+  wpk_must(c.notices.dirty_ws.contains(CH_WS) && !c.notices.save_armed && c.notices.save_fiber.is_none() && sql_n[0] == 0L, "notice_billed kept dirty under read-only")
+
+  // Exiting read-only and flushing persists both notices to real SQLite across cold restart.
+  db.set_read_only(false)
+  c.flush_notices_saves()
+  wpk_ok(db.flush_soon(), "commit recovered read-only notices")
+  wpk_must(sql_n[0] == 1L && c.notices.dirty_ws.length() == 0, "persisted in 1 write")
+  db.close()
+
+  let c2 = w194_setup_core(rt, sh, "w194-ro-first", sql_n, bound, fail_insert, seed)
+  let got = c2.notices_items(Some(CH_WS))
+  wpk_must(got.length() == 2, "cold restart restored both notices, got " + got.length().to_string())
+  wpk_must(got[0].session == "live-41" && got[1].kind == "billed", "restored chat + billed notices")
+  c2.db.close()
+  sh.dispose()
+}
+
+test "w194 R16 savepoint rollback ignores stale closures after workspace drop/re-add and account clear" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("w194-sp-token")
+  let sql_n = [0L]
+  let bound = [0L]
+  let fail_insert = [false]
+  let seed = [55L]
+  let c = w194_setup_core(rt, sh, "w194-sp-token", sql_n, bound, fail_insert, seed)
+  let db = c.db
+
+  // 1) Workspace dropped (even while still held / same ID re-added) before savepoint rollback.
+  wpk_ok(c.put_workspace_pref_soon_staged(CH_WS, "links", "[[\"x\",\"y\"]]"), "open soon_tx")
+  w194_emit_chat_notice(c, 11)
+  let sp1 = sql::Burst::new(db)
+  wpk_ok(sp1.begin(), "begin sp1")
+  c.flush_notices_saves()
+  c.notices_drop_workspace(CH_WS)
+  sp1.rollback()
+  wpk_must(!c.notices.dirty_ws.contains(CH_WS), "dropped workspace not re-dirtied by stale savepoint closure")
+  wpk_ok(db.flush_soon(), "flush outer after sp1")
+  let sql_after_sp1 = sql_n[0]
+  c.flush_notices_saves()
+  wpk_ok(db.flush_soon(), "followup flush after sp1")
+  wpk_must(sql_n[0] == sql_after_sp1, "0 SQL after stale workspace rollback closure")
+
+  // 2) Account cleared before savepoint rollback.
+  wpk_ok(c.put_workspace_pref_soon_staged(CH_WS, "links", "[[\"m\",\"n\"]]"), "open soon_tx 2")
+  w194_emit_chat_notice(c, 12)
+  let sp2 = sql::Burst::new(db)
+  wpk_ok(sp2.begin(), "begin sp2")
+  c.flush_notices_saves()
+  c.notices_clear_account()
+  sp2.rollback()
+  wpk_must(c.notices.dirty_ws.length() == 0, "cleared account not re-dirtied by stale savepoint closure")
+  wpk_ok(db.flush_soon(), "flush outer after sp2")
+  let sql_after_sp2 = sql_n[0]
+  c.flush_notices_saves()
+  wpk_ok(db.flush_soon(), "followup flush after sp2")
+  wpk_must(sql_n[0] == sql_after_sp2, "0 SQL after stale account rollback closure")
+
+  db.close()
+  sh.dispose()
+}
+
+test "w194 R16 ambiguous commit+rollback reconciliation avoids false rewrite and recovers real loss" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("w194-ambig")
+  let sql_n = [0L]
+  let bound = [0L]
+  let fail_insert = [false]
+  let seed = [77L]
+  let c = w194_setup_core(rt, sh, "w194-ambig", sql_n, bound, fail_insert, seed)
+  let db = c.db
+
+  // Case 1: batch1 commits notices, then unrelated batch2 fails & rolls back -> 0 extra notices writes.
+  w194_emit_chat_notice(c, 21)
+  c.flush_notices_saves()
+  wpk_ok(db.flush_soon(), "batch1 commit ok")
+  wpk_must(sql_n[0] == 1L && c.notices.staged_ws.contains(CH_WS), "batch1 committed and still tracked")
+  wpk_ok(c.put_workspace_pref_soon_staged(CH_WS, "links", "[[\"bad\",\"1\"]]"), "batch2 open")
+  sh.fail_commits = 1
+  wpk_must(db.flush_soon() is sql::SqlResult::Err(_), "batch2 commit fails")
+  c.flush_notices_saves()
+  wpk_ok(db.flush_soon(), "reconcile after batch1 ok + batch2 fail")
+  wpk_must(sql_n[0] == 1L, "no false rewrite after unrelated batch2 rollback, got " + sql_n[0].to_string())
+
+  // Case 2: batch1 fails & rolls back notices, then unrelated batch2 succeeds & commits -> rows gone recovers.
+  // Note: `sql_n` counts every `INSERT INTO workspace_pref` sent to SQLite (incl. the rolled-back batch1 attempt).
+  w194_emit_chat_notice(c, 22)
+  c.flush_notices_saves()
+  sh.fail_commits = 1
+  wpk_must(db.flush_soon() is sql::SqlResult::Err(_), "batch1 fail")
+  wpk_must(sql_n[0] == 2L, "batch1 attempt issued 1 INSERT before COMMIT fail, got " + sql_n[0].to_string())
+  wpk_ok(c.put_workspace_pref_soon_staged(CH_WS, "links", "[[\"ok\",\"2\"]]"), "batch2 unrelated")
+  wpk_ok(db.flush_soon(), "batch2 commit ok")
+  c.flush_notices_saves()
+  wpk_ok(db.flush_soon(), "reconcile after batch1 fail + batch2 ok")
+  wpk_must(sql_n[0] == 3L, "expected recovery rewrite after rows gone, got " + sql_n[0].to_string())
+  let saved = w194_kept(db, CH_WS)
+  wpk_must(saved.contains("live-22"), "recovered live-22 persisted")
+
+  db.close()
+  sh.dispose()
+}
+
+test "w194 R16 soon_tx COMMIT rollback, savepoint rollback, and direct Err recover without new notices" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("w194-rollback")
+  let sql_n = [0L]
+  let bound = [0L]
+  let fail_insert = [false]
+  let seed = [99L]
+  let c = w194_setup_core(rt, sh, "w194-rollback", sql_n, bound, fail_insert, seed)
+  let db = c.db
+
+  // 1) Outer soon_tx COMMIT failure rollback.
+  w194_emit_chat_notice(c, 1)
+  c.flush_notices_saves()
+  wpk_must(db.has_soon_open() && c.notices.staged_ws.contains(CH_WS), "staged in soon_tx")
+  let rb0 = db.soon_rollback_count()
+  sh.fail_commits = 1
+  wpk_must(db.flush_soon() is sql::SqlResult::Err(_), "forced COMMIT failure")
+  wpk_must(db.soon_rollback_count() == rb0 + 1L, "rollback count incremented by 1")
+  wpk_must(!c.notices.save_armed, "save_armed false after rollback")
+  wpk_must(c.notices_items(Some(CH_WS)).length() == 1 && c.notices_items(Some(CH_WS))[0].session == "live-1", "memory intact after rollback")
+  wpk_must(w194_kept(db, CH_WS) == "[]", "rolled back row absent")
+
+  // Retry via flush_notices_saves() + flush_soon() with NO new notice arriving.
+  c.flush_notices_saves()
+  wpk_ok(db.flush_soon(), "auto replay commit")
+  let after_rb = w194_kept(db, CH_WS)
+  wpk_must(after_rb.contains("live-1"), "replayed live-1 persisted")
+
+  // 2) Savepoint rollback inside an open soon_tx.
+  wpk_ok(c.put_workspace_pref_soon_staged(CH_WS, "links", "[[\"a\",\"b\"]]"), "open soon_tx")
+  wpk_must(db.has_soon_open(), "soon_tx open for savepoint")
+  w194_emit_chat_notice(c, 2)
+  let sp = sql::Burst::new(db)
+  wpk_ok(sp.begin(), "begin savepoint")
+  wpk_must(db.in_savepoint(), "inside savepoint")
+  c.flush_notices_saves()
+  sp.rollback()
+  wpk_must(!db.in_savepoint() && c.notices.dirty_ws.contains(CH_WS), "savepoint rollback re-dirtied CH_WS")
+  wpk_ok(db.flush_soon(), "commit outer soon_tx without rolled-back savepoint")
+  let after_sp_rb = w194_kept(db, CH_WS)
+  wpk_must(after_sp_rb.contains("live-1") && !after_sp_rb.contains("live-2"), "savepoint rolled back live-2")
+
+  // Next flush restores live-2 automatically.
+  c.flush_notices_saves()
+  wpk_ok(db.flush_soon(), "savepoint recovery commit")
+  let after_sp_fix = w194_kept(db, CH_WS)
+  wpk_must(after_sp_fix.contains("live-2"), "recovered live-2 persisted")
+
+  // 3) Direct statement Err inside savepoint puts ws back into dirty_ws without re-arming timer.
+  w194_emit_chat_notice(c, 3)
+  wpk_ok(c.put_workspace_pref_soon_staged(CH_WS, "links", "[[\"c\",\"d\"]]"), "open soon_tx 2")
+  let sp2 = sql::Burst::new(db)
+  wpk_ok(sp2.begin(), "begin savepoint 2")
+  fail_insert[0] = true
+  c.flush_notices_saves()
+  fail_insert[0] = false
+  sp2.rollback()
+  wpk_must(!c.notices.save_armed && c.notices.dirty_ws.contains(CH_WS), "Err re-dirtied without arming timer")
+  c.flush_notices_saves()
+  wpk_ok(db.flush_soon(), "commit after Err recovery")
+  let after_err_fix = w194_kept(db, CH_WS)
+  wpk_must(after_err_fix.contains("live-3"), "recovered live-3 persisted")
+
+  db.close()
+  sh.dispose()
+}
+
+test "w194 R16 cold restart rehydrates 50 UTF-8 notices with optional fields missing accurately" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("w194-rehydrate")
+  let sql_n = [0L]
+  let bound = [0L]
+  let fail_insert = [false]
+  let seed = [123L]
+  let c1 = w194_setup_core(rt, sh, "w194-rehydrate", sql_n, bound, fail_insert, seed)
+  let st = ch_st("st1")
+  let expected : Array[views::NoticeItemInput] = []
+  for i in 0..<50 {
+    let idx = i.to_string()
+    let has_opt = i % 2 == 0
+    // non-ui: UTF-8 persistence round-trip test
+    let item = views::NoticeItemInput::{
+      id: "rh-" + idx,
+      kind: if has_opt { "done" } else { "message" },
+      station: st,
+      workspace: CH_WS,
+      station_id: "st1",
+      session: "sess-" + idx,
+      thread: if has_opt { Some(700 + i) } else { None },
+      seq: if has_opt { Some(i + 10) } else { None },
+      title: "部署通知 " + idx + " 🚀",
+      body: "中文正文验证 " + idx + " " + w194_pad("内容", 40),
+      tag: CH_WS + "/st1/sess-" + idx,
+      url: "/o/" + CH_WS + "/st1/sess-" + idx,
+      at: 1700000000000L + i.to_int64() * 5000L,
+      station_name: if has_opt { Some("东京主力站 Maple") } else { None },
+      target: if has_opt {
+        Some(base_codec::json_obj([("route", base_codec::json_str("chat")), ("station", base_codec::json_str(st)), ("n", base_codec::json_int(i))]))
+      } else {
+        None
+      },
+    }
+    expected.push(item)
+    c1.notices.heard.push_system(CH_WS, item)
+  }
+  c1.notices_save_ws_soon(CH_WS)
+  c1.flush_notices_saves()
+  wpk_ok(c1.db.flush_soon(), "persist 50 utf-8 notices")
+  c1.db.close()
+
+  // Fresh cold-start ClientCore over the same persisted SQLite database.
+  let c2 = w194_setup_core(rt, sh, "w194-rehydrate", sql_n, bound, fail_insert, seed)
+  let got = c2.notices_items(Some(CH_WS))
+  wpk_must(got.length() == 50, "expected 50 rehydrated items, got " + got.length().to_string())
+  for i in 0..<50 {
+    let e = expected[i]
+    let g = got[i]
+    wpk_must(g.id == e.id && g.kind == e.kind && g.station == e.station && g.workspace == e.workspace, "identity mismatch at " + i.to_string())
+    wpk_must(g.station_id == e.station_id && g.session == e.session && g.thread == e.thread && g.seq == e.seq, "ref mismatch at " + i.to_string())
+    wpk_must(g.title == e.title && g.body == e.body && g.tag == e.tag && g.url == e.url && g.at == e.at, "content mismatch at " + i.to_string())
+    wpk_must(g.station_name == e.station_name, "station_name mismatch at " + i.to_string())
+    let et = match e.target { Some(j) => base_codec::json_stringify(j); None => "" }
+    let gt = match g.target { Some(j) => base_codec::json_stringify(j); None => "" }
+    wpk_must(gt == et, "target mismatch at " + i.to_string())
+  }
+
+  c2.db.close()
+  sh.dispose()
+}
+
+fn w194_open_wal(tag : String) -> (effect::Runtime, sqlite_shell::SqliteShell, ClientCore, Array[Int64], Array[Int64], String) {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/w194-" + tag + "-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file("w194", path)
+  let sql_n = [0L]
+  let bound = [0L]
+  let fail_insert = [false]
+  let seed = [20261222L]
+  let c = w194_setup_core(rt, sh, "w194", sql_n, bound, fail_insert, seed)
+  let db = c.db
+  mt_exec(db, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0")
+  wpk_must(sql::col_int(mt_rows(db, "PRAGMA page_size")[0], 0) == 4096, "4 KiB page")
+  wpk_must(sql::col_int(mt_rows(db, "PRAGMA wal_checkpoint(TRUNCATE)")[0], 0) == 0, "clean WAL")
+  (rt, sh, c, sql_n, bound, path)
+}
+
+fn w194_cleanup(path : String) -> Unit {
+  for suffix in ["", "-wal", "-shm", "-journal"] {
+    let file = path + suffix
+    let _ = unlink(file.as_cstr())
+    let _ = file.length()
+  }
+}
+
+fn w194_bench_arm(new_arm : Bool, round : Int) -> (Int64, Int64, Int64, Int64, Int64, Int, String) {
+  let tag = (if new_arm { "b-" } else { "a-" }) + round.to_string()
+  let (rt, sh, c, sql_n, bound, path) = w194_open_wal(tag)
+  let db = c.db
+
+  // Pre-fill 50 real-sized notices (~47 KB serialized JSON, ~12 overflow pages on 4 KiB SQLite).
+  w194_seed_ring(c, CH_WS, 50, 680)
+  c.notices_save_ws_soon(CH_WS)
+  c.flush_notices_saves()
+  wpk_ok(db.flush_soon(), "seed commit")
+  let _ = wci_ckpt_now(db)
+  wpk_must(sql::col_int(mt_rows(db, "PRAGMA wal_checkpoint(TRUNCATE)")[0], 0) == 0, "truncate seed WAL")
+  sql_n[0] = 0L
+  bound[0] = 0L
+
+  let t0 = clock_monotonic_us()
+  for i in 0..<10 {
+    w194_emit_chat_notice(c, i)
+    rt.advance(6000)
+    if !new_arm {
+      // Old 5s cadence: every 6s arrival flushes & commits separately (10 commits).
+      c.flush_notices_saves()
+      wpk_ok(db.flush_soon(), "old commit " + i.to_string())
+    }
+  }
+  if new_arm {
+    // At t=60000ms the single 60s timer fired and staged notices; commit once.
+    wpk_must(!c.notices.save_armed, "new arm timer fired at 60s")
+    wpk_ok(db.flush_soon(), "new commit")
+  }
+  let tot_us = clock_monotonic_us() - t0
+  let wal_b = psd_bytes(path + "-wal")
+  let (busy, frames, done) = wci_ckpt_now(db)
+  wpk_must(busy == 0L && frames > 0L && done == frames, "ckpt ok")
+  let raw = w194_kept(db, CH_WS)
+  let row_b = raw.to_bytes().length()
+  let fnv = w194_hex64(w194_fnv1a64(raw))
+  wpk_must(sql_n[0] == (if new_arm { 1L } else { 10L }), "unexpected sql count: " + sql_n[0].to_string())
+  db.close()
+  sh.dispose()
+  w194_cleanup(path)
+  (tot_us, sql_n[0], bound[0], wal_b, frames, row_b, fnv)
+}
+
+test "w194 dual-arm 5-round AB/BA physical 4 KiB WAL benchmark" {
+  let enabled = cw_getenv(str_data_ptr("W194_BENCH\u{0}"))
+  if ptr_is_null(enabled) || cstr_to_str(enabled) != "1" {
+    return
+  }
+  let mut ref_bytes = -1
+  let mut ref_hash = ""
+  for r in 0..<5 {
+    let order = if r % 2 == 0 { [false, true] } else { [true, false] }
+    for is_new in order {
+      let (tot, stmts, bbytes, wal_b, frames, rb, h) = w194_bench_arm(is_new, r)
+      if ref_bytes < 0 {
+        ref_bytes = rb
+        ref_hash = h
+      }
+      wpk_must(rb == ref_bytes && h == ref_hash, "parity mismatch round=" + r.to_string())
+      let arm = if is_new { "NEW" } else { "OLD" }
+      cw_say("W194_S1[10_notices_6s_interval] r=" + r.to_string() + " " + arm + " tot_us=" + tot.to_string() + " sql=" + stmts.to_string() + " bound_b=" + bbytes.to_string() + " wal_b=" + wal_b.to_string() + " frames=" + frames.to_string() + " row_b=" + rb.to_string() + " fnv=" + h)
+    }
+  }
+}

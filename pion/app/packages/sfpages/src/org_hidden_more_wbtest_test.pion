@@ -1,0 +1,163 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+
+// What an org hides from the person, past the chats' lists: an agent's card's 后台任务, the archive's tags (its
+// filter's panel and its pills), the stations' page of a workspace whose org binds its stations, and a station's ⋯
+// that would hold nothing.
+
+///|
+/// Whether the agent card of the fixture's chat offers its 后台任务 row, with `hidden` what `ws1` hides from the person.
+fn ohm_card_jobs(hidden : Array[String]) -> Bool {
+  sf::presenters_reset()
+  sffixture::fix_hidden_said(Some(hidden))
+  let same = fn(j : codec::Json) { j }
+  let src = agent_src(same, same, fn(v) {
+    match v {
+      Some(codec::Json::Object(o)) => {
+        let copy = o.copy()
+        copy.set("jobs", codec::Json::String("正在监控"))
+        Some(codec::Json::Object(copy))
+      }
+      _ => v
+    }
+  })
+  let t = agent_new(src, fn(b, s, tips, card) { agent_card_node(b, s, agent_ref(), agent_at, tips, card) })
+  t.run_for(ui::move_most_ms)
+  let shown = t.rect_of(sf::t("web-pages.jobs.title")) is Some(_)
+  sffixture::fix_hidden_said(Option::None)
+  sf::presenters_reset()
+  shown
+}
+
+///|
+test "an agent's card where the workspace's org hid 后台任务: no row of its jobs, the rest as it was" {
+  if !ohm_card_jobs([]) { panic("its jobs' row as before") }
+  if ohm_card_jobs(["jobs"]) { panic("its jobs' row with jobs hidden") }
+}
+
+/// An archive with no chat, whose chats have `tags`.
+fn ohm_archive(tags : Array[String]) -> core_bus::TypedArchiveView {
+  core_bus::TypedArchiveView::{
+    days: core_bus::Rows::of([]), errors: core_bus::Rows::of([]), wait: core_bus::TypedUsageWait::{ reading: false, text: Option::None, failing: core_bus::Rows::of([]), empty: false }, note: Option::None,
+    total: 0, more: false, projects: Option::None, unclassified: false, tags: Some(core_bus::Rows::of(tags)), more_filters: false, filters_version: Option::None, subchats_hidden: 0,
+  }
+}
+
+///|
+/// The words the archive's filter shows, its pills' bar and its panel opened, tag `plan` picked and among those to
+/// pick, tags shown or not (`tags`).
+fn ohm_archive_words(tags : Bool) -> Array[String] {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  sf::presenters_reset()
+  let tag : signals::Signal[Option[String]] = signals::signal(Some("plan"))
+  let include_subchats : signals::Signal[Bool] = signals::signal(false)
+  let v = ohm_archive(["plan", "ship"])
+  let call_filters = fn(_q : String, _off : Int, _lim : Int, _ver : String, done : (Result[codec::Json, codec::Json]) -> Unit) { done(Err(codec::Json::Null)) }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      archive_active_filter_bar_node(b, fn() { Some(v) }, tag, include_subchats, fn() { }, call_filters, tags_on=fn() { tags })
+    }, loc="src/sfpages/org_hidden_more_wbtest.pion:1@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/org_hidden_more_wbtest.pion:5@stillfail")
+  }, w=1280.0, h=900.0, loc="src/sfpages/org_hidden_more_wbtest.pion:2@stillfail")
+  t.run_for(ui::move_most_ms)
+  let bar = collections::arr_map(t.words(), fn(w) { w.0 })
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
+    archive_filter_more_panel(sf::Anchor::At(20.0, 20.0, 1.0, 1.0), fn() { Some(v) }, tag, include_subchats, fn() { }, call_filters, tags_on=fn() { tags })
+  })
+  t.run_for(ui::move_most_ms * 2.0)
+  let words : Array[String] = bar.copy()
+  words.push("|")
+  for w in t.words() {
+    words.push(w.0)
+  }
+  sf::presenters_reset()
+  sfbase::reset()
+  words
+}
+
+///|
+test "the archive's filter where the workspace's org hid tags: no #tag pill, no tag to search or pick, 包含子会话 kept" {
+  let has = fn(words : Array[String], part : String) { collections::arr_iter(words).any(fn(w) { w.contains(part) }) }
+  let shown = ohm_archive_words(true)
+  if !has(shown, "#plan") || !has(shown, "ship") { panic("tags as before: " + shown.join("|")) }
+  let hidden = ohm_archive_words(false)
+  if has(hidden, "#plan") || has(hidden, "ship") || has(hidden, sf::t("common.search")) { panic("a tag with tags hidden: " + hidden.join("|")) }
+  if !has(hidden, sf::t("web-pages.archive.includeSubchats")) { panic("包含子会话 kept: " + hidden.join("|")) }
+}
+
+///|
+/// The words the stations' page of `ws1` with none shows, its fixture told of its org (`org`, fix_org_said's).
+fn ohm_first_scene_words(org : String) -> Array[String] {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  sffixture::fix_org_said(org)
+  let src = sffixture::fixture("settings")
+  sfbase::workspace_in_view(src) |> ignore
+  let core = sfbase::settings_core(src, rig_workspace)
+  let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) { stations_first_scene_node(b, core, fn() { here }, fn() { false }, fn(_) { }) }, loc="src/sfpages/org_hidden_more_wbtest.pion:3@stillfail") |> ignore
+  }, w=1280.0, h=1200.0, loc="src/sfpages/org_hidden_more_wbtest.pion:4@stillfail")
+  t.run_for(ui::move_most_ms)
+  let words = collections::arr_map(t.words(), fn(w) { w.0 })
+  sffixture::fix_org_said("")
+  sf::presenters_reset()
+  sfbase::reset()
+  words
+}
+
+///|
+test "the stations' page with none where the workspace's org binds its stations: none said over who adds them, no first one asked for" {
+  let has = fn(words : Array[String], key : String) { collections::arr_iter(words).any(fn(w) { w == sf::t(key) }) }
+  let bound = ohm_first_scene_words("2")
+  if has(bound, "android-settings.station.first") || has(bound, "android-settings.station.firstNote") { panic("a first station asked for: " + bound.join("|")) }
+  if !has(bound, "web-pages.remote.noStations") { panic("none said: " + bound.join("|")) }
+  let own = ohm_first_scene_words("")
+  if !has(own, "android-settings.station.first") { panic("a workspace of no org as before: " + own.join("|")) }
+}
+
+///|
+/// Whether the ⋯ of a station of `ws1` online or not (`online`) holds anything, its fixture told of its org (`org`).
+fn ohm_menu_offers(org : String, online : Bool) -> Bool {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  sffixture::fix_org_said(org)
+  let src = sffixture::fixture("settings")
+  sfbase::workspace_in_view(src) |> ignore
+  let core = sfbase::settings_core(src, rig_workspace)
+  let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
+  let station = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("st1")), ("name", codec::Json::String("Willow")), ("online", if online { codec::Json::True } else { codec::Json::False }), ("mine", codec::Json::True)]))
+  let offers = station_menu_offers(core, here, typed_station_of(station))
+  sffixture::fix_org_said("")
+  offers
+}
+
+///|
+test "a station its workspace's org owns, offline: its ⋯ holds nothing and is not shown; online, restarting it" {
+  if ohm_menu_offers("2", false) { panic("an org's station offline offers a ⋯ of nothing") }
+  if !ohm_menu_offers("2", true) { panic("an org's station online: its restart") }
+  if !ohm_menu_offers("", false) { panic("a station of no org offline: renaming and removing it as before") }
+}

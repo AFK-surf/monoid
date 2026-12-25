@@ -29,13 +29,39 @@ pub fn hook_node(file : String, has_path : (String) -> Bool, fallback_exec : Str
   fallback_exec
 }
 
-/// POSIX shell hook command for Claude Code and Codex.
-pub fn hook_command(node : String, file : String, args : Array[String]) -> String {
-  let words : Array[String] = [posix_quote(node), posix_quote(file)]
+/// The release's own `stillfail-station-pion` beside a hook file it runs itself (told by the same file as its first
+/// argument, host_main `hooks_tui.pion`), which an update replaces in place as it does the file. None in a checkout, or
+/// for a hook it does not run. Node takes about ten times its CPU only to start, on every tool call.
+pub fn hook_native(file : String, has_path : (String) -> Bool, sep : String) -> Option[String] {
+  let dir = nodepath::dirname(sep, file)
+  let known = file == nodepath::join(sep, [dir, "repo-rules-hook.mjs"]) || file == nodepath::join(sep, [dir, "subagent-hook.mjs"])
+  if !known {
+    return None
+  }
+  let unix_native = nodepath::join(sep, [dir, "stillfail-station-pion"])
+  if has_path(unix_native) {
+    return Some(unix_native)
+  }
+  let win_native = nodepath::join(sep, [dir, "stillfail-station-pion.exe"])
+  if has_path(win_native) {
+    return Some(win_native)
+  }
+  None
+}
+
+/// POSIX shell hook command for Claude Code and Codex: `native` where there is one (`hook_native`), then `node`, which
+/// reads the same input where the native one could not start.
+pub fn hook_command(node : String, file : String, args : Array[String], native : Option[String] = None) -> String {
+  let words : Array[String] = [posix_quote(file)]
   for i in 0..<args.length() {
     words.push(posix_quote(args[i]))
   }
-  station_common::join_strings(words, " ") + " 2>/dev/null || true"
+  let run = " " + station_common::join_strings(words, " ") + " 2>/dev/null || "
+  let first = match native {
+    Some(program) => posix_quote(program) + run
+    None => ""
+  }
+  first + posix_quote(node) + run + "true"
 }
 
 fn is_windows_os(os_name : String) -> Bool {
@@ -44,24 +70,37 @@ fn is_windows_os(os_name : String) -> Bool {
 
 /// Hook command as Antigravity CLI runs it (`sh -c` on Unix, `cmd /c` on Windows),
 /// emitting `{}` on stdout when the station's files are missing.
-pub fn agy_hook_command(node : String, file : String, os_name : String) -> String {
-  if is_windows_os(os_name) {
-    "call " + cmd_quote(node) + " " + cmd_quote(file) + " 2>nul || echo {}"
-  } else {
-    posix_quote(node) + " " + posix_quote(file) + " 2>/dev/null || printf '{}'"
+pub fn agy_hook_command(node : String, file : String, os_name : String, native : Option[String] = None) -> String {
+  let windows = is_windows_os(os_name)
+  let run = fn(program : String) -> String {
+    if windows {
+      "call " + cmd_quote(program) + " " + cmd_quote(file) + " 2>nul || "
+    } else {
+      posix_quote(program) + " " + posix_quote(file) + " 2>/dev/null || "
+    }
   }
+  let first = match native {
+    Some(program) => run(program)
+    None => ""
+  }
+  first + run(node) + (if windows { "echo {}" } else { "printf '{}'" })
 }
 
-/// Transition-period compatibility: recognize `claude-tui.mjs` in a runner's `args[0]`.
-pub fn is_claude_tui_runner_args(args : Array[String]) -> Bool {
-  if args.length() == 0 {
-    return false
+/// The repository rules hook as Antigravity CLI's PostInvocation runs it, after every step of its model: started only
+/// while a conversation has rules its PostToolUse queued, each such one marked by a file in `agy-waiting` beside the
+/// hook's state (the hook's `tmpdir()`: TMPDIR, else TMP, else TEMP, else /tmp), `{}` without the hook otherwise,
+/// answered only once its input was read to the end, as the hook does: a shell gone before that breaks the writer's pipe
+/// (EPIPE). `cat` reads it, for the shell's own `read` takes a byte at a time. A mark left by a conversation gone only
+/// starts the hook as before. `cmd /c` on Windows starts it every time
+/// (`station/src/agents/repo-rules.ts` `agyPostInvocationCommand`).
+pub fn agy_post_invocation_command(node : String, file : String, os_name : String, native : Option[String] = None) -> String {
+  let run = agy_hook_command(node, file, os_name, native=native)
+  if is_windows_os(os_name) {
+    return run
   }
-  let a0 = args[0]
-  if a0 == "claude-tui.mjs" {
-    return true
-  }
-  station_common::str_has_suffix(a0, "/claude-tui.mjs") || station_common::str_has_suffix(a0, "\\claude-tui.mjs")
+  "set -- \"${TMPDIR:-${TMP:-${TEMP:-/tmp}}}\"/stillfail-repo-rules/agy-waiting/*; if [ -e \"$1\" ]; then " +
+  run +
+  "; else cat >/dev/null; printf '{}'; fi"
 }
 
 /// Build the `stillfail` hooks value (`PostToolUse`, flat `PostInvocation`, flat `Stop`)
@@ -71,8 +110,10 @@ fn agy_stillfail_hooks_json(
   repo_hook_file : String,
   stop_hook_file : String,
   os_name : String,
+  native : Option[String] = None,
 ) -> base_codec::Json {
-  let repo_cmd = agy_hook_command(node, repo_hook_file, os_name)
+  let repo_cmd = agy_hook_command(node, repo_hook_file, os_name, native=native)
+  let invocation_cmd = agy_post_invocation_command(node, repo_hook_file, os_name, native=native)
   let stop_cmd = agy_hook_command(node, stop_hook_file, os_name)
   base_codec::json_obj([
     (
@@ -98,7 +139,7 @@ fn agy_stillfail_hooks_json(
       base_codec::json_arr([
         base_codec::json_obj([
           ("type", base_codec::json_str("command")),
-          ("command", base_codec::json_str(repo_cmd)),
+          ("command", base_codec::json_str(invocation_cmd)),
           ("timeout", base_codec::json_int(AGY_HOOK_SECONDS)),
         ]),
       ]),
@@ -124,6 +165,7 @@ pub fn merge_agy_hooks_json(
   repo_hook_file : String,
   stop_hook_file : String,
   os_name : String,
+  native : Option[String] = None,
 ) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = []
   match existing_raw {
@@ -139,6 +181,6 @@ pub fn merge_agy_hooks_json(
     }
     None => ()
   }
-  out.push(("stillfail", agy_stillfail_hooks_json(node, repo_hook_file, stop_hook_file, os_name)))
+  out.push(("stillfail", agy_stillfail_hooks_json(node, repo_hook_file, stop_hook_file, os_name, native=native)))
   base_codec::json_obj(out)
 }

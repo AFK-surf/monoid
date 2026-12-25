@@ -362,3 +362,21 @@ test "video still opens a local player only for a small legacy file when the sta
   if (first.v)() != "!" || !t.views().contains("close \{n.id()}") { panic("failed grab still pending") }
   file_viewer_reset()
 }
+
+///|
+test "a preview takes over as much ground as was drawn: by its fade where its ground goes as that does (a picture), by its way's where that is ground first (a document)" {
+  bounds_run()
+  let picture = new_viewer("st", "k", bounds_attachment("a.png"), Option::None, .NoSteps)
+  let document = new_viewer("st", "k", bounds_attachment("a.pdf"), Option::None, .NoSteps)
+  for alpha in [0.05, 0.11, 0.37, 0.5, 0.74, 0.95] {
+    // (a picture's ground goes as its fade)
+    if !((picture.fade_for_ground_alpha(alpha) - alpha).abs() < 0.000001) { panic("assertion failed at viewer_first_frame_wbtest: a picture's fade for \{alpha}: \{picture.fade_for_ground_alpha(alpha)}") }
+    // (a document's ground first: less fade for as much ground, and that much drawn)
+    let f = document.fade_for_ground_alpha(alpha)
+    if !(f < alpha) { panic("assertion failed at viewer_first_frame_wbtest: a document's fade for \{alpha}: \{f}") }
+    for v in [picture, document] {
+      v.carry_ground(alpha)
+      if !((v.ground_alpha_at(0.0) - alpha).abs() < 0.005) { panic("assertion failed at viewer_first_frame_wbtest: \{alpha} carried, \{v.ground_alpha_at(0.0)} drawn") }
+    }
+  }
+}

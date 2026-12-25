@@ -1,4 +1,3 @@
-import "base_codec"
 import "host_http"
 import "host_runtime"
 import "host_shim"
@@ -6,7 +5,7 @@ import "station_ops"
 import "station_sys"
 
 fn run_test_dir(name : String) -> String {
-  let dir = "/tmp/host-main-run-" + name + "-" + host_shim::pid().to_string()
+  let dir = station_sys::tmpdir() + "/host-main-run-" + name + "-" + host_shim::pid().to_string()
   let _ = station_sys::mkdir_p(dir)
   for f in ["ports.json", "mcp.json", "hub.json", "health.json", "status.sock", "mcp.sock"] { let _ = station_sys::unlink(dir + "/" + f) }
   dir
@@ -20,7 +19,7 @@ fn run_test_has(dir : String, name : String) -> Bool { file_id(dir + "/" + name)
 
 // This process's run/ as supervise_with writes it (status.sock and mcp.sock files standing in for the sockets).
 fn run_test_mine(dir : String, pid : Int64, fd : Int) -> (Launcher, Int64, Int64) {
-  let control = Launcher::{fd:fd, carries:false, heartbeats:false, sleep_capable:false, sleep_exit:AtomicInt::new(0), ready:false, pending:"", carried:Mutex::new(default_carried()), handover:AtomicInt::new(0), handed_over:AtomicInt::new(0), took_over:AtomicInt::new(0), vault_finished:AtomicInt::new(0), ports_id:-1L, mcp_id:-1L, shown_mcp:-1, shown_admin:-1, passwords:None, vault:None, updates:None}
+  let control = Launcher::{fd:fd, carries:false, heartbeats:false, sleep_capable:false, sleep_exit:AtomicInt::new(0), ready:false, pending:"", carried:Mutex::new(default_carried()), handover:AtomicInt::new(0), handed_over:AtomicInt::new(0), took_over:AtomicInt::new(0), vault_finished:AtomicInt::new(0), ports_id:-1L, mcp_id:-1L, shown_mcp:-1, shown_admin:-1, passwords:None, vault:None, take_in:TakeIn::new(), cmft:host_sessions::CmftCarry::new(), updates:None}
   run_test_put(dir, "ports.json", "{\"admin\":4760}")
   control.ports_id = file_id(dir + "/ports.json")
   run_test_put(dir, "hub.json", "{\"pid\":" + pid.to_string() + "}")
@@ -32,14 +31,16 @@ fn run_test_mine(dir : String, pid : Int64, fd : Int) -> (Launcher, Int64, Int64
   (control, file_id(dir + "/status.sock"), file_id(dir + "/mcp.sock"))
 }
 
-test "leave_run: a station on its own leaves nothing of its own in run/" {
+test "leave_run: a station on its own leaves nothing of its own in run/" (w : World) {
+  station_sys::set_world(w)
   let dir = run_test_dir("alone")
   let (control, status, mcp_unix) = run_test_mine(dir, 4242L, -1)
   leave_run(dir, 4242L, control, status, mcp_unix_id=mcp_unix)
   for f in ["ports.json", "mcp.json", "hub.json", "health.json", "status.sock", "mcp.sock"] { debug_assert(!run_test_has(dir, f), f + " left") }
 }
 
-test "leave_run: the launcher's ports.json stays for the next station" {
+test "leave_run: the launcher's ports.json stays for the next station" (w : World) {
+  station_sys::set_world(w)
   let dir = run_test_dir("launched")
   let (control, status, mcp_unix) = run_test_mine(dir, 4242L, 7)
   leave_run(dir, 4242L, control, status, mcp_unix_id=mcp_unix)
@@ -47,7 +48,8 @@ test "leave_run: the launcher's ports.json stays for the next station" {
   for f in ["hub.json", "health.json", "status.sock", "mcp.sock"] { debug_assert(!run_test_has(dir, f), f + " left") }
 }
 
-test "leave_run: what a station taking over wrote stays, the same words too" {
+test "leave_run: what a station taking over wrote stays, the same words too" (w : World) {
+  station_sys::set_world(w)
   let dir = run_test_dir("taken")
   let (control, status, mcp_unix) = run_test_mine(dir, 4242L, -1)
   // The next one, up before this one has gone: its hub.json and health.json by its pid, its ports.json and mcp.json
@@ -61,6 +63,63 @@ test "leave_run: what a station taking over wrote stays, the same words too" {
   leave_run(dir, 4242L, control, status, mcp_unix_id=mcp_unix)
   for f in ["ports.json", "mcp.json", "hub.json", "health.json", "status.sock", "mcp.sock"] { debug_assert(run_test_has(dir, f), f + " of the next station removed") }
   debug_assert(pid_in(dir + "/hub.json") == 5353L, "hub.json is the next station's")
+}
+
+test "stop_run: run/ is let go before the last logs are flushed, so the next station locks at once" (w : World) {
+  station_sys::set_world(w)
+  // The lock is a socketpair's end on Windows (host_runtime AGENTS.md), not a descriptor `close` takes.
+  if station_sys::os_name() == "win32" { return }
+  let close = fn(fd : Int) -> Unit { let _ = host_close_fd_raw(fd) }
+  let dir = run_test_dir("stop")
+  let pid = getpid().to_int64()
+  let lock = host_run_lock(dir.as_cstr())
+  debug_assert(lock >= 0, "this station holds run/")
+  debug_assert(host_run_lock(dir.as_cstr()) == -2, "while held, the next station waits")
+  let (control, status_id, mcp_unix_id) = run_test_mine(dir, pid, -1)
+  let hold = RunHold::new(dir, lock)
+  hold.status_id = status_id
+  hold.mcp_unix_id = mcp_unix_id
+  let mut flushed = false
+  stop_run(hold, pid, control, close, fn() -> Unit {
+    // The flush may wait 1.5 s on the cloud: by now run/ must be the next station's to take.
+    for f in ["hub.json", "health.json", "status.sock", "mcp.sock"] { debug_assert(!run_test_has(dir, f), f + " left while the logs flush") }
+    let next = host_run_lock(dir.as_cstr())
+    debug_assert(next >= 0, "the next station locks run/ while the logs flush")
+    if next >= 0 { close(next) }
+    flushed = true
+  })
+  debug_assert(flushed, "the logs flushed")
+  debug_assert(hold.lock == -1 && hold.status == -1 && hold.mcp_unix == -1, "all let go")
+  // Let go again (main's own after the log scope): nothing closed twice, nothing of the next station's removed.
+  run_test_put(dir, "hub.json", "{\"pid\":5353}")
+  let_go_run(hold, pid, control, close)
+  debug_assert(pid_in(dir + "/hub.json") == 5353L, "the next station's hub.json stays")
+  let again = host_run_lock(dir.as_cstr())
+  debug_assert(again == -2 || again >= 0, "run/ lock usable")
+  if again >= 0 { close(again) }
+  let _ = station_sys::unlink(dir + "/hub.json")
+}
+
+test "let_go_doors: run/ is cleared and the sockets closed with the lock still held, until the process is dead" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let close = fn(fd : Int) -> Unit { let _ = host_close_fd_raw(fd) }
+  let dir = run_test_dir("doors")
+  let pid = getpid().to_int64()
+  let lock = host_run_lock(dir.as_cstr())
+  debug_assert(lock >= 0, "this station holds run/")
+  let (control, status_id, mcp_unix_id) = run_test_mine(dir, pid, -1)
+  let hold = RunHold::new(dir, lock)
+  hold.status_id = status_id
+  hold.mcp_unix_id = mcp_unix_id
+  let_go_doors(hold, pid, control, close)
+  for f in ["hub.json", "health.json", "status.sock", "mcp.sock"] { debug_assert(!run_test_has(dir, f), f + " left") }
+  debug_assert(hold.lock == lock && hold.status == -1 && hold.mcp_unix == -1, "the sockets let go, the lock kept")
+  debug_assert(host_run_lock(dir.as_cstr()) == -2, "no other station takes run/ over yet")
+  let_go_run(hold, pid, control, close)
+  let next = host_run_lock(dir.as_cstr())
+  debug_assert(next >= 0, "let go whole, the next takes it")
+  if next >= 0 { close(next) }
 }
 
 test "launcher_ports: Windows' launcher's `<mcp>,<admin>`, else none" {
@@ -88,14 +147,6 @@ test "P2-1: strip_passwords_field removes passwords plaintext while keeping othe
   debug_assert(json::stringify(stripped) == "{\"live.plans\":[],\"vault\":{}}", "passwords field stripped")
 }
 
-test "health.json says the plane's mesh as Node's main.ts does" {
-  let direct_off = base_codec::json_parse("{\"pid\":1" + health_mesh(false, false, false) + "}")
-  debug_assert(direct_off is Ok(_), "the fields make JSON")
-  debug_assert(health_mesh(false, false, false) == ",\"front\":\"direct\",\"frontAttached\":false,\"meshReachable\":false,\"relayConflict\":false", "bound here, not listening")
-  debug_assert(health_mesh(true, true, false) == ",\"front\":\"ok\",\"frontAttached\":true,\"meshReachable\":true,\"relayConflict\":false", "through the front, listening")
-  debug_assert(health_mesh(false, true, true) == ",\"front\":\"direct\",\"frontAttached\":true,\"meshReachable\":false,\"relayConflict\":true", "a relay held for another")
-}
-
 test "P1-2: log_station_run_failed_once emits station run failed at most once across run() and main()" {
   let reported = AtomicInt::new(0)
   let emitted : Array[String] = []
@@ -106,8 +157,9 @@ test "P1-2: log_station_run_failed_once emits station run failed at most once ac
   if emitted.length() != 1 || emitted[0] != "cannot open status socket" { panic("expected one failure log") }
 }
 
-test "parity(ops-files-rename): live supervise_write_health_with retries startup and periodic health.json EBUSY and keeps serving" {
-  let root = "/tmp/sf-live-ebusy-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+test "parity(ops-files-rename): live supervise_write_health_with retries startup and periodic health.json EBUSY and keeps serving" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-live-ebusy-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   let run_dir = root + "/run"
   debug_assert(station_sys::mkdir_p(run_dir), "mkdir run_dir")
 
@@ -154,6 +206,8 @@ test "parity(ops-files-rename): live supervise_write_health_with retries startup
     readdir: fn(p : String) -> Result[Array[String], station_ops::FsErr] {
       match station_sys::read_dir(p) { Some(xs) => Ok(xs); None => Err(station_ops::FsErr::NotFound) }
     },
+    read_range: fn(p : String, at : Int64, len : Int64) -> Result[Bytes, station_ops::FsErr] { station_ops::ops_read_range_native(p, at, len) },
+    append_bytes: fn(p : String, data : Bytes, mode : Int) -> Result[Unit, station_ops::FsErr] { station_ops::ops_append_native(p, data, mode) },
     rotate_in_place_native: None,
   }
   let write_fn = fn(p : String, body : String, pid : Int, seq : Int) -> Result[Unit, String] {
@@ -196,10 +250,11 @@ test "parity(ops-files-rename): live supervise_write_health_with retries startup
 }
 
 // FB-139: hub.json's process is the one that wrote it, not whatever has its pid now (station_ops previous.pion).
-test "owner: on this machine: its own mark holds, another start or another user's does not" {
+test "owner: on this machine: its own mark holds, another start or another user's does not" (w : World) {
+  station_sys::set_world(w)
   let me = getpid()
   let parent = station_sys::proc_ppid()
-  let dir = "/tmp/host-main-owner-" + me.to_string()
+  let dir = station_sys::tmpdir() + "/host-main-owner-" + me.to_string()
   let _ = station_sys::mkdir_p(dir)
   let path = dir + "/hub.json"
   let put = fn(text : String) -> Unit { debug_assert(station_sys::write_file_atomic(path, text.to_bytes()), "write hub.json") }
@@ -230,4 +285,54 @@ test "owner: on this machine: its own mark holds, another start or another user'
   put(station_ops::own_hub_mark(me))
   debug_assert(owner(path) == 0, "this process is no previous one")
   let _ = station_sys::unlink(path)
+}
+
+test "launcher receives startup progress only before readiness" (w : World) {
+  let sv = ptr_alloc(8L)
+  debug_assert(socketpair(1, 1, 0, sv) == 0, "launcher socket pair")
+  let reader = ptr_read_i32(sv, 0L)
+  let writer = ptr_read_i32(sv, 4L)
+  ptr_free(sv)
+  let control = lch_launcher(writer, false, false)
+  control.starting(w, "schema")
+  control.ready = true
+  control.starting(w, "doors")
+  let standalone = lch_launcher(-1, false, false)
+  standalone.starting(w, "lock")
+  debug_assert(!standalone.ready, "standalone remains unannounced")
+  let _ = close(writer)
+  let mut received = ""
+  while true {
+    let chunk = tcp_read(w, reader, 1024)
+    if chunk == "" { break }
+    received = received + chunk
+  }
+  let _ = close(reader)
+  debug_assert(received == "{\"starting\":\"schema\"}\n", "only the cold start line")
+}
+
+test "write_volatile_run_file publishes private files by rename and reports a missing parent" (w : World) {
+  station_sys::set_world(w)
+  let dir = run_test_dir("volatile")
+  let path = dir + "/ports.json"
+  for text in ["first", "new"] {
+    debug_assert(write_volatile_run_file(path, text.to_bytes()).is_ok(), "publish run file")
+    let data = match station_sys::read_file_strict(path) { Ok(b) => b; Err(_) => panic("read run file") }
+    debug_assert(data.to_string() == text, "complete contents")
+    if station_sys::os_name() != "win32" {
+      let entries = match station_sys::read_dir_under_nofollow(dir, "") { Some(es) => es; None => panic("list run files") }
+      debug_assert(entries.length() == 1 && entries[0].2 == 384, "one file with mode 0600")
+    }
+  }
+  if station_sys::os_name() != "win32" {
+    let old = match station_sys::file_open_ro(path) { Ok(f) => f; Err(_) => panic("open previous file") }
+    debug_assert(write_volatile_run_file(path, "end".to_bytes()).is_ok(), "replace open file")
+    let before = match old.pread(0L, 3L) { Ok(b) => b; Err(_) => panic("old reader") }
+    debug_assert(old.close() && before.to_string() == "new", "open reader keeps the previous file")
+  }
+  debug_assert(station_sys::unlink(path) && station_sys::rmdir(dir), "remove run directory")
+  match write_volatile_run_file(path, "bad".to_bytes()) {
+    Err(e) => debug_assert(e == "cannot write " + path, "report path")
+    Ok(_) => panic("missing parent")
+  }
 }

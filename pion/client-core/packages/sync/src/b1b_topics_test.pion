@@ -2,6 +2,7 @@
 // answers them, on a virtual clock: the `messagePeek`, `stationMove`, `slackApp`, `connect`, `connectCandidates`,
 // `profile`, `joinable` and `resources` topics.
 
+import "account_rules"
 import "base_codec"
 import "effect"
 import "present"
@@ -63,6 +64,31 @@ test "B1b messagePeek: read as its card shows it, who said it and its words in b
   ch_must(f.contains("\"author\":\"Lin\"") && f.contains("\"text\":\"（文件）\"") && !f.contains("\"time\""), "file: " + f)
 }
 
+test "B1b messagePeek: a station that says mergedEntry is asked the message as it reads now, again each time the card opens" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  ch_overview(core, "st1", "{\"features\":[\"mergedEntry\"]}")
+  let path = "/threads/7/entries?from=3&to=3&merged=1"
+  let said = fn(text : String) -> String {
+    "{\"entries\":[{\"kind\":\"message\",\"text\":\"" + text + "\",\"authorKind\":\"person\",\"author\":\"local\",\"at\":1000}]}"
+  }
+  let _ = ch_topic(core, 1, bt_peek(7, 3))
+  let _ = rt.run_ready()
+  st1.answer("GET", path, 200, said("first words"))
+  let _ = rt.run_ready()
+  ch_must(bt_told(core, 1).contains("first words"), "as it read then")
+  let _ = ch_wire(core, "{\"id\":1,\"unsubscribe\":true}")
+  // edited since, the card opened again: what was kept at once, then as it reads now
+  let kept = bc_s(ch_topic(core, 2, bt_peek(7, 3)))
+  ch_must(kept.contains("first words"), "kept: " + kept)
+  let _ = rt.run_ready()
+  st1.answer("GET", path, 200, said("edited words"))
+  let _ = rt.run_ready()
+  let told = bt_told(core, 2)
+  ch_must(told.contains("edited words") && !told.contains("first words"), "told: " + told)
+}
+
 fn bt_move(to : String, more : String) -> String {
   "{\"topic\":\"stationMove\",\"station\":\"" + ch_st("st1") + "\",\"to\":\"" + to + "\"" + more + "}"
 }
@@ -81,7 +107,7 @@ test "B1b stationMove: read as its page shows it, its modules in the page's orde
   let _ = rt.run_ready()
   let v = bt_told(core, 1)
   ch_must(v.index_of("\"id\":\"accounts\"") >= 0 && v.index_of("\"id\":\"accounts\"") < v.index_of("\"id\":\"chats\"") && !v.contains("\"id\":\"empty\""), "in the page's order, none empty: " + v)
-  ch_must(v.contains("\"toName\":\"Elm\"") && v.contains("\"canMove\":true") && v.contains("\"allMove\":{\"n\":4"), "toward Elm, 4 to move: " + v)
+  ch_must(v.contains("\"toName\":\"Elm\"") && v.contains("\"canMove\":true") && v.contains("\"allMove\":\"") && v.contains("\"count\":\"1 / 5\""), "toward Elm, 4 to move: " + v)
   ch_must(v.index_of("\"name\":\"Elm\"") < v.index_of("\"name\":\"Oak\"") && v.contains("\"free\":\"空闲 2.0 KB\"") && v.contains("\"needs\":[\"vault\"]"), "Elm first with its room: " + v)
   // the station says it moved on: read again
   core.station_memory_told(ch_st("st1"), "move", base_codec::json_obj([]))
@@ -90,7 +116,7 @@ test "B1b stationMove: read as its page shows it, its modules in the page's orde
   st1.answer("GET", "/move?to=st2", 200, "{\"modules\":[{\"id\":\"chats\",\"done\":3,\"total\":3}],\"moving\":{\"module\":\"chats\",\"id\":\"c9\",\"label\":\"Fix\",\"progress\":{\"done\":1,\"total\":2}}}")
   let _ = rt.run_ready()
   let v2 = bt_told(core, 1)
-  ch_must(v2.contains("\"line\":\"聊天 · Fix · 1 / 2\"") && v2.contains("\"active\":true") && !v2.contains("\"allMove\""), "moving now: " + v2)
+  ch_must(v2.contains("\"line\":\"聊天 · Fix · 1 / 2\"") && v2.contains("\"active\":true") && v2.contains("\"allMove\":null"), "moving now: " + v2)
   // a failure where nothing is held is said; over what is held, nothing
   let _ = ch_topic(core, 2, bt_move("st3", ""))
   let _ = rt.run_ready()
@@ -119,6 +145,209 @@ test "B1b stationMove targetsOnly: answers local targets immediately without GET
   ch_must(bc_s(off).contains("\"offline\""), "offline source station errors: " + bc_s(off))
 }
 
+test "B1b stationMove targetsOnly with a chat: what moving it takes beside its targets, never waited for; read again as told, none where its station says none" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  ch_overview(core, "st2", "{\"move\":{\"offered\":true}}")
+  let ask = bt_move("", ",\"targetsOnly\":true,\"item\":\"chat:1 a\"")
+  let path = "/move/size?item=chat%3A1%20a"
+  let v = bc_s(ch_topic(core, 1, ask))
+  ch_must(v.contains("\"name\":\"Elm\"") && v.contains("\"measuring\":true"), "its targets at once: " + v)
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", "/move?to=") == 0 && st1.count("GET", path) == 1, "its size asked alone")
+  st1.answer("GET", path, 200, "{\"measuring\":true,\"atLeast\":false}")
+  let _ = rt.run_ready()
+  core.station_memory_told(ch_st("st1"), "move", base_codec::json_obj([]))
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", path) == 2, "read again as told")
+  st1.answer("GET", path, 200, "{\"measuring\":false,\"atLeast\":true,\"light\":2048,\"full\":3221225472}")
+  let _ = rt.run_ready()
+  let told = bt_told(core, 1)
+  ch_must(told.contains("\"light\":\"2.0 KB\"") && told.contains("\"full\":\"至少 3.0 GB\"") && told.contains("\"measuring\":false"), "both sizes: " + told)
+  // (one measured, being measured again: what was measured shows meanwhile)
+  core.station_memory_told(ch_st("st1"), "move", base_codec::json_obj([]))
+  let _ = rt.run_ready()
+  st1.answer("GET", path, 200, "{\"measuring\":true,\"atLeast\":false,\"light\":2048,\"full\":4294967296}")
+  let _ = rt.run_ready()
+  let again = bt_told(core, 1)
+  ch_must(again.contains("\"full\":\"4.0 GB\"") && again.contains("\"measuring\":false"), "kept meanwhile: " + again)
+  // a station from before: its targets with no size, and no error
+  let old = bt_move("", ",\"targetsOnly\":true,\"item\":\"c2\"")
+  let _ = ch_topic(core, 2, old)
+  let _ = rt.run_ready()
+  st1.answer("GET", "/move/size?item=c2", 404, "{\"error\":\"no such route\"}")
+  let _ = rt.run_ready()
+  let none = bt_told(core, 2)
+  ch_must(none.contains("\"name\":\"Elm\"") && none.contains("\"size\":null") && !none.contains("\"error\""), "no size: " + none)
+}
+
+test "B1b stationMove targetsOnly with a chat: a station that would refuse it light says why beside its room, one not read or fit says nothing" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  ch_session(core)
+  // Default `p1` is shared so the initial full-move checks verify `light` vs `why == ""` before the no-auto-share cases below.
+  ch_overview(core, "st1", "{\"move\":{\"offered\":true},\"profiles\":[{\"id\":\"p1\",\"name\":\"Work\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"},\"share\":{\"id\":\"sh1\"}}]}")
+  core.invalidate_overview_cache(ch_st("st1"))
+  let agent = core.agent_session(ch_st("st1"), "s-1").unwrap_or(base_codec::Json::Null)
+  let (runtime, model) = (cj_string(agent, "runtime").unwrap_or(""), cj_string(agent, "model").unwrap_or(""))
+  ch_must(runtime != "" && model != "", "the chat's runtime and model: " + bc_s(agent))
+  let ask = bt_move("", ",\"targetsOnly\":true,\"item\":\"s-1\"")
+  let mut n = 1
+  let held = [false]
+  let said = fn(features : String, profiles : String) -> String {
+    ch_overview(core, "st2", "{\"move\":{\"offered\":true},\"features\":[" + features + "]" + profiles + "}")
+    core.invalidate_overview_cache(ch_st("st2"))
+    n += 1
+    for t in present::cj_arr(ch_topic(core, n, ask), "targets") {
+      if cj_string(t, "name") == Some("Elm") {
+        let light = cj_string(t, "light").unwrap_or("")
+        ch_must(cj_string(t, "why") == Some(if held[0] { light } else { "" }), "a full move, held back only where it brings no account: " + light)
+        return light
+      }
+    }
+    "no Elm"
+  }
+  let one = fn(rt : String, m : String, more : String) -> String {
+    ",\"profiles\":[{\"id\":\"p\",\"runtimes\":[\"" + rt + "\"],\"models\":[\"" + m + "\"]" + more + "}]"
+  }
+  let account = fn(m : String, quota : String) -> String { one(runtime, m, ",\"check\":{\"state\":\"ok\"}" + quota) }
+  let away = if runtime == "codex" { "claude" } else { "codex" }
+  let pion = "\"scheduling\""
+  let spent = ",\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100,\"resetsAt\":99999999999999}]}"
+  let old = said("", account(model, ""))
+  ch_must(old == "版本太旧：更新后可选", "takes no chat: " + old)
+  ch_must(said(pion, account(model, "")) == "", "fits")
+  let used = said(pion, account(model, spent))
+  ch_must(used == "额度已用完：恢复后可选", "used up: " + used)
+  let none = "没有账号能运行这个模型"
+  // (an account of its own runtime takes a model it does not list, unless it keeps to its list)
+  ch_must(said(pion, account("another-model", "")) == "", "not listed, taken all the same")
+  let kept = said(pion, account("another-model", ",\"modelPolicy\":\"allowlist\""))
+  ch_must(kept == none, "kept to its list: " + kept)
+  let other = said(pion, one(away, "another-model", ""))
+  ch_must(other == none, "another runtime's, not listed: " + other)
+  ch_must(said(pion, one(away, "Vendor/" + model + "-20260101", "")) == "", "another runtime's, listed in another spelling")
+  // (its station's home workspace is never among `workspaces`: `serves` says it)
+  ch_must(said(pion, account(model, ",\"workspaces\":[\"elsewhere\"],\"serves\":true")) == "", "serves the home workspace")
+  let apart = said(pion, account(model, ",\"workspaces\":[\"elsewhere\"],\"serves\":false"))
+  ch_must(apart == none, "serves another workspace alone: " + apart)
+  let out = said(pion, one(runtime, model, ",\"check\":{\"state\":\"login\"}"))
+  ch_must(out == none, "signed out: " + out)
+  ch_must(said(pion, "") == "", "its accounts not read: nothing said")
+  // (the account the chat is on goes nowhere, so a full move brings Elm none: held back whatever is ticked)
+  ch_overview(core, "st1", "{\"move\":{\"offered\":true},\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"claude\"],\"shareable\":false}]}")
+  core.invalidate_overview_cache(ch_st("st1"))
+  held[0] = true
+  ch_must(said(pion, account(model, spent)) == "额度已用完：恢复后可选", "used up, and none comes")
+  ch_must(said("", account(model, spent)) == "额度已用完：恢复后可选", "too old besides: no account is what counts")
+  ch_must(said(pion, one(away, "another-model", "")) == none, "no account, and none comes")
+  held[0] = false
+  ch_must(said("", account(model, "")) == old, "too old alone: a full move goes")
+  // (an unshared or borrowed profile is never auto-shared on a move)
+  ch_overview(core, "st1", "{\"move\":{\"offered\":true},\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"claude\"]}]}")
+  core.invalidate_overview_cache(ch_st("st1"))
+  held[0] = true
+  ch_must(said(pion, account(model, spent)) == "额度已用完：恢复后可选", "used up: unshared profile is not lent")
+  ch_overview(core, "st1", "{\"move\":{\"offered\":true},\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"claude\"],\"share\":{\"id\":\"sh1\",\"borrowed\":true}}]}")
+  core.invalidate_overview_cache(ch_st("st1"))
+  ch_must(said(pion, account(model, spent)) == "额度已用完：恢复后可选", "used up: borrowed profile is not re-lent")
+  held[0] = false
+  // (a station whose accounts Monoid Console manages borrows none, whatever the chat's own could do)
+  ch_overview(core, "st1", "{\"move\":{\"offered\":true},\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"claude\"],\"share\":{\"id\":\"sh1\"}}]}")
+  core.invalidate_overview_cache(ch_st("st1"))
+  ch_must(said(pion, account(model, spent)) == "额度已用完：恢复后可选", "used up: a full move brings one shared account")
+  held[0] = true
+  ch_must(said(pion, account(model, spent) + ",\"profileMode\":\"console_only\"") == "额度已用完：恢复后可选", "managed: none is lent there")
+  held[0] = false
+  // (asked with no size: its station measures nothing)
+  let sizes = st1.count("GET", "/move/size")
+  n += 1
+  let bare = bc_s(ch_topic(core, n, bt_move("", ",\"targetsOnly\":true,\"item\":\"s-1\",\"noSize\":true")))
+  let _ = rt.run_ready()
+  ch_must(bare.contains("\"name\":\"Elm\"") && !bare.contains("\"measuring\":true") && st1.count("GET", "/move/size") == sizes, "no size asked: " + bare)
+}
+
+test "stationMove of a chat to go on with from its backup: answered with its station away, each other station held back only where no account of its could run it" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  ch_session(core)
+  core.note_station_link(ch_st("st1"), ConnectionState::Disconnected("offline"))
+  let ask = bt_move("", ",\"targetsOnly\":true,\"item\":\"s-1\",\"noSize\":true")
+  ch_must(bc_s(ch_topic(core, 1, ask)).contains("\"offline\""), "a move needs its station")
+  let ask = bt_move("", ",\"targetsOnly\":true,\"item\":\"s-1\",\"noSize\":true,\"handoff\":true")
+  let mut n = 1
+  let said = fn(more : String) -> String {
+    ch_overview(core, "st2", "{\"move\":{\"offered\":true}" + more + "}")
+    core.invalidate_overview_cache(ch_st("st2"))
+    n += 1
+    for t in present::cj_arr(ch_topic(core, n, ask), "targets") {
+      if cj_string(t, "name") == Some("Elm") { return cj_string(t, "light").unwrap_or("") }
+    }
+    "no Elm"
+  }
+  let one = fn(id : String, more : String) -> String { "{\"id\":\"" + id + "\",\"runtimes\":[\"codex\"],\"models\":[\"another-model\"]" + more + "}" }
+  let ok = ",\"check\":{\"state\":\"ok\"}"
+  let spent = ok + ",\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100,\"resetsAt\":99999999999999}]}"
+  ch_must(said("") == "", "its accounts not read: nothing said")
+  ch_must(said(",\"profiles\":[" + one("p", ok) + "]") == "", "any account of its runs it")
+  let used = said(",\"profiles\":[" + one("p", spent) + "]")
+  ch_must(used == "额度已用完：恢复后可选", "used up: " + used)
+  ch_must(said(",\"profiles\":[" + one("p", spent) + "," + one("q", ok) + "]") == "", "one with some left")
+  // (an account of two windows: used up only where both are)
+  let two = fn(gemini : Int, rest : Int) -> String {
+    let w = fn(of : String, used : Int) -> String { "{\"scope\":\"" + of + "\",\"usedPercent\":" + used.to_string() + ",\"resetsAt\":99999999999999}" }
+    ",\"profiles\":[" + one("p", ok + ",\"quota\":{\"state\":\"ok\",\"windows\":[" + w("gemini", gemini) + "," + w("3p", rest) + "]}") + "]"
+  }
+  ch_must(said(two(100, 10)) == "" && said(two(10, 100)) == "", "one of its windows left")
+  ch_must(said(two(100, 100)) == used, "both used up")
+  let none = "没有可用的账号：添加后可选"
+  ch_must(said(",\"profiles\":[" + one("p", ",\"check\":{\"state\":\"login\"}") + "]") == none, "signed out")
+  ch_must(said(",\"profiles\":[]") == none, "none at all: " + said(",\"profiles\":[]"))
+}
+
+test "a full move brings the chat's account unless it surely cannot: not lent, there already, or used up itself" {
+  let agent = dk_parse("{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"profile\":\"p1\"}")
+  let there = [dk_parse("{\"id\":\"b1\",\"share\":{\"id\":\"sh-1\"}}")]
+  let lends = fn(more : String) -> Bool { full_move_lends(Some([dk_parse("{\"id\":\"p1\"" + more + "}")]), there, agent, "ws", 1.0, to_station="st-b") }
+  ch_must(lends(",\"shareable\":true,\"share\":{\"id\":\"sh-2\"}") && lends(",\"share\":{\"id\":\"sh-2\",\"allow\":[\"st-b\"]}") && lends(",\"share\":{\"id\":\"sh-2\",\"allowAuto\":true,\"allow\":[\"st-b\"]}"), "pre-shared and allowed: lent")
+  ch_must(full_move_lends(None, there, agent, "ws", 1.0) && full_move_lends(Some([]), there, agent, "ws", 1.0), "not read, or not among them: it may")
+  for more in [
+    "", ",\"share\":{\"id\":\"sh-2\",\"allow\":[\"st-a\"]}", ",\"share\":{\"id\":\"sh-2\",\"allowAuto\":true}", ",\"share\":{\"id\":\"sh-2\",\"allowAuto\":true,\"allow\":[\"st-a\"]}", ",\"shareable\":false,\"share\":{\"id\":\"sh-2\"}", ",\"enabled\":false,\"share\":{\"id\":\"sh-2\"}", ",\"machine\":true,\"share\":{\"id\":\"sh-2\"}", ",\"withheld\":[\"ws\"],\"share\":{\"id\":\"sh-2\"}", ",\"check\":{\"state\":\"login\"},\"share\":{\"id\":\"sh-2\"}", ",\"share\":{\"id\":\"sh-1\"}",
+    ",\"share\":{\"id\":\"sh-2\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100,\"resetsAt\":99999999999999}]}",
+  ] {
+    ch_must(!lends(more), "brings nothing: " + more)
+  }
+}
+
+test "a station is held back from a chat only where it would surely refuse: a model in any spelling the station takes, an Antigravity account by its check alone" {
+  for pair in [
+    ("gemini-4-neon-medium", "gemini-4-neon-high"),
+    ("claude-opus-5-5-20260514", "claude-opus-5-5-high"),
+    ("claude-opus-5-5-20260514", "us.anthropic.claude-opus-5-5-v1:0"),
+    ("claude-opus-5-5@20260514", "claude-opus-5-5-20260601"),
+    ("claude-opus-5.5[1m]", "anthropic/claude-opus-5-5"),
+    ("fusion-opus-4-6-high-sidekick-sonnet-4-6", "fusion-opus-4-6-medium-sidekick-sonnet-4-6"),
+  ] {
+    let (a, b) = pair
+    ch_must(models_may_match(a, b) && models_may_match(b, a), "one model: " + a + " and " + b)
+  }
+  ch_must(!models_may_match("claude-opus-5-5", "gemini-4-neon") && !models_may_match("", "gemini-4-neon"), "two models")
+  let takes = fn(more : String) -> Bool {
+    profile_may_take(dk_parse("{\"id\":\"p\",\"runtimes\":[\"agy\"],\"model\":\"gemini-4-neon\"" + more + "}"), "agy", "claude-opus-5-5")
+  }
+  ch_must(takes(""), "never checked")
+  ch_must(takes(",\"check\":{\"state\":\"ok\",\"models\":[]}"), "its check lists none")
+  ch_must(takes(",\"check\":{\"state\":\"ok\",\"models\":[\"claude-opus-5-5-high\"]}"), "its check lists it")
+  ch_must(!takes(",\"check\":{\"state\":\"ok\",\"models\":[\"gemini-4-neon\"]}"), "its check lists others alone")
+  ch_must(!takes(",\"modelPolicy\":\"allowlist\""), "kept to its own list")
+  let spent = dk_parse("{\"state\":\"ok\",\"windows\":[{\"scope\":\"3p\",\"usedPercent\":100,\"resetsAt\":99999999999999},{\"scope\":\"gemini\",\"usedPercent\":5,\"resetsAt\":99999999999999}]}")
+  ch_must(!account_rules::quota_exhausted(spent, "google/gemini-4-neon", 1.0), "a provider's name before a Gemini model")
+  ch_must(account_rules::quota_exhausted(spent, "claude-opus-5-5", 1.0), "the others' group is used up")
+}
+
 test "B1b stationMove: a module's items read a page at a time from the last's more, as many as asked; a stopped one says what it waits for" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
@@ -130,7 +359,7 @@ test "B1b stationMove: a module's items read a page at a time from the last's mo
   st1.answer("GET", "/move?to=st2&module=chats&limit=50&after=a", 200, "{\"modules\":[{\"id\":\"chats\",\"done\":0,\"total\":70,\"items\":[{\"id\":\"b\",\"state\":\"stopped\",\"waitsFor\":\"accounts p1\"}],\"more\":\"\"}]}")
   let _ = rt.run_ready()
   let v = bt_told(core, 1)
-  ch_must(v.contains("\"label\":\"A\"") && v.contains("\"stateText\":\"已停 · 等「账号」\"") && v.contains("\"more\":false") && v.contains("\"mark\":\"stopped\""), "both pages: " + v)
+  ch_must(v.contains("\"label\":\"A\"") && v.contains("\"stateText\":\"已停 · 等「账号」\"") && v.contains("\"more\":false") && v.contains("\"opens\":true"), "both pages: " + v)
 }
 
 test "B1b slackApp: read as shown where none is kept, kept in the account's slack_app, its permissions' sections beside; a 4xx where none is kept said" {
@@ -190,7 +419,7 @@ test "B1b connect: a connect's page, its latest sessions, the one it delivers in
   ])
   let page = "{\"topic\":\"connect\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st1") + "\",\"id\":\"c1\"}"
   let v = bc_s(ch_topic(core, 1, page))
-  ch_must(v.contains("\"stationName\":\"Maple\"") && v.contains("\"runtimeChanges\":true") && v.contains("\"running\":1"), "page: " + v)
+  ch_must(v.contains("\"stationName\":\"Maple\"") && v.contains("\"runtimeChanges\":true") && v.contains("\"statusText\":\"进行中\""), "page: " + v)
   ch_must(v.index_of("\"key\":\"s-3\"") >= 0 && v.index_of("\"key\":\"s-3\"") < v.index_of("\"key\":\"s-1\"") && v.contains("\"bound\":{"), "its own, the latest first, and the bound one: " + v)
   ch_must(v.contains("\"changes\":[") && v.contains("改为单会话"), "its ways: " + v)
   let cands = bc_s(ch_topic(core, 2, "{\"topic\":\"connectCandidates\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st1") + "\",\"id\":\"c1\"}"))
@@ -611,12 +840,114 @@ test "B6c-2e joinable keeps safe-mode stations and owned rigs visible with the r
     _ => panic("joinable items missing")
   }
   ch_must(items.length() == 2 && ch_s(listed, "offered") == "true", "one whole station and one owned rig are offered")
-  let needs = "所属 workspace「Beta」已开启安全模式，请先在当前 workspace 开启安全模式后再添加"
+  let needs = "「Beta」已开安全模式"
   for i in 0..<items.length() {
+    let locked_ws = match base_codec::json_get(items[i], "lockedWorkspaces") {
+      Some(base_codec::Json::Arr(xs)) => xs
+      _ => panic("lockedWorkspaces missing")
+    }
     ch_must(ch_s(items[i], "id") == (if i == 0 { "whole" } else { "own" }), "the other user's rig and already joined rig are excluded")
-    ch_must(ch_s(items[i], "canFull") == "false" && ch_s(items[i], "needsLock") == "true" && ch_s(items[i], "line") == needs, "safe mode and destination role both apply")
+    ch_must(
+      ch_s(items[i], "canFull") == "false" &&
+      ch_s(items[i], "needsLock") == "true" &&
+      locked_ws.length() == 1 &&
+      ch_s(locked_ws[0], "id") == CH_WS_B &&
+      ch_s(locked_ws[0], "name") == "Beta" &&
+      ch_s(locked_ws[0], "owner") == "false" &&
+      ch_s(items[i], "line") == needs,
+      "safe mode and destination role both apply",
+    )
   }
   ch_must(ch_s(items[1], "station") == member_of + "/own", "a member workspace contributes the viewer's own rig")
   let viewer = ch_topic(core, 12, "{\"topic\":\"joinable\",\"workspace\":\"" + viewer_of + "\"}")
   ch_must(ch_s(viewer, "offered") == "false" && ch_s(viewer, "items") == "[]", "a viewer destination cannot add a station")
+}
+
+test "joinable locked metadata: single owner, single non-owner, same-station multi-lock preserves all owner-first, and plain item omits field" {
+  let rt = effect::Runtime::new()
+  let admin_locked = "01AL7ZZKBKACTAV9WEVGEMMVRZ"
+  let owner_locked = "01OL7ZZKBKACTAV9WEVGEMMVRZ"
+  let plain_src = "01PL7ZZKBKACTAV9WEVGEMMVRZ"
+  let core = bt_core(rt, ChStation::new(), BtStreams::{ opened: [] }, "owner", [
+    (admin_locked, "AdminLock", "admin"),
+    (owner_locked, "OwnerLock", "owner"),
+    (plain_src, "Plain", "owner"),
+  ])
+  let setup = [
+    (CH_WS, "{\"id\":\"" + CH_WS + "\",\"role\":\"owner\",\"stations\":[],\"rigs\":[]}"),
+    (admin_locked, "{\"id\":\"" + admin_locked + "\",\"role\":\"admin\",\"locked\":true,\"stations\":[{\"id\":\"admin-only\",\"name\":\"AdminOnly\"},{\"id\":\"shared\",\"name\":\"Shared\"}],\"rigs\":[]}"),
+    (owner_locked, "{\"id\":\"" + owner_locked + "\",\"role\":\"owner\",\"locked\":true,\"stations\":[{\"id\":\"owner-only\",\"name\":\"OwnerOnly\"},{\"id\":\"shared\",\"name\":\"Shared\"}],\"rigs\":[]}"),
+    (plain_src, "{\"id\":\"" + plain_src + "\",\"role\":\"owner\",\"stations\":[{\"id\":\"open\",\"name\":\"Open\"}],\"rigs\":[]}"),
+  ]
+  for one in setup {
+    let (ws, raw) = one
+    let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(ws), base_codec::json_str(raw), base_codec::json_int64(1000L)])
+  }
+  let listed = ch_topic(core, 21, "{\"topic\":\"joinable\",\"workspace\":\"" + CH_WS + "\"}")
+  let items = match base_codec::json_get(listed, "items") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => panic("joinable items missing")
+  }
+  ch_must(items.length() == 4, "expected 4 items, got " + items.length().to_string())
+  let mut checked = 0
+  for item in items {
+    let id = ch_s(item, "id")
+    if id == "admin-only" {
+      let lw = match base_codec::json_get(item, "lockedWorkspaces") {
+        Some(base_codec::Json::Arr(xs)) => xs
+        _ => panic("admin-only lockedWorkspaces missing")
+      }
+      ch_must(
+        ch_s(item, "needsLock") == "true" &&
+        lw.length() == 1 &&
+        ch_s(lw[0], "id") == admin_locked &&
+        ch_s(lw[0], "name") == "AdminLock" &&
+        ch_s(lw[0], "owner") == "false" &&
+        ch_s(item, "line") == "「AdminLock」已开安全模式",
+        "single non-owner lock metadata",
+      )
+      checked += 1
+    } else if id == "owner-only" {
+      let lw = match base_codec::json_get(item, "lockedWorkspaces") {
+        Some(base_codec::Json::Arr(xs)) => xs
+        _ => panic("owner-only lockedWorkspaces missing")
+      }
+      ch_must(
+        ch_s(item, "needsLock") == "true" &&
+        lw.length() == 1 &&
+        ch_s(lw[0], "id") == owner_locked &&
+        ch_s(lw[0], "name") == "OwnerLock" &&
+        ch_s(lw[0], "owner") == "true" &&
+        ch_s(item, "line") == "「OwnerLock」已开安全模式",
+        "single owner lock metadata",
+      )
+      checked += 1
+    } else if id == "shared" {
+      let lw = match base_codec::json_get(item, "lockedWorkspaces") {
+        Some(base_codec::Json::Arr(xs)) => xs
+        _ => panic("shared lockedWorkspaces missing")
+      }
+      ch_must(
+        ch_s(item, "needsLock") == "true" &&
+        lw.length() == 2 &&
+        ch_s(lw[0], "id") == owner_locked &&
+        ch_s(lw[0], "name") == "OwnerLock" &&
+        ch_s(lw[0], "owner") == "true" &&
+        ch_s(lw[1], "id") == admin_locked &&
+        ch_s(lw[1], "name") == "AdminLock" &&
+        ch_s(lw[1], "owner") == "false" &&
+        ch_s(item, "line") == "「OwnerLock、AdminLock」已开安全模式",
+        "same-station multi-lock keeps all workspaces with owner first",
+      )
+      checked += 1
+    } else if id == "open" {
+      ch_must(
+        ch_s(item, "needsLock") == "false" &&
+        base_codec::json_get(item, "lockedWorkspaces").is_none(),
+        "plain joinable item omits lockedWorkspaces: " + base_codec::json_stringify(item),
+      )
+      checked += 1
+    }
+  }
+  ch_must(checked == 4, "all 4 cases checked")
 }

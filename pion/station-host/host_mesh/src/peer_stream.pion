@@ -67,26 +67,26 @@ fn gate_key(peer : String, ws : String, id : String) -> String { peer + "\n" + w
 // Closing a key immediately cancels all attached in-flight stream tokens for that key.
 pub fn SpoolGate::set(self : SpoolGate, peer : String, ws : String, id : String, open : Bool) -> Unit {
   let key = gate_key(peer, ws, id)
-  let was = self.open.lock()
-  let now : Array[String] = []
-  for k in was { if k != key { now.push(k) } }
-  if open { now.push(key) }
-  self.open.set(now)
   let to_cancel : Array[host_runtime::CancelToken] = []
-  if !open {
-    let wm = self.watches.lock()
-    for wid in wm.keys() {
-      match wm.get(wid) {
-        Some((k, tok)) if k == key => {
-          let _ = wm.remove(wid)
-          to_cancel.push(tok)
+  self.open.update(fn(was) {
+    let now : Array[String] = []
+    for k in was { if k != key { now.push(k) } }
+    if open { now.push(key) }
+    if !open {
+      self.watches.with_lock(fn(wm) {
+        for wid in wm.keys() {
+          match wm.get(wid) {
+            Some((k, tok)) if k == key => {
+              let _ = wm.remove(wid)
+              to_cancel.push(tok)
+            }
+            _ => ()
+          }
         }
-        _ => ()
-      }
+      })
     }
-    self.watches.unlock()
-  }
-  self.open.unlock()
+    now
+  })
   for tok in to_cancel { host_runtime::cancel(tok) }
 }
 
@@ -94,29 +94,30 @@ pub fn SpoolGate::set(self : SpoolGate, peer : String, ws : String, id : String,
 pub fn SpoolGate::reset(self : SpoolGate, open : Array[(String,String,String)]) -> Unit {
   let now : Array[String] = []
   for o in open { let (p, w, i) = o; now.push(gate_key(p, w, i)) }
-  let _ = self.open.lock()
-  self.open.set(now)
   let to_cancel : Array[host_runtime::CancelToken] = []
-  let wm = self.watches.lock()
-  for wid in wm.keys() {
-    match wm.get(wid) {
-      Some((k, tok)) if !now.contains(k) => {
-        let _ = wm.remove(wid)
-        to_cancel.push(tok)
+  self.open.update(fn(_) {
+    self.watches.with_lock(fn(wm) {
+      for wid in wm.keys() {
+        match wm.get(wid) {
+          Some((k, tok)) if !now.contains(k) => {
+            let _ = wm.remove(wid)
+            to_cancel.push(tok)
+          }
+          _ => ()
+        }
       }
-      _ => ()
-    }
-  }
-  self.watches.unlock()
-  self.open.unlock()
+    })
+    now
+  })
   for tok in to_cancel { host_runtime::cancel(tok) }
 }
 
 pub fn SpoolGate::admits(self : SpoolGate, peer : String, ws : String, id : String) -> Bool {
   let key = gate_key(peer, ws, id)
-  let open = self.open.lock()
-  let found = open.contains(key)
-  self.open.unlock()
+  let found = self.open.with_lock(fn(open) {
+    let found = open.contains(key)
+    found
+  })
   found
 }
 
@@ -124,30 +125,31 @@ pub fn SpoolGate::admits(self : SpoolGate, peer : String, ws : String, id : Stri
 // Returns a non-zero watch id when admitted, or 0L when refused.
 fn SpoolGate::admit_watch(self : SpoolGate, peer : String, ws : String, id : String, token : host_runtime::CancelToken) -> Int64 {
   let key = gate_key(peer, ws, id)
-  let open = self.open.lock()
-  if !open.contains(key) {
-    self.open.unlock()
-    return 0L
-  }
-  let wid = (self.next_id.fetch_add(1) + 1).to_int64()
-  let wm = self.watches.lock()
-  wm.set(wid, (key, token))
-  self.watches.unlock()
-  self.open.unlock()
-  wid
+  self.open.with_lock(fn(open) {
+    if !open.contains(key) {
+      0L
+    } else {
+      let wid = (self.next_id.fetch_add(1) + 1).to_int64()
+      self.watches.with_lock(fn(wm) {
+        wm.set(wid, (key, token))
+      })
+      wid
+    }
+  })
 }
 
 fn SpoolGate::unwatch(self : SpoolGate, wid : Int64) -> Unit {
   if wid == 0L { return }
-  let wm = self.watches.lock()
-  let _ = wm.remove(wid)
-  self.watches.unlock()
+  self.watches.with_lock(fn(wm) {
+    let _ = wm.remove(wid)
+  })
 }
 
 fn SpoolGate::active_watches(self : SpoolGate) -> Int {
-  let wm = self.watches.lock()
-  let n = wm.length()
-  self.watches.unlock()
+  let n = self.watches.with_lock(fn(wm) {
+    let n = wm.length()
+    n
+  })
   n
 }
 
@@ -202,7 +204,10 @@ fn SpoolBudget::reserve(self : SpoolBudget, fs_key : String, path : String, need
   if fs_key == "" {
     return Err("this station cannot identify the spool filesystem: it takes no more files now")
   }
-  let map = self.fs.lock()
+  self.fs.with_lock(fn(map) { self.reserve_held(map, fs_key, path, need, floor) })
+}
+
+fn SpoolBudget::reserve_held(self : SpoolBudget, map : Map[String, FsBudget], fs_key : String, path : String, need : Int64, floor : Int64) -> Result[Unit, String] {
   let st = match map.get(fs_key) {
     Some(v) => v
     None => FsBudget::{ reserved: 0L, last_free: 0L, spent_since: 0L, has_sample: false }
@@ -216,7 +221,6 @@ fn SpoolBudget::reserve(self : SpoolBudget, fs_key : String, path : String, need
       None => {
         st.has_sample = false
         map.set(fs_key, st)
-        self.fs.unlock()
         return Err("this station cannot check free disk space: it takes no more files now")
       }
       Some(free) => {
@@ -229,55 +233,54 @@ fn SpoolBudget::reserve(self : SpoolBudget, fs_key : String, path : String, need
   let used = st.spent_since + st.reserved + need
   if st.last_free < used || (st.last_free - used) < floor {
     map.set(fs_key, st)
-    self.fs.unlock()
     return Err("this station's disk has less than " + (floor / 1048576L).to_string() + " MiB free: it takes no more files now")
   }
   st.reserved = st.reserved + need
   map.set(fs_key, st)
-  self.fs.unlock()
   Ok(())
 }
 
 fn SpoolBudget::commit(self : SpoolBudget, fs_key : String, bytes : Int64) -> Unit {
   if fs_key == "" || bytes <= 0L { return }
-  let map = self.fs.lock()
-  match map.get(fs_key) {
-    Some(st) => {
-      st.reserved = if st.reserved > bytes { st.reserved - bytes } else { 0L }
-      st.spent_since = st.spent_since + bytes
-      map.set(fs_key, st)
+  self.fs.with_lock(fn(map) {
+    match map.get(fs_key) {
+      Some(st) => {
+        st.reserved = if st.reserved > bytes { st.reserved - bytes } else { 0L }
+        st.spent_since = st.spent_since + bytes
+        map.set(fs_key, st)
+      }
+      None => ()
     }
-    None => ()
-  }
-  self.fs.unlock()
+  })
 }
 
 fn SpoolBudget::release(self : SpoolBudget, fs_key : String, bytes : Int64, invalidate : Bool = false) -> Unit {
   if fs_key == "" { return }
-  let map = self.fs.lock()
-  match map.get(fs_key) {
-    Some(st) => {
-      if bytes > 0L {
-        st.reserved = if st.reserved > bytes { st.reserved - bytes } else { 0L }
+  self.fs.with_lock(fn(map) {
+    match map.get(fs_key) {
+      Some(st) => {
+        if bytes > 0L {
+          st.reserved = if st.reserved > bytes { st.reserved - bytes } else { 0L }
+        }
+        if invalidate {
+          st.has_sample = false
+          st.spent_since = 0L
+        }
+        map.set(fs_key, st)
       }
-      if invalidate {
-        st.has_sample = false
-        st.spent_since = 0L
-      }
-      map.set(fs_key, st)
+      None => ()
     }
-    None => ()
-  }
-  self.fs.unlock()
+  })
 }
 
 fn SpoolBudget::total_reserved(self : SpoolBudget) -> Int64 {
-  let map = self.fs.lock()
-  let mut sum = 0L
-  for k in map.keys() {
-    match map.get(k) { Some(st) => { sum = sum + st.reserved }; None => () }
-  }
-  self.fs.unlock()
+  let sum = self.fs.with_lock(fn(map) {
+    let mut sum = 0L
+    for k in map.keys() {
+      match map.get(k) { Some(st) => { sum = sum + st.reserved }; None => () }
+    }
+    sum
+  })
   sum
 }
 
@@ -459,17 +462,18 @@ fn spool_root(data : String) -> String {
 // its head, waited for on the calling thread (never an actor's). The plane reads it a piece at a time as the stream
 // takes it and closes it once the ask ended, whatever way. A file that ends before `size` fails it ("got shorter");
 // one that changed as it was read is refused there by its hash. `unreached` as for `ask_to`.
-pub fn PlaneInbox::ask_file(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, file : station_sys::ReadOnlyFile, allow_rig : Bool = false) -> PeerReply {
+pub fn PlaneInbox::ask_file(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, file : station_sys::ReadOnlyFile, allow_rig : Bool = false, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> PeerReply {
   let queue = ReplyQueue::new(1)
   let message = PlaneMessage::AskFile(ws,peer,base_codec::json_stringify(request),file.handle,file.size,allow_rig,false,Reply::{queue:queue,token:0L,wake:0L})
   if !self.input.send(move message) {
     let _ = file.close()
-    return PeerReply::{ token: 0L, result: Err("station mesh stopped"), unreached: true, stopped: false, stopping: false, no_bytes: false }
+    return PeerReply::{ token: 0L, result: Err("station mesh stopped"), refused: false, unreached: true, stopped: false, stopping: false, no_bytes: false }
   }
-  match queue.recv_timeout(FILE_WAIT_MS) {
-    Ok(Some(r)) => r
-    Ok(None) => PeerReply::{ token: 0L, result: Err("station mesh stopped"), unreached: true, stopped: true, stopping: false, no_bytes: false }
-    Err(_) => PeerReply::{ token: 0L, result: Err("peer request timed out"), unreached: true, stopped: false, stopping: false, no_bytes: false }
+  match queue.recv_until(stop, FILE_WAIT_MS) {
+    Got(r) => r
+    Closed => PeerReply::{ token: 0L, result: Err("station mesh stopped"), refused: false, unreached: true, stopped: true, stopping: false, no_bytes: false }
+    Late => PeerReply::{ token: 0L, result: Err("peer request timed out"), refused: false, unreached: true, stopped: false, stopping: false, no_bytes: false }
+    Stopped => PeerReply::{ token: 0L, result: Err(ASK_STOPPED), refused: false, unreached: true, stopped: true, stopping: false, no_bytes: false }
   }
 }
 
@@ -479,10 +483,15 @@ fn refuse_left(message : PlaneMessage) -> Unit {
   let gone : Result[PeerAnswer,String] = Err("station mesh stopped")
   match message {
     AskFile(_,_,_,handle,size,_,_,reply) => { let _ = station_sys::ReadOnlyFile::{handle:handle,size:size}.close(); reply.tell(gone) }
+    ListControlled(reply) => reply.tell(gone)
+    AskControlled(_,_,_,_,reply) => reply.tell(gone)
+    AskControlledFile(_,_,_,handle,size,reply) => { let _ = station_sys::ReadOnlyFile::{handle:handle,size:size}.close(); reply.tell(gone) }
     Ask(_,_,_,_,_,reply) => reply.tell(gone)
     AskBackground(_,_,_,_,_,reply) => reply.tell(gone)
     AskMetered(_,_,_,_,reply,_) => reply.tell(gone)
-    ConnectorStream(_,_,_,body,_,reply) => { close_connector_body(body); reply.tell(gone) }
+    ConnectorAsk(_,_,_,reply) => reply.tell(gone)
+    ConnectorStream(_,_,_,body,_,reply) => { close_connector_body_arg(body); reply.tell(gone) }
+    DuplexPaths(_,answer) => { let _ = answer.send("[]") }
     List(_,_,reply) => reply.tell(gone)
     Fanout(_,_,_,reply) => reply.tell(gone)
     MeshRosters(reply) => reply.tell(gone)
@@ -493,11 +502,58 @@ fn refuse_left(message : PlaneMessage) -> Unit {
     Forward(_,reply) => reply.tell(gone)
     Roster(_,reply) => reply.tell(gone)
     Rosters(reply) => reply.tell(gone)
+    LocalAsk(_, _, _, _, reply) => local_whole(reply, 503, "application/json", "{\"error\":\"station stopping\"}")
     ToolMemberAsk(_, _, _, _, reply) => { let _ = reply.send((503, "{\"error\":\"station stopping\"}")) }
     Stop(done) => { let _ = done.send(true) }
     ReloadCloud(reply) => { let _ = reply.send(()) }
     SwitchOrigin(_,reply) => { let _ = reply.send(Err((503, "station mesh stopped"))) }
-    other => refuse_rig_plane_msg(other)
+    CommitRigDue(_, _, _)
+    | PersistRigPendingLock(_, _, _)
+    | PersistRigFullPending(_, _, _)
+    | PersistRigPending(_, _, _, _, _, _, _)
+    | VerifyRigAdd(_, _, _)
+    | TakeRigAdd(_, _, _, _, _, _)
+    | RigAddRecovery(_)
+    | SetRigRevokeSink(_)
+    | VerifyRigRevoke(_, _, _, _, _, _, _) => refuse_rig_plane_msg(message)
+    WatchRostersLatch(l) | WatchMemberAuthority(l) | WatchSlots(l) => l.close()
+    WatchSaid(l) => l.close()
+    Completion(_, _, _, _)
+    | Serve(_, _, _, _, _, _, _)
+    | Answered(_, _, _)
+    | OutsideChat(_, _)
+    | ServeOutside(_, _)
+    | ReachShrunk
+    | ReachSaid
+    | Watch(_)
+    | Members(_, _)
+    | MemberDuplex(_)
+    | DuplexWrite(_, _)
+    | DuplexFinish(_)
+    | DuplexReset(_, _)
+    | DuplexReadAck(_)
+    | DuplexClosed(_)
+    | Told(_, _, _, _)
+    | Streamed(_, _, _, _, _)
+    | More(_, _, _)
+    | MoreMany(_, _)
+    | ReadyForMore(_)
+    | Own(_)
+    | NetworkChanged
+    | ConnectorRetry(_, _)
+    | MeshWatch(_)
+    | LeafScopeUpdate(_, _)
+    | LeafAvailable(_)
+    | EnrollReply(_, _, _)
+    | EnrollWatchPush(_, _)
+    | EnrollWatchClose(_, _, _)
+    | ToolResult(_, _, _)
+    | ToolProcessStarted(_, _, _, _)
+    | OrgRpcResult(_, _, _, _)
+    | DeviceAdmitDone(_, _, _)
+    | RigTried(_, _, _)
+    | SendCloudFrame(_)
+    | ProbeWake => ()
   }
 }
 
@@ -552,10 +608,10 @@ fn Plane::spool_decide(self : Plane, q : Exchange, secs : Int64) -> Option[Strin
   q.workspace = env.workspace
   if !q.frame.wants_body() { return None }
   let asked = station_common::json_str_field(env.request, "method").unwrap_or("")
+  let declared_outside = outside_declared_as(env, asked)
   // (a file staged for a chat shared with another workspace, its share checked by the part keeping them: outside.pion)
-  let outside = (q.outsider || (eligible(self.client.store, env.workspace, q.peer, secs).is_none() && eligible_rig_peer(self.client.store, env.workspace, q.peer, secs).is_none())) &&
-  outside_admits(self.client.store, self.client.key.id, self.net.outside.is_some(), env.workspace, q.peer, asked, true, secs)
-  if q.outsider && !outside { return Some("peer not admitted") }
+  let outside = self.outside_bytes(q, env, asked, secs)
+  if (q.outsider || declared_outside) && !outside { return Some("peer not admitted") }
   // (and a station of another workspace's file is written only where this station reaches it in the workspace it names:
   // a guest of a share, a host answering a session here; never one of any station that only asks)
   let outside_caller = station_common::json_str_field(env.request, "as").unwrap_or("")
@@ -563,21 +619,28 @@ fn Plane::spool_decide(self : Plane, q : Exchange, secs : Int64) -> Option[Strin
   q.outside = outside
   if outside { q.outside_as = outside_caller }
   if !outside && eligible(self.client.store, env.workspace, q.peer, secs).is_none() {
-    if eligible_rig_peer(self.client.store, env.workspace, q.peer, secs).is_none() {
+    if eligible_rig_peer(self.client.store, env.workspace, q.peer, secs).is_some() {
+      q.method = asked
+      if !restricted_method(self.client.store, env.workspace, secs, asked) {
+        return Some("method not allowed on rig: " + asked)
+      }
+      q.allow_rig = true
+    } else if inbound_controller_peer(self.client.store, env.workspace, q.peer, secs).is_some() {
+      q.method = asked
+      if !inbound_controller_method(asked) {
+        return Some("method not allowed for one-way controller: " + asked)
+      }
+      q.inbound_controller = true
+    } else {
       return Some("peer not admitted")
     }
-    let m = station_common::json_str_field(env.request, "method").unwrap_or("")
-    if !is_rig_allowed_rpc_method(m) {
-      return Some("method not allowed on rig: " + m)
-    }
-    q.allow_rig = true
   }
   let method = station_common::json_str_field(env.request, "method").unwrap_or("")
   match select_sink(self.net.sinks, method) {
     None => Some("unsupported peer request")
     Some(s) if s.spooled.contains(method) && self.net.data != "" => {
       // (a sync's packed pieces are PACKED at most, dirsync.ts; file.put / connect.call capped at 1 GiB)
-      let max_b = if method == "file.put" || method == "connect.call" { 1073741824L } else if method == "sync.put" { MAX_BODY.to_int64() } else if method == "session.put" {
+      let max_b = if method == "replica.put" { REPLICA_MOST.to_int64() } else if method == "file.put" || method == "connect.call" { 1073741824L } else if method == "sync.put" { MAX_BODY.to_int64() } else if method == "session.put" {
         match outside_session_put_check(self.inbox.reach, q, env, outside) { Ok(sz) => sz; Err(why) => return Some(why) }
       } else { SPOOL_MOST }
       match spool_size_refusal(method, env.request) { Some(why) => return Some(why); None => () }
@@ -650,7 +713,7 @@ fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
       if eligible(store, m.workspace, peer, secs).is_some() { return true }
     }
     for m in store.memberships(secs.to_double()) {
-      if eligible_rig_peer(store, m.workspace, peer, secs).is_some() || bootstrap_rig_peer(store, m.workspace, peer, secs) || waiting_rig_peer(store, m.workspace, peer, secs).is_some() { return true }
+      if eligible_rig_peer(store, m.workspace, peer, secs).is_some() || waiting_rig_peer(store, m.workspace, peer, secs).is_some() { return true }
     }
     match store.state {
       Some(st) => {
@@ -661,7 +724,12 @@ fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
       }
       None => ()
     }
-    false
+    match store.home() {
+      Some(h) if inbound_controller_peer(store, h, peer, secs).is_some() => return true
+      _ => ()
+    }
+    if controlled_target_peer(store, None, peer, secs).is_some() { return true }
+    bootstrap_peer_any(store, self.client.key.id, peer, secs)
   }
   let revoked = fn(q : Exchange) -> Bool {
     // (one of another workspace's, as outside.pion lets it in; one whose head has not come yet, waited for)
@@ -669,11 +737,11 @@ fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
     if q.outsider && q.workspace == "" { return store.removed() }
     if q.workspace != "" {
       if q.allow_lock_off {
-        store.removed() || (store.peers_current && peer_exchange_eligible(store, self.client.key.id, q.workspace, q.peer, secs, true).is_none())
+        store.removed() || (store.peers_current && peer_exchange_eligible(store, self.client.key.id, q.workspace, q.peer, secs, true).is_none() && !(q.bootstrap_peer && bootstrap_waiting_peer(store, self.client.key.id, q.workspace, q.peer, secs)))
+      } else if !store.peers_current {
+        store.removed() || (!q.bootstrap_peer && store.membership(q.workspace, secs.to_double()).is_none())
       } else {
-        let ws_gone = store.removed() || store.membership(q.workspace, secs.to_double()).is_none()
-        let peer_gone = store.peers_current && eligible(store, q.workspace, q.peer, secs).is_none() && !(q.allow_rig && (rig_peer(store, q.workspace, q.peer, secs).is_some() || eligible_rig_peer(store, q.workspace, q.peer, secs).is_some() || (q.bootstrap_peer && (bootstrap_rig_peer(store, q.workspace, q.peer, secs) || waiting_rig_peer(store, q.workspace, q.peer, secs).is_some()))))
-        ws_gone || peer_gone
+        store.removed() || !exchange_admitted(store, self.client.key.id, q, secs)
       }
     } else {
       !still_any(q.peer)
@@ -698,12 +766,11 @@ fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
       continue
     }
     self.remove_active(q)
-    if q.stream >= 0L { let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED)) }
     self.end_exchange(q, Err("peer membership changed"), 0L)
   }
   for tok in self.net.waiting.keys() {
     let q = match self.net.waiting.get(tok) { Some(v) => v; None => continue }
-    if q.stage is Handle && q.outside && revoked(q) {
+    if q.stage is Handle && (q.outside || q.inbound_controller || q.controlled_target) && revoked(q) {
       match q.req_cancelled { Some(flag) => flag.store(1); None => () }
     }
   }
@@ -712,10 +779,6 @@ fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
 
 fn Plane::end_close_ask(self : Plane, q : Exchange, now : Int64) -> Unit {
   self.remove_active(q)
-  if q.stream >= 0L {
-    let _ = self.issue(mesh_door::direct_istream_reset(q.stream,STREAM_STOPPED))
-    q.stream = -1L
-  }
   self.end_unreached(q,CLOSE_ASK_STOPPED,now)
 }
 
@@ -761,7 +824,6 @@ fn Plane::active_tick(self : Plane, now : Int64, secs : Int64 = 0L) -> Unit {
       if q.answer.is_none() && q.listed.is_none() && q.stream >= 0L {
         self.reply(q, station_mesh::encode_peer_answer_err(why, true), None)
       } else {
-        if q.stream >= 0L { let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED)) }
         self.end_exchange(q, Err(why), now)
       }
       continue
@@ -773,21 +835,28 @@ fn Plane::active_tick(self : Plane, now : Int64, secs : Int64 = 0L) -> Unit {
       continue
     }
     if q.deadline > now { continue }
+    // (the shares were not read in time: said so, never "not shared")
+    if q.stage is Shares {
+      self.remove_active(q)
+      self.reply(q, station_mesh::encode_peer_answer_err(REACH_UNSAID, true), None)
+      continue
+    }
     if q.stage is Connect && q.connection < 0L {
       match q.answer {
         Some(reply) => {
           self.give_up_dial(q.call_id)
           q.answer = None
-          reply.tell_unreached("the other station did not answer: its connection timed out", stopped=false)
+          self.sync_offline_note(q.peer, now)
+          reply.tell_unreached(q.unsent_words(NOT_CONNECTED_ERR), stopped=false)
         }
         None => ()
       }
       continue
     }
     self.remove_active(q)
-    if q.stream >= 0L {
-      let code = if q.stage is WriteBody { STREAM_FAILED } else { STREAM_STOPPED }
-      let _ = self.issue(mesh_door::direct_istream_reset(q.stream, code))
+    if q.stage is WriteBody && q.stream >= 0L {
+      let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_FAILED))
+      q.stream = -1L
     }
     let pre_write = q.stage is Connect || q.stage is Open || q.stage is Path
     if q.pooled && q.stage is Open && q.connection >= 0L {

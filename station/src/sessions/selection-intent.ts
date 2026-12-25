@@ -2,6 +2,7 @@
 // (haiku-tier when available). Runs in an isolated text-only session or direct chat-completions call so it never
 // touches the chat agent's running turn, waiting state, or files.
 import { randomUUID } from "node:crypto";
+import { withPoolEgressProfile } from "../ops/agent-env.ts";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { CodedRefusal, code } from "../ops/notice-code.ts";
@@ -72,7 +73,7 @@ const RETRYABLE_REASONS: ReadonlySet<FailureReason> = new Set([
   "exited",
 ]);
 
-class AttemptFailure extends Error {
+export class AttemptFailure extends Error {
   readonly reason: string;
   readonly retryable: boolean;
   readonly skipProfile: boolean;
@@ -84,7 +85,7 @@ class AttemptFailure extends Error {
   }
 }
 
-type Candidate = {
+export type Candidate = {
   row: SessionRow;
   profile: RunOn;
   runtime: "claude" | "codex" | "agy" | "api";
@@ -264,7 +265,7 @@ function chosenCandidate(
 /// The asker's chosen model, when given, is a tier before all the others (`chosenCandidate`: profiles listing it), held
 /// to the same rules; the run tries only the first of them, and an automatic candidate equal to it says it is the
 /// chosen model.
-function pickCandidates(hub: Hub, members: SessionRow[], chosen: { runtime: ChosenRuntime; model: string } | null): Candidate[] {
+export function pickCandidates(hub: Hub, members: SessionRow[], chosen: { runtime: ChosenRuntime; model: string } | null): Candidate[] {
   const active = members.filter((s) => s.archivedAt === null);
   if (active.length === 0) return [];
 
@@ -336,7 +337,7 @@ function pickCandidates(hub: Hub, members: SessionRow[], chosen: { runtime: Chos
   return brokenMember;
 }
 
-const candidateKey = (c: Candidate): string => `${c.profile.id}\0${c.runtime}\0${c.model ?? ""}`;
+export const candidateKey = (c: Candidate): string => `${c.profile.id}\0${c.runtime}\0${c.model ?? ""}`;
 
 /// Parses a structured JSON `{ intent, reply }` answer, falling back to plain text when the model skips JSON.
 export function parseIntentAnswer(raw: string): { intent: string; reply: string } | null {
@@ -377,6 +378,111 @@ function disposeAgent(ending: AgentSession) {
   })();
 }
 
+/// Where a helper's process is held while it runs, to end it as the request ends (`closed`).
+export type HelperHeld = { agent: AgentSession | null; closed: () => boolean };
+
+/// One exchange on a candidate (`pickCandidates`): a chat completion, or a text-only process of its runtime for the
+/// helper's own key (`<key>-<what>-<id>`, a runner of its own, never the chat's), its words as they came.
+export async function askCandidate(hub: Hub, candidate: Candidate, what: string, instructions: string, input: string, signal: AbortSignal, maxTokens: number, held: HelperHeld, most = MAX_REPLY_CHARS): Promise<string> {
+  const { row, profile, runtime, model, completion } = candidate;
+  let answer: string;
+  if (runtime === "api" && completion !== null) {
+    try {
+      answer = await completeTitle(completion, instructions, input, signal, maxTokens);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new AttemptFailure("api", message, true, true);
+    }
+  } else {
+    const driver = hub.drivers.get(runtime);
+    if (!driver) throw new AttemptFailure("unsupported", `driver ${runtime} missing`, true, true);
+    const id = randomUUID();
+    let said = "";
+    let textId = "";
+    let usedTool = false;
+    let complete!: (result: string) => void;
+    let failed!: (error: Error) => void;
+    const ended = new Promise<string>((resolve, reject) => {
+      complete = resolve;
+      failed = reject;
+    });
+    void ended.catch(() => {});
+    const events = (event: RuntimeEvent) => {
+      if (event.type === "live") {
+        const step = event.event;
+        if (step.kind === "start" && step.step === "tool") usedTool = true;
+        if (step.kind === "start" && step.step === "text" && !step.subagent && step.parent === undefined) {
+          textId = step.id;
+          said = "";
+        }
+        if (step.kind === "delta" && step.field === "text" && step.id === textId && said.length < most) {
+          said += step.text;
+        }
+      } else if (event.type === "turnEnded") {
+        if (event.outcome.kind === "failed") {
+          const { reason, message } = event.outcome;
+          failed(new AttemptFailure(reason, message, RETRYABLE_REASONS.has(reason), reason !== "model"));
+        } else if (event.outcome.kind !== "completed") {
+          failed(new AttemptFailure(event.outcome.kind, `turn ended ${event.outcome.kind}`, false, false));
+        } else if (usedTool) {
+          failed(new AttemptFailure("used_tool", "helper attempted to call a tool", true, true));
+        } else {
+          complete(said);
+        }
+      } else if (event.type === "closed") {
+        failed(new AttemptFailure("closed", event.why || "runtime closed", true, true));
+      }
+    };
+    let opened: AgentSession | null = null;
+    try {
+      const profileWithEgress = await withPoolEgressProfile(profile);
+      opened = await driver.open(
+        {
+          key: runtime === "codex" ? row.key : `${row.key}-${what}-${id}`,
+          profile: profileWithEgress,
+          cwd: row.cwd ?? row.workspace,
+          model,
+          effort: "low",
+          instructions,
+          mcpToken: "",
+          mcpUrl: "",
+          route: row.key,
+          textOnly: true,
+        },
+        events,
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new AttemptFailure("open", message, true, true);
+    }
+    if (held.closed()) {
+      disposeAgent(opened);
+      throw new IntentError("timeout");
+    }
+    if (signal.aborted) {
+      disposeAgent(opened);
+      throw new AttemptFailure("timeout", "the attempt's time ran out", true, false);
+    }
+    held.agent = opened;
+    // (an attempt's own deadline ends its helper as the request's does)
+    signal.addEventListener("abort", () => failed(new AttemptFailure("timeout", "the attempt's time ran out", true, false)), { once: true });
+    try {
+      try {
+        await opened.prompt(input);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new AttemptFailure("prompt", message, true, true);
+      }
+      answer = await ended;
+    } finally {
+      if (held.agent === opened) held.agent = null;
+      disposeAgent(opened);
+    }
+  }
+
+  return answer;
+}
+
 export async function inferSelectionIntent(
   hub: Hub,
   thread: number,
@@ -391,112 +497,19 @@ export async function inferSelectionIntent(
   const candidates = pickCandidates(hub, members, chosenModel(req));
   if (candidates.length === 0) throw new IntentError(members.length === 0 ? "noAgent" : "unsupported");
 
-  let activeAgent: AgentSession | null = null;
   let closed = false;
   let stopTimer: (() => void) | undefined;
   const abort = new AbortController();
 
+  const held: HelperHeld = { agent: null, closed: () => closed };
   const runCandidate = async (
     candidate: Candidate,
     instructions: string,
     input: string,
     signal: AbortSignal,
   ): Promise<SelectionIntentResult> => {
-    const { row, profile, runtime, model, completion } = candidate;
-    let answer: string;
-    if (runtime === "api" && completion !== null) {
-      try {
-        answer = await completeTitle(completion, instructions, input, signal, 1024);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        throw new AttemptFailure("api", message, true, true);
-      }
-    } else {
-      const driver = hub.drivers.get(runtime);
-      if (!driver) throw new AttemptFailure("unsupported", `driver ${runtime} missing`, true, true);
-      const id = randomUUID();
-      let said = "";
-      let textId = "";
-      let usedTool = false;
-      let complete!: (result: string) => void;
-      let failed!: (error: Error) => void;
-      const ended = new Promise<string>((resolve, reject) => {
-        complete = resolve;
-        failed = reject;
-      });
-      void ended.catch(() => {});
-      const events = (event: RuntimeEvent) => {
-        if (event.type === "live") {
-          const step = event.event;
-          if (step.kind === "start" && step.step === "tool") usedTool = true;
-          if (step.kind === "start" && step.step === "text" && !step.subagent && step.parent === undefined) {
-            textId = step.id;
-            said = "";
-          }
-          if (step.kind === "delta" && step.field === "text" && step.id === textId && said.length < MAX_REPLY_CHARS) {
-            said += step.text;
-          }
-        } else if (event.type === "turnEnded") {
-          if (event.outcome.kind === "failed") {
-            const { reason, message } = event.outcome;
-            failed(new AttemptFailure(reason, message, RETRYABLE_REASONS.has(reason), reason !== "model"));
-          } else if (event.outcome.kind !== "completed") {
-            failed(new AttemptFailure(event.outcome.kind, `turn ended ${event.outcome.kind}`, false, false));
-          } else if (usedTool) {
-            failed(new AttemptFailure("used_tool", "helper attempted to call a tool", true, true));
-          } else {
-            complete(said);
-          }
-        } else if (event.type === "closed") {
-          failed(new AttemptFailure("closed", event.why || "runtime closed", true, true));
-        }
-      };
-      let opened: AgentSession | null = null;
-      try {
-        opened = await driver.open(
-          {
-            key: runtime === "codex" ? row.key : `${row.key}-intent-${id}`,
-            profile,
-            cwd: row.cwd ?? row.workspace,
-            model,
-            effort: "low",
-            instructions,
-            mcpToken: "",
-            mcpUrl: "",
-            route: row.key,
-            textOnly: true,
-          },
-          events,
-        );
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        throw new AttemptFailure("open", message, true, true);
-      }
-      if (closed) {
-        disposeAgent(opened);
-        throw new IntentError("timeout");
-      }
-      if (signal.aborted) {
-        disposeAgent(opened);
-        throw new AttemptFailure("timeout", "the attempt's time ran out", true, false);
-      }
-      activeAgent = opened;
-      // (an attempt's own deadline ends its helper as the request's does)
-      signal.addEventListener("abort", () => failed(new AttemptFailure("timeout", "the attempt's time ran out", true, false)), { once: true });
-      try {
-        try {
-          await opened.prompt(input);
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          throw new AttemptFailure("prompt", message, true, true);
-        }
-        answer = await ended;
-      } finally {
-        if (activeAgent === opened) activeAgent = null;
-        disposeAgent(opened);
-      }
-    }
-
+    const { profile, runtime, model } = candidate;
+    const answer = await askCandidate(hub, candidate, "intent", instructions, input, signal, 1024, held);
     const parsed = parseIntentAnswer(answer);
     if (!parsed) throw new AttemptFailure("empty_reply", "helper returned an empty reply", true, false);
     return {
@@ -621,9 +634,9 @@ export async function inferSelectionIntent(
     closed = true;
     abort.abort();
     stopTimer?.();
-    if (activeAgent !== null) {
-      const ending = activeAgent;
-      activeAgent = null;
+    if (held.agent !== null) {
+      const ending = held.agent;
+      held.agent = null;
       disposeAgent(ending);
     }
   }

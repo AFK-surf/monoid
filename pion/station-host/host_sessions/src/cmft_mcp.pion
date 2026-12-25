@@ -129,22 +129,28 @@ fn cmft_validate_session_mcp(servers : base_codec::Json, server_url : String) ->
 
 // ── one server's connection, shared with the wait pool's threads ──
 
+struct CmftMcpConnState {
+  mut headers : Array[(String, String)]
+  mut outcome : Option[Result[String, String]]
+}
+
 struct CmftMcpConn {
   name : String
   kind : String
   url : String
-  headers : Mutex[Array[(String, String)]]
-  session_id : Mutex[String]
+  state : Mutex[CmftMcpConnState]
+  // Its `Mcp-Session-Id` (Streamable HTTP), shared by every request of the connection.
+  session : host_upkeep::McpSession
   sse : Option[host_upkeep::SseMcp]
   next : AtomicInt
   stop : host_runtime::CancelToken
   station_stop : host_runtime::CancelToken
   // Terminal drop/close latch: once set, old tools are withdrawn and late Handshake/Relist cannot revive this conn.
   dead : AtomicInt
-  // What the handshake came to (the tools' JSON, or why not), until the sessions actor takes it.
-  outcome : Mutex[Option[Result[String, String]]]
   // The server said its tools changed (`notifications/tools/list_changed`): listed again.
   changed : AtomicInt
+  // Its `tools/call`s handed to the call pool and not yet answered (queued or running): the session is not idle.
+  inflight_calls : AtomicInt
 }
 
 fn CmftMcpConn::new(spec : CmftMcpSpec, station_stop : host_runtime::CancelToken) -> CmftMcpConn {
@@ -155,7 +161,32 @@ fn CmftMcpConn::new(spec : CmftMcpSpec, station_stop : host_runtime::CancelToken
     dead.store(1)
   }
   let sse = if spec.kind == "sse" { Some(host_upkeep::SseMcp::new(spec.name, spec.url, spec.headers, stop)) } else { None }
-  CmftMcpConn::{ name: spec.name, kind: spec.kind, url: spec.url, headers: Mutex::new(spec.headers), session_id: Mutex::new(""), sse, next: AtomicInt::new(1), stop, station_stop, dead, outcome: Mutex::new(None), changed: AtomicInt::new(0) }
+  let state = Mutex::new(CmftMcpConnState::{ headers: spec.headers, outcome: None })
+  CmftMcpConn::{ name: spec.name, kind: spec.kind, url: spec.url, state, session: host_upkeep::McpSession::new(), sse, next: AtomicInt::new(1), stop, station_stop, dead, changed: AtomicInt::new(0), inflight_calls: AtomicInt::new(0) }
+}
+
+fn CmftMcpConn::set_headers(self : CmftMcpConn, headers : Array[(String, String)]) -> Unit {
+  self.state.with_lock(fn(st) { st.headers = headers })
+}
+
+fn CmftMcpConn::get_headers(self : CmftMcpConn) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  self.state.with_lock(fn(st) {
+    for h in st.headers { out.push(h) }
+  })
+  out
+}
+
+fn CmftMcpConn::set_outcome(self : CmftMcpConn, outcome : Option[Result[String, String]]) -> Unit {
+  self.state.with_lock(fn(st) { st.outcome = outcome })
+}
+
+fn CmftMcpConn::take_outcome(self : CmftMcpConn) -> Option[Result[String, String]] {
+  self.state.with_lock(fn(st) {
+    let got = st.outcome
+    st.outcome = None
+    got
+  })
 }
 
 fn CmftMcpConn::is_dead(self : CmftMcpConn) -> Bool {
@@ -190,29 +221,62 @@ fn sse_datas(body : String) -> Array[String] {
 
 fn rpc_error_text(e : base_codec::Json) -> String { match prop(e, "message") { Str(m) => m; _ => base_codec::json_stringify(e) } }
 
-fn CmftMcpConn::send(self : CmftMcpConn, w : World, body : String, timeout_ms : Int, want_id : Option[Int64] = None) -> Result[(Int, String, String), String] {
+/// One POST: (status, body, head, the session id it sent, that id's generation).
+/// `stop`: what ends this request alone (one call's, beside the connection's); the connection's by default. `sid`: the
+/// session id and generation `McpSession::acquire` gave the request; none: as they stand (an opening's own).
+/// `headers_override`: fixed per-call header snapshot so concurrent calls and 404 retries never touch `self.state.headers`.
+fn CmftMcpConn::send(self : CmftMcpConn, w : World, body : String, timeout_ms : Int, want_id : Option[Int64] = None, stop : Option[host_runtime::CancelToken] = None, sid : Option[(String, Int64)] = None, headers_override : Option[Array[(String, String)]] = None) -> Result[(Int, String, String, String, Int64), String] {
   if host_runtime::cancelled(self.station_stop) { host_runtime::cancel(self.stop) }
-  if host_runtime::cancelled(self.stop) { return Err("cancelled") }
+  let stop = stop.unwrap_or(self.stop)
+  if host_runtime::cancelled(self.stop) || host_runtime::cancelled(stop) { return Err("cancelled") }
   let headers : Array[(String, String)] = [("accept", "application/json, text/event-stream"), ("content-type", "application/json")]
-  for h in self.headers.lock() { headers.push(h) }
-  self.headers.unlock()
-  let sid = self.session_id.lock()
-  self.session_id.unlock()
-  if sid != "" { headers.push(("mcp-session-id", sid)) }
-  match want_id {
-    Some(id) => host_connects::http_request_mcp_sse_cancel(w, self.stop, "POST", self.url, headers, body, timeout_ms, id)
-    None => host_connects::http_request_head_cancel(w, self.stop, "POST", self.url, headers, body, timeout_ms)
+  match headers_override {
+    Some(ov) => { for h in ov { headers.push(h) } }
+    None => self.state.with_lock(fn(st) { for h in st.headers { headers.push(h) } })
   }
+  let (sid, gen) = sid.unwrap_or(self.session.current())
+  if sid != "" { headers.push(("mcp-session-id", sid)) }
+  let (status, text, head) = match want_id {
+    Some(id) => host_connects::http_request_mcp_sse_cancel(w, stop, "POST", self.url, headers, body, timeout_ms, id)?
+    None => host_connects::http_request_head_cancel(w, stop, "POST", self.url, headers, body, timeout_ms)?
+  }
+  if status >= 200 && status < 300 { self.session.took(gen, head_value(head, "mcp-session-id")) }
+  Ok((status, text, head, sid, gen))
 }
 
-/// One request (`RemoteMcpClient.request`, Streamable HTTP): its result, or why not.
-fn CmftMcpConn::request(self : CmftMcpConn, w : World, method : String, params : base_codec::Json, timeout_ms : Int) -> Result[base_codec::Json, String] {
+fn cmft_mcp_initialize_params() -> base_codec::Json {
+  base_codec::json_obj([
+    ("protocolVersion", base_codec::json_str(CMFT_MCP_PROTOCOL)), ("capabilities", base_codec::json_obj([])),
+    ("clientInfo", base_codec::json_obj([("name", base_codec::json_str("still.fail")), ("version", base_codec::json_str("0.0.0"))])),
+  ])
+}
+
+fn CmftMcpConn::initialize_http(self : CmftMcpConn, w : World, timeout_ms : Int) -> Result[Unit, String] {
+  host_upkeep::mcp_open_session(fn() -> Result[Unit, String] { let _ = self.request_once(w, "initialize", cmft_mcp_initialize_params(), timeout_ms, false)?; Ok(()) }, fn() -> Result[Int, String] { Ok(self.send(w, cmft_mcp_notify_line("notifications/initialized"), CMFT_MCP_HANDSHAKE_MS)?.0) })
+}
+
+fn cmft_mcp_notify_line(method : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([("jsonrpc", base_codec::json_str("2.0")), ("method", base_codec::json_str(method)), ("params", base_codec::json_obj([]))]))
+}
+
+/// One request (`RemoteMcpClient.request`, Streamable HTTP): its result, or why not. A 404 for the session id it sent
+/// opens the session again once (host_upkeep `McpSession::expired`) and asks again.
+/// `open_send`: how the session is opened again (the connection's, never ended by one caller going); `send_fn` by default.
+fn CmftMcpConn::request_with(self : CmftMcpConn, method : String, params : base_codec::Json, timeout_ms : Int, send_fn : (String, Int, Option[Int64], Option[(String, Int64)]) -> Result[(Int, String, String, String, Int64), String], allow_reinit : Bool, open_send : Option[(String, Int, Option[Int64], Option[(String, Int64)]) -> Result[(Int, String, String, String, Int64), String]] = None) -> Result[base_codec::Json, String] {
   if self.kind != "http" { return Err("the SSE transport of MCP server " + self.name + " is not supported by this station: declare it as type \"http\"") }
+  let opener = open_send.unwrap_or(send_fn)
+  let open = fn() -> Result[Unit, String] {
+    host_upkeep::mcp_open_session(fn() -> Result[Unit, String] { let _ = self.request_with("initialize", cmft_mcp_initialize_params(), CMFT_MCP_HANDSHAKE_MS, opener, false)?; Ok(()) }, fn() -> Result[Int, String] { Ok(opener(cmft_mcp_notify_line("notifications/initialized"), CMFT_MCP_HANDSHAKE_MS, None, None)?.0) })
+  }
+  // (every request but an opening's own goes with the id `acquire` gives it, its retry after a 404 too)
+  let given = if method != "initialize" { Some(self.session.acquire(open)?) } else { None }
   let id = self.next.fetch_add(1)
   let body = base_codec::json_stringify(base_codec::json_obj([("jsonrpc", base_codec::json_str("2.0")), ("id", base_codec::json_int(id)), ("method", base_codec::json_str(method)), ("params", params)]))
-  let (status, text, head) = self.send(w, body, timeout_ms, want_id=Some(id.to_int64()))?
-  let sid = head_value(head, "mcp-session-id")
-  if sid != "" { let _ = self.session_id.lock(); self.session_id.set(sid); self.session_id.unlock() }
+  let (status, text, head, sent_sid, sent_gen) = send_fn(body, timeout_ms, Some(id.to_int64()), given)?
+  if status == 404 && allow_reinit && method != "initialize" && sent_sid != "" {
+    self.session.expired(sent_gen, open)?
+    return self.request_with(method, params, timeout_ms, send_fn, false, open_send=open_send)
+  }
   if status < 200 || status >= 300 {
     let snippet = if text.length() > 300 { text.slice(0, 300) } else { text }
     return Err(if snippet != "" { "HTTP " + status.to_string() + ": " + snippet } else { "HTTP " + status.to_string() })
@@ -234,9 +298,12 @@ fn CmftMcpConn::request(self : CmftMcpConn, w : World, method : String, params :
   match prop(m, "error") { Null => Ok(prop(m, "result")); e => Err(rpc_error_text(e)) }
 }
 
-fn CmftMcpConn::notify(self : CmftMcpConn, w : World, method : String) -> Unit {
-  let body = base_codec::json_stringify(base_codec::json_obj([("jsonrpc", base_codec::json_str("2.0")), ("method", base_codec::json_str(method)), ("params", base_codec::json_obj([]))]))
-  let _ = self.send(w, body, CMFT_MCP_HANDSHAKE_MS)
+fn CmftMcpConn::request_once(self : CmftMcpConn, w : World, method : String, params : base_codec::Json, timeout_ms : Int, allow_reinit : Bool, stop : Option[host_runtime::CancelToken] = None, headers_override : Option[Array[(String, String)]] = None) -> Result[base_codec::Json, String] {
+  self.request_with(method, params, timeout_ms, fn(b : String, t : Int, wid : Option[Int64], sid : Option[(String, Int64)]) -> Result[(Int, String, String, String, Int64), String] { self.send(w, b, t, want_id=wid, stop=stop, sid=sid, headers_override=headers_override) }, allow_reinit, open_send=Some(fn(b : String, t : Int, wid : Option[Int64], sid : Option[(String, Int64)]) -> Result[(Int, String, String, String, Int64), String] { self.send(w, b, t, want_id=wid, sid=sid) }))
+}
+
+fn CmftMcpConn::request(self : CmftMcpConn, w : World, method : String, params : base_codec::Json, timeout_ms : Int, stop : Option[host_runtime::CancelToken] = None, headers_override : Option[Array[(String, String)]] = None) -> Result[base_codec::Json, String] {
+  self.request_once(w, method, params, timeout_ms, true, stop=stop, headers_override=headers_override)
 }
 
 fn cmft_tools_json_of(tools : Array[host_upkeep::McpTool]) -> base_codec::Json {
@@ -279,10 +346,10 @@ fn CmftMcpConn::handshake(self : CmftMcpConn, w : World, workers : Scope) -> Res
       }
       let endpoint_tx : Channel[Result[String, String]] = Channel::new(1)
       let changed = self.changed
-      let outcome = self.outcome
+      let state = self.state
       let dead = self.dead
       let conn_stop = self.stop
-      spawn(workers, fn() -> Unit {
+      spawn(workers, fn() -> Unit { host_upkeep::sessions_thread("cmft_mcp_stream", fn() -> Unit {
         s.pump_stream(
           w,
           stream_id,
@@ -291,13 +358,11 @@ fn CmftMcpConn::handshake(self : CmftMcpConn, w : World, workers : Scope) -> Res
           fn(why : String) -> Unit {
             dead.store(1)
             host_runtime::cancel(conn_stop)
-            let _ = outcome.lock()
-            outcome.set(Some(Err(why)))
-            outcome.unlock()
+            state.with_lock(fn(st) { st.outcome = Some(Err(why)) })
             wake()
           },
         )
-      })
+      }) })
       return match s.finish_connect(w, endpoint_tx) {
         Ok((ts, _)) => if self.is_dead() { Err("SSE stream closed by server") } else { Ok(cmft_tools_json_of(ts)) }
         Err(e) => { self.dead.store(1); Err(e) }
@@ -305,24 +370,21 @@ fn CmftMcpConn::handshake(self : CmftMcpConn, w : World, workers : Scope) -> Res
     }
     None => ()
   }
-  let _ = self.request(w, "initialize", base_codec::json_obj([
-    ("protocolVersion", base_codec::json_str(CMFT_MCP_PROTOCOL)), ("capabilities", base_codec::json_obj([])),
-    ("clientInfo", base_codec::json_obj([("name", base_codec::json_str("still.fail")), ("version", base_codec::json_str("0.0.0"))])),
-  ]), CMFT_MCP_HANDSHAKE_MS)?
-  self.notify(w, "notifications/initialized")
+  self.initialize_http(w, CMFT_MCP_HANDSHAKE_MS)?
   self.list_tools(w)
 }
 
 /// `callTool`, its reply bounded as every MCP server's (`truncateContent`).
-fn CmftMcpConn::call(self : CmftMcpConn, w : World, tool : String, args : base_codec::Json, meta : Option[base_codec::Json]) -> base_codec::Json {
+/// `stop`: the caller's (its request gone ends this call alone, never the connection others share).
+fn CmftMcpConn::call(self : CmftMcpConn, w : World, tool : String, args : base_codec::Json, meta : Option[base_codec::Json], stop : Option[host_runtime::CancelToken] = None, headers_override : Option[Array[(String, String)]] = None, max_bytes : Int = station_tools::MAX_RESULT_BYTES) -> base_codec::Json {
   if self.is_dead() { return text_result("MCP server " + self.name + " is closed", true) }
   match self.sse {
-    Some(s) => return match s.call(w, tool, args, meta=meta) { Ok(v) => v; Err(e) => text_result(e, true) }
+    Some(s) => return match s.call(w, tool, args, meta=meta, max_bytes=max_bytes) { Ok(v) => v; Err(e) => text_result(e, true) }
     None => ()
   }
   let params = [("name", base_codec::json_str(tool)), ("arguments", args)]
   match meta { Some(m) => params.push(("_meta", m)); None => () }
-  match self.request(w, "tools/call", base_codec::json_obj(params), CMFT_MCP_CALL_MS) {
+  match self.request(w, "tools/call", base_codec::json_obj(params), CMFT_MCP_CALL_MS, stop=stop, headers_override=headers_override) {
     Err(e) => text_result(e, true)
     Ok(r) => {
       let items : Array[station_tools::ContentItem] = []
@@ -330,7 +392,7 @@ fn CmftMcpConn::call(self : CmftMcpConn, w : World, tool : String, args : base_c
         Arr(cs) => { for c in cs { if c is Obj(_) { items.push(station_tools::content_item_from_json(c)) } } }
         _ => items.push(station_tools::ContentItem::Text(if r is Null { "" } else { base_codec::json_stringify(r) }))
       }
-      let reply = station_tools::ToolReply::{ content: station_tools::truncate_content(items, station_tools::MAX_RESULT_BYTES), is_error: prop(r, "isError") is Bool(true), ends_turn: false }
+      let reply = station_tools::ToolReply::{ content: station_tools::truncate_content(items, max_bytes), is_error: prop(r, "isError") is Bool(true), ends_turn: false }
       station_tools::tool_result_json(reply, None)
     }
   }
@@ -338,15 +400,12 @@ fn CmftMcpConn::call(self : CmftMcpConn, w : World, tool : String, args : base_c
 
 /// `close`: the session let go of (`DELETE` with its id for HTTP, or stream close for SSE), two seconds at most.
 fn CmftMcpConn::close(self : CmftMcpConn, w : World) -> Unit {
-  let sid = self.session_id.lock()
-  self.session_id.unlock()
+  let headers = self.get_headers()
+  let sid = self.session.id()
   self.dead.store(1)
   host_runtime::cancel(self.stop)
   match self.sse { Some(s) => s.close(); None => () }
   if self.kind != "http" || sid == "" || host_runtime::cancelled(self.station_stop) { return }
-  let headers : Array[(String, String)] = []
-  for h in self.headers.lock() { headers.push(h) }
-  self.headers.unlock()
   headers.push(("mcp-session-id", sid))
   let _ = host_connects::http_request_cancel(w, self.station_stop, "DELETE", self.url, headers, "", 2000)
 }
@@ -358,6 +417,15 @@ fn cmft_answer(rid : String, result : base_codec::Json, done : host_http::Pendin
 
 // ── the wait pool's side ──
 
+pub struct CmftMcpCall {
+  pub tool : String
+  pub args : String
+  pub meta : Option[String]
+  pub id : String
+  pub headers_json : Option[String]
+  pub workspace_dir : String
+}
+
 enum CmftMcpWork {
   // A server mounted: its handshake, what came of it kept for the actor, which is woken.
   Handshake
@@ -365,6 +433,8 @@ enum CmftMcpWork {
   Relist
   // A tool called: (its name upstream, the arguments, the call's `_meta`, the agent's request id), answered to `done`.
   Call(String, String, Option[String], String)
+  // A tool called with a per-call HTTP header snapshot (`CmftMcpCall` is `pub` for cross-thread `Send`).
+  CallWith(CmftMcpCall)
   Close
 }
 
@@ -372,33 +442,82 @@ struct CmftMcpJob {
   conn : CmftMcpConn
   work : CmftMcpWork
   done : Option[host_http::Pending]
+  // 1 while this call is counted in `conn.inflight_calls`: whichever way it ends (answered, never made, refused) takes
+  // it out once.
+  counted : AtomicInt
+}
+
+/// A call job counted in its connection's `inflight_calls` (`CmftState::submit`).
+fn CmftMcpJob::new(conn : CmftMcpConn, work : CmftMcpWork, done : Option[host_http::Pending]) -> CmftMcpJob {
+  let counted = AtomicInt::new(0)
+  if work is Call(_, _, _, _) || work is CallWith(_) {
+    let _ = conn.inflight_calls.fetch_add(1)
+    counted.store(1)
+  }
+  CmftMcpJob::{ conn, work, done, counted }
+}
+
+/// Takes this call out of its connection's `inflight_calls`, once however often it is said.
+fn CmftMcpJob::uncount(self : CmftMcpJob) -> Unit {
+  if self.counted.fetch_add(-1) == 1 { let _ = self.conn.inflight_calls.fetch_add(-1) }
+}
+
+fn cmft_encode_headers(headers : Array[(String, String)]) -> String {
+  let arr : Array[base_codec::Json] = []
+  for h in headers { arr.push(base_codec::json_arr([base_codec::json_str(h.0), base_codec::json_str(h.1)])) }
+  base_codec::json_stringify(base_codec::json_arr(arr))
+}
+
+fn cmft_decode_headers(raw : String) -> Option[Array[(String, String)]] {
+  match base_codec::json_parse(raw) {
+    Ok(Arr(items)) => {
+      let out : Array[(String, String)] = []
+      for item in items {
+        match item { Arr(pair) if pair.length() == 2 => match (pair[0], pair[1]) { (Str(k), Str(v)) => out.push((k, v)); _ => () }; _ => () }
+      }
+      Some(out)
+    }
+    _ => None
+  }
+}
+
+fn CmftMcpJob::run_call(self : CmftMcpJob, w : World, tool : String, args : String, meta : Option[String], id : String, headers_json : Option[String], workspace_dir : String = "") -> Unit {
+  // (an ask its agent already let go of is not made; one let go of meanwhile ends alone, never the connection)
+  let caller = match self.done { Some(d) => { if d.is_gone() { self.uncount(); return }; d.cancel_token() }; None => None }
+  let stop = match caller { Some(t) => Some(host_runtime::CancelToken::any(self.conn.stop, t)); None => None }
+  let a = match base_codec::json_parse(args) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+  let m = match meta { Some(raw) => match base_codec::json_parse(raw) { Ok(v) => Some(v); Err(_) => None }; None => None }
+  let h = match headers_json { Some(raw) => cmft_decode_headers(raw); None => None }
+  let result = cmft_vfs_call(tool, a, workspace_dir, fn(name, forwarded, max_bytes) -> base_codec::Json {
+    self.conn.call(w, name, forwarded, m, stop=stop, headers_override=h, max_bytes=max_bytes)
+  })
+  self.uncount()
+  match self.done { Some(d) => cmft_answer(id, result, d); None => () }
 }
 
 fn CmftMcpJob::run(self : CmftMcpJob, w : World, workers : Scope) -> Unit {
   match self.work {
     Handshake | Relist => {
       let got = match (if self.work is Handshake { self.conn.handshake(w, workers) } else { self.conn.list_tools(w) }) { Ok(t) => Ok(base_codec::json_stringify(t)); Err(e) => Err(e) }
-      let _ = self.conn.outcome.lock()
       // Never let a late Ok overwrite a terminal drop/close on this connection.
-      if !(got is Ok(_) && self.conn.is_dead()) {
-        self.conn.outcome.set(Some(got))
-      }
-      self.conn.outcome.unlock()
+      self.conn.state.with_lock(fn(st) {
+        if !(got is Ok(_) && self.conn.is_dead()) {
+          st.outcome = Some(got)
+        }
+      })
       wake()
     }
-    Call(tool, args, meta, id) => {
-      let a = match base_codec::json_parse(args) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
-      let m = match meta { Some(raw) => match base_codec::json_parse(raw) { Ok(v) => Some(v); Err(_) => None }; None => None }
-      let result = self.conn.call(w, tool, a, m)
-      match self.done { Some(d) => cmft_answer(id, result, d); None => () }
-    }
+    Call(tool, args, meta, id) => self.run_call(w, tool, args, meta, id, None)
+    CallWith(c) => self.run_call(w, c.tool, c.args, c.meta, c.id, c.headers_json, workspace_dir=c.workspace_dir)
     Close => self.conn.close(w)
   }
 }
 
 fn CmftMcpJob::refuse(self : CmftMcpJob) -> Unit {
+  self.uncount()
   match (self.work, self.done) {
     (Call(_, _, _, id), Some(d)) => cmft_answer(id, text_result("the station is busy or stopping; try again shortly", true), d)
+    (CallWith(c), Some(d)) => cmft_answer(c.id, text_result("the station is busy or stopping; try again shortly", true), d)
     _ => ()
   }
 }

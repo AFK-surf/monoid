@@ -12,6 +12,8 @@
 //   (`MD_AHEAD_STEP = 8`) AFTER `drain_and_emit` has emitted all pending `FrameOutbox` updates,
 //   returning relative `0L` (matching TS `laterSleep(0)`) while more items remain so incoming UI
 //   calls (`pion_core_runtime_send`) always run first and `stop()` leaves zero live timers.
+// - A history page applied only names its thread (`md_ahead_schedule_thread`: no read, no parse); the thread is looked
+//   through by a step of its own once the queue before it is drained, so an answer of many threads reads none of them.
 
 import "base_codec"
 import "present"
@@ -24,6 +26,10 @@ let MD_AHEAD_STEP : Int = 8
 /// What one step reads afresh at most, in UTF-16 units: the step ends before an item that would pass it (its first item
 /// read whole however long), so a step of long replies holds the core's thread no longer than a few short ones.
 pub let MD_STEP_CHARS : Int = 2000
+/// Upper bounds for background SSE `event: thread` pre-parse queueing so bursts never grow memory without bound or
+/// starve open-chat `urgent` refreshes and history-scheduled threads.
+pub let MD_SSE_QUEUE_CAP : Int = 256
+pub let MD_SSE_PENDING_CAP : Int = 128
 
 struct MdAheadItem {
   station : String
@@ -33,6 +39,10 @@ struct MdAheadItem {
 }
 
 struct MdAheadState {
+  urgent : Array[MdAheadItem]
+  mut urgent_head : Int
+  urgent_queued : Map[String, Bool]
+  promoted : Map[String, Bool]
   queue : Array[MdAheadItem]
   mut upgrade : Option[MdUpgrade]
   mut queue_head : Int
@@ -40,10 +50,19 @@ struct MdAheadState {
   replaced : Map[String, String]
   waiting : Map[String, Array[Int]]
   counts : Map[String, Int]
+  // threads to look through (`md_ahead_thread`), one a step, each named once (`pending_set`); a name dropped from the
+  // set is passed over as it comes up
+  pending_threads : Array[(String, Int)]
+  mut pending_head : Int
+  pending_set : Map[String, Bool]
 }
 
 fn MdAheadState::new() -> MdAheadState {
   MdAheadState::{
+    urgent: [],
+    urgent_head: 0,
+    urgent_queued: Map::new(),
+    promoted: Map::new(),
     queue: [],
     queue_head: 0,
     upgrade: None,
@@ -51,20 +70,78 @@ fn MdAheadState::new() -> MdAheadState {
     replaced: Map::new(),
     waiting: Map::new(),
     counts: Map::new(),
+    pending_threads: [],
+    pending_head: 0,
+    pending_set: Map::new(),
   }
 }
 
-fn MdAheadState::remaining(self : MdAheadState) -> Int {
+fn md_pending_key(station : String, thread : Int) -> String {
+  station + "\u{01}" + thread.to_string()
+}
+
+/// Threads still to be looked through.
+fn MdAheadState::pending_threads_remaining(self : MdAheadState) -> Int {
+  self.pending_set.length()
+}
+
+fn MdAheadState::clear_pending(self : MdAheadState) -> Unit {
+  self.pending_threads.clear()
+  self.pending_head = 0
+  self.pending_set.clear()
+}
+
+/// The next thread still named, taken off the list.
+fn MdAheadState::take_pending(self : MdAheadState) -> Option[(String, Int)] {
+  while self.pending_head < self.pending_threads.length() {
+    let next = self.pending_threads[self.pending_head]
+    self.pending_head += 1
+    let key = md_pending_key(next.0, next.1)
+    if self.pending_set.contains(key) {
+      self.pending_set.remove(key)
+      if self.pending_set.length() == 0 { self.clear_pending() }
+      return Some(next)
+    }
+  }
+  self.clear_pending()
+  None
+}
+
+fn MdAheadState::urgent_remaining(self : MdAheadState) -> Int {
+  let rem = self.urgent.length() - self.urgent_head
+  if rem > 0 { rem } else { 0 }
+}
+
+fn MdAheadState::bg_remaining(self : MdAheadState) -> Int {
   let rem = self.queue.length() - self.queue_head
+  if rem > 0 { rem } else { 0 }
+}
+
+fn MdAheadState::remaining(self : MdAheadState) -> Int {
+  let rem = self.urgent_remaining() + self.bg_remaining() - self.promoted.length()
   if rem > 0 { rem } else { 0 }
 }
 
 fn MdAheadState::enqueue(self : MdAheadState, item : MdAheadItem) -> Unit {
   let id = item.station + "\u{01}" + item.key
-  if !self.queued.contains(id) {
+  if !self.queued.contains(id) && !self.promoted.contains(id) {
     self.queued.set(id, true)
     self.queue.push(item)
   }
+}
+
+fn MdAheadState::enqueue_urgent(self : MdAheadState, item : MdAheadItem) -> Unit {
+  let id = item.station + "\u{01}" + item.key
+  if self.urgent_queued.contains(id) {
+    return
+  }
+  if self.queued.contains(id) {
+    self.promoted.set(id, true)
+  } else {
+    self.queued.set(id, true)
+  }
+  self.urgent_queued.set(id, true)
+  self.urgent.push(item)
 }
 
 fn MdAheadState::refresh(self : MdAheadState, station : String, thread : Int, text : String, key : String, old : String) -> Unit {
@@ -77,7 +154,7 @@ fn MdAheadState::refresh(self : MdAheadState, station : String, thread : Int, te
     self.counts.set(owner, self.counts.get(owner).unwrap_or(0) + 1)
   }
   self.replaced.set(id, old)
-  self.enqueue(MdAheadItem::{ station, of_: "t:" + thread.to_string(), text, key })
+  self.enqueue_urgent(MdAheadItem::{ station, of_: "t:" + thread.to_string(), text, key })
 }
 
 /// Persistent per-station `MdStore` from the shared account-level `store::MdStores` registry.
@@ -91,8 +168,46 @@ pub fn ClientCore::md_fresh_chars(self : ClientCore) -> Int64 {
 }
 
 /// Flush all pending `md_kept` and `log_use` writes across every station's `MdStore`.
+/// First the opened lists' targets `chat_opened_named` did not keep, read since `chat` was last written, in one
+/// transaction of their own: before the trees' flush, whose statements may move every table's generation.
 pub fn ClientCore::flush_all_md_stores(self : ClientCore, allow_evict : Bool = true) -> Unit {
+  let _ = self.opened_meta.flush(self.db)
+  self.opened_pack.flush(self.db, ws_ok=Some(fn(e : OpenedKeptEntry) -> Bool { self.opened_places_still_match(e) }))
+  let _ = self.workspace_marks.flush_marks_rows(self.db)
   self.md_stores.flush_all(allow_evict=allow_evict)
+}
+
+pub fn ClientCore::flush_listed_rows_soon(self : ClientCore) -> Unit {
+  self.rows_memo.flush_listed(self.db, in_soon=Some(fn(f) { self.cache_step_in_soon_tx(f) }))
+}
+
+pub fn ClientCore::flush_router_md_stores_soon(self : ClientCore) -> Unit {
+  self.router.md_stores.flush_all(allow_evict=false, in_soon=Some(fn(f) { self.cache_step_in_soon_tx(f) }))
+}
+
+pub fn ClientCore::flush_md_store_soon(self : ClientCore, ms : store::MdStore) -> Unit {
+  if !physical_equal(ms.db, self.db) { let _ = ms.flush_turn(); return }
+  let _ = ms.flush_turn(in_soon=Some(fn(f) { self.cache_step_in_soon_tx(f) }))
+}
+
+/// As `flush_all_md_stores`, a turn's share: a batch of the opened lists' targets alone, else one opened list (after the
+/// targets, whose triggers mark its edges), else the rest, giving way after the list as `yield_now` says. Whether
+/// another turn is wanted.
+pub fn ClientCore::flush_md_stores_turn(self : ClientCore, allow_evict : Bool = true, yield_now : () -> Bool = fn() -> Bool { false }) -> Bool {
+  // (the marks' counts first: each write of `chat` before them may let them go)
+  if self.workspace_marks.has_pending_marks_rows() {
+    let _ = self.workspace_marks.flush_marks_rows(self.db, in_soon=Some(fn(f) { self.cache_step_in_soon_tx(f) }))
+    if yield_now() { return true }
+  }
+  if self.opened_meta.held() > 0 {
+    let _ = self.opened_meta.flush_turn(self.db, limit=store::OPENED_META_FLUSH_BATCH, in_soon=Some(fn(f) { self.cache_step_in_soon_tx(f) }))
+    return true
+  }
+  if self.opened_pack.pending.length() > 0 && (self.opened_pack.flush_one(self.db, ws_ok=Some(fn(e : OpenedKeptEntry) -> Bool { self.opened_places_still_match(e) }), in_soon=Some(fn(f) { self.cache_step_in_soon_tx(f) })) || yield_now()) {
+    return true
+  }
+  self.md_stores.flush_all(allow_evict=allow_evict, in_soon=Some(fn(f) { self.cache_step_in_soon_tx(f) }))
+  false
 }
 
 /// Whether `md_kept` still has cooperative eviction pages left to run in subsequent turns.
@@ -100,13 +215,75 @@ pub fn ClientCore::md_evicting(self : ClientCore) -> Bool {
   self.md_stores.evicting()
 }
 
-/// Whether `MdAhead` has queued Markdown items waiting to be pre-parsed.
+/// Whether `MdAhead` has queued Markdown items waiting to be pre-parsed, or threads to look through.
 pub fn ClientCore::md_ahead_has_work(self : ClientCore) -> Bool {
-  self.md_ahead.remaining() > 0
+  self.md_ahead.remaining() > 0 || self.md_ahead.pending_threads_remaining() > 0
 }
 
-/// Cancel any pending `MdAhead` items and clear its queue (zero fibers/timers to clean up).
+/// Name `(station, thread)` to be looked through by a later step (`md_ahead_thread` then): no read, no parse, a thread
+/// named twice looked through once.
+pub fn ClientCore::md_ahead_schedule_thread(self : ClientCore, station : String, thread : Int) -> Unit {
+  let key = md_pending_key(station, thread)
+  if !self.md_ahead.pending_set.contains(key) {
+    self.md_ahead.pending_set.set(key, true)
+    self.md_ahead.pending_threads.push((station, thread))
+  }
+}
+
+/// Queue newly committed SSE `event: thread` Markdown for idle pre-parsing with zero extra SQL reads.
+/// Skips inactive workspaces, open chats, and trees already in memory, and caps background SSE backlog
+/// so bursts never starve `urgent` refreshes or history-scheduled threads.
+pub fn ClientCore::md_ahead_on_sse_entries(
+  self : ClientCore,
+  station : String,
+  direct_texts : Array[(Int, String)],
+  scan_threads : Array[Int],
+) -> Unit {
+  if !self.history_in_view(station) {
+    return
+  }
+  let md = self.md_store_for(station)
+  let trees = md.trees()
+  let mut bg_rem = self.md_ahead.bg_remaining()
+  for i in 0..<direct_texts.length() {
+    if bg_rem >= MD_SSE_QUEUE_CAP {
+      break
+    }
+    let (th, text) = direct_texts[i]
+    if text.length() == 0 || self.has_open_chat_sub_for_thread(station, th) || trees.has(text) {
+      continue
+    }
+    let key = store::md_key(text)
+    let id = station + "\u{01}" + key
+    if self.md_ahead.queued.contains(id) || self.md_ahead.promoted.contains(id) {
+      continue
+    }
+    self.md_ahead.enqueue(MdAheadItem::{ station, of_: "t:" + th.to_string(), text, key })
+    bg_rem += 1
+  }
+  let mut pend_rem = self.md_ahead.pending_threads_remaining()
+  for i in 0..<scan_threads.length() {
+    if pend_rem >= MD_SSE_PENDING_CAP {
+      break
+    }
+    let th = scan_threads[i]
+    if self.has_open_chat_sub_for_thread(station, th) {
+      continue
+    }
+    let pkey = md_pending_key(station, th)
+    if !self.md_ahead.pending_set.contains(pkey) {
+      self.md_ahead_schedule_thread(station, th)
+      pend_rem += 1
+    }
+  }
+}
+
+/// Cancel any pending `MdAhead` items and clear its queues (zero fibers/timers to clean up).
 fn ClientCore::md_ahead_reset(self : ClientCore) -> Unit {
+  self.md_ahead.urgent.clear()
+  self.md_ahead.urgent_head = 0
+  self.md_ahead.urgent_queued.clear()
+  self.md_ahead.promoted.clear()
   self.md_ahead.queue.clear()
   self.md_ahead.queue_head = 0
   self.md_ahead.queued.clear()
@@ -114,49 +291,122 @@ fn ClientCore::md_ahead_reset(self : ClientCore) -> Unit {
   for key in self.chat_page_reads.things_kept.keys() { self.forget_older_things(key) }
   self.md_ahead.waiting.clear()
   self.md_ahead.counts.clear()
+  self.md_ahead.clear_pending()
+}
+
+fn MdAheadState::cancel_queue(
+  items : Array[MdAheadItem],
+  head : Int,
+  station : String,
+  target_of : String,
+  waiting : Map[String, Array[Int]],
+  kept_ids : Map[String, Bool],
+) -> (Bool, Array[MdAheadItem]) {
+  let kept : Array[MdAheadItem] = []
+  let mut removed = false
+  for i in head..<items.length() {
+    let item = items[i]
+    let id = item.station + "\u{01}" + item.key
+    if item.station != station {
+      kept.push(item)
+      kept_ids.set(id, true)
+      continue
+    }
+    if item.of_ != target_of {
+      kept.push(item)
+      kept_ids.set(id, true)
+    } else {
+      removed = true
+      let owners = waiting.get(id).unwrap_or([])
+      if owners.length() > 0 {
+        kept.push(MdAheadItem::{ ..item, of_: "t:" + owners[0].to_string() })
+        kept_ids.set(id, true)
+      }
+    }
+  }
+  (removed, kept)
+}
+
+fn compact_md_queue(items : Array[MdAheadItem], head : Int) -> Int {
+  if head >= 64 && head >= items.length() - head {
+    let rem = items.length() - head
+    for i in 0..<rem {
+      items[i] = items[head + i]
+    }
+    while items.length() > rem {
+      let _ = items.pop()
+    }
+    return 0
+  }
+  head
 }
 
 /// Remove queued `MdAhead` items for `(station, thread)` when `cache.clear` forgets that chat,
 /// so background pre-parsing never writes a forgotten chat's Markdown back into SQLite.
 fn ClientCore::md_ahead_cancel_chat(self : ClientCore, station : String, thread : Int) -> Unit {
   let target_of = "t:" + thread.to_string()
-  let kept : Array[MdAheadItem] = []
-  let mut removed = false
+  self.md_ahead.pending_set.remove(md_pending_key(station, thread))
+  if self.md_ahead.pending_set.length() == 0 { self.md_ahead.clear_pending() }
+  let seen_ids : Map[String, Bool] = Map::new()
+  let was_in_u : Map[String, Bool] = Map::new()
+  for i in self.md_ahead.urgent_head..<self.md_ahead.urgent.length() {
+    let item = self.md_ahead.urgent[i]
+    if item.station == station {
+      let id = item.station + "\u{01}" + item.key
+      seen_ids.set(id, true)
+      was_in_u.set(id, true)
+    }
+  }
   for i in self.md_ahead.queue_head..<self.md_ahead.queue.length() {
     let item = self.md_ahead.queue[i]
-    let id = item.station + "\u{01}" + item.key
-    if item.station != station {
-      kept.push(item)
-      continue
+    if item.station == station {
+      seen_ids.set(item.station + "\u{01}" + item.key, true)
     }
-    let owners : Array[Int] = []
-    for th in self.md_ahead.waiting.get(id).unwrap_or([]) {
-      if th != thread { owners.push(th) }
-    }
-    if owners.length() > 0 {
-      self.md_ahead.waiting.set(id, owners)
-    } else {
-      self.md_ahead.waiting.remove(id)
-    }
-    if item.of_ != target_of {
-      kept.push(item)
-    } else {
-      removed = true
-      if owners.length() > 0 {
-        kept.push(MdAheadItem::{ ..item, of_: "t:" + owners[0].to_string() })
-      } else {
-        self.md_ahead.queued.remove(id)
-        self.md_ahead.replaced.remove(id)
+  }
+  for id in seen_ids.keys() {
+    match self.md_ahead.waiting.get(id) {
+      Some(prev) => {
+        let owners : Array[Int] = []
+        for th in prev {
+          if th != thread { owners.push(th) }
+        }
+        if owners.length() > 0 {
+          self.md_ahead.waiting.set(id, owners)
+        } else {
+          self.md_ahead.waiting.remove(id)
+        }
       }
+      None => ()
+    }
+  }
+  let urgent_kept_ids : Map[String, Bool] = Map::new()
+  let (urgent_removed, urgent_kept) = MdAheadState::cancel_queue(self.md_ahead.urgent, self.md_ahead.urgent_head, station, target_of, self.md_ahead.waiting, urgent_kept_ids)
+  let bg_kept_ids : Map[String, Bool] = Map::new()
+  let (bg_removed, bg_kept) = MdAheadState::cancel_queue(self.md_ahead.queue, self.md_ahead.queue_head, station, target_of, self.md_ahead.waiting, bg_kept_ids)
+  for id in seen_ids.keys() {
+    let in_u = urgent_kept_ids.contains(id)
+    let in_b = bg_kept_ids.contains(id)
+    if !in_u { self.md_ahead.urgent_queued.remove(id) }
+    if !in_b || (was_in_u.contains(id) && !in_u) { self.md_ahead.promoted.remove(id) }
+    if !in_u && !in_b {
+      self.md_ahead.queued.remove(id)
+      self.md_ahead.replaced.remove(id)
     }
   }
   self.forget_older_things(chat_page_key(station, thread))
   self.md_ahead.counts.remove(chat_page_key(station, thread))
-  if removed {
+  if urgent_removed {
+    self.md_ahead.urgent.clear()
+    self.md_ahead.urgent_head = 0
+    for i in 0..<urgent_kept.length() {
+      self.md_ahead.urgent.push(urgent_kept[i])
+    }
+  }
+  if bg_removed {
     self.md_ahead.queue.clear()
     self.md_ahead.queue_head = 0
-    for i in 0..<kept.length() {
-      self.md_ahead.queue.push(kept[i])
+    for i in 0..<bg_kept.length() {
+      self.md_ahead.queue.push(bg_kept[i])
     }
   }
 }
@@ -213,19 +463,22 @@ fn ClientCore::md_ahead_words_of(self : ClientCore, m : base_codec::Json) -> Opt
   Some(text)
 }
 
-/// Where a chat opens when not at its end: first unread entry if unread > 0, else saved `place`
-/// (`md-ahead.ts` `#opensAt`).
+/// Where a chat opens when not at its end: first unread entry if previously read (`read > 0`) and `unread > 0`,
+/// else saved `place` (`md-ahead.ts` `#opensAt`, FB-258).
 fn ClientCore::md_ahead_opens_at(self : ClientCore, station : String, thread : Int) -> Option[Int] {
   match self.db.all(
     "SELECT read, unread FROM thread WHERE station = ? AND id = ?",
     params=[base_codec::json_str(station), base_codec::json_int(thread)],
   ) {
     sql::SqlResult::Ok(rows) if rows.length() > 0 => {
-      let read_opt = sql::col_opt_int64(rows[0], 0)
-      let unread_opt = sql::col_opt_int64(rows[0], 1)
-      match (read_opt, unread_opt) {
-        (Some(r), Some(u)) if u > 0L => return Some(r.to_int() + 1)
-        _ => ()
+      let read_opt : Option[Int] = match sql::col_opt_int64(rows[0], 0) {
+        Some(r) => Some(r.to_int())
+        None => None
+      }
+      let unread = sql::col_opt_int64(rows[0], 1).unwrap_or(0L).to_int()
+      match unread_open_at(unread, read_opt) {
+        Some(n) => return Some(n)
+        None => ()
       }
     }
     _ => ()
@@ -381,27 +634,46 @@ pub fn ClientCore::md_ahead_thread(
 }
 
 /// Synchronously pre-parse and flush at most one batch (`MD_AHEAD_STEP = 8`, `MD_STEP_CHARS` read afresh) of queued
-/// Markdown items, giving way before each while `yield_now` says the app's messages wait (none read then). Returns
-/// `true` if more items remain in the queue for a subsequent host turn.
+/// Markdown items, giving way before each while `yield_now` says the app's messages wait (none read then); with none
+/// queued, look through one named thread instead (never both in a step). Returns `true` if work remains for a
+/// subsequent host turn.
 pub fn ClientCore::md_ahead_step(self : ClientCore, yield_now : () -> Bool = fn() { false }, allow_evict : Bool = true) -> Bool {
-  let rem = self.md_ahead.remaining()
-  if rem == 0 {
-    if self.md_ahead.queue.length() > 0 {
+  let u_rem = self.md_ahead.urgent_remaining()
+  let active_urgent = u_rem > 0
+  if !active_urgent && self.md_ahead.remaining() == 0 {
+    if self.md_ahead.urgent.length() > 0 {
+      self.md_ahead.urgent.clear()
+      self.md_ahead.urgent_head = 0
+    }
+    if self.md_ahead.queue.length() > 0 || self.md_ahead.promoted.length() > 0 {
       self.md_ahead.queue.clear()
       self.md_ahead.queue_head = 0
+      self.md_ahead.promoted.clear()
     }
-    return false
+    // (asked once, before the thread: the replies' loop below asks before each of its own)
+    if self.md_ahead.pending_threads_remaining() == 0 || yield_now() { return self.md_ahead_has_work() }
+    match self.md_ahead.take_pending() {
+      Some((station, thread)) => self.md_ahead_thread(station, thread)
+      None => ()
+    }
+    return self.md_ahead_has_work()
   }
-  let most = if rem < MD_AHEAD_STEP { rem } else { MD_AHEAD_STEP }
   let now = self.choose_now()
   let touched_stations : Map[String, Bool] = Map::new()
   let ready : Array[(String, Int)] = []
-  let start = self.md_ahead.queue_head
+  let items = if active_urgent { self.md_ahead.urgent } else { self.md_ahead.queue }
+  let mut cursor = if active_urgent { self.md_ahead.urgent_head } else { self.md_ahead.queue_head }
   let mut batch_n = 0
   let mut read = 0
-  while batch_n < most {
+  while cursor < items.length() && batch_n < MD_AHEAD_STEP {
     if yield_now() { break }
-    let item = self.md_ahead.queue[start + batch_n]
+    let item = items[cursor]
+    let qid = item.station + "\u{01}" + item.key
+    if !active_urgent && self.md_ahead.promoted.contains(qid) {
+      self.md_ahead.promoted.remove(qid)
+      cursor += 1
+      continue
+    }
     let md = self.md_store_for(item.station)
     let kept = md.has(item.key)
     let trees = md.trees()
@@ -410,7 +682,10 @@ pub fn ClientCore::md_ahead_step(self : ClientCore, yield_now : () -> Bool = fn(
     if batch_n > 0 && read + units > MD_STEP_CHARS { break }
     read += units
     batch_n += 1
-    let qid = item.station + "\u{01}" + item.key
+    cursor += 1
+    if active_urgent {
+      self.md_ahead.urgent_queued.remove(qid)
+    }
     self.md_ahead.queued.remove(qid)
     if !kept {
       // (its tree read this run taken as it is, else read afresh and kept with the others: `refreshMarkdown`)
@@ -439,14 +714,32 @@ pub fn ClientCore::md_ahead_step(self : ClientCore, yield_now : () -> Bool = fn(
     }
     self.md_ahead.waiting.remove(qid)
   }
-  self.md_ahead.queue_head = start + batch_n
-  if self.md_ahead.queue_head >= self.md_ahead.queue.length() {
-    self.md_ahead.queue.clear()
-    self.md_ahead.queue_head = 0
+  if active_urgent {
+    self.md_ahead.urgent_head = cursor
+    if self.md_ahead.urgent_head >= self.md_ahead.urgent.length() {
+      self.md_ahead.urgent.clear()
+      self.md_ahead.urgent_head = 0
+      if self.md_ahead.promoted.length() > 0 && self.md_ahead.bg_remaining() == self.md_ahead.promoted.length() {
+        self.md_ahead.queue.clear()
+        self.md_ahead.queue_head = 0
+        self.md_ahead.promoted.clear()
+      }
+    } else {
+      self.md_ahead.urgent_head = compact_md_queue(self.md_ahead.urgent, self.md_ahead.urgent_head)
+    }
+  } else {
+    self.md_ahead.queue_head = cursor
+    if self.md_ahead.queue_head >= self.md_ahead.queue.length() {
+      self.md_ahead.queue.clear()
+      self.md_ahead.queue_head = 0
+      self.md_ahead.promoted.clear()
+    } else {
+      self.md_ahead.queue_head = compact_md_queue(self.md_ahead.queue, self.md_ahead.queue_head)
+    }
   }
   let st_keys = touched_stations.keys()
   if st_keys.length() > 0 {
-    match self.md_stores.flush_stations(st_keys, allow_evict=allow_evict) {
+    match self.md_stores.flush_stations(st_keys, allow_evict=allow_evict, in_soon=Some(fn(f) { self.cache_step_in_soon_tx(f) })) {
       sql::SqlResult::Err(_) => self.md_ahead.upgrade = None
       _ => ()
     }
@@ -455,5 +748,5 @@ pub fn ClientCore::md_ahead_step(self : ClientCore, yield_now : () -> Bool = fn(
     self.forget_older_things(chat_page_key(owner.0, owner.1))
     self.outbox.tell(CoreEvent::OverlayApplied(owner.0, owner.1.to_string(), "chat_window"))
   }
-  self.md_ahead.remaining() > 0
+  self.md_ahead_has_work()
 }

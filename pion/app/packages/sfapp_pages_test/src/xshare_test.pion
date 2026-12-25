@@ -46,7 +46,7 @@ test "分享给其他 workspace: its row says where; the sheet ticks another and
   let calls : Array[sfapptest::Made] = []
   let t = sheet_core(calls)
   sfapptest::open_share(t)
-  t.tap_text("分享给其他 workspace")
+  t.tap_text("共享给其他工作区")
   // (the chat's sheet put down, the presenters' sheet up: its own end)
   t.frame()
   t.run_for(ui::move_most_ms)
@@ -70,7 +70,7 @@ test "分享给其他 workspace: none ticked, their agents cannot be let send" {
   let calls : Array[sfapptest::Made] = []
   let t = sheet_core(calls)
   sfapptest::open_share(t)
-  t.tap_text("分享给其他 workspace")
+  t.tap_text("共享给其他工作区")
   // (the chat's sheet put down, the presenters' sheet up: its own end)
   t.frame()
   t.run_for(ui::move_most_ms)
@@ -94,7 +94,7 @@ test "分享给其他 workspace on a phone: its rows a finger's, 完成 across t
   let calls : Array[sfapptest::Made] = []
   let t = sheet_core(calls)
   sfapptest::open_share(t)
-  t.tap_text("分享给其他 workspace")
+  t.tap_text("共享给其他工作区")
   t.frame()
   t.run_for(ui::move_most_ms)
   // (each row a finger's 44 at least: the next one's words that far under its words)
@@ -115,13 +115,13 @@ test "分享给其他 workspace on a phone: its rows a finger's, 完成 across t
 
 ///|
 /// A phone's buttons are drawn as the large screen's, 34 (button_height: the user, 2026-10-31, 「按钮既然缩，那就跟大屏一致
-/// 呗」); a finger reaches one from a fingertip round it all the same (mbui's press_reach: a target under 44 grown to it
+/// 呗」); a finger reaches one from a fingertip round it all the same (Invar's press_reach: a target under 44 grown to it
 /// round its middle where the finger is on nothing else).
 test "分享给其他 workspace on a phone: 完成 drawn as the large screen's, reached past its edge" {
   let calls : Array[sfapptest::Made] = []
   let t = sheet_core(calls)
   sfapptest::open_share(t)
-  t.tap_text("分享给其他 workspace")
+  t.tap_text("共享给其他工作区")
   t.frame()
   t.run_for(ui::move_most_ms)
   let (x, y, w, h) = collections::opt_unwrap(t.rect_of("完成"))
@@ -178,7 +178,7 @@ fn xshare_up(calls : Array[sfapptest::Made], platform? : Int, wide? : Bool, rest
     }
     Option::None => {
       sfapptest::open_share(t)
-      t.tap_text("分享给其他 workspace")
+      t.tap_text("共享给其他工作区")
     }
   }
   t.frame()
@@ -245,7 +245,7 @@ test "分享给其他 workspace with keyboard and mouse: Escape tells nothing" {
 test "分享给其他 workspace on a wide window: a dialog in its middle; 完成 says what is ticked" {
   let calls : Array[sfapptest::Made] = []
   let t = xshare_up(calls, platform=0, wide=true)
-  let (x, y, _, _) = collections::opt_unwrap(t.rect_of("分享给其他 workspace"))
+  let (x, y, _, _) = collections::opt_unwrap(t.rect_of("共享给其他工作区"))
   if !(x > 200.0 && x < 800.0 && y > 100.0 && y < 500.0) { panic("assertion failed at xshare_test.mbt:240: its title at \{dmath::format_double_shortest(x)},\{dmath::format_double_shortest(y)}") }
   if !(t.get(.Checkbox, label="开源").check == Some(.On)) { panic("assert_eq failed at xshare_test.mbt:241") }
   t.tap_text("日常")
@@ -592,10 +592,10 @@ test "分享给其他 workspace from a sidebar row's menu (分享 → 分享给�
   t.right_click(x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
   sfapptest::open_share(t)
-  t.tap_text("分享给其他 workspace")
+  t.tap_text("共享给其他工作区")
   t.frame()
   t.run_for(ui::move_most_ms)
-  if t.query(.Dialog, label="分享给其他 workspace") is None { panic("no panel from the row's menu: " + t.semantics_dump()) }
+  if t.query(.Dialog, label="共享给其他工作区") is None { panic("no panel from the row's menu: " + t.semantics_dump()) }
   // (read as the chat's sharing comes: its workspace to tick, 有效期 the core's default)
   t.run_for(ui::move_most_ms)
   if t.query(.Checkbox, label="日常") is None { panic("the chat's sharing not read: " + t.semantics_dump()) }

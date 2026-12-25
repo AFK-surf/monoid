@@ -1,0 +1,259 @@
+// Surgical opened_view invalidation of deletes and moves: `Store::delete_session`, opener_notice's leader move,
+// peer_chat_writes' `opened_notice_record`, a handed chat's `opened_chats` rows and cleanup, and the reverse indexes
+// `apply_opened_view_touches` walks while dropping (a child under several parents, a parent of several children).
+
+import "base_codec"
+import "readops_chats"
+import "sql_db"
+import "station_store"
+
+fn ovx_must(ok : Bool, what : String) -> Unit {
+  if !ok { panic(what) }
+}
+
+fn ovx_run(db : sql_db::Db, sql : String) -> Unit {
+  match db.run(sql, []) {
+    Ok(_) => ()
+    Err(e) => panic(sql + ": " + e.message)
+  }
+}
+
+fn ovx_session(db : sql_db::Db, key : String, title : String) -> Unit {
+  match db.run(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,title,archived_at) VALUES(?1,'chat',?1,'claude','cc','/w',?1,1000,1000,'w',?2,NULL)",
+    [base_codec::json_str(key), base_codec::json_str(title)],
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("session " + key + ": " + e.message)
+  }
+}
+
+/// `ids`' view at `now` is what the statements read straight from the store give (no keeping), byte for byte.
+fn ovx_agrees(db : sql_db::Db, ids : Array[String], now : Int64, what : String) -> Unit {
+  let (want_op, want_od) = ovl_golden(db, Some(ids))
+  let got = ovc_ask(db, Some(ids), now)
+  ovx_must(got.0 == want_op, what + ": openers\n" + got.0 + "\nvs\n" + want_op)
+  ovx_must(got.1 == want_od, what + ": opened\n" + got.1 + "\nvs\n" + want_od)
+  ovx_must(got.2 == want_op, what + ": openers_of_ordered")
+}
+
+/// The write `body` does is told as touches alone (no `All`), and the 1,500 unrelated sessions kept read nothing.
+fn ovx_surgical(db : sql_db::Db, unrelated : Array[String], now : Int64, what : String, body : () -> Unit) -> Unit {
+  let seq = sql_db::opened_view_told_seq()
+  body()
+  match sql_db::opened_view_touched_since(seq) {
+    Some(ts) => {
+      ovx_must(ts.length() > 0, what + ": told no touch")
+      for t in ts {
+        match t {
+          sql_db::OpenedViewTouch::All => panic(what + ": told All")
+          _ => ()
+        }
+      }
+    }
+    None => panic(what + ": told All (or the ring overflowed)")
+  }
+  ovx_must(ovs_count_opened_view_of(db, fn() -> Unit { let _ = ovc_ask(db, Some(unrelated), now) }) == 0, what + ": 1500 unrelated read again")
+}
+
+fn ovx_store(db : sql_db::Db) -> station_store::Store {
+  station_store::Store::{ db: db, path: "", schema_version: 0, tracker: station_store::TimedTracker::new(), efforts_index: false }
+}
+
+test "opened_view_surgical: Store::delete_session keeps 1500 unrelated sessions and shows the delete at 0ms" (w : World) {
+  let (db, unrelated) = ovs_seed_1500(w, "ovx-delete")
+  ovx_session(db, "p1", "Parent One")
+  ovx_session(db, "c1", "Child One")
+  ovx_session(db, "c1-kid", "Child of c1")
+  ovx_session(db, "s-solo", "Solo")
+  ovx_run(db, "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('','c1','','p1','k-c1',NULL,'need_human',300,NULL,1)")
+  ovx_run(db, "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('','c1-kid','','c1','k-c1-kid',NULL,'running',301,NULL,1)")
+  ovx_run(db, "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('st-r','c1-far','','c1','k-c1-far','Far','running',302,NULL,1)")
+  let watched = ["p1", "c1", "c1-kid", "c1-far", "s-solo"]
+  let all_keys : Array[String] = []
+  for k in watched { all_keys.push(k) }
+  for k in unrelated { all_keys.push(k) }
+  ovx_agrees(db, all_keys, OVC_NOW, "cold")
+  let wl0 = match readops_chats::waiting_led_all_at(db, OVC_NOW) { Ok(v) => v; Err(_) => panic("wl0") }
+  ovx_must(wl0.contains("p1") && wl0.contains("c1"), "waiting_led_all seeded")
+  let store = ovx_store(db)
+
+  ovx_surgical(db, unrelated, OVC_NOW + 1L, "delete s-solo", fn() -> Unit {
+    match store.delete_session("s-solo", now=6000L) {
+      Ok(d) => ovx_must(d, "s-solo deleted")
+      Err(e) => panic("delete s-solo: " + e.message)
+    }
+  })
+  ovx_agrees(db, watched, OVC_NOW + 1L, "after s-solo")
+
+  // c1 is a led child of p1 and the parent of a local and a remote chat: all three views move at once.
+  ovx_surgical(db, unrelated, OVC_NOW + 2L, "delete c1", fn() -> Unit {
+    match store.delete_session("c1", now=6001L) {
+      Ok(d) => ovx_must(d, "c1 deleted")
+      Err(e) => panic("delete c1: " + e.message)
+    }
+  })
+  ovx_agrees(db, watched, OVC_NOW + 2L, "after c1")
+  let wl1 = match readops_chats::waiting_led_all_at(db, OVC_NOW + 2L) { Ok(v) => v; Err(_) => panic("wl1") }
+  ovx_must(!wl1.contains("p1") && !wl1.contains("c1"), "p1 and c1 leave waiting_led_all at 0ms")
+  db.close()
+}
+
+test "opened_view_surgical: leader moves, peer notices and handed chats' rows keep 1500 unrelated sessions" (w : World) {
+  let (db, unrelated) = ovs_seed_1500(w, "ovx-moves")
+  for k in ["p-fol", "c-fol", "p-peer", "p-other", "p-old", "p-new", "c-hand", "c-kid"] { ovx_session(db, k, "T " + k) }
+  // opener_notice: the opener p-fol came here from st-old (its row names that station)
+  ovx_run(db, "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('','c-fol','st-old','p-fol','k-fol',NULL,'need_human',400,NULL,1)")
+  // peer notice: p-peer opened c-peer, kept as on st-old; a stale row of it under p-other names st-new
+  ovx_run(db, "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('st-old','c-peer','','p-peer','k-peer','Peer','running',401,NULL,1)")
+  ovx_run(db, "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('st-new','c-peer','','p-other','k-peer-2','Stale','running',402,NULL,1)")
+  // handed chat c-hand: kept here as opened by p-old; c-kid opened by it while it was on st-from
+  ovx_run(db, "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('','c-hand','','p-old','k-hand',NULL,'running',403,NULL,1)")
+  ovx_run(db, "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('st-from','c-hand','','p-new','k-hand-2','Was there','running',404,NULL,1)")
+  ovx_run(db, "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('','c-kid','st-from','c-hand','k-kid',NULL,'running',405,NULL,1)")
+  let watched = ["p-fol", "c-fol", "p-peer", "p-other", "c-peer", "p-old", "p-new", "c-hand", "c-kid"]
+  let all_keys : Array[String] = []
+  for k in watched { all_keys.push(k) }
+  for k in unrelated { all_keys.push(k) }
+  ovx_agrees(db, all_keys, OVC_NOW, "cold")
+  let _ = readops_chats::waiting_led_all_at(db, OVC_NOW)
+
+  // opener_notice: the leader moved here; the row names this station ('') and p-fol's list shows c-fol now.
+  let note = OpenerNotice::{ child: "c-fol", parent: "p-fol", workspace: "w", own: "here", title: "", link: "", state: "", words: "", led: true }
+  let mut local = 0
+  ovx_surgical(db, unrelated, OVC_NOW + 1L, "opener_notice", fn() -> Unit {
+    step_follow_opener(
+      db, note, "w", "st-old", "here", 0,
+      fn(_n : OpenerNotice, _h : String) -> Unit { local += 1 },
+      fn(_n : OpenerNotice, _m : String, _h : Int) -> Unit { panic("told remotely") },
+      fn(e : String) -> Unit { panic("not told: " + e) },
+    )
+  })
+  ovx_must(local == 1, "told locally")
+  ovx_agrees(db, watched, OVC_NOW + 1L, "after opener_notice")
+  let wl = match readops_chats::waiting_led_all_at(db, OVC_NOW + 1L) { Ok(v) => v; Err(_) => panic("wl") }
+  ovx_must(wl.contains("p-fol"), "p-fol waits on c-fol at 0ms")
+
+  // peer_chat_writes: c-peer went st-old -> st-new; the stale row under p-other goes, p-peer's names st-new.
+  let ask = base_codec::json_obj([
+    ("to", base_codec::json_str("p-peer")), ("session", base_codec::json_str("c-peer")),
+    ("cameFrom", base_codec::json_arr([base_codec::json_str("st-old")])),
+    ("link", base_codec::json_str("https://still.example/o/w/st-new/c-peer")),
+  ])
+  ovx_surgical(db, unrelated, OVC_NOW + 2L, "peer notice", fn() -> Unit {
+    match opened_notice_record(db, base_codec::json_obj([]), "w", "st-new", ask) {
+      Ok(Some(_)) => ()
+      Ok(None) => panic("peer notice found no row")
+      Err(e) => panic(e.message)
+    }
+  })
+  ovx_agrees(db, watched, OVC_NOW + 2L, "after peer notice")
+
+  // A handed chat's own row comes as opened by p-new on st-from: it replaces p-old's row of the same key.
+  let row = base_codec::json_obj([
+    ("child_station", base_codec::json_str("")), ("child", base_codec::json_str("c-hand")),
+    ("parent_station", base_codec::json_str("")), ("parent", base_codec::json_str("p-new")),
+    ("key", base_codec::json_str("k-hand-3")), ("state", base_codec::json_str("running")), ("created_at", base_codec::json_int(406)),
+    ("led", base_codec::json_int(1)),
+  ])
+  ovx_surgical(db, unrelated, OVC_NOW + 3L, "handoff put_opened", fn() -> Unit {
+    match db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] { handoff_chat_put_opened(t, "c-hand", row, "st-from", "here", "") }) {
+      Ok(_) => ()
+      Err(e) => panic(e.message)
+    }
+  })
+  ovx_agrees(db, watched, OVC_NOW + 3L, "after put_opened")
+
+  // The staged rows of a chat given up go (as handoff cleanup deletes them) by child and by parent.
+  ovx_surgical(db, unrelated, OVC_NOW + 4L, "handoff cleanup rows", fn() -> Unit {
+    let k = [base_codec::json_str("c-hand")]
+    match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.run_opened_view_child("DELETE FROM opened_chats WHERE child_station='' AND child=?1", k, "c-hand", true)?
+      let _ = t.run_opened_view_parent("DELETE FROM opened_chats WHERE parent_station='' AND parent=?1", k, "c-hand", true)?
+      let _ = t.run_opened_view_session("DELETE FROM sessions WHERE key=?1", k, "c-hand", true)?
+      Ok(())
+    }) {
+      Ok(_) => ()
+      Err(e) => panic(e.message)
+    }
+  })
+  ovx_agrees(db, watched, OVC_NOW + 4L, "after cleanup rows")
+  db.close()
+}
+
+test "opened_view_surgical: activating a handed chat drops its remote-opener children's views with All" (w : World) {
+  let (db, unrelated) = ovs_seed_1500(w, "ovx-home")
+  for k in ["c-home", "c-kid-1", "c-kid-2", "p-orig"] { ovx_session(db, k, "T " + k) }
+  // c-home's opener row came as p-orig's; this station kept one naming st-from; its children name it on st-from.
+  ovx_run(db, "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('','c-home','','p-orig','k-home',NULL,'running',500,NULL,1)")
+  ovx_run(db, "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('st-from','c-home','','p-orig','k-home-2',NULL,'running',501,NULL,1)")
+  ovx_run(db, "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('','c-kid-1','st-from','c-home','k-kid-1',NULL,'running',502,NULL,1)")
+  ovx_run(db, "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('','c-kid-2','st-from','c-home','k-kid-2',NULL,'running',503,NULL,1)")
+  let watched = ["c-home", "c-kid-1", "c-kid-2", "p-orig"]
+  ovx_agrees(db, watched, OVC_NOW, "cold")
+  let seq = sql_db::opened_view_told_seq()
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { handoff_chat_home_opened(t, "c-home", "st-from") }) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  // c-kid-1/2 were kept as a remote opener's: no touch of c-home finds them, so every entry goes.
+  ovx_must(sql_db::opened_view_touched_since(seq).is_none(), "activation told All")
+  ovx_agrees(db, watched, OVC_NOW + 1L, "after activation")
+  let _ = unrelated
+  db.close()
+}
+
+test "opened_view_surgical: drops walk every parent of a child and every child of a parent" (w : World) {
+  let (db, unrelated) = ovs_seed_1500(w, "ovx-rev")
+  for k in ["pa", "pb", "pc", "c-multi", "p-wide", "w-1", "w-2", "w-3", "w-4"] { ovx_session(db, k, "T " + k) }
+  // c-multi is listed by three parents (one row a station), p-wide opened four chats here.
+  ovx_run(db, "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('','c-multi','','pa','k-m1','A','running',600,NULL,0)")
+  ovx_run(db, "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('st-x','c-multi','','pb','k-m2','B','running',601,NULL,0)")
+  ovx_run(db, "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('st-y','c-multi','','pc','k-m3','C','running',602,NULL,0)")
+  for i in 1..<5 {
+    ovx_run(db, "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('','w-" + i.to_string() + "','','p-wide','k-w" + i.to_string() + "',NULL,'running'," + (610 + i).to_string() + ",NULL,0)")
+  }
+  let watched = ["pa", "pb", "pc", "c-multi", "p-wide", "w-1", "w-2", "w-3", "w-4"]
+  let all_keys : Array[String] = []
+  for k in watched { all_keys.push(k) }
+  for k in unrelated { all_keys.push(k) }
+  ovx_agrees(db, all_keys, OVC_NOW, "cold")
+  let mut now = OVC_NOW
+  let rewarm = fn(what : String) -> Unit {
+    now = now + 1L
+    ovx_agrees(db, watched, now, what)
+  }
+  // Child: every row of c-multi retitled, under each of its three parents.
+  ovx_surgical(db, unrelated, now + 1L, "child", fn() -> Unit {
+    let _ = db.run_opened_view_child("UPDATE opened_chats SET title='A2' || child_station WHERE child='c-multi'", [], "c-multi", false)
+  })
+  rewarm("after child")
+  // Link: its parents' lists all let go too (one INSERT OR REPLACE may take a row of another).
+  ovx_surgical(db, unrelated, now + 1L, "link", fn() -> Unit {
+    let _ = db.run_opened_view_link("UPDATE opened_chats SET state='need_human' WHERE child='c-multi'", [], "pa", "c-multi", true)
+  })
+  rewarm("after link")
+  // Session: p-wide's title is every child's opener title.
+  ovx_surgical(db, unrelated, now + 1L, "session", fn() -> Unit {
+    let _ = db.run_opened_view_session("UPDATE sessions SET title='Wide 2' WHERE key='p-wide'", [], "p-wide", false)
+  })
+  rewarm("after session")
+  // SessionInserted: p-wide made again after it went (its children's opener title from none to one).
+  match db.run_opened_view_session("DELETE FROM sessions WHERE key='p-wide'", [], "p-wide", true) {
+    Ok(n) => ovx_must(n == 1, "p-wide deleted")
+    Err(e) => panic(e.message)
+  }
+  rewarm("after p-wide deleted")
+  ovx_surgical(db, unrelated, now + 1L, "session inserted", fn() -> Unit {
+    match db.run_usage_session(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,title,archived_at) VALUES('p-wide','chat','p-wide','claude','cc','/w','p-wide',1000,1000,'w','Wide 3',NULL)",
+      [],
+      "p-wide",
+    ) {
+      Ok(_) => ()
+      Err(e) => panic(e.message)
+    }
+  })
+  rewarm("after session inserted")
+  db.close()
+}

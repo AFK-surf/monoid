@@ -49,7 +49,7 @@ fn vsr_setup_db(ws : String, alice_seed : Bytes) -> (sql_db::Db, VaultDoor, host
   let opened_reads : Result[host_runtime::Mailbox[Read], String] = host_runtime::Mailbox::new(8)
   let reads = match opened_reads { Ok(b) => b; Err(e) => panic(e) }
   let stop = host_runtime::CancelToken::new()
-  let actor = VaultActor::{ reads: reads, path: "", stop: stop, held: Mutex::new(Map::new()), unsaved: Mutex::new(Map::new()), browser_changes: Mutex::new(Map::new()), handover: VaultHandover::new() }
+  let actor = VaultActor::{ reads: reads, path: "", stop: stop, held: Mutex::new(Map::new()), unsaved: Mutex::new(Map::new()), browser_changes: Mutex::new(Map::new()), request_changes: Mutex::new(Map::new()), card_outbox_dirty: AtomicInt::new(0), handover: VaultHandover::new() }
   let door = VaultDoor::{ actor: actor, data: "", stop: stop, station: "st1" }
   (db, door, reads)
 }
@@ -125,8 +125,8 @@ test "parity(vault-save): GET /vault/requests checks member.remove, device.remov
     let ch1 : Channel[VaultReply] = Channel::new(1)
     let ch2 : Channel[VaultReply] = Channel::new(1)
     let key = "pending:0:" + ws
-    let j1 = Read::{ query: UsesQuery::{ workspace: key, email: "", vault: "__pending_prep__", limit: 0 }, cancel: cancel_tok, result: ReplyTo::Direct(ch1) }
-    let j2 = Read::{ query: UsesQuery::{ workspace: key, email: "", vault: "__pending_prep__", limit: 0 }, cancel: live_tok, result: ReplyTo::Direct(ch2) }
+    let j1 = Read::{ query: UsesQuery::{ workspace: key, email: "", vault: "__pending_prep__", limit: 0 }, cancel: cancel_tok, result: ch1 }
+    let j2 = Read::{ query: UsesQuery::{ workspace: key, email: "", vault: "__pending_prep__", limit: 0 }, cancel: live_tok, result: ch2 }
     debug_assert(state.on_read(db, j1, stop) == Some(key), "first caller starts shared pending prep")
     debug_assert(state.on_read(db, j2, stop).is_none(), "second caller joins shared pending prep")
     host_runtime::cancel(cancel_tok)

@@ -5,10 +5,11 @@
 // one whose command fails there says so with the value hidden. The member decides each card on the member door. The
 // same Node test's other cases: blackbox-http-vault-elsewhere-back.test.ts, blackbox-http-vault-elsewhere-isolation.test.ts.
 import assert from "node:assert/strict";
-import { mkdirSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { given, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
+import { grantFor } from "./personal-vault-helper.mjs";
 import { stations, TOKEN } from "./vault-elsewhere-stations.ts";
 
 /// The two-station tests' stations in the order the tests run (orchard's environment for each), each pair with its own
@@ -53,8 +54,9 @@ test("blackbox: a grant asked for another station runs its commands there, in th
     const card = s.cardOf(id)!;
     assert.ok(card.text.includes("curl …"), card.text);
     assert.equal(JSON.parse(card.card).assignee, "bob@x.com");
-    assert.equal((await s.call(s.bob, "POST", "/vault/plain/grants", { request: id, scope: "hour" })).status, 200);
-    assert.match(await given("the agent told it is granted", () => s.told(`Granted: %${id}%`), s.two.stations[0].err), new RegExp(`Run with secret_run \\{grant: "${id}"`));
+    const given200 = await s.grant(id);
+    assert.equal(given200.status, 200, given200.body);
+    assert.match(await given("the agent told it is granted", () => s.told(new RegExp(`^Granted: [\\s\\S]*${id}`)), s.two.stations[0].err), new RegExp(`Run with secret_run \\{grant: "${id}"`));
 
     // Run there: in the chat's directory on orchard, the value in its variable, hidden in what comes back.
     const out = await s.mcp("secret_run", { grant: id, command: 'pwd; echo "token=$ROUTER_TOKEN"' });
@@ -89,6 +91,22 @@ test("blackbox: a grant asked for another station runs its commands there, in th
     const local = await s.mcp("secret_run", { grant: mine, command: "pwd" });
     assert.match(local.text, /^exit code 0/, local.text);
     assert.ok(local.text.includes(realpathSync(s.workspace)), `a local grant runs in the chat's own directory on cedar: ${local.text}`);
+
+    // A file is written out for its command alone: the station user's only, under its own name, gone once it ended.
+    const cert = s.vault.put({ name: "Cert", kind: "file", modes: ["file"], env: "CERT_FILE", about: "a certificate", fields: { content: Buffer.from("line1\nline2\n").toString("base64"), filename: "cert.pem" } });
+    const askedFile = await s.mcp("secret_use", { item: "Cert", reason: "mount it" });
+    assert.equal(askedFile.isError, false, askedFile.text);
+    const fileId = s.requestOf(askedFile.text);
+    const fileRequest = (await s.pending()).find((r) => r.id === fileId) ?? assert.fail(`request ${fileId} not waiting`);
+    const givenFile = await s.call(s.bob, "POST", "/vault/grants", grantFor(s.app, fileRequest, cert, { scope: "hour" }));
+    assert.equal(givenFile.status, 200, givenFile.body);
+    const read = await s.mcp("secret_run", { grant: fileId, command: 'wc -l < "$CERT_FILE"; ls -l "$CERT_FILE"; ls -ld "$(dirname "$CERT_FILE")"; [ "$CERT_FILE" = "$STILLFAIL_SECRET" ] && echo "at=$CERT_FILE"' });
+    assert.match(read.text, /^exit code 0/, read.text);
+    assert.match(read.text, /^\s*2$/m, read.text);
+    assert.match(read.text, /^-rw-------[^\n]*cert\.pem$/m, "the file is the station user's only");
+    assert.match(read.text, /^drwx------/m, "and so is its directory");
+    const at = /^at=(\/\S+\/cert\.pem)$/m.exec(read.text)?.[1] ?? assert.fail(read.text);
+    assert.equal(existsSync(dirname(at)), false, `left behind: ${at}`);
   } finally {
     await s.close();
   }
@@ -107,8 +125,9 @@ test("blackbox: the card of a use asked for another station says where its comma
     assert.equal(JSON.parse(card.card).vault.station, "orchard", card.card);
     assert.match(card.text, /运行在：orchard/);
     // And the agent told, once granted, where its commands run.
-    assert.equal((await s.call(s.bob, "POST", "/vault/plain/grants", { request: id, scope: "hour" })).status, 200);
-    assert.match(await given("the agent told it is granted", () => s.told(`Granted: %${id}%`), s.two.stations[0].err), /Its commands run on orchard/);
+    const given200 = await s.grant(id);
+    assert.equal(given200.status, 200, given200.body);
+    assert.match(await given("the agent told it is granted", () => s.told(new RegExp(`^Granted: [\\s\\S]*${id}`)), s.two.stations[0].err), /Its commands run on orchard/);
   } finally {
     await s.close();
   }
@@ -125,12 +144,9 @@ test("blackbox: a secret to keep read on another station: its command runs there
     assert.equal(JSON.parse(s.cardOf(id)!.card).vault.station, "orchard");
     assert.ok(!JSON.stringify(r).includes(TOKEN));
     assert.ok(!JSON.stringify(s.cardOf(id)).includes(TOKEN));
-    const kept = await s.call(s.bob, "POST", "/vault/plain/saves", { request: id });
-    assert.equal(kept.status, 200, kept.body);
-    const items = (await s.call(s.bob, "GET", "/vault/plain")).json.items as any[];
-    const item = items.find((i) => i.name === "1Password item");
-    const whole = await s.call(s.bob, "GET", `/vault/plain/item?id=${item.id}`);
-    assert.equal(whole.json.item.fields.value, TOKEN);
+    // (sealed to bob's device alone: his app reads it, keeps it in his vault)
+    assert.deepEqual(await s.keep(id), { value: TOKEN });
+    assert.ok(JSON.parse((await s.mcp("secret_list", {})).text).secrets.some((x: any) => x.name === "1Password item"), "kept in his vault");
     // One whose command fails there says so, the value hidden.
     const bad = await s.mcp("secret_save", { name: "Bad", about: "bad", kind: "token", reason: "x", command: `printf '${TOKEN}'; echo "oops ${TOKEN}" >&2; exit 2`, station: "orchard" });
     assert.equal(bad.isError, true, bad.text);

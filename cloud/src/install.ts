@@ -20,17 +20,30 @@
 // agent's turn, a job), a restart goes on in the background, apart from the caller: the drain waits for the caller's
 // own turn to end, which does not end while it waits. A station already on this release is left as it is.
 
-import { tr, type Lang } from "./i18n.ts";
-import { PRODUCTS } from "../../client/i18n/brand.ts";
+import { trOf, type Lang } from "./i18n.ts";
+import { PRODUCTS, STILLFAIL } from "../../client/i18n/brand.ts";
 import { TUI_ARCHIVE, TUI_FEED } from "./install-tui.ts";
+import { WEB_DELTA } from "./release-names.ts";
 export { tuiInstallScript } from "./install-tui.ts";
+
+/**
+ * An installer's words, the product's name and its command in them the script's own to say as it runs: `name` and
+ * `command` stand for them. A release carries one installer for every product's stations, and a station gone on with
+ * from still.fail keeps that command, so neither is known where the script is made.
+ */
+export function installWords(lang: Lang, key: string, args: Record<string, string>, name: string, command: string): string {
+  // (the station come from still.fail is still.fail's, its command too, whatever cloud says so)
+  if (key === "cloud.install.goesOn") return trOf(STILLFAIL, lang, key, args);
+  // (marks first: a `{` in what stands for them is not one of the words' own arguments)
+  return trOf({ ...STILLFAIL, name: "\u0001", id: "\u0002" }, lang, key, args).replaceAll("\u0001", () => name).replaceAll("\u0002", () => command);
+}
 
 /**
  * The installer for a still.fail cloud at `origin`, getting the release of `channel` by default: the stable one, or the
  * test channel's (beta/, scripts/release.sh --beta). STILLFAIL_CHANNEL where it runs says otherwise.
  */
-export function installScript(origin: string, channel: "stable" | "beta" = "stable", lang: Lang = "zh"): string {
-  return script((key, args) => tr(lang, key, args)).replaceAll("__ORIGIN__", origin).replaceAll("__CHANNEL__", channel).replaceAll("__LANG__", lang).replace("__PRODUCTS__", () => productCases()).replaceAll("__ALL_PRODUCTS__", () => allProducts());
+export function installScript(origin: string, channel: "stable" | "beta" = "stable", lang: Lang = "zh", pairing = false): string {
+  return script((key, args = {}) => installWords(lang, key, args, "${product_name}", "${product}")).replace("__PAIRING__", pairing ? "yes" : "").replaceAll("__ORIGIN__", origin).replaceAll("__CHANNEL__", channel).replaceAll("__LANG__", lang).replace("__PRODUCTS__", () => productCases()).replaceAll("__ALL_PRODUCTS__", () => allProducts());
 }
 
 /** The installer's `case "$origin"` for each product other than still.fail (client/i18n/brand.ts): its id and reverse
@@ -38,7 +51,7 @@ export function installScript(origin: string, channel: "stable" | "beta" = "stab
 function productCases(): string {
   return PRODUCTS.map(({ zones, product }) => {
     const hosts = zones.flatMap((zone) => [`*://${zone}`, `*://${zone}:*`, `*://*.${zone}`, `*://*.${zone}:*`]);
-    return `  ${hosts.join("|")}) product=${product.id} reverse=${product.reverse} ;;`;
+    return `  ${hosts.join("|")}) product=${product.id} reverse=${product.reverse} product_name=${product.name} ;;`;
   }).join("\n");
 }
 
@@ -102,7 +115,7 @@ const APP_FILES: [RegExp, string][] = [
   [/^desktop\/stillfail-mac\.yml$/, "text/yaml; charset=utf-8"],
   [/^desktop\/(stillfail|monoid)-(beta-)?[0-9.]+-arm64-mac\.zip$/, "application/zip"],
   [/^desktop\/(stillfail|monoid)-(beta-)?[0-9.]+-arm64-mac\.dmg$/, "application/x-apple-diskimage"],
-  // The Mac app's own updater's feeds, stable and beta (it is mbui's, apps/mbui, in the Electron app's place:
+  // The Mac app's own updater's feeds, stable and beta (it is the Pion app's, `pion/app`, in the Electron app's place:
   // scripts/release.sh desktop; an AppRelease naming the zip above, which stillfail(-beta)-mac.yml names too).
   [/^mac\/(beta\/)?latest\.json$/, "application/json"],
   // Its blockmap, for the updater to download only what changed since the zip it has (releases.ts).
@@ -120,11 +133,11 @@ const APP_FILES: [RegExp, string][] = [
   // installer's raw form, what later releases' deltas are made from.
   [/^desktop\/(stillfail|monoid)-(beta-)?[0-9.]+-(arm64-mac\.zip|(x64|arm64)-win\.exe)\.from-[0-9]+\.delta$/, "application/octet-stream"],
   [/^desktop\/(stillfail|monoid)-(beta-)?[0-9.]+-(x64|arm64)-win\.exe\.raw\.zst$/, "application/zstd"],
-  // It is mbui's (apps/mbui) in the Electron app's place (scripts/release.sh desktop-win): its own updater's feeds,
+  // It is the Pion app's (`pion/app`) in the Electron app's place (scripts/release.sh desktop-win): its own updater's feeds,
   // stable and beta (an AppRelease naming the installer above, its signed words in it), as the Mac's; ARM64's on
   // win-arm64/ (desktop-win-arm64).
   [/^win(-arm64)?\/(beta\/)?latest\.json$/, "application/json"],
-  // The web app the beta Electron app took without a new app, until it was moved to mbui's (2026-10-26): its signed
+  // The web app the beta Electron app took without a new app, until it was moved to the MoonBit app's (2026-10-26): its signed
   // feed and the archives it names.
   [/^desktop\/web\/stillfail-beta-web\.json$/, "application/json"],
   [/^desktop\/web\/stillfail-beta-web-[0-9.]+\.tar\.gz$/, "application/gzip"],
@@ -132,22 +145,23 @@ const APP_FILES: [RegExp, string][] = [
   // monoid's (release.sh --product monoid), in its own bucket: monoid(-beta)-<n>.apk.
   [/^android\/(stillfail|stillfail-beta|monoid|monoid-beta)-[0-9]+\.apk$/, "application/vnd.android.package-archive"],
   [/^android\/(stillfail|stillfail-beta|monoid|monoid-beta)-[0-9]+\.apk\.from-[0-9]+\.delta$/, "application/octet-stream"],
-  // still.fail mbui (apps/mbui: the Android app in mbui, fail.still.mbui, a test app of its own; apps/mbui/scripts/beta.sh):
+  // still.fail preview (`pion/app`'s Android app as fail.still.mbui, a test app of its own; pion/app/scripts/beta.sh):
   // its feed and the builds it names.
   [/^android\/mbui\/latest\.json$/, "application/json"],
   [/^android\/stillfail-mbui-[0-9]+\.apk$/, "application/vnd.android.package-archive"],
-  // and its macOS app (apps/mbui/scripts/mac-app.sh): the same kind of feed, the zips it names
+  // and its macOS app (pion/app/scripts/mac-app.sh): the same kind of feed, the zips it names
   [/^mac\/mbui\/latest\.json$/, "application/json"],
   [/^mac\/stillfail-mbui-[0-9]+-arm64-mac\.zip$/, "application/zip"],
-  // and its Windows app (apps/mbui/scripts/beta.sh win: its installer, signed; before 2026-10-26 the .exe with its DLLs
-  // and core.hbc, zipped)
+  // and its Windows app (pion/app/scripts/beta.sh win: its installer, signed; before 2026-10-26 the MoonBit app's .exe with
+  // its DLLs and core.hbc, zipped)
   // (and for ARM64: its own feed, win-arm64/mbui, its installers beside x64's)
   [/^win(-arm64)?\/mbui\/latest\.json$/, "application/json"],
   [/^win\/stillfail-mbui-[0-9]+-(x64|arm64)-win\.exe$/, "application/vnd.microsoft.portable-executable"],
   [/^win\/stillfail-mbui-[0-9]+-(x64|arm64)-win\.exe\.from-[0-9]+\.delta$/, "application/octet-stream"],
   [/^win\/stillfail-mbui-[0-9]+-(x64|arm64)-win\.exe\.raw\.zst$/, "application/zstd"],
   [/^win\/stillfail-mbui-[0-9]+-x64-win\.zip$/, "application/zip"],
-  // and its Linux app (apps/mbui/scripts/beta.sh linux: the program with its engine, shell and core.hbc, and its installer),
+  // and its Linux app (pion/app/scripts/beta.sh linux: the program with the shell beside it, no engine or core.hbc
+  // (scripts/linux.sh), and its installer),
   // each machine's builds a feed of their own (x64's linux/mbui, arm64's linux-arm64/mbui)
   [/^linux(-arm64)?\/mbui\/latest\.json$/, "application/json"],
   [/^linux\/stillfail-mbui-[0-9]+-(x64|arm64)-linux\.tar\.gz$/, "application/gzip"],
@@ -187,6 +201,7 @@ export const L4ES_IMAGE_MANIFEST = "l4es/monoid-station.json";
 export function sharedRelease(file: string): boolean {
   if (TUI_FEED.test(file) || TUI_ARCHIVE.test(file)) return true;
   if (L4ES_IMAGE.test(file) || file === L4ES_IMAGE_MANIFEST) return true;
+  if (WEB_DELTA.test(file)) return true;
   return RELEASE_FILE.test(file) || BETA_RELEASE_FILE.test(file) || STATION_ARCHIVE.test(file) || STATION_INCLUDED.test(file) || NODE_FILE.test(file) || /^(station(-beta)?|rescue)\.json$|^(fonts|natives|relay|rescue)\//.test(file);
 }
 
@@ -196,6 +211,7 @@ export function releaseType(file: string): string | null {
   if (TUI_ARCHIVE.test(file)) return "application/gzip";
   if (L4ES_IMAGE.test(file)) return "application/zstd";
   if (file === L4ES_IMAGE_MANIFEST) return "application/json";
+  if (WEB_DELTA.test(file)) return "application/octet-stream";
   const archive = file.endsWith(".zip") ? "application/zip" : file.endsWith(".tar.xz") ? "application/x-xz" : "application/gzip";
   if (RELEASE_FILE.test(file) || BETA_RELEASE_FILE.test(file)) return archive;
   if (STATION_ARCHIVE.test(file)) return file.endsWith(".delta") ? "application/octet-stream" : archive;
@@ -209,15 +225,20 @@ export function releaseType(file: string): string | null {
 // What it says is in the language it was asked for (?lang=, Accept-Language); `say` gives it, with what the shell puts
 // in ($names, $(commands)) given as arguments.
 const script = (say: (key: string, args?: Record<string, string>) => string) => `#!/bin/sh
-# Installs the still.fail station on this machine and joins it to a workspace in still.fail cloud:
+# Installs the station on this machine and joins it to a workspace:
+#   curl __ORIGIN__/i | sh
 #   curl -fsSL __ORIGIN__/install.sh | sh -s -- <token> [<lock>] [rig:<person>]
+# /i (index.ts) is this script asking for a code: the six characters 「添加 station」 shows, asked for at the terminal
+# where none is given as <token>, on a machine whose station is in another workspace too; the machine and the app
+# prove it to each other (station-host's enroll_pair.pion), so it needs none of the rest.
 # <lock>: the workspace lock's hash the station pins (a locked workspace's command gives it).
 # rig:<person>: the machine joins as a rig (a station that only runs tasks), its person's own lock's hash pinned (a rig's command gives it).
 # STILLFAIL_CHANNEL=beta gets the test channel's release (stable: the usual one); this copy defaults to __CHANNEL__.
-# The token comes from 「添加 station」 in still.fail. Running it again updates it and keeps its data (~/.stillfail).
+# The token comes from 「添加 station」 in the app. Running it again updates it and keeps its data.
 set -eu
 origin="__ORIGIN__"
 token="\${1:-}"
+pairing="__PAIRING__"
 token_file="\${STILLFAIL_ENROLL_TOKEN_FILE:-}"
 if [ -n "$token_file" ]; then
   if [ -n "$token" ] || [ ! -s "$token_file" ] || [ ! -r "$token_file" ]; then
@@ -230,18 +251,74 @@ rig="\${3:-}"
 case "$lock" in rig:*) rig="$lock" lock="" ;; esac
 # The product its cloud is (client/i18n/brand.ts): another product's station has a data directory, a command and a
 # service of its own beside still.fail's on the same machine (monoid's: ~/.monoid, \`monoid\`, build.monoid.station).
-product=stillfail reverse=fail.still
+product=stillfail reverse=fail.still product_name=still.fail
 case "$origin" in
 __PRODUCTS__
 esac
-# The data: $STILLFAIL_DATA, else ~/.stillfail.
-data="\${STILLFAIL_DATA:-$HOME/.$product}"
+# What macOS calls the station's service in 登录项与扩展 and its notice: the name of the file it starts. The product's, of the
+# cloud it is, a station gone on with from another's too; none for the first product, whose file is named so already.
+# (The rescue daemon is signed: macOS shows its maker, and a new name could cost it what a person allowed it.)
+launch_name=""
+[ "$product" = stillfail ] || launch_name=$product
+# Whether a product's own home ($1 its id, the rest its services' names) is, or was, a station's: what the desktop app
+# looks for (pion/app/native/station_home.h, local_dir_has_station of its hosts), so the two never pick different homes.
+has_station() {
+  hs_dir="$HOME/.$1" hs_id=$1
+  shift
+  [ ! -L "$hs_dir" ] || return 0
+  for hs_at in mesh/cloud.json uninstalled; do [ ! -e "$hs_dir/$hs_at" ] || return 0; done
+  # (this system's own services alone: a home copied from another machine may hold the other's)
+  if [ "$(uname -s)" = Darwin ]; then
+    for hs_at in app bundled; do [ ! -e "$hs_dir/$hs_at" ] || return 0; done
+    for hs_at in "$@"; do [ ! -e "$HOME/Library/LaunchAgents/$hs_at.station.plist" ] || return 0; done
+  else
+    for hs_at in app bundled; do [ ! -d "$hs_dir/$hs_at" ] || return 0; done
+    [ ! -e "\${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$hs_id-station.service" ] || return 0
+  fi
+  return 1
+}
+# Whether the still.fail station here only runs tasks: its cloud.json's own \`rig\`, not one a workspace it joined says
+# further in (written on one line or over many, so read by its strings and brackets alone).
+only_tasks() {
+  [ -f "$HOME/.stillfail/mesh/cloud.json" ] || return 1
+  LC_ALL=C tr '\\t\\r\\n' '   ' < "$HOME/.stillfail/mesh/cloud.json" | LC_ALL=C grep -oE '"([^"\\]|\\\\.)*"( *:)?|[][{}]' | awk '
+    /^[[{]$/ { if (rig) { found = 1; exit } depth++; next }
+    /^[]}]$/ { depth--; rig = 0; next }
+    { rig = (depth == 1 && $0 ~ /^"rig" *:$/) }
+    END { exit !found }'
+}
+# The data: $STILLFAIL_DATA, else the product's own home. Someone come from still.fail keeps the station they have, its
+# chats, accounts and place in the workspace: ~/.stillfail goes on where the product has no home of its own yet, as its
+# app goes on with it, never a second station beside it with none of them. STILLFAIL_DATA=~/.monoid makes one apart; a
+# machine that only runs tasks (rig) is one apart too, whichever of the two it is: neither becomes the other unasked.
+data="\${STILLFAIL_DATA:-}"
+if [ -z "$data" ]; then
+  data="$HOME/.$product"
+  if [ "$product" != stillfail ] && [ -z "$rig" ] && ! has_station "$product" "$reverse" && has_station stillfail fail.still org.3720.ember && ! only_tasks; then
+    echo "${say("cloud.install.goesOn", { dir: "~/.stillfail", own: "\${data}" })}"
+    data="$HOME/.stillfail"
+  fi
+fi
 cur="$data"
 # Where the update is, for the station to show on its pages: download, handoff, drain,
 # restart. Only for a station that is there to read it.
-step() { [ -d "$cur/run" ] && printf '%s\n' "$1" > "$cur/run/update.step" 2>/dev/null || true; }
+step() { another_update || { [ -d "$cur/run" ] && printf '%s\n' "$1" > "$cur/run/update.step" 2>/dev/null; } || true; }
+# A pairing code asked of the person at the terminal (this script itself comes on the standard input): none without one.
+ask_code() {
+  (: < /dev/tty) 2>/dev/null || return 1
+  while :; do
+    printf '%s' "${say("cloud.install.code.ask")}" > /dev/tty
+    IFS= read -r token < /dev/tty || return 1
+    [ -n "$token" ] || return 1
+    # (one mistyped is asked again here; a token pasted is taken)
+    if is_code "$token" || [ "\${#token}" -ge 40 ]; then return 0; fi
+    printf '%s\n' "${say("cloud.install.code.wrong")}" > /dev/tty
+  done
+}
+# Whether $1 is a code (six characters, with or without a dash), not a token (43 and more).
+is_code() { case "$(printf '%s' "$1" | tr -d ' -')" in ??????) return 0 ;; *) return 1 ;; esac; }
 # A station already in a workspace is only updated: no token, and it stays the same station.
-if [ -z "$token" ] && [ -z "$token_file" ] && [ ! -f "$cur/mesh/cloud.json" ]; then
+if [ -z "$token" ] && [ -z "$token_file" ] && { [ -n "$pairing" ] || [ ! -f "$cur/mesh/cloud.json" ]; } && ! ask_code; then
   echo "${say("cloud.install.usage", { origin: "$origin" })}" >&2
   echo "${say("cloud.install.updateNoToken")}" >&2
   exit 2
@@ -253,10 +330,40 @@ case "$os-$(uname -m)" in
   Linux-aarch64|Linux-arm64) platform=linux-arm64 ;;
   *) echo "${say("cloud.install.unsupported", { machine: "$(uname -s) $(uname -m)" })}" >&2; exit 1 ;;
 esac
+# Linux station binaries and Node need glibc 2.28 or newer: check before downloading anything.
+# getconf and ldd name glibc when it is there; musl and other libcs match neither and are left to the download.
+if [ "$os" = Linux ]; then
+  glibc=""
+  if command -v getconf >/dev/null 2>&1; then
+    glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null | sed -n 's/^glibc \\([0-9][0-9]*\\.[0-9][0-9]*\\).*/\\1/p')
+  fi
+  if [ -z "$glibc" ] && command -v ldd >/dev/null 2>&1; then
+    glibc=$(ldd --version 2>&1 | sed -n '1s/.*[Gg][Ll][Ii][Bb][Cc][^0-9]*\\([0-9][0-9]*\\.[0-9][0-9]*\\).*/\\1/p;1s/.*GNU libc[^0-9]*\\([0-9][0-9]*\\.[0-9][0-9]*\\).*/\\1/p' | head -n 1)
+  fi
+  if [ -n "$glibc" ]; then
+    glibc_major=\${glibc%%.*}
+    glibc_minor=\${glibc#*.}
+    if [ "$glibc_major" -lt 2 ] || { [ "$glibc_major" -eq 2 ] && [ "$glibc_minor" -lt 28 ]; }; then
+      echo "${say("cloud.install.glibc.old", { version: "\${glibc}" })}" >&2
+      exit 1
+    fi
+  fi
+fi
 # Windows' Linux (WSL): its PATH carries Windows' own directories (/mnt/c/…), whose programs are not the agents'; its
 # systemd is off unless /etc/wsl.conf turns it on; and it runs only while Windows keeps it up (keep_wsl).
 wsl=""
 [ "$os" = Linux ] && grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null && wsl=yes
+# The app that shows the code is told the machine is here before the download (its name and system, shown while it waits;
+# only what the station proves later counts), which finds a code mistyped or too old at once.
+while is_code "$token"; do
+  case "$os" in Darwin) os_name=macOS ;; *) os_name=$os ;; esac
+  here_name=$(uname -n 2>/dev/null | cut -d. -f1 | tr -cd 'A-Za-z0-9_-' | cut -c1-60)
+  slot=$(printf '%s' "$token" | tr -d ' -' | tr 'abcdefghijklmnopqrstuvwxyz' 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' | cut -c1-2 | tr -cd 'A-Z0-9')
+  heard=$(curl -sS -m 10 -o /dev/null -w '%{http_code}' -H 'content-type: application/json' -d "{\\"slot\\":\\"$slot\\",\\"host\\":\\"$here_name\\",\\"os\\":\\"$os_name\\"}" "$origin/v1/pair/arrived" 2>/dev/null) || heard=""
+  case "$heard" in 400|404) ;; *) break ;; esac
+  echo "${say("cloud.install.code.wrong")}" >&2
+  ask_code || exit 3
+done
 app="$data/app"
 unit_dir="\${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 # Whether this install manages an OS service (launchd on macOS, user systemd on Linux).
@@ -303,6 +410,7 @@ rescue_plist="$HOME/Library/LaunchAgents/$rescue_label.plist"
 rescue_unit="$product-rescue.service"
 rescue_dir="$data/rescue"
 rescue_bin="$rescue_dir/bin/current/stillfail-rescue"
+launch_dir="$data/service"
 # Every directory the install writes in is checked before anything is downloaded or joined: one a sudo made root's
 # (~/.config after a \`sudo\` command made it, mkdir's "Permission denied" at the service once the machine had joined,
 # 2026-11-17) stops it here with the command that gives it back. Not run as root instead: the station is the user's,
@@ -347,6 +455,29 @@ case "$channel" in
   beta) release="beta/stillfail-station-$platform.tar.gz"; [ -n "\${STILLFAIL_INSTALLER_HANDED:-}" ] || echo "${say("cloud.install.downloadBeta")}" ;;
   *) channel=stable; release="stillfail-station-$platform.tar.gz"; [ -n "\${STILLFAIL_INSTALLER_HANDED:-}" ] || echo "${say("cloud.install.download")}" ;;
 esac
+# Which of the station's own updates this is (STILLFAIL_UPDATE_RUN, named so in run/update.started too), and the app as
+# it was when that began: a slow download can end after another update took its place. One nobody named (a person's own
+# run, a station from before) answers to nobody, whatever else ran. Never left to what is started from here.
+run_id="\${STILLFAIL_UPDATE_RUN:-}" run_base="\${STILLFAIL_UPDATE_BASE:-}"
+unset STILLFAIL_UPDATE_RUN STILLFAIL_UPDATE_BASE
+case "$run_id" in *[!0123456789]*) run_id="" ;; esac
+app_now() {
+  printf '%s:%s' "$(ls -di "$app" 2>/dev/null | awk '{print $1}')" "$(cat "$app/VERSION" "$app/BUILD" "$app/OVERRIDE" 2>/dev/null | cksum)"
+}
+[ -z "$run_id" ] || [ -n "$run_base" ] || run_base=$(app_now)
+another_update() {
+  [ -n "$run_id" ] || return 1
+  case "$(cat "$cur/run/update.started" 2>/dev/null || true)" in ''|*"\\"run\\":\\"$run_id\\""*) return 1 ;; esac
+}
+# Another update began, or the app is not the one this began over: that stands, and this ends having done nothing. By
+# what happened, never by which version is the newer: going back to an older one is an update as well.
+stand_down() {
+  [ -n "$run_id" ] || return 0
+  another_update || [ "$(app_now)" != "$run_base" ] || return 0
+  echo "Another update took the place of this one while it was downloading: nothing changed."
+  step superseded
+  exit 0
+}
 step download
 # Downloads $1 to $2 (curl given the rest before them: how it shows its progress). On servers that support HTTP byte
 # ranges with a strong ETag (app.still.fail's /releases/), files >= STILLFAIL_DOWNLOAD_MIN_PARALLEL (default 4 MiB) are
@@ -680,7 +811,27 @@ case "\${STILLFAIL_ARCHIVE:-}" in
     mv "$STILLFAIL_ARCHIVE" "$tmp/stillfail.tar.gz"
     rm -rf "$(dirname "$STILLFAIL_ARCHIVE")" ;;
   *)
-    if [ -n "$can_xz" ]; then
+    # A station updating itself names its build too (STILLFAIL_RELEASE_BUILD): that build's own archive, kept under a
+    # name no later release takes (station/archive/…, scripts/release-deltas.ts), not the channel's name, which a
+    # release put out meanwhile holds by then. Not kept (404: pruned, a cloud from before): the channel's name, as before.
+    # (each class named whole, never a range: a range follows the locale's collation, which may let A-F or more in)
+    own=""
+    case "\${STILLFAIL_RELEASE_BUILD:-}" in
+      ''|*[!0123456789]*) ;;
+      *) case "\${STILLFAIL_RELEASE_SHA256:-}" in
+           *[!0123456789abcdef]*) ;;
+           ????????????????????????????????????????????????????????????????) own="station/archive/$channel/$STILLFAIL_RELEASE_BUILD-$STILLFAIL_RELEASE_SHA256-$platform.tar.gz" ;;
+         esac ;;
+    esac
+    if [ -n "$own" ]; then
+      if ! download "$origin/releases/$own" "$tmp/stillfail.tar.gz" -fL --progress-bar; then
+        if [ "\${dl_last_code:-}" = 404 ]; then
+          download "$origin/releases/$release" "$tmp/stillfail.tar.gz" -fL --progress-bar
+        else
+          exit 1
+        fi
+      fi
+    elif [ -n "$can_xz" ]; then
       if ! download "$origin/releases/\${release%.tar.gz}.tar.xz" "$tmp/stillfail.tar.gz" -fL --progress-bar; then
         if [ "\${dl_last_code:-}" = 404 ]; then
           download "$origin/releases/$release" "$tmp/stillfail.tar.gz" -fL --progress-bar
@@ -701,17 +852,35 @@ fi
 # Gzipped or not (tar finds out as it reads): what a station made from a delta is the tar itself, under the same name,
 # and STILLFAIL_RELEASE_SHA256 then that tar's. Only an installer from this one on is handed one: the station that made
 # it runs the installer it carries, which hands it on to the new release's own, with the same hash.
-tar -xf "$tmp/stillfail.tar.gz" -C "$tmp"
-# The release checked so is installed by its own installer (bin/install.<lang>.sh in it, scripts/installers.ts): what
-# it does from here (its service, its handover) is the new release's, as the cloud's newest installer did it before.
+# On pass 1 of a self-update, extract only bin/install.<lang>.sh before handing off so we never unpack the full archive twice.
 lang="\${STILLFAIL_INSTALL_LANG:-__LANG__}"
-if [ -n "\${STILLFAIL_RELEASE_SHA256:-}" ] && [ -z "\${STILLFAIL_INSTALLER_HANDED:-}" ] && [ -f "$tmp/stillfail/bin/install.$lang.sh" ]; then
-  keep=$(mktemp -d "\${TMPDIR:-/tmp}/stillfail-handed.XXXXXX")
-  mv "$tmp/stillfail.tar.gz" "$keep/stillfail.tar.gz"
-  cp "$tmp/stillfail/bin/install.$lang.sh" "$keep/install.sh"
-  rm -rf "$tmp"
-  trap - EXIT
-  STILLFAIL_ARCHIVE="$keep/stillfail.tar.gz" STILLFAIL_INSTALLER_HANDED=1 exec sh "$keep/install.sh" "$@"
+if [ -n "\${STILLFAIL_RELEASE_SHA256:-}" ] && [ -z "\${STILLFAIL_INSTALLER_HANDED:-}" ]; then
+  case "$lang" in
+    ''|*[!A-Za-z0-9_-]*) ;;
+    *)
+      if tar -xf "$tmp/stillfail.tar.gz" -C "$tmp" "stillfail/bin/install.$lang.sh" 2>/dev/null && [ -s "$tmp/stillfail/bin/install.$lang.sh" ]; then
+        # (here too: the installer handed on to may be one from before it looked)
+        stand_down
+        keep=$(mktemp -d "\${TMPDIR:-/tmp}/stillfail-handed.XXXXXX")
+        mv "$tmp/stillfail.tar.gz" "$keep/stillfail.tar.gz"
+        cp "$tmp/stillfail/bin/install.$lang.sh" "$keep/install.sh"
+        rm -rf "$tmp"
+        trap - EXIT
+        # (only to one that knows it: another would leave it to the station it starts)
+        if [ -n "$run_id" ] && grep -q STILLFAIL_UPDATE_RUN "$keep/install.sh"; then
+          export STILLFAIL_UPDATE_RUN="$run_id" STILLFAIL_UPDATE_BASE="$run_base"
+        fi
+        STILLFAIL_ARCHIVE="$keep/stillfail.tar.gz" STILLFAIL_INSTALLER_HANDED=1 exec sh "$keep/install.sh" "$@"
+      fi
+      rm -f "$tmp/stillfail/bin/install.$lang.sh" ;;
+  esac
+fi
+tar -xf "$tmp/stillfail.tar.gz" -C "$tmp"
+# Refuse to replace an existing station runtime with an incomplete archive (for example, a test stub missing
+# station/, NODE_VERSION, and node/bin/node) before swapping out the live app/.
+if [ -d "$app/station" ] && [ ! -d "$tmp/stillfail/station" ] && [ ! -f "$tmp/stillfail/NODE_VERSION" ] && [ ! -x "$tmp/stillfail/node/bin/node" ]; then
+  echo "Refusing to replace $app with an incomplete release (missing station/, NODE_VERSION, and node/bin/node)." >&2
+  exit 1
 fi
 # Which channel the release came from, for the station.
 printf '%s\n' "$channel" > "$tmp/stillfail/CHANNEL"
@@ -767,12 +936,12 @@ if [ -f "$tmp/stillfail/NODE_VERSION" ]; then
   fi
   ln -s "$node_dir" "$tmp/stillfail/node"
 fi
-# The Nodes no release here runs on any more, once it runs on this one (a running old one keeps its binary open): all
-# of them once it runs on none (the MoonBit station's release names no NODE_VERSION).
+# Legacy station runtime Nodes (v[0-9]*) no release runs on any more; preserve station-owned node-v* and global.
 prune_node() {
-  [ -n "$node_dir" ] || { rm -rf "$cur/node"; return 0; }
-  for d in "$(dirname "$node_dir")"/v*; do
-    [ "$d" = "$node_dir" ] || rm -rf "$d"
+  for d in "$cur/node"/v[0-9]*; do
+    [ -e "$d" ] || [ -L "$d" ] || continue
+    [ -n "$node_dir" ] && [ "$d" = "$node_dir" ] && continue
+    rm -rf "$d"
   done
 }
 
@@ -780,16 +949,42 @@ prune_node() {
 # the station (whose PATH is this), it would otherwise grow with every update.
 # In WSL, none of Windows' (a Windows npm's \`claude\` there would run Windows' Node).
 agent_path=$(printf '%s' "$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH:/usr/bin:/bin" | tr ':' '\n' | awk -v wsl="$wsl" 'NF && !(wsl && index($0, "/mnt/") == 1) && !seen[$0]++' | paste -sd: -)
-# The service's definition, as this release has it: written below, and compared with the one running now.
-if use_launchd; then
-  service_file="$plist"
-  cat > "$tmp/service" <<PLIST
+# Whether the station's service is to start by the product's name (the file $launch_dir/$launch_name) rather than the
+# release's own command: a new one, one that does already ($launch_named), and one allowed in 登录项与扩展 ($launch_on,
+# macOS's word for it, 1, as it is before anything is stopped). macOS keeps a new record, allowed, for a new name, so one
+# a person turned off there keeps the name it has, running or not: this never turns it on again.
+launch_named=""
+launch_on=""
+if [ -n "$launch_name" ] && [ -f "$plist" ]; then
+  ! grep -qF "<string>$(xml "$launch_dir/$launch_name")</string>" "$plist" || launch_named=yes
+  launch_on=$(osascript -l JavaScript -e 'function run(a) { ObjC.import("ServiceManagement"); return $.SMAppService.statusForLegacyURL($.NSURL.fileURLWithPath(a[0])) }' "$plist" 2>/dev/null) || launch_on=""
+fi
+named_launch() { [ -n "$launch_name" ] && { [ ! -f "$plist" ] || [ -n "$launch_named" ] || [ "$launch_on" = 1 ]; }; }
+# A plist put in place whole, or the one before left as it is (a full disk, the power gone). One that says so already is
+# not written; one kept elsewhere, a link, is replaced where it is (no \`readlink -f\`: an older macOS has none).
+put_plist() {
+  ! cmp -s "$1" "$2" || return 0
+  pp_to=$2
+  pp_links=0
+  while [ -L "$pp_to" ]; do
+    pp_links=$((pp_links + 1))
+    [ "$pp_links" -le 32 ] && pp_link=$(readlink "$pp_to") || return 1
+    case "$pp_link" in /*) pp_to=$pp_link ;; *) pp_to="$(dirname "$pp_to")/$pp_link" ;; esac
+  done
+  [ ! -d "$pp_to" ] || return 1
+  pp_part="$(dirname "$pp_to")/.$(basename "$pp_to").$$"
+  if cp "$1" "$pp_part" 2>/dev/null && cmp -s "$1" "$pp_part" && { sync || true; } && mv -f "$pp_part" "$pp_to"; then return 0; fi
+  rm -f "$pp_part"
+  return 1
+}
+station_plist() {
+  cat <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
     <key>Label</key><string>$label</string>
-    <key>ProgramArguments</key><array><string>$(xml "$app/bin/stillfail")</string><string>start</string></array>
+    <key>ProgramArguments</key><array><string>$(xml "$1")</string><string>start</string></array>
     <key>EnvironmentVariables</key><dict><key>PATH</key><string>$(xml "$agent_path")</string><key>STILLFAIL_DATA</key><string>$(xml "$data")</string></dict>
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><true/>
@@ -798,6 +993,53 @@ if use_launchd; then
 </dict>
 </plist>
 PLIST
+}
+# The script the station's service starts by the product's name, there and able to run before any plist says it. It
+# becomes the release's command (exec: the same process, arguments and environment), found from where it is itself.
+put_launcher() {
+  pl_part="$launch_dir/.$launch_name.$$"
+  cat > "$tmp/launcher" <<'LAUNCHER' || return 1
+#!/bin/sh
+# Started by launchd: macOS shows the service by this file's name.
+service=\${0%/*}
+exec "\${service%/*}/app/bin/stillfail" "$@"
+LAUNCHER
+  [ ! -f "$station_program" ] || [ ! -x "$station_program" ] || ! cmp -s "$tmp/launcher" "$station_program" || return 0
+  # (into a directory of that name, mv would put it there and say it went well)
+  [ ! -d "$station_program" ] || return 1
+  if mkdir -p "$launch_dir" 2>/dev/null && cp "$tmp/launcher" "$pl_part" 2>/dev/null && chmod 755 "$pl_part" && cmp -s "$tmp/launcher" "$pl_part" && [ -x "$pl_part" ] && { sync || true; } && mv -f "$pl_part" "$station_program"; then return 0; fi
+  rm -f "$pl_part"
+  return 1
+}
+# With no such script, the service starts the release's own command as before; the next update tries again. But one that
+# has the product's name already and is not allowed is left as it is, and this fails: the name before would be a new
+# one to macOS, allowed.
+ready_launcher() {
+  [ "$station_program" != "$app/bin/stillfail" ] || return 0
+  put_launcher && return 0
+  [ -z "$launch_named" ] || [ "$launch_on" = 1 ] || return 1
+  station_program="$app/bin/stillfail"
+  cp "$tmp/service.unnamed" "$tmp/service"
+}
+# A station that goes on running (handed over, or on this release already) has its service named in its plist alone:
+# launchd reads it at the next start, macOS shows the name at once. Its PATH stays the one it has.
+name_station() {
+  use_launchd && [ -f "$plist" ] || return 0
+  ready_launcher || return 0
+  [ "$station_program" != "$app/bin/stillfail" ] || return 0
+  NS_OLD="<string>$(xml "$app/bin/stillfail")</string>" NS_NEW="<string>$(xml "$station_program")</string>" awk '
+    BEGIN { old = ENVIRON["NS_OLD"]; new = ENVIRON["NS_NEW"] }
+    !done && (at = index($0, old)) { $0 = substr($0, 1, at - 1) new substr($0, at + length(old)); done = 1 }
+    { print }' "$plist" > "$tmp/service.named" || return 0
+  cmp -s "$tmp/service.named" "$plist" || put_plist "$tmp/service.named" "$plist" || true
+}
+# The service's definition, as this release has it: written below, and compared with the one running now.
+if use_launchd; then
+  service_file="$plist"
+  station_program="$app/bin/stillfail"
+  if named_launch; then station_program="$launch_dir/$launch_name"; fi
+  station_plist "$station_program" > "$tmp/service"
+  station_plist "$app/bin/stillfail" > "$tmp/service.unnamed"
 elif user_systemd; then
   service_file="$unit_dir/$unit"
   # KillMode=process: stopping the service stops the station, not the jobs it runs (the next one takes them up).
@@ -805,7 +1047,7 @@ elif user_systemd; then
   # station running; systemd's default stops the whole service then, every session and job with it.
   cat > "$tmp/service" <<UNIT
 [Unit]
-Description=still.fail station
+Description=$product_name station
 After=network-online.target
 
 [Service]
@@ -900,6 +1142,7 @@ acquire_install_lock() {
 }
 acquire_install_lock "$$" || exit 1
 trap 'rm -rf "$tmp"; [ "$(cat "$lock_dir/pid" 2>/dev/null || true)" = "$$" ] && rm -rf "$app.new" "$lock_dir"' EXIT
+stand_down
 
 # Verify a PID actually belongs to this station's data/app directory (using kernel NUL-delimited argv on Linux
 # or exact boundary matching on macOS) before sending any lifecycle signal (USR1, USR2, TERM, KILL).
@@ -995,18 +1238,22 @@ is_our_station_pid() {
 # Read running station state AFTER acquiring install.lock so a queued installer never acts on a stale pre-lock PID.
 station_json="$cur/run/station.json"
 said() { sed -n "s/.*\\"$1\\": *\\([0-9]*\\).*/\\1/p" "$station_json" 2>/dev/null | head -1; }
+# A positive integer startedAt means a child station is serving (0 is the launcher's idle self-heal receipt).
+started_ready() { case "$1" in *[!0-9]*|"") return 1 ;; *[1-9]*) return 0 ;; *) return 1 ;; esac; }
 pid=""
-if [ -z "$token" ] && [ -z "$token_file" ] && [ -f "$station_json" ]; then
+if [ -f "$station_json" ]; then
   pid=$(said pid)
   # Still this station (a pid is reused once its process is gone): signals go to nothing else.
   if [ -n "$pid" ] && ! is_our_station_pid "$pid"; then
     pid=""
   fi
 fi
-# The service's definition, less its PATH: what makes a service "changed".
-without_path() { sed -e 's#<key>PATH</key><string>[^<]*</string>##' -e '/^Environment=PATH=/d' "$1"; }
+# The service's definition, less its PATH and the name it is shown by: what makes a service "changed".
+without_path() { sed -e 's#<key>PATH</key><string>[^<]*</string>##' -e '/^Environment=PATH=/d' -e '/^Description=/d' "$1"; }
+same_definition() { [ -f "$1" ] && [ "$(without_path "$1")" = "$(without_path "$service_file")" ]; }
+# (one that differs in the name it starts by alone is not changed: name_station)
 # (another product's service beside it for the same data is a change too: taken away by a restart)
-same_service() { [ -z "$dup_products" ] && { [ -z "$service_file" ] || { [ -f "$service_file" ] && [ "$(without_path "$tmp/service")" = "$(without_path "$service_file")" ]; }; }; }
+same_service() { [ -z "$dup_products" ] && { [ -z "$service_file" ] || { [ -f "$service_file" ] && { same_definition "$tmp/service" || { [ -n "$launch_name" ] && same_definition "$tmp/service.unnamed"; }; }; }; }; }
 # Whether this runs inside the station: the station among the processes it comes from (an agent's turn, a job).
 inside_station() {
   p=$$
@@ -1017,8 +1264,235 @@ inside_station() {
   return 1
 }
 
+# Resolves a systemd unit file's effective data directory following stillfail-rescue semantics (main.rs parse_cli +
+# default_data_dir): tokenizes ExecStart and Environment with systemd quoting/escaping, then takes the last --data
+# flag in ExecStart, else the last non-empty STILLFAIL_DATA in Environment. Bare ExecStart= or Environment= resets
+# prior directives. A line ending in an odd number of backslashes continues on the next non-comment line, as in systemd.
+# Returns 0 if it matches $2, 1 if it targets another dir, 2 if the unit sets neither --data nor STILLFAIL_DATA, and 3
+# if the unit file cannot be read or holds an unclosed quote or an escape other than an escaped backslash or quote.
+unit_targets_data() {
+  ut_file="$1"
+  ut_data="$2"
+  [ -r "$ut_file" ] || return 3
+  while [ "$ut_data" != "/" ] && [ "\${ut_data%/}" != "$ut_data" ]; do ut_data="\${ut_data%/}"; done
+  ut_out=$(UT_DATA="$ut_data" awk '
+    function norm_path(p) {
+      sub(/\\r$/, "", p)
+      while (p != "/" && length(p) > 1 && substr(p, length(p), 1) == "/") {
+        p = substr(p, 1, length(p) - 1)
+      }
+      return p
+    }
+    function split_systemd_tokens(s, toks,    k, len, i, ch, nx, q, cur, in_tok, n) {
+      for (k in toks) delete toks[k]
+      len = length(s)
+      n = 0
+      i = 1
+      while (i <= len) {
+        while (i <= len) {
+          ch = substr(s, i, 1)
+          if (ch != " " && ch != "\\t") break
+          i++
+        }
+        if (i > len) break
+        cur = ""
+        in_tok = 1
+        q = ""
+        while (i <= len && in_tok) {
+          ch = substr(s, i, 1)
+          if (ch == "\\\\") {
+            nx = substr(s, i + 1, 1)
+            if (nx != "\\\\" && nx != "\\"" && nx != "\\047") parse_err = 1
+            cur = cur nx
+            i += 2
+            continue
+          }
+          if (q != "") {
+            if (ch == q) q = ""
+            else cur = cur ch
+          } else if (ch == "\\"" || ch == "\\047") {
+            q = ch
+          } else if (ch == " " || ch == "\\t") {
+            in_tok = 0
+          } else {
+            cur = cur ch
+          }
+          i++
+        }
+        if (q != "") parse_err = 1
+        n++
+        toks[n] = cur
+      }
+      return n
+    }
+    function read_directive(line,    rhs, n, i) {
+      if (line ~ /^Environment[ \\t]*=/) {
+        rhs = line
+        sub(/^Environment[ \\t]*=[ \\t]*/, "", rhs)
+        if (rhs == "") env_val = ""
+        n = split_systemd_tokens(rhs, toks)
+        for (i = 1; i <= n; i++) {
+          if (substr(toks[i], 1, 15) == "STILLFAIL_DATA=") env_val = substr(toks[i], 16)
+        }
+      } else if (line ~ /^ExecStart[ \\t]*=/) {
+        rhs = line
+        sub(/^ExecStart[ \\t]*=[ \\t]*/, "", rhs)
+        if (rhs == "") { exec_set = 0; exec_val = "" }
+        n = split_systemd_tokens(rhs, toks)
+        for (i = 1; i <= n; i++) {
+          if (toks[i] == "--data" && i < n) {
+            i++
+            exec_set = 1
+            exec_val = toks[i]
+          } else if (substr(toks[i], 1, 7) == "--data=") {
+            exec_set = 1
+            exec_val = substr(toks[i], 8)
+          }
+        }
+      }
+    }
+    BEGIN { d = norm_path(ENVIRON["UT_DATA"]); env_val = ""; exec_set = 0; exec_val = ""; held = ""; parse_err = 0 }
+    {
+      line = $0
+      sub(/\\r$/, "", line)
+      sub(/^[ \\t]+/, "", line)
+    }
+    line ~ /^[#;]/ { next }
+    {
+      line = held line
+      held = ""
+      if (match(line, /\\\\+$/) && RLENGTH % 2 == 1) held = substr(line, 1, length(line) - 1) " "
+      else read_directive(line)
+    }
+    END {
+      if (held != "") read_directive(held)
+      if (parse_err) print "error"
+      else if (exec_set) print (norm_path(exec_val) == d ? "match" : "other")
+      else if (env_val != "") print (norm_path(env_val) == d ? "match" : "other")
+      else print "none"
+    }
+  ' "$ut_file" 2>/dev/null) || return 3
+  case "$ut_out" in
+    match) return 0 ;;
+    other) return 1 ;;
+    none) return 2 ;;
+    *) return 3 ;;
+  esac
+}
+
+# Lists every product rescue unit name, with $rescue_unit first and no duplicates.
+rescue_unit_names() {
+  printf '%s' "$rescue_unit"
+  for sr_pr in __ALL_PRODUCTS__; do
+    sr_x="\${sr_pr%%:*}-rescue.service"
+    [ "$sr_x" = "$rescue_unit" ] || printf ' %s' "$sr_x"
+  done
+}
+
+# Whether a system-level systemd rescue unit (/etc/systemd/system > /run/systemd/system > /usr/lib/systemd/system,
+# honoring /dev/null masks) already manages $data on a host actually booted under systemd (/run/systemd/system present).
+system_rescue_unit() {
+  [ -z "\${STILLFAIL_CONTAINER:-}" ] && [ "$os" != Darwin ] && [ -d /run/systemd/system ] || return 1
+  sr_real=""
+  [ -d "$data" ] && sr_real=$(cd "$data" && pwd -P 2>/dev/null || true)
+  for sr_unit in $(rescue_unit_names); do
+    sr_file=""
+    if [ -e "/etc/systemd/system/$sr_unit" ] || [ -L "/etc/systemd/system/$sr_unit" ]; then
+      [ -f "/etc/systemd/system/$sr_unit" ] && [ -s "/etc/systemd/system/$sr_unit" ] && sr_file="/etc/systemd/system/$sr_unit"
+    elif [ -e "/run/systemd/system/$sr_unit" ] || [ -L "/run/systemd/system/$sr_unit" ]; then
+      [ -f "/run/systemd/system/$sr_unit" ] && [ -s "/run/systemd/system/$sr_unit" ] && sr_file="/run/systemd/system/$sr_unit"
+    elif [ -e "/usr/lib/systemd/system/$sr_unit" ] || [ -L "/usr/lib/systemd/system/$sr_unit" ]; then
+      [ -f "/usr/lib/systemd/system/$sr_unit" ] && [ -s "/usr/lib/systemd/system/$sr_unit" ] && sr_file="/usr/lib/systemd/system/$sr_unit"
+    fi
+    [ -n "$sr_file" ] || continue
+    if unit_targets_data "$sr_file" "$data" || { [ -n "$sr_real" ] && [ "$sr_real" != "$data" ] && unit_targets_data "$sr_file" "$sr_real"; }; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Cleans stale user systemd rescue units across all product names that target $data, preserving /dev/null masks,
+# unrelated units targeting other directories, and unit files whose disable --now failed (so the next run retries).
+cleanup_user_rescue_units() {
+  sr_user_sd="unset"
+  sr_reload=""
+  sr_real=""
+  [ -d "$data" ] && sr_real=$(cd "$data" && pwd -P 2>/dev/null || true)
+  sr_d_norm="$data"
+  while [ "$sr_d_norm" != "/" ] && [ "\${sr_d_norm%/}" != "$sr_d_norm" ]; do sr_d_norm="\${sr_d_norm%/}"; done
+  sr_default_data="$HOME/.stillfail"
+  sr_default_real=""
+  [ -d "$sr_default_data" ] && sr_default_real=$(cd "$sr_default_data" && pwd -P 2>/dev/null || true)
+  for sr_u in $(rescue_unit_names); do
+    sr_uf="$unit_dir/$sr_u"
+    sr_wl="$unit_dir/default.target.wants/$sr_u"
+    [ -e "$sr_uf" ] || [ -L "$sr_uf" ] || [ -e "$sr_wl" ] || [ -L "$sr_wl" ] || continue
+    if [ -L "$sr_uf" ] && [ "$(readlink "$sr_uf" 2>/dev/null || true)" = "/dev/null" ]; then
+      if [ -e "$sr_wl" ] || [ -L "$sr_wl" ]; then
+        rm -f "$sr_wl" 2>/dev/null || true
+        sr_reload=yes
+      fi
+      continue
+    fi
+    if [ -f "$sr_uf" ]; then
+      sr_rc=0
+      unit_targets_data "$sr_uf" "$data" || sr_rc=$?
+      if [ "$sr_rc" -eq 1 ] && [ -n "$sr_real" ] && [ "$sr_real" != "$data" ]; then
+        sr_rc=0
+        unit_targets_data "$sr_uf" "$sr_real" || sr_rc=$?
+      fi
+      if [ "$sr_rc" -eq 3 ]; then
+        echo "warning: cannot read or parse user rescue unit $sr_u; keeping $sr_uf" >&2
+        continue
+      fi
+      sr_match=""
+      if [ "$sr_rc" -eq 0 ]; then
+        sr_match=yes
+      elif [ "$sr_rc" -eq 2 ] && [ "$sr_u" = "$rescue_unit" ]; then
+        if [ "$sr_d_norm" = "$sr_default_data" ] || { [ -n "$sr_real" ] && [ -n "$sr_default_real" ] && [ "$sr_real" = "$sr_default_real" ]; }; then
+          sr_match=yes
+        fi
+      fi
+      [ -n "$sr_match" ] || continue
+      if [ "$sr_user_sd" = unset ]; then
+        if user_systemd; then sr_user_sd=yes; else sr_user_sd=""; fi
+      fi
+      if [ -n "$sr_user_sd" ]; then
+        if systemctl --user disable --now "$sr_u" 2>/dev/null; then
+          rm -f "$sr_uf" "$sr_wl" 2>/dev/null || true
+          sr_reload=yes
+        else
+          rm -f "$sr_wl" 2>/dev/null || true
+          echo "warning: failed to disable user rescue unit $sr_u; keeping $sr_uf for retry" >&2
+        fi
+      else
+        # Only a user manager known to be stopped cannot be running the unit: a failed query says nothing.
+        sr_um_state=$(systemctl show -p ActiveState --value "user@$(id -u).service" 2>/dev/null) || sr_um_state=""
+        if [ "$sr_um_state" = inactive ]; then
+          rm -f "$sr_uf" "$sr_wl" 2>/dev/null || true
+        else
+          rm -f "$sr_wl" 2>/dev/null || true
+          echo "warning: user systemd bus unreachable while user@$(id -u).service is \${sr_um_state:-in an unknown state}; keeping $sr_uf for retry" >&2
+        fi
+      fi
+    elif [ ! -e "$sr_uf" ] && [ ! -L "$sr_uf" ] && [ -L "$sr_wl" ] && [ ! -e "$sr_wl" ]; then
+      rm -f "$sr_wl" 2>/dev/null || true
+      sr_reload=yes
+    fi
+  done
+  if [ -n "$sr_reload" ]; then
+    if [ "$sr_user_sd" = unset ]; then
+      if user_systemd; then sr_user_sd=yes; else sr_user_sd=""; fi
+    fi
+    [ -z "$sr_user_sd" ] || systemctl --user daemon-reload 2>/dev/null || true
+  fi
+}
+
 # Independent out-of-band rescue daemon (station/native/rescue): installed outside $app under $data/rescue/bin/current/.
 # Seeds the initial binary ONLY when missing (passing --self-check) and idempotently registers its separate OS service.
+# When a system-level rescue unit already manages $data, keeps binary seeding but cleans stale user units targeting
+# $data instead of starting a competing user-level daemon.
 # Routine daily station updates NEVER overwrite an existing $rescue_bin or restart an already-running rescue service.
 ensure_rescue() {
   [ -z "\${STILLFAIL_NO_RESCUE:-}" ] || return 0
@@ -1069,11 +1543,13 @@ RPLIST
       launchctl enable "gui/$(id -u)/$rescue_label" 2>/dev/null || true
       launchctl bootstrap "gui/$(id -u)" "$rescue_plist" 2>/dev/null || true
     fi
+  elif system_rescue_unit; then
+    cleanup_user_rescue_units
   elif user_systemd; then
     mkdir -p "$unit_dir"
     cat > "$tmp/rescue.service" <<RUNIT
 [Unit]
-Description=still.fail rescue daemon
+Description=$product_name rescue daemon
 After=network-online.target
 
 [Service]
@@ -1091,6 +1567,11 @@ StandardError=append:$rescue_dir/rescue.log
 [Install]
 WantedBy=default.target
 RUNIT
+    if [ -f "$unit_dir/$rescue_unit" ] && ! cmp -s "$tmp/rescue.service" "$unit_dir/$rescue_unit" && [ "$(without_path "$tmp/rescue.service")" = "$(without_path "$unit_dir/$rescue_unit")" ]; then
+      # (only the name people read in systemctl is another: put right without a restart)
+      cp "$tmp/rescue.service" "$unit_dir/$rescue_unit"
+      systemctl --user daemon-reload 2>/dev/null || true
+    fi
     if [ ! -f "$unit_dir/$rescue_unit" ] || ! cmp -s "$tmp/rescue.service" "$unit_dir/$rescue_unit"; then
       cp "$tmp/rescue.service" "$unit_dir/$rescue_unit"
       systemctl --user daemon-reload 2>/dev/null || true
@@ -1118,8 +1599,72 @@ RUNIT
   fi
 }
 
+# Joins the workspace the token or the code is for, by the station's own command ($1).
+join_station() {
+  echo "${say("cloud.install.join")}"
+  # (its data named: called as \`stillfail\`, the command takes ~/.stillfail, not another product's ~/.monoid)
+  if [ -n "$token_file" ]; then
+    set -- "$1" --token-file "$token_file"
+  else
+    set -- "$1" "$token"
+  fi
+  # What the app shows of this machine as it asks to be let in, said by the station under the code's proof (enroll_pair.pion).
+  if is_code "$token"; then
+    case "$os" in
+      Darwin)
+        STILLFAIL_HERE_OS="macOS $(sw_vers -productVersion 2>/dev/null || true)"
+        here_chip=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || true)
+        here_mem=$(sysctl -n hw.memsize 2>/dev/null || true) here_mem=$((\${here_mem:-0} / 1073741824))
+        ;;
+      *)
+        STILLFAIL_HERE_OS=$(sed -n 's/^PRETTY_NAME="\\{0,1\\}\\([^"]*\\)"\\{0,1\\}$/\\1/p' /etc/os-release 2>/dev/null | head -1 || true)
+        here_chip=$(sed -n 's/^model name[^:]*: *//p' /proc/cpuinfo 2>/dev/null | head -1 || true)
+        # (the kernel keeps some of it: rounded up)
+        here_mem=$(sed -n 's/^MemTotal: *\\([0-9]*\\).*/\\1/p' /proc/meminfo 2>/dev/null || true) here_mem=$(((\${here_mem:-0} + 1048575) / 1048576))
+        ;;
+    esac
+    [ "$here_mem" -gt 0 ] && STILLFAIL_HERE_ABOUT="\${here_chip:+$here_chip, }$here_mem GB" || STILLFAIL_HERE_ABOUT=$here_chip
+    STILLFAIL_HERE_USER=$(id -un 2>/dev/null || true)
+    export STILLFAIL_HERE_OS STILLFAIL_HERE_ABOUT STILLFAIL_HERE_USER
+  fi
+  # (a code the app did not know, 3: it said so; another one may be given)
+  while :; do
+    enrolled=0
+    cli="$1"
+    shift
+    STILLFAIL_LANG="\${STILLFAIL_LANG:-__LANG__}" STILLFAIL_DATA="$data" "$cli" station enroll "$origin" "$@" --stay \${lock:+--lock "$lock"} \${rig:+--rig "\${rig#rig:}"} || enrolled=$?
+    [ "$enrolled" = 0 ] && return 0
+    { [ "$enrolled" = 3 ] && is_code "$token" && ask_code; } || { [ "$enrolled" = 3 ] && return 3; return 1; }
+    set -- "$cli" "$token"
+  done
+}
+# One in a workspace already joins this one before anything of it is touched, by the new release's command: a person may
+# take their time to say yes in the app, and what it runs goes on meanwhile. Refused, it is left as it was; joined, the
+# rest is an update as any other. (Taken out of its workspace, it enrolls anew: stopped for it, below.)
+joining=""
+{ [ -z "$token" ] && [ -z "$token_file" ]; } || joining=yes
+if [ -n "$joining" ]; then
+  if [ -f "$cur/mesh/cloud.json" ] && ! grep -q '"removed_at": *[0-9"]' "$cur/mesh/cloud.json"; then
+    # (from beside the one installed where the temporary directory's mount runs no programs, noexec)
+    new="$tmp/stillfail"
+    printf '#!/bin/sh\\n' > "$tmp/can-run"
+    chmod 755 "$tmp/can-run"
+    if ! "$tmp/can-run" 2>/dev/null; then
+      new="$app.new"
+      rm -rf "$new"
+      cp -R "$tmp/stillfail" "$new"
+    fi
+    # (a code that is over, 3, is said on: a container's entrypoint does not try it again)
+    join_station "$new/bin/stillfail" || exit $?
+    joining=""
+  else
+    pid=""
+  fi
+fi
+
 # Already on this release, and running as its service would: nothing to do (unless locally replaced).
-if [ -n "$pid" ] && [ ! -f "$app/OVERRIDE" ] && [ -f "$app/VERSION" ] && cmp -s "$tmp/stillfail/VERSION" "$app/VERSION" && same_service; then
+if [ -n "$pid" ] && started_ready "$(said startedAt)" && [ ! -f "$app/OVERRIDE" ] && [ -f "$app/VERSION" ] && cmp -s "$tmp/stillfail/VERSION" "$app/VERSION" && same_service; then
+  name_station
   ensure_rescue
   cp "$tmp/stillfail/CHANNEL" "$app/CHANNEL" 2>/dev/null || true
   echo "${say("cloud.install.upToDate", { version: '$(cut -c1-7 "$app/VERSION")' })}"
@@ -1211,7 +1756,7 @@ swap_app() {
 }
 
 # Handed over without stopping: the new release goes where the old one was, and the running station execs it. Only a
-# launcher that becomes the release's own as it hands over (\`renew\`, station/native/launcher/src/run.rs) is handed
+# launcher that becomes the release's own as it hands over (\`renew\`, pion/launcher/launcher/src/renew.pion) is handed
 # over to: one from before would run on, never changed, until the machine's next start; it is restarted once instead.
 handed=""
 if [ -n "$pid" ] && [ -n "$(said handoff)" ] && [ -n "$(said renew)" ] && same_service; then
@@ -1222,15 +1767,42 @@ if [ -n "$pid" ] && [ -n "$(said handoff)" ] && [ -n "$(said renew)" ] && same_s
   echo "${say("cloud.install.handoff.start")}"
   is_our_station_pid "$pid" && kill -USR2 "$pid" || true
   # The new one's 60 s to be ready and 90 s to take over (launcher/src/lifecycle.rs Times), and some.
-  for _ in $(seq 1 180); do
-    sleep 1
+  # Poll at 200 ms against wall-clock seconds and tick budget so handover finishes promptly without stretching,
+  # octal-parsing leading zeros, or hanging if the wall clock jumps backward.
+  handoff_wait="\${STILLFAIL_HANDOFF_WAIT:-180}"
+  case "$handoff_wait" in ''|*[!0-9]*) handoff_wait=180 ;; esac
+  while :; do
+    case "$handoff_wait" in
+      0?*) handoff_wait="\${handoff_wait#0}" ;;
+      *) break ;;
+    esac
+  done
+  handoff_now=$(date +%s 2>/dev/null || true)
+  case "$handoff_now" in ''|*[!0-9]*) handoff_now="" ;; esac
+  handoff_end=""
+  [ -z "$handoff_now" ] || handoff_end=$((handoff_now + handoff_wait))
+  handoff_ticks=0
+  handoff_max_ticks=$((handoff_wait * 5))
+  while [ "$handoff_wait" -gt 0 ]; do
+    if sleep 0.2 2>/dev/null; then
+      handoff_ticks=$((handoff_ticks + 1))
+    else
+      sleep 1
+      handoff_ticks=$((handoff_ticks + 5))
+    fi
     cur_started=$(said startedAt)
     cur_pid=$(said pid)
-    if [ -n "$cur_started" ] && [ "$cur_started" != "$started" ] && [ -n "$cur_pid" ] && kill -0 "$cur_pid" 2>/dev/null; then
+    if started_ready "$cur_started" && [ "$cur_started" != "$started" ] && [ -n "$cur_pid" ] && kill -0 "$cur_pid" 2>/dev/null; then
       [ "$cur_pid" = "$pid" ] && handed=yes
       break
     fi
     [ -f "$data/run/handoff-failed" ] && break
+    if [ -n "$handoff_end" ]; then
+      handoff_now=$(date +%s 2>/dev/null || true)
+      case "$handoff_now" in ''|*[!0-9]*) handoff_now="" ;; esac
+      [ -z "$handoff_now" ] || [ "$handoff_now" -lt "$handoff_end" ] || break
+    fi
+    [ "$handoff_ticks" -lt "$handoff_max_ticks" ] || break
   done
   cur_started=$(said startedAt)
   cur_pid=$(said pid)
@@ -1252,7 +1824,7 @@ if [ -n "$pid" ] && [ -n "$(said handoff)" ] && [ -n "$(said renew)" ] && same_s
     exit 1
   elif [ -f "$data/run/handoff-failed" ]; then
     echo "${say("cloud.install.handoff.failed", { why: '$(cat "$data/run/handoff-failed")' })}" >&2
-  elif [ -n "$cur_started" ] && [ "$cur_started" != "$started" ] && [ -n "$cur_pid" ] && kill -0 "$cur_pid" 2>/dev/null; then
+  elif started_ready "$cur_started" && [ "$cur_started" != "$started" ] && [ -n "$cur_pid" ] && kill -0 "$cur_pid" 2>/dev/null; then
     # It went down mid-way and its service started the new release with a verified live PID: done, the usual way.
     handed=restarted
     rm -rf "$app.old" "$data/app.before-replace"
@@ -1311,7 +1883,7 @@ rollback_restart() {
     rb_start_ok=yes
     if use_launchd; then
       if [ -n "$had_prev_service" ] && [ -f "$tmp/service.old" ]; then
-        cp "$tmp/service.old" "$plist" || rb_start_ok=""
+        put_plist "$tmp/service.old" "$plist" || rb_start_ok=""
         launchctl enable "gui/$(id -u)/$label" 2>/dev/null || true
         rb_boot=""
         for _ in 1 2 3 4 5; do launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null && { rb_boot=yes; break; }; sleep 1; done
@@ -1439,17 +2011,9 @@ ln -sf "$app/bin/stillfail" "$HOME/.local/bin/$product" || rollback_restart "fai
 # Installed again after stillfail uninstall (or the app's 卸载本机 Station): no longer said so.
 rm -f "$data/uninstalled"
 
-if [ -n "$token" ] || [ -n "$token_file" ]; then
-  echo "${say("cloud.install.join")}"
-  # (its data named: called as \`stillfail\`, the command takes ~/.stillfail, not another product's ~/.monoid)
-  if [ -n "$token_file" ]; then
-    set -- --token-file "$token_file"
-  else
-    set -- "$token"
-  fi
-  if ! STILLFAIL_DATA="$data" "$app/bin/stillfail" station enroll "$origin" "$@" --stay \${lock:+--lock "$lock"} \${rig:+--rig "\${rig#rig:}"}; then
-    rollback_restart "enroll failed"
-  fi
+if [ -n "$joining" ] && ! join_station "$app/bin/stillfail"; then
+  rollback_restart "enroll failed"
+  exit 1
 fi
 
 # Wait for the new launcher+station to publish a fresh \`startedAt\` receipt (written only after Node/station takes over)
@@ -1461,7 +2025,7 @@ wait_station_ready() {
   for _ in $(seq 1 "$ws_wait"); do
     cur_started=$(said startedAt)
     cur_pid=$(said pid)
-    if [ -n "$cur_started" ] && [ "$cur_started" != "$prev_started" ] && [ -n "$cur_pid" ] && kill -0 "$cur_pid" 2>/dev/null; then
+    if started_ready "$cur_started" && [ "$cur_started" != "$prev_started" ] && [ -n "$cur_pid" ] && kill -0 "$cur_pid" 2>/dev/null; then
       return 0
     fi
     case "$ws_mode" in
@@ -1491,10 +2055,11 @@ wait_station_ready() {
 }
 
 if [ -n "$handed" ]; then
+  name_station
   ensure_rescue
 elif use_launchd; then
   mkdir -p "$(dirname "$plist")" || rollback_restart "failed to create LaunchAgents directory"
-  if ! cp "$tmp/service" "$plist"; then
+  if ! ready_launcher || ! put_plist "$tmp/service" "$plist"; then
     rollback_restart "failed to write LaunchAgent plist"
   fi
   service_written=yes

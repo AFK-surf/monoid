@@ -6,7 +6,9 @@
 // `{audio: {ts}}`, `{clipboard}`, `{cursor}`, `{cursorImage}`) and `{state}` whole each time it changes. The link
 // dropping opens the view again after `REOPEN_MS`; another mode or size asked opens the next stream before the one it
 // takes the place of is let go of. Before each open the station must have said its screens in this authorization and the
-// screen be among them (`checkConfirmedTarget`), and the viewer drives only where their role lets them (`mayDrive`). The
+// screen be among them (`checkConfirmedTarget`), and the viewer drives only where their role lets them (`mayDrive`). An
+// Android screen or simulator that goes (`screen_returns`) leaves the view open and `away`, opened again as the station
+// lists it, as a view opened then but for what its person chose; while such a view is open the list is followed. The
 // view is held open as `cc_calls_open.pion` says, ended `auth_stale` the moment what it was asked under moves.
 // Its picture and sound are read by the shell and said to the app itself where it can (`socket.tap`, the shell's
 // `istream.tap`, for the page's call; `cursor`: the pointer too, for a page that takes it alone): what it leaves here is
@@ -34,8 +36,10 @@ struct ScreenOpen {
   look : (Option[Region], Int, Int) -> Unit
   /// Why it is refused (not driving, no such clipboard), or none.
   clipboard : (String, Bytes, Bool, Option[String]) -> Option[protocol::CoreError]
-  /// The station's list changed: who is on it may have.
+  /// The station's list changed: who is on it may have, or its device is back.
   listed : () -> Unit
+  /// Its screen returns once it goes (`screen_returns`): the station's list is followed for it.
+  follows : () -> Bool
 }
 
 /// How a view's stream ended (`Outcome`).
@@ -100,10 +104,6 @@ fn is_obj(j : Option[base_codec::Json]) -> Bool {
     Some(base_codec::Json::Obj(_)) => true
     _ => false
   }
-}
-
-fn cut_str(s : String, most : Int) -> String {
-  if s.length() > most { s.slice(0, most) } else { s }
 }
 
 /// What a failure to open a view says the view is now (`verdict`): done for good (a phase and its words), or worth
@@ -198,14 +198,7 @@ fn ClientCore::call_screen_view(self : ClientCore, id : Int64, params : base_cod
   }
   let device = self.device_id
   // What the page is told (`ScreenViewState`), as it is now.
-  let state : Array[(String, base_codec::Json)] = [
-    ("phase", base_codec::json_str("connecting")),
-    ("title", base_codec::json_str("")),
-    ("control", base_codec::json_bool(false)),
-    ("may", base_codec::json_bool(may)),
-    ("others", base_codec::json_arr([])),
-    ("line", base_codec::json_str("")),
-  ]
+  let state = screen_state_fresh(may)
   let set = fn(k : String, v : base_codec::Json) -> Unit { base_codec::json_obj_set(state, k, v) }
   let del = fn(k : String) -> Unit { obj_del(state, k) }
   let has = fn(k : String) -> Bool { base_codec::json_obj_get(state, k).is_some() }
@@ -467,6 +460,7 @@ fn ClientCore::call_screen_view(self : ClientCore, id : Int64, params : base_cod
     turn,
     asked,
     whole,
+    looking,
     on_it,
     driving,
     on_views,
@@ -481,6 +475,9 @@ fn ClientCore::call_screen_view(self : ClientCore, id : Int64, params : base_cod
     controlled_by_mine,
     let_go,
     mine,
+    chosen: None,
+    away: false,
+    from_away: false,
     misses: 0,
     ready: None,
   }
@@ -522,13 +519,14 @@ fn ClientCore::call_screen_view(self : ClientCore, id : Int64, params : base_cod
           _ => ()
         }
       }
-      if control_now() || t == "window" {
+      if control_now() || t == "window" || t == "display" || t == "previews" {
         write(screen_input_frame(input))
       }
     },
     control: fn(on : Bool) -> Unit {
       auto[0] = false
       let next = on && may
+      r.chosen = Some(on)
       // Asked by its person: over having been made to only look, then and when it opens again.
       if next {
         let b = bounds[0].copy()
@@ -599,10 +597,20 @@ fn ClientCore::call_screen_view(self : ClientCore, id : Int64, params : base_cod
         mark_denied()
         return
       }
+      if r.away {
+        self.screen_back(r)
+        return
+      }
+      // (between streams, a screen that returns no longer listed: waited for, another listed under its id a new one)
+      if screen_returns(p) && r.reopen[0].is_none() && self.screen_unlisted(r) {
+        self.screen_away(r)
+        return
+      }
       self.screen_resume(r)
       let _ = tell()
       self.screen_relisted(r)
     },
+    follows: fn() -> Bool { screen_returns(p) && !c.over },
   })
   // Already refused its screens in this authorization: done at once.
   if view_denied() {
@@ -611,6 +619,18 @@ fn ClientCore::call_screen_view(self : ClientCore, id : Int64, params : base_cod
   }
   self.screen_view_run(r)
   None
+}
+
+/// What a view says as it is opened, before anything is known of its screen.
+fn screen_state_fresh(may : Bool) -> Array[(String, base_codec::Json)] {
+  [
+    ("phase", base_codec::json_str("connecting")),
+    ("title", base_codec::json_str("")),
+    ("control", base_codec::json_bool(false)),
+    ("may", base_codec::json_bool(may)),
+    ("others", base_codec::json_arr([])),
+    ("line", base_codec::json_str("")),
+  ]
 }
 
 /// What a view holds as it runs (the state of `view` the TypeScript core keeps in its closure). None of its closures
@@ -635,6 +655,8 @@ struct ScreenRun {
   turn : Array[Int]
   asked : Array[String]
   whole : String
+  /// The part of the screen the page last said it shows, and how large.
+  looking : Array[(Option[Region], Int, Int)]
   on_it : Array[Option[Array[String]]]
   driving : Array[Option[Array[String]]]
   on_views : Array[Option[base_codec::Json]]
@@ -649,6 +671,12 @@ struct ScreenRun {
   controlled_by_mine : () -> Bool
   let_go : () -> Unit
   mine : Array[String]
+  /// 控制 or 只看 as its person last chose on this view (none: never), unlike what was done to it.
+  mut chosen : Option[Bool]
+  /// Its device gone, waited for (`screen_away`): no stream, and none asked till it is listed.
+  mut away : Bool
+  /// Reopening after `away` (`screen_back`), cleared once a stream opens or the view goes `away` again.
+  mut from_away : Bool
   /// Streams dropped or not opened in a row (`REOPEN_MS`'s step).
   mut misses : Int
   /// The next stream, opened before the one it takes the place of was let go of: its stream and what it asked.

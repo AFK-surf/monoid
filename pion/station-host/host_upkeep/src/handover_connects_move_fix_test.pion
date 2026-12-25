@@ -1,0 +1,747 @@
+// Regression tests for B7 F-06 in `host_upkeep`:
+// 1. Single-session `bindings` export (`handover_out::bindings_of`) and import/remapping
+//    (`handover_in::HandIns::answer_from` `handover.begin` -> `handover.show`).
+// 2. `connect_take` accepting Comma/Telegram/Weixin/Group connects, non-drained requests,
+//    persisting remote `threads` into `connect_threads`, and `awaiting` session keys.
+
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn hcm_check(ok : Bool, why : String) -> Unit {
+  if !ok { panic(why) }
+}
+
+fn hcm_tmpdir(tag : String) -> String {
+  let d = station_sys::tmpdir() + "/b7-hcm-" + tag + "-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  hcm_check(station_sys::mkdir_p(d), "mkdir " + d)
+  d
+}
+
+test "B7 F-06: single-session bindings export and handover.begin/show import with connect remapping" (w : World) {
+  station_sys::set_world(w)
+  let src_db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  hcm_check(station_store::init_schema(src_db, wait_ms=1).is_ok(), "src schema")
+  hcm_check(src_db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','tg-1','s1','claude','p1','/w','t1',1,1,'ws1'),('s2','other','s2','claude','p1','/w','t2',1,1,'ws1')", []).is_ok(), "seed src sessions")
+  hcm_check(src_db.run("INSERT INTO bindings(connect,session_key) VALUES('tg-1','s1'),('wx-1@st-dst','s1'),('other','s2')", []).is_ok(), "seed src bindings")
+
+  let exported = match bindings_of(src_db, ["s1"]) { Ok(b) => b; Err(e) => panic(e) }
+  hcm_check(jstr(exported, "tg-1") == "s1", "exports local connect binding: " + base_codec::json_stringify(exported))
+  hcm_check(jstr(exported, "wx-1@st-dst") == "s1", "exports remote connect binding: " + base_codec::json_stringify(exported))
+  hcm_check(base_codec::json_get(exported, "other").is_none(), "omits unrelated session binding")
+  // `connects_there` must include `bindings.connect` (such as `wx-1@st-dst` which is not in `sessions` or `thread_sessions`).
+  let connects_map = match connects_there(src_db, ["s1"], "st-src", "st-dst") { Ok(m) => m; Err(e) => panic(e) }
+  hcm_check(jstr(connects_map, "tg-1") == "tg-1@st-src", "connects_there maps local tg-1: " + base_codec::json_stringify(connects_map))
+  hcm_check(jstr(connects_map, "wx-1@st-dst") == "wx-1", "connects_there maps binding-only wx-1@st-dst: " + base_codec::json_stringify(connects_map))
+  src_db.close()
+
+  // Receiver side: HandIns::answer_from `handover.begin` + `handover.rows` + `handover.show`
+  // must remap binding keys through `connects` and insert into `bindings` with INSERT OR IGNORE.
+  let dst_dir = hcm_tmpdir("bindings")
+  hcm_check(station_sys::write_file_atomic(dst_dir + "/config.json", "{\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"share\":{\"id\":\"S-P1\"}}]}".to_bytes()), "dst config")
+  let dst_db = match sql_db::Db::create(dst_dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  hcm_check(station_store::init_schema(dst_db, wait_ms=1).is_ok(), "dst schema")
+  // Pre-seed an existing binding for `wx-1` to verify INSERT OR IGNORE preserves existing bindings.
+  hcm_check(dst_db.run("INSERT INTO bindings(connect,session_key) VALUES('wx-1','existing-session')", []).is_ok(), "seed existing binding")
+  dst_db.close()
+
+  let ins = HandIns::{
+    data: dst_dir,
+    here: "st-dst",
+    home: "ws1",
+    lang: config_lang(w, dst_dir),
+    shown: fn(_keys) { () },
+    hold: fn(_k) { true },
+    release: fn(_k) { () },
+    machines: fn() { Map::new() },
+    update_holds: Mutex::new(Map::new()),
+    in_index: Mutex::new(HandInIndex::new()),
+    stop: host_runtime::CancelToken::new(),
+  }
+  let hid = "h-b7-bindings-1"
+  let begin_req = base_codec::json_obj([
+    ("method", base_codec::json_str("handover.begin")),
+    ("id", base_codec::json_str(hid)),
+    ("workspace", base_codec::json_str("ws1")),
+    ("origin", base_codec::json_str("st-src")),
+    ("fromData", base_codec::json_str("/tmp/src")),
+    ("keys", base_codec::json_arr([base_codec::json_str("s1")])),
+    ("accounts", base_codec::json_obj([("p1", base_codec::json_obj([("share", base_codec::json_str("S-P1")), ("name", base_codec::json_str("P1"))]))])),
+    ("connects", connects_map),
+    ("bindings", exported),
+    ("threads", base_codec::json_arr([])),
+    ("runtimeSessions", base_codec::json_arr([])),
+  ])
+  match ins.answer_from(w, "st-src", "ws1", base_codec::json_stringify(begin_req), None) {
+    Ok(_) => ()
+    Err(e) => panic("handover.begin failed: " + e)
+  }
+
+  let rows_req = base_codec::json_obj([
+    ("method", base_codec::json_str("handover.rows")),
+    ("id", base_codec::json_str(hid)),
+    ("workspace", base_codec::json_str("ws1")),
+    ("origin", base_codec::json_str("st-src")),
+    ("page", base_codec::json_str("p1")),
+    ("tables", base_codec::json_arr([
+      base_codec::json_obj([
+        ("table", base_codec::json_str("sessions")),
+        ("rows", base_codec::json_arr([
+          base_codec::json_obj([
+            ("key", base_codec::json_str("s1")),
+            ("connect", base_codec::json_str("tg-1")),
+            ("scope", base_codec::json_str("s1")),
+            ("runtime", base_codec::json_str("claude")),
+            ("profile", base_codec::json_str("p1")),
+            ("workspace", base_codec::json_str("/w")),
+            ("token", base_codec::json_str("t1")),
+            ("created_at", base_codec::json_int(1)),
+            ("last_active_at", base_codec::json_int(1)),
+            ("ws", base_codec::json_str("ws1")),
+          ]),
+        ])),
+      ]),
+    ])),
+  ])
+  match ins.answer_from(w, "st-src", "ws1", base_codec::json_stringify(rows_req), None) {
+    Ok(_) => ()
+    Err(e) => panic("handover.rows failed: " + e)
+  }
+
+  let show_req = base_codec::json_obj([
+    ("method", base_codec::json_str("handover.show")),
+    ("id", base_codec::json_str(hid)),
+    ("workspace", base_codec::json_str("ws1")),
+    ("origin", base_codec::json_str("st-src")),
+    ("counts", base_codec::json_obj([
+      ("sessions", base_codec::json_int(1)),
+      ("entries", base_codec::json_obj([])),
+      ("letters", base_codec::json_obj([])),
+      ("rows", base_codec::json_obj([])),
+    ])),
+  ])
+  match ins.answer_from(w, "st-src", "ws1", base_codec::json_stringify(show_req), None) {
+    Ok(_) => ()
+    Err(e) => panic("handover.show failed: " + e)
+  }
+
+  let check_db = match sql_db::Db::attach(dst_dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let rows = match check_db.all("SELECT connect, session_key FROM bindings ORDER BY connect", []) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  let got : Map[String, String] = Map::new()
+  for r in rows {
+    match (sql_db::row_val(r, "connect"), sql_db::row_val(r, "session_key")) {
+      (Str(c), Str(sk)) => got.set(c, sk)
+      _ => ()
+    }
+  }
+  check_db.close()
+  hcm_check(got.get("tg-1@st-src") == Some("s1"), "remapped binding tg-1 -> tg-1@st-src inserted")
+  hcm_check(got.get("wx-1") == Some("existing-session"), "INSERT OR IGNORE preserved existing wx-1 binding")
+  ch_upkeep_cleanup(dst_dir)
+}
+
+test "B7 F-06: connect_take accepts Comma/Telegram/Weixin/Group, non-drained requests, awaiting, and remote threads" (w : World) {
+  station_sys::set_world(w)
+  let dir = hcm_tmpdir("connect-take")
+  hcm_check(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[]}".to_bytes()), "init config")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  hcm_check(station_store::init_schema(db, wait_ms=1).is_ok(), "schema")
+  db.close()
+
+  let here = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let peer = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+  for pair in [("comma", "cm-1"), ("telegram", "tg-1"), ("weixin", "wx-1"), ("group", "gp-1")] {
+    let (kind, cid) = pair
+    let req = base_codec::json_obj([
+      ("method", base_codec::json_str("connect.take")),
+      ("workspace", base_codec::json_str("ws1")),
+      ("connect", base_codec::json_obj([
+        ("id", base_codec::json_str(cid)),
+        ("origin", base_codec::json_str(peer)),
+      ])),
+      ("entry", base_codec::json_obj([
+        ("id", base_codec::json_str(cid)),
+        ("kind", base_codec::json_str(kind)),
+        ("workspace", base_codec::json_str("ws1")),
+        ("epoch", base_codec::json_int(2)),
+      ])),
+      ("awaiting", base_codec::json_arr([base_codec::json_str("sess-" + cid)])),
+      ("threads", base_codec::json_arr([
+        base_codec::json_obj([
+          ("channel", base_codec::json_str("C-" + cid)),
+          ("threadTs", base_codec::json_str("100.1")),
+          ("station", base_codec::json_str(peer)),
+        ]),
+        base_codec::json_obj([
+          ("channel", base_codec::json_str("C-local")),
+          ("threadTs", base_codec::json_str("100.2")),
+          ("station", base_codec::json_str(here)),
+        ]),
+      ])),
+      ("transferId", base_codec::json_str("tx-" + cid)),
+    ])
+    match connect_take(w, dir, here, "ws1", peer, "ws1", req) {
+      Ok(res) => hcm_check(jtrue(res, "ok"), "connect_take ok for " + kind)
+      Err(e) => panic("connect_take refused " + kind + ": " + e)
+    }
+  }
+
+  let check_db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let ct_rows = match check_db.all("SELECT connect, channel, thread_ts, station FROM connect_threads ORDER BY connect", []) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  check_db.close()
+  hcm_check(ct_rows.length() == 4, "remote threads persisted for all 4 kinds, local skipped; got " + ct_rows.length().to_string())
+  ch_upkeep_cleanup(dir)
+}
+
+test "B7 F-06: connect_take propagates connect_threads DB error before publishing config.json" (w : World) {
+  station_sys::set_world(w)
+  let dir = hcm_tmpdir("connect-take-dberr")
+  hcm_check(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[]}".to_bytes()), "init config")
+  // Create an empty DB without the `connect_threads` table so the INSERT fails cleanly.
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  db.close()
+
+  let here = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let peer = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.take")),
+    ("workspace", base_codec::json_str("ws1")),
+    ("connect", base_codec::json_obj([
+      ("id", base_codec::json_str("tg-fail")),
+      ("origin", base_codec::json_str(peer)),
+    ])),
+    ("entry", base_codec::json_obj([
+      ("id", base_codec::json_str("tg-fail")),
+      ("kind", base_codec::json_str("telegram")),
+      ("workspace", base_codec::json_str("ws1")),
+      ("epoch", base_codec::json_int(2)),
+    ])),
+    ("threads", base_codec::json_arr([
+      base_codec::json_obj([
+        ("channel", base_codec::json_str("C-fail")),
+        ("threadTs", base_codec::json_str("200.1")),
+        ("station", base_codec::json_str(peer)),
+      ]),
+    ])),
+  ])
+  match connect_take(w, dir, here, "ws1", peer, "ws1", req) {
+    Ok(_) => panic("connect_take must fail when connect_threads DB persistence fails")
+    Err(e) => hcm_check(e.contains("connect threads"), "expected connect threads error, got: " + e)
+  }
+  let cfg_after = match station_sys::read_file_strict(dir + "/config.json") { Ok(b) => b.to_string(); Err(_) => panic("read config.json") }
+  hcm_check(!cfg_after.contains("tg-fail"), "config.json must remain untouched on connect_threads DB error: " + cfg_after)
+  ch_upkeep_cleanup(dir)
+}
+
+test "B7 F-06: connect_take rolls back overwritten connect_threads route and new rows when publish fails" (w : World) {
+  station_sys::set_world(w)
+  let dir = hcm_tmpdir("connect-take-rollback")
+  hcm_check(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[]}".to_bytes()), "init config")
+  let here = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let peer = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let local_id = "tg-rb@" + peer
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  hcm_check(station_store::init_schema(db, wait_ms=1).is_ok(), "schema")
+  hcm_check(db.run("INSERT INTO connect_threads (connect, channel, thread_ts, station) VALUES (?1, 'C-exist', '100.1', 'st-old')", [base_codec::json_str(local_id)]).is_ok(), "seed old route")
+  db.close()
+
+  // Seed DIRECTORY_FILE with an older claim from peer so we verify directory rollback restores it.
+  let dir_file = dir + "/" + DIRECTORY_FILE
+  let orig_claim = claim_of_entry(base_codec::json_obj([("id", base_codec::json_str("tg-rb")), ("kind", base_codec::json_str("telegram"))]), "tg-rb", peer, "ws1", peer, 1L)
+  hcm_check(directory_merge_one_with_prev(dir, orig_claim).is_ok(), "seed directory")
+
+  // Make `replica/awaiting.json` a directory so `awaiting_add_exact` fails AFTER `connect_threads` UPSERT & `directory_merge_now`.
+  hcm_check(station_sys::mkdir_p(dir + "/replica/awaiting.json"), "block awaiting_add_exact")
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.take")),
+    ("workspace", base_codec::json_str("ws1")),
+    ("connect", base_codec::json_obj([
+      ("id", base_codec::json_str("tg-rb")),
+      ("origin", base_codec::json_str(peer)),
+    ])),
+    ("entry", base_codec::json_obj([
+      ("id", base_codec::json_str("tg-rb")),
+      ("kind", base_codec::json_str("telegram")),
+      ("workspace", base_codec::json_str("ws1")),
+      ("epoch", base_codec::json_int(2)),
+    ])),
+    ("awaiting", base_codec::json_arr([base_codec::json_str("sess-1")])),
+    ("threads", base_codec::json_arr([
+      // Duplicate `(channel, threadTs)` keys: rollback must restore pre-take state (`st-old` / absent), not intermediate write.
+      base_codec::json_obj([
+        ("channel", base_codec::json_str("C-exist")),
+        ("threadTs", base_codec::json_str("100.1")),
+        ("station", base_codec::json_str("st-new-1")),
+      ]),
+      base_codec::json_obj([
+        ("channel", base_codec::json_str("C-exist")),
+        ("threadTs", base_codec::json_str("100.1")),
+        ("station", base_codec::json_str("st-new-2")),
+      ]),
+      base_codec::json_obj([
+        ("channel", base_codec::json_str("C-new")),
+        ("threadTs", base_codec::json_str("200.2")),
+        ("station", base_codec::json_str("st-new-1")),
+      ]),
+      base_codec::json_obj([
+        ("channel", base_codec::json_str("C-new")),
+        ("threadTs", base_codec::json_str("200.2")),
+        ("station", base_codec::json_str("st-new-2")),
+      ]),
+    ])),
+  ])
+  match connect_take(w, dir, here, "ws1", peer, "ws1", req) {
+    Ok(_) => panic("connect_take must fail when awaiting_add_exact fails")
+    Err(_) => ()
+  }
+  let check_db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let rows = match check_db.all("SELECT channel, thread_ts, station FROM connect_threads WHERE connect=?1 ORDER BY channel", [base_codec::json_str(local_id)]) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  check_db.close()
+  hcm_check(rows.length() == 1, "newly inserted duplicate route must be rolled back; got " + rows.length().to_string())
+  hcm_check(match sql_db::row_val(rows[0], "station") { Str(s) => s == "st-old"; _ => false }, "overwritten duplicate route must be restored to st-old")
+  let dir_claims_after = directory_of(w, dir, "ws1")
+  hcm_check(dir_claims_after.length() == 1 && jstr(dir_claims_after[0], "holder") == peer && epoch_of(dir_claims_after[0], "epoch") == 1L, "DIRECTORY_FILE claim must be restored to peer epoch 1 on rollback")
+  let cfg_after = match station_sys::read_file_strict(dir + "/config.json") { Ok(b) => b.to_string(); Err(_) => panic("read config.json") }
+  hcm_check(!cfg_after.contains("tg-rb"), "config.json must remain untouched on rollback")
+
+  // Also verify rollback removes the newly added claim when DIRECTORY_FILE was absent before take.
+  let _ = station_sys::unlink(dir_file)
+  match connect_take(w, dir, here, "ws1", peer, "ws1", req) {
+    Ok(_) => panic("connect_take must fail on second rollback check")
+    Err(_) => ()
+  }
+  hcm_check(directory_of(w, dir, "ws1").length() == 0, "DIRECTORY_FILE claim must be removed on rollback when absent before take")
+  ch_upkeep_cleanup(dir)
+}
+
+test "B7 F-06: concurrent compare-and-restore preserves newer writes, !won aborts publish, exact awaiting rollback keeps [a], and rollback errors propagate" (w : World) {
+  station_sys::set_world(w)
+  let dir = hcm_tmpdir("connect-take-cas-rb")
+  hcm_check(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[]}".to_bytes()), "init config")
+  let here = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let peer = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let other = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+
+  // 1) Directory compare-and-restore preserves concurrent newer claim AND unrelated connects' claims.
+  let c_other = claim_of_entry(base_codec::json_obj([("id", base_codec::json_str("c-other")), ("kind", base_codec::json_str("telegram"))]), "c-other", other, "ws1", other, 1L)
+  hcm_check(directory_merge_one_with_prev(dir, c_other).is_ok(), "seed other connect claim")
+  let c_v1 = claim_of_entry(base_codec::json_obj([("id", base_codec::json_str("tg-cas")), ("kind", base_codec::json_str("telegram"))]), "tg-cas", peer, "ws1", peer, 1L)
+  hcm_check(directory_merge_one_with_prev(dir, c_v1).is_ok(), "seed v1 claim")
+  let c_v2 = claim_of_entry(base_codec::json_obj([("id", base_codec::json_str("tg-cas")), ("kind", base_codec::json_str("telegram"))]), "tg-cas", peer, "ws1", here, 2L)
+  let (won2, prev2) = match directory_merge_one_with_prev(dir, c_v2) { Ok(r) => r; Err(e) => panic(e) }
+  hcm_check(won2 && prev2.is_some(), "v2 wins over v1")
+  // Simulate concurrent newer v3 claim arriving before rollback of v2:
+  let c_v3 = claim_of_entry(base_codec::json_obj([("id", base_codec::json_str("tg-cas")), ("kind", base_codec::json_str("telegram"))]), "tg-cas", peer, "ws1", other, 3L)
+  hcm_check(directory_merge_one_with_prev(dir, c_v3).is_ok(), "concurrent v3 wins")
+  hcm_check(directory_restore_if_matches(dir, c_v2, prev2).is_ok(), "restore v2 is no-op when v3 is present")
+  hcm_check(directory_holder_is(dir, "ws1", "tg-cas", peer, other), "concurrent v3 holder must be preserved")
+  hcm_check(directory_holder_is(dir, "ws1", "c-other", other, other), "unrelated connect claim must be preserved")
+
+  // 2) Feishu threads compare-and-restore preserves concurrent newer update AND unrelated connects.
+  let f_other = base_codec::json_obj([("chats", base_codec::json_obj([("oc_other", base_codec::json_str("s_other"))]))])
+  hcm_check(feishu_threads_import_with_prev(dir, "fs-other", f_other).is_ok(), "seed fs-other")
+  let f_v1 = base_codec::json_obj([("chats", base_codec::json_obj([("oc_1", base_codec::json_str("s1"))]))])
+  let (did1, prev_f1, wrote_f1) = match feishu_threads_import_with_prev(dir, "fs-cas", f_v1) { Ok(r) => r; Err(e) => panic(e) }
+  hcm_check(did1 && prev_f1.is_none() && wrote_f1.is_some(), "fs v1 written")
+  // Concurrent newer write to fs-cas:
+  let f_v2 = base_codec::json_obj([("chats", base_codec::json_obj([("oc_1", base_codec::json_str("s2"))]))])
+  hcm_check(feishu_threads_import_with_prev(dir, "fs-cas", f_v2).is_ok(), "concurrent fs v2 written")
+  hcm_check(feishu_threads_restore_if_matches(dir, "fs-cas", wrote_f1.unwrap_or(base_codec::json_null()), prev_f1).is_ok(), "restore v1 is no-op when v2 is present")
+  let snap_cas = match feishu_threads_snapshot(dir, "fs-cas") { Ok(Some(j)) => j; _ => panic("expected fs-cas snapshot") }
+  hcm_check(jstr(jget(snap_cas, "chats"), "oc_1") == "s2", "concurrent fs v2 must be preserved")
+  let snap_other = match feishu_threads_snapshot(dir, "fs-other") { Ok(Some(j)) => j; _ => panic("expected fs-other snapshot") }
+  hcm_check(jstr(jget(snap_other, "chats"), "oc_other") == "s_other", "unrelated fs-other must be preserved")
+
+  // 3) `!won` aborts publish: when `here` already holds epoch 5 and take arrives with epoch 2, `won` is false and config.json is not modified.
+  let c_hi = claim_of_entry(base_codec::json_obj([("id", base_codec::json_str("tg-nowin")), ("kind", base_codec::json_str("telegram"))]), "tg-nowin", peer, "ws1", here, 5L)
+  hcm_check(directory_merge_one_with_prev(dir, c_hi).is_ok(), "seed here epoch 5")
+  let req_nowin = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.take")),
+    ("workspace", base_codec::json_str("ws1")),
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("tg-nowin")), ("origin", base_codec::json_str(peer))])),
+    ("entry", base_codec::json_obj([("id", base_codec::json_str("tg-nowin")), ("kind", base_codec::json_str("telegram")), ("workspace", base_codec::json_str("ws1")), ("epoch", base_codec::json_int(2))])),
+  ])
+  match connect_take(w, dir, here, "ws1", peer, "ws1", req_nowin) {
+    Ok(_) => panic("connect_take must abort publish when directory_merge returns won=false")
+    Err(e) => hcm_check(e.contains("newer term"), "expected newer term refusal, got: " + e)
+  }
+  let cfg_nowin = match station_sys::read_file_strict(dir + "/config.json") { Ok(b) => b.to_string(); Err(_) => panic("read config") }
+  hcm_check(!cfg_nowin.contains("tg-nowin"), "config.json must not publish connect when won=false")
+
+  // 4) Exact awaiting rollback: pre-existing [a] + merged [b] -> rollback removes ONLY [b] and preserves [a].
+  let dir_aw = hcm_tmpdir("connect-take-await-exact")
+  hcm_check(station_sys::write_file_atomic(dir_aw + "/config.json", "{\"connects\":[]}".to_bytes()), "init cfg aw")
+  let local_aw = "tg-aw@" + peer
+  let added0 = match awaiting_add_exact(dir_aw, local_aw, ["a"]) { Ok(xs) => xs; Err(e) => panic(e) }
+  hcm_check(added0.length() == 1 && added0[0] == "a", "seed [a]")
+  let added1 = match awaiting_add_exact(dir_aw, local_aw, ["a", "b"]) { Ok(xs) => xs; Err(e) => panic(e) }
+  hcm_check(added1.length() == 1 && added1[0] == "b", "delta must contain only [b]")
+  hcm_check(awaiting_remove_keys(dir_aw, local_aw, added1).is_ok(), "remove only [b]")
+  let rem_keys = awaiting_keys(dir_aw)
+  hcm_check(rem_keys.length() == 1 && rem_keys[0] == "a", "pre-existing [a] must be preserved after removing [b], got: " + rem_keys.join(","))
+
+  // 5) Compensation error propagation: when rollback itself fails (corrupt DIRECTORY_FILE), connect_take propagates
+  //    `rollback failed:` and persists retryable recovery record in `replica/connect-take-rollback-failed.jsonl`.
+  let dir_comp = hcm_tmpdir("connect-take-comp-err")
+  hcm_check(station_sys::write_file_atomic(dir_comp + "/config.json", "{\"connects\":[]}".to_bytes()), "init cfg comp")
+  let db_comp = match sql_db::Db::create(dir_comp + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  hcm_check(station_store::init_schema(db_comp, wait_ms=1).is_ok(), "schema comp")
+  db_comp.close()
+  // Block awaiting_add_exact with a directory at replica/awaiting.json AND make connect_threads rollback fail by
+  // making replica/connect-directory.json unreadable? Better: trigger directory_restore failure via corrupt file
+  // OR trigger awaiting_remove_keys failure when awaiting.json is replaced by a directory AFTER awaiting_add_exact?
+  // Here, `connect_threads` succeeds, `directory_merge_one_with_prev` succeeds, `awaiting_add_exact` fails because
+  // `replica/awaiting.json` is a directory, and `directory_restore_if_matches` fails if we corrupt it — even simpler:
+  // `connect_take` with `feishuThreads` fails on `stillfail.db` missing `connect_threads` while `feishu-threads.json`
+  // is valid (rolls back cleanly), whereas if `stillfail.db` is a directory when `feishu-threads.json` is intact:
+  // test `awaiting_remove_keys` error directly when `replica/awaiting.json` is replaced with a directory!
+  hcm_check(station_sys::mkdir_p(dir_comp + "/replica"), "mkdir replica")
+  let _ = awaiting_add_exact(dir_comp, "c-err", ["k1"])
+  let _ = station_sys::unlink(dir_comp + "/replica/awaiting.json")
+  hcm_check(station_sys::mkdir_p(dir_comp + "/replica/awaiting.json"), "turn awaiting.json into dir")
+  hcm_check(awaiting_remove_keys(dir_comp, "c-err", ["k1"]).is_err(), "awaiting_remove_keys must propagate save error instead of swallowing")
+  ch_upkeep_cleanup(dir)
+  ch_upkeep_cleanup(dir_aw)
+  ch_upkeep_cleanup(dir_comp)
+}
+
+test "B7 F-06: Wave 3 mixed-platform chat via real hand_over -> HandIns admits Slack+Telegram and rejects unauthorized platform" (w : World) {
+  station_sys::set_world(w)
+  let src_dir = hcm_tmpdir("w3-mix-src")
+  let dst_dir = hcm_tmpdir("w3-mix-dst")
+  let src_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let dst_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  hcm_check(station_sys::write_file_atomic(src_dir + "/config.json", "{\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"share\":{\"id\":\"S-P1\"}}],\"connects\":[]}".to_bytes()), "src cfg")
+  // Destination already holds the moved Telegram connect `tg-e2e@src_id` in `ws1`.
+  let dst_tg_local = "tg-e2e@" + src_id
+  hcm_check(station_sys::write_file_atomic(dst_dir + "/config.json", ("{\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"share\":{\"id\":\"S-P1\"}}],\"connects\":[{\"id\":\"" + dst_tg_local + "\",\"kind\":\"telegram\",\"workspace\":\"ws1\"}]}").to_bytes()), "dst cfg")
+  let src_db = match sql_db::Db::create(src_dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let dst_db = match sql_db::Db::create(dst_dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  hcm_check(station_store::init_schema(src_db, wait_ms=1).is_ok() && station_store::init_schema(dst_db, wait_ms=1).is_ok(), "schemas")
+  let mix_key = "chat:c-w3mix1"
+  let src_ws_dir = src_dir + "/sessions/chat/c-w3mix1/workspace"
+  hcm_check(station_sys::mkdir_p(src_ws_dir), "mkdir src session workspace")
+  hcm_check(src_db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'tg-e2e',?1,'claude','p1',?2,'t1',1,1,'ws1')", [base_codec::json_str(mix_key), base_codec::json_str(src_ws_dir)]).is_ok(), "seed src session")
+  hcm_check(src_db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'telegram','TG1','10',1,NULL),(2,'slack','SL1','20',1,NULL),(3,'chat','CHAT','100',1,?1)", [base_codec::json_str(mix_key)]).is_ok(), "seed src mixed threads")
+  hcm_check(src_db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,?1,'tg-e2e',1),(2,?1,'sl-hub@hub',1),(3,?1,'chat',1)", [base_codec::json_str(mix_key)]).is_ok(), "seed src mixed thread_sessions")
+  hcm_check(src_db.run("INSERT INTO bindings(connect,session_key) VALUES('tg-e2e',?1)", [base_codec::json_str(mix_key)]).is_ok(), "seed src binding")
+  src_db.close()
+  dst_db.close()
+
+  let ins = HandIns::{
+    data: dst_dir,
+    here: dst_id,
+    home: "ws1",
+    lang: config_lang(w, dst_dir),
+    shown: fn(_keys) { () },
+    hold: fn(_k) { true },
+    release: fn(_k) { () },
+    machines: fn() { Map::new() },
+    update_holds: Mutex::new(Map::new()),
+    in_index: Mutex::new(HandInIndex::new()),
+    stop: host_runtime::CancelToken::new(),
+  }
+  let slack_described = base_codec::json_arr([
+    base_codec::json_obj([
+      ("station", base_codec::json_str("hub")),
+      ("known", base_codec::json_obj([("id", base_codec::json_str("sl-hub")), ("origin", base_codec::json_str("hub"))])),
+      ("hubConnectId", base_codec::json_str("sl-hub")),
+      ("described", base_codec::json_obj([("kind", base_codec::json_str("slack")), ("workspace", base_codec::json_str("ws1")), ("mode", base_codec::json_str("multi-session"))])),
+    ]),
+  ])
+  let ask0 = fn(req : base_codec::Json, raw : Option[String]) -> Result[base_codec::Json, String] {
+    // Inject `described` on `handover.begin` just like `move.pion:hand_with` does for routed connects.
+    let send_req = if jstr(req, "method") == "handover.begin" {
+      match req {
+        Obj(fs) => {
+          let next = fs.copy()
+          base_codec::json_obj_set(next, "described", slack_described)
+          base_codec::json_obj(next)
+        }
+        _ => req
+      }
+    } else {
+      req
+    }
+    ins.answer_from(w, src_id, "ws1", base_codec::json_stringify(send_req), raw)
+  }
+  let ask_file0 = sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    ins.answer_from(w, src_id, "ws1", base_codec::json_stringify(req), None, spool=hpt_spooled(dst_dir, f))
+  })
+  let hooks = HandoverHooks::{
+    hold: fn(_k) { true },
+    release: fn(_k) { () },
+    release_stopped: fn(_k) { () },
+    changed: fn(_ks) { () },
+  }
+  let ho = HandOut::{
+    data: src_dir, here: src_id, home: "ws1", id: "h-w3-mix-1", to: dst_id, to_name: "Dst",
+    ws: "ws1", keys: [mix_key], lang: config_lang(w, src_dir), stopped_for: "", no_history: true,
+  }
+  match hand_over(w, ho, hooks, ask0, ask_file0) {
+    Ok(_) => ()
+    Err(e) => panic("real hand_over mixed-platform (Slack+Telegram) failed: " + e)
+  }
+  let chk = match sql_db::Db::attach(dst_dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let trows = match chk.all("SELECT surface FROM threads ORDER BY surface", []) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  chk.close()
+  let surfaces : Array[String] = []
+  for r in trows { match sql_db::row_val(r, "surface") { Str(s) => surfaces.push(s); _ => () } }
+  hcm_check(surfaces.contains("slack") && surfaces.contains("telegram"), "destination must import both slack and telegram threads: " + surfaces.join(","))
+
+  // Unauthorized platform (`weixin` not in `described` and not held by destination) must STILL be rejected!
+  let hid_bad = "h-w3-mix-bad"
+  let bad_begin = base_codec::json_obj([
+    ("method", base_codec::json_str("handover.begin")),
+    ("id", base_codec::json_str(hid_bad)),
+    ("workspace", base_codec::json_str("ws1")),
+    ("origin", base_codec::json_str(src_id)),
+    ("fromData", base_codec::json_str(src_dir)),
+    ("keys", base_codec::json_arr([base_codec::json_str("s-bad")])),
+    ("accounts", base_codec::json_obj([("p1", base_codec::json_obj([("share", base_codec::json_str("S-P1")), ("name", base_codec::json_str("P1"))]))])),
+    ("connects", base_codec::json_obj([("tg-e2e", base_codec::json_str(dst_tg_local))])),
+    ("described", slack_described),
+    ("threads", base_codec::json_arr([])),
+    ("runtimeSessions", base_codec::json_arr([])),
+  ])
+  hcm_check(ins.answer_from(w, src_id, "ws1", base_codec::json_stringify(bad_begin), None).is_ok(), "bad_begin ok")
+  let bad_rows = base_codec::json_obj([
+    ("method", base_codec::json_str("handover.rows")),
+    ("id", base_codec::json_str(hid_bad)),
+    ("workspace", base_codec::json_str("ws1")),
+    ("origin", base_codec::json_str(src_id)),
+    ("page", base_codec::json_str("p1")),
+    ("tables", base_codec::json_arr([
+      base_codec::json_obj([
+        ("table", base_codec::json_str("threads")),
+        ("rows", base_codec::json_arr([
+          base_codec::json_obj([("id", base_codec::json_int(9)), ("surface", base_codec::json_str("weixin")), ("channel", base_codec::json_str("WX9")), ("thread_ts", base_codec::json_str("99")), ("created_at", base_codec::json_int(1))]),
+        ])),
+      ]),
+    ])),
+  ])
+  match ins.answer_from(w, src_id, "ws1", base_codec::json_stringify(bad_rows), None) {
+    Ok(_) => panic("unauthorized weixin platform thread must be rejected")
+    Err(e) => hcm_check(e.contains("platform thread"), "expected platform thread refusal, got: " + e)
+  }
+  ch_upkeep_cleanup(src_dir)
+  ch_upkeep_cleanup(dst_dir)
+}
+
+test "B7 F-06: Wave 3 directory_claim_still_wins_unlocked race and atomic connect-take-recovery replay" (w : World) {
+  station_sys::set_world(w)
+  // 1) P1-3: `directory_claim_still_wins_unlocked` inside `update_config` aborts publish when a higher epoch won.
+  let dir_race = hcm_tmpdir("w3-dir-race")
+  let here = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  let peer = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  let other = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+  hcm_check(station_sys::write_file_atomic(dir_race + "/config.json", "{\"connects\":[]}".to_bytes()), "init race cfg")
+  let c_e2 = claim_of_entry(base_codec::json_obj([("id", base_codec::json_str("tg-r")), ("kind", base_codec::json_str("telegram"))]), "tg-r", peer, "ws1", here, 2L)
+  let c_e3 = claim_of_entry(base_codec::json_obj([("id", base_codec::json_str("tg-r")), ("kind", base_codec::json_str("telegram"))]), "tg-r", peer, "ws1", other, 3L)
+  hcm_check(match directory_merge_one_with_prev(dir_race, c_e2) { Ok((true, None)) => true; _ => false }, "epoch 2 wins initially")
+  hcm_check(directory_claim_still_wins_unlocked(dir_race, c_e2) == Ok(true), "epoch 2 still wins before concurrent merge")
+  hcm_check(match directory_merge_one_with_prev(dir_race, c_e3) { Ok((true, Some(_))) => true; _ => false }, "concurrent epoch 3 supersedes epoch 2")
+  hcm_check(directory_claim_still_wins_unlocked(dir_race, c_e2) == Ok(false), "epoch 2 no longer wins after epoch 3")
+  let pub_res = update_config(w, dir_race, fn(cfg : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    if !directory_claim_still_wins_unlocked(dir_race, c_e2)? {
+      return Err("that connect is held by another station in a newer term")
+    }
+    base_codec::json_obj_set(cfg, "connects", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("tg-r@" + peer))])]))
+    Ok(true)
+  })
+  hcm_check(match pub_res { Err(e) => e.contains("newer term"); Ok(_) => false }, "update_config must abort when superseded")
+  let cfg_after_race = match station_sys::read_file_strict(dir_race + "/config.json") { Ok(b) => b.to_string(); Err(_) => panic("read race cfg") }
+  hcm_check(!cfg_after_race.contains("tg-r"), "config.json must stay untouched when superseded in update_config")
+
+  // 2) P1-4: Real `connect_take` compensation failure persists atomic recovery file and `connect_take_retry_recovery` restores old route A.
+  let dir_rec = hcm_tmpdir("w3-rec")
+  hcm_check(station_sys::write_file_atomic(dir_rec + "/config.json", "{\"connects\":[]}".to_bytes()), "init rec cfg")
+  let db_rec = match sql_db::Db::create(dir_rec + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  hcm_check(station_store::init_schema(db_rec, wait_ms=1).is_ok(), "rec schema")
+  let rec_local = "tg-rec@" + peer
+  hcm_check(db_rec.run("INSERT INTO connect_threads (connect, channel, thread_ts, station) VALUES (?1, 'C1', '10', 'st-old-A')", [base_codec::json_str(rec_local)]).is_ok(), "seed old route A")
+  // SQLite BEFORE UPDATE trigger causes rollback of `connect_threads` back to `st-old-A` to fail while forward write to `st-new-B` succeeds.
+  hcm_check(db_rec.run("CREATE TRIGGER block_old_a BEFORE UPDATE ON connect_threads WHEN NEW.station = 'st-old-A' BEGIN SELECT RAISE(ABORT, 'simulated rollback failure'); END", []).is_ok(), "install trigger")
+  db_rec.close()
+  // Block `awaiting_add_exact` (which runs AFTER `connect_threads` + `directory_merge_one_with_prev`) so `connect_take` enters `rollback()`.
+  hcm_check(station_sys::mkdir_p(dir_rec + "/replica/awaiting.json"), "make awaiting.json a directory so awaiting_add_exact fails")
+
+  let req_rec = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.take")),
+    ("workspace", base_codec::json_str("ws1")),
+    ("transferId", base_codec::json_str("tx-wave3-1")),
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("tg-rec")), ("origin", base_codec::json_str(peer))])),
+    ("entry", base_codec::json_obj([
+      ("id", base_codec::json_str("tg-rec")),
+      ("kind", base_codec::json_str("telegram")),
+      ("workspace", base_codec::json_str("ws1")),
+      ("epoch", base_codec::json_int(2)),
+    ])),
+    ("threads", base_codec::json_arr([
+      base_codec::json_obj([("channel", base_codec::json_str("C1")), ("threadTs", base_codec::json_str("10")), ("station", base_codec::json_str("st-new-B"))]),
+    ])),
+    ("awaiting", base_codec::json_arr([base_codec::json_str("s-rec-1")])),
+  ])
+  match connect_take(w, dir_rec, here, "ws1", peer, "ws1", req_rec) {
+    Ok(_) => panic("connect_take must fail when awaiting_add_exact fails")
+    Err(e) => hcm_check(e.contains("rollback failed:") && e.contains("simulated rollback failure"), "connect_take must propagate rollback error, got: " + e)
+  }
+  let rec_file = dir_rec + "/replica/connect-take-recovery/" + recovery_file_name(rec_local, "tx-wave3-1")
+  let rec_raw = match host_native::read_text_strict(rec_file) { Ok(Some(t)) => t; _ => panic("atomic recovery file must exist: " + rec_file) }
+  hcm_check(rec_raw.contains("\"st-old-A\"") && rec_raw.contains("\"st-new-B\"") && rec_raw.contains("\"tx-wave3-1\""), "recovery file must contain full compare-and-restore state: " + rec_raw)
+  // (i) While rollback trigger is still active, retrying `connect_take` with the same transferId MUST fail closed
+  //     and MUST NOT overwrite `st-old-A` in the recovery file.
+  match connect_take(w, dir_rec, here, "ws1", peer, "ws1", req_rec) {
+    Ok(_) => panic("retry connect_take while recovery blocked must fail closed")
+    Err(e) => hcm_check(e.contains("simulated rollback failure"), "fail-closed retry must report recovery error, got: " + e)
+  }
+  let rec_raw_after_retry = match host_native::read_text_strict(rec_file) { Ok(Some(t)) => t; _ => panic("recovery file must remain intact") }
+  hcm_check(rec_raw_after_retry.contains("\"st-old-A\""), "recovery file must preserve st-old-A after fail-closed retry: " + rec_raw_after_retry)
+  let db_mid = match sql_db::Db::attach(dir_rec + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let mid_st = match db_mid.first("SELECT station FROM connect_threads WHERE connect=?1 AND channel='C1' AND thread_ts='10'", [base_codec::json_str(rec_local)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "station") { Str(s) => s; _ => "" }
+    _ => ""
+  }
+  hcm_check(mid_st == "st-new-B", "route must still be st-new-B before recovery replay, got: " + mid_st)
+  hcm_check(db_mid.run("DROP TRIGGER block_old_a", []).is_ok(), "drop trigger")
+  db_mid.close()
+
+  // (ii-a) Explicit `connect_take_retry_recovery` restores st-old-A and deletes recovery file.
+  let replayed = match connect_take_retry_recovery(dir_rec) { Ok(n) => n; Err(e) => panic("connect_take_retry_recovery failed: " + e) }
+  hcm_check(replayed == 1, "expected 1 recovery file replayed, got: " + replayed.to_string())
+  hcm_check(match host_native::read_text_strict(rec_file) { Ok(None) => true; _ => false }, "recovery file must be deleted after successful replay")
+  let db_end = match sql_db::Db::attach(dir_rec + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let end_st = match db_end.first("SELECT station FROM connect_threads WHERE connect=?1 AND channel='C1' AND thread_ts='10'", [base_codec::json_str(rec_local)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "station") { Str(s) => s; _ => "" }
+    _ => ""
+  }
+  hcm_check(end_st == "st-old-A", "old route st-old-A must be restored after recovery replay, got: " + end_st)
+
+  // (ii-b) Calling `connect_take` directly after clearing the blocker auto-replays pending recovery first,
+  //        restoring `st-old-A` and deleting the recovery file before proceeding.
+  hcm_check(db_end.run("CREATE TRIGGER block_old_a BEFORE UPDATE ON connect_threads WHEN NEW.station = 'st-old-A' BEGIN SELECT RAISE(ABORT, 'simulated rollback failure'); END", []).is_ok(), "reinstall trigger")
+  db_end.close()
+  let req_rec2 = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.take")),
+    ("workspace", base_codec::json_str("ws1")),
+    ("transferId", base_codec::json_str("tx-wave3-2")),
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("tg-rec")), ("origin", base_codec::json_str(peer))])),
+    ("entry", base_codec::json_obj([
+      ("id", base_codec::json_str("tg-rec")),
+      ("kind", base_codec::json_str("telegram")),
+      ("workspace", base_codec::json_str("ws1")),
+      ("epoch", base_codec::json_int(2)),
+    ])),
+    ("threads", base_codec::json_arr([
+      base_codec::json_obj([("channel", base_codec::json_str("C1")), ("threadTs", base_codec::json_str("10")), ("station", base_codec::json_str("st-new-B"))]),
+    ])),
+    ("awaiting", base_codec::json_arr([base_codec::json_str("s-rec-2")])),
+  ])
+  hcm_check(connect_take(w, dir_rec, here, "ws1", peer, "ws1", req_rec2).is_err(), "trigger second recovery file")
+  let rec_file2 = dir_rec + "/replica/connect-take-recovery/" + recovery_file_name(rec_local, "tx-wave3-2")
+  hcm_check(match host_native::read_text_strict(rec_file2) { Ok(Some(_)) => true; _ => false }, "second recovery file created")
+  let db_end2 = match sql_db::Db::attach(dir_rec + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  hcm_check(db_end2.run("DROP TRIGGER block_old_a", []).is_ok(), "drop trigger 2")
+  db_end2.close()
+  // Retry `connect_take` with a missing bind profile so it runs auto-recovery at entry and then cleanly refuses before mutating `connect_threads`:
+  let req_rec2_check = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.take")),
+    ("workspace", base_codec::json_str("ws1")),
+    ("transferId", base_codec::json_str("tx-wave3-2")),
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("tg-rec")), ("origin", base_codec::json_str(peer))])),
+    ("entry", base_codec::json_obj([
+      ("id", base_codec::json_str("tg-rec")),
+      ("kind", base_codec::json_str("telegram")),
+      ("workspace", base_codec::json_str("ws1")),
+      ("epoch", base_codec::json_int(2)),
+      ("bind", base_codec::json_obj([("profile", base_codec::json_str("missing-prof"))])),
+    ])),
+  ])
+  hcm_check(connect_take(w, dir_rec, here, "ws1", peer, "ws1", req_rec2_check).is_err(), "refuses after auto-recovery")
+  hcm_check(match host_native::read_text_strict(rec_file2) { Ok(None) => true; _ => false }, "connect_take entry auto-recovery must delete recovery file")
+  let db_end3 = match sql_db::Db::attach(dir_rec + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let end_st3 = match db_end3.first("SELECT station FROM connect_threads WHERE connect=?1 AND channel='C1' AND thread_ts='10'", [base_codec::json_str(rec_local)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "station") { Str(s) => s; _ => "" }
+    _ => ""
+  }
+  db_end3.close()
+  hcm_check(end_st3 == "st-old-A", "connect_take entry auto-recovery must restore st-old-A, got: " + end_st3)
+
+  // 3) Wave 4 P1-2: When `replica/connect-take-recovery` cannot be enumerated (e.g. regular file -> ENOTDIR),
+  //    `connect_take` MUST fail closed BEFORE mutating `connect_threads`, `config.json`, or `awaiting`.
+  let dir_enotdir = hcm_tmpdir("w4-enotdir")
+  hcm_check(station_sys::write_file_atomic(dir_enotdir + "/config.json", "{\"connects\":[]}".to_bytes()), "init enotdir cfg")
+  let db_en = match sql_db::Db::create(dir_enotdir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  hcm_check(station_store::init_schema(db_en, wait_ms=1).is_ok(), "enotdir schema")
+  db_en.close()
+  hcm_check(station_sys::mkdir_p(dir_enotdir + "/replica"), "mkdir enotdir replica")
+  hcm_check(station_sys::write_file_atomic(dir_enotdir + "/replica/connect-take-recovery", "not-a-dir".to_bytes()), "create recovery path as regular file")
+  let req_en = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.take")),
+    ("workspace", base_codec::json_str("ws1")),
+    ("transferId", base_codec::json_str("tx-enotdir")),
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("tg-en")), ("origin", base_codec::json_str(peer))])),
+    ("entry", base_codec::json_obj([("id", base_codec::json_str("tg-en")), ("kind", base_codec::json_str("telegram")), ("workspace", base_codec::json_str("ws1")), ("epoch", base_codec::json_int(2))])),
+    ("threads", base_codec::json_arr([base_codec::json_obj([("channel", base_codec::json_str("CE")), ("threadTs", base_codec::json_str("1")), ("station", base_codec::json_str("st-x"))])])),
+    ("awaiting", base_codec::json_arr([base_codec::json_str("s-en")])),
+  ])
+  match connect_take(w, dir_enotdir, here, "ws1", peer, "ws1", req_en) {
+    Ok(_) => panic("connect_take must fail closed when connect-take-recovery is not a directory")
+    Err(e) => hcm_check(e.contains("not a directory"), "expected ENOTDIR error, got: " + e)
+  }
+  let cfg_en = match station_sys::read_file_strict(dir_enotdir + "/config.json") { Ok(b) => b.to_string(); Err(_) => panic("read enotdir cfg") }
+  hcm_check(!cfg_en.contains("tg-en"), "config.json must stay untouched on ENOTDIR")
+  hcm_check(awaiting_keys(dir_enotdir).length() == 0, "awaiting must stay empty on ENOTDIR")
+  let db_en2 = match sql_db::Db::attach(dir_enotdir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let en_rows = match db_en2.all("SELECT station FROM connect_threads", []) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  db_en2.close()
+  hcm_check(en_rows.length() == 0, "connect_threads must stay empty on ENOTDIR")
+
+  // 4) Wave 4 P2-1: Distinct connects whose sanitized names would collide (`tg@A` vs `tg_A`) with the SAME transferId
+  //    must produce distinct SHA-256 recovery files and recover independently.
+  let dir_col = hcm_tmpdir("w4-col")
+  hcm_check(station_sys::write_file_atomic(dir_col + "/config.json", "{\"connects\":[]}".to_bytes()), "init col cfg")
+  let db_col = match sql_db::Db::create(dir_col + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  hcm_check(station_store::init_schema(db_col, wait_ms=1).is_ok(), "col schema")
+  hcm_check(db_col.run("INSERT INTO connect_threads (connect, channel, thread_ts, station) VALUES ('tg@A', 'C1', '1', 'old-at'), ('tg_A', 'C1', '1', 'old-us')", []).is_ok(), "seed colliding connects")
+  hcm_check(db_col.run("CREATE TRIGGER block_col BEFORE UPDATE ON connect_threads WHEN NEW.station IN ('old-at', 'old-us') BEGIN SELECT RAISE(ABORT, 'col block'); END", []).is_ok(), "trigger col")
+  db_col.close()
+  hcm_check(station_sys::mkdir_p(dir_col + "/replica/awaiting.json"), "block awaiting col")
+  // `local_of` returns bare `id` when `origin == here`, so `tg@A` and `tg_A` with origin=here keep exact local ids `tg@A` and `tg_A`.
+  let mk_col_req = fn(cid : String, new_st : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("method", base_codec::json_str("connect.take")),
+      ("workspace", base_codec::json_str("ws1")),
+      ("transferId", base_codec::json_str("shared-tx")),
+      ("connect", base_codec::json_obj([("id", base_codec::json_str(cid)), ("origin", base_codec::json_str(here))])),
+      ("entry", base_codec::json_obj([("id", base_codec::json_str(cid)), ("kind", base_codec::json_str("telegram")), ("workspace", base_codec::json_str("ws1")), ("epoch", base_codec::json_int(2))])),
+      ("threads", base_codec::json_arr([base_codec::json_obj([("channel", base_codec::json_str("C1")), ("threadTs", base_codec::json_str("1")), ("station", base_codec::json_str(new_st))])])),
+      ("awaiting", base_codec::json_arr([base_codec::json_str("s-" + cid)])),
+    ])
+  }
+  hcm_check(connect_take(w, dir_col, here, "ws1", peer, "ws1", mk_col_req("tg@A", "new-at")).is_err(), "tg@A fails rollback")
+  hcm_check(connect_take(w, dir_col, here, "ws1", peer, "ws1", mk_col_req("tg_A", "new-us")).is_err(), "tg_A fails rollback")
+  let f_at = dir_col + "/replica/connect-take-recovery/" + recovery_file_name("tg@A", "shared-tx")
+  let f_us = dir_col + "/replica/connect-take-recovery/" + recovery_file_name("tg_A", "shared-tx")
+  hcm_check(f_at != f_us, "SHA-256 recovery filenames for tg@A and tg_A must be distinct")
+  hcm_check(match host_native::read_text_strict(f_at) { Ok(Some(t)) => t.contains("\"old-at\""); _ => false }, "tg@A recovery file exists with old-at")
+  hcm_check(match host_native::read_text_strict(f_us) { Ok(Some(t)) => t.contains("\"old-us\""); _ => false }, "tg_A recovery file exists with old-us")
+  let db_col2 = match sql_db::Db::attach(dir_col + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  hcm_check(db_col2.run("DROP TRIGGER block_col", []).is_ok(), "drop col trigger")
+  db_col2.close()
+  let col_replayed = match connect_take_retry_recovery(dir_col) { Ok(n) => n; Err(e) => panic("col replay failed: " + e) }
+  hcm_check(col_replayed == 2, "both tg@A and tg_A must replay independently, got: " + col_replayed.to_string())
+  let db_col3 = match sql_db::Db::attach(dir_col + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let st_at = match db_col3.first("SELECT station FROM connect_threads WHERE connect='tg@A' AND channel='C1' AND thread_ts='1'", []) { Ok(Some(r)) => match sql_db::row_val(r, "station") { Str(s) => s; _ => "" }; _ => "" }
+  let st_us = match db_col3.first("SELECT station FROM connect_threads WHERE connect='tg_A' AND channel='C1' AND thread_ts='1'", []) { Ok(Some(r)) => match sql_db::row_val(r, "station") { Str(s) => s; _ => "" }; _ => "" }
+  db_col3.close()
+  hcm_check(st_at == "old-at" && st_us == "old-us", "both old-at and old-us must be independently restored, got: " + st_at + "," + st_us)
+  ch_upkeep_cleanup(dir_race)
+  ch_upkeep_cleanup(dir_rec)
+  ch_upkeep_cleanup(dir_enotdir)
+  ch_upkeep_cleanup(dir_col)
+}

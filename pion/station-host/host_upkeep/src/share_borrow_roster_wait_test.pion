@@ -12,7 +12,8 @@ fn sbrw_ok(ch : host_mesh::ReplyQueue, what : String) -> base_codec::Json {
   }
 }
 
-test "share(borrow-roster): cold start Claude waits for rosters_heard then completes share.lend without BorrowUnavailable" {
+test "share(borrow-roster): cold start Claude waits for rosters_heard then completes share.lend without BorrowUnavailable" (w : World) {
+  station_sys::set_world(w)
   let mesh = ShareMesh::new()
   let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let b_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -54,7 +55,8 @@ test "share(borrow-roster): cold start Claude waits for rosters_heard then compl
   mesh.cleanup()
 }
 
-test "share(borrow-roster): cold start Codex with valid cached auth.json uses UseKept immediately without waiting" {
+test "share(borrow-roster): cold start Codex with valid cached auth.json uses UseKept immediately without waiting" (w : World) {
+  station_sys::set_world(w)
   let mesh = ShareMesh::new()
   let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let b_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -91,7 +93,8 @@ test "share(borrow-roster): cold start Codex with valid cached auth.json uses Us
   mesh.cleanup()
 }
 
-test "share(borrow-roster): refuses removed host and unauthorized workspace; degraded cold cache waits for rosters" {
+test "share(borrow-roster): refuses removed host and unauthorized workspace; degraded cold cache waits for rosters" (w : World) {
+  station_sys::set_world(w)
   let mesh = ShareMesh::new()
   let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let b_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -121,7 +124,7 @@ test "share(borrow-roster): refuses removed host and unauthorized workspace; deg
   let ch_rem = host_mesh::ReplyQueue::new(4)
   b.sharing.borrow_lend(None, copy_id, "w", "", host_mesh::Reply::{ queue: ch_rem, token: 1L, wake: 0L })
   let e_rem = nr_err(ch_rem, "removed host refused")
-  debug_assert(e_rem == NOT_LENT_ZH || e_rem == NOT_LENT_EN, "removed host returns not_lent_for: " + e_rem)
+  debug_assert(says_not_lent(e_rem), "removed host returns not_lent_for: " + e_rem)
   debug_assert(b.sharing.lending.borrow_waiting.length() == 0, "removed host must not queue")
   debug_assert(nr_unavailable(events).length() == 1, "BorrowUnavailable emitted for removed host")
 
@@ -130,7 +133,7 @@ test "share(borrow-roster): refuses removed host and unauthorized workspace; deg
   let ch_ws = host_mesh::ReplyQueue::new(4)
   b.sharing.borrow_lend(None, copy_id, "other-ws", "", host_mesh::Reply::{ queue: ch_ws, token: 2L, wake: 0L })
   let e_ws = nr_err(ch_ws, "unauthorized workspace refused")
-  debug_assert(e_ws == NOT_LENT_ZH || e_ws == NOT_LENT_EN, "unauthorized ws returns not_lent_for: " + e_ws)
+  debug_assert(says_not_lent(e_ws), "unauthorized ws returns not_lent_for: " + e_ws)
   debug_assert(b.sharing.lending.borrow_waiting.length() == 0, "unauthorized ws must not queue")
   debug_assert(nr_unavailable(events).length() == 1, "BorrowUnavailable emitted for unauthorized ws")
 
@@ -143,7 +146,7 @@ test "share(borrow-roster): refuses removed host and unauthorized workspace; deg
   let d_rej = b.sharing.lending.borrow_waiting[0].deadline
   b.sharing.lends_due(None, d_rej)
   let e_rej = nr_err(ch_rej, "rejected cold lend timeout")
-  debug_assert(e_rej == NOT_LENT_ZH || e_rej == NOT_LENT_EN, "rejected timeout returns not_lent_for: " + e_rej)
+  debug_assert(says_not_lent(e_rej), "rejected timeout returns not_lent_for: " + e_rej)
   debug_assert(b.sharing.lending.borrow_waiting.length() == 0, "rejected borrow_waiting drained")
   debug_assert(nr_unavailable(events).length() == 1, "BorrowUnavailable emitted on rejected timeout")
 
@@ -157,7 +160,7 @@ test "share(borrow-roster): refuses removed host and unauthorized workspace; deg
   let d_unc = b.sharing.lending.borrow_waiting[0].deadline
   b.sharing.lends_due(None, d_unc)
   let e_unc = nr_err(ch_unc, "unclean cold lend timeout")
-  debug_assert(e_unc == NOT_LENT_ZH || e_unc == NOT_LENT_EN, "unclean timeout returns not_lent_for: " + e_unc)
+  debug_assert(says_not_lent(e_unc), "unclean timeout returns not_lent_for: " + e_unc)
   debug_assert(b.sharing.lending.borrow_waiting.length() == 0, "unclean borrow_waiting drained")
   debug_assert(nr_unavailable(events).length() == 1, "BorrowUnavailable emitted on unclean timeout")
   let _ = b.sharing.state.unclean.remove(sid)
@@ -185,7 +188,8 @@ test "share(borrow-roster): refuses removed host and unauthorized workspace; deg
   mesh.cleanup()
 }
 
-test "share(borrow-roster): !rosters.known timeout drains to not_lent_for and shutdown drain returns station stopping" {
+test "share(borrow-roster): !rosters.known timeout drains to not_lent_for and shutdown drain returns station stopping" (w : World) {
+  station_sys::set_world(w)
   let mesh = ShareMesh::new()
   let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let b_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -212,7 +216,7 @@ test "share(borrow-roster): !rosters.known timeout drains to not_lent_for and sh
   b.sharing.lends_due(None, deadline)
   debug_assert(b.sharing.lending.borrow_waiting.length() == 0, "borrow_waiting drained on deadline")
   let e_to = nr_err(ch_to, "timeout returns not_lent_for")
-  debug_assert(e_to == NOT_LENT_ZH || e_to == NOT_LENT_EN, "timeout error is not_lent_for: " + e_to)
+  debug_assert(says_not_lent(e_to), "timeout error is not_lent_for: " + e_to)
   debug_assert(nr_unavailable(events).length() == 1, "BorrowUnavailable emitted on timeout")
 
   // 2) Shutdown drain path via Sharing::run with closed input channel

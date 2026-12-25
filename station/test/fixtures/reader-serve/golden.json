@@ -354,8 +354,10 @@
           ],
           "contextActions": [
             "compact",
-            "clear"
-          ]
+            "clear",
+            "afresh"
+          ],
+          "stationAuto": false
         },
         {
           "key": "s3",
@@ -396,8 +398,10 @@
           ],
           "contextActions": [
             "compact",
-            "clear"
-          ]
+            "clear",
+            "afresh"
+          ],
+          "stationAuto": false
         },
         {
           "key": "s2",
@@ -438,8 +442,10 @@
           ],
           "contextActions": [
             "compact",
-            "clear"
-          ]
+            "clear",
+            "afresh"
+          ],
+          "stationAuto": false
         },
         {
           "key": "s1",
@@ -480,8 +486,10 @@
           ],
           "contextActions": [
             "compact",
-            "clear"
-          ]
+            "clear",
+            "afresh"
+          ],
+          "stationAuto": false
         },
         {
           "key": "s0",
@@ -522,8 +530,10 @@
           ],
           "contextActions": [
             "compact",
-            "clear"
-          ]
+            "clear",
+            "afresh"
+          ],
+          "stationAuto": false
         }
       ]
     }
@@ -637,8 +647,10 @@
               ],
               "contextActions": [
                 "compact",
-                "clear"
-              ]
+                "clear",
+                "afresh"
+              ],
+              "stationAuto": false
             },
             "threads": [
               {
@@ -1076,7 +1088,7 @@
         "cache-control": "no-store",
         "stillfail-idempotent": "1",
         "stillfail-build": "0.1.9500",
-        "content-length": "30"
+        "content-length": "44"
       }
     },
     "headKeys": [
@@ -1092,7 +1104,8 @@
     ],
     "body": {
       "session": "s0",
-      "pinned": true
+      "pinned": true,
+      "folder": null
     }
   },
   "dismissMark": {
@@ -1214,7 +1227,7 @@
         "path": "/admin/api/jobs/missing-job",
         "headers": {
           "stillfail-build": "0.1.9500",
-          "stillfail-runtimes": "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot,kiro,fx,acp,mar",
+          "stillfail-runtimes": "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot,kiro,fx,vibe,acp,mar",
           "accept-encoding": "zstd",
           "stillfail-lang": "en"
         }
@@ -1242,7 +1255,7 @@
         "path": "/admin/api/events?shared=1&tag=r1",
         "headers": {
           "stillfail-build": "0.1.9500",
-          "stillfail-runtimes": "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot,kiro,fx,acp,mar",
+          "stillfail-runtimes": "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot,kiro,fx,vibe,acp,mar",
           "accept-encoding": "zstd",
           "stillfail-lang": "en"
         }
@@ -1257,7 +1270,7 @@
         "path": "/admin/api/events?shared=1&tag=r2",
         "headers": {
           "stillfail-build": "0.1.9500",
-          "stillfail-runtimes": "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot,kiro,fx,acp,mar",
+          "stillfail-runtimes": "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot,kiro,fx,vibe,acp,mar",
           "accept-encoding": "zstd",
           "stillfail-lang": "en"
         }
@@ -1368,7 +1381,8 @@
             "type": "pins",
             "viewer": "Alice@Example.com",
             "session": "s0",
-            "at": "<wall>"
+            "at": "<wall>",
+            "folder": null
           }
         ]
       },

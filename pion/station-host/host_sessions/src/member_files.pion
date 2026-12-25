@@ -2,8 +2,10 @@ import "crypto"
 import "base_codec"
 import "host_http"
 import "host_mesh"
+import "host_native"
 import "host_runtime"
 import "host_shim"
+import "host_upkeep"
 import "http"
 import "sql_db"
 import "station_sys"
@@ -27,6 +29,8 @@ struct MemberSessionFile {
   uploads_dir : String
   base : String
   kind : SessionFileKind
+  thumb : String
+  thumbs_dir : String
   ask : FileAsk
 }
 
@@ -36,6 +40,7 @@ struct MemberArchiveRead {
   out_path : String
   base : String
   kind : SessionFileKind
+  thumb : String
   lock_h : station_sys::FlockHandle
   ask : FileAsk
 }
@@ -114,16 +119,25 @@ fn parse_parts_range(params : Map[String, String]) -> Option[(Int64, Int64)] {
   Some((offset, length))
 }
 
-fn session_file_headers(base : String, kind : SessionFileKind, total : Int64) -> Array[(String, String)] {
+fn session_file_headers(
+  base : String,
+  kind : SessionFileKind,
+  total : Int64,
+  content_type : String = "",
+  preview_version : String = "",
+) -> Array[(String, String)] {
+  let mime = if content_type != "" { content_type } else { session_file_mime(base) }
   let hdrs : Array[(String, String)] = [
-    ("content-type", session_file_mime(base)),
+    ("content-type", mime),
     ("cache-control", SESSION_FILE_CACHE_CONTROL),
   ]
   match kind {
     Whole => ()
-    Part(_, _, preview_fallback) => {
+    Part(_, _, preview_asked) => {
       hdrs.push(("stillfail-total", total.to_string()))
-      if preview_fallback { hdrs.push(("stillfail-preview", "0")) }
+      if preview_asked {
+        hdrs.push(("stillfail-preview", if preview_version != "" { preview_version } else { "0" }))
+      }
     }
   }
   hdrs
@@ -166,6 +180,8 @@ fn read_session_ro_file(
   ro : station_sys::ReadOnlyFile,
   base : String,
   kind : SessionFileKind,
+  content_type : String = "",
+  preview_version : String = "",
 ) -> (Int, Array[(String, String)], String) {
   let total = ro.size
   match kind {
@@ -178,7 +194,7 @@ fn read_session_ro_file(
       let res = read_ro_slice(ro, 0L, total)
       let _ = ro.close()
       match res {
-        Ok(b) => (200, session_file_headers(base, kind, total), b.to_string())
+        Ok(b) => (200, session_file_headers(base, kind, total, content_type=content_type, preview_version=preview_version), b.to_string())
         Err(_) => (500, [("content-type", "application/json")], generic_body(500, "failed to read file"))
       }
     }
@@ -192,41 +208,220 @@ fn read_session_ro_file(
       let res = read_ro_slice(ro, offset, want)
       let _ = ro.close()
       match res {
-        Ok(b) => (200, session_file_headers(base, kind, total), b.to_string())
+        Ok(b) => (200, session_file_headers(base, kind, total, content_type=content_type, preview_version=preview_version), b.to_string())
         Err(_) => (500, [("content-type", "application/json")], generic_body(500, "failed to read file"))
       }
     }
   }
 }
 
+fn thumb_mode_for(kind : SessionFileKind, thumb : String) -> String {
+  match kind {
+    Part(_, _, true) => "preview"
+    Part(_, _, false) => ""
+    Whole => if thumb == "1" { "thumb" } else if thumb == "2" { "preview" } else { "" }
+  }
+}
+
+fn path_basename_clean(raw : String) -> Option[String] {
+  let mut last = -1
+  for i in 0..<raw.length() {
+    let c = raw.code_unit_at(i)
+    if c == 47 || c == 92 { last = i }
+  }
+  let name = if last >= 0 { raw.slice(last + 1, raw.length()) } else { raw } // cap: basename after last path separator
+  sanitize_session_upload_name(name)
+}
+
+fn stat_preview_version(path : String) -> Option[String] {
+  let raw = station_sys::lstat_raw(path)?
+  let parts = raw.split("|")
+  if parts.length() < 4 || parts[0] != "file" { return None }
+  let ms = parse_strict_nonneg_i64(parts[3])?
+  Some((if ms < 1L { 1L } else { ms }).to_string())
+}
+
+// Resolves a cached/generated thumbnail (`thumb=1`) or viewer preview (`thumb=2`) via shell `image.thumb`
+// (`client/shell/src/image_thumb.rs`), matching `station/src/api/routes/sessions.ts` and `drive/thumbs.ts`.
+// Opens the output under `thumbs_dir` with `O_NOFOLLOW` + `fstat`; returns `None` to fall back to the original.
+fn open_session_image_thumb(
+  uploads_dir : String,
+  file_rel : String,
+  mode : String,
+  thumbs_dir : String,
+  need_version : Bool,
+) -> Option[(station_sys::ReadOnlyFile, String, String, String)] {
+  let args = base_codec::json_stringify(base_codec::json_obj([
+    ("mode", base_codec::json_str(mode)),
+    ("path", base_codec::json_str(uploads_dir + "/" + file_rel)),
+    ("dir", base_codec::json_str(thumbs_dir)),
+  ]))
+  let (meta_json, _) = match host_native::shell_run("image.thumb", args, None, -1, 10000) {
+    Ok(r) => r
+    Err(_) => return None
+  }
+  let meta = match base_codec::json_parse(meta_json) {
+    Ok(j) => j
+    Err(_) => return None
+  }
+  if prop(meta, "skipped") is Bool(true) { return None }
+  let thumb_name = path_basename_clean(field(meta, "path"))?
+  let mime = {
+    let m = field(meta, "mime")
+    if m != "" { m } else { session_file_mime(thumb_name) }
+  }
+  let version = if need_version { stat_preview_version(thumbs_dir + "/" + thumb_name)? } else { "" }
+  let ro = match station_sys::file_open_ro_under_nofollow(thumbs_dir, thumb_name) {
+    Ok(f) => f
+    Err(_) => return None
+  }
+  Some((ro, thumb_name, mime, version))
+}
+
 // Synchronous helper (also used directly by unit tests): opens `file_rel` under `dir` with `O_NOFOLLOW` + `fstat`,
 // deriving MIME type from `mime_name` (which differs from `file_rel` for extracted archive temp files).
+// When `thumb` is `"1"` or `"2"` (or `/parts?thumb=2`) and `thumbs_dir` is non-empty, serves the shell-generated
+// thumbnail/preview if available and falls back to the verified original handle (`stillfail-preview: 0` on `/parts`).
 fn read_session_upload_disk(
   dir : String,
   file_rel : String,
   mime_name : String,
   kind : SessionFileKind,
+  thumb : String = "",
+  thumbs_dir : String = "",
 ) -> (Int, Array[(String, String)], String) {
-  match station_sys::file_open_ro_under_nofollow(dir, file_rel) {
-    Ok(ro) => read_session_ro_file(ro, mime_name, kind)
-    Err(_) => (404, [("content-type", "application/json")], coded_body("station.files.notFound", "station.files.notFound"))
+  let ro = match station_sys::file_open_ro_under_nofollow(dir, file_rel) {
+    Ok(f) => f
+    Err(_) => return (404, [("content-type", "application/json")], coded_body("station.files.notFound", "station.files.notFound"))
   }
+  let mode = thumb_mode_for(kind, thumb)
+  if mode != "" && thumbs_dir != "" && wanted_image_thumb(mime_name) {
+    let need_version = kind is Part(_, _, true)
+    match open_session_image_thumb(dir, file_rel, mode, thumbs_dir, need_version) {
+      Some((thumb_ro, thumb_name, mime, version)) => {
+        let _ = ro.close()
+        return read_session_ro_file(thumb_ro, thumb_name, kind, content_type=mime, preview_version=version)
+      }
+      None => ()
+    }
+  }
+  read_session_ro_file(ro, mime_name, kind)
+}
+
+// A preview from a chat copy belongs to an authorized session upload. Its
+// original and even its upload directory may never have existed on this host.
+fn restored_preview(db : sql_db::Db, data : String, key : String, ws : String, base : String, video : Bool) -> Option[String] {
+  match db.first("SELECT 1 FROM deferred_files d JOIN thread_sessions t ON t.thread=d.thread WHERE t.session=?1 AND d.upload_name=?2 LIMIT 1",[base_codec::json_str(key),base_codec::json_str(base)]) {
+    Ok(None) => ()
+    _ => return None
+  }
+  let exts = if video { ["poster.jpg"] } else { ["jpg","png"] }
+  for dir in [session_uploads_dir(data,key,ws),ws+"/uploads"] {
+    let id = crypto::sha256_hex((dir+"/"+base).to_bytes()).slice(0,32) // cap: the first 16 SHA-256 bytes as hex match idOf in drive/thumbs.ts
+    for ext in exts {
+      let file = id+"."+ext
+      if station_sys::lstat_raw(data+"/thumbs/"+file).unwrap_or("").starts_with("file|") { return Some(file) }
+    }
+  }
+  None
 }
 
 fn MemberSessionFile::run(self : MemberSessionFile) -> Unit {
-  let (status, hdrs, body) = read_session_upload_disk(self.uploads_dir, self.base, self.base, self.kind)
+  if self.thumb == "restored" {
+    let version = stat_preview_version(self.uploads_dir+"/"+self.base).unwrap_or("1")
+    match station_sys::file_open_ro_under_nofollow(self.uploads_dir,self.base) {
+      Ok(ro) => {
+        let (status,headers,body) = read_session_ro_file(ro,self.base,self.kind,content_type=if self.base.ends_with(".png") { "image/png" } else { "image/jpeg" },preview_version=version)
+        if !self.base.ends_with(".poster.jpg") { headers.push(("stillfail-thumb-only","1")) }
+        self.ask.answer_headers(status,headers,body)
+      }
+      Err(_) => self.ask.answer(404,"application/json",coded_body("station.files.notFound","station.files.notFound"))
+    }
+    return
+  }
+  let (status, hdrs, body) = read_session_upload_disk(
+    self.uploads_dir,
+    self.base,
+    self.base,
+    self.kind,
+    thumb=self.thumb,
+    thumbs_dir=self.thumbs_dir,
+  )
   self.ask.answer_headers(status, hdrs, body)
 }
 
+// Generates a thumbnail/preview in memory from an extracted archive temp file without writing random cache entries
+// into `<data>/thumbs`. Uses a deterministic content hash as `stillfail-preview` on `/parts?thumb=2`.
+fn read_session_archive_disk(
+  room : String,
+  out_name : String,
+  mime_name : String,
+  kind : SessionFileKind,
+  thumb : String = "",
+) -> (Int, Array[(String, String)], String) {
+  let ro = match station_sys::file_open_ro_under_nofollow(room, out_name) {
+    Ok(f) => f
+    Err(_) => return (404, [("content-type", "application/json")], coded_body("station.files.notFound", "station.files.notFound"))
+  }
+  let mode = thumb_mode_for(kind, thumb)
+  let max_input : Int64 = 67108864L
+  if mode != "" && wanted_image_thumb(mime_name) && ro.size > 0L && ro.size <= max_input {
+    match read_ro_slice(ro, 0L, ro.size) {
+      Ok(raw_img) => {
+        let args = base_codec::json_stringify(base_codec::json_obj([("mode", base_codec::json_str(mode))]))
+        match host_native::shell_run("image.thumb", args, Some(raw_img), -1, 10000) {
+          Ok((meta_json, small)) if small.length() > 0 => {
+            let skipped = match base_codec::json_parse(meta_json) {
+              Ok(meta) => prop(meta, "skipped") is Bool(true)
+              Err(_) => true
+            }
+            if !skipped {
+              let _ = ro.close()
+              let mime = match base_codec::json_parse(meta_json) {
+                Ok(meta) => {
+                  let m = field(meta, "mime")
+                  if m != "" { m } else { host_upkeep::cas_image_type(small) }
+                }
+                Err(_) => host_upkeep::cas_image_type(small)
+              }
+              let total = small.length().to_int64()
+              let version = if kind is Part(_, _, true) { handoff_preview_version(small) } else { "" }
+              let hdrs = session_file_headers(mime_name, kind, total, content_type=mime, preview_version=version)
+              let body = match kind {
+                Whole => small.to_string()
+                Part(offset, length, _) => {
+                  let s = if offset < 0L { 0 } else if offset > total { total.to_int() } else { offset.to_int() }
+                  let want = if length <= 0L { 0 } else if s.to_int64() + length > total { total.to_int() - s } else { length.to_int() }
+                  slice_bytes(small, s, want).to_string()
+                }
+              }
+              return (200, hdrs, body)
+            }
+          }
+          _ => ()
+        }
+      }
+      Err(_) => ()
+    }
+  }
+  read_session_ro_file(ro, mime_name, kind)
+}
+
 fn MemberArchiveRead::run(self : MemberArchiveRead) -> Unit {
-  let (status, hdrs, body) = read_session_upload_disk(self.room, self.out_name, self.base, self.kind)
+  let (status, hdrs, body) = read_session_archive_disk(self.room, self.out_name, self.base, self.kind, thumb=self.thumb)
   let _ = station_sys::unlink(self.out_path)
   let _ = self.lock_h.unlock()
   self.ask.answer_headers(status, hdrs, body)
 }
 
+// An upload refused by a catalog key (api/routes/hub.ts `saidRefusal`), in the words of whoever sent it.
+fn upload_worded(data : String, ask : host_mesh::MemberAsk, r : host_http::Reply) -> host_http::Reply {
+  if r.status == 200 || !r.body.starts_with("station.") { return r }
+  host_http::Reply::{ status: r.status, body: host_upkeep::words_at(data).in_lang(ask_lang(ask)).tr(r.body, []) }
+}
+
 fn MemberUpload::run(self : MemberUpload) -> Unit {
-  let r = save_upload(self.data, self.name, self.ask.body, host_shim::wall_ms())
+  let r = upload_worded(self.data, self.ask, save_upload(self.data, self.name, self.ask.body, host_shim::wall_ms()))
   if r.status == 200 {
     self.ask.answer(200, "application/json", r.body)
   } else {
@@ -236,7 +431,7 @@ fn MemberUpload::run(self : MemberUpload) -> Unit {
 }
 
 fn MemberUploadPart::run(self : MemberUploadPart) -> Unit {
-  let r = self.book.save_part(self.data, self.q, self.ask.body, host_shim::wall_ms())
+  let r = upload_worded(self.data, self.ask, self.book.save_part(self.data, self.q, self.ask.body, host_shim::wall_ms()))
   if r.status == 200 {
     self.ask.answer(200, "application/json", r.body)
   } else {
@@ -252,6 +447,7 @@ fn start_member_tar_file_with_lock(
   room : String,
   base : String,
   kind : SessionFileKind,
+  thumb : String,
   ask : FileAsk,
 ) -> Unit {
   let archive = room + "/workspace.tar.zst"
@@ -301,6 +497,7 @@ fn start_member_tar_file_with_lock(
             out_path: out_path,
             base: base,
             kind: kind,
+            thumb: thumb,
             lock_h: lock_h,
             ask: ask,
           })
@@ -333,11 +530,12 @@ fn read_member_archived_file_async(
   room : String,
   base : String,
   kind : SessionFileKind,
+  thumb : String,
   ask : FileAsk,
 ) -> Unit {
   let lock_path = room + "/archive.lock"
   match station_sys::flock_try_nofollow(lock_path, true) {
-    Acquired(fh) => { start_member_tar_file_with_lock(owner, pool, fh, room, base, kind, ask); return }
+    Acquired(fh) => { start_member_tar_file_with_lock(owner, pool, fh, room, base, kind, thumb, ask); return }
     Error | Missing => { ask.answer(500, "application/json", "{\"error\":\"failed to lock archive\"}"); return }
     Busy => ()
   }
@@ -345,13 +543,13 @@ fn read_member_archived_file_async(
   owner.next_tar_id = req_id + 1L
   owner.tar_lock_waiters.set(req_id, fn(res : Result[station_sys::FlockHandle, String]) -> Unit {
     match res {
-      Ok(fh) => start_member_tar_file_with_lock(owner, pool, fh, room, base, kind, ask)
+      Ok(fh) => start_member_tar_file_with_lock(owner, pool, fh, room, base, kind, thumb, ask)
       Err(e) => ask.answer(503, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
     }
   })
   let stop = owner.stop
   let box = owner.box
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("member_tar_lock", fn() -> Unit {
     let deadline = clock_now_ms(w) + 30000L
     let mut result : Result[station_sys::FlockHandle, String] = Err("station stopping")
     while !host_runtime::cancelled(stop) {
@@ -371,7 +569,7 @@ fn read_member_archived_file_async(
     } else {
       wake()
     }
-  })
+  }) })
 }
 
 // Dispatches `POST /uploads`, `POST /uploads/parts`, `GET /sessions/:key/files`, and `GET /sessions/:key/parts`
@@ -464,9 +662,11 @@ fn session_file_read(
   query : String,
 ) -> Option[host_http::Reply] {
   let params = http::query_params(query)
+  let raw_thumb = params.get("thumb").unwrap_or("")
+  let thumb = if raw_thumb == "1" || raw_thumb == "2" { raw_thumb } else { "" }
   let kind = if action == "parts" {
     match parse_parts_range(params) {
-      Some((offset, length)) => SessionFileKind::Part(offset, length, params.get("thumb") == Some("2"))
+      Some((offset, length)) => SessionFileKind::Part(offset, length, thumb == "2")
       None => return Some(generic(400, "invalid offset or length"))
     }
   } else {
@@ -487,14 +687,21 @@ fn session_file_read(
   for cand in session_upload_search_dirs(owner.data, key, workspace) {
     let (_, up_real) = cand
     if station_sys::lstat_raw(up_real + "/" + base).is_some() {
-      let job = SessionFileAsked(MemberSessionFile::{ uploads_dir: up_real, base: base, kind: kind, ask: ask })
+      let job = SessionFileAsked(MemberSessionFile::{
+        uploads_dir: up_real,
+        base: base,
+        kind: kind,
+        thumb: thumb,
+        thumbs_dir: owner.data + "/thumbs",
+        ask: ask,
+      })
       return if pool.submit(job) { None } else { Some(said(503, "the station is busy; try again shortly")) }
     }
   }
   // Archived workspace fallback: verified `<data>/sessions/<connect>/<session>/workspace` with `<room>/workspace.tar.zst`.
   match comma_session_room_of(owner.data, workspace) {
     Some(room) if station_sys::stat_raw(room + "/workspace.tar.zst").is_some() => {
-      read_member_archived_file_async(w, s, owner, pool, room, base, kind, ask)
+      read_member_archived_file_async(w, s, owner, pool, room, base, kind, thumb, ask)
       return None
     }
     _ => ()
@@ -504,15 +711,33 @@ fn session_file_read(
   if host_upkeep::cloud_away(owner.data, [key]) {
     let stop = owner.stop
     let preview = params.get("thumb") == Some("2") || (kind is Whole && params.get("thumb") == Some("1"))
-    spawn(s, fn() -> Unit {
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread("cloud_attachment", fn() -> Unit {
       let (status, hdrs, body) = match host_upkeep::cloud_attachment_ask(key, base, stop,preview=preview) {
         Ok(Some((b,display))) => cloud_attachment_reply(base,kind,Ok(Some(b)),display=display)
         Ok(None) => cloud_attachment_reply(base,kind,Ok(None))
         Err(e) => cloud_attachment_reply(base,kind,Err(e))
       }
       ask.answer_headers(status, hdrs, body)
-    })
+    }) })
     return None
+  }
+  if thumb_mode_for(kind,thumb) != "" && wanted_image_thumb(base) {
+    if let Some(file) = restored_preview(db,owner.data,key,workspace,base,false) {
+      let job = SessionFileAsked(MemberSessionFile::{uploads_dir:owner.data+"/thumbs",base:file,kind:kind,thumb:"restored",thumbs_dir:"",ask:ask})
+      return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
+    }
+  }
+  // Cross-station zero-file handoff fallback: fetch attachment on demand from source station chain on WaitPool.
+  match (handoff_file_source_candidates(owner.data, key, owner.failover.handoff_here), owner.failover.handoff_plane) {
+    (Some((h_ws, cands)), Some(plane)) => {
+      let want_thumb = if kind is Part(_, _, true) { "2" } else if kind is Whole { thumb } else { "" }
+      let job = Job::HandoffFileProxy(HandoffFileProxyJob::{
+        stop: owner.stop, plane, ws: h_ws, cands: ImmArray::from_array(cands), key, base,
+        kind: HandoffFileProxyKind::ProxyFile(kind, want_thumb, ask),
+      })
+      return if pool.submit(job) { None } else { Some(said(503, "the station is busy; try again shortly")) }
+    }
+    _ => ()
   }
   Some(coded(404, "station.files.notFound", "station.files.notFound"))
 }

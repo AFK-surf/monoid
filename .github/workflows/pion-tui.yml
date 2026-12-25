@@ -5,24 +5,42 @@ on:
     branches: [main]
     paths:
       - "pion/tui/**"
+      - "client/i18n/catalog/*/tui.json"
       - "pion/app/TOOLCHAIN"
       - "pion/app/TOOLCHAIN_SEED"
       - "pion/app/scripts/check-invar-pin.sh"
       - ".github/actions/pion-ui/**"
       - "pion/app/packages/sfbase/src/pages.pion"
       - "pion/app/packages/settings/src/core.pion"
+      - "pion/app/pion.toml"
       - "pion/app/packages/core/**"
+      - "pion/base/**"
+      - "pion/rules/**"
+      - "pion/client-core/**"
+      - "pion/station/packages/sqlite_ffi/**"
+      - "pion/plugin_registry/pion.toml"
+      - "pion/plugin_registry/packages/plugin_registry/**"
+      - "pion/plugin_sdk/packages/plugin_proto/**"
       - ".github/workflows/pion-tui.yml"
   pull_request:
     paths:
       - "pion/tui/**"
+      - "client/i18n/catalog/*/tui.json"
       - "pion/app/TOOLCHAIN"
       - "pion/app/TOOLCHAIN_SEED"
       - "pion/app/scripts/check-invar-pin.sh"
       - ".github/actions/pion-ui/**"
       - "pion/app/packages/sfbase/src/pages.pion"
       - "pion/app/packages/settings/src/core.pion"
+      - "pion/app/pion.toml"
       - "pion/app/packages/core/**"
+      - "pion/base/**"
+      - "pion/rules/**"
+      - "pion/client-core/**"
+      - "pion/station/packages/sqlite_ffi/**"
+      - "pion/plugin_registry/pion.toml"
+      - "pion/plugin_registry/packages/plugin_registry/**"
+      - "pion/plugin_sdk/packages/plugin_proto/**"
       - ".github/workflows/pion-tui.yml"
 
 concurrency:
@@ -49,7 +67,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/pion-ui/
-            /client/hermes-host/core_api.h
+            /pion/client-core/packages/core_abi/native/core_api.h
             /pion/**/pion.toml
             /pion/**/pion.lock
             /pion/app/TOOLCHAIN
@@ -68,6 +86,7 @@ jobs:
             /pion/plugin_registry/packages/plugin_registry/
             /pion/plugin_sdk/packages/plugin_proto/
             /pion/tui/
+            /client/i18n/catalog/*/tui.json
 
       - id: pion-ui
         uses: ./.github/actions/pion-ui
@@ -79,6 +98,7 @@ jobs:
           sh pion/app/scripts/check-invar-pin.sh
           sh pion/app/scripts/check-hygiene.sh --retired
           node pion/tui/scripts/check-tui-parity.mjs --check
+          node pion/tui/scripts/gen-words.mjs --check
           "$PIONC" fmt --check pion/tui
           "$PIONC" fmt --check pion/tui/packages/tui_host
           "$PIONC" fmt --check pion/tui/packages/monoid_app
@@ -97,7 +117,8 @@ jobs:
         uses: ./.github/actions/pion-ui
         timeout-minutes: 1
         continue-on-error: true
-        with: { mode: save, slot: pion-tui, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}" }
+        # (keep-testbin: `pionc test --release` above reuses its test binaries)
+        with: { mode: save, slot: pion-tui, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}", keep-testbin: 'true' }
 
       - name: Warn if job exceeded 60s budget
         if: always()

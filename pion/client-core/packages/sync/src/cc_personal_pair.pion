@@ -91,7 +91,7 @@ fn personal_later_of(a : PairAsking, later : Option[base_codec::Json]) -> Bool {
     None => return false
   }
   let label = match pair_jstr(l, "label") {
-    Some(s) => if s.length() > 120 { s.slice(0, 120) } else { s }
+    Some(s) => cap_utf8_bytes(s, 120)
     None => ""
   }
   a.label = label
@@ -147,7 +147,8 @@ fn ClientCore::pair_approve_personal_k(
       Some(x) => if is_personal_sign_key(x) { Some(x) } else { None }
       None => None
     }
-    self.personal_add_device_k(fence, handle, p.key, a.device, a.label, sk, true, fn(r0 : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
+    let stands = fn() -> Bool { !self.pair_overtaken_on_own(a) }
+    self.personal_add_device_k(fence, handle, p.key, a.device, a.label, sk, true, stands=Some(stands), fn(r0 : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
       // (put on: the devices approved in workspaces' locks too, the seed in hand, `#addApproved`; the chain as it is then)
       let after = fn(then : (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit) -> Unit {
         match r0 {
@@ -168,11 +169,11 @@ fn ClientCore::pair_approve_personal_k(
         match r {
           Err(e) => {
             vault_zero_opt(pre_box)
-            k([], [(ws, e)], None)
+            k([], [(ws, if stands() { e } else { self.pair_gone_err() })], None)
           }
           Ok(chain) => {
             a.chains.push((sub, chain))
-            self.personal_put_on_bound_k(fence, a.device, a.label, a.sign_key, fn() -> Unit { k([ws], [], pre_box) })
+            self.personal_put_on_bound_k(fence, a.device, a.label, a.sign_key, fn(_ : Array[HandoverSpace]) -> Unit { k([ws], [], pre_box) }, may=fn(w : String) -> Bool { !self.pair_overtaken_in(a, w, sub) })
           }
         }
       })
@@ -183,7 +184,9 @@ fn ClientCore::pair_approve_personal_k(
 /// A new device let in here, face to face, signed with the seed under `handle` (`addDevice`): in the turn, what lost
 /// its place signed again and this device said again first (`#signAgain`, `#restate`); then its `device` entry (a key
 /// not of the form is not written), and where `supersede`, a `device.remove` of each other key standing under its id
-/// (none of this device's). `k` with the whole lock then, for it to pin.
+/// (none of this device's). `k` with the whole lock then, for it to pin. `stands`: whether it is still to be put on,
+/// looked at before each signing. `refuse_conflict`: where one of the device's id and keys stands already, but not all
+/// three as they are here, nothing is signed (`handover_conflict`); all three, it is on the lock and nothing is signed.
 fn ClientCore::personal_add_device_k(
   self : ClientCore,
   fence : PersonalFence,
@@ -194,6 +197,8 @@ fn ClientCore::personal_add_device_k(
   sign_key : Option[String],
   supersede : Bool,
   k : (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit,
+  stands : Option[() -> Bool] = None,
+  refuse_conflict : Bool = false,
 ) -> Unit {
   if self.personal_standing() != "member" {
     k(Err(self.personal_outside_err()))
@@ -213,31 +218,66 @@ fn ClientCore::personal_add_device_k(
         return
       }
       let my = self.personal_key()
-      let stale : Array[String] = []
-      if supersede {
-        match personal_check(self.personal_pinned(), fence.sub, self.verified_person_crypto()) {
-          Some(devs) => {
-            let vs = devs.values()
-            for i in 0..<vs.length() {
-              if vs[i].id == id && vs[i].key != key && Some(vs[i].key) != my {
-                stale.push(vs[i].key)
-              }
-            }
-          }
-          None => ()
-        }
-      }
       let fields : Array[(String, form::Json)] = [("key", form::Json::Str(key)), ("id", form::Json::Str(id)), ("label", form::Json::Str(label))]
       match sign_key {
         Some(s) => fields.push(("sign_key", form::Json::Str(s)))
         None => ()
       }
       self.in_personal_turn(fn(done : () -> Unit) -> Unit {
+        // Re-check duplicate_sign_key and stale keys inside the queued signing turn to avoid races.
+        let stale : Array[String] = []
+        match personal_check(self.personal_pinned(), fence.sub, self.verified_person_crypto()) {
+          Some(devs) => {
+            let vs = devs.values()
+            if refuse_conflict {
+              match handover_on_person(vs, id, key, sign_key.unwrap_or("")) {
+                HandoverOnLock::Conflict => {
+                  done()
+                  k(Err(handover_conflict_err()))
+                  return
+                }
+                HandoverOnLock::There => {
+                  done()
+                  let out : Array[base_codec::Json] = []
+                  let pinned = self.personal_pinned()
+                  for j in 0..<pinned.length() {
+                    out.push(form_to_codec(pinned[j]))
+                  }
+                  k(Ok(out))
+                  return
+                }
+                HandoverOnLock::Free => ()
+              }
+            }
+            for i in 0..<vs.length() {
+              match sign_key {
+                Some(sk) if sk.length() > 0 && vs[i].id != id && vs[i].sign_key == Some(sk) => {
+                  done()
+                  k(Err(protocol::CoreError::{ code: "duplicate_sign_key", message: "duplicate_sign_key" }))
+                  return
+                }
+                _ => ()
+              }
+              if supersede && vs[i].id == id && vs[i].key != key && Some(vs[i].key) != my {
+                stale.push(vs[i].key)
+              }
+            }
+          }
+          // (a lock that does not hold here says nothing of who is on it)
+          None => if refuse_conflict {
+            done()
+            k(Err(self.personal_outside_err()))
+            return
+          }
+        }
+        // (signed again after the cloud's chain moved: the same looked at again before it)
+        let stands = if refuse_conflict { Some(fn() -> Bool { self.handover_may_sign(fence, id, key, sign_key.unwrap_or(""), stands) }) } else { stands }
         self.personal_sign_here_k(fence, handle, "device", form::Json::Obj(fields), false, 0, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
           done()
           match r {
             Err(e) => {
-              k(Err(e))
+              // (taken by another device while it was being signed: said as that)
+              k(Err(if refuse_conflict && self.personal_fence_broken(fence).is_none() && self.handover_conflicts(fence, id, key, sign_key.unwrap_or("")) { handover_conflict_err() } else { e }))
               return
             }
             Ok(_) => ()
@@ -264,7 +304,7 @@ fn ClientCore::personal_add_device_k(
             })
           }
           loop_int(removes, 0)
-        })
+        }, stands=stands)
       })
     })
   })
@@ -278,7 +318,7 @@ fn ClientCore::personal_signs_bound(self : ClientCore, ws : String) -> Option[lo
     Some(r) => r
     None => return None
   }
-  let signer = match self.device_sign_key {
+  let signer = match self.lock_effective_sign_key_for_ws(ws) {
     Some(s) => s
     None => return None
   }
@@ -299,19 +339,32 @@ fn ClientCore::personal_signs_bound(self : ClientCore, ws : String) -> Option[lo
 }
 
 /// A device just put on the person's own lock here: put in each workspace's lock where the person bound it and this
-/// device signs for them, with the key it signs with (`putOnBound`); one there already signing with it, nothing.
-fn ClientCore::personal_put_on_bound_k(self : ClientCore, fence : PersonalFence, id : String, label : String, sign_key : Option[String], k : () -> Unit) -> Unit {
+/// device signs for them, with the key it signs with (`putOnBound`); one there already signing with it, nothing, nor
+/// where `may` says no, looked at for each signing. `k` with each such workspace and whether it holds the device now.
+/// `refuse_conflict`: one that holds its id or its key otherwise is left as it is, looked at again in the lock each
+/// signing is made after; one that holds it already by then has taken it.
+fn ClientCore::personal_put_on_bound_k(
+  self : ClientCore,
+  fence : PersonalFence,
+  id : String,
+  label : String,
+  sign_key : Option[String],
+  k : (Array[HandoverSpace]) -> Unit,
+  may : (String) -> Bool = fn(_ : String) -> Bool { true },
+  refuse_conflict : Bool = false,
+) -> Unit {
+  let done : Array[HandoverSpace] = []
   let sk = match sign_key {
     Some(s) => s
     None => {
-      k()
+      k(done)
       return
     }
   }
   let wss = self.personal_owned_workspaces()
   let next = fn(i : Int, next_again : (Int) -> Unit) -> Unit {
     if i >= wss.length() || self.personal_fence_broken(fence).is_some() {
-      k()
+      k(done)
       return
     }
     let ws = wss[i]
@@ -322,17 +375,47 @@ fn ClientCore::personal_put_on_bound_k(self : ClientCore, fence : PersonalFence,
         return
       }
     }
-    let there = match st.devices.get(id) {
-      Some(d) => pair_live(d, self.pair_now_secs()) && d.sign_key == Some(sk)
-      None => false
+    let there = if refuse_conflict {
+      match handover_on_workspace(st, id, fence.sub, sk, self.pair_now_secs()) {
+        HandoverOnLock::There => true
+        HandoverOnLock::Free => false
+        HandoverOnLock::Conflict => {
+          done.push(HandoverSpace::{ ws: ws, ok: false })
+          next_again(i + 1)
+          return
+        }
+      }
+    } else {
+      match st.devices.get(id) {
+        Some(d) => pair_live(d, self.pair_now_secs()) && d.sign_key == Some(sk)
+        None => false
+      }
     }
     if there {
+      done.push(HandoverSpace::{ ws: ws, ok: true })
       next_again(i + 1)
       return
     }
     let lf = self.lock_fence(ws, fence.sub)
     let body = form::Json::Obj([("id", form::Json::Str(id)), ("sub", form::Json::Str(fence.sub)), ("kind", form::Json::Str("app")), ("label", form::Json::Str(label)), ("sign_key", form::Json::Str(sk))])
-    self.lock_append_k(lf, "device", fn(_st : lock::LockState) -> Result[form::Json, protocol::CoreError] { Ok(body) }, [], fn(_ : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    self.lock_append_k(lf, "device", fn(now_st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
+      if !may(ws) {
+        return Err(self.pair_gone_err())
+      }
+      if refuse_conflict {
+        match handover_on_workspace(now_st, id, fence.sub, sk, self.pair_now_secs()) {
+          HandoverOnLock::Free => ()
+          HandoverOnLock::There => return Err(protocol::CoreError::{ code: "handover_there", message: "the lock holds this device already" })
+          HandoverOnLock::Conflict => return Err(handover_conflict_err())
+        }
+      }
+      Ok(body)
+    }, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+      let ok = match r {
+        Ok(_) => true
+        Err(e) => e.code == "handover_there"
+      }
+      done.push(HandoverSpace::{ ws: ws, ok: ok })
       next_again(i + 1)
     })
   }

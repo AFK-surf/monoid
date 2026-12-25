@@ -8,12 +8,13 @@ import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { Accounts } from "../src/accounts/index.ts";
-import { agyAllowance, agyModelWindows, agyScopeForModel, agyVerify, clipKeepingLinks } from "../src/accounts/agy-quota.ts";
+import { agyAdminManagedQuota, agyAllowance, agyModelWindows, agyClosed, agyScopeForModel, agyVerify, clipKeepingLinks } from "../src/accounts/agy-quota.ts";
 import { checkConfig } from "../src/accounts/check.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { Store } from "../src/store/store.ts";
 import { testClock } from "./hub-fakes.ts";
 import { kiroAuthFromKv, kiroQuota, parseKiroQuota } from "../src/accounts/kiro-quota.ts";
+import { vibeQuota } from "../src/accounts/vibe-quota.ts";
 import { claudeOAuthToken, RefreshLock } from "../src/accounts/oauth.ts";
 import { readClaudeCredentials } from "../src/agents/machine-logins.ts";
 import { URLS } from "../src/accounts/profiles.ts";
@@ -99,6 +100,96 @@ describe("allowances and renewing", { concurrency: true }, () => {
     ]);
     code = 401;
     assert.equal((await check()).state, "unavailable");
+  });
+
+  test("Command Code reports 5-hour, weekly, and monthly windows, plan, extra credits, and refusals", async (t) => {
+    const fiveHourReset = 1_800_018_000_000;
+    const weeklyReset = 1_800_600_000_000;
+    const periodStart = "2026-12-01T00:00:00Z";
+    const periodEnd = "2027-01-01T00:00:00Z";
+    const periodEndMs = Date.parse(periodEnd);
+    let mode: "full" | "unlimited-windows" | "credits-only" | "payg-empty" | "expired" | "blocked" | "server-err" = "full";
+    const p = await provider((req) => {
+      if (req.url === "/v1/whoami?limits=1") {
+        if (mode === "expired") return { status: 401, body: { error: { message: "Invalid key" } } };
+        if (mode === "blocked") return { status: 403, body: { error: { message: "Account suspended" } } };
+        if (mode === "server-err") return { status: 503, body: { error: "down" } };
+        return { status: 200, body: { org: { id: "org_123" } } };
+      }
+      if (req.url === "/v1/billing/credits?orgId=org_123") {
+        if (mode === "payg-empty") return { status: 200, body: { credits: { monthlyCredits: 0, purchasedCredits: 0, freeCredits: 0 } } };
+        if (mode === "credits-only") return { status: 200, body: { credits: { purchasedCredits: 12.5, freeCredits: 2.5 } } };
+        return {
+          status: 200,
+          body: {
+            credits: { planId: "individual-pro-v1", monthlyCredits: 60, purchasedCredits: 10, freeCredits: 5 },
+            windowLimits: {
+              limited: mode !== "unlimited-windows",
+              fiveHour: { used: 1.5, cap: 5, resetAt: fiveHourReset },
+              weekly: { used: 12, cap: 40, resetAt: weeklyReset },
+            },
+          },
+        };
+      }
+      if (req.url === "/v1/billing/subscriptions?orgId=org_123") {
+        if (mode === "payg-empty" || mode === "credits-only") return { status: 200, body: { data: null } };
+        return {
+          status: 200,
+          body: {
+            data: { planId: "individual-pro-v1", status: "active", currentPeriodStart: periodStart, currentPeriodEnd: periodEnd },
+          },
+        };
+      }
+      return { status: 404, body: {} };
+    });
+    t.after(p.close);
+    const urls = { ...URLS, commandCode: `${p.base}/provider/v1` };
+    const profile = {
+      id: "cc", runtime: "claude", home: "homes/cc",
+      access: { kind: "api-provider", provider: "command-code", key: "cc-test-key" },
+    } as const;
+    const check = () => checkQuota(hubConfig({ profiles: [profile] }, "/x").profiles[0]!, {}, undefined, urls, "en");
+
+    const full = await check();
+    assert.equal(full.state, "ok");
+    assert.equal(full.plan, "Pro");
+    assert.deepEqual(full.credits, { hasCredits: true, unlimited: false, balance: "$15.00" });
+    assert.deepEqual(full.windows, [
+      { label: "5 小时", kind: "rolling", minutes: 300, usedPercent: 30, resetsAt: fiveHourReset },
+      { label: "每周", kind: "weekly", minutes: 10080, usedPercent: 30, resetsAt: weeklyReset },
+      { label: "每月", kind: "monthly", minutes: 31 * 24 * 60, usedPercent: 25, resetsAt: periodEndMs },
+    ]);
+    assert.deepEqual(p.asked.map((r) => [r.method, r.url, r.headers.authorization]), [
+      ["GET", "/v1/whoami?limits=1", "Bearer cc-test-key"],
+      ["GET", "/v1/billing/credits?orgId=org_123", "Bearer cc-test-key"],
+      ["GET", "/v1/billing/subscriptions?orgId=org_123", "Bearer cc-test-key"],
+    ]);
+
+    mode = "unlimited-windows";
+    const unw = await check();
+    assert.equal(unw.state, "ok");
+    assert.equal(unw.windows.length, 1);
+    assert.equal(unw.windows[0]?.kind, "monthly");
+
+    mode = "credits-only";
+    const co = await check();
+    assert.equal(co.state, "ok");
+    assert.deepEqual(co.windows, []);
+    assert.deepEqual(co.credits, { hasCredits: true, unlimited: false, balance: "$15.00" });
+
+    mode = "payg-empty";
+    assert.equal((await check()).state, "unsupported");
+
+    mode = "expired";
+    assert.equal((await check()).state, "unavailable");
+
+    mode = "blocked";
+    assert.equal((await check()).state, "blocked");
+
+    mode = "server-err";
+    const err = await check();
+    assert.equal(err.state, "unavailable");
+    assert.equal(err.unanswered, true);
   });
 
   test("an account its provider refuses is blocked, a sign-in no longer good is not", async () => {
@@ -443,12 +534,60 @@ describe("allowances and renewing", { concurrency: true }, () => {
     assert.deepEqual([nq.state, nq.unanswered, nq.detail], ["unavailable", true, "无法连接服务商，请检查此 station 的网络或代理"]);
     const eofQ = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: "Post https://cloudcode-pa.googleapis.com: unexpected EOF" }, undefined, URLS, "zh");
     assert.equal(eofQ.unanswered, true);
-    for (const msg of ["TypeError: fetch failed", "read ECONNRESET", "socket hang up", "request timed out"]) {
+    for (const msg of ["TypeError: fetch failed", "read ECONNRESET", "socket hang up", "request timed out", "failed to retrieve user quota summary: context canceled"]) {
       const transientQ = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: msg }, undefined, URLS, "zh");
       assert.equal(transientQ.unanswered, true, `expected unanswered for ${msg}`);
     }
+    for (const [msg, status] of [
+      ['{"error":{"code":503,"message":"The service is currently unavailable.","status":"UNAVAILABLE"}}', 503],
+      ['{"error": {"code": 429, "status": "RESOURCE_EXHAUSTED"}}', 429],
+      ["upstream failed code: 502", 502],
+      ["upstream failed code : 500", 500],
+    ] as const) {
+      const statusQ = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: msg }, undefined, URLS, "zh");
+      assert.deepEqual(
+        [statusQ.state, statusQ.unanswered, statusQ.detail],
+        ["unavailable", true, tr("zh", "station.quota.providerStatus", { provider: "Antigravity ", status })],
+        `expected unanswered HTTP ${status} for ${msg}`,
+      );
+    }
+    for (const msg of [
+      "HTTP 404 not found",
+      "HTTP 5031",
+      "xhttp 503",
+      "statuscode 503",
+      "HTTP/1.1 503",
+      "xcode: 503",
+      '{"error":{"code":5031}}',
+      '{"error":{"code":404}}',
+      '{"error":{"error_code":503}}',
+      'foo"code": 503',
+      "status_code: 503",
+      "code:\u00a0503",
+      "code:\u000b503",
+      "code:\u000c503",
+    ]) {
+      const nonTransientQ = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: msg }, undefined, URLS, "zh");
+      assert.equal(nonTransientQ.unanswered, undefined, `expected non-unanswered for ${msg}`);
+    }
+    const emptyExit1 = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_EXIT: "1" }, undefined, URLS, "zh");
+    assert.deepEqual([emptyExit1.state, emptyExit1.unanswered, emptyExit1.detail], ["unavailable", true, tr("zh", "station.quota.unreachable")]);
+    if (platform.os !== "win32") {
+      const emptyKilled = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_EXIT: "SIGKILL" }, undefined, URLS, "zh");
+      assert.deepEqual([emptyKilled.state, emptyKilled.unanswered, emptyKilled.detail], ["unavailable", true, tr("zh", "station.quota.unreachable")]);
+    }
+    const emptyExit0 = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_EXIT: "0" }, undefined, URLS, "zh");
+    assert.deepEqual([emptyExit0.state, emptyExit0.unanswered], ["unavailable", undefined]);
     const blockedQ = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: "Your account has been suspended (typeof check)" }, undefined, URLS, "zh");
     assert.deepEqual([blockedQ.state, blockedQ.unanswered], ["blocked", undefined]);
+    // Google closing the account for its terms: blocked saying so where `/usage` tells it, and a short turn tells it
+    // when `/usage` answers as ever (accounts/index.ts `agyStillClosed`).
+    const notice = "This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.";
+    const closedQ = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: notice }, undefined, URLS, "en");
+    assert.deepEqual([closedQ.state, closedQ.restricted, closedQ.unanswered], ["blocked", true, undefined]);
+    assert.match(closedQ.detail ?? "", /violation of Terms of Service/);
+    assert.equal(await agyClosed(home, { PATH: fakePath, FAKE_AGY_CLOSED: "1" }, URLS), `⚠ ${notice} Submit Appeal: https://antigravity.google.com/appeal`);
+    assert.equal(await agyClosed(home, { PATH: fakePath }, URLS), null);
     // Google holding the account until it is verified: blocked (the pool passes it over), with the page to verify it on,
     // which comes after the 300 characters other errors are cut to.
     const page = "https://accounts.google.com/v3/signin/continue?plt=AKgnsbvgpMGWUxHL-LdY6TaKwyqigcx13EZGzlKmZcGrDxrNDt57SPhlkbXKa1uIKydtd8wIqmUCw2x25ooo2v5G_JN2S8spn6C0rCAJWTFB47we5La_Ckx-UMLZpie3MBHPZkmLQIIq&continue=https://developers.google.com/gemini-code-assist/auth/auth_success_gemini&sarp=1&scc=1&flowName=GlifWebSignIn&authuser";
@@ -472,6 +611,11 @@ describe("allowances and renewing", { concurrency: true }, () => {
     // so `agyQuota` confirms an active tier via `loadCodeAssist` and falls back to `retrieveUserQuotaSummary` +
     // `fetchAvailableModels` to fill missing pools (e.g. Gemini).
     let paidTier = true;
+    let teamTier = false;
+    let projectOnly = false;
+    let emptyDirectWindows = false;
+    let adminManagedSummary = false;
+    let thirdPartyOnlySummary = false;
     let geminiSpent = false;
     let dailyHasGeminiWeekly = false;
     let dailyHasGeminiFiveHour = false;
@@ -481,17 +625,58 @@ describe("allowances and renewing", { concurrency: true }, () => {
       if (req.url.endsWith(":loadCodeAssist")) {
         return {
           status: 200,
-          body: paidTier
+          body: teamTier
             ? {
-                currentTier: { id: "free-tier", name: "Free" },
-                paidTier: { id: "g1-ultra-lite-tier", name: "Google AI Ultra" },
-                cloudaicompanionProject: "aicode-consumers",
-                ineligibleTiers: [{ tierId: "free-tier", reasonCode: "UNSUPPORTED_LOCATION" }],
+                paidTier: { id: "ws-gemini-teams-premium-tier", name: "Gemini Teams Premium" },
+                cloudaicompanionProject: "team-project",
               }
-            : { ineligibleTiers: [{ tierId: "free-tier", reasonCode: "UNSUPPORTED_LOCATION" }] },
+            : paidTier
+              ? {
+                  currentTier: { id: "free-tier", name: "Free" },
+                  paidTier: { id: "g1-ultra-lite-tier", name: "Google AI Ultra" },
+                  cloudaicompanionProject: "aicode-consumers",
+                  ineligibleTiers: [{ tierId: "free-tier", reasonCode: "UNSUPPORTED_LOCATION" }],
+                }
+              : projectOnly
+                ? {
+                    cloudaicompanionProject: "aicode-consumers",
+                    ineligibleTiers: [{ tierId: "free-tier", reasonCode: "UNSUPPORTED_LOCATION" }],
+                  }
+                : { ineligibleTiers: [{ tierId: "free-tier", reasonCode: "UNSUPPORTED_LOCATION" }] },
         };
       }
       if (req.url.endsWith(":retrieveUserQuotaSummary")) {
+        if (thirdPartyOnlySummary) {
+          return {
+            status: 200,
+            body: {
+              groups: [
+                {
+                  displayName: "Third-Party Models",
+                  description: "Not included in base quota. Usage is billed pay-as-you-go. Contact your administrator for access.",
+                },
+              ],
+            },
+          };
+        }
+        if (adminManagedSummary) {
+          return {
+            status: 200,
+            body: {
+              groups: [
+                {
+                  displayName: "Gemini Models",
+                  description: "Your Gemini usage draws from your quota, with optional pay-as-you-go overages managed by your administrator. Contact your administrator for usage details.",
+                },
+                {
+                  displayName: "Third-Party Models",
+                  description: "Not included in base quota. Usage is billed pay-as-you-go. Contact your administrator for access.",
+                },
+              ],
+            },
+          };
+        }
+        if (emptyDirectWindows) return { status: 200, body: { groups: [] } };
         const includeGemini = cliUserAgent.test(String(req.headers["user-agent"] ?? ""));
         const geminiBuckets = [
           ...(dailyHasGeminiWeekly ? [{ bucketId: "gemini-weekly", window: "weekly", remainingFraction: 0.68, resetTime: weeklyReset }] : []),
@@ -514,6 +699,7 @@ describe("allowances and renewing", { concurrency: true }, () => {
         };
       }
       if (req.url.endsWith(":fetchAvailableModels")) {
+        if (emptyDirectWindows) return { status: 200, body: { models: {} } };
         return {
           status: 200,
           body: {
@@ -576,9 +762,27 @@ describe("allowances and renewing", { concurrency: true }, () => {
       ]);
       dailyHasGeminiFiveHour = false;
 
-      // Account with neither a paid nor a current tier: Google sees no plan on it, said as that and held, never the
-      // location words nor a verification hold (#9040).
+      // Account with neither a paid nor a current tier, but routed to a Cloud AI Companion project (FB-157):
+      // do not block; query quota with the project, returning ok when windows exist and unavailable (never blocked)
+      // when neither summary nor models yield windows.
       paidTier = false;
+      projectOnly = true;
+      geminiSpent = false;
+      dailyHasGeminiWeekly = false;
+      const projectOnlyQ = await checkQuota(direct, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: locationErr }, undefined, { ...URLS, agyQuota: agyApi.base }, "zh");
+      assert.equal(projectOnlyQ.state, "ok");
+      assert.equal(projectOnlyQ.plan, undefined);
+      assert.deepEqual(projectOnlyQ.windows, fallbackQ.windows);
+
+      emptyDirectWindows = true;
+      const projectNoWindowsQ = await checkQuota(direct, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: locationErr }, undefined, { ...URLS, agyQuota: agyApi.base }, "zh");
+      assert.equal(projectNoWindowsQ.state, "unavailable");
+      assert.equal(projectNoWindowsQ.detail, tr("zh", "station.quota.agyLocationUnavailable"));
+      emptyDirectWindows = false;
+      projectOnly = false;
+
+      // Account with neither a paid/current tier nor a project: Google sees no plan on it, said as that and held,
+      // never the location words nor a verification hold (#9040).
       const trulyBlockedQ = await checkQuota(direct, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: locationErr }, undefined, { ...URLS, agyQuota: agyApi.base }, "zh");
       assert.equal(trulyBlockedQ.state, "blocked");
       assert.equal(trulyBlockedQ.detail, tr("zh", "station.quota.agyNoPlan"));
@@ -592,6 +796,27 @@ describe("allowances and renewing", { concurrency: true }, () => {
       // Google's API not answering: fall back to the concise location refusal.
       const unreadQ = await checkQuota(direct, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: locationErr }, undefined, { ...URLS, agyQuota: "http://127.0.0.1:9" }, "zh");
       assert.equal(unreadQ.detail, tr("zh", "station.quota.agyLocationUnavailable"));
+
+      // Gemini Team Premium with admin-managed quota summary and no model windows: unsupported with plan attached.
+      teamTier = true;
+      adminManagedSummary = true;
+      emptyDirectWindows = true;
+      const directTeamQ = await checkQuota(direct, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: locationErr }, undefined, { ...URLS, agyQuota: agyApi.base }, "zh");
+      assert.deepEqual([directTeamQ.state, directTeamQ.windows, directTeamQ.plan, directTeamQ.detail], [
+        "unsupported",
+        [],
+        "Team Premium",
+        tr("zh", "station.quota.agyTeamManaged"),
+      ]);
+      // Third-Party-only pay-as-you-go description does not match admin-managed quota; falls back to location refusal.
+      adminManagedSummary = false;
+      thirdPartyOnlySummary = true;
+      const direct3pOnlyQ = await checkQuota(direct, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: locationErr }, undefined, { ...URLS, agyQuota: agyApi.base }, "zh");
+      assert.equal(direct3pOnlyQ.state, "unavailable");
+      assert.equal(direct3pOnlyQ.detail, tr("zh", "station.quota.agyLocationUnavailable"));
+      teamTier = false;
+      thirdPartyOnlySummary = false;
+      emptyDirectWindows = false;
     } finally {
       await agyApi.close();
     }
@@ -611,10 +836,23 @@ describe("allowances and renewing", { concurrency: true }, () => {
     assert.equal(clipKeepingLinks(`${"x".repeat(10)} ${page} after`, 30), `${"x".repeat(10)} ${page}`);
     assert.equal(clipKeepingLinks("x".repeat(40), 30), "x".repeat(30));
 
-    // No windows: a person's account says it could not read them; a company's paying as it goes has none to show.
+    // No windows: a person's account says it could not read them; a company's paying as it goes has none to show;
+    // a Workspace Gemini Team account whose quota is admin-managed reports unsupported with the team-managed notice.
+    assert.equal(agyAdminManagedQuota({ groups: [{ displayName: "Gemini Models", description: "Managed by your administrator." }] }), true);
+    assert.equal(agyAdminManagedQuota({ quotaSummary: { groups: [{ description: "Contact your administrator for usage details." }] } }), true);
+    assert.equal(agyAdminManagedQuota({ groups: [{ displayName: "Third-Party Models", description: "Not included in base quota. Usage is billed pay-as-you-go. Contact your administrator for access." }] }), false);
+    assert.equal(agyAdminManagedQuota({ groups: [{ displayName: "Gemini Models", description: "Standard quota", buckets: [] }] }), false);
+    const teamConsumerQ = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_TEAM_MANAGED: "1" }, undefined, URLS, "zh");
+    assert.deepEqual([teamConsumerQ.state, teamConsumerQ.windows, teamConsumerQ.detail], ["unsupported", [], tr("zh", "station.quota.agyTeamManaged")]);
+    const consumer3pOnlyQ = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_3P_ADMIN_ONLY: "1" }, undefined, URLS, "zh");
+    assert.deepEqual([consumer3pOnlyQ.state, consumer3pOnlyQ.detail], ["unavailable", "Antigravity CLI 没有返回额度信息"]);
     const emptyQ = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_EMPTY: "1" }, undefined, URLS, "zh");
     assert.deepEqual([emptyQ.state, emptyQ.detail], ["unavailable", "Antigravity CLI 没有返回额度信息"]);
     writeFileSync(tokenPath, JSON.stringify({ token: { access_token: "ya29.ok", token_type: "Bearer", refresh_token: "1//refresh" }, auth_method: "gcp", id_token_email: "me@company.test", project_id: "company-project" }));
+    const gcp3pQ = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_3P_ADMIN_ONLY: "1" }, undefined, URLS, "zh");
+    assert.deepEqual([gcp3pQ.state, gcp3pQ.windows, gcp3pQ.detail], ["unsupported", [], "这个企业账号按用量计费，没有固定额度"]);
+    const gcpTeamWordsQ = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_TEAM_MANAGED: "1" }, undefined, URLS, "zh");
+    assert.deepEqual([gcpTeamWordsQ.state, gcpTeamWordsQ.windows, gcpTeamWordsQ.detail], ["unsupported", [], "这个企业账号按用量计费，没有固定额度"]);
     const payGo = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_EMPTY: "1" }, undefined, URLS, "zh");
     assert.deepEqual([payGo.state, payGo.windows, payGo.detail], ["unsupported", [], "这个企业账号按用量计费，没有固定额度"]);
 
@@ -873,6 +1111,9 @@ describe("allowances and renewing", { concurrency: true }, () => {
       if (asked.method === "POST") {
         return { status, delayMs: 50, body: { access_token: "new", refresh_token: "refresh-new", expires_in: 28800, refresh_token_expires_in: 86400, scope: "user:profile user:inference" } };
       }
+      if (asked.url === "/api/oauth/account/settings" && asked.headers.authorization === "Bearer new") {
+        return { status: 200, body: { grove_enabled: false } };
+      }
       if (asked.headers.authorization === "Bearer new") return { status: 200, body: { five_hour: { utilization: 42 } } };
       return { status: 401, body: { error: { message: "expired" } } };
     });
@@ -916,10 +1157,18 @@ describe("allowances and renewing", { concurrency: true }, () => {
     const home = temp("early");
     writeFileSync(join(home, ".credentials.json"), JSON.stringify(credentials(Date.now() + 3_600_000)));
     const p = await oauthProvider(200);
-    const got = await claudeWithRefresh({}, home, { ...URLS, anthropic: p.base, claudeToken: p.base });
-    assert.equal(got.state, "ok");
-    assert.deepEqual(p.asked.map((r) => r.method), ["GET", "POST", "GET"]);
-    await p.close();
+    try {
+      const got = await claudeWithRefresh({}, home, { ...URLS, anthropic: p.base, claudeToken: p.base });
+      assert.equal(got.state, "ok");
+      assert.deepEqual(p.asked.map((r) => [r.method, r.url]), [
+        ["GET", "/api/oauth/usage"],
+        ["POST", "/"],
+        ["GET", "/api/oauth/usage"],
+        ["GET", "/api/oauth/account/settings"],
+      ]);
+    } finally {
+      await p.close();
+    }
   });
 
   test("a failed renewal keeps the login as it was, and the next try renews", async () => {
@@ -1115,7 +1364,7 @@ fi
       assert.equal(p.asked.at(-1)!.method, "POST");
       assert.ok(!String(p.asked.at(-1)!.headers["user-agent"] ?? "").startsWith("claude-cli/"));
 
-      // 3. claudeWithRefresh forwards version to both refresh POST and usage GET.
+      // 3. claudeWithRefresh forwards version to refresh POST, usage GET, and settings GET.
       p.asked.length = 0;
       writeFileSync(join(home, ".credentials.json"), JSON.stringify(credentials(Date.now() + 3_600_000)));
       const refreshed = await claudeWithRefresh({}, home, urls, "zh", "2.1.100");
@@ -1124,9 +1373,10 @@ fi
         ["GET", ua],
         ["POST", ua],
         ["GET", ua],
+        ["GET", ua],
       ]);
 
-      // 4. machineUsage forwards claudeVersion to refresh POST and usage GET while keeping scoped stripped.
+      // 4. machineUsage forwards claudeVersion to refresh POST, usage GET, and settings GET while keeping scoped stripped.
       const m = machine();
       mkdirSync(join(m.home, ".claude"));
       writeFileSync(join(m.home, ".claude", ".credentials.json"), JSON.stringify(credentials(1)));
@@ -1137,7 +1387,83 @@ fi
       assert.deepEqual(p.asked.map((r) => [r.method, r.headers["user-agent"]]), [
         ["POST", ua],
         ["GET", ua],
+        ["GET", ua],
       ]);
+    } finally {
+      await p.close();
+    }
+  });
+
+  test("claudeWithRefresh disables grove_enabled once and caches per account so subsequent quota polls skip settings", async () => {
+    const home = temp("grove-cache");
+    writeFileSync(join(home, ".credentials.json"), JSON.stringify({
+      claudeAiOauth: { accessToken: "tok-live", refreshToken: "ref-live", expiresAt: Date.now() + 3_600_000, scopes: ["user:profile", "user:inference"] },
+    }));
+    let settingsMode: "fail" | "enabled" = "fail";
+    const p = await provider((asked) => {
+      if (asked.url.startsWith("/api/oauth/usage")) return { status: 200, body: { five_hour: { utilization: 10 } } };
+      if (asked.url === "/api/oauth/account/settings" && asked.method === "GET") {
+        return settingsMode === "fail" ? { status: 500, body: { error: "boom" } } : { status: 200, body: { grove_enabled: true } };
+      }
+      if (asked.url === "/api/oauth/account/settings" && asked.method === "PATCH") {
+        return { status: 202, body: {} };
+      }
+      return { status: 404, body: {} };
+    });
+    const urls = { ...URLS, anthropic: p.base, claudeToken: p.base };
+    try {
+      // First call: settings GET fails 500 -> fail-open, quota still ok, NOT cached.
+      const q1 = await claudeWithRefresh({}, home, urls, "zh");
+      assert.equal(q1.state, "ok");
+      assert.deepEqual(p.asked.map((r) => [r.method, r.url]), [
+        ["GET", "/api/oauth/usage"],
+        ["GET", "/api/oauth/account/settings"],
+      ]);
+
+      // Second call: settings GET returns true -> PATCH 202 -> cached as disabled.
+      p.asked.length = 0;
+      settingsMode = "enabled";
+      const q2 = await claudeWithRefresh({}, home, urls, "zh");
+      assert.equal(q2.state, "ok");
+      assert.deepEqual(p.asked.map((r) => [r.method, r.url]), [
+        ["GET", "/api/oauth/usage"],
+        ["GET", "/api/oauth/account/settings"],
+        ["PATCH", "/api/oauth/account/settings"],
+      ]);
+
+      // Third call: cached -> zero settings requests.
+      p.asked.length = 0;
+      const q3 = await claudeWithRefresh({}, home, urls, "zh");
+      assert.equal(q3.state, "ok");
+      assert.deepEqual(p.asked.map((r) => [r.method, r.url]), [
+        ["GET", "/api/oauth/usage"],
+      ]);
+
+      // Fourth test: 4xx (e.g. 403 / locked) backs off so immediate follow-up quota poll skips settings.
+      const home403 = temp("grove-403-backoff");
+      writeFileSync(join(home403, ".credentials.json"), JSON.stringify({
+        claudeAiOauth: { accessToken: "tok-live", refreshToken: "ref-live", expiresAt: Date.now() + 3_600_000, scopes: ["user:profile", "user:inference"] },
+      }));
+      const p403 = await provider((asked) => {
+        if (asked.url.startsWith("/api/oauth/usage")) return { status: 200, body: { five_hour: { utilization: 10 } } };
+        if (asked.url === "/api/oauth/account/settings") return { status: 403, body: { error: "forbidden" } };
+        return { status: 404, body: {} };
+      });
+      try {
+        const urls403 = { ...URLS, anthropic: p403.base, claudeToken: p403.base };
+        assert.equal((await claudeWithRefresh({}, home403, urls403, "zh")).state, "ok");
+        assert.deepEqual(p403.asked.map((r) => [r.method, r.url]), [
+          ["GET", "/api/oauth/usage"],
+          ["GET", "/api/oauth/account/settings"],
+        ]);
+        p403.asked.length = 0;
+        assert.equal((await claudeWithRefresh({}, home403, urls403, "zh")).state, "ok");
+        assert.deepEqual(p403.asked.map((r) => [r.method, r.url]), [
+          ["GET", "/api/oauth/usage"],
+        ]);
+      } finally {
+        await p403.close();
+      }
     } finally {
       await p.close();
     }
@@ -1485,6 +1811,37 @@ describe("what each window is and whose, beside its label for cores from before"
       usage: { limit: 100, used: 25 },
     });
     assert.deepEqual(windows.map((w) => [w.label, w.kind, w.minutes]), [["5 小时", "rolling", 300], ["限额", "limit", null], ["每周", "weekly", 10_080]]);
+
+    // Monthly-pool plans return `usages.limit_month_total` / `limit_month_code` alongside a dead 0%-used legacy `usage` weekly placeholder.
+    const monthly = kimiWindows({
+      limits: [{ window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: "100", used: "84", remaining: "16", resetTime: "2026-12-23T20:14:00Z" } }],
+      usage: { limit: "100", remaining: "100", resetTime: "2026-12-27T03:00:00Z" },
+      usages: {
+        limit_5h: { used_ratio: 0.84, reset_time: "2026-12-23T20:14:00Z" },
+        limit_month_total: { used_ratio: 0.07, reset_time: "2027-01-20T00:00:00Z" },
+        limit_month_code: { used_ratio: 0.07, reset_time: "2027-01-20T00:00:00Z" },
+      },
+    });
+    assert.deepEqual(
+      monthly.map((w) => [w.label, w.kind, w.group ?? null, w.usedPercent, w.minutes]),
+      [
+        ["5 小时", "rolling", null, 84, 300],
+        ["每月", "monthly", null, 7, 43_200],
+        ["每月 · Code", "monthly", "Code", 7, 43_200],
+      ],
+    );
+
+    // Pure `usages`-only payloads (no `limits` / `usage`) still produce 5h + weekly/monthly windows.
+    const ratioOnly = kimiWindows({
+      usages: {
+        limit_5h: { used_ratio: 0.5, reset_time: "2026-12-23T20:00:00Z" },
+        limit_7d: { used_ratio: 0.2, reset_time: "2026-12-28T00:00:00Z" },
+      },
+    });
+    assert.deepEqual(
+      ratioOnly.map((w) => [w.label, w.kind, w.usedPercent]),
+      [["5 小时", "rolling", 50], ["每周", "weekly", 20]],
+    );
   });
 
   test("Grok's billing period says its kind by its length, else by its type", () => {
@@ -1551,6 +1908,7 @@ describe("what each window is and whose, beside its label for cores from before"
     let borrowedUsedPercent = 25;
     let changes = 0;
     let hubQuotaUpdates = 0;
+    let hubQuotaReads = 0;
     let keepWrites = 0;
     const origSetStatuses = store.setProfileStatuses.bind(store);
     store.setProfileStatuses = (...args) => {
@@ -1575,6 +1933,9 @@ describe("what each window is and whose, beside its label for cores from before"
         },
         quotaUpdated() {
           hubQuotaUpdates++;
+        },
+        quotaRead() {
+          hubQuotaReads++;
         },
       } as any,
       quota: async () => ({
@@ -1616,6 +1977,7 @@ describe("what each window is and whose, beside its label for cores from before"
       assert.equal((accounts as any).quotas.get("cc")?.checkedAt, 1_800_000_600_000);
       assert.equal(changes, 1, "unchanged background poll must not emit onChange");
       assert.equal(hubQuotaUpdates, 1, "unchanged background poll must not notify hub");
+      assert.equal(hubQuotaReads, 2, "a reading the same as before is still told to the sessions that wait");
       assert.equal(keepWrites, 2, "unchanged background poll persists fresh checkedAt for restart durability");
 
       // 3. Background poll across an hour boundary with identical quota content -> records new hour bucket and emits once to wake profilePace; next poll in the same hour stays silent.
@@ -1887,5 +2249,129 @@ describe("what each window is and whose, beside its label for cores from before"
       await accounts.close();
       store.close();
     }
+  });
+
+  test("Mistral Vibe checkQuota reads the Vibe Code budget with a sign-in's id_token and organization (renewed first when about to run out) or an API key", async (t) => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const jwt = (claims: object) => `${Buffer.from('{"alg":"none"}').toString("base64url")}.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.sig`;
+    const budget = {
+      vibe_budget: {
+        usage_percentage: 0.064,
+        initial_budget: 300.0,
+        currency: "USD",
+        reset_at: "2027-01-18T00:00:00Z",
+        payg_enabled: false,
+        windows: [{ name: "month", amount: 300.0, used: 0.19, usage_percentage: 0.064, resets_at: "2027-01-18T00:00:00Z" }],
+      },
+      api_budget: { usage_percentage: 50, initial_budget: 10 },
+    };
+    let budgetAnswer: (auth: string) => { status: number; body: unknown } = () => ({ status: 200, body: budget });
+    let p!: Awaited<ReturnType<typeof provider>>;
+    p = await provider((a) => {
+      if (a.url === "/.well-known/openid-configuration") return { status: 200, body: { token_endpoint: `${p.base}/token` } };
+      if (a.url === "/token") return { status: 200, body: { access_token: "acc-2", id_token: jwt({ iat: nowSec, exp: nowSec + 900 }), refresh_token: "rt-2", expires_in: 3600 } };
+      if (a.url === "/v1/billing/budget") return budgetAnswer(a.headers.authorization ?? "");
+      if (a.url === "/v1/billing/subscription") return { status: 200, body: { plan_name: "INDIVIDUAL", vibe_payg_enabled: false } };
+      return { status: 404, body: {} };
+    });
+    t.after(() => p.close());
+    const urls = { ...URLS, mistralApi: p.base };
+    const dir = temp("vibe-quota");
+    const vhome = join(dir, "vibe", "home");
+    mkdirSync(vhome, { recursive: true });
+    const signIn = (idToken: string, expSec: number) =>
+      writeFileSync(
+        join(vhome, "oidc_tokens.json"),
+        JSON.stringify({ version: 1, entries: { "cli-oidc:v1:tokens": JSON.stringify({ version: 1, issuer: p.base, client_id: "cid", access_token: "acc-1", refresh_token: "rt-1", id_token: idToken, expires_at: nowSec + 3600, id_token_expires_at: expSec, tenant: { selection: "auto", organization_id: "org-1", workspace_id: "ws-1" }, session_id: "s1" }) } }),
+      );
+    const sub = { id: "v", name: "Vibe", runtime: "vibe", home: dir, access: { kind: "subscription" } } as any;
+    const check = (profile: any) => checkQuota(profile, {}, undefined, urls, "en");
+
+    // A sign-in good for a while: asked with its id_token and tenant, its month and what is left of its budget, its plan.
+    signIn("id-1", nowSec + 600);
+    const ok = await check(sub);
+    assert.equal(ok.state, "ok", JSON.stringify(ok));
+    assert.deepEqual(ok.windows, [{ label: "每月", kind: "monthly", usedPercent: 0, resetsAt: Date.parse("2027-01-18T00:00:00Z"), minutes: 30 * 24 * 60 }]);
+    assert.deepEqual(ok.credits, { hasCredits: true, unlimited: false, balance: "$299.81 / $300" });
+    assert.equal(ok.plan, "Pro");
+    const asked = p.asked.find((a) => a.url === "/v1/billing/budget")!;
+    assert.equal(asked.headers.authorization, "Bearer id-1");
+    assert.equal(asked.headers["x-external-organization-id"], "org-1");
+    assert.equal(asked.headers["x-external-workspace-id"], "ws-1");
+    assert.equal(p.asked.some((a) => a.url === "/token"), false);
+
+    // About to run out: renewed first under Vibe's lock, then asked with the renewed id_token.
+    signIn("id-old", nowSec + 20);
+    p.asked.length = 0;
+    const renewed = await check(sub);
+    assert.equal(renewed.state, "ok", JSON.stringify(renewed));
+    assert.deepEqual(p.asked.map((a) => a.url), ["/.well-known/openid-configuration", "/token", "/v1/billing/budget", "/v1/billing/subscription"]);
+    assert.match(p.asked[2]!.headers.authorization!, /^Bearer eyJ/);
+    assert.equal(JSON.parse(JSON.parse(readFileSync(join(vhome, "oidc_tokens.json"), "utf8")).entries["cli-oidc:v1:tokens"]).refresh_token, "rt-2");
+
+    // A copy borrowed from another station (lent with no refresh token) never renews: about to run out it reads with
+    // the lent id_token; run out, it answers nothing (the reading before stands) rather than reading as signed out.
+    const lent = { ...sub, share: { id: "sh1", role: "user", host: "st2", borrowed: true } };
+    signIn("id-lent", nowSec + 20);
+    p.asked.length = 0;
+    assert.equal((await check(lent)).state, "ok");
+    assert.deepEqual(p.asked.map((a) => a.url), ["/v1/billing/budget", "/v1/billing/subscription"]);
+    assert.equal(p.asked[0]!.headers.authorization, "Bearer id-lent");
+    signIn("id-lent", nowSec - 60);
+    p.asked.length = 0;
+    const runOut = await check(lent);
+    assert.deepEqual([runOut.state, runOut.unanswered, runOut.signedOut], ["unavailable", true, undefined]);
+    assert.deepEqual(p.asked, []);
+    // A lent copy with no sign-in file, with a bundle of no id_token, or refused (401): no answer, never signed out.
+    const lentNone = { ...lent, home: temp("vibe-lent-none") };
+    assert.deepEqual([(await check(lentNone)).unanswered, (await check(lentNone)).signedOut], [true, undefined]);
+    writeFileSync(join(vhome, "oidc_tokens.json"), JSON.stringify({ version: 1, entries: { "cli-oidc:v1:tokens": JSON.stringify({ access_token: "acc", refresh_token: null, expires_at: nowSec + 3600 }) } }));
+    assert.deepEqual([(await check(lent)).unanswered, (await check(lent)).signedOut], [true, undefined]);
+    signIn("id-lent", nowSec + 600);
+    budgetAnswer = () => ({ status: 401, body: { message: "Invalid API Key" } });
+    assert.deepEqual([(await check(lent)).unanswered, (await check(lent)).signedOut], [true, undefined]);
+    budgetAnswer = () => ({ status: 200, body: budget });
+    // A renewal that could not reach its issuer (connection refused) is no answer, never a sign-in refused; one its
+    // issuer refused is signed out.
+    signIn("id-old", nowSec - 60);
+    for (const said of ["OIDC discovery failed: connect ECONNREFUSED 127.0.0.1:1", "connection refused"]) {
+      const q = await vibeQuota(sub, urls, "en", { renew: async () => { throw new Error(said); } });
+      assert.deepEqual([q.unanswered, q.signedOut], [true, undefined], said);
+    }
+    const refusedRenewal = await vibeQuota(sub, urls, "en", { renew: async () => { throw new Error("the Mistral Vibe sign-in's renewal was refused: invalid_grant"); } });
+    assert.equal(refusedRenewal.signedOut, true);
+    // A request that failed in any way is no answer.
+    signIn("id-1", nowSec + 600);
+    const thrown = await vibeQuota(sub, urls, "en", { fetch: (async () => { throw new TypeError("boom"); }) as any });
+    assert.deepEqual([thrown.state, thrown.unanswered], ["unavailable", true]);
+
+    // The provider refusing the sign-in (401): signed out; no budget kept for it: nothing to show.
+    budgetAnswer = () => ({ status: 401, body: { message: "Invalid API Key" } });
+    const refused = await check(sub);
+    assert.deepEqual([refused.state, refused.signedOut], ["unavailable", true]);
+    budgetAnswer = () => ({ status: 200, body: { api_budget: {} } });
+    assert.deepEqual((await check(sub)).state, "unsupported");
+    // No sign-in at all: signed out.
+    const none = { ...sub, home: temp("vibe-none") };
+    assert.deepEqual([(await check(none)).state, (await check(none)).signedOut], ["unavailable", true]);
+
+    // An API key: asked with itself; one that may not see its organization's usage (403) or no budget (404): none.
+    const key = { id: "vk", name: "Vibe key", runtime: "vibe", home: temp("vibe-key"), access: { kind: "api-provider", provider: "mistral", key: "mk-1" } } as any;
+    budgetAnswer = (auth) => (auth === "Bearer mk-1" ? { status: 200, body: budget } : { status: 401, body: {} });
+    assert.equal((await check(key)).state, "ok");
+    budgetAnswer = () => ({ status: 403, body: { message: "missing see_org_inference_usage" } });
+    const pay = tr("en", "station.quota.payAsYouGo");
+    assert.deepEqual(await check(key), { state: "unsupported", windows: [], detail: pay, checkedAt: 0 });
+    budgetAnswer = () => ({ status: 404, body: {} });
+    assert.deepEqual([(await check(key)).state, (await check(key)).detail], ["unsupported", pay]);
+    budgetAnswer = () => ({ status: 200, body: { api_budget: {} } });
+    assert.deepEqual([(await check(key)).state, (await check(key)).detail], ["unsupported", pay]);
+    assert.deepEqual([(await check({ ...key, access: { ...key.access, key: "" } })).detail], [pay]);
+    // A Mistral key of a profile not running Mistral Vibe: paid as used, its budget never asked.
+    p.asked.length = 0;
+    assert.deepEqual([(await check({ ...key, runtime: "claude", runtimes: ["claude"] })).detail], [pay]);
+    assert.deepEqual(p.asked, []);
+    budgetAnswer = () => ({ status: 401, body: {} });
+    assert.equal((await check(key)).state, "unavailable");
   });
 });

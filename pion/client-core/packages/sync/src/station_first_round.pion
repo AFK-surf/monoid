@@ -135,7 +135,7 @@ struct OpenFirstRound {
 /// is said as cut.
 fn ClientReports::first_round_begins(r : ClientReports, st : String, resumed : Bool) -> Unit {
   r.first_round_ends(st, true)
-  if !r.enabled || r.on == Some(false) {
+  if !r.enabled || r.consent() == Some(false) {
     return
   }
   let span = r.start_span("station.first_round", 1)
@@ -181,10 +181,34 @@ fn ClientReports::first_round_ends(r : ClientReports, st : String, cut : Bool) -
       for a in open.round.attrs(cut) {
         open.span.put(a.0, a.1)
       }
+      match r.station_builds.get(st) {
+        Some(b) if b.length() > 0 => open.span.put("stillfail.station.build", base_codec::json_str(b))
+        _ => ()
+      }
       r.end_span(open.span)
     }
     None => ()
   }
+}
+
+fn ClientReports::note_station_build(r : ClientReports, st : String, build : String) -> Unit {
+  if build.length() == 0 { return }
+  if !r.station_builds.contains(st) && r.station_builds.length() >= 128 {
+    let keys = r.station_builds.keys()
+    let mut victim = keys[0]
+    for key in keys {
+      if !r.first_rounds.contains(key) {
+        victim = key
+        break
+      }
+    }
+    r.station_builds.remove(victim)
+  }
+  r.station_builds.set(st, build)
+}
+
+fn ClientReports::drop_stations(r : ClientReports, stations : Array[String]) -> Unit {
+  for st in stations { r.station_builds.remove(st) }
 }
 
 /// `#roundOver`: its first round is over once nothing is caught up on there (`catching` none again).

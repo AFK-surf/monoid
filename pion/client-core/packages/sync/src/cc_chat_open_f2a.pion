@@ -28,6 +28,7 @@ fn ClientCore::maybe_prioritize_catching_thread(
   if slot.f2a_boosted_epoch == c.epoch || c.boosted.get(th) == Some(true) {
     return
   }
+  if self.chat_only_ahead(st, th) { return }
   let sy = match self.station_sync(st) {
     Some(s) => s
     None => return
@@ -72,12 +73,19 @@ fn ClientCore::maybe_prioritize_catching_thread(
             self.refresh_open_chat_subs(st, th)
             tk(effect::Exit::Succeeded(()))
           }
-          _ => tk(effect::Exit::Succeeded(()))
+          _ => {
+            if !station_refused_for_good(got) { self.f2a_fell_short(st, th, my_slot_id) }
+            tk(effect::Exit::Succeeded(()))
+          }
         }
-      }, on_drop=fn() -> Unit { tk(effect::Exit::Succeeded(())) }, may=slot_alive, bounded=true, on_request=Some(fn(h : RequestHandle) -> Unit {
+      }, on_drop=fn() -> Unit {
+        self.f2a_fell_short(st, th, my_slot_id)
+        tk(effect::Exit::Succeeded(()))
+      }, may=slot_alive, bounded=true, on_request=Some(fn(h : RequestHandle) -> Unit {
         self.f2a_read_held(st, th, my_slot_id, h)
       }))
       if !sent {
+        self.f2a_fell_short(st, th, my_slot_id)
         tk(effect::Exit::Succeeded(()))
       }
     }, fn(_ex : effect::Exit[Unit]) -> Unit {
@@ -105,7 +113,7 @@ fn ClientCore::run_f2a_continuation_k(
       return
     }
   }
-  if pages_done >= 20 || self.account_epoch != acct || self.auth.workspace_auth_gen(ws) != gen || !self.station_read_open(st) {
+  if self.account_epoch != acct || self.auth.workspace_auth_gen(ws) != gen || !self.station_read_open(st) {
     done()
     return
   }
@@ -113,6 +121,12 @@ fn ClientCore::run_f2a_continuation_k(
   let target_last = match store::history_thread_last_read(self.db, st, th) { Some(n) => n; None => { done(); return } }
   if held_max <= previous || held_max >= target_last {
     self.history_caught_up(st, th, false)
+    done()
+    return
+  }
+  if pages_done >= 20 {
+    // (its pages spent before it had the latest: the rest read after what is held, `schedule_chat_open_after`)
+    self.f2a_fell_short(st, th, slot_id)
     done()
     return
   }
@@ -148,7 +162,7 @@ fn ClientCore::run_f2a_continuation_k(
         if ok && came > 0 {
           self.page_thread_changed(st, th)
           match base_codec::json_get(body, "last") {
-            Some(base_codec::Json::Num(n, _)) => store::history_raise_last(self.db, st, th, n.to_int())
+            Some(base_codec::Json::Num(n, _)) => self.history_raise_last(st, th, n.to_int())
             _ => ()
           }
           match self.chat_pages.get(chat_page_key(st, th)) {
@@ -161,13 +175,36 @@ fn ClientCore::run_f2a_continuation_k(
           return
         }
         self.history_caught_up(st, th, false)
+        self.f2a_fell_short(st, th, slot_id)
         done()
       }
-      _ => done()
+      _ => {
+        if !station_refused_for_good(got) { self.f2a_fell_short(st, th, slot_id) }
+        done()
+      }
     }
-  }, on_drop=done, may=current, bounded=true, on_request=Some(fn(h : RequestHandle) -> Unit { self.f2a_read_held(st, th, slot_id, h) }))
-  if !sent {
+  }, on_drop=fn() -> Unit {
+    self.f2a_fell_short(st, th, slot_id)
     done()
+  }, may=current, bounded=true, on_request=Some(fn(h : RequestHandle) -> Unit { self.f2a_read_held(st, th, slot_id, h) }))
+  if !sent {
+    self.f2a_fell_short(st, th, slot_id)
+    done()
+  }
+}
+
+/// An F2a read that failed (not one refused for good: `station_refused_for_good`), was let go of or never sent, or its pages spent before it had the latest: its chat, still
+/// open in the same slot, wants what is after what it holds (`pending_after`), asked again after the slot's backoff and
+/// as the stream opens again (`schedule_chat_open_retry`), never left for the epoch it was asked in, which asks no more.
+fn ClientCore::f2a_fell_short(self : ClientCore, st : String, th : Int, slot_id : Int64) -> Unit {
+  let slot = match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
+    Some(s) if s.slot_id == slot_id => s
+    _ => return
+  }
+  slot.pending_after = true
+  slot.pending_after_probe = true
+  if !self.station_down(st) && self.station_read_open(st) && slot.retry_fiber.is_none() {
+    self.schedule_chat_open_retry(st, th, slot_id)
   }
 }
 

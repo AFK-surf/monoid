@@ -1,0 +1,72 @@
+// A chat opened at its unread or kept place by a weighted window (`chat.window`): what fills its screen read once
+// (`store::chat_window_at_weighted`), never its whole window read for its numbers and again for its items.
+
+import "base_codec"
+import "sql"
+import "store"
+
+/// The page a weighted window opens at `at` (`n`, its rows) on of what is held (false where `n` is not, or the read
+/// fails: opened as before), within `win` (`from`, `to`, the chat's latest, the highest held). For a subscription's
+/// `slot`, offline its end is the highest held, and what it lacks of `[from, to]` where it read is asked as before.
+fn ClientCore::open_at_weighted(
+  self : ClientCore,
+  slot : Option[ChatOpenSlot],
+  st : String,
+  th : Int,
+  at : (Int, Int),
+  win : (Int, Int, Int, Int),
+  online : Bool,
+  at_offset : Option[Double],
+  held : Option[ChatOpenHeld],
+) -> Bool {
+  let (from, to, latest, span_max) = win
+  let gen = self.db.table_generation("entry")
+  let w = match store::chat_window_at_weighted(self.md_store_for(st), th, at.0, at.1, from, to) {
+    sql::SqlResult::Ok(w) if w.raw.length() > 0 => w
+    _ => return false
+  }
+  // (a hole above it asked of the station with the screen whole short of `to`: opened as before, so what that read
+  // brings up to `to` is in its window)
+  if slot.is_some() && online && w.back_gap && w.fwd_complete && w.fwd_last < to { return false }
+  self.note_chat_entry_opened(st, th)
+  // (a screen shown from `n` ends the window there; one a hole or the window's end stopped reads to `to` as before)
+  let end = if w.fwd_complete { w.fwd_last } else { to }
+  let capped = slot.is_some() && !online && span_max < latest
+  let page = ChatPage::new(true)
+  page.first = Some(w.raw[0].0)
+  page.last = if capped { Some(if end < span_max { end } else { span_max }) } else if end < latest { Some(end) } else { None }
+  page.at = Some(at.0)
+  page.at_offset = at_offset
+  page.has_gap = w.fwd_gap
+  // (held only on a trusted handle, as `ChatOpenHeld` holds what it reads)
+  if held is Some(h) && !self.db.is_closed() && store::row_cache_trusted(self.db) {
+    h.at_window.clear()
+    h.at_window.push((st, th, gen, w))
+  }
+  self.chat_page_opened(st, th, page)
+  guard slot is Some(slot) else { return true }
+  if capped { slot.capped_offline = true }
+  if online && (w.fwd_gap || w.back_gap || (!w.fwd_complete && w.fwd_last < to)) {
+    slot.pending_range = Some((from, to, true))
+    self.schedule_chat_open_range(st, th, from, to, true, Some(at.0), at_offset, false, held~)
+  }
+  self.chat_open_sync.mark_slot_opened(slot)
+  self.sync_page_waiting_hook(st)
+  true
+}
+
+/// `p`'s entries as its opening read them, taken once where they hold (the same chat and first, nothing written to
+/// `entry` since, none read yet), their trees read as a page read ahead of its view reads them.
+fn ClientCore::page_at_window(self : ClientCore, p : ChatPage, st : String, th : Int, held : Option[ChatOpenHeld]) -> Option[Array[(Int, base_codec::Json)]] {
+  guard held is Some(h) && h.at_window.length() > 0 else { return None }
+  let (hs, hth, gen, w) = h.at_window[0]
+  h.at_window.clear()
+  if self.db.is_closed() || !store::row_cache_trusted(self.db) || hs != st || hth != th || gen != self.db.table_generation("entry") || p.entries.is_some() || p.first != Some(w.raw[0].0) {
+    return None
+  }
+  let _ = store::preload_chat_markdown(self.md_store_for(st), w.entries, w.raw)
+  p.has_gap = w.fwd_gap
+  p.tail_changed = false
+  p.entries = Some(w.raw)
+  Some(w.raw)
+}

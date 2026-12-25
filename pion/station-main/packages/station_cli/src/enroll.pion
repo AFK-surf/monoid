@@ -16,14 +16,6 @@ fn stays_in_checked(data : String, ports : CliPorts) -> Result[Bool, String] {
   }
 }
 
-/// Whether this station is in a workspace and not removed from it (`staysIn`).
-pub fn stays_in(data : String, ports : CliPorts) -> Bool {
-  match stays_in_checked(data, ports) {
-    Ok(v) => v
-    Err(_) => false
-  }
-}
-
 fn json_str_array(j : Option[base_codec::Json]) -> Array[String] {
   let out : Array[String] = []
   match j {
@@ -60,6 +52,7 @@ fn redeem_enroll(
       ("station", base_codec::json_str(key.id)),
       ("signature", base_codec::json_str(sig)),
       ("version", base_codec::json_str(version)),
+      ("caps", base_codec::json_arr([base_codec::json_str(station_cloud::STATION_CAP_ORG_ONEWAY)])),
     ]
     if rig {
       req_fields.push(("rig", base_codec::json_bool(true)))
@@ -75,6 +68,7 @@ fn redeem_enroll(
       ca_pem: None,
       redirect: "follow",
       max_bytes: None,
+      say_why: false,
     }
     let resp = (ports.http)(req)?
     last_status = resp.status
@@ -179,8 +173,18 @@ pub fn enroll_station(
   let ws_name = cli_json_str(base_codec::json_get(body, "workspace_name"), "")
   let st_name = cli_json_str(base_codec::json_get(body, "name"), "")
 
-  let state = station_cloud::CloudState::{
+  let org = match base_codec::json_get(body, "org") {
+    Some(o) => station_cloud::enrolled_org(cli_json_str(base_codec::json_get(o, "id"), ""))
+    None => None
+  }
+  let prior_home_move : Option[station_cloud::HomeMove] = match was_opt {
+    Some(prev) if prev.workspace != "" && ws_id != "" && prev.workspace != ws_id =>
+    Some(station_cloud::HomeMove::{ from: prev.workspace, to: ws_id, kind: "enroll" })
+    _ => None
+  }
+  let state = station_cloud::CloudState::{ org, access: "full", vault_allow: false,
     hub: None,
+    garden: None,
     provider: if is_comma { Some(provider) } else { None },
     origin: origin,
     station: key.id,
@@ -209,8 +213,17 @@ pub fn enroll_station(
     rig_due: [],
     full_pending: Map::new(),
     home_gen: 0L,
+    home_move: prior_home_move,
+    controlled_workspaces: [],
+    inbound_controllers: [],
   }
 
+  // (before the state, which the running station acts on as it is written)
+  let alone = station_cloud::came_alone_path(data, sep=ports.sep)
+  match base_codec::json_get(body, "alone") {
+    Some(base_codec::Json::Bool(true)) => { let _ = (ports.cloud_fs.write_private_text)(alone, ws_id)? }
+    _ => if (ports.cloud_fs.exists)(alone) { let _ = (ports.cloud_fs.remove_file)(alone)? }
+  }
   let _ = station_cloud::write_state(data, state, ports.cloud_fs, sep=ports.sep)?
 
   let now_secs = (ports.now_ms)() / 1000L
@@ -222,7 +235,8 @@ pub fn enroll_station(
   }
   let pp = station_cloud::pending_lock_path(data, sep=ports.sep)
   let _ = (ports.cloud_fs.remove_file)(pp)
-  let pending_code : Option[String] = match lock_hash {
+  let pending_hash = if org.is_some() { None } else { lock_hash }
+  let pending_code : Option[String] = match pending_hash {
     Some(h) => {
       let body_p = base_codec::json_stringify(base_codec::json_obj([("hash", base_codec::json_str(h))]))
       match (ports.cloud_fs.write_private_text)(pp, body_p) {
@@ -256,7 +270,7 @@ pub fn run_enroll_command(
   as_json : Bool,
   ports : CliPorts,
 ) -> CliResult {
-  let pos = station_ops::positionals(args, CLI_VALUED_FLAGS)
+  let pos = station_ops::positionals(args, CLI_VALUED_FLAGS.to_array())
   let raw_origin = if pos.length() >= 2 { pos[1] } else { "" }
   let token = match station_ops::flag(args, "--token-file") {
     Some(_) if pos.length() >= 3 => return CliResult::err(2, cli_usage() + "\n")
@@ -284,6 +298,8 @@ pub fn run_enroll_command(
   let origin = cli_strip_trailing_slashes(raw_origin)
   let version = station_ops::resolve_version(ports.fs, args, ports.default_app, sep=ports.sep)
   let has_join = station_ops::has_flag(args, "--join")
+  // (paired by a code: the app knows this station's key already and signs for it, nothing for a person to compare)
+  let paired = station_ops::has_flag(args, "--paired")
   let has_stay = station_ops::has_flag(args, "--stay")
   let stay = if !has_join && has_stay {
     match stays_in_checked(data, ports) {
@@ -328,6 +344,7 @@ pub fn run_enroll_command(
         ca_pem: None,
         redirect: "follow",
         max_bytes: None,
+        say_why: false,
       }
       match (ports.http)(req) {
         Ok(r) => Ok((r.status, r.body_text()))
@@ -351,8 +368,8 @@ pub fn run_enroll_command(
       Ok(joined) => {
         let short_id = if key.id.length() >= 12 { key.id.slice(0, 12) } else { key.id }
         let code_opt : Option[String] = match lock_opt {
-          Some(_) => Some(station_rules_bridge::short_code(key.id))
-          None => None
+          Some(_) if !paired => Some(station_rules_bridge::short_code(key.id))
+          _ => None
         }
         if as_json {
           let fields : Array[(String, base_codec::Json)] = [
@@ -425,7 +442,8 @@ pub fn run_enroll_command(
   } else {
     let provider = station_cloud::provider_of(provider_str)
     match enroll_station(data, origin, token, provider, lock_opt, rig_opt, version, i18n, ports) {
-      Ok(res) => {
+      Ok(enrolled) => {
+        let res = if paired { EnrollResult::{ ..enrolled, pending_code: None } } else { enrolled }
         if as_json {
           let fields : Array[(String, base_codec::Json)] = [
             ("workspace", base_codec::json_str(res.workspace)),

@@ -194,7 +194,7 @@ pub fn files_places_node(parent : view::View, src : sfbase::Source, ws : String,
               PStation(_, more) => more
               _ => false
             }
-          }, s.station == here, go)
+          }, sfbase::same_machine(s.station, here), go)
         }
       }, loc="src/sfpages/files_places_node.pion@stillfail")
       |> ignore
@@ -395,7 +395,7 @@ fn station_row_node(parent : view::View, src : sfbase::Source, ws : String, at :
       }
     }, loc="src/sfpages/files_places_node.pion@stillfail")
     // its places, under it while opened (asked once, as its row opens: station_places_read)
-    item.show(open, fn(under) {
+    sf::fold_part_node(item, open, fn(under) {
       under.pick(fn() { places() is Option::None && s().anywhere }, at_once=true, fn(p, reading) {
         if reading {
           p.box(fn(n) {

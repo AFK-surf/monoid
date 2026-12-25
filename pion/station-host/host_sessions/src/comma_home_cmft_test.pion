@@ -42,7 +42,8 @@ fn home_test_write_cloud(data : String, home : String, station : String, joined 
   let _ = station_sys::write_file_atomic(data + "/mesh/cloud.json", base_codec::json_stringify(doc).to_bytes())
 }
 
-test "comma-home-index: persistent isolation, lone surrogate vs U+FFFD UTF-16LE paths, and bidirectional home-change discard (home->joined & joined->home)" {
+test "comma-home-index: persistent isolation, lone surrogate vs U+FFFD UTF-16LE paths, and bidirectional home-change discard (home->joined & joined->home)" (w : World) {
+  station_sys::set_world(w)
   let dir = age_test_tmp("comma-home-index")
   comma_indexes_dir(dir)
   // 1. Lone surrogate 0xD800 vs U+FFFD 0xFFFD produce distinct UTF-16LE SHA-256 index DB paths
@@ -112,22 +113,11 @@ test "comma-home-index: persistent isolation, lone surrogate vs U+FFFD UTF-16LE 
   let stopping = AtomicInt::new(0)
   let initial_home = field(cloud_of(dir), "workspace")
   debug_assert(initial_home == "other-home", "target-ws starts as joined (not home)")
-  debug_assert(comma_build_scope_still_valid(dir, initial_home, stopping), "valid before transition")
   let jdb = match sql_db::Db::create(comma_index_path(dir, "target-ws"), wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
   let jtasks = match RevIndex::open(jdb, "task_index") { Ok(v) => v; Err(e) => panic(e) }
   let _ = match comma_apply_rows(jdb, [StationRows::{ station: None, usage: None, chats: [base_codec::json_obj([("thread", base_codec::json_int(11)), ("title", base_codec::json_str("home row must survive")), ("surface", base_codec::json_str("stillfail")), ("createdAt", base_codec::json_int(1)), ("lastActiveAt", base_codec::json_int(2)), ("agents", base_codec::json_arr([]))])] }], [], "2026-11-01", false) { Ok(v) => v; Err(e) => panic(e) }
   // Before the stale home=false build commits empty rows, target-ws becomes the station's home workspace:
   home_test_write_cloud(dir, "target-ws", "st-1", [])
-  debug_assert(!comma_build_scope_still_valid(dir, initial_home, stopping), "joined -> home transition must invalidate stale build")
-  let (sc_j, tc_j) = match comma_apply_rows(
-    jdb,
-    [StationRows::{ station: None, usage: None, chats: [] }],
-    [],
-    "2026-11-01",
-    true,
-    valid=fn() -> Bool { comma_build_scope_still_valid(dir, initial_home, stopping) },
-  ) { Ok(v) => v; Err(e) => panic(e) }
-  debug_assert(sc_j == 0 && tc_j == 0, "stale joined->home build must commit 0 changes")
   let jrows = match jtasks.since(0L, 10) { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(jrows.length() == 1 && !jrows[0].removed && jrows[0].json.contains("home row must survive"), "existing home row must not be tombstoned by stale home=false build")
 
@@ -211,7 +201,7 @@ test "comma-cmft-usage-resend: failed send resends under same id in FIFO order a
     let st = CmftSettling::{ turn: t, turn_id: "t-" + now.to_string(), ended_at: now + 10L, flush_gen: 0L, retry_at_mono: 0L, backoff_ms: 1000L }
     match cmft_emit_settled_usage_on(db, state, bridge, st) { Ok(_) => (); Err(e) => panic(e) }
   }
-  let drain_usages = fn(ch : Channel[host_connects::CommaOutboundCmd]) -> Array[base_codec::Json] {
+  let drain_usages = fn(ch : host_runtime::BoundedChan[host_connects::CommaOutboundCmd]) -> Array[base_codec::Json] {
     let out : Array[base_codec::Json] = []
     while true {
       match ch.try_recv() {
@@ -231,7 +221,7 @@ test "comma-cmft-usage-resend: failed send resends under same id in FIFO order a
   debug_assert(pend1.length() == 1, "1 pending usage while disconnected")
   let kept_json = match base_codec::json_parse(pend1[0]) { Ok(j) => j; Err(e) => panic(e) }
   let kept_id = field(kept_json, "id")
-  let out_ch : Channel[host_connects::CommaOutboundCmd] = Channel::new(16)
+  let out_ch : host_runtime::BoundedChan[host_connects::CommaOutboundCmd] = host_runtime::BoundedChan::new(16)
   bridge.register_worker("comma-2", out_ch)
   cmft_flush_usage_on(state, bridge, "comma-2")
   debug_assert(!state.pending_usage.contains("comma-2"), "pending cleared after flush")

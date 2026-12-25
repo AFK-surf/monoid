@@ -1,0 +1,201 @@
+// A thread's last message may arrive without the chat-shared row that makes its card answerable.
+// The message can prompt a read. Only the station's row can open the card.
+
+import "base_codec"
+import "present"
+import "sql"
+import "store"
+import "views"
+
+fn ClientCore::chat_card_mend(self : ClientCore, st : String, th : Int, page : ChatPage, view : base_codec::Json, row : base_codec::Json) -> Unit {
+  if page.last.is_some() || page.has_gap { return }
+  let last = card_row_last(row)
+  let shown = page.shown_last()
+  if last < 0 || shown <= last || shown < page.known_end { return }
+  let seq = missing_card_seq(view, last)
+  if seq == 0 { return }
+  let sync = match self.station_sync(st) { Some(s) => s; None => return }
+  let seen = (seq, self.station_stream_no(st), sync.shared_read_fence())
+  if page.card_seen == seen || cvf_seq(Some(row), "thread") != th || j_bool(row, "archived") ||
+  cvf_seq(views::card_of_row(row), "seq") >= seq || !self.station_read_open(st) || self.station_down(st) { return }
+  let id = j_str(row, "id")
+  let session = j_opt_str(row, "session").unwrap_or(id)
+  if id == "" || session == "" { return }
+  if self.chat_only_ahead(st, th) { return }
+  let events = sync.events
+  let run = self.run_epoch
+  let account = self.account_epoch
+  let gen = self.station_gen(st)
+  let current = fn() -> Bool {
+    self.account_epoch == account && self.run_epoch == run && self.station_gen(st) == gen &&
+    self.station_read_open(st) && !self.station_down(st) && self.local_outbox.online &&
+    self.station_sync(st) is Some(now) && physical_equal(now, sync) &&
+    sync.shared_read_fence() == seen.2 && self.station_stream_no(st) == seen.1 &&
+    self.has_open_chat_sub_for_thread(st, th) && self.chat_page_is(st, th, page) &&
+    page.card_seen == seen && page.last.is_none() && !page.has_gap && page.shown_last() >= seq &&
+    self.local_outbox.archived_changing_state(st, Some(th), Some(session), id) != Some(true) &&
+    !self.answered_here(st, th, seq)
+  }
+  let path = "/chats?shared=1&session=" + encode_uri_component(session) + "&thread=" + th.to_string()
+  let read = CardRead::{ st, th, id, session, seq, shown, path, current, events, page }
+  if read.pending_row().is_none() { return }
+  page.card_seen = seen
+  self.read_card_row(read, 0)
+}
+
+/// A chat with no messages yet has an explicit null last message. A missing or malformed field is unknown.
+fn card_row_last(row : base_codec::Json) -> Int {
+  match base_codec::json_get(row, "last") {
+    Some(base_codec::Json::Null) => 0
+    Some(v) => match j_opt_int64(v, "seq") { Some(n) => n.to_int(); None => -1 }
+    None => -1
+  }
+}
+
+/// Only inspect the part of the page past the row. Ordinary messages leave the question open.
+fn missing_card_seq(view : base_codec::Json, last : Int) -> Int {
+  let messages = present::cj_arr(view, "messages")
+  let mut i = messages.length()
+  while i > 0 {
+    i -= 1
+    let message = messages[i]
+    let seq = cvf_seq(Some(message), "seq")
+    if seq <= last || j_str(message, "authorKind") == "person" { return 0 }
+    let card = match base_codec::json_get(message, "card") { Some(c) => c; None => continue }
+    if j_str(card, "type") != "options" && j_str(card, "type") != "text" { return 0 }
+    let decision = present::cj_at(message, "decision")
+    if !j_bool(decision, "resolved") || j_has(decision, "text") || j_bool(decision, "dismissed") { return 0 }
+    return seq
+  }
+  0
+}
+
+struct CardRead {
+  st : String
+  th : Int
+  id : String
+  session : String
+  seq : Int
+  shown : Int
+  path : String
+  current : () -> Bool
+  events : StationEvents
+  page : ChatPage
+}
+
+/// An event held for marks or a concurrent snapshot can itself predate this card.
+/// A removal or a row that has caught up takes precedence over the scoped read.
+fn CardRead::pending_row(self : CardRead) -> Option[String] {
+  match self.events.shared_events.get(self.id) {
+    None => Some("")
+    Some(None) => None
+    Some(Some(row)) => if self.behind(row) { Some(base_codec::json_stringify(row)) } else { None }
+  }
+}
+
+fn CardRead::behind(self : CardRead, row : base_codec::Json) -> Bool {
+  let last = card_row_last(row)
+  last >= 0 && last < self.seq && cvf_seq(views::card_of_row(row), "seq") < self.seq &&
+  cvf_seq(Some(row), "thread") == self.th && j_opt_str(row, "session").unwrap_or(self.id) == self.session && !j_bool(row, "archived")
+}
+
+/// A row may change while the read is in flight. Never write over it. If it still lacks the card,
+/// start a fresh read after the same backoff as a failed open-chat read.
+fn ClientCore::card_baseline(self : ClientCore, read : CardRead) -> Option[(String, String)] {
+  let record = match store::get_chat_by_thread(self.db, read.st, read.th) {
+    sql::SqlResult::Ok(Some(r)) if r.id == read.id => r
+    _ => return None
+  }
+  let row = match base_codec::json_parse(record.json) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => return None
+  }
+  if !read.behind(row) { return None }
+  match read.pending_row() { Some(pending) => Some((record.json, pending)); None => None }
+}
+
+/// Entries can be committed before their frame is delivered. Check only the new tail, even then.
+fn ClientCore::card_tail_stands(self : ClientCore, read : CardRead) -> Bool {
+  let top = match store::log_max_n(self.db, "entry", read.st, read.th) {
+    sql::SqlResult::Ok(n) => n
+    _ => return false
+  }
+  if top <= read.shown { return top == read.shown }
+  if top - read.shown > CHAT_PAGE { return false }
+  match store::chat_entry_range(self.md_store_for(read.st), read.th, read.shown + 1, top) {
+    sql::SqlResult::Ok((entries, false)) => {
+      for pair in entries {
+        let e = pair.1
+        if j_str(e, "kind") == "message" && (j_str(e, "authorKind") == "person" ||
+          base_codec::json_get(e, "card") is Some(base_codec::Json::Obj(_)) || present::cj_arr(e, "options").length() > 0) { return false }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+fn ClientCore::read_card_row(self : ClientCore, read : CardRead, attempt : Int) -> Unit {
+  let current = read.current
+  if !current() { return }
+  let baseline = match self.card_baseline(read) { Some(raw) => raw; None => return }
+  let _ = self.station_get_k(read.st, read.path, "chat card", fn(got : StationGot) -> Unit {
+    if !current() || station_refused_for_good(got) { return }
+    let now = match self.card_baseline(read) { Some(raw) => raw; None => return }
+    if !self.card_tail_stands(read) { return }
+    if got is StationGot::Answered(200, body) {
+      let mut lagging = false
+      for fresh in present::cj_arr(body, "rows") {
+        if j_str(fresh, "id") != read.id || cvf_seq(Some(fresh), "thread") != read.th ||
+        j_opt_str(fresh, "session").unwrap_or(read.id) != read.session || j_bool(fresh, "archived") { continue }
+        if now == baseline && card_row_last(fresh) >= read.seq {
+          read.events.commit_card_row(fresh)
+          read.page.card_seen = (0, 0, "")
+          return
+        }
+        lagging = true
+      }
+      if !lagging { return }
+    }
+    if attempt < 3 {
+      // timer: bounded backoff for a failed read or one invalidated by another row write.
+      self.rt.after(retry_after_ms(attempt), fn() -> Unit { self.read_card_row(read, attempt + 1) })
+    }
+  }, may=current, require_json=true)
+}
+
+/// Commit one row without completing a list read, settling a write or advancing the stream.
+fn StationEvents::commit_card_row(self : StationEvents, row : base_codec::Json) -> Unit {
+  if self.hold_shared_rows() {
+    // (a row read alone says no head: no read's answer covers it)
+    self.hold_shared_event(j_str(row, "id"), Some(row), None)
+    self.woke.staged_shared_tag = None
+    self.woke.staged_delta_tag = None
+    self.woke.staged_shared_wm = self.woke.staged_shared_wm.without_advance()
+    self.woke.staged_delta_wm = self.woke.staged_delta_wm.without_advance()
+    return
+  }
+  let changed : Array[String] = []
+  self.rows_told_clear()
+  self.woke.sse_event_id = None
+  let dirty_gen_was = self.woke.shared_dirty_gen
+  let dirty_untracked_was = self.woke.shared_dirty_untracked
+  let dirty_was = self.shared_dirty_mark()
+  let result = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    self.apply_shared_row(b, row, changed, None, false, ChatWriteSource::Listed)
+  })
+  match result {
+    sql::SqlResult::Err(_) => {
+      self.shared_dirty_restore(dirty_gen_was, dirty_untracked_was, dirty_was)
+      self.burst_rolled_back()
+      self.rows_told_clear()
+    }
+    sql::SqlResult::Ok(_) => {
+      self.burst_committed()
+      // (held to be told over a list read out whole; otherwise it stands over any frame held of its row)
+      let id = j_str(row, "id")
+      if self.shared_list_read && self.woke.shared_slice_touched.is_none() { self.hold_shared_event(id, Some(row), None) } else { self.forget_shared_event(id) }
+      self.publish_changed_rows(changed, false)
+    }
+  }
+}

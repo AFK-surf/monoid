@@ -7,13 +7,6 @@ import "readops_core"
 import "sql_db"
 import "station_store"
 
-fn apply_post_progress(owner : TurnOwner, key : String, turn_id : String, is_prog : Bool) -> Unit {
-  match owner.active.get(key) {
-    Some(run) if run.turn == turn_id => run.progress_post = is_prog
-    _ => ()
-  }
-}
-
 fn sq_eval_result(v : base_codec::Json) -> Result[(base_codec::Json, base_codec::Json, base_codec::Json), String] {
   match field(v, "kind") {
     "missing" => Err("about must be the ts of a message in your conversation")
@@ -39,10 +32,25 @@ fn connect_post_dest_still_open(cdb : sql_db::Db, job : ConnectPostJob) -> Resul
     }
   }
   match cdb.first(
-    "SELECT COALESCE(NULLIF(m.connect, ''), s.connect) AS eff_connect FROM thread_sessions m JOIN sessions s ON s.key=m.session JOIN threads t ON t.id=m.thread WHERE m.thread=?1 AND m.session=?2 AND m.left_at IS NULL AND s.archived_at IS NULL AND t.channel||'/'||t.thread_ts=?3 AND t.surface!='chat' AND COALESCE(t.hidden_by,'')!='manual' LIMIT 1",
+    "SELECT m.connect AS m_connect, s.connect AS s_connect, s.profile AS s_profile, s.runtime AS s_runtime, s.model AS s_model, t.surface AS t_surface FROM thread_sessions m JOIN sessions s ON s.key=m.session JOIN threads t ON t.id=m.thread WHERE m.thread=?1 AND m.session=?2 AND m.left_at IS NULL AND s.archived_at IS NULL AND t.channel||'/'||t.thread_ts=?3 AND t.surface!='chat' AND COALESCE(t.hidden_by,'')!='manual' LIMIT 1",
     [sql_db::int64_to_json(job.existing_tid), base_codec::json_str(job.session), base_codec::json_str(job.to)],
   ) {
-    Ok(Some(r)) => Ok(text_column(r, "eff_connect") == job.connect_id)
+    Ok(Some(r)) => match effective_existing_post_connect_id(
+      cdb,
+      job.data,
+      job.session,
+      text_column(r, "m_connect"),
+      text_column(r, "s_connect"),
+      text_column(r, "s_profile"),
+      text_column(r, "s_runtime"),
+      text_column(r, "s_model"),
+      text_column(r, "t_surface"),
+      job.want_ws,
+      job.home_ws,
+    ) {
+      Ok(eff_connect) => Ok(eff_connect == job.connect_id)
+      Err(_) => Ok(false)
+    }
     Ok(None) => Ok(false)
     Err(e) => Err(e.message)
   }
@@ -51,7 +59,7 @@ fn connect_post_dest_still_open(cdb : sql_db::Db, job : ConnectPostJob) -> Resul
 /// Single fail-closed pre-send checkpoint verifying DB access, destination binding, and
 /// active turn before dispatching an outbound platform call (including fold fallbacks).
 fn connect_post_verify_before_send(job : ConnectPostJob) -> Result[Unit, String] {
-  let cdb = match sql_db::Db::attach(job.data + "/stillfail.db", wait_ms=5000) {
+  let cdb = match sql_db::Db::attach_brief(job.data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => d
     Err(e) => return Err(e.message)
   }
@@ -84,7 +92,7 @@ fn connect_post_check_about_off_actor(job : ConnectPostJob) -> Result[Bool, Stri
           if host_runtime::cancelled(job.stop) {
             return Err("station stopping")
           }
-          let cdb = match sql_db::Db::attach(db_path, wait_ms=5000) {
+          let cdb = match sql_db::Db::attach_brief(db_path, wait_ms=5000) {
             Ok(d) => d
             Err(e) => return Err(e.message)
           }
@@ -140,7 +148,7 @@ fn connect_post_check_about_off_actor(job : ConnectPostJob) -> Result[Bool, Stri
       if host_runtime::cancelled(job.stop) {
         return Err("station stopping")
       }
-      let cdb = match sql_db::Db::attach(db_path, wait_ms=5000) {
+      let cdb = match sql_db::Db::attach_brief(db_path, wait_ms=5000) {
         Ok(d) => d
         Err(e) => return Err(e.message)
       }
@@ -179,7 +187,7 @@ fn connect_post_check_about_off_actor(job : ConnectPostJob) -> Result[Bool, Stri
     }
     Err("about must point to your visible question")
   } else {
-    let cdb = match sql_db::Db::attach(db_path, wait_ms=5000) {
+    let cdb = match sql_db::Db::attach_brief(db_path, wait_ms=5000) {
       Ok(d) => d
       Err(e) => return Err(e.message)
     }
@@ -210,6 +218,10 @@ struct ConnectPostCommitted {
   decl_seq : Int64
   progress_seq : Int64
   state_recorded : Bool
+  // (the thread the post was written to, told to members' streams once committed; 0: none)
+  tid : Int64
+  // (its entry there; 0: none, or words put into a message already there)
+  n : Int64
 }
 
 fn is_missing_turn_seq_col_err(e : sql_db::SqlError) -> Bool {
@@ -245,7 +257,11 @@ fn notify_connect_post_committed(
   out : ConnectPostCommitted,
   done_rep~ : Option[(host_http::Pending, host_http::Reply)] = None,
 ) -> Unit {
-  if job.turn_id == "" {
+  // (what was posted, and the session's state, told to members' streams by the actor as the store's changes are)
+  if job.turn_id == "" && job.held_id == "" {
+    let rows = [comma_session_row(job.session)]
+    if out.tid > 0L { rows.push(comma_thread_row(sql_db::int64_to_json(out.tid))) }
+    rows_to_actor(Some(job.box), rows)
     match done_rep {
       Some((done, rep)) => { let _ = done.send(rep) }
       None => ()
@@ -259,7 +275,8 @@ fn notify_connect_post_committed(
     Num(n, _) if n > 0.0 => clamp_wait_seconds(n)
     _ => if is_watch { WATCH_WAIT_SECONDS } else { 0L }
   }
-  if job.box.send(Request::StateWriteDone(job.session, job.turn_id, eff_kind, raw_secs, is_watch, true, out.decl_seq, out.progress_seq, done_rep)) {
+  if out.tid > 0L { rows_to_actor(Some(job.box), [comma_thread_row(sql_db::int64_to_json(out.tid))]) }
+  if job.box.send(Request::StateWriteDone(job.session, job.turn_id, eff_kind, raw_secs, is_watch, job.turn_id != "", true, out.decl_seq, out.progress_seq, job.held_id, done_rep)) {
     wake()
     return
   }
@@ -285,7 +302,8 @@ fn connect_post_record_turn_state_in_tx(
 ) -> Result[ConnectPostCommitted, sql_db::SqlError] {
   let out = connect_post_record_state_in_tx(t, job, parsed_args, default_tid, default_n, default_ts, target_label, created_new, require_pending_card=require_pending_card)?
   // (conversations.ts: what its `title` named, after what was posted and recorded)
-  Ok(ConnectPostCommitted::{ ..out, text: out.text + post_titled(t, Some(job.box), default_tid, parsed_args) })
+  let offered = if default_tid > 0L { card_post_said(job.card_raw, default_ts) } else { "" }
+  Ok(ConnectPostCommitted::{ ..out, text: out.text + post_titled(t, None, default_tid, parsed_args) + offered })
 }
 
 fn connect_post_record_state_in_tx(
@@ -309,7 +327,7 @@ fn connect_post_record_state_in_tx(
       Ok(true) => ()
       Ok(false) => {
         let pseq = bump_turn_progress_seq_in_tx(t, job.turn_id)?
-        return Ok(ConnectPostCommitted::{ text: "Posted to " + target_label + ", but state was not recorded: unknown chat", decl_seq: 0L, progress_seq: pseq, state_recorded: false })
+        return Ok(ConnectPostCommitted::{ n: 0L, text: "Posted to " + target_label + ", but state was not recorded: unknown chat", decl_seq: 0L, progress_seq: pseq, state_recorded: false, tid: default_tid })
       }
       Err(e) => return Err(reject(e))
     }
@@ -328,16 +346,16 @@ fn connect_post_record_state_in_tx(
             Ok((ath, an, ats)) => { about_th = ath; about_n = an; about_ts = ats }
             Err(why_not) => {
               let pseq = bump_turn_progress_seq_in_tx(t, job.turn_id)?
-              return Ok(ConnectPostCommitted::{ text: "Posted to " + target_label + ", but state was not recorded: " + why_not, decl_seq: 0L, progress_seq: pseq, state_recorded: false })
+              return Ok(ConnectPostCommitted::{ n: 0L, text: "Posted to " + target_label + ", but state was not recorded: " + why_not, decl_seq: 0L, progress_seq: pseq, state_recorded: false, tid: default_tid })
             }
           }
           Err(readops_core::ReadError::Refused(_, msg)) => {
             let pseq = bump_turn_progress_seq_in_tx(t, job.turn_id)?
-            return Ok(ConnectPostCommitted::{ text: "Posted to " + target_label + ", but state was not recorded: " + msg, decl_seq: 0L, progress_seq: pseq, state_recorded: false })
+            return Ok(ConnectPostCommitted::{ n: 0L, text: "Posted to " + target_label + ", but state was not recorded: " + msg, decl_seq: 0L, progress_seq: pseq, state_recorded: false, tid: default_tid })
           }
           Err(e) => {
             let pseq = bump_turn_progress_seq_in_tx(t, job.turn_id)?
-            return Ok(ConnectPostCommitted::{ text: "Posted to " + target_label + ", but state was not recorded: " + readops_core::read_error_message(e), decl_seq: 0L, progress_seq: pseq, state_recorded: false })
+            return Ok(ConnectPostCommitted::{ n: 0L, text: "Posted to " + target_label + ", but state was not recorded: " + readops_core::read_error_message(e), decl_seq: 0L, progress_seq: pseq, state_recorded: false, tid: default_tid })
           }
         }
       }
@@ -350,7 +368,7 @@ fn connect_post_record_state_in_tx(
           }
           None => {
             let pseq = bump_turn_progress_seq_in_tx(t, job.turn_id)?
-            return Ok(ConnectPostCommitted::{ text: "Posted to " + target_label + ", but state was not recorded: about must be the ts of a message in your conversation", decl_seq: 0L, progress_seq: pseq, state_recorded: false })
+            return Ok(ConnectPostCommitted::{ n: 0L, text: "Posted to " + target_label + ", but state was not recorded: about must be the ts of a message in your conversation", decl_seq: 0L, progress_seq: pseq, state_recorded: false, tid: default_tid })
           }
         }
       }
@@ -362,7 +380,7 @@ fn connect_post_record_state_in_tx(
           Ok(Arr(xs)) if xs.length() == 3 => { about_th = xs[0]; about_n = xs[1]; about_ts = xs[2] }
           Ok(_) => if job.card_raw.is_some() || require_pending_card {
             let pseq = bump_turn_progress_seq_in_tx(t, job.turn_id)?
-            return Ok(ConnectPostCommitted::{ text: "Posted to " + target_label + ", but state was not recorded: that question is no longer pending", decl_seq: 0L, progress_seq: pseq, state_recorded: false })
+            return Ok(ConnectPostCommitted::{ n: 0L, text: "Posted to " + target_label + ", but state was not recorded: that question is no longer pending", decl_seq: 0L, progress_seq: pseq, state_recorded: false, tid: default_tid })
           } else {
             about_th = base_codec::json_null()
             about_n = base_codec::json_null()
@@ -370,22 +388,27 @@ fn connect_post_record_state_in_tx(
           }
           Err(readops_core::ReadError::Refused(_, msg)) => {
             let pseq = bump_turn_progress_seq_in_tx(t, job.turn_id)?
-            return Ok(ConnectPostCommitted::{ text: "Posted to " + target_label + ", but state was not recorded: " + msg, decl_seq: 0L, progress_seq: pseq, state_recorded: false })
+            return Ok(ConnectPostCommitted::{ n: 0L, text: "Posted to " + target_label + ", but state was not recorded: " + msg, decl_seq: 0L, progress_seq: pseq, state_recorded: false, tid: default_tid })
           }
           Err(e) => {
             let pseq = bump_turn_progress_seq_in_tx(t, job.turn_id)?
-            return Ok(ConnectPostCommitted::{ text: "Posted to " + target_label + ", but state was not recorded: " + readops_core::read_error_message(e), decl_seq: 0L, progress_seq: pseq, state_recorded: false })
+            return Ok(ConnectPostCommitted::{ n: 0L, text: "Posted to " + target_label + ", but state was not recorded: " + readops_core::read_error_message(e), decl_seq: 0L, progress_seq: pseq, state_recorded: false, tid: default_tid })
           }
         }
       }
-      None => ()
+      None => {
+        // all_done and waiting with no about say none, as Node's chat_post does (conversations.ts).
+        about_th = base_codec::json_null()
+        about_n = base_codec::json_null()
+        about_ts = base_codec::json_null()
+      }
     }
-    match t.first(
+    match t.first_outflow_session(
       "UPDATE turns SET declared=?1,need=?2,wait_seconds=?3,wait_for=?4,wait_watch=?5,about_thread=?6,about_n=?7,about_ts=?8,state_seq=COALESCE(state_seq,0)+1,progress_seq=COALESCE(progress_seq,0)+1 WHERE id=?9 AND ended_at IS NULL RETURNING state_seq,progress_seq",
       [
         base_codec::json_str(job.state),
         base_codec::json_str(job.why),
-        prop(parsed_args, "seconds"),
+        (match post_wait_seconds(parsed_args) { Ok(secs) if job.kind == "waiting" => base_codec::json_int64(secs); _ => prop(parsed_args, "seconds") }),
         prop(parsed_args, "for"),
         prop(parsed_args, "watch"),
         about_th,
@@ -393,13 +416,14 @@ fn connect_post_record_state_in_tx(
         about_ts,
         base_codec::json_str(job.turn_id),
       ],
+      job.session,
     )? {
       Some(sr) => {
         decl_seq = match sql_db::row_val(sr, "state_seq") { Num(d, _) => d.to_int64(); _ => 0L }
         progress_seq = match sql_db::row_val(sr, "progress_seq") { Num(d, _) => d.to_int64(); _ => 0L }
         state_recorded = true
       }
-      None => return Ok(ConnectPostCommitted::{ text: "Posted to " + target_label + ", but the turn ended before its state was recorded.", decl_seq: 0L, progress_seq: 0L, state_recorded: false })
+      None => return Ok(ConnectPostCommitted::{ n: 0L, text: "Posted to " + target_label + ", but the turn ended before its state was recorded.", decl_seq: 0L, progress_seq: 0L, state_recorded: false, tid: default_tid })
     }
   } else if job.turn_id != "" {
     // Plain progress posts bump `progress_seq` ONLY (never `state_seq`), preserving active waiting timers.
@@ -410,7 +434,7 @@ fn connect_post_record_state_in_tx(
   } else {
     "Posted to " + target_label + (if job.kind == "" { "." } else { ", and recorded state " + job.kind + "." })
   }
-  Ok(ConnectPostCommitted::{ text: text, decl_seq: decl_seq, progress_seq: progress_seq, state_recorded: state_recorded })
+  Ok(ConnectPostCommitted::{ n: 0L, text: text, decl_seq: decl_seq, progress_seq: progress_seq, state_recorded: state_recorded, tid: default_tid })
 }
 
 fn connect_post_commit_in_tx(
@@ -421,32 +445,127 @@ fn connect_post_commit_in_tx(
   posted_attachments : Option[String],
   now : Int64,
   require_pending_card : Bool = false,
+  begun : Option[BegunThread] = None,
+  out_letter_rows : Option[Array[base_codec::Json]] = None,
+  open_thread_id~ : String = "",
+  message_position~ : String = "",
 ) -> Result[ConnectPostCommitted, sql_db::SqlError] {
+  let links_patch = station_store::thread_links_patch_json(open_thread_id, message_position)
   let mut tid = job.existing_tid
   let mut created_new = false
+  let mut target_label = job.to
   if tid == 0L {
-    created_new = true
-    let at = sql_db::int64_to_json(now)
-    let creator = session_thread_creator_in_tx(t, job.session)?
-    let th_row = match t.first(
-      "INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES('feishu',?1,?2,?3,?4,?5,?6) RETURNING id",
-      [
-        base_codec::json_str(job.channel),
-        base_codec::json_str(posted_ts),
-        base_codec::json_str(field(parsed_args, "title")),
-        creator,
-        at,
-        base_codec::json_str(job.session),
-      ],
-    )? {
-      Some(r) => r
-      None => return Err(reject("could not open feishu thread"))
+    let (real_channel, real_thread_ts, joined) = match begun {
+      Some(b) => (b.channel, b.thread_ts, b.joined)
+      None => (job.channel, posted_ts, true)
     }
-    tid = row_id(th_row, "id")?
-    let _ = station_store::join_thread(t, tid, job.session, job.connect_id, now)?
+    let eff_ws = if job.want_ws != "" { job.want_ws } else { job.home_ws }
+    let base_surface = canonical_feishu_surface_in_db(t, job.data, job.connect_id, "")
+    let (existing_opt, create_surf) = find_workspace_thread_in_tx(t, base_surface, real_channel, real_thread_ts, eff_ws, job.home_ws, job.connect_id)?
+    if joined {
+      created_new = true
+      let titled = clean_title(field(parsed_args, "title"))
+      match existing_opt {
+        Some((etid, _)) => {
+          tid = etid
+          if titled != "" {
+            let _ = t.run_outflow_thread("UPDATE threads SET title=?1 WHERE id=?2 AND COALESCE(title,'')=''", [base_codec::json_str(titled), sql_db::int64_to_json(tid)], tid)?
+          }
+        }
+        None => {
+          let creator = session_thread_creator_in_tx(t, job.session)?
+          // (conversations.ts `openThread`)
+          tid = station_store::open_thread(t, create_surf, real_channel, real_thread_ts, match creator { Str(c) => Some(c); _ => None }, now)?
+          // (the title chat_post gives it, as conversations.ts names a chat after the post: titles.ts `nameChat`)
+          if titled != "" { let _ = t.run_outflow_thread("UPDATE threads SET title=?1 WHERE id=?2", [base_codec::json_str(titled), sql_db::int64_to_json(tid)], tid)? }
+        }
+      }
+      let _ = station_store::join_thread(t, tid, job.session, job.connect_id, now)?
+      target_label = real_channel + "/" + real_thread_ts + " (now one of your conversations)"
+    } else {
+      let mut existing_tid_opt : Option[Int64] = None
+      let mut existing_home = ""
+      let members : Array[String] = []
+      let mut is_member = false
+      match existing_opt {
+        Some((etid, _)) => {
+          existing_tid_opt = Some(etid)
+          match t.first("SELECT home FROM threads WHERE id=?1 LIMIT 1", [sql_db::int64_to_json(etid)])? {
+            Some(hr) => existing_home = text_column(hr, "home")
+            None => ()
+          }
+          let mrows = t.all(
+            "SELECT session FROM thread_sessions WHERE thread=?1 AND connect=?2 AND left_at IS NULL ORDER BY joined_at ASC",
+            [sql_db::int64_to_json(etid), base_codec::json_str(job.connect_id)],
+          )?
+          for mr in mrows {
+            let ms = text_column(mr, "session")
+            if ms != "" {
+              members.push(ms)
+              if ms == job.session { is_member = true }
+            }
+          }
+        }
+        None => ()
+      }
+      if is_member {
+        tid = existing_tid_opt.unwrap_or(0L)
+        created_new = false
+        target_label = real_channel + "/" + real_thread_ts
+      } else {
+        let letter_tid = match existing_tid_opt {
+          Some(etid) => etid
+          None => station_store::open_thread(t, create_surf, real_channel, real_thread_ts, None, now)?
+        }
+        if links_patch != "" { let _ = station_store::merge_thread_links_in_tx(t, letter_tid, links_patch)? }
+        let sender_home = t.first("SELECT id, title, surface FROM threads WHERE home=?1 LIMIT 1", [base_codec::json_str(job.session)])?
+        let heads = letter_heads(job.data)
+        let from_link = heads.link(t, job.session)?
+        let from_title = match sender_home {
+          Some(sr) if text_column(sr, "title") != "" => text_column(sr, "title")
+          _ => job.session
+        }
+        let letter_atts = match posted_attachments { Some(a) => base_codec::json_str(a); None => base_codec::json_null() }
+        let letter_tid_j = sql_db::int64_to_json(letter_tid)
+        let in_n = append_letter(
+          t,
+          letter_tid_j,
+          job.session,
+          heads.came(create_surf, from_title, from_link, job.text),
+          "in",
+          from_title,
+          now,
+          attachments=letter_atts,
+          link=from_link,
+          ts=posted_ts,
+        )?
+        match out_letter_rows { Some(rows) => letter_change_in_tx(t, letter_tid_j, in_n, rows)?; None => () }
+        match sender_home {
+          Some(sr) => {
+            let their_title = if members.length() > 0 {
+              if existing_home != "" { existing_home } else { members[0] }
+            } else {
+              job.channel
+            }
+            let own_tid_j = sql_db::row_val(sr, "id")
+            let their_link = if members.length() > 0 { heads.link(t, their_title)? } else { "" }
+            let out_n = append_letter(t, own_tid_j, job.session, heads.went(text_column(sr, "surface"), their_title, their_link, job.text), "out", their_title, now, attachments=letter_atts, link=their_link, ts=posted_ts)?
+            match out_letter_rows { Some(rows) => letter_change_in_tx(t, own_tid_j, out_n, rows)?; None => () }
+          }
+          None => ()
+        }
+        let cross_label = if members.length() > 0 {
+          "Feishu DM " + real_channel + " (ts " + posted_ts + "; cross-session note in " + members.join(", ") + ", replies come via session_send)"
+        } else {
+          "Feishu DM " + real_channel + " (ts " + posted_ts + "; cross-session note, replies start their own DM session and come via session_send)"
+        }
+        return connect_post_record_turn_state_in_tx(t, job, parsed_args, 0L, 0L, posted_ts, cross_label, false, require_pending_card=require_pending_card)
+      }
+    }
   }
+  if links_patch != "" { let _ = station_store::merge_thread_links_in_tx(t, tid, links_patch)? }
   let n = if job.is_group {
-    persist_group_outbound_in_tx(t, tid, job.session, job.identity, job.state, job.card_raw, job.edit_ts_opt, posted_ts, job.text, now)?
+    persist_group_outbound_in_tx(t, tid, job.session, job.identity, job.state, job.card_raw, job.edit_ts_opt, posted_ts, job.text, now, attachments=posted_attachments)?
   } else {
     let msg = station_store::NewMessage::{
       thread: tid,
@@ -464,10 +583,10 @@ fn connect_post_commit_in_tx(
       proposal: None,
       at: now,
     }
-    let (inserted_n, _) = station_store::insert_message_in_tx(t, msg)?
+    let (inserted_n, _) = station_store::insert_agent_message_in_tx(t, msg)?
     inserted_n
   }
-  let target_label = if created_new { job.channel + "/" + posted_ts + " (now one of your conversations)" } else { job.to }
   let ts_final = if posted_ts != "" { posted_ts } else { station_store::format_message_ts(now, n) }
-  connect_post_record_turn_state_in_tx(t, job, parsed_args, tid, n, ts_final, target_label, created_new, require_pending_card=require_pending_card)
+  let out = connect_post_record_turn_state_in_tx(t, job, parsed_args, tid, n, ts_final, target_label, created_new, require_pending_card=require_pending_card)?
+  Ok(ConnectPostCommitted::{ ..out, n: if job.edit_ts_opt.is_some() { 0L } else { n } })
 }

@@ -119,7 +119,13 @@ function admission(seen: { streams: number; ended: number }): Admit {
 async function setUpTaken(t: TestContext, way: "" | "deaf" | "slow" | "unheard" = "") {
   timers.length = 0;
   const trace: string[] = [];
-  hearLines((l) => void (l.at === "mesh" && trace.push(`said: ${l.message} ${JSON.stringify(l.fields)}`)));
+  hearLines((l) => {
+    if (l.at !== "mesh") return;
+    // (how long it lasted is the wall's: only that it is said)
+    const { lasted, ...fields } = l.fields!;
+    assert.equal(typeof lasted, "number");
+    trace.push(`said: ${l.message} ${JSON.stringify(fields).replace(device.id().slice(0, 12), "the device")}`);
+  });
   calledOff = () => void trace.push("timer off");
   t.after(() => {
     hearLines(null);
@@ -290,7 +296,7 @@ test("a renewal answered by a promise is answered what it gives, refused as it f
   assert.ok((await served) instanceof Ending);
 });
 
-const ENDED = 'said: connection ended {"error":"Error: nobody\'s"}';
+const ENDED = 'said: connection ended {"error":"Error: nobody\'s","peer":"the device"}';
 
 test("a refused hello served through accept is closed by the door, with the refusal's code and reason, and said once", async (t) => {
   const { conn, line, closed, refused, seen, trace } = await setUpTaken(t);

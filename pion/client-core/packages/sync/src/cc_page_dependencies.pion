@@ -349,11 +349,24 @@ pub fn ClientCore::refresh_dirty_pages(
   immediate_only : Bool = false,
   source : Option[String] = None,
 ) -> Array[(protocol::Topic, protocol::CoreEvent)] {
+  let (out, _) = self.refresh_dirty_pages_sliced(name, fn() { false }, immediate_only=immediate_only, source=source)
+  out
+}
+
+/// `refresh_dirty_pages` giving way between pages: once one is made and `should_stop` says so, the rest stay dirty
+/// (a later write marks them as before) and it answers `true` with what it made.
+pub fn ClientCore::refresh_dirty_pages_sliced(
+  self : ClientCore,
+  name : String,
+  should_stop : () -> Bool,
+  immediate_only : Bool = false,
+  source : Option[String] = None,
+) -> (Array[(protocol::Topic, protocol::CoreEvent)], Bool) {
   let deps = self.chat_page_reads.deps
   let out : Array[(protocol::Topic, protocol::CoreEvent)] = []
-  if deps.evaluating > 0 { return out }
+  if deps.evaluating > 0 { return (out, false) }
   let candidates = match source {
-    Some(key) => match deps.by_source.get(key) { Some(ids) => ids.keys(); None => return out }
+    Some(key) => match deps.by_source.get(key) { Some(ids) => ids.keys(); None => return (out, false) }
     None => deps.dirty.keys()
   }
   let matching : Array[Int64] = []
@@ -371,11 +384,14 @@ pub fn ClientCore::refresh_dirty_pages(
     self.chat_page_reads.count_work("ordered", matching.length())
     ids
   }
+  let mut made = 0
   for id in ordered {
     // A callback from an earlier id may have re-anchored or dropped this one.
     let whole = match deps.dirty.get(id) { Some(v) => v; None => continue }
     match deps.subscribers.get(id) {
       Some(reader) if reader.epoch == self.account_epoch && (name == "" || reader.name == name) && (!immediate_only || reader.immediate) => {
+        if made > 0 && should_stop() { return (out, true) }
+        made += 1
         deps.dirty.remove(id)
         match self.router.active_sub_topic(id) {
           Some(t) if t.name == reader.name && whole => {
@@ -397,12 +413,11 @@ pub fn ClientCore::refresh_dirty_pages(
       _ => ()
     }
   }
-  out
+  (out, false)
 }
 
 fn ClientCore::push_dirty_pages(self : ClientCore, immediate_only : Bool, source : Option[String] = None) -> Unit {
   for pair in self.refresh_dirty_pages("", immediate_only=immediate_only, source=source) {
-    let (json, bytes) = self.encode_sub_event(pair.0, pair.1)
-    self.emit_wire_out(json, bytes=bytes)
+    self.emit_sub_out(pair.0, pair.1)
   }
 }

@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 
 test "a permission the runtime asks is taken once, else cancelled (acp.ts permit)" {
@@ -36,277 +37,56 @@ fn acp_test_json(raw : String) -> base_codec::Json {
   }
 }
 
-test "acp_stall_on_frame re-arms after tool completion, clears backgrounded calls when opted in, and ignores opening replay" {
-  let stall = station_drivers::AcpTurnGuard::with_stall_ms(station_drivers::RuntimeKind::Agy, station_drivers::ACP_STALL_MS, background_calls_rearm_stall=true)
+test "acp_stall_on_frame re-arms after tool completion, and ignores opening replay" {
+  let stall = station_drivers::AcpTurnGuard::with_stall_ms(station_drivers::RuntimeKind::Agy, station_drivers::ACP_STALL_MS)
   stall.stop.busy = true
   let _ = stall.arm_stall(1000L)
 
   // During session/load (stage 2), replayed tool_call updates must not disarm the upcoming turn's stall guard.
   let load_call = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"old1\",\"status\":\"in_progress\"}}}")
-  acp_stall_on_frame(stall, load_call, "s1", 2, "open", 2000L)
+  acp_stall_on_frame(stall, load_call, "s1", 2, 2000L)
   debug_assert(stall.open_calls.length() == 0, "opening replay tool_call ignored")
   debug_assert(stall.stall_deadline_at == Some(2000L + station_drivers::ACP_STALL_MS), "deadline stays armed during opening")
 
   // Active turn: in_progress tool_call disarms stall; duplicate tool_call does not duplicate entry.
   let fg_start = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t1\",\"status\":\"in_progress\"}}}")
-  acp_stall_on_frame(stall, fg_start, "s1", 4, "prompt:1", 3000L)
-  acp_stall_on_frame(stall, fg_start, "s1", 4, "prompt:1", 3100L)
+  acp_stall_on_frame(stall, fg_start, "s1", 4, 3000L)
+  acp_stall_on_frame(stall, fg_start, "s1", 4, 3100L)
   debug_assert(stall.open_calls.length() == 1, "duplicate tool_call deduplicated")
   debug_assert(stall.stall_deadline_at is None, "open foreground tool call disarms stall deadline")
 
   // Completing the last open foreground call must immediately re-arm the stall deadline on that same frame.
   let fg_done = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"t1\",\"status\":\"completed\"}}}")
-  acp_stall_on_frame(stall, fg_done, "s1", 4, "prompt:1", 4000L)
+  acp_stall_on_frame(stall, fg_done, "s1", 4, 4000L)
   debug_assert(stall.open_calls.length() == 0, "completed tool_call_update removes call")
   debug_assert(stall.stall_deadline_at == Some(4000L + station_drivers::ACP_STALL_MS), "completing last foreground call re-arms stall immediately")
 
   // Single-frame completed tool_call never leaves open_calls stuck.
   let single_done = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t2\",\"status\":\"completed\"}}}")
-  acp_stall_on_frame(stall, single_done, "s1", 4, "prompt:1", 5000L)
+  acp_stall_on_frame(stall, single_done, "s1", 4, 5000L)
   debug_assert(stall.open_calls.length() == 0, "single-frame completed tool_call does not linger")
   debug_assert(stall.stall_deadline_at == Some(5000L + station_drivers::ACP_STALL_MS), "single-frame completed tool_call keeps deadline armed")
 
-  // Backgrounded main call + subagent call: empty text chunk keeps both; main text chunk clears only main call.
-  let bg_start = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"bg1\",\"status\":\"in_progress\"}}}")
-  let sub_start = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"child1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"sc1\",\"status\":\"in_progress\"}}}")
-  acp_stall_on_frame(stall, bg_start, "s1", 4, "prompt:1", 6000L)
-  acp_stall_on_frame(stall, sub_start, "s1", 4, "prompt:1", 6100L)
-  debug_assert(stall.open_calls.length() == 2, "main and subagent calls both open")
-  let empty_chunk = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"content\":{\"type\":\"text\",\"text\":\"\"}}}}")
-  acp_stall_on_frame(stall, empty_chunk, "s1", 4, "prompt:1", 6200L)
-  debug_assert(stall.open_calls.length() == 2, "empty chunk does not clear foreground calls")
-  let main_thought = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"content\":{\"type\":\"text\",\"text\":\"continuing\"}}}}")
-  acp_stall_on_frame(stall, main_thought, "s1", 4, "prompt:1", 6300L)
-  debug_assert(stall.open_calls.length() == 1 && stall.open_calls[0] == "sub:child1:call:sc1", "main thought backgrounds main call without touching subagent call")
-  debug_assert(stall.stall_deadline_at is None, "subagent foreground call still holds off stall")
-  let sub_text = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"child1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"sub done\"}}}}")
-  acp_stall_on_frame(stall, sub_text, "s1", 4, "prompt:1", 6400L)
-  debug_assert(stall.open_calls.length() == 0, "subagent chunk backgrounds subagent call")
-  debug_assert(stall.stall_deadline_at == Some(6400L + station_drivers::ACP_STALL_MS), "deadline re-arms once all foreground calls are backgrounded")
-
-  // Superseded steering prompt answer clears open main calls and re-arms stall.
-  acp_stall_on_frame(stall, bg_start, "s1", 4, "steer:2", 7000L)
-  debug_assert(stall.stall_deadline_at is None, "open call disarms before steering answer")
-  let old_prompt_answer = acp_test_json("{\"jsonrpc\":\"2.0\",\"id\":\"prompt:1\",\"result\":{\"stopReason\":\"end_turn\"}}")
-  acp_stall_on_frame(stall, old_prompt_answer, "s1", 4, "steer:2", 7500L)
-  debug_assert(stall.open_calls.length() == 0, "superseded steering prompt answer clears backgrounded main calls")
-  debug_assert(stall.stall_deadline_at == Some(7500L + station_drivers::ACP_STALL_MS), "superseded steering answer re-arms stall")
 }
 
-test "acp_stall_on_frame gates backgrounded-call re-arming behind agy_fast_reset and bounds passive text wait at ACP_STALL_MS" {
+test "open calls still suspend the watchdog after model output and steering" {
   let bg_start = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"bg1\",\"status\":\"in_progress\"}}}")
   let main_text = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"Waiting for workflow...\"}}}}")
   let main_thought = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"content\":{\"type\":\"text\",\"text\":\"thinking again\"}}}}")
-  let bg_done = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"bg1\",\"status\":\"completed\"}}}")
-  let fg_start = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"fg2\",\"status\":\"in_progress\"}}}")
-  let fg_done = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"fg2\",\"status\":\"completed\"}}}")
   let old_prompt_answer = acp_test_json("{\"jsonrpc\":\"2.0\",\"id\":\"prompt:1\",\"result\":{\"stopReason\":\"end_turn\"}}")
 
-  // 1. Default OFF: open call stays in open_calls across thinking, text, and superseded prompt answer.
   let off = station_drivers::AcpTurnGuard::new(station_drivers::RuntimeKind::Agy)
   off.stop.busy = true
-  acp_stall_on_frame(off, bg_start, "s1", 4, "prompt:1", 1000L)
-  acp_stall_on_frame(off, main_thought, "s1", 4, "prompt:1", 1100L)
-  acp_stall_on_frame(off, main_text, "s1", 4, "prompt:1", 1200L)
-  acp_stall_on_frame(off, old_prompt_answer, "s1", 4, "steer:2", 1300L)
-  debug_assert(off.open_calls.length() == 1 && off.bg_calls.length() == 0, "default OFF never moves calls out of open_calls")
-  debug_assert(off.stall_deadline_at is None, "default OFF keeps stall disarmed while call is open")
-
-  // 2. Opted in (for_fast_reset true): text after bg call steps up from 4m to 15m ceiling; hung bg call fires at 15m without auto-reopen.
-  let on_hung = station_drivers::AcpTurnGuard::for_fast_reset(station_drivers::RuntimeKind::Agy, true)
-  on_hung.stop.busy = true
-  acp_stall_on_frame(on_hung, bg_start, "s1", 4, "prompt:1", 2000L)
-  acp_stall_on_frame(on_hung, main_text, "s1", 4, "prompt:1", 2100L)
-  debug_assert(on_hung.is_passive_bg_wait(), "main text after bg1 enters passive wait")
-  debug_assert(on_hung.stall_deadline_at == Some(2100L + station_drivers::ACP_STALL_MS), "passive wait arms 15m ceiling instead of 4m")
-  debug_assert(on_hung.tick(2100L + station_drivers::AGY_STALL_MS).is_none(), "passive wait does not stall at 4m")
-  debug_assert(on_hung.tick(2100L + station_drivers::ACP_STALL_MS).is_some(), "hung passive wait fires at 15m ceiling")
-  match on_hung.on_exited("SIGTERM", "") {
-    Some(station_drivers::TurnOutcome::Failed(station_drivers::FailureReason::Network, _, stalled)) => {
-      debug_assert(!stalled, "15m passive-wait ceiling omits stalled=true auto-reopen")
-    }
-    _ => panic("expected Network failure at 15m ceiling")
-  }
-
-  // 3. bg1 end, new thinking, new foreground tool start+end, and superseded steer each clear passive wait and re-arm 4m.
-  let on_rearm = station_drivers::AcpTurnGuard::for_fast_reset(station_drivers::RuntimeKind::Agy, true)
-  on_rearm.stop.busy = true
-  acp_stall_on_frame(on_rearm, bg_start, "s1", 4, "prompt:1", 3000L)
-  acp_stall_on_frame(on_rearm, main_text, "s1", 4, "prompt:1", 3100L)
-  debug_assert(on_rearm.stall_deadline_at == Some(3100L + station_drivers::ACP_STALL_MS), "passive wait armed at 15m")
-  acp_stall_on_frame(on_rearm, main_thought, "s1", 4, "prompt:1", 3200L)
-  debug_assert(!on_rearm.is_passive_bg_wait() && on_rearm.stall_deadline_at == Some(3200L + station_drivers::AGY_STALL_MS), "thinking re-arms 4m")
-  acp_stall_on_frame(on_rearm, main_text, "s1", 4, "prompt:1", 3300L)
-  debug_assert(on_rearm.stall_deadline_at == Some(3300L + station_drivers::ACP_STALL_MS), "text re-enters 15m passive wait while bg1 still open")
-  acp_stall_on_frame(on_rearm, fg_start, "s1", 4, "prompt:1", 3400L)
-  debug_assert(on_rearm.stall_deadline_at is None, "fg2 disarms while open")
-  acp_stall_on_frame(on_rearm, fg_done, "s1", 4, "prompt:1", 3500L)
-  debug_assert(on_rearm.stall_deadline_at == Some(3500L + station_drivers::AGY_STALL_MS), "fg2 end re-arms 4m while bg1 stays open")
-  acp_stall_on_frame(on_rearm, main_text, "s1", 4, "prompt:1", 3600L)
-  debug_assert(on_rearm.stall_deadline_at == Some(3600L + station_drivers::ACP_STALL_MS), "text re-enters passive wait before steer")
-  acp_stall_on_frame(on_rearm, old_prompt_answer, "s1", 4, "steer:2", 3700L)
-  debug_assert(on_rearm.stall_deadline_at == Some(3700L + station_drivers::AGY_STALL_MS), "superseded steer clears passive wait and re-arms 4m")
-  acp_stall_on_frame(on_rearm, main_text, "s1", 4, "steer:2", 3800L)
-  debug_assert(on_rearm.stall_deadline_at == Some(3800L + station_drivers::ACP_STALL_MS), "text re-enters passive wait before bg1 end")
-  acp_stall_on_frame(on_rearm, bg_done, "s1", 4, "steer:2", 3900L)
-  debug_assert(!on_rearm.is_passive_bg_wait() && on_rearm.stall_deadline_at == Some(3900L + station_drivers::AGY_STALL_MS), "bg1 end clears passive wait and re-arms 4m")
-
-  // 4. agy_fast_reset_for_home resolves profile.agyFastReset from config.json (default false, true when opted in).
-  let cfg = acp_test_json("{\"profiles\":[{\"id\":\"ag-off\",\"runtime\":\"agy\",\"home\":\"homes/ag-off\"},{\"id\":\"ag-on\",\"runtime\":\"agy\",\"home\":\"homes/ag-on\",\"agyFastReset\":true}]}")
-  debug_assert(agy_fast_reset_for_home(cfg, "/d", "/d/homes/ag-off") == Some(false), "unset agyFastReset resolves false")
-  debug_assert(agy_fast_reset_for_home(cfg, "/d", "/d/homes/ag-on") == Some(true), "agyFastReset: true resolves true")
-  debug_assert(agy_fast_reset_for_home(cfg, "/d", "/d/homes/other") is None, "unknown home returns None")
-
-  // 5. P2: single-frame completed/failed main tool_call clears passive wait and re-arms 4m watchdog (matching parse_acp start+end).
-  let instant_ok = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"fg_instant_ok\",\"status\":\"completed\"}}}")
-  let instant_fail = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"fg_instant_fail\",\"status\":\"failed\"}}}")
-  let on_instant = station_drivers::AcpTurnGuard::for_fast_reset(station_drivers::RuntimeKind::Agy, true)
-  on_instant.stop.busy = true
-  acp_stall_on_frame(on_instant, bg_start, "s1", 4, "prompt:1", 4000L)
-  acp_stall_on_frame(on_instant, main_text, "s1", 4, "prompt:1", 4100L)
-  debug_assert(on_instant.is_passive_bg_wait() && on_instant.stall_deadline_at == Some(4100L + station_drivers::ACP_STALL_MS), "enters 15m passive wait before instant tool_call")
-  acp_stall_on_frame(on_instant, instant_ok, "s1", 4, "prompt:1", 4200L)
-  debug_assert(!on_instant.is_passive_bg_wait() && on_instant.open_calls.length() == 0, "single-frame completed tool_call clears passive wait without leaving call open")
-  debug_assert(on_instant.stall_deadline_at == Some(4200L + station_drivers::AGY_STALL_MS), "single-frame completed tool_call re-arms 4m watchdog")
-  acp_stall_on_frame(on_instant, main_text, "s1", 4, "prompt:1", 4300L)
-  debug_assert(on_instant.is_passive_bg_wait() && on_instant.stall_deadline_at == Some(4300L + station_drivers::ACP_STALL_MS), "re-enters passive wait before instant failed tool_call")
-  acp_stall_on_frame(on_instant, instant_fail, "s1", 4, "prompt:1", 4400L)
-  debug_assert(!on_instant.is_passive_bg_wait() && on_instant.open_calls.length() == 0, "single-frame failed tool_call clears passive wait without leaving call open")
-  debug_assert(on_instant.stall_deadline_at == Some(4400L + station_drivers::AGY_STALL_MS), "single-frame failed tool_call re-arms 4m watchdog")
-
-  // 6. Handover snapshot round-trip preserves fastReset (both true and false) on AcpProcess.
-  let empty_io = AgentIo::{
-    write: fn(_ : String) -> Result[Unit, String] { Ok(()) },
-    read: fn() -> Result[AgentOutput, String] { Ok(AgentOutput::Idle) },
-    consumed: fn(_ : Int64) -> Unit { () },
-    pid: 0,
-  }
-  let p_ho = AcpProcess::{
-    io: empty_io,
-    scanner: BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),
-    kept: KeptTranscript::new("/tmp", "agy"),
-    state: AgyState::unwatched(),
-    session: "s1",
-    generic_id: "",
-    generic_caps: base_codec::json_null(),
-    models: base_codec::json_null(),
-    default_model: "",
-    tools: "unix:///tmp/mcp.sock",
-    owner: "prompt:1",
-    opening: false,
-    proxied: true,
-    runtime: "agy", profile_id: "", sign_in_until: None, sign_in_opened_at: None, last_said: "", said_msg: "", said_in_msg: "",
-    transport_unknown: false,
-    fast_reset: Some(true),
-    warm: AcpWarmMeta::empty(),
-    pending_lines: [],
-  }
-  let snap_t = acp_test_json(p_ho.snapshot("r1"))
-  debug_assert(prop(snap_t, "fastReset") is Bool(true), "snapshot persists fastReset: true")
-  let q_ho = AcpProcess::{ ..p_ho, proxied: false, fast_reset: None }
-  q_ho.take(snap_t, "s1", "http://127.0.0.1:1/mcp", true, runner_proxied=Some(false))
-  debug_assert(q_ho.fast_reset == Some(true), "take restores snapshot fastReset: true even on direct config")
-  p_ho.fast_reset = Some(false)
-  let snap_f = acp_test_json(p_ho.snapshot("r1"))
-  debug_assert(prop(snap_f, "fastReset") is Bool(false), "snapshot persists fastReset: false")
-  let r_ho = AcpProcess::{ ..p_ho, proxied: true, fast_reset: None }
-  r_ho.take(snap_f, "s1", "unix:///tmp/mcp.sock", true, runner_proxied=Some(true))
-  debug_assert(r_ho.fast_reset == Some(false), "take restores snapshot fastReset: false even on proxied config")
-
-  // 7. Handover snapshot/take preserves silentSince, proxyRearms (clamped into state.proxy_rearms), and saidLast.
-  p_ho.kept.session.turn.busy = true
-  p_ho.warm.silent_since_wall_ms = Some(1_700_000_000_000L)
-  p_ho.state.proxy_rearms = 3
-  p_ho.kept.session.said_last = js_json::utf16_units("\n⚠ agent executor error: oauth2: token expired and refresh token is not set\n")
-  let snap_ho = acp_test_json(p_ho.snapshot("r1"))
-  debug_assert(match prop(snap_ho, "silentSince") { Num(v, _) => v.to_int64() == 1_700_000_000_000L; _ => false }, "snapshot persists silentSince")
-  debug_assert(match prop(snap_ho, "proxyRearms") { Num(v, _) => v.to_int() == 3; _ => false }, "snapshot persists proxyRearms")
-  let q_s = AcpProcess::{ ..p_ho, state: AgyState::unwatched(), last_said: "", warm: AcpWarmMeta::empty() }
-  q_s.take(snap_ho, "s1", "unix:///tmp/mcp.sock", true, runner_proxied=Some(true))
-  debug_assert(q_s.warm.silent_since_wall_ms == Some(1_700_000_000_000L), "take restores silent_since_wall_ms")
-  debug_assert(q_s.state.proxy_rearms == 3, "take restores state.proxy_rearms")
-  debug_assert(q_s.last_said.contains("oauth2: token expired"), "take restores last_said from saidLast")
-
-  // 8. acp_sync_terminal_notice and acp_agy_terminal_error classify fatal notices and expired borrowed leases.
-  let agy_spec = acp_live_spec(station_drivers::RuntimeKind::Agy, "/tmp", None)
-  let guard_tn = station_drivers::AcpTurnGuard::for_fast_reset(station_drivers::RuntimeKind::Agy, false)
-  acp_sync_terminal_notice(agy_spec, q_s, guard_tn)
-  debug_assert(guard_tn.terminal_notice_grace_ms == Some(station_drivers::AGY_TERMINAL_NOTICE_GRACE_MS), "fatal notice arms 15s grace")
-  let now_ms = host_shim::wall_ms()
-  q_s.sign_in_until = Some(now_ms - 60_000L)
-  q_s.sign_in_opened_at = Some(now_ms - 3_600_000L)
-  let fk1 : Array[TurnFailKind] = [TurnFailKind::Other]
-  match acp_agy_terminal_error(None, q_s, fk1, on_exit=true) {
-    Some(msg) => {
-      debug_assert(fk1[0] is TurnFailKind::Auth, "oauth2 notice sets Auth fail_kind")
-      debug_assert(msg.starts_with(ACP_LENT_REOPEN) && msg.contains("oauth2: token expired"), "expired borrowed lease prefixes ACP_LENT_REOPEN: " + msg)
-    }
-    None => panic("expected auth terminal error for oauth2 notice")
-  }
-  q_s.last_said = "\n⚠ Individual quota reached. Resets in 20m.\n"
-  let fk2 : Array[TurnFailKind] = [TurnFailKind::Other]
-  match acp_agy_terminal_error(None, q_s, fk2, on_exit=true) {
-    Some(msg) => {
-      debug_assert(fk2[0] is TurnFailKind::RateLimit, "quota notice sets RateLimit fail_kind")
-      debug_assert(msg.contains("Individual quota reached"), "quota message preserved")
-    }
-    None => panic("expected rate limit error for quota notice")
-  }
-  q_s.last_said = ""
-  acp_sync_terminal_notice(agy_spec, q_s, guard_tn)
-  debug_assert(guard_tn.terminal_notice_grace_ms is None, "clearing last_said clears terminal notice grace")
-  let fk3 : Array[TurnFailKind] = [TurnFailKind::Other]
-  match acp_agy_terminal_error(None, q_s, fk3, on_exit=true) {
-    Some(msg) => {
-      debug_assert(fk3[0] is TurnFailKind::Auth, "silent stall on expired borrowed lease sets Auth")
-      debug_assert(msg == ACP_LENT_REOPEN + "Antigravity CLI sign-in expired", "expired borrowed lease silent stall prefixes ACP_LENT_REOPEN: " + msg)
-    }
-    None => panic("expected expired borrowed lease auth error on silent exit")
-  }
-  q_s.sign_in_until = None
-  let fk4 : Array[TurnFailKind] = [TurnFailKind::Other]
-  debug_assert(acp_agy_terminal_error(None, q_s, fk4, on_exit=true) is None, "own lease silent stall returns None")
-
-  // 9. P1: acp_track_last_said isolates main-session text from sub-session session/update frames in both directions.
-  q_s.last_said = ""
-  let sub_quota = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"sub-1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"\\n⚠ Individual quota reached. Resets in 10m.\\n\"}}}}")
-  acp_track_last_said(q_s, sub_quota, "s1", 4)
-  debug_assert(q_s.last_said == "", "sub-session quota banner must not pollute main last_said")
-  debug_assert(acp_agy_terminal_error(None, q_s, fk4, on_exit=false) is None, "main end_turn must not fail on sub-session quota banner")
-  let main_auth = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"\\n⚠ UNAUTHENTICATED (code 401): invalid token\\n\"}}}}")
-  acp_track_last_said(q_s, main_auth, "s1", 4)
-  debug_assert(q_s.last_said.contains("UNAUTHENTICATED"), "main auth banner recorded")
-  let sub_tool = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"sub-1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t1\",\"status\":\"in_progress\"}}}")
-  let sub_thought = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"sub-1\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"content\":{\"type\":\"text\",\"text\":\"sub thinking\"}}}}")
-  acp_track_last_said(q_s, sub_tool, "s1", 4)
-  acp_track_last_said(q_s, sub_thought, "s1", 4)
-  debug_assert(q_s.last_said.contains("UNAUTHENTICATED"), "sub-session tool/thought must not wipe main auth banner")
-  let main_tool = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t2\",\"status\":\"in_progress\"}}}")
-  acp_track_last_said(q_s, main_tool, "s1", 4)
-  debug_assert(q_s.last_said == "", "main-session tool_call clears main last_said")
-
-  // 10. P1: acp_seed_and_arm_turn_guard seeds open foreground calls and passive bg wait on adopted turns before arming.
-  let fg_snap = acp_test_json("{\"id\":\"s1\",\"owner\":\"prompt:1\",\"turn\":{\"busy\":true,\"aborting\":false},\"live\":{\"open\":[\"call:fg1\"],\"background\":[],\"said\":null,\"n\":1,\"phase\":null},\"children\":[],\"fastReset\":true}")
-  let p_fg = AcpProcess::{ ..p_ho, state: AgyState::unwatched(), last_said: "", warm: AcpWarmMeta::empty(), fast_reset: None }
-  p_fg.take(fg_snap, "s1", "unix:///tmp/mcp.sock", true, runner_proxied=Some(true))
-  let g_fg = station_drivers::AcpTurnGuard::for_fast_reset(station_drivers::RuntimeKind::Agy, true)
-  g_fg.stop.busy = true
-  acp_seed_and_arm_turn_guard(agy_spec, p_fg, g_fg, true, 2_000_000_000L, 10_000L)
-  debug_assert(g_fg.open_calls.length() == 1 && g_fg.open_calls[0] == "call:fg1", "adopted foreground call seeded")
-  debug_assert(g_fg.stall_deadline_at is None, "adopted foreground call keeps stall watchdog disarmed")
-  debug_assert(p_fg.warm.silent_since_wall_ms is None, "adopted foreground call keeps silent_since_wall_ms None")
-
-  let pw_snap = acp_test_json("{\"id\":\"s1\",\"owner\":\"prompt:1\",\"turn\":{\"busy\":true,\"aborting\":false},\"live\":{\"open\":[\"call:bg1\"],\"background\":[\"call:bg1\"],\"said\":\"said:1/text\",\"n\":2,\"phase\":null},\"children\":[],\"fastReset\":true,\"silentSince\":1999400000}")
-  let p_pw = AcpProcess::{ ..p_ho, state: AgyState::unwatched(), last_said: "", warm: AcpWarmMeta::empty(), fast_reset: None }
-  p_pw.take(pw_snap, "s1", "unix:///tmp/mcp.sock", true, runner_proxied=Some(true))
-  let g_pw = station_drivers::AcpTurnGuard::for_fast_reset(station_drivers::RuntimeKind::Agy, false)
-  g_pw.stop.busy = true
-  acp_seed_and_arm_turn_guard(agy_spec, p_pw, g_pw, true, 2_000_000_000L, 10_000L)
-  debug_assert(g_pw.is_passive_bg_wait(), "adopted passive bg wait restored from snapshot")
-  debug_assert(g_pw.stall_deadline_at == Some(10_000L + (station_drivers::ACP_STALL_MS - 600_000L)), "adopted passive bg wait keeps 15m ceiling minus 10m elapsed")
+  acp_stall_on_frame(off, bg_start, "s1", 4, 1000L)
+  acp_stall_on_frame(off, main_thought, "s1", 4, 1100L)
+  acp_stall_on_frame(off, main_text, "s1", 4, 1200L)
+  acp_stall_on_frame(off, old_prompt_answer, "s1", 4, 1300L)
+  debug_assert(off.open_calls.length() == 1, "ACP never moves calls out of open_calls")
+  debug_assert(off.stall_deadline_at is None, "ACP keeps stall disarmed while call is open")
 }
 
-test "trailing declared-turn silent stall preserves declared state and handle_turn_read clears stale declared state" {
+test "trailing declared-turn silent stall preserves declared state and handle_turn_read clears stale declared state" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-acp-trailing-" + station_sys::random_hex(6).unwrap_or("0")
   let _ = station_sys::mkdir_p(dir)
   let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(32)
@@ -337,9 +117,10 @@ test "trailing declared-turn silent stall preserves declared state and handle_tu
   steered.mark_unread_deliveries([mark])
   owner.active.set("s-decl", steered)
   debug_assert(handle_turn_written(db, owner, "s-decl", "t2", 3100L) is Ok(false))
-  debug_assert(steered.pending.is_none() && steered.has_unread_in(1L))
+  debug_assert(steered.pending.is_some() && steered.has_steer_written() && steered.has_unread_in(1L))
   let _ = db.run("UPDATE turns SET declared='need_human' WHERE id='t2'", [])
-  let _ = handle_turn_read(db, owner, "s-decl", "t2")
+  debug_assert(handle_turn_read(db, owner, "s-decl", "t2", at_ms=3100L) is Ok(false))
+  debug_assert(steered.pending.is_none() && !steered.has_steer_written() && !steered.unread)
   let r2_mid = match db.first("SELECT declared FROM turns WHERE id='t2'", []) { Ok(Some(r)) => r; _ => panic("missing t2") }
   debug_assert(text_column(r2_mid, "declared") == "", "handle_turn_read cleared stale declared state")
   let _ = actor_handle_ended_with(None, None, engine, db, owner, "s-decl", "t2", Some(stall_msg), dir, 4000L, 4000L, fail_kind=TurnFailKind::Other)
@@ -348,4 +129,48 @@ test "trailing declared-turn silent stall preserves declared state and handle_tu
 
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "vibe AcpProcess::snapshot and take round-trip preserves models, configOptions, currentModelId, and context" {
+  let cfg_opts = acp_test_json("[{\"id\":\"model\",\"category\":\"model\",\"currentValue\":\"mistral-large-4-0\",\"options\":[{\"value\":\"mistral-large-4-0\",\"name\":\"Mistral Large 4.0\"},{\"value\":\"devstral-2\",\"name\":\"Devstral 2\"}]},{\"id\":\"thinking\",\"category\":\"thought_level\",\"currentValue\":\"low\",\"options\":[{\"value\":\"low\"},{\"value\":\"medium\"},{\"value\":\"high\"}]}]")
+  let empty_io = AgentIo::{
+    write: fn(_ : String) -> Result[Unit, String] { Ok(()) },
+    read: fn() -> Result[AgentOutput, String] { Ok(AgentOutput::Idle) },
+    consumed: fn(_ : Int64) -> Unit { () },
+    pid: 0,
+  }
+  let warm = AcpWarmMeta::empty()
+  warm.config_options = cfg_opts
+  warm.current_model = "mistral-large-4-0"
+  warm.fx_context[0] = 12345
+  warm.fx_context[1] = 400000
+  let p = AcpProcess::{
+    io: empty_io,
+    scanner: BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),
+    kept: KeptTranscript::new("/tmp", "vibe"),
+    state: AgyState::unwatched(),
+    session: "vibe-s1",
+    generic_id: "",
+    generic_caps: base_codec::json_null(),
+    models: base_codec::json_null(),
+    default_model: "",
+    tools: "http://127.0.0.1:1/mcp",
+    owner: "",
+    opening: false,
+    runtime: "vibe", profile_id: "vibe-sub", sign_in_until: None, sign_in_opened_at: None, last_said: "", said_msg: "", said_in_msg: "",
+    warm: warm,
+    pending_lines: [],
+  }
+  let snap = acp_test_json(p.snapshot("vibe-r1"))
+  debug_assert(field(snap, "currentModelId") == "mistral-large-4-0", "snapshot persists currentModelId")
+  let avail = match prop(snap, "availableModels") { Arr(xs) => xs.length(); _ => 0 }
+  debug_assert(avail == 2, "snapshot persists availableModels")
+  debug_assert(match prop(snap, "configOptions") { Arr(xs) => xs.length() == 2; _ => false }, "snapshot persists configOptions")
+  debug_assert(match prop(prop(snap, "context"), "used") { Num(v, _) => v.to_int() == 12345; _ => false }, "snapshot persists context.used")
+  debug_assert(match prop(prop(snap, "context"), "size") { Num(v, _) => v.to_int() == 400000; _ => false }, "snapshot persists context.size")
+  let q = AcpProcess::{ ..p, warm: AcpWarmMeta::empty(), models: base_codec::json_null() }
+  q.take(snap, "vibe-s1", "http://127.0.0.1:1/mcp", true)
+  debug_assert(q.warm.current_model == "mistral-large-4-0", "take restores warm.current_model")
+  debug_assert(match q.warm.config_options { Arr(xs) => xs.length() == 2; _ => false }, "take restores warm.config_options")
+  debug_assert(q.warm.fx_context[0] == 12345 && q.warm.fx_context[1] == 400000, "take restores warm.fx_context")
 }

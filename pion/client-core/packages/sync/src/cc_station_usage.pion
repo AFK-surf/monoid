@@ -3,6 +3,7 @@
 // Zero module-level mutable state: all per-station slots, 4xx errors, retry state, and timers live on `ClientCore.station_usage`.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "protocol"
@@ -69,6 +70,9 @@ struct StationUsageState {
   mut long_jobs_again : Bool
   mut long_jobs_wake_gen : Int64
   mut long_jobs_wake_fiber : Option[effect::Fiber[Unit]]
+  /// Whether each `longJobs` subscription (by topic key) read any chat as it was last made: one that read none is not
+  /// made again as chats commit (`chat_tally_refresh`), only as what it reads moves or its next moment comes.
+  long_jobs_reads_chat : Map[String, Bool]
   /// `/usage` reads out at once across stations, the rest waiting their turn (`read_slots.pion`).
   places : ReadSlots
 }
@@ -87,6 +91,7 @@ fn StationUsageState::new() -> StationUsageState {
     long_jobs_again: false,
     long_jobs_wake_gen: 0L,
     long_jobs_wake_fiber: None,
+    long_jobs_reads_chat: Map::new(),
     places: ReadSlots::new(USAGE_BUDGET),
   }
 }
@@ -121,6 +126,7 @@ fn StationUsageState::clear(self : StationUsageState) -> Unit {
   self.retry_gen += 1L
   self.cancel_long_jobs_wake()
   self.long_jobs_deadlines.clear()
+  self.long_jobs_reads_chat.clear()
   self.long_jobs_armed_at = 0L
   self.long_jobs_wake_gen += 1L
 }
@@ -128,6 +134,7 @@ fn StationUsageState::clear(self : StationUsageState) -> Unit {
 fn StationUsageState::drop_workspace(self : StationUsageState, ws : String, stations : Array[String]) -> Unit {
   self.long_jobs_deadlines.remove(ws)
   self.long_jobs_deadlines.remove(ws + "\u{1}every")
+  self.long_jobs_deadlines.remove(ws + "\u{1}summary")
   let prefix = if ws.length() > 0 { ws + "/" } else { "" }
   for st in stations {
     self.slots.remove(st)
@@ -340,7 +347,7 @@ struct UsageSummaryKept {
   lang : String
   brand : String
   sources_sig : String
-  value : Option[base_codec::Json]
+  value : Option[core_bus::TypedUsageSummary]
 }
 
 struct UsageViewKept {
@@ -352,7 +359,7 @@ struct UsageViewKept {
   members_rev : Int64
   account_meta_sig : String
   sources_sig : String
-  core : present::UsageViewCore
+  view : core_bus::TypedUsageView
 }
 
 struct UsageMemoState {
@@ -361,6 +368,8 @@ struct UsageMemoState {
   mut sync_epoch : Int64
   usage_revs : Map[String, Int64]
   docs : Map[String, UsageDocCached]
+  absent_usage : Map[String, Bool]
+  absent_lru : Array[String]
   doc_lru : Array[String]
   rollups : Map[String, (String, UsageDocCached)]
   rollup_lru : Array[String]
@@ -383,6 +392,8 @@ fn UsageMemoState::new() -> UsageMemoState {
     sync_epoch: 0L,
     usage_revs: Map::new(),
     docs: Map::new(),
+    absent_usage: Map::new(),
+    absent_lru: [],
     doc_lru: [],
     rollups: Map::new(),
     rollup_lru: [],
@@ -470,7 +481,31 @@ fn UsageMemoState::get_rollup(self : UsageMemoState, st : String, rkey : String)
   }
 }
 
+// Cache only confirmed absence of both sources, never a failed read.
+fn UsageMemoState::forget_absent(self : UsageMemoState, st : String) -> Unit {
+  if self.absent_usage.contains(st) {
+    self.absent_usage.remove(st)
+    lru_remove(self.absent_lru, st)
+  }
+}
+
+fn UsageMemoState::remember_absent(self : UsageMemoState, st : String) -> Unit {
+  if self.absent_usage.contains(st) {
+    lru_touch(self.absent_lru, st)
+    return
+  }
+  if self.absent_lru.length() >= 256 {
+    match lru_pop_oldest(self.absent_lru) {
+      Some(old) => self.absent_usage.remove(old)
+      None => ()
+    }
+  }
+  self.absent_usage.set(st, true)
+  self.absent_lru.push(st)
+}
+
 fn UsageMemoState::put_doc(self : UsageMemoState, st : String, entry : UsageDocCached) -> Unit {
+  self.forget_absent(st)
   if self.docs.get(st).is_some() {
     lru_touch(self.doc_lru, st)
   } else {
@@ -486,6 +521,7 @@ fn UsageMemoState::put_doc(self : UsageMemoState, st : String, entry : UsageDocC
 }
 
 fn UsageMemoState::put_rollup(self : UsageMemoState, st : String, rkey : String, entry : UsageDocCached) -> Unit {
+  self.forget_absent(st)
   let mk = usage_rollup_memo_key(st, rkey)
   if self.rollups.get(mk).is_some() {
     lru_touch(self.rollup_lru, mk)
@@ -538,6 +574,7 @@ fn UsageMemoState::clear_rollup_fallback(self : UsageMemoState, st : String) -> 
 }
 
 fn UsageMemoState::remove_doc(self : UsageMemoState, st : String) -> Unit {
+  self.forget_absent(st)
   self.docs.remove(st)
   lru_remove(self.doc_lru, st)
   self.clear_rollup_fallback(st)
@@ -545,6 +582,7 @@ fn UsageMemoState::remove_doc(self : UsageMemoState, st : String) -> Unit {
 }
 
 fn UsageMemoState::remove_rollup(self : UsageMemoState, st : String) -> Unit {
+  self.forget_absent(st)
   let prefix = st + "\u{1}"
   let drop : Array[String] = []
   for k in self.rollups.keys() {
@@ -560,6 +598,8 @@ fn UsageMemoState::remove_rollup(self : UsageMemoState, st : String) -> Unit {
 }
 
 fn UsageMemoState::clear_entries(self : UsageMemoState) -> Unit {
+  self.absent_usage.clear()
+  self.absent_lru.clear()
   self.docs.clear()
   self.ws_usage_doc = None
   self.doc_lru.clear()
@@ -590,6 +630,9 @@ fn UsageMemoState::drop_workspace(self : UsageMemoState, ws : String, stations :
     self.remove_rollup(st)
   }
   if prefix.length() > 0 {
+    for st in self.absent_usage.keys() {
+      if st.starts_with(prefix) { self.forget_absent(st) }
+    }
     let drop_docs : Array[String] = []
     for k in self.docs.keys() {
       if k.starts_with(prefix) { drop_docs.push(k) }

@@ -1,4 +1,4 @@
-// Session list replacement on real SQLite, both at the store and through GET /sessions.
+// Session list replacement on real SQLite, both at the store and through a read of the station.
 
 import "base_codec"
 import "effect"
@@ -12,6 +12,7 @@ fn listed_summaries(db : sql::Sql, st : String) -> String {
 
 test "session list: valid summaries stay in order once each and removed sessions keep their details" {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("acct-session-list")
   let db = css_real_db(s, "acct-session-list")
   let a = pk_json("{\"key\":\"a\"}")
   let b = pk_json("{\"key\":\"b\"}")
@@ -47,6 +48,7 @@ test "session list: a failed removal rolls back the new summaries and the read r
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let station = ChStation::new()
+  s.seed_empty_account("acct-session-rollback")
   let core = css_real_core(rt, css_real_db(s, "acct-session-rollback"), station)
   let st = ch_st("st1")
   css_list(core, "[{\"key\":\"old\"},{\"key\":\"same\"}]")
@@ -55,7 +57,7 @@ test "session list: a failed removal rolls back the new summaries and the read r
   let read_list = fn() -> Unit {
     core.sessions_read(st, done=Some(fn(value : Bool) -> Unit { saved.push(value) }))
     let _ = rt.run_ready()
-    station.answer("GET", "/sessions", 200, "{\"sessions\":[{\"key\":\"new\"},{\"key\":\"same\",\"turns\":8}]}")
+    station.answer("POST", "/changed/sessions", 200, "{\"order\":[\"new\",\"same\"],\"rows\":[{\"key\":\"new\"},{\"key\":\"same\",\"turns\":8}]}")
     let _ = rt.run_ready()
   }
   let start = s.ran.length()

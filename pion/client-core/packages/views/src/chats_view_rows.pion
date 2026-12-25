@@ -1,7 +1,9 @@
 // Chat stage and viewer attention rules of a chat row, split from `chats_view.pion`
 // (`client/core-ts/src/chat-stage.ts`, `decisions.ts`, `present.ts`).
 import "base_codec"
+import "ecma_string"
 import "i18n"
+import "session_state"
 import "store"
 
 // ---------------------------------------------------------------------------
@@ -102,7 +104,7 @@ fn decision_first_line(text : String, lang : String) -> String {
   let mut start = 0
   while start < n {
     let (cp, next) = jc_decode_utf8_at(raw, start, n)
-    if !jc_is_space(cp) { break }
+    if !ecma_string::is_white_space(cp) { break }
     start = next
   }
   if start == n { return "" }
@@ -173,7 +175,9 @@ fn is_system_card(card : base_codec::Json) -> Bool {
   j_is_obj(base_codec::json_get(card, "rig")) ||
   j_is_obj(base_codec::json_get(card, "signin")) ||
   j_is_obj(base_codec::json_get(card, "password")) ||
-  j_is_obj(base_codec::json_get(card, "plugin"))
+  j_is_obj(base_codec::json_get(card, "plugin")) ||
+  j_is_obj(base_codec::json_get(card, "enroll")) ||
+  j_is_obj(base_codec::json_get(card, "folderOrganize"))
 }
 
 fn is_dismissed_card(card : base_codec::Json) -> Bool {
@@ -253,44 +257,25 @@ pub fn decision_for_viewer(row : base_codec::Json, me : base_codec::Json) -> Opt
   }
 }
 
-pub fn has_active_watch(agents : Array[base_codec::Json]) -> Bool {
-  store::has_active_watch(agents)
-}
-
-pub fn session_ending(s : base_codec::Json) -> Option[String] {
-  store::session_ending(s)
-}
-
-fn failed_start(s : base_codec::Json) -> Bool {
-  store::failed_start(s)
-}
-
-pub fn session_status(s : base_codec::Json) -> String {
-  store::session_status(s)
-}
-
-fn is_session_waiting(s : base_codec::Json) -> Bool {
-  store::is_session_waiting(s)
-}
-
-fn is_session_watching(s : base_codec::Json) -> Bool {
-  store::is_session_watching(s)
-}
-
-pub fn shown_status(s : base_codec::Json) -> String {
-  store::shown_status(s)
-}
-
-fn badge_of_status(status : String) -> Option[String] {
-  store::badge_of_status(status)
-}
-
-pub fn row_state(agents : Array[base_codec::Json]) -> Option[String] {
-  store::row_state(agents)
-}
-
-pub fn session_waiting(s : base_codec::Json) -> Bool {
-  is_session_waiting(s)
+/// Decider of the row's current asked card/decision/need (ignoring `dismissed: true` so an assigned-only viewer who
+/// dismissed or marked read stays eligible for inbox kept projection). Rejects led sub-chats.
+pub fn asked_decider_of_row(row : base_codec::Json) -> Option[String] {
+  if is_led_subchat(row) {
+    return None
+  }
+  let d = match asked_of_row(row) {
+    Some(x) => x
+    None => return None
+  }
+  let card_obj = match base_codec::json_get(d, "card") {
+    Some(c) => c
+    None => base_codec::json_null()
+  }
+  let creator = match base_codec::json_get(row, "creator") {
+    Some(c) => c
+    None => base_codec::json_null()
+  }
+  decider_of(card_obj, creator)
 }
 
 fn opt_str_is_cv(o : Option[String], s : String) -> Bool {
@@ -323,15 +308,7 @@ pub fn started_by(row : base_codec::Json, me : base_codec::Json) -> Bool {
 
 /// `chat-stage.ts failedForViewer(row, me)`.
 pub fn failed_for_viewer(row : base_codec::Json, me : base_codec::Json) -> Bool {
-  j_bool(row, "mine") && opt_str_is_cv(row_state(j_arr(row, "agents")), "failed") && started_by(row, me)
-}
-
-/// `decisions.ts letGo(row)`: the viewer let go of what it asks (its card, or what its agent needs a person for).
-pub fn let_go_row(row : base_codec::Json) -> Bool {
-  match asked_of_row(row) {
-    Some(d) => is_dismissed_card(d)
-    None => false
-  }
+  j_bool(row, "mine") && opt_str_is_cv(session_state::row_state(session_state::raw_sessions_of_row(row)), "failed") && started_by(row, me)
 }
 
 /// `decisions.ts attention(row, me, state, asks)`: what a row asks of its viewer, the one rule the sidebar's mark
@@ -399,14 +376,31 @@ pub fn has_open_ask_for_others(row : base_codec::Json, me : base_codec::Json) ->
   !is_led_subchat(row) && undecided_of_row(row).length() > 0 && decision_for_viewer(row, me).is_none()
 }
 
-fn leads_active(row : base_codec::Json) -> Bool {
-  let opened = j_arr(row, "opened")
-  for i in 0..<opened.length() {
-    if j_bool(opened[i], "led") && j_bool(opened[i], "active") {
-      return true
+/// Counts in a split record, or the same projection of a station or legacy row.
+pub fn opened_counts(row : base_codec::Json) -> (Int, Int, Int) {
+  let ns = j_arr(row, "~opened")
+  if ns.length() == 3 {
+    match (ns[0], ns[1], ns[2]) {
+      (base_codec::Json::Num(n, _), base_codec::Json::Num(a, _), base_codec::Json::Num(q, _)) => return (n.to_int(), a.to_int(), q.to_int())
+      _ => ()
     }
   }
-  false
+  let opened = j_arr(row, "opened")
+  let mut active_n = 0
+  let mut asking_n = 0
+  for i in 0..<opened.length() {
+    if j_bool(opened[i], "led") && j_bool(opened[i], "active") {
+      active_n += 1
+      if j_bool(opened[i], "asks") {
+        asking_n += 1
+      }
+    }
+  }
+  (opened.length(), active_n, asking_n)
+}
+
+fn leads_active(row : base_codec::Json) -> Bool {
+  opened_counts(row).1 > 0
 }
 
 /// `chat-stage.ts isRunningOrWaitingAsync(row)`.
@@ -414,13 +408,13 @@ pub fn is_running_or_waiting_async(row : base_codec::Json) -> Bool {
   if j_bool(row, "pending") {
     return true
   }
-  let agents = j_arr(row, "agents")
+  let agents = session_state::raw_sessions_of_row(row)
   if agents.length() == 0 {
     return true
   }
   for i in 0..<agents.length() {
-    let s = session_status(agents[i])
-    if s == "running" || s == "queued" || j_bool(agents[i], "waitingAsync") {
+    let s = session_state::session_status(agents[i])
+    if s == "running" || s == "queued" || j_bool(agents[i].as_json(), "waitingAsync") {
       return true
     }
   }
@@ -429,12 +423,12 @@ pub fn is_running_or_waiting_async(row : base_codec::Json) -> Bool {
 
 /// `chat-stage.ts noTurnBegun(row)`.
 pub fn no_turn_begun(row : base_codec::Json) -> Bool {
-  let agents = j_arr(row, "agents")
+  let agents = session_state::raw_sessions_of_row(row)
   if agents.length() == 0 {
     return false
   }
   for i in 0..<agents.length() {
-    if session_status(agents[i]) != "idle" {
+    if session_state::session_status(agents[i]) != "idle" {
       return false
     }
   }
@@ -451,12 +445,12 @@ fn is_pinned_row(row : base_codec::Json) -> Bool {
 
 /// `present.ts ended(row)`.
 pub fn ended_row(row : base_codec::Json) -> Bool {
-  let agents = j_arr(row, "agents")
+  let agents = session_state::raw_sessions_of_row(row)
   if agents.length() == 0 {
     return false
   }
   for i in 0..<agents.length() {
-    if shown_status(agents[i]) != "final" {
+    if session_state::shown_status(agents[i]) != "final" {
       return false
     }
   }
@@ -474,10 +468,9 @@ pub fn archivable_row(
   unread : Option[Bool] = None,
   pinned : Option[Bool] = None,
 ) -> Bool {
-  if unread.unwrap_or(j_bool(row, "unread")) || pinned.unwrap_or(is_pinned_row(row)) || j_bool(row, "archiveReminderDismissed") || !ended_row(row) {
-    return false
-  }
-  !j_bool(row, "archiveReviewed") || j_bool(row, "archiveRecommended")
+  // (a station from before may still say what its archive review found, `archiveReviewed`/`archiveRecommended`: gone
+  // with it, never read)
+  !(unread.unwrap_or(j_bool(row, "unread")) || pinned.unwrap_or(is_pinned_row(row)) || j_bool(row, "archiveReminderDismissed") || !ended_row(row))
 }
 
 /// `chat-stage.ts archiveRead(row, me)`.
@@ -496,7 +489,7 @@ pub fn board_stage_of(
   if needs_viewer(row, me, gone=gone, failure_id=failure_id, unsent_opt=unsent_opt) {
     return "wait"
   }
-  if has_active_watch(j_arr(row, "agents")) {
+  if session_state::has_active_watch(session_state::raw_sessions_of_row(row)) {
     return "watch"
   }
   if is_running_or_waiting_async(row) || has_open_ask_for_others(row, me) {
@@ -507,17 +500,7 @@ pub fn board_stage_of(
 
 /// `chat-stage.ts subchatsLabel(row)`.
 pub fn subchats_label(row : base_codec::Json, lang : String = "zh") -> Option[String] {
-  let opened = j_arr(row, "opened")
-  let mut active_n = 0
-  let mut asking_n = 0
-  for i in 0..<opened.length() {
-    if j_bool(opened[i], "led") && j_bool(opened[i], "active") {
-      active_n += 1
-      if j_bool(opened[i], "asks") {
-        asking_n += 1
-      }
-    }
-  }
+  let (_, active_n, asking_n) = opened_counts(row)
   if active_n == 0 {
     return None
   }
@@ -612,11 +595,11 @@ fn push_classified(out : Array[(String, base_codec::Json)], raw : base_codec::Js
 }
 
 /// `present.ts` `rowWatch`: watch names only on the whole row or chat.
-fn row_watch(agents : Array[base_codec::Json], lang : String) -> Option[base_codec::Json] {
+fn row_watch(agents : Array[session_state::RawSession], lang : String) -> Option[base_codec::Json] {
   let names : Array[String] = []
   let quoted : Array[String] = []
   for agent in agents {
-    let watch = base_codec::json_get(agent, "watch").unwrap_or(base_codec::Json::Null)
+    let watch = base_codec::json_get(agent.as_json(), "watch").unwrap_or(base_codec::Json::Null)
     for name in j_arr(watch, "names") {
       match name {
         base_codec::Json::Str(text) => {
@@ -675,8 +658,26 @@ fn chat_row_made_here(entry : MemoEntry, going : Option[Map[Int, Bool]], made : 
   }
   if j_opt_str(row, "stage").is_some() { return row }
   match going {
-    Some(threads) if threads.contains(thread) && no_turn_begun(parse_json_or_null(entry.raw_json)) =>
+    Some(threads) if threads.contains(thread) && no_turn_begun_of(entry.raw_json) =>
     nv_set(nv_del(row, "archiveRead"), "stage", base_codec::json_str("run"))
     _ => row
+  }
+}
+
+/// `no_turn_begun` of a chat's record `text`, read of its `agents` alone: one that is no JSON object has none.
+fn no_turn_begun_of(text : String) -> Bool {
+  match base_codec::json_parse_fields(text, ["agents"]) {
+    Some(j) => no_turn_begun(j)
+    None => false
+  }
+}
+
+/// Shared rows carry archive metadata, older rows carry a flag.
+pub fn json_is_archived(raw : base_codec::Json) -> Bool {
+  match base_codec::json_get(raw, "archived") {
+    Some(base_codec::Json::Bool(b)) => b
+    Some(base_codec::Json::Num(v, _)) => v != 0.0
+    Some(base_codec::Json::Obj(_)) => true
+    _ => false
   }
 }

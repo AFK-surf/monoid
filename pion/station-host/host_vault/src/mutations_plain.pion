@@ -2,7 +2,11 @@ import "base_codec"
 import "jscase"
 import "sql_db"
 
-// Plain-library member approval/denial handlers & inspection helpers.
+// An owner's plain items in id order (`vault_plain_by_ws_owner_lc`).
+let PLAIN_ITEMS_SQL : String = "SELECT id, body FROM vault_plain WHERE ws=? AND owner<>'' AND LOWER(owner)=? AND COALESCE(json_extract(body,'$.deleted'),0)=0 ORDER BY id"
+
+// Plain-library member approval/denial handlers & inspection helpers. `member_email` is the name the member's library
+// stands under and `sub` their account, which has it still as the decision is written (`library_write`).
 
 pub fn approve_plain_save(
   db : sql_db::Db,
@@ -14,13 +18,15 @@ pub fn approve_plain_save(
   now : Int64,
   plain_allowed : () -> Bool,
   unsaved : Option[Mutex[Map[String, String]]],
+  handover~ : Option[VaultHandover] = None,
   told~ : Option[(VaultTold) -> Unit] = None,
+  sub~ : String = "",
 ) -> Result[String, GrantError] {
   if !valid_workspace(ws) { return Err(Refused(400, "invalid workspace")) }
   if member_email == "" { return Err(Refused(403, "member email required")) }
   if !plain_allowed() { return Err(Refused(403, "secrets now go into the encrypted vault")) }
   let email_lc = jscase::lower(member_email)
-  let res = db.tx_err(fn(tx : sql_db::Db) -> Result[(String, base_codec::Json), GrantError] {
+  let res = library_write(db, ws, email_lc, sub, fn(tx : sql_db::Db) -> Result[(String, base_codec::Json), GrantError] {
     let row = match tx.first(
       "SELECT r.body,r.session FROM vault_requests r JOIN sessions s ON s.key=r.session WHERE r.ws=? AND r.id=? AND r.status='pending' AND s.archived_at IS NULL AND COALESCE(s.ws,?)=r.ws",
       [text(ws), text(req_id), text(home)],
@@ -56,12 +62,18 @@ pub fn approve_plain_save(
       if field(save, "filename") != "" { meta.push(("filename", text(field(save, "filename")))) }
       merge_fields(base_codec::json_obj(meta), extra_fields)
     } else {
+      let lost = fn() {
+        match handover {
+          Some(h) => h.request_loss(r, "secret")
+          None => lost_reason(StationCold, "secret")
+        }
+      }
       match unsaved_get(unsaved, ws, req_id) {
         Some(raw_staged) => match base_codec::json_parse(raw_staged) {
           Ok(sf) => merge_fields(sf, extra_fields)
-          Err(_) => return Err(Refused(409, "the secret is gone (the station restarted): the agent asks again"))
+          Err(_) => return Err(Refused(409, lost()))
         }
-        None => return Err(Refused(409, "the secret is gone (the station restarted): the agent asks again"))
+        None => return Err(Refused(409, lost()))
       }
     }
     let vf = match value_field(kind) { Some(v) => v; None => return Err(Refused(400, "unknown item kind")) }
@@ -142,11 +154,11 @@ pub fn approve_plain_save(
       ("item", text(item_id)),
       ("grant", text(req_id)),
     ])), item_body))
-  }, storage)
+  })
   match res {
     Ok((ok_body, item_body)) => {
       unsaved_drop(unsaved, ws, req_id)
-      match told { Some(f) => f(plain_written(item_body)); None => () }
+      match told { Some(f) => f(plain_written(db, item_body)); None => () }
       Ok(ok_body)
     }
     Err(e) => Err(e)
@@ -162,12 +174,13 @@ pub fn approve_plain_describe(
   now : Int64,
   plain_allowed : () -> Bool,
   told~ : Option[(VaultTold) -> Unit] = None,
+  sub~ : String = "",
 ) -> Result[String, GrantError] {
   if !valid_workspace(ws) { return Err(Refused(400, "invalid workspace")) }
   if member_email == "" { return Err(Refused(403, "member email required")) }
   if !plain_allowed() { return Err(Refused(403, "plain library unavailable")) }
   let email_lc = jscase::lower(member_email)
-  let res = db.tx_err(fn(tx : sql_db::Db) -> Result[(String, base_codec::Json), GrantError] {
+  let res = library_write(db, ws, email_lc, sub, fn(tx : sql_db::Db) -> Result[(String, base_codec::Json), GrantError] {
     let row = match tx.first(
       "SELECT r.body,r.session FROM vault_requests r JOIN sessions s ON s.key=r.session WHERE r.ws=? AND r.id=? AND r.status='pending' AND s.archived_at IS NULL AND COALESCE(s.ws,?)=r.ws",
       [text(ws), text(req_id), text(home)],
@@ -227,10 +240,10 @@ pub fn approve_plain_describe(
     }
     enqueue_vault_outcome_in_tx(tx, now * 1000L, ws, req_id, session, base_codec::json_obj([("status", text("granted"))]))?
     Ok(("{\"ok\":true}", item_body))
-  }, storage)
+  })
   match res {
     Ok((ok_body, item_body)) => {
-      match told { Some(f) => f(plain_written(item_body)); None => () }
+      match told { Some(f) => f(plain_written(db, item_body)); None => () }
       Ok(ok_body)
     }
     Err(e) => Err(e)
@@ -246,11 +259,12 @@ pub fn approve_plain_delete(
   now : Int64,
   _plain_allowed : () -> Bool,
   told~ : Option[(VaultTold) -> Unit] = None,
+  sub~ : String = "",
 ) -> Result[String, GrantError] {
   if !valid_workspace(ws) { return Err(Refused(400, "invalid workspace")) }
   if member_email == "" { return Err(Refused(403, "member email required")) }
   let email_lc = jscase::lower(member_email)
-  let res = db.tx_err(fn(tx : sql_db::Db) -> Result[(String, Option[base_codec::Json]), GrantError] {
+  let res = library_write(db, ws, email_lc, sub, fn(tx : sql_db::Db) -> Result[(String, Option[base_codec::Json]), GrantError] {
     let row = match tx.first(
       "SELECT r.body,r.session FROM vault_requests r JOIN sessions s ON s.key=r.session WHERE r.ws=? AND r.id=? AND r.status='pending' AND s.archived_at IS NULL AND COALESCE(s.ws,?)=r.ws",
       [text(ws), text(req_id), text(home)],
@@ -291,10 +305,10 @@ pub fn approve_plain_delete(
     enqueue_vault_outcome_in_tx(tx, now * 1000L, ws, req_id, session, base_codec::json_obj([("status", text("granted"))]))?
     let updated = plain_row(tx, ws, item_id)
     Ok(("{\"ok\":true}", updated))
-  }, storage)
+  })
   match res {
     Ok((ok_body, updated)) => {
-      match (told, updated) { (Some(f), Some(item)) => f(plain_written(item)); _ => () }
+      match (told, updated) { (Some(f), Some(item)) => f(plain_written(db, item)); _ => () }
       Ok(ok_body)
     }
     Err(e) => Err(e)
@@ -308,11 +322,12 @@ pub fn deny_plain_any(
   member_email : String,
   req_id : String,
   unsaved : Option[Mutex[Map[String, String]]],
+  sub~ : String = "",
 ) -> Result[String, GrantError] {
   if !valid_workspace(ws) { return Err(Refused(400, "invalid workspace")) }
   if member_email == "" { return Err(Refused(403, "member email required")) }
   let email_lc = jscase::lower(member_email)
-  let res = db.tx_err(fn(tx : sql_db::Db) -> Result[String, GrantError] {
+  let res = library_write(db, ws, email_lc, sub, fn(tx : sql_db::Db) -> Result[String, GrantError] {
     let row = match tx.first(
       "SELECT r.body, r.session FROM vault_requests r JOIN sessions s ON s.key=r.session WHERE r.ws=? AND r.id=? AND r.status='pending' AND s.archived_at IS NULL AND COALESCE(s.ws,?)=r.ws",
       [text(ws), text(req_id), text(home)],
@@ -337,7 +352,7 @@ pub fn deny_plain_any(
       }
       _ => Err(Storage)
     }
-  }, storage)
+  })
   if res.is_ok() { unsaved_drop(unsaved, ws, req_id) }
   res
 }
@@ -345,7 +360,7 @@ pub fn deny_plain_any(
 pub fn plain_items_for_owner(db : sql_db::Db, ws : String, owner : String) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   match db.all(
-    "SELECT id, body FROM vault_plain WHERE ws=? AND owner<>'' AND LOWER(owner)=? AND COALESCE(json_extract(body,'$.deleted'),0)=0 ORDER BY id",
+    PLAIN_ITEMS_SQL,
     [text(ws), text(jscase::lower(owner))],
   ) {
     Ok(rows) => {
@@ -377,6 +392,7 @@ pub fn VaultDoor::plain_items_json(self : VaultDoor, ws : String, owner : String
   base_codec::json_stringify(base_codec::json_arr(items))
 }
 
+// The head of the workspace lock pinned here (security mode's alone: members' own locks have no head).
 pub fn VaultDoor::lock_head_json(self : VaultDoor, w : World, ws : String) -> Option[String] {
   let target_ws = if ws == "" { station_cloud_home(w, self.data).unwrap_or("") } else { ws }
   if target_ws == "" { return None }

@@ -1,0 +1,70 @@
+// Pure Pion unit tests for what a pass says of its heads' `files` with `--ipc-reuse-files` (`ipc_files_said`): the very
+// value said before is said `"filesSame": true` where `files` was, anything else whole, and what is kept is the pass's
+// workspaces alone.
+
+import "js_json"
+
+fn w24_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn w24_files(n : Int) -> Array[(Array[Int], js_json::JValue)] {
+  let es : Array[(Array[Int], js_json::JValue)] = []
+  for i in 0..<n {
+    es.push((js_json::utf16_units("h" + i.to_string()), jval_num(i.to_double())))
+  }
+  es
+}
+
+fn w24_head(files : Array[(Array[Int], js_json::JValue)]) -> js_json::JValue {
+  js_json::JValue::Obj([
+    (js_json::utf16_units("v"), jval_num(1.0)),
+    (js_json::utf16_units("files"), js_json::JValue::Obj(files)),
+    (js_json::utf16_units("gen"), jval_str("g1")),
+  ])
+}
+
+fn w24_keys(v : js_json::JValue) -> String {
+  match v {
+    js_json::JValue::Obj(es) => {
+      let ks : Array[String] = []
+      for e in es {
+        ks.push(units_text(e.0))
+      }
+      ks.join(",")
+    }
+    _ => ""
+  }
+}
+
+test "W24 ipc_files_said: first said whole, the very files again said the same in their place, new ones whole, a workspace away said whole" {
+  let a = w24_files(3)
+  let b = w24_files(2)
+  let (out1, sent1) = ipc_files_said(Map::new(), [("wa", w24_head(a)), ("wb", w24_head(b))])
+  w24_check(w24_keys(out1[0].1) == "v,files,gen" && w24_keys(out1[1].1) == "v,files,gen", "first pass whole")
+  let (out2, sent2) = ipc_files_said(sent1, [("wa", w24_head(a)), ("wb", w24_head(b))])
+  w24_check(w24_keys(out2[0].1) == "v,filesSame,gen", "the same files said the same, where they were")
+  let said_same = match jval_get(out2[0].1, "filesSame") {
+    Some(js_json::JValue::Bool(true)) => true
+    _ => false
+  }
+  w24_check(said_same, "filesSame true")
+  // An equal value that is not the very one is said whole (what is said is known by identity alone).
+  let a_copy = w24_files(3)
+  let (out3, sent3) = ipc_files_said(sent2, [("wa", w24_head(a_copy))])
+  w24_check(w24_keys(out3[0].1) == "v,files,gen", "another value said whole")
+  w24_check(sent3.get("wb").is_none(), "a workspace away is let go of")
+  let (out4, _) = ipc_files_said(sent3, [("wa", w24_head(a_copy)), ("wb", w24_head(b))])
+  w24_check(w24_keys(out4[0].1) == "v,filesSame,gen", "kept in turn")
+  w24_check(w24_keys(out4[1].1) == "v,files,gen", "the workspace back said whole")
+  // The head given is left as it is (the generation's own).
+  let h = w24_head(a)
+  let (_, _) = ipc_files_said(sent2, [("wa", h)])
+  w24_check(w24_keys(h) == "v,files,gen", "the head itself unchanged")
+  // A head without files says nothing of them and keeps none.
+  let plain = js_json::JValue::Obj([(js_json::utf16_units("v"), jval_num(1.0))])
+  let (out5, sent5) = ipc_files_said(sent2, [("wa", plain)])
+  w24_check(w24_keys(out5[0].1) == "v" && sent5.get("wa").is_none(), "no files, none kept")
+}

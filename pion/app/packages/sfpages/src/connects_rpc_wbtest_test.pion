@@ -1,0 +1,518 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "ui"
+import "view"
+
+// Page-level RPC parameter and semantics tests for Connects & Connect (Review Items 1, 3, and 4).
+// Every expected RPC payload below is hard-coded from baseline ae66066bd98, never derived from typed decoders.
+
+fn rpc_parse(text : String) -> codec::Json {
+  match codec::parse_json(text) {
+    Ok(v) => v
+    Err(e) => panic("bad json fixture: " + e + " in " + text)
+  }
+}
+
+fn rpc_assert_obj(what : String, got : codec::Json, expected : Array[(String, codec::Json)]) -> Unit {
+  guard got is codec::Json::Object(m) else { panic(what + ": expected object, got " + got.stringify()) }
+  if m.length() != expected.length() {
+    panic(what + ": key count mismatch got=" + got.stringify() + " want_keys=" + expected.length().to_string())
+  }
+  for pair in expected {
+    let (k, exp) = pair
+    match m.get(k) {
+      Some(v) =>
+      if !json_same(v, exp) {
+        panic(what + ": key `" + k + "` mismatch got=" + v.stringify() + " want=" + exp.stringify() + " full=" + got.stringify())
+      }
+      Option::None => panic(what + ": missing key `" + k + "` in " + got.stringify())
+    }
+  }
+}
+
+fn rpc_calls_named(calls : Array[(String, codec::Json)], name : String) -> Array[codec::Json] {
+  let out : Array[codec::Json] = []
+  for pair in calls {
+    if pair.0 == name {
+      out.push(pair.1)
+    }
+  }
+  out
+}
+
+fn rpc_click_menu(t : ui::Tester, label : String) -> Unit {
+  let role : view::Role = if t.query(.MenuItem, label=label) is Some(_) { .MenuItem } else { .Button }
+  t.click(role, label=label)
+  t.run_for(ui::move_most_ms)
+}
+
+fn rpc_patch_stations_online(v : Option[codec::Json], ids : Array[String]) -> Option[codec::Json] {
+  match v {
+    Some(codec::Json::Array(rows)) => {
+      let out : Array[codec::Json] = []
+      for row in rows {
+        match row {
+          codec::Json::Object(m) => {
+            let sid = settings::text(Some(row), "station")
+            if ids.contains(sid) {
+              let next = m.copy()
+              next.set("online", codec::Json::True)
+              next.set("mode", settings::str("full"))
+              out.push(codec::Json::Object(next))
+            } else {
+              out.push(row)
+            }
+          }
+          _ => out.push(row)
+        }
+      }
+      Some(codec::Json::Array(out))
+    }
+    _ => v
+  }
+}
+
+fn rpc_set_connect_rev(v : Option[codec::Json], rev : Option[Int]) -> Option[codec::Json] {
+  match v {
+    Some(codec::Json::Object(m)) => {
+      let next = m.copy()
+      match rev {
+        Some(n) => next.set("revision", codec::Json::Number(n.to_double(), Option::None))
+        Option::None => next.remove("revision")
+      }
+      Some(codec::Json::Object(next))
+    }
+    _ => v
+  }
+}
+
+fn rpc_tester(
+  route : settings::Route,
+  mode : String,
+  calls : Array[(String, codec::Json)],
+  topic_patch? : (String, collections::OrderedMap[String, codec::Json], sfbase::Topic) -> sfbase::Topic,
+  reply? : (String, codec::Json) -> Option[Result[codec::Json, codec::Json]],
+) -> ui::Tester {
+  let topic_patch = match topic_patch { Some(f) => f, None => fn(_, _, t) { t } }
+  let reply = match reply { Some(f) => f, None => fn(_, _) { Option::None } }
+  setting_tester(route, 1280.0, platform=0, mode=mode, over_pages=fn(s) {
+    sfbase::Source::{
+      ..s,
+      topic_read: fn(name, params) {
+        topic_patch(name, params, (s.topic_read)(name, params))
+      },
+      call: fn(name, params, done) {
+        calls.push((name, params))
+        match reply(name, params) {
+          Some(r) => done(r)
+          Option::None => (s.call)(name, params, done)
+        }
+      },
+    }
+  })
+}
+
+test "cn_waiting_app_node matches settings::first_text for empty string vs absent installedTeam and team" {
+  sf::set_words(sfbase::fill)
+  let make_view = fn(app_json : String) {
+    rpc_parse("{\"items\":[],\"slackApps\":[{\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"app\":" + app_json + "}],\"noProfile\":false}")
+  }
+  let cases = [
+    (
+      "{\"appId\":\"A1\",\"name\":\"EmptyInstalled\",\"installed\":true,\"installedTeam\":\"\",\"team\":\"Acme Team\"}",
+      sf::t("web-pages.connects.installedNeedsToken", args=[("team", "")]),
+      sf::t("web-pages.connects.installedNeedsToken", args=[("team", "Acme Team")]),
+    ),
+    (
+      "{\"appId\":\"A2\",\"name\":\"EmptyTeam\",\"installed\":true,\"team\":\"\"}",
+      sf::t("web-pages.connects.installedNeedsToken", args=[("team", "")]),
+      sf::t("web-pages.connects.installedNeedsToken", args=[("team", sf::t("android-settings.flow.team"))]),
+    ),
+    (
+      "{\"appId\":\"A3\",\"name\":\"BothAbsent\",\"installed\":true}",
+      sf::t("web-pages.connects.installedNeedsToken", args=[("team", sf::t("android-settings.flow.team"))]),
+      "",
+    ),
+  ]
+  for case in cases {
+    let (app_json, want, forbid) = case
+    let view = make_view(app_json)
+    let calls : Array[(String, codec::Json)] = []
+    let t = rpc_tester(.Connects(""), "settings", calls, topic_patch=fn(name, _, top) {
+      if name == "connects" { sfbase::Topic::{ ..top, value: Some(view) } } else { top }
+    })
+    let words = collections::arr_map(t.words(), fn(w) { w.0 })
+    if !words.contains(want) {
+      panic("waiting app mismatch for " + app_json + ": want=" + want + " words=" + words.join(" | "))
+    }
+    if forbid != "" && words.contains(forbid) {
+      panic("waiting app leaked fallback for " + app_json + ": forbid=" + forbid + " words=" + words.join(" | "))
+    }
+  }
+}
+
+test "scheduling page resolves connectId via page-level memoized connects_now" {
+  let connects_reads = [0]
+  let policy = rpc_parse("{\"supported\":true,\"epoch\":1,\"station\":\"ws1/st1\",\"policy\":{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\"name\":\"edge\",\"members\":[\"st1\"],\"labels\":{},\"expr\":\"\"}],\"rules\":[{\"id\":\"r1\",\"match\":{\"kind\":[\"chat_placement\"],\"connectId\":[\"k1\"]},\"tiers\":[{\"name\":\"one\",\"pool\":\"edge\",\"split\":[]}]}]}}")
+  let connects_json = rpc_parse("{\"items\":[{\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"connect\":{\"id\":\"k1\",\"name\":\"Ops Slack\",\"enabled\":true,\"kind\":\"slack\",\"mode\":\"multi-session\",\"requireMention\":true,\"sessions\":0,\"statusText\":\"在线\",\"presence\":\"online\",\"modeText\":\"\",\"modeShort\":\"\",\"runtimeText\":\"\",\"runText\":\"\",\"modeLabel\":\"\",\"modeSentence\":\"\",\"placeText\":\"\"}}],\"slackApps\":[],\"noProfile\":false}")
+  let calls : Array[(String, codec::Json)] = []
+  let t = rpc_tester(.Scheduling, "settings", calls, topic_patch=fn(name, _, top) {
+    if name == "connects" {
+      connects_reads[0] += 1
+      sfbase::Topic::{ ..top, value: Some(connects_json) }
+    } else if name == "stations" {
+      sfbase::Topic::{ ..top, value: rpc_patch_stations_online(top.value, ["ws1/st1"]) }
+    } else {
+      top
+    }
+  }, reply=fn(name, _) {
+    if name == "scheduling.policy" { Some(Ok(policy)) }
+    else if name == "scheduling.explain" { Some(Ok(rpc_parse("{\"supported\":true,\"ok\":true,\"trace\":{\"matchedRuleId\":\"r1\",\"scored\":[]}}"))) }
+    else { Option::None }
+  })
+  t.run_for(ui::move_most_ms)
+  if connects_reads[0] != 1 {
+    panic("expected single connects topic read via connects_now, got " + connects_reads[0].to_string())
+  }
+  let words = collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ")
+  if !words.contains("Ops Slack") {
+    panic("expected resolved connect name Ops Slack on scheduling page: " + words)
+  }
+}
+
+test "RPC connect.takeover sends exact baseline params for Slack (with rotate) and Feishu/Lark (without rotate)" {
+  let slack_calls : Array[(String, codec::Json)] = []
+  let t1 = rpc_tester(.Connect("ws1/st2", "k-off"), "settings-connect-offline", slack_calls, reply=fn(name, _) {
+    if name == "connect.takeover" { Some(Ok(rpc_parse("{\"id\":\"k-new\",\"routed\":2}"))) } else { Option::None }
+  })
+  t1.tap_text(sf::t("web-pages.connect.takeover"))
+  t1.run_for(ui::move_most_ms)
+  t1.click(.TextField, label=sf::t("web-pages.connect.hub.botToken"))
+  t1.type_text("xoxb-take")
+  t1.click(.TextField, label=sf::t("web-pages.connect.hub.appToken"))
+  t1.type_text("xapp-take")
+  t1.click(.Switch, label=sf::t("web-pages.connect.takeover.rotate"))
+  t1.frame()
+  t1.click(.Button, label=sf::t("web-pages.connect.takeover.do"))
+  t1.run_for(ui::move_most_ms)
+  let got1 = rpc_calls_named(slack_calls, "connect.takeover")
+  if got1.length() != 1 { panic("slack connect.takeover count=" + got1.length().to_string()) }
+  rpc_assert_obj("connect.takeover slack", got1[0], [
+    ("station", settings::str("ws1/st1")),
+    ("id", settings::str("k-off")),
+    ("origin", settings::str("st2")),
+    ("kind", settings::str("slack")),
+    ("credentials", rpc_parse("{\"botToken\":\"xoxb-take\",\"appToken\":\"xapp-take\"}")),
+    ("confirmRotate", codec::Json::True),
+  ])
+
+  let feishu_calls : Array[(String, codec::Json)] = []
+  let t2 = rpc_tester(.Connect("ws1/st2", "k-off"), "settings-connect-offline", feishu_calls, topic_patch=fn(name, _, top) {
+    if name == "connect" {
+      match top.value {
+        Some(codec::Json::Object(page)) => {
+          let next = page.copy()
+          next.set("directoryId", settings::str("k-off-feishu"))
+          next.set("origin", settings::str("st2"))
+          match page.get("connect") {
+            Some(codec::Json::Object(bot)) => {
+              let next_bot = bot.copy()
+              next_bot.set("kind", settings::str("feishu"))
+              next.set("connect", codec::Json::Object(next_bot))
+            }
+            _ => ()
+          }
+          sfbase::Topic::{ ..top, value: Some(codec::Json::Object(next)) }
+        }
+        _ => top
+      }
+    } else {
+      top
+    }
+  }, reply=fn(name, _) {
+    if name == "connect.takeover" { Some(Ok(rpc_parse("{\"id\":\"k-new-feishu\",\"routed\":1}"))) } else { Option::None }
+  })
+  t2.tap_text(sf::t("web-pages.connect.takeover"))
+  t2.run_for(ui::move_most_ms)
+  t2.click(.TextField, label="App ID")
+  t2.type_text("cli_123")
+  t2.click(.TextField, label="App Secret")
+  t2.type_text("sec_456")
+  t2.click(.Button, label=sf::t("web-pages.connect.takeover.platform") + ": " + sf::t("web-pages.connect.takeover.platformPick"))
+  t2.run_for(ui::move_most_ms)
+  t2.tap_text("Lark")
+  t2.run_for(ui::move_most_ms)
+  t2.click(.Button, label=sf::t("web-pages.connect.takeover.do"))
+  t2.run_for(ui::move_most_ms)
+  let got2 = rpc_calls_named(feishu_calls, "connect.takeover")
+  if got2.length() != 1 { panic("feishu connect.takeover count=" + got2.length().to_string()) }
+  rpc_assert_obj("connect.takeover feishu", got2[0], [
+    ("station", settings::str("ws1/st1")),
+    ("id", settings::str("k-off-feishu")),
+    ("origin", settings::str("st2")),
+    ("kind", settings::str("feishu")),
+    ("credentials", rpc_parse("{\"appId\":\"cli_123\",\"appSecret\":\"sec_456\",\"domain\":\"lark\"}")),
+  ])
+}
+
+test "RPC connect.drain sends station and bare target id" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = rpc_tester(.Station("ws1/st1"), "settings", calls, topic_patch=fn(name, _, top) {
+    if name == "stations" {
+      sfbase::Topic::{ ..top, value: rpc_patch_stations_online(top.value, ["ws1/st1", "ws1/st2"]) }
+    } else if name == "workspace" {
+      match top.value {
+        Some(codec::Json::Object(ws)) => {
+          let next = ws.copy()
+          next.set("role", settings::str("owner"))
+          sfbase::Topic::{ ..top, value: Some(codec::Json::Object(next)) }
+        }
+        _ => top
+      }
+    } else {
+      top
+    }
+  }, reply=fn(name, _) {
+    if name == "connect.drain" { Some(Ok(rpc_parse("{\"moved\":[\"k1\"],\"failed\":[]}"))) } else { Option::None }
+  })
+  t.click(.Button, label=sf::t("common.more"))
+  t.run_for(ui::move_most_ms)
+  rpc_click_menu(t, sf::t("web-pages.station.drain"))
+  t.click(.Button, label=sf::t("web-pages.station.drain.do"))
+  t.run_for(ui::move_most_ms)
+  let got = rpc_calls_named(calls, "connect.drain")
+  if got.length() != 1 { panic("connect.drain count=" + got.length().to_string()) }
+  rpc_assert_obj("connect.drain", got[0], [
+    ("station", settings::str("ws1/st1")),
+    ("to", settings::str("st2")),
+  ])
+}
+
+test "RPC connect.bindSession sends null session for new thread and key for existing session" {
+  let patch = fn(name : String, _ : collections::OrderedMap[String, codec::Json], top : sfbase::Topic) {
+    if name == "connect" {
+      match top.value {
+        Some(codec::Json::Object(page)) => {
+          let next = page.copy()
+          next.set("bound", rpc_parse("{\"key\":\"s-old\",\"titleText\":\"Old Thread\",\"statusText\":\"\",\"tone\":\"neutral\",\"time\":{}}"))
+          match page.get("connect") {
+            Some(codec::Json::Object(bot)) => {
+              let next_bot = bot.copy()
+              next_bot.set("mode", settings::str("single-session"))
+              next_bot.set("session", settings::str("s-old"))
+              next.set("connect", codec::Json::Object(next_bot))
+            }
+            _ => ()
+          }
+          sfbase::Topic::{ ..top, value: Some(codec::Json::Object(next)) }
+        }
+        _ => top
+      }
+    } else if name == "connectCandidates" {
+      sfbase::Topic::{ ..top, value: Some(rpc_parse("{\"candidates\":[{\"key\":\"s-old\",\"titleText\":\"Old Thread\",\"description\":\"Old\",\"current\":true},{\"key\":\"s-other\",\"titleText\":\"Other Thread\",\"description\":\"Other\",\"current\":false}]}")) }
+    } else {
+      top
+    }
+  }
+  let calls1 : Array[(String, codec::Json)] = []
+  let t1 = rpc_tester(.Connect("ws1/st1", "k1"), "settings-connect", calls1, topic_patch=patch, reply=fn(name, _) {
+    if name == "connect.bindSession" { Some(Ok(rpc_parse("{}"))) } else { Option::None }
+  })
+  t1.tap_text(sf::t("web-pages.connect.switch"))
+  t1.run_for(ui::move_most_ms)
+  t1.tap_text(sf::t("web-pages.connect.newSession"))
+  t1.run_for(ui::move_most_ms)
+  t1.tap_text(sf::t("web-pages.connect.newSessionPlaceholder"))
+  t1.type_text("Fresh Thread")
+  t1.frame()
+  t1.click(.Button, label=sf::t("web-pages.connect.createUse"))
+  t1.run_for(ui::move_most_ms)
+  let got1 = rpc_calls_named(calls1, "connect.bindSession")
+  if got1.length() != 1 { panic("connect.bindSession new count=" + got1.length().to_string()) }
+  rpc_assert_obj("connect.bindSession new", got1[0], [
+    ("station", settings::str("ws1/st1")),
+    ("connect", settings::str("k1")),
+    ("session", codec::Json::Null),
+    ("title", settings::str("Fresh Thread")),
+  ])
+
+  let calls2 : Array[(String, codec::Json)] = []
+  let t2 = rpc_tester(.Connect("ws1/st1", "k1"), "settings-connect", calls2, topic_patch=patch, reply=fn(name, _) {
+    if name == "connect.bindSession" { Some(Ok(rpc_parse("{}"))) } else { Option::None }
+  })
+  t2.tap_text(sf::t("web-pages.connect.switch"))
+  t2.run_for(ui::move_most_ms)
+  t2.tap_text("Other Thread")
+  t2.run_for(ui::move_most_ms)
+  t2.click(.Button, label=sf::t("web-pages.connect.useThis"))
+  t2.run_for(ui::move_most_ms)
+  let got2 = rpc_calls_named(calls2, "connect.bindSession")
+  if got2.length() != 1 { panic("connect.bindSession existing count=" + got2.length().to_string()) }
+  rpc_assert_obj("connect.bindSession existing", got2[0], [
+    ("station", settings::str("ws1/st1")),
+    ("connect", settings::str("k1")),
+    ("session", settings::str("s-other")),
+    ("title", settings::str("")),
+  ])
+}
+
+test "RPC connect.move sends station, id, and bare target station id" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = rpc_tester(.Connect("ws1/st1", "k1"), "settings-connect", calls, topic_patch=fn(name, _, top) {
+    if name == "stations" {
+      sfbase::Topic::{ ..top, value: rpc_patch_stations_online(top.value, ["ws1/st1", "ws1/st2"]) }
+    } else {
+      top
+    }
+  }, reply=fn(name, _) {
+    if name == "connect.move" { Some(Ok(rpc_parse("{}"))) } else { Option::None }
+  })
+  t.click(.Button, label=sf::t("common.more"))
+  t.run_for(ui::move_most_ms)
+  rpc_click_menu(t, sf::t("web-pages.connect.move"))
+  t.click(.Button, label=sf::t("web-pages.connect.moveDo"))
+  t.run_for(ui::move_most_ms)
+  let got = rpc_calls_named(calls, "connect.move")
+  if got.length() != 1 { panic("connect.move count=" + got.length().to_string()) }
+  rpc_assert_obj("connect.move", got[0], [
+    ("station", settings::str("ws1/st1")),
+    ("id", settings::str("k1")),
+    ("to", settings::str("st2")),
+  ])
+}
+
+test "RPC connect.hubMoveIn sends workspace, id, and source station" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = rpc_tester(.Connect("ws1/st1", "k1"), "settings-connect-hub-source", calls, reply=fn(name, _) {
+    if name == "connect.hubMoveIn" { Some(Ok(rpc_parse("{\"id\":\"k1\"}"))) } else { Option::None }
+  })
+  t.tap_text(sf::t("web-pages.connect.hub.hosting"))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-pages.connect.hub.moveIn"))
+  t.run_for(ui::move_most_ms)
+  let got = rpc_calls_named(calls, "connect.hubMoveIn")
+  if got.length() != 1 { panic("connect.hubMoveIn count=" + got.length().to_string()) }
+  rpc_assert_obj("connect.hubMoveIn", got[0], [
+    ("workspace", settings::str("ws1")),
+    ("id", settings::str("k1")),
+    ("station", settings::str("ws1/st1")),
+  ])
+}
+
+test "RPC connect.hubMoveOut, hubDelete, and hubVerify preserve revision when present and emit null when absent" {
+  for rev in [Some(7), Option::None] {
+    let want_rev = match rev {
+      Some(n) => codec::Json::Number(n.to_double(), Option::None)
+      Option::None => codec::Json::Null
+    }
+    let label = match rev { Some(_) => "rev=7", Option::None => "rev=absent" }
+    let patch = fn(name : String, _ : collections::OrderedMap[String, codec::Json], top : sfbase::Topic) {
+      if name == "connect" {
+        sfbase::Topic::{ ..top, value: rpc_set_connect_rev(top.value, rev) }
+      } else if name == "stations" {
+        sfbase::Topic::{ ..top, value: rpc_patch_stations_online(top.value, ["ws1/st1"]) }
+      } else {
+        top
+      }
+    }
+
+    let move_calls : Array[(String, codec::Json)] = []
+    let t1 = rpc_tester(.Connect("hub", "k1"), "settings-connect-hub-hosted", move_calls, topic_patch=patch, reply=fn(name, _) {
+      if name == "connect.hubMoveOut" { Some(Ok(rpc_parse("{\"id\":\"k1\"}"))) } else { Option::None }
+    })
+    t1.tap_text(sf::t("web-pages.connect.hub.hosting"))
+    t1.run_for(ui::move_most_ms)
+    t1.click(.Button, label=sf::t("web-pages.connect.station") + ": ")
+    t1.run_for(ui::move_most_ms)
+    rpc_click_menu(t1, "Willow")
+    if t1.query(.Button, label=sf::t("web-pages.connect.station") + ": Willow") is Option::None {
+      panic("connect.hubMoveOut " + label + ": station select did not pick Willow; words=" + collections::arr_map(t1.words(), fn(w) { w.0 }).join(" | "))
+    }
+    t1.click(.Button, label=sf::t("web-pages.connect.hub.moveOut"))
+    t1.run_for(ui::move_most_ms)
+    let moved = rpc_calls_named(move_calls, "connect.hubMoveOut")
+    if moved.length() != 1 { panic("connect.hubMoveOut " + label + " count=" + moved.length().to_string()) }
+    rpc_assert_obj("connect.hubMoveOut " + label, moved[0], [
+      ("workspace", settings::str("ws1")),
+      ("id", settings::str("k1")),
+      ("revision", want_rev),
+      ("station", settings::str("ws1/st1")),
+    ])
+
+    let del_calls : Array[(String, codec::Json)] = []
+    let t2 = rpc_tester(.Connect("hub", "k1"), "settings-connect-hub-hosted", del_calls, topic_patch=patch, reply=fn(name, _) {
+      if name == "connect.hubDelete" { Some(Ok(rpc_parse("{}"))) } else { Option::None }
+    })
+    t2.click(.Button, label=sf::t("common.more"))
+    t2.run_for(ui::move_most_ms)
+    rpc_click_menu(t2, sf::t("common.delete"))
+    t2.click(.Button, label=sf::t("common.delete"))
+    t2.run_for(ui::move_most_ms)
+    let deleted = rpc_calls_named(del_calls, "connect.hubDelete")
+    if deleted.length() != 1 { panic("connect.hubDelete " + label + " count=" + deleted.length().to_string()) }
+    rpc_assert_obj("connect.hubDelete " + label, deleted[0], [
+      ("workspace", settings::str("ws1")),
+      ("id", settings::str("k1")),
+      ("revision", want_rev),
+    ])
+
+    let verify_calls : Array[(String, codec::Json)] = []
+    let t3 = rpc_tester(.Connect("hub", "k1"), "settings-connect-hub-hosted", verify_calls, topic_patch=patch, reply=fn(name, _) {
+      if name == "connect.hubVerify" { Some(Ok(rpc_parse("{}"))) } else { Option::None }
+    })
+    t3.click(.Button, label=sf::t("common.more"))
+    t3.run_for(ui::move_most_ms)
+    rpc_click_menu(t3, sf::t("web-pages.connect.hub.verify"))
+    let verified = rpc_calls_named(verify_calls, "connect.hubVerify")
+    if verified.length() != 1 { panic("connect.hubVerify " + label + " count=" + verified.length().to_string()) }
+    rpc_assert_obj("connect.hubVerify " + label, verified[0], [
+      ("workspace", settings::str("ws1")),
+      ("id", settings::str("k1")),
+      ("revision", want_rev),
+      ("config", codec::Json::Null),
+    ])
+  }
+}
+
+test "RPC connect.hubResume sends workspace, id, station, and resume mode for finish and abort" {
+  for mode in ["finish", "abort"] {
+    let label = sf::t(if mode == "finish" { "web-pages.connect.hub.finish" } else { "web-pages.connect.hub.abort" })
+    let calls : Array[(String, codec::Json)] = []
+    let t = rpc_tester(.Connect("ws1/st1", "k1"), "settings-connect-hub-pending-admin", calls, reply=fn(name, _) {
+      if name == "connect.hubResume" { Some(Ok(rpc_parse("{\"id\":\"k1\"}"))) } else { Option::None }
+    })
+    t.tap_text(label)
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label=label)
+    t.run_for(ui::move_most_ms)
+    let got = rpc_calls_named(calls, "connect.hubResume")
+    if got.length() != 1 { panic("connect.hubResume " + mode + " count=" + got.length().to_string()) }
+    rpc_assert_obj("connect.hubResume " + mode, got[0], [
+      ("workspace", settings::str("ws1")),
+      ("id", settings::str("k1")),
+      ("station", settings::str("ws1/st1")),
+      ("resume", settings::str(mode)),
+    ])
+  }
+}
+
+test "RPC telegram.unbind sends station, id, and paired user id" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = rpc_tester(.Connect("ws1/st1", "k1"), "settings-connect-telegram", calls, reply=fn(name, _) {
+    if name == "telegram.unbind" { Some(Ok(rpc_parse("{}"))) } else { Option::None }
+  })
+  t.tap_text(sf::t("web-pages.connect.telegram.unbind"))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-pages.connect.telegram.unbind"))
+  t.run_for(ui::move_most_ms)
+  let got = rpc_calls_named(calls, "telegram.unbind")
+  if got.length() != 1 { panic("telegram.unbind count=" + got.length().to_string()) }
+  rpc_assert_obj("telegram.unbind", got[0], [
+    ("station", settings::str("ws1/st1")),
+    ("id", settings::str("k1")),
+    ("user", settings::str("100200300")),
+  ])
+}

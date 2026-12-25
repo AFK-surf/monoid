@@ -144,8 +144,9 @@ test "what a pool login says is never a credential: its runtime's own sign-in pa
   for bad in ["", "abcd-1234", "AB", "AB CD", pl_rep("A", 17), "ABC-DEF-GHI-JKL-MNO", "ABC\u{0}", "ABC--DEF"] { debug_assert(pool_said_user_code(Some(bad)).is_none(), "code not said: " + bad) }
 }
 
-test "the share actor says whether it is a pool, hands each config's login on, and says the sign-in the sessions actor told it" {
-  let root = "/tmp/stillfail-pool-login-" + clock_monotonic_us().to_string()
+test "the share actor says whether it is a pool, hands each config's login on, and says the sign-in the sessions actor told it" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-pool-login-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(root + "/share"), "mkdir root")
   debug_assert(station_sys::write_file_atomic(root + "/config.json", "{\"profiles\":[]}".to_bytes()), "write config")
   let sharing = sp_sharing(root)
@@ -160,8 +161,9 @@ test "the share actor says whether it is a pool, hands each config's login on, a
   sharing.pool_asked(None, Some(base_codec::json_stringify(sp_config(put))), host_http::Pending::waiting(ch))
   match ch.try_recv() { Ok(Some(r)) => panic("answered before the sessions actor took it: " + r.body); _ => () }
   debug_assert(q.is_pool(), "a pool now")
-  debug_assert(sharing.slots_view.lock().get("pool:role") == Some("pool"), "said where the socket reads it before a body")
-  sharing.slots_view.unlock()
+  sharing.slots_view.with_lock(fn(items) {
+    debug_assert(items.get("pool:role") == Some("pool"), "said where the socket reads it before a body")
+  })
   let evs = q.drain()
   debug_assert(evs.length() == 1, "one config handed on")
   match evs[0] {
@@ -181,8 +183,9 @@ test "the share actor says whether it is a pool, hands each config's login on, a
   match q.drain()[0] {
     PoolConfigured(ops) => {
       debug_assert(ops.length() == 3 && q.pool_left_gen() == 1L, "three in order, left once")
-      debug_assert(sharing.slots_view.lock().get("pool:left_gen") == Some("1"), "left_gen mirrored for status socket")
-      sharing.slots_view.unlock()
+      sharing.slots_view.with_lock(fn(items) {
+        debug_assert(items.get("pool:left_gen") == Some("1"), "left_gen mirrored for status socket")
+      })
       debug_assert(ops[0].login.contains("cancel") && ops[0].left_gen == 0L && ops[0].is_pool, ops[0].login)
       debug_assert(ops[1].login == "" && ops[1].left_gen == 1L && !ops[1].is_pool, "the role left")
       debug_assert(ops[2].login.contains("plg_2") && ops[2].left_gen == 1L && ops[2].is_pool, ops[2].login)
@@ -196,11 +199,11 @@ test "the share actor says whether it is a pool, hands each config's login on, a
   debug_assert(sharing.pool_role() == "pool" && q.drain().length() == 1, "not taken: still a pool")
   // The sign-in the sessions actor told: said, then forgotten once it ended longer than its ten minutes ago.
   let now = host_shim::wall_ms()
-  q.say_pool_login("{\"id\":\"plg_1\",\"state\":\"needs_code\"}", -1L)
+  q.say_pool_logins([("{\"id\":\"plg_1\",\"state\":\"needs_code\"}", -1L)])
   debug_assert(field_of(sharing.pool_state(None), "login") == "plg_1", "under way: said")
-  q.say_pool_login("{\"id\":\"plg_1\",\"state\":\"done\"}", now - POOL_LOGIN_KEPT_MS + 60000L)
+  q.say_pool_logins([("{\"id\":\"plg_1\",\"state\":\"done\"}", now - POOL_LOGIN_KEPT_MS + 60000L)])
   debug_assert(field_of(sharing.pool_state(None), "login") == "plg_1", "ended a while ago: said")
-  q.say_pool_login("{\"id\":\"plg_1\",\"state\":\"done\"}", now - POOL_LOGIN_KEPT_MS - 1L)
+  q.say_pool_logins([("{\"id\":\"plg_1\",\"state\":\"done\"}", now - POOL_LOGIN_KEPT_MS - 1L)])
   debug_assert(jget(sharing.pool_state(None), "login") is Null, "ended longer ago: forgotten")
   // A config not taken is answered at once (without waiting on the sessions actor).
   sharing.pool_asked(None, Some("{\"revision\":99,\"role\":\"pool\",\"leases\":[{\"profile_id\":\"p1\",\"share_id\":\"sh-dup00000001\",\"targets\":[]},{\"profile_id\":\"p2\",\"share_id\":\"sh-dup00000001\",\"targets\":[]}]}"), host_http::Pending::waiting(ch))
@@ -217,4 +220,43 @@ test "pool browser capabilities keep a terminal snapshot closed" {
   let old = pool_with_browser(done,true,true)
   debug_assert(base_codec::json_get(old,"browser_available") is Some(Bool(true)))
   debug_assert(base_codec::json_get(old,"browser_open") is Some(Bool(false)))
+}
+
+test "pool callback error classification and whitelist words match Node" {
+  for hold in [
+    "access_denied: account_on_hold",
+    "account_on_hold",
+    "access_denied: account on hold",
+    "access_denied: Your account is on hold",
+    "ACCESS_DENIED: Account_On_Hold",
+    "error: (account_on_hold)",
+  ] {
+    debug_assert(pool_callback_error_word(Some(hold)) == Some(POOL_WORD_ACCOUNT_ON_HOLD), "account_on_hold: " + hold)
+  }
+  for denied in [
+    "access_denied: The user denied it",
+    "access_denied",
+    "  ACCESS_DENIED : user cancelled",
+    "access_denied: myaccount_on_hold_2",
+    "access_denied: on hold",
+  ] {
+    debug_assert(pool_callback_error_word(Some(denied)) == Some(POOL_WORD_ACCESS_DENIED), "access_denied: " + denied)
+  }
+  for other in [
+    "",
+    "myaccount_on_hold_2",
+    "server_error: on hold",
+    "server_error: internal details",
+    "server_error: access_denied",
+    "access_denied_extra: foo",
+  ] {
+    debug_assert(pool_callback_error_word(Some(other)).is_none(), "not classified: " + other)
+  }
+  debug_assert(pool_callback_error_word(None).is_none(), "none")
+  debug_assert(pool_login_word(Some(POOL_WORD_ACCOUNT_ON_HOLD)) == Some(POOL_WORD_ACCOUNT_ON_HOLD), "whitelist account on hold")
+  debug_assert(pool_login_word(Some(POOL_WORD_ACCESS_DENIED)) == Some(POOL_WORD_ACCESS_DENIED), "whitelist access denied")
+  debug_assert(POOL_WORD_CLI_MISSING == "runtime CLI is not installed on this station", "golden cliMissing phrase")
+  debug_assert(pool_login_word(Some("runtime CLI is not installed on this station")) == Some("runtime CLI is not installed on this station"), "whitelist cli missing")
+  debug_assert(pool_login_word(Some("access_denied: account_on_hold")) == Some(POOL_WORD_FAILED), "raw callback rejected")
+  debug_assert(pool_login_word(Some("arbitrary provider text")) == Some(POOL_WORD_FAILED), "arbitrary text rejected")
 }

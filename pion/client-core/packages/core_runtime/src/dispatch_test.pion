@@ -19,7 +19,7 @@ test "dispatch: refresh cascades keep their order" {
   must_hold(call_refresh_followers("chats") == ["workspaceMarks", "chatRow", "chatWatch"], "chats")
   must_hold(call_refresh_followers("chat") == ["workspaceMarks", "chatRow", "chatWatch"], "chat")
   must_hold(
-    call_refresh_followers("prefs") == ["chats", "chat", "workspaceMarks", "longJobs", "newChat", "pick", "adbShare", "adbCard", "station", "stationPart", "filesTabs", "driveBrowse", "connects", "decisionForm", "policyForm", "agentEnvForm", "profileFlow", "connectFlow", "slackTokens"],
+    call_refresh_followers("prefs") == ["chats", "chat", "workspaceMarks", "longJobs", "newChat", "pick", "adbShare", "adbCard", "station", "stationPart", "filesTabs", "driveBrowse", "connects", "loginSessions", "agentEnvForm", "profileFlow", "connectFlow", "slackTokens"],
     "prefs",
   )
   must_hold(call_refresh_followers("presets") == ["preset"], "presets")
@@ -93,7 +93,7 @@ test "dispatch: a prefs call makes again only the followers reading what it chan
     }
   }
   // (what no follower reads: none)
-  for key in ["sidebars", "appearance", "fonts", "typography", "listGroups", "groupCollapsed", "rail", "screenQuality", "terminalZoom", "keys"] {
+  for key in ["sidebars", "appearance", "fonts", "typography", "groupCollapsed", "rail", "screenQuality", "terminalZoom", "keys"] {
     must_hold(pfn_needed(pfn_set([(key, v)])).length() == 0, "prefs.set " + key)
   }
   must_hold(pfn_needed(pfn_set([("sidebars", v), ("appearance", v)])).length() == 0, "sidebars with appearance")
@@ -197,4 +197,59 @@ test "autodial: a link is dialled again only when what it is dialled with change
   must_hold(a == autodial_sig("p", ["r1"], ["own"], []), "same ways, same link")
   must_hold(a != autodial_sig("p", ["r1", "r2"], ["own"], []), "a mesh relay added")
   must_hold(a != autodial_sig("p", ["r1"], [], ["own"]), "a workspace relay turned off")
+}
+
+fn check_call_policy(names : Array[String], topic : Option[String], marks : Bool = false) -> Unit {
+  for name in names {
+    let policy = call_policy(name)
+    must_hold(policy.affected_topic == topic, name + " topic")
+    must_hold(policy.defer_marks_push == (marks || name == "inbox.keep" || name == "client.focus" || name == "chat.read" || name == "chat.archive"), name + " marks")
+    must_hold(policy.defer_overlay_push == (name == "decision.answer" || name == "decision.close" || name == "decision.dismiss"), name + " overlay")
+    must_hold(policy.defer_prefs_push == (name == "prefs.set" || name == "keys.set"), name + " prefs")
+    must_hold(policy.yield_first == (name == "inbox.keep" || name == "prefs.set"), name + " yield")
+    let drain = match name {
+      "client.focus" | "chat.send" | "chat.archive" | "decision.answer" | "notice.bring" => policy.drain_mode is CallDrainMode::FrameAlone
+      "inbox.keep" | "prefs.set" => policy.drain_mode is CallDrainMode::OwnMarkYield
+      _ => policy.drain_mode is CallDrainMode::Standard
+    }
+    must_hold(drain, name + " drain")
+    let followers = match name {
+      "keys.set" => policy.prefs_follower_mode is PrefsFollowerMode::None
+      "files.tabs" => policy.prefs_follower_mode is PrefsFollowerMode::FilesTabsOnly
+      "prefs.set" => policy.prefs_follower_mode is PrefsFollowerMode::ByPatchKeys
+      _ => policy.prefs_follower_mode is PrefsFollowerMode::All
+    }
+    must_hold(followers, name + " followers")
+    let write = name == "prefs.set" || name == "files.tabs" || name == "keys.set"
+    must_hold(policy.device_prefs_write == write, name + " device write")
+  }
+}
+
+test "dispatch: exact call policies preserve topics, pushes, drain and device preferences" {
+  check_call_policy(["settings.set"], Some("settings"))
+  check_call_policy(["prefs.set", "client.device", "keys.set", "files.tabs"], Some("prefs"))
+  check_call_policy(["notify.permission", "notify.set", "notice.claim"], Some("notify"))
+  check_call_policy(["chat.draft", "draft.put"], Some("draft"))
+  check_call_policy(["account.switch", "auth.complete"], Some("accounts"))
+  check_call_policy(["preset.copy", "preset.add", "preset.put", "preset.delete"], Some("presets"))
+  check_call_policy(["chat.send"], Some("chat"), marks=true)
+  check_call_policy(["notice.bring"], None)
+  check_call_policy(["decision.answer", "decision.reply", "chat.retry", "chat.discard"], Some("chat"), marks=true)
+  check_call_policy(["decision.close", "decision.dismiss", "inbox.dismiss", "inbox.snooze", "inbox.clearRead"], None, marks=true)
+  check_call_policy(["chat.read", "chat.rename", "chat.pin", "chat.archive", "chat.hide", "chat.mute", "chat.keep", "chat.create"], Some("chats"))
+  check_call_policy(["client.focus", "inbox.keep", "echo.bytes", "prefs.set.extra", "chat.tabs.open", "station.updateNotice", "composer.text"], None)
+}
+
+test "dispatch: prefixes, legacy compatibility and notice dismissal specialize the exact policy" {
+  let empty = base_codec::json_obj([])
+  must_hold(affected_topic_for_call("chat.delete") == Some("chats"), "legacy refresh")
+  must_hold(call_policy("chat.delete").affected_topic.is_none(), "unregistered call")
+  must_hold(affected_topic_for_call("composer.text") == Some("composer"), "composer prefix")
+  must_hold(affected_topic_for_call("composer").is_none(), "composer without dot")
+  must_hold(is_device_prefs_write_call("chat.tabs.open", empty), "chat tabs prefix")
+  must_hold(!is_device_prefs_write_call("chat.tabs", empty), "chat tabs without dot")
+  must_hold(!is_device_prefs_write_call("station.updateNotice", empty), "missing action")
+  let dismiss = base_codec::json_obj([("action", base_codec::Json::Str("dismiss"))])
+  must_hold(is_device_prefs_write_call("station.updateNotice", dismiss), "dismiss notice")
+  must_hold(!is_device_prefs_write_call("station.updateNotice.extra", dismiss), "other call")
 }

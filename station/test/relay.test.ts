@@ -6,7 +6,7 @@ import { test } from "node:test";
 import type { Place, ThreadRef } from "../src/sessions/chat.ts";
 import { stationLang, tr } from "../src/ops/i18n.ts";
 import { newSession, say as sayIn } from "../src/sessions/lifecycle.ts";
-import { mentioned, relay, relayPeople, relayPlaces } from "../src/sessions/relay.ts";
+import { RelayNotKept, RelayUnknown, mentioned, relay, relayPeople, relayPlaces, relayRefused } from "../src/sessions/relay.ts";
 import { MEMBERS_MS } from "../src/connects/surface.ts";
 import { PEOPLE_MS, SlackSurface } from "../src/slack/surface.ts";
 import { SlackClient } from "../src/slack/web.ts";
@@ -280,7 +280,7 @@ test("a note's @names of the people there are mentioned as the platform mentions
   assert.equal(mentioned("@张三帮看下", people, at), "<@UZS>帮看下", "a name in a script without spaces runs on into the words");
   assert.equal(mentioned("@Annie, @Bo, mail x@Ann.c", people, at), "@Annie, @Bo, mail x@Ann.c", "one going on into more of a word is not theirs; nobody's left as written");
   assert.equal(mentioned("@Ann", [], at), "@Ann");
-  assert.equal(mentioned("@Peng Xiao look", [{ id: "UPX", name: "pengxiao", aka: "Peng Xiao" }], at), "<@UPX> look", "by their other name too");
+  assert.equal(mentioned("@Penn Liao look", [{ id: "UPX", name: "pennliao", aka: "Penn Liao" }], at), "<@UPX> look", "by their other name too");
   // Relayed: the station's first message there mentions them; who is there is asked of the platform only for an @.
   const { r, begun } = relayRig();
   const asked: string[] = [];
@@ -317,6 +317,40 @@ test("relaying is refused where the bot is not, through a connect that cannot, a
   r.store.joinThread(other.id, elsewhere, "cl");
   await assert.rejects(relay(r.hub, thread, ADA, { link: "https://acme.slack.com/archives/C1/p1650000000000100" }, ""), /another chat's agent/);
   assert.equal(r.chat.posts.length, 0, "nothing was said there");
+  await r.close();
+});
+
+test("a relay is begun just before its message goes and kept with it; what may have been posted is never a refusal", async () => {
+  const { r, begun } = relayRig();
+  const [, thread] = await newSession(r.hub, { runtime: "claude", createdBy: "ada@x.com" });
+  const said: string[] = [];
+  const once = (kept = (_: object) => {}) => ({
+    begin: () => void said.push(`begin ${begun.length}`),
+    kept: (relayed: object) => { said.push(`kept ${r.store.db.isTransaction}`); kept(relayed); },
+  });
+  await assert.rejects(relay(r.hub, thread, ADA, { connect: "cl", channel: "C9" }, "", once()), /not in C9/);
+  assert.deepEqual(said, [], "refused before it is begun");
+  await assert.rejects(relay(r.hub, thread, ADA, { connect: "cl", channel: "C1" }, "", { begin: () => { throw new Error("busy"); } }), /busy/);
+  assert.equal(begun.length, 0, "not begun, nothing posted");
+  // Posted there and not written here: where it is, for its asker not to post it again.
+  const lost = await relay(r.hub, thread, ADA, { connect: "cl", channel: "C1" }, "", once(() => { throw new Error("disk full"); })).then(() => null, (e) => e);
+  assert.ok(lost instanceof RelayNotKept);
+  assert.deepEqual([lost.message, lost.there.to, lost.there.place], ["disk full", "C1/1700.000100", "#cue-dev"]);
+  assert.equal((r.store.db.prepare("SELECT count(*) AS n FROM entries WHERE ts = '1700.000100'").get() as { n: number }).n, 0, "the message and its answer together or neither");
+  let answer: object | null = null;
+  const done = await relay(r.hub, thread, ADA, { connect: "cl", channel: "C1" }, "", once((relayed) => (answer = relayed)));
+  assert.deepEqual(answer, done);
+  assert.deepEqual(said, ["begin 0", "kept true", "begin 1", "kept true"]);
+  // What the platform says of a post that failed.
+  const failing = (message: string) => {
+    Object.assign(r.chat, { begin: async () => { throw new Error(message); } });
+    return relay(r.hub, thread, ADA, { connect: "cl", channel: "C1" }, "").then(() => null, (e) => e);
+  };
+  assert.ok((await failing("fetch failed")) instanceof RelayUnknown);
+  const refused = await failing("slack chat.postMessage: not_in_channel");
+  assert.ok(!(refused instanceof RelayUnknown) && /not_in_channel/.test(refused.message));
+  for (const m of ["connect_refused: no such connect", "Forbidden: not yours", "slack chat.postMessage: is_archived"]) assert.equal(relayRefused(m), true, m);
+  for (const m of ["slack chat.postMessage: internal_error", "slack chat.postMessage: HTTP 502", "posted in part: slack chat.postMessage: not_in_channel", "the other station did not answer in time", ""]) assert.equal(relayRefused(m), false, m);
   await r.close();
 });
 
@@ -648,6 +682,14 @@ test("Slack: the channels the bot is in, page by page; a conversation begins wit
     assert.deepEqual(await surface.begin("C1", long), { thread: { channel: "C1", threadTs: "1800.000001" }, ts: "1800.000001" });
     const posted = fake.calls("chat.postMessage");
     assert.deepEqual(posted.map((p) => [p.params.channel, p.params.thread_ts ?? null, p.params.text?.[0]]), [["C1", null, "a"], ["C1", "1800.000001", "b"]]);
+    // A later part refused is no refusal of it: its first is there. The first refused is.
+    fake.answer("chat.postMessage", (seen) => (seen.params.thread_ts ? { ok: false, error: "not_in_channel" } : { ok: true, ts: "1800.000001" }));
+    const inPart = (e: Error) => e.message.startsWith("posted in part: ") && !relayRefused(e.message);
+    await assert.rejects(surface.begin("C1", long), inPart);
+    fake.answer("chat.postMessage", (seen) => (seen.params.text?.[0] === "b" ? { ok: false, error: "not_in_channel" } : { ok: true, ts: "1800.000003" }));
+    await assert.rejects(surface.post({ channel: "C1", threadTs: "1800.000001" }, long, []), inPart);
+    fake.answer("chat.postMessage", { ok: false, error: "not_in_channel" });
+    await assert.rejects(surface.begin("C1", long), (e: Error) => relayRefused(e.message));
     // Its first message changed in place, when what it says fits in one message.
     fake.answer("chat.update", { ok: true });
     assert.equal(await surface.edit({ channel: "C1", threadTs: "1800.000002" }, "1800.000002", "opening\n\nsummary"), true);
@@ -681,12 +723,12 @@ test("Slack: the people in a channel, named as users.list names them, bots and d
     fake.answer("users.list", (seen: { params: Record<string, string> }) =>
       seen.params.cursor === "u2"
         ? { ok: true, members: [{ id: "UBO", real_name: "Bo", profile: { display_name: "", real_name: "Bo" } }, { id: "UBOT", is_bot: true, profile: { real_name: "Bot" } }, { id: "UOLD", deleted: true, profile: { real_name: "Old" } }], response_metadata: { next_cursor: "" } }
-        : { ok: true, members: [{ id: "UANN", profile: { display_name: "ann", real_name: "Ann Lee", image_72: "https://img/ann.png" } }, { id: "UZW", profile: { display_name: "zanwei.guo", real_name: "Zanwei.Guo " } }, { id: "UOUT", profile: { real_name: "Not there" } }], response_metadata: { next_cursor: "u2" } },
+        : { ok: true, members: [{ id: "UANN", profile: { display_name: "ann", real_name: "Ann Lee", image_72: "https://img/ann.png" } }, { id: "UZW", profile: { display_name: "marcus.lin", real_name: "Marcus.Lin " } }, { id: "UOUT", profile: { real_name: "Not there" } }], response_metadata: { next_cursor: "u2" } },
     );
     assert.deepEqual(await surface.peopleIn("C1"), [
       { id: "UANN", name: "ann", aka: "Ann Lee", picture: "https://img/ann.png" },
       { id: "UBO", name: "Bo" },
-      { id: "UZW", name: "zanwei.guo" },
+      { id: "UZW", name: "marcus.lin" },
     ]);
     assert.deepEqual(fake.calls("conversations.members").map((c) => [c.params.channel, c.params.cursor ?? null]), [["C1", null], ["C1", "m2"]]);
     const asked = () => [fake.calls("conversations.members").length, fake.calls("users.list").length];

@@ -316,6 +316,7 @@ PLAN
   "station status") shift 2; exec "$station" status "$@" --data "$data" ;;
   "station id") shift 2; exec "$station" id "$@" --data "$data" ;;
   "lock status"|"lock reset") what=$2; shift 2; exec "$station" lock "$what" "$@" --data "$data" ;;
+  "engine "*) shift; exec "$station" engine "$@" --data "$data" ;;
   "heap "*) shift; exec "$station" heap "$@" --data "$data" ;;
   "worktree "*|"worktree"|"-C "*|"-C"*)
     if [ "${1:-}" = "-C" ]; then
@@ -355,10 +356,14 @@ PLAN
     echo "stillfail worktree: neither $pion_bin nor Node with station entry in $here/station is available; reinstall still.fail" >&2
     exit 1 ;;
   "admin "*)
-    # Node's admin CLI (station/admin-cli.js in a release, bin/admin-cli.ts in a clone), told the data as
-    # $STILLFAIL_DATA; a --data of the person's own, after it, wins.
+    # The Pion station's admin CLI, else Node's (station/admin-cli.js, bin/admin-cli.ts in a clone), told the data as
+    # $STILLFAIL_DATA; a --data of the person's own wins.
     shift
     cmd=${STILLFAIL_CMD:-$(basename "$0")}
+    pion_bin=${STILLFAIL_STATION_PION:-$here/station/stillfail-station-pion}
+    if [ -x "$pion_bin" ] && [ ! -d "$pion_bin" ]; then
+      STILLFAIL_CMD=$cmd STILLFAIL_DATA=$data exec "$pion_bin" admin "$@"
+    fi
     # Node: $STILLFAIL_NODE, else the release's own, else the PATH's.
     node=""
     for at in "${STILLFAIL_NODE:-}" "$here/node/bin/node"; do
@@ -372,7 +377,7 @@ PLAN
     if [ -n "$node" ] && [ -n "$entry" ]; then
       STILLFAIL_CMD=$cmd STILLFAIL_DATA=$data exec "$node" "$entry" "$@"
     fi
-    echo "stillfail admin: no Node with admin-cli in $here/station or $here/bin; update ($cmd update) or reinstall still.fail" >&2
+    echo "stillfail admin: neither $pion_bin nor Node with admin-cli in $here/station or $here/bin is available; update ($cmd update) or reinstall still.fail" >&2
     exit 1 ;;
-  *) echo "usage: stillfail start [--port N] | stillfail move <folder> | stillfail status | stillfail update [--beta|--stable] | stillfail station enroll <cloud-origin> <token> [--provider comma] [--lock <hash>] [--join | --stay] | stillfail station id | stillfail lock status | stillfail lock reset [--workspace <id>] | stillfail heap | stillfail [-C <repo>] worktree <args> | stillfail admin <command>" >&2; exit 2 ;;
+  *) echo "usage: stillfail start [--port N] | stillfail move <folder> | stillfail status | stillfail engine | stillfail update [--beta|--stable] | stillfail station enroll <cloud-origin> <token> [--provider comma] [--lock <hash>] [--join | --stay] | stillfail station id | stillfail lock status | stillfail lock reset [--workspace <id>] | stillfail heap | stillfail [-C <repo>] worktree <args> | stillfail admin <command>" >&2; exit 2 ;;
 esac

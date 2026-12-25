@@ -12,6 +12,8 @@ export type Watch = { on: boolean };
 export interface Jobs {
   /// Stops a job (its session's, archived or deleted).
   stop(id: string): Promise<JobRow>;
+  /// Stops the schedules of session `key`, paused ones too (store/job-schedule.ts).
+  endSchedulesOf?(key: string): Promise<void>;
 }
 
 /// remote.rs `Remote`, as far as the hub and its tools reach it.

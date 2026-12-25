@@ -30,7 +30,7 @@ import javax.crypto.spec.GCMParameterSpec;
 
 /**
  * The still.fail core's calls only the app does (src/host/android_core.c, on the core's thread; the engine is
- * apps/mbui/engine, prebuilt as libstillfail_hermes.so): {@code secure.*}, {@code listen.*}, {@code picked.*}, answered
+ * the MoonBit app's engine, prebuilt as libstillfail_hermes.so): {@code secure.*}, {@code listen.*}, {@code picked.*}, answered
  * here on a thread of their own and handed to the engine's {@code sf_engine_complete}, which android_core.c binds to
  * {@link #complete}. What the core says goes to C, not through here. One per running core.
  */
@@ -42,17 +42,17 @@ final class CoreHost {
     // the first core starts.
     static {
         try {
-            Os.setenv("MBUI_DEVICE_MODEL", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL, true);
-            Os.setenv("MBUI_LOCALE", java.util.Locale.getDefault().toLanguageTag(), false);
+            Os.setenv("STILLFAIL_DEVICE_MODEL", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL, true);
+            Os.setenv("STILLFAIL_LOCALE", java.util.Locale.getDefault().toLanguageTag(), false);
             String name = StillfailApp.app == null ? null
                 : android.provider.Settings.Global.getString(StillfailApp.app.getContentResolver(), android.provider.Settings.Global.DEVICE_NAME);
-            if (name != null && !name.isBlank()) Os.setenv("MBUI_DEVICE_NAME", name.trim(), false);
+            if (name != null && !name.isBlank()) Os.setenv("STILLFAIL_DEVICE_NAME", name.trim(), false);
         } catch (Exception e) {
             Host.log("device model: " + e);
         }
-        // (the app's library, src/host/android_core.c in it: loaded already where the app runs, not where a push
+        // (the app's library, libinvar_android, its natives in it: loaded already where the app runs, not where a push
         // started the process)
-        System.loadLibrary("mbui");
+        System.loadLibrary("invar_android");
     }
 
     /**
@@ -60,6 +60,19 @@ final class CoreHost {
      * client yet, which the app takes as its own if it starts meanwhile. True when one runs.
      */
     static native boolean startAlone(String cloud, boolean beta);
+
+    /**
+     * Background core start with no activity shown (for example {@code AdbShare.install}): queues a hidden
+     * {@code client.focus} synchronously under the core lock when starting a new core. Does not override a core that
+     * is already running. True when one runs.
+     */
+    static native boolean startAloneHidden(String cloud, boolean beta);
+
+    /**
+     * Sync {@code MainActivity}'s real visibility ({@code visible=true/false}) into the native host from a background
+     * thread. Native always sends {@code focused=false} and stops once UI {@code attend()} sends its first focus call.
+     */
+    static native void setHostVisible(boolean visible);
 
     /** The push handled: the core startAlone started stopped, unless the app has taken it. */
     static native void stopAlone();
@@ -94,12 +107,12 @@ final class CoreHost {
      * writes through one .tmp file and ask() has one biometric prompt up at a time.
      */
     private static final ExecutorService calls = Executors.newSingleThreadExecutor(
-            factory("mbui-core-calls", android.os.Process.THREAD_PRIORITY_DEFAULT));
+            factory("stillfail-core-calls", android.os.Process.THREAD_PRIORITY_DEFAULT));
     private static final ExecutorService listenCalls = Executors.newSingleThreadExecutor(
-            factory("mbui-core-listen", android.os.Process.THREAD_PRIORITY_BACKGROUND));
+            factory("stillfail-core-listen", android.os.Process.THREAD_PRIORITY_BACKGROUND));
     /** A picked file's parts as they go up: a thread of their own (reading a video through takes a while). */
     private static final ExecutorService pickedCalls = Executors.newSingleThreadExecutor(
-            factory("mbui-core-picked", android.os.Process.THREAD_PRIORITY_BACKGROUND));
+            factory("stillfail-core-picked", android.os.Process.THREAD_PRIORITY_BACKGROUND));
 
     private final String dataDir;
     /** The engine's handle once its start returned (a call can come before); 0 until then. */
@@ -162,7 +175,7 @@ final class CoreHost {
 
     void onApp(long id, String op, byte[] json, byte[] bytes) {
         if (op.startsWith("picked.")) {
-            // a file picked too big to be read whole (mbui's Picks.Held), read a part at a time as it goes up
+            // a file picked too big to be read whole (Invar's Picks.Held), read a part at a time as it goes up
             // (`composer.add` with `blob: {hostFile}`)
             pickedCalls.execute(() -> {
                 try {
@@ -418,13 +431,15 @@ final class CoreHost {
     //   secure.get {key, user, reason} → {} + the bytes, or {none: true};
     //   secure.getMany {keys, user, reason} → {sizes} + concatenated bytes (-1 where absent);
     //   secure.set {key, user} + the bytes → {}; secure.delete {key} → {}; secure.ask {reason} → {} once the person said yes.
+    //   secure.canAsk → {} where secure.ask can ask them (a screen lock is set), nobody asked.
     // `user: false`: each value a file of <data>/secure (the key's UTF-8 in hex), sealed with AES-GCM under one key of
     // the Android Keystore (StrongBox where the phone has one), which never leaves it; the value's name is the cipher's
     // associated data, so one file can't stand in for another.
     // `user: true`: an RSA-2048 Keystore key `PERSON` whose private half takes the person each time (`timeout = 0`,
     // BiometricPrompt over the activity, the core's `reason` in it), wrapping a software RSA-2048 master pair
-    // (`master.pub` + `master.priv` in <data>/secure-user, VERSION_ENVELOPE = 2): keeping a value wraps its fresh AES
-    // key to `master.pub` (asking nobody), and `secure.getMany` unwraps `master.priv` once per prompt to open every
+    // (atomically committed in `master.pair` under <data>/secure-user, VERSION_ENVELOPE = 2; legacy `master.pub` +
+    // `master.priv` remain readable for existing installs): keeping a value wraps its fresh AES key to the master
+    // public key (asking nobody), and `secure.getMany` unwraps the master private key once per prompt to open every
     // requested value before zeroing it. Legacy VERSION = 1 blobs (wrapped directly to `PERSON` or `FORMER_PERSON`) are
     // read as before and transparently upgraded to VERSION_ENVELOPE = 2 after decryption.
 
@@ -432,7 +447,6 @@ final class CoreHost {
     private static final String PERSON = "dev.mbui.core.person";
     private static final byte VERSION = 1;
     private static final byte VERSION_ENVELOPE = 2;
-    private static final byte[] MASTER_AAD = "stillfail-master/1".getBytes(StandardCharsets.UTF_8);
     private static final javax.crypto.spec.OAEPParameterSpec OAEP = new javax.crypto.spec.OAEPParameterSpec(
             "SHA-256", "MGF1", java.security.spec.MGF1ParameterSpec.SHA1, javax.crypto.spec.PSource.PSpecified.DEFAULT);
 
@@ -494,6 +508,11 @@ final class CoreHost {
             ask(reason, null);
             return new Answer("{}", null);
         }
+        // whether they can be asked at all, asking nobody
+        if (op.equals("secure.canAsk")) {
+            if (!locked()) throw new SecureException("no_device_lock");
+            return new Answer("{}", null);
+        }
         if (op.equals("secure.getMany")) {
             JSONArray keysArr = a.optJSONArray("keys");
             if (keysArr == null) throw new IllegalArgumentException("no keys");
@@ -530,20 +549,17 @@ final class CoreHost {
         }
     }
 
-    /** Written aside and renamed over: a crash leaves the old value or the new one, never half. */
+    /** Written aside, fsynced, renamed over, and parent directory fsynced: a crash leaves old or new, never half. */
     private static void keep(File file, byte[] content) throws Exception {
-        File dir = file.getParentFile();
-        if (!dir.isDirectory() && !dir.mkdirs()) throw new IllegalStateException("no directory for it");
-        File tmp = new File(dir, file.getName() + ".tmp");
-        try (FileOutputStream f = new FileOutputStream(tmp)) {
-            f.write(content);
-            f.getFD().sync();
-        }
-        if (!tmp.renameTo(file)) throw new IllegalStateException("not written");
+        MasterPair.keepAtomic(file, content);
     }
 
     private static byte[] aad(String key) {
         return ("stillfail-sealed/1\u0000" + key + "\u00001").getBytes(StandardCharsets.UTF_8);
+    }
+
+    private File masterPairFile() {
+        return new File(new File(dataDir, "secure-user"), "master.pair");
     }
 
     private File masterPubFile() {
@@ -554,46 +570,32 @@ final class CoreHost {
         return new File(new File(dataDir, "secure-user"), "master.priv");
     }
 
-    /** Software RSA-2048 master public key (made once and paired with `master.priv` sealed to `PERSON`; asks nobody). */
-    private synchronized java.security.PublicKey ensureMasterPublic() throws Exception {
-        boolean regenerated = personKeyEnsure();
-        File pubFile = masterPubFile();
-        File privFile = masterPrivFile();
-        if (!regenerated && pubFile.exists() && privFile.exists()) {
-            byte[] pubBytes = Files.readAllBytes(pubFile.toPath());
-            return java.security.KeyFactory.getInstance("RSA").generatePublic(new java.security.spec.X509EncodedKeySpec(pubBytes));
+    private static java.security.PublicKey readPersonCertPublicKey() throws Exception {
+        KeyStore ks = keystore();
+        java.security.Key k = ks.getKey(PERSON, null);
+        if (k == null) {
+            throw new MasterPair.PermanentInvalidationException(
+                    MasterPair.PairFailure.PERSON_KEY_MISSING, "PERSON key missing");
         }
-        java.security.KeyPairGenerator gen = java.security.KeyPairGenerator.getInstance("RSA");
-        gen.initialize(2048);
-        java.security.KeyPair pair = gen.generateKeyPair();
-        byte[] pubBytes = pair.getPublic().getEncoded();
-        byte[] privBytes = pair.getPrivate().getEncoded();
-        byte[] fresh = new byte[32];
+        if (!(k instanceof java.security.PrivateKey priv)) {
+            throw new IllegalStateException("PERSON keystore entry is not a private key");
+        }
         try {
-            new java.security.SecureRandom().nextBytes(fresh);
-            java.security.PublicKey half = java.security.KeyFactory.getInstance("RSA")
-                    .generatePublic(new java.security.spec.X509EncodedKeySpec(personKey().getEncoded()));
-            Cipher wrap = Cipher.getInstance("RSA/ECB/OAEPPadding");
-            wrap.init(Cipher.ENCRYPT_MODE, half, OAEP);
-            byte[] wrapped = wrap.doFinal(fresh);
-            byte[] iv = new byte[12];
-            new java.security.SecureRandom().nextBytes(iv);
-            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-            c.init(Cipher.ENCRYPT_MODE, new javax.crypto.spec.SecretKeySpec(fresh, "AES"), new GCMParameterSpec(128, iv));
-            c.updateAAD(MASTER_AAD);
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            out.write(new byte[] {VERSION, 1});
-            out.write(java.nio.ByteBuffer.allocate(2).putShort((short) wrapped.length).array());
-            out.write(wrapped);
-            out.write(iv);
-            out.write(c.doFinal(privBytes));
-            keep(privFile, out.toByteArray());
-            keep(pubFile, pubBytes);
-        } finally {
-            java.util.Arrays.fill(fresh, (byte) 0);
-            java.util.Arrays.fill(privBytes, (byte) 0);
+            Cipher.getInstance("RSA/ECB/OAEPPadding").init(Cipher.DECRYPT_MODE, priv, OAEP);
+        } catch (android.security.keystore.UserNotAuthenticatedException e) {
+            // Android 10 timed auth key: still valid.
         }
-        return pair.getPublic();
+        java.security.cert.Certificate cert = ks.getCertificate(PERSON);
+        if (cert == null || cert.getPublicKey() == null) {
+            throw new IllegalStateException("PERSON certificate unavailable");
+        }
+        return cert.getPublicKey();
+    }
+
+    /** Software RSA-2048 master public key (atomically stored in `master.pair`; legacy pair read if present). */
+    private synchronized java.security.PublicKey ensureMasterPublic() throws Exception {
+        return MasterPair.ensureMaster(masterPairFile(), masterPubFile(), masterPrivFile(),
+                clearMaster -> personKeyEnsure(clearMaster));
     }
 
     private void sealUserV2(File file, String key, byte[] plaintext, java.security.PublicKey masterPub) throws Exception {
@@ -643,26 +645,21 @@ final class CoreHost {
 
     /** Unseals the software RSA-2048 master private key with one biometric prompt against `PERSON`. */
     private java.security.PrivateKey openMasterPrivate(String reason) throws Exception {
-        File privFile = masterPrivFile();
-        if (!privFile.exists()) throw new android.security.keystore.KeyPermanentlyInvalidatedException("no master key");
-        byte[] blob = Files.readAllBytes(privFile.toPath());
-        if (blob.length <= 2 || blob[0] != VERSION || blob[1] != 1) throw new IllegalArgumentException("master.priv: not a sealed value");
-        java.nio.ByteBuffer rest = java.nio.ByteBuffer.wrap(blob, 2, blob.length - 2);
-        byte[] wrapped = new byte[rest.getShort() & 0xffff];
-        rest.get(wrapped);
-        byte[] iv = new byte[12];
-        rest.get(iv);
-        byte[] opened = unwrapWithPerson(PERSON, wrapped, reason);
-        byte[] pkcs8 = null;
+        MasterPair.PairKeystore ks = new MasterPair.PairKeystore() {
+            @Override
+            public java.security.PublicKey readPersonCertPublicKey() throws Exception {
+                return CoreHost.readPersonCertPublicKey();
+            }
+
+            @Override
+            public byte[] unwrapAesKey(byte[] wrapped) throws Exception {
+                return unwrapWithPerson(PERSON, wrapped, reason);
+            }
+        };
         try {
-            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-            c.init(Cipher.DECRYPT_MODE, new javax.crypto.spec.SecretKeySpec(opened, "AES"), new GCMParameterSpec(128, iv));
-            c.updateAAD(MASTER_AAD);
-            pkcs8 = c.doFinal(blob, rest.position(), rest.remaining());
-            return java.security.KeyFactory.getInstance("RSA").generatePrivate(new java.security.spec.PKCS8EncodedKeySpec(pkcs8));
-        } finally {
-            java.util.Arrays.fill(opened, (byte) 0);
-            if (pkcs8 != null) java.util.Arrays.fill(pkcs8, (byte) 0);
+            return MasterPair.openMaster(masterPairFile(), masterPubFile(), masterPrivFile(), ks);
+        } catch (MasterPair.PermanentInvalidationException e) {
+            throw new android.security.keystore.KeyPermanentlyInvalidatedException(e.getMessage());
         }
     }
 
@@ -910,58 +907,44 @@ final class CoreHost {
     private static final Object SEALING_KEY_LOCK = new Object();
     private static final Object COLLATOR_LOCK = new Object();
 
-    /** Ensures `PERSON` exists and is still valid; returns true when it had to be created anew. */
-    private static boolean personKeyEnsure() throws Exception {
+    /** Ensures `PERSON` exists and is valid under one lock; returns its public key and whether it was recreated. */
+    private static MasterPair.PersonKeyResult personKeyEnsure(MasterPair.ThrowingRunnable clearMaster) throws Exception {
         synchronized (PERSON_KEY_LOCK) {
-            return personKeyEnsureLocked();
+            return personKeyEnsureLocked(clearMaster);
         }
     }
 
-    private static boolean personKeyEnsureLocked() throws Exception {
+    private static MasterPair.PersonKeyResult personKeyEnsureLocked(MasterPair.ThrowingRunnable clearMaster) throws Exception {
         KeyStore ks = keystore();
-        java.security.cert.Certificate cert = ks.getCertificate(PERSON);
-        if (cert != null) {
-            java.security.Key k = ks.getKey(PERSON, null);
+        java.security.Key k = ks.getKey(PERSON, null);
+        boolean invalidated = false;
+        if (k != null) {
             if (!(k instanceof java.security.PrivateKey priv)) {
-                ks.deleteEntry(PERSON);
-            } else {
-                try {
-                    Cipher.getInstance("RSA/ECB/OAEPPadding").init(Cipher.DECRYPT_MODE, priv, OAEP);
-                    return false;
-                } catch (android.security.keystore.KeyPermanentlyInvalidatedException e) {
-                    ks.deleteEntry(PERSON);
-                } catch (android.security.keystore.UserNotAuthenticatedException e) {
-                    return false;
-                }
+                throw new IllegalStateException("PERSON keystore entry is not a private key");
             }
-        }
-        personKey();
-        return true;
-    }
-
-    /** The person's key's public half: made the first time, and again when the one there can no longer be used. */
-    private static java.security.PublicKey personKey() throws Exception {
-        synchronized (PERSON_KEY_LOCK) {
-            return personKeyLocked();
-        }
-    }
-
-    private static java.security.PublicKey personKeyLocked() throws Exception {
-        KeyStore ks = keystore();
-        java.security.cert.Certificate cert = ks.getCertificate(PERSON);
-        if (cert != null) {
-            // taking the private half for a use says whether it still can be (the screen lock taken off ends it); it
-            // does not ask the person yet
             try {
-                Cipher.getInstance("RSA/ECB/OAEPPadding").init(Cipher.DECRYPT_MODE, (java.security.PrivateKey) ks.getKey(PERSON, null), OAEP);
-                return cert.getPublicKey();
+                Cipher.getInstance("RSA/ECB/OAEPPadding").init(Cipher.DECRYPT_MODE, priv, OAEP);
             } catch (android.security.keystore.KeyPermanentlyInvalidatedException e) {
-                ks.deleteEntry(PERSON);
+                invalidated = true;
             } catch (android.security.keystore.UserNotAuthenticatedException e) {
                 // Android 10's key, not given for a while: it is still there
-                return cert.getPublicKey();
+            }
+            if (!invalidated) {
+                java.security.cert.Certificate cert = ks.getCertificate(PERSON);
+                if (cert == null || cert.getPublicKey() == null) {
+                    throw new IllegalStateException("PERSON certificate unavailable");
+                }
+                return new MasterPair.PersonKeyResult(cert.getPublicKey(), false);
             }
         }
+        clearMaster.run();
+        if (invalidated) {
+            ks.deleteEntry(PERSON);
+        }
+        return new MasterPair.PersonKeyResult(generatePersonKeyLocked(), true);
+    }
+
+    private static java.security.PublicKey generatePersonKeyLocked() throws Exception {
         return inStrongBox(strong -> {
             KeyGenParameterSpec.Builder spec = new KeyGenParameterSpec.Builder(PERSON, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
                     .setKeySize(2048)
@@ -1051,8 +1034,8 @@ final class CoreHost {
     }
 
     /**
-     * This build's number (the APK's versionCode), by which an app carrying both cores keeps which build fell back to
-     * Hermes (pion/app/native/core_mode_switch.h, read by stillfail_host_android.c); "" where it cannot be read.
+     * This build's number (the APK's versionCode), kept as a JNI entry the native host may call; "" where it cannot be
+     * read.
      */
     static String build() {
         try {
@@ -1064,7 +1047,7 @@ final class CoreHost {
     }
 
     /**
-     * MBUI_SECURE_TEST=1 (src/coredemo): secure.set, secure.get, secure.delete and secure.get again of a value of its
+     * STILLFAIL_SECURE_TEST=1 (src/coredemo): secure.set, secure.get, secure.delete and secure.get again of a value of its
      * own, through the very code that answers the core's calls, on their thread; what each answered is said in the log
      * (SECURE_TEST …, never the value). From the UI's thread: returns at once.
      */
@@ -1072,7 +1055,7 @@ final class CoreHost {
         String dir = dataDir();
         calls.execute(() -> {
             CoreHost h = new CoreHost(dir);
-            String key = "mbui.secure-test";
+            String key = "stillfail.secure-test";
             String args = "{\"key\":" + JSONObject.quote(key) + "}";
             byte[] value = new byte[48];
             new java.security.SecureRandom().nextBytes(value);
@@ -1086,7 +1069,7 @@ final class CoreHost {
                 ok &= same;
                 Host.log("SECURE_TEST secure.get " + got.json + " " + (got.bytes != null ? got.bytes.length : 0)
                         + " bytes, " + (same ? "the same" : "NOT the same"));
-                Answer many = h.secure("secure.getMany", new JSONObject("{\"keys\":[" + JSONObject.quote(key) + ",\"mbui.secure-test.missing\"]}"), null);
+                Answer many = h.secure("secure.getMany", new JSONObject("{\"keys\":[" + JSONObject.quote(key) + ",\"stillfail.secure-test.missing\"]}"), null);
                 boolean manyOk = "{\"sizes\":[48,-1]}".equals(many.json) && many.bytes != null && java.util.Arrays.equals(many.bytes, value);
                 ok &= manyOk;
                 Host.log("SECURE_TEST secure.getMany " + many.json + " " + (many.bytes != null ? many.bytes.length : 0) + " bytes");
@@ -1102,7 +1085,7 @@ final class CoreHost {
                 Host.log("SECURE_TEST secure.get after delete " + gone.json);
                 // one kept as still.fail's Android app kept it (user: false): read as it was, kept
                 // again as this app keeps it, the former file gone with secure.delete
-                String fkey = "mbui.secure-test.former";
+                String fkey = "stillfail.secure-test.former";
                 String fargs = "{\"key\":" + JSONObject.quote(fkey) + "}";
                 File ffile = former(fkey);
                 ffile.getParentFile().mkdirs();

@@ -273,6 +273,24 @@ pub fn ClientCore::set_device_identity_loading(self : ClientCore, loading : Bool
   }
 }
 
+/// The session stops: its keys will not be read. A hello still waiting for them (one that came after `pair_let_go`, as
+/// the last writes were waited on) is let go of unanswered, never served on a core whose keys and database are gone.
+pub fn ClientCore::end_device_identity_loading(self : ClientCore) -> Unit {
+  self.pair_waiting_let_go()
+  self.pair.keys_loading = false
+}
+
+/// Every connection whose hello waits for this device's keys closed, with no answer.
+fn ClientCore::pair_waiting_let_go(self : ClientCore) -> Unit {
+  let waiting = self.pair.waiting_for_signer
+  for id in waiting.keys() {
+    match waiting.get(id) {
+      Some((serve, _)) => self.pair_serve_over(serve)
+      None => ()
+    }
+  }
+}
+
 /// Whether the `lockPrompts` and `lock` topics are to be told (`lockSeen.touch`), cleared by asking:
 /// `(prompts, lock)`.
 pub fn ClientCore::take_pair_touched(self : ClientCore) -> (Bool, Bool) {
@@ -285,6 +303,8 @@ pub fn ClientCore::take_pair_touched(self : ClientCore) -> (Bool, Bool) {
 fn ClientCore::pair_told(self : ClientCore, prompts : Bool, lock : Bool) -> Unit {
   if prompts {
     self.pair.touched_prompts = true
+    // (a prompt a call answered gone: kept handled in 待处理 though no view of it is made)
+    self.inbox_sys_settle()
     if self.inbox_feature_enabled() {
       self.device_touch("workspaceMarks")
       self.push_topic_changes("workspaceMarks")
@@ -293,10 +313,6 @@ fn ClientCore::pair_told(self : ClientCore, prompts : Bool, lock : Bool) -> Unit
   if lock {
     self.pair.touched_lock = true
   }
-}
-
-fn ClientCore::pair_random(self : ClientCore) -> Option[(Int) -> Bytes] {
-  self.pair.random
 }
 
 fn ClientCore::pair_next_serial(self : ClientCore) -> Int {
@@ -308,7 +324,11 @@ fn ClientCore::pair_next_serial(self : ClientCore) -> Int {
 /// not hold the runtime unsettled.
 fn ClientCore::pair_after(self : ClientCore, ms : Int, who : String, f : () -> Unit) -> Unit {
   // timer: a deadline (or the trusted device's `asking` heartbeat), as `views/pair.ts` has them
-  self.rt.after_with(if ms < 0 { 0 } else { ms }, f, true, who)
+  // (its name told as it fires, so a turn's `timer` step says whose it was: `take_timer_who`)
+  self.rt.after_with(if ms < 0 { 0 } else { ms }, fn() -> Unit {
+    self.note_timer_who(who)
+    f()
+  }, true, who)
 }
 
 fn ClientCore::pair_now_secs(self : ClientCore) -> Double {
@@ -320,13 +340,7 @@ fn ClientCore::pair_now_secs(self : ClientCore) -> Double {
 pub fn ClientCore::pair_let_go(self : ClientCore) -> Unit {
   self.pair_cancel()
   self.pair.workspace_reads.clear()
-  let waiting = self.pair.waiting_for_signer
-  for id in waiting.keys() {
-    match waiting.get(id) {
-      Some((serve, _)) => self.pair_serve_over(serve)
-      None => ()
-    }
-  }
+  self.pair_waiting_let_go()
   let all : Array[PairAsking] = []
   for i in 0..<self.pair.askings.length() {
     all.push(self.pair.askings[i])
@@ -497,12 +511,18 @@ fn pair_ended(answer : Option[base_codec::Json]) -> protocol::CoreError {
     Some("tries") => protocol::CoreError::{ code: "pair_tries", message: "the trusted device took its last try" }
     Some("denied") => protocol::CoreError::{ code: "pair_denied", message: "turned away on the trusted device" }
     Some("late") => protocol::CoreError::{ code: "pair_late", message: "the trusted device's code is too old" }
+    Some("duplicate_sign_key") => protocol::CoreError::{ code: "duplicate_sign_key", message: "duplicate_sign_key" }
     _ => protocol::CoreError::{ code: "pair_gone", message: "the trusted device gave up" }
   }
 }
 
 /// What the new device says once no trusted device takes a code any more, as they ended (`endedText`).
 fn pair_ended_text(lang : String, ends : Array[protocol::CoreError]) -> String {
+  for i in 0..<ends.length() {
+    if ends[i].code == "duplicate_sign_key" || (ends[i].code == "pair_unsigned" && ends[i].message.contains("duplicate_sign_key")) {
+      return i18n::tr(lang, "core-misc.lock.pairDuplicateKey")
+    }
+  }
   for i in 0..<ends.length() {
     if ends[i].code == "pair_unsigned" {
       return i18n::tr(lang, "core-misc.lock.pairUnsigned", [("error", ends[i].message)])
@@ -531,6 +551,9 @@ fn pair_ended_text(lang : String, ends : Array[protocol::CoreError]) -> String {
   }
   if has("pair_old_app") {
     return i18n::tr(lang, "core-misc.personal.elsewhereOldApp")
+  }
+  if has("duplicate_sign_key") {
+    return i18n::tr(lang, "core-misc.lock.pairDuplicateKey")
   }
   i18n::tr(lang, "core-misc.lock.pairGone")
 }
@@ -1048,6 +1071,15 @@ fn ClientCore::pair_in_lock_view(self : ClientCore, ws : String, v : base_codec:
           base_codec::json_obj_set(fields, "pair", self.pair_with_unverified_text(ws, p))
           let state = proto_str(p, "state")
           if state == Some("none") || state == Some("failed") {
+            match self.restart_old_app(self.personal_dialled()) {
+              Some(old) => {
+                if state == Some("none") {
+                  base_codec::json_obj_set(fields, "restartAppHintText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.restartAppHint", [("old", old)])))
+                }
+                base_codec::json_obj_set(fields, "restartAppDialogLeadText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.restartAppDialogLead", [("old", old)])))
+              }
+              None => ()
+            }
             base_codec::json_obj_set(fields, "restartText", base_codec::json_str(i18n::tr(self.lang, "android-misc.personal.restart")))
             base_codec::json_obj_set(fields, "restartNoteText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.restartNote")))
           }

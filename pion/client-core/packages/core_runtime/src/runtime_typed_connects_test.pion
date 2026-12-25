@@ -1,0 +1,87 @@
+import "base_codec"
+import "core_bus"
+import "protocol"
+
+fn rtcn_connect(name : String) -> core_bus::TypedConnect {
+  core_bus::TypedConnect::{ ..core_bus::TypedConnect::none(), id: "k1", name, kind: "slack" }
+}
+
+fn rtcn_page(name : String) -> core_bus::TypedView {
+  core_bus::TypedView::Connect(core_bus::TypedConnectView::of("ws1/st1", "Mac", rtcn_connect(name)))
+}
+
+fn rtcn_list(names : Array[String]) -> core_bus::TypedView {
+  let rows : Array[core_bus::TypedConnectRow] = []
+  for n in names {
+    rows.push(core_bus::TypedConnectRow::{ station: "ws1/st1", station_name: "Mac", connect: core_bus::TypedConnectBrief::of(rtcn_connect(n)), hub_hosted: None, offline: None })
+  }
+  core_bus::TypedView::Connects(core_bus::TypedConnectsView::{
+    items: core_bus::Rows::of(rows), hub_can_manage: None, wait: None, slack_apps: core_bus::Rows::of([]), no_profile: false, offered: core_bus::Rows::of([]),
+  })
+}
+
+/// What the bus was handed of subscription 46: a struct's names, "null" where there is no such connect.
+fn rtcn_frames(stage : String) -> String {
+  let out = StringBuilder::new()
+  for f in rtc_frames() {
+    if core_bus::frame_id(f) != 46L { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Connect(v)) => out.write_string(v.connect.name)
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Connects(v)) => { for row in v.items.items { out.write_string(row.connect.name + ",") } }
+      core_bus::CoreFrameKind::Value(_, core_bus::BusJson::Null) => out.write_string("null")
+      _ => panic(stage + ": another frame")
+    }
+  }
+  out.to_string()
+}
+
+/// Topic `name` in one subscription, its value as `now` says it (None: still read).
+fn rtcn_open(name : String, ask : String, now : Array[Option[protocol::CoreEvent]]) -> (Option[protocol::CoreEvent]) -> String {
+  let h = Harness::new()
+  let sess = rtc_session(h, 1)
+  sess.core.router.set_topic_evaluator(fn(id, topic) {
+    if topic.name != name { return None }
+    match now[0] {
+      Some(protocol::CoreEvent::View(_, v)) => Some(protocol::CoreEvent::View(id, v))
+      Some(protocol::CoreEvent::Value(_, v, b)) => Some(protocol::CoreEvent::Value(id, v, b))
+      _ => Some(protocol::CoreEvent::Waiting(id))
+    }
+  })
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":46,\"subscribe\":" + ask + ",\"keyed\":true}")
+  let _ = drain_and_emit(sess)
+  fn(next : Option[protocol::CoreEvent]) {
+    now[0] = next
+    pion_rt_test_emitted_clear()
+    emit_topic_refresh(sess, name)
+    let _ = h.rt.run_ready()
+    h.rt.advance(50)
+    let _ = h.rt.run_ready()
+    let _ = drain_and_emit(sess)
+    rtcn_frames(name)
+  }
+}
+
+test "runtime: a connect's page read, changed, gone and there again in one subscription" {
+  let _ = core_bus::enable(typed=true)
+  let say = rtcn_open("connect", "{\"topic\":\"connect\",\"scope\":\"" + IT_WS1 + "\",\"station\":\"ws1/st1\",\"id\":\"k1\"}", [None])
+  let page = fn(name : String) { Some(protocol::CoreEvent::View(46L, rtcn_page(name))) }
+  let none = Some(protocol::CoreEvent::Value(46L, base_codec::Json::Null, None))
+  if say(page("A")) != "A" { panic("read") }
+  if say(page("A")) != "" { panic("alike said again") }
+  if say(page("B")) != "B" { panic("changed") }
+  if say(none) != "null" || say(none) != "" { panic("gone") }
+  // (as it was last: said all the same, what stood between being none)
+  if say(page("B")) != "B" { panic("there again") }
+  core_bus::disable()
+}
+
+test "runtime: the connects read, one more, none and some again in one subscription" {
+  let _ = core_bus::enable(typed=true)
+  let say = rtcn_open("connects", "{\"topic\":\"connects\",\"scope\":\"" + IT_WS1 + "\",\"mine\":false}", [None])
+  let list = fn(names : Array[String]) { Some(protocol::CoreEvent::View(46L, rtcn_list(names))) }
+  if say(list(["A"])) != "A," || say(list(["A"])) != "" { panic("read") }
+  if say(list(["A", "B"])) != "A,B," { panic("one more") }
+  if say(list([])) != "" || say(list(["A", "B"])) != "A,B," { panic("none, then some again") }
+  core_bus::disable()
+}

@@ -211,6 +211,7 @@ fn w4_fp_workspace() -> (FsOps, Int64) {
         None => (Bytes::new(0), 1)
       }
     },
+    readdir_stat: None,
     exists: fn(p : String) -> Bool { stats.get(p).is_some() },
     is_dir: fn(p : String) -> Bool {
       match stats.get(p) { Some(st) => st.kind == 2L; None => false }
@@ -321,6 +322,7 @@ test "w4-footprint: all 21 rebuildable dirs, exact hardlink-dedup bytes, nonexis
   let d_ops = FsOps::{
     lstat: fn(p : String) -> StatInfo { match d_stats.get(p) { Some(s) => s; None => StatInfo::{ code: 1, kind: 0L, dev: 0L, ino: 0L, nlink: 0L, blocks: 0L } } },
     readdir: fn(p : String) -> (Bytes, Int) { match d_dirs.get(p) { Some(n) => (w4_fp_pack(n), 0); None => (Bytes::new(0), 1) } },
+    readdir_stat: None,
     exists: fn(p : String) -> Bool { d_stats.get(p).is_some() },
     is_dir: fn(p : String) -> Bool { match d_stats.get(p) { Some(s) => s.kind == 2L; None => false } },
     head: fn(_p : String, _m : Int) -> (Bytes, Int) { (Bytes::new(0), 1) },
@@ -392,6 +394,7 @@ test "w7-footprint: cooperative cancellation aborts before walk (0 lstats) and m
         None => StatInfo::{ code: 1, kind: 0L, dev: 0L, ino: 0L, nlink: 0L, blocks: 0L }
       }
     },
+    readdir_stat: None,
     readdir: fn(p : String) -> (Bytes, Int) {
       match dirs.get(p) {
         Some(n) => (w4_fp_pack(n), 0)

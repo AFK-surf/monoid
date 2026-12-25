@@ -31,7 +31,7 @@ fn phnb_send_peer_put(
   }
 }
 
-// End-to-end regression for `PeerPutForwardPool` separation from `WaitPool` + spooled & multi-chunk
+// End-to-end regression for `PeerForwards` holding no `WaitPool` worker + spooled & multi-chunk
 // `session.put` stale-link handover forwarding:
 // 1. Holds 6 outbound A->B `session.put` forwards (3 spooled AskFile + 3 chunked Ask, exceeding
 //    WaitPool's 4-worker limit!) blocked at a barrier while Station A is live.
@@ -81,7 +81,7 @@ fn verify_real_put_and_message_forwarding(w : World) -> Unit {
   let fwd_chunked : Mutex[Array[String]] = Mutex::new([])
   let fwd_msg : Mutex[Array[String]] = Mutex::new([])
 
-  // Phase A: Live Station A with 4-worker WaitPool + dedicated 4-worker PeerPutForwardPool.
+  // Phase A: Live Station A with 4-worker WaitPool + PeerForwards.
   scope(w, fn(s : Scope) -> Unit {
     let plane_a = host_mesh::PlaneInbox::new()
     let admin_a_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(64)
@@ -95,7 +95,7 @@ fn verify_real_put_and_message_forwarding(w : World) -> Unit {
     let put_qa_ch : Channel[(host_mesh::PeerQueue, Int64)] = Channel::new(1)
     let move_qa_ch : Channel[host_mesh::PeerQueue] = Channel::new(1)
 
-    // Barrier: hold the first 4 outbound `session.put` forwards (saturating all 4 forward workers!)
+    // Barrier: hold the outbound `session.put` forwards
     // until all inbound local `session.put`s + normal reads have succeeded on Station A's `WaitPool`.
     let barrier_armed = AtomicInt::new(1)
     let held_puts : Channel[(host_mesh::Reply, Int64)] = Channel::new(16)
@@ -130,9 +130,7 @@ fn verify_real_put_and_message_forwarding(w : World) -> Unit {
               reply.tell(Err("wrong AskFile dest " + dest))
               continue
             }
-            let xs = fwd_spooled.lock()
-            xs.push((req_str, raw))
-            fwd_spooled.unlock()
+            fwd_spooled.with_lock(fn(xs) { xs.push((req_str, raw)) })
             if barrier_armed.load() != 0 {
               let _ = held_puts.send((reply, raw.length().to_int64()))
             } else {
@@ -147,9 +145,7 @@ fn verify_real_put_and_message_forwarding(w : World) -> Unit {
             let parsed = match base_codec::json_parse(req_str) { Ok(v) => v; Err(_) => base_codec::json_null() }
             let method = match base_codec::json_get(parsed, "method") { Some(Str(v)) => v; _ => "" }
             if method == "session.put" {
-              let xs = fwd_chunked.lock()
-              xs.push(req_str)
-              fwd_chunked.unlock()
+              fwd_chunked.with_lock(fn(xs) { xs.push(req_str) })
               let raw_b64 = match base_codec::json_get(parsed, "data") { Some(Str(v)) => v; _ => "" }
               let n = match base_codec::base64_decode(raw_b64) { Some(b) => b.length().to_int64(); None => 0L }
               if barrier_armed.load() != 0 {
@@ -158,9 +154,7 @@ fn verify_real_put_and_message_forwarding(w : World) -> Unit {
                 reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("bytes", base_codec::json_int64(n))]), None)))
               }
             } else {
-              let xs = fwd_msg.lock()
-              xs.push(req_str)
-              fwd_msg.unlock()
+              fwd_msg.with_lock(fn(xs) { xs.push(req_str) })
               reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("thread", base_codec::json_str("CHAT/10.1"))]), None)))
             }
           }
@@ -169,7 +163,7 @@ fn verify_real_put_and_message_forwarding(w : World) -> Unit {
       }
     })
 
-    let mv_a = host_sessions::MoveHandle::start(w, s, data_a, plane_a, box_a)
+    let mv_a = host_sessions::MoveHandle::start(w, s, s, data_a, plane_a, box_a)
     let done_a : Channel[Result[Unit, String]] = Channel::new(1)
     spawn(s, fn() -> Unit {
       let _ = done_a.send(host_sessions::run(w, data_a, "", 1, admin_a, events_a, box_a, ready_a, stop_a, plane=Some(plane_a)))
@@ -400,7 +394,7 @@ fn verify_real_put_and_message_forwarding(w : World) -> Unit {
     host_runtime::cancel(stop_a)
     host_sessions::wake()
     plane_a.input.close()
-    let _ = done_a.recv_timeout(5000L)
+    rig_assert(done_a.recv_timeout(5000L) is Ok(Some(Ok(_))), "station A stopped cleanly")
     admin_a.release(w)
     events_a.release(w)
     box_a.release(w)
@@ -408,22 +402,20 @@ fn verify_real_put_and_message_forwarding(w : World) -> Unit {
 
   // Phase B: Deliver the exact 3 spooled + 6 chunked `session.put`s + `session.message` forwarded by A
   // into Station B's real `host_sessions::run` (no pre-staged files!).
-  let sp_list = fwd_spooled.lock()
-  rig_assert(sp_list.length() == 3, "A forwarded 3 spooled session.puts via AskFile: " + sp_list.length().to_string())
-  let sp_items : Array[(String, String)] = []
-  for item in sp_list { sp_items.push(item) }
-  fwd_spooled.unlock()
+  let sp_items = fwd_spooled.with_lock(fn(sp_list) {
+    rig_assert(sp_list.length() == 3, "A forwarded 3 spooled session.puts via AskFile: " + sp_list.length().to_string())
+    sp_list.to_imm()
+  })
 
-  let ch_list = fwd_chunked.lock()
-  rig_assert(ch_list.length() == 6, "A forwarded 6 chunked session.puts via Ask: " + ch_list.length().to_string())
-  let ch_items : Array[String] = []
-  for item in ch_list { ch_items.push(item) }
-  fwd_chunked.unlock()
+  let ch_items = fwd_chunked.with_lock(fn(ch_list) {
+    rig_assert(ch_list.length() == 6, "A forwarded 6 chunked session.puts via Ask: " + ch_list.length().to_string())
+    ch_list.to_imm()
+  })
 
-  let msg_list = fwd_msg.lock()
-  rig_assert(msg_list.length() == 1, "A forwarded 1 session.message via Ask")
-  let fwd_msg_req = msg_list[0]
-  fwd_msg.unlock()
+  let fwd_msg_req = fwd_msg.with_lock(fn(msg_list) {
+    rig_assert(msg_list.length() == 1, "A forwarded 1 session.message via Ask")
+    msg_list[0]
+  })
 
   scope(w, fn(s : Scope) -> Unit {
     let plane_b = host_mesh::PlaneInbox::new()
@@ -465,7 +457,7 @@ fn verify_real_put_and_message_forwarding(w : World) -> Unit {
       }
     })
 
-    let mv_b = host_sessions::MoveHandle::start(w, s, data_b, plane_b, box_b)
+    let mv_b = host_sessions::MoveHandle::start(w, s, s, data_b, plane_b, box_b)
     let done_b : Channel[Result[Unit, String]] = Channel::new(1)
     spawn(s, fn() -> Unit {
       let _ = done_b.send(host_sessions::run(w, data_b, "", 1, admin_b, events_b, box_b, ready_b, stop_b, plane=Some(plane_b)))
@@ -498,7 +490,7 @@ fn verify_real_put_and_message_forwarding(w : World) -> Unit {
     host_runtime::cancel(stop_b)
     host_sessions::wake()
     plane_b.input.close()
-    let _ = done_b.recv_timeout(5000L)
+    rig_assert(done_b.recv_timeout(5000L) is Ok(Some(Ok(_))), "station B stopped cleanly")
     admin_b.release(w)
     events_b.release(w)
     box_b.release(w)

@@ -63,8 +63,8 @@ test "runtime: 7E the prefs say the device's features of the registry and the ch
   sync::set_cloud_channel_beta(false)
   send(h, sess, "{\"id\":10,\"subscribe\":{\"topic\":\"prefs\"}}")
   let _ = drain_and_emit(sess)
-  rsl_must(emitted("\"experimentalItems\":[{\"id\":\"board\",\"enabled\":false},{\"id\":\"cmdQuote\",\"enabled\":false},{\"id\":\"plugins\",\"enabled\":false},{\"id\":\"rateOverlay\",\"enabled\":false},{\"id\":\"commaLook\",\"enabled\":false},{\"id\":\"winTextPolish\",\"enabled\":false},{\"id\":\"telegram\",\"enabled\":false},{\"id\":\"inbox\",\"enabled\":false}]") >= 1, "the registry's items: " + emitted_text())
-  rsl_must(emitted("\"features\":{\"board\":false,\"cmdQuote\":false,\"plugins\":false,\"rateOverlay\":false,\"commaLook\":false,\"winTextPolish\":false,\"telegram\":false,\"inbox\":false,\"backupSlowTiming\":false}") >= 1 && emitted("\"testChannel\":false") >= 1, "none on, stable: " + emitted_text())
+  rsl_must(emitted("\"experimentalItems\":[{\"id\":\"board\",\"enabled\":false},{\"id\":\"cmdQuote\",\"enabled\":false},{\"id\":\"plugins\",\"enabled\":false},{\"id\":\"commaLook\",\"enabled\":true},{\"id\":\"winTextPolish\",\"enabled\":false},{\"id\":\"telegram\",\"enabled\":false},{\"id\":\"inbox\",\"enabled\":false},{\"id\":\"remoteWorkspace\",\"enabled\":false},{\"id\":\"agentClickModel\",\"enabled\":false}]") >= 1, "the registry's items: " + emitted_text())
+  rsl_must(emitted("\"features\":{\"board\":false,\"cmdQuote\":false,\"plugins\":false,\"commaLook\":true,\"winTextPolish\":false,\"telegram\":false,\"inbox\":false,\"remoteWorkspace\":false,\"agentClickModel\":false,\"monoidLink\":false,\"backupSlowTiming\":false}") >= 1 && emitted("\"testChannel\":false") >= 1, "none on but commaLook (on by default), stable: " + emitted_text())
   pion_rt_test_emitted_clear()
   send(h, sess, "{\"id\":11,\"call\":\"prefs.set\",\"params\":{\"experimental\":{\"cmdQuote\":true}}}")
   send(h, sess, "{\"id\":14,\"call\":\"prefs.get\"}")
@@ -90,7 +90,7 @@ test "runtime: 7E a chat says what its station offers, its update, a move under 
     if stmt == "SELECT value FROM meta WHERE key = ?" {
       return Some(match meta.get(param_text(p, 0)) { Some(v) => [base_codec::json_arr([base_codec::json_str(v)])]; None => [] })
     }
-    if stmt == "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)" {
+    if stmt == store::sql_meta_put() {
       meta.set(param_text(p, 0), param_text(p, 1))
       return Some([])
     }
@@ -233,7 +233,7 @@ test "runtime: 7E a move failure let be is kept only for an account signed in, a
     if stmt == "SELECT value FROM meta WHERE key = ?" {
       return Some(match meta.get(param_text(p, 0)) { Some(v) => [base_codec::json_arr([base_codec::json_str(v)])]; None => [] })
     }
-    if stmt == "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)" {
+    if stmt == store::sql_meta_put() {
       meta.set(param_text(p, 0), param_text(p, 1))
       return Some([])
     }

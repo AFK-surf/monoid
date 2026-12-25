@@ -19,11 +19,14 @@ struct MemoryList {
   list : Array[base_codec::Json]
   outdated : Bool
   browser : Bool
+  /// Phones plugged in that nothing can open yet: only as said now, never kept on the disk.
+  phones : Array[base_codec::Json]
   gen : Int
 }
 
 /// The screens and terminals held, by `<kind>\n<station>` (`kind`: `screens` or `terminals`).
 struct ScreensStore {
+  names : Map[String, ScreenChat]
   held : Map[String, MemoryList]
   /// What is kept of them on the disk, as read of it or written (`cc_station_screens_kept.pion`), and which were read
   /// of it this run (`Memory.#looked`).
@@ -45,10 +48,17 @@ struct ScreensStore {
   /// what was shown before its stream opened, read as it opens (`Link.wanted`). Its link's: let go of with it.
   owed : Map[String, Bool]
   wanted : Map[String, Bool]
+  /// When each was last asked of its station (`GET`), by the core's clock (`screens_shown_again`).
+  asked : Map[String, Int64]
 }
+
+/// A station follows its adb's devices for ten minutes after its screens were asked for, until it once listed one
+/// (`station/src/screens/android.ts` `FOLLOWED_FOR`): a list held is asked for again as it is shown past half of that.
+let SCREENS_ASK_AGAIN_MS : Int64 = 300000L
 
 fn ScreensStore::new() -> ScreensStore {
   ScreensStore::{
+    names: Map::new(),
     held: Map::new(),
     kept: Map::new(),
     looked: Map::new(),
@@ -60,10 +70,12 @@ fn ScreensStore::new() -> ScreensStore {
     confirms: Map::new(),
     owed: Map::new(),
     wanted: Map::new(),
+    asked: Map::new(),
   }
 }
 
 fn ScreensStore::clear(self : ScreensStore) -> Unit {
+  self.names.clear()
   self.held.clear()
   self.kept.clear()
   self.looked.clear()
@@ -75,11 +87,12 @@ fn ScreensStore::clear(self : ScreensStore) -> Unit {
   self.confirms.clear()
   self.owed.clear()
   self.wanted.clear()
+  self.asked.clear()
 }
 
 /// A station's link let go of: what its stream's opening owed and what was asked before it opened go with it.
 fn ScreensStore::let_go_link(self : ScreensStore, st : String) -> Unit {
-  let kinds = ["screens", "terminals"]
+  let kinds = ["screens", "terminals", "transfers", "inbox"]
   for i in 0..<kinds.length() {
     self.owed.remove(screens_key(kinds[i], st))
     self.wanted.remove(screens_key(kinds[i], st))
@@ -130,9 +143,15 @@ fn ClientCore::hold_station_memory(self : ClientCore, kind : String, st : String
     _ => []
   }
   let browser = match base_codec::json_get(said, "browser") { Some(base_codec::Json::Bool(true)) => kind == "screens"; _ => false }
+  let phones = match base_codec::json_get(said, "phones") {
+    Some(base_codec::Json::Arr(xs)) if kind == "screens" => xs
+    _ => []
+  }
   self.screens.denied.remove(k)
+  self.screens.owed.remove(k)
+  self.screens.wanted.remove(k)
   self.screens.confirms.set(k, self.screens.confirms.get(k).unwrap_or(0L) + 1L)
-  let held = MemoryList::{ list, outdated, browser, gen: self.station_gen(st) }
+  let held = MemoryList::{ list, outdated, browser, phones, gen: self.station_gen(st) }
   self.screens.held.set(k, held)
   self.station_memory_keep(kind, st, held)
   self.push_station_memory(kind, st)
@@ -179,7 +198,9 @@ fn ClientCore::read_station_memory(self : ClientCore, kind : String, st : String
       StationGot::NotAnswered(_) => then(-1)
     }
   }, on_drop=fn() -> Unit { then(-1) })
-  if !asked {
+  if asked {
+    self.screens.asked.set(k, self.rt.now())
+  } else {
     then(-1)
   }
 }
@@ -221,7 +242,8 @@ fn ClientCore::station_memory_effective_list(self : ClientCore, kind : String, s
   }
 }
 
-fn ClientCore::station_memory_ensure_shown(self : ClientCore, kind : String, st : String) -> Unit {
+/// `named`: the page is this station's own (`station_shown_read`).
+fn ClientCore::station_memory_ensure_shown(self : ClientCore, kind : String, st : String, named : Bool = false) -> Unit {
   if st.length() == 0 || (kind != "screens" && kind != "terminals") {
     return
   }
@@ -231,13 +253,13 @@ fn ClientCore::station_memory_ensure_shown(self : ClientCore, kind : String, st 
     self.screens.wanted.set(k, true)
   }
   if self.screens.owed.get(k).is_some() {
-    if self.station_transport_of(st).is_some() && self.station_read_open(st) {
+    if self.station_transport_of(st).is_some() && self.station_read_open(st) && self.station_shown_read(kind, st, named=named) {
       self.screens.owed.remove(k)
       self.read_station_memory(kind, st)
     }
     return
   }
-  if !held && !self.station_memory_denied(kind, st) {
+  if !held && !self.station_memory_denied(kind, st) && self.station_shown_read(kind, st, named=named) {
     self.read_station_memory(kind, st)
   }
 }
@@ -250,7 +272,34 @@ fn ClientCore::station_memory_shown(self : ClientCore, topic : protocol::Topic) 
     Some(k) => k
     None => return
   }
-  self.station_memory_ensure_shown(kind, st)
+  self.station_memory_ensure_shown(kind, st, named=true)
+  if topic.name == "screens" {
+    self.screens_shown_again(st)
+  }
+}
+
+/// A station's screens shown while they are held: asked for again, what is held shown meanwhile. A station that never
+/// listed an Android device stops following its adb a while after it was last asked, and tells nothing of a phone
+/// plugged in from then on: the ask is what makes it look. Not where one is listed (it is followed for good).
+fn ClientCore::screens_shown_again(self : ClientCore, st : String) -> Unit {
+  let k = screens_key("screens", st)
+  let held = match self.station_memory_now("screens", st) { Some(m) => m; None => return }
+  if held.outdated || !self.station_read_open(st) || self.station_transport_of(st).is_none() {
+    return
+  }
+  if let Some(at) = self.screens.asked.get(k) {
+    if self.rt.now() - at < SCREENS_ASK_AGAIN_MS {
+      return
+    }
+  }
+  for s in held.list {
+    if let Some(base_codec::Json::Str(id)) = base_codec::json_get(s, "id") {
+      if id.starts_with("android:") {
+        return
+      }
+    }
+  }
+  if self.station_shown_read("screens", st, named=true) { self.read_station_memory("screens", st) }
 }
 
 /// Workspace-scoped owed reads (`longJobs` -> `screens` & `terminals` across all stations of `scope`).
@@ -273,8 +322,12 @@ fn ClientCore::scope_memory_shown(self : ClientCore, topic : protocol::Topic) ->
   }
 }
 
-/// Whether a topic showing `kind` of `st` is in use now (`#shown`, `SHOWN_BY` + workspace-scoped `owed_scope_shown_by`).
+/// Whether `kind` of `st` is in use now: a topic showing it (`#shown`, `SHOWN_BY` + workspace-scoped
+/// `owed_scope_shown_by`), or for screens an open view of one that returns once it goes (`open_screens_following`).
 fn ClientCore::station_memory_in_use(self : ClientCore, kind : String, st : String) -> Bool {
+  if kind == "screens" && self.open_screens_following(st) {
+    return true
+  }
   let names = views::owed_shown_by(kind)
   let scope_names = views::owed_scope_shown_by(kind)
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
@@ -333,7 +386,7 @@ fn station_page(st : String, what : String, id : String) -> String {
 }
 
 /// What a screens list reads beside what is held (`screensView`'s `inner`).
-fn ClientCore::screens_env(self : ClientCore, st : String) -> views::ScreensEnv {
+fn ClientCore::screens_env(self : ClientCore, st : String, held : Option[views::ScreensHeld] = None) -> views::ScreensEnv {
   let sub = self.membership.effective_sub()
   let mine : Array[String] = []
   let accounts = self.auth_store.accounts
@@ -349,6 +402,10 @@ fn ClientCore::screens_env(self : ClientCore, st : String) -> views::ScreensEnv 
   }
   let lang = self.lang
   let db = self.db
+  let names = match held {
+    Some(h) if h.screens.length() > 0 => Some(self.screen_names(st, h.screens))
+    _ => None
+  }
   views::ScreensEnv::{
     control: self.may_drive(st),
     device: self.device_id,
@@ -359,7 +416,12 @@ fn ClientCore::screens_env(self : ClientCore, st : String) -> views::ScreensEnv 
     link_of: fn(id : String) -> String { station_page(st, "screen", id) },
     // (the session's own chat among the viewer's listed ones, else the first it takes part in: `chatOf`)
     chat_of: fn(session : String) -> Option[(String, String, String)] {
-      match store::chat_named_of_agent(db, st, session) {
+      let hit = match names { Some(batch) => batch.get(session); None => None }
+      let result = match hit {
+        Some(v) => sql::SqlResult::Ok(v)
+        None => store::chat_named_of_agent(db, st, session)
+      }
+      match result {
         sql::SqlResult::Ok(Some((id, title))) =>
         if id.length() == 0 {
           None
@@ -399,11 +461,56 @@ fn ClientCore::evaluate_station_memory_topic(self : ClientCore, id : Int64, topi
     return Some(protocol::CoreEvent::Value(id, present::as_shaped("TerminalsView", views::project_terminals(h, self.may_drive(st), confirmed, denied)), None))
   }
   let h = match held {
-    Some(m) => Some(views::ScreensHeld::{ screens: m.list, outdated: m.outdated, browser: m.browser })
+    Some(m) => Some(views::ScreensHeld::{ screens: m.list, outdated: m.outdated, browser: m.browser, phones: m.phones })
     None => None
   }
   let online = self.station_transport_of(st).is_some()
   // (through the topic's shape as every value goes out, `present.ts` `shapeOf`: defaults filled, what it does not
   // declare dropped)
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("ScreensView", views::project_screens(self.screens_env(st), h, online, confirmed, denied)), None))
+  Some(protocol::CoreEvent::Value(id, present::as_shaped("ScreensView", views::project_screens(self.screens_env(st, h), h, online, confirmed, denied)), None))
+}
+
+struct ScreenChat {
+  station : String
+  db : Int
+  chat : Int64
+  agent : Int64
+  losses : Int64
+  value : Option[(String, Option[String])]
+}
+
+fn ClientCore::screen_names(self : ClientCore, st : String, screens : Array[base_codec::Json]) -> Map[String, Option[(String, Option[String])]] {
+  let db = self.db
+  let chat = db.table_generation("chat")
+  let agent = db.table_generation("chat_agent")
+  let losses = db.soon_rollback_count()
+  let trusted = !db.is_read_only() && !db.is_closed()
+  let cache = self.screens.names
+  let prefix = st.length().to_string() + ":" + st
+  let out : Map[String, Option[(String, Option[String])]] = Map::new()
+  let missing : Array[String] = []
+  for screen in screens {
+    if cj_string(screen, "openedBy") is Some(key) {
+      if key.length() == 0 || out.contains(key) { continue }
+      match cache.get(prefix + key) {
+        Some(e) if trusted && e.db == db.id && e.chat == chat && e.agent == agent && e.losses == losses => out.set(key, e.value)
+        _ => missing.push(key)
+      }
+    }
+  }
+  if missing.length() == 0 { return out }
+  // A failed batch leaves its keys absent for the individual lookup in screens_env.
+  if store::chat_named_of_agents_many(db, st, missing) is sql::SqlResult::Ok(found) {
+    let keep = trusted && !db.is_read_only() && !db.is_closed() && chat == db.table_generation("chat") &&
+    agent == db.table_generation("chat_agent") && losses == db.soon_rollback_count()
+    for key in found.keys() {
+      let value = found.get(key).unwrap_or(None)
+      out.set(key, value)
+      if keep {
+        if cache.length() >= 512 && !cache.contains(prefix + key) { cache.clear() }
+        cache.set(prefix + key, ScreenChat::{ station: st, db: db.id, chat, agent, losses, value })
+      }
+    }
+  }
+  out
 }

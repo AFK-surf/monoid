@@ -239,7 +239,7 @@ fn test_delete_session_worktrees_transcripts_and_usage_flush(w : World, base : S
       host_sessions::wake()
       let (mq_opt, _) = w7b_drain_plane_queues(w, plane)
       let (mq, mq_wid) = match mq_opt { Some(pair) => pair; None => return Err("missing MemberQueue") }
-      let viewer = host_mesh::Viewer::{ sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
+      let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
       let hdrs = "{\"stillfail-lang\":\"en\"}"
       let mut tok = 500L
       let del_session = fn(k : String) -> Result[Unit, String] {
@@ -366,7 +366,7 @@ fn test_delete_session_worktrees_transcripts_and_usage_flush(w : World, base : S
       host_sessions::wake()
       let (mq_opt, _) = w7b_drain_plane_queues(w, plane2)
       let (mq, mq_wid) = match mq_opt { Some(pair) => pair; None => return Err("phase 2 missing MemberQueue") }
-      let viewer = host_mesh::Viewer::{ sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
+      let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
       let hdrs = "{\"stillfail-lang\":\"en\"}"
       // Verify the sessions actor stays responsive on a synchronous actor route (GET /tools/access,
       // independent of background list-index builders or external CLI probes) while EmptyWorkspace runs on WaitPool.
@@ -518,12 +518,30 @@ fn test_empty_workspace_relieve_low_water_and_real_os_flock(w : World, base : St
   let _ = fs_mkdir_p(w, pion_cas)
   let _ = fs_write(w, pion_cas + "/index.tsv", "entry\n")
 
+  let cargo = home_dir + "/.cache/idle-build-target"
+  let busy = home_dir + "/.cache/active-build-target"
+  for dir in [cargo, busy] {
+    let _ = fs_mkdir_p(w, dir + "/debug")
+    let _ = fs_write(w, dir + "/debug/object", "build")
+    let _ = fs_write(w, dir + "/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55")
+    let _ = fs_write(w, dir + "/.cargo-lock", "")
+    rs_set_mtime(w, dir + "/debug", old_mbc_ms)?
+    rs_set_mtime(w, dir + "/.cargo-lock", old_mbc_ms)?
+    rs_set_mtime(w, dir, old_mbc_ms)?
+  }
+  let inode = fn() -> Int64 {
+    let sys = station_jobs::sys_fs()
+    match (sys.lstat)(cargo + "/.cargo-lock") { Some(st) => st.ino; None => -1L }
+  }
+  let lock_ino = inode()
   let ready_fifo = root + "/flock_ready.fifo"
   let done_fifo = root + "/flock_done.fifo"
   let _ = host_upkeep::command(w, host_runtime::CancelToken::new(), ["mkfifo", ready_fifo, done_fifo], 5000)?
   let py_lock =
   "import fcntl, sys\n" +
   "f = open(sys.argv[1], 'r+')\n" +
+  "g = open(sys.argv[4], 'r+')\n" +
+  "fcntl.flock(g.fileno(), fcntl.LOCK_EX)\n" +
   "fcntl.flock(f.fileno(), fcntl.LOCK_EX)\n" +
   "open(sys.argv[2], 'w').write('locked\\n')\n" +
   "open(sys.argv[3], 'r').read()\n" +
@@ -531,7 +549,7 @@ fn test_empty_workspace_relieve_low_water_and_real_os_flock(w : World, base : St
   let mut flock_err : Option[String] = None
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
-      let _ = host_upkeep::command(w, host_runtime::CancelToken::new(), ["python3", "-c", py_lock, held_lock, ready_fifo, done_fifo], 15000)
+      let _ = host_upkeep::command(w, host_runtime::CancelToken::new(), ["python3", "-c", py_lock, held_lock, ready_fifo, done_fifo, busy + "/.cargo-lock"], 15000)
     })
     let _ = fs_read(w, ready_fifo)
     let sys_ports = station_jobs::sys_dedicated_cache_ports()
@@ -566,6 +584,8 @@ fn test_empty_workspace_relieve_low_water_and_real_os_flock(w : World, base : St
         flock_err = Some("dedicated cache did not evict u_idle cleanly: removed=" + r_ded.to_string())
       } else if !fs_exists(w, bucket_aa + "/" + u_locked + "/obj") {
         flock_err = Some("real OS flock did not protect u_locked from clean_dedicated_caches")
+      } else if !fs_exists(w, busy + "/debug/object") || fs_exists(w, cargo + "/debug") || !fs_exists(w, cargo + "/CACHEDIR.TAG") || lock_ino < 0L || inode() != lock_ino {
+        flock_err = Some("Cargo cleanup violated the lock, tag or idle contract")
       } else if !fs_exists(w, idle_target) || !fs_exists(w, pion_cas + "/index.tsv") {
         flock_err = Some("uncontracted ~/.cache dirs were touched")
       }
@@ -684,7 +704,7 @@ fn run_q_parity_flag(w : World, base : String, flag : String) -> Option[Int] {
   None
 }
 
-fn run_q_parity_all(w : World, base : String) -> Result[Unit, String] {
+fn run_q_parity_all(w : World, base : String, include_x11 : Bool = true) -> Result[Unit, String] {
   test_screen_sim_relay_parity_e2e(w, base)?
   io_println(w, "PASS: screen_sim_relay_parity_e2e")
   test_reclaim_storage_parity_e2e(w, base)?
@@ -697,10 +717,12 @@ fn run_q_parity_all(w : World, base : String) -> Result[Unit, String] {
   io_println(w, "PASS: farview_screen_bridge_and_lifecycle_e2e")
   test_screens_parity_live_e2e(w, base)?
   io_println(w, "PASS: screens_parity_live_e2e")
-  if test_x11_desktop_parity_e2e(w, base)? {
-    io_println(w, "PASS: x11_desktop_parity_e2e")
-  } else {
-    io_println(w, "SKIP: x11_desktop_parity_e2e (Xvfb/ffmpeg/xdotool not all installed)")
+  if include_x11 {
+    if test_x11_desktop_parity_e2e(w, base)? {
+      io_println(w, "PASS: x11_desktop_parity_e2e")
+    } else {
+      io_println(w, "SKIP: x11_desktop_parity_e2e (Xvfb/ffmpeg/xdotool not all installed)")
+    }
   }
   Ok(())
 }

@@ -108,6 +108,8 @@ struct ScreenSess {
   mut cursor_apart : Bool
   mut cursor_drawn : Bool
   custom_cursors : collections::OrderedMap[String, CustomCursor]
+  mut preview_serial : Int
+  mut previews : Option[DesktopPreviews]
   copied_told : signals::Signal[Int]
   drops_told : signals::Signal[Int]
   streams_told : signals::Signal[Int]
@@ -115,6 +117,9 @@ struct ScreenSess {
   mut part_was : Option[Part]
   mut size_was : Option[(Int, Int)]
   failure : signals::Signal[Option[String]]
+  /// What its station's `stationNet` first said as the picture came (center_button_node): what the page shows until it
+  /// reads it again.
+  net_told : signals::Signal[Option[core_bus::TypedStationNet]]
   finished : signals::Signal[Bool]
   audio_ready : signals::Signal[Bool]
   audio_muted : signals::Signal[Bool]
@@ -123,6 +128,8 @@ struct ScreenSess {
   mut size : Option[(Int, Int)]
   mut shown_any : Bool
   mut wants_control : Option[Bool]
+  /// 控制 or 只看 as its person chose (`control`), unlike what was done to the view.
+  mut chose_control : Option[Bool]
   pad_set : signals::Signal[Option[Bool]]
   gamepad_mouse_set : signals::Signal[Option[Bool]]
   hold_menu_set : signals::Signal[Option[Bool]]
@@ -182,7 +189,7 @@ struct ScreenSess {
 // moved to 00_init_order.pion: screens_open
 
 ///|
-/// How many views this app has opened: each one's name (`mbui-<n>`) its own, the same in every run of the same steps.
+/// How many views this app has opened: each one's name (`screen-view-<n>`) its own, the same in every run of the same steps.
 // moved to 00_init_order.pion: screens_made
 
 ///|
@@ -277,6 +284,8 @@ fn screen_sess(src : sfbase::Source, station : String, screen : String) -> Scree
         cursor_apart: false,
         cursor_drawn: true,
         custom_cursors: collections::ordered_map_new(),
+        preview_serial: 0,
+        previews: Option::None,
         copied_told: signals::signal(0),
         drops_told: signals::signal(0),
         streams_told: signals::signal(0),
@@ -284,6 +293,7 @@ fn screen_sess(src : sfbase::Source, station : String, screen : String) -> Scree
         part_was: Option::None,
         size_was: Option::None,
         failure: signals::signal(Option::None),
+        net_told: signals::signal(Option::None, same=fn(a, b) { a == b }),
         finished: signals::signal(false),
         audio_ready: signals::signal(false, same=fn(a, b) { a == b }),
         audio_muted: signals::signal(false, same=fn(a, b) { a == b }),
@@ -292,6 +302,7 @@ fn screen_sess(src : sfbase::Source, station : String, screen : String) -> Scree
         size: Option::None,
         shown_any: false,
         wants_control: Option::None,
+        chose_control: Option::None,
         pad_set: signals::signal(Option::None),
         gamepad_mouse_set: signals::signal(Option::None),
         hold_menu_set: signals::signal(Option::None),
@@ -650,6 +661,11 @@ fn ScreenSess::resolution(self : ScreenSess) -> Option[((Int, Int), Array[(Int, 
   if !self.driving() {
     return Option::None
   }
+  // The station's resolution command changes the main display, even while another one is shown.
+  let displays = settings::items(self.state, "displays")
+  if displays.length() > 1 && settings::number(self.state, "displayId") != settings::number(Some(displays[0]), "id") {
+    return Option::None
+  }
   match settings::field(self.state, "resolution") {
     r if (match r { Some(codec::Json::Object(_)) => true, _ => false }) => {
       let modes = collections::arr_filter_map(settings::items(r, "modes"), fn(j) {
@@ -901,7 +917,7 @@ fn screen_bitrate(src : sfbase::Source) -> Int {
 ///|
 /// Whether 4:4:4 chroma is enabled on this device (prefs `screenChroma444`, 控制中心's 4:4:4 色彩).
 fn screen_chroma444(src : sfbase::Source) -> Bool {
-  settings::flag(src.topic("prefs", collections::ordered_map_new()).get().value, "screenChroma444")
+  settings::text(src.topic("prefs", collections::ordered_map_new()).get().value, "screenChroma444") == "on"
 }
 
 ///|
@@ -913,7 +929,7 @@ fn screen_decodes_444() -> Bool {
 ///|
 /// Whether gamepad mouse/keyboard emulation is enabled on this device (prefs `screenGamepadMouse`, default false).
 fn screen_gamepad_mouse(src : sfbase::Source) -> Bool {
-  settings::flag(src.topic("prefs", collections::ordered_map_new()).get().value, "screenGamepadMouse")
+  settings::text(src.topic("prefs", collections::ordered_map_new()).get().value, "screenGamepadMouse") == "on"
 }
 
 ///|
@@ -1001,15 +1017,20 @@ fn ScreenSess::open(self : ScreenSess, src : sfbase::Source) -> Unit {
   }
   signals::start_batch()
   // again after it ended (重新打开): on its way, not still saying how the last one ended
-  if self.finished.get() || self.failure.get() is Some(_) {
+  let away = settings::text(self.state, "phase") == "away"
+  if away {
+    self.forget_device()
+  }
+  if self.finished.get() || self.failure.get() is Some(_) || away {
     self.state = Option::None
     self.auth_stale_retries = 0
+    self.said.set(self.said.untracked() + 1)
   }
   self.failure.set(Option::None)
   self.finished.set(false)
   // (a call of its own: fresh view name so pause/reopen never collides with an unwinding view in core)
   screens_made.v += 1
-  let view = "mbui-\{screens_made.v}"
+  let view = "screen-view-\{screens_made.v}"
   self.view = view
   self.looked = ""
   // (input waits for the view opened again to say it is live: the state before is the last one's)
@@ -1018,6 +1039,7 @@ fn ScreenSess::open(self : ScreenSess, src : sfbase::Source) -> Unit {
   // before it was first fitted kept, the display still at what was asked till the station puts it back)
   self.fit_held = false
   self.fit_asked = Option::None
+  self.gamepad_mouse_set.set(Option::None)
   // Flush any prior H.264 decoder state on reopen so a transient failure breaker resets cleanly
   // while preserving the last displayed picture.
   match self.stream { Some(st) => st.flush(drain=false); Option::None => () }
@@ -1151,6 +1173,57 @@ fn ScreenSess::asked_again(self : ScreenSess, src : sfbase::Source) -> Unit {
 }
 
 ///|
+/// The device viewed was gone and is looked for again: its picture, size, pointer and what was done to its view let go of
+/// (its person's 控制 or 只看 kept). Its pictures' decoders are made anew: a flushed one still shows its last.
+fn ScreenSess::forget_device(self : ScreenSess) -> Unit {
+  self.wants_control = self.chose_control
+  self.size = Option::None
+  self.codec = Option::None
+  self.part_codec = Option::None
+  self.parting = false
+  self.part_next = Option::None
+  self.parts.clear()
+  self.shown_any = false
+  self.acked = -1.0
+  self.looked = ""
+  self.fit_held = false
+  self.fit_asked = Option::None
+  self.fit_was = Option::None
+  self.child_screen = Option::None
+  self.fill_dismissed.set(Option::None)
+  self.passkey_dismissed.set(Option::None)
+  self.gamepad_mouse_set.set(Option::None)
+  self.custom_cursors.clear()
+  self.cursor_apart = false
+  self.cursor_is(Option::None)
+  if self.part is Some(st) {
+    st.close()
+    self.part = Option::None
+    self.streams_told.set(self.streams_told.untracked() + 1)
+  }
+  if self.stream is Some(st) {
+    st.close()
+    self.stream = Option::None
+    self.own_stream()
+  }
+  self.part_told.set(self.part_told.untracked() + 1)
+  self.shown_told()
+  let (ws, st) = screen_workspace_and_station(self.station)
+  let key = self.principal + "\u{2}" + ws + "\u{2}" + st + "\u{2}" + self.screen
+  match collections::ordered_map_get_mapkey(screen_uis, key) {
+    Some(u) => {
+      // (settings shown before are read anew here: a panel left open meanwhile asks only as it is made)
+      let shown = u.logs.settings_asked
+      u.logs.reset_device()
+      if shown {
+        debug_settings_ask(self, u.logs)
+      }
+    }
+    Option::None => ()
+  }
+}
+
+///|
 /// Stops viewing (the app went out of sight); the last frame stays, `open` goes on from it.
 fn ScreenSess::pause(self : ScreenSess, src : sfbase::Source) -> Unit {
   self.audio_ready.set(false)
@@ -1164,6 +1237,7 @@ fn ScreenSess::pause(self : ScreenSess, src : sfbase::Source) -> Unit {
 ///|
 /// Ends it for good: the view, the decoder, the files still going up.
 fn ScreenSess::close(self : ScreenSess, src : sfbase::Source) -> Unit {
+  if let Some(batch) = self.previews { batch.clear(); self.previews = Option::None }
   self.pause(src)
   self.passkey_stop()
   self.drops.clear()
@@ -1184,6 +1258,7 @@ fn ScreenSess::control(self : ScreenSess, src : sfbase::Source, on : Bool) -> Un
     return
   }
   self.wants_control = Some(on)
+  self.chose_control = Some(on)
   screen_tell(src, "screen.control", ({ let pairs : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view)), ("control", (if on { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) }))
 }
 
@@ -1193,9 +1268,9 @@ fn ScreenSess::input_with(self : ScreenSess, src : sfbase::Source, input : codec
   if !self.is_active_principal() {
     return
   }
-  // (which of a desktop's windows it shows goes looking too: the view's own)
-  let window = settings::text(Some(input), "t") == "window"
-  if !(self.input_goes() || (window && self.call != 0 && self.heard)) {
+  // A viewer can choose what to see without driving the desktop.
+  let kind = settings::text(Some(input), "t")
+  if !(self.input_goes() || ((kind == "window" || kind == "display" || kind == "previews") && self.call != 0 && self.heard)) {
     return
   }
   // (its call: where the engine's shell drives the view itself, the input goes from there, as screen_ack's)
@@ -1400,6 +1475,12 @@ fn ScreenSess::take(self : ScreenSess, value : codec::Json, bytes : Option[Bytes
     return
   }
   guard value is codec::Json::Object(o) else { return }
+  if let Some(preview) = collections::ordered_map_get_mapkey(o, "preview") {
+    if let Some(batch) = self.previews {
+      if let Some(jpeg) = bytes { batch.receive(preview, jpeg) }
+    }
+    return
+  }
   // the station's pointer said alone (no state rebuilt, nothing compared): on a picture's layer the host told; drawn
   // here, what draws it told; not drawn from it (the mouse's, the trackpad's, hidden) and its shape the same, nothing
   match collections::ordered_map_get_mapkey(o, "cursor") {
@@ -1423,6 +1504,11 @@ fn ScreenSess::take(self : ScreenSess, value : codec::Json, bytes : Option[Bytes
   }
   match collections::ordered_map_get_mapkey(o, "state") {
     Option::Some(s) if (match s { .Object(_) => true, _ => false }) => {
+      // back after its device was gone: nothing of the one before kept (another may have its id)
+      if settings::text(self.state, "phase") == "away" && settings::text(Some(s), "phase") != "away" {
+        self.forget_device()
+        self.state = Option::None
+      }
       // the station's pointer alone moved: on a picture's layer, the host told, nothing drawn (screen_value_quiet); else
       // what draws it here told, nothing else
       let alone = self.state != Some(s) && cursor_moved_only(self.state, s)
@@ -1463,6 +1549,14 @@ fn ScreenSess::take(self : ScreenSess, value : codec::Json, bytes : Option[Bytes
       let was_live = self.heard && settings::text(self.state, "phase") == "live"
       let was_mic = self.mic_active()
       self.state = Some(s)
+      // (gone while a tab of 远程's held it unseen, a sign-in's tab closed as it ended: its tab gone, what it held let
+      // go of once this answer is done with: sfbase's remote_space)
+      if settings::text(Some(s), "phase") == "gone" {
+        let (station, screen) = (self.station, self.screen)
+        ui::after_frame(fn() {
+          sfbase::remote_space_evict_screen(station, screen)
+        })
+      }
       // (shared before the view was let go of, out of sight: said again to the view opened again, once it says it is
       // there, the core's view of it made by then)
       if !self.heard && self.mic_on.untracked() && self.call != 0 {
@@ -1488,6 +1582,11 @@ fn ScreenSess::take(self : ScreenSess, value : codec::Json, bytes : Option[Bytes
           _ => ()
         }
         Option::None => ()
+      }
+      match (self.gamepad_mouse_set.untracked(), self.gamepad()) {
+        (Some(want), Some((_, _, host_mouse))) if host_mouse == want => self.gamepad_mouse_set.set(Option::None)
+        (Some(_), Option::None) => self.gamepad_mouse_set.set(Option::None)
+        _ => ()
       }
       if layered {
         self.pointer_moved()
@@ -1734,7 +1833,7 @@ fn ScreenSess::mic_info(self : ScreenSess) -> (Bool, Bool) {
 
 ///|
 /// Whether this device's microphone is taken where a view shares it: on a Mac (the core's engine,
-/// src/host/apple_core.mm) and in a browser (web/src/mbui/screen-peripherals.ts); elsewhere nothing would go, so
+/// src/host/apple_core.mm) and in a browser (web/src/app/screen-peripherals.ts); elsewhere nothing would go, so
 /// nothing offers it.
 fn mic_capture_here() -> Bool {
   let p = ui::platform()

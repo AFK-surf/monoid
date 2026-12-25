@@ -9,7 +9,8 @@ import "station_ops"
 import "station_store"
 import "station_sys"
 
-test "message_attachments takes more than 20; quotes_of and card-prep guard accept 20 quotes and reject >20" {
+test "message_attachments takes more than 20; quotes_of and card-prep guard accept 20 quotes and reject >20" (w : World) {
+  station_sys::set_world(w)
   let dir = rl_temp_dir("route-attachments-quotes-cap")
   let data = dir + "/data"
   let ws = data + "/ws"
@@ -50,7 +51,7 @@ test "message_attachments takes more than 20; quotes_of and card-prep guard acce
       _ => panic("expected json array")
     }
     Ok(None) => panic("expected 21 attachments, got none")
-    Err(e) => panic("expected 21 attachments to succeed: " + e)
+    Err(e) => panic("expected 21 attachments to succeed: " + e.message)
   }
 
   // Quotes: 20 passes, 21 fails with station.admin.tooManyQuotes.

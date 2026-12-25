@@ -1,0 +1,684 @@
+import "base_codec"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn fmb_open_db(w : World, tag : String) -> (String, sql_db::Db) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-" + tag + "-" + station_sys::random_hex(6).unwrap_or("1")
+  let _ = station_sys::mkdir_p(dir)
+  let db = match sql_db::Db::create(dir + "/stillfail.db") {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  (dir, db)
+}
+
+fn fmb_cleanup_dir(dir : String) -> Unit {
+  for name in ["stillfail.db", "stillfail.db-wal", "stillfail.db-shm"] {
+    let _ = station_sys::unlink(dir + "/" + name)
+  }
+  let _ = station_sys::rmdir(dir)
+}
+
+fn fmb_i64(row : Map[String, base_codec::Json], col : String) -> Int64 {
+  station_store::json_i64(sql_db::row_val(row, col)).unwrap_or(-1L)
+}
+
+fn fmb_count(db : sql_db::Db, sql : String) -> Int64 {
+  match db.first(sql, []) {
+    Ok(Some(r)) => fmb_i64(r, "c")
+    Ok(None) => 0L
+    Err(e) => panic("count failed (" + sql + "): " + e.message)
+  }
+}
+
+test "feishu_merge batches 24 split clusters across batch boundary with full table integrity and idempotency" (w : World) {
+  let (dir, db) = fmb_open_db(w, "fmb-24")
+  let fk_on = match db.first("PRAGMA foreign_keys", []) {
+    Ok(Some(r)) => fmb_i64(r, "foreign_keys")
+    _ => -1L
+  }
+  debug_assert(fk_on == 1L, "PRAGMA foreign_keys must be ON")
+
+  // Seed 24 split Feishu clusters (spanning 16 + 8 across FEISHU_MERGE_BATCH_PAIRS).
+  // Clusters 0, 15, 16, 23 have 2 donors each (connect + bare + tenant); the rest have 1 donor.
+  // Expected donor count merged away = 24 + 4 = 28.
+  let donor_ids : Array[Int64] = []
+  let keep_ids : Array[Int64] = []
+  let mut expected_donors = 0
+  let mut expected_usage_rows = 0L
+  let mut expected_usage_output = 0L
+
+  for i in 0..<24 {
+    let multi = i == 0 || i == 15 || i == 16 || i == 23
+    let base = (i + 1).to_int64() * 100L
+    let d1 = base + 1L
+    let d2 = base + 2L
+    let k = base + 10L
+    let ch = "oc_b_" + i.to_string()
+    let ts = "om_r_" + i.to_string()
+    let sess = "bot:oc_b_" + i.to_string() + ":om_r_" + i.to_string()
+    let tk = "tk_batch_" + i.to_string()
+    donor_ids.push(d1)
+    keep_ids.push(k)
+    expected_donors = expected_donors + 1
+
+    let mut sql =
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES" +
+    "('" + sess + "','bot','thread','claude','cc','" + dir + "','tok-" + i.to_string() + "',100,500,'ws1');" +
+    "INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at,home) VALUES" +
+    "(" + d1.to_string() + ",'feishu:bot','" + ch + "','" + ts + "','Title " + i.to_string() + "','ou_alice',100,NULL)," +
+    "(" + k.to_string() + ",'feishu:" + tk + "','" + ch + "','" + ts + "',NULL,NULL,200,NULL);" +
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES" +
+    "(" + d1.to_string() + ",'" + sess + "','bot',100)," +
+    "(" + k.to_string() + ",'" + sess + "','bot',200);" +
+    // Entry chronological order:
+    //   n=1: (d1,1) at=100 om_d1_u1
+    //   n=2: (k,1)  at=200 om_k_a1 (shifted from 1 -> 2)
+    //   n=3: (d1,2) at=300 om_dup  (deduped with (k,2) at=350)
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES" +
+    "(" + d1.to_string() + ",1,'message','om_d1_" + i.to_string() + "','person','ou_alice','d1 msg',100)," +
+    "(" + k.to_string() + ",1,'message','om_k_" + i.to_string() + "','agent','" + sess + "','k msg',200)," +
+    "(" + d1.to_string() + ",2,'message','om_dup_" + i.to_string() + "','person','ou_alice','dup msg',300)," +
+    "(" + k.to_string() + ",2,'message','om_dup_" + i.to_string() + "','person','ou_alice','dup msg',350);" +
+    "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES" +
+    "(" + d1.to_string() + ",1,'" + sess + "',110)," +
+    "(" + d1.to_string() + ",2,'" + sess + "',310)," +
+    "(" + k.to_string() + ",2,'" + sess + "',NULL);" +
+    "INSERT INTO reads(viewer,thread,n,at) VALUES" +
+    "('ou_alice'," + d1.to_string() + ",2,333)," +
+    "('ou_alice'," + k.to_string() + ",1,111);" +
+    "INSERT INTO hidden_chats(viewer,thread) VALUES('ou_h'," + d1.to_string() + ");" +
+    "INSERT INTO shown_chats(viewer,thread) VALUES('ou_s'," + d1.to_string() + ");" +
+    "INSERT INTO muted_chats(viewer,thread) VALUES('ou_m'," + d1.to_string() + ");" +
+    "INSERT INTO kept_chats(viewer,thread) VALUES('ou_k'," + d1.to_string() + ");" +
+    "INSERT INTO usage(id,at,session,turn,thread,runtime,input,cache_read,cache_write,cache_write_long,output,calls) VALUES" +
+    "('u_d1_" + i.to_string() + "',1000,'" + sess + "',NULL," + d1.to_string() + ",'claude',10,0,0,0,17,1)," +
+    "('u_k_" + i.to_string() + "',1001,'" + sess + "',NULL," + k.to_string() + ",'claude',10,0,0,0,23,1);" +
+    "INSERT INTO turns(id,session_key,kind,started_at,ended_at,declared,thread,about_thread,about_n) VALUES" +
+    "('t_d1_" + i.to_string() + "','" + sess + "','message',200,290,'all_done'," + d1.to_string() + "," + d1.to_string() + ",2)," +
+    "('t_k_" + i.to_string() + "','" + sess + "','message',250,300,'all_done'," + k.to_string() + "," + k.to_string() + ",1)," +
+    "('t_null_" + i.to_string() + "','" + sess + "','message',260,310,'all_done'," + d1.to_string() + "," + d1.to_string() + ",NULL);" +
+    "INSERT INTO chat_shares(session,shared,write,by,at,thread) VALUES" +
+    "('" + sess + "','ws2',0,'ou_alice',500," + d1.to_string() + ");" +
+    "INSERT INTO comma_router_once(key,thread,n,at,pending) VALUES" +
+    "('rk_d1_" + i.to_string() + "'," + d1.to_string() + ",1,500,0);" +
+    "INSERT INTO open_proposals(thread,proposer,name,n) VALUES" +
+    "(" + d1.to_string() + ",'ou_alice','prop_d',1)," +
+    "(" + k.to_string() + ",'ou_alice','prop_k',1);" +
+    "INSERT INTO pending_proposals(thread,author,name,id,payload,created_at) VALUES" +
+    "(" + d1.to_string() + ",'ou_alice','same_p','pid_d','{}',100)," +
+    "(" + d1.to_string() + ",'ou_alice','only_d','pid_d2','{}',100)," +
+    "(" + k.to_string() + ",'ou_alice','same_p','pid_k','{}',200);"
+    expected_usage_rows = expected_usage_rows + 2L
+    expected_usage_output = expected_usage_output + 40L
+
+    if multi {
+      donor_ids.push(d2)
+      expected_donors = expected_donors + 1
+      sql = sql +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(" + d2.to_string() + ",'feishu','" + ch + "','" + ts + "',50,NULL);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(" + d2.to_string() + ",'" + sess + "','',50);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(" + d2.to_string() + ",1,'message','om_d2_" + i.to_string() + "','person','ou_alice','d2 msg',50);" +
+      "INSERT INTO usage(id,at,session,turn,thread,runtime,input,cache_read,cache_write,cache_write_long,output,calls) VALUES('u_d2_" + i.to_string() + "',900,'" + sess + "',NULL," + d2.to_string() + ",'claude',5,0,0,0,11,1);" +
+      "INSERT INTO reads(viewer,thread,n,at) VALUES('ou_alice'," + d2.to_string() + ",1,999);" +
+      "INSERT INTO hidden_chats(viewer,thread) VALUES('ou_h'," + d2.to_string() + ");" +
+      "INSERT INTO comma_router_once(key,thread,n,at,pending) VALUES('rk_d2_" + i.to_string() + "'," + d2.to_string() + ",1,400,0);" +
+      "INSERT INTO open_proposals(thread,proposer,name,n) VALUES(" + d2.to_string() + ",'ou_alice','prop_d2',1);"
+      expected_usage_rows = expected_usage_rows + 1L
+      expected_usage_output = expected_usage_output + 11L
+    }
+    debug_assert(db.exec(sql).is_ok(), "seed cluster " + i.to_string())
+  }
+
+  // Distinct tenants on the same (channel, thread_ts) must remain isolated.
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES" +
+      "('ba:oc_iso:om_iso','ba','thread','claude','cc','" + dir + "','tok-iso-a',100,500,'ws1')," +
+      "('bb:oc_iso:om_iso','bb','thread','claude','cc','" + dir + "','tok-iso-b',100,500,'ws1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES" +
+      "(9001,'feishu:tk_iso_a','oc_iso','om_iso',100,NULL)," +
+      "(9002,'feishu:tk_iso_b','oc_iso','om_iso',200,NULL);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES" +
+      "(9001,'ba:oc_iso:om_iso','ba',100),(9002,'bb:oc_iso:om_iso','bb',200);",
+    ).is_ok(),
+    "seed distinct tenants",
+  )
+
+  // Two disjoint clusters sharing scoped tenant key across different workspaces must not collide on canonical surface.
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES" +
+      "('bw1a:oc_ws:om_ws','bw1','thread','claude','cc','" + dir + "','tok-w1a',100,500,'ws1')," +
+      "('bw2a:oc_ws:om_ws','bw2','thread','claude','cc','" + dir + "','tok-w2a',100,500,'ws2');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES" +
+      "(9101,'feishu:bw1','oc_ws','om_ws',100,NULL)," +
+      "(9102,'feishu:tk_shared@ws1','oc_ws','om_ws',110,NULL)," +
+      "(9103,'feishu:bw2','oc_ws','om_ws',120,NULL)," +
+      "(9104,'feishu:tk_shared@ws2','oc_ws','om_ws',130,NULL);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES" +
+      "(9101,'bw1a:oc_ws:om_ws','bw1',100),(9102,'bw1a:oc_ws:om_ws','bw1',110)," +
+      "(9103,'bw2a:oc_ws:om_ws','bw2',120),(9104,'bw2a:oc_ws:om_ws','bw2',130);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES" +
+      "(9102,1,'message','om_w1_k','person','ou_a','ws1 tenant',110)," +
+      "(9104,1,'message','om_w2_k','person','ou_b','ws2 tenant',130);",
+    ).is_ok(),
+    "seed cross-ws scoped tenant pair",
+  )
+  donor_ids.push(9101L)
+  donor_ids.push(9103L)
+  expected_donors = expected_donors + 2
+
+  // Cross-cluster turns: intra-batch donor->donor (0 -> 1), cross-batch donor->donor (0 -> 16),
+  // and cross-batch donor->keeper (0 -> 16 keeper), all with declared/ended_at for turn_sync_seq.
+  debug_assert(
+    db.exec(
+      "INSERT INTO turns(id,session_key,kind,started_at,ended_at,declared,thread,about_thread,about_n) VALUES" +
+      "('t_cross_d_0','bot:oc_b_0:om_r_0','message',270,320,'all_done',101,201,2)," +
+      "('t_cross_d_0_16','bot:oc_b_0:om_r_0','message',271,321,'all_done',101,1701,2)," +
+      "('t_cross_k_0_16','bot:oc_b_0:om_r_0','message',272,322,'all_done',101,1710,1);",
+    ).is_ok(),
+    "seed cross-cluster turns",
+  )
+
+  let merged = match station_store::merge_split_feishu_threads(db, home_ws="ws1", budget_ms=0L) {
+    Ok(n) => n
+    Err(e) => panic("merge failed: " + e.message)
+  }
+  debug_assert(merged == expected_donors, "expected " + expected_donors.to_string() + " merged donors, got " + merged.to_string())
+
+  let d_parts : Array[String] = []
+  for d in donor_ids { d_parts.push(d.to_string()) }
+  let d_in = d_parts.join(",")
+
+  // Zero donor references left in any table.
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM threads WHERE id IN (" + d_in + ")") == 0L, "donor threads deleted")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM thread_sessions WHERE thread IN (" + d_in + ")") == 0L, "no donor thread_sessions")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM entries WHERE thread IN (" + d_in + ")") == 0L, "no donor entries")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM deliveries WHERE thread IN (" + d_in + ")") == 0L, "no donor deliveries")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM reads WHERE thread IN (" + d_in + ")") == 0L, "no donor reads")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM hidden_chats WHERE thread IN (" + d_in + ")") == 0L, "no donor hidden_chats")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM shown_chats WHERE thread IN (" + d_in + ")") == 0L, "no donor shown_chats")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM muted_chats WHERE thread IN (" + d_in + ")") == 0L, "no donor muted_chats")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM kept_chats WHERE thread IN (" + d_in + ")") == 0L, "no donor kept_chats")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM usage WHERE thread IN (" + d_in + ")") == 0L, "no donor usage")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM turns WHERE thread IN (" + d_in + ") OR about_thread IN (" + d_in + ")") == 0L, "no donor turns")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM turn_sync_seq WHERE thread_id IN (" + d_in + ")") == 0L, "no orphan donor turn_sync_seq")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM chat_shares WHERE thread IN (" + d_in + ")") == 0L, "no donor chat_shares")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM comma_router_once WHERE thread IN (" + d_in + ")") == 0L, "no donor comma_router_once")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM open_proposals WHERE thread IN (" + d_in + ")") == 0L, "no donor open_proposals")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM pending_proposals WHERE thread IN (" + d_in + ")") == 0L, "no donor pending_proposals")
+
+  // Verify global totals and exact remapped values across batch boundaries.
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM usage") == expected_usage_rows, "usage row count preserved")
+  debug_assert(fmb_count(db, "SELECT SUM(output) AS c FROM usage") == expected_usage_output, "usage output sum preserved")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM open_proposals") == 24L, "keeper open_proposals preserved, donor deleted")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM pending_proposals") == 48L, "pending_proposals merged without dup loss")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM chat_shares") == 24L, "chat_shares preserved")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM comma_router_once") == 28L, "comma_router_once preserved")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM hidden_chats") == 24L, "hidden_chats deduped onto keepers")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM shown_chats") == 24L, "shown_chats migrated")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM muted_chats") == 24L, "muted_chats migrated")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM kept_chats") == 24L, "kept_chats migrated")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM threads WHERE channel='oc_iso' AND thread_ts='om_iso'") == 2L, "distinct tenants isolated")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM threads WHERE channel='oc_ws' AND thread_ts='om_ws'") == 2L, "cross-ws clusters kept separate without surface collision")
+
+  for i in 0..<24 {
+    let multi = i == 0 || i == 15 || i == 16 || i == 23
+    let k = keep_ids[i]
+    let k_j = sql_db::int64_to_json(k)
+    let want_n = if multi { 4L } else { 3L }
+    let want_k_n = if multi { 3L } else { 2L }
+    let want_at = if multi { 999L } else { 333L }
+
+    let t_d1 = match db.first("SELECT thread, about_thread, about_n FROM turns WHERE id=?1", [base_codec::json_str("t_d1_" + i.to_string())]) {
+      Ok(Some(r)) => r
+      _ => panic("missing t_d1_" + i.to_string())
+    }
+    debug_assert(fmb_i64(t_d1, "thread") == k && fmb_i64(t_d1, "about_thread") == k && fmb_i64(t_d1, "about_n") == want_n, "t_d1 remapped for cluster " + i.to_string())
+
+    let t_k = match db.first("SELECT thread, about_thread, about_n FROM turns WHERE id=?1", [base_codec::json_str("t_k_" + i.to_string())]) {
+      Ok(Some(r)) => r
+      _ => panic("missing t_k_" + i.to_string())
+    }
+    debug_assert(fmb_i64(t_k, "thread") == k && fmb_i64(t_k, "about_thread") == k && fmb_i64(t_k, "about_n") == want_k_n, "t_k shifted for cluster " + i.to_string())
+
+    let t_null = match db.first("SELECT thread, about_thread, about_n FROM turns WHERE id=?1", [base_codec::json_str("t_null_" + i.to_string())]) {
+      Ok(Some(r)) => r
+      _ => panic("missing t_null_" + i.to_string())
+    }
+    debug_assert(
+      fmb_i64(t_null, "thread") == k && fmb_i64(t_null, "about_thread") == k && (sql_db::row_val(t_null, "about_n") is Null),
+      "t_null preserved null about_n for cluster " + i.to_string(),
+    )
+
+    let rd = match db.first("SELECT n, at FROM reads WHERE viewer='ou_alice' AND thread=?1", [k_j]) {
+      Ok(Some(r)) => r
+      _ => panic("missing reads for cluster " + i.to_string())
+    }
+    debug_assert(fmb_i64(rd, "n") == want_n && fmb_i64(rd, "at") == want_at, "reads max(mapped_n)/max(at) for cluster " + i.to_string())
+
+    let pp = match db.first("SELECT id FROM pending_proposals WHERE thread=?1 AND author='ou_alice' AND name='same_p'", [k_j]) {
+      Ok(Some(r)) => match sql_db::row_val(r, "id") { Str(s) => s; _ => "" }
+      _ => panic("missing same_p for cluster " + i.to_string())
+    }
+    debug_assert(pp == "pid_k", "keeper pending_proposals wins conflict for cluster " + i.to_string())
+
+    for tid in ["t_d1_" + i.to_string(), "t_k_" + i.to_string(), "t_null_" + i.to_string()] {
+      let tss = match db.first("SELECT thread_id FROM turn_sync_seq WHERE turn_id=?1", [base_codec::json_str(tid)]) {
+        Ok(Some(r)) => fmb_i64(r, "thread_id")
+        _ => panic("missing turn_sync_seq for " + tid)
+      }
+      debug_assert(tss == k, "turn_sync_seq thread_id remapped for " + tid)
+    }
+  }
+
+  let cross_d_0 = match db.first("SELECT thread, about_thread, about_n FROM turns WHERE id='t_cross_d_0'", []) {
+    Ok(Some(r)) => r
+    _ => panic("missing t_cross_d_0")
+  }
+  debug_assert(fmb_i64(cross_d_0, "thread") == 110L && fmb_i64(cross_d_0, "about_thread") == 210L && fmb_i64(cross_d_0, "about_n") == 3L, "intra-batch cross-cluster donor->donor remapped")
+
+  let cross_d_0_16 = match db.first("SELECT thread, about_thread, about_n FROM turns WHERE id='t_cross_d_0_16'", []) {
+    Ok(Some(r)) => r
+    _ => panic("missing t_cross_d_0_16")
+  }
+  debug_assert(fmb_i64(cross_d_0_16, "thread") == 110L && fmb_i64(cross_d_0_16, "about_thread") == 1710L && fmb_i64(cross_d_0_16, "about_n") == 4L, "cross-batch cross-cluster donor->donor remapped")
+
+  let cross_k_0_16 = match db.first("SELECT thread, about_thread, about_n FROM turns WHERE id='t_cross_k_0_16'", []) {
+    Ok(Some(r)) => r
+    _ => panic("missing t_cross_k_0_16")
+  }
+  debug_assert(fmb_i64(cross_k_0_16, "thread") == 110L && fmb_i64(cross_k_0_16, "about_thread") == 1710L && fmb_i64(cross_k_0_16, "about_n") == 3L, "cross-batch cross-cluster donor->keeper remapped")
+
+  for ctid in ["t_cross_d_0", "t_cross_d_0_16", "t_cross_k_0_16"] {
+    let tss = match db.first("SELECT thread_id FROM turn_sync_seq WHERE turn_id=?1", [base_codec::json_str(ctid)]) {
+      Ok(Some(r)) => fmb_i64(r, "thread_id")
+      _ => panic("missing turn_sync_seq for " + ctid)
+    }
+    debug_assert(tss == 110L, "turn_sync_seq thread_id remapped for " + ctid)
+  }
+
+  let fk_violations = match db.all("PRAGMA foreign_key_check", []) {
+    Ok(rows) => rows.length()
+    Err(e) => panic("foreign_key_check: " + e.message)
+  }
+  debug_assert(fk_violations == 0, "zero foreign key violations")
+
+  let merged_again = match station_store::merge_split_feishu_threads(db, home_ws="ws1") {
+    Ok(n) => n
+    Err(e) => panic("second merge failed: " + e.message)
+  }
+  debug_assert(merged_again == 0, "second merge must be idempotent (0)")
+
+  db.close()
+  fmb_cleanup_dir(dir)
+}
+
+fn fmb_seed_21_clusters_and_5000_usage(dir : String, db : sql_db::Db) -> Array[(Int64, Int64)] {
+  let pairs : Array[(Int64, Int64)] = []
+  let sb = StringBuilder::new()
+  for i in 0..<21 {
+    let d = (i + 1).to_int64() * 10L + 1L
+    let k = (i + 1).to_int64() * 10L + 2L
+    pairs.push((d, k))
+    let ch = "oc_vm_" + i.to_string()
+    let ts = "om_vm_" + i.to_string()
+    let sess = "vmbot:" + ch + ":" + ts
+    sb.write_string("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('")
+    sb.write_string(sess)
+    sb.write_string("','vmbot','thread','claude','cc','")
+    sb.write_string(dir)
+    sb.write_string("','tok-vm-")
+    sb.write_string(i.to_string())
+    sb.write_string("',100,500,'ws1');")
+    sb.write_string("INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(")
+    sb.write_string(d.to_string())
+    sb.write_string(",'feishu:vmbot','")
+    sb.write_string(ch)
+    sb.write_string("','")
+    sb.write_string(ts)
+    sb.write_string("',100,NULL),(")
+    sb.write_string(k.to_string())
+    sb.write_string(",'feishu:tk_vm_")
+    sb.write_string(i.to_string())
+    sb.write_string("','")
+    sb.write_string(ch)
+    sb.write_string("','")
+    sb.write_string(ts)
+    sb.write_string("',200,NULL);")
+    sb.write_string("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(")
+    sb.write_string(d.to_string())
+    sb.write_string(",'")
+    sb.write_string(sess)
+    sb.write_string("','vmbot',100),(")
+    sb.write_string(k.to_string())
+    sb.write_string(",'")
+    sb.write_string(sess)
+    sb.write_string("','vmbot',200);")
+    sb.write_string("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(")
+    sb.write_string(d.to_string())
+    sb.write_string(",1,'message','om_u_")
+    sb.write_string(i.to_string())
+    sb.write_string("','person','ou_lin','u',100),(")
+    sb.write_string(k.to_string())
+    sb.write_string(",1,'message','om_a_")
+    sb.write_string(i.to_string())
+    sb.write_string("','agent','")
+    sb.write_string(sess)
+    sb.write_string("','a',200);")
+  }
+  debug_assert(db.exec(sb.to_string()).is_ok(), "seed 21 split clusters")
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let mut u = 0
+      while u < 5000 {
+        let end = if u + 250 < 5000 { u + 250 } else { 5000 }
+        let usb = StringBuilder::new()
+        usb.write_string("INSERT INTO usage(id,at,session,turn,thread,runtime,input,cache_read,cache_write,cache_write_long,output,calls) VALUES")
+        let mut j = u
+        while j < end {
+          if j > u { usb.write_string(",") }
+          let th = if j < 210 {
+            let (d, _) = pairs[j % 21]
+            d
+          } else if j < 420 {
+            let (_, k) = pairs[j % 21]
+            k
+          } else {
+            90000L + (j % 50).to_int64()
+          }
+          usb.write_string("('u-")
+          usb.write_string(j.to_string())
+          usb.write_string("',")
+          usb.write_string((1000 + j).to_string())
+          usb.write_string(",'vm-s',NULL,")
+          usb.write_string(th.to_string())
+          usb.write_string(",'claude',1,0,0,0,2,1)")
+          j = j + 1
+        }
+        let _ = t.exec(usb.to_string())?
+        u = end
+      }
+      Ok(())
+    }).is_ok(),
+    "seed 5000 usage rows",
+  )
+  pairs
+}
+
+fn fmb_clone_db(bytes : Bytes, tag : String) -> (String, sql_db::Db) {
+  let dir = station_sys::tmpdir() + "/sf-" + tag + "-" + station_sys::random_hex(6).unwrap_or("1")
+  debug_assert(station_sys::mkdir_p(dir), "mkdir clone")
+  debug_assert(station_sys::write_file_mode(dir + "/stillfail.db", bytes), "write clone db")
+  let db = match sql_db::Db::attach(dir + "/stillfail.db") {
+    Ok(d) => d
+    Err(e) => panic("attach clone db: " + e.message)
+  }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema clone")
+  (dir, db)
+}
+
+test "feishu_merge cuts UPDATE usage scans on 21 clusters x 5000 rows from 21 calls to <= 2 and >= 85% fewer VM steps" (w : World) {
+  // Seed one template DB, truncate/verify zero WAL, and clone to all 4 isolated test DBs.
+  let (tpl_dir, tpl_db) = fmb_open_db(w, "fmb-tpl")
+  let pairs = fmb_seed_21_clusters_and_5000_usage(tpl_dir, tpl_db)
+  let (ckpt_rc, ckpt_log, ckpt_done) = tpl_db.wal_checkpoint_truncate()
+  debug_assert(ckpt_rc == 0 && ckpt_log == ckpt_done, "checkpoint template db")
+  tpl_db.close()
+  match station_sys::read_file_strict(tpl_dir + "/stillfail.db-wal") {
+    Err(station_sys::StrictReadErr::NotFound) => ()
+    Ok(wb) => debug_assert(wb.length() == 0, "template wal must be empty after truncate")
+    Err(_) => panic("failed to check template wal")
+  }
+  let tpl_bytes = match station_sys::read_file_strict(tpl_dir + "/stillfail.db") {
+    Ok(b) => b
+    Err(_) => panic("read template db")
+  }
+  fmb_cleanup_dir(tpl_dir)
+
+  let (dir_old, db_old) = fmb_clone_db(tpl_bytes, "fmb-vm-old")
+  let (dir_new, db_new) = fmb_clone_db(tpl_bytes, "fmb-vm-new")
+
+  // Baseline: legacy per-donor loop (`UPDATE usage SET thread=?1 WHERE thread=?2` executed 21 times).
+  let mut before_calls = 0
+  let mut before_steps = 0L
+  db_old.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, vm_steps : Int) -> Unit {
+    if sql.starts_with("UPDATE usage SET thread") {
+      before_calls = before_calls + 1
+      before_steps = before_steps + vm_steps.to_int64()
+    }
+  }))
+  debug_assert(
+    db_old.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for pair in pairs {
+        let (d, k) = pair
+        let _ = t.run("UPDATE usage SET thread=?1 WHERE thread=?2", [sql_db::int64_to_json(k), sql_db::int64_to_json(d)])?
+      }
+      Ok(())
+    }).is_ok(),
+    "legacy usage update loop",
+  )
+  db_old.set_query_observer(None)
+
+  // Optimized: batched single-pass merge_split_feishu_threads.
+  let mut after_calls = 0
+  let mut after_steps = 0L
+  db_new.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, vm_steps : Int) -> Unit {
+    if sql.starts_with("UPDATE usage SET thread") {
+      after_calls = after_calls + 1
+      after_steps = after_steps + vm_steps.to_int64()
+    }
+  }))
+  let merged = match station_store::merge_split_feishu_threads(db_new, home_ws="ws1") {
+    Ok(n) => n
+    Err(e) => panic("optimized merge failed: " + e.message)
+  }
+  db_new.set_query_observer(None)
+  debug_assert(merged == 21, "merged 21 donors")
+
+  let stats = "before_calls=" + before_calls.to_string() +
+  " before_steps=" + before_steps.to_string() +
+  " after_calls=" + after_calls.to_string() +
+  " after_steps=" + after_steps.to_string()
+  debug_assert(before_calls == 21, "baseline ran 21 UPDATE usage calls: " + stats)
+  debug_assert(after_calls <= 2 && after_calls >= 1, "batched merge ran <= 2 UPDATE usage calls: " + stats)
+  // With 210 matched rows, usage_15m_change + usage_totals_source_unchanged fire ~802 invariant steps/row (~168.5k).
+  // Total VM steps still drop substantially; pure scan VM steps (>= 85% drop) are verified right below.
+  debug_assert(after_steps < before_steps, "expected lower total VM steps even with 210 triggered rows: " + stats)
+  io_println(w, "feishu_merge usage benchmark (210 matched + triggers): " + stats)
+
+  // Exact parity check on usage distribution between baseline and optimized merge.
+  for pair in pairs {
+    let (d, k) = pair
+    let old_k = fmb_count(db_old, "SELECT COUNT(*) AS c FROM usage WHERE thread=" + k.to_string())
+    let new_k = fmb_count(db_new, "SELECT COUNT(*) AS c FROM usage WHERE thread=" + k.to_string())
+    let new_d = fmb_count(db_new, "SELECT COUNT(*) AS c FROM usage WHERE thread=" + d.to_string())
+    debug_assert(old_k == 20L && new_k == 20L && new_d == 0L, "usage parity for pair " + d.to_string() + "->" + k.to_string())
+  }
+  debug_assert(fmb_count(db_new, "SELECT COUNT(*) AS c FROM usage") == 5000L, "all 5000 usage rows intact")
+
+  db_old.close()
+  db_new.close()
+  fmb_cleanup_dir(dir_old)
+  fmb_cleanup_dir(dir_new)
+
+  // Pure scan VM steps comparison (21 split clusters + 5,000 unmatched usage rows, isolating scan cost from row triggers).
+  let (dir_s_old, db_s_old) = fmb_clone_db(tpl_bytes, "fmb-scan-old")
+  let (dir_s_new, db_s_new) = fmb_clone_db(tpl_bytes, "fmb-scan-new")
+  let spairs = pairs
+  debug_assert(db_s_old.exec("UPDATE usage SET thread = thread + 100000 WHERE thread < 90000").is_ok(), "shift old scan rows")
+  debug_assert(db_s_new.exec("UPDATE usage SET thread = thread + 100000 WHERE thread < 90000").is_ok(), "shift new scan rows")
+
+  let mut scan_before_calls = 0
+  let mut scan_before_steps = 0L
+  db_s_old.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, vm_steps : Int) -> Unit {
+    if sql.starts_with("UPDATE usage SET thread") {
+      scan_before_calls = scan_before_calls + 1
+      scan_before_steps = scan_before_steps + vm_steps.to_int64()
+    }
+  }))
+  debug_assert(
+    db_s_old.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for pair in spairs {
+        let (d, k) = pair
+        let _ = t.run("UPDATE usage SET thread=?1 WHERE thread=?2", [sql_db::int64_to_json(k), sql_db::int64_to_json(d)])?
+      }
+      Ok(())
+    }).is_ok(),
+    "legacy scan loop",
+  )
+  db_s_old.set_query_observer(None)
+
+  let mut scan_after_calls = 0
+  let mut scan_after_steps = 0L
+  db_s_new.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, vm_steps : Int) -> Unit {
+    if sql.starts_with("UPDATE usage SET thread") {
+      scan_after_calls = scan_after_calls + 1
+      scan_after_steps = scan_after_steps + vm_steps.to_int64()
+    }
+  }))
+  let smerged = match station_store::merge_split_feishu_threads(db_s_new, home_ws="ws1") {
+    Ok(n) => n
+    Err(e) => panic("scan merge failed: " + e.message)
+  }
+  db_s_new.set_query_observer(None)
+  debug_assert(smerged == 21, "scan merged 21 donors")
+
+  let sstats = "scan_before_calls=" + scan_before_calls.to_string() +
+  " scan_before_steps=" + scan_before_steps.to_string() +
+  " scan_after_calls=" + scan_after_calls.to_string() +
+  " scan_after_steps=" + scan_after_steps.to_string()
+  debug_assert(scan_before_calls == 21, "scan baseline ran 21 calls: " + sstats)
+  debug_assert(scan_after_calls <= 2 && scan_after_calls >= 1, "scan batched merge ran <= 2 calls: " + sstats)
+  debug_assert(scan_after_steps * 100L <= scan_before_steps * 15L, "expected >= 85% pure scan VM step reduction: " + sstats)
+  io_println(w, "feishu_merge usage pure-scan benchmark: " + sstats)
+
+  db_s_old.close()
+  db_s_new.close()
+  fmb_cleanup_dir(dir_s_old)
+  fmb_cleanup_dir(dir_s_new)
+}
+
+test "feishu_merge persists committed batch when a later batch aborts and resumes cleanly" (w : World) {
+  let (dir, db) = fmb_open_db(w, "fmb-crash-resume")
+  let b1_parts : Array[String] = []
+  let b2_parts : Array[String] = []
+  let sb = StringBuilder::new()
+  for i in 0..<20 {
+    let idx = if i < 10 { "0" + i.to_string() } else { i.to_string() }
+    let d = (i + 1).to_int64() * 100L + 1L
+    let k = (i + 1).to_int64() * 100L + 10L
+    if i < 16 { b1_parts.push(d.to_string()) } else { b2_parts.push(d.to_string()) }
+    let ch = "oc_cr_" + idx
+    let ts = "om_cr_" + idx
+    let sess = "crbot:" + ch + ":" + ts
+    sb.write_string("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('")
+    sb.write_string(sess)
+    sb.write_string("','crbot','thread','claude','cc','")
+    sb.write_string(dir)
+    sb.write_string("','tok-cr-")
+    sb.write_string(idx)
+    sb.write_string("',100,500,'ws1');")
+    sb.write_string("INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(")
+    sb.write_string(d.to_string())
+    sb.write_string(",'feishu:crbot','")
+    sb.write_string(ch)
+    sb.write_string("','")
+    sb.write_string(ts)
+    sb.write_string("',100,NULL),(")
+    sb.write_string(k.to_string())
+    sb.write_string(",'feishu:tk_cr_")
+    sb.write_string(idx)
+    sb.write_string("','")
+    sb.write_string(ch)
+    sb.write_string("','")
+    sb.write_string(ts)
+    sb.write_string("',200,NULL);")
+    sb.write_string("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(")
+    sb.write_string(d.to_string())
+    sb.write_string(",'")
+    sb.write_string(sess)
+    sb.write_string("','crbot',100),(")
+    sb.write_string(k.to_string())
+    sb.write_string(",'")
+    sb.write_string(sess)
+    sb.write_string("','crbot',200);")
+    sb.write_string("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(")
+    sb.write_string(d.to_string())
+    sb.write_string(",1,'message','om_cr_d_")
+    sb.write_string(idx)
+    sb.write_string("','person','ou_a','d',100),(")
+    sb.write_string(k.to_string())
+    sb.write_string(",1,'message','om_cr_k_")
+    sb.write_string(idx)
+    sb.write_string("','agent','")
+    sb.write_string(sess)
+    sb.write_string("','k',200);")
+    sb.write_string("INSERT INTO usage(id,at,session,turn,thread,runtime,input,cache_read,cache_write,cache_write_long,output,calls) VALUES('ucr_d_")
+    sb.write_string(idx)
+    sb.write_string("',1000,'")
+    sb.write_string(sess)
+    sb.write_string("',NULL,")
+    sb.write_string(d.to_string())
+    sb.write_string(",'claude',1,0,0,0,7,1),('ucr_k_")
+    sb.write_string(idx)
+    sb.write_string("',1001,'")
+    sb.write_string(sess)
+    sb.write_string("',NULL,")
+    sb.write_string(k.to_string())
+    sb.write_string(",'claude',1,0,0,0,9,1);")
+    sb.write_string("INSERT INTO turns(id,session_key,kind,started_at,ended_at,declared,thread,about_thread,about_n) VALUES('tcr_")
+    sb.write_string(idx)
+    sb.write_string("','")
+    sb.write_string(sess)
+    sb.write_string("','message',200,250,'all_done',")
+    sb.write_string(d.to_string())
+    sb.write_string(",")
+    sb.write_string(d.to_string())
+    sb.write_string(",1);")
+  }
+  debug_assert(db.exec(sb.to_string()).is_ok(), "seed 20 crash-resume clusters")
+  debug_assert(
+    db.exec("CREATE TRIGGER inject_feishu_merge_crash BEFORE DELETE ON threads WHEN OLD.id = 1701 BEGIN SELECT RAISE(ABORT, 'inject_crash'); END;").is_ok(),
+    "install crash trigger on cluster 17 donor (1701)",
+  )
+
+  match station_store::merge_split_feishu_threads(db, home_ws="ws1") {
+    Ok(n) => panic("expected injected abort on batch 2, got Ok(" + n.to_string() + ")")
+    Err(e) => debug_assert(e.message.contains("inject_crash"), "unexpected error: " + e.message)
+  }
+
+  let b1_in = b1_parts.join(",")
+  let b2_in = b2_parts.join(",")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM threads WHERE id IN (" + b1_in + ")") == 0L, "batch 1 donors persisted as merged")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM usage WHERE thread IN (" + b1_in + ")") == 0L, "batch 1 usage migrated")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM turn_sync_seq WHERE thread_id IN (" + b1_in + ")") == 0L, "batch 1 turn_sync_seq migrated")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM threads WHERE id IN (" + b2_in + ")") == 4L, "batch 2 donors rolled back atomically")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM usage WHERE thread IN (" + b2_in + ")") == 4L, "batch 2 usage untouched")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM turn_sync_seq WHERE thread_id IN (" + b2_in + ")") == 4L, "batch 2 turn_sync_seq untouched")
+
+  debug_assert(db.exec("DROP TRIGGER inject_feishu_merge_crash;").is_ok(), "drop crash trigger")
+  let resumed = match station_store::merge_split_feishu_threads(db, home_ws="ws1") {
+    Ok(n) => n
+    Err(e) => panic("resume merge failed: " + e.message)
+  }
+  debug_assert(resumed == 4, "expected 4 resumed donors, got " + resumed.to_string())
+  let all_in = b1_in + "," + b2_in
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM threads WHERE id IN (" + all_in + ")") == 0L, "all donors merged after resume")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM usage WHERE thread IN (" + all_in + ")") == 0L, "no donor usage after resume")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM usage") == 40L, "all 40 usage rows preserved")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM turn_sync_seq WHERE thread_id IN (" + all_in + ")") == 0L, "no orphan turn_sync_seq after resume")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM turn_sync_seq") == 20L, "all 20 turn_sync_seq rows retained")
+  let again = match station_store::merge_split_feishu_threads(db, home_ws="ws1") {
+    Ok(n) => n
+    Err(e) => panic("idempotent re-run failed: " + e.message)
+  }
+  debug_assert(again == 0, "third run must be idempotent (0)")
+
+  db.close()
+  fmb_cleanup_dir(dir)
+}

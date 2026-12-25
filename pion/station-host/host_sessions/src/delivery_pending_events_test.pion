@@ -1,0 +1,119 @@
+import "station_sys"
+// What a session has yet to take is told to members' streams as its messages are taken (store.ts `markDelivered`:
+// `{ type: "session", key, pending }`, events.ts `session-pending`), on every way the actor takes them: a turn's input
+// written, a stop letting go of what waited, a thread's command taken; a message given to sessions changes each of
+// them (store.ts `deliver`); and a summary read while its messages were taken is never told after them (events.ts
+// `taken`). Without it a device showed a message waiting for its agent the whole turn the agent was answering it.
+import "base_codec"
+import "host_native"
+import "host_runtime"
+import "sql_db"
+
+fn dpe_owner(tmp : String, seen : Array[String]) -> TurnOwner {
+  wt_test_owner(tmp, told=Some(fn(rows : Array[base_codec::Json]) -> Unit { for r in rows { seen.push(base_codec::json_stringify(r)) } }))
+}
+
+fn dpe_pending(key : String, n : Int) -> String {
+  "{\"type\":\"session\",\"key\":\"" + key + "\",\"pending\":" + n.to_string() + "}"
+}
+
+fn dpe_running_pending(key : String, n : Int) -> String {
+  "{\"type\":\"session\",\"key\":\"" + key + "\",\"pending\":" + n.to_string() + ",\"running\":true}"
+}
+
+fn dpe_run(tid : Int64, ns : Array[Int]) -> Running {
+  let made : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
+  let mailbox = match made { Ok(m) => m; Err(e) => panic(e) }
+  let marks : Array[InputMark] = []
+  for n in ns { marks.push(InputMark::{ letter: false, thread: sql_db::int64_to_json(tid), n: base_codec::json_int(n) }) }
+  let pending = PendingInput::{ deliveries: marks, notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }
+  Running::{queue: steer_queue(),progress_post:false, progress_seq: 0L,pending:Some(pending),tried:[],profile:"cc",prompt:"",steerable:false,input:mailbox,unread:false, unread_threads: Map::new(),held:Map::new(),next_held:0,stop:host_runtime::CancelToken::new(),turn:"t1",thread_id:tid,trigger_ts:"", opening: false, direct_ack: 0, compact: false}
+}
+
+test "a turn's input written tells what its session has yet to take: one more waiting, then none" (w : World) {
+  station_sys::set_world(w)
+  let (tmp, db, key, tid) = tc_chat(["first", "second"])
+  let seen : Array[String] = []
+  let owner = dpe_owner(tmp, seen)
+  owner.active.set(key, dpe_run(tid, [1]))
+  tc_must(handle_turn_written(db, owner, key, "t1", 2000L).is_ok(), "written")
+  tc_must(seen == [dpe_running_pending(key, 1)], "the first taken, the second waiting: " + seen.join(" "))
+  tc_must(tc_delivered(db, key, 1) && !tc_delivered(db, key, 2), "only the first delivered")
+  seen.clear()
+  owner.active.set(key, dpe_run(tid, [2]))
+  tc_must(handle_turn_written(db, owner, key, "t1", 2100L).is_ok(), "written again")
+  tc_must(seen == [dpe_running_pending(key, 0)], "none left: " + seen.join(" "))
+  // Written again with nothing pending: nothing taken, nothing told.
+  seen.clear()
+  tc_must(handle_turn_written(db, owner, key, "t1", 2200L).is_ok(), "written once more")
+  tc_must(seen.length() == 0, "nothing told: " + seen.join(" "))
+  db.close()
+}
+
+test "a stop letting go of what waited tells that nothing is left to take" (w : World) {
+  station_sys::set_world(w)
+  let (tmp, db, key, _) = tc_chat(["first", "second"])
+  let seen : Array[String] = []
+  let owner = dpe_owner(tmp, seen)
+  tc_must(stop_session_at(db, owner, key, waiting_jobs(tmp), 3000L, fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), "stopped")
+  tc_must(tc_delivered(db, key, 1) && tc_delivered(db, key, 2), "both let go")
+  tc_must(seen.contains(dpe_pending(key, 0)), "none left told: " + seen.join(" "))
+  // Stopped again with nothing waiting: no pending told.
+  seen.clear()
+  tc_must(stop_session_at(db, owner, key, waiting_jobs(tmp), 3100L, fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), "stopped again")
+  for r in seen { tc_must(!r.contains("\"pending\""), "nothing taken, nothing told: " + r) }
+  db.close()
+}
+
+test "a thread's command taken tells what its session has yet to take after it" (w : World) {
+  station_sys::set_world(w)
+  let (tmp, db, key, tid) = tc_chat(["-compact", "after it"])
+  let seen : Array[String] = []
+  let owner = dpe_owner(tmp, seen)
+  let acts : Array[Int] = []
+  thread_command_asked(db, key, tid, 1L, 2000L, fn() -> Unit { acts.push(1) }, fn() -> Unit { () }, owner=Some(owner))
+  tc_must(acts.length() == 1 && tc_delivered(db, key, 1), "taken and done")
+  tc_must(seen == [dpe_pending(key, 1)], "the message after it still waits: " + seen.join(" "))
+  // Asked again: taken before, nothing told.
+  seen.clear()
+  thread_command_asked(db, key, tid, 1L, 2100L, fn() -> Unit { acts.push(1) }, fn() -> Unit { () }, owner=Some(owner))
+  tc_must(acts.length() == 1 && seen.length() == 0, "done once, told once: " + seen.join(" "))
+  db.close()
+}
+
+test "a person's message changes each session it was given to, after its thread" {
+  let db = cc_open_db()
+  let seen : Array[base_codec::Json] = []
+  let ev = cct_events(db, seen)
+  let _ = member_message_written(Some(ev), 7L, 4L, None, "lin@example.com", "fix both links", None, None, 5000L, "w1", sessions=["chat:a", "chat:b"])
+  tc_must(cct_seen(seen) == "{\"type\":\"thread\",\"id\":7} {\"type\":\"session\",\"key\":\"chat:a\"} {\"type\":\"session\",\"key\":\"chat:b\"}", cct_seen(seen))
+  db.close()
+}
+
+test "a session summary read while its messages were taken is dropped, and read again after" (w : World) {
+  station_sys::set_world(w)
+  debug_assert(host_native::acquire_shell(scratch("events-session-taken-shell")), "acquire_shell")
+  let (ev, _pool, box, db, _) = session_events("events-session-taken")
+  ev.changed(session_changed("home"))
+  let job = session_job(ev)
+  // (read before its messages were taken, answered after)
+  job.execute(ReadConn::of(db), events_now())
+  let at = ev.log.at()
+  ev.changed([to([("type", base_codec::json_str("session")), ("key", base_codec::json_str("home")), ("pending", base_codec::json_int(0))])])
+  session_done(ev, box)
+  let told = ev.log.after(at)
+  tc_must(told.length() == 1 && told[0].text.contains("event: session-pending\n") && told[0].text.contains("\"pending\":0"), "session-pending stands, no older summary after it")
+  // The change that told it reads it again: its summary told then.
+  tc_must(ev.shared.sessions.reading, "read again")
+  let again = session_job(ev)
+  again.execute(ReadConn::of(db), events_now())
+  session_done(ev, box)
+  let after = ev.log.after(at)
+  tc_must(after.length() == 2 && after[1].text.contains("event: session\n") && after[1].text.contains("\"key\":\"home\""), "the summary read after is told")
+  tc_must(ev.shared.sessions.taken_inflight.length() == 0 && !ev.shared.sessions.reading, "nothing left of it")
+  // Removed: what it was taken is forgotten.
+  ev.changed([to([("type", base_codec::json_str("sessionRemoved")), ("key", base_codec::json_str("home")), ("ws", base_codec::json_null())])])
+  tc_must(!ev.shared.sessions.taken.contains("home"), "taken forgotten with the session")
+  host_native::release_shell()
+  db.close()
+}

@@ -1,4 +1,4 @@
-// `sh_walk_struct` held to the walk it replaced (`swt_walk_before`: the object's keys deduplicated and sorted, each
+// `sh_walk_struct_of` held to the walk it replaced (`swt_walk_before`: the object's keys deduplicated and sorted, each
 // matched against every field, each field read back from what was walked), over real shapes and objects made from
 // them out of order, with keys again, keys no field has, values of the wrong type, words not known and fields left out.
 import "base_codec"
@@ -16,7 +16,37 @@ fn swt_parse(source : String) -> base_codec::Json {
   }
 }
 
-/// The struct walk as it was before `sh_walk_struct`, kept here as the oracle.
+/// What a walk made, as the walk once answered it (`ShCtx`'s `status`): a value, a word not known, a value of the wrong
+/// type.
+enum Walked {
+  Fits(base_codec::Json)
+  Unknown
+  Wrong
+}
+
+fn swt_of(x : base_codec::Json, ctx : ShCtx) -> Walked {
+  match ctx.status {
+    0 => Walked::Fits(x)
+    1 => Walked::Unknown
+    _ => Walked::Wrong
+  }
+}
+
+/// `sh_walk` of `v` as `ty` sends it.
+fn swt_walk(v : base_codec::Json, ty : SchTy, tolerant : Bool) -> Walked {
+  let ctx = ShCtx::{ tolerant, status: 0 }
+  let x = sh_walk(v, ty, ctx)
+  swt_of(x, ctx)
+}
+
+/// `sh_walk_struct_of` of the object `fs` is.
+fn swt_walk_struct(fs : Array[(String, base_codec::Json)], fields : Array[SchField], all_default : Bool, tolerant : Bool) -> Walked {
+  let ctx = ShCtx::{ tolerant, status: 0 }
+  let x = sh_walk_struct_of(base_codec::Json::Obj(fs), fs, fields, all_default, ctx)
+  swt_of(x, ctx)
+}
+
+/// The struct walk as it was before `sh_walk_struct_of`, kept here as the oracle.
 fn swt_walk_before(fs : Array[(String, base_codec::Json)], fields : Array[SchField], all_default : Bool, tolerant : Bool) -> Walked {
   let obj = base_codec::Json::Obj(fs)
   let keys : Array[String] = []
@@ -30,7 +60,7 @@ fn swt_walk_before(fs : Array[(String, base_codec::Json)], fields : Array[SchFie
   for i in 0..<keys.length() {
     for j in 0..<fields.length() {
       if fields[j].name == keys[i] {
-        match sh_walk(base_codec::json_get(obj, keys[i]).unwrap_or(base_codec::Json::Null), fields[j].ty, tolerant) {
+        match swt_walk(base_codec::json_get(obj, keys[i]).unwrap_or(base_codec::Json::Null), fields[j].ty, tolerant) {
           Walked::Fits(y) => read.push((keys[i], y))
           other => return other
         }
@@ -83,7 +113,7 @@ fn swt_same(name : String, fs : Array[(String, base_codec::Json)], what : String
   let (fields, all_default) = swt_struct(name)
   for tolerant in [false, true] {
     let before = swt_said(swt_walk_before(fs, fields, all_default, tolerant))
-    let now = swt_said(sh_walk_struct(fs, fields, all_default, tolerant))
+    let now = swt_said(swt_walk_struct(fs, fields, all_default, tolerant))
     let kind = if now == "wrong" { 2 } else if now == "unknown" { 1 } else { 0 }
     SWT_KINDS[kind] = SWT_KINDS[kind] + 1
     swt_must(before == now, name + " " + what + ": " + before + " became " + now + " of " + base_codec::json_stringify(base_codec::Json::Obj(fs)))
@@ -189,14 +219,14 @@ test "a struct says the field whose key sorts first of those that do not fit, an
   match (unknown_first, wrong_first) {
     (base_codec::Json::Obj(a), base_codec::Json::Obj(b)) => {
       // (`models` sorts before `runtime`: Wrong either way the object has them)
-      swt_must(swt_said(sh_walk_struct(a, fields, all_default, false)) == "wrong", "models first in sort, runtime first")
-      swt_must(swt_said(sh_walk_struct(b, fields, all_default, false)) == "wrong", "models first in sort and object")
+      swt_must(swt_said(swt_walk_struct(a, fields, all_default, false)) == "wrong", "models first in sort, runtime first")
+      swt_must(swt_said(swt_walk_struct(b, fields, all_default, false)) == "wrong", "models first in sort and object")
     }
     _ => panic("objects")
   }
   // (only the unknown word left: Unknown)
   match swt_parse("{\"models\":[\"m\"],\"runtime\":\"nova\"}") {
-    base_codec::Json::Obj(fs) => swt_must(swt_said(sh_walk_struct(fs, fields, all_default, false)) == "unknown", "unknown word")
+    base_codec::Json::Obj(fs) => swt_must(swt_said(swt_walk_struct(fs, fields, all_default, false)) == "unknown", "unknown word")
     _ => panic("object")
   }
   // (a key again: its first value is read, the later one never walked)
@@ -205,13 +235,13 @@ test "a struct says the field whose key sorts first of those that do not fit, an
     ("models", base_codec::json_arr([])),
     ("runtime", base_codec::json_int(3)),
   ]
-  swt_must(swt_said(sh_walk_struct(dup, fields, all_default, false)) == "fits {\"runtime\":\"claude\",\"models\":[]}", "first of a key again")
+  swt_must(swt_said(swt_walk_struct(dup, fields, all_default, false)) == "fits {\"runtime\":\"claude\",\"models\":[]}", "first of a key again")
   let dup_bad : Array[(String, base_codec::Json)] = [
     ("runtime", base_codec::json_int(3)),
     ("models", base_codec::json_arr([])),
     ("runtime", base_codec::json_str("claude")),
   ]
-  swt_must(swt_said(sh_walk_struct(dup_bad, fields, all_default, false)) == "wrong", "a wrong first of a key again")
+  swt_must(swt_said(swt_walk_struct(dup_bad, fields, all_default, false)) == "wrong", "a wrong first of a key again")
   swt_same("RuntimeModels", dup, "dup")
   swt_same("RuntimeModels", dup_bad, "dup bad")
 }
@@ -250,7 +280,7 @@ test "an unordered struct still checks fields after the last key it knows" {
     for all_default in [false, true] {
       for tolerant in [false, true] {
         let before = swt_said(swt_walk_before(fs, fields, all_default, tolerant))
-        let now = swt_said(sh_walk_struct(fs, fields, all_default, tolerant))
+        let now = swt_said(swt_walk_struct(fs, fields, all_default, tolerant))
         swt_must(before == now, before + " became " + now + " of " + base_codec::json_stringify(base_codec::Json::Obj(fs)))
       }
     }

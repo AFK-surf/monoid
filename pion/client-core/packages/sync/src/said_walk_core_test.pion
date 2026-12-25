@@ -42,6 +42,13 @@ fn swc_value(pushed : String) -> base_codec::Json {
   present::cj_at(search_decode(pushed), "value")
 }
 
+fn swc_full_page(core : ClientCore, rt : effect::Runtime) -> Unit {
+  let _ = dp_sub(core, 3, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"deploy\",\"kind\":\"message\",\"limit\":5")
+  ss_walk(core, rt)
+  let page = ws_search_pushed(core, 3)
+  ss_must(present::cj_arr(swc_value(page), "messages").length() == 5 && !page.contains("moreInChat"), "full message page")
+}
+
 test "said walk core: the first answer reads no message and says reading; a page asked meanwhile is answered first" {
   let rt = effect::Runtime::new()
   let db = SimAccountDb::new(rt)
@@ -70,10 +77,11 @@ test "said walk core: the first answer reads no message and says reading; a page
   ss_must(swc_parts(db) == 8 && turns >= 2, "parts " + swc_parts(db).to_string() + " turns " + turns.to_string())
   let done = swc_value(ws_search_pushed(core, 1))
   let messages = present::cj_arr(done, "messages")
-  ss_must(messages.length() == 5 && dp_s(messages[0]).contains("deploy 1907"), "the latest found: " + dp_s(done))
+  ss_must(messages.length() == 1 && search_n(messages[0], "moreInChat") == 7.0 && present::cj_true(messages[0], "moreInChatAtLeast") && dp_s(messages[0]).contains("deploy 1907"), "the latest found: " + dp_s(done))
   ss_must(!present::cj_true(present::cj_at(done, "wait"), "reading") && present::cj_true(done, "messagesMore"), "walked: " + dp_s(done))
   // (asked again: no walk, what was found)
   ss_must(!core.search_said_turn(), "nothing left to walk")
+  swc_full_page(core, rt)
   core.stop()
 }
 
@@ -92,7 +100,9 @@ test "said walk core: a page let go of drops its walk; two searches walk side by
   ss_must(total < 24 && total - walked <= 12, "the walk let go of is dropped: " + walked.to_string() + " then " + total.to_string())
   let _ = rt.run_ready()
   let pushed = swc_value(ws_search_pushed(core, 2))
-  ss_must(present::cj_arr(pushed, "messages").length() == 5, "the one shown is said: " + dp_s(pushed))
+  let shown = present::cj_arr(pushed, "messages")
+  ss_must(shown.length() == 1 && search_n(shown[0], "moreInChat") == 7.0 && present::cj_true(shown[0], "moreInChatAtLeast"), "the one shown is said: " + dp_s(pushed))
+  swc_full_page(core, rt)
   core.stop()
 }
 
@@ -121,7 +131,7 @@ test "said walk core: entries committed every turn never keep a walk from ending
       let ms = present::cj_arr(v, "messages")
       // (once one walk ended, its messages stay shown while the next walks)
       if was.length() > 0 {
-        ss_must(ms.length() == 5, "what was found stays shown: " + pushed)
+        ss_must(ms.length() == 1 && search_n(ms[0], "moreInChat") == 7.0, "what was found stays shown: " + pushed)
       }
       if ms.length() > 0 && dp_s(base_codec::json_arr(ms)) != was {
         ended += 1
@@ -138,36 +148,75 @@ test "said walk core: entries committed every turn never keep a walk from ending
   core.stop()
 }
 
+fn swc_both(core : ClientCore, newest : String, extra : Int) -> String {
+  let mut all = ""
+  let mut expanded = ""
+  for frame in ops_frames(core) {
+    if search_n(frame, "id") == 1.0 { all = dp_s(frame) }
+    if search_n(frame, "id") == 2.0 { expanded = dp_s(frame) }
+  }
+  let hits = present::cj_arr(swc_value(all), "messages")
+  if newest == "" {
+    ss_must(all.contains("\"messages\":[]") && !all.contains("deploy 907"), "archived in All: " + all)
+  } else {
+    ss_must(hits.length() == 1 && search_text(hits[0], "text") == newest && search_n(hits[0], "moreInChat") == extra.to_double(), "collapsed " + newest + ": " + all)
+  }
+  ss_must(!expanded.contains("moreInChat"), "separate messages")
+  expanded
+}
+
 test "said walk core: each commit checks the messages already shown, even midway through the next walk" {
   let rt = effect::Runtime::new()
   let db = SimAccountDb::new(rt)
   let station = OPS_WS + "/st1"
   let core = swc_core(rt, db, HeldStation::new(), 1200)
-  let _ = ws_search(core, 1, "deploy")
+  let params = ",\"scope\":\"" + OPS_WS + "\",\"query\":\"deploy\",\"archived\":false"
+  let _ = dp_sub(core, 1, "search", params)
+  let _ = dp_sub(core, 2, "search", params + ",\"kind\":\"message\",\"limit\":8")
   ss_walk(core, rt)
-  let first = ws_search_pushed(core, 1)
+  let first = swc_both(core, "deploy 1107", 7)
   ss_must(first.contains("deploy 1107") && first.contains("deploy 1007"), "shown before: " + first)
   db.said[1107] = (station, 10, 1108, 1108, 2107L, "deploy edited")
   core.search_entries_changed([station])
-  let edited = ws_search_pushed(core, 1)
+  let edited = swc_both(core, "deploy edited", 7)
   ss_must(edited.contains("deploy edited") && !edited.contains("deploy 1107") && edited.contains("deploy 1007"), "edited: " + edited)
   ss_must(core.search_said_turn(), "walking again")
   db.said[1107] = (station, 10, 1108, 1108, 2107L, "no longer matches")
   db.said[1007] = db.said[1199]
   let _ = db.said.pop()
   core.search_entries_changed([station])
-  let gone = ws_search_pushed(core, 1)
+  let gone = swc_both(core, "deploy 907", 6)
   ss_must(!gone.contains("deploy edited") && !gone.contains("deploy 1007") && gone.contains("deploy 907"), "gone: " + gone)
   ss_walk(core, rt)
-  let filled = ws_search_pushed(core, 1)
+  let filled = swc_both(core, "deploy 907", 7)
   ss_must(filled.contains("deploy 507") && !filled.contains("deploy 1007"), "filled from the next walk: " + filled)
   db.chats.remove(station + ":0:local")
   review_search_row(core, station, "local", 10, 1, "{\"title\":\"Deploy notes\",\"archived\":true}")
   core.search_entries_changed([station])
-  let archived = ws_search_pushed(core, 1)
+  let archived = swc_both(core, "", 0)
   ss_must(archived.contains("\"messages\":[]") && !archived.contains("deploy 907"), "archived: " + archived)
   ss_walk(core, rt)
-  ss_must(!ws_search_pushed(core, 1).contains("deploy 907"), "stays gone")
+  for frame in ops_frames(core) { ss_must(!dp_s(frame).contains("deploy 907"), "stays gone") }
+  core.stop()
+}
+
+test "said walk core: default search keeps a shown message and marks its chat on archive" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let station = OPS_WS + "/st1"
+  let core = swc_core(rt, db, HeldStation::new(), 1000)
+  let _ = ws_search(core, 1, "deploy")
+  ss_walk(core, rt)
+  let first = ws_search_pushed(core, 1)
+  ss_must(first.contains("deploy 907") && !first.contains("\"archived\":true"), first)
+  db.chats.remove(station + ":0:local")
+  review_search_row(core, station, "local", 10, 1, "{\"title\":\"Deploy notes\",\"archived\":true}")
+  core.search_entries_changed([station])
+  let update = ws_search_pushed(core, 1)
+  let hits = present::cj_arr(swc_value(update), "messages")
+  ss_must(hits.length() == 1 && search_text(hits[0], "text") == "deploy 907", update)
+  let chat = present::cj_at(hits[0], "chat")
+  ss_must(present::cj_true(chat, "archived") && search_text(chat, "stateText") != "", update)
   core.stop()
 }
 

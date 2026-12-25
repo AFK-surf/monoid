@@ -1,12 +1,20 @@
 import "base_codec"
 import "host_mesh"
+import "host_runtime"
 import "host_upkeep"
 import "station_common"
 
-let SEARCH_KINDS : Array[String] = ["chat","message","history","job","skill","memory","profile","file"]
+let SEARCH_KINDS : ImmArray[String] = ["chat","message","history","job","skill","memory","profile","file"]
 let SEARCH_FANOUT_MS : Int64 = 6000L
 let SEARCH_SINGLE_MS : Int64 = 20000L
 let SEARCH_UNREACHABLE_COOLDOWN_MS : Int64 = 60000L
+
+/// What a station searching is given (`budgetMs`, station/src/search/tool.ts): a second less than it is waited for, so
+/// it answers with what it read in time rather than none, between 1 s and 15 s (fan-out 5 s, one station 15 s).
+fn search_budget_for(wait_ms : Int64) -> Int64 {
+  let b = wait_ms - 1000L
+  if b < 1000L { 1000L } else if b > 15000L { 15000L } else { b }
+}
 
 fn is_here_station(cloud : base_codec::Json, named : String) -> Bool {
   let name = station_common::ascii_lower(named.trim())
@@ -51,9 +59,9 @@ let SEARCH_COOLDOWN : SearchCooldownState = SearchCooldownState::new()
 
 fn SearchCooldownState::clear(self : SearchCooldownState, peer : String) -> Unit {
   if peer == "" { return }
-  let m = self.until.lock()
-  let _ = m.remove(peer)
-  self.until.unlock()
+  self.until.with_lock(fn(m) {
+    let _ = m.remove(peer)
+  })
 }
 
 fn search_peer_heard(peer : String) -> Unit {
@@ -66,19 +74,20 @@ fn SearchCooldownState::in_cooldown(
   now_ms : Int64,
   is_connected : (String) -> Bool,
 ) -> Bool {
-  let m = self.until.lock()
-  let res = match m.get(peer) {
-    None => false
-    Some(until) => {
-      if until <= now_ms || is_connected(peer) {
-        let _ = m.remove(peer)
-        false
-      } else {
-        true
+  let res = self.until.with_lock(fn(m) {
+    let res = match m.get(peer) {
+      None => false
+      Some(until) => {
+        if until <= now_ms || is_connected(peer) {
+          let _ = m.remove(peer)
+          false
+        } else {
+          true
+        }
       }
     }
-  }
-  self.until.unlock()
+    res
+  })
   res
 }
 
@@ -96,9 +105,9 @@ fn SearchCooldownState::on_outcome(
     Transient(_) => ()
     Failed(_) => {
       if fanout && cooldown_ms > 0L && !is_connected(peer) {
-        let m = self.until.lock()
-        m.set(peer, now_ms + cooldown_ms)
-        self.until.unlock()
+        self.until.with_lock(fn(m) {
+          m.set(peer, now_ms + cooldown_ms)
+        })
       }
     }
   }
@@ -129,15 +138,43 @@ fn resolve_station_entries(stations : Array[SearchPeerEntry], named : String, wa
   Ok(matched)
 }
 
-fn collect_workspace_stations(plane : Option[host_mesh::PlaneInbox], ws : String, cloud : base_codec::Json) -> Array[SearchPeerEntry] {
+fn sanitize_search_error(raw : String) -> String {
+  let trimmed = raw.trim()
+  if trimmed == "" { return "unreachable" }
+  let bytes = utf8_prefix_bytes(trimmed, 160).to_bytes()
+  let sb = StringBuilder()
+  for i in 0..<bytes.length() {
+    let b = bytes[i].to_int()
+    if b == 10 || b == 13 || b == 9 {
+      sb.write_byte(32 as Byte)
+    } else if b >= 32 && b != 127 {
+      sb.write_byte(bytes[i])
+    }
+  }
+  let out = sb.to_string().trim()
+  if out == "" { "unreachable" } else { out }
+}
+
+fn search_peer_label(name : String, station_id : String) -> String {
+  if name != "" && station_id != "" && name != station_id {
+    name + " (" + station_id + ")"
+  } else if name != "" {
+    name
+  } else {
+    station_id
+  }
+}
+
+fn collect_workspace_stations_with_warning(plane : Option[host_mesh::PlaneInbox], ws : String, cloud : base_codec::Json, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> (Array[SearchPeerEntry], Option[String]) {
   let own_id = field(cloud, "station")
   let own_name = optional(field(cloud, "name")).unwrap_or("this station")
   let out : Array[SearchPeerEntry] = []
   let seen : Array[String] = []
   let mut has_here = false
+  let mut warning : Option[String] = None
   match plane {
     Some(p) => {
-      match p.list(Some(ws), "") {
+      match p.list(Some(ws), "", stop~) {
         Ok(raw) => {
           let directory = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
           for row in values(prop(directory, "stations")) {
@@ -149,17 +186,25 @@ fn collect_workspace_stations(plane : Option[host_mesh::PlaneInbox], ws : String
             out.push(SearchPeerEntry::{ id: id, name: optional(field(row, "name")).unwrap_or(id), here: is_here })
           }
         }
-        Err(_) => ()
+        Err(e) => {
+          warning = Some("station directory unavailable (" + sanitize_search_error(e) + "); only this station was searched")
+        }
       }
     }
-    None => ()
+    None => {
+      warning = Some("station mesh unavailable; only this station was searched")
+    }
   }
   if !has_here {
     let entries : Array[SearchPeerEntry] = [SearchPeerEntry::{ id: own_id, name: own_name, here: true }]
     for s in out { entries.push(s) }
-    return entries
+    return (entries, warning)
   }
-  out
+  (out, warning)
+}
+
+fn collect_workspace_stations(plane : Option[host_mesh::PlaneInbox], ws : String, cloud : base_codec::Json, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Array[SearchPeerEntry] {
+  collect_workspace_stations_with_warning(plane, ws, cloud, stop~).0
 }
 
 fn peer_search_with(
@@ -174,6 +219,7 @@ fn peer_search_with(
   run_local : (String, Array[base_codec::Json], base_codec::Json) -> Result[String, String],
   hub_fanout : (String, base_codec::Json) -> base_codec::Json,
   ask_peers : (Array[String], base_codec::Json, Bool) -> Array[SearchPeerOutcome],
+  directory_warning~ : Option[String] = None,
 ) -> Result[String, String] {
   let query = field(args, "query").trim()
   if query == "" { return Err("query is required") }
@@ -182,7 +228,7 @@ fn peer_search_with(
   let fanout = named == ""
   let asked = string_items(prop(args, "kinds"))
   let kinds : Array[base_codec::Json] = []
-  for kind in (if asked.length() == 0 { SEARCH_KINDS } else { asked }) { kinds.push(base_codec::json_str(kind)) }
+  for kind in (if asked.length() == 0 { SEARCH_KINDS.to_array() } else { asked }) { kinds.push(base_codec::json_str(kind)) }
   let far_kinds : Array[base_codec::Json] = []
   for k in kinds {
     if !fanout || !(k is Str("skill") || k is Str("memory")) { far_kinds.push(k) }
@@ -198,11 +244,25 @@ fn peer_search_with(
   }
 
   let sections : Array[String] = []
+  let peer_errors : Array[(String, String)] = []
+  if fanout && far_kinds.length() > 0 {
+    match directory_warning {
+      Some(w) if w != "" => peer_errors.push(("other stations", w))
+      _ => ()
+    }
+  }
   if remote_entries.length() > 0 {
-    let req = search_request(session, ws, query, far_kinds, limit)
+    let req = search_request(session, ws, query, far_kinds, limit, search_budget_for(if fanout { SEARCH_FANOUT_MS } else { SEARCH_SINGLE_MS }))
     let via_hub = if fanout { hub_fanout(ws, req) } else { base_codec::json_null() }
     if via_hub is Obj(_) {
-      for s in remote_entries { sections.push(hub_search_section(s.name, s.id, prop(via_hub, s.id))) }
+      for s in remote_entries {
+        let outcome = hub_search_outcome(prop(via_hub, s.id))
+        match outcome {
+          Err(why) => peer_errors.push((search_peer_label(s.name, s.id), why))
+          Ok(_) => ()
+        }
+        sections.push(search_section(s.name, s.id, outcome))
+      }
     } else {
       let at = now_ms()
       let ask_ids : Array[String] = []
@@ -210,7 +270,9 @@ fn peer_search_with(
       for i in 0..<remote_entries.length() {
         let s = remote_entries[i]
         if fanout && cooldown.in_cooldown(s.id, at, is_connected) {
-          sections.push(search_section(s.name, s.id, Err("unreachable recently; ask this station alone to retry")))
+          let why = "unreachable recently; ask this station alone to retry"
+          peer_errors.push((search_peer_label(s.name, s.id), why))
+          sections.push(search_section(s.name, s.id, Err(why)))
         } else {
           sections.push("")
           ask_ids.push(s.id)
@@ -227,9 +289,21 @@ fn peer_search_with(
           cooldown.on_outcome(s.id, fanout, after, cooldown_ms, is_connected, outcome)
           let res = match outcome {
             Found(raw) => Ok(raw)
-            Refused(e) => Err(e)
-            Transient(e) => Err(e)
-            Failed(e) => Err(e)
+            Refused(e) => {
+              let why = sanitize_search_error(e)
+              peer_errors.push((search_peer_label(s.name, s.id), why))
+              Err(why)
+            }
+            Transient(e) => {
+              let why = sanitize_search_error(e)
+              peer_errors.push((search_peer_label(s.name, s.id), why))
+              Err(why)
+            }
+            Failed(e) => {
+              let why = sanitize_search_error(e)
+              peer_errors.push((search_peer_label(s.name, s.id), why))
+              Err(why)
+            }
           }
           sections[idx] = search_section(s.name, s.id, res)
         }
@@ -247,90 +321,156 @@ fn peer_search_with(
     None => ()
   }
   for section in sections { lines.push(section) }
+  if peer_errors.length() > 0 {
+    let warn_lines : Array[String] = [
+      "## Search warnings",
+      "Some stations could not be searched; results may be incomplete:",
+    ]
+    for pe in peer_errors {
+      warn_lines.push("- " + pe.0 + ": " + pe.1)
+    }
+    lines.push(warn_lines.join("\n"))
+  }
   Ok(lines.join("\n\n"))
 }
 
-fn collect_peer_search_replies(
-  ids : Array[String],
-  replies : host_mesh::ReplyQueue,
-  deadline : Int64,
-  miss : String,
-) -> Array[SearchPeerOutcome] {
-  let out : Array[SearchPeerOutcome] = []
-  for _ in ids { out.push(SearchPeerOutcome::Failed(miss)) }
-  for _ in ids {
-    let left = deadline - clock_monotonic_us() / 1000L
-    if left <= 0L { break }
-    match replies.recv_timeout(left) {
-      Ok(Some(response)) => {
-        let i = response.token.to_int()
-        if i >= 0 && i < out.length() {
-          out[i] = peer_reply_to_search_outcome(response)
-        }
-      }
-      _ => break
-    }
-  }
-  out
+// A search under way: what it is of, and what came of it so far. Each step runs `peer_search_with` anew over that, until
+// it asks for nothing more.
+struct PeerSearch {
+  stations : ImmArray[SearchPeerEntry]
+  directory_warning : Option[String]
+  ws : String
+  args : String
+  home : Option[String]
+  // (this station's own, under way from the first step on)
+  local : Option[Result[Channel[Result[String,String]],String]]
+  // (the hub's answer, once asked)
+  hub : Option[String]
+  // (when the stations to ask were chosen, once they were)
+  at : Int64
 }
 
-fn peer_search(call : StationTool, cloud : base_codec::Json, home : Option[String], ws : String, args : base_codec::Json) -> Result[String,String] {
-  let stations = collect_workspace_stations(call.plane, ws, cloud)
-  let miss_fanout = "did not answer within 6 s; ask this station alone"
-  let miss_single = "did not answer within 20 s"
-  peer_search_with(
-    stations,
-    call.session,
-    ws,
-    args,
-    SEARCH_COOLDOWN,
-    fn() -> Int64 { clock_monotonic_us() / 1000L },
+// What a step of a search asks for before it can go on.
+enum SearchNeed {
+  NeedsHub(String)
+  NeedsPeers(Array[String],String)
+}
+
+fn PeerSearch::fanout(self : PeerSearch) -> Bool { field(tool_json(self.args),"station").trim() == "" }
+
+fn PeerSearch::wait_ms(self : PeerSearch) -> Int64 { if self.fanout() { SEARCH_FANOUT_MS } else { SEARCH_SINGLE_MS } }
+
+// What is still to be asked, none once the hub answered for the stations or there is none to ask; this station's own
+// part begun with it, so that it is under way while the others are waited for.
+fn PeerSearch::needs(self : PeerSearch, call : StationTool, at : Int64) -> Result[(Option[SearchNeed],PeerSearch),String] {
+  let mut need : Option[SearchNeed] = None
+  let mut local = self.local
+  let _ = peer_search_with(
+    self.stations.to_array(),call.session,self.ws,tool_json(self.args),SEARCH_COOLDOWN,
+    fn() -> Int64 { at },
     SEARCH_UNREACHABLE_COOLDOWN_MS,
     fn(_id : String) -> Bool { false },
-    fn(query : String, kinds : Array[base_codec::Json], limit : base_codec::Json) -> Result[String, String] {
-      match begin_local_search(call, home, ws, query, kinds, limit) {
-        Ok(wait) => match wait.recv_timeout(SEARCH_SINGLE_MS) { Ok(Some(v)) => v; _ => Err("the local search did not answer") }
-        Err(e) => Err(e)
+    fn(query : String, kinds : Array[base_codec::Json], limit : base_codec::Json) -> Result[String,String] {
+      if local.is_none() { local = Some(begin_local_search(call,self.home,self.ws,query,kinds,limit,search_budget_for(self.wait_ms()))) }
+      Err("")
+    },
+    fn(_ws : String, req : base_codec::Json) -> base_codec::Json {
+      match self.hub {
+        Some(raw) => tool_json(raw)
+        // (as answered for none of them, so that this pass ends here)
+        None => { need = Some(NeedsHub(base_codec::json_stringify(req))); base_codec::json_obj([]) }
       }
     },
-    fn(target_ws : String, req : base_codec::Json) -> base_codec::Json {
-      match call.plane {
-        Some(plane) => hub_fanout_wait(plane, target_ws, req, SEARCH_FANOUT_MS)
-        None => base_codec::json_null()
-      }
+    fn(ids : Array[String], req : base_codec::Json, _fanout : Bool) -> Array[SearchPeerOutcome] {
+      need = Some(NeedsPeers(ids,base_codec::json_stringify(req)))
+      // (no outcome: nobody is put aside for it)
+      let out : Array[SearchPeerOutcome] = []
+      for _ in ids { out.push(SearchPeerOutcome::Transient("")) }
+      out
     },
-    fn(ids : Array[String], req : base_codec::Json, fanout : Bool) -> Array[SearchPeerOutcome] {
-      let miss = if fanout { miss_fanout } else { miss_single }
-      match call.plane {
-        Some(plane) => {
-          let replies = host_mesh::ReplyQueue::new(ids.length())
-          let deadline = clock_monotonic_us() / 1000L + (if fanout { SEARCH_FANOUT_MS } else { SEARCH_SINGLE_MS })
-          plane.ask_batch(Some(ws), ids, req, replies)
-          collect_peer_search_replies(ids, replies, deadline, miss)
-        }
-        None => {
-          let out : Array[SearchPeerOutcome] = []
-          for _ in ids { out.push(SearchPeerOutcome::Failed(miss)) }
-          out
-        }
-      }
-    },
-  )
+  )?
+  Ok((need,PeerSearch::{..self,local:local,at:at}))
 }
 
-fn search_request(session : String, ws : String, query : String, kinds : Array[base_codec::Json], limit : base_codec::Json) -> base_codec::Json {
+// The search's next step on a worker.
+fn PeerSearch::step(self : PeerSearch, call : StationTool) -> ToolStep {
+  if host_runtime::cancelled(call.stop) { return ToolSaid(Err(READ_STOPPED)) }
+  // (the hub answered for all of them: nothing is left to ask)
+  if self.hub is Some(raw) && tool_json(raw) is Obj(_) { return self.told(call,Map::new()) }
+  let (need,search) = match self.needs(call,gather_now()) { Ok(n) => n; Err(e) => return ToolSaid(Err(e)) }
+  let plane = match call.plane { Some(p) => p; None => return search.told(call,Map::new()) }
+  match need {
+    None => search.told(call,Map::new())
+    // (5 s more than the hub waits for them: it answers with those that did in time)
+    Some(NeedsHub(request)) => ToolGathers(ToolGather::{call:call,plane:plane,ws:self.ws,from:GatherHub(SEARCH_FANOUT_MS),request:request,until:search.at+SEARCH_FANOUT_MS+5000L,then:GatherSearch(search)})
+    Some(NeedsPeers(ids,request)) => ToolGathers(ToolGather::{call:call,plane:plane,ws:self.ws,from:GatherPeers(ids.to_imm()),request:request,until:search.at+self.wait_ms(),then:GatherSearch(search)})
+  }
+}
+
+fn PeerSearch::after_hub(self : PeerSearch, call : StationTool, answer : String) -> ToolStep { PeerSearch::{..self,hub:Some(answer)}.step(call) }
+
+fn PeerSearch::after_peers(self : PeerSearch, call : StationTool, ids : ImmArray[String], got : ImmArray[Option[host_mesh::PeerReply]]) -> ToolStep {
+  let miss = if self.fanout() { "did not answer within 6 s; ask this station alone" } else { "did not answer within 20 s" }
+  let outcomes : Map[String,SearchPeerOutcome] = Map::new()
+  for i in 0..<ids.length() { outcomes.set(ids[i],match got[i] { Some(r) => peer_reply_to_search_outcome(r); None => SearchPeerOutcome::Failed(miss) }) }
+  self.told(call,outcomes)
+}
+
+// What the agent is told, of what each station came to.
+fn PeerSearch::told(self : PeerSearch, call : StationTool, outcomes : Map[String,SearchPeerOutcome]) -> ToolStep {
+  // (one this search asked is told as it answered this one, and put aside anew where that calls for it, whatever
+  // another search made of it meanwhile)
+  for id in outcomes.keys() { SEARCH_COOLDOWN.clear(id) }
+  let mut chosen = false
+  let out = peer_search_with(
+    self.stations.to_array(),call.session,self.ws,tool_json(self.args),SEARCH_COOLDOWN,
+    // (the stations as they were chosen, then what came of them now)
+    fn() -> Int64 { if chosen { gather_now() } else { chosen = true; self.at } },
+    SEARCH_UNREACHABLE_COOLDOWN_MS,
+    fn(_id : String) -> Bool { false },
+    fn(_query : String, _kinds : Array[base_codec::Json], _limit : base_codec::Json) -> Result[String,String] {
+      match self.local {
+        Some(Ok(wait)) => match host_runtime::wait_until(wait,call.stop,SEARCH_SINGLE_MS) { Got(v) => v; _ => Err("the local search did not answer") }
+        Some(Err(e)) => Err(e)
+        None => Err("search unavailable")
+      }
+    },
+    fn(_ws : String, _req : base_codec::Json) -> base_codec::Json { match self.hub { Some(raw) => tool_json(raw); None => base_codec::json_null() } },
+    fn(ids : Array[String], _req : base_codec::Json, _fanout : Bool) -> Array[SearchPeerOutcome] {
+      let out : Array[SearchPeerOutcome] = []
+      for id in ids {
+        // (one put aside as the stations were chosen, heard of since)
+        out.push(match outcomes.get(id) { Some(o) => o; None => SearchPeerOutcome::Transient("unreachable recently; ask this station alone to retry") })
+      }
+      out
+    },
+    directory_warning=self.directory_warning,
+  )
+  // (what a stop left out is not a station that did not answer)
+  ToolSaid(if host_runtime::cancelled(call.stop) { Err(READ_STOPPED) } else { out })
+}
+
+fn peer_search(call : StationTool, cloud : base_codec::Json, home : Option[String], ws : String, args : base_codec::Json) -> Result[ToolStep,String] {
+  let (stations, directory_warning) = collect_workspace_stations_with_warning(call.plane, ws, cloud, stop=call.stop)
+  if host_runtime::cancelled(call.stop) { return Err(READ_STOPPED) }
+  Ok(PeerSearch::{stations:stations.to_imm(),directory_warning:directory_warning,ws:ws,args:base_codec::json_stringify(args),home:home,local:None,hub:None,at:0L}.step(call))
+}
+
+fn search_request(session : String, ws : String, query : String, kinds : Array[base_codec::Json], limit : base_codec::Json, budget_ms : Int64) -> base_codec::Json {
   base_codec::json_obj([
     ("method",base_codec::json_str("search.query")),("session",base_codec::json_str(session)),
     ("workspace",base_codec::json_str(ws)),
     ("query",base_codec::json_str(query)),("kinds",base_codec::json_arr(kinds)),("limit",limit),
+    ("budgetMs",base_codec::json_int(budget_ms.to_int())),
   ])
 }
 
-fn begin_local_search(call : StationTool, home : Option[String], ws : String, query : String, kinds : Array[base_codec::Json], limit : base_codec::Json) -> Result[Channel[Result[String,String]],String] {
+fn begin_local_search(call : StationTool, home : Option[String], ws : String, query : String, kinds : Array[base_codec::Json], limit : base_codec::Json, budget_ms : Int64) -> Result[Channel[Result[String,String]],String] {
   let service = match call.upkeep { Some(h) => h; None => return Err("search unavailable") }
   let viewer = host_upkeep::UpkeepViewer::{workspace:ws,home:home==Some(ws),scopes:["write"],email:"",lang:"",manage:false}
   let request = base_codec::json_obj([
     ("query",base_codec::json_str(query)),("kinds",base_codec::json_arr(kinds)),("limit",limit),
+    ("budgetMs",base_codec::json_int(budget_ms.to_int())),
   ])
   service.request(host_upkeep::UpkeepRequest::Search(viewer,base_codec::json_stringify(request)))
 }
@@ -339,39 +479,36 @@ fn search_section(name : String, station_id : String, result : Result[String,Str
   "## "+name+"\n"+match result { Ok(raw) => format_search_groups(raw, station_id=station_id); Err(e) => "Not searched: "+e }
 }
 
-// The hub's answers to a fanout by station, null where it gave none (not carrying the workspace, failed, late).
-fn hub_fanout_wait(plane : host_mesh::PlaneInbox, ws : String, request : base_codec::Json, ms : Int64) -> base_codec::Json {
-  let queue = host_mesh::ReplyQueue::new(1)
-  let _ = plane.fanout_to(ws,request,ms,host_mesh::Reply::{queue:queue,token:0L,wake:0L})
-  match queue.recv_timeout(ms+5000L) {
-    Ok(Some(r)) => match r.result { Ok(a) => a.json(); Err(_) => base_codec::json_null() }
-    _ => base_codec::json_null()
+fn hub_search_outcome(got : base_codec::Json) -> Result[String, String] {
+  if !(got is Obj(_)) { return Err("not connected to the workspace's hub now; ask this station alone") }
+  let ok = prop(got, "ok")
+  if ok is Null || !(prop(got, "error") is Null) {
+    let code = field(got, "code")
+    let err = field(got, "error")
+    let why = if code == "sleeping" {
+      "asleep; ask this station alone to wake it"
+    } else if err != "" {
+      sanitize_search_error(err)
+    } else if code != "" {
+      sanitize_search_error(code)
+    } else {
+      "did not answer"
+    }
+    return Err(why)
   }
+  Ok(base_codec::json_stringify(ok))
 }
 
-// One station's part of a search through the hub (search/tool.ts): its groups, or why it was not searched.
-fn hub_search_section(name : String, station_id : String, got : base_codec::Json) -> String {
-  if !(got is Obj(_)) { return "## "+name+"\nNot searched: not connected to the workspace's hub now; ask this station alone" }
-  let ok = prop(got,"ok")
-  if ok is Null || !(prop(got,"error") is Null) {
-    let why = if field(got,"code") == "sleeping" { "asleep; ask this station alone to wake it" } else { field(got,"error") }
-    return "## "+name+"\nNot searched: "+why
-  }
-  search_section(name,station_id,Ok(base_codec::json_stringify(ok)))
+// The other station a skill read of `raw_station` asks, none where it is this one's own.
+fn skill_peer(stations : Array[SearchPeerEntry], raw_station : String) -> Result[Option[String], String] {
+  if raw_station == "" { return Ok(None) }
+  let target = resolve_station_entries(stations, raw_station, true)?[0]
+  Ok(if target.here { None } else { Some(target.id) })
 }
 
-fn skill_read_with(
-  stations : Array[SearchPeerEntry],
-  raw_station : String,
-  params : base_codec::Json,
-  read_local : () -> Result[String, String],
-  ask_remote : (String, base_codec::Json) -> Result[base_codec::Json, String],
-) -> Result[String, String] {
-  if raw_station == "" { return read_local() }
-  let matched = resolve_station_entries(stations, raw_station, true)?
-  let target = matched[0]
-  if target.here { return read_local() }
-  let answer = match ask_remote(target.id, params) {
+// What station `raw_station` answered a skill read, as the agent is told it.
+fn skill_told(raw_station : String, got : Result[base_codec::Json, String]) -> Result[String, String] {
+  let answer = match got {
     Ok(j) => j
     Err(e) => {
       if station_common::ascii_lower(e).contains("unknown method") {

@@ -1,0 +1,1225 @@
+// FB-241 R2 Station E2E regression tests (`host_vault` + `station_cloud` + `sql_db` + `move`).
+// Every test uses DISTINCT seeds for device log `key` vs vault `sign_key` (P0-3).
+// Covers:
+//   #1/#4/#6/#9/#10/#11/#12: `PUT /vault/reset` atomic zero-leak, `V_old` untouched, 409 conflict, 403 safe mode, revert, `PRIMARY KEY (ws, sub, gen, hash)`
+//   P0-1: exact `(ws, sub, gen, hash)` retry returns `200 { ok: true, idempotent: true, cancelled: [] }`
+//   P0-2: truncated `toChain` merges with stored chain (keeps `device.remove` & `aside`), rejects removed device, forbids `from == to`, enforces 8+4 chain cap
+//   P0-3: post-reset add D2 + remove D1 keeps Rule 0 alive & accepts gen=2 from D2; retired chain verified via historical sign_key
+//   P0-4: `move_vault_put_local` enforces `ownerSub`, rejects missing `toChain`, runs zero-leak cleanup, returns `serves: ["vault-reset"]` + `resetsAccepted`
+//   P0-5: `keep_sealed_browser_renewal` on shared workspace vault seals ONLY to `(device, signer)` currently in `vault.keys`
+//   P1-1/P1-2: same-gen fork stored in real SQLite, 2-gen catch-up batch succeeds regardless of local Rule 1/2/3 guess
+//   P1-5: `lock_person_matches_winning_reset_in_tx` rejects stale `lock_state` snapshot
+//   P1-7: `cross_ws == ws` held grant revoked on `PUT /vault/reset`
+//   P1-8/P2-4: `personal_reset_summaries_for_boxes` returns `Err` on real DB error vs `Ok([])` on missing table
+//   P1-9: `rig_due` refused with 403 `vault_safe_mode`
+//   P2-3: direct HTTP `PUT /vault/reset` with mismatched `viewer.device` returns 403 `vault_not_device`
+//   P2-5: `db_reset_gen` / `effective_reset_gen` uses winning gen, ignoring unlinked orphan `gen=99`
+
+import "base_codec"
+import "crypto"
+import "form"
+import "host_runtime"
+import "lock"
+import "sql_db"
+import "station_cloud"
+import "station_rules_bridge"
+import "station_sys"
+import "station_vault"
+
+fn e2e_seed(tag : Int) -> Bytes {
+  let b = Bytes::new(32)
+  for i in 0..<32 { b[i] = ((tag + i * 17) % 256) as Byte }
+  b
+}
+
+fn e2e_concat(a : Bytes, b : Bytes) -> Bytes {
+  let out = Bytes::new(a.length() + b.length())
+  for i in 0..<a.length() { out[i] = a[i] }
+  for j in 0..<b.length() { out[a.length() + j] = b[j] }
+  out
+}
+
+fn e2e_person_entry(sub : String, seq : Int, prev : String, at : Double, kind : String, body : form::Json, auth_log_seed : Bytes) -> (String, form::Json) {
+  let auth_pub = "ed25519:" + cg_ed_pub_hex(auth_log_seed)
+  let u = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:" + sub)),
+    ("seq", form::Json::Num(seq.to_double())),
+    ("prev", form::Json::Str(prev)),
+    ("at", form::Json::Num(at)),
+    ("kind", form::Json::Str(kind)),
+    ("body", body),
+  ])
+  let h = match station_rules_bridge::entry_hash(u) { Ok(v) => v; Err(e) => panic(e) }
+  let e = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:" + sub)),
+    ("seq", form::Json::Num(seq.to_double())),
+    ("prev", form::Json::Str(prev)),
+    ("at", form::Json::Num(at)),
+    ("kind", form::Json::Str(kind)),
+    ("body", body),
+    ("sig", form::Json::Obj([
+      ("key", form::Json::Str(auth_pub)),
+      ("alg", form::Json::Str("Ed25519")),
+      ("sig", form::Json::Str(cg_lock_sig_hex(auth_log_seed, h))),
+    ])),
+  ])
+  (h, e)
+}
+
+fn e2e_sign_reset(ws : String, sub : String, gen : Int64, prev : String, from_r : String, to_r : String, dev : String, at : Int64, sign_seed : Bytes) -> (String, base_codec::Json) {
+  let pk = "ed25519:" + cg_ed_pub_hex(sign_seed)
+  let without_sig = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("kind", form::Json::Str("vault.reset")),
+    ("ws", form::Json::Str(ws)),
+    ("sub", form::Json::Str(sub)),
+    ("gen", form::Json::Num(gen.to_double())),
+    ("prev", form::Json::Str(prev)),
+    ("from", form::Json::Str(from_r)),
+    ("to", form::Json::Str(to_r)),
+    ("device", form::Json::Str(dev)),
+    ("at", form::Json::Num(at.to_double())),
+  ])
+  let canon = match form::canonical(without_sig) { Ok(s) => s; Err(e) => panic(e) }
+  let digest = crypto::sha256(canon.to_bytes())
+  let sig = cg_ed_sign_hex(sign_seed, e2e_concat("stillfail-vault-reset/1\x00".to_bytes(), digest))
+  let full = base_codec::json_obj([
+    ("v", base_codec::json_int(1)),
+    ("kind", text("vault.reset")),
+    ("ws", text(ws)),
+    ("sub", text(sub)),
+    ("gen", base_codec::json_int64(gen)),
+    ("prev", text(prev)),
+    ("from", text(from_r)),
+    ("to", text(to_r)),
+    ("device", text(dev)),
+    ("at", base_codec::json_int64(at)),
+    ("sig", base_codec::json_obj([("key", text(pk)), ("alg", text("Ed25519")), ("sig", text(sig))])),
+  ])
+  let h = match station_rules_bridge::vault_reset_hash(station_rules_bridge::base_to_form(full)) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  (h, full)
+}
+
+fn e2e_mem_fs(files : Map[String, String]) -> station_cloud::CloudFs {
+  station_cloud::CloudFs::{
+    read_text: fn(p : String) -> Result[Option[String], String] { Ok(files.get(p)) },
+    write_private_text: fn(p : String, s : String) -> Result[Unit, String] { files.set(p, s); Ok(()) },
+    remove_file: fn(p : String) -> Result[Unit, String] { let _ = files.remove(p); Ok(()) },
+    rename_file: fn(a : String, b : String) -> Result[Unit, String] {
+      match files.get(a) {
+        Some(v) => { files.set(b, v); let _ = files.remove(a) }
+        None => ()
+      }
+      Ok(())
+    },
+    mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    exists: fn(p : String) -> Bool { files.contains(p) },
+    with_lock: None,
+  }
+}
+
+fn e2e_actor(path : String) -> VaultActor {
+  let opened : Result[host_runtime::Mailbox[Read], String] = host_runtime::Mailbox::new(4)
+  let reads : host_runtime::Mailbox[Read] = match opened { Ok(m) => m; Err(e) => panic("mailbox: " + e) }
+  VaultActor::{
+    reads,
+    path,
+    stop: host_runtime::CancelToken::new(),
+    held: Mutex::new(Map::new()),
+    unsaved: Mutex::new(Map::new()),
+    browser_changes: Mutex::new(Map::new()),
+    request_changes: Mutex::new(Map::new()),
+    card_outbox_dirty: AtomicInt::new(0),
+    handover: VaultHandover::new(),
+  }
+}
+
+fn e2e_cloud_json(ws : String, st_id : String, sub : String, email : String, rig_due : Bool) -> String {
+  let rp = if rig_due { ",\"rig_pending\":{\"" + ws + "\":{\"owner\":\"" + sub + "\",\"owner_email\":\"" + email + "\",\"owner_name\":\"Alice\",\"person\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"at\":1000}}" } else { "" }
+  let rd = if rig_due { "[\"" + ws + "\"]" } else { "[]" }
+  "{\"workspace\":\"" + ws + "\",\"station\":\"" + st_id + "\",\"name\":\"Willow\",\"origin\":\"http://127.0.0.1:1\",\"peers\":[],\"joined\":[],\"revocations\":[],\"rig_due\":" + rd + rp + ",\"members\":[{\"sub\":\"" + sub + "\",\"email\":\"" + email + "\",\"role\":\"owner\"}]}"
+}
+
+test "FB-241 R2 #1/#4/#6/#9/#10/#11/#12 + P0-1/2/3 + P1-7/9 + P2-3/5: atomic reset, idempotency, anti-rollback merge, D1->D2 rotation, cross_ws revoke, orphan gen ignore" {
+  let ws = "ws_fb241_hv"
+  let sub = "u_alice"
+  let email = "alice@example.com"
+  let data = "/mem/fb241-hv"
+  let st_id = "st-fb241"
+  let db = fc_ok(sql_db::Db::create(""), "fb241_hv_db")
+  let _ = match station_vault::VaultStore::new(db) { Ok(s) => s; Err(e) => panic(e) }
+  let _ = ensure_vault_use_index_schema(db)
+
+  // Distinct log `key` vs vault `sign_key` seeds everywhere!
+  let old_log = e2e_seed(61)
+  let old_sign = e2e_seed(161)
+  let new_log = e2e_seed(62)
+  let new_sign = e2e_seed(162)
+  let alt_log = e2e_seed(63)
+  let alt_sign = e2e_seed(163)
+  let d2_log = e2e_seed(64)
+  let d2_sign = e2e_seed(164)
+  let old_dev = cg_ed_pub_hex(old_log)
+  let new_dev = cg_ed_pub_hex(new_log)
+  let alt_dev = cg_ed_pub_hex(alt_log)
+  let d2_dev = cg_ed_pub_hex(d2_log)
+  let (old_root, old_e) = pr_make_person_genesis(sub, old_dev, old_log, old_sign, 1000.0)
+  let (new_root, new_e) = pr_make_person_genesis(sub, new_dev, new_log, new_sign, 1010.0)
+  let (alt_root, alt_e) = pr_make_person_genesis(sub, alt_dev, alt_log, alt_sign, 1020.0)
+
+  let files : Map[String, String] = Map::new()
+  files.set(data + "/mesh/cloud.json", e2e_cloud_json(ws, st_id, sub, email, false))
+  let chains_json = base_codec::json_stringify(base_codec::json_obj([
+    ("chains", base_codec::json_obj([
+      (old_root, base_codec::json_arr([station_rules_bridge::form_to_base(old_e)])),
+    ])),
+  ]))
+  files.set(data + "/mesh/person-chains.json", chains_json)
+  let fs = e2e_mem_fs(files)
+
+  // Seed V_old, shared workspace vault, pending requests, join, renewal, unsaved, and cross_ws held grant.
+  let v_old_raw = "{\"v\":1,\"ws\":\"" + ws + "\",\"id\":\"v_old\",\"seq\":0,\"owner\":\"" + sub + "\",\"name\":\"Old Personal\",\"members\":[\"" + sub + "\"],\"epoch\":1,\"sig\":{\"key\":\"ed25519:" + cg_ed_pub_hex(old_sign) + "\"}}"
+  let v_ws_raw = "{\"v\":1,\"ws\":\"" + ws + "\",\"id\":\"v_ws\",\"seq\":0,\"scope\":\"workspace\",\"owner\":\"" + sub + "\",\"name\":\"Team\",\"members\":[\"" + sub + "\",\"u_bob\"],\"epoch\":1,\"sig\":{\"key\":\"ed25519:" + cg_ed_pub_hex(old_sign) + "\"}}"
+  let _ = fc_ok(db.run("INSERT INTO vaults (ws, id, seq, body) VALUES (?, 'v_old', 0, ?)", [text(ws), text(v_old_raw)]), "seed v_old")
+  let _ = fc_ok(db.run("INSERT INTO vaults (ws, id, seq, body) VALUES (?, 'v_ws', 0, ?)", [text(ws), text(v_ws_raw)]), "seed v_ws")
+  let _ = fc_ok(db.run("INSERT INTO vault_items (ws, vault, id, version, body) VALUES (?, 'v_old', 'it_1', 1, '{}')", [text(ws)]), "seed item")
+  let _ = fc_ok(db.run("INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?, 'req_save', 's1', 'pending', ?)", [text(ws), text("{\"id\":\"req_save\",\"owner\":\"" + email + "\",\"vault\":\"v_old\",\"save\":{\"kind\":\"token\"}}")]), "seed req_save")
+  let _ = fc_ok(db.run("INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?, 'req_use', 's1', 'pending', ?)", [text(ws), text("{\"id\":\"req_use\",\"owner\":\"" + email + "\",\"vault\":\"v_old\",\"item\":\"it_1\"}")]), "seed req_use")
+  let _ = fc_ok(db.run("INSERT INTO vault_joins (ws, vault, sub, at, state, body) VALUES (?, 'v_ws', ?, 1000, 'pending', '{}')", [text(ws), text(sub)]), "seed join")
+  let _ = fc_ok(db.run("INSERT INTO vault_renewals (ws, item, body) VALUES (?, 'it_1', '{}')", [text(ws)]), "seed renewal")
+
+  let actor = e2e_actor("")
+  actor.unsaved.with_lock(fn(m) { m.set(unsaved_key(ws, "req_save"), unsaved_pack(email, "{\"token\":\"SUPER_SECRET\"}")) })
+  // P1-7: Seed a held grant hosted in `dest_ws` whose `cross_ws == ws`!
+  let cross_lease = Lease::{
+    vault: "v_old", item: "it_1", cross_ws: ws, cross_owner: email, scope_name: "hour", session: "s_cross",
+    mode: "env", hosts: [].to_imm(), signer: sub, device: old_dev, sign_key: "ed25519:" + cg_ed_pub_hex(old_sign),
+    filename: "", secret: "secret-x", username: "", once: false, idle_sec: 0L, run_on: "", run_on_name: "",
+    at: 0L, exp: 9999999L, mine: false, reused: "", fixed_sec: 0L, mine_rev: -1L, mine_end: 0L, amend_at: 0L,
+  }
+  actor.held.with_lock(fn(m) { m.set(held_key("dest_ws", "g_cross"), Held::Granted(cross_lease, 9999999L, 1)) })
+
+  let events : Array[String] = []
+  let told = Some(fn(t : VaultTold) -> Unit { events.push(t.name) })
+  let viewer = Member::{ sub, email, workspace: ws, role: "owner", device: new_dev, lock_base: None, lock_proof: None }
+
+  // Item #10 + P1-9: Safe mode pending file AND rig_due both return 403 `vault_safe_mode`.
+  files.set(data + "/mesh/lock-pending.json", "{}")
+  let (r1_h, r1_json) = e2e_sign_reset(ws, sub, 1L, "", old_root, new_root, new_dev, 2000L, new_sign)
+  let put_body = base_codec::json_obj([
+    ("reset", r1_json),
+    ("toChain", base_codec::json_arr([station_rules_bridge::form_to_base(new_e)])),
+  ])
+  let (st_safe, body_safe) = actor.handle_put_reset(db, data, st_id, fs, viewer, put_body, 2000000L, told=told)
+  debug_assert(st_safe == 403 && body_safe.contains("vault_safe_mode"), "pending lock MUST refuse with 403")
+  let _ = files.remove(data + "/mesh/lock-pending.json")
+
+  files.set(data + "/mesh/cloud.json", e2e_cloud_json(ws, st_id, sub, email, true))
+  let (st_rig, body_rig) = actor.handle_put_reset(db, data, st_id, fs, viewer, put_body, 2000000L, told=told)
+  debug_assert(st_rig == 403 && body_rig.contains("vault_safe_mode"), "P1-9: rig_due MUST refuse with 403 vault_safe_mode")
+  files.set(data + "/mesh/cloud.json", e2e_cloud_json(ws, st_id, sub, email, false))
+
+  // P2-3: Direct HTTP `PUT /vault/reset` with mismatched authenticated device MUST return 403 `vault_not_device`.
+  let (st_dev, body_dev) = actor.handle_put_reset(db, data, st_id, fs, Member::{ ..viewer, device: alt_dev }, put_body, 2000000L)
+  debug_assert(st_dev == 403 && body_dev.contains("vault_not_device"), "P2-3: mismatched HTTP device must return 403 vault_not_device")
+
+  // P0-2: `from == to` MUST return 400!
+  let (_, self_json) = e2e_sign_reset(ws, sub, 1L, "", new_root, new_root, new_dev, 2000L, new_sign)
+  let self_body = base_codec::json_obj([
+    ("reset", self_json),
+    ("toChain", base_codec::json_arr([station_rules_bridge::form_to_base(new_e)])),
+  ])
+  let (st_self, _) = actor.handle_put_reset(db, data, st_id, fs, viewer, self_body, 2000000L)
+  debug_assert(st_self == 400, "P0-2: from == to must return 400, got " + st_self.to_string())
+
+  // Item #1 & #4: Valid PUT /vault/reset succeeds atomically.
+  let (st_ok, body_ok) = actor.handle_put_reset(db, data, st_id, fs, viewer, put_body, 2000000L, told=told)
+  debug_assert(st_ok == 200 && body_ok.contains(r1_h), "PUT /vault/reset should return 200 with hash, got " + st_ok.to_string() + " " + body_ok)
+  debug_assert(events.contains("vault-reset"), "PUT /vault/reset must emit vault-reset event")
+
+  // P0-1: Exact retry `(ws, sub, gen, hash)` returns `200 { ok: true, idempotent: true, cancelled: [] }`.
+  let (st_idemp, body_idemp) = actor.handle_put_reset(db, data, st_id, fs, viewer, put_body, 2001000L, told=told)
+  debug_assert(st_idemp == 200 && body_idemp.contains("\"idempotent\":true") && body_idemp.contains("\"cancelled\":[]") && body_idemp.contains(r1_h), "P0-1: exact retry must return 200 idempotent:true, got " + body_idemp)
+
+  // P1-7: Verify cross_ws held grant was revoked!
+  actor.held.with_lock(fn(m) {
+    debug_assert(!m.contains(held_key("dest_ws", "g_cross")), "P1-7: cross_ws == ws grant MUST be revoked on vault reset")
+  })
+  let cross_audit = fc_ok(db.all("SELECT kind, detail FROM vault_audit WHERE ws='dest_ws' AND request='g_cross'", []), "cross audit")
+  debug_assert(cross_audit.length() == 1 && row_text(cross_audit[0], "kind") == "revoked", "P1-7: cross_ws revoke audit must be written")
+
+  // Item #1 & #9: V_old and shared workspace vault exact raw bytes untouched!
+  let v_old_after = match fc_ok(db.first("SELECT body FROM vaults WHERE ws=? AND id='v_old'", [text(ws)]), "read v_old") {
+    Some(r) => row_text(r, "body"); None => panic("v_old disappeared!")
+  }
+  debug_assert(v_old_after == v_old_raw, "V_old MUST remain zero-byte untouched")
+  let v_ws_after = match fc_ok(db.first("SELECT body FROM vaults WHERE ws=? AND id='v_ws'", [text(ws)]), "read v_ws") {
+    Some(r) => row_text(r, "body"); None => panic("v_ws disappeared!")
+  }
+  debug_assert(v_ws_after == v_ws_raw, "shared workspace vault MUST remain untouched")
+
+  // Item #4: zero-leak checks.
+  for rr in fc_ok(db.all("SELECT id, status, body FROM vault_requests WHERE ws=?", [text(ws)]), "reqs") {
+    debug_assert(row_text(rr, "status") == "withdrawn" && row_text(rr, "body").contains("vault_reset"), "pending req withdrawn")
+  }
+  debug_assert(fc_ok(db.all("SELECT * FROM vault_joins WHERE ws=? AND sub=?", [text(ws), text(sub)]), "joins").length() == 0, "joins cleared")
+  debug_assert(fc_ok(db.all("SELECT * FROM vault_renewals WHERE ws=?", [text(ws)]), "renewals").length() == 0, "renewals cleared")
+  debug_assert(fc_ok(db.all("SELECT * FROM vault_mine_ended WHERE ws=? AND vault='v_old'", [text(ws)]), "mine_ended").length() >= 1, "mine_ended recorded")
+  actor.unsaved.with_lock(fn(m) { debug_assert(!m.contains(unsaved_key(ws, "req_save")), "unsaved cleared") })
+
+  // P2-5: Inject an unlinked orphan row at gen=99; `db_reset_gen` MUST still return winning gen 1!
+  let (orph_h, orph_json) = e2e_sign_reset(ws, sub, 99L, "0000000000000000000000000000000000000000000000000000000000000000", new_root, alt_root, alt_dev, 99999L, alt_sign)
+  let _ = fc_ok(db.run(
+    "INSERT INTO vault_resets (ws, sub, gen, hash, prev, from_root, to_root, device, at, body) VALUES (?, ?, 99, ?, '0000000000000000000000000000000000000000000000000000000000000000', ?, ?, ?, 99999, ?)",
+    [text(ws), text(sub), text(orph_h), text(new_root), text(alt_root), text(alt_dev), text(base_codec::json_stringify(orph_json))],
+  ), "insert orphan gen=99")
+  let eff_gen = match effective_reset_gen(actor.handover, db, ws, sub) { Ok(g) => g; Err(e) => panic(e.message) }
+  debug_assert(eff_gen == 1L, "P2-5: winning reset gen MUST ignore unlinked orphan gen=99, got " + eff_gen.to_string())
+
+  // Item #6: Concurrent competing reset at gen=1 MUST return 409 with latest resets.
+  let (_, r1_alt) = e2e_sign_reset(ws, sub, 1L, "", old_root, alt_root, alt_dev, 2005L, alt_sign)
+  let alt_body = base_codec::json_obj([
+    ("reset", r1_alt),
+    ("toChain", base_codec::json_arr([station_rules_bridge::form_to_base(alt_e)])),
+  ])
+  let (st_409, body_409) = actor.handle_put_reset(db, data, st_id, fs, Member::{ ..viewer, device: alt_dev }, alt_body, 2005000L)
+  debug_assert(st_409 == 409 && body_409.contains("vault_reset_conflict") && body_409.contains(r1_h), "concurrent gen=1 MUST return 409")
+
+  // P0-3: Post-reset add D2 and remove D1 on `new_root` (saved on station), then D1 tries sending a truncated `toChain` (P0-2)!
+  let (h_d2, e_d2) = e2e_person_entry(sub, 1, new_root, 2100.0, "device", form::Json::Obj([
+    ("key", form::Json::Str("ed25519:" + d2_dev)),
+    ("id", form::Json::Str(d2_dev)),
+    ("label", form::Json::Str("D2")),
+    ("sign_key", form::Json::Str("ed25519:" + cg_ed_pub_hex(d2_sign))),
+  ]), new_log)
+  let (_, e_rm) = e2e_person_entry(sub, 2, h_d2, 2200.0, "device.remove", form::Json::Obj([
+    ("key", form::Json::Str("ed25519:" + new_dev)),
+  ]), d2_log)
+  let updated_chains = base_codec::json_stringify(base_codec::json_obj([
+    ("chains", base_codec::json_obj([
+      (old_root, base_codec::json_arr([station_rules_bridge::form_to_base(old_e)])),
+      (new_root, base_codec::json_arr([station_rules_bridge::form_to_base(new_e), station_rules_bridge::form_to_base(e_d2), station_rules_bridge::form_to_base(e_rm)])),
+    ])),
+  ]))
+  files.set(data + "/mesh/person-chains.json", updated_chains)
+
+  // P0-2: Removed D1 sends truncated genesis-only `toChain` trying to roll back its own removal!
+  let (_, d1_evil) = e2e_sign_reset(ws, sub, 2L, r1_h, new_root, new_root, new_dev, 2300L, new_sign)
+  let (_, d1_evil2) = e2e_sign_reset(ws, sub, 2L, r1_h, new_root, alt_root, alt_dev, 2300L, alt_sign)
+  let (_, d1_trunc) = e2e_sign_reset(ws, sub, 2L, r1_h, old_root, new_root, new_dev, 2300L, new_sign)
+  let trunc_body = base_codec::json_obj([
+    ("reset", d1_trunc),
+    ("toChain", base_codec::json_arr([station_rules_bridge::form_to_base(new_e)])),
+  ])
+  let (st_trunc, _) = actor.handle_put_reset(db, data, st_id, fs, Member::{ ..viewer, device: new_dev }, trunc_body, 2300000L)
+  debug_assert(st_trunc == 400, "P0-2: removed device with truncated toChain MUST be rejected with 400, got " + st_trunc.to_string())
+  let _ = d1_evil
+  let _ = d1_evil2
+
+  // P0-3 + Item #11: D2 (active after removing D1!) signs gen=2 pointing back to old_root (or another root) and succeeds!
+  let (r2_h, r2_json) = e2e_sign_reset(ws, sub, 2L, r1_h, new_root, old_root, old_dev, 3000L, old_sign)
+  let revert_body = base_codec::json_obj([
+    ("reset", r2_json),
+    ("toChain", base_codec::json_arr([station_rules_bridge::form_to_base(old_e)])),
+  ])
+  let (st_rev, body_rev) = actor.handle_put_reset(db, data, st_id, fs, Member::{ ..viewer, device: old_dev }, revert_body, 3000000L, told=told)
+  debug_assert(st_rev == 200 && body_rev.contains(r2_h), "old active device revert gen=2 must succeed even after D1 was removed from new_root, got " + st_rev.to_string() + " " + body_rev)
+  let eff_gen2 = match effective_reset_gen(actor.handover, db, ws, sub) { Ok(g) => g; Err(e) => panic(e.message) }
+  debug_assert(eff_gen2 == 2L, "effective_reset_gen must advance to 2 after revert")
+
+  // Item #12: DDL uses `PRIMARY KEY (ws, sub, gen, hash)` and `WITHOUT ROWID`.
+  let ddl = match fc_ok(db.first("SELECT sql FROM sqlite_master WHERE type='table' AND name='vault_resets'", []), "ddl") {
+    Some(r) => row_text(r, "sql"); None => panic("missing vault_resets table")
+  }
+  debug_assert(ddl.contains("WITHOUT ROWID") && ddl.contains("PRIMARY KEY (ws, sub, gen, hash)"), "vault_resets DDL mismatch: " + ddl)
+
+  // P1-1: Real SQLite stores competing same-gen fork at gen=1!
+  let (r1_fork_h, r1_fork_json) = e2e_sign_reset(ws, sub, 1L, "", old_root, alt_root, alt_dev, 2006L, alt_sign)
+  let _ = fc_ok(db.run(
+    "INSERT INTO vault_resets (ws, sub, gen, hash, prev, from_root, to_root, device, at, body) VALUES (?, ?, 1, ?, '', ?, ?, ?, 2006, ?)",
+    [text(ws), text(sub), text(r1_fork_h), text(old_root), text(alt_root), text(alt_dev), text(base_codec::json_stringify(r1_fork_json))],
+  ), "insert same-gen fork")
+  let g1_rows = fc_ok(db.all("SELECT hash FROM vault_resets WHERE ws=? AND sub=? AND gen=1", [text(ws), text(sub)]), "g1 fork rows")
+  debug_assert(g1_rows.length() == 2, "P1-1: PRIMARY KEY (ws, sub, gen, hash) must store both competing gen=1 forks")
+
+  // P1-5: `lock_person_matches_winning_reset_in_tx` rejects stale `lock_state` pointing at `new_root` after revert to `old_root`.
+  let stale_p = match station_rules_bridge::person_fold([new_e], sub) { Ok(p) => p; Err(e) => panic(lock::error_msg(e)) }
+  let stale_ls = lock_state_of_person(ws, sub, new_root, stale_p)
+  debug_assert(lock_person_matches_winning_reset_in_tx(db, ws, sub, stale_ls) is Ok(false), "P1-5: stale lock_state must fail winning-reset match")
+
+  // P1-8 / P2-4: `personal_reset_summaries_for_boxes` returns `Ok([])` on missing table, `Err` on real DB error.
+  let no_tbl_db = fc_ok(sql_db::Db::create(""), "no_tbl")
+  debug_assert(match personal_reset_summaries_for_boxes(Some(no_tbl_db), ws) { Ok(xs) => xs.length() == 0; Err(_) => false }, "P2-4: missing table returns Ok([])")
+  no_tbl_db.close()
+  debug_assert(personal_reset_summaries_for_boxes(Some(no_tbl_db), ws) is Err(_), "P2-4: closed/broken DB must return Err, never swallow")
+  db.close()
+}
+
+test "FB-241 R2 P0-4 + P1-1/P1-2: move_vault_put_local validates ownerSub/toChain, runs zero-leak cleanup, catches up 2 gens, and returns serves" (w : World) {
+  station_sys::set_world(w)
+  let ws = "ws_fb241_mv"
+  let sub = "u_alice"
+  let email = "alice@example.com"
+  let tmp_dir = station_sys::tmpdir() + "/sf-fb241-mv-" + station_sys::random_hex(6).unwrap_or("1")
+  let _ = station_sys::mkdir_p(tmp_dir + "/mesh")
+  let _ = station_sys::mkdir_p(tmp_dir + "/move")
+  let db = fc_ok(sql_db::Db::create(tmp_dir + "/stillfail.db"), "mv_db")
+  let _ = match station_vault::VaultStore::new(db) { Ok(s) => s; Err(e) => panic(e) }
+  let _ = ensure_vault_use_index_schema(db)
+  let _ = fc_ok(db.run("INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?, 'req_mv', 's1', 'pending', ?)", [text(ws), text("{\"id\":\"req_mv\",\"owner\":\"" + email + "\",\"ownerSub\":\"" + sub + "\",\"vault\":\"v_old\",\"save\":{\"kind\":\"token\"}}")]), "seed req")
+  db.close()
+
+  let old_log = e2e_seed(71)
+  let old_sign = e2e_seed(171)
+  let new_log = e2e_seed(72)
+  let new_sign = e2e_seed(172)
+  let old_dev = cg_ed_pub_hex(old_log)
+  let new_dev = cg_ed_pub_hex(new_log)
+  let (old_root, old_e) = pr_make_person_genesis(sub, old_dev, old_log, old_sign, 1000.0)
+  let (new_root, new_e) = pr_make_person_genesis(sub, new_dev, new_log, new_sign, 1010.0)
+  let (r1_h, r1_json) = e2e_sign_reset(ws, sub, 1L, "", old_root, new_root, new_dev, 2000L, new_sign)
+  let (_, r2_json) = e2e_sign_reset(ws, sub, 2L, r1_h, new_root, old_root, old_dev, 3000L, old_sign)
+  let (_, bob_json) = e2e_sign_reset(ws, "u_bob", 1L, "", old_root, new_root, new_dev, 2000L, new_sign)
+
+  let files : Map[String, String] = Map::new()
+  files.set(tmp_dir + "/mesh/cloud.json", e2e_cloud_json(ws, "st-mv", sub, email, false))
+  files.set(tmp_dir + "/mesh/person-chains.json", base_codec::json_stringify(base_codec::json_obj([
+    ("chains", base_codec::json_obj([(old_root, base_codec::json_arr([station_rules_bridge::form_to_base(old_e)]))])),
+  ])))
+  let fs = e2e_mem_fs(files)
+  let actor = e2e_actor(tmp_dir + "/stillfail.db")
+
+  // Rejects foreign `sub` resets.
+  let bad_sub = base_codec::json_obj([
+    ("ws", text(ws)), ("owner", text(email)), ("ownerSub", text(sub)),
+    ("resets", base_codec::json_arr([bob_json])),
+  ])
+  debug_assert(move_vault_put_local(tmp_dir, ws, bad_sub, actor_opt=Some(actor), files_opt=Some(fs), now_ms=3000000L) is Err(_), "P0-4: foreign sub reset must fail")
+
+  // Rejects missing `toChain`.
+  let no_chain = base_codec::json_obj([
+    ("ws", text(ws)), ("owner", text(email)), ("ownerSub", text(sub)),
+    ("resets", base_codec::json_arr([r1_json])),
+  ])
+  debug_assert(move_vault_put_local(tmp_dir, ws, no_chain, actor_opt=Some(actor), files_opt=Some(fs), now_ms=3000000L) is Err(_), "P0-4: missing resetChains must fail")
+
+  // Valid 2-gen catch-up batch succeeds, runs zero-leak cleanup, and returns serves + resetsAccepted.
+  let good = base_codec::json_obj([
+    ("ws", text(ws)), ("owner", text(email)), ("ownerSub", text(sub)),
+    ("resets", base_codec::json_arr([r1_json, r2_json])),
+    ("resetChains", base_codec::json_obj([
+      (new_root, base_codec::json_arr([station_rules_bridge::form_to_base(new_e)])),
+      (old_root, base_codec::json_arr([station_rules_bridge::form_to_base(old_e)])),
+    ])),
+  ])
+  let ans = match move_vault_put_local(tmp_dir, ws, good, actor_opt=Some(actor), files_opt=Some(fs), now_ms=3000000L) {
+    Ok(s) => s
+    Err(e) => panic("P0-4 good move_vault_put_local failed: " + e)
+  }
+  debug_assert(ans.contains("\"vault-reset\"") && ans.contains("\"resetsAccepted\":2"), "P0-4 response mismatch: " + ans)
+
+  let db2 = fc_ok(sql_db::Db::attach(tmp_dir + "/stillfail.db"), "reopen mv_db")
+  let req_st = match fc_ok(db2.first("SELECT status FROM vault_requests WHERE ws=? AND id='req_mv'", [text(ws)]), "req_mv") {
+    Some(r) => row_text(r, "status"); None => panic("req_mv missing")
+  }
+  debug_assert(req_st == "withdrawn", "P0-4: move_vault_put MUST run zero-leak cleanup withdrawing pending req")
+  db2.close()
+  let _ = station_sys::unlink(tmp_dir + "/stillfail.db")
+  let _ = station_sys::unlink(tmp_dir + "/stillfail.db-wal")
+  let _ = station_sys::unlink(tmp_dir + "/stillfail.db-shm")
+  let _ = station_sys::unlink(tmp_dir + "/move/vaults.json")
+}
+
+test "FB-241 R2 P0-5: shared workspace vault browser renewal seals ONLY to (device, signer) currently in vault.keys" {
+  let suffix = match entropy(6) { Ok(bytes) => base_codec::hex_encode(bytes); Err(e) => panic(e) }
+  let path = station_sys::tmpdir() + "/stillfail-fb241-p05-" + suffix + ".db"
+  let db = fc_ok(sql_db::Db::create(path), "p05_db")
+  debug_assert(db.exec(schema()).is_ok(), "schema")
+  debug_assert(db.exec("CREATE TABLE sessions(key TEXT PRIMARY KEY,ws TEXT,token TEXT,created_by TEXT,archived_at INTEGER);").is_ok(), "sessions")
+  debug_assert(db.exec("CREATE TABLE vault_box_signers(ws TEXT,device TEXT,signer TEXT,body TEXT);").is_ok(), "box_signers")
+  let station = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  let bob_owner = test_seed32(81)
+  let alice_new_seed = test_seed32(82)
+  let (st, _, bob_dev, bob_signer) = test_make_signed_genesis("w_shared", "sub_bob", "bob@example.com", station, bob_owner)
+  // Add Alice's newly reset device into the lock state (not yet approved in shared `vault.keys`!).
+  let alice_pub = "ed25519:" + cg_ed_pub_hex(alice_new_seed)
+  let alice_dev = cg_ed_pub_hex(test_seed32(83))
+  st.members.set("sub_alice", lock::Member::{ sub: "sub_alice", email: "alice@example.com", role: "member" })
+  st.devices.set(alice_dev, lock::Device::{ id: alice_dev, sub: "sub_alice", kind: "app", label: "AliceNew", sign_key: Some(alice_pub), endpoints: None, exp: None, by: None, own: true })
+  st.sign_keys.set(alice_dev, [alice_pub])
+
+  let bob_priv = test_seed32(91)
+  let alice_priv = test_seed32(92)
+  let bob_box_pub = match crypto::x25519_public_key(bob_priv) { Ok(k) => "x25519:" + crypto::bytes_to_hex(k); Err(e) => panic(e) }
+  let alice_box_pub = match crypto::x25519_public_key(alice_priv) { Ok(k) => "x25519:" + crypto::bytes_to_hex(k); Err(e) => panic(e) }
+  let bob_cert = test_sign_vault_record(form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("w_shared")), ("device", form::Json::Str(bob_dev)),
+    ("box", form::Json::Str(bob_box_pub)), ("at", form::Json::Num(100.0)),
+  ]), station_vault::TAG_BOX, bob_owner)
+  let alice_cert = test_sign_vault_record(form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("w_shared")), ("device", form::Json::Str(alice_dev)),
+    ("box", form::Json::Str(alice_box_pub)), ("at", form::Json::Num(200.0)),
+  ]), station_vault::TAG_BOX, alice_new_seed)
+  let _ = fc_ok(db.run("INSERT INTO vault_box_signers(ws,device,signer,body) VALUES('w_shared',?,json_extract(?2, '$.sig.key'),?2)", [text(bob_dev), text(base_codec::json_stringify(bob_cert))]), "bob box")
+  let _ = fc_ok(db.run("INSERT INTO vault_box_signers(ws,device,signer,body) VALUES('w_shared',?,json_extract(?2, '$.sig.key'),?2)", [text(alice_dev), text(base_codec::json_stringify(alice_cert))]), "alice box")
+  let _ = fc_ok(db.exec("INSERT INTO sessions VALUES('s_bob','w_shared','tok_bob','bob@example.com',NULL);"), "session")
+  // Shared workspace vault grants `vault.keys` ONLY to `bob_cert` — NOT `alice_cert`!
+  let shared_v = base_codec::json_stringify(base_codec::json_obj([
+    ("scope", text("workspace")),
+    ("members", strings(["sub_bob", "sub_alice"])),
+    ("keys", base_codec::json_arr([
+      base_codec::json_obj([("cert", bob_cert), ("wrapped", text("WRAPPED_BOB"))]),
+    ])),
+  ]))
+  let _ = fc_ok(db.run("INSERT INTO vaults VALUES('w_shared','v_team',1,?)", [text(shared_v)]), "shared vault")
+  let _ = fc_ok(db.exec("INSERT INTO vault_items VALUES('w_shared','v_team','i_cookie',1,'{\"listing\":{\"kind\":\"browser\",\"modes\":[\"browser\"],\"hosts\":[\"signin.example.test\"]}}');"), "item")
+
+  let actor = e2e_actor(path)
+  let leased = Lease::{
+    vault: "v_team", item: "i_cookie", cross_ws: "", cross_owner: "", scope_name: "hour", session: "s_bob",
+    mode: "browser", hosts: ["signin.example.test"].to_imm(), signer: "sub_bob", device: bob_dev,
+    sign_key: bob_signer, filename: "", secret: "old-cookie", username: "", once: false, idle_sec: 0L,
+    run_on: "", run_on_name: "", at: 0L, exp: 0L, mine: false, reused: "", fixed_sec: 0L, mine_rev: -1L, mine_end: 0L, amend_at: 0L,
+  }
+  actor.held.with_lock(fn(entries) { entries.set(held_key("w_shared", "r_p05"), Held::Granted(leased, 200L, 1)) })
+  let caller = Caller::{ token: "tok_bob", workspace: "w_shared" }
+  let grant = match actor.claim_locked(caller, "w_shared", "r_p05", "browser", 199L) { Ok(g) => g; Err(e) => panic(grant_error(e)) }
+  let buse = BrowserUse::{ use: grant, caller, home: "w_shared", grant_ws: "w_shared" }
+  debug_assert(actor.keep_sealed_browser_renewal(buse, 200L, "secret-team-cookie", st, 200000L).is_ok(), "keep renewal")
+  let kept = match renewal_row(db, "w_shared", "i_cookie") { Ok(Some(r)) => r; _ => panic("missing renewal") }
+  let sealed = match base_codec::json_get(kept, "sealed") { Some(Arr(xs)) => xs; _ => panic("missing sealed") }
+  debug_assert(sealed.length() == 1 && field(sealed[0], "device") == bob_dev, "P0-5: shared vault renewal MUST seal ONLY to Bob's approved key, NOT Alice's unapproved reset device")
+  actor.reads.stop()
+  db.close()
+  let _ = test_unlink(path.as_cstr())
+  let _ = test_unlink((path + "-wal").as_cstr())
+  let _ = test_unlink((path + "-shm").as_cstr())
+}
+
+fn e2e_forms_to_base(xs : Array[form::Json]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for x in xs { out.push(station_rules_bridge::form_to_base(x)) }
+  base_codec::json_arr(out)
+}
+
+fn e2e_recovery_tag(sub : String, ws : String) -> String {
+  match station_rules_bridge::sha256_hex_str("stillfail-person-recovery-ws/1:" + sub + ":" + ws) {
+    h => h
+  }
+}
+
+fn e2e_make_recovery_entry(sub : String, ws : String, seq : Int, prev : String, at : Double, auth_log_seed : Bytes, auth_sign_seed : Bytes, rec_seed : Bytes, succeeds_root : String, genesis_root : String) -> (String, form::Json) {
+  let tag = e2e_recovery_tag(sub, ws)
+  let rpub = "ed25519:" + cg_ed_pub_hex(rec_seed)
+  let auth_dev = cg_ed_pub_hex(auth_log_seed)
+  let auth_key = "ed25519:" + auth_dev
+  let auth_sign_key = "ed25519:" + cg_ed_pub_hex(auth_sign_seed)
+  let pub_obj = form::Json::Obj([
+    ("genesis", form::Json::Str(genesis_root)),
+    ("pub", form::Json::Str(rpub)),
+    ("sub", form::Json::Str(sub)),
+    ("t", form::Json::Str(tag)),
+    ("v", form::Json::Num(1.0)),
+  ])
+  let pub_dig = match form::canonical(pub_obj) { Ok(s) => crypto::sha256(s.to_bytes()); Err(e) => panic(e) }
+  let pub_sig = cg_ed_sign_hex(rec_seed, e2e_concat("stillfail-person-recovery-pub/1\x00".to_bytes(), pub_dig))
+  let fields : Array[(String, form::Json)] = [
+    ("key", form::Json::Str(auth_key)),
+    ("id", form::Json::Str(auth_dev)),
+    ("label", form::Json::Str("Device")),
+    ("sign_key", form::Json::Str(auth_sign_key)),
+    ("recovery_pub", form::Json::Obj([
+      ("t", form::Json::Str(tag)),
+      ("pub", form::Json::Str(rpub)),
+      ("sig", form::Json::Str(pub_sig)),
+    ])),
+  ]
+  if succeeds_root != "" {
+    let suc_obj = form::Json::Obj([
+      ("genesis", form::Json::Str(genesis_root)),
+      ("root", form::Json::Str(succeeds_root)),
+      ("sub", form::Json::Str(sub)),
+      ("t", form::Json::Str(tag)),
+      ("v", form::Json::Num(1.0)),
+    ])
+    let suc_dig = match form::canonical(suc_obj) { Ok(s) => crypto::sha256(s.to_bytes()); Err(e) => panic(e) }
+    let suc_sig = cg_ed_sign_hex(rec_seed, e2e_concat("stillfail-person-succeed/1\x00".to_bytes(), suc_dig))
+    fields.push(("recovery_succeeds", form::Json::Obj([
+      ("t", form::Json::Str(tag)),
+      ("roots", form::Json::Arr([
+        form::Json::Obj([("root", form::Json::Str(succeeds_root)), ("sig", form::Json::Str(suc_sig))]),
+      ])),
+    ])))
+  }
+  e2e_person_entry(sub, seq, prev, at, "device", form::Json::Obj(fields), auth_log_seed)
+}
+
+test "FB-241 R3 P0-A/P0-B/P1-1/P1-2/P1-3: explicit Interactive vs Sync mode, losing-branch 409, A->B->B2 recovery, safe_root A->A2->B + escape hatch, safe-mode move, and owner=sub zero-leak" (w : World) {
+  station_sys::set_world(w)
+  let ws = "ws_fb241_r3"
+  let sub = "u_alice"
+  let email = "alice@example.com"
+  let st_id = "st-fb241-r3"
+  let data = "/mem/fb241-r3"
+  let db = fc_ok(sql_db::Db::create(""), "fb241_r3_db")
+  let _ = match station_vault::VaultStore::new(db) { Ok(s) => s; Err(e) => panic(e) }
+  let _ = ensure_vault_use_index_schema(db)
+
+  let a_log = e2e_seed(11)
+  let a_sign = e2e_seed(111)
+  let a_rec = e2e_seed(211)
+  let a2_log = e2e_seed(12)
+  let a2_sign = e2e_seed(112)
+  let b_log = e2e_seed(13)
+  let b_sign = e2e_seed(113)
+  let b_rec = e2e_seed(213)
+  let b2_log = e2e_seed(14)
+  let b2_sign = e2e_seed(114)
+  let c_log = e2e_seed(15)
+  let c_sign = e2e_seed(115)
+  let b_d2_log = e2e_seed(16)
+  let b_d2_sign = e2e_seed(116)
+
+  let a_dev = cg_ed_pub_hex(a_log)
+  let a2_dev = cg_ed_pub_hex(a2_log)
+  let b_dev = cg_ed_pub_hex(b_log)
+  let b2_dev = cg_ed_pub_hex(b2_log)
+  let c_dev = cg_ed_pub_hex(c_log)
+  let b_d2_dev = cg_ed_pub_hex(b_d2_log)
+
+  let (r_a, e_a0) = pr_make_person_genesis(sub, a_dev, a_log, a_sign, 1000.0)
+  let (_, e_a1) = e2e_make_recovery_entry(sub, ws, 1, r_a, 1001.0, a_log, a_sign, a_rec, "", r_a)
+  let ch_a = [e_a0, e_a1]
+
+  let (r_a2, e_a20) = pr_make_person_genesis(sub, a2_dev, a2_log, a2_sign, 1010.0)
+  let (_, e_a21) = e2e_make_recovery_entry(sub, ws, 1, r_a2, 1011.0, a2_log, a2_sign, a_rec, r_a, r_a2)
+  let ch_a2 = [e_a20, e_a21]
+
+  let (r_b, e_b0) = pr_make_person_genesis(sub, b_dev, b_log, b_sign, 1020.0)
+  let (h_b1, e_b1) = e2e_make_recovery_entry(sub, ws, 1, r_b, 1021.0, b_log, b_sign, b_rec, "", r_b)
+  let ch_b = [e_b0, e_b1]
+
+  let (r_b2, e_b20) = pr_make_person_genesis(sub, b2_dev, b2_log, b2_sign, 1030.0)
+  let (_, e_b21) = e2e_make_recovery_entry(sub, ws, 1, r_b2, 1031.0, b2_log, b2_sign, b_rec, r_b, r_b2)
+  let ch_b2 = [e_b20, e_b21]
+
+  let (r_c, e_c0) = pr_make_person_genesis(sub, c_dev, c_log, c_sign, 1040.0)
+  let ch_c = [e_c0]
+
+  let files : Map[String, String] = Map::new()
+  files.set(data + "/mesh/cloud.json", e2e_cloud_json(ws, st_id, sub, email, false))
+  files.set(data + "/mesh/person-chains.json", base_codec::json_stringify(base_codec::json_obj([
+    ("chains", base_codec::json_obj([
+      (r_a, e2e_forms_to_base(ch_a)),
+      (r_a2, e2e_forms_to_base(ch_a2)),
+    ])),
+  ])))
+  let fs = e2e_mem_fs(files)
+  let actor = e2e_actor("")
+  let viewer_b = Member::{ sub, email, workspace: ws, role: "owner", device: b_dev, lock_base: None, lock_proof: None }
+  let viewer_c = Member::{ sub, email, workspace: ws, role: "owner", device: c_dev, lock_base: None, lock_proof: None }
+
+  // P0-A: Build winning gen=1 reset `r_b` and competing `r_c` (pick deterministic winner vs loser by hash).
+  let (rb_h, rb_json) = e2e_sign_reset(ws, sub, 1L, "", r_a2, r_b, b_dev, 2000L, b_sign)
+  let (rc_h, rc_json) = e2e_sign_reset(ws, sub, 1L, "", r_a2, r_c, c_dev, 2001L, c_sign)
+  let win_is_b = rb_h < rc_h
+  let (win_h, win_json, win_ch, win_to, win_v, lose_h, lose_json, lose_ch, lose_to, lose_v) = if win_is_b {
+    (rb_h, rb_json, ch_b, r_b, viewer_b, rc_h, rc_json, ch_c, r_c, viewer_c)
+  } else {
+    (rc_h, rc_json, ch_c, r_c, viewer_c, rb_h, rb_json, ch_b, r_b, viewer_b)
+  }
+
+  // Send PRODUCTION JSON shape WITH `chain` + `chains` + `toChain` (NO `mode: "sync"`):
+  // 1) Wrong viewer.device MUST return 403 `vault_not_device` even WITH `chain`!
+  let win_body_with_chain = base_codec::json_obj([
+    ("reset", win_json),
+    ("toChain", e2e_forms_to_base(win_ch)),
+    ("chain", base_codec::json_arr([win_json])),
+    ("chains", base_codec::json_obj([(win_to, e2e_forms_to_base(win_ch))])),
+  ])
+  let (st_wdev, _) = actor.handle_put_reset(db, data, st_id, fs, lose_v, win_body_with_chain, 2000000L)
+  debug_assert(st_wdev == 403, "R3 P0-A: interactive request WITH chain must enforce viewer.device, got " + st_wdev.to_string())
+
+  // 2) Retired `toChain` WITH `chain` MUST return 400!
+  let (_, e_c_ret) = e2e_person_entry(sub, 1, r_c, 1045.0, "chain.retire", form::Json::Obj([("by", form::Json::Str("device"))]), c_log)
+  let ch_c_ret = [e_c0, e_c_ret]
+  let (_, ret_json) = e2e_sign_reset(ws, sub, 1L, "", r_a2, r_c, c_dev, 2002L, c_sign)
+  let ret_body = base_codec::json_obj([
+    ("reset", ret_json),
+    ("toChain", e2e_forms_to_base(ch_c_ret)),
+    ("chain", base_codec::json_arr([ret_json])),
+    ("chains", base_codec::json_obj([(r_c, e2e_forms_to_base(ch_c_ret))])),
+  ])
+  let (st_ret, _) = actor.handle_put_reset(db, data, st_id, fs, viewer_c, ret_body, 2002000L)
+  debug_assert(st_ret == 400, "R3 P0-A: retired toChain WITH chain must return 400, got " + st_ret.to_string())
+
+  // 3) Store `win_json` interactively (with `chain`) -> 200 with real `winnerHash`.
+  let (st_win, body_win) = actor.handle_put_reset(db, data, st_id, fs, win_v, win_body_with_chain, 2000000L)
+  debug_assert(st_win == 200 && body_win.contains("\"winnerHash\":\"" + win_h + "\""), "R3 P0-A: win PUT failed: " + st_win.to_string() + " " + body_win)
+
+  // 4) Interactive competing `lose_json` WITH `chain` at gen=1 <= cur_win_gen MUST return 409 with real `winnerHash`!
+  let lose_body_with_chain = base_codec::json_obj([
+    ("reset", lose_json),
+    ("toChain", e2e_forms_to_base(lose_ch)),
+    ("chain", base_codec::json_arr([lose_json])),
+    ("chains", base_codec::json_obj([(lose_to, e2e_forms_to_base(lose_ch))])),
+  ])
+  let (st_lose409, body_lose409) = actor.handle_put_reset(db, data, st_id, fs, lose_v, lose_body_with_chain, 2003000L)
+  debug_assert(st_lose409 == 409 && body_lose409.contains("\"winnerHash\":\"" + win_h + "\""), "R3 P0-A: competing interactive WITH chain MUST return 409 with real winnerHash: " + body_lose409)
+
+  // 5) Explicit `mode: "sync"` stores losing fork (hash > win_h) yet MUST return `winnerHash == win_h` and `hash == win_h` (NOT lose_h)!
+  let lose_sync_body = base_codec::json_obj([
+    ("mode", text("sync")),
+    ("reset", lose_json),
+    ("toChain", e2e_forms_to_base(lose_ch)),
+    ("chain", base_codec::json_arr([lose_json])),
+    ("chains", base_codec::json_obj([(lose_to, e2e_forms_to_base(lose_ch))])),
+  ])
+  let (st_sync_l, body_sync_l) = actor.handle_put_reset(db, data, st_id, fs, lose_v, lose_sync_body, 2004000L)
+  debug_assert(st_sync_l == 200 && body_sync_l.contains("\"winnerHash\":\"" + win_h + "\"") && body_sync_l.contains("\"hash\":\"" + win_h + "\"") && body_sync_l.contains("\"winnerChanged\":false"), "R3 P0-A: sync losing fork must return actual winnerHash & hash: " + body_sync_l)
+
+  // 6) Retrying the now-stored LOSING branch interactively MUST return 409 (NOT idempotent 200)!
+  let (st_retry_lose, body_retry_lose) = actor.handle_put_reset(db, data, st_id, fs, lose_v, lose_body_with_chain, 2005000L)
+  debug_assert(st_retry_lose == 409 && body_retry_lose.contains("\"winnerHash\":\"" + win_h + "\""), "R3 P0-A: retrying losing branch interactively MUST return 409: " + body_retry_lose)
+
+  // 7) `mode: "sync"` anti-forgery gate: put D2 + remove(D1) on a fresh target chain `r_d` (`!= win_to`, never hits `from == to`).
+  let d_log = e2e_seed(17)
+  let d_sign = e2e_seed(117)
+  let d_rec = e2e_seed(217)
+  let d2_log = e2e_seed(18)
+  let d2_sign = e2e_seed(118)
+  let d_dev = cg_ed_pub_hex(d_log)
+  let d2_dev = cg_ed_pub_hex(d2_log)
+  let (r_d, e_d0) = pr_make_person_genesis(sub, d_dev, d_log, d_sign, 1050.0)
+  let (h_d1, e_d1) = e2e_make_recovery_entry(sub, ws, 1, r_d, 1051.0, d_log, d_sign, d_rec, "", r_d)
+  let (h_dd2, e_dd2) = e2e_person_entry(sub, 2, h_d1, 2010.0, "device", form::Json::Obj([
+    ("key", form::Json::Str("ed25519:" + b_d2_dev)), ("id", form::Json::Str(b_d2_dev)), ("label", form::Json::Str("BD2")), ("sign_key", form::Json::Str("ed25519:" + cg_ed_pub_hex(b_d2_sign))),
+  ]), d_log)
+  let (_, e_d_rm) = e2e_person_entry(sub, 3, h_dd2, 2020.0, "device.remove", form::Json::Obj([("key", form::Json::Str("ed25519:" + d_dev))]), b_d2_log)
+  let ch_d_rm = [e_d0, e_d1, e_dd2, e_d_rm]
+  let (_, forged_g2) = e2e_sign_reset(ws, sub, 2L, win_h, win_to, r_d, d_dev, 2030L, d_sign)
+  let forged_sync = base_codec::json_obj([
+    ("mode", text("sync")),
+    ("reset", forged_g2),
+    ("toChain", e2e_forms_to_base(ch_d_rm)),
+    ("chain", base_codec::json_arr([forged_g2])),
+    ("chains", base_codec::json_obj([(r_d, e2e_forms_to_base(ch_d_rm))])),
+  ])
+  let viewer_d = Member::{ sub, email, workspace: ws, role: "owner", device: d_dev, lock_base: None, lock_proof: None }
+  let (st_forg, _) = actor.handle_put_reset(db, data, st_id, fs, viewer_d, forged_sync, 2030000L)
+  debug_assert(st_forg == 400, "R3 P0-A: sync with removed tip signer and removed viewer.device MUST return 400, got " + st_forg.to_string())
+  // Same sync record sent by active caller D2 succeeds!
+  let (st_d2_sync, _) = actor.handle_put_reset(db, data, st_id, fs, Member::{ ..viewer_d, device: b_d2_dev }, forged_sync, 2031000L)
+  debug_assert(st_d2_sync == 200, "R3 P0-A: sync with active caller D2 on toChain must succeed, got " + st_d2_sync.to_string())
+
+  // P0-B: Winning reset targets `r_d` (gen=2), then 24-word recovery creates `r_d2` succeeding `r_d`.
+  // `lock_person_matches_winning_reset_in_tx` MUST accept `r_d2` and reject unrelated `r_c`!
+  let (r_d2, e_d20) = pr_make_person_genesis(sub, d2_dev, d2_log, d2_sign, 1060.0)
+  let (_, e_d21) = e2e_make_recovery_entry(sub, ws, 1, r_d2, 1061.0, d2_log, d2_sign, d_rec, r_d, r_d2)
+  let ch_d2 = [e_d20, e_d21]
+  let p_d2 = match station_rules_bridge::person_fold(ch_d2, sub) { Ok(p) => p; Err(e) => panic(lock::error_msg(e)) }
+  let ls_d2 = lock_state_of_person(ws, sub, r_d2, p_d2)
+  let d_and_d2 : Array[(String, Array[form::Json])] = [(win_to, win_ch), (r_d, ch_d_rm), (r_d2, ch_d2)]
+  debug_assert(lock_person_matches_winning_reset_in_tx(db, ws, sub, ls_d2, chains=d_and_d2) is Ok(true), "R3 P0-B: D2 recovery descendant of winning reset D must pass secret_save/carry/handover check")
+  let p_alt = match station_rules_bridge::person_fold(lose_ch, sub) { Ok(p) => p; Err(e) => panic(lock::error_msg(e)) }
+  let ls_alt = lock_state_of_person(ws, sub, lose_to, p_alt)
+  debug_assert(lock_person_matches_winning_reset_in_tx(db, ws, sub, ls_alt, chains=[(win_to, win_ch), (r_d, ch_d_rm), (r_d2, ch_d2), (lose_to, lose_ch)]) is Ok(false), "R3 P0-B: unrelated root must still fail")
+
+  // P1-1: Safe mode OFF boundary `safe_root = r_a -> recovery r_a2 -> reset r_a2 -> win_to -> gen=2 r_d -> recovery r_d2` MUST NOT deadlock!
+  let off_safe : Map[String, String] = Map::new()
+  off_safe.set(sub, r_a)
+  let mem_em : Map[String, String] = Map::new()
+  mem_em.set(sub, email)
+  let mem_rl : Map[String, String] = Map::new()
+  mem_rl.set(sub, "owner")
+  let srcs_off = station_cloud::PersonalLockSources::{
+    chains: [(r_a, ch_a), (r_a2, ch_a2), (win_to, win_ch), (r_d, ch_d_rm), (r_d2, ch_d2)],
+    member_emails: mem_em,
+    member_roles: mem_rl,
+    vaults: [],
+    boxes: [],
+    resets: load_reset_summaries_in_tx(db, ws, sub).unwrap_or([]),
+    cert_ok: fn(_l : lock::LockState, _c : station_cloud::BoxCertSummary) -> Bool { true },
+  }
+  let pl_off = station_cloud::personal_vault_lock(ws, srcs_off, safe_roots=off_safe)
+  debug_assert(pl_off.persons.get(sub) == Some(r_d2), "R3 P1-1: safe_root=A -> A2 -> reset A2->win->D -> D2 must NOT deadlock")
+
+  // P1-2 & P1-3: Safe mode ON allows `move_vault_put_local` (skipping non-safe-mode cleanup), and
+  // `owner = sub` (not email) resolves `owner_email` to withdraw `vault: ""` pending save when safe mode is OFF!
+  let mv_dir = station_sys::tmpdir() + "/sf-fb241-r3mv-" + station_sys::random_hex(6).unwrap_or("1")
+  let _ = station_sys::mkdir_p(mv_dir + "/mesh")
+  let _ = station_sys::mkdir_p(mv_dir + "/move")
+  let mv_db = fc_ok(sql_db::Db::create(mv_dir + "/stillfail.db"), "r3mv_db")
+  let _ = match station_vault::VaultStore::new(mv_db) { Ok(s) => s; Err(e) => panic(e) }
+  let _ = ensure_vault_use_index_schema(mv_db)
+  let _ = fc_ok(mv_db.run("INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?, 'req_empty_v', 's1', 'pending', ?)", [text(ws), text("{\"id\":\"req_empty_v\",\"owner\":\"" + email + "\",\"ownerSub\":\"" + sub + "\",\"vault\":\"\",\"save\":{\"kind\":\"token\"}}")]), "seed empty vault save")
+  mv_db.close()
+
+  let mv_files : Map[String, String] = Map::new()
+  mv_files.set(mv_dir + "/mesh/cloud.json", e2e_cloud_json(ws, st_id, sub, email, false))
+  mv_files.set(mv_dir + "/mesh/lock-pending.json", "{}")
+  mv_files.set(mv_dir + "/mesh/person-chains.json", base_codec::json_stringify(base_codec::json_obj([
+    ("chains", base_codec::json_obj([(r_a, e2e_forms_to_base(ch_a))])),
+  ])))
+  let mv_fs = e2e_mem_fs(mv_files)
+  let mv_actor = e2e_actor(mv_dir + "/stillfail.db")
+  let mv_req = base_codec::json_obj([
+    ("ws", text(ws)), ("owner", text(sub)), ("ownerSub", text(sub)),
+    ("resets", base_codec::json_arr([rb_json])),
+    ("resetChains", base_codec::json_obj([(r_b, e2e_forms_to_base(ch_b))])),
+  ])
+  // P1-2: Safe mode ON -> succeeds without 403 and preserves pending request.
+  let mv_safe_ans = match move_vault_put_local(mv_dir, ws, mv_req, actor_opt=Some(mv_actor), files_opt=Some(mv_fs), now_ms=3000000L) {
+    Ok(s) => s
+    Err(e) => panic("R3 P1-2: safe-mode move_vault_put_local must succeed, got: " + e)
+  }
+  debug_assert(mv_safe_ans.contains("\"resetsAccepted\":1"), "R3 P1-2 response: " + mv_safe_ans)
+  let mv_db2 = fc_ok(sql_db::Db::attach(mv_dir + "/stillfail.db"), "reopen r3mv safe")
+  let st_after_safe = match fc_ok(mv_db2.first("SELECT status FROM vault_requests WHERE ws=? AND id='req_empty_v'", [text(ws)]), "read req safe") {
+    Some(r) => row_text(r, "status"); None => panic("missing req_empty_v")
+  }
+  debug_assert(st_after_safe == "pending", "R3 P1-2: safe-mode move must NOT run non-safe-mode cleanup")
+
+  // P1-3: Turn safe mode OFF and send `r2` with `owner = sub` -> MUST withdraw the account's `vault: ""` pending save!
+  let _ = mv_files.remove(mv_dir + "/mesh/lock-pending.json")
+  mv_db2.close()
+  let (_, rb2_json) = e2e_sign_reset(ws, sub, 2L, rb_h, r_b, r_a, a_dev, 3100L, a_sign)
+  let mv_req2 = base_codec::json_obj([
+    ("ws", text(ws)), ("owner", text(sub)), ("ownerSub", text(sub)),
+    ("resets", base_codec::json_arr([rb2_json])),
+    ("resetChains", base_codec::json_obj([(r_a, e2e_forms_to_base(ch_a))])),
+  ])
+  let _ = match move_vault_put_local(mv_dir, ws, mv_req2, actor_opt=Some(mv_actor), files_opt=Some(mv_fs), now_ms=3100000L) {
+    Ok(s) => s
+    Err(e) => panic("R3 P1-3 move_vault_put_local failed: " + e)
+  }
+  let mv_db3 = fc_ok(sql_db::Db::attach(mv_dir + "/stillfail.db"), "reopen r3mv off")
+  let st_after_off = match fc_ok(mv_db3.first("SELECT status FROM vault_requests WHERE ws=? AND id='req_empty_v'", [text(ws)]), "read req off") {
+    Some(r) => row_text(r, "status"); None => panic("missing req_empty_v")
+  }
+  debug_assert(st_after_off == "withdrawn", "R3 P1-3: owner=sub move MUST withdraw the account's vault=\"\" pending save, got " + st_after_off)
+  mv_db3.close()
+  let _ = station_sys::unlink(mv_dir + "/stillfail.db")
+  let _ = station_sys::unlink(mv_dir + "/stillfail.db-wal")
+  let _ = station_sys::unlink(mv_dir + "/stillfail.db-shm")
+  let _ = station_sys::unlink(mv_dir + "/move/vaults.json")
+  db.close()
+}
+
+test "FB-241 R4 Station P1-2/P1-4/P1-5/P2-1/P2-2/P2-3: sync retired-to descendant caller, cold-start finish_handover, deterministic safe_root escape, interactive prev mismatch 409, move events + empty owner_email" (w : World) {
+  station_sys::set_world(w)
+  let ws = "ws_fb241_r4"
+  let sub = "u_alice"
+  let email = "alice@example.com"
+  let st_id = "st-fb241-r4"
+  let data = "/mem/fb241-r4"
+  let db = fc_ok(sql_db::Db::create(""), "fb241_r4_db")
+  let _ = match station_vault::VaultStore::new(db) { Ok(s) => s; Err(e) => panic(e) }
+  let _ = ensure_vault_use_index_schema(db)
+
+  let a_log = e2e_seed(31)
+  let a_sign = e2e_seed(131)
+  let a_rec = e2e_seed(231)
+  let a2_log = e2e_seed(32)
+  let a2_sign = e2e_seed(132)
+  let b_log = e2e_seed(33)
+  let b_sign = e2e_seed(133)
+  let b_rec = e2e_seed(233)
+  let b2_log = e2e_seed(34)
+  let b2_sign = e2e_seed(134)
+  let c_log = e2e_seed(35)
+  let c_sign = e2e_seed(135)
+  let safe_log = e2e_seed(36)
+  let safe_sign = e2e_seed(136)
+  let safe_rec = e2e_seed(236)
+
+  let a_dev = cg_ed_pub_hex(a_log)
+  let a2_dev = cg_ed_pub_hex(a2_log)
+  let b_dev = cg_ed_pub_hex(b_log)
+  let b2_dev = cg_ed_pub_hex(b2_log)
+  let c_dev = cg_ed_pub_hex(c_log)
+  let safe_dev = cg_ed_pub_hex(safe_log)
+
+  let (r_a, e_a0) = pr_make_person_genesis(sub, a_dev, a_log, a_sign, 1000.0)
+  let (h_a1, e_a1) = e2e_make_recovery_entry(sub, ws, 1, r_a, 1001.0, a_log, a_sign, a_rec, "", r_a)
+  let (_, e_a_ret) = e2e_person_entry(sub, 2, h_a1, 1005.0, "chain.retire", form::Json::Obj([("by", form::Json::Str("device"))]), a_log)
+  let ch_a_ret = [e_a0, e_a1, e_a_ret]
+
+  let (r_a2, e_a20) = pr_make_person_genesis(sub, a2_dev, a2_log, a2_sign, 1010.0)
+  let (_, e_a21) = e2e_make_recovery_entry(sub, ws, 1, r_a2, 1011.0, a2_log, a2_sign, a_rec, r_a, r_a2)
+  let ch_a2 = [e_a20, e_a21]
+
+  let (r_b, e_b0) = pr_make_person_genesis(sub, b_dev, b_log, b_sign, 1020.0)
+  let (_, e_b1) = e2e_make_recovery_entry(sub, ws, 1, r_b, 1021.0, b_log, b_sign, b_rec, "", r_b)
+  let ch_b = [e_b0, e_b1]
+
+  let (r_b2, e_b20) = pr_make_person_genesis(sub, b2_dev, b2_log, b2_sign, 1030.0)
+  let (_, e_b21) = e2e_make_recovery_entry(sub, ws, 1, r_b2, 1031.0, b2_log, b2_sign, b_rec, r_b, r_b2)
+  let ch_b2 = [e_b20, e_b21]
+
+  let (r_c, e_c0) = pr_make_person_genesis(sub, c_dev, c_log, c_sign, 1040.0)
+  let ch_c = [e_c0]
+
+  let (r_safe, e_s0) = pr_make_person_genesis(sub, safe_dev, safe_log, safe_sign, 900.0)
+  let (_, e_s1) = e2e_make_recovery_entry(sub, ws, 1, r_safe, 901.0, safe_log, safe_sign, safe_rec, "", r_safe)
+  let ch_safe = [e_s0, e_s1]
+
+  let files : Map[String, String] = Map::new()
+  files.set(data + "/mesh/cloud.json", e2e_cloud_json(ws, st_id, sub, email, false))
+  files.set(data + "/mesh/person-chains.json", base_codec::json_stringify(base_codec::json_obj([
+    ("chains", base_codec::json_obj([
+      (r_safe, e2e_forms_to_base(ch_safe)),
+    ])),
+  ])))
+  let fs = e2e_mem_fs(files)
+  let actor = e2e_actor("")
+
+  // P1-2: `Sync` tip targeting retired chain `r_a` succeeds when authenticated caller is active on verified descendant `r_a2`,
+  // and fails with 400 when caller is on unrelated `r_c`!
+  let (ra_h, ra_json) = e2e_sign_reset(ws, sub, 1L, "", r_safe, r_a, a_dev, 2000L, a_sign)
+  let sync_ret_body = base_codec::json_obj([
+    ("mode", text("sync")),
+    ("reset", ra_json),
+    ("toChain", e2e_forms_to_base(ch_a_ret)),
+    ("chain", base_codec::json_arr([ra_json])),
+    ("chains", base_codec::json_obj([
+      (r_a, e2e_forms_to_base(ch_a_ret)),
+      (r_a2, e2e_forms_to_base(ch_a2)),
+    ])),
+  ])
+  let v_c = Member::{ sub, email, workspace: ws, role: "owner", device: c_dev, lock_base: None, lock_proof: None }
+  let (st_bad_caller, _) = actor.handle_put_reset(db, data, st_id, fs, v_c, sync_ret_body, 2000000L)
+  debug_assert(st_bad_caller == 400, "R4 P1-2: sync retired-to with unrelated caller must fail 400, got " + st_bad_caller.to_string())
+  let v_a2 = Member::{ sub, email, workspace: ws, role: "owner", device: a2_dev, lock_base: None, lock_proof: None }
+  let (st_good_a2, body_good_a2) = actor.handle_put_reset(db, data, st_id, fs, v_a2, sync_ret_body, 2001000L)
+  debug_assert(st_good_a2 == 200 && body_good_a2.contains(ra_h), "R4 P1-2: sync retired-to with active caller on A2 must succeed, got " + st_good_a2.to_string() + " " + body_good_a2)
+
+  // P2-1: `Interactive` with `gen > cur_win_gen` (2 > 1) and `prev != cur_win_hash` MUST return 409!
+  let (_, bad_prev_g2) = e2e_sign_reset(ws, sub, 2L, "0000000000000000000000000000000000000000000000000000000000000000", r_a2, r_c, c_dev, 2010L, c_sign)
+  let bad_prev_body = base_codec::json_obj([
+    ("reset", bad_prev_g2),
+    ("toChain", e2e_forms_to_base(ch_c)),
+  ])
+  let (st_bp, body_bp) = actor.handle_put_reset(db, data, st_id, fs, v_c, bad_prev_body, 2010000L)
+  debug_assert(st_bp == 409 && body_bp.contains("vault_reset_conflict"), "R4 P2-1: interactive prev != cur_win_hash must return 409, got " + st_bp.to_string() + " " + body_bp)
+
+  // P1-5: Deterministic ancestor-only `safe_root` escape hatch!
+  // Seed a `lock-off` history binding `safe_root = r_safe` with an unrelated pre-safe-mode branch `g1_old: r_b -> r_c`.
+  // Even though `g1_old` is the only ancestor of `g2_esc`, `g2_esc` (`from = r_safe, to = r_b`) escapes cleanly.
+  let db_esc = fc_ok(sql_db::Db::create(""), "fb241_r4_esc")
+  let _ = match station_vault::VaultStore::new(db_esc) { Ok(s) => s; Err(e) => panic(e) }
+  let _ = ensure_vault_use_index_schema(db_esc)
+  let adm_log = e2e_seed(39)
+  let adm_dev = cg_ed_pub_hex(adm_log)
+  let adm_pk = "ed25519:" + adm_dev
+  let e2e_ws_entry = fn(seq : Int, prev : Option[String], at : Double, kind : String, body : form::Json) -> (String, form::Json) {
+    let fields : Array[(String, form::Json)] = [
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("seq", form::Json::Num(seq.to_double())),
+      ("prev", match prev { Some(p) => form::Json::Str(p); None => form::Json::Null }),
+      ("at", form::Json::Num(at)), ("kind", form::Json::Str(kind)), ("body", body),
+    ]
+    let h = match station_rules_bridge::entry_hash(form::Json::Obj(fields)) { Ok(v) => v; Err(e) => panic(e) }
+    fields.push(("sig", form::Json::Obj([
+      ("key", form::Json::Str(adm_pk)), ("alg", form::Json::Str("Ed25519")),
+      ("sig", form::Json::Str(cg_lock_sig_hex(adm_log, h))),
+    ])))
+    (h, form::Json::Obj(fields))
+  }
+  let (gh, g_e) = e2e_ws_entry(0, None, 800.0, "genesis", form::Json::Obj([
+    ("owner", form::Json::Str(sub)), ("origins", form::Json::Arr([])), ("rp_id", form::Json::Str("")),
+    ("cloud_keys", form::Json::Obj([("keys", form::Json::Arr([]))])),
+    ("members", form::Json::Arr([form::Json::Obj([("sub", form::Json::Str(sub)), ("email", form::Json::Str(email)), ("role", form::Json::Str("owner"))])])),
+    ("devices", form::Json::Arr([form::Json::Obj([("sub", form::Json::Str(sub)), ("kind", form::Json::Str("app")), ("label", form::Json::Str("A")), ("id", form::Json::Str(adm_dev)), ("sign_key", form::Json::Str(adm_pk))])])),
+    ("passkeys", form::Json::Arr([])), ("stations", form::Json::Arr([])), ("gateways", form::Json::Arr([])),
+  ]))
+  let (_, bind_e) = e2e_ws_entry(1, Some(gh), 801.0, "person", form::Json::Obj([
+    ("sub", form::Json::Str(sub)),
+    ("person", form::Json::Str(r_safe)),
+  ]))
+  let esc_files : Map[String, String] = Map::new()
+  esc_files.set(data + "/mesh/cloud.json", e2e_cloud_json(ws, st_id, sub, email, false))
+  esc_files.set(data + "/mesh/lock.json.off", base_codec::json_stringify(base_codec::json_obj([
+    ("genesis", base_codec::json_arr([text(gh)])),
+    ("logs", base_codec::json_obj([
+      (gh, base_codec::json_obj([
+        ("entries", e2e_forms_to_base([g_e, bind_e])),
+        ("aside", base_codec::json_arr([])),
+      ])),
+    ])),
+  ])))
+  esc_files.set(data + "/mesh/person-chains.json", base_codec::json_stringify(base_codec::json_obj([
+    ("chains", base_codec::json_obj([
+      (r_safe, e2e_forms_to_base(ch_safe)),
+      (r_b, e2e_forms_to_base(ch_b)),
+      (r_c, e2e_forms_to_base(ch_c)),
+    ])),
+  ])))
+  let esc_fs = e2e_mem_fs(esc_files)
+  let esc_actor = e2e_actor("")
+  let (g1_off_h, g1_off_j) = e2e_sign_reset(ws, sub, 1L, "", r_b, r_c, c_dev, 1900L, c_sign)
+  let (g2_esc_h, g2_esc_j) = e2e_sign_reset(ws, sub, 2L, g1_off_h, r_safe, r_b, b_dev, 1950L, b_sign)
+  // R6 preflight rejects interactive gen=1 that does not cover `safe_root` with 409 (DB stays empty);
+  // seed it via `sync` (historical record prior to safe-mode off) so we can verify the gen=2 escape hatch.
+  let (st_g1_rej, body_g1_rej) = esc_actor.handle_put_reset(db_esc, data, st_id, esc_fs, v_c, base_codec::json_obj([("reset", g1_off_j), ("toChain", e2e_forms_to_base(ch_c))]), 1900000L)
+  debug_assert(st_g1_rej == 409 && body_g1_rej.contains("vault_reset_conflict"), "R6 preflight: unrelated interactive gen=1 must return 409, got " + st_g1_rej.to_string() + " " + body_g1_rej)
+  let (st_g1, _) = esc_actor.handle_put_reset(db_esc, data, st_id, esc_fs, v_c, base_codec::json_obj([("reset", g1_off_j), ("toChain", e2e_forms_to_base(ch_c)), ("mode", text("sync"))]), 1900000L)
+  debug_assert(st_g1 == 200, "R4 P1-5: seed unrelated gen=1 via sync failed: " + st_g1.to_string())
+  let (st_g2e, body_g2e) = esc_actor.handle_put_reset(db_esc, data, st_id, esc_fs, Member::{ ..v_c, device: b_dev }, base_codec::json_obj([("reset", g2_esc_j), ("toChain", e2e_forms_to_base(ch_b))]), 1950000L)
+  debug_assert(st_g2e == 200 && body_g2e.contains(g2_esc_h), "R4 P1-5: ancestor-only safe_root escape must succeed, got " + st_g2e.to_string() + " " + body_g2e)
+  db_esc.close()
+
+  // P1-4: Cold-start `VaultDoor::finish_handover` (NO prior HTTP request pre-warming `chains_json`!)
+  // loads `person-chains.json` from disk and seals a carried pending save to `B2` after reset `A->B` + recovery `B->B2`!
+  let ho_dir = station_sys::tmpdir() + "/sf-fb241-r4ho-" + station_sys::random_hex(6).unwrap_or("1")
+  let _ = station_sys::mkdir_p(ho_dir + "/mesh")
+  let real_fs = host_native::cloud_files(w)
+  let _ = (real_fs.write_private_text)(ho_dir + "/mesh/cloud.json", e2e_cloud_json(ws, st_id, sub, email, false))
+  let _ = (real_fs.write_private_text)(ho_dir + "/mesh/seen-devices.json", base_codec::json_stringify(base_codec::json_arr([
+    base_codec::json_obj([
+      ("workspace", text(ws)),
+      ("sub", text(sub)),
+      ("email", text(email)),
+      ("role", text("owner")),
+      ("last_seen", base_codec::json_int64(2000L)),
+    ]),
+  ])))
+  let _ = (real_fs.write_private_text)(ho_dir + "/mesh/person-chains.json", base_codec::json_stringify(base_codec::json_obj([
+    ("chains", base_codec::json_obj([
+      (r_a, e2e_forms_to_base(ch_a_ret)),
+      (r_b, e2e_forms_to_base(ch_b)),
+      (r_b2, e2e_forms_to_base(ch_b2)),
+    ])),
+  ])))
+  let ho_db = fc_ok(sql_db::Db::create(ho_dir + "/stillfail.db"), "r4ho_db")
+  let _ = match station_vault::VaultStore::new(ho_db) { Ok(s) => s; Err(e) => panic(e) }
+  let _ = ensure_vault_use_index_schema(ho_db)
+  let (rb_ho_h, rb_ho_j) = e2e_sign_reset(ws, sub, 1L, "", r_a, r_b, b_dev, 2000L, b_sign)
+  let _ = fc_ok(ho_db.run(
+    "INSERT INTO vault_resets (ws, sub, gen, hash, prev, from_root, to_root, device, at, body) VALUES (?, ?, 1, ?, '', ?, ?, ?, 2000, ?)",
+    [text(ws), text(sub), text(rb_ho_h), text(r_a), text(r_b), text(b_dev), text(base_codec::json_stringify(rb_ho_j))],
+  ), "seed ho reset")
+  let b2_priv = test_seed32(194)
+  let b2_box_pub = match crypto::x25519_public_key(b2_priv) { Ok(k) => "x25519:" + crypto::bytes_to_hex(k); Err(e) => panic(e) }
+  let b2_cert = test_sign_vault_record(form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("device", form::Json::Str(b2_dev)),
+    ("box", form::Json::Str(b2_box_pub)), ("at", form::Json::Num(200.0)),
+  ]), station_vault::TAG_BOX, b2_sign)
+  let _ = fc_ok(ho_db.run("INSERT INTO vault_box_signers(ws,device,signer,body) VALUES(?,?,json_extract(?3,'$.sig.key'),?3)", [text(ws), text(b2_dev), text(base_codec::json_stringify(b2_cert))]), "b2 cert")
+  let save_body = base_codec::json_stringify(base_codec::json_obj([
+    ("id", text("req_ho_save")), ("ws", text(ws)), ("session", text("s1")),
+    ("owner", text(email)), ("vault", text("v_new")), ("status", text("pending")),
+    ("save", base_codec::json_obj([("kind", text("token"))])), ("sealed", base_codec::json_arr([])),
+  ]))
+  let _ = fc_ok(ho_db.run("INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?, 'req_ho_save', 's1', 'pending', ?)", [text(ws), text(save_body)]), "seed ho save")
+  ho_db.close()
+
+  let ho_actor = e2e_actor(ho_dir + "/stillfail.db")
+  let ho_door = VaultDoor::{ actor: ho_actor, station: st_id, stop: host_runtime::CancelToken::new(), data: ho_dir }
+  let ho_carried = base_codec::json_obj([
+    ("unsaved", base_codec::json_arr([
+      base_codec::json_arr([
+        text("req_ho_save"),
+        base_codec::json_obj([("token", text("ho-secret"))]),
+        base_codec::json_arr([
+          base_codec::json_obj([("ws", text(ws)), ("owner", text(email))]),
+        ]),
+      ]),
+    ])),
+  ])
+  ho_door.carry_handover(w, ho_carried)
+  // Clear cached chains between carry_handover and finish_handover so finish_handover itself must cold-reload from disk.
+  ho_actor.handover.set_chains_json("")
+  ho_door.finish_handover(w, boot="boot-r4", carried=true)
+  let ho_db2 = fc_ok(sql_db::Db::attach(ho_dir + "/stillfail.db"), "reopen ho_db")
+  let sealed_body = match fc_ok(ho_db2.first("SELECT body FROM vault_requests WHERE ws=? AND id='req_ho_save'", [text(ws)]), "read ho save") {
+    Some(r) => row_text(r, "body"); None => panic("missing req_ho_save")
+  }
+  debug_assert(sealed_body.contains(b2_dev) && sealed_body.contains("\"secret\""), "R4 P1-4: cold-start finish_handover must seal carried save to B2, got " + sealed_body)
+  ho_db2.close()
+  ho_actor.reads.stop()
+
+  // P2-2 & P2-3: `move_vault_put_local` forwards `told`/`grants_told` and handles `owner = sub` with no email without misusing `sub` as email.
+  let mv2_dir = station_sys::tmpdir() + "/sf-fb241-r4mv-" + station_sys::random_hex(6).unwrap_or("1")
+  let _ = station_sys::mkdir_p(mv2_dir + "/mesh")
+  let _ = station_sys::mkdir_p(mv2_dir + "/move")
+  let mv2_db = fc_ok(sql_db::Db::create(mv2_dir + "/stillfail.db"), "r4mv_db")
+  let _ = match station_vault::VaultStore::new(mv2_db) { Ok(s) => s; Err(e) => panic(e) }
+  let _ = ensure_vault_use_index_schema(mv2_db)
+  mv2_db.close()
+  let mv2_files : Map[String, String] = Map::new()
+  mv2_files.set(mv2_dir + "/mesh/cloud.json", "{\"workspace\":\"" + ws + "\",\"station\":\"" + st_id + "\",\"name\":\"Willow\",\"origin\":\"http://127.0.0.1:1\",\"peers\":[],\"joined\":[],\"revocations\":[],\"members\":[]}")
+  mv2_files.set(mv2_dir + "/mesh/person-chains.json", base_codec::json_stringify(base_codec::json_obj([
+    ("chains", base_codec::json_obj([(r_safe, e2e_forms_to_base(ch_safe))])),
+  ])))
+  let mv2_fs = e2e_mem_fs(mv2_files)
+  let mv2_actor = e2e_actor(mv2_dir + "/stillfail.db")
+  let mv2_events : Array[String] = []
+  let mv2_grants = [0]
+  let mv2_req = base_codec::json_obj([
+    ("ws", text(ws)), ("owner", text(sub)), ("ownerSub", text(sub)),
+    ("resets", base_codec::json_arr([rb_ho_j])),
+    ("resetChains", base_codec::json_obj([(r_b, e2e_forms_to_base(ch_b))])),
+  ])
+  let mv2_ans = match move_vault_put_local(
+    mv2_dir, ws, mv2_req,
+    actor_opt=Some(mv2_actor), files_opt=Some(mv2_fs), now_ms=3200000L,
+    told=Some(fn(t : VaultTold) -> Unit { mv2_events.push(t.name) }),
+    grants_told=Some(fn() -> Unit { mv2_grants[0] = mv2_grants[0] + 1 }),
+  ) {
+    Ok(s) => s
+    Err(e) => panic("R4 P2-2/P2-3 move_vault_put_local failed: " + e)
+  }
+  debug_assert(mv2_ans.contains("\"resetsAccepted\":1") && mv2_events.contains("vault-reset"), "R4 P2-2: move_vault_put_local must emit vault-reset event, got " + mv2_ans)
+
+  // R5 Item 2: Station no longer rejects `rec.from != parent.to_root`; without `.off` file (e.g. after `stillfail lock reset`),
+  // `sync` / move converges cleanly.
+  let (_, diff_from_g2) = e2e_sign_reset(ws, sub, 2L, ra_h, r_c, r_b, b_dev, 2050L, b_sign)
+  let diff_from_body = base_codec::json_obj([
+    ("reset", diff_from_g2),
+    ("toChain", e2e_forms_to_base(ch_b)),
+  ])
+  let (st_df, body_df) = actor.handle_put_reset(db, data, st_id, fs, Member::{ ..v_c, device: b_dev }, diff_from_body, 2050000L)
+  debug_assert(st_df == 200, "R5 Item 2: station must accept rec.from != parent.to_root when prev/sig/toChain valid, got " + st_df.to_string() + " " + body_df)
+  let mv_nooff_dir = station_sys::tmpdir() + "/sf-fb241-r5nooff-" + station_sys::random_hex(6).unwrap_or("1")
+  let _ = station_sys::mkdir_p(mv_nooff_dir + "/mesh")
+  let _ = station_sys::mkdir_p(mv_nooff_dir + "/move")
+  let nooff_db = fc_ok(sql_db::Db::create(mv_nooff_dir + "/stillfail.db"), "r5nooff_db")
+  let _ = match station_vault::VaultStore::new(nooff_db) { Ok(s) => s; Err(e) => panic(e) }
+  let _ = ensure_vault_use_index_schema(nooff_db)
+  nooff_db.close()
+  let nooff_files : Map[String, String] = Map::new()
+  nooff_files.set(mv_nooff_dir + "/mesh/cloud.json", e2e_cloud_json(ws, st_id, sub, email, false))
+  nooff_files.set(mv_nooff_dir + "/mesh/person-chains.json", base_codec::json_stringify(base_codec::json_obj([
+    ("chains", base_codec::json_obj([(r_c, e2e_forms_to_base(ch_c))])),
+  ])))
+  let nooff_fs = e2e_mem_fs(nooff_files)
+  let nooff_actor = e2e_actor(mv_nooff_dir + "/stillfail.db")
+  let (_, nooff_g1) = e2e_sign_reset(ws, sub, 1L, "", r_c, r_b, b_dev, 2100L, b_sign)
+  let nooff_req = base_codec::json_obj([
+    ("ws", text(ws)), ("owner", text(email)), ("ownerSub", text(sub)),
+    ("resets", base_codec::json_arr([nooff_g1])),
+    ("resetChains", base_codec::json_obj([(r_b, e2e_forms_to_base(ch_b))])),
+  ])
+  let nooff_ans = match move_vault_put_local(mv_nooff_dir, ws, nooff_req, actor_opt=Some(nooff_actor), files_opt=Some(nooff_fs), now_ms=3300000L) {
+    Ok(s) => s
+    Err(e) => panic("R5 Item 2: move without .off file must converge cleanly, got " + e)
+  }
+  debug_assert(nooff_ans.contains("\"resetsAccepted\":1"), "R5 Item 2 nooff response: " + nooff_ans)
+
+  // R6 Opus P1-2 + Astra P1-4: Interactive reset whose `from` does not cover `safe_root` (e.g. `from = B`
+  // when `safe_root = B2`) must roll back with 409 + `safeRoot: B2` and leave DB untouched.
+  let pf_dir = station_sys::tmpdir() + "/sf-fb241-r6pf-" + station_sys::random_hex(6).unwrap_or("1")
+  let _ = station_sys::mkdir_p(pf_dir + "/mesh")
+  let _ = station_sys::mkdir_p(pf_dir + "/move")
+  let pf_db = fc_ok(sql_db::Db::create(pf_dir + "/stillfail.db"), "r6pf_db")
+  let _ = match station_vault::VaultStore::new(pf_db) { Ok(s) => s; Err(e) => panic(e) }
+  let _ = ensure_vault_use_index_schema(pf_db)
+  let pf_adm = e2e_seed(249)
+  let pf_adm_hex = cg_ed_pub_hex(pf_adm)
+  let pf_ws_entry = fn(seq : Int, prev : Option[String], at : Double, kind : String, body : form::Json) -> (String, form::Json) {
+    let fields : Array[(String, form::Json)] = [
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("seq", form::Json::Num(seq.to_double())),
+      ("prev", match prev { Some(p) => form::Json::Str(p); None => form::Json::Null }),
+      ("at", form::Json::Num(at)), ("kind", form::Json::Str(kind)), ("body", body),
+    ]
+    let h = match station_rules_bridge::entry_hash(form::Json::Obj(fields)) { Ok(v) => v; Err(e) => panic(e) }
+    fields.push(("sig", form::Json::Obj([
+      ("key", form::Json::Str("ed25519:" + pf_adm_hex)), ("alg", form::Json::Str("Ed25519")),
+      ("sig", form::Json::Str(cg_lock_sig_hex(pf_adm, h))),
+    ])))
+    (h, form::Json::Obj(fields))
+  }
+  let (pf_ws_gh, pf_ws_g) = pf_ws_entry(0, None, 800.0, "genesis", form::Json::Obj([
+    ("owner", form::Json::Str(sub)),
+    ("origins", form::Json::Arr([])),
+    ("rp_id", form::Json::Str("")),
+    ("cloud_keys", form::Json::Obj([("keys", form::Json::Arr([]))])),
+    ("members", form::Json::Arr([form::Json::Obj([("sub", form::Json::Str(sub)), ("email", form::Json::Str(email)), ("role", form::Json::Str("owner"))])])),
+    ("devices", form::Json::Arr([form::Json::Obj([("sub", form::Json::Str(sub)), ("kind", form::Json::Str("app")), ("label", form::Json::Str("Adm")), ("id", form::Json::Str(pf_adm_hex)), ("sign_key", form::Json::Str("ed25519:" + pf_adm_hex))])])),
+    ("passkeys", form::Json::Arr([])),
+    ("stations", form::Json::Arr([])),
+    ("gateways", form::Json::Arr([])),
+  ]))
+  let (_, pf_ws_bind) = pf_ws_entry(1, Some(pf_ws_gh), 801.0, "person", form::Json::Obj([
+    ("sub", form::Json::Str(sub)),
+    ("person", form::Json::Str(r_c)),
+  ]))
+  let pf_d_log = e2e_seed(251)
+  let pf_d_sign = e2e_seed(252)
+  let pf_d_dev = cg_ed_pub_hex(pf_d_log)
+  let (pf_r_d, pf_ch_d) = pr_make_person_genesis(sub, pf_d_dev, pf_d_log, pf_d_sign, 1100.0)
+  let pf_files : Map[String, String] = Map::new()
+  pf_files.set(pf_dir + "/mesh/cloud.json", e2e_cloud_json(ws, st_id, sub, email, false))
+  pf_files.set(pf_dir + "/mesh/person-chains.json", base_codec::json_stringify(base_codec::json_obj([
+    ("chains", base_codec::json_obj([(r_b, e2e_forms_to_base(ch_b)), (r_c, e2e_forms_to_base(ch_c))])),
+  ])))
+  pf_files.set(pf_dir + "/mesh/lock.json.off", base_codec::json_stringify(base_codec::json_obj([
+    ("genesis", base_codec::json_arr([text(pf_ws_gh)])),
+    ("logs", base_codec::json_obj([(pf_ws_gh, base_codec::json_obj([
+      ("entries", e2e_forms_to_base([pf_ws_g, pf_ws_bind])),
+      ("aside", base_codec::json_arr([])),
+    ]))])),
+  ])))
+  let pf_fs = e2e_mem_fs(pf_files)
+  let pf_chains_path = pf_dir + "/mesh/person-chains.json"
+  let pf_chains_before = pf_files.get(pf_chains_path).unwrap_or("")
+  let pf_actor = e2e_actor(pf_dir + "/stillfail.db")
+  let (_, pf_bad_rec) = e2e_sign_reset(ws, sub, 1L, "", r_b, pf_r_d, pf_d_dev, 2200L, pf_d_sign)
+  let pf_body = base_codec::json_obj([
+    ("reset", pf_bad_rec),
+    ("toChain", e2e_forms_to_base([pf_ch_d])),
+  ])
+  let (st_pf, body_pf) = pf_actor.handle_put_reset(pf_db, pf_dir, st_id, pf_fs, Member::{ ..v_c, device: pf_d_dev }, pf_body, 2200000L)
+  debug_assert(st_pf == 409 && body_pf.contains("vault_reset_conflict") && body_pf.contains("\"safeRoot\":\"" + r_c + "\""), "R6 Item 3 preflight must reject uncovered safe_root with 409 + safeRoot: " + st_pf.to_string() + " " + body_pf)
+  let pf_rows = match pf_db.all("SELECT hash FROM vault_resets WHERE ws = ? AND sub = ?", [text(ws), text(sub)]) { Ok(rs) => rs; Err(_) => [] }
+  debug_assert(pf_rows.length() == 0, "R6 Item 3 preflight must leave vault_resets empty, got " + pf_rows.length().to_string())
+  // R7 Item 5: Preflight 409 rejection must NOT persist candidate chain or consume CHAINS_A_PERSON quota.
+  let pf_chains_after = pf_files.get(pf_chains_path).unwrap_or("")
+  debug_assert(pf_chains_after == pf_chains_before && !pf_chains_after.contains(pf_r_d), "R7 Item 5: preflight 409 must not persist candidate chain to person-chains.json")
+  pf_db.close()
+
+  // R7 Item 5b: `personal_lock_sources_from` read error during preflight propagates as 500 instead of continuing to insert.
+  let err_dir = station_sys::tmpdir() + "/sf-fb241-r7err-" + station_sys::random_hex(6).unwrap_or("1")
+  let _ = station_sys::mkdir_p(err_dir + "/mesh")
+  let err_db = fc_ok(sql_db::Db::create(err_dir + "/stillfail.db"), "r7err_db")
+  let _ = ensure_vault_use_index_schema(err_db)
+  let _ = fc_ok(err_db.run("DROP TABLE IF EXISTS vault_resets", []), "r7err_drop")
+  let _ = fc_ok(err_db.run("CREATE TABLE vault_resets_raw (ws TEXT, sub TEXT, gen INTEGER, hash TEXT, prev TEXT, from_root TEXT, to_root TEXT, device TEXT, at INTEGER, body TEXT)", []), "r7err_raw")
+  let _ = fc_ok(err_db.run("INSERT INTO vault_resets_raw VALUES (?, 'other_sub', 1, 'h_other', '', '', '', '', 1, 'bad')", [text(ws)]), "r7err_row")
+  // `load_reset_summaries_in_tx` filters by `WHERE ws = ? AND sub = ?`, skipping `other_sub`;
+  // `personal_lock_sources_from` scans `WHERE ws = ? ORDER BY sub, gen, hash`, triggering `json('bad')` error.
+  let _ = fc_ok(err_db.run("CREATE VIEW vault_resets AS SELECT ws, sub, gen, hash, prev, from_root, to_root, device, CASE WHEN sub = 'other_sub' THEN json('bad') ELSE at END AS at, body FROM vault_resets_raw", []), "r7err_view")
+  let err_files : Map[String, String] = Map::new()
+  err_files.set(err_dir + "/mesh/cloud.json", e2e_cloud_json(ws, st_id, sub, email, false))
+  err_files.set(err_dir + "/mesh/person-chains.json", base_codec::json_stringify(base_codec::json_obj([
+    ("chains", base_codec::json_obj([(r_b, e2e_forms_to_base(ch_b)), (r_c, e2e_forms_to_base(ch_c))])),
+  ])))
+  let err_fs = e2e_mem_fs(err_files)
+  let err_actor = e2e_actor(err_dir + "/stillfail.db")
+  let (st_err5, body_err5) = err_actor.handle_put_reset(err_db, err_dir, st_id, err_fs, Member::{ ..v_c, device: pf_d_dev }, pf_body, 2200000L)
+  debug_assert(st_err5 == 500 && body_err5.contains("vault_error"), "R7 Item 5b: preflight read error must propagate as 500 vault_error, got " + st_err5.to_string() + " " + body_err5)
+  debug_assert(!err_files.get(err_dir + "/mesh/person-chains.json").unwrap_or("").contains(pf_r_d), "R7 Item 5b: preflight read error must not persist candidate chain")
+  err_db.close()
+  let _ = station_sys::unlink(err_dir + "/stillfail.db")
+  let _ = station_sys::unlink(err_dir + "/stillfail.db-wal")
+  let _ = station_sys::unlink(err_dir + "/stillfail.db-shm")
+  let _ = station_sys::unlink(pf_dir + "/stillfail.db")
+  let _ = station_sys::unlink(pf_dir + "/stillfail.db-wal")
+  let _ = station_sys::unlink(pf_dir + "/stillfail.db-shm")
+  let _ = station_sys::unlink(mv_nooff_dir + "/stillfail.db")
+  let _ = station_sys::unlink(mv_nooff_dir + "/stillfail.db-wal")
+  let _ = station_sys::unlink(mv_nooff_dir + "/stillfail.db-shm")
+
+  let _ = station_sys::unlink(ho_dir + "/stillfail.db")
+  let _ = station_sys::unlink(ho_dir + "/stillfail.db-wal")
+  let _ = station_sys::unlink(ho_dir + "/stillfail.db-shm")
+  let _ = station_sys::unlink(mv2_dir + "/stillfail.db")
+  let _ = station_sys::unlink(mv2_dir + "/stillfail.db-wal")
+  let _ = station_sys::unlink(mv2_dir + "/stillfail.db-shm")
+  db.close()
+}

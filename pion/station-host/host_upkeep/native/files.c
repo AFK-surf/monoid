@@ -300,50 +300,6 @@ int upkeep_lock_marker(const char *path, const char *marker) {
     return ok ? 1 : -1;
 }
 
-int upkeep_login_home(const char *parent, char id[15]) {
-    if (!parent || !parent[0] || !id) return 0;
-    wchar_t *wparent = wf_utf8_to_wide(parent);
-    if (!wparent) return 0;
-    HANDLE hdir = CreateFileW(
-        wparent,
-        FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        NULL,
-        OPEN_EXISTING,
-        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-        NULL);
-    free(wparent);
-    if (hdir == INVALID_HANDLE_VALUE) return 0;
-    BY_HANDLE_FILE_INFORMATION bhfi;
-    DWORD rtag = 0;
-    int valid_dir = GetFileInformationByHandle(hdir, &bhfi) &&
-                    (bhfi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
-                    !(wf_reparse_tag(hdir, &rtag) && wf_is_name_surrogate(rtag));
-    CloseHandle(hdir);
-    if (!valid_dir) return 0;
-
-    size_t plen = strlen(parent);
-    while (plen > 0 && (parent[plen - 1] == '/' || parent[plen - 1] == '\\')) plen--;
-    char *full = (char *)malloc(plen + 1 + 16);
-    if (!full) return 0;
-    int ok = 0;
-    for (int attempt = 0; attempt < 8; ++attempt) {
-        unsigned char bytes[4];
-        if (!hn_random(bytes, sizeof(bytes))) break;
-        snprintf(id, 15, "login-%02x%02x%02x%02x", bytes[0], bytes[1], bytes[2], bytes[3]);
-        snprintf(full, plen + 1 + 16, "%.*s\\%s", (int)plen, parent, id);
-        wchar_t *wfull = wf_utf8_to_wide(full);
-        if (!wfull) break;
-        BOOL made = CreateDirectoryW(wfull, NULL);
-        DWORD err = made ? 0 : GetLastError();
-        free(wfull);
-        if (made) { ok = 1; break; }
-        if (err != ERROR_ALREADY_EXISTS) break;
-    }
-    free(full);
-    return ok;
-}
-
 int upkeep_pool_lock(const char *path) {
     if (!path || !path[0]) return -1;
     wchar_t *wp = wf_utf8_to_wide(path);
@@ -1256,20 +1212,6 @@ int upkeep_lock_marker(const char *path, const char *marker) {
 
 #include "../../host_native/native/net.h"
 #include <stdio.h>
-int upkeep_login_home(const char *parent, char id[15]) {
-    int dir = open(parent, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (dir < 0) return 0;
-    int ok = 0;
-    for (int attempt = 0; attempt < 8; ++attempt) {
-        unsigned char bytes[4];
-        if (!hn_random(bytes, sizeof bytes)) break;
-        snprintf(id,15,"login-%02x%02x%02x%02x",bytes[0],bytes[1],bytes[2],bytes[3]);
-        if (mkdirat(dir,id,0700) == 0) { ok = 1; break; }
-        if (errno != EEXIST) break;
-    }
-    close(dir);
-    return ok;
-}
 
 // The Node task runner uses this same mkdir lock. Its reaper recognizes a
 // dead holder from pid. Only release a lock that this call acquired.
@@ -1990,3 +1932,41 @@ int upkeep_rename_status(const char *from, const char *to) {
 }
 
 #endif
+
+int upkeep_ascii_folded_contains(
+    const unsigned char *hay,
+    int64_t hay_len,
+    const unsigned char *needle,
+    int64_t needle_len
+) {
+    if (needle_len <= 0) return 1;
+    if (!hay || !needle || hay_len < needle_len) return 0;
+    for (int64_t i = 0; i < needle_len; i++) {
+        if (needle[i] >= 'A' && needle[i] <= 'Z') return 0;
+    }
+    unsigned char a = needle[0];
+    unsigned char A = (a >= 'a' && a <= 'z') ? (unsigned char)(a - 32) : a;
+    const unsigned char *e = hay + hay_len;
+    const unsigned char *x = (const unsigned char *)memchr(hay, a, (size_t)hay_len);
+    const unsigned char *y = (A != a) ? (const unsigned char *)memchr(hay, A, (size_t)hay_len) : NULL;
+    while (x || y) {
+        const unsigned char *q;
+        if (x && (!y || x < y)) {
+            q = x;
+            x = (q + 1 < e) ? (const unsigned char *)memchr(q + 1, a, (size_t)(e - q - 1)) : NULL;
+        } else {
+            q = y;
+            y = (q + 1 < e) ? (const unsigned char *)memchr(q + 1, A, (size_t)(e - q - 1)) : NULL;
+        }
+        if (e - q < needle_len) return 0;
+        int64_t i = 1;
+        while (i < needle_len) {
+            unsigned char c = q[i];
+            if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32);
+            if (c != needle[i]) break;
+            i++;
+        }
+        if (i == needle_len) return 1;
+    }
+    return 0;
+}

@@ -191,6 +191,7 @@ export const STORAGE_MANIFEST: readonly StorageEntry[] = [
   { name: "config.json.bak-*", class: "bounded-ephemeral", what: "settings as they were before a change", reclaim: `Upkeep: the newest ${CONFIG_BACKUPS_KEPT} kept` },
   { name: "presence.json", class: "bounded-ephemeral", what: "whether the station is online (older stations)", maxBytes: MiB },
   { name: "model-catalog.json", class: "bounded-ephemeral", what: "the models' catalog as last read", maxBytes: 16 * MiB },
+  { name: "provider-models.json", class: "bounded-ephemeral", what: "provider /v1/models metadata cached as fallback behind model-catalog.json", maxBytes: 16 * MiB },
   { name: "mcp-catalog.json", class: "bounded-ephemeral", what: "cached local and peer-shared managed MCP tool catalogs (tools/managed-mcp.ts)", maxBytes: 16 * MiB, reclaim: "rewritten in place by ManagedMcp" },
   { name: "repo-index.json", class: "bounded-ephemeral", what: "the repositories found on the machine", maxBytes: 64 * MiB },
   { name: UPKEEP_STATE_FILE, class: "bounded-ephemeral", what: "persistent timestamps and idle-rebuildable memo for periodic upkeep", maxBytes: MiB, reclaim: "Upkeep / Hub: rewritten in place, idleMeasured capped at 4096" },
@@ -213,6 +214,8 @@ export const STORAGE_MANIFEST: readonly StorageEntry[] = [
   // Programs and runtimes: replaced as they are updated.
   { name: "app", class: "authoritative", what: "the station's release" },
   { name: "app.before-replace", class: "bounded-ephemeral", what: "official release backup kept before local replacement (stillfail replace)", reclaim: "removed on official update or stillfail replace --revert" },
+  { name: "bundled", class: "authoritative", what: "the station's release the desktop app carries, unpacked, where the app runs the station itself (the ones before it removed as it unpacks)" },
+  { name: "service", class: "authoritative", what: "what launchd starts, named as macOS is to show it (cloud/src/install.ts put_launcher)" },
   { name: "node", class: "authoritative", what: "the station's Node (its half-done downloads, .part-*, held by Upkeep)", maxAgeMs: NODE_PART_MS, reclaim: "Upkeep staleNodeParts" },
   { name: "bin", class: "authoritative", what: "commands installed for the station" },
   { name: "ca", class: "authoritative", what: "certificates the station trusts" },
@@ -220,7 +223,7 @@ export const STORAGE_MANIFEST: readonly StorageEntry[] = [
   { name: "screen-tools", class: "authoritative", what: "tools a screen needs (Linux)" },
   { name: "tools", class: "bounded-ephemeral", what: "on-demand helper virtual environments (devices/airplay/install.ts)", maxBytes: 512 * MiB, reclaim: "rebuilt on demand when removed" },
   { name: "devices", class: "authoritative", what: "encrypted credentials of attached devices (devices/airplay/credentials.ts)" },
-  { name: "helper", class: "authoritative", what: "still.fail Helper" },
+  { name: "helper", class: "authoritative", what: "a Helper of the station's own: one no team signed (a checkout's), or one from before the shared one, until it ends" },
   { name: "browser", class: "authoritative", what: "the station's own Chrome profiles (sign-ins)" },
   { name: "shells", class: "authoritative", what: "the agents' shells' settings" },
   { name: "shell", class: "authoritative", what: "the agents' shell's settings" },
@@ -240,7 +243,9 @@ export const STORAGE_MANIFEST: readonly StorageEntry[] = [
   { name: "agent", class: "authoritative", what: "the agents' memory and skills" },
   { name: "share", class: "authoritative", what: "the memory's versions shared between stations" },
   { name: "xshare", class: "authoritative", what: "chats shared with other workspaces" },
+  { name: "link", class: "session-bound", what: "the monoid.link rooms its chats were opened for: each room's keys and how far its agent read (the Pion station's alone, host_link/saved.pion)", reclaim: "host_link/saved.pion forget_saved, as its session is deleted" },
   { name: "mesh", class: "authoritative", what: "the station's key and what the cloud said" },
+  { name: "garden", class: "bounded-ephemeral", what: "per-workspace Monoid Garden gitconfig include files (garden/index.ts) and chat sync cursor/outbox database (chat-sync.db, garden/chat-sync.ts)", maxBytes: 64 * MiB, reclaim: "GardenSync reconciles gitconfig files on cloud state changes; GardenChatSync maintains chat-sync.db" },
   { name: "rescue", class: "authoritative", what: "offline rescue plane identity, trust snapshot, peer cache, and audit log (rescue/)" },
   { name: "vault", class: "authoritative", what: "the vault's state" },
   { name: "logins", class: "authoritative", what: "logins in progress and kept" },
@@ -254,11 +259,13 @@ export const STORAGE_MANIFEST: readonly StorageEntry[] = [
   { name: "resources", class: "bounded-ephemeral", what: "resource samples", maxBytes: 64 * MiB },
   { name: "Trash", class: "authoritative", what: "files the drive put in the trash" },
   // Process state and logs.
-  { name: "run", class: "bounded-ephemeral", what: "what runs (runners, pids, sockets, the update's log, macOS Kiro per-profile HOME symlink shims under run/kiro-home, ephemeral Copilot model-discovery homes under run/copilot-models-*)", reclaim: "Upkeep: runner sweep, update.log cut, stale run/copilot-models-* removeStale; accounts/index.ts deleteProfile removes run/kiro-home/<hash>" },
+  { name: "run", class: "bounded-ephemeral", what: "what runs (runners, pids, sockets, the update's log, macOS Kiro per-profile HOME symlink shims under run/kiro-home, ephemeral Copilot model-discovery homes under run/copilot-models-*, the launcher's last verified Pion binary under run/pion-last-good, the engine circuit breaker's run/engine-circuit-breaker.json, that an Android device was once listed in run/android-seen)", reclaim: "Upkeep: runner sweep, update.log cut, stale run/copilot-models-* removeStale; accounts/index.ts deleteProfile removes run/kiro-home/<hash>; the launcher replaces run/pion-last-good once a Pion binary of a new version or stamp has served past its stability window (ready + stable), and removes run/engine-circuit-breaker.json when the configured Pion version or stamp changes or a tripped station is reconfigured away from Pion" },
   { name: "jobs", class: "bounded-ephemeral", what: "jobs' logs and exit files", maxAgeMs: 14 * DAY, reclaim: "jobs/jobs.ts capLog, collect" },
   { name: "remote", class: "session-bound", what: "other stations' tasks here and tasks started from here", reclaim: "jobs/remote.ts sweep, relieve, budget, expire" },
   { name: "thumbs", class: "bounded-ephemeral", what: "thumbnails of images", maxBytes: THUMBS_CAP, reclaim: "Upkeep capByAge" },
   { name: "transcript-marks", class: "bounded-ephemeral", what: "where transcripts' entries are (read/transcripts.ts)", reclaim: "Upkeep orphanMarks" },
+  { name: "mcp-asks.json", class: "bounded-ephemeral", what: "pending and recent managed MCP server confirmation cards (tools/managed-mcp-tool.ts)", maxBytes: MiB, reclaim: "tools/managed-mcp-tool.ts ManagedMcpAsks" },
+  { name: "mcp-asks.json.corrupt", class: "bounded-ephemeral", what: "corrupt or oversized managed MCP confirmation card file set aside before reinitializing (tools/managed-mcp-tool.ts)", reclaim: "replaced when a subsequent corrupt or oversized mcp-asks.json is set aside" },
   { name: ".retiring", class: "bounded-ephemeral", what: "session directories atomically renamed aside when cascade delete exceeds its inline cleanup budget", reclaim: "sessions/lifecycle.ts runBatchFsCleanup, ops/storage.ts cleanRetiring" },
 ];
 
@@ -964,6 +971,8 @@ export type UpkeepParts = {
   runners?: (now: number) => Promise<unknown>;
   /// Jobs' logs held to their cap, and those of jobs long over or gone collected (jobs/jobs.ts).
   jobs?: (now: number) => Promise<unknown>;
+  /// Bounded background TTL pruning of ended ordinary `jobs` rows (`store/job-ttl-prune.ts`).
+  pruneJobs?: (now: number) => number | Promise<number>;
   /// Other stations' tasks: their rooms held to their budget, their records long over removed (jobs/remote.ts).
   remote?: (now: number, disk: { free: number; total: number } | null) => Promise<unknown>;
   /// The database's log written into it waiting for the readers (read/pool.ts `checkpointHard`).
@@ -1077,13 +1086,14 @@ export class Upkeep {
   }
 
   async #round(): Promise<void> {
-    const { data, runners, jobs, remote, checkpoint } = this.#parts;
+    const { data, runners, jobs, pruneJobs, remote, checkpoint } = this.#parts;
     const now = this.#time.now();
     await this.#ensureLoaded();
     await this.#step("station log", () => rotateInPlace(join(data, "stillfail.log"), STATION_LOG_CAP));
     await this.#step("update log", () => rotateInPlace(join(data, "run", "update.log"), UPDATE_LOG_CAP));
     if (runners) await this.#step("runners", () => runners(now));
     if (jobs) await this.#step("jobs", () => jobs(now));
+    if (pruneJobs) await this.#step("expired jobs", async () => pruneJobs(now));
     if (remote) {
       const disk = await diskOf(data).catch(() => null);
       await this.#step("remote", () => remote(now, disk));

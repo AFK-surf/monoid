@@ -46,10 +46,10 @@ fn pb_delta(keep : Int, before : Option[Int]) -> PolicyBase {
 /// `TOPIC_POLICY[name]` for a topic `stationPart` / `stationMove` do not specialize by a param.
 fn policy_base_of(name : String) -> PolicyBase {
   if name == "accounts" || name == "machineLogins" || name == "machineLogin" || name == "machineLoginScreen" ||
-  name == "loginSessions" || name == "rigs" || name == "devices" ||
+  name == "loginSessions" || name == "handover" || name == "rigs" || name == "devices" ||
   name == "slackTokens" || name == "lock" || name == "joinable" || name == "memberships" ||
-  name == "lockDraft" || name == "lockPrompts" || name == "vaults" || name == "passwords" || name == "plugins" || name == "plugin" ||
-  name == "vaultItems" || name == "vaultUses" {
+  name == "lockDraft" || name == "lockPrompts" || name == "vaults" || name == "passwords" || name == "linkRooms" || name == "plugins" || name == "plugin" ||
+  name == "sttSession" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants" {
     return pb("sensitive")
   }
   // HOME_LASTING and LASTING (`homeLasting` reads nothing here)
@@ -71,12 +71,12 @@ fn policy_base_of(name : String) -> PolicyBase {
   if name == "doing" {
     return pb_delta(1, None)
   }
-  if name == "presets" || name == "otherPresets" || name == "usageWorkload" || name == "projects" || name == "tags" ||
+  if name == "presets" || name == "otherPresets" || name == "usageWorkload" || name == "usageRecap" || name == "folders" || name == "projects" || name == "tags" ||
   name == "connectCandidates" || name == "chatOutline" {
     return pb_view_kept(8)
   }
-  if name == "project" || name == "station" || name == "profile" || name == "profileDetail" || name == "connect" || name == "agentCard" ||
-  name == "chatJobs" {
+  if name == "folder" || name == "project" || name == "station" || name == "profile" || name == "profileDetail" || name == "connect" || name == "agentCard" ||
+  name == "chatJobs" || name == "chatGpus" {
     return pb_view_kept(16)
   }
   if name == "chatRow" {
@@ -109,7 +109,7 @@ fn policy_by_param(t : Topic, base : PolicyBase) -> PolicyBase {
         if p == "machineLogins" || p == "logins" {
           return pb("sensitive")
         }
-        if p == "archiving" || p == "automaticDecisions" {
+        if p == "archiving" {
           return pb("live")
         }
         if p == "profiles" || p == "updates" || p == "copies" {
@@ -143,11 +143,11 @@ fn has_search_param(t : Topic) -> Bool {
 /// the ceiling, what is typed for (`q`, a `query`) never kept nor shown kept and a `swr` one `live`.
 pub fn evaluate_topic_policy(t : Topic, topic_policy : Bool = true) -> TopicPolicy {
   let lazy_when_idle = match t.name {
-    "agentRates" | "archive" | "fleet" | "modelCache" | "newChat" | "pick" | "profilesOverview" | "usage" | "usageWorkload" => true
+    "agentRates" | "archive" | "fleet" | "modelCache" | "newChat" | "pick" | "profilesOverview" | "usage" | "usageRecap" | "usageWorkload" => true
     _ => false
   }
   let gated = match t.name {
-    "chatFeedback" | "fonts" | "jobLog" | "modelCache" | "otherPresets" | "presets" | "profilesOverview" | "releases" | "usageWorkload" => true
+    "chatFeedback" | "fonts" | "jobLog" | "modelCache" | "otherPresets" | "presets" | "profilesOverview" | "releases" | "usageRecap" | "usageWorkload" => true
     "stationMove" => match t.param("to") {
       Some(base_codec::Json::Str(to)) => to == ""
       _ => false
@@ -259,8 +259,13 @@ fn of_address(address : String) -> String {
 /// `auth-gen.ts` `topicScopeOf`.
 pub fn topic_scope_of(t : Topic) -> TopicScope {
   let name = t.name
-  if name == "vaultItems" || name == "vaultUses" {
+  // (a secret's grants: its vault named as a string, as `typeof topic.vault === "string"` reads it)
+  let grants_of_vault = name == "vaultGrants" && (match t.param("vault") { Some(base_codec::Json::Str(v)) => v.length() > 0; _ => false })
+  if name == "vaultItems" || name == "vaultUses" || grants_of_vault {
     return TopicScope::Vault(js_string_of(t.param("workspace")), js_string_of(t.param("vault")))
+  }
+  if name == "vaultGrants" {
+    return TopicScope::VaultWorkspace(js_string_of(t.param("workspace")))
   }
   if name == "vaults" {
     return TopicScope::VaultWorkspace(js_string_of(t.param("workspace")))
@@ -465,7 +470,7 @@ pub fn sanitize_kept_value(t : Topic, value : base_codec::Json) -> base_codec::J
 /// Live topics permitted to update while no page is visible (topic-policy.ts unseen).
 pub fn topic_sends_unseen(name : String) -> Bool {
   match name {
-    "chatWatch" | "notify" | "workspaceMarks" | "driveTransfers" | "downloads" => true
+    "chatWatch" | "adbShare" | "notify" | "workspaceMarks" | "driveTransfers" | "downloads" | "machineLogin" => true
     _ => false
   }
 }

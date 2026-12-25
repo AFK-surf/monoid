@@ -1,3 +1,4 @@
+import "words"
 // What was said in a chat besides words (the `chatThings` view), 1:1 with `client/core-ts/src/things.ts` (`thingsOf`,
 // `linksOf`, `wordsOf`, `thingsHaving`, `mediaDays`, `inDays`, `pullOf`, `siteOf`), the images a chat's preview steps
 // between (the `imageNear` view), 1:1 with `client/core-ts/src/placed.ts` (`near`, `placeFiles`, `nameOf`,
@@ -14,19 +15,19 @@ pub let THING_KINDS : Array[String] = ["media", "files", "links", "pulls"]
 
 /// A text's code points (`[...s]`), each with its UTF-8 bytes' start and end.
 fn tg_points(s : String) -> Array[(Int, Int, Int)] {
-  let bs = s.to_bytes()
+  let len = s.length()
   let out : Array[(Int, Int, Int)] = []
   let mut i = 0
-  while i < bs.length() {
-    let b = bs[i].to_int()
+  while i < len {
+    let b = s.code_unit_at(i)
     let (n, first) = if b < 0x80 { (1, b) } else if b < 0xE0 { (2, b & 0x1F) } else if b < 0xF0 { (3, b & 0x0F) } else { (4, b & 0x07) }
     let mut cp = first
     for k in 1..<n {
-      if i + k < bs.length() {
-        cp = cp * 64 + (bs[i + k].to_int() & 0x3F)
+      if i + k < len {
+        cp = cp * 64 + (s.code_unit_at(i + k) & 0x3F)
       }
     }
-    out.push((cp, i, if i + n > bs.length() { bs.length() } else { i + n }))
+    out.push((cp, i, if i + n > len { len } else { i + n }))
     i += n
   }
   out
@@ -40,16 +41,6 @@ fn tg_points_slice(s : String, pts : Array[(Int, Int, Int)], from : Int, to : In
   let (_, a, _) = pts[from]
   let (_, _, b) = pts[if to > pts.length() { pts.length() - 1 } else { to - 1 }]
   s.slice(a, b)
-}
-
-/// How many UTF-16 units code points `from..to` of `pts` are.
-fn tg_units(pts : Array[(Int, Int, Int)], from : Int, to : Int) -> Int {
-  let mut n = 0
-  for i in from..<to {
-    let (cp, _, _) = pts[i]
-    n += if cp >= 0x10000 { 2 } else { 1 }
-  }
-  n
 }
 
 /// The code point at which UTF-16 unit `u` falls (`pts.length()` past the end).
@@ -679,7 +670,7 @@ fn pl_prose(text : String) -> String {
 /// (`placeFiles`' `placed`).
 pub fn placed_names(text : String, files : Array[base_codec::Json]) -> Array[String] {
   let out : Array[String] = []
-  if files.length() == 0 || text.length() == 0 {
+  if files.length() == 0 || text.length() == 0 || !text.contains("](") {
     return out
   }
   for c in g_pl_link.captures_iter(pl_prose(text)) {
@@ -793,6 +784,55 @@ fn ImageOrder::message(self : ImageOrder, m : base_codec::Json, row : String, se
     if !placed {
       add(beside[i], "/f")
     }
+  }
+}
+
+/// Files in source order, before quote and inline placement.
+pub fn image_files(m : base_codec::Json) -> Array[base_codec::Json] {
+  let files : Array[base_codec::Json] = []
+  for f in cj_arr(m, "attachments") {
+    if is_image_name(cj_text(f, "name").unwrap_or("")) { files.push(f) }
+  }
+  files
+}
+
+pub fn image_placed(text : String, files : Array[base_codec::Json]) -> base_codec::Json {
+  let names : Array[base_codec::Json] = []
+  for name in placed_names(text, files) { names.push(base_codec::json_str(name)) }
+  base_codec::json_arr(names)
+}
+
+/// The parts of page_shown and page_drawn consumed by ImageOrder. Owner and
+/// mention resolution depend on the current chat and never go into storage.
+pub fn ImageOrder::append_messages(self : ImageOrder, messages : Array[base_codec::Json], agents : Array[base_codec::Json], members : views::Members) -> Unit {
+  let owner = attachment_owner(agents)
+  for m in messages {
+    let files = image_files(m)
+    if files.length() == 0 { continue }
+    let agent = cj_text(m, "authorKind") == Some("agent")
+    let author = if agent { cj_text(m, "author") } else { None }
+    for i in 0..<files.length() {
+      let f = files[i]
+      if owner(cj_text(f, "path"), author) is Some(k) { files[i] = cj_with(f, "owner", base_codec::json_str(k)) }
+    }
+    let fields = [("attachments", base_codec::json_arr(files)), ("quotes", cj_at(m, "quotes"))]
+    if agent {
+      match cj_get(m, "placed") {
+        Some(names) => fields.push(("placed", names))
+        None => {
+          let mut text = cj_text(m, "text").unwrap_or("")
+          if text.contains("](") {
+            if cp_agent(agents, author.unwrap_or("")).is_none() {
+              if sent_head(text) is Some((_, _, rest, _)) { text = rest }
+            }
+            if text.contains("<@") { text = mentions(text, [], members) }
+            fields.push(("placed", image_placed(text, files)))
+          }
+        }
+      }
+    }
+    let row = match cj_text(m, "outgoing") { Some(o) if o != "" => "o:" + o; _ => "m:" + tg_ts(m) }
+    self.message(base_codec::json_obj(fields), row, cj_num(m, "seq").unwrap_or(-1.0).to_int())
   }
 }
 
@@ -966,6 +1006,11 @@ pub fn excerpt(text : String, words : Array[String], lead : Int = EXCERPT_LEAD, 
       }
     }
   }
+  if !found {
+    for l in lines {
+      if !words::cjk_fallback_ranges(l, words, folded=Some(views::js_lower(l))).is_empty() { line = l; found = true; break }
+    }
+  }
   if !found && lines.length() > 0 {
     line = lines[0]
   }
@@ -976,6 +1021,10 @@ pub fn excerpt(text : String, words : Array[String], lead : Int = EXCERPT_LEAD, 
     if i >= 0 && (first < 0 || i < first) {
       first = i
     }
+  }
+  if first < 0 {
+    let ranges = words::cjk_fallback_ranges(line, words, folded=Some(views::js_lower(line)))
+    if !ranges.is_empty() { first = ranges[0].0 }
   }
   let mut start = 0
   if first >= 0 && first > lead {
@@ -1035,6 +1084,9 @@ pub fn excerpt(text : String, words : Array[String], lead : Int = EXCERPT_LEAD, 
       }
     }
     marks.push((from, to))
+  }
+  if marks.is_empty() || words::cjk_fallback_terms(words).is_some() {
+    return (shown, words::cjk_fallback_ranges(shown, words, folded=Some(views::js_lower(shown))))
   }
   (shown, marks)
 }

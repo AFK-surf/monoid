@@ -1,4 +1,4 @@
-// A test block has no World. Run from host_sessions in a temporary workspace copy:
+// Run from host_sessions in a temporary workspace copy:
 // sed '/^fn wt_setup_db/,$d' src/waiting_timers_test.pion > src/owner_fixture.pion
 // sed '/^fn lw_read/,$d' src/lifecycle_waits_parity_test.pion > src/data_fixture.pion
 // cp src/overview_admin_test.pion src/overview_case.pion
@@ -12,11 +12,11 @@ import "sql_db"
 import "station_store"
 
 fn overview_copies_round_trip(w : World) -> Unit {
-  let data = lw_temp_dir("overview-copies")
+  let data = lw_temp_dir(w, "overview-copies")
   let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db).is_ok(), "schema")
   debug_assert(session_counts_worker_step(db) is Ok(true), "empty session index")
-  let admin = host_mesh::Viewer::{
+  let admin = host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     sub: "u", email: "lin@example.com", name: "Lin", role: "admin", workspace: "w",
     device: "d", home: true, lock_base: None, lock_proof: None,
   }
@@ -50,14 +50,20 @@ fn overview_copies_round_trip(w : World) -> Unit {
         debug_assert(field(targets[0], "name") == "A" && version != "" && version != empty, "new version")
         debug_assert(prop(backup, "canCompact") is Bool(true), "can compact")
       }
-      debug_assert(base_codec::json_get(read(host_mesh::Viewer::{ ..admin, role: "member" }), "copies").is_none(), "member")
+      if !(prop(backup, "canEditS3") is Bool(true)) { panic("its managers edit its targets") }
+      let joined = prop(read(host_mesh::Viewer::{ ..admin, home: false }), "copies")
+      if !(prop(joined, "manage") is Bool(true) && prop(prop(joined, "backup"), "canEditS3") is Bool(true)) { panic("so do a joined workspace's") }
+      let member_copies = prop(read(host_mesh::Viewer::{ ..admin, role: "member" }), "copies")
+      debug_assert(prop(member_copies, "manage") is Bool(false), "member sees copies with manage=false")
+      debug_assert(base_codec::json_get(prop(member_copies, "backup"), "canCompact").is_none(), "member cannot compact")
+      if !base_codec::json_get(prop(member_copies, "backup"), "canEditS3").is_none() { panic("a member is offered nothing") }
       io_println(w, base_codec::json_stringify(section))
       if step == 3 { break }
       let body = base_codec::json_obj([
         ("expectedS3Version", base_codec::json_str(version)),
         ("s3", base_codec::json_arr(if count == 0 { [target] } else { [] })),
       ])
-      debug_assert(copies.put_settings(w, data, admin.workspace, body).is_ok(), "save with overview version")
+      debug_assert(copies.put_settings(w, data, admin.workspace, body, stop=host_runtime::CancelToken::new()).is_ok(), "save with overview version")
     }
     copies.stop()
     exports.close()

@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "form"
 import "host_runtime"
@@ -15,7 +16,8 @@ import "station_store"
 // - system-cards-bounded.test.ts
 // - system-cards-e2e.test.ts
 
-test "parity(login-card-post): chat_post refuses a login card not under way here, allows live local or remote station" {
+test "parity(login-card-post): chat_post refuses a login card not under way here, allows live local or remote station" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("lcp-test")
   let logins = open_logins(dir)
   let started = match logins.manager.start_words(
@@ -74,7 +76,7 @@ test "parity(rig-card-deadline): RigRequests::expire_due denies unattended reque
     next_id: fn() -> String { seq[0] = seq[0] + 1; "r" + seq[0].to_string() },
     bring: fn(_ : station_rig::RigRequest) -> Result[Int64, station_rig::BringError] { Err(station_rig::BringError::Unavailable("away")) },
     unreached: fn(_ : station_rig::RigRequest) -> Unit { () },
-    release_remote: fn(_ : station_rig::RigRequest, _ : Option[(station_rig::Signed[station_rig::RevokeBody], form::Json, Option[Array[form::Json]])]) -> Unit { () },
+    release_remote: fn(_ : station_rig::RigRequest, _ : Option[(station_rig::Signed[station_rig::RevokeBody], form::Json, Option[Array[form::Json]])]) -> Bool { true },
     notify: fn(_ : String, text : String) -> Unit { told.push(text) },
     told: fn(_ : station_rig::RigRequest) -> Unit { () },
   }

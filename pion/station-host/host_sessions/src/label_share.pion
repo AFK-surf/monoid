@@ -1,0 +1,270 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+
+// What an agent reads and changes of its workspace's labels and shares through `scheduling_policy` (label_share_job.pion
+// runs it): each station's labels and egress group (config.json's `scheduling`), each account's labels, and who an
+// account is shared with (`share`, its `selector` judged over the stations' labels and egress group, host_upkeep
+// share_selector.pion). Every change is made by the station that has it, through what a person's change goes through
+// (`update_config`, the share actor), asked of another full station of the workspace by `sched.labels`; never a file
+// written over from here. A change that lends a shared account to a station it was not lent to (a label or egress group
+// a selector matches now, a share opened or widened) waits for an owner or admin on a card (label_share_card.pion); one
+// that narrows or changes no lending is made at once. Only a station's labels and egress group lend by a selector: an
+// account's own labels are matched by the scheduling policy alone, never by a share.
+
+// The most changes one call asks.
+let LBL_MOST : Int = 64
+
+// What a station says of itself for a selector: its labels and egress group, null where it sets neither.
+fn lbl_said(scheduling : base_codec::Json) -> base_codec::Json {
+  let out : Array[(String,base_codec::Json)] = []
+  match prop(scheduling,"labels") { Obj(ls) if ls.length() > 0 => out.push(("labels",base_codec::json_obj(ls))); _ => () }
+  match prop(scheduling,"egressGroup") { Str(g) if g != "" => out.push(("egressGroup",base_codec::json_str(g))); _ => () }
+  if out.length() == 0 { base_codec::json_null() } else { base_codec::json_obj(out) }
+}
+
+// Labels `old` with `patch` laid over them (a key set to null is taken off), checked as config.json's are.
+fn lbl_patched(old : base_codec::Json, patch : base_codec::Json, path : String) -> Result[base_codec::Json,String] {
+  let out : Array[(String,base_codec::Json)] = match old { Obj(f) => f.copy(); _ => [] }
+  match patch {
+    Obj(f) => { for kv in f { match kv.1 { Null => fields_drop(out,kv.0); v => base_codec::json_obj_set(out,kv.0,v) } } }
+    _ => return Err(path + " is an object of labels (a label set to null is taken off)")
+  }
+  let errors : Array[base_codec::Json] = []
+  match host_upkeep::validate_labels(base_codec::json_obj(out),path,errors) {
+    Some(v) => Ok(v)
+    None => Err(base_codec::json_stringify(base_codec::json_arr(errors)))
+  }
+}
+
+// A station's scheduling (config.json's, as given: null for none) with a change of its labels and egress group laid
+// over it (`set`: `labels`, a patch, and `egressGroup`, "" for none), checked whole: what it becomes (null: none).
+fn lbl_station_patched(scheduling : base_codec::Json, set : base_codec::Json) -> Result[base_codec::Json,String] {
+  let out : Array[(String,base_codec::Json)] = match scheduling { Obj(f) => f.copy(); _ => [] }
+  match prop(set,"labels") {
+    Null => ()
+    patch => {
+      let labels = lbl_patched(prop(scheduling,"labels"),patch,"scheduling.labels")?
+      match labels { Obj(ls) if ls.length() == 0 => fields_drop(out,"labels"); _ => base_codec::json_obj_set(out,"labels",labels) }
+    }
+  }
+  match prop(set,"egressGroup") {
+    Null => ()
+    Str("") => fields_drop(out,"egressGroup")
+    Str(g) => base_codec::json_obj_set(out,"egressGroup",base_codec::json_str(g))
+    _ => return Err("egressGroup is a string (\"\" for none)")
+  }
+  if out.length() == 0 { return Ok(base_codec::json_null()) }
+  match host_upkeep::validate_station_scheduling(base_codec::json_obj(out)) {
+    Ok(v) => Ok(v)
+    Err(errors) => Err(base_codec::json_stringify(base_codec::json_arr(errors)))
+  }
+}
+
+// The stations a shared account (`share`, of station `host`) is lent to by its share as `said` says them (by station,
+// what each says of itself for a selector), in their order: its selector's judgment where it has one, else its `allow`
+// (null: every one), and with a whitelist kept from before (`allowAuto`, not migrated yet) the stations on it besides,
+// as host_upkeep share.pion `allow_for` reads it (its `allow` null then naming none). The host itself is never
+// counted: it always has its own.
+fn lbl_lent_to(share : base_codec::Json, host : String, said : Array[(String,base_codec::Json)]) -> Array[String] {
+  let out : Array[String] = []
+  if share is Null { return out }
+  let p = base_codec::json_obj([("share",share)])
+  let has_selector = !(prop(share,"selector") is Null)
+  let auto = prop(share,"allowAuto") is Bool(true)
+  let allow = prop(share,"allow")
+  for kv in said {
+    if kv.0 == host { continue }
+    let lent = if has_selector { host_upkeep::share_selector_lends(p,kv.1) } else if auto {
+      host_upkeep::on_whitelist(kv.1) || string_items(allow).contains(kv.0)
+    } else {
+      match allow { Null => true; Arr(_) => string_items(allow).contains(kv.0); _ => false }
+    }
+    if lent { out.push(kv.0) }
+  }
+  out
+}
+
+// Whether `after` names a station `before` does not.
+fn lbl_widens(before : Array[String], after : Array[String]) -> Bool {
+  for s in after { if !before.contains(s) { return true } }
+  false
+}
+
+// Each shared account whose stations change from `before` to `after` (what the stations say of themselves, as
+// `lbl_lent_to` reads it), with both lists, and whether any is lent to a station it was not.
+fn lbl_affected(profiles : Array[base_codec::Json], before : Array[(String,base_codec::Json)], after : Array[(String,base_codec::Json)]) -> (Array[base_codec::Json],Bool) {
+  let out : Array[base_codec::Json] = []
+  let mut widened = false
+  for p in profiles {
+    let share = prop(p,"share")
+    // (lent by a selector, or by a whitelist kept from before (`allowAuto`), which is the whitelist label's now)
+    let auto = prop(share,"allowAuto") is Bool(true)
+    if share is Null || (prop(share,"selector") is Null && !auto) { continue }
+    let host = field(p,"station")
+    let was = lbl_lent_to(share,host,before)
+    let now = lbl_lent_to(share,host,after)
+    if base_codec::json_stringify(strs_json(was)) == base_codec::json_stringify(strs_json(now)) { continue }
+    if lbl_widens(was,now) { widened = true }
+    out.push(base_codec::json_obj([("station",base_codec::json_str(host)),("profile",base_codec::json_str(field(p,"id"))),("name",base_codec::json_str(field(p,"name"))),("before",strs_json(was)),("after",strs_json(now)),("selector",lbl_rule_of(share))]))
+  }
+  (out,widened)
+}
+
+// The selector a share lends by, as its card says it: its own, or the whitelist label's for one kept from before
+// (`allowAuto`, besides the stations its list names).
+fn lbl_rule_of(share : base_codec::Json) -> base_codec::Json {
+  match prop(share,"selector") { Null => if prop(share,"allowAuto") is Bool(true) { host_upkeep::whitelist_selector() } else { base_codec::json_null() }; s => s }
+}
+
+// A profile as it is read for another station or an agent: what a policy or a share judges it by, never its access.
+fn lbl_profile_said(p : base_codec::Json, station : String) -> base_codec::Json {
+  let out : Array[(String,base_codec::Json)] = [("station",base_codec::json_str(station)),("id",base_codec::json_str(field(p,"id"))),("name",base_codec::json_str(field(p,"name"))),("runtime",base_codec::json_str(field(p,"runtime")))]
+  match prop(p,"labels") { Obj(ls) if ls.length() > 0 => out.push(("labels",base_codec::json_obj(ls))); _ => () }
+  if field(p,"egressGroup") != "" { out.push(("egressGroup",base_codec::json_str(field(p,"egressGroup")))) }
+  let share = prop(p,"share")
+  if field(share,"id") != "" {
+    let s : Array[(String,base_codec::Json)] = [("allow",prop(share,"allow"))]
+    match prop(share,"selector") { Null => (); sel => s.push(("selector",sel)) }
+    if prop(share,"allowAuto") is Bool(true) { s.push(("allowAuto",base_codec::json_bool(true))) }
+    out.push(("share",base_codec::json_obj(s)))
+  } else { out.push(("share",base_codec::json_null())) }
+  base_codec::json_obj(out)
+}
+
+fn lbl_borrowed(p : base_codec::Json) -> Bool { prop(prop(p,"share"),"borrowed") is Bool(true) || field(p,"sourceProfileId") != "" }
+
+// What this station says of itself and its own accounts serving workspace `ws` (`sched.labels` `read`), and whether
+// it is in more than one workspace (`multi`), whose other workspaces' selectors read its labels too.
+fn lbl_read_here(cfg : base_codec::Json, station : String, ws : String, home : String, multi~ : Bool = false) -> base_codec::Json {
+  let profiles : Array[base_codec::Json] = []
+  for p in values(prop(cfg,"profiles")) {
+    if lbl_borrowed(p) || !host_upkeep::share_allowed_in(p,ws,home) { continue }
+    profiles.push(lbl_profile_said(p,station))
+  }
+  let out : Array[(String,base_codec::Json)] = [("station",base_codec::json_str(station)),("scheduling",lbl_said(host_upkeep::station_scheduling_of(cfg))),("profiles",base_codec::json_arr(profiles))]
+  if multi { out.push(("multiWorkspace",base_codec::json_bool(true))) }
+  base_codec::json_obj(out)
+}
+
+// Whether this station is in more than one workspace (its home and those it joined, cloud.json's).
+fn lbl_multi_workspace(data : String) -> Bool { station_workspaces_of(data).length() > 1 }
+
+// What a change made here tells: the overview and the account summary, and the share (which says the station's
+// labels and egress group to the others, so a copy a selector no longer lends is taken back at once).
+struct LblHere {
+  data : String
+  plane : Option[host_mesh::PlaneInbox]
+  share : Option[host_upkeep::ShareHandle]
+  box : host_runtime::Mailbox[Request]
+  stop : host_runtime::CancelToken
+}
+
+fn LblHere::changed(self : LblHere) -> Unit {
+  account_summary_due()
+  if self.box.try_send(Request::PersonChangedOverview) { wake() }
+  match self.share { Some(sh) => sh.config_changed(); None => () }
+}
+
+// This station's labels and egress group changed (`set`), as `PUT /scheduling/station` changes them: what it is now.
+// `expect`: what they were judged by (`lbl_said`), refused where they are not that now (changed since, by anyone).
+fn LblHere::set_station(self : LblHere, w : World, set : base_codec::Json, expect~ : Option[base_codec::Json] = None) -> Result[base_codec::Json,String] {
+  let made : Array[base_codec::Json] = [base_codec::json_null()]
+  host_upkeep::update_config(w,self.data,fn(fields : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
+    let cur = match base_codec::json_obj_get(fields,"scheduling") { Some(s) => s; None => base_codec::json_null() }
+    match expect {
+      Some(e) if base_codec::json_stringify(lbl_said(host_upkeep::station_scheduling_of(base_codec::json_obj(fields)))) != base_codec::json_stringify(e) => return Err(LBL_CHANGED)
+      _ => ()
+    }
+    let now = lbl_station_patched(cur,set)?
+    if now is Null { fields_drop(fields,"scheduling") } else { base_codec::json_obj_set(fields,"scheduling",now) }
+    made[0] = now
+    Ok(true)
+  })?
+  match self.plane { Some(p) => p.set_host_scheduling(made[0]); None => () }
+  self.changed()
+  Ok(made[0])
+}
+
+// What a station whose labels changed since they were judged answers: nothing changed there.
+let LBL_CHANGED : String = "this station's labels or egress group changed since they were read: nothing was changed here; read them again and retry"
+
+// The labels of an account of this station's own (`id`) serving workspace `ws` changed by `patch`: what they are now.
+fn LblHere::set_profile_labels(self : LblHere, w : World, id : String, patch : base_codec::Json, ws : String, home : String) -> Result[base_codec::Json,String] {
+  let made : Array[base_codec::Json] = [base_codec::json_null()]
+  host_upkeep::update_config(w,self.data,fn(fields : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
+    let list = match base_codec::json_obj_get(fields,"profiles") { Some(Arr(a)) => a; _ => [] }
+    for p in list {
+      if field(p,"id") != id { continue }
+      if lbl_borrowed(p) { return Err("profile " + id + " is another station's: change it there") }
+      if !host_upkeep::share_allowed_in(p,ws,home) { return Err("profile " + id + " does not serve this workspace") }
+      let labels = lbl_patched(prop(p,"labels"),patch,"labels")?
+      match p {
+        Obj(f) => match labels { Obj(ls) if ls.length() == 0 => fields_drop(f,"labels"); _ => base_codec::json_obj_set(f,"labels",labels) }
+        _ => ()
+      }
+      made[0] = labels
+      return Ok(true)
+    }
+    Err("no profile " + id + " on this station")
+  })?
+  self.changed()
+  Ok(made[0])
+}
+
+// A share of an account of this station's serving workspace `ws` changed as `POST /admin-api/profiles/:id/share`
+// changes it (`body`), by the share actor: its answer, waited for here (a wait pool's thread, stopped with the pool).
+// Refused as that route refuses it where Monoid Console manages the accounts.
+fn LblHere::set_share(self : LblHere, w : World, id : String, body : base_codec::Json, by : String, ws : String, home : String) -> Result[base_codec::Json,String] {
+  let sh = match self.share { Some(sh) => sh; None => return Err("this station shares nothing now") }
+  if sh.profile_mode_console_only() { return Err(LBL_CONSOLE) }
+  let mut found = false
+  for p in values(prop(base_codec::json_obj(read_config_obj(w,self.data)),"profiles")) {
+    if field(p,"id") != id { continue }
+    found = true
+    if lbl_borrowed(p) { return Err("profile " + id + " is another station's: change it there") }
+    if !host_upkeep::share_allowed_in(p,ws,home) { return Err("profile " + id + " does not serve this workspace") }
+  }
+  if !found { return Err("no profile " + id + " on this station") }
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  if !sh.send(host_upkeep::ShareMsg::Profile(id,base_codec::json_stringify(body),by,host_http::Pending::waiting(ch))) { return Err("station is stopping") }
+  match host_runtime::wait_until(ch,self.stop,LBL_SHARE_WAIT_MS) {
+    host_runtime::Waited::Got(r) => match base_codec::json_parse(r.body) {
+      Ok(j) => if r.status == 200 { Ok(prop(j,"share")) } else { Err(if field(j,"error") != "" { field(j,"error") } else { r.body }) }
+      Err(_) => Err(r.body)
+    }
+    _ => Err("the share did not answer in time: it may have been changed")
+  }
+}
+
+let LBL_SHARE_WAIT_MS : Int64 = 20000L
+
+// (routes.pion's `consoleManaged` words)
+let LBL_CONSOLE : String = "This station's accounts are managed by Monoid Console; manage them in Monoid Console or contact your administrator."
+
+// One station's part of a change (`sched.labels` `apply`) for workspace `ws`: its labels and egress group (`set`, as
+// they were judged by in `expect` where given), its accounts' labels (`profiles`: `[{id, labels}]`) and shares
+// (`shares`: `[{profile, body}]`), those serving `ws` alone, each made in turn: what each came to.
+fn LblHere::apply(self : LblHere, w : World, ops : base_codec::Json, by : String, ws : String, home : String) -> base_codec::Json {
+  let out : Array[(String,base_codec::Json)] = []
+  let said = fn(r : Result[base_codec::Json,String], key : String) -> base_codec::Json {
+    match r { Ok(v) => base_codec::json_obj([("ok",base_codec::json_bool(true)),(key,v)]); Err(e) => base_codec::json_obj([("ok",base_codec::json_bool(false)),("error",base_codec::json_str(e))]) }
+  }
+  let expect = match ops { Obj(f) => base_codec::json_obj_get(f,"expect"); _ => None }
+  match prop(ops,"set") { Null => (); set => out.push(("station",said(self.set_station(w,set,expect~),"scheduling"))) }
+  let profiles : Array[base_codec::Json] = []
+  for p in values(prop(ops,"profiles")) {
+    let r = said(self.set_profile_labels(w,field(p,"id"),prop(p,"labels"),ws,home),"labels")
+    profiles.push(base_codec::json_obj([("id",base_codec::json_str(field(p,"id"))),("result",r)]))
+  }
+  if profiles.length() > 0 { out.push(("profiles",base_codec::json_arr(profiles))) }
+  let shares : Array[base_codec::Json] = []
+  for s in values(prop(ops,"shares")) {
+    let r = said(self.set_share(w,field(s,"profile"),prop(s,"body"),by,ws,home),"share")
+    shares.push(base_codec::json_obj([("profile",base_codec::json_str(field(s,"profile"))),("result",r)]))
+  }
+  if shares.length() > 0 { out.push(("shares",base_codec::json_arr(shares))) }
+  base_codec::json_obj(out)
+}

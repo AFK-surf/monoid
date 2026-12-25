@@ -1,7 +1,10 @@
 import "base_codec"
 import "builders_core"
+import "host_devices"
 import "host_sessions"
 import "host_shim"
+import "host_upkeep"
+import "host_vault"
 import "nodepath"
 import "sql_db"
 import "station_store"
@@ -20,43 +23,65 @@ fn v12_bytes_to_line(buf : Array[Byte]) -> String {
 }
 
 fn v12_resolve_path_strict(path : String, depth : Int) -> Result[Option[String], String] {
+  v12_resolve_path_strict_for(station_sys::os_name() == "win32", path, depth, station_sys::lstat_raw_err, station_sys::readlink)
+}
+
+fn v12_append(parent : String, child : String) -> String {
+  if parent.ends_with("/") { parent + child } else { parent + "/" + child }
+}
+
+fn v12_resolve_path_strict_for(
+  is_win : Bool,
+  path : String,
+  depth : Int,
+  lstat : (String) -> Result[String, Int],
+  read_link : (String) -> Option[String],
+) -> Result[Option[String], String] {
   if depth > 40 {
     return Err("ELOOP: " + path)
   }
-  let raw_parts = path.split("/")
+  let normalized = if is_win { path.replace("\\", "/") } else { path }
+  let raw_parts = normalized.split("/")
   let comps : Array[String] = []
   for p in raw_parts {
     if p != "" && p != "." {
       comps.push(p)
     }
   }
-  if comps.length() == 0 {
-    return Err("archive path is not a regular file: " + path)
+  // Never stat a drive or UNC share as an ordinary directory component.
+  let mut start = 0
+  let mut root = if normalized.starts_with("/") { "/" } else { "." }
+  if is_win && normalized.starts_with("//") && comps.length() >= 2 {
+    root = "//" + comps[0] + "/" + comps[1]
+    start = 2
+  } else if is_win && root == "." && station_sys::is_abs_path_for(true, normalized) {
+    root = normalized.slice(0, 3)
+    start = 1
   }
-  let mut cur = if path.starts_with("/") { "/" } else { "." }
-  for i in 0..<comps.length() {
+  let mut cur = root
+  for i in start..<comps.length() {
     let comp = comps[i]
     let is_last = i == comps.length() - 1
     if comp == ".." {
-      cur = nodepath::dirname("/", cur)
+      if cur != root {
+        let parent = nodepath::dirname("/", cur)
+        cur = if parent.length() < root.length() { root } else { parent }
+      }
       continue
     }
-    let next = if cur == "/" { "/" + comp } else { cur + "/" + comp }
-    match station_sys::lstat_raw_err(next) {
+    let next = v12_append(cur, comp)
+    match lstat(next) {
       Ok(raw) => match parse_stat_meta(raw) {
         Ok(m) if m.is_link => {
-          let target = match station_sys::readlink(next) {
-            Some(t) => if t.starts_with("/") { t } else if cur == "/" { "/" + t } else { cur + "/" + t }
+          let target = match read_link(next) {
+            Some(t) => if station_sys::is_abs_path_for(is_win, t) { t } else { v12_append(cur, t) }
             None => return Err("readlink failed: " + next)
-          }
-          if is_last {
-            return v12_resolve_path_strict(target, depth + 1)
           }
           let mut rest = target
           for j in (i + 1)..<comps.length() {
-            rest = if rest == "/" { "/" + comps[j] } else { rest + "/" + comps[j] }
+            rest = v12_append(rest, comps[j])
           }
-          return v12_resolve_path_strict(rest, depth + 1)
+          return v12_resolve_path_strict_for(is_win, rest, depth + 1, lstat, read_link)
         }
         Ok(m) if !is_last => {
           if m.is_dir {
@@ -187,85 +212,327 @@ fn v12_disk_archive_remover(archive_dir : String) -> (Int64) -> Unit {
 }
 
 let SCHEMA_STARTUP_BUSY_TIMEOUT_MS : Int = 5000
+let SCHEMA_STARTUP_BUSY_BUDGET_MS : Int = 30000
 let SCHEMA_NONFATAL_BUSY_TIMEOUT_MS : Int = 250
+
+// SQLite can report BUSY without running its busy handler. Charge elapsed time,
+// not a whole slice, and cap retries even if the monotonic clock stops.
+fn schema_busy_delay(attempt : Int, slice : Int, spent_us : Int64, left_us : Int64) -> Option[Int64] {
+  if attempt >= 512 || left_us < 1000L { return None }
+  if spent_us >= slice.to_int64() * 500L { return Some(0L) }
+  let delay = if attempt > 4 { 100L } else { (10 << (attempt - 1)).to_int64() }
+  let remaining_ms = left_us / 1000L
+  let left = if remaining_ms < slice.to_int64() { remaining_ms } else { slice.to_int64() }
+  Some(if delay < left { delay } else { left })
+}
+
+// The tables the actors keep of their own, made in a new store before any of them opens it: one made once other
+// connections are open has each of them read the whole schema again. Best effort: each actor makes what its table lacks.
+fn install_actor_tables(db : sql_db::Db) -> Unit {
+  let _ = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+    match t.exec(host_devices::store_ddl()) { Ok(_) => (); Err(e) => return Err(e.message) }
+    match host_upkeep::open_handed(t) { Ok(_) => (); Err(e) => return Err(e.message) }
+    match host_vault::ensure_vault_use_index_schema(t) { Ok(_) => (); Err(e) => return Err(e.message) }
+    host_sessions::install_start_schema(t)
+  }, fn(e : sql_db::SqlError) -> String { e.message })
+}
 
 // A current station can still have a backfill holding a write transaction
 // when the next process starts, or an exiting child (e.g. replica-export)
 // finishing a WAL-close checkpoint with a transient exclusive lock.
-// Wait up to 5 s for schema version check / fresh init, then drop busy_timeout
+// Wait in 5 s slices for up to 30 s for the version check / fresh init, then drop busy_timeout
 // back to 250 ms before best-effort non-fatal DDLs on an existing DB so hot
-// handovers under BEGIN IMMEDIATE never stall startup.
-fn open_schema_db(path : String, now_ms : Int64) -> Result[Option[String], String] {
-  let db = match sql_db::Db::create(path, wait_ms=SCHEMA_STARTUP_BUSY_TIMEOUT_MS) {
-    Ok(db) => db
-    Err(e) => return Err("open schema: " + e.message)
-  }
+// handovers under BEGIN IMMEDIATE never stall startup. (`nonfatal_busy_ms` is that 250 ms but where a test holding the
+// write lock asks for less: each such DDL gives way the same, only sooner.)
+fn open_schema_db_detail(
+  path : String,
+  now_ms : Int64,
+  nonfatal_busy_ms~ : Int = SCHEMA_NONFATAL_BUSY_TIMEOUT_MS,
+  startup_busy_slice_ms~ : Int = SCHEMA_STARTUP_BUSY_TIMEOUT_MS,
+  startup_busy_budget_ms~ : Int = SCHEMA_STARTUP_BUSY_BUDGET_MS,
+  no_ckpt_on_close~ : Bool = false,
+  on_busy_wait~ : () -> Unit = fn() -> Unit { () },
+  on_fresh~ : (sql_db::Db) -> Unit = fn(_db : sql_db::Db) -> Unit { () },
+  on_schema_phase~ : () -> Unit = fn() -> Unit { () },
+) -> Result[(Option[String], Bool), String] {
   let data_dir = if path.ends_with("/stillfail.db") {
     path.slice(0, path.length() - "/stillfail.db".length())
   } else {
     nodepath::dirname("/", path)
   }
   let archive_dir = data_dir + "/archive"
+  let slice = if startup_busy_slice_ms < 1 { 1 } else { startup_busy_slice_ms }
+  let budget = if startup_busy_budget_ms < slice { slice } else { startup_busy_budget_ms }
+  let started_us = clock_monotonic_us()
+  let mut attempt_us = started_us
+  let mut attempt = 1
+  let mut wait_ms = slice
+  let remaining = fn(now : Int64) -> Int64 { budget.to_int64() * 1000L - (now - started_us) }
+  let retry = fn(e : sql_db::SqlError) -> Bool {
+    if !sql_db::is_busy(e) { return false }
+    let now = clock_monotonic_us()
+    let delay = match schema_busy_delay(attempt, wait_ms, now - attempt_us, remaining(now)) {
+      None => return false
+      Some(ms) => ms
+    }
+    // Once notified, always make the promised attempt, even if the callback used the remaining budget.
+    on_busy_wait()
+    let left = remaining(clock_monotonic_us()) / 1000L
+    if left > 0L && delay > 0L { sleep_ms_posix(if delay < left { delay } else { left }) }
+    attempt_us = clock_monotonic_us()
+    let next = remaining(attempt_us) / 1000L
+    wait_ms = if next < 1L { 1 } else if next < slice.to_int64() { next.to_int() } else { slice }
+    attempt += 1
+    true
+  }
+  let mut opened = sql_db::Db::create(path, wait_ms=slice)
+  while opened.is_err() {
+    if let Err(e) = opened {
+      if !retry(e) { return Err("open schema: " + e.message) }
+      opened = sql_db::Db::create(path, wait_ms=wait_ms)
+    }
+  }
+  let db = match opened { Ok(d) => d; Err(e) => return Err("open schema: " + e.message) }
+  if no_ckpt_on_close { let _ = db.set_no_ckpt_on_close(true) }
   let mut fresh_schema = false
-  let check = match station_store::user_version(db) {
-    Ok(v) if v >= station_store::SCHEMA_VERSION => Ok(v)
-    Ok(_) => {
+  let mut check = station_store::user_version(db)
+  while true {
+    // Another process may finish the migration while we wait. Read the version again on each retry.
+    fresh_schema = false
+    if let Ok(v) = check {
+      if v >= station_store::SCHEMA_VERSION { break }
       fresh_schema = true
-      station_store::init_schema(
+      check = station_store::init_schema(
         db,
+        wait_ms=wait_ms,
         now_ms=now_ms,
         read_archive=Some(v12_disk_archive_reader(data_dir, archive_dir)),
         remove_archive=Some(v12_disk_archive_remover(archive_dir)),
       )
     }
-    Err(e) => Err(e)
+    match check {
+      Ok(_) => break
+      Err(e) => if !retry(e) { break }
+    }
+    let _ = db.set_busy_timeout_ms(wait_ms)
+    check = station_store::user_version(db)
   }
   if path.ends_with("/stillfail.db") {
     let data = path.slice(0, path.length() - "/stillfail.db".length())
     let _ = station_sys::unlink(data + "/search.db")
   }
   if check.is_ok() {
+    on_schema_phase()
+    let existing : Map[String, Bool] = Map::new()
     if !fresh_schema {
-      let _ = db.exec("PRAGMA busy_timeout = " + SCHEMA_NONFATAL_BUSY_TIMEOUT_MS.to_string())
+      let _ = db.set_busy_timeout_ms(nonfatal_busy_ms)
+      let objects = [
+        ("table", "thread_mentions"), ("table", "session_compactions"),
+        ("table", "signin_asks"), ("index", "signin_asks_by_session"),
+        ("table", "moved_in_sessions"), ("table", "cut_off_let_be"), ("table", "cap_admitted"),
+        ("table", "profile_spent"), ("index", "profile_spent_until"),
+        ("table", "inbox_state"), ("table", "account_emails"), ("table", "sidebar_orders"),
+        ("table", "kept_sends"), ("index", "kept_sends_at"), ("index", "kept_sends_thread"),
+        ("table", "kept_writes"), ("index", "kept_writes_at"),
+        ("table", "session_read_back"), ("table", "session_stations"),
+        ("table", "station_home_ws"), ("table", "turn_sync_seq"),
+        ("table", "turn_sync_seq_meta"),
+        ("index", "turn_sync_seq_thread"), ("index", "turn_sync_seq_session"),
+        ("index", "turn_sync_seq_hist"),
+      ]
+      // On a failed read, run all the original DDL.
+      match db.has_schemas(objects) {
+        Ok(found) => {
+          for i in 0..<objects.length() {
+            if found[i] { existing.set(objects[i].1, true) }
+          }
+        }
+        Err(_) => ()
+      }
+    }
+    if !fresh_schema && !existing.contains("thread_mentions") {
+      match db.exec(station_store::THREAD_MENTIONS_DDL) {
+        Ok(_) => ()
+        Err(e) =>
+        if !sql_db::is_busy(e) {
+          db.close()
+          return Err("open thread_mentions: " + e.message)
+        }
+      }
+    }
+    match station_store::ensure_pin_folders(db) {
+      Err(e) => if !sql_db::is_busy(e) { db.close(); return Err("open pin folders: " + e.message) }
+      Ok(_) => ()
     }
     let _ = station_store::ensure_job_ran_at_column(db)
+    if !fresh_schema {
+      let _ = station_store::ensure_job_runs(db)
+    }
     let _ = station_store::ensure_turn_seq_columns(db)
-    let _ = station_store::add_card_outcomes_nonblocking(db)
-    let _ = db.exec("CREATE TABLE IF NOT EXISTS signin_asks (id TEXT PRIMARY KEY, session TEXT NOT NULL, owner TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, body TEXT NOT NULL)")
-    let _ = db.exec("CREATE INDEX IF NOT EXISTS signin_asks_by_session ON signin_asks(session,status)")
-    // (the chats put in here by a hand-over or move, never cleared (station_store core_ddl): on a store from before it)
-    let _ = db.exec("CREATE TABLE IF NOT EXISTS moved_in_sessions (session TEXT PRIMARY KEY) WITHOUT ROWID")
-    // (the chats cut off by a restart a person let be (station_store core_ddl, host_sessions `dismiss_interrupted`): on a
-    // store from before it)
-    let _ = db.exec("CREATE TABLE IF NOT EXISTS cut_off_let_be (session TEXT PRIMARY KEY, turn TEXT NOT NULL, at INTEGER NOT NULL)")
-    // (the chats a person started past their account's concurrency cap (station_store core_ddl, host_sessions
-    // `cap_admitted`): on a store from before it)
-    let _ = db.exec("CREATE TABLE IF NOT EXISTS cap_admitted (session TEXT PRIMARY KEY, profile TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID")
-    // (accounts whose allowance a turn ran into (station_store core_ddl, host_sessions `failover_state.pion`): on a
-    // store from before it; one not made here for a lock is made as the account pick first touches it)
-    let _ = db.exec(station_store::PROFILE_SPENT_DDL)
-    // (per-person inbox triage state (station_store core_ddl, host_sessions `inbox_state.pion`): on a store from before it)
-    let _ = db.exec(station_store::INBOX_STATE_DDL)
-    // (members' keyed sends' answers (station_store core_ddl, host_mesh `member_once_store`): on a store from before it)
-    let _ = db.exec(station_store::KEPT_SENDS_DDL)
+    if !fresh_schema {
+      let _ = station_store::ensure_thread_project_rev_column(db)
+      let _ = station_store::ensure_thread_auto_project_column(db)
+      let _ = station_store::ensure_usage_files_counter_columns(db)
+      match station_store::ensure_handed_over_vault_owners_column(db) {
+        Ok(_) => ()
+        Err(e) =>
+        if !sql_db::is_busy(e) {
+          db.close()
+          return Err("open handed_over vault_owners: " + e.message)
+        }
+      }
+      match station_store::ensure_entries_from_bot_column(db) {
+        Ok(_) => ()
+        Err(e) =>
+        if !sql_db::is_busy(e) {
+          db.close()
+          return Err("open entries from_bot: " + e.message)
+        }
+      }
+      if !existing.contains("session_compactions") {
+        match db.exec(station_store::SESSION_COMPACTIONS_DDL) {
+          Ok(_) => ()
+          Err(e) =>
+          if !sql_db::is_busy(e) {
+            db.close()
+            return Err("open schema: " + e.message)
+          }
+        }
+      }
+      let _ = station_store::add_card_outcomes_nonblocking(db)
+    }
+    if !existing.contains("signin_asks") {
+      let _ = db.exec("CREATE TABLE IF NOT EXISTS signin_asks (id TEXT PRIMARY KEY, session TEXT NOT NULL, owner TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, body TEXT NOT NULL)")
+    }
+    if !existing.contains("signin_asks_by_session") {
+      let _ = db.exec("CREATE INDEX IF NOT EXISTS signin_asks_by_session ON signin_asks(session,status)")
+    }
+    if !fresh_schema {
+      // (the chats put in here by a hand-over or move, never cleared (station_store core_ddl): on a store from before it)
+      if !existing.contains("moved_in_sessions") {
+        let _ = db.exec("CREATE TABLE IF NOT EXISTS moved_in_sessions (session TEXT PRIMARY KEY) WITHOUT ROWID")
+      }
+      // (the chats cut off by a restart a person let be (station_store core_ddl, host_sessions `dismiss_interrupted`): on a
+      // store from before it)
+      if !existing.contains("cut_off_let_be") {
+        let _ = db.exec("CREATE TABLE IF NOT EXISTS cut_off_let_be (session TEXT PRIMARY KEY, turn TEXT NOT NULL, at INTEGER NOT NULL)")
+      }
+      // (the chats a person started past their account's concurrency cap (station_store core_ddl, host_sessions
+      // `cap_admitted`): on a store from before it)
+      if !existing.contains("cap_admitted") {
+        let _ = db.exec("CREATE TABLE IF NOT EXISTS cap_admitted (session TEXT PRIMARY KEY, profile TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID")
+      }
+      // (accounts whose allowance a turn ran into (station_store core_ddl, host_sessions `failover_state.pion`): on a
+      // store from before it; one not made here for a lock is made as the account pick first touches it)
+      if !existing.contains("profile_spent") || !existing.contains("profile_spent_until") {
+        let _ = db.exec(station_store::PROFILE_SPENT_DDL)
+      }
+      // (per-person inbox triage state (station_store core_ddl, host_sessions `inbox_state.pion`): on a store from before it)
+      if !existing.contains("inbox_state") {
+        let _ = db.exec(station_store::INBOX_STATE_DDL)
+      }
+      let _ = station_store::ensure_account_emails(db)
+      if !existing.contains("sidebar_orders") {
+        let _ = db.exec(station_store::SIDEBAR_ORDERS_DDL)
+      }
+      if !existing.contains("reply_suggest_prefs") {
+        let _ = db.exec(station_store::REPLY_SUGGEST_PREFS_DDL)
+      }
+      // (members' keyed sends' answers (station_store core_ddl, host_mesh `member_once_store`): on a store from before it)
+      if !existing.contains("kept_sends") || !existing.contains("kept_sends_at") || !existing.contains("kept_sends_thread") {
+        let _ = db.exec(station_store::KEPT_SENDS_DDL)
+      }
+      // (members' keyed writes done once across processes (host_mesh `member_writes_store`): on a store from before it)
+      if !existing.contains("kept_writes") || !existing.contains("kept_writes_at") {
+        let _ = db.exec(station_store::KEPT_WRITES_DDL)
+      }
+    }
     let _ = host_sessions::install_site_signin_save_index(db)
-    let _ = station_store::add_cloud_archive(db)
-    if fresh_schema {
+    if !fresh_schema {
+      let _ = station_store::add_cloud_archive(db)
+      // (a context rotated to go on afresh (station_store `run_v13_migrations`, store.ts `addReadBack`): on a store from
+      // before it)
+      if !existing.contains("session_read_back") {
+        let _ = db.exec(station_store::SESSION_READ_BACK_DDL)
+      }
+      // (the stations a native chat may be handed to by itself (station_store core_ddl, host_sessions
+      // `session_stations.pion`): on a store from before it)
+      if !existing.contains("session_stations") {
+        let _ = db.exec(station_store::SESSION_STATIONS_DDL)
+      }
+      if !existing.contains("station_home_ws") {
+        let _ = db.exec(station_store::STATION_HOME_WS_DDL)
+      }
+      if !existing.contains("turn_sync_seq") || !existing.contains("turn_sync_seq_meta") ||
+      !existing.contains("turn_sync_seq_thread") || !existing.contains("turn_sync_seq_hist") ||
+      !existing.contains("turn_sync_seq_session") {
+        let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+          t.exec(station_store::TURN_SYNC_SEQ_DDL)
+        })
+      }
+      // (a v13 store from before `usage_cache_dirty (since_at, rev)`: upgraded in place here when unlocked, and again by
+      // host_sessions' usage maintenance while a hot handover holds the write lock; no write once current)
+      let _ = station_store::install_usage_cache(db, now_ms)
+    } else {
       // Fresh empty DB: initialize session_count_meta (complete=1 when sessions is empty) before any background writers start.
       // Existing DBs (>= SCHEMA_VERSION) skip this so hot handovers never contend for a write lock here.
       let _ = station_store::install_session_counts(db)
       let _ = station_store::install_widget_sources(db)
+      on_fresh(db)
     }
   }
-  let indexed = match check { Ok(_) => host_sessions::read_indexes(db); Err(e) => Err(e.message) }
+  // Idempotently merge any historical split Feishu threads (fast read-only check when no splits exist).
+  let merge_warn : Option[String] = match check {
+    Ok(_) if !fresh_schema => match station_store::merge_split_feishu_threads(db) {
+      Ok(_) => None
+      Err(e) => Some("feishu merge: " + e.message)
+    }
+    _ => None
+  }
+  let indexed = match check { Ok(_) => host_sessions::read_indexes(db, fresh_schema=fresh_schema); Err(e) => Err(e.message) }
   db.close()
-  let warn = match indexed { Err(e) => Some(e); Ok(_) => None }
-  match check { Ok(_) => Ok(warn); Err(e) => Err("open schema: " + e.message) }
+  let warn = match (indexed, merge_warn) {
+    (Err(e), Some(m)) => Some(e + "; " + m)
+    (Err(e), None) => Some(e)
+    (Ok(_), Some(m)) => Some(m)
+    (Ok(_), None) => None
+  }
+  match check { Ok(_) => Ok((warn, fresh_schema)); Err(e) => Err("open schema: " + e.message) }
 }
 
-fn open_schema(w : World, path : String) -> Result[Unit,String] {
+fn open_schema_db(
+  path : String,
+  now_ms : Int64,
+  nonfatal_busy_ms~ : Int = SCHEMA_NONFATAL_BUSY_TIMEOUT_MS,
+  startup_busy_slice_ms~ : Int = SCHEMA_STARTUP_BUSY_TIMEOUT_MS,
+  startup_busy_budget_ms~ : Int = SCHEMA_STARTUP_BUSY_BUDGET_MS,
+  no_ckpt_on_close~ : Bool = false,
+  on_busy_wait~ : () -> Unit = fn() -> Unit { () },
+  on_schema_phase~ : () -> Unit = fn() -> Unit { () },
+) -> Result[Option[String], String] {
+  match open_schema_db_detail(path, now_ms, nonfatal_busy_ms=nonfatal_busy_ms,
+    startup_busy_slice_ms=startup_busy_slice_ms, startup_busy_budget_ms=startup_busy_budget_ms,
+    no_ckpt_on_close=no_ckpt_on_close, on_busy_wait=on_busy_wait, on_schema_phase=on_schema_phase) {
+    Ok((warn, _)) => Ok(warn)
+    Err(e) => Err(e)
+  }
+}
+
+fn open_schema(
+  w : World,
+  path : String,
+  on_busy_wait~ : () -> Unit = fn() -> Unit { () },
+  on_schema_phase~ : () -> Unit = fn() -> Unit { () },
+) -> Result[Bool,String] {
   // (a store that cannot have them now still opens: a member's read that needs one is refused, never the station)
-  let warn = match open_schema_db(path, clock_now_ms(w)) {
+  let mut warned = false
+  let (warn, fresh) = match open_schema_db_detail(path, clock_now_ms(w), no_ckpt_on_close=true, on_busy_wait=fn() -> Unit {
+    if !warned {
+      warned = true
+      host_upkeep::station_log_warn(w, "station", "open schema waiting on database lock", [])
+    }
+    on_busy_wait()
+  }, on_schema_phase=on_schema_phase, on_fresh=install_actor_tables) {
     Ok(v) => v
     Err(e) => return Err(e)
   }
@@ -273,5 +540,18 @@ fn open_schema(w : World, path : String) -> Result[Unit,String] {
   // (a lost station's chats, staged to be taken back, put in before the actors open the store: take_back.pion)
   let args = world_args(w)
   take_back(w, path.slice(0, path.length() - "/stillfail.db".length()), export_program(w, reader_of(w, opt(args, "--app").unwrap_or(".")), args[0]))
-  Ok(())
+  Ok(fresh)
+}
+
+fn open_schema_for_launcher(w : World, path : String, control : Launcher) -> Result[Bool, String] {
+  let mut schema_started = false
+  let enter_schema = fn() -> Unit {
+    if !schema_started {
+      schema_started = true
+      control.starting(w, "schema")
+    }
+  }
+  let fresh_schema = open_schema(w, path, on_busy_wait=enter_schema, on_schema_phase=enter_schema)?
+  control.starting(w, "actors")
+  Ok(fresh_schema)
 }

@@ -20,29 +20,33 @@ import { CONTEXT_RUNTIMES, contextAsked, contextDefaultOf } from "../sessions/co
 import { noModelsKey } from "../agents/model-servers.ts";
 import { shareRefusal } from "../share/index.ts";
 import { HERMES_MODEL_LIMIT } from "../agents/hermes.ts";
+import { isCopilotAuthError } from "../agents/copilot.ts";
 import { AgyNoCatalog, agyAccountFile, agyCompany, agyEmailIn, agyToken, classifyFailure as agyClassifyFailure, type AgyCatalog } from "../agents/agy.ts";
-import { agyVerify } from "./agy-quota.ts";
+import { agyClosed, agyVerify } from "./agy-quota.ts";
 import { expandDevinFusion } from "../agents/devin.ts";
 import { type KiroMethod, kiroAccountFile, kiroMacSessionHome, kiroMethodNoted, noteKiroAccount } from "../agents/kiro.ts";
+import { isVibeAuthFailure, vibeHome, VibeTooOld } from "../agents/vibe.ts";
 import { accountRestricted, RUNTIME_KINDS, runtimeKind, runtimeLabel, type Profile as RuntimeProfile } from "../agents/runtime.ts";
 import type { Clock } from "effect";
-import { acpEnvValid, acpSpec } from "../agents/generic-acp-profile.ts";
+import { acpEnvValid, acpLocal, acpSpec, customAcp } from "../agents/generic-acp-profile.ts";
 import type { AcpProbe } from "../agents/generic-acp.ts";
 import { createHash, randomBytes } from "node:crypto";
+import { type FSWatcher, watch } from "node:fs";
 import { access as accessFile, mkdir, readdir, readFile, rename, rm, stat } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import type { Env, MachineToken } from "../agents/machine-logins.ts";
 import { linkCodexAuthSoon } from "../agents/machine-logins.ts";
-import { type AccessKind, accessKind, KIMI_CODE, kimiSignedIn, profileVia, servedBy, type Runtime, takesFast, fastNeedsCredits, type Via } from "../agents/profiles.ts";
+import { type AccessKind, accessKind, isKimiCode, KIMI_CODE, KIMI_CODE_GLOBAL, kimiSignedIn, profileVia, servedBy, type Runtime, takesFast, fastNeedsCredits, type Via } from "../agents/profiles.ts";
 import { cleanEndpoint, endpoints, find, groupOf, LEGACY, SOURCES } from "../agents/providers.ts";
 import { type Viewer, managesStation } from "../mesh/credential.ts";
 import { pidAlive } from "../ops/group.ts";
 import { sees } from "../store/rows.ts";
-import { COLAB_SERVICE_ID, type ColabHeld, colabPool, colabPoolHeld, colabQuotaSeen } from "./colab.ts";
-import { maskValue, startEnv } from "../ops/agent-env.ts";
+import { codexTokenAdmit, mintCodexToken, type CodexTokenPayload } from "./codex-token.ts";
+import { COLAB_SERVICE_ID, type ColabPoolEntry, colabPool, colabPoolActive, colabQuotaWithPool } from "./colab.ts";
+import { maskValue, setLoginEgressOverride, startEnv, withProfileEgress } from "../ops/agent-env.ts";
 import type { ConfigFile } from "../ops/config.ts";
-import { LANGS, type Lang, stationLang, tr } from "../ops/i18n.ts";
+import { LANGS, type Lang, productName, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { allowedIn, concreteModelKey, hubConfig, modelDisabled, samePoolCopy, type HubConfig, type ModelPolicy, type PoolLocalSettings, type Profile } from "../sessions/config.ts";
 import { key as modelKey } from "../../../shared/shapes/model-key.ts";
@@ -55,22 +59,20 @@ import { HOUR_MS, PACE_HOURS, SPEED_QUARTER_HOURS, type CacheBucket, type Profil
 import { joinPath } from "../ops/paths.ts";
 import { modelName } from "../ops/model-name.ts";
 import { titleOf } from "../read/views.ts";
-import { LEGACY_OPTIONS, policyFrom, savePolicy } from "../sessions/archive-policy.ts";
 import { Fibers, wall, within } from "../ops/fibers.ts";
-import { checkAutomaticDecisions } from "./check.ts";
 import { CONSOLE_FILE, type ConsoleLogin, consoleIn, readConsole, RenewRefused, renewToken, writeConsole } from "./console.ts";
 import { CURSOR, authFile as cursorAuthFile, cursorIn } from "./cursor.ts";
-import { KIMI_AUTH, kimiDue, readKimi, renewKimiToken, writeKimi } from "./kimi.ts";
+import { KIMI_AUTH, kimiAuthBase, kimiDue, kimiLoginAuthBase, readKimi, renewKimiToken, writeKimi } from "./kimi.ts";
 import { LOGIN_BROWSER_FILE, type LoginCommands, type LoginJob, LoginManager } from "./login.ts";
 import { codexAccountIdentity, codexClaimsIn, type MachineLogin, MachineLogins } from "./machine.ts";
 import { catalog, facts } from "./catalog.ts";
 import { uncheckOutdated } from "./models.ts";
-import { type Bound, LEND_BOUND_MS, claudeOAuthToken, claudeTokenLoginIn } from "./oauth.ts";
+import { type Bound, LEND_BOUND_MS, claudeOAuthToken, claudeTokenLogin, claudeTokenLoginIn } from "./oauth.ts";
 import { checkedClaudeToken, ClaudeTokenRefused, giveClaudeToken } from "./claude-token.ts";
 import { ULTRA_PLAN, noteUltraAccount, resolveUltraAccount, ultraAccountFile, ultraHarness, ultraOf } from "./ultra.ts";
-import { accessKinds, checkProfile, devinAccountFile, devinNotedIn, grokAuthFile, grokEmailIn, keyed, loginCommand, needsKey, type ProfileCheck, type ProfileQuota, readKiroAccount, runtimesFor, runtimesOf, URLS, type Urls } from "./profiles.ts";
+import { accessKinds, checkProfile, clearClaudeGroveDisabled, devinAccountFile, devinNotedIn, grokAuthFile, grokEmailIn, keyed, loginCommand, needsKey, type ProfileCheck, type ProfileQuota, readKiroAccount, runtimesFor, runtimesOf, URLS, type Urls } from "./profiles.ts";
 import { checkQuota, claudeRateLimitQuota, codexUsage, lentCodexUsage, machineUsage } from "./quota.ts";
-import { type ClaudeProbe, claudeProbe } from "./claude-probe.ts";
+import { type ClaudeProbe, claudeProbe, OUTSIDE_RESTRICTED_PROBE_TIMEOUT_MS } from "./claude-probe.ts";
 import { claudeResetWith } from "./claude-reset.ts";
 import { DEFAULT_SERVICES, serviceOf, type ServiceRegistry } from "./services.ts";
 import { Refused as Refusal, codedRefusal, saidRefusal } from "../api/request.ts";
@@ -98,6 +100,8 @@ type PaceReadPlan = {
   readQuotas: boolean;
   readSpendFrom: number | null;
   readSpeedFrom: number | null;
+  /// The speed window's first quarter (SPEED_QUARTER_HOURS before this hour): what is kept before `readSpeedFrom` in it stays.
+  speedWindowFrom: number;
   trimQuotasToWindow: boolean;
 };
 
@@ -137,8 +141,85 @@ type Json = any;
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+function localAgy(p: Profile): boolean {
+  return p.runtime === "agy" && accessKind(p) === "subscription" && !borrowed(p);
+}
+
+function localClaude(p: Profile): boolean {
+  return p.runtime === "claude" && accessKind(p) === "subscription" && !borrowed(p);
+}
+
+/// Compares two quota window arrays ignoring sub-minute `resetsAt` jitter away from `now`.
+function samePassiveClaudeWindows(a: ProfileQuota["windows"] | undefined, b: ProfileQuota["windows"] | undefined, now: number): boolean {
+  const wa = a ?? [];
+  const wb = b ?? [];
+  if (wa.length !== wb.length) return false;
+  for (let i = 0; i < wa.length; i++) {
+    const x = wa[i]!;
+    const y = wb[i]!;
+    if (
+      x.label !== y.label ||
+      x.usedPercent !== y.usedPercent ||
+      normalizeQuotaResetStamp(x.resetsAt ?? null, now) !== normalizeQuotaResetStamp(y.resetsAt ?? null, now) ||
+      (x.scope ?? "") !== (y.scope ?? "")
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Compares effective passive Claude OAuth usage fields (ignoring `checkedAt` and sub-minute `resetsAt` jitter) for
+/// the 60s same-value write throttle.
+function samePassiveClaudeQuota(a: ProfileQuota | undefined, b: ProfileQuota, now: number): boolean {
+  if (!a || a.state !== "ok" || b.state !== "ok") return false;
+  if (a.extraUsage !== b.extraUsage) return false;
+  if ((a.restricted === true) !== (b.restricted === true)) return false;
+  if (!samePassiveClaudeWindows(a.windows, b.windows, now)) return false;
+  return samePassiveClaudeWindows(a.scoped, b.scoped, now);
+}
+
+/// Fisher-Yates shuffles `ids` and assigns per-slot jittered delays across `windowMs` (first entry fires at 0).
+function staggerIds(ids: string[], windowMs: number, random: () => number): { id: string; delay: number }[] {
+  const copy = [...ids];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.min(i, Math.floor(random() * (i + 1)));
+    [copy[i], copy[j]] = [copy[j]!, copy[i]!];
+  }
+  const slot = Math.max(1, Math.floor(windowMs / Math.max(1, copy.length)));
+  return copy.map((id, i) => ({
+    id,
+    delay: i === 0 ? 0 : i * slot + Math.min(slot - 1, Math.floor(random() * slot)),
+  }));
+}
+
 /// How often allowances are asked again while someone follows.
 const QUOTA_EVERY_MS = 5 * 60_000;
+/// Claude OAuth subscription usage pacing: 45m base ± 15m uniform jitter ([30m, 60m]).
+const CLAUDE_QUOTA_EVERY_MS = 45 * 60_000;
+const CLAUDE_QUOTA_JITTER_MS = 15 * 60_000;
+const CLAUDE_QUOTA_MIN_MS = CLAUDE_QUOTA_EVERY_MS - CLAUDE_QUOTA_JITTER_MS;
+/// Passive `rate_limit_event` fallback polling window for local OAuth Claude subscriptions: 6h ± 1h ([5h, 7h]).
+const CLAUDE_PASSIVE_FALLBACK_EVERY_MS = 6 * 60 * 60_000;
+const CLAUDE_PASSIVE_FALLBACK_JITTER_MS = 60 * 60_000;
+const CLAUDE_PASSIVE_FALLBACK_MIN_MS = CLAUDE_PASSIVE_FALLBACK_EVERY_MS - CLAUDE_PASSIVE_FALLBACK_JITTER_MS;
+/// Minimum interval between identical passive OAuth `rate_limit_event` SQLite writes / broadcasts (urgent & changed bypass).
+const CLAUDE_PASSIVE_WRITE_THROTTLE_MS = 60_000;
+/// Claude OAuth 429/5xx exponential backoff ladder: 30m -> 60m -> 120m -> 240m -> 360m (6h cap), with ±20% jitter.
+const CLAUDE_QUOTA_BACKOFF_STEPS_MS = [30 * 60_000, 60 * 60_000, 120 * 60_000, 240 * 60_000, 360 * 60_000] as const;
+const CLAUDE_QUOTA_BACKOFF_CAP_MS = 360 * 60_000;
+const CLAUDE_QUOTA_RETRY_AFTER_MAX_MS = 24 * 60 * 60_000;
+/// Standing TTL for Claude OAuth quotas: exceeds the 45m ± 15m polling window so a single 429/5xx keeps valid usage.
+const CLAUDE_QUOTA_STANDS_MS = 2 * 60 * 60_000;
+/// Wall-clock overrun past an armed Claude timer indicating sleep/DarkWake: re-stagger all due accounts instead of bursting.
+const CLAUDE_WAKE_JUMP_MS = 60_000;
+/// Startup check stagger bounds for multiple local Claude subscriptions to avoid restart thundering herds.
+const START_CHECK_STAGGER_STEP_MS = 5_000;
+const START_CHECK_STAGGER_MAX_MS = 5 * 60_000;
+const TRANSIENT_RETRY_PER_ROUND = 4;
+/// Backoff ladder for consecutive unanswered quota reads (5m -> 15m -> 30m -> 60m cap), evaluated on the existing
+/// `QUOTA_EVERY_MS` polling tick without adding timers.
+const QUOTA_BACKOFF_STEPS_MS = [QUOTA_EVERY_MS, 3 * QUOTA_EVERY_MS, 6 * QUOTA_EVERY_MS, 12 * QUOTA_EVERY_MS] as const;
 /// How long an allowance read stands while its provider gives no answer (six rounds): past it the failure is said, so
 /// a station long off the network says that, not an allowance of hours ago (the user, 2026-11-11).
 const QUOTA_STANDS_MS = 30 * 60_000;
@@ -148,14 +229,67 @@ const QUOTA_STANDS_MS = 30 * 60_000;
 const PROBE_EVERY_MS = 60 * 60_000;
 /// How soon a person asking the same allowance again by hand has it probed again.
 const PROBE_AGAIN_MS = 60_000;
+/// Minimum cooldown between host self-verification probes triggered by outside account-pool `restricted` reports.
+export const OUTSIDE_RESTRICTED_PROBE_COOLDOWN_MS = 10 * 60_000;
 /// A Claude token handed to a process (or lent to another station) that cannot renew it is renewed first when it would
 /// last less than this, so it is not swapped soon after.
 const HANDED_MARGIN_MS = 3600_000;
 const CHECK_ON_START_MS = 3_000;
+/// How old a subscription's model list may grow before the station asks it again by itself: providers tell no station
+/// of a model they begin to offer (Gemini Helium came out with the stations up, 2026-12-18), so a list read at start
+/// stood until the next restart. Asked on the allowance round (`QUOTA_EVERY_MS`, its `timer:` the provider's lack of a
+/// push) and as a borrower asks (`lentHealth`), spread over the hour (`refreshDueModels`).
+const MODELS_EVERY_MS = 60 * 60_000;
+/// The same for an account used with a key, a borrowed one too (its key is held here): its check also reads the limits
+/// its provider gives each model (`learnFromProvider`), which seldom change.
+const API_MODELS_EVERY_MS = 24 * 60 * 60_000;
+/// Whether this station itself reads `p`'s models: a borrowed subscription's host does.
+const readsModelsHere = (p: Json): boolean => p.enabled !== false && (accessKind(p) === "api-provider" || (accessKind(p) === "subscription" && !borrowed(p)));
 /// How long background profile check/quota DB writes coalesce into one SQLite transaction (burst debouncing).
 const STATUS_WRITE_BATCH_MS = 250;
 /// Backoff before retrying a failed background profile_status/profile_quota_hours batch commit.
 const STATUS_WRITE_RETRY_MS = 1_000;
+// Like model_effort_error.pion, never forward arbitrary launch or ACP output to shared accounts.
+const catalogDiagnostics = new Set([
+  "agy acp said nothing",
+  "agy acp answered past its frame bound",
+  "agy acp did not answer in time",
+  "Antigravity CLI could not load its model catalog: connection failed",
+  "model/list omitted data",
+  "oversized Codex reply",
+  "model/list exceeded page limit",
+  "model/list repeated its cursor",
+  "codex app-server disconnected",
+  "codex app-server timed out",
+  "codex app-server refused model/list",
+  "probe_exited",
+  "probe_timed_out",
+  "empty_catalog",
+  "too_old",
+  "oversized_reply",
+  "launch_failed",
+  "connection refused",
+  "connection failed",
+  "rate limit exceeded",
+  "service unavailable",
+  "permission denied",
+  "authentication required",
+  "unauthorized",
+  "timeout",
+]);
+
+function publicEffortError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  const msg = Array.from(raw.replace(/\s+/gu, " ").trim()).slice(0, 240).join("").trimEnd();
+  if (catalogDiagnostics.has(msg)) return msg;
+  if (/timed out|timeout/i.test(msg)) return "probe_timed_out";
+  if (/enoent|no such file|spawn/i.test(msg)) return "launch_failed";
+  if (/unauthorized|authentication/i.test(msg)) return "authentication required";
+  if (/connection refused/i.test(msg)) return "connection refused";
+  if (/refused/i.test(msg)) return "probe_refused";
+  return "catalog_probe_failed";
+}
+
 /// Whether two profile checks carry identical content apart from their `checkedAt` stamp (and `before` was already
 /// stamped and kept), so unchanged background rechecks skip redundant SQLite commits and overview pushes.
 function sameProfileCheck(before: ProfileCheck | undefined, next: ProfileCheck): boolean {
@@ -249,9 +383,6 @@ const KIMI_RENEW_EVERY_MS = 60_000;
 const PENDING_KEPT_MS = 15 * 60_000;
 /// Default active-session cap automatically applied to newly signed-in subscription profiles.
 export const DEFAULT_NEW_SUBSCRIPTION_MAX_CONCURRENT_SESSIONS = 8;
-/// The checks the policy page counts: of the last days, and the chats it names for each option at most.
-const POLICY_DAYS = 7;
-const POLICY_CHATS = 20;
 
 /// What the pages are refused, and with which status (admin/mod.rs `http_error`): the routes' own.
 export { Refusal };
@@ -272,6 +403,7 @@ export type CodexAccess = {
   resetQuota(profile: Profile, key: string): Promise<Json>;
   models(profile: Profile): Promise<{ models: string[]; efforts: Map<string, string[]>; defaults?: Map<string, string>; ultrafastModels?: string[] }>;
   loginChanged?(profileId: string): Promise<void>;
+  renewLogin?(profileId: string): Promise<boolean>;
 };
 
 export type AccountsDeps = {
@@ -282,14 +414,13 @@ export type AccountsDeps = {
   /// back to `store`.
   readProfileHours?: (req: ProfileHoursReadRequest, signal?: AbortSignal) => Promise<ProfileHoursReadResult>;
   /// The hub, whose account pool picks profiles by their checks and allowances (and knows which ran out lately).
-  /// Starts reviewing the done chats no decision has answered (review.ts): how many, or null without a usable model.
-  reviewUndecided?: () => number | null | Promise<number | null>;
   hub?: {
     accounts: {
       setHealth(health: (id: string) => ProfileHealth): void;
       healthOf(id: string): ProfileHealth;
       healthReader?(): (id: string) => ProfileHealth;
       setRecheck?(recheck: (id: string, force?: boolean, reason?: string) => Promise<unknown>): void;
+      setKeyReady?(keyReady: (profile: Profile) => Promise<NoticeCode | null>): void;
       setRefreshModels?(refresh: (id: string) => unknown): void;
       setQuotaAgain?(read: (id: string) => Promise<unknown>): void;
       clearCreditCooldown?(id: string): void;
@@ -305,6 +436,8 @@ export type AccountsDeps = {
     allowanceReset?(id: string): void | Promise<void>;
     /// A profile's allowance was updated: active sessions that crossed into overage credits are told once.
     quotaUpdated?(id: string): void;
+    /// A profile's allowance was read, the same as before or not: sessions waiting for a refill are looked at again.
+    quotaRead?(id: string): void;
     /// A profile signed in anew (here, or on the station it is borrowed from): its sessions' processes, which keep the
     /// sign-in they started with, are started again (an idle one now, a busy one once its turn is over).
     profileLoginChanged?(id: string): void | Promise<void>;
@@ -320,10 +453,13 @@ export type AccountsDeps = {
   /// Kiro CLI lists its available models via ACP session/new when checking env profiles or fallback.
   kiro?: () => { models(profile: Profile): Promise<string[]>; catalog?(profile: Profile): Promise<{ models: string[]; efforts?: Record<string, string[]>; defaults?: Record<string, string> }> } | undefined;
   /// fx says the models it offers, and the levels of each it sets, in ACP session/new (no model turn).
-  acp?: () => { probe(profile: RuntimeProfile): Promise<AcpProbe> } | undefined;
+  acp?: () => { probe(profile: RuntimeProfile, previous?: ProfileCheck, refresh?: boolean): Promise<AcpProbe> } | undefined;
   fx?: () => { catalog(profile: Profile): Promise<{ models: string[]; efforts: Record<string, string[]> }> } | undefined;
+  /// Mistral Vibe says the models it offers and each model's thinking levels in ACP session/new (no model turn).
+  vibe?: () => { catalog(profile: Profile): Promise<{ models: string[]; efforts: Record<string, string[]> }> } | undefined;
   /// Whether someone follows the events or a turn runs (allowances are asked again on a round only then).
   following?: () => boolean;
+  random?: () => number;
   /// The station's environment (where the machine's logins are, and the CLIs found); process.env by default.
   env?: Env;
   /// The installed Claude Code's version (updates.ts), which a Claude subscription's limit resets are asked as.
@@ -334,7 +470,9 @@ export type AccountsDeps = {
   check?: (request: CheckRequest, lang: Lang) => Promise<ProfileCheck>;
   quota?: ((profile: Profile) => Promise<ProfileQuota>) | null;
   /// Tests: what a probe of a `claude setup-token` login's allowance tells (claude-probe.ts).
-  claudeProbe?: (profile: Profile) => Promise<ClaudeProbe>;
+  claudeProbe?: (profile: Profile, timeoutMs?: number) => Promise<ClaudeProbe>;
+  /// Tests: what a short turn on an Antigravity login says of Google closing the account (agy-quota.ts `agyClosed`).
+  agyClosed?: (profile: Profile) => Promise<string | null>;
   resetQuota?: ((profile: Profile, key: string, kind: string | null) => Promise<Json>) | null;
   discover?: (profile: Profile, check: ProfileCheck) => Promise<Capability>;
   /// The machine's logins (null: none to read); read in `env` with their allowances by default.
@@ -373,6 +511,7 @@ export type AccountsDeps = {
     lendCodex?(profile: Profile, rejected: boolean): Promise<number>;
     /// A borrowed Antigravity CLI subscription's sign-in written with what its host lends now.
     lendAgy?(profile: Profile, rejected: boolean): Promise<number>;
+    lendVibe?(profile: Profile, rejected: boolean): Promise<number>;
     quotaReset?(profile: Profile, key: string): Promise<void>;
     /// A borrowed Claude subscription's token, lent by its host (to use one of its resets with).
     lendClaude?(profile: Profile, rejected?: string): Promise<MachineToken>;
@@ -384,6 +523,8 @@ export type AccountsDeps = {
     statusUpdated?(profileId: string): void;
     /// Whether the station the profile is another's of did not answer lately.
     hostName?(profile: Json): string | null;
+    /// Whether this station is locked to Monoid Console-managed pool profiles only.
+    isConsoleOnly?(): boolean;
   };
 };
 
@@ -392,7 +533,7 @@ export type AccountsDeps = {
 /// subscription). `kiro`: how a Kiro one signs in.
 /// `plan`: a subscription's plan where it names one (ultra.ts: the Google AI Ultra plan's), kept in the profile made.
 /// `committing`: its profile being made (its home moved, the profile saved): not to be dropped then.
-type Pending = { runtime?: Runtime; service?: string; access?: "opencode-go" | "kimi-code" | "agy-enterprise"; kiro?: KiroMethod; plan?: string; home: string; by: Viewer; created: string | null; error: string | null; committing?: boolean; pool?: boolean };
+type Pending = { runtime?: Runtime; service?: string; access?: "opencode-go" | "kimi-code" | "kimi-code-global" | "agy-enterprise"; kiro?: KiroMethod; plan?: string; home: string; by: Viewer; created: string | null; error: string | null; committing?: boolean; pool?: boolean; egressProxyUrl?: string };
 
 /// `login.new`'s `access` for each way a Kiro account is signed in to.
 const KIRO_ACCESS: Record<string, KiroMethod> = { "kiro-google": "google", "kiro-github": "github", "kiro-builder-id": "builder-id" };
@@ -411,6 +552,11 @@ const named = (runtime: Runtime) => runtimeLabel(runtime);
 /// A copy of a profile another station shares (share/index.ts): edited, checked and signed in only there.
 export const borrowed = (p: Json): boolean => isObject(p?.share) && p.share.borrowed === true;
 
+/// Whether an account's sign-ins open in its own Chrome on a profile in its home (browser/account-browsers.ts, Pion
+/// `login_page_own`): every local account with a home of its own, a subscription or a service alike (Colab, OpenCode Go
+/// and Kimi too); never this machine's own login (no home of its own) nor a borrowed copy, which sign in as before.
+export const ownsBrowserProfile = (p: Json): boolean => typeof p?.home === "string" && p.home !== "" && p.machine !== true && !borrowed(p);
+
 const SUBSCRIPTION_NAME_KEYS: Partial<Record<Runtime, string>> = {
   claude: "station.profile.claudeSubscription",
   codex: "station.profile.chatgptSubscription",
@@ -419,6 +565,7 @@ const SUBSCRIPTION_NAME_KEYS: Partial<Record<Runtime, string>> = {
   devin: "station.profile.devinSubscription",
   agy: "station.profile.agySubscription",
   kiro: "station.profile.kiroSubscription",
+  vibe: "station.profile.vibeSubscription",
 };
 
 /// Whether `p`'s saved name is still one of the generic fallback names written when a subscription sign-in had no
@@ -450,7 +597,15 @@ async function lentLoginVersion(home: string): Promise<string | null> {
 
 /// What a profile's home says, as the overview shows it: whether it is there, and whose account its files say (a
 /// subscription's, or a console sign-in's).
+/// What the overview says of the account a Codex login is signed in to (`account`): a digest of its identity
+/// (`codexAccountIdentity`), the same on every station signed in to it, telling apart two ChatGPT workspaces or plans of
+/// one address without saying either's id. The Pion station's `codex_account_mark` makes the same.
+export const profileAccountMark = (identity: string): string => createHash("sha256").update(`codex:${identity}`).digest("hex").slice(0, 16);
+
 type HomeSays = { exists: boolean; email: string | null };
+
+/// A Codex subscription: one whose account a ChatGPT login says (`codexAccountIdentity`).
+const isCodexSubscription = (p: Profile): boolean => p.runtime === "codex" && accessKind(p) === "subscription";
 
 /// What a profile's home is read for: the home, and what in it says whose account it is.
 function homeAsked(p: Json): { home: string; runtime?: Runtime; service?: string; files: "account" | "console" | "service" | null } {
@@ -491,15 +646,28 @@ export class Accounts {
   readonly machine: MachineLogins | null;
   private checks = new Map<string, ProfileCheck>();
   private quotas = new Map<string, ProfileQuota>();
-  /// Each Google Colab profile's machines a chat's task holds now, as the pool said it when the overview was last made
-  /// (`colabHeldSoon`): told each viewer of that chat's workspace alone (`profilesView`), never kept with its quota.
-  #colabHeld = new Map<string, ReadonlyMap<string, ColabHeld>>();
+  /// Each Google Colab profile's active/warm pool VMs, as the pool said it when last read (`colabHeldSoon`):
+  /// told each viewer of that chat's workspace alone (`profilesView`), never kept with its quota.
+  #colabActive = new Map<string, ReadonlyMap<string, ColabPoolEntry>>();
+  #colabPoolSig = "";
+  #colabActiveIds = new Map<string, string>();
+  #colabWatch: FSWatcher | null = null;
+  #colabCoalesce: (() => void) | null = null;
+  #colabSyncChain: Promise<void> = Promise.resolve();
   private quotaBusy = new Map<string, Promise<void>>();
   /// The checks devices asked that are under way, by what was asked (`askedCheck`).
+  private readonly checksRediscovering = new Map<string, Promise<ProfileCheck>>();
   private checksAsked = new Map<string, Promise<ProfileCheck>>();
+  /// When each profile's check was last begun here (`#check`): a check that found the same keeps its `checkedAt`, so
+  /// this alone says when its models were last asked (`modelsDue`).
+  private readonly modelsAskedAt = new Map<string, number>();
   /// The profiles whose allowance was last asked without an answer while the one read before stood: what was said of
   /// it (told to a person who asks it again: askedQuota) and when (it is not asked again before the next round).
   private quotaUnanswered = new Map<string, { detail: string; at: number }>();
+  /// Per-profile exponential backoff for consecutive unanswered quota reads (`5m -> 15m -> 30m -> 60m` cap).
+  readonly #checkRetryBackoff = new Map<string, { streak: number; retryAt: number }>();
+  readonly #checksRunning = new Map<string, number>();
+  private quotaBackoff = new Map<string, { streak: number; retryAt: number }>();
   /// Each profile's checks in the order they started, and the latest kept (`check`).
   private checksStarted = new Map<string, number>();
   private checksKept = new Map<string, number>();
@@ -514,6 +682,9 @@ export class Accounts {
   /// Those logins' probes on their way, and when each was last probed (of which login generation).
   #probing = new Set<string>();
   #probedAt = new Map<string, { generation: number; at: number }>();
+  /// Per-profile cooldown and single-flight tracking for host self-verification probes triggered by outside pool reports.
+  #outsideRestrictedProbeAt = new Map<string, number>();
+  #outsideRestrictedProbing = new Map<string, Promise<void>>();
   /// How many times each such allowance was told: a probe that started before its turns told it is not kept over that.
   #toldCount = new Map<string, number>();
   /// The last changed borrowed login whose app-servers were told to reload it.
@@ -524,6 +695,9 @@ export class Accounts {
   private authRevoked = new Map<string, { detail: string; quota: ProfileQuota | undefined; quotaAt: number }>();
   /// OpenCode Console and Kimi tokens being renewed, by profile (a refresh token is spent once).
   private renewing = new Map<string, Promise<void>>();
+  /// Kimi sign-ins whose token file the minute renewal last found unreadable: said once, until one is read again
+  /// (`renewKimis`). A home that stays unreadable is one fault, not one a minute.
+  private kimiUnreadable = new Set<string>();
   /// The sign-ins for new profiles being settled (pendingChanged), by id: whether it was told again meanwhile.
   private settling = new Map<string, boolean>();
   private pending = new Map<string, Pending>();
@@ -566,7 +740,8 @@ export class Accounts {
   private readonly services: ServiceRegistry;
   private readonly checkFn: (request: CheckRequest, lang: Lang) => Promise<ProfileCheck>;
   private readonly quotaFn: ((profile: Profile) => Promise<ProfileQuota>) | null;
-  private readonly probeFn: (profile: Profile) => Promise<ClaudeProbe>;
+  private readonly probeFn: (profile: Profile, timeoutMs?: number) => Promise<ClaudeProbe>;
+  private readonly agyClosedFn: (profile: Profile) => Promise<string | null>;
   private readonly resetFn: ((profile: Profile, key: string, kind: string | null) => Promise<Json>) | null;
   private readonly discoverFn: (profile: Profile, check: ProfileCheck) => Promise<Capability>;
 
@@ -584,30 +759,53 @@ export class Accounts {
     this.urls = deps.urls ?? URLS;
     this.services = deps.services ?? DEFAULT_SERVICES;
     // A Cursor sign-in's key is named for this machine in the person's Cursor dashboard (accounts/cursor.ts).
-    this.logins = new LoginManager(deps.data, deps.loginCommands, undefined, deps.clock, this.urls.console, this.urls.cursor ?? CURSOR, () => `still.fail · ${hostname()}`, this.urls.kimi ?? KIMI_AUTH);
+    this.logins = new LoginManager(deps.data, deps.loginCommands, undefined, deps.clock, this.urls.console, this.urls.cursor ?? CURSOR, () => `${productName()} · ${hostname()}`, this.urls.kimi ?? KIMI_AUTH);
     this.logins.setStateFile((id) => this.loginStateFile(id));
+    this.logins.setHome((id) => this.loginHome(id));
     this.machine =
       deps.machine !== undefined ? deps.machine : new MachineLogins(this.env, (runtime, env) => machineUsage(runtime, env, this.urls, undefined, deps.claudeVersion?.() ?? null), undefined, deps.clock);
     this.checkFn =
-      deps.check ?? ((request, lang) => checkProfile({ ...request, services: this.services, env: this.env, machineToken: (env, rejected) => this.machineToken(env, rejected), urls: this.urls, lang, claudeVersion: deps.claudeVersion?.() ?? null }));
+      deps.check ??
+      ((request, lang) => {
+        const pid = typeof request.profile?.id === "string" ? request.profile.id : "";
+        const run = () => checkProfile({ ...request, services: this.services, env: this.env, machineToken: (env, rejected) => this.machineToken(env, rejected), urls: this.urls, lang, claudeVersion: deps.claudeVersion?.() ?? null });
+        return pid !== "" ? withProfileEgress(pid, run) : run();
+      });
     this.quotaFn =
       deps.quota !== undefined
         ? deps.quota
         : (profile) => {
             const codex = deps.codex?.();
-            return checkQuota(profile, this.env, codex ? (p) => codex.rateLimits(p) : undefined, this.urls, stationLang(), deps.claudeVersion?.() ?? null, this.services, deps.data);
+            const pid = typeof profile?.id === "string" ? profile.id : "";
+            const run = () => checkQuota(profile, this.env, codex ? (p) => codex.rateLimits(p) : undefined, this.urls, stationLang(), deps.claudeVersion?.() ?? null, this.services, deps.data);
+            return pid !== "" ? withProfileEgress(pid, run) : run();
           };
     this.probeFn =
       deps.claudeProbe ??
-      (async (profile) => {
-        const { token } = await this.claudeToken(profile);
-        return claudeProbe(this.env, profile.home, token);
+      (async (profile, timeoutMs) => {
+        const pid = typeof profile?.id === "string" ? profile.id : "";
+        const run = async () => {
+          const { token } = await this.claudeToken(profile);
+          return claudeProbe(this.env, profile.home, token, timeoutMs, profile);
+        };
+        return pid !== "" ? withProfileEgress(pid, run) : run();
+      });
+    this.agyClosedFn =
+      deps.agyClosed ??
+      ((profile) => {
+        const pid = typeof profile?.id === "string" ? profile.id : "";
+        const run = () => agyClosed(profile.home, { ...this.env, ...(isObject(profile.env) ? profile.env : {}) }, this.urls);
+        return pid !== "" ? withProfileEgress(pid, run) : run();
       });
     this.resetFn =
       deps.resetQuota !== undefined
         ? deps.resetQuota
         : (profile, key, kind) => {
-            if (profile.runtime === "claude") return this.claudeReset(profile, key, kind);
+            const pid = typeof profile?.id === "string" ? profile.id : "";
+            if (profile.runtime === "claude") {
+              const run = () => this.claudeReset(profile, key, kind);
+              return pid !== "" ? withProfileEgress(pid, run) : run();
+            }
             const codex = deps.codex?.();
             if (!codex) throw new Refusal(503, tr(stationLang(), "station.quota.resetUnsupported"));
             return codex.resetQuota(profile, key);
@@ -633,6 +831,7 @@ export class Accounts {
     // (which Codex account each is on, for the pool's first picks)
     void this.codexAccountsRead().catch(() => {});
     this.deps.hub?.accounts.setRecheck?.((id, force, reason) => this.recheckProfile(id, force === true, reason));
+    this.deps.hub?.accounts.setKeyReady?.((profile) => this.keyReady(profile));
     this.deps.hub?.accounts.setRefreshModels?.((id) => this.refreshModels(id));
     // Asked after a turn failed for no reason its words gave: the one on its way waited for, else a new one.
     this.deps.hub?.accounts.setQuotaAgain?.(async (id) => {
@@ -671,6 +870,7 @@ export class Accounts {
       let last: Map<string, string> | null = null;
       this.stops.push(
         this.machine.changes(() => {
+          if (this.isConsoleOnly()) return;
           this.changed();
           const before = last;
           last = new Map(["claude", "codex"].map((r) => [r, said(r)]));
@@ -690,28 +890,75 @@ export class Accounts {
           for (const p of this.profiles()) if (p.machine === true && p.runtime !== undefined && before.get(p.runtime) !== last.get(p.runtime)) this.afterSignIn(p.id);
         }),
       );
-      this.background.spawn(() => this.machine!.refresh());
+      if (!this.isConsoleOnly()) this.background.spawn(() => this.machine!.refresh());
     }
     if (this.deps.checkOnStart !== false) {
       this.background.after(CHECK_ON_START_MS, () => {
-        for (const p of this.profiles()) if (p.enabled !== false) this.background.spawn(() => this.check(p.id, stationLang(), false, true));
+        const claudeStart: string[] = [];
+        for (const p of this.profiles()) {
+          if (p.enabled === false) continue;
+          if (!borrowed(p) && this.quotaPollingPaused(p.id)) continue;
+          if (localClaude(p)) claudeStart.push(p.id);
+          else this.background.spawn(() => this.check(p.id, stationLang(), false, true));
+        }
+        if (claudeStart.length === 1) {
+          this.background.spawn(() => this.check(claudeStart[0]!, stationLang(), false, true));
+        } else if (claudeStart.length > 1) {
+          const span = Math.min(START_CHECK_STAGGER_MAX_MS, claudeStart.length * START_CHECK_STAGGER_STEP_MS);
+          for (const { id, delay } of staggerIds(claudeStart, span, this.deps.random ?? Math.random)) {
+            if (delay === 0) {
+              this.background.spawn(() => this.check(id, stationLang(), false, true));
+            } else {
+              // timer: startup check stagger to avoid restart bursts across Claude accounts
+              this.background.after(delay, () => {
+                if (this.closed) return;
+                const p = this.profile(id);
+                if (p && p.enabled !== false && !this.quotaPollingPaused(id)) {
+                  this.background.spawn(() => this.check(id, stationLang(), false, true));
+                }
+              });
+            }
+          }
+        }
         this.renewConsoles();
       });
     }
     this.background.every(CONSOLE_RENEW_EVERY_MS, () => this.renewConsoles());
     this.background.every(KIMI_RENEW_EVERY_MS, () => this.renewKimis());
     this.background.every(QUOTA_EVERY_MS, () => {
+      // timer: providers push no quota or new model changes
+      // (a station nobody follows serves its own and its borrowers' sessions all the same: their models are read too)
+      const asked = this.refreshDueModels();
+      this.retryDueTransientChecks(asked);
       if (this.deps.following?.() === true) this.refreshQuotas(false);
       // A borrowed account its host could not lend stays out of the pool until asked again: with nobody following (a
       // station serving only Slack or Feishu), nothing else would, and sessions would go on falling over to accounts
       // paid by use.
       else for (const id of this.borrowFailed) this.recheckBorrowedOne(id);
     });
+    this.watchColabPool();
+    this.background.spawn(() => this.syncColabPool(true).catch(() => undefined));
   }
 
   async close() {
     this.closed = true;
+    for (const waiter of this.agyQuotaLane.splice(0)) waiter.resume(false);
+    for (const { cancel } of this.agyQuotaDueAt.values()) cancel();
+    this.agyQuotaDueAt.clear();
+    this.claudeTimer?.cancel();
+    this.claudeTimer = null;
+    this.claudeDue.clear();
     this.#paceAbort.abort();
+    if (this.#colabCoalesce !== null) {
+      this.#colabCoalesce();
+      this.#colabCoalesce = null;
+    }
+    if (this.#colabWatch !== null) {
+      try {
+        this.#colabWatch.close();
+      } catch {}
+      this.#colabWatch = null;
+    }
     try {
       await this.logins.close();
       await this.background.close();
@@ -742,17 +989,27 @@ export class Accounts {
   /// when the config or a check changed: health, decisionModels, the hub's settings and the overview ask it for every
   /// profile of every viewer, and parsing the config each time held the main thread for seconds on a station of many
   /// profiles and devices.
+  /// Whether this station is locked to Monoid Console-managed pool profiles only.
+  isConsoleOnly(): boolean {
+    return this.deps.shared?.isConsoleOnly?.() === true;
+  }
+
+  private refuseConsoleOnly(lang: Lang): void {
+    if (this.isConsoleOnly()) throw saidRefusal(lang, 403, "station.refused.profile.consoleManaged");
+  }
+
   private currentSettings() {
     const raw = this.deps.config.raw();
+    const consoleOnly = this.isConsoleOnly();
     const made = this.settingsMade;
-    if (made !== null && made.raw === raw && made.checks === this.checksChanged) return made;
-    const settings = hubConfig(raw, this.deps.data, this.found, this.allowedModels);
+    if (made !== null && made.raw === raw && made.checks === this.checksChanged && made.consoleOnly === consoleOnly) return made;
+    const settings = hubConfig(raw, this.deps.data, this.found, this.allowedModels, consoleOnly);
     const byId = new Map<string, Profile>();
     for (const p of settings.profiles) if (!byId.has(p.id)) byId.set(p.id, p);
-    this.settingsMade = { raw, checks: this.checksChanged, settings, byId };
+    this.settingsMade = { raw, checks: this.checksChanged, consoleOnly, settings, byId };
     return this.settingsMade;
   }
-  private settingsMade: { raw: unknown; checks: number; settings: HubConfig; byId: Map<string, Profile> } | null = null;
+  private settingsMade: { raw: unknown; checks: number; consoleOnly: boolean; settings: HubConfig; byId: Map<string, Profile> } | null = null;
 
   settings(): HubConfig {
     return this.currentSettings().settings;
@@ -779,6 +1036,11 @@ export class Accounts {
     return this.currentSettings().byId.get(id);
   }
 
+  /// Whether local profile `id`'s auth was explicitly revoked (`revoke`), even if a subsequent check failed transiently.
+  isAuthRevoked(id: string): boolean {
+    return this.authRevoked.has(id);
+  }
+
   /// How a profile is doing, for the pool: its last check and allowance, and which Codex account the allowance is of.
   health(id: string): ProfileHealth {
     const profile = this.profile(id);
@@ -796,6 +1058,12 @@ export class Accounts {
   /// changed under it), the pool's picks never waiting on its file. Not read yet: none said (`codexAccountsRead`).
   private codexAccount(profile: Profile): string | null {
     void this.codexAccountRead(profile);
+    return this.codexAccountKept(profile);
+  }
+
+  /// Which Codex account `profile` is signed in to, as last read, reading nothing (the overview's `account`: read before
+  /// it is first made, `homesReadSoon`; again with the homes, `readHomesSoon`, and as a sign-in ends).
+  private codexAccountKept(profile: Profile): string | null {
     const kept = this.codexAccounts.get(profile.id);
     return kept?.home === profile.home ? kept.account : null;
   }
@@ -807,7 +1075,12 @@ export class Accounts {
     const read: Promise<void> = (under?.read ?? Promise.resolve())
       .catch(() => {})
       .then(() => codexAccountIdentity(profile.home))
-      .then((account) => void this.codexAccounts.set(profile.id, { home: profile.home, account }))
+      .then((account) => {
+        const before = this.codexAccountKept(profile);
+        this.codexAccounts.set(profile.id, { home: profile.home, account });
+        // (the overview says the account: made again where it moved)
+        if (account !== before && !this.closed) this.changed();
+      })
       .finally(() => {
         if (this.codexAccountReads.get(profile.id)?.read === read) this.codexAccountReads.delete(profile.id);
       });
@@ -817,8 +1090,7 @@ export class Accounts {
 
   /// Every Codex subscription profile's account read again (the station starting; a test after it changed one).
   async codexAccountsRead(): Promise<void> {
-    const codex = this.profiles().filter((p) => p.runtime === "codex" && accessKind(p) === "subscription");
-    await Promise.all(codex.map((p) => this.codexAccountRead(p, true)));
+    await Promise.all(this.profiles().filter(isCodexSubscription).map((p) => this.codexAccountRead(p, true)));
   }
 
   /// Puts back any Kiro sign-in left set aside by a station that ended mid-sign-in, skipping any profile whose
@@ -832,21 +1104,72 @@ export class Accounts {
   /// (the rounds run only while someone follows this station, and the borrower is not someone).
   /// `recheck`: the borrower was refused on it, so it is asked of its provider again first (`recheckProfile`).
   /// `restricted`: a borrower hit a provider account-restriction error (FB-68), so this host marks it blocked at once.
-  async lentHealth(id: string, recheck = false, restricted?: string): Promise<ProfileHealth & { quotaUnanswered?: boolean }> {
-    if (recheck || (typeof restricted === "string" && restricted !== "")) {
+  /// `verifyRestricted`: an outside account-pool borrower reported a restriction; after regular recheck, self-verify
+  /// with a single-flight, cooldown-gated host probe without trusting the borrower's wording.
+  async lentHealth(id: string, recheck = false, restricted?: string, verifyRestricted = false): Promise<ProfileHealth & { quotaUnanswered?: boolean }> {
+    if (recheck || (typeof restricted === "string" && restricted !== "") || verifyRestricted) {
       const outcome = await this.recheckProfile(id, false, restricted).catch(() => undefined);
+      if (verifyRestricted && !(typeof restricted === "string" && restricted !== "")) {
+        await this.verifyOutsideRestricted(id).catch(() => undefined);
+      }
       return { ...this.health(id), ...(outcome?.quotaUnanswered === true ? { quotaUnanswered: true } : {}) };
     }
     if (!this.quotas.has(id)) await this.refreshQuota(id).catch(() => null);
-    else if (this.background.now() - this.quotaAskedAt(id) >= QUOTA_EVERY_MS) {
-      const read = this.refreshQuota(id).catch(() => null);
-      await within(this.background.clock, LENT_QUOTA_WAIT_MS, read, () => new Error("allowance read still under way")).catch(() => null);
+    else {
+      const now = this.background.now();
+      const profile = this.profile(id);
+      const claudeLocal = profile !== undefined && localClaude(profile);
+      const minFreshMs = claudeLocal ? CLAUDE_QUOTA_MIN_MS : QUOTA_EVERY_MS;
+      const claudeHeld = claudeLocal && (this.quotaBackedOff(id, now) || (this.claudeDue.get(id) ?? 0) > now);
+      if (!claudeHeld && now - this.quotaAskedAt(id) >= minFreshMs) {
+        const read = this.refreshQuota(id).catch(() => null);
+        await within(this.background.clock, LENT_QUOTA_WAIT_MS, read, () => new Error("allowance read still under way")).catch(() => null);
+      }
     }
     // Its models read under another plan than its allowance names now: read again before they are lent (a borrower's
     // pick follows them), never by asking its login again (`recheck` revokes it). A check that fails keeps them and
     // their plan, so the next ask tries again.
     if (this.tierStale(id, this.quotas.get(id)?.plan)) await this.check(id).catch(() => undefined);
+    // (a list an hour old is read again behind the answer: the borrower takes it as it asks next, or as it is told the
+    // share changed, `keepCheck`)
+    else this.refreshModelsIfDue(id);
     return this.health(id);
+  }
+
+  /// Self-verifies an outside pool borrower's restriction report by running a host-side `claudeProbe` (single-flight +
+  /// 10-minute cooldown). Only an explicit restriction error received directly by this host may mark the account
+  /// blocked; borrower wording is never stored, and probe failures/timeouts fail safe without blocking.
+  private async verifyOutsideRestricted(id: string): Promise<void> {
+    const profile = this.profile(id);
+    if (!profile || profile.enabled === false || borrowed(profile)) return;
+    if (profile.runtime !== "claude" || accessKind(profile) !== "subscription") return;
+    if (this.checks.get(id)?.state !== "ok" || this.quotas.get(id)?.state === "blocked") return;
+    const inflight = this.#outsideRestrictedProbing.get(id);
+    if (inflight !== undefined) return inflight;
+    const now = this.background.now();
+    const last = this.#outsideRestrictedProbeAt.get(id);
+    if (last !== undefined && now - last < OUTSIDE_RESTRICTED_PROBE_COOLDOWN_MS) return;
+    const generation = this.loginGeneration.get(id) ?? 0;
+    const run = (async () => {
+      let probe: ClaudeProbe;
+      try {
+        probe = await this.probeFn(profile, OUTSIDE_RESTRICTED_PROBE_TIMEOUT_MS);
+      } catch {
+        probe = { failed: true };
+      }
+      if ((this.loginGeneration.get(id) ?? 0) !== generation || !this.profile(id)) return;
+      if ("restricted" in probe && probe.restricted !== "") {
+        this.blockRestricted(id, probe.restricted, true);
+      } else {
+        this.#outsideRestrictedProbeAt.set(id, this.background.now());
+      }
+    })();
+    this.#outsideRestrictedProbing.set(id, run);
+    try {
+      await run;
+    } finally {
+      if (this.#outsideRestrictedProbing.get(id) === run) this.#outsideRestrictedProbing.delete(id);
+    }
   }
 
   /// The machine login's current Claude token, renewed when about to run out (the Claude driver's `machineToken`).
@@ -861,7 +1184,9 @@ export class Accounts {
   async claudeToken(profile: Json, rejected?: string, lent = false): Promise<MachineToken> {
     if (profile.machine === true) return this.machineToken(this.env, rejected, lent);
     const home = String(profile.home ?? "");
-    const [token, expiresAt] = await claudeOAuthToken(this.env, joinPath(this.deps.data, home), rejected ?? null, this.urls.claudeToken, stationLang(), HANDED_MARGIN_MS, lent ? this.lendBound() : undefined, this.deps.claudeVersion?.() ?? null);
+    const pid = typeof profile?.id === "string" ? profile.id : "";
+    const run = () => claudeOAuthToken(this.env, joinPath(this.deps.data, home), rejected ?? null, this.urls.claudeToken, stationLang(), HANDED_MARGIN_MS, lent ? this.lendBound() : undefined, this.deps.claudeVersion?.() ?? null);
+    const [token, expiresAt] = await (pid !== "" ? withProfileEgress(pid, run) : run());
     return { token, expiresAt };
   }
 
@@ -928,8 +1253,19 @@ export class Accounts {
   /// those who manage the station only; applies to profiles owned by this station. Legacy `workspaces`: the
   /// joined workspaces whose sessions may run on it ([] or null: the home one's only), preserved for older clients.
   async putProfile(id: string, given: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
+    if (this.isConsoleOnly()) {
+      const rawBefore = this.rawProfile(id);
+      if (!(rawBefore !== undefined && borrowed(rawBefore) && rawBefore.share.origin === "pool")) {
+        throw saidRefusal(lang, 403, "station.refused.profile.consoleManaged");
+      }
+    }
     const checkAcpEdit = (profile: Json | undefined) => {
-      if ((given.acp !== undefined || profile?.runtime === "acp" || given.runtime === "acp") &&
+      if ((isObject(given.acp) && given.acp.builtin !== undefined) ||
+          (profile?.runtime === "acp" && !customAcp(profile) &&
+           ["acp", "env", "home", "runtime", "access"].some((key) => given[key] !== undefined))) {
+        throw saidRefusal(lang, 400, "station.profile.acpInvalidCommand");
+      }
+      if ((given.acp !== undefined || customAcp(profile) || given.runtime === "acp") &&
           !isHomeManager(viewer, this.deps.workspaces?.()[0] ?? null)) {
         throw saidRefusal(lang, 403, "station.profile.acpManagersOnly");
       }
@@ -1003,7 +1339,7 @@ export class Accounts {
       checkAcpEdit(existing);
       const machine = existing?.machine === true;
       // One on the machine's login is the machine's: only which of its models are used, and how it runs, are chosen.
-      const get = (key: string): unknown => (machine && !["model", "models", "modelPolicy", "expectedPolicy", "allowedModels", "disabledModels", "addModel", "addModels", "removeModels", "enableModels", "disableModels", "backgroundOnMessage", "claudeArtifacts", "fast", "maxConcurrentSessions", "newAccountProtection", "directQuota", "agyFastReset", "contextDefault"].includes(key) ? undefined : given[key]);
+      const get = (key: string): unknown => (machine && !["model", "models", "modelPolicy", "expectedPolicy", "allowedModels", "disabledModels", "addModel", "addModels", "removeModels", "enableModels", "disableModels", "backgroundOnMessage", "claudeArtifacts", "fast", "maxConcurrentSessions", "newAccountProtection", "directQuota", "contextDefault"].includes(key) ? undefined : given[key]);
       // env: a string sets the value; null removes the key; an omitted key keeps it (so masked secrets survive edits).
       const env: Record<string, string> = Object.assign(Object.create(null), isObject(existing?.env) ? existing.env : {});
       const givenEnv = get("env");
@@ -1059,10 +1395,6 @@ export class Accounts {
       const givenDirect = get("directQuota");
       if (givenDirect !== undefined && typeof givenDirect !== "boolean") throw new Refusal(400, "directQuota must be a boolean");
       const directQuota = typeof givenDirect === "boolean" ? givenDirect : existing?.directQuota === true ? true : undefined;
-      // An Antigravity CLI subscription's opt-in local proxy to cut stalled Google upstream streams early.
-      const givenAgyFastReset = get("agyFastReset");
-      if (givenAgyFastReset !== undefined && typeof givenAgyFastReset !== "boolean") throw new Refusal(400, "agyFastReset must be a boolean");
-      const agyFastReset = typeof givenAgyFastReset === "boolean" ? givenAgyFastReset : existing?.agyFastReset === true ? true : undefined;
       const givenMaxSessions = get("maxConcurrentSessions");
       let maxConcurrentSessions: number | undefined;
       if (givenMaxSessions === undefined) {
@@ -1073,17 +1405,6 @@ export class Accounts {
         maxConcurrentSessions = givenMaxSessions;
       } else {
         throw new Refusal(400, "maxConcurrentSessions must be a positive integer or null");
-      }
-      // The most context its chats that chose none run with (sessions/context-cap.ts): null clears it.
-      const givenMost = get("contextDefault");
-      let contextDefault: number | undefined;
-      if (givenMost === undefined) contextDefault = contextDefaultOf(existing?.contextDefault) ?? undefined;
-      else if (givenMost !== null) {
-        try {
-          contextDefault = contextAsked(givenMost, lang) ?? undefined;
-        } catch (e) {
-          throw new Refusal(400, e instanceof Error ? e.message : String(e));
-        }
       }
       const givenProtection = get("newAccountProtection");
       let newAccountProtection: boolean | undefined;
@@ -1167,7 +1488,7 @@ export class Accounts {
         if (api && protocol !== undefined) next.access.protocol = protocol;
         if (kind === "service" && service !== undefined) next.access.service = service;
         // Signed in to the OpenCode Console or to Kimi: still, unless a key was given in place of its token.
-        const signsIn = kind === "opencode-go" || (api && provider === KIMI_CODE);
+        const signsIn = kind === "opencode-go" || (api && isKimiCode(provider));
         if (signsIn && keep?.login === true && givenKey === undefined) next.access.login = true;
       }
       next.home = home;
@@ -1185,10 +1506,21 @@ export class Accounts {
       if (background === false) next.backgroundOnMessage = false;
       if (claudeArtifacts === false) next.claudeArtifacts = false;
       if (directQuota === true) next.directQuota = true;
-      if (agyFastReset === true) next.agyFastReset = true;
       if (maxConcurrentSessions !== undefined) next.maxConcurrentSessions = maxConcurrentSessions;
       if (newAccountProtection === true && maxConcurrentSessions !== undefined) next.newAccountProtection = true;
       if (priority !== undefined) next.priority = priority;
+      const contextRuntime = runtimesFor(next.access, next.runtime).includes("claude") ? "claude" : "";
+      // The most context its chats that chose none run with (sessions/context-cap.ts): null clears it.
+      const givenMost = get("contextDefault");
+      let contextDefault: number | undefined;
+      if (givenMost === undefined) contextDefault = contextDefaultOf(existing?.contextDefault, contextRuntime) ?? undefined;
+      else if (givenMost !== null) {
+        try {
+          contextDefault = contextAsked(givenMost, lang, contextRuntime) ?? undefined;
+        } catch (e) {
+          throw new Refusal(400, e instanceof Error ? e.message : String(e));
+        }
+      }
       if (contextDefault !== undefined) next.contextDefault = contextDefault;
       if (fast === true) next.fast = true;
       if (!enabled) next.enabled = false;
@@ -1206,9 +1538,14 @@ export class Accounts {
       this.deps.hub?.accounts.clearCreditCooldown?.(id);
     }
     const after = this.profile(id);
+    this.#checkRetryBackoff.delete(id);
+    this.clearQuotaBackoff(id);
     const wasEnabled = before?.enabled !== false;
     const nowEnabled = after?.enabled !== false;
     if (wasEnabled && !nowEnabled) {
+      this.agyQuotaDueAt.get(id)?.cancel();
+      this.agyQuotaDueAt.delete(id);
+      this.clearClaudeDue(id);
       this.deps.hub?.profileGone?.(id).catch((error) => log.warn("accounts", "moving sessions off a disabled profile failed", { profile: id, error: (error as Error).message }));
     } else {
       if (!wasEnabled && nowEnabled) {
@@ -1225,7 +1562,7 @@ export class Accounts {
     }
   }
 
-  /// Narrow PUT /profiles/:id entry for a pool-borrowed subscription: home managers may edit four local run
+  /// Narrow PUT /profiles/:id entry for a pool-borrowed subscription: managers of any workspace it serves may edit four local run
   /// settings (stored under `raw.share.poolLocal`, never mutating upstream fields or relaxing pool limits).
   private async putPoolLocalSettings(
     id: string,
@@ -1238,8 +1575,8 @@ export class Accounts {
     const home = (this.deps.workspaces?.() ?? [])[0] ?? null;
     const joined = viewer.home === false ? viewer.workspace : null;
     const beforeProfile = this.profile(id);
-    if (!isHomeManager(viewer, home) || beforeProfile === undefined || !allowedIn(beforeProfile, joined, home ?? viewer.workspace)) {
-      throw saidRefusal(lang, 403, "station.refused.profile.poolHomeManagersOnly");
+    if (!manages(viewer) || beforeProfile === undefined || !allowedIn(beforeProfile, joined, home ?? viewer.workspace)) {
+      throw saidRefusal(lang, 403, "station.refused.profile.poolManagersOnly");
     }
     const keys = Object.keys(given).filter((k) => given[k] !== undefined);
     if (Object.hasOwn(given, "claudeArtifacts")) {
@@ -1255,14 +1592,14 @@ export class Accounts {
         throw saidRefusal(lang, 409, "station.refused.profile.poolSettingsChanged");
       }
       const txHome = (this.deps.workspaces?.() ?? [])[0] ?? null;
-      if (!isHomeManager(viewer, txHome)) {
-        throw saidRefusal(lang, 403, "station.refused.profile.poolHomeManagersOnly");
+      if (!manages(viewer)) {
+        throw saidRefusal(lang, 403, "station.refused.profile.poolManagersOnly");
       }
       const upstreamRaw: Json = { ...existing, share: { ...existing.share } };
       delete upstreamRaw.share.poolLocal;
       const upstreamProfile = hubConfig({ profiles: [upstreamRaw] }, this.deps.data, this.found, this.allowedModels).profiles[0]!;
       if (!allowedIn(upstreamProfile, joined, txHome ?? viewer.workspace)) {
-        throw saidRefusal(lang, 403, "station.refused.profile.poolHomeManagersOnly");
+        throw saidRefusal(lang, 403, "station.refused.profile.poolManagersOnly");
       }
       const nextLocal: PoolLocalSettings = isObject(existing.share.poolLocal) ? structuredClone(existing.share.poolLocal) : {};
       const currentPolicy: ModelPolicy = existing.modelPolicy === "allowlist" ? "allowlist" : "blocklist";
@@ -1335,9 +1672,10 @@ export class Accounts {
         }
         if (given.contextDefault === null) delete nextLocal.contextDefault;
         else {
-          const asked = contextDefaultOf(given.contextDefault);
+          const contextRuntime = upstreamProfile.runtimes.includes("claude") ? "claude" : "";
+          const asked = contextDefaultOf(given.contextDefault, contextRuntime);
           if (asked === null) throw invalidSettings();
-          const upstreamMax = contextDefaultOf(existing.contextDefault);
+          const upstreamMax = contextDefaultOf(existing.contextDefault, contextRuntime);
           if (upstreamMax !== null && asked > upstreamMax) {
             throw saidRefusal(lang, 400, "station.refused.profile.poolContextLimit", { max: upstreamMax });
           }
@@ -1369,6 +1707,7 @@ export class Accounts {
 
   /// PUT /profiles/priorities: atomically updates `priority` on owned profiles on this station without re-checking providers.
   async putPriorities(given: unknown, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
+    this.refuseConsoleOnly(lang);
     if (!isObject(given)) throw new Refusal(400, "priorities must be an object");
     const entries = Object.entries(given);
     if (entries.length === 0) return;
@@ -1459,13 +1798,15 @@ export class Accounts {
     if (written !== null) this.#applyQuotaMutation({ kind: "upsert", row: written });
     this.#queueStatusWrite(id, { quota, quotaHour: written }, immediate);
     if (notifyHub) this.deps.hub?.quotaUpdated?.(id);
+    this.deps.hub?.quotaRead?.(id);
   }
 
   /// DELETE /profiles/:id. Its home stays. Taken even while sessions or connects use it (the pages say so first): its
   /// sessions go on on another profile of their runtime, or stop when there is none.
   async deleteProfile(id: string, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
+    this.refuseConsoleOnly(lang);
     const checkAcpDelete = (profile: Json | undefined) => {
-      if (profile?.runtime === "acp" && !isHomeManager(viewer, this.deps.workspaces?.()[0] ?? null)) {
+      if (customAcp(profile) && !isHomeManager(viewer, this.deps.workspaces?.()[0] ?? null)) {
         throw saidRefusal(lang, 403, "station.profile.acpManagersOnly");
       }
     };
@@ -1484,7 +1825,11 @@ export class Accounts {
       const home = joinPath(this.deps.data, gone.home);
       void rm(kiroMacSessionHome(this.deps.data, home), { recursive: true, force: true }).catch(() => {});
     }
+    this.#checkRetryBackoff.delete(id);
     this.#pendingStatusWrites.delete(id);
+    this.agyQuotaDueAt.get(id)?.cancel();
+    this.agyQuotaDueAt.delete(id);
+    this.clearClaudeDue(id);
     this.deps.store.forgetProfileHours(id);
     this.deps.store.deleteProfileSpent?.(id);
     this.deps.hub?.accounts.forgetProfileSpent?.(id, goneAccount);
@@ -1494,15 +1839,25 @@ export class Accounts {
 
   /// POST /profiles: a new keyed profile, made only once its key is checked and works. Its id.
   async newKeyedProfile(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<string> {
+    this.refuseConsoleOnly(lang);
     const t = (key: string, args?: Record<string, unknown>) => tr(lang, key, args);
     const acp = input.runtime === "acp";
-    if ((acp || input.acp !== undefined) && !isHomeManager(viewer, this.deps.workspaces?.()[0] ?? null)) {
+    const requested = isObject(input.acp) ? input.acp : undefined;
+    const builtin = requested?.builtin !== undefined;
+    if (builtin && (!acpLocal(input) || input.home !== undefined || Object.keys(requested).length !== 1)) {
+      throw saidRefusal(lang, 400, "station.profile.acpInvalidCommand");
+    }
+    if (!builtin && (acp || input.acp !== undefined) && !isHomeManager(viewer, this.deps.workspaces?.()[0] ?? null)) {
       throw saidRefusal(lang, 403, "station.profile.acpManagersOnly");
     }
     const spec = acpSpec(input.acp);
     if (acp && spec === null) throw new Refusal(400, t(input.acp === undefined ? "station.profile.acpCommandRequired" : "station.profile.acpInvalidCommand"));
     if (!acp && input.acp !== undefined) throw new Refusal(400, t("station.profile.acpInvalidCommand"));
     if (acp && !acpEnvValid(input.env)) throw saidRefusal(lang, 400, "station.profile.acpInvalidEnv");
+    // One machine login per edition. Check before probing it and again in the serialized edit.
+    const inUse = (raw: Json) => spec?.builtin !== undefined && Array.isArray(raw.profiles) &&
+      raw.profiles.some((p: Json) => p?.runtime === "acp" && p.acp?.builtin === spec.builtin);
+    if (builtin && inUse(this.deps.config.raw())) throw new Refusal(409, t("station.machine.alreadyUsed"));
     const access = isObject(input.access) ? input.access : undefined;
     const kind = accessKindOf(access?.kind);
     if (acp && kind !== "env") throw new Refusal(400, t("station.profile.acpInvalidCommand"));
@@ -1577,6 +1932,7 @@ export class Accounts {
     }
     try {
       await this.save(viewer, `profile ${id}`, (raw) => {
+        if (inUse(raw)) throw new Refusal(409, t("station.machine.alreadyUsed"));
         const made: Json = { id, name: label };
         if (kind === "env") made.runtime = runtime;
         made.access = { kind };
@@ -1590,6 +1946,9 @@ export class Accounts {
         if (acp) made.acp = spec;
         raw.profiles = [...(Array.isArray(raw.profiles) ? raw.profiles : []), made];
       });
+    } catch (error) {
+      if (builtin && error instanceof Refusal && error.status === 409) await rm(join(homes, id), { recursive: true, force: true });
+      throw error;
     } finally {
       this.making.delete(id);
     }
@@ -1606,6 +1965,7 @@ export class Accounts {
   /// POST /profiles/machine: a profile on the machine's own login of a runtime, when that login is one a profile can
   /// use (kept in a file). Named by its account. Its id.
   async newMachineProfile(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<string> {
+    this.refuseConsoleOnly(lang);
     const t = (key: string, args?: Record<string, unknown>) => tr(lang, key, args);
     const runtime = runtimeOf(input.runtime);
     if (!runtime) throw new Refusal(400, `unknown runtime ${text(input.runtime)}`);
@@ -1657,8 +2017,38 @@ export class Accounts {
     return join(pending.home, LOGIN_BROWSER_FILE);
   }
 
+  /// Where `id`'s sign-in's own Chrome keeps its profile (browser/account-browsers.ts): the local account's home, or the
+  /// pending login's (following its rename once `pendingChanged` creates the profile); null for a machine login or a
+  /// borrowed copy (an isolated context of the station's browser, as before), and once a pending one is dropped or failed.
+  private loginHome(id: string): string | null {
+    const profile = this.profile(id);
+    if (profile) return ownsBrowserProfile(profile) ? profile.home : null;
+    const pending = this.pending.get(id);
+    if (!pending) return null;
+    if (pending.created !== null) {
+      const made = this.profile(pending.created);
+      return made && ownsBrowserProfile(made) ? made.home : null;
+    }
+    const state = this.logins.get(id)?.state;
+    if (state === "failed" || state === "cancelled") return null;
+    return pending.home;
+  }
+
+  /// Once `id`'s sign-in page has ended, its own Chrome's process confirmed gone: what moves or removes the home it
+  /// keeps its profile in waits for this. Refused (said why) where that end is not confirmed: the home then stays.
+  private async loginBrowserGone(id: string): Promise<string | null> {
+    try {
+      await this.logins.pageClosed(id);
+      return null;
+    } catch (e) {
+      log.warn("accounts", "a sign-in's own browser did not end; its home is kept", { login: id, error: (e as Error).message });
+      return (e as Error).message;
+    }
+  }
+
   /// POST /profiles/:id/login: a subscription profile signed in (again).
-  async startLogin(id: string, viewer: Viewer, lang: Lang = stationLang(), pool = false): Promise<LoginJob> {
+  async startLogin(id: string, viewer: Viewer, lang: Lang = stationLang(), pool = false, opts?: { egressProxyUrl?: string }): Promise<LoginJob> {
+    if (!pool) this.refuseConsoleOnly(lang);
     const profile = this.profile(id);
     if (!profile) throw new Refusal(404, `unknown profile ${id}`);
     const kind = accessKind(profile);
@@ -1678,15 +2068,20 @@ export class Accounts {
     log.info("accounts", "login started from the admin page", { profile: id, by: viewer.email });
     // An OpenCode Go one signs in to the OpenCode Console (its key replaced by the token once it is done).
     if (kind === "opencode-go") return this.logins.startConsole({ id, home: profile.home }, lang);
-    if (kimi) return this.logins.startKimi({ id, home: profile.home }, lang);
+    if (kimi) {
+      const provider = typeof (profile.access as Json)?.provider === "string" ? String((profile.access as Json).provider) : KIMI_CODE;
+      const prev = await readKimi(profile.home);
+      const authBase = kimiLoginAuthBase(provider, prev?.authBase, this.urls.kimi);
+      return this.logins.startKimi({ id, home: profile.home, authBase }, lang);
+    }
     if (profile.runtime === "cursor") return this.logins.startCursor({ id, home: profile.home }, lang);
-    if (profile.runtime === "copilot") return this.logins.startCopilot({ id, home: profile.home, pool }, lang);
+    if (profile.runtime === "copilot") return this.logins.startCopilot({ id, home: profile.home, pool, ...(opts?.egressProxyUrl !== undefined ? { egressProxyUrl: opts.egressProxyUrl } : {}) }, lang);
     let email: string | null = null;
     // A company's Google account signs in again the way it did (as it was made, or as its sign-in's file says).
     if (profile.runtime === "agy") {
       const access = profile.access as { enterprise?: unknown } | undefined;
       const enterprise = access?.enterprise === true || agyCompany(await readFile(agyToken(profile.home), "utf8").catch(() => ""));
-      return this.logins.start({ id, runtime: "agy", home: profile.home, pool, ...(enterprise ? { enterprise } : {}) }, lang);
+      return this.logins.start({ id, runtime: "agy", home: profile.home, pool, ...(enterprise ? { enterprise } : {}), ...(opts?.egressProxyUrl !== undefined ? { egressProxyUrl: opts.egressProxyUrl } : {}) }, lang);
     }
     if (profile.runtime === "claude") {
       const fromHome = await accountEmailSoon("claude", profile.home);
@@ -1699,7 +2094,7 @@ export class Accounts {
     if (profile.runtime === "kiro") return this.logins.start({ id, runtime: "kiro", home: profile.home, kiro: await kiroMethodNoted(profile.home) }, lang);
     // (one on the Google AI Ultra plan signs in to it again: ultra.ts)
     const plan = (profile.access as Json)?.plan;
-    return this.logins.start({ id, runtime: profile.runtime, home: profile.home, pool, ...(email ? { email } : {}), ...(typeof plan === "string" ? { plan } : {}) }, lang);
+    return this.logins.start({ id, runtime: profile.runtime, home: profile.home, pool, ...(email ? { email } : {}), ...(typeof plan === "string" ? { plan } : {}), ...(opts?.egressProxyUrl !== undefined ? { egressProxyUrl: opts.egressProxyUrl } : {}) }, lang);
   }
 
   /// POST /logins: signing a subscription in before there is a profile; the profile is made once it succeeds.
@@ -1709,7 +2104,8 @@ export class Accounts {
   /// signed in that way (`runtime: "kiro"` alone, as cores before the choice send: AWS Builder ID). `plan:
   /// "google-ai-ultra"`: the runtime's harness signed in to the Google AI Ultra plan (ultra.ts; a runtime whose only
   /// subscription here is that plan's is signed in to it with none named, as cores before `plan` send).
-  async newLogin(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang(), pool = false): Promise<{ id: string; job: LoginJob }> {
+  async newLogin(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang(), pool = false, opts?: { egressProxyUrl?: string }): Promise<{ id: string; job: LoginJob }> {
+    if (!pool) this.refuseConsoleOnly(lang);
     const id = `login-${randomBytes(4).toString("hex")}`;
     const home = join(this.deps.data, "homes", id);
     if (typeof input.service === "string" && input.service !== "") {
@@ -1724,15 +2120,17 @@ export class Accounts {
       log.info("accounts", "OpenCode sign-in for a new profile started", { login: id, by: viewer.email });
       return { id, job: await this.logins.startConsole({ id, home }, lang) };
     }
-    if (input.access === "kimi-code") {
-      this.pending.set(id, { access: "kimi-code", home, by: viewer, created: null, error: null });
-      log.info("accounts", "Kimi sign-in for a new profile started", { login: id, by: viewer.email });
-      return { id, job: await this.logins.startKimi({ id, home }, lang) };
+    if (input.access === "kimi-code" || input.access === "kimi-code-global") {
+      const kimiProvider = input.access === "kimi-code-global" || input.region === "global" ? KIMI_CODE_GLOBAL : KIMI_CODE;
+      const authBase = kimiLoginAuthBase(kimiProvider, undefined, this.urls.kimi);
+      this.pending.set(id, { access: kimiProvider, home, by: viewer, created: null, error: null });
+      log.info("accounts", "Kimi sign-in for a new profile started", { login: id, provider: kimiProvider, by: viewer.email });
+      return { id, job: await this.logins.startKimi({ id, home, authBase }, lang) };
     }
     if (input.access === "agy-enterprise") {
-      this.pending.set(id, { runtime: "agy", access: "agy-enterprise", home, by: viewer, created: null, error: null, ...(pool === true ? { pool: true } : {}) });
+      this.pending.set(id, { runtime: "agy", access: "agy-enterprise", home, by: viewer, created: null, error: null, ...(pool === true ? { pool: true } : {}), ...(opts?.egressProxyUrl !== undefined ? { egressProxyUrl: opts.egressProxyUrl } : {}) });
       log.info("accounts", "company Google sign-in for a new profile started", { login: id, by: viewer.email });
-      return { id, job: await this.logins.start({ id, runtime: "agy", home, enterprise: true, pool }, lang) };
+      return { id, job: await this.logins.start({ id, runtime: "agy", home, enterprise: true, pool, ...(opts?.egressProxyUrl !== undefined ? { egressProxyUrl: opts.egressProxyUrl } : {}) }, lang) };
     }
     const kiro = typeof input.access === "string" ? KIRO_ACCESS[input.access] : undefined;
     if (kiro !== undefined) {
@@ -1745,11 +2143,15 @@ export class Accounts {
     const given = input.plan === undefined || input.plan === null ? undefined : input.plan;
     const ultra = ultraOf(runtime, { kind: "subscription", plan: given });
     if (given !== undefined && ultra === undefined) throw new Refusal(400, `unknown plan ${text(given)} for ${runtime}`);
-    if (ultra === undefined && !["claude", "codex", "grok", "cursor", "devin", "copilot", "kiro", "agy"].includes(runtime)) throw new Refusal(400, `unknown runtime ${runtime}`);
+    if (ultra === undefined && !["claude", "codex", "grok", "cursor", "devin", "copilot", "kiro", "agy", "vibe"].includes(runtime)) throw new Refusal(400, `unknown runtime ${runtime}`);
     const plan = ultra !== undefined ? ULTRA_PLAN : undefined;
-    this.pending.set(id, { runtime, home, by: viewer, created: null, error: null, ...(plan !== undefined ? { plan } : {}), ...(pool === true ? { pool: true } : {}) });
+    this.pending.set(id, { runtime, home, by: viewer, created: null, error: null, ...(plan !== undefined ? { plan } : {}), ...(pool === true ? { pool: true } : {}), ...(opts?.egressProxyUrl !== undefined ? { egressProxyUrl: opts.egressProxyUrl } : {}) });
     log.info("accounts", "sign-in for a new profile started", { login: id, runtime, by: viewer.email, ...(plan !== undefined ? { plan } : {}) });
-    const job = runtime === "cursor" ? await this.logins.startCursor({ id, home }, lang) : runtime === "copilot" ? await this.logins.startCopilot({ id, home, pool }, lang) : await this.logins.start({ id, runtime, home, pool, ...(plan !== undefined ? { plan } : {}) }, lang);
+    const job = runtime === "cursor"
+      ? await this.logins.startCursor({ id, home }, lang)
+      : runtime === "copilot"
+        ? await this.logins.startCopilot({ id, home, pool, ...(opts?.egressProxyUrl !== undefined ? { egressProxyUrl: opts.egressProxyUrl } : {}) }, lang)
+        : await this.logins.start({ id, runtime, home, pool, ...(plan !== undefined ? { plan } : {}), ...(opts?.egressProxyUrl !== undefined ? { egressProxyUrl: opts.egressProxyUrl } : {}) }, lang);
     return { id, job };
   }
 
@@ -1782,7 +2184,8 @@ export class Accounts {
     if (pending.committing === true || !this.logins.cancel(id)) return false;
     this.pending.delete(id);
     this.changed();
-    if (pending.created === null) await rm(pending.home, { recursive: true, force: true });
+    // (its own browser's process ended first: never a home taken away from under a Chrome still writing its profile)
+    if (pending.created === null && (await this.loginBrowserGone(id)) === null) await rm(pending.home, { recursive: true, force: true });
     return true;
   }
 
@@ -1790,6 +2193,7 @@ export class Accounts {
   /// once Anthropic takes it; no sign-in runs. `login`: a sign-in for a new profile it replaces, dropped once it is made.
   /// Its id.
   async newClaudeTokenProfile(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<string> {
+    this.refuseConsoleOnly(lang);
     const token = await this.claudeTokenGiven(input, lang);
     const homes = join(this.deps.data, "homes");
     const trial = join(homes, `new-${randomBytes(4).toString("hex")}`);
@@ -1832,6 +2236,7 @@ export class Accounts {
   /// Anthropic takes it: a sign-in of it under way is stopped, and what was found of its login before (over, restricted,
   /// an allowance) is of a login it no longer has.
   async giveClaudeTokenTo(id: string, input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
+    this.refuseConsoleOnly(lang);
     const profile = this.profile(id);
     if (!profile) throw new Refusal(404, `unknown profile ${id}`);
     if (profile.runtime !== "claude" || accessKind(profile) !== "subscription") throw new Refusal(400, tr(lang, "station.claudeToken.claudeOnly"));
@@ -1848,6 +2253,7 @@ export class Accounts {
     // What was asked of the login before (an allowance, a check) is not taken for this one's: its allowance is not told
     // till this one's is (a probe after its check: afterSignIn), and none from before is kept for it past a restart.
     this.loginGeneration.set(id, (this.loginGeneration.get(id) ?? 0) + 1);
+    this.#outsideRestrictedProbeAt.delete(id);
     const notTold = { state: "unsupported", windows: [], detail: tr(lang, "station.quota.claudeTokenUnsupported"), checkedAt: this.background.now() };
     this.quotas.set(id, notTold);
     this.#keepQuota(id, notTold);
@@ -1891,17 +2297,20 @@ export class Accounts {
     if (!p) return;
     const state = this.logins.get(id)?.state;
     if (state === "failed" || state === "cancelled") {
-      await rm(p.home, { recursive: true, force: true });
+      if ((await this.loginBrowserGone(id)) === null) await rm(p.home, { recursive: true, force: true });
       return;
     }
     if (state !== "done" || p.created !== null || p.error !== null) return;
     const lang = stationLang();
+    if (this.isConsoleOnly() && p.pool !== true) {
+      return this.pendingFailed(id, tr(lang, "station.refused.profile.consoleManaged"));
+    }
     // Dropped, or made, while its files were read: nothing more of it.
     const gone = () => this.pending.get(id) !== p || p.created !== null || p.error !== null;
     const signedIn = p.access === "opencode-go" ? await readConsole(p.home) : null;
     if (gone()) return;
     if (p.access === "opencode-go" && !signedIn) return this.pendingFailed(id, tr(lang, "station.login.consoleUnreadable"));
-    const kimi = p.access === "kimi-code";
+    const kimi = isKimiCode(p.access);
     const kimiLogin = kimi ? await readKimi(p.home) : null;
     if (gone()) return;
     if (kimi && !kimiLogin) return this.pendingFailed(id, tr(lang, "station.login.kimiUnreadable"));
@@ -1935,7 +2344,7 @@ export class Accounts {
     const base = signedIn
       ? "opencode-go"
       : kimi
-        ? KIMI_CODE
+        ? (p.access === KIMI_CODE_GLOBAL ? KIMI_CODE_GLOBAL : KIMI_CODE)
         : p.service !== undefined
           ? (slug(email ?? p.service, 40) || p.service)
           : (slug(email ?? `${p.runtime ?? "account"}-subscription`, 40) || p.runtime || "account");
@@ -1965,6 +2374,17 @@ export class Accounts {
   }
 
   private async makeOfLogin(id: string, p: Pending, profileId: string, target: string, signedIn: ConsoleLogin | null, kimi: boolean, email: string | null, lang: Lang, gone: () => boolean) {
+    // Its own browser's process ended first (its profile moves with the home): one not ended keeps the home where it is.
+    const running = await this.loginBrowserGone(id);
+    if (gone()) return;
+    if (this.isConsoleOnly() && p.pool !== true) {
+      return this.pendingFailed(id, tr(lang, "station.refused.profile.consoleManaged"));
+    }
+    if (running !== null) {
+      p.error = tr(lang, "station.login.homeFailed", { error: running });
+      this.changed();
+      return;
+    }
     try {
       await rename(p.home, target);
     } catch (e) {
@@ -1990,6 +2410,7 @@ export class Accounts {
       if (p.runtime === "devin") return tr(lang, "station.profile.devinSubscription");
       if (p.runtime === "agy") return tr(lang, "station.profile.agySubscription");
       if (p.runtime === "kiro") return tr(lang, "station.profile.kiroSubscription");
+      if (p.runtime === "vibe") return tr(lang, "station.profile.vibeSubscription");
       return profileId;
     };
     const name = signedIn
@@ -2009,7 +2430,7 @@ export class Accounts {
         const made = signedIn
           ? { id: profileId, name, access: { kind: "opencode-go", key: signedIn.access, login: true }, home: `homes/${profileId}`, env: {}, maxConcurrentSessions, newAccountProtection: true }
           : kimi
-            ? { id: profileId, name, access: { kind: "api-provider", provider: KIMI_CODE, login: true }, home: `homes/${profileId}`, env: {}, maxConcurrentSessions, newAccountProtection: true }
+            ? { id: profileId, name, access: { kind: "api-provider", provider: p.access === KIMI_CODE_GLOBAL ? KIMI_CODE_GLOBAL : KIMI_CODE, login: true }, home: `homes/${profileId}`, env: {}, maxConcurrentSessions, newAccountProtection: true }
             : p.service !== undefined
               ? { id: profileId, name, access: { kind: "service", service: p.service }, home: `homes/${profileId}`, env: {} }
               : { id: profileId, name, ...(p.runtime !== undefined ? { runtime: p.runtime } : {}), access: enterprise ? { kind: "subscription", enterprise: true } : { kind: "subscription", ...(p.plan !== undefined ? { plan: p.plan } : {}) }, home: `homes/${profileId}`, env: {}, maxConcurrentSessions, newAccountProtection: true };
@@ -2022,6 +2443,9 @@ export class Accounts {
       return this.pendingFailed(id, tr(lang, "station.login.saveFailed", { error: (e as Error).message }));
     }
     p.created = profileId;
+    if (p.egressProxyUrl !== undefined) {
+      setLoginEgressOverride(profileId, p.egressProxyUrl);
+    }
     this.changed();
     this.afterSignIn(profileId);
     // Kept a while for the page that started it to follow it to the profile.
@@ -2033,7 +2457,9 @@ export class Accounts {
     const p = this.pending.get(id);
     if (p) {
       p.error = error;
-      void rm(p.home, { recursive: true, force: true }).catch((e) => log.warn("accounts", "a new profile's home that made none was not removed", { login: id, home: p.home, error: (e as Error).message }));
+      void this.loginBrowserGone(id)
+        .then((running) => (running === null ? rm(p.home, { recursive: true, force: true }) : undefined))
+        .catch((e) => log.warn("accounts", "a new profile's home that made none was not removed", { login: id, home: p.home, error: (e as Error).message }));
     }
     this.changed();
   }
@@ -2117,13 +2543,38 @@ export class Accounts {
   /// Each profile signed in to Kimi whose token is due (kimi.ts kimiDue), renewed (only on its station: it is not lent).
   private renewKimis() {
     for (const p of this.profiles()) {
-      if (!kimiSignedIn(p) || borrowed(p)) continue;
+      if (!kimiSignedIn(p) || borrowed(p) || p.enabled === false) continue;
       this.background.spawn(async () => {
         const login = await readKimi(p.home);
-        if (!login || !kimiDue(login, wall.now())) return;
+        // Its home not readable: said once, so a station whose minute timer is not the one keeping it current is seen,
+        // without a line a minute for a home that stays unreadable (read again and said anew once it is readable).
+        if (!login) {
+          if (!this.kimiUnreadable.has(p.id)) {
+            this.kimiUnreadable.add(p.id);
+            log.warn("accounts", "a Kimi sign-in's token cannot be read", { profile: p.id });
+          }
+          return;
+        }
+        this.kimiUnreadable.delete(p.id);
+        if (!kimiDue(login, wall.now())) return;
         await this.renewKimi(p.id);
       });
     }
+  }
+
+  /// A profile's key made current before a runtime is given it: a Kimi sign-in's token, renewed now where it is due.
+  /// Its minute timer may not have looked since the machine slept or the station came up, and a runtime is handed the
+  /// file's words once (agents/claude.ts `apiKeyHelper`), an expired one failing every request it then makes.
+  /// Null when the key is good to give; what a person must do when the sign-in is over or its token could not be renewed.
+  async keyReady(profile: Profile): Promise<NoticeCode | null> {
+    if (!kimiSignedIn(profile) || borrowed(profile)) return null;
+    const again = code("station.profile.kimiSignInAgain");
+    let login = await readKimi(profile.home);
+    if (!login || login.refresh === "") return again;
+    if (!kimiDue(login, wall.now())) return null;
+    await this.renewKimi(profile.id);
+    login = await readKimi(profile.home);
+    return !login || login.refresh === "" || login.expiresAt <= wall.now() ? again : null;
   }
 
   /// Renews a profile's Kimi token now (once at a time: its refresh token is spent); a token not yet due stays, and one
@@ -2138,7 +2589,9 @@ export class Accounts {
       if (!profile || !login || login.refresh === "" || !kimiDue(login, wall.now())) return;
       let token;
       try {
-        token = await renewKimiToken(this.urls.kimi ?? KIMI_AUTH, login.refresh, login.deviceId);
+        const provider = typeof (profile.access as Json)?.provider === "string" ? String((profile.access as Json).provider) : KIMI_CODE;
+        const authBase = kimiAuthBase(provider, login.authBase, this.urls.kimi);
+        token = await renewKimiToken(authBase, login.refresh, login.deviceId);
       } catch (e) {
         log.warn("accounts", "could not renew a Kimi token", { profile: id, error: (e as Error).message });
         if (e instanceof RenewRefused) {
@@ -2161,6 +2614,11 @@ export class Accounts {
   /// shows them at once.
   private afterSignIn(id: string, loginStartedAt?: number) {
     this.authRevoked.delete(id);
+    this.#checkRetryBackoff.delete(id);
+    this.clearQuotaBackoff(id);
+    this.clearClaudeDue(id);
+    this.#outsideRestrictedProbeAt.delete(id);
+    this.quotaUnanswered.delete(id);
     this.deps.hub?.accounts.resetAllowance?.(id);
     if (this.quotas.get(id)?.restricted === true) {
       this.quotas.delete(id);
@@ -2171,9 +2629,12 @@ export class Accounts {
     // unreachable now, keep the new sign-in's status; a new refusal will mark it again.
     if (profile?.runtime === "codex" && accessKind(profile) === "subscription") {
       this.loginGeneration.set(id, (this.loginGeneration.get(id) ?? 0) + 1);
+      this.#outsideRestrictedProbeAt.delete(id);
       this.codexLogin(id, false);
       // Which account it is on now, for the pool's next pick.
       void this.codexAccountRead(profile, true).catch(() => {});
+    } else if (profile?.runtime === "claude" && accessKind(profile) === "subscription" && !borrowed(profile)) {
+      this.loginGeneration.set(id, (this.loginGeneration.get(id) ?? 0) + 1);
     }
     // Its copies on other stations take the new sign-in (share/index.ts `loginUpdated`).
     if (profile && accessKind(profile) === "subscription" && !borrowed(profile)) this.deps.shared?.loginUpdated?.(id);
@@ -2197,8 +2658,11 @@ export class Accounts {
           log.warn("accounts", "could not replace the codex app-server after sign-in", { profile: id, error: (e as Error).message });
         }
       }
+      if (profile && localClaude(profile) && profile.machine !== true) {
+        await clearClaudeGroveDisabled(profile.home, this.urls.anthropic);
+      }
       try {
-        await this.check(id);
+        await this.check(id, stationLang(), false, false, false, false, true);
       } catch (e) {
         log.warn("accounts", "check after sign-in failed", { profile: id, error: (e as Error).message });
       }
@@ -2209,7 +2673,7 @@ export class Accounts {
         this.logins.clearFinished(id, loginStartedAt);
       }
       // A reading started before the new sign-in must finish before its own is asked.
-      await this.readQuota(id, true);
+      await this.readQuota(id, true, false, { allowDisabled: true });
     });
   }
 
@@ -2325,6 +2789,7 @@ export class Accounts {
         forced = true;
       }
     }
+    if (check.state !== "failed") delete check.reason;
     if (!anew && sameProfileCheck(before, check)) {
       check.checkedAt = before!.checkedAt;
       if (immediate && this.#pendingStatusWrites.has(id)) this.flushStatusWrites(true);
@@ -2347,6 +2812,25 @@ export class Accounts {
       JSON.stringify(before?.fusion ?? null) !== JSON.stringify(check.fusion ?? null)
     ) {
       this.#unchecking = this.uncheckOutdated().catch(() => {});
+    }
+    // Its copies on other stations ask again for the models found here (a station nobody follows asks its host only as
+    // it is told): a list read the first time tells nobody, none had it.
+    const profile = this.profile(id);
+    if (
+      before !== undefined &&
+      (
+        before.state !== check.state || before.reason !== check.reason ||
+        !sameModels(before.models, check.models) ||
+        JSON.stringify(before.acpModelNames ?? null) !== JSON.stringify(check.acpModelNames ?? null) ||
+        JSON.stringify(before.modelEfforts ?? null) !== JSON.stringify(check.modelEfforts ?? null) ||
+        JSON.stringify(before.modelEffortErrors ?? null) !== JSON.stringify(check.modelEffortErrors ?? null) ||
+        JSON.stringify(before.modelEffortDefaults ?? null) !== JSON.stringify(check.modelEffortDefaults ?? null)
+      ) &&
+      profile !== undefined &&
+      !borrowed(profile)
+    ) {
+      if (this.#pendingStatusWrites.has(id)) this.flushStatusWrites(true);
+      this.deps.shared?.statusUpdated?.(id);
     }
     this.changed();
     return true;
@@ -2376,6 +2860,19 @@ export class Accounts {
     this.keepCheck(id, { ...(before ?? { models: null, checkedAt: 0 }), state: "login", detail, ...(profile.runtime === "codex" ? { codexRevoked: true } : {}) }, notify);
   }
 
+  /// Whether a restricted Antigravity login asked again by hand (`askedCheck`, `askedQuota`) is still closed by Google
+  /// for its terms: only a turn is told so (its models and `/usage` answer as ever), so a short one is run, and where it
+  /// says so the restriction stands, read now. A borrowed one's is its host's to ask.
+  private async agyStillClosed(profile: Profile): Promise<boolean> {
+    if (profile.runtime !== "agy" || accessKind(profile) !== "subscription" || borrowed(profile)) return false;
+    const generation = this.loginGeneration.get(profile.id) ?? 0;
+    const said = await this.agyClosedFn(profile).catch(() => null);
+    // (signed in anew meanwhile: what was asked is of the login before)
+    if (said === null || (this.loginGeneration.get(profile.id) ?? 0) !== generation || this.quotas.get(profile.id)?.restricted !== true) return false;
+    this.blockRestricted(profile.id, said, false);
+    return true;
+  }
+
   /// A borrowed profile's host said its login is over (share/index.ts LOGIN_OVER): the host tells its own managers.
   markLoginExpired(id: string) {
     this.borrowFailed.delete(id);
@@ -2398,10 +2895,12 @@ export class Accounts {
     const previous = this.checks.get(id);
     const check: ProfileCheck = {
       state: "failed",
+      reason: notRenewed ? "auth" : "transient",
       detail: notRenewed ? tr(stationLang(), "station.share.notRenewed") : tr(stationLang(), "station.share.hostOffline", { host }),
       models: null,
       checkedAt: 0,
     };
+    if (previous?.modelEffortErrors !== undefined) check.modelEffortErrors = previous.modelEffortErrors;
     if (previous !== undefined && previous.models !== null) {
       check.models = previous.models;
       if (previous.modelEfforts !== undefined) check.modelEfforts = previous.modelEfforts;
@@ -2491,8 +2990,12 @@ export class Accounts {
     }
     if (force) return this.revoke(id, true);
     const generation = this.loginGeneration.get(id) ?? 0;
-    const quotaMeta: { unanswered?: boolean } = {};
+    const quotaMeta: { unanswered?: boolean; signedOut?: boolean } = {};
     const quota = quotaRead && this.quotaFn ? await this.readQuota(id, true, false, { stands: true, out: quotaMeta }).catch(() => null) : undefined;
+    if (localClaude(profile) && quotaMeta.signedOut === true && this.checks.get(id)?.state === "login") {
+      this.revoke(id, true);
+      return;
+    }
     const check = await this.check(id, stationLang(), true).catch(() => null);
     // (signed in anew meanwhile: what was asked is of the login before)
     if ((this.loginGeneration.get(id) ?? 0) !== generation) return;
@@ -2527,7 +3030,7 @@ export class Accounts {
   /// `anew`: a person's, so its answer is stamped as checked now even when it says what the last one did (`keepCheck`);
   /// it joins no check under way that would not be.
   async askedCheck(id: string, lang: Lang = stationLang(), byPerson = false, anew = byPerson, viewer?: Viewer): Promise<ProfileCheck> {
-    if (viewer !== undefined && this.rawProfile(id)?.runtime === "acp" && !isHomeManager(viewer, this.deps.workspaces?.()[0] ?? null)) {
+    if (viewer !== undefined && customAcp(this.rawProfile(id)) && !isHomeManager(viewer, this.deps.workspaces?.()[0] ?? null)) {
       throw saidRefusal(lang, 403, "station.profile.acpManagersOnly");
     }
     const profile = this.profile(id);
@@ -2538,64 +3041,89 @@ export class Accounts {
       // check then asks nothing of it)
       return this.deps.modelServers.use(served, () => this.askedCheck(id, lang, false, anew, viewer)).catch(() => this.askedCheck(id, lang, false, anew, viewer));
     }
-    const wasRestricted = this.quotas.get(id)?.restricted === true;
+    this.#checkRetryBackoff.delete(id);
+    this.clearQuotaBackoff(id);
+    const wasRestricted = this.quotas.get(id)?.restricted === true && !(await this.agyStillClosed(profile));
+    if (byPerson || anew || wasRestricted) this.#outsideRestrictedProbeAt.delete(id);
     if (wasRestricted) {
       this.quotas.delete(id);
       this.deps.loginBack?.(id);
     }
-    const key = JSON.stringify([id, lang, this.loginGeneration.get(id) ?? 0, fingerprint(profile), anew]);
-    const asked = this.checksAsked.get(key);
+    // Only a manager asking by hand may retry a billed probe after a transient failure.
+    const rediscover = anew && (viewer === undefined || managesStation(viewer)) && this.checks.get(id)?.decision?.state !== "ready";
+    // An ordinary check must not take a later order and discard a manager's pending result.
+    const loginGen = this.loginGeneration.get(id) ?? 0;
+    const fp = fingerprint(profile);
+    const rediscoverKey = JSON.stringify([id, loginGen, fp]);
+    const key = JSON.stringify([id, lang, loginGen, fp, anew, rediscover]);
+    const asked = this.checksRediscovering.get(rediscoverKey) ?? this.checksAsked.get(key);
     if (asked !== undefined) return asked;
-    const now = this.check(id, lang, false, false, false, anew);
+    const now = this.check(id, lang, false, false, rediscover, anew);
     this.checksAsked.set(key, now);
+    if (rediscover) this.checksRediscovering.set(rediscoverKey, now);
     try {
       const done = await now;
       if (done.state === "ok") this.deps.hub?.accounts.clearCreditCooldown?.(id);
-      if (wasRestricted && !borrowed(profile)) {
+      if (wasRestricted && !borrowed(profile) && this.quotas.get(id)?.restricted !== true) {
         await this.readQuota(id, true).catch(() => undefined);
         this.deps.shared?.statusUpdated?.(id);
       }
       return done;
     } finally {
+      if (this.checksRediscovering.get(rediscoverKey) === now) this.checksRediscovering.delete(rediscoverKey);
       if (this.checksAsked.get(key) === now) this.checksAsked.delete(key);
     }
   }
 
-  private async probeAcp(profile: RuntimeProfile, lang: Lang): Promise<{ name: string; check: ProfileCheck }> {
+  private async probeAcp(profile: RuntimeProfile, lang: Lang, previous?: ProfileCheck, refresh = false): Promise<{ name: string; check: ProfileCheck }> {
     const checkedAt = this.background.now();
     try {
       const driver = this.deps.acp?.();
       if (driver === undefined) throw new Error("ACP unavailable");
-      const { name, models, efforts } = await driver.probe(profile);
-      return { name, check: { state: "ok", detail: tr(lang, "station.profile.works", { n: models.length }), models, modelEfforts: { acp: efforts }, checkedAt } };
+      const { name, models, efforts, names, defaults } = await driver.probe(profile, previous, refresh);
+      return { name, check: {
+        state: "ok", detail: tr(lang, "station.profile.works", { n: models.length }), models, modelEfforts: { acp: efforts }, checkedAt,
+        ...(names && { acpModelNames: names }),
+        ...(defaults && { modelEffortDefaults: { acp: defaults } }),
+      } };
     } catch {
       // A harness may echo its environment on startup. A check never sends those bytes to the overview.
-      return { name: "ACP", check: { state: "failed", detail: tr(lang, "station.profile.acpInvalidCommand"), models: null, checkedAt } };
+      return { name: "ACP", check: { state: "failed", reason: "transient", detail: tr(lang, "station.profile.acpInvalidCommand"), models: null, checkedAt } };
     }
   }
 
   /// POST /profiles/:id/check: asks the provider or runtime whether the profile works, its models, its reasoning levels
   /// (Codex) and what it can decide with.
   /// `recheck`: asked again after a runtime on it was refused (profiles.ts `CheckOptions.recheck`).
-  /// `rediscover`: what the profile can decide with is probed again (POST /automatic-decisions/refresh), not kept.
+  /// `rediscover`: what the profile can decide with is probed again, not kept.
   /// `anew`: a person asked for it (`keepCheck`).
-  async check(id: string, lang: Lang = stationLang(), recheck = false, stands = false, rediscover = false, anew = false): Promise<ProfileCheck> {
-    const result = await this.#check(id, lang, recheck, stands, rediscover, anew);
-    if (!stands && this.#pendingStatusWrites.has(id)) this.flushStatusWrites(true);
-    return result;
+  async check(id: string, lang: Lang = stationLang(), recheck = false, stands = false, rediscover = false, anew = false, allowDisabled = false): Promise<ProfileCheck> {
+    this.#checksRunning.set(id, (this.#checksRunning.get(id) ?? 0) + 1);
+    try {
+      const result = await this.#check(id, lang, recheck, stands, rediscover, anew, allowDisabled);
+      if (!stands && this.#pendingStatusWrites.has(id)) this.flushStatusWrites(true);
+      return result;
+    } finally {
+      const left = this.#checksRunning.get(id)! - 1;
+      if (left === 0) this.#checksRunning.delete(id);
+      else this.#checksRunning.set(id, left);
+    }
   }
 
-  async #check(id: string, lang: Lang, recheck: boolean, stands: boolean, rediscover: boolean, anew: boolean): Promise<ProfileCheck> {
+  async #check(id: string, lang: Lang, recheck: boolean, stands: boolean, rediscover: boolean, anew: boolean, allowDisabled = false): Promise<ProfileCheck> {
     const profile = this.profile(id);
     if (!profile) throw new Refusal(404, `unknown profile ${id}`);
-    if (profile.enabled === false) throw new Refusal(409, tr(lang, "station.profile.disabled", { profile: profile.name }));
+    if (profile.enabled === false && !allowDisabled) throw new Refusal(409, tr(lang, "station.profile.disabled", { profile: profile.name }));
     const kind = accessKind(profile);
     if (borrowed(profile) && kind === "subscription" && this.deps.shared) return this.checkBorrowed(profile, lang, stands, anew);
+    const startedAt = this.background.now();
+    this.modelsAskedAt.set(id, startedAt);
     // Signed in to Kimi: asked with its current token (renewed first where due), none once signed out.
     // The plan its models are read under: its allowance's as the check starts (an allowance read meanwhile says
     // nothing of a list asked before it), else the one the check itself says.
     const planAtStart = tierOf(this.quotas.get(id)?.plan);
     const order = this.checkOrder(id);
+    const loginGen = this.loginGeneration.get(id) ?? 0;
     const kimi = kimiSignedIn(profile);
     if (kimi) await this.renewKimi(id);
     const kimiLogin = kimi ? await readKimi(profile.home) : null;
@@ -2606,11 +3134,19 @@ export class Accounts {
     // does not (profiles.ts `servedCold`): a check never starts it. The models it listed while it ran are kept.
     const served = servedBy(profile);
     const servedAddress = served === undefined ? undefined : this.deps.modelServers?.running(served);
-    const check = profile.runtime === "acp" ? (await this.probeAcp(profile, lang)).check : await this.checkFn(
-      { runtime: profile.runtime, kind, key: signedOut ? "" : key, via: served === undefined ? profileVia(profile) : { ...profileVia(profile), endpoint: servedAddress }, service: serviceOf(profile), profile, home: profile.home, machine: profile.machine === true, login: (profile.access as Json)?.login === true, ...(recheck ? { recheck: true } : {}) },
+    const check = profile.runtime === "acp" ? (await this.probeAcp(profile, lang, this.checks.get(id), anew || recheck)).check : await this.checkFn(
+      { runtime: profile.runtime, kind, key: signedOut ? "" : key, via: served === undefined ? profileVia(profile) : { ...profileVia(profile), endpoint: servedAddress }, service: serviceOf(profile), profile, home: profile.home, machine: profile.machine === true, login: (profile.access as Json)?.login === true, ...(recheck ? { recheck: true } : {}), ...(stands && !anew && !recheck ? { background: true } : {}) },
       lang,
     );
     if (served !== undefined && servedAddress === undefined && check.models === null) check.models = this.checks.get(id)?.models ?? null;
+    // Keep errors for runtimes not probed this time. A successful probe can return no effort map.
+    const errors = { ...check.modelEffortErrors };
+    for (const [rt, error] of Object.entries(this.checks.get(id)?.modelEffortErrors ?? {})) {
+      if (rt === profile.runtime || profile.runtimes.some(runtime => runtime === rt)) errors[rt] ??= error;
+    }
+    for (const runtime of Object.keys(check.modelEfforts ?? {})) {
+      if (check.modelEffortErrors?.[runtime] === undefined) delete errors[runtime];
+    }
     // Codex capabilities kept for each account, including providers whose model ids came from their API.
     const codexSubscription = kind === "subscription" && profile.runtime === "codex";
     // Whether its models are those listed before, not read this time (`modelsPlan` stays theirs).
@@ -2619,11 +3155,13 @@ export class Accounts {
     if ((check.state === "ok" || check.state === "unknown") && profile.runtimes.includes("codex") && codex) {
       try {
         const catalog = await codex.models(profile);
+        delete errors.codex;
         if (codexSubscription && check.models === null) check.models = catalog.models;
         check.modelEfforts = { codex: Object.fromEntries(catalog.efforts) };
         if (catalog.defaults !== undefined) check.modelEffortDefaults = { codex: Object.fromEntries(catalog.defaults) };
         if (catalog.ultrafastModels !== undefined) check.codexUltrafastModels = catalog.ultrafastModels;
       } catch (e) {
+        errors.codex = publicEffortError(e);
         // A temporary listing failure does not erase a saved selection in the clients.
         const previous = this.checks.get(id);
         if (previous) {
@@ -2656,12 +3194,21 @@ export class Accounts {
       try {
         check.models = await this.deps.copilot()!.models(profile);
         check.state = check.models.length > 0 ? "ok" : "login";
+        delete check.reason;
         check.detail = check.models.length > 0 ? tr(lang, "station.profile.works", { n: check.models.length }) : tr(lang, "station.profile.signedOut");
       } catch (e) {
-        check.models = this.checks.get(id)?.models ?? null;
-        check.state = "login";
-        check.detail = tr(lang, "station.profile.signedOut");
-        log.warn("accounts", "could not list Copilot models", { profile: id, error: (e as Error).message });
+        const error = (e as Error).message || String(e);
+        check.models = null;
+        if (isCopilotAuthError(e)) {
+          check.state = "login";
+          delete check.reason;
+          check.detail = tr(lang, "station.profile.signedOut");
+        } else {
+          check.state = "failed";
+          check.reason = "transient";
+          check.detail = tr(lang, "station.profile.checkError", { error });
+        }
+        log.warn("accounts", "could not list Copilot models", { profile: id, error });
       }
     }
     // (an allowance the agy check below read on its way, kept once the check is: `checkStale`)
@@ -2681,9 +3228,12 @@ export class Accounts {
         } else {
           check.models = await agy.models(profile);
         }
+        if (check.models.length === 0) errors.agy = "empty_catalog";
+        else delete errors.agy;
         check.state = "ok";
         check.detail = tr(lang, "station.profile.works", { n: check.models.length });
       } catch (e) {
+        errors.agy = publicEffortError(e);
         const error = (e as Error).message;
         check.models = null;
         const verify = kind === "subscription" ? agyVerify(error) : null;
@@ -2691,13 +3241,15 @@ export class Accounts {
           const detail = verify !== "" ? tr(lang, "station.quota.agyVerifyAt", { url: verify }) : tr(lang, "station.quota.agyVerify");
           if (!borrowed(profile)) probedQuota = { state: "blocked", windows: [], detail, checkedAt: this.background.now() };
           check.state = "failed";
+          check.reason = "blocked";
           check.detail = detail;
         } else if (kind === "subscription" && agyClassifyFailure(error) === "auth") {
           check.state = "login";
           check.detail = tr(lang, "station.profile.signedOut");
         } else if (kind === "subscription" && !borrowed(profile) && e instanceof AgyNoCatalog && this.quotaFn) {
           const generation = this.loginGeneration.get(id) ?? 0;
-          const probed = await this.quotaFn(profile).catch(() => null);
+          const probed = await this.providerQuota(profile, anew).catch(() => null);
+          if (this.closed) return check;
           if ((this.loginGeneration.get(id) ?? 0) !== generation) throw new Refusal(409, tr(lang, "station.profile.changedRecheck"));
           if (probed?.signedOut === true) {
             const { signedOut: _, unanswered: __, recheck: ___, ...asked } = probed;
@@ -2708,13 +3260,16 @@ export class Accounts {
             const { signedOut: _, unanswered: __, recheck: ___, ...asked } = probed;
             probedQuota = { ...asked, checkedAt: this.background.now() };
             check.state = "failed";
+            check.reason = "blocked";
             check.detail = probed.detail || tr(lang, "station.profile.agyFailed", { error });
           } else {
             check.state = "failed";
+            check.reason = "transient";
             check.detail = tr(lang, "station.profile.agyFailed", { error });
           }
         } else {
           check.state = "failed";
+          check.reason = "transient";
           check.detail = tr(lang, "station.profile.agyFailed", { error });
         }
       }
@@ -2725,7 +3280,9 @@ export class Accounts {
       try {
         const kiro = this.deps.kiro()!;
         const catalog = kiro.catalog ? await kiro.catalog(profile) : check.models === null ? { models: await kiro.models(profile) } : null;
+        if (catalog !== null && catalog.models.length === 0) errors.kiro = "empty_catalog";
         if (catalog !== null && catalog.models.length > 0) {
+          delete errors.kiro;
           if (check.models === null) check.models = catalog.models;
           if (catalog.efforts !== undefined) check.modelEfforts = { kiro: catalog.efforts };
           if (catalog.defaults !== undefined && Object.keys(catalog.defaults).length > 0) check.modelEffortDefaults = { kiro: catalog.defaults };
@@ -2735,6 +3292,7 @@ export class Accounts {
           }
         }
       } catch (e) {
+        errors.kiro = publicEffortError(e);
         // (its session not opened this time: the levels its models were found to offer stay)
         const previous = this.checks.get(id);
         if (check.state === "unknown") check.models = previous?.models ?? null;
@@ -2747,16 +3305,45 @@ export class Accounts {
     if (profile.runtime === "fx" && check.state === "ok" && this.deps.fx?.()) {
       try {
         const catalog = await this.deps.fx()!.catalog(profile);
+        if (catalog.models.length === 0) errors.fx = "empty_catalog";
+        else delete errors.fx;
         if (catalog.models.length > 0) {
           if (check.models === null) check.models = catalog.models;
           check.modelEfforts = { fx: catalog.efforts };
         }
       } catch (e) {
+        errors.fx = publicEffortError(e);
         const previous = this.checks.get(id);
         if (previous?.modelEfforts !== undefined) check.modelEfforts = previous.modelEfforts;
         log.warn("accounts", "could not list fx models", { profile: id, error: (e as Error).message });
       }
     }
+    if (profile.runtime === "vibe" && this.deps.vibe?.()) {
+      try {
+        const catalog = await this.deps.vibe()!.catalog(profile);
+        if (catalog.models.length === 0) errors.vibe = "empty_catalog";
+        else delete errors.vibe;
+        Object.assign(check, {
+          state: "ok",
+          detail: tr(lang, "station.profile.signedIn"),
+          models: catalog.models.length > 0 ? catalog.models : null,
+          ...(catalog.models.length > 0 ? { modelEfforts: { vibe: catalog.efforts } } : {}),
+          checkedAt: wall.now(),
+        });
+      } catch (e) {
+        errors.vibe = publicEffortError(e);
+        const msg = (e as Error).message || String(e);
+        Object.assign(check, {
+          state: isVibeAuthFailure(msg) && accessKind(profile) === "subscription" ? "needs_login" : "failed",
+          reason: e instanceof VibeTooOld ? "config" : isVibeAuthFailure(msg) ? "auth" : "transient",
+          detail: msg,
+          models: null,
+          checkedAt: wall.now(),
+        });
+      }
+    }
+    if (Object.keys(errors).length > 0) check.modelEffortErrors = errors;
+    else delete check.modelEffortErrors;
     if (kind !== "service" && profile.runtime !== "acp") check.decision = await this.decisionOf(profile, check, rediscover);
     // A profile edited during the probe does not inherit the previous account's capabilities.
     const now = this.profile(id);
@@ -2783,16 +3370,27 @@ export class Accounts {
       check.detail = previous.detail;
       check.codexRevoked = true;
     }
-    // A subscription's models read this time are its plan's now (its allowance's plan, else its login's); ones kept
+    // A subscription's (or plan-gated gateway's) models read this time are its plan's now; ones kept
     // from before stay the plan they were read under (`tierStale`).
-    if (kind === "subscription") {
-      const plan = planAtStart || tierOf(check.plan);
+    if (hasPlanFilteredModels(profile)) {
+      const plan = kind === "subscription" ? (planAtStart || tierOf(check.plan)) : (tierOf(check.plan) || planAtStart);
       if (check.state === "ok" && !kept && (check.models?.length ?? 0) > 0 && plan !== "") check.modelsPlan = plan;
       else if (previous?.modelsPlan !== undefined) check.modelsPlan = previous.modelsPlan;
     }
-    if (this.checkStale(id, order)) return this.checks.get(id) ?? check;
+    const profileRestricted = typeof check.restricted === "string" && check.restricted !== "" ? check.restricted : null;
+    if ("restricted" in check) delete check.restricted;
+    if ((this.loginGeneration.get(id) ?? 0) !== loginGen || this.checkStale(id, order)) return this.checks.get(id) ?? check;
     this.checkKept(id, order);
+    // Every completed attempt counts, including a result identical to the one already kept.
+    if (!borrowed(profile) && check.state === "failed" && check.reason === "transient") {
+      const streak = (this.#checkRetryBackoff.get(id)?.streak ?? 0) + 1;
+      const delay = QUOTA_BACKOFF_STEPS_MS[Math.min(streak - 1, QUOTA_BACKOFF_STEPS_MS.length - 1)]!;
+      this.#checkRetryBackoff.set(id, { streak, retryAt: startedAt + delay });
+    } else this.#checkRetryBackoff.delete(id);
     this.keepCheck(id, check, false, !stands, anew);
+    if (profileRestricted !== null && check.state === "ok" && !borrowed(profile)) {
+      this.blockRestricted(id, profileRestricted, true);
+    }
     // The allowance the agy check read on its way (a verification asked, a login refused), kept with the check it came
     // with: never one a newer check replaced.
     if (probedQuota !== null) {
@@ -2804,7 +3402,7 @@ export class Accounts {
     if (
       kind === "subscription" &&
       !borrowed(profile) &&
-      (profile.runtime === "kiro" || profile.runtime === "devin" || profile.runtime === "agy" || ultraOf(profile.runtime, profile.access) !== undefined)
+      (profile.runtime === "kiro" || profile.runtime === "devin" || profile.runtime === "agy" || profile.runtime === "vibe" || ultraOf(profile.runtime, profile.access) !== undefined)
     ) {
       this.invalidateHome(id);
       await this.homeRead(profile, true);
@@ -2893,7 +3491,8 @@ export class Accounts {
         return previous;
       }
       this.checkKept(profile.id, order);
-      check = { state: "failed", detail: tr(lang, "station.share.hostOffline", { host }), models: null, checkedAt: 0 };
+      check = { state: "failed", reason: "transient", detail: tr(lang, "station.share.hostOffline", { host }), models: null, checkedAt: 0 };
+      if (previous?.modelEffortErrors !== undefined) check.modelEffortErrors = previous.modelEffortErrors;
       if (previous !== undefined && previous.models !== null) {
         check.models = previous.models;
         if (previous.modelEfforts !== undefined) check.modelEfforts = previous.modelEfforts;
@@ -2939,20 +3538,77 @@ export class Accounts {
   }
 
   /// What `claude -p` told of its account's allowance as a turn on profile `id` ran (its `rate_limit_event`'s
-  /// `rate_limit_info`, agents/claude.ts): the allowance of a local login that cannot ask it (`claude setup-token`'s,
-  /// claude-token.ts), kept as read now. Any other login's is asked as ever (/api/oauth/usage says more: a model's own
-  /// week, the resets), and a borrowed one's is its host's.
-  async claudeRateLimit(id: string, info: Json): Promise<void> {
+  /// `rate_limit_info` together with the process's active access token, agents/claude.ts): applied to local
+  /// non-borrowed Claude subscriptions whose current `.credentials.json` `accessToken` matches `token` (`setup-token`
+  /// keeps its existing `seenAt` / `#toldBy` contract; normal OAuth losslessly merges standard windows while
+  /// preserving `/api/oauth/usage`-only fields, throttles identical writes to 60s, and defers active fallback polling
+  /// to 6h ± 1h).
+  async claudeRateLimit(id: string, info: Json, token?: string | null): Promise<void> {
+    if (!token) return;
     const profile = this.profile(id);
     if (!profile || profile.enabled === false || profile.runtime !== "claude" || accessKind(profile) !== "subscription" || profile.machine === true || borrowed(profile)) return;
     const generation = this.loginGeneration.get(id) ?? 0;
-    if (!(await claudeTokenLoginIn(profile.home).catch(() => false))) return;
+    let oauth: Json;
+    try {
+      oauth = JSON.parse(await readFile(join(profile.home, ".credentials.json"), "utf8"))?.claudeAiOauth;
+    } catch {
+      return;
+    }
     if ((this.loginGeneration.get(id) ?? 0) !== generation || this.profile(id) === undefined) return;
+    const accessToken = typeof oauth?.accessToken === "string" ? oauth.accessToken : "";
+    if (!accessToken || accessToken !== token) return;
+    const isSetupToken = claudeTokenLogin(oauth);
     const before = this.quotas.get(id);
     // (one the provider restricted stays so until signed in anew or checked by hand: blockRestricted)
     if (before?.restricted === true) return;
-    const told = claudeRateLimitQuota(info, this.#reading(id, generation) ?? null);
-    if (told !== null) this.#keepTold(id, generation, told, true);
+    // Never overwrite terminal signed-out accounts (`login` / `authRevoked`) with passive events.
+    if (this.checks.get(id)?.state === "login" || this.authRevoked.has(id)) return;
+    if (isSetupToken) {
+      const told = claudeRateLimitQuota(info, this.#reading(id, generation) ?? null);
+      if (told !== null) this.#keepTold(id, generation, told, true);
+      return;
+    }
+    const now = this.background.now();
+    const merged = claudeRateLimitQuota(info, before ?? null, true, now);
+    if (merged === null) return;
+    const read: ProfileQuota = { ...merged, checkedAt: now };
+    const full = (q: ProfileQuota | undefined) => q?.state === "ok" && q.windows.some((w) => w.usedPercent >= 100);
+    const fullChanged = full(before) !== full(read);
+    const sameEffective = samePassiveClaudeQuota(before, read, now);
+    const lastCheckedAt = before?.checkedAt ?? 0;
+    const elapsed = now - lastCheckedAt;
+    const shouldWrite =
+      before?.state !== "ok" ||
+      !sameEffective ||
+      fullChanged ||
+      lastCheckedAt <= 0 ||
+      elapsed < 0 ||
+      elapsed >= CLAUDE_PASSIVE_WRITE_THROTTLE_MS;
+    this.quotaUnanswered.delete(id);
+    if (shouldWrite) {
+      const wasBlocked = before?.state === "blocked";
+      this.quotas.set(id, read);
+      this.#keepQuota(id, read);
+      if (wasBlocked) this.deps.loginBack?.(id);
+      this.changed();
+      if (before?.state !== "ok" || fullChanged) this.deps.shared?.statusUpdated?.(id);
+    }
+    this.deferClaudePassiveDue(id, now);
+  }
+
+  /// Pushes active fallback `/api/oauth/usage` polling for a local OAuth Claude account out to `6h ± 1h` ([5h, 7h])
+  /// without re-rolling if already >= `now + 5h` and never shortening a longer `Retry-After` / backoff deadline.
+  private deferClaudePassiveDue(id: string, now: number) {
+    if (this.closed || this.quotaPollingPaused(id)) return;
+    const currentDue = this.claudeDue.get(id) ?? 0;
+    const backoffUntil = this.quotaBackoff.get(id)?.retryAt ?? 0;
+    const effective = Math.max(currentDue, backoffUntil);
+    if (effective >= now + CLAUDE_PASSIVE_FALLBACK_MIN_MS) return;
+    const span = 2 * CLAUDE_PASSIVE_FALLBACK_JITTER_MS;
+    const jitter = Math.min(span, Math.floor((this.deps.random ?? Math.random)() * (span + 1))) - CLAUDE_PASSIVE_FALLBACK_JITTER_MS;
+    const fallbackDue = now + CLAUDE_PASSIVE_FALLBACK_EVERY_MS + jitter;
+    this.claudeDue.set(id, Math.max(effective, fallbackDue));
+    if (this.deps.following?.() ?? false) this.armClaudeTimer();
   }
 
   /// The allowance told of a `claude setup-token` login (`told`: over what was told of it before, claudeRateLimitQuota)
@@ -3004,6 +3660,10 @@ export class Accounts {
     }
     // (signed in anew meanwhile, or told since by its turns, newer than the probe)
     if ((this.loginGeneration.get(id) ?? 0) !== generation || !this.profile(id) || (this.#toldCount.get(id) ?? 0) !== count) return this.quotas.get(id) ?? null;
+    if ("restricted" in probe && probe.restricted !== "") {
+      this.blockRestricted(id, probe.restricted, true);
+      return this.quotas.get(id) ?? null;
+    }
     if ("told" in probe) {
       const told = claudeRateLimitQuota(probe.told, this.#reading(id, generation) ?? null);
       if (told !== null) return this.#keepTold(id, generation, told, false);
@@ -3060,14 +3720,20 @@ export class Accounts {
   /// one that got no answer refused saying so, the allowance read before left standing.
   async askedQuota(id: string): Promise<ProfileQuota | null> {
     const profile = this.profile(id);
+    this.clearQuotaBackoff(id);
+    this.#outsideRestrictedProbeAt.delete(id);
+    if (profile && this.quotas.get(id)?.restricted === true && (await this.agyStillClosed(profile))) return this.quotas.get(id) ?? null;
     const wasRestricted = this.quotas.get(id)?.restricted === true;
     if (wasRestricted) {
       this.quotas.delete(id);
       this.deps.loginBack?.(id);
     }
     const busy = this.quotaBusy.get(id);
-    if (busy && !wasRestricted) await busy;
-    else await this.readQuota(id, wasRestricted, true);
+    if (busy && !wasRestricted) {
+      const queued = this.agyQuotaLane.find((item) => item.id === id);
+      if (queued) queued.manual = true;
+      await busy;
+    } else await this.readQuota(id, wasRestricted, true);
     if (wasRestricted && profile && !borrowed(profile)) this.deps.shared?.statusUpdated?.(id);
     const unanswered = this.quotaUnanswered.get(id);
     if (unanswered !== undefined) throw new Refusal(502, unanswered.detail);
@@ -3081,7 +3747,7 @@ export class Accounts {
     id: string,
     afterReset: boolean,
     manual = false,
-    opts?: { stands?: boolean; out?: { unanswered?: boolean } },
+    opts?: { stands?: boolean; out?: { unanswered?: boolean; signedOut?: boolean }; allowDisabled?: boolean },
   ): Promise<ProfileQuota | null> {
     const busy = this.quotaBusy.get(id);
     if (busy && !afterReset) return Promise.resolve(this.quotas.get(id) ?? null);
@@ -3090,7 +3756,7 @@ export class Accounts {
     const read = (async () => {
       if (busy) await busy;
       // (asked because it changed, a reset used or signed in anew: what was read before is not what stands)
-      return this.askQuota(id, stands, manual, opts?.out);
+      return this.askQuota(id, stands, manual, opts?.out, opts?.allowDisabled === true);
     })();
     const done: Promise<void> = read.then(
       () => {},
@@ -3104,11 +3770,15 @@ export class Accounts {
   }
 
   /// `stands`: whether the allowance read before stands where this question gets no answer. `manual`: a person asks it.
-  private async askQuota(id: string, stands: boolean, manual = false, out?: { unanswered?: boolean }): Promise<ProfileQuota | null> {
+  private async askQuota(id: string, stands: boolean, manual = false, out?: { unanswered?: boolean; signedOut?: boolean }, allowDisabled = false): Promise<ProfileQuota | null> {
     const profile = this.profile(id);
     if (!profile) throw new Refusal(404, `unknown profile ${id}`);
-    if (profile.enabled === false) {
+    if (profile.enabled === false && !allowDisabled) {
       this.quotaUnanswered.delete(id);
+      this.clearQuotaBackoff(id);
+      this.agyQuotaDueAt.get(id)?.cancel();
+      this.agyQuotaDueAt.delete(id);
+      this.clearClaudeDue(id);
       return this.quotas.get(id) ?? null;
     }
     const generation = this.loginGeneration.get(id) ?? 0;
@@ -3116,12 +3786,12 @@ export class Accounts {
     // (none lent yet, run out, refused) it comes with its host's check.
     if (borrowed(profile) && accessKind(profile) === "subscription" && this.deps.shared) {
       const now = this.background.now();
-      let own = profile.runtime === "codex" ? await lentCodexUsage(profile.home, now, this.urls).catch(() => null) : null;
+      let own = profile.runtime === "codex" ? await withProfileEgress(profile.id, () => lentCodexUsage(profile.home, now, this.urls)).catch(() => null) : null;
       if (profile.runtime === "codex" && (own === null || own.signedOut) && this.deps.shared.lendCodex) {
         try {
           // A revoked token may still have days until its expiry. Ask the host now, without falling back to that token.
           await this.deps.shared.lendCodex(profile, true);
-          const refreshed = await lentCodexUsage(profile.home, this.background.now(), this.urls);
+          const refreshed = await withProfileEgress(profile.id, () => lentCodexUsage(profile.home, this.background.now(), this.urls));
           if (refreshed?.state === "ok") {
             own = refreshed;
             await this.deps.codex?.()?.loginChanged?.(id);
@@ -3162,90 +3832,103 @@ export class Accounts {
     // A provider account restriction (e.g. Anthropic Verification Portal, FB-68) stays blocked across routine quota
     // rounds even when `/api/oauth/usage` still answers 200 OK; cleared only by sign-in or explicit user check/refresh.
     if (stands && existing?.state === "blocked" && existing.restricted === true) return existing;
-    const { signedOut, unanswered, recheck, ...asked } = await this.quotaFn(profile);
-    if ((this.loginGeneration.get(id) ?? 0) !== generation) return this.quotas.get(id) ?? null;
-    if (out) out.unanswered = unanswered === true;
-    // A login whose allowance cannot be asked of its provider (`claude setup-token`'s, claudeWithRefresh) is told it by
-    // Claude Code.
-    if (asked.state === "unsupported" && profile.runtime === "claude" && accessKind(profile) === "subscription" && profile.machine !== true && (await claudeTokenLoginIn(profile.home))) {
+    const agyLocal = localAgy(profile);
+    const claudeLocal = localClaude(profile);
+    try {
+      const result = await this.providerQuota(profile, manual);
+      if (!result) return this.quotas.get(id) ?? null;
+      const { signedOut, unanswered, recheck, retryAfterMs, ...asked } = result;
       if ((this.loginGeneration.get(id) ?? 0) !== generation) return this.quotas.get(id) ?? null;
-      return this.#tokenQuota(profile, generation, manual);
-    }
-    // No answer (the provider not reached, or in trouble itself) says nothing of the allowance: the one read before
-    // stands, with when it was read, till an answer comes or it is too old to show. One such miss took every Claude
-    // account's allowance and resets off their pages for a round (2026-11-11). Asked again each round as ever: what
-    // stands keeps its `checkedAt`.
-    const before = this.quotas.get(id);
-    if (stands && unanswered === true && before?.state === "ok" && this.background.now() - before.checkedAt < QUOTA_STANDS_MS) {
-      if (!this.quotaUnanswered.has(id)) {
-        log.warn("accounts", "allowance read unanswered; keeping previous reading", { profile: id, runtime: profile.runtime, detail: asked.detail ?? "" });
+      if (out) {
+        out.unanswered = unanswered === true;
+        out.signedOut = signedOut === true;
       }
-      this.quotaUnanswered.set(id, { detail: asked.detail ?? "", at: this.background.now() });
-      return before;
-    }
-    this.quotaUnanswered.delete(id);
-    let current = asked;
-    let refused = signedOut === true;
-    if (profile.runtime === "codex" && accessKind(profile) === "subscription" && refused) {
-      // An app-server can still hold the pre-login token. Check the file directly before marking the account unusable.
-      const fresh = await codexUsage(join(profile.home, "auth.json"), this.urls).catch(() => null);
-      if ((this.loginGeneration.get(id) ?? 0) !== generation) return this.quotas.get(id) ?? null;
-      if (fresh?.state === "ok") {
-        await this.deps.codex?.()?.loginChanged?.(id);
+      if (unanswered === true) this.noteQuotaUnanswered(id, this.background.now(), retryAfterMs, profile);
+      else this.clearQuotaBackoff(id);
+      // A login whose allowance cannot be asked of its provider (`claude setup-token`'s, claudeWithRefresh) is told it by
+      // Claude Code.
+      if (asked.state === "unsupported" && profile.runtime === "claude" && accessKind(profile) === "subscription" && profile.machine !== true && (await claudeTokenLoginIn(profile.home))) {
         if ((this.loginGeneration.get(id) ?? 0) !== generation) return this.quotas.get(id) ?? null;
-        current = fresh;
-        refused = false;
+        return this.#tokenQuota(profile, generation, manual);
       }
-    }
-    const read = { ...current, checkedAt: this.background.now() };
-    const unchanged = stands && !manual && sameProfileQuota(before, read, this.checks.get(id)?.checkedAt);
-    this.quotas.set(id, read);
-    this.#keepQuota(id, read, !stands, !unchanged);
-    if ((read.state === "unavailable" || read.state === "blocked") && (before?.state !== read.state || before?.detail !== read.detail)) {
-      log.warn("accounts", "allowance read failed", { profile: id, runtime: profile.runtime, state: read.state, detail: read.detail ?? "" });
-    }
-    if (before?.state === "blocked" && read.state === "ok") this.deps.loginBack?.(id);
-    if (!unchanged) this.changed();
-    // A subscription's plan said otherwise (Pro to Free, say): its tier's models are checked again, so the hub stops
-    // picking it for a model config.json names that the new tier does not run (sessions/config.ts `hubConfig`). Asked
-    // again on each allowance read until such a check answers.
-    const planChanged = accessKind(profile) === "subscription" && read.state === "ok" && this.tierStale(id, read.plan);
-    // Its login found over: its check says so, and the pool passes it over (as a Console or Kimi sign-in refused).
-    if (profile.runtime === "codex" && accessKind(profile) === "subscription") {
-      if (refused) this.codexLogin(id, true);
-      else if (read.state === "ok") {
-        this.codexLogin(id, false);
-        if (planChanged) this.checkTier(profile);
+      // No answer (the provider not reached, or in trouble itself) says nothing of the allowance: the one read before
+      // stands, with when it was read, till an answer comes or it is too old to show. One such miss took every Claude
+      // account's allowance and resets off their pages for a round (2026-11-11). What stands keeps its `checkedAt`.
+      const before = this.quotas.get(id);
+      const standsMs = localClaude(profile) ? CLAUDE_QUOTA_STANDS_MS : QUOTA_STANDS_MS;
+      if (stands && unanswered === true && before?.state === "ok" && this.background.now() - before.checkedAt < standsMs) {
+        if (!this.quotaUnanswered.has(id)) {
+          log.warn("accounts", "allowance read unanswered; keeping previous reading", { profile: id, runtime: profile.runtime, detail: asked.detail ?? "" });
+        }
+        this.quotaUnanswered.set(id, { detail: asked.detail ?? "", at: this.background.now() });
+        return before;
       }
-    } else if (planChanged && !signedOut) {
-      this.checkTier(profile);
-    } else if (signedOut && this.checks.get(id)?.state !== "login") {
-      if (profile.runtime === "agy" && accessKind(profile) === "subscription") {
-        // `agy -p /usage` already asked Google with its refreshed token and was refused; `agy acp` cannot renew it
-        // further and reports an empty model catalog (`AgyNoCatalog`), so mark the login expired directly while
-        // preserving known models for the pool.
-        const before = this.checks.get(id);
-        this.keepCheck(id, {
-          ...(before ?? { models: null, checkedAt: 0 }),
-          state: "login",
-          detail: read.detail ?? tr(stationLang(), "station.quota.signInExpired"),
-        });
-      } else {
-        // Checked before this answers (asked again with its login renewed), so a host lending it says it signed out with
-        // the allowance that found it so, never `ok` from before (share/index.ts `share.status`).
-        await this.check(id, stationLang(), true).catch(() => undefined);
+      this.quotaUnanswered.delete(id);
+      let current = asked;
+      let refused = signedOut === true;
+      if (profile.runtime === "codex" && accessKind(profile) === "subscription" && refused) {
+        // An app-server can still hold the pre-login token. Check the file directly before marking the account unusable.
+        const fresh = await codexUsage(join(profile.home, "auth.json"), this.urls).catch(() => null);
+        if ((this.loginGeneration.get(id) ?? 0) !== generation) return this.quotas.get(id) ?? null;
+        if (fresh?.state === "ok") {
+          await this.deps.codex?.()?.loginChanged?.(id);
+          if ((this.loginGeneration.get(id) ?? 0) !== generation) return this.quotas.get(id) ?? null;
+          current = fresh;
+          refused = false;
+        }
       }
-    } else if (recheck && this.checks.get(id)?.state === "ok") {
-      this.background.spawn(() => this.check(id).catch(() => undefined));
-    } else if (
-      (profile.runtime !== "codex" || this.authRevoked.has(id)) &&
-      accessKind(profile) === "subscription" &&
-      read.state === "ok" &&
-      (this.checks.get(id)?.state === "failed" || this.checks.get(id)?.state === "login")
-    ) {
-      this.background.spawn(() => this.check(id).catch(() => undefined));
+      const read = { ...current, checkedAt: this.background.now() };
+      const unchanged = stands && !manual && sameProfileQuota(before, read, this.checks.get(id)?.checkedAt);
+      this.quotas.set(id, read);
+      this.#keepQuota(id, read, !stands, !unchanged);
+      if ((read.state === "unavailable" || read.state === "blocked") && (before?.state !== read.state || before?.detail !== read.detail)) {
+        log.warn("accounts", "allowance read failed", { profile: id, runtime: profile.runtime, state: read.state, detail: read.detail ?? "" });
+      }
+      if (before?.state === "blocked" && read.state === "ok") this.deps.loginBack?.(id);
+      if (!unchanged) this.changed();
+      // A subscription's plan said otherwise (Pro to Free, say): its tier's models are checked again, so the hub stops
+      // picking it for a model config.json names that the new tier does not run (sessions/config.ts `hubConfig`). Asked
+      // again on each allowance read until such a check answers.
+      const planChanged = hasPlanFilteredModels(profile) && read.state === "ok" && this.tierStale(id, read.plan);
+      // Its login found over: its check says so, and the pool passes it over (as a Console or Kimi sign-in refused).
+      if (profile.runtime === "codex" && accessKind(profile) === "subscription") {
+        if (refused) this.codexLogin(id, true);
+        else if (read.state === "ok") {
+          this.codexLogin(id, false);
+          if (planChanged) this.checkTier(profile);
+        }
+      } else if (planChanged && !signedOut) {
+        this.checkTier(profile);
+      } else if (signedOut && this.checks.get(id)?.state !== "login") {
+        if (profile.runtime === "agy" && accessKind(profile) === "subscription") {
+          // Agy (`agy -p /usage`) already attempted token refresh and was refused; `agy acp` cannot renew it and
+          // answers an empty catalog. Mark the login expired directly while preserving known models for the pool.
+          const before = this.checks.get(id);
+          this.keepCheck(id, {
+            ...(before ?? { models: null, checkedAt: 0 }),
+            state: "login",
+            detail: read.detail ?? tr(stationLang(), "station.quota.signInExpired"),
+          });
+        } else {
+          // Checked before this answers (asked again with its login renewed), so a host lending it says it signed out with
+          // the allowance that found it so, never `ok` from before (share/index.ts `share.status`).
+          await this.check(id, stationLang(), true).catch(() => undefined);
+        }
+      } else if (recheck && this.checks.get(id)?.state === "ok") {
+        this.background.spawn(() => this.check(id).catch(() => undefined));
+      } else if (
+        (profile.runtime !== "codex" || this.authRevoked.has(id)) &&
+        accessKind(profile) === "subscription" &&
+        read.state === "ok" &&
+        (this.checks.get(id)?.state === "failed" || this.checks.get(id)?.state === "login")
+      ) {
+        this.background.spawn(() => this.check(id).catch(() => undefined));
+      }
+      return read;
+    } finally {
+      if (agyLocal) this.rescheduleAgyQuota(id, generation);
+      if (claudeLocal) this.rescheduleClaudeQuota(id, generation);
     }
-    return read;
   }
 
   /// A check of profile `id` starting: its order among the profile's checks, local or its host's.
@@ -3298,18 +3981,294 @@ export class Accounts {
     }
   }
 
+  /// Whether own subscription `id`'s models are to be asked again (`MODELS_EVERY_MS`): one checked, still signed in and
+  /// not blocked (`quotaPollingPaused`), whose last check began (or, none begun this run, was kept) an hour ago. A
+  /// borrowed one's host reads its own. An account used with a key: a day ago (`API_MODELS_EVERY_MS`), for the start
+  /// checks every one. A station told not to check by itself (`checkOnStart: false`) asks none.
+  private modelsDue(id: string, now: number): boolean {
+    if (this.closed || this.deps.checkOnStart === false || this.isConsoleOnly()) return false;
+    const profile = this.profile(id);
+    if (!profile || !readsModelsHere(profile)) return false;
+    const check = this.checks.get(id);
+    if (check === undefined || this.#checksRunning.has(id) || this.quotaPollingPaused(id)) return false;
+    return now - (this.modelsAskedAt.get(id) ?? check.checkedAt ?? 0) >= (accessKind(profile) === "api-provider" ? API_MODELS_EVERY_MS : MODELS_EVERY_MS);
+  }
+
+  /// Asks own subscription `id`'s models again in the background when due (`modelsDue`): not again while one is under
+  /// way (its ask is stamped as it begins), never by its login (`recheck` revokes it). A check that fails keeps the
+  /// models found before (`#check`).
+  private refreshModelsIfDue(id: string) {
+    const now = this.background.now();
+    if (!this.modelsDue(id, now)) return;
+    this.dispatchModelCheck(id, now);
+  }
+
+  private dispatchModelCheck(id: string, now: number) {
+    this.modelsAskedAt.set(id, now);
+    this.background.spawn(() => this.check(id, stationLang(), false, true).catch(() => undefined));
+  }
+
+  private retryDueTransientChecks(asked: ReadonlySet<string>) {
+    if (this.closed || this.deps.checkOnStart === false || this.isConsoleOnly()) return;
+    const now = this.background.now();
+    const ready: { id: string; due: number }[] = [];
+    for (const p of this.profiles()) {
+      const { id } = p;
+      const check = this.checks.get(id);
+      if (p.enabled === false || borrowed(p) || check?.state !== "failed" || check.reason !== "transient") continue;
+      if (this.#checksRunning.has(id) || asked.has(id) || this.quotaPollingPaused(id)) continue;
+      const due = this.#checkRetryBackoff.get(id)?.retryAt ?? (check.checkedAt > 0 ? check.checkedAt + QUOTA_EVERY_MS : 0);
+      if (now >= due) ready.push({ id, due });
+    }
+    ready.sort((a, b) => a.due - b.due || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    for (const { id } of ready.slice(0, TRANSIENT_RETRY_PER_ROUND)) this.dispatchModelCheck(id, now);
+  }
+
+  /// The allowance round's share of the hour's model reads: the oldest due first, at most what spreads every own
+  /// account read here over `MODELS_EVERY_MS` (all are due at once an hour after the start's checks).
+  private refreshDueModels() {
+    const now = this.background.now();
+    const own = this.profiles().filter(readsModelsHere);
+    const most = Math.max(1, Math.ceil((own.length * QUOTA_EVERY_MS) / MODELS_EVERY_MS));
+    const asked = (id: string) => this.modelsAskedAt.get(id) ?? this.checks.get(id)?.checkedAt ?? 0;
+    const due = own.filter((p) => this.modelsDue(p.id, now)).sort((a, b) => asked(a.id) - asked(b.id));
+    const selected = due.slice(0, most);
+    for (const p of selected) this.dispatchModelCheck(p.id, now);
+    return new Set(selected.map((p) => p.id));
+  }
+
+  // One permit per station. Pass it directly to the next caller so a new arrival cannot steal it.
+  private agyQuotaRunning = false;
+  private readonly agyQuotaLane: { id: string; manual: boolean; resume: (run: boolean) => void }[] = [];
+  private readonly agyQuotaDueAt = new Map<string, { at: number; cancel: () => void }>();
+  private readonly claudeDue = new Map<string, number>();
+  private claudeTimer: { at: number; cancel: () => void } | null = null;
+
+  private async providerQuota(profile: Profile, manual: boolean): Promise<ProfileQuota | null> {
+    if (localClaude(profile)) this.clearClaudeDue(profile.id);
+    if (!localAgy(profile)) return this.quotaFn!(profile);
+    if (this.closed) return null;
+    const { id } = profile;
+    this.agyQuotaDueAt.get(id)?.cancel();
+    this.agyQuotaDueAt.delete(id);
+    const generation = this.loginGeneration.get(id);
+    if (this.agyQuotaRunning) {
+      if (!(await new Promise<boolean>((resume) => this.agyQuotaLane.push({ id, manual, resume })))) return null;
+    }
+    this.agyQuotaRunning = true;
+    try {
+      if (this.closed || this.loginGeneration.get(id) !== generation || !this.profile(id)) return null;
+      const result = await this.quotaFn!(profile);
+      return this.closed ? null : result;
+    } finally {
+      const next = this.agyQuotaLane.findIndex((entry) => entry.manual);
+      const [waiter] = this.agyQuotaLane.splice(Math.max(0, next), 1);
+      this.agyQuotaRunning = !!waiter;
+      waiter?.resume(true);
+    }
+  }
+
+  private quotaBackoffDelay(id: string): number {
+    const entry = this.quotaBackoff.get(id);
+    if (!entry) return QUOTA_EVERY_MS;
+    return QUOTA_BACKOFF_STEPS_MS[Math.min(entry.streak - 1, QUOTA_BACKOFF_STEPS_MS.length - 1)]!;
+  }
+
+  private noteQuotaUnanswered(id: string, now: number, retryAfterMs?: number, profile?: Profile): number {
+    const streak = (this.quotaBackoff.get(id)?.streak ?? 0) + 1;
+    let delay: number;
+    if (profile && localClaude(profile)) {
+      const step = CLAUDE_QUOTA_BACKOFF_STEPS_MS[Math.min(streak - 1, CLAUDE_QUOTA_BACKOFF_STEPS_MS.length - 1)]!;
+      const spread = Math.floor(step * 0.2);
+      const jitter = Math.min(2 * spread, Math.floor((this.deps.random ?? Math.random)() * (2 * spread + 1))) - spread;
+      delay = Math.min(CLAUDE_QUOTA_BACKOFF_CAP_MS, Math.max(1, step + jitter));
+    } else {
+      delay = QUOTA_BACKOFF_STEPS_MS[Math.min(streak - 1, QUOTA_BACKOFF_STEPS_MS.length - 1)]!;
+    }
+    if (retryAfterMs !== undefined && Number.isFinite(retryAfterMs)) {
+      const clamped = Math.min(CLAUDE_QUOTA_RETRY_AFTER_MAX_MS, Math.max(0, Math.trunc(retryAfterMs)));
+      delay = Math.max(delay, clamped);
+    }
+    this.quotaBackoff.set(id, { streak, retryAt: now + delay });
+    return delay;
+  }
+
+  private clearQuotaBackoff(id: string) {
+    this.quotaBackoff.delete(id);
+  }
+
+  private quotaBackedOff(id: string, now: number): boolean {
+    const entry = this.quotaBackoff.get(id);
+    return entry !== undefined && now < entry.retryAt;
+  }
+
+  /// Whether routine background quota polling is paused for local profile `id`: terminal auth expiry (`login`,
+  /// `authRevoked`, `codexRevoked`) or provider block (`blocked`, including `restricted`). Cleared on sign-in,
+  /// explicit user check/quota, or editing/re-enabling the profile.
+  private quotaPollingPaused(id: string): boolean {
+    if (this.authRevoked.has(id)) return true;
+    const check = this.checks.get(id);
+    if (check?.state === "login" || check?.codexRevoked === true) return true;
+    return this.quotas.get(id)?.state === "blocked";
+  }
+
+  private rescheduleAgyQuota(id: string, generation: number) {
+    if (!this.closed && (this.loginGeneration.get(id) ?? 0) !== generation) return;
+    const p = this.closed ? undefined : this.profile(id);
+    if (!this.closed && p && localAgy(p) && p.enabled !== false && !this.quotaPollingPaused(id)) {
+      const base = this.quotaBackoffDelay(id);
+      const jitter = Math.min(90_000, Math.floor((this.deps.random ?? Math.random)() * 90_001)) - 45_000;
+      this.scheduleAgyQuota(id, base + jitter, true);
+    } else {
+      this.agyQuotaDueAt.get(id)?.cancel();
+      this.agyQuotaDueAt.delete(id);
+    }
+  }
+
+  private scheduleAgyQuota(id: string, delay: number, recurring = false) {
+    this.agyQuotaDueAt.get(id)?.cancel();
+    const at = this.background.now() + delay;
+    // timer: provider quota stagger
+    const cancel = this.background.after(delay, () => {
+      if (this.agyQuotaDueAt.get(id)?.at !== at) return;
+      this.agyQuotaDueAt.delete(id);
+      if (this.closed || !(this.deps.following?.() ?? !recurring)) return;
+      const p = this.profile(id);
+      if (p && localAgy(p) && p.enabled !== false && !this.quotaPollingPaused(id)) this.background.spawn(() => this.refreshQuota(id));
+    });
+    this.agyQuotaDueAt.set(id, { at, cancel });
+  }
+
+  private clearClaudeDue(id: string) {
+    if (!this.claudeDue.delete(id)) return;
+    this.armClaudeTimer();
+  }
+
+  private armClaudeTimer() {
+    if (this.closed || this.claudeDue.size === 0) {
+      this.claudeTimer?.cancel();
+      this.claudeTimer = null;
+      return;
+    }
+    let earliest = Infinity;
+    for (const at of this.claudeDue.values()) {
+      if (at < earliest) earliest = at;
+    }
+    if (this.claudeTimer !== null && this.claudeTimer.at === earliest) return;
+    this.claudeTimer?.cancel();
+    const delay = Math.max(0, earliest - this.background.now());
+    // timer: single earliest-deadline timer for Claude OAuth usage pacing (prevents DarkWake bursts)
+    const cancel = this.background.after(delay, () => this.onClaudeTimer(earliest));
+    this.claudeTimer = { at: earliest, cancel };
+  }
+
+  private onClaudeTimer(expectedAt: number) {
+    if (this.claudeTimer?.at !== expectedAt) return;
+    this.claudeTimer = null;
+    if (this.closed || !(this.deps.following?.() ?? false)) return;
+    const now = this.background.now();
+    const ready: string[] = [];
+    for (const [id, at] of [...this.claudeDue.entries()]) {
+      const p = this.profile(id);
+      if (!p || !localClaude(p) || p.enabled === false || this.quotaPollingPaused(id)) {
+        this.claudeDue.delete(id);
+        continue;
+      }
+      if (at <= now) {
+        if (this.quotaBusy.has(id)) {
+          this.claudeDue.delete(id);
+        } else if (this.quotaBackedOff(id, now)) {
+          this.claudeDue.set(id, this.quotaBackoff.get(id)!.retryAt);
+        } else {
+          this.claudeDue.delete(id);
+          ready.push(id);
+        }
+      }
+    }
+    if (ready.length === 1 && now - expectedAt <= CLAUDE_WAKE_JUMP_MS) {
+      this.background.spawn(() => this.refreshQuota(ready[0]!));
+    } else if (ready.length > 0) {
+      // Multiple accounts due together or a sleep/DarkWake wall-clock jump: re-stagger across 45m instead of bursting.
+      for (const { id, delay } of staggerIds(ready, CLAUDE_QUOTA_EVERY_MS, this.deps.random ?? Math.random)) {
+        if (delay === 0) this.background.spawn(() => this.refreshQuota(id));
+        else this.claudeDue.set(id, now + delay);
+      }
+    }
+    this.armClaudeTimer();
+  }
+
+  private rescheduleClaudeQuota(id: string, generation: number) {
+    if (!this.closed && (this.loginGeneration.get(id) ?? 0) !== generation) return;
+    const p = this.closed ? undefined : this.profile(id);
+    if (!this.closed && p && localClaude(p) && p.enabled !== false && !this.quotaPollingPaused(id)) {
+      const now = this.background.now();
+      const backoff = this.quotaBackoff.get(id);
+      let delay: number;
+      if (backoff !== undefined && backoff.retryAt > now) {
+        delay = backoff.retryAt - now;
+      } else {
+        const span = 2 * CLAUDE_QUOTA_JITTER_MS;
+        const jitter = Math.min(span, Math.floor((this.deps.random ?? Math.random)() * (span + 1))) - CLAUDE_QUOTA_JITTER_MS;
+        delay = CLAUDE_QUOTA_EVERY_MS + jitter;
+      }
+      this.claudeDue.set(id, now + delay);
+      this.armClaudeTimer();
+    } else {
+      this.clearClaudeDue(id);
+    }
+  }
+
   /// Asks again every profile's allowance older than a round (all of them, `all`).
   refreshQuotas(all: boolean) {
     if (!this.quotaFn) return;
     const now = this.background.now();
+    const due: string[] = [];
+    const claudeDue: string[] = [];
     for (const p of this.profiles()) {
       if (p.enabled === false) continue;
-      const fresh = this.quotas.has(p.id) && now - this.quotaAskedAt(p.id) < QUOTA_EVERY_MS - 1000;
+      if (all) {
+        this.clearQuotaBackoff(p.id);
+        if (localClaude(p)) this.clearClaudeDue(p.id);
+      } else if (!borrowed(p)) {
+        if (this.quotaPollingPaused(p.id)) {
+          this.agyQuotaDueAt.get(p.id)?.cancel();
+          this.agyQuotaDueAt.delete(p.id);
+          this.clearClaudeDue(p.id);
+          continue;
+        }
+        if (localAgy(p)) {
+          if (this.agyQuotaDueAt.has(p.id) || this.quotaBusy.has(p.id) || this.quotaBackedOff(p.id, now)) continue;
+        } else if (localClaude(p)) {
+          const scheduled = this.claudeDue.get(p.id);
+          if ((scheduled !== undefined && scheduled > now) || this.quotaBusy.has(p.id) || this.quotaBackedOff(p.id, now)) continue;
+          if (scheduled !== undefined) this.claudeDue.delete(p.id);
+        } else if (this.quotaBackedOff(p.id, now)) {
+          continue;
+        }
+      }
+      const minFreshMs = localClaude(p) ? CLAUDE_QUOTA_MIN_MS : QUOTA_EVERY_MS;
+      const fresh = this.quotas.has(p.id) && now - this.quotaAskedAt(p.id) < minFreshMs - 1000;
       if (fresh && !all) {
         this.refreshMissingBorrowedResetDetails(p);
         continue;
       }
-      this.background.spawn(() => this.refreshQuota(p.id));
+      if (!all && localAgy(p)) due.push(p.id);
+      else if (!all && localClaude(p)) claudeDue.push(p.id);
+      else this.background.spawn(() => this.refreshQuota(p.id));
+    }
+    const random = this.deps.random ?? Math.random;
+    if (due.length) {
+      for (const { id, delay } of staggerIds(due, QUOTA_EVERY_MS, random)) {
+        if (delay === 0) this.background.spawn(() => this.refreshQuota(id));
+        else this.scheduleAgyQuota(id, delay);
+      }
+    }
+    if (claudeDue.length) {
+      for (const { id, delay } of staggerIds(claudeDue, CLAUDE_QUOTA_EVERY_MS, random)) {
+        if (delay === 0) this.background.spawn(() => this.refreshQuota(id));
+        else this.claudeDue.set(id, now + delay);
+      }
+      this.armClaudeTimer();
     }
   }
 
@@ -3362,6 +4321,7 @@ export class Accounts {
       const after = await lentLoginVersion(profile.home);
       if (before !== after) {
         this.loginGeneration.set(id, (this.loginGeneration.get(id) ?? 0) + 1);
+        this.#outsideRestrictedProbeAt.delete(id);
         await this.codexAccountRead(profile, true).catch(() => {});
         await this.deps.codex?.()?.loginChanged?.(id);
       }
@@ -3373,6 +4333,10 @@ export class Accounts {
     // AGY_LENT_RENEW_MS), start again on it: another account signed in on the host is used from their next turn.
     if (profile.runtime === "agy" && this.deps.shared.lendAgy) {
       await this.deps.shared.lendAgy(profile, true).catch(() => {});
+      await this.deps.hub?.profileLoginChanged?.(id);
+    }
+    if (profile.runtime === "vibe" && this.deps.shared.lendVibe) {
+      await this.deps.shared.lendVibe(profile, true).catch(() => {});
       await this.deps.hub?.profileLoginChanged?.(id);
     }
     await this.checkBorrowed(profile, stationLang(), true);
@@ -3421,7 +4385,7 @@ export class Accounts {
     throw new Refusal(502, t("station.quota.resetUnconfirmed"));
   }
 
-  // ── the automatic decisions ──
+  // ── the decision models ──
 
   /// The models the decisions may ask: each a usable profile's verified one, with the profiles that have it. With
   /// `workspace` (a connect's automatic run, sessions/model-tiers.ts), only of profiles that workspace may use.
@@ -3447,36 +4411,19 @@ export class Accounts {
     return [...models.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([id, profiles]) => ({ id, name: modelName(id), profiles: [...profiles] }));
   }
 
-  /// PUT /automatic-decisions (a workspace manager's).
-  async putAutomaticDecisions(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
-    if (!manages(viewer)) throw new Refusal(403, tr(lang, "station.decisions.managersOnly"));
-    try {
-      checkAutomaticDecisions(input);
-    } catch {
-      throw new Refusal(400, tr(lang, "station.decisions.badSettings"));
-    }
-    const rule: Json = isObject(input.completion) ? input.completion : {};
-    const config = { completion: { enabled: rule.enabled === true, model: typeof rule.model === "string" ? rule.model : null } };
-    if (config.completion.enabled && !this.decisionModels().some((m) => m.id === config.completion.model)) {
-      throw new Refusal(400, tr(lang, "station.decisions.pickVerified"));
-    }
-    await this.save(viewer, "automatic decisions", (raw) => {
-      raw.automaticDecisions = config;
-    });
-  }
-
   /// PUT /archiving (a workspace manager's): how chats go to the archive on their own (sessions/lifecycle.ts
-  /// autoArchive): `days` idle (0: never), `slackDays` for Slack's sessions stopped at a block, and `reviewed`: only
-  /// those the archive review recommended.
+  /// autoArchive): `days` idle (0: never) and `slackDays` for Slack's sessions stopped at a block. A `reviewed` an app
+  /// from before still sends is let be: archiving by a model's review is gone, and what an older station kept of it is
+  /// dropped here.
   async putArchiving(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
     if (!manages(viewer)) throw new Refusal(403, tr(lang, "station.archiving.managersOnly"));
     const days = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 365;
-    if (!days(input.days) || !days(input.slackDays) || typeof input.reviewed !== "boolean") throw new Refusal(400, tr(lang, "station.archiving.badSettings"));
-    const { days: idle, slackDays, reviewed } = input;
+    if (!days(input.days) || !days(input.slackDays)) throw new Refusal(400, tr(lang, "station.archiving.badSettings"));
+    const { days: idle, slackDays } = input;
     await this.save(viewer, "archiving", (raw) => {
       raw.autoArchiveDays = idle;
       raw.slackArchiveDays = slackDays;
-      raw.autoArchiveReviewed = reviewed;
+      delete raw.autoArchiveReviewed;
     });
   }
 
@@ -3512,115 +4459,7 @@ export class Accounts {
     });
   }
 
-  /// POST /automatic-decisions/review: the done chats no decision has answered, reviewed now in the background; how many.
-  async reviewUndecided(viewer: Viewer, lang: Lang = stationLang()): Promise<number> {
-    if (!manages(viewer)) throw new Refusal(403, tr(lang, "station.decisions.managersOnlyReview"));
-    const review = this.deps.reviewUndecided;
-    if (!review) throw new Refusal(503, tr(lang, "station.decisions.reviewUnsupported"));
-    if (!this.settings().automaticDecisions.completion.enabled) throw new Refusal(409, tr(lang, "station.decisions.enableFirst"));
-    const queued = await review();
-    if (!this.settings().automaticDecisions.completion.enabled) throw new Refusal(409, tr(lang, "station.decisions.enableFirst"));
-    if (queued === null) throw new Refusal(409, tr(lang, "station.decisions.modelUnavailable"));
-    return queued;
-  }
-
-  /// POST /automatic-decisions/refresh: every profile checked again (four at a time), its decision models probed anew.
-  async refreshDecisionModels(viewer: Viewer, lang: Lang = stationLang()) {
-    if (!manages(viewer)) throw new Refusal(403, tr(lang, "station.decisions.managersOnlyRefresh"));
-    await this.checkEach(this.profiles().filter((p) => p.enabled !== false).map((p) => p.id), lang, true);
-  }
-
   // ── what the overview shows of the accounts ──
-
-  /// What the session's chat is called in the chat list; its key only where it has no chat.
-  private chatTitleOf(session: string): string {
-    const chat = this.deps.store.sessionChat(session);
-    if (chat) return titleOf(chat.thread, chat.firstText, null);
-    return this.deps.store.getSession(session)?.title ?? session;
-  }
-
-  /// The overview's `automaticDecisions`. A workspace overview supplies its own policy and names, and filters the
-  /// already limited recent checks before naming them; direct callers keep the station-wide policy and checks.
-  automaticDecisionsView(viewer: Viewer, options: { includePolicy?: boolean; visible?: (session: string) => boolean; title?: (session: string) => string } = {}): Json {
-    if (!manages(viewer)) return { canEdit: false, settings: {}, models: [], recent: [] };
-    const lang = stationLang();
-    const titles = new Map<string, string>();
-    const title = (session: string) => {
-      let t = titles.get(session);
-      if (t === undefined) titles.set(session, (t = options.title?.(session) ?? this.chatTitleOf(session)));
-      return t;
-    };
-    // For pages from before the policy: the checks one by one.
-    const recent = this.deps.store.recentDecisions().filter((row: Json) => options.visible?.(typeof row.session === "string" ? row.session : "") ?? true).map((row: Json) => {
-      const d = row.detail ?? {};
-      const session = typeof row.session === "string" ? row.session : "";
-      return {
-        id: row.id, session, title: title(session), at: row.at, label: checkLabel(d, lang),
-        accepted: d.accepted ?? null, model: d.model ?? null, profile: d.profile ?? null, elapsedMs: d.elapsedMs ?? null, error: d.error ?? null,
-      };
-    });
-    const settings = this.deps.config.raw()?.automaticDecisions;
-    const completion = isObject(settings?.completion) ? settings.completion : {};
-    return {
-      canEdit: true,
-      canReview: this.deps.reviewUndecided !== undefined,
-      settings: { completion: { enabled: completion.enabled === true, model: typeof completion.model === "string" ? completion.model : null } },
-      models: this.decisionModels(),
-      recent,
-      ...(options.includePolicy === false ? {} : { policy: this.policyView(title) }),
-    };
-  }
-
-  /// The archive policy as the pages show it: its words, its options each with the chats the checks of the last days
-  /// put there (by their latest check), who changed it last, and how many checks failed.
-  private policyView(title: (session: string) => string): Json {
-    const store = this.deps.store;
-    const saved = store.archivePolicy();
-    const policy = policyFrom(saved);
-    const latest = new Map<string, Json>();
-    for (const row of store.latestDecisionsSince(store.now() - POLICY_DAYS * 86_400_000)) if (typeof row.session === "string") latest.set(row.session, row);
-    const byOption = new Map<string, Json[]>();
-    let failed = 0;
-    for (const [session, row] of [...latest.entries()].reverse()) {
-      const picked = pickedOf(row.detail);
-      if (picked === null) {
-        failed++;
-        continue;
-      }
-      const list = byOption.get(picked) ?? [];
-      list.push({ session, at: row.at, recommended: row.detail?.accepted === true });
-      byOption.set(picked, list);
-    }
-    const by = saved?.change.by;
-    return {
-      text: policy.policy,
-      options: policy.options.map((o) => {
-        const chats = byOption.get(o.id) ?? [];
-        // Named only as shown: each name is a lookup of the chat's (a week's checks came to many chats on a station).
-        return { ...o, count: chats.length, chats: chats.slice(0, POLICY_CHATS).map(({ session, ...c }) => ({ session, title: title(session), ...c })) };
-      }),
-      days: POLICY_DAYS,
-      checked: latest.size,
-      failed,
-      edited: saved !== null,
-      change: saved
-        ? { at: saved.change.at, summary: saved.change.summary, by: by?.kind === "agent" ? { kind: "agent", session: by.session, title: title(by.session), runtime: store.getSession(by.session)?.runtime ?? null } : { kind: "person", email: by?.email ?? null, name: by?.name ?? null } }
-        : null,
-    };
-  }
-
-  /// PUT /automatic-decisions/policy (a workspace manager's): the policy in words and its options; the done chats are
-  /// checked again under it.
-  putArchivePolicy(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()) {
-    if (!manages(viewer)) throw new Refusal(403, tr(lang, "station.decisions.managersOnlyPolicy"));
-    let changed: string | null;
-    try {
-      changed = savePolicy(this.deps.store, input, { kind: "person", email: viewer.email, name: viewer.name || null }, null, lang);
-    } catch (e) {
-      throw new Refusal(400, (e as Error).message);
-    }
-    if (changed !== null) this.deps.reviewUndecided?.();
-  }
 
   /// The overview's `profiles`: the station's own to the members of every workspace it is in alike (`serves` says
   /// whether the viewer's may run on each, so a manager can still turn a withheld one on), and a copy of another
@@ -3636,7 +4475,7 @@ export class Accounts {
     const viewerWs = viewer?.workspace ?? home;
     const visible = viewer === undefined
       ? config.profiles
-      : config.profiles.filter((p) => (viewer.home !== false || p.runtime !== "acp") &&
+      : config.profiles.filter((p) => (viewer.home !== false || !customAcp(p)) &&
         (!borrowed(p) || allowedIn(p, joined, home ?? viewer.workspace)));
     this.readHomesSoon(visible);
     const views = visible.map((p) => {
@@ -3667,6 +4506,10 @@ export class Accounts {
         id: p.id, name, runtime: p.runtime ?? null, service: p.service ?? null, runtimes: p.runtimes,
         ...(p.runtime === "acp" && p.acp !== undefined ? { acp: p.acp } : {}),
         email,
+        ...(() => {
+          const account = isCodexSubscription(p) ? this.codexAccountKept(p) : null;
+          return account === null ? {} : { account: profileAccountMark(account) };
+        })(),
         // A provider's key says `env` where an older core reads it; the provider next to it tells a newer core it is not.
         access: {
           kind: kind === "api-provider" ? "env" : kind, key: mask(String(a.key ?? "").trim()),
@@ -3691,15 +4534,15 @@ export class Accounts {
         machine: p.machine === true,
         enabled: p.enabled !== false,
         backgroundOnMessage: p.backgroundOnMessage,
-        ...(p.runtimes.includes("claude") ? { claudeArtifacts: p.claudeArtifacts !== false } : {}),
+        ...(p.runtimes.includes("claude") ? { claudeArtifacts: !(borrowed(p) && isObject(p.share) && p.share.origin === "pool") && p.claudeArtifacts !== false } : {}),
         // Whether its quota is asked of Google's API beside the CLI: an Antigravity CLI subscription's alone.
-        ...(kind === "subscription" && p.runtime === "agy" ? { directQuota: p.directQuota === true, agyFastReset: p.agyFastReset === true } : {}),
+        ...(kind === "subscription" && p.runtime === "agy" ? { directQuota: p.directQuota === true } : {}),
         ...(p.maxConcurrentSessions !== undefined ? { maxConcurrentSessions: p.maxConcurrentSessions } : {}),
         ...(p.newAccountProtection === true && p.maxConcurrentSessions !== undefined ? { newAccountProtection: true } : {}),
         ...(p.priority !== undefined ? { priority: p.priority } : {}),
         // The most context its chats that chose none run with, where its runtimes take one (sessions/context-cap.ts):
         // 0 for the model's whole window, so a client knows this station takes it.
-        ...(p.runtimes.some((r) => CONTEXT_RUNTIMES.includes(r)) ? { contextDefault: contextDefaultOf(p.contextDefault) ?? 0 } : {}),
+        ...(p.runtimes.some((r) => CONTEXT_RUNTIMES.includes(r)) ? { contextDefault: contextDefaultOf(p.contextDefault, p.runtimes.includes("claude") ? "claude" : "") ?? 0 } : {}),
         fast: takesFast(p) && (!fastNeedsCredits(p) || this.quotas.get(p.id)?.extraUsage === true) ? p.fast === true : null,
         check: checkView,
         // One on a model server the station starts itself: the server's state (absent for every other profile).
@@ -3717,7 +4560,7 @@ export class Accounts {
             !borrowed(p) ||
             (isObject(p.share) && p.share.policyUpgrade === true) ||
             kind !== "subscription" ||
-            !isHomeManager(viewer, home) ||
+            !manages(viewer) ||
             !allowedIn(p, joined, home ?? viewer.workspace)
           ) {
             return baseShare;
@@ -3893,6 +4736,7 @@ export class Accounts {
         readQuotas: true,
         readSpendFrom: fromHour,
         readSpeedFrom: (nowHour - SPEED_QUARTER_HOURS) * 4,
+        speedWindowFrom: (nowHour - SPEED_QUARTER_HOURS) * 4,
         trimQuotasToWindow: false,
       };
     }
@@ -3904,8 +4748,10 @@ export class Accounts {
     const readQuotas = full || nowHour < read.quotaHour;
     const trimQuotasToWindow = !readQuotas && nowHour > read.quotaHour;
     const readSpendFrom = nextMinute ? (full ? fromHour : Math.max(fromHour, nowHour - 1)) : null;
-    const readSpeedFrom = nextMinute ? (nowHour - SPEED_QUARTER_HOURS) * 4 : null;
-    return { initial: false, minute, nowHour, fromHour, prevFromHour, nextMinute, full, readQuotas, readSpendFrom, readSpeedFrom, trimQuotasToWindow };
+    // (the speed quarters and the cache statistic's as the spending: a minute's read of the last two hours alone)
+    const speedWindowFrom = (nowHour - SPEED_QUARTER_HOURS) * 4;
+    const readSpeedFrom = readSpendFrom === null ? null : full ? speedWindowFrom : Math.max(speedWindowFrom, readSpendFrom * 4);
+    return { initial: false, minute, nowHour, fromHour, prevFromHour, nextMinute, full, readQuotas, readSpendFrom, readSpeedFrom, speedWindowFrom, trimQuotasToWindow };
   }
 
   #paceCommit(
@@ -3959,8 +4805,11 @@ export class Accounts {
       // (the cache statistic's hours as the calls': the last two read again, those before as read)
       nextCacheHours = plan.full ? fetched.cacheHours ?? []
         : [...read.cacheHours.filter((c) => c.at >= plan.fromHour && c.at < plan.readSpendFrom!), ...(fetched.cacheHours ?? [])];
-      nextSpeed = fetched.speed ?? [];
-      nextCacheQuarters = fetched.cacheQuarters ?? [];
+      // (the quarters before the last two hours as read, those still in the speed window; the last two read again)
+      nextSpeed = plan.full ? fetched.speed ?? []
+        : [...read.speed.filter((q) => q.quarter >= plan.speedWindowFrom && q.quarter < plan.readSpeedFrom!), ...(fetched.speed ?? [])];
+      nextCacheQuarters = plan.full ? fetched.cacheQuarters ?? []
+        : [...read.cacheQuarters.filter((c) => c.at >= plan.speedWindowFrom && c.at < plan.readSpeedFrom!), ...(fetched.cacheQuarters ?? [])];
       v1Updated = true;
     }
     const changed =
@@ -4167,6 +5016,24 @@ export class Accounts {
     return this.checks.get(id)?.fusion ?? null;
   }
 
+  /// POST /profiles/:id/codex-token: mint a short-lived Codex access token for a member without exporting refresh_token or id_token.
+  async codexToken(id: string, forceRefresh: boolean, viewer: Viewer): Promise<CodexTokenPayload> {
+    const profile = this.profile(id);
+    const homeWs = (this.deps.workspaces?.() ?? [])[0] ?? null;
+    const refused = codexTokenAdmit(profile, id, viewer, homeWs);
+    if (refused) throw new Refusal(refused.status, refused.message);
+    const res = await withProfileEgress(id, () =>
+      mintCodexToken(profile!, forceRefresh, {
+        env: this.env,
+        now: () => this.background.now(),
+        codexRenewRunning: async (pid) => (await this.deps.codex?.()?.renewLogin?.(pid)) === true,
+        lendCodex: this.deps.shared?.lendCodex ? (p, rejected) => this.deps.shared!.lendCodex!(p, rejected) : undefined,
+      }),
+    );
+    if (!res.ok) throw new Refusal(res.status, res.message);
+    return res.body;
+  }
+
   /// The workspaces the station joined, its home one left out.
   private joined(): string[] {
     return (this.deps.workspaces?.() ?? []).slice(1);
@@ -4197,23 +5064,100 @@ export class Accounts {
   private quotaSeen(id: string, viewer: Viewer | undefined): ProfileQuota | null {
     const quota = this.quotas.get(id) ?? null;
     if (quota === null || viewer === undefined) return quota;
-    return colabQuotaSeen(quota, this.#colabHeld.get(id), (ws) => sees(viewer, ws));
+    return colabQuotaWithPool(quota, this.#colabActive.get(id), (ws) => sees(viewer, ws));
   }
 
-  /// Which chats' tasks hold the machines of each Google Colab profile whose allowance lists one this station's pool
-  /// started, read of the pool off the thread: what the overview waits for before it is made, as it does the homes.
+  /// Active and warm-kept pool VMs of every Google Colab profile on this station, read off the thread:
+  /// what the overview waits for before it is made, as it does the homes.
   async colabHeldSoon(): Promise<void> {
     const data = this.deps.data;
-    const pooled = this.profiles().filter((p) => p.service === COLAB_SERVICE_ID && this.quotas.get(p.id)?.machines?.some((m) => m.pool !== undefined) === true);
-    const read = await Promise.all(pooled.map(async (p) => [p.id, await colabPoolHeld(colabPool(data), p.id, pidAlive).catch(() => new Map<string, ColabHeld>())] as const));
-    this.#colabHeld = new Map(read.filter(([, held]) => held.size > 0));
+    const colabProfiles = this.profiles().filter((p) => p.service === COLAB_SERVICE_ID);
+    const read = await Promise.all(
+      colabProfiles.map(async (p) => [p.id, await colabPoolActive(colabPool(data), p.id, pidAlive).catch(() => new Map<string, ColabPoolEntry>())] as const),
+    );
+    this.#colabActive = new Map(read.filter(([, active]) => active.size > 0));
+  }
+
+  private colabSnapshot(): { sig: string; ids: Map<string, string> } {
+    const ids = new Map<string, string>();
+    const sigLines: string[] = [];
+    const profileIds = [...this.#colabActive.keys()].sort();
+    for (const pid of profileIds) {
+      const entries = this.#colabActive.get(pid);
+      if (!entries || entries.size === 0) continue;
+      const eps = [...entries.keys()].sort();
+      ids.set(pid, eps.join(","));
+      for (const ep of eps) {
+        const e = entries.get(ep)!;
+        sigLines.push(`${pid}|${ep}|${e.chat}|${e.ws}|${e.gpu ?? ""}`);
+      }
+    }
+    return { sig: sigLines.join("\n"), ids };
+  }
+
+  private watchColabPool(): void {
+    if (this.closed || this.#colabWatch !== null) return;
+    try {
+      const watcher = watch(colabPool(this.deps.data), () => this.colabPoolChanged());
+      watcher.unref();
+      watcher.on("error", () => {
+        if (this.#colabWatch === watcher) this.#colabWatch = null;
+        try {
+          watcher.close();
+        } catch {}
+      });
+      this.#colabWatch = watcher;
+    } catch {
+      // Directory does not exist yet; lazily attached once a Colab job creates it.
+    }
+  }
+
+  /// Called when the Colab pool directory changes, a Colab sandbox job starts/exits, or `reapColab` runs.
+  colabPoolChanged(): void {
+    if (this.closed) return;
+    this.watchColabPool();
+    if (this.#colabCoalesce !== null) return;
+    // timer: burst debounce
+    this.#colabCoalesce = this.background.after(150, () => {
+      this.#colabCoalesce = null;
+      if (this.closed) return;
+      this.background.spawn(() => this.syncColabPool(false).catch(() => undefined));
+    });
+  }
+
+  private syncColabPool(seedOnly: boolean): Promise<void> {
+    const next = this.#colabSyncChain.catch(() => undefined).then(async () => {
+      if (this.closed) return;
+      await this.colabHeldSoon();
+      if (this.closed) return;
+      const { sig, ids } = this.colabSnapshot();
+      const prevSig = this.#colabPoolSig;
+      const prevIds = this.#colabActiveIds;
+      this.#colabPoolSig = sig;
+      this.#colabActiveIds = ids;
+      if (seedOnly) return;
+      if (sig !== prevSig) this.changed();
+      if (this.quotaFn !== null) {
+        const affected = new Set<string>([...prevIds.keys(), ...ids.keys()]);
+        for (const pid of affected) {
+          if ((prevIds.get(pid) ?? "") !== (ids.get(pid) ?? "")) {
+            this.background.spawn(() => this.refreshQuota(pid).catch(() => undefined));
+          }
+        }
+      }
+    });
+    this.#colabSyncChain = next;
+    return next;
   }
 
   /// The homes of the profiles not read yet (or since what they are read for changed), read off the thread: what the
   /// overview waits for before it is made.
   async homesReadSoon(): Promise<void> {
-    const profiles = this.profiles().filter((p) => this.homes.get(p.id)?.asked !== JSON.stringify(homeAsked(p)));
-    await Promise.all(profiles.map((p) => this.homeRead(p, false)));
+    const all = this.profiles();
+    const profiles = all.filter((p) => this.homes.get(p.id)?.asked !== JSON.stringify(homeAsked(p)));
+    // (and the Codex accounts not read yet, or of another home: the overview says each)
+    const codex = all.filter((p) => isCodexSubscription(p) && this.codexAccounts.get(p.id)?.home !== p.home);
+    await Promise.all([...profiles.map((p) => this.homeRead(p, false)), ...codex.map((p) => this.codexAccountRead(p))]);
   }
 
   private homeVersion(id: string): number {
@@ -4263,6 +5207,8 @@ export class Accounts {
     void (async () => {
       let changed = false;
       for (const p of profiles) {
+        // (its Codex account read again too, told where it moved: `codexAccountRead`)
+        if (isCodexSubscription(p)) void this.codexAccountRead(p).catch(() => {});
         const asked = JSON.stringify(homeAsked(p));
         const since = this.homeVersion(p.id);
         const says = await homeSaysSoon(p, this.services).catch(() => null);
@@ -4314,6 +5260,7 @@ export class Accounts {
 
   /// The overview's `machineLogins`.
   machineLogins(): MachineLogin[] {
+    if (this.isConsoleOnly()) return [];
     return this.machine?.get() ?? [];
   }
 
@@ -4383,6 +5330,18 @@ function accountFiles(runtime: Runtime, home: string): AccountFile[] {
   if (runtime === "devin") return [{ path: devinAccountFile(home), email: devinNotedIn }];
   if (runtime === "agy") return [{ path: agyToken(home), email: agyEmailIn }, { path: agyAccountFile(home), email: devinNotedIn }];
   if (runtime === "kiro") return [{ path: kiroAccountFile(home), email: devinNotedIn }];
+  if (runtime === "vibe") {
+    const email = (text: string) => {
+      const parsed = JSON.parse(text);
+      const rawEntry = parsed?.entries?.["cli-oidc:v1:tokens"];
+      const entry = typeof rawEntry === "string" ? JSON.parse(rawEntry) : (rawEntry ?? parsed);
+      const token = entry?.id_token;
+      if (typeof token !== "string") return null;
+      const claims = JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8"));
+      return typeof claims?.email === "string" && claims.email !== "" ? claims.email : null;
+    };
+    return [{ path: join(vibeHome(home), "oidc_tokens.json"), email }];
+  }
   const ultra = ultraHarness(runtime);
   if (ultra !== undefined) return [{ path: ultraAccountFile(ultra, home), email: devinNotedIn }];
   if (runtime === "codex") {
@@ -4437,20 +5396,16 @@ export const secretKey = (key: string) => ["KEY", "TOKEN", "SECRET", "PASSWORD",
 /// Masks a secret for the pages: its first five and last four characters.
 export const mask = maskValue;
 
-/// A check in a line, for the pages that list them one by one: the option the model picked and what came of it, or
-/// that it failed. Checks from before the policy had options name the fixed four's.
-export function checkLabel(d: Json, lang: Lang): string {
-  const selected = typeof d?.result?.selected === "string" ? d.result.selected : null;
-  if (selected === null) return tr(lang, "station.decisions.failed");
-  const name = typeof d.option?.name === "string" ? d.option.name : (LEGACY_OPTIONS[selected]?.name ?? selected);
-  return `${name} · ${tr(lang, d.accepted === true ? "station.decisions.archive" : "station.decisions.keep")}`;
-}
-
-/// The id of the option a check picked, null when it failed.
-const pickedOf = (d: Json): string | null => (typeof d?.result?.selected === "string" ? d.result.selected : null);
-
 /// A plan as tiers are told apart (case and spaces aside); "" for none.
 const tierOf = (plan: unknown): string => (typeof plan === "string" ? plan.trim().toLowerCase() : "");
+
+const hasPlanFilteredModels = (profile: Profile): boolean => {
+  const kind = accessKind(profile);
+  if (kind === "subscription" || kind === "opencode-go") return true;
+  if (kind !== "api-provider") return false;
+  const provider = profileVia(profile).provider;
+  return provider === "command-code" || provider === "opencode-go";
+};
 
 /// Whether two lists of found models are the same, in order (`Accounts.found`).
 const PROFILE_MODELS_MOST = 4096;

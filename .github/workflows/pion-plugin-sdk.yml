@@ -7,6 +7,11 @@ on:
       - "pion/plugin_sdk/**"
       # (the app's copy of the view example, held to the one built here: check-app-fixture.py)
       - "pion/app/packages/sfplugin_fixture/**"
+      # (the client core's copies of the speech-to-text examples, held to the ones built here: check-app-fixture.py)
+      - "pion/client-core/packages/core_runtime/src/stt_fixture_*_test.pion"
+      # (and of the speech-to-text providers the app carries built in)
+      - "pion/client-core/packages/core_runtime/src/builtin_stt_*.pion"
+      - "pion/client-core/packages/core_runtime/src/builtin_stt_*.wasm"
       # (the example plugins also run as their real modules on the VM: pion/wasm_vm/tests/plugin_examples)
       - "pion/wasm_vm/tests/plugin_examples/**"
       - "pion/station/TOOLCHAIN"
@@ -19,6 +24,11 @@ on:
       - "pion/plugin_sdk/**"
       # (the app's copy of the view example, held to the one built here: check-app-fixture.py)
       - "pion/app/packages/sfplugin_fixture/**"
+      # (the client core's copies of the speech-to-text examples, held to the ones built here: check-app-fixture.py)
+      - "pion/client-core/packages/core_runtime/src/stt_fixture_*_test.pion"
+      # (and of the speech-to-text providers the app carries built in)
+      - "pion/client-core/packages/core_runtime/src/builtin_stt_*.pion"
+      - "pion/client-core/packages/core_runtime/src/builtin_stt_*.wasm"
       # (the example plugins also run as their real modules on the VM: pion/wasm_vm/tests/plugin_examples)
       - "pion/wasm_vm/tests/plugin_examples/**"
       - "pion/station/TOOLCHAIN"
@@ -52,6 +62,7 @@ jobs:
             .github
             pion/plugin_sdk
             pion/app/packages/sfplugin_fixture
+            pion/client-core/packages/core_runtime/src
             pion/wasm_vm/tests/plugin_examples
             pion/station/TOOLCHAIN
             pion/station/scripts/ensure-pionc.sh

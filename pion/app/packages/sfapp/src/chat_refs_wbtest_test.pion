@@ -7,6 +7,7 @@ import "settings"
 import "sf"
 import "sfbase"
 import "sffixture"
+import "signals"
 import "ui"
 import "utf16"
 
@@ -31,11 +32,11 @@ test "a finger scrolls the @ menu while the composer and its keyboard keep focus
   t.type_text("@")
   // (the keyboard up and the menu popped in whole before the finger: the rows it scrolls at rest under it)
   t.run_for(ui::move_most_ms)
-  let (x, y, w, h) = t.get(.Option, label="候选对话 2").rect
+  let (x, y, w, h) = t.get(.Option, label="候选对话 0").rect
   // (as the semantics tree says it: what is drawn of the offers is cut to their room)
   let (_, before_y, _, _) = t.get(.Option, label="候选对话 7").rect
   if !(t.ctx().field_focused()) { panic("assertion failed at chat_refs_wbtest.mbt:24: the composer starts focused") }
-  t.drag(x + w / 2.0, y + h / 2.0, x + w / 2.0, y + h / 2.0 - 120.0)
+  t.drag(x + w / 2.0, y + h / 2.0, x + w / 2.0, y + h / 2.0 - 200.0)
   if !(t.ctx().field_focused()) { panic("assertion failed at chat_refs_wbtest.mbt:26: the composer keeps its focus") }
   if !(t.ime().0) { panic("assertion failed at chat_refs_wbtest.mbt:27: the keyboard stays open") }
   let (_, after_y, _, _) = t.get(.Option, label="候选对话 7").rect
@@ -404,12 +405,18 @@ test "words with a mark leave the field as they stand: the same inks from the fr
     out
   }
   let typed = inks()
-  if !(typed.length() == 3) { panic("assert_eq failed at chat_refs_wbtest.mbt:394") }
+  // (the field's `@` drawn as its chat's mark in the title's accent, as the message's will be: no lighter `@` glyph)
+  let at = sfbase::ref_mention_at_color(sf::theme().p.accent)
+  if !(typed.length() == 2 && !typed.contains(at)) { panic("the field's inks: \{typed.length()}") }
+  if t.ime().1 != "@首页 吧" { panic("the field's words under its marks: \{t.ime().1}") }
+  let marks = collections::arr_filter(t.drawn_instances(), fn(i) { i[5] == 11.0 && i[1] > 700.0 && i[0] > 390.0 && i[0] < 420.0 })
+  if marks.is_empty() { panic("the field drew no mark in place of its @") }
   tap_send(t)
   t.draw()
+  // (the message's mark of its chat drawn in the title's accent in its place, as the field drew it)
   if !(inks() == typed) { panic("assert_eq failed at chat_refs_wbtest.mbt:397") }
   // (what was sent as it stands in the list: its mark and words, the page made as nodes flying none of the old one's)
-  if !(t.find("@首页") is Some(_)) { panic("assertion failed at chat_refs_wbtest.mbt:399: expected true") }
+  if !(t.find("首页") is Some(_)) { panic("assertion failed at chat_refs_wbtest.mbt:399: expected true") }
   t.draw()
   if !(t.run_rects("吧").length() == 1) { panic("assertion failed at chat_refs_wbtest.mbt:401: expected true") }
 }
@@ -754,5 +761,622 @@ test "`@` just wide enough for one line, a title longer than its row and a stati
     if !(wx + ww2 <= rx + rw + 0.5 && rx + rw - (wx + ww2) <= 16.0) { panic("\{at}: when whole at the row's end: " + about_its_row(t, long)) }
     let added = collections::arr_filter(t.audit(), fn(f) { !before.contains(aw_plain(f)) })
     if !(added == []) { panic("\{at}: layout audit added faults with the @ menu open: " + added.join(" | ")) }
+  }
+}
+
+///|
+fn station_ref_tester(calls : Array[Made], why : String, owner~ : Bool = true) -> ui::Tester {
+  fake_core(calls, over=fn(name, topic) {
+    match name {
+      "chatRow" if owner => {
+        let chat = sffixture::row("c1", "整理发布清单", "ws1/st1", "", collections::ordered_map_from_array([("mayMove", codec::Json::True)]))
+        sfbase::Topic::{ ..topic, value: Some(chat) }
+      }
+      "stationMove" => {
+        let said = "{\"to\":\"\",\"toName\":\"\",\"targets\":[{\"station\":\"st2\",\"name\":\"Maple\",\"free\":\"\",\"why\":" + codec::Json::String(why).stringify() + "}],\"canMove\":true,\"active\":false,\"title\":\"\",\"count\":\"\",\"note\":\"\",\"allThere\":false,\"modules\":[],\"nothing\":\"\"}"
+        sfbase::Topic::{ ..topic, value: match codec::parse_json(said) { Ok(v) => Some(v); Err(_) => None } }
+      }
+      _ => topic
+    }
+  })
+}
+
+///|
+test "station mention by name inserts an atomic link without moving the chat" {
+  let calls : Array[Made] = []
+  let t = station_ref_tester(calls, "")
+  t.tap_text("发消息")
+  t.type_text("移交给 #map")
+  t.run_for(ui::move_most_ms)
+  if t.find("迁移到此设备") is None { panic("missing move action") }
+  t.key(ui::key_code_enter)
+  t.draw()
+  if t.ime().1 != "移交给 #Maple " { panic("unexpected station mention " + t.ime().1) }
+  if !named(calls, "move.start").is_empty() || !named(calls, "chat.send").is_empty() { panic("Enter must only insert") }
+  tap_send(t)
+  let text = settings::text(Some(named(calls, "chat.send")[0].params), "text")
+  if !text.contains("[Maple](") || !text.contains("/w/ws1/s/st2)") { panic("missing station link in " + text) }
+}
+
+///|
+test "station mention offers a separate move action for an eligible target" {
+  let calls : Array[Made] = []
+  let t = station_ref_tester(calls, "")
+  t.tap_text("发消息")
+  t.type_text("#")
+  t.run_for(ui::move_most_ms)
+  if t.find("当前设备") is None || t.find("Maple") is None { panic("expected current and target stations") }
+  t.tap_text("迁移到此设备")
+  t.draw()
+  let moves = named(calls, "move.start")
+  if moves.length() != 1 || !named(calls, "chat.send").is_empty() { panic("expected exactly one move") }
+  let p = Some(moves[0].params)
+  if settings::text(p, "station") != "ws1/st1" || settings::text(p, "to") != "st2" || settings::text(p, "module") != "chats" || settings::text(p, "item") != "s-c1" || settings::text(p, "files") != "without" || settings::flag(p, "withNeeds") { panic("wrong chat or target") }
+}
+
+///|
+test "station mention remains available without move permission or when the target is blocked" {
+  for owner in [true, false] {
+    let calls : Array[Made] = []
+    let t = station_ref_tester(calls, "设备离线", owner~)
+    t.tap_text("发消息")
+    t.type_text("#")
+    t.run_for(ui::move_most_ms)
+    if t.find("迁移到此设备") is Some(_) || t.find("设备离线").is_some() != owner { panic("incorrect eligibility") }
+    t.tap_text("Maple")
+    t.draw()
+    if t.ime().1 != "#Maple " || !named(calls, "move.start").is_empty() { panic("station selection should only insert") }
+    t.backspace()
+    t.backspace()
+    if t.ime().1 != "" { panic("backspace must remove the whole station") }
+  }
+}
+
+///|
+test "station mention only lists stations for bare # and chats for bare @" {
+  let calls : Array[Made] = []
+  let t = station_ref_tester(calls, "")
+  t.tap_text("发消息")
+  t.type_text("@")
+  t.run_for(ui::move_most_ms)
+  if t.find("引用对话") is None || t.find("Station") is Some(_) || t.find("迁移到此设备") is Some(_) { panic("expected chat menu only") }
+  t.get(.Option, label="登录页在 Safari 上没反应") |> ignore
+  t.backspace()
+  t.type_text("#")
+  t.run_for(ui::move_most_ms)
+  if t.find("引用对话") is Some(_) || t.find("Station") is None || t.find("迁移到此设备") is None { panic("expected stations only") }
+  let (x, y, w, h) = t.get(.Option, label="Maple").rect
+  t.tap(x + w / 3.0, y + h / 2.0)
+  t.draw()
+  if t.ime().1 != "#Maple " || !named(calls, "move.start").is_empty() { panic("expected a station mention from bare #") }
+}
+
+///|
+test "station mention supports Escape, arrow keys and Tab without moving" {
+  let calls : Array[Made] = []
+  let t = station_ref_tester(calls, "")
+  t.tap_text("发消息")
+  t.type_text("#")
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_escape)
+  t.type_text("Map")
+  t.run_for(ui::move_most_ms)
+  if t.find("Station") is Some(_) || t.ime().1 != "#Map" { panic("Escape should keep the query as plain text") }
+  for _ in 0..<4 { t.backspace() }
+  t.type_text("#")
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_code_down)
+  t.key(ui::key_tab)
+  t.draw()
+  if t.ime().1 != "#Maple " || !named(calls, "move.start").is_empty() { panic("expected the second station") }
+}
+
+///|
+test "station mention leaves headings and unmatched issue numbers as text" {
+  let calls : Array[Made] = []
+  let t = station_ref_tester(calls, "")
+  t.tap_text("发消息")
+  for part in ["# ", "标题 ", "##", " #12860"] {
+    t.type_text(part)
+    t.run_for(ui::move_most_ms)
+    if t.find("Station") is Some(_) || t.find("引用对话") is Some(_) { panic("unexpected menu for " + part) }
+  }
+  if t.ime().1 != "# 标题 ## #12860" { panic("changed ordinary text") }
+}
+
+///|
+test "station mention search leaves @station available as a chat title query" {
+  let calls : Array[Made] = []
+  let t = fake_core(calls, over=fn(name, topic) {
+    if name != "chatSearch" { return topic }
+    let chat = sffixture::row("station-docs", "Station docs", "ws1/st1", "", collections::ordered_map_new())
+    sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([chat]))]))) }
+  })
+  t.tap_text("发消息")
+  t.type_text("@station")
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_code_enter)
+  t.draw()
+  if t.ime().1 != "@Station docs " { panic("station must be a normal search term") }
+}
+
+///|
+test "station mention draws its station icon inline at the prefix through edits and draft restore" {
+  let calls : Array[Made] = []
+  let t = station_ref_tester(calls, "")
+  t.tap_text("发消息")
+  t.type_text("发给 #map")
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_code_enter)
+  let key = "ws1/st1:s-c1"
+  let field = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, key)).field
+  let check = fn(at : Int) {
+    t.run_for(ui::move_most_ms)
+    let marks = sfbase::refs_inlines_by(key)(field.text())
+    if marks.length() != 1 || marks[0].from != at || marks[0].to != at + 1 || marks[0].runs.length() != 1 || marks[0].runs[0].drawing != sf::station_glyph_drawing("laptop") {
+      panic("expected Maple's inline laptop drawing at offset " + at.to_string())
+    }
+  }
+  check(3)
+  let saved = sfbase::refs_serialized(key, field)
+  field.pick(0, 0)
+  t.compose("han")
+  check(3)
+  t.compose("")
+  t.type_text("🌙\n")
+  check(6)
+  sfbase::refs_put(key, field, "")
+  t.draw()
+  sfbase::refs_put(key, field, saved)
+  check(3)
+  if t.ime().1 != "发给 #Maple " { panic("the icon changed the draft") }
+  t.backspace()
+  t.backspace()
+  t.run_for(ui::move_most_ms)
+  if t.ime().1 != "发给 " || !sfbase::refs_station_spans(key, field).is_empty() { panic("station not removed as one mention") }
+}
+
+///|
+test "station mention and chat mention in one draft keep separate links" {
+  let calls : Array[Made] = []
+  let t = station_ref_tester(calls, "")
+  t.tap_text("发消息")
+  t.type_text("#Map")
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_code_enter)
+  t.type_text("@首页")
+  t.run_for(ui::move_most_ms)
+  t.tap_text("首页的列表改成按天分组")
+  t.run_for(ui::move_most_ms)
+  if t.ime().1 != "#Maple @首页的列表改成按天分组 " { panic("wrong mixed draft " + t.ime().1) }
+  let key = "ws1/st1:s-c1"
+  let field = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, key)).field
+  let marks = sfbase::refs_inlines_by(key)(field.text())
+  let stations = sfbase::refs_station_spans(key, field)
+  if marks.length() != 2 || marks[0].from != 0 || marks[0].runs[0].drawing != sf::station_glyph_drawing("laptop") || marks[1].from != 7 || stations.length() != 1 || stations[0].1 != 0 {
+    panic("expected Maple's station icon at # and chat marks at @")
+  }
+  let saved = sfbase::refs_serialized(key, field)
+  if !saved.starts_with("[Maple](") || !saved.contains("/w/ws1/s/st2) [首页的列表改成按天分组](") || !saved.contains("/chats/") {
+    panic("wrong mixed links " + saved)
+  }
+  if !named(calls, "move.start").is_empty() { panic("picking a mention moved the chat") }
+}
+
+///|
+test "words with a mark sent, the core not answering yet: the row on its way leads its reference with its chat's makers' marks from its first frame, never the still.fail mark" {
+  new_run()
+  sfbase::refs_reset()
+  let base = sffixture::fixture("chat")
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name != "ref.words" && name != "chat.send" {
+      (base.call)(name, params, done)
+    }
+  } }
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/chat_refs_wbtest.mbt:335:11-335:100@stillfail")
+  t.run_for(ui::move_most_ms)
+  t.tap_text("发消息")
+  // (a chat of three makers and more: its row's, as the field reads it)
+  t.paste("[迁移数据库的演练](https://app.still.fail/w/ws1/s/st2/chats/s-c9)")
+  t.type_text(" 吧")
+  t.draw()
+  tap_send(t)
+  t.draw()
+  if sfbase::sending_of("ws1/st1\u{1}s-c1").length() != 1 { panic("not on its way") }
+  let (_, words, _, _) = t.ime()
+  if words != "" { panic("the field not emptied: " + words) }
+  // (its row on its way, as drawn the frame it was sent: three marks before its title, on its line)
+  let title = t.run_rects("迁移数据库的演练")
+  if title.length() == 0 { panic("its title not drawn") }
+  let (x, y, _, h) = title[0]
+  let marks = collections::arr_filter(t.drawn_instances(), fn(i) { i[5] == 11.0 && i[0] < x && i[0] > x - 70.0 && i[1] + i[3] / 2.0 > y && i[1] + i[3] / 2.0 < y + h })
+  if marks.length() != 3 { panic("its makers' marks the frame it is sent: \{marks.length()} title \{x},\{y},\{h} " + collections::arr_map(marks, fn(i) { "(\{i[0]},\{i[1]},\{i[2]},\{i[3]})" }).join(" ")) }
+  sfbase::refs_reset()
+}
+
+///|
+test "composer @ offers workspace members excluding self and serializes picked member as mailto link" {
+  let calls : Array[Made] = []
+  let t = fake_core(calls)
+  t.tap_text("发消息")
+  // Typing @li should NOT list self (林 / lin@example.com)
+  t.type_text("@lin")
+  t.run_for(ui::move_most_ms)
+  if t.find("lin@example.com") is Some(_) { panic("self must not appear in @ member offers") }
+  // Clear and type @an -> matches Ana (ana@example.com)
+  t.backspace()
+  t.backspace()
+  t.backspace()
+  t.type_text("an")
+  t.run_for(ui::move_most_ms)
+  if t.find("成员") is Option::None { panic("expected 成员 section header") }
+  if t.find("Ana") is Option::None || t.find("ana@example.com") is Option::None { panic("expected Ana member offer") }
+  t.tap_text("Ana")
+  t.run_for(ui::move_most_ms)
+  if t.ime().1 != "@Ana " { panic("expected @Ana , got: " + t.ime().1) }
+  let key = "ws1/st1:s-c1"
+  let field = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, key)).field
+  let saved = sfbase::refs_serialized(key, field)
+  if saved != "[@Ana](mailto:ana@example.com) " { panic("unexpected serialized member mention: " + saved) }
+  // Member mention keeps @ text (no chat/station inline icon replacement)
+  let inlines = sfbase::refs_inlines_by(key)(field.text())
+  if !inlines.is_empty() { panic("member mention must not replace @ with chat/station icon") }
+  // Email prefix match: @zhou matches 周 (zhou@example.com)
+  t.type_text("@zhou")
+  t.run_for(ui::move_most_ms)
+  if t.find("周") is Option::None { panic("expected email prefix match for 周") }
+  t.key(ui::key_code_enter)
+  t.run_for(ui::move_most_ms)
+  let saved2 = sfbase::refs_serialized(key, field)
+  if saved2 != "[@Ana](mailto:ana@example.com) [@周](mailto:zhou@example.com) " { panic("unexpected two member mentions: " + saved2) }
+  // Backspace removes space, second backspace removes @周 atomically
+  t.backspace()
+  t.backspace()
+  t.draw()
+  if t.ime().1 != "@Ana " { panic("member mention not deleted atomically: " + t.ime().1) }
+  // Send the message: bubble renders @Ana and tapping it does not open a mail client or link.parse
+  tap_send(t)
+  t.run_for(sfbase::flight_ms)
+  let ana_rects = t.run_rects("Ana")
+  if ana_rects.is_empty() { panic("sent bubble must render @Ana") }
+  let (ax, ay, aw, ah) = ana_rects[ana_rects.length() - 1]
+  t.tap(ax + aw / 2.0, ay + ah / 2.0)
+  t.draw()
+  if !named(calls, "link.parse").is_empty() { panic("tapping member mention must not call link.parse") }
+}
+
+///|
+test "composer @ caps member offers at 5 (empty query) / 8 (with query) and keeps chat candidates visible" {
+  let members : Array[codec::Json] = [
+    codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("u0")), ("email", codec::Json::String("lin@example.com")), ("name", codec::Json::String("林")), ("role", codec::Json::String("owner"))])),
+  ]
+  for i in 0..<30 {
+    members.push(codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("m" + i.to_string())), ("email", codec::Json::String("member" + i.to_string() + "@example.com")), ("name", codec::Json::String("Member " + i.to_string())), ("role", codec::Json::String("member"))])))
+  }
+  let chat_rows : Array[codec::Json] = [
+    sffixture::row("ref-keep", "保留对话候选", "ws1/st1", "刚才", collections::ordered_map_new()),
+  ]
+  let calls : Array[Made] = []
+  let t = fake_core(calls, over=fn(name, topic) {
+    if name == "workspace" {
+      sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("members", codec::Json::Array(members))]))) }
+    } else if name == "chatSearch" {
+      sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(chat_rows))]))) }
+    } else {
+      topic
+    }
+  })
+  t.tap_text("发消息")
+  t.type_text("@")
+  t.run_for(ui::move_most_ms)
+  if t.find("Member 0") is Option::None || t.find("Member 4") is Option::None { panic("expected first 5 members on empty query") }
+  if t.find("Member 5") is Some(_) { panic("empty query must cap member offers at 5") }
+  if t.find("保留对话候选") is Option::None { panic("chat candidates must remain present beside capped members") }
+  t.type_text("member")
+  t.run_for(ui::move_most_ms)
+  if t.find("Member 7") is Option::None { panic("expected 8th member on non-empty query") }
+  if t.find("Member 8") is Some(_) { panic("non-empty query must cap member offers at 8") }
+}
+
+///|
+test "composer @ omits member offers when the chat station lacks memberMentions capability" {
+  let calls : Array[Made] = []
+  let old_stations = codec::Json::Array([
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("station", codec::Json::String("ws1/st1")),
+      ("id", codec::Json::String("st1")),
+      ("name", codec::Json::String("Willow")),
+      ("online", codec::Json::True),
+      ("overview", codec::Json::Object(collections::ordered_map_from_array([
+        ("features", codec::Json::Array([codec::Json::String("plugins")])),
+      ]))),
+    ])),
+  ])
+  let t = fake_core(calls, over=fn(name, topic) {
+    if name == "stations" {
+      sfbase::Topic::{ ..topic, value: Some(old_stations) }
+    } else {
+      topic
+    }
+  })
+  t.tap_text("发消息")
+  t.type_text("@")
+  t.run_for(ui::move_most_ms)
+  if t.find("成员") is Some(_) || t.find("Ana") is Some(_) { panic("old station without memberMentions capability must not offer members") }
+}
+
+///|
+test "composer @ hides member group while me is unloaded and shows members excluding self once me arrives" {
+  let me_loaded = signals::signal(false)
+  let calls : Array[Made] = []
+  let t = fake_core(calls, over=fn(name, topic) {
+    if name == "workspaces" && !me_loaded.get() {
+      match topic.value {
+        Some(codec::Json::Array(accounts)) => {
+          let stripped : Array[codec::Json] = []
+          for a in accounts {
+            match a {
+              codec::Json::Object(obj) => {
+                let copy : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+                obj.each(fn(k, v) {
+                  if k == "account" {
+                    copy.set(k, codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("")), ("email", codec::Json::String(""))])))
+                  } else {
+                    copy.set(k, v)
+                  }
+                })
+                stripped.push(codec::Json::Object(copy))
+              }
+              _ => stripped.push(a)
+            }
+          }
+          sfbase::Topic::{ ..topic, value: Some(codec::Json::Array(stripped)) }
+        }
+        _ => topic
+      }
+    } else {
+      topic
+    }
+  })
+  t.tap_text("发消息")
+  t.type_text("@")
+  t.run_for(ui::move_most_ms)
+  if t.find("成员") is Some(_) || t.find("lin@example.com") is Some(_) || t.find("Ana") is Some(_) {
+    panic("member group must be hidden while me email is unloaded")
+  }
+  me_loaded.set(true)
+  t.run_for(ui::move_most_ms)
+  if t.find("成员") is Option::None || t.find("Ana") is Option::None {
+    panic("member group should appear once me arrives")
+  }
+  if t.find("lin@example.com") is Some(_) {
+    panic("self must remain excluded once me arrives")
+  }
+}
+
+///|
+test "composer @ filters out members with invalid emails that cannot round-trip" {
+  let members : Array[codec::Json] = [
+    codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("u0")), ("email", codec::Json::String("lin@example.com")), ("name", codec::Json::String("林")), ("role", codec::Json::String("owner"))])),
+    codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("u1")), ("email", codec::Json::String("ana#ops@example.com")), ("name", codec::Json::String("BadHash")), ("role", codec::Json::String("member"))])),
+    codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("u2")), ("email", codec::Json::String("ana@example.com")), ("name", codec::Json::String("Ana")), ("role", codec::Json::String("member"))])),
+  ]
+  let calls : Array[Made] = []
+  let t = fake_core(calls, over=fn(name, topic) {
+    if name == "workspace" {
+      sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("members", codec::Json::Array(members))]))) }
+    } else {
+      topic
+    }
+  })
+  t.tap_text("发消息")
+  t.type_text("@")
+  t.run_for(ui::move_most_ms)
+  if t.find("BadHash") is Some(_) || t.find("ana#ops@example.com") is Some(_) {
+    panic("member with invalid email must not be offered in @ menu")
+  }
+  if t.find("Ana") is Option::None {
+    panic("valid member Ana must still be offered")
+  }
+}
+
+///|
+test "composer @ keeps keyboard highlight on original chat when workspace members arrive late" {
+  let roster_loaded = signals::signal(false)
+  let chat_rows : Array[codec::Json] = [
+    sffixture::row("ref-first", "首个候选对话", "ws1/st1", "刚才", collections::ordered_map_new()),
+  ]
+  let calls : Array[Made] = []
+  let t = fake_core(calls, over=fn(name, topic) {
+    if name == "workspace" && !roster_loaded.get() {
+      sfbase::Topic::{ ..topic, value: Option::None }
+    } else if name == "chatSearch" {
+      sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(chat_rows))]))) }
+    } else {
+      topic
+    }
+  })
+  t.tap_text("发消息")
+  t.type_text("@")
+  t.run_for(ui::move_most_ms)
+  if t.find("首个候选对话") is Option::None || t.find("Ana") is Some(_) {
+    panic("expected only chat offer before workspace roster arrives")
+  }
+  // Members arrive after chats; Enter must still select the originally highlighted chat.
+  roster_loaded.set(true)
+  t.run_for(ui::move_most_ms)
+  if t.find("Ana") is Option::None {
+    panic("expected Ana to appear after roster arrives")
+  }
+  let (_, chat_y, _, _) = t.get(.Option, label="首个候选对话").rect
+  let (_, member_y, _, _) = t.get(.Option, label="Ana").rect
+  if !(chat_y < member_y) {
+    panic("expected chat offers above member offers: chat_y=" + dmath::format_double_shortest(chat_y) + " member_y=" + dmath::format_double_shortest(member_y))
+  }
+  t.key(ui::key_code_enter)
+  t.draw()
+  if t.ime().1 != "@首个候选对话 " {
+    panic("late-arriving members shifted keyboard highlight away from original chat: got " + t.ime().1)
+  }
+}
+
+///|
+test "composer @ places chats above members by default and waits for chatSearch before opening" {
+  let search_loaded = signals::signal(false)
+  let chat_rows : Array[codec::Json] = [
+    sffixture::row("ref-first", "首个候选对话", "ws1/st1", "刚才", collections::ordered_map_new()),
+  ]
+  let calls : Array[Made] = []
+  let t = fake_core(calls, over=fn(name, topic) {
+    if name == "chatSearch" {
+      if search_loaded.get() {
+        sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(chat_rows))]))) }
+      } else {
+        sfbase::Topic::{ ..topic, value: Option::None, error: Option::None }
+      }
+    } else {
+      topic
+    }
+  })
+  t.tap_text("发消息")
+  t.type_text("@")
+  t.draw()
+  // Before chatSearch answers (and before wait_long), the menu must not flash members on top.
+  if t.find("成员") is Some(_) || t.find("Ana") is Some(_) {
+    panic("menu must wait for chatSearch instead of flashing members first")
+  }
+  search_loaded.set(true)
+  t.run_for(ui::move_most_ms)
+  let (_, chat_head_y) = collections::opt_unwrap(t.find("引用对话"))
+  let (_, member_head_y) = collections::opt_unwrap(t.find("成员"))
+  if !(chat_head_y < member_head_y) {
+    panic("expected 引用对话 section above 成员 section")
+  }
+  let (_, chat_y, _, _) = t.get(.Option, label="首个候选对话").rect
+  let (_, member_y, _, _) = t.get(.Option, label="Ana").rect
+  if !(chat_y < member_y) {
+    panic("expected chat row above member row by default")
+  }
+  t.key(ui::key_code_enter)
+  t.draw()
+  if t.ime().1 != "@首个候选对话 " {
+    panic("Enter on default @ must pick the top chat, got: " + t.ime().1)
+  }
+}
+
+///|
+test "composer @ on new chat page offers workspace members excluding self and sends picked mention" {
+  new_run()
+  sfbase::refs_reset()
+  let base = sffixture::fixture("chat")
+  let recorded : Array[(String, codec::Json)] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    recorded.push((name, params))
+    (base.call)(name, params, done)
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/chat_refs_wbtest_test.pion:1220:11-1220:99@stillfail")
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() == sfbase::Page::NewChat) {
+    t.tap_text("新建对话")
+    t.run_for(ui::move_most_ms)
+  }
+  if !(sfbase::app.nav.top() == sfbase::Page::NewChat) {
+    panic("expected NewChat page")
+  }
+  t.tap_text("做任何事")
+  t.type_text("@")
+  t.run_for(ui::move_most_ms)
+  if t.find("成员") is Option::None {
+    panic("new chat page must show 成员 section header on @")
+  }
+  if t.find("lin@example.com") is Some(_) {
+    panic("new chat page must exclude self (lin@example.com) from member offers")
+  }
+  let _ = t.get(.Option, label="Ana")
+  t.click(.Option, label="Ana")
+  t.run_for(ui::move_most_ms)
+  t.type_text("请看新对话")
+  t.draw()
+  if t.ime().1 != "@Ana 请看新对话" {
+    panic("unexpected new-chat draft text: " + t.ime().1)
+  }
+  tap_send(t)
+  t.run_for(ui::move_most_ms)
+  let mut found_text = ""
+  for pair in recorded {
+    if pair.0 == "chat.send" {
+      found_text = settings::text(Some(pair.1), "text")
+      break
+    }
+  }
+  if found_text != "[@Ana](mailto:ana@example.com) 请看新对话" {
+    panic("new chat send must serialize picked member mention; recorded=" + collections::arr_map(recorded, fn(p) { p.0 }).join(",") + " found=" + found_text)
+  }
+  sfbase::refs_reset()
+}
+
+///|
+test "composer @ resolves multi-account identity by explicit ownedWorkspaces regardless of order and hides members when ownership is undetermined" {
+  let make_acc = fn(sub : String, email : String, owned : Array[String], include_owned : Bool) -> codec::Json {
+    let ws = codec::Json::Object(collections::ordered_map_from_array([
+      ("id", codec::Json::String("ws1")),
+      ("name", codec::Json::String("星火工作室")),
+    ]))
+    let pairs : Array[(String, codec::Json)] = [
+      ("account", codec::Json::Object(collections::ordered_map_from_array([
+        ("sub", codec::Json::String(sub)),
+        ("email", codec::Json::String(email)),
+        ("name", codec::Json::String(sub)),
+      ]))),
+      ("workspaces", codec::Json::Array([ws])),
+    ]
+    if include_owned {
+      pairs.push(("ownedWorkspaces", codec::Json::Array(collections::arr_map(owned, fn(id) { codec::Json::String(id) }))))
+    }
+    codec::Json::Object(collections::ordered_map_from_array(pairs))
+  }
+  let acc_a = make_acc("u-a", "lin@example.com", [], true)
+  let acc_b = make_acc("u-b", "ana@example.com", ["ws1"], true)
+  // 1) Order [A, B] -> B (ana@example.com) owns ws1 -> Ana excluded, Lin offered.
+  // 2) Order [B, A] -> B (ana@example.com) owns ws1 -> Ana excluded, Lin offered.
+  for order in [[acc_a, acc_b], [acc_b, acc_a]] {
+    let calls : Array[Made] = []
+    let t = fake_core(calls, over=fn(name, topic) {
+      if name == "workspaces" {
+        sfbase::Topic::{ ..topic, value: Some(codec::Json::Array(order)) }
+      } else {
+        topic
+      }
+    })
+    t.tap_text("发消息")
+    t.type_text("@")
+    t.run_for(ui::move_most_ms)
+    if t.find("lin@example.com") is Option::None {
+      panic("explicit owner B must keep A (lin@example.com) in member offers")
+    }
+    if t.find("ana@example.com") is Some(_) {
+      panic("explicit owner B (ana@example.com) must be excluded from member offers regardless of account order")
+    }
+  }
+  // 3) Ownership undetermined (both list ws1, neither owns it) -> member group hidden, chat candidates still shown.
+  let acc_a_none = make_acc("u-a", "lin@example.com", [], true)
+  let acc_b_none = make_acc("u-b", "ana@example.com", [], true)
+  let calls3 : Array[Made] = []
+  let t3 = fake_core(calls3, over=fn(name, topic) {
+    if name == "workspaces" {
+      sfbase::Topic::{ ..topic, value: Some(codec::Json::Array([acc_a_none, acc_b_none])) }
+    } else {
+      topic
+    }
+  })
+  t3.tap_text("发消息")
+  t3.type_text("@")
+  t3.run_for(ui::move_most_ms)
+  if t3.find("成员") is Some(_) || t3.find("ana@example.com") is Some(_) || t3.find("lin@example.com") is Some(_) {
+    panic("undetermined multi-account ownership must hide member group")
+  }
+  if t3.find("引用对话") is Option::None {
+    panic("chat candidates must still be shown when member ownership is undetermined")
   }
 }

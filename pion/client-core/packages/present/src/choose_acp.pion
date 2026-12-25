@@ -3,6 +3,78 @@
 
 import "base_codec"
 import "i18n"
+import "views"
+
+/// The built-in Qoder profiles use one edition's CLI and the default ACP arguments.
+pub fn qoder_profile_edition(profile : base_codec::Json) -> Option[String] {
+  if cj_string(profile, "runtime") != Some("acp") { return None }
+  let spec = cj_at(profile, "acp")
+  if cj_string(spec, "builtin") is Some(id) && fm_is_qoder(id) { return Some(id) }
+  // Profiles from the original picker only have the command and args.
+  if ch_strings(cj_arr(spec, "args")) != ["--acp"] { return None }
+  match cj_string(spec, "command") {
+    Some("qodercli") => Some("qoder")
+    Some("qoderclicn") => Some("qodercn")
+    _ => None
+  }
+}
+
+// Only the selected profile can name a concrete model. Never infer the ID
+// from a default or use a different account's name for a saved choice.
+pub fn qoder_model_title(profile : base_codec::Json, model : String) -> Option[String] {
+  if model == "" || qoder_profile_edition(profile).is_none() { return None }
+  let name = match cj_text(cj_at(cj_at(profile, "check"), "acpModelNames"), model) { Some(n) => n; None => return None }
+  let suffix = " (default)"
+  if name.length() > suffix.length() && name.ends_with(suffix) {
+    Some(name.slice(0, name.length() - suffix.length()))
+  } else { Some(name) }
+}
+
+// Keep the edition searchable in the list. Both editions may offer the
+// same ID under the same name or under different names.
+fn acp_model_name(model : String, profiles : Array[base_codec::Json]) -> String {
+  let titles : Array[String] = []
+  let editions : Map[String, Array[String]] = Map::new()
+  for p in profiles {
+    let edition = match qoder_profile_edition(p) { Some(id) => runtime_label(id); None => continue }
+    let title = match qoder_model_title(p, model) { Some(n) => n; None => continue }
+    match editions.get(title) {
+      Some(labels) => if !labels.contains(edition) { labels.push(edition) }
+      None => { titles.push(title); editions.set(title, [edition]) }
+    }
+  }
+  let names : Array[String] = []
+  for title in titles { names.push(title + " · " + editions.get(title).unwrap_or([]).join(" / ")) }
+  if names.is_empty() { model } else { names.join(" / ") }
+}
+
+/// The closed picker shows the account separately. Keep its searchable
+/// option intact and use only the bound account's model name on the button.
+pub fn selected_option(option : base_codec::Json, value : base_codec::Json, overview : base_codec::Json) -> base_codec::Json {
+  if cj_string(value, "runtime") != Some("acp") || cj_true(option, "acpDefault") { return option }
+  let model = match cj_text(value, "model") { Some(m) => m; None => return option }
+  let id = match cj_text(value, "profile") { Some(p) => p; None => return option }
+  let title = qoder_model_title(overview_profile(overview, id), model).unwrap_or(model)
+  if cj_string(option, "name") == Some(title) { option } else { cj_with(option, "name", base_codec::json_str(title)) }
+}
+
+/// Short Kimi IDs and Qoder aliases need a profile. Do not read one for
+/// other agents, or infer a default model for a session with no ID.
+pub fn agent_model_display(raw : base_codec::Json, profile : (String) -> base_codec::Json, lang : String) -> Option[views::AgentModelDisplay] {
+  let model = match cj_text(raw, "model") { Some(m) => m; None => return None }
+  let acp = cj_string(raw, "runtime") == Some("acp")
+  if !acp && !kimi_code_model(model) { return None }
+  let pid = match cj_text(raw, "profile") { Some(id) => id; None => return None }
+  let p = profile(pid)
+  let effort = cj_text(raw, "effort")
+  if !acp {
+    if !kimi_code_profile(p) { return None }
+    return Some(views::AgentModelDisplay::{ name: views::model_display_name(model), label: views::format_agent_label(Some(model), effort, lang=lang), maker: views::maker_of_model("kimi", lang=lang) })
+  }
+  let name = match qoder_model_title(p, model) { Some(n) => n; None => return None }
+  let label = match effort { Some(e) => name + " · " + effort_label(e, lang); None => name }
+  Some(views::AgentModelDisplay::{ name, label, maker: views::maker_of_model(model, lang=lang) })
+}
 
 /// Match an option by exact `model` or `ids` filtered to `runtime` first (disambiguates ACP vs built-in model IDs).
 pub fn option_of_by_runtime(options : Array[base_codec::Json], id : String, runtime : Option[String]) -> Option[base_codec::Json] {
@@ -36,6 +108,7 @@ pub fn option_of_acp_default(options : Array[base_codec::Json], runtime : Option
           return Some(options[i])
         }
       }
+      return None
     }
     _ => ()
   }
@@ -63,10 +136,52 @@ pub fn lock_acp_account(runtime : Option[String], entry : Option[base_codec::Jso
         Some(pid) => Some(pid)
         None => cj_string(accounts[0], "id")
       }
-      _ => cj_string(accounts[0], "id")
+      _ => {
+        for account in accounts {
+          if cj_true(account, "current") {
+            match cj_string(account, "id") {
+              Some(id) => return (Some(id), None)
+              None => ()
+            }
+          }
+        }
+        cj_string(accounts[0], "id")
+      }
     }
   }
   (p, None)
+}
+
+fn option_profile_names(opt : base_codec::Json) -> Array[String] {
+  let names : Array[String] = []
+  match cj_get(opt, "accounts") {
+    Some(base_codec::Json::Obj(by_rt)) => {
+      for pair in by_rt {
+        match pair.1 {
+          base_codec::Json::Arr(accts) => {
+            for a in accts {
+              match cj_string(a, "name") {
+                Some(nm) if nm.length() > 0 && !ch_has(names, nm) => names.push(nm)
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  match cj_string(cj_at(opt, "borrow"), "profileName") {
+    Some(nm) if nm.length() > 0 && !ch_has(names, nm) => names.push(nm)
+    _ => ()
+  }
+  if names.length() == 0 {
+    for nm in ch_strings(cj_arr(opt, "profiles")) {
+      if nm.length() > 0 && !ch_has(names, nm) { names.push(nm) }
+    }
+  }
+  names
 }
 
 /// Project an internal model option to only the `ModelOption` fields exposed by `PickView`.
@@ -74,12 +189,8 @@ pub fn pick_option_view(
   opt : base_codec::Json,
   extra : Option[(base_codec::Json, Option[String], Option[String], Bool)] = None,
 ) -> base_codec::Json {
-  let fs : Array[(String, base_codec::Json)] = [
-    ("model", cj_at(opt, "model")),
-    ("name", cj_at(opt, "name")),
-    ("ids", cj_at(opt, "ids")),
-    ("runtimes", cj_at(opt, "runtimes")),
-  ]
+  // SH_ModelOption order lets shape conformance retain the object.
+  let fs : Array[(String, base_codec::Json)] = [("model", cj_at(opt, "model"))]
   if cj_true(opt, "acpDefault") {
     fs.push(("acpDefault", base_codec::json_bool(true)))
   }
@@ -87,18 +198,19 @@ pub fn pick_option_view(
     Some(pid) => fs.push(("acpProfile", base_codec::json_str(pid)))
     None => ()
   }
-  for k in ["shortName", "family", "maker", "spent", "availability", "fromText", "fromStation"] {
-    match cj_get(opt, k) {
-      Some(v) => fs.push((k, v))
-      None => ()
-    }
+  fs.push(("name", cj_at(opt, "name")))
+  for k in ["shortName", "family", "ids", "maker", "runtimes", "spent", "availability", "fromText", "fromStation"] {
+    let v = cj_at(opt, k)
+    if k == "ids" || k == "runtimes" || !cj_none(v) { fs.push((k, v)) }
   }
   match extra {
     Some((usual, usual_text, usual_most, liked)) => {
-      fs.push(("usual", usual))
-      fs.push(("usualText", cj_opt_str(usual_text)))
-      fs.push(("usualMost", cj_opt_str(usual_most)))
+      if !cj_none(usual) { fs.push(("usual", usual)) }
+      if usual_text.is_some() { fs.push(("usualText", cj_opt_str(usual_text))) }
+      if usual_most.is_some() { fs.push(("usualMost", cj_opt_str(usual_most))) }
       fs.push(("liked", base_codec::json_bool(liked)))
+      let profiles = option_profile_names(opt)
+      if profiles.length() > 0 { fs.push(("profiles", ch_str_arr(profiles))) }
     }
     None => ()
   }

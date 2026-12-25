@@ -1,0 +1,364 @@
+// What still.fail and monoid say to each other on one device as a person goes on in monoid with the account they have
+// in still.fail: the intent (kept by still.fail as they press the switch), the request monoid makes of it, signed with
+// the device's three keys, and the answer. Pure: forms, the bytes signed and their checks, no IO and no clock.
+//
+// The request's fields are one canonical form, each key signing it under a tag of its own, so no signature stands for
+// another's and none of a field can be changed. The answer is a hint alone: the lock decides who is on it.
+
+import "base_codec"
+import "crypto"
+import "form"
+import "vault_core"
+
+let HANDOVER_TAG_BASE : String = "monoid-handover-v1:base"
+let HANDOVER_TAG_PERSON : String = "monoid-handover-v1:person"
+let HANDOVER_TAG_SIGN : String = "monoid-handover-v1:sign"
+
+/// How long an intent stands after the press, and a request after it is made (seconds).
+pub let HANDOVER_INTENT_SECS : Int64 = 86400L
+pub let HANDOVER_REQUEST_SECS : Int64 = 600L
+/// How far another app's clock reading may stand ahead (one device, one clock: a step of it alone).
+let HANDOVER_SKEW_SECS : Int64 = 60L
+/// The most a message over the device's own channel holds.
+pub let HANDOVER_MOST_BYTES : Int = 16384
+
+/// What the person pressed in still.fail, as monoid reads it. `email` is only what monoid shows.
+pub struct HandoverIntent {
+  pub nonce : String
+  pub sub : String
+  pub email : String
+  pub channel : String
+  pub cloud_origin : String
+  pub exp : Int64
+}
+
+/// monoid's request: the sign-in it began, its device and keys, for that intent alone.
+pub struct HandoverRequest {
+  pub id : String
+  pub login : String
+  pub challenge : String
+  pub nonce : String
+  pub sub : String
+  pub channel : String
+  pub cloud_origin : String
+  pub base : String
+  pub key : String
+  pub sign_key : String
+  pub label : String
+  pub exp : Int64
+}
+
+/// The three signatures of a request, each lower-case hex.
+pub struct HandoverSigs {
+  pub base : String
+  pub person : String
+  pub sign : String
+}
+
+/// How the request ended. `Signed`: this device is on the person's lock of `root`. `SignedInOnly`: the sign-in stands
+/// and the device is still to be approved. `Refused`: neither; the person presses the switch again. `Fallback`: this way
+/// cannot be used here; sign in, then approve with the code. `TooManySessions`: the account is signed in on as many devices
+/// as it may be; the person signs out of one, then presses the switch again.
+pub enum HandoverEnd {
+  Signed
+  SignedInOnly
+  Refused
+  Fallback
+  TooManySessions
+}
+
+/// A workspace whose lock binds the person, and whether the device was put in it.
+pub struct HandoverSpace {
+  pub ws : String
+  pub ok : Bool
+}
+
+pub struct HandoverAnswer {
+  pub id : String
+  pub nonce : String
+  pub end : HandoverEnd
+  pub sub : String
+  pub root : Option[String]
+  pub by : String
+  pub spaces : Array[HandoverSpace]
+}
+
+fn hw_hex(s : String, n : Int) -> Bool {
+  if s.length() != n {
+    return false
+  }
+  for i in 0..<n {
+    let u = s.code_unit_at(i)
+    if !((u >= 48 && u <= 57) || (u >= 97 && u <= 102)) {
+      return false
+    }
+  }
+  true
+}
+
+fn hw_channel(s : String) -> Bool { s == "stable" || s == "beta" }
+
+/// A field said as text, within `most` bytes; `empty`: whether it may say nothing.
+fn hw_text(j : base_codec::Json, key : String, most : Int, empty : Bool = false) -> Option[String] {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Str(s)) => if s.length() > most || (s.length() == 0 && !empty) { None } else { Some(s) }
+    _ => None
+  }
+}
+
+fn hw_secs(j : base_codec::Json, key : String) -> Option[Int64] {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Num(n, _)) => if n >= 0.0 && n <= 9007199254740991.0 && n.floor() == n { Some(n.to_int64()) } else { None }
+    _ => None
+  }
+}
+
+fn hw_v1(j : base_codec::Json) -> Bool { hw_secs(j, "v") == Some(1L) }
+
+fn hw_parse(text : String) -> Option[base_codec::Json] {
+  if text.length() > HANDOVER_MOST_BYTES {
+    return None
+  }
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => Some(j)
+    base_codec::JsonParseResult::Err(_) => None
+  }
+}
+
+pub fn HandoverIntent::to_json(self : HandoverIntent) -> base_codec::Json {
+  base_codec::json_obj([
+    ("v", base_codec::json_int(1)),
+    ("nonce", base_codec::json_str(self.nonce)),
+    ("sub", base_codec::json_str(self.sub)),
+    ("email", base_codec::json_str(self.email)),
+    ("channel", base_codec::json_str(self.channel)),
+    ("cloud_origin", base_codec::json_str(self.cloud_origin)),
+    ("exp", base_codec::json_int64(self.exp)),
+  ])
+}
+
+pub fn handover_intent_of(j : base_codec::Json) -> Option[HandoverIntent] {
+  match (hw_v1(j), hw_text(j, "nonce", 32), hw_text(j, "sub", 256), hw_text(j, "email", 320, empty=true), hw_text(j, "channel", 8), hw_text(j, "cloud_origin", 256), hw_secs(j, "exp")) {
+    (true, Some(nonce), Some(sub), Some(email), Some(channel), Some(cloud), Some(exp)) =>
+    if hw_hex(nonce, 32) && hw_channel(channel) {
+      Some(HandoverIntent::{ nonce: nonce, sub: sub, email: email, channel: channel, cloud_origin: cloud, exp: exp })
+    } else {
+      None
+    }
+    _ => None
+  }
+}
+
+/// The intent as it came over the channel, None where it is not one.
+pub fn handover_intent_read(text : String) -> Option[HandoverIntent] {
+  match hw_parse(text) {
+    Some(j) => handover_intent_of(j)
+    None => None
+  }
+}
+
+fn HandoverRequest::fields(self : HandoverRequest) -> Array[(String, String)] {
+  [
+    ("id", self.id),
+    ("login", self.login),
+    ("challenge", self.challenge),
+    ("nonce", self.nonce),
+    ("sub", self.sub),
+    ("channel", self.channel),
+    ("cloud_origin", self.cloud_origin),
+    ("base", self.base),
+    ("key", self.key),
+    ("sign_key", self.sign_key),
+    ("label", self.label),
+  ]
+}
+
+/// The sha256 of the request's canonical form: what each key signs under its tag, and what an intent is bound to.
+fn HandoverRequest::hash(self : HandoverRequest) -> Option[Bytes] {
+  let fs : Array[(String, form::Json)] = [("v", form::Json::Num(1.0)), ("exp", form::Json::Num(self.exp.to_double()))]
+  for f in self.fields() {
+    fs.push((f.0, form::Json::Str(f.1)))
+  }
+  match form::canonical(form::Json::Obj(fs)) {
+    Ok(t) => Some(crypto::sha256(t.to_bytes()))
+    Err(_) => None
+  }
+}
+
+/// The request's digest as it is kept beside the intent it is bound to.
+pub fn HandoverRequest::digest(self : HandoverRequest) -> String {
+  match self.hash() {
+    Some(h) => base_codec::hex_encode(h)
+    None => ""
+  }
+}
+
+fn HandoverRequest::signed_bytes(self : HandoverRequest, tag : String) -> Option[Bytes] {
+  match self.hash() {
+    Some(h) => Some(vault_core::tagged(tag, h))
+    None => None
+  }
+}
+
+/// Whether the three keys the request names each signed all of it.
+pub fn HandoverRequest::signed_by(self : HandoverRequest, sigs : HandoverSigs) -> Bool {
+  let ok = fn(tag : String, key : String, sig : String) -> Bool {
+    match self.signed_bytes(tag) {
+      Some(b) => vault_core::ed25519_key_ok(key, b, sig)
+      None => false
+    }
+  }
+  ok(HANDOVER_TAG_BASE, "ed25519:" + self.base, sigs.base) && ok(HANDOVER_TAG_PERSON, self.key, sigs.person) && ok(HANDOVER_TAG_SIGN, self.sign_key, sigs.sign)
+}
+
+/// The same request made again, for the same intent (each field, not its signatures).
+pub fn HandoverRequest::same(self : HandoverRequest, other : HandoverRequest) -> Bool {
+  let d = self.digest()
+  d.length() == 64 && d == other.digest()
+}
+
+pub fn HandoverRequest::to_json(self : HandoverRequest, sigs : HandoverSigs) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [("v", base_codec::json_int(1))]
+  for f in self.fields() {
+    fs.push((f.0, base_codec::json_str(f.1)))
+  }
+  fs.push(("exp", base_codec::json_int64(self.exp)))
+  fs.push(("sigs", base_codec::json_obj([
+    ("base", base_codec::json_str(sigs.base)),
+    ("person", base_codec::json_str(sigs.person)),
+    ("sign", base_codec::json_str(sigs.sign)),
+  ])))
+  base_codec::json_obj(fs)
+}
+
+pub fn handover_request_of(j : base_codec::Json) -> Option[(HandoverRequest, HandoverSigs)] {
+  let sigs = match base_codec::json_get(j, "sigs") {
+    Some(s) => match (hw_text(s, "base", 128), hw_text(s, "person", 128), hw_text(s, "sign", 128)) {
+      (Some(b), Some(p), Some(k)) => HandoverSigs::{ base: b, person: p, sign: k }
+      _ => return None
+    }
+    None => return None
+  }
+  let exp = match (hw_v1(j), hw_secs(j, "exp")) {
+    (true, Some(x)) => x
+    _ => return None
+  }
+  let (id, login, challenge, nonce) = match (hw_text(j, "id", 32), hw_text(j, "login", 128), hw_text(j, "challenge", 128), hw_text(j, "nonce", 32)) {
+    (Some(a), Some(b), Some(c), Some(d)) => (a, b, c, d)
+    _ => return None
+  }
+  let (sub, channel, cloud, label) = match (hw_text(j, "sub", 256), hw_text(j, "channel", 8), hw_text(j, "cloud_origin", 256), hw_text(j, "label", 120, empty=true)) {
+    (Some(a), Some(b), Some(c), Some(d)) => (a, b, c, d)
+    _ => return None
+  }
+  let (base, key, sign_key) = match (hw_text(j, "base", 64), hw_text(j, "key", 72), hw_text(j, "sign_key", 72)) {
+    (Some(a), Some(b), Some(c)) => (a, b, c)
+    _ => return None
+  }
+  let ed = fn(k : String) -> Bool { k.length() == 72 && k.starts_with("ed25519:") && hw_hex(k.slice(8, 72), 64) }
+  // (three keys of their own: one key named twice would let one signature's holder stand for two)
+  if !hw_hex(id, 32) || !hw_hex(nonce, 32) || !hw_channel(channel) || !hw_hex(base, 64) || !ed(key) || !ed(sign_key) || key == sign_key || key == "ed25519:" + base || sign_key == "ed25519:" + base {
+    return None
+  }
+  Some((
+    HandoverRequest::{ id: id, login: login, challenge: challenge, nonce: nonce, sub: sub, channel: channel, cloud_origin: cloud, base: base, key: key, sign_key: sign_key, label: label, exp: exp },
+    sigs,
+  ))
+}
+
+/// The request as it came over the channel, None where it is not one.
+pub fn handover_request_read(text : String) -> Option[(HandoverRequest, HandoverSigs)] {
+  match hw_parse(text) {
+    Some(j) => handover_request_of(j)
+    None => None
+  }
+}
+
+/// Whether `r` answers the intent `i` still.fail keeps: its nonce, account and channel, its cloud's own monoid. The
+/// times are looked at apart (`handover_in_time`), so one bound already can still be answered.
+pub fn HandoverRequest::answers(self : HandoverRequest, i : HandoverIntent) -> Bool {
+  self.nonce == i.nonce && self.sub == i.sub && self.channel == i.channel && handover_clouds_match(i.cloud_origin, self.cloud_origin)
+}
+
+/// Whether what ends at `exp` and stands for at most `most` seconds stands at `now`.
+pub fn handover_in_time(exp : Int64, most : Int64, now : Int64) -> Bool { exp > now && exp - now <= most + HANDOVER_SKEW_SECS }
+
+fn HandoverEnd::text(self : HandoverEnd) -> String {
+  match self {
+    HandoverEnd::Signed => "signed"
+    HandoverEnd::SignedInOnly => "signed_in_only"
+    HandoverEnd::Refused => "refused"
+    HandoverEnd::Fallback => "fallback"
+    HandoverEnd::TooManySessions => "too_many_sessions"
+  }
+}
+
+pub fn HandoverAnswer::to_json(self : HandoverAnswer) -> base_codec::Json {
+  let spaces : Array[base_codec::Json] = []
+  for s in self.spaces {
+    spaces.push(base_codec::json_obj([("ws", base_codec::json_str(s.ws)), ("ok", base_codec::json_bool(s.ok))]))
+  }
+  let fs : Array[(String, base_codec::Json)] = [
+    ("v", base_codec::json_int(1)),
+    ("id", base_codec::json_str(self.id)),
+    ("nonce", base_codec::json_str(self.nonce)),
+    ("end", base_codec::json_str(self.end.text())),
+    ("sub", base_codec::json_str(self.sub)),
+    ("by", base_codec::json_str(self.by)),
+    ("spaces", base_codec::json_arr(spaces)),
+  ]
+  match self.root {
+    Some(r) => fs.push(("root", base_codec::json_str(r)))
+    None => ()
+  }
+  base_codec::json_obj(fs)
+}
+
+/// The answer as kept or as it came, None where it is not one: one that says the sign-in stands names the lock's root
+/// and the device that approved it.
+pub fn handover_answer_of(j : base_codec::Json) -> Option[HandoverAnswer] {
+  let end = match hw_text(j, "end", 32) {
+    Some("signed") => HandoverEnd::Signed
+    Some("signed_in_only") => HandoverEnd::SignedInOnly
+    Some("refused") => HandoverEnd::Refused
+    Some("fallback") => HandoverEnd::Fallback
+    Some("too_many_sessions") => HandoverEnd::TooManySessions
+    _ => return None
+  }
+  let (id, nonce, sub, by) = match (hw_text(j, "id", 32), hw_text(j, "nonce", 32), hw_text(j, "sub", 256), hw_text(j, "by", 64, empty=true)) {
+    (Some(a), Some(b), Some(c), Some(d)) => if hw_v1(j) && hw_hex(a, 32) && hw_hex(b, 32) { (a, b, c, d) } else { return None }
+    _ => return None
+  }
+  let root = match base_codec::json_get(j, "root") {
+    None => None
+    Some(base_codec::Json::Str(r)) => if hw_hex(r, 64) { Some(r) } else { return None }
+    _ => return None
+  }
+  let needs_root = match end {
+    HandoverEnd::Signed | HandoverEnd::SignedInOnly => true
+    _ => false
+  }
+  if needs_root && (root.is_none() || !hw_hex(by, 64)) {
+    return None
+  }
+  let spaces : Array[HandoverSpace] = []
+  match base_codec::json_get(j, "spaces") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        match (hw_text(x, "ws", 256), base_codec::json_get(x, "ok")) {
+          (Some(ws), Some(base_codec::Json::Bool(ok))) => spaces.push(HandoverSpace::{ ws: ws, ok: ok })
+          _ => return None
+        }
+      }
+    }
+    _ => return None
+  }
+  Some(HandoverAnswer::{ id: id, nonce: nonce, end: end, sub: sub, root: root, by: by, spaces: spaces })
+}
+
+pub fn handover_answer_read(text : String) -> Option[HandoverAnswer] {
+  match hw_parse(text) {
+    Some(j) => handover_answer_of(j)
+    None => None
+  }
+}

@@ -140,7 +140,7 @@ fn ClientCore::preset_keep(self : ClientCore, ws : String, r : base_codec::Json)
   }
   base_codec::json_obj_set(existing, rid, r)
   let kept = views::records_kept_json(base_codec::json_obj(existing))
-  match store::put_workspace_pref(self.db, ws, "presetRecords", base_codec::json_stringify(present::cj_with(held, "records", kept))) {
+  match self.put_workspace_pref_soon(ws, "presetRecords", base_codec::json_stringify(present::cj_with(held, "records", kept))) {
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(e) => return Err(unkept(e.to_string()))
   }

@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -15,6 +16,49 @@ import "view"
 // the page is about adding the first (a profile first where no station has one). `only`: one station's (its page's
 // 连接). Adding is the new connect's dialog (new_connect.mbt); menus and asking first, the presenters. Made once as
 // nodes of the window's tree in every frame (page_node), what it shows bound to what the core says.
+
+fn connect_rows_same(a : Array[core_bus::TypedConnectRow], b : Array[core_bus::TypedConnectRow]) -> Bool {
+  if physical_equal(a, b) {
+    return true
+  }
+  if a.length() != b.length() {
+    return false
+  }
+  for i, x in a {
+    if !physical_equal(x, b[i]) && x != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+fn waiting_apps_same(a : Array[(core_bus::TypedMadeSlackApp, codec::Json)], b : Array[(core_bus::TypedMadeSlackApp, codec::Json)]) -> Bool {
+  if physical_equal(a, b) {
+    return true
+  }
+  if a.length() != b.length() {
+    return false
+  }
+  for i, x in a {
+    if x.0 != b[i].0 || !json_same(x.1, b[i].1) {
+      return false
+    }
+  }
+  true
+}
+
+fn connect_wait_note(w : Option[core_bus::TypedUsageWait]) -> sf::WaitNote {
+  match w {
+    Some(wait) => {
+      let failing : Array[String] = Array::with_capacity(wait.failing.items.length())
+      for f in wait.failing.items {
+        failing.push(f.text)
+      }
+      sf::WaitNote::{ reading: wait.reading, text: "", failing: failing }
+    }
+    Option::None => sf::WaitNote::{ reading: false, text: "", failing: [] }
+  }
+}
 
 ///|
 /// 连接 (ConnectList, ConnectsScreen) made once as nodes in node `v` (page_node, laid out by the `width` its frame
@@ -82,11 +126,35 @@ pub fn connects_node(v : view::View, src : sfbase::Source, core : settings::Core
     }
   }, same=jsons_same, loc="src/sfpages/connects.pion@stillfail")
   let stations = fn() { stations_now.get() }
-  let view = fn() { topic().value }
-  let shown_now = signals::computed(fn(_) { collections::arr_filter(settings::items(view(), "items"), fn(x) { only == "" || settings::text(Some(x), "station") == only }) }, same=jsons_same, loc="src/sfpages/connects.pion@stillfail")
+  let view_now = signals::computed(fn(_) { sfbase::connects_view_of(topic().value) }, same=sfbase::same_held, loc="src/sfpages/connects.pion@stillfail")
+  let view = fn() { view_now.get() }
+  let shown_now = signals::computed(fn(_) {
+    match view() {
+      Some(cv) => {
+        let out : Array[core_bus::TypedConnectRow] = []
+        for x in cv.items.items {
+          if only == "" || x.station == only {
+            out.push(x)
+          }
+        }
+        out
+      }
+      Option::None => []
+    }
+  }, same=connect_rows_same, loc="src/sfpages/connects.pion@stillfail")
   let shown = fn() { shown_now.get() }
-  let wait = fn() { settings::field(view(), "wait") }
-  let loading = fn() { wait() is Option::None || settings::flag(wait(), "reading") }
+  let wait = fn() {
+    match view() {
+      Some(cv) => cv.wait
+      Option::None => Option::None
+    }
+  }
+  let loading = fn() {
+    match wait() {
+      Option::None => true
+      Some(w) => w.reading
+    }
+  }
   let station_of = fn(address : String) -> Option[codec::Json] {
     for s in stations() {
       if settings::text(Some(s), "station") == address {
@@ -97,19 +165,25 @@ pub fn connects_node(v : view::View, src : sfbase::Source, core : settings::Core
   }
   // the Slack apps the viewer made that no connect has taken yet, each on its station (the connects' `slackApps`: every
   // station's, said with it), with that station's row (its name and whether it is up; till that is read, its name)
-  let waiting_now : signals::Computed[Array[(codec::Json, codec::Json)]] = signals::computed(fn(_) {
-    collections::arr_filter_map(settings::items(view(), "slackApps"), fn(x) {
-      let address = settings::text(Some(x), "station")
-      if only != "" && address != only {
-        return Option::None
+  let waiting_now : signals::Computed[Array[(core_bus::TypedMadeSlackApp, codec::Json)]] = signals::computed(fn(_) {
+    match view() {
+      Some(cv) => {
+        let out : Array[(core_bus::TypedMadeSlackApp, codec::Json)] = []
+        for x in cv.slack_apps.items {
+          if only != "" && x.station != only {
+            continue
+          }
+          let s = match station_of(x.station) {
+            Some(s) => s
+            Option::None => codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(x.station)), ("name", codec::Json::String(x.station_name))]; collections::ordered_map_from_array(pairs) }))
+          }
+          out.push((x.app, s))
+        }
+        out
       }
-      let s = match station_of(address) {
-        Some(s) => s
-        Option::None => codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address)), ("name", codec::Json::String(settings::text(Some(x), "stationName")))]; collections::ordered_map_from_array(pairs) }))
-      }
-      Some((settings::field(Some(x), "app").unwrap_or(codec::Json::Null), s))
-    })
-  }, same=fn(a, b) { jsons_same(collections::arr_map(a, fn(x) { x.0 }), collections::arr_map(b, fn(x) { x.0 })) && jsons_same(collections::arr_map(a, fn(x) { x.1 }), collections::arr_map(b, fn(x) { x.1 })) }, loc="src/sfpages/connects.pion@stillfail")
+      Option::None => []
+    }
+  }, same=waiting_apps_same, loc="src/sfpages/connects.pion@stillfail")
   let waiting = fn() { waiting_now.get() }
   // none at all yet (not only none of the viewer's): the page is about adding the first
   let first = fn() {
@@ -117,14 +191,19 @@ pub fn connects_node(v : view::View, src : sfbase::Source, core : settings::Core
   }
   // a connect runs a profile's model: with none on any station (each read), the first step is a profile (the connects'
   // `noProfile`; one station's, by its overview's profiles alone)
-  let hub_create = fn() { only == "" && settings::flag(view(), "hubCanManage") }
+  let hub_create = fn() {
+    only == "" && (match view() {
+      Some(cv) => cv.hub_can_manage.unwrap_or(false)
+      Option::None => false
+    })
+  }
   let no_profile = fn() {
     if only == "" {
-      settings::flag(view(), "noProfile") && !hub_create()
+      (match view() { Some(cv) => cv.no_profile; Option::None => false }) && !hub_create()
     } else {
-      match settings::station_part(core, here(), only, "profiles") {
-        Some(codec::Json::Array(a)) => a.length() == 0
-        _ => false
+      match sfbase::station_part_profiles_of(settings::station_part(core, here(), only, "profiles")) {
+        Some(a) => a.length() == 0
+        Option::None => false
       }
     }
   }
@@ -135,7 +214,12 @@ pub fn connects_node(v : view::View, src : sfbase::Source, core : settings::Core
   // where one is added: the stations online
   let targets_now = signals::computed(fn(_) { collections::arr_filter(stations(), fn(s) { settings::flag(Some(s), "online") }) }, same=jsons_same, loc="src/sfpages/connects.pion@stillfail")
   let targets = fn() { targets_now.get() }
-  let failing = fn() { settings::items(wait(), "failing").length() > 0 }
+  let failing = fn() {
+    match wait() {
+      Some(w) => w.failing.items.length() > 0
+      Option::None => false
+    }
+  }
   // (its primary action named as what it adds; narrow, the title's ＋)
   let actions = fn(l : view::View) {
     l.show(fn() { (targets().length() > 0 || hub_create()) && !first() }, fn(a) {
@@ -167,7 +251,7 @@ pub fn connects_node(v : view::View, src : sfbase::Source, core : settings::Core
         out.extend(connects_list_keys(shown()))
 
         // what the list still waits on: a row's shape for a station not read yet, each failure said
-        if settings::flag(wait(), "reading") || failing() {
+        if loading() || failing() {
           out.push("more")
         }
       }
@@ -190,10 +274,13 @@ pub fn connects_node(v : view::View, src : sfbase::Source, core : settings::Core
             if some {
               cn_add_node(p, src, core, here, targets, hub_create, fn() { sf::t("web-pages.connects.add") }, true)
             } else {
-              sf::words_node(p, fn() {
-                sf::t(if stations().length() > 0 { "web-pages.connects.noOnline" } else { "web-pages.connects.stationFirst" })
-              }, fn() { cn_note }, loc="src/sfpages/connects.pion@stillfail")
-              |> ignore
+              p.pick(fn() { stations().is_empty() }, fn(b, empty) {
+                if empty {
+                  station_needed_node(b, core, here)
+                } else {
+                  sf::words_node(b, fn() { sf::t("web-pages.connects.noOnline") }, fn() { cn_note }, loc="src/sfpages/connects.pion@stillfail") |> ignore
+                }
+              }, loc="src/sfpages/connects.pion@stillfail")
             }
           }, loc="src/sfpages/connects.pion@stillfail")
         }, loc="src/sfpages/connects.pion@stillfail")
@@ -204,7 +291,7 @@ pub fn connects_node(v : view::View, src : sfbase::Source, core : settings::Core
       }, loc="src/sfpages/connects.pion@stillfail")
       "waiting" => {
         let rows = fn(g : view::View) {
-          g.each(waiting, fn(w) { settings::text(Some(w.1), "station") + "/" + settings::text(Some(w.0), "appId") }, fn(r, w) {
+          g.each(waiting, fn(w) { settings::text(Some(w.1), "station") + "/" + w.0.app_id }, fn(r, w) {
             cn_waiting_app_node(r, src, core, here, fn() { w.get().0 }, fn() { w.get().1 }, tips, stint)
           }, loc="src/sfpages/connects.pion@stillfail")
         }
@@ -217,8 +304,8 @@ pub fn connects_node(v : view::View, src : sfbase::Source, core : settings::Core
       "reading" =>
       sf::page_gutter_node(b, fn(g) {
         sf::waiting_node(g, fn(s) { connects_sample_node(s, core, only, 3, tips, stint) }, note=fn() {
-          let failing = settings::failing_of(wait())
-          sf::WaitNote::{ reading: failing.length() == 0, text: "", failing: failing }
+          let note = connect_wait_note(wait())
+          sf::WaitNote::{ reading: note.failing.length() == 0, text: "", failing: note.failing }
         }, loc="src/sfpages/connects.pion@stillfail")
       }, loc="src/sfpages/connects.pion@stillfail")
       "none" =>
@@ -234,7 +321,7 @@ pub fn connects_node(v : view::View, src : sfbase::Source, core : settings::Core
       k if k.starts_with("c/") => connects_row_block(b, core, only, placed, station_of, tips, stint, row_lit, k)
       _ =>
       sf::page_gutter_node(b, fn(g) {
-        sf::wait_more_node(g, fn() { sf::WaitNote::{ reading: settings::flag(wait(), "reading"), text: "", failing: settings::failing_of(wait()) } }, fn(s) {
+        sf::wait_more_node(g, fn() { connect_wait_note(wait()) }, fn(s) {
           connects_sample_node(s, core, only, 1, tips, stint)
         })
       }, loc="src/sfpages/connects.pion@stillfail")
@@ -252,14 +339,14 @@ fn connects_ask(here : settings::Here, mine : Bool) -> (String, collections::Ord
 ///|
 /// What 连接 holds of its list as a new connect is pressed (the stations' platforms, whether the Hub may be added to):
 /// read for the filter it is on, else for the other where that one has not come (opened on 我的, all of them never asked).
-fn connects_topic_value(core : settings::Core, here : settings::Here) -> Option[codec::Json] {
+fn connects_view_now(core : settings::Core, here : settings::Here) -> Option[core_bus::TypedConnectsView] {
   let mine = settings::connects_mine.v
   let ask = connects_ask(here, mine)
-  match (core.topic)(ask.0, ask.1).get().value {
+  match sfbase::connects_view_of((core.topic)(ask.0, ask.1).get().value) {
     Some(x) => Some(x)
-    None => {
+    Option::None => {
       let other = connects_ask(here, !mine)
-      (core.topic)(other.0, other.1).get().value
+      sfbase::connects_view_of((core.topic)(other.0, other.1).get().value)
     }
   }
 }
@@ -274,7 +361,7 @@ fn connects_shown_at(only : String) -> String {
 ///|
 /// The blocks of 连接's list (a block is a row), each by its key ("c/<station>/<connect>") in one unified
 /// compact grouped card across narrow and wide layouts.
-fn connects_list_keys(shown : Array[codec::Json]) -> Array[String] {
+fn connects_list_keys(shown : Array[core_bus::TypedConnectRow]) -> Array[String] {
   let out : Array[String] = []
   for row in connects_list_rows(shown) {
     let (address, keys) = row
@@ -288,10 +375,10 @@ fn connects_list_keys(shown : Array[codec::Json]) -> Array[String] {
 ///|
 /// The connects `shown` by station, in the order they come: each station's address and its connects, each by its key
 /// (its id, "#<at>" where it has none) with its row.
-fn connects_list_rows(shown : Array[codec::Json]) -> Array[(String, Array[(String, codec::Json)])] {
-  let out : Array[(String, Array[(String, codec::Json)])] = []
+fn connects_list_rows(shown : Array[core_bus::TypedConnectRow]) -> Array[(String, Array[(String, core_bus::TypedConnectRow)])] {
+  let out : Array[(String, Array[(String, core_bus::TypedConnectRow)])] = []
   for x in shown {
-    let address = settings::text(Some(x), "station")
+    let address = x.station
     let mut found : Option[Int] = Option::None
     for let mut i = 0; i < out.length(); i = i + 1 {
       if out[i].0 == address {
@@ -307,7 +394,7 @@ fn connects_list_rows(shown : Array[codec::Json]) -> Array[(String, Array[(Strin
       }
     }
     let rows = out[at].1
-    let id = settings::text(settings::field(Some(x), "connect"), "id")
+    let id = x.connect.id
     rows.push((if id != "" { id } else { "#" + rows.length().to_string() }, x))
   }
   out
@@ -319,7 +406,7 @@ fn connects_list_rows(shown : Array[codec::Json]) -> Array[(String, Array[(Strin
 struct ConnectPlace {
   address : String
   station_name : String
-  connect : Option[codec::Json]
+  connect : core_bus::TypedConnectBrief
   /// Its station is down: the connect as the stations up know it (the core's `offline`).
   offline : Bool
   piece : sf::CardPiece
@@ -335,14 +422,14 @@ impl Eq for ConnectPlace {
     a.piece == b.piece &&
     a.offline == b.offline &&
     a.prev_key == b.prev_key &&
-    json_opt_same(a.connect, b.connect)
+    a.connect == b.connect
   }
 }
 
 ///|
 /// Where each of the connects `shown` stands on 连接's unified card, by its block's key ("c/<station>/<connect>":
 /// connects_list_keys'), worked out in one walk of them.
-fn connects_placed(shown : Array[codec::Json]) -> collections::OrderedMap[String, ConnectPlace] {
+fn connects_placed(shown : Array[core_bus::TypedConnectRow]) -> collections::OrderedMap[String, ConnectPlace] {
   let rows = connects_list_rows(shown)
   let mut all = 0
   for row in rows {
@@ -354,13 +441,13 @@ fn connects_placed(shown : Array[codec::Json]) -> collections::OrderedMap[String
   for row in rows {
     let (address, keys) = row
     for k in keys {
-      let x = Some(k.1)
+      let x = k.1
       let block_key = "c/" + address + "/" + k.0
       places.set(block_key, ConnectPlace::{
         address: address,
-        station_name: settings::text(x, "stationName"),
-        connect: settings::field(x, "connect"),
-        offline: settings::flag(x, "offline"),
+        station_name: x.station_name,
+        connect: x.connect,
+        offline: x.offline.unwrap_or(false),
         piece: sf::card_piece_of(at_all, all),
         prev_key: prev,
       })
@@ -390,7 +477,7 @@ fn connects_row_block(b : view::View, core : settings::Core, only : String, plac
   let piece = signals::computed(fn(_) { collections::opt_map(held.get(), fn(p) { p.piece }).unwrap_or(sf::CardPiece::CardWhole) }, loc="src/sfpages/connects.pion@stillfail")
   let prev_key = signals::computed(fn(_) { collections::opt_bind(held.get(), fn(p) { p.prev_key }) }, loc="src/sfpages/connects.pion@stillfail")
   let name = signals::computed(fn(_) { collections::opt_map(held.get(), fn(p) { p.station_name }).unwrap_or("") }, loc="src/sfpages/connects.pion@stillfail")
-  let cv = signals::computed(fn(_) { collections::opt_bind(held.get(), fn(p) { p.connect }) }, same=json_opt_same, loc="src/sfpages/connects.pion@stillfail")
+  let cv = signals::computed(fn(_) { collections::opt_map(held.get(), fn(p) { p.connect }) }, same=fn(a, b) { a == b }, loc="src/sfpages/connects.pion@stillfail")
   let down = signals::computed(fn(_) { collections::opt_map(held.get(), fn(p) { p.offline }).unwrap_or(false) })
   // (as tall as its block, its piece of the card in it as tall: card_piece_node)
   b.grow(.Is(1.0), loc="src/sfpages/connects.pion@stillfail") |> ignore
@@ -406,16 +493,23 @@ fn connects_row_block(b : view::View, core : settings::Core, only : String, plac
 fn connects_sample_node(v : view::View, core : settings::Core, only : String, count : Int, tips : sf::TipLayer, stint : () -> Int) -> Unit {
   let name = sf::sample_words(4)
   let shown = collections::arr_map(collections::array_slice_clamp([8, 6, 10], 0, count), fn(n) {
-    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("sample")), ("stationName", codec::Json::String(name)), ("connect", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("sample" + n.to_string())), ("name", codec::Json::String(sf::sample_words(n))), ("modeShort", codec::Json::String(sf::sample_words(3))), ("modeText", codec::Json::String(sf::sample_words(4))), ("runtimeText", codec::Json::String(sf::sample_words(3)))])))]; collections::ordered_map_from_array(pairs) }))
+    core_bus::TypedConnectBrief::of(core_bus::TypedConnect::{
+      ..core_bus::TypedConnect::none(),
+      id: "sample" + n.to_string(),
+      name: sf::sample_words(n),
+      mode_short: sf::sample_words(3),
+      mode_text: sf::sample_words(4),
+      runtime_text: sf::sample_words(3),
+    })
   })
   let n = shown.length()
   v.each(fn() { collections::arr_makei(n, fn(i) { i }) }, fn(i) { i }, fn(row, i) {
     let idx = i.untracked()
-    let x = Some(shown[idx])
+    let c = Some(shown[idx])
     let piece = fn() { sf::card_piece_of(idx, n) }
     sf::card_piece_node(row, piece, wide_group=true, wide_group_foot=false, wide_group_ends_pad=true, fn(card) {
       sf::card_sep_node(card, piece, inset=ui::Space::S2.px(), loc="src/sfpages/connects.pion@stillfail")
-      cn_row_node(card, core.quiet(), only, "sample", fn() { name }, fn() { Option::None }, fn() { settings::field(x, "connect") }, tips, stint, sample=true)
+      cn_row_node(card, core.quiet(), only, "sample", fn() { name }, fn() { Option::None }, fn() { c }, tips, stint, sample=true)
     }, loc="src/sfpages/connects.pion@stillfail")
   }, loc="src/sfpages/connects.pion@stillfail")
 }
@@ -455,54 +549,49 @@ fn cn_add_node(parent : view::View, src : sfbase::Source, core : settings::Core,
 ///   workspace, and right-aligned compact status (error/busy/offline text + dot, or online session count + green dot).
 /// - Line 2 (flush left under icon, no `·`): Slot 1 station mark + name (when `only == ""`), Slot 2 runtime + bound
 ///   model as separate nodes, Slot 3 wide owner (`row_end_facts_node`) + quiet modeShort (full modeText in `says`/`tips`).
-fn cn_row_node(r : view::View, core : settings::Core, only : String, station : String, station_name : () -> String, s : () -> Option[codec::Json], cv : () -> Option[codec::Json], tips : sf::TipLayer, stint : () -> Int, sample? : Bool, lit? : sf::CardRowLit, key? : String, down? : () -> Bool) -> Unit {
+fn cn_row_node(r : view::View, core : settings::Core, only : String, station : String, station_name : () -> String, s : () -> Option[codec::Json], cv : () -> Option[core_bus::TypedConnectBrief], tips : sf::TipLayer, stint : () -> Int, sample? : Bool, lit? : sf::CardRowLit, key? : String, down? : () -> Bool) -> Unit {
   let sample = match sample { Some(v) => v, None => false }
   let key = match key { Some(v) => v, None => "" }
 
-  let said = fn(of : (Option[codec::Json]) -> String) {
-    let now = signals::computed(fn(_) { of(cv()) }, loc="src/sfpages/connects.pion@stillfail")
+  let said = fn(of : (core_bus::TypedConnectBrief) -> String) {
+    let now = signals::computed(fn(_) {
+      match cv() {
+        Some(c) => of(c)
+        Option::None => ""
+      }
+    }, loc="src/sfpages/connects.pion@stillfail")
     fn() { now.get() }
   }
-  let id = said(fn(c) { settings::text(c, "id") })
-  let name = said(fn(c) { settings::text(c, "name") })
-  let runtime_text = said(fn(c) { settings::text(c, "runtimeText") })
-  let model_text = said(fn(c) {
-    match settings::opt_text(settings::field(c, "bind"), "model") {
-      Some(m) => settings::opt_text(c, "modelName").unwrap_or(m)
-      Option::None => ""
-    }
-  })
-  let mode_text = said(fn(c) { settings::text(c, "modeText") })
-  let mode_short = said(fn(c) {
-    match settings::text(c, "modeShort") {
-      "" => settings::text(c, "modeText")
-      ms => ms
-    }
-  })
-  let kind = said(fn(c) { settings::text(c, "kind") })
-  let team = said(fn(c) { settings::text(c, "team") })
-  let teamed = signals::computed(fn(_) { settings::opt_text(cv(), "team") is Some(_) }, loc="src/sfpages/connects.pion@stillfail")
-  let image = signals::computed(fn(_) { settings::opt_text(cv(), "botImage") }, loc="src/sfpages/connects.pion@stillfail")
-  let presence = said(fn(c) { settings::text(c, "presence") })
+  let id = said(fn(c) { c.id })
+  let name = said(fn(c) { c.name })
+  let runtime_text = said(fn(c) { c.runtime_text })
+  let model_text = said(fn(c) { c.model_name.unwrap_or("") })
+  let mode_text = said(fn(c) { c.mode_text })
+  let mode_short = said(fn(c) { if c.mode_short != "" { c.mode_short } else { c.mode_text } })
+  let kind = said(fn(c) { c.kind })
+  let team = said(fn(c) { c.team.unwrap_or("") })
+  let teamed = signals::computed(fn(_) { match cv() { Some(c) => c.team is Some(_); Option::None => false } }, loc="src/sfpages/connects.pion@stillfail")
+  let image = signals::computed(fn(_) { match cv() { Some(c) => c.bot_image; Option::None => Option::None } }, loc="src/sfpages/connects.pion@stillfail")
+  let presence = said(fn(c) { c.presence })
   // (its station down, as the stations up know it: said so in place of its own state, connect_takeover.pion)
   let down = match down { Some(d) => d; None => fn() { false } }
-  let own_status = said(fn(c) { settings::text(c, "statusText") })
+  let own_status = said(fn(c) { c.status_text })
   let status = fn() { if down() { sf::t("web-pages.connects.stationDown") } else { own_status() } }
-  let sessions = signals::computed(fn(_) { settings::number(cv(), "sessions").to_int() }, loc="src/sfpages/connects.pion@stillfail")
-  let by = signals::computed(fn(_) { settings::field(cv(), "createdBy") }, same=json_opt_same, loc="src/sfpages/connects.pion@stillfail")
+  let sessions = signals::computed(fn(_) { match cv() { Some(c) => c.sessions.to_int(); Option::None => 0 } }, loc="src/sfpages/connects.pion@stillfail")
+  let by = signals::computed(fn(_) { match cv() { Some(c) => c.created_by; Option::None => Option::None } }, same=fn(a, b) { a == b }, loc="src/sfpages/connects.pion@stillfail")
   let on = fn() { [("station", station), ("id", id())] }
   let open = fn() { (core.push)(.Connect(station, signals::untracked(id))) }
   r.box(fn(row) {
     row.transitions_only() |> ignore
-    sf::style_node(row, fn() { cn_row_multi() }, loc="src/sfpages/connects.pion@stillfail")
-    row.radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/connects.pion@stillfail") |> ignore
+    sf::style_node(row, fn() { sf::list_row_style_own(row, cn_row_multi()) }, loc="src/sfpages/connects.pion@stillfail")
+    row.radius(.Is(sf::list_row_corner_own(row, sf::row_corner)), loc="src/sfpages/connects.pion@stillfail") |> ignore
     if !sample {
       match lit {
         Some(g) => g.bind_top(key, row)
         Option::None => ()
       }
-      sf::hover_ground_node(row)
-      sf::rippled_node(row, open, sf::row_corner, name, loc="src/sfpages/connects.pion@stillfail")
+      sf::hover_ground_node(row, lit=Some(fn() { sf::lit_in_node(row) }))
+      sf::rippled_node(row, open, sf::list_row_corner_own(row, sf::row_corner), name, loc="src/sfpages/connects.pion@stillfail")
       row.on_menu(fn(m) {
         let named = signals::untracked(name)
         sf::menu(collections::arr_filter([
@@ -617,9 +706,10 @@ fn cn_row_node(r : view::View, core : settings::Core, only : String, station : S
       sub.box(fn(rt) {
         sf::style_node(rt, fn() { cn_runtime_slot() }, loc="src/sfpages/connects.pion@stillfail")
         rt.grow(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.pion@stillfail").fits(.Is(true), loc="src/sfpages/connects.pion@stillfail") |> ignore
+        rt.fit_whole(.Is(true), loc="src/sfpages/connects.pion@stillfail") |> ignore
         rt.show(at_once=true, fn() { runtime_text() != "" }, fn(w) {
-          w.shrink(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.pion@stillfail") |> ignore
-          sf::words_node(w, runtime_text, fn() { cn_meta_cut }, loc="src/sfpages/connects.pion@stillfail") |> ignore
+          w.fit_whole(.Is(true), loc="src/sfpages/connects.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.pion@stillfail") |> ignore
+          sf::words_node(w, runtime_text, fn() { cn_meta_cut }, loc="src/sfpages/connects.pion@stillfail").fit_whole(.Is(true), loc="src/sfpages/connects.pion@stillfail") |> ignore
         }, loc="src/sfpages/connects.pion@stillfail")
         rt.show(at_once=true, fn() { model_text() != "" }, fn(w) {
           w.drops(.Is(cn_drop_model), loc="src/sfpages/connects.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.pion@stillfail") |> ignore
@@ -701,9 +791,14 @@ fn cn_station_tag_node(parent : view::View, name : () -> String, s : () -> Optio
 /// Who added it (`by`, as it is now): their picture 16 and name (theirs said as the viewer's), 6 apart, the meta's 12,
 /// who they are by their id over it while it is pointed at (but this machine's own, in `tips`); none said, so in the
 /// subtle ink.
-fn cn_owner_node(parent : view::View, core : settings::Core, by : () -> Option[codec::Json], tips : sf::TipLayer, stint : () -> Int) -> Unit {
-  let shown = fn() { settings::field(by(), "shown") }
-  parent.pick(fn() { shown() is Some(codec::Json::Object(_)) }, fn(p, said) {
+fn cn_owner_node(parent : view::View, core : settings::Core, by : () -> Option[core_bus::TypedConnectOwner], tips : sf::TipLayer, stint : () -> Int) -> Unit {
+  let shown = fn() {
+    match by() {
+      Some(b) => b.shown
+      Option::None => Option::None
+    }
+  }
+  parent.pick(fn() { shown() is Some(_) }, fn(p, said) {
     if !said {
       sf::words_node(p, fn() { sf::t("web-main.owner.none") }, fn() { cn_owner_none }, loc="src/sfpages/connects.pion@stillfail") |> ignore
       return
@@ -712,21 +807,32 @@ fn cn_owner_node(parent : view::View, core : settings::Core, by : () -> Option[c
       sf::style_node(o, fn() { cn_owner_box() }, loc="src/sfpages/connects.pion@stillfail")
       // (short of room, its name goes on in lines, as an old view's words in a row do)
       o.shrink(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.pion@stillfail") |> ignore
-      sf::avatar_node(o, fn() { settings::text(by(), "id") }, fn() { settings::text(shown(), "name") }, fn() {
-        match settings::text(shown(), "picture") {
-          "" => ""
-          pic => (core.picture)(pic, stint())
+      sf::avatar_node(o, fn() { match by() { Some(b) => b.id; Option::None => "" } }, fn() { match shown() { Some(sh) => sh.name; Option::None => "" } }, fn() {
+        match shown() {
+          Some(sh) =>
+          match sh.picture {
+            Some(pic) if pic != "" => (core.picture)(pic, stint())
+            _ => ""
+          }
+          Option::None => ""
         }
       }, cn_owner_size, loc="src/sfpages/connects.pion@stillfail")
       sf::words_node(o, fn() {
-        let name = settings::text(shown(), "name")
-        if settings::flag(shown(), "mine") { sf::t("web-main.owner.you", args=[("name", name)]) } else { name }
+        match shown() {
+          Some(sh) => if sh.mine { sf::t("web-main.owner.you", args=[("name", sh.name)]) } else { sh.name }
+          Option::None => ""
+        }
       }, fn() { cn_owner_words }, loc="src/sfpages/connects.pion@stillfail")
       .shrink(.Is(1.0), loc="src/sfpages/connects.pion@stillfail")
       .min_width(.Is(Some(0.0)), loc="src/sfpages/connects.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/connects.pion@stillfail")
-    sf::tip_node(tips, o, fn() { if settings::text(by(), "id") == "local" { "" } else { settings::text(by(), "id") } }, within=true) |> ignore
+    sf::tip_node(tips, o, fn() {
+      match by() {
+        Some(b) => if b.id == "local" { "" } else { b.id }
+        Option::None => ""
+      }
+    }, within=true) |> ignore
   }, loc="src/sfpages/connects.pion@stillfail")
 }
 
@@ -734,16 +840,24 @@ fn cn_owner_node(parent : view::View, core : settings::Core, by : () -> Option[c
 /// A Slack app made and not connected yet (WaitingApp), `a` and its station `s` as they are now: Slack's mark, its
 /// name and workspace, where it stands; its station's tag (wide); 继续 while its station is online (else that it is
 /// not), dropped from under ⋯ (asked first).
-fn cn_waiting_app_node(r : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, a : () -> codec::Json, s : () -> codec::Json, tips : sf::TipLayer, stint : () -> Int) -> Unit {
-  let av = fn() { Some(a()) }
+fn cn_waiting_app_node(r : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, a : () -> core_bus::TypedMadeSlackApp, s : () -> codec::Json, tips : sf::TipLayer, stint : () -> Int) -> Unit {
   let sv = fn() { Some(s()) }
   let station = fn() { settings::text(sv(), "station") }
   let online = fn() { settings::flag(sv(), "online") }
-  let app_id = fn() { settings::text(av(), "appId") }
+  let app_id = fn() { a().app_id }
   let where_ = fn() {
-    if settings::flag(av(), "installed") {
-      sf::t("web-pages.connects.installedNeedsToken", args=[("team", settings::first_text(av(), ["installedTeam", "team"], sf::t("android-settings.flow.team")))])
-    } else if settings::has(av(), "install") {
+    let av = a()
+    if av.installed {
+      let team = match av.installed_team {
+        Some(t) => t
+        Option::None =>
+        match av.team {
+          Some(t) => t
+          Option::None => sf::t("android-settings.flow.team")
+        }
+      }
+      sf::t("web-pages.connects.installedNeedsToken", args=[("team", team)])
+    } else if av.install is Some(_) {
       sf::t("web-pages.connects.notInstalled")
     } else {
       sf::t("web-pages.connects.needsToken")
@@ -752,25 +866,28 @@ fn cn_waiting_app_node(r : view::View, src : sfbase::Source, core : settings::Co
   let on = fn() { [("station", station()), ("appId", app_id())] }
   let dropping = fn() { settings::is_doing(core, ["slack.dropApp"], on()) }
   let drop = fn() {
-    let (name, st, id) = signals::untracked(fn() { (settings::text(av(), "name"), station(), app_id()) })
+    let (name, st, id) = signals::untracked(fn() { (a().name, station(), app_id()) })
     settings::confirm(sf::t("web-pages.connects.removeConfirm"), sf::t("web-pages.connects.removeBody", args=[("name", sf::product())]), sf::t("android-settings.members.remove"), danger=true, facts=[(sf::t("common.confirmFact.app"), name)], fn() {
       settings::act(core, sf::t("android-settings.waiting.removeWhat"), "slack.dropApp", settings::obj([("station", settings::str(st)), ("appId", settings::str(id))]), done=sf::t("android-settings.members.removed"))
     })
   }
-  sf::row_box_node(r, fn() { settings::text(av(), "name") }, fn(row) {
+  sf::row_box_node(r, fn() { a().name }, fn(row) {
     row.lead(fn(l) {
-      l.margin(.Is((-4.0, 0.0, 0.0, 0.0)), loc="src/sfpages/connects.pion@stillfail") |> ignore
+      // (a row not a Comma card's has its words further in than a connect's row)
+      if !sf::list_row_flush(r) {
+        l.margin(.Is((-8.0, 0.0, 0.0, 0.0)), loc="src/sfpages/connects.pion@stillfail") |> ignore
+      }
       l.box(fn(k) {
         sf::style_node(k, fn() { cn_kind_box() }, loc="src/sfpages/connects.pion@stillfail")
-        sf::drawable_node(k, "slack", cn_waiting_mark, loc="src/sfpages/connects.pion@stillfail") |> ignore
+        sf::drawable_node(k, "slack", cn_kind_size, loc="src/sfpages/connects.pion@stillfail") |> ignore
       }, loc="src/sfpages/connects.pion@stillfail")
       |> ignore
     })
     // its Slack workspace after its name, no mark again (the row leads with Slack's: a platform's mark said once)
     row.title(after=fn(t) {
       t.drops(.Is(cn_drop_team), loc="src/sfpages/connects.pion@stillfail") |> ignore
-      sf::words_node(t, fn() { settings::text(av(), "team") }, fn() { cn_meta }, loc="src/sfpages/connects.pion@stillfail") |> ignore
-    }, after_shown=fn() { settings::opt_text(av(), "team") is Some(_) }, after_baseline=true)
+      sf::words_node(t, fn() { a().team.unwrap_or("") }, fn() { cn_meta }, loc="src/sfpages/connects.pion@stillfail") |> ignore
+    }, after_shown=fn() { a().team is Some(_) }, after_baseline=true)
     row.note(where_, cut=true)
     row.control(fn(e) {
       sf::row_end_facts_node(e, fn(e) {
@@ -848,6 +965,9 @@ fn mine_filter_node(parent : view::View, key : String, of : String, mine : () ->
   }, fn(b) {
     let lit = fn() { sf::lit_node(b) || open.get() }
     sf::style_node(b, fn() { mine_filter_box() }, loc="src/sfpages/connects.pion@stillfail")
+    if sf::comma_look_now() {
+      b.radius(.Is(sf::comma_control_corner)).shadow(.By(sf::comma_shadow_xs)) |> ignore
+    }
     b
     .edge(.By(fn() { (1.0, ui::tree_theme().color(.Line)) }), loc="src/sfpages/connects.pion@stillfail")
     .ground(.By(fn() { if lit() { ui::tree_theme().color(.Hover) } else { 0L } }), loc="src/sfpages/connects.pion@stillfail")
@@ -886,14 +1006,11 @@ pub fn mine_filter_shown(key : String) -> Bool {
 
 ///|
 /// Sizes for compact connect rows: 20pt circular bot avatar or 18pt platform mark inside a 20x20 box;
-/// waiting app uses a 16pt box with -4pt left margin inside `link_row_node` to align titles with compact rows (`px=S2 (8) + 20 + gap=S3 (12) = 40pt`).
+/// a waiting app's mark in the same box, so its mark and its title stand on the connects' lines.
 // moved to 00_init_order.pion: cn_avatar_size
 
 ///|
 // moved to 00_init_order.pion: cn_kind_size
-
-///|
-// moved to 00_init_order.pion: cn_waiting_mark
 
 ///|
 // moved to 00_init_order.pion: cn_waiting_under
@@ -1060,7 +1177,7 @@ pub fn mine_filter_shown(key : String) -> Bool {
 ///|
 /// The same JSON: the same reference (the core's deltas keep what they do not touch), else said the same.
 fn json_same(a : codec::Json, b : codec::Json) -> Bool {
-  physical_equal(a, b) || a == b
+  settings::json_same(a, b)
 }
 
 ///|
@@ -1085,7 +1202,7 @@ fn jsons_same(a : Array[codec::Json], b : Array[codec::Json]) -> Bool {
 /// same.
 fn json_opt_same(a : Option[codec::Json], b : Option[codec::Json]) -> Bool {
   match (a, b) {
-    (Some(x), Some(y)) => physical_equal(x, y) || x == y
+    (Some(x), Some(y)) => settings::json_same(x, y)
     (None, None) => true
     _ => false
   }

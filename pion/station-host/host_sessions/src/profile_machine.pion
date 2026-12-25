@@ -33,23 +33,23 @@ fn machine_login_plan(w : World, machine_logins : Option[host_upkeep::MachineLog
 // in, out or to another account or tier in a terminal) is checked again, so its last check does not outlive the login it
 // was of. The first reading after start is the start's checks', but one telling a tier a profile checked well before
 // it lacks has it checked again. `said`: each runtime's reading as last told (none: none told yet).
-fn ProfileDoor::machine_logins_read(self : ProfileDoor, w : World, db : sql_db::Db, ml : host_upkeep::MachineLogins, said : Map[String,String]) -> Unit {
+fn ProfileDoor::machine_logins_read(self : ProfileDoor, w : World, db : sql_db::Db, ml : host_upkeep::MachineLogins, said : Map[String,String], owner~ : Option[TurnOwner] = None) -> Bool {
   let logins = ml.overview_json(w)
-  let first = said.length() == 0
+  let overview_sig = base_codec::json_stringify(base_codec::json_arr(logins))
+  let first = !said.contains("_overview") && said.length() == 0
+  let overview_changed = first || said.get("_overview") != Some(overview_sig)
+  said.set("_overview", overview_sig)
   let changed : Array[String] = []
-  for runtime in ["claude", "codex"] {
-    let mut now = "[]"
-    for l in logins {
-      if field(l, "runtime") == runtime {
-        now = base_codec::json_stringify(base_codec::json_arr([prop(l, "loggedIn"), prop(l, "email"), prop(l, "plan"), prop(l, "usable")]))
-      }
-    }
-    if said.get(runtime) != Some(now) { changed.push(runtime) }
+  for l in logins {
+    let runtime = field(l, "runtime")
+    let now = base_codec::json_stringify(base_codec::json_arr([prop(l, "loggedIn"), prop(l, "email"), prop(l, "plan"), prop(l, "usable"), prop(l, "kinds")]))
+    // (one read for the first time, the later ones after Claude Code's and Codex's: as the first reading is)
+    if said.contains(runtime) && said.get(runtime) != Some(now) { changed.push(runtime) }
     said.set(runtime, now)
   }
-  if !first && changed.length() == 0 { return }
+  if !first && changed.length() == 0 { return overview_changed }
   let cfg = base_codec::json_obj(read_config_obj(w, self.data))
-  let ps = match prop(cfg, "profiles") { Arr(ps) => ps; _ => return }
+  let ps = match prop(cfg, "profiles") { Arr(ps) => ps; _ => return overview_changed }
   for p in ps {
     if !(prop(p, "machine") is Bool(true)) { continue }
     let id = field(p, "id")
@@ -60,13 +60,14 @@ fn ProfileDoor::machine_logins_read(self : ProfileDoor, w : World, db : sql_db::
       for l in logins { if field(l, "runtime") == runtime && prop(l, "loggedIn") is Bool(true) { plan = field(l, "plan") } }
       match check { Some(c) => field(c, "state") == "ok" && plan != "" && field(c, "plan") != plan; None => false }
     } else { changed.contains(runtime) }
-    if again { self.after_sign_in(w, id) } else {
+    if again { self.after_sign_in(w, id, db=Some(db), owner~) } else {
       match self.share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::LoginUpdated(id)) }; None => () }
     }
   }
+  overview_changed
 }
 
 // A profile just made on the machine's login is checked as one signed in (accounts/index.ts `machineProfile`).
-fn ProfileDoor::after_machine_made(self : ProfileDoor, w : World, id : String) -> Unit {
-  match config_profile(w, self.data, id) { Some(p) if prop(p, "machine") is Bool(true) => self.after_sign_in(w, id); _ => () }
+fn ProfileDoor::after_machine_made(self : ProfileDoor, w : World, id : String, db~ : Option[sql_db::Db] = None, owner~ : Option[TurnOwner] = None) -> Unit {
+  match config_profile(w, self.data, id) { Some(p) if prop(p, "machine") is Bool(true) => self.after_sign_in(w, id, db~, owner~); _ => () }
 }

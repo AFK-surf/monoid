@@ -1,0 +1,68 @@
+// Pages with their own message source need only the title and author identities.
+import "base_codec"
+import "present"
+import "sql"
+import "store"
+import "views"
+
+fn ClientCore::page_needs_delivery(self : ClientCore, st : String, th : Int) -> Bool {
+  match store::get_outbox(self.db, st, th) {
+    sql::SqlResult::Ok(None) => false
+    _ => true
+  }
+}
+
+fn ClientCore::page_chat_head(self : ClientCore, id : Int64, station : String, th : Int, images : Bool, delivered_out~ : Option[Map[Int, String]] = None) -> Option[base_codec::Json] {
+  let st = if station == "" { self.station } else { station }
+  if retired_station_error(self.lang, st).is_some() { return None }
+  let (target, thread, session) = match self.resolve_consistent_chat_target_with_miss(st, Some(th), None, None) {
+    Ok(t) => t
+    Err(_) => return None
+  }
+  self.page_read_target(target, thread, session)
+  if !self.can_read_station(st) || !self.page_station_open(target, thread) { return None }
+  let effective = match (thread, session) {
+    (None, Some(key)) => self.lookup_thread_for_session(target, key)
+    _ => thread
+  }
+  self.page_read_target(target, effective, session)
+  self.note_chat_sub_target(id, target, effective)
+  if !self.page_chat_confirmed(target, effective) { return None }
+  let n = match effective {
+    Some(n) => n
+    // A move to a session with no thread has its own unchatted projection.
+    None => return self.page_chat_view(id, st, th)
+  }
+  if images && delivered_out is Some(out) && self.chat_pages.get(chat_page_key(target, n)) is Some(page) {
+    page.messages.copy_delivered(out)
+  }
+  if images && self.page_needs_delivery(target, n) { return self.page_chat_view(id, st, th) }
+  let tracking = self.chat_page_reads.deps.reading.is_some()
+  if tracking {
+    self.page_overview_read(target, self.chat_overview(target), ["slackUsers", "connects", "features", "move"])
+  }
+  let lang = self.lang
+  let profile = self.chat_profile_reader(target)
+  let reads = views::ChatReads::{
+    ..views::ChatReads::none(),
+    model_display: fn(raw) { present::agent_model_display(raw, profile, lang) },
+    model_short: fn(model : String) -> Option[String] { present::short_if_shorter(model, lang) },
+  }
+  let (head, row, read, active) = match views::project_chat_head(self.db, target, n, lang, reads) {
+    Some(pair) => pair
+    None => return None
+  }
+  if images {
+    let held = ChatOpenHeld::new()
+    held.thread.push(read)
+    let listed = if st == target && th == n && session.is_none() { active } else { None }
+    if self.first_sends_for_chat(target, effective, session, listed~, held=Some(held)).length() > 0 {
+      return self.page_chat_view(id, st, th)
+    }
+  }
+  if tracking && row is base_codec::Json::Obj(_) {
+    self.page_read_target(target, None, cj_string(row, "id"))
+    self.page_read_target(target, None, cj_string(row, "session"))
+  }
+  Some(present::chat_known_runtime_agents(head))
+}

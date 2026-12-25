@@ -1,0 +1,219 @@
+import "base_codec"
+import "core_bus"
+
+fn pce_must(ok : Bool, what : String) -> Unit {
+  if !ok { panic("pace cursor exponent: " + what) }
+}
+
+fn pce_parse(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(v) => v
+    _ => panic("pace cursor exponent: invalid json " + text)
+  }
+}
+
+/// The strict reader takes all of `text` as one number.
+fn pce_number(text : String) -> Option[Double] {
+  let r = pace_cursor(text)
+  let v = r.number()
+  if r.ok && r.pos == text.length() { Some(v) } else { None }
+}
+
+/// The list skipper takes all of `text` as one list.
+fn pce_skips(text : String) -> Bool {
+  let r = pace_cursor(text)
+  r.skip_list()
+  r.ok && r.pos == text.length()
+}
+
+let PCE_GOOD : Array[String] = ["1e-5", "1E-05", "1.25e+3", "-3.5E-6", "0e0", "0.0e+0", "1e0", "5.0e-6", "1e-05", "5e-06", "2e-05", "9.9e-05"]
+let PCE_BAD : Array[String] = ["1e", "1e+", "1e-", "1e5.5", "1e+a", "e5", ".5e2", "1e400", "-1e400", "01e2", "+1", "true", "false", "NaN", "Infinity", "1ee5", "1e+-5", "1.e5", "-e5"]
+
+test "pace cursor: a number with an exponent reads as the codec reads it, and a malformed one is refused" {
+  for text in PCE_GOOD {
+    let want = match pce_parse("[" + text + "]") { base_codec::Json::Arr(xs) => match xs[0] { base_codec::Json::Num(n, _) => n; _ => panic("num") }; _ => panic("arr") }
+    match pce_number(text) {
+      Some(v) => pce_must(v == want, text + " read as " + v.to_string())
+      None => pce_must(false, "refused " + text)
+    }
+  }
+  for text in PCE_BAD {
+    pce_must(pce_number(text).is_none(), "took " + text)
+  }
+  // what `base_codec` writes of `pace_round6`'s smallest values is read back bit for bit
+  // (as JavaScript does, below 1e-6 alone: `5e-6`, but `0.00001`)
+  for v in [0.000001, 0.000005, 0.000009, 0.0000025, 0.00000012, 0.00001, 0.00002, 0.000099] {
+    let text = base_codec::json_stringify(base_codec::json_arr([base_codec::Json::Num(v, "")]))
+    pce_must(text.contains("e-") == (v < 0.00001), "codec writes " + text)
+    pce_must(pce_number(text.slice(1, text.length() - 1)) == Some(v), "round trip " + text)
+  }
+}
+
+test "pace cursor: a list skips exponents only inside a whole number and refuses everything else" {
+  for text in PCE_GOOD {
+    pce_must(pce_skips("[" + text + "]"), "flat " + text)
+    pce_must(pce_skips("[[1,\"m\"," + text + "],[2,\"n\"," + text + ",null]]"), "tuple " + text)
+  }
+  for text in PCE_BAD {
+    pce_must(!pce_skips("[" + text + "]"), "flat " + text)
+    pce_must(!pce_skips("[[1,\"m\"," + text + "]]"), "tuple " + text)
+  }
+  for text in ["[\"a\\\"\"]", "[1,e5]", "[1,{}]", "[[[[[[1]]]]]]", "[1,2", "[1]x"] {
+    pce_must(!pce_skips(text), "other " + text)
+  }
+  // an exponent's number starts a list or follows a comma, as the codec reads it
+  for text in ["[null1e2]", "[\"x\"-1E+2]", "[[]1e2]", "[1,null1e2]", "[[1]1e2]"] {
+    pce_must(!pce_skips(text), "glued " + text)
+  }
+  pce_must(pace_raw("{\"compact\":1,\"split\":1,\"fromHour\":0,\"profiles\":{\"unused\":[null1e2]},\"speedHours\":[],\"speedQuarters\":[]}").is_none(), "glued document")
+  pce_must(pace_raw("{\"compact\":1,\"split\":1,\"fromHour\":0,\"profiles\":{\"unused\":[null,1e2]},\"speedHours\":[],\"speedQuarters\":[]}").is_some(), "separated document")
+}
+
+/// A compact pace whose small weights, speeds and penalties are written as `base_codec` writes them.
+fn pce_pace(pen : String) -> String {
+  "{\"compact\":1,\"fromHour\":499000,\"profiles\":{\"p\":[[[499990,1800000000000,[[1e-05,null,300,\"five_hour\",\"5h\"]]]],[[499990,\"five_hour\",2e-05],[499991,\"five_hour\",5e-06]]]}," +
+  "\"speedHours\":[[499990,\"claude-opus-4-5\",1e-05,5e-06]],\"speedQuarters\":[[1999960,\"claude-opus-4-5\",2E+1,1.5e+2]]," +
+  "\"cacheHours\":[[499990,\"claude-opus-4-5\",\"claude\",1000,800,3,1,0,1,0,0,0," + pen + "]],\"cacheQuarters\":[[1999960,\"claude-opus-4-5\",\"claude\",1000,800,3,1,0,1,0,0,0," + pen + "]]}"
+}
+
+test "pace raw: exponents keep the whole document on the raw path, its profiles, speeds and cache rows" {
+  let raw = match pace_raw(pce_pace("5e-06")) { Some(r) => r; None => panic("pace raw refused exponents") }
+  pce_must(raw.prepare("p", None), "prepare")
+  let (snaps, spend) = match raw.parsed.get("p") { Some(v) => v; None => panic("parsed") }
+  pce_must(snaps.length() == 1 && snaps[0].windows[0].used == 0.00001, "snap used")
+  pce_must(spend.length() == 1, "spend")
+  pce_must(raw.speeds("w/a", None).is_some(), "speeds")
+  for bad in ["1e", "1e400", "1e5.5", "+1", "NaN"] {
+    pce_must(pace_raw(pce_pace("0").replace("2e-05", bad)).is_none(), "spend " + bad)
+    pce_must(pace_raw(pce_pace("0").replace("[[499990,\"claude-opus-4-5\",1e-05,", "[[499990,\"claude-opus-4-5\"," + bad + ",")).is_none(), "speed " + bad)
+  }
+}
+
+let PCE_NOW : Int64 = 1800000000000L
+
+/// One station's cache lists as `pace_cache_text` hands them, with hours and quarters ending at `PCE_NOW`.
+fn pce_cache(rows : Array[String], now_at : Bool = false) -> String {
+  let h = (PCE_NOW / 3600000L).to_int()
+  let q = (PCE_NOW / 900000L).to_int()
+  let hours : Array[String] = []
+  let quarters : Array[String] = []
+  for i in 0..<rows.length() {
+    hours.push("[" + (h - i).to_string() + "," + rows[i] + "]")
+    quarters.push("[" + (q - i).to_string() + "," + rows[i] + "]")
+  }
+  "{\"cacheHours\":[" + hours.join(",") + "],\"cacheQuarters\":[" + quarters.join(",") + "]" + (if now_at { ",\"nowAt\":1.8e+12" } else { "" }) + "}"
+}
+
+/// `model_caches` of `texts` read raw, and as their documents whole, with how often each was read whole.
+fn pce_both(stations : Array[String], texts : Map[String, String], span : String) -> (String, String, Map[String, Int]) {
+  let asked : Map[String, Int] = Map::new()
+  let pace = fn(st : String) -> base_codec::Json {
+    asked.set(st, asked.get(st).unwrap_or(0) + 1)
+    match texts.get(st) {
+      Some(t) => pce_parse("{\"compact\":1," + t.slice(1, t.length()))
+      None => base_codec::Json::Null
+    }
+  }
+  let fast = core_bus::view_text(core_bus::TypedView::ModelCache(model_caches(stations, pace, PCE_NOW, span, "en", raw=Some(texts)))).1
+  let fast_asked : Map[String, Int] = Map::new()
+  for k in asked.keys() { fast_asked.set(k, asked.get(k).unwrap_or(0)) }
+  let whole = core_bus::view_text(core_bus::TypedView::ModelCache(model_caches(stations, pace, PCE_NOW, span, "en"))).1
+  (fast, whole, fast_asked)
+}
+
+let PCE_ROWS : Array[String] = [
+  "\"claude-opus-4-5\",\"claude\",1000,800,3,1,0,1,0,40,2,5e-06",
+  "\"\",\"claude\",1000,800,3,1,0,1,0,40,2,1",
+  "\"gpt-5\",\"\",1000,800,3,1,0,1,0,40,2,1",
+  "\"gpt-5\",\"codex\",null,700,null,0,1,null,0,null,0,1e-05",
+  "\"gpt-5\",\"codex\",900,600,2,0,0,0,0,0,0,null",
+  "\"claude-opus-4-5\",\"claude\",500,250,1,0,0,0,1,10,1",
+  "\"claude-sonnet-4-5\",\"claude\",2E+3,1.5e+3,1,0,0,0,0,0,0,2.5e-6",
+  "\"\",\"\",null,null,null,null,null,null,null,null,null,null",
+  "\"\",\"claude\",1,1,1,1,1,1,1,1,1",
+]
+
+test "model cache: compact rows read raw make what they make read whole, for every span and kind of row" {
+  let stations = ["w/a", "w/b"]
+  for span in ["h6", "h24", "d7"] {
+    for now_at in [false, true] {
+      let texts : Map[String, String] = Map::new()
+      texts.set("w/a", pce_cache(PCE_ROWS, now_at~))
+      texts.set("w/b", pce_cache([PCE_ROWS[3], PCE_ROWS[0], PCE_ROWS[6]], now_at~))
+      let (fast, whole, asked) = pce_both(stations, texts, span)
+      pce_must(asked.length() == 0, span + " read whole")
+      pce_must(fast == whole, span + "\n" + fast + "\n" + whole)
+      pce_must(fast.contains("claude-opus") || fast.contains("Opus"), span + " rows")
+    }
+  }
+  // a tuple too short or too long, or a string where a number stands, is not the compact spelling
+  for bad in ["\"\",\"claude\",1,1", "\"\",\"claude\",1,1,1,1,1,1,1,1,1,1,1", "\"m\",\"claude\",1,1,1,1,1,1,1,1", "\"m\",\"claude\",1,1,1,1,1,1,1,1,\"x\""] {
+    let texts : Map[String, String] = Map::new()
+    texts.set("w/a", pce_cache([PCE_ROWS[0], bad]))
+    let (fast, whole, asked) = pce_both(["w/a"], texts, "h6")
+    pce_must(asked.get("w/a") == Some(1) && fast == whole, "fallback " + bad)
+  }
+}
+
+test "model cache: a station whose text fails is read whole alone, once, and nothing counts twice" {
+  let stations : Array[String] = []
+  for i in 1..=8 { stations.push("w/s" + i.to_string()) }
+  for bad_at in [[4], [7], [0, 4, 7]] {
+    for span in ["h6", "h24", "d7"] {
+      let texts : Map[String, String] = Map::new()
+      for i in 0..<8 {
+        let extra = "\"claude-opus-4-5\",\"claude\"," + (100 * (i + 1)).to_string() + ",50,1,0,0,0,0,0,0,1e-05"
+        texts.set(stations[i], pce_cache([PCE_ROWS[0], extra, PCE_ROWS[3]]))
+      }
+      for b in bad_at {
+        texts.set(stations[b], pce_cache([PCE_ROWS[0], "\"claude\\u002dopus\",\"claude\",1,1,1,1,1,1,1,1,1,1", PCE_ROWS[3]]))
+      }
+      let (fast, whole, asked) = pce_both(stations, texts, span)
+      pce_must(fast == whole, span + " output")
+      pce_must(asked.length() == bad_at.length(), span + " read whole " + asked.length().to_string())
+      for b in bad_at {
+        pce_must(asked.get(stations[b]) == Some(1), span + " once " + stations[b])
+      }
+      // the same station twice, and a bad one twice, still ends and agrees
+      let twice = [stations[bad_at[0]], stations[1], stations[bad_at[0]], stations[1]]
+      let (fast2, whole2, asked2) = pce_both(twice, texts, span)
+      pce_must(fast2 == whole2, span + " twice")
+      pce_must(asked2.get(stations[bad_at[0]]) == Some(1) && asked2.get(stations[1]).is_none(), span + " twice read whole")
+    }
+  }
+}
+
+test "model cache: a station with no text and stations whose text fails are each read whole once a call" {
+  let texts : Map[String, String] = Map::new()
+  let escaped = pce_cache([PCE_ROWS[0], "\"claude\\u002dopus\",\"claude\",1,1,1,1,1,1,1,1,1,1", PCE_ROWS[3]])
+  texts.set("w/b", escaped)
+  texts.set("w/c", escaped)
+  texts.set("w/h", pce_cache([PCE_ROWS[0], PCE_ROWS[3]]))
+  // (w/a has no text: read whole, as a station whose pace is held decoded)
+  let whole_a = pce_cache([PCE_ROWS[6], PCE_ROWS[0]])
+  for span in ["h6", "h24", "d7"] {
+    for stations in [["w/a", "w/b", "w/c", "w/h"], ["w/a", "w/h", "w/b", "w/a", "w/c", "w/b", "w/h"]] {
+      let asked : Map[String, Int] = Map::new()
+      let pace = fn(st : String) -> base_codec::Json {
+        asked.set(st, asked.get(st).unwrap_or(0) + 1)
+        let t = if st == "w/a" { whole_a } else { texts.get(st).unwrap_or("{}") }
+        pce_parse("{\"compact\":1," + t.slice(1, t.length()))
+      }
+      let fast = core_bus::view_text(core_bus::TypedView::ModelCache(model_caches(stations, pace, PCE_NOW, span, "en", raw=Some(texts)))).1
+      for st in ["w/a", "w/b", "w/c"] {
+        pce_must(asked.get(st) == Some(1), span + " " + st + " asked " + asked.get(st).unwrap_or(0).to_string())
+      }
+      pce_must(asked.get("w/h").is_none(), span + " healthy read whole")
+      let whole = core_bus::view_text(core_bus::TypedView::ModelCache(model_caches(stations, pace, PCE_NOW, span, "en"))).1
+      pce_must(fast == whole, span + " output")
+    }
+  }
+}
+
+test "model cache: model names are made once a call and the same with memo or without" {
+  let names : Map[String, String] = Map::new()
+  for m in ["claude-opus-4-5", "claude-opus-4-5-20251101", "gpt-5", "gpt-5"] {
+    pce_must(mc_model_key(names, m) == model_key(m), m)
+  }
+  pce_must(names.length() == 3, "kept once")
+}

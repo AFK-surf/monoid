@@ -1,0 +1,61 @@
+import "base_codec"
+
+pub fn ClientCore::set_vault_warning(self : ClientCore, warn : (String) -> Unit) -> Unit {
+  self.vault.warn_refusal = warn
+}
+
+fn ClientCore::vault_refusals(self : ClientCore) -> Array[base_codec::Json] {
+  self.vault.refusals.copy()
+}
+
+// Only the station id and fixed strings cross into diagnostics. Conflict replies can carry whole items.
+fn ClientCore::vault_note_refusal(self : ClientCore, address : String, path : String, status : Int, said : base_codec::Json) -> Unit {
+  if status == 0 || vault_ok_status(status) { return }
+  let code = vj_text(said, "code")
+  let safe = match code {
+    "vault_invalid" | "vault_not_device" | "vault_not_admin" | "vault_unknown" | "vault_conflict" |
+    "vault_needs_lock" | "vault_busy" | "vault_handover" | "vault_unavailable" | "lock_unconfirmed" | "auth_stale" => code
+    _ => ""
+  }
+  let station = self.vault_station_of(address).1
+  let key = match base_codec::json_get(said, "errorCode") {
+    Some(notice) => vj_text(notice, "key")
+    None => ""
+  }
+  let error_key = match key {
+    "station.refused.vault.boxMissing" |
+    "station.refused.vault.copyFirst" |
+    "station.refused.vault.crossGone" |
+    "station.refused.vault.deviceNotAdmitted" |
+    "station.refused.vault.itemChanged" |
+    "station.refused.vault.itemExists" |
+    "station.refused.vault.itemGone" |
+    "station.refused.vault.joinCancelled" |
+    "station.refused.vault.keyDeviceGone" |
+    "station.refused.vault.lockChanged" |
+    "station.refused.vault.memberNotInLock" |
+    "station.refused.vault.needsLock" |
+    "station.refused.vault.notAdmin" |
+    "station.refused.vault.nowEncrypted" |
+    "station.refused.vault.personalDeviceNotAdmitted" |
+    "station.refused.vault.personalKeyDeviceGone" |
+    "station.refused.vault.personalLockRetired" |
+    "station.refused.vault.personalSignerGone" |
+    "station.refused.vault.signerGone" => key
+    _ => ""
+  }
+  let row = base_codec::json_obj([
+    ("method", base_codec::json_str("PUT")), ("path", base_codec::json_str(path)),
+    ("status", base_codec::json_int(status)), ("code", base_codec::json_str(safe)),
+    ("errorKey", base_codec::json_str(error_key)), ("error", base_codec::json_str(vault_safe_reason(vj_text(said, "error")))),
+    ("station", base_codec::json_str(station)), ("at", base_codec::json_int64(self.rt.now())),
+  ])
+  let rows = self.vault.refusals
+  if rows.length() == 32 {
+    for i in 1..<32 { rows[i - 1] = rows[i] }
+    rows[31] = row
+  } else {
+    rows.push(row)
+  }
+  (self.vault.warn_refusal)(base_codec::json_stringify(row))
+}

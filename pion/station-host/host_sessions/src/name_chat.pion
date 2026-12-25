@@ -42,10 +42,13 @@ fn name_chat(db : sql_db::Db, box : Option[host_runtime::Mailbox[Request]], thre
       let had = match station_store::auto_title(db, thread) { Ok(g) => g.title.is_some(); Err(_) => false }
       match station_store::set_auto_title(db, thread, title, had) { Ok(_) => (); Err(e) => return " Title not changed: " + e.message + "." }
       thread_told(box, thread, [])
-      " Titled the chat \"" + title + "\"."
+      TITLED_PREFIX + "\"" + title + "\"."
     }
   }
 }
+
+// (what the reply says of a chat titled: a post's caller tells its thread changed by it)
+let TITLED_PREFIX : String = " Titled the chat "
 
 // conversations.ts: what a post's `title` named (`nameChat` after it was posted), for the reply; "" for none. Both
 // posts' paths say it alike (post.pion, connects_post_state.pion).
@@ -108,4 +111,90 @@ fn is_manually_archived(db : sql_db::Db, thread : Int64) -> Bool {
   if !out { return false }
   if text_column(row, "hidden_by") == "manual" { return true }
   match db.first("SELECT 1 FROM thread_sessions ts JOIN sessions s ON s.key=ts.session WHERE ts.thread=?1 AND s.archived_by='manual' LIMIT 1", [t]) { Ok(Some(_)) => true; _ => false }
+}
+
+// opened.ts `makeChat`, store.ts `nameOpenedChat`: a chat an agent opened is named as an agent names it (`auto_title`),
+// never as people name one, which no agent may change after (`may_name`); its session by it too.
+fn name_opened_chat(t : sql_db::Db, key : String, thread : Int64, title : String) -> Result[Unit, sql_db::SqlError] {
+  let given = title.trim()
+  if given == "" { return Ok(()) }
+  let _ = t.run_opened_view_session("UPDATE sessions SET title=?1 WHERE key=?2", [base_codec::json_str(given), base_codec::json_str(key)], key, false)?
+  station_store::set_auto_title(t, thread, given, false)
+}
+
+// titles.ts `LED_LONGEST`: how long a title chat_create or a leader gives may run.
+let LED_TITLE_LONGEST : Int = 120
+
+// The white space JavaScript's `\s` takes beyond ASCII's.
+let LED_TITLE_SPACES : ImmArray[String] = [
+  "\u{00A0}", "\u{1680}", "\u{2000}", "\u{2001}", "\u{2002}", "\u{2003}", "\u{2004}", "\u{2005}", "\u{2006}", "\u{2007}",
+  // non-ui: white space characters a title is cleaned of, matched on input
+  "\u{2008}", "\u{2009}", "\u{200A}", "\u{2028}", "\u{2029}", "\u{202F}", "\u{205F}", "\u{3000}", "\u{FEFF}",
+]
+
+// titles.ts `ledTitle`: a title a leader gives its chat, one line, spaces collapsed.
+fn led_title(given : String) -> Result[String, sql_db::SqlError] {
+  let words : Array[String] = []
+  let mut word = StringBuilder()
+  let mut has = false
+  // (JavaScript's `\s` beyond ASCII: what Node's `ledTitle` splits on)
+  let mut spaced = given
+  for ws in LED_TITLE_SPACES { spaced = spaced.replace(ws, " ") }
+  for i in 0..<spaced.length() {
+    let c = spaced.code_unit_at(i)
+    if c == 32 || (c >= 9 && c <= 13) {
+      if has { words.push(word.to_string()); word = StringBuilder(); has = false }
+    } else {
+      word.write_string(spaced.slice(i, i + 1))
+      has = true
+    }
+  }
+  if has { words.push(word.to_string()) }
+  let title = words.join(" ")
+  if title == "" { return Err(reject("title must not be empty")) }
+  if head_chars(title, LED_TITLE_LONGEST) != title { return Err(reject("title is too long (at most 120 characters)")) }
+  Ok(title)
+}
+
+// titles.ts `nameLedChat`: names the chat of session `child` as its leader asked (chat_configure `title`): only the
+// session that leads it (`parent` of `parent_station`, "" for this station) may, as often as it likes, never over a name
+// people gave it, and not counted against what its own agent may change after (`NAME_CHANGES`). What came of it, for
+// the leader's agent, and the chat's thread.
+fn name_led_chat(db : sql_db::Db, child : String, parent_station : String, parent : String, given : String) -> Result[(String, Int64), sql_db::SqlError] {
+  let title = led_title(given)?
+  let k = base_codec::json_str(child)
+  let led = match db.first("SELECT parent_station,parent,led FROM opened_chats WHERE child_station='' AND child=?1", [k])? {
+    Some(r) => int_column(r, "led") == 1L && text_column(r, "parent_station") == parent_station && text_column(r, "parent") == parent
+    None => false
+  }
+  if !led { return Err(reject("only the chat that leads it (for: \"me\") can rename it; rename your own chat with chat_post's title")) }
+  // (titles.ts: `sessionHomeThread ?? latestThread`)
+  let found = match station_store::session_home_thread(db, child)? { Some(p) => Some(p); None => station_store::latest_thread(db, child)? }
+  let row = match found {
+    Some((r, _)) => r
+    None => return Err(reject("session " + child + " has no conversation yet"))
+  }
+  if row.title.unwrap_or("").trim() != "" { return Err(reject("people named this chat; only they can rename it")) }
+  let thread = row.id
+  let had = station_store::auto_title(db, thread)?
+  if had.title != Some(title) { station_store::set_auto_title(db, thread, title, false)? }
+  let _ = db.run_opened_view_session("UPDATE sessions SET title=?1 WHERE key=?2", [base_codec::json_str(title), k], child, false)?
+  // (a row with no title reads the chat's as it is: chat_configure `for: "me"`'s)
+  let _ = db.run_opened_view_child("UPDATE opened_chats SET title=?1 WHERE child_station='' AND child=?2 AND title IS NOT NULL AND title IS NOT ?1", [base_codec::json_str(title), k], child, false)?
+  Ok(("Titled the chat \"" + title + "\".", thread))
+}
+
+// What `name_led_chat` changed, told once it is kept as store.ts `nameLedChat` tells it: the chat's thread (copies
+// too), its session and marks and, here, its leader's.
+fn told_led_chat(owner : TurnOwner, child : String, parent_station : String, parent : String, thread : Int64) -> Unit {
+  match owner.copies { Some(c) => c.told(base_codec::json_stringify(base_codec::json_arr([shared_thread_event(thread)]))); None => () }
+  let rows = [shared_thread_event(thread), chat_mark_event(child)]
+  if parent_station == "" { rows.push(chat_mark_event(parent)) }
+  match owner.told { Some(f) => f(rows); None => () }
+  told_session(owner, child)
+  if parent_station == "" { told_session(owner, parent) }
+}
+
+fn chat_mark_event(key : String) -> base_codec::Json {
+  base_codec::json_obj([("type", base_codec::json_str("chatMark")), ("thread", base_codec::json_null()), ("session", base_codec::json_str(key))])
 }

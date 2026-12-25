@@ -1,0 +1,279 @@
+// Chats' files in Monoid Garden: which files a row says, the bytes this station still has of each, and sending them one a
+// round once a thread's words are said. A file goes to the Garden chat its row is in, under the `uri` its record says it
+// by, so whoever reads the chat opens it.
+// 1:1 parity with `station/src/garden/chat-files.ts` and `chat-sync.ts` `#syncFiles`.
+
+import "base_codec"
+import "host_native"
+import "host_runtime"
+import "nodepath"
+import "sql_db"
+import "station_common"
+import "station_ops"
+import "station_sys"
+
+// What Garden keeps of one chat file at most.
+let GARDEN_FILE_MAX_BYTES : Int64 = 52428800L
+
+// How long another's hold on a packed workspace is waited for.
+let GARDEN_ARCHIVE_LOCK_MS : Int = 30000
+
+struct GcSaidFile {
+  name : String
+  path : String
+  size : Int64
+}
+
+/// A file's bytes; else why there are none for good, or `Unread` where they may be had later.
+enum GcFileRead {
+  Bytes(Bytes)
+  Missing(String)
+  Unread
+}
+
+/// What a record calls the file at `path`, and what Garden keeps its bytes under.
+fn gc_file_uri(path : String) -> String { "file://" + path }
+
+/// A row's attachments as its record says them.
+fn gc_attachments(v : base_codec::Json) -> Option[base_codec::Json] {
+  let items = match gc_parse_json(gc_str(v, "attachments")) {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return None
+  }
+  let out : Array[base_codec::Json] = []
+  for item in items {
+    out.push(base_codec::json_obj([
+      ("name", base_codec::json_str(gc_str(item, "name"))),
+      ("size", base_codec::json_int64(gc_i64(item, "size"))),
+      ("uri", base_codec::json_str(gc_file_uri(gc_str(item, "path")))),
+    ]))
+  }
+  Some(base_codec::json_arr(out))
+}
+
+/// The files a row's `attachments` says, but those with no path.
+fn gc_said_files(raw : String) -> Array[GcSaidFile] {
+  let out : Array[GcSaidFile] = []
+  if raw == "" { return out }
+  match gc_parse_json(raw) {
+    Some(base_codec::Json::Arr(items)) => {
+      for item in items {
+        let path = gc_str(item, "path")
+        if path != "" { out.push(GcSaidFile::{ name: gc_str(item, "name"), path, size: gc_i64(item, "size") }) }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// Only what the station itself put among a session's uploads is a chat's file: a path a record names elsewhere is never read.
+fn gc_is_chat_upload(data : String, path : String) -> Bool {
+  let win = station_sys::os_name() == "win32"
+  let at = station_ops::platform_path_clean(win, path)
+  if !station_ops::platform_path_within(win, at, station_ops::platform_path_clean(win, data)) { return false }
+  let sep = if win { "\\" } else { "/" }
+  let parent = nodepath::dirname(sep, at)
+  nodepath::basename(sep, parent) == "uploads" || nodepath::basename(sep, nodepath::dirname(sep, parent)) == "session-uploads"
+}
+
+fn gc_file_read(r : Result[Bytes, Int]) -> GcFileRead {
+  match r {
+    Ok(b) => GcFileRead::Bytes(b)
+    Err(-2) | Err(-4) | Err(-5) => GcFileRead::Missing("gone")
+    Err(-6) => GcFileRead::Missing("too_large")
+    Err(_) => GcFileRead::Unread
+  }
+}
+
+/// What the archive of an archived chat's workspace holds of an upload.
+fn gc_read_packed(w : World, stop : host_runtime::CancelToken, room : String, base : String) -> GcFileRead {
+  let read = with_file_lock(w, stop, room + "/archive.lock", GARDEN_ARCHIVE_LOCK_MS, fn() -> Result[GcFileRead, String] {
+    let archive = room + "/workspace.tar.zst"
+    if stat(archive).kind == 0 { return Ok(GcFileRead::Missing("gone")) }
+    let out = "workspace.tar.zst.reading-" + station_sys::random_hex(8)?
+    let args = base_codec::json_obj([
+      ("path", base_codec::json_str(archive)),
+      ("wanted", base_codec::json_arr([base_codec::json_str("uploads"), base_codec::json_str(base)])),
+      ("out", base_codec::json_str(room + "/" + out)),
+    ])
+    let got = match host_native::shell_run("tar.file", base_codec::json_stringify(args), None, -1, 0) {
+      Ok((said, _)) => match gc_parse_json(said) {
+        Some(j) if gc_bool(j, "found") => gc_file_read(station_sys::read_file_under_nofollow_capped(room, out, GARDEN_FILE_MAX_BYTES))
+        Some(_) => GcFileRead::Missing("gone")
+        None => GcFileRead::Unread
+      }
+      Err(_) => GcFileRead::Unread
+    }
+    let _ = station_sys::unlink(room + "/" + out)
+    Ok(got)
+  })
+  read.unwrap_or(GcFileRead::Unread)
+}
+
+/// A file's bytes, from where it was put or the archive its workspace was packed into.
+fn gc_read_chat_file(w : World, stop : host_runtime::CancelToken, data : String, file : GcSaidFile) -> GcFileRead {
+  if !gc_is_chat_upload(data, file.path) { return GcFileRead::Missing("gone") }
+  // (an archive's file is read whole before its size is known)
+  if file.size > GARDEN_FILE_MAX_BYTES { return GcFileRead::Missing("too_large") }
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  let dir = nodepath::dirname(sep, file.path)
+  let base = nodepath::basename(sep, file.path)
+  match station_sys::read_file_under_nofollow_capped(dir, base, GARDEN_FILE_MAX_BYTES) {
+    // (packing removes the workspace whole, and a directory that is not there reads as a refused one)
+    Err(e) if e == -2 || (e == -5 && stat(dir).kind == 0) => match session_room(data, nodepath::dirname(sep, dir)) {
+      Some(room) => gc_read_packed(w, stop, room, base)
+      None => GcFileRead::Missing("gone")
+    }
+    r => gc_file_read(r)
+  }
+}
+
+/// How far a thread's files are in Garden chat `chat_id`: another chat's says nothing of it.
+struct GcThreadFiles {
+  chat_id : String
+  // The `uri`s this chat was told of since its cursor's file marks last moved past them.
+  told : Map[String, Bool]
+  // The chat takes no files (an older Garden's), or one could not be read: left alone until the station starts again.
+  mut held : Bool
+}
+
+/// By target and thread, what this process knows of the files under way.
+struct GcFileProgress {
+  by_target : Map[String, Map[Int64, GcThreadFiles]]
+}
+
+fn GcFileProgress::new() -> GcFileProgress { GcFileProgress::{ by_target: Map::new() } }
+
+fn GcFileProgress::of(self : GcFileProgress, target_key : String, thread_id : Int64, chat_id : String) -> GcThreadFiles {
+  let threads = match self.by_target.get(target_key) { Some(m) => m; None => Map::new() }
+  match threads.get(thread_id) {
+    Some(f) if f.chat_id == chat_id => f
+    _ => {
+      let f = GcThreadFiles::{ chat_id, told: Map::new(), held: false }
+      threads.set(thread_id, f)
+      self.by_target.set(target_key, threads)
+      f
+    }
+  }
+}
+
+fn GcFileProgress::drop_thread(self : GcFileProgress, target_key : String, thread_id : Int64) -> Unit {
+  match self.by_target.get(target_key) { Some(m) => { let _ = m.remove(thread_id) }; None => () }
+}
+
+fn GcFileProgress::drop_target(self : GcFileProgress, target_key : String) -> Unit {
+  let _ = self.by_target.remove(target_key)
+}
+
+/// The next file not told of, with the cursor's file marks moved past the rows before it; none at the end of a page.
+fn gc_next_file(station_db : sql_db::Db, cur : GcThreadCursorRow, told : Map[String, Bool]) -> Result[(GcThreadCursorRow, Option[GcSaidFile]), String] {
+  let of_entries = cur.file_entry_n < cur.state.entry_n
+  let (stream, from, to) = if of_entries {
+    ("entries", cur.file_entry_n, cur.state.entry_n)
+  } else {
+    ("letters", cur.file_letter_n, cur.state.letter_n)
+  }
+  let at = fn(n : Int64) -> GcThreadCursorRow {
+    if of_entries { GcThreadCursorRow::{ ..cur, file_entry_n: n } } else { GcThreadCursorRow::{ ..cur, file_letter_n: n } }
+  }
+  let rows = gc_query_file_rows(station_db, stream, cur.thread_id, from, to, GARDEN_DELTA_PAGE_ROWS)?
+  let mut passed = from
+  for row in rows {
+    for f in gc_said_files(row.1) {
+      if !told.contains(gc_file_uri(f.path)) { return Ok((at(passed), Some(f))) }
+    }
+    passed = row.0
+  }
+  Ok((at(if rows.length() < GARDEN_DELTA_PAGE_ROWS { to } else { passed }), None))
+}
+
+/// `cur`, its words just said, with the file marks past the rows that say no file: a chat of words alone is written once.
+fn gc_pass_fileless(station_db : sql_db::Db, cur : GcThreadCursorRow) -> GcThreadCursorRow {
+  let mut at = cur
+  while at.file_entry_n < at.state.entry_n || at.file_letter_n < at.state.letter_n {
+    match gc_next_file(station_db, at, Map::new()) {
+      Ok((passed, None)) => at = passed
+      Ok((passed, Some(_))) => return passed
+      Err(_) => return at
+    }
+  }
+  at
+}
+
+/// Gives the thread's Garden chat the files its synced rows say, one a round, so no chat's words wait behind another's
+/// files. Garden is told of a file this station has no more, or one too large, so its readers are.
+fn gc_sync_files(
+  self : GardenChatSync,
+  w : World,
+  station_db : sql_db::Db,
+  sync_db : sql_db::Db,
+  caps : GcStationCaps,
+  progress : GcFileProgress,
+  b : GcBinding,
+  home_ws : String,
+  thread_id : Int64,
+) -> GcSyncStep {
+  let mut cur = match gc_load_cursor(sync_db, b.target_key, thread_id, "") { Ok(c) => c; Err(_) => return GcSyncStep::LocalDbErr }
+  if cur.garden_chat_id == "" { return GcSyncStep::Settled }
+  if cur.file_entry_n >= cur.state.entry_n && cur.file_letter_n >= cur.state.letter_n {
+    progress.drop_thread(b.target_key, thread_id)
+    return GcSyncStep::Settled
+  }
+  let files = progress.of(b.target_key, thread_id, cur.garden_chat_id)
+  if files.held { return GcSyncStep::Settled }
+  // A chat moved to another workspace, or gone to its cloud archive, settles its words too: none of its files go.
+  match gc_load_thread(station_db, caps.has_letters, home_ws, thread_id) {
+    Ok(Some(t)) if gc_str(t, "ws") == b.ws && !(base_codec::json_get(t, "cloud_evicted_at") is Some(base_codec::Json::Num(_, _))) => ()
+    Ok(_) => return GcSyncStep::Settled
+    Err(msg) => {
+      io_eprintln(w, "WARN: garden chat sync load thread failed thread=" + thread_id.to_string() + ": " + msg)
+      return GcSyncStep::LocalDbErr
+    }
+  }
+  let (moved, next) = match gc_next_file(station_db, cur, files.told) {
+    Ok(v) => v
+    Err(msg) => {
+      io_eprintln(w, "WARN: garden chat sync read files failed thread=" + thread_id.to_string() + ": " + msg)
+      return GcSyncStep::LocalDbErr
+    }
+  }
+  if moved.file_entry_n != cur.file_entry_n || moved.file_letter_n != cur.file_letter_n {
+    if !gc_save_cursor_checked(w, sync_db, moved, "files") { return GcSyncStep::LocalDbErr }
+    cur = moved
+  }
+  let file = match next { Some(f) => f; None => return GcSyncStep::More }
+  let uri = gc_file_uri(file.path)
+  let missing = fn(why : String) -> Result[Unit, GardenApiErr] {
+    garden_say_file_missing(w, b.garden.origin, b.garden.token, cur.garden_chat_id, uri, why, b.cancel)
+  }
+  let sent = match gc_read_chat_file(w, b.cancel, self.data, file) {
+    GcFileRead::Bytes(bytes) => match garden_put_file(w, b.garden.origin, b.garden.token, cur.garden_chat_id, uri, file.name, bytes, b.cancel) {
+      Err(GardenApiErr::Deterministic4xx(413, _)) => missing("too_large")
+      r => r
+    }
+    GcFileRead::Missing(why) => missing(why)
+    GcFileRead::Unread => {
+      if host_runtime::cancelled(b.cancel) { return GcSyncStep::Deferred }
+      io_eprintln(w, "WARN: garden chat sync could not read a file, the chat's files wait for the next start thread=" + thread_id.to_string())
+      files.held = true
+      return GcSyncStep::Settled
+    }
+  }
+  match sent {
+    Ok(_) => gc_clear_target_pause(self, b.target_key)
+    Err(e) => match e {
+      GardenApiErr::Auth(_, _) | GardenApiErr::RateLimited(_) | GardenApiErr::Timeout(_) | GardenApiErr::Retryable(_, _, _) | GardenApiErr::Cancelled =>
+      return gc_handle_api_err(self, w, sync_db, b, cur, e, clock_now_ms(w))
+      _ => {
+        io_eprintln(w, "WARN: garden chat sync file refused, the chat goes on without it thread=" + thread_id.to_string())
+        if e is GardenApiErr::NotFound {
+          files.held = true
+          return GcSyncStep::Settled
+        }
+      }
+    }
+  }
+  files.told.set(uri, true)
+  GcSyncStep::More
+}

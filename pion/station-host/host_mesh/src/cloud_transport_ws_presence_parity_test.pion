@@ -131,11 +131,11 @@ fn ctp_make_plane(fs : FaultFs, origin : String, cfg_path : String, serial_start
     client: station_cloud::PresenceClient::new(store, key),
     version: "0.1.9300",
     serial: serial_start,
-    stale_open: false,
+    dark_wake_paused: false, stale_open: false,
     opening: 0L,
     reading: 0L,
     sending: 0L,
-    queued: [],
+    queued: station_common::FifoQueue::new(),
     next: 0L,
     last: "",
     said: [],
@@ -781,7 +781,8 @@ fn test_http_status_and_post_write_non_replay() -> Unit {
   }
 }
 
-test "parity(cloud-transport): Plane origin switch, reload, stop, hub token cancel, and invalid cloudEntry recovery" {
+test "parity(cloud-transport): Plane origin switch, reload, stop, hub token cancel, and invalid cloudEntry recovery" (w : World) {
+  station_sys::set_world(w)
   test_plane_switch_origin_cancels_ws()
   test_plane_reload_cancels_ws()
   test_plane_stop_cancels_ws_and_hub_token()

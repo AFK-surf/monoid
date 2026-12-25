@@ -63,6 +63,14 @@ fn mm_str(b : Array[Int], from : Int, to : Int) -> String {
   sb.to_string()
 }
 
+fn mm_write_bytes(sb : StringBuilder, b : Array[Int], from : Int, to : Int) -> Unit {
+  let mut i = from
+  while i < to {
+    sb.write_byte(b[i].to_byte())
+    i += 1
+  }
+}
+
 fn mm_at(b : Array[Int], i : Int) -> Int {
   if i >= 0 && i < b.length() { b[i] } else { -1 }
 }
@@ -742,7 +750,7 @@ pub fn md_math_prepare(text : String) -> MdPrep {
     if s < at {
       continue
     }
-    sb.write_string(mm_str(b, at, s))
+    mm_write_bytes(sb, b, at, s)
     pre_len += s - at
     for k in at..<s {
       if b[k] == 0x0a {
@@ -757,31 +765,38 @@ pub fn md_math_prepare(text : String) -> MdPrep {
         nb += 1
       }
     }
-    let rb = mm_bytes(repl)
     let mut nr = 0
-    for k in 0..<rb.length() {
-      if rb[k] == 0x0a {
-        nr += 1
+    if repl == "\\" {
+      pre_len += 1
+      if nb > 0 {
+        pre_folds.push((pre_len, tags, nb))
       }
-      if rb[k] == 0 {
-        tags += 1
+    } else {
+      let rb = mm_bytes(repl)
+      for k in 0..<rb.length() {
+        if rb[k] == 0x0a {
+          nr += 1
+        }
+        if rb[k] == 0 {
+          tags += 1
+        }
       }
-    }
-    pre_len += rb.length()
-    if nr == 0 && nb > 0 {
-      pre_folds.push((pre_len, tags, nb))
-    }
-    let mut j = 0
-    for k in 0..<rb.length() {
-      if rb[k] == 0x0a {
-        j += 1
-        src_lines.push(bl + (if j == nr { nb } else if j < nb { j } else { nb }))
+      pre_len += rb.length()
+      if nr == 0 && nb > 0 {
+        pre_folds.push((pre_len, tags, nb))
+      }
+      let mut j = 0
+      for k in 0..<rb.length() {
+        if rb[k] == 0x0a {
+          j += 1
+          src_lines.push(bl + (if j == nr { nb } else if j < nb { j } else { nb }))
+        }
       }
     }
     bl += nb
     at = z
   }
-  sb.write_string(mm_str(b, at, b.length()))
+  mm_write_bytes(sb, b, at, b.length())
   for k in at..<b.length() {
     if b[k] == 0x0a {
       bl += 1
@@ -800,7 +815,8 @@ pub fn md_math_prepare(text : String) -> MdPrep {
     let (e, t, nb) = f
     folds.push((e + t * grow, nb))
   }
-  MdPrep::{ src: fv_replace_literal(sb.to_string(), MM_TAG, tag), maths: maths, codes: codes, tables: tables, tag: tag, block_info: tag + "math", bracket_steps: fails[6], lines: src_lines, folds }
+  let src_out = sb.to_string()
+  MdPrep::{ src: if tags > 0 { fv_replace_literal(src_out, MM_TAG, tag) } else { src_out }, maths: maths, codes: codes, tables: tables, tag: tag, block_info: tag + "math", bracket_steps: fails[6], lines: src_lines, folds }
 }
 
 /// The column `b[from, to)` reaches (a tab to the next stop of 4).
@@ -983,6 +999,19 @@ fn mm_bracket_end(b : Array[Int], lines : Array[MmLine], li : Int, from : Int, b
 fn mm_merge_sort(xs : Array[(Int, Int, String)]) -> Unit {
   let n = xs.length()
   if n < 2 {
+    return
+  }
+  let mut sorted = true
+  let mut prev = xs[0].0
+  for i in 1..<n {
+    let cur = xs[i].0
+    if cur < prev {
+      sorted = false
+      break
+    }
+    prev = cur
+  }
+  if sorted {
     return
   }
   let mut src = xs.copy()

@@ -34,6 +34,7 @@ import { loadMesh, type Endpoint } from "../src/mesh/native.ts";
 import { PEER_ALPN, PEER_BYTES_ALPN } from "../src/mesh/peer.ts";
 import { Store } from "../src/store/store.ts";
 import { psField } from "../test/child-processes.ts";
+import { installEngine, nodeEngine } from "../test/node-engine.ts";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest();
@@ -395,6 +396,7 @@ function seedRigDataDir(
   ws = "ws-e2e-1",
   joinedWorkspaces: Array<{ ws: string; peerId: string; ownerGenesis: string; peerIps?: string[] }> = [],
   peerIps: string[] = [],
+  morePeerIds: string[] = [],
 ) {
   mkdirSync(join(data, "mesh"), { recursive: true });
   writeFileSync(join(data, "mesh/secret.key"), rigKeySeed, { mode: 0o600 });
@@ -414,7 +416,10 @@ function seedRigDataDir(
     relay_url: "",
     relay_urls: [],
     grant_keys: {},
-    peers: [{ id: peerId, name: "peer-node", ...(peerIps.length ? { ips: peerIps } : {}) }],
+    peers: [
+      { id: peerId, name: "peer-node", ...(peerIps.length ? { ips: peerIps } : {}) },
+      ...morePeerIds.map((id, i) => ({ id, name: `peer-more-${i + 1}` })),
+    ],
     revocations: [],
     rig: { owner: "owner-1", owner_email: "owner@example.com", owner_name: "Owner", person: ownerGenesis },
   };
@@ -613,14 +618,14 @@ test("Gate 12.2b: real launcher hands the rig between Node and Pion over SIGUSR2
   const app = freshDir("launcher-app");
   const data = freshDir("launcher-data");
   mkdirSync(join(app, "station"), { recursive: true });
-  copyFileSync(bin, join(app, "station", "stillfail-station-pion"));
-  chmodSync(join(app, "station", "stillfail-station-pion"), 0o755);
+  installEngine(app, nodeEngine);
   const installedPionFront = join(app, "station", "stillfail-pion");
   copyFileSync(pionFrontBin, installedPionFront);
   chmodSync(installedPionFront, 0o755);
+  const nodeMain = process.env.STILLFAIL_ENGINE_MAIN || join(root, "station/src/main.ts");
   writeFileSync(
     join(app, "station", "main.js"),
-    `import ${JSON.stringify(pathToFileURL(join(root, "station/src/main.ts")).href)};\n`,
+    `import ${JSON.stringify(pathToFileURL(nodeMain).href)};\n`,
   );
   writeFileSync(join(app, "BUILD"), "9900\n");
 
@@ -641,11 +646,21 @@ test("Gate 12.2b: real launcher hands the rig between Node and Pion over SIGUSR2
   const peerLId = peerL.id();
   const peerLSockets = peerL.sockets().filter((s: string) => s.startsWith("127.0.0.1:"));
   const tellsL = startInboundTellCollector(peerL);
+  // Two more stations of the workspace, which first connect in step 3b.
+  const crowd = await Promise.all([0, 1].map(() => addon.bind({
+    secretKey: randomBytes(32),
+    alpns: [PEER_BYTES_ALPN, PEER_ALPN],
+    relayUrls: [],
+    discovery: false,
+    dht: false,
+    bindAddr: "127.0.0.1:0",
+  })));
+  endpoints.push(...crowd);
   const frontPort = await pickFreeUdpPort();
   const frontAddr = `127.0.0.1:${frontPort}`;
   const wsL = "ws-launcher";
-  seedRigDataDir(data, owner.genesis(), rigSeed, rigId, peerLId, wsL, [], peerLSockets);
-  writeFileSync(join(data, "config.json"), JSON.stringify({ engine: "node" }) + "\n");
+  seedRigDataDir(data, owner.genesis(), rigSeed, rigId, peerLId, wsL, [], peerLSockets, crowd.map((ep) => ep.id()));
+  writeFileSync(join(data, "config.json"), "{}\n");
 
   let logs = "";
   const lc = spawn(launcher, ["run", "--app", app, "--data", data], {
@@ -792,7 +807,7 @@ test("Gate 12.2b: real launcher hands the rig between Node and Pion over SIGUSR2
   await runAcrossHandover(
     "Node -> Pion",
     () => {
-      writeFileSync(join(data, "config.json"), JSON.stringify({ engine: "pion" }) + "\n");
+      installEngine(app, bin);
       lc.kill("SIGUSR2");
     },
     async () => {
@@ -841,17 +856,18 @@ test("Gate 12.2b: real launcher hands the rig between Node and Pion over SIGUSR2
   assert.equal(frontPid2, frontPid0, "Pion Front PID must be preserved across Pion -> Pion SIGUSR2 handover");
   await verifyMeshStage("pion2", "req-front-pion2", "k-front-pion2");
 
-  // 3b. Concurrency race gate (Opus P1): 2 rounds x 32 concurrent fresh-connection `task.list` calls via REAL Pion front -> 0 failures!
-  for (let round = 0; round < 2; round++) {
-    const batch = await Promise.all(
-      Array.from({ length: 32 }, () =>
-        peerRpc(peerL, rigId, frontAddr, wsL, { method: "task.list", session: "chat:front" }),
-      ),
-    );
-    assert.equal(batch.length, 32);
-    for (const item of batch) {
-      assert.ok(Array.isArray(item.result?.tasks));
-    }
+  // 3b. Concurrency race gate (Opus P1): concurrent fresh-connection `task.list` calls via REAL Pion front -> 0 failures!
+  // A station takes 8 connections of one station and 24 in all, and refuses the next one. A closed connection counts
+  // until the station hears its close. So the calls come from two stations that never connected before, 8 from each:
+  // with the at most 8 that peerL can still have there, that is all a station takes.
+  const batch = await Promise.all(
+    crowd.flatMap((ep) => Array.from({ length: 8 }, () =>
+      peerRpc(ep, rigId, frontAddr, wsL, { method: "task.list", session: "chat:front" }),
+    )),
+  );
+  assert.equal(batch.length, 16);
+  for (const item of batch) {
+    assert.ok(Array.isArray(item.result?.tasks));
   }
 
   // 3c. Streaming large `file.put` via REAL Pion front (>327,680 B: 327,681 B and 524,288 B) -> exact byte-for-byte SHA-256 + `task.start`!
@@ -988,7 +1004,7 @@ test("Gate 12.2b: real launcher hands the rig between Node and Pion over SIGUSR2
   await runAcrossHandover(
     "Pion -> Node",
     () => {
-      writeFileSync(join(data, "config.json"), JSON.stringify({ engine: "node" }) + "\n");
+      installEngine(app, nodeEngine);
       lc.kill("SIGUSR2");
     },
     async () => {
@@ -1355,6 +1371,8 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
     log: join(data, "jobs/logs/job_node_live_handover.log"),
     watch: false,
   });
+  // (Node keeps each job's process group beside the job, jobs.ts `#spawn`: a group with none is never signalled)
+  nodeStoreA.recordProcess(liveNodePgid, Date.now(), "job", "job: node-live-sleeper");
   nodeStoreA.close();
 
   // ── Phase B (Pion): start real `stillfail-station-pion` on the same data dir ──
@@ -2132,8 +2150,12 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
   assert.deepEqual(reopened.notices.slice(0, 3).map((notice: { text: string }) => notice.text),
     ["hello from pion rig", "second live notice", "first live notice"]);
 
-  const szBefore = (await peerRpc(peerA, rigId, resumedAddr, wsA, { method: "session.size", session: "chat:c1" })).result;
-  assert.equal(szBefore.present, true);
+  // (the first answer is `pending` while the rig counts beside its other work: asked again, as jobs/remote.ts does)
+  const szBefore = await until("the rig counted the session's folder", async () => {
+    const r = (await peerRpc(peerA, rigId, resumedAddr, wsA, { method: "session.size", session: "chat:c1" })).result;
+    assert.equal(r.present, true);
+    return r.pending ? null : r;
+  });
   assert.ok(szBefore.bytes > 0);
 
   const closeRes = (await peerRpc(peerA, rigId, resumedAddr, wsA, { method: "session.close", session: "chat:c1" })).result;

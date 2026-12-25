@@ -1,0 +1,329 @@
+// The guarded upserts on real SQLite: a row written again the same changes nothing (`changes()` 0), one that moved
+// changes it alone, a nullable column compared as a value; a chat's opened pack written again the same writes no row,
+// and its edges are diffed, never all deleted and inserted again (`total_changes()`, triggers' writes counted).
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+fn ur_ok[T](result : sql::SqlResult[T]) -> T {
+  match result {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("upsert real: " + e.message)
+  }
+}
+
+fn ur_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("upsert real: " + what) }
+}
+
+fn ur_s(s : String) -> base_codec::Json {
+  base_codec::json_str(s)
+}
+
+fn ur_changes(db : sql::Sql, stmt : String, params : Array[base_codec::Json]) -> Int {
+  ur_ok(db.run(stmt, params~))
+}
+
+fn ur_total(db : sql::Sql) -> Int {
+  let rows = ur_ok(db.all("SELECT total_changes()"))
+  sql::col_int(rows[0], 0)
+}
+
+fn ur_open(s : SqliteShell, name : String) -> sql::Sql {
+  s.seed_empty_account(name)
+  let db = ur_ok(store::open_account_db(s.sh, name)).db
+  ur_ok(db.exec(store::sql_ensure_chat_opened_pack()))
+  db
+}
+
+/// The same row twice, then a moved value: 1, 0, 1.
+fn ur_same_then_moved(db : sql::Sql, stmt : String, first : Array[base_codec::Json], moved : Array[base_codec::Json], what : String) -> Unit {
+  ur_must(ur_changes(db, stmt, first) == 1, what + ": first written")
+  ur_must(ur_changes(db, stmt, first) == 0, what + ": the same again changes nothing")
+  ur_must(ur_changes(db, stmt, moved) == 1, what + ": a moved value changes the row")
+  ur_must(ur_changes(db, stmt, moved) == 0, what + ": and again nothing")
+}
+
+test "upsert real: each table's put writes a row again only where it moved" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = ur_open(s, "upsert-tables")
+  ur_same_then_moved(db, store::sql_pref_put(), [ur_s("ws"), ur_s("heard:a"), ur_s("1")], [ur_s("ws"), ur_s("heard:a"), ur_s("2")], "workspace_pref")
+  ur_same_then_moved(db, store::sql_meta_put(), [ur_s("k"), ur_s("1")], [ur_s("k"), ur_s("2")], "meta")
+  ur_same_then_moved(db, store::sql_draft_put(), [ur_s("st"), ur_s("c1"), ur_s("{}")], [ur_s("st"), ur_s("c1"), ur_s("{\"t\":1}")], "draft")
+  ur_same_then_moved(db, store::sql_shared_mark_put(), [ur_s("st"), ur_s("read"), ur_s("7"), ur_s("3")], [ur_s("st"), ur_s("read"), ur_s("7"), ur_s("4")], "shared_mark")
+  ur_same_then_moved(db, store::sql_sync_tag_put(), [ur_s("st"), ur_s("marks"), ur_s("e1"), ur_s("all")], [ur_s("st"), ur_s("marks"), ur_s("e1"), ur_s("own")], "sync_tag")
+  ur_same_then_moved(db, store::sql_account_doc_put(), [ur_s("prefs"), ur_s("{}"), base_codec::json_int(1)], [ur_s("prefs"), ur_s("{\"x\":1}"), base_codec::json_int(1)], "account_doc")
+  ur_same_then_moved(db, store::sql_workspace_put(), [ur_s("ws"), ur_s("{}"), base_codec::json_int(1)], [ur_s("ws"), ur_s("{\"n\":1}"), base_codec::json_int(1)], "workspace")
+  ur_must(ur_ok(store::get_meta(db, "k")) == Some("2"), "meta read back")
+  db.close()
+  s.dispose()
+}
+
+test "upsert real: a nullable confirmed compares as a value, NULL included" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = ur_open(s, "upsert-null")
+  for put in [(store::sql_account_doc_put(), "account_doc", "name"), (store::sql_workspace_put(), "workspace", "id")] {
+    let (stmt, table, key) = put
+    let null_row = [ur_s("r"), ur_s("{}"), base_codec::json_null()]
+    let one_row = [ur_s("r"), ur_s("{}"), base_codec::json_int(1)]
+    ur_must(ur_changes(db, stmt, null_row) == 1, table + ": written")
+    ur_must(ur_changes(db, stmt, null_row) == 0, table + ": NULL to NULL")
+    ur_must(ur_changes(db, stmt, one_row) == 1, table + ": NULL to 1")
+    ur_must(ur_changes(db, stmt, one_row) == 0, table + ": 1 to 1")
+    ur_must(ur_changes(db, stmt, null_row) == 1, table + ": 1 to NULL")
+    let rows = ur_ok(db.all("SELECT confirmed IS NULL FROM " + table + " WHERE " + key + " = 'r'"))
+    ur_must(rows.length() == 1 && sql::col_int(rows[0], 0) == 1, table + ": NULL kept")
+  }
+  db.close()
+  s.dispose()
+}
+
+test "upsert real: a batch writes only its rows that moved" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = ur_open(s, "upsert-batch")
+  let prefs = store::sql_guarded_upsert("workspace_pref", ["workspace", "key"], ["json"], rows=4)
+  let marks = store::sql_shared_mark_put_many(4)
+  let pref_rows = fn(last : String) -> Array[base_codec::Json] {
+    [ur_s("ws"), ur_s("a"), ur_s("1"), ur_s("ws"), ur_s("b"), ur_s("1"), ur_s("ws"), ur_s("c"), ur_s("1"), ur_s("ws"), ur_s("d"), ur_s(last)]
+  }
+  let mark_rows = fn(last : String) -> Array[base_codec::Json] {
+    [
+      ur_s("st"), ur_s("read"), ur_s("1"), ur_s("5"), ur_s("st"), ur_s("read"), ur_s("2"), ur_s("5"),
+      ur_s("st"), ur_s("kept"), ur_s("1"), ur_s("1"), ur_s("st"), ur_s("pin"), ur_s("c"), ur_s(last),
+    ]
+  }
+  ur_must(ur_changes(db, prefs, pref_rows("1")) == 4, "prefs: four written")
+  ur_must(ur_changes(db, prefs, pref_rows("2")) == 1, "prefs: three the same, one moved")
+  ur_must(ur_changes(db, prefs, pref_rows("2")) == 0, "prefs: none moved")
+  ur_must(ur_changes(db, marks, mark_rows("9")) == 4, "marks: four written")
+  ur_must(ur_changes(db, marks, mark_rows("10")) == 1, "marks: three the same, one moved")
+  ur_must(ur_changes(db, marks, mark_rows("10")) == 0, "marks: none moved")
+  db.close()
+  s.dispose()
+}
+
+fn ur_pack_fields(parent : String, items : String) -> Array[base_codec::Json] {
+  [ur_s("st"), ur_s(parent), ur_s("en"), ur_s("still.fail"), ur_s("sig"), ur_s("[]"), ur_s("[]"), ur_s("[]"), ur_s(items), ur_s("[]")]
+}
+
+/// Edges `[sub station, sub request, allowed]` for the requests named, every one allowed none.
+fn ur_edges(reqs : Array[Int]) -> String {
+  let out : Array[base_codec::Json] = []
+  for r in reqs {
+    out.push(base_codec::json_arr([ur_s("sub"), ur_s("r" + r.to_string()), base_codec::json_int(0)]))
+  }
+  base_codec::json_stringify(base_codec::json_arr(out))
+}
+
+fn ur_edge_keys(db : sql::Sql, parent : String) -> Array[String] {
+  let rows = ur_ok(db.all("SELECT sub_req_id || ':' || dirty FROM chat_opened_edge WHERE parent_station = 'st' AND parent_id = ? ORDER BY sub_req_id", params=[ur_s(parent)]))
+  let out : Array[String] = []
+  for r in rows { out.push(sql::col_text(r, 0)) }
+  out
+}
+
+fn ur_count(db : sql::Sql, q : String) -> Int {
+  sql::col_int(ur_ok(db.all(q))[0], 0)
+}
+
+test "upsert real: an opened pack written again the same writes nothing, its edges diffed" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = ur_open(s, "upsert-pack")
+  let all : Array[Int] = []
+  for i in 0..<100 { all.push(i) }
+  let _ = ur_ok(store::opened_pack_put(db, ur_pack_fields("p", "[1]"), ur_edges(all)))
+  ur_must(ur_edge_keys(db, "p").length() == 100, "100 edges")
+  let t0 = ur_total(db)
+  let _ = ur_ok(store::opened_pack_put(db, ur_pack_fields("p", "[1]"), ur_edges(all)))
+  ur_must(ur_total(db) - t0 == 0, "the same again: no pack, edge or delete written, " + (ur_total(db) - t0).to_string())
+  // A name found for one sub-chat marks its edge (the trigger's one write), the pack made again clears it alone.
+  ur_ok(db.exec("INSERT INTO chat_opened_named (station, req_id, found, archived, id, archived_mark, mine) VALUES ('sub', 'r5', 1, 0, 'c5', 0, 0)"))
+  ur_must(ur_count(db, "SELECT count(*) FROM chat_opened_edge WHERE dirty = 1") == 1, "one edge marked")
+  let t1 = ur_total(db)
+  let _ = ur_ok(store::opened_pack_put(db, ur_pack_fields("p", "[2]"), ur_edges(all)))
+  ur_must(ur_total(db) - t1 == 2, "the pack and one edge, not 201: " + (ur_total(db) - t1).to_string())
+  ur_must(ur_count(db, "SELECT count(*) FROM chat_opened_edge WHERE dirty = 1") == 0, "the edge cleared")
+  // Two edges gone and one new: three writes, the other 98 untouched.
+  let next : Array[Int] = []
+  for i in 2..<100 { next.push(i) }
+  next.push(100)
+  let t2 = ur_total(db)
+  let _ = ur_ok(store::opened_pack_put(db, ur_pack_fields("p", "[2]"), ur_edges(next)))
+  ur_must(ur_total(db) - t2 == 3, "two deleted and one inserted: " + (ur_total(db) - t2).to_string())
+  let keys = ur_edge_keys(db, "p")
+  ur_must(keys.length() == 99 && !keys.contains("r0:0") && !keys.contains("r1:0") && keys.contains("r100:0") && keys.contains("r2:0"), "the edges named, exactly")
+  // Another parent naming the same sub-chat keeps its edge as this one's goes.
+  let _ = ur_ok(store::opened_pack_put(db, ur_pack_fields("p_other", "[]"), ur_edges([0, 2])))
+  let _ = ur_ok(store::opened_pack_put(db, ur_pack_fields("p", "[2]"), ur_edges([3])))
+  ur_must(ur_edge_keys(db, "p_other") == ["r0:0", "r2:0"], "the other parent's edges kept")
+  ur_must(ur_edge_keys(db, "p") == ["r3:0"], "this parent's edges cut to one")
+  // No edges: every one of the parent's goes, the other's stay.
+  let _ = ur_ok(store::opened_pack_put(db, ur_pack_fields("p", "[2]"), "[]"))
+  ur_must(ur_edge_keys(db, "p").length() == 0, "no edges left")
+  ur_must(ur_edge_keys(db, "p_other").length() == 2, "the other parent's untouched")
+  db.close()
+  s.dispose()
+}
+
+test "upsert real: half of 400 edges moved writes 400 rows, the rest untouched" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = ur_open(s, "upsert-pack-big")
+  let first : Array[Int] = []
+  for i in 0..<400 { first.push(i) }
+  let _ = ur_ok(store::opened_pack_put(db, ur_pack_fields("p", "[]"), ur_edges(first)))
+  let next : Array[Int] = []
+  for i in 200..<600 { next.push(i) }
+  let t = ur_total(db)
+  let _ = ur_ok(store::opened_pack_put(db, ur_pack_fields("p", "[]"), ur_edges(next)))
+  ur_must(ur_total(db) - t == 400, "200 deleted and 200 inserted: " + (ur_total(db) - t).to_string())
+  let keys = ur_edge_keys(db, "p")
+  let want : Array[String] = []
+  for i in next { want.push("r" + i.to_string() + ":0") }
+  want.sort()
+  ur_must(keys == want, "the edges named, exactly")
+  db.close()
+  s.dispose()
+}
+
+test "upsert real: past the most packs the oldest goes with its edges" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = ur_open(s, "upsert-pack-lru")
+  for i in 0..<(store::OPENED_PACK_MAX + 1) {
+    let _ = ur_ok(store::opened_pack_put(db, ur_pack_fields("p" + i.to_string(), "[]"), ur_edges([i, i + 1000])))
+  }
+  ur_must(ur_count(db, "SELECT count(*) FROM chat_opened_pack") == store::OPENED_PACK_MAX, "the most kept")
+  ur_must(ur_count(db, "SELECT count(*) FROM chat_opened_pack WHERE parent_id = 'p0'") == 0, "the oldest gone")
+  ur_must(ur_edge_keys(db, "p0").length() == 0, "its edges gone")
+  ur_must(ur_edge_keys(db, "p1").length() == 2 && ur_edge_keys(db, "p" + store::OPENED_PACK_MAX.to_string()).length() == 2, "the others' kept")
+  ur_must(ur_count(db, "SELECT count(*) FROM chat_opened_edge") == 2 * store::OPENED_PACK_MAX, "no edge of no pack")
+  db.close()
+  s.dispose()
+}
+
+test "upsert real: a pack written again the same keeps its age, one that moved is the newest" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = ur_open(s, "upsert-pack-age")
+  let most = store::OPENED_PACK_MAX
+  for i in 0..<most {
+    let _ = ur_ok(store::opened_pack_put(db, ur_pack_fields("p" + i.to_string(), "[]"), ur_edges([i])))
+  }
+  // The oldest written again the same moves nothing, so the next new pack lets it go.
+  let _ = ur_ok(store::opened_pack_put(db, ur_pack_fields("p0", "[]"), ur_edges([0])))
+  let _ = ur_ok(store::opened_pack_put(db, ur_pack_fields("n1", "[]"), ur_edges([1000])))
+  ur_must(ur_count(db, "SELECT count(*) FROM chat_opened_pack WHERE parent_id = 'p0'") == 0, "p0 let go of")
+  // The oldest now written with another list is the newest, so the next new pack lets the one after it go.
+  let _ = ur_ok(store::opened_pack_put(db, ur_pack_fields("p1", "[9]"), ur_edges([1])))
+  let _ = ur_ok(store::opened_pack_put(db, ur_pack_fields("n2", "[]"), ur_edges([1001])))
+  ur_must(ur_count(db, "SELECT count(*) FROM chat_opened_pack WHERE parent_id = 'p1'") == 1, "p1 kept")
+  ur_must(ur_count(db, "SELECT count(*) FROM chat_opened_pack WHERE parent_id = 'p2'") == 0, "p2 let go of")
+  ur_must(ur_count(db, "SELECT count(*) FROM chat_opened_pack") == most, "the most kept")
+  ur_must(ur_edge_keys(db, "p0").length() == 0 && ur_edge_keys(db, "p2").length() == 0, "their edges gone")
+  db.close()
+  s.dispose()
+}
+
+fn ur_edges_allowed(items : Array[(Int, Int)]) -> String {
+  let out : Array[base_codec::Json] = []
+  for item in items {
+    out.push(base_codec::json_arr([ur_s("sub"), ur_s("r" + item.0.to_string()), base_codec::json_int(item.1)]))
+  }
+  base_codec::json_stringify(base_codec::json_arr(out))
+}
+
+test "upsert real: opened pack diff delete and insert plans stay on covering indexes and PK" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = ur_open(s, "upsert-pack-plan")
+  let edges = ur_edges([0, 1, 2])
+  let _ = ur_ok(store::opened_pack_put(db, ur_pack_fields("p", "[1]"), edges))
+  let start = s.ran.length()
+  let _ = ur_ok(store::opened_pack_put(db, ur_pack_fields("p", "[2]"), edges))
+  let mut gone_sql = ""
+  let mut add_sql = ""
+  for i in start..<s.ran.length() {
+    let q = s.ran[i]
+    if q.starts_with("DELETE FROM chat_opened_edge WHERE (sub_station, sub_req_id, parent_station, parent_id) IN (") {
+      gone_sql = q
+    } else if q.starts_with("INSERT INTO chat_opened_edge (") {
+      add_sql = q
+    }
+  }
+  ur_must(gone_sql != "" && add_sql != "", "captured gone and add_diff SQL")
+  let params = [ur_s("st"), ur_s("p"), ur_s(edges)]
+  let gone_lines : Array[String] = []
+  for r in ur_ok(db.all("EXPLAIN QUERY PLAN " + gone_sql, params~)) {
+    gone_lines.push(sql::col_text(r, 3))
+  }
+  let gone_plan = gone_lines.join("\n")
+  let gone_exact_pk = gone_plan.contains("SEARCH chat_opened_edge USING PRIMARY KEY (sub_station=? AND sub_req_id=? AND parent_station=? AND parent_id=?)")
+  let gone_exact_cov = gone_plan.contains("SEARCH chat_opened_edge USING COVERING INDEX chat_opened_edge_parent (parent_station=? AND parent_id=? AND sub_station=? AND sub_req_id=?)")
+  ur_must(gone_exact_pk || gone_exact_cov, "gone uses 4-column exact PK or covering parent index lookup: " + gone_plan)
+  ur_must(gone_plan.contains("USING COVERING INDEX chat_opened_edge_parent"), "gone uses covering parent index: " + gone_plan)
+  ur_must(!gone_plan.contains("USING INDEX chat_opened_edge_parent"), "gone has no non-covering parent index scan: " + gone_plan)
+
+  let add_lines : Array[String] = []
+  let mut corr_count = 0
+  for r in ur_ok(db.all("EXPLAIN QUERY PLAN " + add_sql, params~)) {
+    let line = sql::col_text(r, 3)
+    if line.contains("CORRELATED SCALAR SUBQUERY") { corr_count += 1 }
+    add_lines.push(line)
+  }
+  let add_plan = add_lines.join("\n")
+  ur_must(add_plan.contains("CO-ROUTINE w"), "add_diff materializes w as co-routine: " + add_plan)
+  ur_must(corr_count == 1, "add_diff evaluates correlated named probe once: " + corr_count.to_string() + "\n" + add_plan)
+  ur_must(add_plan.contains("SEARCH chat_opened_named USING PRIMARY KEY"), "add_diff probes named PK: " + add_plan)
+  ur_must(add_plan.contains("USING COVERING INDEX chat_opened_edge_parent"), "add_diff uses covering parent index: " + add_plan)
+  ur_must(add_plan.contains("USING COVERING INDEX chat_opened_edge_dirty"), "add_diff uses covering dirty index: " + add_plan)
+  ur_must(!add_plan.contains("USING INDEX chat_opened_edge_parent") && !add_plan.contains("USING INDEX chat_opened_edge_dirty") && !add_plan.contains("SCAN chat_opened_edge"), "add_diff has no non-covering edge scan: " + add_plan)
+  db.close()
+  s.dispose()
+}
+
+test "upsert real: opened pack diff handles all dirty transitions, mixed edits and parent isolation" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = ur_open(s, "upsert-pack-transitions")
+  ur_ok(db.exec("INSERT INTO chat_opened_named (station, req_id, found, archived, id, archived_mark, mine) VALUES ('sub', 'r0', 1, 0, 'c0', 0, 0), ('sub', 'r2', 1, 0, 'c2', 0, 0)"))
+  // Another parent sharing the same sub-chats must remain isolated.
+  let _ = ur_ok(store::opened_pack_put(db, ur_pack_fields("p_other", "[]"), ur_edges_allowed([(0, 1), (1, 0), (2, 1), (6, 0)])))
+  // Initial edges for p:
+  //   r0: allowed=1, named present -> dirty=0 (will stay 0->0)
+  //   r1: allowed=0, named absent  -> dirty=0 (will flip 0->1 when allowed becomes 1)
+  //   r2: allowed=1, named present -> dirty=0 (named deleted -> trigger marks 1, then stays 1->1)
+  //   r4: allowed=1, named absent  -> dirty=1 (named restored -> will flip 1->0)
+  //   r5: allowed=1, named absent  -> dirty=1 (allowed becomes 0 -> will flip 1->0)
+  //   r6: allowed=0, named absent  -> dirty=0 (will be deleted)
+  let init_edges = ur_edges_allowed([(0, 1), (1, 0), (2, 1), (4, 1), (5, 1), (6, 0)])
+  let _ = ur_ok(store::opened_pack_put(db, ur_pack_fields("p", "[1]"), init_edges))
+  ur_must(ur_edge_keys(db, "p") == ["r0:0", "r1:0", "r2:0", "r4:1", "r5:1", "r6:0"], "initial edges")
+  // Same pack and edges again: 0->0 and 1->1 all skipped.
+  let t0 = ur_total(db)
+  let _ = ur_ok(store::opened_pack_put(db, ur_pack_fields("p", "[1]"), init_edges))
+  ur_must(ur_total(db) - t0 == 0, "idempotent rewrite: " + (ur_total(db) - t0).to_string())
+  // Delete r2 from named (trigger sets dirty=1 on p and p_other); insert r4 into named (r4 stays dirty=1).
+  ur_ok(db.exec("DELETE FROM chat_opened_named WHERE station='sub' AND req_id='r2'"))
+  ur_ok(db.exec("INSERT INTO chat_opened_named (station, req_id, found, archived, id, archived_mark, mine) VALUES ('sub', 'r4', 1, 0, 'c4', 0, 0)"))
+  ur_must(ur_edge_keys(db, "p") == ["r0:0", "r1:0", "r2:1", "r4:1", "r5:1", "r6:0"], "after named mutations")
+  // Mixed rewrite:
+  //   r0: 0->0 (skip)
+  //   r1: allowed=1, named absent => 0->1 (1 update)
+  //   r2: allowed=1, named absent => 1->1 (skip)
+  //   r4: allowed=1, named present => 1->0 (1 update)
+  //   r5: allowed=0, named absent => 1->0 (1 update)
+  //   r6: removed (1 delete)
+  //   r7: new allowed=0 => insert dirty=0 (1 insert)
+  //   r8: new allowed=1, named absent => insert dirty=1 (1 insert)
+  // Total expected changes: 0 (pack unchanged) + 1 delete + 3 updates + 2 inserts = 6.
+  let next_edges = ur_edges_allowed([(0, 1), (1, 1), (2, 1), (4, 1), (5, 0), (7, 0), (8, 1)])
+  let t1 = ur_total(db)
+  let _ = ur_ok(store::opened_pack_put(db, ur_pack_fields("p", "[1]"), next_edges))
+  ur_must(ur_total(db) - t1 == 6, "exact 6 row changes: " + (ur_total(db) - t1).to_string())
+  ur_must(ur_edge_keys(db, "p") == ["r0:0", "r1:1", "r2:1", "r4:0", "r5:0", "r7:0", "r8:1"], "after mixed transitions")
+  ur_must(ur_edge_keys(db, "p_other") == ["r0:0", "r1:0", "r2:1", "r6:0"], "other parent isolated")
+  // Repeating the mixed state writes nothing.
+  let t2 = ur_total(db)
+  let _ = ur_ok(store::opened_pack_put(db, ur_pack_fields("p", "[1]"), next_edges))
+  ur_must(ur_total(db) - t2 == 0, "repeat mixed state writes nothing: " + (ur_total(db) - t2).to_string())
+  db.close()
+  s.dispose()
+}

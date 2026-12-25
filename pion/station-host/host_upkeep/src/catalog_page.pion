@@ -33,8 +33,21 @@ fn catalog_pack_page(plain : Bytes) -> Result[Bytes,String] {
   Ok(bytes_concat(["ZC1\n".to_bytes(),n,frame],8+frame.length()))
 }
 
-// Verify that the last block and optional checksum end exactly at the frame boundary.
-fn catalog_frame(frame : Bytes) -> Result[Unit,String] {
+// Node's zstd appends this empty frame when a frame ends on its 16 KiB output chunk (catalog-page.ts `emptyFrame`).
+let empty_zstd_frame : Array[Int] = [0x28,0xb5,0x2f,0xfd,0x20,0x00,0x01,0x00,0x00]
+
+// Whether `frame` holds exactly that empty frame from `end` to its end.
+fn is_empty_zstd_frame_tail(frame : Bytes, end : Int) -> Bool {
+  if end < 0 || end + empty_zstd_frame.length() != frame.length() { return false }
+  for i in 0..<empty_zstd_frame.length() {
+    if (frame[end+i].to_int() & 255) != empty_zstd_frame[i] { return false }
+  }
+  true
+}
+
+// Verify that the last block and optional checksum end at the frame boundary, or before Node's empty frame alone.
+// Returns where the one frame ends.
+fn catalog_frame(frame : Bytes) -> Result[Int,String] {
   check_zstd_window_header(frame,20)?
   let flags = frame[4].to_int() & 255
   if (flags & 27) != 0 { return Err(catalog_bad) }
@@ -49,8 +62,9 @@ fn catalog_frame(frame : Bytes) -> Result[Unit,String] {
     if kind == 3 || size > 131072 { return Err(catalog_bad) }
     at += 3 + (if kind == 1 { 1 } else { size })
     if (h & 1) != 0 {
-      if at + (flags & 4) != frame.length() { return Err(catalog_bad) }
-      return Ok(())
+      let end = at + (flags & 4)
+      if end != frame.length() && !is_empty_zstd_frame_tail(frame,end) { return Err(catalog_bad) }
+      return Ok(end)
     }
   }
   Err(catalog_bad)
@@ -65,8 +79,9 @@ fn catalog_unpack_page(magic : String, wire : Bytes) -> Result[Bytes,String] {
     for i in 4..<8 { n = (n << 8) | (wire[i].to_int() & 255) }
     if n <= wire.length() || n > catalog_max { return Err(catalog_bad) }
     let frame = wire.slice(8,wire.length())
-    catalog_frame(frame)?
-    plain = replica_zstd_decompress_bounded(frame,n)?
+    let end = catalog_frame(frame)?
+    let single = if end == frame.length() { frame } else { frame.slice(0,end) }
+    plain = replica_zstd_decompress_bounded(single,n)?
     if plain.length() != n { return Err(catalog_bad) }
   }
   if plain.length() < 2 || plain.slice(0,2).to_string() != magic || (plain.length() > 2 && plain[2].to_int() != 10) ||

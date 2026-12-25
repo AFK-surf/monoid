@@ -6,8 +6,10 @@ typedef void (*mb_core_message_fn)(const char *, size_t, const uint8_t *, size_t
 typedef int (*mb_core_media_fn)(uint64_t, int, int, uint64_t, uint64_t, const uint8_t *, size_t);
 #define PION_CORE_TEST_HOST
 #define mb_core_emit queue_driver_emit
+#define mb_core_open_waiting queue_open_waiting
 #include "../../core_abi/native/core_pion.c"
 #undef mb_core_emit
+#undef mb_core_open_waiting
 #undef PION_CORE_TEST_HOST
 
 extern int64_t pion_core_runtime_on_wake(void);
@@ -34,10 +36,10 @@ static void measure_reply(const char *json, int64_t len) {
 }
 
 void pion_rt_test_enqueue(const char *json, int64_t len) {
+    // (read before it is queued: a chat's subscription may not be the queue's last, `queue_locked`)
+    int64_t at = mono_now_ns();
     mb_core_send(json, (size_t)len, NULL, 0);
-    pthread_mutex_lock(&g_lock);
-    if (!sample_us[0] && g_tail) sample_us[0] = g_tail->queued_ns / 1000;
-    pthread_mutex_unlock(&g_lock);
+    if (!sample_us[0]) sample_us[0] = at / 1000;
 }
 
 static void sample_send(const char *json, size_t len, const uint8_t *bytes, size_t blen, void *ctx) {
@@ -87,4 +89,12 @@ void pion_rt_test_run_queue(int32_t id, const char *send, int64_t len) {
 int64_t pion_rt_test_sample_us(int32_t i) {
     if (i < 0 || i >= 3) return 0;
     return sample_us[i];
+}
+
+// Let the app's messages queue before the worker runs (`pion_rt_test_run_queue` takes them as a burst).
+void pion_rt_test_queue_open(void) {
+    ensure_cond_init();
+    pthread_mutex_lock(&g_lock);
+    g_started = 1;
+    pthread_mutex_unlock(&g_lock);
 }

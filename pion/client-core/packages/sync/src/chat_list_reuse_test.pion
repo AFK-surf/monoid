@@ -16,6 +16,7 @@ fn lr_must(cond : Bool, msg : String) -> Unit {
 }
 
 fn lr_db(s : sqlite_shell::SqliteShell, name : String) -> sql::Sql {
+  seed_empty_account(s, name)
   match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic("chat list reuse: open: " + e.message)
@@ -46,7 +47,7 @@ fn lr_fill(db : sql::Sql, n : Int, prefix : String) -> Unit {
 
 fn lr_brief() -> views::StationBrief {
   views::StationBrief::{
-    address: LR_ST, id: LR_ST, name: "Maple", emoji: None, icon: None, online: true, updating: false, offline_text: None,
+    address: LR_ST, id: LR_ST, name: "Maple", emoji: None, icon: None, online: true, updating: false, late: false, offline_text: None,
     reconnecting_text: None, running: 0,
   }
 }
@@ -73,11 +74,18 @@ fn lr_ran(s : sqlite_shell::SqliteShell, from : Int, needle : String) -> Int {
   n
 }
 
-/// A list read again with `memo` that is the list a memo of nothing makes, and whether it read its tables again.
+/// Whether the read since `memo`'s counters were reset made its body again (each row made, reused or read), not taken
+/// whole as it was held (its side tables are held by their own generations: `views` `chat_list_overlays.pion`).
+fn lr_remade(memo : views::RowsMemo) -> Bool {
+  memo.rows_made + memo.rows_reused + memo.json_reads > 0
+}
+
+/// A list read again with `memo` that is the list a memo of nothing makes, and whether it made its body again.
 fn lr_again(s : sqlite_shell::SqliteShell, db : sql::Sql, memo : views::RowsMemo, marks : views::ViewerMarks, rows : Int, why : String) -> Bool {
-  let at = s.ran.length()
+  let _ = s
+  memo.reset_counters()
   let got = lr_read(db, memo, marks, rows)
-  let read = lr_ran(s, at, "FROM moved") > 0
+  let read = lr_remade(memo)
   lr_must(got == lr_read(db, views::RowsMemo::new(), marks, rows), why + ": not what a list of nothing held answers")
   read
 }
@@ -96,7 +104,6 @@ test "chat list reuse: a list read again with nothing told reuses its body until
     ("chat_tag", "UPDATE chat_tag SET tag = tag WHERE 0"),
     ("chat_counts", "UPDATE chat_counts SET n = n WHERE 0"),
     ("moved", "INSERT INTO moved (station, session, there_station, came) VALUES ('ws/a', 'c-57', 'ws/b', 0)"),
-    ("draft", "INSERT INTO draft (station, chat, json) VALUES ('ws/a', 'c-50', '{\"text\":\"half a thought\"}')"),
   ]
   for w in writes {
     let (table, q) = w
@@ -104,6 +111,10 @@ test "chat list reuse: a list read again with nothing told reuses its body until
     lr_must(lr_again(s, db, memo, marks, 40, table), "a write to " + table + " reads again")
     lr_must(!lr_again(s, db, memo, marks, 40, table + " again"), "after " + table + " read again reads nothing")
   }
+  mt_run(db, "INSERT INTO draft (station, chat, json) VALUES ('ws/a', 'c-50', '{\"text\":\"half a thought\"}')")
+  let at_draft = s.ran.length()
+  lr_must(!lr_again(s, db, memo, marks, 40, "draft"), "a draft keeps the list body")
+  lr_must(lr_ran(s, at_draft, "FROM draft") == 0, "neither the held nor the cold list reads drafts")
   // (marks kept in memory alone, changed with nothing told)
   marks.pins.set(LR_ST + ":c-30", 8000L)
   lr_must(lr_again(s, db, memo, marks, 40, "pin"), "a pin reads again")
@@ -111,7 +122,11 @@ test "chat list reuse: a list read again with nothing told reuses its body until
   marks.pins.set(LR_ST + ":c-3", 8000L)
   lr_must(!lr_again(s, db, memo, marks, 40, "pin below"), "a pin below the window reads nothing")
   marks.reads.set(LR_ST + ":145", 1)
-  lr_must(lr_again(s, db, memo, marks, 40, "read mark"), "a read mark reads again")
+  lr_must(!lr_again(s, db, memo, marks, 40, "read mark"), "an explicit unread keeps the body")
+  mt_run(db, "UPDATE chat SET unread = NULL WHERE id = 'c-45'")
+  lr_must(lr_again(s, db, memo, marks, 40, "unread removed"), "the list now uses the read mark")
+  marks.reads.set(LR_ST + ":145", 4)
+  lr_must(lr_again(s, db, memo, marks, 40, "read past last"), "a read past the last message remakes the body")
   marks.hidden.set(LR_ST + ":150", true)
   let at_window = s.ran.length()
   lr_must(lr_again(s, db, memo, marks, 40, "hidden"), "a hidden mark reads again")
@@ -136,9 +151,9 @@ test "chat list reuse: a list read again with nothing told reuses its body until
   let by_thread : Map[Int, String] = Map::new()
   by_thread.set(140, "not sent")
   failed.set(LR_ST, by_thread)
-  let at = s.ran.length()
+  memo.reset_counters()
   let got = lr_read(db, memo, marks, 40, failed=failed)
-  lr_must(lr_ran(s, at, "FROM moved") > 0, "the outbox reads again")
+  lr_must(lr_remade(memo), "the outbox reads again")
   lr_must(got == lr_read(db, views::RowsMemo::new(), marks, 40, failed=failed), "the outbox as a list of nothing held")
   lr_must(lr_again(s, db, memo, marks, 40, "outbox gone"), "the outbox gone reads again")
   s.dispose()
@@ -258,14 +273,78 @@ test "chat list reuse: openers are named again on every read, the body made agai
   }
   let memo = views::RowsMemo::new()
   let first = read(memo)
-  let at = s.ran.length()
-  lr_must(read(memo) == first && lr_ran(s, at, "FROM moved") == 0, "named the same: held")
+  memo.reset_counters()
+  lr_must(read(memo) == first && !lr_remade(memo), "named the same: held")
   lr_must(named[0] == 2, "named again on the held body")
   name[0] = "Second"
-  let at2 = s.ran.length()
+  memo.reset_counters()
   let second = read(memo)
   lr_must(second.contains("Second") && !second.contains("First"), "the new name shown")
-  lr_must(lr_ran(s, at2, "FROM moved") > 0, "a moved name reads again")
+  lr_must(lr_remade(memo), "a moved name reads again")
   lr_must(second == read(views::RowsMemo::new()), "as a list of nothing held")
+  s.dispose()
+}
+
+test "window growth: only complete consecutive writes preserve the untouched rows" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = lr_db(s, "growth")
+  lr_fill(db, 20, "Original")
+  let marks = views::ViewerMarks::new("me@example.com")
+  for reason in ["known", "gap", "archive", "station", "opener", "overflow", "replace", "rollback", "unknown"] {
+    let memo = views::RowsMemo::new()
+    let _ = lr_read(db, memo, marks, 10)
+    if reason == "gap" { lr_put(db, 18, "Untracked") }
+    let start = db.table_generation("chat")
+    if reason == "replace" { mt_run(db, "DELETE FROM chat WHERE id = 'c-19'") }
+    if reason == "rollback" {
+      let b = sql::Burst::new(db)
+      lr_must(b.begin() is sql::SqlResult::Ok(_), "begin rollback")
+      lr_must(b.run("UPDATE chat SET json = '{}' WHERE id = 'c-19'") is sql::SqlResult::Ok(_), "write in burst")
+      b.rollback()
+    } else {
+      lr_put(db, 19, reason)
+    }
+    let end = db.table_generation("chat")
+    lr_must(end > start, "generation advanced")
+    if reason != "rollback" {
+      memo.count_commit(if reason == "unknown" { None } else { Some((start, end)) }, rows_complete=reason != "archive")
+      if reason != "archive" { memo.row_told(LR_ST, "c-19", None, None) }
+    }
+    if reason == "station" { memo.invalidate_station(LR_ST) }
+    if reason == "opener" { memo.invalidate_openers() }
+    if reason == "overflow" {
+      for i in 0..<512 { memo.row_told(LR_ST, "other-" + i.to_string(), None, None) }
+    }
+    memo.reset_counters()
+    let more = lr_read(db, memo, marks, 15)
+    lr_must(more == lr_read(db, views::RowsMemo::new(), marks, 15), reason)
+    let want = if reason == "known" || reason == "replace" { 6 } else { 15 }
+    lr_must(memo.json_reads == want, reason + " read " + memo.json_reads.to_string())
+  }
+  s.dispose()
+}
+
+test "window growth: seek from a held list and keep only untouched records across two writes" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = lr_db(s, "growth-seek")
+  lr_fill(db, 100, "Original")
+  let memo = views::RowsMemo::new()
+  let marks = views::ViewerMarks::new("me@example.com")
+  let _ = lr_read(db, memo, marks, 20)
+  let from = s.ran.length()
+  memo.reset_counters()
+  let grown = lr_read(db, memo, marks, 40)
+  lr_must(lr_ran(s, from, "last_active <= ?2") == 1 && memo.json_reads == 20, "one seek for the next twenty")
+  lr_must(grown == lr_read(db, views::RowsMemo::new(), marks, 40), "same order")
+  for n in [99, 97] {
+    let start = db.table_generation("chat")
+    lr_put(db, n, "Changed")
+    memo.count_commit(Some((start, db.table_generation("chat"))))
+    memo.row_told(LR_ST, "c-" + n.to_string(), None, None)
+  }
+  memo.reset_counters()
+  let more = lr_read(db, memo, marks, 60)
+  lr_must(more == lr_read(db, views::RowsMemo::new(), marks, 60), "both writes shown")
+  lr_must(memo.json_reads == 22, "two changes and twenty more")
   s.dispose()
 }

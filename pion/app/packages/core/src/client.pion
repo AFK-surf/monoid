@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "signals"
 import "utf16"
 
@@ -9,7 +10,7 @@ import "utf16"
 // `{id, unsubscribe, keep}`, answered `{id, v}`, and asked again with `{id, subscribe, have}`, answered `{id, same}` where
 // its value is still the one kept, `{id, delta, kept}` what changed from it where it is not (client/core-ts protocol.ts). Each subscription keeps its topic's current value, deltas applied (delta.mbt), and a version that
 // changes with every message for it, so a view can tell what changed since its last frame without comparing values;
-// and a signal of its changes (mbui/signals) set as each comes, and as it ends: what reads the topic in a computed
+// and a signal of its changes (Invar's signals) set as each comes, and as it ends: what reads the topic in a computed
 // follows it from here, the core's change pushed on to it, not looked for as it is read.
 // The client is the UI thread's: messages come to `receive` in order on it (native.mbt drains the engine's queue).
 
@@ -37,6 +38,8 @@ pub struct Sub {
   priv mut keeping : Bool
   priv mut held : Option[codec::Json]
   priv lists : collections::OrderedMap[String, KeyedField]
+  // (a chat's messages as they came typed, made as first asked: Sub::typed_messages)
+  priv mut typed_msgs : Option[TypedMessages]
   priv mut told : Option[Array[codec::Json]]
   priv mut later : Option[Later]
   priv mut drag_later : Option[Later]
@@ -48,6 +51,10 @@ pub struct Sub {
   priv mut masked_auth_gen : Int
   priv mut masked_vault_gen : Int
   priv mut after_keep : Option[Int]
+  // (read by nothing but what reads ahead of a page: Client::reading_ahead)
+  priv mut ahead : Bool
+  // (asked with the version of a value kept: one of those kept already, Client::end_subscription_of)
+  priv mut asked_kept : Bool
 }
 
 ///|
@@ -99,9 +106,14 @@ fn topic_vault(topic : codec::Json) -> Option[String] {
 ///|
 fn is_device_global_topic(name : String) -> Bool {
   match name {
-    "releases" | "fonts" | "changelog" | "prefs" | "doing" | "adbShare" | "link" | "connection" | "way" | "net" => true
+    "releases" | "fonts" | "changelog" | "prefs" | "doing" | "adbShare" | "handover" | "link" | "connection" | "way" | "net" => true
     _ => false
   }
+}
+
+///|
+fn is_aggregate_topic(name : String) -> Bool {
+  name == "workspaces" || name == "lockPrompts" || name == "downloads" || name == "usageRecap"
 }
 
 ///|
@@ -197,7 +209,7 @@ fn topic_matches_scope_with(topic : codec::Json, scope_ : AuthScope, is_device_g
     .Workspace(ws) =>
     if is_device_global(name) {
       false
-    } else if name == "workspaces" || name == "lockPrompts" || name == "downloads" {
+    } else if is_aggregate_topic(name) {
       true
     } else {
       match topic_workspace(topic) {
@@ -206,15 +218,15 @@ fn topic_matches_scope_with(topic : codec::Json, scope_ : AuthScope, is_device_g
       }
     }
     .Vault(ws, v) =>
-    if name == "vaultItems" || name == "vaultUses" {
+    if name == "vaultItems" || name == "vaultUses" || (name == "vaultGrants" && topic_vault(topic) is Some(_)) {
       topic_workspace(topic) == Some(ws) && topic_vault(topic) == Some(v)
     } else if name == "vaults" {
       topic_workspace(topic) == Some(ws)
     } else {
       false
     }
-    .VaultWorkspace(ws) => name == "vaults" && topic_workspace(topic) == Some(ws)
-    .VaultAll => name == "vaults" || name == "vaultItems" || name == "vaultUses"
+    .VaultWorkspace(ws) => (name == "vaults" || (name == "vaultGrants" && topic_vault(topic) is None)) && topic_workspace(topic) == Some(ws)
+    .VaultAll => name == "vaults" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants"
   }
 }
 
@@ -225,7 +237,7 @@ fn topic_matches_scope_with(topic : codec::Json, scope_ : AuthScope, is_device_g
 /// ms on a phone: read as they came, they were read in the frames a page or a sheet goes in (2026-11-15).
 struct Later {
   mut base : Option[codec::Json]
-  raw : Array[String]
+  items : Array[LaterItem]
   mut whole : Bool
 }
 
@@ -233,18 +245,21 @@ struct Later {
 /// What it holds as the core has it: its messages read and applied, as Client::take applies them to one let go of.
 /// Read once: what it read is its base after. If any queued frame fails to parse or is malformed (e.g. a lone UTF-16
 /// surrogate or truncated frame), fail closed (`None`) so a stale `base` is never kept under a newer keep token `v`.
-fn Later::now(self : Later, chat : Bool = false) -> Option[codec::Json] {
+/// `topic` is the name of the topic it is of (a chat's read as one: preview_frame): what its frames read are counted
+/// as where the subscription they came for is let go of (bus_counted's `topic`).
+fn Later::now(self : Later, topic : String = "") -> Option[codec::Json] {
+  let chat = topic == "chat"
   let mut v = self.base
-  for i, text in self.raw {
-    let msg = match parse_wire_json(text) { Some(x) => x, Option::None => {
+  for i, item in self.items {
+    let msg = match later_item_msg(item, topic=topic) { Some(x) => x, Option::None => {
       self.base = Option::None
-      self.raw.clear()
+      later_items_clear(self.items, from=i + 1)
       self.whole = false
       return Option::None
     } }
     guard msg is codec::Json::Object(m) else {
       self.base = Option::None
-      self.raw.clear()
+      later_items_clear(self.items, from=i + 1)
       self.whole = false
       return Option::None
     }
@@ -254,14 +269,14 @@ fn Later::now(self : Later, chat : Bool = false) -> Option[codec::Json] {
       (_, Some(Array(ops)), Some(had)) => v = Some(apply_delta(had, ops))
       _ => {
         self.base = Option::None
-        self.raw.clear()
+        later_items_clear(self.items, from=i + 1)
         self.whole = false
         return Option::None
       }
     }
   }
   self.base = v
-  self.raw.clear()
+  self.items.clear()
   self.whole = false
   v
 }
@@ -276,12 +291,24 @@ fn Sub::holds(self : Sub) -> Bool {
 }
 
 ///|
+/// Whether any subscription holds `v` as its value, what it shows as kept, or what it holds unread is read onto: a
+/// typed view that came with it is kept while one does (typed_prune).
+fn Client::holds_value(self : Client, v : codec::Json) -> Bool {
+  collections::ordered_map_values_iter(self.subs).any(fn(s) {
+    s.value is Some(x) && physical_equal(x, v) || s.held is Some(h) && physical_equal(h, v) ||
+    s.later is Some(l) && l.base is Some(b) && physical_equal(b, v) ||
+    s.drag_later is Some(d) && d.base is Some(b) && physical_equal(b, v)
+  }) ||
+  collections::ordered_map_values_iter(self.kept).any(fn(k) { k.0.base is Some(b) && physical_equal(b, v) })
+}
+
+///|
 /// Its value read as it is, what came for it while let go of and not read yet applied (Sub::later).
 fn Sub::catch_up(self : Sub) -> Unit {
   match self.later {
     Some(l) => {
       self.later = Option::None
-      self.value = l.now(chat=topic_name(self.topic) == "chat")
+      self.value = l.now(topic=topic_name(self.topic))
     }
     Option::None => ()
   }
@@ -302,7 +329,7 @@ pub fn Sub::followed(self : Sub) -> Sub {
 fn Sub::changed(self : Sub, ended? : Bool) -> Unit {
   let ended = match ended { Some(v) => v, None => false }
 
-  if !ended && self.lists.length() > 0 {
+  if !ended && (self.lists.length() > 0 || self.typed_msgs is Some(_)) {
     signals::start_batch()
     { let it = collections::ordered_map_iter_lazy(self.lists); while true { match (it.next)() { Some((_, l)) => {
       match self.told {
@@ -310,6 +337,10 @@ fn Sub::changed(self : Sub, ended? : Bool) -> Unit {
         Option::None => l.take_whole(self.value)
       }
     }, None => break } } }
+    match self.typed_msgs {
+      Some(t) => t.take(self.value)
+      Option::None => ()
+    }
     self.changes.set(self.version)
     signals::end_batch()
     return
@@ -340,6 +371,39 @@ pub fn Sub::keyed(self : Sub, field : String, key_fields : Array[String]) -> sig
 }
 
 ///|
+/// Its chat's messages as they came typed (typed_chat.pion), kept by key as its keyed list of `messages` keeps them
+/// where they come as JSON: empty while its value came as JSON. Made as it is first asked, from the value it holds
+/// then; kept while the subscription is.
+pub fn Sub::typed_messages(self : Sub) -> signals::KeyedList[String, core_bus::TypedChatMsg] {
+  match self.typed_msgs {
+    Some(t) => t.list
+    Option::None => {
+      let t = TypedMessages::{ list: signals::keyed_list(same=fn(a, b) { physical_equal(a, b) }), keyed: [] }
+      t.take(self.value)
+      self.typed_msgs = Some(t)
+      t.list
+    }
+  }
+}
+
+///|
+/// The typed messages beside keyed list `list` (one a subscription's Sub::keyed made): its subscription's
+/// (Sub::typed_messages); none where no subscription holds it.
+pub fn Client::typed_messages_beside(self : Client, list : signals::KeyedList[String, codec::Json]) -> Option[signals::KeyedList[String, core_bus::TypedChatMsg]] {
+  let it = collections::ordered_map_iter_lazy(self.subs)
+  while true {
+    match (it.next)() {
+      Some((_, s)) =>
+      if collections::ordered_map_values_iter(s.lists).any(fn(l) { physical_equal(l.list, list) }) {
+        return Some(s.typed_messages())
+      }
+      None => break
+    }
+  }
+  Option::None
+}
+
+///|
 // A retirement watch holds its client; remove it once it is no longer needed.
 fn Sub::clear_retirement_watch(self : Sub) -> Unit {
   self.changes.on_unwatched(fn() { })
@@ -366,6 +430,7 @@ pub struct Client {
   priv mut epoch : Int
   priv retire_due : Array[(Int, Int)]
   priv mut generation : Int
+  priv mut asking_ahead : Bool
   priv mut beside : Option[Bytes]
   mut version : Int
   mut fatal : Option[String]
@@ -381,6 +446,7 @@ pub struct Client {
   // again: Client::restarted; a window's `closed` lets go of its own alone)
   priv focus_by_window : collections::OrderedMap[String, codec::Json]
   priv focus_chat_by_window : collections::OrderedMap[String, codec::Json]
+  priv focus_station_by_window : collections::OrderedMap[String, codec::Json]
   priv mut reports : Option[codec::Json]
   priv perf_calls : collections::OrderedMap[Int, String]
   priv mut keeps : (String, codec::Json) -> Int
@@ -401,6 +467,12 @@ pub struct Client {
   priv vaults_all_gen : collections::OrderedMap[String, Int]
   priv mut vault_global_gen : Int
   priv mut awaiting_auth_sync : Bool
+  priv mut expected_rejoin_id : String
+  priv mut auth_account_key : String
+  priv mut auth_epoch : Int64
+  priv mut restart_retained : Bool
+  priv mut restart_auth_gen : Int
+  priv mut restart_auth_scheduler : Option[(Int, () -> Unit) -> Unit]
   priv mut masked_global_gen : Int
   priv masked_ws_gen : collections::OrderedMap[String, Int]
   priv mut masked_ws_agg_gen : Int
@@ -413,6 +485,8 @@ pub struct Client {
   priv call_auth_ctx : collections::OrderedMap[Int, (Int64, String, String, String, Int, Int, Bool)]
   priv auth_listeners : Array[(Int, (AuthScope) -> Unit)]
   priv mut next_auth_listener : Int
+  priv delivery_listeners : Array[(Int, (String, Option[codec::Json], Bool) -> Unit)]
+  priv mut next_delivery_listener : Int
   // (the subscriptions whose messages wait while a finger drags (drag_defer.pion), in the order each first waited)
   priv drag_deferred_ids : Array[Int]
 }
@@ -443,6 +517,7 @@ pub fn Client::new(send : (String) -> Unit, send_bytes? : (String, Bytes) -> Uni
     epoch: 0,
     retire_due: [],
     generation: 0,
+    asking_ahead: false,
     beside: Option::None,
     version: 0,
     fatal: Option::None,
@@ -451,6 +526,7 @@ pub fn Client::new(send : (String) -> Unit, send_bytes? : (String, Bytes) -> Uni
     end_wait: fn(_) { },
     focus_by_window: collections::ordered_map_new(),
     focus_chat_by_window: collections::ordered_map_new(),
+    focus_station_by_window: collections::ordered_map_new(),
     reports: Option::None,
     call_waits: collections::ordered_map_new(),
     sub_waits: collections::ordered_map_new(),
@@ -475,6 +551,12 @@ pub fn Client::new(send : (String) -> Unit, send_bytes? : (String, Bytes) -> Uni
     vaults_all_gen: collections::ordered_map_new(),
     vault_global_gen: 0,
     awaiting_auth_sync: false,
+    expected_rejoin_id: "",
+    auth_account_key: "",
+    auth_epoch: 0L,
+    restart_retained: false,
+    restart_auth_gen: 0,
+    restart_auth_scheduler: Option::None,
     masked_global_gen: 0,
     masked_ws_gen: collections::ordered_map_new(),
     masked_ws_agg_gen: 0,
@@ -487,6 +569,8 @@ pub fn Client::new(send : (String) -> Unit, send_bytes? : (String, Bytes) -> Uni
     call_auth_ctx: collections::ordered_map_new(),
     auth_listeners: [],
     next_auth_listener: 1,
+    delivery_listeners: [],
+    next_delivery_listener: 1,
     drag_deferred_ids: [],
   }
 }
@@ -581,13 +665,29 @@ pub fn Client::on_auth_boundary(self : Client, f : (AuthScope) -> Unit) -> () ->
 }
 
 ///|
+/// Registers a listener invoked synchronously whenever an active topic receives an authoritative delivery
+/// (`value`, `delta`, `same`, or `error`) in `Client::take`, passing `(topic_name, value, has_error)`.
+/// Returns a deregistration closure.
+pub fn Client::on_topic_delivered(self : Client, f : (String, Option[codec::Json], Bool) -> Unit) -> () -> Unit {
+  let id = self.next_delivery_listener
+  self.next_delivery_listener += 1
+  self.delivery_listeners.push((id, f))
+  fn() {
+    match collections::arr_search_by(self.delivery_listeners, fn(e) { e.0 == id }) {
+      Some(i) => collections::arr_remove(self.delivery_listeners, i) |> ignore
+      None => ()
+    }
+  }
+}
+
+///|
 /// Current authoritative `(conn_id, auth_gen, vault_gen)` for `topic`.
 fn Client::current_auth_gen(self : Client, topic : codec::Json) -> Int {
   let name = topic_name(topic)
   if (self.device_global_policy)(name) {
     return 0
   }
-  if name == "workspaces" || name == "lockPrompts" || name == "downloads" {
+  if is_aggregate_topic(name) {
     return if self.aggregate_auth_gen > self.global_auth_gen { self.aggregate_auth_gen } else { self.global_auth_gen }
   }
   match topic_workspace(topic) {
@@ -602,7 +702,7 @@ fn Client::current_auth_gen(self : Client, topic : codec::Json) -> Int {
 ///|
 fn Client::current_vault_gen(self : Client, topic : codec::Json) -> Int {
   let name = topic_name(topic)
-  if name == "vaultItems" || name == "vaultUses" {
+  if name == "vaultItems" || name == "vaultUses" || (name == "vaultGrants" && topic_vault(topic) is Some(_)) {
     match (topic_workspace(topic), topic_vault(topic)) {
       (Some(ws), Some(v)) => {
         let g = collections::ordered_map_get_mapkey(self.vault_gen, ws + "/" + v).unwrap_or(0)
@@ -612,7 +712,7 @@ fn Client::current_vault_gen(self : Client, topic : codec::Json) -> Int {
       }
       _ => self.vault_global_gen
     }
-  } else if name == "vaults" {
+  } else if name == "vaults" || name == "vaultGrants" {
     match topic_workspace(topic) {
       Some(ws) => {
         let g = collections::ordered_map_get_mapkey(self.vault_gen, ws).unwrap_or(0)
@@ -752,7 +852,7 @@ fn Client::is_topic_masked(self : Client, topic : codec::Json, auth_gen : Int, v
   if self.masked_global_gen > 0 && auth_gen <= self.masked_global_gen {
     return true
   }
-  if name == "workspaces" || name == "lockPrompts" || name == "downloads" {
+  if is_aggregate_topic(name) {
     if self.masked_ws_agg_gen > 0 && auth_gen <= self.masked_ws_agg_gen {
       return true
     }
@@ -771,7 +871,7 @@ fn Client::is_topic_masked(self : Client, topic : codec::Json, auth_gen : Int, v
     }
     Option::None => ()
   }
-  let is_vault = name == "vaults" || name == "vaultItems" || name == "vaultUses"
+  let is_vault = name == "vaults" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants"
   if is_vault {
     if self.masked_vault_global_gen > 0 && vault_gen <= self.masked_vault_global_gen {
       return true
@@ -806,13 +906,16 @@ fn is_control_call(name : String) -> Bool {
 
 ///|
 /// Protected sensitive-return read/setup calls whose late `ok` replies must be invalidated when their
-/// scope's generation advances (`vault.setup` returns recovery words). Committed ordinary writes and
-/// non-vaultGen reads (`vault.state`/`vault.prompts`) are NOT in this set.
+/// scope's generation advances (`vault.setup`, `vault.revealPendingRecovery`, and `vault.reset` return
+/// recovery words). Committed ordinary writes and non-vaultGen reads (`vault.state`/`vault.prompts`)
+/// are NOT in this set.
 fn is_protected_read_call(name : String) -> Bool {
   name == "vault.open" ||
   name == "vault.openItem" ||
   name == "vault.export" ||
-  name == "vault.setup"
+  name == "vault.setup" ||
+  name == "vault.revealPendingRecovery" ||
+  name == "vault.reset"
 }
 
 ///|
@@ -947,6 +1050,14 @@ fn call_matches_scope(name : String, ws : String, vault : String, scope_ : AuthS
 
 ///|
 fn Client::invalidate_scope_inner(self : Client, scope_ : AuthScope, mask : Bool) -> Unit {
+  self.invalidate_scope_of(scope_, mask)
+  self.sensitive_let_go()
+}
+
+///|
+fn Client::invalidate_scope_of(self : Client, scope_ : AuthScope, mask : Bool) -> Unit {
+  // (a boundary ends the app's quiet window back in front: what waits for what it leaves is taken at the next turn)
+  wire_defer_until.v = -1.0
   let kept_drop : Array[String] = []
   { let it = collections::ordered_map_iter_lazy(self.kept); while true { match (it.next)() { Some((k, entry)) => {
     if topic_matches_scope_with(entry.3, scope_, self.device_global_policy) {
@@ -985,8 +1096,8 @@ fn Client::invalidate_scope_inner(self : Client, scope_ : AuthScope, mask : Bool
       s.gen_expired = true
       s.value = Option::None
       s.held = Option::None
+      later_clear_opt(s.later)
       s.later = Option::None
-      s.drag_later = Option::None
       self.drop_sub(s.id)
       self.keep_settled(s.id)
     } else {
@@ -998,8 +1109,9 @@ fn Client::invalidate_scope_inner(self : Client, scope_ : AuthScope, mask : Bool
       s.value = preserved
       s.held = Option::None
       s.error = Option::None
+      later_clear_opt(s.later)
       s.later = Option::None
-      s.drag_later = Option::None
+      self.discard_drag_later(s)
       s.told = Option::None
       s.from = Option::None
       s.waiting = false
@@ -1035,7 +1147,7 @@ pub fn Client::time_topics(self : Client, f : Option[(Int, String, Option[codec:
 
 ///|
 /// What is asked of the core is awaited until it is answered (a call) or first read (a subscription): `start` is told
-/// what it is and gives a ticket, `end` is given the ticket back (mbui's `@ui.runtime().outside_start` and
+/// what it is and gives a ticket, `end` is given the ticket back (Invar's `@ui.runtime().outside_start` and
 /// `outside_end`, so a screen is not settled while it waits on the core).
 pub fn Client::track(self : Client, start : (String) -> Int, end : (Int) -> Unit) -> Unit {
   self.start_wait = start
@@ -1290,6 +1402,7 @@ fn Client::add_sub(self : Client, s : Sub) -> Unit {
 fn Client::drop_sub(self : Client, id : Int) -> Unit {
   match collections::ordered_map_get_mapkey(self.subs, id) {
     Some(s) => {
+      self.discard_drag_later(s)
       self.subs.remove(id)
       match echo_sub_key(s.topic) {
         Some(k) => bucket_remove_sub(self.echo_subs, k, s)
@@ -1374,7 +1487,22 @@ fn Client::subscribe_as(self : Client, topic : String, params : collections::Ord
   let look = subscribe_key(topic, params)
   match collections::ordered_map_get_mapkey(self.by_key, look) {
     Some(s) => {
-      if direct { s.direct = true }
+      if s.ahead && !self.asking_ahead { self.say_shown(s) }
+      if direct {
+        s.direct = true
+        if s.retiring {
+          s.retiring = false
+          s.clear_retirement_watch()
+          let mut i = 0
+          while i < self.retire_due.length() {
+            if self.retire_due[i] == (s.id, self.epoch) {
+              collections::arr_remove(self.retire_due, i) |> ignore
+            } else {
+              i += 1
+            }
+          }
+        }
+      }
       s
     }
     Option::None => {
@@ -1405,6 +1533,7 @@ fn Client::subscribe_as(self : Client, topic : String, params : collections::Ord
         keeping: false,
         held: Option::None,
         lists: collections::ordered_map_new(),
+        typed_msgs: Option::None,
         told: Option::None,
         later: Option::None,
         drag_later: Option::None,
@@ -1416,6 +1545,8 @@ fn Client::subscribe_as(self : Client, topic : String, params : collections::Ord
         masked_auth_gen: if is_masked { cur_a } else { 0 },
         masked_vault_gen: if is_masked { cur_v } else { 0 },
         after_keep: Option::None,
+        ahead: self.asking_ahead,
+        asked_kept: false,
       }
       self.add_sub(s)
       self.by_key.set(look, s)
@@ -1450,7 +1581,7 @@ fn Client::show_kept_of(self : Client, s : Sub) -> Unit {
   let cur_vault = self.current_vault_gen(s.topic)
   let shown = match self.kept_of(s.look) {
     Some((value, _, _)) => {
-      let clean = (self.kept_sanitizer)(name, value)
+      let clean = sanitize_kept_typed(name, (self.kept_sanitizer)(name, value))
       s.held = Some(clean)
       Some(clean)
     }
@@ -1470,7 +1601,8 @@ fn Client::show_kept_of(self : Client, s : Sub) -> Unit {
       }
       collections::opt_bind(last, fn(o) {
         o.catch_up()
-        collections::opt_map(o.value, fn(v) { (self.kept_sanitizer)(name, v) })
+        self.sensitive_let_go()
+        collections::opt_map(o.value, fn(v) { sanitize_kept_typed(name, (self.kept_sanitizer)(name, v)) })
       })
     }
   }
@@ -1614,6 +1746,28 @@ pub fn Client::sub_id(self : Client, topic : String, params? : collections::Orde
 }
 
 ///|
+/// Runs `read`, a read made ahead of any page: a topic first asked in it is asked `ahead`, so the core leaves what a page
+/// shown does beside reading it (a chat's station read, its opening noted) till the core is told it shows. It is told so
+/// here, once, as anything reads the topic outside `reading_ahead` (subscribe_as, every reader's way in): no page has to
+/// say it, and one read ahead let go of says nothing of another. One asked already stays as it is.
+pub fn Client::reading_ahead(self : Client, read : () -> Unit) -> Unit {
+  let before = self.asking_ahead
+  self.asking_ahead = true
+  read()
+  self.asking_ahead = before
+}
+
+///|
+/// The core told that `s`, asked ahead till now (reading_ahead), shows.
+fn Client::say_shown(self : Client, s : Sub) -> Unit {
+  s.ahead = false
+  // (one never asked yet, waiting for the one let go of before it, is asked as any page's)
+  if s.after_keep is Option::None {
+    (self.send)(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(s.id.to_double(), Option::None)), ("shown", codec::Json::True)])).stringify())
+  }
+}
+
+///|
 /// The core generation and whether this topic's retained value came from it. This lookup acquires no subscription.
 pub fn Client::topic_generation(self : Client, topic : String, params? : collections::OrderedMap[String, codec::Json]) -> (Int, Bool) {
   let params = match params { Some(v) => v, None => collections::ordered_map_new() }
@@ -1636,6 +1790,7 @@ fn Client::ask(self : Client, s : Sub) -> Unit {
   perf_out("sub " + topic_name(s.topic))
   // keyed: lists the core keys (threads, chats…) change item by item rather than as whole lists (delta.mbt applies both)
   let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::Number(s.id.to_double(), Option::None)), ("subscribe", s.topic), ("keyed", codec::Json::True)])
+  if s.ahead { m.set("ahead", codec::Json::True) }
   match s.from {
     Some(f) => m.set("from", codec::Json::Number(f.to_double(), Option::None))
     Option::None => ()
@@ -1643,7 +1798,10 @@ fn Client::ask(self : Client, s : Sub) -> Unit {
   // (its value kept as it was let go of: the version of it, for the core to answer `same` where it is that still)
   if !(self.sensitive_policy)(topic_name(s.topic), s.topic) {
     match collections::ordered_map_get_mapkey(self.kept, s.look) {
-      Some((_, v, _, _)) => m.set("have", codec::Json::String(v))
+      Some((_, v, _, _)) => {
+        s.asked_kept = true
+        m.set("have", codec::Json::String(v))
+      }
       Option::None => ()
     }
   }
@@ -1651,7 +1809,7 @@ fn Client::ask(self : Client, s : Sub) -> Unit {
     m.set("conn", codec::Json::Number(self.conn_id.to_double(), Option::None))
     m.set("authGen", codec::Json::Number(self.current_auth_gen(s.topic).to_double(), Option::None))
     let name = topic_name(s.topic)
-    if name == "vaults" || name == "vaultItems" || name == "vaultUses" {
+    if name == "vaults" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants" {
       m.set("vaultGen", codec::Json::Number(self.current_vault_gen(s.topic).to_double(), Option::None))
     }
   }
@@ -1667,7 +1825,7 @@ pub fn Client::refresh_topic(self : Client, topic : String, params? : collection
     Some(s) => {
       let old_id = s.id
       // (what waited for it while a finger dragged is the old ask's: the fresh value comes in its place)
-      s.drag_later = Option::None
+      self.discard_drag_later(s)
       self.end_sub_wait(old_id)
       s.clear_retirement_watch()
       self.drop_sub(old_id)
@@ -1722,6 +1880,12 @@ fn Client::came_from(self : Client, s : Sub) -> Unit {
 ///|
 /// End a subscription once no reader holds it.
 fn Client::end_subscription(self : Client, s : Sub) -> Unit {
+  self.end_subscription_of(s)
+  self.sensitive_let_go()
+}
+
+///|
+fn Client::end_subscription_of(self : Client, s : Sub) -> Unit {
   if collections::ordered_map_get_mapkey(self.subs, s.id) is Some(current) && physical_equal(current, s) {
     self.end_sub_wait(s.id)
     s.clear_retirement_watch()
@@ -1731,7 +1895,6 @@ fn Client::end_subscription(self : Client, s : Sub) -> Unit {
     // older paged subscription held alive only by this one's `from`)
     if s.after_keep is Some(_) {
       s.after_keep = Option::None
-      s.drag_later = Option::None
       self.drop_sub(s.id)
       self.came_from(s)
       return
@@ -1747,9 +1910,11 @@ fn Client::end_subscription(self : Client, s : Sub) -> Unit {
     // (its value kept: let go of once the core says what it is, Client::take. Said so whether its first value has come
     // yet or not: what the app sends is what it means to do with it, never which came first, the core's answer or its
     // leaving (a replay, a slow core). What comes before the core's word of it is applied to it as ever; none come, none
-    // kept, and it is asked again as ever)
+    // kept, and it is asked again as ever.
+    // One read ahead and never shown is not kept: it would take the place of one a person did open. It is where it was
+    // kept already, whose place is its own)
     let name = topic_name(s.topic)
-    if s.error is Option::None && !s.gen_expired && !(self.sensitive_policy)(name, s.topic) && (self.keeps)(name, s.topic) > 0 {
+    if (!s.ahead || s.asked_kept) && s.error is Option::None && !s.gen_expired && !(self.sensitive_policy)(name, s.topic) && (self.keeps)(name, s.topic) > 0 {
       s.ending = true
       self.set_keeping(s, true)
       self.drag_later_ended(s)
@@ -1757,7 +1922,6 @@ fn Client::end_subscription(self : Client, s : Sub) -> Unit {
       (self.send)(codec::Json::Object(m).stringify())
       return
     }
-    s.drag_later = Option::None
     self.drop_sub(s.id)
     (self.send)(codec::Json::Object(m).stringify())
   }
@@ -1948,7 +2112,7 @@ fn focus_window_of(o : collections::OrderedMap[String, codec::Json]) -> String {
 
 ///|
 /// What a `client.focus` told is kept as, to tell a core started anew (Client::restarted), by the window it is said of
-/// (focus_window_of): the chat it shows (`chat`) apart from its attention (the rest); `left` lets go only of the chat
+/// (focus_window_of): the chat it shows (`chat`) and the station its page is about (`station`) apart from its attention (the rest); `left` lets go only of the chat
 /// it names, as the core lets go only of that one (another may have been told since); `closed` lets go of all that
 /// window told, the core letting go of it whole.
 fn Client::focus_kept(self : Client, params : codec::Json) -> Unit {
@@ -1957,9 +2121,13 @@ fn Client::focus_kept(self : Client, params : codec::Json) -> Unit {
   if collections::ordered_map_get_mapkey(o, "closed") == Some(codec::Json::True) {
     self.focus_by_window.remove(w)
     self.focus_chat_by_window.remove(w)
+    self.focus_station_by_window.remove(w)
     return
   }
-  if collections::ordered_map_contains_mapkey(o, "chat") {
+  if collections::ordered_map_get_mapkey(o, "station") is Some(.String(station)) {
+    // (the station its page is about, said alone: sfbase's focus_station_said)
+    if station == "" { self.focus_station_by_window.remove(w) } else { self.focus_station_by_window.set(w, params) }
+  } else if collections::ordered_map_contains_mapkey(o, "chat") {
     self.focus_chat_by_window.set(w, params)
   } else if collections::ordered_map_get_mapkey(o, "left") is Some(.Object(left)) {
     match collections::ordered_map_get_mapkey(self.focus_chat_by_window, w) {
@@ -2040,6 +2208,10 @@ pub fn Client::call(self : Client, name : String, params? : codec::Json, bytes? 
   }
   let eff_auth_gen = if call_auth is Some(_) && eff_ws != "" { call_auth_gen } else { self.auth_gen_of(workspace=eff_ws) }
   let eff_vault_gen = if call_auth is Some(_) { call_vault_gen } else if name.starts_with("vault.") { self.vault_gen_of(eff_ws, vault=eff_vault) } else { 0 }
+  if self.awaiting_auth_sync && !is_control_call(name) {
+    self.answer(id, Err(auth_stale_json()))
+    return id
+  }
   if self.is_call_masked(name, eff_ws, eff_vault, eff_auth_gen, eff_vault_gen) {
     self.answer(id, Err(auth_stale_json()))
     return id
@@ -2259,6 +2431,11 @@ fn head_id(text : String) -> Option[Int] {
 /// Uses `wire_byte_len`/`wire_byte_at` and `string_matches_at` so scanning is strictly O(1) with zero copying on both
 /// MoonBit (UTF-16) and Pion (raw UTF-8 bytes, where ASCII `< 0x80` is self-synchronizing).
 fn head_of(text : String) -> Option[(Int, Bool)] {
+  // (a frame of the core's bus: its marker says its id and kind, `v` a whole value, `d` what changed)
+  match bus_mark(text) {
+    Some((_, _, id, tag)) => return if id < 1000000000L && (tag == 118 || tag == 100 || tag == 116) { Some((id.to_int(), tag != 100)) } else { Option::None }
+    Option::None => ()
+  }
   let lead = "{\"id\":"
   guard text.starts_with(lead) else { return Option::None }
   let n = wire_byte_len(text)
@@ -2476,7 +2653,7 @@ fn Client::text_wire_check(self : Client, text : String, s : Sub) -> WireCheck {
   }
   let name = topic_name(s.topic)
   let is_device = (self.device_global_policy)(name)
-  let is_vault = name == "vaults" || name == "vaultItems" || name == "vaultUses"
+  let is_vault = name == "vaults" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants"
   match tail_wire_gen(text) {
     Some((conn_opt, ag_opt, vg_opt)) => {
       let has_all_required = conn_opt is Some(_) &&
@@ -2496,26 +2673,60 @@ fn Client::text_wire_check(self : Client, text : String, s : Sub) -> WireCheck {
 }
 
 ///|
+/// Client::text_wire_check's, of a frame that came on the core's bus: read by its generations as they came, nothing
+/// of it parsed (a frame there is never cut or spoilt).
+fn Client::frame_wire_check(self : Client, frame : core_bus::CoreBusFrame, s : Sub) -> WireCheck {
+  if s.gen_expired || self.awaiting_auth_sync {
+    return .Stale
+  }
+  let name = topic_name(s.topic)
+  let is_device = (self.device_global_policy)(name)
+  let is_vault = name == "vaults" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants"
+  if self.msg_stale_fields_resolved(s, is_device, is_vault, frame.conn, frame.auth_gen, frame.vault_gen) {
+    .Stale
+  } else {
+    .Fresh
+  }
+}
+
+///|
 /// Client::later's, of a message whose head said its id and whether it is a whole value.
 fn Client::later_at(self : Client, id : Int, whole : Bool, text : String) -> Bool {
   guard collections::ordered_map_get_mapkey(self.subs, id) is Some(s) && s.ending else { return false }
+  // (a frame of the core's bus taken off it now, whatever becomes of it: its marker is read once; one gone is nothing)
+  let frame = bus_take_frame(text)
+  if frame is Option::None && is_bus_mark(text) {
+    return true
+  }
   if s.gen_expired || self.awaiting_auth_sync {
+    bus_release_opt(frame)
     return true
   }
   if !s.keeping && !collections::ordered_map_values_iter(self.subs).any(fn(o) { o.from == Some(id) }) {
+    bus_release_opt(frame)
     return true
   }
   // (what changed of no value: let be, as Client::take lets it be)
   if !whole && !s.holds() {
+    bus_release_opt(frame)
     return true
   }
   if self.conn_id > 0L {
-    match self.text_wire_check(text, s) {
-      .Stale => return true
+    let check = match frame {
+      Some(f) => self.frame_wire_check(f, s)
+      Option::None => self.text_wire_check(text, s)
+    }
+    match check {
+      .Stale => {
+        bus_release_opt(frame)
+        return true
+      }
       .Corrupt => {
         s.value = Option::None
+        later_clear_opt(s.later)
         s.later = Option::None
         s.held = Option::None
+        self.sensitive_let_go()
         return true
       }
       .Fresh => ()
@@ -2524,16 +2735,16 @@ fn Client::later_at(self : Client, id : Int, whole : Bool, text : String) -> Boo
   let l = match s.later {
     Some(l) => l
     Option::None => {
-      let l = Later::{ base: s.value, raw: [], whole: false }
+      let l = Later::{ base: s.value, items: [], whole: false }
       s.later = Some(l)
       l
     }
   }
   if whole {
-    l.raw.clear()
+    later_items_clear(l.items)
     l.whole = true
   }
-  l.raw.push(text)
+  l.items.push(match frame { Some(f) => LaterItem::Frame(f); Option::None => LaterItem::Raw(text) })
   s.held = Option::None
   s.version = if s.version <= 0 { 1 } else { s.version + 1 }
   true
@@ -2544,7 +2755,7 @@ fn Client::later_at(self : Client, id : Int, whole : Bool, text : String) -> Boo
 /// kept read as nothing (forgotten then).
 fn Client::kept_of(self : Client, look : String) -> Option[(codec::Json, String, String)] {
   guard collections::ordered_map_get_mapkey(self.kept, look) is Some((l, v, name, _)) else { return Option::None }
-  match l.now(chat=name == "chat") {
+  match l.now(topic=name) {
     Some(value) => Some((value, v, name))
     None => {
       self.kept.remove(look)
@@ -2569,7 +2780,14 @@ pub fn Client::unheld(self : Client, text : String) -> Bool {
 /// for a subscription let go of (`later` said: not while a conversation is recorded).
 pub fn Client::taken_unread(self : Client, text : String, later~ : Bool) -> Bool {
   guard head_of(text) is Some((id, whole)) else { return false }
-  self.unheld_at(id) || (later && self.later_at(id, whole, text))
+  if self.unheld_at(id) {
+    // (a frame of the core's bus let go of at once, not left on it till a later one is taken)
+    if is_bus_mark(text) {
+      bus_release_opt(bus_take_frame(text))
+    }
+    return true
+  }
+  later && self.later_at(id, whole, text)
 }
 
 ///|
@@ -2592,6 +2810,11 @@ pub fn Client::receive(self : Client, text : String) -> Bool {
   if self.later(text) {
     return true
   }
+  if is_bus_mark(text) {
+    guard bus_take(text) is Some(msg) else { return false }
+    self.receive_json(msg)
+    return true
+  }
   let msg = match parse_wire_json(text) { Some(v) => v, Option::None => return false }
   self.receive_json(msg)
   true
@@ -2605,9 +2828,36 @@ pub fn Client::receive_json(self : Client, msg : codec::Json, bytes? : Option[By
   self.beside = bytes
   self.take(msg)
   self.beside = Option::None
+  self.sensitive_let_go()
 }
 
 ///|
+/// The app's own client's sensitive typed views nothing holds now let go of (typed_prune_sensitive).
+fn Client::sensitive_let_go(self : Client) -> Unit {
+  if physical_equal(self, client) {
+    typed_prune_sensitive()
+  }
+}
+
+///|
+fn auth_string_field(auth : collections::OrderedMap[String, codec::Json], key : String) -> String {
+  match collections::ordered_map_get_mapkey(auth, key) {
+    Some(codec::Json::String(s)) => s
+    _ => ""
+  }
+}
+
+fn parse_auth_identity(auth : collections::OrderedMap[String, codec::Json]) -> (String, Int64) {
+  let epoch = match collections::ordered_map_get_mapkey(auth, "authEpoch") {
+    Some(codec::Json::Number(d, _)) if d > 0.0 && d <= 9007199253740991.0 => {
+      let e = d.to_int64()
+      if e.to_double() == d { e } else { 0L }
+    }
+    _ => 0L
+  }
+  (auth_string_field(auth, "accountKey"), epoch)
+}
+
 fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, codec::Json]) -> Unit {
   let conn = match collections::ordered_map_get_mapkey(auth, "conn") {
     Some(codec::Json::Number(d, _)) => d.to_int64()
@@ -2615,10 +2865,12 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, codec
   }
   let was_restarting = self.awaiting_auth_sync
   if was_restarting {
-    // During restart, ignore incremental boundary messages or stale/same-conn snapshots from the old Core;
-    // only accept a strictly newer Core's complete `{ auth }` snapshot (`conn > min_restart_conn`, with
-    // `scopes` and `vaults`) and replace all generation state wholesale.
-    guard collections::ordered_map_contains_mapkey(auth, "scopes") && collections::ordered_map_contains_mapkey(auth, "vaults") && conn > self.min_restart_conn else { return }
+    // A resumed follower can join the same running core. Only its own join reply proves freshness.
+    let same_join = conn == self.min_restart_conn && self.expected_rejoin_id != "" && auth_string_field(auth, "rejoinId") == self.expected_rejoin_id
+    guard conn > self.min_restart_conn || same_join else { return }
+    guard collections::ordered_map_get_mapkey(auth, "scopes") is Some(codec::Json::Object(_)) else { return }
+    guard collections::ordered_map_get_mapkey(auth, "vaults") is Some(codec::Json::Object(_)) else { return }
+    self.expected_rejoin_id = ""
     let global = match collections::ordered_map_get_mapkey(auth, "global") {
       Some(codec::Json::Number(d, _)) => d.to_int()
       _ => 1
@@ -2672,14 +2924,26 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, codec
       }, None => break } } } }
       _ => ()
     }
+    let (key, epoch) = parse_auth_identity(auth)
+    let same = self.restart_retained && key != "" && epoch > 0L && key == self.auth_account_key && epoch == self.auth_epoch
+    self.restart_auth_gen += 1
+    self.restart_retained = false
+    self.auth_account_key = key
+    self.auth_epoch = epoch
     self.awaiting_auth_sync = false
-    self.invalidate_scope(.Global)
+    if same { self.sensitive_let_go() } else { self.invalidate_scope(.Global) }
     self.reask_after_restart()
     return
   }
   // Monotonic non-regression guard: ignore late/reordered auth messages from older connections.
   if conn < self.conn_id {
     return
+  }
+  if (collections::ordered_map_contains_mapkey(auth, "scopes") && collections::ordered_map_contains_mapkey(auth, "vaults")) ||
+  collections::ordered_map_contains_mapkey(auth, "accountKey") || collections::ordered_map_contains_mapkey(auth, "authEpoch") {
+    let (key, epoch) = parse_auth_identity(auth)
+    self.auth_account_key = key
+    self.auth_epoch = epoch
   }
   let first_handshake = self.conn_id == 0L
   if conn > self.conn_id {
@@ -2964,8 +3228,9 @@ fn Client::finish_first_handshake(self : Client) -> Unit {
         s.value = Option::None
         s.held = Option::None
         s.told = Option::None
+        later_clear_opt(s.later)
         s.later = Option::None
-        s.drag_later = Option::None
+        self.discard_drag_later(s)
         s.version = 0
         s.changed()
         self.ask(s)
@@ -2985,6 +3250,9 @@ fn Client::reask_after_restart(self : Client) -> Unit {
     s.sub_conn = self.conn_id
     s.sub_auth_gen = self.current_auth_gen(s.topic)
     s.sub_vault_gen = self.current_vault_gen(s.topic)
+    s.masked = false
+    s.masked_auth_gen = 0
+    s.masked_vault_gen = 0
     self.ask(s)
   }
 }
@@ -3085,7 +3353,7 @@ fn Client::msg_stale_for(self : Client, m : collections::OrderedMap[String, code
   }
   let name = topic_name(s.topic)
   let is_device = (self.device_global_policy)(name)
-  let is_vault = name == "vaults" || name == "vaultItems" || name == "vaultUses"
+  let is_vault = name == "vaults" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants"
   self.msg_stale_for_resolved(m, s, is_device, is_vault)
 }
 
@@ -3152,10 +3420,11 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
         // (one shown as kept and let go of before the core's first answer holds no value of the core's: none kept)
         match said {
           codec::Json::String(v) if s.version > 0 && s.holds() =>
-          self.keep_value(s, s.later.unwrap_or(Later::{ base: s.value, raw: [], whole: false }), v)
+          self.keep_value(s, s.later.unwrap_or(Later::{ base: s.value, items: [], whole: false }), v)
           _ => ()
         }
         self.keep_settled(id)
+        self.sensitive_let_go()
         return
       }
       // (what came for it unread before this, read first: what this does, it does to what those did)
@@ -3197,8 +3466,21 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
       }
       // (taken whole unless it is a delta to the value it holds: what its keyed lists take)
       s.told = Option::None
-      if collections::ordered_map_get_mapkey(m, "waiting") is Some(codec::Json::True) && s.value is Option::None && s.error is Option::None {
-        // (no value of it yet: what shows it shows what is to come, the core's wait for it going on)
+      if collections::ordered_map_get_mapkey(m, "waiting") is Some(codec::Json::True) &&
+      ((s.value is Option::None && s.error is Option::None) || s.value_generation != self.generation) {
+        // A new core cannot vouch for the previous core's retained rows while it waits.
+        if s.value_generation != self.generation {
+          s.value = Option::None
+          s.held = Option::None
+          s.error = Option::None
+          later_clear_opt(s.later)
+          s.later = Option::None
+          self.discard_drag_later(s)
+          s.from = Option::None
+          s.version = 0
+          s.value_generation = self.generation
+          s.changed()
+        }
         s.waiting = true
         self.version += 1
         s.changes.set(-2)
@@ -3220,7 +3502,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
       let kept = fn() -> Option[codec::Json] {
         match held {
           Some(h) => Some(h)
-          Option::None => collections::opt_bind(entry, fn(e) { e.0.now(chat=e.2 == "chat") })
+          Option::None => collections::opt_bind(entry, fn(e) { e.0.now(topic=e.2) })
         }
       }
       s.held = Option::None
@@ -3320,6 +3602,14 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
       let first = s.version <= 0
       s.version = if first { 1 } else { s.version + 1 }
       self.version += 1
+      if !self.delivery_listeners.is_empty() {
+        let delivered_name = topic_name(s.topic)
+        let delivered_val = s.value
+        let delivered_err = s.error is Some(_)
+        for entry in self.delivery_listeners.copy() {
+          (entry.1)(delivered_name, delivered_val, delivered_err)
+        }
+      }
       // (its first value an answer: @signals.first_told)
       if first {
         signals::first_told(fn() { s.changed() })
@@ -3474,22 +3764,7 @@ pub fn Client::perf_name(self : Client, msg : codec::Json, forget~ : Bool = true
     _ => return if collections::ordered_map_contains_mapkey(m, "fatal") { "fatal" } else { "?" }
   }
   match collections::ordered_map_get_mapkey(self.subs, id) {
-    Some(s) => {
-      let how = if collections::ordered_map_contains_mapkey(m, "error") {
-        "error"
-      } else if collections::ordered_map_contains_mapkey(m, "value") {
-        "value"
-      } else if collections::ordered_map_contains_mapkey(m, "waiting") {
-        "waiting"
-      } else if collections::ordered_map_contains_mapkey(m, "same") {
-        "same"
-      } else if collections::ordered_map_contains_mapkey(m, "v") {
-        "kept"
-      } else {
-        "delta"
-      }
-      "topic \{topic_name(s.topic)} \{how}"
-    }
+    Some(s) => "topic \{topic_name(s.topic)} \{perf_how(m)}"
     Option::None => {
       let name = collections::ordered_map_get_mapkey(self.perf_calls, id).unwrap_or("?")
       if collections::ordered_map_contains_mapkey(m, "ok") || collections::ordered_map_contains_mapkey(m, "error") {
@@ -3508,6 +3783,37 @@ pub fn Client::perf_name(self : Client, msg : codec::Json, forget~ : Bool = true
 /// What a message of the core's is (perf_name), the name of the call it answers kept: for a message taken after.
 pub fn Client::perf_name_seen(self : Client, msg : codec::Json) -> String {
   self.perf_name(msg, forget=false)
+}
+
+///|
+/// What a message of the core's is (perf_name_seen), or where that says nothing of it (its id no subscription's nor
+/// call's held now: what waited for one let go of, read as it is kept again) a message of topic `topic` (none: "").
+fn Client::perf_name_seen_of(self : Client, msg : codec::Json, topic : String) -> String {
+  let what = self.perf_name_seen(msg)
+  guard topic != "" && msg is codec::Json::Object(m) else { return what }
+  let (said, fallback) = note_kind(what)
+  if said != fallback {
+    return what
+  }
+  "topic \{topic} \{perf_how(m)}"
+}
+
+///|
+/// How a topic's message `m` came (note_hows): an error, a whole value, a wait, the same, kept, or else a delta.
+fn perf_how(m : collections::OrderedMap[String, codec::Json]) -> String {
+  if collections::ordered_map_contains_mapkey(m, "error") {
+    "error"
+  } else if collections::ordered_map_contains_mapkey(m, "value") {
+    "value"
+  } else if collections::ordered_map_contains_mapkey(m, "waiting") {
+    "waiting"
+  } else if collections::ordered_map_contains_mapkey(m, "same") {
+    "same"
+  } else if collections::ordered_map_contains_mapkey(m, "v") {
+    "kept"
+  } else {
+    "delta"
+  }
 }
 
 ///|
@@ -3559,9 +3865,25 @@ fn Client::answer(self : Client, id : Int, r : Result[codec::Json, codec::Json])
 }
 
 ///|
-/// After the core was started again (a fatal): every subscription asked of the new core, under its own id. Their
-/// values stay until the new core's first value replaces them.
-pub fn Client::restarted(self : Client) -> Unit {
+pub fn Client::set_restart_auth_scheduler(self : Client, f : Option[(Int, () -> Unit) -> Unit]) -> Unit {
+  self.restart_auth_scheduler = f
+}
+
+fn Client::expire_restart_auth_wait(self : Client, gen : Int) -> Unit {
+  if self.awaiting_auth_sync && self.restart_retained && self.restart_auth_gen == gen {
+    self.restart_retained = false
+    self.invalidate_scope(.Global)
+  }
+}
+
+/// Keep ordinary views read-only until a fresh handshake confirms their account and permissions.
+pub fn Client::restarted(self : Client, rejoin_id? : String) -> Unit {
+  self.expected_rejoin_id = if self.conn_id > 0L { rejoin_id.unwrap_or("") } else { "" }
+  self.restart_auth_gen += 1
+  let gen = self.restart_auth_gen
+  self.restart_retained = false
+  // Closing calls can invoke callbacks that themselves try to send.
+  self.awaiting_auth_sync = self.conn_id > 0L
   // A web worker can rejoin without a preceding fatal. Its former core cannot answer the calls it held.
   let calls = self.calls.to_array()
   collections::arr_sort_by_key(calls, fn(c) { c.0 })
@@ -3589,6 +3911,7 @@ pub fn Client::restarted(self : Client) -> Unit {
     s.gen_expired = true
     s.value = Option::None
     s.held = Option::None
+    later_clear_opt(s.later)
     s.later = Option::None
     self.drop_sub(s.id)
   }
@@ -3597,9 +3920,13 @@ pub fn Client::restarted(self : Client) -> Unit {
     self.kept.clear()
     self.mask_entries.clear()
     self.recompute_mask_watermarks()
-    self.awaiting_auth_sync = true
+    self.restart_retained = self.auth_account_key != "" && self.auth_epoch > 0L && self.restart_auth_scheduler is Some(_)
     for pair in self.auth_listeners.copy() {
-      (pair.1)(.Global)
+      (pair.1)(if self.restart_retained { AuthScope::VaultAll } else { AuthScope::Global })
+    }
+    match self.restart_auth_scheduler {
+      Some(schedule) if self.restart_retained => schedule(5000, fn() { self.expire_restart_auth_wait(gen) })
+      _ => ()
     }
   }
   let subs = collections::ordered_map_values_iter(self.subs).to_array()
@@ -3608,15 +3935,15 @@ pub fn Client::restarted(self : Client) -> Unit {
     s.from = Option::None
     s.held = Option::None
     let name = topic_name(s.topic)
-    // On an auth-synced restart, immediately clear ALL non-device-global active subs (not only sensitive/vault)
-    // so stale values never remain on screen while awaiting the new Core's full `{ auth }` snapshot.
-    if (self.awaiting_auth_sync && !(self.device_global_policy)(name)) ||
+    later_clear_opt(s.later)
+    s.later = Option::None
+    s.told = Option::None
+    s.waiting = false
+    if (self.awaiting_auth_sync && !self.restart_retained && !(self.device_global_policy)(name)) ||
     (self.sensitive_policy)(name, s.topic) ||
     topic_matches_scope_with(s.topic, .VaultAll, self.device_global_policy) {
       s.value = Option::None
       s.error = Option::None
-      s.later = Option::None
-      s.told = Option::None
       s.version = 0
       s.changed()
     }
@@ -3633,8 +3960,9 @@ pub fn Client::restarted(self : Client) -> Unit {
   // (each window's attention, then the chat it shows: the first window first, the others as they first told)
   let windows : Array[String] = collections::ordered_map_keys_iter(self.focus_by_window).collect()
   { let __w_it = collections::ordered_map_keys_iter(self.focus_chat_by_window); while true { match (__w_it.next)() { Some(w) => if !windows.contains(w) { windows.push(w) }, None => break } } }
+  { let __s_it = collections::ordered_map_keys_iter(self.focus_station_by_window); while true { match (__s_it.next)() { Some(w) => if !windows.contains(w) { windows.push(w) }, None => break } } }
   for w in windows {
-    for focus in [collections::ordered_map_get_mapkey(self.focus_by_window, w), collections::ordered_map_get_mapkey(self.focus_chat_by_window, w)] {
+    for focus in [collections::ordered_map_get_mapkey(self.focus_by_window, w), collections::ordered_map_get_mapkey(self.focus_chat_by_window, w), collections::ordered_map_get_mapkey(self.focus_station_by_window, w)] {
       match focus {
         Some(p) => self.call("client.focus", params=p) |> ignore
         Option::None => ()
@@ -3642,6 +3970,7 @@ pub fn Client::restarted(self : Client) -> Unit {
     }
   }
   signals::end_batch()
+  self.sensitive_let_go()
 }
 
 ///|
@@ -3658,6 +3987,7 @@ pub fn Client::forget_kept(self : Client) -> Unit {
       s.gen_expired = true
       s.value = Option::None
       s.held = Option::None
+      later_clear_opt(s.later)
       s.later = Option::None
       sealed.push(s.id)
     }
@@ -3665,6 +3995,7 @@ pub fn Client::forget_kept(self : Client) -> Unit {
   for id in sealed {
     self.keep_settled(id)
   }
+  self.sensitive_let_go()
 }
 
 ///|
@@ -3697,9 +4028,16 @@ pub fn Client::reset(self : Client) -> Unit {
   self.sub_waits.clear()
   self.focus_by_window.clear()
   self.focus_chat_by_window.clear()
+  self.focus_station_by_window.clear()
   self.reports = Option::None
   self.kept.clear()
   self.conn_id = 0L
+  self.expected_rejoin_id = ""
+  self.auth_account_key = ""
+  self.auth_epoch = 0L
+  self.restart_retained = false
+  // A timer scheduled before reset must never match the next restart.
+  self.restart_auth_gen += 1
   self.min_restart_conn = 0L
   self.global_auth_gen = 0
   self.aggregate_auth_gen = 1
@@ -3734,6 +4072,7 @@ pub fn Client::reset(self : Client) -> Unit {
     (c.1)(Err(err))
   }
   signals::end_batch()
+  self.sensitive_let_go()
 }
 
 ///|
@@ -3776,8 +4115,8 @@ fn Client::keep_value(self : Client, s : Sub, value : Later, v : String) -> Unit
     return
   }
   let stored : Later = if name == "profiles" || name == "station" || name == "stationPart" {
-    match value.now() {
-      Some(j) => Later::{ base: Some((self.kept_sanitizer)(name, j)), raw: [], whole: false }
+    match value.now(topic=name) {
+      Some(j) => Later::{ base: Some(sanitize_kept_typed(name, (self.kept_sanitizer)(name, j))), items: [], whole: false }
       Option::None => return
     }
   } else {

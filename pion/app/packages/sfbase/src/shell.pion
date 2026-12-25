@@ -26,6 +26,15 @@ pub struct Shell {
   pub open_notice_sheet : (Source, ChatRef) -> Bool
   pub notice_sheet_chat : () -> Option[ChatRef]
   pub edit_rail : () -> Unit
+  /// Page `p` opened where 远程 keeps it: a sign-in's screen in a window of its own where the layout sends it there
+  /// (should_open_in_window), a station's screen or terminal a tab of 远程's (remote_space): whether it went.
+  pub window : (Page) -> Bool
+  /// Page `p` taken back from a window of its own into 远程's tabs where the layout has them (a desktop's wide frame:
+  /// sfbase's remote_space), 远程 put in place: whether it went there.
+  pub tab : (Page) -> Bool
+  /// What page `p` held let go of, as its page leaving the stack would (a tab of 远程's closed: a screen's view, a
+  /// terminal's stream), by the source the shell reads.
+  pub release : (Page) -> Unit
   /// Whether its pages are a phone's stack, one shown at a time (a plain chat notification opens in a bottom sheet
   /// over the current page without modifying the stack or workspace; service/history notifications push over it,
   /// open_links.pion's notice_over_stack).
@@ -44,6 +53,9 @@ pub fn bare_shell() -> Shell {
     behind: fn(_) { },
     open: stack_open,
     open_over: stack_open,
+    window: fn(_) { false },
+    tab: fn(_) { false },
+    release: fn(_) { },
     detail: fn(_, _, _) { },
     open_job: fn(_, _, _) { },
     beside: fn(_, _) { Option::None },
@@ -186,7 +198,11 @@ pub fn close_page(p : Page) -> Bool {
   let pages = app.nav.pages()
   let mut at = -1
   for let mut k = pages.length() - 1; k >= 1; k = k - 1 {
-    if pages[k] == p {
+    let matches = match (pages[k], p) {
+      (.Chat(a), .Chat(b)) => a.station == b.station && a.session == b.session
+      _ => pages[k] == p
+    }
+    if matches {
       at = k
       break
     }
@@ -201,6 +217,34 @@ pub fn close_page(p : Page) -> Bool {
   }
   history_closed()
   true
+}
+
+///|
+/// Leaves chat `r` back to the route under it on the stack (or Home if `r` is the root itself).
+pub fn leave_chat_back(r : ChatRef) -> Unit {
+  let here = fn() {
+    match app.nav.top() {
+      .Chat(t) => t.station == r.station && t.session == r.session
+      _ => false
+    }
+  }
+  guard here() else { return }
+  close_page(.Chat(r)) |> ignore
+  if here() {
+    (shell.v.home)()
+    // Home pops to the root; a chat at the root must itself give way.
+    if here() { replace_page(app.nav.top(), .Home) |> ignore }
+  }
+}
+
+///|
+/// Page `p` straight under the page on top taken out of the stack (连接远程's, as a new chat becomes its chat: what it
+/// opened in its place), so back from the top goes to what was under `p`; else nothing.
+pub fn page_left_under_top(p : Page) -> Unit {
+  let pages = app.nav.pages()
+  let n = pages.length()
+  guard n >= 3 && pages[n - 2] == p && pages[n - 1] != p else { return }
+  app.nav.replace_above(n - 2, [pages[n - 1]])
 }
 
 ///|

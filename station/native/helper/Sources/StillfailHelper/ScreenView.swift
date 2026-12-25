@@ -21,11 +21,13 @@
 //                                 in) or, without it, of the whole
 //        9 audio     (empty)      the next 20 ms packet of the Mac's system output (a view opened with `audio: true`:
 //                                 SystemAudio.swift), sent once there is one
-//       10 window    JSON         {window: id | null}: one window shown alone from now on (its CGWindowID, one of those
+//       10 window    JSON         {displayId: id} for a listed display, or {window: id | null}: one window shown alone from now on (its CGWindowID, one of those
 //                                 said in `windows`), or the whole display again; driven, its app comes to the front.
 //                                 The pictures are its size (fitted into the bounds), the input and the pointer's place
 //                                 0..1 of it
+//                          or {previews: request} to take one set of picker thumbnails (0 cancels).
 //   out  1 info      JSON     first: {width, height, encoder, codec, regions: true, audio?: true, windows, window?}, or {error, code: "capture"|"restart"|"display"|"encoder"};
+//                             `displays` lists the view's displays by id and name, `displayId` the selected one.
 //                             `audio` where the system output is captured too; `windows` the apps' windows on the
 //                             display ({id, app, title}, in the order they were opened), `window` the one shown alone
 //        2 config    4 bytes width, 4 bytes height, then the avcC or hvcC (none for JPEG): before the first frame and
@@ -48,6 +50,7 @@
 //       11 cursor image       a pointer of an app's own, before the first message 6 that names it on this connection:
 //                             1 byte width, 1 byte height (points, 1…128), 1 byte hot spot x, 1 byte y (0…width,
 //                             0…height, from the top left), the id's 16 lowercase hex digits, then a PNG (at most 64 KiB)
+//       13 preview            request (u32), source (0 display, 1 window), id (u32), JPEG up to 24 KiB.
 // The view ends when the connection does. `synthetic: "moving"|"still"` encodes made-up pictures instead of capturing
 // (the side test's measurement of the encoder and the link), and with `audio` a made-up tone: never what a person sees.
 import AppKit
@@ -64,7 +67,15 @@ import VideoToolbox
 /// A view of the display; SimulatorView.swift's view of a simulator is one too, its pictures and input its own.
 class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
   let channel: Channel
-  let displayID: CGDirectDisplayID
+  // The filter and input coordinates belong to this view. Other views keep their own display.
+  private var selectedDisplay: CGDirectDisplayID
+  var displayID: CGDirectDisplayID { areaLock.withLock { selectedDisplay } }
+  private var displays: [DesktopDisplay] = []
+  private var switching = false
+  private var pendingPick: DesktopPick?
+  private var refreshPending = false
+  private var reframePending = false
+  var displayBounds: (CGDirectDisplayID) -> CGRect = CGDisplayBounds
   /// The view's bounds: as it opened, then as the station asks (`bounds`).
   var maxWidth: Int
   var maxHeight: Int
@@ -99,7 +110,13 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
   /// Text sharp to the pixel asked (`chroma: "444"`, an H.265 view's): captured whole-chroma (BGRA) and encoded HEVC
   /// 4:4:4 where this Mac's encoder takes it (`full`), else 4:2:0 as any (the encoder's name says which).
   let chroma444: Bool
-  var full = false
+  var full = false {
+    didSet { transferring.withLock { transferFull = full } }
+  }
+  /// Mirror of `full` guarded by `transferring` so `transferred()` reads it safely off `queue`
+  /// and keeps BGRA for 4:4:4 frames captured before `makeSession()` runs (every `full` assignment,
+  /// including a direct 4:2:0 fallback `false -> false`, updates `transferFull` via `didSet`).
+  private(set) var transferFull = false
   /// The pictures in Display P3 (`gamut: "p3"`, a video's only), else in sRGB: never the display's own space (a
   /// wide-gamut display's colours, shown as sRGB, come out washed out).
   let p3: Bool
@@ -194,7 +211,8 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
 
   init(channel: Channel, options: [String: Any]) {
     self.channel = channel
-    displayID = (options["display"] as? NSNumber).map { CGDirectDisplayID($0.uint32Value) } ?? CGMainDisplayID()
+    let displayID = (options["display"] as? NSNumber).map { CGDirectDisplayID($0.uint32Value) } ?? CGMainDisplayID()
+    selectedDisplay = displayID
     maxWidth = max(16, (options["maxWidth"] as? Int) ?? 1920)
     maxHeight = max(16, (options["maxHeight"] as? Int) ?? 1080)
     fps = min(120, max(1, (options["fps"] as? Int) ?? 60))
@@ -205,6 +223,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     jpeg = (options["codec"] as? String) == "jpeg"
     hevc = (options["codec"] as? String) == "h265"
     chroma444 = hevc && (options["chroma"] as? String) == "444"
+    transferFull = chroma444
     p3 = !jpeg && (options["gamut"] as? String) == "p3"
     windowID = (options["window"] as? NSNumber).map { CGWindowID($0.uint32Value) }
     input = ScreenInput(channel: channel, displayID: displayID, gamepadMouse: (options["gamepadMouse"] as? Bool) == true)
@@ -213,6 +232,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     super.init()
     input.area = { [weak self] in self?.area() ?? CGDisplayBounds(CGMainDisplayID()) }
     input.moved = { [weak self] in self?.pointerLock.moved() }
+    input.relativeMoved = { [weak self] in self?.pointerLock.relativeMoved() }
   }
 
   /// The window shown alone and its frame as last looked at (none: the whole display).
@@ -223,17 +243,22 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
   }
 
   /// The window shown alone moved or resized: the input and the pointer go by its new frame.
-  func moved(_ frame: CGRect) {
-    areaLock.lock()
-    windowFrame = frame
-    areaLock.unlock()
+  @discardableResult
+  func moved(_ frame: CGRect, for id: CGWindowID? = nil, on screens: [DesktopDisplay] = []) -> Bool {
+    areaLock.withLock {
+      guard windowID == id else { return false }
+      windowFrame = frame
+      guard let owner = DesktopDisplay.owner(of: frame, in: screens), owner != selectedDisplay else { return false }
+      selectedDisplay = owner
+      return true
+    }
   }
 
   /// What the picture shows, in global points: the window shown alone, else the display.
   func area() -> CGRect {
     areaLock.lock()
     defer { areaLock.unlock() }
-    return windowFrame ?? CGDisplayBounds(displayID)
+    return windowFrame ?? displayBounds(selectedDisplay)
   }
 
   /// The apps' windows a person would pick among: on screen, of an app (this one's never), in the normal layer, not a
@@ -246,32 +271,41 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     }.sorted { $0.windowID < $1.windowID }
   }
 
-  /// The windows as they are said (`windows`): id, app, title.
-  static func said(_ windows: [SCWindow]) -> [[String: Any]] {
-    windows.map { ["id": Int($0.windowID), "app": $0.owningApplication?.applicationName ?? "", "title": String(($0.title ?? "").prefix(200))] }
+  /// A desktop with multiple displays groups windows by their location in global points.
+  static func said(_ windows: [SCWindow], on displays: [DesktopDisplay]) -> [[String: Any]] {
+    windows.map { window in
+      var row: [String: Any] = ["id": Int(window.windowID), "app": window.owningApplication?.applicationName ?? "",
+                                "title": String((window.title ?? "").prefix(200))]
+      if displays.count > 1, let id = DesktopDisplay.owner(of: window.frame, in: displays) { row["displayId"] = Int(id) }
+      return row
+    }
   }
 
-  /// What is captured: window `id` alone where it is one of the windows (its frame kept: `area`), else the display.
-  func filter(_ content: SCShareableContent, _ display: SCDisplay, _ id: CGWindowID?) -> SCContentFilter {
-    if let id, let w = ScreenView.windows(content).first(where: { $0.windowID == id }) {
-      areaLock.lock()
-      windowID = id
-      windowFrame = w.frame
-      areaLock.unlock()
+  /// Change the input frame only once ScreenCaptureKit accepts the filter.
+  func select(_ display: CGDirectDisplayID, window: CGWindowID?, frame: CGRect?, on screens: [DesktopDisplay] = []) {
+    // The window's display supplies its pixel scale, even when the previous view was on another screen.
+    let owner = frame.flatMap { DesktopDisplay.owner(of: $0, in: screens) }
+    areaLock.withLock {
+      selectedDisplay = owner ?? display
+      windowID = window
+      windowFrame = frame
+    }
+  }
+
+  func filter(_ content: SCShareableContent, _ display: SCDisplay, _ window: SCWindow?, preview: Bool = false) -> SCContentFilter {
+    if let w = window {
       // (one window alone: never under the curtain's)
       ScreenView.unframedLock.lock()
       ScreenView.unframed[ObjectIdentifier(self)] = nil
       ScreenView.unframedLock.unlock()
       return SCContentFilter(desktopIndependentWindow: w)
     }
-    areaLock.lock()
-    windowID = nil
-    windowFrame = nil
-    areaLock.unlock()
     // (this helper's own windows left out, the curtain's whenever they come: the viewer sees the desktop under them,
     // Curtain.swift; those of it on screen now, but the curtain's, shown as before)
     let own = content.applications.filter { $0.processID == getpid() }
     let kept = content.windows.filter { $0.owningApplication?.processID == getpid() && !Curtain.shared.covers($0.windowID) }
+    let filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: kept)
+    if preview { return filter } // A thumbnail never changes the live stream’s curtain tracking.
     areaLock.lock()
     excludedSelf = !own.isEmpty
     areaLock.unlock()
@@ -279,7 +313,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     ScreenView.unframedLock.lock()
     ScreenView.unframed[ObjectIdentifier(self)] = own.isEmpty && counted ? self : nil
     ScreenView.unframedLock.unlock()
-    return SCContentFilter(display: display, excludingApplications: own, exceptingWindows: kept)
+    return filter
   }
 
   /// It is a view of the Mac's displays (not a simulator's, not a made-up one's): counted by the curtain.
@@ -297,26 +331,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     unframedLock.lock()
     let views = Array(unframed.values)
     unframedLock.unlock()
-    for view in views { view.frameWithoutHelper() }
-  }
-
-  func frameWithoutHelper() {
-    Task {
-      guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
-        let display = content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first,
-        let stream = queue.sync(execute: { self.ended ? nil : self.stream }), shownWindow().0 == nil
-      else { return }
-      let filter = filter(content, display, nil)
-      guard areaLock.withLock({ excludedSelf }) else {
-        FileHandle.standardError.write(Data("stillfail-helper: the capture still lists no window of the helper's\n".utf8))
-        return
-      }
-      do {
-        try await stream.updateContentFilter(filter)
-      } catch {
-        FileHandle.standardError.write(Data("stillfail-helper: the capture was not framed without the helper: \(error)\n".utf8))
-      }
-    }
+    for view in views { view.pick(.reframe) }
   }
 
   /// Until the connection ends: the capture started, the station's asks answered.
@@ -339,7 +354,15 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
       case 9: sound?.next()
       case 10:
         if let b = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any] {
-          show((b["window"] as? NSNumber).map { CGWindowID($0.uint32Value) })
+          if let request = b["previews"] as? UInt32 {
+            previews(request)
+          } else if let display = b["displayId"] as? UInt32 {
+            pick(.display(display))
+          } else if let id = b["window"] as? UInt32 {
+            pick(.window(id))
+          } else if b["window"] is NSNull {
+            pick(.window(nil))
+          }
         }
       case 11: microphone.watch(payload.first == 1)
       case 12: microphone.feed(payload)
@@ -349,6 +372,65 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     }
     clipboard.stop()
     stop()
+  }
+
+  // Owned by queue. One batch at a time, only the most recent request survives a rapid reopen.
+  private var previewRequest: UInt32 = 0
+  private var previewRunning = false
+
+  func previews(_ request: UInt32) {
+    guard synthetic == nil else { return }
+    queue.async {
+      // Simulator views also read channel 10. Only a desktop view has a capture list.
+      guard !self.ended, request == 0 || !self.displays.isEmpty else { return }
+      self.previewRequest = request
+      guard request != 0, !self.previewRunning else { return }
+      self.previewRunning = true
+      self.runPreviews(request)
+    }
+  }
+
+  private func runPreviews(_ request: UInt32) {
+    Task {
+      await capturePreviews(request)
+      finishPreviews(request)
+    }
+  }
+
+  private func finishPreviews(_ request: UInt32) {
+    queue.sync {
+      if !ended, previewRequest != 0, previewRequest != request {
+        runPreviews(previewRequest)
+      } else {
+        previewRequest = 0
+        previewRunning = false
+      }
+    }
+  }
+
+  private func capturePreviews(_ request: UInt32) async {
+    func current() -> Bool { queue.sync { !ended && previewRequest == request } }
+    guard current(), let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else { return }
+    func send(_ filter: SCContentFilter, _ size: CGSize, _ id: UInt32, window: Bool) async {
+      guard let (width, height) = DesktopPreview.size(size) else { return }
+      let config = SCStreamConfiguration()
+      config.width = width
+      config.height = height
+      config.showsCursor = false
+      config.ignoreShadowsSingleWindow = true
+      guard let picture = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
+        current(), let packet = DesktopPreview.packet(picture, request: request, window: window, id: id) else { return }
+      if current() { channel.send(13, packet) }
+    }
+    for source in queue.sync(execute: { displays }) {
+      guard current() else { return }
+      guard let display = content.displays.first(where: { $0.displayID == source.id }) else { continue }
+      await send(filter(content, display, nil, preview: true), source.bounds.size, source.id, window: false)
+    }
+    for window in ScreenView.windows(content).prefix(DesktopPreview.maxWindows) {
+      guard current() else { return }
+      await send(SCContentFilter(desktopIndependentWindow: window), window.frame.size, window.windowID, window: true)
+    }
   }
 
   /// A person's input, posted.
@@ -385,19 +467,19 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
   }
 
   /// `crop` of `source` (all of it: nil) scaled into a buffer of the view's own `size`: NV12 for the video's encoder,
-  /// BGRA for a JPEG.
+  /// BGRA for a JPEG or HEVC 4:4:4.
   func transferred(_ source: CVPixelBuffer, crop: CGRect?, to size: (Int, Int)) -> CVPixelBuffer? {
     transferring.lock()
     defer { transferring.unlock() }
     if transfer == nil {
       VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &transfer)
       // NV12 made (a made-up picture's) with the BT.709 matrix the encoder tags; the colours themselves left as they are.
-      // (BGRA for a JPEG, and for HEVC 4:4:4, which the encoder takes as it is)
-      if let transfer, !jpeg, !full {
+      // (BGRA for a JPEG, and for HEVC 4:4:4, which ignores the matrix; set unconditionally in case a session falls back to 4:2:0.)
+      if let transfer, !jpeg {
         VTSessionSetProperty(transfer, key: kVTPixelTransferPropertyKey_DestinationYCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
       }
     }
-    let format = jpeg || full ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+    let format = jpeg || transferFull ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
     if pool == nil || poolSize != size || poolFormat != format {
       let attributes: [CFString: Any] = [
         kCVPixelBufferPixelFormatTypeKey: format,
@@ -451,14 +533,12 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
 
   /// What the picture shows, in its pixels: the display's, or the window's shown alone (its points at the display's
   /// scale).
-  func displayPixels() -> (Int, Int) {
-    let display = Status.display(displayID)
+  func displayPixels(info: (CGDirectDisplayID) -> [String: Any] = Status.display) -> (Int, Int) {
+    let (id, frame) = areaLock.withLock { (selectedDisplay, windowFrame) }
+    let display = info(id)
     let (dw, dh) = (display["width"] as! Int, display["height"] as! Int)
-    areaLock.lock()
-    let frame = windowFrame
-    areaLock.unlock()
     guard let frame else { return (dw, dh) }
-    let points = CGDisplayBounds(displayID)
+    let points = displayBounds(id)
     let scale = points.width > 0 ? Double(dw) / Double(points.width) : 1
     return (max(2, Int((Double(frame.width) * scale).rounded())), max(2, Int((Double(frame.height) * scale).rounded())))
   }
@@ -501,8 +581,11 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
           return
         }
         // the window asked for alone (its size then), else the display
-        let filter = self.filter(content, shown, windowID)
-        windowsSaid = ScreenView.said(ScreenView.windows(content))
+        let window = ScreenView.windows(content).first { $0.windowID == windowID }
+        let filter = self.filter(content, shown, window)
+        displays = await DesktopDisplay.available(content.displays)
+        select(shown.displayID, window: window?.windowID, frame: window?.frame, on: displays)
+        windowsSaid = ScreenView.said(ScreenView.windows(content), on: displays)
         let (width, height) = captureSize()
         let configuration = SCStreamConfiguration()
         configuration.width = width
@@ -551,7 +634,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
           self.followWindows()
           // (the curtain came up between the capture's listing and now: framed again without this helper)
           if (Curtain.shared.host as? MacCurtainHost)?.covering == true, !self.areaLock.withLock({ self.excludedSelf }), self.shownWindow().0 == nil {
-            self.frameWithoutHelper()
+            self.pick(.reframe)
           }
         }
         followDisplay()
@@ -586,6 +669,10 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     var said: [String: Any] = ["width": width, "height": height, "encoder": encoder, "codec": codec, "regions": true, "windows": windowsSaid]
     if sound != nil { said["audio"] = true }
     if let windowID { said["window"] = Int(windowID) }
+    if !displays.isEmpty {
+      said["displays"] = displays.map(\.info)
+      said["displayId"] = Int(displayID)
+    }
     return said
   }
 
@@ -640,7 +727,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
   /// The display woken (as a person touching the Mac does) and kept on until the view ends: a display asleep is
   /// captured black.
   func wake() {
-    let reason = "A still.fail view of this screen is open" as CFString
+    let reason = "A \(Product.name) view of this screen is open" as CFString
     var activity: IOPMAssertionID = 0
     IOPMAssertionDeclareUserActivity(reason, kIOPMUserActiveLocal, &activity)
     IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleDisplaySleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn), reason, &awake)
@@ -660,7 +747,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
 
   func stream(_ stream: SCStream, didStopWithError error: Error) {
     channel.sendJSON(4, ["stopped": error.localizedDescription])
-    shutdown(channel.fd, SHUT_RDWR)
+    channel.end()
   }
 
   /// A new picture: kept as the latest, encoded once one is wanted.
@@ -738,6 +825,11 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
   /// Apple silicon Mac takes it by this name where it encodes it (one that does not refuses it: Main then).
   static let hevcMain444 = "HEVC_Main444_AutoLevel" as CFString
 
+  /// Reports whether an HEVC decoder configuration record (`hvcC`) declares 4:4:4 chroma (`chroma_format_idc == 3`).
+  static func isHevc444Config(_ hvcc: Data) -> Bool {
+    hvcc.count > 16 && (hvcc[hvcc.startIndex + 16] & 0x03) == 3
+  }
+
   /// The profiles a session of `kind` asks for, best first (the first the encoder takes is kept); `full`: 4:4:4 first.
   static func profiles(_ kind: String, full: Bool = false) -> [CFString] {
     if kind == "h265" { return (full ? [hevcMain444] : []) + [kVTProfileLevel_HEVC_Main_AutoLevel] }
@@ -756,14 +848,22 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     let lowLatency: [CFString: Any] = [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true, kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true]
     let hardware: [CFString: Any] = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true]
     let h265 = hevc && (encoder.isEmpty || codec == "h265")
-    var tries: [(String, String, [CFString: Any])] = []
-    if h265 { tries += [("h265", "hardware, low latency", lowLatency), ("h265", "hardware", hardware)] }
-    tries += [("h264", "hardware, low latency", lowLatency), ("h264", "hardware", hardware), ("h264", "software", [:])]
-    for (kind, name, specification) in tries {
+    // Once 4:4:4 falls back to 4:2:0, keep 4:2:0 for subsequent resizes of this view, matching the h265 latch above.
+    let try444 = h265 && chroma444 && (encoder.isEmpty || full)
+    var tries: [(String, String, [CFString: Any], [CFString: Any]?)] = []
+    if try444 {
+      // hevc.rtvc returns noErr for HEVC_Main444_AutoLevel when imageBufferAttributes is nil yet silently outputs 4:2:0;
+      // explicit 444v imageBufferAttributes is required for true 4:4:4 output.
+      let fullAttrs: [CFString: Any] = [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange]
+      tries += [("h265", "hardware, low latency", lowLatency, fullAttrs), ("h265", "hardware", hardware, fullAttrs)]
+    }
+    if h265 { tries += [("h265", "hardware, low latency", lowLatency, nil), ("h265", "hardware", hardware, nil)] }
+    tries += [("h264", "hardware, low latency", lowLatency, nil), ("h264", "hardware", hardware, nil), ("h264", "software", [:], nil)]
+    for (kind, name, specification, sourceAttributes) in tries {
       var made: VTCompressionSession?
       let status = VTCompressionSessionCreate(
         allocator: nil, width: Int32(width), height: Int32(height), codecType: kind == "h265" ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264,
-        encoderSpecification: specification as CFDictionary, imageBufferAttributes: nil, compressedDataAllocator: nil,
+        encoderSpecification: specification as CFDictionary, imageBufferAttributes: sourceAttributes as CFDictionary?, compressedDataAllocator: nil,
         outputCallback: nil, refcon: nil, compressionSessionOut: &made)
       guard status == noErr, let made else { continue }
       let set = { (key: CFString, value: Any) in VTSessionSetProperty(made, key: key, value: value as CFTypeRef) }
@@ -773,13 +873,17 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
       _ = set(kVTCompressionPropertyKey_MaxFrameDelayCount, 0)
       // H.264: High first (CABAC and 8×8 transforms: small text finer at the same rate), still with no frames
       // reordered (no B-frames, above); Constrained High where the low-latency encoder takes only that; then Main, then
-      // Baseline (constrained where the system has it). H.265: Main.
+      // Baseline (constrained where the system has it). H.265: Main 4:4:4 when sourceAttributes asks for it, else Main.
       var profile = "default"
-      let profiles = ScreenView.profiles(kind, full: chroma444)
+      let profiles = ScreenView.profiles(kind, full: sourceAttributes != nil)
       for p in profiles
       where set(kVTCompressionPropertyKey_ProfileLevel, p) == noErr {
         profile = p as String
         break
+      }
+      if sourceAttributes != nil && profile != ScreenView.hevcMain444 as String {
+        VTCompressionSessionInvalidate(made)
+        continue
       }
       let rate = bitrate ?? max(1_000_000, width * height * 3)
       ScreenView.setRate(made, rate)
@@ -794,7 +898,11 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
       _ = set(kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, 3600)
       // The pictures' colours in the stream's VUI (as each picture is tagged: `colors`).
       for (key, value) in colors { _ = set(key, value) }
-      VTCompressionSessionPrepareToEncodeFrames(made)
+      let prepared = VTCompressionSessionPrepareToEncodeFrames(made)
+      if sourceAttributes != nil && prepared != noErr {
+        VTCompressionSessionInvalidate(made)
+        continue
+      }
       finer = false
       session = made
       size = (width, height)
@@ -869,16 +977,21 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     tell(part)
     if let format = CMSampleBufferGetFormatDescription(sample),
       let atoms = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms) as? [String: Any],
-      let avcC = atoms[codec == "h265" ? "hvcC" : "avcC"] as? Data, avcC != lastConfig
+      let avcC = atoms[codec == "h265" ? "hvcC" : "avcC"] as? Data
     {
-      lastConfig = avcC
-      let dimensions = CMVideoFormatDescriptionGetDimensions(format)
-      var config = Data()
-      var w = UInt32(dimensions.width).bigEndian, h = UInt32(dimensions.height).bigEndian
-      config.append(Data(bytes: &w, count: 4))
-      config.append(Data(bytes: &h, count: 4))
-      config.append(avcC)
-      channel.send(2, config)
+      if full && codec == "h265" && !ScreenView.isHevc444Config(avcC) {
+        full = false
+      }
+      if avcC != lastConfig {
+        lastConfig = avcC
+        let dimensions = CMVideoFormatDescriptionGetDimensions(format)
+        var config = Data()
+        var w = UInt32(dimensions.width).bigEndian, h = UInt32(dimensions.height).bigEndian
+        config.append(Data(bytes: &w, count: 4))
+        config.append(Data(bytes: &h, count: 4))
+        config.append(avcC)
+        channel.send(2, config)
+      }
     }
     var key = true
     if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[CFString: Any]],
@@ -980,29 +1093,96 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     cursorTimer = timer
   }
 
-  /// Window `id` shown alone from now on (nil: the whole display again; one no longer there: the whole display), said
-  /// (message 4 `window`); driven, its app brought to the front, so what is typed and clicked goes to it. The capture's
-  /// size follows (bounds), from a key frame, a part asked for let go.
-  func show(_ id: CGWindowID?) {
+  /// ScreenCaptureKit changes filters asynchronously. Keep at most the latest pick and a display refresh
+  /// pending so a slow switch cannot overtake a later one.
+  func pick(_ pick: DesktopPick) {
     guard synthetic == nil else { return }
+    queue.async {
+      guard !self.ended else { return }
+      switch pick {
+      case .refresh: self.refreshPending = true
+      case .reframe: self.reframePending = true
+      default: self.pendingPick = pick
+      }
+      self.nextPick()
+    }
+  }
+
+  private func nextPick() {
+    dispatchPrecondition(condition: .onQueue(queue))
+    guard !ended, !switching, let stream else { return }
+    let pick: DesktopPick
+    if reframePending {
+      reframePending = false
+      pick = .reframe
+    } else if refreshPending {
+      refreshPending = false
+      pick = .refresh
+    } else if let pending = pendingPick {
+      pendingPick = nil
+      pick = pending
+    } else { return }
+    switching = true
     Task {
-      guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
-        let display = content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first,
-        let stream = queue.sync(execute: { self.stream })
-      else { return }
-      let filter = self.filter(content, display, id)
-      let now = shownWindow().0
+      defer {
+        queue.sync {
+          switching = false
+          nextPick()
+        }
+      }
+      guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else { return }
+      let current = displayID
+      var target = current
+      var window: SCWindow?
+      switch pick {
+      case .reframe:
+        guard shownWindow().0 == nil, !areaLock.withLock({ excludedSelf }) else { return }
+      case .display(let id):
+        guard queue.sync(execute: { displays.contains { $0.id == id } }) else { return }
+        target = id
+      case .window(let id):
+        window = ScreenView.windows(content).first { $0.windowID == id }
+      case .refresh:
+        let available = await DesktopDisplay.available(content.displays)
+        guard let next = DesktopDisplay.resolve(current, in: available) else { return }
+        queue.sync {
+          self.displays = available
+          self.windowsSeen = nil
+        }
+        if next == current || shownWindow().0 != nil {
+          areaLock.withLock { selectedDisplay = next }
+          channel.sendJSON(4, ["displays": available.map(\.info), "displayId": Int(next)])
+          return
+        }
+        target = next
+      }
+      guard let display = content.displays.first(where: { $0.displayID == target }),
+        !queue.sync(execute: { ended }) else { return }
+      let filter = self.filter(content, display, window)
+      if case .reframe = pick, !areaLock.withLock({ excludedSelf }) {
+        FileHandle.standardError.write(Data("stillfail-helper: the capture still lists no window of the helper's\n".utf8))
+        return
+      }
       do {
         try await stream.updateContentFilter(filter)
       } catch {
         channel.sendJSON(4, ["window": error.localizedDescription])
         return
       }
-      channel.sendJSON(4, ["window": now.map { Int($0) as Any } ?? NSNull()])
-      if let now, let pid = ScreenView.windows(content).first(where: { $0.windowID == now })?.owningApplication?.processID, Status.inputAllowed() {
+      if case .reframe = pick { return }
+      let now = window?.windowID
+      queue.sync {
+        guard !ended else { return }
+        select(target, window: now, frame: window?.frame, on: displays)
+        forceKey = true
+        region = nil
+        bounds(maxWidth, maxHeight, region: nil)
+        channel.sendJSON(4, ["displays": displays.map(\.info), "displayId": Int(displayID),
+                             "window": now.map { Int($0) as Any } ?? NSNull()])
+      }
+      if let pid = window?.owningApplication?.processID, Status.inputAllowed() {
         DispatchQueue.main.async { _ = NSRunningApplication(processIdentifier: pid)?.activate() }
       }
-      bounds(maxWidth, maxHeight, region: nil)
     }
   }
 
@@ -1010,7 +1190,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
   /// as they change (message 4 `windows`); the one shown alone followed where it moves or is resized (its capture's
   /// size with it), the whole display again where it closed. Each look is Core Graphics' list of the windows on screen
   /// (`look`: in the process, no WindowServer round trip of ScreenCaptureKit's); ScreenCaptureKit is asked for the
-  /// windows said only when that list's windows, apps or titles changed, so a still desktop wakes neither the
+  /// windows said only when a window, app, title or display changed, so a still desktop wakes neither the
   /// WindowServer nor replayd. Called on `queue` (from `start`'s `queue.sync`): a `queue.sync` here again would trap.
   func followWindows() {
     dispatchPrecondition(condition: .onQueue(queue))
@@ -1024,15 +1204,20 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
       // nil: the view ended (`stop`), its channel closed or closing
       guard let look = self.queue.sync(execute: { () -> WindowsLook? in
         if self.ended { return nil }
-        let look = ScreenView.look(infos, own: getpid(), shown: shown, frame: frame, seen: self.windowsSeen)
+        let look = ScreenView.look(infos, own: getpid(), shown: shown, frame: frame, seen: self.windowsSeen, displays: self.displays)
         self.windowsSeen = look.seen
         return look
       }) else { return }
       switch look.shown {
-      case .gone: self.show(nil)
+      case .gone:
+        if self.shownWindow().0 == shown { self.pick(.window(nil)) }
       case .moved(let now, let resized):
-        self.moved(now)
-        if resized { self.bounds(self.maxWidth, self.maxHeight, region: self.region) }
+        self.queue.sync {
+          guard !self.ended else { return }
+          let crossed = self.moved(now, for: shown, on: self.displays)
+          if crossed { self.channel.sendJSON(4, ["displayId": Int(self.displayID)]) }
+          if resized || crossed { self.bounds(self.maxWidth, self.maxHeight, region: self.region) }
+        }
       case .same: break
       }
       guard look.ask else { return }
@@ -1042,7 +1227,8 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
           self.queue.sync { self.windowsSeen = nil }
           return
         }
-        let said = ScreenView.said(ScreenView.windows(content))
+        let windows = ScreenView.windows(content)
+        let said = self.queue.sync { ScreenView.said(windows, on: self.displays) }
         let changed = self.queue.sync { () -> Bool in
           if self.ended || NSArray(array: said).isEqual(to: self.windowsSaid) { return false }
           self.windowsSaid = said
@@ -1055,12 +1241,9 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     windowsTimer = timer
   }
 
-  /// What a look at Core Graphics' list of the windows on screen (`infos`) asks of the view: whether the windows said
-  /// are to be asked of ScreenCaptureKit again (the windows `ScreenView.windows` could say, by id, app and title, are
-  /// not those `seen` when they were asked last: none yet, one came or went, an app or a title changed; where they
-  /// are or how big is not said, so a window dragged asks nothing), and what became of window `shown` (its frame last
-  /// `frame`): gone from the screen, or moved or resized.
-  static func look(_ infos: [[String: Any]], own: pid_t, shown: CGWindowID?, frame: CGRect?, seen: [WindowSeen]?) -> WindowsLook {
+  /// Refresh the picker when a window appears or disappears, changes app or title, or crosses displays.
+  /// Track moves and resizes of the captured window separately so its input coordinates stay correct.
+  static func look(_ infos: [[String: Any]], own: pid_t, shown: CGWindowID?, frame: CGRect?, seen: [WindowSeen]?, displays: [DesktopDisplay] = []) -> WindowsLook {
     var now: [WindowSeen] = []
     var shownAt: CGRect?
     for info in infos {
@@ -1073,7 +1256,8 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
       // As ScreenView.windows picks them (a superset: a window of no app there is here), so nothing said is missed.
       guard (info[kCGWindowLayer as String] as? NSNumber)?.intValue == 0, pid != own, rect.width >= 80, rect.height >= 60 else { continue }
       now.append(WindowSeen(
-        id: id, pid: pid, title: info[kCGWindowName as String] as? String ?? "", app: info[kCGWindowOwnerName as String] as? String ?? ""))
+        id: id, pid: pid, displayID: displays.count > 1 ? DesktopDisplay.owner(of: rect, in: displays) : nil,
+        title: info[kCGWindowName as String] as? String ?? "", app: info[kCGWindowOwnerName as String] as? String ?? ""))
     }
     now.sort { $0.id < $1.id }
     var step = ShownStep.same
@@ -1191,15 +1375,19 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
 /// A display's configuration changed (Core Graphics' callback, `ScreenView.followDisplay`): a mode set on the view's
 /// display, once it is done, is the view's to follow.
 private func displayChanged(_ display: CGDirectDisplayID, _ flags: CGDisplayChangeSummaryFlags, _ info: UnsafeMutableRawPointer?) {
-  guard let info, flags.contains(.setModeFlag), !flags.contains(.beginConfigurationFlag) else { return }
+  guard let info, !flags.contains(.beginConfigurationFlag) else { return }
   let view = Unmanaged<ScreenView>.fromOpaque(info).takeUnretainedValue()
-  if display == view.displayID { view.reconfigured() }
+  if flags.contains(.setModeFlag), display == view.displayID { view.reconfigured() }
+  if !flags.intersection([.addFlag, .removeFlag, .setModeFlag, .movedFlag, .setMainFlag, .mirrorFlag, .unMirrorFlag, .enabledFlag, .disabledFlag]).isEmpty {
+    view.pick(.refresh)
+  }
 }
 
-/// A window as Core Graphics lists it, by what is said of it (`ScreenView.said`): no frame, as where it is is not said.
+/// Moving a window within one display leaves the picker unchanged.
 struct WindowSeen: Equatable {
   let id: CGWindowID
   let pid: pid_t
+  let displayID: CGDirectDisplayID?
   let title: String
   let app: String
 }

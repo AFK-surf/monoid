@@ -23,42 +23,31 @@ fn Sharing::lend_to(self : Sharing, w : Option[World], profile : String, to : St
   let me = self.rosters.station
   if me == "" || !self.rosters.known { let _ = reply.send(Err(STATIONS_UNKNOWN)); return }
   if !share_allowed_in(p,ws,self.rosters.home) || !self.reach_in(p,to,ws) { let _ = reply.send(Err("the login does not serve the chat's workspace on both stations: it is not lent")); return }
-  // (one shared by a selector goes only where the selector lends it: asked before its share is changed or anything
-  // of its login is sent)
+  // (one shared by a selector goes only where the selector lends it: asked before anything is checked or sent)
   match self.selector_refusal(p,to,ws) { Some(e) => { let _ = reply.send(Err(e)); return }; None => () }
   let share = jget(p,"share")
-  let mut made = false
-  let mut widened = false
-  let body = if jstr(share,"id") == "" {
-    made = true
-    Some(base_codec::json_obj([("on",base_codec::json_bool(true)),("allow",station_common::json_str_arr([me,to]))]))
-  } else if jtrue(share,"allowAuto") {
-    // (one that follows the whitelist and leaves `to` out: `to` let besides, the whitelist still followed)
-    if station_common::str_array_contains(json_strings(self.allow_now(p)),to) { None } else {
-      widened = true
-      let allow = json_strings(jget(share,"allow"))
-      allow.push(to)
-      Some(base_codec::json_obj([("on",base_codec::json_bool(true)),("allowAuto",base_codec::json_bool(true)),("allow",station_common::json_str_arr(allow))]))
+  let needs_share = station_ops::tr_with_product(said_lang(w,self.data),station_ops::stillfail_product(),"station.move.why.accountNeedsShare",[])
+  if jstr(share,"id") == "" {
+    let _ = reply.send(Err(needs_share))
+    return
+  }
+  // (one shared by a selector or following the whitelist: `allow_now` says where it goes, `allow` never read alone)
+  if has_selector(p) || jtrue(share,"allowAuto") {
+    if !station_common::str_array_contains(json_strings(self.allow_now(p)),to) {
+      let _ = reply.send(Err(needs_share))
+      return
     }
   } else {
     match jget(share,"allow") {
       Arr(_) if !station_common::str_array_contains(json_strings(jget(share,"allow")),to) => {
-        widened = true
-        let allow = json_strings(jget(share,"allow"))
-        allow.push(to)
-        Some(base_codec::json_obj([("on",base_codec::json_bool(true)),("allow",station_common::json_str_arr(allow))]))
+        let _ = reply.send(Err(needs_share))
+        return
       }
-      _ => None
+      _ => ()
     }
   }
-  match body {
-    Some(b) => {
-      let r = self.share_profile(w,profile,base_codec::json_stringify(b),"a move")
-      if r.status != 200 { let _ = reply.send(Err(refusal_of(r.body))); return }
-    }
-    None => ()
-  }
-  self.lend_send(w,profile,to,ws,made,widened,reply)
+  // Never enable sharing or widen `allow` / `allowAuto` during a move.
+  self.lend_send(w,profile,to,ws,false,false,reply)
 }
 
 // The second half of `lend_to`: the profile read again as it is now (its share made or widened above, or changed by
@@ -76,14 +65,16 @@ fn Sharing::lend_send(self : Sharing, w : Option[World], profile : String, to : 
   // (its record as the stations are told of it, kept before `to` is: a version for the copy)
   let hosted = match self.sync_hosted(w).get(id) { Some(_) => self.state.hosted.get(id); None => None }
   let version = match hosted { Some(h) => version_of(h); None => { undo("the login is not shared here"); return } }
-  let email = if subscription(now) { email_of(w,self.data,now) } else { None }
+  let email = if subscription(now) { email_of(w, self.data, now, cache=Some(self.slots.email_cache)) } else { None }
   let quota = match hosted { Some(h) => base_codec::json_obj_get(h,"quotaRevision").unwrap_or(base_codec::json_int(0)); None => base_codec::json_int(0) }
   let request : Array[(String,base_codec::Json)] = [
     ("method",base_codec::json_str(if jstr(now, "modelPolicy") == "allowlist" { "share.borrowModelPolicy" } else { "share.borrow" })),("id",base_codec::json_str(id)),("version",version),("profile",share_lent(now)),
     ("email",match email { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }),("allow",self.allow_now(now)),
+    ("status",self.status_answer(now)),
     ("workspaces",station_common::json_str_arr(self.shared_in(now))),("quotaRevision",quota),
   ]
   if jtrue(jget(now,"share"),"allowAuto") { request.push(("allowAuto",base_codec::json_bool(true))) }
+  said_selector(request,now)
   if jstr(now, "modelPolicy") == "allowlist" {
     let legacy = request.copy()
     base_codec::json_obj_set(legacy, "method", base_codec::json_str("share.borrow"))
@@ -127,7 +118,7 @@ fn Sharing::unlend(self : Sharing, w : Option[World], share : String, to : Strin
   else { None }
   match body {
     Some(b) => {
-      let r = self.share_profile(w,id,base_codec::json_stringify(b),"a move done with it")
+      let r = self.share_profile(w,id,base_codec::json_stringify(b),"a move done with it",translate=false)
       if r.status != 200 { sh_log(w,"share: a login lent for a move not taken back: " + share + ": " + refusal_of(r.body)); return false }
       true
     }
@@ -152,6 +143,7 @@ fn Sharing::borrow(self : Sharing, w : Option[World], req : host_mesh::PeerReque
     _ => ()
   }
   let before = match self.state.borrowed.get(id) { Some(h) => Some(base_codec::json_stringify(base_codec::json_obj(h))); None => None }
+  let was_host = match self.state.borrowed.get(id) { Some(h) => jstr(base_codec::json_obj(h),"host"); None => "" }
   let had : Array[(String,base_codec::Json)] = match self.state.borrowed.get(id) { Some(h) => h; None => [("version",base_codec::json_int(-1)),("hash",base_codec::json_str(""))] }
   base_codec::json_obj_set(had,"kind",base_codec::json_str("profile"))
   base_codec::json_obj_set(had,"name",base_codec::json_str(match jget(jget(request,"profile"),"name") { Str(n) => n; _ => id }))
@@ -159,10 +151,11 @@ fn Sharing::borrow(self : Sharing, w : Option[World], req : host_mesh::PeerReque
   if req.workspace != "" { base_codec::json_obj_set(had,"workspace",base_codec::json_str(req.workspace)) }
   base_codec::json_obj_set(had,"allow",allow_of(jget(request,"allow")))
   if jtrue(request,"allowAuto") { base_codec::json_obj_set(had,"allowAuto",base_codec::json_bool(true)) } else { remove_key(had,"allowAuto") }
+  keep_said_selector(had,request)
   base_codec::json_obj_set(had,"stale",base_codec::json_bool(true))
   self.state.borrowed.set(id,had)
-  // (an answer asked of its host before is not placed over it)
-  self.bump(id)
+  // (an answer asked of its host before is not placed over it; a lend asked of it stands while it stays the host)
+  if was_host == req.peer { self.refresh(id) } else { self.bump(id) }
   self.place(w,id,req.peer,request)
   if jtrue(base_codec::json_obj(had),"stale") {
     // (not placed: what was had of it put back as it was, or none)

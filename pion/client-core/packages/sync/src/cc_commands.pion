@@ -79,20 +79,6 @@ pub fn ClientCore::rename_chat(
   }
 }
 
-/// Optimistically pin/unpin a chat via real `ops.ts` `chat.pin` (`PUT`/`DELETE /sessions/<s>/pin`).
-pub fn ClientCore::pin_chat(self : ClientCore, chat_id : String, pinned_at : Option[Int64]) -> sql::SqlResult[Int] {
-  self.viewer_marks.set_pin(self.station, chat_id, pinned_at)
-  let params = base_codec::json_obj([
-    ("station", base_codec::json_str(self.station)),
-    ("session", base_codec::json_str(chat_id)),
-    ("pinned", base_codec::json_bool(pinned_at.is_some())),
-  ])
-  match ops_request("chat.pin", params) {
-    OpResult::Ok(req) => self.local_outbox.apply_op(self.rt, req, chat_id, "chat.pin")
-    _ => sql::SqlResult::Err(shell::ShellError::{ message: "invalid chat.pin params" })
-  }
-}
-
 /// Optimistically archive/unarchive a chat via real `ops.ts` `chat.archive` (`POST`/`DELETE /threads/<t>/archive` with `/sessions/<s>/archive` fallback).
 pub fn ClientCore::archive_chat(
   self : ClientCore,
@@ -160,8 +146,8 @@ pub fn ClientCore::mark_chat_read(
   }
   let result = self.read_thread_reconciled(target_st, thread, read_seq, unread_count=unread_count)
   match result {
-    sql::SqlResult::Ok(_) => match store::get_chat_by_thread(self.db, target_st, thread) {
-      sql::SqlResult::Ok(Some(row)) => self.workspace_marks_changed(target_st, [row.id])
+    sql::SqlResult::Ok(_) => match store::get_chat_id_by_thread(self.db, target_st, thread) {
+      sql::SqlResult::Ok(Some(id)) => self.workspace_marks_changed(target_st, [id])
       _ => self.workspace_marks_changed(target_st, [])
     }
     _ => ()
@@ -191,6 +177,15 @@ pub fn ClientCore::set_viewer(
   let next_me = if email.length() > 0 { email } else { self.viewer_marks.me }
   if next_me != self.viewer_marks.me {
     viewer_changed = true
+    // (the same account under another email: its credentials name the one before till each workspace's is replaced, at
+    // the next `/v1/me` taken, `commit_cloud_me`)
+    if self.viewer_marks.me.length() > 0 && !same_email(next_me, self.viewer_marks.me) && (sub.length() == 0 || self.viewer_sub.length() == 0 || sub == self.viewer_sub) {
+      let mounted = [self.events.workspace]
+      for st in self.extra_events.keys() {
+        match self.extra_events.get(st) { Some(ev) => mounted.push(ev.workspace); None => () }
+      }
+      self.membership.note_email_moved(self.viewer_marks.me, mounted)
+    }
   }
   let next_selves = match selves {
     Some(xs) => {
@@ -253,8 +248,9 @@ pub fn ClientCore::set_viewer(
 /// `workspace.json` (`list_workspace_stations`) and merging live `station(addr, "overview")`
 /// fields without leaking `self.station` across workspace boundaries.
 /// Enforces the single unified `MembershipAuthority` O(1) read gate.
-/// A station whose stream said its link (`note_station_link`) is as `views.ts` `rowWords` makes it of that: taken for
-/// up while not `down`, down in words as it says why, coming back or tried again. Else `is_online`, where the host
+/// A station whose stream said its link (`note_station_link`) is as `views.ts` `rowWords` makes it of that: up for
+/// what is done over it as `station_link_usable` says, down in words as `station_link_shown` says it (one missing within its
+/// grace, or being opened, not), why, coming back or tried again. Else `is_online`, where the host
 /// knows its links to the stations, says which are online: a station's `online`, its offline words
 /// (`core-views.station.offline`) and `reconnecting_text` (none) are then the link's, never what an overview document
 /// kept of them. `lang`, where given, is the language those words are said in (the asking
@@ -275,17 +271,20 @@ pub fn ClientCore::station_briefs_for_scope(
   // (where the station's stream said its link, as `views.ts` `rowWords` makes it of it: taken for up while not
   // `down`, down in words as it says why, coming back or tried again)
   let link_state = fn(addr : String, name : String) -> (Bool, Option[String], Option[String]) {
+    // (`online` what is done over it goes by, `station_link_usable`; its words what a row shows, `station_link_shown`: a first
+    // dial, or a miss within its grace, says no station down)
     match self.station_link_json(addr) {
       Some(link) => {
         let on = !self.station_down(addr)
-        let w = views::row_words(on, name, link, said_in)
+        let w = views::row_words(!self.station_link_shown(addr, on).down, name, link, said_in)
         (on, w.offline, w.reconnecting)
       }
       None =>
       match is_online {
         Some(f) => {
           let on = f(addr)
-          (on, if on { None } else { Some(i18n::tr(said_in, "core-views.station.offline", [("name", name)])) }, None)
+          let shown = !self.station_link_shown(addr, on).down
+          (on, if shown { None } else { Some(i18n::tr(said_in, "core-views.station.offline", [("name", name)])) }, None)
         }
         // (as the host's link says it where the stream said nothing yet; none known: `connecting`, taken for up as
         // `views.ts` `stationOnline` takes it)
@@ -304,6 +303,12 @@ pub fn ClientCore::station_briefs_for_scope(
   let link_updating = fn(addr : String) -> Bool {
     self.station_down(addr) && match self.station_link_told(addr) {
       Some(seen) => seen.cause == Some("updating")
+      None => false
+    }
+  }
+  let link_late = fn(addr : String) -> Bool {
+    self.station_down(addr) && match self.station_link_told(addr) {
+      Some(seen) => seen.cause == Some("update_late")
       None => false
     }
   }
@@ -396,6 +401,7 @@ pub fn ClientCore::station_briefs_for_scope(
           icon: icon,
           online: is_online,
           updating: j_bool(doc, "updating") || link_updating(addr),
+          late: link_late(addr),
           offline_text: offline_text,
           reconnecting_text: reconnecting_text,
           running: if addr == self.station { self.running_session_count() } else { 0 },
@@ -412,6 +418,7 @@ pub fn ClientCore::station_briefs_for_scope(
           icon: cs.icon,
           online: is_online,
           updating: link_updating(addr),
+          late: link_late(addr),
           offline_text: offline_text,
           reconnecting_text: reconnecting_text,
           running: if addr == self.station { self.running_session_count() } else { 0 },
@@ -451,6 +458,7 @@ pub fn ClientCore::station_briefs_for_scope(
       icon: j_opt_str(doc, "icon"),
       online: is_online,
       updating: j_bool(doc, "updating") || link_updating(addr),
+      late: link_late(addr),
       offline_text: offline_text,
       reconnecting_text: reconnecting_text,
       running: if addr == self.station { self.running_session_count() } else { 0 },
@@ -458,7 +466,7 @@ pub fn ClientCore::station_briefs_for_scope(
   }
 
   // 4. Fallback to `self.station` ONLY for this workspace's own scope (never inject into another workspace!).
-  if is_own_scope && !has_self && self.can_read_station(self.station) {
+  if is_own_scope && !has_self && !self.default_is_placeholder && self.can_read_station(self.station) {
     let self_in_scope = !self.station.contains("/") || prefix.length() == 0 || self.station.starts_with(prefix)
     if self_in_scope {
       let (is_online, offline_text, reconnecting_text) = link_state(self.station, self.station)
@@ -470,6 +478,7 @@ pub fn ClientCore::station_briefs_for_scope(
         icon: None,
         online: is_online,
         updating: link_updating(self.station),
+        late: link_late(self.station),
         offline_text: offline_text,
         reconnecting_text: reconnecting_text,
         running: self.running_session_count(),
@@ -554,7 +563,7 @@ pub fn ClientCore::safe_mode_view_for(self : ClientCore, ws : String) -> views::
     viewer_role: role,
     device_id: self.device_id,
     device_kind: self.device_kind,
-    device_sign_key: self.device_sign_key,
+    device_sign_key: self.lock_effective_sign_key_for_ws(ws),
     // (where the workspace's state binds this person to the lock pinned alone, `views/lock.ts` `own`/`off`: elsewhere a
     // device trusted by the workspace's own lock signs there whatever its person's own lock says)
     personal_standing: if self.lock_rebound(ws, effective) { "rebound" } else { self.personal_standing() },
@@ -585,28 +594,6 @@ pub fn ClientCore::current_notify_state(self : ClientCore) -> views::NotifyState
     permission: self.notify_permission,
     in_front: self.notify_in_front,
   }
-}
-
-/// Project `doing` topic items from `self.doing` into `views::DoingItemInput`.
-pub fn ClientCore::current_doing_inputs(self : ClientCore) -> Array[views::DoingItemInput] {
-  let raw = self.doing.entries_snapshot()
-  let out : Array[views::DoingItemInput] = []
-  for i in 0..<raw.length() {
-    let e = raw[i]
-    let stage = match e.failed {
-      Some(_) => "failed"
-      None => "running"
-    }
-    out.push(views::DoingItemInput::{
-      call: e.call,
-      params: e.params,
-      since: e.since,
-      stage: stage,
-      error: e.failed,
-      note: None,
-    })
-  }
-  out
 }
 
 /// Configure optional host persistence hook invoked after `prefs.set` persists to SQLite.

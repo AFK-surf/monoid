@@ -1,3 +1,6 @@
+import "host_http"
+import "host_runtime"
+
 // What each device's streams were told of their overview by number, and when a background change tells it next
 // (events.ts `overviewToldSeq`, `overviewSoon`).
 
@@ -5,33 +8,151 @@
 // after this (events.ts `OVERVIEW_SOON_MS`).
 let OVERVIEW_SOON_MS : Int64 = 10000L
 
+// How long changes a person waits for are put together.
+let OVERVIEW_PERSON_MS : Int64 = 250L
+
+let OVERVIEW_DISCONNECTED_MAX_KEYS : Int = 64
+let OVERVIEW_DISCONNECTED_MAX_BYTES : Int = 8 * 1024 * 1024
+
 // What each device was last told of its overview (events.ts `overviewToldSeq`, `overviewToldAt`, `overviewLater`).
 struct OverviewsTold {
+  // Time the last stream of a device and language left.
+  gone_at : Map[String, Int64]
   // By device and language (`overview_key`): the log's number the overview or patch was last told with.
+  patch_rings : Map[String, OverviewPatchRing]
   seqs : Map[String,Int64]
   mut emails : Map[String, ProfileEmail]
-  // When the member overviews were last made.
+  // When the member overviews were last made (0: never). This and the two below are on `overview_now`'s clock, in memory
+  // alone: a monotonic clock means nothing to another process, and a hand-over carries none of them (`hand_over`).
   mut told_at : Int64
   // When they are to be made again for a background change (-1: not asked).
   mut due : Int64
+  // Until when a change anyone asked to be told (`asked`) waits, so that telling takes a part of the actor's time.
+  mut rest_until : Int64
+  // The bytes of what `told_overviews` keeps, kept as it changes (`set_told_overview` and the two beside it alone).
+  mut told_bytes : Int
+  // What a publication's views cost, the actor's watch's own once it runs (overview_made.pion).
+  mut cost : OverviewMade
+  // Who began each publication, and what those cost (overview_sources.pion): "" where nothing says it.
+  mut source : () -> String
+  sources : OverviewSources
+  segments : OverviewSegments
 }
 
-fn OverviewsTold::new() -> OverviewsTold { OverviewsTold::{ emails: Map::new(), seqs: Map::new(), told_at: 0L, due: -1L } }
+// The clock the overviews are paced by: the wall's can be set back, and a deadline kept on it then waits for hours.
+fn overview_now() -> Int64 { clock_monotonic_us() / 1000L }
+
+fn OverviewsTold::new() -> OverviewsTold { OverviewsTold::{ gone_at: Map::new(), patch_rings: Map::new(), emails: Map::new(), seqs: Map::new(), told_at: 0L, due: -1L, rest_until: 0L, told_bytes: 0, cost: OverviewMade::new(AtomicInt::new(0)), source: fn() -> String { "" }, sources: OverviewSources::new(), segments: OverviewSegments::new() } }
+
+// What a device was told of its overview kept, its bytes counted once (what it was told before taken off first).
+fn MemberEvents::set_told_overview(self : MemberEvents, key : String, payload : OverviewDoc) -> Unit {
+  match self.told_overviews.get(key) { Some(before) => self.overviews.told_bytes -= before.length(); None => () }
+  self.told_overviews.set(key, payload)
+  self.overviews.told_bytes += payload.length()
+}
+
+fn MemberEvents::remove_told_overview(self : MemberEvents, key : String) -> Unit {
+  let _ = self.overviews.gone_at.remove(key)
+  let _ = self.overviews.seqs.remove(key)
+  let _ = self.overviews.patch_rings.remove(key)
+  match self.told_overviews.get(key) {
+    Some(before) => {
+      self.overviews.told_bytes -= before.length()
+      let _ = self.told_overviews.remove(key)
+    }
+    None => ()
+  }
+}
+
+fn MemberEvents::clear_told_overviews(self : MemberEvents) -> Unit {
+  self.overviews.gone_at.clear()
+  self.overviews.seqs.clear()
+  self.overviews.patch_rings.clear()
+  self.told_overviews.clear()
+  self.overviews.told_bytes = 0
+}
 
 // A background change the overview shows (events.ts `overviewSoon`): told at once when quiet, a burst once after
 // `OVERVIEW_SOON_MS`.
 fn MemberEvents::overview_soon(self : MemberEvents) -> Unit {
-  if self.clients.length() == 0 || self.overviews.due >= 0L { return }
-  let now = events_now()
-  let at = self.overviews.told_at + OVERVIEW_SOON_MS
-  self.overviews.due = if at <= now { now } else { at }
+  if self.clients.length() == 0 { return }
+  self.overviews.soon(overview_now())
+}
+
+fn OverviewsTold::soon(self : OverviewsTold, now : Int64) -> Unit {
+  let paced = if self.told_at > 0L { self.told_at + OVERVIEW_SOON_MS } else { 0L }
+  let rested = self.rest_end(now)
+  let at = if paced > rested { paced } else { rested }
+  if self.due < 0L || at < self.due { self.due = at }
+}
+
+// Making the overviews takes the sessions actor, on which every chat of the station waits: after each it rests this many
+// times as long as that took, so sources that never stop asking get at most a tenth of the actor's time (more only where
+// making them takes over a ninth of `OVERVIEW_SOON_MS`, the longest rest).
+let OVERVIEW_REST_TIMES : Int64 = 9L
+
+// When the rest is over: now where it is.
+fn OverviewsTold::rest_end(self : OverviewsTold, now : Int64) -> Int64 { if self.rest_until <= now { now } else { self.rest_until } }
+
+// Something the overview shows changed (`Request::PublishOverview`, a round's status writes): what no person did asks
+// here and never publishes itself, since making the overviews holds the actor. Told at once when quiet;
+// what is asked while the last one's rest runs is told once, as it ends. Asking again never puts it off.
+fn OverviewsTold::asked(self : OverviewsTold, now : Int64) -> Unit {
+  let at = self.rest_end(now)
+  if self.due < 0L || at < self.due { self.due = at }
+}
+
+// What a person did changed it (`Request::PersonChangedOverview`): told at once when quiet, and never held by the rest
+// longer than a burst of such changes is put together for. The rest is counted anew after it (`made`).
+fn OverviewsTold::person_asked(self : OverviewsTold, now : Int64) -> Unit {
+  let rested = self.rest_end(now)
+  let at = if rested - now > OVERVIEW_PERSON_MS { now + OVERVIEW_PERSON_MS } else { rested }
+  if self.due < 0L || at < self.due { self.due = at }
+}
+
+// The overviews were made and told: by `now`, in `took_ms`.
+fn OverviewsTold::made(self : OverviewsTold, now : Int64, took_ms : Int64) -> Unit {
+  let rest = took_ms * OVERVIEW_REST_TIMES
+  self.rest_until = now + (if rest > OVERVIEW_SOON_MS { OVERVIEW_SOON_MS } else { rest })
 }
 
 // A round can finish dozens of account checks together. Each answer goes back at once,
 // but all streams (including local ones) share one publication deadline. Never postpone it.
 fn OverviewsTold::accounts_changed(self : OverviewsTold, now : Int64) -> Unit {
-  let at = now + 250L
+  let at = now + OVERVIEW_PERSON_MS
   if self.due < 0L || at < self.due { self.due = at }
+}
+
+// Replies from a single background round can arrive several seconds apart.
+let OVERVIEW_ACCOUNTS_BG_MS : Int64 = 5000L
+
+fn OverviewsTold::accounts_changed_background(self : OverviewsTold, now : Int64) -> Unit {
+  let soonest = now + OVERVIEW_ACCOUNTS_BG_MS
+  let rested = self.rest_end(now)
+  let min_at = if rested > soonest { rested } else { soonest }
+  let paced = if self.told_at > 0L { self.told_at + OVERVIEW_SOON_MS } else { 0L }
+  let at = if paced > min_at { paced } else { min_at }
+  if self.due < 0L || at < self.due { self.due = at }
+}
+
+fn OverviewsTold::accounts_changed_or_bg(self : OverviewsTold, now : Int64, urgent : Bool) -> Unit {
+  if urgent { self.accounts_changed(now) } else { self.accounts_changed_background(now) }
+}
+
+// How long until the overviews are to be made again (-1: not asked).
+fn OverviewsTold::delay(self : OverviewsTold, now : Int64) -> Int64 {
+  if self.due < 0L { -1L } else if self.due <= now { 0L } else { self.due - now }
+}
+
+// Tells the sessions actor of each mark a source put (`tell`), until the marks are closed. A mark is taken before it is
+// told, so a change made meanwhile puts another.
+fn forward_overview_marks(marks : host_runtime::BoundedChan[Bool], tell : () -> Bool) -> Unit {
+  while marks.recv().is_some() { if tell() { wake() } }
+}
+
+// `overview_changed` (member_settings.pion) from a thread that is not the actor's, which may wait for room.
+pub fn overview_changed_by_person(box : host_runtime::Mailbox[Request]) -> Unit {
+  if box.send(Request::PersonChangedOverview) { wake() }
 }
 
 // Whether the member overviews are due to be made again (`overview_soon`), taken as asked.
@@ -41,24 +162,174 @@ fn MemberEvents::take_overview_due(self : MemberEvents, now : Int64) -> Bool {
   true
 }
 
-// Coming back: its overview told as it stands where it changed since its device was told it, or where its device was
-// told one after `since` (events.ts `overviewMissed`), under an id past what was replayed; else nothing.
-fn MemberEvents::overview_on_resume(self : MemberEvents, viewer : host_mesh::Viewer, lang : String, since : String, overview_of : (host_mesh::Viewer) -> Option[String]) -> Option[String] {
-  let payload = match overview_of(viewer) { Some(p) => p; None => return None }
-  let key = overview_key(viewer,lang)
-  let since_n = self.log.seq_of(since).unwrap_or(0L)
-  let missed = match self.overviews.seqs.get(key) { Some(n) => n > since_n; None => false }
-  let changed = match self.told_overviews.get(key) { Some(before) => !overviews_comparable_equal(before, payload, now=Some(events_now())); None => true }
-  if !missed && !changed { return None }
+let OVERVIEW_PATCH_RING_MAX_ENTRIES : Int = 32
+let OVERVIEW_PATCH_RING_MAX_BYTES : Int = 65536
+
+struct OverviewPatchEntry {
+  seq : Int64
+  patch_json : String
+  uses_profiles_patch : Bool
+  bytes : Int
+}
+
+struct OverviewPatchRing {
+  mut base_seq : Int64
+  entries : Array[OverviewPatchEntry]
+  mut total_bytes : Int
+}
+
+fn MemberEvents::reset_overview_patch_ring(self : MemberEvents, key : String, base_seq : Int64) -> Unit {
+  self.overviews.patch_rings.set(key, OverviewPatchRing::{ base_seq, entries: [], total_bytes: 0 })
+}
+
+fn MemberEvents::record_overview_patch(self : MemberEvents, key : String, prev_seq : Int64, seq : Int64, patch_json : String, uses_profiles_patch : Bool) -> Unit {
+  let bytes = patch_json.to_bytes().length()
+  if bytes > OVERVIEW_PATCH_RING_MAX_BYTES { self.reset_overview_patch_ring(key, seq); return }
+  if !self.overviews.patch_rings.contains(key) { self.reset_overview_patch_ring(key, prev_seq) }
+  let ring = self.overviews.patch_rings[key]
+  ring.entries.push(OverviewPatchEntry::{ seq, patch_json, uses_profiles_patch, bytes })
+  ring.total_bytes += bytes
+  while ring.entries.length() > OVERVIEW_PATCH_RING_MAX_ENTRIES || ring.total_bytes > OVERVIEW_PATCH_RING_MAX_BYTES {
+    ring.base_seq = ring.entries[0].seq
+    ring.total_bytes -= ring.entries[0].bytes
+    for i in 1..<ring.entries.length() { ring.entries[i - 1] = ring.entries[i] }
+    let _ = ring.entries.pop()
+  }
+}
+
+fn MemberEvents::overview_disconnected(self : MemberEvents, key : String, now : Int64) -> Unit {
+  if !self.told_overviews.contains(key) { return }
+  for token in self.clients.keys() {
+    let c = self.clients[token]
+    if overview_key(c.ask.viewer, c.lang) == key { return }
+  }
+  self.overviews.gone_at.set(key, now)
+  self.prune_stale_overviews(now)
+}
+
+// Registration removes a key from gone_at before it can be considered for eviction.
+// Bound retained snapshots even when no other device publishes during a disconnect burst.
+fn MemberEvents::prune_stale_overviews(self : MemberEvents, now : Int64) -> Unit {
+  let gone = self.overviews.gone_at
+  if gone.length() == 0 { return }
+  let expired : Array[String] = []
+  let mut bytes = 0
+  for key in gone.keys() {
+    if now - gone[key] >= host_http::EVENTS_KEPT_MS {
+      expired.push(key)
+    } else {
+      bytes += self.told_overviews[key].length()
+    }
+  }
+  for key in expired { self.remove_told_overview(key) }
+  while gone.length() > OVERVIEW_DISCONNECTED_MAX_KEYS || bytes > OVERVIEW_DISCONNECTED_MAX_BYTES {
+    let keys = gone.keys()
+    let mut oldest = keys[0]
+    for key in keys { if gone[key] < gone[oldest] { oldest = key } }
+    bytes -= self.told_overviews[oldest].length()
+    self.remove_told_overview(oldest)
+  }
+}
+
+fn MemberEvents::seed_overview(self : MemberEvents, key : String, payload : String) -> Bool {
+  for token in self.clients.keys() {
+    let c = self.clients[token]
+    if overview_key(c.ask.viewer, c.lang) == key {
+      return match self.told_overviews.get(key) {
+        Some(before) => OverviewCompare::new(Some(events_now())).compare(before, OverviewDoc::read(payload)).equal
+        None => false
+      }
+    }
+  }
+  let n = self.log.seq_of(self.log.at()).unwrap_or(0L)
+  self.set_told_overview(key, OverviewDoc::read(payload))
+  self.overviews.seqs.set(key, n)
+  self.reset_overview_patch_ring(key, n)
+  true
+}
+
+fn overview_patch_frame(id : String, patch : String) -> String {
+  "id: " + id + "\nevent: overview-patch\ndata: " + patch + "\n\n"
+}
+
+fn MemberEvents::resume_patch(self : MemberEvents, key : String, since_n : Int64, told_seq : Int64, diff : OverviewChange, payload : String, profile_patch : Bool) -> Option[String] {
+  let patches : Array[String] = []
+  if told_seq > since_n {
+    let ring = match self.overviews.patch_rings.get(key) { Some(r) => r; None => return None }
+    if since_n < ring.base_seq { return None }
+    for e in ring.entries {
+      if e.seq <= since_n { continue }
+      if e.uses_profiles_patch && !profile_patch { return None }
+      patches.push(e.patch_json)
+    }
+    if patches.length() == 0 { return None }
+  }
+  let siblings : Array[EventClient] = []
+  let mut mixed = false
+  if !diff.equal {
+    for token in self.clients.keys() {
+      let c = self.clients[token]
+      if overview_key(c.ask.viewer, c.lang) == key {
+        siblings.push(c)
+        if c.profile_patch != profile_patch { mixed = true }
+      }
+    }
+  }
+  let current = diff.patch(profile_patch, mixed)
+  if !diff.equal {
+    let (patch, applied) = match current { Some(pair) => pair; None => return None }
+    if patches.length() == 0 && patch.to_bytes().length() >= applied.text().to_bytes().length() { return None }
+    patches.push(patch)
+  }
+  let merged = if told_seq > since_n {
+    match merge_overview_patches(patches) { Some(json) if json.to_bytes().length() < payload.to_bytes().length() => json; _ => return None }
+  } else { patches[0] }
   let n = self.log.next_seq()
-  let frame = "id: " + self.log.run + "." + n.to_string() + "\nevent: overview\ndata: " + payload + "\n\n"
-  self.told_overviews.set(key,payload)
-  self.overviews.seqs.set(key,n)
-  // (the device's other streams told it too: what they were told is what it was told)
+  let id = self.log.run + "." + n.to_string()
+  // Catching up alone must not advance the device or tell its siblings old changes.
+  if let Some((patch, applied)) = current {
+    self.set_told_overview(key, applied)
+    self.overviews.seqs.set(key, n)
+    self.record_overview_patch(key, told_seq, n, patch, patch.contains("\"profilesPatch\":"))
+    for c in siblings {
+      if let Some((body, _)) = diff.patch(c.profile_patch, mixed) {
+        let _ = c.ask.try_more(project_sse_piece(c.compat, overview_patch_frame(id, body)), false)
+      }
+    }
+  }
+  Some(overview_patch_frame(id, merged))
+}
+
+// Full fallback preserves untouched profile timestamps, including on a legacy stream.
+fn MemberEvents::overview_on_resume(self : MemberEvents, viewer : host_mesh::Viewer, lang : String, since : String, overview_of : (host_mesh::Viewer) -> Option[String], profile_patch~ : Bool = false, overview_resume_patch~ : Bool = false, overview_tag~ : Option[String] = None, headers~ : String = "{}") -> Option[String] {
+  let payload = match overview_of(viewer) { Some(p) => p; None => return None }
+  let fresh = OverviewDoc::read(payload)
+  let key = overview_key(viewer, lang)
+  let since_n = self.log.seq_of(since).unwrap_or(0L)
+  let told_seq = self.overviews.seqs.get(key).unwrap_or(since_n)
+  let missed = told_seq > since_n
+  let now = Some(events_now())
+  let (changed, told) = match self.told_overviews.get(key) {
+    Some(before) => {
+      if before.same(fresh) && !missed { return None }
+      let diff = OverviewCompare::new(now).compare(before, fresh)
+      if diff.equal && (!missed || (overview_resume_patch && overview_tag_hit(viewer, headers, payload, overview_tag))) { return None }
+      if overview_resume_patch {
+        if let Some(frame) = self.resume_patch(key, since_n, told_seq, diff, payload, profile_patch) { return Some(frame) }
+      }
+      if diff.equal { (false, before) } else { (true, diff.stabilized_after(now).unwrap_or(fresh)) }
+    }
+    None => (true, fresh)
+  }
+  let n = self.log.next_seq()
+  let frame = "id: " + self.log.run + "." + n.to_string() + "\nevent: overview\ndata: " + told.text() + "\n\n"
+  self.set_told_overview(key, told)
+  self.overviews.seqs.set(key, n)
+  self.reset_overview_patch_ring(key, n)
   if changed {
     for token in self.clients.keys() {
       let c = self.clients[token]
-      if overview_key(c.ask.viewer,c.lang) == key { let _ = c.ask.more(project_sse_piece(c.compat, frame), false) }
+      if overview_key(c.ask.viewer, c.lang) == key { let _ = c.ask.try_more(project_sse_piece(c.compat, frame), false) }
     }
   }
   Some(frame)

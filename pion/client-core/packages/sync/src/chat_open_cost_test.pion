@@ -113,7 +113,8 @@ fn co_workspace() -> String {
 /// A core on its own real SQLite over a workspace of two stations: chat 7 (`parent-0`) of 30 messages, each agent's
 /// with `files` files, which opened 20 chats, and chat 8 (`parent-1`) which opened 10 of them; its station `SimStation`
 /// unless the test answers it itself (`transport`).
-fn co_open(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, files : Int, transport : Option[StationTransport] = None) -> ClientCore {
+fn co_open(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, files : Int, transport : Option[StationTransport] = None, fresh_schema : Bool = false) -> ClientCore {
+  if !fresh_schema { seed_empty_account(s, name) }
   let h = match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("chat open cost: open: " + e.message)
@@ -229,7 +230,7 @@ test "a chat opened asks once whether its files' pictures are kept, whatever the
     }
   }
   co_must(files == 60 && held == 1, "60 files drawn, 1 held: " + files.to_string() + ", " + held.to_string())
-  // (the statement read by the primary key: `sync/src`'s statements are not in core-perf-gate's static plans)
+  // (the statement read by the primary key: `sync/src`'s statements are not in `core_gate perf`'s static plans)
   match core.db.all("EXPLAIN QUERY PLAN " + FILE_KEPT_HAS_MANY, params=[base_codec::json_str("[]"), base_codec::json_str(CO_ST)]) {
     sql::SqlResult::Ok(rows) => {
       let plan : Array[String] = []
@@ -272,7 +273,8 @@ test "a chat opened again takes its Markdown trees read this run by their text: 
   let cold = co_open(rt, s, "acct-md", 0)
   let at = s.ran.length()
   let read = co_messages(co_chat(cold, 7))
-  co_must(co_ran(s, at, "FROM md_kept") == 1, "a run's first opening reads its trees in one statement: " + co_ran(s, at, "FROM md_kept").to_string())
+  let md_reads = co_ran(s, at, "FROM md_kept") + co_ran(s, at, "JOIN md_kept")
+  co_must(md_reads == 1 && co_ran(s, at, store::sql_md_many()) == 1, "a run's first opening reads its trees in one statement: " + md_reads.to_string())
   co_must(base_codec::json_eq(read[1], again[1]), "the same tree read of what was kept")
 }
 
@@ -498,4 +500,107 @@ test "inline preview in a chat read from SQLite: the first placed file alone, ne
   }
   let published = present::held_preview_of([entry], "chat", "hidden")
   co_must(!base_codec::json_stringify(published).contains("inlinePreview"), "no preview text in a published picture")
+}
+
+// What a chat's first opening and its opening again (the page let go of, its Markdown kept) ask of SQLite at most:
+// counted statements, never timed, so a change that asks more of the database on the way to a chat's first view
+// fails here with what it asked (25 each now: a first opening 2 over for a statement a change may move between them,
+// and one for the records of the listed chats its links name that `chat_opened_named` keeps none of yet, whose agents
+// their mentions show, kept there after the view so an opening again asks it no more; an opening again none). Lower
+// them as a change asks fewer.
+let CO_COLD_MAX : Int = 28
+let CO_WARM_MAX : Int = 25
+
+fn co_asked(s : sqlite_shell::SqliteShell, from : Int) -> String {
+  let lines : Array[String] = []
+  for i in from..<s.ran.length() { lines.push("  " + i.to_string() + ": " + s.ran[i]) }
+  lines.join("\n")
+}
+
+test "a chat's first opening and its opening again ask no more statements of SQLite than they do now" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-budget", 3)
+  let from = s.ran.length()
+  let v = co_chat(core, 7)
+  let cold = s.ran.length() - from
+  co_must(co_messages(v).length() == 30, "the page drawn: " + co_messages(v).length().to_string())
+  co_must(cold <= CO_COLD_MAX, "a first opening asked " + cold.to_string() + " statements, at most " + CO_COLD_MAX.to_string() + ":\n" + co_asked(s, from))
+  core.flush_all_md_stores()
+  let _ = core.db.flush_soon()
+  // (the page let go of, as its last subscription goes, and opened again)
+  core.chat_pages.clear()
+  let at = s.ran.length()
+  let again = co_chat(core, 7)
+  let warm = s.ran.length() - at
+  co_must(co_messages(again).length() == 30, "the page drawn again")
+  co_must(warm <= CO_WARM_MAX, "an opening again asked " + warm.to_string() + " statements, at most " + CO_WARM_MAX.to_string() + ":\n" + co_asked(s, at))
+}
+
+test "a linked chat says its agents' makers for its mention, read with its record in one statement for the page" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-linked-agents", 0)
+  let from = s.ran.length()
+  let v = co_chat(core, 7)
+  let mut linked = 0
+  for m in co_messages(v) {
+    match base_codec::json_get(m, "chats") {
+      Some(base_codec::Json::Arr(xs)) => {
+        for c in xs {
+          linked += 1
+          let agents = match base_codec::json_get(c, "agents") { Some(a) => base_codec::json_stringify(a); None => "-" }
+          co_must(agents == "[{\"runtime\":\"claude\",\"maker\":\"anthropic\"}]", "a linked chat's agents by maker: " + base_codec::json_stringify(c))
+        }
+      }
+      _ => ()
+    }
+  }
+  co_must(linked > 0, "the page's messages link chats")
+  // (the links' records read in one statement of their own, besides the opened list's: what neither kept already)
+  let records = co_ran(s, from, "SELECT c.station, c.archived, c.id, c.json FROM json_each(?1)")
+  co_must(records <= 2, "the links' and the opened list's records each read in one statement at most: " + records.to_string())
+  let again = s.ran.length()
+  let _ = co_chat(core, 7)
+  co_must(co_ran(s, again, "FROM json_each(?1) AS k CROSS JOIN chat AS c") == 0, "drawn again, nothing read of chat")
+}
+
+test "a station's coded notice that names a chat only in its own words says that chat's agents for its mention too" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-notice-agents", 0)
+  co_thread(core, 9, "parent-1", 2)
+  // (one notice whose station text names no chat, its code's words the chat it opened; one plain with no link at all)
+  let coded = base_codec::json_obj([
+    ("n", base_codec::json_int(1)),
+    ("thread", base_codec::json_int(9)),
+    ("ts", base_codec::json_str("9.1")),
+    ("kind", base_codec::json_str("message")),
+    ("authorKind", base_codec::json_str("ember")),
+    ("author", base_codec::json_str("station")),
+    ("text", base_codec::json_str("Opened a chat")),
+    ("noticeCode", base_codec::json_obj([("key", base_codec::json_str("station.session.opened")), ("args", base_codec::json_obj([("chat", base_codec::json_str("[子会话 4](/chats/sub-4)"))]))])),
+    ("at", base_codec::json_int64(1_790_000_001_000L)),
+  ])
+  let plain = base_codec::json_obj([
+    ("n", base_codec::json_int(2)),
+    ("thread", base_codec::json_int(9)),
+    ("ts", base_codec::json_str("9.2")),
+    ("kind", base_codec::json_str("message")),
+    ("authorKind", base_codec::json_str("ember")),
+    ("author", base_codec::json_str("station")),
+    ("text", base_codec::json_str("Working")),
+    ("at", base_codec::json_int64(1_790_000_002_000L)),
+  ])
+  let _ = core.events.apply_thread_entries(9, base_codec::json_obj([("last", base_codec::json_int(2)), ("entries", base_codec::json_arr([coded, plain]))]))
+  let _ = core.db.flush_soon()
+  let ms = co_messages(co_chat(core, 9))
+  co_must(ms.length() == 2, "two messages: " + ms.length().to_string())
+  let words = match base_codec::json_get(present::hw_at(ms[0], "notice"), "words") { Some(base_codec::Json::Str(w)) => w; _ => "" }
+  co_must(words.contains("(/chats/sub-4)") && !present::hw_str(ms[0], "text").unwrap_or("").contains("/chats/"), "the chat named in the notice's words alone: " + words)
+  let chats = present::hw_arr(ms[0], "chats")
+  co_must(chats.length() == 1, "the notice's chat linked: " + base_codec::json_stringify(ms[0]))
+  let agents = match base_codec::json_get(chats[0], "agents") { Some(a) => base_codec::json_stringify(a); None => "-" }
+  co_must(agents == "[{\"runtime\":\"claude\",\"maker\":\"anthropic\"}]", "its agents by maker: " + base_codec::json_stringify(chats[0]))
+  co_must(base_codec::json_get(ms[1], "chats").is_none(), "a notice naming no chat links none")
 }

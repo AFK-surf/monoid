@@ -3,7 +3,7 @@ import "base_codec"
 import "sql"
 import "store"
 
-fn ClientCore::remember_focus_place(self : ClientCore, params : base_codec::Json) -> Unit {
+fn ClientCore::remember_focus_place(self : ClientCore, params : base_codec::Json, defer_marks_push : Bool = false) -> Unit {
   if j_bool(params, "closed") { return }
   let chat = present_focus_place(params)
   let opened = match chat {
@@ -38,20 +38,38 @@ fn ClientCore::remember_focus_place(self : ClientCore, params : base_codec::Json
   if base_codec::json_eq(kept, before) && base_codec::json_eq(legacy, paths) { return }
   let next = if base_codec::json_eq(kept, before) { prefs } else { j_set_field(prefs, "openChat", kept) }
   let next = if base_codec::json_eq(legacy, paths) { next } else { j_set_field(next, "lastChat", legacy) }
-  match self.commit_prefs_doc(next) {
+  let before_group : Option[Array[Int64]] = match self.chats_windows.last_group {
+    Some(g) if g.guard_.is_current(self.db) => Some(g.guard_.gens.copy())
+    _ => None
+  }
+  let order = self.db.table_generation("workspace_pref")
+  let docs = self.db.table_generation("account_doc")
+  let plain = self.pending_device_meta.is_none() && self.prefs_override.is_none()
+  match self.commit_prefs_doc(next, defer_commit=true) {
     Err(_) => return
     Ok(_) => ()
   }
-  self.device_touch("workspaceMarks")
-  self.push_topic_changes("workspaceMarks")
+  if plain && self.prefs_override.is_none() && order == self.db.table_generation("workspace_pref") &&
+  docs + 1L == self.db.table_generation("account_doc") {
+    if self.advance_group_account_doc(before_group, docs + 1L) && self.chats_windows.last_group is Some(g) {
+      let (_, place) = chats_collapsed_of(next, g.ws)
+      g.place = place
+    }
+  } else { self.chats_windows.last_group = None }
+  // The router holds both the primary subscription and each peer shadow.
+  if defer_marks_push {
+    self.device_touch("workspaceMarks")
+  } else {
+    self.push_topic_changes("workspaceMarks")
+  }
   // (the chat open stays kept alive in its project group — collapsed or uncollapsed — so lists grouped by project are said again)
   if !base_codec::json_eq(kept, before) {
     match opened {
-      Some((ws, _, _)) => self.chats_grouped_said_again(ws)
+      Some((ws, _, _)) => self.chats_grouped_said_again(ws, open_only=true)
       None => ()
     }
     if may_clear && !(match opened { Some((ws, _, _)) => ws == clear; None => false }) {
-      self.chats_grouped_said_again(clear)
+      self.chats_grouped_said_again(clear, open_only=true)
     }
   }
 }

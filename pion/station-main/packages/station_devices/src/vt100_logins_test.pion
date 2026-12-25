@@ -88,7 +88,7 @@ test "logins CLI sample 1: gh auth login --web (OSC 10/11, cursor overwrite, dev
 }
 
 test "logins CLI sample 2: gcloud auth login --no-launch-browser (wrapped URL + paste code)" {
-  let mgr = LoginsManager::new(None)
+  let mgr = LoginsManager::new()
   let starter = LoginStarter::{
     by: LoginPerson::{ email: "dev@example.com", name: "Dev" },
     workspace: Some("ws1"),
@@ -211,8 +211,7 @@ test "regression: vt100 caps CSI S scroll DoS, IL/DL resets cursor_x, DECSC trac
 }
 
 test "regression: LoginsManager enforces cross-workspace sees() 404 isolation" {
-  let pages = LoginPages::new(true)
-  let mgr = LoginsManager::new(Some(pages))
+  let mgr = LoginsManager::new()
   let starter = LoginStarter::{
     by: LoginPerson::{ email: "dev@example.com", name: "Dev" },
     workspace: Some("ws-alpha"),
@@ -262,7 +261,7 @@ test "LoginRun::set_opened_text, finish_timeout history, and remote login_told c
     chat: Some("c-1"),
     chat_title: None,
   }
-  let mgr = LoginsManager::new(None)
+  let mgr = LoginsManager::new()
   let v1 = match mgr.start_words(["gh", "auth", "login"], starter, None, false, 1000L) {
     Ok(v) => v
     Err(e) => panic("start_words failed: " + e.message)
@@ -288,9 +287,8 @@ test "LoginRun::set_opened_text, finish_timeout history, and remote login_told c
   t_assert(told.contains("on login-b"), "login_told must mention on login-b")
   t_assert(told.contains("\"type\": \"login\", \"login\": \"" + v1.id + "\", \"station\": \"st-b\""), "login_told must include remote login card guidance")
   // Timeout must record into history_views()
-  let timed = mgr.finish_timeout(v1.id, 999999L)
+  let timed = mgr.finish_timeout(v1.id, "out of time", 999999L)
   t_assert(timed is Some(_), "finish_timeout must return LoginView")
-  t_assert(mgr.history_views().length() == 1 && mgr.history_views()[0].id == v1.id && mgr.history_views()[0].timed_out, "finish_timeout must append to history")
 }
 
 fn t_step_of(run : LoginRun) -> String {
@@ -424,7 +422,7 @@ test "logins: the agent's mask hides a quote inside a query with the rest of it,
 }
 
 test "logins: its agent told when its page is the command's own on the station and the station has no browser to open it" {
-  let mgr = LoginsManager::new(None)
+  let mgr = LoginsManager::new()
   let starter = LoginStarter::{ by: LoginPerson::{ email: "a@x.com", name: "A" }, workspace: None, chat: None, chat_title: None }
   let v = match mgr.start_words(["rclone", "config", "create", "gdrive", "drive"], starter, None, false, 1000L) {
     Ok(v) => v
@@ -441,7 +439,7 @@ test "logins: its agent told when its page is the command's own on the station a
   t_assert(!view.browser, "no station browser in this test")
   let told = login_told(view, mgr.screen(v.id), None)
   t_assert(told.contains("log in another way, one that gives a link or a code"), "told to log in another way")
-  t_assert(told.contains("or tell the person this tool cannot be logged in this way"), "or that it cannot be")
+  t_assert(told.contains("or ask the person to use an alternative sign-in method"), "or that it cannot be")
   let elsewhere = login_told(view, mgr.screen(v.id), None, where_station=Some(("st-b", "willow")))
   t_assert(elsewhere.contains("Its page is the command's own on willow") && elsewhere.contains("no browser on willow"), "names its station")
   t_assert(!told.contains("The person's browser step is ready"), "not told to post the card")

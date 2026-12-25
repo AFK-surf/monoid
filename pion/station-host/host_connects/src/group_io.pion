@@ -20,7 +20,6 @@ pub let GROUP_OPTION_MOST : Int = 200
 pub let GROUP_TAIL_MOST : Int = 200
 pub let GROUP_DEFAULT_PING_MS : Int64 = 15000L
 pub let GROUP_DEFAULT_STALE_MS : Int64 = 45000L
-pub let GROUP_ASK_TIMEOUT_MS : Int64 = 30000L
 pub let GROUP_FILE_TIMEOUT_MS : Int64 = 1800000L
 
 // ── Cross-Thread Shell Transport (routes through host_sessions -> libstillfail_shell.a) ──
@@ -145,7 +144,7 @@ pub struct GroupBridge {
   pub rpc_in : Channel[GroupInboundRpc]
   pub reconcile_ver : AtomicInt
   pub threads_lock : Mutex[Int]
-  workers : Mutex[Map[String, Channel[GroupOutboundCmd]]]
+  workers : Mutex[Map[String, host_runtime::BoundedChan[GroupOutboundCmd]]]
   worker_stops : Mutex[Map[String, host_runtime::CancelToken]]
   worker_ended : Mutex[Map[String, Channel[Bool]]]
   auth_failed : Mutex[Map[String, String]]
@@ -185,21 +184,22 @@ pub fn GroupBridge::clone(self : GroupBridge) -> GroupBridge {
 }
 
 pub fn GroupBridge::set_auth_failed(self : GroupBridge, connect_id : String, sig : String) -> Unit {
-  let m = self.auth_failed.lock()
-  m.set(connect_id, sig)
-  self.auth_failed.unlock()
+  self.auth_failed.with_lock(fn(m) {
+    m.set(connect_id, sig)
+  })
 }
 
 pub fn GroupBridge::clear_auth_failed(self : GroupBridge, connect_id : String) -> Unit {
-  let m = self.auth_failed.lock()
-  let _ = m.remove(connect_id)
-  self.auth_failed.unlock()
+  self.auth_failed.with_lock(fn(m) {
+    let _ = m.remove(connect_id)
+  })
 }
 
 pub fn GroupBridge::is_auth_failed(self : GroupBridge, connect_id : String, sig : String) -> Bool {
-  let m = self.auth_failed.lock()
-  let matched = match m.get(connect_id) { Some(s) => s == sig; None => false }
-  self.auth_failed.unlock()
+  let matched = self.auth_failed.with_lock(fn(m) {
+    let matched = match m.get(connect_id) { Some(s) => s == sig; None => false }
+    matched
+  })
   matched
 }
 
@@ -210,26 +210,26 @@ pub fn GroupBridge::reconcile_connects(self : GroupBridge) -> Unit {
 pub fn GroupBridge::register_worker(
   self : GroupBridge,
   connect_id : String,
-  ch : Channel[GroupOutboundCmd],
+  ch : host_runtime::BoundedChan[GroupOutboundCmd],
   stop : host_runtime::CancelToken,
   ended : Channel[Bool],
 ) -> Unit {
-  let ms = self.worker_stops.lock(); ms.set(connect_id, stop); self.worker_stops.unlock()
-  let me = self.worker_ended.lock(); me.set(connect_id, ended); self.worker_ended.unlock()
-  let m = self.workers.lock(); m.set(connect_id, ch); self.workers.unlock()
+  self.worker_stops.with_lock(fn(ms) { ms.set(connect_id, stop) })
+  self.worker_ended.with_lock(fn(me) { me.set(connect_id, ended) })
+  self.workers.with_lock(fn(m) { m.set(connect_id, ch) })
 }
 
 // P1-6: clear stop/ended maps first while `has_worker` is still true, then atomically remove
 // the worker and close its outbound channel under the same lock so no caller can enqueue late
 // and a respawned worker's `ended` channel can never be clobbered.
 pub fn GroupBridge::close_and_unregister_worker(self : GroupBridge, connect_id : String) -> Unit {
-  let ms = self.worker_stops.lock(); let _ = ms.remove(connect_id); self.worker_stops.unlock()
-  let me = self.worker_ended.lock(); let _ = me.remove(connect_id); self.worker_ended.unlock()
-  let m = self.workers.lock()
-  let ch_opt = m.get(connect_id)
-  let _ = m.remove(connect_id)
-  match ch_opt { Some(ch) => ch.close(); None => () }
-  self.workers.unlock()
+  self.worker_stops.with_lock(fn(ms) { let _ = ms.remove(connect_id) })
+  self.worker_ended.with_lock(fn(me) { let _ = me.remove(connect_id) })
+  self.workers.with_lock(fn(m) {
+    let ch_opt = m.get(connect_id)
+    let _ = m.remove(connect_id)
+    match ch_opt { Some(ch) => ch.close(); None => () }
+  })
 }
 
 fn group_cfg_matches(data : String, id : String, sig : String) -> Bool {
@@ -242,29 +242,44 @@ fn group_cfg_matches(data : String, id : String, sig : String) -> Bool {
 }
 
 pub fn GroupBridge::begin_disconnect(self : GroupBridge, connect_id : String) -> Option[Channel[Bool]] {
-  let ms = self.worker_stops.lock()
-  let st_opt = ms.get(connect_id)
-  self.worker_stops.unlock()
-  let me = self.worker_ended.lock()
-  let ended_opt = me.get(connect_id)
-  self.worker_ended.unlock()
+  let st_opt = self.worker_stops.with_lock(fn(ms) {
+    let st_opt = ms.get(connect_id)
+    st_opt
+  })
+  let ended_opt = self.worker_ended.with_lock(fn(me) {
+    let ended_opt = me.get(connect_id)
+    ended_opt
+  })
   match st_opt { Some(st) => host_runtime::cancel(st); None => () }
   ended_opt
 }
 
 pub fn GroupBridge::has_worker(self : GroupBridge, connect_id : String) -> Bool {
-  let m = self.workers.lock()
-  let ok = m.get(connect_id).is_some()
-  self.workers.unlock()
+  let ok = self.workers.with_lock(fn(m) {
+    let ok = m.get(connect_id).is_some()
+    ok
+  })
   ok
 }
 
 pub fn GroupBridge::send_outbound(self : GroupBridge, connect_id : String, cmd : GroupOutboundCmd) -> Bool {
-  let m = self.workers.lock()
-  let ch_opt = m.get(connect_id)
-  self.workers.unlock()
+  let ch_opt = self.workers.with_lock(fn(m) {
+    let ch_opt = m.get(connect_id)
+    ch_opt
+  })
   match ch_opt {
     Some(ch) => ch.send(move cmd)
+    None => false
+  }
+}
+
+pub fn GroupBridge::try_send_outbound(self : GroupBridge, connect_id : String, cmd : GroupOutboundCmd) -> Bool {
+  let ch_opt = self.workers.with_lock(fn(m) {
+    let ch_opt = m.get(connect_id)
+    ch_opt
+  })
+  match ch_opt {
+    Some(ch) => ch.try_send(move cmd)
     None => false
   }
 }
@@ -286,23 +301,23 @@ pub fn GroupBridge::notify_live(
     ("status", base_codec::json_str(status_text)),
     ("mts", base_codec::json_str(mts.unwrap_or(""))),
   ]))
-  let lp = self.live_pending.lock()
-  lp.set(connect_id + "\n" + group_stream_key(space, topic), payload)
-  self.live_pending.unlock()
+  self.live_pending.with_lock(fn(lp) {
+    lp.set(connect_id + "\n" + group_stream_key(space, topic), payload)
+  })
   true
 }
 
 pub fn GroupBridge::drain_live(self : GroupBridge, connect_id : String) -> Array[String] {
   let prefix = connect_id + "\n"
   let out : Array[String] = []
-  let lp = self.live_pending.lock()
-  for k in lp.keys() {
-    if k.starts_with(prefix) {
-      match lp.get(k) { Some(item) => out.push(item); None => () }
-      let _ = lp.remove(k)
+  self.live_pending.with_lock(fn(lp) {
+    for k in lp.keys() {
+      if k.starts_with(prefix) {
+        match lp.get(k) { Some(item) => out.push(item); None => () }
+        let _ = lp.remove(k)
+      }
     }
-  }
-  self.live_pending.unlock()
+  })
   out
 }
 
@@ -321,37 +336,38 @@ pub fn GroupBridge::notify_card_ended(
     ("topic", base_codec::json_str(topic)),
     ("ts", base_codec::json_str(ts)),
   ]))
-  let cp = self.card_pending.lock()
-  cp.set(connect_id + "\n" + space + "\n" + topic + "\n" + ts, payload)
-  self.card_pending.unlock()
+  self.card_pending.with_lock(fn(cp) {
+    cp.set(connect_id + "\n" + space + "\n" + topic + "\n" + ts, payload)
+  })
   true
 }
 
 pub fn GroupBridge::drain_cards(self : GroupBridge, connect_id : String) -> Array[String] {
   let prefix = connect_id + "\n"
   let out : Array[String] = []
-  let cp = self.card_pending.lock()
-  for k in cp.keys() {
-    if k.starts_with(prefix) {
-      match cp.get(k) { Some(item) => out.push(item); None => () }
-      let _ = cp.remove(k)
+  self.card_pending.with_lock(fn(cp) {
+    for k in cp.keys() {
+      if k.starts_with(prefix) {
+        match cp.get(k) { Some(item) => out.push(item); None => () }
+        let _ = cp.remove(k)
+      }
     }
-  }
-  self.card_pending.unlock()
+  })
   out
 }
 
 pub fn GroupBridge::mark_pending_delete(self : GroupBridge, connect_id : String) -> Unit {
-  let pd = self.pending_delete.lock()
-  pd.set(connect_id, true)
-  self.pending_delete.unlock()
+  self.pending_delete.with_lock(fn(pd) {
+    pd.set(connect_id, true)
+  })
 }
 
 pub fn GroupBridge::take_pending_delete(self : GroupBridge, connect_id : String) -> Bool {
-  let pd = self.pending_delete.lock()
-  let had = pd.get(connect_id).unwrap_or(false)
-  let _ = pd.remove(connect_id)
-  self.pending_delete.unlock()
+  let had = self.pending_delete.with_lock(fn(pd) {
+    let had = pd.get(connect_id).unwrap_or(false)
+    let _ = pd.remove(connect_id)
+    had
+  })
   had
 }
 
@@ -488,7 +504,7 @@ pub fn group_card_words(text : String, card : base_codec::Json, lang : String = 
       _ => ()
     }
   }
-  let is_zh = lang.starts_with("zh")
+  let words = host_upkeep::words_for(lang)
   let sb = StringBuilder()
   sb.write_string(text.trim())
   if labels.length() > 0 {
@@ -496,9 +512,9 @@ pub fn group_card_words(text : String, card : base_codec::Json, lang : String = 
     for i in 0..<labels.length() {
       sb.write_string("\n" + (i + 1).to_string() + ". " + labels[i])
     }
-    sb.write_string(if is_zh { "\n\n直接回复选项序号即可。" } else { "\n\nReply with the option number." })
+    sb.write_string("\n\n" + words.tr("station.group.answerOptions", []))
   } else if ctype == "text" {
-    sb.write_string(if is_zh { "\n\n直接回复你的答案即可。" } else { "\n\nReply with your answer." })
+    sb.write_string("\n\n" + words.tr("station.group.answerText", []))
   }
   (sb.to_string().trim(), labels)
 }

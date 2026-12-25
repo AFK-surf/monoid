@@ -23,10 +23,6 @@ pub fn own_name(name : String) -> String {
   }
 }
 
-pub fn coming_ws(ws : String) -> String {
-  "coming:" + ws
-}
-
 fn str_index_of_byte(s : String, target : Int) -> Int {
   let b = s.to_bytes()
   for i in 0..<b.length() {

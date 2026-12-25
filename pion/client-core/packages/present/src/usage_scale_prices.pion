@@ -2,6 +2,7 @@
 // 1:1 with `client/core-ts/src/views/scale.ts` and `client/core-ts/src/views/usage.ts`.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "protocol"
 import "views"
@@ -12,7 +13,7 @@ pub let USAGE_DELETED_CHATS : String = "deleted/all"
 pub let USAGE_AUTOMATED : String = "system:auto"
 pub let USAGE_CMFT_MANAGED : String = "cmft/managed"
 let USAGE_CMFT_SESSION : String = "channel:"
-pub let USAGE_LIST_LIMIT : Int = 16
+pub let USAGE_LIST_LIMIT : Int = 8
 
 pub enum UsageRead {
   Said(base_codec::Json)
@@ -62,49 +63,10 @@ fn uv_cut1(n : Double) -> String {
   if frac == 0L { whole } else { whole + "." + frac.to_string() }
 }
 
-fn uv_short_decimal(m10 : Int, exp : Int, v_num : Double) -> String {
-  if v_num >= 1000000.0 {
-    return uv_cut1(v_num / 1000000.0) + "M"
-  }
-  if v_num >= 1000.0 {
-    return uv_cut1(v_num / 1000.0) + "k"
-  }
-  if v_num >= 1.0 {
-    return uv_cut1(v_num)
-  }
-  let mut mant = m10
-  let mut e = exp
-  while mant > 0 && mant % 10 == 0 {
-    mant = mant / 10
-    e += 1
-  }
-  let ds = mant.to_string()
-  let neg_e = 0 - e
-  if neg_e <= 0 {
-    return ds
-  }
-  if neg_e >= ds.length() {
-    let mut z = "0."
-    let zeros = neg_e - ds.length()
-    if zeros >= 6 {
-      let lead = ds.slice(0, 1)
-      let tail = if ds.length() > 1 { "." + ds.slice(1, ds.length()) } else { "" }
-      return lead + tail + "e-" + (zeros + 1).to_string()
-    }
-    for _ in 0..<zeros {
-      z = z + "0"
-    }
-    z + ds
-  } else {
-    let split_at = ds.length() - neg_e
-    ds.slice(0, split_at) + "." + ds.slice(split_at, ds.length())
-  }
-}
-
 /// `scale.ts` `scale(max)`.
-pub fn usage_scale(max : Double) -> (Double, Array[base_codec::Json]) {
+pub fn usage_scale(max : Double) -> Double {
   if !(max > 0.0) || (max - max) != 0.0 {
-    return (0.0, [])
+    return 0.0
   }
   let rough = max / 3.0
   let mut exp10 = 0
@@ -131,23 +93,8 @@ pub fn usage_scale(max : Double) -> (Double, Array[base_codec::Json]) {
   let raw_steps = max / step - 1.0e-9
   let fl = raw_steps.floor().to_int()
   let steps = if raw_steps > fl.to_double() { fl + 1 } else if fl < 1 { 1 } else { fl }
-  let ticks : Array[base_codec::Json] = []
-  let mut last_val = 0.0
-  for i in 0..<steps {
-    let m10 = (i + 1) * k10
-    let dec_exp = exp10 - 1
-    let v_num = if dec_exp >= 0 {
-      m10.to_double() * uv_pow10(dec_exp)
-    } else {
-      m10.to_double() / uv_pow10(0 - dec_exp)
-    }
-    last_val = v_num
-    ticks.push(base_codec::json_obj([
-      ("value", pt_num(v_num)),
-      ("label", base_codec::json_str(uv_short_decimal(m10, dec_exp, v_num))),
-    ]))
-  }
-  (last_val, ticks)
+  let m10 = steps * k10
+  if exp10 >= 1 { m10.to_double() * uv_pow10(exp10 - 1) } else { m10.to_double() / uv_pow10(1 - exp10) }
 }
 
 fn uv_two(n : Int) -> String {
@@ -327,8 +274,8 @@ pub fn usage_price_tables(
   last : String,
   lang : String,
   indexes : Array[Option[StationUsageIndex]] = [],
-) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
+) -> Array[core_bus::TypedUsagePriceTable] {
+  let out : Array[core_bus::TypedUsagePriceTable] = []
   let unknown_model = i18n::tr(lang, "core-views.usage.unknown_model")
   for si in 0..<sources.length() {
     let s = sources[si]
@@ -487,12 +434,12 @@ pub fn usage_price_tables(
         }
       }
     }
-    let rows_out : Array[base_codec::Json] = []
+    let rows_out : Array[core_bus::TypedUsagePriceRow] = []
     if uv_counted(s) {
       for pair in matched {
         let (m, ropt) = pair
         let model_label = if ropt.is_some() { m } else { i18n::tr(lang, "core-views.usage.prices.model_unpriced", [("model", m)]) }
-        let rates_out : Array[base_codec::Json] = []
+        let rates_out : Array[core_bus::TypedUsageRate] = []
         for col in cols {
           let (ck, cl) = col
           let val_s = match ropt {
@@ -502,22 +449,12 @@ pub fn usage_price_tables(
             }
             None => "—"
           }
-          rates_out.push(base_codec::json_obj([
-            ("label", base_codec::json_str(cl)),
-            ("value", base_codec::json_str(val_s)),
-          ]))
+          rates_out.push(core_bus::TypedUsageRate::{ label: cl, value: val_s })
         }
-        rows_out.push(base_codec::json_obj([
-          ("model", base_codec::json_str(model_label)),
-          ("rates", base_codec::json_arr(rates_out)),
-        ]))
+        rows_out.push(core_bus::TypedUsagePriceRow::{ model: model_label, rates: core_bus::Rows::of(rates_out) })
       }
     }
-    out.push(base_codec::json_obj([
-      ("station", base_codec::json_str(s.name)),
-      ("note", base_codec::json_str(note)),
-      ("rows", base_codec::json_arr(rows_out)),
-    ]))
+    out.push(core_bus::TypedUsagePriceTable::{ station: s.name, note, rows: core_bus::Rows::of(rows_out) })
   }
   out
 }
@@ -530,7 +467,7 @@ pub fn usage_prices_view(
   offset_min : Int,
   lang : String,
   indexes : Array[Option[StationUsageIndex]] = [],
-) -> base_codec::Json {
+) -> core_bus::TypedUsageView {
   let days = if days_asked < 1 { 1 } else if days_asked > 30 { 30 } else { days_asked }
   let first = usage_local_day(now_ms - (days - 1).to_int64() * USAGE_DAY_MS, offset_min)
   let today = usage_local_day(now_ms, offset_min)
@@ -555,8 +492,5 @@ pub fn usage_prices_view(
     }
   }
   let prices = usage_price_tables(sources, first, today, lang, indexes=indexes)
-  base_codec::json_obj([
-    ("wait", cv_wait_note(waiting, failing, prices.length() == 0, lang)),
-    ("prices", base_codec::json_arr(prices)),
-  ])
+  core_bus::TypedUsageView::prices_alone(uv_wait(waiting, failing, prices.length() == 0, lang), prices)
 }

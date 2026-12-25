@@ -124,7 +124,7 @@ fn pf_transport(net : PfNet, i : Int) -> sync::StationTransport {
 
 /// Whether statement `q` writes what is kept of the accounts (a mark asked, `INSERT OR IGNORE INTO pc_dirty`, is not).
 fn pf_kept_write(q : String) -> Bool {
-  q.starts_with("INSERT OR REPLACE INTO pc_") || q.starts_with("DELETE FROM pc_") || q.starts_with("UPDATE pc_") ||
+  q.starts_with("INSERT OR REPLACE INTO pc_") || q.starts_with("INSERT INTO pc_") || q.starts_with("DELETE FROM pc_") || q.starts_with("UPDATE pc_") ||
   q.starts_with("INSERT OR IGNORE INTO pc_share_allow")
 }
 
@@ -153,9 +153,15 @@ fn pf_send(json : String) -> Unit {
 }
 
 /// A signed-in session on real SQLite over a workspace of `n` stations up, each its whole overview told by its stream.
-fn pf_open(n : Int, many : Int = 0) -> PfFix {
+fn pf_open(n : Int, many : Int = 0, wal_path : Option[String] = None) -> PfFix {
   let base = Harness::new()
   let s = sqlite_shell::SqliteShell::new(base.rt)
+  if wal_path is Some(path) {
+    sqlite_shell::seed_empty_account_file(path)
+    s.keep_wal_file("account-u-a", path)
+  } else {
+    s.seed_empty_account("account-u-a")
+  }
   let h = Harness::{ ..base, sh: s.sh }
   let db = match store::open_account_db(h.sh, "account-u-a") {
     sql::SqlResult::Ok(db) => db.db
@@ -249,33 +255,109 @@ fn pf_made_once(f : PfFix) -> Unit {
 /// Subscription `id`'s value as the app holds it: its frames read by their JSON `id` from the first, a value taken
 /// whole, a change applied as the app applies it (`apply_keyed` where it was asked keyed, `apply` where not), an error
 /// or a wait letting go of what was held; a change onto nothing held fails.
+/// The frames said since the frames were last let go of, each line read once (`pf_said`): the lines read so far as
+/// `emitted_text()` began, how many of them, and each answering a subscription by its place among them and its id.
+struct PfSaid {
+  mut text : String
+  mut lines : Int
+  mut by_id : Map[Int64, Array[(Int, base_codec::Json)]]
+}
+
+let PF_SAID : PfSaid = PfSaid::{ text: "", lines: 0, by_id: Map::new() }
+
+/// Every line `emitted_text()` holds now, read from where the last read ended: what was read before is read again only
+/// where the text no longer begins with it (the frames let go of since), and a line not yet ended is read anew each time.
+/// What it holds is what reading every line of the text again would hold, line for line.
+fn pf_said() -> PfSaid {
+  let text = emitted_text()
+  if !text.starts_with(PF_SAID.text) {
+    PF_SAID.text = ""
+    PF_SAID.lines = 0
+    PF_SAID.by_id = Map::new()
+  }
+  let rest = text.slice(PF_SAID.text.length(), text.length())
+  let parts = rest.split("\n")
+  let mut read = PF_SAID.text.length()
+  for k in 0..<parts.length() {
+    let l = parts[k]
+    let ended = k + 1 < parts.length()
+    if !ended {
+      // (a line not yet ended: read by `pf_said_open`, never kept)
+      break
+    }
+    read += l.length() + 1
+    if l.length() == 0 {
+      continue
+    }
+    PF_SAID.lines += 1
+    pf_said_put(PF_SAID, PF_SAID.lines, l)
+  }
+  PF_SAID.text = text.slice(0, read)
+  PF_SAID
+}
+
+/// The line not yet ended after what `pf_said` kept, read as `pf_said` reads a line: none where the text ends a line.
+fn pf_said_open() -> Option[(Int64, base_codec::Json)] {
+  let text = emitted_text()
+  let l = text.slice(PF_SAID.text.length(), text.length())
+  if l.length() == 0 || l.contains("\n") {
+    return None
+  }
+  let fr = pf_said_parse(l)
+  match base_codec::json_get(fr, "id") {
+    Some(base_codec::Json::Num(d, _)) => Some((d.to_int64(), fr))
+    _ => None
+  }
+}
+
+fn pf_said_parse(l : String) -> base_codec::Json {
+  match base_codec::json_parse(l) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("profile foreground: a frame is not JSON: " + e + ": " + pf_cut(l, 200))
+  }
+}
+
+fn pf_said_put(said : PfSaid, at : Int, l : String) -> Unit {
+  let fr = pf_said_parse(l)
+  match base_codec::json_get(fr, "id") {
+    Some(base_codec::Json::Num(d, _)) => {
+      let id = d.to_int64()
+      match said.by_id.get(id) {
+        Some(frames) => frames.push((at, fr))
+        None => said.by_id.set(id, [(at, fr)])
+      }
+    }
+    _ => ()
+  }
+}
+
+/// Subscription `id`'s frames said since the frames were let go of, each with its place among every line said, in turn.
+fn pf_said_of(id : Int64) -> Array[(Int, base_codec::Json)] {
+  let said = pf_said()
+  let out = match said.by_id.get(id) {
+    Some(frames) => frames.copy()
+    None => []
+  }
+  match pf_said_open() {
+    Some((oid, fr)) => if oid == id { out.push((said.lines + 1, fr)) }
+    None => ()
+  }
+  out
+}
+
 fn pf_view(f : PfFix, id : Int64) -> base_codec::Json {
   let keyed = f.keyed.contains(id)
   let mut held = base_codec::Json::Null
   let mut has = false
-  for l in emitted_text().split("\n") {
-    if l.length() == 0 {
-      continue
-    }
-    let fr = match base_codec::json_parse(l) {
-      base_codec::JsonParseResult::Ok(j) => j
-      base_codec::JsonParseResult::Err(e) => panic("profile foreground: a frame is not JSON: " + e + ": " + pf_cut(l, 200))
-    }
-    match base_codec::json_get(fr, "id") {
-      Some(base_codec::Json::Num(d, _)) => {
-        if d.to_int64() != id {
-          continue
-        }
-      }
-      _ => continue
-    }
+  for said in pf_said_of(id) {
+    let fr = said.1
     match (base_codec::json_get(fr, "value"), base_codec::json_get(fr, "delta")) {
       (Some(v), _) => {
         held = v
         has = true
       }
       (_, Some(base_codec::Json::Arr(ops))) => {
-        pf_must(has, "list " + id.to_string() + ": a change onto nothing held: " + pf_cut(l, 300))
+        pf_must(has, "list " + id.to_string() + ": a change onto nothing held: " + pf_cut(base_codec::json_stringify(fr), 300))
         held = if keyed { protocol::apply_keyed(held, ops) } else { protocol::apply(held, ops) }
       }
       _ => {
@@ -472,7 +554,7 @@ fn pf_foreground(n : Int, mode : String) -> Unit {
     let at = s.ran.length()
     let _ = pion_core_runtime_on_wake()
     let cleared = pf_count(s, at, clears)
-    pf_must(cleared <= 4, what + ": one making a wake at most: " + cleared.to_string() + " stations")
+    pf_must(cleared <= sync::PC_SETTLE_STATIONS, what + ": one making a wake at most: " + cleared.to_string() + " stations")
     if cleared > 0 {
       makings += 1
       idle_wakes = 0
@@ -487,7 +569,7 @@ fn pf_foreground(n : Int, mode : String) -> Unit {
     pf_must(pf_count(s, sent, pf_kept_write) == 0, what + ": the message between makings made none of it")
     pf_send("{\"id\":" + id.to_string() + ",\"unsubscribe\":true}")
   }
-  pf_must(makings == (moved + 3) / 4, what + ": " + makings.to_string() + " makings")
+  pf_must(makings == (moved + sync::PC_SETTLE_STATIONS - 1) / sync::PC_SETTLE_STATIONS, what + ": " + makings.to_string() + " makings")
   // none waiting: the rest
   pion_rt_test_set_queued(0L, 0L)
   pf_quiet(f, what)
@@ -603,7 +685,7 @@ test "profile foreground: a making whose deferred commit is lost is made again, 
   f.s.fail_commits = 1
   pf_quiet(f, "made")
   // (its writes in the account's deferred transaction: the commit refused as it comes due, all of it rolled back)
-  let _ = f.h.rt.advance(1000)
+  let _ = f.h.rt.advance(2000)
   pf_quiet(f, "rolled back")
   pf_must(f.s.fail_commits == 0, "its commit failed")
   pf_settle(f, "made again")

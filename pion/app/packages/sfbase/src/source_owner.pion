@@ -46,6 +46,18 @@ fn parked_owner_set(owned : Source, owner : ViewSourceOwner, on : Bool) -> Unit 
 }
 
 ///|
+/// The source `src` was made of where `src` is a view's (Source::owned_by_parkable, its view still live): a panel's
+/// sources owned by its nodes read up to the page's, whose kept chat view they show too (page_chat_view_kept).
+fn source_owner_parent(src : Source) -> Option[Source] {
+  for p in parked_owners.v {
+    if physical_equal(p.0, src) {
+      return Some(p.1.base)
+    }
+  }
+  Option::None
+}
+
+///|
 fn source_parked_raw_blocked(src : Source, name : String) -> Bool {
   for p in parked_owners.v {
     if physical_equal(p.0, src) && p.1.parked {
@@ -94,8 +106,8 @@ fn view_source_forget(owner : ViewSourceOwner, name : String, params : collectio
 fn view_owner_follow(owner : ViewSourceOwner, name : String, params : collections::OrderedMap[String, codec::Json], mode : TopicReadMode) -> Option[signals::Computed[TopicState]] {
   // The lease has its own view cleanup; while being transferred it can move independently of this source's view.
   // Keep the call through the source so wrappers can still remap the topic and its parameters.
-  if mode is TopicReadMode::Lease {
-    return Some(scoped_topic(owner.base, name, params, independent=true))
+  if mode is .Lease || mode is .Ahead {
+    return Some(scoped_topic(owner.base, name, params, mode=mode))
   }
   if !owner.live.get() {
     return Option::None
@@ -128,14 +140,14 @@ fn view_owner_follow(owner : ViewSourceOwner, name : String, params : collection
 }
 
 ///|
-/// Whether `Source::owned_by` automatically parks/wakes with its owning view (`MBUI_PARK_SOURCES`, on by default).
+/// Whether `Source::owned_by` automatically parks/wakes with its owning view (`STILLFAIL_PARK_SOURCES`, on by default).
 fn park_sources_enabled() -> Bool {
-  ui::env("MBUI_PARK_SOURCES") != "0"
+  ui::env("STILLFAIL_PARK_SOURCES") != "0"
 }
 
 ///|
 /// A source whose reads belong to `view`. A topic is released when this view explicitly leaves it or is let go;
-/// another view or graph reader may still hold the same core subscription. When `MBUI_PARK_SOURCES` is enabled
+/// another view or graph reader may still hold the same core subscription. When `STILLFAIL_PARK_SOURCES` is enabled
 /// (default), deep-parking `view` parks untracked reads and wakes them in pre-order before descendants restore.
 pub fn Source::owned_by(src : Source, view : view::View) -> Source {
   Source::owned_by_parkable(src, view, auto_park=park_sources_enabled()).0

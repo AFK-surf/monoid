@@ -1,0 +1,358 @@
+// The `connect` topic as the core makes it and the app and the terminal read it, whole (`view_pipe.pion`): one connect's
+// page. Its JSON's names are `shared/shapes/connect.ts`' own. Below them, what reads a number, a flag or a list of a
+// JSON tree for the views still made of one.
+
+import "base_codec"
+import "json"
+
+#derive(Eq, Json)
+pub struct TypedConnectBind {
+  #json(default = "")
+  pub runtime : String
+  pub model : Option[String]
+  pub effort : Option[String]
+}
+
+/// A Slack connect's tokens, masked.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedSlackTokens {
+  pub app_token : String
+  pub bot_token : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedFeishuApp {
+  pub app_id : String
+  pub app_secret : String
+  pub domain : String
+  pub threads : Option[Bool]
+  pub direct_threads : Option[Bool]
+  pub console : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedWeixinConnect {
+  pub bot_id : Option[String]
+  pub user_id : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedTelegramUser {
+  pub id : String
+  pub name : String
+  pub by : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedTelegramConnect {
+  pub username : String
+  pub bot_name : Option[String]
+  pub link : String
+  pub users : Rows[TypedTelegramUser]
+}
+
+#derive(Eq, Json)
+pub struct TypedGroupConnect {
+  pub server : String
+  pub relays : Rows[String]
+  pub joining : Bool
+}
+
+#derive(Eq, Json)
+pub struct TypedSlackIdentity {
+  pub url : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedConnectState {
+  pub state : String
+  pub last_error : Option[String]
+  pub workspace : Option[TypedSlackIdentity]
+  pub error : Option[String]
+}
+
+/// A person as the viewer knows them.
+#derive(Eq, Json)
+pub struct TypedPersonShown {
+  pub name : String
+  pub picture : Option[String]
+  pub mine : Bool
+}
+
+#derive(Eq, Json)
+pub struct TypedConnectOwner {
+  pub id : String
+  pub name : String
+  pub shown : Option[TypedPersonShown]
+}
+
+#derive(Eq, Json)
+pub struct TypedModeWord {
+  pub label : String
+  pub description : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedModeWords {
+  pub multi : TypedModeWord
+  pub threads : Option[TypedModeWord]
+  pub single : TypedModeWord
+  pub mention_on : String
+  pub mention_off : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedConnect {
+  pub id : String
+  pub name : String
+  pub team : Option[String]
+  pub bot_image : Option[String]
+  #json(default = true)
+  pub enabled : Bool
+  pub kind : String
+  pub mode : String
+  #json(default = true)
+  pub require_mention : Bool
+  pub bind : Option[TypedConnectBind]
+  pub worker_bind_on : Option[Bool]
+  pub slack : Option[TypedSlackTokens]
+  pub feishu : Option[TypedFeishuApp]
+  pub weixin : Option[TypedWeixinConnect]
+  pub telegram : Option[TypedTelegramConnect]
+  pub group : Option[TypedGroupConnect]
+  pub connection : Option[TypedConnectState]
+  pub created_by : Option[TypedConnectOwner]
+  #json(default = 0L)
+  pub sessions : Int64
+  pub session : Option[String]
+  pub starts_on : Option[String]
+  pub starts_on_stations : Option[Rows[String]]
+  pub starts_on_auto : Option[Bool]
+  pub moves : Option[Bool]
+  pub hub_transfer_pending : Option[Bool]
+  pub status_text : String
+  pub presence : String
+  pub mode_text : String
+  pub mode_short : String
+  pub runtime_text : String
+  pub run_text : String
+  pub model_name : Option[String]
+  pub mode_words : Option[TypedModeWords]
+  pub mode_label : String
+  pub mode_sentence : String
+  pub place_text : String
+}
+
+/// A connect nothing is said of: what one is made on (`..TypedConnect::none()`).
+pub fn TypedConnect::none() -> TypedConnect {
+  TypedConnect::{
+    id: "", name: "", team: None, bot_image: None, enabled: true, kind: "", mode: "multi-session", require_mention: true,
+    bind: None, worker_bind_on: None, slack: None, feishu: None, weixin: None, telegram: None, group: None,
+    connection: None, created_by: None, sessions: 0L, session: None, starts_on: None, starts_on_stations: None,
+    starts_on_auto: None, moves: None, hub_transfer_pending: None, status_text: "", presence: "", mode_text: "",
+    mode_short: "", runtime_text: "", run_text: "", model_name: None, mode_words: None, mode_label: "",
+    mode_sentence: "", place_text: "",
+  }
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedConnectTarget {
+  pub station : String
+  pub station_name : String
+}
+
+/// A pairing code: its starter alone is told it.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedTelegramPairing {
+  pub connect : String
+  pub code : String
+  pub link : String
+  pub expires_at : Int64
+}
+
+#derive(Eq, Json)
+pub struct TypedQrCode {
+  pub size : Int
+  pub rows : Rows[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedConnectAutoModel {
+  pub id : String
+  pub name : String
+}
+
+#derive(Eq, Json)
+pub struct TypedConnectTiers {
+  pub high : Option[String]
+  pub medium : Option[String]
+  pub low : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedConnectAutoRun {
+  pub decision_model : String
+  pub decision_name : String
+  pub tiers : Option[TypedConnectTiers]
+}
+
+#derive(Eq, Json)
+pub struct TypedConnectAuto {
+  pub models : Rows[TypedConnectAutoModel]
+  pub run : Option[TypedConnectAutoRun]
+  pub worker : Option[TypedConnectAutoRun]
+}
+
+#derive(Eq, Json)
+pub struct TypedConnectAgo {
+  pub ago : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedConnectSessionTime {
+  pub last_active_at : Option[TypedConnectAgo]
+}
+
+/// A session as a connect's page lists it.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedConnectSession {
+  pub key : String
+  pub title : Option[String]
+  pub title_text : String
+  pub status_text : String
+  pub status_lead : Option[String]
+  pub status_rest : Option[String]
+  pub tone : String
+  pub time : TypedConnectSessionTime
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedModeChange {
+  pub mode : String
+  pub require_mention : Bool
+  pub threads : Option[Bool]
+  pub changed : Bool
+  pub effects : Rows[String]
+  pub action : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedConnectView {
+  pub station : String
+  pub station_name : String
+  pub connect : TypedConnect
+  pub hub_hosted : Option[Bool]
+  pub revision : Option[Int64]
+  pub allowlist : Option[Rows[String]]
+  pub auto_station : Option[Bool]
+  pub hub_can_manage : Option[Bool]
+  pub hub_can_resume : Option[Bool]
+  pub offline : Option[Bool]
+  pub origin : Option[String]
+  pub directory_id : Option[String]
+  pub can_takeover : Option[Bool]
+  pub targets : Option[Rows[TypedConnectTarget]]
+  #json(default = true)
+  pub runtime_changes : Bool
+  pub telegram_pairing : Option[TypedTelegramPairing]
+  pub telegram_pairing_qr : Option[TypedQrCode]
+  pub auto : Option[TypedConnectAuto]
+  pub default_visibility : Option[String]
+  pub sessions : Rows[TypedConnectSession]
+  pub bound : Option[TypedConnectSession]
+  pub changes : Rows[TypedModeChange]
+}
+
+/// `connect`'s page with nothing else said: what one is made on.
+pub fn TypedConnectView::of(station : String, station_name : String, connect : TypedConnect) -> TypedConnectView {
+  TypedConnectView::{
+    station, station_name, connect, hub_hosted: None, revision: None, allowlist: None, auto_station: None,
+    hub_can_manage: None, hub_can_resume: None, offline: None, origin: None, directory_id: None, can_takeover: None,
+    targets: None, runtime_changes: true, telegram_pairing: None, telegram_pairing_qr: None, auto: None,
+    default_visibility: None, sessions: Rows::of([]), bound: None, changes: Rows::of([]),
+  }
+}
+
+fn tc_finite_num(j : Option[base_codec::Json]) -> Option[Double] {
+  match j {
+    Some(base_codec::Json::Num(d, _)) if d == d && d - d == 0.0 => Some(if d == 0.0 { 0.0 } else { d })
+    _ => None
+  }
+}
+
+fn tc_num(v : Option[base_codec::Json], key : String) -> Double {
+  tc_finite_num(bfield(v, key)).unwrap_or(0.0)
+}
+
+fn tc_opt_int(v : Option[base_codec::Json], key : String) -> Option[Int] {
+  match tc_finite_num(bfield(v, key)) {
+    Some(n) => Some(n.to_int())
+    None => None
+  }
+}
+
+fn tc_int(v : Option[base_codec::Json], key : String) -> Int {
+  tc_opt_int(v, key).unwrap_or(0)
+}
+
+fn tc_opt_i64(v : Option[base_codec::Json], key : String) -> Option[Int64] {
+  match tc_finite_num(bfield(v, key)) {
+    Some(n) => Some(n.to_int64())
+    None => None
+  }
+}
+
+fn tc_i64(v : Option[base_codec::Json], key : String) -> Int64 {
+  tc_opt_i64(v, key).unwrap_or(0L)
+}
+
+fn tc_opt_bool(v : Option[base_codec::Json], key : String) -> Option[Bool] {
+  match bfield(v, key) {
+    Some(base_codec::Json::Bool(b)) => Some(b)
+    _ => None
+  }
+}
+
+fn tc_strings_of(j : base_codec::Json) -> ImmArray[String] {
+  match j {
+    base_codec::Json::Arr(rows) => {
+      let out : Array[String] = Array::with_capacity(rows.length())
+      for row in rows {
+        match row {
+          base_codec::Json::Str(s) => out.push(s)
+          _ => ()
+        }
+      }
+      out.take_imm()
+    }
+    _ => [].take_imm()
+  }
+}
+
+fn tc_strings(v : Option[base_codec::Json], key : String) -> ImmArray[String] {
+  match bfield(v, key) {
+    Some(j) => tc_strings_of(j)
+    None => [].take_imm()
+  }
+}
+
+fn tc_opt_strings(v : Option[base_codec::Json], key : String) -> Option[ImmArray[String]] {
+  match bfield(v, key) {
+    Some(j) if j is base_codec::Json::Arr(_) => Some(tc_strings_of(j))
+    _ => None
+  }
+}

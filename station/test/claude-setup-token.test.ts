@@ -402,7 +402,7 @@ console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { token:
         assert.equal(probe.asked(), 2);
         // Its turns tell it: seen in a chat.
         await time.adjust(60_000);
-        await r.accounts.claudeRateLimit("cc", five(0.3));
+        await r.accounts.claudeRateLimit("cc", five(0.3), TOKEN);
         const seen = r.accounts.health("cc").quota!;
         assert.deepEqual([used(seen), seen.seenAt], [[30, 17], seen.checkedAt]);
         // An hour after what stands was told: a round probes it; what that tells is read now.
@@ -488,11 +488,11 @@ console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { token:
       assert.equal(probe.asked(), 4);
       active = false;
       // A window used up till a time to come: not probed till then; one used up saying no time is probed within the hour.
-      await r.accounts.claudeRateLimit("cc", { ...RATE_LIMIT, status: "rejected" });
+      await r.accounts.claudeRateLimit("cc", { ...RATE_LIMIT, status: "rejected" }, TOKEN);
       await time.adjust(60 * 60_000);
       await r.accounts.refreshQuota("cc");
       assert.equal(probe.asked(), 4, "used up till it resets");
-      await r.accounts.claudeRateLimit("cc", { status: "rejected", rateLimitType: "five_hour" });
+      await r.accounts.claudeRateLimit("cc", { status: "rejected", rateLimitType: "five_hour" }, TOKEN);
       assert.equal(r.accounts.health("cc").quota!.windows[0]!.resetsAt, null);
       await time.adjust(60 * 60_000);
       probe.tell({ told: RATE_LIMIT });
@@ -521,7 +521,7 @@ console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { token:
       const held = probe.hold();
       const reading = r.accounts.refreshQuota("cc");
       const release = await held;
-      await r.accounts.claudeRateLimit("cc", five(0.3));
+      await r.accounts.claudeRateLimit("cc", five(0.3), TOKEN);
       release({ told: five(0.9) });
       await reading;
       const q = r.accounts.health("cc").quota!;
@@ -598,8 +598,16 @@ console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { token:
       for (const id of ["m", "lent", "cx"]) await saveClaudeToken(join(r.data, "homes", id), TOKEN, Date.now(), "zh");
       const before = await r.accounts.refreshQuota("oauth");
       for (const id of ["oauth", "m", "lent", "cx", "none"]) await r.accounts.claudeRateLimit(id, { ...RATE_LIMIT, status: "rejected" });
-      assert.equal(r.accounts.health("oauth").quota, before, "all it read stands");
-      assert.deepEqual(r.accounts.health("oauth").quota, { ...read, checkedAt: before!.checkedAt });
+      assert.equal(r.accounts.health("oauth").quota, before, "without token: all it read stands");
+      await r.accounts.claudeRateLimit("oauth", { ...RATE_LIMIT, status: "rejected" }, "a");
+      const after = r.accounts.health("oauth").quota!;
+      assert.equal(after.windows[0]?.usedPercent, 100, "with current OAuth token: standard window updates");
+      assert.deepEqual(after.scoped, read.scoped, "OAuth scoped window (Fable) preserved");
+      assert.deepEqual(after.resets, read.resets, "OAuth resets preserved");
+      assert.equal(after.resetCount, read.resetCount, "OAuth resetCount preserved");
+      assert.equal(after.extraUsage, false, "OAuth extraUsage updated when event explicitly gives overageDisabledReason");
+      assert.equal(after.seenAt, undefined, "OAuth never writes seenAt");
+      for (const id of ["m", "lent", "cx"]) await r.accounts.claudeRateLimit(id, { ...RATE_LIMIT, status: "rejected" }, TOKEN);
       for (const id of ["m", "lent", "cx"]) assert.notEqual(r.accounts.health(id).quota?.windows[0]?.usedPercent, 100, id);
     } finally {
       await r.close();

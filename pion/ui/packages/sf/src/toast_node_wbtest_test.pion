@@ -1,4 +1,5 @@
 import "collections"
+import "motion"
 import "signals"
 import "ui"
 
@@ -22,10 +23,834 @@ test "toaster_node: 1.0x/1.3x keep 28pt action capsule; 2.0x scales action heigh
   if !(collections::arr_map(act_13, fn(s) { s.rect.3 }) == [toast_action_h]) { panic("assert_eq failed at toast_node_wbtest.mbt:21: 1.3x action height exact 28pt") }
   if !(t.fixed_outgrown() == []) { panic("assert_eq failed at toast_node_wbtest.mbt:22: 1.3x fixed_outgrown") }
   if !(t.squeeze_faults() == []) { panic("assert_eq failed at toast_node_wbtest.mbt:23: 1.3x squeeze_faults") }
+  // (at 2.0x the action grows to 32 high in its 54 high toast, 6 from its top and bottom: the corner rule asks 9 of its
+  // 14, the toast's capsule kept as it is, a design not yet decided)
+  t.corners_known([
+    "「撤销」 (at 209,341 78×32, node 12) (corner 14) in the top right of 「已归档 撤销」 (at 98,330 195×54, node 8) (corner 20): 6 and 11 from its edges, wants corner 9",
+    "「撤销」 (at 209,341 78×32, node 12) (corner 14) in the bottom right of 「已归档 撤销」 (at 98,330 195×54, node 8) (corner 20): 6 and 11 from its edges, wants corner 9",
+  ])
   t.set_font_scale(2.0)
   t.draw()
   let act_2 = collections::arr_filter(t.semantics(), fn(s) { s.role == .Button && !s.hidden && s.label == "撤销" })
   if !(act_2.length() == 1 && act_2[0].rect.3 > toast_action_h) { panic("assertion failed at toast_node_wbtest.mbt:27: 2.0x action grew: \{repr_array(collections::arr_map(act_2, fn(x) { invar_dbg_sem_node(x) }))}") }
   if !(t.fixed_outgrown() == []) { panic("assert_eq failed at toast_node_wbtest.mbt:28: 2.0x fixed_outgrown") }
   if !(t.squeeze_faults() == []) { panic("assert_eq failed at toast_node_wbtest.mbt:29: 2.0x squeeze_faults") }
+}
+
+///|
+test "toaster_node: a toast another takes the place of keeps its action as it goes, taking no press" {
+  for comma in [true, false] {
+    let toasts = signals::signal([toast("t1", "已延后 1 小时", action="撤销")])
+    let acted : Array[String] = []
+    let t = ui::Tester::new(fn(_c) { }, w=560.0, h=400.0, platform=0, loc="src/controls/toast_node_wbtest.mbt:32:11-32:69@ui")
+    ui::set_view_app(fn(root) {
+      toaster_node(root, fn() { toasts.get() }, fn(_) { 60000.0 }, fn() { 16.0 }, fn(id) { acted.push(id) }, fn(_) { }, key="toast-replaced-test", loc="src/controls/toast_node_wbtest.mbt:36:7-36:130@ui")
+      |> ignore
+    }, theme=ui_theme_now)
+    set_comma_look(comma)
+    t.run_for(ui::move_most_ms)
+    let was = collections::arr_filter(t.semantics(), fn(s) { s.role == .Button && !s.hidden })
+    if was.length() != 1 { panic("setup: \{was.length()} actions") }
+    toasts.set([toast("t2", "已延后 1 小时", action="撤销")])
+    for _ in 0..<3 { t.advance(16.0) }
+    // (the one coming has no words drawn yet)
+    let actions = collections::arr_filter(t.words(), fn(w) { w.0 == "撤销" }).length()
+    if actions != 1 { panic("comma=\{comma}: \{actions} actions drawn as one goes") }
+    let r = was[0].rect
+    t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+    if acted.contains("t1") { panic("the action of one going out was taken") }
+    t.run_for(ui::move_most_ms)
+  }
+  set_comma_look(false)
+}
+
+///|
+test "toaster_node: multiline short title and long action use laid-out capsule geometry" {
+  let toasts = signals::signal([toast("m1", "甲\n乙\n丙\n丁")])
+  let t = ui::Tester::new(fn(_c) { }, w=390.0, h=500.0, platform=2, loc="src/controls/toast_node_wbtest_test.pion:multiline@ui")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    toaster_node(root, fn() { toasts.get() }, fn(_) { 60000.0 }, fn() { 24.0 }, fn(_) { }, fn(_) { }, key="toast-multiline-test", loc="src/controls/toast_node_wbtest_test.pion:multiline-node@ui")
+    |> ignore
+  }, theme=ui_theme_now)
+  t.run_for(ui::move_most_ms)
+  let r1 = collections::opt_unwrap(t.query(.Status, label="甲\n乙\n丙\n丁")).rect
+  if !(r1.3 > 2.5 * toast_line) {
+    panic("multiline 4-line toast height too small: \{r1.3}")
+  }
+  let want1 = 24.0 + r1.3 + 12.0
+  if !((toast_cover() - want1).abs() <= 0.5) {
+    panic("multiline toast_cover=\{toast_cover()} expected ~\{want1} (capsule h=\{r1.3})")
+  }
+  // Long action button widens/wraps capsule; cover must still match laid-out capsule height.
+  toasts.set([toast("m2", "已保存更改，点击右侧按钮立即撤销刚才的修改", action="撤销并恢复原始配置内容")])
+  t.run_for(ui::move_most_ms)
+  let r2 = collections::opt_unwrap(t.query(.Status, label="已保存更改，点击右侧按钮立即撤销刚才的修改")).rect
+  let want2 = 24.0 + r2.3 + 12.0
+  if !((toast_cover() - want2).abs() <= 0.5) {
+    panic("long-action toast_cover=\{toast_cover()} expected ~\{want2} (capsule h=\{r2.3})")
+  }
+  t.dispose()
+}
+
+///|
+test "toast_end_room: narrow root page uses single bottom bar and non-intersecting panes get zero extra room" {
+  let s_safe = 34.0
+  let b_bar = 64.0
+  let h_toast = 44.0
+  let wh = 844.0
+  let stack_bottom = wh - s_safe - b_bar
+  let cover = Some(ToastCover::{
+    left: 16.0,
+    top: stack_bottom - h_toast,
+    right: 374.0,
+    bottom: stack_bottom,
+    foot_clear: b_bar + h_toast + 12.0,
+  })
+  // Narrow root page: frame.foot = S + B, toast bottom = S + B -> single B, never S + 2B + H.
+  let root_base = pg_foot + s_safe + b_bar
+  let root_got = toast_end_room(root_base, cover, Some((0.0, 0.0, 390.0, wh)))
+  let root_want = s_safe + b_bar + h_toast + 12.0
+  if !((root_got - root_want).abs() <= 0.01) {
+    panic("narrow root end_room=\{root_got}, expected single-bar \{root_want} (double would be \{root_want + b_bar})")
+  }
+  // Wide split panes: left sidebar does not intersect centered toast -> base unchanged.
+  let desk_cover = Some(ToastCover::{ left: 540.0, top: 732.0, right: 740.0, bottom: 776.0, foot_clear: 80.0 })
+  let base_desk = desk_foot_h
+  if toast_end_room(base_desk, desk_cover, Some((0.0, 0.0, 280.0, 800.0))) != base_desk {
+    panic("non-intersecting left pane received extra end_room")
+  }
+  // Sheet/overlay ending above toast stack -> base unchanged.
+  if toast_end_room(pg_foot, desk_cover, Some((200.0, 100.0, 800.0, 500.0))) != pg_foot {
+    panic("non-intersecting sheet above toast received extra end_room")
+  }
+  // Intersecting right detail pane gets exact clearance above toast top.
+  let detail_got = toast_end_room(base_desk, desk_cover, Some((280.0, 0.0, 1000.0, 800.0)))
+  let detail_want = 800.0 - 732.0 + 12.0
+  if !((detail_got - detail_want).abs() <= 0.01) {
+    panic("intersecting detail pane end_room=\{detail_got}, expected \{detail_want}")
+  }
+}
+
+///|
+/// Where the words `s` are drawn across, -1 where they are not.
+fn drawn_across(t : ui::Tester, s : String) -> Double {
+  for w in t.words() {
+    if w.0 == s { return w.1 }
+  }
+  -1.0
+}
+
+///|
+test "toaster_node: a toast put away as it still comes in, or by a finger, goes on from where it is" {
+  for comma in [true, false] {
+    set_comma_look(comma)
+    for swiped in [false, true] {
+      let toasts = signals::signal([toast("t1", "已保存到相册")])
+      let t = ui::Tester::new(fn(_c) { }, w=560.0, h=400.0, platform=2, loc="src/controls/toast_node_wbtest_test.pion:aside@ui")
+      ui::set_view_app(fn(root) {
+        toaster_node(root, fn() { toasts.get() }, fn(_) { 60000.0 }, fn() { 16.0 }, fn(_) { }, fn(_) { toasts.set([]) }, key="toast-aside-test", loc="src/controls/toast_node_wbtest_test.pion:aside-node@ui")
+        |> ignore
+      }, theme=ui_theme_now)
+      let said = "comma=\{comma} swiped=\{swiped}"
+      let was = if swiped {
+        t.run_for(ui::move_most_ms)
+        let rest = drawn_across(t, "已保存到相册")
+        t.hold_drag(280.0, 362.0, 400.0, 362.0, steps=8)
+        let was = drawn_across(t, "已保存到相册")
+        if was < rest + 60.0 { panic("\{said}: the finger took it from \{rest} to \{was}") }
+        t.release(400.0, 362.0)
+        was
+      } else {
+        t.draw()
+        // (its words in, itself not yet)
+        t.run_for(motion::presence_in_ms * 0.4)
+        let was = drawn_across(t, "已保存到相册")
+        if was < 0.0 { panic("\{said}: no words as it comes in") }
+        toasts.set([toast("t2", "已复制")])
+        t.draw()
+        was
+      }
+      let mut last = was
+      // (eased in: in its first tenth hardly on its way)
+      t.run_for(motion::presence_out_ms * 0.1)
+      let now = drawn_across(t, "已保存到相册")
+      if now < last - 0.5 || now > last + 12.0 { panic("\{said}: drawn at \{last} as it was put away, at \{now} just after") }
+      last = now
+      for _ in 0..<3 {
+        t.run_for(motion::presence_out_ms * 0.1)
+        let now = drawn_across(t, "已保存到相册")
+        if now < 0.0 { break }
+        if now < last { panic("\{said}: back from \{last} to \{now} as it goes") }
+        last = now
+      }
+      if last <= was + 1.0 { panic("\{said}: not put away: \{was} to \{last}") }
+      t.run_for(ui::move_most_ms)
+      t.dispose()
+    }
+  }
+  set_comma_look(false)
+}
+
+///|
+test "toaster_node: a finger's drag let go short goes back from where it is, one to the left moves nothing, a quick flick goes on to the right, one given again as it goes comes back from where it is" {
+  for comma in [true, false] {
+    set_comma_look(comma)
+    for how in ["short", "left", "flick", "again"] {
+      let toasts = signals::signal([toast("t1", "已保存到相册")])
+      let t = ui::Tester::new(fn(_c) { }, w=560.0, h=400.0, platform=2, loc="src/controls/toast_node_wbtest_test.pion:let-go@ui")
+      ui::set_view_app(fn(root) {
+        toaster_node(root, fn() { toasts.get() }, fn(_) { 60000.0 }, fn() { 16.0 }, fn(_) { }, fn(_) { toasts.set([]) }, key="toast-let-go-test", loc="src/controls/toast_node_wbtest_test.pion:let-go-node@ui")
+        |> ignore
+      }, theme=ui_theme_now)
+      t.run_for(ui::move_most_ms)
+      let said = "comma=\{comma} \{how}"
+      let place = fn() { drawn_across(t, "已保存到相册") }
+      let rest = place()
+      let to = match how {
+        "short" => 310.0
+        "left" => 160.0
+        "again" => 420.0
+        _ => 304.0
+      }
+      t.hold_drag(280.0, 362.0, to, 362.0, steps=if how == "flick" { 2 } else { 10 })
+      // (held still before it is let go: no flick)
+      if how != "flick" { t.hold_move(to, 362.0) }
+      let was = place()
+      if how == "left" {
+        if (was - rest).abs() > 0.5 { panic("\{said}: drawn off to \{was} from \{rest}") }
+      } else if was < rest + 10.0 {
+        panic("\{said}: the finger took it from \{rest} to \{was}")
+      }
+      t.release(to, 362.0)
+      let mut last = was
+      let step = motion::presence_out_ms * 0.1
+      if how == "again" {
+        t.run_for(step)
+        last = place()
+        toasts.set([toast("t1", "已保存到相册")])
+      }
+      for i in 0..<4 {
+        t.run_for(step)
+        let now = place()
+        if now < 0.0 { panic("\{said}: gone at step \{i}") }
+        match how {
+          "short" => {
+            if i == 0 && now <= rest + 1.0 { panic("\{said}: at its place at once, from \{was}") }
+            if now > last + 0.1 || now < rest - 0.1 { panic("\{said}: from \{last} to \{now} on its way back to \{rest}") }
+          }
+          "again" => {
+            if i == 0 && now < rest + (last - rest) * 0.35 { panic("\{said}: jumped back from \{last} to \{now}") }
+            if now > last + 0.1 || now < rest - 0.1 { panic("\{said}: from \{last} to \{now} on its way back to \{rest}") }
+          }
+          "left" => if (now - rest).abs() > 0.5 { panic("\{said}: moved to \{now} from \{rest}") }
+          _ => {
+            if now < last { panic("\{said}: back from \{last} to \{now} as it goes") }
+            if i == 0 && now > last + 12.0 { panic("\{said}: jumped from \{last} to \{now}") }
+          }
+        }
+        last = now
+      }
+      t.run_for(ui::move_most_ms)
+      if how == "flick" {
+        if place() >= 0.0 { panic("\{said}: still there") }
+      } else if (place() - rest).abs() > 0.5 {
+        panic("\{said}: at rest at \{place()}, not \{rest}")
+      }
+      t.dispose()
+    }
+  }
+  set_comma_look(false)
+}
+
+///|
+test "toaster_node: clearance persists during leave animation and replacement overlap, clearing only after unmount" {
+  let toasts = signals::signal([toast("l1", "第一条提示")])
+  let t = ui::Tester::new(fn(_c) { }, w=390.0, h=400.0, platform=2, loc="src/controls/toast_node_wbtest_test.pion:leave@ui")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    toaster_node(root, fn() { toasts.get() }, fn(_) { 60000.0 }, fn() { 16.0 }, fn(_) { }, fn(_) { }, key="toast-leave-test", loc="src/controls/toast_node_wbtest_test.pion:leave-node@ui")
+    |> ignore
+  }, theme=ui_theme_now)
+  t.run_for(ui::move_most_ms)
+  let c1 = toast_cover()
+  if !(c1 > 40.0) { panic("expected positive cover while shown, got \{c1}") }
+  // Dismissal keeps clearance through the leave animation until unmount.
+  toasts.set([])
+  t.advance(16.0)
+  t.advance(motion::presence_out_ms / 2.0)
+  let mid_leave = toast_cover()
+  if !((mid_leave - c1).abs() <= 0.5) {
+    panic("clearance dropped early during leave animation: mid=\{mid_leave} vs c1=\{c1}")
+  }
+  t.run_for(motion::presence_out_ms + 50.0)
+  if !(toast_cover() == 0.0) {
+    panic("clearance did not clear after leave finished: \{toast_cover()}")
+  }
+  // Replacement overlap holds both outgoing and incoming rows until outgoing unmounts.
+  toasts.set([toast("r1", "旧提示")])
+  t.run_for(ui::move_most_ms)
+  let cr1 = toast_cover()
+  toasts.set([toast("r2", "新提示")])
+  t.frame()
+  t.advance(16.0)
+  t.frame()
+  t.advance(16.0)
+  t.frame()
+  let overlap = toast_cover()
+  if !(overlap > cr1 + 20.0) {
+    let sems = collections::arr_map(collections::arr_filter(t.semantics(), fn(s) { s.role == .Status }), fn(s) { "\{s.label}:h=\{s.rect.3}" }).join(",")
+    panic("expected overlap cover for two stacked rows, got overlap=\{overlap} vs single=\{cr1}, statuses=\{sems}")
+  }
+  t.run_for(ui::move_most_ms)
+  let settled = toast_cover()
+  if !((settled - cr1).abs() <= 1.0) {
+    panic("expected settled replacement cover ~\{cr1}, got \{settled}")
+  }
+  // While leaving, narrowing the window so the toast re-wraps taller grows clearance monotonically; widening never shrinks it.
+  toasts.set([toast("wrap1", "这是一条在宽屏下只有一行但在窄屏下会自动折行的提示消息")])
+  t.run_for(ui::move_most_ms)
+  let wide_cover = toast_cover()
+  toasts.set([])
+  t.advance(16.0)
+  t.frame()
+  t.resize(200.0, 400.0)
+  t.frame()
+  let narrow_leave_cover = toast_cover()
+  if !(narrow_leave_cover > wide_cover + 10.0) {
+    panic("expected leaving toast clearance to grow when window narrows (wide=\{wide_cover}, narrow=\{narrow_leave_cover})")
+  }
+  t.resize(600.0, 400.0)
+  t.frame()
+  let rewidened_cover = toast_cover()
+  if !((rewidened_cover - narrow_leave_cover).abs() <= 0.5) {
+    panic("expected leaving toast clearance not to shrink when window widens (narrow=\{narrow_leave_cover}, rewidened=\{rewidened_cover})")
+  }
+  t.run_for(motion::presence_out_ms + 50.0)
+  if !(toast_cover() == 0.0) {
+    panic("clearance did not clear after narrowed leave finished: \{toast_cover()}")
+  }
+  t.dispose()
+}
+
+///|
+test "toaster_node: dual-window disposal keeps surviving window clearance intact" {
+  let main_toasts = signals::signal([toast("w0", "主窗短")])
+  let child_toasts = signals::signal([toast("w1", "甲\n乙\n丙\n丁")])
+  let t = ui::Tester::tree(fn(root) {
+    toaster_node(root, fn() { main_toasts.get() }, fn(_) { 60000.0 }, fn() { 16.0 }, fn(_) { }, fn(_) { }, key="toast-w0", loc="src/controls/toast_node_wbtest_test.pion:w0@ui")
+    |> ignore
+  }, w=800.0, h=600.0, windows_beside=true, theme=ui_theme_now, platform=3, loc="src/controls/toast_node_wbtest_test.pion:dual@ui")
+  t.check_looks(false)
+  ui::set_window_tree(fn(_, _) {
+    fn(root) {
+      toaster_node(root, fn() { child_toasts.get() }, fn(_) { 60000.0 }, fn() { 16.0 }, fn(_) { }, fn(_) { }, key="toast-w1", loc="src/controls/toast_node_wbtest_test.pion:w1@ui")
+      |> ignore
+    }
+  })
+  t.set_window_beside_size(1, 390.0, 600.0)
+  let child = ui::window_open_here("child-toast-iso")
+  if child <= 0 { panic("failed to open child window") }
+  t.run_for(ui::move_most_ms)
+  let c0 = toast_cover()
+  let mut c1 = 0.0
+  t.in_window(child, fn() { c1 = toast_cover() })
+  if !(c0 > 40.0 && c1 > c0 + 30.0) {
+    panic("expected distinct window covers, got c0=\{c0}, c1=\{c1}")
+  }
+  t.close_window_beside(child)
+  t.run_for(ui::move_most_ms)
+  let c0_after = toast_cover()
+  if !((c0_after - c0).abs() <= 0.5) {
+    panic("disposing child window corrupted main window toast_cover: before=\{c0}, after=\{c0_after}")
+  }
+  t.dispose()
+}
+
+///|
+test "toaster_node: borderline short page gains room under a toast without jumping; spare short page stays at 0; new long page stays at top" {
+  // (1) Borderline short page: most == 0 initially, bottom row falls inside the 4-line toast area. It is not scrolled
+  // for it (a page that fits never moves by itself: the replayed flows' rows stay where they were), but gains the room
+  // to be scrolled clear of it.
+  let toasts : signals::Signal[Array[Toast]] = signals::signal([])
+  let scroll_border : view::Scroll = view::Scroll::new()
+  let mut tree_border : Option[view::Tree] = Option::None
+  let t1 = ui::Tester::new(fn(_c) { }, w=390.0, h=420.0, platform=2, loc="src/controls/toast_node_wbtest_test.pion:borderline@ui")
+  t1.check_looks(false)
+  ui::set_view_app(fn(root) {
+    tree_border = Some(root.tree)
+    page_node(root, fn() { "短页" }, fn() { ["body"] }, fn(room, _k) {
+      room.box(fn(col) {
+        col.box(fn(pad) { pad.height(.Is(Some(260.0)), loc="src/controls/toast_node_wbtest_test.pion:bpad@ui") |> ignore }, loc="src/controls/toast_node_wbtest_test.pion:bpadbox@ui") |> ignore
+        button_node(col, fn() { "底行" }, fn() { }, loc="src/controls/toast_node_wbtest_test.pion:brow@ui") |> ignore
+      }, loc="src/controls/toast_node_wbtest_test.pion:bcol@ui")
+      |> ignore
+    }, on_back=fn() { }, frame=fn() { PageFrame::{ back: Some("设置"), top: 0.0, foot: 0.0, named: false } }, scroll=scroll_border)
+    toaster_node(root, fn() { toasts.get() }, fn(_) { 60000.0 }, fn() { 16.0 }, fn(_) { }, fn(_) { }, key="toast-borderline", loc="src/controls/toast_node_wbtest_test.pion:btoast@ui")
+    |> ignore
+  }, theme=ui_theme_now)
+  t1.run_for(ui::move_most_ms)
+  let tr1_tree = collections::opt_unwrap(tree_border)
+  if !(scroll_border.most() <= 0.5 && scroll_border.at(tr1_tree) == 0.0) {
+    panic("borderline setup expected non-scrollable page at 0: most=\{scroll_border.most()}, at=\{scroll_border.at(tr1_tree)}")
+  }
+  let before_btn = collections::opt_unwrap(t1.query(.Button, label="底行")).rect
+  toasts.set([toast("b1", "甲\n乙\n丙\n丁")])
+  t1.frame()
+  t1.run_for(motion::presence_in_ms)
+  let tr_b = collections::opt_unwrap(t1.query(.Status, label="甲\n乙\n丙\n丁")).rect
+  if !(before_btn.1 + before_btn.3 > tr_b.1) {
+    panic("borderline setup expected row bottom=\{before_btn.1 + before_btn.3} to overlap toast top=\{tr_b.1}")
+  }
+  if !(scroll_border.most() > 0.5 && scroll_border.at(tr1_tree) == 0.0) {
+    panic("borderline short page expected room to scroll and no jump: most=\{scroll_border.most()}, at=\{scroll_border.at(tr1_tree)}")
+  }
+  let still_btn = collections::opt_unwrap(t1.query(.Button, label="底行")).rect
+  if !((still_btn.1 - before_btn.1).abs() <= 0.5) {
+    panic("borderline bottom row moved by itself: before y=\{before_btn.1}, after y=\{still_btn.1}")
+  }
+  scroll_border.put(scroll_border.most())
+  t1.run_for(ui::move_most_ms)
+  let after_btn = collections::opt_unwrap(t1.query(.Button, label="底行")).rect
+  if !(after_btn.1 + after_btn.3 <= tr_b.1) {
+    panic("borderline bottom row y+h=\{after_btn.1 + after_btn.3} still under toast top=\{tr_b.1} at the page's foot")
+  }
+  t1.dispose()
+
+  // (2) Short page with ample spare bottom room: remains at 0 with zero jump on toast.
+  let toasts2 : signals::Signal[Array[Toast]] = signals::signal([])
+  let scroll_spare : view::Scroll = view::Scroll::new()
+  let mut tree_spare : Option[view::Tree] = Option::None
+  let t2 = ui::Tester::new(fn(_c) { }, w=390.0, h=420.0, platform=2, loc="src/controls/toast_node_wbtest_test.pion:spare@ui")
+  t2.check_looks(false)
+  ui::set_view_app(fn(root) {
+    tree_spare = Some(root.tree)
+    page_node(root, fn() { "余量页" }, fn() { ["body"] }, fn(room, _k) {
+      button_node(room, fn() { "顶行" }, fn() { }, loc="src/controls/toast_node_wbtest_test.pion:srow@ui") |> ignore
+    }, on_back=fn() { }, frame=fn() { PageFrame::{ back: Some("设置"), top: 0.0, foot: 0.0, named: false } }, scroll=scroll_spare)
+    toaster_node(root, fn() { toasts2.get() }, fn(_) { 60000.0 }, fn() { 16.0 }, fn(_) { }, fn(_) { }, key="toast-spare", loc="src/controls/toast_node_wbtest_test.pion:stoast@ui")
+    |> ignore
+  }, theme=ui_theme_now)
+  t2.run_for(ui::move_most_ms)
+  let tr2_tree = collections::opt_unwrap(tree_spare)
+  toasts2.set([toast("s1", "甲\n乙\n丙\n丁")])
+  t2.frame()
+  t2.run_for(motion::presence_in_ms)
+  if !(scroll_spare.most() <= 0.5 && scroll_spare.at(tr2_tree) == 0.0) {
+    panic("spare short page should stay at 0: most=\{scroll_spare.most()}, at=\{scroll_spare.at(tr2_tree)}")
+  }
+  t2.dispose()
+
+  // (3) Long page opened while a toast is already visible: stays at top (0), never jumps to bottom.
+  let toasts3 = signals::signal([toast("p1", "甲\n乙\n丙\n丁")])
+  let show_long = signals::signal(false)
+  let scroll_long : view::Scroll = view::Scroll::new()
+  let mut tree_long : Option[view::Tree] = Option::None
+  let t3 = ui::Tester::new(fn(_c) { }, w=390.0, h=420.0, platform=2, loc="src/controls/toast_node_wbtest_test.pion:newlong@ui")
+  t3.check_looks(false)
+  ui::set_view_app(fn(root) {
+    tree_long = Some(root.tree)
+    root.show(fn() { show_long.get() }, at_once=true, fn(holder) {
+      page_node(holder, fn() { "新长页" }, fn() { collections::arr_makei(30, fn(i) { "b\{i}" }) }, fn(room, k) {
+        button_node(room, fn() { k }, fn() { }, loc="src/controls/toast_node_wbtest_test.pion:lrow@ui") |> ignore
+      }, on_back=fn() { }, frame=fn() { PageFrame::{ back: Some("设置"), top: 0.0, foot: 0.0, named: false } }, scroll=scroll_long)
+    }, loc="src/controls/toast_node_wbtest_test.pion:lshow@ui")
+    toaster_node(root, fn() { toasts3.get() }, fn(_) { 60000.0 }, fn() { 16.0 }, fn(_) { }, fn(_) { }, key="toast-newlong", loc="src/controls/toast_node_wbtest_test.pion:ltoast@ui")
+    |> ignore
+  }, theme=ui_theme_now)
+  t3.run_for(ui::move_most_ms)
+  show_long.set(true)
+  t3.run_for(ui::move_most_ms)
+  let tr3_tree = collections::opt_unwrap(tree_long)
+  if !(scroll_long.most() > 100.0 && scroll_long.at(tr3_tree) == 0.0) {
+    panic("newly opened long page with existing toast jumped: most=\{scroll_long.most()}, at=\{scroll_long.at(tr3_tree)}")
+  }
+  // (its room given once it is placed, though the toast did not change: its last row clears the toast at its foot)
+  scroll_long.put(scroll_long.most())
+  t3.run_for(ui::move_most_ms)
+  let tr3 = collections::opt_unwrap(t3.query(.Status, label="甲\n乙\n丙\n丁")).rect
+  let last3 = collections::opt_unwrap(t3.query(.Button, label="b29")).rect
+  if !(last3.1 + last3.3 <= tr3.1) {
+    panic("long page opened under a toast got no room: last row y+h=\{last3.1 + last3.3}, toast top=\{tr3.1}")
+  }
+  t3.dispose()
+}
+
+///|
+/// A long page of 30 rows `b0`..`b29` as page_node lays it, `scroll` its scroll, kept in the tree `tree`.
+fn foot_long_page(holder : view::View, scroll : view::Scroll) -> Unit {
+  page_node(holder, fn() { "长页" }, fn() { collections::arr_makei(30, fn(i) { "b\{i}" }) }, fn(room, k) {
+    button_node(room, fn() { k }, fn() { }, loc="src/controls/toast_node_wbtest_test.pion:frow@ui") |> ignore
+  }, on_back=fn() { }, frame=fn() { PageFrame::{ back: Some("设置"), top: 0.0, foot: 0.0, named: false } }, scroll=scroll)
+  |> ignore
+}
+
+///|
+test "toast_foot_room: a page moved into and out of the toasts' way in a window of one size gains and gives back its room" {
+  let toasts = signals::signal([toast("m1", "甲\n乙\n丙\n丁")])
+  let left = signals::signal(0.0)
+  let tall = signals::signal(420.0)
+  let scroll : view::Scroll = view::Scroll::new()
+  let mut move_tree : Option[view::Tree] = Option::None
+  let t = ui::Tester::new(fn(_c) { }, w=800.0, h=420.0, platform=2, loc="src/controls/toast_node_wbtest_test.pion:move@ui")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    move_tree = Some(root.tree)
+    root.box(fn(line) {
+      line.row(.Is(true), loc="src/controls/toast_node_wbtest_test.pion:mline@ui") |> ignore
+      line.box(fn(gap) { gap.width(.By(fn() { Some(left.get()) }), loc="src/controls/toast_node_wbtest_test.pion:mgap@ui") |> ignore }, loc="src/controls/toast_node_wbtest_test.pion:mgapbox@ui") |> ignore
+      line.box(fn(holder) {
+        holder.width(.Is(Some(300.0)), loc="src/controls/toast_node_wbtest_test.pion:mw@ui").max_width(.Is(Some(300.0)), loc="src/controls/toast_node_wbtest_test.pion:mmw@ui").height(.By(fn() { Some(tall.get()) }), loc="src/controls/toast_node_wbtest_test.pion:mh@ui") |> ignore
+        foot_long_page(holder, scroll)
+      }, loc="src/controls/toast_node_wbtest_test.pion:mholder@ui") |> ignore
+    }, loc="src/controls/toast_node_wbtest_test.pion:mbox@ui") |> ignore
+    toaster_node(root, fn() { toasts.get() }, fn(_) { 60000.0 }, fn() { 16.0 }, fn(_) { }, fn(_) { }, key="toast-move", loc="src/controls/toast_node_wbtest_test.pion:mtoast@ui")
+    |> ignore
+  }, theme=ui_theme_now)
+  t.run_for(ui::move_most_ms)
+  let tr_tree = collections::opt_unwrap(move_tree)
+  let tr = collections::opt_unwrap(t.query(.Status, label="甲\n乙\n丙\n丁")).rect
+  if !(tr.0 > 300.0) {
+    panic("setup expected the toast clear of the page's 300 at its left: toast x=\{tr.0}")
+  }
+  // (each row measured once, at its foot and back: what it scrolls is then what its rows are, no estimate)
+  scroll.put(scroll.most())
+  t.run_for(ui::move_most_ms)
+  scroll.put(scroll.most())
+  t.run_for(ui::move_most_ms)
+  t.drag(150.0, 100.0, 150.0, 300.0, steps=8)
+  t.run_for(ui::move_most_ms * 3.0)
+  scroll.put(scroll.most())
+  t.run_for(ui::move_most_ms)
+  scroll.put(scroll.most())
+  t.run_for(ui::move_most_ms)
+  let most0 = scroll.most()
+  scroll.put(0.0)
+  t.run_for(ui::move_most_ms)
+  if !(most0 > 100.0) { panic("setup expected a long page: most=\{most0}") }
+  // (moved across into its way: the room to scroll its last row clear of it)
+  left.set(tr.0 - 100.0)
+  t.run_for(ui::move_most_ms)
+  if !(scroll.most() > most0 + 20.0) {
+    panic("page moved across into the toast's way got no room: most=\{scroll.most()} vs \{most0}")
+  }
+  scroll.put(scroll.most())
+  t.run_for(ui::move_most_ms)
+  let last_in = collections::opt_unwrap(t.query(.Button, label="b29")).rect
+  if !(last_in.1 + last_in.3 <= tr.1) {
+    panic("page moved across into the toast's way: last row y+h=\{last_in.1 + last_in.3} under toast top=\{tr.1}")
+  }
+  // (moved back out of it while standing in that room: kept, the page not moved, till it rests out of it)
+  let at_in = scroll.at(tr_tree)
+  let most_kept = scroll.most()
+  left.set(0.0)
+  t.run_for(ui::move_most_ms * 3.0)
+  if !((scroll.at(tr_tree) - at_in).abs() <= 0.01 && (scroll.most() - most_kept).abs() <= 0.5) {
+    panic("page moved out of the toast's way while in its room moved or lost it: at=\{scroll.at(tr_tree)} vs \{at_in}, most=\{scroll.most()} vs \{most_kept}")
+  }
+  t.drag(150.0, 100.0, 150.0, 300.0, steps=8)
+  t.run_for(ui::move_most_ms * 3.0)
+  scroll.put(scroll.most())
+  t.run_for(ui::move_most_ms)
+  scroll.put(scroll.most())
+  t.run_for(ui::move_most_ms)
+  if !((scroll.most() - most0).abs() <= 1.0) {
+    panic("page moved across out of the toast's way kept its room once it rested out of it: most=\{scroll.most()} vs \{most0}")
+  }
+  // (its foot moved up above the toasts, then down into their way, across nothing: room given back, then again)
+  left.set(tr.0 - 100.0)
+  t.run_for(ui::move_most_ms * 3.0)
+  let most_in = scroll.most()
+  if !(most_in > most0 + 20.0) { panic("page moved back into the toast's way got no room: most=\{most_in} vs \{most0}") }
+  tall.set(tr.1 - 20.0)
+  t.run_for(ui::move_most_ms * 3.0)
+  let short_most = scroll.most()
+  let short_want = most0 + (420.0 - (tr.1 - 20.0))
+  if !((short_most - short_want).abs() <= 1.0) {
+    panic("page whose foot went up above the toast kept its room: most=\{short_most}, want \{short_want}")
+  }
+  tall.set(420.0)
+  t.run_for(ui::move_most_ms * 3.0)
+  if !((scroll.most() - most_in).abs() <= 1.0) {
+    panic("page whose foot came down into the toast's way got no room: most=\{scroll.most()}, want \{most_in}")
+  }
+  scroll.put(scroll.most())
+  t.run_for(ui::move_most_ms)
+  let last_down = collections::opt_unwrap(t.query(.Button, label="b29")).rect
+  if !(last_down.1 + last_down.3 <= tr.1) {
+    panic("page whose foot came down: last row y+h=\{last_down.1 + last_down.3} under toast top=\{tr.1}")
+  }
+  t.dispose()
+}
+
+///|
+test "toast_foot_room: the page never moves as a toast goes; room let go once it rests out of it; a taller toast followed at the foot; a glide never stopped" {
+  let text = "甲\n乙\n丙\n丁"
+  let toasts : signals::Signal[Array[Toast]] = signals::signal([])
+  let shown = signals::signal(true)
+  let scroll : view::Scroll = view::Scroll::new()
+  let mut tree : Option[view::Tree] = Option::None
+  let mut wrap : Option[view::View] = Option::None
+  let t = ui::Tester::new(fn(_c) { }, w=390.0, h=420.0, platform=2, loc="src/controls/toast_node_wbtest_test.pion:keep@ui")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    tree = Some(root.tree)
+    root.box(fn(w) {
+      wrap = Some(w)
+      w.show(fn() { shown.get() }, at_once=true, fn(holder) { foot_long_page(holder, scroll) }, loc="src/controls/toast_node_wbtest_test.pion:kshow@ui") |> ignore
+    }, loc="src/controls/toast_node_wbtest_test.pion:kwrap@ui") |> ignore
+    toaster_node(root, fn() { toasts.get() }, fn(_) { 60000.0 }, fn() { 16.0 }, fn(_) { }, fn(_) { }, key="toast-keep", loc="src/controls/toast_node_wbtest_test.pion:ktoast@ui")
+    |> ignore
+  }, theme=ui_theme_now)
+  t.run_for(ui::move_most_ms)
+  let tr_tree = collections::opt_unwrap(tree)
+  let page_wrap = collections::opt_unwrap(wrap)
+  // (each row measured once at its foot, then dragged up once: its head then folded as a dragged page's is, what it
+  // scrolls from here on the same, no estimate)
+  scroll.put(scroll.most())
+  t.run_for(ui::move_most_ms)
+  scroll.put(scroll.most())
+  t.run_for(ui::move_most_ms)
+  t.drag(195.0, 120.0, 195.0, 320.0, steps=8)
+  t.run_for(ui::move_most_ms * 3.0)
+  scroll.put(scroll.most())
+  t.run_for(ui::move_most_ms)
+  scroll.put(scroll.most())
+  t.run_for(ui::move_most_ms)
+  let most0 = scroll.most()
+  // (3) at its foot, a toast, then a taller stack: followed, its last row clear of the newest toast's top
+  toasts.set([toast("k1", "一行")])
+  t.run_for(ui::move_most_ms * 3.0)
+  toasts.set([toast("k1", "一行"), toast("k2", text)])
+  t.run_for(ui::move_most_ms * 3.0)
+  let top2 = collections::opt_unwrap(t.query(.Status, label="一行")).rect
+  let last2 = collections::opt_unwrap(t.query(.Button, label="b29")).rect
+  if !(scroll.at(tr_tree) >= scroll.most() - 0.5 && last2.1 + last2.3 <= top2.1 + 0.5) {
+    panic("taller stack at the foot not followed: at=\{scroll.at(tr_tree)}, most=\{scroll.most()}, last row y+h=\{last2.1 + last2.3}, toasts' top=\{top2.1}")
+  }
+  let most_kept = scroll.most()
+  // (1) the toasts go: the page stands where it was, every frame, its room kept
+  let at_kept = scroll.at(tr_tree)
+  toasts.set([])
+  for _i = 0; _i < 60; _i = _i + 1 {
+    t.advance(16.0)
+    t.frame()
+    if !((scroll.at(tr_tree) - at_kept).abs() <= 0.01) {
+      panic("the page moved as the toasts went: at=\{scroll.at(tr_tree)} vs \{at_kept} after \{_i} frames")
+    }
+  }
+  if !(toast_cover() == 0.0 && (scroll.most() - most_kept).abs() <= 0.5) {
+    panic("room given back while the page stands in it: cover=\{toast_cover()}, most=\{scroll.most()} vs \{most_kept}")
+  }
+  // (5) waiting for it so, nothing on the page's timeline
+  if !(t.subtree_timeline_count(page_wrap) == 0) {
+    panic("the page waits on a timer while it keeps the room: \{t.subtree_timeline_count(page_wrap)}")
+  }
+  // (2) the person scrolls it up out of the room: let go once at rest, never a step
+  t.drag(195.0, 120.0, 195.0, 320.0, steps=8)
+  let at_let = scroll.at(tr_tree)
+  t.run_for(ui::move_most_ms * 3.0)
+  if !(scroll.at(tr_tree) <= at_let + 0.5 && scroll.at(tr_tree) <= scroll.most()) {
+    panic("the page stepped as its room was let go: at=\{scroll.at(tr_tree)} after \{at_let}, most=\{scroll.most()}")
+  }
+  // (at its foot again, each row measured: what it scrolls is its rows' alone, the room let go)
+  scroll.put(scroll.most())
+  t.run_for(ui::move_most_ms)
+  scroll.put(scroll.most())
+  t.run_for(ui::move_most_ms)
+  if !((scroll.most() - most0).abs() <= 1.0) {
+    panic("room kept after the page rested out of it: most=\{scroll.most()} vs \{most0}")
+  }
+  // (4) a toast comes while the person's glide is on: not stopped
+  scroll.put(scroll.most())
+  t.run_for(ui::move_most_ms)
+  t.drag(195.0, 300.0, 195.0, 100.0, steps=2)
+  t.advance(16.0)
+  t.frame()
+  match scroll.glides_till() {
+    Some(end) => {
+      toasts.set([toast("k3", text)])
+      t.advance(16.0)
+      t.frame()
+      match scroll.glides_till() {
+        Some(end2) =>
+        if !((end2 - end).abs() <= 1.0) {
+          panic("the person's glide was taken over as a toast came: its end \{end} became \{end2}")
+        }
+        Option::None => panic("the person's glide was stopped as a toast came")
+      }
+    }
+    Option::None => {
+      scroll.put(0.0)
+      t.run_for(ui::move_most_ms)
+      t.drag(195.0, 100.0, 195.0, 320.0, steps=2)
+      t.advance(16.0)
+      t.frame()
+      match scroll.glides_till() {
+        Some(end) => {
+          toasts.set([toast("k3", text)])
+          t.advance(16.0)
+          t.frame()
+          if !(scroll.glides_till() is Some(end2) && (end2 - end).abs() <= 1.0) {
+            panic("the person's glide was stopped or taken over as a toast came")
+          }
+        }
+        Option::None => panic("setup expected a quick drag to leave the page gliding")
+      }
+    }
+  }
+  t.run_for(ui::move_most_ms * 3.0)
+  // (5) the page let go of while it keeps room: nothing of it left on the timeline
+  scroll.put(scroll.most())
+  t.run_for(ui::move_most_ms * 3.0)
+  toasts.set([])
+  t.run_for(motion::presence_out_ms + 100.0)
+  shown.set(false)
+  t.run_for(ui::move_most_ms)
+  if !(t.subtree_timeline_count(page_wrap) == 0) {
+    panic("timers left after the page was let go: \{t.subtree_timeline_count(page_wrap)}")
+  }
+  t.dispose()
+}
+
+///|
+/// A page that fits in 420 by itself (a 260 pad and one row `底行`), under a toast taller than what it spares at its
+/// foot: what it gains to scroll is less than the toast's room, so letting that room go leaves nothing to scroll.
+fn foot_fit_page(holder : view::View, scroll : view::Scroll) -> Unit {
+  page_node(holder, fn() { "短页" }, fn() { ["body"] }, fn(room, _k) {
+    room.box(fn(col) {
+      col.box(fn(pad) { pad.height(.Is(Some(260.0)), loc="src/controls/toast_node_wbtest_test.pion:fpad@ui") |> ignore }, loc="src/controls/toast_node_wbtest_test.pion:fpadbox@ui") |> ignore
+      button_node(col, fn() { "底行" }, fn() { }, loc="src/controls/toast_node_wbtest_test.pion:fitrow@ui") |> ignore
+    }, loc="src/controls/toast_node_wbtest_test.pion:fcol@ui")
+    |> ignore
+  }, on_back=fn() { }, frame=fn() { PageFrame::{ back: Some("设置"), top: 0.0, foot: 0.0, named: false } }, scroll=scroll)
+  |> ignore
+}
+
+///|
+test "toast_foot_room: a page that fits lets the room go as the toast goes, unscrolled or scrolled back to its top" {
+  let text = "甲\n乙\n丙\n丁"
+  let toasts : signals::Signal[Array[Toast]] = signals::signal([])
+  let scroll : view::Scroll = view::Scroll::new()
+  let mut tree : Option[view::Tree] = Option::None
+  let t = ui::Tester::new(fn(_c) { }, w=390.0, h=420.0, platform=2, loc="src/controls/toast_node_wbtest_test.pion:fit@ui")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    tree = Some(root.tree)
+    foot_fit_page(root, scroll)
+    toaster_node(root, fn() { toasts.get() }, fn(_) { 60000.0 }, fn() { 16.0 }, fn(_) { }, fn(_) { }, key="toast-fit", loc="src/controls/toast_node_wbtest_test.pion:fittoast@ui")
+    |> ignore
+  }, theme=ui_theme_now)
+  t.run_for(ui::move_most_ms)
+  let tr_tree = collections::opt_unwrap(tree)
+  if !(scroll.most() <= 0.5) { panic("setup expected a page that fits: most=\{scroll.most()}") }
+  // (1) never scrolled: the toast comes and goes, the room goes with it
+  toasts.set([toast("f1", text)])
+  t.run_for(ui::move_most_ms * 3.0)
+  if !(scroll.most() > 0.5 && scroll.at(tr_tree) == 0.0) {
+    panic("setup expected room to scroll under the toast, unmoved: most=\{scroll.most()}, at=\{scroll.at(tr_tree)}")
+  }
+  toasts.set([])
+  t.run_for(motion::presence_out_ms + ui::move_most_ms * 3.0)
+  if !(scroll.most() <= 0.5 && scroll.at(tr_tree) == 0.0) {
+    panic("a page that fits kept the toast's room though it stood at its top: most=\{scroll.most()}, at=\{scroll.at(tr_tree)}")
+  }
+  // (2) scrolled to its foot: kept as the toast goes; the person scrolls back to its top, the room goes
+  toasts.set([toast("f2", text)])
+  t.run_for(ui::move_most_ms * 3.0)
+  scroll.put(scroll.most())
+  t.run_for(ui::move_most_ms)
+  let at_foot = scroll.at(tr_tree)
+  if !(at_foot > 0.5) { panic("setup expected the page scrolled to its foot: at=\{at_foot}") }
+  toasts.set([])
+  t.run_for(motion::presence_out_ms + ui::move_most_ms * 3.0)
+  if !((scroll.at(tr_tree) - at_foot).abs() <= 0.5 && scroll.most() >= at_foot - 0.5) {
+    panic("the page moved or lost its room as the toast went: at=\{scroll.at(tr_tree)} vs \{at_foot}, most=\{scroll.most()}")
+  }
+  t.drag(195.0, 120.0, 195.0, 360.0, steps=8)
+  t.run_for(ui::move_most_ms * 3.0)
+  if !(scroll.most() <= 0.5 && scroll.at(tr_tree) <= 0.5) {
+    panic("room kept after the page was scrolled back to its top and rested: most=\{scroll.most()}, at=\{scroll.at(tr_tree)}")
+  }
+  t.dispose()
+}
+
+///|
+test "toast_foot_room: rows added below a page at rest in the kept room let the room go, the page unmoved" {
+  let toasts : signals::Signal[Array[Toast]] = signals::signal([])
+  let rows = signals::signal(30)
+  let scroll : view::Scroll = view::Scroll::new()
+  let mut tree : Option[view::Tree] = Option::None
+  let t = ui::Tester::new(fn(_c) { }, w=390.0, h=420.0, platform=2, loc="src/controls/toast_node_wbtest_test.pion:grow@ui")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    tree = Some(root.tree)
+    page_node(root, fn() { "长页" }, fn() { collections::arr_makei(rows.get(), fn(i) { "b\{i}" }) }, fn(room, k) {
+      button_node(room, fn() { k }, fn() { }, loc="src/controls/toast_node_wbtest_test.pion:grow_row@ui") |> ignore
+    }, on_back=fn() { }, frame=fn() { PageFrame::{ back: Some("设置"), top: 0.0, foot: 0.0, named: false } }, scroll=scroll)
+    |> ignore
+    toaster_node(root, fn() { toasts.get() }, fn(_) { 60000.0 }, fn() { 16.0 }, fn(_) { }, fn(_) { }, key="toast-grow", loc="src/controls/toast_node_wbtest_test.pion:growtoast@ui")
+    |> ignore
+  }, theme=ui_theme_now)
+  t.run_for(ui::move_most_ms)
+  let tr_tree = collections::opt_unwrap(tree)
+  // (each row measured at the foot, as the keep test does: what it scrolls then its rows' alone, no estimate)
+  scroll.put(scroll.most())
+  t.run_for(ui::move_most_ms)
+  scroll.put(scroll.most())
+  t.run_for(ui::move_most_ms)
+  let most0 = scroll.most()
+  let row_h = collections::opt_unwrap(t.query(.Button, label="b29")).rect.3
+  toasts.set([toast("g1", "一行")])
+  t.run_for(ui::move_most_ms * 3.0)
+  let most_kept = scroll.most()
+  if !(most_kept > most0 + 0.5 && scroll.at(tr_tree) >= most_kept - 0.5) {
+    panic("setup expected the toast's room followed at the foot: most=\{most_kept} vs \{most0}, at=\{scroll.at(tr_tree)}")
+  }
+  toasts.set([])
+  t.run_for(motion::presence_out_ms + ui::move_most_ms * 3.0)
+  let at_kept = scroll.at(tr_tree)
+  if !((scroll.most() - most_kept).abs() <= 0.5) {
+    panic("setup expected the room kept while the page rests in it: most=\{scroll.most()} vs \{most_kept}")
+  }
+  // (rows come in below while the page rests there, nothing scrolled: out of the kept room now, so it is let go)
+  rows.set(33)
+  t.run_for(ui::move_most_ms * 3.0)
+  if !((scroll.at(tr_tree) - at_kept).abs() <= 0.5) {
+    panic("the page moved as rows came in below it: at=\{scroll.at(tr_tree)} vs \{at_kept}")
+  }
+  let want = most0 + 3.0 * row_h
+  if !((scroll.most() - want).abs() <= 1.0) {
+    panic("room kept after rows came in below the page at rest: most=\{scroll.most()}, rows alone \{want}")
+  }
+  t.dispose()
+}
+
+///|
+test "toaster_node: a toast come under another moves it from where it is, the 8 between them opening with it" {
+  for comma in [true, false] {
+    set_comma_look(comma)
+    let toasts = signals::signal([toast("t1", "已保存到相册")])
+    let t = ui::Tester::new(fn(_c) { }, w=560.0, h=400.0, platform=2, loc="src/controls/toast_node_wbtest_test.pion:under@ui")
+    ui::set_view_app(fn(root) {
+      toaster_node(root, fn() { toasts.get() }, fn(_) { 60000.0 }, fn() { 16.0 }, fn(_) { }, fn(_) { }, key="toast-under-test", loc="src/controls/toast_node_wbtest_test.pion:under-node@ui")
+      |> ignore
+    }, theme=ui_theme_now)
+    t.run_for(ui::move_most_ms)
+    let top = fn() {
+      for w in t.words() {
+        if w.0 == "已保存到相册" { return w.2 }
+      }
+      panic("comma=\{comma}: the first toast is gone")
+    }
+    let rest = top()
+    toasts.set([toast("t1", "已保存到相册"), toast("t2", "已复制")])
+    // (the frame it comes in: none of its way gone yet)
+    t.draw()
+    if (top() - rest).abs() > 0.5 { panic("comma=\{comma}: from \{rest} to \{top()} at once") }
+    t.run_for(ui::move_most_ms)
+    if rest - top() < 8.0 + 20.0 { panic("comma=\{comma}: from \{rest} to \{top()} in the end") }
+    t.dispose()
+  }
+  set_comma_look(false)
 }

@@ -1,0 +1,53 @@
+import "base_codec"
+import "effect"
+
+test "vault refusals keep spreading after a box, vault or item fails" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let core = vt_core(rt, "vt-refusals", st, VtHost::new())
+  let lines : Array[String] = []
+  core.set_vault_warning(fn(line : String) -> Unit { lines.push(line) })
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let id = vt_made(core, st)
+  for n in 2..<4 {
+    let _ = vt_ok(vt_call(core, n, "vault.putItem", "{" + vt_ws() + ",\"vault\":\"" + id + "\",\"plain\":{\"kind\":\"token\",\"name\":\"secret-sentinel" + n.to_string() + "\",\"fields\":{\"value\":\"a\"}}}"))
+  }
+  st.vaults.clear()
+  st.items.clear()
+  st.boxes.clear()
+  st.routes.set("PUT /vault/boxes", (403, "{\"code\":\"vault_not_device\",\"error\":\"a device publishes its own box certificate\"}"))
+  st.routes.set("PUT /vault/vaults?copy=1", (400, "{\"code\":\"vault_invalid\",\"error\":\"a vault, as JSON\"}"))
+  st.routes.set("PUT /vault/items?copy=1", (409, "{\"code\":\"vault_conflict\",\"error\":\"secret-sentinel\"}"))
+  core.station_stream_opened(vt_addr())
+  let _ = rt.run_ready()
+  vt_must(st.count("PUT /vault/items?copy=1") == 0, "skip items of a refused vault")
+  st.routes.remove("PUT /vault/vaults?copy=1")
+  core.vault_spread(vt_addr(), None)
+  let _ = rt.run_ready()
+  vt_must(st.count("PUT /vault/items?copy=1") >= 2, "continue after item conflict")
+  for want in [("/vault/boxes", 403L, "vault_not_device"), ("/vault/vaults?copy=1", 400L, "vault_invalid"), ("/vault/items?copy=1", 409L, "vault_conflict")] {
+    let mut found = false
+    for row in core.vault_refusals() {
+      if vj_text(row, "path") == want.0 && vj_num(row, "status") == want.1 && vj_text(row, "code") == want.2 && vj_text(row, "station") == LW_ST {
+        found = true
+      }
+    }
+    vt_must(found, "missing " + want.0)
+  }
+  vt_must(lines.length() >= 4 && !lines.join("").contains("secret-sentinel"), "only fixed reasons forwarded")
+  let gone = "the box certificate's device is not an app device in the lock"
+  core.vault_note_refusal(vt_addr(), "/vault/boxes", 400, base_codec::json_obj([
+    ("code", base_codec::json_str("vault_invalid")), ("error", base_codec::json_str(gone)),
+    ("errorCode", base_codec::json_obj([("key", base_codec::json_str("station.refused.vault.keyDeviceGone"))])),
+  ]))
+  vt_must(lines[lines.length() - 1].contains(gone) && lines[lines.length() - 1].contains("station.refused.vault.keyDeviceGone"), "preserve missing device reason")
+  for n in 0..<40 {
+    core.vault_note_refusal(vt_addr(), "/vault/boxes", 400 + n, base_codec::json_null())
+  }
+  core.vault_note_refusal(vt_addr(), "/vault/reset", 0, base_codec::json_null())
+  let rows = core.vault_refusals()
+  vt_must(rows.length() == 32 && vj_num(rows[0], "status") == 408L && vj_num(rows[31], "status") == 439L, "disconnects do not evict the last 32 refusals")
+  rows.clear()
+  vt_must(core.vault_refusals().length() == 32, "snapshot")
+}

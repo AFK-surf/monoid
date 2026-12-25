@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "signals"
@@ -9,7 +10,9 @@ import "signals"
 // core changes them item by item (@core.Sub::keyed's @signals.KeyedList), each read as a Message only as its item
 // changes. So an in-place update to one message tells what reads that message and nothing else: no reader walks the
 // chat, and what one change costs is the same in a chat of 50 messages as in one of 5,000. What reads the chat whole
-// (view_of_chat: the old page, a chat's sheets) reads it as before.
+// (view_of_chat: the old page, a chat's sheets) reads it as before. A chat handed typed (chat_typed.pion) keeps its
+// messages by key as the core read them (`typed`), each read into JSON only as it is read as a Message, and what the
+// list reads of every message (ChatMessages::said, slices) read of what the core read of it.
 
 struct ChatTsIndex {
   keys : Array[String]
@@ -22,29 +25,91 @@ struct ChatTsIndex {
 /// only as its item changes (the same item, the same Message).
 pub struct ChatMessages {
   priv list : signals::KeyedList[String, codec::Json]
+  // (where its chat comes typed: its messages as the core read them, by the same keys; empty while it comes as JSON,
+  // as `list` is while it comes typed)
+  priv typed : Option[signals::KeyedList[String, core_bus::TypedChatMsg]]
   priv read : collections::OrderedMap[String, (codec::Json, Message)]
+  // (each message handed typed as read into JSON, with what it was read of: apart from `read`, which JSON items fill)
+  priv typed_read : collections::OrderedMap[String, (core_bus::TypedChatMsg, codec::Json)]
+  // (what the list read of each message beside its words (said), with what it was read of: its JSON or the core's)
+  priv said_read : collections::OrderedMap[String, (SaidOf, ChatSaid)]
   priv mut ts_index : Option[ChatTsIndex]
+}
+
+///|
+/// What a message's ChatSaid was read of (ChatMessages' said_read): its JSON, or what the core read of it.
+enum SaidOf {
+  Json(codec::Json)
+  Typed(core_bus::TypedChatMsg)
+}
+
+///|
+/// ChatSaid of message `k`, its JSON `j`: as read where it is the same item.
+fn ChatMessages::said_json(self : ChatMessages, k : String, j : codec::Json) -> ChatSaid {
+  match collections::ordered_map_get_mapkey(self.said_read, k) {
+    Some((SaidOf::Json(was), s)) if physical_equal(was, j) => s
+    _ => {
+      let s = chat_said_of_json(j)
+      self.said_read.set(k, (SaidOf::Json(j), s))
+      s
+    }
+  }
+}
+
+///|
+/// ChatSaid of message `k` handed typed (`m`): as read where it is the same message.
+fn ChatMessages::said_typed(self : ChatMessages, k : String, m : core_bus::TypedChatMsg) -> ChatSaid {
+  match collections::ordered_map_get_mapkey(self.said_read, k) {
+    Some((SaidOf::Typed(was), s)) if physical_equal(was, m) => s
+    _ => {
+      let s = chat_said_of_typed(m)
+      self.said_read.set(k, (SaidOf::Typed(m), s))
+      s
+    }
+  }
 }
 
 ///|
 /// Its keys in order: what reads them is told as one comes, goes or moves, never as a message changes.
 pub fn ChatMessages::keys(self : ChatMessages) -> Array[String] {
-  self.list.keys()
+  match self.typed {
+    Some(t) => {
+      let tk = t.keys()
+      let jk = self.list.keys()
+      if tk.length() > 0 { tk } else { jk }
+    }
+    Option::None => self.list.keys()
+  }
 }
 
 ///|
 /// Its keys in order as they stand, read by nothing.
 pub fn ChatMessages::peek_keys(self : ChatMessages) -> Array[String] {
-  self.list.peek_keys()
+  match self.typed {
+    Some(t) if t.peek_keys().length() > 0 => t.peek_keys()
+    _ => self.list.peek_keys()
+  }
 }
 
 ///|
 /// Message `k` (none where it is not there): what reads it is told as that message changes, comes or goes.
 pub fn ChatMessages::get(self : ChatMessages, k : String) -> Option[Message] {
+  match self.typed {
+    Some(t) =>
+    match t.get(k) {
+      Some(m) => return Some(self.of_typed(k, m))
+      Option::None => ()
+    }
+    Option::None => ()
+  }
   match self.list.get(k) {
-    Option::Some(j) => Some(self.of(k, j))
+    Option::Some(j) => {
+      self.typed_read.remove(k)
+      Some(self.of(k, j))
+    }
     Option::None => {
       self.read.remove(k)
+      self.typed_read.remove(k)
       Option::None
     }
   }
@@ -52,17 +117,92 @@ pub fn ChatMessages::get(self : ChatMessages, k : String) -> Option[Message] {
 
 ///|
 /// Message `k`'s item as the core keeps it, its JSON (none where it is not there), not read as a Message: what reads it
-/// is told as that message changes, comes or goes. For what is worked out of a field or two of every message the list
-/// holds (which rows each is shown in), so that only those that show are read whole (get).
+/// is told as that message changes, comes or goes. One handed typed is read into JSON for it (as get reads it): what
+/// reads a field or two of every message the list holds reads ChatMessages::said and slices instead.
 pub fn ChatMessages::raw(self : ChatMessages, k : String) -> Option[codec::Json] {
+  match self.typed {
+    Some(t) =>
+    match t.get(k) {
+      Some(m) => return Some(self.typed_json(k, m))
+      Option::None => ()
+    }
+    Option::None => ()
+  }
   self.list.get(k)
+}
+
+///|
+/// What the list reads of message `k` beside its words (ChatSaid), never reading it whole: what reads it is told as
+/// that message changes, comes or goes.
+pub fn ChatMessages::said(self : ChatMessages, k : String) -> Option[ChatSaid] {
+  match self.typed {
+    Some(t) =>
+    match t.get(k) {
+      Some(m) => return Some(self.said_typed(k, m))
+      Option::None => ()
+    }
+    Option::None => ()
+  }
+  match self.list.get(k) {
+    Some(j) => Some(self.said_json(k, j))
+    Option::None => {
+      self.said_read.remove(k)
+      Option::None
+    }
+  }
+}
+
+///|
+/// ChatMessages::said of message `k` as it stands, read by nothing.
+pub fn ChatMessages::peek_said(self : ChatMessages, k : String) -> Option[ChatSaid] {
+  match self.typed {
+    Some(t) =>
+    match t.peek(k) {
+      Some(m) => return Some(self.said_typed(k, m))
+      Option::None => ()
+    }
+    Option::None => ()
+  }
+  match self.list.peek(k) {
+    Some(j) => Some(self.said_json(k, j))
+    Option::None => Option::None
+  }
+}
+
+///|
+/// How many slices message `k`'s own row is drawn in (chat_said_slices_raw's; 1 where it is not there), never reading
+/// it whole where it came typed with a tree: what reads it is told as that message changes, comes or goes.
+pub fn ChatMessages::slices(self : ChatMessages, k : String) -> Int {
+  match self.typed {
+    Some(t) =>
+    match t.get(k) {
+      Some(m) => return chat_said_slices_typed(m, fn() { self.typed_json(k, m) })
+      Option::None => ()
+    }
+    Option::None => ()
+  }
+  match self.list.get(k) {
+    Some(j) => chat_said_slices_raw(j)
+    Option::None => 1
+  }
 }
 
 ///|
 /// Message `k` as it stands, read by nothing.
 pub fn ChatMessages::peek(self : ChatMessages, k : String) -> Option[Message] {
+  match self.typed {
+    Some(t) =>
+    match t.peek(k) {
+      Some(m) => return Some(self.of_typed(k, m))
+      Option::None => ()
+    }
+    Option::None => ()
+  }
   match self.list.peek(k) {
-    Some(j) => Some(self.of(k, j))
+    Some(j) => {
+      self.typed_read.remove(k)
+      Some(self.of(k, j))
+    }
     Option::None => Option::None
   }
 }
@@ -70,7 +210,39 @@ pub fn ChatMessages::peek(self : ChatMessages, k : String) -> Option[Message] {
 ///|
 /// How many it holds, read by nothing.
 pub fn ChatMessages::count(self : ChatMessages) -> Int {
-  self.list.count()
+  match self.typed {
+    Some(t) => t.count() + self.list.count()
+    Option::None => self.list.count()
+  }
+}
+
+///|
+/// Message `k` handed typed (`m`) read into JSON: as it was where it is the same message, or one that crossed alike
+/// (bus_json_equal: a chat's value come whole anew), else read now (chat_typed_json). Nothing read as a Message.
+fn ChatMessages::typed_json(self : ChatMessages, k : String, m : core_bus::TypedChatMsg) -> codec::Json {
+  match collections::ordered_map_get_mapkey(self.typed_read, k) {
+    Some((t, j)) if physical_equal(t, m) => j
+    Some((t, j)) if core_bus::bus_json_equal(t.raw, m.raw) => {
+      self.typed_read.set(k, (m, j))
+      j
+    }
+    Some((t, j)) => {
+      let next = chat_typed_json_prev(t, j, m)
+      self.typed_read.set(k, (m, next))
+      next
+    }
+    _ => {
+      let j = chat_typed_json(m)
+      self.typed_read.set(k, (m, j))
+      j
+    }
+  }
+}
+
+///|
+/// Message `k` handed typed (`m`) read as a Message (of, of typed_json's JSON).
+fn ChatMessages::of_typed(self : ChatMessages, k : String, m : core_bus::TypedChatMsg) -> Message {
+  self.of(k, self.typed_json(k, m))
 }
 
 ///|
@@ -83,9 +255,9 @@ fn ChatMessages::ts_index_for(self : ChatMessages, keys : Array[String]) -> Chat
       let first_by_ts : collections::OrderedMap[String, String] = collections::ordered_map_new()
       let last_by_ts : collections::OrderedMap[String, String] = collections::ordered_map_new()
       for k in keys {
-        match self.list.peek(k) {
-          Some(j) => {
-            let ts = settings::text(Some(j), "ts")
+        match self.peek_said(k) {
+          Some(said) => {
+            let ts = said.ts
             if !collections::ordered_map_contains_mapkey(first_by_ts, ts) {
               first_by_ts.set(ts, k)
             }
@@ -104,19 +276,19 @@ fn ChatMessages::ts_index_for(self : ChatMessages, keys : Array[String]) -> Chat
 ///|
 /// First message's `seq` matching `ts` in current key order (untracked), without decoding unrelated messages.
 pub fn ChatMessages::first_seq_by_ts(self : ChatMessages, ts : String) -> Option[Double] {
-  let keys = self.list.peek_keys()
+  let keys = self.peek_keys()
   let idx = self.ts_index_for(keys)
   match collections::ordered_map_get_mapkey(idx.first_by_ts, ts) {
     Some(k) =>
-    match self.list.peek(k) {
-      Some(j) if settings::text(Some(j), "ts") == ts => Some(settings::number(Some(j), "seq"))
+    match self.peek_said(k) {
+      Some(j) if j.ts == ts => Some(j.seq)
       _ => {
         self.ts_index = Option::None
         let rebuilt = self.ts_index_for(keys)
         match collections::ordered_map_get_mapkey(rebuilt.first_by_ts, ts) {
           Some(rk) =>
-          match self.list.peek(rk) {
-            Some(rj) if settings::text(Some(rj), "ts") == ts => Some(settings::number(Some(rj), "seq"))
+          match self.peek_said(rk) {
+            Some(rj) if rj.ts == ts => Some(rj.seq)
             _ => Option::None
           }
           Option::None => Option::None
@@ -133,8 +305,8 @@ pub fn ChatMessages::last_key_by_ts(self : ChatMessages, keys : Array[String], t
   let idx = self.ts_index_for(keys)
   match collections::ordered_map_get_mapkey(idx.last_by_ts, ts) {
     Some(k) =>
-    match self.list.peek(k) {
-      Some(j) if settings::text(Some(j), "ts") == ts => Some(k)
+    match self.peek_said(k) {
+      Some(j) if j.ts == ts => Some(k)
       _ => {
         self.ts_index = Option::None
         let rebuilt = self.ts_index_for(keys)
@@ -146,10 +318,16 @@ pub fn ChatMessages::last_key_by_ts(self : ChatMessages, keys : Array[String], t
 }
 
 ///|
-/// Message `k`'s item `j` read: as it was where it is the same item.
+/// Message `k`'s item `j` read: as it was where it is the same item, or one written exactly alike (json_exact: a chat's
+/// value come whole anew, its messages kept as they were read for a page of it opened again: chat_messages_seeds),
+/// then kept with the item it is now, so the next read of it finds it by identity.
 fn ChatMessages::of(self : ChatMessages, k : String, j : codec::Json) -> Message {
   match collections::ordered_map_get_mapkey(self.read, k) {
     Some((was, m)) if physical_equal(was, j) => m
+    Some((was, m)) if json_exact(was, j) => {
+      self.read.set(k, (j, m))
+      m
+    }
     _ => {
       chat_messages_read.v += 1
       let m = message_read(j)
@@ -166,7 +344,8 @@ fn ChatMessages::of(self : ChatMessages, k : String, j : codec::Json) -> Message
 // moved to 00_init_order.pion: chat_messages_read
 
 ///|
-// kept across runs: each kept by its list, which is its subscription's; one whose list is another made again
+// kept by its list, which is its subscription's; one whose list is another made again; emptied as a run begins
+// (chat_seeds_reset)
 // moved to 00_init_order.pion: chat_messages_kept
 
 ///|
@@ -191,7 +370,8 @@ pub fn chat_messages(src : Source, r : ChatRef) -> Option[ChatMessages] {
           None => collections::ordered_map_new()
         }
       }
-      let m = ChatMessages::{ list: list, read: read, ts_index: Option::None }
+      // (its messages handed typed beside the list, where its chat comes so: the app's host's)
+      let m = ChatMessages::{ list, typed: (chat_typed_beside.v)(list), read, typed_read: collections::ordered_map_new(), said_read: collections::ordered_map_new(), ts_index: Option::None }
       chat_messages_kept.set(key, m)
       Some(m)
     }
@@ -202,7 +382,7 @@ pub fn chat_messages(src : Source, r : ChatRef) -> Option[ChatMessages] {
 /// What `ms` read of its messages that its list holds now (ChatMessages' `read`, those gone from it left out).
 fn chat_messages_read_of(ms : ChatMessages) -> collections::OrderedMap[String, (codec::Json, Message)] {
   let read : collections::OrderedMap[String, (codec::Json, Message)] = collections::ordered_map_new()
-  for k in ms.list.peek_keys() {
+  for k in ms.peek_keys() {
     match collections::ordered_map_get_mapkey(ms.read, k) {
       Some(p) => read.set(k, p)
       Option::None => ()
@@ -227,9 +407,14 @@ fn chat_messages_read_of(ms : ChatMessages) -> collections::OrderedMap[String, (
 // moved to 00_init_order.pion: chat_head_seeds
 
 ///|
-/// The head kept of the chat whose value `v` is (chat_head_seeds): one whose value is it, or whose people's or agents'
-/// are the same JSON as its (the newest first); none else.
-fn chat_head_seed(v : codec::Json) -> Option[ChatHead] {
+/// The head kept of the chat whose value `v` is (chat_head_seeds): the one kept by its key (`key`, chat_params_key's: a
+/// value come whole anew, none of its JSON the same), never another chat's, though it shares JSON with it (another
+/// station's of the same people); with no key, one whose value is it, or whose people's or agents' are the same JSON as
+/// its (the newest first); none else.
+fn chat_head_seed(key : String, v : codec::Json) -> Option[ChatHead] {
+  if key != "" {
+    return seeds_peek(chat_head_seeds, key)
+  }
   let s = Some(v)
   let mut i = chat_head_seeds.length() - 1
   while i >= 0 {
@@ -287,6 +472,19 @@ fn seeds_put[T](seeds : Array[(String, T)], key : String, value : T) -> Unit {
 }
 
 ///|
+/// What `seeds` keeps for `key`, left in it.
+fn seeds_peek[T](seeds : Array[(String, T)], key : String) -> Option[T] {
+  let mut i = seeds.length() - 1
+  while i >= 0 {
+    if seeds[i].0 == key {
+      return Some(seeds[i].1)
+    }
+    i -= 1
+  }
+  Option::None
+}
+
+///|
 /// What `seeds` keeps for `key`, taken out of it.
 fn seeds_take[T](seeds : Array[(String, T)], key : String) -> Option[T] {
   match collections::arr_search_by(seeds, fn(s) { s.0 == key }) {
@@ -300,13 +498,17 @@ fn seeds_take[T](seeds : Array[(String, T)], key : String) -> Option[T] {
 // moved to 00_init_order.pion: init_chat_keyed
 
 ///|
-/// What was kept of chats read to be read again let go (chat_seeds_put's, chat_opening's).
+/// What was kept of chats read to be read again let go (chat_seeds_put's, chat_opening's, and each chat's messages by
+/// key as they were read: chat_messages_kept, whose read another run's list would take as its own where it is written
+/// alike: ChatMessages::of).
 fn chat_seeds_reset() -> Unit {
+  chat_messages_kept.clear()
   chat_read_seeds.clear()
   chat_head_seeds.clear()
   chat_messages_seeds.clear()
   chat_openings.clear()
   messages_read_last.clear()
+  chat_typed_jsons_last.v = Option::None
 }
 
 ///|
@@ -343,6 +545,7 @@ fn chat_head_same(a : ChatView, b : ChatView) -> Bool {
   a.offline == b.offline &&
   a.offline_note == b.offline_note &&
   a.updating == b.updating &&
+  a.link_cause == b.link_cause &&
   a.moving == b.moving &&
   a.move_failed == b.move_failed &&
   a.cache_cold == b.cache_cold &&
@@ -351,9 +554,11 @@ fn chat_head_same(a : ChatView, b : ChatView) -> Bool {
   a.ask_clear == b.ask_clear &&
   a.archived == b.archived &&
   a.archivable == b.archivable &&
+  a.muted == b.muted &&
   a.pending == b.pending &&
   a.key == b.key &&
   physical_equal(a.asks, b.asks) &&
+  physical_equal(a.mine_asks, b.mine_asks) &&
   physical_equal(a.station_update, b.station_update) &&
   a.me == b.me &&
   physical_equal(a.tabs, b.tabs) &&
@@ -361,8 +566,11 @@ fn chat_head_same(a : ChatView, b : ChatView) -> Bool {
   physical_equal(a.screens, b.screens) &&
   physical_equal(a.opener, b.opener) &&
   physical_equal(a.openers, b.openers) &&
+  a.opened_summary == b.opened_summary &&
   physical_equal(a.opened, b.opened) &&
-  a.opened_text == b.opened_text
+  a.opened_text == b.opened_text &&
+  a.tags == b.tags && a.projects == b.projects && a.projects_writable == b.projects_writable &&
+  a.folders == b.folders && a.pin_folder == b.pin_folder && a.pinned == b.pinned
 }
 
 ///|
@@ -404,21 +612,20 @@ pub fn chat_head(src : Source, r : ChatRef) -> (Option[ChatView], Option[codec::
 ///|
 /// Chat `r`'s topic's value as `src` holds it but its messages (an object of every other field of it, none while it has
 /// none): the same object while each of those fields is the same JSON (the core's deltas keep what they do not touch:
-/// core's delta.mbt), so what reads a field of the chat's head that its view does not say (its row's `place`, its
+/// core's delta.mbt) or one written exactly alike (a value come whole anew: chat_head_json_same), so what reads a field of the chat's head that its view does not say (its row's `place`, its
 /// agents' sessions, `watch`, `xshare`) is told as that changes, never as a word comes into a message.
 pub fn chat_head_json(src : Source, r : ChatRef) -> Option[codec::Json] {
   chat_head_jsons.read(src, chat_inputs_key(r), fn(was) {
     guard src.topic("chat", chat_params(r)).get().value is Some(codec::Json::Object(o)) else { return Option::None }
-    let n = if collections::ordered_map_contains_mapkey(o, "messages") { o.length() - 1 } else { o.length() }
     match was {
-      Option::Some(Option::Some(before)) if (match before { .Object(w) => (w.length() == n && collections::ordered_map_iter_lazy(o).all(fn(kv) { kv.0 == "messages" || (collections::ordered_map_get_mapkey(w, kv.0) is Some(x) && physical_equal(x, kv.1)) })), _ => false }) => match before { .Object(w) => Some(before), _ => panic("unreachable") }
+      Option::Some(Option::Some(before)) if (match before { .Object(w) => chat_head_json_same(o, w), _ => false }) => Some(before)
       _ => {
-        let head : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-        { let it = collections::ordered_map_iter_lazy(o); while true { match (it.next)() { Some((k, x)) => {
-          if k != "messages" {
-            head.set(k, x)
+        let head : collections::OrderedMap[String, codec::Json] = collections::ordered_map_with_capacity_str(o.length())
+        for i in 0..<o.slot_len() {
+          if o.slot_live(i) && o.slot_key(i) != "messages" {
+            head.set(o.slot_key(i), o.slot_val(i))
           }
-        }, None => break } } }
+        }
         Some(codec::Json::Object(head))
       }
     }
@@ -429,6 +636,33 @@ pub fn chat_head_json(src : Source, r : ChatRef) -> Option[codec::Json] {
       _ => false
     }
   })
+}
+
+///|
+/// Whether chat value `o` says, but for its messages, what head `w` (chat_head_json's before) does: each field the same
+/// JSON, or one written exactly alike (a value come whole anew: json_exact). Nothing made to walk them.
+fn chat_head_json_same(o : collections::OrderedMap[String, codec::Json], w : collections::OrderedMap[String, codec::Json]) -> Bool {
+  let n = if collections::ordered_map_contains_mapkey(o, "messages") { o.length() - 1 } else { o.length() }
+  if w.length() != n {
+    return false
+  }
+  for i in 0..<o.slot_len() {
+    if o.slot_live(i) {
+      let k = o.slot_key(i)
+      if k != "messages" {
+        match collections::ordered_map_get_mapkey(w, k) {
+          Some(x) => {
+            let v = o.slot_val(i)
+            if !(physical_equal(x, v) || json_exact(x, v)) {
+              return false
+            }
+          }
+          Option::None => return false
+        }
+      }
+    }
+  }
+  true
 }
 
 ///|
@@ -475,7 +709,14 @@ pub fn chat_keyed_now(r : ChatRef, ms : ChatMessages) -> Bool {
 /// A chat's messages by key of list `list` (a subscription's, Sub::keyed's; a test's own), each read as a Message as it
 /// is asked.
 pub fn chat_messages_of(list : signals::KeyedList[String, codec::Json]) -> ChatMessages {
-  ChatMessages::{ list: list, read: collections::ordered_map_new(), ts_index: Option::None }
+  ChatMessages::{ list, typed: Option::None, read: collections::ordered_map_new(), typed_read: collections::ordered_map_new(), said_read: collections::ordered_map_new(), ts_index: Option::None }
+}
+
+///|
+/// A chat's messages by key of list `list` and, beside it, of `typed` (a subscription's Sub::typed_messages; a test's
+/// own): each read as a Message as it is asked, one handed typed read into JSON then.
+pub fn chat_messages_typed_of(list : signals::KeyedList[String, codec::Json], typed : signals::KeyedList[String, core_bus::TypedChatMsg]) -> ChatMessages {
+  ChatMessages::{ list, typed: Some(typed), read: collections::ordered_map_new(), typed_read: collections::ordered_map_new(), said_read: collections::ordered_map_new(), ts_index: Option::None }
 }
 
 ///|
@@ -519,15 +760,18 @@ pub fn chat_sent_card(r : ChatRef, ms : ChatMessages) -> Option[(String, Message
   let keys = ms.keys()
   let mut i = keys.length() - 1
   let mut card : Option[(String, Message)] = Option::None
+  // (looked for by what the list reads of each message, the one with a card alone read whole)
   while i >= 0 {
-    match ms.get(keys[i]) {
-      Option::Some(m) if m.card is Some(_) => {
-        card = Some((keys[i], m))
+    match ms.said(keys[i]) {
+      Option::Some(s) if s.has_card => {
+        match ms.get(keys[i]) {
+          Option::Some(m) => card = Some((keys[i], m))
+          Option::None => ()
+        }
         break
       }
       // (a person's words after the last card: the core's word stands)
-      // (a person's words after the last card: the core's word stands)
-      Option::Some(m) if m.author_kind == "person" => return Option::None
+      Option::Some(s) if s.author_kind == "person" => return Option::None
       _ => ()
     }
     i = i - 1

@@ -2,6 +2,7 @@
 // compatible with `client/core-ts/src/protocol.ts`, wired to Slice 1 local read-only store queries.
 
 import "base_codec"
+import "core_bus"
 import "store"
 
 pub struct Topic {
@@ -116,7 +117,6 @@ fn param_fits(v : base_codec::Json, kind : ParamKind) -> Bool {
 
 fn is_valid_station_part(part : String) -> Bool {
   part == "archiving" ||
-  part == "automaticDecisions" ||
   part == "profiles" ||
   part == "machineLogins" ||
   part == "logins" ||
@@ -131,6 +131,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   name == "prefs" ||
   name == "doing" ||
   name == "adbShare" ||
+  name == "handover" ||
   name == "releases" ||
   name == "fonts" ||
   name == "lockPrompts" ||
@@ -149,7 +150,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   name == "passwords" ||
   name == "driveTransfers" ||
   name == "filesTabs" ||
-  name == "hubNet" {
+  name == "linkRooms" {
     return Some([("workspace", req_s.0, req_s.1)])
   }
   if name == "link" ||
@@ -158,18 +159,13 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   name == "host" ||
   name == "memory" ||
   name == "presets" ||
-  name == "profilePace" ||
   name == "net" ||
   name == "way" ||
-  name == "threads" ||
-  name == "chatRows" ||
   name == "jobs" ||
   name == "machineLogins" ||
   name == "stationNet" ||
   name == "stationDiag" ||
   name == "connection" ||
-  name == "archivedRows" ||
-  name == "stationUsage" ||
   name == "stationRates" ||
   name == "stationResources" ||
   name == "adbCard" ||
@@ -188,14 +184,9 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("module", ParamKind::PStr, ParamHow::HDef),
       ("limit", ParamKind::PU32, ParamHow::HSkip),
       ("targetsOnly", ParamKind::PBool, ParamHow::HSkipFalse),
-    ])
-  }
-  if name == "stationWorkload" {
-    return Some([
-      ("station", ParamKind::PStr, ParamHow::HReq),
-      ("from", ParamKind::PU64, ParamHow::HReq),
-      ("to", ParamKind::PU64, ParamHow::HReq),
-      ("stepMs", ParamKind::PU32, ParamHow::HReq),
+      ("item", ParamKind::PStr, ParamHow::HSkip),
+      ("noSize", ParamKind::PBool, ParamHow::HSkipFalse),
+      ("handoff", ParamKind::PBool, ParamHow::HSkipFalse),
     ])
   }
   if name == "thread" || name == "letters" || name == "chatLetters" || name == "chatOutline" {
@@ -233,7 +224,10 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("groupBy", ParamKind::PStr, ParamHow::HSkip),
     ])
   }
-  if name == "projects" || name == "tags" {
+  if name == "folder" {
+    return Some([("scope", ParamKind::PStr, ParamHow::HReq), ("id", ParamKind::PStr, ParamHow::HReq), ("cursor", ParamKind::PStr, ParamHow::HSkip)])
+  }
+  if name == "folders" || name == "projects" || name == "tags" {
     return Some([
       ("scope", ParamKind::PStr, ParamHow::HReq),
       ("cursor", ParamKind::PStr, ParamHow::HSkip),
@@ -253,7 +247,11 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("thread", ParamKind::PU64, ParamHow::HOpt),
       ("session", ParamKind::PStr, ParamHow::HOpt),
       ("q", ParamKind::PStr, ParamHow::HReq),
+      ("places", ParamKind::PBool, ParamHow::HSkipFalse),
     ])
+  }
+  if name == "wsRecords" {
+    return Some([("workspace", ParamKind::PStr, ParamHow::HReq), ("kinds", ParamKind::PStr, ParamHow::HDef)])
   }
   if name == "chatRow" || name == "chatWatch" || name == "chatFeedback" {
     return Some([("station", req_s.0, req_s.1), ("session", req_s.0, req_s.1)])
@@ -331,11 +329,20 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("mine", ParamKind::PBool, ParamHow::HDef),
     ])
   }
-  if name == "connect" || name == "connectCandidates" {
+  if name == "connect" {
     return Some([
       ("scope", ParamKind::PStr, ParamHow::HReq),
       ("station", ParamKind::PStr, ParamHow::HReq),
       ("id", ParamKind::PStr, ParamHow::HReq),
+    ])
+  }
+  if name == "connectCandidates" {
+    return Some([
+      ("scope", ParamKind::PStr, ParamHow::HReq),
+      ("station", ParamKind::PStr, ParamHow::HReq),
+      ("id", ParamKind::PStr, ParamHow::HReq),
+      ("runtime", ParamKind::PStr, ParamHow::HSkip),
+      ("stations", ParamKind::PStr, ParamHow::HSkip),
     ])
   }
   if name == "chat" {
@@ -344,6 +351,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("thread", ParamKind::PU64, ParamHow::HOpt),
       ("session", ParamKind::PStr, ParamHow::HOpt),
       ("compact", ParamKind::PBool, ParamHow::HSkipFalse),
+      ("openedSummary", ParamKind::PBool, ParamHow::HSkipFalse),
     ])
   }
   if name == "status" || name == "notices" || name == "notify" {
@@ -373,6 +381,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("limit", ParamKind::PU32, ParamHow::HSkip),
       ("project", ParamKind::PStr, ParamHow::HSkip),
       ("tag", ParamKind::PStr, ParamHow::HSkip),
+      ("subchats", ParamKind::PBool, ParamHow::HSkipFalse),
     ])
   }
   if name == "search" {
@@ -381,7 +390,11 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("query", ParamKind::PStr, ParamHow::HDef),
       ("kind", ParamKind::PStr, ParamHow::HSkip),
       ("limit", ParamKind::PU32, ParamHow::HSkip),
+      ("offset", ParamKind::PU32, ParamHow::HSkip),
       ("elsewhere", ParamKind::PBool, ParamHow::HSkip),
+      ("station", ParamKind::PStr, ParamHow::HSkip),
+      ("archived", ParamKind::PBool, ParamHow::HSkip),
+      ("project", ParamKind::PStr, ParamHow::HSkip),
     ])
   }
   if name == "stationSearch" {
@@ -390,6 +403,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("q", ParamKind::PStr, ParamHow::HReq),
       ("kind", ParamKind::PStr, ParamHow::HSkip),
       ("limit", ParamKind::PU32, ParamHow::HSkip),
+      ("offset", ParamKind::PU32, ParamHow::HSkip),
       ("archived", ParamKind::PBool, ParamHow::HSkipFalse),
     ])
   }
@@ -429,7 +443,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   }
   // (`every`: the 后台任务 page's, each running job and watch whatever its age: `protocol.ts` `longJobs`)
   if name == "longJobs" {
-    return Some([("scope", req_s.0, req_s.1), ("every", ParamKind::PBool, ParamHow::HSkipFalse)])
+    return Some([("scope", req_s.0, req_s.1), ("every", ParamKind::PBool, ParamHow::HSkipFalse), ("summary", ParamKind::PBool, ParamHow::HSkipFalse)])
   }
   if name == "workspaceMarks" {
     return Some([("summary", ParamKind::PBool, ParamHow::HSkipFalse)])
@@ -441,6 +455,13 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("session", ParamKind::PStr, ParamHow::HOpt),
       ("compact", ParamKind::PBool, ParamHow::HSkipFalse),
       ("summary", ParamKind::PBool, ParamHow::HSkipFalse),
+    ])
+  }
+  if name == "chatGpus" {
+    return Some([
+      ("station", ParamKind::PStr, ParamHow::HReq),
+      ("thread", ParamKind::PU64, ParamHow::HOpt),
+      ("session", ParamKind::PStr, ParamHow::HOpt),
     ])
   }
   if name == "chatThings" {
@@ -479,6 +500,12 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("station", ParamKind::PStr, ParamHow::HSkip),
     ])
   }
+  if name == "usageRecap" {
+    return Some([
+      ("scope", ParamKind::PStr, ParamHow::HReq),
+      ("year", ParamKind::PU32, ParamHow::HSkip),
+    ])
+  }
   if name == "resources" {
     return Some([
       ("scope", ParamKind::PStr, ParamHow::HReq),
@@ -507,8 +534,6 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   }
   if name == "slackTokens" ||
   name == "connectFlow" ||
-  name == "decisionForm" ||
-  name == "policyForm" ||
   name == "agentEnvForm" ||
   name == "profileFlow" {
     return Some([("station", req_s.0, req_s.1), ("form", req_s.0, req_s.1)])
@@ -539,6 +564,9 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   if name == "plugin" {
     return Some([("workspace", req_s.0, req_s.1), ("station", req_s.0, req_s.1), ("id", req_s.0, req_s.1)])
   }
+  if name == "sttSession" {
+    return Some([("workspace", req_s.0, req_s.1), ("station", req_s.0, req_s.1), ("id", req_s.0, req_s.1)])
+  }
   if name == "driveBrowse" {
     return Some([
       ("owner", ParamKind::PStr, ParamHow::HReq),
@@ -556,6 +584,13 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("workspace", ParamKind::PStr, ParamHow::HReq),
       ("vault", ParamKind::PStr, ParamHow::HReq),
       ("item", ParamKind::PStr, ParamHow::HReq),
+    ])
+  }
+  if name == "vaultGrants" {
+    return Some([
+      ("workspace", ParamKind::PStr, ParamHow::HReq),
+      ("vault", ParamKind::PStr, ParamHow::HSkip),
+      ("item", ParamKind::PStr, ParamHow::HSkip),
     ])
   }
   None
@@ -627,7 +662,8 @@ pub fn parse_topic(raw : base_codec::Json) -> Option[Topic] {
   }
   if name == "chats" {
     match base_codec::json_obj_get(params, "groupBy") {
-      Some(base_codec::Json::Str(g)) => if g != "time" && g != "project" { return None }
+      // (the Arc sidebar the one list grouped: the lists by project and by time are retired; none asked is flat)
+      Some(base_codec::Json::Str(g)) => if g != "arc" { return None }
       Some(_) => return None
       None => ()
     }
@@ -640,12 +676,12 @@ pub fn topic_station(t : Topic) -> Option[String] {
   let n = t.name
   let is_st =
   n == "link" || n == "overview" || n == "sessions" || n == "host" || n == "net" ||
-  n == "way" || n == "threads" || n == "chatRows" || n == "jobs" || n == "archivedRows" ||
-  n == "stationUsage" || n == "stationWorkload" || n == "stationRates" || n == "stationResources" || n == "session" ||
+  n == "way" || n == "jobs" ||
+  n == "stationRates" || n == "stationResources" || n == "session" ||
   n == "live" || n == "thread" || n == "letters" || n == "slackApp" || n == "jobLog" ||
   n == "drive" || n == "screens" || n == "terminals" || n == "screenCard" || n == "terminalCard" ||
   n == "machineLogins" || n == "machineLogin" || n == "machineLoginScreen" || n == "stationSearch" ||
-  n == "memory" || n == "presets" || n == "profilePace" || n == "stationMove" ||
+  n == "memory" || n == "presets" || n == "stationMove" ||
   n == "linkPreview" || n == "filePeek" || n == "messagePeek" || n == "chatPeek"
   if !is_st {
     return None
@@ -662,11 +698,11 @@ pub fn is_view(t : Topic) -> Bool {
   n == "chats" || n == "chatRow" || n == "chatWatch" || n == "stations" || n == "station" || n == "stationPart" ||
   n == "profiles" || n == "profile" || n == "profileDetail" || n == "profileModels" || n == "profilePlaces" || n == "connects" || n == "connect" || n == "connectCandidates" ||
   n == "chat" || n == "history" || n == "agentCard" || n == "stationNet" || n == "stationDiag" ||
-  n == "chatSearch" || n == "search" || n == "archive" || n == "chatJobs" || n == "chatLetters" ||
+  n == "chatSearch" || n == "search" || n == "archive" || n == "chatJobs" || n == "chatGpus" || n == "chatLetters" ||
   n == "chatThings" || n == "chatOutline" || n == "chatSubchats" || n == "imageNear" || n == "longJobs" ||
-  n == "workspaceMarks" || n == "decisions" || n == "usage" || n == "usageWorkload" || n == "agentRates" || n == "fleet" ||
+  n == "workspaceMarks" || n == "decisions" || n == "usage" || n == "usageRecap" || n == "usageWorkload" || n == "agentRates" || n == "fleet" ||
   n == "stationUpdates" || n == "settings" || n == "resources" ||
-  n == "workspaceWays" || n == "projects" || n == "project" || n == "tags" || n == "hub"
+  n == "workspaceWays" || n == "folders" || n == "folder" || n == "projects" || n == "project" || n == "tags" || n == "hub"
 }
 
 /// Sensitive topics (`client/core-ts/src/topic-policy.ts:91-231`):
@@ -678,6 +714,7 @@ pub fn is_sensitive_topic(t : Topic) -> Bool {
   n == "machineLogin" ||
   n == "machineLoginScreen" ||
   n == "loginSessions" ||
+  n == "handover" ||
   n == "rigs" ||
   n == "devices" ||
   n == "slackTokens" ||
@@ -688,10 +725,13 @@ pub fn is_sensitive_topic(t : Topic) -> Bool {
   n == "lockPrompts" ||
   n == "vaults" ||
   n == "passwords" ||
+  n == "linkRooms" ||
   n == "plugins" ||
   n == "plugin" ||
+  n == "sttSession" ||
   n == "vaultItems" ||
-  n == "vaultUses" {
+  n == "vaultUses" ||
+  n == "vaultGrants" {
     return true
   }
   if n == "stationPart" {
@@ -705,7 +745,7 @@ pub fn is_sensitive_topic(t : Topic) -> Bool {
 
 /// Device-global and transport-only topics exempt from `(account, workspace)` `authGen`
 /// (1:1 with `client/core-ts/src/topic-policy.ts:244-256` `DEVICE_GLOBAL_TOPICS` and
-/// `apps/mbui/src/core/client.mbt:117-122`).
+/// `core/client.mbt:117-122`).
 /// Note: `downloads` is NOT device-global (carries user file data).
 pub fn is_device_global_topic(name : String) -> Bool {
   name == "releases" ||
@@ -714,6 +754,7 @@ pub fn is_device_global_topic(name : String) -> Bool {
   name == "prefs" ||
   name == "doing" ||
   name == "adbShare" ||
+  name == "handover" ||
   name == "link" ||
   name == "connection" ||
   name == "way" ||
@@ -721,18 +762,18 @@ pub fn is_device_global_topic(name : String) -> Bool {
 }
 
 /// Vault-scoped topics requiring `vaultGen` on every outbound wire frame
-/// (1:1 with `apps/mbui/src/core/client.mbt` and `client/core-ts/src/auth-gen.ts`).
+/// (1:1 with `core/client.mbt` and `client/core-ts/src/auth-gen.ts`).
 pub fn is_vault_topic(name : String) -> Bool {
-  name == "vaults" || name == "vaultItems" || name == "vaultUses"
+  name == "vaults" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants"
 }
 
 /// Cross-workspace aggregate topics tracked under `aggregateAuthGen`
-/// (1:1 with `apps/mbui/src/core/client.mbt` and `client/core-ts/src/auth-gen.ts`).
+/// (1:1 with `core/client.mbt` and `client/core-ts/src/auth-gen.ts`).
 pub fn is_aggregate_topic(name : String) -> Bool {
-  name == "workspaces" || name == "lockPrompts" || name == "downloads"
+  name == "workspaces" || name == "lockPrompts" || name == "downloads" || name == "usageRecap"
 }
 
-/// Extract the workspace id a topic belongs to, 1:1 with `apps/mbui/src/core/client.mbt:81-102`
+/// Extract the workspace id a topic belongs to, 1:1 with `core/client.mbt:81-102`
 /// and `client/core-ts/src/auth-gen.ts` (`topicScopeOf`).
 /// Never guesses a workspace for parameterless topics.
 pub fn topic_workspace(t : Topic) -> Option[String] {
@@ -757,7 +798,7 @@ pub fn topic_workspace(t : Topic) -> Option[String] {
   None
 }
 
-/// Extract the vault id a vault topic belongs to (`apps/mbui/src/core/client.mbt:105-114`).
+/// Extract the vault id a vault topic belongs to (`core/client.mbt:105-114`).
 pub fn topic_vault_id(t : Topic) -> Option[String] {
   match t.param("vault") {
     Some(base_codec::Json::Str(v)) => if v.length() > 0 { Some(v) } else { None }
@@ -767,7 +808,7 @@ pub fn topic_vault_id(t : Topic) -> Option[String] {
 
 /// Unified outbound generation envelope stamped onto every subscription wire frame
 /// (`Value`, `Delta`, `Same`, `Unsubscribed`, `Waiting`, sub `Err`), matching
-/// `apps/mbui/src/core/client.mbt` `msg_stale_for` 1:1.
+/// `core/client.mbt` `msg_stale_for` 1:1.
 pub struct WireOutGen {
   pub conn : Int64
   pub auth_gen : Option[Int]
@@ -842,6 +883,8 @@ pub enum CoreRequest {
   Subscribe(Int64, Topic, Bool, Option[Int64], Option[String], SubGen)
   Unsubscribe(Int64, Bool, Bool)
   Cancel(Int64, Bool)
+  /// A subscription made ahead of its page (`"ahead": true` beside its topic): its page shows.
+  Shown(Int64)
 }
 
 pub struct CoreError {
@@ -889,6 +932,8 @@ pub enum CoreEvent {
   Err(Int64, CoreError)
   CodedErr(Int64, CoreError, base_codec::Json, Option[String])
   Value(Int64, base_codec::Json, Option[Bytes])
+  /// A subscription's value made as a struct (`router_views.pion`), never JSON till it leaves the core's process.
+  View(Int64, core_bus::TypedView)
   Delta(Int64, Array[base_codec::Json], Option[Int64], Bool)
   Waiting(Int64)
   Same(Int64)
@@ -1014,6 +1059,7 @@ pub fn parse_client_message(raw : base_codec::Json, bytes : Option[Bytes] = None
     Some(c) => return ParseRequestResult::Ok(CoreRequest::Cancel(id, c))
     None => ()
   }
+  if opt_bool_field(raw, "shown") == Some(true) { return ParseRequestResult::Ok(CoreRequest::Shown(id)) }
   ParseRequestResult::Invalid(bad)
 }
 
@@ -1044,6 +1090,7 @@ pub fn encode_core_event(ev : CoreEvent) -> (String, Option[Bytes]) {
     }
     CoreEvent::Err(id, err) => encode_reply_error(id, err)
     CoreEvent::CodedErr(id, err, code, token) => encode_reply_error(id, err, coded=code, force_token?=token)
+    CoreEvent::View(id, view) => (encode_view(id, view, None), None)
     CoreEvent::Value(id, v, bytes) => {
       let j = base_codec::json_obj([("id", base_codec::json_int64(id)), ("value", v)])
       (base_codec::json_stringify(j), bytes)
@@ -1099,9 +1146,10 @@ fn append_wire_out_gen(fields : Array[(String, base_codec::Json)], gen : WireOut
 
 /// Unified outbound subscription frame encoder stamping `conn` (always), `authGen` (all
 /// non-device-global topics), and `vaultGen` (all vault topics) onto `Value`, `Delta`, `Same`,
-/// `Unsubscribed`, `Waiting`, and subscription `Err` frames (`apps/mbui/src/core/client.mbt`).
+/// `Unsubscribed`, `Waiting`, and subscription `Err` frames (`core/client.mbt`).
 pub fn encode_sub_event_with_auth(ev : CoreEvent, gen : WireOutGen) -> (String, Option[Bytes]) {
   match ev {
+    CoreEvent::View(id, view) => (encode_view(id, view, Some(gen)), None)
     CoreEvent::Value(id, v, bytes) => {
       let fields : Array[(String, base_codec::Json)] = [
         ("id", base_codec::json_int64(id)),

@@ -1,7 +1,8 @@
-// The TS client still reads the same locks as the station and cloud. Compare every rule on
-// identical inputs, in addition to the wire vectors, TypeScript oracles and station models.
+// The rules' Wasm (what the station, cloud and web read locks with) on every export: the wire vectors, edge cases, the
+// independent TypeScript oracles and the station's fork-world models, each call counted so none goes unchecked.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import * as nodeCrypto from "node:crypto";
+const { createHash } = nodeCrypto;
 import fs from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -27,15 +28,29 @@ let wasm;
   }
 }
 
-// Import after checking the Wasm wrapper's first evaluation above.
-const { EXPECTED_EXPORTS, frozen, counts, paired } = await import("./paired.mjs");
+const EXPECTED_EXPORTS = [
+  "canonical_of", "entry_text_of", "lower_role",
+  "fold_js", "admit_js", "genesis_js", "apply_js", "signer_js", "admit_one_js",
+  "copied_js", "stepped_js", "fold_held_js", "person_fold_js", "admit_person_js",
+  "cert_ok_js", "vault_ok_js", "item_ok_js", "browser_listing_ok_js", "vault_reset_text_of", "vault_reset_ok_js", "vault_reset_history_ok_js", "signer_of_js", "signers_of_js",
+  "vault_supersedes_js", "item_supersedes_js",
+  "tie_of_js", "fork_before_js", "lock_chain_js", "person_chain_js",
+  "roster_js", "carried_js", "roster_carried_js", "roster_moved_js",
+  "state4_js", "state4_carried_js", "state4_moved_js", "linear_js",
+  "bind_digest_js", "ws_tag_js", "body_hash_js", "body_refusal_js",
+  "moved_return_ok_js",
+];
+// Each export as the Wasm has it, its calls counted (the last test holds every one called).
+const counts = Object.fromEntries(EXPECTED_EXPORTS.map((name) => [name, 0]));
+const paired = Object.fromEntries(EXPECTED_EXPORTS.map((name) => [name, (...args) => {
+  counts[name]++;
+  return wasm[name](...args);
+}]));
 
-test("export surface parity (all 38 functions) and Cloudflare Worker zero-RNG load", () => {
-  assert.deepEqual(Object.keys(frozen).sort(), [...EXPECTED_EXPORTS].sort());
-  for (const name of EXPECTED_EXPORTS) {
-    assert.equal(typeof frozen[name], "function", `Frozen JS missing ${name}`);
-    assert.equal(typeof wasm[name], "function", `Pion missing ${name}`);
-  }
+test("export surface (all 41 functions) and Cloudflare Worker zero-RNG load", () => {
+  const exported = Object.keys(wasm).filter((name) => /_of$|_js$|^lower_role$/.test(name) && typeof wasm[name] === "function").sort();
+  assert.deepEqual(exported, [...EXPECTED_EXPORTS].sort());
+  for (const name of EXPECTED_EXPORTS) assert.equal(typeof wasm[name], "function", `Pion missing ${name}`);
   // Read counters before other tests or TypeScript models use the Wasm module.
   assert.equal(paired.copied_js(), 0);
   assert.equal(paired.stepped_js(), 0);
@@ -165,7 +180,7 @@ test("lock & vault random chains/certs/vaults/items against the TypeScript oracl
           kept.push(next);
           handle = rules;
         }
-        lockChecks += 2; // fold and apply each matched the frozen client independently
+        lockChecks += 2; // fold and apply each checked against the other and the oracle
       }
     }
     const state = oracle.fold(kept, null);
@@ -269,7 +284,7 @@ test("a moved workspace reads both engines’ carried handles", async () => {
   for (const body of data.bodies) paired.body_hash_js(body, c);
 });
 
-test("full rules-fork-check.ts worlds agree with frozen JS and the TypeScript models", async () => {
+test("full rules-fork-check.ts worlds agree with the TypeScript models", async () => {
   const { pool, WORKERS } = await import("../../../station/test/lock-fork-pool.ts");
   const { FAMILIES, sum } = await import("../../../station/test/rules-fork-runner.ts");
   const { VARIANTS } = await import("../../../station/test/lock-fork-choice-model.ts");
@@ -303,7 +318,7 @@ test("full rules-fork-check.ts worlds agree with frozen JS and the TypeScript mo
     console.log(`parity ${t} workers=${WORKERS} jobs=${times.length} sum_ms=${Math.round(times.reduce((a, b) => a + b, 0))} max_ms=${Math.round(Math.max(0, ...times))}`);
   }
   console.log(`parity worlds=${out.worlds} chains=${out.checks} branched=${out.branched} refused=${out.refusedSeen} statements=${out.statements} carried=${out.more.carried} dual_calls=${calls} model_diffs=${out.differ.length}`);
-  assert.ok(calls > 0, "fork checker did not use the paired rules");
+  assert.ok(calls > 0, "fork checker did not use the Wasm rules");
   assert.ok(out.worlds > 0 && out.checks > 0 && out.branched > 0 && out.refusedSeen > 0 && out.more.carried > 0);
 });
 
@@ -955,8 +970,227 @@ test("chain.retire parity: person_fold_js, person_chain_js, admit_person_js, lin
   assert.ok(canonical({ a: 1 }) === '{"a":1}');
 });
 
-test("every rule was compared with the frozen client", () => {
-  console.log("JS/Wasm calls by function", JSON.stringify(counts));
-  assert.equal(EXPECTED_EXPORTS.length, 38);
+test("moved_return_ok_js: a moved workspace goes back to a linear chain only on an owner's succeed as the list stands now", async () => {
+  const { world, handover, signed, ed, dev } = await import("../../../station/test/lock-moved-world.ts");
+  const { entryHash, sigValid, validKeyId, endpointProof, taggedSigValid, wsTag, bodyHash } = await import("../../../shared/lock.ts");
+  const crypto = { sha256Hex: (s) => createHash("sha256").update(s).digest("hex"), sigValid, validKeyId, endpointProof, taggedSigValid };
+  const linear = (w, at, tail) => {
+    const first = signed({ v: 1, ws: w.ws, seq: 0, prev: null, at, kind: "genesis", body: {
+      owner: "alice", origins: ["https://app.still.fail"], rp_id: "app.still.fail", cloud_keys: { keys: [] },
+      members: [{ sub: "alice", email: "alice@x", role: "owner" }],
+      devices: [{ id: w.alice.app.base.hex, sub: "alice", kind: "app", label: "alice", sign_key: w.alice.app.signer.id }],
+      passkeys: [], stations: [], gateways: [],
+    } }, w.alice.app.signer);
+    const out = [first];
+    if (tail) out.push(signed({ v: 1, ws: w.ws, seq: 1, prev: entryHash(first), at: at + 1, kind: tail.kind, body: tail.body }, w.alice.app.signer));
+    return out;
+  };
+  const setUp = () => {
+    const w = world();
+    const said = handover(w);
+    const old = [w.first, w.moved];
+    const next = linear(w, 2000);
+    return { w, said, old, next, from: entryHash(w.first), to: entryHash(next[0]) };
+  };
+  const bodiesOf = (w) => [...w.alice.bodies.values(), ...w.bob.bodies.values(), ...w.carol.bodies.values()];
+  const chainsOf = (w) => [w.alice.entries, w.bob.entries, w.carol.entries];
+  const ok = (w, old, next, chains = chainsOf(w), bodies = bodiesOf(w)) => paired.moved_return_ok_js(w.ws, old, next, chains, bodies, 1500, crypto);
+  const refused = (res, why) => assert.ok("refusal" in res, `${why}: ${JSON.stringify(res).slice(0, 200)}`);
+
+  // The root's succeed: the new chain's own fold, and `successors` on the moved state.
+  {
+    const { w, old, next, from, to } = setUp();
+    assert.equal(paired.state4_moved_js(w.ws, old, chainsOf(w), bodiesOf(w), 1500, crypto).successors, undefined);
+    const s = w.alice.say("succeed", { from, successor: to }, w.ws);
+    const s4 = paired.state4_moved_js(w.ws, old, chainsOf(w), bodiesOf(w), 1500, crypto);
+    assert.deepEqual(s4.successors, [{ from, successor: to }]);
+    const res = ok(w, old, next);
+    assert.ok(!("refusal" in res), JSON.stringify(res).slice(0, 300));
+    assert.deepEqual(res.state, paired.fold_js(next, null, crypto).state);
+    assert.equal(res.state.genesis, to);
+    const roster = paired.roster_moved_js(w.ws, old, chainsOf(w), bodiesOf(w), [], crypto);
+    assert.ok(roster.statements.some((x) => x.kind === "ws.succeed" && x.label === "in" && x.hash === entryHash(s.entry)));
+    // Its body missing, its log missing, another successor, the old chain again, a new chain off or moved.
+    refused(ok(w, old, next, chainsOf(w), bodiesOf(w).filter((b) => b.kind !== "succeed")), "no body");
+    refused(ok(w, old, next, [w.alice.entries.slice(0, -1), w.bob.entries, w.carol.entries]), "no commitment");
+    refused(ok(w, old, linear(w, 3000)), "another successor");
+    refused(ok(w, old, old), "the old chain");
+    refused(ok(w, old, linear(w, 2000, { kind: "off", body: {} })), "new chain off");
+    refused(ok(w, old, linear(w, 2000, { kind: "moved", body: { root: w.alice.genesis } })), "new chain moved");
+    refused(ok(w, next, next), "old chain linear");
+    refused(paired.moved_return_ok_js("01HOTHEROTHEROTHEROTHEROTH", old, next, chainsOf(w), bodiesOf(w), 1500, crypto), "another workspace");
+    // Off after it: nothing reopens the workspace.
+    w.alice.say("off", {}, w.ws);
+    assert.equal(paired.state4_moved_js(w.ws, old, chainsOf(w), bodiesOf(w), 1500, crypto).successors, undefined);
+    refused(ok(w, old, next), "off");
+  }
+  // Wrong from, from == successor, another workspace's body, a prev not kept.
+  {
+    const { w, old, next, to } = setUp();
+    w.alice.say("succeed", { from: "d".repeat(64), successor: to }, w.ws);
+    refused(ok(w, old, next), "wrong from");
+  }
+  {
+    const { w, old, next, from } = setUp();
+    const s = w.alice.say("succeed", { from, successor: from }, w.ws);
+    assert.equal(bodyHash(s.body) !== null, true);
+    refused(ok(w, old, next), "from == successor");
+  }
+  {
+    const { w, old, next, from, to } = setUp();
+    const t = wsTag(w.ws, w.alice.genesis);
+    const body = { ws: "01HOTHEROTHEROTHEROTHEROTH", kind: "succeed", from, successor: to, prev: null, salt: "5".repeat(32) };
+    w.alice.add("ws", { t, h: bodyHash(body) });
+    refused(ok(w, old, next, chainsOf(w), [...bodiesOf(w), body]), "another workspace's body");
+    const broken = { ws: w.ws, kind: "succeed", from, successor: to, prev: "e".repeat(64), salt: "6".repeat(32) };
+    w.alice.add("ws", { t, h: bodyHash(broken) });
+    refused(ok(w, old, next, chainsOf(w), [...bodiesOf(w), broken]), "broken prev");
+  }
+  // A device removed from its person's log signs nothing after.
+  {
+    const { w, old, next, from, to } = setUp();
+    const d2 = dev();
+    w.alice.add("device", { key: d2.key.id, id: d2.base.hex, label: "alice 2", sign_key: d2.signer.id });
+    w.alice.add("device.remove", { key: w.alice.app.key.id }, d2.key);
+    w.alice.say("succeed", { from, successor: to }, w.ws);
+    refused(ok(w, old, next), "revoked device");
+  }
+  // An admin's succeed says nothing; once an owner, it does; two owners' both stand; D7 and a removal.
+  {
+    const { w, old, next, from, to } = setUp();
+    w.bob.say("succeed", { from, successor: to }, w.ws);
+    refused(ok(w, old, next), "admin");
+    const bobOwner = w.alice.say("member", { sub: "bob", email: "bob@x", lock: w.bob.genesis, role: "owner" }, w.ws);
+    assert.ok(!("refusal" in ok(w, old, next)), "bob, an owner now");
+    const other = linear(w, 3000);
+    w.alice.say("succeed", { from, successor: entryHash(other[0]) }, w.ws);
+    assert.equal(paired.state4_moved_js(w.ws, old, chainsOf(w), bodiesOf(w), 1500, crypto).successors.length, 2);
+    assert.ok(!("refusal" in ok(w, old, other)), "alice's other");
+    assert.ok(!("refusal" in ok(w, old, next)), "bob's still");
+    // D7: bob takes the root out; alice's says nothing, bob's still does.
+    w.bob.say("member.remove", { sub: "alice", cancels: [w.alice.genesis] }, w.ws);
+    refused(ok(w, old, other), "root out");
+    assert.ok(!("refusal" in ok(w, old, next)), "bob's after root out");
+    // A removed owner's says nothing.
+    const { w: w2, old: old2, next: next2, from: f2, to: t2 } = setUp();
+    const own = w2.alice.say("member", { sub: "bob", email: "bob@x", lock: w2.bob.genesis, role: "owner" }, w2.ws);
+    w2.bob.say("succeed", { from: f2, successor: t2 }, w2.ws);
+    assert.ok(!("refusal" in ok(w2, old2, next2)), "bob's before removal");
+    w2.alice.say("member.remove", { sub: "bob", cancels: [own.h] }, w2.ws);
+    refused(ok(w2, old2, next2), "removed owner");
+    void bobOwner;
+  }
+  void ed;
+});
+
+test("vault_reset_text_of and vault_reset_ok_js verify domain-separated reset records", () => {
+  const k = { id: "ed25519:" + "01".repeat(32) };
+  const devId = "aa".repeat(32);
+  const fromRoot = "bb".repeat(32);
+  const toRoot = "cc".repeat(32);
+  const lockView = {
+    ws: "ws_reset_1",
+    members: new Map([["u1", { sub: "u1", email: "alice@example.com", role: "owner" }]]),
+    devices: new Map([[devId, { id: devId, sub: "u1", kind: "app", label: "Mac", sign_key: k.id, own: true }]]),
+    signKeys: new Map([[devId, [k.id]]]),
+  };
+  const base = { v: 1, kind: "vault.reset", ws: "ws_reset_1", sub: "u1", gen: 1, prev: "", from: fromRoot, to: toRoot, device: devId, at: 1700000000 };
+  const text = paired.vault_reset_text_of({ ...base, sig: { key: k.id, alg: "Ed25519", sig: "x" } });
+  assert.equal(text, `stillfail-vault-reset/1\n${paired.canonical_of(base)}`);
+  const hash = createHash("sha256").update(text).digest("hex");
+  assert.equal(hash.length, 64);
+  const digest = createHash("sha256").update(paired.canonical_of(base)).digest();
+  const sigMsg = Buffer.concat([Buffer.from("stillfail-vault-reset/1\0"), digest]);
+  const realCrypto = {
+    recordSigValid: (sig, tag, txt) => {
+      assert.equal(tag, "stillfail-vault-reset/1");
+      const msg = Buffer.concat([Buffer.from(`${tag}\0`), createHash("sha256").update(txt).digest()]);
+      return msg.equals(sigMsg) && sig.key === k.id && sig.sig === "good";
+    },
+  };
+  const rec1 = { ...base, sig: { key: k.id, alg: "Ed25519", sig: "good" } };
+  assert.equal(paired.vault_reset_ok_js(lockView, rec1, realCrypto), null);
+  assert.notEqual(paired.vault_reset_ok_js(lockView, { ...rec1, prev: fromRoot }, realCrypto), null);
+  assert.notEqual(paired.vault_reset_ok_js(lockView, { ...rec1, extra: 1 }, realCrypto), null);
+  const rec2Base = { ...base, gen: 2, prev: hash, from: toRoot, to: fromRoot };
+  const rec2Digest = createHash("sha256").update(paired.canonical_of(rec2Base)).digest();
+  const rec2SigMsg = Buffer.concat([Buffer.from("stillfail-vault-reset/1\0"), rec2Digest]);
+  const realCrypto2 = {
+    recordSigValid: (sig, tag, txt) => {
+      const msg = Buffer.concat([Buffer.from(`${tag}\0`), createHash("sha256").update(txt).digest()]);
+      return tag === "stillfail-vault-reset/1" && msg.equals(rec2SigMsg) && sig.key === k.id && sig.sig === "good2";
+    },
+  };
+  assert.equal(paired.vault_reset_ok_js(lockView, { ...rec2Base, sig: { key: k.id, alg: "Ed25519", sig: "good2" } }, realCrypto2), null);
+  // P0-2: from != "" && from == to is rejected.
+  assert.notEqual(paired.vault_reset_ok_js(lockView, { ...base, from: toRoot, to: toRoot, sig: { key: k.id, alg: "Ed25519", sig: "good" } }, realCrypto), null);
+});
+
+test("vault_reset_history_ok_js verifies historical sign_key (distinct from log key) after removal or retire", () => {
+  const { generateKeyPairSync, sign } = nodeCrypto;
+  const genEd = () => {
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const rawPub = publicKey.export({ type: "spki", format: "der" }).subarray(-32);
+    return { id: `ed25519:${rawPub.toString("hex")}`, hex: rawPub.toString("hex"), privateKey };
+  };
+  const signEntry = (e, priv) => {
+    const h = paired.entry_text_of({ ...e });
+    const dig = createHash("sha256").update(h).digest();
+    const sig = sign(null, Buffer.concat([Buffer.from("stillfail-lock/1 sig\0"), dig]), priv).toString("base64url");
+    return { ...e, sig: { key: `ed25519:${publicKeyHexOf(priv)}`, alg: "Ed25519", sig } };
+  };
+  const publicKeyHexOf = (priv) => nodeCrypto.createPublicKey(priv).export({ type: "spki", format: "der" }).subarray(-32).toString("hex");
+  const entryHash = (e) => createHash("sha256").update(paired.entry_text_of(e)).digest("hex");
+  // Distinct seeds for log keys vs sign_keys!
+  const logK1 = genEd();
+  const signK1 = genEd();
+  const logK2 = genEd();
+  const signK2 = genEd();
+  const d1 = "11".repeat(32);
+  const d2 = "22".repeat(32);
+  const fromRoot = "33".repeat(32);
+  const e0 = signEntry({ v: 1, ws: "person:u1", seq: 0, prev: null, at: 1000, kind: "genesis", body: { sub: "u1", device: { key: logK1.id, id: d1, label: "D1", sign_key: signK1.id } } }, logK1.privateKey);
+  const toRoot = entryHash(e0);
+  const e1 = signEntry({ v: 1, ws: "person:u1", seq: 1, prev: toRoot, at: 1005, kind: "device", body: { key: logK2.id, id: d2, label: "D2", sign_key: signK2.id } }, logK1.privateKey);
+  const e2 = signEntry({ v: 1, ws: "person:u1", seq: 2, prev: entryHash(e1), at: 1010, kind: "device.remove", body: { key: logK1.id } }, logK2.privateKey);
+  const e3 = signEntry({ v: 1, ws: "person:u1", seq: 3, prev: entryHash(e2), at: 1015, kind: "chain.retire", body: { by: "device" } }, logK2.privateKey);
+  const chain = [e0, e1, e2, e3];
+  const signReset = (rec, priv, keyId) => {
+    const text = paired.vault_reset_text_of({ ...rec, sig: { key: keyId, alg: "Ed25519", sig: "x" } });
+    const bodyCanon = text.slice("stillfail-vault-reset/1\n".length);
+    const dig = createHash("sha256").update(bodyCanon).digest();
+    const sig = sign(null, Buffer.concat([Buffer.from("stillfail-vault-reset/1\0"), dig]), priv).toString("base64url");
+    return { ...rec, sig: { key: keyId, alg: "Ed25519", sig } };
+  };
+  const cryptoReal = {
+    sha256Hex: (s) => createHash("sha256").update(s).digest("hex"),
+    validKeyId: (id) => /^ed25519:[0-9a-f]{64}$/.test(id),
+    sigValid: (sig, hash) => {
+      if (!sig?.key?.startsWith("ed25519:")) return false;
+      const raw = Buffer.from(sig.key.slice(8), "hex");
+      const pub = nodeCrypto.createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), raw]), format: "der", type: "spki" });
+      return nodeCrypto.verify(null, Buffer.concat([Buffer.from("stillfail-lock/1 sig\0"), Buffer.from(hash, "hex")]), pub, Buffer.from(sig.sig, "base64url"));
+    },
+    recordSigValid: (sig, tag, txt) => {
+      if (!sig?.key?.startsWith("ed25519:")) return false;
+      const raw = Buffer.from(sig.key.slice(8), "hex");
+      const pub = nodeCrypto.createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), raw]), format: "der", type: "spki" });
+      return nodeCrypto.verify(null, Buffer.concat([Buffer.from(`${tag}\0`), createHash("sha256").update(txt).digest()]), pub, Buffer.from(sig.sig, "base64url"));
+    },
+    endpointProof: () => false,
+    taggedSigValid: () => false,
+  };
+  const base = { v: 1, kind: "vault.reset", ws: "ws_reset_1", sub: "u1", gen: 1, prev: "", from: fromRoot, to: toRoot, device: d1, at: 1001 };
+  // Valid even after D1 removed and chain retired!
+  assert.equal(paired.vault_reset_history_ok_js("ws_reset_1", "u1", chain, signReset(base, signK1.privateKey, signK1.id), cryptoReal), null);
+  // Rejects logK1 (log key) instead of signK1!
+  assert.notEqual(paired.vault_reset_history_ok_js("ws_reset_1", "u1", chain, signReset(base, logK1.privateKey, logK1.id), cryptoReal), null);
+  // Rejects from == to!
+  assert.notEqual(paired.vault_reset_history_ok_js("ws_reset_1", "u1", chain, signReset({ ...base, from: toRoot }, signK1.privateKey, signK1.id), cryptoReal), null);
+});
+
+test("every rule was called", () => {
+  console.log("Wasm calls by function", JSON.stringify(counts));
+  assert.equal(EXPECTED_EXPORTS.length, 42);
   for (const name of EXPECTED_EXPORTS) assert.ok(counts[name] > 0, `missing comparison for ${name}`);
 });

@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { SqlMeter } from "../../../web/src/core/sql-meter.ts";
-import { shellAsk, heavyRead } from "./wasm-budget.mjs";
+import { shellAsk, shellAskRaw, heavyRead } from "./wasm-budget.mjs";
 import { pionShell } from "../../../web/src/core/pion-shell.ts";
 import { loadPionCore, PendingStorage } from "../../../web/src/core/pion-host.ts";
 
@@ -26,9 +26,13 @@ const pending = [
   "pion_core_dir_owner_lock_release", "pion_core_e2e_device_mode", "pion_core_former_file",
   "pion_core_kept_read", "pion_core_kept_stage", "pion_core_listen_close", "pion_core_listen_next",
   "pion_core_listen_open", "pion_core_listen_respond", "pion_core_picked_hash", "pion_core_picked_read",
-  "pion_core_picked_release", "pion_core_secure_ask", "pion_core_secure_close", "pion_core_secure_delete",
-  "pion_core_secure_get", "pion_core_secure_get_many", "pion_core_secure_open", "pion_core_secure_past",
-  "pion_core_secure_set", "pion_core_secure_take",
+  "pion_core_picked_release", "pion_core_secure_ask", "pion_core_secure_ask_strict", "pion_core_secure_check_user", "pion_core_secure_close", "pion_core_secure_delete",
+  "pion_core_secure_get", "pion_core_secure_get_many", "pion_core_secure_kek_backend",
+  "pion_core_secure_kek_get", "pion_core_secure_kek_set", "pion_core_secure_legacy_allow",
+  "pion_core_secure_legacy_dir", "pion_core_secure_open", "pion_core_secure_past", "pion_core_secure_set",
+  "pion_core_secure_take", "pion_core_secure_strict_can", "pion_core_secure_v2_canon", "pion_core_secure_v2_dir_nonempty",
+  "pion_core_secure_v2_mode", "pion_core_secure_v2_read", "pion_core_secure_v2_remove",
+  "pion_core_secure_v2_same_file", "pion_core_secure_v2_secure_scan", "pion_core_secure_v2_write",
 ];
 
 async function owner(module, observe) {
@@ -89,12 +93,24 @@ for (const file of ["core.wasm", "core.opt.wasm"]) {
   test(file + " web capabilities use non-test defaults and wipe collation replies", async t => {
     const { api, memory, mem } = await owner(module);
     assert.equal(api.pion_core_thread_cpu_us(), -1n);
+    assert.equal(api.pion_core_thread_csw(), -1n);
+    assert.equal(api.pion_core_thread_faults(), -1n);
+    assert.equal(api.pion_core_thread_sched_wait_us(), -1n);
+    assert.equal(api.pion_core_open_sample(), 0n);
+    assert.equal(api.pion_core_thread_nice(), 1000);
+    assert.equal(api.pion_core_process_cpu_us(), -1n);
+    assert.equal(api.pion_core_asleep_us(), -1n);
+    assert.equal(api.pion_core_turn_begin(), undefined);
+    assert.equal(api.pion_core_turn_end(), undefined);
+    assert.equal(api.pion_core_turn_seen(0n, 512n), 0n);
     for (const name of ["dscp_supported", "perf_on", "e2e_handover_auto", "e2e_handover_by_tests",
-      "e2e_trace_requests", "e2e_use_mesh", "secure_test_asked", "listen_can"]) {
+      "e2e_trace_requests", "e2e_use_mesh", "e2e_trace_export_ms", "secure_test_asked", "listen_can"]) {
       assert.equal(api["pion_core_" + name](), 0, name);
     }
     for (const which of [0, 1, 2]) assert.equal(api.pion_core_e2e_hub_timeout_ms(which), 0);
     assert.equal(api.pion_core_listen_close_all(), undefined);
+    assert.equal(api.pion_core_log_open(0n, 0n), 0);
+    assert.equal(api.pion_core_log_close(), undefined);
     const warnings = [];
     t.mock.method(console, "warn", line => warnings.push(line));
     const raw = new TextEncoder().encode('{"names":["a10","a2","A2","café","cafe","café"]}');
@@ -102,6 +118,7 @@ for (const file of ["core.wasm", "core.opt.wasm"]) {
     const ptr = mem.alloc(len), out = mem.alloc(8n);
     mem.view(ptr, len).set(raw);
     memory.grow(1);
+    assert.equal(api.pion_core_log_open(ptr, len), 0);
     api.pion_core_log_warn(ptr, len);
     api.pion_core_log_warn(0n, 0n);
     assert.equal(api.pion_core_perf_note(ptr, len), undefined);
@@ -447,7 +464,9 @@ for (const file of ["core.wasm", "core.opt.wasm"]) {
     assert.deepEqual(ask("sql.run", insert), {value:1});
     assert.match(ask("sql.run", insert).error, /unique/i);
     const read = {...db, sql:"SELECT * FROM item"};
-    assert.deepEqual(ask("sql.all.bin", read), {error:"no operation sql.all.bin"});
+    // (the frame alone, as the native shell answers it: one row of TEXT "π" and BLOB 00 ff)
+    const bin = shellAskRaw(mem, sh)("sql.all.bin", read);
+    assert.deepEqual([...bin], [0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 2, 0, 0, 0, 0xcf, 0x80, 4, 2, 0, 0, 0, 0, 255]);
     assert.deepEqual(ask("sql.all", read), {value:[["π", [0, 255]]]});
     assert.match(ask("sql.all", {...db, sql:"SELECT * FROM missing"}).error, /no such table/i);
     assert.deepEqual(ask("sql.exec", {...db, sql:"ROLLBACK"}), {value:null});

@@ -1,0 +1,151 @@
+import "host_native"
+import "rig_proto"
+import "rig_signed_proto"
+import "station_rig"
+import "station_sys"
+
+fn rsg_test_grant(
+  ws : String,
+  rig_id : String,
+  station : String,
+  request : String,
+  device : Option[String],
+  exp : Int64,
+) -> VerifiedRigGrant {
+  let body = rig_signed_proto::SignedRigGrantBody::{
+    v: 1,
+    sub: "user-1",
+    ws: ws,
+    rig: rig_id,
+    station: station,
+    session: "s-" + request,
+    chat: "CHAT/" + request,
+    request: request,
+    title: "Test",
+    by: "lin@example.com",
+    timeout: rig_signed_proto::RigTimeout::{ kind: "fixed", seconds: 3600L },
+    at: 1000L,
+    exp: exp,
+    device: device,
+  }
+  let sig = rig_signed_proto::RigSig::{
+    key: "ed25519:1111111111111111111111111111111111111111111111111111111111111111",
+    sig: "22222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222",
+  }
+  VerifiedRigGrant::{
+    signed: rig_signed_proto::SignedRigGrant::{ body: body, sig: sig },
+    last_used_at_secs: 1000L,
+  }
+}
+
+test "handle_check_rig_station enforces held, open, non-device grant, and full mode" {
+  let dir = station_sys::tmpdir() + "/stillfail-rsg-test-" + clock_monotonic_us().to_string()
+  let rig_dir = dir + "/rig"
+  let grants_path = rig_dir + "/grants.json"
+  debug_assert(hd_mkdir_p(rig_dir.as_cstr()) == 0, "mkdir tmp rig dir")
+  let cfg = DevicesConfig::{ db_path: dir + "/stillfail.db", home_workspace: "ws-a", self_pid: 1 }
+  let store = match DevicesStore::open(cfg.db_path, "ws-a") {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, "open store failed: " + e); return }
+  }
+  let rigs : Map[String, RigState] = Map::new()
+  let rig_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let peer_a = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let peer_b = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  let genesis = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  let now = 2000L
+  let gdeps = station_rig::GrantsDeps::{
+    read_text: fn() -> Option[String] {
+      match read_optional_file_strict(grants_path) { Ok(v) => v; Err(_) => None }
+    },
+    write_text: fn(text : String) -> Result[Unit, String] { fs_write_atomic_bytes(grants_path, text.to_bytes()) },
+    now_ms: fn() -> Int64 { now * 1000L },
+    self_for: fn(ws : String) -> Option[station_rig::RigWs] {
+      match find_rig_for_workspace(rigs, ws) {
+        Some(r) => Some(station_rig::RigWs::{ id: r.rig_id, workspace: r.workspace, owner: r.owner, person: r.person })
+        None => None
+      }
+    },
+    workspaces: fn() -> Array[station_rig::RigWs] { [] },
+    busy: fn(_ws : String, _st : String, _sess : String) -> Bool { false },
+    stop: fn(_ws : String, _st : String, _sess : String) -> Unit { () },
+    running: fn() -> Array[station_rig::RunningChat] { [] },
+    ended: fn(_e : station_rig::Ended) -> Unit { () },
+    cut: fn(_ws : String, _st : String, _sess : Option[String], _dev : Option[String]) -> Unit { () },
+    changed: fn(_ws : String) -> Unit { () },
+    held: false,
+    crypto: station_rig::default_rig_crypto(),
+  }
+  let log_backend = station_rig::LogBackend::{
+    ensure_dir: fn(_p : String) -> Bool { true },
+    stat_size: fn(_p : String) -> Int64 { 0L },
+    rename: fn(_a : String, _b : String) -> Bool { true },
+    append: fn(_p : String, _d : Bytes) -> Bool { true },
+    read_tail: fn(_p : String, _m : Int64) -> Option[(Bytes, Int64)] { None },
+  }
+  let mdeps = station_rig::RigModuleDeps::{
+    boot: "b-rsg",
+    now_ms: fn() -> Int64 { now * 1000L },
+    is_rig_workspace: fn(ws : String) -> Bool { ws == "ws-a" },
+    owner_meta: fn(_ws : String) -> Option[station_rig::RigOwnerMeta] { None },
+    on_pending_lock: fn(_ws : String, _h : String) -> Result[Unit, String] { Ok(()) },
+    on_full_pending: fn(_ws : String, _at : Int64) -> Result[Unit, String] { Ok(()) },
+    on_join: fn(_t : String, _p : String, _l : Option[String], _ws : String) -> Result[station_rig::JoinResult, String] { Err("unused") },
+    on_software: station_rig::default_on_software,
+    on_network: station_rig::default_on_network,
+    reach_device: fn(_d : station_rig::Device) -> Result[() -> Unit, String] { Err("unused") },
+    stop_session: fn(_ws : String, _st : String, _sess : String) -> Unit { () },
+    running: fn() -> Array[station_rig::RunningChat] { [] },
+  }
+  let rig_mod = station_rig::Rig::new(station_rig::RigGrants::new(gdeps), station_rig::CommandLog::new(dir + "/rig/commands.log", log_backend), mdeps)
+
+  let cloud_revokes = RigCloudRevokeState::new()
+  let ask = fn(peer : String) -> Result[Unit, String] {
+    let ch : Channel[Result[Unit, String]] = Channel::new(1)
+    handle_check_rig_station(cfg, store, rigs, rig_mod, cloud_revokes, now * 1000L, now, "ws-a", peer, ch)
+    ch.recv().unwrap_or(Err("no reply"))
+  }
+
+  // Empty rigs map -> starting.
+  debug_assert(ask(peer_a) == Err("the rig is starting"), "empty rigs returns starting")
+
+  // Held rig -> starting.
+  let rig = RigState::new(rig_id, "ws-a", "user-1", genesis, rig_proto::StationMode::Tasks, true)
+  rigs.set(rig_map_key("ws-a", rig_id), rig)
+  debug_assert(ask(peer_a) == Err("the rig is starting"), "held rig returns starting")
+
+  // Unheld rig with no grants -> refused.
+  rig.held = false
+  debug_assert(ask(peer_a) == Err("no chat of that station has a grant of this one"), "no grant refused")
+
+  // Device-only grant does NOT authorize non-device station access.
+  rig.verified_grants.set("req-dev", rsg_test_grant("ws-a", rig_id, peer_a, "req-dev", Some("3333333333333333"), now + 600L))
+  debug_assert(ask(peer_a) == Err("no chat of that station has a grant of this one"), "device-only grant refused")
+
+  // Expired non-device grant -> refused.
+  rig.verified_grants.set("req-exp", rsg_test_grant("ws-a", rig_id, peer_a, "req-exp", None, now - 1L))
+  debug_assert(ask(peer_a) == Err("no chat of that station has a grant of this one"), "expired grant refused")
+
+  // Live non-device grant -> allowed and touches last_used_at_secs.
+  rig.verified_grants.set("req-live", rsg_test_grant("ws-a", rig_id, peer_a, "req-live", None, now + 600L))
+  debug_assert(ask(peer_a) == Ok(()), "live non-device grant allowed")
+  let touched = match rig.verified_grants.get("req-live") { Some(g) => g.last_used_at_secs == now; None => false }
+  debug_assert(touched, "last_used_at_secs renewed")
+  debug_assert(ask(peer_b) == Err("no chat of that station has a grant of this one"), "other peer still refused")
+
+  // Open approval (approval == "none") -> allows ungranted peer_b.
+  rig.open = true
+  debug_assert(ask(peer_b) == Ok(()), "open rig allows ungranted peer")
+  rig.open = false
+  debug_assert(ask(peer_b) == Err("no chat of that station has a grant of this one"), "closing open rig refuses peer_b again")
+
+  // Full mode -> allows ungranted peer_b.
+  rig.mode = rig_proto::StationMode::Full
+  debug_assert(ask(peer_b) == Ok(()), "full mode allows ungranted peer")
+
+  store.close()
+  let _ = host_native::remove_file_strict(grants_path)
+  let _ = host_native::remove_file_strict(cfg.db_path)
+  let _ = host_native::remove_file_strict(cfg.db_path + "-wal")
+  let _ = host_native::remove_file_strict(cfg.db_path + "-shm")
+}

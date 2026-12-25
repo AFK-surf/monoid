@@ -10,12 +10,12 @@ extern "C" fn upkeep_lock_marker(path : Ptr, marker : Ptr) -> Int
 extern "C" fn upkeep_link(old : Ptr,new : Ptr) -> Int
 extern "C" fn upkeep_rename_status(old : Ptr, new : Ptr) -> Int
 
-let WORKSPACE_RENAME_BACKOFF : Array[Int] = [50, 100, 200, 400, 800]
+let WORKSPACE_RENAME_BACKOFF : ImmArray[Int] = [50, 100, 200, 400, 800]
 
 fn rename_retrying_status(
   from : String,
   to : String,
-  backoff : Array[Int],
+  backoff : ImmArray[Int],
   do_rename : (String, String) -> Int,
   do_wait : (Int) -> Bool,
 ) -> Int {
@@ -33,7 +33,7 @@ fn rename_retrying_status(
 fn rename_retrying_with(
   from : String,
   to : String,
-  backoff : Array[Int],
+  backoff : ImmArray[Int],
   do_rename : (String, String) -> Int,
   do_wait : (Int) -> Bool,
 ) -> Bool {
@@ -112,7 +112,7 @@ pub fn pack_workspace(w : World,t : host_runtime::CancelToken,data : String,work
     data,
     workspace,
     ready,
-    fn(argv : Array[String], timeout_ms : Int) -> Result[String,String] { command(w,t,argv,timeout_ms) },
+    fn(argv : Array[String], timeout_ms : Int) -> Result[String,String] { command(w,t,background_argv(argv),timeout_ms) },
     fn(ws : String) -> Result[Unit,String] { check_mounts(w,t,ws) },
     fn(ws : String) -> Result[String,String] { workspace_manifest(w,t,ws,60000) },
     fn(trusted : String, ws : String, room : String, temp : String) -> Result[Unit,String] { verify_archive_tree(w,t,trusted,ws,room,temp) },
@@ -172,16 +172,16 @@ fn pack_workspace_body(
 
 fn verify_archive_tree(w : World,t : host_runtime::CancelToken,trusted_root : String,ws : String,room : String,archive : String) -> Result[Unit,String] {
   let verify_dir = room + "/workspace.verify"
-  let cleanup = host_runtime::CancelToken::new()
   if stat(verify_dir).kind != 0 {
-    remove_tree_under_root_cancellable(w,cleanup,trusted_root,verify_dir,5000)?
+    remove_tree_under_root_cancellable(w,t,trusted_root,verify_dir,600000)?
   }
   if !fs_mkdir_p(w,verify_dir) { return Err("cannot create archive verification directory") }
   let res = fn() -> Result[Unit,String] {
-    let _ = command(w,t,["env","-u","TAR_OPTIONS","tar","--zstd","-C",verify_dir,"-xf",archive],600000)?
+    let _ = command(w,t,background_argv(["env","-u","TAR_OPTIONS","tar","--zstd","-C",verify_dir,"-xf",archive]),600000)?
     compare_trees(w,t,ws,verify_dir,600000)
   }()
-  let _ = remove_tree_under_root_cancellable(w,cleanup,trusted_root,verify_dir,5000)
+  // (a whole workspace's copy: a stop does not wait for it to go, the next pack or restore of the room removes it first)
+  let _ = remove_tree_under_root_cancellable(w,t,trusted_root,verify_dir,5000)
   res
 }
 
@@ -215,7 +215,7 @@ fn write_archive_body(
     if !text.starts_with("gitdir: ") { continue }
     let given = text.slice(8,text.length())
     let base = path.slice(0,path.length()-4)
-    let admin = match real(if given.starts_with("/") { given } else { base + given }) { Some(a) => a; None => continue }
+    let admin = match real(if station_sys::is_abs_path(given) { given } else { base + given }) { Some(a) => a; None => continue }
     if within(admin,ws) { continue }
     let root = match repos { Some(r) => r; None => continue }
     if !admin.starts_with(root + "/") { continue }
@@ -248,7 +248,8 @@ fn write_archive_body(
   if before != manifest_fn(ws)? || !ready() || host_runtime::cancelled(t) { return Err("workspace changed during archive") }
   if upkeep_sync(temp.as_cstr()) != 0 || upkeep_link(temp.as_cstr(),archive.as_cstr()) != 0 { return Err("cannot publish verified workspace archive") }
   if upkeep_sync(room.as_cstr()) != 0 { return Err("cannot sync workspace archive") }
-  let retire_rc = rename_fn(ws, retiring)
+  // (cancelled while the archive was synced: the workspace stays)
+  let retire_rc = if host_runtime::cancelled(t) { -1 } else { rename_fn(ws, retiring) }
   if retire_rc != 0 {
     let _ = station_sys::unlink(archive)
     if host_runtime::cancelled(t) { return Err("archive cancelled") }

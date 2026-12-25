@@ -8,5 +8,5 @@
 /// never sent whole again. Every other page, and a list whole not sent yet, refused, waiting or sent under other
 /// generations, is made again and sent whole, as before (`push_subs_changed_where`).
 fn ClientCore::pc_settled_tell(self : ClientCore, ws : String, more : Bool) -> Unit {
-  self.push_subs_changed_where(fn(tp) { topic_scope(self, tp) == ws }, names=Some(["profileDetail", "profileModels", "profilePlaces", "profiles"]), hold=more)
+  self.push_subs_changed_where(fn(tp) { topic_scope(self, tp) == ws }, names=Some(["profileDetail", "profileModels", "profilePlaces", "profiles", "chatGpus"]), hold=more)
 }

@@ -1,0 +1,82 @@
+// A station that refused this device for its lock waited out before its `/events` stream is opened again (this core's
+// alone: the TypeScript core has no ordinary lock retries). The stream waits here, outside its opening's span and
+// `STREAM_IDLE_MS`, so a refusal parked till the lock moves, or a catch-up retry not yet due, never reads as an opening
+// that timed out (`StationEvents::waits_for_mesh_lock`).
+
+import "effect"
+
+/// Answered once the stream may dial the station again: at once where no lock refusal is held or its retry is due;
+/// where one is parked (no retry left), once the lock moves (`clear_ordinary_lock_refusal`); where a retry is due
+/// later, at its deadline or as the lock moves, whichever comes first. A wake of the app never ends it. `Interrupted`
+/// where the stream is stopped or the transport closed. `refused` is told the refusal waited out, each one, with the
+/// milliseconds to its retry (none: parked): another request's dial may have met it, which the stream never heard.
+pub fn MeshStationTransport::wait_ordinary_lock_k(
+  self : MeshStationTransport,
+  refused : (effect::EffectError, Option[Int]) -> Unit,
+  k : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  if self.closed || effect::is_interrupted() {
+    k(effect::Exit::Interrupted)
+    return
+  }
+  match self.ordinary_lock_refusal {
+    None => k(effect::Exit::Succeeded(()))
+    Some(held) => {
+      let changed = self.ordinary_lock_changed
+      // (looked at again as it ends: another refusal may be held by then, a request's dial meanwhile)
+      let again = fn(ex : effect::Exit[Unit]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(_) => self.wait_ordinary_lock_k(refused, k)
+          other => k(other)
+        }
+      }
+      let now = self.sh.rt.now()
+      match held.retry_at {
+        None => {
+          refused(self.stream_refusal(held.error), None)
+          changed.wait_k(again)
+        }
+        Some(at) if at > now => {
+          let wait = (at - now).to_int()
+          refused(self.stream_refusal(held.error), Some(wait))
+          // timer: ordinary lock propagation retries, interrupted on a verified lock change or stream close.
+          effect::race_first_k(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit { effect::sleep_k(wait, done) },
+            fn(done : (effect::Exit[Unit]) -> Unit) -> Unit { changed.wait_k(done) }, again)
+        }
+        // (due: the dial clears it, `events_link_k`)
+        _ => k(effect::Exit::Succeeded(()))
+      }
+    }
+  }
+}
+
+/// A refused dial's error in the words a stream says it with: the station's other lock first, a coded refusal as it
+/// came, else this workspace's name and this device's approval code.
+fn MeshStationTransport::stream_refusal(self : MeshStationTransport, err : effect::EffectError) -> effect::EffectError {
+  let carry = fn() -> Option[MeshLockCarry] {
+    match self.config.get_lock_carry { Some(get) => Some(get()); None => None }
+  }
+  if self.ordinary_lock_refusal is Some(r) && r.different_lock_at is Some(name) {
+    return lock_link_other(name, match carry() { Some(c) => c.cloud_origin; None => "" })
+  }
+  if !effect_error_text(err).starts_with("lock_unconfirmed:") {
+    return err
+  }
+  match station_mesh_refusal_json(err) {
+    Some(said) => match valid_error_code(said) {
+      Some(coded) if !is_no_route_code(coded) => return err
+      _ => ()
+    }
+    None => ()
+  }
+  match carry() {
+    Some(c) => match c.refusal_context {
+      Some(words) => {
+        let (name, code, own) = words()
+        lock_link_unconfirmed(name, code, own)
+      }
+      None => err
+    }
+    None => err
+  }
+}

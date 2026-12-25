@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build and sign mbui's Mac app with the existing Developer ID and notary profile. The app's core installs its
+# Build and sign the app's Mac build with the existing Developer ID and notary profile. The app's core installs its
 # own dependencies when it needs to build bytecode; the website's root packages are not part of this release.
 #   sh .github/release-desktop.sh [--product monoid] [--stable] [--out DIR]
 # --product monoid: monoid's Mac app (scripts/release.sh --product), for monoid's bucket.
@@ -25,7 +25,7 @@ trap 'rm -rf "$dir"' EXIT
 unset UNSIGNED
 export RELEASE_DIR="$dir/releases"
 # The signing helper removes its secrets from the child's environment. release.sh checks the signed archive's
-# identifier, team and build before making either the mbui or the older Electron updater's feed. Already inside it
+# identifier, team and build before making either the app's own or the older Electron updater's feed. Already inside it
 # (MAC_SIGN_IDENTITY set, as beta.sh mac takes it: pipeline.yml's desktop signs still.fail's and monoid's beside each
 # other in one keychain), signed there: not opened again, nor its lock waited for.
 sign="python3 .github/mac_signing.py run --"
@@ -39,7 +39,7 @@ else
   version=$(git rev-list --count HEAD)
 fi
 set -- "desktop/$product$suffix-0.1.$version-arm64-mac.zip" "mac/${channel}latest.json"
-[ -n "${MBUI_SKIP_DMG:-}" ] || set -- "$@" "desktop/$product$suffix-0.1.$version-arm64-mac.dmg"
+[ -n "${STILLFAIL_SKIP_DMG:-}" ] || set -- "$@" "desktop/$product$suffix-0.1.$version-arm64-mac.dmg"
 [ ! -f "$RELEASE_DIR/desktop/$product$suffix-0.1.$version-arm64-mac.zip.sig" ] || set -- "$@" "desktop/$product$suffix-0.1.$version-arm64-mac.zip.sig"
 # (electron-updater's feed: still.fail's alone, which had an Electron app)
 [ "$product" != stillfail ] || set -- "$@" "desktop/stillfail$suffix-mac.yml"
@@ -49,12 +49,12 @@ done
 for name do
   if [ -n "$out" ]; then
     mkdir -p "$out/$(dirname "$name")"
-    cp -p "$RELEASE_DIR/$name" "$out/$name"
+    cp -cp "$RELEASE_DIR/$name" "$out/$name" 2>/dev/null || cp -p "$RELEASE_DIR/$name" "$out/$name"
   fi
 done
 if [ -z "$out" ]; then
   # Put here, the deltas from the builds before made first (scripts/release-deltas.ts: never a reason not to put it;
-  # with --out, the job putting it makes them: .github/workflows/pipeline.yml deltas-desktop).
+  # with --out, the job putting it makes them: .github/workflows/pipeline.yml put-mac).
   releases=https://app.still.fail/releases
   [ "$product" = stillfail ] || releases=https://app.$product.build/releases
   node scripts/release-deltas.ts "$RELEASE_DIR" --releases "$releases" --deadline "${STILLFAIL_DELTAS_SECONDS:-90}" || echo "release-desktop: no deltas" >&2

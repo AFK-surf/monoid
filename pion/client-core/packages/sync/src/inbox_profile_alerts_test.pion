@@ -129,76 +129,36 @@ test "inbox profile alerts: only accounts that sign in on their station are kept
   s.dispose()
 }
 
-test "inbox profile alerts: one account shared by a workspace's stations is one item, at its check's time" {
+test "inbox profile alerts: no account to sign in again and no station down is an item of 待处理" {
   let rt = effect::Runtime::new()
   let (core, _) = pcs_open(rt, 4)
-  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
-  let _ = store::upsert_station_doc(core.db, OPS_WS + "/st1", "overview", ipa_overview([ipa_login("shared", [ipa_role("host", "")])]))
-  for i in 2..<5 {
-    let _ = store::upsert_station_doc(core.db, OPS_WS + "/st" + i.to_string(), "overview", ipa_overview([ipa_login("shared", [ipa_role("user", "pool")])]))
-  }
-  let marks = match core.own_workspace_marks(summary=false) {
-    Ok(j) => j
-    Err(e) => panic("inbox profile alerts: marks: " + e)
-  }
-  let items : Array[base_codec::Json] = []
-  match ipa_items(marks) {
-    Some(base_codec::Json::Arr(xs)) => {
-      for x in xs {
-        if im_str(x, "source") == "profile" { items.push(x) }
-      }
-    }
-    _ => ()
-  }
-  ipa_must(items.length() == 1, "one item: " + base_codec::json_stringify(marks))
-  let it = items[0]
-  ipa_must(im_str(it, "station") == OPS_WS + "/st1", "the host's")
-  ipa_must(im_str(it, "stationName") == "Station 1", "its station named")
-  ipa_must(im_str(it, "dismissKey") == "profile:" + OPS_WS + "/st1:shared@1700000000000", "dismissed by its check")
-  match base_codec::json_get(it, "at") {
-    Some(base_codec::Json::Num(v, _)) => ipa_must(v.to_int64() == IPA_CHECKED, "at its check: " + v.to_string())
-    _ => ipa_must(false, "no at")
-  }
-}
-
-test "inbox profile alerts: no check time and a station down since no known time are at 0, not now" {
-  let rt = effect::Runtime::new()
-  let (core, _) = pcs_open(rt, 1)
   let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
   let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(OPS_WS), base_codec::json_str("{\"id\":\"" + OPS_WS + "\",\"name\":\"Home\",\"stations\":[{\"id\":\"st1\",\"name\":\"Willow\",\"online\":false}]}"), base_codec::json_int64(1000L)])
   let profiles = [
     ipa_login("p0", [("check", ipa_check("login", []))]),
-    ipa_login("p1", [("check", ipa_check("login", [("checkedAt", base_codec::json_int64(1700000000L))]))]),
-    ipa_login("p2", [("check", ipa_check("ok", [("reauthAt", base_codec::json_int64(core.choose_now() + 60000L))]))]),
+    ipa_login("p1", [("check", ipa_check("ok", [("reauthAt", base_codec::json_int64(core.choose_now() + 60000L))]))]),
   ]
   let _ = store::upsert_station_doc(core.db, OPS_WS + "/st1", "overview", ipa_overview(profiles))
-  let marks = match core.own_workspace_marks(summary=false) {
-    Ok(j) => j
-    Err(e) => panic("inbox profile alerts: marks: " + e)
-  }
-  let at : Map[String, Int64] = Map::new()
-  match ipa_items(marks) {
-    Some(base_codec::Json::Arr(xs)) => {
-      for x in xs {
-        match (base_codec::json_get(x, "dismissKey"), base_codec::json_get(x, "at")) {
-          (Some(base_codec::Json::Str(k)), Some(base_codec::Json::Num(v, _))) => at.set(k, v.to_int64())
-          _ => ()
-        }
-      }
+  let (kept, _) = ipa_alerts(core.db, OPS_WS + "/st1")
+  ipa_must(kept.length() > 0, "the station's alerts are still kept: " + kept.join(","))
+  for summary in [false, true] {
+    let marks = match core.own_workspace_marks(summary=summary) {
+      Ok(j) => j
+      Err(e) => panic("inbox profile alerts: marks: " + e)
     }
-    _ => ()
+    let text = base_codec::json_stringify(marks)
+    for src in ["profile", "station_trouble", "connect"] {
+      ipa_must(!text.contains("\"source\":\"" + src + "\""), "no " + src + " item: " + text)
+    }
+    ipa_must(!text.contains("\"actionCount\":1") && !text.contains("\"actionCount\":2"), "nothing counted for them: " + text)
   }
-  let st = OPS_WS + "/st1"
-  ipa_must(at.get("profile:" + st + ":p0@0") == Some(0L), "a login never checked at 0: " + base_codec::json_stringify(marks))
-  ipa_must(at.get("profile:" + st + ":p1@1700000000000") == Some(1700000000000L), "seconds read as milliseconds")
-  ipa_must(at.get("profile:" + st + ":p2@reauth:" + (core.choose_now() + 60000L).to_string()) == Some(0L), "a reauth never checked at 0")
-  ipa_must(at.get("trouble:" + st + "@0") == Some(0L), "a station down since no known time at 0")
 }
 
 test "inbox profile alerts: alerts an earlier core kept of every copy are made again as the database opens" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let name = "ipa-migrate"
+  s.seed_empty_account(name)
   let h = match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("inbox profile alerts: open: " + e.message)

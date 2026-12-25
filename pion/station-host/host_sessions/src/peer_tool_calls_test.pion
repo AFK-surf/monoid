@@ -1,0 +1,158 @@
+import "base_codec"
+import "host_http"
+import "host_native"
+import "host_shim"
+import "station_sys"
+
+// The agents' calls that wait for another station (peer_tool_calls.pion), over two stations of the real programs and a
+// mesh that holds what it is told to: nothing here waits on a clock.
+
+fn pt_open(w : World, tag : String) -> DsHarness {
+  host_shim::set_world(w)
+  let tmp = station_sys::tmpdir() + "/sf-ds-shell-" + host_shim::pid().to_string()
+  ds_must(station_sys::mkdir_p(tmp) && host_native::acquire_shell(tmp), "the shell")
+  let h = DsHarness::open(tag)
+  h.a.register_session("s1", h.root + "/home", h.clock[0])
+  h
+}
+
+fn pt_args(action : String, key : String, more : Array[(String, String)] = []) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [("station", base_codec::json_str("station-B"))]
+  if action != "" { fs.push(("action", base_codec::json_str(action))) }
+  if key != "" { fs.push(("key", base_codec::json_str(key))) }
+  for kv in more { fs.push((kv.0, base_codec::json_str(kv.1))) }
+  base_codec::json_obj(fs)
+}
+
+// A task's call for a sandbox of this station's own.
+fn pt_box(action : String, key : String) -> base_codec::Json {
+  base_codec::json_obj([("station", base_codec::json_str("sandbox:linux")), ("action", base_codec::json_str(action)), ("key", base_codec::json_str(key)), ("name", base_codec::json_str("t")), ("command", base_codec::json_str("true"))])
+}
+
+// A call asked of the first station, each answer it gets kept, and what it sent told to the mesh.
+fn pt_ask(h : DsHarness, name : String, args : base_codec::Json) -> Array[Result[base_codec::Json, String]] {
+  let out : Array[Result[base_codec::Json, String]] = []
+  h.a.remoting.tool(name, "s1", args, fn(r : Result[base_codec::Json, String]) -> Unit { out.push(r) })
+  h.drain()
+  out
+}
+
+fn pt_restarting(out : Array[Result[base_codec::Json, String]], what : String) -> base_codec::Json {
+  ds_must(out.length() == 1, what + ": answered " + out.length().to_string() + " times")
+  match out[0] {
+    Ok(v) => { ds_must(prop(v, "restarting") is Bool(true), what + ": " + base_codec::json_stringify(v)); v }
+    Err(e) => panic(what + " answered as an error: " + e)
+  }
+}
+
+fn pt_seen(h : DsHarness, method : String) -> Int {
+  let mut n = 0
+  for m in h.faults.methods_seen { if m == "station-A->station-B:" + method { n += 1 } }
+  n
+}
+
+test "peer tool calls: a stop answers each at once, never as an error, and a late answer is dropped" (w : World) {
+  let h = pt_open(w, "stop")
+  ds_write(h.root + "/home/in.txt", "in\n")
+  ds_must(h.tool_a("station_task", "s1", pt_args("prepare", "k0", more=[("name", "t"), ("command", "true")])).is_ok(), "prepared")
+  for m in ["task.prepare", "task.get", "task.stop", "file.put"] { h.faults.hold.push(m) }
+  let run = pt_ask(h, "station_task", pt_args("run", "k1", more=[("name", "t"), ("command", "true")]))
+  let get = pt_ask(h, "station_task", pt_args("get", "k0"))
+  let stop = pt_ask(h, "station_task", pt_args("stop", "k0"))
+  let file = pt_ask(h, "station_file", pt_args("", "k0", more=[("direction", "upload"), ("path", "in.txt"), ("local", "in.txt")]))
+  ds_must(run.length() + get.length() + stop.length() + file.length() == 0 && h.faults.held.length() == 4, "all wait for the other station: seen=" + h.faults.methods_seen.join(","))
+  h.a.remoting.peer_calls.close()
+  let said = pt_restarting(run, "a run")
+  ds_must(field(said, "station") == "station-B" && field(said, "key") == "k1" && prop(said, "sent") is Bool(true) && field(said, "message").contains("may already have the task") && field(said, "message").contains("same key \"k1\""), "a run: " + base_codec::json_stringify(said))
+  ds_must(field(pt_restarting(get, "a get"), "message").contains("changes nothing"), "a get")
+  ds_must(field(pt_restarting(stop, "a stop"), "message").contains("may already have done it"), "a stop")
+  ds_must(field(pt_restarting(file, "a file"), "message").contains("in.txt may not be complete"), "a file")
+  // the other station answers after all: none is answered twice, and the run whose prepare it took starts nothing
+  h.faults.hold.clear()
+  ds_must(h.release_held() == 4, "released")
+  ds_must(run.length() == 1 && get.length() == 1 && stop.length() == 1 && file.length() == 1, "answered once each")
+  ds_must(pt_seen(h, "task.prepare") == 2 && pt_seen(h, "task.start") == 0, "prepared there, never started: " + h.faults.methods_seen.join(","))
+  // one asked once the doors close is not sent, to a sandbox either; one of this station's own is still served
+  let sent = h.faults.methods_seen.length()
+  let late = pt_restarting(pt_ask(h, "station_task", pt_args("run", "k2", more=[("name", "t"), ("command", "true")])), "a late run")
+  ds_must(prop(late, "sent") is Bool(false) && field(late, "message").contains("was not sent") && h.faults.methods_seen.length() == sent, "not sent: " + base_codec::json_stringify(late))
+  let boxed = pt_restarting(pt_ask(h, "station_task", pt_box("run", "k3")), "a late run in a sandbox")
+  ds_must(prop(boxed, "sent") is Bool(false) && field(boxed, "station") == "sandbox:linux", "not sent: " + base_codec::json_stringify(boxed))
+  h.close()
+  host_native::release_shell()
+}
+
+test "peer tool calls: the same key asked of the next process takes up the task that is there, run once" (w : World) {
+  let h = pt_open(w, "again")
+  let ran = h.root + "/ran"
+  let args = pt_args("run", "k1", more=[("name", "t"), ("command", "echo ran >> '" + ran + "'")])
+  h.faults.hold.push("task.start")
+  let out = pt_ask(h, "station_task", args)
+  ds_must(out.length() == 0 && pt_seen(h, "task.start") == 1, "its start is on its way: " + h.faults.methods_seen.join(","))
+  h.a.remoting.peer_calls.close()
+  let _ = pt_restarting(out, "the run")
+  // the start gets there all the same, its answer to a process that is gone
+  h.faults.hold.clear()
+  let _ = h.release_held()
+  h.a.close()
+  let next = DsHarness::{ ..h, a: ds_open_station("station-A", h.root + "/a", h.clock, 0L, 1L) }
+  next.drain()
+  match next.tool_a("station_task", "s1", args) { Ok(v) => ds_must(!(prop(v, "restarting") is Bool(true)), base_codec::json_stringify(v)); Err(e) => panic("the same key again: " + e) }
+  let done = next.wait_task_done("s1", "k1")
+  ds_must(field(prop(done, "job"), "state") == "exited", base_codec::json_stringify(done))
+  ds_must(ds_read(ran) == Some("ran\n"), "run once: " + ds_read(ran).unwrap_or("never"))
+  next.close()
+  host_native::release_shell()
+}
+
+test "peer tool calls: a task whose station was being picked goes nowhere; one placed names its station" (w : World) {
+  let h = pt_open(w, "auto")
+  let r = h.a.remoting
+  let placed = fn(call : Int64, ch : Channel[host_http::Reply]) -> TaskPlaced {
+    TaskPlaced::{ session: "s1", rid: "7", args: "{\"station\":\"auto\",\"action\":\"run\",\"key\":\"k1\",\"name\":\"t\",\"command\":\"true\"}", placed: Ok("{\"station\":\"station-B\",\"placement\":{\"action\":\"admit_now\"}}"), done: host_http::Pending::waiting(ch), call: call, now_ms: h.clock[0], base_busy: 0.0, local: false }
+  }
+  // placed, and its station does not answer: the answer names it, since the next process would pick anew
+  h.faults.hold.push("task.prepare")
+  let ch : Channel[host_http::Reply] = Channel::new(2)
+  r.task_placed(placed(r.peer_calls.begin(fn() -> Unit { panic("answered as not sent") }), ch))
+  h.drain()
+  ds_must(pt_seen(h, "task.prepare") == 1, "sent")
+  // another is still being placed as the stop comes: answered once, and its placement then sends nothing
+  let unsent : Array[Bool] = []
+  let picking = r.peer_calls.begin(fn() -> Unit { unsent.push(true) })
+  r.peer_calls.close()
+  let body = match ch.try_recv() { Ok(Some(a)) => a.body; _ => panic("the placed one was not answered") }
+  ds_must(body.contains("station-B") && body.contains("restarting") && body.contains("same key") && !body.contains("\"isError\":true"), body)
+  let other : Channel[host_http::Reply] = Channel::new(2)
+  r.task_placed(placed(picking, other))
+  h.drain()
+  ds_must(unsent.length() == 1 && !(other.try_recv() is Ok(Some(_))) && pt_seen(h, "task.prepare") == 1, "sent nowhere")
+  h.close()
+  host_native::release_shell()
+}
+
+test "peer tool calls: a stop answers one that waits for a sandbox of this station's own too, once" (w : World) {
+  let h = pt_open(w, "box")
+  ds_write(h.root + "/a/config.json", "{\"sandboxes\":[{\"name\":\"linux\",\"target\":\"{name}.team@127.0.0.1\"}]}")
+  let out : Array[Result[base_codec::Json, String]] = []
+  h.a.remoting.tool("station_task", "s1", pt_box("prepare", "k1"), fn(r : Result[base_codec::Json, String]) -> Unit { out.push(r) })
+  ds_must(out.length() == 0, "it waits")
+  h.a.remoting.peer_calls.close()
+  let said = pt_restarting(out, "a prepare in a sandbox")
+  ds_must(field(said, "station") == "sandbox:linux" && prop(said, "sent") is Bool(true), base_codec::json_stringify(said))
+  h.drain()
+  ds_must(out.length() == 1, "answered once")
+  h.close()
+  host_native::release_shell()
+}
+
+test "peer tool calls: what a closing door says, and which calls go to another station" {
+  let door = fn(params : String) -> Option[String] { closing_door_answer("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":" + params + "}") }
+  let plain = match door("{\"name\":\"station_task\",\"arguments\":{\"station\":\"station-B\",\"action\":\"run\",\"key\":\"k1\"}}") { Some(t) => t; None => panic("not answered") }
+  ds_must(plain.contains("\"id\":3") && plain.contains("was not sent") && !plain.contains("\"isError\":true"), plain)
+  ds_must(door("{\"name\":\"station_tool\",\"arguments\":{\"name\":\"station_file\",\"arguments\":{\"station\":\"station-B\",\"key\":\"k1\"}}}") is Some(_), "through station_tool")
+  ds_must(door("{\"name\":\"chat_post\",\"arguments\":{}}") is None && closing_door_answer("{\"id\":1,\"method\":\"tools/list\"}") is None && closing_door_answer("no json") is None, "the rest: refused as before")
+  let other = fn(station : String) -> Bool { asks_other_station(base_codec::json_obj([("station", base_codec::json_str(station))]), "station-A") }
+  ds_must(other("station-B") && other("named") && !other("station-A") && !other(" self "), "another station's alone")
+  ds_must(other("sandbox:l4es") && other("sandbox:l4es-large") && other("sandbox:station-A:colab-l4") && other("sandbox:station-B:colab-l4"), "every sandbox: each is another machine")
+}

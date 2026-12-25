@@ -48,31 +48,39 @@ test "inboxState 404 on older station silently degrades to local-only without st
   bp_must(core.inbox_state_shown(OPS_WS).dismissed.contains("trouble:w1/st1@100"), "local dismissal preserved")
 }
 
-test "own_workspace_marks projects system items iff prefs.experimental.inbox is true, deduplicates account invites, and wakes expired snooze on set_output_in_view" {
+test "own_workspace_marks projects only the items answered in place iff prefs.experimental.inbox is true, and wakes expired snooze on set_output_in_view" {
   let rt = effect::Runtime::new()
   let (core, _) = pcs_open(rt, 1)
-  // Seed workspace doc (offline station), overview doc (triggers real SQLite `station_part.alerts`), and account invitation in `me`.
+  // Seed workspace doc (offline station), overview doc (triggers real SQLite `station_part.alerts`), an account
+  // invitation in `me` and a new device's pairing prompt: only the pairing is answered in place.
   let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str("{\"id\":\"" + CH_WS + "\",\"name\":\"Home\",\"stations\":[{\"id\":\"st1\",\"name\":\"Willow\",\"online\":false}]}"), base_codec::json_int64(1000L)])
   let _ = store::put_account_doc(core.db, "me", "{\"user\":{\"sub\":\"s1\",\"email\":\"lin@example.com\",\"name\":\"Lin\",\"picture\":\"\"},\"workspaces\":[{\"id\":\"" + CH_WS + "\",\"name\":\"Home\",\"stations\":[{\"id\":\"st1\",\"name\":\"Willow\",\"online\":false}]}],\"invitations\":[{\"id\":\"inv-42\",\"workspace\":\"w-other\",\"name\":\"Design Team\",\"inviter\":\"kai@example.com\",\"created_at\":1700000000}]}")
   let _ = store::upsert_station_doc(core.db, CH_WS + "/st1", "overview", "{\"connects\":[{\"id\":\"c1\",\"name\":\"Slack\",\"kind\":\"slack\",\"enabled\":true,\"connection\":{\"state\":\"error\",\"error\":\"invalid_auth\"}}],\"profiles\":[{\"id\":\"p1\",\"name\":\"Work\",\"runtime\":\"claude\",\"check\":{\"state\":\"login\",\"at\":1000}}]}")
+  core.lock_pairing_prompts.push(views::LockPairingPromptInput::{
+    device: "dev-1", name: "", email: "", kind: "app", label: "", code: "123456", device_text: "MacBook Pro", device_code: None,
+    build: None, will_sign: None, own_request: None, handover_vaults: [], role_text: None, workspaces: [], created_at: 1700000000L,
+    until: 9999999999999L, until_text: "",
+  })
 
   // 1. Default prefs (experimental.inbox absent/false): zero system items projected.
   let off_res = match core.own_workspace_marks(summary=false) { Ok(j) => base_codec::json_stringify(j); Err(e) => e }
-  bp_must(!off_res.contains("\"source\":\"invite\"") && !off_res.contains("\"source\":\"connect\""), "inbox=OFF must emit 0 system items: " + off_res)
+  bp_must(!off_res.contains("\"source\":\"lock_pair\"") && !off_res.contains("\"source\":\"connect\""), "inbox=OFF must emit 0 system items: " + off_res)
 
-  // 2. Enable prefs.experimental.inbox = true via real prefs.set RPC: projects invite, profile, connect, and station_trouble.
+  // 2. Enable prefs.experimental.inbox = true via real prefs.set RPC: projects the pairing alone; what leads to another
+  // page (an invite, an account, a connect, a station down) is never an item.
   let _ = bp_call(core, 9, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
   let on_res = match core.own_workspace_marks(summary=false) { Ok(j) => base_codec::json_stringify(j); Err(e) => e }
-  bp_must(on_res.contains("\"source\":\"invite\"") && on_res.contains("Design Team"), "inbox=ON projects account invite: " + on_res)
-  bp_must(on_res.contains("\"source\":\"connect\"") && on_res.contains("invalid_auth"), "inbox=ON projects connect alert: " + on_res)
-  bp_must(on_res.contains("\"source\":\"profile\"") && on_res.contains("Work"), "inbox=ON projects profile alert: " + on_res)
-  bp_must(on_res.contains("\"source\":\"station_trouble\""), "inbox=ON projects station_trouble: " + on_res)
+  bp_must(on_res.contains("\"source\":\"lock_pair\"") && on_res.contains("MacBook Pro"), "inbox=ON projects the pairing: " + on_res)
+  for src in ["invite", "connect", "profile", "station_trouble", "billed"] {
+    bp_must(!on_res.contains("\"source\":\"" + src + "\""), "inbox=ON never projects " + src + ": " + on_res)
+  }
+  let pair_key = "lock_pair:" + CH_WS + ":dev-1"
 
   // 3. Foreground wake: set_output_in_view(true) invokes inbox_check_moments without error.
-  let _ = bp_call(core, 10, "inbox.snooze", "{\"workspace\":\"" + CH_WS + "\",\"key\":\"invite:inv-42\",\"until\":1}")
+  let _ = bp_call(core, 10, "inbox.snooze", "{\"workspace\":\"" + CH_WS + "\",\"key\":\"" + pair_key + "\",\"until\":1}")
   core.set_output_in_view(true)
   let woke_res = match core.own_workspace_marks(summary=false) { Ok(j) => base_codec::json_stringify(j); Err(e) => e }
-  bp_must(woke_res.contains("\"source\":\"invite\""), "expired snooze wakes cleanly on foreground: " + woke_res)
+  bp_must(woke_res.contains("\"source\":\"lock_pair\""), "expired snooze wakes cleanly on foreground: " + woke_res)
 
   // 4. Notice persistence round-trip preserves stationName and target.
   let n = views::NoticeItemInput::{
@@ -102,15 +110,336 @@ test "own_workspace_marks projects system items iff prefs.experimental.inbox is 
   }
 
   // 5. P0-1: summary=true deducts snoozed/dismissed items from actionCount/alert/wait and returns items=[] + snoozedCount.
-  let _ = bp_call(core, 11, "inbox.snooze", "{\"workspace\":\"" + CH_WS + "\",\"key\":\"invite:inv-42\",\"until\":9999999999999}")
+  let _ = bp_call(core, 11, "inbox.snooze", "{\"workspace\":\"" + CH_WS + "\",\"key\":\"" + pair_key + "\",\"until\":9999999999999}")
   let sum_res = match core.own_workspace_marks(summary=true) { Ok(j) => base_codec::json_stringify(j); Err(e) => e }
   bp_must(sum_res.contains("\"items\":[]"), "summary=true returns empty items: " + sum_res)
   bp_must(sum_res.contains("\"snoozedCount\":1"), "summary=true reports snoozedCount=1: " + sum_res)
   bp_must(!sum_res.contains("\"snoozedItems\""), "summary=true omits snoozedItems: " + sum_res)
 
-  // 6. P0-2: billed notice persists and hydrates into own_workspace_marks even after simulated restart (cleared in-memory hydrated map).
+  // 6. A billed notice is kept as a notice (`notices`), never an item: it leads to the accounts page.
   core.notice_billed(CH_WS + "/st1", base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("profile", base_codec::json_str("Work")), ("stationName", base_codec::json_str("Willow"))]))
   core.notices.hydrated.clear()
   let billed_res = match core.own_workspace_marks(summary=false) { Ok(j) => base_codec::json_stringify(j); Err(e) => e }
-  bp_must(billed_res.contains("\"source\":\"billed\""), "billed notice hydrates into workspaceMarks after restart: " + billed_res)
+  bp_must(!billed_res.contains("\"source\":\"billed\""), "billed notice stays out of workspaceMarks: " + billed_res)
+  bp_must(core.notices_items(Some(CH_WS)).length() > 0, "billed notice still kept as a notice")
+}
+
+test "inbox.keep and inbox.clearRead: kept at once, carried with the rest, refused where their params are not" {
+  let rt = effect::Runtime::new()
+  let st = CarryStation::new()
+  let core = bp_core(rt, st)
+  bp_must(bp_call(core, 1, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"\"}").contains("invalid_params"), "empty key refused")
+  bp_must(bp_call(core, 2, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"k\",\"seq\":-1}").contains("invalid_params"), "bad seq refused")
+  bp_must(bp_call(core, 3, "inbox.clearRead", "{\"workspace\":\"" + OPS_WS + "\",\"keys\":[]}").contains("invalid_params"), "no keys refused")
+  bp_must(bp_call(core, 4, "inbox.clearRead", "{\"workspace\":\"" + OPS_WS + "\",\"keys\":[\"a\",3]}").contains("invalid_params"), "a key not a string refused")
+  let key = "chat:" + OPS_WS + "/st1/s1"
+  bp_must(bp_call(core, 5, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + key + "\",\"seq\":12}").contains("\"ok\":true"), "keep ok")
+  match core.inbox_state_shown(OPS_WS).kept.get(key) {
+    Some(e) => bp_must(e.seq == Some(12L) && e.dots.length() == 1 && e.dots[0].counter == 1L && e.dots[0].seq == Some(12L) && e.dots[0].actor.length() == 16, "kept with its seq, this device's first dot, by an actor made for it")
+    None => bp_must(false, "kept entry missing")
+  }
+  let _ = rt.run_ready()
+  st.answer("GET /inbox-state", 200, "{\"state\":null}")
+  let _ = rt.run_ready()
+  bp_must(st.body_of("PUT /inbox-state").contains("\"kept\":{\"" + key + "\":{\"at\":"), "carries kept: " + st.body_of("PUT /inbox-state"))
+  st.answer("PUT /inbox-state", 200, st.body_of("PUT /inbox-state"))
+  let _ = rt.run_ready()
+  // (two keys, one twice: one write, left out, the context as it was)
+  bp_must(bp_call(core, 6, "inbox.clearRead", "{\"workspace\":\"" + OPS_WS + "\",\"keys\":[\"" + key + "\",\"chat:" + OPS_WS + "/st1/s2\",\"" + key + "\"]}").contains("\"ok\":true"), "clearRead ok")
+  let after = core.inbox_state_shown(OPS_WS)
+  bp_must(after.kept.length() == 0 && after.kept_ctx.length() == 1, "taken out, no tombstone, its dot still seen")
+  // (dismiss and snooze keep what is kept)
+  let _ = bp_call(core, 7, "inbox.dismiss", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"fail:x@1\"}")
+  let _ = bp_call(core, 8, "inbox.snooze", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"chat:x\",\"until\":9999999999999}")
+  bp_must(core.inbox_state_shown(OPS_WS).kept_ctx.length() == 1, "dismiss and snooze carry the context on")
+  // (a chat kept again in the same moment: a new dot, kept)
+  let _ = bp_call(core, 9, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + key + "\"}")
+  match core.inbox_state_shown(OPS_WS).kept.get(key) {
+    Some(e) => bp_must(e.dots.length() == 1 && e.dots[0].counter == 2L, "kept again, its next dot by the same actor")
+    None => bp_must(false, "kept again")
+  }
+}
+
+test "a chat kept read is listed in full with the inbox on, read and counted nowhere, never in a summary" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pcs_open(rt, 1)
+  let station = pcs_address(1)
+  let key = "chat:" + station + "/c1"
+  let put = fn(json : String) {
+    match core.db.run("INSERT OR REPLACE INTO chat (station, id, archived, ord, last_active, thread, json) VALUES (?, 'c1', 0, 1, 5000, 7, ?)", params=[base_codec::json_str(station), base_codec::json_str(json)]) {
+      sql::SqlResult::Err(e) => panic("kept: chat row: " + e.message)
+      _ => ()
+    }
+  }
+  put("{\"id\":\"c1\",\"thread\":7,\"title\":\"Fix login\",\"mine\":true,\"lastActiveAt\":5000,\"last\":{\"seq\":12}}")
+  let marks = fn(summary : Bool) -> String {
+    match core.own_workspace_marks(summary=summary) { Ok(j) => base_codec::json_stringify(j); Err(e) => e }
+  }
+  let _ = bp_call(core, 1, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + key + "\",\"seq\":12}")
+  bp_must(!marks(false).contains("\"read\":true"), "inbox off: nothing kept is listed: " + marks(false))
+  let _ = bp_call(core, 2, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  let full = marks(false)
+  bp_must(full.contains("{\"kind\":\"done\",\"workspace\":\"" + OPS_WS + "\",\"station\":\"" + station + "\",\"stationName\":\"Station 1\",\"session\":\"c1\",\"thread\":7,\"title\":\"Fix login\",\"what\":"), "listed in MarkItem's order: " + full)
+  bp_must(full.contains("\"seq\":12,\"dismissKey\":\"" + key + "\",\"at\":5000,\"read\":true}"), "read, by its key: " + full)
+  bp_must(full.contains("\"unread\":0") && full.contains("\"badge\":0") && !full.contains("\"tone\""), "counted nowhere: " + full)
+  bp_must(!marks(true).contains("\"read\":true"), "never in a summary: " + marks(true))
+  // (the same mark while nothing moved; one muted since, made again without it)
+  let a = core.own_workspace_marks(summary=false)
+  let b = core.own_workspace_marks(summary=false)
+  let ws_mark = fn(j : base_codec::Json) -> base_codec::Json {
+    base_codec::json_get(base_codec::json_get(j, "workspaces").unwrap_or(base_codec::Json::Null), OPS_WS).unwrap_or(base_codec::Json::Null)
+  }
+  match (a, b) {
+    (Ok(x), Ok(y)) => bp_must(physical_equal(ws_mark(x), ws_mark(y)), "held while nothing moved")
+    _ => bp_must(false, "marks failed")
+  }
+  put("{\"id\":\"c1\",\"thread\":7,\"title\":\"Fix login\",\"mine\":true,\"lastActiveAt\":5000,\"last\":{\"seq\":12},\"muted\":true}")
+  bp_must(!marks(false).contains("\"read\":true"), "a chat silenced is not listed")
+  put("{\"id\":\"c1\",\"thread\":7,\"title\":\"Fix login 2\",\"mine\":true,\"lastActiveAt\":5000,\"last\":{\"seq\":12}}")
+  bp_must(marks(false).contains("\"title\":\"Fix login 2\""), "renamed: listed as it is now")
+  put("{\"id\":\"c1\",\"thread\":7,\"title\":\"Fix login\",\"mine\":true,\"lastActiveAt\":5000,\"last\":{\"seq\":12},\"opener\":{\"led\":true}}")
+  bp_must(!marks(false).contains("\"read\":true"), "a chat an agent leads is not listed")
+  put("{\"id\":\"c1\",\"thread\":7,\"title\":\"Fix login\",\"mine\":true,\"lastActiveAt\":5000,\"last\":{\"seq\":12}}")
+  let _ = bp_call(core, 3, "inbox.clearRead", "{\"workspace\":\"" + OPS_WS + "\",\"keys\":[\"" + key + "\"]}")
+  bp_must(!marks(false).contains("\"read\":true"), "cleared: not listed")
+  // (another workspace's key, or a station it does not have, lists nothing)
+  let _ = bp_call(core, 4, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"chat:other/st1/c1\"}")
+  let _ = bp_call(core, 5, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"chat:" + OPS_WS + "/nowhere/c1\"}")
+  bp_must(!marks(false).contains("\"read\":true"), "nothing listed of another workspace or a station not its")
+}
+
+fn ib_state(text : String) -> InboxState {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => match inbox_state_of(j) { Ok(s) => s; Err(e) => panic(e) }
+    base_codec::JsonParseResult::Err(_) => panic("not JSON: " + text)
+  }
+}
+
+fn ib_dotted(n : Int, from : Int, actor : String) -> String {
+  let fields : Array[String] = []
+  for i in 0..<n {
+    let k = from + i
+    let at = (1000 + k).to_string()
+    fields.push("\"s" + k.to_string() + "\":{\"at\":" + at + ",\"dots\":[[\"" + actor + "\"," + k.to_string() + "," + at + "]]}")
+  }
+  fields.join(",")
+}
+
+fn ib_text(st : InboxState) -> String {
+  base_codec::json_stringify(inbox_state_json(st))
+}
+
+test "the chats kept merge as an observed-remove set: any order the same bytes, a clear leaves what another kept, nothing taken out back" {
+  // (A kept X at 30, B at 20, A then took X out: every order of the three the same, B's keeping standing)
+  let a = ib_state("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"X\":{\"at\":30,\"dots\":[[\"A\",1,30]]}}}")
+  let b = ib_state("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"X\":{\"at\":20,\"dots\":[[\"B\",1,20]]}}}")
+  let c = ib_state("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"keptCtx\":{\"A\":1}}")
+  let m = fn(x : InboxState, y : InboxState) -> InboxState { inbox_merge(x, y, 0L) }
+  let want = "{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"X\":{\"at\":20,\"dots\":[[\"B\",1,20]]}},\"keptCtx\":{\"A\":1,\"B\":1}}"
+  for got in [m(m(a, b), c), m(m(b, a), c), m(m(a, c), b), m(m(c, a), b), m(m(b, c), a), m(m(c, b), a), m(a, m(b, c))] {
+    bp_must(ib_text(got) == want, "the same in any order: " + ib_text(got))
+  }
+  // (devA cleared A; devB, offline, saw A and kept B: B stays)
+  let ca = ib_state("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"keptCtx\":{\"devA\":1}}")
+  let cb = ib_state("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"A\":{\"at\":10,\"dots\":[[\"devA\",1,10]]},\"B\":{\"at\":20,\"dots\":[[\"devB\",1,20]]}}}")
+  for got in [m(ca, cb), m(cb, ca)] {
+    bp_must(ib_text(got) == "{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"B\":{\"at\":20,\"dots\":[[\"devB\",1,20]]}},\"keptCtx\":{\"devA\":1,\"devB\":1}}", "B stays, A out: " + ib_text(got))
+  }
+  // (256 cleared, one kept since: an older copy brings none back)
+  let now = ib_state("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"fresh\":{\"at\":9999,\"dots\":[[\"d\",257,9999]]}},\"keptCtx\":{\"d\":257}}")
+  let old = ib_state("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{" + ib_dotted(256, 1, "d") + "}}")
+  let back = m(now, old)
+  bp_must(back.kept.length() == 1 && back.kept.contains("fresh"), "none back")
+  // (at the cap, one taken out and another kept: never back)
+  let cap = ib_state("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{" + ib_dotted(255, 1, "d") + ",\"s257\":{\"at\":5000,\"dots\":[[\"d\",257,5000]]}},\"keptCtx\":{\"d\":257}}")
+  let merged = m(cap, old)
+  bp_must(merged.kept.length() == 256 && !merged.kept.contains("s256") && merged.kept.contains("s257"), "s256 stays out")
+  // (64 actors seen and one more: still read back, the one keeping a chat among them)
+  let fields : Array[String] = []
+  for i in 0..<64 {
+    let n = if i < 10 { "0" + i.to_string() } else { i.to_string() }
+    fields.push("\"old" + n + "\":" + (i + 1).to_string())
+  }
+  let wide = m(ib_state("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"keptCtx\":{" + fields.join(",") + "}}"), ib_state("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"X\":{\"at\":5,\"dots\":[[\"new\",1,5]]}}}"))
+  let again = ib_state(ib_text(wide))
+  bp_must(again.kept_ctx.length() == 64 && again.kept_ctx.contains("new") && !again.kept_ctx.contains("old00") && again.kept.contains("X"), "bound to 64")
+}
+
+test "two devices with no id keep each its own actor, made once and kept, and their keepings merge both" {
+  let rt = effect::Runtime::new()
+  let one = bp_core(rt, CarryStation::new())
+  let two = bp_core(rt, CarryStation::new())
+  // (the test shell draws the same bytes for both: the second as though its draw were another, kept in its record)
+  match two.progress_who(OPS_WS) {
+    Some(sub) => match two.inbox_record(OPS_WS, sub) {
+      Ok(h) => { let _ = two.inbox_write(OPS_WS, sub, InboxHeld::{ state: h.state, owed: h.owed, met: h.met, actor: Some("bbbbbbbbbbbbbbbb") }, (h.state, h.owed, h.met), false) }
+      Err(e) => panic(e)
+    }
+    None => panic("signed in")
+  }
+  let _ = bp_call(one, 1, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"chat:" + OPS_WS + "/st1/X\"}")
+  let _ = bp_call(two, 1, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"chat:" + OPS_WS + "/st1/Y\"}")
+  let a = one.inbox_state_shown(OPS_WS)
+  let b = two.inbox_state_shown(OPS_WS)
+  let merged = inbox_merge(a, b, 0L)
+  bp_must(merged.kept.length() == 2 && merged.kept_ctx.length() == 2, "both kept, two actors: " + ib_text(merged))
+  // (the actor kept: a second keep is its next counter, not another actor)
+  let _ = bp_call(one, 2, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"chat:" + OPS_WS + "/st1/Z\"}")
+  bp_must(one.inbox_state_shown(OPS_WS).kept_ctx.length() == 1, "one actor kept")
+}
+
+test "a chat kept under its old station's key and where it went is listed once, by where it is, and taken out by either for good" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pcs_open(rt, 2)
+  let from = pcs_address(1)
+  let to = pcs_address(2)
+  match core.db.run("INSERT OR REPLACE INTO chat (station, id, archived, ord, last_active, thread, json) VALUES (?, 'c1', 0, 1, 5000, 7, ?)", params=[base_codec::json_str(to), base_codec::json_str("{\"id\":\"c1\",\"thread\":7,\"title\":\"Moved\",\"mine\":true,\"lastActiveAt\":5000,\"last\":{\"seq\":3}}")]) {
+    sql::SqlResult::Err(e) => panic("kept: chat row: " + e.message)
+    _ => ()
+  }
+  match core.db.run("INSERT INTO moved (station, session, there_station) VALUES (?, 'c1', ?)", params=[base_codec::json_str(from), base_codec::json_str(to)]) {
+    sql::SqlResult::Err(e) => panic("kept: moved: " + e.message)
+    _ => ()
+  }
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  let marks = fn() -> String {
+    match core.own_workspace_marks(summary=false) { Ok(j) => base_codec::json_stringify(j); Err(e) => e }
+  }
+  let old_key = "chat:" + from + "/c1"
+  let new_key = "chat:" + to + "/c1"
+  let _ = bp_call(core, 2, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + old_key + "\"}")
+  let _ = bp_call(core, 3, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + new_key + "\"}")
+  let m1 = marks()
+  bp_must(m1.contains("\"dismissKey\":\"" + new_key + "\"") && !m1.contains("\"dismissKey\":\"" + old_key + "\""), "listed by where it is: " + m1)
+  bp_must(m1.split("\"read\":true").length() == 2, "listed once: " + m1)
+  let _ = bp_call(core, 4, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + new_key + "\",\"remove\":true}")
+  bp_must(!marks().contains("\"read\":true"), "taken out by its key now: the old key keeps nothing")
+  // (both keys left out, whatever their times: the old one's later than the clock)
+  bp_must(core.inbox_state_shown(OPS_WS).kept.length() == 0, "every key of the chat taken out")
+  let _ = bp_call(core, 5, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + old_key + "\"}")
+  bp_must(marks().contains("\"read\":true"), "kept again later under the old: listed")
+  let _ = bp_call(core, 6, "inbox.clearRead", "{\"workspace\":\"" + OPS_WS + "\",\"keys\":[\"" + new_key + "\"]}")
+  bp_must(!marks().contains("\"read\":true"), "cleared by the key it is listed by")
+}
+
+test "a chat kept by its thread is taken out by the key 待处理 lists it by" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pcs_open(rt, 1)
+  let station = pcs_address(1)
+  match core.db.run("INSERT OR REPLACE INTO chat (station, id, archived, ord, last_active, thread, json) VALUES (?, 'x', 0, 1, 5000, 7, ?)", params=[base_codec::json_str(station), base_codec::json_str("{\"id\":\"x\",\"thread\":7,\"title\":\"T\",\"mine\":true,\"lastActiveAt\":5000}")]) {
+    sql::SqlResult::Err(e) => panic("kept: chat row: " + e.message)
+    _ => ()
+  }
+  let _ = bp_call(core, 1, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"chat:" + station + "/thread:7\"}")
+  bp_must(core.inbox_state_shown(OPS_WS).kept.length() == 1, "kept by its thread")
+  let _ = bp_call(core, 2, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"chat:" + station + "/x\",\"remove\":true}")
+  bp_must(core.inbox_state_shown(OPS_WS).kept.length() == 0, "taken out by the key it is listed by")
+}
+
+// (inbox-state.test.ts `longKept`: a device keeping the same 256 chats of long keys)
+fn ib_long_kept(actor : String, shift : Int) -> InboxState {
+  let digits = "0123456789abcdef"
+  let fields : Array[String] = []
+  for k in 0..<256 {
+    let at = (1791277200000L + (k * 10 + shift).to_int64()).to_string()
+    let hex = digits.slice(k / 16, k / 16 + 1) + digits.slice(k % 16, k % 16 + 1)
+    let key = "chat:01ABCDEFGHJKMNPQRSTVWXYZ01/abababababababababababababababababababababababababababababababab/c-000000000000000000000000000000" + hex
+    fields.push("\"" + key + "\":{\"at\":" + at + ",\"seq\":1234,\"dots\":[[\"" + actor + "\"," + (k + 1).to_string() + "," + at + ",1234]]}")
+  }
+  ib_state("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{" + fields.join(",") + "},\"keptCtx\":{\"" + actor + "\":256}}")
+}
+
+test "three devices' 256 long keys kept merge under the bytes a station takes, the oldest let go of first, in any order" {
+  let a = ib_long_kept("a1a1a1a1a1a1a1a1", 1)
+  let b = ib_long_kept("b2b2b2b2b2b2b2b2", 2)
+  let c = ib_long_kept("c3c3c3c3c3c3c3c3", 3)
+  let m = fn(x : InboxState, y : InboxState) -> InboxState { inbox_merge(x, y, 1000L) }
+  let merged = m(m(a, b), c)
+  let text = inbox_canonical(merged)
+  // (inbox-state.test.ts: 195 kept, 59876 bytes, its canonical bytes)
+  bp_must(merged.kept.length() == 195 && text.to_bytes().length() == 59876, "under the cap: " + merged.kept.length().to_string() + " " + text.to_bytes().length().to_string())
+  bp_must(crypto::sha256_hex(text.to_bytes()) == "11b987081f66b9c5cde86050ccd9ef534fd0d072c836a7068a599a098648f909", "the TypeScript core's bytes")
+  for got in [m(m(c, a), b), m(a, m(b, c)), m(m(b, c), a)] {
+    bp_must(inbox_canonical(got) == text, "the same in any order")
+  }
+  // (one taken out and merged with what is kept: out, and still under)
+  let keys = merged.kept.keys()
+  keys.sort()
+  let gone = keys[keys.length() - 1]
+  let less = InboxState::{ dismissed: merged.dismissed, snoozed: merged.snoozed, kept: Map::new(), kept_ctx: merged.kept_ctx }
+  for k in keys {
+    if k != gone {
+      match merged.kept.get(k) { Some(e) => less.kept.set(k, e); None => () }
+    }
+  }
+  let after = m(merged, less)
+  bp_must(!after.kept.contains(gone) && inbox_canonical(after).to_bytes().length() <= 60000, "out, and under")
+}
+
+test "inbox auto-keep: chat.read and decision.answer keep chats when inbox is ON, keep=false skips, inbox OFF skips" {
+  let rt = effect::Runtime::new()
+  let (core, st) = pcs_open(rt, 1)
+  let station = pcs_address(1)
+  let key_off = "chat:" + station + "/c-off"
+  let key_u = "chat:" + station + "/c-unread"
+  let key_w = "chat:" + station + "/c-wait"
+  let key_x = "chat:" + station + "/c-remove"
+  let key_idle = "chat:" + station + "/c-idle"
+  let key_alert = "chat:" + station + "/c-alert"
+  let row_off = "{\"id\":\"c-off\",\"session\":\"c-off\",\"thread\":10,\"title\":\"Off chat\",\"mine\":true,\"unread\":true,\"lastActiveAt\":4500,\"last\":{\"seq\":5}}"
+  let row_unread = "{\"id\":\"c-unread\",\"session\":\"c-unread\",\"thread\":11,\"title\":\"Done chat\",\"mine\":true,\"unread\":true,\"lastActiveAt\":5000,\"last\":{\"seq\":5}}"
+  let row_wait = "{\"id\":\"c-wait\",\"session\":\"c-wait\",\"thread\":12,\"title\":\"Wait chat\",\"mine\":true,\"unread\":true,\"lastActiveAt\":6000,\"last\":{\"seq\":6},\"decision\":{\"seq\":6,\"card\":{\"type\":\"options\",\"options\":[{\"id\":\"yes\",\"label\":\"Yes\"}]},\"message\":{\"text\":\"Proceed?\",\"authorName\":\"agent\"}}}"
+  let row_remove = "{\"id\":\"c-remove\",\"session\":\"c-remove\",\"thread\":13,\"title\":\"Remove chat\",\"mine\":true,\"unread\":true,\"lastActiveAt\":7000,\"last\":{\"seq\":7}}"
+  let row_idle = "{\"id\":\"c-idle\",\"session\":\"c-idle\",\"thread\":14,\"title\":\"Idle chat\",\"mine\":true,\"unread\":false,\"lastActiveAt\":4000,\"last\":{\"seq\":4}}"
+  let row_alert = "{\"id\":\"c-alert\",\"session\":\"c-alert\",\"thread\":15,\"title\":\"Alert chat\",\"mine\":true,\"unread\":false,\"lastActiveAt\":7500,\"last\":{\"seq\":8},\"agents\":[{\"lastTurn\":{\"outcome\":\"failed\"}}]}"
+  for r in [("c-off", 10, 1, row_off), ("c-unread", 11, 1, row_unread), ("c-wait", 12, 1, row_wait), ("c-remove", 13, 1, row_remove), ("c-idle", 14, 0, row_idle), ("c-alert", 15, 0, row_alert)] {
+    match core.db.run(
+      "INSERT OR REPLACE INTO chat (station, id, archived, ord, last_active, thread, unread, json) VALUES (?, ?, 0, 1, 5000, ?, ?, ?)",
+      params=[base_codec::json_str(station), base_codec::json_str(r.0), base_codec::json_int(r.1), base_codec::json_int(r.2), base_codec::json_str(r.3)],
+    ) {
+      sql::SqlResult::Err(e) => panic("auto-keep insert failed: " + e.message)
+      _ => ()
+    }
+  }
+  // 1. When experimental.inbox is OFF, chat.read must NOT auto-keep anything.
+  let _ = bp_call(core, 1, "chat.read", "{\"station\":\"" + station + "\",\"thread\":10,\"seq\":5}")
+  bp_must(!core.inbox_state_shown(OPS_WS).kept.contains(key_off), "inbox OFF does not auto-keep on chat.read")
+  // Turn experimental.inbox ON.
+  let _ = bp_call(core, 2, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  // 2. Reading an unread chat with inbox ON auto-keeps it even without explicit inbox.keep.
+  let _ = bp_call(core, 3, "chat.read", "{\"station\":\"" + station + "\",\"thread\":11,\"seq\":5}")
+  bp_must(core.inbox_state_shown(OPS_WS).kept.contains(key_u), "inbox ON auto-keeps unread chat on chat.read")
+  // 3. Explicit chat.read { keep: false } (used by manual × remove / archive) must NOT auto-keep.
+  let _ = bp_call(core, 4, "chat.read", "{\"station\":\"" + station + "\",\"thread\":13,\"seq\":7,\"keep\":false}")
+  bp_must(!core.inbox_state_shown(OPS_WS).kept.contains(key_x), "chat.read keep=false skips auto-keep")
+  // 4. Answering a decision card auto-keeps the chat in inboxState.kept.
+  let ans = bp_call(core, 5, "decision.answer", "{\"station\":\"" + station + "\",\"thread\":12,\"seq\":6,\"option\":\"Yes\"}")
+  bp_must(ans.contains("\"queued\":true"), "decision.answer succeeded: " + ans)
+  bp_must(core.inbox_state_shown(OPS_WS).kept.contains(key_w), "inbox ON auto-keeps chat on decision.answer")
+  // 5. Sending a normal message in an idle quiet chat does NOT pollute inboxState.kept, while replying to a failed chat keeps it.
+  let _ = bp_call(core, 6, "chat.send", "{\"station\":\"" + station + "\",\"thread\":14,\"text\":\"hello\"}")
+  bp_must(!core.inbox_state_shown(OPS_WS).kept.contains(key_idle), "chat.send on idle chat does not pollute inbox")
+  let _ = bp_call(core, 7, "chat.send", "{\"station\":\"" + station + "\",\"thread\":15,\"text\":\"retry please\"}")
+  bp_must(core.inbox_state_shown(OPS_WS).kept.contains(key_alert), "chat.send on failed chat auto-keeps it in inbox")
+  // 6. Actively focused chat (`from_attend=true`) receiving an agent entry auto-keeps even if `chat.unread` has not flipped yet,
+  // while a person entry on an idle chat does not pollute inbox.
+  let key_live = "chat:" + station + "/c-live"
+  let row_live = "{\"id\":\"c-live\",\"session\":\"c-live\",\"thread\":16,\"title\":\"Live chat\",\"mine\":true,\"unread\":false,\"lastActiveAt\":8000,\"last\":{\"seq\":9}}"
+  let _ = core.db.run(
+    "INSERT OR REPLACE INTO chat (station, id, archived, ord, last_active, thread, unread, json) VALUES (?, ?, 0, 1, 8000, ?, 0, ?)",
+    params=[base_codec::json_str(station), base_codec::json_str("c-live"), base_codec::json_int(16), base_codec::json_str(row_live)],
+  )
+  let _ = core.db.run(
+    "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, 16, 9, ?)",
+    params=[base_codec::json_str(station), base_codec::json_str("{\"thread\":16,\"n\":9,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"bot\",\"text\":\"done\",\"at\":8000}")],
+  )
+  let _ = core.db.run(
+    "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, 14, 5, ?)",
+    params=[base_codec::json_str(station), base_codec::json_str("{\"thread\":14,\"n\":5,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"local\",\"text\":\"mine\",\"at\":8000}")],
+  )
+  let _ = core.read_thread_reconciled(station, 14, 5, from_attend=true)
+  bp_must(!core.inbox_state_shown(OPS_WS).kept.contains(key_idle), "focused person entry does not pollute inbox")
+  let _ = core.read_thread_reconciled(station, 16, 9, from_attend=true)
+  bp_must(core.inbox_state_shown(OPS_WS).kept.contains(key_live), "focused agent entry auto-keeps in inbox even before chat.unread flips")
+  let _ = st
 }

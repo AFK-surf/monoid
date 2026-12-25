@@ -1,0 +1,401 @@
+// Thread-local resident read connection (16 MiB page cache, in-memory temp B-trees) for local search.
+// Strictly owned by a single worker thread (`AdminPool::start` / `WaitPool::start`); never shared across threads.
+// Keeps `query_only=false` so `run_local_search_with`'s fallback index build still works when no `ReadIndexBuilder`
+// is registered. Verifies `file_id` before and after `attach` (retrying once on concurrent replacement) so an
+// unverified handle is never reused across requests, keeps warm handles across normal writes to the same inode,
+// and closes on idle trim, error, dirty/preempted/non-autocommit state, unverified identity, or worker exit.
+
+import "builders_search"
+import "sql_db"
+import "sqlite_ffi"
+import "station_sys"
+
+pub struct SearchReadConn {
+  opened : (sql_db::Db) -> Bool
+  mut db : Option[sql_db::Db]
+  mut path : String
+  mut file_id : Option[String]
+  mut file_key : Option[String]
+  mut wait_ms : Int
+  mut verified : Bool
+  mut sidecar_db : Option[sql_db::Db]
+  mut sidecar_path : String
+  mut sidecar_file_id : Option[String]
+  mut sidecar_status : String
+  mut sidecar_needs_build : Bool
+  mut jobs_sidecar_db : Option[sql_db::Db]
+  mut jobs_sidecar_path : String
+  mut jobs_sidecar_file_id : Option[String]
+  mut jobs_sidecar_status : String
+  mut jobs_sidecar_needs_build : Bool
+}
+
+/// `opened`: told each connection opened here before anything runs on it, false where it may not be used (its owner's stop
+/// word, `sql_db::Db::stop_on`, could not be given to it).
+pub fn SearchReadConn::new(opened~ : (sql_db::Db) -> Bool = fn(_d : sql_db::Db) -> Bool { true }) -> SearchReadConn {
+  SearchReadConn::{
+    opened: opened,
+    db: None,
+    path: "",
+    file_id: None,
+    file_key: None,
+    wait_ms: 0,
+    verified: false,
+    sidecar_db: None,
+    sidecar_path: "",
+    sidecar_file_id: None,
+    sidecar_status: "disabled",
+    sidecar_needs_build: false,
+    jobs_sidecar_db: None,
+    jobs_sidecar_path: "",
+    jobs_sidecar_file_id: None,
+    jobs_sidecar_status: "disabled",
+    jobs_sidecar_needs_build: false,
+  }
+}
+
+fn SearchReadConn::held(self : SearchReadConn, d : sql_db::Db) -> Result[sql_db::Db, String] {
+  if (self.opened)(d) { return Ok(d) }
+  d.close()
+  Err("search read connection could not be stopped")
+}
+
+pub fn SearchReadConn::is_open(self : SearchReadConn) -> Bool {
+  match self.db {
+    Some(d) => !d.is_closed()
+    None => false
+  }
+}
+
+pub fn SearchReadConn::is_verified(self : SearchReadConn) -> Bool {
+  self.verified
+}
+
+pub fn SearchReadConn::verified_file_id(self : SearchReadConn) -> Option[String] {
+  if self.verified { self.file_id } else { None }
+}
+
+pub fn SearchReadConn::sidecar_status(self : SearchReadConn) -> String {
+  self.sidecar_status
+}
+
+pub fn SearchReadConn::sidecar_needs_build(self : SearchReadConn) -> Bool {
+  self.sidecar_needs_build
+}
+
+pub fn SearchReadConn::jobs_sidecar_status(self : SearchReadConn) -> String {
+  self.jobs_sidecar_status
+}
+
+pub fn SearchReadConn::jobs_sidecar_needs_build(self : SearchReadConn) -> Bool {
+  self.jobs_sidecar_needs_build
+}
+
+pub fn SearchReadConn::invalidate_sidecar(self : SearchReadConn, evict_verified~ : Bool = false) -> Unit {
+  if evict_verified && self.sidecar_path != "" {
+    builders_search::mark_sidecar_suspect(self.sidecar_path, self.sidecar_file_id.unwrap_or(""))
+  }
+  match self.sidecar_db {
+    Some(d) => d.close()
+    None => ()
+  }
+  self.sidecar_db = None
+  self.sidecar_path = ""
+  self.sidecar_file_id = None
+}
+
+pub fn SearchReadConn::invalidate_jobs_sidecar(self : SearchReadConn, evict_verified~ : Bool = false) -> Unit {
+  if evict_verified && self.jobs_sidecar_path != "" {
+    builders_search::mark_sidecar_suspect(self.jobs_sidecar_path, self.jobs_sidecar_file_id.unwrap_or(""))
+  }
+  match self.jobs_sidecar_db {
+    Some(d) => d.close()
+    None => ()
+  }
+  self.jobs_sidecar_db = None
+  self.jobs_sidecar_path = ""
+  self.jobs_sidecar_file_id = None
+}
+
+fn acquire_sidecar_slot(
+  cur_db : Option[sql_db::Db],
+  cur_path_held : String,
+  cur_fid_held : Option[String],
+  data : String,
+  pointer_path_fn : (String) -> String,
+  is_valid_fn : (String) -> Bool,
+  try_seal_fn : (String, String) -> Bool,
+  open_reader_fn : (String) -> Result[sql_db::Db, String],
+  invalidate_fn : () -> Unit,
+  file_id_fn : (String) -> Option[String],
+) -> (Option[sql_db::Db], String, Option[String], String, Bool) {
+  if data == "" {
+    invalidate_fn()
+    return (None, "", None, "disabled", false)
+  }
+  let dir = builders_search::sidecar_dir_for_db(data + "/stillfail.db")
+  let ptr_path = pointer_path_fn(dir)
+  let name = match station_sys::read_file_strict_capped(ptr_path, 128L) {
+    Ok(bytes) => bytes.to_string().trim()
+    Err(station_sys::StrictReadErr::NotFound) => {
+      invalidate_fn()
+      return (None, "", None, "no_sidecar", true)
+    }
+    Err(_) => {
+      invalidate_fn()
+      return (None, "", None, "open_failed", true)
+    }
+  }
+  if !is_valid_fn(name) {
+    invalidate_fn()
+    return (None, "", None, "no_sidecar", true)
+  }
+  let path = dir + "/" + name
+  let cur_fid = file_id_fn(path)
+  let fid_str = cur_fid.unwrap_or("")
+  if !builders_search::is_sidecar_verified(path, fid_str) {
+    if !try_seal_fn(path, fid_str) {
+      invalidate_fn()
+      return (None, "", None, "not_verified", true)
+    }
+  }
+  match cur_db {
+    Some(sdb) => {
+      let reuse_ok = cur_path_held == path &&
+      !sdb.is_closed() &&
+      sdb.autocommit() &&
+      sdb.iter_depth() == 0 &&
+      !sdb.is_handle_exposed() &&
+      match (cur_fid_held, cur_fid) {
+        (Some(a), Some(b)) if a == b && a != "" => true
+        _ => false
+      }
+      if reuse_ok {
+        return (Some(sdb), path, cur_fid, "ok", false)
+      }
+      invalidate_fn()
+    }
+    None => ()
+  }
+  let sdb = match open_reader_fn(path) {
+    Ok(d) => d
+    Err(_) => {
+      builders_search::unmark_sidecar_verified(path)
+      return (None, "", None, "open_failed", true)
+    }
+  }
+  match sdb.first("SELECT 1 FROM meta WHERE key='ready' AND value='1'", []) {
+    Ok(Some(_)) => ()
+    _ => {
+      sdb.close()
+      builders_search::unmark_sidecar_verified(path)
+      return (None, "", None, "not_ready", true)
+    }
+  }
+  if cur_fid != file_id_fn(path) || cur_fid != sdb.opened_file_id() {
+    sdb.close()
+    return (None, "", None, "sidecar_file_drifted", true)
+  }
+  (Some(sdb), path, cur_fid, "ok", false)
+}
+
+/// Acquires (or hot-reuses) the resident verified read-only sidecar reader for `<data>/search-index/current`.
+/// Returns `None` on missing pointer, invalid generation filename, integrity failure, or identity drift (fail-open).
+pub fn SearchReadConn::acquire_sidecar(self : SearchReadConn, data : String) -> Option[sql_db::Db] {
+  self.acquire_sidecar_with_fid(data, file_id_fn=sqlite_ffi::file_id)
+}
+
+fn SearchReadConn::acquire_sidecar_with_fid(
+  self : SearchReadConn,
+  data : String,
+  file_id_fn : (String) -> Option[String] = sqlite_ffi::file_id,
+) -> Option[sql_db::Db] {
+  let (sdb, path, fid, status, needs_build) = acquire_sidecar_slot(
+    self.sidecar_db,
+    self.sidecar_path,
+    self.sidecar_file_id,
+    data,
+    builders_search::sidecar_current_path,
+    builders_search::is_valid_sidecar_gen_filename,
+    builders_search::try_verify_sidecar_seal,
+    fn(p : String) -> Result[sql_db::Db, String] { self.held(builders_search::open_sidecar_reader(p, verify=false)?) },
+    fn() -> Unit { self.invalidate_sidecar() },
+    file_id_fn,
+  )
+  self.sidecar_db = sdb
+  self.sidecar_path = path
+  self.sidecar_file_id = fid
+  self.sidecar_status = status
+  self.sidecar_needs_build = needs_build
+  sdb
+}
+
+/// Acquires (or hot-reuses) the resident verified read-only jobs sidecar reader for `<data>/search-index/jobs-current`.
+pub fn SearchReadConn::acquire_jobs_sidecar(self : SearchReadConn, data : String) -> Option[sql_db::Db] {
+  self.acquire_jobs_sidecar_with_fid(data, file_id_fn=sqlite_ffi::file_id)
+}
+
+fn SearchReadConn::acquire_jobs_sidecar_with_fid(
+  self : SearchReadConn,
+  data : String,
+  file_id_fn : (String) -> Option[String] = sqlite_ffi::file_id,
+) -> Option[sql_db::Db] {
+  let (sdb, path, fid, status, needs_build) = acquire_sidecar_slot(
+    self.jobs_sidecar_db,
+    self.jobs_sidecar_path,
+    self.jobs_sidecar_file_id,
+    data,
+    builders_search::jobs_sidecar_current_path,
+    builders_search::is_valid_jobs_sidecar_gen_filename,
+    builders_search::try_verify_jobs_sidecar_seal,
+    fn(p : String) -> Result[sql_db::Db, String] { self.held(builders_search::open_jobs_sidecar_reader(p, verify=false)?) },
+    fn() -> Unit { self.invalidate_jobs_sidecar() },
+    file_id_fn,
+  )
+  self.jobs_sidecar_db = sdb
+  self.jobs_sidecar_path = path
+  self.jobs_sidecar_file_id = fid
+  self.jobs_sidecar_status = status
+  self.jobs_sidecar_needs_build = needs_build
+  sdb
+}
+
+pub fn SearchReadConn::close(self : SearchReadConn) -> Unit {
+  self.invalidate_sidecar()
+  self.sidecar_status = "disabled"
+  self.sidecar_needs_build = false
+  self.invalidate_jobs_sidecar()
+  self.jobs_sidecar_status = "disabled"
+  self.jobs_sidecar_needs_build = false
+  match self.db {
+    Some(d) => d.close()
+    None => ()
+  }
+  self.db = None
+  self.path = ""
+  self.file_id = None
+  self.file_key = None
+  self.wait_ms = 0
+  self.verified = false
+}
+
+/// Checks whether the currently held handle still points at the same verified database file at `db_path`.
+/// Requires `verified == true` and matching non-`None` `file_id` (never returns `true` for `(None, None)`).
+/// Compares only `file_key` (never `ext_gen`) so normal writes to the same file keep the warm page cache.
+fn SearchReadConn::can_reuse(
+  self : SearchReadConn,
+  d : sql_db::Db,
+  db_path : String,
+  file_id_fn : (String) -> Option[String],
+) -> Bool {
+  if !self.verified || d.is_closed() || d.preempted() || !d.autocommit() || d.has_untrusted_temp() || self.path != db_path {
+    return false
+  }
+  let fid = match (self.file_id, file_id_fn(db_path)) {
+    (Some(a), Some(b)) if a == b => a
+    _ => return false
+  }
+  match d.external_write_token() {
+    Some((fk, _)) =>
+    match self.file_key {
+      Some(saved_fk) => fk == saved_fk && fk.starts_with(fid + "\u{0}")
+      None => {
+        if !fk.starts_with(fid + "\u{0}") {
+          return false
+        }
+        self.file_key = Some(fk)
+        true
+      }
+    }
+    None => true
+  }
+}
+
+pub fn SearchReadConn::acquire(
+  self : SearchReadConn,
+  db_path : String,
+  wait_ms~ : Int = 250,
+) -> Result[sql_db::Db, sql_db::SqlError] {
+  self.acquire_with_fid(db_path, wait_ms=wait_ms, file_id_fn=sqlite_ffi::file_id)
+}
+
+fn SearchReadConn::acquire_with_fid(
+  self : SearchReadConn,
+  db_path : String,
+  wait_ms~ : Int = 250,
+  file_id_fn : (String) -> Option[String] = sqlite_ffi::file_id,
+) -> Result[sql_db::Db, sql_db::SqlError] {
+  match self.db {
+    Some(d) => {
+      if self.can_reuse(d, db_path, file_id_fn) {
+        if wait_ms != self.wait_ms {
+          let _ = d.set_busy_timeout_ms(wait_ms)
+          self.wait_ms = wait_ms
+        }
+        return Ok(d)
+      }
+      self.close()
+    }
+    None => ()
+  }
+  let mut attempt = 0
+  while attempt < 2 {
+    let pre_fid = file_id_fn(db_path)
+    let d = sql_db::Db::attach(db_path, wait_ms=wait_ms)?
+    if !(self.opened)(d) {
+      d.close()
+      return Err(sql_db::SqlError::{ code: 1, message: "search read connection could not be stopped" })
+    }
+    let post_fid = file_id_fn(db_path)
+    if pre_fid != post_fid && attempt == 0 {
+      d.close()
+      attempt = attempt + 1
+      continue
+    }
+    match d.set_read_pragmas(query_only=false) {
+      Ok(_) => ()
+      Err(e) => {
+        d.close()
+        return Err(e)
+      }
+    }
+    let verified = match (pre_fid, post_fid) {
+      (Some(a), Some(b)) if a == b => true
+      _ => false
+    }
+    let file_key = if verified {
+      match (post_fid, d.external_write_token()) {
+        (Some(fid), Some((fk, _))) if fk.starts_with(fid + "\u{0}") => Some(fk)
+        _ => None
+      }
+    } else {
+      None
+    }
+    self.db = Some(d)
+    self.path = db_path
+    self.file_id = if verified { post_fid } else { None }
+    self.file_key = file_key
+    self.wait_ms = wait_ms
+    self.verified = verified
+    return Ok(d)
+  }
+  Err(sql_db::SqlError::{ code: 1, message: "search read connection replaced while opening" })
+}
+
+/// Closes the cached connection on error, unverified identity, tainted temp state, or if left closed, preempted,
+/// or inside an open transaction (ensuring idle connections never block WAL checkpoints, poison history snapshots,
+/// or reuse an unverified handle).
+pub fn SearchReadConn::after_search(self : SearchReadConn, ok : Bool) -> Unit {
+  if !ok || !self.verified {
+    self.close()
+    return
+  }
+  match self.db {
+    Some(d) => {
+      if d.is_closed() || d.preempted() || !d.autocommit() || d.has_untrusted_temp() {
+        self.close()
+      }
+    }
+    None => self.close()
+  }
+}

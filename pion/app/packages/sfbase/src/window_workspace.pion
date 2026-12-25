@@ -63,8 +63,9 @@ pub fn workspace_window_opens(ws : String) -> Bool {
 ///|
 /// Workspace `ws` to a window of its own (在新窗口打开): one showing it already brought to the front. The window this
 /// was asked in, showing it, hands it what it shows of it (its stack over Home: the chat read there read on in the new
-/// window) and goes on with another (sfapp's workspace_windows_said, workspace_move_on). Whether a window shows it.
-pub fn workspace_window_open(ws : String) -> Bool {
+/// window) and goes on with another (sfapp's workspace_windows_said, workspace_move_on). `restore_screen` asks the host
+/// to reopen it on its saved display (startup restore only). Whether a window shows it.
+pub fn workspace_window_open(ws : String, restore_screen? : Bool) -> Bool {
   guard workspace_window_opens(ws) else { return false }
   match signals::untracked(fn() { workspace_window_of(ws) }) {
     Some(wid) => {
@@ -81,20 +82,23 @@ pub fn workspace_window_open(ws : String) -> Bool {
   } else if shell_in.v != 0 && main_workspace.untracked() == ws {
     in_shell(0, fn() { handed.v = app.nav.pages() })
   }
-  let wid = open_workspace_window(ws)
+  let wid = open_workspace_window(ws, restore_screen?=restore_screen)
   guard wid > 0 else { return false }
   workspace_window_said(ws, wid)
-  if handed.v.length() > 1 || (handed.v.length() == 1 && handed.v[0] != Page::Home) {
-    let pages = handed.v
-    workspace_window_waits(wid, fn() { history_apply_pages(pages) })
-  }
+  let pages = handed.v
+  workspace_window_waits(wid, fn() {
+    remote_space_handoff_from_other_shells(ws)
+    if pages.length() > 1 || (pages.length() == 1 && pages[0] != Page::Home) {
+      history_apply_pages(pages)
+    }
+  })
   true
 }
 
 ///|
 /// The workspace the shell in place shows now, as far as it says it without reading the core: a pinned window's, the
 /// one picked, else the first window's as its tree said it (main_workspace).
-fn shell_workspace_now() -> String {
+pub fn shell_workspace_now() -> String {
   if window_ws_pin.v != "" {
     window_ws_pin.v
   } else if app.picked.untracked() != "" {
@@ -120,10 +124,15 @@ fn workspace_window_waits(wid : Int, f : () -> Unit) -> Unit {
   }
 }
 
+// monoid-process-global: The first window waits for all restored workspace shells to be ready.
+let shells_open_version : signals::Signal[Int] = signals::signal(0)
+
 ///|
 /// Workspace window `wid`'s tree made (sfapp's shell_window_tree, in its shell): what waited for it done, in the order
 /// it was asked.
 pub fn workspace_window_ready(wid : Int) -> Unit {
+  // A restored content window can now inherit this shell.
+  shells_open_version.set(shells_open_version.untracked() + 1)
   guard collections::ordered_map_get_mapkey(ws_window_waiting, wid) is Some(fs) else { return }
   ws_window_waiting.remove(wid)
   for f in fs {
@@ -146,6 +155,9 @@ fn workspace_window_said(ws : String, wid : Int) -> Unit {
   { let it = collections::ordered_map_iter_lazy(ws_windows); while true { match (it.next)() { Some((w, id)) => { if id == wid && w != ws { was.push(w) } }, None => break } } }
   for w in was {
     ws_windows.remove(w)
+    if shells_open.contains(wid) {
+      in_shell(0, fn() { remote_space_handoff_from_shell(wid, w) })
+    }
   }
   ws_windows.set(ws, wid)
   ws_windows_told.set(ws_windows_told.untracked() + 1)
@@ -157,6 +169,7 @@ fn workspace_window_said(ws : String, wid : Int) -> Unit {
 fn workspace_window_moved(wid : Int, ws : String) -> Unit {
   guard wid > 0 && ws != "" && workspace_window_wid_shows(wid) else { return }
   workspace_window_said(ws, wid)
+  in_shell(wid, fn() { remote_space_handoff_from_other_shells(ws) })
 }
 
 ///|
@@ -227,6 +240,7 @@ pub fn workspace_window_take_back(src : Source, ws : String) -> Bool {
   let handed : signals::Ref[Array[Page]] = signals::ref_new([])
   if shells_open.contains(wid) {
     in_shell(wid, fn() { handed.v = app.nav.pages() })
+    in_shell(0, fn() { remote_space_handoff_from_shell(wid, ws) })
   }
   // (the workspace no window's of its own from now on: the first may show it)
   ws_windows.remove(ws)
@@ -263,7 +277,7 @@ pub fn workspace_window_dock(src : Source, wid : Int) -> Option[() -> Unit] {
 }
 
 ///|
-/// The first window drawn as a workspace's own window (sffilm's MBUI_FILM_WORKSPACE: a window beside the first is not
+/// The first window drawn as a workspace's own window (sffilm's STILLFAIL_FILM_WORKSPACE: a window beside the first is not
 /// drawn there), pinned to `ws`: its 移回主窗口 shown as that window's.
 pub fn workspace_window_drawn(ws : String) -> Unit {
   ws_window_drawn.v = ws != ""
@@ -297,7 +311,7 @@ pub fn workspace_windows_restore(src : Source) -> Bool {
   guard ui::window_opens() && ui::windows_here() else { return true }
   for ws in kept {
     if ws != "" && collections::arr_iter(all).any(fn(w) { w.id == ws }) {
-      workspace_window_open(ws) |> ignore
+      workspace_window_open(ws, restore_screen=true) |> ignore
     }
   }
   true
@@ -319,7 +333,10 @@ pub fn workspace_windows_said(src : Source, now : Array[String]) -> Unit {
 fn workspace_windows_reset() -> Unit {
   ws_windows.clear()
   ws_windows_told.set(0)
+  shells_open_version.set(0)
   main_workspace.set("")
+  lone_windows_restored.set(false)
+  lone_windows_kept.v = []
   ws_windows_restored.v = false
   ws_windows_kept.v = []
   ws_window_drawn.v = false

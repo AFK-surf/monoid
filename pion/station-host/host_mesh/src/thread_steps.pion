@@ -1,0 +1,125 @@
+import "base_codec"
+import "host_shim"
+
+// What one thread is at as the station stops: which of its steps a stop waited for.
+
+// What a step took of a stop in stretches each too short to be said: how many, how long in all, when the last ended.
+struct StepSpent {
+  mut times : Int
+  mut us : Int64
+  mut ended_us : Int64
+}
+
+struct StepsAt {
+  // The step it is in ("": none), since when.
+  mut step : String
+  mut since_us : Int64
+  spent : Map[String, StepSpent]
+}
+
+/// The steps of `thread`, which alone enters them: `<thread>:<step>` is what the stop waits for while one runs
+/// (`ShutdownTracker::still_running`). A stretch of `SLOW_MS` or more in one is said as it ends, so it is told of a
+/// thread that never ends too. Many short ones are said together as the thread ends (`say`): each millisecond of a stop is
+/// told once, under the name it went to.
+pub struct ThreadSteps {
+  // (none: `owner_threads()`)
+  priv tracker : Option[ShutdownTracker]
+  priv thread : String
+  priv at : Mutex[StepsAt]
+}
+
+pub fn ThreadSteps::new(thread : String, tracker~ : Option[ShutdownTracker] = None) -> ThreadSteps {
+  ThreadSteps::{ tracker, thread, at: Mutex::new(StepsAt::{ step: "", since_us: 0L, spent: Map::new() }) }
+}
+
+fn ThreadSteps::names(self : ThreadSteps) -> ShutdownTracker {
+  match self.tracker { Some(t) => t; None => owner_threads() }
+}
+
+fn ThreadSteps::name(self : ThreadSteps, step : String) -> String {
+  if step == "" { self.thread } else { self.thread + ":" + step }
+}
+
+// A stretch, `slow`'s or one just ended.
+struct SlowStep {
+  name : String
+  // how long after the stop began it ended, and what it took of the stop
+  ms : Int64
+  took : Int64
+  times : Int
+}
+
+// What the step under way took since the stop began or it was last counted: given back where it is to be said by itself,
+// else kept with its others.
+fn StepsAt::count(self : StepsAt, stop_us : Int64, now_us : Int64) -> Option[SlowStep] {
+  let from = if self.since_us > stop_us { self.since_us } else { stop_us }
+  self.since_us = now_us
+  if stop_us <= 0L || now_us <= from { return None }
+  let took = now_us - from
+  if took / 1000L >= SLOW_MS { return Some(SlowStep::{ name: self.step, ms: (now_us - stop_us) / 1000L, took: took / 1000L, times: 1 }) }
+  let s = match self.spent.get(self.step) {
+    Some(s) => s
+    None => {
+      let s = StepSpent::{ times: 0, us: 0L, ended_us: 0L }
+      self.spent.set(self.step, s)
+      s
+    }
+  }
+  s.times += 1
+  s.us += took
+  s.ended_us = now_us
+  None
+}
+
+// (said with no lock held)
+fn ThreadSteps::say_one(self : ThreadSteps, s : SlowStep) -> Unit {
+  station_line(host_shim::wall_ms(), "stop step", [
+    ("step", base_codec::json_str(self.names().prefix + ":" + self.name(s.name))), ("ms", base_codec::json_int(s.ms.to_int())),
+    ("took", base_codec::json_int(s.took.to_int())), ("times", base_codec::json_int(s.times)),
+  ])
+}
+
+// In `step` from now on; the one it was in.
+fn ThreadSteps::turn(self : ThreadSteps, step : String) -> String {
+  let t = self.names()
+  let stop_us = t.shutdown_at()
+  let now_us = clock_monotonic_us()
+  let (was, slow) = self.at.with_lock(fn(at) {
+    let slow = at.count(stop_us, now_us)
+    let was = at.step
+    at.step = step
+    (was, slow)
+  })
+  t.turn(self.name(was), self.name(step))
+  match slow { Some(s) => self.say_one(s); None => () }
+  was
+}
+
+/// `body` as `step`: one of a fixed few, never a workspace, a station, a target or a path. A step within a step is said
+/// by its own name, and the outer one goes on once it ends, so a whole round has a name wherever it is.
+pub fn ThreadSteps::during[T](self : ThreadSteps, step : String, body : () -> T) -> T {
+  let was = self.turn(step)
+  let out = body()
+  let _ = self.turn(was)
+  out
+}
+
+// The steps whose short stretches took `SLOW_MS` or more of the stop in all.
+fn ThreadSteps::slow(self : ThreadSteps) -> Array[SlowStep] {
+  let stop_us = self.names().shutdown_at()
+  let out : Array[SlowStep] = []
+  self.at.with_lock(fn(at) {
+    for step in at.spent.keys() {
+      let s = at.spent[step]
+      if s.us / 1000L >= SLOW_MS { out.push(SlowStep::{ name: step, ms: (s.ended_us - stop_us) / 1000L, took: s.us / 1000L, times: s.times }) }
+    }
+  })
+  out
+}
+
+/// The thread ends: what of the stop was not said yet, one line a step however often it was entered.
+pub fn ThreadSteps::say(self : ThreadSteps) -> Unit {
+  // (in no step till now)
+  let _ = self.turn("")
+  for s in self.slow() { self.say_one(s) }
+}

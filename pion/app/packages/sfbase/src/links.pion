@@ -1,17 +1,19 @@
 import "codec"
+import "collections"
 import "hostapi"
 import "sf"
 import "signals"
 import "ui"
 import "utf16"
+import "words"
 
 // A chat's link, as it is given away: from a row's
 // menu, a chat's sheet, an agent's history.
 
 ///|
-/// The cloud's address, for API calls (the app's MBUI_CLOUD, else the web page's origin, else still.fail's own).
+/// The cloud's address, for API calls (the app's STILLFAIL_APP_CLOUD, else the web page's origin, else still.fail's own).
 pub fn cloud_origin() -> String {
-  match ui::env("MBUI_CLOUD") {
+  match ui::env("STILLFAIL_APP_CLOUD") {
     "" =>
     match hostapi::app_said("stillfail.page.origin") {
       "" => "https://app.still.fail"
@@ -28,44 +30,137 @@ pub fn set_test_channel(said : Option[Bool]) -> Unit {
 }
 
 ///|
-/// Whether this client is running on the test/beta channel: core's `prefs.testChannel` once loaded, else `MBUI_BETA=1`
+/// Whether this client is running on the test/beta channel: core's `prefs.testChannel` once loaded, else `STILLFAIL_APP_BETA=1`
 /// or the web host's `stillfail.page.beta`.
 pub fn is_test_channel() -> Bool {
   match test_channel_told.v {
     Some(b) => b
-    Option::None => ui::env("MBUI_BETA") == "1" || hostapi::app_said("stillfail.page.beta") == "1"
+    Option::None => ui::env("STILLFAIL_APP_BETA") == "1" || hostapi::app_said("stillfail.page.beta") == "1"
   }
 }
 
 ///|
-/// Platform- and channel-adaptive primary action (i18n key, args, destination URL) for the monoid migration dialog.
-pub fn monoid_hint_target(platform : Int, test_channel : Bool, update_feed : String) -> (String, Array[(String, String)], String) {
+/// Where monoid is had for this platform and channel: its installer, on the web its app, else its site.
+pub fn monoid_get_url(platform : Int, test_channel : Bool, update_feed : String) -> String {
   let suffix = if test_channel { "-beta" } else { "" }
-  let app_name = if test_channel { "monoid.zone" } else { "monoid" }
-  match platform {
-    4 => {
-      let host = if test_channel { "app.monoid.zone" } else { "app.monoid.build" }
-      ("web-main.monoidHint.actionOpenWeb", [("host", host)], "https://" + host)
-    }
-    0 => ("web-main.monoidHint.actionDownload", [("name", app_name)], "https://app.monoid.build/releases/latest/mac" + suffix)
-    2 => ("web-main.monoidHint.actionDownload", [("name", app_name)], "https://app.monoid.build/releases/latest/android" + suffix)
-    3 => {
-      let win_feed = if update_feed == "win-arm64" { "win-arm64" } else { "win" }
-      ("web-main.monoidHint.actionDownload", [("name", app_name)], "https://app.monoid.build/releases/latest/" + win_feed + suffix)
-    }
-    _ => {
-      let host = if test_channel { "monoid.zone" } else { "monoid.build" }
-      ("web-main.monoidHint.actionSite", [("host", host)], "https://" + host + "/")
+  let site = if test_channel { "monoid.zone" } else { "monoid.build" }
+  let file = match platform {
+    4 => return "https://app." + site
+    0 => "mac"
+    2 => "android"
+    3 => if update_feed == "win-arm64" { "win-arm64" } else { "win" }
+    _ => return "https://" + site + "/"
+  }
+  "https://app.monoid.build/releases/latest/" + file + suffix
+}
+
+///|
+/// The links monoid's apps take on this platform (this channel's app first, then the other), which only bring the app
+/// forward: they carry nothing. None on iOS and Linux, whose monoid takes no link of its own that says whether it is
+/// there, nor on the web, whose monoid is a page.
+pub fn monoid_app_links(platform : Int, test_channel : Bool) -> Array[String] {
+  let (released, beta) = match platform {
+    0 | 3 => ("monoid", "monoid-beta")
+    2 => ("build.monoid.android", "build.monoid.android.beta")
+    _ => return []
+  }
+  let first = if test_channel { beta } else { released }
+  [first + "://back", (if test_channel { released } else { beta }) + "://back"]
+}
+
+///|
+/// To monoid: its app where it is on this device, else where it is had (`monoid_get_url`). Pressed again while the system
+/// may still say of the way it was given, nothing more is opened.
+pub fn monoid_open(open? : (String) -> Bool) -> Unit {
+  if hostapi::now() < monoid_ways.v.until {
+    return
+  }
+  let ways = monoid_app_links(ui::platform(), is_test_channel())
+  ways.push(monoid_get_url(ui::platform(), is_test_channel(), ui::env("STILLFAIL_UPDATE_FEED")))
+  monoid_open_first(ways, match open { Some(f) => f, None => ui::open_url })
+}
+
+///|
+/// The ways to monoid not tried yet, and till when (`hostapi::now`) a link's failure is taken for the last one tried.
+struct MonoidWays {
+  left : Array[String]
+  until : Double
+}
+
+///|
+/// No way to monoid waited for.
+fn monoid_ways_none() -> MonoidWays {
+  MonoidWays::{ left: [], until: 0.0 }
+}
+
+///|
+/// How long a way to monoid has to fail in. Android names no link when one fails, so a failure after this is another's.
+let monoid_way_ms : Double = 5000.0
+
+///|
+/// The first of `ways` the system takes. macOS and Windows say at once that nothing takes a link; Android says it after
+/// (`url_failed`), so what is left is kept for `monoid_open_next`.
+fn monoid_open_first(ways : Array[String], open : (String) -> Bool) -> Unit {
+  monoid_ways.v = monoid_ways_none()
+  for i, url in ways {
+    if open(url) {
+      // (after `open`: the host forgets the ways at every link it is given, monoid_ways_watch)
+      if ui::platform() == 2 {
+        monoid_ways.v = MonoidWays::{ left: collections::arr_drop(ways, i + 1), until: hostapi::now() + monoid_way_ms }
+      }
+      return
     }
   }
+  toast_later(sf::t("android-misc.link.cantOpen"))
+}
+
+///|
+/// A link failed (Android's `url_failed`): where it was monoid's app's, the next way there is taken. Whether it was.
+fn monoid_open_next() -> Bool {
+  let ways = monoid_ways.v
+  monoid_ways.v = monoid_ways_none()
+  if ways.left.is_empty() || hostapi::now() >= ways.until {
+    return false
+  }
+  monoid_open_first(ways.left, ui::open_url)
+  true
+}
+
+///|
+/// Said once a run, as its first window's tree is made: any link or tab given to the host forgets the ways to monoid
+/// before it, so its failure is its own. At the host, so no place that opens a link has to know.
+pub fn monoid_ways_watch() -> Unit {
+  monoid_ways.v = monoid_ways_none()
+  let h = hostapi::host()
+  let open_url = h.open_url
+  h.open_url = fn(url) {
+    monoid_ways.v = monoid_ways_none()
+    open_url(url)
+  }
+  let open_tab = h.open_tab
+  h.open_tab = fn(url) {
+    monoid_ways.v = monoid_ways_none()
+    open_tab(url)
+  }
+}
+
+///|
+/// Where this platform's test version (monoid.zone) is got, for 关于's 下载测试版: iOS's TestFlight (the same app,
+/// `itms-beta://`), else what the monoid hint gives on the test channel (the download of its own app beside this
+/// one's: mac, Windows' x64 or ARM64, Android; the web's app.monoid.zone; the site elsewhere).
+pub fn beta_download_target(platform : Int, update_feed : String) -> String {
+  if platform == 1 {
+    return "itms-beta://"
+  }
+  monoid_get_url(platform, true, update_feed)
 }
 
 ///|
 /// The cloud's address for links this build gives out: on the test channel's own app (youdid.wtf, monoid.zone:
-/// MBUI_BETA=1 and MBUI_OWN=1), its own host so opening a link opens the test app.
+/// STILLFAIL_APP_BETA=1 and INVAR_OWN=1), its own host so opening a link opens the test app.
 pub fn link_origin() -> String {
   let cloud = cloud_origin()
-  if ui::env("MBUI_BETA") == "1" && ui::env("MBUI_OWN") == "1" {
+  if ui::env("STILLFAIL_APP_BETA") == "1" && ui::env("INVAR_OWN") == "1" {
     if cloud == "https://app.still.fail" {
       return "https://app.youdid.wtf"
     }
@@ -175,29 +270,49 @@ pub fn message_link(station : String, session : String, seq : Double) -> String 
 }
 
 ///|
-/// Copies a chat's link as a reference is sent (chatLinkText): `[title](link)`, as a press asks it (a menu's item, a
-/// button): on the clipboard, and felt and said so once the system took it (copy_out).
+/// Copies a chat's link as a press asks it (a menu's item, a button): the bare link for plain fields (pasted back here
+/// it is read as the chat it names, `refs`' bare links, a message's `chat_title_of`), with the title as a link in HTML
+/// (chat_link_html) for rich editors (Slack, Feishu, Notion, Notes); felt and said so once the system took it
+/// (copy_html_out).
 pub fn copy_chat_link(title : String, link : String) -> Unit {
-  copy_out(chat_link_text(title, link), said=sf::t("web-main.chat.linkCopied"))
+  copy_html_out(link, chat_link_html(title, link), said=sf::t("web-main.chat.linkCopied"))
 }
 
 ///|
-/// A chat's link as a reference is sent, `[title](link)` (chatLinkText): what copy_chat_link copies, for what copies
-/// it by a way of its own (a chat shared with other workspaces: copy_then in its press, said once its station took
-/// the sharing).
-pub fn chat_link_text(title : String, link : String) -> String {
-  let shown = utf16::trim(title.replace("[", " ").replace("]", " ").replace("\n", " "), chars=" ")
+/// A chat's link put on the clipboard as copy_chat_link puts it (the bare link and its HTML), `done` run once the
+/// system took it (copy_html_then): for what says it was copied by a way of its own (a chat shared with other
+/// workspaces).
+pub fn copy_chat_link_then(title : String, link : String, done : () -> Unit) -> Unit {
+  copy_html_then(link, chat_link_html(title, link), done)
+}
+
+///|
+/// A chat's link as a rich editor pastes it, `<a href="link">title</a>`: the title on one line, trimmed of what
+/// JavaScript's trim takes (tabs, U+3000, no-break spaces), the link where
+/// it has none, its first 120 characters, both escaped; "" for no link.
+pub fn chat_link_html(title : String, link : String) -> String {
+  if link == "" {
+    return ""
+  }
+  let shown = words::js_space_trim(title.replace("\r\n", " ").replace("\r", " ").replace("\n", " "))
   let shown = if shown == "" { link } else { shown }
-  // (its first 120 characters, as Android's chatLinkText cuts it)
   let cut = StringBuilder()
   let mut n = 0
-  { let s = shown; let len = s.length(); let mut at = 0; while at < len { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
-    if n < chat_link_most {
-      cut.write_char(ch)
-    }
+  let len = shown.length()
+  let mut at = 0
+  while at < len && n < chat_link_most {
+    let (ch, next) = utf16::cursor_step(shown, at)
+    at = next
+    cut.write_char(ch)
     n += 1
-  } }
-  "[" + cut.to_string() + "](" + link + ")"
+  }
+  "<a href=\"" + html_escape(link) + "\">" + html_escape(cut.to_string()) + "</a>"
+}
+
+///|
+/// `s` as HTML's text or an attribute's value: `& < > " '` escaped.
+fn html_escape(s : String) -> String {
+  s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
 }
 
 ///|

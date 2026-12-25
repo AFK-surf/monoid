@@ -9,6 +9,8 @@ import {
   SPENT_BACKOFF_MAX_MS,
   SPENT_FOR_MS,
   SPENT_STRIKE_DECAY_MS,
+  TEAM_TRY_MS,
+  isAdminLimitMessage,
   isMonthlyLimitMessage,
   spentCooldownMs,
 } from "../src/sessions/accounts.ts";
@@ -303,6 +305,73 @@ test("deleting a profile drops its account's cooldown only when no profile left 
     assert.equal(store.listProfileSpent(0).find((r) => r.account === "own"), undefined, "no profile left of it: dropped");
   } finally {
     store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an administrator-managed plan's limit outlasts quota reads with room, is tried again every 15 minutes across a restart, and a personal plan's does not", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sf-profile-spent-admin-"));
+  const dbPath = join(dir, "stillfail.db");
+  const time = testClock();
+  const now = () => time.clock.currentTimeMillisUnsafe();
+  const TEAM = "⚠ Your usage limit has been reached. Contact your administrator to enable overages.";
+  assert.equal(isAdminLimitMessage(TEAM), true);
+  assert.equal(isAdminLimitMessage("⚠ Quota pool exhausted. Contact your administrator to enable overages."), true);
+  assert.equal(isAdminLimitMessage("⚠ Individual quota reached. Please upgrade your subscription to increase your limits."), false);
+  assert.equal(isAdminLimitMessage("Rate limited: ask your administrator to enable overages."), false);
+  const agy = (id: string): Profile => ({ ...ultraProfile(id, id), runtime: "agy", runtimes: ["agy"] });
+  const profiles = [agy("team"), agy("personal"), { ...ultraProfile("claude", "claude"), runtime: "claude", runtimes: ["claude"] } as Profile];
+  const poolOf = (store: Store) => {
+    const pool = new Accounts({ config: () => ({ dataDir: dir, profiles, disabledRuntimes: [] as string[] }) as any, store, running: () => [], clock: time.clock });
+    // (its quota read again at every look, with room every time)
+    pool.setHealth((id: string) => ({
+      check: { state: "ok", detail: "ok", models: ["gemini-4-hydrogen"], checkedAt: now() },
+      quota: { state: "ok", windows: [id === "claude" ? { label: "Week", usedPercent: 32 } : { label: "Gemini", usedPercent: 32, scope: "gemini" }], checkedAt: now() },
+    }));
+    return pool;
+  };
+  const can = (pool: Accounts, id: string) => pool.canRun(id, "gemini-4-hydrogen");
+  const rowOf = (store: Store) => store.listProfileSpent(0).find((r) => r.account === "team")!;
+  try {
+    const store1 = Store.open(dbPath, null, time.clock);
+    try {
+      const pool = poolOf(store1);
+      assert.equal(pool.markExternalSpent("team", "gemini-4-hydrogen", TEAM), true);
+      assert.equal(pool.markExternalSpent("personal", "gemini-4-hydrogen", "⚠ Individual quota reached."), true);
+      assert.equal(pool.markExternalSpent("claude", "gemini-4-hydrogen", TEAM), true);
+      await time.adjust(60_000);
+      assert.equal(can(pool, "personal"), true, "a personal plan's mark is cleared by a newer read with room");
+      assert.equal(can(pool, "claude"), true, "nor does a Team plan's notice make another runtime's account one");
+      assert.equal(can(pool, "team"), false, "a Team plan's is not");
+      // Another limit's words while it stands leave it what it is.
+      pool.markExternalSpent("team", "gemini-4-hydrogen", "rate limit reached");
+      assert.equal(rowOf(store1).admin, true);
+      assert.equal(rowOf(store1).strikes, 1);
+    } finally {
+      store1.close();
+    }
+    const store2 = Store.open(dbPath, null, time.clock);
+    try {
+      const pool = poolOf(store2);
+      await time.adjust(60_000);
+      assert.equal(can(pool, "team"), false, "still passed over after a restart");
+      // (tried again every TEAM_TRY_MS, however often it refuses and in whatever words)
+      for (const words of [TEAM, "Resource has been exhausted (e.g. check quota).", TEAM]) {
+        await time.adjust(rowOf(store2).untilAt - now() + 1_000);
+        assert.equal(can(pool, "team"), true, "tried once its cooldown is over");
+        pool.markExternalSpent("team", "gemini-4-hydrogen", words);
+        const row = rowOf(store2);
+        assert.equal(row.admin, true);
+        assert.equal(row.strikes, 1);
+        assert.equal(row.untilAt - row.spentAt, TEAM_TRY_MS);
+      }
+      pool.resetAllowance("team");
+      assert.equal(can(pool, "team"), true, "an explicit reset clears it");
+      assert.equal(rowOf(store2), undefined);
+    } finally {
+      store2.close();
+    }
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

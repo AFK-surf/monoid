@@ -1001,6 +1001,24 @@ test("a turn that cannot start is not left starting, and stop clears what is sti
   await r.close();
 });
 
+test("a session on a Kimi sign-in whose token cannot be made current opens no process, and the person is told to sign in again", async () => {
+  const r = new Rig();
+  r.edit((raw) => raw.profiles.push({ id: "kc", name: "Kimi Code", runtime: "claude", home: "homes/kc", env: {}, access: { kind: "api-provider", provider: "kimi-code", login: true } }));
+  try {
+    // The accounts module is not part of a test rig's hub: its answer for a sign-in whose token cannot be made
+    // current stands in (accounts/index.ts `keyReady`).
+    r.hub.accounts.setKeyReady(async () => ({ key: "station.profile.kimiSignInAgain" }));
+    const [, thread] = await newSession(r.hub, { runtime: "claude", createdBy: "local", profile: "kc" });
+    sayIn(r.hub, thread.id, "local", "hello");
+    await settle();
+    // A runtime handed that token would fail every request with it: none starts, and the chat says what to do.
+    assert.equal(r.claude.count(), 0);
+    assert.match(r.store.entriesBefore(thread.id, null, 1).at(-1)!.text ?? "", /Kimi 登录已失效或无法续期/);
+  } finally {
+    await r.close();
+  }
+});
+
 test("a failed start keeps its message for the next successful attempt", async () => {
   const r = new Rig();
   r.claude.refuses = "no profile can run here";
@@ -2177,6 +2195,33 @@ test("claude auth's retry budget and whom the turn is for survive a handover", a
   assert.ok(turn.by.person !== null);
   assert.ok(turn.by.thread !== null);
   await r.close();
+});
+
+test("a session the CMFT runtime owes a reopen is handed over stale and restart; none named, none said", async () => {
+  const r = new Rig();
+  await r.accept(message());
+  await settle();
+  const asked: string[] = [];
+  r.hub.setHandoverReopen((key) => {
+    asked.push(key);
+    return true;
+  });
+  const handed = await r.hub.handOver();
+  const live = handed.sessions.filter((s) => s.agent !== null);
+  assert.ok(live.length > 0, "a process handed over");
+  for (const s of live) {
+    assert.equal(s.stale, true, s.key);
+    assert.equal(s.restart, true, s.key);
+  }
+  for (const s of handed.sessions.filter((s) => s.agent === null)) assert.notEqual(s.stale, true, `${s.key}: no process, nothing said`);
+  assert.ok(asked.length > 0);
+  await r.close();
+  const plain = new Rig();
+  await plain.accept(message());
+  await settle();
+  const none = await plain.hub.handOver();
+  assert.ok(none.sessions.every((s) => s.stale !== true), "no reader: nothing said");
+  await plain.close();
 });
 
 test("messages that arrive while a turn cannot take them go in the next turn", async () => {
@@ -3840,17 +3885,11 @@ test("a chat of its own restored after its agent was archived brings its agent b
   await r.close();
 });
 
-test("where only what the archive review recommended is archived on its own, an idle chat waits for its recommendation", async () => {
+test("a config.json from before the archive review went still archives an idle chat by its idle days alone", async () => {
   const r = new Rig();
   const later = Date.now() + 3 * 86_400_000;
-  const [key, thread] = await newSession(r.hub, chat());
-  r.edit((raw: any) => { raw.autoArchiveReviewed = true; });
-  autoArchive(r.hub, later);
-  assert.equal(r.session(key).archivedAt, null, "the review is off: nothing goes");
-  r.edit((raw: any) => { raw.automaticDecisions = { completion: { enabled: true, model: "m" } }; });
-  autoArchive(r.hub, later);
-  assert.equal(r.session(key).archivedAt, null, "not recommended yet");
-  r.store.suggestArchive(key, thread.id, r.store.lastEntry(thread.id));
+  const [key] = await newSession(r.hub, chat());
+  r.edit((raw: any) => { raw.autoArchiveReviewed = true; raw.automaticDecisions = { completion: { enabled: true, model: "m" } }; });
   autoArchive(r.hub, later);
   assert.equal(r.session(key).archivedBy, AUTO);
   await settle();
@@ -4824,7 +4863,7 @@ test("a model's own limit passes over that model alone on its account: its other
 
 test("a failure whose words name no limit, where the allowance asked again shows one, is not moved: its notice offers 重新分配账号", async () => {
   // 2026-11-14: Claude Code said "You've hit your Fable limit · resets …", which no words here named; read as the model
-  // failing, the chat stayed on its account and failed four times over. 左子健: 「查了额度不要自动切，提示的时候带个重新分配账号的按钮」.
+  // failing, the chat stayed on its account and failed four times over. 「查了额度不要自动切，提示的时候带个重新分配账号的按钮」.
   const time = testClock();
   const r = new Rig({ clock: time.clock });
   r.edit((raw) => {
@@ -5075,6 +5114,37 @@ test("a manual allowance reset wakes only waiting sessions on that account, incl
   await r.close();
 });
 
+test("an allowance read with room again before its refill resumes the session waiting on it, not sooner than a minute after it failed", async () => {
+  const time = testClock();
+  const r = new Rig({ clock: time.clock });
+  const start = time.clock.currentTimeMillisUnsafe();
+  const read = (usedPercent: number) => {
+    const checkedAt = time.clock.currentTimeMillisUnsafe();
+    r.hub.accounts.setHealth(() => ({ quota: { state: "ok", checkedAt, windows: [{ usedPercent, resetsAt: start + 7200_000 }] } }));
+    r.hub.quotaRead("cc");
+  };
+  read(100);
+  await r.accept(message());
+  await settle();
+  const agent = r.claude.last();
+  const prompts = () => r.claude.sessions.reduce((n, s) => n + s.prompts.length, 0);
+  agent.end({ kind: "failed", reason: "rate_limit", message: "usage limit reached" });
+  await settle();
+  await time.adjust(30_000);
+  read(100);
+  await settle();
+  read(5);
+  await settle();
+  await time.adjust(29_000);
+  await settle();
+  assert.equal(prompts(), 1, "held to the backoff");
+  await time.adjust(1_000);
+  await settle();
+  assert.equal(prompts(), 2, "goes on two hours before the refill expected");
+  assert.equal(untimed(r.claude.last().prompts.at(-1)!), GO_ON_AFTER_REFILL);
+  await r.close();
+});
+
 test("after a station restart, a reset resumes a recorded allowance wait but not one stopped by hand", async () => {
   const time = testClock();
   const r = new Rig({ clock: time.clock });
@@ -5152,6 +5222,38 @@ test("an overload notice identifies the retry it can cancel, even after another 
   assert.equal(r.store.lastTurn(key)!.declared, "waiting", "an old notice cannot cancel a later retry either");
   await r.hub.cancelRetry(key, thread.id, nextNotice.n);
   assert.equal(r.store.lastTurn(key)!.outcome, "aborted");
+  await r.close();
+});
+
+test("cancelling a quota-spent auto-retry stops refill resumption, keeps jobs, and ignores stale notices", async () => {
+  const time = testClock();
+  const r = new Rig({ clock: time.clock });
+  const m = message();
+  await r.accept(m);
+  await settle();
+  const agent = r.claude.last();
+  const key = agent.options.route;
+  const thread = r.thread("C1", m.threadTs);
+  agent.end({ kind: "failed", reason: "rate_limit", message: "usage limit reached" });
+  await settle();
+  const notice = r.said(thread.id).find((entry) => entry.text.includes("额度已用完"))!;
+  assert.ok(notice);
+  assert.deepEqual(r.store.lastTurn(key)!.about, { thread: thread.id, seq: notice.n, ts: notice.ts });
+  r.store.insertJob({ ...watchJob(key), id: "build-quota", token: "tqbuild", port: null, watch: false });
+  // Stale notice seq does nothing.
+  await r.hub.cancelRetry(key, thread.id, notice.n + 1);
+  assert.equal(r.store.lastTurn(key)!.outcome, "failed");
+  // Matching notice cancels the refill wait, marks the turn aborted, keeps running jobs, and posts retryCanceled.
+  await r.hub.cancelRetry(key, thread.id, notice.n);
+  assert.equal(r.store.lastTurn(key)!.outcome, "aborted");
+  assert.equal(r.store.getJob("build-quota")!.state, "running");
+  assert.ok(r.chat.lastText().includes("已取消重试"), r.chat.lastText());
+  // Neither the refill timer nor an allowance reset resumes the stopped session.
+  await time.adjust(3_600_000);
+  await settle();
+  r.hub.allowanceReset(r.store.getSession(key)!.profile!);
+  await settle();
+  assert.equal(agent.prompts.length, 1);
   await r.close();
 });
 
@@ -6675,4 +6777,48 @@ test("initial account fallback before any runtime process opens stays silent; mi
   } finally {
     await r.close();
   }
+});
+
+test("a new chat's first message, given while its process still opens, keeps the station at work until its turn ends", async () => {
+  // (a serverless station sleeps only while no session is at work: agents.ts `busy`; on beta the station slept here and
+  // its first message waited on it asleep, with nothing to wake it)
+  const r = new Rig({ maxNudges: 0 });
+  let entered: () => void = () => {};
+  let release: () => void = () => {};
+  const opening = new Promise<void>((ok) => { entered = ok; });
+  r.claude.openGate = () => { entered(); return new Promise<void>((ok) => { release = ok; }); };
+  // The app's new chat: made, warmed ahead of its message (`POST /chats`), then the message.
+  const [key, thread] = await newSession(r.hub, { runtime: "claude", createdBy: "Ada@X.com" });
+  void r.hub.warm(key);
+  await opening;
+  assert.ok(r.hub.atWork(), "a process opening ahead of a message is work");
+  sayIn(r.hub, thread.id, "Ada@X.com", "hello");
+  await new Promise((ok) => setImmediate(ok));
+  assert.equal(r.store.pendingMessages(key).length, 1);
+  assert.ok(r.hub.atWork(), "the message waiting on the opening process is work");
+  r.claude.openGate = undefined;
+  release();
+  await settle();
+  const session = r.claude.last();
+  assert.ok(session.prompts[0]!.includes("hello"));
+  assert.ok(r.hub.atWork(), "its turn runs");
+  session.complete();
+  await settle();
+  assert.equal(r.hub.processState(key), "warm");
+  assert.ok(!r.hub.atWork(), "idle again once the turn ended, the process kept warm");
+  await r.close();
+});
+
+test("a message whose process failed to start is left for a person and keeps no serverless station at work", async () => {
+  // (a start that failed settles its task; only the message stays, which a person answers: agents.ts `busy`)
+  const r = new Rig({ maxNudges: 0 });
+  r.claude.refuses = "the account cannot start";
+  const m = message({ text: "left for a person" });
+  await r.accept(m);
+  await settle();
+  const key = sessionKey("cl", "C1", m.threadTs);
+  assert.equal(r.hub.readProcesses().get(key), "coldFailed");
+  assert.equal(r.store.pendingMessages(key).length, 1);
+  assert.ok(!r.hub.atWork(), "a failed start is no work the station waits on");
+  await r.close();
 });

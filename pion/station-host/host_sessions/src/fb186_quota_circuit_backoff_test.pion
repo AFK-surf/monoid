@@ -1,0 +1,270 @@
+import "base_codec"
+import "host_mesh"
+import "host_upkeep"
+import "station_sys"
+
+// FB-186 parity tests: terminal auth expiry (`login` / `auth_revoked` / `codexRevoked`) and provider `blocked`
+// pause routine `ProfileDoor::round` polling and Agy self-rescheduling; consecutive `unanswered` reads back off
+// 5m -> 15m -> 30m -> 60m cap on the existing round cadence and clear on answer, manual refresh, sign-in, or edit.
+
+fn fb186_profiles_cfg(ps : Array[base_codec::Json]) -> String {
+  base_codec::json_stringify(base_codec::json_obj([("profiles", base_codec::json_arr(ps))]))
+}
+
+fn fb186_sub_profile(id : String, runtime : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("name", base_codec::json_str(id)),
+    ("runtime", base_codec::json_str(runtime)),
+    ("home", base_codec::json_str("homes/" + id)),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+  ])
+}
+
+test "FB-186: signedOut login and blocked profiles pause routine round polling and Agy reschedule until manual refresh or sign-in" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("fb186-circuit")
+  let (door, pool) = br_make_door(dir)
+  let db = sched_db()
+  let owner = wt_test_owner(dir)
+  let cc = fb186_sub_profile("cc", "claude")
+  let ag = fb186_sub_profile("ag", "agy")
+  let blk = fb186_sub_profile("blk", "codex")
+  let restr = fb186_sub_profile("restr", "codex")
+  debug_assert(
+    station_sys::write_file_atomic(dir + "/config.json", fb186_profiles_cfg([cc, ag, blk, restr]).to_bytes(), mode=384),
+    "write config",
+  )
+  let overview = fn(_ : Option[host_mesh::Viewer]) -> OverviewBuild { panic("unexpected overview") }
+  let words = parity_words()
+  let mut now = 1800000000000L
+  let random = fn() -> Double { 0.5 }
+
+  // Round 1 dispatches all 4 healthy profiles.
+  debug_assert(door.round(w, db, owner, now, true, random=random), "initial round dispatches")
+  let jobs = ajq_drain_pool_jobs(pool)
+  debug_assert(jobs.length() == 4, "all 4 profiles queued on initial round: " + jobs.length().to_string())
+
+  // Settle each profile into a paused terminal state:
+  // - cc: signedOut -> check.state="login" + auth_revoked
+  // - ag: signedOut -> check.state="login" + auth_revoked (must NOT reschedule agy.due)
+  // - blk: 403 blocked (non-restricted)
+  // - restr: blocked + restricted=true
+  for j in jobs {
+    match j.work {
+      QuotaAny(id, _, t, g) => {
+        if id == "cc" {
+          let _ = door.done(
+            w, db, owner,
+            QuotaChecked(j.ask, id, "{\"state\":\"unavailable\",\"windows\":[],\"detail\":\"refused 400\",\"signedOut\":true}", t, g),
+            overview,
+          )
+        } else if id == "ag" {
+          let _ = door.done(
+            w, db, owner,
+            QuotaChecked(j.ask, id, "{\"state\":\"unavailable\",\"windows\":[],\"detail\":\"signed out\",\"signedOut\":true}", t, g),
+            overview,
+          )
+        } else if id == "blk" {
+          let _ = door.apply_quota_checked(
+            db, id,
+            "{\"state\":\"blocked\",\"windows\":[],\"detail\":\"organization disabled\"}",
+            now, t, g, Some(blk), None, words,
+          )
+        } else if id == "restr" {
+          let _ = door.apply_quota_checked(
+            db, id,
+            "{\"state\":\"blocked\",\"restricted\":true,\"windows\":[],\"detail\":\"verify\"}",
+            now, t, g, Some(restr), None, words,
+          )
+        }
+      }
+      _ => panic("expected QuotaAny")
+    }
+  }
+  debug_assert(!door.tokens.agy.due.contains("ag"), "signed-out Agy must not be rescheduled")
+  debug_assert(door.quota_polling_paused(db, "cc"), "cc paused after signedOut")
+  debug_assert(door.quota_polling_paused(db, "ag"), "ag paused after signedOut")
+  debug_assert(door.quota_polling_paused(db, "blk"), "blk paused after 403 blocked")
+  debug_assert(door.quota_polling_paused(db, "restr"), "restr paused after restricted blocked")
+
+  // Drain the single follow-up CheckAny triggered by Claude signedOut before testing subsequent routine rounds.
+  let _ = ajq_drain_pool_jobs(pool)
+  // Subsequent 6 routine rounds must dispatch ZERO quota jobs.
+  for _ in 0..<6 {
+    now += QUOTA_EVERY_MS
+    let any = door.round(w, db, owner, now, true, random=random)
+    debug_assert(!any, "paused profiles must not dispatch on routine round")
+    debug_assert(ajq_drain_pool_jobs(pool).length() == 0, "pool must receive zero jobs while paused")
+  }
+
+  // Manual refresh (`POST /profiles/cc/quota`) penetrates the pause; once ok arrives, routine polling resumes.
+  let inbox = host_mesh::PlaneInbox::new()
+  let ask = host_mesh::MemberAsk::new(pm_viewer("owner"), "POST", "/profiles/cc/quota", "{}", "", 901L, inbox)
+  debug_assert(door.submit_quota("cc", cc, Some(ask)), "manual quota penetrates pause")
+  let manual_jobs = ajq_drain_pool_jobs(pool)
+  debug_assert(manual_jobs.length() == 1, "one manual job")
+  match manual_jobs[0].work {
+    QuotaAny(_, _, t, g) => {
+      let _ = door.done(
+        w, db, owner,
+        QuotaChecked(manual_jobs[0].ask, "cc", "{\"state\":\"ok\",\"windows\":[],\"checkedAt\":" + now.to_string() + "}", t, g),
+        overview,
+      )
+      // Simulate check recovering to ok after manual refresh (and drain the follow-up CheckAny triggered by ok quota).
+      let _ = ajq_drain_pool_jobs(pool)
+      keep_check(w, db, "cc", base_codec::json_obj([("state", base_codec::json_str("ok")), ("detail", base_codec::json_str("ok")), ("checkedAt", sql_db::int64_to_json(now))]))
+    }
+    _ => panic("expected QuotaAny")
+  }
+  debug_assert(!door.quota_polling_paused(db, "cc"), "cc unpaused after ok recovery")
+
+  // `door.done` uses wall_ms for rescheduling; advance past the max 60m Claude pacing window so `cc` is due.
+  now += CLAUDE_QUOTA_EVERY_MS + CLAUDE_QUOTA_JITTER_MS
+  debug_assert(door.round(w, db, owner, now, true, random=random), "recovered cc resumes routine round")
+  // (the allowances alone: its check, kept at the world's clock an hour before this test's, has its models asked
+  // again beside them, models_refresh.pion)
+  let resumed : Array[ProfileJob] = []
+  for pj in ajq_drain_pool_jobs(pool) { match pj.work { CheckAny(_, _, _, _, _, _, _) | Check(_, _, _, _, _, _, _, _) => (); _ => resumed.push(pj) } }
+  debug_assert(resumed.length() == 1, "only recovered cc polled: " + resumed.length().to_string())
+  match resumed[0].work {
+    QuotaAny(id, _, _, _) => debug_assert(id == "cc", "expected cc, got " + id)
+    _ => panic("expected QuotaAny")
+  }
+}
+
+test "FB-186: consecutive unanswered reads back off 5m -> 15m -> 30m -> 60m cap and clear on answer or manual refresh" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("fb186-backoff")
+  let (door, pool) = br_make_door(dir)
+  let db = sched_db()
+  let owner = wt_test_owner(dir)
+  let cc = fb186_sub_profile("cx", "codex")
+  debug_assert(
+    station_sys::write_file_atomic(dir + "/config.json", fb186_profiles_cfg([cc]).to_bytes(), mode=384),
+    "write config",
+  )
+  let words = parity_words()
+  let base = 1800000000000L
+  let random = fn() -> Double { 0.5 }
+
+  // t = 0m: initial ok reading.
+  debug_assert(door.round(w, db, owner, base, true, random=random), "t=0 round")
+  let init_jobs = ajq_drain_pool_jobs(pool)
+  debug_assert(init_jobs.length() == 1, "initial job")
+  match init_jobs[0].work {
+    QuotaAny(_, _, t, g) => {
+      let _ = door.apply_quota_checked(
+        db, "cx",
+        "{\"state\":\"ok\",\"windows\":[{\"label\":\"W\",\"usedPercent\":40,\"resetsAt\":" + (base + 86400000L).to_string() + "}],\"checkedAt\":" + base.to_string() + "}",
+        base, t, g, Some(cc), None, words,
+      )
+    }
+    _ => panic("expected QuotaAny")
+  }
+
+  // Every 5m up to 180m, upstream returns unanswered=true.
+  let polled_mins : Array[Int] = []
+  let mut m = 5
+  while m <= 180 {
+    let now = base + m.to_int64() * 60000L
+    let _ = door.round(w, db, owner, now, true, random=random)
+    let js = ajq_drain_pool_jobs(pool)
+    if js.length() > 0 {
+      debug_assert(js.length() == 1, "at most one job")
+      polled_mins.push(m)
+      match js[0].work {
+        QuotaAny(_, _, t, g) => {
+          let _ = door.apply_quota_checked(
+            db, "cx",
+            "{\"state\":\"unavailable\",\"windows\":[],\"detail\":\"network unreachable\",\"unanswered\":true,\"checkedAt\":" + now.to_string() + "}",
+            now, t, g, Some(cc), None, words,
+          )
+        }
+        _ => panic("expected QuotaAny")
+      }
+    }
+    if m == 25 {
+      // Standing ok preserved within 30m QUOTA_STANDS_MS.
+      match status_of(db, "cx").1 {
+        Some(q) => debug_assert(field(q, "state") == "ok", "ok stands at 25m")
+        None => panic("expected standing quota")
+      }
+    }
+    if m == 55 {
+      // Past 30m QUOTA_STANDS_MS, transitions to unavailable while still backing off to 60m.
+      match status_of(db, "cx").1 {
+        Some(q) => {
+          debug_assert(field(q, "state") == "unavailable", "unavailable at 55m")
+          if !(prop(prop(q, "last"), "windows") is Arr(ws) && ws.length() > 0) { panic("what was last read is kept: " + base_codec::json_stringify(q)) }
+        }
+        None => panic("expected unavailable quota")
+      }
+    }
+    m += 5
+  }
+  // Exact schedule: 5m (+5m), 10m (+15m), 25m (+30m), 55m (+60m), 115m (+60m), 175m (+60m).
+  debug_assert(
+    polled_mins == [5, 10, 25, 55, 115, 175],
+    "unexpected backoff schedule: " + polled_mins.length().to_string(),
+  )
+
+  // Clear backoff via manual refresh / ok answer -> next 5m round polls immediately.
+  let t185 = base + 185L * 60000L
+  door.tokens.clear_quota_backoff("cx")
+  debug_assert(!door.tokens.quota_backed_off("cx", t185), "backoff cleared")
+  debug_assert(door.round(w, db, owner, t185, true, random=random), "polls immediately after backoff cleared")
+  let recovered_jobs = ajq_drain_pool_jobs(pool)
+  debug_assert(recovered_jobs.length() == 1, "one job after clear")
+  match recovered_jobs[0].work {
+    QuotaAny(_, _, t, g) => {
+      let _ = door.apply_quota_checked(
+        db, "cx",
+        "{\"state\":\"ok\",\"windows\":[],\"checkedAt\":" + t185.to_string() + "}",
+        t185, t, g, Some(cc), None, words,
+      )
+    }
+    _ => panic("expected QuotaAny")
+  }
+  let t190 = base + 190L * 60000L
+  debug_assert(door.round(w, db, owner, t190, true, random=random), "resumes 5m cadence after ok")
+  debug_assert(ajq_drain_pool_jobs(pool).length() == 1, "polled at 190m")
+}
+
+test "FB-186: Agy release_agy stretches due delay using unanswered backoff ladder" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("fb186-agy-backoff")
+  let (door, pool) = br_make_door(dir)
+  let db = sched_db()
+  let owner = wt_test_owner(dir)
+  let ag = fb186_sub_profile("ag", "agy")
+  debug_assert(
+    station_sys::write_file_atomic(dir + "/config.json", fb186_profiles_cfg([ag]).to_bytes(), mode=384),
+    "write config",
+  )
+  let overview = fn(_ : Option[host_mesh::Viewer]) -> OverviewBuild { panic("unexpected overview") }
+  let expected_bases : Array[Int64] = [QUOTA_EVERY_MS, 3L * QUOTA_EVERY_MS, 6L * QUOTA_EVERY_MS, 12L * QUOTA_EVERY_MS, 12L * QUOTA_EVERY_MS]
+  for i in 0..<expected_bases.length() {
+    debug_assert(door.submit_quota("ag", ag, None), "submit agy")
+    let js = ajq_drain_pool_jobs(pool)
+    debug_assert(js.length() == 1, "one agy job")
+    let before_ms = owner.wall_ms(w)
+    match js[0].work {
+      QuotaAny(id, _, t, g) => {
+        let _ = door.done(
+          w, db, owner,
+          QuotaChecked(js[0].ask, id, "{\"state\":\"unavailable\",\"windows\":[],\"detail\":\"timeout\",\"unanswered\":true}", t, g),
+          overview,
+        )
+      }
+      _ => panic("expected QuotaAny")
+    }
+    let due_at = match door.tokens.agy.due.get("ag") { Some(at) => at; None => panic("expected agy due") }
+    let base_delay = expected_bases[i]
+    let delta = due_at - before_ms
+    debug_assert(
+      delta >= base_delay - 45000L && delta <= base_delay + 50000L,
+      "step " + i.to_string() + " expected around " + base_delay.to_string() + " got " + delta.to_string(),
+    )
+  }
+}

@@ -136,6 +136,9 @@ fn ops_preset_profile_request(op : String, params : base_codec::Json) -> OpResul
   if op == "machineSessions.continue" {
     return make_station_op(params, "POST", "/machine-sessions", Some(p_pick(params, ["runtime", "id"])), OpEffect::None)
   }
+  if op == "local.give" {
+    return make_station_op(params, "POST", "/local/given", Some(p_pick(params, ["workspace", "email", "sub"])), OpEffect::None)
+  }
   if op == "profile.add" {
     return make_station_op(params, "POST", "/profiles", Some(p_pick(params, ["runtime", "name", "access", "acp", "env"])), OpEffect::Overview)
   }
@@ -190,6 +193,12 @@ fn ops_preset_profile_request(op : String, params : base_codec::Json) -> OpResul
     ]
     if p_has(params, "allowAuto") {
       fields.push(("allowAuto", base_codec::json_bool(p_bool(params, "allowAuto"))))
+    }
+    // (by its stations' labels: an object shares by it, null takes it away, none keeps it as it is)
+    match p_get(params, "selector") {
+      Some(base_codec::Json::Obj(fs)) => fields.push(("selector", base_codec::Json::Obj(fs)))
+      Some(base_codec::Json::Null) => fields.push(("selector", base_codec::Json::Null))
+      _ => ()
     }
     match p_get(params, "among") {
       Some(v) => fields.push(("among", v))
@@ -246,6 +255,18 @@ fn ops_preset_profile_request(op : String, params : base_codec::Json) -> OpResul
       effect: OpEffect::Overview,
     })
   }
+  if op == "profile.retryLimit" {
+    let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    let id_enc = match p_at(params, "id") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    return OpResult::Ok(OpRequest::{
+      target: OpTarget::Station(station),
+      method: "POST",
+      path: "/profiles/" + id_enc + "/retry-limit",
+      body: None,
+      fallback: None,
+      effect: OpEffect::Overview,
+    })
+  }
   if op == "profile.quota" {
     let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     let id_enc = match p_at(params, "id") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
@@ -280,6 +301,22 @@ fn ops_preset_profile_request(op : String, params : base_codec::Json) -> OpResul
       method: "GET",
       path: "/profiles/" + id_enc + "/fusion",
       body: None,
+      fallback: None,
+      effect: OpEffect::None,
+    })
+  }
+  if op == "profile.codexToken" {
+    let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    let id_enc = match p_at(params, "id") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    let body = match base_codec::json_get(params, "forceRefresh") {
+      Some(base_codec::Json::Bool(fr)) => Some(base_codec::json_obj([("forceRefresh", base_codec::json_bool(fr))]))
+      _ => None
+    }
+    return OpResult::Ok(OpRequest::{
+      target: OpTarget::Station(station),
+      method: "POST",
+      path: "/profiles/" + id_enc + "/codex-token",
+      body: body,
       fallback: None,
       effect: OpEffect::None,
     })

@@ -93,7 +93,7 @@ test "both chat leads sleep out of sight, resume in sight and hold still with mo
     if clipped.wanted_after() == dmath::inf() { panic("\{lead}'s lead back in sight stopped stepping") }
     let still = ui::Tester::tree(fn(root) {
       root.box(fn(b) { lead_icon_node(b, lead, fn() { 0x333333FFL }) }) |> ignore
-    }, w=100.0, h=100.0, time=0.0, env=[("MBUI_REDUCE_MOTION", "1")])
+    }, w=100.0, h=100.0, time=0.0, env=[("INVAR_REDUCE_MOTION", "1")])
     still.frame_at(500.0)
     let before = lead_drawn(still)
     if still.wanted_after() != dmath::inf() { panic("\{lead}'s lead asked for a frame with motion reduced: \{still.wanted_why()}") }

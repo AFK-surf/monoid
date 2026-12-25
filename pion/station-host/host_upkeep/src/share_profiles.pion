@@ -1,6 +1,8 @@
+import "station_jobs"
 import "host_native"
 import "base_codec"
 import "crypto"
+import "js_json"
 import "station_common"
 import "station_drivers"
 import "station_ops"
@@ -20,7 +22,8 @@ let STATIONS_UNKNOWN : String = "this station does not know its workspaces' stat
 let NOT_SHARED : String = "this station does not share that"
 let HOST_DISABLED : String = "this profile is disabled on its host"
 let POLICY_MOVE_UPGRADE : String = "Upgrade the target Station before moving this allowlist account."
-let MODEL_POLICY_CAPS : base_codec::Json = base_codec::json_arr([base_codec::json_str("modelPolicy")])
+// What a station says it can do (`caps`): judge an allowlist profile by its model policy.
+fn model_policy_caps() -> base_codec::Json { base_codec::json_arr([base_codec::json_str("modelPolicy")]) }
 
 fn policy_capable(request : base_codec::Json) -> Bool { json_strings(jget(request, "caps")).contains("modelPolicy") }
 
@@ -95,7 +98,7 @@ fn nonportable_acp(p : base_codec::Json) -> Bool {
 fn portable_of(p : base_codec::Json, moving : Bool) -> base_codec::Json {
   if nonportable_acp(p) { return base_codec::json_null() }
   let out : Array[(String,base_codec::Json)] = []
-  for k in ["name","runtime","access","env","model","models","disabledModels","modelPolicy","allowedModels","backgroundOnMessage","claudeArtifacts","fast","enabled","maxConcurrentSessions","newAccountProtection","directQuota","agyFastReset","priority","contextDefault","egressGroup","labels","taints","sourceProfileId"] {
+  for k in ["name","runtime","access","env","model","models","disabledModels","modelPolicy","allowedModels","backgroundOnMessage","claudeArtifacts","fast","enabled","maxConcurrentSessions","newAccountProtection","directQuota","priority","contextDefault","egressGroup","labels","taints","sourceProfileId"] {
     match base_codec::json_get(p,k) {
       None => ()
       Some(v) => {
@@ -115,7 +118,7 @@ fn portable_of(p : base_codec::Json, moving : Bool) -> base_codec::Json {
     Some(Obj(e)) => {
       for k in keys_of(e) {
         // (Copilot: any GitHub login, provider key or other account the session would take instead)
-        if machine_proxy(k) || (!moving && jstr(p,"runtime") == "copilot" && station_common::str_array_contains(COPILOT_SCRUBBED,ascii_upper(k))) { remove_key(e,k) }
+        if machine_proxy(k) || (!moving && jstr(p,"runtime") == "copilot" && base_codec::string_in(COPILOT_SCRUBBED, ascii_upper(k))) { remove_key(e,k) }
       }
     }
     _ => ()
@@ -124,7 +127,7 @@ fn portable_of(p : base_codec::Json, moving : Bool) -> base_codec::Json {
 }
 
 // agents/copilot.ts SCRUBBED.
-let COPILOT_SCRUBBED : Array[String] = ["COPILOT_HOME","GITHUB_COPILOT_API_TOKEN","COPILOT_API_URL","COPILOT_GITHUB_TOKEN","GH_TOKEN","GITHUB_TOKEN","GH_ENTERPRISE_TOKEN","GITHUB_ENTERPRISE_TOKEN","COPILOT_PROVIDERS_CONFIG","COPILOT_PROVIDER_BASE_URL","COPILOT_PROVIDER_API_KEY","COPILOT_PROVIDER_TYPE","COPILOT_SDK_DEFAULT_CONNECTION","STILLFAIL_COPILOT_SDK","STILLFAIL_COPILOT_TOKEN"]
+let COPILOT_SCRUBBED : ImmArray[String] = ["COPILOT_HOME","GITHUB_COPILOT_API_TOKEN","COPILOT_API_URL","COPILOT_GITHUB_TOKEN","GH_TOKEN","GITHUB_TOKEN","GH_ENTERPRISE_TOKEN","GITHUB_ENTERPRISE_TOKEN","COPILOT_PROVIDERS_CONFIG","COPILOT_PROVIDER_BASE_URL","COPILOT_PROVIDER_API_KEY","COPILOT_PROVIDER_TYPE","COPILOT_SDK_DEFAULT_CONNECTION","STILLFAIL_COPILOT_SDK","STILLFAIL_COPILOT_TOKEN"]
 
 fn ascii_upper(s : String) -> String {
   let sb = StringBuilder()
@@ -183,7 +186,7 @@ pub fn share_why(p : base_codec::Json) -> Option[(String, ShareKey)] {
   if subscription(p) && runtime == "devin" { return Some(("a Devin account cannot be shared with other stations yet", ShareKey::NotYet("Devin"))) }
   if subscription(p) && runtime == "kiro" { return Some(("a Kiro account cannot be shared with other stations yet", ShareKey::NotYet("Kiro"))) }
   if station_drivers::ultra_plan_of(runtime, jstr(access,"kind"), jstr(access,"plan")) is Some(_) { return Some(("a Google AI Ultra sign-in cannot be shared with other stations yet", ShareKey::NotYet("Google AI Ultra"))) }
-  if jstr(access,"provider") == "kimi-code" && jtrue(access,"login") { return Some(("a Kimi Code sign-in cannot be shared with other stations yet", ShareKey::NotYet("Kimi Code"))) }
+  if (jstr(access,"provider") == "kimi-code" || jstr(access,"provider") == "kimi-code-global") && jtrue(access,"login") { return Some(("a Kimi Code sign-in cannot be shared with other stations yet", ShareKey::NotYet("Kimi Code"))) }
   if jstr(access,"kind") == "api-provider" {
     let prov = jstr(access,"provider")
     if prov != "" {
@@ -236,7 +239,7 @@ fn allow_of(j : base_codec::Json) -> base_codec::Json { match j { Arr(_) => j; _
 // A profile's home as a path (relative ones under the data directory).
 fn home_of(data : String, p : base_codec::Json) -> String {
   let home = jstr(p,"home")
-  if home.starts_with("/") { home } else if home == "" { data + "/homes/" + jstr(p,"id") } else { data + "/" + home }
+  if home == "" { data + "/homes/" + jstr(p,"id") } else { station_sys::resolve_under(data, home) }
 }
 
 // ── config.json ──
@@ -256,8 +259,12 @@ fn sh_mkdir_p(w : Option[World], path : String) -> Bool {
   match w { Some(w) => fs_mkdir_p(w,path); None => station_sys::mkdir_p(path) }
 }
 
+fn format_sh_log_line(ms : Int64, msg : String) -> String {
+  js_json::format_iso_ms(ms) + "  WARN " + msg
+}
+
 fn sh_log(w : Option[World], msg : String) -> Unit {
-  match w { Some(w) => io_eprintln(w,msg); None => () }
+  match w { Some(w) => io_eprintln(w, format_sh_log_line(clock_now_ms(w), msg)); None => () }
 }
 
 fn sh_now(w : Option[World]) -> Int64 {
@@ -302,7 +309,7 @@ fn read_json_disk(path : String) -> Option[base_codec::Json] {
   }
 }
 
-fn config_profiles_disk(data : String) -> Array[base_codec::Json] {
+pub fn config_profiles_disk(data : String) -> Array[base_codec::Json] {
   if data == "" { return [] }
   match read_json_disk(data + "/config.json") {
     Some(cfg) => match jget(cfg,"profiles") { Arr(a) => a; _ => [] }
@@ -324,15 +331,6 @@ fn profile_by_id_read(w : Option[World], data : String, id : String) -> Result[O
     Arr(ps) => { for p in ps { if jstr(p,"id") == id { return Ok(Some(p)) } }; Ok(None) }
     _ => Err("no list of profiles in " + path)
   }
-}
-
-fn hosted_shares_disk(data : String) -> Map[String,base_codec::Json] {
-  let out : Map[String,base_codec::Json] = Map::new()
-  for p in config_profiles_disk(data) {
-    let s = jget(p,"share")
-    if jstr(s,"id") != "" && !jtrue(s,"borrowed") { out.set(jstr(s,"id"),p) }
-  }
-  out
 }
 
 fn config_profiles(w : World, data : String) -> Array[base_codec::Json] {
@@ -483,64 +481,114 @@ fn jwt_claims(token : String) -> base_codec::Json {
   }
 }
 
+// Parsed JWT payload JSON (null if malformed).
+pub fn jwt_claims_json(token : String) -> base_codec::Json {
+  jwt_claims(token)
+}
+
 // When a JWT runs out, in ms since the epoch (0: it does not say).
 pub fn jwt_expiry_ms(token : String) -> Int64 {
   match jget(jwt_claims(token),"exp") { Num(n,_) => (n * 1000.0).to_int64(); _ => 0L }
 }
 
-// The account a profile is signed in to, as its files say on disk (index.ts `emailOf`), without requiring `World`.
+// The sharing actor owns this cache. Keep no login documents or tokens.
+struct EmailCacheEntry {
+  stamp : station_jobs::FsStat
+  email : String
+}
+
+struct EmailCache {
+  fs : station_jobs::FsPort
+  entries : Map[String, EmailCacheEntry]
+  mut parse_count : Int64
+}
+
+fn EmailCache::new() -> EmailCache {
+  EmailCache::{ fs: station_jobs::sys_fs(), entries: Map::new(), parse_count: 0L }
+}
+
+fn login_email(cache : Option[EmailCache], path : String, extract : (base_codec::Json) -> String) -> Option[String] {
+  let stamp = match cache {
+    Some(c) => {
+      let st = match (c.fs.stat)(path) {
+        Some(st) if st.is_file() => st
+        _ => { let _ = c.entries.remove(path); return None }
+      }
+      if let Some(item) = c.entries.get(path) {
+        let old = item.stamp
+        if st.dev == old.dev && st.ino == old.ino && st.size == old.size && st.mtime_ms == old.mtime_ms {
+          return if item.email == "" { None } else { Some(item.email) }
+        }
+      }
+      Some(st)
+    }
+    None => None
+  }
+  let doc = match read_json_disk(path) { Some(j) => j; None => return None }
+  let email = extract(doc)
+  match (cache, stamp) {
+    (Some(c), Some(st)) => {
+      c.parse_count = c.parse_count + 1L
+      if c.entries.length() >= 2048 { c.entries.clear() }
+      c.entries.set(path, EmailCacheEntry::{ stamp: st, email })
+    }
+    _ => ()
+  }
+  if email == "" { None } else { Some(email) }
+}
+
 fn email_of_disk(data : String, p : base_codec::Json) -> Option[String] {
+  email_of_disk_with(None, data, p)
+}
+
+fn email_of_disk_with(cache : Option[EmailCache], data : String, p : base_codec::Json) -> Option[String] {
   let said = jstr(jget(p,"share"),"email")
   if said != "" { return Some(said) }
   if data == "" { return None }
   let home = home_of(data,p)
+  let plain = fn(j : base_codec::Json) -> String { jstr(j, "email") }
   match jstr(p,"runtime") {
-    "codex" => {
-      let auth = match read_json_disk(home + "/auth.json") { Some(j) => j; None => return None }
+    "codex" => login_email(cache, home + "/auth.json", fn(auth) {
       let claims = jwt_claims(jstr(jget(auth,"tokens"),"id_token"))
       let email = jstr(claims,"email")
-      if email != "" { Some(email) } else { match jstr(jget(claims,"https://api.openai.com/profile"),"email") { "" => None; e => Some(e) } }
-    }
+      if email != "" { email } else { jstr(jget(claims,"https://api.openai.com/profile"),"email") }
+    })
     "claude" => {
       for file in [home + "/.claude.json",home + "/claude.json"] {
-        match read_json_disk(file) {
-          Some(j) => match jstr(jget(j,"oauthAccount"),"emailAddress") { "" => (); e => return Some(e) }
-          None => ()
-        }
+        if let Some(e) = login_email(cache, file, fn(j) { jstr(jget(j,"oauthAccount"),"emailAddress") }) { return Some(e) }
       }
       None
     }
     "agy" => {
-      match read_json_disk(home + "/agy/account.json") {
-        Some(j) => match jstr(j,"email") { "" => (); e => return Some(e) }
-        None => ()
-      }
-      match read_json_disk(agy_token_file(home)) {
-        Some(j) => match jstr(j,"id_token_email") { "" => None; e => Some(e) }
-        None => None
-      }
+      if let Some(e) = login_email(cache, agy_token_file(home), fn(j) { jstr(j,"id_token_email") }) { return Some(e) }
+      login_email(cache, agy_account_file(home), plain)
     }
-    "cursor" => match read_json_disk(home + "/cursor/auth.json") { Some(j) => match jstr(j,"email") { "" => None; e => Some(e) }; None => None }
-    "devin" => match read_json_disk(home + "/devin/account.json") { Some(j) => match jstr(j,"email") { "" => None; e => Some(e) }; None => None }
-    "kiro" => match read_json_disk(home + "/kiro/account.json") { Some(j) => match jstr(j,"email") { "" => None; e => Some(e) }; None => None }
-    "pi" => match read_json_disk(home + "/pi/account.json") { Some(j) => match jstr(j,"email") { "" => None; e => Some(e) }; None => None }
-    "fx" => match read_json_disk(home + "/fx/home/account.json") { Some(j) => match jstr(j,"email") { "" => None; e => Some(e) }; None => None }
-    "grok" => match read_json_disk(home + "/grok/auth.json") {
-      Some(j) => {
-        for kv in obj_fields(j) {
-          let e = jstr(kv.1,"email")
-          if e != "" { return Some(e) }
-        }
-        None
+    "cursor" => login_email(cache, home + "/cursor/auth.json", plain)
+    "devin" => login_email(cache, home + "/devin/account.json", plain)
+    "kiro" => login_email(cache, home + "/kiro/account.json", plain)
+    "pi" => login_email(cache, home + "/pi/account.json", plain)
+    "fx" => login_email(cache, home + "/fx/home/account.json", plain)
+    "vibe" => login_email(cache, home + "/vibe/home/oidc_tokens.json", fn(j) {
+      let entry = match jget(jget(j,"entries"),"cli-oidc:v1:tokens") {
+        Str(s) => match base_codec::json_parse(s) { Ok(parsed) => parsed; Err(_) => j }
+        Obj(fs) => base_codec::json_obj(fs)
+        _ => j
       }
-      None => None
-    }
+      jstr(jwt_claims(jstr(entry,"id_token")),"email")
+    })
+    "grok" => login_email(cache, home + "/grok/auth.json", fn(j : base_codec::Json) -> String {
+      for kv in obj_fields(j) {
+        let e = jstr(kv.1,"email")
+        if e != "" { return e }
+      }
+      ""
+    })
     _ => None
   }
 }
 
 // The account a profile is signed in to, as its files say (index.ts `emailOf`).
-fn email_of(w : Option[World], data : String, p : base_codec::Json) -> Option[String] {
+fn email_of(w : Option[World], data : String, p : base_codec::Json, cache~ : Option[EmailCache] = None) -> Option[String] {
   if jstr(p,"runtime") == "codex" && jtrue(p,"machine") {
     let said = jstr(jget(p,"share"),"email")
     if said != "" { return Some(said) }
@@ -549,7 +597,19 @@ fn email_of(w : Option[World], data : String, p : base_codec::Json) -> Option[St
     let email = jstr(claims,"email")
     return if email != "" { Some(email) } else { match jstr(jget(claims,"https://api.openai.com/profile"),"email") { "" => None; e => Some(e) } }
   }
-  email_of_disk(data,p)
+  email_of_disk_with(cache, data, p)
+}
+
+// Only the model catalogue changes this fingerprint. Check timestamps and quota readings do not.
+fn check_models_hash(check : base_codec::Json) -> String {
+  let fields : Array[(String, base_codec::Json)] = []
+  for key in ["models", "modelEfforts", "modelEffortDefaults", "acpModelNames", "modelEffortErrors", "codexUltrafastModels"] {
+    let value = jget(check, key)
+    let empty = match value { Null => true; Arr(a) => a.length() == 0; Obj(f) => f.length() == 0; Str(s) => s == ""; _ => false }
+    if !empty { fields.push((key, value)) }
+  }
+  if fields.length() == 0 { return "" }
+  crypto::sha256_hex(base_codec::json_stringify(base_codec::json_obj(fields)).to_bytes())
 }
 
 // What a shared profile is, hashed: changed, its version is raised and its borrowers told (index.ts `profileHash`).

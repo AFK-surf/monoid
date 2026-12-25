@@ -5,6 +5,8 @@ import "sf"
 
 let fx_hub_revision : signals::Ref[Double] = signals::ref_new(3.0)
 let fx_hub_bind : signals::Ref[Option[codec::Json]] = signals::ref_new(None)
+/// A new connect of the Hub's a fixture's mode opens (`settings-new-hub-connect…`: what follows it), "" none.
+let fx_hub_new : signals::Ref[String] = signals::ref_new("")
 
 fn fixture_hub_models(codex : Bool) -> Array[codec::Json] {
   let choice = fn(id : String, name : String, levels : Array[String]) {
@@ -21,6 +23,14 @@ fn fixture_hub_models(codex : Bool) -> Array[codec::Json] {
   }
 }
 
+/// The runtimes a Hub connect's route runs: Claude Code on each of its stations, Codex on one.
+fn fixture_hub_runtimes() -> codec::Json {
+  codec::Json::Array([
+    obj([("id", str("claude")), ("name", str("Claude Code"))]),
+    obj([("id", str("codex")), ("name", str("Codex")), ("partial", codec::Json::True)]),
+  ])
+}
+
 fn fixture_hub_connects(all : Option[codec::Json], mode : String) -> Option[codec::Json] {
   guard all is Some(codec::Json::Object(data)) else { return all }
   let rows = items(all, "items").copy()
@@ -31,7 +41,6 @@ fn fixture_hub_connects(all : Option[codec::Json], mode : String) -> Option[code
   let out = data.copy()
   let yes = codec::Json::True
   let local = first.copy()
-  local.set("hubConnectorsAvailable", yes)
   local.set("hubCanManage", yes)
   rows[0] = codec::Json::Object(local)
   if mode != "settings-connect-hub-source" {
@@ -39,10 +48,12 @@ fn fixture_hub_connects(all : Option[codec::Json], mode : String) -> Option[code
     hub.set("station", str("hub"))
     hub.set("stationName", str("Monoid Hub"))
     hub.set("hubHosted", yes)
-    hub.set("leaseHeld", yes)
     hub.set("autoStation", codec::Json::False)
     hub.set("revision", codec::Json::Number(fx_hub_revision.v, None))
     hub.set("allowlist", codec::Json::Array([str("st1"), str("st2")]))
+    // (its ways of a session, as the core says a Hub connect's, its runtime one that may change)
+    hub.set("changes", fx_mode_changes())
+    hub.set("runtimeChanges", yes)
     if field(Some(codec::Json::Object(hub)), "connect") is Some(codec::Json::Object(connect)) {
       let bot = connect.copy()
       bot.remove("createdBy")
@@ -78,7 +89,6 @@ fn fixture_hub_connects(all : Option[codec::Json], mode : String) -> Option[code
     }
   }
   out.set("items", codec::Json::Array(rows))
-  out.set("hubConnectorsAvailable", yes)
   out.set("hubCanManage", yes)
   Some(codec::Json::Object(out))
 }
@@ -180,8 +190,13 @@ pub fn connects_rows(v : Option[codec::Json]) -> Option[codec::Json] {
 /// (`candidates` false: its page, all of it but those it could deliver into) or `connectCandidates` (true: those, each
 /// cut to what its choice shows) answer it: no value while the connects are not known, or it is not among them while
 /// they are still read (or some station could not be); null where it is not there.
-pub fn connect_said(all : Option[codec::Json], address : String, id : String, candidates : Bool) -> Option[codec::Json] {
+pub fn connect_said(all : Option[codec::Json], address : String, id : String, candidates : Bool, runtime? : String) -> Option[codec::Json] {
+  let runtime = runtime.unwrap_or("")
   match all {
+    // (a new connect of the Hub's: what its route runs, Codex on one of its stations alone)
+    Some(codec::Json::Object(_)) if candidates && address == "hub" && id == "" => {
+      Some(obj([("hubRuntimes", fixture_hub_runtimes()), ("hubModels", codec::Json::Array(fixture_hub_models(runtime == "codex")))]))
+    }
     Some(codec::Json::Object(_)) => {
 
       let mut found : Option[codec::Json] = Option::None
@@ -194,7 +209,7 @@ pub fn connect_said(all : Option[codec::Json], address : String, id : String, ca
       match found {
         Some(row) if candidates && address == "hub" => {
           let codex = text(field(field(Some(row), "connect"), "bind"), "runtime") == "codex"
-          Some(obj([("hubModels", codec::Json::Array(fixture_hub_models(codex)))]))
+          Some(obj([("hubRuntimes", fixture_hub_runtimes()), ("hubModels", codec::Json::Array(fixture_hub_models(if runtime == "" { codex } else { runtime == "codex" })))]))
         }
         Some(codec::Json::Object(o)) if candidates =>
         Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("candidates", codec::Json::Array(collections::arr_map(items(Some(codec::Json::Object(o)), "candidates"), fn(c) { fields_kept(c, candidate_fields) })))]; collections::ordered_map_from_array(pairs) })),)
@@ -217,11 +232,11 @@ pub fn connect_said(all : Option[codec::Json], address : String, id : String, ca
   }
 }
 
-/// The connects with what each station up offers a new connect on (`stationPlatforms`): Maple (`ws1/st2`) WeChat's,
+/// The connects with what each station up offers a new connect on (`offered`): Maple (`ws1/st2`) WeChat's,
 /// Comma's and the group's beside Slack's and Feishu's; Willow, not said, Slack's and Feishu's alone.
 fn fixture_station_platforms(all : Option[codec::Json]) -> Option[codec::Json] {
   guard all is Some(codec::Json::Object(data)) else { return all }
   let out = data.copy()
-  out.set("stationPlatforms", obj([("ws1/st2", codec::Json::Array([str("slack"), str("feishu"), str("weixin"), str("comma"), str("group")]))]))
+  out.set("offered", codec::Json::Array([obj([("station", str("ws1/st2")), ("platforms", codec::Json::Array([str("slack"), str("feishu"), str("weixin"), str("comma"), str("group")]))])]))
   Some(codec::Json::Object(out))
 }

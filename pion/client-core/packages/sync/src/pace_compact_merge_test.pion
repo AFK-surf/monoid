@@ -1,0 +1,469 @@
+// A station's `compact=1` answer joined to the `compact=1` body held (`merge_pace_tail_compact`,
+// `merge_pace_full_compact`) against the canonical merge it stands for (`merge_profile_pace` of the body decoded, its
+// result encoded): the same body byte for byte, decoded the same as the canonical result, the same `changed`, `rev`,
+// bounds and prefix, over a week of 80 accounts — a window moved on, accounts
+// unchanged, emptied, added, an unchanged tail, every refusal, a whole answer first, the same and changed, and one not
+// in the codec's order; what a pace held is left as (`pace_take_said`): its body alone, made whole as asked; and a
+// legacy pace read for a page (`pace_preload`) held without its body made, written a station a turn as before.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn pcm_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("pace compact merge: " + what)
+  }
+}
+
+fn pcm_text(j : base_codec::Json) -> String {
+  base_codec::json_stringify(j)
+}
+
+/// The canonical merge as the core made it before: `prev` decoded, joined, encoded where it changed.
+/// `decoded` is `prev` decoded where the caller has it already: the merges read and never change what they join.
+fn pcm_old(prev : Option[base_codec::Json], said : base_codec::Json, req : Option[PaceTailReq], decoded : Option[base_codec::Json] = None) -> (Option[(base_codec::Json, base_codec::Json, String, Bool)]) {
+  let whole = match (prev, decoded) {
+    (Some(_), Some(d)) => d
+    (Some(p), None) => match decode_pace_compact(p) { Some(d) => d; None => panic("pace compact merge: prev decodes") }
+    (None, _) => base_codec::Json::Null
+  }
+  match merge_profile_pace(whole, said, "", req_tail=req) {
+    PaceMerge::Refetch => None
+    PaceMerge::Kept(v, rev, changed) => {
+      let c = if changed { encode_pace_compact(v) } else {
+        match prev { Some(p) => p; None => panic("pace compact merge: unchanged of none") }
+      }
+      Some((v, c, rev, changed))
+    }
+  }
+}
+
+/// Both merges of one answer, held to each other; the next body.
+fn pcm_check(
+  what : String,
+  prev : Option[base_codec::Json],
+  said : base_codec::Json,
+  req : Option[PaceTailReq],
+  decoded_same : Bool = true,
+  prev_decoded : Option[base_codec::Json] = None,
+) -> (base_codec::Json, Bool) {
+  let old = pcm_old(prev, said, req, decoded=prev_decoded)
+  let tail = present::cj_true(said, "tail")
+  let next = if tail {
+    match prev { Some(p) => merge_pace_tail_compact(p, said, req); None => PaceMerge::Refetch }
+  } else {
+    merge_pace_full_compact(prev, said)
+  }
+  match (old, next) {
+    (None, PaceMerge::Refetch) => (base_codec::Json::Null, false)
+    (Some((v, oc, orev, ochanged)), PaceMerge::Kept(c, rev, changed)) => {
+      pcm_must(changed == ochanged, what + ": changed " + changed.to_string() + " vs " + ochanged.to_string())
+      pcm_must(rev == orev, what + ": rev")
+      pcm_must(pcm_text(c) == pcm_text(oc), what + ": the body as encoded, byte for byte")
+      pcm_must(pace_bounds(c) == pace_bounds(oc), what + ": bounds")
+      let (fh, mh, mq) = pace_bounds(c)
+      pcm_must(pace_prefix_sha(c, fh, mh - 1, mq - 1) == pace_prefix_sha(oc, fh, mh - 1, mq - 1), what + ": prefix")
+      pcm_must(pace_compact_ok(c), what + ": a body the codec takes")
+      if changed && decoded_same {
+        match decode_pace_compact(c) {
+          Some(d) => pcm_must(pcm_text(d) == pcm_text(v), what + ": decoded as the canonical merge, byte for byte")
+          None => panic("pace compact merge: " + what + ": decodes")
+        }
+      }
+      if !changed {
+        match prev { Some(p) => pcm_must(physical_equal(c, p), what + ": unchanged kept by reference"); None => () }
+      }
+      (c, changed)
+    }
+    (None, _) => panic("pace compact merge: " + what + ": the canonical merge refetches, this one keeps")
+    (_, PaceMerge::Refetch) => panic("pace compact merge: " + what + ": this one refetches, the canonical merge keeps")
+  }
+}
+
+fn pcm_prev() -> base_codec::Json {
+  // (an account whose hours all fall out as the window moves: emptied and dropped)
+  let view = pcm_view(PCM_PROFILES, PCM_FROM, PCM_HOURS, 0)
+  let gone = pcm_view(1, PCM_FROM, 2, 0, prefix="gone-")
+  let fields = match base_codec::json_get(view, "profiles") { Some(base_codec::Json::Obj(fs)) => fs.copy(); _ => [] }
+  match base_codec::json_get(gone, "profiles") {
+    Some(base_codec::Json::Obj(fs)) => { for f in fs { fields.push(f) } }
+    _ => ()
+  }
+  pcm_wire(encode_pace_compact(present::cj_with(view, "profiles", base_codec::json_obj(fields))))
+}
+
+fn pcm_profile(compact : base_codec::Json, id : String) -> Option[base_codec::Json] {
+  match base_codec::json_get(compact, "profiles") {
+    Some(p) => base_codec::json_get(p, id)
+    None => None
+  }
+}
+
+test "pace compact merge: a tail moving the window on is the canonical merge's, byte for byte, each account unchanged kept by reference" {
+  let prev = pcm_prev()
+  let next = pcm_view(PCM_PROFILES, PCM_FROM + 2, PCM_HOURS, 1)
+  let added = pcm_tail_of(encode_pace_compact(pcm_view(1, PCM_FROM + 182, 4, 3, prefix="new-")), 0, 0, fn(_ : String) -> Bool { true }).0
+  let (req, said) = pcm_tail(prev, next, PCM_FROM + 2, extra=added)
+  let (c, changed) = pcm_check("tail moved on", Some(prev), said, Some(req))
+  pcm_must(changed, "moved on: changed")
+  pcm_must(pcm_profile(c, "gone-000").is_none(), "an account emptied by the window is dropped")
+  pcm_must(pcm_profile(c, "new-000").is_some(), "an account added is shown")
+  // (a window not moved: the accounts the tail leaves out and still in it kept by reference)
+  let (req2, said2) = pcm_tail(c, pcm_view(PCM_PROFILES, PCM_FROM + 2, PCM_HOURS, 2), PCM_FROM + 2)
+  let (c2, changed2) = pcm_check("tail in place", Some(c), said2, Some(req2))
+  pcm_must(changed2, "a new spend: changed")
+  match (pcm_profile(c, "acct-004"), pcm_profile(c2, "acct-004")) {
+    (Some(a), Some(b)) => pcm_must(physical_equal(a, b), "an account the tail leaves out kept by reference")
+    _ => panic("pace compact merge: acct-004")
+  }
+  match (base_codec::json_get(c, "speedQuarters"), base_codec::json_get(c2, "speedQuarters")) {
+    (Some(_), Some(_)) => ()
+    _ => panic("pace compact merge: lists")
+  }
+}
+
+test "pace compact merge: a tail of what is held already is unchanged, the body held kept" {
+  let prev = pcm_prev()
+  let (fh, mh, mq) = pace_bounds(prev)
+  let since_q = if (fh + 184) * 4 > mq - 1 { (fh + 184) * 4 } else { mq - 1 }
+  let req = PaceTailReq::{ from_hour: fh, since_hour: mh - 1, since_quarter: since_q, prefix: pace_prefix_sha(prev, fh, mh - 1, since_q) }
+  let (profiles, lists) = pcm_tail_of(prev, mh - 1, since_q, fn(_ : String) -> Bool { true })
+  let fields : Array[(String, base_codec::Json)] = [
+    ("compact", base_codec::json_int(1)), ("tail", base_codec::json_bool(true)), ("rev", base_codec::json_str("rev-same")),
+    ("fromHour", base_codec::json_int(fh)), ("sinceHour", base_codec::json_int(mh - 1)), ("sinceQuarter", base_codec::json_int(since_q)),
+    ("prefix", base_codec::json_str(req.prefix)), ("profiles", base_codec::json_obj(profiles)),
+  ]
+  for l in lists { fields.push(l) }
+  let (_, changed) = pcm_check("tail unchanged", Some(prev), pcm_wire(base_codec::json_obj(fields)), Some(req))
+  pcm_must(!changed, "unchanged")
+}
+
+test "pace compact merge: a tail the request did not ask, or not of the codec's tuples, is read whole again" {
+  let prev = pcm_prev()
+  let (req, said) = pcm_tail(prev, pcm_view(PCM_PROFILES, PCM_FROM + 2, PCM_HOURS, 1), PCM_FROM + 2)
+  let cases : Array[(String, base_codec::Json)] = [
+    ("fromHour", present::cj_with(said, "fromHour", base_codec::json_int(req.from_hour + 1))),
+    ("sinceHour", present::cj_with(said, "sinceHour", base_codec::json_int(req.since_hour - 1))),
+    ("sinceQuarter", present::cj_with(said, "sinceQuarter", base_codec::json_int(req.since_quarter + 4))),
+    ("prefix", present::cj_with(said, "prefix", base_codec::json_str("0000000000000000"))),
+    ("no profiles", present::cj_without(said, "profiles")),
+    ("a quota tuple short", present::cj_with(said, "profiles", base_codec::json_obj([("acct-000", pcm_json("[[[1,2]],[]]"))]))),
+    ("a window not of numbers", present::cj_with(said, "profiles", base_codec::json_obj([("acct-000", pcm_json("[[[490190,1,[[\"x\",null,null,null]]]],[]]"))]))),
+    ("a spend weight a string", present::cj_with(said, "profiles", base_codec::json_obj([("new-1", pcm_json("[[],[[490190,\"\",\"1\"]]]"))]))),
+    ("a speed tuple short", present::cj_with(said, "speedHours", pcm_json("[[490190,\"m\",1]]"))),
+    ("a cache tuple short", present::cj_with(said, "cacheQuarters", pcm_json("[[1,\"m\",\"claude\",1,1,1,1,1,1,1,1]]"))),
+  ]
+  // (the week held decoded once for every case)
+  let prev_decoded = decode_pace_compact(prev)
+  for c in cases {
+    let _ = pcm_check(c.0, Some(prev), c.1, Some(req), prev_decoded~)
+    match merge_pace_tail_compact(prev, c.1, Some(req)) {
+      PaceMerge::Refetch => ()
+      _ => panic("pace compact merge: " + c.0 + ": refetch")
+    }
+  }
+  match merge_pace_tail_compact(prev, said, None) {
+    PaceMerge::Refetch => ()
+    _ => panic("pace compact merge: a tail not asked for: refetch")
+  }
+}
+
+fn pcm_json(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(e) => panic("pace compact merge: json: " + e)
+  }
+}
+
+test "pace compact merge: a whole answer first, the same again and changed are the canonical merge's" {
+  let first = pcm_wire(present::cj_with(encode_pace_compact(pcm_view(PCM_PROFILES, PCM_FROM, PCM_HOURS, 0)), "rev", base_codec::json_str("r1")))
+  let (c1, changed1) = pcm_check("whole first", None, first, None)
+  pcm_must(changed1, "first: changed")
+  let (_, changed_same) = pcm_check("whole the same", Some(c1), first, None)
+  pcm_must(!changed_same, "the same: unchanged")
+  let moved = pcm_wire(present::cj_with(encode_pace_compact(pcm_view(PCM_PROFILES, PCM_FROM + 2, PCM_HOURS, 1)), "rev", base_codec::json_str("r2")))
+  let (c2, changed2) = pcm_check("whole changed", Some(c1), moved, None)
+  pcm_must(changed2, "changed")
+  // (one account said anew alone: every other kept by reference)
+  let fields = match base_codec::json_get(c2, "profiles") { Some(base_codec::Json::Obj(fs)) => fs.copy(); _ => [] }
+  fields[3] = (fields[3].0, pcm_json("[[],[[490190,\"\",2.5]]]"))
+  let one = pcm_wire(present::cj_with(present::cj_with(c2, "profiles", base_codec::json_obj(fields)), "rev", base_codec::json_str("r3")))
+  let (c3, changed3) = pcm_check("whole one account", Some(c2), one, None)
+  pcm_must(changed3, "one account: changed")
+  match (pcm_profile(c2, "acct-000"), pcm_profile(c3, "acct-000")) {
+    (Some(a), Some(b)) => pcm_must(physical_equal(a, b), "an account the same kept by reference")
+    _ => panic("pace compact merge: acct-000")
+  }
+  // (empty accounts, a `fromHour` left out, a `nowAt` not a number: as the codec writes them)
+  let odd = pcm_json("{\"compact\":1,\"rev\":\"r4\",\"nowAt\":\"x\",\"profiles\":{\"b\":[[],[]],\"a\":[[],[[1,\"\",1]]]}}")
+  let _ = pcm_check("whole odd", Some(c3), odd, None, decoded_same=false)
+  let _ = pcm_check("whole odd first", None, odd, None, decoded_same=false)
+  let _ = pcm_check("whole not compact", Some(c3), pcm_json("{\"compact\":1,\"profiles\":{\"a\":[[1]]}}"), None)
+}
+
+test "pace compact merge: a whole answer not in the codec's order is kept as the codec writes it" {
+  let base = encode_pace_compact(pcm_view(6, PCM_FROM, 12, 0))
+  // (accounts, quotas, spends and lists out of order; a weight past six places; a window with a trailing null)
+  let shuffled = pcm_json(
+    "{\"compact\":1,\"rev\":\"rx\",\"fromHour\":490000,\"profiles\":{\"z\":[[[490003,5,[[1,null,null,null,null]]],[490001,4,[[2,null,null,\"s\",\"L\"]]]],[[490002,\"b\",1.23456789],[490002,\"a\",1]]],\"a\":[[[490001,1,[]]],[]]},\"speedHours\":[[490002,\"b\",1,1],[490001,\"a\",1,1]],\"cacheHours\":[[490002,\"m\",\"r\",1,1,1,1,1,1,1,1,1,0.1234567],[490001,\"m\",\"r\",1,1,1,1,1,1,1,1,1]]}",
+  )
+  let _ = pcm_check("shuffled first", None, shuffled, None, decoded_same=false)
+  let _ = pcm_check("shuffled over held", Some(base), shuffled, None, decoded_same=false)
+}
+
+test "pace compact merge: a pace held takes a compact answer as its body alone, made whole as asked; another as before" {
+  let prev = pcm_prev()
+  let held = pace_held_of(match decode_pace_compact(prev) { Some(d) => d; None => panic("decode") }, 0)
+  pcm_must(!held.lazy, "held whole")
+  // (a tail answer the same as held: nothing let go of)
+  let (fh, mh, mq) = pace_bounds(prev)
+  let since_q = if (fh + 184) * 4 > mq - 1 { (fh + 184) * 4 } else { mq - 1 }
+  let req0 = PaceTailReq::{ from_hour: fh, since_hour: mh - 1, since_quarter: since_q, prefix: pace_prefix_sha(prev, fh, mh - 1, since_q) }
+  let (p0, l0) = pcm_tail_of(prev, mh - 1, since_q, fn(_ : String) -> Bool { true })
+  let f0 : Array[(String, base_codec::Json)] = [
+    ("compact", base_codec::json_int(1)), ("tail", base_codec::json_bool(true)), ("rev", base_codec::json_str("r0")), ("fromHour", base_codec::json_int(fh)),
+    ("sinceHour", base_codec::json_int(mh - 1)), ("sinceQuarter", base_codec::json_int(since_q)), ("prefix", base_codec::json_str(req0.prefix)),
+    ("profiles", base_codec::json_obj(p0)),
+  ]
+  for l in l0 { f0.push(l) }
+  match pace_take_said(held, true, pcm_wire(base_codec::json_obj(f0)), "r1", Some(req0)) {
+    Some((rev, changed)) => pcm_must(rev == "r0" && !changed && !held.lazy && held.value is base_codec::Json::Obj(_), "unchanged: held whole as it was")
+    None => panic("pace compact merge: unchanged refetched")
+  }
+  let held_c = match held.compact { Some(c) => c; None => panic("compact") }
+  let (req, said) = pcm_tail(held_c, pcm_view(PCM_PROFILES, PCM_FROM + 2, PCM_HOURS, 1), PCM_FROM + 2)
+  let expect = match pcm_old(Some(held_c), said, Some(req)) { Some((_, c, _, _)) => c; None => panic("old refetch") }
+  held.prefix_key = "x"
+  match pace_take_said(held, true, said, "r1", Some(req)) {
+    Some((rev, changed)) => pcm_must(rev == "rev-tail" && changed, "taken")
+    None => panic("pace compact merge: refetched")
+  }
+  pcm_must(held.lazy && held.value is base_codec::Json::Null && held.prefix_key == "", "held as its body alone")
+  match held.compact {
+    Some(c) => {
+      pcm_must(pcm_text(c) == pcm_text(expect), "the body as the canonical merge encodes it")
+      let (a, b, q) = pace_bounds(c)
+      pcm_must(held.from_hour == a && held.max_hour == b && held.max_quarter == q, "bounds of the body")
+      pcm_must(physical_equal(pace_for_read(held), c), "the pages read the body as it is")
+    }
+    None => panic("pace compact merge: no body")
+  }
+  let whole = pace_whole(held)
+  pcm_must(!held.lazy && pcm_text(whole) == pcm_text(match decode_pace_compact(expect) { Some(d) => d; None => panic("d") }), "made whole as asked")
+  // (a v2 canonical answer: as before, held whole)
+  let legacy_said = base_codec::json_obj([("rev", base_codec::json_str("v2")), ("fromHour", base_codec::json_int(5)), ("profiles", base_codec::json_obj([("a", pcm_json("{\"quotas\":[],\"spend\":[{\"hour\":6,\"scope\":\"\",\"weight\":1}]}"))]))])
+  match pace_take_said(held, true, legacy_said, "rev-tail", None) {
+    Some((_, changed)) => pcm_must(changed && !held.lazy && held.value is base_codec::Json::Obj(_) && held.compact is Some(_), "a canonical answer held whole")
+    None => panic("pace compact merge: v2 refetched")
+  }
+  // (a tail of none held: read whole)
+  let none = pace_held_kept(pace_kept_none(), 0)
+  pcm_must(pace_take_said(none, false, said, "", Some(req)).is_none(), "a tail of none: refetch")
+  match pace_take_said(none, false, pcm_wire(present::cj_with(prev, "rev", base_codec::json_str("rf"))), "", None) {
+    Some((rev, changed)) => pcm_must(rev == "rf" && changed && none.lazy, "a whole answer of none: held as its body")
+    None => panic("pace compact merge: whole of none")
+  }
+  let _ = protocol::json_equal(prev, prev)
+}
+
+test "pace compact merge: ten stations' legacy pace read for a page encode nothing; later turns write one a turn, bounds as before" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, _) = pow_open_on(rt, s, 10, 2)
+  let addresses : Array[String] = []
+  for i in 1..<11 {
+    addresses.push(pow_address(i))
+    plt_put_legacy(core, pow_address(i), pcm_legacy(i))
+  }
+  core.pace_preload(OPS_WS, addresses)
+  for a in addresses {
+    match core.profile_pace.get(a) {
+      Some(h) => pcm_must(h.has_legacy && !h.lazy && h.compact.is_none() && h.write_due && h.value is base_codec::Json::Obj(_), a + ": held as read, its body not made")
+      None => panic("pace compact merge: " + a + " not held")
+    }
+  }
+  // (each later turn writes one: its body and bounds as the legacy row encoded makes them, its row let go of)
+  for turn in 1..<11 {
+    rt.advance(1)
+    let _ = rt.run_ready()
+    core.drain_profile_pace_writes()
+    let mut written = 0
+    for a in addresses {
+      match store::get_profile_pace(core.db, a) {
+        sql::SqlResult::Ok(Some(_)) => written += 1
+        _ => ()
+      }
+    }
+    pcm_must(written == turn, "turn " + turn.to_string() + ": " + written.to_string() + " written")
+  }
+  for i in 1..<11 {
+    let a = pow_address(i)
+    let c = encode_pace_compact(pcm_json(pcm_legacy(i)))
+    let (fh, mh, mq) = pace_bounds(c)
+    match store::get_profile_pace(core.db, a) {
+      sql::SqlResult::Ok(Some(row)) => pcm_must(row.body == pcm_text(c) && row.from_hour == fh && row.max_hour == mh && row.max_quarter == mq, a + ": written as before")
+      _ => panic("pace compact merge: " + a + " not written")
+    }
+    match core.profile_pace.get(a) {
+      Some(h) => pcm_must(!h.has_legacy && h.from_hour == fh && h.max_hour == mh && h.max_quarter == mq, a + ": held bounds")
+      None => panic("pace compact merge: held")
+    }
+    pcm_must(!plt_has_legacy_row(core, a), a + ": legacy row let go of")
+  }
+  s.dispose()
+}
+
+let PCM_FROM : Int = 490000
+let PCM_HOURS : Int = 184
+let PCM_PROFILES : Int = 80
+
+/// What a JSON value is after the wire: written and read back (numbers keep their text).
+fn pcm_wire(j : base_codec::Json) -> base_codec::Json {
+  match base_codec::json_parse(base_codec::json_stringify(j)) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(e) => panic("pace compact merge: wire: " + e)
+  }
+}
+
+/// A station's pace (canonical, as a station says it) of `np` accounts over the hours `[from, from + hours)`, its
+/// quarters the eight after them, and its speeds and caches; `bump` added to what the last hours spent of every fourth
+/// account; `prefix` names the accounts (`acct-007`).
+fn pcm_view(np : Int, from : Int, hours : Int, bump : Int, prefix : String = "acct-") -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = []
+  for k in 0..<np {
+    let quotas : Array[base_codec::Json] = []
+    let spend : Array[base_codec::Json] = []
+    for i in 0..<hours {
+      let h = from + i
+      let late = i >= hours - 2 && k % 4 == 0
+      let windows = [
+        base_codec::json_obj([
+          ("label", base_codec::json_str("每周")), ("kind", base_codec::json_str("weekly")), ("scope", base_codec::Json::Null),
+          ("usedPercent", base_codec::json_num(10.5 + (h % 40).to_double() + (if late { bump.to_double() } else { 0.0 }))),
+          ("resetsAt", base_codec::json_int64(1_797_000_000_000L)), ("minutes", base_codec::json_int(10080)),
+        ]),
+        base_codec::json_obj([
+          ("scope", base_codec::json_str("Fable")), ("usedPercent", base_codec::json_int((h * 7 + k) % 100)),
+          ("resetsAt", if h % 2 == 0 { base_codec::Json::Null } else { base_codec::json_int64(1_796_000_000_000L) }),
+          ("minutes", if h % 3 == 0 { base_codec::Json::Null } else { base_codec::json_int(300) }),
+        ]),
+      ]
+      if h % 5 == 0 {
+        windows.push(base_codec::json_obj([
+          ("label", base_codec::json_str("Opus")), ("kind", base_codec::json_str("weekly")), ("group", base_codec::json_str("models")),
+          ("scope", base_codec::json_str("Opus")), ("usedPercent", base_codec::json_int(h % 100)), ("resetsAt", base_codec::Json::Null),
+          ("minutes", base_codec::json_int(10080)),
+        ]))
+      }
+      quotas.push(base_codec::json_obj([
+        ("hour", base_codec::json_int(h)), ("at", base_codec::json_int64(h.to_int64() * 3600000L + (k * 1000).to_int64())),
+        ("windows", base_codec::json_arr(windows)),
+      ]))
+      spend.push(base_codec::json_obj([
+        ("hour", base_codec::json_int(h)), ("scope", base_codec::json_str("")),
+        ("weight", base_codec::json_num(0.333333 + ((h + k) % 5).to_double() + (if late { bump.to_double() } else { 0.0 }))),
+      ]))
+      if h % 4 == 1 {
+        spend.push(base_codec::json_obj([("hour", base_codec::json_int(h)), ("scope", base_codec::json_str("Fable")), ("weight", base_codec::json_num(1.5))]))
+      }
+    }
+    let id = if k < 10 { "00" + k.to_string() } else if k < 100 { "0" + k.to_string() } else { k.to_string() }
+    fs.push((prefix + id, base_codec::json_obj([("quotas", base_codec::json_arr(quotas)), ("spend", base_codec::json_arr(spend))])))
+  }
+  let sh : Array[base_codec::Json] = []
+  let ch : Array[base_codec::Json] = []
+  for i in 0..<hours {
+    let h = from + i
+    for m in ["claude-opus-5-5", "gpt-6.2-sol"] {
+      sh.push(base_codec::json_obj([("at", base_codec::json_int(h)), ("model", base_codec::json_str(m)), ("output", base_codec::json_int(1000 + h % 97 + bump)), ("ms", base_codec::json_int(5000 + h % 13))]))
+      ch.push(pcm_cache(h, m, h % 31 + bump))
+    }
+  }
+  let sq : Array[base_codec::Json] = []
+  let cq : Array[base_codec::Json] = []
+  let q0 = (from + hours) * 4
+  for q in q0..<(q0 + 32) {
+    sq.push(base_codec::json_obj([("at", base_codec::json_int(q)), ("model", base_codec::json_str("claude-opus-5-5")), ("output", base_codec::json_int(200 + q % 7 + bump)), ("ms", base_codec::json_int(1000))]))
+    cq.push(pcm_cache(q, "claude-opus-5-5", q % 11 + bump))
+  }
+  base_codec::json_obj([
+    ("nowAt", base_codec::json_int64((from + hours).to_int64() * 3600000L)), ("fromHour", base_codec::json_int(from)),
+    ("profiles", base_codec::json_obj(fs)), ("speedHours", base_codec::json_arr(sh)), ("speedQuarters", base_codec::json_arr(sq)),
+    ("cacheHours", base_codec::json_arr(ch)), ("cacheQuarters", base_codec::json_arr(cq)),
+  ])
+}
+
+fn pcm_cache(at : Int, model : String, n : Int) -> base_codec::Json {
+  let fields = [
+    ("at", base_codec::json_int(at)), ("model", base_codec::json_str(model)), ("runtime", base_codec::json_str("claude")),
+    ("totalIn", base_codec::json_int(1000 + n)), ("cacheRead", base_codec::json_int(800 + n)), ("cont", base_codec::json_int(5)),
+    ("drop", base_codec::json_int(n % 3)), ("dropHot", base_codec::json_int(1)), ("dropTtl", base_codec::json_int(0)),
+    ("dropSwitch", base_codec::json_int(0)), ("expTok", base_codec::json_int(100)), ("lostTok", base_codec::json_int(50)),
+  ]
+  if n % 2 == 0 {
+    fields.push(("penaltyUsd", base_codec::json_num(0.123457 + n.to_double())))
+  }
+  base_codec::json_obj(fields)
+}
+
+/// `compact` with only its tuples at or after `since_hour` (`since_quarter` for quarters), every account's or those
+/// `keep` keeps.
+fn pcm_tail_of(compact : base_codec::Json, since_hour : Int, since_quarter : Int, keep : (String) -> Bool) -> (Array[(String, base_codec::Json)], Array[(String, base_codec::Json)]) {
+  let profiles : Array[(String, base_codec::Json)] = []
+  match base_codec::json_get(compact, "profiles") {
+    Some(base_codec::Json::Obj(fields)) => {
+      for f in fields {
+        if !keep(f.0) { continue }
+        match f.1 {
+          base_codec::Json::Arr(pair) => {
+            let q = pace_filter_tuples(Some(pair[0]), since_hour, 1_000_000_000)
+            let s = pace_filter_tuples(Some(pair[1]), since_hour, 1_000_000_000)
+            profiles.push((f.0, base_codec::json_arr([base_codec::json_arr(q), base_codec::json_arr(s)])))
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  let lists : Array[(String, base_codec::Json)] = []
+  for key in ["speedHours", "cacheHours"] {
+    lists.push((key, base_codec::json_arr(pace_filter_tuples(base_codec::json_get(compact, key), since_hour, 1_000_000_000))))
+  }
+  for key in ["speedQuarters", "cacheQuarters"] {
+    lists.push((key, base_codec::json_arr(pace_filter_tuples(base_codec::json_get(compact, key), since_quarter, 1_000_000_000))))
+  }
+  (profiles, lists)
+}
+
+/// The tail a station answers of what is held (`prev`, a `compact=1` body) as the core asks it at `now_hr`: its
+/// request (`read_profile_pace_k`'s) and the answer, of `next` (the station's whole pace now) cut at the request,
+/// every fifth account left out (nothing new of it) and `extra` accounts added.
+fn pcm_tail(prev : base_codec::Json, next : base_codec::Json, now_hr : Int, extra : Array[(String, base_codec::Json)] = []) -> (PaceTailReq, base_codec::Json) {
+  let (fh, mh, mq) = pace_bounds(prev)
+  let client_fh = if fh > now_hr { fh } else { now_hr }
+  let since_hr = if client_fh > mh - 1 { client_fh } else { mh - 1 }
+  let from_q = (client_fh + 184) * 4
+  let since_q = if from_q > mq - 1 { from_q } else { mq - 1 }
+  let prefix = pace_prefix_sha(prev, client_fh, since_hr, since_q)
+  let req = PaceTailReq::{ from_hour: client_fh, since_hour: since_hr, since_quarter: since_q, prefix }
+  let (profiles, lists) = pcm_tail_of(encode_pace_compact(next), since_hr, since_q, fn(id : String) -> Bool { !id.ends_with("4") && !id.ends_with("9") })
+  for e in extra { profiles.push(e) }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("compact", base_codec::json_int(1)), ("tail", base_codec::json_bool(true)), ("rev", base_codec::json_str("rev-tail")),
+    ("nowAt", base_codec::json_int64((now_hr + 192).to_int64() * 3600000L)), ("fromHour", base_codec::json_int(client_fh)),
+    ("sinceHour", base_codec::json_int(since_hr)), ("sinceQuarter", base_codec::json_int(since_q)), ("prefix", base_codec::json_str(prefix)),
+    ("profiles", base_codec::json_obj(profiles)),
+  ]
+  for l in lists { fields.push(l) }
+  (req, pcm_wire(base_codec::json_obj(fields)))
+}
+
+/// Station `i`'s legacy pace (`station`'s `memory\nprofilePace`) of eight accounts over the week.
+fn pcm_legacy(i : Int) -> String {
+  base_codec::json_stringify(pcm_view(8, PCM_FROM, PCM_HOURS, i, prefix="st" + i.to_string() + "-"))
+}

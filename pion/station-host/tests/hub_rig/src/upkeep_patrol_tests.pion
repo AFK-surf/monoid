@@ -1,3 +1,4 @@
+import "sql_db"
 // host_upkeep's patrol (patrol.pion) on a clock and a disk the suites give: its rounds as storage.ts `Upkeep` runs
 // them, and the relief as agents.ts `relieving` gives it.
 
@@ -5,6 +6,7 @@ import "base_codec"
 import "host_runtime"
 import "host_upkeep"
 import "station_jobs"
+import "station_ops"
 import "station_store"
 import "station_sys"
 
@@ -22,7 +24,7 @@ struct PtRig {
 }
 
 fn pt_rig(name : String, now : Int64) -> PtRig {
-  let data = "/tmp/host-upkeep-patrol-" + name + "-" + clock_monotonic_us().to_string()
+  let data = station_sys::tmpdir() + "/host-upkeep-patrol-" + name + "-" + clock_monotonic_us().to_string()
   rig_assert(station_sys::mkdir_p(data + "/run"), "mkdir " + data)
   let store = match station_store::Store::open(data + "/stillfail.db") {
     Ok(s) => s
@@ -40,8 +42,8 @@ fn PtRig::patrol(self : PtRig) -> host_upkeep::Patrol {
         Ok(true)
       },
       maintenance: host_upkeep::SessionMaintenance::{
-        with_idle: fn(_k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; Ok(true) },
-        with_archived: fn(_k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; Ok(true) },
+        with_idle: fn(_db : sql_db::Db, _k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; Ok(true) },
+        with_archived: fn(_db : sql_db::Db, _k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; Ok(true) },
         pack_history: fn(_k : String, _t : host_runtime::CancelToken) -> Result[Unit, String] { Ok(()) },
       },
     }),
@@ -189,6 +191,20 @@ fn suite_upkeep_patrol_low_disk(w : World) -> Unit {
   rig_assert(rig.sample(w, p) == 30000L, "next pressure sample in 30s")
   rig_assert(rig.field("lastFullRelieveAt") == Some(now + 32L * PT_MIN), "again once they passed")
   rig_assert(rig.count("jobs") == 0, "no round was due")
+  // Between the low and resume marks: a paused station is relieved on, one that is not is only soft.
+  rig.disk[0] = (22L * PT_GIB, 1000L * PT_GIB)
+  let (critical, soft) = (rig.count("critical"), rig.count("soft"))
+  rig.clock[0] = now + 70L * PT_MIN
+  let _ = rig.sample(w, p)
+  rig_assert(rig.count("critical") == critical && rig.count("soft") == soft + 1, "not paused: soft between the marks")
+  rig_assert(rig.field("lastFullRelieveAt") == Some(now + 32L * PT_MIN), "not paused: no full relief between the marks")
+  rig_assert(host_upkeep::write_disk_low_paused(rig.data, true) == Ok(true), "paused for low disk")
+  let _ = rig.sample(w, p)
+  rig_assert(rig.count("critical") == critical + 1, "paused: critical up to the resume mark")
+  rig_assert(rig.field("lastFullRelieveAt") == Some(now + 70L * PT_MIN), "paused: the full relief goes on")
+  rig.disk[0] = (station_ops::disk_low_resume(1000L * PT_GIB), 1000L * PT_GIB)
+  let _ = rig.sample(w, p)
+  rig_assert(rig.count("critical") == critical + 1, "at the resume mark the critical relief ends")
   rig.store.db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(rig.data)
 }
@@ -202,33 +218,37 @@ fn suite_upkeep_patrol_independent(w : World) -> Unit {
   let busy : Channel[Bool] = Channel::new(1)
   let release : Channel[Bool] = Channel::new(1)
   let asks : Channel[host_upkeep::RemoteMaintenance] = Channel::new(2)
-  let make = fn() -> host_upkeep::Patrol {
-    host_upkeep::Patrol::{
-      sessions: None,
-      jobs: fn() -> Unit {
-        let _ = busy.send(true)
-        rig_assert(release.recv_timeout(5000L) is Ok(Some(true)), "round released at shutdown")
-      },
-      remote: fn(task : host_upkeep::RemoteMaintenance) -> Unit { let _ = asks.send(task) },
-      error: fn(e : String) -> Unit { panic(e) },
-    }
-  }
-  let machine = fn(_w : World, _data : String) -> host_upkeep::PatrolWorld {
-    let tick = [0L]
-    let samples = [0]
-    host_upkeep::PatrolWorld::{
-      now: fn() -> Int64 { now - tick[0] },
-      mono_now: fn() -> Int64 { tick[0] += 300000L; tick[0] },
-      disk: fn() -> Option[(Int64, Int64)] {
-        if samples[0] == 0 { rig_assert(busy.recv_timeout(5000L) is Ok(Some(true)), "round blocked before sampling") }
-        samples[0] += 1
-        Some((5L * PT_GIB, 1000L * PT_GIB))
-      },
-    }
+  let launch = fn(scope_ : Scope, worker : host_upkeep::PatrolWorker) -> Unit {
+    spawn(scope_, fn() -> Unit {
+      let make = fn() -> host_upkeep::Patrol {
+        host_upkeep::Patrol::{
+          sessions: None,
+          jobs: fn() -> Unit {
+            let _ = busy.send(true)
+            rig_assert(release.recv_timeout(5000L) is Ok(Some(true)), "round released at shutdown")
+          },
+          remote: fn(task : host_upkeep::RemoteMaintenance) -> Unit { let _ = asks.send(task) },
+          error: fn(e : String) -> Unit { panic(e) },
+        }
+      }
+      let machine = fn(_w : World, _data : String) -> host_upkeep::PatrolWorld {
+        let tick = [0L]
+        let samples = [0]
+        host_upkeep::PatrolWorld::{
+          now: fn() -> Int64 { now - tick[0] },
+          mono_now: fn() -> Int64 { tick[0] += 300000L; tick[0] },
+          disk: fn() -> Option[(Int64, Int64)] {
+            if samples[0] == 0 { rig_assert(busy.recv_timeout(5000L) is Ok(Some(true)), "round blocked before sampling") }
+            samples[0] += 1
+            Some((5L * PT_GIB, 1000L * PT_GIB))
+          },
+        }
+      }
+      (move worker).run(make(), machine=machine)
+    })
   }
   scope(w, fn(s : Scope) -> Unit {
-    let started = host_upkeep::start_patrol(w, s, rig.data, rig.data + "/stillfail.db", rig.lock, stop, make, machine=machine)
-    rig_assert(started.is_ok(), "both workers started")
+    host_upkeep::start_patrol(w, s, rig.data, rig.data + "/stillfail.db", rig.lock, stop, launch)
     for i in 0..<2 {
       match asks.recv_timeout(5000L) {
         Ok(Some(task)) => {

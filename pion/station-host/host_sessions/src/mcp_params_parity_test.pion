@@ -17,7 +17,8 @@ fn mcp_test_db() -> sql_db::Db {
   db
 }
 
-test "mcp parity: chat_post reply_to validates Feishu message ts, resolves reply_in_thread+card_thread_ts, and rejects non-Feishu or card- targets" {
+test "mcp parity: chat_post reply_to validates Feishu message ts, resolves reply_in_thread+card_thread_ts, and rejects non-Feishu or card- targets" (w : World) {
+  station_sys::set_world(w)
   let db = mcp_test_db()
   debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at,home) VALUES(1,'feishu:t1','oc_1','om_root','t','u',1,'w1')", []).is_ok(), "feishu thread")
   debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at,home) VALUES(2,'slack:t1','C1','1700.1','s','u',1,'w1')", []).is_ok(), "slack thread")
@@ -78,7 +79,8 @@ test "mcp parity: chat_post reply_to validates Feishu message ts, resolves reply
   db.close()
 }
 
-test "mcp parity: peer_forward job validates ownership, live state, and service exit semantics" {
+test "mcp parity: peer_forward job validates ownership, live state, and service exit semantics" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/mcp-fwd-job-" + station_sys::random_hex(6).unwrap_or("test")
   let _ = station_sys::mkdir_mode(dir, 448)
   let mgr = station_jobs::JobManager::new(
@@ -176,7 +178,8 @@ test "mcp parity: sign_in again vault lookup uses listing 'item' key, numeric/IS
   debug_assert(host_connects::signin_same_site_host("gist.github.com", "github.com"), "valid subdomain matches")
 }
 
-test "mcp parity: station_move wait enforces workspace isolation and persists through whole-move confirmation card" {
+test "mcp parity: station_move wait enforces workspace isolation and persists through whole-move confirmation card" (w : World) {
+  station_sys::set_world(w)
   let db = mcp_test_db()
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,title,created_at,last_active_at,ws) VALUES('s_w1','ember','s','claude','cc','/w','t1','WS1 Chat',1,1,'w1')", []).is_ok(), "s_w1")
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,title,created_at,last_active_at,ws) VALUES('s_w2','ember','s','claude','cc','/w','t2','WS2 Secret Title',1,1,'w2')", []).is_ok(), "s_w2")
@@ -208,7 +211,7 @@ test "mcp parity: station_move wait enforces workspace isolation and persists th
   let handled = move_card_chosen(
     dir, en, posted[0], "owner@example.com", "confirm", 55L, "ts-wait", Some("confirm"),
     fn(_s, _m) {},
-    fn(ws_id, _to, _nm, _sess, _by, wait_busy) {
+    fn(ws_id, _to, _nm, _sess, _by, wait_busy, _skip) {
       seen_wait.push(wait_busy)
       if !wait_busy && busy_chat_in_turn(db, "w1", ws_id, true, "").is_some() {
         return Err("in turn")
@@ -224,15 +227,23 @@ test "mcp parity: station_move wait enforces workspace isolation and persists th
 }
 
 test "mcp parity: station_version back validates to before launcher refusal" {
-  match validate_station_version_back(base_codec::json_obj([("action", base_codec::json_str("back"))])) {
-    Err(e) => debug_assert(e == "to: a version list names in earlier", e)
-    Ok(_) => panic("missing to must fail")
+  // (version.ts: `to` a non-empty string, passed on exactly as given)
+  for bad in [base_codec::json_obj([("action", base_codec::json_str("back"))]), base_codec::json_obj([("to", base_codec::json_str(""))]), base_codec::json_obj([("to", base_codec::json_int(5))]), base_codec::json_obj([("to", base_codec::json_null())])] {
+    match validate_station_version_back(bad) {
+      Err(e) => debug_assert(e == "to: a version list names in earlier", e)
+      Ok(_) => panic("a missing, empty or non-string to must fail")
+    }
   }
-  match validate_station_version_back(base_codec::json_obj([("action", base_codec::json_str("back")), ("to", base_codec::json_str("   "))])) {
-    Err(e) => debug_assert(e == "to: a version list names in earlier", e)
-    Ok(_) => panic("blank to must fail")
+  debug_assert(validate_station_version_back(base_codec::json_obj([("to", base_codec::json_str(" 0.1.5 "))])) == Ok(" 0.1.5 "), "to passed on as given")
+  debug_assert(validate_station_version_back(base_codec::json_obj([("to", base_codec::json_str("0.1.5"))])) == Ok("0.1.5"), "valid to")
+  // (version.ts: `action` left out, null or "" lists; another type or spaces around it is refused)
+  debug_assert(station_version_action(base_codec::json_obj([])) == Ok("list"), "left out lists")
+  debug_assert(station_version_action(base_codec::json_obj([("action", base_codec::json_null())])) == Ok("list"), "null lists")
+  debug_assert(station_version_action(base_codec::json_obj([("action", base_codec::json_str(""))])) == Ok("list"), "empty lists")
+  debug_assert(station_version_action(base_codec::json_obj([("action", base_codec::json_str("wait"))])) == Ok("wait"), "wait")
+  for bad in [base_codec::json_bool(false), base_codec::json_str(" update "), base_codec::json_str("Update"), base_codec::json_int(1)] {
+    debug_assert(station_version_action(base_codec::json_obj([("action", bad)])) == Err("action: list, update, back or wait"), "refused action")
   }
-  debug_assert(validate_station_version_back(base_codec::json_obj([("action", base_codec::json_str("back")), ("to", base_codec::json_str(" 0.1.5 "))])) == Ok("0.1.5"), "valid to trimmed")
 }
 
 test "mcp parity: relays node validation, computer input params, and chat_configure tags_add/tags_remove" {
@@ -253,11 +264,16 @@ test "mcp parity: relays node validation, computer input params, and chat_config
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s10','ember','s','claude','cc','/w','t10',1,1,'w1')", []).is_ok(), "s10")
   debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(10,'s10','ember',1)", []).is_ok(), "join10")
   let cloud = base_codec::json_obj([("workspace", base_codec::json_str("w1")), ("station", base_codec::json_str("st1"))])
-  let ok_cls = classify_one(db, cloud, "w1", base_codec::json_obj([
+  debug_assert(db.run("UPDATE threads SET project='Legacy',project_locked=1 WHERE id=10", []).is_ok(), "member locked project")
+  let request = classified_request("s10", "s10", base_codec::json_obj([
     ("chat", base_codec::json_str("s10")),
     ("tags_add", base_codec::json_arr([base_codec::json_str("added")])),
     ("tags_remove", base_codec::json_arr([base_codec::json_str("old")])),
-  ]), [])
+  ]), tags_only=true)
+  let ok_cls = classify_one(db, cloud, "w1", request, [])
+  let saved = match db.first("SELECT project,project_locked,tags FROM threads WHERE id=10", []) { Ok(Some(r)) => r; _ => panic("missing locked thread") }
+  debug_assert(text_column(saved,"project") == "Legacy" && sql_db::row_val(saved,"project_locked") is Num(n,_) && n == 1.0 && text_column(saved,"tags") == "[\"added\"]", "tags change independently of locked project")
+  debug_assert(classify_one(db, cloud, "w1", base_codec::json_obj([("chat",base_codec::json_str("s10")),("project",base_codec::json_str("Other"))]), ["Other"]).is_err(), "member lock still protects project")
   match ok_cls {
     Ok(v) => debug_assert(base_codec::json_stringify(v).contains("added") && !base_codec::json_stringify(v).contains("\"old\""), base_codec::json_stringify(v))
     Err(e) => panic("classify_one tags_add/remove failed: " + e.message)

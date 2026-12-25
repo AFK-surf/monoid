@@ -2,7 +2,8 @@ import "crypto"
 import "station_replica"
 import "station_sys"
 
-test "Live stages the archive bytes and reads a previous streaming frame" {
+test "Live stages the archive bytes and reads a previous streaming frame" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let cloud = rig.cloud()
   let cat = live_ok(cloud.catalog(rig.db,cloud.targets(true)[0],"w1",CA_ORIGIN))

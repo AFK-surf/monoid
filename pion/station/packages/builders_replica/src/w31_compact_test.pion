@@ -1,0 +1,80 @@
+// Pure Pion unit tests for the whole folds waiting (`compact_next`) and the last whole transcript sweep (`sweep_fresh`).
+
+let HOUR : Double = 3600000.0
+
+fn compact_is(got : (Double, Double, Bool), pending : Double, since : Double, due : Bool, msg : String) -> Unit {
+  let (p, s, d) = got
+  if p != pending || s != since || d != due {
+    panic(msg)
+  }
+}
+
+test "compact_next counts what waits from its first, and nothing where nothing waits" {
+  let now = 1700000000000.0
+  compact_is(compact_next(0.0, 0.0, 0, false, true, now, COMPACT_AFTER_MS, COMPACT_PENDING_MAX), 0.0, 0.0, false, "none waiting")
+  compact_is(compact_next(0.0, 0.0, 3, false, true, now, COMPACT_AFTER_MS, COMPACT_PENDING_MAX), 3.0, now, false, "first ones")
+  compact_is(
+    compact_next(3.0, now, 2, false, true, now + HOUR, COMPACT_AFTER_MS, COMPACT_PENDING_MAX),
+    5.0,
+    now,
+    false,
+    "more of them keep the first",
+  )
+  // (a stale since with nothing waiting is no first)
+  compact_is(compact_next(0.0, now, 0, false, true, now + 30.0 * HOUR, COMPACT_AFTER_MS, COMPACT_PENDING_MAX), 0.0, 0.0, false, "stale since")
+}
+
+test "compact_next folds once the first is COMPACT_AFTER_MS old or COMPACT_PENDING_MAX wait" {
+  let now = 1700000000000.0
+  compact_is(
+    compact_next(4.0, now, 0, false, true, now + COMPACT_AFTER_MS - 1.0, COMPACT_AFTER_MS, COMPACT_PENDING_MAX),
+    4.0,
+    now,
+    false,
+    "a moment before 20 hours",
+  )
+  compact_is(
+    compact_next(4.0, now, 0, false, true, now + COMPACT_AFTER_MS, COMPACT_AFTER_MS, COMPACT_PENDING_MAX),
+    4.0,
+    now,
+    true,
+    "20 hours",
+  )
+  compact_is(compact_next(499.0, now, 0, false, true, now, COMPACT_AFTER_MS, COMPACT_PENDING_MAX), 499.0, now, false, "499")
+  compact_is(compact_next(499.0, now, 1, false, true, now, COMPACT_AFTER_MS, COMPACT_PENDING_MAX), 500.0, now, true, "500")
+  compact_is(compact_next(0.0, 0.0, 1, false, true, now, COMPACT_AFTER_MS, 1), 1.0, now, true, "a maximum of one")
+  compact_is(compact_next(0.0, 0.0, 1, false, true, now, 0.0, COMPACT_PENDING_MAX), 1.0, now, true, "no wait")
+}
+
+test "compact_next never folds midway through more, nor a generation without batches" {
+  let now = 1700000000000.0
+  compact_is(compact_next(600.0, 1.0, 1, true, true, now, COMPACT_AFTER_MS, COMPACT_PENDING_MAX), 601.0, 1.0, false, "more")
+  compact_is(compact_next(600.0, 1.0, 1, false, false, now, COMPACT_AFTER_MS, COMPACT_PENDING_MAX), 601.0, 1.0, false, "no batches")
+}
+
+test "compact_next counts a clock gone back from now, never early" {
+  let now = 1700000000000.0
+  // (the first said at a clock 30 hours ahead, then put right: 20 hours from now, not at once)
+  let ahead = now + 30.0 * HOUR
+  compact_is(compact_next(2.0, ahead, 0, false, true, now, COMPACT_AFTER_MS, COMPACT_PENDING_MAX), 2.0, now, false, "gone back")
+  compact_is(
+    compact_next(2.0, now, 0, false, true, now + COMPACT_AFTER_MS, COMPACT_AFTER_MS, COMPACT_PENDING_MAX),
+    2.0,
+    now,
+    true,
+    "then 20 hours on",
+  )
+}
+
+test "sweep_fresh spares a run's first sweep only within FULL_TRANSCRIPT_SWEEP_MS, the clock not gone back" {
+  let now = 1700000000000.0
+  debug_assert(!sweep_fresh(None, now, FULL_TRANSCRIPT_SWEEP_MS))
+  debug_assert(sweep_fresh(Some(now), now, FULL_TRANSCRIPT_SWEEP_MS))
+  debug_assert(sweep_fresh(Some(now - 10.0 * 60000.0), now, FULL_TRANSCRIPT_SWEEP_MS))
+  debug_assert(sweep_fresh(Some(now - FULL_TRANSCRIPT_SWEEP_MS + 1.0), now, FULL_TRANSCRIPT_SWEEP_MS))
+  debug_assert(!sweep_fresh(Some(now - FULL_TRANSCRIPT_SWEEP_MS), now, FULL_TRANSCRIPT_SWEEP_MS))
+  debug_assert(!sweep_fresh(Some(now + 1.0), now, FULL_TRANSCRIPT_SWEEP_MS))
+  // (an unreadable one, read as -1)
+  debug_assert(!sweep_fresh(Some(-1.0), now, FULL_TRANSCRIPT_SWEEP_MS))
+  debug_assert(!sweep_fresh(Some(now), now, 0.0))
+}

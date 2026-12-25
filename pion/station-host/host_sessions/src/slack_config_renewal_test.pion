@@ -1,0 +1,189 @@
+import "base_codec"
+import "host_runtime"
+import "station_sys"
+
+// Slack's configuration tokens and the station's stop (slack_config_renewal.pion), against a Slack that takes each
+// refresh token once: whichever of the two ways here spends one, the token kept in config.json is the one it takes next.
+
+let SCR_WAYS : ImmArray[String] = ["due", "added"]
+
+struct ScrSlack {
+  lfd : Int
+  url : String
+  // The one refresh token it takes ("xoxe-<n>"), how often it was asked for the next, how many of those it puts off
+  // (429), and what holds each answer. Asked whose a token is, it says so on `named` and waits for `go` too, where
+  // `names` is 1.
+  live : AtomicInt
+  posts : AtomicInt
+  busy : AtomicInt
+  asked : Channel[Unit]
+  go : Channel[Unit]
+  names : AtomicInt
+  named : Channel[Unit]
+}
+
+fn ScrSlack::open(w : World) -> ScrSlack {
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen")
+  ScrSlack::{ lfd, url: "http://127.0.0.1:" + tcp_local_port(w, lfd).to_string(), live: AtomicInt::new(1), posts: AtomicInt::new(0), busy: AtomicInt::new(0), asked: Channel::new(8), go: Channel::new(8), names: AtomicInt::new(0), named: Channel::new(8) }
+}
+
+fn ScrSlack::serve(self : ScrSlack, w : World) -> Unit {
+  while true {
+    let peer = tcp_accept(w, self.lfd)
+    debug_assert(peer >= 0, "accept")
+    let raw = tt_read_http_req(w, peer)
+    let over = raw.starts_with("GET /over ")
+    let (status, body) = if raw.starts_with("POST /tooling.tokens.rotate ") {
+      let _ = self.posts.fetch_add(1)
+      let n = self.live.load()
+      if self.busy.load() > 0 {
+        let _ = self.busy.fetch_add(-1)
+        let _ = self.asked.send(())
+        let _ = self.go.recv()
+        ("429 Too Many Requests\r\nRetry-After: 1", "{\"ok\":false,\"error\":\"ratelimited\"}")
+      } else if raw.contains("refresh_token=xoxe-" + n.to_string()) {
+        self.live.store(n + 1)
+        let _ = self.asked.send(())
+        let _ = self.go.recv()
+        ("200 OK", "{\"ok\":true,\"token\":\"at-" + (n + 1).to_string() + "\",\"refresh_token\":\"xoxe-" + (n + 1).to_string() + "\",\"exp\":1,\"team_id\":\"T1\"}")
+      } else { ("200 OK", "{\"ok\":false,\"error\":\"invalid_refresh_token\"}") }
+    } else {
+      if raw.starts_with("POST /auth.test ") && self.names.load() == 1 { let _ = self.named.send(()); let _ = self.go.recv() }
+      ("200 OK", "{\"ok\":true,\"team\":\"Team\",\"user\":\"lin\"}")
+    }
+    let _ = tcp_write(w, peer, "HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body)
+    tcp_close(w, peer)
+    if over { return }
+  }
+}
+
+// `during` against such a Slack, with a token of T1 in `data`'s config.json that is due ("xoxe-1").
+fn scr_with(w : World, tag : String, during : (Scope, ScrSlack, String) -> Unit) -> Unit {
+  station_sys::set_world(w)
+  let data = rl_temp_dir("slack-renewal-" + tag)
+  let kept = "{\"slackConfigTokens\":[{\"accessToken\":\"at-1\",\"refreshToken\":\"xoxe-1\",\"expiresAt\":1,\"teamId\":\"T1\",\"by\":\"kai@example.com\"}]}"
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", kept.to_bytes(), 384), "config.json written")
+  let p = ScrSlack::open(w)
+  let was = env_get(w, "STILLFAIL_SLACK_API")
+  let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), p.url.as_cstr(), 1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { p.serve(w) })
+    during(s, p, data)
+    debug_assert(host_connects::http_request_cancel(w, host_runtime::CancelToken::new(), "GET", p.url + "/over", [], "", 10000).is_ok(), "it ends")
+  })
+  match was { Some(v) => { let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), v.as_cstr(), 1) }; None => { let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr()) } }
+  tcp_close(w, p.lfd)
+  rl_rm_tree(data)
+}
+
+fn scr_token(w : World, data : String) -> base_codec::Json {
+  let tokens = config_tokens(base_codec::json_obj(read_config_obj(w, data)))
+  debug_assert(tokens.length() == 1, "one token: " + tokens.length().to_string())
+  tokens[0]
+}
+
+// The kept token spent the one way or the other: whether that went well.
+fn scr_renew(w : World, way : String, data : String, leaving : RenewalStop) -> Bool {
+  if way == "due" {
+    return config_token_core(
+      w,
+      clock_now_ms(w),
+      fn() -> base_codec::Json { base_codec::json_obj(read_config_obj(w, data)) },
+      fn(kept : base_codec::Json) -> Result[Unit, String] { save_config_token(w, data, kept) },
+      slack_app_api(w),
+      field(scr_token(w, data), "by"),
+      "T1",
+      leaving~,
+    ).is_ok()
+  }
+  let refresh = field(scr_token(w, data), "refreshToken")
+  let owner = wt_test_owner("")
+  let job = ConnectsDoor::new(data, host_runtime::CancelToken::new(), owner.box, WaitPool::new(1, 1), None, owner.group_bridge).registrar_job()
+  add_config_token(w, job, asker_as("owner", "ws1", "ws1"), base_codec::json_obj([("refreshToken", base_codec::json_str(refresh))]), leaving~).is_ok()
+}
+
+test "Slack configuration token at a stop: one whose request is out is kept, and is renewed again after the restart" (w : World) {
+  for way in SCR_WAYS {
+    scr_with(w, "kept", fn(s : Scope, p : ScrSlack, data : String) -> Unit {
+      let leaving = RenewalStop::new()
+      let said : Channel[Bool] = Channel::new(1)
+      spawn(s, fn() -> Unit { let _ = said.send(scr_renew(w, way, data, leaving)) })
+      let _ = p.asked.recv()
+      leaving.begin(clock_monotonic_us())
+      let _ = p.go.send(())
+      let went = said.recv() == Some(true)
+      let kept = field(scr_token(w, data), "refreshToken")
+      debug_assert(went && kept == "xoxe-2", way + ": the answer is kept: " + kept)
+      // (the next process: nothing of this one's stop)
+      let _ = p.go.send(())
+      let again = scr_renew(w, way, data, RenewalStop::new())
+      debug_assert(again && field(scr_token(w, data), "refreshToken") == "xoxe-3" && p.posts.load() == 2, way + ": and renewed again after the restart")
+    })
+  }
+}
+
+test "Slack configuration token at a stop: none is spent once the station's stop began" (w : World) {
+  for way in SCR_WAYS {
+    scr_with(w, "none", fn(_ : Scope, p : ScrSlack, data : String) -> Unit {
+      let leaving = RenewalStop::new()
+      leaving.begin(clock_monotonic_us())
+      // (a request that goes out all the same is answered at once, and counted)
+      let _ = p.go.send(())
+      let went = scr_renew(w, way, data, leaving)
+      debug_assert(p.posts.load() == 0, way + ": a refresh token went out after the stop began")
+      debug_assert(!went && field(scr_token(w, data), "refreshToken") == "xoxe-1", way + ": the token is as it was")
+    })
+  }
+}
+
+test "Slack configuration token at a stop: one not answered in time is given up" (w : World) {
+  for way in SCR_WAYS {
+    scr_with(w, "late", fn(s : Scope, p : ScrSlack, data : String) -> Unit {
+      let leaving = RenewalStop::new()
+      let said : Channel[Bool] = Channel::new(1)
+      spawn(s, fn() -> Unit { let _ = said.send(scr_renew(w, way, data, leaving)) })
+      let _ = p.asked.recv()
+      // (a stop that began all its time ago)
+      leaving.begin(clock_monotonic_us() - RENEWAL_STOP_MOST_MS * 1000L)
+      debug_assert(said.recv_timeout(10000L) == Ok(Some(false)), way + ": given up with no answer")
+      let _ = p.go.send(())
+    })
+  }
+}
+
+test "Slack configuration token at a stop: one Slack put off is not sent again" (w : World) {
+  for way in SCR_WAYS {
+    scr_with(w, "again", fn(s : Scope, p : ScrSlack, data : String) -> Unit {
+      p.busy.store(1)
+      let leaving = RenewalStop::new()
+      let said : Channel[Bool] = Channel::new(1)
+      spawn(s, fn() -> Unit { let _ = said.send(scr_renew(w, way, data, leaving)) })
+      let _ = p.asked.recv()
+      leaving.begin(clock_monotonic_us())
+      // (one for a request that goes out all the same)
+      let _ = p.go.send(())
+      let _ = p.go.send(())
+      let went = said.recv()
+      debug_assert(p.posts.load() == 1, way + ": sent again after the stop began")
+      debug_assert(went == Some(false) && field(scr_token(w, data), "refreshToken") == "xoxe-1", way + ": the token is as it was, and still good")
+    })
+  }
+}
+
+test "Slack configuration token: one a person adds is kept before Slack is asked whose it is" (w : World) {
+  scr_with(w, "whose", fn(s : Scope, p : ScrSlack, data : String) -> Unit {
+    p.names.store(1)
+    let said : Channel[Bool] = Channel::new(1)
+    spawn(s, fn() -> Unit { let _ = said.send(scr_renew(w, "added", data, RenewalStop::new())) })
+    let _ = p.asked.recv()
+    let _ = p.go.send(())
+    let _ = p.named.recv()
+    let kept = scr_token(w, data)
+    let _ = p.go.send(())
+    let went = said.recv() == Some(true)
+    debug_assert(field(kept, "refreshToken") == "xoxe-2", "kept by then: " + field(kept, "refreshToken"))
+    let done = scr_token(w, data)
+    debug_assert(went && field(done, "refreshToken") == "xoxe-2" && field(prop(done, "owner"), "team") == "Team", "whose it is is added to it")
+  })
+}

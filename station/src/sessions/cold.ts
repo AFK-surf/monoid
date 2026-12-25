@@ -172,6 +172,24 @@ const isFile = (path: string) => lstat(path).then((s) => s.isFile(), () => false
 /// its directory): Claude's `<id>.jsonl` and `<id>/subagents/`, Codex's `rollout-…-<id>.jsonl`.
 const ofRuntimeSession = (path: string, id: string): boolean => path.includes(id);
 
+/// Numeric pid directories under `procDir` (Linux `/proc`) owned by `uid`, excluding PID 0/1 and this process.
+export async function ownPidsFromProc(uid: number, procDir = "/proc"): Promise<number[]> {
+  const names = await readdir(procDir);
+  const pids: number[] = [];
+  for (const name of names) {
+    if (!/^\d+$/.test(name)) continue;
+    const pid = Number(name);
+    if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) continue;
+    try {
+      const info = await lstat(join(procDir, name));
+      if (info.isDirectory() && info.uid === uid) pids.push(pid);
+    } catch {
+      // Process exited between readdir and lstat, or entry cannot be inspected.
+    }
+  }
+  return pids;
+}
+
 export class ColdRooms implements ColdStorage {
   /// The hub it works for (made after it).
   private readonly hub: () => Hub;
@@ -717,12 +735,18 @@ export class ColdRooms implements ColdStorage {
   /// behind running on its own (an adb server its `adb` started, a daemon), stopped even after the workspace is removed.
   private async stopStrays(key: string, workspace: string): Promise<void> {
     if (platform.os === "windows") return;
-    let pids: number[];
-    try {
-      const { stdout } = await promisify(execFile)("ps", ["-U", String(process.getuid?.() ?? ""), "-o", "pid="]);
-      pids = stdout.split("\n").map((l) => Number(l.trim())).filter((p) => Number.isSafeInteger(p) && p > 1 && p !== process.pid);
-    } catch {
-      return;
+    const uid = process.getuid?.();
+    let pids: number[] | null = null;
+    if (platform.os === "linux" && uid !== undefined) {
+      pids = await ownPidsFromProc(uid).catch(() => null);
+    }
+    if (pids === null) {
+      try {
+        const { stdout } = await promisify(execFile)("ps", ["-U", String(uid ?? ""), "-o", "pid="]);
+        pids = stdout.split("\n").map((l) => Number(l.trim())).filter((p) => Number.isSafeInteger(p) && p > 1 && p !== process.pid);
+      } catch {
+        return;
+      }
     }
     const real = await realpath(workspace).catch(() => workspace);
     let stopped = 0;

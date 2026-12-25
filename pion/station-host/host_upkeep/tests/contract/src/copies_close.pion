@@ -15,6 +15,8 @@ fn copies_close_delete(w : World, root : String, reserved : Bool) -> Unit {
   let workspace = data + "/sessions/" + key + "/workspace"
   let uploads = workspace + "/uploads"
   debug_assert(station_sys::mkdir_p(uploads), "mkdir uploads")
+  // seed `replica/own` so `has_replica_work()` triggers the initial pass on this peerless fixture
+  debug_assert(station_sys::mkdir_p(data + "/replica/own"), "mkdir replica own")
   let attachment = uploads + "/private.txt"
   debug_assert(station_sys::write_file_atomic(attachment, "private attachment".to_bytes()), "seed attachment")
   let store = match station_store::Store::open(data + "/stillfail.db") {
@@ -129,6 +131,12 @@ fn copies_close_next_pass(
 fn copies_close_passes(w : World, root : String, case : String) -> Unit {
   let data = root + "/copies-close-" + case
   debug_assert(station_sys::mkdir_p(data), "create a fresh station directory")
+  if case == "more" || case == "overlap" || case == "hung" {
+    // seed `replica/own` so `has_replica_work()` triggers the initial pass on these peerless fixtures
+    debug_assert(station_sys::mkdir_p(data + "/replica/own"), "mkdir replica own")
+  } else if case == "idle" {
+    debug_assert(station_sys::write_file_atomic(data + "/config.json", "{\"backup\":{\"stations\":\"auto\"}}".to_bytes()), "enable peer backup")
+  }
   let busy_db = if case == "busy-stamps" {
     let config = "{\"backup\":{\"s3\":[{\"id\":\"test\",\"name\":\"Test\",\"endpoint\":\"http://127.0.0.1:9\",\"bucket\":\"test-bucket\",\"accessKeyId\":\"synthetic-ak\",\"secretAccessKey\":\"synthetic-sk\",\"encryptionKey\":\"" + CL_ORIGIN + "\"}]}}"
     debug_assert(station_replica::read_backup_config(copies_close_json(config)).s3.length() == 1, "configure an S3 target")

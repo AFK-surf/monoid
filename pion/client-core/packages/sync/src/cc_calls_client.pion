@@ -7,6 +7,7 @@
 // this device keeps it). And the `connects` topic (`present`'s `connects_view.pion`).
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "protocol"
@@ -17,7 +18,12 @@ let CLIENT_ERROR_AGAIN_MS : Int64 = 60000L
 
 /// What this device was told of reporting (`inner.reporting`: None until the app says it) and what it made of it.
 struct ClientReports {
+  /// The app's last word, one voice of the decision alone (`reports_consent.pion` `consent`).
   mut on : Option[Bool]
+  mut device : ReportsConsent
+  /// What `settle_client_reporting` last saw: off, and how often the device had been turned off (`ReportsConsent.offs`).
+  mut settled_off : Bool
+  mut settled_offs : Int
   shell : shell::Shell
   mut generation : Int64
   mut random_fallback : Int64
@@ -25,9 +31,14 @@ struct ClientReports {
   // the station request whose answer is being told now, as its route (`take_answering`): what a step of the core's
   // thread was
   mut answering : String
+  // the core's named timers fired since last asked (`take_timer_who`), their names joined by `+`: what a turn's
+  // `timer` step was
+  mut timer_who : String
   calls : Map[Int64, ClientSpan]
   file_spans : Map[String, Bool]
   span_paths : Map[String, Option[String]]
+  /// How often a request under way was asked, when it was first asked again and why, by its span (`note_asked_again`).
+  span_asks : Map[String, (Int, Int64, String)]
   station_traces : Map[String, StationOpeningTrace]
   /// Told of each station answer's body as it came over the link, before it is decoded (`read_slots.pion` `heard`).
   mut slot_bytes : Option[(String, String, Int) -> Unit]
@@ -38,11 +49,17 @@ struct ClientReports {
   spans : Array[base_codec::Json]
   sends : Map[Int, ChatSendTrace]
   send_targets : Map[String, Int]
+  /// By key, the sends that failed and wait to go again (`cc_send_late.pion`); None for a key two sends said.
+  late_sends : Map[String, LateSends]
   clock : effect::Runtime
   mut trace_clock : Option[() -> Int64]
   mut send_seq : Int
   backs : Map[String, StationBackTrace]
   fresh : FreshWatch
+  /// The stations not reached now, and what was said of those gone updating (`cc_station_update_down.pion`).
+  downs : StationDowns
+  /// Latest known build per station, retained across reconnects.
+  station_builds : Map[String, String]
   /// Each station's first round under way (`station_first_round.pion`).
   first_rounds : Map[String, OpenFirstRound]
   /// When this core took its first step (`inner.startedAt`): a first page says how long after it it was shown.
@@ -50,7 +67,7 @@ struct ClientReports {
 }
 
 fn ClientReports::new(clock : effect::Runtime, sh : shell::Shell) -> ClientReports {
-  ClientReports::{ on: None, shell: sh, generation: 0L, random_fallback: 0L, current: None, answering: "", calls: Map::new(), file_spans: Map::new(), span_paths: Map::new(), station_traces: Map::new(), slot_bytes: None, enabled: false, refresh_unanswered: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), clock, trace_clock: None, send_seq: 0, backs: Map::new(), fresh: FreshWatch::new(), first_rounds: Map::new(), started_at: clock.now() }
+  ClientReports::{ on: None, device: ReportsConsent::new(), settled_off: false, settled_offs: 0, shell: sh, generation: 0L, random_fallback: 0L, current: None, answering: "", timer_who: "", calls: Map::new(), file_spans: Map::new(), span_paths: Map::new(), span_asks: Map::new(), station_traces: Map::new(), slot_bytes: None, enabled: false, refresh_unanswered: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), late_sends: Map::new(), clock, trace_clock: None, send_seq: 0, backs: Map::new(), fresh: FreshWatch::new(), downs: StationDowns::new(), station_builds: Map::new(), first_rounds: Map::new(), started_at: clock.now() }
 }
 
 pub fn ClientCore::client_span(self : ClientCore, name : String, attrs : Array[(String, base_codec::Json)]) -> Unit {
@@ -58,7 +75,7 @@ pub fn ClientCore::client_span(self : ClientCore, name : String, attrs : Array[(
 }
 
 fn ClientReports::record(r : ClientReports, name : String, attrs : Array[(String, base_codec::Json)], status_code : Int = 1) -> Unit {
-  if r.on == Some(false) {
+  if r.consent() == Some(false) {
     return
   }
   let span = r.start_span(name, if name.starts_with("GET ") || name.starts_with("POST ") { 3 } else { 1 })
@@ -76,32 +93,30 @@ pub fn ClientCore::take_client_spans(self : ClientCore) -> Array[base_codec::Jso
   out
 }
 
-/// Whether this device sends what people use (None: not said yet).
+/// Whether this device sends what people use (None: not known yet).
 pub fn ClientCore::client_reporting(self : ClientCore) -> Option[Bool] {
-  self.client_reports.on
+  self.client_reports.consent()
 }
 
 fn client_params_err(id : Int64, e : protocol::CoreError) -> Option[protocol::CoreEvent] {
   Some(protocol::CoreEvent::Err(id, e))
 }
 
-/// `client.reports {on}`: kept; off, nothing more said.
+/// `client.reports {on}`: the app's word, made of the prefs it was shown; off, nothing more said. On is never the
+/// person's own choice (`prefs.set`'s `reports` is): it turns on nothing the device keeps off or has not read.
 fn ClientCore::call_client_reports(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let p = match read_params(self.lang, params, [param("on", ParamKind::Bool, ParamMode::Req)]) {
     Ok(p) => p
     Err(e) => return client_params_err(id, e)
   }
   self.client_reports.on = Some(param_bool(p, "on"))
-  if !param_bool(p, "on") {
-    self.stop_client_reporting()
-  }
+  self.settle_client_reporting()
   Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([]), None))
 }
 
 pub fn ClientCore::stop_client_reporting(self : ClientCore) -> Unit {
   self.client_reports.on = Some(false)
-  self.clear_client_spans()
-  self.client_reports.cancel_station_traces()
+  self.settle_client_reporting()
 }
 
 /// `client.error {source, message}`.
@@ -111,7 +126,7 @@ fn ClientCore::call_client_error(self : ClientCore, id : Int64, params : base_co
     Err(e) => return client_params_err(id, e)
   }
   let answer = Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([]), None))
-  if self.client_reports.on == Some(false) {
+  if self.client_reports.consent() == Some(false) {
     return answer
   }
   let (source, message) = present::client_error_said(param_str(p, "source"), param_str(p, "message"))
@@ -149,7 +164,7 @@ fn ClientCore::call_client_metric(self : ClientCore, id : Int64, params : base_c
   }
   let attrs = present::client_metric_attrs(match base_codec::json_get(params, "attrs") { Some(a) => a; None => base_codec::Json::Null })
   let answer = Some(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
-  if self.client_reports.on == Some(false) {
+  if self.client_reports.consent() == Some(false) {
     return answer
   }
   let with_attrs = fn(head : Array[(String, base_codec::Json)]) -> Array[(String, base_codec::Json)] {
@@ -250,7 +265,7 @@ fn ClientCore::call_station_poster(self : ClientCore, id : Int64, params : base_
       Ok(reply) =>
       if reply.status == 200 {
         // (kept only while what it was asked under stands: never another account's, nor a station's no longer read)
-        if self.file_fence_holds(epoch, gen, st) {
+        if self.file_fence_holds(epoch, gen, st) && file_kept_fits(reply.body.length()) {
           self.keep_file(st, key, name, "poster", "image/jpeg", file_base64(reply.body))
         }
         protocol::CoreEvent::Ok(id, base_codec::json_obj([("type", base_codec::json_str("image/jpeg"))]), Some(reply.body))
@@ -389,6 +404,14 @@ fn ClientCore::evaluate_connects_topic(self : ClientCore, id : Int64, topic : pr
     Some(s) => s
     None => return Some(protocol::CoreEvent::Waiting(id))
   }
+  // (every readable station's part kept read in one statement, as a station's rows are: each read after asks none)
+  if store::row_cache_trusted(self.db) {
+    let readable : Array[String] = []
+    for s in infos {
+      if self.can_read_station(s.address) && self.can_read_station_key(s.address, "chats:" + s.address) { readable.push(s.address) }
+    }
+    if readable.length() >= 2 { let _ = store::station_part_batch(self.db, readable, "connects") }
+  }
   let stations : Array[present::ConnectsStation] = []
   for s in infos {
     if !self.can_read_station(s.address) {
@@ -405,8 +428,20 @@ fn ClientCore::evaluate_connects_topic(self : ClientCore, id : Int64, topic : pr
   let me = if self.viewer_marks.me == "" { None } else { Some(self.viewer_marks.me) }
   let members = self.live_members_index(ws)
   let mine = match topic.param("mine") { Some(base_codec::Json::Bool(b)) => b; _ => false }
-  let held = present::connects_view(stations, me, members, mine, self.station_clock())
-  Some(protocol::CoreEvent::Value(id, self.with_offline_connects(ws, infos, self.with_hub_connects(ws, held, mine), mine), None))
+  let (hub_waiting, hub_failing) = if mine { (false, None) } else { self.hub_connects_wait_state(ws) }
+  let view = present::connects_view(
+    stations,
+    me,
+    members,
+    mine,
+    self.lang,
+    hub_waiting=hub_waiting,
+    hub_failing=hub_failing,
+    hub_can_manage=self.hub_manages(ws),
+    hub_rows=if mine { [] } else { self.hub_connect_rows(ws) },
+    offline_rows=if mine { [] } else { self.offline_connect_rows(ws, infos) },
+  )
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::Connects(view)))
 }
 
 /// A file of the draft `key` by its id, among those taken to be sent too (`#state(key)`'s `files` and `taken.files`).

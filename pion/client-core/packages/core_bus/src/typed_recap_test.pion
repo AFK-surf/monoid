@@ -1,0 +1,35 @@
+// A year's text, as `shared/shapes/usage.ts` names its fields.
+
+test "a year reads from its text, says the same again, and differs in each thing it shows" {
+  let text = "{\"year\":2026,\"startDay\":\"2026-01-01\",\"endDay\":\"2026-12-22\",\"startWeekday\":4,\"yearDays\":365,\"endsToday\":true,\"costText\":\"$14,820\",\"callsText\":\"112K calls\",\"tokensText\":\"16.8B\",\"activeDays\":268,\"streakDays\":42,\"busiestLabel\":\"11/24\",\"busiestValue\":\"$248\",\"earliestPrompt\":\"05:12\",\"latestPrompt\":null,\"dailyBars\":[0.0,0.5,1.0],\"monthlyBars\":[0.25,1.0],\"models\":[{\"title\":\"Opus 5.5\",\"share\":0.48,\"costText\":\"$7,114\",\"tokensText\":\"8.1B\"}],\"topChats\":[{\"title\":\"GPU Layout Engine\",\"valueText\":\"$1,420\",\"tokensText\":\"1.6B\",\"costText\":\"$1,421\"}],\"reading\":false,\"partial\":false,\"empty\":false}"
+  guard view_read("usageRecap", text) is Some(a) && view_read("usageRecap", text) is Some(b) else { panic("not read") }
+  if view_text(a) != ("usageRecap", text) { panic("said otherwise: " + view_text(a).1) }
+  if !same_view(Some(a), Some(b)) { panic("not the same as itself") }
+  // (each field's own value moved, one at a time)
+  for change in [
+    ("2026,\"start", "2025,\"start"), ("2026-01-01", "2026-01-02"), ("2026-12-22", "2026-12-23"), ("startWeekday\":4", "startWeekday\":5"), ("yearDays\":365", "yearDays\":366"),
+    ("endsToday\":true", "endsToday\":false"), ("$14,820", "$14,821"), ("112K", "113K"), ("16.8B", "16.9B"), ("activeDays\":268", "activeDays\":269"), ("streakDays\":42", "streakDays\":43"),
+    ("11/24", "11/25"), ("$248", "$249"), ("\"05:12\"", "null"), ("latestPrompt\":null", "latestPrompt\":\"03:45\""), ("[0.0,0.5,1.0]", "[0.0,0.6,1.0]"), ("[0.25,1.0]", "[0.25]"),
+    ("Opus 5.5", "Opus 5"), ("0.48", "0.49"), ("$7,114", "$7,115"), ("8.1B", "8.2B"), ("GPU Layout", "Layout"), ("$1,420", "$1,422"), ("1.6B", "1.7B"), ("$1,421", "$1,423"),
+    ("reading\":false", "reading\":true"), ("partial\":false", "partial\":true"), ("empty\":false", "empty\":true"),
+  ] {
+    guard view_read("usageRecap", text.replace(change.0, change.1)) is Some(other) else { panic("not read: " + change.1) }
+    if same_view(Some(a), Some(other)) { panic("shows the same: " + change.1) }
+  }
+}
+
+test "what keeps a view from being read is told by its field's names alone" {
+  let text = "{\"year\":2026,\"startDay\":\"2026-01-01\",\"endDay\":\"2026-12-22\",\"startWeekday\":4,\"yearDays\":365,\"endsToday\":true,\"costText\":\"$1\",\"callsText\":\"1\",\"tokensText\":\"1\",\"activeDays\":1,\"streakDays\":1,\"busiestLabel\":\"b\",\"busiestValue\":\"1\",\"earliestPrompt\":null,\"latestPrompt\":null,\"dailyBars\":[0.0,0.5],\"monthlyBars\":[],\"models\":[{\"title\":\"a\",\"share\":0.4,\"costText\":\"c\",\"tokensText\":\"t\"},{\"title\":\"secret\",\"share\":0.5,\"costText\":\"c\",\"tokensText\":\"t\"}],\"topChats\":[],\"reading\":false,\"partial\":false,\"empty\":false}"
+  let told = fn(text : String) -> String {
+    let said : Array[String] = []
+    if view_read_or("usageRecap", text, fn(field) { said.push(field) }) is Some(_) { said.push("read") }
+    said.join("|")
+  }
+  for c in [
+    (text, "read"), (text.replace("0.5,\"cost", "\"secret\",\"cost"), "models.share"), (text.replace("[0.0,0.5]", "[0.0,null]"), "dailyBars"),
+    (text.replace("\"title\":\"secret\",", ""), "models.title"), (text.replace("\"year\":2026,", ""), "year"), ("\"secret\"", ""), ("", ""),
+  ] {
+    if told(c.0) != c.1 { panic("told " + told(c.0) + ", not " + c.1) }
+  }
+  if view_read_or("chat", "{}", fn(_) { panic("told of a topic that is not one") }) is Some(_) { panic("read") }
+}

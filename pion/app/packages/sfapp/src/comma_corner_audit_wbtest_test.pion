@@ -1,0 +1,226 @@
+import "collections"
+import "sf"
+import "ui"
+import "utf16"
+
+// Comma's look's corner rule, every screen sffix opens (fixture_corner_modes) swept on a desk and on a phone: whatever
+// stands in a rounded container's corner (a bar's key, a field's keycap, a card's lit row, a bubble's button, a
+// chooser's capsule) is as far from both its edges and concentric with it (Tester::corner_faults: the container's
+// corner its own plus how far in it stands), at rest and lit. still.fail's look has its own sweep (corners_wbtest).
+
+///|
+/// The corner faults Comma's look keeps, each with why: the keys over the window's top right stand as far from its top
+/// as from its side, on the top band's key line (the band's keys' group 4.5 in, a panel bar's bare key 6.5 in), as
+/// Comma's own window bar has them, never round the window's corner.
+let comma_corner_kept_why : Array[(String, String)] = [
+  (" 4.5 and 4.5 from its edges, wants corner", "the page bar's key group on the top band's line, 4.5 from the window's top and side"),
+  ("(the window's, corner", "a panel bar's bare key on the top band's line, as far from the window's top as from its side"),
+]
+
+///|
+/// Corner faults Comma's look keeps on one screen, by the screen, what the fault says of the box and how far in it
+/// stands, each with why.
+let comma_corner_kept_on : Array[(String, String, String)] = [
+  // (a phone's accounts' list's head: its select-all box and its 共享 sort key are Comma's controls as its spec has
+  // them, ControlMd's rounded-md: invar-comma keeps no concentric rule, and the head's words, not keys of its corner)
+  ("profiles-manage", "(at 26,122 20×20", "14 and 12 from its edges, wants corner 6"),
+  ("profiles-manage", "「共享」 (at 318,123 52×18", "8 and 13 from its edges, wants corner 6"),
+  ("profiles-manage-station", "(at 26,122 20×20", "14 and 12 from its edges, wants corner 6"),
+  ("profiles-manage-station", "「共享」 (at 318,123 52×18", "8 and 13 from its edges, wants corner 6"),
+]
+
+///|
+/// Whether corner fault `f` on screen `mode` is one Comma's look keeps: the window's top right's (comma_corner_kept_why),
+/// or one of comma_corner_kept_on's.
+fn comma_corner_kept(f : String, mode? : String) -> Bool {
+  let mode = mode.unwrap_or("")
+  let on = collections::arr_iter(comma_corner_kept_on).any(fn(k) {
+    k.0 == mode && utf16::find(f, k.1) is Some(_) && utf16::find(f, k.2) is Some(_)
+  })
+  on ||
+  (
+    utf16::find(f, "top right of") is Some(_) && utf16::find(f, "(at 0,0 ") is Some(_) &&
+    collections::arr_iter(comma_corner_kept_why).any(fn(k) { utf16::find(f, k.0) is Some(_) })
+  )
+}
+
+///|
+/// Fault `f` with what drew the box it names first (its "(at X,Y W×H" told by the window's tree's drawn boxes: the file
+/// that drew it and the one that asked), so a fault says where to look.
+fn comma_corner_said(f : String) -> String {
+  let first = comma_corner_maker(f)
+  // (and what drew the box it stands in: the second "(at")
+  let second = match utf16::find(f, "(at ") {
+    Some(i) => comma_corner_maker(utf16::exact_view(f, start=i + 4))
+    Option::None => ""
+  }
+  f + first + (if second != "" { " in" + second } else { "" })
+}
+
+///|
+/// What drew the box fault `f` names first, as " [drawn by …]", "" where the window's tree tells none.
+fn comma_corner_maker(f : String) -> String {
+  guard utf16::find(f, "(at ") is Some(i) else { return "" }
+  let rest = utf16::exact_view(f, start=i + 4)
+  guard utf16::find(rest, ",") is Some(c) else { return "" }
+  guard utf16::find(rest, " ") is Some(sp) else { return "" }
+  guard utf16::find(rest, "×") is Some(x) else { return "" }
+  let at_x = utf16::exact_view(rest, end=c)
+  let at_y = utf16::exact_view(rest, start=c + 1, end=sp)
+  let w = utf16::exact_view(rest, start=sp + 1, end=x)
+  let after = utf16::exact_view(rest, start=x + 1)
+  guard utf16::find(after, ",") is Some(e) else { return "" }
+  let h = utf16::exact_view(after, end=e)
+  let tree = collections::opt_unwrap(ui::view_tree())
+  for d in tree.drawn() {
+    if "\{d.x}" == at_x && "\{d.y}" == at_y && "\{d.w}" == w && "\{d.h}" == h {
+      let (own, part) = tree.source_of(d.id)
+      if own != "" || part != "" { return " [drawn by \{own} for \{part}]" }
+    }
+  }
+  ""
+}
+
+///|
+/// The corner faults of the sweep's `part` of `parts` (every parts-th screen from part), in Comma's look, each said
+/// with its screen once.
+fn comma_corner_sweep(part : Int, parts : Int, phone~ : Bool = false) -> Array[String] {
+  let faults : Array[String] = []
+  let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  for i, mode in fixture_corner_modes() {
+    if i % parts != part { continue }
+    let win = if phone { ("", 390.0, 844.0, 2, "") } else { ("", 1280.0, 800.0, 0, "") }
+    let t = screen_in(mode, win, "zh", comma=true, moves_held=false, loc="src/sfapp/comma_corner_audit_wbtest_test.pion:1@stillfail")
+    for f in t.corner_faults() {
+      if comma_corner_kept(f, mode=mode) { continue }
+      let at = (if phone { "phone " } else { "" }) + mode + ": " + comma_corner_said(f)
+      if seen.get(f) is Option::None {
+        seen.set(f, true)
+        faults.push(at)
+      }
+    }
+    t.frame()
+    // (the look let go of: a test after this one in the run starts in still.fail's)
+    sf::set_comma_look(false)
+  }
+  faults
+}
+
+///|
+fn comma_corner_check(part : Int, parts : Int, phone~ : Bool = false) -> Unit {
+  let faults = comma_corner_sweep(part, parts, phone~)
+  if faults.length() > 0 {
+    panic("\{faults.length()} corner faults in Comma's look:\n" + faults.join("\n"))
+  }
+}
+
+///|
+test "Comma's look: every screen on a desk keeps the corner rule, what stands in a corner concentric with it (1/4)" {
+  comma_corner_check(0, 4)
+}
+
+///|
+test "Comma's look: every screen on a desk keeps the corner rule, what stands in a corner concentric with it (2/4)" {
+  comma_corner_check(1, 4)
+}
+
+///|
+test "Comma's look: every screen on a desk keeps the corner rule, what stands in a corner concentric with it (3/4)" {
+  comma_corner_check(2, 4)
+}
+
+///|
+test "Comma's look: every screen on a desk keeps the corner rule, what stands in a corner concentric with it (4/4)" {
+  comma_corner_check(3, 4)
+}
+
+///|
+test "Comma's look: every screen on a phone keeps the corner rule, what stands in a corner concentric with it (1/4)" {
+  comma_corner_check(0, 4, phone=true)
+}
+
+///|
+test "Comma's look: every screen on a phone keeps the corner rule, what stands in a corner concentric with it (2/4)" {
+  comma_corner_check(1, 4, phone=true)
+}
+
+///|
+test "Comma's look: every screen on a phone keeps the corner rule, what stands in a corner concentric with it (3/4)" {
+  comma_corner_check(2, 4, phone=true)
+}
+
+///|
+test "Comma's look: every screen on a phone keeps the corner rule, what stands in a corner concentric with it (4/4)" {
+  comma_corner_check(3, 4, phone=true)
+}
+
+///|
+test "Comma's look: a web service's marking bar holds 添加到对话 concentric with its own corner, light and dark" {
+  let faults : Array[String] = []
+  for dark in [false, true] {
+    let t = screen_in("chat-service-side", ("", 1280.0, 800.0, 0, ""), "zh", comma=true, dark=dark, moves_held=false, loc="src/sfapp/comma_corner_audit_wbtest_test.pion:2@stillfail")
+    // (marking begun: its bar in the service's bar, 添加到对话 at its end)
+    t.click(.Button, label="标注")
+    t.run_for(ui::move_most_ms)
+    if t.query(.Button, label="添加到对话") is Option::None { faults.push("dark \{dark}: no 添加到对话 in the marking bar") }
+    for f in t.corner_faults() {
+      if !comma_corner_kept(f) { faults.push("dark \{dark}: \{f}") }
+    }
+    t.frame()
+    sf::set_comma_look(false)
+  }
+  if faults.length() > 0 { panic("marking bar corners in Comma's look:\n" + faults.join("\n")) }
+}
+
+///|
+test "Comma and still.fail looks: place-profiles and place-remote keep zero corner_faults on iPhone Duo, desktop, and phone" {
+  let faults : Array[String] = []
+  let cases = [
+    ("duo-inner", 951.0, 669.0, 1, true),
+    ("duo-folded", 466.0, 678.0, 1, true),
+    ("desk", 1280.0, 800.0, 0, false),
+    ("phone", 390.0, 844.0, 2, false),
+  ]
+  for comma in [true, false] {
+    for c in cases {
+      let (label, w, h, platform, nav_able) = c
+      let modes = if comma {
+        ["place-profiles-sum-a", "place-profiles-manage", "place-remote"]
+      } else {
+        ["place-profiles-sum-a", "place-remote"]
+      }
+      for mode in modes {
+        let src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+        let made = fn() {
+          match src.v {
+            Some(s) => s
+            Option::None => {
+              new_run()
+              sf::set_comma_look(comma)
+              let s = sffixture::fixture(mode)
+              open_fixture_over(mode, s)
+              src.v = Some(s)
+              s
+            }
+          }
+        }
+        let env : Array[(String, String)] = if comma {
+          [("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "en"), ("INVAR_REDUCE_MOTION", "1")]
+        } else {
+          [("STILLFAIL_LOOK", "stillfail"), ("STILLFAIL_LOCALE", "en"), ("INVAR_REDUCE_MOTION", "1")]
+        }
+        let t = ui::Tester::new(fn(ctx) { view(ctx, made()) }, tree=fn(r) { (app_tree(made()))(r) }, w=w, h=h, platform=platform, nav_able=nav_able, corners_held=false, env=env, loc="src/sfapp/comma_corner_audit_wbtest_test.pion@stillfail")
+        t.run_for(ui::move_most_ms)
+        for f in t.corner_faults() {
+          if comma && comma_corner_kept(f, mode=mode) { continue }
+          faults.push("comma=\{comma} \{label} \{mode}: " + comma_corner_said(f))
+        }
+        t.dispose()
+      }
+    }
+  }
+  sf::set_comma_look(false)
+  if faults.length() > 0 {
+    panic("\{faults.length()} corner faults:\n" + faults.join("\n"))
+  }
+}

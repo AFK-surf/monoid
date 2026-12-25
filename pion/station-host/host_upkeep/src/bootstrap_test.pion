@@ -80,7 +80,8 @@ test "bootstrap: parse_bootstrap_request enforces strict schema and runtime whit
   }
 }
 
-test "bootstrap: lifecycle, idempotent no-op after completion, restart recovery, and updates unavailable 503" {
+test "bootstrap: lifecycle, idempotent no-op after completion, restart recovery, and updates unavailable 503" (w : World) {
+  station_sys::set_world(w)
   let data = wqu_tmp_dir("bootstrap-life")
   let state = BootstrapState::new()
 
@@ -193,7 +194,8 @@ test "bootstrap: lifecycle, idempotent no-op after completion, restart recovery,
   door.stop()
 }
 
-test "bootstrap: returns 503 while updates initializing or station self-updating without poisoning state" {
+test "bootstrap: returns 503 while updates initializing or station self-updating without poisoning state" (w : World) {
+  station_sys::set_world(w)
   let data = wqu_tmp_dir("bootstrap-init-race")
   let state = BootstrapState::new()
   let door = UpdatesDoor::new()
@@ -273,7 +275,8 @@ test "bootstrap: returns 503 while updates initializing or station self-updating
   door.stop()
 }
 
-test "bootstrap: guards config replay, mid-trigger self-update race, runtime health ordering, and corrupt bootstrap.json" {
+test "bootstrap: guards config replay, mid-trigger self-update race, runtime health ordering, and corrupt bootstrap.json" (w : World) {
+  station_sys::set_world(w)
   // 1. Crash after config.json write (bootstrapAutoChatsRevision=1) + customer disabled acceptAutoChats
   let data1 = wqu_tmp_dir("bootstrap-cfg-replay")
   let _ = update_config_with(data1, bootstrap_read_disk_opt, fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {

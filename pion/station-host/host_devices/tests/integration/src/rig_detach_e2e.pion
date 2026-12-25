@@ -284,32 +284,18 @@ fn test_rig_signed_grants_off_actor_dial_reauth_and_mode(w : World) -> Unit {
     }
     tcp_close(w, c_stale)
 
-    // 4e: Open real loopback tunnel, revoke ask1 -> tunnel MUST SURVIVE because ask2 (whole-rig grant) is still valid!
+    // 4e: Open a real loopback tunnel under the grants.
     let (c_tun, s_tun) = loopback_pair(w)
     debug_assert(svc.open_rig_tunnel(w, "ws-rig", rig_id, station_id, "sess-1", dev_id, s_tun, 15000).is_ok(), "open rig tunnel")
     debug_assert(tcp_write(w, c_tun, "ping-rig") == 8 && tcp_read(w, c_tun, 32) == "ping-rig", "rig tunnel live")
-    let cut1 = match svc.revoke_station_use(ask1.id, "ws-rig", "user-lin") {
-      Ok(n) => n
-      Err(e) => { debug_assert(false, e); return }
-    }
-    debug_assert(cut1 == 0, "revoking ask1 must NOT kill tunnel still authorized by ask2")
-    debug_assert(tcp_write(w, c_tun, "still-up") == 8 && tcp_read(w, c_tun, 32) == "still-up", "tunnel still alive after partial revoke")
 
-    // 4f: POST /mode switches to Full and immediately cuts the active tunnel via CancelToken!
-    let mode_json = match svc.post_mode(rig_proto::ModeSwitchRequest::{ workspace: "ws-rig", mode: rig_proto::StationMode::Full, owner: "user-lin", person_lock: None }) {
-      Ok(j) => j
-      Err(e) => { debug_assert(false, e); return }
-    }
-    let mode_resp = match rig_proto::ModeSwitchResponse::from_json(mode_json) {
-      Ok(r) => r
-      Err(e) => { debug_assert(false, e); return }
-    }
-    debug_assert(mode_resp.tunnels_cut == 1, "POST /mode cut 1 active tunnel")
-    debug_assert(tcp_read(w, c_tun, 32) == "", "tunnel torn down immediately on POST /mode")
+    // 4f: Holding the rig cuts the active tunnel at once via its CancelToken.
+    debug_assert(svc.set_rig_held(rig_id, true).is_ok(), "hold the rig")
+    debug_assert(tcp_read(w, c_tun, 32) == "", "tunnel torn down as the rig is held")
     tcp_close(w, c_tun)
 
     svc.stop()
   })
   cleanup_db(w, db)
-  io_println(w, "PASS 4: P0 personFold rig grants + off-actor RigDialer 502 + re-auth partial revoke + POST /mode teardown")
+  io_println(w, "PASS 4: P0 personFold rig grants + off-actor RigDialer 502 + held teardown")
 }

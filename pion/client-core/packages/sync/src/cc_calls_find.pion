@@ -69,7 +69,7 @@ fn ClientCore::call_chat_find(self : ClientCore, id : Int64, params : base_codec
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
   }
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
-  if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
+  if self.station_confirm_pending(st) {
     return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
   }
   let query = param_str(p, "query")
@@ -119,7 +119,11 @@ fn ClientCore::found_event(self : ClientCore, id : Int64, st : String, th : Int,
     words_json.push(base_codec::json_str(w))
   }
   if outline {
-    return protocol::CoreEvent::Ok(id, self.outline_found(id, st, th, words, words_json, found, held, of, whole), None)
+    let agents = match self.page_chat_head(id, st, th, false) {
+      Some(v) => present::cj_arr(v, "agents")
+      None => []
+    }
+    return protocol::CoreEvent::Ok(id, self.outline_found(agents, st, th, words, words_json, found, held, of, whole), None)
   }
   let hits : Array[base_codec::Json] = []
   for f in found {
@@ -148,7 +152,7 @@ fn fd_two(n : Int) -> String {
 /// more than listed, and how much of the chat is held.
 fn ClientCore::outline_found(
   self : ClientCore,
-  id : Int64,
+  agents : Array[base_codec::Json],
   st : String,
   th : Int,
   words : Array[String],
@@ -161,10 +165,6 @@ fn ClientCore::outline_found(
   let summary = match self.page_summary(st, th) {
     Some((s, _)) => s
     None => base_codec::json_null()
-  }
-  let agents = match self.page_chat_view(id, st, th) {
-    Some(v) => present::cj_arr(v, "agents")
-    None => []
   }
   let keys = present::thread_members(summary)
   let people = self.page_people(st, agents, summary)
@@ -233,7 +233,7 @@ fn ClientCore::outline_found(
         }
         has_ext_hits = true
         let source = source_of(e.agent_key)
-        let sender_name = present::elsewhere_sender_name(s, people.bots, people.members)
+        let sender_name = source.sender_name(s, people.bots, people.members)
         let at : Option[Int64] = if s.at > 0.0 { Some(s.at.floor().to_int64()) } else { None }
         let author = s.user.unwrap_or("")
         let (line, _) = present::excerpt(text, words, lead=SNIPPET_LEAD, max=OUTLINE_WORDS + 1)

@@ -12,49 +12,59 @@ pub fn CopiesHandle::deletions_open(self : CopiesHandle) -> Bool {
 }
 
 pub fn CopiesHandle::begin_deletion(self : CopiesHandle) -> Bool {
-  let gate = self.deleting.lock()
-  let open = self.deletions_open()
-  if open { gate[0] += 1 }
-  self.deleting.unlock()
+  let open = self.deleting.with_lock(fn(gate) {
+    let open = self.deletions_open()
+    if open { gate[0] += 1 }
+    open
+  })
   open
 }
 
 // Call after the transaction fails or after the removal notice enters said.
 pub fn CopiesHandle::end_deletion(self : CopiesHandle) -> Unit {
-  let gate = self.deleting.lock()
-  gate[0] -= 1
-  let ready = gate[0] == 0 && self.stop.load() == COPIES_DRAINING
-  self.deleting.unlock()
+  let ready = self.deleting.with_lock(fn(gate) {
+    gate[0] -= 1
+    let ready = gate[0] == 0 && self.stop.load() == COPIES_DRAINING
+    ready
+  })
   if ready { self.ring() }
 }
 
 pub fn CopiesHandle::begin_deletion_drain(self : CopiesHandle, until_us : Int64 = 0L) -> Option[Channel[Result[Unit, String]]] {
-  let _ = self.deleting.lock()
-  if !self.deletions_open() {
-    self.deleting.unlock()
-    return None
-  }
-  let _ = self.deletion_until_us.lock()
-  self.deletion_until_us.set(until_us)
-  self.deletion_until_us.unlock()
-  self.stop.store(COPIES_DRAINING)
-  self.deleting.unlock()
+  let open = self.deleting.with_lock(fn(_) {
+    if !self.deletions_open() {
+      false
+    } else {
+      self.deletion_until_us.set(until_us)
+      self.stop.store(COPIES_DRAINING)
+      true
+    }
+  })
+  if !open { return None }
+  self.overview_state.state.with_lock(fn(st) {
+    st.look_pending.clear()
+  })
+  self.overview_state.look_wake.close()
+  host_runtime::cancel(self.stop_token)
+  self.store_stop.say()
   self.ring()
   Some(self.deletion_drained)
 }
 
 fn CopiesHandle::deletion_drain_ready(self : CopiesHandle) -> Option[Channel[Result[Unit, String]]] {
-  let gate = self.deleting.lock()
-  let reply = if gate[0] == 0 && self.stop.load() == COPIES_DRAINING { Some(self.deletion_drained) } else { None }
-  self.deleting.unlock()
+  let reply = self.deleting.with_lock(fn(gate) {
+    let reply = if gate[0] == 0 && self.stop.load() == COPIES_DRAINING { Some(self.deletion_drained) } else { None }
+    reply
+  })
   reply
 }
 
 fn CopiesHandle::take_said(self : CopiesHandle) -> Array[String] {
-  let said = self.said.lock()
-  let items = said.copy()
-  said.clear()
-  self.said.unlock()
+  let items : Array[String] = []
+  self.said.with_lock(fn(said) {
+    for s in said { items.push(s) }
+    said.clear()
+  })
   items
 }
 
@@ -68,10 +78,10 @@ fn Copies::drain_removals(self : Copies, w : World) -> Result[Unit, String] {
   scope(w,fn(peers : Scope) -> Unit {
     result = self.drain_removals_with(
       fn() -> Bool { self.pass_export(w, draining=true).is_some() },
-      fn(ask, until_us) { ask_export(self.exports, fn() -> Bool { self.stop.load() == COPIES_STOPPED }, ask, until_us=until_us) },
+      fn(ask, until_us) { copies_step("export", fn() { ask_export(self.exports, fn() -> Bool { self.stop.load() == COPIES_STOPPED }, ask, until_us=until_us) }) },
       fn(msg) { io_eprintln(w, msg) },
       fn() { self.read_backup(w) },
-      fn(wake, ms) { wake.recv_timeout(ms) },
+      fn(wake, ms) { copies_step("ledger", fn() { wake.recv_timeout(ms) }) },
       fn() -> Int64 { clock_monotonic_us() },
       fn(until_us, _) { self.start_close_peers(w,peers,until_us,traffic) },
     )
@@ -205,7 +215,7 @@ fn Copies::close_ledger_groups(self : Copies, before : base_codec::Json) -> Map[
   let groups : Map[String,Bool] = Map::new()
   for ws in self.workspaces {
     if !self.heads.contains(ws) { continue }
-    for target in self.backup.s3 {
+    for target in station_replica::own_targets(self.backup.s3, ws) {
       let slot = ws+"\n"+target.id
       if jstr(before,"retireAt\n"+slot) == "" { continue }
       let binding = delete_target_scope(target)

@@ -44,6 +44,7 @@ pub fn storage_manifest() -> Array[StorageEntry] {
     manifest_entry("config.json.bak-*", StorageClass::BoundedEphemeral, "settings as they were before a change", reclaim=Some("Upkeep: the newest 3 kept")),
     manifest_entry("presence.json", StorageClass::BoundedEphemeral, "whether the station is online (older stations)", max_bytes=Some(MIB)),
     manifest_entry("model-catalog.json", StorageClass::BoundedEphemeral, "the models' catalog as last read", max_bytes=Some(16L * MIB)),
+    manifest_entry("provider-models.json", StorageClass::BoundedEphemeral, "provider /v1/models metadata cached as fallback behind model-catalog.json", max_bytes=Some(16L * MIB)),
     manifest_entry("mcp-catalog.json", StorageClass::BoundedEphemeral, "cached local and peer-shared managed MCP tool catalogs (host_upkeep/managed_mcp_peers.pion)", max_bytes=Some(16L * MIB), reclaim=Some("rewritten in place by ManagedMcp")),
     manifest_entry("repo-index.json", StorageClass::BoundedEphemeral, "the repositories found on the machine", max_bytes=Some(64L * MIB)),
     manifest_entry(UPKEEP_STATE_FILE, StorageClass::BoundedEphemeral, "persistent timestamps and idle-rebuildable memo for periodic upkeep", max_bytes=Some(MIB), reclaim=Some("Upkeep / Hub: rewritten in place, idleMeasured capped at 4096")),
@@ -65,6 +66,8 @@ pub fn storage_manifest() -> Array[StorageEntry] {
     manifest_entry("drive-grant.key", StorageClass::Authoritative, "the drive's grant key"),
     manifest_entry("app", StorageClass::Authoritative, "the station's release"),
     manifest_entry("app.before-replace", StorageClass::BoundedEphemeral, "official release backup kept before local replacement", reclaim=Some("removed on official update or stillfail replace --revert")),
+    manifest_entry("bundled", StorageClass::Authoritative, "the station's release the desktop app carries, unpacked, where the app runs the station itself"),
+    manifest_entry("service", StorageClass::Authoritative, "what launchd starts, named as macOS is to show it"),
     manifest_entry("node", StorageClass::Authoritative, "the station's Node", max_age_ms=Some(NODE_PART_MS), reclaim=Some("Upkeep staleNodeParts")),
     manifest_entry("bin", StorageClass::Authoritative, "commands installed for the station"),
     manifest_entry("ca", StorageClass::Authoritative, "certificates the station trusts"),
@@ -72,7 +75,7 @@ pub fn storage_manifest() -> Array[StorageEntry] {
     manifest_entry("screen-tools", StorageClass::Authoritative, "tools a screen needs (Linux)"),
     manifest_entry("tools", StorageClass::BoundedEphemeral, "on-demand helper virtual environments", max_bytes=Some(512L * MIB), reclaim=Some("rebuilt on demand when removed")),
     manifest_entry("devices", StorageClass::Authoritative, "encrypted credentials of attached devices"),
-    manifest_entry("helper", StorageClass::Authoritative, "still.fail Helper"),
+    manifest_entry("helper", StorageClass::Authoritative, "a Helper of the station's own: one no team signed (a checkout's), or one from before the shared one, until it ends"),
     manifest_entry("browser", StorageClass::Authoritative, "the station's own Chrome profiles (sign-ins)"),
     manifest_entry("shells", StorageClass::Authoritative, "the agents' shells' settings"),
     manifest_entry("shell", StorageClass::Authoritative, "the agents' shell's settings"),
@@ -90,6 +93,7 @@ pub fn storage_manifest() -> Array[StorageEntry] {
     manifest_entry("agent", StorageClass::Authoritative, "the agents' memory and skills"),
     manifest_entry("share", StorageClass::Authoritative, "the memory's versions shared between stations"),
     manifest_entry("xshare", StorageClass::Authoritative, "chats shared with other workspaces"),
+    manifest_entry("link", StorageClass::SessionBound, "the monoid.link rooms its chats were opened for: each room's keys and how far its agent read (host_link/saved.pion)", reclaim=Some("host_link/saved.pion forget_saved, as its session is deleted")),
     manifest_entry("mesh", StorageClass::Authoritative, "the station's key and what the cloud said"),
     manifest_entry("rescue", StorageClass::Authoritative, "offline rescue plane identity, trust snapshot, peer cache, and audit log"),
     manifest_entry("vault", StorageClass::Authoritative, "the vault's state"),
@@ -103,20 +107,25 @@ pub fn storage_manifest() -> Array[StorageEntry] {
     manifest_entry("workspace-limits", StorageClass::Authoritative, "sizes of the workspaces measured"),
     manifest_entry("resources", StorageClass::BoundedEphemeral, "resource samples", max_bytes=Some(64L * MIB)),
     manifest_entry("Trash", StorageClass::Authoritative, "files the drive put in the trash"),
-    manifest_entry("run", StorageClass::BoundedEphemeral, "what runs (runners, pids, sockets, update.log)", reclaim=Some("Upkeep: runner sweep, update.log cut, stale removeStale")),
+    manifest_entry("run", StorageClass::BoundedEphemeral, "what runs (runners, pids, sockets, update.log, the launcher's last verified Pion binary under run/pion-last-good, the engine circuit breaker's run/engine-circuit-breaker.json, that an Android device was once listed in run/android-seen)", reclaim=Some("Upkeep: runner sweep, update.log cut, stale removeStale; the launcher replaces run/pion-last-good once a Pion binary of a new version or stamp has served past its stability window (ready + stable), and removes run/engine-circuit-breaker.json when the configured Pion version or stamp changes or a tripped station is reconfigured away from Pion")),
     manifest_entry("jobs", StorageClass::BoundedEphemeral, "jobs' logs and exit files", max_age_ms=Some(14L * DAY_MS), reclaim=Some("jobs capLogs, collect")),
     manifest_entry("remote", StorageClass::SessionBound, "other stations' tasks here and tasks started from here", reclaim=Some("remote sweep, relieve, budget, expire")),
     manifest_entry("thumbs", StorageClass::BoundedEphemeral, "thumbnails of images", max_bytes=Some(THUMBS_CAP), reclaim=Some("Upkeep capByAge")),
     manifest_entry("transcript-marks", StorageClass::BoundedEphemeral, "where transcripts' entries are", reclaim=Some("Upkeep orphanMarks")),
     manifest_entry(".retiring", StorageClass::BoundedEphemeral, "session directories atomically renamed aside when cascade delete exceeds its inline cleanup budget", reclaim=Some("host_sessions/delete_tree_exec.pion, host_upkeep/reclaim_rooms.pion clean_retiring_dir")),
     manifest_entry("git-identities.json", StorageClass::Authoritative, "per-workspace per-person git commit identities (host_sessions/git_identities.pion)"),
+    manifest_entry("identities-optout.json", StorageClass::Authoritative, "per-viewer explicit opt-out list for automatic Feishu/Slack identity binding (host_sessions/auto_identity.pion)"),
     manifest_entry("workspaces", StorageClass::Authoritative, "per-workspace plugin registry and KV store (host_plugins/disk.pion, kv.pion)"),
-    manifest_entry("connects", StorageClass::Authoritative, "per-connect persistent state such as WeChat bindings (host_connects/weixin_live.pion)"),
+    manifest_entry("connects", StorageClass::Authoritative, "WeChat bindings an earlier Pion station kept apart, moved into weixin-state.json as each is next written (host_connects/weixin_state.pion)"),
     manifest_entry("profiles", StorageClass::Authoritative, "fallback default profile home (host_sessions/launch.pion)"),
     manifest_entry("search.db", StorageClass::BoundedEphemeral, "legacy search database removed on startup (host_main/schema.pion)", reclaim=Some("unlinked on startup by host_main/schema.pion")),
     manifest_entry(".repo-git-err-*", StorageClass::BoundedEphemeral, "ephemeral stderr and stdin scratch files for repo git commands (host_upkeep/reclaim_repos.pion)", reclaim=Some("unlinked immediately after git command in host_upkeep/reclaim_repos.pion")),
     manifest_entry(".repo-git-in-*", StorageClass::BoundedEphemeral, "ephemeral stdin scratch files for Windows repo git commands (host_upkeep/reclaim_repos.pion)", reclaim=Some("unlinked immediately after git command in host_upkeep/reclaim_repos.pion")),
     manifest_entry("runner-copies", StorageClass::BoundedEphemeral, "content-addressed Windows stillfail-runner copies (host_sessions/runner_copies.pion)", reclaim=Some("pruned on startup by RunnerCopies")),
+    manifest_entry("garden", StorageClass::BoundedEphemeral, "per-workspace Monoid Garden gitconfig includes and chat-sync.db cursor/outbox store (host_upkeep/garden.pion, host_upkeep/garden_chat_sync.pion)", max_bytes=Some(64L * MIB), reclaim=Some("host_upkeep/garden.pion reconcile_garden_gitconfig")),
+    manifest_entry("handoffs", StorageClass::SessionBound, "cross-station session handoff state, workspace anchor, and prepared locks (host_sessions/cross_station_handoff.pion)", reclaim=Some("host_sessions/cross_station_handoff.pion TTL/stale sweep and session lifecycle")),
+    manifest_entry("mcp-asks.json", StorageClass::BoundedEphemeral, "pending and recent managed MCP server confirmation cards (host_sessions/managed_mcp_door.pion)", max_bytes=Some(MIB), reclaim=Some("rewritten in place by ManagedMcpAsks, capped at 32")),
+    manifest_entry("mcp-asks.json.corrupt", StorageClass::BoundedEphemeral, "corrupt or oversized managed MCP confirmation card file set aside before reinitializing (host_sessions/managed_mcp_door.pion)", reclaim=Some("replaced when a subsequent corrupt or oversized mcp-asks.json is set aside")),
   ]
 }
 
@@ -161,19 +170,4 @@ pub fn storage_entry(name : String) -> Option[StorageEntry] {
     }
   }
   None
-}
-
-/// Check whether a database's WAL file is past `WAL_CAP` and, if so, invoke `checkpoint`.
-/// Mirrors `walCheckpoint` in `station/src/ops/storage.ts`.
-fn wal_checkpoint(fs : FsPort, wal_path : String, checkpoint : () -> Unit) -> Bool {
-  match (fs.stat)(wal_path) {
-    Some(st) => {
-      if st.size <= WAL_CAP {
-        return false
-      }
-      checkpoint()
-      true
-    }
-    None => false
-  }
 }

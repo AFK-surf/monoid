@@ -14,6 +14,10 @@ export class NoLink extends Error {}
 /// A request that may go only on a path of the local network (`LAN_ONLY`) whose connection goes another way (a relay,
 /// or an address the internet routes): not sent, as one no link would carry (mesh/lan.ts).
 export class NotLan extends NoLink {}
+export class NotDirect extends NoLink {}
+export const PATH_LIMIT = Symbol("path-limit");
+export type PathLimit = "lan" | "direct" | "any";
+export type PathTier = "lan" | PathKind;
 /// Set on a request that may go only direct on the local network (a backup's, replica/copies.ts): the transport asks
 /// its connection's chosen path as its stream opens, and sends nothing (`NotLan`) where that is not one.
 export const LAN_ONLY = Symbol("lan-only");
@@ -40,7 +44,7 @@ export type PathKind = "direct" | "relay" | "unknown";
 /// went on, asked of that connection as its stream opened ("unknown" until that answers). Set on a request under
 /// `METER`; the transport fills it in.
 export const METER = Symbol("meter");
-export type Meter = { sent: number; recv: number; path: PathKind };
+export type Meter = { sent: number; recv: number; path: PathKind; tier?: PathTier };
 export const meterOf = (json: Json): Meter | null => (json !== null && typeof json === "object" && (json[METER] as Meter | undefined)) || null;
 /// One connection's round trip now (its chosen path's), by the station it goes to.
 export type Rtt = { key: string; ms: number };

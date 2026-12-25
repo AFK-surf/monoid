@@ -55,6 +55,7 @@ fn FakeMsProc::as_server_process(self : FakeMsProc) -> ServerProcess {
     },
     detach: fn() -> Unit { self.detached = true },
     errors: fn() -> String { self.said },
+    sup: None,
   }
 }
 
@@ -191,7 +192,8 @@ fn ms_view_err(ms : ModelServers, id : String, lang : String) -> String {
   match ms.view(id, lang=lang) { Some(v) => v.error.unwrap_or(""); None => "" }
 }
 
-test "parity(model-servers): concurrent opens coalesce into one start, failure tells all waiters, and READY_MS timeout/exit are enforced" {
+test "parity(model-servers): concurrent opens coalesce into one start, failure tells all waiters, and READY_MS timeout/exit are enforced" (w : World) {
+  station_sys::set_world(w)
   let dir = lrm_tmp_dir("ms-coalesce")
   let (h, ms) = make_ms_harness(dir)
   ms.settled()
@@ -265,7 +267,8 @@ test "parity(model-servers): concurrent opens coalesce into one start, failure t
   lrm_rm_dir(dir); lrm_rm_dir(dir2); lrm_rm_dir(dir3)
 }
 
-test "parity(model-servers): 5m WARM_MS idle teardown, ensure-while-stopping wait, and port persistence with moved notification" {
+test "parity(model-servers): 5m WARM_MS idle teardown, ensure-while-stopping wait, and port persistence with moved notification" (w : World) {
+  station_sys::set_world(w)
   let dir = lrm_tmp_dir("ms-warm")
   let (h, ms) = make_ms_harness(dir)
   ms.settled()
@@ -331,7 +334,8 @@ test "parity(model-servers): 5m WARM_MS idle teardown, ensure-while-stopping wai
   lrm_rm_dir(dir); lrm_rm_dir(dir2); lrm_rm_dir(dir3)
 }
 
-test "parity(model-servers): memory-pressure eviction, 3x crash restart backoff + circuit breaker, stuck end, and use() reader lock" {
+test "parity(model-servers): memory-pressure eviction, 3x crash restart backoff + circuit breaker, stuck end, and use() reader lock" (w : World) {
+  station_sys::set_world(w)
   // Memory pressure eviction + PRESSED_MS window.
   let dir = lrm_tmp_dir("ms-evict")
   let (h, ms) = make_ms_harness(dir)
@@ -443,7 +447,8 @@ test "parity(model-servers): memory-pressure eviction, 3x crash restart backoff 
   lrm_rm_dir(dir); lrm_rm_dir(dir2); lrm_rm_dir(dir3); lrm_rm_dir(dir4)
 }
 
-test "parity(model-servers): handover take_up/settled/spares, close detach, offered/changed, and external servers" {
+test "parity(model-servers): handover take_up/settled/spares, close detach, offered/changed, and external servers" (w : World) {
+  station_sys::set_world(w)
   // Handover adoption: ends nothing before settled, keeps unready adopted while !ready or users > 0, ends when idle.
   let dir = lrm_tmp_dir("ms-adopt")
   let kept = FakeMsProc::new()
@@ -515,6 +520,19 @@ test "parity(model-servers): handover take_up/settled/spares, close detach, offe
   ms_advance(h5, ms5, MODEL_SERVER_READY_MS)
   debug_assert(dead.ended && ms_view_state(ms5, "portato") == "failed", "unready adopted with 0 users ended at READY_MS")
   ms5.close()
+
+  // Taking the sessions up takes longer than its two minutes: who is on it is not known yet.
+  let (h5b, ms5b) = make_ms_harness(lrm_tmp_dir("ms-adopt-early"))
+  let early = FakeMsProc::new()
+  h5b.healthy = false
+  h5b.found.push((early, 41234, 1L))
+  ms5b.take_up()
+  ms_advance(h5b, ms5b, MODEL_SERVER_READY_MS * 2L)
+  debug_assert(!early.ended && ms5b.address("portato") == Some("http://127.0.0.1:41234"), "unready adopted kept before settled")
+  ms5b.settled()
+  ms_advance(h5b, ms5b, MODEL_SERVER_WARM_MS)
+  debug_assert(early.ended, "ended once settled with nobody on it")
+  ms5b.close()
 
   // External server: used as-is, never evicted/restarted, cold at 0 users, switches to station's own with moved;
   // plus non-startable (LM Studio) closed error + given/unplaced moved semantics across restart.
@@ -623,7 +641,8 @@ test "parity(model-servers): handover take_up/settled/spares, close detach, offe
   lrm_rm_dir(dir); lrm_rm_dir(dir2); lrm_rm_dir(dir3); lrm_rm_dir(dir4); lrm_rm_dir(dir5); lrm_rm_dir(dir6); lrm_rm_dir(dir7); lrm_rm_dir(dir8); lrm_rm_dir(dir9); lrm_rm_dir(dir10); lrm_rm_dir(dir11)
 }
 
-test "model servers: a start's deadline is the manager's, set before its command was made ready; past it no runner starts again" {
+test "model servers: a start's deadline is the manager's, set before its command was made ready; past it no runner starts again" (w : World) {
+  station_sys::set_world(w)
   let dir = lrm_tmp_dir("ms-deadline")
   let (h, ms) = make_ms_harness(dir)
   ms.settled()

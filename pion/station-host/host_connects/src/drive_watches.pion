@@ -127,6 +127,10 @@ fn WatchTable::on_tick(self : WatchTable, now : Int64) -> Unit {
   }
 }
 
+fn WatchTable::tell_live(self : WatchTable, told : host_runtime::Told) -> Unit {
+  told.set(self.by_token.length())
+}
+
 fn WatchTable::shutdown(self : WatchTable) -> Unit {
   for token in self.by_token.keys() { self.on_gone(token) }
 }
@@ -163,7 +167,9 @@ fn run_watches(w : World, box : host_runtime::Mailbox[WatchCmd], stop : host_run
     close_fd: fn(fd : Int) -> Unit { hc_watch_close(fd) },
   })
   let mut closed = false
+  let live_watches = host_runtime::Told::new(host_runtime::Live::DriveWatches)
   while !closed && !host_runtime::cancelled(stop) {
+    table.tell_live(live_watches)
     let now = now_ms()
     let next = table.next_deadline()
     let wait = if next < 0L { -1 } else if next <= now { 0 } else { (next - now).to_int() }
@@ -189,6 +195,7 @@ fn run_watches(w : World, box : host_runtime::Mailbox[WatchCmd], stop : host_run
     if closed { break }
     table.on_tick(now_ms())
   }
+  live_watches.forget()
   table.shutdown()
   reactor.close(w)
   box.stop()

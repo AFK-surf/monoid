@@ -1,5 +1,5 @@
 // A virtual microphone in a tab of the station's browser, there only while the page records it: the page's own
-// `navigator.mediaDevices` lists one more audio input ("still.fail Microphone") and gives a page asking for audio a live
+// `navigator.mediaDevices` lists one more audio input (`micLabel`) and gives a page asking for audio a live
 // track of what the station feeds it (48 kHz mono PCM16, 20 ms at a time, the system audio's packets' beat:
 // native/helper SystemAudio.swift, native/screen audio_packets.rs), read from a ring in the page that plays silence on
 // an underrun and never an old sample again.
@@ -15,6 +15,7 @@
 // `stop` after it ran changes nothing of what it counts. A page asking for a given device that is not this one
 // (a `deviceId` other than "default" or "stillfail-mic"), or for video alone, gets the browser's own.
 import { randomUUID } from "node:crypto";
+import { productName } from "../ops/i18n.ts";
 import type { Cdp } from "./cdp.ts";
 
 export type MicDemand = { active: boolean; epoch: number; device?: string; error?: string };
@@ -29,7 +30,8 @@ export interface BrowserMicController {
 }
 
 export const MIC_DEVICE_ID = "stillfail-mic";
-export const MIC_LABEL = "still.fail Microphone";
+/// The name a web page lists it by: the product's own.
+export const micLabel = (): string => `${productName()} Microphone`;
 export const MIC_GROUP_ID = "stillfail-audio";
 /// The ring's frames in the page (341 ms at 48 kHz): what is fed past it drops the oldest.
 export const MIC_RING_FRAMES = 16384;
@@ -47,7 +49,7 @@ export function micHook(owner: string): string {
   if (Object.prototype.hasOwnProperty.call(window, GLOBAL)) return;
   const md = navigator.mediaDevices;
   if (!md || typeof md.getUserMedia !== "function") return;
-  const say = typeof window[BINDING] === "function" ? window[BINDING] : null;
+  let say = typeof window[BINDING] === "function" ? window[BINDING] : null;
   const origEnumerate = typeof md.enumerateDevices === "function" ? md.enumerateDevices : null;
   const origGum = md.getUserMedia;
   const Track = window.MediaStreamTrack;
@@ -59,6 +61,7 @@ export function micHook(owner: string): string {
   const live = new Set();
   let epoch = 0, ctx = null, node = null, closed = false;
   const tell = () => {
+    if (typeof window[BINDING] === "function") say = window[BINDING];
     if (say === null) return;
     try { apply(say, window, [JSON.stringify({ owner: ${JSON.stringify(owner)}, active: live.size > 0, epoch })]); } catch {}
   };
@@ -116,7 +119,7 @@ export function micHook(owner: string): string {
   const info = () => {
     const proto = window.MediaDeviceInfo && window.MediaDeviceInfo.prototype;
     const o = proto ? Object.create(proto) : {};
-    const v = { deviceId: ${JSON.stringify(MIC_DEVICE_ID)}, kind: "audioinput", label: ${JSON.stringify(MIC_LABEL)}, groupId: ${JSON.stringify(MIC_GROUP_ID)} };
+    const v = { deviceId: ${JSON.stringify(MIC_DEVICE_ID)}, kind: "audioinput", label: ${JSON.stringify(micLabel())}, groupId: ${JSON.stringify(MIC_GROUP_ID)} };
     for (const k of Object.keys(v)) Object.defineProperty(o, k, { value: v[k], enumerable: true });
     Object.defineProperty(o, "toJSON", { value: () => ({ ...v }) });
     return Object.freeze(o);
@@ -147,6 +150,10 @@ export function micHook(owner: string): string {
       return n;
     },
     pull,
+    sync() {
+      if (closed) return;
+      if (live.size > 0) tell();
+    },
     state: () => ({ active: live.size > 0, epoch, queued: written - read }),
     close() {
       if (closed) return;
@@ -180,6 +187,7 @@ export function attachBrowserMic(cdp: Cdp, session: string, options?: { onDemand
   const hook = micHook(owner);
   const call = (method: string) => `window[${JSON.stringify(global(owner))}] && window[${JSON.stringify(global(owner))}].${method}`;
   let on = true;
+  let bindingAdded = false;
   let script: string | null = null;
   let demand: MicDemand = { active: false, epoch: 0 };
   // What the page said last (its own epoch restarts with each document): a change of either is a new epoch here.
@@ -189,12 +197,42 @@ export function attachBrowserMic(cdp: Cdp, session: string, options?: { onDemand
     demand = { active, epoch: demand.epoch + 1, ...(active ? { device: MIC_DEVICE_ID } : {}) };
     options?.onDemand?.({ active, epoch: demand.epoch });
   };
+  const undo = () => {
+    void cdp.send("Runtime.evaluate", { expression: `${call("close")}()` }, session).catch(() => {});
+    if (bindingAdded) {
+      bindingAdded = false;
+      void cdp.send("Runtime.removeBinding", { name }, session).catch(() => {});
+    }
+    if (script !== null) {
+      const id = script;
+      script = null;
+      void cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: id }, session).catch(() => {});
+    }
+  };
+  const addBinding = async (sync = false) => {
+    await cdp.send("Runtime.addBinding", { name }, session);
+    bindingAdded = true;
+    if (!on) {
+      undo();
+      return;
+    }
+    if (sync) {
+      void cdp.send("Runtime.evaluate", { expression: `${call("sync")}()` }, session).catch(() => {});
+    }
+  };
   const unlisten = cdp.on((e) => {
     if (!on || e.sessionId !== session) return;
-    if (e.method === "Runtime.executionContextsCleared" || (e.method === "Page.frameNavigated" && e.params?.frame && !e.params.frame.parentId)) {
+    if (e.method === "Runtime.executionContextsCleared") {
       // A new document: nothing of the old one records any more.
       heard = null;
       if (demand.active) set(false);
+      return;
+    }
+    if (e.method === "Page.frameNavigated" && e.params?.frame && !e.params.frame.parentId) {
+      // A new document: nothing of the old one records any more; re-install the binding without Runtime.enable.
+      heard = null;
+      if (demand.active) set(false);
+      void addBinding(true).catch(() => {});
       return;
     }
     if (e.method !== "Runtime.bindingCalled" || e.params?.name !== name) return;
@@ -215,16 +253,21 @@ export function attachBrowserMic(cdp: Cdp, session: string, options?: { onDemand
     if (demand.active) set(false);
     set(true);
   });
-  const undo = () => {
-    void cdp.send("Runtime.evaluate", { expression: `${call("close")}()` }, session).catch(() => {});
-    void cdp.send("Runtime.removeBinding", { name }, session).catch(() => {});
-    if (script !== null) void cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script }, session).catch(() => {});
-  };
   void (async () => {
     try {
-      await cdp.send("Runtime.addBinding", { name }, session);
-      await cdp.send("Runtime.enable", {}, session);
+      await cdp.send("Page.enable", {}, session);
+      if (!on) {
+        undo();
+        return;
+      }
+      // Avoid Runtime.enable; re-add the binding on Page.frameNavigated instead.
+      await addBinding();
+      if (!on) return;
       script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: hook }, session))?.identifier ?? null;
+      if (!on) {
+        undo();
+        return;
+      }
       await cdp.send("Runtime.evaluate", { expression: hook }, session);
       if (!on) undo();
     } catch {}

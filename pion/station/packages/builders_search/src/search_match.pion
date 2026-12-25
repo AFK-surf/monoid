@@ -154,11 +154,19 @@ pub fn excerpt(body : String, words : Array[String]) -> String {
   js_json::sanitize_str(excerpt_units(body, words))
 }
 
-/// match.ts `sees`.
+/// match.ts `sees`, extended to include same-workspace `handed:<ws>` pre-handover history
+/// while strictly excluding other workspaces, `coming:<ws>`, and `retired:<ws>`.
 pub fn sees(ws : Option[String], doc_scope : Option[String], asker : Asker) -> Bool {
   let place = match ws {
     Some("*") => true
-    Some(w) => w == asker.workspace
+    Some(w) =>
+    if sql_db::is_coming_ws(w) || sql_db::is_retired_ws(w) {
+      false
+    } else if sql_db::is_handed_ws(w) {
+      sql_db::handed_ws_matches(Some(w), asker.workspace)
+    } else {
+      w == asker.workspace
+    }
     None => asker.home
   }
   if !place {
@@ -551,11 +559,52 @@ fn ref_description(refs : Array[(String, base_codec::Json)]) -> String {
   ""
 }
 
+/// What breaks a tie of score, title and time: the order a whole unbounded read adds docs in (`Order`), or, for a
+/// bounded read that scans newest first, that same order named by the docs themselves: a chat by its thread, a message
+/// by its thread and seq, a job by its session key as `jobs_by_session` orders it (storage class, number, bytes) and
+/// rowid. Ties so fall as an unbounded read's do, whichever order the docs came in.
+pub enum RankTie {
+  Order(Int)
+  Chat(Double)
+  Message(Double, Double)
+  Job(Int, Double, Array[Int], Int64)
+}
+
+fn compare_doubles(a : Double, b : Double) -> Int {
+  if a < b { -1 } else if a > b { 1 } else { 0 }
+}
+
+fn compare_byte_arrays(a : Array[Int], b : Array[Int]) -> Int {
+  let n = if a.length() < b.length() { a.length() } else { b.length() }
+  for i in 0..<n {
+    if a[i] != b[i] { return if a[i] < b[i] { -1 } else { 1 } }
+  }
+  a.length() - b.length()
+}
+
+/// Two ties of one kind by what names them; 0 for any other pair (the order added then decides).
+fn compare_tie(a : RankTie, b : RankTie) -> Int {
+  match (a, b) {
+    (RankTie::Chat(x), RankTie::Chat(y)) => compare_doubles(x, y)
+    (RankTie::Message(t1, n1), RankTie::Message(t2, n2)) => {
+      let c = compare_doubles(t1, t2)
+      if c != 0 { c } else { compare_doubles(n1, n2) }
+    }
+    (RankTie::Job(r1, v1, b1, s1), RankTie::Job(r2, v2, b2, s2)) => {
+      if r1 != r2 { return r1 - r2 }
+      let c = if r1 == 1 { compare_doubles(v1, v2) } else { compare_byte_arrays(b1, b2) }
+      if c != 0 { c } else if s1 < s2 { -1 } else if s1 > s2 { 1 } else { 0 }
+    }
+    _ => 0
+  }
+}
+
 struct Ranked {
   score : Int
   titled : Bool
   at : Option[Double]
   order : Int
+  tie : RankTie
   hit_json : String
 }
 
@@ -595,6 +644,10 @@ fn compare_ranked(a : Ranked, b : Ranked) -> Int {
   }
   if d > 0.0 {
     return 1
+  }
+  let tie = compare_tie(a.tie, b.tie)
+  if tie != 0 {
+    return tie
   }
   a.order - b.order
 }
@@ -687,15 +740,16 @@ fn kind_bucket_add(
   titled : Bool,
   at : Option[Double],
   order : Int,
-  build_hit : () -> String,
-) -> Unit {
+  build_hit : () -> Result[String, String],
+  tie~ : Option[RankTie] = None,
+) -> Result[Unit, String] {
   list.count = list.count + 1
-  let probe = Ranked::{ score: score, titled: titled, at: at, order: order, hit_json: "" }
+  let probe = Ranked::{ score: score, titled: titled, at: at, order: order, tie: tie.unwrap_or(RankTie::Order(order)), hit_json: "" }
   let heap = list.heap
   if heap.length() >= want && compare_ranked(probe, heap[0]) >= 0 {
-    return
+    return Ok(())
   }
-  let ranked = Ranked::{ score: score, titled: titled, at: at, order: order, hit_json: build_hit() }
+  let ranked = Ranked::{ ..probe, hit_json: build_hit()? }
   if heap.length() < want {
     heap.push(ranked)
     let mut i = heap.length() - 1
@@ -732,9 +786,22 @@ fn kind_bucket_add(
       i = worst
     }
   }
+  Ok(())
 }
 
-pub fn Pages::add(self : Pages, d : Doc) -> Unit {
+/// Whether a doc's title and body hold every word (None where not), and whether its title holds the first (match.ts
+/// `Pages.add`). An empty title is the client's placeholder word (新对话, 私信), never text to match.
+pub fn title_body_match(title : String, body : String, words : Array[String]) -> Option[Bool] {
+  if title == "" {
+    if has(body, words) { Some(false) } else { None }
+  } else if has(title + "\n" + body, words) {
+    Some(jscase::lower(title).contains(words[0]))
+  } else {
+    None
+  }
+}
+
+pub fn Pages::add(self : Pages, d : Doc, tie~ : Option[RankTie] = None) -> Unit {
   if !sees(d.ws, d.doc_scope, self.asker) {
     return
   }
@@ -758,45 +825,62 @@ pub fn Pages::add(self : Pages, d : Doc) -> Unit {
       }
     }
   } else {
-    if d.title == "" {
-      if !has(d.body, self.words) {
-        return
-      }
-      titled = false
-    } else {
-      if !has(d.title + "\n" + d.body, self.words) {
-        return
-      }
-      titled = jscase::lower(d.title).contains(self.words[0])
+    match title_body_match(d.title, d.body, self.words) {
+      Some(t) => titled = t
+      None => return
     }
   }
-  let list = match self.kinds.get(d.kind) {
+  let (list, order) = self.next_hit(d.kind)
+  let _ = kind_bucket_add(list, self.want, score, titled, d.at, order, fn() -> Result[String, String] {
+    Ok(self.hit_json(d))
+  }, tie~)
+}
+
+// match_message already checked the body. A message has no title or score.
+fn Pages::add_matched_message(
+  self : Pages,
+  ws : Option[String],
+  at : Option[Double],
+  build : () -> Result[Doc, String],
+  tie~ : Option[RankTie] = None,
+) -> Result[Unit, String] {
+  if !sees(ws, None, self.asker) { return Ok(()) }
+  let (list, order) = self.next_hit("message")
+  kind_bucket_add(list, self.want, 0, false, at, order, fn() -> Result[String, String] {
+    Ok(self.hit_json(build()?))
+  }, tie~)
+}
+
+fn Pages::next_hit(self : Pages, kind : String) -> (KindBucket, Int) {
+  let list = match self.kinds.get(kind) {
     Some(k) => k
     None => {
       let k = KindBucket::{ heap: [], count: 0 }
-      self.kinds.set(d.kind, k)
-      self.kind_names.push(d.kind)
+      self.kinds.set(kind, k)
+      self.kind_names.push(kind)
       k
     }
   }
   let order = self.order
   self.order = self.order + 1
-  kind_bucket_add(list, self.want, score, titled, d.at, order, fn() -> String {
-    let source = if d.kind == "chat" && has(d.title, self.words) { d.title } else { d.body }
-    let excerpt_words = if d.kind == "skill" { self.skill_excerpt_words } else { self.words }
-    let fields : Array[(String, base_codec::Json)] = []
-    for i in 0..<d.refs.length() {
-      let (rk, rv) = d.refs[i]
-      assoc_set(fields, rk, rv)
-    }
-    assoc_set(fields, "kind", base_codec::json_str(d.kind))
-    assoc_set(fields, "key", base_codec::json_str(d.key))
-    assoc_set(fields, "title", base_codec::json_str(d.title))
-    assoc_set(fields, "text", base_codec::json_null())
-    assoc_set(fields, "at", at_json(d.at))
-    let text_u = excerpt_units(source, excerpt_words)
-    stringify_hit_object(fields, text_u)
-  })
+  (list, order)
+}
+
+fn Pages::hit_json(self : Pages, d : Doc) -> String {
+  let source = if d.kind == "chat" && has(d.title, self.words) { d.title } else { d.body }
+  let excerpt_words = if d.kind == "skill" { self.skill_excerpt_words } else { self.words }
+  let fields : Array[(String, base_codec::Json)] = []
+  for i in 0..<d.refs.length() {
+    let (rk, rv) = d.refs[i]
+    assoc_set(fields, rk, rv)
+  }
+  assoc_set(fields, "kind", base_codec::json_str(d.kind))
+  assoc_set(fields, "key", base_codec::json_str(d.key))
+  assoc_set(fields, "title", base_codec::json_str(d.title))
+  assoc_set(fields, "text", base_codec::json_null())
+  assoc_set(fields, "at", at_json(d.at))
+  let text_u = excerpt_units(source, excerpt_words)
+  stringify_hit_object(fields, text_u)
 }
 
 /// Strings by their UTF-16 code units, as JavaScript compares them.
@@ -806,6 +890,23 @@ pub fn compare_units(a : String, b : String) -> Int {
 
 /// Return serialized JSON strings for each non-empty group, sorted by kind in UTF-16 order.
 pub fn Pages::result_raw(self : Pages) -> Array[String] {
+  self.result_raw_truncated(fn(_k : String) -> Bool { false })
+}
+
+/// Returns `true` when any non-empty kind matched more hits than the requested `offset + limit`.
+pub fn Pages::has_more_hits(self : Pages) -> Bool {
+  for i in 0..<self.kind_names.length() {
+    let name = self.kind_names[i]
+    match self.kinds.get(name) {
+      Some(k) if k.count > self.want && k.heap.length() > self.offset => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+/// As `result_raw`, each group of a kind `cut` says was left unread at a deadline with `more: true`.
+pub fn Pages::result_raw_truncated(self : Pages, cut : (String) -> Bool) -> Array[String] {
   let names : Array[String] = []
   for i in 0..<self.kind_names.length() {
     names.push(self.kind_names[i])
@@ -830,7 +931,7 @@ pub fn Pages::result_raw(self : Pages) -> Array[String] {
           }
         }
         if hits.length() > 0 {
-          let more_str = if k.count > self.want { "true" } else { "false" }
+          let more_str = if k.count > self.want || cut(name) { "true" } else { "false" }
           let grp = "{\"kind\":" +
           sql_db::stringify_json(base_codec::json_str(name)) +
           ",\"more\":" +

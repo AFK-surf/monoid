@@ -1,0 +1,209 @@
+import "base64"
+import "base_codec"
+import "crypto"
+import "host_runtime"
+import "host_upkeep"
+import "station_sys"
+
+fn updates_log_signed_feed_with_bad_earlier(version : String, build : Int64, commit : String, seed : Bytes) -> (String, String, String) {
+  let pk = match crypto::ed25519_public_key(seed) {
+    Ok(k) => k
+    Err(_) => panic("ed25519_public_key failed")
+  }
+  let pk_b64 = base64::encode(pk)
+  let key_id = crypto::sha256_hex(pk).slice(0, 16)
+  let build_entry = base_codec::json_obj([
+    ("sha256", base_codec::json_str("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")),
+    ("size", base_codec::json_int64(1000L)),
+    ("nodeSha256", base_codec::json_str("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc")),
+  ])
+  let inner = base_codec::json_obj([
+    ("kind", base_codec::json_str("stillfail-station-release")),
+    ("version", base_codec::json_str(version)),
+    ("build", base_codec::json_int64(build)),
+    ("commit", base_codec::json_str(commit)),
+    ("node", base_codec::json_str("24.21.0")),
+    ("builds", base_codec::json_obj([("linux-x64", build_entry), ("darwin-arm64", build_entry)])),
+  ])
+  let inner_bytes = base_codec::json_stringify(inner).to_bytes()
+  let sig = match crypto::ed25519_sign(seed, inner_bytes) {
+    Ok(s) => s
+    Err(_) => panic("ed25519_sign failed")
+  }
+  let feed = base_codec::json_obj([
+    ("version", base_codec::json_str(version)),
+    ("build", base_codec::json_int64(build)),
+    ("commit", base_codec::json_str(commit)),
+    ("release", base_codec::json_str(base64::encode(inner_bytes))),
+    ("signature", base_codec::json_str(base64::encode(sig))),
+    ("key", base_codec::json_str(key_id)),
+    ("earlier", base_codec::json_arr([base_codec::json_obj([])])),
+  ])
+  (key_id, pk_b64, base_codec::json_stringify(feed))
+}
+
+fn otlp_record_attr_str(rec : base_codec::Json, key : String) -> Option[String] {
+  match base_codec::json_get(rec, "attributes") {
+    Some(base_codec::Json::Arr(attrs)) => {
+      for a in attrs {
+        let matched = match base_codec::json_get(a, "key") {
+          Some(base_codec::Json::Str(k)) => k == key
+          _ => false
+        }
+        if matched {
+          match base_codec::json_get(a, "value") {
+            Some(v) => match base_codec::json_get(v, "stringValue") {
+              Some(base_codec::Json::Str(s)) => return Some(s)
+              _ => ()
+            }
+            None => ()
+          }
+        }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+fn otlp_record_body_str(rec : base_codec::Json) -> String {
+  match base_codec::json_get(rec, "body") {
+    Some(b) => match base_codec::json_get(b, "stringValue") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    None => ""
+  }
+}
+
+fn otlp_record_severity(rec : base_codec::Json) -> String {
+  match base_codec::json_get(rec, "severityText") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn collect_otlp_records(batches : Array[String]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for body in batches {
+    let doc = match base_codec::json_parse(body) {
+      Ok(j) => j
+      Err(_) => panic("OTLP batch must be valid JSON")
+    }
+    match base_codec::json_get(doc, "resourceLogs") {
+      Some(base_codec::Json::Arr(rls)) => {
+        for rl in rls {
+          match base_codec::json_get(rl, "scopeLogs") {
+            Some(base_codec::Json::Arr(sls)) => {
+              for sl in sls {
+                match base_codec::json_get(sl, "logRecords") {
+                  Some(base_codec::Json::Arr(recs)) => {
+                    for r in recs { out.push(r) }
+                  }
+                  _ => ()
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+test "updates routes WARN and INFO events through station_log OTLP exporter" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-updates-otlp-log-" + station_sys::random_hex(4).unwrap_or("0000")
+  let app = root + "/app"
+  let mesh = root + "/mesh"
+  let ok_app = station_sys::mkdir_p(app)
+  let ok_mesh = station_sys::mkdir_p(mesh)
+  let ok_build = station_sys::write_file_atomic(app + "/BUILD", "9700\n".to_bytes())
+  let ok_cloud = station_sys::write_file_atomic(mesh + "/cloud.json", "{\"origin\":\"https://still.fail\",\"station\":\"st-updates-otlp\"}".to_bytes())
+  let ok_cfg = station_sys::write_file_atomic(root + "/config.json", "{\"updateChannel\":\"stable\",\"telemetry\":{\"logs\":true}}".to_bytes())
+  debug_assert(ok_app, "mkdir app")
+  debug_assert(ok_mesh, "mkdir mesh")
+  debug_assert(ok_build, "write BUILD")
+  debug_assert(ok_cloud, "write cloud.json")
+  debug_assert(ok_cfg, "write config.json")
+
+  let seed = Bytes::new(32)
+  for i in 0..<32 { seed[i] = ((i * 17 + 3) & 0xFF) as Byte }
+  let commit = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let (key_id, pk_b64, feed_with_bad_earlier) = updates_log_signed_feed_with_bad_earlier("0.1.9802", 9802L, commit, seed)
+
+  let logs = host_upkeep::new_log_export_handle(root, "0.1.9700", "/home/test", "linux", "x64", "pion", "station")
+  host_upkeep::set_station_log(Some(logs))
+
+  let door = host_upkeep::UpdatesDoor::new()
+  let stop = host_runtime::CancelToken::new()
+  let u = Updates::new(w, root, app, door, stop, host_upkeep::MachineLogins::new(), station_only=true)
+  u.trusted.set(key_id, pk_b64)
+
+  // 1. Invalid JSON feed -> WARN "the station's latest release is not JSON"
+  u.apply_station_read(w, StationSeen::{ version: Some("0.1.9700"), note: None, channel: "stable", feed: StationFeed::Text("{not-json"), included: None })
+  // 2. Unverified latest feed -> WARN "the station's latest release does not verify: not offered"
+  u.apply_station_read(w, StationSeen::{ version: Some("0.1.9700"), note: None, channel: "stable", feed: StationFeed::Text("{}"), included: None })
+  // 3. Verified latest + unverified earlier -> WARN "releases before the latest do not verify: not offered"
+  u.apply_station_read(
+    w,
+    StationSeen::{ version: Some("0.1.9700"), note: None, channel: "stable", feed: StationFeed::Text(feed_with_bad_earlier), included: None },
+  )
+  // 4. Synchronous INFO event: switching update channel
+  let ch_res = u.keep_channel(w, "beta")
+
+  let sent : Array[String] = []
+  let drained = host_upkeep::drain_handle_with(logs, fn() -> Int64 { 1700000000000L }, 0L, fn(body : String, _now : Int64, _tms : Int) -> host_upkeep::LogSendResult {
+    sent.push(body)
+    host_upkeep::LogSendResult::Sent
+  })
+
+  // Always restore global station log slot and clean up temp dir before assertions.
+  host_upkeep::set_station_log(None)
+  door.stop()
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+
+  debug_assert(ch_res.is_ok(), "keep_channel succeeded")
+  debug_assert(drained, "drain_handle_with succeeded")
+  debug_assert(sent.length() >= 1, "at least one OTLP batch exported")
+
+  let recs = collect_otlp_records(sent)
+  let mut saw_not_json = false
+  let mut saw_latest_unverified = false
+  let mut saw_earlier_unverified = false
+  let mut saw_channel_set = false
+
+  for rec in recs {
+    let sev = otlp_record_severity(rec)
+    let target = otlp_record_attr_str(rec, "log.target")
+    let msg = otlp_record_body_str(rec)
+    let ch = otlp_record_attr_str(rec, "log.channel")
+    let why = otlp_record_attr_str(rec, "log.why")
+    if target == Some("updates") && sev == "WARN" && msg == "the station's latest release is not JSON" && ch == Some("stable") {
+      saw_not_json = true
+    }
+    if target == Some("updates") && sev == "WARN" && msg == "the station's latest release does not verify: not offered" && ch == Some("stable") {
+      match why {
+        Some(s) if s.length() > 0 => saw_latest_unverified = true
+        _ => ()
+      }
+    }
+    if target == Some("updates") && sev == "WARN" && msg == "releases before the latest do not verify: not offered" && ch == Some("stable") {
+      match why {
+        Some(s) if s.starts_with("[") && s.ends_with("]") && s.length() > 2 => saw_earlier_unverified = true
+        _ => ()
+      }
+    }
+    if target == Some("updates") && sev == "INFO" && msg == "the station's update channel set" && ch == Some("beta") {
+      saw_channel_set = true
+    }
+  }
+
+  debug_assert(saw_not_json, "exported WARN for non-JSON station feed with channel")
+  debug_assert(saw_latest_unverified, "exported WARN for unverified latest release with channel and why")
+  debug_assert(saw_earlier_unverified, "exported WARN for unverified earlier releases with channel and why array")
+  debug_assert(saw_channel_set, "exported INFO for update channel change with channel")
+}

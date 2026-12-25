@@ -1,0 +1,91 @@
+import "station_sys"
+// A v13 store whose `usage_cache_dirty` holds its session alone (a make from before #12844) is upgraded in place by
+// the usage maintenance: refused while a hot handover holds the write lock, done once it is let go, and no write at
+// all once current.
+
+import "base_codec"
+import "builders_usage"
+import "host_runtime"
+import "sql_db"
+import "station_common"
+
+let UCH_OLD_DIRTY : String = "DROP TRIGGER IF EXISTS usage_cache_dirty_replace;\nDROP TRIGGER IF EXISTS usage_cache_dirty_add;\nDROP TRIGGER IF EXISTS usage_cache_dirty_chg;\nDROP TRIGGER IF EXISTS usage_cache_dirty_del;\nDROP TABLE IF EXISTS usage_cache_dirty;\nCREATE TABLE usage_cache_dirty (session TEXT PRIMARY KEY) WITHOUT ROWID;\nCREATE TRIGGER usage_cache_dirty_replace BEFORE INSERT ON usage BEGIN\n  INSERT OR IGNORE INTO usage_cache_dirty (session) SELECT o.session FROM usage o\n    WHERE o.id = NEW.id AND o.subagent = 0 AND (o.session IS NOT NEW.session OR NEW.subagent <> 0);\nEND;\nCREATE TRIGGER usage_cache_dirty_add AFTER INSERT ON usage WHEN NEW.subagent = 0 BEGIN INSERT OR IGNORE INTO usage_cache_dirty (session) VALUES (NEW.session); END;\nCREATE TRIGGER usage_cache_dirty_chg AFTER UPDATE OF id, at, session, profile, runtime, model, subagent, fast, context, calls, input, cache_read, cache_write, cache_write_long ON usage\n  WHEN OLD.subagent = 0 OR NEW.subagent = 0 BEGIN\n  INSERT OR IGNORE INTO usage_cache_dirty (session) VALUES (OLD.session);\n  INSERT OR IGNORE INTO usage_cache_dirty (session) VALUES (NEW.session);\nEND;\nCREATE TRIGGER usage_cache_dirty_del AFTER DELETE ON usage WHEN OLD.subagent = 0 BEGIN INSERT OR IGNORE INTO usage_cache_dirty (session) VALUES (OLD.session); END;"
+
+fn uch_usage(db : sql_db::Db, id : String, session : String, at : Int64) -> Unit {
+  match db.run(
+    "INSERT INTO usage(id,at,session,thread,person,profile,runtime,model,subagent,fast,input,cache_read,cache_write,cache_write_long,output,calls,rollup_counted) VALUES(?1,?2,?3,NULL,'a@x','cc','claude','opus',0,0,10,0,0,0,2,1,0)",
+    [base_codec::json_str(id), sql_db::int64_to_json(at), base_codec::json_str(session)],
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+}
+
+test "usage_cache_host_upgrade: maintenance upgrades a v13 store's one-column usage_cache_dirty after a hot handover's write lock, then writes nothing" (w : World) {
+  station_sys::set_world(w)
+  let dir = uc_tmp_dir("usage-cache-host-upgrade")
+  let path = dir + "/stillfail.db"
+  let t0 = 1795860000000L
+  let db = uc_open(path)
+  // (the store as #12844's parent left it: the statistic filled, a quarter kept, the note its session alone)
+  debug_assert(db.exec(UCH_OLD_DIRTY).is_ok(), "seed one-column usage_cache_dirty and its triggers")
+  debug_assert(
+    db.run(
+      "INSERT INTO usage_cache_15m VALUES('W1',?1,'kept-sess','cc','claude','opus',0,1,1,10,0,0,0,0,0,0,0,0,0,0,0)",
+      [sql_db::int64_to_json(t0)],
+    ).is_ok(),
+    "seed a kept quarter",
+  )
+  debug_assert(db.exec("PRAGMA user_version = 13").is_ok(), "v13")
+  db.close()
+
+  let old_writer = match sql_db::Db::attach(path, wait_ms=50) { Ok(d) => d; Err(e) => panic(e.message) }
+  let maint_db = match sql_db::Db::attach(path, wait_ms=50) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(uc_ok_bool(builders_usage::has_usage_cache(maint_db)), "old store has usage_cache_dirty")
+  debug_assert(!uc_ok_bool(builders_usage::has_usage_cache_dirty_meta(maint_db)), "old store's note lacks since_at and rev")
+  debug_assert(uc_i64(maint_db, "SELECT done AS n FROM usage_cache_fill WHERE id = 1") == 1L, "fill kept done")
+
+  // 1. A former writer holds BEGIN IMMEDIATE: the install is refused busy, never half done.
+  let _ = old_writer.tx(fn(_ : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    match usage_maint_install_all(maint_db, t0) {
+      Ok(_) => panic("install under the handover's write lock must be refused")
+      Err(e) => debug_assert(sql_db::is_busy(e), "refused busy: " + e.message)
+    }
+    Ok(())
+  })
+  debug_assert(!uc_ok_bool(builders_usage::has_usage_cache_dirty_meta(maint_db)), "nothing upgraded under the lock")
+
+  // 2. Let go: the production loop upgrades the note in place.
+  let tok = host_runtime::CancelToken::new()
+  let mut ready = 0
+  usage_maintenance_loop(maint_db, tok, fn() -> Unit { () }, fn() -> Unit { ready += 1 }, now_ms=t0)
+  debug_assert(ready >= 1, "readers told once upgraded")
+  debug_assert(uc_ok_bool(builders_usage::has_usage_cache_dirty_meta(maint_db)), "since_at and rev added")
+  debug_assert(uc_i64(maint_db, "SELECT COUNT(*) AS n FROM usage_cache_15m WHERE session = 'kept-sess'") == 1L, "kept quarter stays")
+  debug_assert(uc_i64(maint_db, "SELECT done AS n FROM usage_cache_fill WHERE id = 1") == 1L, "fill stays done")
+
+  // 3. The upgraded triggers note a new main call with when it was added.
+  uch_usage(maint_db, "new-c1", "new-sess", t0 + 1000L)
+  debug_assert(
+    uc_i64(maint_db, "SELECT since_at AS n FROM usage_cache_dirty WHERE session = 'new-sess' AND since_at IS NOT NULL") == t0 + 1000L,
+    "new call noted with since_at",
+  )
+  debug_assert(uc_i64(maint_db, "SELECT rev AS n FROM usage_cache_dirty WHERE session = 'new-sess'") == 1L, "rev = 1")
+
+  // 4. Current now: the install writes nothing.
+  let mut write_sqls = 0
+  maint_db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _st : Int) -> Unit {
+    let s = station_common::ascii_lower(sql.trim())
+    if s.starts_with("begin") || s.starts_with("insert") || s.starts_with("update") || s.starts_with("delete") || s.starts_with("create") || s.starts_with("drop") || s.starts_with("alter") {
+      write_sqls += 1
+    }
+  }))
+  let again = match usage_maint_install_all(maint_db, t0) { Ok(b) => b; Err(e) => panic(e.message) }
+  maint_db.set_query_observer(None)
+  debug_assert(!again, "current store: Ok(false)")
+  debug_assert(write_sqls == 0, "current store: 0 write/DDL/BEGIN statements (write_sqls=" + write_sqls.to_string() + ")")
+
+  old_writer.close()
+  maint_db.close()
+  uc_rm_rf(dir)
+}

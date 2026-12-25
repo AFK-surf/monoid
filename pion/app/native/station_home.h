@@ -1,10 +1,11 @@
 // Resolves which local station home a desktop app manages (macOS, Windows, Linux):
-// - still.fail / youdid.wtf apps always manage `.stillfail` (or their configured MBUI_STATION_ID).
+// - still.fail / youdid.wtf apps always manage `.stillfail` (or their configured STILLFAIL_STATION_ID).
 // - monoid / monoid.zone apps prefer their own `.monoid` whenever it exists as (or was) a station
 //   (symlink/junction including dangling, mesh/cloud.json, app/, uninstalled, or its OS service).
 // - When `.monoid` has no station yet but legacy `.stillfail` does, monoid falls back to managing `.stillfail`
 //   together with its matching service family and CLI name, so migrated users keep their existing station.
-// - Custom MBUI_STATION_ID / MBUI_STATION_LABEL values preserve their derived systemd unit and launchd rescue names.
+// - On Windows a `.stillfail` that a monoid app itself made and runs goes on beside a `.monoid` (local_legacy_is_ours).
+// - Custom STILLFAIL_STATION_ID / STILLFAIL_STATION_LABEL values preserve their derived systemd unit and launchd rescue names.
 // Plain C11 with no platform headers, tested by station_home_test.c on every system.
 #ifndef MB_STATION_HOME_H
 #define MB_STATION_HOME_H
@@ -12,9 +13,9 @@
 #include <string.h>
 
 typedef struct {
-  char id[64];             // "stillfail", "monoid", or custom MBUI_STATION_ID (dir leaf ".<id>", CLI "<id>")
-  char product_name[64];   // "still.fail", "monoid", or custom MBUI_STATION_NAME (Windows task "<name> station")
-  char mac_label[128];     // "fail.still.station", "build.monoid.station", or custom MBUI_STATION_LABEL
+  char id[64];             // "stillfail", "monoid", or custom STILLFAIL_STATION_ID (dir leaf ".<id>", CLI "<id>")
+  char product_name[64];   // "still.fail", "monoid", or custom STILLFAIL_STATION_NAME (Windows task "<name> station")
+  char mac_label[128];     // "fail.still.station", "build.monoid.station", or custom STILLFAIL_STATION_LABEL
   char mac_rescue[128];    // derived from mac_label (".station" -> ".rescue", else "+.rescue")
   char linux_unit[128];    // "<id>-station.service"
   char linux_rescue[128];  // "<id>-rescue.service"

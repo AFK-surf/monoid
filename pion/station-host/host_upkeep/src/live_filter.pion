@@ -30,7 +30,7 @@ fn stage_live_filter(cat : Catalog, dir : String) -> Result[Option[base_codec::J
     _ => return Err("The S3 copy changed. Restore it again.")
   }
   let target = cat.client.target
-  let binding = crypto::sha256_hex((target.bucket+"\n"+cat.base).to_bytes())
+  let binding = crypto::sha256_hex((station_replica::target_namespace(target)+"\n"+cat.base).to_bytes())
   Ok(Some(base_codec::json_obj([
     ("target",base_codec::json_str(target.id)), ("binding",base_codec::json_str(binding)),
     ("ledger",base_codec::json_str(ledger)), ("revision",base_codec::json_str(live_revision(cat))),

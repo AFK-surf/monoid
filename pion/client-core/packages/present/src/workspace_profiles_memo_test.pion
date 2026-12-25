@@ -1,0 +1,287 @@
+import "base_codec"
+
+// `workspace_profiles` made again of what it made last (`WorkspaceProfilesMemo`) says, byte for byte, what it says made
+// whole, whatever moved between: a profile, a station's name, link, mode, protection, sharing, whitelist or reach, a
+// station come or gone, a share's host turned off or away, one address's two subscriptions; with and without the
+// stations' rows and of the overview's light items alike; and an account whose stations and copies stand is the very
+// item it said before.
+
+fn wpm_json(source : String) -> base_codec::Json {
+  match base_codec::json_parse(source) {
+    base_codec::JsonParseResult::Ok(value) => value
+    _ => panic("workspace profiles memo: invalid test input: " + source)
+  }
+}
+
+fn wpm_must(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic("workspace profiles memo: " + what)
+  }
+}
+
+/// A station of profiles `profiles`, its overview's own fields `more` before them (`"sharing":true,` and so).
+fn wpm_station(id : String, name : String, more : String, profiles : String, online : Bool = true, mode : String = "", unprotected : Bool = false) -> ProfilesStation {
+  ProfilesStation::{
+    station: "w/" + id, id, name, online, joined: false, mode, unprotected, too_old: unprotected, can_protect: false,
+    overview: wpm_json("{" + more + "\"profiles\":[" + profiles + "]}"),
+  }
+}
+
+/// A station of `s` with its overview `overview` and as it is otherwise.
+fn wpm_with(s : ProfilesStation, overview : base_codec::Json) -> ProfilesStation {
+  ProfilesStation::{ station: s.station, id: s.id, name: s.name, online: s.online, joined: s.joined, mode: s.mode, unprotected: s.unprotected, too_old: s.too_old, can_protect: s.can_protect, overview }
+}
+
+fn wpm_sub(id : String, email : String, runtime : String, more : String) -> String {
+  "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"email\":\"" + email + "\",\"runtime\":\"" + runtime + "\",\"access\":{\"kind\":\"subscription\"},\"checkTone\":\"green\",\"checkText\":\"ok\"" + more + "}"
+}
+
+fn wpm_key(id : String, prio : String) -> String {
+  "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"claude\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk-" + id + "\"},\"checkTone\":\"green\"" + prio + "}"
+}
+
+/// The workspace: a host lending a subscription to two stations (one copy listed on each), a pool's copy, API keys
+/// of explicit priorities, one address's two ChatGPT accounts, an account signed in on two stations, one in trouble.
+fn wpm_base() -> Array[ProfilesStation] {
+  let host_share = ",\"share\":{\"id\":\"sh-1\",\"role\":\"host\",\"host\":\"aaaa\",\"allow\":[\"bbbb\",\"cccc\",\"ffff\"],\"users\":[\"bbbb\",\"cccc\"]}"
+  let copy = fn(host_off : Bool) -> String {
+    ",\"share\":{\"id\":\"sh-1\",\"role\":\"user\",\"host\":\"aaaa\",\"allow\":[\"bbbb\",\"cccc\",\"ffff\"],\"reachable\":true" + (if host_off { ",\"hostOff\":true" } else { "" }) + "}"
+  }
+  let pool = ",\"share\":{\"id\":\"sh-pool1\",\"role\":\"user\",\"host\":\"eeee\",\"allow\":null,\"origin\":\"pool\",\"poolName\":\"Team pool\",\"reachable\":true}"
+  let a = wpm_station("aaaa", "office", "\"sharing\":true,\"shareAllowAuto\":false,\"autoChats\":{\"enabled\":true},\"mesh\":{\"reached\":true},", [
+    wpm_sub("lent", "lin@example.com", "claude", host_share),
+    wpm_sub("both", "both@example.com", "claude", ""),
+    wpm_key("k1", ",\"priority\":2"),
+    wpm_key("k2", ""),
+    wpm_sub("ow", "ow@example.com", "codex", ",\"trouble\":{\"title\":\"re-sign\",\"action\":\"login\"},\"checkTone\":\"red\""),
+  ].join(","))
+  let b = wpm_station("bbbb", "mini", "\"sharing\":true,", [
+    wpm_sub("lent-copy", "lin@example.com", "claude", copy(false)),
+    wpm_sub("both", "both@example.com", "claude", ""),
+    wpm_sub("team", "Two@Example.com", "codex", ",\"account\":\"acc-a\""),
+    wpm_sub("team-2", "Two@Example.com", "codex", ",\"account\":\"acc-b\""),
+    wpm_key("k3", ",\"priority\":1"),
+  ].join(","))
+  let c = wpm_station("cccc", "lab", "\"sharing\":false,", [
+    wpm_sub("lent-copy", "lin@example.com", "claude", copy(false)),
+    wpm_sub("pool-copy", "pool@example.com", "claude", pool),
+    wpm_sub("solo", "solo@example.com", "claude", ",\"enabled\":false"),
+  ].join(","))
+  // (a station the lent account is allowed on with no copy of it yet: its place waits)
+  let f = wpm_station("ffff", "spare", "\"mesh\":{\"reached\":true},", wpm_sub("spare", "spare@example.com", "claude", ""))
+  [a, b, c, f]
+}
+
+/// `s`'s overview with its field `k` set to `v`: its profiles the very values they were.
+fn wpm_field(s : ProfilesStation, k : String, v : base_codec::Json) -> ProfilesStation {
+  wpm_with(s, cj_with(s.overview, k, v))
+}
+
+/// Station `i` of `sts` as `f` makes it, the others as they are (the very values).
+fn wpm_set(sts : Array[ProfilesStation], i : Int, f : (ProfilesStation) -> ProfilesStation) -> Array[ProfilesStation] {
+  let out : Array[ProfilesStation] = []
+  for k in 0..<sts.length() {
+    out.push(if k == i { f(sts[k]) } else { sts[k] })
+  }
+  out
+}
+
+/// `s`'s overview with `from` written `to` in it (so a new value, its profiles all new too).
+fn wpm_edit(s : ProfilesStation, from : String, to : String) -> ProfilesStation {
+  let text = base_codec::json_stringify(s.overview)
+  wpm_must(text.contains(from), "no " + from + " in " + text)
+  wpm_with(s, wpm_json(text.replace(from, to)))
+}
+
+/// `s`'s overview with its `k`th profile alone made anew as `f` makes it: the others the very values they were.
+fn wpm_profile(s : ProfilesStation, k : Int, f : (base_codec::Json) -> base_codec::Json) -> ProfilesStation {
+  let ps : Array[base_codec::Json] = []
+  let was = cj_arr(s.overview, "profiles")
+  for i in 0..<was.length() {
+    ps.push(if i == k { f(was[i]) } else { was[i] })
+  }
+  wpm_with(s, cj_with(s.overview, "profiles", base_codec::json_arr(ps)))
+}
+
+/// What moves, one step after another, each of the step before.
+fn wpm_steps() -> Array[(String, Array[ProfilesStation])] {
+  let out : Array[(String, Array[ProfilesStation])] = []
+  let mut sts = wpm_base()
+  out.push(("base", sts))
+  out.push(("unchanged", sts))
+  sts = wpm_set(sts, 1, fn(s) { wpm_profile(s, 2, fn(p) { cj_with(p, "checkText", base_codec::json_str("moved")) }) })
+  out.push(("one profile", sts))
+  sts = wpm_set(sts, 1, fn(s) { wpm_profile(s, 0, fn(p) { cj_with(p, "checkTone", base_codec::json_str("red")) }) })
+  out.push(("a copy in trouble", sts))
+  sts = wpm_set(sts, 0, fn(s) { ProfilesStation::{ ..s, online: false } })
+  out.push(("host offline", sts))
+  sts = wpm_set(sts, 0, fn(s) { ProfilesStation::{ ..s, online: true } })
+  out.push(("host back", sts))
+  sts = wpm_set(sts, 1, fn(s) { ProfilesStation::{ ..s, name: "mini 2" } })
+  out.push(("renamed", sts))
+  sts = wpm_set(sts, 2, fn(s) { ProfilesStation::{ ..s, mode: "tasks" } })
+  out.push(("tasks only", sts))
+  // (the spare's overview not read, then read again as it was: its profiles the very values they were)
+  let spare = sts[3].overview
+  sts = wpm_set(sts, 3, fn(s) { wpm_with(s, base_codec::Json::Null) })
+  out.push(("spare not read", sts))
+  sts = wpm_set(sts, 3, fn(s) { wpm_with(s, spare) })
+  out.push(("spare read", sts))
+  sts = wpm_set(sts, 3, fn(s) { ProfilesStation::{ ..s, can_protect: true } })
+  out.push(("can protect", sts))
+  sts = wpm_set(sts, 1, fn(s) { ProfilesStation::{ ..s, joined: true } })
+  out.push(("joined", sts))
+  sts = wpm_set(sts, 1, fn(s) { ProfilesStation::{ ..s, joined: false } })
+  out.push(("not joined", sts))
+  sts = wpm_set(sts, 3, fn(s) { ProfilesStation::{ ..s, id: "gggg" } })
+  out.push(("another id", sts))
+  sts = wpm_set(sts, 3, fn(s) { ProfilesStation::{ ..s, id: "ffff", station: "w/gggg" } })
+  out.push(("another address", sts))
+  sts = wpm_set(sts, 3, fn(s) { ProfilesStation::{ ..s, station: "w/ffff" } })
+  out.push(("as it was", sts))
+  sts = wpm_set(sts, 3, fn(s) { ProfilesStation::{ ..s, unprotected: true } })
+  out.push(("unprotected", sts))
+  sts = wpm_set(sts, 3, fn(s) { ProfilesStation::{ ..s, too_old: true } })
+  out.push(("too old", sts))
+  sts = wpm_set(sts, 3, fn(s) { ProfilesStation::{ ..s, unprotected: false, too_old: false } })
+  out.push(("protected", sts))
+  sts = wpm_set(sts, 0, fn(s) { wpm_field(s, "sharing", base_codec::json_bool(false)) })
+  out.push(("sharing off", sts))
+  sts = wpm_set(sts, 0, fn(s) { wpm_field(s, "sharing", base_codec::json_bool(true)) })
+  out.push(("sharing on", sts))
+  sts = wpm_set(sts, 0, fn(s) { wpm_field(s, "shareAllowAuto", base_codec::json_bool(true)) })
+  out.push(("allow auto", sts))
+  sts = wpm_set(sts, 1, fn(s) { wpm_field(s, "autoChats", wpm_json("{\"enabled\":true}")) })
+  out.push(("whitelist", sts))
+  sts = wpm_set(sts, 3, fn(s) { wpm_field(s, "mesh", wpm_json("{\"reached\":false}")) })
+  out.push(("cut off", sts))
+  sts = wpm_set(sts, 0, fn(s) { wpm_field(s, "mesh", wpm_json("{\"reached\":false}")) })
+  out.push(("host cut off", sts))
+  sts = wpm_set(sts, 2, fn(s) { wpm_field(s, "machineLogins", wpm_json("[{\"runtime\":\"claude\",\"email\":\"m@example.com\"}]")) })
+  out.push(("machine logins", sts))
+  sts = wpm_set(sts, 3, fn(s) { ProfilesStation::{ ..s, online: false } })
+  out.push(("spare away", sts))
+  sts = wpm_set(sts, 1, fn(s) { wpm_edit(s, "\"reachable\":true", "\"reachable\":true,\"hostOff\":true") })
+  out.push(("host turned it off", sts))
+  sts = wpm_set(sts, 0, fn(s) { wpm_profile(s, 0, fn(p) { cj_with(p, "enabled", base_codec::json_bool(false)) }) })
+  out.push(("host's own off", sts))
+  let more = sts.copy()
+  more.push(wpm_station("dddd", "new", "\"sharing\":true,", wpm_sub("both", "both@example.com", "claude", "")))
+  sts = more
+  out.push(("a station come", sts))
+  sts = [sts[0], sts[2], sts[3], sts[4]]
+  out.push(("a station gone", sts))
+  sts = wpm_set(sts, 3, fn(s) { wpm_with(s, base_codec::Json::Null) })
+  out.push(("not read yet", sts))
+  sts = wpm_set(sts, 1, fn(s) { wpm_profile(s, 1, fn(p) { cj_with(p, "share", wpm_json("{\"id\":\"sh-pool1\",\"role\":\"user\",\"host\":\"eeee\",\"allow\":null,\"origin\":\"pool\",\"poolName\":\"Team pool\",\"reachable\":false}")) }) })
+  out.push(("pool away", sts))
+  out.push(("all as before", sts))
+  out
+}
+
+test "workspace profiles memo: made again of what it made last says what it says made whole, step by step" {
+  for flags in [(false, false), (false, true), (true, false), (true, true)] {
+    let (only, skip) = flags
+    let memo = WorkspaceProfilesMemo::new()
+    for step in wpm_steps() {
+      let (name, sts) = step
+      let whole = base_codec::json_stringify(workspace_profiles(sts, "zh", "https://example.com", overview_only=only, skip_station_rows=skip))
+      let kept = base_codec::json_stringify(workspace_profiles(sts, "zh", "https://example.com", overview_only=only, skip_station_rows=skip, memo=Some(memo)))
+      wpm_must(kept == whole, name + " (" + only.to_string() + ", " + skip.to_string() + "): " + kept + "\n  whole: " + whole)
+    }
+    let (made, kept) = memo.work()
+    wpm_must(kept > 0 && made > 0, "some kept, some made: " + made.to_string() + ", " + kept.to_string())
+  }
+}
+
+test "workspace profiles memo: the same stations asked in another language, origin or kind of list are made so" {
+  for step in wpm_steps() {
+    let (name, sts) = step
+    let memo = WorkspaceProfilesMemo::new()
+    // (each asked after one that differs from it in that alone)
+    for ask in [("zh", "", false, false), ("en", "", false, false), ("en", "https://app.monoid.build", false, false), ("en", "https://app.monoid.build", false, true), ("en", "https://app.monoid.build", true, true), ("en", "https://app.monoid.build", true, false), ("zh", "https://app.monoid.build", true, false)] {
+      let (lang, origin, only, skip) = ask
+      let whole = base_codec::json_stringify(workspace_profiles(sts, lang, origin, overview_only=only, skip_station_rows=skip))
+      let kept = base_codec::json_stringify(workspace_profiles(sts, lang, origin, overview_only=only, skip_station_rows=skip, memo=Some(memo)))
+      wpm_must(kept == whole, name + " " + lang + " " + origin + " " + only.to_string() + " " + skip.to_string() + ": made as whole")
+    }
+  }
+}
+
+test "workspace profiles memo: one memo across the lists' kinds and languages makes each as made whole" {
+  let memo = WorkspaceProfilesMemo::new()
+  let langs = ["zh", "en"]
+  let mut n = 0
+  for step in wpm_steps() {
+    let (name, sts) = step
+    for flags in [(true, false), (false, false), (false, true)] {
+      let (only, skip) = flags
+      let lang = langs[n % 2]
+      n += 1
+      let whole = base_codec::json_stringify(workspace_profiles(sts, lang, "", overview_only=only, skip_station_rows=skip))
+      let kept = base_codec::json_stringify(workspace_profiles(sts, lang, "", overview_only=only, skip_station_rows=skip, memo=Some(memo)))
+      wpm_must(kept == whole, name + " " + lang + ": made as whole")
+    }
+  }
+}
+
+test "workspace profiles memo: an account whose copies and stations stand is the very item said before" {
+  let sts = wpm_base()
+  let memo = WorkspaceProfilesMemo::new()
+  let first = cj_arr(workspace_profiles(sts, "zh", "", memo=Some(memo)), "items")
+  // (one profile of the station `bbbb` moved, an account of it alone: every other item the same)
+  let moved = wpm_set(sts, 1, fn(s) { wpm_profile(s, 4, fn(p) { cj_with(p, "priority", base_codec::json_int(9)) }) })
+  let again = cj_arr(workspace_profiles(moved, "zh", "", memo=Some(memo)), "items")
+  wpm_must(again.length() == first.length(), "as many")
+  let mut same = 0
+  for it in again {
+    for was in first {
+      if physical_equal(it, was) { same += 1 }
+    }
+  }
+  wpm_must(same == first.length() - 1, "all but the moved: " + same.to_string() + " of " + first.length().to_string())
+  // (a station renamed: every item made again, the rows name every station)
+  let renamed = wpm_set(moved, 2, fn(s) { ProfilesStation::{ ..s, name: "lab 2" } })
+  let third = cj_arr(workspace_profiles(renamed, "zh", "", memo=Some(memo)), "items")
+  for it in third {
+    for was in again {
+      wpm_must(!physical_equal(it, was), "made again as a station is renamed")
+    }
+  }
+}
+
+test "workspace profiles memo: one station's one account moved among 1,000 keeps 999 items as they were" {
+  let n = 40
+  let per = 25
+  let sts : Array[ProfilesStation] = []
+  for i in 0..<n {
+    let ps : Array[String] = []
+    for k in 0..<per {
+      let id = "p" + i.to_string() + "-" + k.to_string()
+      ps.push(wpm_sub(id, id + "@example.com", if k % 2 == 0 { "claude" } else { "codex" }, ""))
+    }
+    let id = "st" + i.to_string()
+    sts.push(wpm_station(id, "Station " + i.to_string(), "\"sharing\":true,", ps.join(",")))
+  }
+  for only in [true, false] {
+    let memo = WorkspaceProfilesMemo::new()
+    let first = workspace_profiles(sts, "zh", "", overview_only=only, memo=Some(memo))
+    let moved = wpm_set(sts, 7, fn(s) { wpm_profile(s, 3, fn(p) { cj_with(p, "checkText", base_codec::json_str("moved")) }) })
+    let (made0, kept0) = memo.work()
+    let again = workspace_profiles(moved, "zh", "", overview_only=only, memo=Some(memo))
+    let (made1, kept1) = memo.work()
+    wpm_must(base_codec::json_stringify(again) == base_codec::json_stringify(workspace_profiles(moved, "zh", "", overview_only=only)), "as made whole")
+    let was : Map[String, base_codec::Json] = Map::new()
+    for it in cj_arr(first, "items") { was.set(cj_string(it, "key").unwrap_or(""), it) }
+    let mut same = 0
+    for it in cj_arr(again, "items") {
+      match was.get(cj_string(it, "key").unwrap_or("")) {
+        Some(w) => if physical_equal(w, it) { same += 1 }
+        None => ()
+      }
+    }
+    wpm_must(cj_arr(again, "items").length() == 1000, "1,000 accounts")
+    wpm_must(same >= 975 && same == 999, "kept " + same.to_string() + " of 1,000")
+    wpm_must(made1 - made0 == 1 && kept1 - kept0 == 999, "made " + (made1 - made0).to_string() + ", kept " + (kept1 - kept0).to_string())
+  }
+}

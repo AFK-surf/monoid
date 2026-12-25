@@ -194,6 +194,7 @@ fn sync_mem_accounts_from_list(
       None => ()
     }
   }
+  with_local_account(sess, list_copy, sessions_copy)
   // (every account's slot's core holds the accounts as they are: `account_slots.pion`)
   let cores : Array[sync::ClientCore] = []
   for s in all_slots(sess) {
@@ -231,6 +232,7 @@ fn sync_mem_accounts_from_list(
     })
   }
   // (an account's picture changed: its last one stands in for it until it is had, `asks.ts` `follow`)
+  slot_dev(sess).core.auth.set_account_key(runtime_account_key(sess))
   sess.core.asks_accounts_said(runtime_account_pictures(sess))
   // (the database of an account no longer signed in here closed, with what this run read of its sign-ins)
   pool_reconcile(sess)
@@ -244,6 +246,7 @@ fn sync_mem_accounts_from_list(
     }
   }
   let dev = slot_dev(sess)
+  handover_accounts_moved(dev, before)
   if added && dev.comma.is_none() {
     dev.core.push_accounts_changed()
   }

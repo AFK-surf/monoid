@@ -21,7 +21,7 @@ fn w18s_en_words() -> host_upkeep::Words {
 }
 
 fn w18s_dummy_move_handle(data : String) -> MoveHandle {
-  MoveHandle::{
+  MoveHandle::{ leaving: host_runtime::CancelToken::new(),
     asks: Channel::new(8),
     peers: host_mesh::PeerQueue::new(),
     turns: Channel::new(8),
@@ -35,7 +35,7 @@ fn w18s_dummy_move_handle(data : String) -> MoveHandle {
     exchanging_waiter: Mutex::new(Map::new()),
     unanswered: Mutex::new(Map::new()),
     sizes: host_upkeep::MoveSizes::open(data),
-    sizes_wake: host_mesh::RosterLatch::new(),
+    sizes_wake: host_mesh::RosterLatch::new(), size_wake: host_mesh::RosterLatch::new(),
     usage_wake: host_mesh::RosterLatch::new(),
     usage_stop: AtomicInt::new(0),
     usage_pending: Mutex::new([]),
@@ -49,13 +49,12 @@ fn w18s_dummy_move_handle(data : String) -> MoveHandle {
 }
 
 fn w18s_waiter_count(owner : TurnOwner, key : String) -> Int {
-  let m = owner.rooms.turn_waiters.lock()
-  let n = match m.get(key) { Some(xs) => xs.length(); None => 0 }
-  owner.rooms.turn_waiters.unlock()
+  let n = owner.rooms.turn_waiters.with_lock(fn(m) { match m.get(key) { Some(xs) => xs.length(); None => 0 } })
   n
 }
 
-test "parity(chat-handover-told): HoldAllOrWait multi-key non-freezing, turnLate timeout, auth-recheck wakeup, and stop_turn cancel pruning" {
+test "parity(chat-handover-told): HoldAllOrWait multi-key non-freezing, turnLate timeout, auth-recheck wakeup, and stop_turn cancel pruning" (w : World) {
+  station_sys::set_world(w)
   let data = w18s_tmp("turn-wait")
   let room1 = data + "/sessions/c1/workspace"
   let room2 = data + "/sessions/c2/workspace"
@@ -121,7 +120,7 @@ test "parity(chat-handover-told): HoldAllOrWait multi-key non-freezing, turnLate
   let _ = owner.active.remove("c1")
 
   // 3. Auth-recheck suspended turn: HoldAllOrWait waits, abort_auth_recheck_for_session wakes it, then Held.
-  owner.failover.auth_recheck_waiters.set("cc", [SuspendedAuthTurn::{ key: "c1", run: ssl_mk_running("t-auth", 1L, "1"), error_msg: "401", fail_kind: TurnFailKind::Auth, login_gen: 1L }])
+  owner.failover.auth_recheck_waiters.set("cc", [SuspendedAuthTurn::{ key: "c1", run: ssl_mk_running("t-auth", 1L, "1"), error_msg: "401", fail_kind: TurnFailKind::Auth, login_gen: 1L, suspended_at_mono_ms: 0L }])
   let ch_auth : Channel[HoldOutcome] = Channel::new(1)
   handle_hold_all_or_wait(db, jobs, owner, ["c1"], ch_auth)
   let wch_auth = match ch_auth.recv() {
@@ -137,10 +136,10 @@ test "parity(chat-handover-told): HoldAllOrWait multi-key non-freezing, turnLate
 
   // 4. Cancel race closure + stale waiter pruning: stop_turn sets stopping before recv -> returns Err and prunes waiter.
   owner.active.set("c1", ssl_mk_running("t-cancel", 1L, "1"))
-  let st = mv.state.lock()
-  st.set("busy", "true")
-  st.set("turn_ws", "w1")
-  mv.state.unlock()
+  mv.state.with_lock(fn(st) {
+    st.set("busy", "true")
+    st.set("turn_ws", "w1")
+  })
   let mut cancelled_in_ask = false
   let stopped = mv.hold_all_for_move_with(
     w18s_en_words(), ["c1"],
@@ -164,7 +163,8 @@ test "parity(chat-handover-told): HoldAllOrWait multi-key non-freezing, turnLate
   db.close()
 }
 
-test "parity(chat-handover-told): moveOn test hook gates MoveHandle, NOTICE_MARK filters bot notices, and OnceBook transfers across MoveHandle" {
+test "parity(chat-handover-told): moveOn test hook gates MoveHandle, NOTICE_MARK filters bot notices, and OnceBook transfers across MoveHandle" (w : World) {
+  station_sys::set_world(w)
   let data = w18s_tmp("moveon")
   let mv_a = w18s_dummy_move_handle(data)
   let mv_b = w18s_dummy_move_handle(data)
@@ -176,9 +176,7 @@ test "parity(chat-handover-told): moveOn test hook gates MoveHandle, NOTICE_MARK
 
   // NOTICE_MARK filtering via connect_peer::is_told_bot_notice.
   let bots : Mutex[Map[String, Array[String]]] = Mutex::new(Map::new())
-  let bm = bots.lock()
-  bm.set("station-a", ["UBOT"])
-  bots.unlock()
+  bots.with_lock(fn(bm) { bm.set("station-a", ["UBOT"]) })
   debug_assert(is_told_bot_notice(bots, "UBOT", "the chat stopped" + NOTICE_MARK), "reported bot notice with NOTICE_MARK is suppressed")
   debug_assert(!is_told_bot_notice(bots, "UBOT", "ordinary bot reply"), "ordinary bot message without NOTICE_MARK is taken")
   debug_assert(!is_told_bot_notice(bots, "UUSER", "person text" + NOTICE_MARK), "non-bot user message is not suppressed")
@@ -210,7 +208,8 @@ test "parity(chat-handover-told): moveOn test hook gates MoveHandle, NOTICE_MARK
   debug_assert(round.length() == 1 && field(round[0], "key") == "k-handover", "MoveHandle keep_sends_fn -> kept_sends_fn round-trips send")
 }
 
-test "parity(chat-handover-moves): MoveScheduler isolates middle chat failure and chat-failures records/clears single-chat failures" {
+test "parity(chat-handover-moves): MoveScheduler isolates middle chat failure and chat-failures records/clears single-chat failures" (w : World) {
+  station_sys::set_world(w)
   let data = w18s_tmp("moves")
   let moved : Array[String] = []
   let mods : Array[station_replica::MoveModule] = [

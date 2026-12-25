@@ -86,7 +86,7 @@ test "desktop multi-window: live notice fronts a new chat synchronously without 
   let link_parse_calls = signals::ref_new(0)
   new_run()
   use_system(sys)
-  let base = sffixture::fixture("home")
+  let base = notice_window_on(sffixture::fixture("home"))
   let left : Array[Int] = []
   let notify_ws2 = nj_notice_json("ws2", "st2", "s-w2", 1.0, "二号工作区对话", "有新回复")
   let shown_list : Array[codec::Json] = [notify_ws2]

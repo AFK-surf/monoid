@@ -242,6 +242,22 @@ fn ClientCore::personal_replace_with_recovery_batch_k(
             Ok(_) => {
               let leave_roots = if replace_target != old_root { [old_root, replace_target] } else { [old_root] }
               self.personal_leave_k(fence, leave_roots, fn(_ : Result[Unit, protocol::CoreError]) -> Unit {
+                // R4 Core-Node E2E fix: clear `st.seen` (populated from the old station chain before recovery)
+                // once the new root is pinned and left roots are recorded, mirroring `cc_personal_begin.pion:711`,
+                // so `personal_standing()` reports `"member"` instead of `"replaced"` when `vault_recover_member_k` runs.
+                if self.personal_fence_broken(fence).is_none() && self.personal_root() == Some(new_root) {
+                  let st = self.lock_writes.personal
+                  if st.seen.length() > 0 {
+                    let sr = lock_entry_hash(codec_to_form(st.seen[0]), native_lock_crypto())
+                    if sr.length() > 0 && (sr == old_root || sr == replace_target || succeeds_roots.contains(sr)) {
+                      if !st.seen_as_landed.contains(sr) {
+                        st.seen_as_landed.push(sr)
+                      }
+                      st.seen = []
+                    }
+                  }
+                  self.pair_told(false, true)
+                }
                 let deliver_bring = fn(retired_delivered : Bool) -> Unit {
                   // P1-4: Wait with a bounded 3s timeout for `personal_bring_k` to deliver the new root to reachable stations.
                   let done_bring = [false]

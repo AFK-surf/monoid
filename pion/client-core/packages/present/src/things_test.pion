@@ -1,0 +1,12 @@
+test "excerpt split search highlights both pairs" {
+  let (shown, marks) = excerpt("intro\n修复登录页的闪退问题", ["登录闪退"])
+  if shown != "修复登录页的闪退问题" || marks != [(2, 4), (6, 8)] { panic("split excerpt") }
+}
+
+test "excerpt never matches spelling or fuzzy in a message" {
+  let (_, a) = excerpt("设置", ["sz"])
+  let (_, b) = excerpt("ChatSearch", ["cs"])
+  if !a.is_empty() || !b.is_empty() { panic("name fallback in message") }
+  let (_, marks) = excerpt("登录页面闪退 ÉQUIPE", ["登录闪退", "équipe"])
+  if marks != [(0, 2), (4, 6), (7, 13)] { panic("unicode marks") }
+}

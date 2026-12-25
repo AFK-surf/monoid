@@ -116,11 +116,56 @@ fn SystemCardsClock::tick(self : SystemCardsClock, d : SystemCardsDeps, now_ms :
   settled
 }
 
-/// A sign-in nobody answered within a day let go (signin.ts `#letGo`): its card closed, its agent told. Whether it was.
-fn signin_expire_due(db : sql_db::Db, now_ms : Int64, id : String, box : host_runtime::Mailbox[Request], notify : (String, String) -> Unit) -> Bool {
+/// A sign-in nobody answered within a day let go (signin.ts `#letGo`), or a finished sign-in whose linked `keep: true`
+/// vault save expired, lost its secret on restart, or settled outside HTTP: its card closed, its outcome queued, its agent told.
+fn signin_expire_due(
+  db : sql_db::Db,
+  now_ms : Int64,
+  id : String,
+  box : host_runtime::Mailbox[Request],
+  notify : (String, String) -> Unit,
+  home : String = "",
+  tell : Option[(String, String) -> Unit] = None,
+  expire_vault : Option[(String, String) -> Option[(String, Bool)]] = None,
+) -> Bool {
   let row = match db.first("SELECT body FROM signin_asks WHERE id=?1 LIMIT 1", [base_codec::json_str(id)]) {
     Ok(Some(r)) => match base_codec::json_parse(text_column(r, "body")) { Ok(b) => b; Err(_) => return false }
     _ => return false
+  }
+  if field(row, "status") == "done" {
+    let save_id = match prop(row, "save") { Str(s) if s != "" => s; _ => return false }
+    match prop(row, "kept") {
+      Null => ()
+      Str(k) if k == "pending" => ()
+      _ => return false
+    }
+    let session = field(row, "session")
+    let ws = match session_ws(db, home, session) { Ok(w) => w; Err(_) => return false }
+    let mut vstatus = match db.first("SELECT status FROM vault_requests WHERE ws=?1 AND id=?2 LIMIT 1", [base_codec::json_str(ws), base_codec::json_str(save_id)]) {
+      Ok(Some(vr)) => text_column(vr, "status")
+      _ => return false
+    }
+    if vstatus == "pending" {
+      match expire_vault {
+        Some(exp) => match exp(ws, save_id) {
+          Some((text, always_notify)) => {
+            if always_notify {
+              match tell { Some(t) => t(session, text); None => notify(session, text) }
+            } else {
+              notify(session, text)
+            }
+            vstatus = match db.first("SELECT status FROM vault_requests WHERE ws=?1 AND id=?2 LIMIT 1", [base_codec::json_str(ws), base_codec::json_str(save_id)]) {
+              Ok(Some(vr)) => text_column(vr, "status")
+              _ => "expired"
+            }
+          }
+          None => return false
+        }
+        None => return false
+      }
+    }
+    if vstatus == "pending" || vstatus == "" { return false }
+    return signin_record_kept(db, now_ms, row, vstatus, box=Some(box)).is_ok()
   }
   if !signin_expired(row, now_ms) { return false }
   if signin_record_state(db, now_ms, row, "expired", close=true, box=Some(box)).is_err() { return false }
@@ -133,7 +178,7 @@ fn signin_expire_due(db : sql_db::Db, now_ms : Int64, id : String, box : host_ru
 /// go was left before and is no one's to answer now, so no agent is told and no chat woken.
 fn Remoting::system_cards(self : Remoting, passwords : Option[host_passwords::PasswordsService], vault : Option[host_vault::VaultDoor], quiet~ : Bool = false) -> SystemCardsDeps {
   let home = home_of(self.data).unwrap_or("")
-  let kinds = ["login", "signin"]
+  let kinds = ["login", "signin", "enroll", "folderOrganize"]
   if vault.is_some() { kinds.push("vault") }
   if passwords.is_some() { kinds.push("password") }
   if self.devices.is_some() { kinds.push("rig"); kinds.push("adb") }
@@ -162,10 +207,24 @@ fn Remoting::system_cards(self : Remoting, passwords : Option[host_passwords::Pa
           _ => false
         }
         ("password", Some(pw), _) => pw.expire_due(id, now_ms, quiet=quiet)
-        ("signin", _, _) => signin_expire_due(self.db, now_ms, id, self.box, notify)
+        ("signin", _, _) => signin_expire_due(
+          self.db,
+          now_ms,
+          id,
+          self.box,
+          notify,
+          home=home,
+          tell=Some(fn(session : String, text : String) -> Unit { self.notify(session, text) }),
+          expire_vault=match vault {
+            Some(v) => Some(fn(ws : String, save_id : String) -> Option[(String, Bool)] { v.expire_pending_request(self.db, ws, save_id, now_ms) })
+            None => None
+          },
+        )
         ("rig", _, Some(dev)) | ("adb", _, Some(dev)) => dev.expire_pending(card.request.kind, id, quiet=quiet)
         // (its card closed and its outcome queued with it; its chat told by a station message kept with it, not quiet)
         ("plugin", _, _) => plugin_ask_expire_due(self.db, self.data, self.box, id, now_ms, quiet)
+        ("enroll", _, _) => enroll_expire_due(self.db, self.box, notify, id, now_ms)
+        ("folderOrganize", _, _) => folder_proposal_expire_due(self.db, self.box, notify, id, now_ms)
         _ => false
       }
     },

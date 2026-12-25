@@ -1,4 +1,5 @@
 import "collections"
+import "comma_ui"
 import "dmath"
 import "paint"
 import "signals"
@@ -52,6 +53,41 @@ pub fn spokes_look(v : view::View) -> Unit {
 }
 
 ///|
+/// The icon that says a chat's state in the Comma look (`state-<kind>`, Invar's own drawings, which stand still), and
+/// `other` in the default one. Read where it is drawn, so it goes with the look.
+/// `kind`: `need`, `check`, `archive`, `offline`, and comma_task_status_node's.
+pub fn state_icon_name(kind : String, other : String) -> String {
+  if comma_look() { "state-" + kind } else { other }
+}
+
+///|
+/// The ink of a state that asks nothing of the viewer: in the Comma look the one all such marks share (waiting,
+/// watching, offline, updating, archived), and `other` in the default one.
+pub fn quiet_state_ink(other : Int64) -> Int64 {
+  if comma_look() { comma_ui::TaskStatus::InProgress.look().1 } else { other }
+}
+
+///|
+/// A chat's state as a mark in the Comma look, `side` across, still, in its state's ink: `"busy"` (a half filled pie)
+/// in the brand blue (`comma_ui::colors().bg_brand_solid`), `"waiting"` (an hourglass), `"watch"` (a clock) and
+/// `"offline"` (a cut signal) in the one quiet ink (`quiet_state_ink`), `"wait"` (it waits on the viewer), `"done"`
+/// and `"alert"` solid, as they ask to be seen.
+pub fn comma_task_status_node(parent : view::View, kind : String, side : Double) -> Unit {
+  let ink = match kind {
+    "busy" => fn() { comma_ui::colors().bg_brand_solid }
+    "waiting" | "watch" | "offline" => fn() { comma_ui::TaskStatus::InProgress.look().1 }
+    "wait" => fn() { comma_ui::TaskStatus::NeedsReview.look().1 }
+    "done" => fn() { comma_ui::TaskStatus::Done.look().1 }
+    "alert" => fn() { comma_ui::TaskStatus::Cancelled.look().1 }
+    _ => return
+  }
+  icon_node(parent, "state-" + kind, side, .By(ink), loc="src/controls/marks_node.pion@ui")
+  .shrink(.Is(0.0), loc="src/controls/marks_node.pion@ui")
+  .points(.Is(false))
+  |> ignore
+}
+
+///|
 /// Of icon `name`, only its parts `parts` (icon_parts'), `size` across, in `tint` as it changes. The node.
 
 pub fn icon_parts_node(parent : view::View, name : String, parts : Array[Int], size : Double, tint : view::Live[Int64], loc~ : String = "") -> view::View {
@@ -61,10 +97,7 @@ pub fn icon_parts_node(parent : view::View, name : String, parts : Array[Int], s
     v
     .width(.Is(Some(size)), loc="src/controls/marks_node.pion@ui")
     .height(.Is(Some(size)), loc="src/controls/marks_node.pion@ui")
-    .shapes(.Is(match icon_numbers(name) {
-      Some(d) => icon_shapes(icon_data_parts(d, parts), size / 24.0, 0x000000FFL)
-      Option::None => []
-    }), loc="src/controls/marks_node.pion@ui")
+    .shapes(.Is(icon_parts_shapes(name, parts, size, 0x000000FFL)), loc="src/controls/marks_node.pion@ui")
     .tint(tint, loc="src/controls/marks_node.pion@ui")
     |> ignore
   }, loc="src/controls/marks_node.pion@ui")
@@ -80,7 +113,7 @@ pub fn drawable_node(parent : view::View, name : String, w : Double, tint? : () 
   let made : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   parent.box(made_for=loc, fn(v) {
     made.v = Some(v)
-    match collections::ordered_map_get_mapkey(drawables.v, name) {
+    match drawable_vector(name) {
       Some(d) => {
         let tinted = match tint {
           Some(f) => signals::untracked(f) is Some(_)
@@ -121,10 +154,15 @@ pub fn drawable_node(parent : view::View, name : String, w : Double, tint? : () 
 
 ///|
 /// The mark of the company that made a model (maker_mark's) as a node, `size` across: the core's `maker` where there
-/// is a mark for it, else its runtime's maker's; the one-colour ones in the page's ink as it is now. The node.
+/// is a mark for it, else its runtime's maker's (`lend`), else the neutral `unknown_maker_icon`; the one-colour ones in
+/// the page's ink as it is now. A list of models by maker passes `lend=false`: a model whose maker has no mark is never
+/// drawn as the maker of the runtime it runs on. The node.
 
-pub fn maker_mark_node(parent : view::View, maker : String, runtime : String, size : Double, loc~ : String = "") -> view::View {
-  let id = maker_of(maker, runtime)
+pub fn maker_mark_node(parent : view::View, maker : String, runtime : String, size : Double, lend~ : Bool = true, loc~ : String = "") -> view::View {
+  let id = maker_of(maker, runtime, lend=lend)
+  if id == "" {
+    return icon_node(parent, unknown_maker_icon, size, .By(fn() { theme().p.text }), loc=loc)
+  }
   if id == "mar" { return place_mark_node(parent, place_mark_name("stillfail", theme().dark), size, loc=loc) }
   if id == "acp" && !has_drawable("maker_acp") {
     return icon_node(parent, "terminal", size, .By(fn() { theme().p.text }), loc="src/controls/marks_node.pion@ui")
@@ -151,6 +189,7 @@ pub fn maker_mark_node_now(parent : view::View, maker : () -> String, runtime : 
     .width(.Is(Some(size)), loc="src/controls/marks_node.pion@ui")
     .sets_together(fn() {
       let id = maker_of(maker(), runtime())
+      if id == "" { return ("", theme().p.text, 0.0) }
       if id == "mar" { return (place_mark_name("stillfail", theme().dark), 0L, 0.0) }
       if mono_makers.contains(id) {
         (id, theme().p.text, v.pixel_scale())
@@ -159,20 +198,33 @@ pub fn maker_mark_node_now(parent : view::View, maker : () -> String, runtime : 
       }
     }, fn(w) {
       let (id, ink, scale) = w
+      if id == "" {
+        let shapes = icon_drawn(unknown_maker_icon, size, 0x000000FFL)
+        v
+        .height(.Is(Some(size)), loc="src/controls/marks_node.pion@ui")
+        .picture(.Is(Option::None), loc="src/controls/marks_node.pion@ui")
+        .shapes(.Is(shapes), loc="src/controls/marks_node.pion@ui")
+        .drawn_as(.Is("/icon/" + unknown_maker_icon + "/"), loc="src/controls/marks_node.pion@ui")
+        .tint(.Is(ink), loc="src/controls/marks_node.pion@ui")
+        |> ignore
+        return
+      }
       let mono = mono_makers.contains(id)
       let key = if id == "stillfail_mark" || id == "stillfail_mark_dark" { id } else { "maker_" + id.replace("-", "_") }
-      match collections::ordered_map_get_mapkey(drawables.v, key) {
+      match drawable_vector(key) {
         Some(d) => {
           v.height(.Is(Some(size * d.h / d.w)), loc="src/controls/marks_node.pion@ui") |> ignore
           if mono {
             v
             .picture(.Is(Option::None), loc="src/controls/marks_node.pion@ui")
             .shapes(.Is(paint::vector_shapes(d, size, scale, tint=0x000000FFL)), loc="src/controls/marks_node.pion@ui")
+            .drawn_as(.Is(""), loc="src/controls/marks_node.pion@ui")
             .tint(.Is(ink), loc="src/controls/marks_node.pion@ui")
             |> ignore
           } else {
             v
             .shapes(.Is([]), loc="src/controls/marks_node.pion@ui")
+            .drawn_as(.Is(""), loc="src/controls/marks_node.pion@ui")
             .tint(.Is(0L), loc="src/controls/marks_node.pion@ui")
             .picture(.Is(Some(d)), loc="src/controls/marks_node.pion@ui")
             |> ignore
@@ -182,6 +234,7 @@ pub fn maker_mark_node_now(parent : view::View, maker : () -> String, runtime : 
         v
         .height(.Is(Some(size)), loc="src/controls/marks_node.pion@ui")
         .shapes(.Is([]), loc="src/controls/marks_node.pion@ui")
+        .drawn_as(.Is(""), loc="src/controls/marks_node.pion@ui")
         .tint(.Is(0L), loc="src/controls/marks_node.pion@ui")
         .picture(.Is(Option::None), loc="src/controls/marks_node.pion@ui")
         |> ignore
@@ -194,13 +247,23 @@ pub fn maker_mark_node_now(parent : view::View, maker : () -> String, runtime : 
 }
 
 ///|
-/// Which maker's mark `maker` (the core's) and `runtime` (its maker's where there is none for it) come to (maker_mark's).
-fn maker_of(maker : String, runtime : String) -> String {
+/// The icon a model's maker is drawn with where it has no mark of its own (a custom API's, the core's "other" makers):
+/// a chip, a model in general, never another company's mark.
+let unknown_maker_icon : String = "cpu"
+
+///|
+/// Which maker's mark `maker` (the core's) and `runtime` (its maker's where there is none for it, unless `lend` is
+/// false) come to (maker_mark's). Returns "" when neither names a known maker mark so callers draw
+/// `unknown_maker_icon` instead of another maker's.
+fn maker_of(maker : String, runtime : String, lend~ : Bool = true) -> String {
   if runtime == "mar" { return "mar" }
-  if maker != "" && collections::ordered_map_contains_mapkey(drawables.v, "maker_" + maker.replace("-", "_")) {
+  if maker != "" && has_drawable("maker_" + maker.replace("-", "_")) {
     maker
+  } else if !lend {
+    ""
   } else {
     match runtime {
+      "claude" => "anthropic"
       "codex" => "openai"
       "dsh" => "dsh"
       "grok" => "xai"
@@ -212,8 +275,9 @@ fn maker_of(maker : String, runtime : String) -> String {
       "copilot" => "github"
       "kiro" => "kiro"
       "fx" => "fx"
+      "vibe" => "mistral"
       "acp" => "acp"
-      _ => "anthropic"
+      _ => ""
     }
   }
 }
@@ -228,12 +292,12 @@ pub fn origin_mark_node(parent : view::View, kind : () -> String, size : Double,
     d
     .width(.Is(Some(size)), loc="src/controls/marks_node.pion@ui")
     .height(.By(fn() {
-      match collections::ordered_map_get_mapkey(drawables.v, name()) {
+      match drawable_vector(name()) {
         Some(v) => Some(size * v.h / v.w)
         Option::None => Some(size)
       }
     }), loc="src/controls/marks_node.pion@ui")
-    .picture(.By(fn() { collections::ordered_map_get_mapkey(drawables.v, name()) }), loc="src/controls/marks_node.pion@ui")
+    .picture(.By(fn() { drawable_vector(name()) }), loc="src/controls/marks_node.pion@ui")
     |> ignore
   }, loc="src/controls/marks_node.pion@ui")
 }
@@ -246,39 +310,50 @@ pub fn origin_mark_node(parent : view::View, kind : () -> String, size : Double,
 pub fn updating_mark_node(parent : view::View, size : Double, color : () -> Int64, loc~ : String = "") -> Unit {
   let pi = 3.141592653589793
   let k = size / 24.0
-  let stroke = icon_stroke * k
   let mid = size / 2.0
-  let window = 13.0 * k
-  let wmid = window / 2.0
-  let length = 8.0 * k
-  let pitch = window + length
-  let arrow = fn(top : Double, ink : Int64) -> Array[paint::Line] {
-    [paint::line([(wmid, top), (wmid, top + length)], width=stroke, color=ink), paint::line([(wmid - 3.0 * k, top + 3.0 * k), (wmid, top), (wmid + 3.0 * k, top + 3.0 * k)], width=stroke, color=ink)]
+  // (its line, its ring across, its window, its arrow's length and its head's reach: in the Comma look those of Invar's
+  // icons, as the states' marks it stands among)
+  let drawn = fn() {
+    let (line, ring, window, length, head) = if comma_look() { (2.25, 18.75, 16.5, 10.125, 4.125) } else { (icon_stroke, coming_ring, 13.0, 8.0, 3.0) }
+    (line * k, ring * k, window * k, length * k, head * k)
   }
-  let top = wmid - length / 2.0
+  let arrow = fn(x : Double, top : Double, length : Double, head : Double, line : Double, ink : Int64) -> Array[paint::Line] {
+    [paint::line([(x, top), (x, top + length)], width=line, color=ink), paint::line([(x - head, top + head), (x, top), (x + head, top + head)], width=line, color=ink)]
+  }
   parent.box(made_for=loc, fn(b) {
     b
     .width(.Is(Some(size)), loc="src/controls/marks_node.pion@ui")
     .height(.Is(Some(size)), loc="src/controls/marks_node.pion@ui")
-    .lines(.By(fn() { [paint::line(paint::arc(mid, mid, coming_ring / 2.0 * k, from=0.0, sweep=2.0 * pi), width=stroke, color=color())] }), loc="src/controls/marks_node.pion@ui")
+    .lines(.By(fn() {
+      let (line, ring, _, _, _) = drawn()
+      [paint::arc_line(mid, mid, ring / 2.0, from=0.0, sweep=2.0 * pi, width=line, color=color())]
+    }), loc="src/controls/marks_node.pion@ui")
     |> ignore
     b.box(fn(w) {
       w
       .over(.Is(true), loc="src/controls/marks_node.pion@ui")
-      .width(.Is(Some(window)), loc="src/controls/marks_node.pion@ui")
-      .height(.Is(Some(window)), loc="src/controls/marks_node.pion@ui")
-      .offset(.Is((mid - wmid, mid - wmid)), loc="src/controls/marks_node.pion@ui")
-      .radius(.Is(window / 2.0), loc="src/controls/marks_node.pion@ui")
+      .width(.By(fn() { Some(drawn().2) }), loc="src/controls/marks_node.pion@ui")
+      .height(.By(fn() { Some(drawn().2) }), loc="src/controls/marks_node.pion@ui")
+      .offset(.By(fn() {
+        let at = mid - drawn().2 / 2.0
+        (at, at)
+      }), loc="src/controls/marks_node.pion@ui")
+      .radius(.By(fn() { drawn().2 / 2.0 }), loc="src/controls/marks_node.pion@ui")
       .clips(.Is(true), loc="src/controls/marks_node.pion@ui")
       |> ignore
       w.box(fn(a) {
         a
-        .width(.Is(Some(window)), loc="src/controls/marks_node.pion@ui")
-        .height(.Is(Some(window + pitch)), loc="src/controls/marks_node.pion@ui")
+        .width(.By(fn() { Some(drawn().2) }), loc="src/controls/marks_node.pion@ui")
+        .height(.By(fn() {
+          let (_, _, window, length, _) = drawn()
+          Some(2.0 * window + length)
+        }), loc="src/controls/marks_node.pion@ui")
         .lines(.By(fn() {
+          let (line, _, window, length, head) = drawn()
           let ink = color()
-          let lines = arrow(top, ink)
-          let next = arrow(top + pitch, ink)
+          let top = (window - length) / 2.0
+          let lines = arrow(window / 2.0, top, length, head, line, ink)
+          let next = arrow(window / 2.0, top + window + length, length, head, line, ink)
           for i in 0..<next.length() {
             lines.push(next[i])
           }
@@ -289,7 +364,8 @@ pub fn updating_mark_node(parent : view::View, size : Double, color : () -> Int6
           let g = if f <= updating_stand { 0.0 } else { (f - updating_stand) / (1.0 - updating_stand) }
           let h = 2.0 - 2.0 * g
           let eased = if g < 0.5 { 4.0 * g * g * g } else { 1.0 - h * h * h / 2.0 }
-          ui::look(dy=-eased * pitch)
+          let (_, _, window, length, _) = signals::untracked(drawn)
+          ui::look(dy=-eased * (window + length))
         }, held=false, loc="src/controls/marks_node.pion@ui")
       }, loc="src/controls/marks_node.pion@ui")
       |> ignore
@@ -347,6 +423,7 @@ fn provider_maker(runtime : String, kind : String, mark : String) -> String {
       "copilot" => "github"
       "kiro" => "kiro"
       "fx" => "fx"
+      "vibe" => "mistral"
       "acp" => "acp"
       "mar" => "mar"
       _ => ""
@@ -360,6 +437,39 @@ fn provider_maker(runtime : String, kind : String, mark : String) -> String {
 /// is none. The node.
 
 pub fn provider_logo_node(parent : view::View, runtime : String, kind : String, size : Double, mark : String, loc~ : String = "") -> view::View {
+  if mark.starts_with("data:image/") {
+    let key = data_image(mark)
+    if key != "" {
+      let corner = look_corner(size * 0.25)
+      return parent.box(made_for=loc, fn(d) {
+        let decoded = fn() {
+          d.image_ask(key, size * d.pixel_scale())
+          d.image_ready(key, size * d.pixel_scale())
+        }
+        d
+        .width(.Is(Some(size)), loc="src/controls/marks_node.pion@ui")
+        .height(.Is(Some(size)), loc="src/controls/marks_node.pion@ui")
+        .radius(.Is(corner), loc="src/controls/marks_node.pion@ui")
+        .lines_up(.Is(Some(.Middle)), loc="src/controls/marks_node.pion@ui")
+        .lies_along(.Is(.Middle), loc="src/controls/marks_node.pion@ui")
+        |> ignore
+        d.show(decoded, at_once=true, fn(p) {
+          p
+          .width(.Is(Some(size)), loc="src/controls/marks_node.pion@ui")
+          .height(.Is(Some(size)), loc="src/controls/marks_node.pion@ui")
+          .radius(.Is(corner), loc="src/controls/marks_node.pion@ui")
+          .image(.By(fn() { Some((key, "", 8192)) }), loc="src/controls/marks_node.pion@ui")
+          .image_covers(.Is(true), loc="src/controls/marks_node.pion@ui")
+          |> ignore
+        }, loc="src/controls/marks_node.pion@ui")
+        |> ignore
+        d.show(fn() { !decoded() }, at_once=true, fn(f) {
+          icon_node(f, "plug", size, .By(fn() { theme().p.text }), loc="src/controls/marks_node.pion@ui") |> ignore
+        }, loc="src/controls/marks_node.pion@ui")
+        |> ignore
+      }, loc="src/controls/marks_node.pion@ui")
+    }
+  }
   if kind == "opencode-go" || mark == "opencode" {
     // (OpenCodeMark: a frame half as wide as its size and two thirds as high)
     return parent.box(made_for=loc, fn(b) {
@@ -392,7 +502,7 @@ pub fn provider_logo_node(parent : view::View, runtime : String, kind : String, 
 
 pub fn tool_mark_node(parent : view::View, mark : String, size : Double, loc~ : String = "") -> Unit {
   let name = "tool_" + mark.replace("-", "_")
-  if mark == "" || !collections::ordered_map_contains_mapkey(drawables.v, name) {
+  if mark == "" || !has_drawable(name) {
     station_mark_node(loc=loc, parent, fn() { "" }, fn() { "glyph:terminal" }, size, fn() { theme().p.muted }, fn() { 0 })
     return
   }

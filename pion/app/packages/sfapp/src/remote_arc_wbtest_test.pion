@@ -1,0 +1,345 @@
+import "collections"
+import "sf"
+import "sfbase"
+import "sfdesk"
+import "sfpages"
+import "ui"
+
+// 远程 on a desktop's wide frame as a browser's workspace (Arc's): sfbase's remote_space, sfpages' remote_arc_node,
+// sfapp's tape_shell peek.
+
+///|
+/// 远程's workspace's tabs' pages, in the sidebar's order.
+fn arc_pages() -> Array[sfbase::Page] {
+  collections::arr_map(sfbase::remote_space_tabs("ws1"), fn(t) { t.page })
+}
+
+///|
+/// The tab showing page `p` (its key), "" for none.
+fn arc_id(p : sfbase::Page) -> String {
+  match collections::arr_find_first(sfbase::remote_space_tabs("ws1"), fn(t) { t.page == p }) {
+    Some(t) => t.id
+    Option::None => ""
+  }
+}
+
+///|
+/// The wide frame, windows of their own able to open, 远程 in place (remote_live_desk's, then the rail's 远程).
+fn arc_desk() -> (ui::Tester, sfbase::Source) {
+  let (t, src) = remote_live_desk()
+  t.click(.Button, label="远程")
+  t.run_for(ui::move_most_ms)
+  (t, src)
+}
+
+///|
+test "大屏 远程 as a browser's workspace: its launchpad first, no screen joined by itself; what it opens a tab there, never a window; tabs kept as another is shown; 固定, 清理, ⌘T ⌘W ⌘⇧] ⌘⇧[ and ⌘\\ the sidebar folded" {
+  let (t, src) = arc_desk()
+  ignore(src)
+  if sfbase::app.nav.top() != .Place("remote") { panic("the rail's 远程: its place") }
+  if sfbase::remote_space_active("ws1") != "" || !sfbase::remote_space_tabs("ws1").is_empty() { panic("its launchpad first, no tab") }
+  // (nothing open: its list beside the machines all the same, as the chats' is; no 所有机器 at its foot)
+  if t.find("在线机器 (2)") is Option::None { panic("its machines") }
+  if !remote_band_new_seen(t) || t.find("所有机器") is Some(_) { panic("its list always under its band's 新建, no 所有机器") }
+  if t.corner_faults() != [] { panic("bare corners: " + t.corner_faults().join("; ")) }
+  // the launchpad's Willow's line, then its 新建终端: a tab there, shown, no window
+  launcher_connect(t, "Willow", "新建终端")
+  if t.windows_beside().length() != 0 { panic("新建终端: no window of its own") }
+  if sfbase::app.nav.top() != .Place("remote") { panic("新建终端: 远程 stays") }
+  let tabs = sfbase::remote_space_tabs("ws1")
+  if tabs.length() != 1 || !(tabs[0].page is sfbase::Page::Terminal(_)) || sfbase::remote_space_active("ws1") != tabs[0].id { panic("新建终端: its tab shown") }
+  if !remote_band_new_seen(t) { panic("a tab open: its list") }
+  // a screen opened from it: another tab, shown; the terminal's kept
+  let desk = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })
+  sfbase::open_page(desk)
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside().length() != 0 || arc_pages().length() != 2 || sfbase::remote_space_active("ws1") != arc_id(desk) { panic("the desktop: a tab shown, none in a window") }
+  if !sfbase::remote_space_has(sfbase::remote_space_tabs("ws1")[0].page) { panic("the terminal kept behind") }
+  // 清理: today's tabs of no bookmark closed, the launchpad shown; the terminal opened again, shown
+  let term_page = sfbase::remote_space_tabs("ws1")[0].page
+  if t.find("已打开") is Option::None { panic("已打开 in the list") }
+  t.click(.Button, label="关闭本地未固定标签（不结束远端进程）")
+  t.run_for(ui::move_most_ms)
+  if arc_pages().length() != 0 || sfbase::remote_space_active("ws1") != "" { panic("清理: every tab of today closed") }
+  let term_id = sfbase::remote_space_open("ws1", term_page)
+  t.run_for(ui::move_most_ms)
+  if arc_pages().length() != 1 || sfbase::remote_space_active("ws1") != term_id { panic("the terminal again, shown") }
+  // no tab shown: the machines; ⌘⇧] and ⌘⇧[: the tab, round; ⌘W: it closed; ⌘T: the machines' panel, the tab shown kept
+  sfbase::remote_space_select("ws1", "")
+  t.run_for(ui::move_most_ms)
+  t.tap_text("已打开")
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_active("ws1") != "" || t.find("在线机器 (2)") is Option::None { panic("no tab shown: the machines") }
+  t.key(ui::key_of_char(']'), mods=ui::mod_cmd | ui::mod_shift_key)
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_active("ws1") != term_id { panic("⌘⇧]: the tab") }
+  t.key(ui::key_of_char('['), mods=ui::mod_cmd | ui::mod_shift_key)
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_active("ws1") != term_id { panic("⌘⇧[: round to the one tab") }
+  // ⌘W: the tab shown closed (the keyboard in the list: a terminal shown takes it, its keys its own)
+  t.tap_text("已打开")
+  sfbase::remote_space_select("ws1", term_id)
+  t.run_for(ui::move_most_ms)
+  ignore(ui::view_action("remote.tab_close"))
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_tabs("ws1").is_empty() || sfbase::remote_space_active("ws1") != "" { panic("⌘W: the tab closed, the launchpad: \{sfbase::remote_space_tabs("ws1").length()}") }
+  if !remote_band_new_seen(t) { panic("the last tab closed: its list all the same") }
+  sfbase::open_page(desk)
+  t.run_for(ui::move_most_ms)
+  t.click(.Link, label="Willow 的桌面")
+  t.run_for(ui::move_most_ms)
+  // (⌘T from the list: a screen shown takes the keyboard, its keys its own)
+  t.tap_text("已打开")
+  sfbase::remote_space_select("ws1", arc_id(desk))
+  t.run_for(ui::move_most_ms)
+  ignore(ui::view_action("remote.tab_new"))
+  t.run_for(ui::move_most_ms)
+  // (⌘T: 连接远程's page the canvas, no panel over anything, the desktop's tab kept in the list)
+  if !remote_connect_up() || sf::presenting() || sfbase::remote_space_tabs("ws1").length() != 1 || t.find("在线机器 (2)") is Option::None { panic("⌘T: the machines' page, the tab kept") }
+  // (its tab's line pressed: shown again)
+  t.click(.Link, label="Willow 的桌面")
+  t.run_for(ui::move_most_ms)
+  if remote_connect_up() || sfbase::remote_space_active("ws1") != arc_id(desk) { panic("its line: the tab shown again") }
+  // ⌘\: the sidebar folded, the canvas the pane's whole
+  sfdesk::wide.folded.set(true)
+  t.run_for(ui::move_most_ms)
+  if remote_band_new_seen(t) { panic("folded: no sidebar") }
+  if sfbase::app.nav.top() != .Place("remote") { panic("folded: 远程 stays") }
+}
+
+///|
+test "大屏 远程 a tab's keys at its bar's end: 在新窗口打开 then 关闭标签, nothing else; another shown, both kept; the one shown closed, the next shown, what it held let go of" {
+  let (t, _src) = arc_desk()
+  let term = sfbase::Page::Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" })
+  let desk = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })
+  let a = sfbase::remote_space_open("ws1", term)
+  let b = sfbase::remote_space_open("ws1", desk)
+  sfbase::remote_space_select("ws1", a)
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_active("ws1") != a { panic("the terminal shown") }
+  let open_in = collections::opt_unwrap(t.query(.Button, label="在新窗口打开"))
+  let close = collections::opt_unwrap(t.query(.Button, label="关闭标签"))
+  if !(open_in.rect.0 < close.rect.0) { panic("在新窗口打开 before 关闭标签, its × the outermost") }
+  for words in ["并排分屏", "交换左右", "关闭分屏", "固定到顶部"] {
+    if t.query(.Button, label=words) is Some(_) { panic("no " + words + " at its bar's end") }
+  }
+  if t.corner_faults() != [] { panic("corners: " + t.corner_faults().join("; ")) }
+  // the desktop shown: the terminal kept
+  sfbase::remote_space_select("ws1", b)
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_has(term) || !sfbase::remote_space_has(desk) { panic("both still held") }
+  // 关闭标签 on the desktop: the terminal shown, the desktop let go of
+  t.click(.Button, label="关闭标签")
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_active("ws1") != a || sfbase::remote_space_has(desk) || sfbase::remote_space_tabs("ws1").length() != 1 { panic("closed: the terminal shown, the desktop let go of") }
+}
+
+///|
+test "大屏 远程: a tab handed to a window of its own and taken back (收入远程标签栏): what it shows never let go of either way" {
+  let (t, _src) = arc_desk()
+  let desk = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })
+  let id = sfbase::remote_space_open("ws1", desk)
+  t.run_for(ui::move_most_ms)
+  // 在新窗口打开: its window, the tab gone, the screen held by the window
+  if !sfbase::open_window(desk) { panic("its window opens") }
+  sfbase::remote_space_detach("ws1", id)
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside().length() != 1 || !sfbase::remote_space_tabs("ws1").is_empty() { panic("handed to its window") }
+  if !sfbase::window_has_screen("ws1/st1", "desktop") { panic("the window holds the screen") }
+  if t.query(.Link, label="Willow 的桌面") is Option::None || t.find("↗") is Option::None { panic("the list's 已打开 lists its window, ↗ beside it") }
+  // 收入远程标签栏: the window closed, a tab again, 远程 in place
+  if !sfbase::window_take_back(desk) { panic("taken back") }
+  sfbase::window_page_on_top(desk)
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside().length() != 0 { panic("its window closed") }
+  if arc_pages() != [desk] || sfbase::app.nav.top() != .Place("remote") || sfbase::remote_space_active("ws1") != arc_id(desk) { panic("a tab of 远程's again, shown") }
+}
+
+///|
+test "大屏 远程: another account's tabs never listed, let go of as it leaves" {
+  let (t, _src) = arc_desk()
+  let desk = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })
+  sfbase::remote_space_open("ws1", desk) |> ignore
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_tabs("ws1").length() != 1 { panic("acct-a's tab") }
+  if !collections::arr_any(sfdesk::remote_live_offered(), fn(o) { o.label == "Willow 的桌面" }) { panic("⌘K offers the tab") }
+  sfbase::workspace_owner_set("ws1", "acct-b")
+  sfbase::accounts_subs_sync(["acct-b"])
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_tabs("ws1").is_empty() || sfbase::remote_space_active("ws1") != "" { panic("acct-b sees none of acct-a's") }
+  if !sfbase::remote_space_all().is_empty() { panic("⌘K offers none of acct-a's") }
+  ignore(sf::theme())
+  ignore(sfpages::remote_live_count())
+}
+
+///|
+test "大屏 远程: a sign-in's screen in 远程's tabs; back on the chats, the sidebar's foot line and the rail's count say it; the line pressed, 远程 with it shown; gone by itself, its tab gone, nothing counted" {
+  let (t, src) = arc_desk()
+  let sign = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:T1", title: "登录 GitHub", until_gone: true })
+  let id = sfbase::remote_space_open("ws1", sign)
+  t.run_for(ui::move_most_ms)
+  sfbase::go_place("chats", kept=true) |> ignore
+  t.run_for(ui::move_most_ms)
+  if sfdesk::remote_open_count(src) != 1 { panic("the rail's count: the tab") }
+  if t.query(.Button, label="登录中") is Option::None { panic("the sidebar's foot line says the sign-in") }
+  t.click(.Button, label="登录中")
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.top() != .Place("remote") || sfbase::remote_space_active("ws1") != id { panic("pressed: 远程, the tab shown") }
+  // (its sign-in ended unseen: screen.pion's gone, as what is kept going is let go of)
+  sfbase::go_place("chats", kept=true) |> ignore
+  t.run_for(ui::move_most_ms)
+  sfbase::remote_space_evict_screen("ws1/st1", "browser:T1")
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_tabs("ws1").is_empty() || sfbase::remote_space_has(sign) { panic("gone: its tab gone") }
+  if sfdesk::remote_open_count(src) != 0 || t.query(.Button, label="登录中") is Some(_) { panic("gone: nothing counted, no line") }
+}
+
+///|
+test "大屏 远程 in Comma's look: its launchpad, its sidebar of tabs with a tab shown: no corner off its ladder nor out of its corner's" {
+  sf::set_comma_look(true)
+  let (t, _src) = arc_desk()
+  let launch_faults = t.corner_faults()
+  let term = sfbase::Page::Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" })
+  let desk = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })
+  let a = sfbase::remote_space_open("ws1", term)
+  sfbase::remote_space_open("ws1", desk) |> ignore
+  sfbase::remote_space_select("ws1", a)
+  t.run_for(ui::move_most_ms)
+  let tab_faults = t.corner_faults()
+  sf::set_comma_look(false)
+  if launch_faults != [] { panic("Comma launchpad corners: " + launch_faults.join("; ")) }
+  if tab_faults != [] { panic("Comma tabs corners: " + tab_faults.join("; ")) }
+}
+
+///|
+test "大屏 远程 from a chat in view: its tabs (a sign-in's, a desktop) shown again in 远程 from the foot's 登录中 and ⌘K, never beside the chat; a sign-in's screen opened filling the screen a tab of 远程's, never the chat's panel" {
+  let (t, _src) = remote_live_desk()
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let sign = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:T1", title: "登录 GitHub", until_gone: true })
+  let desk = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })
+  let sign_id = sfbase::remote_space_open("ws1", sign)
+  let desk_id = sfbase::remote_space_open("ws1", desk)
+  let in_chat = fn() {
+    sfbase::open_chat(r)
+    t.run_for(ui::move_most_ms)
+    if !(sfbase::app.nav.top() is .Chat(_)) { panic("the chat on top") }
+  }
+  // the foot's 登录中, the chat on top: 远程, its tab shown
+  in_chat()
+  t.click(.Button, label="登录中")
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.top() != .Place("remote") || sfbase::remote_space_active("ws1") != sign_id { panic("登录中: 远程, the sign-in's tab shown, not beside the chat") }
+  if t.windows_beside() != [] { panic("登录中: no window of its own") }
+  // ⌘K's tab, the chat on top: 远程, its tab shown
+  in_chat()
+  match collections::arr_find_first(sfdesk::remote_live_offered(), fn(o) { o.label == "Willow 的桌面" }) {
+    Some(o) => (o.run)()
+    Option::None => panic("⌘K offers the desktop's tab")
+  }
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.top() != .Place("remote") || sfbase::remote_space_active("ws1") != desk_id { panic("⌘K: 远程, the desktop's tab shown, not beside the chat") }
+  // a sign-in's screen opened from the chat, filling the screen (no window of its own): a tab of 远程's
+  in_chat()
+  t.ctx().set_full_screen(true)
+  t.run_for(ui::move_most_ms)
+  let sign2 = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:T2", title: "登录 Slack", until_gone: true })
+  sfbase::open_page(sign2)
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside() != [] { panic("filling the screen: no window of its own") }
+  if sfbase::app.nav.top() != .Place("remote") || !sfbase::remote_space_has(sign2) || sfbase::remote_space_active("ws1") != collections::opt_unwrap(collections::arr_find_first(sfbase::remote_space_tabs("ws1"), fn(x) { x.page == sign2 })).id { panic("the sign-in's screen: a tab of 远程's, shown") }
+}
+
+///|
+test "大屏 远程: hovering an open tab hides its station note beside ×; the rail count matches the active workspace" {
+  let (t, src) = arc_desk()
+  let desk = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })
+  sfbase::remote_space_open("ws1", desk) |> ignore
+  // Opening a tab in another workspace must not inflate the current workspace's rail badge.
+  sfbase::remote_space_open("ws-other", sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws-other/st9", screen: "desktop", title: "Other 桌面", until_gone: false })) |> ignore
+  t.run_for(ui::move_most_ms)
+  if sfdesk::remote_open_count(src) != 1 { panic("rail count included another workspace's tab: \{sfdesk::remote_open_count(src)}") }
+  let row = collections::opt_unwrap(t.query(.Link, label="Willow 的桌面"))
+  let in_row = fn(r : ui::TextRun) { r.text == "Willow" && r.top >= row.rect.1 - 1.0 && r.bottom <= row.rect.1 + row.rect.3 + 1.0 && r.x0 >= row.rect.0 && r.x1 <= row.rect.0 + row.rect.2 }
+  if !(collections::arr_iter(t.text_runs()).any(in_row)) { panic("unhovered open tab should show its station name") }
+  t.move_to(row.rect.0 + row.rect.2 / 2.0, row.rect.1 + row.rect.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="关闭标签 Willow 的桌面") is Option::None { panic("hovering open tab should show close button") }
+  if collections::arr_iter(t.text_runs()).any(in_row) { panic("hovering open tab should hide station note beside ×") }
+}
+
+///|
+test "大屏 远程: with no folders, an open tab drags straight onto 已固定 with a 2pt seam and 固定 hint, and stays pinned with empty folder" {
+  let (t, src) = arc_desk()
+  let desk = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })
+  let tab_id = sfbase::remote_space_open("ws1", desk)
+  t.run_for(ui::move_most_ms)
+  let row = collections::opt_unwrap(t.query(.Link, label="Willow 的桌面"))
+  let head = collections::opt_unwrap(collections::arr_iter(t.text_runs()).find_first(fn(r) { r.text == "已固定" }))
+  let sx = row.rect.0 + row.rect.2 / 2.0
+  let sy = row.rect.1 + row.rect.3 / 2.0
+  let hx = head.x0 + 20.0
+  let hy = (head.top + head.bottom) / 2.0
+  t.hold_drag(sx, sy, hx, hy)
+  t.run_for(ui::move_most_ms)
+  if !(collections::arr_iter(t.drawn_rects()).any(fn(r) { r.4 == sf::theme().p.accent && r.3 == 2.0 && r.2 > 100.0 })) {
+    panic("dragging open tab over 已固定 should draw a 2pt accent insertion seam")
+  }
+  if t.find(sf::t("web-main.chat.pin")) is Option::None {
+    panic("dragging open tab over 已固定 should show pin hint on drag card")
+  }
+  t.release(hx, hy)
+  t.run_for(ui::move_most_ms)
+  let items = sfbase::remote_records(src, "ws1").1
+  if items.length() != 1 || items[0].folder != "" || items[0].realm != "personal" {
+    panic("expected 1 top-level personal pinned item, got \{items.length()}")
+  }
+  let bound = match sfbase::remote_item_tab(src, "ws1", items[0]) {
+    Some(x) => x.id
+    Option::None => ""
+  }
+  if bound != tab_id {
+    panic("pinned item should stay bound to its running tab: got \{bound}, want \{tab_id}")
+  }
+  let rows = collections::arr_filter(t.all(.Link), fn(l) { l.label == "Willow 的桌面" && !l.hidden })
+  if rows.length() != 1 {
+    panic("top-level pinned item should appear once under 已固定 (not duplicated under 已打开): \{rows.length()}")
+  }
+  let head_after = collections::opt_unwrap(collections::arr_iter(t.text_runs()).find_first(fn(r) { r.text == "已固定" }))
+  let open_after = collections::opt_unwrap(collections::arr_iter(t.text_runs()).find_first(fn(r) { r.text == "已打开" }))
+  let ry = rows[0].rect.1
+  if !(ry > head_after.top && ry < open_after.top) {
+    panic("pinned item should sit between 已固定 and 已打开: y=\{ry} head=\{head_after.top} open=\{open_after.top}")
+  }
+  t.right_click(rows[0].rect.0 + rows[0].rect.2 / 2.0, rows[0].rect.1 + rows[0].rect.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-main.chat.unpin")) is Option::None {
+    panic("top-level pinned item menu should offer 取消固定")
+  }
+}
+
+///|
+test "大屏 远程's canvas bar: a bookmark's tab's close its −, 断开 (its tab ended, the bookmark kept); a tab of 已打开's its ×, 关闭标签, one step" {
+  let (t, src) = fdesk("place-remote-folders")
+  let bar_key = fn(label : String) { collections::arr_find_first(t.all(.Button), fn(b) { b.label == label && !b.hidden && b.rect.0 > 460.0 }) }
+  // (Willow's desktop shown, its bookmark's: −)
+  if sfbase::remote_space_active("ws1") != ftab(f_desk) { panic("Willow's desktop shown") }
+  if bar_key("断开") is Option::None || bar_key("关闭标签") is Some(_) { panic("a bookmark's tab: −, 断开") }
+  // (~/still.fail of 已打开 shown: ×, 关闭标签)
+  t.click(.Link, label="~/still.fail")
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_active("ws1") != ftab(f_term) { panic("~/still.fail shown") }
+  if bar_key("关闭标签") is Option::None || bar_key("断开") is Some(_) { panic("a tab of 已打开: ×, 关闭标签") }
+  t.click(.Button, label="关闭标签")
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_has(f_term) { panic("关闭标签: closed at once") }
+  // (back to Willow's desktop: its − ends its tab, the bookmark kept)
+  t.click(.Link, label="Willow 的桌面")
+  t.run_for(ui::move_most_ms)
+  match bar_key("断开") {
+    Some(k) => t.tap(k.rect.0 + k.rect.2 / 2.0, k.rect.1 + k.rect.3 / 2.0)
+    Option::None => panic("Willow's desktop again: −")
+  }
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_has(f_desk) || fnamed(src, "Willow 的桌面") is Option::None { panic("断开: its tab ended, the bookmark kept") }
+}

@@ -1,0 +1,85 @@
+// A runtime updated from the station's pages while its agents run (hub.ts `runtimeUpdated`): Codex's app-servers are
+// codex_accounts_test.pion's.
+
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "station_drivers"
+import "station_sys"
+
+// Chat `key` on `runtime`, its process's runner said beside it as this station keeps it (`write_who`).
+fn rrt_chat(w : World, d : PltDoor, key : String, kind : station_drivers::RuntimeKind, runner : Int = 4242) -> (String, () -> Bool) {
+  let runtime = station_drivers::runtime_kind_to_str(kind)
+  debug_assert(d.db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES(?1,'ember',?1,?2,'p','/w',?1,1,1)", [base_codec::json_str(key), base_codec::json_str(runtime)]).is_ok(), "a chat")
+  let runners = station_drivers::runners_dir(d.owner.data, "/")
+  station_sys::set_world(w)
+  debug_assert(station_sys::mkdir_p(runners), "runners")
+  let id = station_drivers::runner_id(kind, key)
+  debug_assert(station_sys::write_file_mode(runners + "/" + id + ".json", ("{\"runner\":" + runner.to_string() + ",\"pid\":" + runner.to_string() + "}").to_bytes(), 384, false), "its runner")
+  let spec = warm_spec(kind)
+  debug_assert(write_who(runners, id, runner, spec, "sig").is_ok(), "who it runs as")
+  let taken_up = fn() -> Bool { runs_as(runners, id, spec, "sig") }
+  debug_assert(taken_up(), "taken up before the update")
+  (id, taken_up)
+}
+
+test "a Claude Code updated under a turn is started again after it, and one with no turn ends now" (w : World) {
+  let d = plt_open(w, "runtime-replaced", [])
+  let owner = d.owner
+  let (id, taken_up) = rrt_chat(w, d, "c-1", station_drivers::RuntimeKind::Claude)
+  let r = we_mk_runner(id, -1L)
+  owner.warm.set("c-1", r)
+  owner.active.set("c-1", Running::{ ..dpe_run(1L, []), turn: "t-1" })
+  let _ = runtime_changed(d.db, owner, "claude", true, true)
+  debug_assert(!host_runtime::cancelled(r.stop) && r.signature == "", "its turn goes on; the next opens the new one")
+  debug_assert(!taken_up(), "nor does the next station's")
+  let _ = owner.active.remove("c-1")
+  r.idle_at = 5L
+  let _ = runtime_changed(d.db, owner, "claude", true, true)
+  debug_assert(host_runtime::cancelled(r.stop), "one with no turn ends now")
+  d.db.close()
+}
+
+test "an idle process of a runtime replaced is waited for, never taken up again, and its background work known lost" (w : World) {
+  let d = plt_open(w, "runtime-replaced-idle", [])
+  let owner = d.owner
+  let (id, taken_up) = rrt_chat(w, d, "c-1", station_drivers::RuntimeKind::Claude)
+  let r = we_mk_runner(id, 5L)
+  r.holding_background = true
+  owner.warm.set("c-1", r)
+  debug_assert(d.db.exec("INSERT INTO turns(id,session_key,kind,outcome,declared,wait_seconds,started_at,ended_at) VALUES('t','c-1','input','completed','waiting',1800,1000,2000)").is_ok(), "waiting on its background work")
+  owner.waiting.set("c-1", WaitingTimer::{ due_mono_ms: 1800000L, seconds: 1800L })
+  let _ = runtime_changed(d.db, owner, "claude", true, true)
+  debug_assert(host_runtime::cancelled(r.stop), "told to end")
+  // (the message delivered in the same step finds it here, and a runner found left behind runs the old program)
+  debug_assert(owner.warm.contains("c-1") && !owner.left.contains(id), "still here until it has: the next waits for it")
+  debug_assert(!taken_up(), "its runner is not taken up again")
+  wake_lost_background(d.db, owner, "c-1", r.stamp, 7000L)
+  debug_assert(match owner.waiting.get("c-1") { Some(t) => t.due_mono_ms == 7000L; None => false }, "its chat goes on at once, not once the wait is over")
+  d.db.close()
+}
+
+test "a runner left behind by a runtime replaced that does not end is not taken up again" (w : World) {
+  let d = plt_open(w, "runtime-replaced-left", [])
+  // (its record names no start, so it is let be: this process stands in for one that is alive)
+  let (id, taken_up) = rrt_chat(w, d, "c-1", station_drivers::RuntimeKind::Claude, runner=host_shim::pid())
+  d.owner.left.set(id, LeftRunner::{ due: 99999L, key: "c-1", agent: "" })
+  let _ = runtime_changed(d.db, d.owner, "claude", true, true)
+  debug_assert(d.owner.left.contains(id), "it has not ended")
+  debug_assert(!taken_up(), "and the next turn starts the new program")
+  d.db.close()
+}
+
+test "Qoder updated: what failed for want of it is tried again, and other agents' processes are let be" (w : World) {
+  let d = plt_open(w, "runtime-replaced-qoder", [])
+  let owner = d.owner
+  let (id, taken_up) = rrt_chat(w, d, "q-1", station_drivers::RuntimeKind::Acp)
+  let r = we_mk_runner(id, 5L)
+  owner.warm.set("q-1", r)
+  let _ = rrt_chat(w, d, "q-2", station_drivers::RuntimeKind::Acp)
+  owner.failed_input.set("q-2", "no qodercli")
+  debug_assert(runtime_changed(d.db, owner, "qoder", true, true) == ["q-2"], "tried again")
+  debug_assert(!owner.failed_input.contains("q-2"), "no longer failed")
+  debug_assert(!host_runtime::cancelled(r.stop) && r.signature == "sig" && taken_up(), "a process of any custom agent goes on")
+  d.db.close()
+}

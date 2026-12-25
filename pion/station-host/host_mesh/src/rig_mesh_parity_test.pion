@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests for `station/test/rig-mesh.test.ts` (all 3 cases):
 // 1. First bind fails -> not retried before 1000 ms backoff, retried at 1000 ms, succeeds and starts accepting.
 // 2. Rig stops while waiting to rebind -> backoff doubles 1s->2s->...->30s cap and stopping prevents further binds.
@@ -27,7 +28,8 @@ fn rig_mesh_plain_env() -> BindEnv {
   BindEnv::of(None, None, None, None)
 }
 
-test "parity(rig-mesh): a rig's mesh whose first bind fails is bound again after the backoff, and serves" {
+test "parity(rig-mesh): a rig's mesh whose first bind fails is bound again after the backoff, and serves" (w : World) {
+  station_sys::set_world(w)
   let p = rig_mesh_test_plane("first-fail")
   let env = rig_mesh_plain_env()
   let mut now = 1000L
@@ -69,7 +71,8 @@ test "parity(rig-mesh): a rig's mesh whose first bind fails is bound again after
   debug_assert(p.net.accepting != 0L, "the rig's mesh takes connections once bound")
 }
 
-test "parity(rig-mesh): a rig that stops while its mesh waits to be bound again is not bound again, and backoff doubles up to 30s" {
+test "parity(rig-mesh): a rig that stops while its mesh waits to be bound again is not bound again, and backoff doubles up to 30s" (w : World) {
+  station_sys::set_world(w)
   let p = rig_mesh_test_plane("stop-backoff")
   let env = rig_mesh_plain_env()
   let mut now = 1000L
@@ -113,7 +116,8 @@ test "parity(rig-mesh): a rig that stops while its mesh waits to be bound again 
   debug_assert(p.net.accepting == 0L, "stopped rig never accepts")
 }
 
-test "parity(rig-mesh): a rig's endpoint that gives no more connections is closed and bound again after the backoff" {
+test "parity(rig-mesh): a rig's endpoint that gives no more connections is closed and bound again after the backoff" (w : World) {
+  station_sys::set_world(w)
   let p = rig_mesh_test_plane("accept-ended")
   let env = rig_mesh_plain_env()
   let mut now = 1000L

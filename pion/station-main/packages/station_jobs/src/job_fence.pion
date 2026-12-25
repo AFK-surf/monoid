@@ -7,9 +7,6 @@
 // with `--expand-environment=no` and, where systemd-run refuses it, without, taken only where its shell said
 // AGENT_SCOPE_PROBE_WORD back as given (systemd-run expands a scope's words from 258), and jobs go as it went.
 
-/// The oom_score_adj a job's processes start with (memory.ts OOM_FIRST).
-pub let JOB_OOM_SCORE : Int = 500
-
 /// linux-cgroup.ts FENCE: $0..$3 the job shell's own, $4 its script, $5 the marker, $6 the killed note, then the
 /// fence's argv.
 pub let JOB_FENCE : String = "{ echo 500 >/proc/self/oom_score_adj; } 2>/dev/null\n" +
@@ -17,7 +14,7 @@ pub let JOB_FENCE : String = "{ echo 500 >/proc/self/oom_score_adj; } 2>/dev/nul
 "shift 6\n" +
 "\"$@\" /bin/sh -c ': >\"$0\" && exec \"$@\"' \"$m\" /bin/sh -c \"$i\" \"$n\" \"$c\" \"$e\" \"$l\"\n" +
 "code=$?\n" +
-"if [ -e \"$m\" ]; then rm -f \"$m\"; if [ ! -e \"$e\" ]; then if [ \"$code\" = 137 ]; then printf '%s\\n' \"$k\" >>\"$l\"; fi; printf '%s' \"$code\" >\"$e.tmp\" && mv -f \"$e.tmp\" \"$e\"; fi; exit \"$code\"; fi\n" +
+"if [ -e \"$m\" ]; then rm -f \"$m\"; if [ ! -e \"$e\" ] && [ \"$code\" != 143 ]; then if [ \"$code\" = 137 ]; then printf '%s\\n' \"$k\" >>\"$l\"; fi; printf '%s' \"$code\" >\"$e.tmp\" && mv -f \"$e.tmp\" \"$e\"; fi; exit \"$code\"; fi\n" +
 "exec /bin/sh -c \"$i\" \"$n\" \"$c\" \"$e\" \"$l\""
 
 /// linux-cgroup.ts LIMIT_ALIGN: the kernel keeps memory.max and memory.high in whole pages (4, 16 or 64 KiB).
@@ -162,8 +159,8 @@ fn mib_rounded(bytes : Int64) -> String {
 }
 
 /// linux-cgroup.ts killedNote: at the job's own ceiling, or (`total`) at all the jobs' together.
-pub fn job_killed_note(limits : JobMemoryLimits, total : Option[Int64] = None) -> String {
-  let own = "[still.fail] killed (SIGKILL), most likely by the kernel at this job's memory ceiling of " + mib_rounded(limits.max) + " MiB"
+pub fn job_killed_note(limits : JobMemoryLimits, total : Option[Int64] = None, said_as : String = "still.fail") -> String {
+  let own = "[" + said_as + "] killed (SIGKILL), most likely by the kernel at this job's memory ceiling of " + mib_rounded(limits.max) + " MiB"
   match total {
     Some(t) => own + " or at all jobs' together of " + mib_rounded(t) + " MiB"
     None => own
@@ -242,10 +239,10 @@ pub fn job_fence_for(fence : JobFence, own : JobResourceLimits) -> JobFence {
 
 /// A lasting job's shell arguments (`lasting_job_args`) under `fence` where there is one, its marker beside its exit
 /// file (jobs.ts `scopeFile`).
-pub fn lasting_job_args_under(fence : Option[JobFence], command : String, exit_path : String, log_path : String) -> Array[String] {
-  let base = lasting_job_args(command, exit_path, log_path)
+pub fn lasting_job_args_under(fence : Option[JobFence], command : String, exit_path : String, log_path : String, windows : Bool = false, said_as : String = "still.fail") -> Array[String] {
+  let base = lasting_job_args(command, exit_path, log_path, windows)
   match fence {
-    Some(f) => fenced_job_args(base, f.argv, exit_path + ".scope", job_killed_note(f.limits, f.total))
+    Some(f) => fenced_job_args(base, f.argv, exit_path + ".scope", job_killed_note(f.limits, f.total, said_as=said_as))
     None => base
   }
 }
@@ -885,6 +882,10 @@ test "a job's own fence stays within the station's" {
   let args = lasting_job_args_under(Some(own), "make", "/jobs/exit/j1", "/l")
   if args[8] != job_killed_note(own.limits, total=Some(gib * 14L)) || !args.contains("MemoryMax=4294967296") {
     panic("the job's shell under its own fence")
+  }
+  let named = lasting_job_args_under(Some(own), "make", "/jobs/exit/j1", "/l", said_as="monoid")
+  if !named[8].starts_with("[monoid] killed (SIGKILL)") {
+    panic("the note under the product's name: " + named[8])
   }
 }
 

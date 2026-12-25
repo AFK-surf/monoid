@@ -1,0 +1,68 @@
+{
+  "excludeExtensions": [
+    ".cjs",
+    ".lean",
+    ".md",
+    ".mjs",
+    ".py",
+    ".sh",
+    ".spthy",
+    ".ts"
+  ],
+  "station": {
+    "toolchain": "pion/station/TOOLCHAIN",
+    "sources": [
+      "pion/station/**",
+      "pion/station-main/**",
+      "pion/rules/**",
+      "pion/base/**"
+    ],
+    "locks": [
+      "pion/station/**/pion.lock",
+      "pion/station-main/**/pion.lock",
+      "pion/station-test-harness/**/pion.lock"
+    ]
+  },
+  "host": {
+    "toolchain": "pion/station/TOOLCHAIN",
+    "sources": [
+      "pion/station/**",
+      "pion/station-main/**",
+      "pion/station-host/**",
+      "pion/tools/codecgen/packages/codecgen_rt/**",
+      "pion/tools/codecgen/pion.toml",
+      "pion/sched/packages/sched_core/**",
+      "pion/rules/**",
+      "pion/base/**"
+    ],
+    "locks": [
+      "pion/station-host/**/pion.lock"
+    ]
+  },
+  "core": {
+    "toolchain": "pion/app/TOOLCHAIN",
+    "sources": [
+      "pion/client-core/pion.toml",
+      "pion/client-core/pion.lock",
+      "pion/client-core/packages/**",
+      "pion/base/**",
+      "pion/rules/**"
+    ],
+    "locks": [
+      "pion/client-core/**/pion.lock",
+      "pion/base/**/pion.lock",
+      "pion/rules/**/pion.lock"
+    ]
+  },
+  "updater": {
+    "toolchain": "pion/station/TOOLCHAIN",
+    "sources": [
+      "pion/updater/**",
+      "pion/base/pion.toml",
+      "pion/base/packages/base_codec/**"
+    ],
+    "locks": [
+      "pion/updater/**/pion.lock"
+    ]
+  }
+}

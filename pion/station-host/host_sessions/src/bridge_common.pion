@@ -10,14 +10,32 @@ import "station_drivers"
 // `dsh`, `cursor`, `copilot` (`copilot->cursor` hosting), and `pi`.
 
 let BRIDGE_HANDSHAKE_TIMEOUT_US : Int64 = 30000000L
-let BRIDGE_STDERR_TAIL_MAX : Int = 2048
+// What a DeepSeek Harness that could not mount the station's tools fails with; its chat is told `station.dsh.noTools`.
+let DSH_NO_TOOLS : String = "dsh could not mount station tools"
+let BRIDGE_STDERR_TAIL_MAX : Int = 8192
+let BRIDGE_STDERR_FORMAT_MAX : Int = 1200
+
+// `s` cut to its last `max` UTF-8 characters, never starting inside a multi-byte sequence.
+fn tail_chars(s : String, max : Int) -> String {
+  if max <= 0 || s == "" { return "" }
+  let mut n = 0
+  let mut i = s.length()
+  while i > 0 {
+    i -= 1
+    if (s.code_unit_at(i) & 0xC0) == 0x80 { continue }
+    n += 1
+    if n == max { return s.slice(i, s.length()) }
+  }
+  s
+}
 
 struct StderrTail {
   mut buf : String
+  mut truncated : Bool
 }
 
 fn StderrTail::new() -> StderrTail {
-  StderrTail::{ buf: "" }
+  StderrTail::{ buf: "", truncated: false }
 }
 
 fn StderrTail::push(self : StderrTail, bytes : Bytes) -> Unit {
@@ -25,7 +43,12 @@ fn StderrTail::push(self : StderrTail, bytes : Bytes) -> Unit {
   if chunk == "" { return }
   let combined = self.buf + chunk
   if combined.length() > BRIDGE_STDERR_TAIL_MAX {
-    self.buf = combined.slice(combined.length() - BRIDGE_STDERR_TAIL_MAX, combined.length())
+    let mut start = combined.length() - BRIDGE_STDERR_TAIL_MAX
+    while start < combined.length() && (combined.code_unit_at(start) & 0xC0) == 0x80 {
+      start += 1
+    }
+    self.buf = combined.slice(start, combined.length())
+    self.truncated = true
   } else {
     self.buf = combined
   }
@@ -37,7 +60,9 @@ fn StderrTail::format(self : StderrTail, base : String, redact : Array[String]) 
   if tail == "" {
     clean_base
   } else {
-    clean_base + " (stderr: " + head_chars(tail, 512) + ")"
+    let shown = tail_chars(tail, BRIDGE_STDERR_FORMAT_MAX)
+    let prefix = if self.truncated || shown.length() < tail.length() { "…" } else { "" }
+    clean_base + " (stderr: " + prefix + shown + ")"
   }
 }
 
@@ -105,7 +130,7 @@ fn BridgeProcess::next(self : BridgeProcess) -> Result[BridgeRead, String] {
   match (self.io.read)()? {
     Out(bytes) => { let (lines, taken) = self.scanner.push(bytes); Ok(BridgeRead::BridgeLines(lines, taken)) }
     ErrorStream(b) => Ok(BridgeRead::BridgeStderr(b))
-    Closed => Ok(BridgeRead::BridgeGone)
+    Exited(_) | Closed => Ok(BridgeRead::BridgeGone)
     Idle => Ok(BridgeRead::BridgeNothing)
   }
 }
@@ -183,8 +208,8 @@ fn bridge_redact_str(s : String, tokens : Array[String]) -> String {
   out
 }
 
-fn bridge_emit_live(input : RunnerInput, event_json : String, redact_tokens : Array[String]) -> Result[Unit, String] {
-  let _ = slide_mid_turn_wait_by_data(input.data, input.key)
+fn bridge_emit_live(input : RunnerInput, event_json : String, redact_tokens : Array[String]) -> Unit {
+  let _ = slide_mid_turn_wait_input(input)
   let event = bridge_redact_str(event_json, redact_tokens)
   let key_json = base_codec::json_stringify(base_codec::json_str(input.key))
   let payload = "{\"session\":" + key_json + ",\"event\":" + event + "}"
@@ -192,7 +217,6 @@ fn bridge_emit_live(input : RunnerInput, event_json : String, redact_tokens : Ar
   let _ = input.report(Request::LiveEvent(own_str(input.key), own_str(step)))
   // Sessions has the step. The local HTTP stream can close before the runner is handed over.
   let _ = input.events.try_send(host_http::Publication::{ name: "live", data: payload })
-  Ok(())
 }
 
 enum BridgeTurnOutcome {
@@ -219,9 +243,11 @@ fn bridge_emit_events(
     let kind = jval_str_field(ev, "type")
     if kind == "live" {
       match ev.get("event") {
-        Some(inner) => bridge_emit_live(input, js_json::stringify(inner), redact_tokens)?
+        Some(inner) => bridge_emit_live(input, js_json::stringify(inner), redact_tokens)
         None => ()
       }
+    } else if kind == "toolsLost" {
+      let _ = input.report(Request::ToolsLost(input.key, input.turn, bridge_redact_str(jval_str_field(ev, "why"), redact_tokens)))
     } else if kind == "compacted" {
       let _ = input.report(Request::Compacted(input.key, input.turn))
     } else if kind == "turnEnded" {
@@ -313,7 +339,7 @@ fn parse_direct_open_reply(kind : station_drivers::RuntimeKind, line : String) -
     Some(Null) | None => ()
     Some(Str(s)) if s != "" => {
       if kind is station_drivers::RuntimeKind::Dsh && field(j, "lacks") == "tools" {
-        return Some(Err("dsh could not mount station tools: " + s))
+        return Some(Err(DSH_NO_TOOLS + ": " + s))
       }
       return Some(Err(s))
     }
@@ -321,7 +347,7 @@ fn parse_direct_open_reply(kind : station_drivers::RuntimeKind, line : String) -
       let msg = field(err_v, "message")
       let detail = if msg != "" { msg } else { base_codec::json_stringify(err_v) }
       if kind is station_drivers::RuntimeKind::Dsh && field(j, "lacks") == "tools" {
-        return Some(Err("dsh could not mount station tools: " + detail))
+        return Some(Err(DSH_NO_TOOLS + ": " + detail))
       }
       return Some(Err(detail))
     }
@@ -406,17 +432,24 @@ fn run_bridge_runtime(
   prompt : String,
   stop : host_runtime::CancelToken,
   input : RunnerInput,
+  leaving~ : RenewalStop = STATION_RENEWALS,
 ) -> Result[Unit, (TurnFailKind, String)] {
   let fail_kind : Array[TurnFailKind] = [TurnFailKind::Other]
-  let res = match spec.runtime {
-    station_drivers::RuntimeKind::Dsh => run_dsh_turn(w, spec, prompt, stop, input, fail_kind=fail_kind)
-    station_drivers::RuntimeKind::Cursor => run_cursor_bridge_turn(w, spec, prompt, stop, input, "Cursor", fail_kind=fail_kind)
-    station_drivers::RuntimeKind::Copilot => run_copilot_turn(w, spec, prompt, stop, input, fail_kind=fail_kind)
-    station_drivers::RuntimeKind::Pi => run_pi_turn(w, spec, prompt, stop, input, fail_kind=fail_kind)
-    _ => Err("unsupported bridge wire runtime")
+  let run = fn(spec : station_drivers::DriverLaunchSpec) -> Result[Unit, String] {
+    match spec.runtime {
+      station_drivers::RuntimeKind::Dsh => run_dsh_turn(w, spec, prompt, stop, input, fail_kind=fail_kind)
+      station_drivers::RuntimeKind::Cursor => run_cursor_bridge_turn(w, spec, prompt, stop, input, "Cursor", fail_kind=fail_kind)
+      station_drivers::RuntimeKind::Copilot => run_copilot_turn(w, spec, prompt, stop, input, fail_kind=fail_kind)
+      station_drivers::RuntimeKind::Pi => run_pi_turn(w, spec, prompt, stop, input, fail_kind=fail_kind)
+      _ => Err("unsupported bridge wire runtime")
+    }
+  }
+  let res = match run(spec) {
+    Err(e) if bridge_goes_afresh(e, leaving) && !host_runtime::cancelled(stop) => run(bridge_spec_afresh(spec, input.resume, new_id(w)))
+    first => first
   }
   match res {
     Ok(_) => Ok(())
-    Err(msg) => Err((fail_kind[0], msg))
+    Err(msg) => Err((fail_kind[0], bridge_open_said(msg)))
   }
 }

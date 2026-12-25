@@ -139,7 +139,7 @@ pub fn dsh_deepseek_effort(effort : Option[String]) -> Option[String] {
 
 /// Models that read images, by key (`station/src/accounts/models.ts` `VISION`).
 fn vision_models() -> Array[String] {
-  ["deepseek-v4.1-flash", "glm-5.3-flash", "kimi-k3", "omen-alpha", "qwen3.8-flash"]
+  ["deepseek-v4.1-flash", "glm-5.3-flash", "k3.2-flash", "kimi-k3", "kimi-k3.2-flash", "omen-alpha", "qwen3.8-flash"]
 }
 
 /// Aligned with `station/src/accounts/models.ts` `seesImages` (`VISION` set + `claude-` family).
@@ -549,16 +549,6 @@ pub fn encode_cursor_steer(seq : Int, text : String) -> String {
   ) + "\n"
 }
 
-/// Cursor `cancel` frame (`cursor.ts:265`).
-pub fn encode_cursor_cancel(seq : Int) -> String {
-  base_codec::json_stringify(
-    base_codec::json_obj([
-      ("id", base_codec::json_str("cancel:" + seq.to_string())),
-      ("op", base_codec::json_str("cancel")),
-    ]),
-  ) + "\n"
-}
-
 /// Copilot `compact` frame (`copilot.ts:349`).
 pub fn encode_copilot_compact(req_id : String) -> String {
   base_codec::json_stringify(
@@ -628,19 +618,9 @@ pub fn encode_pi_steer(seq : Int, text : String) -> String {
   ) + "\n"
 }
 
-/// Pi `abort` cancel frame (`pi.ts:264`).
-pub fn encode_pi_cancel(seq : Int) -> String {
-  base_codec::json_stringify(
-    base_codec::json_obj([
-      ("id", base_codec::json_str("abort:" + seq.to_string())),
-      ("type", base_codec::json_str("abort")),
-    ]),
-  ) + "\n"
-}
-
 /// 1:1 aligned with `station/src/sessions/actor.ts` `isNonSessionOpenError`:
 /// Returns true when opening a session failed for a non-conversation cause (timeout,
-/// missing binary/SDK, unmounted station tools, not signed in, network/auth/refused/
+/// missing binary/SDK, unsupported model, unmounted station tools, not signed in, network/auth/refused/
 /// blocked/rate_limit/overloaded), so the persisted `runtime_session_id` MUST NOT be cleared.
 pub fn is_non_session_open_error(err_msg : String) -> Bool {
   let lower = station_common::ascii_lower(err_msg)
@@ -654,7 +634,8 @@ pub fn is_non_session_open_error(err_msg : String) -> Bool {
   || station_common::str_contains(lower, "not signed in")
   || station_common::str_contains(lower, "mount station tools")
   || station_common::str_contains(lower, "cannot borrow")
-  || station_common::str_contains(lower, "stopped while borrowing") {
+  || station_common::str_contains(lower, "stopped while borrowing")
+  || station_common::str_contains(lower, "model_unsupported") {
     return true
   }
   match failure_of(err_msg, FailureWords::empty()) {

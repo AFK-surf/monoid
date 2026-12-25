@@ -3,7 +3,7 @@
 // unpushed (> 14 days, archived into a verified git bundle before deletion). Used both by `Upkeep` (once per day) and
 // by `relieveRepos` (unthrottled on candidate clones before checking whether any unpushed branches remain).
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readdir, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve as absolute } from "node:path";
 import { startEnv } from "./agent-env.ts";
 import { wall } from "./fibers.ts";
@@ -209,11 +209,11 @@ function runGit(dir: string, args: string[], timeoutMs: number, background: bool
       for (const name of Object.keys(env)) {
         if (name.toUpperCase().startsWith("GIT_")) delete env[name];
       }
-      env.LC_ALL = "C";
       env.GIT_DISCOVERY_ACROSS_FILESYSTEM = "1";
     } else {
       env.GIT_CEILING_DIRECTORIES = dirname(absolute(dir));
     }
+    env.LC_ALL = "C";
     env.GIT_NO_LAZY_FETCH = "1";
     env.GIT_TERMINAL_PROMPT = "0";
     env.GIT_SSH_COMMAND = "ssh -oBatchMode=yes -oStrictHostKeyChecking=accept-new";
@@ -630,8 +630,48 @@ async function isPartialClone(repoPath: string, git: RepoGitRun): Promise<boolea
   return false;
 }
 
-/// The first git whose `pack-objects` takes `--stdin-packs`, which the roll-up needs.
-const STDIN_PACKS_GIT = "2.32";
+/// Git stores v1 offsets before each SHA-1. In v2 the offset tables follow the IDs and CRCs.
+/// Match the entire layout, including both trailing hashes, before taking any IDs.
+export function parsePackIndexOids(buf: Uint8Array): string[] | null {
+  const data = Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength);
+  if (data.length < 1064) return null;
+  const v2 = data.readUInt32BE(0) === 0xff744f63;
+  if (v2 && data.readUInt32BE(4) !== 2) return null;
+  let count = 0;
+  for (let i = 0; i < 256; i++) {
+    const next = data.readUInt32BE((v2 ? 8 : 0) + i * 4);
+    if (next < count) return null;
+    count = next;
+  }
+  if (!v2) {
+    if (1024 + count * 24 + 40 !== data.length) return null;
+    return Array.from({ length: count }, (_, i) => data.toString("hex", 1028 + i * 24, 1048 + i * 24));
+  }
+  for (const width of [20, 32]) {
+    const offsets = 1032 + count * (width + 4);
+    const end = offsets + count * 4;
+    if (end + 2 * width > data.length) continue;
+    let large = 0;
+    for (let pos = offsets; pos < end; pos += 4) if (data[pos]! >= 128) large++;
+    if (end + large * 8 + 2 * width === data.length) {
+      return Array.from({ length: count }, (_, i) => data.toString("hex", 1032 + i * width, 1032 + (i + 1) * width));
+    }
+  }
+  return null;
+}
+
+async function listLooseObjectOids(repoPath: string): Promise<string[]> {
+  const objects = join(repoPath, ".git", "objects");
+  const oids: string[] = [];
+  for (const dir of (await readdir(objects).catch(() => [] as string[])).sort()) {
+    if (!/^[0-9a-f]{2}$/.test(dir)) continue;
+    for (const name of (await readdir(join(objects, dir)).catch(() => [] as string[])).sort()) {
+      if (/^(?:[0-9a-f]{38}|[0-9a-f]{62})$/.test(name)) oids.push(dir + name);
+    }
+  }
+  return oids;
+}
+
 /// What a pack is made of on disk, its index first: git no longer reads a pack once its index is gone.
 const PACK_EXTS = [".idx", ".pack", ".rev", ".bitmap", ".promisor", ".mtimes"] as const;
 
@@ -731,6 +771,7 @@ export async function rollUpPacks(
   const taken = await packsToRollUp(packDir);
   const loose = await hasLoose(repoPath);
   let failed: string | null = null;
+  let useStdinPacks = true;
   const published = new Set<string>();
   for (const [promisor, groupPacks] of [[true, taken.promisor], [false, taken.other]] as const) {
     const packs = promisor ? groupPacks : groupPacks.filter((b) => !published.has(b));
@@ -740,21 +781,61 @@ export async function rollUpPacks(
       failed = "fatal: roll-up timed out";
       break;
     }
-    const made = await git(
-      repoPath,
-      [...REPACK_MEMORY_ARGS, "pack-objects", "--stdin-packs", ...(promisor ? [] : ["--unpacked"]), "--local", "--delta-base-offset", "--non-empty", "--quiet", join(packDir, "pack")],
-      rem,
-      true,
-      packs.map((b) => `${b}.pack\n`).join(""),
-    );
+    const prefix = [...REPACK_MEMORY_ARGS, "pack-objects"];
+    const suffix = ["--local", "--delta-base-offset", "--non-empty", "--quiet", join(packDir, "pack")];
+    let made: RepoGitResult | undefined;
+    if (useStdinPacks) {
+      made = await git(
+        repoPath,
+        [...prefix, "--stdin-packs", ...(promisor ? [] : ["--unpacked"]), ...suffix],
+        rem,
+        true,
+        packs.map((b) => `${b}.pack\n`).join(""),
+      );
+      if (!made.ok && !made.stdoutTruncated && /stdin-packs/.test(made.stderr ?? "") && /unknown option|usage:/.test(made.stderr ?? "")) {
+        useStdinPacks = false;
+        made = undefined;
+      }
+    }
+    if (!made) {
+      if (remainingMs() <= 0) {
+        failed = "fatal: roll-up timed out";
+        break;
+      }
+      const lines: string[] = [];
+      for (const base of packs) {
+        const ids = await readFile(join(packDir, `${base}.idx`)).then(parsePackIndexOids, () => null);
+        if (!ids) {
+          failed = `fatal: could not read pack index ${base}.idx`;
+          break;
+        }
+        if (ids.length) lines.push(ids.join("\n"));
+      }
+      if (failed) break;
+      if (!promisor) {
+        const looseIds = await listLooseObjectOids(repoPath);
+        if (looseIds.length) lines.push(looseIds.join("\n"));
+      }
+      if (!lines.length) {
+        if (!packs.length) continue;
+        failed = "fatal: pack-objects made no pack";
+        break;
+      }
+      const input = lines.join("\n") + "\n";
+      const left = remainingMs();
+      if (left <= 0) {
+        failed = "fatal: roll-up timed out";
+        break;
+      }
+      made = await git(repoPath, [...prefix, ...suffix], left, true, input);
+    }
     if (made.stdoutTruncated) {
       failed = "fatal: pack-objects output exceeded capture limit";
       break;
     }
     const names = made.stdout.trim().split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== "");
     if (!made.ok || names.length === 0 || names.some((n) => !/^[0-9a-f]{40,64}$/.test(n))) {
-      const refused = /stdin-packs/.test(made.stderr ?? "") && /unknown option|usage:/.test(made.stderr ?? "");
-      failed = refused ? `fatal: pack-objects takes no --stdin-packs: git ${STDIN_PACKS_GIT} or newer is needed` : (made.stderr || "fatal: pack-objects made no pack");
+      failed = made.stderr || "fatal: pack-objects made no pack";
       break;
     }
     const newBases = new Set(names.map((n) => `pack-${n}`));

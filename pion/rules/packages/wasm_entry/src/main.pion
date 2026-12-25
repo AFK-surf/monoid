@@ -1233,6 +1233,51 @@ pub extern "C" fn wasm_browser_listing_ok() -> Int {
   write_out_json(opt_str_json(vault::browser_listing_ok(kind, modes, hosts)))
 }
 
+pub extern "C" fn wasm_vault_reset_text() -> Int {
+  let j = match parse_in_json() {
+    Ok(v) => v
+    Err(e) => return write_out_str("!" + e)
+  }
+  match vault::vault_reset_text(j) {
+    Ok(s) => write_out_str(s)
+    Err(e) => write_out_str("!" + e)
+  }
+}
+
+pub extern "C" fn wasm_vault_reset_ok() -> Int {
+  let j = match parse_in_json() {
+    Ok(v) => Some(v)
+    Err(_) => return write_out_json(form::Json::Str("a vault reset record is JSON"))
+  }
+  let lv = parse_lock_view(form::json_field(j, "lock"))
+  let rec = match form::json_field(j, "record") {
+    Some(x) => x
+    None => form::Json::Null
+  }
+  write_out_json(opt_str_json(vault::vault_reset_ok(lv, rec, host_vault_crypto())))
+}
+
+pub extern "C" fn wasm_vault_reset_history_ok() -> Int {
+  let j = match parse_in_json() {
+    Ok(v) => Some(v)
+    Err(_) => return write_out_json(form::Json::Str("a vault reset record is JSON"))
+  }
+  let ws = j_str(form::json_field(j, "ws"))
+  let sub = j_str(form::json_field(j, "sub"))
+  let chain = j_arr(form::json_field(j, "chain"))
+  let rec = match form::json_field(j, "record") {
+    Some(x) => x
+    None => form::Json::Null
+  }
+  let lc = host_lock_crypto()
+  let p = match lock::fold_person(chain, sub, lc) {
+    Ok(res) => res
+    Err(e) => return write_out_json(form::Json::Str(lock::error_msg(e)))
+  }
+  let signers = lock::person_signer_history(chain, lc)
+  write_out_json(opt_str_json(vault::vault_reset_history_ok(ws, sub, p.genesis, signers, rec, host_vault_crypto())))
+}
+
 pub extern "C" fn wasm_signer_of() -> Int {
   let j = match parse_in_json() {
     Ok(v) => Some(v)
@@ -1442,6 +1487,21 @@ pub extern "C" fn wasm_roster_moved() -> Int {
   write_out_json(roster_json(lock::roster_moved(ws, chain, chains, bodies, without, host_lock_crypto())))
 }
 
+fn successors_into(out : Array[(String, form::Json)], st : lock::State4) -> Array[(String, form::Json)] {
+  // Only where there are any: a state without a succession reads as it always did.
+  if st.successors.length() > 0 {
+    let xs : Array[form::Json] = []
+    let mut i = 0
+    while i < st.successors.length() {
+      let (f, n) = st.successors[i]
+      xs.push(form::Json::Obj([("from", form::Json::Str(f)), ("successor", form::Json::Str(n))]))
+      i = i + 1
+    }
+    out.push(("successors", form::Json::Arr(xs)))
+  }
+  out
+}
+
 pub extern "C" fn wasm_state4() -> Int {
   let j = match parse_in_json() {
     Ok(v) => Some(v)
@@ -1454,11 +1514,11 @@ pub extern "C" fn wasm_state4() -> Int {
   let now = j_num(form::json_field(j, "now"))
   let st = lock::state4(ws, root, chains, bodies, now, host_lock_crypto())
   let h = alloc_lock_handle(st.lock)
-  write_out_json(form::Json::Obj([
+  write_out_json(form::Json::Obj(successors_into([
     ("on", form::Json::Str(st.on)),
     ("state", state_json(st.lock)),
     ("handle", form::Json::Num(h.to_double())),
-  ]))
+  ], st)))
 }
 
 pub extern "C" fn wasm_state4_carried(h_id : Int) -> Int {
@@ -1480,12 +1540,12 @@ pub extern "C" fn wasm_state4_carried(h_id : Int) -> Int {
   let now = j_num(form::json_field(j, "now"))
   let st = lock::state4_carried(ws, m, chains, bodies, now, host_lock_crypto())
   let lh = alloc_lock_handle(st.lock)
-  write_out_json(form::Json::Obj([
+  write_out_json(form::Json::Obj(successors_into([
     ("on", form::Json::Str(st.on)),
     ("state", state_json(st.lock)),
     ("handle", form::Json::Num(lh.to_double())),
     ("root_in", form::Json::Bool(st.root_in)),
-  ]))
+  ], st)))
 }
 
 pub extern "C" fn wasm_linear(h : Int) -> Int {
@@ -1537,12 +1597,33 @@ pub extern "C" fn wasm_state4_moved() -> Int {
   let now = j_num(form::json_field(j, "now"))
   let st = lock::state4_moved(ws, chain, chains, bodies, now, host_lock_crypto())
   let lh = alloc_lock_handle(st.lock)
-  write_out_json(form::Json::Obj([
+  write_out_json(form::Json::Obj(successors_into([
     ("on", form::Json::Str(st.on)),
     ("state", state_json(st.lock)),
     ("handle", form::Json::Num(lh.to_double())),
     ("root_in", form::Json::Bool(st.root_in)),
-  ]))
+  ], st)))
+}
+
+/// `lock::moved_return_ok`: `{state, handle}` of the linear chain that follows, or `{refusal}`.
+pub extern "C" fn wasm_moved_return_ok() -> Int {
+  let j = match parse_in_json() {
+    Ok(v) => Some(v)
+    Err(e) => return write_out_json(form::Json::Obj([("refusal", form::Json::Str(e))]))
+  }
+  let ws = j_str(form::json_field(j, "ws"))
+  let old_chain = j_arr(form::json_field(j, "old"))
+  let new_chain = j_arr(form::json_field(j, "new"))
+  let chains = j_chains(form::json_field(j, "chains"))
+  let bodies = j_arr(form::json_field(j, "bodies"))
+  let now = j_num(form::json_field(j, "now"))
+  match lock::moved_return_ok(ws, old_chain, new_chain, chains, bodies, now, host_lock_crypto()) {
+    Ok(st) => {
+      let h = alloc_lock_handle(st)
+      write_out_json(form::Json::Obj([("state", state_json(st)), ("handle", form::Json::Num(h.to_double()))]))
+    }
+    Err(e) => write_out_json(form::Json::Obj([("refusal", form::Json::Str(lock::error_msg(e)))]))
+  }
 }
 
 pub extern "C" fn wasm_bind_digest() -> Int {

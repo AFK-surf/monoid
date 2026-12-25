@@ -147,7 +147,7 @@ fn Remoting::clear_lead_mirror(self : Remoting, ws : String, station : String, c
   let reply = self.pending(fn(answer : Result[host_mesh::PeerAnswer,String]) -> Unit {
     match answer { Err(e) => io_eprintln(w,"could not clear the previous leader on " + station + ": " + e); _ => () }
   })
-  let _ = plane.ask_to(Some(ws),station,message,None,reply)
+  let _ = plane.try_enqueue_ask_to(Some(ws),station,message,None,reply)
 }
 
 // Best-effort async unbind for remote / handed-over surviving children when their parent session is deleted.
@@ -167,6 +167,6 @@ fn Remoting::unbind_remote_children(self : Remoting, ws : String, parent_key : S
     let reply = self.pending(fn(answer : Result[host_mesh::PeerAnswer, String]) -> Unit {
       match answer { Err(e) => io_eprintln(w, "could not unbind remote child " + child + " on " + station + ": " + e); _ => () }
     })
-    let _ = plane.ask_to(eff_ws, station, message, None, reply)
+    let _ = plane.try_enqueue_ask_to(eff_ws, station, message, None, reply)
   }
 }

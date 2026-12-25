@@ -261,7 +261,7 @@ test("the root's person's own logs, as a station tells them: both while `~root` 
 // a core too old for is told it of each connection with its member (serve.ts `admission`'s `told`), by the rule
 // `movedTooOld` goes by (`movedFloor`), and told again as the state in force changes with the connection open. Until
 // 2026-11-15 it was told only whether the chain moved: a core under ROOT_OUT_FROM_BUILD where the root's person was out
-// was told to update by Node's routes and answered by the program's (round 24 of apps/mbui/e2e/locks-moved.ts).
+// was told to update by Node's routes and answered by the program's (round 24 of the MoonBit app's e2e/locks-moved.ts).
 test("the reader is told the floor of a connection's workspace: MOVED_FROM_BUILD where its chain moved, ROOT_OUT_FROM_BUILD once the root's person is out of `~root`, told again as she goes out with the connection open", async (t) => {
   const key = new GrantKey("k");
   const { w, c } = setUp([key.jwk]);
@@ -276,7 +276,7 @@ test("the reader is told the floor of a connection's workspace: MOVED_FROM_BUILD
     const now = v === null ? null : { email: v.email, moved, floor };
     if (JSON.stringify(told.at(-1)) !== JSON.stringify(now)) told.push(now);
   } } as unknown as Served;
-  const admin = { handle: async () => json(200, "{}"), readers: { names: new Map() } } as unknown as Admin;
+  const admin = { handle: async () => json(200, "{}"), saw: () => {}, readers: { names: new Map() } } as unknown as Admin;
   void (async () => {
     const conn = await at.accept();
     if (!conn) return;

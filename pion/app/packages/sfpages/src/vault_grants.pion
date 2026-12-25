@@ -1,0 +1,294 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "signals"
+import "utf16"
+import "view"
+
+// 当前授权: the grants the workspace's stations hold now, a section a secret (by the core's `vaultGrants`, grouped by
+// item; its vault beside its name on its one line), each grant a settings row of two lines: its chat (or the station's
+// shared one, 本 Station 共享 with 自动复用 beside it) and when it ends; under them where and how it is given and how often
+// it was used. Pressed, a menu of 调整期限 (its rule and the ends its item allows, in a panel), 撤回 (asked first) and,
+// where its chat holds more than one, 撤回此会话全部授权; 撤回全部 at a secret's head where more than one may be taken
+// back; more than five of a secret folded under 展开其余 N 条. Stations offline said first in a line of their own, what
+// that means in a panel (their grants not shown, never taken as none). A secret's page shows its own grants the same way
+// (vault_grant_rows_node, vault_item.pion). Every change is the core's call (`vault.revokeGrant`, `vault.amendGrant`):
+// signed by this device, or refused saying where.
+
+let vg_loc : String = "src/sfpages/vault_grants.pion@stillfail"
+
+// How many of a secret's grants are shown before 展开其余 N 条.
+let VG_FOLD : Int = 5
+
+///|
+/// The core's `vaultGrants` of `ws` (of one secret, `vault` and `item`, where they are said).
+fn vault_grants_of(core : settings::Core, ws : () -> String, vault? : String, item? : String) -> () -> Option[codec::Json] {
+  let vault = match vault { Some(x) => x, None => "" }
+  let item = match item { Some(x) => x, None => "" }
+  fn() {
+    let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]
+    if vault != "" {
+      pairs.push(("vault", settings::str(vault)))
+      pairs.push(("item", settings::str(item)))
+    }
+    (core.topic)("vaultGrants", collections::ordered_map_from_array(pairs)).get().value
+  }
+}
+
+///|
+/// The page's blocks, as `g` says them: stations offline, this device unable to sign a change, the secrets each.
+fn vault_grants_keys(g : Option[codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  match g {
+    Option::None => return ["waiting"]
+    Some(_) => ()
+  }
+  if settings::items(g, "offlineStations").length() > 0 {
+    out.push("offline")
+  }
+  let items = settings::items(g, "items")
+  if !settings::flag(g, "canSign") && collections::arr_iter(items).any(fn(x) {
+    collections::arr_iter(settings::items(Some(x), "grants")).any(fn(r) { !settings::flag(Some(r), "plain") && settings::flag(Some(r), "canRevoke") })
+  }) {
+    out.push("needs-app")
+  }
+  if items.length() == 0 {
+    if !settings::flag(g, "loading") {
+      out.push("empty")
+    }
+    return out
+  }
+  for x in items {
+    out.push("item/" + settings::text(Some(x), "key"))
+  }
+  out
+}
+
+///|
+/// 当前授权 (VaultGrants) made once as nodes in node `v` (page_node, as vault_items_node is).
+pub fn vault_grants_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
+  let ws = fn() { here().workspace }
+  let g = vault_grants_of(core, ws)
+  let blocks = signals::computed(fn(_) { vault_grants_keys(g()) }, loc=vg_loc)
+  sf::page_node(v, fn() { sf::t("web-pages.vault.grants.title") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, fn() {
+    lock_live(core, ws())
+    blocks.get()
+  }, fn(b, key) {
+    vault_grants_block(b, core, ws, g, key)
+  })
+}
+
+///|
+/// A block `key` (vault_grants_keys') of 当前授权 in `b`.
+fn vault_grants_block(b : view::View, core : settings::Core, ws : () -> String, g : () -> Option[codec::Json], key : String) -> Unit {
+  match key {
+    "waiting" => ()
+    "offline" => vault_grants_offline_node(b, g)
+    "needs-app" => sf::page_note_node(b, fn() { sf::t("web-pages.vault.grants.needsApp") }, loc=vg_loc)
+    "empty" => sf::narrow_card_node(b, fn(k) { sf::words_node(k, fn() { sf::t("web-pages.vault.grants.empty") }, fn() { sf::card_muted }, loc=vg_loc) |> ignore }, loc=vg_loc)
+    k if k.starts_with("item/") => {
+      let id = utf16::exact_view(k, start=5)
+      let group = fn() { collections::arr_iter(settings::items(g(), "items")).find_first(fn(x) { settings::text(Some(x), "key") == id }) }
+      vault_grant_group_node(b, core, ws, group, fn() { settings::flag(g(), "canSign") })
+    }
+    _ => ()
+  }
+}
+
+///|
+/// Stations offline, a line of its own (`g`: the core's `vaultGrants`): how many, 查看 at its end in amber; pressed,
+/// which and what that means in a panel.
+pub fn vault_grants_offline_node(b : view::View, g : () -> Option[codec::Json]) -> Unit {
+  let n = fn() { settings::items(g(), "offlineStations").length() }
+  sf::group_node(b, fn(gr) {
+    sf::link_row_node(gr, fn() { sf::t("web-pages.vault.grants.offlineShort", args=[("n", n().to_string())]) }, fn() {
+      let said = signals::untracked(fn() { settings::text(g(), "offlineText") })
+      open_dialog_nodes(sf::t("web-pages.vault.grants.offlineTitle"), fn(v, _) {
+        sf::words_node(v, fn() { said }, fn() { sf::pg_note }, loc=vg_loc) |> ignore
+      }, fn(v, shut) {
+        sf::foot_spacer_node(v, loc=vg_loc)
+        sf::button_node(v, fn() { sf::t("common.close") }, fn() { shut() }, loc=vg_loc) |> ignore
+      })
+    }, value=fn() { sf::t("web-pages.vault.grants.offlineView") }, value_warn=fn() { true }, loc=vg_loc)
+  }, loc=vg_loc)
+}
+
+///|
+/// A secret's grants (`group`, as it is now) under its name in `b`: its vault said where the grants are of more than
+/// one, 撤回全部 at its head where more than one may be taken back.
+fn vault_grant_group_node(b : view::View, core : settings::Core, ws : () -> String, group : () -> Option[codec::Json], can_sign : () -> Bool) -> Unit {
+  // (its vault beside its name on its one line, narrow and wide: no line of its own under it)
+  let vault_shown = fn() { settings::flag(group(), "showVault") }
+  sf::section_node(b, fn() { settings::text(group(), "itemName") }, title_after=fn(a) {
+    a.show(vault_shown, fn(x) { sf::words_node(x, fn() { settings::text(group(), "vaultName") }, fn() { sf::pg_note }, loc=vg_loc) |> ignore }, loc=vg_loc)
+  }, after_narrow=true, ends=fn(e) {
+    // (an encrypted vault's taken back only where this device signs: the plain library's anywhere)
+    e.show(fn() { (settings::text(group(), "vaultScope") == "plain" || can_sign()) && settings::number(group(), "revocable") > 1.0 }, fn(x) {
+      sf::action_node(x, fn() { sf::t("web-pages.vault.grants.revokeAll") }, fn() { vault_grants_revoke_all(core, signals::untracked(ws), signals::untracked(group)) }, bad=true, loc=vg_loc)
+    }, loc=vg_loc)
+  }, fn(s) {
+    vault_grant_rows_node(s, core, ws, fn() { settings::items(group(), "grants") }, can_sign)
+  }, loc=vg_loc)
+}
+
+///|
+/// Grants (`rows`, as they are now) in `b`, a row each (vault_grant_row_node): 当前授权's, and a secret's page's. More
+/// than VG_FOLD of them: the first so many, then 展开其余 N 条 (收起 once open).
+pub fn vault_grant_rows_node(b : view::View, core : settings::Core, ws : () -> String, rows : () -> Array[codec::Json], can_sign : () -> Bool) -> Unit {
+  let open = signals::signal(false)
+  let more = fn() { rows().length() - VG_FOLD }
+  let shown = fn() {
+    let all = rows()
+    if open.get() || all.length() <= VG_FOLD {
+      all
+    } else {
+      let first : Array[codec::Json] = []
+      for i in 0..<VG_FOLD { first.push(all[i]) }
+      first
+    }
+  }
+  sf::group_node(b, fn(gr) {
+    let by_key = gr.keyed_by(shown, fn(r) { settings::text(Some(r), "key") })
+    gr.each(fn() { by_key.keys() }, fn(k) { k }, fn(row, k) {
+      let key = k.untracked()
+      vault_grant_row_node(row, core, ws, fn() { by_key.get(key) }, can_sign)
+    }, loc=vg_loc)
+    gr.show(fn() { more() > 0 }, fn(m) {
+      sf::link_row_node(m, fn() {
+        if open.get() { sf::t("web-pages.vault.grants.showLess") } else { sf::t("web-pages.vault.grants.showMore", args=[("n", more().to_string())]) }
+      }, fn() { open.set(!open.untracked()) }, chevron=false, acts=true, loc=vg_loc)
+    }, loc=vg_loc)
+  }, loc=vg_loc)
+}
+
+///|
+/// One grant (`rv`, as it is now) in row `row`, a settings row as 安全's devices are: its chat (the station's shared one
+/// named short, 自动复用 beside it), where and how, its rule and uses under it; when it ends at its end, in amber once
+/// near. Pressed, what may be done to it in a menu: 调整期限, 撤回, and where its chat holds more than one,
+/// 撤回此会话全部授权.
+fn vault_grant_row_node(row : view::View, core : settings::Core, ws : () -> String, rv : () -> Option[codec::Json], can_sign : () -> Bool) -> Unit {
+  let signs = fn() { settings::flag(rv(), "plain") || can_sign() }
+  let amendable = fn() { settings::flag(rv(), "canAmend") && signs() && settings::items(rv(), "amendOptions").length() > 0 }
+  let revocable = fn() { settings::flag(rv(), "canRevoke") && signs() }
+  let many = fn() { revocable() && !settings::flag(rv(), "isPool") && settings::number(rv(), "sessionCount") > 1.0 }
+  let on = fn() { [("workspace", ws()), ("station", settings::text(rv(), "station")), ("request", settings::text(rv(), "id"))] }
+  let busy = fn() { settings::is_doing(core, ["vault.revokeGrant", "vault.amendGrant"], on()) }
+  // (one line: where and how, its uses; its rule in 调整期限's panel)
+  let note = fn() { settings::text(rv(), "lineText") }
+  let soon = fn() { settings::flag(rv(), "endsSoon") }
+  row.pick(fn() { amendable() || revocable() }, fn(r, can) {
+    sf::link_row_opens_node(r, fn() { settings::text(rv(), "title") }, fn(at) {
+      if signals::untracked(busy) {
+        return
+      }
+      let (g, amend, revoke, all) = signals::untracked(fn() { (rv(), amendable(), revocable(), many()) })
+      let w = signals::untracked(ws)
+      let choices : Array[Option[sf::MenuItem]] = []
+      if amend {
+        choices.push(Some(sf::menu_item_of(sf::t("web-pages.vault.grants.amend"), icon="sliders", further=true, fn() { vault_grant_amend_dialog(core, w, g) }),))
+      }
+      if revoke {
+        choices.push(Some(sf::menu_item_of(sf::t("web-pages.vault.grants.revoke"), icon="trash", danger=true, further=true, fn() { vault_grant_revoke_ask(core, w, g, "grant") }),))
+      }
+      if all {
+        choices.push(Some(sf::menu_item_of(sf::t("web-pages.vault.grants.revokeSession"), icon="trash", danger=true, further=true, fn() { vault_grant_revoke_ask(core, w, g, "session") }),))
+      }
+      sf::menu(choices, from=.Node(at), title=settings::text(g, "title"), along=.End)
+    }, value=fn() {
+      sf::t("web-pages.vault.grants.ends", args=[("until", settings::text(settings::field(rv(), "expiresAt"), "until"))])
+    }, value_warn=soon, note=note, goes=can, chevron=can, title_after=fn(a) {
+      ws_you_node(a, fn() { sf::t("web-pages.vault.grants.autoReuse") })
+    }, title_after_shown=fn() { settings::flag(rv(), "isPool") }, tail=fn(t) { sf::spinner_node(t, size=sec_spin, loc=vg_loc) |> ignore }, tail_shown=busy, loc=vg_loc)
+  }, loc=vg_loc)
+}
+
+///|
+/// The params naming grant `r` to the core's calls.
+fn vault_grant_params(r : Option[codec::Json], kind : String) -> Array[(String, codec::Json)] {
+  [
+    ("station", settings::str(settings::text(r, "station"))),
+    ("request", settings::str(settings::text(r, "id"))),
+    ("kind", settings::str(kind)),
+    ("plain", if settings::flag(r, "plain") { codec::Json::True } else { codec::Json::False }),
+  ]
+}
+
+///|
+/// 撤回 (`kind` grant: the station's shared one where it is one; session: every one its chat holds there), asked first:
+/// what it ends said (the shared one's: the chats taken from it too).
+fn vault_grant_revoke_ask(core : settings::Core, ws : String, r : Option[codec::Json], kind : String) -> Unit {
+  let pool = settings::flag(r, "isPool")
+  let what = if kind == "session" { "session" } else if pool { "pool" } else { "grant" }
+  let words = if what == "session" {
+    sf::t("web-pages.vault.grants.revokeSessionWords")
+  } else if pool {
+    sf::t("web-pages.vault.grants.revokePoolWords")
+  } else {
+    sf::t("web-pages.vault.grants.revokeWords")
+  }
+  let title = if what == "session" { sf::t("web-pages.vault.grants.revokeSession") } else { sf::t("web-pages.vault.grants.revokeTitle") }
+  // (the station's shared one is no chat's: its station alone)
+  let facts : Array[(String, String)] = if pool && what != "session" {
+    [(sf::t("common.confirmFact.station"), settings::text(r, "stationName"))]
+  } else {
+    [(sf::t("common.confirmFact.chat"), settings::text(r, "title")), (sf::t("common.confirmFact.station"), settings::text(r, "stationName"))]
+  }
+  settings::confirm(title, words, sf::t("web-pages.vault.grants.revoke"), fn() {
+    settings::vault_act(core, ws, "revokeGrant", vault_grant_params(r, what), sf::t("web-pages.vault.grants.revokeTitle"), done=sf::t("web-pages.vault.grants.revoked"))
+  }, danger=true, facts=facts)
+}
+
+///|
+/// 撤回全部: every grant of a secret (`group`) the viewer may take back, asked once.
+fn vault_grants_revoke_all(core : settings::Core, ws : String, group : Option[codec::Json]) -> Unit {
+  let all = collections::arr_filter(settings::items(group, "grants"), fn(r) { settings::flag(Some(r), "canRevoke") })
+  // (a chat's taken from a shared one taken back here goes with it: never asked again)
+  let pools : Array[String] = []
+  for r in all {
+    if settings::flag(Some(r), "isPool") {
+      pools.push(settings::text(Some(r), "station") + "/" + settings::text(Some(r), "id"))
+    }
+  }
+  let rows = collections::arr_filter(all, fn(r) {
+    let from = settings::text(Some(r), "reusedFrom")
+    settings::flag(Some(r), "isPool") || from == "" || !pools.contains(settings::text(Some(r), "station") + "/" + from)
+  })
+  let facts : Array[(String, String)] = [(sf::t("common.confirmFact.secret"), settings::text(group, "itemName"))]
+  settings::confirm(sf::t("web-pages.vault.grants.revokeAll"), sf::t("web-pages.vault.grants.revokeAllWords", args=[("n", rows.length().to_string())]), sf::t("web-pages.vault.grants.revokeAll"), fn() {
+    for r in rows {
+      let rv = Some(r)
+      settings::vault_act(core, ws, "revokeGrant", vault_grant_params(rv, if settings::flag(rv, "isPool") { "pool" } else { "grant" }), sf::t("web-pages.vault.grants.revokeTitle"))
+    }
+  }, danger=true, facts=facts)
+}
+
+///|
+/// 调整期限: the ends grant `r` may be given now (the core's `amendOptions`, never longer than its item allows), a row
+/// each, the one it has marked; picked, given.
+fn vault_grant_amend_dialog(core : settings::Core, ws : String, r : Option[codec::Json]) -> Unit {
+  let options = settings::items(r, "amendOptions")
+  let kind = if settings::flag(r, "isPool") { "pool" } else { "grant" }
+  open_dialog_nodes(sf::t("web-pages.vault.grants.amend"), fn(v, shut) {
+    sf::dialog_facts_card_node(v, [(sf::t("common.confirmFact.chat"), settings::text(r, "title")), (sf::t("common.confirmFact.station"), settings::text(r, "stationName")), (sf::t("web-pages.vault.grants.ruleFact"), settings::text(r, "ruleText"))], loc=vg_loc)
+    sf::words_node(v, fn() { sf::t("web-pages.vault.grants.amendNote") }, fn() { sf::pg_note }, loc=vg_loc) |> ignore
+    sf::group_node(v, fn(gr) {
+      for o in options {
+        let ov = Some(o)
+        sf::link_row_node(gr, fn() { settings::text(ov, "label") }, fn() {
+          shut()
+          let params = vault_grant_params(r, kind)
+          params.push(("scope", settings::str(settings::text(ov, "scope"))))
+          match settings::field(ov, "timeout") {
+            Some(t) => params.push(("timeout", t))
+            None => ()
+          }
+          settings::vault_act(core, ws, "amendGrant", params, sf::t("web-pages.vault.grants.amend"), done=sf::t("web-pages.vault.grants.amended"))
+        }, value=fn() { if settings::flag(ov, "current") { sf::t("web-pages.vault.grants.current") } else { "" } }, chevron=false, acts=true, loc=vg_loc)
+      }
+    }, loc=vg_loc)
+  }, fn(v, shut) {
+    sf::foot_spacer_node(v, loc=vg_loc)
+    sf::button_node(v, fn() { sf::t("common.cancel") }, fn() { shut() }, loc=vg_loc) |> ignore
+  })
+}

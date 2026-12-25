@@ -1,0 +1,157 @@
+// Exercise the production drop plan with the account's indexes and triggers.
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn drop_test_db(s : sqlite_shell::SqliteShell) -> sql::Sql {
+  seed_empty_account(s, "drop-test")
+  let db = pcb_ok(store::open_account_db(s.sh, "drop-test")).db
+  prb_exec(db, FILE_KEPT_DDL)
+  let _ = pcb_ok(store::ensure_md_kept(db))
+  let _ = pcb_ok(store::ensure_slack_said(db))
+  let _ = pcb_ok(store::ensure_slack_who(db))
+  for ddl in store::WS_RECORDS_TABLES { prb_exec(db, ddl) }
+  prb_exec(db, store::WS_CHAT_REF_DDL)
+  prb_exec(db, store::INBOX_ITEM_DDL)
+  prb_exec(db, store::STATION_HEARD_DDL)
+  prb_exec(db, store::NOTICE_ITEM_DDL)
+  prb_exec(db, "CREATE TABLE chat_opened_was " + store::OPENED_COLUMNS)
+  db
+}
+
+fn drop_seed_station(db : sql::Sql, st : String) -> Unit {
+  for row in [
+    "station(address,kind,json) VALUES(?,'overview','{}')",
+    "slack_app(station,connect,json) VALUES(?,'c','{}')",
+    "list(station,list) VALUES(?,'chats')",
+    "chat(station,id,archived,ord,json) VALUES(?,'c',0,0,'{}')",
+    "session(station,key) VALUES(?,'s')",
+    "thread(station,id,json) VALUES(?,1,'{}')",
+    "thread_member VALUES(?,'s',1)",
+    "entry VALUES(?,1,1,'{}')",
+    "transcript VALUES(?,'s',1,'{}')",
+    "job(station,id,json) VALUES(?,'j','{}')",
+    "outbox VALUES(?,1,'{}')",
+    "pending(key,station,json) VALUES(?1,?1,'{}')",
+    "first VALUES(?,'s','{}')",
+    "changing VALUES(?,1,'{}')",
+    "draft VALUES(?,'c','{}')",
+    "said(station,thread,seq,n,text) VALUES(?,1,1,1,'msg')",
+    "letter VALUES(?,1,1,'{}')",
+    "file_kept VALUES(?,'s','n','k','t',1,1,'x')",
+    "md_kept VALUES(?,'k','o',1,1,'{}')",
+    "log_use(kind,station,id) VALUES('entry',?,'1')",
+    "slack_said(station,session,i,k,out,at,dest,text) VALUES(?,'s',1,0,0,0,'d','msg')",
+    "slack_who VALUES(?,'u',1,'who',1)",
+    "moved(station,session,there_station) VALUES(?,'s','ws/st2')",
+    "chat_opened VALUES(?,'c',0,'[]')",
+    "chat_opened_was VALUES(?,'c',0,'[]')",
+    "shared_sidecar(station,id,digest) VALUES(?,'c','d')",
+    "thread_digest VALUES(?,1,'d')",
+    "shared_meta(station,me,selves,lang) VALUES(?,'me','[]','en')",
+    "shared_mark VALUES(?,'k','a','b')",
+    "sync_tag VALUES(?,'shared','e','s')",
+    "profile_pace VALUES(?,'e','r',0,0,0,'{}',0)",
+    "chat_linked_meta(station,req_id,found,archived,id,archived_mark,fetched_at) VALUES(?,'c',0,0,'',0,0)",
+  ] {
+    let _ = pcb_ok(db.run("INSERT INTO " + row, params=[base_codec::json_str(st)]))
+  }
+}
+
+test "workspace drop uses indexed deletes and preserves other workspaces on SQLite" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = drop_test_db(s)
+  let keep = ["ws0/st1", "ws-other/st1", "ws.a/st1", "ws_%1/st1", "ws-中文/st1"]
+  for st in keep { drop_seed_station(db, st) }
+  for st in ["ws/st1", "ws/st2", "legacy_st"] { drop_seed_station(db, st) }
+  for ws in ["ws", "ws0"] {
+    for row in [
+      "workspace(id,json) VALUES(?,'{}')",
+      "workspace_pref VALUES(?,'k','{}')",
+      "workspace_chat_ref(ws,station,chat,opened_ord,freq_count,freq_at) VALUES(?,'st1','c1',1,1,100)",
+      "inbox_item VALUES(?,'u','dismissed','k','{}')",
+      "station_heard VALUES(?,'st1','af.1')",
+      "notice_item(ws,slot,n,json) VALUES(?,0,0,'{}')",
+      "draft VALUES(?,'new','{}')",
+      "account_doc(name,json) VALUES('usage:'||?1,'{}'),('vaults:'||?1,'{}'),('cred:'||?1,'{}')",
+    ] {
+      let _ = pcb_ok(db.run("INSERT INTO " + row, params=[base_codec::json_str(ws)]))
+    }
+  }
+
+  let stations = ["ws/st1", "ws0/st1", "legacy_st", "legacy_st"]
+  let plan = drop_workspace_sql_plan("ws", stations, optional_tables=drop_workspace_optional_tables())
+  for item in plan {
+    let (stmt, params) = item
+    let rows = mt_rows_p(db, "EXPLAIN QUERY PLAN " + stmt, params)
+    // log_use has no station-leading index. Its key is (kind, station, id).
+    if stmt.starts_with("DELETE FROM log_use ") { continue }
+    let mut search = false
+    for row in rows {
+      let detail = sql::col_text(row, 3)
+      membership_must(!detail.contains("SCAN "), stmt + ": " + detail)
+      if detail.starts_with("SEARCH ") && (detail.contains(" USING INDEX ") || detail.contains(" USING PRIMARY KEY ") || detail.contains(" USING COVERING INDEX ")) {
+        search = true
+      }
+    }
+    membership_must(search, stmt)
+  }
+  let tables = ["station"]
+  for tbl in drop_workspace_station_tables() { tables.push(tbl) }
+  for tbl in drop_workspace_optional_tables() {
+    if !store::WS_RECORD_TABLES_OF_WS.contains(tbl) && tbl != store::WS_CHAT_REF_TABLE && tbl != store::INBOX_ITEM_TABLE && tbl != store::STATION_HEARD_TABLE && tbl != store::NOTICE_ITEM_TABLE { tables.push(tbl) }
+  }
+  // Six workspace deletes, one range and one legacy ID per table, plus workspace-scoped record, chat-ref, inbox, position and notice tables.
+  membership_must(plan.length() == 6 + 2 * tables.length() + store::WS_RECORD_TABLES_OF_WS.length() + 4, "redundant station deletes")
+  let _ = pcb_ok(exec_drop_workspace_sql(db, "ws", stations))
+  for tbl in tables {
+    let col = if tbl == "station" || tbl == "profile_pace" { "address" } else { "station" }
+    let filter = if tbl == "draft" { " WHERE chat <> 'new'" } else { "" }
+    let rows = mt_rows(db, "SELECT " + col + " FROM " + tbl + filter)
+    membership_must(rows.length() == keep.length(), tbl)
+    for st in keep {
+      let mut found = false
+      for row in rows { if sql::col_text(row, 0) == st { found = true } }
+      membership_must(found, tbl + " lost " + st)
+    }
+  }
+  for q in ["SELECT id FROM workspace", "SELECT workspace FROM workspace_pref", "SELECT ws FROM workspace_chat_ref", "SELECT ws FROM inbox_item", "SELECT ws FROM station_heard", "SELECT ws FROM notice_item", "SELECT station FROM draft WHERE chat='new'"] {
+    let rows = mt_rows(db, q)
+    membership_must(rows.length() == 1 && sql::col_text(rows[0], 0) == "ws0", q)
+  }
+  membership_must(prb_count(db, "SELECT count(*) FROM account_doc WHERE name IN ('usage:ws','vaults:ws','cred:ws')") == 0, "dropped docs")
+  membership_must(prb_count(db, "SELECT count(*) FROM account_doc WHERE name IN ('usage:ws0','vaults:ws0','cred:ws0')") == 3, "kept docs")
+  for ws in ["ws_%1", "ws-中文"] {
+    let _ = pcb_ok(exec_drop_workspace_sql(db, ws, []))
+    membership_must(mt_rows_p(db, "SELECT 1 FROM station WHERE address=?", [base_codec::json_str(ws + "/st1")]).length() == 0, ws)
+  }
+  membership_must(prb_count(db, "SELECT count(*) FROM station") == 3, "special workspace isolation")
+  db.close()
+}
+
+test "workspace drop takes constant SQLite steps as unrelated logs grow" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = drop_test_db(s)
+  let mut baseline = 0L
+  let mut start = 1
+  for size in [1000, 3000, 10000] {
+    let seq = "WITH RECURSIVE r(i) AS (VALUES(" + start.to_string() + ") UNION ALL SELECT i+1 FROM r WHERE i<" + size.to_string() + ") "
+    for tbl in ["entry", "letter"] {
+      prb_exec(db, seq + "INSERT INTO " + tbl + " SELECT 'keep-ws/st1',1,i,'{}' FROM r")
+    }
+    prb_exec(db, seq + "INSERT INTO said(station,thread,seq,n,text) SELECT 'keep-ws/st1',1,i,i,'msg' FROM r")
+    start = size + 1
+    drop_seed_station(db, "drop-ws/st1")
+    let from = s.ran_steps.length()
+    let _ = pcb_ok(exec_drop_workspace_sql(db, "drop-ws", ["drop-ws/st1"]))
+    let steps = cb_steps(s, from)
+    if baseline == 0L { baseline = steps }
+    membership_must(steps > 0L && steps == baseline, size.to_string() + ": " + steps.to_string() + " vs " + baseline.to_string())
+    for tbl in ["entry", "letter", "said"] {
+      membership_must(prb_count(db, "SELECT count(*) FROM " + tbl + " WHERE station='keep-ws/st1'") == size, tbl)
+    }
+  }
+  db.close()
+}

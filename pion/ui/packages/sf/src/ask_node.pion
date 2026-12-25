@@ -46,7 +46,7 @@ pub fn ask_node(parent : view::View, open : () -> Bool, title : String, line : u
       .width(.By(fn() { Some(dmin(dialog_w, over_room(layer).0 - dialog_margin)) }), loc="src/controls/ask_node.pion@ui")
       // (no taller than the window leaves it, dialog_room: what it holds scrolls in itself past that, its title and its
       // buttons staying)
-      .max_height(.By(fn() { Some(dmax(0.0, over_room(layer).1 - dialog_room)) }), loc="src/controls/ask_node.pion@ui")
+      .max_height(.By(fn() { Some(dmax(0.0, over_room(layer).1 - panel_centred_room(layer, dmin(dialog_w, over_room(layer).0 - dialog_margin)))) }), loc="src/controls/ask_node.pion@ui")
       // (dialog_box: 24 over its title; 24 in at its sides, each part's own, what it holds scrolling out to them)
       .padding(.Is((0.0, dialog_pad, 0.0, 0.0)), loc="src/controls/ask_node.pion@ui")
       .radius(.Is(r), loc="src/controls/ask_node.pion@ui")
@@ -69,7 +69,7 @@ pub fn ask_node(parent : view::View, open : () -> Bool, title : String, line : u
         h.alpha(.By(words_in), loc="src/controls/ask_node.pion@ui") |> ignore
         h.box(fn(t) {
           style_node(t, fn() {
-            let inset = paint::capsule_in(dialog_r, dialog_corner_key_side)
+            let inset = dialog_corner_key_inset()
             dialog_title_line().then(ui::style(mt=room(inset - dialog_pad + head_line_drop(t, .Xl2, leading=.L7, row=dialog_corner_key_side))))
           }, in_row=true, loc="src/controls/ask_node.pion@ui")
           t.shrink(.Is(1.0), loc="src/controls/ask_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/ask_node.pion@ui") |> ignore
@@ -115,7 +115,7 @@ pub fn ask_node(parent : view::View, open : () -> Bool, title : String, line : u
       // (its foot: its buttons at its end, 8 apart, 24 over them; as far from its foot and sides as its corner has them;
       // wraps onto a second line when narrow or at large font size so the primary action stays on the bottom row)
       d.box(fn(f) {
-        let at = paint::capsule_in(dialog_r, button_height())
+        let at = dialog_foot_inset()
         f
         .row(.Is(true), loc="src/controls/ask_node.pion@ui")
         .lies_along(.Is(view::Lies::End), loc="src/controls/ask_node.pion@ui")

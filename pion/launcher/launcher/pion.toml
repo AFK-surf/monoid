@@ -1,0 +1,21 @@
+[package]
+name = "launcher"
+version = "0.1.0"
+
+[dependencies]
+json = { workspace = true }
+
+[link.linux]
+c_sources = ["csrc/unix.c"]
+
+[link.macos]
+c_sources = ["csrc/unix.c"]
+
+[link.windows]
+c_sources = ["csrc/win_run.c", "csrc/win_pipe.c", "csrc/win_proxy.c"]
+
+[targets]
+"src/unix.pion" = ["unix"]
+"src/renew.pion" = ["unix"]
+"src/renew_unix_test.pion" = ["unix"]
+"src/windows.pion" = ["windows"]

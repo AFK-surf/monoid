@@ -1,0 +1,165 @@
+import "base_codec"
+import "host_shim"
+import "station_sys"
+
+// A station's `peerPool` learned from its `describe` as the hub gives it, never asked of it directly: its requests then
+// share one connection; and what lets that go again (peer_pool.pion `heard_describe`, hub_peer.pion, hub_fanout.pion).
+
+fn hpp_plane(tag : String) -> (Plane, FrontLink) {
+  let p = stream_test_plane(spool_scratch("hpp-" + tag), PP_PEER, true)
+  p.net.endpoint = 1L
+  p.hub.announced.push("w1")
+  let fl = match p.front { Some(f) => f; None => panic("missing front") }
+  (p, fl)
+}
+
+fn hpp_describe(pool : Option[Bool]) -> base_codec::Json {
+  let fields = [("protocol", base_codec::json_int(1)), ("version", base_codec::json_str("0.1.99"))]
+  match pool { Some(b) => fields.push(("peerPool", base_codec::json_bool(b))); None => () }
+  base_codec::json_obj(fields)
+}
+
+fn hpp_item(key : String, from : String, seq : Int, value : Option[base_codec::Json]) -> base_codec::Json {
+  let fields = [
+    ("workspace", base_codec::json_str("w1")), ("kind", base_codec::json_str("describe")), ("key", base_codec::json_str(key)),
+    ("from", base_codec::json_str(from)), ("seq", base_codec::json_int(seq)),
+  ]
+  match value { Some(v) => fields.push(("value", v)); None => fields.push(("deleted", base_codec::json_bool(true))) }
+  base_codec::json_obj(fields)
+}
+
+fn hpp_event(p : Plane, seq : Int, value : Option[base_codec::Json]) -> Unit {
+  let item = hpp_item(PP_PEER, PP_PEER, seq, value)
+  match item { Obj(fields) => base_codec::json_obj_set(fields, "type", base_codec::json_str("state.event")); _ => () }
+  p.hub_peer_frame(item, 1000L, PP_SECS)
+}
+
+fn hpp_answers(p : Plane, answers : base_codec::Json) -> Unit {
+  let rq = ReplyQueue::new(1)
+  p.hub.fanouts.set("f1", HubFanout::{ reply: Reply::{ queue: rq, token: 9L, wake: 0L }, deadline: 9000L, ws: "w1", describe: true })
+  p.hub_peer_frame(base_codec::json_obj([("type", base_codec::json_str("fanout.ask.ok")), ("id", base_codec::json_str("f1")), ("answers", answers)]), 1000L, PP_SECS)
+  debug_assert(zz_replied(rq) == "ok 9", "the fanout is answered")
+}
+
+fn hpp_ok(v : base_codec::Json) -> base_codec::Json { base_codec::json_obj([("ok", v)]) }
+
+// Two requests at once, then one more once both were answered: the connections dialed for them.
+fn hpp_dials(p : Plane, fl : FrontLink) -> Int {
+  let before = pp_count_op(fl, "connect")
+  let rq = ReplyQueue::new(8)
+  zz_ask(p, rq, 1L, 1000L)
+  zz_ask(p, rq, 2L, 1000L)
+  let mut conn = 500
+  let mut stream = 600L
+  for tok in [1L, 2L] {
+    // (still dialing: its connection comes up; one sharing the first's is past that already)
+    let call = pp_active_call_for_token(p, tok)
+    match p.net.active.get(call) {
+      Some(q) if q.stage is Connect => { conn += 1; let _ = p.dispatch_endpoint_done(zz_done(call, "", "{\"id\":" + conn.to_string() + "}"), 1000L, PP_SECS) }
+      _ => ()
+    }
+  }
+  for tok in [1L, 2L] {
+    stream += 1L
+    zz_to_read(p, tok, stream, 1000L)
+    let _ = p.dispatch_endpoint_done(host_shim::ShellDone::{ id: pp_active_call_for_token(p, tok), error: "", json: "", bytes: Some("{\"result\":{}}\n".to_bytes()) }, 1010L, PP_SECS)
+    debug_assert(zz_replied(rq) == "ok " + tok.to_string(), "answered " + tok.to_string())
+  }
+  zz_ask(p, rq, 3L, 1100L)
+  pp_count_op(fl, "connect") - before
+}
+
+test "hub describe: peerPool heard from the hub's state alone has later requests share one connection" (w : World) {
+  station_sys::set_world(w)
+  let (p, fl) = hpp_plane("state")
+  debug_assert(!p.net.pool.can_mux(PP_PEER), "nothing known before")
+  hpp_event(p, 1, Some(hpp_describe(Some(true))))
+  let dials = hpp_dials(p, fl)
+  debug_assert(dials == 1, "three requests, one connection, got " + dials.to_string())
+}
+
+test "hub describe: one saying no peerPool, another station's word, or one deleted shares nothing" (w : World) {
+  station_sys::set_world(w)
+  let (old, old_front) = hpp_plane("legacy")
+  hpp_event(old, 1, Some(hpp_describe(None)))
+  let dials = hpp_dials(old, old_front)
+  debug_assert(dials == 3, "a connection a request to one from before, got " + dials.to_string())
+  let (p, fl) = hpp_plane("deleted")
+  let _ = p.hub_take_state("w1", hpp_item("st-other", PP_PEER, 1, Some(hpp_describe(Some(true)))), 1000L, PP_SECS)
+  debug_assert(!p.net.pool.can_mux("st-other"), "a station speaks for itself alone")
+  hpp_event(p, 1, Some(hpp_describe(Some(true))))
+  debug_assert(p.net.pool.can_mux(PP_PEER), "heard")
+  hpp_event(p, 2, Some(hpp_describe(Some(false))))
+  debug_assert(!p.net.pool.can_mux(PP_PEER), "peerPool false lets it go")
+  hpp_event(p, 3, Some(hpp_describe(Some(true))))
+  hpp_event(p, 4, Some(hpp_describe(None)))
+  debug_assert(!p.net.pool.can_mux(PP_PEER), "an older version put in its place lets it go")
+  hpp_event(p, 5, Some(hpp_describe(Some(true))))
+  hpp_event(p, 6, None)
+  debug_assert(!p.net.pool.can_mux(PP_PEER), "deleted lets it go")
+  debug_assert(hpp_dials(p, fl) == 3, "a connection a request after that")
+}
+
+test "hub describe: peerPool learned from the hub's answers to a describe of all, members' alone, an error changing nothing" (w : World) {
+  station_sys::set_world(w)
+  let (p, fl) = hpp_plane("fanout")
+  let stranger = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  hpp_answers(p, base_codec::json_obj([(PP_PEER, hpp_ok(hpp_describe(Some(true)))), (stranger, hpp_ok(hpp_describe(Some(true))))]))
+  debug_assert(!p.net.pool.can_mux(stranger), "no member of the workspace")
+  hpp_answers(p, base_codec::json_obj([(PP_PEER, base_codec::json_obj([("error", base_codec::json_str("offline")), ("code", base_codec::json_str("offline"))]))]))
+  debug_assert(p.net.pool.can_mux(PP_PEER), "no answer says nothing of it")
+  debug_assert(hpp_dials(p, fl) == 1, "one connection")
+  hpp_answers(p, base_codec::json_obj([(PP_PEER, hpp_ok(hpp_describe(None)))]))
+  debug_assert(!p.net.pool.can_mux(PP_PEER), "one answering without it is from before")
+}
+
+test "hub describe: a describe of one station carried by the hub says its peerPool; another method's answer does not" (w : World) {
+  station_sys::set_world(w)
+  let (p, _) = hpp_plane("ask")
+  let rq = ReplyQueue::new(4)
+  let answered = fn(method : String, listed : Option[String]) -> Unit {
+    p.hub.asks.set("a1", HubAsk::{
+      ws: "w1", peer: PP_PEER, request: pp_req(method), listed: listed, answer: Reply::{ queue: rq, token: 1L, wake: 0L },
+      fallback: true, telling: false, background: false, deadline: 9000L,
+    })
+    p.hub_peer_frame(base_codec::json_obj([("type", base_codec::json_str("ask.ok")), ("id", base_codec::json_str("a1")), ("result", hpp_describe(Some(true)))]), 1000L, PP_SECS)
+    debug_assert(zz_replied(rq) == "ok 1", "answered " + method)
+  }
+  answered("jobs.list", None)
+  debug_assert(!p.net.pool.can_mux(PP_PEER), "only a describe says it")
+  answered("describe", None)
+  debug_assert(p.net.pool.can_mux(PP_PEER), "a describe asked by name")
+  p.net.pool.set_mux_capable(PP_PEER, false)
+  answered("describe", Some("{\"id\":\"" + PP_PEER + "\",\"name\":\"Peer\"}"))
+  debug_assert(p.net.pool.can_mux(PP_PEER), "a listing's describe")
+}
+
+test "hub describe: what the hub kept never brings back a peerPool a failed dial or a stop let go; the station's next one does" (w : World) {
+  station_sys::set_world(w)
+  let (p, _) = hpp_plane("stale")
+  let kept = hpp_item(PP_PEER, PP_PEER, 1, Some(hpp_describe(Some(true))))
+  let resync = fn() -> Unit {
+    p.hub_peer_frame(base_codec::json_obj([
+      ("type", base_codec::json_str("state.sync.ok")), ("workspace", base_codec::json_str("w1")), ("items", base_codec::json_arr([kept])), ("headSeq", base_codec::json_int(1)),
+    ]), 1000L, PP_SECS)
+  }
+  resync()
+  debug_assert(p.net.pool.can_mux(PP_PEER), "heard in the first snapshot")
+  let rq = ReplyQueue::new(8)
+  zz_ask(p, rq, 1L, 1000L)
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 1L), "alpn mismatch", ""), 1050L, PP_SECS)
+  debug_assert(!p.net.pool.can_mux(PP_PEER), "a failed dial lets it go")
+  resync()
+  debug_assert(!p.net.pool.can_mux(PP_PEER), "the same one again is no news")
+  hpp_event(p, 2, Some(hpp_describe(Some(true))))
+  debug_assert(p.net.pool.can_mux(PP_PEER), "its next one is")
+  zz_ask(p, rq, 2L, 1100L)
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 2L), "", "{\"id\":501}"), 1100L, PP_SECS)
+  let pc = match p.net.pool.conns.get(pool_key("w1", PP_PEER, false)) { Some(v) => v; None => panic("no connection") }
+  p.pool_on_conn_closed(pc, true, 1200L, secs=PP_SECS)
+  debug_assert(!p.net.pool.can_mux(PP_PEER), "a stop lets it go")
+  resync()
+  debug_assert(!p.net.pool.can_mux(PP_PEER), "and what the hub kept leaves it so")
+  hpp_event(p, 3, Some(hpp_describe(Some(true))))
+  debug_assert(p.net.pool.can_mux(PP_PEER), "started again, it says so")
+}

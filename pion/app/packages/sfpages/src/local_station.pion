@@ -1,5 +1,7 @@
 import "codec"
 import "collections"
+import "core_bus"
+import "crypto"
 import "hostapi"
 import "settings"
 import "sf"
@@ -8,7 +10,6 @@ import "signals"
 import "ui"
 import "utf16"
 import "view"
-import "zip"
 
 // 本机 Station (apps/desktop/src/main.ts localStation), one page in every frame: this
 // machine's station whoever runs it (the service the installer made, a process started by hand), as the system says
@@ -78,7 +79,8 @@ fn local_add_foot_node(k : view::View, core : settings::Core, adds : () -> Bool,
 /// downloads one, joins it and runs it as a service) in the card's foot corner where the app adds one.
 fn local_none_node(b : view::View, core : settings::Core, s : () -> Option[codec::Json], pc : Bool, asked : () -> Unit) -> Unit {
   let doing = fn() { settings::text(s(), "doing") }
-  let adds = fn() { doing() == "" && settings::local_station_managed() }
+  // (none where the workspace's org binds its stations itself: core.stations_own)
+  let adds = fn() { doing() == "" && settings::local_station_managed() && (core.stations_own)() }
   // (添加这台 Mac last, in the card's foot corner: concentric with it, out past its words: the library's footed card)
   b.pick(adds, fn(c, footed) { sf::page_card_node(c, footed=footed, fn(k) {
     k.pick(fn() { doing() }, fn(w, d) {
@@ -102,7 +104,7 @@ fn local_card_node(b : view::View, core : settings::Core, s : () -> Option[codec
   let running = fn() { settings::text(s(), "runner") != "none" }
   let adds = fn() {
     // (its data on a disk not connected: it is there, only away, never made anew beside it)
-    if doing() != "" || !settings::local_station_managed() || settings::flag(s(), "away") {
+    if doing() != "" || !settings::local_station_managed() || settings::flag(s(), "away") || !(core.stations_own)() {
       return false
     }
     let ws = settings::field(s(), "workspace")
@@ -113,7 +115,11 @@ fn local_card_node(b : view::View, core : settings::Core, s : () -> Option[codec
     match a {
       "update" => (core.local_install)(false)
       "start" => local_start(core, now)
-      _ => hostapi::app_tell("local_station_act", a)
+      _ => {
+        // (stopped or taken away here: this device's own space does not start it again by itself)
+        sfbase::local_space_hold(a == "stop" || a == "uninstall")
+        hostapi::app_tell("local_station_act", a)
+      }
     }
     asked()
   }
@@ -339,7 +345,7 @@ fn station_short_code(id : String) -> String {
       return ""
     }
   } }
-  let hash = utf16::scalars(zip::sha256(utf16::encode_utf8("stillfail-lock-code/1\u{0}" + id)))
+  let hash = utf16::scalars(crypto::sha256_hex(utf16::encode_utf8("stillfail-lock-code/1\u{0}" + id)))
   let alphabet = utf16::scalars("23456789ABCDEFGHJKLMNPQRSTUVWXYZ")
   let out = StringBuilder()
   for i in 0..<6 {
@@ -500,11 +506,14 @@ fn local_ready_at(s : Option[codec::Json]) -> String {
 fn local_ready_node(b : view::View, core : settings::Core, s : () -> Option[codec::Json], at : String) -> Unit {
   let here = settings::here_of(core, settings::workspace_of(at), "")
   let name = fn() { local_station_name(s(), settings::local_machine_pc()) }
-  let logins = fn() { settings::station_part(core, here, at, "machineLogins") }
+  let logins_now = signals::computed(fn(_) {
+    sfbase::station_part_machine_logins_of(settings::station_part(core, here, at, "machineLogins"))
+  }, same=sfbase::opt_machine_logins_same, loc="src/sfpages/local_station.pion@stillfail")
+  let logins = fn() { logins_now.get() }
   let offered = fn() {
     match logins() {
-      Some(codec::Json::Array(a)) => collections::arr_any(a, fn(l) { settings::flag(Some(l), "offered") })
-      _ => false
+      Some(a) => collections::arr_any(a.to_array(), fn(l) { l.offered })
+      Option::None => false
     }
   }
   b.box(fn(f) {
@@ -564,7 +573,7 @@ pub fn local_stopped(address : String) -> Option[codec::Json] {
 /// The station here as `said` (the host's words for it) has it, where it is the station at `address` and is not running
 /// but can be started from here (local_stopped's).
 fn local_stopped_in(address : String, said : String) -> Option[codec::Json] {
-  if address == "" || address != sfbase::this_machine() {
+  if !sfbase::is_this_machine(address) {
     return Option::None
   }
   let s = match said {

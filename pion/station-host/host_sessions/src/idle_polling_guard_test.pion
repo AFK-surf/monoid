@@ -1,0 +1,155 @@
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+fn idle_delay(a : Int64, b : Int64) -> Int64 {
+  if a < 0L || (b >= 0L && b < a) { b } else { a }
+}
+
+test "idle_polling_guard: either reader can settle both deadlines in one wake" {
+  let db = scl_open(":memory:")
+  idle_seed(db)
+  idle_insert(db, 1)
+  let pool = WaitPool::new(1, 8)
+  let answered = SlackAnswered::new()
+  for offset in [1L, -1L] {
+    let slack = SlackCardsShown::new()
+    let tg = TelegramCardsShown::new()
+    slack.look_with_limit(None, db, "", pool, answered, transport_seq=0L, now_ms=1000L)
+    tg.look_with_limit(db, "", pool, pool, transport_seq=0L, now_ms=1000L + offset)
+    let mut reads = 0
+    db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+      if sql == "PRAGMA main.data_version" { reads += 1 }
+    }))
+    let mut now = 1010L
+    look_cards_shown(None, db, "", pool, answered, pool, slack, tg, 0L, now)
+    let mut wakes = 0
+    while now < 30000L {
+      let dt = idle_delay(slack.delay(now), tg.delay(now))
+      if dt < 0L { break }
+      debug_assert(dt > 0L, "no immediate loop")
+      now += dt
+      wakes += 1
+      look_cards_shown(None, db, "", pool, answered, pool, slack, tg, 0L, now)
+    }
+    db.set_query_observer(None)
+    debug_assert(wakes == 1 && reads == 1, "one wake and one version read, got " + wakes.to_string() + "/" + reads.to_string())
+    debug_assert(slack.delay(now) == -1L && tg.delay(now) == -1L, "both timers off")
+  }
+  db.close()
+}
+
+fn idle_seed(db : sql_db::Db) -> Unit {
+  scl_seed_base(db)
+  debug_assert(db.exec("UPDATE threads SET surface='telegram:tgc', channel='tg_7', thread_ts='tg_7' WHERE id=2").is_ok(), "Telegram thread")
+}
+
+fn idle_insert(db : sql_db::Db, n : Int) -> Unit {
+  debug_assert(db.run(
+    "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,card,at) VALUES(1,?1,'10.'||?1,'message','agent','s1','pick','{\"type\":\"text\"}',1),(2,?1,'20'||?1,'message','agent','s1','pick','{\"type\":\"text\"}',1)",
+    [base_codec::json_int(n)],
+  ).is_ok(), "insert two cards")
+}
+
+test "idle_polling_guard: share the version and tip and follow external cards until closed" (w : World) {
+  station_sys::set_world(w)
+  let path = scl_tmp_db("pair")
+  let db = scl_open(path)
+  debug_assert(db.exec("PRAGMA journal_mode=WAL").is_ok(), "WAL")
+  idle_seed(db)
+  let ext = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let slack = SlackCardsShown::new()
+  let tg = TelegramCardsShown::new()
+  let pool = WaitPool::new(1, 16)
+  let answered = SlackAnswered::new()
+  let check = fn(now : Int64, expected_dv : Int, expected_tip : Int) -> Unit {
+    let mut dv = 0
+    let mut tip = 0
+    db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+      if sql == "PRAGMA main.data_version" { dv += 1 }
+      if sql.contains("MAX(rowid)") { tip += 1 }
+    }))
+    look_cards_shown(None, db, "", pool, answered, pool, slack, tg, 0L, now)
+    db.set_query_observer(None)
+    debug_assert(dv == expected_dv && tip == expected_tip, "version and tip at " + now.to_string() + ": " + dv.to_string() + "/" + tip.to_string())
+  }
+  check(1000L, 1, 1)
+  debug_assert(db.exec("UPDATE sessions SET title='local'").is_ok(), "local write")
+  check(1010L, 0, 0)
+  idle_insert(ext, 1)
+  check(1020L, 0, 1)
+  debug_assert(slack.open.length() == 1 && tg.open.length() == 1, "both tracked immediately at 0ms")
+  debug_assert(ext.exec("INSERT INTO closed_cards(thread,n,viewer,at) VALUES(1,1,'a',2),(2,1,'a',2)").is_ok(), "close")
+  check(1030L, 0, 1)
+  debug_assert(slack.open.length() == 0 && tg.open.length() == 0 && answered.has("10.1"), "both closed immediately at 0ms")
+  ext.close()
+  db.close()
+  scl_unlink_db(path)
+}
+
+test "idle_polling_guard: a busy Slack read waits even if Telegram succeeds" (w : World) {
+  station_sys::set_world(w)
+  let path = scl_tmp_db("pair_busy")
+  let db = scl_open(path, wait_ms=1)
+  debug_assert(db.exec("PRAGMA journal_mode=DELETE").is_ok(), "rollback journal")
+  let ext = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let slack = SlackCardsShown::new()
+  let tg = TelegramCardsShown::new()
+  let pool = WaitPool::new(1, 8)
+  let answered = SlackAnswered::new()
+  look_cards_shown(None, db, "", pool, answered, pool, slack, tg, 0L, 1000L)
+  debug_assert(ext.exec("BEGIN EXCLUSIVE").is_ok(), "block Slack")
+  let mut failures = 0
+  db.set_timing_hook(Some(fn(_op : String, sql : String, _ms : Int64, _rows : Int, failed : Option[String]) -> Unit {
+    if sql == "PRAGMA main.data_version" && failed is Some(_) {
+      failures += 1
+      debug_assert(ext.exec("ROLLBACK").is_ok(), "release before Telegram")
+    }
+  }))
+  let due = 1000L + CARDS_EXT_DV_POLL_MS
+  look_cards_shown(None, db, "", pool, answered, pool, slack, tg, 0L, due)
+  db.set_timing_hook(None)
+  debug_assert(failures == 1 && tg.last_dv_check_ms == due && !tg.dv_deferred, "only Slack failed")
+  debug_assert(!slack.dv_throttled && slack.dv_deferred && slack.retry_pending && slack.delay(due) == 200L, "preserve 200ms retry backoff")
+  ext.close()
+  db.close()
+  scl_unlink_db(path)
+}
+
+test "idle_polling_guard: usage waits for a commit and stops on close" (w : World) {
+  station_sys::set_world(w)
+  let path = scl_tmp_db("usage_wake")
+  let db = scl_open(path)
+  debug_assert(db.exec("PRAGMA journal_mode=WAL").is_ok(), "WAL")
+  scl_seed_base(db)
+  let queries : Channel[Bool] = Channel::new(16)
+  let ready : Channel[Bool] = Channel::new(8)
+  let done : Channel[Bool] = Channel::new(1)
+  let active = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      run_usage_maintenance_with_idle(w, path, host_runtime::CancelToken::new(), fn() -> Unit {
+        if active.load() == 1 { let _ = ready.send(true) }
+      }, idle_ms=60000L, observe=Some(fn(conn : sql_db::Db) -> Unit {
+        active.store(1)
+        conn.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+          if sql == "SELECT 1 FROM usage_chat_dirty LIMIT 1" { let _ = queries.send(true) }
+        }))
+      }))
+      let _ = done.send(true)
+    })
+    debug_assert(queries.recv_timeout(5000L) is Ok(Some(true)), "initial dirty check")
+    debug_assert(queries.recv_timeout(500L) is Err(_), "no idle polling")
+    debug_assert(db.exec("UPDATE sessions SET ws='ws2'").is_ok() && has_usage_chat_dirty(db), "external commit dirtied usage")
+    let start = clock_monotonic_us()
+    for _ in 0..<100 { enqueue_usage_maintenance() }
+    // idle_ms is 60s; use 5s (matching initial dirty check) so host contention never flakes.
+    debug_assert(ready.recv_timeout(5000L) is Ok(Some(true)) && !has_usage_chat_dirty(db), "wake drained the table")
+    debug_assert(clock_monotonic_us() - start < 5000000L, "prompt drain")
+    stop_usage_maintenance()
+    debug_assert(done.recv_timeout(5000L) is Ok(Some(true)), "stop interrupts the minute wait")
+  })
+  db.close()
+  scl_unlink_db(path)
+}

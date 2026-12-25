@@ -40,7 +40,7 @@ pub fn jobs_tone(job : base_codec::Json) -> String {
   if st == "failed" {
     return "fail"
   }
-  if st == "stopped" {
+  if st == "stopped" || st == "paused" {
     return "off"
   }
   if job_is_service(job) {
@@ -58,6 +58,24 @@ pub fn job_is_watch(job : base_codec::Json) -> Bool {
 
 fn jb_is_queued(job : base_codec::Json) -> Bool {
   cj_true(job, "queued")
+}
+
+/// Whether `long_jobs` at `now` shows job `j` (`jobs.ts` `longJobs`): `every`, each; else one running, never a watch,
+/// for an hour or more. A job it does not show at a moment does not show at any earlier one.
+pub fn is_long_job_candidate(j : base_codec::Json, now : Double, every : Bool) -> Bool {
+  if every {
+    return true
+  }
+  !(jb_is_queued(j) || job_is_watch(j) || job_kind(j) == "schedule" || now - jb_ms(j, "startedAt").unwrap_or(now) < JOB_LONG_MS)
+}
+
+/// Whether `long_terminals` at `now` shows terminal `item` (`jobs.ts` `longTerminals`): one open an hour or more. One
+/// it does not show at a moment does not show at any earlier one.
+pub fn is_long_terminal_candidate(item : base_codec::Json, now : Double) -> Bool {
+  match jb_ms(item, "at") {
+    Some(at) => !(jb_str(item, "id") == "" || cj_true(item, "ended") || now - at < JOB_LONG_MS)
+    None => false
+  }
 }
 
 fn jb_is_current(job : base_codec::Json, now : Double) -> Bool {
@@ -80,6 +98,14 @@ fn jb_rank(tn : String) -> Int {
 }
 
 fn jb_word(job : base_codec::Json, lang : String) -> String {
+  if job_kind(job) == "schedule" {
+    match schedule_status(job) {
+      "paused" => return i18n::tr(lang, "core-logic.jobs.word.paused")
+      "lastFailed" => return i18n::tr(lang, "core-logic.jobs.word.lastFailed")
+      "scheduled" => return i18n::tr(lang, "core-logic.jobs.word.scheduled")
+      _ => ()
+    }
+  }
   let tn = jobs_tone(job)
   let st = jb_str(job, "state")
   if job_is_service(job) {
@@ -124,6 +150,12 @@ pub fn job_changes(job : base_codec::Json, now : Double) -> Option[Double] {
       None => ()
     }
   }
+  for r in cj_arr(job, "runs") {
+    match cj_num(r, "at") {
+      Some(t) => times.push(t)
+      None => ()
+    }
+  }
   let mut next : Option[Double] = None
   let take_min = fn(cur : Option[Double], v : Double) -> Option[Double] {
     match cur {
@@ -134,6 +166,11 @@ pub fn job_changes(job : base_codec::Json, now : Double) -> Option[Double] {
   for t in times {
     next = take_min(next, job_next_change(now - t))
   }
+  // (a schedule's countdown to its next run says another word at each of its steps)
+  match schedule_next_at(job) {
+    Some(at) if at > now => next = take_min(next, job_countdown_change(at - now))
+    _ => ()
+  }
   if job_tone(job) == "fail" {
     let until = jb_ms(job, "endedAt").unwrap_or(jb_ms(job, "startedAt").unwrap_or(0.0)) + JOB_NEWS_MS - now
     if until > 0.0 {
@@ -143,18 +180,98 @@ pub fn job_changes(job : base_codec::Json, now : Double) -> Option[Double] {
   next
 }
 
+/// A job as a list carries it: a schedule's prompt and what woke each of its runs are its own page's alone
+/// (`GET /jobs/:id`), never a list's, whatever a station's event carried (one from before sent them with every `job`).
+pub fn job_listed(j : base_codec::Json) -> base_codec::Json {
+  let has_prompt = cj_get(j, "prompt") is Some(_)
+  let runs_said = match cj_get(j, "runs") {
+    Some(base_codec::Json::Arr(rs)) => {
+      let mut any = false
+      for r in rs { if cj_get(r, "triggerText") is Some(_) { any = true } }
+      any
+    }
+    _ => false
+  }
+  if !has_prompt && !runs_said { return j }
+  let out : Array[(String, base_codec::Json)] = []
+  for kv in cj_fields(j) {
+    if kv.0 == "prompt" { continue }
+    if kv.0 == "runs" && runs_said {
+      let rs : Array[base_codec::Json] = []
+      match kv.1 { base_codec::Json::Arr(xs) => { for r in xs { rs.push(if cj_get(r, "triggerText") is Some(_) { cj_without(r, "triggerText") } else { r }) } }; _ => () }
+      out.push(("runs", base_codec::json_arr(rs)))
+      continue
+    }
+    out.push(kv)
+  }
+  base_codec::json_obj(out)
+}
+
 /// `jobs.ts` `shown`: a job decorated with `tone`, `service`, `open`, `word`, `meta`, `detail`, `outputSaid`, `age`, and notice stamps.
 pub fn job_shown(input : base_codec::Json, c : PresentClock) -> base_codec::Json {
-  if !cj_is_obj(input) {
-    return input
+  if !cj_is_obj(input) { return input }
+  job_with_fields(input, job_fields(input, c))
+}
+
+/// Apply distinct fields in order. Replace every occurrence of an existing key in place, as cj_with does.
+pub fn job_with_fields(input : base_codec::Json, fields : Array[(String, base_codec::Json)]) -> base_codec::Json {
+  merge_job_fields(input, fields, false)
+}
+
+fn merge_job_fields(input : base_codec::Json, fields : Array[(String, base_codec::Json)], strip_mine : Bool) -> base_codec::Json {
+  let src = cj_fields(input)
+  let out : Array[(String, base_codec::Json)] = Array::with_capacity(src.length() + fields.length())
+  let used : Array[Bool] = Array::with_capacity(fields.length())
+  for _ in fields { used.push(false) }
+  // A notice or a chat annotation has at most two fields. Avoid building an index for those.
+  if fields.length() <= 2 {
+    for kv in src {
+      if strip_mine && kv.0 == "mine" { continue }
+      if fields.length() > 0 && kv.0 == fields[0].0 {
+        used[0] = true
+        out.push(fields[0])
+      } else if fields.length() == 2 && kv.0 == fields[1].0 {
+        used[1] = true
+        out.push(fields[1])
+      } else {
+        out.push(kv)
+      }
+    }
+  } else {
+    let positions : Map[String, Int] = Map::new()
+    for i in 0..<fields.length() {
+      if !positions.contains(fields[i].0) { positions.set(fields[i].0, i) }
+    }
+    for kv in src {
+      if strip_mine && kv.0 == "mine" { continue }
+      match positions.get(kv.0) {
+        Some(i) => {
+          used[i] = true
+          out.push(fields[i])
+        }
+        None => out.push(kv)
+      }
+    }
   }
+  for i in 0..<fields.length() {
+    if !used[i] { out.push(fields[i]) }
+  }
+  base_codec::json_obj(out)
+}
+
+/// How long a running job's output may be still before it is said to be (`outputStale`): half an hour.
+let JOB_OUTPUT_STALE_MS : Double = 1800000.0
+
+fn job_fields(input : base_codec::Json, c : PresentClock) -> Array[(String, base_codec::Json)] {
   let now = c.now.to_double()
   let lang = c.lang
-  let tn = job_tone(input)
+  // (a schedule whose last run failed: red, though it runs on)
+  let tn = if schedule_status(input) == "lastFailed" { "fail" } else { job_tone(input) }
   let w = jb_word(input, lang)
   let service = job_is_service(input)
   let st = jb_str(input, "state")
   let started = jb_ms(input, "startedAt").unwrap_or(now)
+  let age = job_span(now - started, lang)
   let ended_at = jb_ms(input, "endedAt")
   let ended = match ended_at {
     Some(ea) => Some(job_ago(ea, now, lang))
@@ -171,10 +288,21 @@ pub fn job_shown(input : base_codec::Json, c : PresentClock) -> base_codec::Json
     }
   }
   let notices_in = cj_arr(input, "notices")
-  if service {
+  let sched = job_schedule_view(input, c)
+  if sched is Some(_) {
+    // (a schedule's line: its word, how often, how long till its next)
+    push_word()
+    match sched {
+      Some(v) => {
+        push_then(match jb_str(v, "cadenceText") { "" => None; t => Some(t) })
+        push_then(match jb_str(v, "nextInText") { "" => None; t => Some(t) })
+      }
+      None => ()
+    }
+  } else if service {
     push_word()
     if tn == "up" {
-      push_then(Some(job_span(now - started, lang)))
+      push_then(Some(age))
     } else if tn == "restart" {
       let r = jb_int(input, "restarts")
       push_then(match r {
@@ -186,7 +314,19 @@ pub fn job_shown(input : base_codec::Json, c : PresentClock) -> base_codec::Json
     }
   } else if tn == "live" {
     let out_at = jb_ms(input, "outputAt")
-    if notices_in.length() > 0 {
+    let runs_in = cj_arr(input, "runs")
+    if runs_in.length() > 0 {
+      // (a station saying its runs says no notice's words in a list: the newest run's short line, else its word)
+      let last = runs_in[0]
+      let said = jb_str(last, "summary")
+      if said != "" {
+        meta.push(base_codec::json_obj([("text", base_codec::json_str(said)), ("kind", base_codec::json_str("notice"))]))
+        push_then(Some(job_ago(cj_num(last, "at").unwrap_or(now), now, lang)))
+      } else {
+        push_word()
+        push_then(Some(age))
+      }
+    } else if notices_in.length() > 0 {
       let last = notices_in[0]
       meta.push(base_codec::json_obj([("text", base_codec::json_str(jb_str(last, "text"))), ("kind", base_codec::json_str("notice"))]))
       let nat = cj_num(last, "at").unwrap_or(now)
@@ -196,7 +336,7 @@ pub fn job_shown(input : base_codec::Json, c : PresentClock) -> base_codec::Json
         Some(oa) => meta.push(base_codec::json_obj([("text", base_codec::json_str(i18n::tr(lang, "core-logic.jobs.no_notice", [("ago", job_ago(oa, now, lang))])))]))
         None => {
           push_word()
-          push_then(Some(job_span(now - started, lang)))
+          push_then(Some(age))
         }
       }
     }
@@ -211,7 +351,7 @@ pub fn job_shown(input : base_codec::Json, c : PresentClock) -> base_codec::Json
     push_word()
     push_then(ended)
   }
-  let when = if st == "running" { job_span(now - started, lang) } else { ended.unwrap_or("") }
+  let when = if st == "running" { age } else { ended.unwrap_or("") }
   let told = if notices_in.length() == 0 {
     ""
   } else {
@@ -222,28 +362,107 @@ pub fn job_shown(input : base_codec::Json, c : PresentClock) -> base_codec::Json
     Some(oa) => base_codec::json_str(i18n::tr(lang, "core-logic.jobs.output_at", [("ago", job_ago(oa, now, lang))]))
     None => base_codec::Json::Null
   }
-  let mut out = input
+  let fields : Array[(String, base_codec::Json)] = []
   if cj_get(input, "notices") is Some(base_codec::Json::Arr(_)) {
     let ns_out : Array[base_codec::Json] = []
     for n in notices_in {
       if cj_is_obj(n) {
         let at = cj_num(n, "at").unwrap_or(now)
-        let n1 = cj_with(n, "ago", base_codec::json_str(job_ago(at, now, lang)))
-        ns_out.push(cj_with(n1, "clock", base_codec::json_str(fmt_day_clock(at, now, c.offset_min))))
+        ns_out.push(job_with_fields(n, [
+          ("ago", base_codec::json_str(job_ago(at, now, lang))),
+          ("clock", base_codec::json_str(fmt_day_clock(at, now, c.offset_min))),
+        ]))
       } else {
         ns_out.push(n)
       }
     }
-    out = cj_with(out, "notices", base_codec::json_arr(ns_out))
+    fields.push(("notices", base_codec::json_arr(ns_out)))
   }
-  out = cj_with(out, "tone", base_codec::json_str(tn))
-  out = cj_with(out, "service", base_codec::json_bool(service))
-  out = cj_with(out, "open", base_codec::json_bool(service && (st == "running" || st == "exited")))
-  out = cj_with(out, "word", base_codec::json_str(w))
-  out = cj_with(out, "meta", base_codec::json_arr(meta))
-  out = cj_with(out, "detail", base_codec::json_str(w + " · " + when + told))
-  out = cj_with(out, "outputSaid", output_said)
-  cj_with(out, "age", base_codec::json_str(job_span(now - started, lang)))
+  fields.push(("tone", base_codec::json_str(tn)))
+  fields.push(("service", base_codec::json_bool(service)))
+  fields.push(("open", base_codec::json_bool(service && (st == "running" || st == "exited"))))
+  fields.push(("word", base_codec::json_str(w)))
+  fields.push(("meta", base_codec::json_arr(meta)))
+  fields.push(("detail", base_codec::json_str(w + " · " + when + told)))
+  fields.push(("outputSaid", output_said))
+  // (when its output last grew, how long ago and how long since apart; still half an hour or more while it runs: a job
+  // perhaps stuck or forgotten)
+  match out_at {
+    Some(oa) => {
+      fields.push(("outputAgo", base_codec::json_str(job_ago(oa, now, lang))))
+      fields.push(("outputSpan", base_codec::json_str(job_span(now - oa, lang))))
+      if st == "running" && now - oa >= JOB_OUTPUT_STALE_MS {
+        fields.push(("outputStale", base_codec::json_bool(true)))
+      }
+    }
+    None => ()
+  }
+  fields.push(("age", base_codec::json_str(age)))
+  fields.push(("kind", base_codec::json_str(job_kind(input))))
+  match sched {
+    Some(v) => fields.push(("scheduleView", v))
+    None => ()
+  }
+  match cj_get(input, "runs") {
+    Some(base_codec::Json::Arr(runs)) => {
+      let shown : Array[base_codec::Json] = []
+      for r in runs {
+        if cj_is_obj(r) { shown.push(job_run_shown(r, now, lang, c.offset_min)) }
+      }
+      fields.push(("runs", base_codec::json_arr(shown)))
+      fields.push(("pulse", base_codec::json_str(job_pulse(shown))))
+      // (how many it had in all; a station saying none, those it sent)
+      let told = match cj_num(input, "runCount") { Some(n) => n; None => 0.0 }
+      let all = if told > shown.length().to_double() { told } else { shown.length().to_double() }
+      fields.push(("runCount", base_codec::json_num(all)))
+    }
+    _ => ()
+  }
+  fields
+}
+
+/// What a job is: the station's word (`kind`), else, from a station from before, a service where it has a port, a
+/// watch where it keeps watch, else a task.
+pub fn job_kind(job : base_codec::Json) -> String {
+  match jb_str(job, "kind") {
+    "" => if job_is_service(job) { "service" } else if job_is_watch(job) { "watch" } else { "task" }
+    k => k
+  }
+}
+
+/// A run as people read it: when it began as a notice's time (`clock`, `ago`), how long it took once over
+/// (`durationText`).
+fn job_run_shown(r : base_codec::Json, now : Double, lang : String, offset_min : Int) -> base_codec::Json {
+  let at = cj_num(r, "at").unwrap_or(now)
+  let fields : Array[(String, base_codec::Json)] = [
+    ("clock", base_codec::json_str(fmt_day_clock(at, now, offset_min))),
+    ("ago", base_codec::json_str(job_ago(at, now, lang))),
+  ]
+  match cj_num(r, "endedAt") {
+    // (one word however it wraps: its parts joined by no-break spaces)
+    Some(e) if e >= at => fields.push(("durationText", base_codec::json_str(fmt_duration(e - at, lang).replace(" ", "\u{a0}"))))
+    _ => ()
+  }
+  job_with_fields(r, fields)
+}
+
+/// The outcomes of runs `runs` (newest first), the last 20 oldest first, a letter each (c changed, o ok, n noop,
+/// f failed, r running).
+pub fn job_pulse(runs : Array[base_codec::Json]) -> String {
+  let most = if runs.length() > 20 { 20 } else { runs.length() }
+  let sb = StringBuilder()
+  let mut i = most - 1
+  while i >= 0 {
+    sb.write_string(match jb_str(runs[i], "outcome") {
+      "changed" => "c"
+      "ok" => "o"
+      "noop" => "n"
+      "failed" => "f"
+      _ => "r"
+    })
+    i = i - 1
+  }
+  sb.to_string()
 }
 
 /// `jobs.ts` `chatJobs`: `(view_json, next_ms_opt)`.
@@ -253,6 +472,82 @@ pub fn chat_jobs(chat : base_codec::Json, c : PresentClock, summary : Bool = fal
     for job in cj_arr(agent, "jobs") { all.push(job) }
   }
   chat_jobs_of(all, c, summary=summary)
+}
+
+/// Summary-mode input item matching `chat_jobs_of(..., summary=true)` without requiring parsed job JSON.
+pub enum JobSummaryItem {
+  Native(Bool, String, Double)
+  Full(base_codec::Json)
+}
+
+fn chat_jobs_summary_build(
+  items : Array[JobSummaryItem],
+  now : Double,
+) -> (base_codec::Json, Option[Double]) {
+  let min_opt = fn(cur : Option[Double], v : Double) -> Option[Double] {
+    match cur {
+      None => Some(v)
+      Some(m) => if v < m { Some(v) } else { Some(m) }
+    }
+  }
+  let mut has_jobs = false
+  let mut has_services = false
+  let mut bg_count = 0
+  let mut alarm : Option[String] = None
+  let mut svc_alarm : Option[String] = None
+  let mut next : Option[Double] = None
+  for item in items {
+    let (svc, tn, ended) = match item {
+      JobSummaryItem::Native(is_svc, tone, end_ms) => (is_svc, tone, end_ms)
+      JobSummaryItem::Full(job) => (
+        job_is_service(job),
+        jobs_tone(job),
+        jb_ms(job, "endedAt").unwrap_or(jb_ms(job, "startedAt").unwrap_or(0.0)),
+      )
+    }
+    if tn == "off" { continue }
+    if !svc && tn != "live" { continue }
+    if tn == "fail" && !(now - ended < JOB_NEWS_MS) { continue }
+    has_jobs = true
+    if svc {
+      has_services = true
+    } else {
+      bg_count += 1
+    }
+    if tn == "fail" {
+      let until = ended + JOB_NEWS_MS - now
+      if until > 0.0 {
+        alarm = Some("fail")
+        if svc {
+          svc_alarm = Some("fail")
+        }
+        next = min_opt(next, until)
+      }
+    } else if tn == "restart" {
+      if alarm.is_none() {
+        alarm = Some("restart")
+      }
+      if svc && svc_alarm.is_none() {
+        svc_alarm = Some("restart")
+      }
+    }
+  }
+  let v = base_codec::json_obj([
+    ("jobs", base_codec::json_arr([])),
+    ("hasJobs", base_codec::json_bool(has_jobs)),
+    ("hasServices", base_codec::json_bool(has_services)),
+    ("backgroundCount", base_codec::json_int(bg_count)),
+    ("alarm", match alarm { Some(a) => base_codec::json_str(a); None => base_codec::Json::Null }),
+    ("serviceAlarm", match svc_alarm { Some(a) => base_codec::json_str(a); None => base_codec::Json::Null }),
+    ("servicesNote", base_codec::json_str("")),
+    ("jobsNote", base_codec::json_str("")),
+    ("allText", base_codec::json_str("")),
+  ])
+  (v, next)
+}
+
+pub fn chat_jobs_summary_of(items : Array[JobSummaryItem], c : PresentClock) -> (base_codec::Json, Option[Double]) {
+  chat_jobs_summary_build(items, c.now.to_double())
 }
 
 pub fn chat_jobs_of(all : Array[base_codec::Json], c : PresentClock, summary : Bool = false) -> (base_codec::Json, Option[Double]) {
@@ -265,54 +560,9 @@ pub fn chat_jobs_of(all : Array[base_codec::Json], c : PresentClock, summary : B
     }
   }
   if summary {
-    let mut has_jobs = false
-    let mut has_services = false
-    let mut bg_count = 0
-    let mut alarm : Option[String] = None
-    let mut svc_alarm : Option[String] = None
-    let mut next : Option[Double] = None
-    for job in all {
-      let tn = jobs_tone(job)
-      if !jb_is_current(job, now) {
-        continue
-      }
-      has_jobs = true
-      let svc = job_is_service(job)
-      if svc {
-        has_services = true
-      } else {
-        bg_count += 1
-      }
-      if tn == "fail" {
-        let until = jb_ms(job, "endedAt").unwrap_or(jb_ms(job, "startedAt").unwrap_or(0.0)) + JOB_NEWS_MS - now
-        if until > 0.0 {
-          alarm = Some("fail")
-          if svc {
-            svc_alarm = Some("fail")
-          }
-          next = min_opt(next, until)
-        }
-      } else if tn == "restart" {
-        if alarm.is_none() {
-          alarm = Some("restart")
-        }
-        if svc && svc_alarm.is_none() {
-          svc_alarm = Some("restart")
-        }
-      }
-    }
-    let v = base_codec::json_obj([
-      ("jobs", base_codec::json_arr([])),
-      ("hasJobs", base_codec::json_bool(has_jobs)),
-      ("hasServices", base_codec::json_bool(has_services)),
-      ("backgroundCount", base_codec::json_int(bg_count)),
-      ("alarm", match alarm { Some(a) => base_codec::json_str(a); None => base_codec::Json::Null }),
-      ("serviceAlarm", match svc_alarm { Some(a) => base_codec::json_str(a); None => base_codec::Json::Null }),
-      ("servicesNote", base_codec::json_str("")),
-      ("jobsNote", base_codec::json_str("")),
-      ("allText", base_codec::json_str("")),
-    ])
-    return (v, next)
+    let items : Array[JobSummaryItem] = []
+    for job in all { items.push(JobSummaryItem::Full(job)) }
+    return chat_jobs_summary_build(items, now)
   }
   let mut next : Option[Double] = None
   for j in all {
@@ -373,7 +623,8 @@ pub fn chat_jobs_of(all : Array[base_codec::Json], c : PresentClock, summary : B
   for j in jobs {
     // Older station replies can identify the job's chat by a bare ID. The card schema uses a chat object.
     let input = if cj_is_obj(cj_at(j, "chat")) { j } else { cj_without(j, "chat") }
-    shown_jobs.push(job_shown(input, c))
+    // (a schedule's prompt is its own page's alone, never a list's, whatever a station's event carried)
+    shown_jobs.push(job_shown(job_listed(input), c))
   }
   let v = base_codec::json_obj([
     ("alarm", match alarm { Some(a) => base_codec::json_str(a); None => base_codec::Json::Null }),
@@ -431,21 +682,12 @@ pub struct HeldTerminals {
   pub terminals : Array[base_codec::Json]
 }
 
-fn jb_mine(item : base_codec::Json) -> Bool {
+/// Whether a job or terminal is the viewer's own to keep running: one that says nothing of it is.
+pub fn jb_mine(item : base_codec::Json) -> Bool {
   match cj_get(item, "mine") {
     Some(base_codec::Json::Bool(false)) => false
     _ => true
   }
-}
-
-fn jb_strip_mine(item : base_codec::Json) -> base_codec::Json {
-  let out : Array[(String, base_codec::Json)] = []
-  for kv in cj_fields(item) {
-    if kv.0 != "mine" {
-      out.push(kv)
-    }
-  }
-  base_codec::json_obj(out)
 }
 
 fn jb_folder_short(cwd : String) -> String {
@@ -483,18 +725,28 @@ fn jb_join_nonempty(parts : Array[Option[String]]) -> String {
   pt_join(kept, " · ")
 }
 
+fn long_row_values(rows : Array[(Bool, base_codec::Json)]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = Array::with_capacity(rows.length())
+  for row in rows { out.push(row.1) }
+  out
+}
+
 /// `jobs.ts` `longTerminals`.
 pub fn long_terminals(stations : Array[HeldTerminals], c : PresentClock) -> Array[base_codec::Json] {
+  long_row_values(terminal_rows(stations, c, true))
+}
+
+fn terminal_rows(stations : Array[HeldTerminals], c : PresentClock, include_mine : Bool) -> Array[(Bool, base_codec::Json)] {
   let now = c.now.to_double()
   let lang = c.lang
-  let out : Array[base_codec::Json] = []
+  let out : Array[(Bool, base_codec::Json)] = []
   for st in stations {
     for item in st.terminals {
-      let id = jb_str(item, "id")
-      let at = match jb_ms(item, "at") { Some(t) => t; None => continue }
-      if id == "" || cj_true(item, "ended") || now - at < JOB_LONG_MS {
+      if !is_long_terminal_candidate(item, now) {
         continue
       }
+      let id = jb_str(item, "id")
+      let at = jb_ms(item, "at").unwrap_or(now)
       let cwd = jb_str(item, "cwd")
       let typing = jb_str(item, "typing")
       let chat_obj = cj_at(item, "chatObj")
@@ -508,7 +760,6 @@ pub fn long_terminals(stations : Array[HeldTerminals], c : PresentClock) -> Arra
       let short = jb_folder_short(cwd)
       let fields : Array[(String, base_codec::Json)] = [
         ("id", base_codec::json_str("terminal:" + id)),
-        ("mine", base_codec::json_bool(jb_mine(item))),
         ("name", base_codec::json_str(if short != "" { short } else { i18n::tr(lang, "core-views.terminal.title") })),
         ("state", base_codec::json_str("running")),
         ("startedAt", pt_num(at)),
@@ -518,6 +769,7 @@ pub fn long_terminals(stations : Array[HeldTerminals], c : PresentClock) -> Arra
         ("station", base_codec::json_str(st.address)),
         ("stationName", match st.name { Some(n) => base_codec::json_str(n); None => base_codec::Json::Null }),
       ]
+      if include_mine { fields.insert(1, ("mine", base_codec::json_bool(jb_mine(item)))) }
       if has_chat {
         fields.push(("chat", chat_obj))
       }
@@ -538,7 +790,7 @@ pub fn long_terminals(stations : Array[HeldTerminals], c : PresentClock) -> Arra
           ("word", base_codec::json_str(i18n::tr(lang, "core-logic.jobs.long.endTerminal"))),
         ]),
       ))
-      out.push(base_codec::json_obj(fields))
+      out.push((jb_mine(item), base_codec::json_obj(fields)))
     }
   }
   out
@@ -546,10 +798,15 @@ pub fn long_terminals(stations : Array[HeldTerminals], c : PresentClock) -> Arra
 
 /// `jobs.ts` `longScreens`.
 pub fn long_screens(stations : Array[HeldScreens], c : PresentClock) -> (Array[base_codec::Json], Array[base_codec::Json]) {
+  let (sims, vws) = screen_rows(stations, c, true)
+  (long_row_values(sims), long_row_values(vws))
+}
+
+fn screen_rows(stations : Array[HeldScreens], c : PresentClock, include_mine : Bool) -> (Array[(Bool, base_codec::Json)], Array[(Bool, base_codec::Json)]) {
   let now = c.now.to_double()
   let lang = c.lang
-  let sims : Array[base_codec::Json] = []
-  let vws : Array[base_codec::Json] = []
+  let sims : Array[(Bool, base_codec::Json)] = []
+  let vws : Array[(Bool, base_codec::Json)] = []
   let make_row = fn(
     address : String,
     name : Option[String],
@@ -559,12 +816,12 @@ pub fn long_screens(stations : Array[HeldScreens], c : PresentClock) -> (Array[b
     where_parts : Array[Option[String]],
     stop : base_codec::Json,
     mine : Bool,
-  ) -> base_codec::Json {
+  ) -> (Bool, base_codec::Json) {
     let all_where : Array[Option[String]] = [name]
     for p in where_parts {
       all_where.push(p)
     }
-    base_codec::json_obj([
+    let fields = [
       ("id", base_codec::json_str(id)),
       ("name", base_codec::json_str(title)),
       ("state", base_codec::json_str("running")),
@@ -576,8 +833,9 @@ pub fn long_screens(stations : Array[HeldScreens], c : PresentClock) -> (Array[b
       ("stationName", match name { Some(n) => base_codec::json_str(n); None => base_codec::Json::Null }),
       ("whereText", base_codec::json_str(jb_join_nonempty(all_where))),
       ("stop", stop),
-      ("mine", base_codec::json_bool(mine)),
-    ])
+    ]
+    if include_mine { fields.push(("mine", base_codec::json_bool(mine))) }
+    (mine, base_codec::json_obj(fields))
   }
   for st in stations {
     for s in st.screens {
@@ -646,13 +904,15 @@ pub fn long_screens(stations : Array[HeldScreens], c : PresentClock) -> (Array[b
   (sims, vws)
 }
 
-/// `jobs.ts` `longNext`: how long until `longJobs` changes by clock alone (`None` = never).
+/// `jobs.ts` `longNext`: how long until `longJobs` changes by clock alone (`None` = never). Its `summary` says no age,
+/// so it changes only as something has been up an hour.
 pub fn long_next(
   stations : Array[(String, Option[String], Array[base_codec::Json])],
   screens : Array[HeldScreens],
   now : Double,
   terminals : Array[HeldTerminals] = [],
   every : Bool = false,
+  summary : Bool = false,
 ) -> Option[Double] {
   let starts : Array[Double] = []
   // (`every`: each running job's and watch's age, whatever it is: `jobs.ts` `longNext`)
@@ -663,7 +923,7 @@ pub fn long_next(
         continue
       }
       match jb_ms(j, "startedAt") {
-        Some(t) => if every { ages.push(t) } else if !job_is_watch(j) { starts.push(t) }
+        Some(t) => if every { ages.push(t) } else if !job_is_watch(j) && job_kind(j) != "schedule" { starts.push(t) }
         None => ()
       }
     }
@@ -695,6 +955,7 @@ pub fn long_next(
   let mut best : Option[Double] = None
   let waits : Array[Double] = []
   for at in starts {
+    if summary && now - at >= JOB_LONG_MS { continue }
     waits.push(if now - at >= JOB_LONG_MS { job_next_change(now - at) } else { at + JOB_LONG_MS - now })
   }
   for at in ages {
@@ -711,17 +972,75 @@ pub fn long_next(
   best
 }
 
-fn jb_sort_oldest(xs : Array[base_codec::Json]) -> Unit {
-  for i in 1..<xs.length() {
-    let cur = xs[i]
-    let cs = jb_ms(cur, "startedAt").unwrap_or(0.0)
-    let mut k = i - 1
-    while k >= 0 && jb_ms(xs[k], "startedAt").unwrap_or(0.0) > cs {
-      xs[k + 1] = xs[k]
-      k -= 1
-    }
-    xs[k + 1] = cur
+fn jb_sort_oldest(xs : Array[(Bool, base_codec::Json)]) -> Unit {
+  if xs.length() < 2 { return }
+  let keyed : Array[(Double, (Bool, base_codec::Json))] = Array::with_capacity(xs.length())
+  let mut ordered = true
+  for x in xs {
+    let key = jb_ms(x.1, "startedAt").unwrap_or(0.0)
+    if keyed.length() > 0 && keyed[keyed.length() - 1].0 > key { ordered = false }
+    keyed.push((key, x))
   }
+  if ordered { return }
+  let sorted = ps_stable_sort(keyed, fn(a, b) { if a.0 > b.0 { 1 } else if a.0 < b.0 { -1 } else { 0 } })
+  for i in 0..<xs.length() { xs[i] = sorted[i].1 }
+}
+
+/// What the bell reads of the viewer's own in `lists` (each oldest first): whether one not seen lights it, and their
+/// ids, each with its station.
+fn long_bell(lists : Array[Array[(Bool, base_codec::Json)]], bell_on : Bool, seen_ids : Array[String]) -> (Bool, base_codec::Json) {
+  let ids : Array[String] = []
+  for list in lists {
+    for x in list {
+      if x.0 { ids.push(jb_str(x.1, "station") + "/" + jb_str(x.1, "id")) }
+    }
+  }
+  let mut lit = false
+  let out : Array[base_codec::Json] = []
+  // (those seen looked up by key where they are more than a few, never scanned again for each job)
+  let seen_set : Option[Map[String, Bool]] = if bell_on && ids.length() > 0 && seen_ids.length() > 4 {
+    let m : Map[String, Bool] = Map::new()
+    for s in seen_ids { m.set(s, true) }
+    Some(m)
+  } else {
+    None
+  }
+  for id in ids {
+    out.push(base_codec::json_str(id))
+    if bell_on && !lit {
+      let seen = match seen_set {
+        Some(m) => m.contains(id)
+        None => ch_has(seen_ids, id)
+      }
+      if !seen { lit = true }
+    }
+  }
+  (lit, base_codec::json_arr(out))
+}
+
+/// `longJobs`' `summary`: `lit` and `ids` as `long_jobs` says them, with no row made of a job. `jobs` are the viewer's
+/// own up an hour, each with its station; whose a terminal is stands in its `mine`.
+pub fn long_jobs_summary(
+  jobs : Array[(String, base_codec::Json)],
+  c : PresentClock,
+  bell_on : Bool,
+  seen_ids : Array[String],
+  screens : Array[HeldScreens],
+  terminals : Array[HeldTerminals],
+) -> base_codec::Json {
+  let own : Array[(Bool, base_codec::Json)] = Array::with_capacity(jobs.length())
+  for x in jobs {
+    own.push((true, base_codec::json_obj([
+      ("id", cj_at(x.1, "id")),
+      ("station", base_codec::json_str(x.0)),
+      ("startedAt", cj_at(x.1, "startedAt")),
+    ])))
+  }
+  let (sims, vws) = screen_rows(screens, c, false)
+  let open_terms = terminal_rows(terminals, c, false)
+  for list in [own, sims, open_terms, vws] { jb_sort_oldest(list) }
+  let (lit, ids) = long_bell([own, sims, open_terms, vws], bell_on, seen_ids)
+  base_codec::json_obj([("groups", base_codec::json_arr([])), ("lit", base_codec::json_bool(lit)), ("ids", ids)])
 }
 
 /// `jobs.ts` `longJobs`.
@@ -737,16 +1056,16 @@ pub fn long_jobs(
 ) -> base_codec::Json {
   let now = c.now.to_double()
   let lang = c.lang
-  let long_list : Array[base_codec::Json] = []
+  let long_list : Array[(Bool, base_codec::Json)] = []
   // (every job: those waiting for room too, apart, so a job that has not begun is seen and why: `jobs.ts` `queued`)
-  let queued_list : Array[base_codec::Json] = []
+  let queued_list : Array[(Bool, base_codec::Json)] = []
   for st in stations {
     let (address, name, jobs) = st
     for j in jobs {
-      if (jb_is_queued(j) && !every) || (!every && (job_is_watch(j) || now - jb_ms(j, "startedAt").unwrap_or(now) < JOB_LONG_MS)) {
+      if !is_long_job_candidate(j, now, every) {
         continue
       }
-      let mut job = job_shown(j, c)
+      let fields = if cj_is_obj(j) { job_fields(j, c) } else { [] }
       let chat_in = cj_at(j, "chat")
       let mut chat_obj : Option[base_codec::Json] = if cj_is_obj(chat_in) { Some(chat_in) } else { None }
       let elsewhere = if chat_obj.is_none() { from_fn(jb_str(j, "session")) } else { None }
@@ -754,7 +1073,7 @@ pub fn long_jobs(
         Some(ew) => match ew.chat {
           Some(ch) => {
             chat_obj = Some(ch)
-            job = cj_with(job, "chat", ch)
+            fields.push(("chat", ch))
           }
           None => ()
         }
@@ -771,81 +1090,69 @@ pub fn long_jobs(
         Some(co) => if cj_true(co, "archived") { Some(i18n::tr(lang, "core-logic.jobs.where.archived")) } else { None }
         None => None
       }
+      let name = match cj_string(j, "stationName") { Some(n) if n != "" => Some(n); _ => name }
       let origin = match elsewhere {
         Some(ew) => Some(i18n::tr(lang, "core-logic.jobs.where.from", [("station", ew.name)]))
         None => None
       }
-      job = cj_with(job, "station", base_codec::json_str(address))
-      job = cj_with(job, "stationName", match name { Some(n) => base_codec::json_str(n); None => base_codec::Json::Null })
-      job = cj_with(job, "whereText", base_codec::json_str(jb_join_nonempty([name, Some(title), archived, origin])))
-      match elsewhere {
-        Some(ew) => match ew.mine {
-          Some(m) => job = cj_with(job, "mine", base_codec::json_bool(m))
-          None => ()
-        }
-        None => ()
+      fields.push(("station", base_codec::json_str(address)))
+      fields.push(("stationName", match name { Some(n) => base_codec::json_str(n); None => base_codec::Json::Null }))
+      fields.push(("whereText", base_codec::json_str(jb_join_nonempty([name, Some(title), archived, origin]))))
+      let mine = match elsewhere {
+        Some(ew) => match ew.mine { Some(m) => m; None => jb_mine(j) }
+        None => jb_mine(j)
       }
+      let job = (mine, merge_job_fields(job_listed(j), fields, true))
       if jb_is_queued(j) { queued_list.push(job) } else { long_list.push(job) }
     }
   }
   jb_sort_oldest(long_list)
   jb_sort_oldest(queued_list)
-  let (sims, vws) = long_screens(screens, c)
-  let open_terms = long_terminals(terminals, c)
+  let (sims, vws) = screen_rows(screens, c, false)
+  let open_terms = terminal_rows(terminals, c, false)
   jb_sort_oldest(sims)
   jb_sort_oldest(open_terms)
   jb_sort_oldest(vws)
-  // (`want_svc_filter`: 1 services, 2 jobs not watching, 3 watches, 0 all)
-  let split_by = fn(xs : Array[base_codec::Json], want_mine : Bool, want_svc_filter : Int) -> Array[base_codec::Json] {
-    let out : Array[base_codec::Json] = []
-    for x in xs {
-      if want_svc_filter == 1 && !job_is_service(x) { continue }
-      if want_svc_filter == 2 && (job_is_service(x) || job_is_watch(x)) { continue }
-      if want_svc_filter == 3 && (job_is_service(x) || !job_is_watch(x)) { continue }
-      if jb_mine(x) == want_mine {
-        out.push(jb_strip_mine(x))
-      }
-    }
-    out
+  // Each bucket keeps the order from the stable sort. A service takes precedence over a watch.
+  let groups : Array[base_codec::Json] = []
+  let other_groups : Array[base_codec::Json] = []
+  let bucket = fn() -> (Array[base_codec::Json], Array[base_codec::Json]) { ([], []) }
+  let add = fn(pair : (Array[base_codec::Json], Array[base_codec::Json]), item : (Bool, base_codec::Json)) -> Unit {
+    let list = if item.0 { pair.0 } else { pair.1 }
+    list.push(item.1)
   }
-  let make_groups = fn(want_mine : Bool) -> Array[base_codec::Json] {
-    let out : Array[base_codec::Json] = []
-    let push_g = fn(key : String, head_word : String, list : Array[base_codec::Json]) -> Unit {
+  let split = fn(xs : Array[(Bool, base_codec::Json)]) -> (Array[base_codec::Json], Array[base_codec::Json]) {
+    let pair = bucket()
+    for x in xs { add(pair, x) }
+    pair
+  }
+  let services = bucket()
+  let watches = bucket()
+  let tasks = bucket()
+  for x in long_list {
+    add(if job_is_service(x.1) { services } else if job_is_watch(x.1) || job_kind(x.1) == "schedule" { watches } else { tasks }, x)
+  }
+  let publish = fn(key : String, word : String, pair : (Array[base_codec::Json], Array[base_codec::Json])) -> Unit {
+    let push = fn(out : Array[base_codec::Json], list : Array[base_codec::Json]) -> Unit {
       if list.length() > 0 {
         out.push(base_codec::json_obj([
           ("key", base_codec::json_str(key)),
-          ("head", base_codec::json_str(head_word + " · " + list.length().to_string())),
+          ("head", base_codec::json_str(word + "  " + list.length().to_string())),
           ("jobs", base_codec::json_arr(list)),
         ]))
       }
     }
-    push_g("queued", i18n::tr(lang, "core-logic.jobs.every.queued"), split_by(queued_list, want_mine, 0))
-    push_g("services", if every { i18n::tr(lang, "core-logic.jobs.every.services") } else { i18n::tr(lang, "core-logic.jobs.long.services") }, split_by(long_list, want_mine, 1))
-    push_g("watches", i18n::tr(lang, "core-logic.jobs.every.watches"), split_by(long_list, want_mine, 3))
-    push_g("jobs", if every { i18n::tr(lang, "core-logic.jobs.every.jobs") } else { i18n::tr(lang, "core-logic.jobs.long.jobs") }, split_by(long_list, want_mine, 2))
-    push_g("simulators", i18n::tr(lang, "core-logic.jobs.long.simulators"), split_by(sims, want_mine, 0))
-    push_g("terminals", i18n::tr(lang, "core-logic.jobs.long.terminals"), split_by(open_terms, want_mine, 0))
-    push_g("views", i18n::tr(lang, "core-logic.jobs.long.views"), split_by(vws, want_mine, 0))
-    out
+    push(groups, pair.0)
+    push(other_groups, pair.1)
   }
-  let groups = make_groups(true)
-  let other_groups = make_groups(false)
-  let ids : Array[String] = []
-  for list in [long_list, sims, open_terms, vws] {
-    for x in list {
-      if !every && jb_mine(x) {
-        ids.push(jb_str(x, "station") + "/" + jb_str(x, "id"))
-      }
-    }
-  }
-  let mut lit = false
-  let ids_j : Array[base_codec::Json] = []
-  for id in ids {
-    ids_j.push(base_codec::json_str(id))
-    if bell_on && !ch_has(seen_ids, id) {
-      lit = true
-    }
-  }
+  publish("queued", i18n::tr(lang, "core-logic.jobs.every.queued"), split(queued_list))
+  publish("services", if every { i18n::tr(lang, "core-logic.jobs.every.services") } else { i18n::tr(lang, "core-logic.jobs.long.services") }, services)
+  publish("watches", i18n::tr(lang, "core-logic.jobs.every.watches"), watches)
+  publish("jobs", if every { i18n::tr(lang, "core-logic.jobs.every.jobs") } else { i18n::tr(lang, "core-logic.jobs.long.jobs") }, tasks)
+  publish("simulators", i18n::tr(lang, "core-logic.jobs.long.simulators"), split(sims))
+  publish("terminals", i18n::tr(lang, "core-logic.jobs.long.terminals"), split(open_terms))
+  publish("views", i18n::tr(lang, "core-logic.jobs.long.views"), split(vws))
+  let (lit, ids_j) = long_bell(if every { [] } else { [long_list, sims, open_terms, vws] }, bell_on, seen_ids)
   let mut other_count = 0
   for g in other_groups {
     other_count += cj_arr(g, "jobs").length()
@@ -853,7 +1160,7 @@ pub fn long_jobs(
   let out : Array[(String, base_codec::Json)] = [
     ("groups", base_codec::json_arr(groups)),
     ("lit", base_codec::json_bool(lit)),
-    ("ids", base_codec::json_arr(ids_j)),
+    ("ids", ids_j),
   ]
   if other_count > 0 {
     out.push(("otherGroups", base_codec::json_arr(other_groups)))

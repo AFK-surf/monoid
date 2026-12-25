@@ -10,6 +10,7 @@ import "i18n"
 import "protocol"
 import "sql"
 import "store"
+import "vault_core"
 import "views"
 import "words"
 
@@ -160,7 +161,7 @@ pub fn ClientCore::refs_keep(self : ClientCore, added : Array[(String, String)],
     for j in from..<all.length() {
       pairs.push(base_codec::json_arr([base_codec::json_str(all[j].0), base_codec::json_str(all[j].1)]))
     }
-    if store::put_workspace_pref(self.db, ws, "links", base_codec::json_stringify(base_codec::json_arr(pairs))) is sql::SqlResult::Ok(_) {
+    if self.put_workspace_pref_soon_staged(ws, "links", base_codec::json_stringify(base_codec::json_arr(pairs))) is sql::SqlResult::Ok(_) {
       self.device_touch("boardDrafts")
     }
   }
@@ -386,85 +387,197 @@ fn ClientCore::call_chat_refs(self : ClientCore, id : Int64, params : base_codec
 }
 
 /// The most recently opened chats kept per workspace (`refs.ts` `OPENED_KEPT`).
-pub let OPENED_KEPT : Int = 50
-
-fn opened_record(db : sql::Sql, ws : String) -> Array[(String, String)] {
-  let out : Array[(String, String)] = []
-  let raw = match store::get_workspace_pref(db, ws, "opened") {
-    sql::SqlResult::Ok(Some(r)) => r
-    _ => return out
-  }
-  match base_codec::json_parse(raw) {
-    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
-      for i in 0..<xs.length() {
-        match xs[i] {
-          base_codec::Json::Arr(pair) => if pair.length() >= 2 {
-            match (pair[0], pair[1]) {
-              (base_codec::Json::Str(s), base_codec::Json::Str(k)) => out.push((s, k))
-              _ => ()
-            }
-          }
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  out
-}
+pub let OPENED_KEPT : Int = store::WS_CHAT_REF_OPENED_KEEP
 
 /// `refs.ts` `openedIn(data, workspace)`: `[station, key]` opened on this device in `ws`, the latest first.
 pub fn ClientCore::refs_opened_in(self : ClientCore, ws : String) -> Array[(String, String)] {
-  if ws.length() == 0 || !self.can_read_workspace(ws) {
-    return []
+  if ws.length() == 0 || !self.can_read_workspace(ws) { return [] }
+  match store::ws_chat_ref_opened(self.db, ws, limit=OPENED_KEPT) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(_) => []
   }
-  let raw = opened_record(self.db, ws)
-  let rev : Array[(String, String)] = []
-  let mut i = raw.length() - 1
-  while i >= 0 {
-    rev.push(raw[i])
-    i -= 1
-  }
-  rev
 }
 
-/// `refs.ts` `opened(data, station, key)`: record `key` as the latest opened chat in `station`'s workspace,
-/// keeping the latest `OPENED_KEPT` (50) and skipping write when already last.
-pub fn ClientCore::refs_opened(self : ClientCore, station : String, key : String) -> Unit {
-  if station.length() == 0 || key.length() == 0 || key.starts_with("new:") || !self.can_read_station(station) {
-    return
+let FRECENCY_KEPT : Int = store::WS_CHAT_REF_FRECENCY_KEEP
+let FRECENCY_DEDUP_MS : Int64 = 60000L
+let FRECENCY_MAX_COUNT : Int = 10000
+
+/// Account-local and read-only to callers, including when no preference was saved.
+fn ClientCore::refs_frecency_in(self : ClientCore, ws : String) -> Map[String, (Int, Int64)] {
+  if ws.length() == 0 || !self.can_read_workspace(ws) { return Map::new() }
+  let cache = self.station_searches
+  let losses = self.db.soon_rollback_count()
+  match cache.frecency_db {
+    Some(db) if physical_equal(db, self.db) && cache.frecency_soon_losses == losses => ()
+    _ => {
+      cache.frecency_db = Some(self.db)
+      cache.frecency_soon_losses = losses
+      cache.frecency_gen += 1L
+      cache.frecency_loaded.clear()
+      cache.frecency.clear()
+    }
   }
+  if cache.frecency_loaded.get(ws) == Some(true) {
+    return cache.frecency.get(ws).unwrap_or(Map::new())
+  }
+  let out = match store::ws_chat_ref_frecency(self.db, ws, limit=FRECENCY_KEPT) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(_) => return Map::new()
+  }
+  cache.frecency.set(ws, out)
+  cache.frecency_loaded.set(ws, true)
+  out
+}
+
+/// The recent list and search weights share one deferred row-level write. Only a list change refreshes pickers.
+pub fn ClientCore::refs_opened(self : ClientCore, station : String, key : String, count_open : Bool = true) -> Unit {
+  if station.length() == 0 || key.length() == 0 || key.starts_with("new:") || !self.can_read_station(station) { return }
   let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
-  if ws.length() == 0 || !self.can_read_workspace(ws) {
-    return
+  if ws.length() == 0 || !self.can_read_workspace(ws) { return }
+  let top = match store::ws_chat_ref_opened_top(self.db, ws) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(_) => return
   }
-  let all = opened_record(self.db, ws)
-  if all.length() > 0 {
-    let last = all[all.length() - 1]
-    if last.0 == station && last.1 == key {
-      return
+  let opened_changed = top != Some((station, key))
+  if !count_open && !opened_changed { return }
+  let records = if count_open { self.refs_frecency_in(ws) } else { Map::new() }
+  let id = station + "\u{1}" + key
+  let now = { let t = self.choose_now(); if t < 0L { 0L } else { t } }
+  let (count, last) = records.get(id).unwrap_or((0, 0L))
+  let diff = if now >= last { now - last } else { last - now }
+  let frecency_changed = count_open && (count == 0 || diff >= FRECENCY_DEDUP_MS)
+  if !opened_changed && !frecency_changed { return }
+  let next : Map[String, (Int, Int64)] = Map::new()
+  let next_count = if frecency_changed {
+    if count < FRECENCY_MAX_COUNT { count + 1 } else { count }
+  } else { 0 }
+  if frecency_changed {
+    let mut oldest = ""
+    let mut oldest_ms = 0L
+    for k in records.keys() {
+      let entry = match records.get(k) { Some(v) => v; None => continue }
+      if oldest == "" || store::ws_chat_ref_freq_older(k, entry.1, oldest, oldest_ms) { oldest = k; oldest_ms = entry.1 }
+      next.set(k, entry)
     }
+    next.set(id, (next_count, now))
+    if next.length() > FRECENCY_KEPT { next.remove(oldest) }
   }
-  let kept : Array[(String, String)] = []
-  for i in 0..<all.length() {
-    if !(all[i].0 == station && all[i].1 == key) {
-      kept.push(all[i])
+  let in_sp = self.db.in_savepoint()
+  let saved = store::ws_chat_ref_touch_soon(
+    self.db, ws, station, key, opened_changed, next_count, now,
+    history_commit_timer(self.rt), deadline_ms=Some(self.rt.now() + HISTORY_FLUSH_MS.to_int64()),
+  )
+  if saved is sql::SqlResult::Ok(_) {
+    if frecency_changed {
+      let cache = self.station_searches
+      cache.frecency_db = Some(self.db)
+      cache.frecency_soon_losses = self.db.soon_rollback_count()
+      cache.frecency.set(ws, next)
+      cache.frecency_loaded.set(ws, true)
+      cache.frecency_gen += 1L
+      if in_sp {
+        self.db.on_savepoint_rollback(fn() -> Unit {
+          cache.frecency_loaded.remove(ws)
+          cache.frecency.remove(ws)
+          cache.frecency_gen += 1L
+        })
+      }
     }
-  }
-  kept.push((station, key))
-  let start = if kept.length() > OPENED_KEPT { kept.length() - OPENED_KEPT } else { 0 }
-  let arr : Array[base_codec::Json] = []
-  for i in start..<kept.length() {
-    arr.push(base_codec::json_arr([base_codec::json_str(kept[i].0), base_codec::json_str(kept[i].1)]))
-  }
-  if store::put_workspace_pref(self.db, ws, "opened", base_codec::json_stringify(base_codec::json_arr(arr))) is sql::SqlResult::Ok(_) {
+    if !opened_changed { return }
     self.device_touch("chatSearch")
     self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-      if t.name != "chatSearch" {
-        return false
-      }
+      if t.name != "chatSearch" { return false }
       let sc = topic_text(t, "scope")
       (if sc.length() > 0 { sc } else { self.workspace }) == ws
     })
   }
+}
+
+let SEARCH_HISTORY_KEPT : Int = 8
+let SEARCH_HISTORY_MAX_LEN : Int = 120
+
+fn search_queries_json(queries : Array[String]) -> base_codec::Json {
+  let rows : Array[base_codec::Json] = []
+  for q in queries { rows.push(base_codec::json_str(q)) }
+  base_codec::json_arr(rows)
+}
+
+/// Even an empty preference is memoized. The database identity separates accounts.
+fn ClientCore::refs_search_history_in(self : ClientCore, ws : String) -> Array[String] {
+  if ws == "" || !self.can_read_workspace(ws) { return [] }
+  match self.refs_search_history_read(ws) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(_) => []
+  }
+}
+
+fn ClientCore::refs_search_history_read(self : ClientCore, ws : String) -> sql::SqlResult[Array[String]] {
+  let c = self.station_searches
+  let losses = self.db.soon_rollback_count()
+  match c.search_history_db {
+    Some(db) if physical_equal(db, self.db) && c.search_history_soon_losses == losses => ()
+    _ => {
+      c.search_history_db = Some(self.db)
+      c.search_history_soon_losses = losses
+      c.search_history_loaded.clear()
+      c.search_history.clear()
+    }
+  }
+  if c.search_history_loaded.get(ws) == Some(true) { return sql::SqlResult::Ok(c.search_history.get(ws).unwrap_or([])) }
+  let out : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  match store::get_workspace_pref(self.db, ws, "searchHistory") {
+    sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(rows)) => {
+        for row in rows {
+          let q = match row { base_codec::Json::Str(s) => s.trim(); _ => continue }
+          if q == "" || views::utf16_len(q) > SEARCH_HISTORY_MAX_LEN { continue }
+          let key = vault_core::js_lower(q)
+          if seen.get(key).is_some() { continue }
+          seen.set(key, true)
+          out.push(q)
+          if out.length() == SEARCH_HISTORY_KEPT { break }
+        }
+      }
+      _ => ()
+    }
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
+  c.search_history.set(ws, out)
+  c.search_history_loaded.set(ws, true)
+  sql::SqlResult::Ok(out)
+}
+
+fn ClientCore::refs_search_history_put(self : ClientCore, ws : String, query : Option[String], remove : Option[String], clear : Bool) -> Result[Array[String], protocol::CoreError] {
+  if ws == "" || !self.can_read_workspace(ws) { return Err(pk_bad(self.lang, "scope")) }
+  let actions = (if query.is_some() { 1 } else { 0 }) + (if remove.is_some() { 1 } else { 0 }) + (if clear { 1 } else { 0 })
+  if actions != 1 { return Err(pk_bad(self.lang, "query")) }
+  let old = match self.refs_search_history_read(ws) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => return Err(protocol::CoreError::{ code: "sql_error", message: e.to_string() })
+  }
+  let next : Array[String] = []
+  if !clear {
+    let q = remove.unwrap_or(query.unwrap_or("")).trim()
+    if q == "" || views::utf16_len(q) > SEARCH_HISTORY_MAX_LEN { return Err(pk_bad(self.lang, "query")) }
+    if remove.is_none() {
+      if !old.is_empty() && old[0] == q { return Ok(old) }
+      next.push(q)
+    }
+    let key = vault_core::js_lower(q)
+    for item in old {
+      if vault_core::js_lower(item) != key { next.push(item) }
+      if next.length() == SEARCH_HISTORY_KEPT { break }
+    }
+    if remove.is_some() && next.length() == old.length() { return Ok(old) }
+  } else if old.is_empty() { return Ok(old) }
+  match self.put_workspace_pref_soon(ws, "searchHistory", base_codec::json_stringify(search_queries_json(next))) {
+    sql::SqlResult::Err(e) => return Err(protocol::CoreError::{ code: "sql_error", message: e.to_string() })
+    sql::SqlResult::Ok(_) => self.station_searches.search_history.set(ws, next)
+  }
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+    t.name == "search" && self.search_scope(t) == ws && topic_text(t, "query").trim() == ""
+  }, names=Some(SEARCH_TOPICS))
+  Ok(next)
 }

@@ -29,13 +29,14 @@ import { Store } from "../src/store/store.ts";
 import { installOutflowChatIndex, outflowChatIndexStep } from "./reference/backfill/outflow-index.ts";
 import { installRecentChatIndex, stepRecentChatIndex } from "./reference/chat-list/chat-list-index.ts";
 import { REFERENCE } from "./reference.ts";
+import { missing } from "./prereq.ts";
 
 /// The station's reader, or none given here (skipped; CI fails).
 function resolvePion(t: { skip: (msg: string) => void }): string | null {
   const pion = pionBinary();
   if (!pion) {
     if (process.env.CI) assert.fail("stillfail-pion is required in CI (native.ts run pion-reader)");
-    t.skip("stillfail-pion not given here (native.ts run pion-reader)");
+    missing(t, "stillfail-pion not given here (native.ts run pion-reader)");
     return null;
   }
   return realpathSync(pion);
@@ -191,7 +192,7 @@ type FixtureViewer = {
   roles: Record<string, string>;
 };
 
-/** Build a rich deterministic station fixture exercising all 56 ops, policyChecks, usage_15m, and locatable transcripts. */
+/** Build a rich deterministic station fixture exercising all 55 ops, usage_15m, and locatable transcripts. */
 function buildStationFixture(root: string): {
   dataDir: string;
   transcriptRel: string;
@@ -346,19 +347,6 @@ function buildStationFixture(root: string): {
     ] as never,
   );
 
-  // Seed decision_checks for raw-wire policyChecks: numeric key order ["10","2","1"] and created_at =
-  // 9007199254740993 (> 2^53). (A lone-surrogate key "\ud800" vs "\ufffd" is added and read below.)
-  db.exec(`CREATE INDEX IF NOT EXISTS decision_checks_lately ON decision_checks (created_at, id)`);
-  db.exec(`CREATE INDEX IF NOT EXISTS decision_checks_session ON decision_checks (session, id)`);
-  const insDec = db.prepare(
-    `INSERT INTO decision_checks (session, created_at, result) VALUES (?, ?, ?)`,
-  );
-  // Note: policyChecks reverses ORDER BY created_at, id -> latest first, so insert in reverse order
-  // so picks order becomes ["10", "2", "1"].
-  insDec.run("dc-1", 300, '{"result":{"selected":"1"},"accepted":true}');
-  insDec.run("dc-2", 400, '{"result":{"selected":"2"},"accepted":false}');
-  insDec.run("dc-10", 9007199254740993n, '{"result":{"selected":"10"},"accepted":true}');
-
   // Mark cc_index ready for sessionKey so `session` returns 200 (not 503 pending)
   db.prepare(
     `INSERT OR REPLACE INTO cc_sessions (session, scan_after, scan_end, complete) VALUES (?, NULL, NULL, 1)`,
@@ -390,7 +378,7 @@ function buildStationFixture(root: string): {
   };
 }
 
-test("all 56 ops (with args.viewer) against the reference + raw policyChecks + numeric/separator frame ids + catalog + TranscriptCache", async (t) => {
+test("all 55 ops (with args.viewer) against the reference + numeric/separator frame ids + catalog + TranscriptCache", async (t) => {
   const pionBin = resolvePion(t);
   if (!pionBin) return;
 
@@ -418,9 +406,6 @@ test("all 56 ops (with args.viewer) against the reference + raw policyChecks + n
   for (const v of Object.values(pionReady.ready)) assert.equal(typeof v, "number", `ready handshake: ${JSON.stringify(pionReady)}`);
 
   const now = 1795580000000;
-  const POLICY_CHECKS =
-    '{"checked":3,"failed":0,"options":{"10":{"count":1,"chats":[{"session":"dc-10","at":9007199254740993,"recommended":true}]},' +
-    '"2":{"count":1,"chats":[{"session":"dc-2","at":400,"recommended":false}]},"1":{"count":1,"chats":[{"session":"dc-1","at":300,"recommended":true}]}}}';
   const baseAsk = {
     lang: "en",
     now,
@@ -429,7 +414,7 @@ test("all 56 ops (with args.viewer) against the reference + raw policyChecks + n
     clientKeys: [],
   };
 
-  // All 56 normal ops (checkpoint + 55 moved ops), passing `viewer: fx.viewer` INSIDE `args`.
+  // All 55 normal ops (checkpoint + 54 moved ops), passing `viewer: fx.viewer` INSIDE `args`.
   const okCases: Array<{ label: string; op: string; args: Record<string, unknown>; nonEmptyList?: boolean }> = [
     { label: "checkpoint (passive)", op: "checkpoint", args: {} },
     { label: "checkpoint (hard)", op: "checkpoint", args: { hard: true } },
@@ -458,7 +443,6 @@ test("all 56 ops (with args.viewer) against the reference + raw policyChecks + n
       args: { lang: "en", runtime: "claude", id: "rt-alpha" },
     },
     { label: "sessionsAtWork", op: "sessionsAtWork", args: { processes: [fx.sessionKey] } },
-    { label: "policyChecks", op: "policyChecks", args: { since: 0, viewer: fx.viewer } },
     { label: "recentConnectPeople", op: "recentConnectPeople", args: { connect: "c1", limit: 10 } },
     { label: "usageTurns", op: "usageTurns", args: { session: fx.sessionKey, from: 0, until: now } },
     {
@@ -551,8 +535,8 @@ test("all 56 ops (with args.viewer) against the reference + raw policyChecks + n
     },
   ];
 
-  // Verify all 56 real ops are covered in okCases
-  assert.equal(new Set(okCases.map((c) => c.op)).size, 56, "expected all 56 real ops in okCases");
+  // Verify all 55 real ops are covered in okCases
+  assert.equal(new Set(okCases.map((c) => c.op)).size, 55, "expected all 55 real ops in okCases");
 
   let nextId = 1;
   for (const c of okCases) {
@@ -630,38 +614,8 @@ test("all 56 ops (with args.viewer) against the reference + raw policyChecks + n
       assert.equal(pr.body, '[{"body":"{\\"a\\":1}","signature":"sig-a"}]', c.label);
       continue;
     }
-    if (c.op !== "policyChecks") {
-      assert.equal(mr.head.status, undefined, `${c.label}: reference unexpected status ${mr.headRaw}`);
-      assert.notEqual(mr.body, null, `${c.label}: expected reference body`);
-    }
-
-    // Raw wire bytes for policyChecks (numeric key order ["10","2","1"] and at=9007199254740993, which the
-    // reference's JavaScript numbers cannot carry)
-    if (c.op === "policyChecks") {
-      assert.equal(pr.body, POLICY_CHECKS, "policyChecks raw wire body");
-      const i10 = pr.body!.indexOf('"10":');
-      const i2 = pr.body!.indexOf('"2":');
-      const i1 = pr.body!.indexOf('"1":');
-      assert.ok(i10 >= 0 && i2 > i10 && i1 > i2, `policyChecks numeric key order wrong: ${pr.body}`);
-      assert.ok(pr.body!.includes("9007199254740993"), `policyChecks lost >2^53 precision: ${pr.body}`);
-      // Also verify Pion preserves distinct lone-surrogate "\ud800" vs "\ufffd" keys losslessly on wire
-      const pionDb = new DatabaseSync(join(pionDir, "stillfail.db"));
-      pionDb
-        .prepare(`INSERT INTO decision_checks (session, created_at, result) VALUES (?, ?, ?)`)
-        .run("dc-fffd", 100, '{"result":{"selected":"\\ufffd"},"accepted":true}');
-      pionDb
-        .prepare(`INSERT INTO decision_checks (session, created_at, result) VALUES (?, ?, ?)`)
-        .run("dc-lone", 200, '{"result":{"selected":"\\ud800"},"accepted":false}');
-      pionDb.close();
-      const prSurr = await pion.ask({ ...payload, id: nextId++ });
-      assert.equal(prSurr.head.status, undefined, `policyChecks lone-surrogate failed: ${prSurr.headRaw}`);
-      assert.ok(
-        prSurr.body!.toLowerCase().includes("\\ud800") &&
-          (prSurr.body!.includes("\ufffd") || prSurr.body!.toLowerCase().includes("\\ufffd")),
-        `policyChecks must preserve distinct lone surrogate and U+FFFD keys: ${prSurr.body}`,
-      );
-      continue;
-    }
+    assert.equal(mr.head.status, undefined, `${c.label}: reference unexpected status ${mr.headRaw}`);
+    assert.notEqual(mr.body, null, `${c.label}: expected reference body`);
 
     const norm = (s: string) => JSON.parse(s.replaceAll(refDir, "<DIR>").replaceAll(pionDir, "<DIR>"));
     const pVal = norm(pr.body!);

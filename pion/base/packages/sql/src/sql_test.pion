@@ -169,7 +169,7 @@ test "Burst batches writes in one transaction, skips empty tx, rolls back on err
   let before = stand.asked.length()
   let _ = unwrap_sql(burst.commit())
   burst.rollback()
-  debug_assert(unwrap_sql(burst.in_tx(fn(_b : Burst) -> SqlResult[Int] { SqlResult::Ok(5) })) == 5, "empty in_tx")
+  guard unwrap_sql(burst.in_tx(fn(_b : Burst) -> SqlResult[Int] { SqlResult::Ok(5) })) == 5 else { panic("empty in_tx") }
   debug_assert(stand.asked.length() == before && burst.begun() == 1, "no extra sql")
 
   // Error inside in_tx triggers rollback and propagates error
@@ -501,17 +501,27 @@ test "table_generation isolates single-table DML, skips BEGIN/COMMIT, and fails 
   }
   db.row_caches.set("k", (1L, Map::new()))
   db.list_caches.set("l", (1L, []))
-  let before_ro = db.table_generation("alpha")
-  db.set_read_only(true)
-  db.set_read_only(false)
-  if db.table_generation("alpha") <= before_ro || db.row_caches.length() != 0 || db.list_caches.length() != 0 {
-    panic("read-only toggle must bump table_generation and clear row_caches and list_caches")
+  db.json_caches.set("j", (1L, base_codec::json_obj([])))
+  let before_inv = db.table_generation("alpha")
+  db.invalidate_caches()
+  if db.table_generation("alpha") <= before_inv || db.row_caches.length() != 0 || db.list_caches.length() != 0 || db.json_caches.length() != 0 {
+    panic("invalidate_caches must bump table_generation and clear row_caches, list_caches and json_caches")
   }
   db.row_caches.set("k", (1L, Map::new()))
   db.list_caches.set("l", (1L, []))
+  db.json_caches.set("j", (1L, base_codec::json_obj([])))
+  let before_ro = db.table_generation("alpha")
+  db.set_read_only(true)
+  db.set_read_only(false)
+  if db.table_generation("alpha") <= before_ro || db.row_caches.length() != 0 || db.list_caches.length() != 0 || db.json_caches.length() != 0 {
+    panic("read-only toggle must bump table_generation and clear row_caches, list_caches and json_caches")
+  }
+  db.row_caches.set("k", (1L, Map::new()))
+  db.list_caches.set("l", (1L, []))
+  db.json_caches.set("j", (1L, base_codec::json_obj([])))
   db.close()
-  if db.row_caches.length() != 0 || db.list_caches.length() != 0 {
-    panic("close() must clear row_caches and list_caches")
+  if db.row_caches.length() != 0 || db.list_caches.length() != 0 || db.json_caches.length() != 0 {
+    panic("close() must clear row_caches, list_caches and json_caches")
   }
 }
 
@@ -857,9 +867,11 @@ test "preempted watches require a confirmed rollback" {
   let db = unwrap_sql(Sql::open(stand.shell, "acct"))
   let gen = db.table_generation("alpha")
   let lease = db.watch_table("alpha", "reader", false)
+  db.json_caches.set("j", (gen, base_codec::json_obj([])))
   stand.interrupt = "open"
   let result = db.within_step(budget(steps=Some(1000L)), fn(_ : Sql) -> SqlResult[Int] { SqlResult::Ok(1) })
   if !(result is Within::Out(_)) || db.table_generation("alpha") != gen + 1L { panic("expected preemption") }
+  if db.json_caches.length() != 0 { panic("a rollback drops json_caches") }
   let checks = stand.transaction_checks()
   if !unwrap_sql(db.in_transaction()) { panic("expected an open transaction") }
   if db.watched_since("alpha", "reader", gen).is_some() {
@@ -1165,9 +1177,9 @@ test "soon + Burst: COMMIT failure rolls back whole tx, bumps soon_rollback_coun
     "ROLLBACK",
     "BEGIN IMMEDIATE",
     "INSERT INTO alpha (k) VALUES (?)",
-    "SAVEPOINT burst_2",
+    "SAVEPOINT burst_1",
     "INSERT INTO beta (k) VALUES (?)",
-    "RELEASE SAVEPOINT burst_2",
+    "RELEASE SAVEPOINT burst_1",
     "COMMIT",
   ]) {
     panic("unexpected recovery statements: " + stmts.join(" | "))
@@ -1323,7 +1335,6 @@ test "soon + Burst: auto-rollback clearing outer tx during Burst::rollback clear
     "INSERT INTO alpha (k) VALUES (?)",
     "SAVEPOINT burst_1",
     "INSERT INTO full_disk (k) VALUES (?)",
-    "ROLLBACK TO SAVEPOINT burst_1",
     "ROLLBACK",
     "BEGIN IMMEDIATE",
     "INSERT INTO alpha (k) VALUES (?)",
@@ -1465,5 +1476,805 @@ test "Burst::in_soon_tx: first-opener error closes empty tx without bumping soon
   }
   if db2.soon_open || db2.soon_rollback_count() != 1L || db2.full_error.is_some() {
     panic("non-SQLITE_FULL auto-rollback must clear soon_open and bump soon_rollback_count")
+  }
+}
+
+test "Sql::failed: auto-rollback clears soon_open immediately without double counting" {
+  let rt = effect::Runtime::new()
+  let in_tx = [false]
+  let tx_err = [false]
+  let tx_null = [false]
+  let rollbacks = [0]
+  let commits = [0]
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.open" { return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(2))])) }
+      if op == "sql.inTransaction" {
+        if tx_err[0] { return shell::AskResult::Err(shell::ShellError::{ message: "cannot check transaction" }) }
+        if tx_null[0] { return shell::AskResult::Ok(base_codec::json_null()) }
+        return shell::AskResult::Ok(base_codec::json_bool(in_tx[0]))
+      }
+      let stmt = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+      if op == "sql.exec" {
+        if stmt == "BEGIN IMMEDIATE" { in_tx[0] = true }
+        if stmt == "COMMIT" {
+          commits[0] += 1
+          if !in_tx[0] { return shell::AskResult::Err(shell::ShellError::{ message: "cannot commit - no transaction is active" }) }
+          in_tx[0] = false
+        }
+        if stmt == "ROLLBACK" {
+          rollbacks[0] += 1
+          if !in_tx[0] { return shell::AskResult::Err(shell::ShellError::{ message: "cannot rollback - no transaction is active" }) }
+          in_tx[0] = false
+        }
+        return shell::AskResult::Ok(base_codec::json_obj([]))
+      }
+      if op == "sql.run" {
+        if stmt.contains("ioerr_abort") {
+          in_tx[0] = false
+          return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_IOERR: disk I/O error" })
+        }
+        return shell::AskResult::Ok(base_codec::json_int(1))
+      }
+      shell::AskResult::Ok(base_codec::json_obj([]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = unwrap_sql(Sql::open(sh, "failed_autorollback"))
+  let cancelled = [0]
+  let cb_ran = [0]
+  let errors : Array[String] = []
+  let writes : Array[String] = []
+  db.observe_errors(fn(msg : String) -> Unit { errors.push(msg) })
+  db.observe_writes(fn(stmt : String) -> Unit { writes.push(stmt) })
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) {
+    fn() -> Unit { cancelled[0] += 1 }
+  }
+  // 1) Inside in_soon_tx, caller ignores statement Err after auto-rollback.
+  let _ = unwrap_sql(db.run_soon("INSERT INTO alpha (k) VALUES (?)", [base_codec::json_int(1)], schedule))
+  db.on_soon_before_commit("k", fn(_b : Burst) -> SqlResult[Unit] { cb_ran[0] += 1; SqlResult::Ok(()) })
+  let ignored_res = Burst::new(db).in_soon_tx(schedule, fn(tx : Burst) -> SqlResult[Unit] {
+    let _ = tx.run("INSERT INTO ioerr_abort (k) VALUES (?)", params=[base_codec::json_int(2)])
+    if db.has_soon_open() || db.soon_rollback_count() != 1L || cancelled[0] != 1 {
+      panic("Sql::failed must immediately clear soon_open, cancel timer, and bump soon_losses once")
+    }
+    SqlResult::Ok(())
+  })
+  match ignored_res {
+    SqlResult::Err(e) => if e.message != "deferred batch rolled back" { panic("unexpected error: " + e.message) }
+    SqlResult::Ok(_) => panic("in_soon_tx must not report Ok after auto-rollback")
+  }
+  let _ = unwrap_sql(db.flush_soon())
+  if db.has_soon_open() || db.soon_rollback_count() != 1L || cb_ran[0] != 0 || rollbacks[0] != 1 || commits[0] != 0 {
+    panic("auto-rollback must drop callbacks, emit ROLLBACK once, never commit, and not double count")
+  }
+  if errors.length() != 2 || !errors[0].contains("SQLITE_IOERR") || !errors[1].contains("cannot rollback") || writes[writes.length() - 1] != "ROLLBACK" {
+    panic("auto-rollback must record original error plus inactive ROLLBACK error and notify write observers")
+  }
+  // 2) Direct db.run outside in_soon_tx also counts exactly once.
+  let _ = unwrap_sql(db.run_soon("INSERT INTO alpha (k) VALUES (?)", [base_codec::json_int(3)], schedule))
+  db.on_soon_before_commit("k2", fn(_b : Burst) -> SqlResult[Unit] { cb_ran[0] += 1; SqlResult::Ok(()) })
+  let _ = db.run("INSERT INTO ioerr_abort (k) VALUES (?)", [base_codec::json_int(4)])
+  if db.has_soon_open() || db.soon_rollback_count() != 2L || cancelled[0] != 2 || cb_ran[0] != 0 || rollbacks[0] != 2 {
+    panic("direct run auto-rollback must clear soon_open and bump soon_losses once with one ROLLBACK")
+  }
+  // 3) Unknown or failing sql.inTransaction must not recurse or wrongly clear soon_open.
+  let _ = unwrap_sql(db.run_soon("INSERT INTO alpha (k) VALUES (?)", [base_codec::json_int(5)], schedule))
+  tx_err[0] = true
+  let _ = Burst::new(db).in_soon_tx(schedule, fn(tx : Burst) -> SqlResult[Unit] {
+    let _ = tx.run("INSERT INTO ioerr_abort (k) VALUES (?)", params=[base_codec::json_int(6)])
+    if !db.has_soon_open() || db.soon_rollback_count() != 2L {
+      panic("inTransaction error must not recurse or clear soon_open")
+    }
+    SqlResult::Ok(())
+  })
+  tx_err[0] = false
+  tx_null[0] = true
+  let _ = Burst::new(db).in_soon_tx(schedule, fn(tx : Burst) -> SqlResult[Unit] {
+    let _ = tx.run("INSERT INTO ioerr_abort (k) VALUES (?)", params=[base_codec::json_int(7)])
+    if !db.has_soon_open() || db.soon_rollback_count() != 2L {
+      panic("inTransaction null reply must not clear soon_open")
+    }
+    SqlResult::Ok(())
+  })
+  tx_null[0] = false
+  db.rollback_soon()
+  if db.has_soon_open() || db.soon_rollback_count() != 3L || cancelled[0] != 3 {
+    panic("explicit rollback_soon must close batch and bump soon_losses once")
+  }
+}
+
+test "Sql::rollback_soon: auto-rollback inside Burst savepoint runs on_savepoint_rollback exactly once" {
+  let rt = effect::Runtime::new()
+  let in_tx = [false]
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.open" { return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(3))])) }
+      if op == "sql.inTransaction" { return shell::AskResult::Ok(base_codec::json_bool(in_tx[0])) }
+      let stmt = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+      if op == "sql.exec" {
+        if stmt == "BEGIN IMMEDIATE" { in_tx[0] = true }
+        if stmt == "COMMIT" || stmt == "ROLLBACK" { in_tx[0] = false }
+        return shell::AskResult::Ok(base_codec::json_obj([]))
+      }
+      if op == "sql.run" && stmt.contains("ioerr_abort") {
+        in_tx[0] = false
+        return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_IOERR: disk I/O error" })
+      }
+      shell::AskResult::Ok(base_codec::json_int(1))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = unwrap_sql(Sql::open(sh, "autorollback_undo"))
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let _ = unwrap_sql(db.run_soon("INSERT INTO alpha (k) VALUES (?)", [base_codec::json_int(1)], schedule))
+  let undo_runs = [0]
+  let undo_saw_closed = [false]
+  let losses0 = db.soon_rollback_count()
+  match Burst::new(db).in_tx(fn(tx : Burst) -> SqlResult[Int] {
+    let _ = unwrap_sql(tx.begin())
+    db.on_savepoint_rollback(fn() -> Unit {
+      undo_runs[0] += 1
+      undo_saw_closed[0] = !db.has_soon_open() && !db.in_savepoint()
+    })
+    tx.run("INSERT INTO ioerr_abort (k) VALUES (?)", params=[base_codec::json_int(2)])
+  }) {
+    SqlResult::Err(_) => ()
+    SqlResult::Ok(_) => panic("expected SQLITE_IOERR")
+  }
+  if undo_runs[0] != 1 || !undo_saw_closed[0] || db.has_soon_open() || db.in_savepoint() || db.soon_rollback_count() != losses0 + 1L {
+    panic("auto-rollback inside savepoint must run undo callback exactly once with soon_open/savepoint cleared")
+  }
+}
+
+test "Sql::in_soon_tx: auto-rollback rejects follow-up writes, rolls back reopened batches, and keeps rollback_soon idempotent" {
+  let rt = effect::Runtime::new()
+  let in_tx = [false]
+  let fail_sp_rb = [false]
+  let asked : Array[String] = []
+  let rollbacks = [0]
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.open" { return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(4))])) }
+      if op == "sql.inTransaction" { return shell::AskResult::Ok(base_codec::json_bool(in_tx[0])) }
+      let stmt = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+      if op == "sql.exec" || op == "sql.run" { asked.push(stmt) }
+      if op == "sql.exec" {
+        if stmt == "BEGIN IMMEDIATE" { in_tx[0] = true }
+        if stmt == "COMMIT" {
+          if !in_tx[0] { return shell::AskResult::Err(shell::ShellError::{ message: "cannot commit - no transaction is active" }) }
+          in_tx[0] = false
+        }
+        if stmt == "ROLLBACK" {
+          rollbacks[0] += 1
+          if !in_tx[0] { return shell::AskResult::Err(shell::ShellError::{ message: "cannot rollback - no transaction is active" }) }
+          in_tx[0] = false
+        }
+        if fail_sp_rb[0] && stmt.starts_with("ROLLBACK TO SAVEPOINT ") {
+          in_tx[0] = false
+          return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_IOERR: savepoint rollback failed" })
+        }
+        return shell::AskResult::Ok(base_codec::json_obj([]))
+      }
+      if op == "sql.run" && stmt.contains("ioerr_abort") {
+        in_tx[0] = false
+        return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_IOERR: disk I/O error" })
+      }
+      shell::AskResult::Ok(base_codec::json_int(1))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = unwrap_sql(Sql::open(sh, "in_soon_tx_r3"))
+  // 1) + 2) Ignored auto-rollback returns Err, never arms a timer, and blocks subsequent tx.run writes without hitting shell.
+  let scheduled = [0]
+  let cancelled = [0]
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) {
+    scheduled[0] += 1
+    fn() -> Unit { cancelled[0] += 1 }
+  }
+  let losses = db.soon_rollback_count()
+  let res1 = db.in_soon_tx(schedule, fn(tx : Burst) -> SqlResult[Unit] {
+    let _ = tx.run("INSERT INTO ioerr_abort (k) VALUES (?)", params=[base_codec::json_int(1)])
+    let r2 = tx.run("INSERT INTO entry2 (k) VALUES (?)", params=[base_codec::json_int(2)])
+    let r3 = tx.run("INSERT INTO entry3 (k) VALUES (?)", params=[base_codec::json_int(3)])
+    if r2 is SqlResult::Ok(_) || r3 is SqlResult::Ok(_) {
+      panic("follow-up writes on stale in_step burst must fail closed")
+    }
+    SqlResult::Ok(())
+  }, deadline_ms=Some(250L))
+  if res1 is SqlResult::Ok(_) || scheduled[0] != 0 || db.has_soon_open() || db.soon_rollback_count() != losses + 1L {
+    panic("ignored auto-rollback must return Err, never arm timer, and bump soon_losses once")
+  }
+  for s in asked {
+    if s.contains("entry2") || s.contains("entry3") {
+      panic("stale burst write leaked to shell: " + s)
+    }
+  }
+  // 3) Reopening a fresh batch inside f after auto-rollback while f returns Ok still fails and rolls back the new batch + timer.
+  let losses2 = db.soon_rollback_count()
+  let made2 = [0]
+  let cancelled2 = [0]
+  let schedule2 = fn(_ready : () -> Unit) -> (() -> Unit) {
+    made2[0] += 1
+    fn() -> Unit { cancelled2[0] += 1 }
+  }
+  let res2 = db.in_soon_tx(schedule2, fn(tx : Burst) -> SqlResult[Unit] {
+    let _ = tx.run("INSERT INTO ioerr_abort (k) VALUES (?)", params=[base_codec::json_int(1)])
+    let _ = unwrap_sql(db.run_soon("INSERT INTO alpha (k) VALUES (?)", [base_codec::json_int(9)], schedule2))
+    let r4 = tx.run("INSERT INTO entry4 (k) VALUES (?)", params=[base_codec::json_int(4)])
+    if r4 is SqlResult::Ok(_) { panic("old in_step burst must reject writes against reopened batch") }
+    SqlResult::Ok(())
+  }, deadline_ms=Some(250L))
+  if res2 is SqlResult::Ok(_) || db.has_soon_open() || made2[0] != cancelled2[0] || made2[0] == 0 || db.soon_rollback_count() != losses2 + 2L {
+    panic("reopened batch after auto-rollback must be rolled back with all timers cancelled")
+  }
+  for s in asked {
+    if s.contains("entry4") {
+      panic("old burst leaked write into reopened batch: " + s)
+    }
+  }
+  // 4) ROLLBACK TO SAVEPOINT auto-rollback bumps soon_losses once, emits ROLLBACK once, and runs undo once.
+  let _ = unwrap_sql(db.run_soon("INSERT INTO alpha (k) VALUES (?)", [base_codec::json_int(1)], schedule))
+  let undo_runs = [0]
+  let rb_before = rollbacks[0]
+  let losses3 = db.soon_rollback_count()
+  let b = Burst::new(db)
+  let _ = unwrap_sql(b.begin())
+  db.on_savepoint_rollback(fn() -> Unit { undo_runs[0] += 1 })
+  fail_sp_rb[0] = true
+  b.rollback()
+  fail_sp_rb[0] = false
+  if undo_runs[0] != 1 || db.soon_rollback_count() != losses3 + 1L || rollbacks[0] != rb_before + 1 || db.has_soon_open() || db.in_savepoint() {
+    panic("savepoint rollback auto-rollback must be idempotent: undo=1, soon_losses+1, ROLLBACK=1")
+  }
+}
+
+test "Burst::in_tx, Burst::in_soon_tx, and run_soon_before_commit reject reopened batches after ignored pre-write auto-rollback" {
+  let rt = effect::Runtime::new()
+  let in_tx = [false]
+  let commits = [0]
+  let rollbacks = [0]
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.open" { return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(5))])) }
+      if op == "sql.inTransaction" { return shell::AskResult::Ok(base_codec::json_bool(in_tx[0])) }
+      let stmt = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+      if op == "sql.exec" {
+        if stmt == "BEGIN IMMEDIATE" { in_tx[0] = true }
+        if stmt == "COMMIT" {
+          commits[0] += 1
+          if !in_tx[0] { return shell::AskResult::Err(shell::ShellError::{ message: "cannot commit - no transaction is active" }) }
+          in_tx[0] = false
+        }
+        if stmt == "ROLLBACK" {
+          rollbacks[0] += 1
+          if !in_tx[0] { return shell::AskResult::Err(shell::ShellError::{ message: "cannot rollback - no transaction is active" }) }
+          in_tx[0] = false
+        }
+        return shell::AskResult::Ok(base_codec::json_obj([]))
+      }
+      if op == "sql.all" && stmt.contains("ioerr_read") {
+        in_tx[0] = false
+        return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_IOERR: read I/O error" })
+      }
+      if op == "sql.all" {
+        return shell::AskResult::Ok(base_codec::json_arr([]))
+      }
+      shell::AskResult::Ok(base_codec::json_int(1))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = unwrap_sql(Sql::open(sh, "burst_r4_reopen"))
+  let made = [0]
+  let cancelled = [0]
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) {
+    made[0] += 1
+    fn() -> Unit { cancelled[0] += 1 }
+  }
+  // (a) Burst::in_soon_tx: pre-write read auto-rolls back prior batch, ignored error reopens new batch, callback returns Ok.
+  let _ = unwrap_sql(db.run_soon("INSERT INTO prev (k) VALUES (?)", [base_codec::json_int(1)], schedule))
+  let l0 = db.soon_rollback_count()
+  let r_a = Burst::new(db).in_soon_tx(schedule, fn(b : Burst) -> SqlResult[Unit] {
+    let _ = b.all("SELECT ioerr_read")
+    let _ = unwrap_sql(b.run("INSERT INTO reopened (k) VALUES (?)", params=[base_codec::json_int(2)]))
+    SqlResult::Ok(())
+  }, deadline_ms=Some(250L))
+  if r_a is SqlResult::Ok(_) || db.has_soon_open() || made[0] != cancelled[0] || db.soon_rollback_count() != l0 + 2L || commits[0] != 0 {
+    panic("(a) Burst::in_soon_tx must roll back reopened batch, cancel all timers, and return Err")
+  }
+  // (b) Burst::in_soon_tx: same pre-write auto-rollback + reopened batch, callback returns Err.
+  let _ = unwrap_sql(db.run_soon("INSERT INTO prev (k) VALUES (?)", [base_codec::json_int(3)], schedule))
+  let l1 = db.soon_rollback_count()
+  let r_b = Burst::new(db).in_soon_tx(schedule, fn(b : Burst) -> SqlResult[Unit] {
+    let _ = b.all("SELECT ioerr_read")
+    let _ = unwrap_sql(b.run("INSERT INTO reopened (k) VALUES (?)", params=[base_codec::json_int(4)]))
+    SqlResult::Err(shell::ShellError::{ message: "later failure" })
+  }, deadline_ms=Some(250L))
+  if r_b is SqlResult::Ok(_) || db.has_soon_open() || made[0] != cancelled[0] || db.soon_rollback_count() != l1 + 2L || commits[0] != 0 {
+    panic("(b) Burst::in_soon_tx Err path must also roll back reopened batch and cancel all timers")
+  }
+  // (c) Direct Burst::in_tx (no soon_schedule): pre-write read auto-rolls back prior batch, follow-up write opens independent tx, callback returns Ok.
+  let _ = unwrap_sql(db.run_soon("INSERT INTO prev (k) VALUES (?)", [base_codec::json_int(5)], schedule))
+  let l2 = db.soon_rollback_count()
+  let rb2 = rollbacks[0]
+  let r_c = Burst::new(db).in_tx(fn(b : Burst) -> SqlResult[Unit] {
+    let _ = b.all("SELECT ioerr_read")
+    let _ = unwrap_sql(b.run("INSERT INTO standalone (k) VALUES (?)", params=[base_codec::json_int(6)]))
+    SqlResult::Ok(())
+  })
+  if r_c is SqlResult::Ok(_) || db.has_soon_open() || unwrap_sql(db.in_transaction()) || db.soon_rollback_count() != l2 + 2L || rollbacks[0] != rb2 + 2 || commits[0] != 0 {
+    panic("(c) direct Burst::in_tx must refuse commit and roll back standalone tx after prior batch auto-rollback")
+  }
+  // (d) flush_soon before_commit callback auto-rolls back, reopens a new batch, and returns Ok.
+  let _ = unwrap_sql(db.run_soon("INSERT INTO prev (k) VALUES (?)", [base_codec::json_int(7)], schedule))
+  let second_ran = [0]
+  db.on_soon_before_commit("first", fn(_b : Burst) -> SqlResult[Unit] {
+    let _ = db.all("SELECT ioerr_read")
+    let _ = unwrap_sql(db.run_soon("INSERT INTO reopened (k) VALUES (?)", [base_codec::json_int(8)], schedule))
+    SqlResult::Ok(())
+  })
+  db.on_soon_before_commit("second", fn(_b : Burst) -> SqlResult[Unit] {
+    second_ran[0] += 1
+    SqlResult::Ok(())
+  })
+  let l3 = db.soon_rollback_count()
+  let r_d = db.flush_soon()
+  if r_d is SqlResult::Ok(_) || db.has_soon_open() || made[0] != cancelled[0] || second_ran[0] != 0 || db.soon_rollback_count() != l3 + 2L || commits[0] != 0 {
+    panic("(d) flush_soon must fail, skip remaining callbacks, and roll back reopened batch")
+  }
+}
+
+test "soon: callbacks before commit run once in order, replaced in place, inside the batch's transaction" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "acct"))
+  let schedule = fn(_mark_due : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let ran : Array[String] = []
+  // (nothing open: nothing to run)
+  db.on_soon_before_commit("idle", fn(_b : Burst) -> SqlResult[Unit] { ran.push("idle"); SqlResult::Ok(()) })
+  db.clear_soon_before_commit("idle")
+  let _ = unwrap_sql(db.run_soon("INSERT first", [], schedule))
+  if !db.has_soon_open() || db.in_savepoint() { panic("a batch is open, no savepoint") }
+  db.on_soon_before_commit("a", fn(_b : Burst) -> SqlResult[Unit] { ran.push("a-old"); SqlResult::Ok(()) })
+  db.on_soon_before_commit("b", fn(b : Burst) -> SqlResult[Unit] {
+    ran.push("b")
+    // (a plain write from a callback stays in the batch: it never settles it itself)
+    match db.run("INSERT plain from b") { SqlResult::Err(e) => return SqlResult::Err(e); SqlResult::Ok(_) => () }
+    match b.run("INSERT held b") { SqlResult::Err(e) => SqlResult::Err(e); SqlResult::Ok(_) => SqlResult::Ok(()) }
+  })
+  db.on_soon_before_commit("a", fn(b : Burst) -> SqlResult[Unit] {
+    ran.push("a")
+    match b.run("INSERT held a") { SqlResult::Err(e) => SqlResult::Err(e); SqlResult::Ok(_) => SqlResult::Ok(()) }
+  })
+  db.on_soon_before_commit("c", fn(_b : Burst) -> SqlResult[Unit] { ran.push("c"); SqlResult::Ok(()) })
+  db.clear_soon_before_commit("c")
+  let _ = unwrap_sql(db.flush_soon())
+  if !sql_strs_eq(ran, ["a", "b"]) { panic("ran: " + ran.length().to_string()) }
+  if db.soon_commit_count() != 1L || db.has_soon_open() || !sql_strs_eq(stand.statements(), [
+    "BEGIN IMMEDIATE", "INSERT first", "INSERT held a", "INSERT plain from b", "INSERT held b", "COMMIT",
+  ]) {
+    panic("held writes go in the batch just before its commit")
+  }
+  // (each runs once: the next batch has none)
+  let _ = unwrap_sql(db.run_soon("INSERT second", [], schedule))
+  let _ = unwrap_sql(db.flush_soon())
+  if ran.length() != 2 { panic("a callback ran twice") }
+}
+
+test "soon: a failing callback rolls the whole batch back, and a rollback or close drops callbacks unrun" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "acct"))
+  let schedule = fn(_mark_due : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let ran = [0]
+  stand.fails = fn(stmt : String) -> Bool { stmt == "INSERT held broken" }
+  let _ = unwrap_sql(db.run_soon("INSERT first", [], schedule))
+  db.on_soon_before_commit("k", fn(b : Burst) -> SqlResult[Unit] {
+    ran[0] += 1
+    match b.run("INSERT held broken") { SqlResult::Err(e) => SqlResult::Err(e); SqlResult::Ok(_) => SqlResult::Ok(()) }
+  })
+  match db.flush_soon() {
+    SqlResult::Err(_) => ()
+    SqlResult::Ok(_) => panic("a failed callback must fail the commit")
+  }
+  if db.has_soon_open() || db.soon_rollback_count() != 1L || db.soon_commit_count() != 0L || unwrap_sql(db.in_transaction()) {
+    panic("a failed callback must roll the batch back, never commit half of it")
+  }
+  stand.fails = fn(_stmt : String) -> Bool { false }
+  // (a statement failing rolls the batch back: its callback goes with it)
+  let _ = unwrap_sql(db.run_soon("INSERT second", [], schedule))
+  db.on_soon_before_commit("k", fn(_b : Burst) -> SqlResult[Unit] { ran[0] += 10; SqlResult::Ok(()) })
+  stand.fails = fn(stmt : String) -> Bool { stmt == "INSERT broken" }
+  match db.run("INSERT broken") { SqlResult::Err(_) => (); SqlResult::Ok(_) => panic("must fail") }
+  stand.fails = fn(_stmt : String) -> Bool { false }
+  let _ = unwrap_sql(db.run_soon("INSERT third", [], schedule))
+  let _ = unwrap_sql(db.flush_soon())
+  // (a commit failing rolls back after the callbacks ran: none left over for the next batch)
+  let _ = unwrap_sql(db.run_soon("INSERT fourth", [], schedule))
+  db.on_soon_before_commit("k", fn(_b : Burst) -> SqlResult[Unit] { ran[0] += 100; SqlResult::Ok(()) })
+  stand.fails = fn(stmt : String) -> Bool { stmt == "COMMIT" }
+  match db.flush_soon() { SqlResult::Err(_) => (); SqlResult::Ok(_) => panic("commit must fail") }
+  stand.fails = fn(_stmt : String) -> Bool { false }
+  let _ = unwrap_sql(db.run_soon("INSERT fifth", [], schedule))
+  let _ = unwrap_sql(db.flush_soon())
+  // (close settles the batch, running its callbacks, then keeps none)
+  let _ = unwrap_sql(db.run_soon("INSERT sixth", [], schedule))
+  db.on_soon_before_commit("k", fn(_b : Burst) -> SqlResult[Unit] { ran[0] += 1000; SqlResult::Ok(()) })
+  db.close()
+  if ran[0] != 1101 { panic("ran: " + ran[0].to_string()) }
+  if !sql_strs_eq(stand.statements(), [
+    "BEGIN IMMEDIATE", "INSERT first", "INSERT held broken", "ROLLBACK",
+    "BEGIN IMMEDIATE", "INSERT second", "INSERT broken", "ROLLBACK",
+    "BEGIN IMMEDIATE", "INSERT third", "COMMIT",
+    "BEGIN IMMEDIATE", "INSERT fourth", "COMMIT", "ROLLBACK",
+    "BEGIN IMMEDIATE", "INSERT fifth", "COMMIT",
+    "BEGIN IMMEDIATE", "INSERT sixth", "COMMIT",
+  ]) {
+    panic("statements")
+  }
+}
+
+test "soon: a burst's savepoint shows as in_savepoint while it is open" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "acct"))
+  let schedule = fn(_mark_due : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let seen = [false]
+  let _ = unwrap_sql(Burst::new(db).in_soon_tx(schedule, fn(b : Burst) -> SqlResult[Int] {
+    let n = b.run("INSERT row")
+    seen[0] = db.in_savepoint() && db.has_soon_open()
+    n
+  }))
+  if !seen[0] || db.in_savepoint() || !db.has_soon_open() { panic("savepoint state") }
+  let _ = unwrap_sql(db.flush_soon())
+}
+
+test "soon: each batch has its own number, and a burst that opened one and failed drops its callbacks" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "acct"))
+  let schedule = fn(_mark_due : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let first = db.soon_batch()
+  let _ = unwrap_sql(db.run_soon("INSERT a", [], schedule))
+  let _ = unwrap_sql(db.run_soon("INSERT b", [], schedule))
+  if db.soon_batch() != first + 1L { panic("one batch, one number") }
+  let _ = unwrap_sql(db.flush_soon())
+  let ran = [0]
+  stand.fails = fn(stmt : String) -> Bool { stmt == "INSERT broken" }
+  let failed = Burst::new(db).in_soon_tx(schedule, fn(b : Burst) -> SqlResult[Int] {
+    match b.begin() { SqlResult::Err(e) => return SqlResult::Err(e); SqlResult::Ok(_) => () }
+    db.on_soon_before_commit("k", fn(_b : Burst) -> SqlResult[Unit] { ran[0] += 1; SqlResult::Ok(()) })
+    b.run("INSERT broken")
+  })
+  if failed is SqlResult::Ok(_) || db.has_soon_open() || db.soon_batch() != first + 2L { panic("the burst's own batch went back") }
+  stand.fails = fn(_stmt : String) -> Bool { false }
+  let _ = unwrap_sql(db.run_soon("INSERT c", [], schedule))
+  if db.soon_batch() != first + 3L { panic("the next batch has the next number") }
+  let _ = unwrap_sql(db.flush_soon())
+  if ran[0] != 0 { panic("a callback of a batch rolled back ran in the next") }
+}
+
+test "soon + Burst: 600 sequential bursts reuse burst_1 across commits and rollbacks" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "seq_burst_600"))
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let _ = unwrap_sql(db.run_soon("INSERT INTO alpha (k) VALUES (?)", [base_codec::json_int(0)], schedule))
+  stand.fails = fn(stmt : String) -> Bool { stmt == "INSERT INTO bad (k) VALUES (?)" }
+  let mut sp_count = 0
+  let mut rel_count = 0
+  let mut rb_count = 0
+  let _ = unwrap_sql(db.in_soon_tx(schedule, fn(_outer : Burst) -> SqlResult[Unit] {
+    for i in 0..<600 {
+      let b = Burst::new(db)
+      if i % 10 == 9 {
+        match b.in_tx(fn(tx : Burst) -> SqlResult[Unit] {
+          match tx.run("INSERT INTO beta (k) VALUES (?)", params=[base_codec::json_int(i)]) {
+            SqlResult::Err(e) => return SqlResult::Err(e)
+            SqlResult::Ok(_) => ()
+          }
+          match tx.run("INSERT INTO bad (k) VALUES (?)", params=[base_codec::json_int(i)]) {
+            SqlResult::Err(e) => SqlResult::Err(e)
+            SqlResult::Ok(_) => SqlResult::Ok(())
+          }
+        }) {
+          SqlResult::Err(_) => ()
+          SqlResult::Ok(_) => panic("expected burst rollback error at " + i.to_string())
+        }
+      } else {
+        let _ = unwrap_sql(b.in_tx(fn(tx : Burst) -> SqlResult[Int] {
+          tx.run("INSERT INTO beta (k) VALUES (?)", params=[base_codec::json_int(i)])
+        }))
+      }
+    }
+    SqlResult::Ok(())
+  }))
+  let _ = unwrap_sql(db.flush_soon())
+  if unwrap_sql(db.in_transaction()) || db.soon_rollback_count() != 0L || db.soon_commit_count() != 1L {
+    panic("600 sequential bursts must commit cleanly in one outer soon tx")
+  }
+  for s in stand.statements() {
+    if s.starts_with("SAVEPOINT ") {
+      if s != "SAVEPOINT burst_1" { panic("expected burst_1, got " + s) }
+      sp_count += 1
+    } else if s.starts_with("RELEASE SAVEPOINT ") {
+      if s != "RELEASE SAVEPOINT burst_1" { panic("expected burst_1 release, got " + s) }
+      rel_count += 1
+    } else if s.starts_with("ROLLBACK TO SAVEPOINT ") {
+      if s != "ROLLBACK TO SAVEPOINT burst_1" { panic("expected burst_1 rollback, got " + s) }
+      rb_count += 1
+    }
+  }
+  if sp_count != 600 || rel_count != 600 || rb_count != 60 {
+    panic("unexpected savepoint counts: " + sp_count.to_string() + "/" + rel_count.to_string() + "/" + rb_count.to_string())
+  }
+}
+
+test "soon + Burst: two sequential inner bursts reuse burst_2 across rollback and commit without affecting outer burst_1" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "nested_burst_reuse"))
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let _ = unwrap_sql(db.run_soon("INSERT INTO alpha (k) VALUES (?)", [base_codec::json_int(1)], schedule))
+  stand.fails = fn(stmt : String) -> Bool { stmt == "INSERT INTO bad (k) VALUES (?)" }
+  let outer = Burst::new(db)
+  let inner1 = Burst::new(db)
+  let inner2 = Burst::new(db)
+  let _ = unwrap_sql(outer.in_tx(fn(b1 : Burst) -> SqlResult[Int] {
+    let _ = unwrap_sql(b1.run("INSERT INTO beta (k) VALUES (?)", params=[base_codec::json_int(2)]))
+    match inner1.in_tx(fn(b2 : Burst) -> SqlResult[Unit] {
+      match b2.run("INSERT INTO gamma (k) VALUES (?)", params=[base_codec::json_int(3)]) {
+        SqlResult::Err(e) => return SqlResult::Err(e)
+        SqlResult::Ok(_) => ()
+      }
+      match b2.run("INSERT INTO bad (k) VALUES (?)", params=[base_codec::json_int(3)]) {
+        SqlResult::Err(e) => SqlResult::Err(e)
+        SqlResult::Ok(_) => SqlResult::Ok(())
+      }
+    }) {
+      SqlResult::Err(_) => ()
+      SqlResult::Ok(_) => panic("expected inner1 rollback error")
+    }
+    if !unwrap_sql(db.in_transaction()) || inner1.committed() != 0 {
+      panic("inner1 rollback must preserve outer soon tx and burst_1")
+    }
+    let _ = unwrap_sql(inner2.in_tx(fn(b3 : Burst) -> SqlResult[Int] {
+      b3.run("INSERT INTO gamma (k) VALUES (?)", params=[base_codec::json_int(4)])
+    }))
+    if !unwrap_sql(db.in_transaction()) || inner2.committed() != 1 {
+      panic("inner2 commit must release burst_2 without committing outer tx")
+    }
+    b1.run("INSERT INTO beta (k) VALUES (?)", params=[base_codec::json_int(5)])
+  }))
+  if unwrap_sql(db.in_transaction()) || outer.committed() != 1 || db.soon_rollback_count() != 0L {
+    panic("outer Burst must commit cleanly once")
+  }
+  let stmts = stand.statements()
+  if !sql_strs_eq(stmts, [
+    "BEGIN IMMEDIATE",
+    "INSERT INTO alpha (k) VALUES (?)",
+    "SAVEPOINT burst_1",
+    "INSERT INTO beta (k) VALUES (?)",
+    "SAVEPOINT burst_2",
+    "INSERT INTO gamma (k) VALUES (?)",
+    "INSERT INTO bad (k) VALUES (?)",
+    "ROLLBACK TO SAVEPOINT burst_2",
+    "RELEASE SAVEPOINT burst_2",
+    "SAVEPOINT burst_2",
+    "INSERT INTO gamma (k) VALUES (?)",
+    "RELEASE SAVEPOINT burst_2",
+    "INSERT INTO beta (k) VALUES (?)",
+    "RELEASE SAVEPOINT burst_1",
+    "COMMIT",
+  ]) {
+    panic("unexpected nested reuse statements: " + stmts.join(" | "))
+  }
+}
+
+test "soon + Burst: out-of-order commit and rollback invalidate inner handles without touching reused savepoints" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "ooo_burst_handles"))
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let _ = unwrap_sql(db.run_soon("INSERT INTO alpha (k) VALUES (?)", [base_codec::json_int(0)], schedule))
+
+  // Path 1: O, A, B open -> out-of-order A.commit() -> C (burst_2) and D (burst_3) open -> stale B.rollback() is a no-op.
+  let o1 = Burst::new(db)
+  let a1 = Burst::new(db)
+  let b1 = Burst::new(db)
+  let c1 = Burst::new(db)
+  let d1 = Burst::new(db)
+  let _ = unwrap_sql(o1.begin())
+  let _ = unwrap_sql(a1.begin())
+  let _ = unwrap_sql(b1.begin())
+  let mut b1_undone = false
+  db.on_savepoint_rollback(fn() -> Unit { b1_undone = true })
+  let _ = unwrap_sql(a1.commit())
+  if db.savepoint_depth != 1 || db.savepoint_owners.length() != 1 {
+    panic("A.commit() must pop both A and B from owner stack")
+  }
+  let _ = unwrap_sql(c1.begin())
+  let _ = unwrap_sql(d1.begin())
+  let before_stale_rb = stand.statements().length()
+  b1.rollback()
+  if stand.statements().length() != before_stale_rb {
+    panic("stale B.rollback() must emit zero SQL")
+  }
+  if b1_undone || db.savepoint_depth != 3 || db.savepoint_owners.length() != 3 {
+    panic("stale B.rollback() must not run undo callbacks or alter live depth")
+  }
+  let _ = unwrap_sql(d1.commit())
+  let _ = unwrap_sql(c1.commit())
+  let _ = unwrap_sql(o1.commit())
+  if db.savepoint_depth != 0 || db.savepoint_owners.length() != 0 || db.soon_open {
+    panic("outer commit must leave owner stack empty and close soon tx")
+  }
+
+  // Path 2: O, A, B open -> out-of-order A.commit() -> C (burst_2) and D (burst_3) open -> stale B.commit() errors with zero SQL.
+  let _ = unwrap_sql(db.run_soon("INSERT INTO alpha (k) VALUES (?)", [base_codec::json_int(1)], schedule))
+  let o2 = Burst::new(db)
+  let a2 = Burst::new(db)
+  let b2 = Burst::new(db)
+  let c2 = Burst::new(db)
+  let d2 = Burst::new(db)
+  let _ = unwrap_sql(o2.begin())
+  let _ = unwrap_sql(a2.begin())
+  let _ = unwrap_sql(b2.begin())
+  let _ = unwrap_sql(a2.commit())
+  let _ = unwrap_sql(c2.begin())
+  let _ = unwrap_sql(d2.begin())
+  let before_stale_commit = stand.statements().length()
+  match b2.commit() {
+    SqlResult::Ok(_) => panic("stale B.commit() must fail")
+    SqlResult::Err(e) =>
+    if !e.message.starts_with("savepoint already closed: burst_3") {
+      panic("unexpected stale B.commit() error: " + e.message)
+    }
+  }
+  if stand.statements().length() != before_stale_commit {
+    panic("stale B.commit() must emit zero SQL")
+  }
+  if db.savepoint_depth != 3 || db.savepoint_owners.length() != 3 {
+    panic("stale B.commit() must preserve live C and D owners")
+  }
+  d2.rollback()
+  c2.rollback()
+  o2.rollback()
+  if db.savepoint_depth != 0 || db.savepoint_owners.length() != 0 {
+    panic("rolling back D, C, O must empty owner stack")
+  }
+
+  // Path 3: O, A, B open -> out-of-order A.rollback() -> C (burst_2) and D (burst_3) open -> stale B.rollback() is a no-op.
+  let o3 = Burst::new(db)
+  let a3 = Burst::new(db)
+  let b3 = Burst::new(db)
+  let c3 = Burst::new(db)
+  let d3 = Burst::new(db)
+  let _ = unwrap_sql(o3.begin())
+  let _ = unwrap_sql(a3.begin())
+  let _ = unwrap_sql(b3.begin())
+  let mut b3_undone = false
+  db.on_savepoint_rollback(fn() -> Unit { b3_undone = true })
+  a3.rollback()
+  if !b3_undone || db.savepoint_depth != 1 || db.savepoint_owners.length() != 1 {
+    panic("A.rollback() must unwind B undo and pop both A and B")
+  }
+  let _ = unwrap_sql(c3.begin())
+  let _ = unwrap_sql(d3.begin())
+  let before_stale_rb3 = stand.statements().length()
+  b3.rollback()
+  if stand.statements().length() != before_stale_rb3 || db.savepoint_depth != 3 || db.savepoint_owners.length() != 3 {
+    panic("stale B.rollback() after A.rollback() must emit zero SQL and preserve C/D")
+  }
+  let _ = unwrap_sql(d3.commit())
+  let _ = unwrap_sql(c3.commit())
+  let _ = unwrap_sql(o3.commit())
+  if db.savepoint_depth != 0 || db.savepoint_owners.length() != 0 {
+    panic("Path 3 must leave savepoint_depth == 0")
+  }
+  db.close()
+}
+
+test "soon + Burst: stale handles fail run/exec immediately with zero SQL" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "stale_burst_write"))
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let _ = unwrap_sql(db.run_soon("INSERT INTO alpha (k) VALUES (?)", [base_codec::json_int(0)], schedule))
+  let o = Burst::new(db)
+  let a = Burst::new(db)
+  let b = Burst::new(db)
+  let b2 = Burst::new(db)
+  let c = Burst::new(db)
+  let d = Burst::new(db)
+  let _ = unwrap_sql(o.begin())
+  let _ = unwrap_sql(a.begin())
+  let _ = unwrap_sql(b.begin())
+  let _ = unwrap_sql(b2.begin())
+  let _ = unwrap_sql(a.commit())
+  let _ = unwrap_sql(c.begin())
+  let _ = unwrap_sql(d.begin())
+  let before = stand.statements().length()
+  match b.run("INSERT INTO beta (k) VALUES (?)", params=[base_codec::json_int(1)]) {
+    SqlResult::Ok(_) => panic("stale B.run() must fail")
+    SqlResult::Err(e) =>
+    if !e.message.starts_with("savepoint already closed: burst_3") {
+      panic("unexpected stale B.run() error: " + e.message)
+    }
+  }
+  match b2.exec("INSERT INTO beta (k) VALUES (2)") {
+    SqlResult::Ok(_) => panic("stale B2.exec() must fail")
+    SqlResult::Err(e) =>
+    if !e.message.starts_with("savepoint already closed: burst_4") {
+      panic("unexpected stale B2.exec() error: " + e.message)
+    }
+  }
+  if stand.statements().length() != before {
+    panic("stale B.run()/B2.exec() must emit zero SQL")
+  }
+  if db.savepoint_depth != 3 || db.savepoint_owners.length() != 3 {
+    panic("stale writes must preserve live O, C, D owners")
+  }
+  let _ = unwrap_sql(c.run("INSERT INTO beta (k) VALUES (?)", params=[base_codec::json_int(3)]))
+  let _ = unwrap_sql(d.commit())
+  let _ = unwrap_sql(c.commit())
+  let _ = unwrap_sql(o.commit())
+  if db.savepoint_depth != 0 || db.savepoint_owners.length() != 0 || db.soon_open {
+    panic("outer commit must leave owner stack empty and close soon tx")
+  }
+  db.close()
+}
+
+test "soon + Burst: rollback failure while tx stays active rolls back whole soon batch" {
+  for fail_on in ["ROLLBACK TO SAVEPOINT ", "RELEASE SAVEPOINT "] {
+    let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+    let asked : Array[String] = []
+    let in_tx = [false]
+    let sh = shell::Shell::stood_in(
+      effect::Runtime::new(),
+      fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+      fn(op : String, args : base_codec::Json) -> shell::AskResult {
+        let sql = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+        if op == "sql.open" { return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(17))])) }
+        if op == "sql.inTransaction" { return shell::AskResult::Ok(base_codec::json_bool(in_tx[0])) }
+        if op == "sql.exec" || op == "sql.run" { asked.push(sql) }
+        if op == "sql.exec" && sql.starts_with(fail_on) {
+          return shell::AskResult::Err(shell::ShellError::{ message: "injected failure: " + fail_on })
+        }
+        if op == "sql.exec" && sql == "BEGIN IMMEDIATE" { in_tx[0] = true }
+        if op == "sql.exec" && (sql == "COMMIT" || sql == "ROLLBACK") { in_tx[0] = false }
+        shell::AskResult::Ok(base_codec::json_int(1))
+      },
+      fn(n : Int) -> Bytes { Bytes::new(n) },
+    )
+    let db = unwrap_sql(Sql::open(sh, "rb_fail_" + fail_on))
+    let _ = unwrap_sql(db.run_soon("INSERT INTO alpha (k) VALUES (?)", [base_codec::json_int(1)], schedule))
+    let o = Burst::new(db)
+    let b = Burst::new(db)
+    let _ = unwrap_sql(o.begin())
+    let _ = unwrap_sql(b.begin())
+    let mut undone = false
+    db.on_savepoint_rollback(fn() -> Unit { undone = true })
+    let _ = unwrap_sql(b.run("INSERT INTO beta (k) VALUES (?)", params=[base_codec::json_int(2)]))
+    let losses0 = db.soon_rollback_count()
+    b.rollback()
+    if db.soon_open || db.savepoint_depth != 0 || db.savepoint_owners.length() != 0 {
+      panic(fail_on + "must clear soon_open and savepoint stack")
+    }
+    if !undone || db.soon_rollback_count() != losses0 + 1L {
+      panic(fail_on + "must run undo callbacks and bump soon_rollback_count")
+    }
+    let mut saw_rollback = false
+    for s in asked { if s == "ROLLBACK" { saw_rollback = true } }
+    if !saw_rollback {
+      panic(fail_on + "must emit ROLLBACK")
+    }
+    let _ = unwrap_sql(db.flush_soon())
+    for s in asked {
+      if s == "COMMIT" {
+        panic(fail_on + "flush_soon must never emit COMMIT after failed savepoint rollback")
+      }
+    }
+    db.close()
   }
 }

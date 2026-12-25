@@ -1,0 +1,420 @@
+import "base_codec"
+import "sql_db"
+import "station_sys"
+import "station_jobs"
+import "host_shim"
+import "station_drivers"
+import "parse_mar"
+
+test "batch steer hold: unread correction blocks only its thread and retains the draft" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = station_sys::tmpdir() + "/batch-hold-" + clock_monotonic_us().to_string()
+  let _ = (station_jobs::sys_fs().mkdir_p)(dir)
+  let (store, db, key) = hpa_seed_db(dir)
+  let owner = wt_test_owner(dir)
+  let run = Running::{ ..hpa_make_run("turn-1", 2L), queue: steer_queue("claude") }
+  owner.active.set(key, run)
+  debug_assert(db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(2,1,'1701.2','message','person','lin@example.com','please correct this',2000)").is_ok())
+  run.mark_unread_deliveries([InputMark::{ letter: false, thread: sql_db::int64_to_json(2L), n: base_codec::json_int(1) }])
+  let other = base_codec::json_obj([("to", base_codec::json_str("CHAT/100.1")), ("text", base_codec::json_str("reply"))])
+  debug_assert(hold_or_resolve_post(db, owner, key, other) is Dispatch(_, _))
+  for send in ["", "held-1"] {
+    let args = base_codec::json_obj([("to", base_codec::json_str("C777/1700.1")), ("send", base_codec::json_str(send)), ("text", base_codec::json_str("draft"))])
+    match hold_or_resolve_post(db, owner, key, args) {
+      Immediate(res) => {
+        let msg = gcc_result_text(res)
+        debug_assert(msg.starts_with("Not posted:") && msg.contains("Held as held-1") && msg.contains("C777/1700.1") && msg.contains("1701.2") && msg.contains("no state was recorded") && msg.contains("send=\"held-1\""), msg)
+      }
+      _ => panic("unread correction escaped")
+    }
+    debug_assert(run.held.length() == 1 && run.held.contains("held-1"))
+  }
+  run.input.release(w)
+  db.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+fn batch_hold_case(w : World, count : Int, upto : Int, early : Bool, reject : Bool) -> Unit {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = station_sys::tmpdir() + "/batch-input-" + clock_monotonic_us().to_string()
+  let _ = (station_jobs::sys_fs().mkdir_p)(dir)
+  let (store, db, key) = hpa_seed_db(dir)
+  let owner = wt_test_owner(dir)
+  let run = Running::{ ..hpa_make_run("turn-1", 2L), queue: steer_queue("claude") }
+  owner.active.set(key, run)
+  for i in 1..<(count + 1) {
+    let n = i.to_string()
+    debug_assert(db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(2," + n + ",'1701." + n + "','message','person','lin@example.com','correction-" + n + "',2000); INSERT INTO deliveries(thread,n,session) VALUES(2," + n + ",'" + key + "')").is_ok())
+    debug_assert(pt_deliver(db, owner, key, [], [], 1250L).is_ok())
+    match run.input.try_recv() {
+      Ok(Some(line)) => debug_assert(line.contains("correction-" + n) && (i == 1 || !line.contains("correction-1")))
+      _ => panic("missing steer " + n)
+    }
+    if reject && i == count {
+      debug_assert(batch_receipt(db, owner, key, "turn-1", i, BatchReceipt::Rejected, 1300L).is_ok())
+      debug_assert(!run.steerable && run.has_unread_in(2L))
+      break
+    }
+    if early && i == count {
+      debug_assert(batch_receipt(db, owner, key, "turn-1", i, BatchReceipt::Through, 1290L).is_ok())
+      debug_assert(run.pending.is_some())
+    }
+    debug_assert(batch_receipt(db, owner, key, "turn-1", i, BatchReceipt::Wrote, 1300L).is_ok())
+  }
+  if !early {
+    let args = base_codec::json_obj([("to", base_codec::json_str("C777/1700.1")), ("text", base_codec::json_str("draft"))])
+    debug_assert(hold_or_resolve_post(db, owner, key, args) is Immediate(_))
+    debug_assert(run.next_held == 1)
+    if upto > 0 {
+      debug_assert(batch_receipt(db, owner, key, "turn-1", upto, BatchReceipt::Through, 1400L).is_ok())
+    }
+    debug_assert(run.has_unread_in(2L) == (upto < count && !reject))
+    if upto == count {
+      debug_assert(hold_or_resolve_post(db, owner, key, args) is Dispatch(_, _))
+    }
+  }
+  let _ = owner.active.remove(key)
+  let left = match pending_batches(db, owner.notices) { Ok(v) => v; Err(e) => panic(e.message) }
+  if upto == count {
+    debug_assert(left.length() == 0)
+  } else {
+    debug_assert(left.length() == 1 && left[0].deliveries.length() == count - upto)
+    debug_assert(left[0].messages.join("").contains("correction-" + (upto + 1).to_string()))
+  }
+  run.input.release(w)
+  db.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "batch steer hold: paired prefix commits only read messages and leaves the rest for replay" (w : World) {
+  for k in [1, 2, 5] { batch_hold_case(w, k, k, false, false) }
+  batch_hold_case(w, 2, 0, false, false)
+  batch_hold_case(w, 2, 1, false, false)
+  batch_hold_case(w, 2, 2, true, false)
+  batch_hold_case(w, 2, 1, false, true)
+}
+
+test "batch steer hold: Claude snapshots two writes at requesting" {
+  let input = warm_input("")
+  debug_assert(input.inbox.send("seq:1\n" + user_line("one")))
+  debug_assert(input.inbox.send("seq:2\n" + user_line("two")))
+  let mut phase = 0
+  let write = fn(line : String) -> Result[Unit, String] {
+    debug_assert(!line.starts_with("seq:"))
+    Ok(())
+  }
+  let read = fn() -> Result[AgentOutput, String] {
+    phase += 1
+    if phase == 1 { return Ok(Idle) }
+    if phase == 2 { return Ok(Out("{\"type\":\"system\",\"subtype\":\"status\",\"status\":\"requesting\"}\n".to_bytes())) }
+    Ok(Out("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}\n".to_bytes()))
+  }
+  debug_assert(stream_turn_with(None, "", input, ActiveCredential::{ token: None, known: false }, "", write, read, BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), fn(_ : Int64) {}).is_ok())
+  let ids : Array[Int] = []
+  for req in rdl_drain_requests(input.sessions) {
+    match req {
+      SteerReceipt(_, _, seq, Wrote) => ids.push(seq)
+      SteerReceipt(_, _, seq, Through) => ids.push(-seq)
+      _ => ()
+    }
+  }
+  debug_assert(ids.length() == 3 && ids[0] == 1 && ids[1] == 2 && ids[2] == -2)
+}
+
+fn claude_split_requesting_case(first_chunk : String) -> Unit {
+  let input = warm_input("")
+  debug_assert(input.inbox.send("seq:1\n" + user_line("one")))
+  let mut phase = 0
+  let writes : Array[String] = []
+  let mut writes_before_lf = -1
+  let mut writes_before_second = -1
+  let write = fn(line : String) -> Result[Unit, String] {
+    debug_assert(!line.starts_with("seq:"))
+    writes.push(line)
+    Ok(())
+  }
+  let read = fn() -> Result[AgentOutput, String] {
+    phase += 1
+    if phase == 1 {
+      debug_assert(input.inbox.send("seq:2\n" + user_line("two")))
+      return Ok(Out(first_chunk.to_bytes()))
+    }
+    if phase == 2 {
+      writes_before_lf = writes.length()
+      return Ok(Out("\n".to_bytes()))
+    }
+    if phase == 3 {
+      writes_before_second = writes.length()
+      return Ok(Out("{\"type\":\"system\",\"subtype\":\"status\",\"status\":\"requesting\"}\n".to_bytes()))
+    }
+    Ok(Out("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}\n".to_bytes()))
+  }
+  debug_assert(stream_turn_with(None, "", input, ActiveCredential::{ token: None, known: false }, "", write, read, BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), fn(_ : Int64) {}).is_ok())
+  let ids : Array[Int] = []
+  let parts : Array[String] = []
+  for req in rdl_drain_requests(input.sessions) {
+    match req {
+      SteerReceipt(_, _, seq, Wrote) => {
+        ids.push(seq)
+        parts.push("Wrote(" + seq.to_string() + ")")
+      }
+      SteerReceipt(_, _, seq, Through) => {
+        ids.push(-seq)
+        parts.push("Through(" + seq.to_string() + ")")
+      }
+      _ => ()
+    }
+  }
+  debug_assert(ids.length() == 4 && ids[0] == 1 && ids[1] == -1 && ids[2] == 2 && ids[3] == -2, "receipts: " + parts.join(","))
+  debug_assert(writes_before_lf == 1 && writes_before_second == 2, "writes before lf=" + writes_before_lf.to_string() + " second=" + writes_before_second.to_string())
+  debug_assert(writes.length() == 2 && writes[0].contains("one") && writes[1].contains("two"))
+}
+
+test "batch steer hold: Claude waits for split requesting line before writing next steer" {
+  claude_split_requesting_case("{\"type\":\"system\",\"subtype\":\"status\",\"status\":\"requesting\"}")
+}
+
+test "batch steer hold: Claude waits for whole line plus split requesting line before writing next steer" {
+  claude_split_requesting_case("{\"type\":\"system\",\"subtype\":\"status\",\"status\":\"thinking\"}\n{\"type\":\"system\",\"subtype\":\"status\",\"status\":\"requesting\"}")
+}
+
+test "batch steer hold: Codex waits for contiguous echoes and a failed commit retains the unread batch" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = station_sys::tmpdir() + "/batch-echo-" + clock_monotonic_us().to_string()
+  let _ = (station_jobs::sys_fs().mkdir_p)(dir)
+  let (store, db, key) = hpa_seed_db(dir)
+  let owner = wt_test_owner(dir)
+  let run = Running::{ ..hpa_make_run("turn-1", 2L), queue: steer_queue("codex") }
+  owner.active.set(key, run)
+  for i in 1..<3 {
+    let n = i.to_string()
+    debug_assert(db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(2," + n + ",'1701." + n + "','message','person','lin@example.com','change-" + n + "',2000); INSERT INTO deliveries(thread,n,session) VALUES(2," + n + ",'" + key + "')").is_ok())
+    debug_assert(pt_deliver(db, owner, key, [], [], 1250L).is_ok())
+    let raw = match run.input.try_recv() { Ok(Some(v)) => v; _ => panic("missing steer") }
+    let (seq, line) = unpack_steer(raw)
+    debug_assert(seq == i)
+    debug_assert(batch_receipt(db, owner, key, "turn-1", i, BatchReceipt::Wrote, 1300L).is_ok())
+    debug_assert(!run.send_batch(line, 1250L), "same text cannot race its own echo")
+    debug_assert(!run.steer_direct(user_line("direct"), 1300L))
+  }
+  debug_assert(batch_receipt(db, owner, key, "turn-1", 2, BatchReceipt::Echo, 1400L).is_ok())
+  debug_assert(run.queue.read == 0 && run.queue.written.length() == 2)
+  debug_assert(db.exec("CREATE TRIGGER fail_batch BEFORE UPDATE OF delivered_at ON deliveries BEGIN SELECT RAISE(ABORT,'blocked'); END").is_ok())
+  debug_assert(batch_receipt(db, owner, key, "turn-1", 1, BatchReceipt::Echo, 1500L) is Err(_))
+  debug_assert(run.has_unread_in(2L) && run.queue.written.length() == 2)
+  debug_assert(db.exec("DROP TRIGGER fail_batch").is_ok())
+  debug_assert(batch_receipt(db, owner, key, "turn-1", 1, BatchReceipt::Echo, 1600L).is_ok())
+  debug_assert(!run.unread && run.queue.written.length() == 0)
+  run.input.release(w)
+  db.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "batch steer hold: Vibe takeover retains each written input and old aggregate marks" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = station_sys::tmpdir() + "/batch-vibe-" + clock_monotonic_us().to_string()
+  let _ = (station_jobs::sys_fs().mkdir_p)(dir)
+  let (store, db, key) = hpa_seed_db(dir)
+  let owner = wt_test_owner(dir)
+  let run = Running::{ ..hpa_make_run("turn-1", 2L), queue: steer_queue("vibe") }
+  owner.active.set(key, run)
+  for i in 1..<3 {
+    let marks = [InputMark::{ letter: false, thread: base_codec::json_int(i), n: base_codec::json_int(1) }]
+    run.mark_unread_deliveries(marks)
+    let pending = PendingInput::{ deliveries: marks, notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "batch" }
+    run.queue.written.push(WrittenInput::{ seq: i, pending, text: "" })
+  }
+  let handed : Map[String, String] = Map::new()
+  handed.set(key, run.turn)
+  let snap = sched_j("{\"key\":\"chat:hpa-test\",\"agent\":{\"runtime\":\"vibe\",\"vibePendingReads\":[{\"id\":\"vibe:1\"},{\"id\":\"vibe:2\"}]}}")
+  let out = with_vibe_handover_refs(db, owner, handed, [snap])
+  let agent = sched_j(handed_agents(out)[key])
+  match prop(agent, "vibeSteerBatches") {
+    Arr(bs) => {
+      debug_assert(bs.length() == 2)
+      for i in 0..<2 {
+        match bs[i] {
+          Arr(ms) => debug_assert(ms.length() == 1 && json_int64_field(ms[0], "thread") == i.to_int64() + 1L)
+          _ => panic("missing Vibe batch")
+        }
+      }
+    }
+    _ => panic("missing Vibe batches")
+  }
+  let input = warm_input("vibe-session")
+  let process = AcpProcess::new(cl_noop_io(), acp_live_spec(station_drivers::RuntimeKind::Vibe, dir, None), input, AgyState::unwatched())
+  process.take(agent, "vibe-session", "", true)
+  debug_assert(process.warm.vibe_sequences["vibe:1"] == 1 && process.warm.vibe_sequences["vibe:2"] == 2)
+  let pending : Map[String, VibePendingSteer] = Map::new()
+  for i in [2, 1] {
+    let frame = sched_j("{\"params\":{\"sessionId\":\"vibe-session\",\"deliveryId\":\"vibe:" + i.to_string() + "\"}}")
+    vibe_handle_steered_notif(process, input, frame, "vibe-session", 4, -1L, pending)
+    let reports = rdl_drain_requests(input.sessions)
+    if i == 2 { debug_assert(reports.length() == 0) } else {
+      debug_assert(reports.length() == 1 && reports[0] is SteerReceipt(_, _, 2, Through))
+    }
+  }
+  let (_, _, unread, marks) = restore_vibe_handover_refs(agent, run.turn)
+  debug_assert(unread && marks.length() == 2)
+  let next = Running::{ ..run, queue: steer_queue("vibe"), unread_threads: Map::new() }
+  next.mark_unread_deliveries(marks)
+  next.mark_unread_deliveries(marks)
+  restore_vibe_queue(next, agent)
+  debug_assert(next.unread_threads[1L].length() == 1 && next.unread_threads[2L].length() == 1)
+  debug_assert(next.queue.seq == 2 && next.queue.written.length() == 2)
+  owner.active.set(key, next)
+  debug_assert(batch_receipt(db, owner, key, run.turn, 1, BatchReceipt::Through, 2000L).is_ok())
+  debug_assert(!next.has_unread_in(1L) && next.has_unread_in(2L))
+  let legacy = Running::{ ..run, queue: steer_queue("vibe") }
+  restore_vibe_queue(legacy, prop(snap, "agent"))
+  debug_assert(!legacy.can_send_batch() && legacy.has_unread_in(1L) && legacy.has_unread_in(2L))
+  run.input.release(w)
+  db.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "batch steer hold: only a surviving non-Vibe runner commits the written prefix at takeover" (w : World) {
+  station_sys::set_world(w)
+  let run_case = fn(tag : String, runtime : String, survive : Bool, expect_stamped : Bool) -> Unit {
+    let dir = fo_temp("batch-ho-steer-" + tag)
+    let db = hr_open_db(dir)
+    let owner = wt_test_owner(dir)
+    let key = "chat:ho-steer-" + tag
+    let turn = "t1"
+    dreg_seed_base(db, key, turn)
+    debug_assert(db.exec("UPDATE sessions SET runtime='" + runtime + "' WHERE key='" + key + "';").is_ok())
+    let run = Running::{ ..r2_make_run("cc1", turn, ["cc1"]), steerable: true, opening: false, queue: steer_queue(runtime) }
+    owner.active.set(key, run)
+    let engine = r2_test_engine(dir, owner.events)
+    if survive {
+      let slot = osr_make_warm(key, turn)
+      owner.warm.set(key, slot)
+      let _ = slot.joined.send(false)
+    }
+    for seq in 1..<4 {
+      let text = "msg-ho-" + tag + seq.to_string()
+      dreg_insert_incoming(db, key, false, 100 + seq, text, 2010L)
+      debug_assert(pt_deliver(db, owner, key, [], [], 2050L).is_ok())
+      if seq < 3 {
+        debug_assert(run.input.try_recv() is Ok(Some(_)))
+        debug_assert(batch_receipt(db, owner, key, turn, seq, BatchReceipt::Wrote, 2100L).is_ok())
+      }
+      debug_assert(dreg_stamp_of(db, key, false, text) == -1L)
+    }
+    debug_assert(run.queue.written.length() == 2 && run.pending.is_some())
+    let (handed, _) = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 2200L }, wait_ms=0L)
+    if survive {
+      debug_assert(handed.get(key) == Some(turn), tag + " handed over")
+    } else {
+      debug_assert(handed.get(key).is_none(), tag + " not handed over")
+    }
+    for seq in 1..<4 {
+      let stamp = dreg_stamp_of(db, key, false, "msg-ho-" + tag + seq.to_string())
+      debug_assert(stamp == (if expect_stamped && seq < 3 { 2200L } else { -1L }), tag + seq.to_string())
+    }
+    debug_assert(run.pending.is_some())
+    debug_assert(run.queue.written.length() == (if expect_stamped { 0 } else { 2 }))
+    engine.close()
+    db.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  }
+  run_case("claude-live", "claude", true, true)
+  run_case("claude-dead", "claude", false, false)
+  run_case("vibe-live", "vibe", true, false)
+}
+
+fn batch_failed_turn(w : World, pending : Bool, queued : Bool = false) -> Unit {
+  station_sys::set_world(w)
+  let dir = fo_temp("batch-failed")
+  let db = hr_open_db(dir)
+  let owner = wt_test_owner(dir)
+  let engine = r2_test_engine(dir, owner.events)
+  let key = "chat:batch-failed"
+  let turn = "t1"
+  dreg_seed_base(db, key, turn)
+  let run = Running::{ ..r2_make_run("cc1", turn, ["cc1"]), steerable: true, opening: false, queue: steer_queue("claude") }
+  owner.active.set(key, run)
+  let started : Array[String] = []
+  dreg_insert_incoming(db, key, false, 100, "first", 2000L)
+  debug_assert(pt_deliver(db, owner, key, [], started, 2050L).is_ok())
+  debug_assert(run.input.try_recv() is Ok(Some(_)))
+  debug_assert(batch_receipt(db, owner, key, turn, 1, BatchReceipt::Wrote, 2100L).is_ok())
+  if pending {
+    dreg_insert_incoming(db, key, false, 101, "second", 2110L)
+    debug_assert(pt_deliver(db, owner, key, [], started, 2120L).is_ok())
+  }
+  debug_assert(run.queue.written.length() == 1 && run.pending.is_some() == pending)
+  if queued { dreg_insert_incoming(db, key, false, 120, "new input", 2150L) }
+  let _ = actor_handle_ended_with(None, None, engine, db, owner, key, turn, Some("runner failed"), dir, 2200L, 2200L)
+  debug_assert(!owner.active.contains(key))
+  debug_assert(pt_deliver(db, owner, key, [], started, 2300L).is_ok())
+  if !queued {
+    debug_assert(started.length() == 0, "failed steer restarted automatically")
+    debug_assert(owner.failed_input.contains(key) && pending_newest_for(db, owner, key) is Ok(Some(n)) && n == owner.failed_input[key])
+    dreg_insert_incoming(db, key, false, 120, "new input", 2400L)
+    debug_assert(pt_deliver(db, owner, key, [], started, 2450L).is_ok())
+  }
+  debug_assert(started.length() == 1 && started[0].contains("first") && started[0].contains("new input"))
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "batch failed turn: written unread input stays held" (w : World) {
+  batch_failed_turn(w, false)
+}
+
+test "batch failed turn: written and pending inputs stay held together" (w : World) {
+  batch_failed_turn(w, true)
+}
+
+test "batch steer hold: MAR consumption reports the matching sequence only" {
+  let input = warm_input("01M9MM82A0MM7RNDKB8F4FM54C")
+  let link = MarLink::{ p: BridgeProcess::new(cl_noop_io(), false), parser: parse_mar::Session::new(None, None), profile: "p", cwd: "/test",
+    revision: 1L, last: 42L, read: 40L, lease: station_drivers::external_credential_lease("p"), settings: "",
+    background: fn() -> Bool { false } }
+  link.p.session = input.resume
+  let batches : Map[Int64, Int] = Map::new()
+  batches.set(41L, 3)
+  batches.set(42L, 4)
+  for i in [3, 4] {
+    let raw = "{\"session_id\":\"" + input.resume + "\",\"protocol_version\":1,\"config_revision\":1,\"binding\":{\"workspace\":\"/test\",\"profile_id\":\"p\"},\"active_turn\":{},\"last_consumed_input_id\":\"" + (38 + i).to_string() + "\"}"
+    debug_assert(link.status(input, mar_json(raw), batches).is_ok())
+    let reports = rdl_drain_requests(input.sessions)
+    debug_assert(reports.length() == 1 && reports[0] is SteerReceipt(_, _, seq, Through) && seq == i)
+    debug_assert(batches.length() == 4 - i)
+  }
+}
+
+test "batch steer hold: Codex pairs numbered RPCs and user echoes in either order" {
+  let input = warm_input("thr")
+  let state = arh_codex_state(input)
+  let request = CodexTurn::{ input, options: "", prompt: "", stop: input.stop, service_tier: "" }
+  codex_follow(state, CodexRun::none(), request, "remote")
+  let frame = fn(raw : String) -> Unit { debug_assert(codex_frame(cl_noop_io().write, state, sched_j(raw)).is_ok()) }
+  for i in [1, 2] {
+    let text = "text" + i.to_string()
+    let id = i + 10
+    state.pending.set(id, Steer(state.turns[input.key], text, false, i))
+    let ack = "{\"id\":" + id.to_string() + ",\"result\":{}}"
+    let echo = "{\"method\":\"item/completed\",\"params\":{\"threadId\":\"thr\",\"turnId\":\"remote\",\"item\":{\"type\":\"userMessage\",\"content\":[{\"type\":\"text\",\"text\":\"" + text + "\"}]}}}"
+    if i == 1 { frame(ack); frame(echo) } else { frame(echo); frame(ack) }
+    frame(echo)
+    let reports = rdl_drain_requests(input.sessions)
+    debug_assert(reports.length() == 2)
+    debug_assert(reports[0] is SteerReceipt(_, _, written, Wrote) && written == i)
+    debug_assert(reports[1] is SteerReceipt(_, _, read, Echo) && read == i)
+  }
+}
+
+test "batch failed turn: unsteered input already waiting can still reopen the session" (w : World) {
+  batch_failed_turn(w, true, true)
+}

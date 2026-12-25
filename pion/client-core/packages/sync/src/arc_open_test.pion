@@ -1,0 +1,19 @@
+import "base_codec"
+import "effect"
+
+test "Arc reopening a folder keeps the last visible row beyond the original window" {
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<4 {
+    rows.push(gp_chat("a" + i.to_string(), i + 1, "alpha", 1790000000000L, running=true))
+    rows.push(gp_chat("b" + i.to_string(), i + 5, "beta", 1790000000000L, running=true))
+  }
+  let core = personal_core(effect::Runtime::new(), FileStation::new(), rows)
+  let close = gp_call(core, 1, "prefs.set", "{\"groupCollapsed\":{\"" + OPS_WS + "\":\"{\\\"d\\\":false,\\\"x\\\":[\\\"folder:alpha\\\"]}\"}}")
+  gp_must(base_codec::json_get(close, "ok").is_some(), base_codec::json_stringify(close))
+  let folded = arc_shape(arc_groups_of(core, 2, 4))
+  gp_must(folded == "folder:alpha= folder:beta=b3,b2,b1,b0", folded)
+  let reopen = gp_call(core, 4, "prefs.set", "{\"groupCollapsed\":{\"" + OPS_WS + "\":null}}")
+  gp_must(base_codec::json_get(reopen, "ok").is_some(), base_codec::json_stringify(reopen))
+  let opened = arc_shape(arc_groups_of(core, 5, 4))
+  gp_must(opened == "folder:alpha=a3,a2,a1,a0 folder:beta=b3,b2,b1,b0", opened)
+}

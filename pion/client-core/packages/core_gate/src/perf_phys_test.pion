@@ -1,0 +1,173 @@
+// The physical gates of `perf_phys.pion` held against what they are to catch: on real files, a read that drags every
+// overflow chain is far past the cold read ceilings the hot reads keep to, and a wide row written whole again is far
+// past the pages a thread's marks may dirty.
+
+extern "C" fn phys_test_getenv(name : Ptr) -> Ptr = "getenv"
+extern "C" fn phys_test_strlen(text : Ptr) -> Int64 = "strlen"
+
+/// A new private directory under `$TMPDIR` (else `/tmp`), made by `mkdtemp(3)`.
+fn phys_test_dir() -> String {
+  let key = "TMPDIR"
+  let p = phys_test_getenv(key.as_cstr())
+  let _ = key.length()
+  let mut base = if ptr_is_null(p) || phys_test_strlen(p) == 0L { "/tmp" } else { bytes_from_ptr(p, phys_test_strlen(p).to_int()).to_string() }
+  while base.ends_with("/") {
+    base = base.slice(0, base.length() - 1)
+  }
+  let prefix = base + "/core-gate-phys-"
+  let len_buf = ptr_alloc(8L)
+  ptr_write_i64(len_buf, 0L, 0L)
+  let made = gate_mkdtemp(prefix.as_cstr(), len_buf)
+  let _ = prefix.length()
+  let n = ptr_read_i64(len_buf, 0L).to_int()
+  gate_free(len_buf)
+  if ptr_is_null(made) {
+    panic("no temporary directory under " + base)
+  }
+  let dir = bytes_from_ptr(made, n).to_string()
+  gate_free(made)
+  dir
+}
+
+fn phys_test_gone(dir : String) -> Unit {
+  let rc = gate_rm_rf(dir.as_cstr())
+  // (the path kept alive past the call that reads its bytes)
+  let _ = dir.length()
+  if rc != 0 {
+    panic("could not remove " + dir)
+  }
+}
+
+fn phys_test_num(j : base_codec::Json, path : Array[String]) -> Int64 {
+  let mut v = j
+  for k in path {
+    v = j_get(v, k)
+  }
+  match v {
+    base_codec::Json::Num(n, _) => n.to_int64()
+    _ => -1L
+  }
+}
+
+test "a cold read of every overflow chain is far past the ceilings the hot reads keep to" {
+  let dir = phys_test_dir()
+  let r = perf_cold_read_gate(dir + "/cold.db", "ws-phys-test", "ws-phys-test/st-cold", ["chats", "profiles", "stationBrief", "workspaceMarks", "chatJsonScan", "profileRawScan"])
+  phys_test_gone(dir)
+  let cold = match r {
+    Ok(j) => j
+    Err(e) => panic("cold read gate: " + e)
+  }
+  let said = base_codec::json_stringify(cold)
+  for want in [("chats", 40L), ("profiles", 40L), ("stationBrief", 1L), ("workspaceMarks", 1L), ("chatJsonScan", 40L), ("profileRawScan", 40L)] {
+    let read = want.0
+    if phys_test_num(cold, [read, "rows"]) != want.1 {
+      panic(read + " must answer " + want.1.to_string() + " rows: " + said)
+    }
+    let measured = [phys_test_num(cold, [read, "readOps"]), phys_test_num(cold, [read, "readBytes"]), phys_test_num(cold, [read, "openReadOps"]), phys_test_num(cold, [read, "openReadBytes"])]
+    for n in measured {
+      if n < 0L { panic(read + "'s reads of the file must be measured: " + said) }
+    }
+    if measured[2] > PHYS_COLD_OPEN_MOST.to_int64() || measured[3] > (PHYS_COLD_OPEN_MOST * 4096).to_int64() {
+      panic("opening the account cold must read the file <= " + PHYS_COLD_OPEN_MOST.to_string() + " times before " + read + ": " + said)
+    }
+  }
+  for good in ["chats", "profiles", "stationBrief", "workspaceMarks"] {
+    let ops = phys_cold_ceiling(good).to_int64()
+    let bytes = phys_cold_bytes_ceiling(good).to_int64()
+    if phys_test_num(cold, [good, "readOps"]) > ops || phys_test_num(cold, [good, "readBytes"]) > bytes {
+      panic(good + " must keep to " + ops.to_string() + " reads, " + bytes.to_string() + " bytes: " + said)
+    }
+  }
+  // (the reads the database file is asked, never the cache's misses alone: a SQLite reading overflow pages past its
+  // cache, `SQLITE_DIRECT_OVERFLOW_READ`, misses no more for a scan of every record than for a read of its keys. The 40
+  // chats' 24 KB records are 240 pages and more however SQLite reads them, ten times the list's ceiling; the 40
+  // profiles' 16 KB `raw` are 160 pages and more, twenty times theirs, so a `profiles` walking `raw`'s chains again
+  // fails here)
+  let g_ops = phys_test_num(cold, ["chats", "readOps"])
+  let g_bytes = phys_test_num(cold, ["chats", "readBytes"])
+  let b_ops = phys_test_num(cold, ["chatJsonScan", "readOps"])
+  let b_bytes = phys_test_num(cold, ["chatJsonScan", "readBytes"])
+  if b_ops <= phys_cold_ceiling("chats").to_int64() || b_bytes <= phys_cold_bytes_ceiling("chats").to_int64() {
+    panic("the chats' records read whole must be past the list's ceilings: " + said)
+  }
+  if b_ops < g_ops * 3L || b_bytes < g_bytes * 3L {
+    panic("the chats' records read whole must read at least 3x what the list reads: " + said)
+  }
+  let p_ops = phys_test_num(cold, ["profiles", "readOps"])
+  let p_bytes = phys_test_num(cold, ["profiles", "readBytes"])
+  let r_ops = phys_test_num(cold, ["profileRawScan", "readOps"])
+  let r_bytes = phys_test_num(cold, ["profileRawScan", "readBytes"])
+  if r_ops <= phys_cold_ceiling("profiles").to_int64() || r_bytes <= phys_cold_bytes_ceiling("profiles").to_int64() {
+    panic("the profiles' raw read whole must be past the profiles' ceilings: " + said)
+  }
+  if r_ops < p_ops * 10L || r_bytes < p_bytes * 10L {
+    panic("the profiles' raw read whole must read at least 10x what the profiles read: " + said)
+  }
+}
+
+test "a wide row written whole again dirties far more pages than a thread's marks beside one" {
+  let dir = phys_test_dir()
+  let path = dir + "/write.db"
+  let ps = match PhysSql::open(path) {
+    Ok(p) => p
+    Err(e) => {
+      phys_test_gone(dir)
+      panic(e)
+    }
+  }
+  let station = "ws-phys-test/st-write"
+  let core = match perf_phys_core(ps, "ws-phys-test", station) {
+    Ok(c) => c
+    Err(e) => {
+      ps.close()
+      phys_test_gone(dir)
+      panic(e)
+    }
+  }
+  let wide = match perf_wide_rows(ps, core, station, 122880, 32768, 20) {
+    Ok(j) => j
+    Err(e) => {
+      ps.close()
+      phys_test_gone(dir)
+      panic(e)
+    }
+  }
+  // (what the gate must refuse: the station's 120 KB overview written whole again, one word of it moved each time)
+  let db = core.db
+  let rewrites = 5
+  ps.reset_meter()
+  for i in 0..<rewrites {
+    let json = perf_wide_overview(122880 - i)
+    match db.run("INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, 1)", params=[base_codec::json_str(station), base_codec::json_str(json)]) {
+      sql::SqlResult::Err(e) => {
+        ps.close()
+        phys_test_gone(dir)
+        panic("rewrite: " + e.to_string())
+      }
+      _ => ()
+    }
+    match db.flush_soon() {
+      sql::SqlResult::Err(e) => {
+        ps.close()
+        phys_test_gone(dir)
+        panic("rewrite flush: " + e.to_string())
+      }
+      _ => ()
+    }
+  }
+  let bad_dirty = ps.dirty_pages()
+  let bad_commits = ps.commits()
+  ps.close()
+  phys_test_gone(dir)
+  let said = base_codec::json_stringify(wide)
+  let good = phys_test_num(wide, ["thread", "dirtyPages"])
+  if good <= 0L || good > 5L * 20L || phys_test_num(wide, ["thread", "commits"]) != 20L {
+    panic("a thread's 20 mark updates must dirty 1..100 pages in 20 commits: " + said)
+  }
+  if phys_test_num(wide, ["station", "dirtyPages"]) != 0L {
+    panic("an overview told again as it is must dirty nothing: " + said)
+  }
+  if bad_commits != rewrites.to_int64() || bad_dirty < 20L * rewrites.to_int64() {
+    panic("a 120 KB row written whole again must dirty >= 20 pages a write, got " + bad_dirty.to_string() + " in " + bad_commits.to_string() + " commits")
+  }
+}

@@ -1,7 +1,6 @@
 import "codec"
 import "collections"
 import "dmath"
-import "halt"
 import "motion"
 import "settings"
 import "sf"
@@ -16,7 +15,7 @@ import "view"
 
 ///|
 /// The app over the settings' fixture, a page of them open (by its name, @settings.route_of); `shows`: a fixture mode
-/// of the settings' (MBUI_FIXTURE=settings-…) whose page this is, as it sets its fixture up (a step of a flow).
+/// of the settings' (STILLFAIL_FIXTURE=settings-…) whose page this is, as it sets its fixture up (a step of a flow).
 fn settings_tester(page : String, mode? : String, shows? : String, platform? : Int, w? : Double, h? : Double) -> ui::Tester {
   let mode = match mode { Some(v) => v, None => "settings" }
   let shows = match shows { Some(v) => v, None => "" }
@@ -115,11 +114,17 @@ test "settings: the account, the workspace's rows and how each stands, this devi
   let t = settings_tester("home")
   if !(t.find("设置") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:103: expected true") }
   if !(t.find("lin@example.com") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:104: expected true") }
-  // the workspace's card: its name, the viewer's role and its people (3 members, an email added and an invitation out)
+  // the workspace's own, a scope beside the person's: its name and the viewer's role, its people (3 members, an email
+  // added and an invitation out)
+  t.tap_text("Workspace")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("lin@example.com") is Option::None) { panic("the person's own beside the workspace's") }
   if !(t.find("星火工作室") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:106: expected true") }
-  if !(t.find("Owner · 3 人 · 2 人待加入") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:107: expected true") }
+  if !(t.find("你的角色：Owner") is Some(_) && t.find("3 人 · 2 人待加入") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:107: expected true") }
   if !(t.find("1/2 在线") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:108: expected true") }
-  // this device's, under the first screen since a card's rows are their words 24 in (2026-11-04): scrolled to, and back
+  t.tap_text("个人")
+  t.run_for(ui::move_most_ms)
+  // this device's, scrolled to, and back
   t.wheel(195.0, 422.0, 3000.0)
   t.run_for(ui::move_most_ms)
   if !(t.find("外观") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:112: expected true") }
@@ -128,7 +133,7 @@ test "settings: the account, the workspace's rows and how each stands, this devi
   // a tap on the account's card: the account
   t.tap_text("lin@example.com")
   t.run_for(ui::move_most_ms)
-  if !(t.find("lin@example.com · Google 账号") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:118: expected true") }
+  if !(t.find("Google 账号") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:118: expected true") }
   if !(t.find("Chrome · macOS") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:119: expected true") }
   // the bottom bar going out of the way, on its own springs and glides, to where it rests
   t.run_for(bar.rest() - t.time())
@@ -155,17 +160,19 @@ test "settings: the vault's row there before the core has said how it stands, th
   sfbase::open_setting("home")
   t.draw()
   t.run_for(ui::move_most_ms)
-  // in, the core yet to answer: the rows there, their words not yet
+  // in, the core yet to answer: the workspace's rows there, their words not yet
+  t.tap_text("Workspace")
+  t.draw()
   if !(t.find("1/2 在线") is Option::None) { panic("assertion failed at settings_wbtest.mbt:146: expected true") }
   if !(t.find("安全") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:147: expected true") }
   if !(t.find("密钥") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:148: expected true") }
-  let at = collections::opt_unwrap(t.find("外观"))
+  let at = collections::opt_unwrap(t.find("备份"))
   // answered (the workspace's view, then what its stations say): what each says, nothing under them moved
   t.run_for(core_late_ms * 3.0)
   t.draw()
   if !(t.find("1/2 在线") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:153: expected true") }
   if !(t.find("1 个待批准") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:154: expected true") }
-  if !(collections::opt_unwrap(t.find("外观")) == at) { panic("assert_eq failed at settings_wbtest.mbt:155") }
+  if !(collections::opt_unwrap(t.find("备份")) == at) { panic("assert_eq failed at settings_wbtest.mbt:155") }
 }
 
 ///|
@@ -181,7 +188,7 @@ test "settings: 关于 says the build, as Android's versionName (0.1.<build>), i
     if !(t.find(case.1) is Some(_)) { panic("assertion failed at settings_wbtest.mbt:168: expected true") }
     t.tap_text("关于")
     t.run_for(ui::move_most_ms)
-    if !(t.find("still.fail " + case.1) is Some(_)) { panic("assertion failed at settings_wbtest.mbt:171: expected true") }
+    if !(t.find("still.fail") is Some(_) && t.find(case.1) is Some(_)) { panic("assertion failed at settings_wbtest.mbt:171: expected true") }
     if !(t.find("更新日志") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:172: expected true") }
   }
 }
@@ -198,14 +205,22 @@ test "settings: web host falls back to stillfail.page.build when app_version is 
   if !(t.find("0.1.14803") is Some(_)) { panic("expected web build version on settings home") }
   t.tap_text("关于")
   t.run_for(ui::move_most_ms)
-  if !(t.find("still.fail 0.1.14803") is Some(_)) { panic("expected web build version on about page") }
+  if !(t.find("0.1.14803") is Some(_)) { panic("expected web build version on about page") }
   t.set_app_said("stillfail.page.build", "")
 }
 
 ///|
-test "settings: the workspace's card opens its page" {
+test "settings: the workspace's card opens its page, 成员 its people's" {
   let t = settings_tester("home")
+  t.tap_text("Workspace")
+  t.run_for(ui::move_most_ms)
   t.tap_text("星火工作室")
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Workspace)) { panic("the workspace's page") }
+  if !(t.find("zhou@example.com") is Option::None) { panic("its people are 成员's") }
+  t.back()
+  t.run_for(ui::move_most_ms)
+  t.tap_text("成员")
   t.run_for(ui::move_most_ms)
   if !(t.find("zhou@example.com") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:181: expected true") }
 }
@@ -342,8 +357,7 @@ test "the archive: its chats by day; one restored leaves it" {
 
 ///|
 test "the workspace: its people, those added, the invitations out" {
-  let t = settings_tester("workspace")
-  if !(t.find("星火工作室") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:308: expected true") }
+  let t = settings_tester("members")
   if !(t.find("Ana") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:309: expected true") }
   if !(t.find("zhou@example.com") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:310: expected true") }
   if !(t.find("he@example.com") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:311: expected true") }
@@ -412,7 +426,7 @@ test "usage: the totals, the days, 30 天 picked" {
   if !(t.find("26%") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:377: expected true") }
   t.tap_text("30 天")
   if !(t.find("$486") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:379: expected true") }
-  // (not idle yet: a Ctx::spring still moves, till mbui#25 declares its end)
+  // (not idle yet: a Ctx::spring still moves, till Invar declares a spring's end)
 }
 
 ///|
@@ -479,7 +493,7 @@ test "profiles, connects, the vault: their lists" {
 
 ///|
 test "profiles on a phone: a short plan stays whole beside a long account email" {
-  let specs : Array[(Double, Double, String, Bool)] = [(360.0, 1.0, "zuozijian1994@gmail.com", false), (360.0, 1.3, "zuozijian1994@gmail.com", true), (320.0, 1.0, "zuozijian1994.account.supergrok@gmail.com", true), (390.0, 1.0, "zuozijian1994@gmail.com", false)]
+  let specs : Array[(Double, Double, String, Bool)] = [(360.0, 1.0, "zhouzhiyuan@example.com", false), (360.0, 1.3, "zhouzhiyuan@example.com", true), (320.0, 1.0, "zhouzhiyuan.account.supergrok@example.com", true), (390.0, 1.0, "zhouzhiyuan@example.com", false)]
   for spec in specs {
     new_run()
     let base = sffixture::fixture("settings")
@@ -541,16 +555,24 @@ test "a Google subscription's page has the switch for filling in its quota from 
 }
 
 ///|
-test "a Google subscription's page has the switch for early reconnect when stalled; a Claude one's does not" {
+test "a Gemini Team account Google refuses has 立即重试 under its dials: when it is tried next, gone once well; no other account has it, nor one turned off" {
   let said = fn(t : ui::Tester) { collections::arr_map(t.words(), fn(w) { w.0 }).join("") }
-  let off = settings_tester("profile:ws1/st1#gp", shows="settings-profile-google", h=1600.0)
-  if !(off.find("透明代理 · 卡住时提前重连") is Some(_)) { panic("expected agyFastReset row on Google subscription (off)") }
-  if !said(off).contains("对话 4 分钟没有进展也会自动重开") || !said(off).contains("要等满 15 分钟才会中止") { panic("expected agyFastResetOff note: " + said(off)) }
-  let on = settings_tester("profile:ws1/st1#gp", shows="settings-profile-google-fast-reset", h=1600.0)
-  if !(on.find("透明代理 · 卡住时提前重连") is Some(_)) { panic("expected agyFastReset row on Google subscription (on)") }
-  if !said(on).contains("正在 station 上为 Antigravity 运行透明代理") || !said(on).contains("对话 4 分钟没有进展会自动重开") { panic("expected agyFastResetOn note: " + said(on)) }
-  let claude = settings_tester("profile:ws1/st1#cc", shows="settings-profile", h=1600.0)
-  if !(claude.find("透明代理 · 卡住时提前重连") is Option::None) { panic("Claude subscription must not show agyFastReset row") }
+  for platform in [0, 1, 2] {
+    let w = if platform == 0 { 1100.0 } else { 390.0 }
+    let t = settings_tester("profile:ws1/st1#gp", shows="settings-profile-team-limit", w=w, h=1600.0, platform=platform)
+    if !(said(t).contains("Google 说额度已用完，12 分钟后有会话需要时自动再试")) { panic("the next try's time, platform \{platform}: " + said(t)) }
+    if t.squeeze_faults() != [] || t.words_over_now() != [] { panic("the row's words do not fit, platform \{platform}") }
+    t.tap_text("立即重试")
+    t.run_for(ui::move_most_ms)
+    if !(said(t).contains("额度已恢复，可以使用了")) { panic("what the try came to is said, platform \{platform}: " + said(t)) }
+    if t.find("立即重试") is Some(_) { panic("well again, it has no try to offer, platform \{platform}") }
+  }
+  let due = settings_tester("profile:ws1/st1#gp", shows="settings-profile-team-limit-due", h=1600.0)
+  if !(said(due).contains("Google 说额度已用完，有会话需要时自动再试")) { panic("a try that is due: " + said(due)) }
+  let off = settings_tester("profile:ws1/st1#gp", shows="settings-profile-team-limit-off", h=1600.0)
+  if off.find("立即重试") is Some(_) { panic("one its person turned off is not tried") }
+  let other = settings_tester("profile:ws1/st1#gp", shows="settings-profile-google", h=1600.0)
+  if other.find("立即重试") is Some(_) { panic("an account that is not refused has no try") }
 }
 
 ///|
@@ -757,7 +779,7 @@ test "下方栏: a screen reader moves a place one slot along, including across 
 
 ///|
 test "添加成员: what is typed counts at once, 添加 lit by it" {
-  let t = settings_tester("workspace")
+  let t = settings_tester("members")
   // (the ＋ at the title's end)
   let (x, y, w, h) = collections::opt_unwrap(t.query(.Button, label="添加成员")).rect
   t.tap(x + w / 2.0, y + h / 2.0)
@@ -766,7 +788,7 @@ test "添加成员: what is typed counts at once, 添加 lit by it" {
   t.run_for(sf::presented_rest() - t.time())
   t.tap_text("name@example.com")
   t.type_text("he2@example.com")
-  // the sheet's 添加 (the page's 添加中继 lies under it; the sheet's title 添加成员 over it)
+  // the sheet's 添加 (its title 添加成员 over it)
   t.click(.Button, label="添加")
   // the fixture adds them: the sheet says what came of it
   if !(t.find("完成") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:757: expected true") }
@@ -774,7 +796,7 @@ test "添加成员: what is typed counts at once, 添加 lit by it" {
 
 ///|
 test "添加成员: 完成 closes what came of it, opened again and again in one run" {
-  let t = settings_tester("workspace", w=1280.0, h=800.0)
+  let t = settings_tester("members", w=1280.0, h=800.0)
   for i in 0..<3 {
     let (x, y, w, h) = collections::opt_unwrap(t.query(.Button, label="添加成员")).rect
     t.tap(x + w / 2.0, y + h / 2.0)
@@ -875,6 +897,8 @@ test "Comma: a connect's Workers on the Router's model, said so; their own picke
     t.tap(x + ww / 2.0, y + hh / 2.0)
     t.run_for(ui::move_most_ms)
     t.tap_text("GPT-6.2 Sol")
+    t.draw()
+    t.click(.Button, label="确认")
     t.run_for(ui::move_most_ms)
     if !(worker_value("GPT-6.2 Sol") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:870: the Workers' own at \{dmath::format_double_shortest(w)}: " + said()) }
     if !(worker_value("使用 Router 模型") is None) { panic("assertion failed at settings_wbtest.mbt:871: expected true") }
@@ -934,7 +958,7 @@ test "飞书: a connect's page with no sessions yet, and its delete, say nothing
 test "settings: the account's page has the accounts on this device on its one card (Me.kt): 退出登录 beside who it is" {
   let t = settings_tester("me")
   if !(t.find("此设备上的账号") is Option::None) { panic("assertion failed at settings_wbtest.mbt:927: expected true") }
-  let (_, name_y) = collections::opt_unwrap(t.find("lin@example.com · Google 账号"))
+  let (_, name_y) = collections::opt_unwrap(t.find("Google 账号"))
   let (_, out_y) = collections::opt_unwrap(t.find("退出登录"))
   // on the account's own row, not on one of its own below it
   if !((out_y - name_y).abs() < row_h) { panic("assertion failed at settings_wbtest.mbt:931: expected true") }
@@ -1040,7 +1064,7 @@ test "settings: a station's network not open yet waits at the end of its metric 
   let t = stations_unread_net()
   // Willow's line 2: semantic meters on the left, compact network waiting bones flush right on the same line band
   let (mem_x, mem_y, mem_w, mem_h) = collections::opt_unwrap(t.rect_of("5.8G"))
-  let line = sf::theme().p.line >> 8
+  let line = sf::skeleton_bone_color() >> 8
   let bars = collections::arr_filter(t.drawn_rects(), fn(r) {
     r.4 >> 8 == line && r.0 > mem_x + mem_w && r.1 >= mem_y - 2.0 && r.1 + r.3 <= mem_y + mem_h + 4.0
   })
@@ -1084,13 +1108,13 @@ test "settings: a station's row with its CPU, memory and disk all low keeps ever
 
 ///|
 test "settings: a station's low box filled as far as is used (FillChip): 内存 18% left, 82% of it" {
-  // FillChip meter boxes live on the station peek card (station_peek.mbt); open from workspace so "剩 5.8 G"
-  // resolves uniquely to the peek card's FillChip rather than the list behind it.
+  // FillChip meter boxes live on the station peek card, which says each as the part used (peek_meters_used_pct): open it
+  // from the workspace, where nothing behind it says "82%".
   let t = settings_tester("workspace")
   settings::open_station_peek("ws1/st1", from=.Unanchored)
   t.draw()
   t.run_for(ui::move_most_ms)
-  let (fill, chip) = chip_fill(t, "剩 5.8 G")
+  let (fill, chip) = chip_fill(t, "82%")
   if !(chip > 0.0) { panic("assertion failed at settings_wbtest.mbt:1091: expected true") }
   if !((fill - chip * 0.82).abs() < 0.5) { panic("assertion failed at settings_wbtest.mbt:1092: the fill \{dmath::format_double_shortest(fill)} of \{dmath::format_double_shortest(chip)}") }
 }
@@ -1552,7 +1576,7 @@ test "a station's permissions: each grant's mark across the middle of its title'
     // (its 设置 tab: what it is let do)
     t.click(.Radio, label="设置")
     t.run_for(ui::move_most_ms)
-    for g in [("monitor", "屏幕录制"), ("cursor", "辅助功能"), ("file-text", "文稿")] {
+    for g in [("monitor", "屏幕录制"), ("pointer", "辅助功能"), ("file-text", "文稿")] {
       let title = match collections::arr_search_by(t.words(), fn(x) { x.0 == g.1 }) {
         Some(i) => {
           let x = t.words()[i]
@@ -1599,10 +1623,10 @@ fn station_words_placed(t : ui::Tester) -> Array[String] {
 /// A frame's words not as in `want`, a short line each (usage_words_told's, said as the station's).
 fn station_words_told(at : String, ms : Double, want : Array[String], now : Array[String]) -> Unit {
   { let it = collections::arr_iter(collections::arr_filter(want, fn(w) { !now.contains(w) })).take(8); while true { match (it.next)() { Some(w) => {
-    halt::println(("STATION_WORD \{at} +\{dmath::format_double_shortest(dmath::round_half_up(ms))} was \{w}").to_string())
+    ui::log(("STATION_WORD \{at} +\{dmath::format_double_shortest(dmath::round_half_up(ms))} was \{w}").to_string())
   }, None => break } } }
   { let it = collections::arr_iter(collections::arr_filter(now, fn(w) { !want.contains(w) })).take(8); while true { match (it.next)() { Some(w) => {
-    halt::println(("STATION_WORD \{at} +\{dmath::format_double_shortest(dmath::round_half_up(ms))} now \{w}").to_string())
+    ui::log(("STATION_WORD \{at} +\{dmath::format_double_shortest(dmath::round_half_up(ms))} now \{w}").to_string())
   }, None => break } } }
 }
 
@@ -1721,15 +1745,15 @@ test "the station's page's parts pressed: the page as it was till the part press
             }
           }
           for a in asked {
-            halt::println(("STATION_ASK \{at}: \{utf16::substr(a.0, start=0, end=collections::cmp_minimum(utf16::len(a.0), 90))}\{if a.1 { " let go" } else { "" }}").to_string())
+            ui::log(("STATION_ASK \{at}: \{utf16::substr(a.0, start=0, end=collections::cmp_minimum(utf16::len(a.0), 90))}\{if a.1 { " let go" } else { "" }}").to_string())
           }
           for f in faults {
-            halt::println(("STATION_FAULT \{at} \{f}").to_string())
+            ui::log(("STATION_FAULT \{at} \{f}").to_string())
           }
           for w in ways {
-            halt::println(("STATION_WAY \{at} \{w}").to_string())
+            ui::log(("STATION_WAY \{at} \{w}").to_string())
           }
-          halt::println(("STATION_PRESS \{at}: came at +\{dmath::format_double_shortest(dmath::round_half_up(came))} ms, asked \{asked.length()}, ways \{ways.length()}").to_string())
+          ui::log(("STATION_PRESS \{at}: came at +\{dmath::format_double_shortest(dmath::round_half_up(came))} ms, asked \{asked.length()}, ways \{ways.length()}").to_string())
           if faults.length() > 0 || ways.length() > 0 || t.query(.Radio, label=label, checked=.On) is Option::None {
             failed.push(at)
           }

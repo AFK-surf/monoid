@@ -1,0 +1,182 @@
+// W206 Pillar 1 & 2 store-layer verification: exact full-window 0-SQL short-circuit,
+// 1-SQL seek batch partitioning/eligibility, sparse fallback after `visible_after_prefix`,
+// control-char/NUL canonical rejection, and `read_chat_apart_delta_rows` rowid deduplication.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+
+fn w206s_must(ok : Bool, msg : String) -> Unit {
+  if !ok { panic("w206 store: " + msg) }
+}
+
+fn w206s_row(st : String, id : String, pinned : Option[Int64], la : Int64, ord : Double) -> ChatWindowRow {
+  ChatWindowRow::{ station: st, archived: 0, id, pinned_at: pinned, last_active: la, ord }
+}
+
+fn w206s_open_fake(ran : Array[String], reply : (String, Array[base_codec::Json]) -> Array[base_codec::Json]) -> sql::Sql {
+  let fake = FakeDb::new()
+  let sh = shell::Shell::stood_in(effect::Runtime::new(), fn(_, _, _, _) {}, fn(op, payload) {
+    if op != "sql.all" { return fake.answer(op, payload) }
+    let stmt = match base_codec::json_get(payload, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    let params = match base_codec::json_get(payload, "params") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+    ran.push(stmt)
+    shell::AskResult::Ok(base_codec::json_arr(reply(stmt, params)))
+  }, fn(n) { Bytes::new(n) })
+  match sql::Sql::open(sh, "w206") {
+    sql::SqlResult::Ok(db) => db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+test "w206 visible_window exact full-window 50->49 issues zero SQL" {
+  let ran : Array[String] = []
+  let db = w206s_open_fake(ran, fn(_s, _p) { [] })
+  let stations = ["s0", "s1", "s2", "s3", "s4", "s5"]
+  let counts : Map[String, (Int, Int)] = Map::new()
+  let prefix : Array[ChatWindowRow] = []
+  for i in 0..<6 {
+    let cnt = if i == 0 { 9 } else { 8 }
+    counts.set(stations[i], (cnt, 0))
+    for j in 0..<cnt {
+      prefix.push(w206s_row(stations[i], "c-" + i.to_string() + "-" + j.to_string(), None, 1000L - (i * 10 + j).to_int64(), j.to_double()))
+    }
+  }
+  w206s_must(prefix.length() == 49, "49 rows")
+  let q = ChatWindowQuery::{ stations, mine: true, hidden: 0, watching: false, apart_threads: ["s0\u{1}42"], apart_sessions: [], limit: 50 }
+  let out = match visible_window(db, q, Some(counts), Some(prefix), None) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  w206s_must(ran.length() == 0, "expected 0 SQL, got " + ran.length().to_string())
+  w206s_must(out.length() == 49, "exact 49 rows returned")
+  for i in 0..<49 {
+    w206s_must(out[i].station == prefix[i].station && out[i].id == prefix[i].id, "row order preserved")
+  }
+}
+
+test "w206 seek_batch_eligible accepts exact 53-bit integers and rejects fractional, >2^53, pinned, NUL, NaN, and Inf" {
+  w206s_must(seek_batch_eligible("s0", w206s_row("s0", "c1", None, 9007199254740993L, 0.0)), "0.0 eligible")
+  w206s_must(seek_batch_eligible("s0", w206s_row("s0", "c1", None, 9007199254740993L, -0.0)), "-0.0 eligible")
+  w206s_must(seek_batch_eligible("s0", w206s_row("s0", "c1", None, 9007199254740993L, -1700000000000.0)), "-1700000000000.0 eligible")
+  w206s_must(seek_batch_eligible("s0", w206s_row("s0", "c1", None, 9007199254740993L, 9007199254740991.0)), "+2^53-1 eligible")
+  w206s_must(seek_batch_eligible("s0", w206s_row("s0", "c1", None, 9007199254740993L, -9007199254740991.0)), "-(2^53-1) eligible")
+  w206s_must(!seek_batch_eligible("s0", w206s_row("s0", "c1", None, 9007199254740993L, 0.937327172721863)), "0.937327172721863 rejected")
+  w206s_must(!seek_batch_eligible("s0", w206s_row("s0", "c1", None, 9007199254740993L, 1.2345678901234567)), "fractional double rejected")
+  w206s_must(!seek_batch_eligible("s0", w206s_row("s0", "c1", None, 9007199254740993L, 9007199254740992.0)), "+2^53 rejected")
+  w206s_must(!seek_batch_eligible("s0", w206s_row("s0", "c1", None, 9007199254740993L, -9007199254740992.0)), "-2^53 rejected")
+  w206s_must(!seek_batch_eligible("s0", w206s_row("s0", "c1", Some(100L), 100L, 1.0)), "pinned rejected")
+  w206s_must(!seek_batch_eligible("s\u{0}0", w206s_row("s\u{0}0", "c1", None, 100L, 1.0)), "NUL station rejected")
+  w206s_must(!seek_batch_eligible("s0", w206s_row("s0", "c\u{0}1", None, 100L, 1.0)), "NUL id rejected")
+  w206s_must(!seek_batch_eligible("s0", w206s_row("s0", "c1", None, 100L, 0.0 / 0.0)), "NaN rejected")
+  w206s_must(!seek_batch_eligible("s0", w206s_row("s0", "c1", None, 100L, 1.0 / 0.0)), "+Inf rejected")
+  w206s_must(!seek_batch_eligible("s0", w206s_row("s0", "c1", None, 100L, -1.0 / 0.0)), "-Inf rejected")
+}
+
+test "w206 visible_window skips visible_after_prefix on small gap and uses 1-SQL seek batch" {
+  let ran : Array[String] = []
+  let db = w206s_open_fake(ran, fn(stmt, _params) {
+    if stmt.contains("json_extract(j.value, '$[0]')") && stmt.contains("chat_visible") {
+      return [
+        base_codec::json_arr([base_codec::json_str("s0"), base_codec::json_str("[[\"s0-next\",null,\"900\",\"1.25\"]]")]),
+        base_codec::json_arr([base_codec::json_str("s1"), base_codec::json_str("[[\"s1-next\",null,\"950\",\"2.5\"]]")]),
+        base_codec::json_arr([base_codec::json_str("s2"), base_codec::json_str("[]")]),
+        base_codec::json_arr([base_codec::json_str("s3"), base_codec::json_str("[]")]),
+        base_codec::json_arr([base_codec::json_str("s4"), base_codec::json_str("[]")]),
+        base_codec::json_arr([base_codec::json_str("s5"), base_codec::json_str("[]")]),
+      ]
+    }
+    []
+  })
+  let stations = ["s0", "s1", "s2", "s3", "s4", "s5"]
+  let counts : Map[String, (Int, Int)] = Map::new()
+  let prefix : Array[ChatWindowRow] = []
+  for i in 0..<6 {
+    counts.set(stations[i], (100, 0))
+    prefix.push(w206s_row(stations[i], stations[i] + "-p", None, 960L - i.to_int64(), i.to_double()))
+  }
+  let q = ChatWindowQuery::{ stations, mine: true, hidden: 0, watching: false, apart_threads: ["s0\u{1}42"], apart_sessions: [], limit: 7 }
+  let out = match visible_window(db, q, Some(counts), Some(prefix), None) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  w206s_must(ran.length() == 1, "expected 1 seek-batch SQL, got " + ran.length().to_string())
+  w206s_must(ran[0].contains("json_extract(j.value, '$[1]')") && ran[0].contains("chat_visible"), "seek batch SQL used")
+  w206s_must(out.length() == 7 && out[6].station == "s1" && out[6].id == "s1-next", "best next row picked")
+}
+
+test "w206 visible_window falls back to merge_visible when visible_after_prefix returns None" {
+  let ran : Array[String] = []
+  let db = w206s_open_fake(ran, fn(stmt, _params) {
+    if stmt.contains("chat_mine WHERE archived = 0") {
+      // Return empty so visible_after_prefix proves nothing and returns None.
+      return []
+    }
+    if stmt.contains("json_extract(j.value, '$[0]')") && stmt.contains("chat_visible") {
+      let rows : Array[base_codec::Json] = []
+      for i in 0..<6 {
+        rows.push(base_codec::json_arr([
+          base_codec::json_str("s" + i.to_string()),
+          base_codec::json_str("[[\"s" + i.to_string() + "-a\",null,\"" + (900 - i).to_string() + "\",\"0\"]]"),
+        ]))
+      }
+      return rows
+    }
+    []
+  })
+  let stations = ["s0", "s1", "s2", "s3", "s4", "s5"]
+  let counts : Map[String, (Int, Int)] = Map::new()
+  let prefix : Array[ChatWindowRow] = []
+  for i in 0..<6 {
+    counts.set(stations[i], (100, 0))
+    prefix.push(w206s_row(stations[i], stations[i] + "-p", None, 960L - i.to_int64(), i.to_double()))
+  }
+  // need = 5 (> 4) and stations = 6 (> need): tries visible_after_prefix first, then falls back to seek batch.
+  let q = ChatWindowQuery::{ stations, mine: true, hidden: 0, watching: false, apart_threads: ["s0\u{1}42"], apart_sessions: [], limit: 11 }
+  let out = match visible_window(db, q, Some(counts), Some(prefix), None) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  w206s_must(out.length() == 11, "full 11 rows recovered from prefix")
+  w206s_must(ran.length() >= 2 && ran[0].contains("chat_mine") && ran[1].contains("json_extract(j.value, '$[1]')"), "fell back directly to seek batch")
+}
+
+test "w206 canonical apart checks and delta rows deduplication" {
+  w206s_must(!stations_canonical_apart(["s\u{0}1"]), "NUL station rejected")
+  w206s_must(!stations_canonical_apart(["s\u{1}1"]), "SOH station rejected")
+  w206s_must(!stations_canonical_apart(["s\u{2}1"]), "STX station rejected")
+  w206s_must(!is_canonical_apart_keys(["s\u{1}01"], []), "non-canonical int rejected")
+  w206s_must(!is_canonical_apart_keys(["s\u{1}1\u{0}"], []), "NUL thread key rejected")
+  w206s_must(!is_canonical_apart_keys([], ["s\u{1}a\u{2}b"]), "STX session key rejected")
+
+  let ran : Array[String] = []
+  let db = w206s_open_fake(ran, fn(_stmt, _params) {
+    [
+      base_codec::json_arr([
+        base_codec::json_str("101"), base_codec::json_str("s0"), base_codec::json_str("c1"),
+        base_codec::json_int(7), base_codec::json_str("sess-1"), base_codec::json_str("proj-a"),
+        base_codec::json_int(1), base_codec::json_int(1), base_codec::json_int(0),
+        base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int64(500L), base_codec::json_int(1),
+      ]),
+      base_codec::json_arr([
+        base_codec::json_str("101"), base_codec::json_str("s0"), base_codec::json_str("c1"),
+        base_codec::json_int(7), base_codec::json_str("sess-1"), base_codec::json_str("proj-a"),
+        base_codec::json_int(1), base_codec::json_int(1), base_codec::json_int(0),
+        base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int64(500L), base_codec::json_int(1),
+      ]),
+    ]
+  })
+  let q = ChatWindowQuery::{ stations: ["s0", "s1"], mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 10 }
+  let got = match read_chat_apart_delta_rows(db, q, chat_list_filter_none(), ["s0\u{1}7", "other\u{1}9"], ["s0\u{1}sess-1"]) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  w206s_must(ran.length() == 1 && ran[0].contains("chat_thread") && ran[0].contains("chat_session"), "single union delta SQL")
+  w206s_must(got.length() == 1 && got[0].rowid == "101" && got[0].project == "proj-a", "deduplicated by rowid")
+  let empty = match read_chat_apart_delta_rows(db, q, chat_list_filter_none(), ["other\u{1}9"], []) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  w206s_must(empty.length() == 0 && ran.length() == 1, "out-of-scope delta skipped with 0 SQL")
+}

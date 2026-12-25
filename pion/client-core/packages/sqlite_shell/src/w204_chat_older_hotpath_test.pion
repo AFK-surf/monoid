@@ -1,0 +1,459 @@
+// W204 differential regression tests on real 4 KiB WAL SQLite (`sqlite_shell`) for:
+// - Pillar 2: `store::preload_chat_markdown` key reuse, `key_preloaded` skip, `every=true` older readings,
+//             empty-key skip, and `store::older_chat_entries(..., preload_md=true|false)` parity.
+// - Pillar 3: `store::sql_chat_linked_meta_bounded` single materialized CTE plan, empty `?1`,
+//             exact boundary (64 vs 65), deduplication, parity vs legacy 3-branch UNION ALL,
+//             VM-step bound, `read_linked_meta_many` steady-state savings, and outer `ROLLBACK`.
+// Note: `sqlite_shell` depends only on `store` (not `sync`/`views`/`core_bus`); cross-package
+// `ClientCore` + `project_chat` + `typed_chat_from_base` parity and 5-round AB/BA runs are verified
+// with temporary dual-binary harnesses on identical BASE and HEAD worktrees.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "store"
+
+extern "C" fn w204_getenv(name : Ptr) -> Ptr = "getenv"
+extern "C" fn w204_mkdtemp(tmpl : Ptr) -> Ptr = "mkdtemp"
+extern "C" fn w204_unlink(path : Ptr) -> Int = "unlink"
+extern "C" fn w204_rmdir(path : Ptr) -> Int = "rmdir"
+
+fn w204_env(key : String) -> String {
+  let held = key + "\u{0}"
+  let p = w204_getenv(str_data_ptr(held))
+  if ptr_is_null(p) { "" } else { cstr_to_str(p) }
+}
+
+fn w204_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("w204: " + msg) }
+}
+
+fn w204_ok[T](r : sql::SqlResult[T], msg : String) -> T {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("w204 sql (" + msg + "): " + e.message)
+  }
+}
+
+fn w204_wal_open(tag : String) -> (SqliteShell, sql::Sql, String, String) {
+  let mut root = w204_env("TMPDIR")
+  if root == "" { root = "/tmp" }
+  while root.ends_with("/") { root = root.slice(0, root.length() - 1) }
+  let tmpl = (root + "/" + tag + "-XXXXXX\u{0}").to_bytes()
+  if ptr_is_null(w204_mkdtemp(bytes_data_ptr(tmpl))) { panic("w204: mkdtemp") }
+  let dir = bytes_from_ptr(bytes_data_ptr(tmpl), tmpl.length() - 1).to_string()
+  let path = dir + "/account.db"
+  let s = SqliteShell::new(effect::Runtime::new())
+  seed_empty_account_file(path)
+  s.keep_wal_file(tag, path)
+  let db = w204_ok(store::open_account_db(s.sh, tag), "open").db
+  (s, db, dir, path)
+}
+
+fn w204_wal_close(s : SqliteShell, db : sql::Sql, dir : String, path : String) -> Unit {
+  db.close()
+  s.dispose()
+  let _ = w204_unlink((path + "\u{0}").as_cstr())
+  let _ = w204_unlink((path + "-wal\u{0}").as_cstr())
+  let _ = w204_unlink((path + "-shm\u{0}").as_cstr())
+  let _ = w204_rmdir((dir + "\u{0}").as_cstr())
+}
+
+fn w204_legacy_bounded_sql() -> String {
+  "SELECT 2, k.value, '', 0, 0, '', NULL, NULL, 0, NULL, 0, 0 FROM json_each(?1) AS k WHERE EXISTS (SELECT 1 FROM chat_linked_meta AS s INDEXED BY chat_linked_meta_id WHERE s.station = k.value LIMIT 1 OFFSET 64) UNION ALL SELECT 1, k.value, m.req_id, m.found, m.archived, m.id, m.title, m.thread, m.archived_mark, m.json, m.fetched_at, m.provisional FROM json_each(?1) AS k CROSS JOIN chat_linked_meta AS m WHERE m.station = k.value AND NOT EXISTS (SELECT 1 FROM chat_linked_meta AS s INDEXED BY chat_linked_meta_id WHERE s.station = k.value LIMIT 1 OFFSET 64) UNION ALL SELECT 0, m.station, m.req_id, m.found, m.archived, m.id, m.title, m.thread, m.archived_mark, m.json, m.fetched_at, m.provisional FROM json_each(?2) AS k CROSS JOIN chat_linked_meta AS m WHERE m.station = json_extract(k.value, '$[0]') AND m.req_id = json_extract(k.value, '$[1]')"
+}
+
+fn w204_meta_put(db : sql::Sql, st : String, req : String, found : Bool, at : Int64, prov : Int) -> Unit {
+  let q = "INSERT OR REPLACE INTO chat_linked_meta (station, req_id, found, archived, id, title, thread, archived_mark, json, fetched_at, provisional) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
+  let f = if found { 1 } else { 0 }
+  let title = if found { base_codec::json_str("Title " + req) } else { base_codec::json_null() }
+  let json = if found { base_codec::json_str("{\"pad\":\"" + req + "\"}") } else { base_codec::json_null() }
+  let id = if found { req } else { "" }
+  let _ = w204_ok(db.run(q, params=[
+    base_codec::json_str(st), base_codec::json_str(req), base_codec::json_int(f), base_codec::json_int(f),
+    base_codec::json_str(id), title, base_codec::json_null(), base_codec::json_int(f), json,
+    base_codec::json_int64(at), base_codec::json_int(prov),
+  ]), "meta put")
+}
+
+fn w204_meta_put_padded(db : sql::Sql, st : String, req : String, at : Int64) -> Unit {
+  let q = "INSERT OR REPLACE INTO chat_linked_meta (station, req_id, found, archived, id, title, thread, archived_mark, json, fetched_at, provisional) VALUES (?1, ?2, 1, 1, ?2, 'T ' || ?2, NULL, 1, '{\"pad\":\"' || hex(zeroblob(1000)) || '\"}', ?3, 0)"
+  let _ = w204_ok(db.run(q, params=[base_codec::json_str(st), base_codec::json_str(req), base_codec::json_int64(at)]), "meta padded")
+}
+
+fn w204_meta_str(m : store::ChatLinkedMeta) -> String {
+  (if m.found { "1" } else { "0" }) + "|" +
+  (if m.archived { "1" } else { "0" }) + "|" +
+  m.id + "|" + m.title.unwrap_or("<null>") + "|" +
+  match m.thread { Some(t) => t.to_string(); None => "<null>" } + "|" +
+  (if m.marked { "1" } else { "0" }) + "|" +
+  m.json.unwrap_or("<null>") + "|" + m.fetched_at.to_string() + "|" +
+  (if m.provisional { "1" } else { "0" })
+}
+
+fn w204_legacy_bounded_read(db : sql::Sql, stations : Array[String], targets : Array[(String, String)]) -> String {
+  let uniq : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for st in stations {
+    if !seen.contains(st) { seen.set(st, true); uniq.push(st) }
+  }
+  let s_arr : Array[base_codec::Json] = []
+  for st in uniq { s_arr.push(base_codec::json_str(st)) }
+  let t_arr : Array[base_codec::Json] = []
+  for t in targets { t_arr.push(base_codec::json_arr([base_codec::json_str(t.0), base_codec::json_str(t.1)])) }
+  let rows = w204_ok(db.all(w204_legacy_bounded_sql(), params=[
+    base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(s_arr))),
+    base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(t_arr))),
+  ]), "legacy bounded")
+  let big : Map[String, Bool] = Map::new()
+  let whole : Map[String, Map[String, String]] = Map::new()
+  let by_t : Map[String, String] = Map::new()
+  for st in uniq { whole.set(st, Map::new()) }
+  for r in rows {
+    let tag = sql::col_int(r, 0)
+    let st = sql::col_text(r, 1)
+    let req = sql::col_text(r, 2)
+    let row_val = sql::col_int(r, 3).to_string() + "|" + sql::col_int(r, 4).to_string() + "|" +
+    sql::col_text(r, 5) + "|" + sql::col_opt_text(r, 6).unwrap_or("<null>") + "|" +
+    match sql::col_opt_int64(r, 7) { Some(n) => n.to_string(); None => "<null>" } + "|" +
+    sql::col_int(r, 8).to_string() + "|" + sql::col_opt_text(r, 9).unwrap_or("<null>") + "|" +
+    sql::col_int64(r, 10).to_string() + "|" + sql::col_int(r, 11).to_string()
+    if tag == 2 {
+      big.set(st, true)
+    } else if tag == 1 {
+      match whole.get(st) { Some(of) => of.set(req, row_val); None => () }
+    } else {
+      by_t.set(st + "\u{1}" + req, row_val)
+    }
+  }
+  w204_ser_norm(uniq, big, whole, by_t)
+}
+
+fn w204_ser_norm(uniq : Array[String], big : Map[String, Bool], whole : Map[String, Map[String, String]], by_t : Map[String, String]) -> String {
+  let sorted = uniq.copy()
+  sorted.sort()
+  let lines : Array[String] = []
+  for st in sorted {
+    if big.contains(st) {
+      lines.push("S:" + st + ":BIG")
+    } else {
+      let of = whole.get(st).unwrap_or(Map::new())
+      let ks = of.keys()
+      ks.sort()
+      lines.push("S:" + st + ":W(" + ks.length().to_string() + ")")
+      for k in ks {
+        lines.push("  W:" + st + "/" + k + "=" + of.get(k).unwrap_or(""))
+      }
+    }
+  }
+  let tks = by_t.keys()
+  tks.sort()
+  for k in tks {
+    lines.push("T:" + k + "=" + by_t.get(k).unwrap_or(""))
+  }
+  lines.join("\n")
+}
+
+fn w204_ser_bounded(stations : Array[String], b : store::LinkedMetaBounded) -> String {
+  let uniq : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for st in stations {
+    if !seen.contains(st) { seen.set(st, true); uniq.push(st) }
+  }
+  let big : Map[String, Bool] = Map::new()
+  let whole : Map[String, Map[String, String]] = Map::new()
+  let by_t : Map[String, String] = Map::new()
+  for st in uniq {
+    match b.stations.get(st) {
+      Some(None) => big.set(st, true)
+      Some(Some(of)) => {
+        let m : Map[String, String] = Map::new()
+        for k in of.keys() {
+          match of.get(k) { Some(v) => m.set(k, w204_meta_str(v)); None => () }
+        }
+        whole.set(st, m)
+      }
+      None => panic("w204: missing station " + st)
+    }
+  }
+  for k in b.targets.keys() {
+    match b.targets.get(k) { Some(v) => by_t.set(k, w204_meta_str(v)); None => () }
+  }
+  w204_ser_norm(uniq, big, whole, by_t)
+}
+
+fn w204_steps(db : sql::Sql) -> Int64 {
+  let m = w204_ok(sql::meter(db.shell, take=true), "meter")
+  let mut steps = 0L
+  match base_codec::json_get(m, "entries") {
+    Some(base_codec::Json::Arr(entries)) => {
+      for e in entries {
+        steps = steps + sql::col_int64([base_codec::json_get(e, "steps").unwrap_or(base_codec::json_null())], 0)
+      }
+    }
+    _ => panic("w204: missing meter entries")
+  }
+  steps
+}
+
+fn w204_probed_db(s : SqliteShell, tag : String, stmts : Array[String], reads : Array[String]) -> sql::Sql {
+  let sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_id : Int64, op : String, _args : base_codec::Json, _body : Option[Bytes]) -> Unit { panic("w204 send " + op) },
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let stmt = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+      if op == "sql.all" && stmt.contains("md_kept") {
+        stmts.push(stmt)
+        if stmt == store::sql_md_many() {
+          match base_codec::json_get(args, "params") {
+            Some(base_codec::Json::Arr(ps)) if ps.length() > 0 => {
+              reads.push(match ps[0] { base_codec::Json::Str(x) => x; _ => "" })
+            }
+            _ => ()
+          }
+        }
+      }
+      s.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  w204_ok(store::open_account_db(sh, tag), "probed open").db
+}
+
+fn w204_seed_entries(db : sql::Sql, st : String, th : Int) -> Unit {
+  for n in 1..<121 {
+    let is_edit = n == 45 || n == 95
+    let obj = if is_edit {
+      let tgt = if n == 45 { 40 } else { 80 }
+      base_codec::json_obj([
+        ("n", base_codec::json_int(n)),
+        ("kind", base_codec::json_str("edit")),
+        ("authorKind", base_codec::json_str("agent")),
+        ("author", base_codec::json_str("ag-1")),
+        ("target", base_codec::json_int(tgt)),
+        ("text", base_codec::json_str("edited-" + tgt.to_string())),
+        ("at", base_codec::json_int64(n.to_int64() * 1000L)),
+      ])
+    } else if n == 50 {
+      base_codec::json_obj([
+        ("n", base_codec::json_int(n)),
+        ("kind", base_codec::json_str("delete")),
+        ("authorKind", base_codec::json_str("person")),
+        ("author", base_codec::json_str("alice@example.com")),
+        ("target", base_codec::json_int(48)),
+      ])
+    } else if n % 3 == 0 {
+      base_codec::json_obj([
+        ("n", base_codec::json_int(n)),
+        ("kind", base_codec::json_str("message")),
+        ("authorKind", base_codec::json_str("stillfail")),
+        ("author", base_codec::json_str("stillfail")),
+        ("text", base_codec::json_str("notice-" + n.to_string())),
+        ("at", base_codec::json_int64(n.to_int64() * 1000L)),
+      ])
+    } else if n % 2 == 0 {
+      base_codec::json_obj([
+        ("n", base_codec::json_int(n)),
+        ("kind", base_codec::json_str("message")),
+        ("authorKind", base_codec::json_str("agent")),
+        ("author", base_codec::json_str("ag-1")),
+        ("text", base_codec::json_str("reply-" + n.to_string() + " <@alice@example.com>")),
+        ("at", base_codec::json_int64(n.to_int64() * 1000L)),
+      ])
+    } else {
+      base_codec::json_obj([
+        ("n", base_codec::json_int(n)),
+        ("kind", base_codec::json_str("message")),
+        ("authorKind", base_codec::json_str("person")),
+        ("author", base_codec::json_str("alice@example.com")),
+        ("text", base_codec::json_str("hi-" + n.to_string())),
+        ("at", base_codec::json_int64(n.to_int64() * 1000L)),
+      ])
+    }
+    let _ = w204_ok(db.run(
+      "INSERT INTO entry (station, thread, n, json) VALUES (?1, ?2, ?3, ?4)",
+      params=[base_codec::json_str(st), base_codec::json_int(th), base_codec::json_int(n), base_codec::json_str(base_codec::json_stringify(obj))],
+    ), "seed entry")
+  }
+}
+
+test "w204: preload_chat_markdown reuses key_memo, skips preloaded keys, keeps every=true older readings" {
+  let (s, db, dir, path) = w204_wal_open("w204-md")
+  let _ = w204_ok(store::ensure_md_kept_counted(db), "ensure md")
+  let st = "ws/a"
+  let md_seed = store::MdStore::new(db, st)
+  let t1 = "alpha markdown text"
+  let t2 = "beta markdown text"
+  let k1 = store::md_key(t1)
+  let k2 = store::md_key(t2)
+  let old_k2 = store::older_md_keys(k2)[0]
+  md_seed.put_prepared(k1, "[[\"p\",[\"alpha\"]]]", "t:7", 1000L)
+  md_seed.put_prepared(old_k2, "[[\"p\",[\"beta-old\"]]]", "t:7", 1000L)
+  w204_ok(md_seed.flush_turn(), "flush md seed")
+
+  let entries = [
+    store::Entry::{ n: 1, kind: "message", author_kind: "agent", author: "ag", text: t1, notice: None, files: 0, letter: false, edits: 0},
+    store::Entry::{ n: 2, kind: "message", author_kind: "agent", author: "ag", text: t2, notice: None, files: 0, letter: false, edits: 0},
+  ]
+  let raw = [
+    (1, base_codec::json_obj([("n", base_codec::json_int(1)), ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("agent")), ("text", base_codec::json_str(t1))])),
+    (2, base_codec::json_obj([("n", base_codec::json_int(2)), ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("agent")), ("text", base_codec::json_str(t2))])),
+  ]
+
+  // Case 1: `on_stale == None` skips older reading scans for `!every`, and second call skips all preloaded keys.
+  let stmts1 : Array[String] = []
+  let reads1 : Array[String] = []
+  let db1 = w204_probed_db(s, "w204-md", stmts1, reads1)
+  let md1 = store::MdStore::new(db1, st)
+  let keys1 = store::preload_chat_markdown(md1, entries, raw)
+  w204_must(keys1 == [k1, k2], "first preload returns both keys")
+  w204_must(reads1.length() == 1, "on_stale=None issues 1 current batch only, got " + reads1.length().to_string())
+  w204_must(!stmts1.contains(store::sql_md_reading_prefixes()), "on_stale=None skips older reading prefix scan")
+  w204_must(md1.keys_noted() == 2, "key_memo retains both keys")
+  let keys1_again = store::preload_chat_markdown(md1, entries, raw)
+  w204_must(keys1_again.length() == 0, "second preload skips already preloaded keys")
+  w204_must(reads1.length() == 1, "second preload executes 0 extra sql_md_many queries")
+  db1.close()
+
+  // Case 2: `every == true` (`open_chat`) STILL preloads older readings even when `on_stale == None`.
+  let stmts2 : Array[String] = []
+  let reads2 : Array[String] = []
+  let db2 = w204_probed_db(s, "w204-md", stmts2, reads2)
+  let md2 = store::MdStore::new(db2, st)
+  let keys2 = store::preload_chat_markdown(md2, entries, raw, every=true)
+  w204_must(keys2 == [k1, k2], "every=true returns both keys")
+  w204_must(reads2.length() == 2 && reads2[1].contains(old_k2), "every=true still fetches older reading: " + reads2.join(";"))
+  db2.close()
+
+  // Case 3: `on_stale == Some(...)` fetches older reading once; repeat call skips `k1` (hit) and issues 0 extra SQL for missed `k2`.
+  let stmts3 : Array[String] = []
+  let reads3 : Array[String] = []
+  let db3 = w204_probed_db(s, "w204-md", stmts3, reads3)
+  let md3 = store::MdStore::new(db3, st, on_stale=Some(fn(_, _, _, _, _) {}))
+  let _ = store::preload_chat_markdown(md3, entries, raw)
+  w204_must(reads3.length() == 2 && reads3[1].contains(old_k2), "on_stale=Some fetches older reading once")
+  let stmts3_before = stmts3.length()
+  let rep = store::preload_chat_markdown(md3, entries, raw)
+  w204_must(rep == [k2] && reads3.length() == 2 && stmts3.length() == stmts3_before, "on_stale=Some second call skips hit k1 and runs 0 extra SQL")
+  db3.close()
+
+  w204_wal_close(s, db, dir, path)
+}
+
+test "w204: older_chat_entries preload_md=false skips sql_md_many with identical output" {
+  let (s, db, dir, path) = w204_wal_open("w204-older")
+  let _ = w204_ok(store::ensure_md_kept_counted(db), "ensure md")
+  let st = "ws/a"
+  w204_seed_entries(db, st, 7)
+
+  let stmts_d : Array[String] = []
+  let reads_d : Array[String] = []
+  let db_d = w204_probed_db(s, "w204-older", stmts_d, reads_d)
+  stmts_d.clear()
+  reads_d.clear()
+  let md_d = store::MdStore::new(db_d, st, on_stale=Some(fn(_, _, _, _, _) {}))
+  let (raw_d, more_d) = w204_ok(store::older_chat_entries(md_d, 7, 101, Some(50)), "older default")
+  w204_must(reads_d.length() == 1, "default preload_md=true issues 1 sql_md_many")
+  db_d.close()
+
+  let stmts_f : Array[String] = []
+  let reads_f : Array[String] = []
+  let db_f = w204_probed_db(s, "w204-older", stmts_f, reads_f)
+  stmts_f.clear()
+  reads_f.clear()
+  let md_f = store::MdStore::new(db_f, st, on_stale=Some(fn(_, _, _, _, _) {}))
+  let (raw_f, more_f) = w204_ok(store::older_chat_entries(md_f, 7, 101, Some(50), preload_md=false), "older no preload")
+  w204_must(reads_f.length() == 0 && stmts_f.length() == 0, "preload_md=false issues 0 md_kept queries")
+  w204_must(more_d == more_f && raw_d.length() == raw_f.length(), "identical shape and more flag")
+  for i in 0..<raw_d.length() {
+    w204_must(raw_d[i].0 == raw_f[i].0 && base_codec::json_stringify(raw_d[i].1) == base_codec::json_stringify(raw_f[i].1), "row " + i.to_string() + " parity")
+  }
+  // Check rows=None and empty boundary (before=1).
+  let (raw_none_d, more_none_d) = w204_ok(store::older_chat_entries(md_f, 7, 101, None), "older none default")
+  let (raw_none_f, more_none_f) = w204_ok(store::older_chat_entries(md_f, 7, 101, None, preload_md=false), "older none no preload")
+  w204_must(more_none_d == more_none_f && raw_none_d.length() == raw_none_f.length(), "rows=None parity")
+  let (raw_empty_d, more_empty_d) = w204_ok(store::older_chat_entries(md_f, 7, 1, Some(50)), "older empty default")
+  let (raw_empty, more_empty) = w204_ok(store::older_chat_entries(md_f, 7, 1, Some(50), preload_md=false), "older empty")
+  w204_must(raw_empty.length() == 0 && raw_empty_d.length() == 0 && more_empty == more_empty_d, "before=1 empty parity")
+  db_f.close()
+
+  w204_wal_close(s, db, dir, path)
+}
+
+test "w204: sql_chat_linked_meta_bounded CTE plan, boundary 64/65, empty ?1, steps, rollback" {
+  let (s, db, dir, path) = w204_wal_open("w204-lm")
+  let _ = w204_ok(store::ensure_chat_linked_meta(db), "ensure meta")
+
+  // Plan gate: non-empty and empty ?1 both use materialized st CTE and exact covering/PK searches.
+  for p1 in ["[\"ws/a\"]", "[]"] {
+    let rows = w204_ok(db.all("EXPLAIN QUERY PLAN " + store::sql_chat_linked_meta_bounded(), params=[
+      base_codec::json_str(p1), base_codec::json_str("[[\"ws/a\",\"x\"]]"),
+    ]), "eqp " + p1)
+    let lines : Array[String] = []
+    for r in rows { lines.push(sql::col_text(r, 3)) }
+    let plan = lines.join(" | ")
+    w204_must(plan.contains("MATERIALIZE st"), "materialize st for " + p1 + ": " + plan)
+    w204_must(!plan.contains("AUTOMATIC") && !plan.contains("TEMP B-TREE"), "no auto/temp btree for " + p1 + ": " + plan)
+    w204_must(plan.contains("SEARCH s USING COVERING INDEX chat_linked_meta_id (station=?)"), "covering index for " + p1 + ": " + plan)
+    w204_must(plan.contains("SEARCH m USING PRIMARY KEY (station=?)"), "whole PK search for " + p1 + ": " + plan)
+    w204_must(plan.contains("SEARCH m USING PRIMARY KEY (station=? AND req_id=?)"), "key PK search for " + p1 + ": " + plan)
+  }
+
+  for i in 0..<150 { w204_meta_put_padded(db, "ws/big", "big-" + i.to_string(), 1000L + i.to_int64()) }
+  for i in 0..<20 { w204_meta_put(db, "ws/small", "small-" + i.to_string(), i % 3 != 0, 2000L + i.to_int64(), i % 2) }
+  for i in 0..<64 { w204_meta_put(db, "ws/edge64", "e64-" + i.to_string(), true, 3000L, 0) }
+  for i in 0..<65 { w204_meta_put(db, "ws/edge65", "e65-" + i.to_string(), true, 4000L, 0) }
+
+  let stations = ["ws/big", "ws/small", "ws/edge64", "ws/edge65", "ws/empty", "ws/big"]
+  let targets = [
+    ("ws/big", "big-7"), ("ws/big", "nope"), ("ws/edge65", "e65-64"),
+    ("ws/small", "small-5"), ("ws/edge64", "e64-0"), ("ws/empty", "none"),
+  ]
+  let got = w204_ok(store::read_linked_meta_bounded(db, stations, targets), "bounded read")
+  w204_must(match got.stations.get("ws/big") { Some(None) => true; _ => false }, "big is None")
+  w204_must(match got.stations.get("ws/edge65") { Some(None) => true; _ => false }, "edge65 is None")
+  w204_must(match got.stations.get("ws/edge64") { Some(Some(of)) => of.length() == 64; _ => false }, "edge64 is whole 64")
+  w204_must(match got.stations.get("ws/small") { Some(Some(of)) => of.length() == 20; _ => false }, "small is whole 20")
+  w204_must(match got.stations.get("ws/empty") { Some(Some(of)) => of.length() == 0; _ => false }, "empty is whole 0")
+  w204_must(got.targets.contains("ws/big\u{1}big-7") && got.targets.contains("ws/edge65\u{1}e65-64"), "branch 3 keeps big station targets")
+  w204_must(got.targets.contains("ws/small\u{1}small-5") && got.targets.contains("ws/edge64\u{1}e64-0"), "branch 3 returns explicit targets without automatic CTE index")
+
+  let ref_norm = w204_legacy_bounded_read(db, stations, targets)
+  let got_norm = w204_ser_bounded(stations, got)
+  w204_must(got_norm == ref_norm, "parity vs legacy 3-branch SQL:\n" + got_norm + "\nvs\n" + ref_norm)
+
+  // Empty stations: read_linked_meta_many matches read_linked_meta_bounded([], targets) with fewer VM steps.
+  let _ = w204_steps(db)
+  let steady_bounded = w204_ok(store::read_linked_meta_bounded(db, [], targets), "steady bounded")
+  let bounded_steps = w204_steps(db)
+  let steady_many = w204_ok(store::read_linked_meta_many(db, targets), "steady many")
+  let many_steps = w204_steps(db)
+  w204_must(steady_bounded.targets.length() == steady_many.length(), "steady target count parity")
+  for k in steady_many.keys() {
+    match (steady_bounded.targets.get(k), steady_many.get(k)) {
+      (Some(a), Some(b)) => w204_must(w204_meta_str(a) == w204_meta_str(b), "steady value parity " + k)
+      _ => panic("w204: steady missing key " + k)
+    }
+  }
+  w204_must(many_steps < bounded_steps, "read_linked_meta_many steps (" + many_steps.to_string() + ") < bounded (" + bounded_steps.to_string() + ")")
+
+  // Big station VM steps remain bounded (<= 2x small station steps).
+  let _ = w204_steps(db)
+  let _ = w204_ok(store::read_linked_meta_bounded(db, ["ws/big"], []), "big steps")
+  let big_steps = w204_steps(db)
+  let _ = w204_ok(store::read_linked_meta_bounded(db, ["ws/small"], []), "small steps")
+  let small_steps = w204_steps(db)
+  w204_must(big_steps <= small_steps * 2L, "big_steps (" + big_steps.to_string() + ") <= 2*small_steps (" + small_steps.to_string() + ")")
+
+  // Outer transaction ROLLBACK.
+  let _ = w204_ok(db.exec("BEGIN"), "begin")
+  let _ = w204_ok(db.run("DELETE FROM chat_linked_meta WHERE station = 'ws/big' AND req_id = 'big-7'"), "delete in tx")
+  let in_tx = w204_ok(store::read_linked_meta_many(db, [("ws/big", "big-7")]), "in tx read")
+  w204_must(!in_tx.contains("ws/big\u{1}big-7"), "deleted visible inside tx")
+  let _ = w204_ok(db.exec("ROLLBACK"), "rollback")
+  let after_rb = w204_ok(store::read_linked_meta_many(db, [("ws/big", "big-7")]), "after rb read")
+  w204_must(after_rb.contains("ws/big\u{1}big-7"), "restored after rollback")
+
+  w204_wal_close(s, db, dir, path)
+}

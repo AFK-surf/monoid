@@ -11,8 +11,8 @@ import { Cloud } from "../src/cloud/state.ts";
 import { PEER_ALPN, PEER_BYTES_ALPN, PeerGone, PeerStopped, STOPPING, mayHaveRun, peerCall, servePeer } from "../src/mesh/peer.ts";
 import { mayHaveTaken } from "../src/connects/workspace.ts";
 import type { Connection, Endpoint } from "../src/mesh/native.ts";
-import { type Bytes, Refused, withBytes } from "../src/mesh/bus.ts";
-import { given, settle } from "./hub-fakes.ts";
+import { type Bytes, NoLink, Refused, withBytes } from "../src/mesh/bus.ts";
+import { given, settle, testClock } from "./hub-fakes.ts";
 import { memoryMesh, vanish } from "./memory-mesh.ts";
 
 const cloudOf = (station: string, peers: string[]): any =>
@@ -63,7 +63,8 @@ test("a request on a connection whose other end is gone fails as that, by the ch
   const { source, target, again } = await pair();
   const dead = { now: false };
   serving(target, [source.id()], killedAfter(dead));
-  const call = peerCall(source, cloudOf(source.id(), [target.id()]), (id) => ({ id }), undefined, 60_000, { checkMs: 0, heardMs: 100 });
+  const { clock, adjust, begun } = testClock();
+  const call = peerCall(source, cloudOf(source.id(), [target.id()]), (id) => ({ id }), undefined, 60_000, { checkMs: 1_000, heardMs: 100, clock });
   try {
     assert.deepEqual(await call(target.id(), "ws", { method: "first" }), { ok: "first" });
     // Its station killed (its endpoint gone without a word), and started again with the same key.
@@ -71,7 +72,14 @@ test("a request on a connection whose other end is gone fails as that, by the ch
     vanish(target);
     const back = await again();
     serving(back, [source.id()], async (r) => ({ ok: r.method }));
-    const failed = await given(settled(call(target.id(), "ws", { method: "lost" })), "the request failed by the check");
+    let over = false;
+    const lost = settled(call(target.id(), "ws", { method: "lost" })).finally(() => (over = true));
+    // (the first request's check, then this one's: on the clock, and nothing fails before it is due)
+    await begun(2);
+    await settle();
+    assert.equal(over, false, "not failed before its check is due");
+    await adjust(1_000);
+    const failed = await given(lost, "the request failed by the check");
     assert.ok("e" in failed && failed.e instanceof PeerGone, `failed as gone: ${"e" in failed ? failed.e.message : "answered"}`);
     assert.equal(mayHaveRun(failed.e), true, "post-write PeerGone is marked mayHaveRun");
     assert.ok(!(failed.e instanceof PeerStopped), "killed, it said nothing: not a process stopping");
@@ -86,7 +94,8 @@ test("a request whose bytes a station killed stops taking fails as gone at once:
   const { source, target, again } = await pair({ window: 64 * 1024, held: true });
   const dead = { now: false };
   serving(target, [source.id()], killedAfter(dead));
-  const call = peerCall(source, cloudOf(source.id(), [target.id()]), (id) => ({ id }), undefined, 60_000, { checkMs: 60_000, heardMs: 50, idleMs: 0 });
+  const { clock, adjust } = testClock();
+  const call = peerCall(source, cloudOf(source.id(), [target.id()]), (id) => ({ id }), undefined, 60_000, { checkMs: 60_000, heardMs: 50, idleMs: 1_000, clock });
   // (a megabyte, more than the window: what a station that takes none of it leaves waiting)
   async function* megabyte(): Bytes {
     for (let i = 0; i < 16; i++) yield Buffer.alloc(64 * 1024, i);
@@ -97,7 +106,13 @@ test("a request whose bytes a station killed stops taking fails as gone at once:
     vanish(target);
     const back = await again();
     serving(back, [source.id()], async (r) => ({ ok: r.method }));
-    const failed = await given(settled(call(target.id(), "ws", withBytes({ method: "lost" }, megabyte()))), "the request failed as its bytes were not taken");
+    let over = false;
+    const lost = settled(call(target.id(), "ws", withBytes({ method: "lost" }, megabyte()))).finally(() => (over = true));
+    // (its bytes written till the window is full, the piece that waits for room on the clock: not failed till it is due)
+    await settle();
+    assert.equal(over, false, "not failed before its piece's wait is over");
+    await adjust(1_000);
+    const failed = await given(lost, "the request failed as its bytes were not taken");
     assert.ok("e" in failed && failed.e instanceof PeerGone, `failed as gone: ${"e" in failed ? failed.e.message : "answered"}`);
     assert.deepEqual(await given(call(target.id(), "ws", withBytes({ method: "again" }, megabyte())), "answered on a new connection"), { ok: "again" });
   } finally { await Promise.all([source.close(), target.close()]); }
@@ -141,7 +156,8 @@ test("a live station's connection over a slow relay is kept: one ask while reque
     } else if (r.method !== "quick") await slow.promise;
     return { ok: r.method };
   });
-  const call = peerCall(source, cloudOf(source.id(), [target.id()]), (id) => ({ id }), undefined, 60_000, { checkMs: 0, heardMs: 3_000 });
+  const { clock, adjust, begun } = testClock();
+  const call = peerCall(source, cloudOf(source.id(), [target.id()]), (id) => ({ id }), undefined, 60_000, { checkMs: 1_000, heardMs: 3_000, clock });
   try {
     assert.deepEqual(await call(target.id(), "ws", { method: "quick" }), { ok: "quick" });
     // This station's end of the connection (the other end's peer): its relay's round trip held by the test.
@@ -151,6 +167,11 @@ test("a live station's connection over a slow relay is kept: one ask while reque
     kept.asked = 0;
     kept.answering = (ms) => (askedOnce.resolve(ms), relay.promise);
     const waiting = [call(target.id(), "ws", { method: "slow-1" }), call(target.id(), "ws", { method: "slow-2" })];
+    // (the quick request's check, then each slow one's: none asks before it is due)
+    await begun(3);
+    await settle();
+    assert.equal(kept.asked, 0, "nothing asked before its check is due");
+    await adjust(1_000);
     assert.equal(await given(askedOnce.promise, "its connection asked whether it is there"), 3_000, "given HEARD_MS to answer in");
     await settle();
     assert.equal(kept.asked, 1, "one ask however many wait");
@@ -164,6 +185,9 @@ test("a live station's connection over a slow relay is kept: one ask while reque
     kept.answering = () => new Promise<boolean>(() => {});
     const heard = call(target.id(), "ws", { method: "heard" });
     await given(heardReached.promise, "the request reached it");
+    // (its check due, and passed: something was heard since the request went)
+    await begun(4);
+    await adjust(1_000);
     await settle();
     assert.equal(kept.asked, 0, "nothing asked of a connection heard from");
     heardGo.resolve();
@@ -192,6 +216,97 @@ test("a request in flight as the other station's process hands over to its next 
     assert.ok(failed.e instanceof PeerGone, "a PeerGone: no answer came, the next request dials anew");
     assert.deepEqual(await given(call(target.id(), "ws", { method: "again" }), "answered by the next process"), { ok: "again" });
   } finally { await Promise.all([source.close(), target.close()]); }
+});
+
+test("a request failed while its connection was already being asked whether its other end is there is told by an ask made after it failed: STOPPING told a moment later still counts", async () => {
+  const { source, target } = await pair();
+  const reached = held();
+  let inFlight = 0;
+  const conns = serving(target, [source.id()], async (r) => {
+    if (r.method === "first") return { ok: r.method };
+    if (++inFlight === 2) reached.resolve();
+    return new Promise(() => {});
+  });
+  // (the front tells a connection's close a moment after its streams failed; the first ask answered as the test says)
+  const older = held<boolean>();
+  const told = held();
+  let lag = false;
+  let asked = 0;
+  const late = (conn: Connection): Connection => new Proxy(conn, {
+    get(c, prop) {
+      if (prop === "isClosed") return () => !lag && c.isClosed();
+      if (prop === "closeReason") return () => (lag ? null : c.closeReason!());
+      if (prop === "closed") return () => told.promise.then(() => c.closed());
+      if (prop === "answers") return (ms: number) => (++asked === 1 ? older.promise : c.answers!(ms));
+      const v = (c as any)[prop];
+      return typeof v === "function" ? v.bind(c) : v;
+    },
+  });
+  const dialing = new Proxy(source, {
+    get(e, prop) {
+      if (prop === "connect") return async (...args: unknown[]) => late(await (e.connect as (...a: unknown[]) => Promise<Connection>)(...args));
+      const v = (e as any)[prop];
+      return typeof v === "function" ? v.bind(e) : v;
+    },
+  });
+  // (no check by time: the one ask before the failure is the arriving process's)
+  const call = peerCall(dialing, cloudOf(source.id(), [target.id()]), (id) => ({ id }), undefined, 60_000, { checkMs: 60_000 });
+  try {
+    assert.deepEqual(await call(target.id(), "ws", { method: "first" }), { ok: "first" });
+    const waiting = settled(Promise.all([1, 2].map((n) => settled(call(target.id(), "ws", { method: `in-flight ${n}` })))));
+    await given(reached.promise, "both requests reached the process that hands over");
+    // The next process dials here, so the kept connection is asked; then the one before closes it.
+    call.arrived({ remoteId: () => target.id() } as Connection);
+    assert.equal(asked, 1, "asked as the next process arrived");
+    lag = true;
+    for (const c of conns) c.close(0, STOPPING);
+    await settle();
+    older.resolve(true);
+    await settle();
+    lag = false;
+    told.resolve();
+    const failed = await given(waiting, "the requests in flight failed");
+    assert.ok("v" in failed);
+    for (const f of failed.v) assert.ok("e" in f && f.e instanceof PeerStopped, `failed as the other's process stopping: ${"e" in f ? f.e.message : "answered"}`);
+    assert.equal(asked, 2, "asked once more for both");
+  } finally { older.resolve(true); told.resolve(); await Promise.all([source.close(), target.close()]); }
+});
+
+test("the next process connecting here while the kept connection is already being asked has it asked again: its older \"there\" does not keep it", async () => {
+  const { source, target } = await pair();
+  const reached = held();
+  serving(target, [source.id()], async (r) => (r.method === "first" ? { ok: r.method } : (reached.resolve(), new Promise(() => {}))));
+  const older = held<boolean>();
+  let asked = 0;
+  const dialing = new Proxy(source, {
+    get(e, prop) {
+      if (prop === "connect") return async (...args: unknown[]) => {
+        const conn = await (e.connect as (...a: unknown[]) => Promise<Connection>)(...args);
+        return new Proxy(conn, {
+          get(c, p) {
+            if (p === "answers") return () => (++asked === 1 ? older.promise : Promise.resolve(false));
+            const v = (c as any)[p];
+            return typeof v === "function" ? v.bind(c) : v;
+          },
+        });
+      };
+      const v = (e as any)[prop];
+      return typeof v === "function" ? v.bind(e) : v;
+    },
+  });
+  const call = peerCall(dialing, cloudOf(source.id(), [target.id()]), (id) => ({ id }), undefined, 60_000, { checkMs: 60_000 });
+  try {
+    assert.deepEqual(await call(target.id(), "ws", { method: "first" }), { ok: "first" });
+    const waiting = settled(call(target.id(), "ws", { method: "in-flight" }));
+    await given(reached.promise, "the request reached the process before");
+    call.arrived({ remoteId: () => target.id() } as Connection);
+    call.arrived({ remoteId: () => target.id() } as Connection);
+    assert.equal(asked, 1, "one ask at a time");
+    older.resolve(true);
+    const failed = await given(waiting, "the request in flight failed as its connection was found gone");
+    assert.ok("e" in failed && failed.e instanceof PeerGone, "told as gone");
+    assert.equal(asked, 2, "asked again after the second arrived");
+  } finally { older.resolve(true); await Promise.all([source.close(), target.close()]); }
 });
 
 test("a request failed on a connection whose other end neither answers nor closes is not held waiting for its close: let go, the request failed, the next dials anew (FB-34)", { timeout: 20_000 }, async () => {
@@ -290,4 +405,49 @@ test("mayHaveRun is false for pre-write openBi timeouts/failures and explicit Re
     hang.resolve();
     await Promise.all([source.close(), target.close()]);
   }
+});
+
+test("a request whose connection does not come within its answer time fails as NoLink, nothing sent and nothing said to have run; its dial is given up and the next request dials anew (Pion host_mesh: a Connect timeout is unreached)", async () => {
+  const { source, target } = await pair();
+  const asked: string[] = [];
+  serving(target, [source.id()], async (r) => {
+    asked.push(r.method);
+    return { ok: r.method };
+  });
+  // (its dials hang until given up, as iroh's to a station that is not there; `hang` off, they go)
+  let hang = true;
+  let dials = 0;
+  let givenUp = 0;
+  const hanging = new Proxy(source, {
+    get(e, prop) {
+      if (prop === "connect") return (addr: unknown, offered: unknown, more: unknown, gaveUp?: Promise<void>) => {
+        dials++;
+        if (!hang) return (e.connect as (...a: unknown[]) => Promise<Connection>)(addr, offered, more);
+        return new Promise<Connection>((_, reject) => void gaveUp?.then(() => { givenUp++; reject(new Error("dial given up")); }));
+      };
+      const v = (e as any)[prop];
+      return typeof v === "function" ? v.bind(e) : v;
+    },
+  });
+  const call = peerCall(hanging, cloudOf(source.id(), [target.id()]), (id) => ({ id }), undefined, 40, { checkMs: 60_000 });
+  try {
+    for (const [i, request] of [{ method: "plain" }, withBytes({ method: "file.put" }, (async function* () { yield Buffer.from("bytes"); })())].entries()) {
+      // (failed by its answer time, a wall timer: waited for, as the timeouts above are)
+      const failed = await settled(call(target.id(), "ws", request));
+      assert.ok("e" in failed, "the request failed");
+      assert.ok(failed.e instanceof NoLink, `failed as no link: ${failed.e.constructor.name}: ${failed.e.message}`);
+      assert.equal(failed.e.message, "the other station did not answer: its connection timed out");
+      assert.doesNotMatch(failed.e.message, /execution may have happened/);
+      assert.equal(mayHaveRun(failed.e), false, "nothing was written: not marked mayHaveRun");
+      assert.equal(mayHaveTaken(failed.e), false, "a request that went nowhere may fail over");
+      await settle();
+      assert.equal(givenUp, i + 1, "its dial given up, no request waiting on it");
+      assert.equal(dials, i + 1, "one dial a request");
+    }
+    // (the station there now: the next request dials anew rather than wait on a dial given up)
+    hang = false;
+    assert.deepEqual(await given(call(target.id(), "ws", { method: "again" }), "answered on a new dial"), { ok: "again" });
+    assert.equal(dials, 3);
+    assert.deepEqual(asked, ["again"], "nothing of the requests given up reached the station");
+  } finally { await Promise.all([source.close(), target.close()]); }
 });

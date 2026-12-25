@@ -206,6 +206,20 @@ fn Remoting::live_ports(self : Remoting) -> station_sessions_host::LiveHostPorts
   )
 }
 
+// What `#live` is told of session `key` beside its steps (live.ts `event`): the work in its agent's background, its
+// checklist. It tells those who follow the session, those who come to it later too.
+fn Remoting::tell_work(self : Remoting, key : String, event : base_codec::Json) -> Unit {
+  match self.hosts {
+    Some(h) => { let _ = h.live.event(key, event, fn(_ : Result[base_codec::Json, String]) -> Unit { () }) }
+    None => ()
+  }
+}
+
+// A step as the agent said it to those who follow the session; its checklist is no step (`checklist_of`).
+fn Remoting::tell_step(self : Remoting, key : String, payload : String) -> Unit {
+  match checklist_of(payload) { Some(plan) => self.tell_work(key, plan); None => self.events.tell_live(key, payload) }
+}
+
 fn Remoting::notify_usage_counted(self : Remoting, key : String) -> Unit {
   match self.hosts {
     Some(h) => h.live.notify_usage(key)
@@ -295,6 +309,7 @@ fn attach_member_live_subs(
 }
 
 fn tell_live_to_member(ev : MemberEvents, token : Int64, key : String, msg : base_codec::Json) -> Unit {
+  ev.flush_live_deltas(key)
   let client = match ev.clients.get(token) { Some(c) => c; None => return }
   if !ev.sees(client.ask.viewer, base_codec::json_obj([("session", base_codec::json_str(key))])) { return }
   let payload = match msg {
@@ -306,5 +321,5 @@ fn tell_live_to_member(ev : MemberEvents, token : Int64, key : String, msg : bas
     }
     _ => base_codec::json_stringify(msg)
   }
-  let _ = client.ask.more("event: live\ndata: " + payload + "\n\n", false)
+  let _ = client.ask.try_more("event: live\ndata: " + payload + "\n\n", false)
 }

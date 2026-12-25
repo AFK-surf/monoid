@@ -16,15 +16,15 @@ import { pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 
-test("the reader reads the shared chat list as the worker does", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("the reader reads the shared chat list as the worker does", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-shared-chats-"));
   writeFileSync(join(data, "config.json"), JSON.stringify({
     connects: [{ id: "team", kind: "slack", slack: { botName: "Helper", team: { id: "T1", name: "Team One" } } }, { id: "plain" }, { id: "blank", slack: { botName: "" } },
       { id: "fs", kind: "feishu", feishu: { tenant: { name: "Co" } } }],
-    automaticDecisions: { completion: { enabled: true } },
   }));
   writeFileSync(join(data, "slack-names.json"), JSON.stringify({
     "u:T1:U1": { person: { name: "Una", email: "una@x", picture: "https://p/una.png" } },
@@ -68,8 +68,6 @@ test("the reader reads the shared chat list as the worker does", { skip: binary 
   db.prepare("INSERT INTO closed_cards (thread, n, viewer, at) VALUES (?, ?, 'a1', ?)").run(both, withdrawn, now - 4000);
   say(both, "agent", "a1", "last one?", { card: options, declared: "need_decision" });
   const last = Number(db.prepare("SELECT MAX(n) AS n FROM entries WHERE thread = ?").get(both)!.n);
-  db.prepare("INSERT INTO archive_suggestions (thread, version, at) VALUES (?, ?, 1)").run(both, last);
-  db.prepare("INSERT INTO archive_verdicts (thread, version, at, verdict) VALUES (?, ?, 2, ?)").run(both, last, JSON.stringify({ option: 1, name: "keep", archive: false }));
   // A need without a card: the agent's turn ended needing help, its message the latest.
   const need = chat("need", null, ["a3"]);
   say(need, "person", "local", "can you");
@@ -79,7 +77,6 @@ test("the reader reads the shared chat list as the worker does", { skip: binary 
   const quoted = chat("quoted", "Quoted", ["solo"]);
   say(quoted, "agent", "solo", "hi");
   say(quoted, "person", "p@x", "  ", { quotes: [{ author: "x", text: "y", comment: "" }] });
-  db.prepare("INSERT INTO archive_verdicts (thread, version, at, verdict) VALUES (?, 0, 2, '[1,2]')").run(quoted);
   // Two cards before a person writes: the first is not the one answered.
   const twice = chat("twice", "Twice", ["t1"]);
   say(twice, "agent", "t1", "one", { card: options });
@@ -180,6 +177,8 @@ test("the reader reads the shared chat list as the worker does", { skip: binary 
     assert.deepEqual(first, await all(worker));
     const shared = { viewer: { email: "p@x", workspace: "w", home: true }, sessions: null, threads: null };
     const before = (await read(program, "sharedChats", shared, "en")).find((row: any) => row.thread === both);
+    assert.equal(before.createdAt, (db.prepare("SELECT created_at FROM threads WHERE id = ?").get(both) as { created_at: number }).created_at);
+    assert.equal((await read(program, "sharedChats", shared, "en")).find((row: any) => row.id === "lone").createdAt, 1);
     const insertLetter = db.prepare("INSERT INTO letters (thread, n, ts, author_kind, author, text, at, letter) VALUES (?, ?, ?, 'agent', 'a3', 'task', ?, ?)");
     const taskAt = Math.max(before.lastActiveAt, now) + 10;
     insertLetter.run(both, 1, "letter-in", taskAt, JSON.stringify({ way: "in", title: "Other chat", link: null }));
@@ -236,7 +235,7 @@ test("the reader reads the shared chat list as the worker does", { skip: binary 
     const said = JSON.stringify(first);
     for (const sign of ["\"decision\":", "\"answeredBy\":", "\"closed\":true", "\"quoted\":true", "\"need\":", "\"quotedOnly\":true", "\"name\":\"Una\"",
       "\"channelName\":\"general\"", "\"teamName\":\"Team One\"", "\"authorName\":\"Pat\"", "\"watch\":", "\"opener\":", "\"opened\":", "\"xshare\":",
-      "\"archiveRecommended\":true", "\"archiveCheck\":", "\"process\":\"running\"", "\"clientKey\":\"ck-1\"", "\"title\":\"Lone\"", "\"authorModel\":\"opus\"",
+      "\"process\":\"running\"", "\"clientKey\":\"ck-1\"", "\"title\":\"Lone\"", "\"authorModel\":\"opus\"",
       "\"authorRuntime\":", "\"said\":{", "\"via\":\"local\"", "\"picture\":\"https://p/una.png\"", "\"via\":\"feishu\"", "\"authorName\":\"blank\"", "\"dismissed\":true", "\"selves\":[\"U1\"]", "\"team\":\"Team One\"", "\"fs\":\"Co\"", "\"hidden\":[", "\"muted\":[", "\"pins\":{\"a1\":5}", "\"assignee\":\"p@x\"", "\"assignee\":\"q@x\""])
       assert.ok(said.includes(sign), sign);
     // Put away apart, put away whole: no row of either in the list; each in the archive as its chat.
@@ -265,7 +264,7 @@ test("the reader reads the shared chat list as the worker does", { skip: binary 
   }
 });
 
-test("personal Comma tasks belong to the connect owner's mine list, while CFT tasks do not", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("personal Comma tasks belong to the connect owner's mine list, while CFT tasks do not", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-comma-mine-"));
   writeFileSync(join(data, "config.json"), JSON.stringify({
     connects: [
@@ -353,6 +352,148 @@ test("personal Comma tasks belong to the connect owner's mine list, while CFT ta
 
     const aliceChatsTs = await read(worker, "chats", { viewer: { email: "alice@example.com", workspace: "w", home: true }, archived: false });
     assert.deepEqual(aliceChats, aliceChatsTs);
+  } finally {
+    worker.close(); program.close();
+    store.close();
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("only a live chat that owns exactly one session offers permanent deletion", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
+  const data = mkdtempSync(join(tmpdir(), "mb-reader-deletion-"));
+  writeFileSync(join(data, "config.json"), "{}");
+  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
+  const program = readersOf(data, binary);
+  const reference = readersOf(data, null);
+  try {
+    for (const key of ["single", "first", "second", "borrowed", "old", "solo", "group", "member", "home", "left", "external", "elsewhere"]) {
+      store.insertSession({ key, connect: "ember", runtime: "claude", profile: "cc", workspace: "/w", token: key, createdAt: 1, lastActiveAt: 2, ws: "w", createdBy: "p@x" });
+    }
+    const chat = (key: string, members: string[], home: string | null) => {
+      const id = store.openThread("ember", "CHAT", key, key, null).id;
+      for (const member of members) store.joinThread(id, member, "ember");
+      store.db.prepare("UPDATE threads SET home = ? WHERE id = ?").run(home, id);
+      return id;
+    };
+    const single = chat("single", ["single"], "single");
+    const multi = chat("multi", ["first", "second"], "first");
+    const borrowed = chat("foreign", ["borrowed"], null);
+    const archived = chat("old", ["old"], "old");
+    store.db.prepare("UPDATE sessions SET archived_at = 3, archived_by = 'manual' WHERE key = 'old'").run();
+    store.db.prepare("UPDATE threads SET hidden_at = 3 WHERE id = ?").run(archived);
+    store.db.prepare("UPDATE sessions SET conv = 'group' WHERE key = 'member'").run();
+    // A former member of the birth thread keeps its conversation even though it never joined the home chat.
+    const birth = store.openThread("slack:T1", "C1", "1000.2", null, null).id;
+    store.joinThread(birth, "home", "team");
+    store.joinThread(birth, "left", "team");
+    store.leaveThread(birth, "left");
+    store.db.prepare("UPDATE sessions SET conv = 'home' WHERE key IN ('home', 'left')").run();
+    const home = chat("home", ["home"], "home");
+    // The second member has a chat of its own and does not appear on the external row.
+    store.db.prepare("UPDATE sessions SET conv = 'external' WHERE key IN ('external', 'elsewhere')").run();
+    const elsewhere = chat("elsewhere", ["elsewhere"], "elsewhere");
+    for (const r of [program, reference]) {
+      const { rows } = JSON.parse(await r.read("sharedOf", { sessions: null, threads: null }, "en"));
+      const row = (thread: number) => rows.find((x: any) => x.thread === thread);
+      assert.equal(row(single).ownsSession, true);
+      assert.equal(row(multi).ownsSession, undefined);
+      assert.equal(row(borrowed).ownsSession, undefined);
+      const external = rows.find((x: any) => x.session === "external");
+      assert.equal(row(home).agents.length, 1);
+      assert.equal(external.agents.length, 1);
+      assert.deepEqual([row(home).ownsSession, external.ownsSession, row(elsewhere).ownsSession], [undefined, undefined, undefined]);
+      assert.equal(rows.find((x: any) => x.session === "solo").ownsSession, true);
+      assert.equal(rows.find((x: any) => x.session === "group").ownsSession, undefined);
+      const old = JSON.parse(await r.read("chats", { viewer: { email: "p@x", workspace: "w", home: true }, archived: true }, "en"));
+      assert.equal(old.find((x: any) => x.thread === archived).ownsSession, undefined);
+    }
+  } finally {
+    program.close();
+    reference.close();
+    store.close();
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+// What an agent declared of an open turn while its process runs is on its row only where the row asks a person something
+// (a card, a need): elsewhere the turn reads as one nothing was declared of, byte for byte. Once the turn ended, or the
+// process no longer runs, the row says it as it is.
+test("a running agent's state is on its row only where the row asks, by the reader as by the worker", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
+  const data = mkdtempSync(join(tmpdir(), "mb-reader-quiet-running-"));
+  writeFileSync(join(data, "config.json"), "{}");
+  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
+  const db = store.db;
+  const STATES = [null, "all_done", "final", "waiting", "need_human", "need_help", "need_decision", "block"];
+  const options = { type: "options", options: [{ label: "yes" }, { label: "no" }] };
+  const keys: { key: string; state: string | null; runs: boolean; ended: boolean; asked: string }[] = [];
+  let ts = 0;
+  const chat = (key: string, members: string[]) => {
+    for (const m of members) store.insertSession({ key: m, connect: "ember", runtime: "claude", profile: "cc", workspace: "/w", token: m, createdAt: 1, lastActiveAt: 1000, ws: "w" } as Parameters<Store["insertSession"]>[0]);
+    const id = store.openThread("ember", "CHAT", key, key, null).id;
+    for (const m of members) store.joinThread(id, m, "ember");
+    return id;
+  };
+  const say = (t: number, kind: "person" | "agent", author: string, text: string, extra: Record<string, unknown> = {}) => {
+    const at = String(++ts);
+    store.insertMessage({ ...newMessage(t, at, kind, author, text), at: 10_000 + ts, ...extra } as ReturnType<typeof newMessage>);
+    return { n: Number(db.prepare("SELECT MAX(n) AS n FROM entries WHERE thread = ?").get(t)!.n), ts: at };
+  };
+  const turn = db.prepare("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,need,wait_seconds,wait_for,wait_watch,about_thread,about_n,about_ts) VALUES (?,?,'message',10000,?,?,?,?,?,?,?,?,?,?)");
+  for (const runs of [true, false]) for (const ended of [false, true]) for (const state of STATES) for (const asked of ["nothing", "card"]) {
+    const key = [runs ? "runs" : "still", ended ? "ended" : "open", state ?? "none", asked].join("-");
+    const id = chat(key, [key]);
+    say(id, "person", "p@x", "go");
+    const m = say(id, "agent", key, "said", asked === "card" ? { card: options } : {});
+    const on = state !== null;
+    turn.run(`t-${key}`, key, ended ? 20_000 : null, ended ? "completed" : null, state, on ? "a key" : null, state === "waiting" ? 600 : null, state === "waiting" ? "the build" : null, state === "waiting" ? 1 : null, on ? id : null, on ? m.n : null, on ? m.ts : null);
+    keys.push({ key, state, runs, ended, asked });
+  }
+  // Two agents of one chat: one runs and says it waits, the other needs a person: the row asks, so both say all.
+  const pair = chat("pair", ["pair-runs", "pair-asks"]);
+  say(pair, "person", "p@x", "go");
+  const ask = say(pair, "agent", "pair-asks", "which key?");
+  turn.run("t-pair-runs", "pair-runs", null, null, "waiting", "the build", 600, "the build", 1, null, null, null);
+  turn.run("t-pair-asks", "pair-asks", 20_000, "completed", "need_help", "a key", null, null, null, pair, ask.n, ask.ts);
+  const readers = (mb: string | null) => {
+    const r = readersOf(data, mb);
+    r.processes = () => new Map([...keys.filter((k) => k.runs).map((k) => [k.key, "running"] as const), ["pair-runs", "running"]]);
+    return r;
+  };
+  const worker = readers(null);
+  const program = readers(binary);
+  try {
+    const ops: [string, unknown][] = [
+      ["sharedOf", { sessions: null, threads: null }],
+      ["sharedOf", { sessions: keys.slice(0, 9).map((k) => k.key), threads: [pair] }],
+      ["sharedChats", { viewer: { workspace: "w", home: true }, sessions: null, threads: null }],
+      ["chats", { viewer: { email: "p@x", workspace: "w", home: true }, archived: false }],
+    ];
+    for (const [op, args] of ops) {
+      const said = await program.read(op, args, "en");
+      assert.ok(said.includes("\"lastTurn\":"), `${op} says turns`);
+      assert.equal(said, await worker.read(op, args, "en"), op);
+    }
+    const rows = JSON.parse(await program.read("sharedChats", { viewer: { workspace: "w", home: true }, sessions: null, threads: null }, "en")) as any[];
+    const agent = (key: string) => rows.flatMap((r) => r.agents.map((a: any) => ({ a, r }))).find(({ a }) => a.key === key)!;
+    let quiet = 0;
+    for (const k of keys) {
+      const { a, r } = agent(k.key);
+      const asks = r.card !== undefined || r.need !== undefined;
+      assert.equal(asks, k.asked === "card" || ["need_help", "need_decision", "block"].includes(k.state ?? ""), `${k.key} asks`);
+      assert.equal(a.process === "running", k.runs, k.key);
+      assert.equal(a.lastTurn.endedAt, k.ended ? 20_000 : null, k.key);
+      if (k.runs && !k.ended && !asks) {
+        const none = agent("runs-open-none-nothing").a.lastTurn;
+        assert.equal(JSON.stringify({ ...a.lastTurn, id: "" }), JSON.stringify({ ...none, id: "" }), k.key);
+        quiet++;
+      } else {
+        assert.equal(a.lastTurn.declared === null, k.state === null, k.key);
+        assert.equal(a.lastTurn.need, k.state === null ? undefined : "a key", k.key);
+        assert.equal(a.lastTurn.waitFor, k.state === "waiting" ? "the build" : undefined, k.key);
+      }
+    }
+    assert.equal(quiet, 5);
+    assert.equal(agent("pair-runs").a.lastTurn.waitFor, "the build");
   } finally {
     worker.close(); program.close();
     store.close();

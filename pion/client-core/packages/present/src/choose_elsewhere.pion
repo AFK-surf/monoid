@@ -1,0 +1,179 @@
+// The models only another station of the workspace runs, for a chat that can go there: an existing chat handed over
+// with the model picked (`move`), a new one begun there (`start`). Listed as the models to borrow are (`borrowable` in
+// `choose_models.pion`), their `borrow` naming the route instead of an account to share, so whoever reads
+// `availability` takes neither for one that runs here.
+
+import "base_codec"
+import "i18n"
+
+/// The key a model is told apart by among the stations' (`pick_model_key`): an option's own.
+pub fn elsewhere_key(o : base_codec::Json) -> String {
+  let rts = cj_arr(o, "runtimes")
+  let acp = rts.length() == 1 && (match rts[0] { base_codec::Json::Str(r) => r == "acp"; _ => false })
+  pick_model_key(if cj_true(o, "acpDefault") { None } else { cj_string(o, "model") }, acp, cj_string(o, "acpProfile"))
+}
+
+/// The key of model `m`; one an ACP agent runs is apart from the same name elsewhere, and its default model (no `m`) is
+/// told by its account.
+pub fn pick_model_key(m : Option[String], acp : Bool, profile : Option[String]) -> String {
+  if !acp { return model_key(m.unwrap_or("")) }
+  match m {
+    Some(id) if id != "" => "acp\u{0}" + id
+    _ => "acp-default\u{0}" + profile.unwrap_or("")
+  }
+}
+
+/// Who lends an account by `share`, as an option names it: the pool by its name (its host is in no list here), else the
+/// station, one the list has not as another station, never by its id.
+fn lender_mark(share : base_codec::Json, stations : Map[String, ChooseStation], lang : String) -> base_codec::Json {
+  if ps_pooled(share) { return station_mark_of(None, ps_pool_name(share)) }
+  let host = cj_string(share, "host").unwrap_or("")
+  station_mark_of(stations.get(host), unlisted_station_name(host, lang))
+}
+
+/// Whether profile `p` is an account lent here whose host cannot be reached now: still picked, since a turn waits for
+/// the host to come back, but said, and another station that runs the model comes first.
+pub fn profile_away(p : base_codec::Json) -> Bool {
+  let share = cj_at(p, "share")
+  if cj_string(share, "role") != Some("user") { return false }
+  let check = cj_at(p, "check")
+  cj_false(share, "reachable") || (cj_string(check, "state") == Some("failed") && cj_string(check, "reason") == Some("transient"))
+}
+
+/// Whether an option had elsewhere can run now: some of its allowance left, by an account within reach.
+fn elsewhere_ready(o : base_codec::Json) -> Bool {
+  cj_none(cj_at(o, "spent")) && !cj_true(o, "away")
+}
+
+/// Station `s` as a choice of where to go (`ModelStation` with its address).
+pub fn station_choice(s : ChooseStation) -> base_codec::Json {
+  cj_with(station_mark_of(Some(s), s.name), "station", base_codec::json_str(s.station))
+}
+
+/// The models of `stations` that `have` has none of, one option a model: of the first station with it, or the first
+/// whose account is not used up nor `away`. `profiles_of`: a station's profiles serving this workspace, as `borrowable`
+/// reads them, those out of reach marked `away`; `runs`: whether a runtime can start a chat there (asked only of a station with a model to offer); `first`:
+/// only whether there is any, the first found alone given back. `asked`: the model picked (its key), whose `borrow.at`
+/// names every station to go to for it where there are several (those used up only where all are), and which is
+/// `prefer`'s where that station is one of them, by an account that runs it on `runtime` where there is one.
+pub fn elsewhere_options(
+  stations : Array[ChooseStation],
+  have : Array[base_codec::Json],
+  route : String,
+  lang : String,
+  profiles_of : (String) -> Array[base_codec::Json],
+  runs : (String, String) -> Bool,
+  lent : (String, base_codec::Json, Array[String]) -> Array[base_codec::Json],
+  busy : Bool = false,
+  first : Bool = false,
+  asked : String = "",
+  prefer : String = "",
+  runtime : Option[String] = None,
+) -> Array[base_codec::Json] {
+  let taken : Map[String, Bool] = Map::new()
+  for o in have { taken.set(elsewhere_key(o), true) }
+  let at : Map[String, Int] = Map::new()
+  let out : Array[base_codec::Json] = []
+  let ready : Array[base_codec::Json] = []
+  let spent : Array[base_codec::Json] = []
+  let on_asked = fn(o : base_codec::Json) -> Bool { match runtime { Some(r) => ch_has(ch_strings(cj_arr(o, "runtimes")), r); None => true } }
+  // (which of two of one model is offered: some left first; of the one asked, the station chosen, then its runtime)
+  let rank = fn(o : base_codec::Json, station : String, is_asked : Bool) -> Int {
+    (if elsewhere_ready(o) { 4 } else { 0 }) + (if is_asked && station == prefer { 2 } else { 0 }) + (if is_asked && on_asked(o) { 1 } else { 0 })
+  }
+  for s in stations {
+    let mark = station_choice(s)
+    // (how this station has the model asked of: 0 not, 1 used up, 2 ready)
+    let mut here = 0
+    for p in profiles_of(s.station) {
+      if !profile_available(p) { continue }
+      let rts = ch_strings(cj_arr(p, "runtimes"))
+      // (an ACP agent's model is run by its account alone: a new chat is begun on it, no chat is handed over to it)
+      let acp = ch_has(rts, "acp")
+      if rts.length() == 0 || (acp && route != "start") { continue }
+      let fresh : Array[String] = []
+      for m in ch_strings(cj_arr(p, "models")) {
+        let k = pick_model_key(Some(m), acp, None)
+        if taken.contains(k) { continue }
+        match at.get(k) {
+          Some(i) => if (k != asked || (here == 2 && on_asked(out[i]))) && elsewhere_ready(out[i]) { continue }
+          None => ()
+        }
+        fresh.push(m)
+      }
+      // (an ACP agent may have its default model alone to offer: one that names none, or a Qoder account's)
+      let named = cj_arr(p, "models").length() > 0 && qoder_profile_edition(p).is_none()
+      if fresh.length() == 0 && !(acp && !named && !taken.contains(pick_model_key(None, true, cj_string(p, "id")))) { continue }
+      let up : Array[String] = []
+      for r in rts { if runs(s.station, r) { up.push(r) } }
+      if up.length() == 0 { continue }
+      let away = cj_true(p, "away")
+      for made_of in lent(s.station, if up.length() == rts.length() { p } else { cj_with(p, "runtimes", ch_str_arr(up)) }, fresh) {
+        let o = if away { cj_with(made_of, "away", base_codec::json_bool(true)) } else { made_of }
+        let k = elsewhere_key(o)
+        let held = at.get(k)
+        if taken.contains(k) { continue }
+        let used_up = !elsewhere_ready(o)
+        if k == asked { here = if used_up { if here == 0 { 1 } else { here } } else { 2 } }
+        let keeps = match held {
+          None => false
+          Some(i) => rank(out[i], cj_string(cj_at(out[i], "borrow"), "station").unwrap_or(""), k == asked) >= rank(o, s.station, k == asked)
+        }
+        if keeps { continue }
+        let fields = cj_fields(o)
+        fields.push(("availability", base_codec::json_str("borrowable")))
+        fields.push(("from", base_codec::json_str(s.name)))
+        fields.push(("fromStation", mark))
+        fields.push(("fromText", base_codec::json_str(i18n::tr(lang, "core-views.models.on_station", args=[("station", s.name)]))))
+        let borrow = [
+          ("route", base_codec::json_str(route)),
+          ("station", base_codec::json_str(s.station)),
+          ("stationName", base_codec::json_str(s.name)),
+          ("busy", base_codec::json_bool(busy)),
+        ]
+        if acp { borrow.push(("profile", cj_at(p, "id"))) }
+        fields.push(("borrow", base_codec::json_obj(borrow)))
+        let mut made = base_codec::json_obj(fields)
+        // (run by this account and no other, so it is named)
+        if acp { made = cj_with(made, "accounts", base_codec::json_obj([("acp", base_codec::json_arr([base_codec::json_obj([("id", cj_at(p, "id")), ("name", base_codec::json_str(profile_name_of(p)))])]))])) }
+        if first { return [made] }
+        match held {
+          Some(i) => out[i] = made
+          None => {
+            at.set(k, out.length())
+            out.push(made)
+          }
+        }
+      }
+    }
+    if here == 2 { ready.push(mark) } else if here == 1 { spent.push(mark) }
+  }
+  let all = if ready.length() > 0 { ready } else { spent }
+  match at.get(asked) {
+    Some(i) if all.length() > 1 => out[i] = cj_with(out[i], "borrow", cj_with(cj_at(out[i], "borrow"), "at", base_codec::json_arr(all)))
+    _ => ()
+  }
+  out
+}
+
+/// `borrowed` and `moved` as one list in the order models are listed, one in both by its route (`moved`).
+pub fn merge_elsewhere(borrowed : Array[base_codec::Json], moved : Array[base_codec::Json], lang : String) -> Array[base_codec::Json] {
+  let by_route : Map[String, Bool] = Map::new()
+  for o in moved { by_route.set(elsewhere_key(o), true) }
+  let all : Array[base_codec::Json] = []
+  for o in borrowed { if !by_route.contains(elsewhere_key(o)) { all.push(o) } }
+  for o in moved { all.push(o) }
+  let order : Array[OrderKey] = []
+  for o in all { order.push(order_key_of(elsewhere_key(o), lang)) }
+  let out : Array[base_codec::Json] = []
+  // (an ACP agent's default model last, as a station's own are)
+  let last : Array[base_codec::Json] = []
+  for i in sort_order_key_indices(order) { if cj_true(all[i], "acpDefault") { last.push(all[i]) } else { out.push(all[i]) } }
+  for o in last { out.push(o) }
+  out
+}
+
+/// The route an option's model is had by (`move`, `start`), "" for one that runs here or is borrowed.
+pub fn elsewhere_route(option : base_codec::Json) -> String {
+  match cj_string(cj_at(option, "borrow"), "route") { Some(r) => r; None => "" }
+}

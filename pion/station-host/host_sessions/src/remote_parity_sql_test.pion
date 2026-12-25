@@ -291,12 +291,11 @@ test "remote-run-index and remote-run-bounded parity: backfill, triggers, 90-day
 
   // 8. remote-run-bounded: 2000 rows in workspace B, readops_usage::remote_runs_since for workspace A unaffected
   let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for i in 0..<2000 {
-      let _ = t.run(
-        "INSERT INTO remote_runs VALUES (?1, ?2, ?3)",
-        [base_codec::json_str("b" + i.to_string()), sql_db::int64_to_json(now + 10L), base_codec::json_str("remote:B:station:chat" + i.to_string())],
-      )?
-    }
+    let _ = t.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 2000) " +
+      "INSERT INTO remote_runs SELECT 'b' || i, ?1, 'remote:B:station:chat' || i FROM seq",
+      [sql_db::int64_to_json(now + 10L)],
+    )?
     Ok(())
   })
   let res_a_after = match readops_usage::remote_runs_since(db, now - 1000L, now + 1000L, 0L, Some(viewer_a)) {
@@ -341,8 +340,9 @@ test "remote-task-workspace parity: EXPLAIN QUERY PLAN on WORKSPACE_UP_JOBS_SQL 
   db.close()
 }
 
-test "remote-run-backfill-worker parity: recovers missing tables and converges 96 rows across multiple batches" {
-  let dir = "/tmp/pion-remote-backfill-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+test "remote-run-backfill-worker parity: recovers missing tables and converges 96 rows across multiple batches" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/pion-remote-backfill-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   rps_must(station_sys::mkdir_p(dir), "mkdir_p temp dir")
   let path = dir + "/stillfail.db"
   let st = match station_store::Store::open(path) {

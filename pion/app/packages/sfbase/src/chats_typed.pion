@@ -1,0 +1,402 @@
+import "signals"
+import "codec"
+import "collections"
+import "core_bus"
+
+// The chats' list as the core hands it typed (`core_bus::TypedChatsView`, a native app's own core: `core::typed_views`):
+// its rows read on the core's thread already, made here into what Home draws (`ChatsView`, `ChatItem`) field for field
+// as the JSON is read (model.pion's `chats_view_by`, `chat_item`), never read of JSON. The topic's value is then what
+// the list says beside its rows alone (its stations, glyph, trouble, counts, `more`), read as ever; its rows are found
+// by that very value (chats_typed_of).
+
+///|
+/// The typed view the `chats` value `v` came with (the host's, `chats_typed_lookup`; or a list said before, kept with
+/// its value: last_said), None for a value said as JSON.
+pub fn chats_typed_of(v : codec::Json) -> Option[core_bus::TypedChatsView] {
+  match (chats_typed_lookup.v)(v) {
+    Some(core_bus::TypedView::Chats(snap)) => return Some(snap)
+    _ => ()
+  }
+  let mut i = last_said.v.length() - 1
+  while i >= 0 {
+    let l = last_said.v[i]
+    if physical_equal(l.value, v) {
+      match l.typed {
+        Some(core_bus::TypedView::Chats(snap)) => return Some(snap)
+        _ => ()
+      }
+    }
+    i -= 1
+  }
+  Option::None
+}
+
+///|
+/// Whether `chats` value `v` holds its rows (`days` or `groups`): one handed typed holds none.
+fn chats_holds_rows(v : codec::Json) -> Bool {
+  match v {
+    codec::Json::Object(m) => collections::ordered_map_contains_mapkey(m, "days") || collections::ordered_map_contains_mapkey(m, "groups")
+    _ => false
+  }
+}
+
+///|
+/// A row as the list draws it, of the row the core read (`chat_item`'s fields).
+pub fn chat_item_from_typed(t : core_bus::TypedChatItem) -> ChatItem {
+  let agents : Array[RowAgent] = Array::with_capacity(t.agents.length())
+  for a in t.agents {
+    agents.push(RowAgent::{ key: a.key, maker: a.maker, runtime: a.runtime, text: a.text })
+  }
+  let people : Array[Person] = Array::with_capacity(t.people.length())
+  for p in t.people {
+    people.push(Person::{ id: p.id, email: p.email, name: p.name, display: p.display, picture: p.picture, mine: p.mine })
+  }
+  let tags : Array[String] = Array::with_capacity(t.tags.length())
+  for g in t.tags {
+    tags.push(g)
+  }
+  ChatItem::{
+    id: t.id,
+    session: t.session,
+    thread: t.thread,
+    title: t.title,
+    unread: t.unread,
+    station: t.station,
+    station_name: t.station_name,
+    station_emoji: t.station_emoji,
+    station_icon: t.station_icon,
+    state: t.state,
+    tone: t.tone,
+    state_text: t.state_text,
+    state_lead: t.state_lead,
+    state_lead_text: t.state_lead_text,
+    state_rest: t.state_rest,
+    state_about: t.state_about,
+    unsent: t.unsent,
+    decision_text: t.decision_text,
+    last: t.last,
+    last_seq: t.last_seq,
+    decision_seq: t.decision_seq,
+    wrote: t.wrote,
+    offline: t.offline,
+    updating: t.updating,
+    reconnecting: t.reconnecting,
+    connect: t.connect,
+    origin_text: t.origin_text,
+    origin_kind: t.origin_kind,
+    origin_thread: t.origin_thread,
+    people_text: t.people_text,
+    pending: t.pending,
+    untitled: t.untitled,
+    settled: t.settled,
+    swipe_archive: t.swipe_archive,
+    watch_ask: t.watch_ask,
+    swipe_ask: t.swipe_ask,
+    ago: t.ago,
+    full: t.full,
+    agents,
+    people,
+    creator: t.creator,
+    pinned: t.pinned,
+    tags,
+    pin_folder: t.pin_folder,
+    kept: t.kept,
+    hidden: t.hidden,
+    muted: t.muted,
+    mentioned_seq: t.mentioned_seq,
+    client_key: t.client_key,
+    opener: match t.opener {
+      Some(o) => Some(Opener::{
+        chat: ChatRef::{ station: o.station, session: o.session, title: o.title, station_name: "" },
+        text: o.text,
+        archived: o.archived,
+        note: o.note,
+        led: o.led,
+      })
+      Option::None => Option::None
+    },
+    may_share: t.may_share,
+    may_publish: t.may_publish,
+    may_move: t.may_move,
+    deletable: t.deletable,
+    has_opened: t.has_opened,
+    moving: match t.moving {
+      Some(m) => Some(ChatMoving::{ can_move: false, can_pause: false, paused: false, stopping: false,
+        to: m.to,
+        text: m.text,
+        held: m.held,
+        detail: m.detail,
+        progress: match m.progress {
+          Some(p) => Some(MoveProgress::{ done: p.done, total: p.total, unit: p.unit, text: p.text })
+          Option::None => Option::None
+        },
+      })
+      Option::None => Option::None
+    },
+    move_failed: match t.move_failed {
+      Some(f) => Some((f.to, f.to_name, f.error, f.at))
+      Option::None => Option::None
+    },
+    slack_url: t.slack_url,
+    slack_app: t.slack_app,
+    feishu_url: t.feishu_url,
+    comma_url: t.comma_url,
+    comma_app: t.comma_app,
+    stage: t.stage,
+    subchats: t.subchats,
+    opener_led: t.opener_led,
+    archive_read: t.archive_read,
+  }
+}
+
+///|
+/// Package-private memo entry for a typed row: keeps both the un-overlaid `base` item and the station-overlaid `shown`
+/// item so steady frames with offline/reconnecting/updating stations reuse `shown` by `physical_equal`.
+struct TypedRowMemo {
+  raw : core_bus::TypedChatItem
+  base : ChatItem
+  offline : Option[String]
+  reconnecting : Option[String]
+  updating : Bool
+  late : Bool
+  shown : ChatItem
+}
+
+///|
+// monoid-process-global: package-private test counter for fallback map builds in typed_rows_again
+let typed_fallback_map_builds : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+/// Station overlay entry for `station` from `said` (last write wins).
+fn typed_station_said(
+  station : String,
+  said : ImmArray[core_bus::TypedStationSaid],
+  said_map : Option[Map[String, core_bus::TypedStationSaid]],
+) -> Option[core_bus::TypedStationSaid] {
+  let n = said.length()
+  if n == 0 {
+    return Option::None
+  }
+  if n <= 4 {
+    let mut i = n - 1
+    while i >= 0 {
+      let s = said[i]
+      if s.station == station {
+        return Some(s)
+      }
+      i -= 1
+    }
+    Option::None
+  } else {
+    match said_map {
+      Some(m) => m.get(station)
+      Option::None => Option::None
+    }
+  }
+}
+
+///|
+/// Each row of `items` as the list draws it, taken from `was` where it is the row read last (the core's same row,
+/// `physical_equal`): looked for from where the last was found (a row come at the top shifts the rest by one), a few on.
+fn typed_rows_again(
+  items : ImmArray[core_bus::TypedChatItem],
+  was : Array[TypedRowMemo],
+  at : Array[Int],
+  matched : Array[Int],
+  index : signals::Ref[Option[Map[String, Int]]],
+  said : ImmArray[core_bus::TypedStationSaid],
+  said_map : Option[Map[String, core_bus::TypedStationSaid]],
+  out : Array[TypedRowMemo],
+) -> Unit {
+  let n = was.length()
+  let has_said = said.length() > 0
+  let mut q_at = at[0]
+  let mut matched_n = matched[0]
+  for t in items {
+    let mut found = -1
+    let mut same_key = -1
+    let mut q = q_at
+    while q < n && q < q_at + 8 {
+      let w = was[q].raw
+      if physical_equal(w, t) {
+        found = q
+        break
+      }
+      // Do not break on same_key so adjacent duplicate keys in the 8-slot window can still hit physical_equal.
+      if same_key < 0 && w.id == t.id && w.station == t.station {
+        same_key = q
+      }
+      q += 1
+    }
+    // Share the fallback across days. A matching name alone cannot prove the row is unchanged.
+    if found < 0 && same_key < 0 && matched_n < n && n > 0 {
+      let positions = match index.v {
+        Some(m) => m
+        None => {
+          typed_fallback_map_builds.v += 1
+          let m : Map[String, Int] = Map::new()
+          for i, memo in was {
+            m.set(memo.raw.station + "\u{1}" + memo.raw.id, i)
+          }
+          index.v = Some(m)
+          m
+        }
+      }
+      if positions.get(t.station + "\u{1}" + t.id) is Some(i) && physical_equal(was[i].raw, t) {
+        found = i
+      }
+    }
+    if found >= 0 {
+      q_at = found + 1
+      matched_n += 1
+      let m = was[found]
+      if !has_said {
+        if m.offline is Option::None && m.reconnecting is Option::None && !m.updating && !m.late {
+          out.push(m)
+        } else {
+          out.push(TypedRowMemo::{ raw: m.raw, base: m.base, offline: Option::None, reconnecting: Option::None, updating: false, late: false, shown: m.base })
+        }
+      } else {
+        let mut off : Option[String] = Option::None
+        let mut rec : Option[String] = Option::None
+        let mut eff_upd = false
+        let mut eff_late = false
+        if typed_station_said(t.station, said, said_map) is Some(s) {
+          off = s.offline
+          rec = s.reconnecting
+          eff_upd = if off is Option::None && rec is Option::None { false } else { s.updating }
+          eff_late = off is Some(_) && s.late
+        }
+        if m.offline == off && m.reconnecting == rec && m.updating == eff_upd && m.late == eff_late {
+          out.push(m)
+        } else {
+          let shown = if off is Option::None && rec is Option::None { m.base } else { station_on_said(m.base, off, rec, eff_upd, eff_late) }
+          out.push(TypedRowMemo::{ raw: m.raw, base: m.base, offline: off, reconnecting: rec, updating: eff_upd, late: eff_late, shown })
+        }
+      }
+    } else {
+      if same_key >= 0 {
+        q_at = same_key + 1
+      }
+      let base = chat_item_from_typed(t)
+      if !has_said {
+        out.push(TypedRowMemo::{ raw: t, base, offline: Option::None, reconnecting: Option::None, updating: false, late: false, shown: base })
+      } else {
+        let mut off : Option[String] = Option::None
+        let mut rec : Option[String] = Option::None
+        let mut eff_upd = false
+        let mut eff_late = false
+        if typed_station_said(t.station, said, said_map) is Some(s) {
+          off = s.offline
+          rec = s.reconnecting
+          eff_upd = if off is Option::None && rec is Option::None { false } else { s.updating }
+          eff_late = off is Some(_) && s.late
+        }
+        let shown = if off is Option::None && rec is Option::None { base } else { station_on_said(base, off, rec, eff_upd, eff_late) }
+        out.push(TypedRowMemo::{ raw: t, base, offline: off, reconnecting: rec, updating: eff_upd, late: eff_late, shown })
+      }
+    }
+  }
+  at[0] = q_at
+  matched[0] = matched_n
+}
+
+///|
+/// The chats' list as the core handed it typed (`snap`), reusing row memos and station-overlaid `shown` items.
+fn chats_view_from_typed_memo(snap : core_bus::TypedChatsView, prev : Array[TypedRowMemo]) -> (ChatsView, Array[TypedRowMemo]) {
+  let read : Array[TypedRowMemo] = Array::with_capacity(snap.rows)
+  let at = [0]
+  let matched = [0]
+  let index : signals::Ref[Option[Map[String, Int]]] = signals::ref_new(None)
+  let said_map : Option[Map[String, core_bus::TypedStationSaid]] = if snap.stations_said.length() > 4 {
+    let m : Map[String, core_bus::TypedStationSaid] = Map::new()
+    for s in snap.stations_said {
+      m.set(s.station, s)
+    }
+    Some(m)
+  } else {
+    Option::None
+  }
+  let days : Array[ChatDay] = Array::with_capacity(snap.days.length())
+  for d in snap.days {
+    let from = read.length()
+    typed_rows_again(d.items, prev, at, matched, index, snap.stations_said, said_map, read)
+    let items : Array[ChatItem] = Array::with_capacity(d.items.length())
+    for k in from..<read.length() {
+      items.push(read[k].shown)
+    }
+    let breaks : Array[(Int, String)] = []
+    for b in d.day_breaks {
+      breaks.push((b.at, b.label))
+    }
+    days.push(ChatDay::{
+      key: d.key,
+      label: d.label,
+      group_kind: d.group_kind,
+      group_folder: folder_id_from_group(d.key),
+      group_icon: d.group_icon,
+      chat_count: d.chat_count,
+      running_count: d.running_count,
+      alert_count: d.alert_count,
+      asking_count: d.asking_count,
+      unread_count: d.unread_count,
+      collapsed: d.collapsed,
+      day_breaks: breaks,
+      items,
+    })
+  }
+  let interrupted : Array[InterruptedStation] = []
+  for x in snap.interrupted {
+    let chats : Array[InterruptedChat] = []
+    for c in x.chats {
+      chats.push(InterruptedChat::{ key: c.key, thread: c.thread, title: c.title, at: c.at, last: c.last, led: c.led })
+    }
+    interrupted.push(InterruptedStation::{ station: x.station, station_name: x.station_name, count: x.count, chats })
+  }
+  let view = ChatsView::{
+    stations: snap.stations,
+    days,
+    leading: snap.leading,
+    note: match snap.note {
+      Some(n) => {
+        let failing : Array[String] = []
+        for f in n.failing {
+          failing.push(f)
+        }
+        Some(ListNote::{ reading: n.reading, text: n.text, failing, empty: n.empty })
+      }
+      Option::None => Option::None
+    },
+    syncing: snap.syncing,
+    interrupted,
+    projects: snap.projects,
+    projects_writable: snap.projects_writable,
+    folders: snap.folders,
+    grouped: snap.grouped,
+  }
+  (view, read)
+}
+
+///|
+/// The chats' list as the core handed it typed (`snap`), each row made again only where it is not the row made last
+/// (`prev`): the list, and each row with what was made of it (for the next).
+pub fn chats_view_from_typed(snap : core_bus::TypedChatsView, prev : Array[(core_bus::TypedChatItem, ChatItem)]) -> (ChatsView, Array[(core_bus::TypedChatItem, ChatItem)]) {
+  let prev_memo : Array[TypedRowMemo] = Array::with_capacity(prev.length())
+  for pair in prev {
+    prev_memo.push(TypedRowMemo::{
+      raw: pair.0,
+      base: pair.1,
+      offline: Option::None,
+      reconnecting: Option::None,
+      updating: false,
+      late: false,
+      shown: pair.1,
+    })
+  }
+  let (view, next_memo) = chats_view_from_typed_memo(snap, prev_memo)
+  let read : Array[(core_bus::TypedChatItem, ChatItem)] = Array::with_capacity(next_memo.length())
+  for m in next_memo {
+    read.push((m.raw, m.base))
+  }
+  (view, read)
+}

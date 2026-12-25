@@ -1,5 +1,6 @@
 // A delete and its outbox entries commit together, even for a cold conversation.
 import "base_codec"
+import "host_runtime"
 import "crypto"
 import "host_upkeep"
 import "sql_db"
@@ -19,7 +20,7 @@ test "backup removal: cloud deletion preserves shared members and ignores an old
     "max_entry_n_json,has_chat,has_transcripts,uploaded_at,evicted_at,target_scope) VALUES('a','r','ws','old','id','m','hash',1,'{}',1,1,2,3,'physical');" +
     "CREATE TRIGGER reject_queue BEFORE INSERT ON cloud_delete_queue BEGIN SELECT RAISE(ABORT,'queue'); END;",
   ).is_ok(), "fixtures")
-  let routes = Some(station_store::DeleteRoutes::{ home: "ws", owner: "here", destinations: "[[\"r\",\"physical\",\"here\"],[\"r\",\"physical\",\"old\"]]" })
+  let routes = Some(station_store::DeleteRoutes::{ home: "ws", owner: "here", destinations: "[[\"r\",\"physical\",\"here\",\"ws\"],[\"r\",\"physical\",\"old\",\"ws\"]]" })
   debug_assert(store.delete_session("a", routes=routes, now=15L).is_err(), "abort on missing intent")
   debug_assert(db.exec("DROP TRIGGER reject_queue").is_ok(), "remove fault")
   debug_assert(store.delete_session("a", routes=routes, now=15L).unwrap_or(false), "retry")
@@ -72,8 +73,8 @@ test "backup removal: dropping an import does not retire backups" {
   db.close()
 }
 
-test "backup removal: replay queues only the offline backup and waits for session cleanup" {
-  let dir = lw_temp_dir("delete-replay")
+test "backup removal: replay queues only the offline backup and waits for session cleanup" (w : World) {
+  let dir = lw_temp_dir(w, "delete-replay")
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db).is_ok(), "schema")
   let jobs = abp_jobs(dir)
@@ -82,7 +83,9 @@ test "backup removal: replay queues only the offline backup and waits for sessio
   lw_insert_session(db, key, "codex", room, room, "sid-replay")
   let origin = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   let a = station_replica::NormalizedS3Target::{
-    id: "a", name: "a", endpoint: "https://s3.example.com", region: "auto", bucket: "online", prefix: "backup",
+    ws: "ws", legacy: true,
+    include_attachments: true,
+    id: "a", name: "a", kind: "s3", endpoint: "https://s3.example.com", region: "auto", bucket: "online", broker_domain: "", broker_token: "", prefix: "backup",
     force_path_style: true, access_key_id: "example", secret_access_key: "example", encryption_key: origin, include_transcripts: true,
   }
   let b = station_replica::NormalizedS3Target::{ ..a, id: "b", bucket: "offline" }
@@ -116,8 +119,8 @@ test "backup removal: replay queues only the offline backup and waits for sessio
   let thumb = dir + "/thumbs/" + crypto::sha256_hex("/early".to_bytes()).slice(0, 32) + ".p.jpg"
   debug_assert(station_sys::mkdir_p(dir + "/thumbs") && station_sys::write_file_atomic(thumb, "cache".to_bytes()), "thumbnail")
   let pin = station_replica::FencePin::{ owner: origin, hash: origin, epoch: 1L, revision: 1L, ledger: None }
-  let before = wt_test_owner(dir)
-  let stop = match bind_session_replay(db, before.box) { Ok(f) => f; Err(e) => panic(e) }
+
+  let stop = match bind_session_replay(db, host_runtime::BoundedChan::new(8)) { Ok(f) => f; Err(e) => panic(e) }
   let replay = fn(access : host_upkeep::CatalogAccess, t : station_replica::NormalizedS3Target) -> Result[Unit,String] {
     let batch = (access.replay)(t,"w",origin)
     (batch.observe)(events(t))?
@@ -129,15 +132,16 @@ test "backup removal: replay queues only the offline backup and waits for sessio
   let owner = wt_test_owner(dir)
   let pool = WaitPool::new(1, 8)
   owner.failover.waits = Some(pool)
-  let unbind = match bind_session_replay(db, owner.box) { Ok(f) => f; Err(e) => panic(e) }
+  let replays : host_runtime::BoundedChan[station_store::CloudReplay] = host_runtime::BoundedChan::new(8)
+  let unbind = match bind_session_replay(db, replays) { Ok(f) => f; Err(e) => panic(e) }
   let pending = fn(t : station_replica::NormalizedS3Target) -> Unit {
     let access = open(t)
     debug_assert(access.pin.is_none() && replay(access,t).is_err(), "pending replay")
   }
   let dispatch = fn() -> Unit {
-    match owner.box.try_recv() {
-      Ok(Some(Request::ReplayDeletion(item))) => replay_session_at(None, 8L, db, jobs, owner, item, None, None, None, None)
-      _ => panic("expected one deletion in the sessions mailbox")
+    match replays.try_recv() {
+      Ok(Some(item)) => replay_session_at(None, 8L, db, jobs, owner, item, None, None, None, None)
+      _ => panic("expected one deletion handed to the sessions actor")
     }
   }
   for reason in ["config", "instance", "failure", "retry"] {
@@ -146,7 +150,7 @@ test "backup removal: replay queues only the offline backup and waits for sessio
     pending(b)
     pending(a)
     dispatch()
-    debug_assert(owner.box.try_recv() is Err(_), "same instance closes once")
+    debug_assert(!(replays.try_recv() is Ok(Some(_))) && owner.box.try_recv() is Err(_), "same instance closes once")
     debug_assert(dm_count(db, "SELECT count(*) AS n FROM sessions", []) == 1L, "still held")
     if reason == "config" { host_upkeep::publish_delete_routes(None) }
     if reason == "instance" { debug_assert(db.exec("UPDATE sessions SET created_at=2").is_ok(), "replace session") }

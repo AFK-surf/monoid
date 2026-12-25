@@ -4,6 +4,7 @@ import "dmath"
 import "sfbase"
 import "sfdesk"
 import "sffixture"
+import "signals"
 import "ui"
 import "utf16"
 
@@ -262,92 +263,142 @@ fn assert_sidebar_pinned(tag : String, phase : String, step : Double, rest : ((D
 }
 
 ///|
+fn fold_settle_from(t : ui::Tester, start : Double) -> Unit {
+  let rem = start + ui::move_most_ms - t.time()
+  if rem > 0.0 {
+    t.run_for(rem)
+  }
+}
+
+///|
+fn fold_profiles_tester(inset : Bool, corner : Double, scale : Double, zoom : signals::Signal[String]) -> ui::Tester {
+  new_run()
+  let base = sffixture::fixture("chat")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let st = base.topic(name, params).get().snapshot()
+    let z = zoom.get()
+    if name == "prefs" && z != "100" {
+      match st.value {
+        Some(codec::Json::Object(m)) => {
+          let m2 = m.copy()
+          m2.set("windowZoom", codec::Json::String(z))
+          sfbase::Topic::{ ..st, value: Some(codec::Json::Object(m2)) }
+        }
+        _ => st
+      }
+    } else {
+      st
+    }
+  } }
+  sfbase::app.nav.replace(.Place("profiles"))
+  let t = ui::Tester::new(fn(ctx) { view(ctx, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, window_inset=inset, window_corner=corner, scale=scale, loc="src/sfapp/fold_once_wbtest.mbt:211:11-220:4@stillfail")
+  t.set_rows_on_pixels(true)
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
 test "大屏: collapsing, unfolding and mid-fold reversing keeps Profiles sidebar text pinned with zero glyph drift or rephase" {
-  let cases : Array[(String, Bool, Double, Double, String)] = [("win-c16-s2-z100", true, 16.0, 2.0, "100"), ("win-c16-s2-z80", true, 16.0, 2.0, "80"), ("win-c16-s2-z90", true, 16.0, 2.0, "90"), ("win-c16-s2-z110", true, 16.0, 2.0, "110"), ("win-c26-s2-z110", true, 26.0, 2.0, "110"), ("fs-c0-s2-z100", false, 0.0, 2.0, "100"), ("fs-c16-s2-z100", false, 16.0, 2.0, "100"), ("win-c16-s1.5-z100", true, 16.0, 1.5, "100")]
-  for c in cases {
-    let (tag, inset, corner, scale, zstr) = c
-    let (t, src) = fold_steady_tester(inset, corner, scale, zstr)
-    let w = collections::opt_unwrap(sfbase::workspace_in_view(src).0)
-    sfdesk::rail_go(t.ctx(), src, w, "profiles")
-    t.run_for(ui::move_most_ms)
-    let rest = collections::opt_unwrap(sidebar_word_sample(t, "概览"))
-    let near = (rest.0 .0, rest.0 .1)
-    // 1. Collapse (Open -> Folded): early frames must be visible and pinned
-    let t0 = t.time()
-    t.advance(between_frames_ms)
-    sfdesk::wide.folded.set(true)
-    for step in [16.0, 32.0, 48.0, 64.0, 80.0, 96.0, 128.0] {
-      t.frame_at(t0 + step)
-      match sidebar_word_sample(t, "概览", near=near) {
-        Some(cur) => assert_sidebar_pinned(tag, "collapse", step, rest, cur)
-        Option::None => { if !(step > 32.0) { panic("assertion failed at fold_once_wbtest.mbt:310: \{tag} collapse t=\{dmath::format_double_shortest(step)}: sidebar label missing unexpectedly") } }
+  // Group cases sharing (inset, corner, scale) onto one Tester and switch `windowZoom` reactively.
+  let groups : Array[(Bool, Double, Double, Array[(String, String)])] = [
+    (true, 16.0, 2.0, [("win-c16-s2-z100", "100"), ("win-c16-s2-z80", "80"), ("win-c16-s2-z90", "90"), ("win-c16-s2-z110", "110")]),
+    (true, 26.0, 2.0, [("win-c26-s2-z110", "110")]),
+    (false, 0.0, 2.0, [("fs-c0-s2-z100", "100")]),
+    (false, 16.0, 2.0, [("fs-c16-s2-z100", "100")]),
+    (true, 16.0, 1.5, [("win-c16-s1.5-z100", "100")]),
+  ]
+  for g in groups {
+    let (inset, corner, scale, zooms) = g
+    let zoom_sig = signals::signal(zooms[0].1)
+    let t = fold_profiles_tester(inset, corner, scale, zoom_sig)
+    for zi, zc in zooms {
+      let (tag, zstr) = zc
+      if zi > 0 {
+        sfdesk::wide.folded.set(false)
+        zoom_sig.set(zstr)
+        t.run_for(ui::move_most_ms)
       }
-    }
-    t.run_for(ui::move_most_ms)
-    // 2. Expand (Folded -> Open): late frames must be visible and pinned
-    let t1 = t.time()
-    t.advance(between_frames_ms)
-    sfdesk::wide.folded.set(false)
-    for step in [64.0, 96.0, 128.0, 160.0, 200.0, 240.0, 280.0, 320.0] {
-      t.frame_at(t1 + step)
-      match sidebar_word_sample(t, "概览", near=near) {
-        Some(cur) => assert_sidebar_pinned(tag, "expand", step, rest, cur)
-        Option::None => { if !(step < 200.0) { panic("assertion failed at fold_once_wbtest.mbt:322: \{tag} expand t=\{dmath::format_double_shortest(step)}: sidebar label missing unexpectedly") } }
-      }
-    }
-    t.run_for(ui::move_most_ms)
-    assert_sidebar_pinned(tag, "expand-rest", 0.0, rest, collections::opt_unwrap(sidebar_word_sample(t, "概览", near=near)))
-    // 3. Mid-collapse reversal (Open -> Folded -> Open)
-    let t2 = t.time()
-    t.advance(between_frames_ms)
-    sfdesk::wide.folded.set(true)
-    t.frame_at(t2 + 32.0)
-    t.frame_at(t2 + 64.0)
-    t.advance(between_frames_ms)
-    sfdesk::wide.folded.set(false)
-    for step in [80.0, 112.0, 160.0, 240.0] {
-      t.frame_at(t2 + step)
-      match sidebar_word_sample(t, "概览", near=near) {
-        Some(cur) => assert_sidebar_pinned(tag, "rev-open", step, rest, cur)
-        Option::None => { if !(step < 160.0) { panic("assertion failed at fold_once_wbtest.mbt:339: \{tag} rev-open t=\{dmath::format_double_shortest(step)}: sidebar label missing unexpectedly") } }
-      }
-    }
-    t.run_for(ui::move_most_ms)
-    // 4. Mid-expand reversal (Folded -> Open -> Folded, both mid-flight and in the final 1% where showing >= 0.99)
-    for late in [false, true] {
+      let rest = collections::opt_unwrap(sidebar_word_sample(t, "概览"))
+      let near = (rest.0 .0, rest.0 .1)
+      // 1. Collapse (Open -> Folded): early frames must be visible and pinned
+      let t0 = t.time()
+      t.advance(between_frames_ms)
       sfdesk::wide.folded.set(true)
-      t.run_for(ui::move_most_ms)
-      let t3 = t.time()
+      for step in [16.0, 32.0, 48.0, 64.0, 80.0, 96.0, 128.0] {
+        t.frame_at(t0 + step)
+        match sidebar_word_sample(t, "概览", near=near) {
+          Some(cur) => assert_sidebar_pinned(tag, "collapse", step, rest, cur)
+          Option::None => { if !(step > 32.0) { panic("assertion failed at fold_once_wbtest.mbt:310: \{tag} collapse t=\{dmath::format_double_shortest(step)}: sidebar label missing unexpectedly") } }
+        }
+      }
+      fold_settle_from(t, t0)
+      // 2. Expand (Folded -> Open): late frames must be visible and pinned
+      let t1 = t.time()
       t.advance(between_frames_ms)
       sfdesk::wide.folded.set(false)
-      let mut rev_at = 96.0
-      if late {
-        let mut found = false
-        for let mut probe = 160.0; probe <= 420.0; probe = probe + 4.0 {
-          match sfdesk::pane_reach_at(t3 + probe) {
-            Some((_, _, _, sh)) if sh >= 0.99 && sh < 0.999999 => {
-              rev_at = probe
-              found = true
-              break
-            }
-            _ => ()
-          }
+      for step in [64.0, 96.0, 128.0, 160.0, 200.0, 240.0, 280.0, 320.0] {
+        t.frame_at(t1 + step)
+        match sidebar_word_sample(t, "概览", near=near) {
+          Some(cur) => assert_sidebar_pinned(tag, "expand", step, rest, cur)
+          Option::None => { if !(step < 200.0) { panic("assertion failed at fold_once_wbtest.mbt:322: \{tag} expand t=\{dmath::format_double_shortest(step)}: sidebar label missing unexpectedly") } }
         }
-        if !(found) { panic("assertion failed at fold_once_wbtest.mbt:363: \{tag}: could not find showing >= 0.99 mid-expand moment") }
       }
-      t.frame_at(t3 + rev_at - 16.0)
-      t.frame_at(t3 + rev_at)
+      fold_settle_from(t, t1)
+      assert_sidebar_pinned(tag, "expand-rest", 0.0, rest, collections::opt_unwrap(sidebar_word_sample(t, "概览", near=near)))
+      // 3. Mid-collapse reversal (Open -> Folded -> Open)
+      let t2 = t.time()
       t.advance(between_frames_ms)
       sfdesk::wide.folded.set(true)
-      for delta in [16.0, 32.0, 48.0, 64.0] {
-        let step = rev_at + delta
-        t.frame_at(t3 + step)
+      t.frame_at(t2 + 32.0)
+      t.frame_at(t2 + 64.0)
+      t.advance(between_frames_ms)
+      sfdesk::wide.folded.set(false)
+      for step in [80.0, 112.0, 160.0, 240.0] {
+        t.frame_at(t2 + step)
         match sidebar_word_sample(t, "概览", near=near) {
-          Some(cur) => assert_sidebar_pinned(tag, "rev-close-\{late}", step, rest, cur)
-          Option::None => { if !(delta > 32.0) { panic("assertion failed at fold_once_wbtest.mbt:374: \{tag} rev-close-\{late} t=\{dmath::format_double_shortest(step)}: sidebar label missing unexpectedly") } }
+          Some(cur) => assert_sidebar_pinned(tag, "rev-open", step, rest, cur)
+          Option::None => { if !(step < 160.0) { panic("assertion failed at fold_once_wbtest.mbt:339: \{tag} rev-open t=\{dmath::format_double_shortest(step)}: sidebar label missing unexpectedly") } }
         }
       }
-      t.run_for(ui::move_most_ms)
+      fold_settle_from(t, t2 + 64.0)
+      // 4. Mid-expand reversal (Folded -> Open -> Folded, both mid-flight and in the final 1% where showing >= 0.99)
+      for late in [false, true] {
+        if !sfdesk::wide.folded.get() {
+          sfdesk::wide.folded.set(true)
+          t.run_for(ui::move_most_ms)
+        }
+        let t3 = t.time()
+        t.advance(between_frames_ms)
+        sfdesk::wide.folded.set(false)
+        let mut rev_at = 96.0
+        if late {
+          let mut found = false
+          for let mut probe = 160.0; probe <= 420.0; probe = probe + 4.0 {
+            match sfdesk::pane_reach_at(t3 + probe) {
+              Some((_, _, _, sh)) if sh >= 0.99 && sh < 0.999999 => {
+                rev_at = probe
+                found = true
+                break
+              }
+              _ => ()
+            }
+          }
+          if !(found) { panic("assertion failed at fold_once_wbtest.mbt:363: \{tag}: could not find showing >= 0.99 mid-expand moment") }
+        }
+        t.frame_at(t3 + rev_at - 16.0)
+        t.frame_at(t3 + rev_at)
+        t.advance(between_frames_ms)
+        sfdesk::wide.folded.set(true)
+        for delta in [16.0, 32.0, 48.0, 64.0] {
+          let step = rev_at + delta
+          t.frame_at(t3 + step)
+          match sidebar_word_sample(t, "概览", near=near) {
+            Some(cur) => assert_sidebar_pinned(tag, "rev-close-\{late}", step, rest, cur)
+            Option::None => { if !(delta > 32.0) { panic("assertion failed at fold_once_wbtest.mbt:374: \{tag} rev-close-\{late} t=\{dmath::format_double_shortest(step)}: sidebar label missing unexpectedly") } }
+          }
+        }
+        fold_settle_from(t, t3 + rev_at)
+      }
     }
   }
 }
@@ -404,7 +455,7 @@ test "大屏: Open <-> Peek interpolates smoothly without pinning, and Peek <-> 
 
 ///|
 test "大屏: collapsing and unfolding Chats, Files and Settings sidebars keeps action band and list rows pinned" {
-  // h=750 also guards against `section_rows` flipping across the 720pt threshold mid-fold
+  // (h=750: past the 720pt a tall sidebar starts at)
   for cfg in [("win-c16-s2-z110", true, 16.0, 2.0, "110"), ("fs-c0-s2-z100", false, 0.0, 2.0, "100")] {
     let (tag, inset, corner, scale, zstr) = cfg
     let (t, src) = fold_steady_tester(inset, corner, scale, zstr, h=750.0)
@@ -484,7 +535,7 @@ test "大屏: collapsing and unfolding Chats, Files and Settings sidebars keeps 
                 match sidebar_word_sample(t, "返回会话") {
                   Some(rest_back) => {
 
-                    match sidebar_word_sample(t, "星火工作室") {
+                    match sidebar_word_sample(t, "外观") {
                       Some(rest_set) => {
 
                         let near_back = (rest_back.0 .0, rest_back.0 .1)
@@ -498,7 +549,7 @@ test "大屏: collapsing and unfolding Chats, Files and Settings sidebars keeps 
                             Some(cur) => assert_sidebar_pinned(tag, "settings-collapse-back", step, rest_back, cur)
                             Option::None => { if !(step > 16.0) { panic("assertion failed at fold_once_wbtest.mbt:526: \{tag}: settings back missing at t=\{dmath::format_double_shortest(step)}") } }
                           }
-                          match sidebar_word_sample(t, "星火工作室", near=near_set) {
+                          match sidebar_word_sample(t, "外观", near=near_set) {
                             Some(cur) => assert_sidebar_pinned(tag, "settings-collapse-row", step, rest_set, cur)
                             Option::None => { if !(step > 16.0) { panic("assertion failed at fold_once_wbtest.mbt:530: \{tag}: settings row missing at t=\{dmath::format_double_shortest(step)}") } }
                           }
@@ -513,7 +564,7 @@ test "大屏: collapsing and unfolding Chats, Files and Settings sidebars keeps 
                             Some(cur) => assert_sidebar_pinned(tag, "settings-expand-back", step, rest_back, cur)
                             Option::None => { if !(step < 160.0) { panic("assertion failed at fold_once_wbtest.mbt:541: \{tag}: settings back missing at expand t=\{dmath::format_double_shortest(step)}") } }
                           }
-                          match sidebar_word_sample(t, "星火工作室", near=near_set) {
+                          match sidebar_word_sample(t, "外观", near=near_set) {
                             Some(cur) => assert_sidebar_pinned(tag, "settings-expand-row", step, rest_set, cur)
                             Option::None => { if !(step < 160.0) { panic("assertion failed at fold_once_wbtest.mbt:545: \{tag}: settings row missing at expand t=\{dmath::format_double_shortest(step)}") } }
                           }
@@ -521,7 +572,7 @@ test "大屏: collapsing and unfolding Chats, Files and Settings sidebars keeps 
                         t.run_for(ui::move_most_ms)
                       }
                       _ => {
-                        panic("abort: fail at fold_once_wbtest.mbt:515: \{tag}: missing 星火工作室 in settings; words=\{repr_array(collections::arr_map(t.words(), fn(x) { repr_tuple([utf16::debug_quote(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), dmath::format_double_shortest(x.4), dmath::format_double_shortest(x.5)]) }))}")
+                        panic("abort: fail at fold_once_wbtest.mbt:515: \{tag}: missing 外观 in settings; words=\{repr_array(collections::arr_map(t.words(), fn(x) { repr_tuple([utf16::debug_quote(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), dmath::format_double_shortest(x.4), dmath::format_double_shortest(x.5)]) }))}")
                       }
                     }
                   }

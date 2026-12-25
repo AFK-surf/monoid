@@ -10,6 +10,7 @@
 import { test } from "node:test";
 import { pionBinary } from "../src/read/mb-reader.ts";
 import { compareUsagePage } from "./mb-reader-usage-page-fixture.ts";
+import { readerSkip } from "./prereq.ts";
 
-const skip = pionBinary() === null ? "the reader is not built here" : false;
-test("the reader reads the usage page as the worker does, its contexts kept", { skip }, () => compareUsagePage(true));
+const skip = readerSkip(pionBinary(), "the reader is not built here");
+test("the reader reads the usage page as the worker does, its contexts kept (zh, history, outflow, mutations)", { skip }, () => compareUsagePage(true, "a"));

@@ -1,6 +1,6 @@
 // Parity tests for `station/test/hub-tools.test.ts` remaining coverage:
 // - live `slack_api` write-owner guards (`apps.*` & another session's thread), `save_files`
-//   (hosted download + `hidden_by_limit` in `not_saved`), and multi-bot selection (`find_slack_connect_cfg`)
+//   (hosted download + `hidden_by_limit` in `not_saved`), and multi-bot selection (`pick_slack_bot`)
 // - full local & cross-station `chat_create` preset/effort inheritance (`create_chat_in_db` & `peer_create`)
 
 import "base_codec"
@@ -33,7 +33,8 @@ fn htsc_first(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> 
   }
 }
 
-test "parity(hub-tools): slack_api multi-bot selection and write-owner guards" {
+test "parity(hub-tools): slack_api multi-bot selection and write-owner guards" (w : World) {
+  station_sys::set_world(w)
   let dir = htsc_tmp_dir("slack-bots")
   let base = "http://127.0.0.1:9"
   let cfg = base_codec::json_stringify(base_codec::json_obj([
@@ -71,19 +72,19 @@ test "parity(hub-tools): slack_api multi-bot selection and write-owner guards" {
   let db = htsc_open_db(dir)
 
   // 1) Multi-bot selection: ambiguous runtime refuses listing cl (Claude bot) & team; unknown refused; name & id succeed.
-  match host_connects::find_slack_connect_cfg(dir, "", "", "chat", "claude", "ws1", "ws1") {
+  match host_connects::pick_slack_bot(host_connects::local_slack_bots(dir, "ws1", "ws1"), "", "", "claude") {
     Err(e) => debug_assert(e.contains("cl (Claude bot)") && e.contains("team"), "ambiguous bots listed: " + e)
     Ok(c) => panic("expected ambiguous error, got " + c.id)
   }
-  match host_connects::find_slack_connect_cfg(dir, "", "nobody", "chat", "claude", "ws1", "ws1") {
+  match host_connects::pick_slack_bot(host_connects::local_slack_bots(dir, "ws1", "ws1"), "nobody", "", "claude") {
     Err(e) => debug_assert(e.contains("nobody"), "unknown bot refused: " + e)
     Ok(c) => panic("expected unknown bot error, got " + c.id)
   }
-  match host_connects::find_slack_connect_cfg(dir, "", "Claude bot", "chat", "claude", "ws1", "ws1") {
+  match host_connects::pick_slack_bot(host_connects::local_slack_bots(dir, "ws1", "ws1"), "Claude bot", "", "claude") {
     Ok(c) => debug_assert(c.id == "cl", "selected by bot name: " + c.id)
     Err(e) => panic("select by name failed: " + e)
   }
-  match host_connects::find_slack_connect_cfg(dir, "", "gpt", "chat", "claude", "ws1", "ws1") {
+  match host_connects::pick_slack_bot(host_connects::local_slack_bots(dir, "ws1", "ws1"), "gpt", "", "claude") {
     Ok(c) => debug_assert(c.id == "gpt", "selected by bot id: " + c.id)
     Err(e) => panic("select by id failed: " + e)
   }
@@ -113,7 +114,8 @@ test "parity(hub-tools): slack_api multi-bot selection and write-owner guards" {
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
 }
 
-test "parity(hub-tools): local and cross-station chat_create preset, model, speed, and effort inheritance" {
+test "parity(hub-tools): local and cross-station chat_create preset, model, speed, and effort inheritance" (w : World) {
+  station_sys::set_world(w)
   let dir = htsc_tmp_dir("chat-create-pe")
   let cfg = base_codec::json_stringify(base_codec::json_obj([
     ("profiles", base_codec::json_arr([
@@ -256,6 +258,7 @@ test "parity(hub-tools): local and cross-station chat_create preset, model, spee
     args: "{}",
     id: "2",
     done: host_http::Pending::headed(done_ch),
+    box: None,
     plane: None,
     upkeep: None,
     xshare: None,

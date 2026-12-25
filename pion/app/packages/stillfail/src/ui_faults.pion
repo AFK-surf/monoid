@@ -55,6 +55,10 @@ fn ui_fault_category(said : String) -> String {
   if said.starts_with("shared: ") {
     return "shared key conflict"
   }
+  if said.starts_with("style_node at ") &&
+  (said.ends_with(" is negative") || said.ends_with(" is NaN") || said.ends_with("=Exact(NaN)")) {
+    return "style token invalid"
+  }
   if said == "chat sent unseen: listed=0 row=0 staged=0 held=0 sending=0" {
     return "chat sent unseen: listed=0 row=0 staged=0 held=0 sending=0"
   }

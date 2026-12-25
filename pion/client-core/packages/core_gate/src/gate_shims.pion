@@ -1,0 +1,56 @@
+// Local forwarders to `gate_session` so `core_gate`'s suites keep their existing helper names.
+import "base_codec"
+import "effect"
+import "gate_session"
+import "shell"
+import "sync"
+
+fn j_get(j : base_codec::Json, k : String) -> base_codec::Json { gate_session::j_get(j, k) }
+fn j_s(j : base_codec::Json, k : String) -> String { gate_session::j_s(j, k) }
+fn j_os(j : base_codec::Json, k : String) -> Option[String] { gate_session::j_os(j, k) }
+fn j_b(j : base_codec::Json, k : String) -> Bool { gate_session::j_b(j, k) }
+fn j_i(j : base_codec::Json, k : String) -> Int { gate_session::j_i(j, k) }
+fn j_i64(j : base_codec::Json, k : String) -> Int64 { gate_session::j_i64(j, k) }
+fn get_arr(j : base_codec::Json, k : String) -> Array[base_codec::Json] { gate_session::get_arr(j, k) }
+fn js(s : String) -> base_codec::Json { gate_session::js(s) }
+fn ji(n : Int) -> base_codec::Json { gate_session::ji(n) }
+fn ji64(n : Int64) -> base_codec::Json { gate_session::ji64(n) }
+fn jb(b : Bool) -> base_codec::Json { gate_session::jb(b) }
+fn jarr(xs : Array[base_codec::Json]) -> base_codec::Json { gate_session::jarr(xs) }
+fn jobj(fs : Array[(String, base_codec::Json)]) -> base_codec::Json { gate_session::jobj(fs) }
+fn ok_resp(v : base_codec::Json) -> String { gate_session::ok_resp(v) }
+fn err_resp(msg : String) -> String { gate_session::err_resp(msg) }
+fn as_text(j : base_codec::Json) -> String { gate_session::as_text(j) }
+fn as_arr(j : base_codec::Json) -> Array[base_codec::Json] { gate_session::as_arr(j) }
+fn fields(j : base_codec::Json) -> Array[(String, base_codec::Json)] { gate_session::fields(j) }
+fn get_str_arr(j : base_codec::Json, k : String) -> Array[String] { gate_session::get_str_arr(j, k) }
+fn patch(j : base_codec::Json, changes : Array[(String, base_codec::Json)]) -> base_codec::Json { gate_session::patch(j, changes) }
+fn omit(j : base_codec::Json, k : String) -> base_codec::Json { gate_session::omit(j, k) }
+fn has(j : base_codec::Json, k : String) -> Bool { gate_session::has(j, k) }
+fn encoded(j : base_codec::Json) -> String { gate_session::encoded(j) }
+fn decoded(s : String) -> Result[base_codec::Json, String] { gate_session::decoded(s) }
+fn by_field(xs : Array[base_codec::Json], k : String, v : base_codec::Json) -> base_codec::Json { gate_session::by_field(xs, k, v) }
+fn event(st : String, name : String, body : base_codec::Json) -> base_codec::Json { gate_session::event(st, name, body) }
+fn attach(st : String, ws : String, online : Bool) -> base_codec::Json { gate_session::attach(st, ws, online) }
+fn fail(msg : String) -> Result[Unit, String] { gate_session::fail(msg) }
+fn ensure(cond : Bool, msg : String) -> Result[Unit, String] { gate_session::ensure(cond, msg) }
+fn joined(xs : Array[String], sep : String) -> String { gate_session::joined(xs, sep) }
+fn in_list(xs : Array[String], v : String) -> Bool { gate_session::in_list(xs, v) }
+fn gs_is_word(c : Int) -> Bool { gate_session::gs_is_word(c) }
+fn gs_first_word(sql : String) -> String { gate_session::gs_first_word(sql) }
+fn gs_norm_ws(sql : String) -> String { gate_session::gs_norm_ws(sql) }
+fn gs_writes(sql : String) -> Bool { gate_session::gs_writes(sql) }
+fn gate_shell(rt : effect::Runtime, gs : gate_session::GateSql) -> shell::Shell { gate_session::gate_shell(rt, gs) }
+fn frame_told(core : sync::ClientCore, tally : Bool, links : Bool, now : Bool) -> Unit { gate_session::frame_told(core, tally, links, now) }
+fn vw_open(gs : gate_session::GateSql, args : base_codec::Json) -> Result[gate_session::ViewWorkSession, String] { gate_session::vw_open(gs, args) }
+fn put_field(j : base_codec::Json, k : String, v : base_codec::Json) -> Unit { gate_session::put_field(j, k, v) }
+fn address(s : base_codec::Json) -> String { gate_session::address(s) }
+fn pc_topic(name : String) -> base_codec::Json { gate_session::pc_topic(name) }
+fn pc_target(name : String, id : String) -> base_codec::Json { gate_session::pc_target(name, id) }
+fn detail() -> base_codec::Json { gate_session::detail() }
+fn with_cursor(t : base_codec::Json, cursor : base_codec::Json) -> base_codec::Json { gate_session::with_cursor(t, cursor) }
+fn window(rows : Int, cursor : base_codec::Json) -> base_codec::Json { gate_session::window(rows, cursor) }
+fn pc_read(s : gate_session::ViewWorkSession, t : base_codec::Json) -> Result[gate_session::PcRead, String] { gate_session::pc_read(s, t) }
+fn pc_cursor(s : gate_session::ViewWorkSession, key : base_codec::Json) -> Result[base_codec::Json, String] { gate_session::pc_cursor(s, key) }
+fn pc_open(gs : gate_session::GateSql, xs : Array[base_codec::Json], now : Int64) -> Result[gate_session::ViewWorkSession, String] { gate_session::pc_open(gs, xs, now) }
+fn pc_reads(s : gate_session::ViewWorkSession, whole : Bool) -> Result[(base_codec::Json, Array[(String, base_codec::Json)]), String] { gate_session::pc_reads(s, whole) }

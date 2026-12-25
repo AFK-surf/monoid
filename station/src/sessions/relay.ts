@@ -187,8 +187,38 @@ export function mentioned(note: string, people: readonly Member[], mention: (id:
   return out;
 }
 
-/// Relays a chat by `relayer`, with their `note`.
-export async function relay(hub: Hub, thread: ThreadRow, relayer: Relayer, target: RelayTarget, note: string): Promise<Relayed> {
+/// A relay whose first message may have been posted there or not: no answer of the platform's, or one that does not say.
+export class RelayUnknown extends Error {}
+/// A relay posted there (`there`: where) and not written here.
+export class RelayNotKept extends Error {
+  readonly there: { channel: string; threadTs: string; to: string; place: string; link: string | null };
+  constructor(message: string, there: RelayNotKept["there"]) {
+    super(message);
+    this.there = there;
+  }
+}
+
+/// Slack's refusals of a post that say nothing was posted (host_sessions `is_slack_definite_refusal_err`).
+const SLACK_REFUSED = new Set(["invalid_auth", "account_inactive", "token_revoked", "missing_scope", "not_in_channel", "channel_not_found", "is_archived"]);
+/// What a refusal before anything was sent says, here or by the station that runs the connect (host_sessions
+/// `is_relay_definite_refusal_err`).
+const REFUSED_STARTS = ["forbidden:", "invalid:", "unsupported:"];
+const REFUSED_WORDS = [
+  "connect_refused:", "that connect has no such call", "that connect does not run on this station", "workspace mismatch", "single-session",
+  "missing app credentials", "cannot attach an interactive card", "no longer supports begin", "changed concurrently",
+];
+/// Whether posting failed with nothing posted, for certain: any other failure may have come after it was.
+export function relayRefused(message: string): boolean {
+  if (message.startsWith("posted in part: ")) return false;
+  const slack = /^slack chat\.postMessage: (\S+)$/.exec(message);
+  if (slack !== null) return SLACK_REFUSED.has(slack[1]!);
+  const low = message.toLowerCase();
+  return low === "nothing to post" || REFUSED_STARTS.some((w) => low.startsWith(w)) || REFUSED_WORDS.some((w) => low.includes(w));
+}
+
+/// Relays a chat by `relayer`, with their `note`. `once`: `begin` is told just before the first message is posted
+/// there, which it is not where that throws; `kept` its answer, in the transaction that writes that message here.
+export async function relay(hub: Hub, thread: ThreadRow, relayer: Relayer, target: RelayTarget, note: string, once: { begin?: () => void; kept?: (relayed: Relayed) => void } = {}): Promise<Relayed> {
   const by = relayer.name;
   const session = agentOf(hub, thread);
   const { c, existing, channel, place } = await targetOf(connectsFor(hub, session), target);
@@ -216,20 +246,36 @@ export async function relay(hub: Hub, thread: ThreadRow, relayer: Relayer, targe
   const openingCode = code("station.relay.opening", { who, chat: from });
   const head = render(openingCode, lang);
   const opening = head + (said === "" ? "" : `\n\n${said}`);
+  once.begin?.();
   // (a group space's conversation is a topic of its own, called as the chat is)
-  const begun = existing !== null ? { thread: existing, ts: await c.chat.post(existing, opening, []) } : await c.chat.begin!(channel, opening, title);
-  const there = hub.store.openThread(surface, begun.thread.channel, begun.thread.threadTs, null, by);
-  hub.store.noteRelayed(c.id, channel);
-  hub.store.joinThread(there.id, session, c.id);
-  // Kept as the station's words there; the agent hears of it in its notice below, not as a message.
-  const notice = said === "" ? openingCode : restingAt(openingCode, head.length + 2);
-  hub.store.insertMessage({ thread: there.id, ts: begun.ts, authorKind: STATION_AUTHOR, author: STATION_AUTHOR, text: opening, attachments: [], notice });
-  // The agent's first post there goes into it, so people see what it is about without opening the thread.
-  const into = c.chat.edit !== undefined;
-  if (into) hub.openings.set(there.id, { session, ts: begun.ts, text: opening, notice });
+  const begun = await (existing !== null
+    ? (c.chat.postWithMeta ? c.chat.postWithMeta(existing, opening, []).then((out) => ({ thread: existing, ts: out.ts, links: out.links })) : c.chat.post(existing, opening, []).then((ts) => ({ thread: existing, ts, links: undefined })))
+    : c.chat.begin!(channel, opening, title)).catch((error: Error) => {
+    throw relayRefused(error.message) ? error : new RelayUnknown(error.message, { cause: error });
+  });
+  if (!begun?.thread?.channel || !begun.ts) throw new RelayUnknown("the platform gave no thread for the message");
   const to = threadAddress(begun.thread.channel, begun.thread.threadTs);
   const link = c.chat.permalink?.(begun.thread) ?? null;
   const name: NoticeArg = existing !== null ? code("station.relay.threadIn", { place: placeName(place) }) : placeName(place);
+  const shownPlace = typeof name === "string" ? name : render(name, lang);
+  // Kept as the station's words there; the agent hears of it in its notice below, not as a message.
+  const notice = said === "" ? openingCode : restingAt(openingCode, head.length + 2);
+  // The agent's first post there goes into it, so people see what it is about without opening the thread.
+  const into = c.chat.edit !== undefined;
+  let relayed: Relayed;
+  try {
+    const there = hub.store.openThread(surface, begun.thread.channel, begun.thread.threadTs, null, by);
+    if (begun.links) hub.store.setThreadLinks(there.id, begun.links);
+    hub.store.noteRelayed(c.id, channel);
+    hub.store.joinThread(there.id, session, c.id);
+    relayed = { thread: there.id, to, place: shownPlace, link };
+    const done = relayed;
+    hub.store.insertMessage({ thread: there.id, ts: begun.ts, authorKind: STATION_AUTHOR, author: STATION_AUTHOR, text: opening, attachments: [], notice }, undefined, () => once.kept?.(done));
+    if (into) hub.openings.set(there.id, { session, ts: begun.ts, text: opening, notice });
+  } catch (error) {
+    log.error("hub", "a relay posted there is not written here", { thread: thread.id, session, connect: c.id, to, error: (error as Error).message });
+    throw new RelayNotKept((error as Error).message, { channel: begun.thread.channel, threadTs: begun.thread.threadTs, to, place: shownPlace, link });
+  }
   // Said in the chat it came from, for its people: where it went on (one linked a Markdown link, its label in each
   // reader's words where they are the station's).
   const placeArg = link !== null ? linked(name, link) : name;
@@ -238,7 +284,13 @@ export async function relay(hub: Hub, thread: ThreadRow, relayer: Relayer, targe
     const notice = code("station.relay.relayed", { who: by, place: placeArg });
     const text = `↗ ${render(notice, lang)}`;
     try {
-      const ts = await hub.chat(here.connect).post({ channel: thread.channel, threadTs: thread.threadTs }, markNotice(text), []);
+      const originChat = hub.chat(here.connect);
+      let ts: string;
+      if (originChat.postWithMeta) {
+        const out = await originChat.postWithMeta({ channel: thread.channel, threadTs: thread.threadTs }, markNotice(text), []);
+        ts = out.ts;
+        if (out.links) hub.store.setThreadLinks(thread.id, out.links);
+      } else ts = await originChat.post({ channel: thread.channel, threadTs: thread.threadTs }, markNotice(text), []);
       hub.store.insertMessage({ thread: thread.id, ts, authorKind: STATION_AUTHOR, author: STATION_AUTHOR, text, attachments: [], notice });
     } catch (error) {
       log.warn("hub", "a relay was not said in the chat it came from", { thread: thread.id, error: (error as Error).message });
@@ -264,5 +316,5 @@ export async function relay(hub: Hub, thread: ThreadRow, relayer: Relayer, targe
       `${said === "" ? "" : `Their note: ${JSON.stringify(said)}. `}Keep answering the chat it came from too.`,
   );
   log.info("hub", "chat relayed", { thread: thread.id, session, connect: c.id, to });
-  return { thread: there.id, to, place: typeof name === "string" ? name : render(name, lang), link };
+  return relayed;
 }

@@ -1,0 +1,282 @@
+// Wave 46 tests (real SQLite + real builders_replica + libstillfail_shell):
+// - the runs a look at the sessions told found at rest (`SealedTrRun`) are kept in `export.db`, taken as found before by
+//   the next exporter of the replica too, each looked at again as it is taken (a file added or a database written while
+//   none ran has it looked at whole), a row that cannot be read let go of;
+// - `forget` empties them, a generation begun again in one workspace drops its rows alone, another exporter's commit to
+//   `export.db` has the next pass empty them;
+// - `sources` reads the rows of the hashes asked by hash (in path order, each once), a hash no transcript row names let
+//   go of without reading every row of `transcript_files` (`chunk_origins`).
+
+import "builders_core"
+import "builders_replica"
+import "host_native"
+import "host_shim"
+import "js_json"
+import "sql_db"
+import "station_sys"
+
+// A replica of a session `key` with AGY runs `olds` at rest (`files` brain notes each) and the current one `cur`,
+// exported whole, its directories taken as settled: its data directory, store, replica and exporter.
+fn rw46_setup(name : String, key : String, olds : Array[String], files : Int) -> (String, String, sql_db::Db, String, builders_replica::Exporter) {
+  let (_parent, data) = rw3_tmp(name)
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let _ = rw3_insert_chat(db, data, key, None, 0)
+  for cid in olds {
+    rw40_agy_run(db, data, key, cid, files, false)
+  }
+  rw40_agy_run(db, data, key, "cur", files, false)
+  rw40_set_current(db, key, "cur")
+  let rep = data + "/replica"
+  let exp = rw46_open(db_path, rep, data, [])
+  let _ = rw3_drain(exp, rw3_nothing_told())
+  (data, db_path, db, rep, exp)
+}
+
+// An exporter of the replica `rep` as a process starting would open it, with the workspaces `more` beside the home one.
+fn rw46_open(db_path : String, rep : String, data : String, more : Array[(String, String)]) -> builders_replica::Exporter {
+  let exp = rw20_exporter(builders_core::ShellClient::new(), db_path, rep, data)
+  if more.length() > 0 {
+    let places : Array[(String, String)] = [(RW3_HOME, "laptop")]
+    for m in more {
+      places.push(m)
+    }
+    exp.set_places(rw3_places(places))
+  }
+  exp.set_dir_stamp_age_sec(secs=3L)
+  exp
+}
+
+fn rw46_rows(exp : builders_replica::Exporter) -> Int {
+  match exp.sealed_tr_rows() {
+    Ok(n) => n
+    Err(e) => panic("sealed_tr_rows: " + e)
+  }
+}
+
+// Another connection's write to `export.db`.
+fn rw46_write(rep : String, sql : String, params : Array[base_codec::Json]) -> Unit {
+  let db = match sql_db::Db::attach(rep + "/export.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  debug_assert(db.run(sql, params).is_ok(), "write export.db: " + sql)
+  db.close()
+}
+
+// `path` written as it is, unsynced (the test's own files, many).
+fn rw46_put_file(path : String, body : String) -> Unit {
+  let fd = builders_replica::c_open(path, false)
+  debug_assert(fd >= 0 && builders_replica::c_write(fd, body.to_bytes()) == 0 && builders_replica::c_close(fd) == 0, "write " + path)
+}
+
+fn rw46_done(exp : builders_replica::Exporter, db : sql_db::Db) -> Unit {
+  exp.close()
+  db.close()
+  host_native::release_shell()
+}
+
+test "w46 builders-replica: runs kept at rest are taken as found by the next exporter of the replica, one changed while none ran looked at whole" (w : World) {
+  host_shim::set_world(w)
+  let key = "chat:restart"
+  let files = 6
+  let olds = ["old-0", "old-1", "old-2", "old-3"]
+  let (data, db_path, db, rep, exp) = rw46_setup("w46-restart", key, olds, files)
+  let cli = rw40_cli(data)
+  let _ = rw40_look(exp, key)
+  debug_assert(exp.tr_runs_sealed() == 4 && rw46_rows(exp) == 4, "the runs at rest kept, in export.db too: " + rw46_rows(exp).to_string())
+  // (at rest: nothing of them written again)
+  let skipped = exp.tr_runs_sealed_skipped()
+  let _ = rw40_look(exp, key)
+  debug_assert(exp.tr_runs_sealed_skipped() - skipped == 4 && rw46_rows(exp) == 4, "taken as found, the rows as they were")
+  exp.close()
+
+  // The next process: the runs taken as found by its first look, the current one's rows alone read.
+  let exp2 = rw46_open(db_path, rep, data, [])
+  let (_, asked2, _) = rw40_look(exp2, key)
+  debug_assert(exp2.last_diag().tr_mode == "sessions", "a look at the sessions told: " + exp2.last_diag().tr_mode)
+  debug_assert(exp2.tr_runs_sealed_skipped() == 4, "every old run taken as found after the restart: " + exp2.tr_runs_sealed_skipped().to_string())
+  debug_assert(exp2.tr_runs_sealed() == 4, "kept: " + exp2.tr_runs_sealed().to_string())
+  debug_assert(asked2 <= files + 3, "the current run's rows alone: " + asked2.to_string())
+  exp2.close()
+
+  // While none runs: a note added to one run, another's database written.
+  let added = cli + "/brain/old-1/added.md"
+  rw20_write(added, "added to old-1 while no exporter ran", 1699990000.0)
+  let db2 = cli + "/conversations/old-2.db"
+  rw20_write(db2, "db of old-2, written while no exporter ran", 1699990500.0)
+  let exp3 = rw46_open(db_path, rep, data, [])
+  let (_, asked3, _) = rw40_look(exp3, key)
+  debug_assert(exp3.tr_runs_sealed_skipped() == 2, "the two unchanged taken as found: " + exp3.tr_runs_sealed_skipped().to_string())
+  debug_assert(asked3 >= 2 * files, "the two changed looked at whole: " + asked3.to_string())
+  debug_assert(rw20_rows(rep, added) == 1, "the note added found")
+  debug_assert(rw20_row_size(rep, db2) == "db of old-2, written while no exporter ran".length(), "the database written packed again")
+  debug_assert(exp3.tr_runs_sealed() == 2 && rw46_rows(exp3) == 2, "the two changed let go of, in export.db too: " + rw46_rows(exp3).to_string())
+  let _ = rw40_look(exp3, key)
+  debug_assert(exp3.tr_runs_sealed() == 4 && rw46_rows(exp3) == 4, "both kept again once at rest: " + rw46_rows(exp3).to_string())
+
+  // A row that cannot be read is let go of, the run looked at whole and kept again.
+  exp3.close()
+  rw46_write(rep, "UPDATE sealed_tr_runs SET v = '{bad' WHERE id = 'old-3'", [])
+  let exp4 = rw46_open(db_path, rep, data, [])
+  let _ = rw40_look(exp4, key)
+  debug_assert(exp4.tr_runs_sealed_skipped() == 3, "the three readable taken as found: " + exp4.tr_runs_sealed_skipped().to_string())
+  debug_assert(exp4.tr_runs_sealed() == 4 && rw46_rows(exp4) == 4, "the one unreadable kept again: " + rw46_rows(exp4).to_string())
+  debug_assert(rw7_count_rows(rep + "/export.db", "SELECT COUNT(*) AS n FROM sealed_tr_runs WHERE v = '{bad'") == 0, "its row written again")
+
+  // A row of a generation of the workspace not the current one (begun again by an exporter that kept none of them, its
+  // rows left as they were) is let go of.
+  exp4.close()
+  rw46_write(rep, "UPDATE sealed_tr_runs SET v = replace(v, '{\"g\":\"', '{\"g\":\"before-') WHERE id = 'old-0'", [])
+  let exp5 = rw46_open(db_path, rep, data, [])
+  let _ = rw40_look(exp5, key)
+  debug_assert(exp5.tr_runs_sealed_skipped() == 3, "the three of this generation taken as found: " + exp5.tr_runs_sealed_skipped().to_string())
+  debug_assert(rw7_count_rows(rep + "/export.db", "SELECT COUNT(*) AS n FROM sealed_tr_runs WHERE v LIKE '%before-%'") == 0, "its row let go of")
+  rw46_done(exp5, db)
+}
+
+test "w46 builders-replica: forget empties the runs kept at rest, a generation begun again drops its workspace's alone, another exporter's commit has the next pass empty them" (w : World) {
+  host_shim::set_world(w)
+  let key = "chat:home"
+  let key_b = "chat:b"
+  let files = 3
+  let (data, db_path, db, rep, exp0) = rw46_setup("w46-forget", key, ["h-0", "h-1"], files)
+  exp0.close()
+  let _ = rw3_insert_chat(db, data, key_b, Some("ws-b"), 0)
+  rw40_agy_run(db, data, key_b, "b-0", files, false)
+  rw40_agy_run(db, data, key_b, "b-1", files, false)
+  rw40_agy_run(db, data, key_b, "b-cur", files, false)
+  rw40_set_current(db, key_b, "b-cur")
+  let exp = rw46_open(db_path, rep, data, [("ws-b", "b")])
+  let _ = rw3_drain(exp, rw3_nothing_told())
+  let both = rw20_only([key, key_b])
+  let _ = rw3_drain(exp, both)
+  let _ = rw3_drain(exp, both)
+  let rows_of = fn(ws : String) -> Int { rw7_count_rows(rep + "/export.db", "SELECT COUNT(*) AS n FROM sealed_tr_runs WHERE ws = '" + ws + "'") }
+  debug_assert(rows_of(RW3_HOME) == 2 && rows_of("ws-b") == 2, "each workspace's runs kept: " + rows_of(RW3_HOME).to_string() + " " + rows_of("ws-b").to_string())
+
+  // ws-b's generation gone: begun again (its transcripts swept whole), its rows dropped, the home workspace's kept and
+  // taken as found by the look after.
+  brd_rm_rf(rep + "/own/ws-b")
+  let _ = rw3_drain(exp, both)
+  debug_assert(rows_of("ws-b") == 0, "ws-b's rows dropped with its generation: " + rows_of("ws-b").to_string())
+  debug_assert(rows_of(RW3_HOME) == 2, "the home workspace's kept: " + rows_of(RW3_HOME).to_string())
+  let skipped = exp.tr_runs_sealed_skipped()
+  let _ = rw3_drain(exp, both)
+  debug_assert(exp.tr_runs_sealed_skipped() - skipped == 2, "the home workspace's taken as found: " + (exp.tr_runs_sealed_skipped() - skipped).to_string())
+  debug_assert(rows_of("ws-b") == 2, "ws-b's kept again once at rest: " + rows_of("ws-b").to_string())
+
+  // Another exporter's commit (here a row of its own): the next pass empties the table, every run looked at whole.
+  rw46_write(rep, "INSERT INTO sealed_tr_runs (ws, session, runtime, profile, id, v) VALUES ('ws-home', 'chat:ghost', 'agy', 'p1', 'gone', '{}')", [])
+  let skipped2 = exp.tr_runs_sealed_skipped()
+  let _ = rw3_drain(exp, both)
+  debug_assert(exp.tr_runs_sealed_skipped() == skipped2, "no run taken as found by the pass after: " + (exp.tr_runs_sealed_skipped() - skipped2).to_string())
+  debug_assert(rw7_count_rows(rep + "/export.db", "SELECT COUNT(*) AS n FROM sealed_tr_runs WHERE session = 'chat:ghost'") == 0, "the table emptied")
+  debug_assert(rows_of(RW3_HOME) == 2 && rows_of("ws-b") == 2, "each kept again by the look")
+
+  // `forget` (new generations): the table empty.
+  match exp.new_generations(1700000000001.0) {
+    Ok(()) => ()
+    Err(e) => panic("new_generations: " + e)
+  }
+  debug_assert(rw46_rows(exp) == 0 && exp.tr_runs_sealed() == 0, "forget empties the table: " + rw46_rows(exp).to_string())
+  rw46_done(exp, db)
+}
+
+test "w46 builders-replica: sources reads the rows of the hashes asked by hash, in path order, and lets go of one no transcript names without reading every row" (w : World) {
+  host_shim::set_world(w)
+  let key = "chat:sources"
+  let (data, _db_path, db, rep, exp) = rw46_setup("w46-sources", key, ["s-0"], 2)
+  let dir = data + "/attachments"
+  debug_assert(station_sys::mkdir_p(dir), "mkdir attachments")
+  // 250 hashes: each a path gone (`a-`, first by path) and, two in three, one there (`b-`); 3000 rows of others.
+  let hashes : Array[String] = []
+  let expected : Map[String, String] = Map::new()
+  let put = "INSERT INTO files (path, size, mtime, hash) VALUES (?, 1, 0, ?)"
+  let st = match sql_db::Db::attach(rep + "/export.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  // (one transaction: the rows as another exporter's commit)
+  let wrote = st.tx_err(
+    fn(_t : sql_db::Db) -> Result[Unit, String] {
+      for i in 0..<250 {
+        let h = "hash-" + (1000 + i).to_string()
+        hashes.push(h)
+        debug_assert(st.run(put, [base_codec::json_str(dir + "/a-" + i.to_string()), base_codec::json_str(h)]).is_ok(), "row a")
+        if i % 3 != 0 {
+          let there = dir + "/b-" + i.to_string()
+          rw46_put_file(there, "attachment " + i.to_string())
+          debug_assert(st.run(put, [base_codec::json_str(there), base_codec::json_str(h)]).is_ok(), "row b")
+          expected.set(h, there)
+        }
+      }
+      for i in 0..<3000 {
+        debug_assert(st.run(put, [base_codec::json_str(dir + "/other-" + i.to_string()), base_codec::json_str("other-" + i.to_string())]).is_ok(), "row other")
+      }
+      Ok(())
+    },
+    fn(e : sql_db::SqlError) -> String { e.message },
+  )
+  debug_assert(wrote.is_ok(), "rows written")
+  st.close()
+  // (the refs read again by a look after that commit)
+  let _ = rw40_look(exp, key)
+  debug_assert(!exp.chunk_origins_loaded(), "no transcript row read for chunk origins yet")
+  let check = fn(asked : Array[String], label : String) -> Unit {
+    let srcs = rw7_ask_sources(exp, asked)
+    let mut n = 0
+    match srcs {
+      js_json::JValue::Obj(fields) => n = fields.length()
+      _ => panic("sources answer")
+    }
+    let said : Map[String, Bool] = Map::new()
+    for h in asked {
+      if said.contains(h) {
+        continue
+      }
+      said.set(h, true)
+      match (rcc_source(srcs, h), expected.get(h)) {
+        (Some(p), Some(want)) => debug_assert(p == want, label + ": " + h + " at " + p)
+        (None, None) => ()
+        (got, _) => panic(label + ": " + h + " " + got.unwrap_or("none"))
+      }
+    }
+    let mut want_n = 0
+    for h in said.keys() {
+      if expected.contains(h) {
+        want_n += 1
+      }
+    }
+    debug_assert(n == want_n, label + ": each found once, " + n.to_string() + " of " + want_n.to_string())
+  }
+  // Past `TR_KEYS_CHUNK`, each asked again among them.
+  let twice : Array[String] = []
+  for h in hashes {
+    twice.push(h)
+  }
+  for i in 0..<hashes.length() {
+    if i % 7 == 0 {
+      twice.push(hashes[i])
+    }
+  }
+  check(twice, "250 with some twice")
+  let steps = exp.last_sources_steps()
+  debug_assert(steps < 3000, "the rows of the hashes asked alone: " + steps.to_string() + " steps")
+  debug_assert(!exp.chunk_origins_loaded(), "the hashes gone let go of without reading every transcript row")
+  // A few, as one by one before.
+  check([hashes[0], hashes[1], hashes[2], hashes[1], "hash-none"], "a few")
+  // Past `SOURCES_INDEX_MOST`: the whole table read once, the same answer.
+  let many : Array[String] = []
+  for h in hashes {
+    many.push(h)
+  }
+  for i in 0..<1800 {
+    many.push("unknown-" + i.to_string())
+  }
+  check(many, "2050")
+  debug_assert(exp.last_sources_steps() >= 3000, "the whole table read: " + exp.last_sources_steps().to_string())
+  debug_assert(!exp.chunk_origins_loaded(), "still no transcript row read for chunk origins")
+  rw46_done(exp, db)
+}

@@ -1,0 +1,83 @@
+// Regression tests ensuring Vibe runtime does not clear unread on `live` phase `requesting`
+// (unread for Vibe must only be cleared by matching-id `steerRead`).
+
+import "base_codec"
+import "effect"
+import "sessions_core"
+
+test "vibe_steer_unread: phase requesting does not clear unread for vibe, only steerRead clears it" {
+  let s = r2_new()
+  let a = s.actors.actor("s-vibe", "vibe")
+  let g = Agent::{ generation: 1, handle: 7 }
+  a.agent = Some(g)
+  a.turn = Some(sr_make_turn("t1", Some(base_codec::json_obj([("kind", sessions_core::jstr("waiting"))]))))
+  let cur = s.actors.current
+  let d1 = Delivery::{
+    pending: [sr_make_msg(1, 10, "100.1", "h1")],
+    text: "mid-turn steer for vibe",
+    widgets: base_codec::json_null(),
+  }
+  cur.spawn_work(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    cur.enqueue_k(a, fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      cur.pump_steer_k(a, g, Some(g), d1, tk)
+    }, k)
+  })
+  s.drive(sr_ok_handler)
+
+  assert_run(a.unread.length() == 1, "expected 1 unread after vibe steer")
+  assert_run(a.steered_unread.length() == 1, "expected 1 steered_unread after vibe steer")
+
+  // `phase: requesting` MUST NOT clear unread for Vibe.
+  s.actors.heard(
+    "{\"event\":{\"type\":\"live\",\"event\":{\"kind\":\"phase\",\"phase\":\"requesting\"}},\"actor\":\"s-vibe\",\"generation\":1,\"now\":2000}",
+    s.disp,
+  )
+  s.drive(sr_ok_handler)
+
+  assert_run(a.unread.length() == 1, "vibe phase requesting must NOT clear unread, got " + a.unread.length().to_string())
+  assert_run(
+    a.steered_unread.length() == 1,
+    "vibe phase requesting must NOT clear steered_unread, got " + a.steered_unread.length().to_string(),
+  )
+  assert_run(a.steer_batches.length() == 1, "vibe phase requesting must NOT drop steer_batches")
+
+  // Matching `steerRead` clears unread cleanly.
+  s.actors.heard("{\"event\":{\"type\":\"steerRead\"},\"actor\":\"s-vibe\",\"generation\":1,\"now\":2100}", s.disp)
+  s.drive(sr_ok_handler)
+
+  assert_run(a.unread.length() == 0, "steerRead must clear vibe unread, got " + a.unread.length().to_string())
+  assert_run(
+    a.steered_unread.length() == 0,
+    "steerRead must clear vibe steered_unread, got " + a.steered_unread.length().to_string(),
+  )
+}
+
+test "vibe_steer_unread: non-vibe runtime still clears unread on phase requesting" {
+  let s = r2_new()
+  let a = s.actors.actor("s-claude", "claude")
+  let g = Agent::{ generation: 1, handle: 8 }
+  a.agent = Some(g)
+  a.turn = Some(sr_make_turn("t1", None))
+  let cur = s.actors.current
+  let d1 = Delivery::{
+    pending: [sr_make_msg(1, 11, "101.1", "h2")],
+    text: "mid-turn steer for claude",
+    widgets: base_codec::json_null(),
+  }
+  cur.spawn_work(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    cur.enqueue_k(a, fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      cur.pump_steer_k(a, g, Some(g), d1, tk)
+    }, k)
+  })
+  s.drive(sr_ok_handler)
+
+  assert_run(a.unread.length() == 1, "expected 1 unread after claude steer")
+
+  s.actors.heard(
+    "{\"event\":{\"type\":\"live\",\"event\":{\"kind\":\"phase\",\"phase\":\"requesting\"}},\"actor\":\"s-claude\",\"generation\":1,\"now\":2000}",
+    s.disp,
+  )
+  s.drive(sr_ok_handler)
+
+  assert_run(a.unread.length() == 0, "non-vibe phase requesting must still clear unread")
+}

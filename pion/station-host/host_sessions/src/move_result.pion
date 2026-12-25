@@ -1,0 +1,74 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+
+// Recover only this chat, using the same absolute deadline as startup. Moved also
+// runs on departure, so ignore handed, archived and still incoming copies.
+fn restore_moved_wait(db : sql_db::Db, owner : TurnOwner, key : String, now_wall_ms : Int64, now_mono_ms : Int64) -> Unit {
+  match db.first("SELECT s.key, t.outcome, t.detail, t.declared, t.wait_seconds, t.ended_at, t.wait_watch FROM sessions s JOIN turns t ON t.id=(SELECT id FROM turns WHERE session_key=s.key ORDER BY started_at DESC, rowid DESC LIMIT 1) WHERE s.key=?1 AND s.running=0 AND " + INBOX_SESSION_LIVE + " AND t.ended_at IS NOT NULL AND (t.declared='waiting' OR (t.outcome='failed' AND t.detail LIKE 'rate_limit:%'))", [base_codec::json_str(key)]) {
+    Ok(Some(row)) => restore_wait_row(owner, row, now_wall_ms, now_mono_ms)
+    _ => ()
+  }
+}
+
+// Once B starts a turn (including a timeout), a late result from A must not
+// start another. Check the live workspace and the original turn on the actor.
+fn accept_move_result(db : sql_db::Db, owner : TurnOwner, ws : String, home : String, raw : String, now : Int64) -> Bool {
+  let req = match base_codec::json_parse(raw) { Ok(r) => r; Err(_) => return false }
+  let key = field(req, "session")
+  let turn = field(req, "turn")
+  let text = field(req, "text")
+  if prop(req, "call") is Bool(true) { return accept_moved_answer(db, owner, ws, home, req, now) }
+  if ws == "" || ws != field(req, "workspace") || key == "" || turn == "" || text == "" { return false }
+  match db.first("SELECT 1 FROM sessions s JOIN moved_notes n ON n.session=s.key WHERE s.key=?1 AND COALESCE(NULLIF(s.ws,''),?2)=?3 AND n.told_at IS NULL AND (SELECT id FROM turns WHERE session_key=s.key ORDER BY started_at DESC, rowid DESC LIMIT 1)=?4 AND " + INBOX_SESSION_LIVE, [base_codec::json_str(key), base_codec::json_str(home), base_codec::json_str(ws), base_codec::json_str(turn)]) {
+    Ok(Some(_)) => ()
+    _ => return false
+  }
+  for note in owner.notices.pending.get(key).unwrap_or([]) {
+    if note.text == text { return false }
+  }
+  match owner.notices.push(db, key, text, now) {
+    Ok(true) => { abandon_waiting(owner, key); true }
+    _ => false
+  }
+}
+
+// The answer of a call the chat's agent made on the station it came from, which went to the background there
+// (message_first.pion): told whatever turn it is in now.
+fn accept_moved_answer(db : sql_db::Db, owner : TurnOwner, ws : String, home : String, req : base_codec::Json, now : Int64) -> Bool {
+  let key = field(req, "session")
+  let text = field(req, "text")
+  if ws == "" || ws != field(req, "workspace") || key == "" || text == "" { return false }
+  match db.first("SELECT 1 FROM sessions WHERE key=?1 AND COALESCE(NULLIF(ws,''),?2)=?3", [base_codec::json_str(key), base_codec::json_str(home), base_codec::json_str(ws)]) {
+    Ok(Some(_)) => ()
+    _ => return false
+  }
+  owner.notices.push(db, key, text, now) is Ok(true)
+}
+
+fn tell_move_result(w : World, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], ws : String, key : String, text : String, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Unit {
+  if key == "" { return }
+  let (_,home) = here_of(plane)
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => { io_eprintln(w, e.message); return }
+  }
+  let route = db.first("SELECT h.station, (SELECT id FROM turns WHERE session_key=h.session ORDER BY started_at DESC, rowid DESC LIMIT 1) AS turn FROM handed_over h WHERE h.session=?1 AND COALESCE(NULLIF(h.ws,''),?2)=?3", [base_codec::json_str(key), base_codec::json_str(home), base_codec::json_str(ws)])
+  db.close()
+  match route {
+    Ok(Some(r)) => {
+      let req = base_codec::json_obj([
+        ("method", base_codec::json_str("move.result")), ("workspace", base_codec::json_str(ws)),
+        ("session", base_codec::json_str(key)), ("turn", base_codec::json_str(text_column(r, "turn"))), ("text", base_codec::json_str(text)),
+      ])
+      match ask_station(lang, plane, ws, text_column(r, "station"), req, None, stop=stop) {
+        Err(e) => io_eprintln(w, "move result: " + e)
+        Ok(_) => ()
+      }
+    }
+    Ok(None) => if box.send(Request::StationNotice(key, text)) { wake() }
+    Err(e) => io_eprintln(w, e.message)
+  }
+}

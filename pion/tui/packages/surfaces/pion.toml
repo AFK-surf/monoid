@@ -16,7 +16,9 @@ unicode_linebreak = { workspace = true }
 qrcode = { workspace = true }
 diff = { workspace = true }
 crypto = { workspace = true }
+parity_manifest = { path = "../parity_manifest" }
+tui_words = { workspace = true }
 
 [dev-dependencies]
+core_bus = { path = "../../../client-core/packages/core_bus" }
 tuitest = { workspace = true }
-parity_manifest = { path = "../parity_manifest" }

@@ -13,7 +13,8 @@ fn scl_open(path : String, wait_ms~ : Int = 5000) -> sql_db::Db {
     Ok(d) => d
     Err(e) => panic("open: " + e.message)
   }
-  match station_store::init_schema(db) {
+  // (the store's settings keep the connection's own busy wait: a test holding a lock elsewhere sees SQLITE_BUSY at once)
+  match station_store::init_schema(db, wait_ms=wait_ms) {
     Ok(_) => ()
     Err(e) => panic("init_schema: " + e.message)
   }
@@ -74,21 +75,21 @@ test "slack-cards-look: zero-SQL idle fast path executes 0 statements and 0 VM s
   }
   db.set_query_observer(None)
 
-  debug_assert(sql_calls == 0, "expected 0 SQL statements on 100 idle looks within 200ms window, got " + sql_calls.to_string())
-  debug_assert(vm_steps == 0, "expected 0 VM steps on 100 idle looks within 200ms window, got " + vm_steps.to_string())
-  debug_assert(shown.dv_deferred, "coalesced wakeups set one-shot dv_deferred")
-  debug_assert(shown.delay(1099L) == 101L, "remaining trailing debounce delay is 101ms, got " + shown.delay(1099L).to_string())
+  debug_assert(sql_calls == 0, "expected 0 SQL statements on 100 idle looks within 15s window, got " + sql_calls.to_string())
+  debug_assert(vm_steps == 0, "expected 0 VM steps on 100 idle looks within 15s window, got " + vm_steps.to_string())
+  debug_assert(!shown.dv_deferred, "no trailing timer when no open cards")
+  debug_assert(shown.delay(1099L) == -1L, "idle delay stays -1L with 0 open cards, got " + shown.delay(1099L).to_string())
 
-  // Once 200ms elapses with no external writes, one O(1) PRAGMA main.data_version clears dv_deferred back to -1L.
+  // Once 15s elapses with no external writes, one O(1) PRAGMA main.data_version runs and keeps delay at -1L.
   let mut dv_calls = 0
   db.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
     dv_calls += 1
   }))
-  shown.look_with_limit(None, db, "/tmp", pool, answered, transport_seq=0L, now_ms=1200L)
+  shown.look_with_limit(None, db, "/tmp", pool, answered, transport_seq=0L, now_ms=1000L + CARDS_EXT_DV_POLL_MS)
   db.set_query_observer(None)
-  debug_assert(dv_calls == 1, "trailing debounce runs exactly 1 O(1) PRAGMA data_version, got " + dv_calls.to_string())
-  debug_assert(!shown.dv_deferred, "dv_deferred cleared after trailing check")
-  debug_assert(shown.delay(1200L) == -1L, "no idle timer once trailing check settles")
+  debug_assert(dv_calls == 1, "external window runs exactly 1 O(1) PRAGMA data_version, got " + dv_calls.to_string())
+  debug_assert(!shown.dv_deferred, "dv_deferred stays false after external check")
+  debug_assert(shown.delay(1000L + CARDS_EXT_DV_POLL_MS) == -1L, "no idle timer once external check settles")
   db.close()
 }
 
@@ -144,12 +145,13 @@ test "slack-cards-look: non-Slack tail advances after to MAX(rowid) so next sing
   db.set_query_observer(None)
 
   debug_assert(shown.after == tip1001, "after advanced to 1001st row")
-  debug_assert(one_calls == 3, "expected 3 SQL statements (data_version + MAX + bounded range), got " + one_calls.to_string())
+  debug_assert(one_calls == 2, "expected 2 SQL statements (MAX + bounded range, skipping PRAGMA data_version), got " + one_calls.to_string())
   debug_assert(tail_vm > one_vm * 10, "1-row scan must use far fewer VM steps than 1000-row scan: one=" + one_vm.to_string() + " tail=" + tail_vm.to_string())
   db.close()
 }
 
-test "slack-cards-look: dual write sources (local total_changes & cross-connection transport_seq) and batched has_more" {
+test "slack-cards-look: dual write sources (local total_changes & cross-connection transport_seq) and batched has_more" (w : World) {
+  station_sys::set_world(w)
   let path = scl_tmp_db("dual_batch")
   scl_unlink_db(path)
   let db1 = scl_open(path)
@@ -206,39 +208,36 @@ test "slack-cards-look: dual write sources (local total_changes & cross-connecti
   }
   debug_assert(db1.total_changes() == tc_before, "cross-connection insert does not bump db1.total_changes()")
 
-  // Within the 200ms window and without transport_seq bump, fast path skips with 0 SQL; once transport_seq bumps to 2, batch 1 pulls immediately.
-  let mut skipped_calls = 0
-  db1.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
-    skipped_calls += 1
+  // Same-process cross-connection card writes advance pending_cards_write_gen -> batch 1 pulls immediately at 0ms even without transport_seq bump, with 0 PRAGMA main.data_version.
+  let mut dv_calls = 0
+  db1.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql == "PRAGMA main.data_version" { dv_calls += 1 }
   }))
   shown.look_with_limit(None, db1, "/tmp", pool, answered, transport_seq=1L, now_ms=50L, limit=2)
   db1.set_query_observer(None)
-  debug_assert(skipped_calls == 0, "unchanged transport_seq within 200ms keeps 0 SQL")
-
-  // Batch 1 (transport_seq=2): reads cards 2, 3 (open=3 total), sets has_more=true, delay=0L.
-  shown.look_with_limit(None, db1, "/tmp", pool, answered, transport_seq=2L, now_ms=60L, limit=2)
+  debug_assert(dv_calls == 0, "in-process cross-conn scan skips PRAGMA data_version, got " + dv_calls.to_string())
   debug_assert(shown.open.length() == 3, "batch 1 pulls 2 cards -> open=3, got " + shown.open.length().to_string())
   debug_assert(shown.has_more, "batch 1 sets has_more=true")
-  debug_assert(shown.delay(60L) == 0L, "has_more requests immediate next tick")
+  debug_assert(shown.delay(50L) == 0L, "has_more requests immediate next tick")
 
-  // Batch 2 (SAME total_changes & SAME transport_seq=2): has_more forces next batch -> reads cards 4, 5 (open=5).
-  shown.look_with_limit(None, db1, "/tmp", pool, answered, transport_seq=2L, now_ms=65L, limit=2)
+  // Batch 2 (SAME total_changes & SAME transport_seq=1): has_more forces next batch -> reads cards 4, 5 (open=5).
+  shown.look_with_limit(None, db1, "/tmp", pool, answered, transport_seq=1L, now_ms=65L, limit=2)
   debug_assert(shown.open.length() == 5, "batch 2 pulls 2 cards -> open=5, got " + shown.open.length().to_string())
   debug_assert(shown.has_more, "batch 2 keeps has_more=true")
 
-  // Batch 3 (SAME total_changes & SAME transport_seq=2): reads card 6 (open=6), clears has_more.
-  shown.look_with_limit(None, db1, "/tmp", pool, answered, transport_seq=2L, now_ms=70L, limit=2)
+  // Batch 3 (SAME total_changes & SAME transport_seq=1): reads card 6 (open=6), clears has_more.
+  shown.look_with_limit(None, db1, "/tmp", pool, answered, transport_seq=1L, now_ms=70L, limit=2)
   debug_assert(shown.open.length() == 6, "batch 3 pulls final card -> open=6, got " + shown.open.length().to_string())
   debug_assert(!shown.has_more, "batch 3 clears has_more")
   debug_assert(shown.after == scl_max_rowid(db1), "after reached tip after all 3 batches")
-  debug_assert(shown.delay(70L) == -1L, "settled batch clears delay back to -1L")
+  debug_assert(shown.delay(70L) == CARDS_EXT_DV_POLL_MS - 70L, "open cards arm 15s external recheck, got " + shown.delay(70L).to_string())
 
-  // Tick 4 (within 200ms, unchanged): back to 0-SQL fast path!
+  // Tick 4 (within 15s, unchanged): back to 0-SQL fast path!
   let mut idle_after_batch = 0
   db1.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
     idle_after_batch += 1
   }))
-  shown.look_with_limit(None, db1, "/tmp", pool, answered, transport_seq=2L, now_ms=80L, limit=2)
+  shown.look_with_limit(None, db1, "/tmp", pool, answered, transport_seq=1L, now_ms=80L, limit=2)
   db1.set_query_observer(None)
   debug_assert(idle_after_batch == 0, "0 SQL once has_more cleared")
 
@@ -247,7 +246,8 @@ test "slack-cards-look: dual write sources (local total_changes & cross-connecti
   scl_unlink_db(path)
 }
 
-test "slack-cards-look: external connection write without transport_seq is detected via PRAGMA data_version after 200ms trailing debounce" {
+test "slack-cards-look: same-process cross-connection write without transport_seq is detected at 0ms with 0 PRAGMA data_version" (w : World) {
+  station_sys::set_world(w)
   let path = scl_tmp_db("ext_dv")
   scl_unlink_db(path)
   let db1 = scl_open(path)
@@ -265,7 +265,7 @@ test "slack-cards-look: external connection write without transport_seq is detec
   shown.look_with_limit(None, db1, "/tmp", pool, answered, transport_seq=0L, now_ms=0L)
   debug_assert(shown.delay(0L) == -1L, "no timer before any deferred wakeup")
 
-  // Second connection (e.g. connect_pool / vault / external writer) inserts two cards on thread 1 (card 2 replaces card 1)
+  // Second connection in the same process inserts two cards on thread 1 (card 2 replaces card 1)
   // WITHOUT bumping transport_seq or db1.total_changes().
   debug_assert(
     db2.run(
@@ -282,44 +282,43 @@ test "slack-cards-look: external connection write without transport_seq is detec
     "db2 insert card C replacing B",
   )
 
-  // At now_ms=50L (< 200ms): 0 SQL, dv_deferred becomes true, delay(50L) == 150L.
-  let mut calls_50 = 0
-  db1.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
-    calls_50 += 1
+  // At now_ms=10L (< 15s, still transport_seq=0L!): pending_cards_write_gen triggers immediate scan with 0 PRAGMA data_version.
+  let mut dv_calls = 0
+  db1.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql == "PRAGMA main.data_version" { dv_calls += 1 }
   }))
-  shown.look_with_limit(None, db1, "/tmp", pool, answered, transport_seq=0L, now_ms=50L)
+  shown.look_with_limit(None, db1, "/tmp", pool, answered, transport_seq=0L, now_ms=10L)
   db1.set_query_observer(None)
-  debug_assert(calls_50 == 0, "within 200ms window keeps 0 SQL, got " + calls_50.to_string())
-  debug_assert(shown.dv_deferred, "dv_deferred set at 50ms")
-  debug_assert(shown.delay(50L) == 150L, "delay(50L) must be 150L, got " + shown.delay(50L).to_string())
-
-  // Advance to now_ms=200L (still transport_seq=0L!): PRAGMA main.data_version triggers scan, detects B replaced by C, fires slack_card_ended for B, tracks C, and clears dv_deferred.
-  shown.look_with_limit(None, db1, "/tmp", pool, answered, transport_seq=0L, now_ms=200L)
-  debug_assert(answered.has("200.000002"), "replaced card B must be closed via data_version")
+  debug_assert(dv_calls == 0, "in-process capture uses 0 PRAGMA data_version, got " + dv_calls.to_string())
+  debug_assert(answered.has("200.000002"), "replaced card B must be closed immediately")
   debug_assert(!answered.has("200.000003"), "replacement card C stays open")
   debug_assert(shown.open.length() == 1, "card C tracked in open, got " + shown.open.length().to_string())
-  debug_assert(!shown.dv_deferred, "dv_deferred cleared after scan")
-  debug_assert(shown.delay(200L) == -1L, "idle delay back to -1L after settling")
+  debug_assert(shown.dv_deferred && shown.delay(10L) == CARDS_EXT_DV_POLL_MS - 10L, "open card arms 15s external recheck")
 
-  // Second connection closes card C without bumping transport_seq; detected at now_ms=400L.
+  // Second connection closes card C without bumping transport_seq; detected immediately at now_ms=20L with 0 PRAGMA data_version.
   debug_assert(
     db2.run("INSERT INTO closed_cards(thread,n,viewer,at) VALUES(1,2,'s1',3)", []).is_ok(),
     "db2 withdraw card C",
   )
-  shown.look_with_limit(None, db1, "/tmp", pool, answered, transport_seq=0L, now_ms=250L)
-  debug_assert(shown.open.length() == 1 && shown.delay(250L) == 150L, "250ms deferred -> 150ms left")
-  shown.look_with_limit(None, db1, "/tmp", pool, answered, transport_seq=0L, now_ms=400L)
-  debug_assert(shown.open.length() == 0, "card C closed at 400ms via data_version")
+  dv_calls = 0
+  db1.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql == "PRAGMA main.data_version" { dv_calls += 1 }
+  }))
+  shown.look_with_limit(None, db1, "/tmp", pool, answered, transport_seq=0L, now_ms=20L)
+  db1.set_query_observer(None)
+  debug_assert(dv_calls == 0, "in-process close uses 0 PRAGMA data_version, got " + dv_calls.to_string())
+  debug_assert(shown.open.length() == 0, "card C closed immediately at 20ms")
   debug_assert(answered.has("200.000003"), "card C marked answered")
   debug_assert(pool.held.load() == 2, "both card B and card C submitted SlackPressJob")
-  debug_assert(shown.delay(400L) == -1L, "idle delay back to -1L after card C closed")
+  debug_assert(shown.delay(20L) == -1L, "idle delay back to -1L after card C closed")
 
   db2.close()
   db1.close()
   scl_unlink_db(path)
 }
 
-test "slack-cards-look: card closure fires slack_card_ended and SQLITE_BUSY retries without swallowing" {
+test "slack-cards-look: card closure fires slack_card_ended and SQLITE_BUSY retries without swallowing" (w : World) {
+  station_sys::set_world(w)
   let path = scl_tmp_db("close_busy")
   scl_unlink_db(path)
   let db1 = scl_open(path, wait_ms=1)

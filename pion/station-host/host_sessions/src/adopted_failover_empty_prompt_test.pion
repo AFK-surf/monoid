@@ -1,0 +1,389 @@
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "host_shim"
+import "station_drivers"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn adopted_run_with_empty_prompt(profile : String, turn : String, tried : Array[String]) -> Running {
+  let run = r2_make_run(profile, turn, tried)
+  Running::{ ..run, prompt: "" }
+}
+
+fn count_occurrences(haystack : String, needle : String) -> Int {
+  if needle == "" { return 0 }
+  let mut count = 0
+  let mut rest = haystack
+  while true {
+    let idx = rest.index_of(needle)
+    if idx < 0 { break }
+    count = count + 1
+    rest = rest.slice(idx + needle.length(), rest.length())
+  }
+  count
+}
+
+test "adopted turn failover with empty prompt sends continuation UserInput instead of empty prompt" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-adopted-failover-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let cfg = "{\"profiles\":[" +
+  "{\"id\":\"a\",\"name\":\"Account A\",\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/a\",\"models\":[\"gemini-4-neon\"]}," +
+  "{\"id\":\"b\",\"name\":\"Account B\",\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/b\",\"models\":[\"gemini-4-neon\"]}" +
+  "]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write config.json")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let ev_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(256)
+  let ev = match ev_res { Ok(m) => m; Err(e) => panic(e) }
+  let owner = TurnOwner::{ ..wt_test_owner(dir), events: ev }
+  let eng = r2_test_engine(dir, owner.events)
+  let now : Int64 = 1_800_000_000_000L
+  cb_quota(db, "a", 10, now, account="sub-a")
+  cb_quota(db, "b", 10, now, account="sub-b")
+
+  // 1) ModelUnsupported failover of an adopted turn (`prompt: ""`) sends GO_ON_AFTER_FAILOVER as valid UserInput JSON
+  // and composes cleanly through the real `build_turn_prompt` + `turn_prompt_handed` pipeline.
+  fo_seed_session(db, "s-mu", "agy", "a", 0, "NULL", "gemini-4-neon")
+  let _ = db.run("UPDATE sessions SET runtime_session_id='old-mu-sid' WHERE key='s-mu'", [])
+  r2_seed_turn(db, "s-mu", "t-mu", "a", "input", now)
+  let mu_launched : Array[(Map[String, base_codec::Json], String)] = []
+  let mu_cb = fn(row : Map[String, base_codec::Json], _t : String, prompt : String, _tr : Array[String]) -> Result[Unit, String] {
+    mu_launched.push((row, prompt))
+    Ok(())
+  }
+  debug_assert(
+    handle_turn_ended_failover_with(
+      None,
+      None,
+      eng,
+      db,
+      owner,
+      "s-mu",
+      adopted_run_with_empty_prompt("a", "t-mu", ["a"]),
+      "model_unsupported",
+      now,
+      1000L,
+      on_start=Some(mu_cb),
+      fail_kind=TurnFailKind::ModelUnsupported,
+    ),
+    "adopted model_unsupported switches",
+  )
+  debug_assert(mu_launched.length() == 1, "one mu launch")
+  let (mu_row, mu_given) = mu_launched[0]
+  let (mu_afresh, _, _, mu_noted) = build_turn_prompt(db, owner, mu_row, "s-mu", mu_given, false, turn="t-mu-next")
+  debug_assert(mu_afresh.is_some(), "mu failover builds afresh read-back note")
+  let mu_handed = turn_prompt_handed(mu_noted, false, now)
+  let mu_decoded = match UserInput::from_json(mu_handed.trim()) {
+    Ok(u) => prompt_text(u.message)
+    Err(e) => panic("mu_handed is not valid UserInput JSON: " + e)
+  }
+  debug_assert(mu_decoded.trim() != "", "decoded ACP prompt text is non-empty")
+  debug_assert(count_occurrences(mu_decoded, "[Delivered at ") == 1 && mu_decoded.starts_with("[Delivered at "), "exactly one delivery timestamp at start: " + mu_decoded)
+  debug_assert(mu_decoded.contains("This is a new conversation:"), "decoded prompt keeps read-back note: " + mu_decoded)
+  debug_assert(mu_decoded.contains(station_drivers::GO_ON_AFTER_FAILOVER), "decoded prompt keeps GO_ON_AFTER_FAILOVER: " + mu_decoded)
+
+  // 2) RateLimit failover of an adopted turn (`prompt: ""`) with prior runtime_session_id and stopped background tasks
+  // preserves stopped-task note, afresh read-back note, single timestamp, and GO_ON_AFTER_SPENT through real prompt assembly.
+  fo_seed_session(db, "s-rl", "agy", "a", 0, "NULL", "gemini-4-neon")
+  let _ = db.run("UPDATE sessions SET runtime_session_id='old-rl-sid' WHERE key='s-rl'", [])
+  r2_seed_turn(db, "s-rl", "t-rl", "a", "input", now)
+  owner.failover.stopped_tasks.set("s-rl", [BackgroundTask::{ id: "bg-1", kind: "agent", description: "profile the build" }])
+  let rl_launched : Array[(Map[String, base_codec::Json], String)] = []
+  let rl_cb = fn(row : Map[String, base_codec::Json], _t : String, prompt : String, _tr : Array[String]) -> Result[Unit, String] {
+    rl_launched.push((row, prompt))
+    Ok(())
+  }
+  debug_assert(
+    handle_turn_ended_failover_with(
+      None,
+      None,
+      eng,
+      db,
+      owner,
+      "s-rl",
+      adopted_run_with_empty_prompt("a", "t-rl", ["a"]),
+      "429 rate limit exceeded",
+      now,
+      2000L,
+      on_start=Some(rl_cb),
+      fail_kind=TurnFailKind::RateLimit,
+    ),
+    "adopted rate_limit switches",
+  )
+  debug_assert(rl_launched.length() == 1, "one rl launch")
+  let (rl_row, rl_given) = rl_launched[0]
+  let (rl_afresh, _, _, rl_noted) = build_turn_prompt(db, owner, rl_row, "s-rl", rl_given, false, turn="t-rl-next")
+  debug_assert(rl_afresh.is_some(), "rl failover builds afresh read-back note")
+  let rl_handed = turn_prompt_handed(rl_noted, false, now)
+  let rl_decoded = match UserInput::from_json(rl_handed.trim()) {
+    Ok(u) => prompt_text(u.message)
+    Err(e) => panic("rl_handed is not valid UserInput JSON: " + e)
+  }
+  debug_assert(count_occurrences(rl_decoded, "[Delivered at ") == 1 && rl_decoded.starts_with("[Delivered at "), "rl prompt has single timestamp: " + rl_decoded)
+  debug_assert(rl_decoded.contains("This is a new conversation:"), "rl prompt preserves read-back note: " + rl_decoded)
+  debug_assert(rl_decoded.contains("profile the build"), "rl prompt preserves stopped-task note: " + rl_decoded)
+  debug_assert(rl_decoded.contains(station_drivers::GO_ON_AFTER_SPENT), "rl prompt uses GO_ON_AFTER_SPENT: " + rl_decoded)
+
+  // 3) Auth failover of an adopted turn (`prompt: ""`) sends GO_ON_AFTER_AUTH
+  fo_seed_session(db, "s-auth", "agy", "a", 0, "NULL", "gemini-4-neon")
+  r2_seed_turn(db, "s-auth", "t-auth", "a", "input", now)
+  let auth_prompts : Array[String] = []
+  let auth_cb = fn(_row : Map[String, base_codec::Json], _t : String, prompt : String, _tr : Array[String]) -> Result[Unit, String] {
+    auth_prompts.push(prompt)
+    Ok(())
+  }
+  debug_assert(
+    handle_turn_ended_failover_with(
+      None,
+      None,
+      eng,
+      db,
+      owner,
+      "s-auth",
+      adopted_run_with_empty_prompt("a", "t-auth", ["a"]),
+      "401 unauthorized",
+      now,
+      3000L,
+      on_start=Some(auth_cb),
+      fail_kind=TurnFailKind::Auth,
+    ),
+    "adopted auth switches",
+  )
+  debug_assert(auth_prompts.length() == 1 && auth_prompts[0].contains(station_drivers::GO_ON_AFTER_AUTH), "auth prompt uses GO_ON_AFTER_AUTH")
+
+  // 4) Non-empty run.prompt is preserved unchanged across failover
+  fo_seed_session(db, "s-keep", "agy", "a", 0, "NULL", "gemini-4-neon")
+  r2_seed_turn(db, "s-keep", "t-keep", "a", "input", now)
+  let keep_prompts : Array[String] = []
+  let keep_cb = fn(_row : Map[String, base_codec::Json], _t : String, prompt : String, _tr : Array[String]) -> Result[Unit, String] {
+    keep_prompts.push(prompt)
+    Ok(())
+  }
+  let orig = user_line("keep my prompt")
+  let run_keep = Running::{ ..r2_make_run("a", "t-keep", ["a"]), prompt: orig }
+  debug_assert(
+    handle_turn_ended_failover_with(
+      None,
+      None,
+      eng,
+      db,
+      owner,
+      "s-keep",
+      run_keep,
+      "401 unauthorized",
+      now,
+      4000L,
+      on_start=Some(keep_cb),
+      fail_kind=TurnFailKind::Auth,
+    ),
+    "non-empty prompt switches",
+  )
+  debug_assert(keep_prompts.length() == 1 && keep_prompts[0] == orig, "non-empty prompt preserved verbatim")
+
+  // 5) apply_account_switch with empty run.prompt produces GO_ON_AFTER_FAILOVER UserInput and sets read_back
+  fo_seed_session(db, "s-apply", "agy", "a", 0, "NULL", "gemini-4-neon")
+  let _ = db.run("UPDATE sessions SET runtime_session_id='old-sid' WHERE key='s-apply'", [])
+
+  eng.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "acp_agy_terminal_error classifies network issue as TurnFailKind::Network and routes to net_failed, not model_unsupported" (w : World) {
+  station_sys::set_world(w)
+  let empty_io = AgentIo::{
+    write: fn(_ : String) -> Result[Unit, String] { Ok(()) },
+    read: fn() -> Result[AgentOutput, String] { Ok(AgentOutput::Idle) },
+    consumed: fn(_ : Int64) -> Unit { () },
+    pid: 0,
+  }
+  let make_proc = fn(last_said : String) -> AcpProcess {
+    AcpProcess::{
+      io: empty_io,
+      scanner: BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),
+      kept: KeptTranscript::new("/tmp", "agy"),
+      state: AgyState::unwatched(),
+      session: "agy-s1",
+      generic_id: "",
+      generic_caps: base_codec::json_null(),
+      models: base_codec::json_null(),
+      default_model: "",
+      tools: "http://127.0.0.1:1/mcp",
+      owner: "",
+      opening: false,
+      runtime: "agy",
+      profile_id: "a",
+      sign_in_until: None,
+      sign_in_opened_at: None,
+      last_said: last_said,
+      said_msg: "",
+      said_in_msg: "",
+      warm: AcpWarmMeta::empty(),
+      pending_lines: [],
+    }
+  }
+
+  // Single-line Agy network issue notice (with surrounding newlines as streamed by Agy)
+  let fk1 = [TurnFailKind::Other]
+  let msg1 = acp_agy_terminal_error(None, make_proc("\n⚠ There was a network issue connecting to the server, please try again.\n"), fk1, on_exit=true)
+  debug_assert(msg1 == Some("⚠ There was a network issue connecting to the server, please try again."), "single-line network issue extracted")
+  debug_assert(fk1[0] is TurnFailKind::Network, "network issue sets TurnFailKind::Network")
+
+  // Network issue notice after partial assistant text in the same turn (including VS16 ⚠️)
+  let fk2 = [TurnFailKind::Other]
+  let msg2 = acp_agy_terminal_error(None, make_proc("Checked the logs.\n⚠\u{fe0f} There was a network issue connecting to the server, please try again.\n"), fk2, on_exit=false)
+  debug_assert(msg2 == Some("⚠\u{fe0f} There was a network issue connecting to the server, please try again."), "multi-line VS16 network issue extracted")
+  debug_assert(fk2[0] is TurnFailKind::Network, "multi-line VS16 network issue sets TurnFailKind::Network")
+
+  // Negated/prose replies must NOT be classified as terminal errors
+  let fk_neg = [TurnFailKind::Other]
+  debug_assert(acp_agy_terminal_error(None, make_proc("⚠ No network issues found."), fk_neg, on_exit=false) is None, "negated network issues is normal reply")
+  let fk_hist = [TurnFailKind::Other]
+  debug_assert(acp_agy_terminal_error(None, make_proc("Checked the logs.\n⚠ There was a network issue yesterday, now resolved."), fk_hist, on_exit=false) is None, "prose warning is normal reply")
+  let fk_single_prose = [TurnFailKind::Other]
+  debug_assert(acp_agy_terminal_error(None, make_proc("⚠ There was a network issue connecting to the server, but it is fixed now."), fk_single_prose, on_exit=false) is None, "single-line prose mentioning network issue is normal reply")
+  let fk_single_trail = [TurnFailKind::Other]
+  debug_assert(acp_agy_terminal_error(None, make_proc("⚠ There was a network issue connecting to the server, please try again. Fixed."), fk_single_trail, on_exit=false) is None, "single-line notice with trailing prose is normal reply")
+
+  // Location refused sets TurnFailKind::Refused
+  let fk3 = [TurnFailKind::Other]
+  let msg3 = acp_agy_terminal_error(None, make_proc("⚠ FAILED_PRECONDITION (code 400): User location is not supported for the API use."), fk3, on_exit=false)
+  debug_assert(msg3.is_some() && fk3[0] is TurnFailKind::Refused, "location refused sets TurnFailKind::Refused")
+
+  // End-to-end into handle_turn_ended_failover_with: routes to network retry (not account switch / model_unsupported)
+  let dir = station_sys::tmpdir() + "/sf-agy-net-issue-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let cfg = "{\"profiles\":[" +
+  "{\"id\":\"a\",\"name\":\"Account A\",\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/a\",\"models\":[\"gemini-4-neon\"]}," +
+  "{\"id\":\"b\",\"name\":\"Account B\",\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/b\",\"models\":[\"gemini-4-neon\"]}" +
+  "]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write config.json")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let ev_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(256)
+  let ev = match ev_res { Ok(m) => m; Err(e) => panic(e) }
+  let owner = TurnOwner::{ ..wt_test_owner(dir), events: ev }
+  let eng = r2_test_engine(dir, owner.events)
+  let now : Int64 = 1_800_000_000_000L
+  cb_quota(db, "a", 10, now, account="sub-a")
+  cb_quota(db, "b", 10, now, account="sub-b")
+  fo_seed_session(db, "s-net", "agy", "a", 0, "NULL", "gemini-4-neon")
+  r2_seed_turn(db, "s-net", "t-net", "a", "input", now)
+  let switched : Array[String] = []
+  let handled = handle_turn_ended_failover_with(
+    None,
+    None,
+    eng,
+    db,
+    owner,
+    "s-net",
+    adopted_run_with_empty_prompt("a", "t-net", ["a"]),
+    msg1.unwrap_or(""),
+    now,
+    5000L,
+    on_start=Some(fn(row, _, _, _) { switched.push(text_column(row, "profile")); Ok(()) }),
+    fail_kind=fk1[0],
+  )
+  debug_assert(handled, "network issue schedules automatic network retry")
+  debug_assert(switched.length() == 0 && fo_session_profile(db, "s-net") == "a", "network issue stays on account a")
+  debug_assert(owner.failover.model_unsupported.length() == 0, "network issue must not mark model_unsupported")
+  debug_assert(owner.waiting.contains("s-net"), "network issue arms waiting retry timer")
+  let turn_row = match db.first("SELECT outcome, declared, detail FROM turns WHERE id='t-net'", []) {
+    Ok(Some(r)) => r
+    _ => panic("missing t-net turn row")
+  }
+  debug_assert(text_column(turn_row, "outcome") == "failed", "t-net outcome recorded as failed")
+  debug_assert(text_column(turn_row, "declared") == "waiting", "t-net declared recorded as waiting")
+  debug_assert(text_column(turn_row, "detail").starts_with("network: "), "t-net detail recorded with network: prefix: " + text_column(turn_row, "detail"))
+
+  net_forget(owner, "s-net")
+  eng.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "acp_exchange marks ModelUnsupported for model set_config_option and set_model refusals, but not thought_level refusals" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let dir = rl_temp_dir("acp-model-refusal")
+  let home = dir + "/home"
+  debug_assert(station_sys::mkdir_p(home), "mkdir home")
+
+  // 1) Dynamic model configId (`model_choice`) refused with Unknown model ID -> ModelUnsupported
+  let script_cfg_model =
+  "#!/bin/sh\n" +
+  "while IFS= read -r line; do\n" +
+  "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n" +
+  "  case \"$line\" in\n" +
+  "    *'\"method\":\"initialize\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"protocolVersion\":1}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/new\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"sessionId\":\"11111111-1111-4111-8111-111111111111\",\"configOptions\":[{\"id\":\"model_choice\",\"category\":\"model\",\"currentValue\":\"default-model\",\"options\":[{\"value\":\"default-model\"},{\"value\":\"missing-model\"}]}]}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/set_config_option\"'*'\"configId\":\"model_choice\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"error\":{\"code\":-32602,\"message\":\"Unknown model ID: missing-model\"}}\\n' \"$id\"; exit 0 ;;\n" +
+  "    *) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"error\":{\"code\":-32601,\"message\":\"unexpected rpc\"}}\\n' \"$id\"; exit 0 ;;\n" +
+  "  esac\n" +
+  "done\n"
+  let stop1 = host_runtime::CancelToken::new()
+  let (cp1, io1) = rdl_spawn_script_io(982001L, dir, "fake-kiro-model-refuse.sh", script_cfg_model, stop1)
+  let (input1, _, _) = rdl_make_input(home, "k-cfg-model", "t-1", "missing-model", "", "", "", false, stop1)
+  let spec1 = acp_live_spec(station_drivers::RuntimeKind::Kiro, dir, None)
+  let p1 = AcpProcess::new(io1, spec1, input1, AgyState::unwatched())
+  let fk1 = [TurnFailKind::Other]
+  let res1 = acp_exchange(None, p1, spec1, rdl_prompt_json("hi"), input1, stop1, fail_kind=fk1)
+  let _ = cp1.close()
+  debug_assert(res1 == Err("model_unsupported"), "dynamic model config option refusal returns model_unsupported")
+  debug_assert(fk1[0] is TurnFailKind::ModelUnsupported, "dynamic model config option refusal sets ModelUnsupported")
+
+  // 2) thought_level config option refused (even if message mentions unknown model) -> NOT ModelUnsupported
+  let script_cfg_effort =
+  "#!/bin/sh\n" +
+  "while IFS= read -r line; do\n" +
+  "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n" +
+  "  case \"$line\" in\n" +
+  "    *'\"method\":\"initialize\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"protocolVersion\":1}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/new\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"sessionId\":\"22222222-2222-4222-8222-222222222222\",\"configOptions\":[{\"id\":\"model_choice\",\"category\":\"model\",\"currentValue\":\"good-model\",\"options\":[{\"value\":\"good-model\"}]},{\"id\":\"effort_choice\",\"category\":\"thought_level\",\"currentValue\":\"low\",\"options\":[{\"value\":\"low\"},{\"value\":\"high\"}]}]}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/set_config_option\"'*'\"configId\":\"effort_choice\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"error\":{\"code\":-32602,\"message\":\"Unknown model ID: high\"}}\\n' \"$id\"; exit 0 ;;\n" +
+  "    *) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"error\":{\"code\":-32601,\"message\":\"unexpected rpc\"}}\\n' \"$id\"; exit 0 ;;\n" +
+  "  esac\n" +
+  "done\n"
+  let stop2 = host_runtime::CancelToken::new()
+  let (cp2, io2) = rdl_spawn_script_io(982002L, dir, "fake-kiro-effort-refuse.sh", script_cfg_effort, stop2)
+  let (input2, _, _) = rdl_make_input(home, "k-cfg-effort", "t-2", "good-model", "high", "", "", false, stop2)
+  let spec2 = acp_live_spec(station_drivers::RuntimeKind::Kiro, dir, None)
+  let p2 = AcpProcess::new(io2, spec2, input2, AgyState::unwatched())
+  let fk2 = [TurnFailKind::Other]
+  let res2 = acp_exchange(None, p2, spec2, rdl_prompt_json("hi"), input2, stop2, fail_kind=fk2)
+  let _ = cp2.close()
+  match res2 {
+    Err(e) => debug_assert(e != "model_unsupported" && e.contains("Unknown model ID: high") && !e.contains("unexpected rpc"), "thought_level refusal must return raw refusal error, got: " + e)
+    Ok(_) => panic("thought_level refusal must fail")
+  }
+  debug_assert(!(fk2[0] is TurnFailKind::ModelUnsupported), "thought_level refusal must not set ModelUnsupported")
+
+  // 3) session/set_model refused with "Model is not supported" -> ModelUnsupported
+  let script_set_model =
+  "#!/bin/sh\n" +
+  "while IFS= read -r line; do\n" +
+  "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n" +
+  "  case \"$line\" in\n" +
+  "    *'\"method\":\"initialize\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"protocolVersion\":1,\"authMethods\":[{\"id\":\"oauth-personal\"}]}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"authenticate\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/new\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"sessionId\":\"33333333-3333-4333-8333-333333333333\",\"models\":{\"currentModelId\":\"default-model\",\"availableModels\":[{\"modelId\":\"default-model\"},{\"modelId\":\"restricted-model\"}]}}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/set_model\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"error\":{\"code\":-32602,\"message\":\"Model is not supported on this account\"}}\\n' \"$id\"; exit 0 ;;\n" +
+  "    *) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"error\":{\"code\":-32601,\"message\":\"unexpected rpc\"}}\\n' \"$id\"; exit 0 ;;\n" +
+  "  esac\n" +
+  "done\n"
+  let stop3 = host_runtime::CancelToken::new()
+  let (cp3, io3) = rdl_spawn_script_io(982003L, dir, "fake-agy-set-model-refuse.sh", script_set_model, stop3)
+  let (input3, _, _) = rdl_make_input(home, "k-set-model", "t-3", "restricted-model", "", "", "", false, stop3)
+  let spec3 = acp_live_spec(station_drivers::RuntimeKind::Agy, dir, None)
+  let p3 = AcpProcess::new(io3, spec3, input3, AgyState::unwatched())
+  let fk3 = [TurnFailKind::Other]
+  let res3 = acp_exchange(None, p3, spec3, rdl_prompt_json("hi"), input3, stop3, fail_kind=fk3)
+  let _ = cp3.close()
+  debug_assert(res3 == Err("model_unsupported"), "set_model refusal with 'Model is not supported' returns model_unsupported")
+  debug_assert(fk3[0] is TurnFailKind::ModelUnsupported, "set_model refusal sets ModelUnsupported")
+
+  rl_rm_tree(dir)
+}

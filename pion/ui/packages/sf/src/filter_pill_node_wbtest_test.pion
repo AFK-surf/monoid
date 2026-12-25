@@ -150,7 +150,7 @@ test "one-of rows: one radio group, Tab stopping at the one picked alone, ↓ �
 }
 
 ///|
-test "count_chip_small: 1.0x keeps exact 24pt; 2.0x scales height with zero fixed_outgrown or squeeze_faults" {
+test "count_chip_small: 1.0x keeps exact 32pt; 2.0x scales height with zero fixed_outgrown or squeeze_faults" {
   let t = ui::Tester::new(fn(_c) { }, w=600.0, h=200.0, platform=0, loc="src/controls/filter_pill_node_wbtest.mbt:167:11-167:69@ui")
   t.check_looks(false)
   ui::set_view_app(fn(root) {
@@ -158,15 +158,70 @@ test "count_chip_small: 1.0x keeps exact 24pt; 2.0x scales height with zero fixe
     count_chip_node(root, fn() { "Station" }, fn(_) { }, look=ChipLook::Small, count=fn() { "3/4" }, loc="src/controls/filter_pill_node_wbtest.mbt:172:7-172:94@ui") |> ignore
   }, theme=ui_theme_now)
   t.draw()
-  if !(t.get(.Button, label="Station 3/4").rect.3 == ui::Space::S6.px()) { panic("assert_eq failed at filter_pill_node_wbtest.mbt:177: 1.0x height") }
+  if !(t.get(.Button, label="Station 3/4").rect.3 == ui::Space::S8.px()) { panic("assert_eq failed at filter_pill_node_wbtest.mbt:177: 1.0x height") }
   if !(t.fixed_outgrown() == []) { panic("assert_eq failed at filter_pill_node_wbtest.mbt:178: 1.0x fixed_outgrown") }
   if !(t.squeeze_faults() == []) { panic("assert_eq failed at filter_pill_node_wbtest.mbt:179: 1.0x squeeze_faults") }
   if !(t.audit() == []) { panic("assert_eq failed at filter_pill_node_wbtest.mbt:180: 1.0x audit") }
   t.set_font_scale(2.0)
   t.draw()
   let h2 = t.get(.Button, label="Station 3/4").rect.3
-  if !(h2 > ui::Space::S6.px()) { panic("assertion failed at filter_pill_node_wbtest.mbt:184: 2.0x height grew: \{dmath::format_double_shortest(h2)}") }
+  if !(h2 > ui::Space::S8.px()) { panic("assertion failed at filter_pill_node_wbtest.mbt:184: 2.0x height grew: \{dmath::format_double_shortest(h2)}") }
   if !(t.fixed_outgrown() == []) { panic("assert_eq failed at filter_pill_node_wbtest.mbt:185: 2.0x fixed_outgrown") }
   if !(t.squeeze_faults() == []) { panic("assert_eq failed at filter_pill_node_wbtest.mbt:186: 2.0x squeeze_faults") }
   if !(t.audit() == []) { panic("assert_eq failed at filter_pill_node_wbtest.mbt:187: 2.0x audit") }
+}
+
+///|
+test "count_chip_node: Small uses tabular figures and Row hugs cleanly on demand while shrinking under tight width" {
+  let num : signals::Signal[String] = signals::signal("运行中 16")
+  let hugs : signals::Signal[Bool] = signals::signal(true)
+  let trouble : signals::Signal[String] = signals::signal("Maple 离线")
+  let t = ui::Tester::new(fn(_c) { }, w=244.0, h=120.0, platform=0, loc="src/controls/filter_pill_node_wbtest.mbt@ui")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    root.row(.Is(true), loc="src/controls/filter_pill_node_wbtest.mbt@ui").gap(.Is(6.0), loc="src/controls/filter_pill_node_wbtest.mbt@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/filter_pill_node_wbtest.mbt@ui") |> ignore
+    count_chip_node(root, fn() { num.get() }, fn(_) { }, dot=fn() { "online" }, look=ChipLook::Small, named=fn() { "jobs" }, loc="src/controls/filter_pill_node_wbtest.mbt@ui") |> ignore
+    root.box(fn(k) {
+      k.row(.Is(true), loc="src/controls/filter_pill_node_wbtest.mbt@ui").grow(.Is(1.0), loc="src/controls/filter_pill_node_wbtest.mbt@ui").shrink(.Is(1.0), loc="src/controls/filter_pill_node_wbtest.mbt@ui").min_width(.Is(Some(0.0)), loc="src/controls/filter_pill_node_wbtest.mbt@ui").lies_along(.By(fn() { if hugs.get() { view::Lies::End } else { view::Lies::Start } }), loc="src/controls/filter_pill_node_wbtest.mbt@ui") |> ignore
+      count_chip_node(k, fn() { trouble.get() }, fn(_) { }, look=ChipLook::Row, hugs=fn() { hugs.get() }, named=fn() { "trouble" }, loc="src/controls/filter_pill_node_wbtest.mbt@ui") |> ignore
+    }, loc="src/controls/filter_pill_node_wbtest.mbt@ui") |> ignore
+  }, theme=ui_theme_now)
+  t.draw()
+  let j16 = t.get(.Button, label="jobs").rect
+  let r_hug = t.get(.Button, label="trouble").rect
+  // Tabular figures keep same-digit-count labels at identical width.
+  num.set("运行中 11")
+  t.draw()
+  let j11 = t.get(.Button, label="jobs").rect
+  if !((j16.2 - j11.2).abs() <= 0.5) {
+    panic("tabular width drift: 16=\{dmath::format_double_shortest(j16.2)} vs 11=\{dmath::format_double_shortest(j11.2)}")
+  }
+  // Hugging Row sits flush right inside its container and is narrower than the full slot.
+  let slot_w = 244.0 - j11.2 - 6.0
+  if !(r_hug.2 < slot_w - 10.0) {
+    panic("hugging Row should not stretch full slot: w=\{dmath::format_double_shortest(r_hug.2)} slot=\{dmath::format_double_shortest(slot_w)}")
+  }
+  if !((r_hug.0 + r_hug.2 - 244.0).abs() <= 0.5) {
+    panic("hugging Row not flush right: right=\{dmath::format_double_shortest(r_hug.0 + r_hug.2)}")
+  }
+  // Long label shrinks to slot width with ellipsis without pushing the left chip.
+  trouble.set("very-long-station-hostname-overflowing 重连中")
+  t.draw()
+  let j_long = t.get(.Button, label="jobs").rect
+  let r_long = t.get(.Button, label="trouble").rect
+  if !((j_long.0 - j11.0).abs() <= 0.5 && (j_long.2 - j11.2).abs() <= 0.5) {
+    panic("left chip moved under long trouble label")
+  }
+  if !((r_long.0 + r_long.2 - 244.0).abs() <= 0.5 && r_long.0 >= j_long.0 + j_long.2 + 5.5) {
+    panic("long Row overflowed or misaligned: x=\{dmath::format_double_shortest(r_long.0)} w=\{dmath::format_double_shortest(r_long.2)}")
+  }
+  if !(t.squeeze_faults() == []) { panic("squeeze faults under long hugging Row") }
+  // When hugs flips to false, Row fills the full slot from its left edge.
+  trouble.set("Maple 离线")
+  hugs.set(false)
+  t.draw()
+  let r_full = t.get(.Button, label="trouble").rect
+  if !((r_full.2 - slot_w).abs() <= 0.5) {
+    panic("non-hugging Row should fill slot: w=\{dmath::format_double_shortest(r_full.2)} want \{dmath::format_double_shortest(slot_w)}")
+  }
 }

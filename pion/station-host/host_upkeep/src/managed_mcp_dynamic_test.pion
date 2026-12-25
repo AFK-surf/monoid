@@ -14,7 +14,7 @@ fn mcpd_manager() -> ManagedMcp {
     roster_latch: host_mesh::RosterLatch::new(),
     local_snapshots: Mutex::new(Map::new()), dynamic_snapshots: Mutex::new(Map::new()), peer_catalog: Mutex::new(Map::new()),
     peer_synced: Mutex::new(Map::new()), refresh: None, versions: peer_versions(), peer_last_attempt: Mutex::new(Map::new()),
-    last_broadcast: Mutex::new(Map::new()), persist_lock: Mutex::new(0),
+    last_broadcast: Mutex::new(Map::new()), view_marks: Mutex::new(None), persist_lock: Mutex::new(0),
     calls: AtomicInt::new(0),
   }
 }
@@ -28,18 +28,18 @@ fn mcpd_cfg(shared : Bool) -> station_tools::ManagedServerConfig {
 
 // Each entry made a slot as `reconcile` makes one, connected and its tools listed (`loop_list`).
 fn mcpd_ready(m : ManagedMcp, entries : Array[(String, Option[String], station_tools::ManagedServerConfig)]) -> Unit {
-  let held = m.slots.lock()
-  for e in entries {
-    let (name, ws, c) = e
-    let raw = base_codec::json_stringify(station_tools::server_config_to_json(c))
-    held.set(name, Slot::{
-      name: name, cfg_raw: raw, workspace: ws, enabled: true, shared: c.shared, key: name, status: "ready",
-      tools_raw: "[{\"name\":\"loop_list\",\"description\":\"List loops\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]",
-      tools_truncated: false,
-      error: None, failures: 0, connected_at: 1L, gen: 1, retry_at: 0L, stdio: None, http: Some(HttpMcp::new(name, raw)), sse: None,
-    })
-  }
-  m.slots.unlock()
+  m.slots.with_lock(fn(held) {
+    for e in entries {
+      let (name, ws, c) = e
+      let raw = base_codec::json_stringify(station_tools::server_config_to_json(c))
+      held.set(name, Slot::{
+        name: name, cfg_raw: raw, workspace: ws, enabled: true, shared: c.shared, key: name, status: "ready",
+        tools_raw: "[{\"name\":\"loop_list\",\"description\":\"List loops\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]",
+        tools_truncated: false,
+        error: None, failures: 0, connected_at: 1L, gen: 1, retry_at: 0L, stdio: None, http: Some(HttpMcp::new(name, raw)), sse: None,
+      })
+    }
+  })
 }
 
 fn mcpd_names(tools : Array[station_tools::ToolDecl]) -> Array[String] {
@@ -94,8 +94,7 @@ test "parity(comma-auto-mcp): a connect's MCP server is its workspace's alone, t
   m.clear_dynamic("comma:c2")
   debug_assert(m.effective_entries_of([]).length() == 1, "the cleared one no longer runs")
   let asks : Channel[StdioAsk] = Channel::new(1)
-  let gone = Slot::{ ..m.slots.lock()[both[1].0], stdio: Some(asks) }
-  m.slots.unlock()
+  let gone = m.slots.with_lock(fn(items) { Slot::{ ..items[both[1].0], stdio: Some(asks) } })
   let closing : Array[HttpMcp] = []
   let after = m.teardown(gone, closing, true)
   debug_assert(closing.length() == 1 && after.http is None && after.stdio is None && after.tools_raw == "[]", "its HTTP session ended, its tools gone")

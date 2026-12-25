@@ -1,0 +1,425 @@
+// The core's frames handed to the app's UI in the same process as values, including already encoded Markdown where available.
+//
+// The core's worker (`core_runtime`'s `emit_core_event`) puts each subscription or call frame here (`send`) and posts
+// the app a short marker in its place (`"\u{1}<gen>:<seq>:<id>:<tag>"`, through `mb_core_emit` and the host's queue,
+// so the frame keeps its place among the frames still said as JSON); the UI thread takes the frame back by that marker
+// (`take`) as the marker comes to it, and reads it into its own JSON (`pion/app/packages/core`'s `bus_frame_to_wire`).
+//
+// A frame is a `Send` value: its JSON is `BusJson` (`ImmArray`s, `String`s shared as they are), made of the core's
+// `base_codec::Json` by one walk (`from_base`), frozen as it goes in (the guarded queue
+// freezes what is pushed into it), so either thread lets go of it with an atomic count. A `base_codec::Json` cannot
+// cross itself: its `Array`s are `!Send` (`E_NOT_SEND`, a `Mutex` of them a thread-owned global). The bytes beside a
+// frame never go on the bus: they go beside its marker through `mb_core_emit`, as they went beside its JSON.
+//
+// One queue, one producer (the core's worker) and one consumer (the UI thread). The bus is on only between `enable`
+// and `disable` (the app's `core::start` / stop): with it off (`active_gen() == 0`) the core says every frame as JSON
+// (a browser's core, the stdio and test drivers, Android's core started alone). A generation (`gen`) tells one
+// enabling from another, so a frame said before a stop is never taken as one said after; within it the sequence
+// (`seq`) is the order frames went in. A frame the app never takes (one it let be unread: superseded, for an id
+// nothing holds, said while no app took the core) is dropped as a later one is taken.
+//
+// Where the app asks for it (`enable(typed=true)`), a `chats` list goes typed instead (`Typed`, `typed_chats.pion`):
+// read on the core's thread into the fields the app's list draws, never JSON on either thread; and a `chat` so too
+// (`typed_chat.pion`): each message whole beside what the app's list reads of every message, read into JSON on the UI
+// thread only as the app shows it.
+//
+// Pure Pion and wasm32-clean: no `extern "C"`.
+
+import "base_codec"
+
+/// A JSON value as it crosses: `base_codec::Json`'s shape, made of immutable `Send` parts (`Num` keeps the number's
+/// text as it was written, "" where none; an object keeps its fields in their order, a key said twice twice).
+pub enum BusJson {
+  Null
+  Bool(Bool)
+  Num(Double, String)
+  Str(String)
+  // An unchanged Markdown array kept as validated JSON, with its unescaped bus length.
+  RawJson(String, Int)
+  Arr(ImmArray[BusJson])
+  Obj(ImmArray[(String, BusJson)])
+}
+
+// (shared by every frame: the values that are the same whatever frame says them, made once and never written, so a
+// message's empty `attachments`, `quotes` and the like cross with nothing made for them)
+let BUS_NULL : BusJson = BusJson::Null
+
+let BUS_TRUE : BusJson = BusJson::Bool(true)
+
+let BUS_FALSE : BusJson = BusJson::Bool(false)
+
+let BUS_EMPTY_STR : BusJson = BusJson::Str("")
+
+let BUS_EMPTY_ARR : BusJson = BusJson::Arr([])
+
+let BUS_EMPTY_OBJ : BusJson = BusJson::Obj([])
+
+/// `j` as it crosses: one walk, its strings shared, never written out.
+pub fn from_base(j : base_codec::Json) -> BusJson {
+  match j {
+    base_codec::Json::Null => BUS_NULL
+    base_codec::Json::Bool(b) => if b { BUS_TRUE } else { BUS_FALSE }
+    base_codec::Json::Num(d, repr) => BusJson::Num(d, repr)
+    base_codec::Json::Str(s) => if s.length() == 0 { BUS_EMPTY_STR } else { BusJson::Str(s) }
+    base_codec::Json::Arr(items) => {
+      if items.length() == 0 {
+        return BUS_EMPTY_ARR
+      }
+      let out : Array[BusJson] = Array::with_capacity(items.length())
+      for x in items {
+        out.push(from_base(x))
+      }
+      BusJson::Arr(out.take_imm())
+    }
+    base_codec::Json::Obj(fields) => {
+      if fields.length() == 0 {
+        return BUS_EMPTY_OBJ
+      }
+      let out : Array[(String, BusJson)] = Array::with_capacity(fields.length())
+      for f in fields {
+        out.push((f.0, from_base(f.1)))
+      }
+      BusJson::Obj(out.take_imm())
+    }
+  }
+}
+
+/// `j` as it crosses (`from_base`) and how long the core's JSON text of it would be (`bus_json_len` of that), both of
+/// one walk.
+pub fn from_base_sized(j : base_codec::Json) -> (BusJson, Int) {
+  match j {
+    base_codec::Json::Null => (BUS_NULL, 4)
+    base_codec::Json::Bool(b) => if b { (BUS_TRUE, 4) } else { (BUS_FALSE, 5) }
+    base_codec::Json::Num(d, repr) => (BusJson::Num(d, repr), if repr.length() > 0 { repr.length() } else { bus_num_len(d) })
+    base_codec::Json::Str(s) => (if s.length() == 0 { BUS_EMPTY_STR } else { BusJson::Str(s) }, s.length() + 2)
+    base_codec::Json::Arr(items) => {
+      if items.length() == 0 {
+        return (BUS_EMPTY_ARR, 2)
+      }
+      let out : Array[BusJson] = Array::with_capacity(items.length())
+      let mut n = items.length() + 1
+      for x in items {
+        let (b, len) = from_base_sized(x)
+        out.push(b)
+        n = n + len
+      }
+      (BusJson::Arr(out.take_imm()), n)
+    }
+    base_codec::Json::Obj(fields) => {
+      if fields.length() == 0 {
+        return (BUS_EMPTY_OBJ, 2)
+      }
+      let out : Array[(String, BusJson)] = Array::with_capacity(fields.length())
+      let mut n = fields.length() + 1
+      for f in fields {
+        let (b, len) = from_base_sized(f.1)
+        out.push((f.0, b))
+        n = n + f.0.length() + 3 + len
+      }
+      (BusJson::Obj(out.take_imm()), n)
+    }
+  }
+}
+
+/// `ops` as they cross (`from_base` of each).
+pub fn from_base_all(ops : Array[base_codec::Json]) -> ImmArray[BusJson] {
+  let out : Array[BusJson] = Array::with_capacity(ops.length())
+  for x in ops {
+    out.push(from_base(x))
+  }
+  out.take_imm()
+}
+
+/// What a frame says, as the core's `protocol::CoreEvent` it was made of (`Fatal` is never put here: it goes as JSON
+/// for every host to see).
+pub enum CoreFrameKind {
+  /// `{"id", "value"}`: a subscription's whole value, or a call's progress.
+  Value(Int64, BusJson)
+  /// `{"id", "delta", "from"?, "kept"?}`.
+  Delta(Int64, ImmArray[BusJson], Option[Int64], Bool)
+  /// `{"id", "waiting": true}`.
+  Waiting(Int64)
+  /// `{"id", "same": true}`.
+  Same(Int64)
+  /// `{"id", "v": token | null}`.
+  Unsubscribed(Int64, Option[String])
+  /// `{"id", "ok"}`.
+  Ok(Int64, BusJson)
+  /// `{"id", "error"}`: the error object as `protocol::core_error_json` writes it (`code`, `message`, `status`?,
+  /// `errorCode`?, `forceToken`?).
+  Err(Int64, BusJson)
+  /// `{"id", "value"}` of a subscription whose value goes typed (`typed_enabled`): a whole value as the app reads it,
+  /// never JSON (`typed_chats.pion`).
+  Typed(Int64, TypedView)
+}
+
+/// One frame: what it says, and the generations it was said under (`protocol::WireOutGen`, none where the frame went
+/// without them).
+pub struct CoreBusFrame {
+  pub kind : CoreFrameKind
+  pub conn : Option[Int64]
+  pub auth_gen : Option[Int]
+  pub vault_gen : Option[Int]
+}
+
+struct Entry {
+  gen : Int
+  seq : Int64
+  frame : CoreBusFrame
+}
+
+struct BusQueue {
+  mut items : Array[Entry]
+  mut head : Int
+  mut next_seq : Int64
+  /// Frames done with on the UI thread (read, or dropped unread), let go of on the core's as it next sends: a frame's
+  /// tree is let go of node by node, which never costs the UI's frames.
+  trash : Array[CoreBusFrame]
+}
+
+/// The generation the core says frames under now: 0 while the bus is off.
+let G_ACTIVE_GEN : AtomicInt = AtomicInt::new(0)
+
+/// 1 while values that may go typed go so (`enable`'s `typed`), 0 else.
+let G_TYPED : AtomicInt = AtomicInt::new(0)
+
+/// The last generation given out (each `enable` takes the next).
+let G_NEXT_GEN : AtomicInt = AtomicInt::new(0)
+
+let G_QUEUE : Mutex[BusQueue] = Mutex::new(BusQueue::{ items: [], head: 0, next_seq: 0L, trash: [] })
+
+/// Taken entries kept at the queue's front at most before the rest is moved down.
+let COMPACT_AT : Int = 256
+
+/// The marker's first character: no JSON text begins with it.
+let MARK : Int = 1
+
+/// The bus on, under a generation of its own (returned): what was left of an earlier one dropped. Called on the UI
+/// thread before the core is started. `typed`: the app reads the values the core hands it typed as such (`Typed`),
+/// none of them as JSON (an app that keeps no tape of them nor prints them).
+pub fn enable(typed : Bool = false) -> Int {
+  G_ACTIVE_GEN.store(0)
+  clear_queue()
+  G_TYPED.store(if typed { 1 } else { 0 })
+  let gen = G_NEXT_GEN.fetch_add(1) + 1
+  G_ACTIVE_GEN.store(gen)
+  gen
+}
+
+/// The bus off: the core says every frame as JSON again, and what was left is dropped.
+pub fn disable() -> Unit {
+  G_ACTIVE_GEN.store(0)
+  G_TYPED.store(0)
+  clear_queue()
+}
+
+/// Whether the values that may go typed go so (`enable`'s `typed`, and the bus on).
+pub fn typed_enabled() -> Bool {
+  G_TYPED.load() == 1 && G_ACTIVE_GEN.load() > 0
+}
+
+/// The generation frames go under now, 0 while the bus is off (read by the core's worker for every frame).
+pub fn active_gen() -> Int {
+  G_ACTIVE_GEN.load()
+}
+
+fn clear_queue() -> Unit {
+  G_QUEUE.with_lock(fn(q : BusQueue) -> Unit {
+    q.items.clear()
+    q.head = 0
+    q.trash.clear()
+  })
+}
+
+/// The marker's letter for each kind.
+fn tag_of(kind : CoreFrameKind) -> String {
+  match kind {
+    CoreFrameKind::Value(_, _) => "v"
+    CoreFrameKind::Delta(_, _, _, _) => "d"
+    CoreFrameKind::Waiting(_) => "w"
+    CoreFrameKind::Same(_) => "s"
+    CoreFrameKind::Unsubscribed(_, _) => "u"
+    CoreFrameKind::Ok(_, _) => "o"
+    CoreFrameKind::Err(_, _) => "e"
+    CoreFrameKind::Typed(_, _) => "t"
+  }
+}
+
+/// The id a frame is for.
+pub fn frame_id(frame : CoreBusFrame) -> Int64 {
+  match frame.kind {
+    CoreFrameKind::Value(id, _) => id
+    CoreFrameKind::Delta(id, _, _, _) => id
+    CoreFrameKind::Waiting(id) => id
+    CoreFrameKind::Same(id) => id
+    CoreFrameKind::Unsubscribed(id, _) => id
+    CoreFrameKind::Ok(id, _) => id
+    CoreFrameKind::Err(id, _) => id
+    CoreFrameKind::Typed(id, _) => id
+  }
+}
+
+/// `frame` put on the bus under generation `gen` (the core's worker): the marker to post the app in its place.
+pub fn send(gen : Int, frame : CoreBusFrame) -> String {
+  let (mark, done) = send_defer_trash(gen, frame)
+  // (what the UI thread was done with, let go of here, on the core's thread, once out of the lock)
+  done.clear()
+  mark
+}
+
+/// `send`, what the UI thread was done with handed back rather than let go of: the caller lets go of it (on the core's
+/// thread) once it posted the marker, so the app is told of the frame before the trees it read go node by node.
+pub fn send_defer_trash(gen : Int, frame : CoreBusFrame) -> (String, Array[CoreBusFrame]) {
+  let id = frame_id(frame)
+  let tag = tag_of(frame.kind)
+  let done : Array[CoreBusFrame] = []
+  let seq = G_QUEUE.with_lock(fn(q : BusQueue) -> Int64 {
+    q.next_seq = q.next_seq + 1L
+    // (the bus turned off or on again since the core read its generation: nothing would ever take it)
+    if gen > 0 && gen == G_ACTIVE_GEN.load() {
+      q.items.push(Entry::{ gen, seq: q.next_seq, frame })
+    }
+    if q.trash.length() > 0 {
+      done.extend(q.trash)
+      q.trash.clear()
+    }
+    q.next_seq
+  })
+  // (one string made of the parts, the numbers written into it in place)
+  ("\u{1}" + gen.to_string() + ":" + seq.to_string() + ":" + id.to_string() + ":" + tag, done)
+}
+
+/// A run of decimal digits of `text` from `at` up to the byte `stop`: its value and where `stop` is. At most 18 digits
+/// (no overflow), no sign, no leading zero but `0` itself.
+fn digits_to(text : String, at : Int, stop : Int) -> Option[(Int64, Int)] {
+  let n = text.length()
+  let mut i = at
+  let mut v = 0L
+  while i < n && i - at <= 18 {
+    let ch = text.code_unit_at(i)
+    if ch == stop {
+      break
+    }
+    if ch < 48 || ch > 57 {
+      return None
+    }
+    v = v * 10L + (ch - 48).to_int64()
+    i = i + 1
+  }
+  if i == at || i >= n || text.code_unit_at(i) != stop || i - at > 18 {
+    return None
+  }
+  if i - at > 1 && text.code_unit_at(at) == 48 {
+    return None
+  }
+  Some((v, i))
+}
+
+/// `(gen, seq, id, tag)` of a marker `send` made, its tag the letter's code (`'v'`, `'d'`, `'w'`, `'s'`, `'u'`, `'o'`,
+/// `'e'`, `'t'`); None for any other text (every JSON text). Reads only the marker's own few bytes.
+pub fn parse_marker(text : String) -> Option[(Int, Int64, Int64, Int)] {
+  let n = text.length()
+  if n < 8 || n > 64 || text.code_unit_at(0) != MARK {
+    return None
+  }
+  guard digits_to(text, 1, 58) is Some((gen, a)) else { return None }
+  guard digits_to(text, a + 1, 58) is Some((seq, b)) else { return None }
+  guard digits_to(text, b + 1, 58) is Some((id, c)) else { return None }
+  if c + 2 != n || gen <= 0L || gen > 2147483647L || seq <= 0L {
+    return None
+  }
+  let tag = text.code_unit_at(c + 1)
+  match tag {
+    118 | 100 | 119 | 115 | 117 | 111 | 101 | 116 => Some((gen.to_int(), seq, id, tag))
+    _ => None
+  }
+}
+
+/// The frame said under `gen` as `seq` (the UI thread, as its marker comes): taken off the bus, with every frame before
+/// it and every one of another generation dropped (the app let those be). None where it is gone (dropped as one after it
+/// was taken), or of a generation that is not the bus's now (one before a stop, or the bus off); a frame after it is
+/// left for its own marker.
+pub fn take(gen : Int, seq : Int64) -> Option[CoreBusFrame] {
+  if gen <= 0 || gen != G_ACTIVE_GEN.load() {
+    return None
+  }
+  let out : Array[CoreBusFrame] = []
+  G_QUEUE.with_lock(fn(q : BusQueue) -> Unit {
+    while q.head < q.items.length() {
+      let e = q.items[q.head]
+      if e.gen != gen || e.seq < seq {
+        q.head = q.head + 1
+        q.trash.push(e.frame)
+        continue
+      }
+      if e.seq == seq {
+        q.head = q.head + 1
+        out.push(e.frame)
+      }
+      break
+    }
+    let n = q.items.length()
+    if q.head >= n {
+      q.items.clear()
+      q.head = 0
+    } else if q.head >= COMPACT_AT && q.head * 2 >= n {
+      let rest : Array[Entry] = []
+      for i in q.head..<n {
+        rest.push(q.items[i])
+      }
+      q.items.clear()
+      q.items.extend(rest)
+      q.head = 0
+    }
+  })
+  if out.length() > 0 { Some(out[0]) } else { None }
+}
+
+/// A frame the UI thread took and is done with (read into its own JSON): let go of on the core's thread as it next
+/// sends, never node by node on the UI's.
+pub fn release(frame : CoreBusFrame) -> Unit {
+  // (with the bus off no core sends to let it go of: it goes as its last holder lets go of it)
+  if G_ACTIVE_GEN.load() <= 0 {
+    return
+  }
+  G_QUEUE.with_lock(fn(q : BusQueue) -> Unit { q.trash.push(frame) })
+}
+
+/// A typed view the UI thread is done with (one read over by a later, its subscription let go of): let go of on the
+/// core's thread as it next sends, never node by node on the UI's (as `release`).
+pub fn release_view(view : TypedView) -> Unit {
+  release(CoreBusFrame::{ kind: CoreFrameKind::Typed(0L, view), conn: None, auth_gen: None, vault_gen: None })
+}
+
+/// What the UI thread was done with let go of now (the core's thread, each wake and as it goes to sleep), so nothing
+/// stays held while the core is idle.
+pub fn drain_trash() -> Unit {
+  let done : Array[CoreBusFrame] = []
+  G_QUEUE.with_lock(fn(q : BusQueue) -> Unit {
+    if q.trash.length() > 0 {
+      done.extend(q.trash)
+      q.trash.clear()
+    }
+  })
+  done.clear()
+}
+
+/// How many frames done with wait to be let go of on the core's thread.
+pub fn released() -> Int {
+  let n : Array[Int] = []
+  G_QUEUE.with_lock(fn(q : BusQueue) -> Unit { n.push(q.trash.length()) })
+  n[0]
+}
+
+/// How many frames wait on the bus (taken or dropped ones not counted).
+pub fn waiting() -> Int {
+  let n : Array[Int] = []
+  G_QUEUE.with_lock(fn(q : BusQueue) -> Unit { n.push(q.items.length() - q.head) })
+  n[0]
+}
+
+/// A number's text as the core writes it (`base_codec::json_num_repr` of a number kept with no text of its own): read
+/// by the app only for an integer past 2^53, the one case its parse keeps the digits.
+pub fn num_text(d : Double) -> String {
+  base_codec::json_num_repr(d, "")
+}

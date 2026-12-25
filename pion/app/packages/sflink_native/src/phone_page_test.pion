@@ -1,0 +1,546 @@
+// The real plugin on the app's phone page, over its offline fixture view: one top bar (the plugin's), clear of the
+// status bar once and not twice, its colours following the app's, and the system's back going from its room to its list
+// before it leaves the page.
+
+import "codec"
+import "collections"
+import "core_bus"
+import "fs"
+import "hostapi"
+import "link_runtime"
+import "link_ui"
+import "sf"
+import "sf_assets_native"
+import "sfapp"
+import "sfapp_assets_native"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+
+fn spp_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("monoid.link phone page test failed: " + msg)
+  }
+}
+
+/// The button that begins a chat from the plugin's list: where it shows, the list does.
+let spp_list : String = "拉进来"
+
+/// The app with the plugin's page open over the chats, under a status bar 59 high and over a home indicator 34 high.
+/// `answers`: the plugin's worker answers what it is asked at once, offline (a new recovery code).
+/// `fails`: a chat begun there gets no AI, for this. `makes`: a chat begun there is made, its AI in it, its link given when
+/// asked for. `wide`: a computer's window.
+fn spp_open(platform : Int, answers? : Bool, fails? : link_ui::AiTrouble, makes~ : Bool = false, wide : Bool = false, over? : (sfbase::Source) -> sfbase::Source) -> (ui::Tester, sfbase::Source) {
+  sf_assets_native::install_native_assets()
+  sfapp_assets_native::register_all()
+  sfapp::new_run()
+  install_fixture(fn(_) { link_ui::demo_mobile_snapshot() })
+  if answers is Some(true) || fails is Some(_) || makes {
+    spp_answering(fails, makes)
+  }
+  let src = match over {
+    Some(f) => f(sffixture::fixture("home"))
+    None => sffixture::fixture("home")
+  }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=if wide { 1280.0 } else { 390.0 }, h=844.0, platform=platform, loc="src/sflink_native/phone_page_test.pion:29:11@stillfail")
+  if !wide { ui::set_system_bars(59.0, 34.0, 0.0, 0.0) }
+  sfbase::monoid_link_feature.set(true)
+  sfbase::open_page(.Place("monoid-link"))
+  t.run_for(ui::move_most_ms)
+  if wide { return (t, src) }
+  // (the fixture opens in a room: its list first)
+  t.click(.Button, label="返回")
+  t.run_for(ui::move_most_ms)
+  spp_must(spp_on() && t.find(spp_list) is Some(_), "the plugin's list shows, platform \{platform}")
+  (t, src)
+}
+
+/// The plugin's page as install_fixture's, over a worker that gives a new recovery code as it is asked for one, and says why no AI
+/// came (`fails`) as a chat is begun, or makes it (`makes`).
+fn spp_answering(fails : Option[link_ui::AiTrouble], makes : Bool) -> Unit {
+  sfbase::monoid_link_set_hooks(sfbase::MonoidLinkHostHooks::{
+    mount: fn(parent, src, frame) {
+      let worker = ui::Worker::inline(fn(cmd : link_ui::Cmd, emit : (link_ui::Ev) -> Unit) -> Unit {
+        match cmd {
+          link_ui::Cmd::RegenerateRecoveryCode => emit(link_ui::Ev::OneTimeRecoveryCode(spp_code))
+          link_ui::Cmd::StartChat(_, _) if fails is Some(why) => emit(link_ui::Ev::AiStepChanged(link_ui::AiStep::Failed(why, false)))
+          link_ui::Cmd::StartChat(task, _) if makes => spp_made(task, emit)
+          link_ui::Cmd::LinkAgain(id) if makes => emit(link_ui::Ev::LinkReady(id, spp_link))
+          _ => link_ui::handle_cmd_pure(cmd, emit)
+        }
+      })
+      let host = link_ui::LinkPluginHost::{
+        embedded_in_monoid: true,
+        request_monoid_identity_token: fn(_nonce, done) { done(link_ui::MonoidIdentityTokenResult::SignedOut) },
+        monoid_account_sub: fn() { "" },
+        monoid_account_label: fn() { "" },
+        monoid_user_name: fn() { "" },
+        relay_origin: link_ui::DEFAULT_SERVER_URL,
+        on_request_monoid_login: fn() { () },
+        on_copy_text: make_embedded_host(None).on_copy_text,
+        on_open_url: fn(_u) { () },
+        on_exit_plugin: None,
+        back_hook: None,
+        dark_mode: None,
+        send_button: None,
+        on_share_link: None,
+        on_mend_ai: None,
+        sign_in_code: None,
+        link_station: None,
+        room_statuses: None,
+        ai_sessions: None,
+        window_keys: None,
+        language: fn() { "zh" },
+      }
+      signals::untracked(fn() { link_ui::mount_link_plugin(parent, hosted_in(host, src, frame), worker, is_mobile=frame.is_mobile, initial_dark=sf::theme().dark, initial_snapshot=link_ui::demo_mobile_snapshot()) })
+    },
+    account_changed: fn(_, _, _) { () },
+    shutdown: fn() { () },
+    system_wake: fn() { () },
+    active_runtimes: fn() { 0 },
+    link_waits: fn() { () },
+    reports_allowed: fn(_) { () },
+  })
+}
+
+let spp_link : String = "https://app.monoid.build/join#made-up"
+
+/// What the runtime tells of a chat it made: the chat, nobody but the person in it, their AI in it, then its link.
+fn spp_made(task : String, emit : (link_ui::Ev) -> Unit) -> Unit {
+  let id = "ch-made"
+  let like = link_ui::demo_mobile_snapshot()
+  emit(link_ui::Ev::HydrateChannel(link_ui::ChannelRecoverability::{ ..like.onboarding.channels[0], channel_id: id, channel_name: "", peer_user_id: "", peer_handle: "", peer_display_name: "", peer_is_friend: false, made_by_me: true, people: ImmArray::new(), over: link_ui::ChatEnd::GoesOn }))
+  emit(link_ui::Ev::HydrateLink(link_ui::ActiveLink::{ ..like.links[0], link_id: "lnk-made", channel_id: id, channel_name: "", state: link_ui::AgentState::Connected, owner_is_me: true, owner: link_ui::Who::myself() }))
+  emit(link_ui::Ev::RoomTask(id, task))
+  emit(link_ui::Ev::LinkReady(id, spp_link))
+  emit(link_ui::Ev::AiStepChanged(link_ui::AiStep::Idle))
+}
+
+let spp_code : String = "MRK1-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-JJJJ"
+
+/// 外观 set to `to`, as its page sets it.
+fn spp_appearance(src : sfbase::Source, to : String) -> Unit {
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("appearance", codec::Json::String(to))])), sfbase::answer_unread)
+}
+
+fn spp_done() -> Unit {
+  ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+  sfbase::monoid_link_clear_hooks()
+  sfbase::monoid_link_feature.set(false)
+}
+
+fn spp_on() -> Bool {
+  sfbase::app.nav.top() == .Place("monoid-link")
+}
+
+/// Where the words `on` are drawn across the window.
+fn spp_x(t : ui::Tester, on : String) -> Double {
+  match t.rect_of(on) {
+    Some((x, _, _, _)) => x
+    None => panic("the page shows \{on}")
+  }
+}
+
+/// A finger from the page's left edge `far` (200) across, held a moment, then let go; how far the words `on` went with it.
+fn spp_swipe(t : ui::Tester, on : String, far? : Double) -> Double {
+  let far = far.unwrap_or(200.0)
+  let rest = spp_x(t, on)
+  t.touch(0, 5.0, 400.0)
+  t.advance(ui::input_step_ms)
+  for i in 1..=8 {
+    t.touch(1, 5.0 + far * i.to_double() / 8.0, 400.0)
+    t.advance(ui::input_step_ms)
+  }
+  t.advance(ui::input_step_ms * 20.0)
+  let carried = spp_x(t, on) - rest
+  t.touch(2, 5.0 + far, 400.0)
+  t.run_for(ui::move_most_ms)
+  carried
+}
+
+fn spp_open_room(t : ui::Tester) -> Unit {
+  match t.find("苏明") {
+    Some((x, y)) => t.tap(x, y)
+    None => panic("a room in the plugin's list")
+  }
+  t.run_for(ui::move_most_ms)
+  spp_must(t.find("跟两边说一句") is Some(_) && t.find(spp_list) is None, "the room is open")
+}
+
+test "monoid.link phone page: the plugin's bar is the only one, under the status bar once" {
+  let (t, _src) = spp_open(1)
+  let bars = t.all(.Button, label="返回").length()
+  spp_must(bars == 1, "one way back, not \{bars}")
+  // (a bar 44 to 56 high right under the status bar: twice the room would put its middle past 118)
+  let middle = spp_back_middle(t).1
+  spp_must(middle > 59.0 && middle < 59.0 + 56.0, "the bar's middle is \{middle}")
+  spp_done()
+}
+
+/// The middle of the plugin's back button.
+fn spp_back_middle(t : ui::Tester) -> (Double, Double) {
+  let (x, y, w, h) = t.get(.Button, label="返回").rect
+  (x + w / 2.0, y + h / 2.0)
+}
+
+test "monoid.link phone page: the back button stays where it is as a room opens" {
+  for platform in [1, 2] {
+    let (t, _src) = spp_open(platform)
+    let list = spp_back_middle(t)
+    spp_open_room(t)
+    let room = spp_back_middle(t)
+    spp_must(list == room, "list \{list.0}, \{list.1}, room \{room.0}, \{room.1}, platform \{platform}")
+    spp_done()
+  }
+}
+
+test "monoid.link phone page: back closes the plugin's room, then leaves the page" {
+  for platform in [1, 2] {
+    let (t, src) = spp_open(platform)
+    spp_open_room(t)
+    t.back()
+    t.run_for(ui::move_most_ms)
+    spp_must(spp_on() && t.find("跟两边说一句") is None && t.find(spp_list) is Some(_), "the first back shows the list, platform \{platform}")
+    t.back()
+    t.run_for(ui::move_most_ms)
+    spp_must(sfbase::app.nav.top() == .Home && sfbase::app.nav.depth() == 1, "the second leaves the page, platform \{platform}")
+    spp_done()
+  }
+}
+
+test "monoid.link phone page: the swipe from the edge closes the plugin's room, then leaves the page" {
+  let (t, src) = spp_open(1)
+  spp_open_room(t)
+  spp_must(spp_swipe(t, "跟两边说一句") == 0.0, "the room's page stays under the finger")
+  spp_must(spp_on() && t.find("跟两边说一句") is None && t.find(spp_list) is Some(_), "the first swipe shows the list")
+  let carried = spp_swipe(t, spp_list)
+  spp_must(carried > 180.0, "the list's page follows the finger: \{carried}")
+  spp_must(sfbase::app.nav.top() == .Home, "the second leaves the page")
+  spp_done()
+}
+
+test "monoid.link phone page: a sheet of the plugin's takes back first" {
+  for platform in [1, 2] {
+    let (t, src) = spp_open(platform)
+    t.click(.Button, label="我的账号")
+    t.run_for(ui::move_most_ms)
+    spp_must(t.find("重新生成") is Some(_), "the account sheet is up")
+    t.back()
+    t.run_for(ui::move_most_ms)
+    spp_must(spp_on() && t.find("重新生成") is None, "back closes the sheet alone, platform \{platform}")
+    spp_done()
+  }
+}
+
+test "monoid.link phone page: with a sheet of the plugin's open, the swipe from the edge never leaves the page" {
+  let (t, src) = spp_open(1)
+  t.click(.Button, label="我的账号")
+  t.run_for(ui::move_most_ms)
+  spp_must(spp_swipe(t, "重新生成") == 0.0, "nothing follows the finger")
+  spp_must(spp_on() && t.find(spp_list) is Some(_), "the page is kept")
+  spp_done()
+}
+
+test "monoid.link phone page: the list's page follows the finger, back in its place let go short, left let go far" {
+  let (t, src) = spp_open(1)
+  let rest = spp_x(t, spp_list)
+  let short = spp_swipe(t, spp_list, far=60.0)
+  spp_must(short > 40.0 && short < 70.0, "the page is under the finger: \{short}")
+  spp_must(spp_on() && spp_x(t, spp_list) == rest, "let go short, the page is back in its place")
+  let carried = spp_swipe(t, spp_list)
+  spp_must(carried > 180.0 && sfbase::app.nav.top() == .Home, "let go far across, the page is left: \{carried}")
+  spp_done()
+}
+
+test "monoid.link phone page: an unsaved recovery code stays open through a swipe, the page kept" {
+  let (t, src) = spp_open(1, answers=true)
+  t.click(.Button, label="我的账号")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="恢复码")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="重新生成")
+  t.run_for(ui::move_most_ms)
+  spp_must(t.find(spp_code) is Some(_), "the new code shows")
+  spp_must(sfbase::back_held_now(), "the plugin holds back")
+  for _ in 0..<2 {
+    spp_must(spp_swipe(t, spp_code) == 0.0, "nothing follows the finger")
+    spp_must(spp_on() && t.find(spp_code) is Some(_), "the code stays, and the page")
+  }
+  for _ in 0..<2 {
+    t.back()
+    t.run_for(ui::move_most_ms)
+    spp_must(spp_on() && t.find(spp_code) is Some(_), "through the system's back too")
+  }
+  t.click(.Button, label="我存好了")
+  t.run_for(ui::move_most_ms)
+  spp_must(t.find(spp_code) is None && !sfbase::back_held_now(), "saved, the code goes and back is let go of")
+  spp_swipe(t, spp_list) |> ignore
+  spp_must(sfbase::app.nav.top() == .Home, "the page can be left again")
+  spp_done()
+}
+
+test "monoid.link phone page: a new chat's link goes once to the system's share sheet as it is asked for, or is copied where there is none" {
+  for platform in [1, 2] {
+    for shares in [true, false] {
+      let on = "platform \{platform}, share sheet \{shares}"
+      let (t, _src) = spp_open(platform, makes=true)
+      let shared : Array[String] = []
+      hostapi::host().share = fn(text : String, _ : String, _ : String, _ : Bytes) -> Bool {
+        if shares { shared.push(text) }
+        shares
+      }
+      let copies = t.clipboard_writes()
+      t.click(.Button, label=spp_list)
+      t.run_for(ui::move_most_ms)
+      spp_must(shared.length() == 0 && t.clipboard_writes() == copies, "made, nothing is given yet, \{on}")
+      for n in 1..=2 {
+        t.click(.Button, label="发链接给 TA")
+        t.run_for(ui::move_most_ms)
+        spp_must(shared.length() == (if shares { n } else { 0 }) && t.clipboard_writes() - copies == (if shares { 0 } else { n }), "press \{n}: shared \{shared.length()}, copied \{t.clipboard_writes() - copies}, \{on}")
+        spp_must((if shares { shared[n - 1] } else { t.clipboard() }) == sfbase::monoid_link_given(spp_link), "the chat's own link, \{on}")
+      }
+      spp_must((t.find("链接已复制，去发给 TA") is Some(_)) != shares, "copied, the card says so, \{on}")
+      spp_done()
+    }
+  }
+}
+
+/// The core's `linkRooms` of the workspace in view: the open room's, waiting on `on`, with its AI's `session` or without.
+fn spp_rooms(on : String, session : Bool = false) -> codec::Json {
+  let more = if session { ",\"station\":\"ws1/st1\",\"session\":\"s-c1\"" } else { "" }
+  match codec::parse_json("{\"items\":[{\"channel\":\"ch-billing\",\"waiting\":[\"" + on + "\"],\"done\":[],\"open\":[],\"at\":1797867720000,\"upTo\":3" + more + "}]}") {
+    Ok(v) => v
+    Err(_) => panic("the rooms' JSON")
+  }
+}
+
+test "monoid.link phone page: a room says where the person's own AI stands, as the core says it and as it changes" {
+  let said = signals::signal(("要不要留旧数据", 1))
+  let asked : Array[String] = []
+  let (t, _src) = spp_open(1, over=fn(base) {
+    sfbase::Source::{
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "linkRooms" {
+          asked.push(match params.get("workspace") { Some(codec::Json::String(w)) => w; _ => "" })
+          let (on, version) = said.get()
+          return sfbase::Topic::{ value: Some(spp_rooms(on)), error: None, version }
+        }
+        (base.topic_read)(name, params)
+      },
+    }
+  })
+  spp_open_room(t)
+  spp_must(t.find("要不要留旧数据") is Some(_), "what the AI waits on shows in the room")
+  spp_must(asked.length() > 0 && asked[0] != "", "asked of the workspace in view")
+  said.set(("哪天切过去", 2))
+  t.run_for(ui::move_most_ms)
+  spp_must(t.find("哪天切过去") is Some(_) && t.find("要不要留旧数据") is None, "and what it waits on since")
+  spp_done()
+}
+
+test "monoid.link phone page: what waits on the person opens their AI's session, and back comes back to the room" {
+  let at = signals::signal((true, 1))
+  let (t, _src) = spp_open(1, over=fn(base) {
+    sfbase::Source::{
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "linkRooms" {
+          let (session, version) = at.get()
+          return sfbase::Topic::{ value: Some(spp_rooms("要不要留旧数据", session~)), error: None, version }
+        }
+        (base.topic_read)(name, params)
+      },
+    }
+  })
+  spp_open_room(t)
+  t.click(.Button, label="要不要留旧数据")
+  t.run_for(ui::move_most_ms)
+  spp_must(match sfbase::app.nav.top() { .Chat(r) => r.station == "ws1/st1" && r.session == "s-c1"; _ => false }, "the session of the person's own AI is open")
+  t.back()
+  t.run_for(ui::move_most_ms)
+  spp_must(spp_on() && t.find("跟两边说一句") is Some(_), "back in the room")
+  at.set((false, 2))
+  t.run_for(ui::move_most_ms)
+  spp_must(t.find("要不要留旧数据") is Some(_) && t.all(.Button, label="要不要留旧数据").length() == 0, "with no session to open, it is words alone")
+  spp_done()
+}
+
+/// A chat begun that gets no AI for `why`: the plugin's page saying so.
+fn spp_no_ai(why : link_ui::AiTrouble, wide : Bool) -> ui::Tester {
+  let (t, _src) = spp_open(if wide { 0 } else { 1 }, fails=why, wide~)
+  if wide {
+    t.click(.Button, label="新聊天")
+    t.run_for(ui::move_most_ms)
+  }
+  t.click(.Button, label=spp_list)
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+test "monoid.link: what keeps the person's AI from coming has a button to the page that sets it right, and back comes back" {
+  let ways : Array[(link_ui::AiTrouble, String, sfbase::Page)] = [
+    (link_ui::AiTrouble::StationAway, "查看 station", .Place("stations")),
+    (link_ui::AiTrouble::NotInstalled("Claude"), "查看 station", .Place("stations")),
+    (link_ui::AiTrouble::StationOld, "去更新", .Place("stations")),
+    (link_ui::AiTrouble::NoModel, "去设置", .Place("profiles")),
+    (link_ui::AiTrouble::AccountOut("Claude"), "去设置", .Place("profiles")),
+    (link_ui::AiTrouble::UsedUp("Claude"), "换 AI", .NewChat),
+  ]
+  for wide in [false, true] {
+    for way in ways {
+      let (why, button, page) = way
+      let t = spp_no_ai(why, wide)
+      t.click(.Button, label=button)
+      t.run_for(ui::move_most_ms)
+      spp_must(sfbase::app.nav.top() == page, "\{button} opens its page, wide \{wide}")
+      if !wide {
+        t.back()
+        t.run_for(ui::move_most_ms)
+        spp_must(spp_on() && t.find(button) is Some(_), "back from \{button}, the plugin's page as it was left")
+      }
+      spp_done()
+    }
+  }
+}
+
+test "monoid.link: an AI of another workspace has a button to the person's workspaces" {
+  for wide in [false, true] {
+    let t = spp_no_ai(link_ui::AiTrouble::NotInWorkspace, wide)
+    spp_must(!sf::presenting(), "nothing over the page, wide \{wide}")
+    t.click(.Button, label="换 workspace")
+    t.run_for(ui::move_most_ms)
+    spp_must(sf::presenting() && t.find("个人") is Some(_) && spp_on(), "the workspaces come over the page, wide \{wide}")
+    spp_done()
+  }
+}
+
+test "monoid.link: what no page sets right is words alone" {
+  let t = spp_no_ai(link_ui::AiTrouble::Other, false)
+  for button in ["查看 station", "去更新", "去设置", "换 AI", "换 workspace", "去登录"] {
+    spp_must(t.all(.Button, label=button).length() == 0, "no \{button}")
+  }
+  spp_done()
+}
+
+test "monoid.link: a chat with its AI's session alone has a way there, and nothing told of where it stands" {
+  let room = fn(channel : String, waiting : ImmArray[String], session : String) -> core_bus::TypedLinkRoom {
+    core_bus::TypedLinkRoom::{ channel, waiting, done: ImmArray::new(), open: ImmArray::new(), at: 5L, up_to: 1L, station: if session == "" { "" } else { "ws1/st1" }, session }
+  }
+  let rooms = [room("c1", ["one"].to_imm(), "s-1"), room("c2", ImmArray::new(), "s-2"), room("c3", ["three"].to_imm(), "")].to_imm()
+  let told : Array[String] = []
+  for s in room_statuses_of(rooms) { told.push(s.0) }
+  let ways : Array[String] = []
+  for c in chats_with_session(rooms) { ways.push(c) }
+  spp_must(told == ["c1", "c3"] && ways == ["c1", "c2"], "told of " + told.join(",") + ", ways to " + ways.join(","))
+}
+
+test "monoid.link phone page: the plugin's bar leaves the page" {
+  let (t, src) = spp_open(1)
+  t.click(.Button, label="返回")
+  t.run_for(ui::move_most_ms)
+  spp_must(sfbase::app.nav.top() == .Home && sfbase::app.nav.depth() == 1, "left for the chats")
+  spp_done()
+}
+
+test "monoid.link phone page: the plugin's colours follow the app's in place, its room kept" {
+  let (t, src) = spp_open(1)
+  spp_open_room(t)
+  // (what covers the page last: the plugin's own ground, over the app's)
+  let ground = fn() {
+    let mut last = 0L
+    for r in t.drawn_rects() {
+      if r.2 >= 389.0 && r.3 >= 700.0 {
+        last = r.4
+      }
+    }
+    last
+  }
+  let light = ground()
+  spp_appearance(src, "dark")
+  t.run_for(ui::move_most_ms)
+  let dark = ground()
+  spp_must(sf::theme().dark && dark != light, "the plugin's ground in the dark: \{dark}, was \{light}")
+  spp_must(t.find("跟两边说一句") is Some(_), "the room stays open through it")
+  spp_appearance(src, "light")
+  t.run_for(ui::move_most_ms)
+  spp_must(ground() == light, "and light again")
+  spp_done()
+}
+
+extern "C" fn pion_sflink_set_data_dir(dir : Ptr) -> Unit
+
+/// The runtime alive (0: none), how many were asked for and how many were shut down.
+fn spp_runtime() -> (Int, Int, Int) {
+  let mut said = (0, 0, 0)
+  sl_state.with_lock(fn(st : SflinkState) -> Unit {
+    let gen = match st.live {
+      Some(lv) => lv.gen
+      None => 0
+    }
+    said = (gen, st.coord.starts_requested, st.coord.shutdown_calls)
+  })
+  said
+}
+
+test "monoid.link phone page: leaving the page and coming back is still the one runtime, never stopped or started again" (w : World) {
+  sf_assets_native::install_native_assets()
+  sfapp_assets_native::register_all()
+  sfapp::new_run()
+  let dir = "/tmp/sflink-reopen-" + clock_now_ms(w).to_string()
+  let c_dir = dir + "\u{0}"
+  pion_sflink_set_data_dir(str_data_ptr(c_dir))
+  sl_fixture_snap.v = None
+  install(w)
+  // (the launch the page asks for is taken here: a test's globals are this thread's alone, so the app's own worker
+  // thread cannot read them)
+  sl_state.with_lock(fn(st : SflinkState) -> Unit { st.worker_running = true })
+  let src = sffixture::fixture("home")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=1, loc="src/sflink_native/phone_page_test.pion:29:11@stillfail")
+  let (_, asked0, stopped0) = spp_runtime()
+  sfbase::monoid_link_feature.set(true)
+  sfbase::open_page(.Place("monoid-link"))
+  t.run_for(ui::move_most_ms)
+  let mut taken : Option[SflinkPendingLaunch] = None
+  sl_state.with_lock(fn(st : SflinkState) -> Unit {
+    taken = st.pending
+    st.pending = None
+  })
+  let launch = match taken {
+    Some(l) => l
+    None => panic("opening the page asks for a runtime")
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    let (worker, handle) = link_runtime::start_link_plugin_runtime(w, s, launch.host, launch.root_home_dir, "http://127.0.0.1:9", "", default_server_url="http://127.0.0.1:9")
+    sl_state.with_lock(fn(st : SflinkState) -> Unit {
+      let (next, ok) = st.coord.commit_started(launch.gen)
+      st.coord = next
+      spp_must(ok, "the runtime is taken")
+      st.live = Some(SflinkLive::{ gen: launch.gen, worker, handle, stop_ch: Channel::new(1) })
+    })
+    handle_ready_post("{\"gen\":\{launch.gen}}", None)
+    t.run_for(ui::move_most_ms)
+    let session = handle.current_account_gen()
+    let same = (launch.gen, asked0 + 1, stopped0)
+    for turn in 1..=2 {
+      t.back()
+      t.run_for(ui::move_most_ms)
+      spp_must(!spp_on(), "turn \{turn}: back leaves the page")
+      spp_must(spp_runtime() == same, "turn \{turn}: the page left, the runtime goes on")
+      sfbase::open_page(.Place("monoid-link"))
+      t.run_for(ui::move_most_ms)
+      spp_must(spp_on() && spp_runtime() == same, "turn \{turn}: back on the page, it is the same runtime")
+      spp_must(sl_ready_gen.untracked() == launch.gen, "turn \{turn}: the page is over it at once, waiting for none")
+      spp_must(worker.send(link_ui::Cmd::CancelFaceToFacePair), "turn \{turn}: its worker still takes what is asked")
+      spp_must(handle.current_account_gen() == session, "turn \{turn}: the same session")
+    }
+    shutdown()
+    handle.shutdown()
+  })
+  spp_must(spp_runtime() == (0, asked0 + 1, stopped0 + 1), "the app going, it is stopped once")
+  sl_state.with_lock(fn(st : SflinkState) -> Unit { st.worker_running = false })
+  pion_sflink_set_data_dir(str_data_ptr("\u{0}"))
+  let _ = fs::remove_dir(w, dir)
+  spp_done()
+}

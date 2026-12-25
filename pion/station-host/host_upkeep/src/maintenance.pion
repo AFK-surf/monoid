@@ -11,8 +11,8 @@ import "station_jobs"
 // Session leases exclude live agents, jobs with a cwd in the workspace,
 // unarchive and restore. The session owner also owns transcript references.
 pub struct SessionMaintenance {
-  pub with_idle : (String,Int64,() -> Result[Unit,String]) -> Result[Bool,String]
-  pub with_archived : (String,Int64,() -> Result[Unit,String]) -> Result[Bool,String]
+  pub with_idle : (sql_db::Db,String,Int64,() -> Result[Unit,String]) -> Result[Bool,String]
+  pub with_archived : (sql_db::Db,String,Int64,() -> Result[Unit,String]) -> Result[Bool,String]
   pub pack_history : (String,host_runtime::CancelToken) -> Result[Unit,String]
 }
 
@@ -31,25 +31,27 @@ pub fn ColdPackControl::new() -> ColdPackControl {
 }
 
 pub fn ColdPackControl::cancel_pack(self : ColdPackControl, key : String) -> Bool {
-  let cleared = self.cleared_busy.lock()
-  cleared.set(key, true)
-  self.cleared_busy.unlock()
+  self.cleared_busy.with_lock(fn(cleared) {
+    cleared.set(key, true)
+  })
   let queued = self.pack_queue.cancel_pack(key)
-  let cancels = self.active_cancels.lock()
-  let mut active = false
-  if let Some(tok) = cancels.get(key) {
-    host_runtime::cancel(tok)
-    active = true
-  }
-  self.active_cancels.unlock()
+  let active = self.active_cancels.with_lock(fn(cancels) {
+    let mut active = false
+    if let Some(tok) = cancels.get(key) {
+      host_runtime::cancel(tok)
+      active = true
+    }
+    active
+  })
   queued || active
 }
 
 fn ColdPackControl::consume_cleared_busy(self : ColdPackControl, key : String) -> Bool {
-  let cleared = self.cleared_busy.lock()
-  let hit = cleared.contains(key)
-  if hit { let _ = cleared.remove(key) }
-  self.cleared_busy.unlock()
+  let hit = self.cleared_busy.with_lock(fn(cleared) {
+    let hit = cleared.contains(key)
+    if hit { let _ = cleared.remove(key) }
+    hit
+  })
   hit
 }
 
@@ -64,8 +66,7 @@ pub struct ArchiveCadence {
   in_use_cache : station_store::InUseSessionPathsCache
   mut last_in_use_gen : Int64
   pack_control : ColdPackControl
-  not_carried : Map[String, Bool]
-  not_carried_order : Array[String]
+  not_carried : station_common::BoundedFifoMap[Bool]
 }
 
 pub fn ArchiveCadence::new(started : Int64, pack_control : Option[ColdPackControl] = None) -> ArchiveCadence {
@@ -80,8 +81,7 @@ pub fn ArchiveCadence::new(started : Int64, pack_control : Option[ColdPackContro
     in_use_cache: station_store::InUseSessionPathsCache::new(),
     last_in_use_gen: -1L,
     pack_control: match pack_control { Some(c) => c; None => ColdPackControl::new() },
-    not_carried: Map::new(),
-    not_carried_order: [],
+    not_carried: station_common::BoundedFifoMap::new(NOT_CARRIED_MOST),
   }
 }
 
@@ -104,8 +104,7 @@ pub fn ArchiveCadence::from_cursor(
     in_use_cache: station_store::InUseSessionPathsCache::new(),
     last_in_use_gen: -1L,
     pack_control: match pack_control { Some(c) => c; None => ColdPackControl::new() },
-    not_carried: Map::new(),
-    not_carried_order: [],
+    not_carried: station_common::BoundedFifoMap::new(NOT_CARRIED_MOST),
   }
 }
 
@@ -176,7 +175,10 @@ fn patch_upkeep_state_with(
   }
 }
 
-fn upkeep_disk_fs() -> station_ops::OpsFs {
+// `durable` false: the file is written without fsync (`station_sys::write_file_mode`) before write_private renames it
+// into place, as Node writes what the next write replaces anyway (ops/health.ts `writeHealth`): on a filesystem whose
+// fsync waits for a whole commit (btrfs `wait_for_commit`) a heartbeat's file must not wait on it.
+fn upkeep_disk_fs(durable : Bool = true) -> station_ops::OpsFs {
   station_ops::OpsFs::{
     read_bytes: fn(p : String) -> Result[Bytes, station_ops::FsErr] {
       match station_sys::read_file_strict(p) {
@@ -187,7 +189,8 @@ fn upkeep_disk_fs() -> station_ops::OpsFs {
       }
     },
     write_bytes: fn(p : String, b : Bytes, mode : Int) -> Result[Unit, station_ops::FsErr] {
-      if station_sys::write_file_atomic(p, b, mode) { Ok(()) } else { Err(station_ops::FsErr::Other("write failed")) }
+      let ok = if durable { station_sys::write_file_atomic(p, b, mode) } else { station_sys::write_file_mode(p, b, mode=mode, append=false) }
+      if ok { Ok(()) } else { Err(station_ops::FsErr::Other("write failed")) }
     },
     stat: fn(_p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
     lstat: fn(_p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
@@ -218,12 +221,15 @@ fn upkeep_disk_fs() -> station_ops::OpsFs {
     readdir: fn(p : String) -> Result[Array[String], station_ops::FsErr] {
       match station_sys::read_dir(p) { Some(xs) => Ok(xs); None => Err(station_ops::FsErr::NotFound) }
     },
+    read_range: fn(p : String, at : Int64, len : Int64) -> Result[Bytes, station_ops::FsErr] { station_ops::ops_read_range_native(p, at, len) },
+    append_bytes: fn(p : String, data : Bytes, mode : Int) -> Result[Unit, station_ops::FsErr] { station_ops::ops_append_native(p, data, mode) },
     rotate_in_place_native: None,
   }
 }
 
-pub fn write_private_retrying(w : World, path : String, raw : String, pid : Int, seq : Int) -> Result[Unit, String] {
-  match station_ops::write_private(upkeep_disk_fs(), path, raw.to_bytes(), pid, seq, wait=fn(ms : Int) -> Unit { sleep_ms(w, ms) }) {
+/// `durable` false for a file the next write replaces (`health.json`): no fsync before the rename (`upkeep_disk_fs`).
+pub fn write_private_retrying(w : World, path : String, raw : String, pid : Int, seq : Int, durable : Bool = true) -> Result[Unit, String] {
+  match station_ops::write_private(upkeep_disk_fs(durable=durable), path, raw.to_bytes(), pid, seq, wait=fn(ms : Int) -> Unit { sleep_ms(w, ms) }) {
     Ok(_) => Ok(())
     Err(e) => Err(station_ops::fs_err_msg(e))
   }
@@ -342,11 +348,11 @@ pub fn ArchiveCadence::pack_unfinished_archived_limit(
       self.pack_control.pack_queue.release()
       return Err("archive upkeep cancelled")
     }
-    let cancels = self.pack_control.active_cancels.lock()
-    cancels.set(key, pack_tok)
-    self.pack_control.active_cancels.unlock()
+    self.pack_control.active_cancels.with_lock(fn(cancels) {
+      cancels.set(key, pack_tok)
+    })
     attempted += 1
-    let result = (owner.with_archived)(key,at,fn() -> Result[Unit,String] {
+    let result = (owner.with_archived)(db,key,at,fn() -> Result[Unit,String] {
       pack_archived_room_with(
         combined_tok,
         self.busy_retries,
@@ -380,11 +386,12 @@ pub fn ArchiveCadence::pack_unfinished_archived_limit(
           }
         },
         has_cwd=has_cwd,
+        stop_left=fn() -> Unit { stop_strays(w, key, ws) },
       )
     })
-    let cancels_done = self.pack_control.active_cancels.lock()
-    let _ = cancels_done.remove(key)
-    self.pack_control.active_cancels.unlock()
+    self.pack_control.active_cancels.with_lock(fn(cancels_done) {
+      let _ = cancels_done.remove(key)
+    })
     self.pack_control.pack_queue.release()
     match result { Ok(true) => packed += 1; Ok(false) => (); Err(e) => error = Some(e) }
     if attempted == max_attempts { break }
@@ -466,7 +473,7 @@ pub fn ArchiveCadence::drop_left_packed_tmp(
       if r.current.is_none() || r.current == Some(r.id) { continue }
       // (an Antigravity conversation a session went on from goes archived or not: `drop_left_agy`, cold.ts `dropLeftAgy`)
       if r.runtime == "agy" {
-        if now_ms > 0L && packed_left < hit_cap && drop_left_agy(db, data, r.key, r.id, now_ms) > 0 { packed_left += 1 }
+        if now_ms > 0L && packed_left < hit_cap && drop_left_agy(db, data, r.key, r.id, now_ms, t=t) > 0 { packed_left += 1 }
         if packed_left >= hit_cap {
           hit_stopped = true
           break
@@ -485,12 +492,13 @@ pub fn ArchiveCadence::drop_left_packed_tmp(
           }
         }
         if now_ms > 0L && packed_left < hit_cap {
-          let _ = drop_left_tmp_in(db, r.key, r.id, now_ms)
-          if let Ok(hist_files) = session_history_files(db, data, r.key, false) {
+          let _ = drop_left_tmp_in(db, r.key, r.id, now_ms, stopped=fn() -> Bool { host_runtime::cancelled(t) })
+          if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
+          if let Ok(hist_files) = session_history_files(db, data, r.key, false, t=t) {
             for hf in hist_files {
               if hf.contains(r.id) && hf.ends_with(".jsonl") {
                 packed_left += 1
-                match pack_left_session(t, db, data, r.key, r.id, now_ms, self.not_carried, self.not_carried_order, hf) {
+                match pack_left_session(t, db, data, r.key, r.id, now_ms, self.not_carried, hf) {
                   Ok(_) => ()
                   Err(e) => left_err = Some(e)
                 }
@@ -532,27 +540,37 @@ fn ArchiveCadence::run_archive_upkeep_post_steps(
   let _ = self.drop_left_packed_tmp(t, db, data, now_ms=now_ms)
   // (Antigravity conversations no session names, a few a round: `relieve_agy_orphans`, lifecycle.ts
   // `runArchiveUpkeepIfDue`)
-  if now_ms > 0L { let _ = relieve_agy_orphans(db, data, now_ms, AGY_ORPHANS_PER_ROUND, fn() -> Bool { host_runtime::cancelled(t) }) }
-  if now_ms > 0L { cloud_archive_kick(now_ms) }
+  if now_ms > 0L { let _ = relieve_agy_orphans(db, data, now_ms, AGY_ORPHANS_PER_ROUND, fn() -> Bool { host_runtime::cancelled(t) }, t=t) }
+  if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
   segment_histories(
     t,
     db,
     data,
-    fn(key : String) -> Result[Array[String], String] { archived_session_transcripts(db, data, key) },
+    fn(key : String) -> Result[Array[String], String] { archived_session_transcripts(t, db, data, key) },
     do_wait=do_wait,
     segment_bytes=segment_bytes,
   )
 }
 
-pub fn ArchiveCadence::run_archive_upkeep_if_due(self : ArchiveCadence,w : World,t : host_runtime::CancelToken,db : sql_db::Db,data : String,now : Int64,ttl : Int64,owner : SessionMaintenance,pack_fn : Option[(String) -> Result[Unit, String]] = None) -> Result[Int,String] {
+// With no `ttl` (the retention policy cannot be read) nothing is packed; the rest of the round goes on.
+pub fn ArchiveCadence::run_archive_upkeep_if_due(self : ArchiveCadence,w : World,t : host_runtime::CancelToken,db : sql_db::Db,data : String,now : Int64,ttl : Option[Int64],owner : SessionMaintenance,pack_fn : Option[(String) -> Result[Unit, String]] = None) -> Result[Int,String] {
   let fields = state_fields(w,data)?
   let state = base_codec::json_obj(fields)
   let last = station_common::json_int64_field(state,"lastArchiveUpkeepAt").unwrap_or(0L)
   if now-self.started < 60000L || now-last < 600000L { return Ok(0) }
-  let packed = self.pack_unfinished_archived(w,t,db,data,if ttl>0L { now-ttl } else { -1L },owner,now_ms=now,archived_ms=ttl,pack_fn=pack_fn)
+  // (first, on its own thread: a station is often replaced before the parts below end, and the cloud archive then never ran)
+  cloud_archive_kick(now)
+  let packed = match ttl {
+    Some(age) => self.pack_unfinished_archived(w,t,db,data,if age>0L { now-age } else { -1L },owner,now_ms=now,archived_ms=age,pack_fn=pack_fn)
+    None => { io_eprintln(w,"archive upkeep: archivedWorkspaceDays in config.json cannot be read, no archived chat packed this round"); Ok(0) }
+  }
+  // (each part begins only while the station is not stopping)
+  if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
   let measured = clean_idle(w,t,db,data,now,owner)
+  if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
   let _ = self.run_archive_upkeep_post_steps(t,db,data,do_wait=seg_world_wait(w,t),now_ms=now)
   if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
+  // (the local round's time, the cloud archive only kicked: what that thread did is its own `lastCloud*`, cloud_back.pion)
   save_field(w,data,"lastArchiveUpkeepAt",base_codec::json_int64(now))?
   Ok(packed? + measured?)
 }
@@ -564,11 +582,17 @@ pub fn ArchiveCadence::run_archive_upkeep_if_due_locked(self : ArchiveCadence,w 
   let state = base_codec::json_obj(fields?)
   let last = station_common::json_int64_field(state,"lastArchiveUpkeepAt").unwrap_or(0L)
   if now-self.started < 60000L || now-last < 600000L { return Ok(false) }
+  // (first, on its own thread: a station is often replaced before the parts below end, and the cloud archive then never ran)
+  cloud_archive_kick(now)
   let packed = self.pack_unfinished_archived(w,t,db,data,if ttl>0L { now-ttl } else { -1L },owner,now_ms=now,archived_ms=ttl)
+  // (each part begins only while the station is not stopping)
+  if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
   let measured = clean_idle_custom(w,t,db,data,now,86400000L,16,owner,lock,None)
+  if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
   let _ = self.run_archive_upkeep_post_steps(t,db,data,do_wait=seg_world_wait(w,t),now_ms=now)
   if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
   let _ = lock.lock()
+  // (the local round's time, the cloud archive only kicked: what that thread did is its own `lastCloud*`, cloud_back.pion)
   let saved = save_field(w,data,"lastArchiveUpkeepAt",base_codec::json_int64(now))
   lock.unlock()
   saved?
@@ -614,6 +638,7 @@ pub fn clean_idle_custom(w : World,t : host_runtime::CancelToken,db : sql_db::Db
     }
     let rows = match db.all("SELECT key,workspace,last_active_at FROM sessions WHERE archived_at IS NULL AND last_active_at<=? AND (last_active_at,key)>(?,?) ORDER BY last_active_at,key LIMIT 128",[base_codec::json_int64(now-idle_ms),base_codec::json_int64(after),base_codec::json_str(key_after)]) { Ok(xs) => xs; Err(e) => return Err(e.message) }
     for row in rows {
+      if host_runtime::cancelled(t) { return Err("idle upkeep cancelled") }
       let key = match row.get("key") { Some(Str(k)) => k; _ => return Err("invalid session key") }
       let at = match row.get("last_active_at") { Some(Num(n,_)) => n.to_int64(); _ => return Err("invalid last activity") }
       after = at
@@ -621,7 +646,7 @@ pub fn clean_idle_custom(w : World,t : host_runtime::CancelToken,db : sql_db::Db
       if station_common::json_int64_field(base_codec::json_obj(memo),key) == Some(at) { continue }
       let ws = match row.get("workspace") { Some(Str(s)) => archive_path(data,s); _ => continue }
       if room_for(data,ws).is_none() { continue }
-      match (owner.with_idle)(key,at,fn() -> Result[Unit,String] { let _ = reclaim_rebuildable(w,t,data,ws)?; Ok(()) }) {
+      match (owner.with_idle)(db,key,at,fn() -> Result[Unit,String] { let _ = reclaim_rebuildable(w,t,data,ws)?; Ok(()) }) {
         Ok(true) => {
           base_codec::json_obj_set(memo,key,base_codec::json_int64(at))
           added.push((key,at))
@@ -672,15 +697,32 @@ fn patrol_sessions_loop(
   now_fn : () -> Int64,
   first_ms : Int64 = WORKSPACE_FIRST_MS,
   step_ms : Int = 60000,
+  last_round : Option[Int64] = None,
+  on_round : (Int64) -> Result[Unit, String] = fn(_at : Int64) -> Result[Unit, String] { Ok(()) },
+  before_measure : (Int64) -> Unit = fn(_now : Int64) -> Unit {},
 ) -> Result[Unit, String] {
-  let mut next_measure = now_fn() + first_ms
+  let started = now_fn()
+  let mut next_measure = first_workspace_round(started, first_ms, last_round)
+  // (a round due between two steps is not left for the later one: it would be found later than with no restart)
+  let mut until_first = next_measure - started
   while !host_runtime::cancelled(t) {
-    wait_step(step_ms)?
+    let step = if until_first > 0L && until_first < step_ms.to_int64() { until_first.to_int() } else { step_ms }
+    wait_step(step)?
+    until_first = until_first - step.to_int64()
     if host_runtime::cancelled(t) { break }
     let now = now_fn()
     if now >= next_measure {
-      match measure(db, now) { Err(e) => on_error(e); Ok(_) => () }
-      next_measure = now_fn() + WORKSPACE_CHECK_MS
+      before_measure(now)
+      let measured = measure(db, now)
+      let ended = now_fn()
+      next_measure = ended + WORKSPACE_CHECK_MS
+      let stopped = host_runtime::cancelled(t)
+      match measured {
+        Err(e) => on_error(e)
+        Ok(_) => if !stopped { match on_round(ended) { Err(e) => on_error(e); Ok(_) => () } }
+      }
+      // (told to stop as it measured: no archive work begins)
+      if stopped { break }
     }
     on_archive(now)
   }
@@ -689,7 +731,9 @@ fn patrol_sessions_loop(
 
 // The session owner starts this worker once it can grant leases. Its stop
 // token also interrupts pack and reclaim operations during handover.
-pub fn patrol_sessions(w : Option[World],t : host_runtime::CancelToken,data : String,owner : SessionMaintenance,ttl : Int64,measure : (sql_db::Db,Int64) -> Result[Unit,String],first_ms : Int64 = WORKSPACE_FIRST_MS,step_ms : Int = 60000) -> Result[Unit,String] {
+// `ttl` is asked before each round of archive upkeep: with None (the policy
+// cannot be read) that round packs nothing. `pack_control` is what a person opening a chat again cancels its pack by.
+pub fn patrol_sessions(w : Option[World],t : host_runtime::CancelToken,data : String,owner : SessionMaintenance,ttl : () -> Option[Int64],measure : (sql_db::Db,Int64) -> Result[Unit,String],first_ms : Int64 = WORKSPACE_FIRST_MS,step_ms : Int = 60000,started : Option[Int64] = None,pack_control : Option[ColdPackControl] = None) -> Result[Unit,String] {
   let poll = match w {
     Some(ww) => {
       let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(ww,t)
@@ -698,14 +742,14 @@ pub fn patrol_sessions(w : Option[World],t : host_runtime::CancelToken,data : St
     None => None
   }
   let db = match sql_db::Db::attach(data + "/stillfail.db") {
-    Ok(d) => d
+    Ok(d) => { let _ = d.set_read_pragmas(); d }
     Err(e) => {
       match (w, poll) { (Some(ww), Some(p)) => p.close(ww); _ => () }
       return Err(e.message)
     }
   }
-  let started = match w { Some(ww) => clock_now_ms(ww); None => clock_monotonic_us() / 1000L }
-  let cadence = ArchiveCadence::new(started)
+  let began = match w { Some(ww) => clock_now_ms(ww); None => clock_monotonic_us() / 1000L }
+  let cadence = ArchiveCadence::new(started.unwrap_or(began),pack_control=pack_control)
   let mut ticks = 0
   let result = patrol_sessions_loop(
     t,
@@ -713,14 +757,18 @@ pub fn patrol_sessions(w : Option[World],t : host_runtime::CancelToken,data : St
     measure,
     fn(now : Int64) -> Unit {
       match w {
-        Some(ww) => match cadence.run_archive_upkeep_if_due(ww, t, db, data, now, ttl, owner) { Err(e) => io_eprintln(ww, e); Ok(_) => () }
+        Some(ww) => match cadence.run_archive_upkeep_if_due(ww, t, db, data, now, ttl(), owner) { Err(e) => io_eprintln(ww, e); Ok(_) => () }
         None => ()
       }
     },
     fn(e : String) -> Unit { match w { Some(ww) => io_eprintln(ww, e); None => () } },
     fn(ms : Int) -> Result[Unit, String] {
       match (w, poll) {
-        (Some(ww), Some(p)) => { let _ = p.wait(ww, ms)?; Ok(()) }
+        (Some(ww), Some(p)) => {
+          if ms.to_int64() >= host_runtime::IDLE_TRIM_WAIT_MS { db.rest() }
+          let _ = p.wait(ww, ms)?
+          Ok(())
+        }
         _ => {
           ticks += 1
           if ticks > 2 { host_runtime::cancel(t) }
@@ -731,6 +779,10 @@ pub fn patrol_sessions(w : Option[World],t : host_runtime::CancelToken,data : St
     fn() -> Int64 { match w { Some(ww) => clock_now_ms(ww); None => clock_monotonic_us() / 1000L } },
     first_ms=first_ms,
     step_ms=step_ms,
+    last_round=workspaces_measured_at(data),
+    on_round=fn(at : Int64) -> Result[Unit, String] { keep_workspaces_measured(data, at) },
+    // (measuring takes minutes, and a station replaced meanwhile begins it again: the cloud archive does not wait for it)
+    before_measure=cloud_archive_kick,
   )
   db.close()
   match (w, poll) { (Some(ww), Some(p)) => p.close(ww); _ => () }

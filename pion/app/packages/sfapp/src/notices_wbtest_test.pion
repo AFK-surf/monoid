@@ -128,7 +128,7 @@ test "a notice the core says to show: taken, then shown once in the system, as t
   t.frame()
   if !(named(calls, "notice.claim").length() == 1) { panic("assert_eq failed at notices_wbtest.mbt:140") }
   if !(sys.shown.length() == 1) { panic("assert_eq failed at notices_wbtest.mbt:141") }
-  // (not idle yet: a spinner turns for ever (sf/icons.mbt), till mbui#25)
+  // (not idle yet: a spinner turns for ever (sf/icons.mbt), till Invar declares a spring's end)
 }
 
 ///|
@@ -165,7 +165,7 @@ test "tapped, the notice's chat opens over Home at its message, which flashes; i
   t.run_for(ui::move_most_ms)
   if !(notice_drawer_open.v is Option::None) { panic("assertion failed at notices_wbtest.mbt:170: notice drawer did not close on back") }
   if !(sfbase::app.nav.depth() == 1) { panic("assert_eq failed at notices_wbtest.mbt:171") }
-  // (not idle yet: the bottom bar is still on its spring (bar.mbt), till mbui#25 declares its end)
+  // (not idle yet: the bottom bar is still on its spring (bar.mbt), till Invar declares a spring's end)
 }
 
 ///|
@@ -354,7 +354,7 @@ test "a notice gone to lights a full-width band across the list behind its pill"
 test "with motion reduced, a message gone to is lit whole for its flash's time, then not: no fade" {
   let calls : Array[Made] = []
   let sys = fake_system()
-  let t = notify_core(calls, sys, env=[("MBUI_REDUCE_MOTION", "1")])
+  let t = notify_core(calls, sys, env=[("INVAR_REDUCE_MOTION", "1")])
   sys.opened.set("/o/ws1/st1/s-c2?message=2\n2")
   t.draw()
   t.run_for(ui::move_most_ms)
@@ -389,7 +389,7 @@ test "the system told what it allows; asked once when it never was, with notific
   t.app_state(true, true)
   if !(named(calls, "notify.permission").length() == 3) { panic("assert_eq failed at notices_wbtest.mbt:392") }
   if !(sys.asks == 1) { panic("assert_eq failed at notices_wbtest.mbt:393") }
-  // (not idle yet: a spinner turns for ever (sf/icons.mbt), till mbui#25)
+  // (not idle yet: a spinner turns for ever (sf/icons.mbt), till Invar declares a spring's end)
 }
 
 ///|
@@ -568,7 +568,7 @@ test "settings: notifications switched off on 通知's page, the core keeps it; 
   if !(sfbase::app.toast.get().words == "在系统设置里允许 still.fail 发通知") { panic("assert_eq failed at notices_wbtest.mbt:574") }
   let told = named(calls, "notify.permission")
   if !(told[told.length() - 1].params.stringify().contains("\"denied\"")) { panic("assertion failed at notices_wbtest.mbt:576: expected true") }
-  // (not idle yet: the bottom bar is still on its spring (bar.mbt), till mbui#25 declares its end)
+  // (not idle yet: the bottom bar is still on its spring (bar.mbt), till Invar declares a spring's end)
 }
 
 ///|
@@ -602,68 +602,6 @@ test "settings: usage statistics and error reports switched off on this device, 
   t.click(.Switch, label="发送使用统计和错误报告")
   if !(told == [false, true]) { panic("assert_eq failed at notices_wbtest.mbt:609") }
   sfbase::reporting_host.set(Option::None)
-}
-
-///|
-test "settings: 纯 Pion 核心 where the app carries both cores: its switch kept for the next start, what runs now, a build's fallback" {
-  let calls : Array[Made] = []
-  let sys = fake_system()
-  let t = notify_core(calls, sys)
-  // (the host's bits, pion/app/native/core_mode_switch.h: 1 both cores, 2 Pion runs now, 4 the switch on, 8 this build
-  // fell back)
-  let bits = signals::ref_new(1 + 2 + 4)
-  let kept = signals::ref_new(true)
-  let told : Array[Bool] = []
-  let host = fn() {
-    sfbase::CoreModeHost::{
-      status: fn() { bits.v },
-      set: fn(on) {
-        told.push(on)
-        if kept.v {
-          let rest = bits.v - (if sfbase::core_mode_on(bits.v) { 4 } else { 0 })
-          bits.v = rest + (if on { 4 } else { 0 })
-        }
-        kept.v
-      },
-    }
-  }
-  sfbase::core_mode_host.set(Some(host()))
-  sfbase::open_setting("experimental")
-  t.draw()
-  t.run_for(ui::move_most_ms)
-  if !(t.find("纯 Pion 核心") is Some(_)) { panic("core mode: no row") }
-  if !(t.find("当前运行纯 Pion 核心，切换后重启应用生效") is Some(_)) { panic("core mode: not what runs now") }
-  // off: kept for the next start, this process still the Pion core's
-  t.click(.Switch, label="纯 Pion 核心")
-  t.draw()
-  if !(told == [false]) { panic("core mode: not told off") }
-  if !(t.find("已保存，重启应用后生效") is Some(_)) { panic("core mode: no restart hint") }
-  // on again: as it runs now
-  t.click(.Switch, label="纯 Pion 核心")
-  t.draw()
-  if !(told == [false, true]) { panic("core mode: not told on") }
-  if !(t.find("当前运行纯 Pion 核心，切换后重启应用生效") is Some(_)) { panic("core mode: not back to what runs now") }
-  // a hang of this process's: fallen back for the next start while the Pion core still runs here, shown as the next
-  // start's (restart), never as the classic core already running
-  bits.v = 1 + 2 + 8
-  sfbase::core_mode_host.set(Some(host()))
-  t.draw()
-  if !(t.find("已保存，重启应用后生效") is Some(_)) { panic("core mode: a running Pion core's fallback not said as the next start's") }
-  if !(t.find("本版本因启动异常已自动切回经典核心，可手动重试") is Option::None) { panic("core mode: fallback said while Pion runs") }
-  // this build fell back to the classic core as it started: shown off, and why
-  bits.v = 1 + 8
-  // (as the next process's host says it)
-  sfbase::core_mode_host.set(Some(host()))
-  t.draw()
-  if !(t.find("本版本因启动异常已自动切回经典核心，可手动重试") is Some(_)) { panic("core mode: no fallback said") }
-  // a switch the host could not keep: said so
-  kept.v = false
-  t.click(.Switch, label="纯 Pion 核心")
-  t.draw()
-  if !(told == [false, true, true]) { panic("core mode: not told") }
-  if !(sfbase::app.toast.get().words == "没能保存这个设置，请再试一次") { panic("core mode: no failure said") }
-  if !(t.find("本版本因启动异常已自动切回经典核心，可手动重试") is Some(_)) { panic("core mode: changed though not kept") }
-  sfbase::core_mode_host.set(Option::None)
 }
 
 ///|
@@ -748,6 +686,72 @@ test "settings: a host without a tracing core inherits an old opt-out and can tu
 ///|
 test "settings: a tracing core and host inherit an old opt-out and can turn reports back on" {
   check_old_opt_out(true)
+}
+
+///|
+test "settings: a switch set in another tab is followed as the page says so, and never set back" {
+  let calls : Array[Made] = []
+  let on = signals::ref_new(false)
+  let told : Array[Bool] = []
+  let host = sfbase::ReportingHost::{ get: fn() { on.v }, set: fn(v) { told.push(v); on.v = v } }
+  let t = reports_core(calls, collections::ordered_map_from_array([("traced", codec::Json::True)]), host=host)
+  t.run_for(ui::move_most_ms)
+  on.v = true
+  t.post("reporting", "{}")
+  t.run_for(ui::move_most_ms)
+  let said = collections::arr_map(named(calls, "client.reports"), fn(m) { m.params.stringify() })
+  if said != ["{\"on\":false}", "{\"on\":true}"] || told.length() != 0 { panic("the core is told what the other tab chose: " + said.join(" ")) }
+  sfbase::reporting_host.set(Option::None)
+}
+
+///|
+/// Reports off on this device and in its core, `prefs.set` left for the test to answer.
+fn reports_held(on : signals::Ref[Bool], told : Array[Bool], calls : Array[Made]) -> (ui::Tester, sfbase::Source) {
+  new_run()
+  sfbase::reporting_host.set(Some(sfbase::ReportingHost::{ get: fn() { on.v }, set: fn(v) { told.push(v); on.v = v } }))
+  let base = sffixture::fixture("home")
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+    if name != "prefs.set" { (base.call)(name, params, done) }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/notices_wbtest.mbt:700:3-700:92@stillfail")
+  t.run_for(ui::move_most_ms)
+  sfbase::open_setting("about")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t.wheel(195.0, 400.0, 2000.0)
+  t.run_for(ui::move_most_ms)
+  (t, src)
+}
+
+///|
+test "settings: reports turned on are on here only once kept, turned off at once" {
+  let label = "发送使用统计和错误报告"
+  let refused = Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("storage_error")), ("message", codec::Json::String("device/prefs unreadable"))])))
+  let kept = Ok(codec::Json::Object(collections::ordered_map_new()))
+  for case in ["refused", "kept", "off meanwhile"] {
+    let on = signals::ref_new(false)
+    let told : Array[Bool] = []
+    let calls : Array[Made] = []
+    let (t, src) = reports_held(on, told, calls)
+    t.click(.Switch, label=label)
+    t.draw()
+    if told.length() != 0 || on.v { panic(case + ": the host turned on before it is kept") }
+    if case == "off meanwhile" {
+      t.click(.Switch, label=label)
+      t.draw()
+      if on.v || told != [false] { panic("off is at once") }
+    }
+    let sets = named(calls, "prefs.set")
+    if sets.length() != (if case == "off meanwhile" { 2 } else { 1 }) { panic(case + ": one write a press") }
+    (sets[0].done)(if case == "refused" { refused } else { kept })
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let want = case == "kept"
+    if on.v != want || sfbase::reporting_state(src).0 != Some(want) { panic(case + ": the switch as it is kept") }
+    if case == "refused" && t.find("device/prefs unreadable") is None { panic("the failure is said") }
+    sfbase::reporting_host.set(Option::None)
+  }
 }
 
 ///|

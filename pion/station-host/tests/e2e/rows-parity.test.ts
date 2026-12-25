@@ -19,7 +19,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { mcp, script, settled, skip, until } from "./cross-engine-harness.ts";
-import { COMPACTED, Pair, cardOf, endedAfter, givenAfter, lastEntry, lastOf, noticedAfter, promptsOf, threadOf, turnsOf } from "./rows-parity-stations.ts";
+import { COMPACTED, Pair, cardOf, endedAfter, givenAfter, lastEntry, lastOf, noticedAfter, promptsOf, threadOf, turnClosed, turnsOf } from "./rows-parity-stations.ts";
 
 test("rows parity: an app chat, a Slack thread, a chat moved to another account and a card chosen, Node the judge", { skip, timeout: 600_000 }, async () => {
   const pair = new Pair("side-by-side");
@@ -96,7 +96,12 @@ test("rows parity: an app chat, a Slack thread, a chat moved to another account 
       await until(`${s.kind}: -STOP taken`, () => givenAfter(s, { key, thread }, after, "<@UBOT> -STOP"), s.tail, 60_000, s.exited);
       writeFileSync(join(s.out, "release-hs"), "");
       const said = () => promptsOf(s, key).some((p) => p.includes("-STOP"));
-      await until(`${s.kind}: -STOP done`, () => noticedAfter(s, { key, thread }, after, ["station.notice.stopped"]) || (said() && settled(s, key)), s.tail, 60_000, s.exited);
+      // Pion commits the notice before it posts to Slack. Wait for both before readBack cuts the call list.
+      await until(`${s.kind}: -STOP posted to Slack or handled as words`, () => {
+        if (!noticedAfter(s, { key, thread }, after, ["station.notice.stopped"])) return said() && settled(s, key) && turnClosed(s, key);
+        return turnClosed(s, key) && slack.calls("chat.postMessage").some(({ params }) =>
+          params.channel === "C1" && params.thread_ts === "1800000000.000100" && params.text?.includes("Stopped the current task"));
+      }, s.tail, 60_000, s.exited);
     });
 
     // (a -stop with nothing under way says nothing and gives the agent no prompt: it is waited for by its delivery's row,

@@ -51,12 +51,55 @@ pub fn empty_account_me(sub : String) -> CloudMe {
   CloudMe::{sub: sub, email: "", name: "", workspaces: [], relays: [], raw: raw}
 }
 
-pub fn ClientCore::accept_account_me(self : ClientCore, me : CloudMe, sid : String, req_seq : Int64 = 0L, now_ms : Int64 = 0L, tombstone : Bool = false, network_read : Bool = true, patch_workspace : Option[String] = None, beta_refused : Bool = false) -> Result[Bool, String] {
-  if req_seq <= self.choose.me_seq && req_seq > 0L { return Ok(false) }
+pub fn ClientCore::accept_account_me(
+  self : ClientCore,
+  me : CloudMe,
+  sid : String,
+  req_seq : Int64 = 0L,
+  now_ms : Int64 = 0L,
+  tombstone : Bool = false,
+  network_read : Bool = true,
+  patch_workspace : Option[String] = None,
+  beta_refused : Bool = false,
+  record_local_replay : Bool = false,
+  cached_station_counts : Option[Map[String, Int]] = None,
+  cached_rig_counts : Option[Map[String, Int]] = None,
+  cached_revs : Option[Map[String, Int64]] = None,
+) -> Result[Bool, String] {
+  if req_seq <= self.choose.me_seq && req_seq > 0L {
+    if network_read && !record_local_replay && req_seq <= self.choose.local_replay_me_seq {
+      match self.on_me_reconcile_needed {
+        Some(cb) => cb()
+        None => ()
+      }
+    }
+    return Ok(false)
+  }
   let previous : Array[String] = []
-  let result = self.commit_cloud_me(me, req_seq=req_seq, now_ms=now_ms, tombstone=tombstone, previous_workspaces=Some(previous), patch_workspace=patch_workspace)
+  let effective_out : Array[base_codec::Json] = []
+  let result = self.commit_cloud_me(
+    me,
+    req_seq=req_seq,
+    now_ms=now_ms,
+    tombstone=tombstone,
+    previous_workspaces=Some(previous),
+    patch_workspace=patch_workspace,
+    effective_me_out=Some(effective_out),
+    cached_station_counts=cached_station_counts,
+    cached_rig_counts=cached_rig_counts,
+    cached_revs=cached_revs,
+  )
   let permanent = match result {
     Ok(true) => !self.db.temporary && !self.db.is_read_only()
+    Ok(false) => {
+      if network_read && !record_local_replay && req_seq > 0L && req_seq <= self.choose.local_replay_me_seq {
+        match self.on_me_reconcile_needed {
+          Some(cb) => cb()
+          None => ()
+        }
+      }
+      return result
+    }
     Err(e) if e == "database or disk is full" || e == "disk I/O error" || e.starts_with("SQLITE_FULL") || e.starts_with("SQLITE_IOERR") => false
     _ => return result
   }
@@ -70,11 +113,40 @@ pub fn ClientCore::accept_account_me(self : ClientCore, me : CloudMe, sid : Stri
     } else {
       None
     }
+    self.membership.cloud_me_error = None
   }
-  if req_seq > 0L { self.choose.me_seq = req_seq }
+  if req_seq > 0L {
+    self.choose.me_seq = req_seq
+    if record_local_replay && req_seq > self.choose.local_replay_me_seq {
+      self.choose.local_replay_me_seq = req_seq
+    }
+  }
+  if network_read && !tombstone && patch_workspace.is_none() {
+    self.apply_created_at_from_me(me.sub, me.raw)
+    self.apply_cloud_classic_from_me(me.sub, me.raw)
+    self.apply_cloud_experimental_from_me(me.sub, me.raw)
+  }
   if sid == "" { return result }
+  let pend_key = me.sub + "|" + sid
+  if permanent {
+    self.choose.pending_me_unpersisted.remove(pend_key)
+  } else {
+    self.choose.pending_me_unpersisted.set(pend_key, true)
+  }
   let deferred = !permanent || self.choose.device_unread
-  let value = if tombstone { base_codec::json_null() } else { me.raw }
+  let value = if tombstone {
+    base_codec::json_null()
+  } else if deferred {
+    // Store the merged effective `/v1/me` snapshot (preserving newer workspace details/roles)
+    // produced by `commit_cloud_me` even when the SQLite transaction failed (`SQLITE_FULL`/`IOERR`).
+    if effective_out.length() > 0 {
+      effective_out[0]
+    } else {
+      me.raw
+    }
+  } else {
+    me.raw
+  }
   let mut doc = choice_map_entry(self.choose.device, "accountSessions", me.sub, Some(base_codec::json_str(sid)))
   doc = choice_map_entry(doc, "pendingMe", me.sub, if deferred { Some(value) } else { None })
   doc = choice_map_entry(doc, "pendingMeSessions", me.sub, if deferred { Some(base_codec::json_str(sid)) } else { None })
@@ -88,17 +160,46 @@ pub fn ClientCore::accept_account_me(self : ClientCore, me : CloudMe, sid : Stri
   for id in previous { if !seen.contains(id) { ws.push(base_codec::json_str(id)); seen.set(id, true) } }
   for w in me.workspaces { if !seen.contains(w.id) { ws.push(base_codec::json_str(w.id)); seen.set(w.id, true) } }
   if ws.length() > 0 { doc = present::cj_with(doc, key, base_codec::json_arr(ws)) }
-  match self.save_recovery_choice(doc) { Err(e) if !permanent && !self.choose.device_unread => Err(e); _ => result }
+  let saved_res = match self.save_recovery_choice(doc) { Err(e) if !permanent && !self.choose.device_unread => Err(e); _ => result }
+  if !permanent && saved_res is Err(_) {
+    // Even on disk-full/IO error when deferred snapshot changed in memory, bump workspaces refresh
+    // so open subscriptions stay consistent with newly opened subscriptions.
+    self.refresh_topic_out("workspaces")
+  }
+  saved_res
+}
+
+pub fn ClientCore::has_unpersisted_pending_me(self : ClientCore, sub : String) -> Bool {
+  let prefix = sub + "|"
+  for k in self.choose.pending_me_unpersisted.keys() {
+    if k.starts_with(prefix) {
+      return true
+    }
+  }
+  false
 }
 
 pub fn ClientCore::replay_pending_me(self : ClientCore, sub : String, sid : String) -> Result[Bool, String] {
   if self.prior_account_login(sub, sid) {
-    return self.accept_account_me(empty_account_me(sub), sid, req_seq=self.membership.next_cloud_seq(), tombstone=true)
+    return self.accept_account_me(empty_account_me(sub), sid, req_seq=self.membership.next_cloud_seq(), tombstone=true, network_read=true, record_local_replay=true)
+  }
+  let pend_key = sub + "|" + sid
+  if self.membership.cloud_commit_seq() > 0L && !self.choose.pending_me_unpersisted.contains(pend_key) {
+    // A fresher authoritative network `/v1/me` already committed durably in this mount (and there
+    // is no newer in-session unpersisted deferred snapshot): drop any stale disk `pendingMe`
+    // override (when device/choice is hydrated and DB is durable) so `project_workspaces` never
+    // stays frozen on stale pre-mount JSON.
+    if !self.choose.device_unread && !self.db.temporary && !self.db.is_read_only() && self.pending_account_me(sub, sid).is_some() {
+      let mut doc = choice_map_entry(self.choose.device, "pendingMe", sub, None)
+      doc = choice_map_entry(doc, "pendingMeSessions", sub, None)
+      let _ = self.save_recovery_choice(doc)
+    }
+    return Ok(false)
   }
   let raw = match self.pending_account_me(sub, sid) { Some(v) => v; None => return Ok(false) }
   let gone = match raw { base_codec::Json::Null => true; _ => false }
   let me = if gone { empty_account_me(sub) } else { match parse_cloud_me_strict(raw) { Ok(m) => m; Err(e) => return Err(e) } }
-  self.accept_account_me(me, sid, req_seq=self.membership.next_cloud_seq(), now_ms=0L, tombstone=gone, network_read=false)
+  self.accept_account_me(me, sid, req_seq=self.membership.next_cloud_seq(), now_ms=0L, tombstone=gone, network_read=false, record_local_replay=true)
 }
 
 fn recoverable_credential_key(key : String) -> Bool {
@@ -123,6 +224,14 @@ fn pending_deletes_in(doc : base_codec::Json, keys : Array[String]) -> base_code
   let items : Array[base_codec::Json] = []
   for k in keys { items.push(base_codec::json_str(k)) }
   present::cj_with(doc, "pendingCredentialDeletes", base_codec::json_arr(items))
+}
+
+/// The credential kept under `key` is given no more: it is deleted, tried again till it is, a restart between or not.
+pub fn ClientCore::queue_credential_delete(self : ClientCore, key : String, enqueue : (base_codec::Json) -> Unit) -> Result[Unit, String] {
+  let keys = self.queued_credential_keys()
+  if keys.contains(key) { return Ok(()) }
+  keys.push(key)
+  self.save_recovery_choice(pending_deletes_in(self.choose.device, keys), enqueue=Some(enqueue))
 }
 
 pub fn ClientCore::credentials_deleted(self : ClientCore, keys : Array[String], enqueue : (base_codec::Json) -> Unit) -> Result[Unit, String] {

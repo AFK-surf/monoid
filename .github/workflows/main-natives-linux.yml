@@ -1,13 +1,12 @@
 # Publishes content-addressed native archives (all `--linux` and `--mac` parts
-# from `scripts/native.ts`) on `main` whenever `pipeline.yml` is queued behind
-# an earlier beta deploy (or superseded by a newer `main` push). Covers
-# `pion/station-host` inputs on push too so `beta-station.yml` never waits for
-# the 15-minute `schedule` sweep when `pipeline.yml` is busy with client deploys.
+# from `scripts/native.ts`) on `main` as they are merged, since `pipeline.yml`
+# publishes them only on its half-hourly beta run, and may queue behind an earlier one. Its push
+# `paths` are exactly those parts' inputs and the static shells' they link
+# (test/native-missing-plan.test.ts),
+# the Pion ones included, so `beta-station.yml` never waits for the 15-minute
+# `schedule` sweep.
 #
-# `pipeline.yml` must serialize `main` runs (`pipeline-refs/heads/main`) so beta
-# deploys and `deployed/beta` never race, which can queue or supersede `main`
-# native publishing for 10-80+ minutes during busy merge waves. Without an
-# unblocked publisher for every platform, a single Rust/native merge forces
+# Without a publisher on each merge for every platform, a single native merge forces
 # every concurrent PR branch to rebuild 15+ cross-platform and Apple native VMs
 # from scratch (and fails 3-minute `pion-station*` runs on `main`). When
 # `pipeline.yml` is already unblocked (`plan` in_progress/succeeded on an active
@@ -20,15 +19,31 @@ on:
     branches: [main]
     paths:
       - "client/shell/**"
+      - "!client/shell/src/**/*tests.rs"
+      - "!client/shell/**/*.md"
       - "client/Cargo.toml"
       - "client/Cargo.lock"
-      - "client/iroh-wasm/**"
-      - "libs/mesh-transport/**"
-      - "station/native/**"
-      - "station/test/archive-rs/**"
-      - "station/tools/load/**"
+      - "client/i18n/brand.ts"
+      - "client/i18n/catalog/en/station.json"
+      - "client/i18n/catalog/ja/station.json"
+      - "client/i18n/catalog/ko/station.json"
+      - "client/i18n/catalog/zh/station.json"
+      - "client/i18n/catalog/zh-TW/station.json"
+      - "libs/mesh-transport/src/**"
+      - "libs/mesh-transport/Cargo.toml"
+      - "station/native/helper/**"
+      - "pion/runner/packages/**"
+      - "pion/runner/pion.toml"
+      - "pion/runner/pion.lock"
+      - "pion/runner/scripts/build.sh"
+      - "!pion/runner/packages/**/*_test.pion"
+      - "!pion/runner/packages/**/*_test.c"
+      - "!pion/runner/packages/**/AGENTS.md"
+      - "!pion/runner/packages/**/CLAUDE.md"
+      - "!pion/runner/packages/**/README.md"
       - "vendor/libadb/**"
       - "vendor/iroh/**"
+      - "vendor/iroh-mainline-address-lookup/**"
       - "vendor/iroh-mdns-address-lookup/**"
       - "vendor/n0-mainline/**"
       - "vendor/netwatch/**"
@@ -37,16 +52,98 @@ on:
       - "vendor/PermissionFlow/**"
       - "vendor/serve-sim/**"
       - "pion/station/TOOLCHAIN"
+      - "pion/station/pion.toml"
+      - "pion/station/pion.lock"
       - "pion/station/scripts/ensure-pionc.sh"
       - "pion/station/scripts/build.sh"
-      - "pion/station-host/host_*/**"
-      - "pion/station-host/pion.toml"
-      - "pion/station-host/pion.lock"
-      - "pion/station-host/scripts/build.sh"
+      - "pion/station/packages/**"
+      - "pion/station-main/**"
+      - "pion/station-host/**"
+      - "pion/launcher/launcher/**"
+      - "pion/launcher/pion.toml"
+      - "pion/launcher/pion.lock"
+      - "pion/launcher/scripts/build.sh"
+      - "!pion/launcher/launcher/**/*_test.pion"
+      - "!pion/launcher/launcher/**/*_test.c"
+      - "!pion/launcher/launcher/**/AGENTS.md"
+      - "!pion/launcher/launcher/**/CLAUDE.md"
+      - "!pion/launcher/launcher/**/README.md"
+      - "pion/cli/**"
+      - "pion/updater/**"
+      - "pion/rules/packages/**"
+      - "pion/sched/pion.toml"
+      - "pion/sched/packages/sched_core/**"
+      - "pion/sched/packages/sched_plugin/**"
+      - "pion/base/pion.toml"
+      - "pion/base/packages/base_codec/**"
+      - "pion/base/packages/wire/**"
+      - "pion/plugin_registry/pion.toml"
+      - "pion/plugin_registry/packages/plugin_registry/**"
+      - "pion/plugin_sdk/packages/plugin_proto/**"
+      - "pion/tools/codecgen/pion.toml"
+      - "pion/tools/codecgen/packages/codecgen_rt/**"
       - "scripts/native.ts"
       - "scripts/mesh-base.ts"
       - ".github/actions/setup-native-linux/**"
       - ".github/workflows/main-natives-linux.yml"
+      # (what scripts/native.ts leaves out of every input: tests, docs; settle() drops tests/benches/examples)
+      - "!**/tests/**"
+      - "!**/benches/**"
+      - "!**/examples/**"
+      - "!pion/station/**/*_test.pion"
+      - "!pion/station/**/*_test.c"
+      - "!pion/station-main/**/*_test.pion"
+      - "!pion/station-main/**/*_test.c"
+      - "!pion/station-host/**/*_test.pion"
+      - "!pion/station-host/**/*_test.c"
+      - "!pion/station-main/**/*-interop.mjs"
+      - "!pion/station-main/scripts/ci_plan_pion_station_main.py"
+      - "!pion/station-main/scripts/test_ci_plan_pion_station_main.py"
+      - "!pion/station-host/**/integration/**"
+      - "!pion/cli/**/*_test.pion"
+      - "!pion/cli/scripts/test.sh"
+      - "!pion/updater/**/*_test.pion"
+      - "!pion/updater/**/*_test.c"
+      - "!pion/updater/**/AGENTS.md"
+      - "!pion/updater/**/CLAUDE.md"
+      - "!pion/updater/**/README.md"
+      - "!pion/base/packages/base_codec/**/*_test.c"
+      - "!pion/updater/scripts/test.sh"
+      - "!pion/cli/scripts/fake_station.py"
+      - "!pion/cli/scripts/parity-stillfail.sh"
+      - "!pion/cli/scripts/reference-stillfail.sh"
+      - "!pion/rules/packages/**/*_test.pion"
+      - "!pion/sched/packages/sched_core/**/*_test.pion"
+      - "!pion/sched/packages/sched_plugin/**/*_test.pion"
+      - "!pion/sched/packages/sched_plugin/testdata/**"
+      - "!pion/base/packages/base_codec/**/*_test.pion"
+      - "!pion/base/packages/wire/**/*_test.pion"
+      - "!pion/plugin_registry/**/*_test.pion"
+      - "!pion/plugin_sdk/**/*_test.pion"
+      - "!pion/tools/codecgen/packages/codecgen_rt/**/*_test.pion"
+      - "!pion/station/**/AGENTS.md"
+      - "!pion/station/**/CLAUDE.md"
+      - "!pion/station/**/README.md"
+      - "!pion/station-main/**/AGENTS.md"
+      - "!pion/station-main/**/CLAUDE.md"
+      - "!pion/station-main/**/README.md"
+      - "!pion/station-host/**/AGENTS.md"
+      - "!pion/station-host/**/CLAUDE.md"
+      - "!pion/station-host/**/README.md"
+      - "!pion/rules/packages/**/AGENTS.md"
+      - "!pion/rules/packages/**/CLAUDE.md"
+      - "!pion/rules/packages/**/README.md"
+      - "!pion/sched/packages/sched_core/**/AGENTS.md"
+      - "!pion/sched/packages/sched_core/**/CLAUDE.md"
+      - "!pion/sched/packages/sched_core/**/README.md"
+      - "!pion/base/packages/base_codec/**/AGENTS.md"
+      - "!pion/base/packages/base_codec/**/CLAUDE.md"
+      - "!pion/base/packages/base_codec/**/README.md"
+      - "!pion/tools/codecgen/packages/codecgen_rt/**/AGENTS.md"
+      - "!pion/tools/codecgen/packages/codecgen_rt/**/CLAUDE.md"
+      - "!pion/tools/codecgen/packages/codecgen_rt/**/README.md"
+      - "!pion/cli/**/AGENTS.md"
+      - "!pion/cli/**/CLAUDE.md"
   schedule:
     - cron: "*/15 * * * *"
   workflow_dispatch:
@@ -69,12 +166,15 @@ jobs:
       readers_matrix: ${{ steps.plan.outputs.readers_matrix }}
       missing_mac_list: ${{ steps.plan.outputs.missing_mac_list }}
       missing_mac_reader_list: ${{ steps.plan.outputs.missing_mac_reader_list }}
-      missing_mac_shell_station_list: ${{ steps.plan.outputs.missing_mac_shell_station_list }}
       missing_mac_station_pion_list: ${{ steps.plan.outputs.missing_mac_station_pion_list }}
       mac_runner: ${{ steps.plan.outputs.mac_runner }}
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: &natives-plan-paths |
+            .github/actions/node
+            scripts
       - uses: ./.github/actions/node
       - id: plan
         env:
@@ -86,7 +186,6 @@ jobs:
             echo 'readers_matrix={"include":[]}' >> "$GITHUB_OUTPUT"
             echo 'missing_mac_list=' >> "$GITHUB_OUTPUT"
             echo 'missing_mac_reader_list=' >> "$GITHUB_OUTPUT"
-            echo 'missing_mac_shell_station_list=' >> "$GITHUB_OUTPUT"
             echo 'missing_mac_station_pion_list=' >> "$GITHUB_OUTPUT"
             echo 'mac_runner="macos-26"' >> "$GITHUB_OUTPUT"
           }
@@ -110,36 +209,21 @@ jobs:
             fi
           fi
           if [ "$GITHUB_EVENT_NAME" = push ] || [ "$GITHUB_EVENT_NAME" = schedule ]; then
-            # Check whether the same-SHA pipeline.yml run already acquired the
-            # pipeline-refs/heads/main concurrency lock; skip duplicating its work if so.
-            # On push, retry briefly for the webhook-created run to appear; on schedule, check once.
-            max_attempts=4
-            [ "$GITHUB_EVENT_NAME" = schedule ] && max_attempts=1
-            attempt=1
-            while [ "$attempt" -le "$max_attempts" ]; do
-              run_info="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pipeline.yml/runs?head_sha=$GITHUB_SHA&event=push&per_page=1" \
-                --jq '.workflow_runs[0] | "\(.id // "") \(.status // "") \(.conclusion // "")"' 2>/dev/null || true)"
-              read -r run_id run_status run_conclusion <<< "$run_info"
-              if [ -n "${run_id:-}" ]; then
-                if [ "${run_status:-}" = completed ]; then
-                  echo "same-SHA pipeline run $run_id already completed (${run_conclusion:-unknown}); publishing directly"
-                  break
-                fi
-                plan_state="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=20" \
-                  --jq '[.jobs[]? | select(.name == "plan") | "\(.status) \(.conclusion // "")"][0] // empty' 2>/dev/null || true)"
-                case "$plan_state" in
-                  "in_progress "*|"completed success")
-                    echo "same-SHA pipeline run $run_id is already active (plan: $plan_state); skipping duplicate publish"
-                    emit_empty
-                    exit 0 ;;
-                esac
-                echo "attempt $attempt: same-SHA pipeline run $run_id still blocked (run=${run_status:-none}, plan=${plan_state:-none})"
-              else
-                echo "attempt $attempt: same-SHA pipeline run not visible yet"
-              fi
-              [ "$attempt" -lt "$max_attempts" ] && sleep 5
-              attempt=$((attempt + 1))
-            done
+            # Leave them to the same-SHA pipeline.yml run (every half hour) when it is planning or building already.
+            run_info="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pipeline.yml/runs?head_sha=$GITHUB_SHA&event=schedule&per_page=1" \
+              --jq '.workflow_runs[0] | "\(.id // "") \(.status // "")"' 2>/dev/null || true)"
+            read -r run_id run_status <<< "$run_info" || true
+            if [ -n "$run_id" ] && [ "$run_status" != queued ] && [ "$run_status" != completed ]; then
+              plan_state="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=20" \
+                --jq '[.jobs[]? | select(.name == "plan") | "\(.status) \(.conclusion // "")"][0] // empty' 2>/dev/null || true)"
+              case "$plan_state" in
+                "in_progress "*|"completed success")
+                  echo "same-SHA pipeline run $run_id is already active (plan: $plan_state); skipping duplicate publish"
+                  emit_empty
+                  exit 0 ;;
+              esac
+            fi
+            echo "same-SHA pipeline run: ${run_id:-none} (${run_status:-none}); publishing directly"
           fi
 
           all_linux="$(printf '%s\n' "$missing" | grep -vE ':(darwin|ios)-' | grep . || true)"
@@ -154,32 +238,20 @@ jobs:
               reader_parts=()
               for spec in $target_parts; do
                 case "$spec" in
-                  shell-station:"$target"|shell:"$target")
-                    entries+=("$(jq -cn --arg parts "$spec" --arg target "$target" --arg label "$target · shell" \
-                      '{parts: $parts, target: $target, slot: "shell", family: "client", lockfile: "client/Cargo.lock", label: $label}')") ;;
-                  mesh:"$target")
-                    entries+=("$(jq -cn --arg parts "$spec" --arg target "$target" --arg label "$target · mesh" \
-                      '{parts: $parts, target: $target, slot: "mesh", family: "mesh", lockfile: "station/native/mesh/Cargo.lock", label: $label}')") ;;
-                  rescue:"$target")
-                    entries+=("$(jq -cn --arg parts "$spec" --arg target "$target" --arg label "$target · rescue" \
-                      '{parts: $parts, target: $target, slot: "rescue", family: "rescue", lockfile: "station/native/rescue/Cargo.lock", label: $label}')") ;;
-                  iroh-wasm:wasm32)
-                    entries+=('{"parts":"iroh-wasm:wasm32","target":"wasm32","slot":"other","family":"client","lockfile":"client/Cargo.lock","label":"wasm32 · iroh-wasm"}') ;;
                   pion-reader:"$target"|station-pion:"$target")
                     reader_parts+=("$spec") ;;
-                  pion-harness:linux-x64)
-                    reader_entries+=('{"target":"linux-x64","parts":"pion-harness:linux-x64","label":"linux-x64 · harness","cas_slot":"natives-linux-x64"}') ;;
                   *)
                     other_parts+=("$spec") ;;
                 esac
               done
               if [ "${#other_parts[@]}" -gt 0 ]; then
                 entries+=("$(jq -cn --arg parts "${other_parts[*]}" --arg target "$target" --arg label "$target · other" \
-                  '{parts: $parts, target: $target, slot: "other", family: "other", lockfile: "station/native/*/Cargo.lock", label: $label}')")
+                  '{parts: $parts, target: $target, label: $label}')")
               fi
               if [ "${#reader_parts[@]}" -gt 0 ]; then
-                reader_entries+=("$(jq -cn --arg target "$target" --arg parts "${reader_parts[*]}" --arg label "$target · readers" --arg cas_slot "natives-$target" \
-                  '{target: $target, parts: $parts, label: $label, cas_slot: $cas_slot}')")
+                reader="$(jq -cn --arg target "$target" --arg parts "${reader_parts[*]}" --arg label "$target · readers" --arg cas_slot "natives-$target" \
+                  '{target: $target, parts: $parts, label: $label, cas_slot: $cas_slot}')"
+                reader_entries+=("$reader")
               fi
             done
           fi
@@ -188,24 +260,23 @@ jobs:
           readers_matrix="$(printf '%s\n' "${reader_entries[@]+"${reader_entries[@]}"}" | jq -cs '{include: .}')"
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           echo "readers_matrix=$readers_matrix" >> "$GITHUB_OUTPUT"
-          echo "planned stage-1 matrix: $matrix"
-          echo "planned stage-2 readers matrix: $readers_matrix"
+          echo "planned matrix: $matrix"
+          echo "planned readers matrix: $readers_matrix"
 
-          missing_mac="$(printf '%s\n' "$all_mac" | grep -vE '^pion-reader:darwin-arm64$|^(shell-apple-station|station-pion):darwin-arm64$' | xargs || true)"
+          missing_mac="$(printf '%s\n' "$all_mac" | grep -vE '^pion-reader:darwin-arm64$|^station-pion:darwin-arm64$' | xargs || true)"
           missing_mac_reader="$(printf '%s\n' "$all_mac" | grep -E '^pion-reader:darwin-arm64$' | xargs || true)"
-          missing_mac_shell_station="$(printf '%s\n' "$all_mac" | grep -E '^shell-apple-station:darwin-arm64$' | xargs || true)"
           missing_mac_station_pion="$(printf '%s\n' "$all_mac" | grep -E '^station-pion:darwin-arm64$' | xargs || true)"
           echo "missing_mac_list=$missing_mac" >> "$GITHUB_OUTPUT"
           echo "missing_mac_reader_list=$missing_mac_reader" >> "$GITHUB_OUTPUT"
-          echo "missing_mac_shell_station_list=$missing_mac_shell_station" >> "$GITHUB_OUTPUT"
           echo "missing_mac_station_pion_list=$missing_mac_station_pion" >> "$GITHUB_OUTPUT"
-          echo "planned mac: base=${missing_mac:-none} reader=${missing_mac_reader:-none} shell-station=${missing_mac_shell_station:-none} station-pion=${missing_mac_station_pion:-none}"
+          echo "planned mac: base=${missing_mac:-none} reader=${missing_mac_reader:-none} station-pion=${missing_mac_station_pion:-none}"
 
           if [ "${{ vars.MINI1 }}" != off ]; then
-            echo 'mac_runner=["self-hosted","quick"]' >> "$GITHUB_OUTPUT"
+            mac_runner='["self-hosted","quick"]'
           else
-            echo 'mac_runner="macos-26"' >> "$GITHUB_OUTPUT"
+            mac_runner='"macos-26"'
           fi
+          echo "mac_runner=$mac_runner" >> "$GITHUB_OUTPUT"
 
   publish:
     name: publish (${{ matrix.label }})
@@ -222,76 +293,46 @@ jobs:
       - run: echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: &rust-natives-paths |
+            .github
+            scripts
+            client
+            libs/mesh-transport
+            station/native
+            station/test/archive-rs
+            station/tools/load
+            vendor
+            pion/cli
+            pion/updater
+            pion/base/packages/base_codec
+            pion/runner
+            pion/launcher
+            pion/station/scripts
+            pion/station/packages/host_shim/native
       - uses: ./.github/actions/node
       - uses: ./.github/actions/setup-native-linux
         with:
           parts: ${{ matrix.parts }}
-      - name: Restore Cargo registry cache
-        if: matrix.family != 'other'
+      - if: contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:') || contains(matrix.parts, 'updater:')
         uses: actions/cache/restore@v6
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: native-cargo-reg-v2-${{ matrix.family }}-${{ hashFiles(matrix.lockfile) }}
-          restore-keys: |
-            native-cargo-reg-v2-${{ matrix.family }}-
-            check-rust-ubuntu-24.04-${{ matrix.family }}-
-      - name: Restore Cargo registry cache (other)
-        if: matrix.family == 'other'
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: native-cargo-reg-v2-other-${{ hashFiles('station/native/*/Cargo.lock', 'station/test/archive-rs/Cargo.lock') }}
-          restore-keys: native-cargo-reg-v2-other-
-      - name: Restore Zig cache (shell)
-        if: (contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot == 'shell'
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.cache/zig
-          key: native-zig-cache-v1-${{ matrix.target }}-shell-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
-          restore-keys: |
-            native-zig-cache-v1-${{ matrix.target }}-shell-
-            native-zig-cache-v1-${{ matrix.target }}-
-      - name: Restore Zig cache (non-shell)
-        if: (contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot != 'shell'
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+          restore-keys: pion-station-toolchain-linux-x64-v1-
+      - name: Restore Zig cache
+        if: (contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-'))
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/zig
           key: native-zig-cache-v1-${{ matrix.target }}-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
           restore-keys: |
-            native-zig-cache-v1-${{ matrix.target }}-shell-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
             native-zig-cache-v1-${{ matrix.target }}-reader-
-            native-zig-cache-v1-${{ matrix.target }}-shell-
             native-zig-cache-v1-${{ matrix.target }}-
-      - name: Restore shell Cargo target cache
-        if: matrix.slot == 'shell'
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ${{ runner.temp }}/native-target/native/shell-station
-            ${{ runner.temp }}/native-target/native/shell
-          key: native-shell-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock') }}
-          restore-keys: native-shell-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
-      - name: Restore mesh Cargo target cache
-        if: matrix.slot == 'mesh'
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ runner.temp }}/native-target/native/mesh-${{ matrix.target }}
-          key: native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock') }}
-          restore-keys: native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
-      - name: Restore rescue Cargo target cache
-        if: matrix.slot == 'rescue'
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ runner.temp }}/native-target/native/rescue-${{ matrix.target }}
-          key: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock') }}
-          restore-keys: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
       - name: Build and publish native archive
         env:
           GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
           PARTS: ${{ matrix.parts }}
         run: |
           read -ra parts <<< "$PARTS"
@@ -299,12 +340,13 @@ jobs:
 
   publish-readers:
     name: publish (${{ matrix.label }})
-    needs: [plan, publish]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.publish.result) && needs.plan.outputs.readers_matrix != '{"include":[]}' }}
+    needs: [plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.readers_matrix != '{"include":[]}' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: write
+      actions: read
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.readers_matrix) }}
@@ -312,29 +354,99 @@ jobs:
       - run: echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: &pion-natives-paths |
+            .github
+            scripts
+            client/i18n
+            pion/station
+            pion/station-main
+            pion/station-host
+            pion/rules
+            pion/sched
+            pion/base
+            pion/plugin_registry
+            pion/plugin_sdk
+            pion/tools/codecgen
       - uses: ./.github/actions/node
-      - uses: ./.github/actions/setup-native-linux
+      - name: Try reuse merge_group Pion reader/station archives
+        id: mq-station-pion
+        if: (matrix.target == 'linux-x64' || matrix.target == 'linux-arm64' || matrix.target == 'win32-x64' || matrix.target == 'win32-arm64') && (contains(matrix.parts, format('station-pion:{0}', matrix.target)) || contains(matrix.parts, format('pion-reader:{0}', matrix.target)))
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PARTS: ${{ matrix.parts }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          any_hit=false
+          all_hit=true
+          read -ra parts <<< "$PARTS"
+          if [ "${#parts[@]}" -eq 0 ]; then all_hit=false; fi
+          for tok in "${parts[@]}"; do
+            part="${tok%%:*}"
+            case "$part" in
+              station-pion|pion-reader)
+                if (( JOB_END - $(date +%s) < 60 )); then
+                  all_hit=false
+                  break
+                fi
+                if ! key="$(node scripts/native.ts key "$part" "$TARGET")"; then
+                  all_hit=false
+                  continue
+                fi
+                out="$(mktemp)"
+                python3 scripts/ci_mq_native_artifact.py fetch \
+                  --part "$part" \
+                  --target "$TARGET" \
+                  --native-key "$key" \
+                  --inbox-dir "$RUNNER_TEMP/mq-native-inbox" \
+                  --timeout 15 \
+                  --github-output "$out" || true
+                if grep -qx 'hit=true' "$out"; then
+                  any_hit=true
+                else
+                  all_hit=false
+                fi
+                rm -f "$out"
+                ;;
+              *)
+                all_hit=false
+                ;;
+            esac
+          done
+          echo "hit=$any_hit" >> "$GITHUB_OUTPUT"
+          echo "all_hit=$all_hit" >> "$GITHUB_OUTPUT"
+      - if: steps.mq-station-pion.outputs.all_hit != 'true'
+        uses: ./.github/actions/setup-native-linux
         with:
           parts: ${{ matrix.parts }}
       - name: Restore Pion toolchain cache
+        if: steps.mq-station-pion.outputs.all_hit != 'true'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
           restore-keys: pion-station-toolchain-linux-x64-v1-
       - id: pion-cas
+        if: steps.mq-station-pion.outputs.all_hit != 'true'
         uses: ./.github/actions/pion-cas
         with: { slot: "${{ matrix.cas_slot }}" }
       - name: Restore Zig cache (reader)
+        if: steps.mq-station-pion.outputs.all_hit != 'true'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/zig
           key: native-zig-cache-v1-${{ matrix.target }}-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
           restore-keys: native-zig-cache-v1-${{ matrix.target }}-reader-
-      - name: Build and publish Pion reader/station/harness archives
+      - name: Build and publish Pion reader/station archives
+        id: build
         env:
           GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
           PARTS: ${{ matrix.parts }}
+          STILLFAIL_NATIVE_INBOX: ${{ steps.mq-station-pion.outputs.hit == 'true' && format('{0}/mq-native-inbox', runner.temp) || '' }}
         run: |
           read -ra parts <<< "$PARTS"
           bash scripts/with-timeout.sh @$((JOB_END - 20)) node scripts/native.ts ensure --publish "${parts[@]}"
@@ -358,28 +470,31 @@ jobs:
       - run: |
           echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
           [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
+        with:
+          sparse-checkout: *rust-natives-paths
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
       - if: runner.environment != 'self-hosted'
         uses: ./.github/actions/node
-      - if: runner.environment != 'self-hosted'
-        run: |
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
-          echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
-      - if: runner.environment != 'self-hosted'
+      - if: runner.environment != 'self-hosted' && (contains(needs.plan.outputs.missing_mac_list, 'runner:') || contains(needs.plan.outputs.missing_mac_list, 'launcher:') || contains(needs.plan.outputs.missing_mac_list, 'updater:'))
         uses: actions/cache/restore@v6
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: native-cargo-reg-v2-client-mac-${{ hashFiles('client/Cargo.lock') }}
-          restore-keys: native-cargo-reg-v2-client-mac-
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+          restore-keys: pion-station-toolchain-darwin-arm64-v1-
       - name: Build and publish Apple native parts
+        id: build
         env:
           GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           GITHUB_RUNNER: ${{ runner.environment }}
           MISSING_MAC: ${{ needs.plan.outputs.missing_mac_list }}
@@ -404,8 +519,16 @@ jobs:
       - run: |
           echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
           [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
+        with:
+          sparse-checkout: *pion-natives-paths
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
       - if: runner.environment != 'self-hosted'
@@ -422,6 +545,7 @@ jobs:
       - name: Build and publish Mac reader
         env:
           GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           GITHUB_RUNNER: ${{ runner.environment }}
           MISSING_MAC: ${{ needs.plan.outputs.missing_mac_reader_list }}
@@ -433,56 +557,35 @@ jobs:
             bash scripts/with-timeout.sh @$((JOB_END - 25)) node scripts/native.ts ensure --publish "${parts[@]}"
           fi
 
-  publish-mac-shell-station:
-    name: publish (mac · shell-station)
+  publish-mac-station-pion-mq:
+    name: publish (mac · station-pion · mq reuse)
     needs: [plan]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.missing_mac_shell_station_list != '' }}
-    runs-on: ${{ fromJSON(needs.plan.outputs.mac_runner) }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.missing_mac_station_pion_list != '' }}
+    runs-on: ubuntu-24.04
     environment: production
-    timeout-minutes: 5
+    timeout-minutes: 2
     permissions:
       contents: write
+      actions: read
+    outputs:
+      published: ${{ steps.reuse.outputs.published }}
     steps:
-      - run: |
-          echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
-          [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
-        env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
-      - if: runner.environment == 'self-hosted'
-        uses: ./.github/actions/setup-mac
-      - if: runner.environment != 'self-hosted'
-        uses: ./.github/actions/node
-      - if: runner.environment != 'self-hosted'
-        run: |
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
-          echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
-      - if: runner.environment != 'self-hosted'
-        uses: actions/cache/restore@v6
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: native-cargo-reg-v2-client-mac-${{ hashFiles('client/Cargo.lock') }}
-          restore-keys: native-cargo-reg-v2-client-mac-
-      - name: Build and publish Mac station shell (shell-apple-station)
+          sparse-checkout: *natives-plan-paths
+      - uses: ./.github/actions/node
+      - name: Reuse and publish merge_group macOS station-pion artifact
+        id: reuse
         env:
           GH_TOKEN: ${{ github.token }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
-          GITHUB_RUNNER: ${{ runner.environment }}
-          MISSING_MAC: ${{ needs.plan.outputs.missing_mac_shell_station_list }}
-        run: |
-          read -ra parts <<< "$MISSING_MAC"
-          if [ "$GITHUB_RUNNER" = self-hosted ] && [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
-            node scripts/native.ts ensure --publish-store "${parts[@]}"
-          else
-            bash scripts/with-timeout.sh @$((JOB_END - 25)) node scripts/native.ts ensure --publish "${parts[@]}"
-          fi
+        continue-on-error: true
+        run: timeout 75s bash scripts/mq-mac-station-pion.sh publish
 
   publish-mac-station-pion:
     name: publish (mac · station-pion)
-    needs: [plan, publish-mac-shell-station]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.publish-mac-shell-station.result) && needs.plan.outputs.missing_mac_station_pion_list != '' }}
+    needs: [plan, publish-mac-station-pion-mq]
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped","failure"]'), needs.publish-mac-station-pion-mq.result) && needs.publish-mac-station-pion-mq.outputs.published != 'true' && needs.plan.outputs.missing_mac_station_pion_list != '' }}
     runs-on: ${{ fromJSON(needs.plan.outputs.mac_runner) }}
     environment: production
     timeout-minutes: 5
@@ -492,8 +595,16 @@ jobs:
       - run: |
           echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
           [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
+        with:
+          sparse-checkout: *pion-natives-paths
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
       - if: runner.environment != 'self-hosted'
@@ -510,6 +621,7 @@ jobs:
       - name: Build and publish Mac Pion station (station-pion)
         env:
           GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           GITHUB_RUNNER: ${{ runner.environment }}
           MISSING_MAC: ${{ needs.plan.outputs.missing_mac_station_pion_list }}

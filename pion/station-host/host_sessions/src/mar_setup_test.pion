@@ -17,7 +17,7 @@ test "MAR Kimi login uses a key file and never adds a grant to the launch" {
   match d::build_mar_launch(opts) {
     Ok(spec) => {
       debug_assert(spec.program == "/example/mar" && spec.args.length() == 1 && spec.args[0] == "monoid-rpc")
-      debug_assert(d::env_get(spec.env,"OTHER") == Some("unused") && spec.setup_json.is_none())
+      debug_assert(spec.env_var("OTHER") == Some("unused") && spec.setup_json.is_none())
     }
     Err(_) => debug_assert(false)
   }
@@ -37,4 +37,37 @@ test "MAR keeps local tools, host isolation and speaking policy distinct" {
   let quiet = mar_json(mar_setup(d::OpenOptions::{ ..opts,text_only:true },isolated=true).unwrap_or(""))
   debug_assert(prop(quiet,"host_isolated") is Bool(true) && prop(quiet,"text_only") is Bool(true))
   debug_assert(b::json_stringify(prop(quiet,"mcp_servers")) == "[]")
+}
+
+test "MAR asks for parallel tool calls and passes the chosen effort as is" {
+  let p = d::Profile::{ ..d::Profile::default("local",None,"/example/home"), access_kind:d::AccessKind::ApiProvider,
+    access_provider:Some("ollama"),access_endpoint:Some("http://127.0.0.1:19111") }
+  let base = d::OpenOptions::new("k",p,"/example","http://127.0.0.1:8080/mcp","tool-grant","/example",
+    fn(_ : String) -> Bool { false },fn() -> String { "revision" })
+  let opts = d::OpenOptions::{ ..base,model:Some("test"),model_context:Some(8192),model_output:Some(2048),
+    data_dir:"/example",text_only:true }
+  let exec = prop(mar_json(mar_setup(opts).unwrap_or("")),"execution")
+  debug_assert(b::json_stringify(prop(exec,"capabilities")) == "{\"image\":false,\"streaming\":true,\"parallel_tool_calls\":true}")
+  let k3 = prop(mar_json(mar_setup(d::OpenOptions::{ ..opts,model:Some("k3.1-pro") }).unwrap_or("")),"execution")
+  debug_assert(b::json_stringify(prop(k3,"capabilities")) == "{\"image\":false,\"streaming\":true,\"parallel_tool_calls\":true,\"reasoning_content\":true}")
+  debug_assert(b::json_stringify(prop(exec,"thinking")) == "{\"mode\":\"off\"}")
+  let high = prop(mar_json(mar_setup(d::OpenOptions::{ ..opts,effort:Some("high") }).unwrap_or("")),"execution")
+  debug_assert(b::json_stringify(prop(high,"thinking")) == "{\"mode\":\"effort\",\"value\":\"high\"}")
+  debug_assert(cmft_fallback_efforts("mar").join(",") == "low,medium,high")
+}
+
+test "MAR clamps model output limit below context cap when catalog reports output >= context" {
+  let p = d::Profile::{ ..d::Profile::default("kimi",None,"/example/home"), access_kind:d::AccessKind::ApiProvider,
+    access_provider:Some("kimi-code"),access_login:true,access_key:"unused" }
+  let base = d::OpenOptions::new("k",p,"/example","http://127.0.0.1:8080/mcp","tool-grant","/example",
+    fn(_ : String) -> Bool { false },fn() -> String { "revision" })
+  // Catalogs like Kimi k3.2-flash report context=1048576 and output=1048576.
+  let kimi = d::OpenOptions::{ ..base,model:Some("k3.2-flash"),model_context:Some(1048576),model_output:Some(1048576),
+    data_dir:"/example",text_only:true }
+  let kimi_limits = prop(prop(mar_json(mar_setup(kimi).unwrap_or("")),"execution"),"limits")
+  debug_assert(b::json_stringify(kimi_limits) == "{\"context_window\":1048576,\"max_output_tokens\":32768}")
+  // User context cap smaller than model_output clamps to cap / 2.
+  let capped = d::OpenOptions::{ ..kimi,context:Some(32768),model_output:Some(65536) }
+  let capped_limits = prop(prop(mar_json(mar_setup(capped).unwrap_or("")),"execution"),"limits")
+  debug_assert(b::json_stringify(capped_limits) == "{\"context_window\":1048576,\"max_output_tokens\":16384}")
 }

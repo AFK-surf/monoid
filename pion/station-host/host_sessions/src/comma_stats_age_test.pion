@@ -245,7 +245,8 @@ test "comma-stats-age: candidates retain rowid order and whole keys across dirty
   db.close()
 }
 
-test "comma-stats-age: bounded rebuild follows old writers, cleans REPLACE orphans, bounds oversized rows, and skips removed bodies" {
+test "comma-stats-age: bounded rebuild follows old writers, cleans REPLACE orphans, bounds oversized rows, and skips removed bodies" (w : World) {
+  station_sys::set_world(w)
   let dir = age_test_tmp("comma-stats-age")
   let path = dir + "/stats.db"
   let db = match sql_db::Db::create(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -339,7 +340,8 @@ test "comma-stats-age: bounded rebuild follows old writers, cleans REPLACE orpha
   db3.close()
 }
 
-test "comma-stats-age-fair: build finishes under concurrent old-writer bursts and bounded 1024-row burst" {
+test "comma-stats-age-fair: build finishes under concurrent old-writer bursts and bounded 1024-row burst" (w : World) {
+  station_sys::set_world(w)
   for changes in [1, 64, 65, 512] {
     let dir = age_test_tmp("comma-stats-fair")
     let path = dir + "/stats.db"
@@ -427,7 +429,8 @@ test "comma-stats-age-fair: build finishes under concurrent old-writer bursts an
   age_test_rm(dir2)
 }
 
-test "comma-stats-age-fair: VACUUM, rowid renumbering, second schema change, and VACUUM INTO recovery" {
+test "comma-stats-age-fair: VACUUM, rowid renumbering, second schema change, and VACUUM INTO recovery" (w : World) {
+  station_sys::set_world(w)
   for use_vacuum in [true, false] {
     for during in [true, false] {
       let db = age_mem_db()
@@ -519,7 +522,8 @@ test "comma-stats-age-fair: VACUUM, rowid renumbering, second schema change, and
   age_test_rm(dir)
 }
 
-test "comma-stats-build-bounded: parity with baseline, cancel/resume, concurrent old writer, busy retry, and malformed-row rollback" {
+test "comma-stats-build-bounded: parity with baseline, cancel/resume, concurrent old writer, busy retry, and malformed-row rollback" (w : World) {
+  station_sys::set_world(w)
   let dir = age_test_tmp("comma-stats-bounded")
   let orig_path = dir + "/original.db"
   let prep_path = dir + "/prepared.db"
@@ -685,5 +689,107 @@ test "comma-stats-age: an array said as JavaScript's String keeps a number's dig
   match js_array_to_string(xs) {
     Ok(s) => if s != "42,0,-3,1.5,9007199254740993,a" { panic("js_array_to_string: " + s) }
     Err(e) => panic(e)
+  }
+}
+
+fn age_exec(db : sql_db::Db, sql : String) -> Unit {
+  match db.exec(sql) { Ok(_) => (); Err(e) => panic(e.message) }
+}
+
+fn age_scope_db() -> sql_db::Db {
+  let db = age_mem_db()
+  age_test_schema(db)
+  age_exec(db, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<300) INSERT INTO stats_index SELECT 'old'||i,'','',1,'{\"day\":\"2020-01-01\"}',0 FROM n")
+  db
+}
+
+fn age_scope_keys(db : sql_db::Db, names : Array[String]) -> Array[String] {
+  let rows = match stats_age_candidates(db, "2026-11-01", stations=Some(names)) { Ok(v) => v; Err(e) => panic(e) }
+  let keys : Array[String] = []
+  for r in rows { keys.push(age_test_hex_str(r.1)) }
+  keys
+}
+
+test "comma-stats-age: station candidates keep ambiguous rows and errors and use both covering indexes" {
+  let db = age_scope_db()
+  age_exec(db, "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<49), days(d) AS (VALUES('2026-11-01'),('2026-11-02')) INSERT INTO stats_index SELECT printf('st-%04d',i)||d,'','',1,json_object('day',d,'station',printf('st-%04d',i)),0 FROM n CROSS JOIN days")
+  let put = fn(k : String, j : String) -> Unit {
+    match db.run("INSERT INTO stats_index VALUES (?1,'','',1,?2,0)", [base_codec::json_str(k), base_codec::json_str(j)]) { Ok(_) => (); Err(e) => panic(e.message) }
+  }
+  let fields = ["", ",\"station\":null", ",\"station\":\"\"", ",\"station\":\"x\",\"station\":\"st-0007\"", ",\"station\":\"😀\"", ",\"station\":123", ",\"station\":\"a\\u0000b\"", ",\"station\":\"\\ud800\""]
+  for i in 0..<fields.length() { put(i.to_string(), "{\"day\":\"2026-11-01\"" + fields[i] + "}") }
+  put("bad", "{")
+  let bad_day = "{\"day\":{\"toString\":0},\"station\":\"other\"}"
+  put("throws", bad_day)
+  match install_stats_age(db) { Ok(_) => (); Err(e) => panic(e) }
+  age_test_finish(db, lim=64)
+  debug_assert(age_scope_keys(db, ["st-0007", "st-0007"]) == ["st-00072026-11-01", "st-00072026-11-02", "3", "5", "6", "7", "bad", "throws"], "one station")
+  debug_assert(age_scope_keys(db, [""]) == ["0", "1", "2", "5", "6", "7", "bad", "throws"], "local station")
+  debug_assert(age_scope_keys(db, ["😀"]) == ["4", "5", "6", "7", "bad", "throws"], "paired surrogate")
+  debug_assert(age_scope_keys(db, []) == ["5", "6", "7", "bad", "throws"], "empty scope")
+  debug_assert(age_scope_keys(db, ["\u{0}"]).length() == 110, "unsafe scope falls back")
+  let row = match base_codec::json_parse(bad_day) { Ok(v) => v; _ => panic("bad day") }
+  debug_assert(stats_row_day_ge(row, "2026-11-01").is_err(), "day throws before checking station")
+  let plan = match db.all("EXPLAIN QUERY PLAN " + STATS_AGE_CANDIDATES_SCOPED, [base_codec::json_str("2026-11-01"), base_codec::json_str("[\"st-0007\"]")]) { Ok(v) => v; Err(e) => panic(e.message) }
+  let mut day = false
+  let mut station = false
+  for r in plan {
+    let det = match sql_db::row_val(r, "detail") { Str(s) => s; _ => "" }
+    if det.contains("COVERING INDEX comma_stats_age_day") { day = true }
+    if det.contains("COVERING INDEX comma_stats_age_station") { station = true }
+    debug_assert(!det.contains("SCAN s") && !det.contains("SCAN a") && !det.contains("SCAN comma_stats_age"), det)
+  }
+  debug_assert(day && station, "both covering indexes")
+  db.close()
+}
+
+test "comma-stats-age: a four-column age index upgrades in batches and detects old repairs and rebuilds" {
+  let db = age_scope_db()
+  age_exec(db, "INSERT INTO stats_index VALUES ('one','','',1,'{\"day\":\"2026-11-01\",\"station\":\"a\"}',0)")
+  age_exec(db, "CREATE TABLE comma_stats_age (id INTEGER PRIMARY KEY, generation INTEGER NOT NULL, kind INTEGER NOT NULL, day TEXT NOT NULL); CREATE INDEX comma_stats_age_day ON comma_stats_age (generation,kind,day,id); INSERT INTO comma_stats_age SELECT rowid,1,1,json_extract(json,'$.day') FROM stats_index")
+  age_exec(db, "CREATE TABLE comma_stats_age_progress(id INTEGER PRIMARY KEY, cursor INTEGER, last INTEGER, done INTEGER, generation INTEGER, schema_version INTEGER); CREATE TRIGGER old_writer AFTER UPDATE OF json ON stats_index BEGIN UPDATE comma_stats_age SET kind=0,day='' WHERE id=NEW.rowid; END; INSERT INTO comma_stats_age_progress SELECT 1,301,301,1,1,schema_version FROM pragma_schema_version")
+  debug_assert(stats_age_ready(db) is Ok(false), "legacy index")
+  match install_stats_age(db) { Ok(_) => (); Err(e) => panic(e) }
+  debug_assert(stats_age_ready(db) is Ok(false), "upgrade must rebuild")
+  debug_assert(stats_age_step(db) is Ok((64, false)), "bounded upgrade")
+  age_test_finish(db, lim=64)
+  debug_assert(stats_age_ready(db, max_dirty=Some(0)) is Ok(true) && age_scope_keys(db, ["b"]).length() == 0, "ready")
+  age_exec(db, "UPDATE stats_index SET json='{\"day\":\"2026-11-01\",\"station\":\"b\"}' WHERE key='one'")
+  debug_assert(age_scope_keys(db, ["b"]) == ["one"], "dirty")
+  age_exec(db, "INSERT INTO comma_stats_age(id,generation,kind,day) VALUES(301,2,1,'2026-11-01') ON CONFLICT(id) DO UPDATE SET generation=excluded.generation,kind=excluded.kind,day=excluded.day")
+  debug_assert(stats_age_ready(db, max_dirty=Some(0)) is Ok(false), "old repair leaves station unknown")
+  debug_assert(age_scope_keys(db, ["b"]) == ["one"] && age_scope_keys(db, ["a"]) == ["one"], "unknown station retained")
+  debug_assert(stats_age_step(db, limit=1) is Ok((1, true)) && age_scope_keys(db, ["a"]).length() == 0, "repaired")
+  age_exec(db, "VACUUM; UPDATE comma_stats_age_progress SET generation=3,schema_version=(SELECT schema_version FROM pragma_schema_version); UPDATE comma_stats_age SET generation=3,station='stale'")
+  debug_assert(stats_age_ready(db, max_dirty=None) is Ok(false), "old rebuild invalidates station generation")
+  debug_assert(stats_age_step(db) is Ok((64, false)), "bounded rebuild")
+  age_test_finish(db, lim=64)
+  debug_assert(age_scope_keys(db, ["b"]) == ["one"] && age_scope_keys(db, ["a"]).length() == 0, "reclassified")
+  db.close()
+}
+
+test "comma-stats-age: station probes and candidates take constant VM steps as other stations grow" {
+  for target in [50, 1000] {
+    let mut baseline = 0
+    let mut query = 0
+    for others in [10, 30, 100] {
+      let db = age_mem_db()
+      age_test_schema(db)
+      age_exec(db, "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i+1<" + (target + 50 * others).to_string() + ") INSERT INTO stats_index SELECT i,'','',1,json_object('day','2026-11-01','station',CASE WHEN i<" + target.to_string() + " THEN 'a' ELSE 'b'||(i/50) END),0 FROM n")
+      match install_stats_age(db) { Ok(_) => (); Err(e) => panic(e) }
+      age_test_finish(db, lim=64)
+      let mut total = 0
+      let mut main = 0
+      db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+        total += vm
+        if sql == STATS_AGE_CANDIDATES_SCOPED { main += vm }
+      }))
+      let keys = age_scope_keys(db, ["a"])
+      db.set_query_observer(None)
+      debug_assert(keys.length() == target && total > main && main > 0, "probes and scoped query ran")
+      if others == 10 { baseline = total; query = main }
+      debug_assert(total == baseline && main == query, "VM steps: " + total.to_string() + "/" + main.to_string())
+      db.close()
+    }
   }
 }

@@ -9,11 +9,12 @@ import "sql_db"
 import "station_replica"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn replay_level(client : station_replica::S3Client, ws : String = "w1") -> S3Level {
   let t = client.target
   let key = base_codec::hex_decode(t.encryption_key).unwrap_or(Bytes::new(0))
-  S3Level::{client:client,key:key,base:station_replica::s3_known_base(t.prefix,key,ws,ORIGIN),stop:host_runtime::CancelToken::new()}
+  S3Level::{client:client,key:key,base:station_replica::s3_known_base(t.prefix,key,ws,ORIGIN),stop:host_runtime::CancelToken::new(),sink:None}
 }
 
 fn replay_config() -> base_codec::Json {
@@ -21,7 +22,7 @@ fn replay_config() -> base_codec::Json {
 }
 
 fn replay_catalog(db : sql_db::Db, client : station_replica::S3Client, ws : String = "w1") -> Result[Catalog,String] {
-  let access = catalog_access(db,client.target,ws,ORIGIN,ORIGIN,[],fn() { station_replica::read_backup_config(replay_config()) })?
+  let access = catalog_access(db,client.target,ws,ORIGIN,ORIGIN,[],fn() { station_replica::read_backup_config(replay_config(), home="w1") })?
   Catalog::open(client,ws,ORIGIN,Some(access))
 }
 
@@ -114,7 +115,7 @@ fn replay_picture(external : Bool, recipient_external : Bool, departed_ws : Stri
   for item in [(shared,"picture.png",png),(private_id,"private.txt","private".to_bytes())] {
     let (id,name,bytes) = item
     let path = uploads+"/"+name
-    debug_assert(station_sys::write_file_atomic(path,bytes),"write upload")
+    debug_assert(station_sys::write_file_mode(path,bytes),"write upload")
     cb_run(db,"UPDATE entries SET author_kind='agent',author='chat:a',text='"+name+"',attachments=json_array(json_object('path','"+path+"','name','"+name+"','size',"+bytes.length().to_string()+")) WHERE thread="+id)
   }
   let rep = src+"/replica"
@@ -152,7 +153,7 @@ fn replay_picture(external : Bool, recipient_external : Bool, departed_ws : Stri
   }
   let file = dest+"/stillfail.db"
   rw3_open_db(file).close()
-  debug_assert(station_sys::write_file_atomic(dest+"/config.json",base_codec::json_stringify(replay_config()).to_bytes()),"save config")
+  debug_assert(station_sys::write_file_mode(dest+"/config.json",base_codec::json_stringify(replay_config()).to_bytes()),"save config")
   match stage_restore_copy(dest,ws,ORIGIN,gen,"s3:test",h.head,true,Map::new(),get,catalog=Some(view.cat)) {
     Ok(_) => ()
     Err((_,why)) => panic(why)
@@ -195,27 +196,32 @@ fn replay_picture(external : Bool, recipient_external : Bool, departed_ws : Stri
   brd_rm_rf(root)
 }
 
-test "Live replay restores a shared picture from an old head for local and external workspaces" {
+test "Live replay restores a shared picture from an old head for local and external workspaces" (w : World) {
+  host_shim::set_world(w)
   for a in [false,true] { for b in [false,true] { replay_picture(a,b) } }
 }
 
-test "Live replay binds NULL to the old head workspace and preserves stored workspace values" {
+test "Live replay binds NULL to the old head workspace and preserves stored workspace values" (w : World) {
+  host_shim::set_world(w)
   replay_picture(false,true,departed_ws="NULL")
   replay_picture(true,false,successor_ws="NULL")
   replay_picture(false,true,departed_ws="''",inherit=false)
   replay_picture(true,false,successor_ws="''",foreign=["chat:aa"],inherit=false)
 }
 
-test "Live replay does not move shared pictures across workspaces in an old head" {
+test "Live replay does not move shared pictures across workspaces in an old head" (w : World) {
+  host_shim::set_world(w)
   replay_picture(false,true,foreign=["chat:b","chat:aa"],inherit=false)
   replay_picture(true,false,foreign=["chat:a"],inherit=false)
 }
 
-test "Live replay drops a thread with only foreign links from the old home head" {
+test "Live replay drops a thread with only foreign links from the old home head" (w : World) {
+  host_shim::set_world(w)
   replay_picture(false,false,inherit=false,orphan=true)
 }
 
-test "Replica export retires, republishes and removes a thread across workspaces" {
+test "Replica export retires, republishes and removes a thread across workspaces" (w : World) {
+  host_shim::set_world(w)
   let (_,root) = rw3_tmp("shared-reentry")
   debug_assert(host_native::acquire_shell(root),"acquire shell")
   let shell = builders_core::ShellClient::new()
@@ -231,7 +237,7 @@ test "Replica export retires, republishes and removes a thread across workspaces
   let image = "picture from the home member"
   let uploads = replay_uploads(root,"chat:a",false)
   let picture = uploads+"/a.png"
-  debug_assert(station_sys::mkdir_p(uploads) && station_sys::write_file_atomic(picture,image.to_bytes()),"write the managed attachment")
+  debug_assert(station_sys::mkdir_p(uploads) && station_sys::write_file_mode(picture,image.to_bytes()),"write the managed attachment")
   let hash = crypto::sha256_hex(image.to_bytes())
   cb_run(db,"UPDATE entries SET attachments=json_array(json_object('path','"+picture+"')) WHERE thread="+tid+" AND n=1")
   let rep = root+"/replica"
@@ -300,7 +306,8 @@ test "Replica export retires, republishes and removes a thread across workspaces
   brd_rm_rf(root)
 }
 
-test "Replica export limits shared-thread files to their workspace in both export orders" {
+test "Replica export limits shared-thread files to their workspace in both export orders" (w : World) {
+  host_shim::set_world(w)
   for reverse in [false,true] {
     let (_,root) = rw3_tmp("workspace-export")
     debug_assert(host_native::acquire_shell(root),"acquire shell")
@@ -321,7 +328,7 @@ test "Replica export limits shared-thread files to their workspace in both expor
       let (ws,key,external) = member
       let uploads = replay_uploads(root,key,external)
       let path = uploads+"/picture.png"
-      debug_assert(station_sys::mkdir_p(uploads) && station_sys::write_file_atomic(path,key.to_bytes()),"create upload")
+      debug_assert(station_sys::mkdir_p(uploads) && station_sys::write_file_mode(path,key.to_bytes()),"create upload")
       paths.push(path)
       hashes.set(crypto::sha256_hex(key.to_bytes()),ws)
     }
@@ -385,7 +392,7 @@ fn replay_preview_log(files : builders_replica::Files, rep : String, ws : String
 fn replay_preview_upload(root : String, key : String, name : String, text : String) -> (String,String) {
   let dir = replay_uploads(root,key,false)
   let file = dir+"/"+name
-  debug_assert(station_sys::mkdir_p(dir) && station_sys::write_file_atomic(file,text.to_bytes()),"write preview attachment")
+  debug_assert(station_sys::mkdir_p(dir) && station_sys::write_file_mode(file,text.to_bytes()),"write preview attachment")
   (file,text)
 }
 
@@ -430,7 +437,8 @@ fn replay_preview_json(items : Array[(String,String)]) -> String {
   js_json::stringify(js_json::JValue::Arr(values))
 }
 
-test "Replica preview restore scrubs unauthorized and empty attachment paths from an old head" {
+test "Replica preview restore scrubs unauthorized and empty attachment paths from an old head" (w : World) {
+  host_shim::set_world(w)
   let (_,root) = rw3_tmp("preview-restore")
   let src = root+"/src"
   let dest = root+"/dest"
@@ -490,7 +498,8 @@ test "Replica preview restore scrubs unauthorized and empty attachment paths fro
     foreign_leaks.to_string()+"/"+empty_leaks.to_string()+"/"+missing_leaks.to_string())
 }
 
-test "Replica replay drops only the departed workspace preview after cold eviction" {
+test "Replica replay drops only the departed workspace preview after cold eviction" (w : World) {
+  host_shim::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let root = rig.root
@@ -501,7 +510,7 @@ test "Replica replay drops only the departed workspace preview after cold evicti
   let a = (wa+"/uploads/a.html","source-from-a")
   let b = (wb+"/uploads/b.html","source-from-b")
   for item in [a,b] {
-    debug_assert(station_sys::write_file_atomic(item.0,item.1.to_bytes()),"write preview attachment")
+    debug_assert(station_sys::write_file_mode(item.0,item.1.to_bytes()),"write preview attachment")
   }
   cb_run(db,"INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES"+
     "(1,3,'m3','message','agent','sa','shared middle',"+replay_preview_attachments([a,b])+",3),"+
@@ -541,7 +550,8 @@ test "Replica replay drops only the departed workspace preview after cold evicti
   debug_assert(!log.contains(a.1),"no active batch keeps A's preview after eviction")
 }
 
-test "Replica replay retires a foreign file from the same old head" {
+test "Replica replay retires a foreign file from the same old head" (w : World) {
+  host_shim::set_world(w)
   let (_,root) = rw3_tmp("scope-fold")
   let src = root+"/src"
   debug_assert(station_sys::mkdir_p(src) && host_native::acquire_shell(src),"acquire shell")
@@ -570,11 +580,11 @@ test "Replica replay retires a foreign file from the same old head" {
   let tagged = tag_dir+"/private.txt"
   let old_duplicate = a_dir+"/duplicate.txt"
   debug_assert(station_sys::mkdir_p(a_dir) && station_sys::mkdir_p(b_dir) && station_sys::mkdir_p(tag_dir),"create uploads")
-  debug_assert(station_sys::write_file_atomic(a,"foreign".to_bytes()) && station_sys::write_file_atomic(b,"local".to_bytes()),"write attachments")
-  debug_assert(station_sys::write_file_atomic(shared,"shared".to_bytes()) &&
-    station_sys::write_file_atomic(named,"repository".to_bytes()) &&
-    station_sys::write_file_atomic(tagged,"tag".to_bytes()) &&
-    station_sys::write_file_atomic(old_duplicate,"local".to_bytes()),"write shared and duplicate attachments")
+  debug_assert(station_sys::write_file_mode(a,"foreign".to_bytes()) && station_sys::write_file_mode(b,"local".to_bytes()),"write attachments")
+  debug_assert(station_sys::write_file_mode(shared,"shared".to_bytes()) &&
+    station_sys::write_file_mode(named,"repository".to_bytes()) &&
+    station_sys::write_file_mode(tagged,"tag".to_bytes()) &&
+    station_sys::write_file_mode(old_duplicate,"local".to_bytes()),"write shared and duplicate attachments")
   let a_hash = crypto::sha256_hex("foreign".to_bytes())
   let b_hash = crypto::sha256_hex("local".to_bytes())
   let attached = fn(tid : String, paths : Array[String]) {
@@ -629,7 +639,8 @@ test "Replica replay retires a foreign file from the same old head" {
   brd_rm_rf(root)
 }
 
-test "Live replay removes the last transcript after a failed delete and a restart" {
+test "Live replay removes the last transcript after a failed delete and a restart" (w : World) {
+  host_shim::set_world(w)
   let (_,root) = rw3_tmp("last-live")
   let file = root+"/stillfail.db"
   let bucket = CaBucket::new()
@@ -638,12 +649,12 @@ test "Live replay removes the last transcript after a failed delete and a restar
   let send = bucket.send(t.bucket)
   let now = fn() -> Int64 { 1700000000000L }
   let logs = root+"/replica/own/w1/"+GEN+"/log"
-  debug_assert(station_sys::mkdir_p(logs) && station_sys::write_file_atomic(logs+"/"+S3_BATCH,"log".to_bytes()),"write batch")
+  debug_assert(station_sys::mkdir_p(logs) && station_sys::write_file_mode(logs+"/"+S3_BATCH,"log".to_bytes()),"write batch")
   let chunk = "last transcript".to_bytes()
   let hash = crypto::sha256_hex(chunk)
   let paths : Map[String,String] = Map::new()
   paths.set(hash,root+"/"+hash)
-  debug_assert(station_sys::write_file_atomic(paths[hash],chunk),"write transcript")
+  debug_assert(station_sys::write_file_mode(paths[hash],chunk),"write transcript")
   let tf : Map[String,Int64] = Map::new()
   tf.set(hash,chunk.length().to_int64())
   let first = station_replica::Head::{..test_head(2L,[S3_BATCH],Map::new()),transcript_files:Some(tf)}
@@ -680,7 +691,8 @@ test "Live replay removes the last transcript after a failed delete and a restar
   brd_rm_rf(root)
 }
 
-test "an old cold snapshot follows the shared upload after archive cleanup" {
+test "an old cold snapshot follows the shared upload after archive cleanup" (w : World) {
+  host_shim::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let cloud = rig.cloud()
@@ -714,8 +726,10 @@ test "an old cold snapshot follows the shared upload after archive cleanup" {
   debug_assert(found && station_sys::lstat_raw(dest).is_none(),"only the rewritten backup has the file")
   let snap = match sql_db::Db::attach(file) { Ok(d) => d; Err(e) => panic(e.message) }
   let tasks : Array[station_store::CloudReplay] = []
-  let unbind = live_ok(bind_cloud_replay(snap,fn(item : station_store::CloudReplay) -> Bool { tasks.push(item); true }))
-  debug_assert(cloud.catalog(snap,cfg.s3[0],"ws",CA_ORIGIN).is_err() && tasks.length() == 1 && tasks[0].key == "sa","real pending replay")
+  let replay_in : host_runtime::BoundedChan[station_store::CloudReplay] = host_runtime::BoundedChan::new(64)
+  let took = fn() -> Array[station_store::CloudReplay] { while true { match replay_in.try_recv() { Ok(Some(i)) => tasks.push(i); _ => break } }; tasks }
+  let unbind = live_ok(bind_cloud_replay(snap, replay_in))
+  debug_assert(cloud.catalog(snap,cfg.s3[0],"ws",CA_ORIGIN).is_err() && took().length() == 1 && tasks[0].key == "sa","real pending replay")
   let check = fn(path : String) -> Unit {
     for table in ["entries","letters"] {
       let query = "SELECT 1 FROM " + table + " WHERE thread=1 AND author='sa' AND json_extract(attachments,'$[0].path')=?"
@@ -752,7 +766,8 @@ test "an old cold snapshot follows the shared upload after archive cleanup" {
   ca_cleanup(rig.root)
 }
 
-test "a cold snapshot keeps the shared upload after two separate deletion pages" {
+test "a cold snapshot keeps the shared upload after two separate deletion pages" (w : World) {
+  host_shim::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let cloud = rig.cloud()
@@ -810,7 +825,9 @@ test "a cold snapshot keeps the shared upload after two separate deletion pages"
 
   let snap = match sql_db::Db::attach(file) { Ok(d) => d; Err(e) => panic(e.message) }
   let tasks : Array[station_store::CloudReplay] = []
-  let unbind = live_ok(bind_cloud_replay(snap, fn(item : station_store::CloudReplay) -> Bool { tasks.push(item); true }))
+  let replay_in : host_runtime::BoundedChan[station_store::CloudReplay] = host_runtime::BoundedChan::new(64)
+  let took = fn() -> Array[station_store::CloudReplay] { while true { match replay_in.try_recv() { Ok(Some(i)) => tasks.push(i); _ => break } }; tasks }
+  let unbind = live_ok(bind_cloud_replay(snap, replay_in))
   let open = fn() -> Result[Catalog, String] { cloud.catalog(snap, cfg.s3[0], "ws", CA_ORIGIN) }
   let check = fn(path : String) -> Unit {
     for table in ["entries", "letters"] {
@@ -823,7 +840,7 @@ test "a cold snapshot keeps the shared upload after two separate deletion pages"
   let restored = station_store::Store::{ ..st, db: snap, path: file }
   for _ in 0..<2 {
     tasks.clear()
-    debug_assert(open().is_err() && tasks.length() == 1, "one pending deletion for the shared chat")
+    debug_assert(open().is_err() && took().length() == 1, "one pending deletion for the shared chat")
     let item = tasks[0]
     debug_assert(item.key == "sa" || item.key == "sb", "only replay removed members")
     live_ok(cloud_bring_back(rig.root, CA_ORIGIN, snap, cfg.s3, rig.bucket.send("kept"), now, item.group, true, true, replay_key=item.key))
@@ -832,7 +849,7 @@ test "a cold snapshot keeps the shared upload after two separate deletion pages"
     finish_cloud_replay(item)
   }
   tasks.clear()
-  debug_assert(open().is_ok() && tasks.length() == 0, "the catalog opens after both commits")
+  debug_assert(open().is_ok() && took().length() == 0, "the catalog opens after both commits")
   let members = snap.all("SELECT session FROM thread_sessions WHERE thread=1", []).unwrap_or([])
   debug_assert(members.length() == 1 && text_of(members[0], "session") == "sc", "only C remains in the shared thread")
   check(dest)

@@ -13,8 +13,10 @@ fn cas_expand(stored : Bytes, most : Int) -> Result[Bytes,String] {
   Ok(plain)
 }
 
-fn cas_pack(plain : Bytes) -> (station_replica::FileMeta,Bytes) {
-  let p = builders_replica::pack_attachment(plain,cas_compress,cas_expand)
+/// An attachment as it is stored. Images go as they are: encoding them anew saves a quarter of their bytes at a tenth of
+/// the upload rate, on the one thread that uploads. `recode`: as stations before stored them, still read.
+fn cas_pack(plain : Bytes, recode : Bool = false) -> (station_replica::FileMeta,Bytes) {
+  let p = builders_replica::pack_attachment(plain,cas_compress,cas_expand,recode=recode)
   (station_replica::FileMeta::{ orig_sha256:p.orig_sha256,orig_size:p.orig_size.to_int64(),
     stored_sha256:p.stored_sha256,stored_size:p.bytes.length().to_int64(),codec:p.codec },p.bytes)
 }
@@ -31,7 +33,7 @@ fn cas_attachment_load(path : String, meta : station_replica::FileMeta, kept : O
     match kept {
       Some(bytes) => Ok(bytes)
       None if meta.codec == "raw" => Ok(input)
-      None => { let (_,bytes) = cas_pack(input); Ok(bytes) }
+      None => { let (_,bytes) = cas_pack(input,recode=meta.codec == "precomp2+zstd"); Ok(bytes) }
     }
   }
 }

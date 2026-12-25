@@ -4,6 +4,7 @@ import "form"
 import "lock"
 import "station_cloud"
 import "station_rules_bridge"
+import "station_common"
 
 // Adversarial and regression unit tests for R2 lock & mesh parity fixes:
 // P1-1 (unpinned peer put/offer refusal), P1-2 (atomic moved pin failure injection),
@@ -164,7 +165,7 @@ test "P1-2 & P1-3: moved pin is atomic on log/body failure and GET /lock/bodies 
     ("logs", form::Json::Arr([form::Json::Arr([p_gen, e_open, e_st])])),
     ("bodies", form::Json::Arr([b_open, b_st])),
   ])
-  let viewer = Viewer::{ sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(owner_pk), lock_proof: Some(lp_proof(ws, owner_seed, ep)) }
+  let viewer = Viewer::{ managed_by_org: false, org_mode: "", sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(owner_pk), lock_proof: Some(lp_proof(ws, owner_seed, ep)) }
   // 1) Inject disk failure on person-chains.json -> pin fails with ZERO dirty residue!
   let store = station_cloud::CloudStore::open("/d", fs.as_fs())
   let pc_path = station_cloud::person_chains_path("/d")
@@ -253,7 +254,7 @@ test "P1-2: moved pin exempts essential logs but rejects extraneous logs past 8-
     ("logs", form::Json::Arr([form::Json::Arr([p_gen, e_open, e_st]), form::Json::Arr([bob_extra])])),
     ("bodies", form::Json::Arr([b_open, b_st])),
   ])
-  let viewer = Viewer::{ sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(owner_pk), lock_proof: Some(lp_proof(ws, owner_seed, ep)) }
+  let viewer = Viewer::{ managed_by_org: false, org_mode: "", sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(owner_pk), lock_proof: Some(lp_proof(ws, owner_seed, ep)) }
   match pin_moved_lock_in_store(store, st_id, viewer, None, ws_entries, said_extra, 1700000020.0) {
     Err((409, msg)) => debug_assert(msg == PERSON_FULL, "P1-2: extraneous log past quota must fail with PERSON_FULL: " + msg)
     _ => debug_assert(false, "P1-2: moved pin with extraneous over-quota log must be rejected")
@@ -399,7 +400,7 @@ test "P1-5: offline peer sync arms exponential backoff retry and catches up on r
     mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
     net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
     inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: lp_seed(50), id: st_a }),
-    version: "0.1.9300", serial: 0L, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: [], next: 0L, last: "",
+    version: "0.1.9300", serial: 0L, dark_wake_paused: false, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: station_common::FifoQueue::new(), next: 0L, last: "",
     said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),
     person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
     ways: station_mesh::WaysStore::new("", []), ways_sync: WaysSyncState::new(), tools: PresenceTools::new(""), cloud_entry: CloudEntryWatch::new(""),
@@ -409,7 +410,7 @@ test "P1-5: offline peer sync arms exponential backoff retry and catches up on r
   // Simulate failed lock.kept (peer offline) -> arms retry with 5000ms backoff.
   plane.lock_sync.inflight.set(key, true)
   plane.lock_sync.pending.set(1L, LockSyncPending::{ ws: ws, peer: st_b, kept_fp: fp, phase: LockSyncPhase::Kept })
-  let _ = plane.lock_sync.replies.send(PeerReply::{ token: 1L, result: Err("peer offline"), unreached: true, stopped: false, stopping: false, no_bytes: false })
+  let _ = plane.lock_sync.replies.send(PeerReply::{ token: 1L, result: Err("peer offline"), refused: false, unreached: true, stopped: false, stopping: false, no_bytes: false })
   plane.drain_lock_sync_replies(1000L, 1700000010L)
   debug_assert(!plane.lock_sync.inflight.contains(key), "inflight cleared on failure")
   match plane.lock_sync.retries.get(key) {
@@ -425,7 +426,7 @@ test "P1-5: offline peer sync arms exponential backoff retry and catches up on r
     ("genesis", base_codec::json_str(gen.hash)),
     ("hashes", base_codec::json_arr([base_codec::json_str(gen.hash)])),
   ])
-  let _ = plane.lock_sync.replies.send(PeerReply::{ token: 2L, result: Ok(PeerAnswer::of(kept_ok, None)), unreached: false, stopped: false, stopping: false, no_bytes: false })
+  let _ = plane.lock_sync.replies.send(PeerReply::{ token: 2L, result: Ok(PeerAnswer::of(kept_ok, None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
   plane.drain_lock_sync_replies(7000L, 1700000016L)
   debug_assert(!plane.lock_sync.retries.contains(key), "retry cleared on catch-up")
   debug_assert(plane.lock_sync.level.get(key) == Some(fp), "level recorded after catch-up")
@@ -439,9 +440,9 @@ test "P2-1 & P2-2: authenticated device id binding, floor cache hash key, and pe
   let ep = lp_pub_hex(lp_seed(61))
   let forged_base = lp_pub_hex(lp_seed(62))
   let bad_sig = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
-  let v_forged = Viewer::{ sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(forged_base), lock_proof: Some(bad_sig) }
+  let v_forged = Viewer::{ managed_by_org: false, org_mode: "", sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(forged_base), lock_proof: Some(bad_sig) }
   debug_assert(authenticated_device_id(v_forged) == ep, "P2-2: unverified lock_base must fall back to viewer.device")
-  let v_valid = Viewer::{ sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(owner_pk), lock_proof: Some(lp_proof(ws, owner_seed, ep)) }
+  let v_valid = Viewer::{ managed_by_org: false, org_mode: "", sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(owner_pk), lock_proof: Some(lp_proof(ws, owner_seed, ep)) }
   debug_assert(authenticated_device_id(v_valid) == owner_pk, "P2-2: verified lock_base is used")
   let store = station_cloud::CloudStore::open("/d", fs.as_fs())
   let p_gen = lp_person_genesis("alice", owner_seed, "alice-app")
@@ -458,7 +459,7 @@ test "P2-1 & P2-2: authenticated device id binding, floor cache hash key, and pe
   debug_assert(k1 != k2, "P2-1: floor cache key must change when entry hash changes at same length")
   // P2-1 (R3): legacy endpoint-admitted device records under admitted `lock_id` (`serve.ts:760`), not `viewer.device`.
   let legacy_lock_id = lp_pub_hex(lp_seed(64))
-  let v_legacy = Viewer::{ sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: None, lock_proof: None }
+  let v_legacy = Viewer::{ managed_by_org: false, org_mode: "", sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: None, lock_proof: None }
   debug_assert(authenticated_device_id(v_legacy, lock_id=Some(legacy_lock_id)) == legacy_lock_id, "P2-1 R3: admitted lock_id takes precedence over viewer.device")
 }
 
@@ -484,7 +485,7 @@ test "P1-3, P1-4, P1-5, P2-2: offerOff, Get persist-failure retry, 160-peer zero
     mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
     net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
     inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: lp_seed(100), id: st_a }),
-    version: "0.1.9300", serial: 0L, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: [], next: 0L, last: "",
+    version: "0.1.9300", serial: 0L, dark_wake_paused: false, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: station_common::FifoQueue::new(), next: 0L, last: "",
     said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),
     person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
     ways: station_mesh::WaysStore::new("", []), ways_sync: WaysSyncState::new(), tools: PresenceTools::new(""), cloud_entry: CloudEntryWatch::new(""),
@@ -496,7 +497,7 @@ test "P1-3, P1-4, P1-5, P2-2: offerOff, Get persist-failure retry, 160-peer zero
   plane.lock_sync.inflight.set(key, true)
   plane.lock_sync.pending.set(10L, LockSyncPending::{ ws: ws, peer: st_b, kept_fp: fp0, phase: LockSyncPhase::Get })
   let get_ans = base_codec::json_obj([("entries", base_codec::json_arr([e1_b]))])
-  let _ = plane.lock_sync.replies.send(PeerReply::{ token: 10L, result: Ok(PeerAnswer::of(get_ans, None)), unreached: false, stopped: false, stopping: false, no_bytes: false })
+  let _ = plane.lock_sync.replies.send(PeerReply::{ token: 10L, result: Ok(PeerAnswer::of(get_ans, None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
   plane.drain_lock_sync_replies(2000L, 1700000020L)
   debug_assert(plane.lock_sync.level.get(key) is None, "P1-4: level must NOT be set when keep_lock fails")
   debug_assert(plane.lock_sync.retries.contains(key), "P1-4: retry must be armed when keep_lock fails")
@@ -504,7 +505,7 @@ test "P1-3, P1-4, P1-5, P2-2: offerOff, Get persist-failure retry, 160-peer zero
   fs.fail_suffix = ""
   plane.lock_sync.inflight.set(key, true)
   plane.lock_sync.pending.set(11L, LockSyncPending::{ ws: ws, peer: st_b, kept_fp: fp0, phase: LockSyncPhase::Get })
-  let _ = plane.lock_sync.replies.send(PeerReply::{ token: 11L, result: Ok(PeerAnswer::of(get_ans, None)), unreached: false, stopped: false, stopping: false, no_bytes: false })
+  let _ = plane.lock_sync.replies.send(PeerReply::{ token: 11L, result: Ok(PeerAnswer::of(get_ans, None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
   plane.drain_lock_sync_replies(8000L, 1700000026L)
   // lock_sync_done cleared the prior retry and recorded fp0; then mark_lock_sync_dirty triggered
   // a fresh sync for the new seq=1 state (resetting backoff to 5000ms rather than doubling to 10000ms).
@@ -543,7 +544,7 @@ test "P1-3, P1-4, P1-5, P2-2: offerOff, Get persist-failure retry, 160-peer zero
     ("genesis", base_codec::json_str(gen.hash)),
     ("hashes", base_codec::json_arr([base_codec::json_str(gen.hash), base_codec::json_str(e1_h)])),
   ])
-  let _ = plane.lock_sync.replies.send(PeerReply::{ token: 12L, result: Ok(PeerAnswer::of(peer_active_kept, None)), unreached: false, stopped: false, stopping: false, no_bytes: false })
+  let _ = plane.lock_sync.replies.send(PeerReply::{ token: 12L, result: Ok(PeerAnswer::of(peer_active_kept, None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
   plane.drain_lock_sync_replies(15000L, 1700000037L)
   debug_assert(plane.lock_sync.retries.contains(key), "P1-3: OffKept transitioned to OffOffer and handled offline refusal cleanly")
   // 3) P1-5: 160 peers burst (> 128 channel capacity) with unavailable transport MUST NOT deadlock!
@@ -576,7 +577,7 @@ test "P1-3, P1-4, P1-5, P2-2: offerOff, Get persist-failure retry, 160-peer zero
     mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
     net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
     inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(bstore, station_cloud::StationKey::{ seed: lp_seed(150), id: burst_st }),
-    version: "0.1.9300", serial: 0L, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: [], next: 0L, last: "",
+    version: "0.1.9300", serial: 0L, dark_wake_paused: false, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: station_common::FifoQueue::new(), next: 0L, last: "",
     said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),
     person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
     ways: station_mesh::WaysStore::new("", []), ways_sync: WaysSyncState::new(), tools: PresenceTools::new(""), cloud_entry: CloudEntryWatch::new(""),
@@ -625,7 +626,7 @@ test "P1-1: moved pin rejects brought log beaten by longer local person-chain fo
     ("logs", form::Json::Arr([form::Json::Arr([p_gen, e_open, e_st])])),
     ("bodies", form::Json::Arr([b_open, b_st])),
   ])
-  let viewer = Viewer::{ sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(owner_pk), lock_proof: Some(lp_proof(ws, owner_seed, ep)) }
+  let viewer = Viewer::{ managed_by_org: false, org_mode: "", sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(owner_pk), lock_proof: Some(lp_proof(ws, owner_seed, ep)) }
   let pc_before = fs.files.get(station_cloud::person_chains_path("/d")).unwrap_or("")
   match pin_moved_lock_in_store(store, st_id, viewer, None, ws_entries, said, 1700000020.0) {
     Err(_) => ()
@@ -664,7 +665,7 @@ test "R4 P1-2, P1-3, P2-1: joined lock_off full Plane admission (check+answer_he
     mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
     net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
     inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: lp_seed(180), id: st_a }),
-    version: "0.1.9300", serial: 0L, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: [], next: 0L, last: "",
+    version: "0.1.9300", serial: 0L, dark_wake_paused: false, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: station_common::FifoQueue::new(), next: 0L, last: "",
     said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),
     person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
     ways: station_mesh::WaysStore::new("", []), ways_sync: WaysSyncState::new(), tools: PresenceTools::new(""), cloud_entry: CloudEntryWatch::new(""),
@@ -705,7 +706,7 @@ test "R4 P1-2, P1-3, P2-1: joined lock_off full Plane admission (check+answer_he
   fs.fail_suffix = ".off"
   plane.lock_sync.inflight.set(key, true)
   plane.lock_sync.pending.set(43L, LockSyncPending::{ ws: ws_joined, peer: st_b, kept_fp: off_fp, phase: LockSyncPhase::OffGet })
-  let _ = plane.lock_sync.replies.send(PeerReply::{ token: 43L, result: Ok(PeerAnswer::of(off_get_ans, None)), unreached: false, stopped: false, stopping: false, no_bytes: false })
+  let _ = plane.lock_sync.replies.send(PeerReply::{ token: 43L, result: Ok(PeerAnswer::of(off_get_ans, None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
   plane.drain_lock_sync_replies(10000L, 1700000022L)
   debug_assert(plane.lock_sync.level.get(key) is None, "R4 P1-3: OffGet I/O failure must NOT mark lock_sync_done")
   debug_assert(plane.lock_sync.retries.contains(key), "R4 P1-3: OffGet I/O failure keeps retry armed")
@@ -713,7 +714,7 @@ test "R4 P1-2, P1-3, P2-1: joined lock_off full Plane admission (check+answer_he
   fs.fail_suffix = ""
   plane.lock_sync.inflight.set(key, true)
   plane.lock_sync.pending.set(44L, LockSyncPending::{ ws: ws_joined, peer: st_b, kept_fp: off_fp, phase: LockSyncPhase::OffGet })
-  let _ = plane.lock_sync.replies.send(PeerReply::{ token: 44L, result: Ok(PeerAnswer::of(off_get_ans, None)), unreached: false, stopped: false, stopping: false, no_bytes: false })
+  let _ = plane.lock_sync.replies.send(PeerReply::{ token: 44L, result: Ok(PeerAnswer::of(off_get_ans, None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
   plane.drain_lock_sync_replies(25000L, 1700000037L)
   debug_assert(plane.lock_sync.level.get(key) == Some(off_fp) && !plane.lock_sync.retries.contains(key), "R4 P1-3: OffGet retry succeeds after disk recovery")
   // R4 P2-1: stale retry for departed peer is pruned by sync_locks_look!
@@ -731,7 +732,7 @@ test "R4 P1-2, P1-3, P2-1: joined lock_off full Plane admission (check+answer_he
   fs.fail_read_suffix = ".off"
   plane.lock_sync.inflight.set(key, true)
   plane.lock_sync.pending.set(45L, LockSyncPending::{ ws: ws_joined, peer: st_b, kept_fp: off_fp, phase: LockSyncPhase::OffGet })
-  let _ = plane.lock_sync.replies.send(PeerReply::{ token: 45L, result: Ok(PeerAnswer::of(off_get_ans, None)), unreached: false, stopped: false, stopping: false, no_bytes: false })
+  let _ = plane.lock_sync.replies.send(PeerReply::{ token: 45L, result: Ok(PeerAnswer::of(off_get_ans, None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
   plane.drain_lock_sync_replies(40000L, 1700000052L)
   debug_assert(plane.lock_sync.level.get(key) is None && plane.lock_sync.retries.contains(key), "R5 P1-2: OffGet read_off I/O failure arms retry")
   fs.fail_read_suffix = ""
@@ -787,7 +788,7 @@ test "R5 P1-1 & P1-3: disable writes .off before removing lock.json, and moved-p
     match form::parse_json(moved2.raw_json) { Ok(j) => j; Err(_) => form::Json::Null },
   ]
   let said2 = form::Json::Obj([("entries", form::Json::Arr(ws2_entries)), ("logs", form::Json::Arr([form::Json::Arr([p_gen, e_open, e_st])])), ("bodies", form::Json::Arr([b_open, b_st]))])
-  let viewer2 = Viewer::{ sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws2, device: ep, home: true, lock_base: Some(owner_pk), lock_proof: Some(lp_proof(ws2, owner_seed, ep)) }
+  let viewer2 = Viewer::{ managed_by_org: false, org_mode: "", sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws2, device: ep, home: true, lock_base: Some(owner_pk), lock_proof: Some(lp_proof(ws2, owner_seed, ep)) }
   let pc_path2 = station_cloud::person_chains_path("/m")
   fs2.files.set(pc_path2, "{\"existing\":true}")
   fs2.fail_read_suffix = "person-chains.json"

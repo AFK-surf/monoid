@@ -169,7 +169,7 @@ async function launch(data: string, app: string, env: Record<string, string>): P
   const fd = (s: Server) => (s as any)._handle.fd as number;
   const child = spawn(binary!, ["run", "--app", app, "--data", data, "--launcher-fds", "3,4,5", "--launcher-carries", "--launcher-heartbeat"], {
     stdio: ["ignore", "pipe", "pipe", fd(mcp), fd(loop), "pipe"],
-    env: noNode({ STILLFAIL_HELD_EVERY_MS: "300", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_RELEASE_KEYS: RAW, ...env }),
+    env: noNode({ STILLFAIL_HELD_EVERY_MS: "300", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_TEST_HOST: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", STILLFAIL_RELEASE_KEYS: RAW, ...env }),
   });
   children.push(child);
   mcp.close();
@@ -222,7 +222,7 @@ const count = (xs: string[], x: string) => xs.filter((y) => y === x).length;
 test("a whole station: the plane's models read at once, config.json and cloud.json told on the event streams, health.json's relayConflict, the readers counted and trimmed, an owner's secrets planned to move", { skip }, async () => {
   const plane = await controlPlane();
   const peer = "b".repeat(64);
-  const { data, app, id } = station(plane.origin, { updateChannel: "stable", language: "en" });
+  const { data, app, id } = station(plane.origin, { updateChannel: "stable", language: "en", backup: { stations: "auto" } });
   // (another station of the workspace, for what it asks of the moves)
   const cloudFile = join(data, "mesh", "cloud.json");
   plane.peers.push({ id, name: "mac" }, { id: peer, name: "other" });
@@ -233,8 +233,8 @@ test("a whole station: the plane's models read at once, config.json and cloud.js
   const seed = Store.open(join(data, "stillfail.db"), join(data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
   seed.insertSession({ key: "s1", connect: "local", runtime: "claude", profile: "cc", workspace: data, token: "t1", createdAt: Date.now(), lastActiveAt: Date.now() });
   for (const ts of ["t1", "t2"]) seed.joinThread(seed.openThread("ember", "local", ts, `chat ${ts}`, null).id, "s1", "local");
-  seed.recordUsage("/s1", { session: "s1", offset: 1, model: "gemini-4-carbon" }, "agy", [[{
-    id: "c-gem-1", at: Date.now(), model: "gemini-4-carbon", subagent: false, fast: false,
+  seed.recordUsage("/s1", { session: "s1", offset: 1, model: "unpriced-test-model" }, "agy", [[{
+    id: "c-gem-1", at: Date.now(), model: "unpriced-test-model", subagent: false, fast: false,
     input: 1_000_000, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, output: 0, calls: 1, context: null, window: null,
   }, { turn: null, thread: null, person: "p", profile: "agy" }]]);
   keepUsage(seed, "s1", true);
@@ -267,7 +267,7 @@ test("a whole station: the plane's models read at once, config.json and cloud.js
   plane.catalog.etag = '"m-3"';
   plane.catalog.models = {
     "claude-opus-5-5": { name: "Opus", cost: { input: 7, output: 35, cacheRead: 0.7 } },
-    "gemini-4-carbon": { name: "Gemini 4 Carbon", cost: { input: 2, output: 10, cacheRead: 0.1 } },
+    "unpriced-test-model": { name: "Unpriced Test Model", cost: { input: 2, output: 10, cacheRead: 0.1 } },
   };
   plane.push({ type: "models", etag: '"m-3"' });
   await given("model-catalog.json written with a price", () => readJson(join(data, "model-catalog.json"))?.etag === '"m-3"', a.err);
@@ -279,10 +279,10 @@ test("a whole station: the plane's models read at once, config.json and cloud.js
   // ── the event streams told the overview again as config.json and cloud.json change ──
   const stream = events(door, "/admin-api/events");
   assert.equal(await stream.opened, 200);
-  const overviews = () => stream.text().split("event: overview\n").length - 1;
+  const overviews = () => stream.text().match(/^event: overview(?:-patch)?\n/gm)?.length ?? 0;
   const seen = { n: overviews() + 1 };
   // config.json edited by another program: a connect added (the overview's `connects`)
-  writeFileSync(join(data, "config.json"), `${JSON.stringify({ updateChannel: "stable", language: "en", connects: [{ id: "s9", kind: "slack", enabled: false, bind: { runtime: "claude" }, slack: { appToken: "xapp-9", botToken: "xoxb-9" } }] })}\n`);
+  writeFileSync(join(data, "config.json"), `${JSON.stringify({ updateChannel: "stable", language: "en", backup: { stations: "auto" }, connects: [{ id: "s9", kind: "slack", enabled: false, bind: { runtime: "claude" }, slack: { appToken: "xapp-9", botToken: "xoxb-9" } }] })}\n`);
   await given("the overview told as config.json changed", () => overviews() >= seen.n && stream.text().includes('"s9"'), () => `${stream.text().slice(-2000)}; ${a.err()}`);
   // cloud.json as the plane's state frame changes it: the workspace's name
   const before = overviews();
@@ -362,7 +362,7 @@ test("a whole station: the plane's models read at once, config.json and cloud.js
   const plain = { ws: "w1", id: "p2", owner: "u2", version: 1, kind: "token", name: "theirs", fields: {}, notes: "" };
   const kept = { ws: "w1", id: "v2", owner: "u2", seq: 1, name: "their vault" };
   const item = { ws: "w1", vault: "v2", id: "i2", version: 1 };
-  const put = await ask(door, `/parts/peer/move.vault.put?from=${peer}`, { body: { method: "move.vault.put", workspace: "w1", ws: "w1", owner: "u2", plain: [plain], vault: kept, items: [item] } });
+  const put = await ask(door, `/parts/peer/move.vault.put?from=${peer}`, { body: { method: "move.vault.put", workspace: "w1", ws: "w1", owner: "u2", plainNone: true, plain: [plain], vault: kept, items: [item] } });
   assert.equal(put.status, 200, put.body);
   const counted = () => {
     const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });

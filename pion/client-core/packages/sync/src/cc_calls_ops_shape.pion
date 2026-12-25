@@ -75,7 +75,7 @@ fn is_telegram_pairing_path(path : String) -> Bool {
 fn telegram_pairing_shaped(answer : base_codec::Json) -> base_codec::Json {
   match answer {
     base_codec::Json::Obj(_) =>
-    match present::telegram_pairing_qr(answer, present::qr_code) {
+    match present::telegram_pairing_qr(answer) {
       Some(code) => shape_set(answer, "qr", code)
       None => answer
     }

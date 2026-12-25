@@ -449,12 +449,14 @@ test "b6e1a publish 5/7: a_previews_messages_are_the_chats_as_its_page_draws_the
   let l1 = base_codec::json_stringify(list[1])
   let l2 = base_codec::json_stringify(list[2])
   b6e1a_php_must(l0.contains("\"seq\":3") && l0.contains("\"mine\":true") && l0.contains("key: [已隐藏]") && l0.contains("\"ago\":"), "m3 mine & redacted: " + l0)
+  // Standalone approval card m4 was still pending when same-agent prose m5 was posted (edit n=7 settled it after n=5),
+  // so the drawn preview places m4 directly after m5 as a joined card, matching the chat page.
+  b6e1a_php_must(l1.contains("\"seq\":5") && l1.contains("**都好了**") && base_codec::json_get(list[1], "md").is_some(), "m5 edited & md: " + l1)
   b6e1a_php_must(
-    l1.contains("\"seq\":4") && l1.contains("\"mine\":false") && l1.contains("\"name\":\"Axiom\"") &&
-    l1.contains("\"status\":\"granted\"") && l1.contains("\"scope\":\"chat\"") && !l1.contains("abcdefghijklmnopqrstuvwxyz"),
-    "m4 vault card granted & redacted: " + l1,
+    l2.contains("\"seq\":4") && l2.contains("\"mine\":false") && l2.contains("\"joined\":true") && l2.contains("\"name\":\"Axiom\"") &&
+    l2.contains("\"status\":\"granted\"") && l2.contains("\"scope\":\"chat\"") && !l2.contains("abcdefghijklmnopqrstuvwxyz"),
+    "m4 vault card granted, joined & redacted: " + l2,
   )
-  b6e1a_php_must(l2.contains("\"seq\":5") && l2.contains("**都好了**") && base_codec::json_get(list[2], "md").is_some(), "m5 edited & md: " + l2)
   b6e1a_php_must(base_codec::json_stringify(ok).contains("\"hidden\":2"), "hidden==2 counting card secret too")
 }
 

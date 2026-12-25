@@ -22,7 +22,7 @@ import { Store } from "../src/store/store.ts";
 const target = {
   id: "r2", name: "R2", bucket: "bucket", endpoint: "https://s3.example.com", region: "auto", prefix: "backup",
   forcePathStyle: true, accessKeyId: "example", secretAccessKey: "example", encryptionKey: "0123456789abcdef".repeat(4),
-  includeTranscripts: true,
+  includeTranscripts: true, ws: "w", legacy: true,
 };
 const moved = { ...target, endpoint: "https://elsewhere.example.com" };
 const owner = "a".repeat(64), old = "b".repeat(64);
@@ -360,7 +360,7 @@ test("short retention uses the same transaction and rechecks the instance before
 test("settings explain when an old deletion cannot prove its source", async (t) => {
   const store = open(t);
   const raw = { backup: { s3: [target] } };
-  const list = routes({ copies: {} as any, retire: {} as any, starts: false,
+  const list = routes({ copies: { configChanged() {}, backupView: () => ({ s3: [] }) } as any, retire: {} as any, starts: false, home: () => "w",
     config: { raw: () => raw, updateSoon: async (apply: (config: unknown) => void) => apply(raw) } as any,
     cloudDeletePending: ids => store.cloudDeletePending(ids),
     cloudDeleteUnverified: ids => store.cloudDeleteUnverified(ids) });
@@ -549,9 +549,11 @@ test("manual cleanup waits only for earlier deletions in the same workspace and 
     assert.ok(force);
     calls.push(scope);
   });
-  for (const [key, ws] of [["a", "w"], ["elsewhere", "another"]] as const) {
-    insert(store, key, 11, ws);
-    store.deleteSession(key);
+  insert(store, "a");
+  store.deleteSession("a");
+  for (const [targetId, scope] of [[target.id, a], [other.id, b]] as const) {
+    store.cloudDeleteQueueEnqueueOne({ targetId, ws: "another", origin: owner, conversationKey: "elsewhere",
+      archiveId: "", manifestKey: "", manifestSha256: "" }, scope);
   }
   const mark = store.retireOldGensNeeded("w", target.id);
   const earlier = store.cloudDeleteQueueList().filter(r => r.ws === "w");
@@ -770,7 +772,7 @@ test("legacy cleanup blocks losing a physical target but permits keeping it unde
   store.db.prepare("INSERT INTO cloud_catalog_upkeep(target_scope,ws,origin,target_id,pending_legacy) VALUES(?,?,?,?,1)")
     .run(scope, "w", owner, "former-name");
   const list = routes({ copies: { configChanged() {}, backupView: () => ({ s3: [] }) } as any, retire: {} as any,
-    starts: false, config: { raw: () => raw, updateSoon: async (apply: (config: unknown) => void) => apply(raw) } as any,
+    starts: false, home: () => "w", config: { raw: () => raw, updateSoon: async (apply: (config: unknown) => void) => apply(raw) } as any,
     pendingLegacy: s => pendingLegacy(store.db, s) });
   const path = "/copies/settings";
   const route = list.find(x => x.method === "PUT" && x.pattern.test(path))!;

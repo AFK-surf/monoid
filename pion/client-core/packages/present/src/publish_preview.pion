@@ -74,27 +74,43 @@ pub fn hidden_in(x : base_codec::Json, mark : String) -> (base_codec::Json, Int)
   match x {
     base_codec::Json::Str(s) => {
       let (t, n) = redact(s, mark)
-      (base_codec::json_str(t), n)
+      if n == 0 { (x, 0) } else { (base_codec::json_str(t), n) }
     }
     base_codec::Json::Arr(xs) => {
-      let out : Array[base_codec::Json] = []
+      let mut out = xs
+      let mut copied = false
       let mut n = 0
-      for v in xs {
-        let (w, k) = hidden_in(v, mark)
-        out.push(w)
+      for i in 0..<xs.length() {
+        let orig = xs[i]
+        let (w, k) = hidden_in(orig, mark)
+        if !physical_equal(orig, w) {
+          if !copied {
+            out = xs.copy()
+            copied = true
+          }
+          out[i] = w
+        }
         n += k
       }
-      (base_codec::json_arr(out), n)
+      if !copied { (x, 0) } else { (base_codec::json_arr(out), n) }
     }
     base_codec::Json::Obj(fs) => {
-      let out : Array[(String, base_codec::Json)] = []
+      let mut out = fs
+      let mut copied = false
       let mut n = 0
-      for f in fs {
-        let (w, k) = hidden_in(f.1, mark)
-        out.push((f.0, w))
+      for i in 0..<fs.length() {
+        let orig = fs[i].1
+        let (w, k) = hidden_in(orig, mark)
+        if !physical_equal(orig, w) {
+          if !copied {
+            out = fs.copy()
+            copied = true
+          }
+          out[i] = (fs[i].0, w)
+        }
         n += k
       }
-      (base_codec::json_obj(out), n)
+      if !copied { (x, 0) } else { (base_codec::json_obj(out), n) }
     }
     other => (other, 0)
   }
@@ -110,6 +126,14 @@ fn pp_sorted_by_n(xs : Array[base_codec::Json]) -> Array[base_codec::Json] {
   if xs.length() <= 1 {
     return xs
   }
+  let mut prev = pp_n(xs[0], "n")
+  let mut sorted = true
+  for i in 1..<xs.length() {
+    let next = pp_n(xs[i], "n")
+    if next < prev { sorted = false; break }
+    prev = next
+  }
+  if sorted { return xs }
   let mid = xs.length() / 2
   let a : Array[base_codec::Json] = []
   let b : Array[base_codec::Json] = []
@@ -153,11 +177,11 @@ struct PpCount {
 
 /// `heldPreview`: what a picture of a chat holds of `held` (its entries as this device holds them, objects alone),
 /// shaped as a station answers a preview; `title`: the chat's as its list says it.
-pub fn held_preview_of(held0 : Array[base_codec::Json], title : String, mark : String) -> base_codec::Json {
+pub fn held_preview_of(held0 : Array[base_codec::Json], title : String, mark : String, turn~ : Option[Double] = None) -> base_codec::Json {
   let objs : Array[base_codec::Json] = []
   for e in held0 {
     if pp_is_obj(e) {
-      objs.push(public_entry(e))
+      objs.push(e)
     }
   }
   let held = pp_sorted_by_n(objs)
@@ -173,16 +197,35 @@ pub fn held_preview_of(held0 : Array[base_codec::Json], title : String, mark : S
     kept.push(said[i])
   }
   let from = if kept.length() > 0 { pp_n(kept[0], "n") } else { 0.0 }
-  let upto = if kept.length() > 0 { pp_n(kept[kept.length() - 1], "n") } else { 0.0 }
+  let whole_upto = if kept.length() > 0 { pp_n(kept[kept.length() - 1], "n") } else { 0.0 }
+  let window = match turn {
+    Some(t) => match turn_of(kept, t) {
+      Some(bounds) => Some(bounds)
+      None => return pp_answer(whole_upto, title, mark, [], [], [], [])
+    }
+    None => None
+  }
+  let upto = match window { Some((_, b)) => b; None => whole_upto }
   let counts : Array[PpCount] = []
   let by_n : Map[String, PpCount] = Map::new()
   let find = fn(n : Double) -> Option[PpCount] { by_n.get(pp_key(n)) }
   let views_out : Array[base_codec::Json] = []
-  for e in held {
-    let message = pp_kind(e) == "message"
-    if pp_of(e) < from || (message && pp_n(e, "n") > upto) {
-      continue
+  let mut msg_ix = 0
+  let texts : Array[String] = Array::with_capacity(kept.length())
+  for raw in held {
+    let message = pp_kind(raw) == "message"
+    // Count before filtering. Equal sequence numbers can straddle the retention limit.
+    let pos = msg_ix - skip
+    if message {
+      msg_ix += 1
+      if pos >= 0 { texts.push("") }
     }
+    let target = pp_of(raw)
+    match window {
+      Some((a, b)) => if target < a || target > b { continue }
+      None => if target < from || (message && target > upto) { continue }
+    }
+    let e = public_entry(raw)
     let card_given = base_codec::json_get(e, "card")
     let (text, tn) = match base_codec::json_get(e, "text") { Some(t) => { let (v, k) = hidden_in(t, mark); (Some(v), k) }; None => (None, 0) }
     let (quotes, qn) = match base_codec::json_get(e, "quotes") { Some(q) => { let (v, k) = hidden_in(q, mark); (Some(v), k) }; None => (None, 0) }
@@ -195,6 +238,7 @@ pub fn held_preview_of(held0 : Array[base_codec::Json], title : String, mark : S
     let words = tn + qn
     let n = pp_of(vj)
     let now_text = pp_str(vj, "text").unwrap_or("")
+    if message && pos >= 0 { texts[pos] = now_text }
     match find(n) {
       Some(was) =>
       if message {
@@ -227,13 +271,23 @@ pub fn held_preview_of(held0 : Array[base_codec::Json], title : String, mark : S
   }
   let files : Array[base_codec::Json] = []
   let entries : Array[base_codec::Json] = []
-  for e in kept {
+  let mut file_idx = 0
+  for i in 0..<kept.length() {
+    if window is Some((a, b)) {
+      let n = pp_n(kept[i], "n")
+      if n < a || n > b {
+        for f in pp_arr(kept[i], "attachments") { if pp_is_obj(f) { file_idx += 1 } }
+        continue
+      }
+    }
+    let e = public_entry(kept[i])
     let own : Array[base_codec::Json] = []
     for f in pp_arr(e, "attachments") {
       if !pp_is_obj(f) {
         continue
       }
-      let k = "f" + files.length().to_string()
+      let k = "f" + file_idx.to_string()
+      file_idx += 1
       let fv = pp_copy(f)
       pp_set(fv, "k", base_codec::json_str(k))
       pp_set(fv, "n", pp_num_json(pp_n(e, "n")))
@@ -248,7 +302,7 @@ pub fn held_preview_of(held0 : Array[base_codec::Json], title : String, mark : S
     match base_codec::json_get(e, "authorKind") { Some(v) => out.push(("authorKind", v)); None => () }
     let author = match pp_str(e, "authorName") { Some(a) => a; None => pp_str(e, "author").unwrap_or("") }
     out.push(("author", base_codec::json_str(author)))
-    out.push(("text", base_codec::json_str(redact(pp_str(e, "text").unwrap_or(""), mark).0)))
+    out.push(("text", base_codec::json_str(texts[i])))
     out.push(("files", base_codec::json_arr(own)))
     match base_codec::json_get(e, "authorModel") { Some(v) => out.push(("model", v)); None => () }
     match base_codec::json_get(e, "authorRuntime") { Some(v) => out.push(("runtime", v)); None => () }
@@ -257,6 +311,10 @@ pub fn held_preview_of(held0 : Array[base_codec::Json], title : String, mark : S
     }
     entries.push(base_codec::json_obj(out))
   }
+  pp_answer(upto, title, mark, entries, hidden, files, views_out)
+}
+
+fn pp_answer(upto : Double, title : String, mark : String, entries : Array[base_codec::Json], hidden : Array[base_codec::Json], files : Array[base_codec::Json], views_out : Array[base_codec::Json]) -> base_codec::Json {
   base_codec::json_obj([
     ("upto", pp_num_json(upto)),
     ("title", base_codec::json_str(redact(title, mark).0)),
@@ -363,7 +421,7 @@ fn pp_picture(members : Array[base_codec::Json], email : Option[String]) -> Opti
 }
 
 /// `previewShown`: what the panel that publishes a picture draws of a preview's answer, its messages' `list` given.
-pub fn preview_shown(answer : base_codec::Json, c : PresentClock, members : Array[base_codec::Json], list : Array[base_codec::Json], origin~ : String = "") -> base_codec::Json {
+pub fn preview_shown(answer : base_codec::Json, c : PresentClock, members : Array[base_codec::Json], list : Array[base_codec::Json], origin~ : String = "", md_of~ : Option[(String) -> base_codec::Json] = None) -> base_codec::Json {
   let lang = c.lang
   let hidden_at : Array[(Double, Double)] = []
   let hidden_ix : Map[String, Int] = Map::new()
@@ -456,7 +514,8 @@ pub fn preview_shown(answer : base_codec::Json, c : PresentClock, members : Arra
     match pp_picture(members, pp_str(e, "person")) { Some(p) => out.push(("picture", base_codec::json_str(p))); None => () }
     out.push(("text", base_codec::json_str(text)))
     if agent {
-      out.push(("md", views::md_for_origin(views::parse_md_ast(text), origin)))
+      let md = match md_of { Some(f) => f(text); None => views::md_for_origin(views::parse_md_ast(text), origin) }
+      out.push(("md", md))
     }
     out.push(("files", base_codec::json_arr(own)))
     if placed.length() > 0 {
@@ -488,5 +547,5 @@ pub fn preview_shown(answer : base_codec::Json, c : PresentClock, members : Arra
   if total > 0.0 {
     whole.push(("hiddenText", base_codec::json_str(i18n::tr(lang, "core-views.publish.hiddenAll", [("n", hw_int(total))]))))
   }
-  present_times(base_codec::json_obj(whole), c)
+  present_preview_times(base_codec::json_obj(whole), c)
 }

@@ -256,7 +256,7 @@ fn ClientCore::vault_rekey_gone(self : ClientCore, ws : String) -> Unit {
       match self.vault_waiting_as(ws, lock, v) {
         Some(was) => {
           waiting.push(v)
-          gones.push(vault_core::gone_of(lock, Some(was), codec_to_form(v)))
+          gones.push(vault_core::gone_of(lock, Some(was), codec_to_form(v), checks=self.vault_verify_crypto()))
         }
         None => ()
       }
@@ -471,7 +471,7 @@ fn ClientCore::vault_roster_handoff(
       Some(previous) => previous
       None => continue
     }
-    let gone = vault_core::gone_of(lock, Some(was), codec_to_form(v))
+    let gone = vault_core::gone_of(lock, Some(was), codec_to_form(v), checks=self.vault_verify_crypto())
     // Local removals already own a rekey and its prompt.
     if vault_core::taken_out_by(local_removals, gone) {
       continue
@@ -882,11 +882,8 @@ fn ClientCore::vault_rekey_write_k(self : ClientCore, a : RekeyAt, local : Array
 /// here. A view not kept, not naming this workspace or not of its shape is no workspace without stations: two devices
 /// would each make a key under the same epoch.
 fn ClientCore::vault_stationless(self : ClientCore, ws : String, id : String) -> Bool {
-  let view = match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) => j
-      base_codec::JsonParseResult::Err(_) => return false
-    }
+  let view = match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(j)) => j
     _ => return false
   }
   if ws.length() == 0 || vj_field(view, "id") != Some(ws) {

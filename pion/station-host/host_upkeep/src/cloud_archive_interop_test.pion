@@ -302,14 +302,15 @@ fn ci_target(key_hex : String, prefix : String) -> station_replica::NormalizedS3
     ("bucket", base_codec::json_str("kept")), ("prefix", base_codec::json_str(prefix)), ("accessKeyId", base_codec::json_str("ak")),
     ("secretAccessKey", base_codec::json_str("sk")), ("encryptionKey", base_codec::json_str(key_hex)), ("includeTranscripts", base_codec::json_bool(true)),
   ]), 0) {
-    Ok(t) => t
+    Ok(t) => station_replica::NormalizedS3Target::{ ..t, ws: "ws", legacy: true }
     Err(e) => panic(e)
   }
 }
 
-test "cloud interop: the Node station's v1 archive is read back byte for byte" {
+test "cloud interop: the Node station's v1 archive is read back byte for byte" (w : World) {
+  station_sys::set_world(w)
   let fixture = match base_codec::json_parse(CLOUD_NODE_FIXTURE) { Ok(j) => j; Err(e) => panic(e) }
-  let root = "/tmp/host-upkeep-cloud-node-" + station_sys::random_hex(6).unwrap_or("x")
+  let root = station_sys::tmpdir() + "/host-upkeep-cloud-node-" + station_sys::random_hex(6).unwrap_or("x")
   let workspace = root + "/sessions/thread/s1/workspace"
   debug_assert(station_sys::mkdir_p(workspace), "workspace")
   let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -367,7 +368,8 @@ test "cloud interop: the Node station's v1 archive is read back byte for byte" {
   ca_cleanup(root)
 }
 
-test "cloud interop: the catalog keeps the manifest schema and restores under a custom prefix" {
+test "cloud interop: the catalog keeps the manifest schema and restores under a custom prefix" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let (tr, up, _) = rig.add_archived("s1", 1L, 1000L, "rt-1")
   let transcript = match station_sys::read_file_strict(tr) { Ok(b) => b; Err(_) => panic("transcript") }

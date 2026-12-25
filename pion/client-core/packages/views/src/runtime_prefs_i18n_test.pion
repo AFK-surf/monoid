@@ -124,6 +124,7 @@ test "i18n: station updates, settings, archive and search say their words in eve
       icon: None,
       online: true,
       updating: false,
+      late: false,
       offline_text: None,
       reconnecting_text: None,
       running: 0,
@@ -136,6 +137,7 @@ test "i18n: station updates, settings, archive and search say their words in eve
       icon: None,
       online: false,
       updating: false,
+      late: false,
       offline_text: None,
       reconnecting_text: None,
       running: 0,
@@ -143,7 +145,7 @@ test "i18n: station updates, settings, archive and search say their words in eve
   ]
   let upd = fn(lang : String) -> base_codec::Json {
     match project_station_updates(db, "ws-1", now_ms, lang=lang) {
-      sql::SqlResult::Ok(v) => v
+      sql::SqlResult::Ok(v) => su_test_json(v)
       sql::SqlResult::Err(_) => panic("stationUpdates failed")
     }
   }
@@ -156,7 +158,7 @@ test "i18n: station updates, settings, archive and search say their words in eve
   runtime_prefs_i18n_must(j_str(j_arr(upd("zh"), "items")[0], "versionText") == "1.0.0 → 1.1.0", "version text")
   let arch = fn(lang : String) -> base_codec::Json {
     match project_archive(db, "ws-1", briefs, now_ms, lang=lang) {
-      sql::SqlResult::Ok(v) => v
+      sql::SqlResult::Ok(v) => b3_archive_json(v)
       sql::SqlResult::Err(_) => panic("archive failed")
     }
   }

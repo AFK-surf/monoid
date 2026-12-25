@@ -4,16 +4,17 @@
 // station that starts again takes its sessions up from the runners (`adopt`), from what the previous one left
 // (`snapshot`) or, after a crash, from what the runner kept unread.
 import type { Router } from "./mb-agents.ts";
+import type { RunnerInfo } from "./runner.ts";
 import { startEnv } from "../ops/agent-env.ts";
 import type { SessionGitIdentity } from "../ops/git-identity.ts";
 
 /// The runtimes a station runs, in the order they are offered.
-export type RuntimeKind = "claude" | "codex" | "dsh" | "grok" | "cursor" | "devin" | "hermes" | "agy" | "pi" | "copilot" | "kiro" | "fx" | "acp" | "mar";
-export const RUNTIME_KINDS: RuntimeKind[] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp", "mar"];
+export type RuntimeKind = "claude" | "codex" | "dsh" | "grok" | "cursor" | "devin" | "hermes" | "agy" | "pi" | "copilot" | "kiro" | "fx" | "vibe" | "acp" | "mar";
+export const RUNTIME_KINDS: RuntimeKind[] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "vibe", "acp", "mar"];
 /// A runtime as stored or sent (a name of one of them), none for anything else.
 export const runtimeKind = (v: unknown): RuntimeKind | undefined => (RUNTIME_KINDS as unknown[]).includes(v) ? (v as RuntimeKind) : undefined;
 /// How a runtime is named to people.
-export const runtimeLabel = (r: RuntimeKind) => (r === "claude" ? "Claude Code" : r === "codex" ? "Codex" : r === "dsh" ? "DeepSeek Harness" : r === "grok" ? "Grok Build" : r === "cursor" ? "Cursor" : r === "hermes" ? "Hermes Agent" : r === "agy" ? "Antigravity CLI" : r === "pi" ? "Pi" : r === "copilot" ? "GitHub Copilot" : r === "kiro" ? "Kiro" : r === "fx" ? "fx" : r === "acp" ? "ACP" : r === "mar" ? "Monoid Agent Runtime" : "Devin");
+export const runtimeLabel = (r: RuntimeKind) => (r === "claude" ? "Claude Code" : r === "codex" ? "Codex" : r === "dsh" ? "DeepSeek Harness" : r === "grok" ? "Grok Build" : r === "cursor" ? "Cursor" : r === "hermes" ? "Hermes Agent" : r === "agy" ? "Antigravity CLI" : r === "pi" ? "Pi" : r === "copilot" ? "GitHub Copilot" : r === "kiro" ? "Kiro" : r === "fx" ? "fx" : r === "vibe" ? "Mistral Vibe" : r === "acp" ? "ACP" : r === "mar" ? "Monoid Agent Runtime" : "Devin");
 
 /// A runtime rejected the requested model during `open()` (for example `agy` offered a non-empty model catalog that omits
 /// the model, or `session/set_model` refused it with "Unknown model ID"). Carries `profileId` so `sessions_actors` can
@@ -32,9 +33,9 @@ export class ModelUnsupportedError extends Error {
 /// (`context`), else the model's own error; the process gone (`exited`), or the station's (`other`).
 export type FailureReason = "auth" | "refused" | "blocked" | "denied" | "rate_limit" | "overloaded" | "network" | "context" | "model" | "exited" | "other";
 
-/// `stalled`: ended for its silence, to be reopened at once (acp.ts `autoReopenOnStall`); `silent`: ended for its silence and
-/// left to a person, never tried again by itself (the station's own retries of a model not reached pass it over).
-export type TurnOutcome = { kind: "completed" } | { kind: "aborted" } | { kind: "failed"; reason: FailureReason; message: string; stalled?: boolean; silent?: boolean };
+/// `silent` marks a timeout. Do not retry it as a network failure. `unanswered`: its runtime never said whether it began, so
+/// what it was given is not given again by the station; of one stopped, never whether it did.
+export type TurnOutcome = { kind: "completed" } | { kind: "aborted"; unanswered?: boolean } | { kind: "failed"; reason: FailureReason; message: string; silent?: boolean; unanswered?: boolean };
 
 /// A turn's steps as they happen (runtime/mod.rs `LiveEvent`, the same JSON).
 export type LiveEvent =
@@ -57,17 +58,21 @@ export type RuntimeEvent =
   | { type: "turnEnded"; outcome: TurnOutcome }
   /// The runtime process (or its shared host) went away; the session is unusable.
   | { type: "closed"; why: string }
+  /// Its turn that ended `unanswered` is known to be at work no more: it ended, or its process did. (May come after `closed`.)
+  | { type: "turnGone" }
   /// The station's tools (its MCP endpoint) failed it as unreachable: what it says through them reaches nobody until its
   /// process starts again.
   | { type: "toolsLost"; why: string }
   /// It compacted its context (on its own as it filled, or asked for by hand): what it had read is now a summary.
   | { type: "compacted" }
+  /// A steered message was read by the runtime's running turn (e.g. Codex `item/completed` `userMessage`).
+  | { type: "steerRead" }
   | { type: "live"; event: LiveEvent };
 
 export type Profile = {
   id: string;
   runtime?: RuntimeKind;
-  acp?: { command: string; args: string[] };
+  acp?: { command: string; args: string[]; builtin?: "qoder" | "qodercn" };
   /// The profile's home (CLAUDE_CONFIG_DIR / CODEX_HOME / DSH_HOME; Grok Build's GROK_HOME is its grok/, Cursor's keeps cursor/, Devin's devin/, Pi's PI_CODING_AGENT_DIR pi/).
   home: string;
   /// Whatever else the profile's config says (env, access kind, machine…): read by the drivers as runtime/*.rs do.
@@ -200,11 +205,32 @@ export const stationTool = (name: string) => TOOL_SERVERS.some((s) => name.start
 export type FailureWords = { authCodes?: string[]; auth?: string[]; limitCodes?: string[]; limit?: string[] };
 
 /// What a provider says when an account itself is restricted (for example Anthropic's Verification Portal), even while
-/// its OAuth token still answers `/v1/models` and `/api/oauth/usage` (FB-68).
-const ACCOUNT_RESTRICTED = ["can't receive replies", "cannot receive replies", "verification portal"];
+/// its OAuth token still answers `/v1/models` and `/api/oauth/usage` (FB-68); or Google's closing of an Antigravity
+/// account for its terms (agy.ts `serviceDisabled`), whose models and `/usage` still answer as ever.
+const ACCOUNT_RESTRICTED = ["can't receive replies", "cannot receive replies", "verification portal", "disabled in this account for violation of terms of service"];
 export function accountRestricted(text: string): boolean {
   const lower = text.toLowerCase();
   return ACCOUNT_RESTRICTED.some((s) => lower.includes(s));
+}
+/// Explicit account- or organization-level restriction/suspension phrases checked in host self-verification probes
+/// and non-2xx `/api/oauth/profile` responses (kept narrow so normal errors like `oauth_scope_insufficient` never match).
+const ACCOUNT_SUSPENDED = [
+  "organization has been disabled",
+  "account is on hold",
+  "account on hold",
+  "account has been disabled",
+  "account is disabled",
+  "account is suspended",
+  "account has been suspended",
+  "account has been deactivated",
+  "account is banned",
+  "account has been banned",
+  "account has been terminated",
+];
+export function providerAccountRestricted(text: string): boolean {
+  if (accountRestricted(text)) return true;
+  const lower = text.toLowerCase();
+  return ACCOUNT_SUSPENDED.some((s) => lower.includes(s));
 }
 /// What its messages (any runtime's) say when it is the account: signed out, a key refused, not allowed, or restricted.
 const AUTH = ["unauthorized", "authenticat", "not logged in", "sign in", "log in", "api key", "permission_denied", "invalid credential", "bearer token", "invalid_token", "invalid_grant", "token expired", "expired token", "expiredtoken", ...ACCOUNT_RESTRICTED];
@@ -248,6 +274,8 @@ export const OVERLOADED = ["overloaded", "at capacity"];
 const CONTEXT = ["context window", "context_window", "context length", "context_length", "context overflow", "prompt is too long", "maximum context", "too many tokens", "input is too long"];
 /// What they say when the way to the provider broke: the request not sent, its answer cut off.
 const NETWORK = /stream disconnected|error sending request|connection (?:reset|refused|closed|error|failed)|network error|timed out|timeout|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|socket hang up|fetch failed|dns error|tls handshake/i;
+const AGY_NETWORK_NOTICE = "⚠ there was a network issue connecting to the server, please try again.";
+const AGY_NETWORK_NOTICE_VS16 = "⚠\ufe0f there was a network issue connecting to the server, please try again.";
 
 /// The model whose own allowance a limit was, as the runtime named it (Claude Code's "You've reached your Fable limit.
 /// Switch to another model…", or "You've hit your Fable limit · resets …": Fable has a weekly cap of its own, under the
@@ -264,6 +292,8 @@ const ACCOUNT_LIMIT = /\b(?:usage|session|weekly|daily|monthly|spend|rate|\d+[- 
 export function failureRest(text: string): FailureReason {
   const lower = text.toLowerCase();
   if (CONTEXT.some((s) => lower.includes(s))) return "context";
+  const trimmed = lower.trim();
+  if (trimmed === AGY_NETWORK_NOTICE || trimmed === AGY_NETWORK_NOTICE_VS16) return "network";
   if (NETWORK.test(text)) return "network";
   return "model";
 }
@@ -376,6 +406,7 @@ export const DRIVER_CAPABILITIES: Readonly<Record<RuntimeKind, DriverCapabilitie
   copilot: { outlived: false, signInExpired: false, setModel: true, openMeta: false, noticeFailure: false },
   kiro: { outlived: false, signInExpired: false, setModel: true, openMeta: false, noticeFailure: false },
   fx: { outlived: false, signInExpired: false, setModel: true, openMeta: false, noticeFailure: false },
+  vibe: { outlived: false, signInExpired: false, setModel: true, openMeta: false, noticeFailure: false },
   mar: { outlived: true, signInExpired: true, setModel: true, openMeta: false, noticeFailure: false },
   acp: { outlived: false, signInExpired: false, setModel: false, openMeta: false, noticeFailure: false },
 };
@@ -406,6 +437,9 @@ export interface AgentDriver {
   /// The runners (./runner.ts ids) of the processes it holds now, those it is starting or taking up too: a runner of an
   /// agent's that no driver holds is nobody's, and ended (sessions/hub.ts `takeUp`, `orphanRunner`).
   ownedRunners?(): ReadonlySet<string>;
+  /// Told as the hub begins to end a runner no driver holds (sessions/hub.ts `endRunnerOf`): not to be taken up while it
+  /// goes, which would end it under who took it.
+  endingRunner?(info: RunnerInfo): void;
   /// The machine short of memory: what it keeps running with no turn on it and no session opening on it (Codex's
   /// app-servers) ended now, its sessions closed to open again with their next turn; how many processes were.
   evictIdle?(): Promise<number>;

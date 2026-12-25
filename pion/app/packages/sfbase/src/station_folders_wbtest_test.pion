@@ -1,0 +1,26 @@
+import "codec"
+import "core_bus"
+
+test "station folders preserve scope, drop stale members and return orphans in join order" {
+  let item = fn(id : String, station : String) { core_bus::TypedStationItem::{ realm: "team", id, rank: id, folder: "f", station } }
+  let snap = core_bus::TypedStationRecordsView::{
+    folders: core_bus::Rows::of([core_bus::TypedStationFolder::{ realm: "team", id: "f", rank: "b", name: "Fleet", note: "", icon: "" }]),
+    items: core_bus::Rows::of([item("c", "c"), item("b", "b"), item("d", "gone")]),
+  }
+  let mark = codec::Json::String("mark")
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, mark) { Some(core_bus::TypedView::StationRecords(snap)) } else { Option::None } }
+  let (fs, items) = station_records_of(Some(mark))
+  let none = station_records_of(Some(tt_codec("{}")))
+  chats_typed_lookup.v = was
+  if !physical_equal(fs, snap.folders.items) || !physical_equal(items, snap.items.items) { panic("copied") }
+  if none.0.length() != 0 || none.1.length() != 0 || station_records_of(Option::None).0.length() != 0 { panic("none") }
+  let a = tt_codec("{\"address\":\"ws1/a\"}")
+  let b = tt_codec("{\"id\":\"b\",\"online\":true}")
+  let c = tt_codec("{\"id\":\"c\",\"reached\":false}")
+  let g = station_folder_groups(fs, items, [a,b], [c])
+  if g.stations != [a] || g.rigs != [] || g.team[0].online != 1 || g.team[0].members.length() != 2 || !g.team[0].members[0].rig { panic("membership") }
+  station_folder_fold("team", "f", true)
+  if !station_folder_folded("team", "f") || station_folder_folded("personal", "f") { panic("realm") }
+  station_folder_fold("team", "f", false)
+}

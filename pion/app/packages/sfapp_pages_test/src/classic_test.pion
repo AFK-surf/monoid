@@ -1,0 +1,819 @@
+import "codec"
+import "collections"
+import "dmath"
+import "settings"
+import "sf"
+import "sfapp"
+import "sfapptest"
+import "sfbase"
+import "sfdesk"
+import "sfpages"
+import "sffixture"
+import "signals"
+import "ui"
+import "view"
+
+// 设置 › 经典模式 (sfpages' classic.pion, settings' classic.pion, store's classic.pion):
+// row placement & badge, page switches & master toggle, settings search, and the individual behaviors.
+
+fn cl_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("classic test failed: " + msg)
+  }
+}
+
+fn cl_at(mode : String, w : Double, h : Double, platform? : Int) -> (ui::Tester, sfbase::Source, Array[(String, codec::Json)]) {
+  let platform = match platform { Some(v) => v, None => 0 }
+  sfapp::new_run()
+  let base = sffixture::fixture(mode)
+  let calls : Array[(String, codec::Json)] = []
+  let src = sfbase::Source::{ ..base, call: fn(name, params, reply) {
+    calls.push((name, params))
+    (base.call)(name, params, reply)
+  } }
+  sfapp::open_fixture_over(mode, src)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp_pages_test/classic_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  (t, src, calls)
+}
+
+fn cl_search_tester(w : Double, platform : Int) -> ui::Tester {
+  let src = sfapp::fixture_app("settings-home")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=1000.0, platform=platform, loc="src/sfapp_pages_test/classic_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+fn cl_set(t : ui::Tester, src : sfbase::Source, ids : Array[String], on : Bool) -> Unit {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  for id in ids {
+    m.set(id, if on { codec::Json::True } else { codec::Json::Null })
+  }
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("classic", codec::Json::Object(m))])), fn(_) { })
+  t.run_for(ui::move_most_ms)
+}
+
+fn cl_kept(src : sfbase::Source, id : String) -> Bool {
+  settings::field(settings::field(src.topic("prefs", collections::ordered_map_new()).get().value, "classic"), id) is Some(codec::Json::True)
+}
+
+fn cl_stops(calls : Array[(String, codec::Json)]) -> Int {
+  let mut n = 0
+  for c in calls {
+    if c.0 == "session.stop" {
+      n += 1
+    }
+  }
+  n
+}
+
+fn cl_stop_keys(calls : Array[(String, codec::Json)]) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for c in calls {
+    if c.0 == "session.stop" {
+      out.push((settings::text(Some(c.1), "station"), settings::text(Some(c.1), "key")))
+    }
+  }
+  out
+}
+
+fn cl_agent_json(key : String, who : String, status : String, lead : String) -> codec::Json {
+  let session : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+    ("key", codec::Json::String(key)),
+    ("runtime", codec::Json::String("claude")),
+    ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic")), ("name", codec::Json::String("Anthropic"))]))),
+    ("agentText", codec::Json::String(who)),
+    ("status", codec::Json::String(status)),
+    ("statusText", codec::Json::String(if status == "running" { "正在工作" } else { "" })),
+    ("tone", codec::Json::String(if status == "running" { "accent" } else { "muted" })),
+  ])
+  if lead != "" {
+    session.set("statusLead", codec::Json::String(lead))
+  }
+  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+    ("key", codec::Json::String(key)),
+    ("name", codec::Json::String(who)),
+    ("provider", codec::Json::String("anthropic")),
+    ("model", codec::Json::String("claude")),
+    ("status", codec::Json::String(status)),
+    ("session", codec::Json::Object(session)),
+  ])
+  if status == "running" {
+    o.set("since", codec::Json::Number(-60000.0, Option::None))
+  }
+  codec::Json::Object(o)
+}
+
+fn cl_with_agents(base_val : Option[codec::Json], agents : Array[codec::Json]) -> Option[codec::Json] {
+  match base_val {
+    Some(codec::Json::Object(m)) => {
+      let o = m.copy()
+      o.set("agents", codec::Json::Array(agents))
+      Some(codec::Json::Object(o))
+    }
+    other => other
+  }
+}
+
+fn cl_side_chat_json(base_val : Option[codec::Json], status : String) -> Option[codec::Json] {
+  match base_val {
+    Some(codec::Json::Object(m)) => {
+      let o = m.copy()
+      o.set("session", codec::Json::String("s-side"))
+      o.set("title", codec::Json::String("侧边排查"))
+      o.set("agents", codec::Json::Array([cl_agent_json("s-side-1", "Claude", status, "")]))
+      Some(codec::Json::Object(o))
+    }
+    other => other
+  }
+}
+
+fn cl_paras(n : Int) -> String {
+  collections::arr_makei(n, fn(i) { "第 \{i + 1} 段，接着往下讲。" }).join("\n\n")
+}
+
+fn cl_focus_composer(t : ui::Tester) -> Unit {
+  let mut at : Option[(Double, Double, Double, Double)] = Option::None
+  for s in t.semantics() {
+    if s.role == view::Role::TextField && (at is Option::None || collections::opt_unwrap(at).1 < s.rect.1) {
+      at = Some(s.rect)
+    }
+  }
+  match at {
+    Some((fx, fy, fw, fh)) => {
+      t.tap(fx + fw / 2.0, fy + fh / 2.0)
+      t.run_for(ui::move_most_ms)
+    }
+    Option::None => panic("classic test failed: no composer field")
+  }
+}
+
+fn cl_send_in_chat(t : ui::Tester, words : String) -> Unit {
+  let mut at : Option[(Double, Double, Double, Double)] = Option::None
+  for s in t.semantics() {
+    if s.role == view::Role::TextField && (at is Option::None || collections::opt_unwrap(at).1 < s.rect.1) {
+      at = Some(s.rect)
+    }
+  }
+  match at {
+    Some((fx, fy, fw, fh)) => {
+      t.tap(fx + fw / 2.0, fy + fh / 2.0)
+      t.type_text(words)
+      t.click(.Button, label=sf::t("web-main.composer.send"))
+    }
+    Option::None => panic("classic test failed: no composer field")
+  }
+}
+
+fn cl_field_top(t : ui::Tester) -> Double {
+  let mut at = -1.0
+  for s in t.semantics() {
+    if s.role == view::Role::TextField && s.rect.1 > at {
+      at = s.rect.1
+    }
+  }
+  at
+}
+
+fn cl_fmt_rect(r : Option[(Double, Double, Double, Double)]) -> String {
+  match r {
+    Some((_, y, _, h)) => dmath::format_double_shortest(y) + ".." + dmath::format_double_shortest(y + h)
+    Option::None => "None"
+  }
+}
+
+fn cl_said(seq : Int, text : String) -> Unit {
+  let fc = sffixture::fix_chat("s-c1")
+  fc.sent.push(sffixture::msg(seq, "agent", sffixture::by_agent("anthropic", "claude", "s-c1"), text, "刚刚", collections::ordered_map_from_array([("ts", codec::Json::String("cl\{seq}")), ("said", codec::Json::True)])))
+}
+
+fn cl_top(t : ui::Tester, w : String) -> Double {
+  match t.rect_of(w) {
+    Some((_, y, _, _)) => y
+    _ => panic("no " + w + " drawn: " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|"))
+  }
+}
+
+fn cl_composer_h(t : ui::Tester, label : String) -> Double {
+  match sfpages::composer_node_shown(t.time()) {
+    Some((_, _, _, h)) => h
+    Option::None => panic("classic test failed: no composer shown (" + label + ")")
+  }
+}
+
+test "settings: 经典模式 sits after 快捷键 and before 本机缓存, shows 已开 N 项 count" {
+  for large in [false, true] {
+    let (t, src) = if large {
+      let held : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+      let t = sfapptest::wide_tester([], mode="settings", h=1200.0, before=fn(s) { held.v = Some(s) })
+      t.key(ui::key_of_char(','), mods=ui::mod_cmd)
+      t.run_for(ui::move_most_ms)
+      // (the seldom ones, 本机缓存 and 实验性功能 among them, are folded under 高级 in the sidebar)
+      t.tap_text("高级")
+      t.run_for(ui::move_most_ms)
+      (t, collections::opt_unwrap(held.v))
+    } else {
+      let (t, src, _) = cl_at("settings-home", 390.0, 2400.0, platform=2)
+      (t, src)
+    }
+    let at = if large { "large" } else { "small" }
+    if large {
+      cl_must(cl_top(t, "快捷键") < cl_top(t, "经典模式"), at + ": after 快捷键")
+    }
+    cl_must(cl_top(t, "经典模式") < cl_top(t, "本机缓存"), at + ": before 本机缓存")
+    cl_must(cl_top(t, "本机缓存") < cl_top(t, "实验性功能"), at + ": 实验性功能 invariant kept")
+    cl_must(t.find("已开 2 项") is Option::None && t.find("已开 7 项") is Option::None, at + ": no count when off")
+    cl_set(t, src, ["stopOnEmpty", "escStop"], true)
+    cl_must(t.find("已开 2 项") is Some(_), at + ": two on")
+    cl_set(t, src, ["stopOnEmpty"], false)
+    cl_must(t.find("已开 1 项") is Some(_), at + ": one on")
+    cl_must(settings::field(src.topic("prefs", collections::ordered_map_new()).get().value, "classic") is Some(_), at + ": non-empty kept")
+    cl_set(t, src, ["escStop"], false)
+    cl_must(settings::field(src.topic("prefs", collections::ordered_map_new()).get().value, "classic") is Option::None, at + ": empty classic omitted")
+  }
+}
+
+test "settings-classic: renders cleanly at 320/390/600/1280 and toggles individual and all switches" {
+  for win in [(320.0, 568.0, 2), (390.0, 844.0, 2), (600.0, 900.0, 0), (1280.0, 800.0, 0)] {
+    let (w, h, platform) = win
+    let (t, src, calls) = cl_at("settings-classic", w, h, platform=platform)
+    let at = dmath::format_double_shortest(w)
+    cl_must(t.query(.Switch, label="全部开启") is Some(_), at + ": master switch")
+    cl_must(t.query(.Switch, label="空输入时发送键变为停止") is Some(_), at + ": stopOnEmpty switch")
+    let faults = collections::arr_filter(t.audit(), fn(f) { !f.contains("ui/src/controls/edge_node.mbt:37, in what was asked for at stillfail/src/sfdesk/pane_view.pion") })
+    cl_must(faults.is_empty(), at + ": audit faults:\n" + faults.join("\n"))
+    cl_must(!sfbase::classic_on_station("", "stopOnEmpty"), at + ": off by default")
+    let before_all = calls.length()
+    t.click(.Switch, label="全部开启")
+    t.run_for(ui::move_most_ms)
+    let faults_on = collections::arr_filter(t.audit(), fn(f) { !f.contains("ui/src/controls/edge_node.mbt:37, in what was asked for at stillfail/src/sfdesk/pane_view.pion") })
+    cl_must(faults_on.is_empty(), at + ": audit faults (all on):\n" + faults_on.join("\n"))
+    cl_must(calls.length() == before_all + 1, at + ": master toggle sends one prefs.set")
+    for id in ["stopOnEmpty", "escStop", "composerOpen", "autoScroll", "workingStop", "instantReply", "modelInstant"] {
+      cl_must(cl_kept(src, id), at + ": all on kept " + id)
+    }
+    cl_must(sfbase::classic_on_station_now("", "stopOnEmpty"), at + ": stopOnEmpty signal on")
+    cl_must(sfbase::classic_on_station_now("", "escStop"), at + ": escStop signal on")
+    cl_must(sfbase::classic_on_station_now("", "composerOpen"), at + ": composerOpen signal on")
+    cl_must(sfbase::classic_on_station_now("", "autoScroll"), at + ": autoScroll signal on")
+    cl_must(sfbase::classic_on_station_now("", "workingStop"), at + ": workingStop signal on")
+    cl_must(sfbase::classic_on_station_now("", "instantReply"), at + ": instantReply signal on")
+    cl_must(sfbase::classic_on_station_now("", "modelInstant"), at + ": modelInstant signal on")
+    t.click(.Switch, label="空输入时发送键变为停止")
+    t.run_for(ui::move_most_ms)
+    let faults_mix = collections::arr_filter(t.audit(), fn(f) { !f.contains("ui/src/controls/edge_node.mbt:37, in what was asked for at stillfail/src/sfdesk/pane_view.pion") })
+    cl_must(faults_mix.is_empty(), at + ": audit faults (partial 6):\n" + faults_mix.join("\n"))
+    cl_must(!cl_kept(src, "stopOnEmpty") && cl_kept(src, "escStop"), at + ": single off leaves others on")
+    cl_must(settings::classic_count_from(src.topic("prefs", collections::ordered_map_new()).get().value) == 6, at + ": partial count is 6")
+    t.click(.Switch, label="全部开启")
+    t.run_for(ui::move_most_ms)
+    cl_must(cl_kept(src, "stopOnEmpty") && settings::classic_count_from(src.topic("prefs", collections::ordered_map_new()).get().value) == 7, at + ": all re-enabled")
+    t.click(.Switch, label="全部开启")
+    t.run_for(ui::move_most_ms)
+    cl_must(settings::field(src.topic("prefs", collections::ordered_map_new()).get().value, "classic") is Option::None, at + ": all off omits classic")
+    if w == 320.0 {
+      for _ in 0..<10 {
+        match t.query(.Switch, label="模型选择器实时生效") {
+          Some(n) => if n.rect.1 >= 80.0 && n.rect.1 + n.rect.3 <= h - 24.0 { break }
+          Option::None => ()
+        }
+        t.drag(160.0, 480.0, 160.0, 100.0, steps=12)
+        t.run_for(ui::move_most_ms)
+      }
+      cl_must(t.query(.Switch, label="模型选择器实时生效") is Some(_), "320: bottom switch reachable by scrolling")
+      t.click(.Switch, label="模型选择器实时生效")
+      t.run_for(ui::move_most_ms)
+      cl_must(cl_kept(src, "modelInstant"), "320: scrolled bottom switch toggles on")
+    }
+  }
+}
+
+test "settings search finds 经典模式 switches and navigates to Route::Classic" {
+  for words in ["空输入时发送键变为停止", "按 Esc 停止当前任务", "运行状态行常显停止按钮", "模型选择器实时生效"] {
+    let t = cl_search_tester(390.0, 2)
+    t.tap_text("搜索设置")
+    t.type_text(words)
+    t.run_for(ui::move_most_ms)
+    cl_must(t.find(words) is Some(_), "found " + words)
+    t.tap_text(words)
+    t.run_for(ui::move_most_ms)
+    cl_must(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Classic), "navigated to Classic for " + words)
+  }
+}
+
+test "classic stopOnEmpty, composerOpen, text revert and Enter guard on chat-working" {
+  // composerOpen expands an empty unfocused composer (on phone, opening a chat leaves it unfocused/collapsed)
+  let (tp, sp, _) = cl_at("chat-working", 390.0, 844.0, platform=2)
+  let h_off = cl_composer_h(tp, "phone off")
+  cl_set(tp, sp, ["composerOpen"], true)
+  let h_on = cl_composer_h(tp, "phone on")
+  cl_must(h_on > h_off, "composerOpen expands empty unfocused composer: " + dmath::format_double_shortest(h_on) + " <= " + dmath::format_double_shortest(h_off))
+
+  let (t, src, calls) = cl_at("chat-working", 1280.0, 800.0, platform=0)
+  cl_must(t.query(.Button, label="停止当前任务") is Option::None, "default off: send is not stop")
+  cl_set(t, src, ["stopOnEmpty", "composerOpen", "autoScroll", "instantReply"], true)
+  cl_must(t.query(.Button, label="停止当前任务") is Some(_), "stopOnEmpty: empty composer shows stop button while working")
+  cl_must(sfbase::classic_on_station_now("ws1/st1", "autoScroll"), "autoScroll signal on")
+  cl_must(sfbase::classic_on_station_now("ws1/st1", "instantReply"), "instantReply signal on")
+  // Enter on empty composer must NOT trigger stop (unfocused or focused)
+  t.key(ui::key_enter)
+  t.run_for(ui::move_most_ms)
+  cl_must(cl_stops(calls) == 0, "Enter on empty never calls session.stop")
+  // Whitespace-only text keeps stop button; non-whitespace text reverts back to send button
+  t.tap_text("发消息")
+  t.key(ui::key_enter)
+  t.run_for(ui::move_most_ms)
+  cl_must(cl_stops(calls) == 0, "Enter on focused empty never calls session.stop")
+  t.type_text("   ")
+  t.run_for(ui::move_most_ms)
+  cl_must(t.query(.Button, label="停止当前任务") is Some(_), "whitespace-only keeps stop button")
+  t.type_text("hi")
+  t.run_for(ui::move_most_ms)
+  cl_must(t.query(.Button, label="停止当前任务") is Option::None, "non-whitespace text reverts to send button")
+  for _ in 0..<5 {
+    t.backspace()
+  }
+  t.run_for(ui::move_most_ms)
+  cl_must(t.query(.Button, label="停止当前任务") is Some(_), "clearing text restores stop button")
+  // Clicking stop button stops the running agent
+  t.click(.Button, label="停止当前任务")
+  t.run_for(ui::move_most_ms)
+  cl_must(cl_stops(calls) == 1, "clicking stopOnEmpty button calls session.stop")
+  // Layout audit at 320px and 390px with workingStop on (ensures reserved width prevents overlap)
+  for win in [(320.0, 568.0, 2), (390.0, 844.0, 2)] {
+    let (w, h, platform) = win
+    let (tw, sw, _) = cl_at("chat-working", w, h, platform=platform)
+    cl_set(tw, sw, ["stopOnEmpty", "composerOpen", "workingStop"], true)
+    let faults = collections::arr_filter(tw.audit(), fn(f) { !f.contains("ui/src/controls/edge_node.mbt:37, in what was asked for at stillfail/src/sfdesk/pane_view.pion") })
+    cl_must(faults.is_empty(), dmath::format_double_shortest(w) + " chat-working classic audit:\n" + faults.join("\n"))
+  }
+}
+
+test "classic workingStop: single-agent working row shows stop button without hover and stops it" {
+  let (t, src, calls) = cl_at("chat-working", 1280.0, 800.0, platform=0)
+  cl_must(t.query(.Button, label="停止 Claude") is Option::None, "default off: single-agent working row hides stop button without hover")
+  cl_set(t, src, ["workingStop"], true)
+  cl_must(t.query(.Button, label="停止 Claude") is Some(_), "workingStop on: single-agent working row shows stop button without hover")
+  t.click(.Button, label="停止 Claude")
+  t.run_for(ui::move_most_ms)
+  cl_must(cl_stops(calls) == 1, "clicking workingStop button calls session.stop")
+}
+
+test "classic escStop: find bar consumes first Esc, next Esc stops running agent" {
+  let (t, src, calls) = cl_at("chat-working", 1280.0, 800.0, platform=0)
+  cl_set(t, src, ["escStop"], true)
+  t.key(ui::key_of_char('f'), mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  cl_must(cl_stops(calls) == 0, "Esc closes find bar before stopping")
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  cl_must(cl_stops(calls) == 1, "Esc stops running agent when no overlay/find open")
+}
+
+test "classic stopOnEmpty: mixed running and watch only stops running; watch-only stops watch" {
+  sfapp::new_run()
+  let base = sffixture::fixture("chat-working")
+  let calls : Array[(String, codec::Json)] = []
+  let phase : signals::Signal[Int] = signals::signal(0)
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let underlying = (base.topic_read)(name, params)
+      if name == "chat" && settings::text(Some(codec::Json::Object(params)), "session") == "s-c1" {
+        let p = phase.get()
+        let agents = if p == 0 {
+          [cl_agent_json("s-run", "Claude", "running", ""), cl_agent_json("s-watch", "Codex", "idle", "watch")]
+        } else {
+          [cl_agent_json("s-run", "Claude", "idle", ""), cl_agent_json("s-watch", "Codex", "idle", "watch")]
+        }
+        sfbase::Topic::{ ..underlying, value: cl_with_agents(underlying.value, agents), version: underlying.version + p + 1 }
+      } else {
+        underlying
+      }
+    },
+    call: fn(name, params, reply) {
+      calls.push((name, params))
+      (base.call)(name, params, reply)
+    },
+  }
+  sfapp::open_fixture_over("chat-working", src)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/classic_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  cl_set(t, src, ["stopOnEmpty"], true)
+  cl_must(t.query(.Button, label="停止当前任务") is Some(_), "mixed running+watch shows 停止当前任务")
+  cl_must(t.query(.Button, label="停止监控") is Option::None, "mixed running+watch does not show 停止监控")
+  t.click(.Button, label="停止当前任务")
+  t.run_for(ui::move_most_ms)
+  let first = cl_stop_keys(calls)
+  cl_must(first == [("ws1/st1", "s-run")], "mixed stop only targets s-run, got " + first.length().to_string())
+  phase.set(1)
+  t.run_for(ui::move_most_ms)
+  cl_must(t.query(.Button, label="停止监控") is Some(_), "watch-only shows 停止监控")
+  t.click(.Button, label="停止监控")
+  t.run_for(ui::move_most_ms)
+  let second = cl_stop_keys(calls)
+  cl_must(second == [("ws1/st1", "s-run"), ("ws1/st1", "s-watch")], "watch-only stop targets s-watch, got " + second.length().to_string())
+}
+
+test "classic stopOnEmpty and escStop: attachments, quotes, and IME composition block stop" {
+  let (t, src, calls) = cl_at("chat-working", 1280.0, 800.0, platform=0)
+  cl_set(t, src, ["stopOnEmpty", "escStop"], true)
+  let w = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1"))
+  cl_must(t.query(.Button, label="停止当前任务") is Some(_), "initially stop button")
+  // Attachment hides stop button
+  sfbase::writing_attach(src, w, [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("a.txt")), ("path", codec::Json::String("/tmp/a.txt")), ("size", codec::Json::Number(12.0, Option::None))]))])
+  t.run_for(ui::move_most_ms)
+  cl_must(t.query(.Button, label="停止当前任务") is Option::None, "attachment reverts stop button to send")
+  let fid = settings::text(Some(w.files.get()[0]), "id")
+  sfbase::writing_remove(src, w, fid)
+  t.run_for(ui::move_most_ms)
+  cl_must(t.query(.Button, label="停止当前任务") is Some(_), "removing attachment restores stop button")
+  // Quote hides stop button
+  sfbase::writing_quote(src, w, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("林")), ("text", codec::Json::String("引用片段")), ("comment", codec::Json::String("")), ("ts", codec::Json::String("1")), ("role", codec::Json::String("person"))])))
+  t.run_for(ui::move_most_ms)
+  cl_must(t.query(.Button, label="停止当前任务") is Option::None, "quote reverts stop button to send")
+  let qid = settings::text(Some(w.quotes.get()[0]), "id")
+  sfbase::writing_unquote(src, w, qid)
+  t.run_for(ui::move_most_ms)
+  cl_must(t.query(.Button, label="停止当前任务") is Some(_), "removing quote restores stop button")
+  // IME composition hides stop button and blocks Esc stop
+  cl_focus_composer(t)
+  t.compose("zhong")
+  t.run_for(ui::move_most_ms)
+  cl_must(t.query(.Button, label="停止当前任务") is Option::None, "IME composition reverts stop button to send")
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  cl_must(cl_stops(calls) == 0, "IME composition blocks escStop")
+  t.compose("")
+  t.run_for(ui::move_most_ms)
+  cl_must(t.query(.Button, label="停止当前任务") is Some(_), "ending IME composition restores stop button")
+}
+
+test "classic escStop: side chat B handles Esc without stopping main chat A" {
+  sfapp::new_run()
+  let base = sffixture::fixture("chat-working")
+  let calls : Array[(String, codec::Json)] = []
+  let b_status : signals::Signal[String] = signals::signal("running")
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let underlying = (base.topic_read)(name, params)
+      if name == "chat" && settings::text(Some(codec::Json::Object(params)), "session") == "s-side" {
+        let base_a = (base.topic_read)("chat", collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s-c1"))]))
+        let st = b_status.get()
+        sfbase::Topic::{ value: cl_side_chat_json(base_a.value, st), error: Option::None, version: base_a.version + (if st == "running" { 1 } else { 2 }) }
+      } else {
+        underlying
+      }
+    },
+    call: fn(name, params, reply) {
+      calls.push((name, params))
+      (base.call)(name, params, reply)
+    },
+  }
+  sfapp::open_fixture_over("chat-working", src)
+  let r_a = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r_b = sfbase::ChatRef::{ station: "ws1/st1", session: "s-side", title: "侧边排查", station_name: "Willow" }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/classic_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  cl_set(t, src, ["escStop"], true)
+  sfdesk::side_change(src, r_a, "open", Some(sfpages::side_tab_of(r_b)))
+  t.run_for(ui::move_most_ms)
+  // Focus side chat B's composer (the rightmost TextField in the desktop layout)
+  let focus_side = fn() {
+    let mut best : Option[(Double, Double, Double, Double)] = Option::None
+    for s in t.semantics() {
+      if s.role == view::Role::TextField && (best is Option::None || collections::opt_unwrap(best).0 < s.rect.0) {
+        best = Some(s.rect)
+      }
+    }
+    match best {
+      Some((x, y, w, h)) => {
+        t.tap(x + w / 2.0, y + h / 2.0)
+        t.run_for(ui::move_most_ms)
+      }
+      Option::None => panic("classic test failed: no side chat composer field")
+    }
+  }
+  // 1) B running: Esc stops B only, panel stays open
+  focus_side()
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  cl_must(cl_stop_keys(calls) == [("ws1/st1", "s-side-1")], "Esc in running side chat B stops only B")
+  cl_must(!sfdesk::side_now(src, r_a).0.is_empty(), "side panel stays open after stopping B")
+  // 2) B idle: Esc closes side panel without stopping running main chat A
+  b_status.set("idle")
+  t.run_for(ui::move_most_ms)
+  focus_side()
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  cl_must(sfdesk::side_now(src, r_a).0.is_empty(), "Esc in idle side chat B closes side panel")
+  cl_must(cl_stop_keys(calls) == [("ws1/st1", "s-side-1")], "closing side panel does not stop main chat A")
+  // 3) Panel now closed: next Esc stops main chat A
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  cl_must(cl_stop_keys(calls) == [("ws1/st1", "s-side-1"), ("ws1/st1", "s-c1")], "next Esc with side panel closed stops main chat A")
+}
+
+test "classic stop dedup: workingStop, stopOnEmpty and escStop share in-flight doing state" {
+  sfapp::new_run()
+  let base = sffixture::fixture("chat-working")
+  let calls : Array[(String, codec::Json)] = []
+  let pending : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let src = sfbase::Source::{
+    ..base,
+    call: fn(name, params, reply) {
+      calls.push((name, params))
+      if name == "session.stop" {
+        pending.push(reply)
+      } else {
+        (base.call)(name, params, reply)
+      }
+    },
+  }
+  sfapp::open_fixture_over("chat-working", src)
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/classic_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  cl_set(t, src, ["workingStop", "stopOnEmpty", "escStop"], true)
+  t.click(.Button, label="停止 Claude")
+  t.run_for(ui::move_most_ms)
+  cl_must(cl_stops(calls) == 1 && pending.length() == 1, "working row issued one in-flight stop")
+  cl_must(sfbase::doing(sfpages::agent_stop_key(r, "s-c1")), "shared agent_stop_key marked doing")
+  t.click(.Button, label="停止当前任务")
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  cl_must(cl_stops(calls) == 1, "composer stop and Esc do not duplicate in-flight working-row stop")
+  (pending[0])(Ok(codec::Json::Object(collections::ordered_map_new())))
+  t.run_for(ui::move_most_ms)
+  cl_must(!sfbase::doing(sfpages::agent_stop_key(r, "s-c1")), "doing state clears after stop reply")
+}
+
+test "classic autoScroll: long reply caps top when off, follows bottom when on, stays put in history" {
+  let run_case = fn(auto_on : Bool) -> (ui::Tester, signals::Ref[Double], Double, Option[(Double, Double, Double, Double)], Option[(Double, Double, Double, Double)]) {
+    let clock = signals::ref_new(0.0)
+    sfapp::new_run()
+    sffixture::fix_clock.v = Some(fn() { clock.v })
+    let src = sffixture::fixture("chat")
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp_pages_test/classic_test.pion@stillfail")
+    t.set_rows_on_pixels(true)
+    t.run_for(ui::move_most_ms)
+    if auto_on {
+      cl_set(t, src, ["autoScroll"], true)
+    }
+    cl_send_in_chat(t, "看一下列表")
+    sffixture::fix_clock_set(clock, clock.v + sffixture::fix_deliver_ms)
+    t.draw()
+    t.run_for(sffixture::fix_answer_ms)
+    sffixture::fix_later(1.0, fn() { cl_said(170, "长回复开头第一行\n\n" + cl_paras(30)) })
+    sffixture::fix_clock_set(clock, clock.v + 1.0)
+    t.draw()
+    t.run_for(1600.0)
+    let ft = cl_field_top(t)
+    (t, clock, ft, t.rect_of("长回复开头第一行"), t.rect_of("第 30 段，接着往下讲。"))
+  }
+  let (_, _, off_ft, off_first, off_last) = run_case(false)
+  let off_first_ok = match off_first {
+    Some((_, fy, _, _)) => (fy - 124.0).abs() <= 2.0
+    Option::None => false
+  }
+  let off_last_ok = match off_last {
+    Some((_, ly, _, lh)) => ly + lh > off_ft + 100.0
+    Option::None => true
+  }
+  cl_must(off_first_ok && off_last_ok, "autoScroll off caps top of long reply (first=" + cl_fmt_rect(off_first) + ", last=" + cl_fmt_rect(off_last) + ", ft=" + dmath::format_double_shortest(off_ft) + ")")
+  let (t_on, clock_on, on_ft, on_first, on_last) = run_case(true)
+  let on_first_ok = match on_first {
+    Some((_, fy, _, _)) => fy < 80.0
+    Option::None => true
+  }
+  let on_last_ok = match on_last {
+    Some((_, ly, _, lh)) => ly + lh >= 80.0 && ly + lh <= on_ft + 2.0
+    Option::None => false
+  }
+  cl_must(on_last_ok && on_first_ok, "autoScroll on follows long reply to bottom (first=" + cl_fmt_rect(on_first) + ", last=" + cl_fmt_rect(on_last) + ", ft=" + dmath::format_double_shortest(on_ft) + ")")
+  // Scroll up into history, then receive another long reply: must stay put
+  let y_at_bottom = match on_first {
+    Some((_, fy, _, _)) => fy
+    Option::None => -1.0e9
+  }
+  t_on.drag(195.0, 300.0, 195.0, 650.0, steps=12)
+  t_on.run_for(1600.0)
+  let y_before = match t_on.drawn_of("长回复开头第一行") {
+    Some((_, y)) => y
+    Option::None => panic("classic test failed: 长回复开头第一行 not drawn after scrolling up into history")
+  }
+  cl_must(y_before > y_at_bottom + 50.0, "drag scrolled list up into history (bottom=" + dmath::format_double_shortest(y_at_bottom) + ", up=" + dmath::format_double_shortest(y_before) + ")")
+  sffixture::fix_later(1.0, fn() { cl_said(171, "追问长回复开头\n\n" + cl_paras(25) + "\n\n追问长回复末尾") })
+  sffixture::fix_clock_set(clock_on, clock_on.v + 1.0)
+  t_on.draw()
+  t_on.run_for(1600.0)
+  let followup_tail_ok = match t_on.rect_of("追问长回复末尾") {
+    Some((_, ty, _, _)) => ty > on_ft
+    Option::None => true
+  }
+  cl_must(followup_tail_ok, "autoScroll on does not yank reader from history to bottom (tail=" + cl_fmt_rect(t_on.rect_of("追问长回复末尾")) + ", ft=" + dmath::format_double_shortest(on_ft) + ")")
+  match t_on.drawn_of("长回复开头第一行") {
+    Some((_, y_after)) => cl_must((y_after - y_before).abs() <= 2.0, "history anchor stayed in place (was=" + dmath::format_double_shortest(y_before) + ", now=" + dmath::format_double_shortest(y_after) + ")")
+    Option::None => panic("classic test failed: history anchor disappeared after incoming reply")
+  }
+  sffixture::fix_clock.v = Option::None
+}
+
+test "classic instantReply: skips send flight barrier and agent spit hold" {
+  let run_reply = fn(instant_on : Bool) -> (Bool, Bool, Bool) {
+    let clock = signals::ref_new(0.0)
+    sfapp::new_run()
+    sffixture::fix_clock.v = Some(fn() { clock.v })
+    let src = sffixture::fixture("chat")
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/classic_test.pion@stillfail")
+    t.set_rows_on_pixels(true)
+    t.run_for(ui::move_most_ms)
+    if instant_on {
+      cl_set(t, src, ["instantReply"], true)
+    }
+    cl_focus_composer(t)
+    t.type_text("即时消息测试")
+    t.run_for(ui::move_most_ms)
+    let w = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1"))
+    let has_flight = sfpages::composer_sent_from_node(src, w, station="ws1/st1") is Some(_)
+    t.click(.Button, label=sf::t("web-main.composer.send"))
+    sffixture::fix_clock_set(clock, clock.v + sffixture::fix_deliver_ms)
+    t.draw()
+    t.run_for(sffixture::fix_answer_ms)
+    sffixture::fix_later(1.0, fn() { cl_said(170, "即时回复到达") })
+    sffixture::fix_clock_set(clock, clock.v + 1.0)
+    t.draw()
+    t.run_for(80.0)
+    let reply_drawn_early = t.drawn_of("即时回复到达") is Some(_)
+    t.run_for(600.0)
+    let reply_drawn_late = t.drawn_of("即时回复到达") is Some(_)
+    sffixture::fix_clock.v = Option::None
+    (has_flight, reply_drawn_early, reply_drawn_late)
+  }
+  let (off_flight, off_reply_early, off_reply_late) = run_reply(false)
+  let (on_flight, on_reply_early, _) = run_reply(true)
+  cl_must(off_flight && !on_flight, "instantReply skips send flight origin (off=" + off_flight.to_string() + ", on=" + on_flight.to_string() + ")")
+  cl_must(!off_reply_early && off_reply_late, "default holds agent reply before Fold+Float (off_early=" + off_reply_early.to_string() + ", off_late=" + off_reply_late.to_string() + ")")
+  cl_must(on_reply_early, "instantReply skips agent spit hold (off_flight=" + off_flight.to_string() + ", on_flight=" + on_flight.to_string() + ", off_early=" + off_reply_early.to_string() + ", off_late=" + off_reply_late.to_string() + ", on_early=" + on_reply_early.to_string() + ")")
+}
+
+test "classic multi-account: Settings Classic page and station queries isolate A->B->A and settle remote flips" {
+  sfapp::new_run()
+  sf::set_words(sfbase::fill)
+  let acct_a : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let acct_b : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let ver : signals::Signal[Int] = signals::signal(0)
+  let prefs_calls : Array[codec::Json] = []
+  let map_to_json = fn(m : collections::OrderedMap[String, Bool]) -> codec::Json {
+    let pairs : Array[(String, codec::Json)] = []
+    let it = collections::ordered_map_iter_lazy(m)
+    while true {
+      match (it.next)() {
+        Some((k, true)) => pairs.push((k, codec::Json::True))
+        Some(_) => ()
+        Option::None => break
+      }
+    }
+    codec::Json::Object(collections::ordered_map_from_array(pairs))
+  }
+  let prefs_val = fn() -> Option[codec::Json] {
+    let cba = collections::ordered_map_from_array([
+      ("acct-a", map_to_json(acct_a)),
+      ("acct-b", map_to_json(acct_b)),
+    ])
+    let root = collections::ordered_map_from_array([
+      ("classic", map_to_json(acct_a)),
+      ("classicByAccount", codec::Json::Object(cba)),
+    ])
+    Some(codec::Json::Object(root))
+  }
+  let apply_patch = fn(target : collections::OrderedMap[String, Bool], patch : codec::Json) {
+    match patch {
+      codec::Json::Object(m) => {
+        let it = collections::ordered_map_iter_lazy(m)
+        while true {
+          match (it.next)() {
+            Some((k, codec::Json::True)) => target.set(k, true)
+            Some((k, _)) => target.remove(k)
+            Option::None => break
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  let base = sffixture::fixture("settings-classic")
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let underlying = (base.topic_read)(name, params)
+      if name == "prefs" {
+        let v = ver.get()
+        sfbase::Topic::{ ..underlying, value: prefs_val(), version: underlying.version + v + 1 }
+      } else {
+        underlying
+      }
+    },
+    call: fn(name, params, reply) {
+      if name == "prefs.set" {
+        prefs_calls.push(params)
+        let who = settings::text(Some(params), "account")
+        match settings::field(Some(params), "classic") {
+          Some(patch) => {
+            if who == "acct-b" {
+              apply_patch(acct_b, patch)
+            } else {
+              apply_patch(acct_a, patch)
+            }
+            ver.set(ver.untracked() + 1)
+          }
+          Option::None => ()
+        }
+        reply(Ok(codec::Json::Null))
+      } else {
+        (base.call)(name, params, reply)
+      }
+    },
+  }
+  let here_a = settings::Here::{ workspace: "ws-a", name: "Personal", sub: "acct-a", email: "a@example.com", person: "Alice", picture: "" }
+  let here_b = settings::Here::{ workspace: "ws-b", name: "Work", sub: "acct-b", email: "b@example.com", person: "Alice Work", picture: "" }
+  let on_b : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+  let cur_here = fn() { if on_b.get() { here_b } else { here_a } }
+  let w = collections::opt_unwrap(sfbase::workspace_in_view(src).0)
+  let core = sfbase::settings_core(src, w)
+  sfbase::workspace_owner_set("ws-a", "acct-a")
+  sfbase::workspace_owner_set("ws-b", "acct-b")
+  sfbase::account_principal_sig.set("acct-a")
+  sfbase::features_from_prefs(prefs_val())
+  let frame = fn() { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: true } }
+  let t = ui::Tester::new(
+    ui::old_views_here,
+    tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.reacts(fn() { ver.get() }, fn(_) { sfbase::features_from_prefs(prefs_val()) })
+      sfpages::classic_node(root, core, cur_here, on_back=fn() { }, frame=frame)
+    },
+    w=1280.0,
+    h=900.0,
+    platform=0,
+    loc="src/sfapp_pages_test/classic_test.pion@stillfail",
+  )
+  t.run_for(ui::move_most_ms)
+  cl_must(!sfbase::classic_on_station_now("ws-a/st-a", "stopOnEmpty"), "A initially off")
+  cl_must(!sfbase::classic_on_station_now("ws-b/st-b", "stopOnEmpty"), "B initially off")
+
+  // Switch to B and toggle stopOnEmpty on via Settings Classic UI.
+  on_b.set(true)
+  t.run_for(ui::move_most_ms)
+  t.click(.Switch, label="空输入时发送键变为停止")
+  t.run_for(ui::move_most_ms)
+  cl_must(prefs_calls.length() == 1, "one prefs.set for B")
+  cl_must(settings::text(Some(prefs_calls[0]), "account") == "acct-b", "prefs.set targets acct-b")
+  cl_must(sfbase::classic_on_station_now("ws-b/st-b", "stopOnEmpty"), "B station stopOnEmpty on")
+  cl_must(!sfbase::classic_on_station_now("ws-a/st-a", "stopOnEmpty"), "A station unaffected by B write")
+  cl_must(settings::classic_count_from(prefs_val(), sub="acct-b") == 1, "acct-b count 1")
+  cl_must(settings::classic_count_from(prefs_val(), sub="acct-a") == 0, "acct-a count 0")
+
+  // Remote flip on B turns stopOnEmpty off and workingStop on (must settle optimistic choice).
+  acct_b.remove("stopOnEmpty")
+  acct_b.set("workingStop", true)
+  acct_b.set("modelInstant", true)
+  ver.set(ver.untracked() + 1)
+  t.run_for(ui::move_most_ms)
+  cl_must(!sfbase::classic_on_station_now("ws-b/st-b", "stopOnEmpty"), "remote flip clears optimistic stopOnEmpty on B")
+  cl_must(sfbase::classic_on_station_now("ws-b/st-b", "workingStop"), "remote flip turns workingStop on for B")
+  cl_must(sfbase::classic_on_station_now("ws-b/st-b", "modelInstant"), "remote flip turns modelInstant on for B")
+  cl_must(!sfbase::classic_on_station_now("ws-a/st-a", "workingStop"), "A unaffected by remote push on B")
+  cl_must(!sfbase::classic_on_station_now("ws-a/st-a", "modelInstant"), "A unaffected by remote push on B")
+
+  // Switch back to A and toggle escStop on.
+  on_b.set(false)
+  t.run_for(ui::move_most_ms)
+  t.click(.Switch, label="按 Esc 停止当前任务")
+  t.run_for(ui::move_most_ms)
+  cl_must(prefs_calls.length() == 2, "second prefs.set for A")
+  cl_must(settings::text(Some(prefs_calls[1]), "account") == "acct-a", "prefs.set targets acct-a")
+  cl_must(sfbase::classic_on_station_now("ws-a/st-a", "escStop"), "A escStop on")
+  cl_must(!sfbase::classic_on_station_now("ws-b/st-b", "escStop"), "B escStop still off")
+  cl_must(sfbase::classic_on_station_now("ws-b/st-b", "workingStop"), "B workingStop preserved")
+
+  // Transient pending owner disables writes on the Settings Classic page without leaking to another account.
+  sfbase::workspace_owner_set("ws-b", "\u{3}pending")
+  on_b.set(true)
+  t.run_for(ui::move_most_ms)
+  cl_must(!sfbase::classic_on_station_now("ws-b/st-b", "workingStop"), "pending owner hides B workingStop")
+  t.click(.Switch, label="运行状态行常显停止按钮")
+  t.run_for(ui::move_most_ms)
+  cl_must(prefs_calls.length() == 2, "pending owner disables Classic switch writes")
+  sfbase::workspace_owner_set("ws-b", "acct-b")
+  t.run_for(ui::move_most_ms)
+  cl_must(sfbase::classic_on_station_now("ws-b/st-b", "workingStop"), "restored owner shows B workingStop again")
+
+  cl_must(!sfbase::classic_on_account("\u{3}revoked", "workingStop"), "revoked sentinel returns false")
+  cl_must(!sfbase::classic_on_account("\u{3}pending", "workingStop"), "pending sentinel returns false")
+}

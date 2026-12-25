@@ -10,81 +10,6 @@ import "station_common"
 
 import "station_sessions"
 
-pub fn prune_expired_repo_bundles(
-  fs : FsPort,
-  data_dir : String,
-  now_ms : Int64,
-  max_age_ms : Int64 = REPO_BUNDLE_MS,
-) -> Array[String] {
-  let real_data = (fs.realpath)(data_dir).unwrap_or(data_dir)
-  let bundles_dir = nodepath::join(fs.sep, [real_data, "repo-bundles"])
-  match (fs.lstat)(bundles_dir) {
-    Some(st) => {
-      if !st.is_dir() || st.is_symlink() {
-        return []
-      }
-    }
-    None => return []
-  }
-  let clones = match (fs.read_dir)(bundles_dir) {
-    Some(cs) => cs
-    None => return []
-  }
-  let gone : Array[String] = []
-  for ci in 0..<clones.length() {
-    let clone_name = clones[ci]
-    if station_common::str_has_prefix(clone_name, ".") && !station_common::str_has_prefix(clone_name, ".r-") {
-      continue
-    }
-    let clone_dir = nodepath::join(fs.sep, [bundles_dir, clone_name])
-    match (fs.lstat)(clone_dir) {
-      Some(st) => {
-        if !st.is_dir() || st.is_symlink() {
-          continue
-        }
-      }
-      None => continue
-    }
-    let entries = match (fs.read_dir)(clone_dir) {
-      Some(es) => es
-      None => continue
-    }
-    let mut remaining = entries.length()
-    for ei in 0..<entries.length() {
-      let fname = entries[ei]
-      if !station_common::str_has_suffix(fname, ".bundle") && !station_common::str_has_suffix(fname, ".txt") {
-        continue
-      }
-      let fpath = nodepath::join(fs.sep, [clone_dir, fname])
-      let st = match (fs.lstat)(fpath) {
-        Some(s) => s
-        None => continue
-      }
-      if !st.is_file() || st.is_symlink() {
-        continue
-      }
-      if now_ms - st.mtime_ms < max_age_ms {
-        continue
-      }
-      if (fs.remove_file)(fpath) {
-        gone.push(clone_name + "/" + fname)
-        remaining = remaining - 1
-      }
-    }
-    if remaining <= 0 {
-      match (fs.read_dir)(clone_dir) {
-        Some(after) => {
-          if after.length() == 0 {
-            let _ = (fs.rmdir)(clone_dir)
-          }
-        }
-        None => ()
-      }
-    }
-  }
-  gone
-}
-
 // ---------------------------------------------------------------------------
 // Multi-level `<data>/repos` discovery & `repo-bundles` key encoding
 // ---------------------------------------------------------------------------
@@ -241,215 +166,11 @@ fn path_is_inside(sep : String, child : String, parent : String) -> Bool {
   station_common::str_has_prefix(c, prefix)
 }
 
-fn path_is_within(sep : String, child : String, parent : String) -> Bool {
-  let c = nodepath::join(sep, [child])
-  let p = nodepath::join(sep, [parent])
-  c == p || path_is_inside(sep, c, p)
-}
-
-/// Resolves `raw_path` (or its longest existing ancestor when the leaf is gone) via `fs.realpath`
-/// so macOS `/var` -> `/private/var` or symlinked data dirs are normalized accurately.
-fn normalize_realpath_prefix(fs : FsPort, raw_path : String) -> Option[String] {
-  let norm = nodepath::join(fs.sep, [raw_path])
-  match (fs.realpath)(norm) {
-    Some(rp) => return Some(rp)
-    None => ()
-  }
-  // Walk up to the nearest existing ancestor and re-attach remaining suffix.
-  let tail : Array[String] = []
-  let mut cur = norm
-  for _ in 0..<32 {
-    let parent = nodepath::dirname(fs.sep, cur)
-    if parent == cur || parent.length() == 0 {
-      break
-    }
-    tail.push(nodepath::basename(fs.sep, cur))
-    cur = parent
-    match (fs.realpath)(cur) {
-      Some(rp) => {
-        let mut out = rp
-        let mut i = tail.length() - 1
-        while i >= 0 {
-          out = nodepath::join(fs.sep, [out, tail[i]])
-          i = i - 1
-        }
-        return Some(out)
-      }
-      None => ()
-    }
-  }
-  None
-}
-
-/// Removes stale `<data>/repos/**/.git/worktrees/*` registrations pointing to gone paths:
-/// - unlocked registrations whose `gitdir` target lies strictly inside local `<data>/sessions`;
-/// - locked registrations whose `locked` file starts with `ARCHIVE_WORKTREE_LOCK_PREFIX`
-///   (`"still.fail archived workspace: "`), where BOTH the archived room path and `gitdir` target
-///   lie outside `realpath`-normalized local `<data>/sessions`.
-pub fn prune_repo_worktrees(fs : FsPort, data_dir : String) -> Array[String] {
-  let raw_sessions = nodepath::join(fs.sep, [data_dir, "sessions"])
-  let real_sessions = normalize_realpath_prefix(fs, raw_sessions)
-
-  let within_local_sessions = fn(raw_p : String) -> Bool {
-    let norm = nodepath::join(fs.sep, [raw_p])
-    if path_is_within(fs.sep, norm, raw_sessions) {
-      return true
-    }
-    match real_sessions {
-      Some(rs) => {
-        if path_is_within(fs.sep, norm, rs) {
-          return true
-        }
-      }
-      None => ()
-    }
-    match normalize_realpath_prefix(fs, norm) {
-      Some(rp) => {
-        if path_is_within(fs.sep, rp, raw_sessions) {
-          return true
-        }
-        match real_sessions {
-          Some(rs) => path_is_within(fs.sep, rp, rs)
-          None => false
-        }
-      }
-      None => false
-    }
-  }
-
-  let inside_local_sessions = fn(raw_p : String) -> Bool {
-    let norm = nodepath::join(fs.sep, [raw_p])
-    if path_is_inside(fs.sep, norm, raw_sessions) {
-      return true
-    }
-    match real_sessions {
-      Some(rs) => {
-        if path_is_inside(fs.sep, norm, rs) {
-          return true
-        }
-      }
-      None => ()
-    }
-    match normalize_realpath_prefix(fs, norm) {
-      Some(rp) => {
-        if path_is_inside(fs.sep, rp, raw_sessions) {
-          return true
-        }
-        match real_sessions {
-          Some(rs) => path_is_inside(fs.sep, rp, rs)
-          None => false
-        }
-      }
-      None => false
-    }
-  }
-
-  let clones = discover_shared_clones(fs, data_dir)
-  let gone : Array[String] = []
-  for ri in 0..<clones.length() {
-    let repo_name = clones[ri].name
-    let repo_path = clones[ri].path
-    let wt_root = nodepath::join(fs.sep, [repo_path, ".git", "worktrees"])
-    let wt_root_st = match (fs.lstat)(wt_root) {
-      Some(s) => s
-      None => continue
-    }
-    if !wt_root_st.is_dir() || wt_root_st.is_symlink() {
-      continue
-    }
-    let wts = match (fs.read_dir)(wt_root) {
-      Some(ws) => ws
-      None => continue
-    }
-    for wi in 0..<wts.length() {
-      let wt_name = wts[wi]
-      let admin_dir = nodepath::join(fs.sep, [wt_root, wt_name])
-      let admin_st = match (fs.lstat)(admin_dir) {
-        Some(s) => s
-        None => continue
-      }
-      if !admin_st.is_dir() || admin_st.is_symlink() {
-        continue
-      }
-      let raw_target = match (fs.read_file)(nodepath::join(fs.sep, [admin_dir, "gitdir"])) {
-        Some(t) => station_common::trim_ascii(t)
-        None => continue
-      }
-      if raw_target.length() == 0 || !nodepath::is_absolute(fs.sep, raw_target) {
-        continue
-      }
-      let target = nodepath::join(fs.sep, [raw_target])
-      let locked_path = nodepath::join(fs.sep, [admin_dir, "locked"])
-      let locked_probe : (Int, Option[FsStat]) = match fs.lstat_err {
-        Some(le) => match le(locked_path) {
-          Ok(st) => (1, Some(st))
-          Err(-2) => (0, None)
-          Err(_) => (-1, None)
-        }
-        None => match (fs.lstat)(locked_path) {
-          Some(st) => (1, Some(st))
-          None => (0, None)
-        }
-      }
-      if locked_probe.0 < 0 {
-        continue
-      }
-      match locked_probe.1 {
-        None => {
-          if !inside_local_sessions(target) {
-            continue
-          }
-        }
-        Some(lst) => {
-          if !lst.is_file() || lst.is_symlink() {
-            continue
-          }
-          let locked_text = match (fs.read_file)(locked_path) {
-            Some(t) => t
-            None => continue
-          }
-          if !station_common::str_has_prefix(locked_text, ARCHIVE_WORKTREE_LOCK_PREFIX) {
-            continue
-          }
-          let locked_room = station_common::trim_ascii(
-            station_common::slice_bytes_str(locked_text.to_bytes(), ARCHIVE_WORKTREE_LOCK_PREFIX.length(), locked_text.length()),
-          )
-          if locked_room.length() == 0 || !nodepath::is_absolute(fs.sep, locked_room) {
-            continue
-          }
-          if within_local_sessions(locked_room) {
-            continue
-          }
-          if within_local_sessions(raw_target) {
-            continue
-          }
-        }
-      }
-      let target_confirmed_missing = match fs.lstat_err {
-        Some(le) => match le(target) {
-          Ok(_) => false
-          Err(-2) => true
-          Err(_) => false
-        }
-        None => (fs.lstat)(target) is None
-      }
-      if !target_confirmed_missing {
-        continue
-      }
-      if (fs.remove_dir_all)(admin_dir) {
-        gone.push(repo_name + "/" + wt_name)
-      }
-    }
-  }
-  gone
-}
-
 // ---------------------------------------------------------------------------
 // Shared repo git gc & maintenance
 // ---------------------------------------------------------------------------
 
 pub let REPO_GC_TIMEOUT_MS : Int64 = (30 * 60000).to_int64()
-pub let REPO_GIT_TERM_GRACE_MS : Int64 = 10000.to_int64()
 pub let REPO_GIT_ERR_SUMMARY_MAX : Int = 240
 pub let GC_LOOSE_MOST : Int = 6700
 pub let GC_PACKS_MOST : Int = 50
@@ -797,10 +518,68 @@ fn is_partial_clone(repo_path : String, git : (String, Array[String], Int64, Boo
   false
 }
 
-/// The first git whose `pack-objects` takes `--stdin-packs`, which the roll-up needs.
-let STDIN_PACKS_GIT : String = "2.32"
+fn pack_index_u32(data : Bytes, pos : Int) -> Int64 {
+  let mut value = 0L
+  for i in 0..<4 { value = value * 256L + (data[pos + i].to_int() & 255).to_int64() }
+  value
+}
+
+/// Match the whole index, including both trailing hashes, before reading any IDs.
+pub fn parse_pack_index_oids(data : Bytes) -> Option[Array[String]] {
+  let size = data.length().to_int64()
+  if size < 1064L { return None }
+  let v2 = pack_index_u32(data, 0) == 0xff744f63L
+  if v2 && pack_index_u32(data, 4) != 2L { return None }
+  let fanout = if v2 { 8 } else { 0 }
+  let mut count = 0L
+  for i in 0..<256 {
+    let next = pack_index_u32(data, fanout + i * 4)
+    if next < count { return None }
+    count = next
+  }
+  let ids : Array[String] = []
+  if !v2 {
+    if 1024L + count * 24L + 40L != size { return None }
+    for i in 0..<count.to_int() {
+      let pos = 1028 + i * 24
+      ids.push(base_codec::hex_encode(data.slice(pos, pos + 20)))
+    }
+    return Some(ids)
+  }
+  for width in [20, 32] {
+    let offsets = 1032L + count * (width.to_int64() + 4L)
+    let end = offsets + count * 4L
+    let min_size = end + 2L * width.to_int64()
+    if min_size > size { continue }
+    let mut large = 0L
+    for i in 0..<count.to_int() {
+      if (data[offsets.to_int() + i * 4].to_int() & 128) != 0 { large += 1L }
+    }
+    if min_size + large * 8L != size { continue }
+    for i in 0..<count.to_int() {
+      let pos = 1032 + i * width
+      ids.push(base_codec::hex_encode(data.slice(pos, pos + width)))
+    }
+    return Some(ids)
+  }
+  None
+}
+
+fn list_loose_object_oids(fs : FsPort, repo_path : String) -> Array[String] {
+  let objects = nodepath::join(fs.sep, [repo_path, ".git", "objects"])
+  let ids : Array[String] = []
+  for dir in (fs.read_dir)(objects).unwrap_or([]) {
+    if dir.length() != 2 || !is_lower_hex(dir) { continue }
+    for n in (fs.read_dir)(nodepath::join(fs.sep, [objects, dir])).unwrap_or([]) {
+      if (n.length() == 38 || n.length() == 62) && is_lower_hex(n) { ids.push(dir + n) }
+    }
+  }
+  sort_strings_asc(ids)
+  ids
+}
+
 /// What a pack is made of on disk, its index first: git no longer reads a pack once its index is gone.
-let PACK_EXTS : Array[String] = [".idx", ".pack", ".rev", ".bitmap", ".promisor", ".mtimes"]
+let PACK_EXTS : ImmArray[String] = [".idx", ".pack", ".rev", ".bitmap", ".promisor", ".mtimes"]
 
 /// The packs a roll-up may take, read once as it starts (`repo-branches.ts` `packsToRollUp`): those with both `.pack`
 /// and `.idx`, no `.keep` and not cruft (`.mtimes`), promisor ones (`.promisor`) apart.
@@ -927,6 +706,7 @@ pub fn roll_up_packs(
   let (promisor_packs, other_packs) = packs_to_roll_up(fs, pack_dir)
   let loose = has_loose(fs, repo_path)
   let mut failed = ""
+  let mut use_stdin_packs = true
   let published : Map[String, Bool] = Map::new()
   for promisor in [true, false] {
     let packs = if promisor {
@@ -944,14 +724,62 @@ pub fn roll_up_packs(
       failed = "fatal: roll-up timed out"
       break
     }
-    let args = repack_memory_args()
-    args.push("pack-objects")
-    args.push("--stdin-packs")
-    if !promisor { args.push("--unpacked") }
-    for a in ["--local", "--delta-base-offset", "--non-empty", "--quiet", nodepath::join(fs.sep, [pack_dir, "pack"])] { args.push(a) }
-    let list = StringBuilder::new()
-    for b in packs { list.write_string(b + ".pack\n") }
-    let (ok, out) = git(repo_path, args, rem, true, list.to_string())
+    let suffix = ["--local", "--delta-base-offset", "--non-empty", "--quiet", nodepath::join(fs.sep, [pack_dir, "pack"])]
+    let mut result = (false, "")
+    if use_stdin_packs {
+      let args = repack_memory_args()
+      args.push("pack-objects")
+      args.push("--stdin-packs")
+      if !promisor { args.push("--unpacked") }
+      for a in suffix { args.push(a) }
+      let list = StringBuilder::new()
+      for b in packs { list.write_string(b + ".pack\n") }
+      result = git(repo_path, args, rem, true, list.to_string())
+      let (ok, out) = result
+      if !ok && out.contains("stdin-packs") && (out.contains("unknown option") || out.contains("usage:")) {
+        use_stdin_packs = false
+      }
+    }
+    if !use_stdin_packs {
+      if deadline_ms - clock() <= 0L {
+        failed = "fatal: roll-up timed out"
+        break
+      }
+      let list = StringBuilder::new()
+      for b in packs {
+        let ids = match (fs.read_bytes)(nodepath::join(fs.sep, [pack_dir, b + ".idx"])) {
+          Some(data) => parse_pack_index_oids(data)
+          None => None
+        }
+        match ids {
+          Some(values) => { for oid in values { list.write_string(oid + "\n") } }
+          None => {
+            failed = "fatal: could not read pack index " + b + ".idx"
+            break
+          }
+        }
+      }
+      if failed != "" { break }
+      if !promisor {
+        for oid in list_loose_object_oids(fs, repo_path) { list.write_string(oid + "\n") }
+      }
+      let input = list.to_string()
+      if input == "" {
+        if packs.length() == 0 { continue }
+        failed = "fatal: pack-objects made no pack"
+        break
+      }
+      let left = deadline_ms - clock()
+      if left <= 0L {
+        failed = "fatal: roll-up timed out"
+        break
+      }
+      let args = repack_memory_args()
+      args.push("pack-objects")
+      for a in suffix { args.push(a) }
+      result = git(repo_path, args, left, true, input)
+    }
+    let (ok, out) = result
     let names = non_empty_trimmed_lines(out)
     let mut names_valid = ok && names.length() > 0
     if names_valid {
@@ -963,9 +791,7 @@ pub fn roll_up_packs(
       }
     }
     if !names_valid {
-      failed = if out.contains("stdin-packs") && (out.contains("unknown option") || out.contains("usage:")) {
-        "fatal: pack-objects takes no --stdin-packs: git " + STDIN_PACKS_GIT + " or newer is needed"
-      } else if out.trim() != "" { out } else { "fatal: pack-objects made no pack" }
+      failed = if out.trim() != "" { out } else { "fatal: pack-objects made no pack" }
       break
     }
     let new_bases : Map[String, Bool] = Map::new()
@@ -1111,24 +937,6 @@ fn keep_clone_objects(
   }
   failures.set(repo_path, failure)
   (true, false)
-}
-
-/// Keeps a shared clone's git auto-maintenance and reachability bitmaps off (`maintenance.auto=false`, `gc.auto=0`,
-/// `gc.autoDetach=false`, `repack.writeBitmaps=false`), prunes day-old temp packs on `daily`, and keeps its objects in
-/// bounds (`keep_clone_objects`).
-pub fn keep_shared_clone_packs(
-  fs : FsPort,
-  repo_name : String,
-  repo_path : String,
-  daily : Bool,
-  git : (String, Array[String], Int64, Bool, String) -> (Bool, String),
-  now_ms : Int64,
-  on_warn : Option[(String) -> Unit] = None,
-) -> Bool {
-  ensure_shared_clone_config_and_temp_packs(fs, repo_path, daily, git, now_ms)
-  let clock = fn() -> Int64 { 0L }
-  let (_, ok) = keep_clone_objects(fs, repo_name, repo_path, daily, git, REPO_GC_TIMEOUT_MS, clock, now_ms, Map::new(), on_warn, None)
-  ok
 }
 
 /// Runs `keep_shared_clone_packs` for every shared clone under `<data>/repos` (up to depth 4):

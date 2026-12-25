@@ -7,31 +7,45 @@ import "station_common"
 import "station_replica"
 import "station_store"
 
-fn archive_source(db : sql_db::Db,client : station_replica::S3Client, r : station_store::CloudReceipt, origin : String,replay_key : String = "") -> Result[CloudSource,String] {
-  match archive_open_once(db,client,r,origin,replay_key) {
+fn archive_source(db : sql_db::Db,client : station_replica::S3Client, r : station_store::CloudReceipt, origin : String,replay_key : String = "", sink : Option[station_replica::ReplicaSink] = None) -> Result[CloudSource,String] {
+  match archive_open_once(db,client,r,origin,replay_key,sink=sink) {
     Err(e) if r.manifest_key.starts_with("a:") && e==s3_error_text(station_replica::S3ErrorKind::NotFound) =>
-    archive_open_once(db,client,r,origin,replay_key)
+    archive_open_once(db,client,r,origin,replay_key,sink=sink)
     result => result
   }
 }
 
-fn archive_open_once(db : sql_db::Db,client : station_replica::S3Client, r : station_store::CloudReceipt, origin : String,replay_key : String = "") -> Result[CloudSource,String] {
+fn archive_open_once(db : sql_db::Db,client : station_replica::S3Client, r : station_store::CloudReceipt, origin : String,replay_key : String = "", sink : Option[station_replica::ReplicaSink] = None) -> Result[CloudSource,String] {
+  let eff_sink = match sink {
+    Some(s) => s
+    None => if client.target.kind == "broker" {
+      return Err("Cloud Broker target requires a ReplicaSink")
+    } else {
+      client.to_sink()
+    }
+  }
   let t = client.target
-  let key = ca_key_bytes(t)?
+  let key = match eff_sink.kind {
+    station_replica::ReplicaSinkKind::CloudBroker => match crypto::hex_to_bytes(eff_sink.encryption_key) {
+      Some(b) if b.length() == 32 => b
+      _ => return Err(catalog_bad)
+    }
+    station_replica::ReplicaSinkKind::ByoS3 => ca_key_bytes(t)?
+  }
   let sealer = if r.origin != "" { r.origin } else { origin }
-  let base = station_replica::cloud_archive_base(key,t.prefix,r.ws,sealer)
+  let base = station_replica::cloud_archive_base(key,eff_sink.prefix,r.ws,sealer)
   let id = r.archive_id
   if !station_common::is_lower_hex_len(id,32) { return Err(catalog_bad) }
   let cat = if !station_replica::is_station(sealer) { None } else if replay_key!="" {
-    Some(Catalog::open(client,r.ws,sealer,None)?)
+    Some(Catalog::open(client,r.ws,sealer,None,sink=sink)?)
   } else {
-    Some(Catalog::open(client,r.ws,sealer,None,read=Some(catalog_read(Some(db),t,r.ws,sealer)?))?)
+    Some(Catalog::open(client,r.ws,sealer,None,read=Some(catalog_read(Some(db),t,r.ws,sealer)?),sink=sink)?)
   }
   let mut owners : Array[String] = []
   let make = fn(m : station_replica::CloudManifest) -> Result[CloudSource,String] {
     if m.ws != r.ws || m.origin != sealer || (!m.members.contains(r.conversation_key) && !owners.contains(r.conversation_key)) { return Err(catalog_bad) }
     if let Some(c) = cat { c.check_members(m.members)? }
-    Ok(CloudSource::{ client:client, key:key, manifest:m, origin:sealer, catalog:cat, reopened:replay_key!="",replay_owners:owners })
+    Ok(CloudSource::{ client:client, sink:eff_sink, key:key, manifest:m, origin:sealer, catalog:cat, reopened:replay_key!="",replay_owners:owners })
   }
   match cat {
     Some(c) => {
@@ -57,7 +71,10 @@ fn archive_open_once(db : sql_db::Db,client : station_replica::S3Client, r : sta
     None => ()
   }
   if replay_key!="" || r.manifest_key != station_replica::cloud_manifest_key(base,id) { return Err(s3_error_text(station_replica::S3ErrorKind::NotFound)) }
-  let enc = s3_get_capped(client,r.manifest_key,CLOUD_MANIFEST_MOST+1048576)?
+  let enc = match eff_sink.kind {
+    station_replica::ReplicaSinkKind::CloudBroker => catalog_sink_get_capped(eff_sink,r.manifest_key,CLOUD_MANIFEST_MOST+1048576)?
+    station_replica::ReplicaSinkKind::ByoS3 => s3_get_capped(client,r.manifest_key,CLOUD_MANIFEST_MOST+1048576)?
+  }
   let ctx = station_replica::Sfb1Context::{ ws:r.ws,origin:sealer,logical_path:station_replica::cloud_manifest_logical(id) }
   let plain = station_replica::sfb1_open(key,ctx,enc)?
   if crypto::sha256_hex(plain) != r.manifest_sha256 { return Err(catalog_bad) }
@@ -69,12 +86,17 @@ fn archive_open_once(db : sql_db::Db,client : station_replica::S3Client, r : sta
 fn CloudArchive::read_source(self : CloudArchive, db : sql_db::Db, t : station_replica::NormalizedS3Target,
   r : station_store::CloudReceipt, eviction : Bool = false) -> Result[CloudSource,String] {
   assert_receipt_target(db,r,t,self.cfg.origin)?
-  if eviction { return archive_open_once(db,self.client_of(t),r,self.cfg.origin) }
-  archive_source(db,self.client_of(t),r,self.cfg.origin)
+  let sink = self.sink_of(t)?
+  if eviction { return archive_open_once(db,self.client_of(t),r,self.cfg.origin,sink=Some(sink)) }
+  archive_source(db,self.client_of(t),r,self.cfg.origin,sink=Some(sink))
 }
 
 fn archive_small(key : String) -> Bool {
   key.length()==68 && (key.starts_with("b:s:") || key.starts_with("b:r:")) && station_replica::is_hash(key.slice(4,68))
+}
+
+fn CloudSource::eff_sink(self : CloudSource) -> station_replica::ReplicaSink {
+  self.sink
 }
 
 fn CloudSource::check_read(self : CloudSource) -> Result[Unit,String] {
@@ -87,7 +109,7 @@ fn CloudSource::reopen(self : CloudSource, error : String) -> Result[Unit,String
   let prior = match old.read { Some(r) if r.db.is_some() => r; _ => return Err(error) }
   self.reopened = true
   let read = catalog_read(prior.db,self.client.target,self.manifest.ws,self.origin)?
-  let next = Catalog::open(self.client,self.manifest.ws,self.origin,None,read=Some(read))?
+  let next = Catalog::open(self.client,self.manifest.ws,self.origin,None,read=Some(read),sink=Some(old.sink))?
   match (old.state,next.state) {
     (Some(a),Some(b)) if b.pin.revision > a.pin.revision => ()
     _ => return Err(error)
@@ -121,7 +143,12 @@ fn CloudSource::read_once(self : CloudSource, key : String, ctx : station_replic
     let cat = match self.catalog { Some(c) => c; None => return Err(catalog_bad) }
     return cat.read_small(path)
   }
-  station_replica::sfb1_open(self.key,ctx,s3_get_capped(self.client,path,most)?)
+  let sink = self.eff_sink()
+  let blob = match sink.kind {
+    station_replica::ReplicaSinkKind::CloudBroker => catalog_sink_get_capped(sink,path,most)?
+    station_replica::ReplicaSinkKind::ByoS3 => s3_get_capped(self.client,path,most)?
+  }
+  station_replica::sfb1_open(self.key,ctx,blob)
 }
 
 fn CloudSource::read_item(self : CloudSource,key : String,ctx : station_replica::Sfb1Context,most : Int) -> Result[Bytes,String] {
@@ -147,13 +174,15 @@ fn check_legacy_paths(m : station_replica::CloudManifest, key : Bytes, base : St
   Ok(())
 }
 
-fn CloudSource::verify(self : CloudSource, yield_asks : () -> Unit) -> Result[Unit,String] {
+// `cancelled` is looked at before each object and each piece of one: the check ends there, saying nothing of the archive.
+fn CloudSource::verify(self : CloudSource, yield_asks : () -> Unit, cancelled : () -> Bool = fn() -> Bool { false }) -> Result[Unit,String] {
   self.reopened = true
   let small : Array[String] = []
   let legacy : Map[String,Bool] = Map::new()
   let direct : Map[String,Bool] = Map::new()
-  let base = station_replica::cloud_archive_base(self.key,self.client.target.prefix,self.manifest.ws,self.origin)
+  let base = station_replica::cloud_archive_base(self.key,self.eff_sink().prefix,self.manifest.ws,self.origin)
   for ref in catalog_refs(self.manifest) {
+    if cancelled() { return Err(CLOUD_STOPPED) }
     if archive_legacy_path(base,ref) { legacy.set(ref,true); continue }
     let cat = match self.catalog { Some(c) => c; None => return Err(catalog_bad) }
     if ref.starts_with("b:r:") { small.push(ref); continue }
@@ -165,18 +194,18 @@ fn CloudSource::verify(self : CloudSource, yield_asks : () -> Unit) -> Result[Un
   }
   if legacy.length() > 0 {
     check_legacy_paths(self.manifest,self.key,base,Some(legacy))?
-    self.verify_legacy(legacy,yield_asks)?
+    self.verify_legacy(legacy,yield_asks,cancelled=cancelled)?
   }
   if let Some(cat) = self.catalog {
     yield_asks()
-    cat.verify_small(small,eviction=true)?
+    cat.verify_small(small,eviction=true,cancelled=cancelled)?
     for path in direct.keys() {
       yield_asks()
       self.check_read()?
-      cat.verify_direct(path,yield_asks)?
+      cat.verify_direct(path,yield_asks,cancelled=cancelled)?
     }
     if cat.state is None && direct.length()==0 && small.length()==0 { return self.check_read() }
-    let fence = catalog_s3(self.client.get_versioned(cat.base+"/fence.enc",4096))?
+    let fence = catalog_s3((cat.sink.get_versioned)(cat.base+"/fence.enc",4096))?
     let hash = match cat.state { Some(s) => s.pin.hash; None => "" }
     if crypto::sha256_hex(fence.body) != hash { return Err("Archive changed during verification") }
   }
@@ -233,7 +262,7 @@ fn replay_archive_owners(db : sql_db::Db,r : station_store::CloudReceipt,cat : C
     }
   }
   if !pending() { return Err(catalog_bad) }
-  let domain = crypto::sha256_hex((target.bucket+"\n"+cat.fence.base).to_bytes())
+  let domain = crypto::sha256_hex((station_replica::target_namespace(target)+"\n"+cat.fence.base).to_bytes())
   let pin = catalog_sql(read_catalog_pin(db,domain,binding,r.ws,r.origin))?
   let tags = cat.get("m:"+r.archive_id)?.unwrap_or("").split(" ")
   let verified = catalog_s3(cat.fence.read(pin,fn(events) {

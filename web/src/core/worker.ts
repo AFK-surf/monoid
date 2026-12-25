@@ -8,6 +8,7 @@
 // The core is the Pion Wasm core (`pion/client-core` wasm32 via `pion-worker.ts`); of Rust only iroh is left,
 // client/iroh-wasm, loaded once the mesh is first needed while the core starts from its database.
 import { CORE_LOCK } from "./sqlite.ts";
+import { createRetryableLoader } from "../app/boot-fetch.ts";
 import { BUILT_AT } from "./built.ts";
 import { pageChannel } from "./worker-page.ts";
 import initIroh, * as iroh from "./iroh-pkg/stillfail_iroh_wasm.js";
@@ -18,7 +19,9 @@ import { startPionWeb, type PionCoreUrls, type PionWebCore } from "./pion-worker
 /// starts, which says it to the stations with every request.
 declare const __BUILD__: string | null;
 /// Content hash of `/mbui/` assets (`web/vite.config.ts`, `web/build-assets.ts`).
-declare const __MBUI_VERSION__: string;
+declare const __APP_VERSION__: string;
+/// SHA-256 digests of delta-capable WASM assets (`web/vite.config.ts`, `web/build-assets.ts`).
+declare const __APP_WASM_HASHES__: Record<string, string> | undefined;
 
 // Typed by hand: the web tsconfig has the DOM lib, not the worker's.
 interface Port {
@@ -51,6 +54,7 @@ type Relayed =
   | { from: string; to: string; down: unknown };
 
 let core: PionWebCore | null = null;
+let coreBornAt = 0;
 let coreStop: (() => Promise<void>) | null = null;
 let dead = false;
 /** The worker running the core: this one once it holds the lock; null until it is known. */
@@ -165,9 +169,8 @@ function retire(): void {
   closeWorker();
 }
 
-/** iroh's wasm, loaded once, the first time the core's mesh binds. */
-let irohLoaded: Promise<typeof iroh> | null = null;
-const loadIroh = () => (irohLoaded ??= initIroh().then(() => iroh));
+/** iroh's wasm, loaded once with retries; clears cache on terminal failure so later binds can retry. */
+const loadIroh = createRetryableLoader(() => initIroh().then(() => iroh));
 
 // ── the page ──
 
@@ -184,19 +187,26 @@ scope.onmessage = (event) => {
 };
 
 /**
- * A page's message as the core takes it: itself, or (`{withBytes, bytes?, pickedFiles?}`: still.fail's app,
- * src/mbui/core.ts) one with raw bytes and/or host-held Blobs beside it.
+ * A page's message as the core takes it: itself, or (`{withBytes, bytes?, pickedFiles?, sentAt?}`: still.fail's app,
+ * src/app/core.ts) one with a timestamp, raw bytes or host-held Blobs beside it.
  */
-function unwrap(data: unknown): [unknown, Uint8Array | undefined, ReadonlyArray<readonly [number, Blob]> | undefined] {
-  const d = data as { withBytes?: unknown; bytes?: unknown; pickedFiles?: unknown } | null;
-  if (typeof d === "object" && d !== null && "withBytes" in d && (d.bytes instanceof Uint8Array || Array.isArray(d.pickedFiles))) {
+function unwrap(data: unknown, bornAt = 0): [unknown, Uint8Array | undefined, ReadonlyArray<readonly [number, Blob]> | undefined, number | undefined] {
+  const d = data as { withBytes?: unknown; bytes?: unknown; pickedFiles?: unknown; sentAt?: unknown } | null;
+  if (typeof d === "object" && d !== null && "withBytes" in d &&
+      (d.bytes instanceof Uint8Array || Array.isArray(d.pickedFiles) || typeof d.sentAt === "number")) {
+    const rawSentAt = typeof d.sentAt === "number" && Number.isFinite(d.sentAt) ? d.sentAt : undefined;
     return [
       d.withBytes,
       d.bytes instanceof Uint8Array ? d.bytes : undefined,
       Array.isArray(d.pickedFiles) ? (d.pickedFiles as ReadonlyArray<readonly [number, Blob]>) : undefined,
+      rawSentAt !== undefined && bornAt > 0 && rawSentAt < bornAt ? bornAt : rawSentAt,
     ];
   }
-  return [data, undefined, undefined];
+  return [data, undefined, undefined, undefined];
+}
+
+function joinRejoinId(message: object): string | undefined {
+  return "rejoinId" in message && typeof message.rejoinId === "string" && message.rejoinId ? message.rejoinId : undefined;
 }
 
 /** A message of this page to the core running here. */
@@ -209,7 +219,7 @@ function local(data: unknown): void {
   if (typeof data === "object" && data !== null && "join" in data) {
     guard(() => {
       if (mine !== null) gone(mine);
-      mine = running.connect();
+      mine = running.connect(joinRejoinId(data));
       clients.set(mine, toPage);
     });
     return;
@@ -219,7 +229,7 @@ function local(data: unknown): void {
       mine = running.connect();
       clients.set(mine, toPage);
     }
-    running.receive(mine, ...unwrap(data));
+    running.receive(mine, ...unwrap(data, coreBornAt));
   });
 }
 
@@ -269,6 +279,7 @@ function follow(id: string): void {
     relay.postMessage({ from: tab, to: id, up: { join: true } } satisfies Relayed);
     return;
   }
+  toPage({ coreReady: true });
   const waiting = queued;
   queued = [];
   for (const message of waiting) relay.postMessage({ from: tab, to: id, up: message } satisfies Relayed);
@@ -286,7 +297,7 @@ function fromTab(id: string, message: unknown): void {
     if (typeof message === "object" && message !== null && "join" in message) {
       guard(() => {
         if (client !== undefined) gone(client);
-        client = running.connect();
+        client = running.connect(joinRejoinId(message));
         remotes.set(id, client);
         clients.set(client, (out) => relay.postMessage({ from: tab, to: id, down: out } satisfies Relayed));
         const c = client;
@@ -307,7 +318,7 @@ function fromTab(id: string, message: unknown): void {
           if (remotes.get(id) === c) gone(c);
         });
       }
-      running.receive(client, ...unwrap(message));
+      running.receive(client, ...unwrap(message, coreBornAt));
     });
   });
 }
@@ -468,9 +479,11 @@ void navigator.locks.request(tabLock(tab), () => {
 type PionBootConfig = PionCoreUrls & { dir?: string; origin?: string };
 
 function defaultPionUrls(): PionCoreUrls {
-  const version = typeof __MBUI_VERSION__ === "string" ? __MBUI_VERSION__ : String(BUILT_AT);
+  const version = typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : String(BUILT_AT);
+  const rawHash = typeof __APP_WASM_HASHES__ === "object" && __APP_WASM_HASHES__ !== null ? __APP_WASM_HASHES__["core.wasm"] : undefined;
+  const coreHash = typeof rawHash === "string" && /^[0-9a-f]{64}$/.test(rawHash) ? rawHash : null;
   return {
-    wasmUrl: `/mbui/core.wasm?b=${version}`,
+    wasmUrl: coreHash !== null ? `/mbui/core.wasm?b=${version}&h=${coreHash}` : `/mbui/core.wasm?b=${version}`,
     rtUrl: `/mbui/pion_wasm_rt.mjs?b=${version}`,
   };
 }
@@ -518,6 +531,7 @@ async function lead(): Promise<void> {
       fatal(reason);
     },
     onReport: fault,
+    onProgress: (loaded, total) => toPage({ bootProgress: { loaded, total } }),
     urls: { wasmUrl: pion.wasmUrl, rtUrl: pion.rtUrl },
     build,
     builtAt,
@@ -532,6 +546,7 @@ async function lead(): Promise<void> {
   ready.catch((error: unknown) => fatal(`core failed to start: ${String(error)}`));
   const running = await ready;
   if (dead) return;
+  coreBornAt = Date.now();
   core = running;
   leader = tab;
   relay.postMessage({ leader: tab } satisfies Relayed);
@@ -542,6 +557,7 @@ async function lead(): Promise<void> {
     toPage({ rejoin: true });
     local({ join: true });
   } else {
+    toPage({ coreReady: true });
     const waiting = queued;
     queued = [];
     for (const message of waiting) local(message);

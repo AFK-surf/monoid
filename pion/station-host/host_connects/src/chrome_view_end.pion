@@ -1,0 +1,687 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "station_common"
+import "station_sys"
+
+let CHROME_END_WAIT_US : Int64 = 5000000L
+
+struct TabBinding {
+  epoch : Int64
+  invalid : host_runtime::CancelToken
+}
+
+enum ChromeTabOwnerState {
+  OwnerStopping
+  OwnerAborted
+  OwnerGone
+  OwnerSleeping
+  // (ws, proc_stop, stopping, target, ctx, persistent_user, pid, started, epoch, binding_invalid)
+  OwnerLive(
+    String,
+    host_runtime::CancelToken,
+    host_runtime::CancelToken,
+    String,
+    String,
+    Bool,
+    Int,
+    Int64,
+    Int64,
+    host_runtime::CancelToken,
+  )
+}
+
+enum ChromeTabOutcome {
+  OutcomeStopping
+  OutcomeAborted
+  OutcomeGone
+  OutcomeSleeping
+  OutcomeStillLive
+  OutcomeAgain
+  OutcomeExhausted
+}
+
+enum ChromeTargetsProbe {
+  TargetsOk(Array[base_codec::Json])
+  TargetsClosed
+  TargetsFailed(String)
+}
+
+enum ChromeEnd {
+  EndQuiet
+  EndGone
+  EndFinished
+  EndAgain
+  EndSaid(String)
+}
+
+pub fn ScreenViews::end_gone(self : ScreenViews, screen : String) -> Result[Int, (Int, String)] {
+  let mut changed = 0
+  self.views.with_lock(fn(views) {
+    for key in views.keys() {
+      let view = views[key]
+      if view.screen == screen && !view.agent && view.view.ended.load() == 0 {
+        views.set(key, OpenScreenView::{ ..view, changed_by: "" })
+        view.view.ended_gone.store(1)
+        view.view.ended.store(1)
+        changed += 1
+      }
+    }
+  })
+  if changed > 0 { self.changed() }
+  Ok(changed)
+}
+
+fn ChromeHost::strikes_of(self : ChromeHost, key : String) -> Mutex[AndroidStrikes] {
+  self.tab_strikes.with_lock(fn(rows) {
+    match rows.get(key) {
+      Some(m) => m
+      None => {
+        let m = Mutex::new(android_strikes_new())
+        rows.set(key, m)
+        m
+      }
+    }
+  })
+}
+
+fn ChromeHost::ensure_tab_binding(self : ChromeHost, key : String) -> TabBinding {
+  match self.tab_bindings.get(key) {
+    Some(b) => b
+    None => {
+      self.tab_epoch_seq += 1L
+      let b = TabBinding::{ epoch: self.tab_epoch_seq, invalid: host_runtime::CancelToken::new() }
+      self.tab_bindings.set(key, b)
+      b
+    }
+  }
+}
+
+fn ChromeHost::lookup_tab_binding(self : ChromeHost, key : String, opened_epoch : Int64) -> Option[TabBinding] {
+  if opened_epoch <= 0L { return None }
+  match self.tab_bindings.get(key) {
+    Some(b) if b.epoch == opened_epoch => Some(b)
+    _ => None
+  }
+}
+
+fn ChromeHost::binding_matches(self : ChromeHost, key : String, opened_epoch : Int64) -> Bool {
+  self.lookup_tab_binding(key, opened_epoch).is_some()
+}
+
+fn ChromeHost::retire_tab_binding(self : ChromeHost, key : String) -> Unit {
+  if let Some(b) = self.tab_bindings.get(key) {
+    let _ = self.tab_bindings.remove(key)
+    host_runtime::cancel(b.invalid)
+  }
+}
+
+fn ChromeHost::drop_strikes(self : ChromeHost, key : String) -> Unit {
+  self.tab_strikes.with_lock(fn(rows) { let _ = rows.remove(key) })
+}
+
+fn ChromeHost::drop_main_strikes(self : ChromeHost) -> Unit {
+  self.tab_strikes.with_lock(fn(rows) {
+    for key in rows.keys() {
+      if account_screen_parts(key).is_none() { let _ = rows.remove(key) }
+    }
+  })
+  for key in self.tab_bindings.keys() {
+    if account_screen_parts(key).is_none() { self.retire_tab_binding(key) }
+  }
+}
+
+fn ChromeHost::drop_strikes_prefix(self : ChromeHost, prefix : String) -> Unit {
+  self.tab_strikes.with_lock(fn(rows) {
+    for key in rows.keys() {
+      if key.starts_with(prefix) { let _ = rows.remove(key) }
+    }
+  })
+  for key in self.tab_bindings.keys() {
+    if key.starts_with(prefix) { self.retire_tab_binding(key) }
+  }
+}
+
+fn chrome_pid_same(pid : Int, started : Int64) -> Bool {
+  if pid <= 0 || started <= 0L || host_proc_is_live(pid) != 1 { return false }
+  match station_sys::proc_start_time_ms(pid) {
+    Some(now) => now - started < 5000L && started - now < 5000L
+    None => false
+  }
+}
+
+fn chrome_owner_check(stopping : host_runtime::CancelToken, read_stop : host_runtime::CancelToken, deadline : Int64) -> Option[ChromeTabOwnerState] {
+  if host_runtime::cancelled(stopping) { return Some(ChromeTabOwnerState::OwnerStopping) }
+  if host_runtime::cancelled(read_stop) || clock_monotonic_us() >= deadline { return Some(ChromeTabOwnerState::OwnerAborted) }
+  None
+}
+
+fn chrome_probe_check(stopping : host_runtime::CancelToken, read_stop : host_runtime::CancelToken, deadline : Int64) -> Option[ChromeTabOutcome] {
+  if host_runtime::cancelled(stopping) { return Some(ChromeTabOutcome::OutcomeStopping) }
+  if host_runtime::cancelled(read_stop) || clock_monotonic_us() >= deadline { return Some(ChromeTabOutcome::OutcomeAborted) }
+  None
+}
+
+fn chrome_strike_if_valid(strikes : Mutex[AndroidStrikes], stopping : host_runtime::CancelToken, read_stop : host_runtime::CancelToken, deadline : Int64, ended_at : Int64, opened_at : Int64) -> ChromeTabOutcome {
+  let state = strikes.lock()
+  if let Some(abort) = chrome_probe_check(stopping, read_stop, deadline) {
+    strikes.unlock()
+    return abort
+  }
+  let (next, again) = android_strike(state, ended_at, opened_at, ended_at - opened_at)
+  strikes.set(next)
+  strikes.unlock()
+  if again { ChromeTabOutcome::OutcomeAgain } else { ChromeTabOutcome::OutcomeExhausted }
+}
+
+fn ChromeHost::tab_owner(self : ChromeHost, w : World, s : Scope, key : String, target : String, owner : String, expected_ctx : String, opened_epoch : Int64, read_stop : host_runtime::CancelToken, deadline : Int64) -> ChromeTabOwnerState {
+  if let Some(stop) = chrome_owner_check(self.stopping, read_stop, deadline) { return stop }
+  if account_screen_parts(key).is_some() {
+    return match self.account_of(key) {
+      Some((acct, tid)) => {
+        if let Some(stop) = chrome_owner_check(self.stopping, read_stop, deadline) { return stop }
+        if !acct.ended && !acct.closing && acct.process.same_process() && !host_runtime::cancelled(acct.stop) && !host_runtime::cancelled(acct.process.stop) {
+          if let Some(stop) = chrome_owner_check(self.stopping, read_stop, deadline) { return stop }
+          let b = match self.lookup_tab_binding(key, opened_epoch) {
+            Some(b) => b
+            None => return ChromeTabOwnerState::OwnerGone
+          }
+          ChromeTabOwnerState::OwnerLive(acct.process.ws, host_runtime::CancelToken::any(acct.stop, acct.process.stop), self.stopping, tid, acct.context, false, acct.process.pid, acct.process.started, b.epoch, b.invalid)
+        } else {
+          if let Some(stop) = chrome_owner_check(self.stopping, read_stop, deadline) { return stop }
+          self.sweep_accounts(w, s)
+          ChromeTabOwnerState::OwnerGone
+        }
+      }
+      None => ChromeTabOwnerState::OwnerGone
+    }
+  }
+  if valid_user_screen(key) {
+    return match self.users.get(key) {
+      None => ChromeTabOwnerState::OwnerGone
+      Some(tab) => {
+        if let Some(stop) = chrome_owner_check(self.stopping, read_stop, deadline) { return stop }
+        if !tab.popup && (tab.target == "" || tab.target != target) { return ChromeTabOwnerState::OwnerSleeping }
+        if tab.popup && tab.target != target { return ChromeTabOwnerState::OwnerGone }
+        let b = match self.lookup_tab_binding(key, opened_epoch) {
+          Some(b) => b
+          None => return if tab.popup { ChromeTabOwnerState::OwnerGone } else { ChromeTabOwnerState::OwnerSleeping }
+        }
+        match self.running() {
+          None => if tab.popup { ChromeTabOwnerState::OwnerGone } else { ChromeTabOwnerState::OwnerSleeping }
+          Some(p) => {
+            if let Some(stop) = chrome_owner_check(self.stopping, read_stop, deadline) { return stop }
+            ChromeTabOwnerState::OwnerLive(p.ws, p.stop, self.stopping, target, "", !tab.popup, p.pid, p.started, b.epoch, b.invalid)
+          }
+        }
+      }
+    }
+  }
+  if valid_chrome_target(key) {
+    let b = match self.lookup_tab_binding(key, opened_epoch) {
+      Some(b) => b
+      None => return ChromeTabOwnerState::OwnerGone
+    }
+    let p = match self.running() {
+      Some(p) => p
+      None => return ChromeTabOwnerState::OwnerGone
+    }
+    if let Some(stop) = chrome_owner_check(self.stopping, read_stop, deadline) { return stop }
+    if owner != "" {
+      return match self.contexts.get(owner) {
+        Some(ctx) if ctx != "" => {
+          ChromeTabOwnerState::OwnerLive(p.ws, p.stop, self.stopping, key, ctx, false, p.pid, p.started, b.epoch, b.invalid)
+        }
+        _ => ChromeTabOwnerState::OwnerGone
+      }
+    }
+    for login_key in self.login_tabs.keys() {
+      let tab = self.login_tabs[login_key]
+      if host_runtime::cancelled(tab.life.stop) || host_runtime::cancelled(tab.stop) { continue }
+      let matched = if expected_ctx != "" { tab.context == expected_ctx } else { tab.target == key }
+      if matched {
+        return ChromeTabOwnerState::OwnerLive(p.ws, host_runtime::CancelToken::any(tab.stop, p.stop), self.stopping, key, tab.context, false, p.pid, p.started, b.epoch, b.invalid)
+      }
+    }
+    return ChromeTabOwnerState::OwnerGone
+  }
+  ChromeTabOwnerState::OwnerGone
+}
+
+fn ChromeHost::tab_probe_present(self : ChromeHost, w : World, s : Scope, key : String, target : String, owner : String, expected_ctx : String, probed_ws : String, opened_epoch : Int64, ended_at : Int64, opened_at : Int64, read_stop : host_runtime::CancelToken, deadline : Int64) -> ChromeTabOutcome {
+  if let Some(abort) = chrome_probe_check(self.stopping, read_stop, deadline) { return abort }
+  if account_screen_parts(key).is_some() {
+    return match self.account_of(key) {
+      None => ChromeTabOutcome::OutcomeGone
+      Some((acct, _)) => {
+        let alive = !acct.ended && !acct.closing && acct.process.ws == probed_ws && acct.process.same_process() && !host_runtime::cancelled(acct.stop) && !host_runtime::cancelled(acct.process.stop)
+        if let Some(abort) = chrome_probe_check(self.stopping, read_stop, deadline) { return abort }
+        if !alive {
+          if !acct.process.same_process() || acct.ended { self.sweep_accounts(w, s) }
+          return ChromeTabOutcome::OutcomeGone
+        }
+        if !self.binding_matches(key, opened_epoch) { return ChromeTabOutcome::OutcomeGone }
+        chrome_strike_if_valid(self.strikes_of(key), self.stopping, read_stop, deadline, ended_at, opened_at)
+      }
+    }
+  }
+  if valid_user_screen(key) {
+    return match self.users.get(key) {
+      None => {
+        if let Some(abort) = chrome_probe_check(self.stopping, read_stop, deadline) { return abort }
+        ChromeTabOutcome::OutcomeGone
+      }
+      Some(tab) => {
+        if let Some(abort) = chrome_probe_check(self.stopping, read_stop, deadline) { return abort }
+        if tab.target != target { return if tab.popup { ChromeTabOutcome::OutcomeGone } else { ChromeTabOutcome::OutcomeSleeping } }
+        match self.running() {
+          Some(p) if p.ws == probed_ws && self.binding_matches(key, opened_epoch) => {
+            if let Some(abort) = chrome_probe_check(self.stopping, read_stop, deadline) { return abort }
+            chrome_strike_if_valid(self.strikes_of(key), self.stopping, read_stop, deadline, ended_at, opened_at)
+          }
+          _ => {
+            if let Some(abort) = chrome_probe_check(self.stopping, read_stop, deadline) { return abort }
+            if tab.popup { ChromeTabOutcome::OutcomeGone } else { ChromeTabOutcome::OutcomeSleeping }
+          }
+        }
+      }
+    }
+  }
+  if valid_chrome_target(key) {
+    let p = match self.running() {
+      Some(p) if p.ws == probed_ws && self.binding_matches(key, opened_epoch) => p
+      _ => {
+        if let Some(abort) = chrome_probe_check(self.stopping, read_stop, deadline) { return abort }
+        return ChromeTabOutcome::OutcomeGone
+      }
+    }
+    let _ = p
+    if let Some(abort) = chrome_probe_check(self.stopping, read_stop, deadline) { return abort }
+    if owner != "" {
+      if self.contexts.get(owner) != Some(expected_ctx) || expected_ctx == "" { return ChromeTabOutcome::OutcomeGone }
+    } else {
+      let mut found = false
+      for login_key in self.login_tabs.keys() {
+        let tab = self.login_tabs[login_key]
+        if host_runtime::cancelled(tab.life.stop) || host_runtime::cancelled(tab.stop) { continue }
+        let matched = if expected_ctx != "" { tab.context == expected_ctx } else { tab.target == key }
+        if matched { found = true; break }
+      }
+      if !found { return ChromeTabOutcome::OutcomeGone }
+    }
+    return chrome_strike_if_valid(self.strikes_of(key), self.stopping, read_stop, deadline, ended_at, opened_at)
+  }
+  ChromeTabOutcome::OutcomeGone
+}
+
+fn ChromeHost::tab_missing(self : ChromeHost, key : String, target : String, probed_ws : String, read_stop : host_runtime::CancelToken, deadline : Int64) -> ChromeTabOutcome {
+  if let Some(abort) = chrome_probe_check(self.stopping, read_stop, deadline) { return abort }
+  if account_screen_parts(key).is_some() {
+    return match self.account_of(key) {
+      Some((acct, _)) if acct.process.ws == probed_ws => {
+        if let Some(abort) = chrome_probe_check(self.stopping, read_stop, deadline) { return abort }
+        let _ = self.known_targets.remove(target)
+        self.drop_strikes(key)
+        self.retire_tab_binding(key)
+        let _ = self.views.end_gone("browser:"+key)
+        self.views.forget_screen("browser:"+key)
+        self.views.changed()
+        ChromeTabOutcome::OutcomeGone
+      }
+      Some(_) => ChromeTabOutcome::OutcomeStillLive
+      None => ChromeTabOutcome::OutcomeGone
+    }
+  }
+  if valid_user_screen(key) {
+    let cur_ws = match self.running() { Some(p) => p.ws; None => "" }
+    if let Some(abort) = chrome_probe_check(self.stopping, read_stop, deadline) { return abort }
+    let (outcome, mutated, is_popup) = self.users.tabs.with_lock(fn(rows) -> (ChromeTabOutcome, Bool, Bool) {
+      if let Some(abort) = chrome_probe_check(self.stopping, read_stop, deadline) {
+        return (abort, false, false)
+      }
+      match rows.get(key) {
+        None => (ChromeTabOutcome::OutcomeGone, false, false)
+        Some(tab) => {
+          if !tab.popup && tab.target == "" { return (ChromeTabOutcome::OutcomeSleeping, false, false) }
+          if tab.target != target { return (if tab.popup { ChromeTabOutcome::OutcomeGone } else { ChromeTabOutcome::OutcomeSleeping }, false, false) }
+          if cur_ws == "" { return (if tab.popup { ChromeTabOutcome::OutcomeGone } else { ChromeTabOutcome::OutcomeSleeping }, false, false) }
+          if cur_ws != probed_ws { return (ChromeTabOutcome::OutcomeStillLive, false, false) }
+          if tab.popup {
+            let _ = rows.remove(tab.id)
+            (ChromeTabOutcome::OutcomeGone, true, true)
+          } else {
+            rows.set(tab.id, UserBrowserTab::{ ..tab, target: "" })
+            (ChromeTabOutcome::OutcomeSleeping, true, false)
+          }
+        }
+      }
+    })
+    if mutated {
+      self.drop_strikes(key)
+      self.retire_tab_binding(key)
+      if is_popup {
+        let _ = self.views.end_gone("browser:"+key)
+        self.views.forget_screen("browser:"+key)
+      } else {
+        let _ = self.users.save(self.data)
+        let _ = self.views.change_view("browser:"+key, "", "end", "")
+      }
+      self.views.changed()
+    }
+    return outcome
+  }
+  if valid_chrome_target(key) {
+    return match self.running() {
+      None => ChromeTabOutcome::OutcomeGone
+      Some(p) if p.ws != probed_ws => ChromeTabOutcome::OutcomeStillLive
+      Some(_) => {
+        if let Some(abort) = chrome_probe_check(self.stopping, read_stop, deadline) { return abort }
+        let _ = self.known_targets.remove(key)
+        self.target_meta.with_lock(fn(rows) { let _ = rows.remove(key) })
+        self.drop_strikes(key)
+        self.retire_tab_binding(key)
+        let _ = self.views.end_gone("browser:"+key)
+        self.views.forget_screen("browser:"+key)
+        self.views.changed()
+        ChromeTabOutcome::OutcomeGone
+      }
+    }
+  }
+  ChromeTabOutcome::OutcomeGone
+}
+
+fn ChromeHost::tab_probe_closed(self : ChromeHost, w : World, s : Scope, key : String, target : String, probed_ws : String, opened_epoch : Int64, read_stop : host_runtime::CancelToken, deadline : Int64) -> ChromeTabOutcome {
+  if let Some(abort) = chrome_probe_check(self.stopping, read_stop, deadline) { return abort }
+  if account_screen_parts(key).is_some() {
+    return match self.account_of(key) {
+      None => ChromeTabOutcome::OutcomeGone
+      Some((acct, _)) => {
+        if acct.process.ws != probed_ws { return ChromeTabOutcome::OutcomeGone }
+        if let Some(abort) = chrome_probe_check(self.stopping, read_stop, deadline) { return abort }
+        if !acct.ended && !acct.closing && acct.process.same_process() && !host_runtime::cancelled(acct.stop) && !host_runtime::cancelled(acct.process.stop) {
+          if !self.binding_matches(key, opened_epoch) { return ChromeTabOutcome::OutcomeGone }
+          ChromeTabOutcome::OutcomeStillLive
+        } else {
+          if let Some(abort) = chrome_probe_check(self.stopping, read_stop, deadline) { return abort }
+          self.sweep_accounts(w, s)
+          ChromeTabOutcome::OutcomeGone
+        }
+      }
+    }
+  }
+  if valid_user_screen(key) {
+    return match self.users.get(key) {
+      None => {
+        if let Some(abort) = chrome_probe_check(self.stopping, read_stop, deadline) { return abort }
+        ChromeTabOutcome::OutcomeGone
+      }
+      Some(tab) => {
+        if let Some(abort) = chrome_probe_check(self.stopping, read_stop, deadline) { return abort }
+        if !tab.popup && tab.target == "" { return ChromeTabOutcome::OutcomeSleeping }
+        if tab.target != target { return if tab.popup { ChromeTabOutcome::OutcomeGone } else { ChromeTabOutcome::OutcomeSleeping } }
+        if !self.binding_matches(key, opened_epoch) {
+          return if tab.popup { ChromeTabOutcome::OutcomeGone } else { ChromeTabOutcome::OutcomeSleeping }
+        }
+        match self.running() {
+          None => if tab.popup { ChromeTabOutcome::OutcomeGone } else { ChromeTabOutcome::OutcomeSleeping }
+          Some(p) if p.ws != probed_ws => if tab.popup { ChromeTabOutcome::OutcomeGone } else { ChromeTabOutcome::OutcomeSleeping }
+          Some(_) => ChromeTabOutcome::OutcomeStillLive
+        }
+      }
+    }
+  }
+  if valid_chrome_target(key) {
+    if !self.binding_matches(key, opened_epoch) { return ChromeTabOutcome::OutcomeGone }
+    return match self.running() {
+      None => ChromeTabOutcome::OutcomeGone
+      Some(p) if p.ws != probed_ws => ChromeTabOutcome::OutcomeGone
+      Some(_) => {
+        if let Some(abort) = chrome_probe_check(self.stopping, read_stop, deadline) { return abort }
+        ChromeTabOutcome::OutcomeStillLive
+      }
+    }
+  }
+  ChromeTabOutcome::OutcomeGone
+}
+
+fn send_browser_probe(w : World, box : host_runtime::Mailbox[BrowserCmd], stop : host_runtime::CancelToken, deadline : Int64, make : () -> BrowserCmd) -> Result[Unit, ChromeEnd] {
+  while !host_runtime::cancelled(stop) {
+    match box.try_send_checked(make) {
+      Sent => return Ok(())
+      Stopped => return Err(ChromeEnd::EndQuiet)
+      Full => {
+        let left_us = deadline - clock_monotonic_us()
+        if left_us <= 0L { return Err(ChromeEnd::EndSaid("Chrome did not list its tabs in time")) }
+        let left_ms = ((left_us + 999L) / 1000L).to_int()
+        let step = if left_ms > 25 { 25 } else { left_ms }
+        let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
+        match opened {
+          Ok(r) => {
+            // timer: bounded retry while browser mailbox is full within the 5 s probe deadline
+            let _ = r.wait(w, step)
+            r.close(w)
+          }
+          Err(_) => return Err(ChromeEnd::EndSaid("Chrome did not list its tabs in time"))
+        }
+      }
+    }
+  }
+  Err(ChromeEnd::EndQuiet)
+}
+
+fn recv_until_stop[T](reply : Channel[T], stop : host_runtime::CancelToken, deadline : Int64) -> Option[T] {
+  while !host_runtime::cancelled(stop) {
+    let left_us = deadline - clock_monotonic_us()
+    if left_us <= 0L { return None }
+    let left_ms = (left_us + 999L) / 1000L
+    let step = if left_ms > 25L { 25L } else { left_ms }
+    // timer: chunked reply wait so client disconnect or stop cancels immediately
+    match reply.recv_timeout(step) {
+      Ok(Some(value)) => return Some(value)
+      Ok(None) => return None
+      Err(_) => ()
+    }
+  }
+  None
+}
+
+fn chrome_target_listed(rows : Array[base_codec::Json], target : String, expected_ctx : String) -> Bool {
+  for row in rows {
+    if station_common::json_str_field(row, "targetId") == Some(target) && station_common::json_str_field(row, "type") == Some("page") {
+      if expected_ctx == "" || station_common::json_str_field(row, "browserContextId") == Some(expected_ctx) {
+        return true
+      }
+    }
+  }
+  false
+}
+
+fn chrome_end_reason(raw : String) -> String {
+  let (_, msg) = linux_split_reason(raw)
+  let trimmed = msg.trim()
+  if trimmed == "" { "the capture ended" } else { trimmed }
+}
+
+fn chrome_wait_proc_exit(w : World, read_stop : host_runtime::CancelToken, stopping : host_runtime::CancelToken, proc_stop : host_runtime::CancelToken, binding_invalid : host_runtime::CancelToken, pid : Int, started : Int64, deadline : Int64) -> Bool {
+  let state_stop = host_runtime::CancelToken::any(proc_stop, binding_invalid)
+  let wait_stop = host_runtime::CancelToken::any(read_stop, host_runtime::CancelToken::any(stopping, state_stop))
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, wait_stop)
+  let reactor = match opened { Ok(r) => r; Err(_) => return false }
+  let mut changed = false
+  while !host_runtime::cancelled(wait_stop) {
+    if !chrome_pid_same(pid, started) { changed = true; break }
+    let left_us = deadline - clock_monotonic_us()
+    if left_us <= 0L { break }
+    let left_ms = ((left_us + 999L) / 1000L).to_int()
+    let step = if left_ms > 25 { 25 } else { left_ms }
+    // timer: Chrome closes its DevTools socket briefly before the process exits; bounded by the 5 s probe deadline
+    let _ = reactor.wait(w, step)
+  }
+  reactor.close(w)
+  if !changed && (host_runtime::cancelled(state_stop) || !chrome_pid_same(pid, started)) { changed = true }
+  changed
+}
+
+fn chrome_probe_targets(w : World, read_stop : host_runtime::CancelToken, proc_stop : host_runtime::CancelToken, ws : String, deadline : Int64) -> ChromeTargetsProbe {
+  if host_runtime::cancelled(read_stop) { return ChromeTargetsProbe::TargetsFailed("") }
+  if host_runtime::cancelled(proc_stop) { return ChromeTargetsProbe::TargetsClosed }
+  let probe_stop = host_runtime::CancelToken::any(read_stop, proc_stop)
+  let wake = host_runtime::subscribe(probe_stop)
+  if wake < 0 {
+    return if host_runtime::cancelled(read_stop) { ChromeTargetsProbe::TargetsFailed("") }
+    else { ChromeTargetsProbe::TargetsClosed }
+  }
+  // Recheck immediately after subscribe: subscribing to an already-cancelled token still returns a valid fd.
+  if host_runtime::cancelled(read_stop) {
+    host_runtime::unsubscribe(w, probe_stop, wake)
+    return ChromeTargetsProbe::TargetsFailed("")
+  }
+  if host_runtime::cancelled(proc_stop) {
+    host_runtime::unsubscribe(w, probe_stop, wake)
+    return ChromeTargetsProbe::TargetsClosed
+  }
+  let left_ms = ((deadline - clock_monotonic_us() + 999L) / 1000L).to_int()
+  if left_ms <= 0 {
+    host_runtime::unsubscribe(w, probe_stop, wake)
+    return ChromeTargetsProbe::TargetsFailed("Chrome did not list its tabs in time")
+  }
+  let conn = ws_connect_cancel(ws, left_ms, wake)
+  if conn == 0L {
+    host_runtime::unsubscribe(w, probe_stop, wake)
+    return if host_runtime::cancelled(read_stop) { ChromeTargetsProbe::TargetsFailed("") }
+    else if host_runtime::cancelled(proc_stop) { ChromeTargetsProbe::TargetsClosed }
+    else if clock_monotonic_us() >= deadline { ChromeTargetsProbe::TargetsFailed("Chrome did not list its tabs in time") }
+    else { ChromeTargetsProbe::TargetsClosed }
+  }
+  let ask = if host_runtime::cancelled(read_stop) {
+    Err(ChromeCdpFail::Closed)
+  } else if host_runtime::cancelled(proc_stop) {
+    Err(ChromeCdpFail::Closed)
+  } else {
+    chrome_cdp_ask_by(conn, wake, "Target.getTargets", base_codec::json_obj([]), deadline, stop_if=Some(fn() -> Bool { host_runtime::cancelled(probe_stop) }))
+  }
+  host_runtime::unsubscribe(w, probe_stop, wake)
+  hc_ws_close(conn)
+  if host_runtime::cancelled(read_stop) { return ChromeTargetsProbe::TargetsFailed("") }
+  match ask {
+    Ok(doc) => match base_codec::json_get(doc, "targetInfos") {
+      Some(Arr(rows)) => ChromeTargetsProbe::TargetsOk(rows)
+      _ => ChromeTargetsProbe::TargetsFailed("Chrome did not return its targets")
+    }
+    Err(ChromeCdpFail::Closed) | Err(ChromeCdpFail::Unsent) => ChromeTargetsProbe::TargetsClosed
+    Err(ChromeCdpFail::Unanswered) => ChromeTargetsProbe::TargetsFailed("Chrome did not list its tabs in time")
+    Err(ChromeCdpFail::Refused(_)) => {
+      if host_runtime::cancelled(proc_stop) { ChromeTargetsProbe::TargetsClosed }
+      else { ChromeTargetsProbe::TargetsFailed("Chrome did not list its tabs") }
+    }
+  }
+}
+
+fn outcome_to_end(outcome : Option[ChromeTabOutcome], read_stop : host_runtime::CancelToken, persistent_user : Bool, err : String, still_live_said : String) -> ChromeEnd {
+  match outcome {
+    Some(OutcomeStopping) => ChromeEnd::EndQuiet
+    Some(OutcomeAborted) => if host_runtime::cancelled(read_stop) { ChromeEnd::EndQuiet } else { ChromeEnd::EndSaid("Chrome did not list its tabs in time") }
+    Some(OutcomeGone) => ChromeEnd::EndGone
+    Some(OutcomeSleeping) => ChromeEnd::EndFinished
+    Some(OutcomeAgain) => ChromeEnd::EndAgain
+    Some(OutcomeExhausted) => ChromeEnd::EndSaid(chrome_end_reason(err))
+    Some(OutcomeStillLive) => if still_live_said != "" { ChromeEnd::EndSaid(still_live_said) } else if persistent_user { ChromeEnd::EndFinished } else { ChromeEnd::EndGone }
+    None => if host_runtime::cancelled(read_stop) { ChromeEnd::EndQuiet } else { ChromeEnd::EndSaid("Chrome did not list its tabs in time") }
+  }
+}
+
+fn chrome_view_end(w : World, read_stop : host_runtime::CancelToken, box : host_runtime::Mailbox[BrowserCmd], key : String, target : String, owner : String, expected_ctx : String, opened_at : Int64, ended_at : Int64, opened_epoch~ : Int64 = 1L, err : String = "", by_us : Int64 = 0L) -> ChromeEnd {
+  if host_runtime::cancelled(read_stop) { return ChromeEnd::EndQuiet }
+  // timer: one 5 s deadline from when the target check starts (`ended_at` is only for strike counting).
+  let deadline = if by_us > 0L { by_us } else { clock_monotonic_us() + CHROME_END_WAIT_US }
+  let owner_reply : Channel[ChromeTabOwnerState] = Channel::new(1)
+  if let Err(end) = send_browser_probe(w, box, read_stop, deadline, fn() -> BrowserCmd {
+    BrowserCmd::ChromeTabOwner(key, target, owner, expected_ctx, opened_epoch, read_stop, deadline, owner_reply)
+  }) { return end }
+  let state = match recv_until_stop(owner_reply, read_stop, deadline) {
+    Some(state) => state
+    None => return if host_runtime::cancelled(read_stop) { ChromeEnd::EndQuiet } else { ChromeEnd::EndSaid("Chrome did not list its tabs in time") }
+  }
+  if host_runtime::cancelled(read_stop) { return ChromeEnd::EndQuiet }
+  let (ws, proc_stop, stopping, probed_target, probed_ctx, persistent_user, pid, started, opened_epoch, binding_invalid) = match state {
+    OwnerStopping => return ChromeEnd::EndQuiet
+    OwnerAborted => return if host_runtime::cancelled(read_stop) { ChromeEnd::EndQuiet } else { ChromeEnd::EndSaid("Chrome did not list its tabs in time") }
+    OwnerGone => return ChromeEnd::EndGone
+    OwnerSleeping => return ChromeEnd::EndFinished
+    OwnerLive(ws, proc_stop, stopping, tid, ctx, persistent, pid, started, epoch, invalid) => (ws, proc_stop, stopping, tid, ctx, persistent, pid, started, epoch, invalid)
+  }
+  let wait_stop = host_runtime::CancelToken::any(read_stop, stopping)
+  match chrome_probe_targets(w, wait_stop, proc_stop, ws, deadline) {
+    TargetsFailed(why) => {
+      if host_runtime::cancelled(wait_stop) { ChromeEnd::EndQuiet }
+      else { ChromeEnd::EndSaid(if why == "" { "Chrome did not list its tabs" } else { why }) }
+    }
+    TargetsClosed => {
+      if host_runtime::cancelled(wait_stop) { return ChromeEnd::EndQuiet }
+      let ask_closed = fn() -> Result[Option[ChromeTabOutcome], ChromeEnd] {
+        let closed_reply : Channel[ChromeTabOutcome] = Channel::new(1)
+        send_browser_probe(w, box, wait_stop, deadline, fn() -> BrowserCmd {
+          BrowserCmd::ChromeTabProbeClosed(key, probed_target, ws, opened_epoch, wait_stop, deadline, closed_reply)
+        })?
+        Ok(recv_until_stop(closed_reply, wait_stop, deadline))
+      }
+      let first = match ask_closed() { Ok(o) => o; Err(end) => return end }
+      if first is Some(OutcomeStillLive) && pid > 0 && started > 0L {
+        let woke = chrome_wait_proc_exit(w, read_stop, stopping, proc_stop, binding_invalid, pid, started, deadline)
+        if host_runtime::cancelled(wait_stop) { return ChromeEnd::EndQuiet }
+        if woke {
+          let second = match ask_closed() { Ok(o) => o; Err(end) => return end }
+          return outcome_to_end(second, wait_stop, persistent_user, err, "Chrome did not list its tabs")
+        }
+      }
+      outcome_to_end(first, wait_stop, persistent_user, err, "Chrome did not list its tabs")
+    }
+    TargetsOk(rows) => {
+      if host_runtime::cancelled(wait_stop) { return ChromeEnd::EndQuiet }
+      if chrome_target_listed(rows, probed_target, probed_ctx) {
+        let present_reply : Channel[ChromeTabOutcome] = Channel::new(1)
+        if let Err(end) = send_browser_probe(w, box, wait_stop, deadline, fn() -> BrowserCmd {
+          BrowserCmd::ChromeTabProbePresent(key, probed_target, owner, probed_ctx, ws, opened_epoch, ended_at, opened_at, wait_stop, deadline, present_reply)
+        }) { return end }
+        outcome_to_end(recv_until_stop(present_reply, wait_stop, deadline), wait_stop, persistent_user, err, "")
+      } else {
+        let missing_reply : Channel[ChromeTabOutcome] = Channel::new(1)
+        if let Err(end) = send_browser_probe(w, box, wait_stop, deadline, fn() -> BrowserCmd {
+          BrowserCmd::ChromeTabMissing(key, probed_target, ws, wait_stop, deadline, missing_reply)
+        }) { return end }
+        outcome_to_end(recv_until_stop(missing_reply, wait_stop, deadline), wait_stop, persistent_user, err, "")
+      }
+    }
+  }
+}
+
+fn chrome_finish_view(w : World, link : SocketStream, box : host_runtime::Mailbox[BrowserCmd], key : String, target : String, owner : String, expected_ctx : String, opened_epoch : Int64, words : host_upkeep::Words, err : String, timing : ViewTiming, by_us : Int64 = 0L) -> Result[Unit, String] {
+  let broken = host_runtime::cancelled(link.stop) || link.eof || timing.writer_failed.load() > 0
+  if broken { return Err(err) }
+  let done = host_runtime::CancelToken::new()
+  let left = host_runtime::CancelToken::new()
+  let read_stop = host_runtime::CancelToken::any(link.stop, left)
+  let fd = link.fd
+  let stop = link.stop
+  let mut end = ChromeEnd::EndQuiet
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { watch_link_eof(w, fd, stop, done, left) })
+    let at = if timing.ended_at > 0L { timing.ended_at } else { clock_monotonic_us() }
+    end = chrome_view_end(w, read_stop, box, key, target, owner, expected_ctx, timing.opened_at, at, opened_epoch=opened_epoch, err=err, by_us=by_us)
+    host_runtime::cancel(done)
+  })
+  if host_runtime::cancelled(read_stop) { return Err(err) }
+  match end {
+    EndQuiet => Err(err)
+    EndGone => link.write(w, screen_ended("gone"))
+    EndFinished => link.write(w, screen_ended("finished"))
+    EndAgain => {
+      host_upkeep::station_log_info(w, "screens", "a screen view's capture ended; the client opens it again", [("screen", base_codec::json_str("browser:"+key)), ("why", base_codec::json_str(chrome_end_reason(err)))])
+      Ok(())
+    }
+    EndSaid(said) => {
+      host_upkeep::station_log_warn(w, "screens", "a screen view's capture ended", [("screen", base_codec::json_str("browser:"+key)), ("why", base_codec::json_str(said))])
+      link.write(w, screen_ended(words.tr("station.screen.failed", [("said", said)])))
+    }
+  }
+}

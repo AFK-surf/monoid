@@ -1,3 +1,4 @@
+import "station_common"
 import "host_native"
 import "base_codec"
 import "crypto"
@@ -38,6 +39,28 @@ fn answered(reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -
   }
 }
 
+fn resolve_remote_path_for(is_win : Bool, cwd : String, p : String) -> String {
+  let abs = station_sys::resolve_under_for(is_win, cwd, p)
+  nodepath::join(if is_win { "\\" } else { "/" }, [abs])
+}
+
+// Strip only the workspace prefix. Leave any ".." for transfer_path_at to reject.
+fn station_file_rel_for(is_win : Bool, root : String, local : String) -> Result[String, String] {
+  if !station_sys::is_abs_path_for(is_win, local) { return Ok(local) }
+  let base = if is_win { root.replace("\\", "/") } else { root }
+  let path = if is_win { local.replace("\\", "/") } else { local }
+  let mut end = base.length()
+  while end > 0 && base.code_unit_at(end - 1) == 47 { end = end - 1 }
+  let prefix = base.slice(0, end) + "/"
+  let inside = if is_win {
+    station_common::ascii_lower(path).starts_with(station_common::ascii_lower(prefix))
+  } else {
+    path.starts_with(prefix)
+  }
+  if !inside { return Err("local file must be inside this session workspace") }
+  Ok(path.slice(prefix.length(), path.length()))
+}
+
 fn is_link(path : String) -> Bool { station_sys::readlink(path).is_some() }
 
 // A path under `root` for a transfer (jobs/remote.ts `filePath`): relative, without `.` or `..`, and no link at
@@ -50,7 +73,7 @@ fn transfer_path(root : String, relative : String, create : Bool) -> Result[Stri
 // as links, dirsync.ts `patchOf`); every step before it still none.
 fn transfer_path_at(root : String, relative : String, create : Bool, last_link : Bool) -> Result[String,String] {
   if is_link(root) { return Err("transfer root is a symbolic link") }
-  if relative.starts_with("/") { return Err("file path must be relative, without . or ..") }
+  if station_sys::is_abs_path(relative) { return Err("file path must be relative, without . or ..") }
   let parts : Array[String] = []
   let given = relative.split("/")
   for i in 0..<given.length() {
@@ -132,7 +155,7 @@ fn log_tail(path : String, lines : Int) -> String {
 }
 
 fn Remoting::places(self : Remoting) -> station_sessions_host::PlacesPort {
-  let home = match self.w { Some(ww) => env_get(ww, "HOME").unwrap_or(""); None => "" }
+  let home = match self.w { Some(_) => station_sys::env_homedir(); None => "" }
   let is_mac = station_sys::os_name() == "darwin"
   station_sessions_host::PlacesPort::{check_directory:fn(path : String, reply : (Result[Unit,station_sessions_host::PlaceError]) -> Unit) -> Unit {
     let waits = match self.place_waits {
@@ -192,7 +215,7 @@ fn Remoting::remote_ports(self : Remoting) -> station_sessions_host::RemoteHostP
       self.ask(ws,station,base_codec::json_obj(fields),None,answered(reply),no_bytes=on_no_bytes)
     },
     tree_bytes:fn(path : String, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
-      self.remote_tree("treeBytes", path, reply)
+      self.remote_tree("treeBytes", path, false, reply)
     },
     workspace_size:fn(path : String, limit : Int64, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
       let pool = self.trees.pool
@@ -228,7 +251,7 @@ fn Remoting::remote_node(self : Remoting, op : String, args : Array[base_codec::
       if station=="" && (match base_codec::json_get(req,"method") { Some(Str("peers")) => true; _ => false }) {
         // The transport's roster of the workspace (peer.ts `roster`).
         match self.plane {
-          Some(p) => { let _ = p.roster_to(ws,self.pending(answered(reply))) }
+          Some(p) => { let _ = p.try_roster_to(ws,self.pending(answered(reply))) }
           None => reply(Ok(base_codec::json_obj([("workspace",base_codec::json_str("")),("stations",base_codec::json_arr([])),("current",base_codec::json_bool(false))])))
         }
         return
@@ -237,7 +260,7 @@ fn Remoting::remote_node(self : Remoting, op : String, args : Array[base_codec::
     }
     "cloudState" => reply(Ok(self.cloud_state()))
     "listStations" => match self.plane {
-      Some(p) => { let _ = p.roster_to(match arg_str(args,0) { "" => None; w => Some(w) },self.pending(answered(reply))) }
+      Some(p) => { let _ = p.try_roster_to(match arg_str(args,0) { "" => None; w => Some(w) },self.pending(answered(reply))) }
       None => reply(Err(rpc_err("this station is not on the mesh")))
     }
     "sandboxes" => {
@@ -260,6 +283,7 @@ fn Remoting::remote_node(self : Remoting, op : String, args : Array[base_codec::
           Some(below) => match (self.disk_fn)() { Some(sp) => sp.free < below; None => false }
           None => self.disk_low()
         }
+        if self.relieve_below.is_some() { self.note_upkeep_progress() }
         reply(Ok(base_codec::json_bool(low)))
         return
       }
@@ -284,13 +308,19 @@ fn Remoting::remote_node(self : Remoting, op : String, args : Array[base_codec::
     "seen" => reply(Ok(self.note_room_seen(arg_str(args,0),arg_str(args,1),arg_str(args,2))))
     "seenAt" => reply(Ok(match self.seen_at.get(arg_str(args,0)) { Some(t) => base_codec::json_int64(t); None => base_codec::json_null() }))
     "forgetSeen" => { let _ = self.seen_at.remove(arg_str(args,0)); let _ = self.seen_written.remove(arg_str(args,0)); reply(Ok(base_codec::json_null())) }
-    "closeRoom" => reply(Ok(self.close_room(arg_str(args,0),arg(args,1),arg(args,2))))
-    "removeTask" | "removeMirror" | "treeBytes" | "roomInfo" => self.remote_tree(op, arg_str(args,0), reply)
+    "closeRoom" => {
+      self.note_upkeep_progress()
+      reply(Ok(self.close_room(arg_str(args,0),arg(args,1),arg(args,2))))
+    }
+    "removeTask" | "removeMirror" | "treeBytes" | "roomInfo" => {
+      let upkeep = arg(args, 1) is base_codec::Json::Bool(true)
+      self.remote_tree(op, arg_str(args, 0), upkeep, reply)
+    }
     "notify" => { self.notify(arg_str(args,0),arg_str(args,1)); reply(Ok(base_codec::json_null())) }
     "resolve" => {
       let p = arg_str(args,0)
-      let abs = if p.starts_with("/") { p } else { station_sys::getcwd().unwrap_or("/")+"/"+p }
-      reply(Ok(base_codec::json_str(nodepath::join("/",[abs]))))
+      let resolved = resolve_remote_path_for(station_sys::os_name() == "win32", station_sys::getcwd().unwrap_or("/"), p)
+      reply(Ok(base_codec::json_str(resolved)))
     }
     "filePut" => self.file_put(arg_str(args,0),arg(args,1),reply)
     "fileGet" => self.file_get(arg_str(args,0),arg(args,1),reply)
@@ -320,7 +350,7 @@ fn Remoting::seen(self : Remoting, workspace : String, peer : String, session : 
         let _ = hosts.actors.call_raw("#remote","writeSession",[
           base_codec::json_str(workspace),base_codec::json_str(peer),base_codec::json_str(session),
           base_codec::json_get(seen,"now").unwrap_or(base_codec::json_null()),
-        ],None,fn(_ : Result[base_codec::Json,String]) -> Unit { () })
+        ], fn(_ : Result[base_codec::Json,String]) -> Unit { () })
       }
       None => ()
     }
@@ -478,7 +508,10 @@ fn Remoting::file_get(self : Remoting, path : String, req : base_codec::Json, re
 // (jobs/remote.ts `stationFile`).
 fn Remoting::station_file(self : Remoting, station : String, request : base_codec::Json, args : base_codec::Json, root : String, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
   let local = match base_codec::json_get(args,"local") { Some(Str(s)) => s; _ => "" }
-  let rel = if local.starts_with(root+"/") { local.slice(root.length()+1,local.length()) } else if local.starts_with("/") { reply(Err(rpc_err("local file must be inside this session workspace"))); return } else { local }
+  let rel = match station_file_rel_for(station_sys::os_name() == "win32", root, local) {
+    Ok(r) => r
+    Err(e) => { reply(Err(rpc_err(e))); return }
+  }
   let download = match base_codec::json_get(args,"direction") { Some(Str("download")) => true; _ => false }
   let path = match transfer_path(root,rel,download) { Ok(p) => p; Err(e) => { reply(Err(rpc_err(e))); return } }
   let fields = match request { Obj(f) => f; _ => [] }

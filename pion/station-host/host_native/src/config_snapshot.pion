@@ -37,13 +37,46 @@ pub enum StationFile {
 
 let CONFIG_GEN : AtomicInt = AtomicInt::new(0)
 let CLOUD_GEN : AtomicInt = AtomicInt::new(0)
+let MESH_GEN : AtomicInt = AtomicInt::new(0)
 
 pub fn config_generation() -> Int { CONFIG_GEN.load() }
+pub fn mesh_generation() -> Int { MESH_GEN.load() }
 pub fn invalidate_config() -> Unit { let _ = CONFIG_GEN.fetch_add(1) }
 
-fn cloud_changed(path : String) -> Unit {
+fn normalize_slashes(path : String) -> String {
+  if !path.contains("\\") { return path }
+  let out = StringBuilder::new()
+  let mut i = 0
+  while i < path.length() {
+    let ch = path.code_unit_at(i)
+    if ch == 92 { out.write_string("/") } else { out.write_string(path.slice(i, i + 1)) }
+    i = i + 1
+  }
+  out.to_string()
+}
+
+pub fn is_mesh_state_file(path : String) -> Bool {
+  let p = normalize_slashes(path)
+  if p.ends_with("/mesh/cloud.json") ||
+  p.ends_with("/mesh/lock.json") ||
+  p.ends_with("/mesh/lock.json.off") ||
+  p.ends_with("/mesh/lock-pending.json") ||
+  p.ends_with("/mesh/person-chains.json") {
+    return true
+  }
+  if p.contains("/mesh/locks/") && (p.ends_with(".json") || p.ends_with(".json.off")) {
+    return true
+  }
+  // (read every 200 ms by the rig sync, written by the rig grants' and downgrade's own writers)
+  p.ends_with("/rig/grants.json")
+}
+
+pub fn cloud_changed(path : String) -> Unit {
   if path.ends_with("/cloud.json") || path.ends_with("\\cloud.json") || path == "cloud.json" {
     let _ = CLOUD_GEN.fetch_add(1)
+  }
+  if is_mesh_state_file(path) || path.contains("/mesh/") || path.contains("\\mesh\\") {
+    let _ = MESH_GEN.fetch_add(1)
   }
 }
 
@@ -55,6 +88,9 @@ pub struct StationSnapshot {
   pub home_gen : Int64
   pub stamp : String
   pub telemetry_logs_enabled : Bool
+  pub station : String
+  pub workspace : String
+  pub removed : Bool
 }
 
 fn snapshot_string(doc : base_codec::Json, key : String) -> String {
@@ -77,6 +113,9 @@ fn project_snapshot(raw : String, stamp : String = "") -> StationSnapshot {
       home_gen: station_cloud::disk_home_gen(doc),
       stamp: stamp,
       telemetry_logs_enabled: snapshot_telemetry_logs_enabled(doc),
+      station: snapshot_string(doc, "station"),
+      workspace: snapshot_string(doc, "workspace"),
+      removed: station_cloud::disk_removed(doc),
     }
     Err(_) => StationSnapshot::{
       raw: raw,
@@ -85,6 +124,9 @@ fn project_snapshot(raw : String, stamp : String = "") -> StationSnapshot {
       home_gen: 0L,
       stamp: stamp,
       telemetry_logs_enabled: true,
+      station: "",
+      workspace: "",
+      removed: false,
     }
   }
 }
@@ -96,7 +138,8 @@ struct SnapshotSlot {
 
 let SNAPSHOTS : Mutex[Map[String, SnapshotSlot]] = Mutex::new(Map::new())
 
-fn stable_fingerprint(path : String) -> Result[Option[String], String] {
+// `file_fingerprint`, an error too for a file changed so lately that a next change might leave the same one.
+pub fn stable_fingerprint(path : String) -> Result[Option[String], String] {
   fingerprint(path, true)
 }
 
@@ -122,19 +165,17 @@ fn strict_snapshot(
   // Under churn fall back to a strict read with its original error classification.
   for _ in 0..<2 {
     let before = match snapshot_stamp(path, generation, probe) { Some(s) => s; None => break }
-    let slots = SNAPSHOTS.lock()
-    let cached = slots.get(key)
-    SNAPSHOTS.unlock()
+    let cached = SNAPSHOTS.with_lock(fn(slots) { slots.get(key) })
     match cached { Some(slot) if slot.stamp == before => return Ok(slot.value); _ => () }
     let raw_text = read()?.to_string()
     match snapshot_stamp(path, generation, probe) {
       Some(after) if after == before => {
         if raw_text.length() <= 1048576 {
           let value = project_snapshot(raw_text, stamp=before)
-          let next = SNAPSHOTS.lock()
-          if next.length() >= 16 && next.get(key).is_none() { next.clear() }
-          next.set(key, SnapshotSlot::{ stamp: before, value: value })
-          SNAPSHOTS.unlock()
+          SNAPSHOTS.with_lock(fn(next) {
+            if next.length() >= 16 && next.get(key).is_none() { next.clear() }
+            next.set(key, SnapshotSlot::{ stamp: before, value: value })
+          })
           return Ok(value)
         }
         return Ok(project_snapshot(raw_text, stamp=""))
@@ -155,12 +196,108 @@ pub fn cloud_home_gen(path : String) -> Int64 {
   match station_snapshot(StationFile::Cloud, path) { Ok(s) => s.home_gen; Err(_) => 0L }
 }
 
+pub fn home_workspace_gen(data : String) -> Int64 {
+  station_cloud::merged_home_gen(data, cloud_home_gen(station_cloud::state_path(data)))
+}
+
 pub fn config_snapshot(data : String) -> Result[StationSnapshot, station_sys::StrictReadErr] {
   station_snapshot(StationFile::Config, data + "/config.json")
 }
 
 pub fn cloud_snapshot(data : String) -> Result[StationSnapshot, station_sys::StrictReadErr] {
   station_snapshot(StationFile::Cloud, data + "/mesh/cloud.json")
+}
+
+pub fn cloud_station_id(data : String) -> String {
+  match cloud_snapshot(data) {
+    Ok(s) => s.station
+    Err(_) => ""
+  }
+}
+
+pub fn cloud_home_workspace(data : String) -> Option[String] {
+  match cloud_snapshot(data) {
+    Ok(s) if s.workspace != "" && !s.removed => Some(s.workspace)
+    _ => None
+  }
+}
+
+struct MeshTextSlot {
+  stamp : String
+  text : String
+}
+
+let MESH_TEXT_CACHE : Mutex[Map[String, MeshTextSlot]] = Mutex::new(Map::new())
+let MESH_TEXT_CACHE_MAX_ENTRIES : Int = 64
+let MESH_TEXT_CACHE_MAX_BYTES : Int = 4194304
+
+fn optional_mesh_text_with(
+  path : String,
+  read : (String) -> Result[Option[String], String],
+  probe : (String) -> Result[Option[String], String] = stable_fingerprint,
+) -> Result[Option[String], String] {
+  for _ in 0..<2 {
+    let gen_before = MESH_GEN.load()
+    match probe(path) {
+      Ok(None) => {
+        if MESH_GEN.load() != gen_before { continue }
+        return Ok(None)
+      }
+      Ok(Some(fp)) => {
+        if MESH_GEN.load() != gen_before { continue }
+        let stamp = gen_before.to_string() + ":" + fp
+        let cached = MESH_TEXT_CACHE.with_lock(fn(slots) { slots.get(path) })
+        match cached {
+          Some(slot) if slot.stamp == stamp => return Ok(Some(slot.text))
+          _ => ()
+        }
+        match read(path) {
+          Err(e) => return Err(e)
+          Ok(None) => return Ok(None)
+          Ok(Some(text)) => {
+            match probe(path) {
+              Ok(Some(fp_after)) if fp_after == fp && MESH_GEN.load() == gen_before => {
+                if text.length() <= MESH_TEXT_CACHE_MAX_BYTES {
+                  MESH_TEXT_CACHE.with_lock(fn(slots) {
+                    if slots.length() >= MESH_TEXT_CACHE_MAX_ENTRIES && slots.get(path).is_none() {
+                      slots.clear()
+                    }
+                    slots.set(path, MeshTextSlot::{ stamp: stamp, text: text })
+                  })
+                }
+                return Ok(Some(text))
+              }
+              _ => ()
+            }
+          }
+        }
+      }
+      Err(_) => break
+    }
+  }
+  read(path)
+}
+
+pub fn optional_mesh_text(path : String) -> Result[Option[String], String] {
+  optional_mesh_text_with(path, read_text_strict)
+}
+
+// A cloud store's `exists`: one `lstat`, false only for a file that is not there; a link, a directory, a denied or
+// failed look says it is (fail-closed: a store never takes an unreadable lock file for none and writes over it).
+pub fn cloud_exists_strict(path : String) -> Bool {
+  match file_fingerprint(path) { Ok(None) => false; _ => true }
+}
+
+pub fn mesh_file_exists(w : World, path : String) -> Bool {
+  if is_mesh_state_file(path) {
+    match file_fingerprint(path) {
+      Ok(None) => false
+      Ok(Some(_)) => true
+      Err(_) => fs_exists(w, path)
+    }
+  } else {
+    fs_exists(w, path)
+  }
 }
 
 // Shared JSON readers also load files unrelated to the station. Only select
@@ -174,7 +311,16 @@ fn station_document(path : String) -> Option[StationFile] {
 pub fn station_disk_text(path : String) -> Result[String, String] {
   match station_document(path) {
     Some(kind) => match station_snapshot(kind, path) { Ok(s) => Ok(s.raw); Err(_) => Err("cannot read " + path) }
-    None => match station_sys::read_file_strict(path) { Ok(b) => Ok(b.to_string()); Err(_) => Err("cannot read " + path) }
+    None => {
+      if is_mesh_state_file(path) {
+        match optional_mesh_text(path) {
+          Ok(Some(s)) => return Ok(s)
+          Ok(None) => return Err("cannot read " + path)
+          Err(_) => ()
+        }
+      }
+      match station_sys::read_file_strict(path) { Ok(b) => Ok(b.to_string()); Err(_) => Err("cannot read " + path) }
+    }
   }
 }
 
@@ -183,7 +329,17 @@ pub fn station_text(w : World, path : String, config_override : Bool = false) ->
   let file = if config_override { Some(StationFile::Config) } else { station_document(path) }
   match file {
     Some(kind) => match station_snapshot(kind, path) { Ok(s) => Ok(s.raw); Err(_) => fs_read(w, path) }
-    None => fs_read(w, path)
+    None => {
+      // (a mesh file that cannot be read for another reason is read as before, with its own error)
+      if is_mesh_state_file(path) {
+        match optional_mesh_text(path) {
+          Ok(Some(s)) => return Ok(s)
+          Ok(None) => return Err("ENOENT: " + path)
+          Err(_) => ()
+        }
+      }
+      fs_read(w, path)
+    }
   }
 }
 

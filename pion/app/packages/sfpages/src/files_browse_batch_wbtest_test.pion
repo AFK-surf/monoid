@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sfbase"
 import "sffixture"
@@ -112,7 +113,7 @@ test "browse_after remove caches per-folder index, keeps first duplicate, and sk
     batch_dv_json("y.txt", 55.0),
   ])
   let src = batch_browse_source(folders, "a", [])
-  let removed : Array[(sfbase::DriveAt, sfbase::DvEntry)] = []
+  let removed : Array[(sfbase::DriveAt, core_bus::TypedDriveEntry)] = []
   let b = Browse::{
     key: "batch-remove-test",
     owner: "page",

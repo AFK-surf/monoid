@@ -1,5 +1,7 @@
 import "collections"
+import "desktop_tokens"
 import "dmath"
+import "invar_icons"
 import "paint"
 import "pixels"
 import "signals"
@@ -12,7 +14,7 @@ import "view"
 // arcs are ink and the rest a faint track; past six stations the arcs join into one bar filled to the share online. A
 // station whose link is on its way follows the online ones, its arc breathing. A station failing drops out of the ring
 // into the open slot as a red dot (two at most). The robot blinks one eye while one station works and both while more
-// do; with the device itself offline it sleeps and the whole fades. Drawn as a picture (picture.mbt), one each state.
+// do; with the device itself offline it sleeps and the whole fades. Met or chosen it nods with a blink, once. Drawn as a picture (picture.mbt), one each state.
 
 ///|
 /// What the glyph draws (the core's `glyph` of the chats' list): stations online, those not (`connecting` of them on
@@ -46,10 +48,16 @@ struct GlyphArc {
 }
 
 ///|
-/// Where every part goes: the arcs, and the red dots' angles.
-fn glyph_layout(g : GlyphCounts) -> (Array[GlyphArc], Array[Double]) {
+/// The ring's line `size` across, in units of the 24 box: the pen Invar's icons beside it are drawn with.
+fn glyph_pen(size : Double) -> Double {
+  invar_icons::invar_pen(invar_icon_pen, size) * 24.0 / size
+}
+
+///|
+/// Where every part goes: the arcs, drawn `pen` wide, and the red dots' angles.
+fn glyph_layout(g : GlyphCounts, pen : Double) -> (Array[GlyphArc], Array[Double]) {
   let pi = 3.141592653589793
-  let gap_deg = (1.7 + 1.8) / glyph_r * 180.0 / pi
+  let gap_deg = (1.7 + pen) / glyph_r * 180.0 / pi
   let ring = g.online + g.dim
   let connecting = if g.connecting < 0 {
     0
@@ -103,7 +111,37 @@ fn ring_at(deg : Double, r : Double) -> (Double, Double) {
 
 ///|
 fn num(x : Double) -> String {
-  dmath::format_double_shortest((dmath::round_half_up((x * 1000.0)) / 1000.0))
+  let out = StringBuilder()
+  write_thousandths(out, x)
+  out.to_string()
+}
+
+///|
+/// Writes `x` to its nearest thousandth, no digit more than it takes ("-0.5", "12"): dmath::format_double_shortest's
+/// words for it, written from the whole number of thousandths (an icon is a hundred of them; the shortest digits of any
+/// double are searched for, these are known).
+fn write_thousandths(out : StringBuilder, x : Double) -> Unit {
+  let k = dmath::round_half_up(x * 1000.0)
+  if k == 0.0 || !(k.abs() < 1.0e9) {
+    out.write_string(dmath::format_double_shortest(k / 1000.0))
+    return
+  }
+  let mut n = k.to_int()
+  if n < 0 {
+    out.write_string("-")
+    n = -n
+  }
+  out.write_string((n / 1000).to_string())
+  let mut rest = n % 1000
+  if rest > 0 {
+    out.write_string(".")
+    let mut unit = 100
+    while rest > 0 {
+      out.write_string((rest / unit).to_string())
+      rest = rest % unit
+      unit = unit / 10
+    }
+  }
 }
 
 ///|
@@ -144,7 +182,7 @@ fn faded(color : Int64, k : Double) -> Int64 {
 ///|
 /// Vertical shift in the 24-unit box so the glyph's rendered ink (open-bottom arcs, failing dots, and robot body) sits
 /// vertically centered at y = 12.0 inside tabs and bars.
-fn glyph_center_dy(arcs : Array[GlyphArc], dots : Array[Double]) -> Double {
+fn glyph_center_dy(arcs : Array[GlyphArc], dots : Array[Double], pen : Double) -> Double {
   let mut y_min = 7.9
   let mut y_max = 16.1
   let include_y = fn(y : Double, pad : Double) {
@@ -156,11 +194,11 @@ fn glyph_center_dy(arcs : Array[GlyphArc], dots : Array[Double]) -> Double {
     }
   }
   for a in arcs {
-    include_y(ring_at(a.from, glyph_r).1, 0.9)
-    include_y(ring_at(a.to, glyph_r).1, 0.9)
+    include_y(ring_at(a.from, glyph_r).1, pen / 2.0)
+    include_y(ring_at(a.to, glyph_r).1, pen / 2.0)
     for deg in [0.0, 180.0, 360.0, 540.0] {
       if deg >= a.from && deg <= a.to {
-        include_y(ring_at(deg, glyph_r).1, 0.9)
+        include_y(ring_at(deg, glyph_r).1, pen / 2.0)
       }
     }
   }
@@ -187,6 +225,10 @@ fn glyph_layer(d : String, fill : Int64, stroke : Int64, width : Double, even_od
 // moved to 00_init_order.pion: glyph_breath_period
 
 ///|
+/// The robot's nod as it is met, in ms.
+let glyph_nod_ms : Double = 560.0
+
+///|
 /// How open the robot's eyes are `t` ms into the blink's loop (2.6 s, shut at 93%: down over 130 ms, up over 182), to a
 /// tenth.
 fn glyph_eye(t : Double) -> Double {
@@ -198,6 +240,17 @@ fn glyph_eye(t : Double) -> Double {
 }
 
 ///|
+/// How open the robot's eyes are and how far its head is down, in units of the 24 box, `t` of the way through its nod
+/// (0 and 1: at rest): the eyes shut as it goes down and open again as it comes up.
+fn glyph_nod_at(t : Double) -> (Double, Double) {
+  if t <= 0.0 || t >= 1.0 {
+    return (1.0, 0.0)
+  }
+  let part = fn(from : Double, to : Double) { standard_at((t - from) / (to - from)) }
+  (1.0 - 0.9 * (part(0.08, 0.34) - part(0.46, 0.76)), 1.2 * (part(0.0, 0.38) - part(0.44, 1.0)))
+}
+
+///|
 /// How much of a breathing arc shows `f` of the way round its breath (between the track's and 85%, to a twentieth).
 fn glyph_breath_at(f : Double) -> Double {
   let p = f * 2.0
@@ -206,11 +259,11 @@ fn glyph_breath_at(f : Double) -> Double {
 }
 
 ///|
-/// What the glyph draws with its eyes `eye` open (`still`: motion reduced): its layers but a breathing arc's, the
-/// breathing arcs' apart, whether one breathes.
-fn glyph_drawn(g : GlyphCounts, eye : Double, still : Bool, tint : Int64, red : Int64) -> (Array[pixels::VectorPath], Array[pixels::VectorPath], Bool) {
-  let (arcs, dots) = glyph_layout(g)
-  let ty = glyph_center_dy(arcs, dots)
+/// What the glyph draws, its ring `pen` wide, with its eyes `eye` open (`still`: motion reduced) and `nod`, both its eyes
+/// and its head (glyph_nod_at): its layers but a breathing arc's, the breathing arcs' apart, whether one breathes.
+fn glyph_drawn(g : GlyphCounts, pen : Double, eye : Double, nod : (Double, Double), still : Bool, tint : Int64, red : Int64) -> (Array[pixels::VectorPath], Array[pixels::VectorPath], Bool) {
+  let (arcs, dots) = glyph_layout(g, pen)
+  let ty = glyph_center_dy(arcs, dots, pen)
   let blinking = if g.asleep { 0 } else { g.working }
   let breathing = collections::arr_iter(arcs).any(fn(a) { a.pulse }) && !still
   let whole = if g.asleep { 0.4 } else { 1.0 }
@@ -218,11 +271,11 @@ fn glyph_drawn(g : GlyphCounts, eye : Double, still : Bool, tint : Int64, red : 
   let breaths : Array[pixels::VectorPath] = []
   for a in arcs {
     if a.pulse && breathing {
-      breaths.push(glyph_layer(arc_path(a.from, a.to), 0L, faded(tint, whole), 1.8, ty=ty))
+      breaths.push(glyph_layer(arc_path(a.from, a.to), 0L, faded(tint, whole), pen, ty=ty))
       continue
     }
     let k = if a.lit { 1.0 } else if a.pulse { 0.5 } else { glyph_track }
-    layers.push(glyph_layer(arc_path(a.from, a.to), 0L, faded(tint, k * whole), 1.8, ty=ty))
+    layers.push(glyph_layer(arc_path(a.from, a.to), 0L, faded(tint, k * whole), pen, ty=ty))
   }
   for d in dots {
     let (x, y) = ring_at(d, glyph_r)
@@ -237,11 +290,11 @@ fn glyph_drawn(g : GlyphCounts, eye : Double, still : Bool, tint : Int64, red : 
     }
   } else {
     for i, x in [10.3, 13.7] {
-      let ry = 1.25 * (if blinking >= (if i == 1 { 1 } else { 2 }) { eye } else { 1.0 })
+      let ry = 1.25 * dmin(nod.0, if blinking >= (if i == 1 { 1 } else { 2 }) { eye } else { 1.0 })
       body.write_string(" " + ellipse_path(x, 12.0, 1.1, ry))
     }
   }
-  layers.push(glyph_layer(body.to_string(), faded(tint, whole), 0L, 0.0, even_odd=true, ty=ty))
+  layers.push(glyph_layer(body.to_string(), faded(tint, whole), 0L, 0.0, even_odd=true, ty=ty + nod.1))
   (layers, breaths, breathing)
 }
 
@@ -249,10 +302,12 @@ fn glyph_drawn(g : GlyphCounts, eye : Double, still : Bool, tint : Int64, red : 
 /// The stations' glyph (station_glyph's) as a node in `parent`, `size` square, as `g` says the stations are now, in
 /// `tint` (failing ones' dots in `red`): its eyes blinking on the resident clock's steps while a station works, a link
 /// on its way breathing over it (View::cycle_resident: drawn anew only at each step, nothing built again); still with
-/// motion reduced. Its node.
+/// motion reduced. As `plays` comes on the robot nods once with a blink, to its end (never as it is made with `plays` on
+/// already, nor asleep), as the icons beside it act (moving_icon_node). Its node.
 
-pub fn station_glyph_node(parent : view::View, g : () -> GlyphCounts, size : Double, tint : () -> Int64, red : () -> Int64, loc~ : String = "") -> view::View {
+pub fn station_glyph_node(parent : view::View, g : () -> GlyphCounts, size : Double, tint : () -> Int64, red : () -> Int64, plays? : () -> Bool, loc~ : String = "") -> view::View {
   let made : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let pen = glyph_pen(size)
   parent.box(made_for=loc, fn(v) {
     made.v = Some(v)
     // (the counts, read again as what `g` reads changes, and what draws them woken only where they come out otherwise)
@@ -268,9 +323,17 @@ pub fn station_glyph_node(parent : view::View, g : () -> GlyphCounts, size : Dou
         1.0
       }
     }, same=fn(a, b) { a == b }, loc="src/controls/glyph.pion@ui")
-    let drawn = fn() { glyph_drawn(g(), eye.get(), ui::reduced_motion(), tint(), red()) }
+    let nod : () -> (Double, Double) = match plays {
+      Some(plays) => {
+        desktop_tokens::provide_icon_motion(v)
+        let clock = desktop_tokens::icon_script(v, fn() { plays() && !g().asleep }, glyph_nod_ms)
+        fn() { if ui::reduced_motion() { (1.0, 0.0) } else { glyph_nod_at(clock.shown(v)) } }
+      }
+      None => fn() { (1.0, 0.0) }
+    }
+    let drawn = fn() { glyph_drawn(g(), pen, eye.get(), nod(), ui::reduced_motion(), tint(), red()) }
     let breathing = fn() {
-      !ui::reduced_motion() && collections::arr_iter(glyph_layout(g()).0).any(fn(a) { a.pulse })
+      !ui::reduced_motion() && collections::arr_iter(glyph_layout(g(), pen).0).any(fn(a) { a.pulse })
     }
     v
     .width(.Is(Some(size)), loc="src/controls/glyph.pion@ui")
@@ -281,7 +344,7 @@ pub fn station_glyph_node(parent : view::View, g : () -> GlyphCounts, size : Dou
     v.show(breathing, fn(b) {
       b
       .over(.Is(true), loc="src/controls/glyph.pion@ui")
-      .shapes(.By(fn() { paint::vector_shapes(pixels::Vector::{ w: 24.0, h: 24.0, layers: glyph_drawn(g(), 1.0, ui::reduced_motion(), tint(), red()).1 }, size, b.pixel_scale()) }), loc="src/controls/glyph.pion@ui")
+      .shapes(.By(fn() { paint::vector_shapes(pixels::Vector::{ w: 24.0, h: 24.0, layers: glyph_drawn(g(), pen, 1.0, (1.0, 0.0), ui::reduced_motion(), tint(), red()).1 }, size, b.pixel_scale()) }), loc="src/controls/glyph.pion@ui")
       |> ignore
       ui::cycle_look(b, glyph_breath_period, fn(p) { ui::look(alpha=glyph_breath_at(p)) }, resident=true, held=true, same_box=true, loc="src/controls/glyph.pion@ui")
     }, loc="src/controls/glyph.pion@ui")
@@ -352,8 +415,10 @@ pub fn station_glyph_icon(g : GlyphCounts) -> String {
 ///|
 /// station_glyph_icon's icon, worked out.
 fn glyph_icon_of(g : GlyphCounts) -> String {
-  let (arcs, dots) = glyph_layout(g)
-  let ty = glyph_center_dy(arcs, dots)
+  // (the pen of the icons the bars are handed with it: invar_icon_numbers')
+  let pen = glyph_pen(24.0)
+  let (arcs, dots) = glyph_layout(g, pen)
+  let ty = glyph_center_dy(arcs, dots, pen)
   let whole = if g.asleep { 0.4 } else { 1.0 }
   let out = StringBuilder()
   let group = fn(kind : Int, width : Double, pts : Array[Double]) {
@@ -371,7 +436,7 @@ fn glyph_icon_of(g : GlyphCounts) -> String {
   }
   for a in arcs {
     alpha(whole * (if a.lit { 1.0 } else { glyph_icon_track }))
-    shape(arc_path(a.from, a.to), 0, 1.8)
+    shape(arc_path(a.from, a.to), 0, pen)
   }
   alpha(whole)
   for d in dots {

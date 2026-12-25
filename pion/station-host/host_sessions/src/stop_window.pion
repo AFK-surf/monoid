@@ -1,0 +1,145 @@
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+
+// Between the station's stop beginning (`shutdown_started`: the copies, the agents' door and the mesh close first, for
+// up to some ten seconds) and the sessions actor's own (`stop`, `settle_for_handover`) the actor still answers people
+// and agents. A machine going down ends the agents' processes in that time. So no turn begins in it, what waits being
+// left as it is for the next process, and a turn whose agent went is no crash: it is kept as it ended for the settling,
+// which leaves it to the next process as every other turn a restart cuts off (`adopt_cut_off_turns_with`).
+
+// Refused of what a person or program asks to begin meanwhile.
+let STATION_STOPPING : String = "station stopping"
+
+// Whether the station's stop has begun: said by the wait pool's word, and by the actor's own once that is told.
+fn TurnOwner::leaving(self : TurnOwner) -> Bool {
+  if host_runtime::cancelled(self.stop) { return true }
+  match self.failover.waits { Some(pool) => host_runtime::cancelled(pool.leaving); None => false }
+}
+
+// Whether a turn ended because its agent's process went, by its kind or, where a driver only lost its line to it (while
+// it opened, on its prompt or at work), by the driver's own words (local_failure.pion), before what the process said on
+// stderr. An app-server the station let go of as it answered no more did not go with the machine.
+fn agent_gone(error : String, fail_kind : TurnFailKind) -> Bool {
+  if error.ends_with(CODEX_LET_GO) { return false }
+  if fail_kind is TurnFailKind::Exited { return true }
+  if fail_kind is TurnFailKind::Network { return error == CODEX_LINK_LOST }
+  if !(fail_kind is TurnFailKind::Other) { return false }
+  let at = error.index_of(" (stderr: ")
+  let said = bridge_open_said(if at < 0 { error } else { error.slice(0, at) })
+  for gone in [AGENT_EXITED, ACP_EXITED] { if said == gone || said.starts_with(gone + " (") { return true } }
+  for lost in [LOST_AT_WORK, LOST_OPENING, LOST_STATE_ASKED] { if said.ends_with(lost) { return true } }
+  [AGENT_LINE_LOST, AGENT_INPUT_CLOSED, ACP_LINE_LOST, CODEX_LINE_LOST, CODEX_STOPPED, RUNNER_NOT_READY, RUNNER_CLOSED, RUNNER_LINE_LOST, RUNNER_MAY_HAVE_IT, RUNNER_NOT_ATTACHED].contains(said)
+}
+
+// Whether the stop cuts a turn that ended so: its agent went, or it goes on at once in a new process (`auth_reopened`),
+// which only the next station starts.
+fn stop_cuts(error : String, fail_kind : TurnFailKind) -> Bool {
+  agent_gone(error, fail_kind) || auth_reopen_message(error) != error || agent_unheard(error)
+}
+
+// Whether turn `turn` of `key`, under way in the store, said a state.
+fn turn_said_state(db : sql_db::Db, key : String, turn : String) -> Bool {
+  match db.first("SELECT declared FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), base_codec::json_str(key)]) {
+    Ok(Some(r)) => text_column(r, "declared") != ""
+    _ => false
+  }
+}
+
+// Whether the stop cut the turn under way of `key` (`stop_cuts`), with nothing else to end it by: one a person stopped,
+// one held for its account and one that said its state end as they are.
+fn cut_by_stop(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, error : Option[String], fail_kind : TurnFailKind) -> Bool {
+  match error {
+    Some(e) if stop_cuts(e, fail_kind) => owner.stopping.get(key) != Some(run.turn) && owner.suspending.get(key) != Some(run.turn) && (run.compact || !turn_said_state(db, key, run.turn))
+    _ => false
+  }
+}
+
+// How a turn that ended before its runner was let go is settled as the station stops, and whether its agent's going cut
+// it: then by the stop, as one still at work (`station stopped`); one that had said its state ends as it said.
+fn settled_end(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, end : (Option[String], TurnFailKind)) -> (Bool, Option[String], TurnFailKind) {
+  if cut_by_stop(db, owner, key, run, end.0, end.1) { return (true, Some("station stopped"), TurnFailKind::Other) }
+  let gone = match end.0 { Some(e) => stop_cuts(e, end.1); None => false }
+  let theirs = owner.stopping.get(key) == Some(run.turn) || owner.suspending.get(key) == Some(run.turn)
+  if gone && !theirs { (false, None, TurnFailKind::Other) } else { (false, end.0, end.1) }
+}
+
+// An end that came in as the station stops and is the settling's (`settle_for_handover_at`): its agent went, or the turn
+// was stopped only to go on at once on another run or afresh, which the next process does.
+fn kept_for_settling(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, error : Option[String], fail_kind : TurnFailKind) -> Bool {
+  if !owner.leaving() { return false }
+  let run = match owner.active.get(key) { Some(r) if r.turn == turn => r; _ => return false }
+  let afresh = match owner.clearing.get(key) { Some((t, true)) => t == turn; _ => false }
+  let goes_on = owner.stopping.get(key) == Some(turn) && owner.suspending.get(key) != Some(turn) && !(fail_kind is TurnFailKind::Unanswered) && (afresh || owner.switching.get(key) == Some(turn))
+  if !goes_on && !cut_by_stop(db, owner, key, run, error, fail_kind) { return false }
+  run.steerable = false
+  owner.failover.turn_ends.stop_kept.set(key, (turn, error, fail_kind))
+  true
+}
+
+fn stop_kept_left(owner : TurnOwner) -> Array[(String, Option[String], TurnFailKind)] {
+  let kept = owner.failover.turn_ends.stop_kept
+  let left : Array[(String, Option[String], TurnFailKind)] = []
+  for key in kept.keys() {
+    let (turn, error, fail_kind) = kept[key]
+    match owner.active.get(key) { Some(r) if r.turn == turn => left.push((key, error, fail_kind)); _ => () }
+  }
+  kept.clear()
+  left
+}
+
+// What a cut turn was given is not given again: where its prompt may have reached its agent as the line broke
+// (`RUNNER_MAY_HAVE_IT`), it counts as given to nobody known, which the turn that goes on is told (`handle_words_out`).
+fn cut_words_out(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, error : Option[String], at : Int64) -> Result[Unit, sql_db::SqlError] {
+  if error == Some(RUNNER_MAY_HAVE_IT) && run.opening && run.pending.is_some() { let _ = handle_words_out(db, owner, key, run.turn, at)? }
+  Ok(())
+}
+
+// Turn `turn` of `key` left under way for the next process, which goes on with it as with every one a restart cut off:
+// also one this process ended so (`end_cut_off_in_db`) and has not gone on with. `unread`: whether its words may have
+// reached nobody, kept in its detail until then (`note_cut_off_unread`).
+fn leave_to_next(db : sql_db::Db, key : String, turn : String, unread : Bool) -> Result[Unit, sql_db::SqlError] {
+  let k = base_codec::json_str(key)
+  let detail = if unread { base_codec::json_str(WORDS_UNREAD) } else { base_codec::json_null() }
+  db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run_outflow_session("UPDATE turns SET ended_at=NULL,outcome=NULL,detail=?1 WHERE id=?2 AND session_key=?3 AND (ended_at IS NULL OR detail='other: cut off by restart')", [detail, base_codec::json_str(turn), k], key)?
+    let _ = t.run("UPDATE sessions SET running=1 WHERE key=?1 AND EXISTS (SELECT 1 FROM turns WHERE id=?2 AND session_key=?1 AND ended_at IS NULL)", [k, base_codec::json_str(turn)])?
+    Ok(())
+  })
+}
+
+// What would have gone on by itself with `turn` of `key`, cut off by the last restart, and has not yet: the next process's,
+// told whether its words may have reached nobody. Where that cannot take it up (a newer turn stands since, the store
+// refuses), a person is left to; a chat archived, handed over or gone meanwhile is let be, as `auto_resume_turn_with` does.
+fn leave_restart_to_next(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, at : Int64) -> Unit {
+  let k = [base_codec::json_str(key)]
+  match db.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%' AND ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=sessions.key)", k) {
+    Ok(None) => return
+    _ => ()
+  }
+  // (the next process takes up a chat's latest turn alone: `turn_left_under_way`)
+  let latest = match db.first("SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC LIMIT 1", k) { Ok(Some(r)) => text_column(r, "id") == turn; _ => false }
+  if latest && leave_to_next(db, key, turn, owner.failover.words_out.get(key) == Some(turn)).is_ok() && turn_left_under_way(db, key, None) == Some(turn) { return }
+  manual_resume_notice(None, db, owner, key, turn, at)
+}
+
+// Whether a restart's resume of `key` waits for its room or for its workspace (maintenance.pion, unbound.pion).
+fn resume_put_off(owner : TurnOwner, key : String) -> Bool { owner.rooms.recovery_put_off(key) || owner.failover.unbound_resumes.contains(key) }
+
+// That resume let go of, as a person stopped it: nothing goes on once what it waited for is there, here or in the next
+// process. Whether there was one.
+fn stop_put_off_resume(owner : TurnOwner, key : String) -> Bool {
+  let waited = resume_put_off(owner, key)
+  let _ = owner.rooms.take_deferred_recovery(key)
+  let _ = owner.failover.unbound_resumes.remove(key)
+  waited
+}
+
+// Read as the turn left so is about to end as cut off, which writes over it: the turn that goes on is told
+// (`cut_off_words`).
+fn note_cut_off_unread(db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Unit {
+  match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND detail=?3", [base_codec::json_str(turn), base_codec::json_str(key), base_codec::json_str(WORDS_UNREAD)]) {
+    Ok(Some(_)) => owner.failover.words_out.set(key, turn)
+    _ => ()
+  }
+}

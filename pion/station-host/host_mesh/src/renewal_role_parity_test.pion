@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests for `station/test/renewal-role.test.ts:147-170`:
 // virtual-clock `credential_expired` close timing verifying exact hello vs renewed expiry timer swap
 // through production `Plane::member_line`, `Plane::member_gone`, and `mesh_door::DoorConn`.
@@ -5,6 +6,7 @@
 import "base_codec"
 import "mesh_door"
 import "station_cloud"
+import "station_common"
 
 fn rr_jwt(sk : Bytes, ws : String, dev : String, role : String, iat : Int64, exp : Int64) -> String {
   credential_by(sk, "k1", [
@@ -51,7 +53,8 @@ fn rr_has_expired_close(actions : Array[mesh_door::DoorAction]) -> Bool {
   false
 }
 
-test "parity(renewal-role): refused renewal preserves hello expiry and closes at hello exp with credential_expired" {
+test "parity(renewal-role): refused renewal preserves hello expiry and closes at hello exp with credential_expired" (w : World) {
+  station_sys::set_world(w)
   let sk = seed_of(41)
   let jwk = ml_jwk(sk, "k1")
   let ws_a = "01HAAAAAAAAAAAAAAAAAAAAAAA"
@@ -62,7 +65,7 @@ test "parity(renewal-role): refused renewal preserves hello expiry and closes at
   let st = match p.client.store.state { Some(s) => s; None => panic("no state") }
   p.client.store.state = Some(station_cloud::CloudState::{ ..st, workspace: ws_a, grant_keys: base_codec::json_obj([("keys", base_codec::json_arr([jwk]))]), revocations: [] })
   let conn = 91L
-  let door = Door::{ conn: conn, device: dev, state: mesh_door::DoorConn::new(conn), control: 1L, writing: false, queue: [], viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
+  let door = Door::{ conn: conn, device: dev, state: mesh_door::DoorConn::new(conn), control: 1L, writing: false, queue: station_common::FifoQueue::new(), viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
   p.members.doors.set(conn, door)
 
   let start = 1700000000L
@@ -104,7 +107,8 @@ test "parity(renewal-role): refused renewal preserves hello expiry and closes at
   }
 }
 
-test "parity(renewal-role): admitted renewal swaps role and expiry timer, survives hello expiry, and closes at renewed expiry" {
+test "parity(renewal-role): admitted renewal swaps role and expiry timer, survives hello expiry, and closes at renewed expiry" (w : World) {
+  station_sys::set_world(w)
   let sk = seed_of(42)
   let jwk = ml_jwk(sk, "k1")
   let ws_a = "01HAAAAAAAAAAAAAAAAAAAAAAA"
@@ -115,7 +119,7 @@ test "parity(renewal-role): admitted renewal swaps role and expiry timer, surviv
   let st = match p.client.store.state { Some(s) => s; None => panic("no state") }
   p.client.store.state = Some(station_cloud::CloudState::{ ..st, workspace: ws_a, grant_keys: base_codec::json_obj([("keys", base_codec::json_arr([jwk]))]), revocations: [] })
   let conn = 92L
-  let door = Door::{ conn: conn, device: dev, state: mesh_door::DoorConn::new(conn), control: 1L, writing: false, queue: [], viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
+  let door = Door::{ conn: conn, device: dev, state: mesh_door::DoorConn::new(conn), control: 1L, writing: false, queue: station_common::FifoQueue::new(), viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
   p.members.doors.set(conn, door)
 
   let start = 1700000000L

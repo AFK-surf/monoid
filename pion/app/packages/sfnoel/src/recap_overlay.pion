@@ -1,0 +1,672 @@
+import "codec"
+import "collections"
+import "motion"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// Full-window 2026 Christmas Recap onboarding overlay (App window full-screen, never OS full-screen).
+// Per-window isolated via `ui::WindowSlot`. The scene is drawn by the registered `Recap3dPlayer` (ThreeP on Metal,
+// Vulkan/GLES, Direct3D 11 and the web's WebGL2); where none is registered or the GPU cannot draw it, the year's
+// summary card stands in its place, drawn in Pion as the rest of the app: no page, no web view.
+
+let recap_bg_ink : Int64 = 0x0A1022FFL
+let recap_gold_ink : Int64 = 0xFFE6B3FFL
+let recap_ivory_ink : Int64 = 0xFFFAF0FFL
+let recap_btn_dark_bg : Int64 = 0x0A10226BL
+let recap_btn_dark_border : Int64 = 0xFFFFFF29L
+let recap_backdrop_blur_pt : Double = 10.0
+let recap_enter_ms : Double = 320.0
+
+struct RecapBackdropKey {
+  valid : Bool
+  w : Int
+  h : Int
+  dpr : Double
+  dark : Bool
+  comma : Bool
+  gpu_ep : Int
+  vid_at : Int
+  vid_gen : Int
+}
+
+fn recap_backdrop_key_empty() -> RecapBackdropKey {
+  RecapBackdropKey::{ valid: false, w: 0, h: 0, dpr: 0.0, dark: false, comma: false, gpu_ep: -1, vid_at: -1, vid_gen: -1 }
+}
+
+fn RecapBackdropKey::matches(
+  self : RecapBackdropKey,
+  w : Int,
+  h : Int,
+  dpr : Double,
+  dark : Bool,
+  comma : Bool,
+  gpu_ep : Int,
+  vid_at : Int,
+  vid_gen : Int,
+) -> Bool {
+  self.valid &&
+  self.w == w &&
+  self.h == h &&
+  self.dpr == dpr &&
+  self.dark == dark &&
+  self.comma == comma &&
+  self.gpu_ep == gpu_ep &&
+  self.vid_at == vid_at &&
+  self.vid_gen == vid_gen
+}
+
+///|
+struct RecapSession {
+  id : Int
+  ///| Its place among the window's layers, claimed anew as it shows itself: over what was opened while it got ready.
+  stack : signals::Signal[Int]
+  mut summary : RecapSummary
+  ///| The `json` of `summary` as it is now: what the native year view is drawn of, so it follows data come late.
+  summary_json : signals::Signal[String]
+  ///| Full visual signature of `summary` so both 3D year view and fallback card refresh on any displayed field change.
+  summary_sig : signals::Signal[String]
+  ready : signals::Signal[Bool]
+  ///| Why the recap's scene is not drawn: `""` (it is), `export3x` (the poster alone), else the summary card in its
+  ///| place: `webgl` (the scene failed), `native` (no player, or it could not start).
+  fallback_reason : signals::Signal[String]
+  exporting : signals::Signal[Bool]
+  copied : signals::Signal[Bool]
+  ///| The scene drawn by a registered `Recap3dPlayer`, else the summary card.
+  mut native : Option[RecapNative]
+  ///| Until its first frame the app under it takes every press and key (`recap_register_3d_player`).
+  waits_unseen : Bool
+  ///| One-shot half-res frozen blurred backdrop replacing live root `.blur(10.0)` while native scene is open.
+  frozen_backdrop_ready : signals::Signal[Bool]
+  backdrop_rev : signals::Signal[Int]
+  mut backdrop_tgt : Option[ui::ShaderTarget]
+  mut backdrop_key : RecapBackdropKey
+  mut backdrop_pending : Bool
+  mut disposed : Bool
+  // (the night coming in over the app as it opens: 0 the app as it was, 1 the recap's whole)
+  enter : motion::Way
+}
+
+///|
+let recap_session : ui::WindowSlot[Option[RecapSession]] = ui::WindowSlot::new(fn() { Option::None })
+
+///|
+let recap_backdrop_node : ui::WindowSlot[Option[view::View]] = ui::WindowSlot::new(fn() { Option::None })
+
+///|
+let recap_backdrop_node_ver : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 }, same=fn(a, b) { a == b })
+
+///|
+let recap_seq : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 }, same=fn(a, b) { a == b })
+
+///|
+let recap_seen_window : ui::WindowSlot[Bool] = ui::WindowSlot::new(fn() { false }, same=fn(a, b) { a == b })
+
+///|
+let recap_src_slot : ui::WindowSlot[Option[sfbase::Source]] = ui::WindowSlot::new(fn() { Option::None })
+
+///|
+/// Registers the underlying app content node captured once as the recap's frozen blurred backdrop
+///| (excluding the recap overlay itself so resize/theme changes never self-reference).
+pub fn recap_register_backdrop_node(v : view::View) -> Unit {
+  recap_backdrop_node.set(Some(v))
+  recap_backdrop_node_ver.set(recap_backdrop_node_ver.untracked() + 1)
+  let vid = v.id()
+  v.owns(fn() {
+    match recap_backdrop_node.untracked() {
+      Some(cur) if cur.id().at == vid.at && cur.id().gen == vid.gen => {
+        recap_backdrop_node.set(Option::None)
+        recap_backdrop_node_ver.set(recap_backdrop_node_ver.untracked() + 1)
+      }
+      _ => ()
+    }
+  })
+  |> ignore
+}
+
+///|
+/// Whether it covers the app: from its scene's first frame on, or as its summary card. Before, while the scene of a
+/// player that `waits_unseen` gets ready, it takes no press, key or focus: the app under it goes on as if it were not
+/// there.
+fn RecapSession::shown(self : RecapSession) -> Bool {
+  !self.waits_unseen || self.native is None || self.fallback_reason.get() != "" || self.ready.get()
+}
+
+///|
+/// Whether the 2026 Christmas Recap covers the current window (`recap_asked`: opened, its scene perhaps still getting
+/// ready).
+pub fn recap_open() -> Bool {
+  match recap_session.get() {
+    Some(sess) => sess.shown()
+    None => false
+  }
+}
+
+///|
+/// Whether the recap was opened in the current window and is not closed, shown yet or not: what the button that opens it
+/// says at the press.
+pub fn recap_asked() -> Bool {
+  recap_session.get() is Some(_)
+}
+
+///|
+/// What the recap open in the current window shows, one word for the frame journal's name: its scene's stage (`card`,
+/// `playing`, `paused`, `finished`, `year`), or `summary` where the summary card stands in the scene's place; `None`
+/// where no recap is open.
+pub fn recap_stage() -> Option[String] {
+  match recap_session.get() {
+    Some(sess) => Some(match sess.native {
+      Some(nat) if sess.fallback_reason.get() == "" => {
+        let m = nat.mode.get()
+        if m == "opening" { "playing" } else { m }
+      }
+      _ => "summary"
+    })
+    Option::None => Option::None
+  }
+}
+
+///|
+/// Gaussian blur radius (pt) applied to the underlying app while the see-through native 3D Christmas Recap is open.
+/// Returns 0.0 once the one-shot frozen blurred backdrop texture is ready so the root tree avoids live whole-window
+/// blur re-captures on every frame; falls back to `10.0 * enter` only when offscreen capture/shaders are unavailable.
+pub fn recap_backdrop_blur(v : view::View) -> Double {
+  match recap_session.get() {
+    Some(sess) if sess.native is Some(_) && sess.fallback_reason.get() == "" && !sess.frozen_backdrop_ready.get() =>
+    recap_backdrop_blur_pt * sess.enter.shown_on(v)
+    _ => 0.0
+  }
+}
+
+///|
+/// Portable GLSL ES 3.00 separable 1D Gaussian blur using bilinear-paired taps (covers up to +/-44 texels at 0.5x
+/// physical resolution, matching 10pt Gaussian softness up to 3x DPR with clamp-to-edge and alpha normalization).
+/// `u0 = (step_x, step_y, sigma_px, 0.0)`, `u1 = (half_src_x, half_src_y, 0.0, 0.0)`.
+fn recap_blur_shader_src() -> String {
+  "vec4 invar_frag(vec2 uv) {\n" +
+  "  vec4 u0 = invar_u(0);\n" +
+  "  vec4 u1 = invar_u(1);\n" +
+  "  vec2 step_uv = u0.xy;\n" +
+  "  float sigma = max(u0.z, 0.5);\n" +
+  "  float inv2s2 = 0.5 / (sigma * sigma);\n" +
+  "  vec2 half_px = u1.xy;\n" +
+  "  vec4 c = invar_tex0(clamp(uv, half_px, vec2(1.0, 1.0) - half_px));\n" +
+  "  vec3 sum_rgb = c.rgb;\n" +
+  "  float sum_a = c.a;\n" +
+  "  for (int i = 1; i <= 22; i++) {\n" +
+  "    float t0 = float(i * 2 - 1);\n" +
+  "    float t1 = float(i * 2);\n" +
+  "    float w0 = exp(-t0 * t0 * inv2s2);\n" +
+  "    float w1 = exp(-t1 * t1 * inv2s2);\n" +
+  "    float wp = w0 + w1;\n" +
+  "    if (wp < 0.0005) {\n" +
+  "      break;\n" +
+  "    }\n" +
+  "    float off = (t0 * w0 + t1 * w1) / wp;\n" +
+  "    vec2 u_pos = clamp(uv + step_uv * off, half_px, vec2(1.0, 1.0) - half_px);\n" +
+  "    vec2 u_neg = clamp(uv - step_uv * off, half_px, vec2(1.0, 1.0) - half_px);\n" +
+  "    vec4 sp = invar_tex0(u_pos);\n" +
+  "    vec4 sn = invar_tex0(u_neg);\n" +
+  "    sum_rgb += (sp.rgb + sn.rgb) * wp;\n" +
+  "    sum_a += (sp.a + sn.a) * wp;\n" +
+  "  }\n" +
+  "  if (sum_a > 0.005) {\n" +
+  "    return vec4(sum_rgb / sum_a, 1.0);\n" +
+  "  }\n" +
+  "  return vec4(0.0, 0.0, 0.0, 0.0);\n" +
+  "}\n"
+}
+
+fn recap_theme_bg_rgba() -> (Double, Double, Double, Double) {
+  let c = sf::theme().p.bg
+  let r = ((c >> 24) & 0xFFL).to_double() / 255.0
+  let g = ((c >> 16) & 0xFFL).to_double() / 255.0
+  let b = ((c >> 8) & 0xFFL).to_double() / 255.0
+  (r, g, b, 1.0)
+}
+
+fn recap_release_backdrop(sess : RecapSession) -> Unit {
+  sess.backdrop_key = recap_backdrop_key_empty()
+  sess.backdrop_pending = false
+  match sess.backdrop_tgt {
+    Some(tgt) => {
+      sess.backdrop_tgt = Option::None
+      sess.frozen_backdrop_ready.set(false)
+      sess.backdrop_rev.set(sess.backdrop_rev.untracked() + 1)
+      tgt.destroy()
+    }
+    None => sess.frozen_backdrop_ready.set(false)
+  }
+}
+
+fn recap_backdrop_capture(sess : RecapSession, w : Int, h : Int, dpr : Double, dark : Bool, comma : Bool, gpu_ep : Int) -> Unit {
+  if sess.disposed || w <= 0 || h <= 0 || sess.fallback_reason.untracked() != "" {
+    return
+  }
+  let bg_node = match recap_backdrop_node.untracked() {
+    Some(node) if node.alive() => node
+    _ => {
+      // Never fall back to whole-window capture_frame_snapshot(): stay on live blur so the overlay never self-captures.
+      recap_release_backdrop(sess)
+      return
+    }
+  }
+  let sc = if dpr > 0.0 { dpr } else { 1.0 }
+  let vid = bg_node.id()
+  if sess.backdrop_key.matches(w, h, sc, dark, comma, gpu_ep, vid.at, vid.gen) {
+    sess.backdrop_pending = false
+    return
+  }
+  let (_, _, nw, nh) = bg_node.rect()
+  if nw <= 0.0 || nh <= 0.0 {
+    // Wait until the remounted app node (e.g. during comma_look switch) finishes layout so we never self-capture.
+    sess.backdrop_pending = true
+    if sess.native is Some(nat) {
+      nat.pump_active.set(true)
+    }
+    return
+  }
+  sess.backdrop_pending = false
+  let key = RecapBackdropKey::{ valid: true, w, h, dpr: sc, dark, comma, gpu_ep, vid_at: vid.at, vid_gen: vid.gen }
+  sess.backdrop_key = key
+  let snap = match ui::capture_node_snapshot(bg_node, scale=sc * 0.5, bg=recap_theme_bg_rgba()) {
+    Some(s) => s
+    None => {
+      recap_release_backdrop(sess)
+      sess.backdrop_key = key
+      return
+    }
+  }
+  let (sw, sh) = snap.phys_size()
+  let pw = (w.to_double() * sc).round().to_int().max(1)
+  let ph = (h.to_double() * sc).round().to_int().max(1)
+  let bw = (pw / 2).max(1)
+  let bh = (ph / 2).max(1)
+  if sw <= 0 || sh <= 0 {
+    snap.release()
+    recap_release_backdrop(sess)
+    sess.backdrop_key = key
+    return
+  }
+  let blur_sh = match ui::CustomShader::compile_portable(recap_blur_shader_src()) {
+    Ok(sh_prog) => sh_prog
+    Err(_) => {
+      snap.release()
+      recap_release_backdrop(sess)
+      sess.backdrop_key = key
+      return
+    }
+  }
+  let tmp = ui::ShaderTarget::new(bw, bh)
+  let out = ui::ShaderTarget::new(bw, bh)
+  if !tmp.is_alive() || !out.is_alive() {
+    tmp.destroy()
+    out.destroy()
+    blur_sh.destroy()
+    snap.release()
+    recap_release_backdrop(sess)
+    sess.backdrop_key = key
+    return
+  }
+  let sigma_half = recap_backdrop_blur_pt * sc * 0.5
+  let u_h : Array[Double] = [1.0 / bw.to_double(), 0.0, sigma_half, 0.0, 0.5 / sw.to_double(), 0.5 / sh.to_double(), 0.0, 0.0]
+  let ok1 = blur_sh.run(tmp, uniforms=u_h, inputs=[snap.texture_id()])
+  let u_v : Array[Double] = [0.0, 1.0 / bh.to_double(), sigma_half, 0.0, 0.5 / bw.to_double(), 0.5 / bh.to_double(), 0.0, 0.0]
+  let ok2 = ok1 && blur_sh.run(out, uniforms=u_v, inputs=[tmp.texture_id()])
+  snap.release()
+  tmp.destroy()
+  blur_sh.destroy()
+  if ok2 {
+    let old = sess.backdrop_tgt
+    sess.backdrop_tgt = Some(out)
+    sess.backdrop_rev.set(sess.backdrop_rev.untracked() + 1)
+    sess.frozen_backdrop_ready.set(true)
+    match old {
+      Some(prev) => prev.destroy()
+      None => ()
+    }
+  } else {
+    out.destroy()
+    recap_release_backdrop(sess)
+    sess.backdrop_key = key
+  }
+}
+
+///|
+fn recap_dispose_session(sess : RecapSession) -> Unit {
+  if !sess.disposed {
+    sess.disposed = true
+    recap_release_backdrop(sess)
+    match (sess.native, recap_3d_player()) {
+      (Some(nat), Some(p)) => nat.dispose(p)
+      _ => ()
+    }
+  }
+}
+
+///|
+fn recap_mark_seen(src : Option[sfbase::Source]) -> Unit {
+  recap_seen_window.set(true)
+  let target = match src {
+    Some(s) => Some(s)
+    Option::None => recap_src_slot.untracked()
+  }
+  match target {
+    Some(s) =>
+    (s.call)(
+      "prefs.set",
+      codec::Json::Object(collections::ordered_map_from_array([("christmasRecapSeen", codec::Json::True)])),
+      sfbase::answer_unread,
+    )
+    Option::None => ()
+  }
+}
+
+///|
+/// Closes the 2026 Christmas Recap overlay in the current window and optionally persists `christmasRecapSeen`.
+pub fn recap_close(src? : Option[sfbase::Source], mark_seen? : Bool) -> Unit {
+  let src = match src { Some(s) => s, None => Option::None }
+  let mark_seen = match mark_seen { Some(b) => b, None => true }
+  match recap_session.untracked() {
+    Some(sess) => {
+      recap_dispose_session(sess)
+      recap_session.set(Option::None)
+      snow_lane_reset(ws_lane_recap)
+      if mark_seen {
+        recap_mark_seen(src)
+      }
+    }
+    Option::None => ()
+  }
+}
+
+///|
+fn recap_open_with(src : sfbase::Source) -> Unit {
+  if recap_session.untracked() is Some(prev) {
+    recap_dispose_session(prev)
+  }
+  // (its summary's cards frosted over afresh each time it opens)
+  snow_lane_reset(ws_lane_recap)
+  let summary = signals::untracked(fn() { recap_data_of(src) })
+  let id = recap_seq.untracked() + 1
+  recap_seq.set(id)
+  let stack = sf::claim_layer_stack()
+  let recap_env = ui::env("STILLFAIL_RECAP")
+  let initial_fallback = if recap_env == "export3x" { "export3x" } else if recap_env == "fallback" { "webgl" } else { "" }
+  // The playback is chosen as the recap opens; its scene is made on its first frame in the window, and it shows itself
+  // with that frame. With no player registered the summary card is shown at once.
+  let native = if initial_fallback == "" { recap_native_new(sf::theme().dark) } else { Option::None }
+  let initial_fallback = if initial_fallback == "" && native is None { "native" } else { initial_fallback }
+  recap_session.set(
+    Some(RecapSession::{
+      id: id,
+      stack: signals::signal(stack, same=fn(a, b) { a == b }),
+      summary: summary,
+      summary_json: signals::signal(summary.json, same=fn(a, b) { a == b }),
+      summary_sig: signals::signal(summary.render_sig, same=fn(a, b) { a == b }),
+      ready: signals::signal(false, same=fn(a, b) { a == b }),
+      fallback_reason: signals::signal(initial_fallback, same=fn(a, b) { a == b }),
+      exporting: signals::signal(false, same=fn(a, b) { a == b }),
+      copied: signals::signal(false, same=fn(a, b) { a == b }),
+      native,
+      waits_unseen: recap_player_waits_unseen[0],
+      frozen_backdrop_ready: signals::signal(false, same=fn(a, b) { a == b }),
+      backdrop_rev: signals::signal(0, same=fn(a, b) { a == b }),
+      backdrop_tgt: Option::None,
+      backdrop_key: recap_backdrop_key_empty(),
+      backdrop_pending: false,
+      disposed: false,
+      enter: motion::Way::new(0.0),
+    }),
+  )
+}
+
+///|
+/// Opens the 2026 Christmas Recap overlay manually (the replay row in 关于 or the desktop rail's button).
+pub fn recap_open_manual(src? : Option[sfbase::Source]) -> Unit {
+  // (pressed again while its scene gets ready: it is on its way, never begun afresh)
+  if recap_session.untracked() is Some(sess) && !signals::untracked(fn() { sess.shown() }) {
+    return
+  }
+  let target = match src {
+    Some(Some(s)) => Some(s)
+    _ => recap_src_slot.untracked()
+  }
+  match target {
+    Some(s) => recap_open_with(s)
+    Option::None => ()
+  }
+}
+
+///|
+/// Opens the 2026 Christmas Recap onboarding overlay automatically once per device while unseen.
+pub fn recap_maybe_auto_open(src : sfbase::Source) -> Unit {
+  if recap_seen_window.untracked() || recap_session.untracked() is Some(_) {
+    return
+  }
+  if noel_open() || sfbase::preview_open() || sfbase::viz_full_open() || sf::presenting() {
+    return
+  }
+  recap_seen_window.set(true)
+  recap_open_with(src)
+}
+
+///|
+/// Resets per-window recap state (for tests).
+pub fn recap_reset() -> Unit {
+  recap_close(mark_seen=false)
+  recap_backdrop_node.set(Option::None)
+  recap_backdrop_node_ver.set(0)
+  recap_seen_window.set(false)
+  recap_seq.set(0)
+  recap_src_slot.set(Option::None)
+}
+
+///|
+/// Mounts the full-window 2026 Christmas Recap overlay directly under `root` (`full_layers_node`).
+/// Lazy-mounted on first open so idle windows pay zero nodes.
+pub fn recap_overlay_node(root : view::View, src : sfbase::Source, sides? : () -> (Double, Double)) -> Unit {
+  let sides = match sides { Some(f) => f, None => fn() { (0.0, 0.0) } }
+  recap_src_slot.set(Some(src))
+
+  // Closed as the prefs it is shown of go (signed out).
+  root.reacts(fn() { sfbase::christmas_recap_feature.get() }, fn(on) {
+    if !on && recap_session.untracked() is Some(_) {
+      recap_close(src=Some(src), mark_seen=false)
+    }
+  }, at_start=false)
+
+  let mount = fn() {
+    root.pick(fn() {
+      match recap_session.get() {
+        Some(s) => {
+          let (w, h) = root.window()
+          if w > 0.0 && h > 0.0 { s.id } else { 0 }
+        }
+        Option::None => 0
+      }
+    }, fn(n, sid) {
+      if sid == 0 {
+        return
+      }
+      let sess = match recap_session.untracked() {
+        Some(s) if s.id == sid => s
+        _ => return
+      }
+      n.stacked(.By(fn() { sess.stack.get() }), loc="src/sfnoel/recap_overlay.pion@stillfail") |> ignore
+      // (its scene's first frame comes later than its opening: what was opened over the app meanwhile is under it)
+      let waited = [false]
+      n.reacts(fn() { sess.shown() }, fn(shown) {
+        if !shown {
+          waited[0] = true
+          return
+        }
+        if waited[0] {
+          sf::opaque_layer_leave(sess.stack.untracked())
+          sess.stack.set(sf::claim_layer_stack())
+        }
+        sf::opaque_layer_enter(sess.stack.untracked())
+      })
+      n.owns(fn() {
+        sf::opaque_layer_leave(sess.stack.untracked())
+        recap_dispose_session(sess)
+        match recap_session.untracked() {
+          Some(cur) if cur.id == sess.id => recap_session.set(Option::None)
+          _ => ()
+        }
+      })
+      |> ignore
+
+      sfbase::surface_register(n, fn() {
+        match recap_session.untracked() {
+          Some(cur) if cur.id == sess.id && sess.shown() => Some(.ModalOverlay)
+          _ => Option::None
+        }
+      }, fn() { true }, fn(action) {
+        guard action == "web.close" else { return false }
+        recap_close(src=Some(src), mark_seen=true)
+        true
+      })
+
+      let close_now = fn() { recap_close(src=Some(src), mark_seen=true) }
+      let native_on = fn() { sess.native is Some(_) && sess.fallback_reason.get() == "" }
+      sf::fullscreen_overlay_node(n, close_now, inert=fn() { !sess.shown() }, on_key=fn(k, dismiss_escape) {
+        if !signals::untracked(fn() { sess.shown() }) {
+          return false
+        }
+        match sess.native {
+          Some(nat) if sess.fallback_reason.untracked() == "" => recap_native_key(nat, k, fn() { ignore(dismiss_escape()) })
+          // (a key handler takes the overlay's own Escape: the summary card closes on it as before)
+          _ => k.code == ui::key_escape && k.mods == 0 && dismiss_escape()
+        }
+      }, loc="src/sfnoel/recap_overlay.pion@stillfail")
+      .ground(.By(fn() { if native_on() { 0x00000000L } else { recap_bg_ink } }), loc="src/sfnoel/recap_overlay.pion@stillfail")
+      .alpha(.By(fn() { sess.enter.shown_on(n) }), loc="src/sfnoel/recap_overlay.pion@stillfail")
+      |> ignore
+      match sess.native {
+        // The native scene is see-through over the app and comes in with its first frame: no curtain before it.
+        Some(nat) if sess.fallback_reason.untracked() == "" => recap_native_enter(n, sess, nat)
+        // It comes in over the app as night falls, never cut in: the card then stands on that night, the band's ink
+        // and the card's ground the same, so the two meet without a seam.
+        _ => sess.enter.go(1.0, motion::tween(recap_enter_ms, ease=.Out), at=n.cause_at(), loc="src/sfnoel/recap_overlay.pion@stillfail")
+      }
+      // A scene that fails before or after its first frame releases its frozen backdrop and falls back to the card.
+      n.reacts(fn() { sess.fallback_reason.get() }, fn(r) {
+        if r != "" {
+          recap_release_backdrop(sess)
+          if sess.native is Some(_) && sess.enter.target() < 1.0 {
+            sess.enter.go(1.0, motion::tween(recap_enter_ms, ease=.Out), at=n.cause_at(), loc="src/sfnoel/recap_overlay.pion@stillfail")
+          }
+        }
+      }, at_start=false)
+
+      // Leave a `#0a1022` top strip for system bars (mobile) or macOS traffic lights / Windows & Linux
+      // `window_keys_node` `.Bar` + drag region so neither the summary card nor the drag band collides with window controls.
+      let top_bar_h = fn() {
+        if sess.fallback_reason.get() == "export3x" {
+          return 0.0
+        }
+        let top = sf::dmax(0.0, ui::system_bars().top)
+        if ui::window_keys_own_now() {
+          let _ = sf::comma_look()
+          sf::dmax(top, sf::wide_bar_h_now())
+        } else if sf::native_on() {
+          sf::viewer_room_of(n).0
+        } else if ui::window_inset_now() || n.window_w() > sf::viewer_small_w {
+          sf::dmax(top, 38.0)
+        } else {
+          top
+        }
+      }
+
+      // Static frozen blurred backdrop directly beneath the see-through 3D scene (zero per-frame blur recompute).
+      n.pick(fn() {
+        if native_on() && sess.frozen_backdrop_ready.get() {
+          sess.backdrop_rev.get()
+        } else {
+          0
+        }
+      }, fn(bg, rev) {
+        if rev == 0 {
+          return
+        }
+        match sess.backdrop_tgt {
+          Some(tgt) if tgt.is_alive() => {
+            bg
+            .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/sfnoel/recap_overlay.pion@stillfail")
+            .presses(.Is(false))
+            |> ignore
+            ui::shader_view(bg, tgt, fit=2) |> ignore
+          }
+          _ => ()
+        }
+      }, loc="src/sfnoel/recap_overlay.pion@stillfail")
+
+      n.pick(fn() {
+        let reason = sess.fallback_reason.get()
+        if reason == "export3x" {
+          4
+        } else if reason == "" && sess.native is Some(_) {
+          5
+        } else {
+          3
+        }
+      }, fn(slot, state) {
+        slot
+        .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/sfnoel/recap_overlay.pion@stillfail")
+        .padding(.By(fn() { (0.0, if state == 5 { 0.0 } else { top_bar_h() }, 0.0, 0.0) }), loc="src/sfnoel/recap_overlay.pion@stillfail")
+        |> ignore
+        if state == 5 {
+          match sess.native {
+            Some(nat) => recap_native_node(slot, src, sess, nat, sides)
+            Option::None => ()
+          }
+        } else if state == 4 {
+          slot.ground(.Is(poster_stage_bg), loc="src/sfnoel/recap_overlay.pion@stillfail") |> ignore
+          recap_poster_canvas_node(slot, sess.summary, true)
+        } else {
+          recap_fallback_card_node(slot, src, sess, sides)
+        }
+        if state == 5 || state == 3 {
+          // (`workspaces`/`accounts` or personal full-year `usageRecap` come after the recap opened:
+          // both 3D year view and fallback card follow every snapshot change, including
+          // same-account reload or confirmed empty, without keeping stale cached values)
+          slot.reacts(fn() {
+            let next = recap_data_of(src)
+            (next.json, next.render_sig)
+          }, fn(st) {
+            let (next_json, rsig) = st
+            if !sess.disposed && rsig != sess.summary.render_sig {
+              sess.summary = signals::untracked(fn() { recap_data_of(src) })
+              sess.summary_json.set(next_json)
+              sess.summary_sig.set(rsig)
+            }
+          })
+        }
+      }, loc="src/sfnoel/recap_overlay.pion@stillfail")
+
+      // The top band over all of it: where the window's buttons stand and the window is dragged, as the app's top row.
+      n.box(fn(band) {
+        band
+        .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Option::None), loc="src/sfnoel/recap_overlay.pion@stillfail")
+        .height(.By(fn() { Some(top_bar_h()) }), loc="src/sfnoel/recap_overlay.pion@stillfail")
+        .moves_window(.By(ui::window_inset_now))
+        |> ignore
+      }, loc="src/sfnoel/recap_overlay.pion@stillfail")
+      |> ignore
+      // Keep the draggable band behind both buttons.
+      if sess.native is Some(nat) {
+        n.show(at_once=true, native_on, fn(top) { recap_native_top_node(top, nat, close_now, sides) }, loc="src/sfnoel/recap_overlay.pion@stillfail")
+      }
+    }, loc="src/sfnoel/recap_overlay.pion@stillfail")
+  }
+
+  let made = signals::ref_new(false)
+  root.reacts(fn() { recap_session.get() is Some(_) }, fn(on) {
+    guard on && !made.v else { return }
+    made.v = true
+    mount()
+  })
+}

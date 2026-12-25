@@ -86,20 +86,22 @@ fn w8_seed_cloud_and_config(data : String) -> Unit {
 }
 
 fn w8_prompts_of(launched : Mutex[Array[(String, String)]], key : String) -> Array[String] {
-  let xs = launched.lock()
-  let out : Array[String] = []
-  for pair in xs {
-    if pair.0 == key { out.push(pair.1) }
-  }
-  launched.unlock()
+  let out = launched.with_lock(fn(xs) {
+    let out : Array[String] = []
+    for pair in xs {
+      if pair.0 == key { out.push(pair.1) }
+    }
+    out
+  })
   out
 }
 
 fn w8_launched_keys(launched : Mutex[Array[(String, String)]]) -> String {
-  let xs = launched.lock()
-  let ks : Array[String] = []
-  for pair in xs { ks.push(pair.0) }
-  launched.unlock()
+  let ks = launched.with_lock(fn(xs) {
+    let ks : Array[String] = []
+    for pair in xs { ks.push(pair.0) }
+    ks
+  })
   ks.join(",")
 }
 
@@ -269,14 +271,14 @@ fn suite_wave8_system_cards_live(w : World) -> Unit {
   let launch_ch : Channel[host_sessions::ActorRunnerRequest] = Channel::new(32)
   let notify_r : Result[host_runtime::Mailbox[Unit], String] = host_runtime::Mailbox::new(4)
   let notify_ch = match notify_r { Ok(b) => b; Err(e) => panic(e) }
-  let hooks = host_sessions::ActorHooks::{ clock: Some(clock), runner_launches: Some(launch_ch) }
+  let hooks = host_sessions::ActorHooks::{ clock: Some(clock), runner_launches: Some(launch_ch), suppress_host_daemons: true }
 
   let vault_res = host_vault::with_vault(w, db_path, fn(vault_actor : host_vault::VaultActor) -> Unit {
     let vault_door = host_vault::VaultDoor::{ actor: vault_actor, station: "st-w8", stop: stop, data: data }
     let pw_svc = host_passwords::PasswordsService::new(db_path, data, "st-w8", stop)
     scope(w, fn(s : Scope) -> Unit {
       let dev_cfg = host_devices::DevicesConfig::{ db_path: db_path, home_workspace: "ws", self_pid: 1 }
-      let dev_svc = match host_devices::DevicesService::start(w, s, dev_cfg, stop, clock=Some(dev_clock)) {
+      let dev_svc = match host_devices::DevicesService::start(w, s, dev_cfg, stop, clock=Some(dev_clock), external_card_outbox=true) {
         Ok(d) => d
         Err(e) => panic("DevicesService::start: " + e)
       }
@@ -290,9 +292,7 @@ fn suite_wave8_system_cards_live(w : World) -> Unit {
           match launch_ch.recv() {
             None => break
             Some(req) => {
-              let xs = launched.lock()
-              xs.push((req.launch.key, req.launch.prompt))
-              launched.unlock()
+              launched.with_lock(fn(xs) { xs.push((req.launch.key, req.launch.prompt)) })
               let _ = req.reply.send(Ok(()))
               let _ = notify_ch.try_send(())
             }
@@ -433,7 +433,7 @@ fn suite_wave8_handover_late_carried(w : World) -> Unit {
   let launch_ch : Channel[host_sessions::ActorRunnerRequest] = Channel::new(16)
   let notify_r : Result[host_runtime::Mailbox[Unit], String] = host_runtime::Mailbox::new(4)
   let notify_ch = match notify_r { Ok(b) => b; Err(e) => panic(e) }
-  let hooks = host_sessions::ActorHooks::{ clock: Some(clock), runner_launches: Some(launch_ch) }
+  let hooks = host_sessions::ActorHooks::{ clock: Some(clock), runner_launches: Some(launch_ch), suppress_host_daemons: true }
 
   // Start with previous_gone=false (takeover expecting --launcher-carries "carried").
   let vault_res = host_vault::with_vault(w, db_path, fn(vault_actor : host_vault::VaultActor) -> Unit {
@@ -447,9 +447,7 @@ fn suite_wave8_handover_late_carried(w : World) -> Unit {
           match launch_ch.recv() {
             None => break
             Some(req) => {
-              let xs = launched.lock()
-              xs.push((req.launch.key, req.launch.prompt))
-              launched.unlock()
+              launched.with_lock(fn(xs) { xs.push((req.launch.key, req.launch.prompt)) })
               let _ = req.reply.send(Ok(()))
               let _ = notify_ch.try_send(())
             }
@@ -563,7 +561,7 @@ fn suite_wave8_chat_handover_cards(w : World) -> Unit {
   let launch_ch : Channel[host_sessions::ActorRunnerRequest] = Channel::new(16)
   let notify_r : Result[host_runtime::Mailbox[Unit], String] = host_runtime::Mailbox::new(4)
   let notify_ch = match notify_r { Ok(b) => b; Err(e) => panic(e) }
-  let hooks = host_sessions::ActorHooks::{ clock: Some(clock), runner_launches: Some(launch_ch) }
+  let hooks = host_sessions::ActorHooks::{ clock: Some(clock), runner_launches: Some(launch_ch), suppress_host_daemons: true }
 
   let vault_res = host_vault::with_vault(w, db_path, fn(vault_actor : host_vault::VaultActor) -> Unit {
     let vault_door = host_vault::VaultDoor::{ actor: vault_actor, station: "st-w8", stop: stop, data: data }
@@ -576,9 +574,7 @@ fn suite_wave8_chat_handover_cards(w : World) -> Unit {
           match launch_ch.recv() {
             None => break
             Some(req) => {
-              let xs = launched.lock()
-              xs.push((req.launch.key, req.launch.prompt))
-              launched.unlock()
+              launched.with_lock(fn(xs) { xs.push((req.launch.key, req.launch.prompt)) })
               let _ = req.reply.send(Ok(()))
               let _ = notify_ch.try_send(())
             }

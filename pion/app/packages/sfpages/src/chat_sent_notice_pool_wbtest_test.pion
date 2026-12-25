@@ -1,0 +1,285 @@
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "utf16"
+
+// A chat whose agent's messages each went elsewhere (sent there by the chat's agent or another, or come from there;
+// some failed) between groups of two to four notices, scrolled up and down through it: what was said elsewhere and a
+// group of notices put by as they leave the view are taken for the next of their make (chat_body_shape), each showing
+// its own words, place, name, failure and count, a group opened by a press staying the only one open and showing only
+// its own notices.
+
+///|
+/// How many notices group `i` (after message `i`, every fourth) holds.
+fn csn_group_n(i : Int) -> Int {
+  2 + i / 4 % 3
+}
+
+///|
+/// The chat: `n` agent's messages, each with what it said elsewhere, a group of notices after every fourth.
+fn csn_chat(n : Int) -> codec::Json {
+  let s = hs_s
+  let num = fn(x : Int) { codec::Json::Number(x.to_double(), Option::None) }
+  let msgs : Array[codec::Json] = []
+  let mut seq = 1
+  for i in 1..=n {
+    let received = i % 2 == 0
+    let e = hs_obj([
+      ("key", s("e\{i}")),
+      ("text", s("转发 #\{i} 的内容")),
+      ("place", hs_obj([("name", s("渠道\{i}")), ("surface", s("slack"))])),
+      ("received", if received { codec::Json::True } else { codec::Json::False }),
+      ("failed", if i % 5 == 0 && !received { codec::Json::True } else { codec::Json::False }),
+      ("by", csn_by(i)),
+      ("createdAt", num(1797000000 + seq * 60)),
+    ])
+    msgs.push(
+      hs_obj([
+        ("seq", num(seq)),
+        ("ts", s("t\{seq}")),
+        ("authorKind", s("agent")),
+        ("author", s("Claude")),
+        ("text", s("第 \{i} 条已处理")),
+        ("md", codec::Json::Array([codec::Json::Array([s("p"), codec::Json::Array([s("第 \{i} 条已处理")])])])),
+        ("mine", codec::Json::False),
+        ("by", hs_obj([("name", s("Claude"))])),
+        ("elsewhere", codec::Json::Array([e])),
+      ]),
+    )
+    seq = seq + 1
+    if i % 4 == 0 {
+      for k in 0..<csn_group_n(i) {
+        msgs.push(
+          hs_obj([
+            ("seq", num(seq)),
+            ("ts", s("t\{seq}")),
+            ("authorKind", s("system")),
+            ("author", s("still.fail")),
+            ("text", s("通知 \{i}.\{k}")),
+            ("notice", hs_obj([("words", s("通知 \{i}.\{k}"))])),
+            ("mine", codec::Json::False),
+            ("system", codec::Json::True),
+            ("by", hs_obj([("name", s("still.fail"))])),
+          ]),
+        )
+        seq = seq + 1
+      }
+    }
+  }
+  hs_obj([
+    ("title", s("转发和提醒")),
+    ("me", hs_obj([("email", s("me@x.com"))])),
+    ("thread", hs_obj([("id", num(9))])),
+    ("agents", csn_agents()),
+    ("people", codec::Json::Array([])),
+    ("messages", codec::Json::Array(msgs)),
+  ])
+}
+
+///|
+/// The chat's agents: one, `a1`.
+fn csn_agents() -> codec::Json {
+  codec::Json::Array([hs_obj([("session", hs_obj([("key", hs_s("a1")), ("runtime", hs_s("claude")), ("agentText", hs_s("Opus 5.5"))])), ("status", hs_s("idle"))])])
+}
+
+///|
+/// Who said what message `i` said elsewhere: come from there, a person (林); sent there, by the chat's agent (`a1`,
+/// every fourth from the first) or by an agent not of the chat's.
+fn csn_by(i : Int) -> codec::Json {
+  hs_obj(collections::arr_concat([("name", hs_s(csn_name(i)))], if i % 4 == 1 { [("agent", hs_s("a1"))] } else { [] }))
+}
+
+///|
+fn csn_name(i : Int) -> String {
+  if i % 2 == 0 { "林\{i}" } else if i % 4 == 1 { "Claude\{i}" } else { "外部Bot\{i}" }
+}
+
+///|
+/// The number after `head` in words `w` (up to the first of `ends`), where `w` starts with it.
+fn csn_num(w : String, head : String, ends : Array[String]) -> Option[Int] {
+  guard w.starts_with(head) else { return None }
+  let rest = utf16::exact_view(w, start=utf16::len(head), end=utf16::len(w))
+  let mut end = utf16::len(rest)
+  for e in ends {
+    match utf16::find(rest, e) {
+      Some(i) if i < end => end = i
+      _ => ()
+    }
+  }
+  match utf16::parse_int(utf16::exact_view(rest, start=0, end=end)) {
+    Ok(n) => Some(n)
+    _ => None
+  }
+}
+
+///|
+/// What is wrong with what shows now in a window `h` tall: a row of what was said elsewhere without its own place,
+/// name or failure; a group's count not its own; a notice shown of a group not `open`.
+fn csn_wrong(t : ui::Tester, h : Double, open : Int) -> Array[String] {
+  let wrong : Array[String] = []
+  let words = collections::arr_filter(t.words(), fn(w) { w.5 > 0.5 && w.2 > 0.0 && w.2 + w.4 < h })
+  // (each row's words: its text, and its head line over it)
+  let sent : Array[(Int, Double)] = []
+  for w in words {
+    match csn_num(w.0, "转发 #", [" "]) {
+      Some(i) => sent.push((i, w.2))
+      None => ()
+    }
+  }
+  let near = fn(y : Double, f : (String) -> Bool) { collections::arr_iter(words).any(fn(w) { w.2 < y && w.2 > y - 70.0 && f(w.0) }) }
+  for e in sent {
+    let (i, y) = e
+    // (its head line over it in sight too)
+    guard y > 80.0 else { continue }
+    if !near(y, fn(s) { s == "渠道\{i}" }) { wrong.push("#\{i}: its place 渠道\{i} not over it") }
+    let name = csn_name(i)
+    if !near(y, fn(s) { s == name }) { wrong.push("#\{i}: its name \{name} not over it") }
+    let failed = i % 5 == 0 && i % 2 != 0
+    if near(y, fn(s) { s.contains("发送失败") }) != failed { wrong.push("#\{i}: 发送失败 shown \{!failed}") }
+  }
+  // (each group's count: the group after the row of what was said elsewhere nearest over it)
+  for w in words {
+    match csn_num(w.0, "", [" 条系统提醒"]) {
+      Some(n) if w.0.contains("条系统提醒") => {
+        let mut best = (-1, -1.0e9)
+        for e in sent {
+          if e.1 < w.2 && e.1 > best.1 {
+            best = e
+          }
+        }
+        if best.0 > 0 && csn_group_n(best.0) != n { wrong.push("group after #\{best.0}: \{n} notices said, \{csn_group_n(best.0)} in it") }
+      }
+      _ => ()
+    }
+    match csn_num(w.0, "通知 ", ["."]) {
+      Some(g) if g != open => wrong.push("通知 of group \{g} shown, only \{open}'s open")
+      _ => ()
+    }
+  }
+  wrong
+}
+
+///|
+test "what was said elsewhere and groups of notices taken for others as a chat is scrolled: each shows its own, one group opened the only one open" {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  sfbase::absolute_times.set(false)
+  let chat = signals::signal(csn_chat(80))
+  let src : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(_, _, done) { done(Ok(codec::Json::Null)) }), topic_read: fn(name, _) {
+    if name == "chat" {
+      sfbase::Topic::{ value: Some(chat.get()), error: Option::None, version: 1 }
+    } else {
+      sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    }
+  } }
+  let (w, h) = (400.0, 800.0)
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    root.box(fn(f) {
+      f.grow(.Is(1.0), loc="src/sfpages/chat_sent_notice_pool_wbtest.pion:1").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_sent_notice_pool_wbtest.pion:1") |> ignore
+      chat_page_body_node(f, src, scale_ref, tips=tips, stint=fn() { 0 }, shows=fn() { true })
+    }, loc="src/sfpages/chat_sent_notice_pool_wbtest.pion:1")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/chat_sent_notice_pool_wbtest.pion:1")
+  }, w=w, h=h, platform=0, loc="src/sfpages/chat_sent_notice_pool_wbtest.pion:1")
+  t.set_frame_period(1000.0 / 120.0)
+  t.run_for(ui::move_most_ms)
+  let wrong = csn_wrong(t, h, -1)
+  // (the last group opened by a press on its pill)
+  let pill = collections::arr_filter(t.words(), fn(x) { x.0.contains("条系统提醒") && x.5 > 0.5 && x.2 > 0.0 && x.2 + x.4 < h })
+  guard pill.length() > 0 else { panic("a group's pill shown at the chat's end") }
+  t.click(.Button, label=pill[pill.length() - 1].0)
+  t.run_for(ui::move_most_ms)
+  let opened = collections::arr_filter_map(t.words(), fn(x) { csn_num(x.0, "通知 ", ["."]) })
+  guard opened.length() > 0 else { panic("the group pressed opened: its notices shown") }
+  let open = opened[0]
+  // (up through the chat and back down, a wheel's step a frame: what is made and let go, and what shows in each frame)
+  t.tree_frames_from_now()
+  let sent_seen : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  for step in 0..<200 {
+    t.wheel(w * 0.6, h / 2.0, if step < 100 { -60.0 } else { 90.0 })
+    t.frame()
+    for x in t.words() {
+      match csn_num(x.0, "转发 #", [" "]) {
+        Some(i) => sent_seen.set(i, true)
+        None => ()
+      }
+    }
+    for e in csn_wrong(t, h, open) {
+      if wrong.length() < 10 {
+        wrong.push("step \{step}: \{e}")
+      }
+    }
+  }
+  t.run_for(ui::move_most_ms)
+  let mut made = 0
+  let mut let_go = 0
+  for f in t.tree_frames() {
+    made += f.made
+    let_go += f.let_go
+  }
+  if sent_seen.length() < 30 { wrong.push("rows of what was said elsewhere shown scrolling: \{sent_seen.length()}") }
+  // (the opened group, come back to, still open with its own notices)
+  let back = collections::arr_filter_map(t.words(), fn(x) { csn_num(x.0, "通知 ", ["."]) })
+  if back.is_empty() || collections::arr_iter(back).any(fn(g) { g != open }) { wrong.push("come back to: group \{open}'s notices shown \{back.length()}") }
+  // (what was said elsewhere picked with the pointer: of its own key)
+  let shown = collections::arr_filter(t.words(), fn(x) { x.0.starts_with("转发 #") && x.5 > 0.5 && x.2 > 40.0 && x.2 + x.4 < h - 40.0 })
+  if shown.is_empty() {
+    wrong.push("no row of what was said elsewhere shown to pick")
+  } else {
+    let x = shown[0]
+    t.run_for(ui::double_click_ms)
+    t.drag(x.1 + 1.0, x.2 + x.4 / 2.0, x.1 + x.3 - 1.0, x.2 + x.4 / 2.0)
+    t.frame()
+    let want = "s:e" + csn_num(x.0, "转发 #", [" "]).unwrap_or(-1).to_string()
+    match ui::picked_now() {
+      Some(at) => if at.of.length() != 1 || at.of[0] != want { wrong.push("「\{x.0}」 picked of \{ui::list_text(at.of)}, not \{want}") }
+      None => wrong.push("「\{x.0}」 picked of nothing")
+    }
+    ui::picked_let_go()
+  }
+  // (544 made and 372 let go, a twentieth over that the bar; each row of what was said elsewhere and each group made
+  // anew as it came, never taken from those put by, were 3531 and 3487)
+  let most = (571, 391)
+  if made > most.0 || let_go > most.1 {
+    wrong.push("made \{made}, let go \{let_go} scrolling up and down: over \{most.0}, \{most.1}")
+  }
+  if !wrong.is_empty() { panic(wrong.join(" | ")) }
+}
+
+///|
+test "what was said elsewhere: sent there by one of the chat's agents, by another, and come from there, each its own make" {
+  sf::set_words(sfbase::fill)
+  let view = sfbase::chat_view_made(hs_obj([("title", hs_s("转发")), ("messages", codec::Json::Array([])), ("agents", csn_agents())]))
+  let here : MessageNodeHere = MessageNodeHere::{
+    station: "ws1/st1",
+    session: "s1",
+    view: fn() { view },
+    width: fn() { 400.0 },
+    tips: sf::TipLayer::new(fn() { Option::None }),
+    stint: fn() { 0 },
+    jump: Option::None,
+    picture: Option::None,
+  }
+  let shape = fn(by : codec::Json, received : Bool, files : Bool) {
+    let e = sfbase::elsewhere_of(hs_obj([("key", hs_s("e1")), ("text", hs_s("转发")), ("received", if received { codec::Json::True } else { codec::Json::False }), ("by", by), ("attachments", codec::Json::Array(if files { [hs_obj([("name", hs_s("a.pdf")), ("path", hs_s("/a.pdf"))])] } else { [] }))]))
+    chat_body_shape(here, ChatBodyRow::new(sfbase::Entry::Sent(e), .NoGap), Option::None)
+  }
+  let ours = shape(hs_obj([("name", hs_s("Claude")), ("agent", hs_s("a1"))]), false, false)
+  let others = shape(hs_obj([("name", hs_s("外部Bot")), ("agent", hs_s("b9"))]), false, false)
+  let none = shape(hs_obj([("name", hs_s("外部Bot"))]), false, false)
+  let came = shape(hs_obj([("name", hs_s("林")), ("agent", hs_s("a1"))]), true, false)
+  let files = shape(hs_obj([("name", hs_s("Claude")), ("agent", hs_s("a1"))]), false, true)
+  if ours is None || others is None || came is None || ours == others || ours == came || others == came || others != none || files is Some(_) {
+    let o = fn(x : Option[Int]) { match x { Some(k) => k.to_string(), None => "none" } }
+    panic("makes of what was said elsewhere: the chat's agent's \{o(ours)}, another's \{o(others)}, none's \{o(none)}, come from there \{o(came)}, with files \{o(files)}")
+  }
+}

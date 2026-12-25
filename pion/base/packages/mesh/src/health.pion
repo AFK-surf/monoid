@@ -130,12 +130,27 @@ struct Race {
   old : Link
   mut fiber : Option[effect::Fiber[Unit]]
   mut dial : Option[effect::Fiber[Unit]]
+  mut probe_time : Option[effect::Fiber[Unit]]
   mut next : Option[Link]
   mut probing : Bool
   missed : Bool
   // begun by a wake (`#race`'s `wakeTriggered`): its dial hedged as a wake-triggered one, away from the old link's relay
   wake : Bool
+  by_network : Bool
+  started_at : Int64
+  // the wake it was begun in (`woke.gen`)
+  wake_gen : Int
+  // the address its wake was of (none: every place's), and that scope's wake whose relays it reconnects once its probe
+  // is taken for gone (0: none, `Woke::seq`; moved on by a wake of the same scope that keeps it), by the timer that
+  // waits for that (`upgrade`), let go of with the race
+  mut wake_target : String
+  mut wake_upgrade_seq : Int
+  mut upgrade : Option[effect::Fiber[Unit]]
   probe_head_start_ms : Int
+  // whether it told the relays to be reconnected (`race_reconnect`), said of it as it ends either way
+  mut reconnected : Bool
+  // what the old link's path had sent and lost as a wake's race began (`replaced_heed.pion`)
+  sent_before : Option[LinkNet]
   span : Span
 }
 
@@ -159,6 +174,8 @@ enum Grace {
 enum HeadStart {
   OldAnswered
   DialNow
+  // the old link closed within the head start: taken for gone at once
+  Gone
 }
 
 fn Mesh::suspect(self : Mesh, place : Place, opening : Opening, link : Link) -> Unit {
@@ -193,16 +210,29 @@ fn Mesh::begin_race(
   missed : Bool,
   wake : Bool = false,
   probe_head_start_ms : Int = 0,
+  by_network : Bool = false,
+  wake_target : String = "",
+  upgrade_seq : Int = 0,
 ) -> Unit {
+  self.unheed_replaced(place.map_key(), "left")
   let race = Race::{
     old: link,
     fiber: None,
     dial: None,
+    probe_time: None,
     next: None,
     probing: true,
     missed: missed,
     wake: wake,
+    by_network: by_network,
+    started_at: self.now_ms(),
+    wake_gen: self.woke.gen,
+    wake_target: wake_target,
+    wake_upgrade_seq: upgrade_seq,
+    upgrade: None,
     probe_head_start_ms: probe_head_start_ms,
+    reconnected: false,
+    sent_before: if wake { Some(link.net()) } else { None },
     span: self.span("mesh.race", place.peer),
   }
   self.racing.set(place.map_key(), race)
@@ -281,29 +311,39 @@ fn Mesh::race_k(
     )
   })
   let probed : effect::Deferred[Bool] = effect::Deferred::new()
-  let _ = self.fibers.fork_named("mesh probe time", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    effect::timeout_k(
-      probe_ms,
-      fn(tk : (effect::Exit[Bool]) -> Unit) -> Unit { answered.wait_k(tk) },
-      fn(ex : effect::Exit[Option[Bool]]) -> Unit {
-        match ex {
-          effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
-          effect::Exit::Succeeded(Some(true)) => {
-            race.probing = false
-            let _ = probed.succeed(true)
-            fk(effect::Exit::Succeeded(()))
+  race.probe_time = Some(
+    self.fibers.fork_named("mesh probe time", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      effect::timeout_k(
+        probe_ms,
+        fn(tk : (effect::Exit[Bool]) -> Unit) -> Unit { answered.wait_k(tk) },
+        fn(ex : effect::Exit[Option[Bool]]) -> Unit {
+          match ex {
+            effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
+            effect::Exit::Succeeded(Some(true)) => {
+              race.probing = false
+              let _ = probed.succeed(true)
+              fk(effect::Exit::Succeeded(()))
+            }
+            _ => {
+              race.probing = false
+              let _ = probed.succeed(false)
+              fk(effect::Exit::Succeeded(()))
+            }
           }
-          _ => {
-            race.probing = false
-            let _ = probed.succeed(false)
-            fk(effect::Exit::Succeeded(()))
-          }
-        }
-      },
-    )
-  })
+        },
+      )
+    }),
+  )
   let finish_won = fn(won : Won) -> Unit {
+    race.stop_upgrade()
     race.probing = false
+    match race.probe_time {
+      Some(pt) => {
+        race.probe_time = None
+        pt.interrupt()
+      }
+      None => ()
+    }
     self.racing.remove(place.map_key())
     let own = race.span.own_fn
     let end = race.span.end_fn
@@ -320,9 +360,9 @@ fn Mesh::race_k(
     own("pinned", SpanValue::Flag(pinned))
     own("main_timed_out", SpanValue::Flag(main_timed_out[0]))
     own("wake", SpanValue::Flag(race.wake))
-    if label != "old" && main_timed_out[0] && self.woke.gen == wake_gen && base_codec::json_eq(endpoint, self.endpoint) {
-      self.stuck = true
-    }
+    own("reconnect_relays", SpanValue::Flag(race.reconnected))
+    let traced = race.span.traceparent_at_send
+    let parent = traced()
     end()
     match won {
       Won::Old => race.let_go()
@@ -339,7 +379,15 @@ fn Mesh::race_k(
       Won::New(next) => {
         race.next = None
         self.switch(place, opening, old, next)
+        if race.wake && self.is_current(next) {
+          self.heed_replaced(place, race, before, parent)
+        }
       }
+    }
+    // (once the old link is let go of or replaced, as `mesh.ts` marks it after `#dropIf` / `#switch`: still open, it
+    // would count as a link open on the main endpoint)
+    if label != "old" && main_timed_out[0] {
+      self.mark_stuck(endpoint, wake_gen)
     }
     self.eased()
     k(effect::Exit::Succeeded(()))
@@ -524,7 +572,7 @@ fn Mesh::race_k(
                 old.gone.wait_k(fn(gex : effect::Exit[Closed]) -> Unit {
                   match gex {
                     effect::Exit::Interrupted => hk3(effect::Exit::Interrupted)
-                    _ => hk3(effect::Exit::Succeeded(HeadStart::DialNow))
+                    _ => hk3(effect::Exit::Succeeded(HeadStart::Gone))
                   }
                 })
               },
@@ -552,22 +600,91 @@ fn Mesh::race_k(
           } else {
             run_race()
           }
-          effect::Exit::Succeeded(HeadStart::DialNow) => {
+          effect::Exit::Succeeded(head) => {
             let still_cur = !self.closed && match self.links.get(place.map_key()) {
               Some(cur) => cur.uid == opening.uid
               None => false
             }
-            if still_cur {
-              run_race()
-            } else {
+            if !still_cur {
               finish_won(Won::Old)
+              return
             }
+            match head {
+              // (the link closed within the head start: gone, and so are the relays and the socket the wake trusted,
+              // reconnected once for the wake's scope before the dial)
+              HeadStart::Gone => self.race_reconnect(race, "wake probe: link gone")
+              // (only slower than the head start: the dial goes now, beside it, and the relays are reconnected only if
+              // it has not answered by the time a woken link has to, `woken_answer_wait`)
+              _ => self.race_reconnect_after(place, opening, race, before, woken_answer_wait(old) - race.probe_head_start_ms)
+            }
+            run_race()
           }
         }
       },
     )
   } else {
     run_race()
+  }
+}
+
+/// The relays of the race's wake's scope reconnected, once that scope's wake (`wake_upgrade_seq`), where its wake did
+/// not and none did since: told to the endpoints its links go by alone where the wake was of one address.
+fn Mesh::race_reconnect(self : Mesh, race : Race, why : String) -> Unit {
+  if !race.wake || race.wake_upgrade_seq <= 0 {
+    return
+  }
+  let seq = race.wake_upgrade_seq
+  // (owed no more, told now or already: no later wake takes it over)
+  race.wake_upgrade_seq = 0
+  if self.woke.reconnected_since(race.wake_target, seq) {
+    return
+  }
+  self.woke.note_reconnected(race.wake_target, seq)
+  race.reconnected = true
+  let own = race.span.own_fn
+  own("reconnect_ms", SpanValue::Int(self.now_ms() - race.started_at))
+  self.tell_network_change(why, reconnect=true, target=race.wake_target)
+}
+
+/// The race's relays reconnected `wait_ms` from now (`race_reconnect`) where by then the old link has not answered and
+/// is still the place's: the timer goes with the race however it ends (`stop_upgrade`).
+fn Mesh::race_reconnect_after(self : Mesh, place : Place, opening : Opening, race : Race, before : Int, wait_ms : Int) -> Unit {
+  if !race.wake || race.wake_upgrade_seq <= 0 {
+    return
+  }
+  let old = race.old
+  race.upgrade = Some(
+    self.fibers.fork_named("mesh race reconnect", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      // timer: a woken link's time to answer, before its relays are reconnected
+      effect::sleep_k(if wait_ms > 1 { wait_ms } else { 1 }, fn(ex : effect::Exit[Unit]) -> Unit {
+        match ex {
+          effect::Exit::Interrupted => {
+            fk(effect::Exit::Interrupted)
+            return
+          }
+          _ => ()
+        }
+        race.upgrade = None
+        let cur = !self.closed && match self.links.get(place.map_key()) {
+          Some(c) => c.uid == opening.uid
+          None => false
+        }
+        if cur && !(old.usable() && old.control.answers > before) {
+          self.race_reconnect(race, "wake probe unanswered")
+        }
+        fk(effect::Exit::Succeeded(()))
+      })
+    }),
+  )
+}
+
+fn Race::stop_upgrade(self : Race) -> Unit {
+  match self.upgrade {
+    Some(f) => {
+      self.upgrade = None
+      f.interrupt()
+    }
+    None => ()
   }
 }
 
@@ -592,7 +709,15 @@ fn Mesh::end_race(self : Mesh, place : Place) -> Unit {
     None => return
   }
   self.racing.remove(pk)
+  race.stop_upgrade()
   race.probing = false
+  match race.probe_time {
+    Some(pt) => {
+      race.probe_time = None
+      pt.interrupt()
+    }
+    None => ()
+  }
   let end = race.span.end_fn
   end()
   match race.fiber {

@@ -4,9 +4,11 @@
 // directory up and, below it, when its Read tool opens a file there; Antigravity CLI reads AGENTS.md (never CLAUDE.md)
 // only when its file tools open one; Codex never below where it started. A station session works in its workspace, its
 // clones and worktrees below it, and often through the shell, so it read a repository's rules only now and then (25 of
-// 55 subagents on mbui, 2026-11-08).
+// 55 subagents on the MoonBit app, 2026-11-08).
 // Antigravity CLI's PostToolUse takes only `{}` and injects context in PostInvocation (`injectSteps`), so PostToolUse
-// queues the rules touched and the PostInvocation right after it tells them.
+// queues the rules touched and the PostInvocation right after it tells them. Antigravity CLI runs PostInvocation after
+// every step of its model, so a file in `agy-waiting` marks each conversation with rules queued, and the shell starts
+// this hook for PostInvocation only while one is there (station/src/agents/repo-rules.ts `agyPostInvocationCommand`).
 // After a compaction (Claude Code's SessionStart of "compact", Codex's PostCompact) it forgets what the session was
 // told: the summary keeps little of it, so the next tool to touch a directory tells its rules again. A rules file a
 // tool itself names (the agent editing it) is not told again for that change: the agent has just written it.
@@ -158,6 +160,18 @@ for (const dir of dirs) {
   }
 }
 
+/// An Antigravity CLI conversation with rules queued is marked by a file under its name, gone once its line is told.
+function markWaiting() {
+  const mark = join(stateDir, "agy-waiting", who);
+  try {
+    if (line.length === 0) rmSync(mark, { force: true });
+    else if (!existsSync(mark)) {
+      mkdirSync(dirname(mark), { recursive: true });
+      writeFileSync(mark, "");
+    }
+  } catch {}
+}
+
 /// Antigravity CLI's PostToolUse returns `{}` and leaves telling what was queued to PostInvocation right after it.
 if (agy && event === "PostToolUse") {
   if (line.length > 0) seen.waiting = line;
@@ -168,6 +182,7 @@ if (agy && event === "PostToolUse") {
       writeFileSync(stateFile, JSON.stringify(seen));
     } catch {}
   }
+  markWaiting();
   process.stdout.write("{}");
   process.exit(0);
 }
@@ -251,6 +266,7 @@ if (JSON.stringify(seen) !== kept) {
     writeFileSync(stateFile, JSON.stringify(seen));
   } catch {}
 }
+if (agy) markWaiting();
 if (told.length === 0) {
   if (agy) process.stdout.write("{}");
   process.exit(0);

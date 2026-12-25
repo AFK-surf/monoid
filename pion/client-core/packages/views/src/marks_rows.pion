@@ -1,4 +1,5 @@
 import "base_codec"
+import "session_state"
 import "sql"
 import "store"
 
@@ -10,7 +11,11 @@ struct MarkedRow {
   change_thread : Option[Int]
   title : String
   at : Int64
+  /// When it is listed waiting on them, and failed (`marks_at.pion`): `at`, or later where that was asked after it.
+  wait_at : Int64
+  alert_at : Int64
   thread : Option[Int]
+  ask_key : Option[String]
   decision_seq : Option[Int]
   login : Option[String]
   /// Its card's answers where 待处理 answers it in its row (`decisions.ts` `quickOptions`).
@@ -25,8 +30,13 @@ struct MarkedRow {
   tone : Option[String]
   fallback_tone : Option[String]
   failure : Option[String]
-  text : String
-  what : String
+  /// Its state line's words (`marks.ts` `stateText`'s `what`), made only as a 待处理 list first names it
+  /// (`MarkedRow::what_of`): none until then where it may be listed, "" where it never can be.
+  mut what : Option[String]
+  /// Its record as read, kept only till `what` is made: its text, or (`said_parsed`) the record itself where it was
+  /// read without one (`ColdMarkRow`'s `parsed`), never both.
+  mut said_raw : String
+  mut said_parsed : Option[base_codec::Json]
   /// Theirs, its agent asking someone (`rowMade`'s `block`): what `elsewhere` counts.
   block : Bool
   /// They silenced it (`chat.mute`): only what asks them by name counts (`marks.ts` `muted`).
@@ -81,7 +91,7 @@ pub fn quick_options(card : base_codec::Json) -> Option[Quick] {
   if j_str(card, "type") != "options" || j_bool(card, "multiple") || system_card_kind(card) is Some(_) {
     return None
   }
-  for ask in ["vault", "password", "signin", "adb", "rig", "plugin"] {
+  for ask in ["vault", "password", "signin", "adb", "rig", "plugin", "enroll", "folderOrganize"] {
     if is_obj_at(card, ask) {
       return None
     }
@@ -131,7 +141,7 @@ fn is_system_decision_card(card : base_codec::Json) -> Bool {
   if j_str(card, "type") == "login" {
     return true
   }
-  for ask in ["vault", "adb", "rig", "signin", "password", "plugin"] {
+  for ask in ["vault", "adb", "rig", "signin", "password", "plugin", "enroll", "folderOrganize"] {
     if is_obj_at(card, ask) {
       return true
     }
@@ -139,20 +149,30 @@ fn is_system_decision_card(card : base_codec::Json) -> Bool {
   false
 }
 
-fn read_marked_row(station : String, r : Array[base_codec::Json], me : base_codec::Json,
-  lang : String) -> Option[MarkedRow] {
-  let raw = parse_json_or_null(sql::col_text(r, 2))
-  if j_bool(raw, "archived") || is_led_subchat(raw) { return None }
-  let agents = j_arr(raw, "agents")
+/// A marked chat's row as `marks.ts` reads it; its state line (`what`) made now only where `said` asks it and the row
+/// may be listed (`marks_may_list`), else as a list first names it (`MarkedRow::what_of`).
+fn read_marked_row(station : String, id : String, last_active : Int64, text : String, unread_col : Option[Int64],
+  me : base_codec::Json, lang : String, said : Bool) -> Option[MarkedRow] {
+  read_marked_row_parsed(station, id, last_active, parse_json_or_null(text), Some(text), unread_col, me, lang, said)
+}
+
+/// `read_marked_row` of `text` as it was parsed (`raw`); `None` where it was read without one, `raw` kept in its place.
+fn read_marked_row_parsed(station : String, id : String, last_active : Int64, raw : base_codec::Json, text : Option[String],
+  unread_col : Option[Int64], me : base_codec::Json, lang : String, said : Bool) -> Option[MarkedRow] {
+  if json_is_archived(raw) || is_led_subchat(raw) { return None }
+  let agents = session_state::raw_sessions_of_row(raw)
   let mine = j_bool(raw, "mine")
-  let unread = match sql::col_opt_int64(r, 3) {
+  let unread = match unread_col {
     Some(v) => v != 0L
     None => j_bool(raw, "unread")
   }
-  let state = row_state(agents)
+  let state = session_state::row_state(agents)
   // (one rule with the sidebar's mark: `attention`, of its record with its unread as kept; what it is with what it
   // asks left out, `marks.ts` `rowTone`, says its failure while a card of theirs waits too)
-  let held = nv_set(raw, "unread", base_codec::json_bool(unread))
+  let held = match base_codec::json_get(raw, "unread") {
+    Some(base_codec::Json::Bool(b)) if b == unread => raw
+    _ => nv_set(raw, "unread", base_codec::json_bool(unread))
+  }
   let tone = match attention(held, me, state, true) {
     Some("busy") => None
     other => other
@@ -168,30 +188,83 @@ fn read_marked_row(station : String, r : Array[base_codec::Json], me : base_code
   }
   let failed = fallback_tone == Some("alert")
   let last = base_codec::json_get(raw, "last").unwrap_or(base_codec::Json::Null)
-  // (its state line as its list says it, its agents presented as the chats view has them: `marks.ts` `stateText`)
-  let stated : Array[base_codec::Json] = []
-  for a in agents { stated.push(agent_stated(a, lang)) }
-  let line = row_state_line(nv_set(nv_set(raw, "agents", base_codec::json_arr(stated)), "unread", base_codec::json_bool(unread)), lang)
-  let (text, said) = match line { Some(l) => (l.text, l.what); None => ("", "") }
-  let (login, system, quick, marked_text, what) = match decision {
+  let (login, system, quick, ask_key) = match decision {
     Some(d) => {
       let card = base_codec::json_get(d, "card").unwrap_or(base_codec::Json::Null)
       let login_id = if j_str(card, "type") == "login" { j_opt_str_any(card, "login") } else { None }
-      (login_id, is_system_decision_card(card), quick_options(card), text, said)
+      (login_id, is_system_decision_card(card), quick_options(card), card_ask_key(card))
     }
-    None => (None, false, None, text, said)
+    None => (None, false, None, None)
   }
-  let id = sql::col_text(r, 0)
+  let waits = decision.is_some()
+  let muted = j_bool(raw, "muted")
+  let (what, said_raw, said_parsed) = if !marks_may_list(waits, muted, tone, fallback_tone, unread) {
+    (Some(""), "", None)
+  } else if said {
+    (Some(marks_state_what(held, agents, lang)), "", None)
+  } else {
+    match text {
+      Some(t) => (None, t, None)
+      None => (None, "", Some(raw))
+    }
+  }
   let thread = j_opt_int(raw, "thread")
+  let at = j_opt_int64(raw, "lastActiveAt").unwrap_or(last_active)
+  let failure_at = if failed { failure_at_of(agents) } else { 0L }
   Some(MarkedRow::{
-    id, session: j_opt_str(raw, "session").unwrap_or(id), change_thread: marks_change_thread(raw, thread), title: j_opt_str_any(raw, "title").unwrap_or(""),
-    at: j_opt_int64(raw, "lastActiveAt").unwrap_or(sql::col_int64(r, 1)), thread,
-    decision_seq: j_opt_int(decision.unwrap_or(base_codec::Json::Null), "seq"), last_seq: j_opt_int(last, "seq"),
-    login, quick, waits: decision.is_some(), system, mine, watch: has_active_watch(agents), unread,
+    id, session: j_opt_str(raw, "session").unwrap_or(id), change_thread: marks_change_thread(raw, thread), title: chat_row_title_opt(raw, lang).unwrap_or(""),
+    at, wait_at: if tone == Some("wait") { marks_later(at, wait_at_of(agents, decision)) } else { at },
+    alert_at: marks_later(at, failure_at), thread, decision_seq: j_opt_int(decision.unwrap_or(base_codec::Json::Null), "seq"), last_seq: j_opt_int(last, "seq"),
+    ask_key, login, quick, waits, system, mine, watch: session_state::has_active_watch(agents), unread,
     by_person: unread && marks_said_by_person(raw), tone, fallback_tone,
-    failure: if failed { Some(failure_key_of(station, raw)) } else { None }, text: marked_text, what,
-    block: mine && state == Some("block"), muted: j_bool(raw, "muted"),
+    failure: if failed { Some(failure_key_at(station, raw, failure_at)) } else { None }, what, said_raw, said_parsed,
+    block: mine && state == Some("block"), muted,
   })
+}
+
+/// Whether a row may ever be one of 待处理's items and say its `what` there: `row_contrib` gives it no tone but its
+/// own, its fallback's, a card's wait (where it waits) or an unsent message's alert (which says the message instead),
+/// none where they silenced it and no card waits, and a list names only an alert, a wait, or an unread done
+/// (`project_workspace_marks`).
+fn marks_may_list(waits : Bool, muted : Bool, tone : Option[String], fallback_tone : Option[String], unread : Bool) -> Bool {
+  if waits { return true }
+  if muted { return false }
+  for t in [tone, fallback_tone] {
+    match t {
+      Some("alert") | Some("wait") => return true
+      Some("done") => if unread { return true }
+      _ => ()
+    }
+  }
+  false
+}
+
+/// Its state line as its list says it, its agents presented as the chats view has them (`marks.ts` `stateText`), of its
+/// record with its unread as kept (`held`).
+fn marks_state_what(held : base_codec::Json, agents : Array[session_state::RawSession], lang : String) -> String {
+  row_state_what(held, agents, lang)
+}
+
+/// Its `what`, made of its record kept as it was read the first time a list names it, and the record let go of.
+fn MarkedRow::what_of(self : MarkedRow, lang : String) -> String {
+  match self.what {
+    Some(w) => w
+    None => {
+      let raw = match self.said_parsed {
+        Some(j) => j
+        None => parse_json_or_null(self.said_raw)
+      }
+      let held = match base_codec::json_get(raw, "unread") {
+        Some(base_codec::Json::Bool(b)) if b == self.unread => raw
+        _ => nv_set(raw, "unread", base_codec::json_bool(self.unread))
+      }
+      let w = marks_state_what(held, session_state::raw_sessions_of_row(raw), lang)
+      self.what = Some(w)
+      self.said_raw = ""
+      self.said_parsed = None
+      w
+    }
+  }
 }
 
 struct MarksStationBase {
@@ -283,23 +356,7 @@ fn row_contrib(
   is_fails_gone : Bool,
   sign : Int,
 ) -> (Option[String], Option[String]) {
-  let waits = row.waits && !card_settled && (row.system || !has_active_outbox)
-  let asked_opt = if has_unsent {
-    Some("alert")
-  } else if waits {
-    Some("wait")
-  } else if row.muted {
-    None
-  } else if row.waits {
-    row.fallback_tone
-  } else {
-    row.tone
-  }
-  let failure_opt = if !has_unsent && asked_opt == Some("alert") { row.failure } else { None }
-  let tone_opt : Option[String] = match failure_opt {
-    Some(_) => if is_fails_gone { None } else { asked_opt }
-    None => asked_opt
-  }
+  let (tone_opt, failure_opt) = row_effective_tone(row, has_unsent, has_active_outbox, card_settled, is_fails_gone)
   if !(row.by_person && tone_opt == Some("done")) && row.block && !row.muted {
     base.elsewhere += sign
   }
@@ -335,7 +392,98 @@ fn row_contrib(
   (tone_opt, failure_opt)
 }
 
+/// What one `MarkedRow` says now, its tone and the failure it is listed by, given its unsent message, its outbox still
+/// sending, its card answered here and its failure put away (`failsGone`): the one rule `row_contrib` counts by and
+/// `MarksMemo::summary_inbox_items` lists by (`marks.ts` `rowTone`).
+fn row_effective_tone(
+  row : MarkedRow,
+  has_unsent : Bool,
+  has_active_outbox : Bool,
+  card_settled : Bool,
+  is_fails_gone : Bool,
+) -> (Option[String], Option[String]) {
+  let waits = row.waits && !card_settled && (row.system || !has_active_outbox)
+  let asked_opt = if has_unsent {
+    Some("alert")
+  } else if waits {
+    Some("wait")
+  } else if row.muted {
+    None
+  } else if row.waits {
+    row.fallback_tone
+  } else {
+    row.tone
+  }
+  let failure_opt = if !has_unsent && asked_opt == Some("alert") { row.failure } else { None }
+  let tone_opt : Option[String] = match failure_opt {
+    Some(_) => if is_fails_gone { None } else { asked_opt }
+    None => asked_opt
+  }
+  (tone_opt, failure_opt)
+}
+
+/// What a row of a station is read under, as `build_station_mark_slice` and `MarksMemo::summary_inbox_items` read it
+/// alike: its unsent message, whether its outbox still sends (or the station took a message after its card), its card
+/// answered here, and its failure put away.
+fn marks_row_inputs(
+  memo : MarksMemo,
+  row : MarkedRow,
+  st_unsent : Map[Int, base_codec::Json],
+  st_active : Map[Int, Bool],
+  st_sent_in : Map[Int, Int],
+  changing : MarksChanging,
+  fails_gone : Map[String, Bool],
+  st_reach : Map[Int, Int],
+) -> (Option[base_codec::Json], Bool, Bool, Bool) {
+  let unsent_opt : Option[base_codec::Json] = match row.thread {
+    Some(th) => st_unsent.get(th)
+    None => None
+  }
+  let has_active_outbox = match row.thread {
+    Some(th) => {
+      // (words on their way answer only a card they were sent after: `answered_here.pion` `outbox_answers`)
+      match row.decision_seq {
+        Some(cseq) => st_sent_in.get(th).unwrap_or(0) > cseq || st_reach.get(th).unwrap_or(0) > cseq
+        None => st_active.contains(th)
+      }
+    }
+    None => false
+  }
+  let settled = memo.ask_row_settled(row) || changing.card_settled(row.id, row.session, row.change_thread, row.decision_seq)
+  let is_fg = match row.failure {
+    Some(fk) => fails_gone.contains(fk)
+    None => false
+  }
+  (unsent_opt, has_active_outbox, settled, is_fg)
+}
+
+/// The seq a listed item of `tone` says (`MarkItem.seq`): its card's where it waits, its last message's where unread.
+fn marks_item_seq(tone : String, row : MarkedRow) -> Option[Int] {
+  if tone == "wait" { row.decision_seq } else if tone == "done" { row.last_seq } else { None }
+}
+
+/// A listed row's `MarkItem` as it was last made, and what it was made of: taken again by reference while each is the
+/// same (`build_station_mark_slice`), so a page's change walk stops at it.
+struct MarksRowItemCache {
+  row : MarkedRow
+  tone : String
+  failure : Option[String]
+  unsent : Option[base_codec::Json]
+  login : Option[String]
+  program : String
+  login_ends : Option[Int64]
+  item : base_codec::Json
+}
+
+/// A chat's unsent-message item as it was last made, of its chat and message (`build_station_mark_slice`).
+struct MarksUnsentItemCache {
+  chat : MarksUnsentChat
+  message : base_codec::Json
+  item : base_codec::Json
+}
+
 struct MarksStation {
+  sum_snapshot : Option[MarksSumSnapshot]
   rows : Map[String, MarkedRow]
   dirty : Map[String, Bool]
   dirty_threads : Map[Int, Bool]
@@ -343,7 +491,10 @@ struct MarksStation {
   dirty_row_ids : Map[String, Bool]
   mut overlay : Option[MarksOverlaySummaryCache]
   base : MarksStationBase
+  unsettled_base : MarksStationBase
+  unsettled_waits : Map[String, Bool]
   login_counts : Map[String, Int]
+  by_ask : Map[String, Array[MarkedRow]]
   by_failure : Map[String, Array[MarkedRow]]
   by_thread : Map[Int, Array[MarkedRow]]
   by_session : Map[String, Array[MarkedRow]]
@@ -352,15 +503,19 @@ struct MarksStation {
   mut rev : Int
 }
 
-fn MarksStation::new() -> MarksStation {
+fn MarksStation::new(base : MarksStationBase = MarksStationBase::new(), sum_snapshot : Option[MarksSumSnapshot] = None) -> MarksStation {
   MarksStation::{
+    sum_snapshot,
     rows: Map::new(),
     dirty: Map::new(),
     dirty_threads: Map::new(),
     dirty_row_ids: Map::new(),
     overlay: None,
-    base: MarksStationBase::new(),
+    base,
+    unsettled_base: MarksStationBase::new(),
+    unsettled_waits: Map::new(),
     login_counts: Map::new(),
+    by_ask: Map::new(),
     by_failure: Map::new(),
     by_thread: Map::new(),
     by_session: Map::new(),
@@ -416,6 +571,7 @@ fn MarksStation::put_row(self : MarksStation, row : MarkedRow) -> Unit {
     None => ()
   }
   self.rows.set(row.id, row)
+  if let Some(id) = row.ask_key { marks_idx_push_str(self.by_ask, id, row) }
   self.dirty_row_ids.set(row.id, true)
   let _ = row_contrib(self.base, row, false, false, false, false, 1)
   match row.login {
@@ -450,6 +606,7 @@ fn MarksStation::remove_row(self : MarksStation, id : String) -> Bool {
     None => false
     Some(row) => {
       self.rows.remove(id)
+      if let Some(req) = row.ask_key { marks_idx_remove_str(self.by_ask, req, id) }
       self.dirty_row_ids.set(id, true)
       let _ = row_contrib(self.base, row, false, false, false, false, -1)
       match row.login {
@@ -486,6 +643,7 @@ fn MarksStation::remove_row(self : MarksStation, id : String) -> Bool {
 }
 
 struct MarksStationSlice {
+  ask_settled_rev : Int
   station_rev : Int
   rows : Array[MarkedRow]
   station_name : String
@@ -513,6 +671,9 @@ struct MarksStationSlice {
   has_items : Bool
   marked_items : Array[(Int, Int64, base_codec::Json)]
   unsent_items : Array[(Int, Int64, base_codec::Json)]
+  /// Each listed row's item by its id, and each unsent chat's by its thread, as made (none in a summary's slice).
+  row_items : Map[String, MarksRowItemCache]
+  unsent_item_cache : Map[Int, MarksUnsentItemCache]
 }
 
 struct MarksWorkspace {
@@ -536,17 +697,30 @@ struct MarksWorkspace {
   muted : Bool
   has_items : Bool
   items : base_codec::Json
+  /// The items listed without their answers (`withoutOptions`) as made, in order: those they were made of and those
+  /// made, each taken again while the first is the same object (`marks_reuse_at`).
+  bare_in : Array[base_codec::Json]
+  bare_out : Array[base_codec::Json]
   mut cached_out : Option[(Int, Int, Int, Option[(String, String)], base_codec::Json)]
   mut cached_summary_out : Option[(Int, Int, Int, Option[(String, String)], base_codec::Json)]
 }
 
 /// Marks for the mounted database, updated by committed chat changes.
 pub struct MarksMemo {
+  marks_pending : store::MarksRowPending
+  kept_pending : MarksKeptPending
+  mut topology : Option[MarksTopology]
+  topology_parsed : MarksTopologyParsed
+  ask_settled : Map[String, Bool]
+  ask_settled_order : Array[String]
+  mut ask_settled_rev : Int
   stations : Map[String, MarksStation]
   slices : Map[String, MarksStationSlice]
   workspaces : Map[String, MarksWorkspace]
   outbox_by_station : Map[String, Map[Int, base_codec::Json]]
   active_outbox_by_station : Map[String, Map[Int, Bool]]
+  /// Of each thread with words on their way, what they answer: every card before the seq kept (`marks_outbox_reach`).
+  active_reach_by_station : Map[String, Map[Int, Int]]
   outbox_station_rev : Map[String, Int]
   dirty_outbox_threads : Map[String, Map[Int, Bool]]
   dirty_outbox_summary_threads : Map[String, Map[Int, Bool]]
@@ -554,15 +728,29 @@ pub struct MarksMemo {
   outbox_full_reloaded_stations : Map[String, Bool]
   sent_in_order : Array[(String, Int, Int)]
   sent_in_by_station : Map[String, Map[Int, Int]]
+  /// What `store::person_said_after` answered, by `station\u{1}thread\u{1}seq`, as of the database and its `entry` and
+  /// `thread` generations then (`answered_here.pion`).
+  said_after : Map[String, (Int, Int64, Int64, Int64, Bool)]
   empty_unsent : Map[Int, base_codec::Json]
   empty_active_outbox : Map[Int, Bool]
+  empty_reach : Map[Int, Int]
   empty_sent_in : Map[Int, Int]
   changing_by_station : Map[String, MarksChanging]
   empty_changing : MarksChanging
   unsent_chats_by_station : Map[String, MarksUnsentStation]
   empty_unsent_chats : Map[Int, MarksUnsentChat]
+  /// A summary's slice's items made (none), shared, never written.
+  empty_row_items : Map[String, MarksRowItemCache]
+  empty_unsent_items : Map[Int, MarksUnsentItemCache]
+  /// No item: shared, never written.
+  empty_jsons : Array[base_codec::Json]
   outbox_summary_by_station : Map[String, MarksOutboxSummaryCache]
+  /// Each workspace's stations as its marks were last made, by address: their names (`marks_kept.pion`).
+  station_names : Map[String, Map[String, String]]
+  /// Each workspace's stations' places in its list as its marks were last made (`marks_kept.pion`).
+  station_rank : Map[String, Map[String, Int]]
   mut db_id : Int
+  mut db_losses : Int64
   mut outbox_gen : Int64
   mut outbox_notified_gen : Int64
   mut outbox_loaded : Bool
@@ -582,27 +770,41 @@ pub struct MarksMemo {
 
 pub fn MarksMemo::new() -> MarksMemo {
   MarksMemo::{
+    marks_pending: store::MarksRowPending::new(),
+    kept_pending: MarksKeptPending::new(),
+    topology: None,
+    topology_parsed: MarksTopologyParsed::new(),
     stations: Map::new(),
     slices: Map::new(),
     workspaces: Map::new(),
     outbox_by_station: Map::new(),
     active_outbox_by_station: Map::new(),
+    active_reach_by_station: Map::new(),
     outbox_station_rev: Map::new(),
     dirty_outbox_threads: Map::new(),
     dirty_outbox_summary_threads: Map::new(),
     dirty_unsent_outbox_threads: Map::new(),
     outbox_full_reloaded_stations: Map::new(),
+    ask_settled: Map::new(), ask_settled_order: [], ask_settled_rev: 0,
     sent_in_order: [],
     sent_in_by_station: Map::new(),
+    said_after: Map::new(),
     empty_unsent: Map::new(),
     empty_active_outbox: Map::new(),
+    empty_reach: Map::new(),
     empty_sent_in: Map::new(),
     changing_by_station: Map::new(),
     empty_changing: marks_changing_none(),
     unsent_chats_by_station: Map::new(),
     empty_unsent_chats: Map::new(),
+    empty_row_items: Map::new(),
+    empty_unsent_items: Map::new(),
+    empty_jsons: [],
     outbox_summary_by_station: Map::new(),
+    station_names: Map::new(),
+    station_rank: Map::new(),
     db_id: -1,
+    db_losses: -1L,
     outbox_gen: -1L,
     outbox_notified_gen: -1L,
     outbox_loaded: false,
@@ -624,19 +826,29 @@ pub fn MarksMemo::new() -> MarksMemo {
 /// Everything kept of this account's marks, the messages its stations took (`sent_in`) with it: an account let go of,
 /// or the core stopped.
 pub fn MarksMemo::clear(self : MarksMemo) -> Unit {
+  self.marks_pending.clear()
+  self.kept_pending.clear()
   self.clear_projection()
+  self.db_losses = -1L
+  self.ask_settled.clear()
+  self.ask_settled_order.clear()
+  self.ask_settled_rev = 0
   self.sent_in_order.clear()
   self.sent_in_by_station.clear()
+  self.said_after.clear()
 }
 
 /// What is made of the account's rows and kept beside them (its words among them), never what its stations said they
 /// took (`sent_in`, `local.ts` `#sentIn`): a language changed keeps the cards answered here settled.
 pub fn MarksMemo::clear_projection(self : MarksMemo) -> Unit {
+  self.topology = None
+  self.topology_parsed.clear()
   self.stations.clear()
   self.slices.clear()
   self.workspaces.clear()
   self.outbox_by_station.clear()
   self.active_outbox_by_station.clear()
+  self.active_reach_by_station.clear()
   self.outbox_station_rev.clear()
   self.dirty_outbox_threads.clear()
   self.dirty_outbox_summary_threads.clear()
@@ -650,6 +862,8 @@ pub fn MarksMemo::clear_projection(self : MarksMemo) -> Unit {
   self.changing_loaded = false
   self.unsent_chats_by_station.clear()
   self.outbox_summary_by_station.clear()
+  self.station_names.clear()
+  self.station_rank.clear()
   self.prefs_gen = -1L
   self.prefs_loaded = false
   self.prefs_doc = base_codec::Json::Null
@@ -660,6 +874,8 @@ pub fn MarksMemo::clear_projection(self : MarksMemo) -> Unit {
 pub fn MarksMemo::forget_workspace(self : MarksMemo, ws : String, stations : Array[String], keep_sent_in~ : Bool = false) -> Unit {
   self.workspaces.remove(ws)
   self.workspaces.remove(ws + "\u{1}s")
+  self.station_names.remove(ws)
+  self.station_rank.remove(ws)
   let slice_prefix = ws + "\u{0}"
   for k in self.slices.keys() {
     if k.starts_with(slice_prefix) { self.slices.remove(k) }
@@ -787,9 +1003,17 @@ pub fn MarksMemo::outbox_resolved(self : MarksMemo, st : String, th : Int, seq :
   }
 }
 
+/// The newest entry station `st` said it took in `th` of what was sent here this run (`outbox_resolved`), 0 none.
+pub fn MarksMemo::sent_in_of(self : MarksMemo, st : String, th : Int) -> Int {
+  match self.sent_in_by_station.get(st) {
+    Some(m) => m.get(th).unwrap_or(0)
+    None => 0
+  }
+}
+
 /// An empty key list means the station must be read anew.
 pub fn MarksMemo::changed(self : MarksMemo, station : String, keys : Array[String]) -> Unit {
-  if keys.length() == 0 {
+  if keys.length() == 0 || (match self.stations.get(station) { Some(st) => st.sum_snapshot.is_some(); None => false }) {
     self.stations.remove(station)
     self.unsent_chats_by_station.remove(station)
     self.outbox_summary_by_station.remove(station)
@@ -838,7 +1062,7 @@ fn marks_int_set_eq(a : Map[Int, Bool], b : Map[Int, Bool]) -> Bool {
   true
 }
 
-fn marks_parse_outbox_row(json_str : String) -> (Option[base_codec::Json], Bool) {
+fn marks_parse_outbox_row(json_str : String) -> (Option[base_codec::Json], Bool, Int) {
   let ob_json = parse_json_or_null(json_str)
   let ob_items : Array[base_codec::Json] = match ob_json {
     base_codec::Json::Arr(xs) => xs
@@ -846,6 +1070,7 @@ fn marks_parse_outbox_row(json_str : String) -> (Option[base_codec::Json], Bool)
   }
   let mut failed_opt : Option[base_codec::Json] = None
   let mut has_active = false
+  let mut reach = 0
   for mi in 0..<ob_items.length() {
     let m = ob_items[mi]
     let failed_msg = j_str(m, "state") == "failed" || j_str(m, "status") == "failed" || j_str(m, "error").length() > 0
@@ -853,10 +1078,11 @@ fn marks_parse_outbox_row(json_str : String) -> (Option[base_codec::Json], Bool)
       if failed_opt is None { failed_opt = Some(m) }
     } else {
       has_active = true
+      let r = marks_outbox_reach(m)
+      if r > reach { reach = r }
     }
-    if failed_opt.is_some() && has_active { break }
   }
-  (failed_opt, has_active)
+  (failed_opt, has_active, reach)
 }
 
 fn marks_opt_json_eq(a : Option[base_codec::Json], b : Option[base_codec::Json]) -> Bool {
@@ -890,6 +1116,7 @@ fn MarksMemo::failed_outbox_map(self : MarksMemo, db : sql::Sql) -> sql::SqlResu
                 self.dirty_outbox_threads.clear()
                 self.outbox_by_station.clear()
                 self.active_outbox_by_station.clear()
+                self.active_reach_by_station.clear()
                 self.outbox_summary_by_station.clear()
                 self.unsent_chats_by_station.clear()
                 self.dirty_outbox_summary_threads.clear()
@@ -902,9 +1129,13 @@ fn MarksMemo::failed_outbox_map(self : MarksMemo, db : sql::Sql) -> sql::SqlResu
               }
               sql::SqlResult::Ok(r) => r
             }
-            let (new_failed, new_active) = match row_opt {
+            let (new_failed, new_active, new_reach) = match row_opt {
               Some(r) => marks_parse_outbox_row(r.json)
-              None => (None, false)
+              None => (None, false, 0)
+            }
+            if marks_reach_put(self.active_reach_by_station, st, th, new_reach) {
+              st_changed = true
+              marks_dirty_thread_set(self.dirty_outbox_summary_threads, st, th)
             }
             let old_failed : Option[base_codec::Json] = match self.outbox_by_station.get(st) {
               Some(m) => m.get(th)
@@ -974,16 +1205,18 @@ fn MarksMemo::failed_outbox_map(self : MarksMemo, db : sql::Sql) -> sql::SqlResu
     self.outbox_gen = gen
     return sql::SqlResult::Ok(self.outbox_by_station)
   }
-  let rows = match db.all(store::sql_outbox_all()) {
+  let rows = match store::list_all_outbox(db) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => rs
   }
   let next_failed : Map[String, Map[Int, base_codec::Json]] = Map::new()
   let next_active : Map[String, Map[Int, Bool]] = Map::new()
+  let next_reach : Map[String, Map[Int, Int]] = Map::new()
   for i in 0..<rows.length() {
-    let st = sql::col_text(rows[i], 0)
-    let th = sql::col_int(rows[i], 1)
-    let (failed_opt, has_active) = marks_parse_outbox_row(sql::col_text(rows[i], 2))
+    let st = rows[i].station
+    let th = rows[i].thread
+    let (failed_opt, has_active, reach) = marks_parse_outbox_row(rows[i].json)
+    let _ = marks_reach_put(next_reach, st, th, reach)
     match failed_opt {
       Some(m) => {
         match next_failed.get(st) {
@@ -1018,7 +1251,8 @@ fn MarksMemo::failed_outbox_map(self : MarksMemo, db : sql::Sql) -> sql::SqlResu
     let new_f = next_failed.get(st).unwrap_or(self.empty_unsent)
     let old_a = self.active_outbox_by_station.get(st).unwrap_or(self.empty_active_outbox)
     let new_a = next_active.get(st).unwrap_or(self.empty_active_outbox)
-    if !marks_unsent_map_eq(old_f, new_f) || !marks_int_set_eq(old_a, new_a) {
+    let reach_same = marks_reach_same(self.active_reach_by_station.get(st), next_reach.get(st))
+    if !marks_unsent_map_eq(old_f, new_f) || !marks_int_set_eq(old_a, new_a) || !reach_same {
       self.next_rev += 1
       self.outbox_station_rev.set(st, self.next_rev)
       self.outbox_summary_by_station.remove(st)
@@ -1030,8 +1264,12 @@ fn MarksMemo::failed_outbox_map(self : MarksMemo, db : sql::Sql) -> sql::SqlResu
     match next_failed.get(st) { Some(m) => self.outbox_by_station.set(st, m); None => () }
   }
   self.active_outbox_by_station.clear()
+  self.active_reach_by_station.clear()
   for st in next_active.keys() {
     match next_active.get(st) { Some(m) => self.active_outbox_by_station.set(st, m); None => () }
+  }
+  for st in next_reach.keys() {
+    match next_reach.get(st) { Some(m) => self.active_reach_by_station.set(st, m); None => () }
   }
   // (a station still holding unconsumed dirty marks, such as a `sent_in` from `outbox_resolved`, is rebuilt whole
   // rather than losing them with the clear below)
@@ -1116,8 +1354,27 @@ fn marks_change_thread(raw : base_codec::Json, thread : Option[Int]) -> Option[I
   }
 }
 
-/// Minimal normalized prefs needed by `project_workspace_marks` (`badgeKinds`, `failsGone`, `openChat`, `lastChat`),
-/// cached by `account_doc` table generation so `workspaceMarks` never rebuilds full `PrefsView` (fonts/keymap/rail).
+/// The prefs `project_workspace_marks` and the inbox read (`badge`, `badgeKinds`, `failsGone`, `openChat`,
+/// `lastChat`, `experimental`) as `project_prefs` says them of `stored`, never the whole `PrefsView` (fonts, keymap,
+/// rail): its every caller's one source, whether the prefs are SQLite's or held over it.
+pub fn marks_prefs_of(stored : base_codec::Json) -> base_codec::Json {
+  let prefs_m : Map[String, base_codec::Json] = Map::new()
+  match stored {
+    base_codec::Json::Obj(fs) => {
+      for f in fs { prefs_m.set(f.0, f.1) }
+    }
+    _ => ()
+  }
+  let fields : Array[(String, base_codec::Json)] = []
+  for k in ["badge", "failsGone", "openChat", "lastChat"] {
+    match prefs_m.get(k) { Some(v) => fields.push((k, v)); None => () }
+  }
+  match prefs_m.get("badgeKinds") { Some(v) => fields.push(("badgeKinds", store::badge_kinds_of(prefs_m, v))); None => () }
+  fields.push(("experimental", store::experimental_json(stored)))
+  base_codec::json_obj(fields)
+}
+
+/// `marks_prefs_of` of SQLite's prefs, cached by `account_doc` table generation.
 pub fn marks_prefs_cached(db : sql::Sql, memo : MarksMemo) -> Option[base_codec::Json] {
   if !db.is_read_only() {
     if memo.db_id != db.id {
@@ -1129,29 +1386,10 @@ pub fn marks_prefs_cached(db : sql::Sql, memo : MarksMemo) -> Option[base_codec:
       return Some(memo.prefs_doc)
     }
   }
-  let stored = match store::get_device_prefs(db) {
-    sql::SqlResult::Ok(j) => j
+  let doc = match store::get_device_prefs(db) {
+    sql::SqlResult::Ok(j) => marks_prefs_of(j)
     sql::SqlResult::Err(_) => return None
   }
-  let prefs_m : Map[String, base_codec::Json] = Map::new()
-  match stored {
-    base_codec::Json::Obj(fs) => {
-      for i in 0..<fs.length() {
-        prefs_m.set(fs[i].0, fs[i].1)
-      }
-    }
-    _ => ()
-  }
-  let bk = match prefs_m.get("badgeKinds") {
-    Some(v) => store::badge_kinds_of(prefs_m, v)
-    None => store::badge_kinds_of(prefs_m, base_codec::json_obj([]))
-  }
-  let fields : Array[(String, base_codec::Json)] = [("badgeKinds", bk)]
-  match prefs_m.get("failsGone") { Some(v) => fields.push(("failsGone", v)); None => () }
-  match prefs_m.get("openChat") { Some(v) => fields.push(("openChat", v)); None => () }
-  match prefs_m.get("lastChat") { Some(v) => fields.push(("lastChat", v)); None => () }
-  match prefs_m.get("experimental") { Some(v) => fields.push(("experimental", v)); None => () }
-  let doc = base_codec::json_obj(fields)
   if !db.is_read_only() {
     memo.db_id = db.id
     memo.prefs_gen = db.table_generation("account_doc")
@@ -1176,61 +1414,21 @@ fn MarksStation::ensure_ordered(self : MarksStation, memo : MarksMemo) -> Unit {
   memo.ordered_rebuilds += 1
 }
 
-fn MarksMemo::of_station_state(self : MarksMemo, db : sql::Sql, station : String,
-  me : base_codec::Json, lang : String, need_ordered : Bool) -> sql::SqlResult[MarksStation] {
-  let prior = self.stations.get(station)
-  let st = prior.unwrap_or(MarksStation::new())
-  let dirty = st.dirty.keys()
-  if prior.is_some() && dirty.length() == 0 {
-    if need_ordered {
-      st.ensure_ordered(self)
-    }
-    return sql::SqlResult::Ok(st)
+/// Look ahead at most five places so a batch of removed or moved rows does not break reuse of the tail.
+/// Only the same input object can give us its previous output. A miss leaves the cursor in place.
+pub fn marks_reuse_at(
+  was_in : Array[base_codec::Json],
+  was_out : Array[base_codec::Json],
+  at : Int,
+  it : base_codec::Json,
+) -> Option[(Int, base_codec::Json)] {
+  if at < was_in.length() && physical_equal(was_in[at], it) {
+    return Some((at + 1, was_out[at]))
   }
-  let where = " WHERE c.station = ? AND c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)"
-  let fields = "SELECT c.id, c.last_active, c.json, c.unread FROM "
-  let select = if prior.is_none() {
-    db.all("SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)",
-      params=[base_codec::json_str(station)])
-  } else {
-    let ids : Array[base_codec::Json] = []
-    for key in dirty { ids.push(base_codec::json_str(key)) }
-    db.all(fields + "json_each(?) j CROSS JOIN chat c ON c.id = j.value" + where,
-      params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids))), base_codec::json_str(station)])
+  let mut j = at + 1
+  while j < was_in.length() && j < at + 6 {
+    if physical_equal(was_in[j], it) { return Some((j + 1, was_out[j])) }
+    j += 1
   }
-  let held = match select {
-    sql::SqlResult::Ok(rows) => rows
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-  }
-  let mut changed = prior.is_none()
-  for key in dirty {
-    if st.remove_row(key) {
-      changed = true
-    }
-  }
-  for r in held {
-    match read_marked_row(station, r, me, lang) {
-      Some(row) => { st.put_row(row); changed = true }
-      None => ()
-    }
-  }
-  if changed {
-    self.next_rev += 1
-    st.rev = self.next_rev
-    st.ordered_dirty = true
-  }
-  if need_ordered {
-    st.ensure_ordered(self)
-  }
-  st.dirty.clear()
-  self.stations.set(station, st)
-  sql::SqlResult::Ok(st)
-}
-
-fn marks_same_rows(a : Array[Array[MarkedRow]], b : Array[Array[MarkedRow]]) -> Bool {
-  if a.length() != b.length() { return false }
-  for i in 0..<a.length() {
-    if !physical_equal(a[i], b[i]) { return false }
-  }
-  true
+  None
 }

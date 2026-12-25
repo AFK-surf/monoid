@@ -22,7 +22,7 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   time), each started in a clean instance whose memory is let go after it; no instance is kept. A compiled module is
   kept by the deciding thread alone (`CompiledSchedCache`: not `Send`, never handed to another thread), by its
   module's and manifest's hashes and while `lstat` says its file is unchanged, so a file changed on disk is read and
-  checked again. Every failure is fail-open. A trap is a module failing as it loads while still the one installed and
+  checked again. Filter and score failures are fail-open. A bound scheduler follows `onSchedulerFault`. A trap is a module failing as it loads while still the one installed and
   usable (never a plugin doing more than schedule whose module imports what its other surfaces may: its hooks are left
   out alone), or a called plugin's first fault in a placement the station acts on (`keep_faults`: a task sent, a
   connect's chat begun; once for all its decisions, never its shadow's), kept as every surface's runs are and only
@@ -51,7 +51,9 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   workspaces out (`is_rig_allowed_rpc_method`, `OUTSIDE_METHODS`), and a request flagged as theirs is refused here.
   Methods answering with bytes stay off the hub (`station_mesh::HUB_STREAM_ONLY_METHODS`). Nothing of it goes to
   `cloud/`.
-- A failed exchange is tried again with a backoff and said once until it works; never a timer to look for changes.
+- A failed exchange is tried again with a backoff and said once until it works; never a timer to look for changes. One
+  this station had no slot for is no failure of the other's: it is due as slots free (`PlaneInbox::watch_slots`), its
+  backoff not grown, and never waits for one on a syncing thread, which answers the workspace's members too.
 - A plugin's tool is listed and called from one reckoning (`reckon`: the registry read and its head checked once;
   `Reckoning::usable`, not quarantined, `tool:<name>` granted; a listing reads no module, a call its own through
   `load_entry`), and every policy check of a call is given the effective manifest
@@ -143,3 +145,8 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   change of the registry, `local-state.json`, the rosters or a lock (`watch_member_authority`: a lock changes with no
   roster changing), and kept in memory for station_store `plugin_identity.pion`: never read from a manifest alone, never from disk
   by a judgment itself, and nothing until reckoned.
+- A member's speech-to-text session (`stt_driver.pion`, `stt_hub.pion`) runs on host_sessions' fixed STT pool, never
+  the actor, each op in a fresh instance as a connect's, its secret the workspace's as a connect's (no agent's lease
+  stands behind a member's voice). What it hears is told only to the member's device that began it, in memory (never the
+  event log or disk); a session another member names is not found. A batch's recording is held to
+  `MAX_STT_BATCH_AUDIO` (cancelled past it, never cut), and the hub's close as the station stops ends every session.

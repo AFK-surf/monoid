@@ -1,17 +1,30 @@
 // Pure-Pion offscreen Metal / Linux GPU PNG snapshot & 60fps H.264 MP4 film renderer for `still.fail`.
-// Mirrors `apps/mbui/src/sffilm/main.mbt` + `libs/ui/src/film/film.mbt` directly over `invar/packages/film` + `host`.
+// Mirrors `sffilm/main.mbt` + `libs/ui/src/film/film.mbt` directly over `invar/packages/film` + `host`.
 
 import "film"
 import "host"
 import "hostapi"
+import "link_ui"
+import "settings"
+import "sf"
 import "sf_assets_native"
 import "sfapp"
 import "sfbase"
+import "sfdesk"
+import "sffixture"
+import "sflink_native"
+import "sfpages"
 import "sfapp_assets_native"
+import "sfnoel"
+import "sfnoel_threep"
 import "signals"
+import "svg"
 import "ui"
 import "utf16"
 import "view"
+
+/// How long a picture lets its page come before it is taken, where STILLFAIL_PICTURE_AT says no time.
+let picture_settles_ms : Double = 2000.0
 
 extern "C" fn c_exit(code : Int) -> Unit = "exit"
 
@@ -105,26 +118,38 @@ fn main() -> Unit {
   host::install()
   sf_assets_native::install_native_assets()
   sfapp_assets_native::register_all()
+  sfnoel::recap_register_3d_player(sfnoel_threep::recap_threep_player())
   view::faults_stop.v = false
   view::fault_told.v = Some(fn(msg : String) -> Unit { film::say("fault: " + msg) })
 
   // Capture the real OS env reader directly so `source(arg)` can evaluate lazily inside
-  // `Tester::tree` (after `reset_globals()`), keeping `MBUI_DARK=1` working without wiping
+  // `Tester::tree` (after `reset_globals()`), keeping `STILLFAIL_DARK=1` working without wiping
   // `ui::fake_op` / `fake_autofill` / `fake_decode_bytes_after`.
   let native_env = host::native_host().env
   let arg = fn(name : String) -> String { native_env(name) }
-  match arg("MBUI_POINTING") {
+  match arg("INVAR_POINTING") {
     "finger" => ui::set_pointing(Some(ui::Pointing::Finger))
     "mouse" => ui::set_pointing(Some(ui::Pointing::Mouse))
     _ => ()
   }
   let src_fn = source(arg)
   let tree = fn(root : view::View) -> Unit {
+    // Restore the native GPU mesh batch hook that `ui::Tester`'s `set_host_ext` resets
+    // (`invar/packages/film` restores shader/layer hooks at film.pion:133 but omits mesh).
+    hostapi::set_mesh_hook(host::mesh_draw_batch)
+    // In-memory SVG pictures (a widget's charts, a Mermaid chart) drawn by Invar's own SVG renderer, as the app installs
+    // it at start (stillfail's main): `Tester::tree`'s `reset_globals()` lets the renderer go, so it is put back here.
+    ui::set_vector_pictures_parsed(fn(data : Bytes) {
+      match svg::SvgDoc::parse(data, opt=svg::Options::default()) {
+        Some(doc) => Some(fn(px : Int) { doc.rasterize_premul(px) })
+        None => None
+      }
+    })
     // Only forward the fixture-scoped env keys read directly via `ui::env(...)` inside
     // `sffixture` so `src_fn()` evaluates lazily after `Tester::tree`'s `reset_globals()`
-    // without leaking arbitrary shell `MBUI_*` variables into deterministic renders.
+    // without leaking arbitrary shell `STILLFAIL_*` and `INVAR_*` variables into deterministic renders.
     let h = hostapi::host()
-    if native_env("MBUI_FILM_NAV_ABLE") == "1" {
+    if native_env("STILLFAIL_FILM_NAV_ABLE") == "1" {
       h.nv_able = fn() { true }
       let record_bar = h.nv_bar
       h.nv_bar = fn(spec) {
@@ -133,7 +158,7 @@ fn main() -> Unit {
       }
     }
     // (a desktop's that opens windows of its run, as a Mac's does: what offers one drawn)
-    if native_env("MBUI_FILM_WINDOWS") == "1" {
+    if native_env("STILLFAIL_FILM_WINDOWS") == "1" {
       h.window_opens = fn() { true }
       h.windows_in_process = fn() { true }
       // (the window opened beside the first is not drawn here: only what the first shows of it)
@@ -141,21 +166,46 @@ fn main() -> Unit {
       h.window_front_id = fn(_) { true }
       h.window_close_id = fn(_) { }
     }
-    // (MBUI_FILM_FONT_SCALE=1.3: the system's size of words, as a phone's set larger says it)
-    match parse_double_opt(native_env("MBUI_FILM_FONT_SCALE")) {
+    // (STILLFAIL_FILM_FONT_SCALE=1.3: the system's size of words, as a phone's set larger says it)
+    match parse_double_opt(native_env("STILLFAIL_FILM_FONT_SCALE")) {
       Some(v) if v > 0.0 => h.font_scale = fn() { v }
       _ => ()
     }
     h.env = fn(name : String) -> String {
       match name {
-        // (MBUI_LOCALE: the words' language a film is drawn in, sf::language's when no core said one)
-        "MBUI_DARK" | "MBUI_GLASS_MATERIAL" | "MBUI_MOTION_AT" | "MBUI_LOCALE" | "MBUI_LOOK" => native_env(name)
+        // (STILLFAIL_LOCALE: the words' language a film is drawn in, sf::language's when no core said one)
+        // (STILLFAIL_PRODUCT=monoid: the product a film is drawn as, sf::product's when no core said one)
+        "STILLFAIL_DARK" | "STILLFAIL_GLASS_MATERIAL" | "STILLFAIL_MOTION_AT" | "STILLFAIL_LOCALE" | "STILLFAIL_PRODUCT" | "STILLFAIL_LOOK" | "STILLFAIL_CLASSIC" | "STILLFAIL_FILM_COMMA_PREFS" | "STILLFAIL_FILM_SPEECH_PLUGINS" | "STILLFAIL_FILM_SPEECH_PREFS" | "STILLFAIL_FILM_SPEECH_KEYS" | "STILLFAIL_FILM_MONOID_LINK" | "STILLFAIL_RECAP" | "STILLFAIL_SNOW" | "STILLFAIL_SNOW_POINTER" | "INVAR_REDUCE_MOTION" | "INVAR_TEXT_RECORD" => native_env(name)
         _ => ""
       }
     }
-    // (MBUI_FILM_WINDOWS_HERE=1: a desktop whose windows open in this run, as a Mac's: what offers a window of its
+    // (INVAR_TEXT_RECORD=1: the Mac's text a film is drawn with said on its log as TEXTREC lines, as a host's are)
+    if native_env("INVAR_TEXT_RECORD") == "1" { hostapi::set_render_log_hook(fn(line) { film::say(line) }) }
+    // (STILLFAIL_FILM_SPEECH=ok|denied|none: a made-up microphone and dictation, hearing STILLFAIL_FILM_SPEECH_WORDS)
+    let speech = native_env("STILLFAIL_FILM_SPEECH")
+    if speech != "" {
+      let words = native_env("STILLFAIL_FILM_SPEECH_WORDS")
+      sffixture::speech_fixture(h, speech, if words == "" { "帮我看一下昨晚的构建为什么失败" } else { words })
+    }
+    // (STILLFAIL_FILM_GRANTS: what a Mac says of the system's grants, 权限; STILLFAIL_FILM_LOCAL_STATION: of its own station)
+    let film_grants = native_env("STILLFAIL_FILM_GRANTS")
+    let film_station = native_env("STILLFAIL_FILM_LOCAL_STATION")
+    // (STILLFAIL_FILM_HANDOVER=1: a host that hands still.fail's account over to monoid, sfbase's handover.pion)
+    let film_handover = native_env("STILLFAIL_FILM_HANDOVER")
+    if film_grants != "" || film_station != "" || film_handover != "" {
+      let said = h.app_said
+      h.app_said = fn(name) {
+        match name {
+          "permissions" if film_grants != "" => film_grants
+          "local_station" if film_station != "" => film_station
+          "handover.can" if film_handover != "" => film_handover
+          _ => said(name)
+        }
+      }
+    }
+    // (STILLFAIL_FILM_WINDOWS_HERE=1: a desktop whose windows open in this run, as a Mac's: what offers a window of its
     // own shown, one opened (a chat sent to one by the drive) registered as window 1 beside the first, the next 2, …)
-    if native_env("MBUI_FILM_WINDOWS_HERE") == "1" {
+    if native_env("STILLFAIL_FILM_WINDOWS_HERE") == "1" {
       h.window_opens = fn() { true }
       h.windows_in_process = fn() { true }
       // (each window opened its own id, from 1)
@@ -166,20 +216,103 @@ fn main() -> Unit {
       }
       h.window_front_id = fn(_) { true }
     }
-    // (MBUI_FILM_WORKSPACE=<ws>: the first window drawn as a workspace's own window for it, its 移回主窗口 shown; a
+    // (STILLFAIL_FILM_WORKSPACE=<ws>: the first window drawn as a workspace's own window for it, its 移回主窗口 shown; a
     // window beside the first is not drawn here)
     // (after the source is made: making it starts the run anew)
     let src = src_fn()
+    if native_env("STILLFAIL_FILM_MONOID_LINK") == "1" {
+      sflink_native::install_fixture(fn(is_mobile) {
+        if is_mobile { link_ui::demo_mobile_snapshot() } else { link_ui::demo_snapshot() }
+      })
+    }
     // Tester::tree omits sfapp::view. Give the fixture the frame so it can schedule its pending changes.
     (sfbase::made_frame.v)(ui::current())
-    let own = native_env("MBUI_FILM_WORKSPACE")
+    // (after src_fn()'s new_run() resets native_bars: match sfdesk::nav_frame when STILLFAIL_FILM_NAV_ABLE=1)
+    if native_env("STILLFAIL_FILM_NAV_ABLE") == "1" {
+      sf::native_bars.on.set(true)
+      root.reacts(fn() { ui::system_bars().right }, fn(r) {
+        sf::native_bars.side.set(sf::dmax(0.0, r))
+      })
+    }
+    let own = native_env("STILLFAIL_FILM_WORKSPACE")
     if own != "" {
       sfbase::workspace_window_drawn(own)
     }
-    (sfapp::app_tree(src))(root)
-    // (MBUI_FILM_DETACHED=<ws>: with MBUI_FILM_WINDOWS_HERE=1, that workspace sent to a window of its own as the run
+    // (STILLFAIL_FILM_CHAT_WINDOW=<station>|<session>: the window drawn as that chat's window of its own, its bar's keys
+    // (移回主窗口) as a window beside the first has them)
+    let lone = native_env("STILLFAIL_FILM_CHAT_WINDOW")
+    let at = lone.index_of("|")
+    if native_env("STILLFAIL_FIXTURE") == "skydive-capsule" {
+      sfapp::app_looks_told(root, src)
+      sf::set_words(sfbase::fill)
+      ui::set_tree_theme(sf::ui_theme_now)
+      settings::skydive_set_state(settings::SkydiveUiState::{
+        ..settings::skydive_default_state(),
+        supported: true,
+        available: true,
+        running: true,
+        auth_status: "signed_in",
+        auth_email: "lin@example.com",
+        hotkey_enabled: true,
+        hotkey_registered: true,
+        emergency_stop_registered: false,
+        dry_run: false,
+        reasoning: "medium",
+        unrestricted_control: false,
+        capsule_open: true,
+        session_gen: 1,
+        phase: "confirming",
+        mic_on: true,
+        level: 0.35,
+        annotations_count: 2,
+        online: true,
+        steps: [("Preparing action", "working")],
+        confirm_id: "cmd_1",
+        confirm_action: "Move the selected drafts from Inbox to Archive, including drafts with attachments and scheduled replies. This will change where they appear on your other devices. You can move individual messages back from Archive later.",
+        confirm_remaining_ms: 4200,
+        confirm_total_ms: 8000,
+      })
+      root.grow(.Is(1.0), loc="src/sffilm/main.pion@stillfail") |> ignore
+      sfpages::skydive_capsule_node(root)
+    } else if at > 0 {
+      let r = sfbase::chat_ref(lone.slice(0, at), lone.slice(at + 1, lone.length()))
+      // (its looks and words as a window beside the first has them: sfapp's lone_window_tree)
+      sfapp::app_looks_told(root, src)
+      sf::set_words(sfbase::fill)
+      ui::set_tree_theme(sf::ui_theme_now)
+      sfdesk::chat_window_node(root, src, r, 1)
+    } else {
+      let fix = native_env("STILLFAIL_FIXTURE")
+      if fix == "settings-skydive" || fix == "settings-skydive-dialog" || fix == "settings-skydive-standalone" || fix == "settings-skydive-picker-many" {
+        let use_standalone = fix == "settings-skydive-standalone"
+        let is_many = fix == "settings-skydive-picker-many"
+        settings::skydive_set_state(settings::SkydiveUiState::{
+          ..settings::skydive_default_state(),
+          supported: true,
+          available: true,
+          running: false,
+          auth_status: if use_standalone { "signed_in" } else { "signed_out" },
+          auth_email: if use_standalone { "kai@example.com" } else { "" },
+          auth_source: if use_standalone { "standalone" } else { "profile" },
+          auth_profile_station: if use_standalone { "" } else { "ws1/mac1" },
+          auth_profile_id: if use_standalone { "" } else if is_many { "cx-0" } else { "cx-mac1" },
+          auth_profile_label: if use_standalone { "" } else { "lin@example.com (Pro)" },
+          standalone_status: if use_standalone { "signed_in" } else { "signed_out" },
+          standalone_email: if use_standalone { "kai@example.com" } else { "" },
+          hotkey_enabled: true,
+          hotkey_registered: true,
+          emergency_stop_registered: false,
+          dry_run: false,
+          reasoning: "medium",
+          unrestricted_control: false,
+          unrestricted_dialog_open: fix == "settings-skydive-dialog",
+        })
+      }
+      (sfapp::app_tree(src))(root)
+    }
+    // (STILLFAIL_FILM_DETACHED=<ws>: with STILLFAIL_FILM_WINDOWS_HERE=1, that workspace sent to a window of its own as the run
     // begins: what the first window shows of it, its rail's mark and, all of them so, its card)
-    let detached = native_env("MBUI_FILM_DETACHED")
+    let detached = native_env("STILLFAIL_FILM_DETACHED")
     if detached != "" {
       for ws in detached.split(",") {
         sfbase::workspace_window_open(ws.to_string()) |> ignore
@@ -187,42 +320,43 @@ fn main() -> Unit {
     }
   }
 
-  let (w, h) = parse_win(arg("MBUI_WIN"))
-  let scale = match parse_double_opt(arg("MBUI_FILM_SCALE")) {
+  let (w, h) = parse_win(arg("INVAR_WIN"))
+  let scale = match parse_double_opt(arg("STILLFAIL_FILM_SCALE")) {
     Some(v) => if v > 0.0 { v } else { 2.0 }
     None => 2.0
   }
-  let fps_raw = arg("MBUI_FILM_FPS")
+  let fps_raw = arg("STILLFAIL_FILM_FPS")
   let fps = if fps_raw == "" {
     film::film_fps
   } else {
     match parse_pos_int_strict(fps_raw) {
       Some(v) => v
       None => {
-        film::say("sffilm: invalid MBUI_FILM_FPS=\{fps_raw} (expected positive integer)")
+        film::say("sffilm: invalid STILLFAIL_FILM_FPS=\{fps_raw} (expected positive integer)")
         c_exit(2)
         film::film_fps
       }
     }
   }
-  let platform = match parse_double_opt(arg("MBUI_FILM_PLATFORM")) {
+  let platform = match parse_double_opt(arg("STILLFAIL_FILM_PLATFORM")) {
     Some(v) => v.to_int()
     None => 0
   }
-  let max_frames = match parse_double_opt(arg("MBUI_FILM_FRAMES")) {
+  let max_frames = match parse_double_opt(arg("STILLFAIL_FILM_FRAMES")) {
     Some(v) => if v >= 1.0 { v.to_int() } else { 3000 }
     None => 3000
   }
-  let window_corner = match parse_double_opt(arg("MBUI_FILM_WINDOW_CORNER")) {
+  let window_corner = match parse_double_opt(arg("STILLFAIL_FILM_WINDOW_CORNER")) {
     Some(v) => v
     None => 0.0
   }
-  let dark = arg("MBUI_DARK") == "1"
-  let inset = arg("MBUI_FILM_INSET") == "1"
-  let allow_incomplete = arg("MBUI_FILM_ALLOW_INCOMPLETE") == "1"
-  let corners_held = arg("MBUI_FILM_ALLOW_CORNER_FAULTS") != "1" && arg("MBUI_CORNERS_SHOWN") != "1"
+  let dark = arg("STILLFAIL_DARK") == "1"
+  let inset = arg("STILLFAIL_FILM_INSET") == "1"
+  let allow_incomplete = arg("STILLFAIL_FILM_ALLOW_INCOMPLETE") == "1"
+  let scrolls_held = arg("STILLFAIL_FILM_ALLOW_SCROLL_FAULTS") != "1"
+  let corners_held = arg("STILLFAIL_FILM_ALLOW_CORNER_FAULTS") != "1" && arg("STILLFAIL_CORNERS_SHOWN") != "1"
 
-  let prepare_path = arg("MBUI_FILM_PREPARE")
+  let prepare_path = arg("STILLFAIL_FILM_PREPARE")
   let prepare = if prepare_path != "" {
     let txt = read_text(prepare_path)
     if txt == "" {
@@ -234,9 +368,9 @@ fn main() -> Unit {
     ""
   }
 
-  let pic_out = arg("MBUI_PICTURE")
+  let pic_out = arg("STILLFAIL_PICTURE")
   if pic_out != "" {
-    let drive_path = arg("MBUI_FILM_DRIVE")
+    let drive_path = arg("STILLFAIL_FILM_DRIVE")
     let script = if drive_path != "" {
       let txt = read_text(drive_path)
       if txt == "" {
@@ -247,15 +381,16 @@ fn main() -> Unit {
     } else {
       ""
     }
-    let at_ms = match parse_double_opt(arg("MBUI_PICTURE_AT")) {
+    // (a picture of a page is taken once the page has come: at 0 ms a phone still shows the one it slides over)
+    let at_ms = match parse_double_opt(arg("STILLFAIL_PICTURE_AT")) {
       Some(v) => if v >= 0.0 { v } else { 0.0 }
-      None => 0.0
+      None => if script == "" { picture_settles_ms } else { 0.0 }
     }
-    let frame_opt : Option[Int] = match parse_double_opt(arg("MBUI_PICTURE_FRAME")) {
+    let frame_opt : Option[Int] = match parse_double_opt(arg("STILLFAIL_PICTURE_FRAME")) {
       Some(v) => Some(v.to_int())
       None => None
     }
-    let transparent = arg("MBUI_PICTURE_TRANSPARENT") == "1"
+    let transparent = arg("STILLFAIL_PICTURE_TRANSPARENT") == "1"
     let ok = film::picture_tree(
       tree,
       path=pic_out,
@@ -274,14 +409,21 @@ fn main() -> Unit {
       max=max_frames,
       transparent=transparent,
       corners_held=corners_held,
+      scrolls_held=scrolls_held,
     )
+    // (STILLFAIL_PICTURE_MOVING=1: a page on its way is what the picture is of)
+    if ok && script == "" && arg("STILLFAIL_PICTURE_MOVING") != "1" && sfbase::app.nav.moving() {
+      film::remove_file(pic_out) |> ignore
+      film::say("sffilm: at \{at_ms} ms the page is still on its way, so no picture: leave STILLFAIL_PICTURE_AT out, or set STILLFAIL_PICTURE_MOVING=1")
+      c_exit(1)
+    }
     c_exit(if ok { 0 } else { 1 })
   }
 
-  let film_out = arg("MBUI_FILM")
-  let drive_path = arg("MBUI_FILM_DRIVE")
+  let film_out = arg("STILLFAIL_FILM")
+  let drive_path = arg("STILLFAIL_FILM_DRIVE")
   if film_out == "" || drive_path == "" {
-    film::say("sffilm: set MBUI_PICTURE=<out.png> or MBUI_FILM=<out.mp4> + MBUI_FILM_DRIVE=<script>")
+    film::say("sffilm: set STILLFAIL_PICTURE=<out.png> or STILLFAIL_FILM=<out.mp4> + STILLFAIL_FILM_DRIVE=<script>")
     c_exit(2)
   }
   let script = read_text(drive_path)
@@ -303,10 +445,11 @@ fn main() -> Unit {
     fps=fps,
     prepare=prepare,
     max=max_frames,
-    last=arg("MBUI_FILM_LAST"),
-    copied=arg("MBUI_FILM_COPIED"),
+    last=arg("STILLFAIL_FILM_LAST"),
+    copied=arg("STILLFAIL_FILM_COPIED"),
     allow_incomplete=allow_incomplete,
     corners_held=corners_held,
+    scrolls_held=scrolls_held,
   )
   c_exit(if ok { 0 } else { 1 })
 }

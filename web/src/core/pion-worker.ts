@@ -2,20 +2,23 @@
 // Web Lock + BroadcastChannel multi-tab leader/follower protocol.
 // Zero imports from `client/core-ts/`: all SQLite, IndexedDB, collation, and network IO stay in `web/src/core/`.
 import { pionCrypto } from "./pion-crypto.ts";
+import { FocusWindowMux } from "./pion-focus-mux.ts";
 import { loadAsyncPionCore, type PionMemory } from "./pion-host.ts";
 import type { LoadIroh } from "./pion-iroh.ts";
 import { pionShell } from "./pion-shell.ts";
+import { WorkerSubMux } from "./pion-sub-mux.ts";
 import { pionSqliteOwner } from "./pion-sqlite.ts";
 import { pionZstd } from "./pion-zstd.ts";
-import { SqlMeter } from "./sql-meter.ts";
+import { WEB_METER } from "./wasm-sql.ts";
 import { WebStorage } from "./web-idb.ts";
+import { fetchWithProgress, retryBoot, retryUrl, type RetryBootOptions } from "../app/boot-fetch.ts";
 
 export type PickedFileEntry = readonly [number, Blob];
 
 export interface PionWebCore {
-  connect(): number;
+  connect(rejoinId?: string): number;
   disconnect(client: number): void;
-  receive(client: number, message: unknown, bytes?: Uint8Array, pickedFiles?: ReadonlyArray<PickedFileEntry>): void;
+  receive(client: number, message: unknown, bytes?: Uint8Array, pickedFiles?: ReadonlyArray<PickedFileEntry>, sentAt?: number): void;
   stop(): Promise<void>;
 }
 
@@ -30,6 +33,7 @@ export type StartPionWebOptions = {
   loadIroh?: LoadIroh | undefined;
   onFatal: (reason: string, error: unknown) => void;
   onReport?: ((error: Error) => void) | undefined;
+  onProgress?: ((loaded: number, total?: number) => void) | undefined;
   origin?: string | undefined;
   dir?: string | undefined;
   build?: string | undefined;
@@ -37,13 +41,6 @@ export type StartPionWebOptions = {
   userAgent?: string | undefined;
   locale?: string | undefined;
   urls: PionCoreUrls;
-};
-
-type SubEntry = {
-  client: number;
-  localId: number;
-  isSub: boolean;
-  composerPickedIds?: number[];
 };
 
 const PICKED_HASH_MAX = 64 * 1024 * 1024;
@@ -57,29 +54,112 @@ const IDB_MESSAGES: Record<string, string> = {
 
 const decode = new TextDecoder("utf-8", { fatal: true });
 
+export type PionRuntimeModule = { createPionRuntime: Parameters<typeof loadAsyncPionCore>[1] };
+
+export type LoadPionCoreArtifactsOptions = {
+  fetch?: typeof globalThis.fetch;
+  compileStreaming?: typeof WebAssembly.compileStreaming;
+  compile?: typeof WebAssembly.compile;
+  importModule?: (url: string) => Promise<PionRuntimeModule>;
+  onProgress?: ((loaded: number, total?: number) => void) | undefined;
+  stallMs?: number;
+  retry?: RetryBootOptions;
+};
+
+const CORE_PROGRESS_BYTES = 64 * 1024;
+const CORE_PROGRESS_MS = 150;
+
+/** Fetch and compile `core.wasm` plus the Pion runtime module with stall timeouts and transient retries. */
+export async function loadPionCoreArtifacts(
+  urls: PionCoreUrls,
+  opts: LoadPionCoreArtifactsOptions = {},
+): Promise<[WebAssembly.Module, PionRuntimeModule]> {
+  const compileStreaming = opts.compileStreaming ?? WebAssembly.compileStreaming;
+  const compile = opts.compile ?? WebAssembly.compile;
+  const importModule = opts.importModule ?? ((url: string) => import(/* @vite-ignore */ url) as Promise<PionRuntimeModule>);
+
+  let lastSentBytes = 0;
+  let lastSentAt = 0;
+  const reportProgress = opts.onProgress
+    ? (loaded: number, total?: number) => {
+        const now = Date.now();
+        const reset = loaded < lastSentBytes;
+        const done = total !== undefined && loaded >= total;
+        if (lastSentBytes === 0 || reset || done || loaded - lastSentBytes >= CORE_PROGRESS_BYTES || now - lastSentAt >= CORE_PROGRESS_MS) {
+          lastSentBytes = loaded;
+          lastSentAt = now;
+          opts.onProgress!(loaded, total);
+        }
+      }
+    : undefined;
+
+  const fetchOpts = {
+    ...(opts.fetch ? { fetch: opts.fetch } : {}),
+    ...(opts.stallMs !== undefined ? { stallMs: opts.stallMs } : {}),
+    ...(reportProgress ? { onProgress: reportProgress } : {}),
+  };
+
+  return Promise.all([
+    retryBoot(async (attempt) => {
+      const response = await fetchWithProgress(retryUrl(urls.wasmUrl, attempt), fetchOpts);
+      const mime = (response.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
+      const canStream = typeof compileStreaming === "function" && response.body !== null && mime === "application/wasm";
+      if (canStream) {
+        try {
+          return await compileStreaming(response);
+        } catch (error) {
+          if (!response.bodyUsed && !response.body?.locked) return await compile(await response.arrayBuffer());
+          void response.body?.cancel().catch(() => undefined);
+          throw error;
+        }
+      }
+      return await compile(await response.arrayBuffer());
+    }, opts.retry),
+    retryBoot((attempt) => importModule(retryUrl(urls.rtUrl, attempt)), opts.retry),
+  ]);
+}
+
 export async function startPionWeb(options: StartPionWebOptions): Promise<PionWebCore> {
-  const { emit, testChannel, loadIroh, onFatal, onReport, urls } = options;
+  const { emit, testChannel, loadIroh, onFatal, onReport, onProgress, urls } = options;
   const dir = options.dir ?? "stillfail-core";
   const origin = options.origin ?? (typeof self !== "undefined" && self.location?.origin && self.location.origin !== "null" ? self.location.origin : "");
 
-  const [module, rtMod] = await Promise.all([
-    WebAssembly.compileStreaming(fetch(urls.wasmUrl)),
-    import(/* @vite-ignore */ urls.rtUrl) as Promise<{ createPionRuntime: Parameters<typeof loadAsyncPionCore>[1] }>,
-  ]);
+  const [module, rtMod] = await loadPionCoreArtifacts(urls, { onProgress });
 
   const storage = new WebStorage(key => IDB_MESSAGES[key] ?? key);
-  const meter = new SqlMeter();
+  const meter = WEB_METER;
   const owner = pionSqliteOwner(dir);
 
   let nextClient = 0;
-  let nextCoreId = 0;
   let nextPickedId = 0;
   const connected = new Set<number>();
-  const coreToClient = new Map<number, SubEntry>();
-  const clientSubs = new Map<number, Map<number, number>>();
+  const subMux = new WorkerSubMux();
+  const focusMux = new FocusWindowMux();
   const pickedBlobs = new Map<number, { client: number; localId: number; blob: Blob; composerOwned: boolean }>();
   const clientPicked = new Map<number, Map<number, number>>();
   let lastAuth: unknown = null;
+  const pendingRejoin = new Map<number, string>();
+  const authDelivered = new Set<number>();
+
+  function isFullAuthSnapshot(frame: unknown): frame is { auth: Record<string, unknown> } {
+    if (!frame || typeof frame !== "object" || !("auth" in frame)) return false;
+    const auth = frame.auth;
+    return !!auth && typeof auth === "object" && !Array.isArray(auth) && "scopes" in auth && "vaults" in auth;
+  }
+
+  // Only the joining page gets its correlation id, once. The cached broadcast stays shared.
+  function emitAuthForClient(client: number, frame: unknown) {
+    if (isFullAuthSnapshot(frame)) {
+      authDelivered.add(client);
+      const rejoinId = pendingRejoin.get(client);
+      if (rejoinId) {
+        pendingRejoin.delete(client);
+        emit(client, { ...frame, auth: { ...frame.auth, rejoinId } });
+        return;
+      }
+    }
+    emit(client, frame);
+  }
   let closed = false;
   let wakeTimer: ReturnType<typeof setTimeout> | undefined;
   let shellShutdown: (() => void) | undefined;
@@ -135,22 +215,15 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     if (closed || typeof frame !== "object" || frame === null) return;
     const msg = frame as Record<string, unknown>;
     if ("auth" in msg && (msg.id === 0 || msg.id === undefined)) {
-      lastAuth = frame;
-      for (const client of connected) emit(client, frame);
+      if (isFullAuthSnapshot(frame)) lastAuth = frame;
+      for (const client of connected) emitAuthForClient(client, frame);
       return;
     }
-    const id = msg.id;
-    if (typeof id === "number") {
-      const entry = coreToClient.get(id);
-      if (!entry) return;
-      if (!entry.isSub && ("ok" in msg || "error" in msg)) {
-        coreToClient.delete(id);
-        if ("error" in msg && entry.composerPickedIds) {
-          for (const pid of entry.composerPickedIds) releasePicked(pid);
-        }
-      }
-      if (!connected.has(entry.client)) return;
-      emit(entry.client, entry.localId === id ? frame : { ...msg, id: entry.localId });
+    if (typeof msg.id === "number") {
+      const out = subMux.outbound(msg);
+      if (!out) return;
+      if (out.release) for (const pid of out.release) releasePicked(pid);
+      if (connected.has(out.client)) emit(out.client, out.msg);
       return;
     }
     for (const client of connected) emit(client, frame);
@@ -202,6 +275,26 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
         secureQueue = [];
         return 1;
       },
+      pion_core_secure_v2_mode: () => 0,
+      pion_core_secure_legacy_allow: () => {},
+      pion_core_secure_legacy_dir: () => {},
+      pion_core_secure_kek_backend: (out: bigint) => mem.answer(undefined, out),
+      pion_core_secure_kek_get: () => -1,
+      pion_core_secure_kek_set: () => -1,
+      pion_core_secure_v2_canon: (p: bigint, l: bigint, out: bigint) => {
+        void p; void l;
+        return mem.answer(undefined, out);
+      },
+      pion_core_secure_v2_read: (p: bigint, l: bigint, out: bigint) => {
+        void p; void l;
+        return mem.answer(undefined, out);
+      },
+      pion_core_secure_v2_write: () => -1,
+      pion_core_secure_v2_remove: () => -1,
+      pion_core_secure_v2_dir_nonempty: () => 0,
+      pion_core_secure_v2_same_file: () => 0,
+      pion_core_secure_v2_secure_scan: () => 0,
+      pion_core_secure_check_user: (out: bigint) => mem.answer(undefined, out),
       pion_core_secure_take(out: bigint) {
         return mem.answer(secureQueue?.shift(), out);
       },
@@ -215,6 +308,8 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
       pion_core_secure_delete: unavailable("pion_core_secure_delete"),
       pion_core_secure_past: unavailable("pion_core_secure_past"),
       pion_core_secure_ask: unavailable("pion_core_secure_ask"),
+      pion_core_secure_ask_strict: unavailable("pion_core_secure_ask_strict"),
+      pion_core_secure_strict_can: unavailable("pion_core_secure_strict_can"),
       pion_core_kept_read: unavailable("pion_core_kept_read"),
       pion_core_kept_stage: unavailable("pion_core_kept_stage"),
       pion_core_listen_open: unavailable("pion_core_listen_open"),
@@ -282,8 +377,8 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     closed = true;
     clearWakeTimer();
     connected.clear();
-    coreToClient.clear();
-    clientSubs.clear();
+    subMux.clear();
+    focusMux.clear();
     pickedBlobs.clear();
     clientPicked.clear();
     try {
@@ -302,7 +397,7 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     if (options.userAgent) deviceParams.userAgent = options.userAgent;
     if (options.locale) deviceParams.locale = options.locale;
     if (Object.keys(deviceParams).length > 1) {
-      await core.send(JSON.stringify({ id: ++nextCoreId, call: "client.device", params: deviceParams }));
+      await core.send(JSON.stringify({ id: subMux.allocate(), call: "client.device", params: deviceParams }));
     }
     running = true;
     runWake();
@@ -311,9 +406,9 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     throw error;
   }
 
-  function sendToCore(payload: unknown, bytes?: Uint8Array) {
+  function sendToCore(payload: unknown, bytes?: Uint8Array, sentAt?: number) {
     if (closed) return;
-    void core.send(JSON.stringify(payload), bytes).then(() => runWake(), failed);
+    void core.send(JSON.stringify(payload), bytes, sentAt).then(() => runWake(), failed);
   }
 
   function registerPicked(client: number, composerOwned: boolean, pickedFiles?: ReadonlyArray<PickedFileEntry>): number[] {
@@ -380,15 +475,20 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
   }
 
   return {
-    connect(): number {
+    connect(rejoinId?: string): number {
       const client = ++nextClient;
       connected.add(client);
-      clientSubs.set(client, new Map());
-      if (lastAuth !== null) queueMicrotask(() => { if (!closed && connected.has(client)) emit(client, lastAuth) });
+      subMux.connect(client);
+      if (rejoinId) pendingRejoin.set(client, rejoinId);
+      if (lastAuth !== null) queueMicrotask(() => {
+        if (!closed && connected.has(client) && !authDelivered.has(client) && lastAuth !== null) emitAuthForClient(client, lastAuth);
+      });
       return client;
     },
     disconnect(client: number): void {
       if (!connected.delete(client)) return;
+      pendingRejoin.delete(client);
+      authDelivered.delete(client);
       const byClient = clientPicked.get(client);
       if (byClient) {
         for (const workerId of byClient.values()) {
@@ -397,22 +497,15 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
         }
         clientPicked.delete(client);
       }
-      const subs = clientSubs.get(client);
-      clientSubs.delete(client);
-      if (subs) {
-        for (const coreId of subs.values()) {
-          coreToClient.delete(coreId);
-          sendToCore({ id: coreId, unsubscribe: true });
-        }
-      }
-      for (const [coreId, entry] of coreToClient) {
-        if (entry.client === client) coreToClient.delete(coreId);
+      for (const unsub of subMux.disconnect(client)) sendToCore(unsub);
+      for (const coreWin of focusMux.release(client)) {
+        sendToCore({ id: subMux.allocate(), call: "client.focus", params: { window: coreWin, closed: true } });
       }
     },
-    receive(client: number, message: unknown, bytes?: Uint8Array, pickedFiles?: ReadonlyArray<PickedFileEntry>): void {
+    receive(client: number, message: unknown, bytes?: Uint8Array, pickedFiles?: ReadonlyArray<PickedFileEntry>, sentAt?: number): void {
       if (closed || !connected.has(client)) return;
       if (typeof message !== "object" || message === null) {
-        sendToCore(message, bytes);
+        sendToCore(message, bytes, sentAt);
         return;
       }
       const rawMsg = message as Record<string, unknown>;
@@ -421,38 +514,14 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
         ? registerPicked(client, call === "composer.add", pickedFiles)
         : [];
       const rewritten = rewritePickedHostFiles(client, rawMsg, addedIds);
-      const msg = rewritten.msg;
-      const localId = msg.id;
-      if (typeof localId !== "number") {
-        sendToCore(msg, bytes);
+      const msg = focusMux.rewrite(client, rewritten.msg);
+      if (typeof msg.id !== "number") {
+        sendToCore(msg, bytes, sentAt);
         return;
       }
-      const subs = clientSubs.get(client)!;
-      if ("unsubscribe" in msg) {
-        const coreId = subs.get(localId);
-        if (coreId === undefined) return;
-        subs.delete(localId);
-        coreToClient.delete(coreId);
-        sendToCore({ ...msg, id: coreId }, bytes);
-        return;
-      }
-      const isSub = "subscribe" in msg;
-      if (isSub) {
-        const existing = subs.get(localId);
-        if (existing !== undefined) {
-          coreToClient.delete(existing);
-          subs.delete(localId);
-        }
-      }
-      const coreId = ++nextCoreId;
-      coreToClient.set(coreId, {
-        client,
-        localId,
-        isSub,
-        ...(rewritten.composerPickedIds ? { composerPickedIds: rewritten.composerPickedIds } : {}),
-      });
-      if (isSub) subs.set(localId, coreId);
-      sendToCore({ ...msg, id: coreId }, bytes);
+      const out = subMux.inbound(client, msg, rewritten.composerPickedIds);
+      // Only the final request carries the bytes and timestamp. Count any prior unsubscribe in its wait.
+      out.forEach((payload, i) => i === out.length - 1 ? sendToCore(payload, bytes, sentAt) : sendToCore(payload));
     },
     stop,
   };

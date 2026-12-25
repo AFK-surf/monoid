@@ -14,6 +14,7 @@ fn resolve_initial_project(
   asked : base_codec::Json,
   preset_id : String,
   creator_sub : String,
+  use_folder : (String) -> Unit = fn(_id) { () },
 ) -> Result[Option[String], String] {
   match base_codec::json_get(asked, "project") {
     Some(Null) => return Ok(None)
@@ -24,6 +25,7 @@ fn resolve_initial_project(
     Some(_) => return Err("project must be a string or null")
     None => ()
   }
+  if base_codec::json_get(asked, "autoProject") is Some(Bool(false)) { return Ok(None) }
   let pid = preset_id.trim()
   let sub = creator_sub.trim()
   if pid == "" || sub == "" { return Ok(None) }
@@ -44,6 +46,12 @@ fn resolve_initial_project(
   let (migrated, _, _) = migrate_preset_projects(parsed, renames, Some(meta), fn(name : String) -> Bool { has_local_project(db, ws_key, name, home_ws).unwrap_or(false) })
   for item in migrated {
     if item.0 == pid {
+      if item.1.folder is Some(fid) && folder_doc(db,[base_codec::json_str(ws_key),base_codec::json_str(sub)]) is Ok(doc) &&
+      base_codec::json_get(prop(doc,"folders"),fid) is Some(row) && !is_gone_record(row) {
+        use_folder(fid)
+        return Ok(None)
+      }
+      if item.1.folder.is_some() { return Ok(None) }
       return Ok(item.1.project)
     }
   }
@@ -52,6 +60,11 @@ fn resolve_initial_project(
 
 // Registers a new session's non-empty initial project in PROJECTS.jsonl and notifies workspace listeners on change
 // (station/src/sessions/lifecycle.ts `registerInitialProjectSoon`).
+// Whether a new chat's project is kept from agents (lifecycle.ts `lockedByOpener`): named by its opener, not a preset's.
+fn opener_locks_project(asked : base_codec::Json, project : Option[String]) -> Bool {
+  base_codec::json_get(asked, "project") is Some(Str(_)) && project.unwrap_or("") != ""
+}
+
 fn register_initial_project(
   db : sql_db::Db,
   events : Option[MemberEvents],
@@ -64,7 +77,7 @@ fn register_initial_project(
     Some(p) if p != "" && home_dir != "" => {
       let keep = match pending_rename_op_ids(db, ws_key) { Ok(k) => Some(k); Err(_) => None }
       match ensure_project_registered(home_dir, p, now_ms.to_double(), keep) {
-        Ok((_, true)) => match events { Some(ev) => tell_projects(ev, ws_key); None => () }
+        Ok((_, true)) => match events { Some(ev) => tell_projects(Some(ev), ws_key); None => () }
         _ => ()
       }
     }
@@ -96,24 +109,38 @@ struct OpenLocalOptions {
   tui : Bool
   preset_id : String
   preset_to_write : Option[base_codec::Json]
+  // (the stations it may be handed to by itself: `session_stations.pion`)
+  stations : SessionStations
 }
 
 struct OpenLocalErr {
   key : String
   args : Array[(String, String)]
+  // (arguments that are lists, parted as the reader's language does)
+  lists : Array[(String, Array[String])]
   raw : String
 }
 
-fn open_err_coded(key : String, args~ : Array[(String, String)] = []) -> OpenLocalErr {
-  OpenLocalErr::{ key, args, raw: "" }
+fn open_err_coded(key : String, args~ : Array[(String, String)] = [], lists~ : Array[(String, Array[String])] = []) -> OpenLocalErr {
+  OpenLocalErr::{ key, args, lists, raw: "" }
 }
 
 fn open_err_raw(raw : String) -> OpenLocalErr {
-  OpenLocalErr::{ key: "", args: [], raw }
+  OpenLocalErr::{ key: "", args: [], lists: [], raw }
 }
 
 fn open_err_reply(words : host_upkeep::Words, e : OpenLocalErr) -> host_http::Reply {
-  if e.key != "" { said_coded(words, 400, e.key, args=e.args) } else { said(400, e.raw) }
+  if e.key != "" { said_coded(words, 400, e.key, args=open_err_args(words.lang, e)) } else { said(400, e.raw) }
+}
+
+fn open_err_args(lang : station_ops::Lang, e : OpenLocalErr) -> Array[(String, String)] {
+  let args = e.args.copy()
+  for l in e.lists { args.push((l.0, l.1.join(station_ops::tr(lang, "station.list.separator", [])))) }
+  args
+}
+
+fn open_err_text(lang : station_ops::Lang, e : OpenLocalErr) -> String {
+  if e.key != "" { station_ops::tr(lang, e.key, open_err_args(lang, e)) } else { e.raw }
 }
 
 fn open_local_preset_refusal(
@@ -132,24 +159,8 @@ fn open_local_preset_refusal(
       return Some(open_err_coded("station.presets.modelBound", args=[("preset", name), ("model", bound_model)]))
     }
   }
-  let named : Array[String] = []
-  let single_st = field(p, "station").trim()
-  if single_st != "" {
-    named.push(single_st)
-  } else {
-    for s in string_items(prop(p, "stations")) {
-      let t = s.trim()
-      if t != "" { named.push(t) }
-    }
-  }
-  if here_station != "" && named.length() > 0 {
-    let mut ok = false
-    for s in named {
-      if s == here_station || s.ends_with("/" + here_station) { ok = true; break }
-    }
-    if !ok {
-      return Some(open_err_coded("station.presets.stationBound", args=[("preset", name)]))
-    }
+  if preset_station_refusal(p, here_station).is_some() {
+    return Some(open_err_coded("station.presets.stationBound", args=[("preset", name)]))
   }
   None
 }
@@ -224,6 +235,7 @@ fn normalize_preset_for_save(copy : base_codec::Json, here_station : String, is_
   if model is Obj(_) { fields.push(("model", model)) }
   let stations = prop(copy, "stations")
   if stations is Arr(_) { fields.push(("stations", stations)) }
+  if prop(copy, "autoStation") is Bool(true) { fields.push(("autoStation", base_codec::json_bool(true))) }
   Ok(base_codec::json_obj(fields))
 }
 
@@ -232,6 +244,8 @@ fn parse_open_local_options(
   asked : base_codec::Json,
   resolve_preset : (String) -> Option[base_codec::Json],
   req_model~ : Option[String] = None,
+  choosing_profile~ : Bool = false,
+  data~ : String = "",
   here_station~ : String = "",
 ) -> Result[OpenLocalOptions, OpenLocalErr] {
   let preset_id = field(asked, "preset").trim()
@@ -267,23 +281,19 @@ fn parse_open_local_options(
       return Err(open_err_coded("station.speed.ultrafast_unavailable"))
     }
   }
-  let context : Option[Int64] = match base_codec::json_get(asked, "context") {
-    Some(Null) | None => None
-    Some(Num(n, _)) if n >= 100000.0 && n <= 10000000.0 && sql_db::double_is_i64_integer(n) => {
-      if !["claude", "codex", "agy", "mar"].contains(mode) {
-        return Err(open_err_coded("station.session.contextRuntimes"))
-      }
-      Some(n.to_int64())
-    }
-    _ => return Err(open_err_coded("station.session.badContext", args=[("least", "100000")]))
-  }
+  let cap = prop(asked,"context")
+  let model = req_model.unwrap_or(field(asked,"model"))
+  let window = context_window(data,model,cap)
+  if context_problem(cap,mode,model,window,defer_floor=choosing_profile && model == "") is Some(e) { return Err(e) }
+  let context = json_count(cap,1L)
   let fast : Option[Bool] = match prop(asked, "fast") {
     Bool(b) => Some(b)
     _ => None
   }
   let tui = mode == "claude" && prop(asked, "tui") is Bool(true)
   let effective_preset_id = if preset_id != "" { preset_id } else { field(raw_preset_copy, "id").trim() }
-  Ok(OpenLocalOptions::{ speed, fast, context, tui, preset_id: effective_preset_id, preset_to_write })
+  let stations = session_stations_asked(asked, raw_preset)
+  Ok(OpenLocalOptions::{ speed, fast, context, tui, preset_id: effective_preset_id, preset_to_write, stations })
 }
 
 fn apply_open_local_options(
@@ -313,6 +323,7 @@ fn apply_open_local_options(
     context_val,
     base_codec::json_int(if opts.tui { 1 } else { 0 }),
   ])?
+  session_stations_write_in_tx(t, key, opts.stations)?
   let sub_clean = creator_sub.trim()
   if sub_clean != "" {
     let _ = t.run("INSERT OR IGNORE INTO session_creators(session_key,email_lower,sub) VALUES(?1,?2,?3)", [
@@ -327,7 +338,7 @@ fn apply_open_local_options(
         Some(wr) => text_column(wr, "workspace")
         None => ""
       }
-      if ws_dir == "" || !station_sys::write_file_atomic(ws_dir + "/.stillfail-preset.json", (base_codec::json_stringify(p) + "\n").to_bytes()) {
+      if !preset_keep(ws_dir, p) {
         return Err(reject("could not save the chat preset"))
       }
     }
@@ -336,9 +347,33 @@ fn apply_open_local_options(
   Ok(())
 }
 
+/// The folder of this machine a chat of its own is opened in (`cwd`), as a session of the terminal's is: "" none said
+/// (a room of the station's). Asked in a workspace it is refused: its members would run agents in this person's folders.
+fn open_local_dir(asked : base_codec::Json, ws : Option[String], words : () -> host_upkeep::Words) -> Result[String, host_http::Reply] {
+  let dir = match base_codec::json_get(asked, "cwd") {
+    None | Some(Null) => return Ok("")
+    Some(Str(s)) => s
+    _ => return Err(said(400, "invalid cwd"))
+  }
+  if dir == "" { return Ok("") }
+  if ws != Some(host_mesh::LOCAL_WORKSPACE) || !station_sys::is_abs_path(dir) { return Err(said(400, "invalid cwd")) }
+  match station_sys::stat_raw_err(dir) {
+    Ok(raw) if raw.starts_with("dir|") && station_sys::read_dir(dir).is_some() => Ok(dir)
+    Ok(raw) if raw.starts_with("dir|") => Err(said(400, station_ops::notice_words(words().lang, station_ops::unreadable_dir_code(dir, station_sys::os_name() == "darwin", []))))
+    _ => Err(said_coded(words(), 400, "station.session.cwdGone", args=[("cwd", dir)]))
+  }
+}
+
+/// The id of the chat `creator` opens in `ws` under their own key: the same key is the same chat.
+fn client_key_id(ws : Option[String], creator : String, client_key : String) -> String {
+  let ws_j = match ws { Some(v) if v != "" => base_codec::json_str(v); _ => base_codec::json_null() }
+  let seed = base_codec::json_stringify(base_codec::json_arr([ws_j, base_codec::json_str(creator), base_codec::json_str(client_key)]))
+  "c-" + bytes_hex_lower(crypto::sha256(seed.to_bytes())).slice(0, 32)
+}
+
 // A chat opened (POST /sessions) by `creator` in workspace `ws` (None: the local admin, none named). `plane`: what
 // this station says of itself, for the workspace's policy to judge it by.
-fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, creator : String, ws : Option[String], lang : String = "", plane~ : Option[host_mesh::PlaneInbox] = None, creator_sub~ : String = "", events~ : Option[MemberEvents] = None) -> host_http::Reply {
+fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, creator : String, ws : Option[String], lang : String = "", plane~ : Option[host_mesh::PlaneInbox] = None, creator_sub~ : String = "", events~ : Option[MemberEvents] = None, link~ : Option[LinkOpening] = None) -> host_http::Reply {
   let req = match SessionOpen::from_json(body) { Ok(v) => v; Err(e) => return said(400,e) }
   let mut wanted = req.profiles.unwrap_or([])
   match req.profile { Some(id) if wanted.length()==0 => wanted.push(id); _ => () }
@@ -368,9 +403,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
   let client_key = match base_codec::json_get(asked, "clientKey") { Some(Str(s)) if s.trim() != "" => Some(s.trim()); _ => None }
   let fixed_id : Option[String] = match client_key {
     Some(ck) => {
-      let ws_j = match ws { Some(v) if v != "" => base_codec::json_str(v); _ => base_codec::json_null() }
-      let seed = base_codec::json_stringify(base_codec::json_arr([ws_j, base_codec::json_str(creator), base_codec::json_str(ck)]))
-      let id = "c-" + bytes_hex_lower(crypto::sha256(seed.to_bytes())).slice(0, 32)
+      let id = client_key_id(ws, creator, ck)
       let key_chat = "chat:" + id
       let key_ember = "ember:" + id
       let existing_key = match db.first("SELECT key FROM sessions WHERE key=?1 OR key=?2 LIMIT 1", [base_codec::json_str(key_chat), base_codec::json_str(key_ember)]) {
@@ -383,7 +416,9 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
           _ => 0L
         }
         if tid > 0L {
-          client_key_retry_register_project(db, events, home_dir, ws_key, tid, owner.wall_ms(w))
+          let hit_now = owner.wall_ms(w)
+          record_client_key(owner.data, existing_key, ck, hit_now)
+          client_key_retry_register_project(db, events, home_dir, ws_key, tid, hit_now)
           return reply(200, OpenedSession::{key: existing_key, thread: ThreadId::{id: tid}}.to_json())
         }
       }
@@ -395,18 +430,35 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     mode,
     asked,
     fn(pid : String) -> Option[base_codec::Json] {
-      match presets_place { Ok(at) => preset_named(at, pid); Err(_) => None }
+      match presets_place {
+        Ok(at) => match preset_named(at, pid) { Some(p) => Some(preset_dirs_named(p, station_names_of(w, owner.data))); None => None }
+        Err(_) => None
+      }
     },
     req_model=req.model,
+    choosing_profile=true,
+    data=owner.data,
     here_station=here_station,
   ) {
     Ok(o) => o
     Err(e) => return open_err_reply(words_lazy(), e)
   }
-  let initial_project = match resolve_initial_project(db, home_ws, ws, asked, opts.preset_id, creator_sub) {
-    Ok(p) => p
-    Err(e) => return project_said(400, e)
+  let mut folder = match base_codec::json_get(asked,"folder") {
+    None => None
+    Some(Str(id)) if preset_id_ok(id) && creator_sub != "" => Some(base_codec::json_str(id))
+    _ => return said(400,"invalid folder")
   }
+  let resolved : Array[base_codec::Json] = []
+  let initial_project = if folder.is_some() && base_codec::json_get(asked,"project").is_none() { None } else {
+    match resolve_initial_project(db, home_ws, ws, asked, opts.preset_id, creator_sub,use_folder=fn(fid) { resolved.push(base_codec::json_str(fid)) }) {
+      Ok(p) => p
+      Err(e) => return project_said(400, e)
+    }
+  }
+  if resolved.length() > 0 { folder = Some(resolved[0]) }
+  // (a project the opener named, not a preset's default, is theirs: kept from agents, lifecycle.ts `lockedByOpener`)
+  let lock_project = opener_locks_project(asked, initial_project)
+  let cwd = match open_local_dir(asked, ws, words_lazy) { Ok(d) => d; Err(r) => return r }
   let cfg = match open_local_config(w, owner.data) {
     Ok(c) => c
     Err(e) => return said(500, e)
@@ -425,17 +477,25 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
   // (one account asked for is run on as asked; any other pick is this station's, which the policy's placement narrows)
   let admit = if wanted.length() == 1 { None } else { match session_admit(w,db,owner,plane,ws,creator,mode,req.model,asked) { Ok(a) => a; Err(e) => return said(500,e) } }
   let now_ms = owner.wall_ms(w)
+  owner.borrow.drain_placed_statuses(w, db, owner=Some(owner))
   let want_uf = opts.speed == "ultrafast"
-  let profile = match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,new_chat=wanted.length() != 1,admit=admit,require_ultrafast=want_uf,serving_first=true) {
+  let profile = match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,new_chat=wanted.length() != 1,admit=admit,require_ultrafast=want_uf,speed=opts.speed,serving_first=true) {
     Ok(p) => p
+    // (a chat for a room is made only on an account that runs it: link_open.pion)
+    Err(_) if link is Some(opening) => match link_pick(db,owner,cfg,home_ws,ws,mode,req.model,wanted,now_ms,opening,fn() -> Result[station_drivers::Profile, String] {
+      select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,uncapped=true,new_chat=wanted.length() != 1,admit=admit,require_ultrafast=want_uf,speed=opts.speed,serving_first=true)
+    }) {
+      Ok(p) => p
+      Err(rep) => return rep
+    }
     // (an account out of quota is none a placement counts on, and its first turn would move to another)
     Err(e) if admit.is_some() => return if want_uf { said_coded(words_lazy(), 400, "station.speed.ultrafast_unavailable") } else { said(400,e) }
-    Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,serving_first=true) {
+    Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,speed=opts.speed,serving_first=true) {
       Ok(p) => p
       // (none for either: as `pool.ts` `pickProfile` makes it, still one that runs its model (asked strictly), a check
       // of it failed or its allowance blocked, so the chat is made and its first turn says why. A tier of its own,
       // asked only where the two before gave none: what they would take is never taken from them)
-      Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,failed_too=true,serving_first=true) {
+      Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,speed=opts.speed,failed_too=true,serving_first=true) {
         Ok(p) => p
         Err(e) => match workspace_profile_refusal_code(cfg, owner.data, mode, wanted, ws, home_ws) {
           Some((key, args)) => return said_coded(words_lazy(), 400, key, args=args)
@@ -454,19 +514,40 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     return said_coded(words_lazy(), 400, "station.speed.ultrafast_unavailable")
   }
   let model = match req.model { Some(m) => base_codec::json_str(m); None => if mode == "acp" { base_codec::json_null() } else { match profile.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() } } }
-  let effort = match req.effort { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+  if req.model.is_none() && opts.context.is_some() {
+    let cap = prop(asked,"context")
+    if context_problem(cap,mode,jtext(model),context_window(owner.data,jtext(model),cap)) is Some(e) { return open_err_reply(words_lazy(),e) }
+  }
+  let effort = match req.effort { Some(s) if s != "" => base_codec::json_str(s); _ => base_codec::json_null() }
+  if new_effort_refusal(db, cfg, mode, req.model, jtext(effort), wanted, ws.unwrap_or(""), home_ws.unwrap_or("")) is Some(why) { return said(400, why) }
+  match link {
+    Some(opening) => {
+      if !link_program_here(w, owner.data, mode, profile) { return link_refused("program", name=runtime_title_of(mode)) }
+      if !(opening.keep)() { return said(500, "the room's file could not be written") }
+    }
+    None => ()
+  }
+  let pin_at = sql_db::int64_to_json(owner.wall_ms(w))
   let opened = db.tx(fn(t : sql_db::Db) -> Result[(String,Int64),sql_db::SqlError] {
     let pair = new_chat(w,t,owner.data,req.title.unwrap_or(""),base_codec::json_str(creator),base_codec::json_str(mode),base_codec::json_str(profile.id),model,effort,match ws { Some(v) => base_codec::json_str(v); None => base_codec::json_null() },owner.wall_ms(w),fixed_id=fixed_id)?
     let (key,tid) = pair
     apply_open_local_options(t, key, mode, creator, creator_sub, opts)?
+    if cwd != "" { let _ = t.run("UPDATE sessions SET cwd = ?1 WHERE key = ?2", [base_codec::json_str(cwd), base_codec::json_str(key)])? }
+    if let Some(id) = folder {
+      let _ = t.run("UPDATE session_creators SET initial_folder=?1 WHERE session_key=?2",[id,base_codec::json_str(key)])?
+      let _ = t.run(sql_db::PUT_PIN,[base_codec::json_str(creator),base_codec::json_str(key),pin_at,id])?
+    }
     if wanted.length()>0 {
       let ids : Array[base_codec::Json] = []
       for id in wanted { ids.push(base_codec::json_str(id)) }
       let _ = t.run("UPDATE sessions SET profile_pinned=?,profiles=? WHERE key=?",[base_codec::json_int(if wanted.length()==1 { 1 } else { 0 }),base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids))),base_codec::json_str(key)])?
     }
+    if base_codec::json_get(asked, "autoProject") is Some(Bool(false)) {
+      let _ = t.run("UPDATE threads SET auto_project = 0 WHERE id = ?1", [sql_db::int64_to_json(tid)])?
+    }
     match initial_project {
       Some(p) => {
-        let _ = t.run("UPDATE threads SET project=?1, project_locked=0 WHERE id=?2",[base_codec::json_str(p),sql_db::int64_to_json(tid)])?
+        let _ = t.run_projects_live_thread("UPDATE threads SET project_rev = project_rev + 1, project = ?1, project_locked=?2 WHERE id=?3",[base_codec::json_str(p),base_codec::json_int(if lock_project { 1 } else { 0 }),sql_db::int64_to_json(tid)],tid)?
       }
       None => ()
     }
@@ -475,9 +556,16 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
   match opened {
     Ok(pair) => {
       let (key,tid) = pair
-      register_initial_project(db, events, home_dir, ws_key, initial_project, owner.wall_ms(w))
+      let made_now = owner.wall_ms(w)
+      if client_key is Some(ck) {
+        record_client_key(owner.data, key, ck, made_now)
+      }
+      if folder is Some(id) && events is Some(ev) {
+        ev.tell("pin",folder_pin_event(base_codec::json_str(key),pin_at,id),base_codec::json_obj([("email",base_codec::json_str(creator)),("workspace",base_codec::json_str(ws_key))]),None)
+      }
+      register_initial_project(db, events, home_dir, ws_key, initial_project, made_now)
       told_session(owner,key)
-      chat_made(owner,key,owner.wall_ms(w))
+      chat_made(owner,key,made_now)
       reply(200,OpenedSession::{key:key,thread:ThreadId::{id:tid}}.to_json())
     }
     Err(e) => said(500,e.message)
@@ -516,7 +604,7 @@ fn set_thread_title(db : sql_db::Db, remoting : Remoting, thread : String, body 
   if surface != "ember" && surface != "chat" {
     return reply(400,"{\"error\":\"only still.fail chats can be renamed\"}")
   }
-  match db.run("UPDATE threads SET title=?1 WHERE id=?2",[title_val,sql_db::int64_to_json(id)]) {
+  match db.run_outflow_thread("UPDATE threads SET title=?1 WHERE id=?2",[title_val,sql_db::int64_to_json(id)], id) {
     Ok(_) => ()
     Err(e) => return reply(500,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(e.message))])))
   }

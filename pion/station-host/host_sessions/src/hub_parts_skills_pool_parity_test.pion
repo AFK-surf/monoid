@@ -37,12 +37,13 @@ fn hpsp_sorted(xs : Array[String]) -> Array[String] {
   out
 }
 
-test "parity(hub-parts): unlink_agent_home, session_skills, write_builtin_skills, and site_skills/link_site_skills" {
+test "parity(hub-parts): unlink_agent_home, session_skills, write_builtin_skills, and site_skills/link_site_skills" (w : World) {
+  station_sys::set_world(w)
   // 1) unlink_agent_home removes legacy symlinks (including via alias & dangling per-skill) and leaves user files alone.
   let root = hpsp_tmp("unlink")
   let agent = root + "/agent"
   debug_assert(station_sys::mkdir_p(agent + "/skills/team"), "mkdir agent/skills/team")
-  debug_assert(station_sys::write_file_atomic(agent + "/MEMORY.md", "# one's\n".to_bytes()), "write MEMORY.md")
+  debug_assert(station_sys::write_file_mode(agent + "/MEMORY.md", "# one's\n".to_bytes(), 420, false), "write MEMORY.md")
   let cc = root + "/cc"
   let both = root + "/both"
   let synced = root + "/synced"
@@ -59,7 +60,7 @@ test "parity(hub-parts): unlink_agent_home, session_skills, write_builtin_skills
   let _ = station_ops::link_os(agent + "/skills/team", synced + "/skills/team", station_ops::StandIns::junction_only())
   let _ = station_ops::link_os(agent + "/skills/gone", synced + "/skills/gone", station_ops::StandIns::junction_only())
   debug_assert(station_sys::mkdir_p(own + "/skills/mine"), "mkdir own")
-  debug_assert(station_sys::write_file_atomic(own + "/CLAUDE.md", "mine".to_bytes()), "write own CLAUDE.md")
+  debug_assert(station_sys::write_file_mode(own + "/CLAUDE.md", "mine".to_bytes(), 420, false), "write own CLAUDE.md")
 
   let homes = [cc, both, synced, own]
   unlink_agent_home(agent, homes)
@@ -79,7 +80,7 @@ test "parity(hub-parts): unlink_agent_home, session_skills, write_builtin_skills
   let ws = sroot + "/workspace"
   for name in ["team", "gone", "both"] {
     debug_assert(station_sys::mkdir_p(skills + "/" + name), "mkdir " + name)
-    debug_assert(station_sys::write_file_atomic(skills + "/" + name + "/SKILL.md", name.to_bytes()), "write SKILL.md")
+    debug_assert(station_sys::write_file_mode(skills + "/" + name + "/SKILL.md", name.to_bytes(), 420, false), "write SKILL.md")
   }
   debug_assert(station_sys::mkdir_p(skills + "/notes"), "mkdir notes without SKILL.md")
   debug_assert(station_sys::mkdir_p(ws + "/.claude/skills/both"), "mkdir preset real dir")
@@ -106,17 +107,17 @@ test "parity(hub-parts): unlink_agent_home, session_skills, write_builtin_skills
   let bhome = broot + "/agent"
   let assets = broot + "/assets"
   debug_assert(station_sys::mkdir_p(assets + "/skills/stillfail-github-ci"), "mkdir assets")
-  debug_assert(station_sys::write_file_atomic(assets + "/skills/stillfail-jobs.md", "---\nname: stillfail-jobs\n---\njob_start\n".to_bytes()), "write jobs asset")
-  debug_assert(station_sys::write_file_atomic(assets + "/skills/stillfail-github-ci.md", "---\nname: stillfail-github-ci\n---\nci\n".to_bytes()), "write ci asset")
-  debug_assert(station_sys::write_file_atomic(assets + "/skills/stillfail-github-ci/ci-wait.sh", "#!/bin/sh\ngh pr checks\n".to_bytes()), "write ci-wait.sh")
-  debug_assert(station_sys::write_file_atomic(assets + "/skills/stillfail-feedback.md", "---\nname: stillfail-feedback\n---\nfeedback_send\n".to_bytes()), "write feedback asset")
+  debug_assert(station_sys::write_file_mode(assets + "/skills/stillfail-jobs.md", "---\nname: stillfail-jobs\n---\njob_start\n".to_bytes(), 420, false), "write jobs asset")
+  debug_assert(station_sys::write_file_mode(assets + "/skills/stillfail-github-ci.md", "---\nname: stillfail-github-ci\n---\nci\n".to_bytes(), 420, false), "write ci asset")
+  debug_assert(station_sys::write_file_mode(assets + "/skills/stillfail-github-ci/ci-wait.sh", "#!/bin/sh\ngh pr checks\n".to_bytes(), 420, false), "write ci-wait.sh")
+  debug_assert(station_sys::write_file_mode(assets + "/skills/stillfail-feedback.md", "---\nname: stillfail-feedback\n---\nfeedback_send\n".to_bytes(), 420, false), "write feedback asset")
   debug_assert(station_sys::mkdir_p(bhome + "/skills/team-skill"), "mkdir team-skill")
-  debug_assert(station_sys::write_file_atomic(bhome + "/skills/team-skill/SKILL.md", "ours".to_bytes()), "write team-skill")
+  debug_assert(station_sys::write_file_mode(bhome + "/skills/team-skill/SKILL.md", "ours".to_bytes(), 420, false), "write team-skill")
 
   debug_assert(write_builtin_skills(bhome, assets, false).is_ok(), "write_builtin_skills 1")
   let jobs_md = bhome + "/skills/stillfail-jobs/SKILL.md"
   debug_assert(hpsp_read(jobs_md).contains("job_start"), "builtin jobs written")
-  debug_assert(station_sys::write_file_atomic(jobs_md, "edited by hand".to_bytes()), "hand-edit builtin")
+  debug_assert(station_sys::write_file_mode(jobs_md, "edited by hand".to_bytes(), 420, false), "hand-edit builtin")
   debug_assert(write_builtin_skills(bhome, assets, false).is_ok(), "write_builtin_skills 2")
   debug_assert(hpsp_read(jobs_md).contains("job_start"), "hand-edit overwritten")
   debug_assert(hpsp_read(bhome + "/skills/team-skill/SKILL.md") == "ours", "team skill preserved")
@@ -126,7 +127,7 @@ test "parity(hub-parts): unlink_agent_home, session_skills, write_builtin_skills
   // (bash reads a running script as it goes).
   let held = station_sys::file_open_ro(ci_sh)
   debug_assert(held is Ok(_), "open ci-wait.sh")
-  debug_assert(station_sys::write_file_atomic(assets + "/skills/stillfail-github-ci/ci-wait.sh", "#!/bin/sh\ngh pr checks --watch\n".to_bytes()), "change ci-wait.sh")
+  debug_assert(station_sys::write_file_mode(assets + "/skills/stillfail-github-ci/ci-wait.sh", "#!/bin/sh\ngh pr checks --watch\n".to_bytes(), 420, false), "change ci-wait.sh")
   debug_assert(write_builtin_skills(bhome, assets, false).is_ok(), "write_builtin_skills over an open script")
   debug_assert(hpsp_read(ci_sh).contains("--watch"), "the new script written")
   match held {
@@ -143,17 +144,21 @@ test "parity(hub-parts): unlink_agent_home, session_skills, write_builtin_skills
   debug_assert(write_builtin_skills(bhome, assets, false).is_ok(), "write_builtin_skills 4")
   debug_assert(station_sys::lstat_raw(bhome + "/skills/stillfail-feedback") is None, "feedback removed when disabled")
   debug_assert(write_builtin_skills(bhome, assets, true).is_ok(), "write_builtin_skills 5")
-  debug_assert(station_sys::write_file_atomic(bhome + "/skills/stillfail-feedback/notes.md", "mine".to_bytes()), "add notes.md")
+  debug_assert(station_sys::write_file_mode(bhome + "/skills/stillfail-feedback/notes.md", "mine".to_bytes(), 420, false), "add notes.md")
   debug_assert(write_builtin_skills(bhome, assets, false).is_ok(), "write_builtin_skills 6")
   debug_assert(station_sys::lstat_raw(bhome + "/skills/stillfail-feedback/notes.md") is Some(_), "modified feedback kept")
+  debug_assert(shipped_project_skill("c1eca55d718d2ba30403da9700383ab3c2f5bc0b96931a1fcd27afd1253670ad"), "the first shipped projects skill is removed too")
+  let projects = bhome + "/skills/stillfail-projects"
+  debug_assert(station_sys::mkdir_p(projects) && station_sys::write_file_mode(projects + "/SKILL.md", "My own copy".to_bytes(), 420, false), "edited body")
+  debug_assert(write_builtin_skills(bhome, assets, true).is_ok() && hpsp_read(projects + "/SKILL.md") == "My own copy", "edited retired skill kept")
   // Retired skill removed if unmodified, kept if modified.
   debug_assert(station_sys::mkdir_p(bhome + "/skills/stillfail-retire"), "mkdir retired")
-  debug_assert(station_sys::write_file_atomic(bhome + "/skills/stillfail-retire/SKILL.md", "---\nname: stillfail-retire\n---\n".to_bytes()), "write retired")
+  debug_assert(station_sys::write_file_mode(bhome + "/skills/stillfail-retire/SKILL.md", "---\nname: stillfail-retire\n---\n".to_bytes(), 420, false), "write retired")
   debug_assert(write_builtin_skills(bhome, assets, true).is_ok(), "write_builtin_skills 7")
   debug_assert(station_sys::lstat_raw(bhome + "/skills/stillfail-retire") is None, "unmodified retired removed")
   debug_assert(station_sys::mkdir_p(bhome + "/skills/stillfail-retire"), "mkdir retired 2")
-  debug_assert(station_sys::write_file_atomic(bhome + "/skills/stillfail-retire/SKILL.md", "---\nname: stillfail-retire\n---\n".to_bytes()), "write retired 2")
-  debug_assert(station_sys::write_file_atomic(bhome + "/skills/stillfail-retire/notes.md", "mine".to_bytes()), "add notes to retired")
+  debug_assert(station_sys::write_file_mode(bhome + "/skills/stillfail-retire/SKILL.md", "---\nname: stillfail-retire\n---\n".to_bytes(), 420, false), "write retired 2")
+  debug_assert(station_sys::write_file_mode(bhome + "/skills/stillfail-retire/notes.md", "mine".to_bytes(), 420, false), "add notes to retired")
   debug_assert(write_builtin_skills(bhome, assets, false).is_ok(), "write_builtin_skills 8")
   debug_assert(station_sys::lstat_raw(bhome + "/skills/stillfail-retire/notes.md") is Some(_), "modified retired kept")
 
@@ -162,15 +167,15 @@ test "parity(hub-parts): unlink_agent_home, session_skills, write_builtin_skills
   let bws = broot + "/ws"
   debug_assert(site_skills(None) is None && site_skills(Some("")) is None && site_skills(Some(site)) == Some(site), "site_skills env parsing")
   debug_assert(station_sys::mkdir_p(site + "/machine") && station_sys::mkdir_p(site + "/later") && station_sys::mkdir_p(site + "/team-skill"), "mkdir site")
-  debug_assert(station_sys::write_file_atomic(site + "/machine/SKILL.md", "---\nname: machine\n---\nfacts".to_bytes()), "write machine skill")
-  debug_assert(station_sys::write_file_atomic(site + "/team-skill/SKILL.md", "deployment".to_bytes()), "write colliding site skill")
+  debug_assert(station_sys::write_file_mode(site + "/machine/SKILL.md", "---\nname: machine\n---\nfacts".to_bytes(), 420, false), "write machine skill")
+  debug_assert(station_sys::write_file_mode(site + "/team-skill/SKILL.md", "deployment".to_bytes(), 420, false), "write colliding site skill")
   debug_assert(write_builtin_skills(bhome, assets, false, site=Some(site)).is_ok(), "write_builtin_skills with site")
   debug_assert(station_sys::readlink(bhome + "/skills/machine") == Some(site + "/machine"), "site machine linked")
   debug_assert(station_sys::readlink(bhome + "/skills/later") == Some(site + "/later"), "site later linked before SKILL.md")
   debug_assert(hpsp_read(bhome + "/skills/team-skill/SKILL.md") == "ours", "team skill beats site skill")
   debug_assert(session_skills(bws, bhome + "/skills").is_ok(), "session_skills bws 1")
   debug_assert(station_sys::lstat_raw(bws + "/.claude/skills/machine") is Some(_) && station_sys::lstat_raw(bws + "/.claude/skills/later") is None, "only site skill with SKILL.md reaches session")
-  debug_assert(station_sys::write_file_atomic(site + "/later/SKILL.md", "---\nname: later\n---\n".to_bytes()), "add later SKILL.md")
+  debug_assert(station_sys::write_file_mode(site + "/later/SKILL.md", "---\nname: later\n---\n".to_bytes(), 420, false), "add later SKILL.md")
   debug_assert(station_sys::mkdir_p(site + "/gone"), "mkdir gone")
   debug_assert(link_site_skills(bhome + "/skills", site).is_ok(), "link_site_skills with gone")
   remove_tree_if_exists(site + "/gone")
@@ -334,7 +339,8 @@ test "parity(hub-parts): pool 5h/weekly urgency spread, compaction-cost cheap_to
   cdb.close()
 }
 
-test "parity(hub-parts): agent_skills errno fail-closed on parent/SKILL.md chmod 000 and multi-home relative profile sync" {
+test "parity(hub-parts): agent_skills errno fail-closed on parent/SKILL.md chmod 000 and multi-home relative profile sync" (w : World) {
+  station_sys::set_world(w)
   let root = scratch("hub-parts-p15-p16")
   let parent = root + "/locked-parent"
   let skills = parent + "/skills"
@@ -342,8 +348,8 @@ test "parity(hub-parts): agent_skills errno fail-closed on parent/SKILL.md chmod
   let _ = station_sys::mkdir_p(skills + "/s1")
   let _ = station_sys::mkdir_p(skills + "/s2")
   let _ = station_sys::mkdir_p(ws)
-  debug_assert(station_sys::write_file_atomic(skills + "/s1/SKILL.md", "# s1".to_bytes()), "write s1")
-  debug_assert(station_sys::write_file_atomic(skills + "/s2/SKILL.md", "# s2".to_bytes()), "write s2")
+  debug_assert(station_sys::write_file_mode(skills + "/s1/SKILL.md", "# s1".to_bytes(), 420, false), "write s1")
+  debug_assert(station_sys::write_file_mode(skills + "/s2/SKILL.md", "# s2".to_bytes(), 420, false), "write s2")
   debug_assert(session_skills(ws, skills).is_ok(), "initial session_skills ok")
   debug_assert(station_sys::lstat_raw(ws + "/.claude/skills/s1").is_some(), "s1 linked")
   debug_assert(station_sys::lstat_raw(ws + "/.claude/skills/s2").is_some(), "s2 linked")
@@ -374,8 +380,8 @@ test "parity(hub-parts): agent_skills errno fail-closed on parent/SKILL.md chmod
   let _ = station_sys::mkdir_p(joined_home)
   let _ = station_sys::mkdir_p(rel_profile)
   let _ = station_sys::mkdir_p(assets + "/skills")
-  debug_assert(station_sys::write_file_atomic(assets + "/skills/stillfail-chats.md", "# chats".to_bytes()), "write asset skill")
-  debug_assert(station_sys::write_file_atomic(custom_agent + "/MEMORY.md", "# mem".to_bytes()), "write mem")
+  debug_assert(station_sys::write_file_mode(assets + "/skills/stillfail-chats.md", "# chats".to_bytes(), 420, false), "write asset skill")
+  debug_assert(station_sys::write_file_mode(custom_agent + "/MEMORY.md", "# mem".to_bytes(), 420, false), "write mem")
   let _ = station_ops::link_os(custom_agent + "/MEMORY.md", rel_profile + "/CLAUDE.md", station_ops::StandIns::junction_only())
   // P1-4: joined workspace symlink MUST NOT be traversed or written into (lstat boundary).
   let external_dir = root + "/external-target"
@@ -396,8 +402,8 @@ test "parity(hub-parts): agent_skills errno fail-closed on parent/SKILL.md chmod
   let _ = (station_jobs::sys_fs().remove_dir_all)(site_dir + "/stale-site")
 
   let cfg_json = "{\"agentHome\":\"custom-agent\",\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc-rel\"}]}"
-  debug_assert(station_sys::write_file_atomic(data + "/config.json", cfg_json.to_bytes()), "write config")
-  let errs = sync_agent_home_skills_sys(data, assets, Some(site_dir), None)
+  debug_assert(station_sys::write_file_mode(data + "/config.json", cfg_json.to_bytes(), 420, false), "write config")
+  let errs = sync_agent_home_skills_sys(data, assets, Some(site_dir), false)
   debug_assert(errs.length() == 0, "sync_agent_home_skills_sys succeeded")
   debug_assert(station_sys::lstat_raw(custom_agent + "/skills/stillfail-chats/SKILL.md").is_some(), "custom agentHome synced")
   debug_assert(station_sys::lstat_raw(joined_home + "/skills/stillfail-chats/SKILL.md").is_some(), "joined workspace agent home synced")
@@ -423,23 +429,19 @@ test "parity(hub-parts): agent_skills errno fail-closed on parent/SKILL.md chmod
   debug_assert(!syncer.maybe_sync(wp, data, assets), "unchanged config_generation submits zero WaitPool work")
   // Simulate a config write advancing generation:
   let g1 = host_upkeep::config_generation()
-  let st0 = syncer.state.lock()
-  st0.desired_gen = g1 - 1
-  st0.done_gen = g1 - 1
-  syncer.state.unlock()
+  syncer.state.with_lock(fn(st0) {
+    st0.desired_gen = g1 - 1
+    st0.done_gen = g1 - 1
+  })
   debug_assert(syncer.maybe_sync(wp, data, assets), "changed config_generation submits off-actor WaitPool job")
   // Concurrent newer generation while worker is inflight must coalesce (no second job, desired_gen updated).
-  let st1 = syncer.state.lock()
-  st1.desired_gen = g1 + 1
-  syncer.state.unlock()
+  syncer.state.with_lock(fn(st1) { st1.desired_gen = g1 + 1 })
   debug_assert(!syncer.maybe_sync(wp, data, assets), "second trigger while inflight coalesces under single Mutex")
   match wp.queue.recv() {
     Some(Job::SyncAgentSkills(j)) => refuse_wait_job(Job::SyncAgentSkills(j))
     _ => panic("expected single Job::SyncAgentSkills on WaitPool")
   }
-  let st2 = syncer.state.lock()
-  let inflight_after_refuse = st2.inflight
-  syncer.state.unlock()
+  let inflight_after_refuse = syncer.state.with_lock(fn(st2) { st2.inflight })
   debug_assert(!inflight_after_refuse, "refuse_wait_job clears inflight flag")
   // Next maybe_sync after refuse sees desired_gen > done_gen && !inflight and dispatches a fresh worker!
   debug_assert(syncer.maybe_sync(wp, data, assets), "subsequent generation after refuse dispatches new worker")

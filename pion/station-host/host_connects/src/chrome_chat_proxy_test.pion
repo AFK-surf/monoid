@@ -1,0 +1,67 @@
+import "base_codec"
+import "station_sys"
+
+test "a chat's proxy is one address Chrome can read, or refused" {
+  for pair in [("",""),("socks5://127.0.0.1:1080","socks5://127.0.0.1:1080"),("HTTP://Proxy.Example.com:3128/","http://proxy.example.com:3128"),
+    ("10.0.0.2:8080","http://10.0.0.2:8080"),("https://[2001:DB8::1]:443","https://[2001:db8::1]:443"),("socks4://h:00080","socks4://h:80")] {
+    debug_assert(chrome_proxy_of(pair.0) == Ok(pair.1), "taken: "+pair.0)
+  }
+  for raw in ["direct://","wat://x:1","http://","http://host","http://host:0","http://host:65536","http://host:1x","http://:80","http://h:80/path",
+    "http=a:80;https=b:80","a:80,b:80","2001:db8::1:80","http://[]:80","http://a b:80"," http://a:80"] {
+    debug_assert(chrome_proxy_of(raw).is_err(), "refused: "+raw)
+  }
+  debug_assert(chrome_proxy_of("http://lin:secret@h:80") is Err(e) && e.contains("password") && !e.contains("secret"), "a password is refused, not repeated")
+}
+
+fn kept_ledger(dir : String) -> BrowserGrantLedger {
+  match browser_grant_ledger(dir) { Ok(ledger) => ledger; Err(e) => panic(e) }
+}
+
+test "a chat's proxy is kept beside the contexts, whichever Chrome runs, and a damaged one is no proxy unread" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir()+"/sf-chat-proxy-"+station_sys::random_hex(6).unwrap_or("1")
+  debug_assert(station_sys::mkdir_p(dir+"/browser"), "mkdir")
+  let ledger = kept_ledger(dir)
+  ledger.set_proxy("s1","http://a:80")
+  ledger.set_proxy("s2","http://b:80")
+  ledger.set_proxy("s1","socks5://c:1080")
+  debug_assert(ledger.save(dir).is_ok(), "saved")
+  let next = kept_ledger(dir)
+  next.chrome_context("s1","ws://127.0.0.1:1/devtools/browser/new","ctx")
+  next.set_proxy("s2","")
+  debug_assert(next.save(dir).is_ok(), "saved again")
+  let last = kept_ledger(dir)
+  debug_assert(last.proxy("s1") == "socks5://c:1080" && last.proxy("s2") == "" && last.proxy("s3") == "", "each chat's own")
+  let bad = "{\"ws\":\"\",\"contexts\":{},\"proxies\":{\"s1\":1}}"
+  debug_assert(station_sys::write_file_atomic(dir+"/browser/contexts.json",bad.to_bytes()), "damaged")
+  debug_assert(browser_grant_ledger(dir).is_err(), "never read as none")
+  let _ = station_sys::unlink(dir+"/browser/contexts.json")
+  let _ = station_sys::rmdir(dir+"/browser")
+  let _ = station_sys::rmdir(dir)
+}
+
+test "a chat archived while the ledger is damaged still has its browser's files removed" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir()+"/sf-chat-proxy-gone-"+station_sys::random_hex(6).unwrap_or("1")
+  let dir = browser_chat_dir_path(data,"chat:c-gone")
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  debug_assert(station_sys::write_file_atomic(data+"/browser/contexts.json","{damaged".to_bytes()), "damaged")
+  let mgr = BrowserManager::new(data,"",None)
+  debug_assert(mgr.archive_session(w,"chat:c-gone").is_ok(), "archived")
+  debug_assert(!fs_exists(w,dir), "its files are gone")
+  let _ = station_sys::unlink(data+"/browser/contexts.json")
+  let _ = station_sys::rmdir(data+"/browser/farview")
+  let _ = station_sys::rmdir(data+"/browser")
+  let _ = station_sys::rmdir(data)
+}
+
+test "a chat's proxy is set and read on a station whose browser never ran" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir()+"/sf-chat-proxy-new-"+station_sys::random_hex(6).unwrap_or("1")
+  let mgr = BrowserManager::new(data,"",None)
+  debug_assert(mgr.chrome.proxy_of("s1") == Ok(""), "none yet")
+  debug_assert(mgr.chrome.set_proxy(w,"s1","http://a:80").is_ok() && mgr.chrome.proxy_of("s1") == Ok("http://a:80"), "set")
+  let _ = station_sys::unlink(data+"/browser/contexts.json")
+  let _ = station_sys::rmdir(data+"/browser")
+  let _ = station_sys::rmdir(data)
+}

@@ -92,7 +92,7 @@ fn offers_window(x : OffersAt, n : Int) -> (view::View) -> Unit {
 ///|
 /// offers_window in a Tester's window, its field given the focus: open from the start where `open`; the window's tree
 /// one where a change outside a transition settles at once where `transitions_only` (as Tester::tree's and an app's).
-fn offers_window_tester(n : Int, open : Bool, transitions_only : Bool) -> OffersAt {
+fn offers_window_tester(n : Int, open : Bool, transitions_only : Bool, comma~ : Bool = false) -> OffersAt {
   let t = ui::Tester::new(fn(_c) { }, w=800.0, h=600.0, platform=0, loc="src/controls/offers_node_wbtest.mbt:100:11-100:69@ui")
   let x : OffersAt = OffersAt::{
     t: t,
@@ -110,6 +110,7 @@ fn offers_window_tester(n : Int, open : Bool, transitions_only : Bool) -> Offers
   }
   let window = offers_window(x, n)
   ui::set_view_app(fn(root) {
+    if comma { set_comma_look(true) }
     if transitions_only {
       root.transitions_only() |> ignore
     }
@@ -285,7 +286,7 @@ test "offers: the one chosen on the hover's ground, and only it, as ↓ and ↑ 
 }
 
 ///|
-test "offers: a mouse's pointer over its ground (its head's words, its padding) is the arrow, over a row the hand (ground_node)" {
+test "offers: a mouse's pointer over its ground (its head's words, its padding) is the arrow, over a row the arrow (ground_node)" {
   let x = offers_tester()
   let (dx, dy, dw, dh) = x.t.get(.Dialog, label="可以选的").rect
   let shape_on = fn(px : Double, py : Double) {
@@ -297,7 +298,8 @@ test "offers: a mouse's pointer over its ground (its head's words, its padding) 
   let grounds = collections::arr_map(points, fn(p) { shape_on(p.0, p.1) })
   if !(grounds == collections::arr_map(points, fn(_) { view::Cursor::Arrow })) { panic("assert_eq failed at offers_node_wbtest.mbt:300: its ground at \{repr_array(collections::arr_map(points, fn(e) { repr_tuple([dmath::format_double_shortest(e.0), dmath::format_double_shortest(e.1)]) }))}, it \{{ let tup = (dx, dy, dw, dh); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }}") }
   let (rx, ry, rw, rh) = x.t.get(.Option, label="乙", selected=false).rect
-  if !(shape_on(rx + rw / 2.0, ry + rh / 2.0) == view::Cursor::Hand) { panic("assert_eq failed at offers_node_wbtest.mbt:302: a row") }
+  // invar 15c627e5: hands defaults false, so option rows show Arrow.
+  if !(shape_on(rx + rw / 2.0, ry + rh / 2.0) == view::Cursor::Arrow) { panic("assert_eq failed at offers_node_wbtest.mbt:302: a row") }
 }
 
 ///|
@@ -453,4 +455,64 @@ test "offers whose rows say two lines, first_line: each row's mark on the middle
   t.run_for(ui::move_most_ms)
   if !(mid(mark) - mid(line) > 4.0) { panic("across the row's middle: \{dmath::format_double_shortest(mid(mark))} vs \{dmath::format_double_shortest(mid(line))}") }
   if !(t.first_line_faults() != []) { panic("a mark between two lines is a fault of the first line") }
+}
+
+///|
+test "offers: system back closes it alone, releases takes_back when closed, and never pops the enclosing page" {
+  // Closed initially: offers_node does not claim system Back.
+  let x = offers_window_tester(3, false, false)
+  if x.t.takes_back() { panic("closed offers_node must not take back") }
+
+  // Open: claims system Back, and Back closes only offers_node.
+  x.open.set(true)
+  x.t.draw()
+  x.t.run_for(ui::move_most_ms)
+  if !x.t.takes_back() { panic("open offers_node must take back") }
+  x.t.back()
+  if !((x.closes.v, x.open.get(), x.t.takes_back()) == (1, false, false)) {
+    panic("system back must close offers_node and immediately release takes_back")
+  }
+  x.t.run_for(motion::pop_out_ms)
+  if x.t.takes_back() { panic("settled closed offers_node must not take back") }
+
+  // Reopen with an enclosing page taking back underneath: Back closes offers first, then reaches the page.
+  let page_backs = signals::ref_new(0)
+  let root = collections::opt_unwrap(x.root.v)
+  let guard_node = root.box(fn(b) {
+    b.takes_back(fn() { page_backs.v += 1 }) |> ignore
+  }, loc="src/controls/offers_node_wbtest.mbt@ui")
+  // Place guard before offers overlay by testing in a fresh window where the page registers takes_back first.
+  ignore(guard_node)
+  let open2 = signals::signal(false, same=fn(a, b) { a == b })
+  let closes2 = signals::ref_new(0)
+  let backs2 = signals::ref_new(0)
+  let field2 = ui::Field::new()
+  let t2 = ui::Tester::new(fn(_c) { }, w=800.0, h=600.0, platform=2, loc="src/controls/offers_node_wbtest.mbt@ui")
+  ui::set_view_app(fn(r) {
+    r.takes_back(fn() { backs2.v += 1 }) |> ignore
+    r.box(fn(around) {
+      around.width(.Is(Some(300.0)), loc="src/controls/offers_node_wbtest.mbt@ui") |> ignore
+      let f = input_node(around, field2, placeholder="写点什么")
+      offers_node(around, collections::opt_unwrap(f.parent()), fn() { open2.get() }, fn() { ["k0", "k1"] }, signals::signal(0, same=fn(a, b) { a == b }), fn(row, k, _) {
+        words_node(row, fn() { k }, fn() { offers_head_words }, loc="src/controls/offers_node_wbtest.mbt@ui") |> ignore
+      }, fn(k) { k }, fn(_) { open2.set(false) }, fn() {
+        closes2.v += 1
+        open2.set(false)
+      }, "可以选的", loc="src/controls/offers_node_wbtest.mbt@ui")
+    }, loc="src/controls/offers_node_wbtest.mbt@ui")
+    |> ignore
+  })
+  t2.draw()
+  open2.set(true)
+  t2.draw()
+  t2.run_for(ui::move_most_ms)
+  t2.back()
+  if !((closes2.v, backs2.v, open2.get()) == (1, 0, false)) {
+    panic("first back must dismiss offers_node without invoking enclosing takes_back")
+  }
+  // Second back reaches the enclosing page immediately (even before leave animation finishes).
+  t2.back()
+  if !((closes2.v, backs2.v) == (1, 1)) {
+    panic("second back must fall through to enclosing takes_back")
+  }
 }

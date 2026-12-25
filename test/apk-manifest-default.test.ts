@@ -1,6 +1,6 @@
 // What the APK packer (pion/tools/apptools' apk) finds by APK_HOME, which pion/app/scripts/platform/apk gives it: its default
 // ProGuard rules (APK_HOME/apk-proguard-android-optimize.txt) and the default manifest an apk.json naming none (or
-// "@mbui") takes, for build and repack alike (APK_HOME/../../android/app/src/main/AndroidManifest.xml: pion/app's).
+// "@app") takes, for build and repack alike (APK_HOME/../../android/app/src/main/AndroidManifest.xml: pion/app's).
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";

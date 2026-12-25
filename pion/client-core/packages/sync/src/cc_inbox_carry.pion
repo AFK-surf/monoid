@@ -1,0 +1,594 @@
+import "base_codec"
+import "crypto"
+import "effect"
+import "present"
+
+// A person's inbox carried to each station that may be read, and taken back from it. A station's state as it said it
+// last is held in memory with its digest, so a change goes as what moved alone (`PUT {base,patch,want}`), and what a
+// station tells it holds now (`inboxState`'s `digest`) is read only where it is neither that nor what is held here. A
+// station from before says no digest: it is read, and sent whole, as it always was. One carry a station at a time: one
+// asked meanwhile runs once after it. States sent or read whole share a few places (`read_slots.pion`), so what the
+// person asks is never behind every station's, and none begins while a person waits on anything (`person_waits`), for
+// `INBOX_YIELD_MS` at most. Each request is given up at a deadline (`request_within_k`), so a station
+// that never answers holds neither its carry nor a place past it.
+// One that failed is owed: the next edit, a state taken from another station, its own event or its stream opening carries
+// it. With its stream up none of these may come, so one that may pass (no answer, a 5xx) is tried again by itself, a few
+// times (`INBOX_AGAIN_MS`), counted anew only once a carry settles or its stream opens.
+
+/// The bytes of whole inbox states out at once across stations, and the most stations at once.
+let INBOX_CARRY_BUDGET : Int = 96 * 1024
+let INBOX_CARRY_MOST : Int = 12
+/// A change said over a state its station no longer holds is made again this many times, then the state sent whole.
+let INBOX_PATCH_TRIES : Int = 3
+/// How long a state sent or read whole gives way to what the person asked: one asked that takes long holds none back past it.
+let INBOX_YIELD_MS : Int = 10000
+/// How long after each failure in a row a carry is made again by itself, and so how many times at most.
+let INBOX_AGAIN_MS : Array[Int] = [15000, 60000, 240000]
+
+/// A state with its JSON and its digest: the same words on both ends (`inbox_state_digest`, the station's inbox_state.pion).
+struct InboxSaid {
+  state : InboxState
+  json : base_codec::Json
+  digest : String
+}
+
+fn inbox_said_of(state : InboxState, json : base_codec::Json) -> InboxSaid {
+  let digest = crypto::sha256_hex(views::preset_records_canonical(inbox_state_json(state)).to_bytes()).slice(0, 32)
+  InboxSaid::{ state, json, digest }
+}
+
+/// One carry to one station, from its first request to the one that settles it.
+struct InboxRun {
+  address : String
+  ws : String
+  sub : String
+  id : String
+  key : String
+  gen : Int64
+  epoch : Int64
+  mut patches : Int
+  mut whole : Bool
+  /// Whether it gave way as long as it may: it gives way no more.
+  mut yielded : Bool
+}
+
+struct InboxPeer {
+  sub : String
+  /// What the station said it holds last (none: not known, none kept there, or a station from before).
+  mut known : Option[InboxSaid]
+  /// Counts what the station told of itself, so an answer sent before it is not taken as the later word.
+  mut heard : Int
+  /// Whether it is read before anything is sent it: its events were missed, or it says none of what it holds.
+  mut unread : Bool
+  mut run : Option[InboxRun]
+  mut again : Bool
+  /// How many of `INBOX_AGAIN_MS` were used since a carry settled or its stream opened.
+  mut tried : Int
+}
+
+/// What bringing the state held here to a station that holds `there` came to, where taking `there` in moved nothing
+/// here: `put` as `inbox_to_put` made it, `as_held` where that is what is held here. The clock has no part in it before
+/// `valid_until`, when the first snooze of either ends.
+struct InboxBrought {
+  there : InboxState
+  valid_until : Int64
+  put : Option[InboxState]
+  as_held : Bool
+}
+
+struct InboxCarries {
+  peers : Map[String, InboxPeer]
+  slots : ReadSlots
+  /// What is held here as it was said last, and the last change made of two states: every station is sent the same.
+  mut own : Option[InboxSaid]
+  mut moved : Option[(String, String, base_codec::Json)]
+  /// The workspace, person and state held here that `brought` is of, each by the digest the station said: most stations
+  /// hold the same, so a change is worked out once, not once a station.
+  mut brought_of : Option[(String, String, InboxState)]
+  brought : Map[String, InboxBrought]
+  /// How many times it was worked out.
+  mut brought_made : Int
+  /// What goes on once nothing a person waits on is on its way.
+  yielding : Array[() -> Unit]
+}
+
+fn InboxCarries::new() -> InboxCarries {
+  InboxCarries::{ peers: Map::new(), slots: ReadSlots::new(INBOX_CARRY_BUDGET, most=INBOX_CARRY_MOST), own: None, moved: None, brought_of: None, brought: Map::new(), brought_made: 0, yielding: [] }
+}
+
+fn InboxCarries::clear(self : InboxCarries) -> Unit {
+  self.peers.clear()
+  self.slots.clear()
+  self.own = None
+  self.moved = None
+  self.brought_of = None
+  self.brought.clear()
+  self.yielding.clear()
+}
+
+/// What was worked out for a station holding `there` while `now` is held here. The digest is the station's own word, so
+/// the state is compared too: by reference where stations were sent the same.
+fn InboxCarries::brought_to(self : InboxCarries, ws : String, sub : String, now : InboxState, there : InboxState, digest : String, now_ms : Int64) -> Option[InboxBrought] {
+  match self.brought_of {
+    Some((w, s, n)) if w == ws && s == sub && physical_equal(n, now) => match self.brought.get(digest) {
+      Some(b) if now_ms < b.valid_until && (physical_equal(b.there, there) || inbox_state_equal(b.there, there)) => Some(b)
+      _ => None
+    }
+    _ => None
+  }
+}
+
+fn InboxCarries::bring_keep(self : InboxCarries, ws : String, sub : String, now : InboxState, digest : String, made : InboxBrought) -> Unit {
+  match self.brought_of {
+    Some((w, s, n)) if w == ws && s == sub && physical_equal(n, now) => ()
+    _ => {
+      self.brought.clear()
+      self.brought_of = Some((ws, sub, now))
+    }
+  }
+  self.brought.set(digest, made)
+}
+
+fn InboxCarries::peer(self : InboxCarries, key : String, sub : String) -> InboxPeer {
+  match self.peers.get(key) {
+    Some(p) if p.sub == sub => p
+    _ => {
+      let p = InboxPeer::{ sub, known: None, heard: 0, unread: false, run: None, again: false, tried: 0 }
+      self.peers.set(key, p)
+      p
+    }
+  }
+}
+
+fn InboxCarries::own_said(self : InboxCarries, state : InboxState) -> InboxSaid {
+  match self.own {
+    Some(o) if physical_equal(o.state, state) => o
+    _ => {
+      let o = inbox_said_of(state, inbox_state_json(state))
+      self.own = Some(o)
+      o
+    }
+  }
+}
+
+fn InboxCarries::patch_of(self : InboxCarries, from : InboxSaid, to : InboxSaid) -> base_codec::Json {
+  match self.moved {
+    Some((a, b, p)) if a == from.digest && b == to.digest => p
+    _ => {
+      let p = base_codec::json_merge_diff(from.json, to.json).unwrap_or(base_codec::json_obj([]))
+      self.moved = Some((from.digest, to.digest, p))
+      p
+    }
+  }
+}
+
+/// What station state `there` becomes with `now` brought to it, none where that moves nothing of it.
+fn inbox_to_put(now : InboxState, there : InboxState, now_ms : Int64) -> Option[InboxState] {
+  if inbox_state_equal(now, there) && !inbox_has_expired_snoozed(there, now_ms) { return None }
+  let merged = inbox_merge(there, now, now_ms)
+  if inbox_state_equal(merged, there) { None } else { Some(merged) }
+}
+
+/// When the first snooze of `a` or `b` ends, the greatest time where none runs; none where one is over already.
+fn inbox_snooze_ends(a : InboxState, b : InboxState, now_ms : Int64) -> Option[Int64] {
+  let mut ends = 9223372036854775807L
+  for s in [a, b] {
+    for k in s.snoozed.keys() {
+      match s.snoozed.get(k) {
+        Some(e) if e.until > 0L => {
+          if e.until <= now_ms { return None }
+          if e.until < ends { ends = e.until }
+        }
+        _ => ()
+      }
+    }
+  }
+  Some(ends)
+}
+
+/// The inbox held here carried to station `address`. `unread`: what it holds is read first (its events were missed, or
+/// it says none); `over`: at once, in the place of one out, whose answer may never come (its stream opened again).
+fn ClientCore::inbox_carry(self : ClientCore, address : String, unread : Bool = false, over : Bool = false) -> Unit {
+  let ws = choose_scope_of(address)
+  let sub = match self.progress_who(ws) {
+    Some(s) => s
+    None => return
+  }
+  let id = present::choose_station_id(address)
+  let key = ws + "/" + id
+  self.inbox_carry_seq += 1L
+  let gen = self.inbox_carry_seq
+  self.inbox_carry_wanted.set(key, gen)
+  let peer = self.inbox_carries.peer(key, sub)
+  if unread { peer.unread = true }
+  if over { peer.tried = 0 }
+  if peer.run is Some(_) && !over {
+    peer.again = true
+    return
+  }
+  peer.again = false
+  let run = InboxRun::{ address, ws, sub, id, key, gen, epoch: self.account_epoch, patches: 0, whole: false, yielded: false }
+  peer.run = Some(run)
+  self.inbox_carry_step(run)
+}
+
+/// Station `address` told its inbox moved there (`inboxState`): what it says it holds taken as told where it can be.
+fn ClientCore::inbox_carry_told(self : ClientCore, address : String, data : base_codec::Json) -> Unit {
+  let ws = choose_scope_of(address)
+  let sub = match self.progress_who(ws) {
+    Some(s) => s
+    None => return
+  }
+  let digest = match cj_string(data, "digest") {
+    Some(d) => d
+    None => return self.inbox_carry(address, unread=true)
+  }
+  let peer = self.inbox_carries.peer(ws + "/" + present::choose_station_id(address), sub)
+  let known = peer.known
+  if known is Some(k) && k.digest == digest {
+    // (nothing new: only what it is still owed goes)
+    if peer.run is None && self.inbox_owed_to(address) { self.inbox_carry(address) }
+    return
+  }
+  if self.inbox_said_here(ws, sub) is Some(own) && own.digest == digest {
+    peer.known = Some(own)
+    peer.heard += 1
+    return self.inbox_carry(address)
+  }
+  match (known, base_codec::json_get(data, "patch")) {
+    (Some(k), Some(patch)) if cj_string(data, "base") == Some(k.digest) => {
+      let json = base_codec::json_merge_patch(k.json, patch)
+      if inbox_state_of(json) is Ok(state) {
+        let said = inbox_said_of(state, json)
+        if said.digest == digest {
+          peer.known = Some(said)
+          peer.heard += 1
+          return self.inbox_carry(address)
+        }
+      }
+    }
+    _ => ()
+  }
+  self.inbox_carry(address, unread=true)
+}
+
+/// What is held here of `ws` for `sub`, said.
+fn ClientCore::inbox_said_here(self : ClientCore, ws : String, sub : String) -> Option[InboxSaid] {
+  match self.inbox_record(ws, sub) {
+    Ok(h) => match h.state { Some(s) => Some(self.inbox_carries.own_said(s)); None => None }
+    Err(_) => None
+  }
+}
+
+/// The peer of `run` where it is still the one out (none: another took its place, or the account went).
+fn ClientCore::inbox_run_peer(self : ClientCore, run : InboxRun) -> Option[InboxPeer] {
+  if self.account_epoch != run.epoch { return None }
+  match self.inbox_carries.peers.get(run.key) {
+    Some(p) => match p.run {
+      Some(r) if r.gen == run.gen => Some(p)
+      _ => None
+    }
+    None => None
+  }
+}
+
+/// `run` over: settled (`met` kept where said) or failed (`passing`: in a way that may pass), its place given back, and
+/// the one asked meanwhile begun.
+fn ClientCore::inbox_run_end(self : ClientCore, run : InboxRun, settled : Bool, met? : Bool, passing : Bool = false) -> Unit {
+  let peer = match self.inbox_run_peer(run) {
+    Some(p) => p
+    None => return
+  }
+  peer.run = None
+  self.inbox_carries.slots.forget(run.key)
+  if settled {
+    peer.tried = 0
+    self.inbox_carry_settle(run.ws, run.sub, run.id, run.key, run.gen, met?=met)
+  } else {
+    self.inbox_carry_fail(run.ws, run.sub, run.id, run.key, run.gen)
+  }
+  if peer.again { self.inbox_carry(run.address) } else if passing { self.inbox_carry_later(run, peer) }
+  self.inbox_carry_pump()
+}
+
+/// Failed `run` made again after a wait, its stream up then and nothing carried or asked since: a stream that opens
+/// again carries what is owed itself.
+fn ClientCore::inbox_carry_later(self : ClientCore, run : InboxRun, peer : InboxPeer) -> Unit {
+  let due = fn() -> Bool {
+    self.inbox_carry_wanted.get(run.key) == Some(run.gen) && self.station_events(run.address) is Some(ev) && ev.link.state == "online"
+  }
+  if peer.tried >= INBOX_AGAIN_MS.length() || !due() { return }
+  let wait = INBOX_AGAIN_MS[peer.tried]
+  peer.tried += 1
+  let _ = self.rt.fork_quiet_named("inbox-again:" + run.address, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    // timer: a retry after a failure, with a backoff (`INBOX_AGAIN_MS`)
+    effect::sleep_k(wait, fn(_ex : effect::Exit[Unit]) -> Unit {
+      if self.account_epoch == run.epoch && due() { self.inbox_carry(run.address) }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+}
+
+/// `run`'s write left with no answer that says what the station holds (none by the deadline, its link gone): it may have
+/// been taken or not, so what it holds is read before anything more is sent it.
+fn ClientCore::inbox_run_unknown(self : ClientCore, run : InboxRun, passing : Bool = false) -> Unit {
+  if self.inbox_run_peer(run) is Some(peer) { peer.unread = true }
+  self.inbox_run_end(run, false, passing~)
+}
+
+/// The stations whose turn came go on, in the order they asked.
+fn ClientCore::inbox_carry_pump(self : ClientCore) -> Unit {
+  let mut turn = self.inbox_carries.slots.turns()
+  while turn.length() > 0 {
+    for key in turn {
+      if self.inbox_carries.peers.get(key) is Some(p) && p.run is Some(run) { self.inbox_carry_step(run) }
+      self.inbox_carries.slots.settle(key)
+    }
+    turn = self.inbox_carries.slots.turns()
+  }
+}
+
+/// `run`'s next request: what the station holds read where it is not known, else what is held here brought to it.
+fn ClientCore::inbox_carry_step(self : ClientCore, run : InboxRun) -> Unit {
+  let peer = match self.inbox_run_peer(run) {
+    Some(p) => p
+    None => return
+  }
+  if !self.stars_reached(run.address) { return self.inbox_run_end(run, false) }
+  match peer.known {
+    Some(k) if !peer.unread && !run.whole => self.inbox_carry_bring(run, Some(k.state), Some(k))
+    // (its place held till the carry ends: a state read whole may be sent whole)
+    _ => if self.inbox_carries.slots.take(run.key) { self.inbox_yield_k(run, fn(peer : InboxPeer) -> Unit { self.inbox_carry_read(run, peer) }) }
+  }
+}
+
+/// `f`, a whole state read or sent for `run`, once nothing a person waits on is on its way (at once where none is), its
+/// place kept; dropped where another run took its place meanwhile.
+fn ClientCore::inbox_yield_k(self : ClientCore, run : InboxRun, f : (InboxPeer) -> Unit) -> Unit {
+  let gone = [false]
+  let go = fn() -> Unit {
+    if gone[0] { return }
+    gone[0] = true
+    if self.inbox_run_peer(run) is Some(peer) {
+      // (its workspace may have been left meanwhile)
+      if self.stars_reached(run.address) { f(peer) } else { self.inbox_run_end(run, false) }
+    }
+  }
+  if run.yielded || !self.person_waits() { return go() }
+  self.inbox_carries.yielding.push(go)
+  // timer: a deadline, INBOX_YIELD_MS the longest it gives way
+  self.rt.after(INBOX_YIELD_MS, fn() -> Unit {
+    if !gone[0] { run.yielded = true }
+    go()
+  })
+}
+
+/// What a person waited on ended (`person_waits`): what gave way goes on where it was the last.
+fn ClientCore::inbox_carry_resume(self : ClientCore) -> Unit {
+  if self.inbox_carries.yielding.length() == 0 || self.person_waits() { return }
+  let turn = self.inbox_carries.yielding.copy()
+  self.inbox_carries.yielding.clear()
+  for go in turn { go() }
+}
+
+fn ClientCore::inbox_carry_read(self : ClientCore, run : InboxRun, peer : InboxPeer) -> Unit {
+  let own = self.inbox_said_here(run.ws, run.sub)
+  let known = peer.known
+  let heard = peer.heard
+  let have : Array[String] = []
+  if known is Some(k) { have.push(k.digest) }
+  if own is Some(o) && !have.contains(o.digest) { have.push(o.digest) }
+  let fail = fn() -> Unit { self.inbox_run_end(run, false) }
+  let sent = self.station_read_reply_k(run.address, "/inbox-state", "inboxState", on_drop=fail, within=true, headers=[("stillfail-inbox-have", have.join(","))], fn(got : StationReply) -> Unit {
+    let peer = match self.inbox_run_peer(run) {
+      Some(p) => p
+      None => return
+    }
+    match got {
+      StationReply::Refused(_) => fail()
+      StationReply::NotAnswered(_) => self.inbox_run_end(run, false, passing=true)
+      StationReply::Answered(status, said) =>
+      if status < 200 || status >= 300 {
+        if stars_from_before(status, said) || status == 403 {
+          peer.known = None
+          if !peer.again { peer.unread = false }
+          self.inbox_run_end(run, true, met=true)
+        } else {
+          self.inbox_run_end(run, false, passing=status >= 500)
+        }
+      } else {
+        // (one asked for meanwhile may be of what moved since this was answered)
+        if !peer.again { peer.unread = false }
+        match cj_string(said, "digest") {
+          None => {
+            peer.known = None
+            self.inbox_carry_bring(run, inbox_state_said(base_codec::json_get(said, "state")), None)
+          }
+          Some("") => {
+            peer.known = None
+            self.inbox_carry_bring(run, None, None)
+          }
+          Some(digest) => {
+            let there = match (own, known) {
+              (Some(o), _) if o.digest == digest => Some(o)
+              (_, Some(k)) if k.digest == digest => Some(k)
+              _ => inbox_said_there(said, digest)
+            }
+            match there {
+              Some(t) => {
+                self.inbox_peer_said(peer, heard, t)
+                self.inbox_carry_bring(run, Some(t.state), Some(t))
+              }
+              None => fail()
+            }
+          }
+        }
+      }
+    }
+  })
+  if !sent { fail() }
+}
+
+/// The state an answer says whole, under the digest its station gives it.
+fn inbox_said_there(said : base_codec::Json, digest : String) -> Option[InboxSaid] {
+  match base_codec::json_get(said, "state") {
+    Some(json) => match inbox_state_said(Some(json)) {
+      Some(state) => Some(InboxSaid::{ state, json, digest })
+      None => None
+    }
+    None => None
+  }
+}
+
+/// `said` is what the station holds. Where it told another since this was asked, which is later is not known: read again.
+fn ClientCore::inbox_peer_said(_self : ClientCore, peer : InboxPeer, heard : Int, said : InboxSaid) -> Unit {
+  if peer.heard != heard && !(peer.known is Some(k) && k.digest == said.digest) {
+    peer.unread = true
+    peer.again = true
+  }
+  peer.known = Some(said)
+}
+
+/// What the station holds (`there`, `said` where it says its digest) taken in here, then what it lacks sent it.
+fn ClientCore::inbox_carry_bring(self : ClientCore, run : InboxRun, there : Option[InboxState], said : Option[InboxSaid]) -> Unit {
+  let fail = fn() -> Unit { self.inbox_run_end(run, false) }
+  let held = match self.inbox_record(run.ws, run.sub) {
+    Ok(h) => h
+    Err(_) => return fail()
+  }
+  let known = match (held.state, there, said) {
+    // (a station not met yet, or owed with nothing to send it, has its flags written the long way)
+    (Some(n), Some(t), Some(s)) if held.met.contains(run.id) => match self.inbox_carries.brought_to(run.ws, run.sub, n, t, s.digest, self.choose_now()) {
+      Some(b) if b.put is Some(_) || !held.owed.contains(run.id) => Some(b)
+      _ => None
+    }
+    _ => None
+  }
+  let (now, put, as_held) = match known {
+    Some(b) => (held.state, b.put, b.as_held)
+    None => {
+      if there is Some(t) && !(held.state is Some(s) && physical_equal(s, t)) {
+        if self.inbox_take(run.ws, run.sub, t, Some(run.address), held=held, carry=(run.id, run.gen)) is Err(_) { return fail() }
+      }
+      let now = match self.inbox_record(run.ws, run.sub) {
+        Ok(h) => h.state
+        Err(_) => return fail()
+      }
+      let put = match (now, there) {
+        (Some(n), Some(t)) => inbox_to_put(n, t, self.choose_now())
+        (Some(n), None) => Some(n)
+        (None, _) => None
+      }
+      let as_held = match (put, now) { (Some(p), Some(n)) => inbox_state_equal(p, n); _ => false }
+      self.inbox_carries.brought_made += 1
+      match (held.state, now, there, said) {
+        (Some(was), Some(n), Some(t), Some(s)) if physical_equal(was, n) => match inbox_snooze_ends(n, t, self.choose_now()) {
+          Some(valid_until) => self.inbox_carries.bring_keep(run.ws, run.sub, n, s.digest, InboxBrought::{ there: t, valid_until, put: if as_held { now } else { put }, as_held })
+          None => ()
+        }
+        _ => ()
+      }
+      (now, put, as_held)
+    }
+  }
+  match (put, now) {
+    (Some(p), Some(n)) => {
+      self.inbox_mark(run.ws, run.sub, false, run.id, true)
+      match said {
+        Some(s) if !run.whole => self.inbox_carry_patch(run, s, p, n, as_held)
+        _ => self.inbox_carry_whole(run, n)
+      }
+    }
+    _ => self.inbox_run_end(run, true, met=true)
+  }
+}
+
+/// `put` said as what moved of `base`, the state the station holds; `now` what is held here (`as_held`: the same as `put`).
+fn ClientCore::inbox_carry_patch(self : ClientCore, run : InboxRun, base : InboxSaid, put : InboxState, now : InboxState, as_held : Bool) -> Unit {
+  let peer = match self.inbox_run_peer(run) {
+    Some(p) => p
+    None => return
+  }
+  let want = if as_held { self.inbox_carries.own_said(now) } else { inbox_said_of(put, inbox_state_json(put)) }
+  let heard = peer.heard
+  // (a few bytes: no place held for it)
+  self.inbox_carries.slots.forget(run.key)
+  run.patches += 1
+  let body = base_codec::json_obj([
+    ("base", base_codec::json_str(base.digest)),
+    ("patch", self.inbox_carries.patch_of(base, want)),
+    ("want", base_codec::json_str(want.digest)),
+  ])
+  let fail = fn() -> Unit { self.inbox_run_unknown(run) }
+  let sent = self.station_send_reply_k(run.address, "PUT", "/inbox-state", body, "inboxState-put", on_drop=fail, within=true, fn(got : StationReply) -> Unit {
+    let peer = match self.inbox_run_peer(run) {
+      Some(p) => p
+      None => return
+    }
+    match got {
+      StationReply::Refused(_) => fail()
+      StationReply::NotAnswered(_) => self.inbox_run_unknown(run, passing=true)
+      StationReply::Answered(status, said) => {
+        let digest = cj_string(said, "digest").unwrap_or("")
+        if status >= 200 && status < 300 {
+          match if digest == want.digest { Some(want) } else { inbox_said_there(said, digest) } {
+            Some(there) => {
+              self.inbox_peer_said(peer, heard, there)
+              if !as_held || digest != want.digest {
+                if self.inbox_take(run.ws, run.sub, there.state, Some(run.address), carry=(run.id, run.gen), accepted=true) is Err(_) { return fail() }
+              }
+              self.inbox_run_end(run, true)
+            }
+            None => fail()
+          }
+        } else if (status == 409 && said is base_codec::Json::Obj(_) && base_codec::json_get(said, "digest") is Some(_)) || status == 400 {
+          // (another state there now, or a station gone back to a version from before: made again of what it holds)
+          peer.known = if status == 409 { inbox_said_there(said, digest) } else { None }
+          run.whole = run.patches >= INBOX_PATCH_TRIES
+          self.inbox_carry_step(run)
+        } else if status == 403 || stars_from_before(status, said) {
+          peer.known = None
+          self.inbox_run_end(run, true)
+        } else {
+          self.inbox_run_unknown(run, passing=status >= 500)
+        }
+      }
+    }
+  })
+  self.inbox_carry_pump()
+  if !sent { fail() }
+}
+
+/// `now` sent whole: to a station from before, one holding none, or one that moved each time a change was made of it.
+fn ClientCore::inbox_carry_whole(self : ClientCore, run : InboxRun, now : InboxState) -> Unit {
+  self.inbox_yield_k(run, fn(_peer : InboxPeer) -> Unit { self.inbox_carry_whole_go(run, now) })
+}
+
+fn ClientCore::inbox_carry_whole_go(self : ClientCore, run : InboxRun, now : InboxState) -> Unit {
+  let fail = fn() -> Unit { self.inbox_run_unknown(run) }
+  let sent = self.station_send_reply_k(run.address, "PUT", "/inbox-state", base_codec::json_obj([("state", inbox_state_json(now))]), "inboxState-put", on_drop=fail, seed_get=true, within=true, fn(got : StationReply) -> Unit {
+    let peer = match self.inbox_run_peer(run) {
+      Some(p) => p
+      None => return
+    }
+    match got {
+      StationReply::Refused(_) => fail()
+      StationReply::NotAnswered(_) => self.inbox_run_unknown(run, passing=true)
+      StationReply::Answered(status, said) => {
+        peer.known = None
+        if status >= 200 && status < 300 {
+          match inbox_state_said(base_codec::json_get(said, "state")) {
+            Some(back) => if self.inbox_take(run.ws, run.sub, back, Some(run.address), carry=(run.id, run.gen), accepted=true) is Err(_) { return fail() }
+            None => ()
+          }
+          self.inbox_run_end(run, true)
+        } else if status == 403 || stars_from_before(status, said) {
+          self.inbox_run_end(run, true)
+        } else {
+          self.inbox_run_unknown(run, passing=status >= 500)
+        }
+      }
+    }
+  })
+  if !sent { fail() }
+}

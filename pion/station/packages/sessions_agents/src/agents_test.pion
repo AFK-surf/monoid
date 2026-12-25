@@ -223,9 +223,9 @@ test "sessions_agents: Claude driver, DELTAS_MS=200 coalescing, async interrupt,
     None => panic("expected tcp.read 4")
   }
   complete_shell(host, read4.id, "{}", Some(runner_exit_line(0)))
-  // Last 3 stderr lines including trailing partial line: "e3\ne4\ntrailing"
+  // All 5 stderr lines (within the 24-line / 1200 UTF-16 unit budget), including trailing partial line
   assert(mem.stdout_lines[mem.stdout_lines.length() - 1].contains("\"exit\":1"))
-  assert(mem.stdout_lines[mem.stdout_lines.length() - 1].contains("\"stderr\":\"e3\\ne4\\ntrailing\""))
+  assert(mem.stdout_lines[mem.stdout_lines.length() - 1].contains("\"stderr\":\"e1\\ne2\\ne3\\ne4\\ntrailing\""))
 
   // EOF on tcp.read -> tcp.close -> {"ended":1}
   let (r5_idx, read5) = match find_shell_call(mem, r4_idx + 1, "tcp.read") {
@@ -296,14 +296,8 @@ test "sessions_agents: Codex dual frame format, orphans, insertion order, bytes:
   // Verify freeze preserves exact insertion order ["th-orphan", "th-b"]
   agents.told("{\"freeze\":3,\"only\":[2]}")
   let frozen_line = mem.stdout_lines[mem.stdout_lines.length() - 1]
-  let idx_orphan = match js_json::utf16_find_from(frozen_line, "\"th-orphan\":", 0) {
-    Some(i) => i
-    None => -1
-  }
-  let idx_b = match js_json::utf16_find_from(frozen_line, "\"th-b\":", 0) {
-    Some(i) => i
-    None => -1
-  }
+  let idx_orphan = frozen_line.index_of("\"th-orphan\":")
+  let idx_b = frozen_line.index_of("\"th-b\":")
   assert(idx_orphan >= 0 && idx_b > idx_orphan)
 
   // codexReplay / codexReplayed preserves thread insertion order
@@ -313,14 +307,8 @@ test "sessions_agents: Codex dual frame format, orphans, insertion order, bytes:
   assert(agents.replay_count() == 0)
   let replayed_line = mem.stdout_lines[mem.stdout_lines.length() - 1]
   assert(replayed_line.contains("\"replayed\":42"))
-  let idx_s = match js_json::utf16_find_from(replayed_line, "\"t-second\":", 0) {
-    Some(i) => i
-    None => -1
-  }
-  let idx_f = match js_json::utf16_find_from(replayed_line, "\"t-first\":", 0) {
-    Some(i) => i
-    None => -1
-  }
+  let idx_s = replayed_line.index_of("\"t-second\":")
+  let idx_f = replayed_line.index_of("\"t-first\":")
   assert(idx_s >= 0 && idx_f > idx_s)
 
   // Clean detach + close

@@ -1,0 +1,83 @@
+import "json"
+
+extern "C" fn log_line(level : Ptr, text : Ptr) -> Unit = "sf_log"
+fn info(text : String) -> Unit { log_line("INFO".as_cstr(), text.as_cstr()) }
+
+fn warn(text : String) -> Unit { log_line("WARN".as_cstr(), text.as_cstr()) }
+
+fn shorten(text : String, limit : Int) -> String {
+  if text.length() <= limit { return text }
+  let mut i = limit
+  while i > 0 && text.code_unit_at(i) >= 128 && text.code_unit_at(i) < 192 { i = i - 1 }
+  text.slice(0, i)
+}
+
+let event_lines : Int = 50
+
+// What is kept for one more line: the oldest go first, the self-heal's own before any other (told every few minutes while
+// nothing runs, they would push out the crashes that led there).
+fn kept_events(text : String) -> Array[String] {
+  let lines : Array[String] = []
+  let mut heals = 0
+  for line in text.split("\n") {
+    if line.trim() != "" {
+      lines.push(line)
+      if self_heal_line(line) { heals = heals + 1 }
+    }
+  }
+  let over = lines.length() - (event_lines - 1)
+  let mut old_heals = if over < heals { over } else { heals }
+  let mut others = over - old_heals
+  let out : Array[String] = []
+  for line in lines {
+    if self_heal_line(line) && old_heals > 0 {
+      old_heals = old_heals - 1
+    } else if !self_heal_line(line) && others > 0 {
+      others = others - 1
+    } else { out.push(line) }
+  }
+  out
+}
+
+fn self_heal_line(line : String) -> Bool { line.contains("\"kind\":\"engine_self_heal_") }
+
+fn event(w : World, s : State, kind : String, fields : String) -> Unit {
+  let path = s.c.run + "launcher-events.jsonl"
+  let out = StringBuilder()
+  for line in kept_events(read(w, path)) { out.write_string(line + "\n") }
+  let at = clock_now_ms(w)
+  let level = if listed("node_hung_killed,node_crashed,front_hung_killed,mesh_unready_recover", kind) { "error" } else { "warn" }
+  out.write_string("{\"at\":" + at.to_string() + ",\"kind\":" + quote(kind) + ",\"level\":" + quote(level) + "," + fields)
+  let h = parse(read(w, s.c.run + "health.json"))
+  for key in ["rssBytes", "openFds", "heldMaxMs", "updatedAt"] {
+    let n = json::as_int(get(h, key)).unwrap_or(-1L)
+    if n >= 0L && !fields.contains(quote(key) + ":") {
+      if key == "updatedAt" { out.write_string(",\"healthAgeMs\":" + (at - earlier(at, n)).to_string()) } else { out.write_string("," + quote(key) + ":" + n.to_string()) }
+    }
+  }
+  for key in ["presenceOnline", "relayConflict"] {
+    if json::as_bool(get(h, key)).is_some() { out.write_string("," + quote(key) + ":" + json::stringify(get(h, key))) }
+  }
+  if listed("ok,reconnecting,direct", str(h, "front")) { out.write_string(",\"front\":" + quote(str(h, "front"))) }
+  out.write_string("}\n")
+  let _ = put(path, out.to_string())
+}
+
+fn how(status : Int) -> String {
+  if status < 256 { "exited with " + status.to_string() } else { "was ended by signal " + (status - 256).to_string() }
+}
+
+fn engine_field(a : Child) -> String {
+  if a.engine.kind == "" { "" } else { ",\"engine\":" + quote(a.engine.kind) }
+}
+
+fn crash_fields(a : Child, t : Int64, status : Int, failures : Int) -> String {
+  let mut fields = "\"pid\":" + a.id.to_string() + ",\"version\":" + quote(a.version) + ",\"how\":" + quote(how(status))
+  fields = fields + engine_field(a) + ",\"taken\":" + (if a.taken { "true" } else { "false" }) + ",\"failures\":" + failures.to_string()
+  if a.ready <= t { fields = fields + ",\"uptimeMs\":" + (t - a.ready).to_string() }
+  if a.ready == never && a.started > 0L && a.started <= t {
+    fields = fields + ",\"startMs\":" + (t - a.started).to_string()
+  }
+  if a.reason != "" { fields = fields + ",\"reason\":" + quote(a.reason) }
+  fields
+}

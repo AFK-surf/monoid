@@ -1,4 +1,5 @@
 // The browser context used by one pool login. Only the local status socket holds this capability.
+import type { Clip, Frame, ScreenInput } from "../screens/source.ts";
 import type { PoolBrowserEnd, PoolBrowserFit, PoolBrowserNav, PoolBrowserTabs } from "./pool-browser-wire.ts";
 import { wall } from "../ops/fibers.ts";
 import type { Cdp, CdpEvent } from "./cdp.ts";
@@ -65,23 +66,61 @@ type Parts = {
   dispose(): void;
 };
 
-type Events = { changed(): void; ended(reason: PoolBrowserEnd): void };
+export type PoolBrowserEvents = { changed(): void; ended(reason: PoolBrowserEnd): void };
+export type PoolBrowserState = { tabId: string; host: string; title: string; canBack: boolean; canForward: boolean; loading: boolean };
+export type PoolBrowserView = {
+  next(): Promise<Frame | null>;
+  reduceFrameSize(): void;
+  watchClipboard(cb: (clip: Clip) => void): () => void;
+  input(event: ScreenInput): Promise<void>;
+  paste?(text: string): Promise<void>;
+  cursorShape(): Promise<string | null>;
+  close(): void;
+};
+export interface PoolBrowserLike {
+  readonly open: boolean;
+  start(url: string): Promise<string>;
+  tabs(): PoolBrowserTabs;
+  watch(events: PoolBrowserEvents): () => void;
+  openTab(raw: string, valid: () => boolean): Promise<void>;
+  switchTab(id: string): void;
+  closeTab(id: string): Promise<void>;
+  state(id: string): Promise<PoolBrowserState | null>;
+  navigate(id: string, action: PoolBrowserNav, valid: () => boolean): Promise<void>;
+  view(id: string, fit: PoolBrowserFit): Promise<PoolBrowserView>;
+  close(reason: PoolBrowserEnd): void;
+  detach(): void;
+}
+type Events = PoolBrowserEvents;
+
+/// Every pool tab starts on `about:blank` so request guards attach before navigation; never treat that initial entry as a Back target.
+function historyFloor(entries: unknown): number {
+  return Array.isArray(entries) && entries.length > 0 && entries[0]?.url === "about:blank" ? 1 : 0;
+}
+
+export function sanitizePoolTitle(rawTitle: string, rawUrl = ""): string {
+  let path = "";
+  if (rawUrl !== "") {
+    try {
+      const url = new URL(rawUrl);
+      path = url.pathname + url.search + url.hash;
+    } catch {}
+  }
+  const title = rawTitle.trim();
+  return title === rawUrl || title.includes("://") || (title.includes("?") && title.includes("=")) ||
+    (path.length > 1 && path.includes("?") && title.includes(path)) || Buffer.byteLength(title, "utf8") > 512 ? "" : title;
+}
 
 function describe(target: Target, primary: string) {
   let host = "";
-  let path = "";
   try {
     const url = new URL(target.url);
     if (url.protocol === "http:" || url.protocol === "https:") host = url.host;
-    path = url.pathname + url.search + url.hash;
   } catch {}
-  const title = target.title.trim();
-  const safe = title === target.url || title.includes("://") || title.includes("?") && title.includes("=") ||
-    (path.length > 1 && path.includes("?") && title.includes(path)) || Buffer.byteLength(title, "utf8") > 512 ? "" : title;
-  return { id: target.id, host, title: safe, primary: target.id === primary };
+  return { id: target.id, host, title: sanitizePoolTitle(target.title, target.url), primary: target.id === primary };
 }
 
-export class PoolBrowser {
+export class PoolBrowser implements PoolBrowserLike {
   readonly #p: Parts;
   readonly #pages = new Map<string, Target>();
   readonly #sessions = new Map<string, string>();
@@ -177,18 +216,31 @@ export class PoolBrowser {
     if (tab === undefined) return null;
     const history = await this.#p.cdp.send("Page.getNavigationHistory", {}, tab.session).catch(() => null);
     const { host, title } = describe(tab, this.#primary);
+    const entries = Array.isArray(history?.entries) ? history.entries : [];
     const index = Number.isInteger(history?.currentIndex) ? history.currentIndex : -1;
-    return { tabId: id, host, title, canBack: index > 0, canForward: index >= 0 && Array.isArray(history?.entries) && index < history.entries.length - 1, loading: tab.loading };
+    const floor = historyFloor(entries);
+    return { tabId: id, host, title, canBack: index > floor, canForward: index >= 0 && index < entries.length - 1, loading: tab.loading };
   }
 
   async navigate(id: string, action: PoolBrowserNav, valid: () => boolean) {
     const tab = this.#pages.get(id);
     if (tab === undefined || this.#active !== id || !this.open) return;
     const { cdp } = this.#p;
-    if (action === "reload") { await cdp.send("Page.reload", {}, tab.session); return; }
-    const h = await cdp.send("Page.getNavigationHistory", {}, tab.session);
-    const entry = h?.entries?.[h.currentIndex + (action === "back" ? -1 : 1)];
-    if (typeof entry?.id === "number" && valid() && this.#active === id) await cdp.send("Page.navigateToHistoryEntry", { entryId: entry.id }, tab.session);
+    if (action === "reload") {
+      await cdp.send("Page.reload", {}, tab.session).catch(() => {});
+      this.#changed();
+      return;
+    }
+    const h = await cdp.send("Page.getNavigationHistory", {}, tab.session).catch(() => null);
+    const entries = Array.isArray(h?.entries) ? h.entries : [];
+    const index = Number.isInteger(h?.currentIndex) ? h.currentIndex : -1;
+    const floor = historyFloor(entries);
+    const next = index + (action === "back" ? -1 : 1);
+    const entry = index >= 0 && next >= floor && next < entries.length ? entries[next] : undefined;
+    if (typeof entry?.id === "number" && valid() && this.#active === id) {
+      await cdp.send("Page.navigateToHistoryEntry", { entryId: entry.id }, tab.session).catch(() => {});
+    }
+    this.#changed();
   }
 
   async view(id: string, fit: PoolBrowserFit): Promise<TabView> {
@@ -202,7 +254,7 @@ export class PoolBrowser {
       // Headless Chromium paints no screencast frame for a tab hidden behind another (a second one, or the first after it).
       await cdp.send("Target.activateTarget", { targetId: id }).catch(() => {});
       const view = new TabView({ cdp, session: sessionId, targetId: id, now: this.#p.now, used: this.#p.used });
-      await view.start({ codecs: ["jpeg"], maxWidth: fit.width, maxHeight: fit.height, fit, control: true, passkeys: false }, undefined, { mobile: false, quality: 78 });
+      await view.start({ codecs: ["jpeg"], maxWidth: fit.width, maxHeight: fit.height, fit, control: true, passkeys: false }, undefined, { mobile: false, quality: 55 });
       return view;
     } catch (e) {
       cdp.close();
@@ -331,10 +383,15 @@ export class PoolBrowser {
         if (moved) this.#p.noteNavigation(tab.url);
         this.#changed();
       }
-    } else if (method === "Page.frameStartedLoading" || method === "Page.frameStoppedLoading" || method === "Page.navigatedWithinDocument") {
+    } else if (method === "Page.frameStartedLoading" || method === "Page.frameStoppedLoading" || method === "Page.navigatedWithinDocument" || method === "Page.frameNavigated") {
       const tab = this.#pages.get(this.#sessions.get(sessionId ?? "") ?? "");
       if (tab) {
-        if (method !== "Page.navigatedWithinDocument") tab.loading = method === "Page.frameStartedLoading";
+        if (method === "Page.frameStartedLoading" || method === "Page.frameStoppedLoading") {
+          if (params?.frameId !== undefined && params.frameId !== tab.id) return;
+          tab.loading = method === "Page.frameStartedLoading";
+        } else if (method === "Page.frameNavigated" && params?.frame?.parentId !== undefined) {
+          return;
+        }
         this.#changed();
       }
     }
@@ -389,3 +446,5 @@ export class PoolBrowser {
     await ready;
   }
 }
+
+export { PoolBrowser as CdpPoolBrowser };

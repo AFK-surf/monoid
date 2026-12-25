@@ -352,6 +352,42 @@ pub fn ids_json(ids : Array[base_codec::Json]) -> base_codec::Json {
   base_codec::json_str(sql_db::stringify_json(base_codec::json_arr(ids)))
 }
 
+/// `ids_json` of `keys` as the set an `IN (SELECT value FROM json_each(?))` list made: each key once, in SQLite
+/// BINARY order (String order is UTF-8 byte order), for statements that drive their join from json_each.
+pub fn key_set_json(keys : Array[String]) -> base_codec::Json {
+  let sorted : Array[String] = []
+  for k in keys {
+    sorted.push(k)
+  }
+  sorted.sort()
+  let js : Array[base_codec::Json] = []
+  for i in 0..<sorted.length() {
+    if i == 0 || sorted[i] != sorted[i - 1] {
+      js.push(base_codec::json_str(sorted[i]))
+    }
+  }
+  ids_json(js)
+}
+
+/// Chat ids as the set an `IN (SELECT value FROM json_each(?))` list of them made, for statements that drive their
+/// join from json_each: each id once (by `id_key`, the first of it kept), in SQLite's order of the values (integers
+/// ascending), so the rows such a join gives come in the order of the integer primary keys the `IN` list sought.
+pub fn id_set(ids : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let seen : Map[String, Bool] = Map::new()
+  let once : Array[base_codec::Json] = []
+  for id in ids {
+    let k = id_key(id)
+    if !seen.contains(k) {
+      seen.set(k, true)
+      once.push(id)
+    }
+  }
+  if once.length() < 2 {
+    return once
+  }
+  stable_sort(once, fn(a : base_codec::Json, b : base_codec::Json) -> Int { time_row_cmp(a, 0L, b, 0L) })
+}
+
 pub fn col(r : Map[String, base_codec::Json], name : String) -> Option[base_codec::Json] {
   r.get(name)
 }
@@ -396,25 +432,34 @@ pub fn is_mine(viewer_email : String, slack : Array[String], p : base_codec::Jso
     Some(base_codec::Json::Str(s)) => s
     _ => ""
   }
-  if pid == viewer_email {
+  // ("": the viewer's email is another account's now, so none is theirs by it)
+  if viewer_email != "" && pid == viewer_email {
     return true
   }
   match builders_core::json_get_last(p, "email") {
     Some(base_codec::Json::Str(e)) => {
-      if jscase::lower(e) == jscase::lower(viewer_email) {
+      if viewer_email != "" && jscase::lower(e) == jscase::lower(viewer_email) {
         return true
       }
     }
     _ => ()
   }
   match builders_core::json_get_last(p, "via") {
-    Some(base_codec::Json::Str("slack")) => {
+    Some(base_codec::Json::Str("slack")) | Some(base_codec::Json::Str("feishu")) => {
       let tail = match str_rev_find_byte(pid, 58) {
         Some(idx) => host_shim::str_slice_bytes(pid, idx + 1, pid.to_bytes().length())
         None => pid
       }
       for i in 0..<slack.length() {
         if slack[i] == tail {
+          return true
+        }
+      }
+      false
+    }
+    Some(base_codec::Json::Str("cloud")) if pid != "" && !pid.contains("@") => {
+      for i in 0..<slack.length() {
+        if slack[i] == pid {
           return true
         }
       }
@@ -469,6 +514,29 @@ pub fn parsed_thread_links(v : base_codec::Json) -> Option[base_codec::Json] {
             Some(base_codec::Json::Str(a)) => {
               if a != "" {
                 out.push(("app", base_codec::json_str(a)))
+              }
+            }
+            _ => ()
+          }
+          match builders_core::json_get_last(obj, "openThreadId") {
+            Some(base_codec::Json::Str(tid)) => {
+              let t = tid.trim()
+              if t != "" {
+                out.push(("openThreadId", base_codec::json_str(t)))
+              }
+            }
+            _ => ()
+          }
+          match builders_core::json_get_last(obj, "messagePosition") {
+            Some(base_codec::Json::Str(pos)) => {
+              let t = pos.trim()
+              if t != "" {
+                out.push(("messagePosition", base_codec::json_str(t)))
+              }
+            }
+            Some(base_codec::Json::Num(n, _)) => {
+              if n == n && n >= 0.0 && n <= 9007199254740991.0 && n == n.to_int64().to_double() {
+                out.push(("messagePosition", base_codec::json_str(n.to_int64().to_string())))
               }
             }
             _ => ()
@@ -666,7 +734,16 @@ pub fn thread_json(r : Map[String, base_codec::Json]) -> base_codec::Json {
     }
     None => ()
   }
+  put_project_rev(out, col(r, "project_rev"))
   base_codec::json_obj(out)
+}
+
+/// `projectRev` (rows.ts `toThread`): how often its project was written, said only where it was.
+pub fn put_project_rev(out : Array[(String, base_codec::Json)], v : Option[base_codec::Json]) -> Unit {
+  match v {
+    Some(base_codec::Json::Num(n, _)) => if n > 0.0 { out.push(("projectRev", base_codec::json_int(n.to_int()))) }
+    _ => ()
+  }
 }
 
 // ── Shared internal helpers for L0/L1/L2 ──
@@ -814,19 +891,6 @@ pub fn array_rev[T](xs : Array[T]) -> Array[T] {
     i = i - 1
   }
   out
-}
-
-pub fn row_to_json(r : Map[String, base_codec::Json]) -> base_codec::Json {
-  let fields : Array[(String, base_codec::Json)] = []
-  let keys = stable_sort(r.keys(), by_bytes)
-  for i in 0..<keys.length() {
-    let k = keys[i]
-    match r.get(k) {
-      Some(v) => fields.push((k, v))
-      None => ()
-    }
-  }
-  base_codec::json_obj(fields)
 }
 
 pub fn row_to_json_cols(

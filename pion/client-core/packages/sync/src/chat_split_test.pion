@@ -1,0 +1,159 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+import "sqlite_shell"
+import "views"
+
+fn split_children(title : String) -> String {
+  "[{\"station\":\"a\",\"session\":\"child\",\"title\":\"" + title + "\",\"led\":true,\"active\":true,\"asks\":true}]"
+}
+
+fn split_sub(core : ClientCore, id : Int) -> String {
+  base_codec::json_stringify(ch_topic(core, id, "{\"topic\":\"chatSubchats\",\"station\":\"ws/a\",\"thread\":101,\"q\":\"\"}"))
+}
+
+fn split_read(steps : Int) -> Array[String] {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt, sh, "split-" + steps.to_string())
+  let db = core.db
+  for i in 1..<3 {
+    co_thread(core, 100 + i, "c" + i.to_string(), 0)
+    let raw = oct_row(i, 10, "summary", split_children("child title"), more=",\"ownsSession\":true")
+    mt_exec(db, "INSERT INTO chat(station,id,archived,ord,thread,session,last_active,mine,json) VALUES('ws/a','c" + i.to_string() + "',0,1," + (100 + i).to_string() + ",'c" + i.to_string() + "',1797200000000,1,'" + raw + "')")
+  }
+  for _ in 0..<steps {
+    oct_must(opened_split_step(db, None, 1) is store::MaintStepped::More(true), "advanced one")
+  }
+  oct_must(mt_rows(db, "SELECT id FROM chat_opened").length() == steps, "mixed layout")
+  if steps == 2 {
+    oct_must(opened_split_step(db, None, 32) is store::MaintStepped::More(false), "done")
+    oct_must(mt_rows(db, "SELECT 1 FROM meta WHERE key='chat_opened_split_done' AND value='1'").length() == 1, "marked done")
+  }
+  let briefs = [cf_brief(TS_ST, "Station")]
+  let _ = cf_made(core)
+  let found = cf_found(core, briefs, ["chat"], "", 10, false, [])
+  let replay = match views::project_chat_row(db, TS_ST, "c1", briefs, views::ViewerMarks::new(""), 1797200000000L) {
+    sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let list = base_codec::json_stringify(ch_topic(core, 60, "{\"topic\":\"chats\",\"scope\":\"ws\"}"))
+  let marks = base_codec::json_stringify(ch_topic(core, 61, "{\"topic\":\"workspaceMarks\"}"))
+  let chat = base_codec::json_stringify(co_chat(core, 101))
+  let sub = split_sub(core, 62)
+  oct_must(found.contains("c1") && replay.contains("hasOpened"), "search and replay " + found + replay)
+  oct_must(list.contains("Chat 1") && marks.length() > 2, "list and marks " + list + marks)
+  oct_must(chat.contains("child title") && sub.contains("child title"), "open and subchats " + chat + sub)
+  db.close()
+  [list, marks, chat, sub, found, replay]
+}
+
+test "chat split: cold projections agree across legacy, mixed and migrated databases" {
+  let old = split_read(0)
+  for steps in 1..<3 {
+    let next = split_read(steps)
+    for i in 0..<old.length() {
+      oct_must(old[i] == next[i], "projection " + i.to_string() + ": " + old[i] + " vs " + next[i])
+    }
+  }
+}
+
+test "chat split: equal counts change details only, an omitted list clears, deletes cascade" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt, sh, "split-live")
+  let db = core.db
+  co_thread(core, 101, "c1", 0)
+  let send = fn(data : String) -> Unit {
+    let result = csh_burst([csh_shared(data)])(core)
+    oct_must(!result.starts_with("failed"), result)
+  }
+  let big = oct_row(1, 10, "s", oct_opened(600))
+  send(big)
+  let gen = db.table_generation("chat_opened")
+  send(big)
+  oct_must(db.table_generation("chat_opened") == gen, "identical array skipped")
+  oct_must(mt_rows(db, "SELECT id FROM chat WHERE length(json)<4096 AND json_type(json,'$.opened') IS NULL").length() == 1, "small row")
+  send(oct_row(1, 10, "s", split_children("first title")))
+  oct_must(base_codec::json_stringify(co_chat(core, 101)).contains("first title") && split_sub(core, 70).contains("first title"), "initial")
+  let chat = db.table_generation("chat")
+  send(oct_row(1, 10, "s", split_children("second title")))
+  oct_must(db.table_generation("chat") == chat, "same summary")
+  oct_must(base_codec::json_stringify(co_chat(core, 101)).contains("second title") && split_sub(core, 71).contains("second title"), "refreshed")
+  send(csh_row(1, 10, "s", "running"))
+  oct_must(mt_rows(db, "SELECT id FROM chat_opened").length() == 0, "omission clears")
+  send(oct_row(1, 10, "s", "[]"))
+  let start = sh.ran.length()
+  let _ = co_chat(core, 101)
+  oct_must(co_ran(sh, start, "FROM chat_opened ") == 0, "leaf no query")
+  send(big)
+  mt_exec(db, "DELETE FROM chat")
+  oct_must(mt_rows(db, "SELECT id FROM chat_opened").length() == 0, "cascade")
+  send(big)
+  oct_must(core.drop_workspace("ws") is Ok(_), "workspace dropped")
+  oct_must(mt_rows(db, "SELECT id FROM chat_opened").length() == 0, "workspace clear")
+  db.close()
+}
+
+fn split_archive(steps : Int) -> String {
+  let rt = effect::Runtime::new()
+  let core = csb_core(rt, sqlite_shell::SqliteShell::new(rt), "split-archive-" + steps.to_string())
+  for i in 1..<3 {
+    let raw = oct_row(i, 10, "summary", split_children("child"), more=",\"archived\":{\"at\":1797200000000}")
+    mt_exec(core.db, "INSERT INTO chat(station,id,archived,ord,thread,session,title,archived_mark,archived_at,json) VALUES('ws/a','c" + i.to_string() + "',1,1," + (100 + i).to_string() + ",'c" + i.to_string() + "','Chat " + i.to_string() + "',1,1797200000000,'" + raw + "')")
+  }
+  for _ in 0..<steps {
+    oct_must(opened_split_step(core.db, None, 1) is store::MaintStepped::More(true), "advance archive")
+  }
+  oct_must(mt_rows(core.db, "SELECT id FROM chat_opened WHERE archived=1").length() == steps, "archive layout")
+  let pages : Array[String] = []
+  for q in ["", "Chat"] {
+    let out = match views::project_archive(core.db, "ws", [cf_brief(TS_ST, "Station")], 1797200000000L, query=q) {
+      sql::SqlResult::Ok(v) => base_codec::json_stringify(ao_json(v))
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    oct_must(out.contains("Chat 1") && out.contains("Chat 2") && out.contains("\"hasOpened\":true"), "archive " + out)
+    pages.push(out)
+  }
+  core.db.close()
+  pages.join("\n")
+}
+
+test "chat split: archive keeps hasOpened across legacy, mixed and migrated rows" {
+  let old = split_archive(0)
+  for i in 1..<3 {
+    let out = split_archive(i)
+    oct_must(old == out, "archive changed " + out)
+  }
+}
+
+test "chat split: switching databases forgets a matching wire slice at equal table generations" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let first = csb_core(rt, sh, "split-first")
+  let next = csb_core(rt, sh, "split-next")
+  let items : Array[String] = []
+  for i in 0..<64 {
+    let id = "child-" + i.to_string()
+    items.push("{\"station\":\"a\",\"session\":\"" + id + "\",\"title\":\"" + id + "\",\"led\":true}")
+  }
+  let array = "[" + items.join(",") + "]"
+  let send = csh_burst([csh_shared(oct_row(1, 10, "same", array))])
+  co_thread(first, 101, "c1", 0)
+  co_thread(next, 101, "c1", 0)
+  oct_must(!send(first).starts_with("failed"), "first write")
+  oct_must(!csh_burst([csh_shared(oct_row(2, 10, "same", array))])(next).starts_with("failed"), "seed other key")
+  let texts = first.events.rd.hot_chats.texts
+  oct_must(texts.by_id.contains("c1"), "cached slice")
+  for table in ["chat", "chat_opened"] {
+    oct_must(first.db.table_generation(table) == next.db.table_generation(table), "matching " + table)
+  }
+  first.events.switch_db(next.db)
+  oct_must(!texts.by_id.contains("c1") && texts.order.length() == 0, "reset cleared slices")
+  oct_must(!send(first).starts_with("failed"), "write after switch")
+  oct_must(mt_rows(next.db, "SELECT id FROM chat_opened WHERE id='c1' AND json_array_length(json)=64").length() == 1, "new database has array")
+  oct_must(shared_items(co_chat(next, 101), "opened").length() == 64, "all children visible")
+  first.db.close()
+  next.db.close()
+}

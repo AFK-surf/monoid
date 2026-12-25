@@ -157,7 +157,7 @@ fn ClientCore::moved_plan_works(self : ClientCore, ws : String, meant : Array[Mo
   }
   let root_out = self.root_out_served(ws, force.state.stations.keys())
   let now = (self.rt.now() / 1000L).to_double()
-  statement_plan(ws, root, chains, bodies, StatementOwn::{ genesis: own, sub: sub, key: key }, says, now, Some(moved), root_out, self.verified_person_crypto()).is_ok()
+  statement_plan(ws, root, chains, bodies, StatementOwn::{ genesis: own, sub: sub, key: key }, says, now, Some(moved), root_out, self.verified_person_crypto(), lc=self.verified_lock_crypto()).is_ok()
 }
 
 /// What this device noted as `account` added `sub` (or the email they were added by, `pending:`) to `ws` (`notedRole`).
@@ -490,11 +490,11 @@ fn ClientCore::pair_admit_later_of(self : ClientCore, a : PairAsking, later : Op
     p.admit = Some(filled)
   }
   match pair_jstr(l, "label") {
-    Some(s) => a.label = if s.length() > 120 { s.slice(0, 120) } else { s }
+    Some(s) => a.label = cap_utf8_bytes(s, 120)
     None => ()
   }
   match pair_jstr(l, "build") {
-    Some(b) => a.build = if b.length() > 64 { b.slice(0, 64) } else { b }
+    Some(b) => a.build = cap_utf8_bytes(b, 64)
     None => ()
   }
   if a.kind == "app" {

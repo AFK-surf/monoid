@@ -7,10 +7,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { Accounts, type AccountsDeps, type LoginLost } from "../src/accounts/index.ts";
+import { Accounts, OUTSIDE_RESTRICTED_PROBE_COOLDOWN_MS, type AccountsDeps, type LoginLost } from "../src/accounts/index.ts";
 import { checkConfig } from "../src/accounts/check.ts";
-import type { ProfileCheck, ProfileQuota } from "../src/accounts/profiles.ts";
+import { type ClaudeProbe, classifyProbe, OUTSIDE_RESTRICTED_PROBE_TIMEOUT_MS, probeRestricted, probeTold } from "../src/accounts/claude-probe.ts";
+import { claudeProfileRestricted, type ProfileCheck, type ProfileQuota } from "../src/accounts/profiles.ts";
 import { blocked as quotaBlocked } from "../src/accounts/quota.ts";
+import { Sharing } from "../src/share/index.ts";
+import { parsePoolConfig, poolHealth } from "../src/share/pool.ts";
 import { Notifier, ProfileLoginCooldown } from "../src/cloud/notify.ts";
 import { Cloud } from "../src/cloud/state.ts";
 import { ConfigFile } from "../src/ops/config.ts";
@@ -35,7 +38,10 @@ function accountsRig(o: {
   profiles: unknown[];
   check?: AccountsDeps["check"];
   quota?: AccountsDeps["quota"];
+  claudeProbe?: AccountsDeps["claudeProbe"];
+  agyClosed?: AccountsDeps["agyClosed"];
   shared?: AccountsDeps["shared"];
+  clock?: AccountsDeps["clock"];
 }) {
   const data = o.data ?? temp("fb68");
   writeFileSync(join(data, "config.json"), JSON.stringify({ profiles: o.profiles, connects: [] }));
@@ -53,16 +59,20 @@ function accountsRig(o: {
     checkOnStart: false,
     check: o.check ?? (async () => ({ state: "ok", detail: "fake", models: [], checkedAt: 0 })),
     quota: o.quota ?? (async () => okQuota(0)),
+    claudeProbe: o.claudeProbe,
+    agyClosed: o.agyClosed,
     resetQuota: null,
     discover: async () => ({ state: "unsupported", detail: "", model: null, provider: null, models: [], fingerprint: "" }) as any,
     hub: { accounts: { setHealth: () => {}, healthOf: () => ({}), setRecheck: (f) => { recheck = f; } } },
     shared: o.shared,
     loginLost: (l) => lost.push(l),
     loginBack: (id) => back.push(id),
+    clock: o.clock,
   });
   accounts.start();
   return {
     data,
+    config,
     store,
     accounts,
     lost,
@@ -145,6 +155,54 @@ test("FB-68: a local restricted subscription stays blocked across background quo
     assert.deepEqual(statusPushed, ["diana", "diana"]);
   } finally {
     await r2.close();
+  }
+});
+
+const AGY_CLOSED =
+  "⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product. Submit Appeal: https://antigravity.google.com/appeal";
+
+test("an Antigravity account Google closed for its terms is blocked on its first turn and stays so through a check by hand until a turn works again", async () => {
+  let closed = true;
+  let asked = 0;
+  const r = accountsRig({
+    profiles: [{ id: "agy-a", name: "a@gmail.com", runtime: "agy", home: "homes/agy-a", access: { kind: "subscription" } }],
+    // (its models and `/usage` answer as ever: only a turn is told)
+    agyClosed: async () => {
+      asked++;
+      return closed ? AGY_CLOSED : null;
+    },
+  });
+  try {
+    await r.accounts.check("agy-a");
+    await r.accounts.refreshQuota("agy-a");
+    assert.equal(r.accounts.health("agy-a").quota?.state, "ok");
+    const back = r.back.length;
+
+    // A turn failing on the notice (actor's `recheck` with its words): blocked at once, managers told once.
+    await r.recheck("agy-a", false, AGY_CLOSED);
+    assert.equal(r.accounts.health("agy-a").quota?.state, "blocked");
+    assert.equal(r.accounts.health("agy-a").quota?.restricted, true);
+    assert.match(r.accounts.health("agy-a").quota?.detail ?? "", /antigravity\.google\.com\/appeal/);
+    assert.equal(r.lost.length, 1);
+    assert.equal(asked, 0, "a turn's words need no turn of its own");
+
+    // A check and an allowance asked by hand run a turn, which still says so: blocked, not told again.
+    await r.accounts.askedCheck("agy-a", "en", true);
+    assert.equal(r.accounts.health("agy-a").quota?.state, "blocked");
+    assert.equal(r.accounts.health("agy-a").quota?.restricted, true);
+    await r.accounts.askedQuota("agy-a");
+    assert.equal(r.accounts.health("agy-a").quota?.state, "blocked");
+    assert.equal(asked, 2);
+    assert.equal(r.lost.length, 1);
+    assert.equal(r.back.length, back, "not let back");
+
+    // The appeal granted: the next check by hand finds a turn working and lets it back.
+    closed = false;
+    await r.accounts.askedCheck("agy-a", "en", true);
+    assert.equal(r.accounts.health("agy-a").quota?.state, "ok");
+    assert.deepEqual(r.back.slice(back), ["agy-a"]);
+  } finally {
+    await r.close();
   }
 });
 
@@ -403,5 +461,238 @@ test("FB-68: notifyProfileLogin formats restricted accounts with restricted aler
     assert.match(queued.text, /diana@garvi\.art/);
   } finally {
     notifier.close();
+  }
+});
+
+test("probeRestricted: detects error frames, prioritizes over rate_limit_event, checks failed stderr, and ignores exit-0 normal replies", () => {
+  // 1. result frame with is_error: true (Verification Portal)
+  const portalFrame = JSON.stringify({
+    type: "result",
+    is_error: true,
+    result: "API Error: Your account can't receive replies from Claude right now. Visit the Anthropic Verification Portal.",
+  });
+  assert.equal(
+    probeRestricted(portalFrame, "", false),
+    "Your account can't receive replies from Claude right now. Visit the Anthropic Verification Portal.",
+  );
+
+  // 2. type: "error" frame (organization disabled / account on hold / suspended)
+  const errFrame = JSON.stringify({ type: "error", error: { message: "This organization has been disabled." } });
+  assert.equal(probeRestricted(errFrame, "", false), "This organization has been disabled.");
+
+  // 3. Coexisting rate_limit_event + restricted result frame: restriction is detected (takes priority over probeTold)
+  const rlFrame = JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "allowed" } });
+  const combined = `${rlFrame}\n${portalFrame}`;
+  assert.notEqual(probeTold(combined), null);
+  assert.equal(
+    probeRestricted(combined, "", false),
+    "Your account can't receive replies from Claude right now. Visit the Anthropic Verification Portal.",
+  );
+
+  // 4. Non-zero exit stderr fallback
+  assert.equal(probeRestricted("", "Error: Your account is on hold pending verification", true), "Error: Your account is on hold pending verification");
+  assert.equal(probeRestricted("", "Error: Your account is on hold pending verification", false), null, "exit-0 ignores stderr");
+
+  // 5. Exit-0 normal model reply containing restriction words must NEVER false-positive
+  const normalReply = JSON.stringify({
+    type: "result",
+    is_error: false,
+    result: "The Anthropic Verification Portal says your account is suspended or organization has been disabled.",
+  });
+  const assistantReply = JSON.stringify({
+    type: "assistant",
+    message: { content: [{ type: "text", text: "Your account can't receive replies from Claude right now." }] },
+  });
+  assert.equal(probeRestricted(`${assistantReply}\n${normalReply}`, "", false), null);
+  assert.equal(probeRestricted(`${assistantReply}\n${normalReply}`, "", true), null, "is_error:false and assistant frames are excluded even on non-zero exit");
+
+  // 6. Unified 5-step priority on timeout/killed (`classifyProbe`):
+  //    - rate_limit_event before timeout preserves `{ told }`
+  //    - restricted error frame before timeout preserves `{ restricted }`
+  //    - exit-0 normal reply containing sensitive words never returns `{ restricted }`
+  assert.deepEqual(classifyProbe(rlFrame, "", true, true), { told: { status: "allowed" } });
+  assert.deepEqual(classifyProbe(`${rlFrame}\n${portalFrame}`, "", true, true), {
+    restricted: "Your account can't receive replies from Claude right now. Visit the Anthropic Verification Portal.",
+  });
+  assert.deepEqual(classifyProbe(`${assistantReply}\n${normalReply}`, "", false, false), { silent: true });
+});
+
+test("claudeProfileRestricted: blocks explicit restriction bodies while sparing setup-token scope 403s", async () => {
+  assert.equal(
+    claudeProfileRestricted(JSON.stringify({ error: { type: "permission_error", message: "This organization has been disabled." } })),
+    "This organization has been disabled.",
+  );
+  assert.equal(
+    claudeProfileRestricted(JSON.stringify({ error: { message: "Your account can't receive replies. Visit the Anthropic Verification Portal." } })),
+    "Your account can't receive replies. Visit the Anthropic Verification Portal.",
+  );
+  assert.equal(
+    claudeProfileRestricted(JSON.stringify({ error: { type: "permission_error", message: "oauth_scope_insufficient: missing user:profile scope requirement" } })),
+    null,
+    "setup-token 403 oauth_scope_insufficient must never block",
+  );
+  assert.equal(
+    claudeProfileRestricted(JSON.stringify({ error: { message: "Token does not meet scope requirement for this endpoint" } })),
+    null,
+    "scope requirement 403 must never block",
+  );
+  assert.equal(claudeProfileRestricted(JSON.stringify({ error: { message: "Forbidden" } })), null, "plain 403 must never block");
+  // >500-char JSON error body still parses cleanly instead of falling back to truncated raw JSON.
+  const paddedJson = JSON.stringify({
+    request_id: "req_" + "x".repeat(600),
+    error: { message: "This organization has been disabled." },
+  });
+  assert.equal(claudeProfileRestricted(paddedJson), "This organization has been disabled.");
+  // Empty string candidate falls through to the next non-empty field.
+  assert.equal(
+    claudeProfileRestricted(JSON.stringify({ error: { message: "   " }, detail: "Your account is on hold" })),
+    "Your account is on hold",
+  );
+
+  // End-to-end: check() consumes ProfileCheck.restricted, marks blocked, and strips transient field from persisted check.
+  const pushed: string[] = [];
+  const r = accountsRig({
+    profiles: [{ id: "kyc", name: "kyc@example.com", runtime: "claude", home: "homes/kyc", access: { kind: "subscription" } }],
+    check: async () => ({ state: "ok", detail: "signed in", models: ["claude-sonnet-4-5"], checkedAt: 0, restricted: "This organization has been disabled." }),
+    shared: { status: async () => ({ check: null, quota: null }), view: () => null, statusUpdated: (id) => pushed.push(id) },
+  });
+  try {
+    const chk = await r.accounts.check("kyc");
+    assert.equal("restricted" in chk, false, "transient restricted field is stripped from ProfileCheck");
+    assert.equal(r.accounts.health("kyc").quota?.state, "blocked");
+    assert.equal(r.accounts.health("kyc").quota?.restricted, true);
+    assert.match(String(r.accounts.health("kyc").quota?.detail), /This organization has been disabled/);
+    assert.equal(r.lost.length, 1);
+    assert.deepEqual(pushed, ["kyc"]);
+  } finally {
+    await r.close();
+  }
+});
+
+test("outside pool borrower restricted report: forged report does not block, 10m cooldown blocks DoS, host probe confirms restriction and updates poolState", async () => {
+  const time = testClock();
+  const pushed: string[] = [];
+  let probeCalls = 0;
+  let nextProbe: () => Promise<ClaudeProbe> = async () => ({ silent: true });
+  const probeTimeouts: (number | undefined)[] = [];
+  const r = accountsRig({
+    profiles: [{ id: "pool-cc", name: "pool-cc@example.com", runtime: "claude", home: "homes/pool-cc", access: { kind: "subscription" } }],
+    claudeProbe: async (_p, timeoutMs) => {
+      probeCalls += 1;
+      probeTimeouts.push(timeoutMs);
+      return nextProbe();
+    },
+    shared: { status: async () => ({ check: null, quota: null }), view: () => null, statusUpdated: (id) => pushed.push(id) },
+    clock: time.clock,
+  });
+  const POOL_ST = "a".repeat(64);
+  const CUST_ST = "c".repeat(64);
+  const cloud = {
+    home: () => "ws-pool",
+    station: () => POOL_ST,
+    workspaces: () => ["ws-pool"],
+    peers: () => [],
+    peerWorkspaces: () => new Map(),
+    onChange: () => () => {},
+  } as any;
+  const sharing = new Sharing({
+    data: r.data,
+    config: r.config,
+    cloud,
+    ask: async () => ({}),
+    agentHome: () => r.data,
+    env: {},
+    claudeToken: async () => ({ token: "tok", expiresAt: time.clock.currentTimeMillisUnsafe() + 3600_000 }),
+    codexRenewRunning: async () => false,
+    status: async (id, recheck, restricted, verifyRestricted) => {
+      const h = await r.accounts.lentHealth(id, recheck === true, restricted, verifyRestricted === true);
+      return { check: h.check ?? null, quota: h.quota ?? null, ...(h.quotaUnanswered === true ? { quotaUnanswered: true } : {}) };
+    },
+    poolHealth: (id) => {
+      const h = r.accounts.health(id);
+      return { check: h.check ?? null, quota: h.quota ?? null };
+    },
+    changed: () => {},
+    clock: time.clock,
+  });
+  try {
+    await r.accounts.check("pool-cc");
+    await r.accounts.refreshQuota("pool-cc");
+    const put = await sharing.putPoolConfig(
+      parsePoolConfig({ revision: 1, role: "pool", leases: [{ profile_id: "pool-cc", targets: [{ workspace: "ws-cust", station: CUST_ST }] }] }),
+    );
+    const shareId = put.accounts[0]!.share_id;
+
+    // 1. Forged outside report + host probe returns normal (silent): account stays ok, zero alerts/pushes.
+    await sharing.handleOutside(CUST_ST, { method: "share.status", id: shareId, as: "ws-cust", restricted: "FORGED_BORROWER_STRING Verification Portal" }, "ws-pool");
+    assert.equal(probeCalls, 1);
+    assert.equal(probeTimeouts[0], OUTSIDE_RESTRICTED_PROBE_TIMEOUT_MS, "outside verify uses tightened 18s probe timeout");
+    assert.equal(r.accounts.health("pool-cc").quota?.state, "ok");
+    assert.equal(r.lost.length, 0);
+    assert.deepEqual(pushed, []);
+
+    // 2. Repeat outside report within 10-minute cooldown: DoS protection skips claudeProbe.
+    await time.adjust(OUTSIDE_RESTRICTED_PROBE_COOLDOWN_MS - 1_000);
+    await sharing.handleOutside(CUST_ST, { method: "share.status", id: shareId, as: "ws-cust", restricted: "FORGED_AGAIN Verification Portal" }, "ws-pool");
+    assert.equal(probeCalls, 1, "cooldown prevents repeated host probes within 10 minutes");
+
+    // 3. Past 10-minute cooldown + host probe times out: fail-safe, account stays ok.
+    await time.adjust(2_000);
+    nextProbe = async () => ({ timeout: true });
+    await sharing.handleOutside(CUST_ST, { method: "share.status", id: shareId, as: "ws-cust", restricted: "FORGED_TIMEOUT Verification Portal" }, "ws-pool");
+    assert.equal(probeCalls, 2);
+    assert.equal(r.accounts.health("pool-cc").quota?.state, "ok", "timeout probe fails safe");
+
+    // 4. Explicit askedCheck clears cooldown so next outside report can probe immediately.
+    await r.accounts.askedCheck("pool-cc", "en", true);
+    let releaseProbe!: (v: ClaudeProbe) => void;
+    nextProbe = () => new Promise<ClaudeProbe>((resolve) => { releaseProbe = resolve; });
+
+    // 5. Two concurrent outside reports coalesce single-flight -> only ONE claudeProbe call.
+    const p1 = sharing.handleOutside(CUST_ST, { method: "share.status", id: shareId, as: "ws-cust", restricted: "BORROWER_SPOOF_1 Verification Portal" }, "ws-pool");
+    const p2 = sharing.handleOutside(CUST_ST, { method: "share.status", id: shareId, as: "ws-cust", restricted: "BORROWER_SPOOF_2 Verification Portal" }, "ws-pool");
+    await settle();
+    assert.equal(probeCalls, 3, "concurrent outside reports share one in-flight probe");
+
+    releaseProbe({ restricted: "HOST_DIRECT_ERROR: Your account can't receive replies from Claude right now." });
+    const [ans1, ans2] = await Promise.all([p1, p2]);
+    assert.equal(ans1.quota?.state, "blocked");
+    assert.equal(ans2.quota?.state, "blocked");
+    const detail = String(r.accounts.health("pool-cc").quota?.detail ?? "");
+    assert.ok(detail.includes("HOST_DIRECT_ERROR"), `detail must come from host probe: ${detail}`);
+    assert.ok(!detail.includes("BORROWER_SPOOF"), `detail must never include borrower string: ${detail}`);
+    assert.equal(r.accounts.health("pool-cc").quota?.restricted, true);
+    assert.equal(r.lost.length, 1);
+    assert.equal(r.lost[0]!.restricted, true);
+    assert.deepEqual(pushed, ["pool-cc"]);
+
+    // 6. poolHealth and GET /v1/pool/state immediately reflect health: "restricted".
+    assert.equal(poolHealth(r.accounts.health("pool-cc").check, r.accounts.health("pool-cc").quota), "restricted");
+    const state = await sharing.poolState();
+    assert.equal(state.accounts.find((a: any) => a.profile_id === "pool-cc")?.health, "restricted");
+  } finally {
+    await sharing.close();
+    await r.close();
+  }
+});
+
+test("outside pool borrower restricted report skips claudeProbe when regular recheck already judged login or blocked", async () => {
+  const time = testClock();
+  let probeCalls = 0;
+  const r = accountsRig({
+    profiles: [{ id: "expired-cc", name: "expired@example.com", runtime: "claude", home: "homes/expired-cc", access: { kind: "subscription" } }],
+    check: async () => ({ state: "login", detail: "sign in expired", models: null, checkedAt: 0 }),
+    claudeProbe: async () => {
+      probeCalls += 1;
+      return { silent: true };
+    },
+    clock: time.clock,
+  });
+  try {
+    await r.accounts.lentHealth("expired-cc", true, undefined, true);
+    assert.equal(r.accounts.health("expired-cc").check?.state, "login");
+    assert.equal(probeCalls, 0, "no claudeProbe when regular recheck already found login expired");
+  } finally {
+    await r.close();
   }
 });

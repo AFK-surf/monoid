@@ -70,7 +70,8 @@ fn run_pi_turn(
 ) -> Result[Unit, String] {
   let initial_text = bridge_prompt_text(prompt)?
   bridge_spawn_and_run(w, spec, stop, fn(child : proc::Child) -> Result[Unit, String] {
-    pi_exchange_on(BridgeProcess::new(child_io(w, child, 50, stop), false), spec, initial_text, false, stop, input, fail_kind=fail_kind)
+    let p = BridgeProcess::new(child_io(w, child, 50, stop), false)
+    bridge_ended(p, pi_exchange_on(p, spec, initial_text, false, stop, input, fail_kind=fail_kind))
   })
 }
 
@@ -132,17 +133,18 @@ fn pi_exchange_on(
     }
     if p.opened {
       match input.inbox.receive() {
-        Some(raw_steer) => {
+        Some(raw) => {
+          let (seq, raw_steer) = unpack_steer(raw)
           let steer_text = match bridge_prompt_text(raw_steer) {
             Ok(t) => t
             Err(_) => raw_steer
           }
           p.seq = p.seq + 1
           (p.io.write)(station_drivers::encode_pi_steer(p.seq, steer_text))?
-          if !input.report(Request::Written(input.key, input.turn)) {
+          if !input.receipt(seq, BatchReceipt::Wrote) {
             return Err("station stopped")
           }
-          let _ = input.report(Request::Read(input.key, input.turn))
+          let _ = input.receipt(seq, BatchReceipt::Through)
         }
         None => ()
       }
@@ -171,18 +173,19 @@ fn pi_exchange_on(
           if !p.opened {
             match parse_direct_open_reply(station_drivers::RuntimeKind::Pi, line) {
               Some(Ok(_)) => {
+                let words = bridge_first_words(input, session_id, initial_text)?
                 p.session = session_id
                 if session_id != "" {
                   if !input.report(Request::RuntimeId(input.key, input.turn, session_id)) {
                     return Err("station stopped")
                   }
                 }
-                pi_prompt_on(p, session, initial_text, input, redact)?
+                pi_prompt_on(p, session, words, input, redact)?
                 // (open once its first prompt is written: a next process takes it up open only then)
                 p.opened = true
                 continue
               }
-              Some(Err(emsg)) => return Err(bridge_redact_str(emsg, redact))
+              Some(Err(emsg)) => return Err(bridge_open_failed(spec, input, bridge_redact_str(emsg, redact)))
               None => ()
             }
           }
@@ -215,9 +218,9 @@ fn pi_exchange_on(
       BridgeRead::BridgeGone => {
         let _ = bridge_emit_events(input, session.cut_short(), redact)
         if !p.opened {
-          return Err(stderr_tail.format("Pi disconnected before get_state reply", redact))
+          return Err(bridge_open_failed(spec, input, stderr_tail.format("Pi" + LOST_STATE_ASKED, redact)))
         }
-        return Err(stderr_tail.format("Pi disconnected before the turn ended", redact))
+        return Err(stderr_tail.format("Pi" + LOST_AT_WORK, redact))
       }
       BridgeRead::BridgeNothing => ()
     }

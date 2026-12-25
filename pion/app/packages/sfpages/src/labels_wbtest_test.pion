@@ -1,0 +1,120 @@
+import "codec"
+import "settings"
+import "sfbase"
+
+test "station labels preserve other scheduling fields and clear the last field with null" {
+  let labels = settings::obj([("pool", settings::str("edge-a"))])
+  let rest = settings::obj([("hasScreen", codec::Json::False), ("taskCpuSlots", codec::Json::Number(0.0, Option::None)), ("taints", codec::Json::Array([])), ("future", settings::str("kept"))])
+  let added = scheduling_with_labels(Some(rest), labels)
+  if settings::field(Some(added), "labels") != Some(labels) { panic("missing labels") }
+  if scheduling_with_labels(Some(added), codec::Json::Null) != rest { panic("lost settings") }
+  if settings::field(Some(rest), "labels") is Some(_) { panic("mutated GET") }
+  if scheduling_with_labels(Some(settings::obj([("labels", labels)])), codec::Json::Null) != codec::Json::Null { panic("empty settings") }
+}
+
+test "bulk labels apply mixed add/remove, value-scoped remove, draft parsing, groups and diff only on confirmed maps" {
+  let detail = fn(labels : codec::Json) {
+    Some(settings::obj([("profile", settings::obj([("labels", labels)]))]))
+  }
+  let put = fn(labels : codec::Json) { ProfileChange::Put(settings::obj([("labels", labels)])) }
+  let entries = fn(labels : codec::Json) { sfbase::str_entries_of(Some(settings::obj([("labels", labels)])), "labels") }
+  let vip = settings::obj([("vip", settings::str("true"))])
+  let region = settings::obj([("region", settings::str("us-east"))])
+  let both = settings::obj([("vip", settings::str("true")), ("region", settings::str("us-east"))])
+  // Mixed add + remove in one commit
+  if pb_label_ops_change(detail(both), false, [("team", "gamma")], [("region", "us-east")]) != put(settings::obj([("vip", settings::str("true")), ("team", settings::str("gamma"))])) { panic("mixed add+remove") }
+  // Value-scoped remove must not wipe a different value for the same key
+  let west = settings::obj([("region", settings::str("us-west"))])
+  if pb_label_ops_change(detail(west), false, [], [("region", "us-east")]) != .Same { panic("value-scoped remove") }
+  if pb_label_ops_change(detail(west), false, [("region", "us-east")], []) != put(region) { panic("same-key replace") }
+  if pb_label_ops_change(detail(both), false, [("vip", "true")], []) != .Same { panic("unchanged") }
+  if pb_label_ops_change(detail(vip), false, [], [("region", "us-east")]) != .Same { panic("no match") }
+  if pb_label_ops_change(detail(vip), false, [], [("vip", "true")]) != put(codec::Json::Null) { panic("last label") }
+  if pb_label_ops_change(detail(both), true, [], []) != put(codec::Json::Null) { panic("clear") }
+  if pb_label_ops_change(detail(codec::Json::Null), true, [], []) != .Same { panic("already empty") }
+  let full : Array[(String, codec::Json)] = []
+  for i in 0..<64 { full.push((i.to_string(), settings::str("true"))) }
+  if pb_label_ops_change(detail(settings::obj(full)), false, [("vip", "true")], []) != .Unsupported { panic("over 64") }
+  let cut = Some(settings::obj([("profile", settings::obj([])), ("cut", codec::Json::Array([settings::str("labels")]))]))
+  if pb_label_ops_change(cut, false, [("vip", "true")], []) != .Unconfirmed || pb_label_ops_change(cut, true, [], []) != .Unconfirmed || pb_label_ops_change(None, false, [], [("vip", "true")]) != .Unconfirmed { panic("partial labels") }
+  // Draft parsing accepts bare tags, key=value, and key: value
+  if pb_parse_label_draft("  vip  ") != Some(("vip", "true")) { panic("bare draft") }
+  if pb_parse_label_draft("team=gamma") != Some(("team", "gamma")) { panic("kv draft") }
+  if pb_parse_label_draft("team: gamma") != Some(("team", "gamma")) { panic("colon draft") }
+  if pb_parse_label_draft("team:gamma") != Some(("team", "gamma")) { panic("colon compact draft") }
+  if pb_parse_label_draft("env=a=b") != Some(("env", "a=b")) { panic("eq in val") }
+  if pb_parse_label_draft("") != None || pb_parse_label_draft("=foo") != None || pb_parse_label_draft("team=") != None || pb_parse_label_draft(":foo") != None || pb_parse_label_draft("team:") != None { panic("invalid drafts") }
+  // Diff formatting avoids leaking `true` and uses colon display
+  if pb_label_diff(entries(both), entries(settings::obj([("vip", settings::str("true")), ("team", settings::str("gamma"))]))) != "− region: us-east, + team: gamma" { panic("diff format") }
+  if pb_label_diff([].take_imm(), entries(vip)) != "+ vip" { panic("bare add diff") }
+  if pb_label_diff(entries(vip), entries(codec::Json::Null)) != "− vip" { panic("bare rem diff") }
+  // Grouping separates standalone flags from key-value groups and keeps mixed keys grouped
+  let item = fn(k : String, v : String) { LabelPickItem::{ id: pb_label_entry_id(k, v), k, v, text: label_text((k, v)), have: 0, total: 0, init: 0 } }
+  let (st, gs) = pb_label_groups([item("team", "beta"), item("vip", "true"), item("team", "alpha"), item("tier", "true"), item("tier", "pro")], ["env"])
+  if st.length() != 1 || st[0].k != "vip" { panic("standalone") }
+  if gs.length() != 3 || gs[0].0 != "env" || !gs[0].1.is_empty() || gs[1].0 != "team" || gs[1].1[0].v != "alpha" || gs[1].1[1].v != "beta" || gs[2].0 != "tier" || gs[2].1.length() != 2 { panic("groups") }
+}
+
+test "profiles_manage labels group missing keys, filter sections and compose inclusion with exclusion" {
+  let profile = settings::obj([("name", settings::str("Lin")), ("labels", settings::obj([("team", settings::str("Alpha")), ("vip", settings::str("true"))]))])
+  let r = profile_row_of(settings::obj([("title", settings::str("lin@example.com")), ("profile", profile)]))
+  let other = no_profile_row
+  if pm_values(r, "label/vip", [])[0].1 != "vip" || !pm_matches(r, "vip=true", [], []) { panic("flag labels") }
+  if !pm_matches(r, "team: alpha", [], []) || !pm_matches(r, "team:alpha", [], []) || !pm_matches(r, "team=alpha", [], []) { panic("search sep") }
+  let (f_st, f_gs) = pm_label_sections([r, other])
+  if f_st.length() != 1 || f_st[0].0 != "vip" || f_gs.length() != 1 || f_gs[0].0 != "team" || f_gs[0].1[0].1 != "Alpha" { panic("filter sections") }
+  let groups = pm_grouped_rows([r, other, r], field="label/team")
+  if groups.length() != 2 || groups[0].1 != "Alpha" || groups[0].2.length() != 2 || groups[1].0 != "" || groups[1].1 != sf::t("web-pages.profiles.manage.unset") { panic("label groups") }
+  let missing = PmFilter::{ field: "labels", value: "", title: "", exclude: true }
+  let team = PmFilter::{ field: "labels", value: "4:teamAlpha", title: "", exclude: false }
+  let unlabelled = PmFilter::{ field: "labels", value: "", title: "", exclude: false }
+  if !pm_matches(r, "alpha", [missing, team], []) || pm_matches(other, "", [missing], []) { panic("labels filter") }
+  if pm_matches(r, "", [unlabelled], []) || !pm_matches(other, "", [unlabelled], []) { panic("unlabelled filter") }
+  if !pm_matches(r, "example.com", [], []) || !pm_matches(r, "vip", [], []) { panic("search") }
+  if pb_label_diff(r.labels, r.labels) != "" { panic("unchanged") }
+  // Notion-style filter pill segmentation
+  if pm_filter_parts(missing) != (sf::t("web-pages.labels.title"), "", sf::t("web-pages.profiles.manage.labelled")) { panic("pill labelled") }
+  if pm_filter_parts(unlabelled) != (sf::t("web-pages.labels.title"), "", sf::t("web-pages.profiles.manage.unlabelled")) { panic("pill unlabelled") }
+  let team_named = PmFilter::{ field: "labels", value: "4:teamalpha", title: "team: alpha", exclude: true }
+  if pm_filter_parts(team_named) != ("team", sf::t("web-pages.profiles.manage.isNot"), "alpha") { panic("pill grouped label") }
+  let vip_named = PmFilter::{ field: "labels", value: "3:viptrue", title: "vip", exclude: false }
+  if pm_filter_parts(vip_named) != (sf::t("web-pages.labels.title"), sf::t("web-pages.profiles.manage.is"), "vip") { panic("pill standalone label") }
+  let prov = PmFilter::{ field: "provider", value: "claude", title: "Claude", exclude: false }
+  if pm_filter_parts(prov) != (sf::t("web-pages.profiles.manage.provider"), sf::t("web-pages.profiles.manage.is"), "Claude") { panic("pill provider") }
+}
+
+test "pm_filter_parts slices ASCII, CJK, emoji, and no-colon label titles cleanly" {
+  let is_op = sf::t("web-pages.profiles.manage.is")
+  let is_not_op = sf::t("web-pages.profiles.manage.isNot")
+  let labels_title = sf::t("web-pages.labels.title")
+
+  let ascii = PmFilter::{ field: "labels", value: "3:envprod", title: "env: prod", exclude: false }
+  if pm_filter_parts(ascii) != ("env", is_op, "prod") { panic("ascii filter parts") }
+  if pm_label_dot_key(ascii.title) != "env" { panic("ascii dot key") }
+
+  let cjk = PmFilter::{ field: "labels", value: "6:团队前端", title: "团队: 前端", exclude: false }
+  if pm_filter_parts(cjk) != ("团队", is_op, "前端") { panic("cjk filter parts") }
+  if pm_label_dot_key(cjk.title) != "团队" { panic("cjk dot key") }
+
+  let cjk_excluded = PmFilter::{ field: "labels", value: "6:团队前端", title: "团队: 前端", exclude: true }
+  if pm_filter_parts(cjk_excluded) != ("团队", is_not_op, "前端") { panic("cjk excluded filter parts") }
+
+  let emoji = PmFilter::{ field: "labels", value: "7:🚀组测试", title: "🚀组: 测试", exclude: false }
+  if pm_filter_parts(emoji) != ("🚀组", is_op, "测试") { panic("emoji filter parts") }
+  if pm_label_dot_key(emoji.title) != "🚀组" { panic("emoji dot key") }
+
+  let nested_colon = PmFilter::{ field: "labels", value: "6:团队a: b", title: "团队: a: b", exclude: false }
+  if pm_filter_parts(nested_colon) != ("团队", is_op, "a: b") { panic("nested colon filter parts") }
+
+  let no_colon_ascii = PmFilter::{ field: "labels", value: "3:viptrue", title: "vip", exclude: false }
+  if pm_filter_parts(no_colon_ascii) != (labels_title, is_op, "vip") { panic("no-colon ascii parts") }
+  if pm_label_dot_key(no_colon_ascii.title) != "vip" { panic("no-colon ascii dot key") }
+
+  let no_colon_cjk = PmFilter::{ field: "labels", value: "6:重要true", title: "重要", exclude: false }
+  if pm_filter_parts(no_colon_cjk) != (labels_title, is_op, "重要") { panic("no-colon cjk parts") }
+  if pm_label_dot_key(no_colon_cjk.title) != "重要" { panic("no-colon cjk dot key") }
+
+  let no_colon_emoji = PmFilter::{ field: "labels", value: "10:🚀紧急true", title: "🚀紧急", exclude: true }
+  if pm_filter_parts(no_colon_emoji) != (labels_title, is_not_op, "🚀紧急") { panic("no-colon emoji parts") }
+  if pm_label_dot_key(no_colon_emoji.title) != "🚀紧急" { panic("no-colon emoji dot key") }
+}

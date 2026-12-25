@@ -15,9 +15,10 @@ pub struct Shown {
   pub sessions : Array[String]
   pub threads : Array[Int64]
   pub leaders : Array[String]
+  pub opened_parents : Array[String]
 }
 
-let UNARCHIVE_SESSION_SQL : String = "UPDATE sessions SET archived_at = NULL, archived_by = NULL, shown_at = COALESCE(?1, shown_at) WHERE key IN (SELECT ?2 UNION SELECT key FROM sessions WHERE key = COALESCE((SELECT NULLIF(conv, '') FROM sessions WHERE key = ?2), ?2) AND " + station_conv::owned_ws_sql + " UNION SELECT key FROM sessions INDEXED BY sessions_conv WHERE conv = COALESCE((SELECT NULLIF(conv, '') FROM sessions WHERE key = ?2), ?2) AND " + station_conv::owned_ws_sql + ") RETURNING key, conv, (SELECT json_group_array(parent) FROM opened_chats WHERE child_station = '' AND child = sessions.key AND parent_station = '' AND led = 1) AS leaders"
+let UNARCHIVE_SESSION_SQL : String = "UPDATE sessions SET archived_at = NULL, archived_by = NULL, shown_at = COALESCE(?1, shown_at) WHERE key IN (SELECT ?2 UNION SELECT key FROM sessions WHERE key = COALESCE((SELECT NULLIF(conv, '') FROM sessions WHERE key = ?2), ?2) AND " + station_conv::owned_ws_sql + " UNION SELECT key FROM sessions INDEXED BY sessions_conv WHERE conv = COALESCE((SELECT NULLIF(conv, '') FROM sessions WHERE key = ?2), ?2) AND " + station_conv::owned_ws_sql + ") RETURNING key, conv, (SELECT json_group_array(parent) FROM opened_chats WHERE child_station = '' AND child = sessions.key AND parent_station = '' AND led = 1) AS leaders, (SELECT json_group_array(parent) FROM opened_chats WHERE child_station = '' AND child = sessions.key AND parent_station = '') AS opened_parents"
 
 fn push_new_str(xs : Array[String], x : String) -> Unit { if x != "" && !xs.contains(x) { xs.push(x) } }
 
@@ -33,10 +34,11 @@ fn row_id(v : base_codec::Json) -> Option[Int64] {
 
 // The store's write (the sessions actor's, the store's one writer), in one transaction.
 pub fn show_session(db : sql_db::Db, key : String, now : Int64) -> Result[Shown,sql_db::SqlError] {
-  db.tx(fn(t : sql_db::Db) -> Result[Shown,sql_db::SqlError] {
-    let rows = t.all(UNARCHIVE_SESSION_SQL,[sql_db::int64_to_json(now),base_codec::json_str(key)])?
+  let res = db.tx(fn(t : sql_db::Db) -> Result[Shown,sql_db::SqlError] {
+    let rows = t.all_opened_view_sessions(UNARCHIVE_SESSION_SQL,[sql_db::int64_to_json(now),base_codec::json_str(key)],true)?
     let targets : Array[String] = []
     let leaders : Array[String] = []
+    let opened_parents : Array[String] = []
     let mut anchor = ""
     for r in rows {
       push_new_str(targets,row_text(r,"key"))
@@ -45,16 +47,27 @@ pub fn show_session(db : sql_db::Db, key : String, now : Int64) -> Result[Shown,
         Ok(Arr(xs)) => { for x in xs { match x { Str(p) => push_new_str(leaders,p); _ => () } } }
         _ => ()
       }
+      match base_codec::json_parse(row_text(r,"opened_parents")) {
+        Ok(Arr(xs)) => { for x in xs { match x { Str(p) => push_new_str(opened_parents,p); _ => () } } }
+        _ => ()
+      }
     }
     if targets.length() == 0 { targets.push(key) }
     if anchor == "" { anchor = key }
-    let _ = t.run("UPDATE threads SET hidden_at = NULL, hidden_by = NULL WHERE home = ?1",[base_codec::json_str(anchor)])?
+    let _ = t.all_outflow_threads("UPDATE threads SET hidden_at = NULL, hidden_by = NULL WHERE home = ?1 RETURNING id",[base_codec::json_str(anchor)])?
     let sessions : Array[String] = []
     for k in targets { push_new_str(sessions,k) }
     let threads : Array[Int64] = []
+    // By the thread's id: `Json` has no `Eq`, so `Array::contains` took every other number for the first.
     let births : Array[base_codec::Json] = []
+    let birth_ids : Array[Int64] = []
     for m in targets {
-      for tid in station_conv::birth_threads_of(t,m)? { if !births.contains(tid) { births.push(tid) } }
+      for tid in station_conv::birth_threads_of(t,m)? {
+        match row_id(tid) {
+          Some(n) => if !birth_ids.contains(n) { birth_ids.push(n); births.push(tid) }
+          None => ()
+        }
+      }
     }
     for tid in births {
       let (ss,ts) = station_conv::settle_conversation_in_tx(t,tid,sql_db::int64_to_json(now))?
@@ -66,8 +79,10 @@ pub fn show_session(db : sql_db::Db, key : String, now : Int64) -> Result[Shown,
         match r.get("thread") { Some(v) => match row_id(v) { Some(n) => push_new_id(threads,n); None => () }; None => () }
       }
     }
-    Ok(Shown::{sessions:sessions,threads:threads,leaders:leaders})
+    Ok(Shown::{sessions:sessions,threads:threads,leaders:leaders,opened_parents:opened_parents})
   })
+  if res.is_ok() { invalidate_archive_watermark() }
+  res
 }
 
 // The owned members of a session's conversation (store.ts `membersOf(conversationOf(key))`), itself where it has none.
@@ -93,7 +108,7 @@ fn profile_homes_from_disk(data : String) -> Array[(String, String)] {
       for e in entries {
         let id = match base_codec::json_get(e, "id") { Some(Str(s)) => s; _ => continue }
         let home = match base_codec::json_get(e, "home") { Some(Str(s)) if s != "" => s; _ => continue }
-        out.push((id, if home.starts_with("/") { home } else { data + "/" + home }))
+        out.push((id, station_sys::resolve_under(data, home)))
       }
     }
     _ => ()
@@ -110,10 +125,12 @@ fn locate_sources_with_hints_via(
   sources : Array[locate::Source],
   places : Array[String],
   scan : (base_codec::Json) -> (Array[(String, String)], base_codec::Json),
+  stopped : () -> Bool = fn() -> Bool { false },
 ) -> Result[Array[(String, String)], String] {
   for _ in 0..<3 {
     let snap = snapshot_location_hints(data, profiles, sources)
     let (paths, found_hints) = scan(snap.value)
+    if stopped() { return Err("upkeep cancelled") }
     if merge_location_hints(snap, found_hints) {
       return Ok(paths)
     }
@@ -127,21 +144,26 @@ fn locate_sources_with_hints(
   sources : Array[locate::Source],
   places : Array[String],
   anywhere : Bool = false,
+  t : host_runtime::CancelToken = host_runtime::CancelToken::new(),
 ) -> Result[Array[(String, String)], String] {
+  let stopped = fn() -> Bool { host_runtime::cancelled(t) }
+  if stopped() { return Err("upkeep cancelled") }
   if !host_native::acquire_shell(data + "/shell") { return Err("this station's shell is not available") }
+  // (a search told to stop is refused every further look: what it found then is neither answered nor kept as a hint)
   let res = locate_sources_with_hints_via(data, profiles, sources, places, fn(hints : base_codec::Json) -> (Array[(String, String)], base_codec::Json) {
-    let finder = locate::Finder::new(builders_core::ShellClient::new(), "/")
+    let finder = locate::Finder::new(builders_core::ShellClient::new(stopped=stopped, stops_sync=true), "/")
     finder.use_hints(hints, retry_misses=anywhere)
     let (paths, _) = finder.sources(data, profiles, sources, places, anywhere=anywhere)
     (paths, finder.hints())
-  })
+  }, stopped=stopped)
   host_native::release_shell()
   res
 }
 
 // Walk `dir` for logical `.jsonl` transcripts (including `.jsonl.zst`), refusing any symlink at the root
-// or any descendant and strictly confining every visited directory and file under `trusted_root`.
-fn jsonl_files_under_dir(dir : String, trusted_root : String, out : Array[String]) -> Unit {
+// or any descendant and strictly confining every visited directory and file under `trusted_root`. Once `stopped`, it
+// ends at its next entry: `out` is then short, and whoever asked must not use it.
+fn jsonl_files_under_dir(dir : String, trusted_root : String, out : Array[String], stopped : () -> Bool = fn() -> Bool { false }) -> Unit {
   match lstat_fields(dir) {
     Some(f) if f[0] == "dir" => ()
     _ => return
@@ -154,11 +176,13 @@ fn jsonl_files_under_dir(dir : String, trusted_root : String, out : Array[String
   let mut at = 0
   let mut seen = 0
   while at < queue.length() && seen < 100000 {
+    if stopped() { return }
     let here = queue[at]
     at += 1
     let names = match station_sys::read_dir(here) { Some(n) => n; None => continue }
     names.sort()
     for name in names {
+      if stopped() { return }
       seen += 1
       let path = here + "/" + name
       match lstat_fields(path) {
@@ -188,6 +212,7 @@ fn jsonl_files_under_dir(dir : String, trusted_root : String, out : Array[String
 // - `current_only`: restricts to `sessions.runtime_session_id` (used when restoring a thawed session).
 // - Confines results under `data`'s canonical root, refuses symlinked subagent roots/children, skips vanished
 //   directories, and walks Claude subagents discovering both plain `.jsonl` and packed `.jsonl.zst` files.
+// - Once `t` is cancelled it answers an error, never the part it found.
 fn session_history_files_via(
   db : sql_db::Db,
   data : String,
@@ -195,7 +220,9 @@ fn session_history_files_via(
   for_pack : Bool,
   current_only : Bool,
   locate_fn : (Array[locate::Source], Array[String]) -> Result[Array[(String, String)], String],
+  t : host_runtime::CancelToken = host_runtime::CancelToken::new(),
 ) -> Result[Array[String], String] {
+  let stopped = fn() -> Bool { host_runtime::cancelled(t) }
   let row = match db.first("SELECT runtime_session_id, workspace, cwd FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     Ok(None) => return Ok([])
@@ -232,6 +259,7 @@ fn session_history_files_via(
   let root = real(data).unwrap_or(data)
   let files : Array[String] = []
   for found in paths {
+    if stopped() { return Err("upkeep cancelled") }
     let (path, runtime) = found
     if runtime == "mar" { continue } // The runtime owns segment sealing and recovery.
     let parent = match real(parent_of(path)) { Some(p) => p; None => continue }
@@ -246,8 +274,9 @@ fn session_history_files_via(
       }
     }
     if !files.contains(at) { files.push(at) }
-    if runtime == "claude" && at.ends_with(".jsonl") { jsonl_files_under_dir(at.slice(0, at.length() - 6), root, files) }
+    if runtime == "claude" && at.ends_with(".jsonl") { jsonl_files_under_dir(at.slice(0, at.length() - 6), root, files, stopped=stopped) }
   }
+  if stopped() { return Err("upkeep cancelled") }
   if current_only {
     let ours : Array[String] = []
     for p in files { if p.contains(current) { ours.push(p) } }
@@ -256,10 +285,16 @@ fn session_history_files_via(
   Ok(files)
 }
 
-pub fn session_history_files(db : sql_db::Db, data : String, key : String, for_pack : Bool) -> Result[Array[String], String] {
+pub fn session_history_files(
+  db : sql_db::Db,
+  data : String,
+  key : String,
+  for_pack : Bool,
+  t : host_runtime::CancelToken = host_runtime::CancelToken::new(),
+) -> Result[Array[String], String] {
   session_history_files_via(db, data, key, for_pack, false, fn(sources : Array[locate::Source], places : Array[String]) -> Result[Array[(String, String)], String] {
-    locate_sources_with_hints(data, profile_homes_from_disk(data), sources, places)
-  })
+    locate_sources_with_hints(data, profile_homes_from_disk(data), sources, places, t=t)
+  }, t=t)
 }
 
 // The transcripts of the runtime session a session goes on from (cold.ts `historyFilesSoon` with `ofRuntimeSession`):

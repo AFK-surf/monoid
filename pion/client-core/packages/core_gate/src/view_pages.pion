@@ -1,0 +1,219 @@
+// Burst reads, history gaps and the two ways an image page can name the same session.
+import "base_codec"
+import "protocol"
+
+fn chat_row(gs : gate_session::GateSql, station : String, thread : base_codec::Json) -> Result[base_codec::Json, String] {
+  let rows = gs.all("SELECT json FROM chat WHERE station=? AND thread=? AND archived=0", [js(station), thread])?
+  decoded(as_text(cell(rows, 0, 0)))
+}
+
+fn stopped(path : String, station : String) -> Result[Unit, String] {
+  let db = gate_session::GateSql::open(path)?
+  let rows = db.all("SELECT running,state,json FROM chat WHERE station=? AND thread=2009 AND archived=0", [js(station)])?
+  db.close()
+  let row = decoded(as_text(cell(rows, 0, 2)))?
+  ensure(base_codec::json_eq(cell(rows, 0, 0), ji(0)) && as_text(cell(rows, 0, 1)) != "run" && j_s(get_arr(row, "agents")[0],
+    "process") == "cold", "committed stop")
+}
+
+fn view_update(s : gate_session::ViewWorkSession, op : String, args : base_codec::Json) -> Result[Array[base_codec::Json], String] {
+  let frames = s.send(op, args)?
+  append_frames(frames, s.advance(1000)?)
+  Ok(frames)
+}
+
+fn page_work(s : gate_session::ViewWorkSession) -> Result[base_codec::Json, String] { s.call("viewwork.pageWork", jobj([])) }
+
+fn page_once(s : gate_session::ViewWorkSession, label : String) -> Result[base_codec::Json, String] {
+  let work = page_work(s)?
+  for i in 100..<105 { ensure(j_i(work, "sub/" + i.to_string()) == 1, label + " " + encoded(work))? }
+  Ok(work)
+}
+
+fn changed_field(fs : Array[base_codec::Json], id : Int, k : String) -> Result[base_codec::Json, String] {
+  let xs = frames_of(fs, id)
+  ensure_eq_int(xs.length(), 1, "changes to " + id.to_string())?
+  let v = j_get(xs[0], "value")
+  if has(v, k) { return Ok(j_get(v, k)) }
+  for d in get_arr(xs[0], "delta") {
+    let path = get_arr(d, "path")
+    if path.length() > 0 && as_text(path[0]) == k { return Ok(j_get(d, "set")) }
+  }
+  Err("missing field " + k)
+}
+
+fn first_value(fs : Array[base_codec::Json], id : Int) -> base_codec::Json { j_get(by_field(fs, "id", ji(id)), "value") }
+
+fn page_rig(gs : gate_session::GateSql, x : base_codec::Json, linked : Bool,
+  session : base_codec::Json) -> Result[(ViewRig, base_codec::Json, base_codec::Json), String] {
+  let r = decoded(encoded(by_field(get_arr(x, "runs"), "long", jb(true))))?
+  let file = fn(name : String) -> base_codec::Json { jobj([("name", js(name)), ("path", js("/w/k1/" + name)),
+    ("size", ji(if linked { 100 } else { 10 }))]) }
+  let files = if linked { [file("left.png"), file("right.png")] } else { [file("shot.png")] }
+  let mut person = jobj([])
+  for e in get_arr(j_get(r, "initialEntries"), "entries") {
+    if j_s(e, "authorKind") == "person" && (!linked || j_s(e, "author") == j_s(x, "email")) {
+      if !linked { base_codec::json_obj_set(fields(e), "author", js("U-PAGE-VIEWER")) }
+      person = e
+    }
+  }
+  if linked { base_codec::json_obj_set(fields(person), "text",
+    js(j_s(person, "text") + "\n[Earlier chat](https://app.still.fail/o/ws/maple/k-maple-12)")) }
+  base_codec::json_obj_set(fields(person), "attachments", jarr(files))
+  let names = ["chatOutline", "chatLetters", "chatThings", "imageNear", "imageNear"]
+  if linked { names.push("chat") }
+  let asked : Array[base_codec::Json] = []
+  for i in 0..<names.length() {
+    let topic = names[i]
+    let sub = jobj([("topic", js(topic)), ("station", j_get(x, "chatStation"))])
+    fields(sub).push(if linked && i == 4 { ("session", session) } else { ("thread", j_get(x, "chatThread")) })
+    if topic == "imageNear" { fields(sub).push(("path", j_get(files[0], "path"))) }
+    asked.push(jobj([("name", js(topic + if linked { i.to_string() } else { "" })), ("subscribe", sub), ("windowRows", base_codec::json_null())]))
+  }
+  if !linked {
+    for i in 1..<33 {
+      let sub = jobj([("topic", js("chatRow")), ("station", js("ws/cedar")), ("session", js("k-cedar-" + i.to_string()))])
+      asked.push(jobj([("name", js("extra" + i.to_string())), ("subscribe", sub), ("windowRows", base_codec::json_null())]))
+    }
+  }
+  let run = patch(r, [("asked", jarr(asked))])
+  let rig = view_setup(gs, x, run)?
+  let _ = rig.s.advance(1000)?
+  let _ = page_work(rig.s)?
+  Ok((rig, person, run))
+}
+
+fn burst(gs : gate_session::GateSql, x : base_codec::Json, path : String) -> Result[Unit, String] {
+  let st = j_s(x, "chatStation")
+  let th = j_get(x, "chatThread")
+  let a = chat_row(gs, st, th)?
+  let b = chat_row(gs, st, ji(2009))?
+  let agent = get_arr(b, "agents")[0]
+  ensure(j_s(agent, "process") == "running" && j_s(a, "id") != j_s(b, "id"), "second running chat")?
+  base_codec::json_obj_set(fields(agent), "process", js("cold"))
+  let (rig, person, run) = page_rig(gs, x, false, js(""))?
+  let s = rig.s
+  let ids : Map[Int, Bool] = Map::new()
+  for f in rig.first { if has(f, "value") { ids.set(j_i(f, "id"), true) } }
+  let count = j_i(first_value(rig.first, 103), "count")
+  ensure(ids.keys().length() == get_arr(run, "asked").length() && count >= 1, "first pages")?
+  let fs = s.send("stationEvent", event(st, "chat-shared", b))?
+  stopped(path, st)?
+  let overview = fn(k : String, v : base_codec::Json) -> base_codec::Json { event(st, "overview-patch", jobj([("set", jobj([(k, v)]))])) }
+  append_frames(fs, s.send("stationEvent", overview("counts", jobj([("running", ji(0))])))?)
+  append_frames(fs, s.send("stationEvent", overview("disk", jobj([("free", ji(12345)), ("total", ji(98765))])))?)
+  for i in 0..<32 {
+    append_frames(fs, s.send("sharedDelta", delta(st, [patch(b, [("title", js("B" + i.to_string()))])]))?)
+  }
+  append_frames(fs, s.advance(1000)?)
+  stopped(path, st)?
+  ensure(encoded(page_work(s)?) == "{}", "unrelated work")?
+  for f in fs { ensure(j_i(f, "id") < 100 || j_i(f, "id") >= 105, "unrelated page frame")? }
+  append_frames(fs, s.send("stationEvent", overview("slackUsers", jarr([js("U-PAGE-VIEWER")])))?)
+  let _ = page_once(s, "slack users")?
+  ensure(j_b(first_value(rig.first, 100), "others") && base_codec::json_eq(changed_field(fs, 100, "others")?, jb(false)), "changed people")?
+  let _ = view_update(s, "sharedDelta", delta(st, [patch(a, [("title", js("updated A"))])]))?
+  let _ = page_once(s, "own row")?
+  let last = j_i(j_get(run, "initialEntries"), "last") + 1
+  let at = j_i64(x, "base") + 1L
+  let file = patch(get_arr(person, "attachments")[0], [("path", js("/w/k1/next.png")), ("name", js("next.png"))])
+  let msg = patch(person, [("thread", th), ("n", ji(last)), ("ts", js("1001.000301")), ("text", js("next")), ("at", ji64(at)),
+    ("attachments", jarr([file]))])
+  let entries = fn(n : Int, e : base_codec::Json) -> base_codec::Json { jobj([("station", js(st)), ("thread", th), ("last", ji(n)),
+    ("entries", jarr([e]))]) }
+  let frames = view_update(s, "entries", entries(last, msg))?
+  let work = page_once(s, "own entries")?
+  let payloads : Array[base_codec::Json] = []
+  for id in [103, 104] {
+    ensure(base_codec::json_eq(changed_field(frames, id, "count")?, ji(count + 1)) && j_s(changed_field(frames, id, "after")?,
+      "name") == "next.png", "image pages")?
+    let f = frames_of(frames, id)[0]
+    payloads.push(jarr([j_get(f, "value"), j_get(f, "delta")]))
+    ensure(!has(work, "entry/" + id.to_string()), "duplicate image read")?
+  }
+  ensure(protocol::json_equal(payloads[0], payloads[1]), "image values")?
+  for k in ["person/100", "entry/101", "entry/102", "candidates", "thingsMerged", "thingsVisited", "imageVisits"] { ensure(j_i(work, k) == 1, k)? }
+  ensure(j_i(work, "history") == 3 && j_i(work, "imageNear") == 2, "history work")?
+  for off in [2, 1] {
+    let n = last + off
+    let e = patch(msg, [("n", ji(n)), ("ts", js("1001.000" + n.to_string())), ("at", ji64(at + off.to_int64())), ("attachments", jarr([]))])
+    let gap = view_update(s, "entries", entries(last + 2, e))?
+    let _ = page_once(s, "gap")?
+    ensure(base_codec::json_eq(changed_field(gap, 100, "whole")?, jb(off == 1)), "gap filled")?
+  }
+  let gone = view_update(s, "stationEvent", event(st, "thread-removed", jobj([("id", th)])))?
+  let _ = page_once(s, "deletion")?
+  for id in 100..<105 {
+    let changes = frames_of(gone, id)
+    ensure(changes.length() == 1 && j_s(j_get(changes[0], "error"), "code") == "http_404", "deleted page")?
+  }
+  s.close()
+  Ok(())
+}
+
+fn linked_page(gs : gate_session::GateSql, x : base_codec::Json) -> Result[Unit, String] {
+  let st = j_s(x, "chatStation")
+  let args = [js(st), j_get(x, "chatThread")]
+  let raw = gs.all("SELECT json FROM chat WHERE station=? AND archived=0 AND thread != ? ORDER BY id LIMIT 32", args)?
+  let session = cell(gs.all("SELECT session FROM chat WHERE station=? AND archived=0 AND thread=?", args)?, 0, 0)
+  let rows : Array[base_codec::Json] = []
+  let mut idx = 32
+  for i in 0..<raw.length() {
+    let row = decoded(as_text(cell(raw, i, 0)))?
+    if j_s(row, "id") == "k-maple-12" { idx = i }
+    rows.push(row)
+  }
+  ensure(idx < 8 && rows.length() == 32, "linked chat")?
+  let (rig, _, run) = page_rig(gs, x, true, session)?
+  let s = rig.s
+  let near = first_value(rig.first, 104)
+  let after = j_get(near, "after")
+  ensure(j_s(after, "name") == "right.png" && j_s(after, "owner") != "" && !j_b(after, "held"), "near image")?
+  let mut seen = false
+  for m in get_arr(first_value(rig.first, 105), "messages") {
+    for c in get_arr(m, "chats") { if j_s(c, "title") == j_s(rows[idx], "title") { seen = true } }
+  }
+  ensure(seen, "parent linked title")?
+  for size in [8, 32] {
+    for split in [false, true] {
+      let changed : Array[base_codec::Json] = []
+      let fs : Array[base_codec::Json] = []
+      for i in 0..<size {
+        let title = "linked-" + size.to_string() + "-" + encoded(jb(split)) + "-" + i.to_string()
+        let row = patch(rows[i], [("title", js(title))])
+        changed.push(row)
+        if split { append_frames(fs, s.send("sharedDelta", delta(st, [row]))?) }
+      }
+      if !split { append_frames(fs, s.send("sharedDelta", delta(st, changed))?) }
+      append_frames(fs, s.advance(1000)?)
+      ensure(encoded(page_work(s)?) == "{}", "linked title work")?
+      for f in fs { ensure(j_i(f, "id") == 105, "only parent")? }
+      ensure(encoded(jarr(fs)).contains(j_s(changed[idx], "title")), "changed parent title")?
+    }
+  }
+  let keep = fn(name : String) -> base_codec::Json { jobj([("station", js(st)), ("session", j_get(after, "owner")), ("name", js(name))]) }
+  let _ = s.send("keepFile", keep("unused.png"))?
+  ensure(encoded(page_work(s)?) == "{}", "unused file")?
+  let held = frames_of(s.send("keepFile", keep("right.png"))?, 104)
+  ensure(held.length() == 1, "kept frame")?
+  let mut kept = j_b(j_get(j_get(held[0], "value"), "after"), "held")
+  for op in get_arr(held[0], "delta") {
+    let path = get_arr(op, "path")
+    if path.length() > 0 && as_text(path[0]) == "after" && (j_b(j_get(op, "set"),
+      "held") || (path.length() > 1 && as_text(path[1]) == "held" && j_b(op, "set"))) { kept = true }
+  }
+  ensure(kept && protocol::json_equal(page_work(s)?, jobj([("imageNear", ji(1)), ("sub/104", ji(1))])), "kept work")?
+  let fresh = first_value(s.wire(jobj([("id", ji(106)), ("subscribe", j_get(get_arr(run, "asked")[4], "subscribe"))]))?, 106)
+  ensure(protocol::json_equal(held_after(near, held), fresh), "kept vs fresh image")?
+  s.close()
+  Ok(())
+}
+
+fn view_pages(w : World, dir : String, x : base_codec::Json, seed : Bytes) -> Result[Unit, String] {
+  let path = dir + "/burst.db"
+  burst(vw_db(w, path, seed)?, x, path)?
+  io_println(w, "ok 3 - committed chat page reads across a burst")
+  linked_page(vw_db(w, dir + "/linked.db", seed)?, x)?
+  io_println(w, "ok 4 - linked title and kept preview")
+  Ok(())
+}

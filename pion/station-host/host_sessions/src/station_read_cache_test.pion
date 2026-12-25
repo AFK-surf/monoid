@@ -11,6 +11,7 @@ import "sqlite_ffi"
 import "station_sessions"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn w3_meter_total_calls(meter_json : String) -> Int {
   let doc = match base_codec::json_parse(meter_json) {
@@ -31,10 +32,14 @@ fn w3_meter_total_calls(meter_json : String) -> Int {
   total
 }
 
-test "readops_chats archive page (50) and chatMarks own=1 (50) run in bounded SQL calls" {
-  let db = mb_c_db()
+test "readops_chats archive page (50) and chatMarks own=1 (50) run in bounded SQL calls" (w : World) {
+  host_shim::set_world(w)
   let data = mb_c_tmp_dir("w3-sql-bound")
   debug_assert(station_sys::mkdir_p(data), "mkdir data")
+  // (a file, as a station's store is: what the process keeps of small tables is kept by file alone)
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  match read_indexes(db) { Ok(_) => (); Err(e) => panic("read_indexes: " + e) }
   mb_c_write(data + "/config.json", "{}")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let viewer = base_codec::json_obj([("email", base_codec::json_str("alice@example.com")), ("workspace", base_codec::json_str("ws1"))])
@@ -159,6 +164,12 @@ test "readops_chats archive page (50) and chatMarks own=1 (50) run in bounded SQ
   let arch_rows = match base_codec::json_get(arch_doc, "rows") { Some(Arr(xs)) => xs; _ => panic("missing rows") }
   debug_assert(arch_rows.length() == 50, "expected 50 archived rows, got " + arch_rows.length().to_string())
   debug_assert(arch_calls > 0 && arch_calls <= 35, "expected bounded SQL calls for 50-item archive page, got " + arch_calls.to_string())
+  // Who has which email is read again, once, after it is written.
+  debug_assert(db.run("INSERT INTO account_emails(ws,sub,email,first_at,last_at) VALUES('ws1','acct-lin','lin@example.test',1,1)", []).is_ok(), "an account comes")
+  let _ = sqlite_ffi::take_meter_json(take=true)
+  let _ = mb_c_read_ok(db, data, "chats", arch_args, "en")
+  let arch_again = w3_meter_total_calls(sqlite_ffi::take_meter_json(take=true))
+  debug_assert(arch_again <= arch_calls + 1, "one read more after an account came: " + arch_again.to_string() + " after " + arch_calls.to_string())
 
   // Seed an active thread in another workspace plus an orphan thread id in dismissed/kept_chats
   // to verify unscoped chatMarks filters out archived, cross-workspace, and unreferenced rows.
@@ -236,9 +247,11 @@ test "readops_chats archive page (50) and chatMarks own=1 (50) run in bounded SQ
   debug_assert(marks_calls > 0 && marks_calls <= 20, "expected bounded SQL calls for 50-thread chatMarks own=1, got " + marks_calls.to_string())
 
   db.close()
+  host_native::release_shell()
 }
 
-test "parity(skills-list): Pion skill_fs_cached hits cache on repeat collect_skills and invalidates immediately on edit" {
+test "parity(skills-list): Pion skill_fs_cached hits cache on repeat collect_skills and invalidates immediately on edit" (w : World) {
+  host_shim::set_world(w)
   let root = mb_c_tmp_dir("w3-skills-cache")
   let ws_skills = root + "/skills"
   for i in 0..<5 {
@@ -283,7 +296,8 @@ test "parity(skills-list): Pion skill_fs_cached hits cache on repeat collect_ski
   debug_assert(found_updated, "expected updated description after edit")
 }
 
-test "memory_cached deduplicates cloud/state reads, hits cache with 0 fs.read, and invalidates immediately" {
+test "memory_cached deduplicates cloud/state reads, hits cache with 0 fs.read, and invalidates immediately" (w : World) {
+  host_shim::set_world(w)
   let data = mb_c_tmp_dir("w3-mem-cache")
   debug_assert(station_sys::mkdir_p(data + "/mesh"), "mkdir mesh")
   debug_assert(station_sys::mkdir_p(data + "/share/memory/blobs"), "mkdir blobs")
@@ -371,4 +385,5 @@ test "memory_cached deduplicates cloud/state reads, hits cache with 0 fs.read, a
     Err(e) => panic(readops_core::read_error_message(e))
   }
   debug_assert(cache.misses == 4 && cache.hits == 2, "expected second cache hit after blobs refresh")
+  host_native::release_shell()
 }

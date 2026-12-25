@@ -2,7 +2,8 @@ import "base_codec"
 import "host_shim"
 import "station_sys"
 
-test "live tools/list and an offline peer snapshot expose the same normalized schema" {
+test "live tools/list and an offline peer snapshot expose the same normalized schema" (w : World) {
+  station_sys::set_world(w)
   let raw =
   #|{"name":"create_region_link","inputSchema":{"anyOf":[{"required":["bbox"]}],"properties":{
   #|  "bbox":{"anyOf":[{"type":"array","prefixItems":[{"type":"number"},{"type":"number"}]},{"type":"string"}]}

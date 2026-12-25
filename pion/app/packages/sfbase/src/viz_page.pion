@@ -17,7 +17,7 @@ import "view"
 // (as --e-*), the same CSP (scripts and styles from a few public CDNs, no requests of its own). It is as tall as its
 // content (the bridge says), keeps what the widget asks to keep (widget.setState, on the station, given back by
 // widget.state as it loads), and puts what it asks to send (sendFollowUpMessage, on a tap) in the chat's composer for
-// the person to send. What the bridge posts to its own window is relayed to the app (`mbuiHost.post`): none of it is
+// the person to send. What the bridge posts to its own window is relayed to the app (`invarHost.post`): none of it is
 // trusted, a field that is not what it should be is let go.
 
 // ── the page itself ────────────────────────────────────────────────────
@@ -248,12 +248,13 @@ pub fn viz_frame_of(key : String, html : String, state : Option[codec::Json], he
       let page = !viz_is_fragment(html)
       let doc = if page { viz_page_document(html) } else { viz_document(html, state, dark, ground, scroll=fill) }
       let cell : signals::Ref[Option[VizFrame]] = signals::ref_new(Option::None)
+      // nobody asked for this page's sound by opening its chat: it plays after a tap in it
       let view = ui::NativeView::page(doc, said=fn(w) {
         match cell.v {
           Some(f) => viz_said(f, hears, w)
           Option::None => ()
         }
-      })
+      }, media_needs_tap=true)
       // in a list, an upright drag on the page moves the list; a page of its own keeps them
       if !fill {
         view.touch(ui::Touch::VerticalOut)
@@ -314,7 +315,7 @@ pub fn viz_theme_tell(f : VizFrame, dark : Bool, ground : Int64) -> Unit {
     scheme +
     "\",sheets:" +
     codec::Json::Array(collections::arr_map(viz_sheets(), fn(h) { codec::Json::String(h) })).stringify().replace("<", "\\u003c") +
-    "},\"*\");var g=document.getElementById(\"mbui-ground\");if(g)g.textContent=\":root:root{background:" +
+    "},\"*\");var g=document.getElementById(\"viz-ground\");if(g)g.textContent=\":root:root{background:" +
     g +
     "}\"")
 }
@@ -525,7 +526,7 @@ pub fn viz_open(name : String, station : String, key : String, path : String, se
   let linked = match linked { Some(v) => v, None => false }
 
   let full = full.unwrap_or(full_asked())
-  if is_mbui_viz(name) || is_mbui_viz(path) {
+  if is_widget_viz(name) || is_widget_viz(path) {
     let a : Attachment = Attachment::{
       name: if name != "" { name } else { base_name(path) },
       path: path,
@@ -583,7 +584,7 @@ pub fn viz_open_side(station : String, key : String, path : String, name : Strin
   side.origin = origin
   side.target.set(Some((key, path)))
   let page = PreviewFile(station, key, path, name)
-  if full { open_page_full(page) } else { open_page(page) }
+  if full { open_page_full(page) } else { open_page_beside(page) }
 }
 
 ///|
@@ -615,13 +616,16 @@ pub fn viz_close_full() -> Unit {
 }
 
 ///|
-/// The visualization over the whole window, if one is open, whatever the layout, in node `v` of the window's tree (laid
-/// out over the pages: narrow_shell, tape_shell), made as one is opened and let go as it is closed. On the page's ground,
+/// The visualization over the whole window, if one is open, whatever the layout, in node `v` of the window's tree (a layer of the root's own, laid
+/// out over the pages: full_layers_node), made as one is opened and let go as it is closed. On the page's ground,
 /// under the bar every file opened over the whole window has (laid out Small, floating with its ×: viewer_head_node;
 /// else across the top, its way back by name: viewer_bar_node; beside the system's bars (an iPhone Duo's) theirs, close
 /// and download in them), the page under it as tall as the rest; a modal layer while it is open, back and Escape closing
-/// it. One that cannot be read is said so and closes.
-pub fn viz_full_layer_node(v : view::View, src : Source) -> Unit {
+/// it. One that cannot be read is said so and closes. Its ground reaches the window's edges, its bar and its page stand
+/// between the window's sides (`sides`: left and right, beside the system's bars there; none by default), as the
+/// window's root has its padding but this layer, laid out over it, does not.
+pub fn viz_full_layer_node(v : view::View, src : Source, sides? : () -> (Double, Double)) -> Unit {
+  let sides = match sides { Some(f) => f, None => fn() { (0.0, 0.0) } }
   v.pick(at_once=true, fn() {
     let (w, h) = v.window()
     if w <= 0.0 || h <= 0.0 {
@@ -635,7 +639,7 @@ pub fn viz_full_layer_node(v : view::View, src : Source) -> Unit {
         n.over(.Is(true), loc="src/sfbase/viz_page.pion@stillfail").stacked(.Is(full.stack), loc="src/sfbase/viz_page.pion@stillfail") |> ignore
         sf::opaque_layer_enter(full.stack)
         n.owns(fn() { sf::opaque_layer_leave(full.stack) }) |> ignore
-        viz_full_node(n, src, full)
+        viz_full_node(n, src, full, sides)
       }
       None => ()
     }
@@ -644,9 +648,16 @@ pub fn viz_full_layer_node(v : view::View, src : Source) -> Unit {
 
 ///|
 /// Visualization `full` over the whole window in `n` (viz_full_layer_node's): what draws it once its file is read.
-fn viz_full_node(n : view::View, src : Source, full : VizFull) -> Unit {
+fn viz_full_node(n : view::View, src : Source, full : VizFull, sides : () -> (Double, Double)) -> Unit {
   // (over the pages, the whole of the room it is given: not one more of what is laid out after them)
   n.over(.Is(true), loc="src/sfbase/viz_page.pion@stillfail") |> ignore
+  surface_register(n, fn() {
+    if viz_full.untracked() is Some(now) && physical_equal(now, full) { Some(.ModalOverlay) } else { None }
+  }, fn() { true }, fn(action) {
+    guard action == "web.close" else { return false }
+    viz_close_full()
+    true
+  })
   let load = viz_load_node(n, src, full.station, full.key, full.path)
   // (its file not read: said so, and closed, at the moment that is known; a link's wait is said under its words)
   n.reacts(fn() { load() is Some(Err(_)) }, fn(failed) {
@@ -657,7 +668,7 @@ fn viz_full_node(n : view::View, src : Source, full : VizFull) -> Unit {
   })
   n.pick(fn() { match load() { Some(Ok((html, _))) => Some(html), _ => None } }, fn(o, _) {
     match signals::untracked(load) {
-      Some(Ok((html, state))) => viz_full_shown(o, src, full, html, state)
+      Some(Ok((html, state))) => viz_full_shown(o, src, full, html, state, sides)
       _ => ()
     }
   }, loc="src/sfbase/viz_page.pion@stillfail")
@@ -665,7 +676,7 @@ fn viz_full_node(n : view::View, src : Source, full : VizFull) -> Unit {
 
 ///|
 /// Visualization `full` read (`html`, what its widget kept: `state`) over the whole window in `n` (viz_full_node's).
-fn viz_full_shown(n : view::View, src : Source, full : VizFull, html : String, state : Option[codec::Json]) -> Unit {
+fn viz_full_shown(n : view::View, src : Source, full : VizFull, html : String, state : Option[codec::Json], sides : () -> (Double, Double)) -> Unit {
   let place = display_prefix("full") + full.station + "/" + full.key + "/" + full.path
   viz_load_of(viz_id(full.station, full.key, full.path)).shown_at(place)
   let hears : VizHears = VizHears::{
@@ -697,7 +708,12 @@ fn viz_full_shown(n : view::View, src : Source, full : VizFull, html : String, s
       })
     }
   })
+  // (the window's width for what is told by it (its layout, the bar's kind); its bar's own, less the window's sides)
   let width = fn() { n.window_w() }
+  let between = fn() {
+    let (left, right) = sides()
+    sf::dmax(0.0, n.window_w() - left - right)
+  }
   let room = fn() { sf::viewer_room_of(n) }
   n.box(fn(page) {
     sf::style_node(page, fn() { viz_ground }, loc="src/sfbase/viz_page.pion@stillfail")
@@ -717,12 +733,16 @@ fn viz_full_shown(n : view::View, src : Source, full : VizFull, html : String, s
     }, loc="src/sfbase/viz_page.pion@stillfail")
     |> ignore
     page.box(fn(body) {
-      sf::style_node(body, fn() { viz_full_page.then(ui::style(pr=sf::room_of(ui::Space::px(.S3) + sf::native_clear()))) }, loc="src/sfbase/viz_page.pion@stillfail")
-      match viz_mbui_parse(full.name, html) {
+      // (12 in from the window's sides and, on the right, from the column of the system's bars as well, the larger of the two)
+      sf::style_node(body, fn() {
+        let (left, right) = sides()
+        viz_full_page.then(ui::style(pl=sf::room_of(ui::Space::px(.S3) + left), pr=sf::room_of(ui::Space::px(.S3) + sf::dmax(right, sf::native_clear()))))
+      }, loc="src/sfbase/viz_page.pion@stillfail")
+      match viz_widget_parse(full.name, html) {
         Some(widget) =>
         body.box(fn(b) {
-          sf::style_node(b, fn() { viz_full_mbui_box() }, loc="src/sfbase/viz_page.pion@stillfail")
-          viz_mbui_node(b, place, widget, fn() { viz_state_of(full.station, full.key, full.path).unwrap_or(state.unwrap_or(codec::Json::Null)) }, hears)
+          sf::style_node(b, fn() { viz_full_widget_box() }, loc="src/sfbase/viz_page.pion@stillfail")
+          viz_widget_node(b, place, widget, fn() { viz_state_of(full.station, full.key, full.path).unwrap_or(state.unwrap_or(codec::Json::Null)) }, hears)
         }, loc="src/sfbase/viz_page.pion@stillfail")
         |> ignore
         Option::None => viz_page_fill_node(body, place, html, state, hears)
@@ -746,14 +766,17 @@ fn viz_full_shown(n : view::View, src : Source, full : VizFull, html : String, s
       2
     }
   }, fn(b, kind) {
-    // (over the page, all of the room: laid out over it, not after it)
-    b.over(.Is(true), loc="src/sfbase/viz_page.pion@stillfail") |> ignore
+    // (over the page, all of the room between the window's sides: laid out over it, not after it)
+    b.over_at(.By(fn() {
+      let (left, right) = sides()
+      (Some(left), Some(0.0), Some(right), Some(0.0))
+    }), loc="src/sfbase/viz_page.pion@stillfail") |> ignore
     match kind {
       1 =>
-      sf::viewer_head_node(b, fn() { full.name }, fn() { "" }, fn() { true }, fn(_) { 1.0 }, fn() { room().0 }, width, ink, fn() { sf::viewer_page_glass() }, fn(_) { }, fn() { "" }, fn() { viz_close_full() }, tips=tips, loc="src/sfbase/viz_page.pion@stillfail")
+      sf::viewer_head_node(b, fn() { full.name }, fn() { "" }, fn() { true }, fn(_) { 1.0 }, fn() { room().0 }, between, ink, fn() { sf::viewer_page_glass() }, fn(_) { }, fn() { "" }, fn() { viz_close_full() }, tips=tips, loc="src/sfbase/viz_page.pion@stillfail")
       |> ignore
       2 =>
-      sf::viewer_bar_node(b, fn() { sf::t("common.back") }, fn() { full.name }, fn() { "" }, fn() { "" }, fn() { false }, fn(_) { 1.0 }, fn() { room().0 }, width, ink, fn(_, _) { }, fn() { viz_close_full() }, tips, loc="src/sfbase/viz_page.pion@stillfail")
+      sf::viewer_bar_node(b, fn() { sf::t("common.back") }, fn() { full.name }, fn() { "" }, fn() { "" }, fn() { false }, fn(_) { 1.0 }, fn() { room().0 }, between, ink, fn(_, _) { }, fn() { viz_close_full() }, tips, loc="src/sfbase/viz_page.pion@stillfail")
       |> ignore
       _ => ()
     }
@@ -772,6 +795,13 @@ fn viz_page_fill_node(parent : view::View, place : String, html : String, state 
     let owner = -(b.id().at + 1)
     let f = viz_frame_of(place, html, state, hears, owner, fill=true, ground=sf::theme().p.bg)
     f.owner = Some(owner)
+    surface_register(b, fn() {
+      if viz_full_open() && f.owner == Some(owner) { Some(.ModalOverlay) } else { None }
+    }, fn() { true }, fn(action) {
+      guard action == "web.reload" else { return false }
+      f.view.reload()
+      true
+    })
     b.owns(fn() {
       if f.owner == Some(owner) {
         f.owner = Option::None
@@ -802,7 +832,7 @@ fn viz_page_fill_node(parent : view::View, place : String, html : String, state 
 
 ///|
 // kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: viz_full_mbui_box
+// moved to 00_init_order.pion: viz_full_widget_box
 
 ///|
 // kept across runs: a value (no field of it changes)
@@ -816,7 +846,7 @@ pub fn viz_pages_reset() -> Unit {
   viz_left_chats.clear()
   viz_heights.clear()
   viz_osc.clear()
-  viz_mbui_states_clear()
+  viz_widget_states_clear()
   viz_full.set(Option::None)
   mermaid_charts.clear()
   mermaid_used.clear()

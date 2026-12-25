@@ -8,6 +8,7 @@
 import "base_codec"
 import "form"
 import "lock"
+import "views"
 
 /// An event of the account `sub`'s `/v1/events` socket.
 pub fn ClientCore::on_cloud_event(self : ClientCore, sub : String, ev : CloudEvent) -> Unit {
@@ -19,6 +20,9 @@ pub fn ClientCore::on_cloud_event(self : ClientCore, sub : String, ev : CloudEve
       }
       self.personal_lock_notified(sub, head)
     }
+    CloudEvent::Other("station_pairing", j) => self.station_pair_told(sub, j)
+    CloudEvent::Other("classic", j) => self.absorb_cloud_classic(sub, j)
+    CloudEvent::Other("experimental", j) => self.absorb_cloud_experimental(sub, j)
     // (the team's replies on a workspace's bug reports changed: `sync/cloud.ts` `feedbackChanged`)
     CloudEvent::Feedback(j) => if sub == self.membership.effective_sub() {
       match base_codec::json_get(j, "workspace") {
@@ -53,10 +57,23 @@ pub fn ClientCore::workspace_lock_told(self : ClientCore, sub : String, ws : Str
   if ws == self.workspace {
     self.sync.schedule_lock_refresh(self.rt)
   }
+  self.workspace_lock_head_told(sub, ws, head)
+}
+
+/// `workspace_lock_told`'s read of the cloud, the stations not read again: told again as a POST of this core's whose
+/// head the cloud told first settles (`cc_lock_echo.pion`).
+fn ClientCore::workspace_lock_head_told(self : ClientCore, sub : String, ws : String, head : base_codec::Json) -> Unit {
+  if sub != self.membership.effective_sub() || ws.length() == 0 || !self.can_read_workspace(ws) {
+    return
+  }
   let (genesis, held_head, _, _) = match self.held_lock_of(ws) {
     Some(h) => h
-    // (none held: read as `read` reads it, the stations, then the cloud where none of them answered)
+    // (none held: read as `read` reads it, the stations, then the cloud where none of them answered; not the head a
+    // POST of this core's is out for, read as it settles where it is not held by then)
     None => {
+      if self.lock_echo_mine(sub, workspace_lock_path(ws), head) {
+        return
+      }
       self.read_lock_k(ws, fn(_ : LockReadOut) -> Unit { () })
       return
     }
@@ -69,50 +86,185 @@ pub fn ClientCore::workspace_lock_told(self : ClientCore, sub : String, ws : Str
     Some(base_codec::Json::Str(h)) => h
     _ => return
   }
-  if told_genesis != genesis || told_hash == held_head {
+  if told_genesis != genesis {
+    // (a moved chain held and the cloud's another: the linear one an owner said follows it, maybe, read of the cloud
+    // with its return, in this workspace whether in view or not, one read at a time, the newest head told meanwhile
+    // read after it)
+    let was = self.lock_was(ws)
+    match was.head {
+      Some(h) if !was.off && (was.moved || views::moved_root(was.entries).is_some()) => {
+        match self.lock_writes.ws_pulling.get(ws) {
+          Some(true) => {
+            self.lock_writes.ws_again_head.set(ws, head)
+            return
+          }
+          _ => ()
+        }
+        let no = self.lock_writes.ws_pull_no.get(ws).unwrap_or(0) + 1
+        self.lock_writes.ws_pull_no.set(ws, no)
+        self.lock_writes.ws_pulling.set(ws, true)
+        self.lock_writes.ws_again_head.remove(ws)
+        let epoch = self.account_epoch
+        let f = self.lock_read_fence(ws)
+        let ends = self.lock_read_part(ws).ends
+        let gen = self.moved_return_gen_next(ws)
+        self.read_lock_moved_return_k(f, ends, gen, h, was.entries, fn(_ : LockReadOut) -> Unit {
+          // (an answer of a read since let go of, or of an account before, touches nothing)
+          if self.account_epoch != epoch || self.lock_writes.ws_pull_no.get(ws) != Some(no) {
+            return
+          }
+          self.lock_writes.ws_pulling.set(ws, false)
+          match self.lock_writes.ws_again_head.get(ws) {
+            Some(next) => {
+              self.lock_writes.ws_again_head.remove(ws)
+              self.workspace_lock_told(sub, ws, next)
+            }
+            None => ()
+          }
+        })
+      }
+      _ => ()
+    }
+    return
+  }
+  // (that head held, or one held went on past it: nothing to read)
+  if told_hash == held_head || self.workspace_lock_has_hash(ws, told_hash) {
+    return
+  }
+  // (the head a POST of this core's is out for, told before its answer: read as it settles, where not held by then)
+  if self.lock_echo_mine(sub, workspace_lock_path(ws), head) {
     return
   }
   match self.lock_writes.ws_pulling.get(ws) {
     Some(true) => {
-      // (one read at a time: a head told while it reads is read once more after it)
-      self.lock_writes.ws_again.set(ws, true)
+      // (one read at a time: each head told while it reads is looked at again after it, read only where the read
+      // did not bring it; one told again or late, as a POST's echo, never puts another out)
+      let heads = self.lock_writes.ws_again.get(ws).unwrap_or([])
+      self.lock_writes.ws_again.set(ws, lock_heads_with(heads, head))
       return
     }
     _ => ()
   }
-  self.pull_workspace_lock(sub, ws)
+  self.pull_workspace_lock(sub, ws, told_hash)
 }
 
-fn ClientCore::pull_workspace_lock(self : ClientCore, sub : String, ws : String) -> Unit {
+/// `target`: the head whose word set it going; the reads waiting on it are told it brought the cloud's chain only where
+/// that head is held after it.
+fn ClientCore::pull_workspace_lock(self : ClientCore, sub : String, ws : String, target : String) -> Unit {
   self.lock_writes.ws_pulling.set(ws, true)
-  self.lock_writes.ws_again.set(ws, false)
+  self.lock_writes.ws_again.remove(ws)
+  // (numbered: only its own answer tells the reads that wait on it, never a late one of a pull before)
+  let no = self.lock_writes.ws_plain_pull_no.get(ws).unwrap_or(0) + 1
+  self.lock_writes.ws_plain_pull_no.set(ws, no)
+  if self.lock_writes.ws_pull_waiters.get(ws).is_none() {
+    self.lock_writes.ws_pull_waiters.set(ws, [])
+  }
   let epoch = self.account_epoch
   self.cloud_lock_req_k(sub, "GET", workspace_lock_path(ws), None, LOCK_ASKED_MS, fn() -> Bool { self.account_epoch == epoch }, fn(step : CloudLockStep) -> Unit {
-    // (an answer for an account let go of meanwhile touches nothing of the account after it, its reads among them)
-    if self.account_epoch != epoch {
+    // (an answer for an account let go of meanwhile, or of a pull since let go of, touches nothing of what came after
+    // it, the reads waiting among them: those of the account before were told as it went, `drain_ws_pull_waiters`)
+    if self.account_epoch != epoch || self.lock_writes.ws_plain_pull_no.get(ws) != Some(no) {
       return
     }
-    let again = match self.lock_writes.ws_again.get(ws) {
-      Some(b) => b
-      None => false
+    // (the reads that waited on it told after what it brought is held, or at once where nothing is taken of it, with
+    // whether it brought the cloud's chain: one refused, not answered or of no chain is no read of it)
+    let waiting = match self.lock_writes.ws_pull_waiters.get(ws) {
+      Some(xs) => xs
+      None => []
     }
+    self.lock_writes.ws_pull_waiters.remove(ws)
+    let tell = fn(ok : Bool) -> Unit {
+      for w in waiting {
+        w(ok)
+      }
+    }
+    let again = self.lock_writes.ws_again.get(ws).unwrap_or([])
     self.lock_writes.ws_pulling.set(ws, false)
-    self.lock_writes.ws_again.set(ws, false)
+    self.lock_writes.ws_again.remove(ws)
     if sub != self.membership.effective_sub() || !self.can_read_workspace(ws) {
+      tell(false)
       return
     }
-    match step {
+    let brought = match step {
       CloudLockStep::Done(j) =>
       match cloud_lock_entries_of(j) {
-        Some(entries) => { let _ = self.hold_cloud_chain(ws, entries) }
-        None => ()
+        Some(entries) => match self.hold_cloud_chain(ws, entries) {
+          // (held, and as far as the head that set it going: none behind it, refused or not kept)
+          Ok(_) => self.workspace_lock_has_hash(ws, target)
+          Err(_) => false
+        }
+        None => false
       }
-      CloudLockStep::Refused(_, _, _) => ()
+      CloudLockStep::Refused(_, _, _) => false
     }
-    if again {
-      self.pull_workspace_lock(sub, ws)
+    tell(brought)
+    // (each head told meanwhile looked at again: read once more where any is not held, the rest kept for after it)
+    for h in again {
+      self.workspace_lock_head_told(sub, ws, h)
     }
   })
+}
+
+/// The reads waiting on a pull of the account let go of (`pull_workspace_lock`), told at once as it goes: each ends
+/// under its own fence, none left waiting on an answer that tells nothing now.
+fn ClientCore::drain_ws_pull_waiters(self : ClientCore) -> Unit {
+  let waiting : Array[(Bool) -> Unit] = []
+  for ws in self.lock_writes.ws_pull_waiters.keys() {
+    match self.lock_writes.ws_pull_waiters.get(ws) {
+      Some(xs) => {
+        for w in xs {
+          waiting.push(w)
+        }
+      }
+      None => ()
+    }
+  }
+  self.lock_writes.ws_pull_waiters.clear()
+  for w in waiting {
+    w(false)
+  }
+}
+
+/// `heads` with `head` among them, once by its hash (one with none kept once as it is).
+fn lock_heads_with(heads : Array[base_codec::Json], head : base_codec::Json) -> Array[base_codec::Json] {
+  let key = match base_codec::json_get(head, "hash") {
+    Some(base_codec::Json::Str(h)) => h
+    _ => base_codec::json_stringify(head)
+  }
+  for x in heads {
+    let k = match base_codec::json_get(x, "hash") {
+      Some(base_codec::Json::Str(h)) => h
+      _ => base_codec::json_stringify(x)
+    }
+    if k == key {
+      return heads
+    }
+  }
+  let out = heads.copy()
+  out.push(head)
+  out
+}
+
+/// Whether the lock held of `ws` has the entry of hash `hash` on its chain (its head, or one it went on past).
+fn ClientCore::workspace_lock_has_hash(self : ClientCore, ws : String, hash : String) -> Bool {
+  if hash.length() == 0 {
+    return false
+  }
+  match self.held_lock_of(ws) {
+    Some((_, head, entries, _)) => {
+      if head == hash {
+        return true
+      }
+      let c = native_lock_crypto()
+      for e in entries {
+        if lock_entry_hash(e, c) == hash {
+          return true
+        }
+      }
+      false
+    }
+    None => false
+  }
 }
 
 /// Set where the person's own lock goes once it moved on here (`#pin`'s `keptAs(sub)`: the chain, a JSON list):
@@ -130,6 +282,8 @@ fn ClientCore::keep_person_lock_pinned(self : ClientCore, sub : String) -> Unit 
   if sub.length() == 0 || self.person_lock_entries.length() == 0 {
     return
   }
+  // (the person's own lock moved on: a return waiting on it tried again, `refusedAgain`'s `movedReturnAgain`)
+  self.moved_returns_again()
   self.keep_person_lock_pinned_k(sub, fn(_ : Bool) -> Unit { () })
 }
 
@@ -286,7 +440,7 @@ fn ClientCore::flush_person_write(self : ClientCore, sub : String, w : PersonWri
   w.again = false
   // (what this write writes and was asked under: each answer settled by its own write alone, true only to those who
   // pinned the root it writes)
-  let snap = w.latest.copy()
+  let snap = clone_codec_json_array(w.latest)
   let snap_fp = person_lock_entries_fingerprint(snap)
   let snap_root = person_chain_root(snap)
   let written_root = if w.deleting { "" } else { snap_root }
@@ -317,6 +471,9 @@ fn ClientCore::flush_person_write(self : ClientCore, sub : String, w : PersonWri
     }
     for i in 0..<told.length() {
       (told[i].1)(ok && told[i].0 == written_root)
+    }
+    if ok && !w.again && w.kept {
+      self.self_heal_check_soon()
     }
     // (the next pin's write, or what a pin taken back goes back to on the disk where it is not there, or what was kept
     // beside a lock let go of)
@@ -518,12 +675,19 @@ pub fn ClientCore::personal_lock_notified(self : ClientCore, sub : String, head 
     }
     _ => ()
   }
+  // (the head a POST of this core's is out for, told before its answer: read as it settles, where not pinned by then)
+  if self.lock_echo_mine(sub, PERSONAL_LOCK_PATH, head) {
+    return
+  }
   if self.lock_writes.person_pulling {
-    self.lock_writes.person_again = true
+    // (each head told while it reads looked at again after it: read only where the read did not bring it; one told
+    // again or late, as a POST's echo, never puts another out)
+    self.lock_writes.person_again_heads = lock_heads_with(self.lock_writes.person_again_heads, head)
     return
   }
   self.lock_writes.person_pulling = true
   self.lock_writes.person_again = false
+  self.lock_writes.person_again_heads = []
   self.pull_person_lock(sub)
 }
 
@@ -537,12 +701,22 @@ fn ClientCore::pull_person_lock(self : ClientCore, sub : String, refused : () ->
     if self.account_epoch != epoch {
       return
     }
+    let told = self.lock_writes.person_again_heads
+    self.lock_writes.person_again_heads = []
     if self.lock_writes.person_again && sub == self.membership.effective_sub() {
+      // (asked again with no head said, `personal_pull_cloud`: read again)
       self.lock_writes.person_again = false
       self.pull_person_lock(sub)
     } else {
       self.lock_writes.person_pulling = false
       self.lock_writes.person_again = false
+      // (each head told meanwhile: nothing more where the read brought it; read once more where any is not, the rest
+      // kept for after it)
+      if sub == self.membership.effective_sub() {
+        for h in told {
+          self.personal_lock_notified(sub, h)
+        }
+      }
     }
   }
   let still = fn() -> Bool { self.account_epoch == epoch && sub == self.membership.effective_sub() }

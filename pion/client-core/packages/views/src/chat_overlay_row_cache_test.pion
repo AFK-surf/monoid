@@ -1,0 +1,225 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn overlay_seed(db : sql::Sql, station : String, n : Int) -> Unit {
+  pic_exec(db, "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i<" + n.to_string() + ") " +
+    "INSERT INTO chat(station,id,session,thread,archived,ord,last_active,json) " +
+    "SELECT '" + station + "','c'||i,'c'||i,i,0,i,100,json_object('id','c'||i,'session','c'||i,'thread',i,'title','Original'||i,'lastActiveAt',100) FROM r")
+}
+
+fn overlay_read(db : sql::Sql, memo : RowsMemo, multi : Bool = false, grouped : Bool = false) -> base_codec::Json {
+  let stations = [make_station("w/s0", "s0", "First")]
+  if multi { stations.push(make_station("w/s1", "s1", "Second")) }
+  memo.reset_counters()
+  cab_ok(project_chats(db, "w", stations, 101L, memo, ViewerMarks::new("lin@example.com"),
+    lang="en", filter=ChatFilter::{ ..chat_filter_none(), group_by_project: grouped }))
+}
+
+fn overlay_change(db : sql::Sql, change : String) -> Unit {
+  pic_run(db, "INSERT INTO changing(station,id,json) VALUES('w/s0',1,?) ON CONFLICT(station,id) DO UPDATE SET json=excluded.json",
+    [base_codec::json_str(change)])
+}
+
+fn overlay_archive(db : sql::Sql) -> Unit {
+  overlay_change(db, "{\"kind\":\"chat.archive\",\"id\":\"c1\",\"method\":\"POST\"}")
+}
+
+test "a changing write preserves untouched source rows across a known chat commit" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "overlay-span")
+  overlay_seed(db, "w/s0", 20)
+  overlay_seed(db, "w/s1", 10)
+  let memo = RowsMemo::new()
+  let initial = overlay_read(db, memo, multi=true)
+  assert(base_codec::json_eq(initial, overlay_read(db, RowsMemo::new(), multi=true)))
+  let start = memo.row_gen_to
+  pic_run(db, "INSERT INTO chat(station,id,archived,ord,last_active,json) VALUES('w/other','x',0,1,100,'{\"id\":\"x\"}')")
+  memo.count_commit(Some((start, start + 1L)))
+  memo.row_told("w/other", "x", None, Some(parse_json_or_null("{\"id\":\"x\"}")))
+  overlay_archive(db)
+  memo.invalidate_overlay("w/s0")
+  let at = sh.ran.length()
+  let value = overlay_read(db, memo, multi=true)
+  assert_eq(memo.row_gen_to, start + 1L)
+  assert_eq(memo.rows_reused, 29)
+  assert_eq(memo.json_reads, 0)
+  assert_eq(memo.rows_made, 1)
+  assert_eq(pic_ran(sh, at, "c.json,c.unread"), 0)
+  assert_eq(pic_ran(sh, at, store::sql_chat_window_payloads()), 0)
+  assert(!base_codec::json_eq(initial, value))
+  assert(base_codec::json_eq(value, overlay_read(db, RowsMemo::new(), multi=true)))
+  // A write outside count_commit must still break the interval.
+  pic_run(db, "UPDATE chat SET json=json_set(json,'$.title','Rewritten') WHERE station='w/s1' AND id='c2'")
+  memo.invalidate_overlay("w/s0")
+  let next = overlay_read(db, memo, multi=true)
+  assert(base_codec::json_stringify(next).contains("Rewritten"))
+  assert(base_codec::json_eq(next, overlay_read(db, RowsMemo::new(), multi=true)))
+  sh.dispose()
+}
+
+test "a pinned row is taken as kept with and without its mark in memory" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "overlay-pin")
+  overlay_seed(db, "w/s0", 4)
+  pic_run(db, "UPDATE chat SET pinned_at=90,json=json_set(json,'$.pinned',90) WHERE id='c2'")
+  let read = fn(memo : RowsMemo, pinned : Array[String]) -> base_codec::Json {
+    let marks = ViewerMarks::new("lin@example.com")
+    for id in pinned { marks.set_pin("w/s0", id, Some(90L)) }
+    memo.reset_counters()
+    cab_ok(project_chats(db, "w", [make_station("w/s0", "s0", "First")], 101L, memo, marks, lang="en"))
+  }
+  // The station said its marks as the rows were made.
+  let source = RowsMemo::new()
+  let heard = read(source, ["c2"])
+  source.flush_listed(db)
+  // The app starts again: no mark until the station is heard, which can stay offline.
+  let started = RowsMemo::new()
+  assert(base_codec::json_eq(read(started, []), heard))
+  assert_eq(started.json_reads, 0)
+  assert_eq(started.rows_made, 0)
+  assert_eq(started.rows_reused, 4)
+  // The same mark heard again makes nothing.
+  assert(base_codec::json_eq(read(started, ["c2"]), heard))
+  assert_eq(started.json_reads + started.rows_made, 0)
+  // A mark that the record does not say yet makes its row alone.
+  let moved = RowsMemo::new()
+  assert(!base_codec::json_eq(read(moved, ["c2", "c3"]), heard))
+  assert_eq(moved.json_reads, 1)
+  assert_eq(moved.rows_reused, 3)
+  sh.dispose()
+}
+
+test "only the archive target bypasses kept rows in a cold or warm list" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "overlay-kept")
+  overlay_seed(db, "w/s0", 20)
+  let source = RowsMemo::new()
+  let initial = overlay_read(db, source)
+  source.flush_listed(db)
+  let warm = RowsMemo::new()
+  assert(base_codec::json_eq(initial, overlay_read(db, warm)))
+  assert_eq(warm.json_reads, 0)
+  assert_eq(warm.rows_reused, 20)
+  overlay_archive(db)
+  source.invalidate_overlay("w/s0")
+  warm.invalidate_overlay("w/s0")
+  let expected = overlay_read(db, source)
+  assert(!base_codec::json_eq(initial, expected))
+  for memo in [warm, RowsMemo::new()] {
+    let at = sh.ran.length()
+    let value = overlay_read(db, memo)
+    assert(base_codec::json_eq(value, expected))
+    assert_eq(memo.rows_reused, 19)
+    assert_eq(memo.json_reads, 1)
+    assert_eq(memo.rows_made, 1)
+    assert_eq(pic_ran(sh, at, "JOIN chat_row r ON"), 1)
+    assert_eq(pic_ran(sh, at, store::sql_chat_window_payloads()), 0)
+    assert_eq(memo.pending_listed.length(), 0)
+  }
+  sh.dispose()
+}
+
+test "kept and source rows match id, session, chat, thread and origin thread exactly" {
+  overlay_match_rows(false)
+}
+
+test "kept rows check saved keys while the chat indexes are deferred" {
+  overlay_match_rows(true)
+}
+
+fn overlay_match_rows(deferred : Bool) -> Unit {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "overlay-origin")
+  let indexes = ["chat_session", "chat_thread", "chat_origin_thread"]
+  if deferred {
+    for name in indexes { db.indexes_later.set(name, true) }
+  }
+  overlay_seed(db, "w/s0", 4)
+  pic_run(db, "UPDATE chat SET thread=NULL,json=json_set(json,'$.thread',NULL) WHERE id IN ('c1','c2')")
+  pic_run(db, "UPDATE chat SET origin_thread=77,json=json_set(json,'$.origin',json_object('thread',77)) WHERE id='c1'")
+  pic_run(db, "UPDATE chat SET session='other',json=json_set(json,'$.session','other') WHERE id='c3'")
+  for key in ["\"session\":\"other\"", "\"chat\":\"other\"", "\"id\":\"c3\"", "\"thread\":4", "\"thread\":77"] {
+    pic_run(db, "DELETE FROM changing")
+    pic_run(db, "DELETE FROM chat_row")
+    let source = RowsMemo::new()
+    let initial = overlay_read(db, source)
+    source.flush_listed(db)
+    let warm = RowsMemo::new()
+    assert(base_codec::json_eq(initial, overlay_read(db, warm)))
+    assert_eq(warm.json_reads, 0)
+    overlay_change(db, "{\"kind\":\"chat.rename\",\"title\":\"Changed\"," + key + "}")
+    source.invalidate_overlay("w/s0")
+    warm.invalidate_overlay("w/s0")
+    let value = overlay_read(db, source)
+    assert(base_codec::json_stringify(value).contains("Changed"))
+    assert_eq(source.rows_reused, 3)
+    assert_eq(source.json_reads, 0)
+    for memo in [warm, RowsMemo::new()] {
+      let at = sh.ran.length()
+      assert(base_codec::json_eq(value, overlay_read(db, memo)))
+      if deferred {
+        for name in indexes { assert_eq(pic_ran(sh, at, "INDEXED BY " + name), 0) }
+        assert_eq(pic_ran(sh, at, "SELECT c.station, c.id FROM json_each(?1) AS j CROSS JOIN chat AS c"), 0)
+      }
+      let fallback = deferred && key != "\"id\":\"c3\""
+      assert_eq(pic_ran(sh, at, store::sql_chat_window_payloads()), if fallback { 1 } else { 0 })
+      assert_eq(memo.json_reads, 1)
+      assert_eq(memo.rows_reused, 3)
+      assert_eq(memo.pending_listed.length(), 0)
+    }
+  }
+  sh.dispose()
+}
+
+test "changing rows roll back and never enter the kept list queue" {
+  for grouped in [false,true] {
+    let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+    let db = pic_open(sh, "overlay-life")
+    overlay_seed(db, "w/s0", 2)
+    let memo = RowsMemo::new()
+    let initial = overlay_read(db, memo, grouped=grouped)
+    assert(base_codec::json_eq(initial, overlay_read(db, RowsMemo::new(), grouped=grouped)))
+    let compare = fn() -> base_codec::Json {
+      memo.invalidate_overlay("w/s0")
+      let value = overlay_read(db, memo, grouped=grouped)
+      let cold = RowsMemo::new()
+      assert(base_codec::json_eq(value, overlay_read(db, cold, grouped=grouped)))
+      assert(!cold.pending_listed.contains(memo_key("w/s0","c1")))
+      assert(cold.pending_listed.contains(memo_key("w/s0","c2")))
+      value
+    }
+    for change in [
+      "\"chat.rename\",\"title\":\"Before\"",
+      "\"chat.pin\",\"pinned\":true,\"pinnedAt\":100",
+      "\"chat.archive\",\"method\":\"POST\"",
+      "\"chat.hide\",\"hidden\":true",
+      "\"chat.classify\",\"row\":{\"project\":\"New\"}",
+      "\"decision.dismiss\",\"n\":3",
+      "\"decision.close\",\"seq\":4",
+      "\"session.delete\"",
+    ] {
+      overlay_change(db, "{\"id\":\"c1\",\"kind\":" + change + "}")
+      let value = compare()
+      if change.contains("Before") {
+        assert(base_codec::json_stringify(value).contains("Before"))
+        overlay_change(db, "{\"id\":\"c1\",\"kind\":\"chat.rename\",\"title\":\"After\"}")
+        assert(base_codec::json_stringify(compare()).contains("After"))
+      }
+      pic_run(db, "DELETE FROM changing")
+      memo.invalidate_overlay("w/s0")
+      let restored = overlay_read(db, memo, grouped=grouped)
+      assert(base_codec::json_eq(restored, initial))
+      assert(base_codec::json_eq(restored, overlay_read(db, RowsMemo::new(), grouped=grouped)))
+      assert_eq(memo.json_reads, 0)
+    }
+    overlay_change(db, "{\"id\":\"old\",\"kind\":\"chat.unarchive\",\"restore\":{\"id\":\"old\",\"title\":\"Restored\",\"lastActiveAt\":90}}")
+    memo.invalidate_overlay("w/s0")
+    let restored = overlay_read(db, memo, grouped=grouped)
+    assert(base_codec::json_stringify(restored).contains("Restored"))
+    assert(base_codec::json_eq(restored, overlay_read(db, RowsMemo::new(), grouped=grouped)))
+    sh.dispose()
+  }
+}

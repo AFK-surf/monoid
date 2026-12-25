@@ -2,6 +2,7 @@
 
 fn g5_dl(state : String, err : Option[String]) -> DownloadRow {
   DownloadRow::{
+    purpose: "save",
     id: "d1",
     station: "ws/st",
     kind: "chat",
@@ -22,8 +23,7 @@ fn g5_dl(state : String, err : Option[String]) -> DownloadRow {
 }
 
 fn g5_status(lang : String, state : String, err : Option[String]) -> String {
-  let v = project_downloads([g5_dl(state, err)], [], lang=lang)
-  j_str(j_arr(v, "downloads")[0], "statusText")
+  project_downloads([g5_dl(state, err)], [], lang=lang).downloads.items[0].status_text
 }
 
 test "downloads_view: statusText follows the catalog in five locales" {

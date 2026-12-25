@@ -7,12 +7,10 @@
 
 let PLATFORM_EMAILS_MOST : Int = 2000
 
-struct PlatformEmails {
-  by_user : Map[String, String]
-  order : Array[String]
-}
-
-let PLATFORM_EMAILS : Mutex[PlatformEmails] = Mutex::new(PlatformEmails::{ by_user: Map::new(), order: [] })
+// Keyed by `platform_key`, the oldest let go past `PLATFORM_EMAILS_MOST`; every change under the lock is O(1).
+let PLATFORM_EMAILS : Mutex[station_common::BoundedFifoMap[String]] = Mutex::new(
+  station_common::BoundedFifoMap::new(PLATFORM_EMAILS_MOST),
+)
 
 fn platform_key(connect : String, user : String) -> String { connect + "\u{0}" + user }
 
@@ -22,46 +20,92 @@ pub fn platform_email_put(connect : String, user : String, email : String) -> Un
   if connect == "" || user == "" || e == "" { return }
   let k = platform_key(connect, user)
   let lower = station_common::ascii_lower(e)
-  PLATFORM_EMAILS.with_lock(fn(m : PlatformEmails) -> Unit {
-    if !m.by_user.contains(k) {
-      if m.by_user.length() >= PLATFORM_EMAILS_MOST && m.order.length() > 0 {
-        let oldest = m.order[0]
-        let rest : Array[String] = []
-        for i in 1..<m.order.length() { rest.push(m.order[i]) }
-        m.order.clear()
-        for x in rest { m.order.push(x) }
-        let _ = m.by_user.remove(oldest)
-      }
-      m.order.push(k)
-    }
-    m.by_user.set(k, lower)
-  })
+  PLATFORM_EMAILS.with_lock(fn(m : station_common::BoundedFifoMap[String]) -> Unit { ignore(m.put(k, lower)) })
 }
 
 pub fn platform_email_get(connect : String, user : String) -> Option[String] {
   let k = platform_key(connect, user)
-  PLATFORM_EMAILS.with_lock(fn(m : PlatformEmails) -> Option[String] { m.by_user.get(k) })
+  PLATFORM_EMAILS.with_lock(fn(m : station_common::BoundedFifoMap[String]) -> Option[String] { m.get(k) })
+}
+
+// The users platforms said have `email` (lower-cased), as many as are kept.
+pub fn platform_users_of(email : String) -> Array[String] {
+  if email == "" { return [] }
+  let users = PLATFORM_EMAILS.with_lock(fn(m : station_common::BoundedFifoMap[String]) -> ImmArray[String] {
+    let out : Array[String] = []
+    m.each(fn(k : String, e : String) -> Unit { if e == email { out.push(k.slice(k.index_of("\u{0}") + 1, k.length())) } })
+    out.to_imm()
+  })
+  users.to_array()
+}
+
+// What platform `connect` says of user `user` no longer includes an email (comma/surface.ts `learn`: a person a
+// Task's message names with none): none kept of them.
+pub fn platform_email_forget(connect : String, user : String) -> Unit {
+  let k = platform_key(connect, user)
+  PLATFORM_EMAILS.with_lock(fn(m : station_common::BoundedFifoMap[String]) -> Unit { ignore(m.remove(k)) })
 }
 
 // Every email kept of connect `connect`'s users let go (its description or host changed).
 pub fn platform_emails_drop(connect : String) -> Unit {
   let prefix = connect + "\u{0}"
-  PLATFORM_EMAILS.with_lock(fn(m : PlatformEmails) -> Unit {
-    let kept : Array[String] = []
-    for k in m.order {
-      if k.starts_with(prefix) { let _ = m.by_user.remove(k) } else { kept.push(k) }
-    }
-    m.order.clear()
-    for k in kept { m.order.push(k) }
+  PLATFORM_EMAILS.with_lock(fn(m : station_common::BoundedFifoMap[String]) -> Unit {
+    m.retain(fn(k : String) -> Bool { !k.starts_with(prefix) })
   })
 }
 
-// The email a platform said of a chat's starter (`created_by` `slack:<connect>:<user>`), None where none is known here.
-pub fn platform_starter_email(created_by : String) -> Option[String] {
+// Parses `slack:<connect>:<user>` into `(connect, user)`.
+pub fn parse_platform_starter(created_by : String) -> Option[(String, String)] {
   let by = created_by.trim()
   if !by.starts_with("slack:") { return None }
   let rest = by.slice(6, by.length())
   let sep = rest.index_of(":")
   if sep <= 0 || sep + 1 >= rest.length() { return None }
-  platform_email_get(rest.slice(0, sep), rest.slice(sep + 1, rest.length()))
+  Some((rest.slice(0, sep), rest.slice(sep + 1, rest.length())))
+}
+
+fn is_external_platform_surface(surface : String) -> Bool {
+  let s = surface.trim()
+  s == "feishu" || s.starts_with("feishu:") ||
+  s == "slack" || s.starts_with("slack:") ||
+  s == "group" || s.starts_with("group:") ||
+  s == "telegram" || s.starts_with("telegram:") ||
+  s == "weixin" || s.starts_with("weixin:")
+}
+
+let EXT_SURFACE_FILTER : String = "(t.surface LIKE 'feishu:%' OR t.surface = 'feishu' OR t.surface LIKE 'slack:%' OR t.surface = 'slack' OR t.surface LIKE 'group:%' OR t.surface = 'group' OR t.surface LIKE 'telegram:%' OR t.surface = 'telegram' OR t.surface LIKE 'weixin:%' OR t.surface = 'weixin')"
+
+// Resolves `(connect_id, raw_user)` for a session's `created_by`: standard `slack:<connect>:<user>`, or a legacy bare
+// external-platform user id (no `@`, no `:`) whose session belongs to an external platform thread (`feishu`, `slack`,
+// `group`, `telegram`, `weixin`).
+pub fn session_platform_starter(db : sql_db::Db, session : String, created_by : String) -> Option[(String, String)] {
+  match parse_platform_starter(created_by) {
+    Some(pair) => return Some(pair)
+    None => ()
+  }
+  let raw = created_by.trim()
+  if raw == "" || raw.contains("@") || raw.contains(":") || session == "" { return None }
+  let surf = match db.first(
+    "SELECT t.surface FROM thread_sessions m JOIN threads t ON t.id = m.thread WHERE m.session = ?1 AND " + EXT_SURFACE_FILTER + " ORDER BY m.rowid LIMIT 1",
+    [base_codec::json_str(session)],
+  ) {
+    Ok(Some(r)) => match sql_db::row_val(r, "surface") { Str(s) => s; _ => "" }
+    _ => ""
+  }
+  if !is_external_platform_surface(surf) { return None }
+  let mut cid = match db.first("SELECT connect FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(session)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "connect") { Str(s) => s.trim(); _ => "" }
+    _ => ""
+  }
+  if cid == "" || cid == "chat" || cid == "ember" {
+    cid = match db.first(
+      "SELECT m.connect FROM thread_sessions m JOIN threads t ON t.id = m.thread WHERE m.session = ?1 AND " + EXT_SURFACE_FILTER + " ORDER BY m.rowid LIMIT 1",
+      [base_codec::json_str(session)],
+    ) {
+      Ok(Some(r)) => match sql_db::row_val(r, "connect") { Str(s) => s.trim(); _ => "" }
+      _ => ""
+    }
+  }
+  if cid == "" || cid == "chat" || cid == "ember" { return None }
+  Some((cid, raw))
 }

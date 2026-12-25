@@ -2,7 +2,7 @@
 // - `client/core-ts/test/made-key.test.ts` (all 7 `session`-addressed topics answer a `new:<clientKey>` chat before & after `op.made`)
 // - `client/core-ts/test/station-updates.test.ts` (live `ClientCore` reactive `TestClock` rollover on `stationUpdates`)
 // - `client/core-ts/test/station-os.test.ts` (`keep_os` write-once-on-change & `stations`/`station` `osIcon` vs workspace `emoji`)
-// - `client/core-ts/test/station-words.test.ts` (`shared_row_words` & `station_http_error` `station.<group>.<key>`)
+// - `client/core-ts/test/station-words.test.ts` (`views::normalize_station_chat_row` & `station_http_error` `station.<group>.<key>`)
 // - `client/core-ts/test/features.test.ts` (live `ClientCore` `prefs` topic + `prefs.set` `experimental` switches & `invalid_params`)
 
 import "base_codec"
@@ -238,13 +238,13 @@ test "b6e3 station-os [2],[3]: keep_os writes only on OS change and stations/sta
   // Host reading arrives with Linux 6.8.0 -> kept once; second Linux 6.9.1 reading does not change `stationOs`; Test OS ignored; macOS recorded.
   core.keep_os(ch_st("st1"), Some("Linux 6.8.0"))
   let v1 = store::get_workspace_pref(core.db, CH_WS, "stationOs")
-  core.station_host.touched = false
+  let _ = core.take_host_touched()
   core.keep_os(ch_st("st1"), Some("Linux 6.9.1"))
-  b6e3_mk_must(!core.station_host.touched, "same OS kind Linux 6.9.1 writes nothing")
+  b6e3_mk_must(!core.station_host.host_touched(), "same OS kind Linux 6.9.1 writes nothing")
   core.keep_os(ch_st("st2"), Some("Test OS"))
-  b6e3_mk_must(!core.station_host.touched, "Test OS writes nothing")
+  b6e3_mk_must(!core.station_host.host_touched(), "Test OS writes nothing")
   core.keep_os(ch_st("st2"), Some("macOS 15.2"))
-  b6e3_mk_must(core.station_host.touched, "new OS kind macOS writes once")
+  b6e3_mk_must(core.station_host.touched_stations.contains(ch_st("st2")) && !core.station_host.touched_stations.contains(ch_st("st1")), "new OS kind macOS writes once, its station's alone")
   let kept = match store::get_workspace_pref(core.db, CH_WS, "stationOs") {
     sql::SqlResult::Ok(Some(txt)) => txt
     _ => ""
@@ -271,19 +271,21 @@ test "b6e3 station-os [2],[3]: keep_os writes only on OS change and stations/sta
   )
 }
 
-test "b6e3 station-words [1],[3]: shared_row_words and station_http_error translate station keys in device language" {
-  // Case 1: `shared_row_words`
+test "b6e3 station-words [1],[3]: normalize_station_chat_row and station_http_error translate station keys in device language" {
+  // Case 1: `views::normalize_station_chat_row`: an unnamed own chat is kept titled "" (shown as a new chat)
   let row1 = b6e3_mk_parse("{\"id\":\"k\",\"title\":\"\",\"last\":{\"seq\":1,\"authorKind\":\"person\",\"author\":\"local\",\"authorName\":null,\"text\":\"\",\"quotedOnly\":true}}")
   let named1 = b6e3_mk_parse("{\"thread\":{\"surface\":\"ember\",\"channel\":\"CHAT\",\"title\":null,\"autoTitle\":null},\"firstText\":null,\"channelName\":null}")
-  let w1 = shared_row_words(row1, named1, true, true, "en")
+  let w1 = b6e3_worded(row1, named1, true, true, "en")
   b6e3_mk_must(
-    j_str(w1, "title") == "New chat" &&
+    b6e3_is_str(base_codec::json_get(w1, "title"), "") &&
+    views::chat_row_title(w1, "en") == "New chat" &&
+    views::chat_row_title_with_flag(w1, "zh").1 && views::chat_row_title_with_flag(w1, "zh").0 == views::chat_untitled("zh") &&
     j_str(shared_field(w1, "last"), "authorName") == "Admin" &&
     j_str(shared_field(w1, "last"), "text") == "Quoted a message" &&
     base_codec::json_get(shared_field(w1, "last"), "quotedOnly").is_none(),
-    "shared_row_words ember + quotedOnly + localAdmin: " + base_codec::json_stringify(w1),
+    "normalize_station_chat_row ember + quotedOnly + localAdmin: " + base_codec::json_stringify(w1),
   )
-  let dm = shared_row_words(
+  let dm = b6e3_worded(
     b6e3_mk_parse("{\"title\":\"\"}"),
     b6e3_mk_parse("{\"thread\":{\"surface\":\"slack:T\",\"channel\":\"D1\",\"title\":null,\"autoTitle\":null},\"firstText\":null,\"channelName\":null}"),
     false,
@@ -292,7 +294,7 @@ test "b6e3 station-words [1],[3]: shared_row_words and station_http_error transl
   )
   let dm_k = "station.chat." + "directMessage"
   b6e3_mk_must(j_str(dm, "title") == i18n::tr("en", dm_k) && j_str(dm, "title") == "DM", "Slack DM title: " + j_str(dm, "title"))
-  let first = shared_row_words(
+  let first = b6e3_worded(
     b6e3_mk_parse("{\"title\":\"\"}"),
     b6e3_mk_parse("{\"thread\":{\"surface\":\"slack:T\",\"channel\":\"C1\",\"title\":null,\"autoTitle\":null},\"firstText\":\"<@U1> deploy  it\\nmore\",\"channelName\":null}"),
     false,
@@ -300,7 +302,7 @@ test "b6e3 station-words [1],[3]: shared_row_words and station_http_error transl
     "en",
   )
   b6e3_mk_must(j_str(first, "title") == "deploy it", "Slack firstText title: " + j_str(first, "title"))
-  let plan = shared_row_words(
+  let plan = b6e3_worded(
     b6e3_mk_parse("{\"title\":\"\"}"),
     b6e3_mk_parse("{\"thread\":{\"surface\":\"ember\",\"title\":\" Plan \",\"autoTitle\":null}}"),
     false,
@@ -309,7 +311,7 @@ test "b6e3 station-words [1],[3]: shared_row_words and station_http_error transl
   )
   b6e3_mk_must(j_str(plan, "title") == "Plan", "trimmed thread title")
   let legacy = b6e3_mk_parse("{\"id\":\"k\",\"title\":\"新对话\",\"last\":{\"author\":\"x\",\"authorKind\":\"person\",\"authorName\":\"Ann\",\"text\":\"hi\"}}") // non-ui: legacy fixture
-  let legacy_out = shared_row_words(legacy, base_codec::json_null(), false, false, "en")
+  let legacy_out = b6e3_worded(legacy, base_codec::json_null(), false, false, "en")
   b6e3_mk_must(base_codec::json_stringify(legacy_out) == base_codec::json_stringify(legacy), "legacy worded row unchanged")
 
   // Case 3: `station_http_error` translates `station.<group>.<key>` and preserves plain error strings!
@@ -1255,6 +1257,7 @@ test "b6e3 station-os [4]: the briefs list rows read show a station without a ma
 test "b6e3 pending startup: load_pending_and_changing uses pending_unlisted index and skips listed rows" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("pending-unlisted-startup")
   let opened = match store::open_account_db(s.sh, "pending-unlisted-startup") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.to_string())
@@ -1318,4 +1321,22 @@ test "b6e3 pending startup: load_pending_and_changing uses pending_unlisted inde
   )
   core.stop()
   s.dispose()
+}
+
+fn b6e3_worded(row : base_codec::Json, named : base_codec::Json, quoted_only : Bool, local_admin : Bool, lang : String) -> base_codec::Json {
+  views::normalize_station_chat_row(row, named, quoted_only, local_admin, lang).as_json()
+}
+
+fn b6e3_is_str(v : Option[base_codec::Json], s : String) -> Bool {
+  match v {
+    Some(base_codec::Json::Str(x)) => x == s
+    _ => false
+  }
+}
+
+fn b6e3_is_true(v : Option[base_codec::Json]) -> Bool {
+  match v {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
 }

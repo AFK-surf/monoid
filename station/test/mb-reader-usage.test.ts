@@ -11,12 +11,13 @@ import { pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { Store } from "../src/store/store.ts";
 import { REFERENCE, readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 const I64_MAX = "9223372036854775807";
 const I64_MIN = "-9223372036854775808";
 
-test("the reader reads a session's usage as the worker does", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("the reader reads a session's usage as the worker does", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-usage-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const db = store.db;

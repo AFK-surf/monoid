@@ -1,0 +1,216 @@
+// What a station's overview write keeps of its 80 profiles, step by step on real SQLite (`sqlite_shell`), against
+// the same station written by an older writer in lockstep (its triggers project it), in a database of its own so
+// nothing written there moves what is held here: every part's column and revision, the overview's text and the
+// accounts' rows (`profile_row`) byte for byte, whatever moved: one profile's quota (no `station_part` statement,
+// `station_alerts_gen_sync` kept), profiles added, taken off, reordered,
+// an `id` said twice, none and some again, a profile asked to sign in and signed in again, its counts moved with it,
+// `profiles` not a list, and after a rollback, a write outside and the baselines let go of.
+
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+struct SapStep {
+  part_updates : Int
+  profiles_updates : Int
+  alerts_kept : Bool
+}
+
+fn sap_set(key : String, v : base_codec::Json) -> String {
+  base_codec::json_stringify(base_codec::json_obj([("set", base_codec::json_obj([(key, v)]))]))
+}
+
+/// The reference station written as `ws/a` is now (its triggers project it), and its accounts' rows made of it.
+fn sap_reference(core : ClientCore, refdb : sql::Sql) -> Unit {
+  mt_run(refdb, "UPDATE station SET json = ? WHERE address = 'ws/a' AND kind = 'overview'", params=[base_codec::json_str(owf_kept_text(core))])
+  let _ = kept_profile_rows_made(refdb, "ws/a", sab_key(), "en", present::fm_served, sab_decorate)
+}
+
+fn sap_rows(db : sql::Sql, address : String) -> Option[(String, String)] {
+  match db.all("SELECT " + pir_rows_of("profile_row") + ", profiled FROM profile_row WHERE address = ? AND key = ?", params=[base_codec::json_str(address), base_codec::json_str(sab_key())]) {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => Some((sql::col_text(rs[0], 0), sql::col_text(rs[0], 1)))
+    _ => None
+  }
+}
+
+/// Every part's column and revision of `ws/a` in `db` as of `ws/a` in `refdb`: the profiles' as read (kept slim here,
+/// their profiles of `station_profile`; whole there), each revision kept.
+fn sap_parts_match(db : sql::Sql, refdb : sql::Sql, step : String) -> Unit {
+  for col in ["profiles", "profiled"] {
+    let read = fn(d : sql::Sql) -> Option[String] {
+      match store::station_part_source(d, "ws/a", col) {
+        sql::SqlResult::Ok((text, true)) => text
+        _ => panic("sse apply profiles: " + step + ": " + col + " not kept")
+      }
+    }
+    sab_must(read(db) == read(refdb), step + ": " + col + " read byte for byte")
+    sab_must(pcb_ok(db.all("SELECT 1 FROM station_part_profiles WHERE address = 'ws/a' AND typeof(" + col + "_rev) = 'integer'")).length() == 1, step + ": " + col + " revision")
+  }
+  for cold in [false] {
+    let table = if cold { "station_part_profiles" } else { "station_part" }
+    let cols = if cold { ["profiles", "profiled"] } else { ["part", "row", "chat", "formerly", "software", "connects", "settings", "origin", "alerts", "brief"] }
+    let fields : Array[String] = []
+    for col in cols { fields.push(col + ", " + col + "_rev") }
+    let q = "SELECT " + fields.join(", ") + " FROM " + table + " WHERE address = ?"
+    let mine = match db.all(q, params=[base_codec::json_str(OR_ST)]) {
+      sql::SqlResult::Ok(rs) if rs.length() == 1 => rs[0]
+      _ => panic("sse apply profiles: " + step + ": no " + table)
+    }
+    let theirs = match refdb.all(q, params=[base_codec::json_str("ws/a")]) {
+      sql::SqlResult::Ok(rs) if rs.length() == 1 => rs[0]
+      _ => panic("sse apply profiles: " + step + ": no reference " + table)
+    }
+    for i in 0..<cols.length() {
+      sab_must(sql::col_opt_text(mine, 2 * i) == sql::col_opt_text(theirs, 2 * i), step + ": " + cols[i] + " byte for byte")
+      sab_must(mine[2 * i + 1] is base_codec::Json::Num(_, _) && sql::col_int64(mine, 2 * i + 1) == sql::col_int64(theirs, 2 * i + 1), step + ": " + cols[i] + " revision")
+    }
+  }
+}
+
+/// One event on `ws/a`, then the reference written alike: what it asked of `station_part` and
+/// `station_part_profiles`, whether it kept every workspace's alerts read, and everything kept the same as the
+/// reference's.
+fn sap_step(core : ClientCore, refdb : sql::Sql, sh : sqlite_shell::SqliteShell, what : String, name : String, data : String) -> SapStep {
+  let start = sh.ran.length()
+  let gen = store::station_alerts_gen_sync(core.db)
+  owf_event(core, name, data)
+  let step = SapStep::{
+    part_updates: sqc_count(sh, start, sab_update_part),
+    profiles_updates: sqc_count(sh, start, sab_update_profiles),
+    alerts_kept: store::station_alerts_gen_sync(core.db) == gen,
+  }
+  sap_reference(core, refdb)
+  sap_parts_match(core.db, refdb, what)
+  sab_must(owf_kept_text(core) == base_codec::json_stringify(or_kept(core)), what + ": the overview's text json_stringify's")
+  match (sap_rows(core.db, OR_ST), sap_rows(refdb, "ws/a")) {
+    (Some(mine), Some(theirs)) => {
+      sab_must(mine.0 == theirs.0, what + ": the accounts' rows byte for byte")
+      sab_must(mine.1 == theirs.1 && Some(mine.1) == views::profile_rows_digest(mine.0), what + ": the accounts' rows' digest")
+    }
+    // (none kept here: what is profiled moved while none was kept, as `none` drops it, and nothing read them since;
+    // the reference makes its own each step)
+    (None, _) => ()
+    (Some(_), None) => sab_must(false, what + ": the accounts' rows kept alike")
+  }
+  step
+}
+
+fn sap_alerts(core : ClientCore) -> String {
+  match core.db.all("SELECT alerts FROM station_part WHERE address = ?", params=[base_codec::json_str(OR_ST)]) {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_text(rs[0], 0)
+    _ => ""
+  }
+}
+
+fn sap_connects(core : ClientCore) -> String {
+  match core.db.all("SELECT connects FROM station_part WHERE address = ?", params=[base_codec::json_str(OR_ST)]) {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_text(rs[0], 0)
+    _ => ""
+  }
+}
+
+test "sse apply profiles: what is kept of 80 profiles is the older writer's, byte for byte, whatever moved" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "sap-kept")
+  let ps : Array[base_codec::Json] = []
+  for i in 0..<80 {
+    ps.push(sab_profile(i, i, "ok"))
+  }
+  let refdb = or_core(rt, sh, "sap-refdb").db
+  owf_whole(core, sab_fields(ps))
+  mt_run(refdb, "INSERT INTO station (address, kind, json, confirmed) VALUES ('ws/a', 'overview', ?, 7)", params=[base_codec::json_str(owf_kept_text(core))])
+  let _ = kept_profile_rows_made(core.db, OR_ST, sab_key(), "en", present::fm_served, sab_decorate)
+  sap_reference(core, refdb)
+  sap_parts_match(core.db, refdb, "made whole")
+  // (one profile's quota: the accounts' rows written again, none of `station_part`, the alerts read kept)
+  let _ = sap_step(core, refdb, sh, "first quota", "overview-patch", sab_profiles_patch(oph_profile(5, 90, "ok")))
+  let quota = sap_step(core, refdb, sh, "a quota", "overview-patch", sab_profiles_patch(oph_profile(9, 91, "ok")))
+  sab_must(quota.part_updates == 0, "a quota asked station_part " + quota.part_updates.to_string() + " times")
+  sab_must(quota.profiles_updates == 1, "a quota wrote the profiles' part once")
+  sab_must(quota.alerts_kept, "a quota kept the alerts read")
+  // (counts with it: the hot parts written, connects and alerts left as they project)
+  let counts = base_codec::json_stringify(base_codec::json_obj([
+    ("set", base_codec::json_obj([("counts", base_codec::json_obj([("running", base_codec::json_int(4))]))])),
+    ("profilesPatch", base_codec::json_obj([("set", base_codec::json_arr([oph_profile(11, 92, "ok")]))])),
+  ]))
+  let both = sap_step(core, refdb, sh, "counts and a quota", "overview-patch", counts)
+  sab_must(both.part_updates == 1 && both.alerts_kept, "counts wrote station_part once, its alerts kept")
+  // (asked to sign in, and signed in again: the alerts written, every workspace's read again)
+  let alerts_before = sap_alerts(core)
+  let login = sap_step(core, refdb, sh, "a login asked", "overview-patch", sab_profiles_patch(sab_profile(12, 93, "login")))
+  sab_must(login.part_updates == 1 && !login.alerts_kept && sap_alerts(core) != alerts_before && sap_alerts(core).contains("p-12"), "a login asked wrote the alerts")
+  let quota_login = sap_step(core, refdb, sh, "another's quota while one asked", "overview-patch", sab_profiles_patch(oph_profile(13, 94, "ok")))
+  sab_must(quota_login.part_updates == 0 && quota_login.alerts_kept, "another's quota while one asked kept the alerts")
+  // (its own check written moves what its alert says, `at`; its time alone is held in memory: `overview_tag_test.pion`)
+  let checked_again = sap_step(core, refdb, sh, "asked, checked again", "overview-patch", sab_profiles_patch(oph_profile(12, 94, "login")))
+  sab_must(checked_again.part_updates == 1 && !checked_again.alerts_kept, "asked, checked again wrote the alerts")
+  let ok = sap_step(core, refdb, sh, "signed in again", "overview-patch", sab_profiles_patch(sab_profile(12, 95, "ok")))
+  sab_must(ok.part_updates == 1 && !ok.alerts_kept && sap_alerts(core) == alerts_before, "signed in again wrote the alerts back")
+  // (the list moved: added, taken off, reordered, an id said twice)
+  let cur : Array[base_codec::Json] = []
+  for i in 0..<80 {
+    cur.push(sab_profile(i, i, "ok"))
+  }
+  cur.push(sab_profile(80, 1, "ok"))
+  let _ = sap_step(core, refdb, sh, "one added", "overview-patch", sap_set("profiles", base_codec::json_arr(cur)))
+  let _ = cur.remove(40)
+  let _ = sap_step(core, refdb, sh, "one taken off", "overview-patch", sap_set("profiles", base_codec::json_arr(cur)))
+  let rev : Array[base_codec::Json] = []
+  for i in 0..<cur.length() {
+    rev.push(cur[cur.length() - 1 - i])
+  }
+  let _ = sap_step(core, refdb, sh, "reversed", "overview-patch", sap_set("profiles", base_codec::json_arr(rev)))
+  let twice = rev.copy()
+  twice.push(j_set_field(sab_profile(3, 3, "ok"), "name", base_codec::json_str("Twin")))
+  twice.push(base_codec::json_obj([("name", base_codec::json_str("no id"))]))
+  twice.push(base_codec::json_int(7))
+  let _ = sap_step(core, refdb, sh, "an id said twice", "overview-patch", sap_set("profiles", base_codec::json_arr(twice)))
+  let _ = sap_step(core, refdb, sh, "a quota of one said twice", "overview-patch", sab_profiles_patch(oph_profile(3, 96, "ok")))
+  // (none and some again: whether it says any profile moves its connects)
+  let none = sap_step(core, refdb, sh, "none", "overview-patch", sap_set("profiles", base_codec::json_arr([])))
+  sab_must(none.part_updates == 1 && sap_connects(core).contains("\"profiled\":false"), "none wrote its connects")
+  let some = sap_step(core, refdb, sh, "some again", "overview-patch", sap_set("profiles", base_codec::json_arr(cur)))
+  sab_must(some.part_updates == 1 && sap_connects(core).contains("\"profiled\":true"), "some again wrote its connects")
+  // (the accounts' rows read again, as the list does: kept from here on)
+  let _ = kept_profile_rows_made(core.db, OR_ST, sab_key(), "en", present::fm_served, sab_decorate)
+  sab_must(sap_rows(core.db, OR_ST) is Some(_), "the accounts' rows kept again")
+  // (`profiles` not a list, and a list again)
+  let _ = sap_step(core, refdb, sh, "profiles null", "overview-patch", sap_set("profiles", base_codec::json_null()))
+  let _ = sap_step(core, refdb, sh, "profiles an object", "overview-patch", sap_set("profiles", base_codec::json_obj([("p-1", sab_profile(1, 1, "ok"))])))
+  let _ = sap_step(core, refdb, sh, "a list again", "overview-patch", sap_set("profiles", base_codec::json_arr(cur)))
+  let _ = sap_step(core, refdb, sh, "a quota after", "overview-patch", sab_profiles_patch(oph_profile(7, 97, "ok")))
+  // (an overview told whole, one profile moved)
+  let kept_fs = match or_kept(core) {
+    base_codec::Json::Obj(fs) => fs
+    _ => panic("sse apply profiles: the overview kept is not an object")
+  }
+  let told : Array[(String, base_codec::Json)] = []
+  for f in kept_fs {
+    match f.1 {
+      base_codec::Json::Arr(ps) if f.0 == "profiles" => {
+        let next = ps.copy()
+        next[2] = oph_profile(2, 98, "ok")
+        told.push(("profiles", base_codec::json_arr(next)))
+      }
+      _ => told.push(f)
+    }
+  }
+  let whole = sap_step(core, refdb, sh, "told whole", "overview", base_codec::json_stringify(base_codec::json_obj(told)))
+  sab_must(whole.part_updates == 0, "told whole, one quota moved, asked station_part " + whole.part_updates.to_string() + " times")
+  // (a rollback, the older writer's write, the parts written outside, the baselines let go of: each made alike)
+  owf_roll_back(core)
+  let _ = sap_step(core, refdb, sh, "after a rollback", "overview-patch", sab_profiles_patch(oph_profile(8, 99, "ok")))
+  outside_name(core)
+  let _ = sap_step(core, refdb, sh, "after the older writer's", "overview-patch", sab_profiles_patch(oph_profile(8, 100, "ok")))
+  mt_run(core.db, "UPDATE profile_row SET rows = rows WHERE address = 'ws/a'")
+  let _ = sap_step(core, refdb, sh, "after the rows written outside", "overview-patch", sab_profiles_patch(oph_profile(8, 101, "ok")))
+  core.events.clear_overview_baselines(clear_disk=false)
+  let _ = sap_step(core, refdb, sh, "after the baselines let go of", "overview-patch", sab_profiles_patch(sab_profile(8, 102, "login")))
+  let _ = sap_step(core, refdb, sh, "a quota after that", "overview-patch", sab_profiles_patch(sab_profile(8, 103, "login")))
+  sh.dispose()
+}

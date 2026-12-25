@@ -1,0 +1,450 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+test "cold preferences read one workspace once, including missing keys and deferred positions" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = wpk_core(rt, sh, "pref-bounded")
+  let db = core.db
+  wpk_ok(store::put_workspace_pref(db, "other", wpk_key(0), "other"), "second workspace")
+  db.invalidate_caches()
+  let keys : Array[String] = []
+  for i in 0..<33 { keys.push(wpk_key(i)) }
+  let start = sh.ran.length()
+  wpk_ok(store::preload_workspace_prefs(db, "ws", keys), "cold batch")
+  wpk_ok(store::preload_workspace_prefs(db, "ws", keys), "hot batch")
+  for i in 0..<33 {
+    let expected = if i < WPK_KEYS { Some("\"v" + i.to_string() + "\"") } else { None }
+    wpk_must(wpk_ok(store::get_workspace_pref(db, "ws", wpk_key(i)), "cold") == expected, "mixed keys")
+  }
+  wpk_must(sbs_count(sh, start, store::sql_pref_many()) == 1 && sbs_count(sh, start, store::sql_pref_get()) == 0, "one preload")
+  wpk_must(wpk_ok(store::get_workspace_pref(db, "other", wpk_key(0)), "other") == Some("other"), "isolated")
+  wpk_hold(core, rt, "af.1")
+  let held = sh.ran.length()
+  wpk_ok(store::preload_workspace_prefs(db, "ws", [store::heard_pref_key("ws/a")]), "pending")
+  // (whether the station's mark stands, which the commit needs: read here once, not there)
+  wpk_must(sh.ran.length() == held + 1, "the mark read once")
+  wpk_must(store::heard_read(db, "ws", "ws/a") == Some("af.1"), "pending wins")
+  wpk_ok(db.flush_soon(), "commit held position")
+  wpk_ok(store::put_workspace_pref(db, "ws", "extra", "x"), "write")
+  wpk_ok(store::delete_workspace_pref(db, "ws", "extra"), "delete")
+  let warm = sh.ran.length()
+  wpk_must(wpk_ok(store::get_workspace_pref(db, "ws", wpk_key(32)), "absent") == None && sh.ran.length() == warm, "missing key kept across writes")
+  wpk_hold(core, rt, "af.2")
+  sh.fail_commits = 1
+  wpk_must(db.flush_soon() is sql::SqlResult::Err(_), "rollback")
+  wpk_must(store::heard_read(db, "ws", "ws/a") == Some("af.1"), "lost batch no longer visible")
+  let _ = wpk_ok(db.run("DELETE FROM workspace_pref WHERE workspace = ?", params=[base_codec::json_str("ws")]), "raw delete")
+  wpk_must(wpk_ok(store::get_workspace_pref(db, "ws", wpk_key(0)), "deleted") == None, "raw delete invalidated")
+  sh.dispose()
+}
+
+test "explicit preload reads only requested rows and keeps points independent of workspace size" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = or_core(rt, sh, "pref-large").db
+  let keys : Array[String] = []
+  for i in 0..<260 {
+    let k = wpk_key(i)
+    wpk_ok(store::put_workspace_pref(db, "large", k, k), "seed")
+    if i < 16 { keys.push(k) }
+  }
+  db.invalidate_caches()
+  let start = sh.ran.length()
+  wpk_ok(store::preload_workspace_prefs(db, "large", keys), "16")
+  for k in keys {
+    wpk_must(wpk_ok(store::get_workspace_pref(db, "large", k), "hot") == Some(k), "requested")
+  }
+  wpk_must(sh.ran.length() == start + 1, "only one batch")
+  for i in 255..<260 {
+    wpk_must(wpk_ok(store::get_workspace_pref(db, "large", wpk_key(i)), "tail") == Some(wpk_key(i)), "point")
+  }
+  wpk_must(sbs_count(sh, start, store::sql_pref_get()) == 5, "no other row loaded")
+  sh.dispose()
+}
+
+test "pref batches deduplicate before chunking, publish atomically and respect handle state" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = or_core(rt, sh, "pref-chunks").db
+  let keys : Array[String] = []
+  for i in 0..<201 { keys.push(wpk_key(i)); keys.push(wpk_key(i)) }
+  wpk_ok(store::put_workspace_pref(db, "chunk", wpk_key(0), "v"), "seed")
+  db.invalidate_caches()
+  let mut reads = 0
+  let failed = db.with_read_trace(fn(q : String) -> Unit {
+    if q == store::sql_pref_many() {
+      reads += 1
+      if reads == 2 { sh.refuse.set("sql.all", "chunk failed") }
+    }
+  }, fn() { store::preload_workspace_prefs(db, "chunk", keys) })
+  sh.refuse.clear()
+  wpk_must(failed is sql::SqlResult::Err(_), "second chunk error")
+  let retry = sh.ran.length()
+  wpk_ok(store::preload_workspace_prefs(db, "chunk", keys), "retry")
+  wpk_ok(store::preload_workspace_prefs(db, "chunk", keys), "hot")
+  wpk_must(wpk_ok(store::get_workspace_pref(db, "chunk", wpk_key(0)), "read") == Some("v"), "present")
+  wpk_must(sh.ran.length() == retry + 2 && sbs_count(sh, retry, store::sql_pref_many()) == 2, "no partial cache")
+  db.invalidate_caches()
+  let _ = db.with_read_trace(fn(_q : String) -> Unit { db.invalidate_caches() }, fn() { store::preload_workspace_prefs(db, "chunk", [wpk_key(0)]) })
+  let changed = sh.ran.length()
+  let _ = wpk_ok(store::get_workspace_pref(db, "chunk", wpk_key(0)), "generation changed")
+  wpk_must(sh.ran.length() == changed + 1, "changed generation discarded")
+  db.set_read_only(true)
+  let ro = sh.ran.length()
+  wpk_ok(store::preload_workspace_prefs(db, "chunk", keys), "read only")
+  wpk_must(sh.ran.length() == ro, "read only skipped")
+  db.set_read_only(false)
+  db.verified_tables.remove("station_fit")
+  let untrusted = sh.ran.length()
+  wpk_ok(store::preload_workspace_prefs(db, "chunk", keys), "untrusted")
+  wpk_must(sh.ran.length() == untrusted, "untrusted skipped")
+  db.close()
+  wpk_ok(store::preload_workspace_prefs(db, "chunk", keys), "closed")
+  sh.dispose()
+}
+
+test "metadata follows writes, rollback, raw SQL and handle lifetime" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = or_core(rt, sh, "pref-meta").db
+  let key = "meta-test"
+  wpk_ok(store::put_meta(db, key, "before"), "put")
+  db.invalidate_caches()
+  let start = sh.ran.length()
+  for i in 0..<20 {
+    wpk_must(wpk_ok(store::get_meta(db, key), "get") == Some("before"), i.to_string())
+  }
+  wpk_must(sbs_count(sh, start, store::sql_meta_get()) == 1, "one metadata read")
+  let failed = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let _ = b.run("UPDATE meta SET value = 'raw' WHERE key = 'meta-test'")
+    wpk_must(wpk_ok(store::get_meta(db, key), "raw") == Some("raw"), "raw update")
+    wpk_ok(store::delete_meta(db, key), "delete")
+    wpk_must(wpk_ok(store::get_meta(db, key), "deleted") == None, "delete visible")
+    b.run("INSERT INTO no_such_table (x) VALUES (1)")
+  })
+  wpk_must(failed is sql::SqlResult::Err(_), "failed burst")
+  wpk_must(wpk_ok(store::get_meta(db, key), "restored") == Some("before"), "rollback")
+  db.set_read_only(true)
+  let ro = sh.ran.length()
+  for i in 0..<2 {
+    let _ = wpk_ok(store::get_meta(db, key), i.to_string())
+    let _ = wpk_ok(store::get_workspace_pref(db, "ws", key), "read only")
+  }
+  wpk_must(sbs_count(sh, ro, store::sql_meta_get()) == 2 && sbs_count(sh, ro, store::sql_pref_get()) == 2, "uncached")
+  db.set_read_only(false)
+  sh.refuse.set("sql.all", "refused")
+  wpk_must(store::get_meta(db, key) is sql::SqlResult::Err(_), "error")
+  sh.refuse.clear()
+  wpk_must(wpk_ok(store::get_meta(db, key), "retry") == Some("before"), "error never cached")
+  db.close()
+  let _ = store::get_meta(db, key)
+  let _ = store::get_workspace_pref(db, "ws", key)
+  wpk_must(db.row_caches.length() == 0, "closed")
+  sh.dispose()
+}
+
+test "chat projection skips only a proved first miss and keeps moved thread IDs" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, sh, "chat-first-miss", 0)
+  let db = core.db
+  db.verified_tables.remove("station_fit")
+  for i in 0..<2 {
+    let start = sh.ran.length()
+    let _ = co_chat(core, 7)
+    cd_must(sbs_count(sh, start, store::sql_moved_by_thread()) == 1, "one lookup per projection " + i.to_string())
+  }
+  let misses : Array[Bool] = []
+  let _ = core.resolve_consistent_chat_target_with_miss(CO_ST, Some(7), Some(""), Some(misses))
+  cd_must(misses.length() == 0, "empty session did not query")
+  let _ = store::resolve_chat_now(db, CO_ST, "parent-0", checked=Some(fn(_st : String, _key : String, _th : Option[Int]) -> Bool { false }), out_first_miss=Some(misses))
+  cd_must(misses.length() == 0, "refused first hop")
+  sh.refuse.set("sql.all", "moved failed")
+  let _ = core.resolve_consistent_chat_target_with_miss(CO_ST, Some(7), None, Some(misses))
+  cd_must(misses.length() == 0, "error is not a miss")
+  let failed = views::project_chat_by_params(db, CO_ST, Some(7), None, false, "", 0L, moved_resolved=misses.length() == 1)
+  cd_must(failed is sql::SqlResult::Err(_), "projection propagates the read error")
+  sh.refuse.clear()
+  let _ = wpk_ok(store::put_moved(db, "ws/b", "parent-0", Some(store::MovedTo::{ station: CO_ST, thread: Some(70), there: Some(7), at: Some(1L), came: false })), "moved")
+  let _ = core.resolve_consistent_chat_target_with_miss("ws/b", Some(70), None, Some(misses))
+  cd_must(misses.length() == 0, "move is not a miss")
+  let v = wpk_ok(views::project_chat_by_params(db, "ws/b", Some(70), None, false, "", 0L), "project moved")
+  let thread = base_codec::json_get(v, "thread").unwrap_or(base_codec::json_null())
+  cd_must(base_codec::json_stringify(base_codec::json_get(thread, "id").unwrap_or(base_codec::json_null())) == "70", "origin thread")
+  sh.dispose()
+}
+
+test "metadata bursts keep unrelated rows and forget uncommitted changes on rollback" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = or_core(rt, sh, "meta-burst").db
+  wpk_ok(store::put_meta(db, "other", "held"), "other")
+  wpk_ok(store::put_meta(db, "old", "remove"), "old")
+  wpk_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    wpk_ok(store::put_meta_in_burst(b, "new", "one"), "insert")
+    store::delete_meta_in_burst(b, "old")
+  }), "commit")
+  let start = sh.ran.length()
+  wpk_must(wpk_ok(store::get_meta(db, "other"), "other") == Some("held"), "other survives")
+  wpk_must(wpk_ok(store::get_meta(db, "new"), "new") == Some("one"), "inserted")
+  wpk_must(wpk_ok(store::get_meta(db, "old"), "old") == None && sh.ran.length() == start, "all three cached")
+  let failed = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    wpk_ok(store::put_meta_in_burst(b, "old", "two"), "restore")
+    wpk_ok(store::delete_meta_in_burst(b, "new"), "delete")
+    b.run("INSERT INTO no_such_table (x) VALUES (1)")
+  })
+  wpk_must(failed is sql::SqlResult::Err(_), "aborted")
+  let after = sh.ran.length()
+  wpk_must(wpk_ok(store::get_meta(db, "new"), "restored") == Some("one"), "delete rolled back")
+  wpk_must(wpk_ok(store::get_meta(db, "old"), "absent") == None, "insert rolled back")
+  wpk_must(sbs_count(sh, after, store::sql_meta_get()) == 2, "read both again")
+  sh.dispose()
+}
+
+test "chats.window warms its workspace once and startup supplies the same keys" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, sh, "pref-window", 0)
+  let params = base_codec::json_obj([("scope", base_codec::json_str(CO_WS)), ("rows", base_codec::json_int(50))])
+  core.db.invalidate_caches()
+  let start = sh.ran.length()
+  let _ = core.call_chats_window_told(1L, params)
+  wpk_must(sbs_count(sh, start, store::sql_pref_many()) == 1, "one cold batch")
+  let warm = sh.ran.length()
+  let _ = core.call_chats_window_told(2L, params)
+  for k in workspace_start_keys() {
+    let _ = wpk_ok(store::get_workspace_pref(core.db, CO_WS, k), "window")
+  }
+  wpk_must(sbs_count(sh, warm, store::sql_pref_get()) == 0 && sbs_count(sh, warm, store::sql_pref_many()) == 0, "hot")
+  sh.dispose()
+}
+
+test "workspace startup probes the composite preference index without a sort" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = or_core(rt, sh, "pref-plan").db
+  let details : Array[String] = []
+  for r in wpk_ok(db.all("EXPLAIN QUERY PLAN " + store::sql_pref_many_workspaces(), params=[base_codec::json_str("{\"ws\":[\"vault\"]}")]), "plan") {
+    details.push(sql::col_text(r, 3))
+  }
+  let plan = details.join("\n")
+  wpk_must((plan.contains("SEARCH m USING INDEX") || plan.contains("SEARCH m USING PRIMARY KEY")) && plan.contains("workspace=? AND key=?") && !plan.contains("SCAN m") && !plan.contains("USE TEMP B-TREE"), plan)
+  sh.dispose()
+}
+
+test "workspace startup warms seven station workspaces and six without stations together" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = or_core(rt, sh, "pref-start").db
+  let groups : Map[String, Array[String]] = Map::new()
+  let reads : Map[String, Array[String]] = Map::new()
+  for i in 0..<13 {
+    let ws = "w\"" + i.to_string()
+    let keys = if i < 7 { workspace_start_keys() } else { workspace_marks_start_keys() }
+    let wanted = ["inboxHandledSystem", "inboxState", "vault"]
+    if i < 7 {
+      for k in ["gitIdentityPrefs", "choice:folderOrder", "choice:arcTopOrder", "sidebarOrder"] { wanted.push(k) }
+      for suffix in ["/a", "/b"] {
+        for k in [store::heard_pref_key(ws + suffix), "memberships:" + ws + suffix] {
+          keys.push(k)
+          wanted.push(k)
+        }
+      }
+    }
+    groups.set(ws, keys)
+    reads.set(ws, wanted)
+    for k in wanted {
+      if k != "sidebarOrder" {
+        wpk_ok(store::put_workspace_pref(db, ws, k, ws + k), "seed")
+      }
+    }
+  }
+  db.invalidate_caches()
+  let start = sh.ran.length()
+  wpk_ok(store::preload_workspace_prefs_many(db, groups), "startup")
+  wpk_must(sbs_count(sh, start, store::sql_pref_many_workspaces()) == 1 && sh.ran.length() == start + 1, "one batch")
+  let warm = sh.ran.length()
+  for ws in reads.keys() {
+    for k in reads.get(ws).unwrap_or([]) {
+      let expected = if k == "sidebarOrder" { None } else { Some(ws + k) }
+      wpk_must(wpk_ok(store::get_workspace_pref(db, ws, k), k) == expected, ws + k)
+    }
+  }
+  wpk_ok(store::preload_workspace_prefs_many(db, groups), "hot")
+  wpk_must(sh.ran.length() == warm, "no point or repeated batch reads")
+  sh.dispose()
+}
+
+test "workspace startup publishes all chunks at one generation on a trusted handle" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = or_core(rt, sh, "pref-atomic").db
+  let groups : Map[String, Array[String]] = Map::new()
+  let keys : Array[String] = []
+  let other : Array[String] = []
+  for i in 0..<257 {
+    keys.push(wpk_key(i))
+    keys.push(wpk_key(i))
+    if i < 256 { other.push(wpk_key(i)) }
+  }
+  groups.set("ws2", other)
+  groups.set("ws", keys)
+  wpk_ok(store::put_workspace_pref(db, "ws", wpk_key(0), "v"), "seed")
+  db.invalidate_caches()
+  let mut reads = 0
+  let failed = db.with_read_trace(fn(q : String) -> Unit {
+    if q == store::sql_pref_many_workspaces() {
+      reads += 1
+      if reads == 2 { sh.refuse.set("sql.all", "second chunk") }
+    }
+  }, fn() { store::preload_workspace_prefs_many(db, groups) })
+  sh.refuse.clear()
+  wpk_must(failed is sql::SqlResult::Err(_) && reads == 2, "failure")
+  let retry = sh.ran.length()
+  wpk_ok(store::preload_workspace_prefs_many(db, groups), "retry")
+  wpk_must(sbs_count(sh, retry, store::sql_pref_many_workspaces()) == 2, "nothing published early")
+  let _ = wpk_ok(db.run("DELETE FROM workspace_pref WHERE workspace = 'ws'"), "delete")
+  wpk_must(wpk_ok(store::get_workspace_pref(db, "ws", wpk_key(0)), "deleted") == None, "raw delete")
+  db.invalidate_caches()
+  let _ = db.with_read_trace(fn(_q : String) -> Unit { db.invalidate_caches() }, fn() { store::preload_workspace_prefs_many(db, groups) })
+  let changed = sh.ran.length()
+  let _ = wpk_ok(store::get_workspace_pref(db, "ws", wpk_key(0)), "point")
+  wpk_must(sbs_count(sh, changed, store::sql_pref_get()) == 1, "discarded after generation change")
+  db.set_read_only(true)
+  let ro = sh.ran.length()
+  wpk_ok(store::preload_workspace_prefs_many(db, groups), "read only")
+  wpk_must(sh.ran.length() == ro, "read only skipped")
+  db.set_read_only(false)
+  db.verified_tables.remove("station_fit")
+  let untrusted = sh.ran.length()
+  wpk_ok(store::preload_workspace_prefs_many(db, groups), "untrusted")
+  wpk_must(sh.ran.length() == untrusted, "untrusted skipped")
+  db.close()
+  let closed = sh.ran.length()
+  wpk_ok(store::preload_workspace_prefs_many(db, groups), "closed")
+  wpk_must(sh.ran.length() == closed && db.row_caches.length() == 0, "closed skipped")
+  sh.dispose()
+}
+
+test "workspace startup respects deferred positions and mirrors through rollback" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = wpk_core(rt, sh, "pref-deferred")
+  let db = core.db
+  wpk_ok(store::put_workspace_pref(db, "other", "links", "3"), "other")
+  db.invalidate_caches()
+  wpk_ok(store::put_workspace_pref(db, "ws", "links", "1"), "old")
+  wpk_hold(core, rt, "af.1")
+  wpk_ok(core.put_workspace_pref_soon_staged("ws", "links", "2"), "stage")
+  let groups : Map[String, Array[String]] = Map::new()
+  groups.set("ws", ["links", store::heard_pref_key("ws/a")])
+  let start = sh.ran.length()
+  wpk_ok(store::preload_workspace_prefs_many(db, groups), "pending")
+  wpk_must(sbs_count(sh, start, store::sql_pref_many()) == 1 && sh.ran.length() == start + 1, "the mirror skipped, the station's mark read")
+  groups.set("other", ["links"])
+  let start = sh.ran.length()
+  wpk_ok(store::preload_workspace_prefs_many(db, groups), "only other cold")
+  wpk_must(sbs_count(sh, start, store::sql_pref_many()) == 1 && sh.ran.length() == start + 1, "both pending keys skipped across workspaces")
+  wpk_must(wpk_ok(store::get_workspace_pref(db, "other", "links"), "other") == Some("3"), "other row visible")
+  wpk_must(store::heard_read(db, "ws", "ws/a") == Some("af.1") && wpk_ok(store::get_workspace_pref(db, "ws", "links"), "mirror") == Some("2"), "pending visible")
+  sh.fail_commits = 1
+  wpk_must(db.flush_soon() is sql::SqlResult::Err(_), "rollback")
+  wpk_ok(store::preload_workspace_prefs_many(db, groups), "restore")
+  wpk_must(wpk_ok(store::get_workspace_pref(db, "other", "links"), "other restored") == Some("3"), "other row survives rollback")
+  wpk_must(wpk_ok(store::get_workspace_pref(db, "ws", "links"), "restored") == Some("1") && store::heard_read(db, "ws", "ws/a").is_none(), "rolled back")
+  sh.dispose()
+}
+
+test "workspace startup reserves point read capacity across repeated oversized batches" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = or_core(rt, sh, "pref-limit").db
+  let groups : Map[String, Array[String]] = Map::new()
+  let keys : Array[String] = []
+  for i in 0..<35 { keys.push(wpk_key(i)) }
+  for i in 0..<40 { groups.set((100 + i).to_string(), keys) }
+  wpk_ok(store::put_workspace_pref(db, "139", keys[0], "tail"), "tail")
+  db.invalidate_caches()
+  let _ = wpk_ok(store::get_workspace_pref(db, "prior", "key"), "prior")
+  wpk_ok(store::preload_workspace_prefs_many(db, groups), "oversized")
+  let warm = sh.ran.length()
+  wpk_ok(store::preload_workspace_prefs_many(db, groups), "repeat")
+  let _ = wpk_ok(store::get_workspace_pref(db, "prior", "key"), "retained")
+  for k in keys { let _ = wpk_ok(store::get_workspace_pref(db, "100", k), "first") }
+  let _ = wpk_ok(store::get_workspace_pref(db, "125", keys[19]), "last warm")
+  wpk_must(sh.ran.length() == warm, "prior and first 895 retained")
+  let _ = wpk_ok(store::get_workspace_pref(db, "125", keys[20]), "first cold")
+  wpk_must(wpk_ok(store::get_workspace_pref(db, "139", keys[0]), "tail") == Some("tail"), "fallback")
+  wpk_must(sbs_count(sh, warm, store::sql_pref_get()) == 2, "two points")
+  sh.dispose()
+}
+
+test "workspace startup uses one statement for up to four hundred distinct keys" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = or_core(rt, sh, "pref-scale").db
+  let groups : Map[String, Array[String]] = Map::new()
+  for n in [1, 8, 32, 128, 400] {
+    let keys : Array[String] = []
+    for i in 0..<n { keys.push(wpk_key(i)) }
+    groups.clear()
+    groups.set("ws", keys)
+    wpk_ok(store::put_workspace_pref(db, "ws", keys[n - 1], "last"), "seed")
+    db.invalidate_caches()
+    let start = sh.ran.length()
+    wpk_ok(store::preload_workspace_prefs_many(db, groups), "scale")
+    wpk_must(wpk_ok(store::get_workspace_pref(db, "ws", keys[n - 1]), "last") == Some("last"), "last key")
+    wpk_must(sh.ran.length() == start + 1 && sbs_count(sh, start, store::sql_pref_many()) == 1, n.to_string())
+    groups.set("other", ["extra"])
+    db.invalidate_caches()
+    let cross = sh.ran.length()
+    wpk_ok(store::preload_workspace_prefs_many(db, groups), "cross")
+    wpk_must(wpk_ok(store::get_workspace_pref(db, "other", "extra"), "missing") == None, "other workspace")
+    wpk_must(wpk_ok(store::get_workspace_pref(db, "ws", keys[n - 1]), "present") == Some("last"), "last key")
+    wpk_must(sh.ran.length() == cross + 1 && sbs_count(sh, cross, store::sql_pref_many_workspaces()) == 1, n.to_string())
+  }
+  sh.dispose()
+}
+
+test "startup reads the inbox's rows in the same statement as the preferences, and a write since is read anew" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let seeded = or_core(rt, sh, "pref-inbox").db
+  let row = fn(ws : String, json : String) -> store::InboxItemRow { store::InboxItemRow::{ sub: "u", kind: "kept", key: "k\"\u{0}" + ws, json } }
+  for ws in ["w1", "w2"] {
+    wpk_ok(store::inbox_items_write(sql::Burst::in_step(seeded), ws, "u", [row(ws, "{\"at\":1}")], [], true), "seed")
+  }
+  seeded.close()
+  let db = wpk_ok(store::open_account_db(sh.sh, "pref-inbox"), "reopen").db
+  let read = fn(ws : String) -> String {
+    let out : Array[String] = []
+    for r in wpk_ok(store::inbox_items_read(db, ws), ws) { out.push([r.sub, r.kind, r.key, base_codec::json_stringify(r.json)].join("|")) }
+    out.join("\n")
+  }
+  let expected = fn(ws : String, at : Int) -> String { "u|kept|k\"\u{0}" + ws + "|{\"at\":" + at.to_string() + "}" }
+  for many in [true, false] {
+    db.invalidate_caches()
+    let at = sh.ran.length()
+    if many {
+      let groups : Map[String, Array[String]] = Map::new()
+      for ws in ["w1", "w2", "w3"] { groups.set(ws, workspace_start_keys()) }
+      wpk_ok(store::preload_workspace_prefs_many(db, groups), "many")
+    } else {
+      for ws in ["w1"] { wpk_ok(store::preload_workspace_prefs(db, ws, workspace_start_keys()), "one") }
+    }
+    wpk_must(sh.ran.length() == at + 1, "one statement")
+    wpk_must(read("w1") == expected("w1", 1), "handed on: " + read("w1"))
+    if many { wpk_must(read("w2") == expected("w2", 1) && read("w3") == "", "each workspace its own") }
+    if many { wpk_must(sh.ran.length() == at + 2, "w1 read once more alone, taken before: " + (sh.ran.length() - at).to_string()) }
+  }
+  db.invalidate_caches()
+  wpk_ok(store::preload_workspace_prefs(db, "w1", workspace_start_keys()), "again")
+  wpk_ok(store::inbox_items_write(sql::Burst::in_step(db), "w1", "u", [row("w1", "{\"at\":2}")], [], false), "written")
+  wpk_must(read("w1") == expected("w1", 2), "read anew")
+  sh.dispose()
+}

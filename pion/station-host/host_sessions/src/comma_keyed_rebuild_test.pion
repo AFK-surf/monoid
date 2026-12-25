@@ -144,23 +144,25 @@ test "comma-keyed: a station of two workspaces tells and builds nothing of one f
 }
 
 test "comma-keyed: a telling a newer one takes over while in flight, or that failed, is said by the newer: its chats, or any chat" {
-  let mk = fn(ts : Array[Int], whole : Bool) -> ChatsMoved {
-    let m = ChatsMoved::new()
-    for t in ts { m.threads.set(t.to_string(), base_codec::json_int(t)) }
-    m.whole = whole
-    m
-  }
-  // (telling 2 begins while telling 1 is in flight: none took it yet, its tries not spent)
-  let a = notify_told_keys(mk([2], false), mk([1], false), 2, 0, -1)
-  debug_assert(a.threads.length() == 2 && a.threads.get("1") is Some(_) && !a.whole, "the newer says both tellings' chats")
-  let b = notify_told_keys(mk([2], false), mk([], true), 2, 0, -1)
-  debug_assert(b.whole, "the one before said any chat: so does the newer")
-  let c = notify_told_keys(mk([2], false), mk([1], false), 2, 1, -1)
-  debug_assert(c.threads.length() == 1 && !c.whole, "one every station took is not said again")
-  let d = notify_told_keys(mk([2], false), mk([1], false), 2, 0, 1)
-  debug_assert(d.whole, "one whose tries were spent: any chat")
-  let e = notify_told_keys(mk([2], false), mk([1], false), 1, 0, -1)
-  debug_assert(e.threads.length() == 1 && !e.whole, "the first telling says what moved alone")
+  // (telling 2 begins while telling 1 is in flight: what p1 did not take yet goes with the newer, to p1 alone)
+  let tr = PeerNotifyTracker::new()
+  let cur = AtomicInt::new(1)
+  notify_round(tr, ["ws"], nt_deltas([1], false), cur, 1, [1L], fn(_ws : String) -> Option[Array[String]] { Some(["p1", "p2"]) }, notify_message,
+    fn(t : Array[NotifyTarget]) -> Array[Bool] { let _ = cur.fetch_add(1); [false, true] }, fn(_ms : Int64) -> Bool { true })
+  nt_is(nt_tell(tr, cur, [2], false, Some(["p1", "p2"]), []), ["p1=[1,2]", "p2=[2]"], "the newer says both tellings' chats to the one that did not take it")
+  // A telling of any chat taken over: any chat to it.
+  let w = PeerNotifyTracker::new()
+  let c2 = AtomicInt::new(1)
+  let any : Map[String, WsNotifyDelta] = Map::new()
+  any.set("ws", WsNotifyDelta::{ told: { let p = PeerNotifyPending::new(); p.moved.take_whole(); p }, active: None })
+  notify_round(w, ["ws"], any, c2, 1, [1L], fn(_ws : String) -> Option[Array[String]] { Some(["p1"]) }, notify_message,
+    fn(_t : Array[NotifyTarget]) -> Array[Bool] { let _ = c2.fetch_add(1); [false] }, fn(_ms : Int64) -> Bool { true })
+  nt_is(nt_tell(w, c2, [2], false, Some(["p1"]), []), ["p1=any"], "the one before said any chat: so does the newer")
+  // One every station took is not said again; one whose tries were spent, any chat to that station.
+  let s = PeerNotifyTracker::new()
+  let c3 = AtomicInt::new(0)
+  let _ = nt_tell(s, c3, [1], false, Some(["p1", "p2"]), ["p2"])
+  nt_is(nt_tell(s, c3, [2], false, Some(["p1", "p2"]), []), ["p1=[2]", "p2=any"], "p1 took it: what moved since; p2's tries spent: any chat")
 }
 
 fn kr_note(x : WsIndex, id : String, n : Int) -> Unit {
@@ -199,11 +201,11 @@ test "comma-keyed: retry only unread keys and spending alongside changes during 
   let _ = keeper_take(x, false)
   let _ = moved_note(x.moved, us_json("{\"station\":\"a\",\"threads\":[4]}"))
   let _ = moved_note(x.moved, us_json("{\"station\":\"b\",\"threads\":[5]}"))
-  keeper_keep_unread(x, Some(["b"]))
+  keeper_keep_unread(x, Some(["b"]), false)
   debug_assert(x.moved["a"].threads.length() == 1 && x.moved["a"].threads.contains("4"), moved_json(x.moved))
   debug_assert(x.moved["b"].threads.length() == 4 && x.spent.length() == 1 && x.spent.contains("b"), moved_json(x.moved))
   let _ = keeper_take(x, false)
-  keeper_keep_unread(x, None)
+  keeper_keep_unread(x, None, false)
   debug_assert(x.moved.length() == 2 && x.spent.contains("b"), "failed build keeps all")
   x.db.close()
 }
@@ -257,11 +259,11 @@ test "comma-keyed: only a complete unread list narrows retries and an overflow d
   }
   debug_assert(keeper_unread_ids(x, 2, "[\"a\",\"a\"]") is None, "duplicates")
   let _ = moved_note(x.moved, us_json("{\"station\":\"a\",\"threads\":[65]}"))
-  keeper_keep_unread(x, keeper_unread_ids(x, 1, "[\"a\"]"))
+  keeper_keep_unread(x, keeper_unread_ids(x, 1, "[\"a\"]"), false)
   debug_assert(x.moved.length() == 1 && x.moved["a"].whole && x.moved["a"].threads.length() == 0, moved_json(x.moved))
   x.moved_all = true
   let _ = keeper_take(x, false)
-  keeper_keep_unread(x, keeper_unread_ids(x, 1, "[\"b\"]"))
+  keeper_keep_unread(x, keeper_unread_ids(x, 1, "[\"b\"]"), false)
   debug_assert(!x.moved_all && x.moved["b"].whole, "whole retry only of the failed station")
   x.db.close()
 }

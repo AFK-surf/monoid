@@ -26,14 +26,28 @@ import { join } from "node:path";
 import { log } from "../ops/log.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
 import type { AccountOf } from "../replica/handover.ts";
+import { runtimeKind, runtimeLabel } from "../agents/runtime.ts";
 import { shareRefusal } from "../share/index.ts";
 import { KeptSet, LentLog } from "./kept.ts";
-import { type Item, type ItemState, type Module, named, unanswered, notAnswered } from "./module.ts";
+import { type Item, type ItemState, type Module, type PlanContext, type PlanReads, named, unanswered, notAnswered } from "./module.ts";
+import { profileRuntimesOf } from "./console-pool.ts";
 
 type Json = any;
 
 /// The item an account of profile `id` is (as handover.ts `accountsOf` knows it).
 export const accountItemId = (id: string, a: AccountOf | null) => (a?.share !== undefined ? `share:${a.share}` : a?.key !== undefined ? `key:${a.key}` : a?.own !== undefined ? `own:${a.own}` : `machine:${id}`);
+
+/// Formats an account label for `waitsFor.label` / stop notices with its runtime display name
+/// (e.g. `Cursor · lin@example.com`) when the label does not already name the runtime.
+export function accountWaitLabel(label: string, runtime?: string): string {
+  if (typeof runtime !== "string" || runtime === "") return label;
+  const kind = runtimeKind(runtime);
+  const title = kind !== undefined ? runtimeLabel(kind) : "";
+  if (title === "") return label;
+  const lower = label.toLowerCase();
+  if (lower.includes(title.toLowerCase()) || lower.includes(runtime.toLowerCase())) return label;
+  return `${title} · ${label}`;
+}
 
 /// A login not shared moved as a shared one, and that share undone once it is back (share/index.ts `moveProfile`'s
 /// `shareFirst`, `unshareMoved`).
@@ -43,6 +57,8 @@ export type ShareMoves = {
   move: (id: string, to: string, made: (share: string) => Promise<void>) => Promise<{ id: string; share?: string }>;
   /// The share a move made undone, where it is this station's and allowed to none but `stations`: whether it was.
   unshare: (share: string, stations: string[]) => Promise<boolean>;
+  /// Whether profile `id` is already shared and already permits `to` (share/index.ts `canLendTo`).
+  canLendTo?: (id: string, to: string) => boolean;
   /// Profile `id` lent to `to`, this station staying its host (share/index.ts `lendTo`): what it changed.
   lend?: (id: string, to: string) => Promise<{ share: string; made: boolean; widened: boolean }>;
   /// What `lend` changed undone (share/index.ts `unlend`).
@@ -60,9 +76,20 @@ export type ShareMoves = {
 /// comes home (`cameHome`).
 type Lent = { to: string; item: string; pid: string; made: boolean; widened: boolean; for: string[]; hostMoved?: true };
 
+export type ConsolePoolTarget = {
+  runtimes: ReadonlySet<string> | null;
+  coveredIds: ReadonlySet<string>;
+};
+
 export type AccountsDeps = {
   /// The profiles here that `ws`'s chats run on, each with what it is known by (handover.ts `accountsOf`).
-  used: (ws: string) => Map<string, AccountOf | null>;
+  used: (ws: string, reads?: PlanReads) => Map<string, AccountOf | null>;
+  /// Optional per-profile active chat runtimes in `ws` (used for `move.accounts` `runtimes` hints).
+  usedRuntimes?: (ws: string, reads?: PlanReads) => Map<string, string[]>;
+  /// Optional probe indicating whether `ws` has active chats with a runtime even when there are no local accounts.
+  hasActiveRuntimes?: (ws: string, reads?: PlanReads) => boolean;
+  /// Optional probe indicating whether `ws` has any connect with account bindings (forces `move.accounts` probe even with 0 local profiles/chats).
+  hasBoundConnects?: (ws: string) => boolean;
   /// Whether profile `id` here is shared (a copy of it is borrowed here once it moved).
   shared: (id: string) => boolean;
   /// Its login moved to `to` (share/index.ts `moveProfile`, which refuses in words).
@@ -80,14 +107,57 @@ export type AccountsDeps = {
   shareMoves?: ShareMoves;
 };
 
-export function accountsModule(d: AccountsDeps): Module & { cameHome(share: string, from: string): Promise<void>; lookAt(from: string, said?: { share: string; uses: number }): Promise<void>; settled(): Promise<void> } {
-  /// What the other station said it has, as each plan asked it: by item id, its profile there and whether it hosts the
-  /// login (false: it borrows it; null: a station from before, which does not say, taken as hosting it); null: none.
-  const there = new Map<string, { id: string; hosts: boolean | null } | null>();
-  /// This machine's own logins (`machine:<id>`, which never go) whose tool the other station has a login of its own
-  /// of, signed in, as the last plan asked it: by item id, that login's profile there. A chat on one goes on that one
-  /// there (handover.ts `machineHere`), so it is usable there, though it stays here.
-  const machineThere = new Map<string, string>();
+type There = { id: string; hosts: boolean | null };
+type PeerPlanSnapshot = {
+  ws: string;
+  to: string;
+  there: Map<string, There | null>;
+  machineThere: Map<string, string>;
+  consoleOnly: boolean;
+  consoleTarget: ConsolePoolTarget | null;
+  failed: unknown | null;
+  probed: boolean;
+};
+
+export function accountsModule(d: AccountsDeps): Module & {
+  cameHome(share: string, from: string): Promise<void>;
+  lookAt(from: string, said?: { share: string; uses: number }): Promise<void>;
+  settled(): Promise<void>;
+  consolePoolTarget(ws: string, to: string, reads?: PlanReads): ConsolePoolTarget | null;
+  accountsProbeError(ws: string, to: string, reads?: PlanReads): unknown | null;
+  accountsProbed(ws: string, to: string, reads?: PlanReads): boolean;
+} {
+  /// Per-plan isolated peer snapshots so concurrent `Scheduler.plan(ws, to)` calls never overwrite each other's
+  /// `there` / `machineThere` / `consoleOnly` / `consoleTarget` state.
+  const byReads = new WeakMap<PlanReads, PeerPlanSnapshot>();
+  const byTarget = new Map<string, PeerPlanSnapshot>();
+  let latest: PeerPlanSnapshot | null = null;
+  const targetKey = (ws: string, to: string) => `${ws}\0${to}`;
+  const snapFor = (plan?: PlanContext): PeerPlanSnapshot | null => {
+    if (plan?.reads !== undefined) {
+      const s = byReads.get(plan.reads);
+      if (s !== undefined) return s;
+    }
+    if (plan?.ws !== undefined && plan?.to !== undefined) {
+      const s = byTarget.get(targetKey(plan.ws, plan.to));
+      if (s !== undefined) return s;
+    }
+    if (plan?.to !== undefined) {
+      if (latest !== null && latest.to === plan.to) return latest;
+      for (const s of byTarget.values()) if (s.to === plan.to) return s;
+    }
+    return latest;
+  };
+  const updateSnapshotsForTo = (to: string, fn: (snap: PeerPlanSnapshot) => void) => {
+    const visited = new Set<PeerPlanSnapshot>();
+    for (const snap of byTarget.values()) {
+      if (snap.to === to && !visited.has(snap)) {
+        visited.add(snap);
+        fn(snap);
+      }
+    }
+    if (latest !== null && latest.to === to && !visited.has(latest)) fn(latest);
+  };
   const local = new Map<string, string>();
   const moving = new Set<string>();
   /// The shares a move made from here, by their id, kept across a start (undone as their login comes back).
@@ -108,12 +178,8 @@ export function accountsModule(d: AccountsDeps): Module & { cameHome(share: stri
     }
   })().catch((e) => log.warn("move", "what is lent not mended as the station started", { error: (e as Error).message }));
   const lentTo = (item: Item): string | undefined => lentNow.get(item.id) ?? (item.id.startsWith("share:") ? lent?.base(item.id.slice("share:".length))?.to : undefined);
-  /// Whether profile `pid`'s login, not shared, is shared as it moves (so it is borrowed here after it).
-  const sharedAsItMoves = (pid: string) => {
-    if (made === null || d.shared(pid)) return false;
-    const p = d.profile?.(pid);
-    return p !== undefined && p !== null && p.machine !== true && shareRefusal(p) === null;
-  };
+  /// Whether `p` is already shared on this station (never enabling sharing or widening allow lists on a move).
+  const isSharedHere = (p: Json): boolean => typeof p?.share === "object" && p.share !== null && p.share.borrowed !== true;
   /// Undoing a share as its login came home, by share id (one at a time: the move back and the take it caused both ask).
   const homing = new Map<string, Promise<void>>();
   /// Share `share` hosted here again, handed over from `from` by any route (a move back of this station's, the other's
@@ -145,21 +211,43 @@ export function accountsModule(d: AccountsDeps): Module & { cameHome(share: stri
     needs: [],
     /// Once what it was asked to keep of what it lent is on disk (kept.ts `settled`).
     settled: () => lent?.settled() ?? Promise.resolve(),
-    async plan(ws, to) {
+    consolePoolTarget: (ws: string, to: string, reads?: PlanReads) => {
+      const snap = snapFor({ ws, to, reads });
+      return snap !== null && snap.ws === ws && snap.to === to ? snap.consoleTarget : null;
+    },
+    accountsProbeError: (ws: string, to: string, reads?: PlanReads) => {
+      const snap = snapFor({ ws, to, reads });
+      return snap !== null && snap.ws === ws && snap.to === to ? snap.failed : null;
+    },
+    accountsProbed: (ws: string, to: string, reads?: PlanReads) => {
+      const snap = snapFor({ ws, to, reads });
+      return snap !== null && snap.ws === ws && snap.to === to ? snap.probed : false;
+    },
+    async plan(ws, to, reads) {
+      const nextThere = new Map<string, There | null>();
+      const nextMachineThere = new Map<string, string>();
       const items: Item[] = [];
       const asked: Record<string, AccountOf> = {};
+      const runtimes: Record<string, string[]> = {};
+      const usedRts = d.usedRuntimes?.(ws, reads);
       /// This machine's own logins, by item id, with their tool (the other is asked whether it has one of its own).
       const machines: Record<string, string> = {};
       /// Those its chats name that are no profile here (removed, renamed, or moved away): an item only where the other
       /// station has it (one moved there, what what is stopped here waits for), else no need of anything.
       const gone = new Set<string>();
-      for (const [pid, a] of d.used(ws)) {
+      for (const [pid, a] of d.used(ws, reads)) {
         const id = accountItemId(pid, a);
         if (items.some((x) => x.id === id)) continue;
         // (not here, known before or never: an item only where the other has it, below)
         if (d.profile !== undefined && d.profile(pid) == null) gone.add(id);
         local.set(id, pid);
-        if (a !== null) asked[id] = a;
+        if (a !== null) {
+          asked[id] = a;
+          const fromUsed = usedRts?.get(pid);
+          const p = d.profile?.(pid);
+          const rts = fromUsed !== undefined && fromUsed.length > 0 ? fromUsed : p ? profileRuntimesOf(p) : [];
+          if (rts.length > 0) runtimes[id] = rts;
+        }
         const p = a === null ? d.profile?.(pid) : undefined;
         if (p?.machine === true && typeof p.runtime === "string") machines[id] = p.runtime;
         items.push({ module: "accounts", id, label: a?.name ?? pid, needs: [], ...(a === null ? { cannot: tr(stationLang(), "station.move.sched.machineLogin") } : {}) });
@@ -167,17 +255,33 @@ export function accountsModule(d: AccountsDeps): Module & { cameHome(share: stri
       // (not answered: what it has is not guessed, the logins asked of it cannot go this turn, nor what needs them)
       let failed: unknown = null;
       // (no station named, the plan of this one alone: nothing asked of anyone)
-      const answer = (Object.keys(asked).length === 0 && Object.keys(machines).length === 0) || to === "" ? null : await d.ask(to, { method: "move.accounts", accounts: asked, machines }).catch((e) => ((failed = notAnswered("move.accounts", to, e)), null));
+      const hasActiveRuntime =
+        d.hasActiveRuntimes?.(ws, reads) === true ||
+        (usedRts !== undefined && usedRts.size > 0) ||
+        (reads?.loaded().some((page) => page.rows().some((r) => typeof r.runtime === "string" && r.runtime !== "")) ?? false);
+      const hasBoundConnect = d.hasBoundConnects?.(ws) === true;
+      const probed = to !== "" && (Object.keys(asked).length > 0 || Object.keys(machines).length > 0 || hasActiveRuntime || hasBoundConnect);
+      const answer = !probed
+        ? null
+        : await d
+            .ask(to, {
+              method: "move.accounts",
+              ...(ws !== "" ? { workspace: ws } : {}),
+              accounts: asked,
+              machines,
+              ...(Object.keys(runtimes).length > 0 ? { runtimes } : {}),
+            })
+            .catch((e) => ((failed = notAnswered("move.accounts", to, e)), null));
+      const nextConsoleOnly = failed === null && answer?.consoleOnly === true;
       if (failed !== null) for (const x of items) if (x.id in asked) (x.cannot = unanswered(failed)), (x.again = true);
       for (const id of Object.keys(asked)) {
         const pid = answer?.here?.[id];
-        there.set(id, typeof pid === "string" ? { id: pid, hosts: typeof answer?.hosts?.[id] === "boolean" ? answer.hosts[id] : null } : null);
+        nextThere.set(id, typeof pid === "string" ? { id: pid, hosts: typeof answer?.hosts?.[id] === "boolean" ? answer.hosts[id] : null } : null);
       }
       // (a station from before says nothing of them: none there, as before)
       for (const id of Object.keys(machines)) {
         const pid = answer?.machines?.[id];
-        if (typeof pid === "string") machineThere.set(id, pid);
-        else machineThere.delete(id);
+        if (typeof pid === "string") nextMachineThere.set(id, pid);
       }
       // (one this station only borrows, the other not hosting it either, is a third station's (the real run,
       // 2026-11-16: a whole move failed on two logins a third station hosts): no item where the other borrows it too,
@@ -190,13 +294,42 @@ export function accountsModule(d: AccountsDeps): Module & { cameHome(share: stri
           const share = pid === undefined ? undefined : d.profile?.(pid)?.share;
           // (borrowed from the other itself: its host, whatever it answered)
           if (!(x.id in asked) || x.cannot !== undefined || share?.borrowed !== true || share.host === to) continue;
-          const t = there.get(x.id);
-          if (t == null) x.cannot = tr(stationLang(), "station.share.moveBorrowed");
-          else if (t.hosts === false) neither.add(x.id);
+          const t = nextThere.get(x.id);
+          if (t == null) {
+            if (!nextConsoleOnly) x.cannot = tr(stationLang(), "station.share.moveBorrowed");
+          } else if (t.hosts === false) neither.add(x.id);
         }
       }
+      let nextConsoleTarget: ConsolePoolTarget | null = null;
+      if (to !== "" && failed === null && nextConsoleOnly) {
+        const poolRts = Array.isArray(answer?.consolePoolRuntimes)
+          ? new Set<string>(answer.consolePoolRuntimes.filter((r: unknown): r is string => typeof r === "string" && r !== ""))
+          : null;
+        const coveredIds = new Set<string>();
+        for (const [id, v] of nextThere) if (v != null) coveredIds.add(id);
+        for (const id of nextMachineThere.keys()) coveredIds.add(id);
+        nextConsoleTarget = { runtimes: poolRts, coveredIds };
+        for (const x of items) {
+          if (neither.has(x.id) || !(x.id in asked) || x.cannot !== undefined) continue;
+          const t = nextThere.get(x.id);
+          if (t?.hosts !== true) x.cannot = tr(stationLang(), "station.refused.profile.consoleManaged");
+        }
+      }
+      const snap: PeerPlanSnapshot = {
+        ws,
+        to,
+        there: nextThere,
+        machineThere: nextMachineThere,
+        consoleOnly: nextConsoleOnly,
+        consoleTarget: nextConsoleTarget,
+        failed,
+        probed,
+      };
+      if (reads !== undefined) byReads.set(reads, snap);
+      byTarget.set(targetKey(ws, to), snap);
+      latest = snap;
       // (one that is not here, nor there, answered so: no item, nothing to move nor to wait for)
-      return items.filter((x) => !neither.has(x.id) && (!gone.has(x.id) || failed !== null || there.get(x.id) != null));
+      return items.filter((x) => !neither.has(x.id) && (!gone.has(x.id) || failed !== null || nextThere.get(x.id) != null));
     },
     async move(item, to) {
       const pid = local.get(item.id);
@@ -213,50 +346,65 @@ export function accountsModule(d: AccountsDeps): Module & { cameHome(share: stri
       }
       moving.add(item.id);
       try {
-        let answer: Json;
-        if (sharedAsItMoves(pid)) {
-          // (kept before the share is made: a stop between leaves no share made here that is not known so)
-          const got: { share?: string } = {};
-          try {
-            answer = await d.shareMoves!.move(pid, to, async (s) => {
-              got.share = s;
-              await made!.add(s);
-            });
-          } catch (e) {
-            // (the share module undid the share it made, the login here as it was: nothing of it is left to undo)
-            if (got.share !== undefined && d.profile?.(pid)?.share?.id !== got.share) await made!.delete(got.share);
-            throw e;
+        // (never auto-share unshared logins when moved: unshared accounts move via `moveOwn`)
+        const answer: Json = await d.moveProfile(pid, to);
+        const movedId = typeof answer?.id === "string" ? answer.id : pid;
+        updateSnapshotsForTo(to, (snap) => {
+          snap.there.set(item.id, { id: movedId, hosts: true });
+          if (snap.consoleTarget !== null) {
+            const nextCovered = new Set(snap.consoleTarget.coveredIds);
+            nextCovered.add(item.id);
+            snap.consoleTarget = { runtimes: snap.consoleTarget.runtimes, coveredIds: nextCovered };
           }
-        } else answer = await d.moveProfile(pid, to);
-        there.set(item.id, { id: typeof answer?.id === "string" ? answer.id : pid, hosts: true });
+        });
       } finally {
         moving.delete(item.id);
       }
     },
     async back(item, from) {
       await d.ask(from, { method: "move.back", module: "accounts", id: item.id, to: d.here() });
-      there.set(item.id, null);
+      updateSnapshotsForTo(from, (snap) => {
+        snap.there.set(item.id, null);
+        if (snap.consoleTarget !== null) {
+          const nextCovered = new Set(snap.consoleTarget.coveredIds);
+          nextCovered.delete(item.id);
+          snap.consoleTarget = { runtimes: snap.consoleTarget.runtimes, coveredIds: nextCovered };
+        }
+      });
       // (home: the share this move made undone, but where a person opened it to another station meanwhile)
       if (item.id.startsWith("share:")) await cameHome(item.id.slice("share:".length), from);
     },
-    state(item): ItemState {
+    state(item, plan): ItemState {
       if (moving.has(item.id)) return { state: "moving" };
       // (lent: here, its host, and usable there too)
       const to = lentTo(item);
       if (to !== undefined) return { state: "here", lentTo: to };
       // (there once the other hosts it: one it only borrows is still this station's, lost with it)
-      const t = there.get(item.id);
+      const t = snapFor(plan)?.there.get(item.id);
       return { state: t != null && t.hosts !== false ? "there" : "here" };
     },
     cameHome,
-    usableThere(item) {
-      return there.get(item.id) != null || lentTo(item) !== undefined || machineThere.has(item.id);
+    usableThere(item, plan) {
+      const snap = snapFor(plan);
+      return snap?.there.get(item.id) != null || lentTo(item) !== undefined || snap?.machineThere.has(item.id) === true;
     },
-    canLend(item) {
-      if (lent === null || there.get(item.id) != null) return false;
+    canLend(item, plan) {
+      const snap = snapFor(plan);
+      if (snap?.consoleOnly === true || lent === null || snap?.there.get(item.id) != null) return false;
       const pid = local.get(item.id);
       const p = pid === undefined ? undefined : d.profile?.(pid);
-      return p !== undefined && p !== null && p.machine !== true && p.share?.borrowed !== true && shareRefusal(p) === null;
+      if (p === undefined || p === null || p.machine === true || p.share?.borrowed === true || shareRefusal(p) !== null) return false;
+      if (!isSharedHere(p)) return false;
+      if (plan?.to !== undefined && d.shareMoves?.canLendTo !== undefined) return d.shareMoves.canLendTo(pid!, plan.to);
+      if (plan?.to !== undefined && p.share.allowAuto === true) return Array.isArray(p.share.allow) && p.share.allow.includes(plan.to);
+      if (plan?.to !== undefined) return !Array.isArray(p.share.allow) || p.share.allow.includes(plan.to);
+      return true;
+    },
+    noAutoTake(item) {
+      const pid = local.get(item.id);
+      const p = pid === undefined ? undefined : d.profile?.(pid);
+      if (p === undefined || p === null || p.machine === true || p.share?.borrowed === true) return null;
+      return tr(stationLang(), shareRefusal(p) === null ? "station.move.why.accountNeedsShare" : "station.move.why.accountNeedsCard");
     },
     async lend(item, to, forWhom) {
       const pid = local.get(item.id);
@@ -321,10 +469,15 @@ export function accountsModule(d: AccountsDeps): Module & { cameHome(share: stri
     isHere(item) {
       return d.present?.(item.id) !== undefined;
     },
+    waitLabel(item) {
+      const pid = local.get(item.id);
+      const runtime = pid === undefined ? undefined : d.profile?.(pid)?.runtime;
+      return accountWaitLabel(item.label, typeof runtime === "string" ? runtime : undefined);
+    },
     usableHere(item) {
       const pid = local.get(item.id);
       if (pid === undefined) return false;
-      if (!d.shared(pid)) return sharedAsItMoves(pid);
+      if (!d.shared(pid)) return false;
       // (one shared with stations this one is not among is not borrowed here once it went: share/index.ts moveProfile)
       const allow = d.profile?.(pid)?.share?.allow;
       return d.profile?.(pid)?.share?.borrowed === true || !Array.isArray(allow) || allow.includes(d.here());

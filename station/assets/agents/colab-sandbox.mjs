@@ -33,6 +33,10 @@ export const PER_ACCOUNT = 3;
 export const KEEP_WARM_MS = 3 * 60_000;
 /// An account that refused a VM of a GPU (its limit, or Google has none) is not asked for another this long.
 export const REFUSED_MS = 60_000;
+/// Maximum exponential backoff for repeated 412 (per-account VM limit) refusals.
+export const REFUSED_MAX_MS = 30 * 60_000;
+/// An account whose accelerator was rejected for lack of entitlement or quota is not asked for that GPU this long.
+export const NO_ENTITLEMENT_MS = 60 * 60_000;
 /// A task that cannot get a VM waits this long at most, then fails saying so.
 export const WAIT_MS = 30 * 60_000;
 /// The CLI's version the pool installs.
@@ -121,6 +125,7 @@ export function locked(pool, io, f) {
     st.vms ??= {};
     st.queue ??= [];
     st.refused ??= {};
+    if (!st.refusedStreak || typeof st.refusedStreak !== "object" || Array.isArray(st.refusedStreak)) st.refusedStreak = {};
     const out = f(st);
     writeFileSync(file + ".tmp", JSON.stringify(st, null, 1));
     renameSync(file + ".tmp", file);
@@ -175,7 +180,7 @@ export function acquire(pool, gpu, chat, accounts, io, waitMs = WAIT_MS, ws = ""
   const byId = new Map(list.map((a) => [a.id, a]));
   const ticket = `${process.pid}-${io.now()}`;
   const deadline = io.now() + waitMs;
-  locked(pool, io, (st) => void st.queue.push({ ticket, gpu, pid: process.pid }));
+  locked(pool, io, (st) => void st.queue.push({ ticket, gpu, pid: process.pid, starting: false }));
   let told = 0;
   try {
     for (;;) {
@@ -185,23 +190,29 @@ export function acquire(pool, gpu, chat, accounts, io, waitMs = WAIT_MS, ws = ""
         for (const [k, until] of Object.entries(st.refused)) if (until <= now) delete st.refused[k];
         const waiting = st.queue.filter((q) => q.gpu === gpu);
         const position = waiting.findIndex((q) => q.ticket === ticket);
-        if (position > 0) return { wait: position };
+        const leave = () => { st.queue = st.queue.filter((q) => q.ticket !== ticket); };
         const free = Object.entries(st.vms).filter(([, v]) => v.gpu === gpu && v.state === "ready" && !holderLive(v, io) && byId.has(v.account));
         free.sort(([, a], [, b]) => (b.chat === chat) - (a.chat === chat) || b.used - a.used);
-        const leave = () => { st.queue = st.queue.filter((q) => q.ticket !== ticket); };
-        if (free.length > 0) {
+        const nonStarting = waiting.filter((q) => !q.starting);
+        if (free.length > 0 && nonStarting[0]?.ticket === ticket) {
           const [vm, v] = free[0];
           Object.assign(v, { holder: process.pid, chat, ws, used: now });
           leave();
           return { vm, account: v.account, reused: true, nodeReady: v.nodeReady === true };
         }
+        const someoneStarting =
+          waiting.some((q) => q.starting === true) ||
+          Object.values(st.vms).some((v) => v.gpu === gpu && v.state === "starting" && holderLive(v, io));
+        if (someoneStarting) return { wait: position };
+        if (position !== 0) return { wait: Math.max(position, 0) };
         const held = (id) => Object.values(st.vms).filter((v) => v.gpu === gpu && v.account === id).length;
-        const open = list.filter((a) => held(a.id) < PER_ACCOUNT && !st.refused[`${a.id}:${gpu}`]);
+        const accountStarting = (id) => Object.values(st.vms).some((v) => v.account === id && v.state === "starting" && holderLive(v, io));
+        const open = list.filter((a) => held(a.id) < PER_ACCOUNT && !st.refused[`${a.id}:${gpu}`] && !accountStarting(a.id));
         if (open.length === 0) return { wait: 0 };
         const chosen = open.reduce((a, b) => (held(b.id) < held(a.id) ? b : a));
         const vm = `${gpu.toLowerCase()}-${randomBytes(4).toString("hex")}`;
         st.vms[vm] = { account: chosen.id, gpu, state: "starting", holder: process.pid, chat, ws, used: now, started: now };
-        leave();
+        waiting[0].starting = true;
         return { vm, account: chosen.id, start: true };
       });
       if (step.vm !== undefined && !step.start) {
@@ -213,13 +224,38 @@ export function acquire(pool, gpu, chat, accounts, io, waitMs = WAIT_MS, ws = ""
         say(`starting a ${gpu} VM on account ${step.account}`);
         const r = io.colab(acct, step.vm, ["new", "-s", step.vm, "--gpu", gpu]);
         const ok = r.code === 0 && /READY/.test(r.out);
-        const refused = /precondition|\b412\b/i.test(r.out) ? "its limit of VMs" : /Service Unavailable|\b503\b/.test(r.out) ? "no free machine at Google" : null;
+        const noEntitlement = /Backend rejected accelerator|quota or entitlement/i.test(r.out);
+        const limitHit = !noEntitlement && /precondition|\b412\b/i.test(r.out);
+        const unavailable = !noEntitlement && !limitHit && /Service Unavailable|\b503\b/.test(r.out);
+        const refused = noEntitlement
+          ? "no entitlement or quota for this GPU"
+          : limitHit
+            ? "its limit of VMs"
+            : unavailable
+              ? "no free machine at Google"
+              : null;
+        const key = `${step.account}:${gpu}`;
         locked(pool, io, (st) => {
-          if (ok) st.vms[step.vm].state = "ready";
-          else {
+          if (ok) {
+            if (st.vms[step.vm]) st.vms[step.vm].state = "ready";
+            delete st.refused[key];
+            delete st.refusedStreak[key];
+            st.queue = st.queue.filter((q) => q.ticket !== ticket);
+          } else {
             delete st.vms[step.vm];
-            st.refused[`${step.account}:${gpu}`] = io.now() + (refused ? REFUSED_MS : 15_000);
-            st.queue.unshift({ ticket, gpu, pid: process.pid });
+            let cooldown = 15_000;
+            if (noEntitlement) {
+              cooldown = NO_ENTITLEMENT_MS;
+            } else if (limitHit) {
+              const streak = (st.refusedStreak[key] ?? 0) + 1;
+              st.refusedStreak[key] = streak;
+              cooldown = Math.min(REFUSED_MAX_MS, REFUSED_MS * 2 ** Math.min(streak - 1, 5));
+            } else if (unavailable) {
+              cooldown = REFUSED_MS;
+            }
+            st.refused[key] = Math.max(st.refused[key] ?? 0, io.now() + cooldown);
+            const q = st.queue.find((entry) => entry.ticket === ticket);
+            if (q) q.starting = false;
           }
         });
         if (ok) return { ...step, authFile: acct.authFile };

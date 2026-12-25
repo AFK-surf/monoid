@@ -4,6 +4,8 @@ import "base_codec"
 import "effect"
 import "present"
 import "sql"
+import "sqlite_shell"
+import "store"
 import "views"
 
 fn psr_workspace(core : ClientCore, rows : Array[String]) -> Array[present::StationInfo] {
@@ -79,6 +81,7 @@ test "profile station rows: last mode, first version, empty and missing IDs, and
   let state = r2_moved_state(lw_genesis(keys, CH_WS))
   core.lock_read_pending = false
   core.lock_effective = Some(views::EffectiveLockState::{ ..state, ws: CH_WS })
+  core.device_id = lw_pub_hex(keys.a1_base)
   core.device_sign_key = Some(ed25519_key_id(keys.a1_sign))
   psr_check(core, infos)
   let stations = core.profiles_stations(CH_WS, infos)
@@ -88,5 +91,126 @@ test "profile station rows: last mode, first version, empty and missing IDs, and
     ch_must(st.mode == "tasks" && st.unprotected && st.too_old && !st.can_protect, "station rows: last mode and first version")
   }
   ch_must(stations[3].mode == "blank" && stations[4].mode == "" && stations[4].can_protect, "station rows: empty ID and missing row")
+  core.stop()
+}
+
+test "share scopes: an overview's own scheduling and shareSelector are never put over, only what it lacks filled" {
+  let p = fn(s : String) -> base_codec::Json { pc_parse(s) }
+  let live = p("{\"profiles\":[],\"scheduling\":{\"station\":{\"labels\":{\"gpu\":\"a100\"}}}}")
+  let head = p("{\"scheduling\":{\"station\":{\"labels\":{\"gpu\":\"old\"}}},\"shareSelector\":true}")
+  let out = share_scopes_into(live, head)
+  if present::cj_string(present::cj_at(present::cj_at(present::cj_at(out, "scheduling"), "station"), "labels"), "gpu") != Some("a100") {
+    panic("its own scheduling must stay")
+  }
+  if !present::cj_true(out, "shareSelector") { panic("a lacking shareSelector filled") }
+  let bare = share_scopes_into(p("{\"profiles\":[]}"), head)
+  if present::cj_string(present::cj_at(present::cj_at(present::cj_at(bare, "scheduling"), "station"), "labels"), "gpu") != Some("old") {
+    panic("a lacking scheduling filled")
+  }
+  if !(share_scopes_into(base_codec::Json::Null, head) is base_codec::Json::Null) { panic("no overview stays none") }
+  if present::cj_get(share_scopes_into(p("{}"), p("{\"shareSelector\":false}")), "shareSelector").is_some() { panic("false says nothing") }
+}
+
+test "with_share_scopes caches pc_station_head and invalidates on head writes" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "share-scope-cache", 0)
+  let db = core.db
+  let put_head = fn(addr : String, head_json : String) -> Unit {
+    match sql::Burst::new(db).in_tx(fn(b : sql::Burst) { store::pc_put_head(b, "ws", addr, head_json) }) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  let mk = fn(addr : String, ov : String) -> present::ProfilesStation {
+    present::ProfilesStation::{
+      station: addr, id: addr, name: addr, online: true, joined: true, mode: "",
+      unprotected: false, too_old: false, can_protect: false, overview: pc_parse(ov),
+    }
+  }
+  let gpu_of = fn(ov : base_codec::Json) -> Option[String] {
+    present::cj_string(present::cj_at(present::cj_at(present::cj_at(ov, "scheduling"), "station"), "labels"), "gpu")
+  }
+  // 1. Complete overview skips SQL completely.
+  let before0 = s.ran.length()
+  let complete = core.with_share_scopes([mk("ws/full", "{\"scheduling\":{\"station\":{\"labels\":{\"gpu\":\"h100\"}}},\"shareSelector\":true}")])
+  ch_must(s.ran.length() == before0, "complete overview should not query pc_station_head")
+  ch_must(gpu_of(complete[0].overview) == Some("h100") && present::cj_true(complete[0].overview, "shareSelector"), "complete preserved")
+
+  // 2. Cold read misses once (including negative miss for ws/absent), second read hits cache with 0 SQL.
+  put_head("ws/st1", "{\"scheduling\":{\"station\":{\"labels\":{\"gpu\":\"a100\"}}},\"shareSelector\":true}")
+  let req = [mk("ws/st1", "{\"profiles\":[]}"), mk("ws/absent", "{\"profiles\":[]}")]
+  let r1 = core.with_share_scopes(req)
+  ch_must(gpu_of(r1[0].overview) == Some("a100") && present::cj_true(r1[0].overview, "shareSelector"), "cold read st1")
+  ch_must(gpu_of(r1[1].overview).is_none() && !present::cj_true(r1[1].overview, "shareSelector"), "cold read absent")
+  let before_warm = s.ran.length()
+  let r2 = core.with_share_scopes(req)
+  ch_must(s.ran.length() == before_warm, "warm read issues 0 SQL")
+  ch_must(gpu_of(r2[0].overview) == Some("a100") && present::cj_true(r2[0].overview, "shareSelector"), "warm read value")
+
+  // 3. Updating labels invalidates cache immediately.
+  put_head("ws/st1", "{\"scheduling\":{\"station\":{\"labels\":{\"gpu\":\"b200\"}}},\"shareSelector\":true}")
+  let r3 = core.with_share_scopes(req)
+  ch_must(gpu_of(r3[0].overview) == Some("b200") && present::cj_true(r3[0].overview, "shareSelector"), "changed label")
+
+  // 4. Clearing all labels and toggling shareSelector off invalidates cache immediately.
+  put_head("ws/st1", "{\"online\":true}")
+  let r4 = core.with_share_scopes(req)
+  ch_must(present::cj_get(r4[0].overview, "scheduling").is_none(), "cleared labels must not return stale scheduling")
+  ch_must(!present::cj_true(r4[0].overview, "shareSelector"), "toggled off shareSelector must not return stale true")
+
+  // 5. Adding labels and shareSelector to previously absent station invalidates negative cache entry.
+  put_head("ws/absent", "{\"scheduling\":{\"station\":{\"labels\":{\"gpu\":\"l4\"}}},\"shareSelector\":true}")
+  let r5 = core.with_share_scopes(req)
+  ch_must(gpu_of(r5[1].overview) == Some("l4") && present::cj_true(r5[1].overview, "shareSelector"), "added head to absent")
+  core.stop()
+}
+
+test "with_share_scopes preserves same-batch cache hits across 512-entry ring eviction" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "share-scope-wrap", 0)
+  let db = core.db
+  let mk = fn(addr : String) -> present::ProfilesStation {
+    present::ProfilesStation::{
+      station: addr, id: addr, name: addr, online: true, joined: true, mode: "",
+      unprotected: false, too_old: false, can_protect: false, overview: pc_parse("{\"profiles\":[]}"),
+    }
+  }
+  let w1 : Array[present::ProfilesStation] = []
+  let w2 : Array[present::ProfilesStation] = []
+  match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for i in 0..<300 {
+      let a1 = "w1/" + i.to_string()
+      let h1 = "{\"scheduling\":{\"station\":{\"labels\":{\"idx\":\"" + i.to_string() + "\"}}},\"shareSelector\":true}"
+      match store::pc_put_head(b, "w1", a1, h1) {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      w1.push(mk(a1))
+      let a2 = "w2/" + i.to_string()
+      let h2 = "{\"scheduling\":{\"station\":{\"labels\":{\"idx\":\"" + i.to_string() + "\"}}},\"shareSelector\":true}"
+      match store::pc_put_head(b, "w2", a2, h2) {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      w2.push(mk(a2))
+    }
+    sql::SqlResult::Ok(())
+  }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  // Cache w1/0..299 (300 entries), then w2/0..299 (evicts w1/0..87 from 512-slot ring).
+  let _ = core.with_share_scopes(w1)
+  let _ = core.with_share_scopes(w2)
+  // Now w1/0..87 miss while w1/88..299 hit; putting w1/0..87 back evicts w1/88..175 in the ring.
+  let out = core.with_share_scopes(w1)
+  ch_must(out.length() == 300, "all 300 returned")
+  for i in 0..<300 {
+    let idx = present::cj_string(present::cj_at(present::cj_at(present::cj_at(out[i].overview, "scheduling"), "station"), "labels"), "idx")
+    ch_must(idx == Some(i.to_string()), "station " + i.to_string() + " kept its scheduling label")
+    ch_must(present::cj_true(out[i].overview, "shareSelector"), "station " + i.to_string() + " kept shareSelector")
+  }
   core.stop()
 }

@@ -1,0 +1,363 @@
+// A chat reference beyond a message's own words led by its agents' makers' marks: what the `@` menu's pick makes known
+// of them (refs_pick_now, refs_known_agents) as a message sent from here draws it from its first frame
+// (linked_agents_of), what a draft's field would draw for its `@` (refs_inlines_by), the sharing panel's chip
+// (outside_chip_runs) and a board draft's card (draft_title_mentions).
+
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "text"
+import "ui"
+import "view"
+
+fn mme_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("mention marks everywhere: " + msg)
+  }
+}
+
+fn mme_drawn(runs : Array[text::Run]) -> Int {
+  collections::arr_filter(runs, fn(r) { r.drawing is Some(_) }).length()
+}
+
+/// A draft of chat `s-c1` with a reference to chat `id` of `ws1/st1` picked from the `@` menu, its row saying `agents`:
+/// the draft's key and the reference's link.
+fn mme_pick(id : String, agents : Array[(String, String)]) -> (String, String, ui::Field) {
+  let src = sffixture::fixture("chat")
+  let key = "ws1/st1:s-c1"
+  let field = sfbase::writing(src, key).field
+  field.set("@")
+  field.pick(1, 1)
+  sfbase::refs_pick_now(src, key, field, 0, "ws1/st1", "ws1/st1", id, "发布清单", fn(e) { panic(e) }, agents=agents)
+  let link = sfbase::refs_serialized(key, field)
+  let open = link.index_of("(")
+  (key, link.slice(open + 1, link.length() - 2), field)
+}
+
+test "a chat picked from the @ menu: its agents known at once, a message sent from here led by them from its first frame" {
+  sfbase::refs_reset()
+  let (key, link, field) = mme_pick("s-c2", [("anthropic", "claude"), ("gemini", "agy")])
+  mme_must(link.contains("/chats/s-c2"), "the reference's link: " + link)
+  mme_must(sfbase::refs_known_agents(link) == [("anthropic", "claude"), ("gemini", "agy")], "known by its link")
+  mme_must(sfbase::refs_known_agents_at("ws1/st1", "s-c2") == [("anthropic", "claude"), ("gemini", "agy")], "known by its station and id")
+  // (sent from here, the core saying no chats of it yet: what is known; one the core says, as it says; not sent
+  // from here and not said, none)
+  let message = fn(outgoing : String, chats : Array[codec::Json]) {
+    sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+      ("text", codec::Json::String("看 [发布清单](" + link + ")")),
+      ("authorKind", codec::Json::String("person")),
+      ("outgoing", codec::Json::String(outgoing)),
+      ("chats", codec::Json::Array(chats)),
+    ])))
+  }
+  mme_must(linked_agents_of(message("k-1", []))(link) == [("anthropic", "claude"), ("gemini", "agy")], "flying: what is known")
+  // (as the chat's list draws what was just sent (Entry::Out: outgoing_row), before the core has answered)
+  let words = "看 [发布清单](" + link + ")"
+  let flying = outgoing_row(sfbase::Outgoing::{ ..chat_body_no_out, id: "local:1", text: words, words: Some(sfbase::serialized_words_runs(words)), state: "sending" })
+  mme_must(flying.outgoing == "local:1", "its row marked as sent from here")
+  mme_must(linked_agents_of(flying)(link) == [("anthropic", "claude"), ("gemini", "agy")], "its row: what is known, from its first frame")
+  mme_must(linked_agents_of(message("", []))(link) == [], "said by none: none")
+  let said = codec::Json::Object(collections::ordered_map_from_array([
+    ("href", codec::Json::String(link)),
+    ("title", codec::Json::String("发布清单")),
+    ("agents", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("codex")), ("maker", codec::Json::String("openai"))]))])),
+  ]))
+  mme_must(linked_agents_of(message("k-1", [said]))(link) == [("openai", "codex")], "the core's word first")
+  // (the draft's field: its `@` drawn as the marks, two makers)
+  let leads = sfbase::refs_inlines_by(key)(field.text())
+  mme_must(leads.length() == 1 && leads[0].from == 0 && leads[0].to == 1 && leads[0].hold_after, "one lead, over its @, held to its title")
+  mme_must(mme_drawn(leads[0].runs) == 2, "two marks: " + mme_drawn(leads[0].runs).to_string())
+  sfbase::refs_reset()
+  mme_must(sfbase::refs_known_agents(link) == [], "let go of with the drafts")
+}
+
+test "the sharing panel's chip: its chat's makers' marks then its title, the still.fail mark where none is known, never an @" {
+  sfbase::refs_reset()
+  let _ = mme_pick("s-p1", [("anthropic", "claude")])
+  let x = fn(id : String) { sfbase::OutsideRef::{ station: "ws1/st1", id, title: "发布清单", workspace: "ws2", workspace_name: "Two", workspace_emoji: "", workspace_icon: "", may: true } }
+  let known = outside_chip_runs(sffixture::fixture("chat"), x("s-p1"), sf::theme().p.accent)
+  mme_must(mme_drawn(known) == 1 && known[known.length() - 1].text == "发布清单", "its maker's mark, its title")
+  mme_must(!collections::arr_iter(known).any(fn(r) { r.text.contains("@") }), "no @")
+  let unknown = outside_chip_runs(sffixture::fixture("chat"), x("s-zz"), sf::theme().p.accent)
+  mme_must(unknown[0].drawing == sf::mention_monoid_drawing() && unknown[1].text == "发布清单", "none known: the still.fail mark")
+  sfbase::refs_reset()
+}
+
+test "a board draft's card: a title referring to chats drawn with their marks, one that refers to none as words" {
+  sfbase::refs_reset()
+  let (_, link, _) = mme_pick("s-c2", [("anthropic", "claude"), ("openai", "codex"), ("gemini", "agy"), ("xai", "grok")])
+  let title = "跟进 [发布清单](" + link + ")"
+  let draft = fn(t : String, encoding : Int) { Some(sfbase::BoardDraft::{ id: "d1", title: t, station: "ws1/st1", station_name: "Willow", files: [], encoding }) }
+  mme_must(draft_title_mentions(draft(title, 1)), "a reference: drawn with marks")
+  mme_must(!draft_title_mentions(draft(title, 0)) && !draft_title_mentions(draft("跟进发布", 1)) && !draft_title_mentions(Option::None), "none: words")
+  let runs = sfbase::person_runs(title, Some(sfbase::serialized_words_runs(title)), sf::theme().p.accent, chat_agents=fn(h) { sfbase::refs_known_agents(h) })
+  mme_must(mme_drawn(runs) == 3 && collections::arr_iter(runs).any(fn(r) { r.text == "+1 " }), "three marks and +1")
+  mme_must(!collections::arr_iter(runs).any(fn(r) { r.text.contains("@") }), "no @")
+  sfbase::refs_reset()
+}
+
+/// The fixture's source whose `chatRow` of `s-c2` and `s-p1` says agents of `makers` as `rev` says: none of either at 0,
+/// one at 1, two past it.
+fn mme_rows(rev : signals::Signal[Int]) -> sfbase::Source {
+  let base = sffixture::fixture("chat")
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "chatRow" {
+      let n = rev.get()
+      let agent = fn(runtime : String, maker : String) {
+        codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(runtime)), ("runtime", codec::Json::String(runtime)), ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(maker))])))]))
+      }
+      let agents = if n <= 1 { [agent("codex", "openai")] } else { [agent("codex", "openai"), agent("claude", "anthropic")] }
+      let row = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("x")), ("title", codec::Json::String("发布清单")), ("agents", codec::Json::Array(agents))]))
+      // (0: not said yet; -1: no such row, `null`: gone, or no longer the viewer's)
+      return sfbase::Topic::{ value: if n == 0 { Option::None } else if n < 0 { Some(codec::Json::Null) } else { Some(row) }, error: Option::None, version: n }
+    }
+    base.topic(name, params).get().snapshot()
+  } }
+}
+
+test "cold: nothing known here, the sharing chip and a board draft's card read their chats' rows, and follow them" {
+  sfbase::refs_reset()
+  let rev = signals::signal(1)
+  let src = mme_rows(rev)
+  let x = sfbase::OutsideRef::{ station: "ws1/st1", id: "s-p1", title: "发布清单", workspace: "ws2", workspace_name: "Two", workspace_emoji: "", workspace_icon: "", may: true }
+  let link = "https://app.still.fail/w/ws1/s/st1/chats/s-c2"
+  let title = "跟进 [发布清单](" + link + ")"
+  let chip = signals::computed(fn(_) { outside_chip_runs(src, x, sf::theme().p.accent) })
+  let card = signals::computed(fn(_) { sfbase::person_runs(title, Some(sfbase::serialized_words_runs(title)), sf::theme().p.accent, chat_agents=fn(h) { sfbase::refs_live_agents(src, h) }) })
+  let openai = sf::mention_maker_drawing("openai", "codex")
+  mme_must(sfbase::refs_known_agents_at("ws1/st1", "s-p1").is_empty(), "nothing known here")
+  mme_must(mme_drawn(chip.get()) == 1 && chip.get()[0].drawing == openai, "chip: its row's maker, not the still.fail mark")
+  mme_must(mme_drawn(card.get()) == 1 && collections::arr_iter(card.get()).any(fn(r) { r.drawing == openai }), "card: its row's maker")
+  rev.set(2)
+  mme_must(mme_drawn(chip.get()) == 2 && mme_drawn(card.get()) == 2, "rows changed: both follow, two makers")
+  // (its row read: kept as what is known here; not said for a while (asked again): what is known, as it was)
+  mme_must(sfbase::refs_known_agents_at("ws1/st1", "s-p1").length() == 2, "its row kept as what is known")
+  rev.set(0)
+  mme_must(mme_drawn(chip.get()) == 2 && mme_drawn(card.get()) == 2, "not said yet: what is known")
+  // (no such row: none, what was known let go of, the still.fail mark; its row back, its own again)
+  rev.set(-1)
+  mme_must(chip.get()[0].drawing == sf::mention_monoid_drawing() && mme_drawn(chip.get()) == 1, "no row: the still.fail mark")
+  mme_must(collections::arr_iter(card.get()).any(fn(r) { r.drawing == sf::mention_monoid_drawing() }) && mme_drawn(card.get()) == 1, "no row: the card's still.fail mark")
+  mme_must(sfbase::refs_known_agents_at("ws1/st1", "s-p1").is_empty(), "no row: what was known let go of")
+  rev.set(1)
+  mme_must(mme_drawn(chip.get()) == 1 && chip.get()[0].drawing == openai, "its row back: its maker")
+  mme_must(sfbase::refs_live_agents(src, "https://example.com/x").is_empty(), "a link to no chat: none")
+}
+
+test "what is known of referenced chats' agents is kept for at most 256 chats, the earliest let go of first" {
+  sfbase::refs_reset()
+  let _ = mme_pick("s-first", [("anthropic", "claude")])
+  for i in 0..<256 {
+    let _ = mme_pick("s-" + i.to_string(), [("openai", "codex")])
+  }
+  mme_must(sfbase::refs_known_agents_at("ws1/st1", "s-first").is_empty(), "the earliest let go of")
+  mme_must(sfbase::refs_known_agents_at("ws1/st1", "s-0") == [("openai", "codex")] && sfbase::refs_known_agents_at("ws1/st1", "s-255") == [("openai", "codex")], "the latest 256 kept")
+  sfbase::refs_reset()
+}
+
+test "a draft started whose words refer to chats: its card, while its chat is being made, drawn as its draft's was (each reference led by its chat's marks); its own title once its station names it" {
+  sfbase::refs_reset()
+  sfbase::board_reset()
+  let base = sffixture::fixture("chat")
+  // (the chat being made: newChat.create not answered yet)
+  let src = sfbase::Source::{ ..base, call: fn(name, params, done) { if name != "newChat.create" { (base.call)(name, params, done) } } }
+  let link = "https://app.still.fail/w/ws1/s/st1/chats/s-c2"
+  let raw = "跟进 [发布清单](" + link + ") 的签名"
+  let d = sfbase::BoardDraft::{ id: "new:board-mme-1", title: raw, station: "ws1/st1", station_name: "Willow", files: [], encoding: 1 }
+  sfbase::board_start(src, "ws1", d)
+  let coming = collections::arr_filter(sfbase::board_items(src, "ws1"), fn(i) { i.pending && sfbase::board_rich_title_of(i) is Some(_) })
+  mme_must(coming.length() == 1 && sfbase::board_rich_title_of(coming[0]) == Some(raw), "its card while its chat is made: its words as written")
+  mme_must(sfbase::board_title_of(coming[0]) == "跟进 @发布清单 的签名", "its title as words: as before")
+  let runs = sfbase::person_runs(raw, Some(sfbase::serialized_words_runs(raw)), sf::theme().p.accent, chat_agents=fn(h) { sfbase::refs_live_agents(src, h) })
+  mme_must(mme_drawn(runs) >= 1 && !collections::arr_iter(runs).any(fn(r) { r.text.contains("@") }), "drawn with its chat's marks, no @")
+  // (the core's pending row, untitled till its station names it: the same; named, its own)
+  let row = fn(title : String, untitled : Bool) {
+    sfbase::chat_item(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(coming[0].id)), ("clientKey", codec::Json::String(coming[0].client_key)), ("station", codec::Json::String("ws1/st1")), ("title", codec::Json::String(title)), ("pending", codec::Json::True), ("untitled", if untitled { codec::Json::True } else { codec::Json::False })])))
+  }
+  mme_must(sfbase::board_rich_title_of(row(sf::t("core-views.new_chat"), true)) == Some(raw), "the core's pending row: as written")
+  mme_must(sfbase::board_rich_title_of(row("跟进签名", false)) is Option::None, "named by its station: its own")
+  sfbase::board_reset()
+  sfbase::refs_reset()
+}
+
+test "a chat's link in a history's step or a document leads with its chat's makers' marks, as a message's does: never the still.fail mark for one known" {
+  sfbase::refs_reset()
+  let (_, link, _) = mme_pick("s-c2", [("anthropic", "claude"), ("openai", "codex")])
+  let words = "见 [发布清单](" + link + ")"
+  let marks = fn(make : (view::View) -> Unit) {
+    let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.box(fn(v) {
+        v.width(.Is(Some(360.0)), loc="src/sfpages/mention_marks_everywhere_wbtest_test.pion@stillfail") |> ignore
+        make(v)
+      }, loc="src/sfpages/mention_marks_everywhere_wbtest_test.pion@stillfail") |> ignore
+    }, w=400.0, h=200.0, platform=0, loc="src/sfpages/mention_marks_everywhere_wbtest_test.pion@stillfail")
+    t.draw()
+    t.draw()
+    collections::arr_filter(t.drawn_instances(), fn(i) { i[5] == 11.0 }).length()
+  }
+  // (as the core reads it: its link one to a chat)
+  let n = fn(x : Int) { codec::Json::Number(x.to_double(), Option::None) }
+  let a = codec::Json::Array([codec::Json::String("a"), codec::Json::Array([codec::Json::Array([n(3), n(7)])]), codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String(link)), ("to", codec::Json::Object(collections::ordered_map_from_array([("chat", codec::Json::True)])))]))])
+  let md = codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([n(0), n(2)]), a])])])
+  let step = marks(fn(v) { md_live_node(v, fn() { words }, fn() { Some(md) }) })
+  let message = marks(fn(v) { sf::markdown_node(v, fn() { words }, tree=fn() { Some(md) }, chat_agents=fn(h) { if h == link { [("anthropic", "claude"), ("openai", "codex")] } else { [] } }, loc="src/sfpages/mention_marks_everywhere_wbtest_test.pion@stillfail") |> ignore })
+  mme_must(step == 2 && message == 2, "two makers' marks in both: a step's \{step}, a message's \{message}")
+  sfbase::refs_reset()
+}
+
+test "what reads what is known of a chat's agents (a document's link) follows its row as another place reads it live: one maker, two, gone, back; the same reader, never made again" {
+  sfbase::refs_reset()
+  let rev = signals::signal(1)
+  let src = mme_rows(rev)
+  let link = "https://app.still.fail/w/ws1/s/st1/chats/s-p1"
+  let words = "见 [发布清单](" + link + ")"
+  let n = fn(x : Int) { codec::Json::Number(x.to_double(), Option::None) }
+  let a = codec::Json::Array([codec::Json::String("a"), codec::Json::Array([codec::Json::Array([n(3), n(7)])]), codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String(link)), ("to", codec::Json::Object(collections::ordered_map_from_array([("chat", codec::Json::True)])))]))])
+  let md = codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([n(0), n(2)]), a])])])
+  let made = signals::ref_new(0)
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(v) {
+      v.width(.Is(Some(360.0)), loc="src/sfpages/mention_marks_everywhere_wbtest_test.pion@stillfail") |> ignore
+      made.v += 1
+      sf::markdown_node(v, fn() { words }, tree=fn() { Some(md) }, chat_agents=fn(h) { sfbase::refs_known_agents(h) }, loc="src/sfpages/mention_marks_everywhere_wbtest_test.pion@stillfail") |> ignore
+    }, loc="src/sfpages/mention_marks_everywhere_wbtest_test.pion@stillfail") |> ignore
+  }, w=400.0, h=200.0, platform=0, loc="src/sfpages/mention_marks_everywhere_wbtest_test.pion@stillfail")
+  // (another place reading its row live: a field, a card)
+  let live = signals::computed(fn(_) { sfbase::refs_live_agents(src, link) }, loc="src/sfpages/mention_marks_everywhere_wbtest_test.pion@stillfail")
+  let stop = signals::effect(fn() { live.get() |> ignore }, loc="src/sfpages/mention_marks_everywhere_wbtest_test.pion@stillfail")
+  let shapes = fn() {
+    t.frame()
+    t.draw()
+    collections::arr_filter(t.drawn_instances(), fn(i) { i[5] == 11.0 }).length()
+  }
+  mme_must(shapes() == 1 && sfbase::refs_known_agents(link).length() == 1, "one maker")
+  rev.set(2)
+  mme_must(shapes() == 2, "two makers, the same reader")
+  rev.set(-1)
+  mme_must(shapes() == 1 && sfbase::refs_known_agents(link).is_empty(), "gone: the still.fail mark")
+  rev.set(1)
+  mme_must(shapes() == 1 && sfbase::refs_known_agents(link).length() == 1, "back: its maker")
+  mme_must(made.v == 1, "never made again: \{made.v}")
+  stop()
+  sfbase::refs_reset()
+}
+
+test "a chat let go of from what is known as the 256 kept are passed (the earliest first): what reads it told, its still.fail mark drawn, never its old marks" {
+  sfbase::refs_reset()
+  let (_, link, _) = mme_pick("s-first", [("anthropic", "claude"), ("openai", "codex")])
+  let words = "见 [发布清单](" + link + ")"
+  let n = fn(x : Int) { codec::Json::Number(x.to_double(), Option::None) }
+  let a = codec::Json::Array([codec::Json::String("a"), codec::Json::Array([codec::Json::Array([n(3), n(7)])]), codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String(link)), ("to", codec::Json::Object(collections::ordered_map_from_array([("chat", codec::Json::True)])))]))])
+  let md = codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([n(0), n(2)]), a])])])
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(v) {
+      v.width(.Is(Some(360.0)), loc="src/sfpages/mention_marks_everywhere_wbtest_test.pion@stillfail") |> ignore
+      sf::markdown_node(v, fn() { words }, tree=fn() { Some(md) }, chat_agents=fn(h) { sfbase::refs_known_agents(h) }, loc="src/sfpages/mention_marks_everywhere_wbtest_test.pion@stillfail") |> ignore
+    }, loc="src/sfpages/mention_marks_everywhere_wbtest_test.pion@stillfail") |> ignore
+  }, w=400.0, h=200.0, platform=0, loc="src/sfpages/mention_marks_everywhere_wbtest_test.pion@stillfail")
+  let shapes = fn() {
+    t.frame()
+    t.draw()
+    collections::arr_filter(t.drawn_instances(), fn(i) { i[5] == 11.0 }).length()
+  }
+  mme_must(shapes() == 2, "its two makers")
+  for i in 0..<256 {
+    let _ = mme_pick("s-" + i.to_string(), [("openai", "codex")])
+  }
+  mme_must(sfbase::refs_known_agents_at("ws1/st1", "s-first").is_empty(), "let go of")
+  mme_must(shapes() == 1, "told: the still.fail mark, never its old marks")
+  sfbase::refs_reset()
+}
+
+test "what is known of a chat changed while a computed works out its row: those reading what is known told once it is worked out, never within it" {
+  sfbase::refs_reset()
+  let src = mme_rows(signals::signal(1))
+  let link = "https://app.still.fail/w/ws1/s/st1/chats/s-p1"
+  let inside = signals::ref_new(false)
+  let told : Array[Bool] = []
+  let stop = signals::effect(fn() {
+    sfbase::refs_known_agents(link) |> ignore
+    told.push(inside.v)
+  }, loc="src/sfpages/mention_marks_everywhere_wbtest_test.pion@stillfail")
+  mme_must(told == [false], "read once, nothing known")
+  // (its row first read by a computed alone, no batch nor flush: what is known of it changes within it)
+  let live = signals::computed(fn(_) {
+    inside.v = true
+    let agents = sfbase::refs_live_agents(src, link)
+    inside.v = false
+    agents
+  }, loc="src/sfpages/mention_marks_everywhere_wbtest_test.pion@stillfail")
+  mme_must(live.get() == [("openai", "codex")], "its row's agents")
+  mme_must(told == [false, false], "told after, never within: \{told.length()}")
+  mme_must(sfbase::refs_known_agents(link) == [("openai", "codex")], "known")
+  stop()
+  sfbase::refs_reset()
+}
+
+test "board draft card, editor, and dispatch sync renamed chat mentions while preserving custom labels" {
+  sfbase::refs_reset()
+  sfbase::board_reset()
+  let title = signals::signal("rock2a 设备现状复查")
+  let sent_texts : Array[String] = []
+  let base = sffixture::fixture("chat")
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "chatRow" {
+        let asked = settings::text(Some(codec::Json::Object(params)), "session")
+        if asked == "c2" || asked == "s-c2" {
+          let agent = codec::Json::Object(collections::ordered_map_from_array([
+            ("key", codec::Json::String("codex")),
+            ("runtime", codec::Json::String("codex")),
+            ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("openai"))]))),
+          ]))
+          let row = codec::Json::Object(collections::ordered_map_from_array([
+            ("id", codec::Json::String("c2")),
+            ("session", codec::Json::String("s-c2")),
+            ("station", codec::Json::String("ws1/st1")),
+            ("title", codec::Json::String(title.get())),
+            ("agents", codec::Json::Array([agent])),
+          ]))
+          return sfbase::Topic::{ value: Some(row), error: Option::None, version: 1 }
+        }
+      }
+      base.topic(name, params).get().snapshot()
+    },
+    call: fn(name, params, done) {
+      if name == "newChat.create" {
+        done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        return
+      }
+      if name == "chat.send" {
+        sent_texts.push(settings::text(Some(params), "text"))
+        done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        return
+      }
+      (base.call)(name, params, done)
+    },
+  }
+  let link = "https://app.still.fail/w/ws1/s/st1/chats/s-c2"
+  let raw = "跟进 [rock2a 设备现状复查](" + link + ") 和 [自定义标签](" + link + ")"
+  let card = signals::computed(fn(_) {
+    let synced = sfbase::refs_sync_serialized(src, raw)
+    sfbase::person_runs(synced, Some(sfbase::serialized_words_runs(synced)), sf::theme().p.accent, chat_agents=fn(h) { sfbase::refs_live_agents(src, h) })
+  }, loc="src/sfpages/mention_marks_everywhere_wbtest_test.pion@stillfail")
+  let joined = fn(runs : Array[text::Run]) { collections::arr_map(runs, fn(r) { r.text }).join("") }
+  mme_must(joined(card.get()).contains("rock2a 设备现状复查") && joined(card.get()).contains("自定义标签"), "initial card runs")
+  title.set("teslastream")
+  let after_card = joined(card.get())
+  mme_must(after_card.contains("teslastream") && !after_card.contains("rock2a") && after_card.contains("自定义标签"), "card updated renamed mention and kept custom label: " + after_card)
+  let synced = sfbase::refs_sync_serialized(src, raw)
+  mme_must(synced == "跟进 [teslastream](" + link + ") 和 [自定义标签](" + link + ")", "serialized sync: " + synced)
+  let draft = sfbase::BoardDraft::{ id: "new:board-sync-1", title: raw, station: "ws1/st1", station_name: "Willow", files: [], encoding: 1 }
+  sfbase::board_start(src, "ws1", draft)
+  mme_must(sent_texts.length() == 1 && sent_texts[0] == synced, "board_start sent synced title: " + sent_texts.join("|"))
+  sfbase::board_reset()
+  sfbase::refs_reset()
+}

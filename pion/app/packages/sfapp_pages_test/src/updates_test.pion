@@ -187,6 +187,7 @@ test "none newer: the row offers to check, and asked now says 已是最新" {
 ///|
 test "no source: nothing is asked; asked now, it says why" {
   sfapp::fresh_app()
+  sf::set_words(sfbase::fill)
   sfbase::update_version.v = 1
   let said = []
   sfbase::update_check(sffixture::fixture("home"), false, done=fn(w) { said.push(w) })
@@ -223,6 +224,7 @@ test "still.fail cloud's feed asked with the release keys the app's environment 
 
 ///|
 test "an update's download answered otherwise: its status in Updates.kt's words" {
+  sf::set_words(sfbase::fill)
   if !(sfbase::update_error("status 404") == "下载返回 404") { panic("assert_eq failed at updates_test.mbt:247") }
   if !(sfbase::update_error("incomplete") == "下载的文件不完整，请重试") { panic("assert_eq failed at updates_test.mbt:248") }
   if !(sfbase::update_error("no space") == "no space") { panic("assert_eq failed at updates_test.mbt:249") }
@@ -232,6 +234,7 @@ test "an update's download answered otherwise: its status in Updates.kt's words"
 /// FB-138: a cache's copy of a build put again under its name, not the feed's file: told as such, never as a network
 /// cut (网络中断，正在继续下载) nor as bare English.
 test "an update's bytes not the feed's file: told so in the person's words" {
+  sf::set_words(sfbase::fill)
   let said = "下载的更新包校验失败（与发布的版本不一致），请稍后重试"
   if !(sfbase::update_error("mismatch") == said) { panic("mismatch: " + sfbase::update_error("mismatch")) }
   if !(sfbase::update_error("not the signed one (SHA-256)") == said) { panic("a Windows host from before") }
@@ -561,7 +564,7 @@ test "update_go: the wide rail's 重启更新 pressed with the mouse applies onc
   t.tap(x + w / 2.0, y + h / 2.0)
   if !(pending.length() == 1) { panic("expected the press to ask still.fail cloud once: \{pending.length()}") }
   if !sfbase::update.checking.get() { panic("checking while still.fail cloud is asked") }
-  // still.fail cloud answers a while later, as it does: the key, disabled while it asked, has let its focus go
+  // still.fail cloud answers a while later, as it does: the key was disabled while it asked
   t.run_for(300.0)
   (pending[0])(Ok(initial))
   t.frame()
@@ -572,7 +575,118 @@ test "update_go: the wide rail's 重启更新 pressed with the mouse applies onc
 ///|
 test "update_error: a build the updater quarantined (the hosts' \"quarantined\", said at the person's press) is told why and what to wait for" {
   sfapp::new_run()
+  sf::set_words(sfbase::fill)
   let said = sfbase::update_error("quarantined")
   if said == "quarantined" || said == "android-misc.updates.quarantined" { panic("quarantined said in words, not its code: \{said}") }
   if !said.contains("下一个版本") { panic("what to wait for: \{said}") }
+}
+
+///|
+/// The wide frame at 1400 over Home with a build ready, the focus put in a field of the page first (what ⌘K gives it
+/// back to as it goes), still.fail cloud's answers held till the test gives them.
+fn update_go_switcher_tester(pending : Array[(Result[codec::Json, String]) -> Unit]) -> (ui::Tester, sfbase::Source, codec::Json) {
+  sfapp::new_run()
+  let src = sffixture::fixture("home")
+  let initial = release(["修复卡顿"])
+  sfbase::update_version.v = 1
+  sfbase::set_update_source(Some(sfbase::UpdateSource::{
+    check: fn(_, now, done) {
+      if now {
+        pending.push(done)
+      } else {
+        done(Ok(initial))
+      }
+    },
+    url: fn(file) { "https://example.test/releases/" + file },
+  }))
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1400.0, h=800.0, platform=0, loc="src/sfapp_pages_test/updates_test.pion:600")
+  t.frame()
+  t.tells_update("{\"phase\":\"ready\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-2.apk\",\"away\":false}")
+  t.run_for(ui::move_most_ms)
+  (t, src, initial)
+}
+
+///|
+/// The page's field the focus is put in before ⌘K opens, and the node it is.
+fn update_go_focus_field(t : ui::Tester) -> Option[view::NodeId] {
+  let (x, y, w, h) = collections::opt_unwrap(t.query(.TextField)).rect
+  t.tap(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  collections::opt_unwrap(ui::view_tree()).focused_now().0
+}
+
+///|
+/// ⌘K opened over the page and its 更新到 … pressed (`by_key`: chosen with ↓ and Enter, else tapped).
+fn update_go_from_switcher(t : ui::Tester, by_key : Bool) -> Unit {
+  // (the core's `commands.find` of what is offered, as the real core says 更新到 …: the made-up core keeps none for it)
+  let was = sf::kept_call.v
+  sf::kept_call.v = Some(fn(name, params, bytes) {
+    if name == "commands.find" {
+      let cmd = fn(id : String, label : String) { codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("label", codec::Json::String(label))])) }
+      let group = codec::Json::Object(collections::ordered_map_from_array([("group", codec::Json::String("update")), ("title", codec::Json::String("更新")), ("commands", codec::Json::Array([cmd("update.app", "更新到 0.1.1"), cmd("update.check", "检查更新")]))]))
+      return Some(Ok((codec::Json::Object(collections::ordered_map_from_array([("groups", codec::Json::Array([group]))])), Option::None)))
+    }
+    match was {
+      Some(k) => k(name, params, bytes)
+      Option::None => Option::None
+    }
+  })
+  t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
+  t.frame()
+  t.type_text("update")
+  t.run_for(ui::move_most_ms)
+  let rows = collections::arr_filter(t.words(), fn(w) { w.0.contains("0.1.1") })
+  if rows.length() != 1 { panic("⌘K offers 更新到 0.1.1 once: \{collections::arr_map(t.words(), fn(w) { w.0 }).join("|")}") }
+  let (_, x, y, w, h, _) = rows[0]
+  if by_key {
+    // (the line chosen as the pointer goes over it, then Enter in the search's field)
+    t.move_to(x + w / 2.0, y + h / 2.0)
+    t.frame()
+    t.key(ui::key_enter)
+  } else {
+    t.tap(x + w / 2.0, y + h / 2.0)
+  }
+  sf::kept_call.v = was
+}
+
+///|
+test "update_go: ⌘K's 更新到 … pressed with the focus in a field of the page applies once a later answer comes, the focus ⌘K gives back as it goes no move of the person's" {
+  for by_key in [false, true] {
+    let pending : Array[(Result[codec::Json, String]) -> Unit] = []
+    let (t, _, initial) = update_go_switcher_tester(pending)
+    let field = update_go_focus_field(t)
+    if field is Option::None { panic("the page's field takes the focus") }
+    update_go_from_switcher(t, by_key)
+    if !(pending.length() == 1) { panic("by_key=\{by_key}: expected the press to ask still.fail cloud once: \{pending.length()}") }
+    t.run_for(300.0)
+    if !(collections::opt_unwrap(ui::view_tree()).focused_now().0 == field) { panic("by_key=\{by_key}: ⌘K gives the focus back to the field") }
+    (pending[0])(Ok(initial))
+    t.frame()
+    if sfbase::update.checking.get() { panic("by_key=\{by_key}: checking should clear as the answer comes") }
+    if !(t.update_asked().contains("apply")) { panic("by_key=\{by_key}: the ready build is put in place at the press: \{t.update_asked().join("|")}") }
+  }
+}
+
+///|
+test "update_go: ⌘K's 更新到 … pressed, then the person goes on before still.fail cloud answers (a key of the page pressed, a key typed in the field): nothing put in place" {
+  for went in ["press", "type"] {
+    let pending : Array[(Result[codec::Json, String]) -> Unit] = []
+    let (t, _, initial) = update_go_switcher_tester(pending)
+    let field = update_go_focus_field(t)
+    update_go_from_switcher(t, false)
+    if !(pending.length() == 1) { panic("\{went}: expected the press to ask still.fail cloud once: \{pending.length()}") }
+    t.run_for(100.0)
+    if !(collections::opt_unwrap(ui::view_tree()).focused_now().0 == field) { panic("\{went}: ⌘K gives the focus back to the field") }
+    if went == "press" {
+      let (x, y, w, h) = collections::opt_unwrap(t.query(.Button, label="预设")).rect
+      t.tap(x + w / 2.0, y + h / 2.0)
+    } else {
+      t.key(ui::key_of_char('a'))
+    }
+    t.run_for(200.0)
+    (pending[0])(Ok(initial))
+    t.frame()
+    if sfbase::update.checking.get() { panic("\{went}: checking should clear as the answer comes") }
+    if t.update_asked().contains("apply") { panic("\{went}: the person went on: nothing put in place under them: \{t.update_asked().join("|")}") }
+  }
 }

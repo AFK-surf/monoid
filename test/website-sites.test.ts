@@ -77,6 +77,17 @@ test("still.fail and youdid.wtf build the classic single-page site with real app
       assert.match(html, new RegExp(`https://app\\.still\\.fail/releases/latest/android${suf}"`));
       assert.match(html, new RegExp(`https://${site.replace(".", "\\.")}/assets/og/${site.replace(".", "\\.")}/og\\.png`));
       assert.match(html, new RegExp(`/assets/android-qr-${site.replace(".", "\\.")}\\.svg`));
+      // Every way into the web app or a download asks first (stillfail/main.js), naming monoid's of the same channel.
+      const next = site === "still.fail" ? "https://app.monoid.build" : "https://app.monoid.zone";
+      const ways = [...html.matchAll(/<a\b[^>]*href="(https:\/\/app\.[^"]*)"[^>]*>/g)].filter((m) => !m[0].includes("data-ask="));
+      assert.ok(ways.length >= 12, `${site}: its links into the app`);
+      for (const [tag, href] of ways) {
+        const release = /\/releases\/latest\/.*$/.exec(href!)?.[0];
+        assert.ok(tag.includes(`data-monoid="${release ? `https://app.monoid.build${release}` : next}"`), `${site}: ${tag}`);
+      }
+      // The Android code opens /#android: with no script it lands on this link.
+      assert.match(html, /<a\b[^>]*id="android"[^>]*\/releases\/latest\/android/);
+      assert.match(html, /<button[^>]*terminal-copy[^>]*data-monoid="https:\/\/monoid\.(build|zone)\/"/);
       const statusUrl = site === "still.fail" ? "/status" : "https://still.fail/status";
       assert.match(html, new RegExp(`href="${statusUrl.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}">状态</a>`));
       // The install commands are the site's own cloud's installer (the test channel's on youdid.wtf), copied up to the token.
@@ -112,6 +123,30 @@ test("still.fail and youdid.wtf build the classic single-page site with real app
       assert.ok(existsSync(join(out, "en/terms.html")), `${site}: en/terms.html`);
       assert.ok(existsSync(join(out, "support.html")), `${site}: support.html`);
       assert.ok(existsSync(join(out, "en/support.html")), `${site}: en/support.html`);
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("a test channel's site says it is the beta and asks search engines not to list it, letting them in to read that; the stable sites neither", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtempSync, readFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const tmp = mkdtempSync(join(tmpdir(), "site-robots-test-"));
+  try {
+    for (const [site, cfg] of Object.entries(SITES) as [string, { beta: boolean; style: string }][]) {
+      const out = join(tmp, site);
+      execFileSync(process.execPath, [new URL("../website/build.mjs", import.meta.url).pathname, "--site", site, "--out", out], { stdio: "ignore" });
+      const everyPath = readFileSync(join(out, "_headers"), "utf8").split(/^\/\*$/m)[1]!;
+      assert.equal(/^ {2}X-Robots-Tag: noindex$/m.test(everyPath), cfg.beta, site);
+      // … and says it is the beta in its bar, in every language; still.fail's has a name of its own for it.
+      if (cfg.style === "monoid") for (const loc of ["", "zh/", "zh-tw/", "ja/", "ko/"]) {
+        const badges = readFileSync(join(out, loc, "index.html"), "utf8").match(/aria-label="monoid Beta">.*?<span class="beta">Beta<\/span><\/a>/g) ?? [];
+        assert.equal(badges.length, cfg.beta ? 1 : 0, `${site}/${loc}: beta badge`);
+      }
+      assert.match(readFileSync(join(out, "robots.txt"), "utf8"), /^Allow: \/$/m, site);
     }
   } finally {
     rmSync(tmp, { recursive: true, force: true });
@@ -162,6 +197,9 @@ test("another language's page lists the release's highlights in its words, else 
   assert.deepEqual(lines(withRelease(post, { code: "en", htmlLang: "en" }, said)), ["Retry button", "Vault notes", "Faster"], "the first three");
   assert.deepEqual(lines(withRelease(post, { code: "ja", htmlLang: "ja" }, said)), ["再試行ボタン"], "its own language's");
   assert.deepEqual(lines(withRelease(post, { code: "ko", htmlLang: "ko" }, said)), ["Retry button", "Vault notes", "Faster"], "English where it has none");
+  const zh = { code: "zh-CN", htmlLang: "zh-CN" };
+  assert.deepEqual(lines(withRelease(post, zh, said)), ["重试按钮", "密钥库可以写说明", "更快"], "Chinese without its own: the notes' lines, never English");
+  assert.deepEqual(lines(withRelease(post, zh, { ...release, highlights: { "zh-CN": ["一键重试"] } })), ["一键重试"], "Chinese with its own");
   assert.deepEqual(lines(withRelease(post, { code: "en", htmlLang: "en" }, { ...release, highlights: { en: ["<b>&"] } })), ["&lt;b>&amp;"], "escaped");
 });
 
@@ -192,7 +230,7 @@ test("monoid.build links iPhone downloads to the language-neutral App Store page
   const tpl = readFileSync(new URL("../website/index.html", import.meta.url), "utf8");
   const appStoreUrl = "https://apps.apple.com/app/monoid/id6832495462";
   const iosLinks = [...tpl.matchAll(/<a\b[^>]*href="https:\/\/apps\.apple\.com\/[^"]*"[^>]*>/g)].map((m) => m[0]);
-  assert.equal(iosLinks.length, 3, "devices panel, download card, and footer download list");
+  assert.equal(iosLinks.length, 2, "download card and footer download list");
   for (const tag of iosLinks) {
     assert.ok(tag.includes(`href="${appStoreUrl}"`), tag);
     assert.ok(!tag.includes("data-app"), "App Store links must not get ?ref= appended by main.js");

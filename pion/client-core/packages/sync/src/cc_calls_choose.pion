@@ -105,6 +105,9 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
     ("accept", "application/json"),
     ("content-type", "application/json"),
   ]
+  // (what of the station's overview was written as it was asked: an overview its answer carries is older than one written
+  // since, never kept over it)
+  let written_at = self.overview_write_gen(canon)
   let finish = fn(ex : effect::Exit[HttpReply], fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     if !still() {
       k(Err(match self.write_refused(st) { Some(e) => e; None => self.gate_err() }))
@@ -115,7 +118,7 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
       effect::Exit::Interrupted => k(Err(host_failure(lang, "interrupted")))
       effect::Exit::Failed(e) => {
         let text = effect_error_text(e)
-        if text == "offline" { k(Err(offline_err)) } else { k(Err(host_failure(lang, text))) }
+        if text == "offline" { k(Err(offline_err)) } else { k(Err(station_transport_failure(e, lang, self.cloud_origin))) }
       }
       effect::Exit::Succeeded(reply) =>
       if reply.status >= 200 && reply.status < 300 {
@@ -143,17 +146,9 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
             }
           }
           OpEffect::Overview | OpEffect::OverviewAlso(_) | OpEffect::Connect(_) | OpEffect::Slack => {
-            let inline_ov : Option[base_codec::Json] = match present::cj_get(parsed, "overview") {
-              Some(ov) => if present::cj_is_obj(ov) && present::cj_get(ov, "connects").is_some() && present::cj_get(ov, "profiles").is_some() { Some(ov) } else { None }
-              None =>
-              if present::cj_is_obj(parsed) && present::cj_get(parsed, "connects").is_some() && present::cj_get(parsed, "profiles").is_some() {
-                Some(parsed)
-              } else {
-                None
-              }
-            }
-            match inline_ov {
-              Some(ov) => self.keep_inline_overview(canon, ov)
+            // (one written while it went, another write's answer or its stream's, may be newer: it is read again below)
+            match inline_overview_of(parsed) {
+              Some(ov) => if self.overview_write_gen(canon) == written_at { self.keep_inline_overview(canon, ov) }
               None => ()
             }
             if req.effect is OpEffect::Connect(_) || req.effect is OpEffect::Slack {
@@ -188,7 +183,7 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
         match (coded_refusal, code) {
           (Some(send), Some(c)) => match j_str(c, "key") {
             "station.refused.copies.cleanupPending" => send(err, c, if token == "" { None } else { Some(token) })
-            "station.refused.copies.archiveHeld" => send(err, c, None)
+            "station.refused.copies.archiveHeld" | "station.refused.copies.archiveHeldOthers" | "station.refused.copies.heldUnreachable" => send(err, c, None)
             _ => k(Err(err))
           }
           _ => k(Err(err))
@@ -433,16 +428,11 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
       }
     }
     let addr = choose_address(scope_ws, id)
-    match present::norm_profiles(present::cj_get(params, "profiles")) {
-      Some(ps) => if ps.length() > 1 {
-        match self.choose_overview(addr) {
-          Some(ov) => if !present::cj_true(ov, "accountSubsets") { return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.station_account_subsets"))) }
-          None => ()
-        }
-      }
-      None => ()
+    let agg = if station.is_none() { self.choose_auto_options(scope_ws, addr, allow_any=true) } else { None }
+    let (options, now) = match agg {
+      Some(a) => (a.options, a.resolve_choice(lang))
+      None => self.choose_on_station(addr)
     }
-    let (options, now) = self.choose_on_station(addr)
     let next : Array[(String, base_codec::Json)] = [
       ("runtime", present::cj_opt_str(now.runtime)),
       ("model", match now.entry { Some(e) => present::cj_at(e, "model"); None => base_codec::Json::Null }),
@@ -489,7 +479,8 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
         }
         set("model", base_codec::json_str(mm))
       }
-      None => ()
+      // (an ACP agent's default model, which has no name: the one picked before is let go of)
+      None => if ch_given(params, "model") && cj_string(params, "runtime") == Some("acp") { set("model", base_codec::Json::Null) }
     }
     match present::cj_text(params, "runtime") {
       Some(rt) => {
@@ -524,8 +515,40 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
     if cj_string(base_codec::json_obj(next), "runtime") != Some("claude") {
       drop("tui")
     }
+    if agg is Some(a) {
+      let cur = base_codec::json_obj(next)
+      let resolved = present::resolve_choice(a.options, cur, lang)
+      let rt = resolved.runtime.unwrap_or("")
+      if resolved.entry is Some(entry) && rt != "" {
+        let mid = cj_string(entry, "model")
+        let mut ce = present::cj_text(cur, "effort")
+        let mut cc = present::context_of(present::cj_get(cur, "context"))
+        if ce.is_some() && !a.offers(mid, rt, "combo", lang, effort=ce) {
+          set("effort", base_codec::Json::Null)
+          ce = None
+        }
+        if cc.is_some() && !a.offers(mid, rt, "combo", lang, context=cc) {
+          drop("context")
+          cc = None
+        }
+        if ce.is_some() && cc.is_some() && !a.offers(mid, rt, "combo", lang, effort=ce, context=cc) {
+          if auto_prefer_context(params, present::picked_value(now)) {
+            set("effort", base_codec::Json::Null)
+          } else {
+            drop("context")
+          }
+        }
+      }
+    }
     let nj = base_codec::json_obj(next)
-    if cj_string(nj, "speed") == Some("ultrafast") && !ch_given(params, "speed") {
+    if cj_string(nj, "speed") == Some("ultrafast") && agg.is_some() {
+      if agg is Some(a) {
+        if cj_string(nj, "runtime") != Some("codex") || !a.offers(cj_string(nj, "model"), "codex", "ultrafast", lang, effort=present::cj_text(nj, "effort"), context=present::context_of(present::cj_get(nj, "context"))) {
+          if ch_given(params, "speed") { return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.ultrafast_unavailable"))) }
+          drop("speed")
+        }
+      }
+    } else if cj_string(nj, "speed") == Some("ultrafast") && !ch_given(params, "speed") {
       let ov = self.choose_overview_or_null(addr)
       let accounts = match present::option_of(options, present::cj_text(nj, "model"), lang) {
         Some(o) => present::cj_arr(present::cj_at(o, "accounts"), "codex")
@@ -546,7 +569,8 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
         None => ()
       }
     }
-    self.choose_keep_choice(scope_ws, id, final_next)
+    let key = if agg.is_some() { Some(choose_auto_choice_key(scope_ws)) } else { None }
+    self.choose_keep_choice(scope_ws, id, final_next, key=key)
   }
   if any_field { self.choose_changed() }
   Ok(())
@@ -587,24 +611,35 @@ fn ClientCore::choose_create(self : ClientCore, station : String, of_name : Stri
   let ask = self.choose_ask_on(station, of_name, carry)?
   let scope_ws = choose_scope_of(station)
   let sid = present::choose_station_id(station)
-  let keep_auto = match self.choose_online(scope_ws) {
+  let auto_mode = match self.choose_online(scope_ws) {
     Ok((up, _)) => self.choose_is_auto_mode(scope_ws, up, self.choose_picked_one(scope_ws))
     Err(_) => false
   }
-  if keep_auto {
-    self.choose.auto_recent.set(scope_ws, sid)
+  if auto_mode {
+    self.choose_note_recent(scope_ws, sid)
   } else {
     self.choose_keep_station(scope_ws, sid)
   }
   self.choose_changed()
-  Ok(ask)
+  // (left to automatic assignment, the chat may be handed to another station by itself later; one put on a station
+  // stays there: host_sessions `session_stations.pion`. A board draft's is made where it was put. One with a preset's
+  // copy and no stations of its own says `false`, so its station never reads the preset's in their place)
+  Ok(
+    if of_name == "new" && auto_mode {
+      j_set_field(ask, "autoStation", base_codec::json_bool(true))
+    } else if present::cj_get(ask, "presetCopy").is_some() && present::cj_get(ask, "stations").is_none() {
+      j_set_field(ask, "autoStation", base_codec::json_bool(false))
+    } else {
+      ask
+    },
+  )
 }
 
 /// `#askOn`: what `create` asks for, changing nothing. `carry`: what was picked on the station the page showed, made
 /// here where the scheduler put the chat, there or on another (runtime, model, effort, fast, speed, context; the
 /// policy's account only where this station has it, else none, this station picking by the same policy:
 /// cc_choose_place.pion).
-fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : String, carry : Option[base_codec::Json]) -> Result[base_codec::Json, protocol::CoreError] {
+fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : String, carry : Option[base_codec::Json], preview : Bool = false) -> Result[base_codec::Json, protocol::CoreError] {
   let lang = self.lang
   if of_name != "new" {
     match present::choose_of(of_name, lang) {
@@ -626,9 +661,23 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
     Some(o) => o
     None => base_codec::Json::Null
   }
-  let (options, r) = match self.choose_on_station_for(station, of_name) {
-    Ok(x) => x
-    Err(e) => return Err(invalid_params(e))
+  let automatic = of_name == "new" && carry.is_none()
+  let agg = if automatic && preview { self.choose_auto_options(scope_ws, station, allow_any=true, allow_bound=true) } else { None }
+  let (options, r) = match agg {
+    Some(a) => (a.options, a.resolve_choice(lang))
+    None => match self.choose_on_station_for(station, of_name) {
+      Ok((local, resolved)) => {
+        let pool = if automatic && !preview { self.choose_auto_pool_active(scope_ws, station) } else { None }
+        match pool {
+          Some(rows) => {
+            let choice = self.choose_auto_effective_choice(scope_ws, rows)
+            (local, present::resolve_choice(local, choice, lang))
+          }
+          None => (local, resolved)
+        }
+      }
+      Err(e) => return Err(invalid_params(e))
+    }
   }
   let mut runtime = r.runtime
   let mut chosen_model : Option[String] = match r.entry {
@@ -642,16 +691,29 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
   let mut tui = r.tui
   let mut speed = r.speed
   let mut context = r.context
-  if (r.entry.is_none() || runtime.is_none()) && overview.is_none() {
-    let saved = match self.choose_bound(scope_ws) {
-      Some((_, Some(pm), _)) => pm
-      _ =>
-      match self.choose_choice_of(station, of_name) {
-        Ok(c) => c
-        Err(_) => base_codec::Json::Null
+  let missing = r.entry.is_none() || runtime.is_none()
+  let preview_bound = if preview && carry.is_none() {
+    match self.choose_bound(scope_ws) { Some((_, pm, _)) => pm; None => None }
+  } else { None }
+  let use_bound_raw = match preview_bound {
+    Some(pm) => agg.is_none() && (overview.is_none() || !self.choose_runs_bound(station, pm))
+    None => false
+  }
+  if (missing && overview.is_none()) || use_bound_raw {
+    let saved = match preview_bound {
+      Some(pm) if use_bound_raw => pm
+      _ => match self.choose_bound(scope_ws) {
+        Some((_, Some(pm), _)) => pm
+        _ => match self.choose_choice_of(station, of_name) {
+          Ok(c) => c
+          Err(_) => base_codec::Json::Null
+        }
       }
     }
-    runtime = Some(match present::cj_text(saved, "runtime") { Some(x) => x; None => "claude" })
+    runtime = match present::cj_text(saved, "runtime") {
+      Some(x) => Some(x)
+      None => if overview.is_none() { Some("claude") } else { None }
+    }
     chosen_model = present::cj_text(saved, "model")
     effort = present::cj_text(saved, "effort")
     profile = present::cj_text(saved, "profile")
@@ -660,7 +722,14 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
     tui = present::cj_true(saved, "tui")
     speed = present::model_speed_of(present::cj_get(saved, "speed"))
     context = present::cj_num(saved, "context")
-  } else if (r.entry.is_none() || runtime.is_none()) && carry.is_none() {
+  } else if missing && carry.is_none() {
+    let joined = match self.choose_kept_workspace(scope_ws) {
+      Some(k) => k.station_joined(sid) == Some(true)
+      None => false
+    }
+    if all_profiles_unavailable(present::cj_arr(present::serving_in(ov, scope_ws, joined), "profiles")) {
+      return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.unavailable_profiles")))
+    }
     return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.enable_models")))
   }
   match carry {
@@ -674,14 +743,19 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
       // (its speed as carried alone, never this station's own beside a carried `fast`)
       speed = present::model_speed_of(present::cj_get(c, "speed"))
       profile = present::cj_text(c, "profile")
-      profiles = None
+      // (several only where a preset's own are carried: `choose_place_bound`)
+      profiles = match present::cj_get(c, "profiles") { Some(base_codec::Json::Arr(xs)) => Some(present::ch_strings(xs)); _ => None }
     }
     None => ()
   }
+  if preview_bound.is_none() && agg is Some(a) && effort.is_some() && context.is_some() && !a.offers(chosen_model, runtime.unwrap_or(""), "combo", lang, effort=effort, context=context) {
+    context = None
+  }
+  if preview_bound is Some(pm) && !use_bound_raw {
+    if effort.is_none() { effort = present::cj_text(pm, "effort") }
+    if context.is_none() { context = present::cj_num(pm, "context") }
+  }
   if speed == Some("ultrafast") {
-    if !present::cj_true(ov, "modelSpeeds") {
-      return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.station_model_speeds")))
-    }
     let allowed = match profiles {
       Some(ps) => Some(ps)
       None => match profile { Some(p) => if p.length() > 0 { Some([p]) } else { None }; None => None }
@@ -692,18 +766,21 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
     } else {
       r.accounts
     }
-    if runtime != Some("codex") || !present::offers_ultrafast(ov, chosen_model, accounts, allowed=allowed) {
+    let available = match agg {
+      Some(a) => a.offers(chosen_model, "codex", "ultrafast", lang, effort=effort, context=context)
+      None => present::offers_ultrafast(ov, chosen_model, accounts, allowed=allowed)
+    }
+    if (runtime.is_some() && runtime != Some("codex")) || (!preview && (runtime != Some("codex") || !available)) {
+      // Check the bound model and runtime separately from the speed that failed above.
+      if !preview && carry.is_none() && overview.is_some() && self.choose_bound(scope_ws) is Some((name, Some(pm), _)) && !self.choose_runs_bound(station, present::cj_without(pm, "speed")) {
+        return Err(choose_bound_model_error(name, pm, lang))
+      }
       return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.ultrafast_unavailable")))
     }
   }
   let ask : Array[(String, base_codec::Json)] = [("runtime", present::cj_opt_str(runtime)), ("model", present::cj_opt_str(chosen_model))]
-  if present::cj_true(ov, "modelSpeeds") {
-    present::push_speed(ask, speed)
-  }
+  present::push_speed(ask, speed)
   if tui && runtime == Some("claude") {
-    if !present::cj_true(ov, "claudeTui") {
-      return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.station_claude_tui")))
-    }
     ask.push(("tui", base_codec::json_bool(true)))
   }
   match effort {
@@ -739,15 +816,14 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
     None => None
   }
   match bound {
-    Some((name, _, Some(ss))) => if !present::ch_has(ss, sid) {
+    Some((name, _, Some(ss))) => if !preview && !present::ch_has(ss, sid) {
       return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.preset_station", args=[("name", name)])))
     }
     _ => ()
   }
   match (overview, bound) {
-    (Some(_), Some((name, Some(pm), _))) => if !self.choose_runs_bound(station, pm) {
-      let mm = match present::cj_get(pm, "model") { Some(base_codec::Json::Str(x)) => x; Some(x) => base_codec::json_stringify(x); None => "undefined" }
-      return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.preset_model_station", args=[("name", name), ("model", present::model_name(mm, lang))])))
+    (Some(_), Some((name, Some(pm), _))) => if !preview && !self.choose_runs_bound(station, pm) {
+      return Err(choose_bound_model_error(name, pm, lang))
     }
     _ => ()
   }
@@ -795,6 +871,11 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
     }
     None => ()
   }
+  // (a new chat of a preset of several stations: it may be handed among them alone; a board draft's stays put)
+  match bound {
+    Some((_, _, Some(ss))) => if of_name == "new" && ss.length() >= 2 { ask.push(("stations", present::ch_str_arr(ss))) }
+    _ => ()
+  }
   Ok(base_codec::json_obj(ask))
 }
 
@@ -816,7 +897,7 @@ fn ClientCore::choose_used(self : ClientCore, station : String, choice : base_co
   }
   match self.choose_online(scope_ws) {
     Ok((up, _)) => if self.choose_is_auto_mode(scope_ws, up, self.choose_picked_one(scope_ws)) {
-      self.choose.auto_recent.set(scope_ws, present::choose_station_id(station))
+      self.choose_note_recent(scope_ws, present::choose_station_id(station))
     }
     Err(_) => ()
   }
@@ -879,13 +960,71 @@ pub fn ClientCore::set_on_stars_changed(self : ClientCore, f : (String) -> Unit)
   self.on_stars_changed = Some(f)
 }
 
-/// `like` (`pick.like`): model `m` starred or not in the workspace of the control's station.
-fn ClientCore::choose_like(self : ClientCore, station : String, m : String, liked : Bool) -> Result[Unit, protocol::CoreError] {
+/// The configurations a panel offers (`present::offered_combos`) as `PickCombo` says them.
+fn choose_combo_views(cs : Array[base_codec::Json]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for c in cs {
+    let fs : Array[(String, base_codec::Json)] = [
+      ("model", present::cj_at(c, "model")),
+      ("runtime", present::cj_at(c, "runtime")),
+      ("effort", present::cj_at(c, "effort")),
+      ("fast", present::cj_at(c, "fast")),
+    ]
+    present::push_speed(fs, present::model_speed_of(present::cj_get(c, "speed")))
+    if present::cj_true(c, "tui") { fs.push(("tui", base_codec::json_bool(true))) }
+    for k in ["context", "name", "text", "selected"] { fs.push((k, present::cj_at(c, k))) }
+    out.push(base_codec::json_obj(fs))
+  }
+  base_codec::json_arr(out)
+}
+
+/// The models the control `of_name` of `station` lists: its panel's own (`choose_now_of`), so what is let go of is found
+/// among the rows shown; its station's whole where the control is not known.
+fn ClientCore::choose_combo_options(self : ClientCore, station : String, of_name : String) -> Array[base_codec::Json] {
+  if present::choose_of(of_name, self.lang) is Ok(o) {
+    if self.choose_now_of(station, o) is Ok(Some(now)) { return now.options }
+  }
+  match self.choose_model_overview(station) {
+    Some(o) => self.choose_models_of(station, o, choose_scope_of(station), None)
+    None => []
+  }
+}
+
+/// The configuration `v` as a panel of `opts` shows it (`frequent_combos`): its model by the name it is listed under now,
+/// a level that was part of its name apart.
+fn choose_combo_shown(opts : Array[base_codec::Json], v : base_codec::Json, lang : String) -> base_codec::Json {
+  let rt = cj_string(v, "runtime")
+  let vm = cj_string(v, "model")
+  if vm.is_none() { return v }
+  if rt == Some("agy") || rt == Some("devin") {
+    match present::match_tiered(opts, vm, lang) {
+      Some((entry, te, trt)) => if Some(trt) == rt {
+        let eff = match present::cj_text(v, "effort") {
+          Some(e) => base_codec::json_str(e)
+          None => if present::ch_has(present::ch_strings(present::cj_arr(present::cj_at(entry, "efforts"), trt)), te) { base_codec::json_str(te) } else { base_codec::Json::Null }
+        }
+        return present::cj_with(present::cj_with(v, "model", present::cj_at(entry, "model")), "effort", eff)
+      }
+      None => ()
+    }
+  }
+  match present::option_of(opts, vm, lang) {
+    Some(e) => present::cj_with(v, "model", present::cj_at(e, "model"))
+    None => v
+  }
+}
+
+/// `like` (`pick.like`): model `m` starred or not in the workspace of the control's station; with `combo`, that
+/// configuration of it alone, its model's own star as it was.
+fn ClientCore::choose_like(self : ClientCore, station : String, m : String, liked : Bool, combo : Option[base_codec::Json] = None, of_name : String = "") -> Result[Unit, protocol::CoreError] {
   if m.length() == 0 {
     return Err(invalid_params(i18n::tr(self.lang, "core-misc.params.missing", [("field", "model")])))
   }
   let scope_ws = choose_scope_of(station)
-  let key = present::model_key(m)
+  let key = match combo { Some(c) => present::combo_star_key(c); None => present::model_key(m) }
+  if present::js_length(key) > 200 {
+    return Err(invalid_params(i18n::tr(self.lang, "core-misc.params.missing", [("field", "model")])))
+  }
   // (the defaults, where none is kept, as each starred once: kept from now on)
   let was = match stars_held(self.choose_record("ws:" + scope_ws + ":liked")) {
     Some(x) => x
@@ -911,11 +1050,19 @@ fn ClientCore::choose_like(self : ClientCore, station : String, m : String, like
     }
     next.push(v)
   }
+  // (a configuration's star was kept under the name its model had then: every one shown as this row is this one's)
+  let opts = if combo.is_some() { self.choose_combo_options(station, of_name) } else { [] }
+  let same_row = fn(k : String) -> Bool {
+    match (combo, present::combo_of_star(k)) {
+      (Some(c), Some(kept)) => present::same_combo(choose_combo_shown(opts, kept, self.lang), choose_combo_shown(opts, c, self.lang))
+      _ => false
+    }
+  }
   // (it and its tiers from before unstarred, one change more each; then it starred, where it is)
   for i in 0..<was.length() {
     let (k, on, rev, kat) = was[i]
     let split = present::split_agy_tier(k)
-    let of_it = k == key || present::model_key(k) == key || (match split { Some((b, _)) => present::model_key(b) == key; None => false })
+    let of_it = k == key || (on && same_row(k)) || (combo.is_none() && !present::is_combo_star(k) && (present::model_key(k) == key || (match split { Some((b, _)) => present::model_key(b) == key; None => false })))
     if !of_it {
       continue
     }
@@ -956,8 +1103,9 @@ fn ClientCore::choose_like(self : ClientCore, station : String, m : String, like
   Ok(())
 }
 
-/// `forget` (`pick.forget`): the combination `choice` no longer among those used most in the control's workspace.
-fn ClientCore::choose_forget(self : ClientCore, station : String, choice : base_codec::Json) -> Result[Unit, protocol::CoreError] {
+/// `forget` (`pick.forget`): the combination `choice` no longer among those used most in the control's workspace; what
+/// was let go of answered, to be put back (`choose_unforget`).
+fn ClientCore::choose_forget(self : ClientCore, station : String, choice : base_codec::Json, of_name : String = "") -> Result[base_codec::Json, protocol::CoreError] {
   let lang = self.lang
   if present::cj_text(choice, "model").is_none() {
     return Err(invalid_params(i18n::tr(lang, "core-misc.params.missing", [("field", "model")])))
@@ -967,48 +1115,39 @@ fn ClientCore::choose_forget(self : ClientCore, station : String, choice : base_
     Some(h) => present::cj_arr_of(h)
     None => []
   }
-  let opts = match self.choose_model_overview(station) {
-    Some(o) => self.choose_models_of(station, o, choose_scope_of(station), None)
+  let opts = self.choose_combo_options(station, of_name)
+  let left : Array[base_codec::Json] = []
+  let gone : Array[base_codec::Json] = []
+  for i in 0..<history.length() {
+    if !present::same_combo(history[i], choice) && !present::same_combo(choose_combo_shown(opts, history[i], lang), choice) {
+      left.push(history[i])
+    } else {
+      gone.push(history[i])
+    }
+  }
+  if gone.length() > 0 {
+    self.choose_put(key, Some(base_codec::json_arr(left)))
+    self.choose_changed()
+  }
+  Ok(base_codec::json_obj([("gone", base_codec::json_arr(gone))]))
+}
+
+/// `pick.forget {back}`: what one let go of (`gone`) as it was; one used again since is left as it is now.
+fn ClientCore::choose_unforget(self : ClientCore, station : String, gone : Array[base_codec::Json]) -> Unit {
+  let key = "ws:" + choose_scope_of(station) + ":frequent"
+  let history = match self.choose_record(key) {
+    Some(h) => present::cj_arr_of(h).copy()
     None => []
   }
-  let norm_entry = fn(v : base_codec::Json) -> base_codec::Json {
-    let rt = cj_string(v, "runtime")
-    let vm = match cj_string(v, "model") {
-      Some(x) => x
-      None => return v
-    }
-    if rt != Some("agy") && rt != Some("devin") {
-      return match present::option_of(opts, Some(vm), lang) {
-        Some(e) => present::cj_with(v, "model", present::cj_at(e, "model"))
-        None => v
-      }
-    }
-    match present::match_tiered(opts, Some(vm), lang) {
-      Some((entry, te, trt)) => {
-        if Some(trt) != rt {
-          return v
-        }
-        let eff = match present::cj_text(v, "effort") {
-          Some(e) => base_codec::json_str(e)
-          None => if present::ch_has(present::ch_strings(present::cj_arr(present::cj_at(entry, "efforts"), trt)), te) { base_codec::json_str(te) } else { base_codec::Json::Null }
-        }
-        present::cj_with(present::cj_with(v, "model", present::cj_at(entry, "model")), "effort", eff)
-      }
-      None => v
-    }
+  let was = history.length()
+  for g in gone {
+    let mut here = present::cj_text(g, "model").is_none() || present::cj_text(g, "runtime").is_none() || history.length() >= 64
+    for h in history { if present::same_combo(h, g) { here = true } }
+    if !here { history.push(g) }
   }
-  let left : Array[base_codec::Json] = []
-  for i in 0..<history.length() {
-    if !present::same_combo(history[i], choice) && !present::same_combo(norm_entry(history[i]), choice) {
-      left.push(history[i])
-    }
-  }
-  if left.length() == history.length() {
-    return Ok(())
-  }
-  self.choose_put(key, Some(base_codec::json_arr(left)))
+  if history.length() == was { return }
+  self.choose_put(key, Some(base_codec::json_arr(history)))
   self.choose_changed()
-  Ok(())
 }
 
 /// The preset picked as a placement carries it (`choose_picked_json`), none for none.
@@ -1028,17 +1167,29 @@ fn ClientCore::choose_picked_json(self : ClientCore, scope_ws : String) -> base_
   }
 }
 
+/// How many times station `station`'s overview was written whole (by its stream, a read of it, or an answer carrying it)
+/// on its link now: an answer's overview is kept only where none was written since its write was asked.
+fn ClientCore::overview_write_gen(self : ClientCore, station : String) -> Int {
+  match self.station_events(station) {
+    Some(ev) => ev.woke.overview_dirty_gen + ev.woke.overview_commit_gen
+    None => if station == self.station { self.events.woke.overview_dirty_gen + self.events.woke.overview_commit_gen } else { -1 }
+  }
+}
+
 /// Atomically persist an inline overview returned by a station call together with its `station_fit` verdict.
 fn ClientCore::keep_inline_overview(self : ClientCore, canon : String, ov : base_codec::Json) -> Unit {
   let rows_before = self.rows_tables()
   let burst = sql::Burst::new(self.db)
+  let now = self.rt.now()
   match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    match store::upsert_station_doc_in_burst(b, canon, "overview", base_codec::json_stringify(ov), confirmed=Some(self.rt.now())) {
+    // (the stations' briefs held kept, this one's put in as written: no page reads every overview again for it)
+    let st_gen_before = b.db.table_generation("station")
+    match store::upsert_station_doc_in_burst(b, canon, "overview", base_codec::json_stringify(ov), confirmed=Some(now)) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Ok(_) => store::station_brief_committed(b.db, canon, ov, st_gen_before, confirmed=Some(now))
     }
     if b.db.verified_tables.contains("station_fit") {
-      match keep_overview_fit(b.db, canon, ov) {
+      match keep_overview_fit(b, canon, ov) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
@@ -1047,14 +1198,49 @@ fn ClientCore::keep_inline_overview(self : ClientCore, canon : String, ov : base
   }) {
     sql::SqlResult::Ok(_) => {
       self.clear_station_overview_baselines(canon)
+      self.overview_readings.put(self.db.id, canon, [])
+      match self.station_events(canon) {
+        Some(ev) => {
+          ev.woke.overview_kept_inline += 1
+          ev.woke.overview_commit_gen += 1
+        }
+        None => if canon == self.station {
+          self.events.woke.overview_kept_inline += 1
+          self.events.woke.overview_commit_gen += 1
+        }
+      }
       self.rows_account_step(canon, rows_before, self.rows_tables())
       self.choose_overview_came(canon)
       self.read_profile_pace_if_shown(canon)
       self.outbox.tell(CoreEvent::OverlayApplied(canon, "overview", "overview"))
       self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-        t.name == "overview" || t.name == "stationPart" || t.name == "station" || t.name == "profiles" || t.name == "profileDetail" || t.name == "profileModels" || t.name == "profilesOverview" || t.name == "usage" || t.name == "fleet" || t.name == "stationUpdates" || t.name == "newChat" || t.name == "pick"
+        t.name == "overview" || t.name == "connect" || t.name == "connects" || t.name == "stationPart" || t.name == "station" || t.name == "profiles" || t.name == "profileDetail" || t.name == "profileModels" || t.name == "profilesOverview" || t.name == "usage" || t.name == "fleet" || t.name == "stationUpdates" || t.name == "newChat" || t.name == "pick" || t.name == "chatGpus"
       })
     }
     sql::SqlResult::Err(_) => ()
   }
+}
+
+///|
+/// The overview a write's answer carries inline: `{overview}` or the full overview itself.
+fn inline_overview_of(parsed : base_codec::Json) -> Option[base_codec::Json] {
+  match present::cj_get(parsed, "overview") {
+    Some(ov) => if present::cj_is_obj(ov) && present::cj_get(ov, "connects").is_some() && present::cj_get(ov, "profiles").is_some() { Some(ov) } else { None }
+    None =>
+    if present::cj_is_obj(parsed) && present::cj_get(parsed, "connects").is_some() && present::cj_get(parsed, "profiles").is_some() {
+      Some(parsed)
+    } else {
+      None
+    }
+  }
+}
+
+/// Whether `create` was refused because no account of the station has a model to run.
+fn choose_is_no_model(e : protocol::CoreError, lang : String) -> Bool {
+  e.message == i18n::tr(lang, "core-logic.choose.error.enable_models") || e.message == i18n::tr(lang, "core-logic.choose.error.unavailable_profiles")
+}
+
+fn choose_bound_model_error(name : String, pm : base_codec::Json, lang : String) -> protocol::CoreError {
+  let mm = match present::cj_get(pm, "model") { Some(base_codec::Json::Str(x)) => x; Some(x) => base_codec::json_stringify(x); None => "undefined" }
+  invalid_params(i18n::tr(lang, "core-logic.choose.error.preset_model_station", args=[("name", name), ("model", present::model_name(mm, lang))]))
 }

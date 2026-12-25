@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests for `station/test/pool-repick.test.ts:41-61,105-248`:
 // 1) configure(repick=true) stays on current spent account when other account is unreachable (preserving warm
 //    process and posting zero account-switch notices), moves once reachable, and explicit pin stays put.
@@ -6,7 +7,8 @@
 //    onto quota-unavailable.
 // 3) auth failure triggers recheck to failed and auth_retry switches to a healthy subscription to finish the turn.
 
-test "parity(pool-repick): configure(repick=true) preserves warm process and emits no switch notice when staying on spent account over unreachable" {
+test "parity(pool-repick): configure(repick=true) preserves warm process and emits no switch notice when staying on spent account over unreachable" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("pool-repick-warm")
   let st = jno_open_mem()
   let db = st.db
@@ -44,7 +46,7 @@ test "parity(pool-repick): configure(repick=true) preserves warm process and emi
   let warm_stop = host_runtime::CancelToken::new()
   let wbox_res : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(4)
   let wbox = match wbox_res { Ok(b) => b; Err(e) => panic(e) }
-  owner.warm.set("s1", WarmRunner::{ id: station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s1"), stamp: "st1", signature: "sig", box: wbox, stop: warm_stop, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: now, no_local_tools: false, lease: None })
+  owner.warm.set("s1", WarmRunner::{ id: station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s1"), stamp: "st1", signature: "sig", box: wbox, stop: warm_stop, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: now, holding_background: false, no_local_tools: false, lease: None })
 
   let set_status = fn(cc2_ok : Bool) -> Unit {
     let q_cc = base_codec::json_obj([
@@ -103,7 +105,8 @@ test "parity(pool-repick): configure(repick=true) preserves warm process and emi
   jno_rm_dir(dir)
 }
 
-test "parity(pool-repick): repick prefers healthy over quota-unavailable while runOn keeps working quota-unavailable until failed/blocked" {
+test "parity(pool-repick): repick prefers healthy over quota-unavailable while runOn keeps working quota-unavailable until failed/blocked" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("pool-repick-unavail")
   let st = jno_open_mem()
   let db = st.db
@@ -192,7 +195,8 @@ test "parity(pool-repick): repick prefers healthy over quota-unavailable while r
   jno_rm_dir(dir)
 }
 
-test "parity(pool-repick): auth failure enters AuthAwaitCheck, recheck fails, and settle_auth_recheck_failed_switch moves to healthy subscription restoring trigger_ts" {
+test "parity(pool-repick): auth failure enters AuthAwaitCheck, recheck fails, and settle_auth_recheck_failed_switch moves to healthy subscription restoring trigger_ts" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("pool-repick-auth-retry")
   let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = st.db

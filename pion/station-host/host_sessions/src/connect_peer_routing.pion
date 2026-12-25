@@ -14,12 +14,15 @@ import "station_sys"
 // - per-(connect, channel, thread) serialization gate until route/pin settles
 // - gone-station cleanup & notice (`station.connect.stationGone`)
 // - away-station notice deduplication (`station.connect.stationAway`)
-// - concurrent 1.5 s `"describe"` load probing + ranking (`lessBusy`, memory ratio, inflight, RR cursor)
+// - concurrent 1.5 s `"describe"` load probing + ranking (core-normalized `lessBusy`, low-memory guard, inflight, RR cursor)
 // - post-write EOF / ambiguous-failure pinning (`may_have_taken_connect_error`)
 // - hard allowlist safety invariant (`decide_fresh_fallback`).
 
 let CPU_FULL_SHARE : Double = 0.9
 let LOAD_PER_CORE_FULL : Double = 1.5
+let DEFAULT_CORES : Double = 4.0
+let MEM_CRIT_RATIO : Double = 0.05
+let MEM_WARN_RATIO : Double = 0.15
 let CONNECT_DESCRIBE_METHOD : String = "describe"
 let CONNECT_DESCRIBE_TIMEOUT_MS : Int64 = 1500L
 
@@ -92,10 +95,21 @@ struct SlackLoginCodeLocal {
   code : String
   ok_job : SlackPressJob
   err_job : SlackPressJob
+  answered : Option[(SlackAnswered, String)]
 }
 
+// The message a connect message quotes, as it was filled in before the message waited behind its thread's route (its
+// id, and the text and files fetched of it, "" where none): handed on with it as it is replayed.
+struct QuotedSnap {
+  parent : String
+  text : String
+  files_json : String
+}
+
+fn QuotedSnap::none() -> QuotedSnap { QuotedSnap::{ parent: "", text: "", files_json: "" } }
+
 enum PendingInboundItem {
-  Direct(host_connects::ConnectInboundEvent, Option[(World, Bool) -> Unit])
+  Direct(host_connects::ConnectInboundEvent, Option[ForwardDone], QuotedSnap)
   SlackLoginCode(SlackLoginCodeLocal)
   Group(GroupLocalInbound)
   GroupEdit(GroupLocalEdit)
@@ -156,6 +170,7 @@ struct StationBusy {
   agents : Int
   cpu : Option[Double]
   load_per_core : Option[Double]
+  cores : Option[Double]
 }
 
 fn station_is_full(b : StationBusy) -> Bool {
@@ -164,20 +179,26 @@ fn station_is_full(b : StationBusy) -> Bool {
   cpu_full || load_full
 }
 
-fn station_weight(b : StationBusy) -> Int {
-  let agents = if b.agents < 0 { 0 } else { b.agents }
+fn station_weight(b : StationBusy) -> Double {
+  let agents = if b.agents < 0 { 0.0 } else { b.agents.to_double() }
   let cpu = match b.cpu {
     Some(c) => if c < 0.0 { 0.0 } else if c > 1.0 { 1.0 } else { c }
     None => 0.0
   }
-  agents + (cpu * 4.0 + 0.5).to_int()
+  let eff_cores = match b.cores {
+    Some(n) if n > 0.0 => n
+    _ => DEFAULT_CORES
+  }
+  agents * DEFAULT_CORES / eff_cores + (cpu * 4.0).floor()
 }
 
 fn station_less_busy(a : StationBusy, b : StationBusy) -> Int {
   let fa = station_is_full(a)
   let fb = station_is_full(b)
   if fa != fb { return if fa { 1 } else { -1 } }
-  station_weight(a) - station_weight(b)
+  let wa = station_weight(a)
+  let wb = station_weight(b)
+  if wa < wb { -1 } else if wa > wb { 1 } else { 0 }
 }
 
 struct StationCandidate {
@@ -186,11 +207,40 @@ struct StationCandidate {
   base_turns : Int
   inflight : Int
   mem_ratio : Double
+  // Three-tier memory pressure matching `sched_core`'s `mem_pressure_of`: reported pressure word first, then ratio.
+  mem_tier : Int
   cpu : Option[Double]
   load_per_core : Option[Double]
+  cores : Option[Double]
+  // How its accounts fit the chat (`station_fit_rank`: 0 room now, 1 each at its cap, 2 each out for a while).
+  fit_rank : Int
+  // The sessions waiting there for an account's session (`describe.scheduling.queuedSessions`; none said: 0).
+  queued : Int
 }
 
-/// Parses a `"describe"` payload into a load-balancing candidate (`workspace.ts:1133-1149`).
+fn pressure_word_tier(v : base_codec::Json) -> Option[Int] {
+  match v {
+    Str(s) => match station_common::ascii_lower(s) {
+      "normal" | "ok" => Some(0)
+      "high" | "warn" => Some(1)
+      "critical" => Some(2)
+      _ => None
+    }
+    _ => None
+  }
+}
+
+fn candidate_mem_tier(described : base_codec::Json, load : base_codec::Json, mem_ratio : Double) -> Int {
+  for w in [prop(described, "pressure"), prop(load, "pressure"), prop(load, "memoryPressure")] {
+    match pressure_word_tier(w) {
+      Some(t) => return t
+      None => ()
+    }
+  }
+  mem_pressure_tier(mem_ratio)
+}
+
+/// Parses a `"describe"` payload into a load-balancing candidate (`workspace.ts`).
 fn parse_station_load_candidate(
   station : String,
   idx : Int,
@@ -214,9 +264,13 @@ fn parse_station_load_candidate(
     Some(Num(s, _)) => Some(s)
     _ => None
   }
-  let load_per_core = match (base_codec::json_get(load, "loadAvg"), base_codec::json_get(load, "cpus")) {
-    (Some(Arr(la)), Some(Num(cores, _))) if la.length() > 0 && cores > 0.0 => match la[0] {
-      Num(one, _) => Some(one / cores)
+  let cores = match base_codec::json_get(load, "cpus") {
+    Some(Num(c, _)) if c > 0.0 => Some(c)
+    _ => None
+  }
+  let load_per_core = match (base_codec::json_get(load, "loadAvg"), cores) {
+    (Some(Arr(la)), Some(c)) if la.length() > 0 => match la[0] {
+      Num(one, _) => Some(one / c)
       _ => None
     }
     _ => None
@@ -227,19 +281,42 @@ fn parse_station_load_candidate(
     base_turns,
     inflight: 0,
     mem_ratio,
+    mem_tier: candidate_mem_tier(described, load, mem_ratio),
     cpu,
     load_per_core,
+    cores,
+    fit_rank: 0,
+    queued: match base_codec::json_get(prop(described, "scheduling"), "queuedSessions") {
+      Some(Num(n, _)) if n > 0.0 => n.to_int()
+      _ => 0
+    },
   })
 }
 
+fn candidate_busy(c : StationCandidate) -> StationBusy {
+  StationBusy::{ agents: c.base_turns + c.queued + c.inflight, cpu: c.cpu, load_per_core: c.load_per_core, cores: c.cores }
+}
+
+// Where a candidate stands before its load is read: an account with room on a machine with room, then on a full
+// machine, then accounts each at their cap (the chat waits in its account's queue there), then accounts each out for a
+// while. A full station is never left out: with no other, the chat goes to the least loaded of them.
+fn candidate_tier(c : StationCandidate) -> Int {
+  if c.fit_rank >= 2 { 3 } else if c.fit_rank == 1 { 2 } else if station_is_full(candidate_busy(c)) { 1 } else { 0 }
+}
+
+// Three-tier memory pressure matching `sched_core`'s `share_rank` / `least_mem_pressure`:
+// unknown (< 0) or healthy (>= 15%) -> 0, warn (5%..15%) -> 1, critical (< 5%) -> 2.
+fn mem_pressure_tier(ratio : Double) -> Int {
+  if ratio < 0.0 { 0 } else if ratio < MEM_CRIT_RATIO { 2 } else if ratio < MEM_WARN_RATIO { 1 } else { 0 }
+}
+
 fn candidate_cmp(a : StationCandidate, b : StationCandidate, pool_len : Int, cursor : Int) -> Int {
-  let ba = StationBusy::{ agents: a.base_turns + a.inflight, cpu: a.cpu, load_per_core: a.load_per_core }
-  let bb = StationBusy::{ agents: b.base_turns + b.inflight, cpu: b.cpu, load_per_core: b.load_per_core }
-  let by = station_less_busy(ba, bb)
+  let tier = candidate_tier(a) - candidate_tier(b)
+  if tier != 0 { return tier }
+  let by = station_less_busy(candidate_busy(a), candidate_busy(b))
   if by != 0 { return by }
-  if a.mem_ratio != b.mem_ratio {
-    return if b.mem_ratio > a.mem_ratio { 1 } else { -1 }
-  }
+  let mem_tier = a.mem_tier - b.mem_tier
+  if mem_tier != 0 { return mem_tier }
   if pool_len <= 0 { return a.idx - b.idx }
   let da = (a.idx - cursor + pool_len) % pool_len
   let db = (b.idx - cursor + pool_len) % pool_len
@@ -260,23 +337,6 @@ fn rank_station_candidates(candidates : Array[StationCandidate], pool_len : Int,
     for x in next { out.push(x) }
   }
   out
-}
-
-/// Whether a failed `connect.event` forward may already have reached and begun executing on the target station
-/// (`workspace.ts:125-129` `mayHaveTaken`, `peer_rpc_serve.pion:157,166,194,247`).
-/// Only explicit pre-write dial/offline/refusal errors return `false` so clean failover is allowed;
-/// read-phase disconnects (`"the other station's connection was gone: the request got no answer from it"`),
-/// post-write EOF (`"the other station answered nothing"`), timeouts, and any other unrecognized post-write
-/// transport failure fail closed (`true`) to pin without duplicate sessions.
-fn may_have_taken_connect_error(err : String) -> Bool {
-  let low = station_common::ascii_lower(err)
-  if low.contains("the request got no answer from it") || low.contains("connection was gone") || low.contains("the other station answered nothing") || low.contains("answered nothing") || low.contains("peer request timed out; execution may have happened") {
-    return true
-  }
-  if low == "peer request timed out" || low.contains("the other station did not answer: its connection timed out") || low.contains("peer transport busy") || low.contains("the station is busy") || low.contains("could not open stream before write") || low.contains("before write") || low.contains("the other station could not be reached") || low.contains("no link") || low.contains("no route") || low.contains("not connected") || low.contains("unavailable") || low.contains("offline") || low.contains("cancelled") || low.contains("dial") || low.contains("connect failed") || low.contains("unknown station") || low.contains("refused") || low.contains("no such connect") || low.contains("wrong workspace") {
-    return false
-  }
-  true
 }
 
 /// Typed `mayHaveTaken` (`station/src/connects/workspace.ts:125-129`):
@@ -304,33 +364,13 @@ fn may_have_taken_peer_reply(rep : host_mesh::PeerReply) -> Bool {
 
 fn connect_event_forbids_stopping_retry(request : base_codec::Json) -> Bool {
   let ev_type = field(prop(request, "event"), "type")
-  ev_type == "loginCode" || ev_type == "slack-login-code"
+  ev_type == "loginCode" || ev_type == "slack-login-code" || ev_type == "capAction" || ev_type == "cap-action"
 }
 
-fn ask_connect_event_with_stopping_retry_with(
-  stop : host_runtime::CancelToken,
-  request : base_codec::Json,
-  ask_fn : () -> host_mesh::PeerReply,
-) -> host_mesh::PeerReply {
-  let first = ask_fn()
-  if first.stopping && !connect_event_forbids_stopping_retry(request) && !host_runtime::cancelled(stop) {
-    return ask_fn()
-  }
-  first
-}
-
-/// Forward `connect.event` once, retrying once if the peer connection closed with `STOPPING` (handover)
-/// for non-`loginCode` events, matching `station/src/connects/workspace.ts:985-1000` and `workspace-connects.test.ts:1753`.
-fn ask_connect_event_with_stopping_retry(
-  plane : host_mesh::PlaneInbox,
-  stop : host_runtime::CancelToken,
-  ws : String,
-  dest : String,
-  request : base_codec::Json,
-) -> host_mesh::PeerReply {
-  ask_connect_event_with_stopping_retry_with(stop, request, fn() -> host_mesh::PeerReply {
-    plane.ask_cancel_reply(stop, Some(ws), dest, request, None)
-  })
+/// Whether a `connect.event` answered `rep` goes to that station once more: its connection closed with `STOPPING` (it was
+/// handing itself over) before anything began there, for any but a `loginCode` event (`station/src/connects/workspace.ts:985-1000`).
+fn connect_event_asked_again(rep : host_mesh::PeerReply, request : base_codec::Json) -> Bool {
+  rep.stopping && !connect_event_forbids_stopping_retry(request)
 }
 
 fn connect_allowlist_of(entry : host_connects::LiveConnectConfig) -> Array[String] {
@@ -468,6 +508,7 @@ struct RouteNoticeFail {
 
 fn post_connect_route_notice(
   w : World,
+  stop : host_runtime::CancelToken,
   data : String,
   home_ws : String,
   ws : String,
@@ -478,12 +519,13 @@ fn post_connect_route_notice(
   text : String,
   groups : Option[host_connects::GroupBridge],
 ) -> Unit {
-  let _ = post_connect_route_notice_told(w, data, home_ws, ws, connect_id, kind, channel, thread_ts, text, groups)
+  let _ = post_connect_route_notice_told(w, stop, data, home_ws, ws, connect_id, kind, channel, thread_ts, text, groups)
 }
 
 // `post_connect_route_notice`, telling a Telegram notice's failure (a durable cursor waits for it: connects_live.pion).
 fn post_connect_route_notice_told(
   w : World,
+  stop : host_runtime::CancelToken,
   data : String,
   home_ws : String,
   ws : String,
@@ -497,14 +539,22 @@ fn post_connect_route_notice_told(
   if channel == "" || thread_ts == "" || text == "" { return Ok(()) }
   let marked = "\u{200b}" + text
   if kind == "slack" {
-    let _ = host_connects::slack_post_message(w, data, connect_id, ws, home_ws, channel, thread_ts, marked)
+    match host_connects::slack_post_message(w, data, connect_id, ws, home_ws, channel, thread_ts, marked) {
+      Ok(_) => ()
+      Err(e) => io_eprintln(w, "connect.notice: failed to post " + kind + " route notice for " + connect_id + ": " + e)
+    }
   } else if kind == "feishu" {
-    let _ = host_connects::feishu_post_message(w, data, connect_id, ws, home_ws, channel, Some(thread_ts), marked, [], None)
+    match host_connects::feishu_post_message(w, data, connect_id, ws, home_ws, channel, Some(thread_ts), marked, [], None, card_thread_ts=thread_ts) {
+      Ok(_) => ()
+      Err(e) => io_eprintln(w, "connect.notice: failed to post " + kind + " route notice for " + connect_id + ": " + e)
+    }
   } else if kind == "group" {
-    let _ = group_call_post(w, groups, connect_id, ws, channel, thread_ts, marked, [], None)
+    match group_call_post(w, groups, connect_id, ws, channel, thread_ts, marked, [], None) {
+      Ok(_) => ()
+      Err(e) => io_eprintln(w, "connect.notice: failed to post " + kind + " route notice for " + connect_id + ": " + e)
+    }
   } else if kind == "telegram" {
-    // (nothing stops a notice: the pool job holds no stop of its own)
-    match telegram_peer_post_typed(w, data, connect_id, host_runtime::CancelToken::new(), channel, thread_ts, "", marked, [], None) {
+    match telegram_peer_post_typed(w, data, connect_id, stop, channel, thread_ts, "", marked, [], None) {
       Ok(_) => ()
       Err(e) => return Err(RouteNoticeFail::{ text: e.text, never: e.never })
     }
@@ -512,31 +562,44 @@ fn post_connect_route_notice_told(
   Ok(())
 }
 
-/// Concurrently probes all remote stations in `pool` using `"describe"` within a single 1.5 s deadline
-/// (`workspace.ts:104, 1131-1150`), reading `plane.host_load()` locally for `here`.
-fn probe_stations_concurrent(
-  w : World,
-  plane : host_mesh::PlaneInbox,
-  stop : host_runtime::CancelToken,
-  data : String,
-  ws : String,
+struct ProbeResult {
+  candidates : Array[StationCandidate]
+  lacked_runtime : Bool
+  here_lacked_runtime : Bool
+}
+
+/// The candidates among `pool` for a chat of `(target_runtime, target_model)`, by what each station described of
+/// itself (by its place in the pool; none: it did not answer). Only a station with no account for the chat is left out
+/// (`lacked_runtime`); one whose accounts are at their cap or out for a while stays in behind the others
+/// (station_account_fit.pion), so the chat is never refused for capacity.
+fn probe_described(
+  described_by_idx : Map[Int, base_codec::Json],
   here : String,
   connect_id : String,
   pool : Array[String],
   auto_mode : Bool,
-) -> Array[StationCandidate] {
-  let described_by_idx = describe_stations_concurrent(w, plane, stop, data, ws, here, pool)
+  target_runtime : String,
+  target_model : String,
+) -> ProbeResult {
   let probed : Array[StationCandidate] = []
+  let mut lacked_runtime = false
+  let mut here_lacked_runtime = false
   for idx in 0..<pool.length() {
     match described_by_idx.get(idx) {
       Some(desc) => match parse_station_load_candidate(pool[idx], idx, desc, auto_mode) {
-        Some(c) => probed.push(StationCandidate::{ ..c, inflight: inflight_get(connect_id, pool[idx]) })
+        Some(c) => match station_fit_rank(station_account_fit(desc, target_runtime, target_model)) {
+          rank if rank >= 0 => probed.push(StationCandidate::{ ..c, inflight: inflight_get(connect_id, pool[idx]), fit_rank: rank })
+          _ => {
+            lacked_runtime = true
+            if pool[idx] == here { here_lacked_runtime = true }
+          }
+        }
         None => ()
       }
       None => ()
     }
   }
-  probed
+  ProbeResult::{ candidates: probed, lacked_runtime, here_lacked_runtime }
 }
 
 /// This station as it would describe itself to another, of what routing a connect's chat reads: a full station taking
@@ -553,289 +616,44 @@ fn own_described(plane : host_mesh::PlaneInbox, accepts : Bool, ws : String = ""
   ]
   // (as its `describe` says it in the workspace: config.json's scheduling and that workspace's account summary)
   match plane.host_scheduling_in(ws) { Obj(s) => own.push(("scheduling", base_codec::json_obj(s))); _ => () }
+  match plane.host_runtimes_in(ws) { Some(rts) => own.push(("runtimes", rts)); None => () }
   match plane.host_pressure() { Some(p) => own.push(("pressure", base_codec::json_str(p))); None => () }
   base_codec::json_obj(own)
 }
 
 /// What each station of `pool` says of itself now, by its place in it (none for one that did not answer in time):
-/// the others' `describe`, and for `here` what the plane keeps of this station (its load, and what it says of its
-/// scheduling and memory pressure, as its own `describe` would).
-fn describe_stations_concurrent(
+/// the others' `describe` (`got`, in their order), and for `here` what the plane keeps of this station (its load, and
+/// what it says of its scheduling and memory pressure, as its own `describe` would).
+fn stations_described(
   w : World,
   plane : host_mesh::PlaneInbox,
-  stop : host_runtime::CancelToken,
   data : String,
   ws : String,
   here : String,
   pool : Array[String],
+  got : ImmArray[Option[host_mesh::PeerReply]],
 ) -> Map[Int, base_codec::Json] {
-  let describe_req = build_connect_describe_request(ws)
-  let cfg_accepts = prop(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()), "acceptAutoChats") is Bool(true)
-  let described_by_idx : Map[Int, base_codec::Json] = Map::new()
-  let mut pending_remote = 0
-  let cap = if pool.length() > 0 { pool.length() } else { 1 }
-  let queue = host_mesh::ReplyQueue::new(cap)
+  let by_idx : Map[Int, base_codec::Json] = Map::new()
+  let mut at = 0
   for idx in 0..<pool.length() {
-    let st = pool[idx]
-    if st == here {
-      described_by_idx.set(idx, own_described(plane, cfg_accepts, ws=ws))
-    } else if !host_runtime::cancelled(stop) {
-      let _ = plane.ask_to(Some(ws), st, describe_req, None, host_mesh::Reply::{ queue, token: idx.to_int64(), wake: 0L })
-      pending_remote = pending_remote + 1
+    if pool[idx] == here {
+      let accepts = prop(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()), "acceptAutoChats") is Bool(true)
+      by_idx.set(idx, own_described(plane, accepts, ws=ws))
+      continue
     }
-  }
-  let deadline_ms = clock_monotonic_us() / 1000L + CONNECT_DESCRIBE_TIMEOUT_MS
-  while pending_remote > 0 && !host_runtime::cancelled(stop) {
-    let rem = deadline_ms - clock_monotonic_us() / 1000L
-    if rem <= 0L { break }
-    match queue.recv_timeout(rem) {
-      Ok(Some(r)) => {
-        pending_remote = pending_remote - 1
-        match r.result {
-          Ok(ans) => {
-            let said = ans.json()
-            described_by_idx.set(r.token.to_int(), said)
-            // (what it says of its scheduling kept for when it does not answer: connect_peer_sched.pion)
-            let at = r.token.to_int()
-            if at >= 0 && at < pool.length() { connect_said_keep(ws, pool[at], said) }
-          }
-          Err(_) => ()
+    match if at < got.length() { got[at] } else { None } {
+      Some(r) => match r.result {
+        Ok(a) => {
+          let said = a.json()
+          by_idx.set(idx, said)
+          // (what it says of its scheduling kept for when it does not answer: connect_peer_sched.pion)
+          connect_said_keep(ws, pool[idx], said)
         }
+        Err(_) => ()
       }
-      _ => break
+      None => ()
     }
+    at += 1
   }
-  described_by_idx
-}
-
-/// Async WaitPool job for both existing-route forwarding (with off-actor gone-station check) and
-/// fresh-conversation outbound `connect.event` routing (single-station, multi-station, or `autoStation`).
-/// Always settles `route_key` via `Request::ConnectRouteSettled` so queued same-thread events replay in FIFO order.
-struct PeerConnectRouteJob {
-  plane : host_mesh::PlaneInbox
-  stop : host_runtime::CancelToken
-  box : host_runtime::Mailbox[Request]
-  data : String
-  home_ws : String
-  here : String
-  ws : String
-  connect_id : String
-  kind : String
-  existing_target : String
-  is_message : Bool
-  is_mention : Bool
-  auto_mode : Bool
-  raw_allow : Array[String]
-  route_key : String
-  // (the thread `existing_target` is kept under: a claimed user's own of a connect plugin, else the event's)
-  routed_ts : String
-  request : base_codec::Json
-  local_item : PendingInboundItem
-  ev : host_connects::ConnectInboundEvent
-  on_done : Option[(World, Bool) -> Unit]
-  groups : Option[host_connects::GroupBridge]
-  // The workspace's scheduling policy as kept when a fresh chat may be placed (none: `SchedPolicy::none`), and the
-  // runtime and model the chat is bound to ("": any), for connect_peer_sched.pion.
-  policy : SchedPolicy
-  runtime : String
-  model : String
-  // Why this station, where the policy placed the chat, did not begin it ("": not placed here yet): set as the job
-  // is run again for it (connect_peer_sched.pion), so the policy is asked with this station full or left out, and
-  // the chat is not handed to it a second time.
-  here_refused : String
-  // The station's plugins, whose schedule plugins and signals a placement by the policy reads (none: none here).
-  plugins : Option[host_plugins::PluginTools]
-}
-
-fn PeerConnectRouteJob::settle(
-  self : PeerConnectRouteJob,
-  pin : Option[(String, String, String, String)],
-  drop_old : Option[(String, String, String)],
-  deliver_local : Option[PendingInboundItem],
-) -> Unit {
-  match deliver_local {
-    Some(item) => SETTLED_LOCAL_ITEMS.with_lock(fn(m : Map[String, PendingInboundItem]) -> Unit { m.set(self.route_key, item) })
-    None => ()
-  }
-  let (cid, ch, tts, st, should_drop) = match (pin, drop_old) {
-    (Some((c, h, t, s)), _) => (c, h, t, s, false)
-    (None, Some((c, h, t))) => (c, h, t, "", true)
-    _ => ("", "", "", "", false)
-  }
-  if self.box.send(Request::ConnectRouteSettled(self.route_key, cid, ch, tts, st, should_drop)) {
-    wake()
-  } else {
-    let _ = take_settled_local_item(self.route_key)
-    let _ = take_settled_local_job(self.route_key)
-    let _ = thread_route_finish(self.route_key)
-  }
-}
-
-// A connect plugin's claimed user whose own chat's station left the workspace: that route alone let go and the message looked
-// at again, as the channel's own chat may run on another station still. False for any other.
-fn PeerConnectRouteJob::look_again(self : PeerConnectRouteJob) -> Bool {
-  if self.routed_ts == self.ev.thread_ts { return false }
-  let _ = thread_route_try_enter(self.route_key, self.local_item)
-  self.settle(None, Some((self.connect_id, self.ev.channel, self.routed_ts)), None)
-  true
-}
-
-fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World, cache : host_plugins::CompiledSchedCache) -> Unit {
-  if host_runtime::cancelled(self.stop) {
-    match self.on_done { Some(cb) => cb(w, false); None => () }
-    self.settle(None, None, None)
-    return
-  }
-  let ws_stations = stations_in(self.plane, self.ws)
-  let mut drop_old : Option[(String, String, String)] = None
-  if self.existing_target != "" {
-    let act = decide_existing_route_action(self.existing_target, self.here, ws_stations, self.is_message, self.is_mention)
-    match act {
-      Forward(dest) => {
-        let akey = away_key_of(self.ws, self.connect_id, self.ev.channel, self.ev.thread_ts)
-        let ok = if dest == station_mesh::HUB_PEER {
-          self.plane.connector_ask(self.stop, self.ws, "connect.call", self.request).is_ok()
-        } else {
-          match ask_connect_event_with_stopping_retry(self.plane, self.stop, self.ws, dest, self.request).result {
-            Ok(ans) => match prop(ans.json(), "delivered") { Bool(false) => false; _ => true }
-            Err(e) => {
-              io_eprintln(w, "connect.event forward to " + dest + " failed: " + e)
-              false
-            }
-          }
-        }
-        if ok {
-          away_told_clear(akey)
-        } else if self.is_message && away_told_should_post(akey, self.is_mention) {
-          let words = host_upkeep::config_lang(w, self.data)
-          let st_name = station_display_name(self.plane, self.ws, dest)
-          let notice = "⚠️ " + words.tr("station.connect.stationAway", [("station", st_name)])
-          post_connect_route_notice(w, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups)
-        }
-        match self.on_done { Some(cb) => cb(w, ok); None => () }
-        self.settle(None, None, None)
-        return
-      }
-      GoneDrop | GoneReopen => {
-        away_told_clear(away_key_of(self.ws, self.connect_id, self.ev.channel, self.ev.thread_ts))
-        drop_old = Some((self.connect_id, self.ev.channel, self.routed_ts))
-        if self.is_message {
-          let words = host_upkeep::config_lang(w, self.data)
-          let st_name = station_display_name(self.plane, self.ws, self.existing_target)
-          let notice = "⚠️ " + words.tr("station.connect.stationGone", [("station", st_name)])
-          post_connect_route_notice(w, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups)
-        }
-        if act is GoneReopen && self.look_again() { return }
-        if act is GoneDrop {
-          match self.on_done { Some(cb) => cb(w, false); None => () }
-          self.settle(None, drop_old, None)
-          return
-        }
-      }
-      KeepLocal => {
-        self.settle(None, None, Some(self.local_item))
-        return
-      }
-    }
-  }
-  // Fresh conversation routing (either brand-new thread or GoneReopen).
-  if !self.is_message || !self.is_mention || (!self.auto_mode && self.raw_allow.length() == 0) {
-    self.settle(None, drop_old, Some(self.local_item))
-    return
-  }
-  let full_ws = full_stations_in(self.plane, self.ws)
-  let raw_pool : Array[String] = []
-  let pool : Array[String] = []
-  if self.auto_mode {
-    for s in ws_stations { if s != "" && !raw_pool.contains(s) { raw_pool.push(s) } }
-    if !raw_pool.contains(self.here) { raw_pool.push(self.here) }
-    for s in raw_pool { if s == self.here || full_ws.contains(s) { pool.push(s) } }
-  } else {
-    for s in self.raw_allow { if s != "" && !raw_pool.contains(s) { raw_pool.push(s) } }
-    for s in raw_pool { if (s == self.here || ws_stations.contains(s)) && (s == self.here || full_ws.contains(s)) { pool.push(s) } }
-  }
-  // Where the workspace's scheduling policy is in force it places the chat among these stations (connect_peer_sched.pion);
-  // with none, or one that is off or only shadowed, everything below goes as before.
-  match self.policy.enforced() {
-    Some(policy) => { self.place_by_policy(w, policy, raw_pool, pool, drop_old, cache); return }
-    None => ()
-  }
-  // 1. Single-station manual allowlist (`workspace.ts:1110-1127`).
-  if !self.auto_mode && raw_pool.length() == 1 {
-    if pool.length() == 0 || pool[0] == self.here {
-      self.settle(None, drop_old, Some(self.local_item))
-      return
-    }
-    let want = pool[0]
-    let rep = ask_connect_event_with_stopping_retry(self.plane, self.stop, self.ws, want, self.request)
-    match rep.result {
-      Ok(_) => {
-        match self.on_done { Some(cb) => cb(w, true); None => () }
-        self.settle(Some((self.connect_id, self.ev.channel, self.ev.thread_ts, want)), None, None)
-      }
-      Err(e) => {
-        if may_have_taken_peer_reply(rep) {
-          io_eprintln(w, "connect.event fresh hand-off ambiguous; pinning to " + want + " without local fallback: " + e)
-          match self.on_done { Some(cb) => cb(w, false); None => () }
-          self.settle(Some((self.connect_id, self.ev.channel, self.ev.thread_ts, want)), None, None)
-        } else {
-          io_eprintln(w, "connect.event fresh hand-off to " + want + " failed; falling back locally: " + e)
-          self.settle(None, drop_old, Some(self.local_item))
-        }
-      }
-    }
-    return
-  }
-  // 2. Multi-station allowlist or `autoStation` (`workspace.ts:1131-1198`).
-  let probed = probe_stations_concurrent(w, self.plane, self.stop, self.data, self.ws, self.here, self.connect_id, pool, self.auto_mode)
-  let cursor = rr_cursor_get(self.connect_id, pool.length())
-  let ranked = rank_station_candidates(probed, pool.length(), cursor)
-  for cand in ranked {
-    if host_runtime::cancelled(self.stop) {
-      self.settle(None, drop_old, None)
-      return
-    }
-    inflight_add(self.connect_id, cand.station, 1)
-    if cand.station == self.here {
-      rr_cursor_set(self.connect_id, (cand.idx + 1) % pool.length())
-      inflight_add(self.connect_id, cand.station, -1)
-      self.settle(None, drop_old, Some(self.local_item))
-      return
-    }
-    let rep = ask_connect_event_with_stopping_retry(self.plane, self.stop, self.ws, cand.station, self.request)
-    match rep.result {
-      Ok(_) => {
-        rr_cursor_set(self.connect_id, (cand.idx + 1) % pool.length())
-        inflight_add(self.connect_id, cand.station, -1)
-        match self.on_done { Some(cb) => cb(w, true); None => () }
-        self.settle(Some((self.connect_id, self.ev.channel, self.ev.thread_ts, cand.station)), None, None)
-        return
-      }
-      Err(e) => {
-        let amb = may_have_taken_peer_reply(rep)
-        inflight_add(self.connect_id, cand.station, -1)
-        if amb {
-          rr_cursor_set(self.connect_id, (cand.idx + 1) % pool.length())
-          io_eprintln(w, "connect.event multi-station hand-off ambiguous; pinning to " + cand.station + ": " + e)
-          match self.on_done { Some(cb) => cb(w, false); None => () }
-          self.settle(Some((self.connect_id, self.ev.channel, self.ev.thread_ts, cand.station)), None, None)
-          return
-        }
-        io_eprintln(w, "connect.event candidate " + cand.station + " did not take fresh chat; trying next: " + e)
-      }
-    }
-  }
-  // Hard allowlist safety invariant (`workspace.ts:1188-1197`).
-  match decide_fresh_fallback(self.auto_mode, pool, self.here) {
-    FallbackLocal => self.settle(None, drop_old, Some(self.local_item))
-    RefusePostAway => {
-      let words = host_upkeep::config_lang(w, self.data)
-      let names : Array[String] = []
-      for s in raw_pool { names.push(station_display_name(self.plane, self.ws, s)) }
-      let notice = "⚠️ " + words.tr("station.connect.stationAway", [("station", names.join(words.tr("station.list.separator", [])))])
-      post_connect_route_notice(w, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups)
-      match self.on_done { Some(cb) => cb(w, false); None => () }
-      self.settle(None, drop_old, None)
-    }
-  }
+  by_idx
 }

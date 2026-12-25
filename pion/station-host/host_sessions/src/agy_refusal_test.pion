@@ -27,10 +27,10 @@ test "agy_no_catalog_refusal says a refused or unverified login and nothing else
 }
 
 test "status_read_loop stops at an agy sign-in prompt, not at its deadline" {
-  let run = fn(stop_when : (String, String) -> Bool) -> (String, String, Int, Int64) {
+  let run = fn(stop_when : (String, String) -> Bool) -> (String, String, StatusReadEnd, Int, Int64) {
     let mut now = 0L
     let mut reads = 0
-    let (out, err) = status_read_loop(
+    let (out, err, end) = status_read_loop(
       fn(_ms : Int) -> StatusRead { if reads == 0 { StatusRead::Chunk("Authentication required. Please visit the URL to log in:\n") } else { StatusRead::Quiet } },
       fn(_ms : Int) -> StatusRead { reads = reads + 1; StatusRead::Quiet },
       fn() -> Int64 { now = now + 100L; now },
@@ -38,17 +38,30 @@ test "status_read_loop stops at an agy sign-in prompt, not at its deadline" {
       fn() -> Bool { false },
       stop_when,
     )
-    (out, err, reads, now)
+    (out, err, end, reads, now)
   }
-  let (out1, err1, reads1, _) = run(agy_usage_stop_when)
+  let (out1, err1, end1, reads1, _) = run(agy_usage_stop_when)
+  debug_assert(end1 is StatusReadEnd::Matched, "stop_when returns Matched")
   debug_assert(out1 == "" && err1.contains("Authentication required."), "the prompt is what was read")
   debug_assert(reads1 == 1, "the agy read stops at once at the prompt: " + reads1.to_string() + " reads")
-  let (_, err2, reads2, now2) = run(fn(_o : String, _e : String) -> Bool { false })
+  let (_, err2, end2, reads2, now2) = run(fn(_o : String, _e : String) -> Bool { false })
+  debug_assert(end2 is StatusReadEnd::Interrupted, "deadline returns Interrupted")
   debug_assert(err2.contains("Authentication required."), "the prompt is read without a stop too")
   debug_assert(reads2 > 100 && now2 >= 20000L, "without a stop the read runs to its deadline: " + reads2.to_string() + " reads")
+  // Mid-flight stop returns Interrupted.
+  let mut stop_reads = 0
+  let (_, _, stop_end) = status_read_loop(
+    fn(_ms : Int) -> StatusRead { StatusRead::Quiet },
+    fn(_ms : Int) -> StatusRead { stop_reads = stop_reads + 1; StatusRead::Quiet },
+    fn() -> Int64 { 0L },
+    20000L,
+    fn() -> Bool { stop_reads >= 2 },
+    fn(_o : String, _e : String) -> Bool { false },
+  )
+  debug_assert(stop_end is StatusReadEnd::Interrupted && stop_reads == 2, "mid-flight stop returns Interrupted")
   // both streams' ends end it.
   let mut ended = 0
-  let (out3, _) = status_read_loop(
+  let (out3, _, end3) = status_read_loop(
     fn(_ms : Int) -> StatusRead { StatusRead::Ended },
     fn(_ms : Int) -> StatusRead { ended = ended + 1; if ended == 1 { StatusRead::Chunk("{\"status\":\"SUCCESS\"}\n") } else { StatusRead::Ended } },
     fn() -> Int64 { 0L },
@@ -56,7 +69,7 @@ test "status_read_loop stops at an agy sign-in prompt, not at its deadline" {
     fn() -> Bool { false },
     agy_usage_stop_when,
   )
-  debug_assert(ended == 2 && out3.contains("SUCCESS"), "both ends end the read")
+  debug_assert(end3 is StatusReadEnd::Ended && ended == 2 && out3.contains("SUCCESS"), "both ends end the read")
 }
 
 test "a check that found an agy login blocked keeps its allowance as it is answered" {

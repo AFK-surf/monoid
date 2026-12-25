@@ -102,7 +102,8 @@ fn agf_make_req(id : String, session : String, owner : String, reason : String, 
   }
 }
 
-test "parity(adb-grants): internal owner grant read expires stale grants in own workspace without triggering unseen title notify" {
+test "parity(adb-grants): internal owner grant read expires stale grants in own workspace without triggering unseen title notify" (w : World) {
+  station_sys::set_world(w)
   let (store, path) = agf_setup_store("expire-unseen")
   let t0 = 1800000000000L
   let s0 = t0 / 1000L
@@ -170,7 +171,8 @@ test "parity(adb-grants): internal owner grant read expires stale grants in own 
   let _ = station_sys::unlink(path2)
 }
 
-test "parity(adb-grants): workspace isolation, chatTitle + lastUsedAt lifecycle, card options, and link transitions" {
+test "parity(adb-grants): workspace isolation, chatTitle + lastUsedAt lifecycle, card options, and link transitions" (w : World) {
+  station_sys::set_world(w)
   let (store, path) = agf_setup_store("ws-title-link")
   let t0 = 1800000000000L
   let s0 = t0 / 1000L
@@ -271,7 +273,8 @@ test "parity(adb-grants): workspace isolation, chatTitle + lastUsedAt lifecycle,
   let _ = station_sys::unlink(path)
 }
 
-test "parity(adb-grants): session archive ends granted & denies pending, blocks archived approval, agent hand-back by owner, and 1h idle / 8h fixed expiry" {
+test "parity(adb-grants): session archive ends granted & denies pending, blocks archived approval, agent hand-back by owner, and 1h idle / 8h fixed expiry" (w : World) {
+  station_sys::set_world(w)
   let (store, path) = agf_setup_store("archive-release-idle")
   let t0 = 1800000000000L
   let s0 = t0 / 1000L
@@ -356,6 +359,9 @@ test "parity(adb-grants): session archive ends granted & denies pending, blocks 
   debug_assert(after_idle.length() == 0, "idle grant expired after 61m inactivity")
   let idle_rec = agf_get_req(store, "p-idle")
   debug_assert(idle_rec.why == Some("idle") && build_adb_card_outcome_json(idle_rec).contains("闲置超时"), "idle why text")
+  debug_assert(build_adb_card_outcome_json(idle_rec, words=host_upkeep::words_for("en")).contains("Idle for too long"), "idle why text in en")
+  debug_assert(build_adb_card_outcome_json(idle_rec, words=host_upkeep::words_for("ja")).contains("未使用のまま時間切れになりました"), "idle why text in ja")
+  debug_assert(idle_rec.why == Some("idle"), "why stays the code")
 
   let r8 = agf_create_card(store, agf_make_req("p-8h", "s2", "pat@example.com", "8h test", t0), t0)
   let c8 : Channel[Result[String, String]] = Channel::new(1)
@@ -378,7 +384,8 @@ test "parity(adb-grants): session archive ends granted & denies pending, blocks 
   let _ = station_sys::unlink(path)
 }
 
-test "parity(adb-grants): pending request reuse avoids latest scan, joined-chat fallback when original chat gone, and reask after card closed" {
+test "parity(adb-grants): pending request reuse avoids latest scan, joined-chat fallback when original chat gone, and reask after card closed" (w : World) {
+  station_sys::set_world(w)
   let (store, path) = agf_setup_store("reuse-reask")
   let t0 = 1800000000000L
   let s0 = t0 / 1000L
@@ -463,7 +470,8 @@ test "parity(adb-grants): pending request reuse avoids latest scan, joined-chat 
   let _ = station_sys::unlink(path)
 }
 
-test "parity(adb-grants): CMFT channel-connect session posts phone card atomically on still.fail home thread" {
+test "parity(adb-grants): CMFT channel-connect session posts phone card atomically on still.fail home thread" (w : World) {
+  station_sys::set_world(w)
   let (store, path) = agf_setup_store("cmft-channel-card")
   let t0 = 1800000000000L
   let s0 = t0 / 1000L

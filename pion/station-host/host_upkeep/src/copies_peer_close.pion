@@ -52,6 +52,7 @@ fn Copies::close_peer_jobs(self : Copies, closing : () -> Bool) -> Map[String,Ar
     match self.heads.get(ws) { Some(current) if current.gen == h.gen => (); _ => continue }
     let mut wire = ""
     for peer in self.targets(ws) {
+      if self.chat_path(peer) { continue }
       if !closing() { return jobs }
       if self.online.get(peer) != Some(true) || self.old.contains(peer) || self.accepts.get(peer) == Some(false) { continue }
       if let Some(place) = self.keeping.get(ws + "\n" + peer) {
@@ -87,6 +88,7 @@ fn Copies::start_close_peers(self : Copies, w : World, workers : Scope, until_us
     real:self.real, plane:self.plane, exports:self.exports, stop:self.stop, until_us:until_us,
     upload_mbps:self.backup.upload_mbps, clock_ms:self.clock_ms, traffic:traffic,
   }
+  let originals = self.backup.include_attachments
   let jobs = self.close_peer_jobs(fn() { sender.allowed() })
   for peer in jobs.keys() {
     if !sender.allowed() { return }
@@ -94,7 +96,7 @@ fn Copies::start_close_peers(self : Copies, w : World, workers : Scope, until_us
     spawn(workers,fn() -> Unit {
       close_peer_heads(sender.real,peer,move heads,fn() { sender.allowed() },
         fn(ws,p,r,b) { sender.ask(w,ws,p,r,b) },
-        fn(hashes) { export_sources(sender.exports,fn() { !sender.allowed() },hashes,until_us=until_us) },
+        fn(hashes) { export_sources(sender.exports,fn() { !sender.allowed() },hashes,until_us=until_us) },originals=originals,
       )
     })
   }
@@ -103,7 +105,7 @@ fn Copies::start_close_peers(self : Copies, w : World, workers : Scope, until_us
 fn close_peer_heads(
   real : String, peer : String, heads : Array[String], closing : () -> Bool,
   ask : (String, String, base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed],
-  sources : (Array[String]) -> Result[Map[String,String],String],
+  sources : (Array[String]) -> Result[Map[String,String],String], originals~ : Bool = true,
 ) -> Unit {
   for wire in heads {
     if !closing() { return }
@@ -113,7 +115,7 @@ fn close_peer_heads(
     }
     // Start with fresh holdings. Normal catch-up handles ahead heads and failed transfers on restart.
     let request = fn(r : base_codec::Json, bytes : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
-      if !closing() { return Err(Failed::{why:"station stopping",unreached:true}) }
+      if !closing() { return Err(Failed::{refused: false, why:"station stopping",unreached:true}) }
       ask(h.workspace, peer, r, bytes)
     }
     let load = fn(hashes : Array[String]) -> Result[Map[String,String],String] {
@@ -121,7 +123,8 @@ fn close_peer_heads(
       sources(hashes)
     }
     match level_place_with(real,h.workspace,h,None,load,fn(_,_) { () },request,
-      fn(head) { own_transcripts(real,head) },include_transcripts=false,allow_encoding_fallback=false) {
+      fn(head) { own_transcripts(real,head,stopped=fn() { !closing() }) },include_attachments=originals,include_transcripts=false,allow_encoding_fallback=false,
+      stopped=fn() { !closing() }) {
       Err(f) if f.why.contains("not accepting copies") || f.why.contains("disk is low") || f.why == host_mesh::NOT_LAN_WHY => return
       _ => ()
     }

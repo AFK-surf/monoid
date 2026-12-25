@@ -91,62 +91,104 @@ pub fn connect_workspace(item : base_codec::Json) -> String {
   if raw_ws != "" { raw_ws } else { j_str(item, "ws").trim() }
 }
 
+// What the cache keeps of a config.json's connects: each connect's item as text, its `connects_of_config` read again
+// from that (a `Json` is never kept under a lock other threads take), and the first of each `kind\u{00}id`.
 struct CachedConnects {
   stamp : String
-  list : Array[LiveConnectConfig]
-  by_kind_id : Map[String, LiveConnectConfig]
+  items : Array[String]
+  by_kind_id : Map[String, Int]
 }
 
 let CONNECTS_CACHE : Mutex[Map[String, CachedConnects]] = Mutex::new(Map::new())
 
-fn load_connects_cached(data : String, include_empty_id : Bool) -> Result[CachedConnects, String] {
+// The connect of a kept item, read as it was when kept.
+fn cached_connect(item : String, include_empty_id : Bool) -> Option[LiveConnectConfig] {
+  match base_codec::json_parse(item) {
+    Ok(j) => {
+      let one = connects_of_config(base_codec::json_obj([("connects", base_codec::json_arr([j]))]), include_empty_id=include_empty_id)
+      if one.length() > 0 { Some(one[0]) } else { None }
+    }
+    Err(_) => None
+  }
+}
+
+// The connects of `data`'s config.json, handed to `read` as kept: from the cache under its lock for a hit, else as
+// read now, kept after.
+fn load_connects_cached(data : String, include_empty_id : Bool, read : (CachedConnects) -> Unit) -> Result[Unit, String] {
   let snap = match host_native::config_snapshot(data) {
     Ok(s) => s
-    Err(station_sys::StrictReadErr::NotFound) => return Ok(CachedConnects::{ stamp: "", list: [], by_kind_id: Map::new() })
+    Err(station_sys::StrictReadErr::NotFound) => {
+      read(CachedConnects::{ stamp: "", items: [], by_kind_id: Map::new() })
+      return Ok(())
+    }
     Err(_) => return Err("cannot read config.json")
   }
   let cache_key = (if include_empty_id { "1:" } else { "0:" }) + data
   if snap.stamp != "" {
-    let slots = CONNECTS_CACHE.lock()
-    let hit = slots.get(cache_key)
-    CONNECTS_CACHE.unlock()
-    match hit {
-      Some(entry) if entry.stamp == snap.stamp => return Ok(entry)
-      _ => ()
-    }
+    let hit = CONNECTS_CACHE.with_lock(fn(slots) {
+      match slots.get(cache_key) {
+        Some(entry) if entry.stamp == snap.stamp => {
+          read(entry)
+          true
+        }
+        _ => false
+      }
+    })
+    if hit { return Ok(()) }
   }
-  let list = match base_codec::json_parse(snap.raw) {
-    Ok(j) => connects_of_config(j, include_empty_id=include_empty_id)
+  let cfg = match base_codec::json_parse(snap.raw) {
+    Ok(j) => j
     Err(e) => return Err("invalid config.json: " + e)
   }
-  let by_kind_id : Map[String, LiveConnectConfig] = Map::new()
-  for c in list {
-    let k = c.kind + "\u{00}" + c.id
-    if !by_kind_id.contains(k) {
-      by_kind_id.set(k, c)
+  let items : Array[String] = []
+  let by_kind_id : Map[String, Int] = Map::new()
+  match base_codec::json_get(cfg, "connects") {
+    Some(Arr(xs)) => {
+      for item in xs {
+        let one = connects_of_config(base_codec::json_obj([("connects", base_codec::json_arr([item]))]), include_empty_id=include_empty_id)
+        if one.length() == 0 { continue }
+        let k = one[0].kind + "\u{00}" + one[0].id
+        if !by_kind_id.contains(k) {
+          by_kind_id.set(k, items.length())
+        }
+        items.push(base_codec::json_stringify(item))
+      }
     }
+    _ => ()
   }
-  let entry = CachedConnects::{ stamp: snap.stamp, list: list, by_kind_id: by_kind_id }
+  let entry = CachedConnects::{ stamp: snap.stamp, items: items, by_kind_id: by_kind_id }
+  read(entry)
   if snap.stamp != "" && snap.raw.length() <= 1048576 {
-    let slots = CONNECTS_CACHE.lock()
-    if slots.length() >= 16 && slots.get(cache_key).is_none() { slots.clear() }
-    slots.set(cache_key, entry)
-    CONNECTS_CACHE.unlock()
+    CONNECTS_CACHE.with_lock(fn(slots) {
+      if slots.length() >= 16 && slots.get(cache_key).is_none() { slots.clear() }
+      slots.set(cache_key, entry)
+    })
   }
-  Ok(entry)
+  Ok(())
 }
 
 /// Reads connects from `<data>/config.json`, distinguishing `ENOENT` (`Ok([])`) from non-`ENOENT`
 /// I/O, permission, or JSON parse errors (`Err(...)`) so callers can fail closed.
 pub fn read_connects_config_path_strict(data : String, include_empty_id : Bool = false) -> Result[Array[LiveConnectConfig], String] {
-  let entry = load_connects_cached(data, include_empty_id)?
-  Ok(entry.list.copy())
+  let items : Array[String] = []
+  load_connects_cached(data, include_empty_id, fn(entry) { for it in entry.items { items.push(it) } })?
+  let out : Array[LiveConnectConfig] = []
+  for it in items {
+    match cached_connect(it, include_empty_id) { Some(c) => out.push(c); None => () }
+  }
+  Ok(out)
 }
 
 /// O(1) indexed lookup for the first connect matching `(kind, id)` in `<data>/config.json`.
 pub fn find_connect_by_kind_id_strict(data : String, kind : String, id : String) -> Result[Option[LiveConnectConfig], String] {
-  let entry = load_connects_cached(data, false)?
-  Ok(entry.by_kind_id.get(kind + "\u{00}" + id))
+  let mut found : Option[String] = None
+  load_connects_cached(data, false, fn(entry) {
+    found = match entry.by_kind_id.get(kind + "\u{00}" + id) { Some(i) => Some(entry.items[i]); None => None }
+  })?
+  match found {
+    Some(it) => Ok(cached_connect(it, false))
+    None => Ok(None)
+  }
 }
 
 /// The connects configuration `cfg` names.
@@ -333,6 +375,53 @@ pub fn apply_connect_config_patch(
     }
     match base_codec::json_get(patch, "workspace") {
       Some(Str(s)) => base_codec::json_obj_set(fs, "workspace", base_codec::json_str(s.trim()))
+      _ => ()
+    }
+    match base_codec::json_get(patch, "feishu") {
+      Some(Obj(fpatch)) => {
+        let cur_f = match base_codec::json_get(base_codec::json_obj(fs), "feishu") { Some(Obj(ffs)) => ffs; _ => [] }
+        let next_f : Array[(String, base_codec::Json)] = []
+        for pair in cur_f { next_f.push(pair) }
+        let patch_obj = base_codec::json_obj(fpatch)
+        for key in ["appId", "appSecret", "botName", "botImage", "botOpenId", "registration"] {
+          match base_codec::json_get(patch_obj, key) {
+            Some(Str(s)) => {
+              let t = s.trim()
+              if t != "" { base_codec::json_obj_set(next_f, key, base_codec::json_str(t)) }
+            }
+            _ => ()
+          }
+        }
+        match base_codec::json_get(patch_obj, "domain") {
+          Some(Str(d)) if d == "feishu" || d == "lark" => base_codec::json_obj_set(next_f, "domain", base_codec::json_str(d))
+          _ => ()
+        }
+        match base_codec::json_get(patch_obj, "threads") {
+          Some(Bool(b)) => base_codec::json_obj_set(next_f, "threads", base_codec::json_bool(b))
+          _ => ()
+        }
+        match base_codec::json_get(patch_obj, "directThreads") {
+          Some(Bool(b)) => base_codec::json_obj_set(next_f, "directThreads", base_codec::json_bool(b))
+          _ => ()
+        }
+        match base_codec::json_get(patch_obj, "tenant") {
+          Some(Obj(tfs)) => {
+            let tenant_obj = base_codec::json_obj(tfs)
+            match base_codec::json_get(tenant_obj, "key") {
+              Some(Str(k)) => {
+                let tname = match base_codec::json_get(tenant_obj, "name") { Some(Str(n)) => n; _ => "" }
+                base_codec::json_obj_set(next_f, "tenant", base_codec::json_obj([
+                  ("key", base_codec::json_str(k)),
+                  ("name", base_codec::json_str(tname)),
+                ]))
+              }
+              _ => ()
+            }
+          }
+          _ => ()
+        }
+        base_codec::json_obj_set(fs, "feishu", base_codec::json_obj(next_f))
+      }
       _ => ()
     }
     match base_codec::json_get(patch, "comma") {
@@ -640,6 +729,20 @@ fn telegram_shown(data : String, cfg : LiveConnectConfig) -> base_codec::Json {
   ])
 }
 
+// Whether a connect has what it connects with, as each kind's `credentials` in the Node station says
+// (`slack`, `feishu`, `comma`, `weixin`, `telegram` and `group` index.ts) and its worker here starts on.
+fn connect_has_credentials(cfg : LiveConnectConfig) -> Bool {
+  match cfg.kind {
+    "slack" => cfg.slack_app_token != "" && cfg.slack_bot_token != ""
+    "feishu" => cfg.feishu_app_id != "" && cfg.feishu_app_secret != ""
+    "comma" => cfg.comma_server != "" && cfg.comma_token != ""
+    "weixin" => cfg.weixin_bot_token != "" && cfg.weixin_bot_id != ""
+    "telegram" => cfg.telegram_bot_token != "" && cfg.telegram_bot_id != ""
+    "group" => group_has_credentials(cfg)
+    _ => false
+  }
+}
+
 pub fn build_connects_overview(
   w : World,
   data : String,
@@ -664,6 +767,8 @@ pub fn build_connects_overview(
       _ => ""
     }
     let connected = j_bool(x, "connected", false)
+    let bot_uid = j_str(x, "botUserId").trim()
+    let last_err = j_str(x, "lastError")
     let norm_st = if connected || st == "Connected" || st == "connected" {
       "connected"
     } else if st == "Disabled" || st == "disabled" {
@@ -671,30 +776,61 @@ pub fn build_connects_overview(
     } else if st == "NoTokens" || st == "no_tokens" {
       // (slack/index.ts `state`: a connect with no tokens yet has none to connect)
       "no_tokens"
-    } else if st == "Error" || st == "error" || st == "AuthFailed" || st == "stopped_auth" {
+    } else if st == "Error" || st == "error" || st == "AuthFailed" || st == "stopped_auth" || st == "StoppedAuth" {
       "error"
-    } else if st == "Connecting" || st == "connecting" || st == "reconnecting" || st == "starting" {
-      "connecting"
+    } else if st == "Reconnecting" || st == "reconnecting" || st == "Connecting" || st == "connecting" {
+      // (connects/connections.ts:134-138: before botUserId is learned, a failed connect is "error", else "starting")
+      if bot_uid == "" {
+        if last_err != "" { "error" } else { "starting" }
+      } else {
+        "reconnecting"
+      }
+    } else if st == "Starting" || st == "starting" {
+      if bot_uid == "" && last_err != "" { "error" } else { "starting" }
     } else {
       "disconnected"
     }
-    let last_err = j_str(x, "lastError")
     if cid != "" {
       state_map.set(cid, norm_st)
       if last_err != "" { err_map.set(cid, last_err) }
     }
   }
+  let raw_by_id : Map[String, base_codec::Json] = Map::new()
+  let _ = load_connects_cached(data, true, fn(entry) {
+    for it in entry.items {
+      match base_codec::json_parse(it) {
+        Ok(j) => {
+          let cid = j_str(j, "id").trim()
+          if !raw_by_id.contains(cid) { raw_by_id.set(cid, j) }
+        }
+        Err(_) => ()
+      }
+    }
+  })
   let out : Array[base_codec::Json] = []
   for cfg in read_connects_config(w, data, include_empty_id=true) {
+    let raw_item = raw_by_id.get(cfg.id).unwrap_or(base_codec::json_null())
+    // (Node `connects/connections.ts` `state`: a connect without its credentials is `no_tokens` at once, not once
+    // the connects actor has reloaded it)
     let cstate = if !cfg.enabled {
       "disabled"
+    } else if !connect_has_credentials(cfg) {
+      "no_tokens"
     } else {
-      state_map.get(cfg.id).unwrap_or("connecting")
+      state_map.get(cfg.id).unwrap_or("starting")
     }
     let conn_fields : Array[(String, base_codec::Json)] = [("state", base_codec::json_str(cstate))]
-    match err_map.get(cfg.id) {
-      Some(e) if e != "" && cfg.enabled => conn_fields.push(("error", base_codec::json_str(e)))
-      _ => ()
+    let err_str = err_map.get(cfg.id).unwrap_or("")
+    // Match Node `connects/connections.ts:126-138` exact per-state fields:
+    // - `error`: `{ state: "error", error }` (no `lastError`)
+    // - `connected` / `reconnecting`: `{ state, lastError: string | null }`
+    // - `disabled` / `no_tokens` / `starting` / `disconnected`: `{ state }` only
+    if cfg.enabled {
+      if cstate == "error" {
+        conn_fields.push(("error", base_codec::json_str(err_str)))
+      } else if cstate == "connected" || cstate == "reconnecting" {
+        conn_fields.push(("lastError", if err_str != "" { base_codec::json_str(err_str) } else { base_codec::json_null() }))
+      }
     }
     let comma_prod = comma_product_of(cfg.comma_product)
     let comma_tenant = if cfg.comma_tenant_name != "" { Some(cfg.comma_tenant_name) } else { None }
@@ -740,6 +876,10 @@ pub fn build_connects_overview(
       fields.push(("hubTransferPending", base_codec::json_bool(true)))
     }
     if cfg.kind == "comma" {
+      match base_codec::json_get(raw_item, "workerBind") {
+        Some(Obj(wfs)) => fields.push(("workerBind", normalize_shown_bind(base_codec::json_obj(wfs))))
+        _ => fields.push(("workerBind", base_codec::json_null()))
+      }
       match comma_team_label(comma_prod, comma_tenant, comma_group) {
         Some(tl) => fields.push(("team", base_codec::json_str(tl)))
         None => ()
@@ -752,6 +892,25 @@ pub fn build_connects_overview(
       match comma_tenant { Some(t) => cinfo.push(("tenantName", base_codec::json_str(t))); None => () }
       match comma_group { Some(g) => cinfo.push(("groupName", base_codec::json_str(g))); None => () }
       fields.push(("comma", base_codec::json_obj(cinfo)))
+    }
+    if cfg.kind == "feishu" {
+      let f_raw = base_codec::json_get(raw_item, "feishu").unwrap_or(base_codec::json_null())
+      let f_tenant = base_codec::json_get(f_raw, "tenant").unwrap_or(base_codec::json_null())
+      let f_team = {
+        let t0 = j_str(f_tenant, "name").trim()
+        if t0 != "" { t0 } else { feishu_live_team_of(data, cfg.id, cfg.feishu_app_id, cfg.feishu_domain) }
+      }
+      if f_team != "" { fields.push(("team", base_codec::json_str(f_team))) }
+      let f_img = j_str(f_raw, "botImage").trim()
+      if f_img != "" { fields.push(("botImage", base_codec::json_str(f_img))) }
+      let f_domain = if http::ascii_lower(cfg.feishu_domain.trim()) == "lark" { "lark" } else { "feishu" }
+      fields.push(("feishu", base_codec::json_obj([
+        ("appId", base_codec::json_str(cfg.feishu_app_id)),
+        ("appSecret", base_codec::json_str(mask_feishu_secret(cfg.feishu_app_secret))),
+        ("domain", base_codec::json_str(f_domain)),
+        ("threads", base_codec::json_bool(cfg.feishu_threads)),
+        ("directThreads", base_codec::json_bool(cfg.feishu_direct_threads)),
+      ])))
     }
     if cfg.kind == "group" {
       let grelays : Array[base_codec::Json] = []
@@ -797,6 +956,92 @@ fn masked_token(value : String) -> String {
   if n == 0 { return "" }
   if n <= 8 { return "\u{2022}\u{2022}\u{2022}\u{2022}" }
   value.slice(0,5) + "\u{2026}" + value.slice(n - 4,n)
+}
+
+// A Feishu app secret as the pages show it (feishu/index.ts `maskSecret`).
+fn mask_feishu_secret(value : String) -> String {
+  let n = value.length()
+  if n == 0 { return "" }
+  if n <= 4 { return "\u{2022}\u{2022}\u{2022}\u{2022}" }
+  "\u{2022}\u{2022}\u{2022}\u{2022}" + value.slice(n - 4, n)
+}
+
+// Normalizes a connect `bind` / `workerBind` projection (Node `api/overview.ts:178-197`):
+// deduplicates/trims `profiles`, collapses a single profile into `profile`, drops empty strings,
+// and keeps `auto` only when `decisionModel` is non-empty and all three tiers (`low`/`medium`/`high`) are objects.
+pub fn normalize_shown_bind(bind : base_codec::Json, tier~ : Bool = false) -> base_codec::Json {
+  let non_empty = fn(k : String) -> Option[String] {
+    match base_codec::json_get(bind, k) {
+      Some(Str(s)) if s != "" => Some(s)
+      _ => None
+    }
+  }
+  let bind_profiles : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  match base_codec::json_get(bind, "profiles") {
+    Some(Arr(xs)) => {
+      for x in xs {
+        match x {
+          Str(s) => {
+            let t = s.trim()
+            if t != "" && !seen.contains(t) {
+              seen.set(t, true)
+              bind_profiles.push(t)
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  let prof_json = match non_empty("profile") {
+    Some(p) => base_codec::json_str(p)
+    None => if bind_profiles.length() == 1 { base_codec::json_str(bind_profiles[0]) } else { base_codec::json_null() }
+  }
+  let out : Array[(String, base_codec::Json)] = []
+  match base_codec::json_get(bind, "runtime") {
+    Some(v) if !(v is Null) => out.push(("runtime", v))
+    _ => ()
+  }
+  out.push(("model", match non_empty("model") { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }))
+  out.push(("effort", match non_empty("effort") { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }))
+  out.push(("profile", prof_json))
+  if bind_profiles.length() > 1 {
+    let parr : Array[base_codec::Json] = []
+    for p in bind_profiles { parr.push(base_codec::json_str(p)) }
+    out.push(("profiles", base_codec::json_arr(parr)))
+  }
+  if !tier {
+    match base_codec::json_get(bind, "auto") {
+      Some(auto_obj) if auto_obj is Obj(_) => {
+        let dm = match base_codec::json_get(auto_obj, "decisionModel") { Some(Str(s)) if s != "" => s; _ => "" }
+        let tiers_opt = match base_codec::json_get(auto_obj, "tiers") { Some(t) if t is Obj(_) => Some(t); _ => None }
+        match (dm != "", tiers_opt) {
+          (true, Some(tiers_obj)) => {
+            let tier_names = ["low", "medium", "high"]
+            let norm_tiers : Array[(String, base_codec::Json)] = []
+            let mut all_ok = true
+            for tn in tier_names {
+              match base_codec::json_get(tiers_obj, tn) {
+                Some(tobj) if tobj is Obj(_) => norm_tiers.push((tn, normalize_shown_bind(tobj, tier=true)))
+                _ => { all_ok = false; break }
+              }
+            }
+            if all_ok {
+              out.push(("auto", base_codec::json_obj([
+                ("decisionModel", base_codec::json_str(dm)),
+                ("tiers", base_codec::json_obj(norm_tiers)),
+              ])))
+            }
+          }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  base_codec::json_obj(out)
 }
 
 pub fn find_connect_cfg_in_data(
@@ -1022,7 +1267,7 @@ pub fn normalize_group_code(raw : String) -> Option[String] {
 }
 
 // Refresh Slack bot identity (team, botName, botImage) in config.json on connect/reconnect, as Node's slack/index.ts `seen`.
-fn sync_slack_identity(w : World, stop : host_runtime::CancelToken, data : String, id : String, base : String, bot_token : String, team_id : String, team_name : String, bot_uid : String, auth_user : String, on_change : Channel[Bool]) -> Unit {
+fn sync_slack_identity(w : World, stop : host_runtime::CancelToken, data : String, id : String, base : String, bot_token : String, team_id : String, team_name : String, bot_uid : String, auth_user : String, on_change : host_runtime::BoundedChan[Bool]) -> Unit {
   if team_id == "" { return }
   let mut shown = ""
   let mut image = ""
@@ -1071,5 +1316,5 @@ fn sync_slack_identity(w : World, stop : host_runtime::CancelToken, data : Strin
     if dirty { base_codec::json_obj_set(fields, "connects", base_codec::json_arr(next)); changed = true }
     Ok(dirty)
   })
-  if changed { let _ = on_change.send(true) }
+  if changed { let _ = on_change.try_send(true) }
 }

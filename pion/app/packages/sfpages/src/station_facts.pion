@@ -160,7 +160,9 @@ pub fn station_side_state_node(parent : view::View, s : () -> Option[codec::Json
 /// - Online incompatible: amber warning summary.
 /// - Online without meters yet: fallback summary + network tail, or waiting skeleton.
 /// - Offline: summary / blocked reason / offline label on line 2 (same height as online rows).
-pub fn station_side_line_node(parent : view::View, src : sfbase::Source, s : () -> Option[codec::Json]) -> Unit {
+pub fn station_side_line_node(parent : view::View, src : sfbase::Source, s : () -> Option[codec::Json], nested~ : Bool = false) -> Unit {
+  // Nested rows keep the name column and let the meter values use the space between columns.
+  let col = if nested { 44.0 } else { sf_side_signal_col_base }
   let online = fn() { settings::flag(s(), "online") }
   let reconnecting = fn() { settings::flag(s(), "reconnecting") }
   let unreadable = fn() { collections::arr_iter(settings::items(s(), "problems")).any(fn(p) { settings::text(Some(p), "key") == "incompatible" }) }
@@ -177,10 +179,7 @@ pub fn station_side_line_node(parent : view::View, src : sfbase::Source, s : () 
     if !online() || reconnecting() {
       return None
     }
-    match src.topic("stationNet", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(settings::text(s(), "station")))]; collections::ordered_map_from_array(pairs) })).get().value {
-      n if (match n { Some(codec::Json::Object(_)) => true, _ => false }) => n
-      _ => None
-    }
+    station_net_from(src, settings::text(s(), "station"))()
   }
   parent.pick(fn() {
     if !online() {
@@ -215,7 +214,7 @@ pub fn station_side_line_node(parent : view::View, src : sfbase::Source, s : () 
       }
       2 => {
         sub.alpha(.By(fn() { if reconnecting() { 0.45 } else { 1.0 } }), loc="src/sfpages/station_facts.pion@stillfail") |> ignore
-        station_signals_row_node(sub, fn() { meters.get() }, net, row_gap=ui::Space::S1_5.px(), under_mark_w=ui::Space::S4.px(), cpu_extra_right=2.0, icon_side=sf_side_signal_icon, col_min_w=fn() { (sf_side_signal_col_base * sub.words_scale()).ceil() }, net_min_w=Option::None, fits_narrow=true, hide_net=reconnecting)
+        station_signals_row_node(sub, fn() { meters.get() }, net, row_gap=if nested { 4.0 } else { ui::Space::S1_5.px() }, under_mark_w=ui::Space::S4.px(), cpu_extra_right=2.0, icon_side=sf_side_signal_icon, col_min_w=fn() { (col * sub.words_scale()).ceil() }, net_min_w=Option::None, fits_narrow=true, hide_net=reconnecting, quiet=reconnecting)
       }
       3 => {
         sub.alpha(.By(fn() { if reconnecting() { 0.45 } else { 1.0 } }), loc="src/sfpages/station_facts.pion@stillfail") |> ignore

@@ -19,7 +19,7 @@ fn cb_target() -> station_replica::NormalizedS3Target {
     ("accessKeyId", base_codec::json_str("ak")), ("secretAccessKey", base_codec::json_str("sk")),
     ("encryptionKey", base_codec::json_str(CB_KEY_HEX)),
   ]), 0) {
-    Ok(t) => t
+    Ok(t) => station_replica::NormalizedS3Target::{ ..t, ws: "ws1", legacy: true }
     Err(e) => panic(e)
   }
 }
@@ -58,11 +58,11 @@ struct CbFixture {
 /// A conversation of one session and one thread let go to its archive: its first two entries and its turn gone, its
 /// transcript and its file sent gone, the archive's objects in `objects`.
 fn cb_fixture() -> CbFixture {
-  let root = "/tmp/host-upkeep-cloud-" + station_sys::random_hex(8).unwrap_or("x")
+  let root = station_sys::tmpdir() + "/host-upkeep-cloud-" + station_sys::random_hex(8).unwrap_or("x")
   let workspace = root + "/sessions/thread/s1/workspace"
-  debug_assert(station_sys::mkdir_p(workspace), "workspace")
+  if !station_sys::mkdir_p(workspace) { panic("workspace") }
   let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  if !station_store::init_schema(db, 1).is_ok() { panic("init_schema") }
   cb_run(db, "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, archived_at, cloud_evicted_at) VALUES ('s1', 'stillfail', 'thread', 'claude', 'cc', '" + workspace + "', 'tok', 1, 1, 2, 3)")
   cb_run(db, "INSERT INTO threads (id, surface, channel, thread_ts, created_at, cloud_evicted_at) VALUES (1, 'stillfail', 'CHAT', 't1', 1, 3)")
   cb_run(db, "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (1, 's1', 'stillfail', 1)")
@@ -113,7 +113,8 @@ fn cb_send(objects : Map[String, Bytes]) -> (String, String, Map[String, String]
   }
 }
 
-test "a conversation let go to its cloud archive by the Node station is read back whole, each piece checked" {
+test "a conversation let go to its cloud archive by the Node station is read back whole, each piece checked" (w : World) {
+  station_sys::set_world(w)
   let f = cb_fixture()
   match cloud_bring_back(f.root, CB_ORIGIN, f.db, [cb_target()], cb_send(f.objects), 9L, "s1", true, true) {
     Ok(_) => ()
@@ -130,7 +131,8 @@ test "a conversation let go to its cloud archive by the Node station is read bac
   f.db.close()
 }
 
-test "a transcript piece not the one sealed is refused: nothing half-written, still in its archive" {
+test "a transcript piece not the one sealed is refused: nothing half-written, still in its archive" (w : World) {
+  station_sys::set_world(w)
   let f = cb_fixture()
   f.objects.set(f.chunk_key, cb_seal(station_replica::cloud_chunk_logical("0"), cb_zstd("tampered".to_bytes())))
   match cloud_bring_back(f.root, CB_ORIGIN, f.db, [cb_target()], cb_send(f.objects), 9L, "s1", false, true) {
@@ -143,7 +145,8 @@ test "a transcript piece not the one sealed is refused: nothing half-written, st
   f.db.close()
 }
 
-test "a target no longer configured says what to do, and a chat let go stays refused, nothing written" {
+test "a target no longer configured says what to do, and a chat let go stays refused, nothing written" (w : World) {
+  station_sys::set_world(w)
   let f = cb_fixture()
   match cloud_bring_back(f.root, CB_ORIGIN, f.db, [], cb_send(f.objects), 9L, "s1", true, true) {
     Ok(_) => panic("read without its target")
@@ -169,7 +172,8 @@ test "the manifest names nothing outside the station's data" {
   }
 }
 
-test "a station restored from a copy reads what the station it replaced sealed, by the receipt's origin" {
+test "a station restored from a copy reads what the station it replaced sealed, by the receipt's origin" (w : World) {
+  station_sys::set_world(w)
   let f = cb_fixture()
   // (the receipt names the sealer; the station reading it now is another)
   cb_run(f.db, "UPDATE cloud_archives SET origin = '" + CB_ORIGIN + "'")
@@ -181,7 +185,8 @@ test "a station restored from a copy reads what the station it replaced sealed, 
   f.db.close()
 }
 
-test "a v1 receipt without its origin requires the original station and manifest key" {
+test "a v1 receipt without its origin requires the original station and manifest key" (w : World) {
+  station_sys::set_world(w)
   let f = cb_fixture()
   let receipt = match station_store::cloud_receipts(f.db, "s1") { Ok(rows) => rows[0]; Err(e) => panic(e.message) }
   debug_assert(receipt.origin == "", "the legacy receipt has no origin")
@@ -210,7 +215,8 @@ test "a v1 receipt without its origin requires the original station and manifest
   ca_cleanup(f.root)
 }
 
-test "a history read back before the chat: every turn still comes back with the chat, and it is wholly back after both" {
+test "a history read back before the chat: every turn still comes back with the chat, and it is wholly back after both" (w : World) {
+  station_sys::set_world(w)
   let f = cb_fixture()
   match cloud_bring_back(f.root, CB_ORIGIN, f.db, [cb_target()], cb_send(f.objects), 9L, "s1", false, true) {
     Ok(_) => ()
@@ -227,7 +233,8 @@ test "a history read back before the chat: every turn still comes back with the 
   f.db.close()
 }
 
-test "a target holding the only archive of a conversation let go is not removed or pointed elsewhere" {
+test "a target holding the only archive of a conversation let go is not removed or pointed elsewhere" (w : World) {
+  station_sys::set_world(w)
   let f = cb_fixture()
   let before = station_replica::read_backup_config(base_codec::json_obj([("backup", base_codec::json_obj([("s3", base_codec::json_arr([base_codec::json_obj([
     ("id", base_codec::json_str("r2")), ("name", base_codec::json_str("R2")), ("endpoint", base_codec::json_str("http://127.0.0.1:9000")),

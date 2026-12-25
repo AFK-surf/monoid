@@ -1,0 +1,1163 @@
+import "collections"
+import "sf"
+import "settings"
+import "sfbase"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+// A mouse drags a chat or folder in the Arc sidebar. The preview, timer and release use the same destination.
+// Touch keeps scrolling, swiping and the long-press menu.
+
+///|
+/// A place a chat can be let go: the line (its key) under the pointer, the group it is of (`project:<name>`,
+/// `unclassified`), the folder ("" none).
+#derive(Eq)
+struct FTarget {
+  key : String
+  group : String
+  folder : String
+}
+
+///|
+#derive(Eq)
+enum FDrop {
+  Outside
+  Top(String, Bool)
+  Into(FTarget, Option[(String, Bool)])
+}
+
+///|
+/// What a drag reads of the list's lines (sidebar_node's drag_index, worked out again only as its keys or days change,
+/// never as the pointer moves): the group a line is of, a folder heading's last line shown, and the lines before and
+/// after the one held in its lane (the top's pinned chats and folders, or its group's chats; "" none), None where it is
+/// not shown.
+struct FIndex {
+  group : (String) -> String
+  tail : (String) -> String
+  near : () -> Option[(String, String)]
+}
+
+///|
+fn findex_none() -> FIndex {
+  FIndex::{ group: fn(_) { "" }, tail: fn(_) { "" }, near: fn() { None } }
+}
+
+///|
+struct FDrag {
+  mut place : FDrop
+  changed : signals::Signal[Int]
+  item : signals::Signal[Option[sfbase::ChatItem]]
+  mut opened : String
+  mut grab : (Double, Double, Double, Double)
+  mut icon : String
+  at : signals::Signal[(Double, Double)]
+  mut index : FIndex
+  mut src : Option[sfbase::Source]
+  mut ws : String
+  mut scroll : Option[(view::View, view::Scroll)]
+  // (the hairline over the unclassified's heading of each list's line made with one, by the line: a filter's list
+  // made before and hidden keeps its own)
+  loose_rules : collections::OrderedMap[view::NodeId, view::View]
+  // (where the list stands: how far in its folders' rows are, folder_tree's)
+  mut frame : Option[ListsNodeFrame]
+  mut extra : (String) -> Double
+  mut revision : () -> Int
+  mut spring_for : String
+  mut spring_due : () -> Unit
+  // (a folder held by its heading (its name; "" none): put among the top's pinned chats and folders)
+  folder : signals::Signal[String]
+  // (the heading lit as what is held would go into its group: `ws` NUL `group`, "" none; each heading reads its own)
+  lit_target : signals::Signal[String]
+  // (the line a seam is drawn at as what is held would go beside it, drawn by the layer in that line)
+  seam_target : signals::Signal[Option[FSeam]]
+}
+
+///|
+/// The line a seam is drawn at: its key, over it or under it, among the top's or a folder's, the node that is the line
+/// now (one taken for another key is another) and the room under it (tenths of a point; none over it).
+#derive(Eq)
+struct FSeam {
+  key : String
+  above : Bool
+  top : Bool
+  node : view::NodeId
+  extra : Int
+}
+
+///|
+/// A shell's drag as it starts: none held.
+fn fdrag_new() -> FDrag {
+  FDrag::{
+    item: signals::signal(Option::None),
+    place: .Outside,
+    changed: signals::signal(0),
+    opened: "",
+    grab: (0.0, 0.0, 0.0, 0.0),
+    icon: "",
+    at: signals::signal((0.0, 0.0)),
+    index: findex_none(),
+    src: Option::None,
+    ws: "",
+    scroll: Option::None,
+    loose_rules: collections::ordered_map_new(),
+    frame: Option::None,
+    extra: fn(_) { 0.0 },
+    revision: fn() { 0 },
+    spring_for: "",
+    spring_due: fn() { },
+    folder: signals::signal(""),
+    lit_target: signals::signal("", same=fn(a, b) { a == b }),
+    seam_target: signals::signal(Option::None, same=fn(a, b) { a == b }),
+  }
+}
+
+///|
+/// The drag of the shell in place (`fdrags`, kept apart by shell: sfbase::shell_kept_ref).
+fn fd() -> FDrag {
+  fdrags.v
+}
+
+///|
+/// How far a mouse goes before a row is taken, how long a closed folder is held over before it opens (ms), how far from
+/// the list's top or foot it scrolls (points) and how fast at most (points a ms).
+// moved to 00_init_order.pion: fdrag_slop
+
+///|
+// moved to 00_init_order.pion: fdrag_spring_ms
+
+///|
+// moved to 00_init_order.pion: fdrag_edge
+
+///|
+// moved to 00_init_order.pion: fdrag_edge_speed
+
+///|
+/// The drag let go (a run anew).
+pub fn fdrag_reset() -> Unit {
+  fdrag_lift(1.0)
+  fdrag_restore()
+  match fd().scroll {
+    Some((_, s)) => s.edge_toward(0.0)
+    Option::None => ()
+  }
+  (fd().spring_due)()
+  fd().spring_due = fn() { }
+  fd().spring_for = ""
+  fd().item.set(Option::None)
+  fd().folder.set("")
+  fdrag_set_place(.Outside)
+  fd().index = findex_none()
+  fd().src = Option::None
+  fd().frame = Option::None
+  fd().extra = fn(_) { 0.0 }
+  fd().revision = fn() { 0 }
+  fd().scroll = Option::None
+}
+
+///|
+/// Whether a chat is held now.
+pub fn fdrag_holding() -> Bool {
+  fd().item.get() is Some(_) || fd().folder.get() != ""
+}
+
+///|
+/// Whether row `name` is the one held.
+pub fn fdrag_held(name : String) -> Bool {
+  match fd().item.get() {
+    Some(i) => sfbase::row_name(i) == name
+    Option::None => false
+  }
+}
+
+///|
+fn fdrag_bounds(vp : view::View) -> (Double, Double, Double, Double) {
+  let (x, y, w, h) = vp.placed_window_now()
+  guard fd().frame is Some(frame) else { return (x, y, w, h) }
+  let top = signals::untracked(frame.top)
+  (x, y + top, w, h - top - signals::untracked(frame.foot))
+}
+
+///|
+/// The gap after a folder belongs to its last child even when drawn separately.
+fn fdrag_rect(key : String, line : view::View) -> (Double, Double, Double, Double) {
+  let (x, y, w, h) = line.placed_window_now()
+  (x, y, w, if h > 0.0 { h + (fd().extra)(key) } else { h })
+}
+
+///|
+/// The target under (x, y) in the window, of those placed there now.
+fn fdrag_at(x : Double, y : Double) -> Option[FTarget] {
+  guard fd().scroll is Some((vp, _)) && vp.alive() else { return Option::None }
+  let (vx, vy, vw, vh) = fdrag_bounds(vp)
+  if x < vx || x >= vx + vw || y < vy || y >= vy + vh { return Option::None }
+  let mut found : Option[FTarget] = Option::None
+  // (a heading stacked at the list's top or foot is drawn over the rows under it: it is what the pointer is over there)
+  let mut docked_found : Option[FTarget] = Option::None
+  { let it = collections::ordered_map_iter_lazy(fl().lines); while true { match (it.next)() { Some((k, (line, docked))) => {
+    if !line.alive() || line.shown_nowhere() {
+      continue
+    }
+    let (rx, ry, rw, rh) = fdrag_rect(k, line)
+    if x >= rx && x < rx + rw && y >= ry && y < ry + rh {
+      let g = (fd().index.group)(k)
+      if g == "" { continue }
+      let t = FTarget::{ key: k, group: g, folder: if g.starts_with("folder:") { utf16::exact_view(g, start=7) } else { "" } }
+      if signals::untracked(docked) {
+        docked_found = Some(t)
+      } else {
+        found = Some(t)
+      }
+    }
+  }, None => break } } }
+  match docked_found {
+    Some(t) => Some(t)
+    Option::None => found
+  }
+}
+
+///|
+/// A top-level insert after a project belongs below its last child, even when the pointer is on the heading.
+fn fdrag_line(key : String, above : Bool) -> Option[(Double, Double, Double)] {
+  guard fd().scroll is Some((vp, _)) && vp.alive() else { return Option::None }
+  let k = if !above && key.starts_with("h/folder:") { signals::untracked(fn() { (fd().index.tail)(key) }) } else { key }
+  guard collections::ordered_map_get_mapkey(fl().lines, k) is Some((line, _)) && line.alive() && !line.shown_nowhere() else { return Option::None }
+  let (x, y, w, h) = fdrag_rect(k, line)
+  let seam = if above { y } else { y + h }
+  let (_, top, _, height) = fdrag_bounds(vp)
+  if seam < top || seam > top + height || w <= 0.0 || h <= 0.0 { return Option::None }
+  Some((x, seam, w))
+}
+
+///|
+/// The group under the pointer now, its folder's words where it would go ("" none).
+pub fn fdrag_said() -> String {
+  // (among the top: a chat not pinned yet is pinned there)
+  if fdrag_current() is Top(_, _) {
+    return match fd().item.get() {
+      Some(i) if i.pin_folder.unwrap_or("") != "" => sf::t("web-main.folders.drop_pin")
+      Some(i) if i.pinned != Some(true) => sf::t("web-main.chat.pin")
+      _ => ""
+    }
+  }
+  guard fdrag_current() is Into(t, slot) && slot is None else { return "" }
+  let g = t.group
+  // (over its own folder: nowhere new to go, its seam saying where among them)
+  let own = match fd().item.get() {
+    Some(i) if i.pinned == Some(true) && i.pin_folder.unwrap_or("") == "" => ""
+    Some(i) =>
+    match i.pin_folder {
+      Some(p) if p != "" => "folder:" + p
+      _ => "unclassified"
+    }
+    Option::None => ""
+  }
+  if g == "" || g == own {
+    ""
+  } else if g == "unclassified" {
+    sf::t("web-main.folders.drop_unclassified")
+  } else {
+    sf::t("web-main.folders.drop_to", args=[("name", match fd().src { Some(src) => folder_label(src, fd().ws, t.folder); None => "" })])
+  }
+}
+
+///|
+/// Where what is held would go under (x, y): nowhere where it would stay where it stands, so a drop in place draws no
+/// line or box and asks nothing.
+fn fdrag_place(x : Double, y : Double) -> FDrop {
+  let place = fdrag_aim(x, y)
+  if fdrag_stays(place) { .Outside } else { place }
+}
+
+///|
+/// Whether a drop at `place` leaves what is held where it stands, as fdrag_drop's `stays` says of a folder's chats, and
+/// so of the top's (a pinned chat or a folder beside its own neighbour, or first where it is first): over its own line,
+/// beside the line next to it on that side, first where it is first; a chat not pinned nor filed over the unclassified.
+/// A pinned chat let go among the unclassified is unpinned, a filed one taken to another folder or the top: they move.
+fn fdrag_stays(place : FDrop) -> Bool {
+  guard place != .Outside && (fd().index.near)() is Some((before, after)) else { return false }
+  let item = fd().item.untracked()
+  // (beside line `k`, over it or under it: where it stands where `k` is the one after it or before it)
+  let beside = fn(k : String, above : Bool) { k == (if above { after } else { before }) }
+  match place {
+    Outside => false
+    Top(k, above) => {
+      if fd().folder.untracked() == "" && !(item is Some(i) && i.pinned == Some(true) && i.pin_folder.unwrap_or("") == "") { return false }
+      if k == "fsec" { before == "" } else { beside(k, above) }
+    }
+    Into(t, slot) => {
+      guard item is Some(i) else { return false }
+      let from = i.pin_folder.unwrap_or("")
+      if t.folder == "" { return from == "" && i.pinned != Some(true) }
+      if from != t.folder { return false }
+      if fdrag_sorted() { return true }
+      match slot {
+        Some((k, above)) => beside(k, above)
+        None => t.key == fdrag_held_line(fd()) || (fdrag_closed(place) == "" && before == "")
+      }
+    }
+  }
+}
+
+///|
+fn fdrag_aim(x : Double, y : Double) -> FDrop {
+  let hit = fdrag_at(x, y)
+  guard hit is Some(t) else { return .Outside }
+  if fdrag_top_of(hit, y) is Some((k, above)) {
+    if fdrag_line(k, above) is None { return .Outside }
+    return .Top(k, above)
+  }
+  if fd().folder.untracked() != "" || fdrag_held_key(t.key) || t.group.starts_with("pin:") || t.key == "fsec" {
+    return .Outside
+  }
+  guard fd().item.untracked() is Some(i) && i.session != "" else { return .Outside }
+  let slot = fdrag_slot_of(hit, y)
+  if slot is Some((k, above)) && fdrag_line(k, above) is None { return .Outside }
+  .Into(t, slot)
+}
+
+///|
+/// The core supplies the rows of a closed group only after it opens. Undo only the opening this drag requested.
+fn fdrag_restore() -> Unit {
+  let g = fd().opened
+  fd().opened = ""
+  if g != "" && fd().src is Some(src) { sfbase::set_group_collapsed(src, fd().ws, g, true) }
+}
+
+///|
+fn fdrag_closed(place : FDrop) -> String {
+  match (place, fd().src) {
+    (Into(t, _), Some(src)) if t.key.starts_with("h/folder:") && signals::untracked(fn() { sfbase::group_collapsed(src, fd().ws, t.group) }) => t.group
+    _ => ""
+  }
+}
+
+///|
+fn fdrag_over(v : view::View, x : Double, y : Double, moved~ : Bool = true) -> Unit {
+  if !fdrag_active() { return }
+  let place = fdrag_place(x, y)
+  let g = match place { Into(t, _) => t.group, _ => "" }
+  if fd().opened != "" && fd().opened != g { fdrag_restore() }
+  fdrag_set_place(place)
+  fd().at.set((x, y))
+  let closed = fdrag_closed(place)
+  if closed != fd().spring_for {
+    (fd().spring_due)()
+    fd().spring_due = fn() { }
+    fd().spring_for = closed
+    if closed != "" {
+      fd().spring_due = v.at_moment(v.cause_at() + fdrag_spring_ms, fn() {
+        guard fd().src is Some(src) && fd().spring_for == closed else { return }
+        fd().spring_for = ""
+        let (px, py) = fd().at.untracked()
+        if fdrag_closed(fdrag_place(px, py)) == closed {
+          fd().opened = closed
+          view::transition(within=v, fn() { sfbase::set_group_collapsed(src, fd().ws, closed, false) })
+        }
+      }, loc="src/sfpages/folder_drag.pion@stillfail")
+    }
+  }
+  if !moved { return }
+  match fd().scroll {
+    Some((vp, s)) if vp.alive() => {
+      let (left, top, w, h) = fdrag_bounds(vp)
+      let speed = if x < left || x >= left + w || y < top || y >= top + h { 0.0 } else if y < top + fdrag_edge {
+        -fdrag_edge_speed * sf::dmin(1.0, (top + fdrag_edge - y) / fdrag_edge)
+      } else if y > top + h - fdrag_edge {
+        fdrag_edge_speed * sf::dmin(1.0, (y - (top + h - fdrag_edge)) / fdrag_edge)
+      } else {
+        0.0
+      }
+      s.edge_toward(speed)
+    }
+    _ => ()
+  }
+}
+
+///|
+/// Reject a changed target. A row that disappeared is never an instruction to insert first.
+fn fdrag_release(v : view::View, src : sfbase::Source, ws : String, x : Double, y : Double) -> Unit {
+  let place = fd().place
+  if place != fdrag_place(x, y) || !folders_writable(src, ws) { return }
+  match place {
+    Outside => ()
+    Top(k, above) => fdrag_drop_top(v, src, ws, k, above)
+    Into(t, beside) => {
+      guard fd().item.untracked() is Some(i) else { return }
+      let slot = match beside {
+        Some((k, above)) => {
+          let rows = folder_items_now(src, ws, t.folder)
+          guard collections::arr_iter(rows).find_first(fn(r) { "r/" + sfbase::row_name(r) == k }) is Some(r) else { return }
+          if above { FSlot::Before(r) } else { FSlot::After(r) }
+        }
+        None => FSlot::First
+      }
+      let opened = fd().opened
+      fd().opened = ""
+      fdrag_drop(v, src, ws, i, i.pin_folder.unwrap_or(""), t.folder, slot, opened)
+    }
+  }
+}
+
+///|
+/// The row of a folder target `t` is (y the pointer's in the window), and whether the pointer is over its middle (it
+/// would go over it) or under it; None where `t` is no folder's row, or the row held, or where a sort places the
+/// folders' chats and not the hand.
+fn fdrag_slot_of(t : Option[FTarget], y : Double) -> Option[(String, Bool)] {
+  if fdrag_sorted() { return Option::None }
+  match t {
+    Some(t) if t.folder != "" && t.key.starts_with("r/") && !fdrag_held_key(t.key) =>
+    match collections::ordered_map_get_mapkey(fl().lines, t.key) {
+      Some((line, _)) if line.alive() => {
+        let (_, ry, _, rh) = fdrag_rect(t.key, line)
+        Some((t.key, y < ry + rh / 2.0))
+      }
+      _ => Option::None
+    }
+    _ => Option::None
+  }
+}
+
+///|
+/// Whether a sort, not the hand, places the folders' chats now: a chat still goes from one folder to another.
+fn fdrag_sorted() -> Bool {
+  match fd().src {
+    Some(src) => signals::untracked(fn() { sfbase::folder_sort_now(src) }) != ""
+    None => false
+  }
+}
+
+///|
+/// Where among the Arc sidebar's top what is held would go over target `t` (y the pointer's in the window): beside a
+/// pinned chat's row, over it or under it as its middle; under the top's section heading (first); beside a folder's
+/// heading at its top or foot (a pinned chat's or a folder's: a third of it each, its middle a pinned chat's way into
+/// it; a folder held, either half). None: not among the top (a chat not pinned over a folder goes into it).
+fn fdrag_top_of(t : Option[FTarget], y : Double) -> Option[(String, Bool)] {
+  guard t is Some(t) else { return Option::None }
+  let folder = fd().folder.untracked()
+  let pinned = match fd().item.untracked() {
+    Some(i) => i.pinned == Some(true) && i.pin_folder.unwrap_or("") == ""
+    Option::None => false
+  }
+  let half = fn(cut : Double) -> Option[Bool] {
+    match collections::ordered_map_get_mapkey(fl().lines, t.key) {
+      Some((line, _)) if line.alive() => {
+        let (_, ry, _, rh) = line.placed_window_now()
+        if y < ry + rh * cut {
+          Some(true)
+        } else if y >= ry + rh * (1.0 - cut) {
+          Some(false)
+        } else {
+          Option::None
+        }
+      }
+      _ => Option::None
+    }
+  }
+  if t.key == "fsec" {
+    if folder == "" { Some(("fsec", false)) } else { Option::None }
+  } else if t.group.starts_with("pin:") && t.key.starts_with("r/") {
+    if fdrag_held_key(t.key) { Option::None } else { collections::opt_map(half(0.5), fn(above) { (t.key, above) }) }
+  } else if folder != "" && t.folder != "" && t.folder != folder && !t.key.starts_with("h/") {
+    Some(("h/" + t.group, false))
+  } else if t.key.starts_with("h/folder:") {
+    if folder != "" {
+      if t.folder == folder { Option::None } else { collections::opt_map(half(0.5), fn(above) { (t.key, above) }) }
+    } else if pinned {
+      collections::opt_map(half(fdrag_top_edge), fn(above) { (t.key, above) })
+    } else {
+      Option::None
+    }
+  } else {
+    Option::None
+  }
+}
+
+///|
+/// The key line `key` of the Arc sidebar's top stands by among it (`pin:<station>/<id>`, `project:<name>`; "" none).
+fn fdrag_top_key(key : String) -> String {
+  if key.starts_with("h/folder:") {
+    return utf16::exact_view(key, start=2)
+  }
+  if key.starts_with("r/") {
+    let g = (fd().index.group)(key)
+    if g.starts_with("pin:") {
+      return g
+    }
+  }
+  ""
+}
+
+///|
+/// What is held let go among the Arc sidebar's top beside line `key` (over it or not; `fsec`: first): a folder held, or a
+/// pinned chat, put there (`folder.reorder` `top`); a chat not pinned, pinned (first, at once) then put there.
+fn fdrag_drop_top(v : view::View, src : sfbase::Source, ws : String, key : String, above : Bool) -> Unit {
+  let anchor = if key == "fsec" { "" } else { fdrag_top_key(key) }
+  let at = if anchor == "" { Some("first") } else { Option::None }
+  let before = if anchor != "" && above { Some(anchor) } else { Option::None }
+  let after = if anchor != "" && !above { Some(anchor) } else { Option::None }
+  let folder = fd().folder.untracked()
+  if folder != "" {
+    let group = "folder:" + folder
+    let members = match folder_day_now(src, ws, folder) { Some(day) => day_keys([day], arc=true); None => ["h/" + group] }
+    flip_arm_top(v, folder, members)
+    let refuse = drop_requested(src, ws, "top", group, before, after)
+    sfbase::folder_reorder(src, ws, "folder:" + folder, at?=at, before?=before, after?=after, on_done=fn(r) { if r is Err(_) { refuse() } })
+    return
+  }
+  guard fd().item.untracked() is Some(i) else { return }
+  let moved = sfbase::arc_pin_key(i)
+  flip_arm(v, [(sfbase::row_name(i), flip_pinned)], lines_go=!signals::untracked(ui::reduced_motion), reveal=["r/" + sfbase::row_name(i)])
+  let refuse = drop_requested(src, ws, "top", moved, before, after)
+  if i.pinned == Some(true) {
+    sfbase::folder_reorder(src, ws, moved, at?=at, before?=before, after?=after, on_done=fn(r) { if r is Err(_) { refuse() } })
+  } else {
+    sfbase::chat_pin(src, i, true, place=sfbase::FolderPlace::{ at, before, after }, on_done=fn(ok) { if !ok { refuse() } })
+  }
+}
+
+///|
+/// The line drag `d` holds ("" none): its chat's row, or its folder's heading.
+fn fdrag_held_line(d : FDrag) -> String {
+  match d.item.untracked() {
+    Some(i) => "r/" + sfbase::row_name(i)
+    Option::None => {
+      let f = d.folder.untracked()
+      if f == "" { "" } else { "h/folder:" + f }
+    }
+  }
+}
+
+///|
+/// How opaque line `key` is drawn at rest while drag `d` holds it (left where it stands, faded, the card under the
+/// pointer what moves): fdrag_lifted_alpha, else 1.
+fn fdrag_lift_of(d : FDrag, key : String) -> Double {
+  if key != "" && fdrag_held_line(d) == key { fdrag_lifted_alpha } else { 1.0 }
+}
+
+///|
+/// The line held now drawn at `alpha`, as it is taken up or let go: one line told, never the list (a line taken for
+/// it later reads it as it is put there, flip_line_node's).
+fn fdrag_lift(alpha : Double) -> Unit {
+  let k = fdrag_held_line(fd())
+  if k != "" && collections::ordered_map_get_mapkey(fl().lifts, k) is Some(lift) { lift(alpha) }
+}
+
+///|
+/// Whether line `key` is the held row's.
+fn fdrag_held_key(key : String) -> Bool {
+  match fd().item.untracked() {
+    Some(i) => "r/" + sfbase::row_name(i) == key
+    Option::None => false
+  }
+}
+
+///|
+/// The chats of folder `folder` of workspace `ws` as its list shows them now, in its order (none where its list is not
+/// grouped by folder): what its order by hand is said of, by sfbase's folder_chat_key_of (`station/id`).
+fn folder_items_now(src : sfbase::Source, ws : String, folder : String) -> Array[sfbase::ChatItem] {
+  match folder_day_now(src, ws, folder) { Some(day) => day.items; None => [] }
+}
+
+///|
+fn folder_day_now(src : sfbase::Source, ws : String, folder : String) -> Option[sfbase::ChatDay] {
+  guard folder != "" else { return None }
+  let (view, _) = sfbase::chats_of_query(src, ws, sfbase::pane_list_query(src, ws, sfbase::filter_of(src, ws)))
+  match view {
+    Some(v) if v.grouped => collections::arr_iter(v.days).find_first(fn(d) { d.group_folder == Some(folder) })
+    _ => None
+  }
+}
+
+enum FSlot {
+  First
+  Before(sfbase::ChatItem)
+  After(sfbase::ChatItem)
+}
+
+///|
+/// What `folder.reorder` is asked of `slot`: (at, before, after).
+fn fslot_anchor(slot : FSlot) -> (Option[String], Option[String], Option[String]) {
+  match slot {
+    First => (Some("first"), Option::None, Option::None)
+    Before(x) => (Option::None, Some(sfbase::folder_chat_key_of(x)), Option::None)
+    After(x) => (Option::None, Option::None, Some(sfbase::folder_chat_key_of(x)))
+  }
+}
+
+///|
+/// Chat `i` let go in folder `folder` ("" the unclassified) at `slot` among its chats, from its own folder `from` (""
+/// none), `v` the list's. Within its folder: put beside the chat it was let go by (`folder.reorder`, the chats not
+/// shown left where they stand), nothing asked where that is where it stands. Into another: put in that folder with its
+/// place there (`chat.pin`'s `place`: the core's to make, and to let go of where it is refused; its own folder's
+/// order left till it is filed). Into none: put there.
+fn fdrag_drop(v : view::View, src : sfbase::Source, ws : String, i : sfbase::ChatItem, from : String, folder : String, slot : FSlot, opened : String) -> Unit {
+  let name = sfbase::folder_chat_key_of(i)
+  let row = sfbase::row_name(i)
+  let (at, before, after) = fslot_anchor(slot)
+  // Keep the original pin until classification succeeds. A rejected move must preserve the top order.
+  if from == "" && folder == "" && i.pinned == Some(true) {
+    flip_arm(v, [(row, folder)], lines_go=!signals::untracked(ui::reduced_motion), reveal=["r/" + row])
+    let refuse = drop_requested(src, ws, "unclassified", name, None, None)
+    sfbase::chat_pin(src, i, false, on_done=fn(ok) { if !ok { refuse() } })
+    return
+  }
+  if folder == from {
+    guard folder != "" else { return }
+    let now = folder_items_now(src, ws, folder)
+    let index_of = fn(x : sfbase::ChatItem) {
+      let mut found = -1
+      for n, y in now {
+        if sfbase::row_name(y) == sfbase::row_name(x) && found < 0 {
+          found = n
+        }
+      }
+      found
+    }
+    let here = index_of(i)
+    // (where it stands already: nothing asked)
+    let stays = match slot {
+      First => here == 0
+      Before(x) => here >= 0 && here + 1 == index_of(x)
+      After(x) => here >= 0 && here == index_of(x) + 1
+    }
+    if stays {
+      return
+    }
+    flip_arm(v, [(row, folder)], lines_go=!signals::untracked(ui::reduced_motion), reveal=["r/" + row])
+    let refuse = drop_requested(src, ws, "folder:" + folder, name, before, after)
+    sfbase::folder_reorder(src, ws, name, folder=folder, client_key=if i.client_key == "" { "" } else { i.station + "/" + i.client_key }, at?=at, before?=before, after?=after, on_done=fn(r) { if r is Err(_) { refuse() } })
+    return
+  }
+  flip_arm(v, [(row, folder)], lines_go=!signals::untracked(ui::reduced_motion), reveal=["r/" + row])
+  let refuse = drop_requested(src, ws, if folder == "" { "unclassified" } else { "folder:" + folder }, name, before, after)
+  sfbase::chat_pin(src, i, folder != "", folder=folder, place=sfbase::FolderPlace::{ at, before, after }, on_done=fn(ok) {
+    if !ok {
+      refuse()
+      if opened != "" { sfbase::set_group_collapsed(src, ws, opened, true) }
+    }
+  })
+}
+
+///|
+/// Snapshot the pressed row before the list can reuse it. Only the pane takes the drag, so the source may scroll away.
+struct FPickup {
+  grab : (Double, Double, Double, Double)
+  item : Option[sfbase::ChatItem]
+  folder : String
+}
+
+///|
+fn fdrag_row(row : view::View, pickup : signals::Ref[Option[FPickup]], live : () -> Bool, item? : () -> sfbase::ChatItem, folder? : () -> String, room~ : () -> Double = fn() { sf::row_keys_room(1) }) -> Unit {
+  // Invar collects claims from the hit node out to its parents. Leave the buttons at the end to their own gestures.
+  row.claims(fn(_, _) { false }, from=fn(x, y) {
+    let (_, _, w, h) = row.rect()
+    if sf::pointer_rests() && x >= 0.0 && x < w - room() && y >= 0.0 && y < h && live() {
+      let name = collections::opt_map_or(folder, "", fn(f) { f() })
+      if name != "" || item is Some(_) {
+        pickup.v = Some(FPickup::{ grab: (x, y, w, h), item: collections::opt_map(item, fn(f) { f() }), folder: name })
+      }
+    }
+    false
+  }) |> ignore
+}
+
+///|
+fn fdrag_pane(pane : view::View, pickup : signals::Ref[Option[FPickup]], src : sfbase::Source, ws : String, current : () -> Bool, index : (String) -> FIndex, list : view::View, scroll : view::Scroll, frame : ListsNodeFrame, extra : (String) -> Double, revision : signals::Signal[Int]) -> Unit {
+  let down : signals::Ref[Option[FPickup]] = signals::ref_new(Option::None)
+  pane
+  .claims(fn(dx, dy) {
+    sf::pointer_rests() && current() && down.v is Some(_) && dx * dx + dy * dy > fdrag_slop * fdrag_slop && folders_writable(src, ws)
+  }, from=fn(_, _) {
+    down.v = pickup.v
+    pickup.v = Option::None
+    down.v is Some(_)
+  })
+  .on_drag(fn(d) {
+    match d.kind {
+      view::DragIs::Down => {
+        guard down.v is Some(start) else { return }
+        down.v = Option::None
+        fd().grab = start.grab
+        fd().src = Some(src)
+        fd().ws = ws
+        fd().scroll = Some((list, scroll))
+        fd().frame = Some(frame)
+        fd().extra = extra
+        fd().revision = fn() { revision.get() }
+        if start.folder != "" {
+          let (chats, _) = signals::untracked(fn() { sfbase::chats_of_query(src, ws, sfbase::active_list_query(src, ws)) })
+          fd().icon = match chats {
+            Some(c) => collections::opt_map_or(collections::arr_iter(c.days).find_first(fn(day) { day.group_folder == Some(start.folder) }), "", fn(day) { day.group_icon })
+            None => ""
+          }
+          fd().folder.set(start.folder)
+        } else {
+          fd().item.set(start.item)
+        }
+        fd().index = index(fdrag_held_line(fd()))
+        fdrag_lift(fdrag_lifted_alpha)
+        fdrag_over(list, d.wx, d.wy)
+      }
+      view::DragIs::Moved => fdrag_over(list, d.wx, d.wy)
+      view::DragIs::Up => {
+        if signals::untracked(current) && fd().ws == ws { fdrag_release(list, src, ws, d.wx, d.wy) }
+        fdrag_reset()
+      }
+      view::DragIs::Off => fdrag_reset()
+    }
+  })
+  |> ignore
+  list.owns(fn() {
+    if fl().owner is Some(owner) && physical_equal(owner, list) { flip_disarm() }
+    if fd().scroll is Some((vp, _)) && physical_equal(vp, list) { fdrag_reset() }
+  }) |> ignore
+}
+
+///|
+fn fdrag_seam() -> Option[(String, Bool)] {
+  match fdrag_current() {
+    Top(k, above) => Some((k, above))
+    Into(_, slot) => slot
+    Outside => Option::None
+  }
+}
+
+///|
+/// Reserve half the remaining text space for a long title; a short title lends the rest to the destination.
+fn fdrag_hint_limit(text_room : Double, title_w : Double) -> Double {
+  sf::dmin(112.0, sf::dmax(0.0, text_room - sf::dmin(title_w, text_room / 2.0)))
+}
+
+///|
+/// The 2pt accent insertion rule and dot at `edges` over `line` (non-interactive, owned by `owner`).
+fn drag_seam_node(owner : view::View, line : view::View, edges : (Option[Double], Option[Double], Option[Double], Option[Double])) -> Unit {
+  line.box(fn(seam) {
+    seam
+    .over(.Is(true), edges=edges, loc="src/sfpages/folder_drag.pion@stillfail")
+    .height(.Is(Some(fdrag_seam_dot)), loc="src/sfpages/folder_drag.pion@stillfail")
+    .points(.Is(false))
+    .presses(.Is(false))
+    |> ignore
+    seam.box(fn(rule) {
+      rule
+      .over(.Is(true), edges=(Some(0.0), Some((fdrag_seam_dot - fdrag_seam_w) / 2.0), Some(0.0), Option::None), loc="src/sfpages/folder_drag.pion@stillfail")
+      .height(.Is(Some(fdrag_seam_w)), loc="src/sfpages/folder_drag.pion@stillfail")
+      .radius(.Is(fdrag_seam_w / 2.0), loc="src/sfpages/folder_drag.pion@stillfail")
+      .ground(.By(fn() { sf::theme().p.accent }), loc="src/sfpages/folder_drag.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/folder_drag.pion@stillfail")
+    |> ignore
+    seam.box(fn(dot) {
+      dot
+      .over(.Is(true), edges=(Some(0.0), Some(0.0), Option::None, Option::None), loc="src/sfpages/folder_drag.pion@stillfail")
+      .width(.Is(Some(fdrag_seam_dot)), loc="src/sfpages/folder_drag.pion@stillfail")
+      .height(.Is(Some(fdrag_seam_dot)), loc="src/sfpages/folder_drag.pion@stillfail")
+      .radius(.Is(fdrag_seam_dot / 2.0), loc="src/sfpages/folder_drag.pion@stillfail")
+      .ground(.By(fn() { sf::theme().p.accent }), loc="src/sfpages/folder_drag.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/folder_drag.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/folder_drag.pion@stillfail")
+  .lives_with(owner)
+  |> ignore
+}
+
+///|
+/// The lifted drag card rendered on `window` (`peek_layer(host)`), beside `bounds` when the window has room (`>= 128pt`),
+/// otherwise clear of the pointer and any insertion seam (`seam_y`).
+fn drag_card_node(host : view::View, layer : view::View, window : view::View, origin : () -> (Double, Double), at : () -> (Double, Double), bounds : () -> (Double, Double, Double, Double), row_h : Double, title : () -> String, hint : () -> String, seam_y : () -> Option[Double], icon : (view::View) -> Unit) -> Unit {
+  let pad = 10.0
+  // (as high as a one-line row of the list, at any size of words)
+  let h = sf::dmax(folder_head_least, sf::list_row_compact_h(host))
+  let (title_px, _) = ui::tree_theme().text_size(.Ui)
+  let (hint_px, _) = ui::tree_theme().text_size(.Meta)
+  let title_w = fn() { ui::measure_text_width(title(), sf::node_sp(host, title_px), weight=500) + 2.0 }
+  let hint_w = signals::computed(fn(_) {
+    let text = hint()
+    if text == "" { 0.0 } else { folder_head_gap + sf::dmin(112.0, ui::measure_text_width(text, sf::node_sp(host, hint_px), weight=500) + 2.0) }
+  }, loc="src/sfpages/folder_drag.pion@stillfail")
+  let space = fn() {
+    let (wx, _, ww, _) = window.placed_window_now()
+    let (sx, _, sw, _) = bounds()
+    let gap = folder_head_gap
+    let right = sx + sw + gap
+    let left = sx - gap
+    let to_right = wx + ww - gap - right
+    let to_left = left - wx - gap
+    if to_right >= 128.0 { (1, right, to_right) } else if to_left >= 128.0 { (-1, left, to_left) } else { (0, wx, ww - 2.0 * gap) }
+  }
+  let max_w = fn() {
+    let (_, _, room) = space()
+    sf::dmax(0.0, sf::dmin(room, 240.0))
+  }
+  let size = fn() {
+    sf::dmin(max_w(), 2.0 * pad + folder_mark + folder_head_gap + title_w() + hint_w.get())
+  }
+  // Anchor in a full-height slot aligned to the docked edge so the card hugs its shaped text natively (no
+  // cross-platform measure_text_width truncation) without lagging by a frame when docking on the left.
+  layer.box(fn(slot) {
+    slot
+    .over(.Is(true), edges=(Some(0.0), Some(0.0), Option::None, Option::None), loc="src/sfpages/folder_drag.pion@stillfail")
+    .offset(.By(fn() {
+      let (ox, oy) = origin()
+      let (_, y) = at()
+      let (wx, _, ww, _) = window.placed_window_now()
+      let (_, top, _, sh) = bounds()
+      let foot = top + sh
+      let (side, edge, room) = space()
+      let gap = folder_head_gap
+      let px = if side > 0 {
+        edge
+      } else if side < 0 {
+        edge - room
+      } else {
+        wx + gap
+      }
+      let py = if side != 0 {
+        y - h / 2.0
+      } else {
+        let away = 2.0 * sf::dmax(row_h, h) + gap
+        // A drop after an expanded folder draws its line below the last child, away from the pointer.
+        let line = seam_y()
+        let clear_line = fn(py : Double, below : Bool) {
+          let clear = row_h + gap + fdrag_seam_dot / 2.0
+          match line {
+            Some(ly) if py < ly + clear && py + h > ly - clear =>
+            if below { ly + clear } else { ly - clear - h }
+            _ => py
+          }
+        }
+        let lower = clear_line(y + away, true)
+        if lower + h <= foot - gap { lower } else { clear_line(y - away - h, false) }
+      }
+      (px - ox, sf::dmax(top + gap, sf::dmin(py, foot - h - gap)) - oy)
+    }), loc="src/sfpages/folder_drag.pion@stillfail")
+    .width(.By(fn() { Some(sf::dmax(0.0, space().2)) }), loc="src/sfpages/folder_drag.pion@stillfail")
+    .height(.Is(Some(h)), loc="src/sfpages/folder_drag.pion@stillfail")
+    .row(.Is(true), loc="src/sfpages/folder_drag.pion@stillfail")
+    .lies_along(.By(fn() {
+      let side = space().0
+      if side < 0 { .End } else { .Start }
+    }), loc="src/sfpages/folder_drag.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/folder_drag.pion@stillfail")
+    .points(.Is(false))
+    .presses(.Is(false))
+    |> ignore
+    slot.box(fn(card) {
+      card
+      .offset(.By(fn() {
+        let (side, _, _) = space()
+        if side != 0 { return (0.0, 0.0) }
+        let (x, _) = at()
+        let (wx, _, ww, _) = window.placed_window_now()
+        let gap = folder_head_gap
+        let w = size()
+        let left_min = wx + gap
+        (sf::dmax(left_min, sf::dmin(x - w / 2.0, wx + ww - w - gap)) - left_min, 0.0)
+      }), loc="src/sfpages/folder_drag.pion@stillfail")
+      .max_width(.By(fn() { Some(max_w()) }), loc="src/sfpages/folder_drag.pion@stillfail")
+      .height(.Is(Some(h)), loc="src/sfpages/folder_drag.pion@stillfail")
+      .ground(.By(fn() { sf::theme().p.raised }), loc="src/sfpages/folder_drag.pion@stillfail")
+      .edge(.By(fn() { (sf::rule_w, sf::rule_color()) }), loc="src/sfpages/folder_drag.pion@stillfail")
+      .shadow(.By(fn() { sf::glass_control_shadow() }), loc="src/sfpages/folder_drag.pion@stillfail")
+      .row(.Is(true), loc="src/sfpages/folder_drag.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/folder_drag.pion@stillfail")
+      .gap(.Is(folder_head_gap), loc="src/sfpages/folder_drag.pion@stillfail")
+      |> ignore
+      card.padding(.Is((pad, 0.0, pad, 0.0)), loc="src/sfpages/folder_drag.pion@stillfail") |> ignore
+      sf::style_node(card, compact_side_corners, loc="src/sfpages/folder_drag.pion@stillfail")
+      icon(card)
+      sf::words_node(card, title, fn() { fdrag_card_words }, loc="src/sfpages/folder_drag.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfpages/folder_drag.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/folder_drag.pion@stillfail")
+      .cuts(.Is(true), loc="src/sfpages/folder_drag.pion@stillfail")
+      .allow_ellipsis(.Is(true), loc="src/sfpages/folder_drag.pion@stillfail")
+      |> ignore
+      card.show(at_once=true, fn() { hint() != "" }, fn(hint_box) {
+        hint_box.shrink(.Is(0.0), loc="src/sfpages/folder_drag.pion@stillfail").max_width(.By(fn() { Some(fdrag_hint_limit(max_w() - 2.0 * pad - folder_mark - 2.0 * folder_head_gap, title_w())) }), loc="src/sfpages/folder_drag.pion@stillfail") |> ignore
+        sf::words_node(hint_box, hint, fn() { fdrag_hint_words }, loc="src/sfpages/folder_drag.pion@stillfail").cuts(.Is(true), loc="src/sfpages/folder_drag.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/folder_drag.pion@stillfail") |> ignore
+      }, loc="src/sfpages/folder_drag.pion@stillfail")
+    }, loc="src/sfpages/folder_drag.pion@stillfail")
+  }, loc="src/sfpages/folder_drag.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// The window holds the lifted row above the clipped sidebar. The list owns its lifetime.
+pub fn fdrag_layer_node(host : view::View) -> Unit {
+  host.show(at_once=true, fn() { fdrag_holding() }, fn(owner) {
+    owner.over(.Is(true), loc="src/sfpages/folder_drag.pion@stillfail").points(.Is(false)) |> ignore
+    let layer = peek_layer(host).box(fn(_) { }, loc="src/sfpages/folder_drag.pion@stillfail").lives_with(owner)
+    layer.over(.Is(true), loc="src/sfpages/folder_drag.pion@stillfail").points(.Is(false)) |> ignore
+    let origin = fn() {
+      fd().at.get() |> ignore
+      let (x, y, _, _) = layer.placed_window_now()
+      (x, y)
+    }
+    if fd().scroll is Some((vp, scroll)) {
+      let refresh = fn() {
+        ui::after_frame(fn() {
+          if layer.alive() && vp.alive() && fdrag_active() {
+            let (x, y) = fd().at.untracked()
+            fdrag_over(vp, x, y, moved=false)
+          }
+        })
+      }
+      layer.reacts(fn() { scroll.drawn(vp.tree) }, fn(_) { refresh() }, at_start=false)
+      layer.reacts(fd().revision, fn(_) { refresh() }, at_start=false)
+    }
+    // (where among a folder's chats it would go: a 2pt line at the seam over or under the row, a dot at its start, put
+    // in that line while it is the one (in the list's own layout and clip: as it scrolls, it goes with its row the same
+    // frame), over what the line draws; the lines themselves hold nothing for it)
+    layer.switch_by(fn() { fd().seam_target.get() }, fn(p, target) {
+      guard target is Some(s) else { return }
+      guard collections::ordered_map_get_mapkey(fl().lines, s.key) is Some((line, _)) && line.alive() && line.id() == s.node else { return }
+      let at = collections::opt_map_or(fd().frame, sf::ListAt::Side, fn(f) { f.at })
+      let end = sf::list_line_in(at)
+      let start = end + (if s.top { 0.0 } else { folder_row_in })
+      let edges = if s.above {
+        (Some(start), Some(-fdrag_seam_dot / 2.0), Some(end), Option::None)
+      } else {
+        (Some(start), Option::None, Some(end), Some(-fdrag_seam_dot / 2.0 - s.extra.to_double() / 10.0))
+      }
+      drag_seam_node(p, line, edges)
+    }, loc="src/sfpages/folder_drag.pion@stillfail")
+    let (_, _, _, row_h) = fd().grab
+    let folder = fd().folder.untracked()
+    let icon = fd().icon
+    let item = fd().item.untracked()
+    let title = if folder != "" { match fd().src { Some(src) => folder_shown(src, fd().ws, folder); None => folder } } else { collections::opt_map_or(item, "", fn(i) { i.title }) }
+    let window = peek_layer(host)
+    let bounds = fn() { collections::opt_map_or(fd().scroll, window.placed_window_now(), fn(s) { fdrag_bounds(s.0) }) }
+    drag_card_node(host, layer, window, origin, fn() { fd().at.get() }, bounds, row_h, fn() { title }, fdrag_said, fn() {
+      match fdrag_seam() {
+        Some((key, above)) => collections::opt_map(fdrag_line(key, above), fn(l) { l.1 })
+        None => None
+      }
+    }, fn(card) {
+      if folder != "" && icon != "" {
+        sf::station_mark_node(card, fn() { if icon.starts_with("glyph:") { "" } else { icon } }, fn() { if icon.starts_with("glyph:") { icon } else { "" } }, folder_mark, fn() { sf::theme().p.muted }, fn() { 0 }, loc="src/sfpages/folder_drag.pion@stillfail")
+      } else if folder != "" {
+        let closed = collections::opt_map_or(fd().src, false, fn(src) { signals::untracked(fn() { sfbase::group_collapsed(src, fd().ws, "folder:" + folder) }) })
+        sf::icon_node(card, if closed { "folder" } else { "folder-open" }, folder_mark, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/folder_drag.pion@stillfail") |> ignore
+      } else {
+        sf::icon_node(card, "chat", folder_mark, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/folder_drag.pion@stillfail") |> ignore
+      }
+    })
+  }, loc="src/sfpages/folder_drag.pion@stillfail")
+}
+
+///|
+/// The group what is held is over now ("" none): what a drop there would put it in.
+pub fn fdrag_over_group() -> String {
+  match fd().place { Into(t, _) => t.group, _ => "" }
+}
+
+///|
+/// Whether a chat is held now, read without following it (what the list's order reads as it is said).
+pub fn fdrag_active() -> Bool {
+  fd().item.untracked() is Some(_) || fd().folder.untracked() != ""
+}
+
+///|
+/// Where chat `item` stands among its folder's chats as its list shows them (-1 none), and those chats.
+fn folder_place_of(src : sfbase::Source, item : sfbase::ChatItem) -> (Int, Array[sfbase::ChatItem]) {
+  let items = folder_items_now(src, settings::workspace_of(item.station), item.pin_folder.unwrap_or(""))
+  let row = sfbase::row_name(item)
+  let mut at = -1
+  for i, x in items {
+    if sfbase::row_name(x) == row {
+      at = i
+    }
+  }
+  (at, items)
+}
+
+///|
+/// Keep the anchor on the far side of the last row passed, also for a multi-row drag.
+fn folder_move_to(src : sfbase::Source, items : Array[sfbase::ChatItem], at : Int, to : Int, done : (Bool) -> Unit) -> Unit {
+  guard at >= 0 && at < items.length() && to >= 0 && to < items.length() && at != to else { return done(false) }
+  let item = items[at]
+  let by = to - at
+  let folder = item.pin_folder.unwrap_or("")
+  let ws = settings::workspace_of(item.station)
+  let next = sfbase::folder_chat_key_of(items[to])
+  // (beside the chat it goes past, those not shown left where they stand)
+  sfbase::folder_reorder(src, ws, sfbase::folder_chat_key_of(item), folder=folder, client_key=if item.client_key == "" { "" } else { item.station + "/" + item.client_key }, before?=if by < 0 { Some(next) } else { Option::None }, after?=if by > 0 { Some(next) } else { Option::None }, on_done=fn(r) { done(r is Ok(_)) })
+}
+
+///|
+/// Where among a folder's chats what is held would go now (the row beside it, over it or not; None none): what the
+/// seam drawn says.
+pub fn fdrag_seam_now() -> Option[(String, Bool)] {
+  match fd().place { Into(_, slot) => slot, _ => Option::None }
+}
+
+///|
+fn fdrag_current() -> FDrop {
+  fd().changed.get() |> ignore
+  fd().place
+}
+
+///|
+fn fdrag_set_place(value : FDrop) -> Unit {
+  if fd().place != value {
+    fd().place = value
+    fd().lit_target.set(match value { Into(t, None) => fd().ws + "\u{0}" + t.group; _ => "" })
+    fd().changed.set(fd().changed.untracked() + 1)
+  }
+  // (said again with the place unchanged too: the line under a folder's last chat may have changed as the list did)
+  fd().seam_target.set(fdrag_seam_target_of(value))
+}
+
+///|
+/// The line a seam is drawn at for `place`: the row it goes over or under (under a folder's heading: under its last
+/// chat, fdrag_line's), as `seam_target` holds it; None where that line is not made.
+fn fdrag_seam_target_of(place : FDrop) -> Option[FSeam] {
+  let (slot, top) = match place {
+    Top(k, above) => (Some((k, above)), true)
+    Into(_, slot) => (slot, false)
+    Outside => (Option::None, false)
+  }
+  guard slot is Some((k, above)) else { return Option::None }
+  let key = if !above && k.starts_with("h/folder:") { signals::untracked(fn() { (fd().index.tail)(k) }) } else { k }
+  guard collections::ordered_map_get_mapkey(fl().lines, key) is Some((line, _)) && line.alive() else { return Option::None }
+  let extra = if above { 0 } else { (signals::untracked(fn() { (fd().extra)(key) }) * 10.0).to_int() }
+  Some(FSeam::{ key: key, above: above, top: top, node: line.id(), extra: extra })
+}
+
+///|
+/// Whether the heading of group `gkey` of workspace `ws` is lit as the one what is held would go into (drawn by the
+/// heading itself, in the list's own layout and clip; nothing read but one signal while nothing is held).
+fn fdrag_lit_target(ws : String, gkey : String) -> Bool {
+  let cur = fd().lit_target.get()
+  cur != "" && cur == ws + "\u{0}" + gkey
+}
+
+///|
+/// The hairline over the unclassified's heading in its list's line `line` (while it lives): where what is lit as a drop
+/// into the unclassified begins, its top edge laid on it.
+fn fdrag_note_loose_rule(line : view::View, rule : view::View) -> Unit {
+  let id = line.id()
+  fd().loose_rules.set(id, rule)
+  rule.owns(fn() {
+    match collections::ordered_map_get_mapkey(fd().loose_rules, id) {
+      Some(r) if physical_equal(r, rule) => fd().loose_rules.remove(id)
+      _ => ()
+    }
+  })
+  |> ignore
+}
+
+///|
+/// What a drop into the unclassified lights in list `lane` of workspace `ws`: the whole of it in view, from the
+/// hairline over its heading (hidden as it is lit; its heading's top where there is none; the list's top once it is
+/// scrolled past) to the list's foot, under the rows (their words, marks and grounds over it): a light ground in a thin
+/// edge, 4pt in from the list's sides and foot (so 4pt clear of a chat's row each side), its corners the rows' and 4pt
+/// round them (square on the list's top, concentric where its foot comes into the sidebar panel's corner). Made only
+/// while one is held over it (`active`: the lane shown); as the list scrolls, its top goes with the heading the same
+/// frame.
+pub fn fdrag_unclassified_zone_node(lane : view::View, ws : String, frame : ListsNodeFrame, active : () -> Bool) -> Unit {
+  let on = fn() { active() && !(ui::pointing() is .Finger) && fdrag_lit_target(ws, "unclassified") }
+  lane.show(at_once=true, on, fn(zone) {
+    guard fd().scroll is Some((vp, scroll)) else { return }
+    let inset = if frame.at != .Whole { 4.0 } else { 0.0 }
+    // (where the unclassified begins in the window as the last frame placed it; None: nothing of its heading made)
+    let placed_top = fn() -> Option[Double] {
+      // (the heading's line in the list held over, and the hairline it was made with, if any)
+      guard collections::ordered_map_get_mapkey(fl().lines, "h/unclassified") is Some((line, _)) && line.alive() && !line.shown_nowhere() else {
+        return Option::None
+      }
+      match collections::ordered_map_get_mapkey(fd().loose_rules, line.id()) {
+        Some(rule) if rule.alive() && !rule.shown_nowhere() => Some(rule.placed_window_now().1)
+        _ => Some(line.placed_window_now().1)
+      }
+    }
+    // (that place in the list's content: where it was placed, and how far the list was scrolled as it was; read again
+    // after each frame, its scroll since read as the list draws it now)
+    let anchor_now = fn() {
+      signals::untracked(fn() {
+        match placed_top() {
+          Some(y) => Some(y + scroll.drawn(vp.tree))
+          Option::None => Option::None
+        }
+      })
+    }
+    let anchor = signals::signal(anchor_now(), same=fn(a, b) { a == b })
+    zone.reacts(fn() {
+      scroll.drawn(vp.tree) |> ignore
+      fd().changed.get() |> ignore
+      (fd().revision)()
+    }, fn(_) {
+      ui::after_frame(fn() {
+        if zone.alive() { anchor.set(anchor_now()) }
+      })
+    }, at_start=false)
+    // (where the unclassified begins in the window now, if it is in the list (not scrolled past its top))
+    let begins = fn() -> Option[Double] {
+      let (_, vt, _, _) = fdrag_bounds(vp)
+      match anchor.get() {
+        Some(a) if a - scroll.drawn(vp.tree) >= vt => Some(a - scroll.drawn(vp.tree))
+        _ => Option::None
+      }
+    }
+    // (its top and height in the lane: from where the unclassified begins, the list's top at least, to its foot)
+    let span = fn() {
+      let (_, vt, _, vh) = fdrag_bounds(vp)
+      let (_, ly, _, _) = lane.placed_window_now()
+      let top = collections::opt_map_or(begins(), vt, fn(y) { y })
+      (top - ly, sf::dmax(0.0, vt + vh - inset - top))
+    }
+    // (the rounded box the list stands in (the sidebar's panel), if any: where the foot of what is lit comes into one of
+    // its lower corners, its own corners there concentric with it, as the corner rule has a box in a corner be)
+    let holder = signals::untracked(fn() {
+      let mut q = lane.parent()
+      let mut found : Option[view::View] = Option::None
+      let mut up = 0
+      while up < 16 && found is None {
+        match q {
+          Some(h) => {
+            let (_, _, br, bl) = h.corners_said()
+            if br > 0.5 || bl > 0.5 { found = Some(h) } else { q = h.parent() }
+          }
+          Option::None => break
+        }
+        up = up + 1
+      }
+      found
+    })
+    let round = fn() { if frame.at != .Whole { compact_outer_corner() + 4.0 } else { 0.0 } }
+    let foot_corner = fn() {
+      let r = round()
+      match holder {
+        Some(h) if h.alive() => {
+          let (hx, hy, hw, hh) = h.placed_window_now()
+          let (_, _, ra, _) = h.corners_said()
+          let (lx, ly, lw, _) = lane.placed_window_now()
+          let (top, height) = span()
+          let dx = hx + hw - (lx + lw - inset)
+          let dy = hy + hh - (ly + top + height)
+          if dx >= -0.5 && dy >= -0.5 && dx < ra && dy < ra { sf::dmax(r, ui::concentric(ra, sf::dmax(dx, dy))) } else { r }
+        }
+        _ => r
+      }
+    }
+    zone
+    .over(.Is(true), edges=(Some(inset), Some(0.0), Some(inset), Option::None), loc="src/sfpages/folder_drag.pion@stillfail")
+    .offset(.By(fn() { (0.0, span().0) }), loc="src/sfpages/folder_drag.pion@stillfail")
+    .height(.By(fn() { Some(span().1) }), loc="src/sfpages/folder_drag.pion@stillfail")
+    .laid_nowhere(.By(fn() { span().1 <= 0.0 }), loc="src/sfpages/folder_drag.pion@stillfail")
+    .points(.Is(false))
+    .presses(.Is(false))
+    .corners(.By(fn() {
+      let t = if begins() is Some(_) { round() } else { 0.0 }
+      let f = foot_corner()
+      Some((t, t, f, f))
+    }), loc="src/sfpages/folder_drag.pion@stillfail")
+    .ground(.By(fn() { sf::alpha(sf::theme().p.accent, if sf::theme().dark { 0.06 } else { 0.04 }) }), loc="src/sfpages/folder_drag.pion@stillfail")
+    .edge(.By(fn() { (1.0, sf::alpha(sf::theme().p.accent, if sf::theme().dark { 0.40 } else { 0.30 })) }), loc="src/sfpages/folder_drag.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/folder_drag.pion@stillfail")
+}

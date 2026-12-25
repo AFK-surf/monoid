@@ -57,6 +57,8 @@ impl collections::MapKey for BoardKey {
 ///|
 /// The board's own: the field 新待办 is written in, the station it goes to.
 struct BoardOwn {
+  /// Unique identity of this mounted board instance (`tree_id:at:gen`), so cards never fly across separate board mounts.
+  mount_id : String
   src : sfbase::Source
   ws : () -> String
   group : () -> String
@@ -72,7 +74,7 @@ struct BoardOwn {
   items_by : signals::KeyedList[String, sfbase::ChatItem]
   items : () -> Array[sfbase::ChatItem]
   drafts_by : () -> collections::OrderedMap[String, sfbase::BoardDraft]
-  /// The drafts a project's or a tag's filter keeps out of 待派发 (a draft has neither), said in its place.
+  /// The drafts a tag's filter keeps out of 待派发 (a draft has neither), said in its place.
   drafts_hidden : () -> Int
   stations_by : signals::KeyedList[String, sfbase::StationChoice]
   me : () -> String
@@ -134,7 +136,6 @@ fn board_words(key : String) -> String {
     "by-state" => sf::t("web-main.board.by_state")
     "by-station" => sf::t("web-main.board.by_station")
     "by-person" => sf::t("web-main.board.by_person")
-    "by-project" => sf::t("web-main.board.by_project")
     "display" => sf::t("web-main.board.display")
     "group-by" => sf::t("web-main.board.group_by")
     "show-empty" => sf::t("web-main.board.show_empty")
@@ -236,47 +237,6 @@ fn board_columns(own : BoardOwn, items : Array[sfbase::ChatItem], drafts : Array
       }
       cols
     }
-    "project" => {
-      let cols : Array[(String, String)] = []
-      let ws = (own.ws)()
-      let unclass = sf::t("web-main.projects.unclassified")
-      match sfbase::project_filter_of(ws) {
-        .Named(p) => cols.push(("project:" + p, p))
-        .Unclassified => cols.push(("project:", unclass))
-        sfbase::ProjectFilter::All => {
-          cols.push(("project:", unclass))
-          let present : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-          for i in items {
-            match i.project {
-              Some(p) if p != "" => present.set(p, true)
-              _ => ()
-            }
-          }
-          let emitted : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-          for p in sfbase::board_project_order(own.src, ws) {
-            if collections::ordered_map_contains_mapkey(present, p) && !collections::ordered_map_contains_mapkey(emitted, p) {
-              emitted.set(p, true)
-              cols.push(("project:" + p, p))
-            }
-          }
-          let extra : Array[String] = []
-          for i in items {
-            match i.project {
-              Some(p) if p != "" && !collections::ordered_map_contains_mapkey(emitted, p) && !extra.contains(p) => extra.push(p)
-              _ => ()
-            }
-          }
-          collections::arr_sort_by(extra, fn(a, b) {
-            let c = utf16::compare_utf16(utf16::to_lower(a), utf16::to_lower(b))
-            if c != 0 { c } else { utf16::compare_utf16(a, b) }
-          })
-          for p in extra {
-            cols.push(("project:" + p, p))
-          }
-        }
-      }
-      cols
-    }
     _ => collections::arr_map(sfbase::board_lanes, fn(l) { (l, sfbase::board_lane_words(l)) })
   }
 }
@@ -292,16 +252,6 @@ fn board_holds(col : String, i : sfbase::ChatItem, me : () -> String) -> Bool {
     i.station == utf16::exact_view(col, start=8)
   } else if col.starts_with("person:") {
     sfbase::board_people_of(i, me()).contains(utf16::exact_view(col, start=7))
-  } else if col == "project:" {
-    match i.project {
-      Some(p) => p == ""
-      Option::None => true
-    }
-  } else if col.starts_with("project:") {
-    match i.project {
-      Some(p) => p == utf16::exact_view(col, start=8)
-      Option::None => false
-    }
   } else {
     sfbase::board_lane_of(i) == col
   }
@@ -329,33 +279,29 @@ fn board_cards(col : String, items : Array[sfbase::ChatItem], drafts : Array[sfb
         out.push(.DraftKey(d.id))
       }
     }
-  } else if col == "project:" {
-    for d in drafts {
-      out.push(.DraftKey(d.id))
-    }
   }
   let chats = collections::arr_filter(items, fn(i) { board_holds(col, i, me) })
   for i in chats {
-    if i.pinned == Some(true) {
+    if sfbase::pinned_any(i) {
       out.push(.ChatKey(sfbase::row_name(i)))
     }
   }
   let fresh = fn(i : sfbase::ChatItem) { i.unread }
   if col == "done" {
     for i in chats {
-      if i.pinned != Some(true) && fresh(i) {
+      if !sfbase::pinned_any(i) && fresh(i) {
         out.push(.ChatKey(sfbase::row_name(i)))
       }
     }
     for i in chats {
-      if i.pinned != Some(true) && !fresh(i) {
+      if !sfbase::pinned_any(i) && !fresh(i) {
         out.push(.ChatKey(sfbase::row_name(i)))
       }
     }
     return out
   }
   for i in chats {
-    if i.pinned != Some(true) {
+    if !sfbase::pinned_any(i) {
       out.push(.ChatKey(sfbase::row_name(i)))
     }
   }
@@ -426,7 +372,7 @@ pub fn board_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, wor
   let items = fn() { items_now.get() }
   let drafts_filtered = fn() {
     let w = ws()
-    sfbase::workspace_projects_on(src, w) && (sfbase::project_filter_of(w) is .Named(_) || sfbase::tag_filter_of(w) is Some(_))
+    sfbase::workspace_projects_on(src, w) && sfbase::tag_filter_of(w) is Some(_)
   }
   let drafts_now = signals::computed(fn(_) {
     if drafts_filtered() {
@@ -455,7 +401,10 @@ pub fn board_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, wor
 
   }, loc="src/sfpages/board_node.pion@stillfail")
   let me_now = signals::computed(fn(_) { sfbase::board_me_of(items()) }, loc="src/sfpages/board_node.pion@stillfail")
+  let nid = v.id()
+  let mount_id = v.tree_id().to_string() + ":" + nid.at.to_string() + ":" + nid.gen.to_string()
   let own : BoardOwn = BoardOwn::{
+    mount_id: mount_id,
     src: src,
     ws: ws,
     group: fn() { sfbase::board_group_of(src, ws()) },
@@ -928,7 +877,7 @@ fn board_filter_key(bar : view::View, own : BoardOwn) -> Unit {
     .min_height(.Is(Some(sf::button_h)), loc="src/sfpages/board_node.pion@stillfail")
     .padding(.By(fn() { if active() { (10.0, 0.0, 12.0, 0.0) } else { (0.0, 0.0, 0.0, 0.0) } }), loc="src/sfpages/board_node.pion@stillfail")
     .radius(.By(fn() { ui::tree_theme().corner(ui::Radius::Md) }), loc="src/sfpages/board_node.pion@stillfail")
-    .edge(.By(fn() { if active() { (sf::control_edge_w, sf::theme().p.line) } else { (0.0, 0L) } }), loc="src/sfpages/board_node.pion@stillfail")
+    .edge(.By(fn() { if active() { (sf::control_edge_now(), sf::theme().p.line) } else { (0.0, 0L) } }), loc="src/sfpages/board_node.pion@stillfail")
     .ground(.By(fn() {
       let t = sf::theme()
       if active() {
@@ -971,7 +920,6 @@ fn board_display_key(bar : view::View, own : BoardOwn) -> Unit {
       match (own.group)() {
         "station" => board_words("by-station")
         "person" => board_words("by-person")
-        "project" => board_words("by-project")
         _ => board_words("display")
       }
     }, fn(btn) { board_display(own, btn) }, tone=if quiet { .Ghost } else { .Plain }, icon="sliders", loc="src/sfpages/board_node.pion@stillfail")
@@ -983,7 +931,6 @@ fn board_display_key(bar : view::View, own : BoardOwn) -> Unit {
 /// 显示's panel beside it (Linear's Display): how the board is grouped, whether its empty columns show. Each changes the
 /// board behind it at once, the panel left open.
 fn board_display(own : BoardOwn, btn : view::View) -> Unit {
-  let projects_on = fn() { sfbase::workspace_projects_on(own.src, (own.ws)()) }
   sf::panel_nodes(board_words("display"), fn(held, _close) {
     // Wrap in an inner column so we preserve panel_node's own `held_in()` 6pt side padding on `held`.
     let in_pop = sf::in_small_panel_node(held)
@@ -996,36 +943,30 @@ fn board_display(own : BoardOwn, btn : view::View) -> Unit {
         let panel_r = sf::look_corner(sf::r_menu)
         sf::corner_card_node(col, fn() { panel_r }, inset=fn() { sf::panel_pad + 7.0 })
       }
-      // how it is grouped: 3 options in a segmented bar; 4 options (with projects) in a 2×2 grid matching
-      // chats_view_panel's scope picker so the panel stays compact at 288pt
       col.box(fn(g) {
         g.row(.Is(false), loc="src/sfpages/board_node.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/board_node.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail") |> ignore
         g.box(fn(t) {
           sf::words_node(t, fn() { board_words("group-by") }, fn() { display_head_look }, loc="src/sfpages/board_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/board_node.pion@stillfail")
         |> ignore
-        g.pick(projects_on, at_once=true, fn(sg, has_proj) {
+        g.box(fn(sg) {
           sg.row(.Is(false), loc="src/sfpages/board_node.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail") |> ignore
-          if has_proj {
-            board_group_grid_node(sg, own)
-          } else {
-            sf::seg_fill_node(sg, fn() { [board_words("by-state"), board_words("by-station"), board_words("by-person")] }, fn() {
-              match (own.group)() {
-                "station" => 1
-                "person" => 2
-                _ => 0
-              }
-            }, fn(i) {
-              sfbase::board_pick.set(Option::None)
-              (own.to_start)()
-              sfbase::set_board_group(own.src, signals::untracked(own.ws), match i {
-                1 => "station"
-                2 => "person"
-                _ => "state"
-              })
-            }, said=board_words("group-by"), loc="src/sfpages/board_node.pion@stillfail")
-            |> ignore
-          }
+          sf::seg_fill_node(sg, fn() { [board_words("by-state"), board_words("by-station"), board_words("by-person")] }, fn() {
+            match (own.group)() {
+              "station" => 1
+              "person" => 2
+              _ => 0
+            }
+          }, fn(i) {
+            sfbase::board_pick.set(Option::None)
+            (own.to_start)()
+            sfbase::set_board_group(own.src, signals::untracked(own.ws), match i {
+              1 => "station"
+              2 => "person"
+              _ => "state"
+            })
+          }, said=signals::untracked(fn() { board_words("group-by") }), loc="src/sfpages/board_node.pion@stillfail")
+          |> ignore
         }, loc="src/sfpages/board_node.pion@stillfail")
       }, loc="src/sfpages/board_node.pion@stillfail")
       |> ignore
@@ -1043,21 +984,6 @@ fn board_display(own : BoardOwn, btn : view::View) -> Unit {
     }, loc="src/sfpages/board_node.pion@stillfail")
     |> ignore
   }, from=.Node(btn), w=board_display_w, heads_itself=true, side=.Bottom, along=.End)
-}
-
-///|
-/// 2×2 grouping choice grid when project grouping is available (shares `radio_chip_grid_node` with `chats_view_panel`).
-fn board_group_grid_node(parent : view::View, own : BoardOwn) -> Unit {
-  radio_chip_grid_node(parent, fn() { board_words("group-by") }, [[("state", fn() { board_words("by-state") }), ("station", fn() { board_words("by-station") })], [("person", fn() { board_words("by-person") }), ("project", fn() { board_words("by-project") })]], fn() {
-    match (own.group)() {
-      k if (match k { "station" | "person" | "project" => true, _ => false }) => k
-      _ => "state"
-    }
-  }, fn(key) {
-    sfbase::board_pick.set(Option::None)
-    (own.to_start)()
-    sfbase::set_board_group(own.src, signals::untracked(own.ws), key)
-  }, round=fn(chip) { chip.radius(.By(fn() { if sf::comma_look() { sf::comma_menu_row_corner } else { ui::tree_theme().corner(.Lg) } }), loc="src/sfpages/board_node.pion@stillfail") |> ignore })
 }
 
 ///|
@@ -1244,7 +1170,7 @@ fn board_column(col : view::View, src : sfbase::Source, tips : sf::TipLayer, own
   col.gap(.Is(if wide { 2.0 } else { 0.0 }), loc="src/sfpages/board_node.pion@stillfail").grow(.Is(if wide { 0.0 } else { 1.0 }), loc="src/sfpages/board_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail") |> ignore
   if wide {
     col.box(fn(h) {
-      h.row(.Is(true), loc="src/sfpages/board_node.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/board_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/board_node.pion@stillfail").min_height(.Is(Some(44.0)), loc="src/sfpages/board_node.pion@stillfail").padding(.Is((4.0, 0.0, 0.0, 0.0)), loc="src/sfpages/board_node.pion@stillfail")
+      h.row(.Is(true), loc="src/sfpages/board_node.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/board_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/board_node.pion@stillfail").min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/board_node.pion@stillfail").padding(.Is((4.0, 0.0, 0.0, 0.0)), loc="src/sfpages/board_node.pion@stillfail")
       |> ignore
       sf::words_node(h, name, fn() { lane_title_look }, loc="src/sfpages/board_node.pion@stillfail")
       .shrink(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail")
@@ -1418,7 +1344,7 @@ fn board_add_room(b : view::View, own : BoardOwn, tips : sf::TipLayer) -> Unit {
   // (opened on what was written in it and left: emptied only as that is added or put away, board_add's)
   let open = fn() { sfbase::board_adding.get() }
   // (made anew at once as what was written in it is added, closed and laid nowhere: the one that held it let go with
-  // what makes the cards under it, so that what moves for its draft finds both done; opened, mbui's room's way)
+  // what makes the cards under it, so that what moves for its draft finds both done; opened, Invar's room's way)
   b.pick(fn() { own.room_made.get() }, fn(room, _) {
     motion::reveal_node(room, open, fn(h) {
       // (the column's list clips at its sides; leave room for the glass composer's outside contour)
@@ -1482,6 +1408,8 @@ fn board_add(a : view::View, own : BoardOwn, wide : Bool, tips : sf::TipLayer) -
       return
     }
     w.field.commit_composing() |> ignore
+    // (taken: a pasted bare link's title come late no longer turns it into a mention under the words taken)
+    sfbase::refs_cancel_paste_lookups(w.key)
     let words = sfbase::refs_serialized(w.key, w.field)
     let name = collections::opt_map(own.stations_by.peek(st), fn(s) { s.name }).unwrap_or("")
     let from = match card_at.v {
@@ -1569,7 +1497,7 @@ fn board_add(a : view::View, own : BoardOwn, wide : Bool, tips : sf::TipLayer) -
       let spec : BoxSpec = BoxSpec::{
         chat: false,
         roomy: true,
-        placeholder: board_words("placeholder"),
+        placeholder: signals::untracked(fn() { board_words("placeholder") }),
         attach: false,
         tools: Option::None,
         // (wide, clear of × in its corner)
@@ -1621,7 +1549,8 @@ fn board_files_node(parent : view::View, src : sfbase::Source, key : () -> Strin
         0.0
       }
     }
-    p.scrolls(view::Scroll::across(), slop=ui::touch_slop(), fn(row) {
+    let across = view::Scroll::across()
+    p.scrolls(across, slop=ui::touch_slop(), fn(row) {
       row.row(.Is(true), loc="src/sfpages/board_node.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/board_node.pion@stillfail").padding(.By(fn() { (inset(), over, 8.0 + inset(), 0.0) }), loc="src/sfpages/board_node.pion@stillfail") |> ignore
       let by_id = row.keyed_by(files, fn(f) { f.id })
       row.each(fn() { by_id.keys() }, fn(id) { id }, fn(slot, id) {
@@ -1641,6 +1570,7 @@ fn board_files_node(parent : view::View, src : sfbase::Source, key : () -> Strin
             _ => "!"
           }
         }
+        // (out of the composer, in a card: as round as what waits in it, in the look's own ladder: Comma's 8 in its 16 card)
         sf::waiting_tile_node(slot, fn(p) {
           p.pick(fn() { picture() != "" && picture() != "!" }, at_once=true, fn(v, has_picture) {
             if has_picture {
@@ -1675,10 +1605,13 @@ fn board_files_node(parent : view::View, src : sfbase::Source, key : () -> Strin
               sf::icon_node(v, "file", 22.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/board_node.pion@stillfail") |> ignore
             }
           }, loc="src/sfpages/board_node.pion@stillfail")
-        }, fn() { false }, fn() { Option::None }, fn() { false }, fn() { }, fn() { "" }, video=fn() { is_video() && picture() != "" && picture() != "!" }, loc="src/sfpages/board_node.pion@stillfail")
+        }, fn() { false }, fn() { Option::None }, fn() { false }, fn() { }, fn() { "" }, video=fn() { is_video() && picture() != "" && picture() != "!" }, corner=fn() { sf::look_corner(sf::composer_inner()) }, loc="src/sfpages/board_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/board_node.pion@stillfail")
     }) |> ignore
+    // (faded towards an end it goes on past once a file is cut there, past the room at its ends, as far as a picture's
+    // strip fades: scroll_fades_across)
+    sf::scroll_fades_across(p, across, length=sf::media_strip_fade, start_in=inset, end_in=fn() { 8.0 + inset() }, loc="src/sfpages/board_node.pion@stillfail")
   }
   parent.show(fn() { !files().is_empty() }, at_once=true, fn(p) { strip(p) }, loc="src/sfpages/board_node.pion@stillfail")
 }
@@ -1686,7 +1619,7 @@ fn board_files_node(parent : view::View, src : sfbase::Source, key : () -> Strin
 ///|
 /// The narrow board's chips choosing its column (sfbase's board_lane), under Home's bar on its glass (board_narrow's:
 /// the cards pass under both): the five, each its words and its count, a tab of a tab list
-/// (mbui's headless radio_group: the arrows along them, a screen reader's Activate), as wide as their words and
+/// (Invar's headless radio_group: the arrows along them, a screen reader's Activate), as wide as their words and
 /// board_chip_in in at either end, sharing what is left of the window's width; going sideways where they have not the
 /// room, the page's margin (board_pad) at either end of what scrolls, the bar's whole width scrolling. The one chosen
 /// is brought whole into sight, its margin beside it, as it is chosen (a chip pressed, the track swiped to another
@@ -1992,13 +1925,29 @@ fn CardHand::up(self : CardHand) -> Unit {
 }
 
 ///|
+/// Whether draft `d`'s title (serialized, `encoding` 1 on) refers to chats: its card draws them as a message does.
+fn draft_title_mentions(d : Option[sfbase::BoardDraft]) -> Bool {
+  match d {
+    Some(x) => x.encoding >= 1 && !words::mention_links_in(x.title, origin=sfbase::cloud_origin()).is_empty()
+    Option::None => false
+  }
+}
+
+///|
 /// A draft's card (待派发's): its words, where it is to run, 开始 at its top end; pressed, its panel beside it
 /// (draft_panel: its words, where and on what it runs, 派发); held long (or right clicked), its menu (立即派发, 删除). Never dragged, wide or narrow: a finger on it scrolls
 /// its column.
 fn draft_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, own : BoardOwn, id : String, lane : String) -> Unit {
   let d = fn() { collections::ordered_map_get_mapkey((own.drafts_by)(), id) }
   let title = fn() {
-    collections::opt_map(d(), fn(d) { if d.title == "" { collections::opt_map(collections::arr_get(d.files, 0), fn(f) { f.name }).unwrap_or("") } else { sfbase::board_draft_display_title(d.title, d.encoding) } }).unwrap_or("")
+    collections::opt_map(d(), fn(d) {
+      if d.title == "" {
+        collections::opt_map(collections::arr_get(d.files, 0), fn(f) { f.name }).unwrap_or("")
+      } else {
+        let raw = if d.encoding >= 1 { sfbase::refs_sync_serialized(src, d.title) } else { d.title }
+        sfbase::board_draft_display_title(raw, d.encoding)
+      }
+    }).unwrap_or("")
   }
   let card_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   // (started from `from` in the window: its chat's card flies in from there, board_chat_card's)
@@ -2083,7 +2032,20 @@ fn draft_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, own :
         head.row(.Is(true), loc="src/sfpages/board_node.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/board_node.pion@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/board_node.pion@stillfail") |> ignore
         head.box(fn(t) {
           t.grow(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail") |> ignore
-          sf::words_node(t, title, fn() { card_title_look }, loc="src/sfpages/board_node.pion@stillfail") |> ignore
+          // (one whose words refer to chats: each reference led by its chat's agents' makers' marks, as a message's;
+          // the rest as they are)
+          let marked = fn() { draft_title_mentions(d()) }
+          t.show(fn() { !marked() }, at_once=true, fn(w) {
+            sf::words_node(w, title, fn() { card_title_look }, loc="src/sfpages/board_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/board_node.pion@stillfail")
+          t.show(fn() { marked() }, at_once=true, fn(w) {
+            sf::runs_node(w, fn() {
+              collections::opt_map(d(), fn(d) {
+                let raw = sfbase::refs_sync_serialized(src, d.title)
+                sfbase::person_runs(raw, Some(sfbase::serialized_words_runs(raw)), sf::theme().p.accent, chat_agents=fn(h) { sfbase::refs_live_agents(src, h) }, station_mark=fn(st) { sfbase::station_mark_for(src, st) })
+              }).unwrap_or([])
+            }, fn() { card_title_look }, loc="src/sfpages/board_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/board_node.pion@stillfail")
         }, loc="src/sfpages/board_node.pion@stillfail")
         |> ignore
         head.padding(.Is((0.0, 0.0, card_title_end(), 0.0)), loc="src/sfpages/board_node.pion@stillfail") |> ignore
@@ -2138,7 +2100,7 @@ fn board_dispatch(own : BoardOwn, ws : String, d : sfbase::BoardDraft, from : Op
   sfbase::send_sharing(own.src, "board-dispatch:" + ws, d.station, d.title, fn(_) {
     own.start_from = collections::opt_map(from, fn(r) { (d.station + "/" + sfbase::board_key_of(d), r) })
     sfbase::board_start(own.src, ws, d)
-  }, arm_take=false, stale=stale)
+  }, stale=stale)
 }
 
 ///|
@@ -2157,9 +2119,9 @@ fn draft_panel(src : sfbase::Source, own : BoardOwn, id : String, from : view::V
   sfbase::refs_follow(src, edit_key, field)
   let unsaved = sfbase::board_unsaved_edit(ws, id)
   if unsaved is Some((title, _)) {
-    sfbase::refs_put(edit_key, field, title)
+    sfbase::refs_put(edit_key, field, sfbase::refs_sync_serialized(src, title))
   } else if d0.encoding >= 1 {
-    sfbase::refs_put(edit_key, field, d0.title)
+    sfbase::refs_put(edit_key, field, sfbase::refs_sync_serialized(src, d0.title))
   } else {
     field.set(d0.title)
   }
@@ -2194,6 +2156,8 @@ fn draft_panel(src : sfbase::Source, own : BoardOwn, id : String, from : view::V
     guard !saving.v && !saved_ok.v else { return }
     let st = station.untracked()
     field.commit_composing()
+    // (taken: a pasted bare link's title come late no longer reads as an edit made while it saved)
+    sfbase::refs_cancel_paste_lookups(edit_key)
     let title = sfbase::refs_serialized(edit_key, field)
     if gone.v && sfbase::board_unsaved_edit(ws, id) == Some((title, st)) { return }
     saving.v = true
@@ -2229,7 +2193,7 @@ fn draft_panel(src : sfbase::Source, own : BoardOwn, id : String, from : view::V
       fb.padding(.By(fn() { (words_at(), 0.0, words_at(), 0.0) }), loc="src/sfpages/board_node.pion@stillfail") |> ignore
       // (round its words the field's to a press too: a tap its caret and its menu to paste, a long press its 粘贴)
       ui::field_backdrop(fb, field)
-      let typed = ui::field(fb, field, placeholder=board_words("placeholder"), label=board_words("placeholder"), max_lines=8, words=true, look=sfbase::refs_look_by(edit_key, fn() { sf::theme().p.accent }), edit=fn(e) {
+      let typed = ui::field(fb, field, placeholder=signals::untracked(fn() { board_words("placeholder") }), label=signals::untracked(fn() { board_words("placeholder") }), max_lines=8, words=true, look=sfbase::refs_look_by(edit_key, fn() { sf::theme().p.accent }), edit=fn(e) {
         sfbase::refs_edited(src, edit_key, field, station.untracked(), false, e)
       }, enter_sends=true, submitted=fn(_) {
         keep(close)
@@ -2257,7 +2221,7 @@ fn draft_panel(src : sfbase::Source, own : BoardOwn, id : String, from : view::V
       // (in a box of its own, the choice making none it gives back, never narrower than it)
       on.box(fn(c) {
         c.shrink(.Is(0.0), loc="src/sfpages/board_node.pion@stillfail") |> ignore
-        sfbase::station_choice_node(c, stations, fn() { station.get() }, fn(at) { station.set(at) }, title=board_words("goes-on"), label=fn(name) { board_words("goes-on") + ": " + name }, chooser=true, loc="src/sfpages/board_node.pion@stillfail")
+        sfbase::station_choice_node(c, stations, fn() { station.get() }, fn(at) { station.set(at) }, title=signals::untracked(fn() { board_words("goes-on") }), label=fn(name) { board_words("goes-on") + ": " + name }, chooser=true, loc="src/sfpages/board_node.pion@stillfail")
       }, loc="src/sfpages/board_node.pion@stillfail")
       |> ignore
       // (what was picked for it on the station it goes to: its own on each; in a row of its own, as wide as what it
@@ -2432,9 +2396,9 @@ fn board_chat_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, 
       if held {
         sf::menu_held_node()
       }
-      sf::menu(chat_menu_items(src, i, share_from=fn() { from }, asks_rename=true, archived=unpick), from=from)
-      rows.menu_for = sfbase::row_name(i)
+      sf::menu(chat_menu_items(src, i, share_from=fn() { from }, archived=unpick), from=from, opener?=card_at.v)
       rows.menu_serial = sf::last_presented()
+      rows.menu_for.set(name)
       lift.put_up(held)
     }, fn() { })
   }
@@ -2497,23 +2461,50 @@ fn board_chat_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, 
         let unread = fn() { head.get().unread }
         h.show(unread, fn(m) {
           card_line_slot(m, card_title_look, chat_mark_slot_w)
+          m.width(.By(fn() { Some(if sf::comma_look() { state_icon } else { chat_mark_slot_w }) }), loc="src/sfpages/board_node.pion@stillfail") |> ignore
           chat_mark_node(m, fn() { "done" })
         }, along_row=true, loc="src/sfpages/board_node.pion@stillfail")
         // (ended: bolder while not read, quieter once read, whatever the board is grouped by; else bolder while something
         // in it is unread: a card of another state's column is never one ended)
         let ended = lane == "done" || !sfbase::board_lanes.contains(lane)
-        sf::words_node(h, title, fn() {
+        let look = fn() {
           match (ended && head.get().done, unread()) {
             (true, true) | (false, true) => card_title_fresh_look
             (true, false) => card_title_read_look
             (false, false) => card_title_look
           }
-        }, loc="src/sfpages/board_node.pion@stillfail")
-        .grow(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail")
-        .shrink(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail")
-        .basis(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail")
-        .min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail")
-        |> ignore
+        }
+        // (while its chat is being made from a draft whose words refer to chats: drawn as the draft's card drew them,
+        // each reference led by its chat's agents' marks; its own words once its station names it. Only a card made
+        // while its chat is being made can be one: every other card its one node of words, as ever)
+        let rich = fn() { collections::opt_bind(item(), fn(i) { sfbase::board_rich_title_of(i) }) }
+        if signals::untracked(rich) is Option::None {
+          sf::words_node(h, title, look, loc="src/sfpages/board_node.pion@stillfail")
+          .grow(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail")
+          .shrink(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail")
+          .basis(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail")
+          .min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail")
+          |> ignore
+        } else {
+          h.box(fn(t) {
+            t.grow(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail") |> ignore
+            t.show(fn() { rich() is Option::None }, at_once=true, fn(w) {
+              sf::words_node(w, title, look, loc="src/sfpages/board_node.pion@stillfail") |> ignore
+            }, loc="src/sfpages/board_node.pion@stillfail")
+            t.show(fn() { rich() is Some(_) }, at_once=true, fn(w) {
+              sf::runs_node(w, fn() {
+                match rich() {
+                  Some(raw) => {
+                    let synced = sfbase::refs_sync_serialized(src, raw)
+                    sfbase::person_runs(synced, Some(sfbase::serialized_words_runs(synced)), sf::theme().p.accent, chat_agents=fn(href) { sfbase::refs_live_agents(src, href) }, station_mark=fn(st) { sfbase::station_mark_for(src, st) })
+                  }
+                  Option::None => []
+                }
+              }, look, loc="src/sfpages/board_node.pion@stillfail") |> ignore
+            }, loc="src/sfpages/board_node.pion@stillfail")
+          }, loc="src/sfpages/board_node.pion@stillfail")
+          |> ignore
+        }
         card_title_marks(h, tips, fn() { head.get() })
         h.padding(.By(fn() { (0.0, 0.0, if stands() == "done" { card_title_end() } else { 0.0 }, 0.0) }), loc="src/sfpages/board_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/board_node.pion@stillfail")
@@ -2650,7 +2641,7 @@ fn card_title_marks(head : view::View, tips : sf::TipLayer, said : () -> CardHea
     s.says(.By(fn() { Some(view::said(.Image, label=says())) }), loc="src/sfpages/board_node.pion@stillfail") |> ignore
     match k {
       .Pinned => sf::icon_node(s, "pin", card_mark_icon, view::Live::By(fn() { sf::theme().p.muted }), loc="src/sfpages/board_node.pion@stillfail") |> ignore
-      .Unplugged => sf::icon_node(s, "unplug", card_mark_icon, view::Live::By(ink), loc="src/sfpages/board_node.pion@stillfail") |> ignore
+      .Unplugged => sf::icon_node(s, "unplug", card_mark_icon, view::Live::By(ink), name_now=fn() { sf::state_icon_name("offline", "unplug") }, loc="src/sfpages/board_node.pion@stillfail") |> ignore
       .Updating => sf::updating_mark_node(s, card_mark_icon, ink, loc="src/sfpages/board_node.pion@stillfail")
       CardMark::Opened => sf::icon_node(s, "spawned", card_mark_icon, view::Live::By(ink), loc="src/sfpages/board_node.pion@stillfail") |> ignore
     }
@@ -2800,7 +2791,7 @@ fn card_head_of(i : Option[sfbase::ChatItem]) -> CardHead {
     title: sfbase::board_title_of(i),
     unread: i.unread,
     done: sfbase::board_lane_of(i) == "done",
-    pinned: i.pinned == Some(true),
+    pinned: sfbase::pinned_any(i),
     gone: if away == "" { 0 } else if i.updating { 2 } else { 1 },
     away: away,
     opener: i.opener is Some(_),
@@ -2957,10 +2948,10 @@ fn card_state_done() -> ui::TextStyle {
 // moved to 00_init_order.pion: lane_count_look
 
 ///|
-/// The key a card is one thing by (View::shared): its chat's (or its draft's, the chat it becomes), within how the board is
-/// grouped (another grouping's columns another board, nothing flying between them); by person, within its column too (a
-/// chat in each of its people's).
+/// The key a card is one thing by (View::shared): its chat's (or its draft's, the chat it becomes), scoped to this
+/// board mount and how it is grouped (another mount on a shell switch or window, or another grouping's columns, is
+/// another board with nothing flying between them); by person, within its column too (a chat in each of its people's).
 fn board_shared(own : BoardOwn, lane : String, id : String) -> String {
   let group = signals::untracked(own.group)
-  "board/" + group + "/" + (if lane.starts_with("person:") { lane + "/" } else { "" }) + id
+  "board/" + own.mount_id + "/" + group + "/" + (if lane.starts_with("person:") { lane + "/" } else { "" }) + id
 }

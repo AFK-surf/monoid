@@ -1,10 +1,12 @@
+import "station_sys"
 import "sql_db"
 import "station_jobs"
 
 // A phone request asked in a platform thread (adb/grants.ts `#post`): its words said there as the session's.
 // (seeded as password_cards_platform_test.pion seeds its thread: `pcp_seed`)
 
-test "a phone request just asked in a Slack thread says its words there; one asked before is not said again" {
+test "a phone request just asked in a Slack thread says its words there; one asked before is not said again" (w : World) {
+  station_sys::set_world(w)
   let dir = pcp_seed("slack:T1")
   let db = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(db.exec(

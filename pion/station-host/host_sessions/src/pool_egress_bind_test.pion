@@ -1,0 +1,154 @@
+import "host_runtime"
+import "net"
+import "station_sys"
+
+// Live loopback tests for `profile_http_request` with `account_egress` binding and `egress_strict` fail-closed.
+
+test "profile_http_request binds local source_ip=127.0.0.1 and fails closed under egress_strict" (w : World) {
+  station_sys::set_world(w)
+  let dir = "/tmp/sf-hs-pool-egress-" + station_sys::random_hex(6).unwrap_or("000000")
+  let _ = station_sys::mkdir_p(dir + "/share")
+  let pool_json = "{\"revision\":1,\"role\":\"pool\",\"egress_strict\":true,\"account_egress\":{\"bound-ok\":{\"source_ip\":\"127.0.0.1\"},\"bound-bad\":{\"source_ip\":\"192.0.2.1\"}}}"
+  let _ = station_sys::write_file_atomic(dir + "/share/pool.json", pool_json.to_bytes(), mode=384)
+
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen failed")
+  let port = tcp_local_port(w, lfd)
+  let url = "http://127.0.0.1:" + port.to_string() + "/ping"
+  let hits = AtomicInt::new(0)
+  let stop = host_runtime::CancelToken::new()
+
+  scope(w, fn(s) {
+    spawn(s, fn() -> Unit {
+      let cfd = tcp_accept(w, lfd)
+      if cfd >= 0 {
+        let _ = hits.fetch_add(1)
+        let _ = tcp_read(w, cfd, 4096)
+        let body = "{\"ok\":true}"
+        let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body
+        let _ = tcp_write(w, cfd, resp)
+        let _ = tcp_close(w, cfd)
+      }
+    })
+
+    // 1. Mapped valid loopback IP succeeds.
+    match profile_http_request(w, stop, dir, "GET", url, [], "", 5000, profile_id="bound-ok") {
+      Ok((st, body, _)) => {
+        debug_assert(st == 200, "expected 200, got " + st.to_string())
+        debug_assert(body == "{\"ok\":true}", "unexpected body: " + body)
+      }
+      Err(e) => panic("bound-ok failed: " + e)
+    }
+    debug_assert(hits.load() == 1, "expected 1 hit")
+
+    // 2. Unmapped profile under egress_strict fails closed without touching server.
+    match profile_http_request(w, stop, dir, "GET", url, [], "", 5000, profile_id="unmapped") {
+      Err(e) => debug_assert(e.contains("egress_strict"), "expected egress_strict error: " + e)
+      Ok(_) => panic("unmapped must fail closed under egress_strict")
+    }
+    debug_assert(hits.load() == 1, "unmapped must not hit server")
+
+    // 3. Unassignable local IP (192.0.2.1) fails on bind(source_ip), never falls back to default NIC.
+    match profile_http_request(w, stop, dir, "GET", url, [], "", 5000, profile_id="bound-bad") {
+      Err(_) => ()
+      Ok(_) => panic("bound-bad must fail closed on bind failure")
+    }
+    debug_assert(hits.load() == 1, "bound-bad must not hit server")
+
+    // 4. Cross-family IP literal (IPv4 source_ip=127.0.0.1 -> IPv6 [::1]) is refused upfront.
+    let v6_url = "http://[::1]:" + port.to_string() + "/ping"
+    match profile_http_request(w, stop, dir, "GET", v6_url, [], "", 5000, profile_id="bound-ok") {
+      Err(e) => debug_assert(e.contains("source_ip=127.0.0.1") || e.contains("address family"), "expected cross-family bound refusal: " + e)
+      Ok(_) => panic("cross-family IP literal must be refused")
+    }
+    debug_assert(hits.load() == 1, "cross-family request must not hit server")
+  })
+
+  let _ = tcp_close(w, lfd)
+  let _ = fs_remove(w, dir + "/share/pool.json")
+  let _ = fs_remove(w, dir + "/share")
+  let _ = fs_remove(w, dir)
+}
+
+test "consumer role=none resolves share_id fallback in profile_http_request and CLI launch env injection" (w : World) {
+  station_sys::set_world(w)
+  let dir = "/tmp/sf-hs-consumer-egress-" + station_sys::random_hex(6).unwrap_or("000000")
+  let _ = station_sys::mkdir_p(dir + "/share")
+  let cfg_json = "{\"profiles\":[{\"id\":\"pool-sh-abc1234567890\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"share\":{\"id\":\"sh-abc1234567890\",\"borrowed\":true}},{\"id\":\"local-own\",\"runtime\":\"claude\",\"home\":\"homes/local\"}]}"
+  let _ = station_sys::write_file_atomic(dir + "/config.json", cfg_json.to_bytes(), mode=384)
+  let pool_json = "{\"revision\":1,\"role\":\"none\",\"egress_strict\":false,\"account_egress\":{\"sh-abc1234567890\":{\"source_ip\":\"127.0.0.1\",\"hosts\":[\"api.example.test\"]}}}"
+  let _ = station_sys::write_file_atomic(dir + "/share/pool.json", pool_json.to_bytes(), mode=384)
+
+  // 1. CLI launch env injection via apply_pool_egress_to_launch (shared by launch.pion and infer_job.pion).
+  host_connects::with_pool_egress_tcp_hub(w, fn() -> Unit {
+    let base_spec = station_drivers::DriverLaunchSpec::{
+      runtime: station_drivers::RuntimeKind::Claude,
+      program: "claude",
+      args: [].to_imm(),
+      cwd: dir,
+      env: [
+        ("HTTPS_PROXY", "http://old-proxy.invalid:8080"),
+        ("ALL_PROXY", "socks5://old-socks.invalid:1080"),
+        ("NO_PROXY", "*,corp.internal,.example.test"),
+      ].to_imm(),
+      bridge_script: None,
+      opening_meta_json: None,
+      mcp_config_json: None,
+      settings_json: None,
+      setup_json: None,
+      patch_yaml: None,
+      rules_dir: None,
+      silent_subagents_enabled: false,
+      pty_mode: false,
+      no_local_tools: false,
+      codex_turn_tier: None,
+    }
+
+    // Borrowed profile resolves via share_id -> injects loopback proxy, overrides old proxy, strips *, merges local NO_PROXY.
+    let bound = match apply_pool_egress_to_launch(w, dir, "pool-sh-abc1234567890", "sh-abc1234567890", base_spec) {
+      Ok(s) => s
+      Err(e) => panic("borrowed profile launch failed: " + e)
+    }
+    let env_arr = bound.env.to_array()
+    let proxy = env_lookup(env_arr, "HTTPS_PROXY").unwrap_or("")
+    debug_assert(proxy.starts_with("http://u:") && proxy.contains("@127.0.0.1:"), "injected HTTPS_PROXY: " + proxy)
+    debug_assert(env_lookup(env_arr, "https_proxy") == Some(proxy), "https_proxy matches")
+    debug_assert(env_lookup(env_arr, "HTTP_PROXY").is_none(), "HTTP_PROXY must not be injected")
+    debug_assert(env_lookup(env_arr, "http_proxy").is_none(), "http_proxy must not be injected")
+    debug_assert(env_lookup(env_arr, "ALL_PROXY").is_none(), "ALL_PROXY dropped")
+    let np = env_lookup(env_arr, "NO_PROXY").unwrap_or("")
+    debug_assert(!np.contains("*"), "wildcard stripped from NO_PROXY: " + np)
+    debug_assert(!np.contains(".example.test"), "NO_PROXY covering bound host stripped: " + np)
+    debug_assert(np.contains("corp.internal") && np.contains("127.0.0.1") && np.contains("localhost") && np.contains("::1"), "merged NO_PROXY: " + np)
+    debug_assert(env_lookup(env_arr, "no_proxy") == Some(np), "no_proxy matches")
+
+    // Unbound local profile under egress_strict: false is completely unchanged.
+    let untouched = match apply_pool_egress_to_launch(w, dir, "local-own", "", base_spec) {
+      Ok(s) => s
+      Err(e) => panic("local profile launch failed: " + e)
+    }
+    debug_assert(env_lookup(untouched.env.to_array(), "HTTPS_PROXY") == Some("http://old-proxy.invalid:8080"), "local profile proxy unchanged")
+
+    // Under egress_strict: true, unbound profile fails closed.
+    let strict_json = "{\"revision\":2,\"role\":\"none\",\"egress_strict\":true,\"account_egress\":{\"sh-abc1234567890\":{\"source_ip\":\"127.0.0.1\"}}}"
+    let _ = station_sys::write_file_atomic(dir + "/share/pool.json", strict_json.to_bytes(), mode=384)
+    match apply_pool_egress_to_launch(w, dir, "local-own", "", base_spec) {
+      Err(e) => debug_assert(e.contains("egress_strict"), "expected egress_strict refusal: " + e)
+      Ok(_) => panic("unbound profile must fail closed under egress_strict")
+    }
+  })
+
+  // 2. profile_http_request on consumer role=none resolves share_id from config.json.
+  let pool_bad_json = "{\"revision\":3,\"role\":\"none\",\"egress_strict\":false,\"account_egress\":{\"sh-abc1234567890\":{\"source_ip\":\"192.0.2.1\"}}}"
+  let _ = station_sys::write_file_atomic(dir + "/share/pool.json", pool_bad_json.to_bytes(), mode=384)
+  let stop = host_runtime::CancelToken::new()
+  match profile_http_request(w, stop, dir, "GET", "http://127.0.0.1:9/ping", [], "", 2000, profile_id="pool-sh-abc1234567890") {
+    Err(_) => ()
+    Ok(_) => panic("borrowed profile with bad source_ip must fail closed via share_id lookup")
+  }
+
+  let _ = fs_remove(w, dir + "/share/pool.json")
+  let _ = fs_remove(w, dir + "/share")
+  let _ = fs_remove(w, dir + "/config.json")
+  let _ = fs_remove(w, dir)
+}

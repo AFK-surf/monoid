@@ -6,7 +6,7 @@
 // opened has its read indexes made once it can be. Under scripts/native.ts run (mesh runner), as
 // overview-workspaces.test.ts.
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import { join } from "node:path";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
@@ -15,7 +15,7 @@ import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoin
 import { LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 import { conformTy } from "../../../../shared/conform.ts";
-import { host as shownHost } from "../../../../client/core-ts/src/present.ts";
+import { shownHost } from "./core-shown.ts";
 
 setupRetireHarness();
 
@@ -32,6 +32,8 @@ async function ask(conn: Connection, method: string, path: string, headers: Reco
   return { status: head.status as number, headers: (head.headers ?? {}) as Record<string, string>, text, json: (() => { try { return JSON.parse(text); } catch { return null; } })() };
 }
 
+// Each case owns its station, data, grant keys and loopback ports. Keep restarts within a case serial.
+describe("member reads", { concurrency: 2 }, () => {
 test("a member reads their own workspace's chats, jobs and status on a fresh store, none of the other's; a keyed write is answered once", { skip, timeout: 60000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({
@@ -172,6 +174,24 @@ test("a member reads their own workspace's chats, jobs and status on a fresh sto
       assert.equal((r.json.entries as { authorName?: string }[])[0]!.authorName, "Lin", `${q}: ${r.text.slice(0, 300)}`);
     }
 
+    // One message as it reads now (`merged=1`, a link's card), its latest edit in it, as the Node station's
+    // (station/test/entry-merged.test.ts); without it, or over more than one number, the log as written.
+    const edb = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
+    const change = edb.prepare("INSERT INTO entries (thread, n, kind, target, author_kind, author, text, attachments, at) VALUES (?, ?, 'edit', ?, 'person', 'lin@example.com', ?, ?, ?)");
+    change.run(pt, 126, 5, "m5 again", null, Date.now());
+    change.run(pt, 127, 5, "m5 now", null, Date.now());
+    change.run(pt, 128, 6, "m6", JSON.stringify([{ name: "new.txt", path: "/files/new.txt", size: 1 }]), Date.now());
+    edb.close();
+    const entry = async (q: string) => (await ask(home, "GET", `/threads/${pt}/entries?${q}`)).json;
+    const first5 = await entry("from=5&to=5");
+    assert.equal(first5.entries[0].text, "m5");
+    assert.deepEqual(await entry("from=5&to=5&merged=1"), { ...first5, entries: [{ ...first5.entries[0], text: "m5 now" }] });
+    const now6 = (await entry("from=6&to=6&merged=1")).entries[0];
+    assert.deepEqual([now6.kind, now6.text, now6.attachments.map((f: { name: string }) => f.name)], ["message", "m6", ["new.txt"]]);
+    for (const [q, plain] of [["from=7&to=7", "never edited"], ["from=999&to=999", "no such message"], ["from=5&to=6", "two numbers"]] as const) {
+      assert.deepEqual(await entry(`${q}&merged=1`), await entry(q), plain);
+    }
+
     // That chat handed to another station of the workspace and shown there (Store.handOff): a write to it is told where
     // it went (409, `moved`: client requests.ts), its kept answer not given again; a read of it is none.
     const moved = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
@@ -244,7 +264,7 @@ test("a store another writer held as the station opened, its read indexes not ma
   }
 });
 
-test("a message kept with no workspace is answered again to a joined workspace's member, not another's; one of eleven minutes ago is not", { skip, timeout: 60000 }, async () => {
+test("a message kept with no workspace is answered again to a joined workspace's member, not another's; one of eleven minutes ago too", { skip, timeout: 60000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({ language: "en", profiles: [{ id: "p", name: "p", runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }] });
   const membership = { workspace: "w1", workspace_name: "Home", name: "a", peers: [{ id: a.id, name: "a", ips: [] }], grant_keys: grantKeys, joined: [{ workspace: "w2", workspace_name: "Joined", name: "a", peers: [{ id: a.id, name: "a", ips: [] }], revocations: [] }] };
@@ -271,7 +291,7 @@ test("a message kept with no workspace is answered again to a joined workspace's
   };
   try {
     // A chat of each workspace, then the process before's messages handed over as Node kept them before workspaces
-    // were (no `workspace`): one of the joined workspace's chat, one of the home's eleven minutes old.
+    // were (no `workspace`): one of the joined workspace's chat, two of the home's eleven minutes old.
     const first = await launch(a.data, a.app, env);
     let made: { home: number; joined: number };
     {
@@ -283,7 +303,7 @@ test("a message kept with no workspace is answered again to a joined workspace's
     await first.stop();
     const sent = (thread: number, key: string, at: number, n: number) => ({ viewer: "lin@example.com", thread, key, at, status: 200, headers: { "content-type": "application/json" }, body: Buffer.from(JSON.stringify({ n })).toString("base64") });
     mkdirSync(join(a.data, "run"), { recursive: true });
-    writeFileSync(join(a.data, "run", "kept-sends.json"), JSON.stringify({ keptSends: [sent(made.joined, "kj", Date.now(), 1), sent(made.home, "ko", Date.now() - 11 * 60 * 1000, 99)] }));
+    writeFileSync(join(a.data, "run", "kept-sends.json"), JSON.stringify({ keptSends: [sent(made.joined, "kj", Date.now(), 1), sent(made.home, "ko", Date.now() - 11 * 60 * 1000, 99), sent(made.home, "ku", Date.now() - 11 * 60 * 1000, 98)] }));
     const station = await launch(a.data, a.app, env);
     try {
       const d = await doors(station);
@@ -293,8 +313,8 @@ test("a message kept with no workspace is answered again to a joined workspace's
       assert.equal((await ask(d.home, "POST", `/threads/${made.joined}/messages`, { "idempotency-key": "kj" }, { text: "again" })).status, 404, "another workspace's member: none for them");
       const old = await ask(d.home, "POST", `/threads/${made.home}/messages`, { "idempotency-key": "ko" }, { text: "again" });
       assert.equal(old.status, 200, old.text);
-      assert.notEqual(old.text, JSON.stringify({ n: 99 }), "eleven minutes old: written anew");
-      assert.equal(rows(made.home), 1, "written");
+      assert.equal(old.text, JSON.stringify({ n: 99 }), "eleven minutes old: its answer as it was, kept as long as its chat");
+      assert.equal(rows(made.home), 0, "not written again");
       assert.equal(readJson(join(a.data, "run", "kept-sends.json")), null, "the file taken up into the store, then removed");
     } finally {
       await station.stop();
@@ -306,7 +326,12 @@ test("a message kept with no workspace is answered again to a joined workspace's
     assert.ok(kj, JSON.stringify(handed));
     assert.equal(kj.workspace, undefined, "with no workspace, as it came");
     assert.deepEqual([kj.thread, Buffer.from(kj.body, "base64").toString("utf8")], [made.joined, JSON.stringify({ n: 1 })]);
-    assert.ok(handed.some((x) => x.key === "ko" && x.workspace === "w1"), "the one written anew, under its workspace");
+    assert.deepEqual(handed.filter((x) => x.key === "ko").map((x) => Buffer.from(x.body, "base64").toString("utf8")), [JSON.stringify({ n: 99 })], "eleven minutes old, asked again just now: its first answer");
+    assert.ok(!handed.some((x) => x.key === "ku"), "as old and not asked again: in the store alone");
+    const store = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
+    const kept = store.prepare("SELECT key, body FROM kept_sends WHERE thread = ? ORDER BY key").all(made.home) as { key: string; body: string }[];
+    store.close();
+    assert.deepEqual(kept.map((x) => [x.key, x.body]), [["ko", JSON.stringify({ n: 99 })], ["ku", JSON.stringify({ n: 98 })]], "both kept there as they were, once each");
   } finally {
     await homeEp.close();
     await joinedEp.close();
@@ -579,4 +604,5 @@ test("a new chat goes to the account running its model though its check failed, 
     db.close();
     await ep.close();
   }
+});
 });

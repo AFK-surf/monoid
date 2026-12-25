@@ -1,0 +1,124 @@
+// Unit tests for batched `git config -z --get-regexp` parsing in `wt_run_preflight`.
+
+fn wt_cfg_z_bytes(records : Array[String]) -> Bytes {
+  let parts : Array[Bytes] = []
+  let mut total = 0
+  for i in 0..<records.length() {
+    let b = records[i].to_bytes()
+    parts.push(b)
+    total = total + b.length() + 1
+  }
+  let out = Bytes::new(total)
+  let mut off = 0
+  for i in 0..<parts.length() {
+    let b = parts[i]
+    for j in 0..<b.length() {
+      out[off + j] = b[j]
+    }
+    out[off + b.length()] = 0 as Byte
+    off = off + b.length() + 1
+  }
+  out
+}
+
+test "worktree preflight config-z handles last-wins, valueless bool, empty value, dotted uppercase filter, and multiline values" {
+  let raw = wt_cfg_z_bytes([
+    "core.hookspath\n/global/hooks",
+    "core.hooksPath\n/local/hooks",
+    "core.filemode",
+    "core.eol",
+    "core.autocrlf\n",
+    "core.symlinks\ntrue",
+    "core.symlinks\nfalse",
+    "filter.My.LFS.clean\ncat",
+    "filter.My.LFS.smudge\nline1\nfilter.Fake.clean bogus",
+    "filter.NoVal.process",
+    "filter.Ignored.required\ntrue",
+  ])
+  let cfg = wt_parse_preflight_config_z(raw)
+  assert_true(cfg.hooks_path == Some("/local/hooks"))
+  assert_true(cfg.filemode == Some(""))
+  assert_true(cfg.eol == Some(""))
+  assert_true(cfg.autocrlf == Some(""))
+  assert_true(cfg.symlinks == Some("false"))
+  assert_eq(
+    cfg.filter_config_raw,
+    "filter.My.LFS.clean cat\nfilter.My.LFS.smudge line1\nfilter.Fake.clean bogus\nfilter.NoVal.process\n",
+  )
+  assert_true(cfg.configured_drivers.contains("My.LFS"))
+  assert_true(cfg.configured_drivers.contains("NoVal"))
+  assert_true(!cfg.configured_drivers.contains("Fake"))
+  assert_true(!cfg.configured_drivers.contains("Ignored"))
+  assert_eq(cfg.configured_drivers.length(), 2)
+}
+
+test "worktree preflight config reader accepts exit 1 and fails closed on other errors and batches into one git call" {
+  let mem = MemFs::new()
+  let base_ports = make_test_ports(mem, dummy_http, fn() -> Int64 { 1800000000000L })
+
+  let empty_ports = CliPorts::{
+    ..base_ports,
+    caller_cwd: "/repo",
+    run_git: Some(fn(_cwd, _args, _extra, _stdin) {
+      Ok(GitExecResult::{ exit_code: 1, stdout: Bytes::new(0), stderr: Bytes::new(0) })
+    }),
+  }
+  match wt_read_preflight_config(empty_ports, "/repo") {
+    Ok(cfg) => {
+      assert_true(cfg.hooks_path is None)
+      assert_true(cfg.autocrlf is None)
+      assert_true(cfg.eol is None)
+      assert_true(cfg.symlinks is None)
+      assert_true(cfg.filemode is None)
+      assert_eq(cfg.filter_config_raw, "")
+      assert_eq(cfg.configured_drivers.length(), 0)
+    }
+    Err(e) => panic("expected Ok on exit 1, got: " + e)
+  }
+
+  for code in [2, 128] {
+    let err_ports = CliPorts::{
+      ..base_ports,
+      caller_cwd: "/repo",
+      run_git: Some(fn(_cwd, _args, _extra, _stdin) {
+        Ok(GitExecResult::{ exit_code: code, stdout: Bytes::new(0), stderr: "boom\n".to_bytes() })
+      }),
+    }
+    assert_true(wt_read_preflight_config(err_ports, "/repo") is Err(_))
+  }
+
+  let _ = (base_ports.fs.mkdir_p)("/repo")
+  let oid = "0123456789abcdef0123456789abcdef01234567"
+  let config_calls : Array[String] = []
+  let pre_ports = CliPorts::{
+    ..base_ports,
+    caller_cwd: "/repo",
+    same_cloneable_volume: Some(fn(_a, _b) { true }),
+    clone_tree: Some(fn(_s, _d) { Ok(()) }),
+    run_git: Some(fn(_cwd, args, _extra, _stdin) {
+      let joined = station_common::join_strings(args, " ")
+      if joined.contains(" config ") {
+        config_calls.push(joined)
+        return Ok(GitExecResult::{
+          exit_code: 0,
+          stdout: wt_cfg_z_bytes(["core.autocrlf\ninput", "core.filemode\ntrue"]),
+          stderr: Bytes::new(0),
+        })
+      }
+      if joined.contains("--git-common-dir") {
+        return Ok(GitExecResult::{ exit_code: 0, stdout: "/repo/.git\n".to_bytes(), stderr: Bytes::new(0) })
+      }
+      if joined.contains("--verify") {
+        return Ok(GitExecResult::{ exit_code: 0, stdout: (oid + "\n").to_bytes(), stderr: Bytes::new(0) })
+      }
+      if joined.contains("var GIT_ATTR_") {
+        return Ok(GitExecResult::{ exit_code: 0, stdout: "\n".to_bytes(), stderr: Bytes::new(0) })
+      }
+      Ok(GitExecResult::{ exit_code: 0, stdout: Bytes::new(0), stderr: Bytes::new(0) })
+    }),
+  }
+  let pre = wt_run_preflight(pre_ports, "/repo", "/repo/wt", "HEAD")
+  assert_true(pre is Some(_))
+  assert_eq(config_calls.length(), 1)
+  assert_true(config_calls[0].contains("config -z --get-regexp"))
+}

@@ -21,6 +21,7 @@ test "each category the app sorts its own and invar's faults into is taken as it
   for c in [
     "first page read undeclared", "parked source raw read", "effect in watch", "effect in computed", "native view reused", "stream reused",
     "native grab in progress", "recursive room layout", "raised node nested", "binding left without frame", "shared key conflict",
+    "style token invalid",
   ] {
     uft_must(ui_fault_category(c), c + " is a category")
     uft_must(uft_fault(c) == c, c + " leaves as it is")
@@ -54,4 +55,46 @@ test "the categories there were and another source's words leave as before" {
   uft_must(source == "ui_hang" && said == "parked-source-raw-read: chatHistory", "a hang's words are its own")
   let (_, other) = client_error_said("android.decode", "effect in watch /Users/lin/secret")
   uft_must(other == "effect in watch /Users/lin/secret", "another source's words are not sorted")
+}
+
+///|
+test "a chat open's stage timings pass among a metric's attributes and an unknown key still does not" {
+  let said = client_metric_attrs(base_codec::json_obj([
+    ("mount_lag_ms", base_codec::json_int(12)), ("recv_lag_ms", base_codec::json_int(3)), ("sub_to_recv_ms", base_codec::json_int(41)),
+    ("via_frame", base_codec::json_bool(true)), ("mount_lag_secret", base_codec::json_int(9)),
+  ]))
+  uft_must(
+    base_codec::json_stringify(said) == "{\"mount_lag_ms\":12,\"recv_lag_ms\":3,\"sub_to_recv_ms\":41,\"via_frame\":true}",
+    "the stage timings leave and nothing else: " + base_codec::json_stringify(said),
+  )
+}
+
+///|
+test "all 22 drag effect attributes pass through client metrics" {
+  let attrs = base_codec::json_obj([
+    ("drag_fx_ms", base_codec::json_int(9)), ("drag_fx_cpu_ms", base_codec::json_int(4)),
+    ("drag_fx_vcsw", base_codec::json_int(1)), ("drag_fx_icsw", base_codec::json_int(2)),
+    ("drag_fx_majf", base_codec::json_int(0)), ("drag_fx_kind", base_codec::json_str("slice")),
+    ("drag_fx_subs", base_codec::json_int(2)), ("drag_fx_items", base_codec::json_int(5)),
+    ("drag_fx_topic", base_codec::json_str("chats")),
+    ("drag_fx_wd_ms", base_codec::json_int(1)), ("drag_fx_wb_ms", base_codec::json_int(2)),
+    ("drag_fx_ed_ms", base_codec::json_int(3)), ("drag_fx_eb_ms", base_codec::json_int(4)),
+    ("drag_fx_af_ms", base_codec::json_int(5)), ("drag_fx_ts_ms", base_codec::json_int(6)),
+    ("drag_fx_max_ms", base_codec::json_int(4)), ("drag_fx_wn", base_codec::json_int(2)),
+    ("drag_fx_wcn", base_codec::json_int(1)), ("drag_fx_en", base_codec::json_int(3)),
+    ("drag_fx_an", base_codec::json_int(1)), ("drag_fx_ts_n", base_codec::json_int(2)),
+    ("drag_fx_max_kind", base_codec::json_str("effect_body")),
+  ])
+  uft_must(base_codec::json_stringify(client_metric_attrs(attrs)) == base_codec::json_stringify(attrs), "lost drag effects")
+}
+
+///|
+test "minor page fault attributes pass through client metrics" {
+  let attrs = base_codec::json_obj([
+    ("worst_minor_faults", base_codec::json_int(0)),
+    ("drag_fx_minf", base_codec::json_int(17)),
+    ("worst_minor_faults_secret", base_codec::json_int(9)),
+  ])
+  let got = base_codec::json_stringify(client_metric_attrs(attrs))
+  uft_must(got == "{\"worst_minor_faults\":0,\"drag_fx_minf\":17}", "minor fault allowlist mismatch: " + got)
 }

@@ -5,7 +5,8 @@
 //   beside one after it as `\tb=<hex>` (what the app's `call_bytes` gets);
 // - `<dir>/accounts`: one in-memory file (`pion_rt_test_accounts_*` to set and read it);
 // - `secure.*`: one value kept (`pion_rt_test_secure_keep`), every other get answered `{"none":true}`, each set `{}`,
-//   answered on the next `pion_core_secure_take` as `core_secure.h` frames them;
+//   answered on the next `pion_core_secure_take` as `core_secure.h` frames them (or, asked for, every value kept as
+//   an app's: `pion_rt_test_secure_store`);
 // - the clock: `pion_rt_test_set_now_ms`;
 // - `kept.read`: the file read as it is on the disk; `picked.*`: one file held in memory (`pion_rt_test_picked_put`),
 //   its reads and releases counted; `listen.*`: listeners in memory, on only once `pion_rt_test_listen_on` says so
@@ -20,6 +21,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+// ── multi-threaded mode ──
+
+extern void pion_enter_mt(void);
+
+// The runtime's switch to multi-threaded mode, for tests that enter it as an app's host does
+// (`worker_root_ownership_test.pion`): Pion code may not bind `pion_enter_mt` itself.
+void core_runtime_test_enter_mt(void) {
+    pion_enter_mt();
+}
 
 // ── frames the core emitted ──
 
@@ -117,13 +128,23 @@ static int64_t g_mono_us = 0;
 // core_runtime tests run on Linux and macOS, and a Windows build of them would read `GetThreadTimes` here.
 static int g_mono_real = 0;
 
+// How far each read of the clock moves it (`pion_rt_test_set_mono_step`): work that reads it as it goes is timed as
+// taking that long a read, so a test holds a slice to what it made, never to the machine's speed.
+static int64_t g_mono_step = 0;
+
 int64_t pion_core_mono_us(void) {
     if (g_mono_real) {
         struct timespec ts;
         clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
         return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
     }
-    return g_mono_us;
+    int64_t now = g_mono_us;
+    g_mono_us += g_mono_step;
+    return now;
+}
+
+void pion_rt_test_set_mono_step(int64_t us) {
+    g_mono_step = us;
 }
 
 void pion_rt_test_set_mono_real(int32_t on) {
@@ -145,11 +166,146 @@ void pion_rt_test_set_cpu_us(int64_t us) {
     g_cpu_us = us;
 }
 
+// The core thread's context switches (`nv << 31 | niv`), as the test says (`pion_rt_test_set_csw`), else unknown.
+static int64_t g_csw = -1;
+
+int64_t pion_core_thread_csw(void) {
+    return g_csw;
+}
+
+void pion_rt_test_set_csw(int64_t packed) {
+    g_csw = packed;
+}
+
+// The core thread's minor and major page faults (`minflt << 31 | majflt`), as the test says, else unknown.
+static int64_t g_faults = -1;
+
+int64_t pion_core_thread_faults(void) {
+    return g_faults;
+}
+
+void pion_rt_test_set_faults(int64_t packed) {
+    g_faults = packed;
+}
+
+// The core thread's cumulative run-queue wait time in microseconds, as the test says, else unknown.
+static int64_t g_sched_wait_us = -1;
+
+static int64_t open_samples = -1;
+
+void pion_rt_test_open_samples(int64_t n) { open_samples = n; }
+int64_t pion_rt_test_open_count(void) { return open_samples; }
+
+int64_t pion_core_open_sample(int64_t *out) {
+    if (open_samples < 0) return 0;
+    int64_t n = ++open_samples;
+    out[0] = n * 600;
+    out[1] = n;
+    out[2] = n * 2;
+    out[3] = n == 3 ? -1 : n;
+    out[4] = n >= 4 ? 16384 : 0;
+    return 42;
+}
+
+int64_t pion_core_thread_sched_wait_us(void) {
+    return g_sched_wait_us;
+}
+
+void pion_rt_test_set_sched_wait_us(int64_t us) {
+    g_sched_wait_us = us;
+}
+
+// The core thread's POSIX nice value (-20..19), as the test says, else 1000 (unknown).
+static int32_t g_nice = 1000;
+
+int32_t pion_core_thread_nice(void) {
+    return g_nice;
+}
+
+void pion_rt_test_set_nice(int32_t nice) {
+    g_nice = nice;
+}
+
+// The process's CPU time and how long the machine was suspended, as the test says, else unknown; and how often the
+// two were read.
+static int64_t g_process_cpu_us = -1;
+static int64_t g_asleep_us = -1;
+static int64_t g_process_reads = 0;
+
+int64_t pion_core_process_cpu_us(void) {
+    g_process_reads++;
+    return g_process_cpu_us;
+}
+
+int64_t pion_core_asleep_us(void) {
+    g_process_reads++;
+    return g_asleep_us;
+}
+
+void pion_rt_test_set_process(int64_t cpu_us, int64_t asleep_us) {
+    g_process_cpu_us = cpu_us;
+    g_asleep_us = asleep_us;
+}
+
+int64_t pion_rt_test_process_reads(void) {
+    return g_process_reads;
+}
+
+// What was seen of a slow turn (`core_turn_watch.h`), as the test says, else nothing; the turns begun and ended, and
+// how often it was asked.
+static char g_turn_seen[512];
+static int64_t g_turn_seen_n = 0;
+static int64_t g_turns_begun = 0;
+static int64_t g_turns_ended = 0;
+static int64_t g_turn_seen_asked = 0;
+
+void pion_core_turn_begin(void) {
+    g_turns_begun++;
+}
+
+void pion_core_turn_end(void) {
+    g_turns_ended++;
+}
+
+int64_t pion_core_turn_seen(char *out, int64_t cap) {
+    g_turn_seen_asked++;
+    int64_t n = g_turn_seen_n <= cap ? g_turn_seen_n : 0;
+    memcpy(out, g_turn_seen, (size_t)n);
+    return n;
+}
+
+void pion_rt_test_set_turn_seen(const char *said, int64_t n) {
+    g_turn_seen_n = n > 0 && n <= (int64_t)sizeof(g_turn_seen) ? n : 0;
+    if (g_turn_seen_n > 0) memcpy(g_turn_seen, said, (size_t)g_turn_seen_n);
+}
+
+// `which`: 0 the turns begun, 1 those ended, 2 how often what was seen was asked.
+int64_t pion_rt_test_turns(int32_t which) {
+    return which == 0 ? g_turns_begun : which == 1 ? g_turns_ended : g_turn_seen_asked;
+}
+
 // The app's messages waiting on the core thread (`core_pion.c` `mb_core_queued`), as the test says; and how long the
 // one being handled waited (`mb_core_taken_wait_ms`).
 void pion_rt_test_set_queued(int64_t n, int64_t taken_wait_ms) {
     __atomic_store_n(&g_queued, n, __ATOMIC_RELEASE);
     g_taken_wait_ms = taken_wait_ms;
+}
+
+// How many of them open a chat (`mb_core_open_waiting`), as the test says: counted among those queued.
+void pion_rt_test_set_open_waiting(int64_t n) {
+    __atomic_store_n(&g_open_waiting, n, __ATOMIC_RELEASE);
+}
+
+// A chat comes to be opened at the `look`th time it is asked whether one is (0: as `pion_rt_test_set_open_waiting`
+// left it): part way through what asks.
+static int64_t g_open_at_look = 0;
+void pion_rt_test_set_open_at_look(int64_t look) { g_open_at_look = look; }
+int64_t mb_core_open_waiting(void) {
+    if (g_open_at_look > 0 && --g_open_at_look == 0) {
+        pion_rt_test_set_queued(1, 0);
+        pion_rt_test_set_open_waiting(1);
+    }
+    return queue_open_waiting();
 }
 
 // What a replay measured, on stderr (`runtime_step_replay_test.pion`).
@@ -181,16 +337,71 @@ int32_t pion_core_utc_offset_min(int64_t ms) {
 }
 
 static int32_t g_warns = 0;
+static int32_t g_log_opens = 0;
+static int32_t g_log_closes = 0;
+static int32_t g_log_seq = 0;
+static int32_t g_lock_acquire_seq = 0;
+static int32_t g_log_open_seq = 0;
+static int32_t g_log_close_seq = 0;
+static int32_t g_lock_release_seq = 0;
+static int32_t g_lock_busy = 0;
+static char *g_last_warn = NULL;
+static size_t g_last_warn_len = 0;
+
+int32_t pion_core_log_open(const char *dir, int64_t len) {
+    (void)dir;
+    (void)len;
+    g_log_opens++;
+    g_log_open_seq = ++g_log_seq;
+    return 1;
+}
+
+void pion_core_log_close(void) {
+    g_log_closes++;
+    g_log_close_seq = ++g_log_seq;
+}
 
 void pion_core_log_warn(const char *msg, int64_t len) {
-    (void)msg;
-    (void)len;
+    free(g_last_warn);
+    g_last_warn = NULL;
+    g_last_warn_len = 0;
+    if (msg != NULL && len > 0) {
+        put_bytes(&g_last_warn, &g_last_warn_len, msg, (size_t)len);
+    }
     g_warns++;
 }
 
 int32_t pion_rt_test_warns(void) {
     return g_warns;
 }
+
+void pion_rt_test_log_reset(void) {
+    g_warns = 0;
+    g_log_opens = 0;
+    g_log_closes = 0;
+    g_log_seq = 0;
+    g_lock_acquire_seq = 0;
+    g_log_open_seq = 0;
+    g_log_close_seq = 0;
+    g_lock_release_seq = 0;
+    g_lock_busy = 0;
+    free(g_last_warn);
+    g_last_warn = NULL;
+    g_last_warn_len = 0;
+}
+
+void pion_rt_test_set_lock_busy(int32_t busy) {
+    g_lock_busy = busy ? 1 : 0;
+}
+
+int32_t pion_rt_test_log_opens(void) { return g_log_opens; }
+int32_t pion_rt_test_log_closes(void) { return g_log_closes; }
+int32_t pion_rt_test_lock_acquire_seq(void) { return g_lock_acquire_seq; }
+int32_t pion_rt_test_log_open_seq(void) { return g_log_open_seq; }
+int32_t pion_rt_test_log_close_seq(void) { return g_log_close_seq; }
+int32_t pion_rt_test_lock_release_seq(void) { return g_lock_release_seq; }
+const char *pion_rt_test_last_warn_data(void) { return g_last_warn != NULL ? g_last_warn : ""; }
+int64_t pion_rt_test_last_warn_len(void) { return (int64_t)g_last_warn_len; }
 
 // ── `<dir>/.core.lock` and `<dir>/accounts` ──
 
@@ -199,11 +410,16 @@ static int64_t g_lock_next = 0;
 int64_t pion_core_dir_owner_lock_acquire(const char *dir, int64_t dir_len) {
     (void)dir;
     (void)dir_len;
+    g_lock_acquire_seq = ++g_log_seq;
+    if (g_lock_busy) {
+        return 0;
+    }
     return ++g_lock_next;
 }
 
 void pion_core_dir_owner_lock_release(int64_t handle) {
     (void)handle;
+    g_lock_release_seq = ++g_log_seq;
 }
 
 static char *g_accounts = NULL;
@@ -278,7 +494,70 @@ static char g_secure_key[64];
 static uint8_t g_secure_value[64];
 static int64_t g_secure_value_len = -1;
 
+// As an app's store, between `pion_rt_test_secure_store(1)` and `(0)`, both beginning with none: every value set is
+// kept till it is deleted; one kept under `past:<key>` is what `secure.past` finds of `key`.
+typedef struct secure_kept {
+    char key[64];
+    uint8_t value[128];
+    int64_t len;
+} secure_kept_t;
+
+static secure_kept_t g_secure_store[16];
+static int32_t g_secure_storing = 0;
+
+static secure_kept_t *secure_kept_at(const char *prefix, const char *key, int64_t key_len, int32_t make) {
+    char name[64];
+    size_t pn = strlen(prefix);
+    if (key_len <= 0 || pn + (size_t)key_len >= sizeof(name)) {
+        abort();
+    }
+    memcpy(name, prefix, pn);
+    memcpy(name + pn, key, (size_t)key_len);
+    name[pn + (size_t)key_len] = '\0';
+    secure_kept_t *room = NULL;
+    for (size_t i = 0; i < sizeof(g_secure_store) / sizeof(g_secure_store[0]); i++) {
+        secure_kept_t *k = &g_secure_store[i];
+        if (k->key[0] == '\0') {
+            room = room != NULL ? room : k;
+        } else if (strcmp(k->key, name) == 0) {
+            return k;
+        }
+    }
+    if (!make) {
+        return NULL;
+    }
+    if (room == NULL) {
+        abort();
+    }
+    memcpy(room->key, name, sizeof(name));
+    return room;
+}
+
+static void secure_store_put(const char *key, int64_t key_len, const uint8_t *value, int64_t len) {
+    if (len < 0 || len > (int64_t)sizeof(g_secure_store[0].value)) {
+        abort();
+    }
+    secure_kept_t *k = secure_kept_at("", key, key_len, 1);
+    memcpy(k->value, value, (size_t)len);
+    k->len = len;
+}
+
+void pion_rt_test_secure_store(int32_t on) {
+    memset(g_secure_store, 0, sizeof(g_secure_store));
+    g_secure_storing = on;
+}
+
+/// Whether the store keeps exactly `value` under `key`.
+int32_t pion_rt_test_secure_stored(const char *key, int64_t key_len, const uint8_t *value, int64_t len) {
+    const secure_kept_t *k = secure_kept_at("", key, key_len, 0);
+    return k != NULL && k->len == len && memcmp(k->value, value, (size_t)len) == 0;
+}
+
 void pion_rt_test_secure_keep(const char *key, int64_t key_len, const uint8_t *value, int64_t len) {
+    if (g_secure_storing) {
+        secure_store_put(key, key_len, value, len);
+        return;
+    }
     if (key_len <= 0 || key_len >= (int64_t)sizeof(g_secure_key) || len < 0 || len > (int64_t)sizeof(g_secure_value)) {
         abort();
     }
@@ -341,6 +620,15 @@ void pion_core_secure_get(int64_t id, const char *key, int64_t key_len, int32_t 
     (void)reason;
     (void)reason_len;
     g_secure_gets++;
+    if (g_secure_storing) {
+        const secure_kept_t *k = secure_kept_at("", key, key_len, 0);
+        if (k != NULL) {
+            secure_answer_bytes(id, "{}", k->value, k->len);
+        } else {
+            secure_answer(id, "{\"none\":true}");
+        }
+        return;
+    }
     if (g_secure_value_len >= 0 && key_len == (int64_t)strlen(g_secure_key) && memcmp(key, g_secure_key, (size_t)key_len) == 0) {
         secure_answer_bytes(id, "{}", g_secure_value, g_secure_value_len);
     } else {
@@ -358,29 +646,43 @@ void pion_core_secure_get_many(int64_t id, const char *keys, int64_t keys_len, i
 }
 
 void pion_core_secure_set(int64_t id, const char *key, int64_t key_len, int32_t user, const uint8_t *bytes, int64_t bytes_len) {
-    (void)key;
-    (void)key_len;
     (void)user;
-    (void)bytes;
-    (void)bytes_len;
+    if (g_secure_storing) {
+        secure_store_put(key, key_len, bytes, bytes_len);
+    }
     secure_answer(id, "{}");
 }
 
 void pion_core_secure_delete(int64_t id, const char *key, int64_t key_len) {
-    (void)key;
-    (void)key_len;
+    secure_kept_t *k = g_secure_storing ? secure_kept_at("", key, key_len, 0) : NULL;
+    if (k != NULL) {
+        memset(k, 0, sizeof(*k));
+    }
     secure_answer(id, "{}");
 }
 
 void pion_core_secure_past(int64_t id, const char *key, int64_t key_len) {
-    (void)key;
-    (void)key_len;
+    if (g_secure_storing) {
+        const secure_kept_t *k = secure_kept_at("past:", key, key_len, 0);
+        char text[40];
+        snprintf(text, sizeof(text), k != NULL ? "{\"sizes\":[%d]}" : "{\"sizes\":[]}", k != NULL ? (int)k->len : 0);
+        secure_answer_bytes(id, text, k != NULL ? k->value : NULL, k != NULL ? k->len : 0);
+        return;
+    }
     secure_answer(id, "{}");
 }
 
 void pion_core_secure_ask(int64_t id, const char *reason, int64_t reason_len) {
     (void)reason;
     (void)reason_len;
+    secure_answer(id, "{}");
+}
+
+void pion_core_secure_ask_strict(int64_t id, const char *reason, int64_t reason_len) {
+    pion_core_secure_ask(id, reason, reason_len);
+}
+
+void pion_core_secure_strict_can(int64_t id) {
     secure_answer(id, "{}");
 }
 
@@ -406,6 +708,227 @@ void pion_core_secure_free(uint8_t *p, int64_t len) {
 }
 
 int32_t pion_core_secure_test_asked(void) {
+    return 0;
+}
+
+// `secure/v2` in memory between `pion_rt_test_secure_v2(1)` and `(0)`, both beginning with no file and no KEK: files by
+// path, one KEK in a keychain that `pion_rt_test_secure_v2_locked` locks. Off, as the stubs of a host without it.
+typedef struct v2_file {
+    char path[128];
+    uint8_t value[1024];
+    int64_t len;
+} v2_file_t;
+
+static v2_file_t g_v2_files[32];
+static int32_t g_v2_on = 0;
+static int32_t g_v2_locked = 0;
+static uint8_t g_v2_kek[64];
+static int64_t g_v2_kek_len = -1;
+
+void pion_rt_test_secure_v2(int32_t on) {
+    memset(g_v2_files, 0, sizeof(g_v2_files));
+    g_v2_on = on;
+    g_v2_locked = 0;
+    g_v2_kek_len = -1;
+}
+
+void pion_rt_test_secure_v2_locked(int32_t locked) {
+    g_v2_locked = locked;
+}
+
+static v2_file_t *v2_file_at(const char *path, int64_t path_len, int32_t make) {
+    if (path_len <= 0 || path_len >= (int64_t)sizeof(g_v2_files[0].path)) {
+        abort();
+    }
+    v2_file_t *room = NULL;
+    for (size_t i = 0; i < sizeof(g_v2_files) / sizeof(g_v2_files[0]); i++) {
+        v2_file_t *f = &g_v2_files[i];
+        if (f->path[0] == '\0') {
+            room = room != NULL ? room : f;
+        } else if (strlen(f->path) == (size_t)path_len && memcmp(f->path, path, (size_t)path_len) == 0) {
+            return f;
+        }
+    }
+    if (!make) {
+        return NULL;
+    }
+    if (room == NULL) {
+        abort();
+    }
+    memcpy(room->path, path, (size_t)path_len);
+    room->path[path_len] = '\0';
+    return room;
+}
+
+static void *v2_copy(const void *from, int64_t len) {
+    void *p = malloc(len > 0 ? (size_t)len : 1);
+    if (p == NULL) {
+        abort();
+    }
+    memcpy(p, from, (size_t)len);
+    return p;
+}
+
+int32_t pion_core_secure_v2_mode(void) {
+    return g_v2_on ? 1 : 0;
+}
+
+void *pion_core_secure_check_user(int64_t *out_len) {
+    if (out_len != NULL) {
+        *out_len = 0;
+    }
+    return NULL;
+}
+
+void pion_core_secure_legacy_allow(int32_t allow) {
+    (void)allow;
+}
+
+void pion_core_secure_legacy_dir(const char *dir, int64_t dir_len) {
+    (void)dir;
+    (void)dir_len;
+}
+
+void *pion_core_secure_kek_backend(int64_t *out_len) {
+    if (g_v2_on) {
+        *out_len = 8;
+        return v2_copy("keychain", 8);
+    }
+    if (out_len != NULL) {
+        *out_len = 0;
+    }
+    return NULL;
+}
+
+int32_t pion_core_secure_kek_get(
+    const char *install_id, int64_t id_len,
+    const char *backend, int64_t backend_len,
+    uint8_t *out, int64_t out_cap, int64_t *out_len) {
+    if (g_v2_on) {
+        *out_len = 0;
+        if (g_v2_locked) {
+            return -2;
+        }
+        if (g_v2_kek_len < 0) {
+            return 0;
+        }
+        if (g_v2_kek_len > out_cap) {
+            abort();
+        }
+        memcpy(out, g_v2_kek, (size_t)g_v2_kek_len);
+        *out_len = g_v2_kek_len;
+        return 1;
+    }
+    (void)install_id;
+    (void)id_len;
+    (void)backend;
+    (void)backend_len;
+    (void)out;
+    (void)out_cap;
+    if (out_len != NULL) {
+        *out_len = 0;
+    }
+    return -1;
+}
+
+int32_t pion_core_secure_kek_set(
+    const char *install_id, int64_t id_len,
+    const char *backend, int64_t backend_len,
+    const uint8_t *bytes, int64_t len) {
+    if (g_v2_on) {
+        if (g_v2_locked) {
+            return -2;
+        }
+        if (len < 0 || len > (int64_t)sizeof(g_v2_kek)) {
+            abort();
+        }
+        memcpy(g_v2_kek, bytes, (size_t)len);
+        g_v2_kek_len = len;
+        return 0;
+    }
+    (void)install_id;
+    (void)id_len;
+    (void)backend;
+    (void)backend_len;
+    (void)bytes;
+    (void)len;
+    return -1;
+}
+
+void *pion_core_secure_v2_canon(const char *path, int64_t path_len, int64_t *out_len) {
+    if (g_v2_on) {
+        *out_len = path_len;
+        return v2_copy(path, path_len);
+    }
+    (void)path;
+    (void)path_len;
+    if (out_len != NULL) {
+        *out_len = -1;
+    }
+    return NULL;
+}
+
+void *pion_core_secure_v2_read(const char *path, int64_t path_len, int64_t *out_status_or_len) {
+    if (g_v2_on) {
+        const v2_file_t *f = v2_file_at(path, path_len, 0);
+        *out_status_or_len = f != NULL ? f->len : -1;
+        return f != NULL ? v2_copy(f->value, f->len) : NULL;
+    }
+    (void)path;
+    (void)path_len;
+    if (out_status_or_len != NULL) {
+        *out_status_or_len = -1;
+    }
+    return NULL;
+}
+
+int32_t pion_core_secure_v2_write(const char *path, int64_t path_len, const uint8_t *bytes, int64_t len) {
+    if (g_v2_on) {
+        if (len < 0 || len > (int64_t)sizeof(g_v2_files[0].value)) {
+            abort();
+        }
+        v2_file_t *f = v2_file_at(path, path_len, 1);
+        memcpy(f->value, bytes, (size_t)len);
+        f->len = len;
+        return 0;
+    }
+    (void)path;
+    (void)path_len;
+    (void)bytes;
+    (void)len;
+    return -1;
+}
+
+int32_t pion_core_secure_v2_remove(const char *path, int64_t path_len) {
+    if (g_v2_on) {
+        v2_file_t *f = v2_file_at(path, path_len, 0);
+        if (f != NULL) {
+            memset(f, 0, sizeof(*f));
+        }
+        return 0;
+    }
+    (void)path;
+    (void)path_len;
+    return -1;
+}
+
+int32_t pion_core_secure_v2_dir_nonempty(const char *path, int64_t path_len) {
+    (void)path;
+    (void)path_len;
+    return 0;
+}
+
+int32_t pion_core_secure_v2_same_file(const char *a, int64_t a_len, const char *b, int64_t b_len) {
+    (void)a;
+    (void)a_len;
+    (void)b;
+    (void)b_len;
+    return 0;
+}
+
+int32_t pion_core_secure_v2_secure_scan(const char *dir, int64_t dir_len) {
+    (void)dir;
+    (void)dir_len;
     return 0;
 }
 
@@ -671,6 +1194,7 @@ int32_t pion_core_e2e_hub_timeout_ms(int32_t which) {
     (void)which;
     return 0;
 }
+int32_t pion_core_e2e_trace_export_ms(void) { return 0; }
 void pion_core_e2e_emit_trace_line(const char *line, int64_t len) {
     (void)line;
     (void)len;

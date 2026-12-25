@@ -4,12 +4,17 @@ import type { Fibers } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import type { Hub } from "../sessions/hub.ts";
 import { deleteSession } from "../sessions/lifecycle.ts";
-import type { CloudReplay } from "../store/cloud-archive.ts";
+import { type CloudReplay, cloudPinnedWs } from "../store/cloud-archive.ts";
 import type { Store } from "../store/store.ts";
 import type { BackupView } from "./backup-config.ts";
 
 export function compactStatus(view: BackupView, manage: boolean): BackupView {
   return manage && view.s3.length > 0 ? { ...view, canCompact: true } : view;
+}
+
+/// The view as an owner or admin may use it: `compactStatus`, and whether they change the S3 targets.
+export function backupStatus(view: BackupView, compact: boolean, canEditS3: boolean): BackupView {
+  return { ...compactStatus(view, compact), canEditS3 };
 }
 
 // Take both limits in the same SQLite statement. Deletions after the click
@@ -64,15 +69,21 @@ export function compactRequests(fibers: Pick<Fibers, "spawn">, store: Store, now
   }
   function request(ws: string) {
     const routes = store.cloudDeleteRoutes?.();
-    if (closed || !routes?.targets.length) return false;
-    db.prepare(`INSERT INTO cloud_compactions(ws,target_id,target_scope,through_id,retire_at)
+    const mine = routes?.targets.filter(([, , of]) => of === ws) ?? [];
+    if (closed || !mine.length) return false;
+    // (what other workspaces' chats left in a target from when it took every workspace's is its owner's to clear up too:
+    // it stays in the way of the target's removal)
+    const all = new Map([[ws, mine]]);
+    for (const t of mine) for (const other of cloudPinnedWs(db, t[1])) if (other !== ws) all.set(other, [...(all.get(other) ?? []), t]);
+    const put = db.prepare(`INSERT INTO cloud_compactions(ws,target_id,target_scope,through_id,retire_at)
       SELECT ?1, json_extract(value,'$[0]'), json_extract(value,'$[1]'),
         COALESCE((SELECT MAX(id) FROM cloud_delete_queue WHERE ws=?1
           AND (target_scope=json_extract(value,'$[1]') OR (target_scope='' AND target_id=json_extract(value,'$[0]')))),0),
         COALESCE((SELECT MAX(requested_at) FROM replica_retire_old_gens WHERE target_id='*' AND ws IN (?1,'')),0)
       FROM json_each(?2) WHERE true
       ON CONFLICT(ws,target_scope) DO UPDATE SET target_id=excluded.target_id,
-        through_id=MAX(through_id,excluded.through_id),retire_at=MAX(retire_at,excluded.retire_at)`).run(ws, JSON.stringify(routes.targets));
+        through_id=MAX(through_id,excluded.through_id),retire_at=MAX(retire_at,excluded.retire_at)`);
+    for (const [of, targets] of all) put.run(of, JSON.stringify(targets));
     wake();
     return true;
   }
@@ -175,13 +186,14 @@ export function cloudDeletes(fibers: Pick<Fibers, "after">, pending: () => Queue
   }
   return {
     kick,
-    async close(stopping?: Promise<void>) {
+    /// `waitMs` 0 (a process handover): return at once; what is unacknowledged stays queued for the next process.
+    async close(stopping?: Promise<void>, waitMs = 1000) {
       closed = true;
       cancel?.();
-      if (!running.size && !stopping) return;
+      if (waitMs <= 0 || (!running.size && !stopping)) return;
       // timer: bound hot handover. Unacknowledged rows stay in the store.
       let clear = () => {};
-      const deadline = new Promise<void>(resolve => { clear = fibers.after(1000, () => resolve()); });
+      const deadline = new Promise<void>(resolve => { clear = fibers.after(waitMs, () => resolve()); });
       try {
         await Promise.race([Promise.all([...running, stopping]), deadline]);
       } finally {

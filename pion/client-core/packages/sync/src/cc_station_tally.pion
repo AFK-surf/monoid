@@ -2,7 +2,7 @@
 // made or taken back, a job moved, a session's summary told, the lock moved), tallied as they come and then said in
 // order with what its chats ask (`cc_chat_tally.pion`): the cards, the bug reports, the chats' head, a made chat's
 // row topics, the stations and their pages, the connects, the accounts, the lock, the histories and the jobs. The
-// runtime's drain (`core_runtime` `drain.pion`) and a driver without it (`parity_cli`) both tally and say by these, as
+// runtime's drain (`core_runtime` `drain.pion`) and a driver without it (`core_gate`) both tally and say by these, as
 // `client/core-ts`'s store tells each view what it is made of (`views.ts` `#stationsOf`, `#connectOf`, `agentCard`,
 // `choose.ts`, `forms.ts`, `topics.ts` `#moveShown`, `jobs.ts`).
 
@@ -41,6 +41,7 @@ pub struct StationTally {
   watches : Array[(String, String)]
   /// Topics said as told, ahead of the rest.
   now : Array[(String, (protocol::Topic) -> Bool)]
+  running_changed : Array[String]
   /// Each overview changed, its columns and what of it changed (taken once a station a frame), for what reads only
   /// some of it (`overview_changes_*`).
   overviews : Array[(String, Array[String], Option[OverviewDelta])]
@@ -65,6 +66,7 @@ pub fn StationTally::new() -> StationTally {
     chats_head: false,
     watches: [],
     now: [],
+    running_changed: [],
     overviews: [],
     deltas: Map::new(),
     preset_overview: false,
@@ -72,13 +74,17 @@ pub fn StationTally::new() -> StationTally {
 }
 
 /// `ev` tallied where it is of a station (`s`) or of what asks its chats read again (`t`); whether it was.
-pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : ChatTally, ev : CoreEvent) -> Bool {
+pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : ChatTally, ev : CoreEvent, narrow_outbox : Bool = true) -> Bool {
   match ev {
     CoreEvent::OutboxQueued(st, th, _, _) => {
-      t.chats = true
+      if narrow_outbox {
+        t.outbox_chats = true
+      } else {
+        t.chats = true
+      }
       t.marks = true
-      match store::get_chat_by_thread(self.db, st, th) {
-        sql::SqlResult::Ok(Some(rec)) => t.key(st, rec.id)
+      match store::get_chat_id_by_thread(self.db, st, th) {
+        sql::SqlResult::Ok(Some(id)) => t.key(st, id)
         _ => t.all_dirty = true
       }
       true
@@ -99,10 +105,15 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
         None => false
       }
       if !already {
-        self.invalidate_overview_cache(st, bump_row=want_bump)
+        self.invalidate_overview_cache(st, bump_row=want_bump, delta=delta, stale_gpus=changed.contains("profiles"))
+      } else if changed.contains("profiles") {
+        self.chat_gpus_kept.stale(st)
       }
       if changed.contains("chat") || changed.contains("part") || changed.contains("connects") {
         self.page_overview_changed(st)
+      }
+      if changed.contains("profiles") {
+        self.chat_accounts_touched(st)
       }
       s.overviews.push((st, changed, delta))
       s.stations = true
@@ -113,6 +124,7 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
         t.marks = true
         self.record_alert_edge_notices(st)
       }
+      if changed.contains("backupStopped") { self.notice_backup_stopped(st) }
       if overview_changes_chats(changed) {
         s.chats_head = true
       }
@@ -132,8 +144,8 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
           s.station_accounts = true
         }
         if col == "formerly" || col == "chat" || col == "profiles" || col == "profiled" || col == "part" {
-          t.chat = true
-          t.chat_all = true
+          self.overlay_station(t, st)
+          if col == "formerly" { t.chat_all = true }
         }
         if col == "connects" || col == "part" || col == "profiled" {
           s.live = true
@@ -143,24 +155,34 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
     }
     // a chat asked for here shown, made or not made; a window moved; a message not gone taken back or refused
     CoreEvent::OverlayApplied(at, target, kind) => {
-      self.tally_overlay(s, t, at, target, kind)
+      self.tally_overlay(s, t, at, target, kind, hint=self.local_outbox.take_overlay_thread(ev))
       true
     }
     CoreEvent::OverlayRolledBack(at, target, kind, code, _) => {
-      if kind == "session.new" || kind.starts_with("chat.") || kind == "rename" || kind == "pin" || kind == "archive" || kind == "decision.dismiss" || kind == "decision.close" {
+      if kind == "session.delete" { self.tally_delete_views(s, at) }
+      if kind == "session.new" || kind.starts_with("chat.") || kind == "rename" || kind == "pin" || kind == "archive" || kind == "session.delete" || kind == "decision.dismiss" || kind == "decision.close" {
         if kind == "session.new" && code == "pending_gone" {
           s.watches.push((at, target))
         }
         t.chats = true
         t.all_dirty = true
-        t.chat = true
-        t.chat_all = true
+        let hint = self.local_outbox.take_overlay_thread(ev)
+        self.overlay_chat(t, hint, at, target, kind)
         // (a message that did not go, an archive taken back: the 待处理 of its workspace, `marks.ts` `failedOutboxes`,
         // `beingArchived`)
         t.marks = true
         // (its row whole says it did not go, its menu then offered: `views.ts` `#wholeRow`'s `#unsentRow`)
-        if kind == "chat.send" || kind == "session.new" {
+        if kind == "session.new" {
           s.now.push(("chatRow", fn(topic : protocol::Topic) -> Bool { topic_text(topic, "station") == at }))
+        }
+        // (a send that did not go: its chat's row, of its station, and its row and watch where they read its chat now,
+        // its thread where it is known, a chat moved too)
+        if kind == "chat.send" {
+          let reads = fn(topic : protocol::Topic) -> Bool {
+            match hint { Some(th) => self.row_may_read_thread(topic, at, th); None => self.chat_topic_at(topic, at) }
+          }
+          s.now.push(("chatRow", fn(topic : protocol::Topic) -> Bool { topic_text(topic, "station") == at || reads(topic) }))
+          s.now.push(("chatWatch", reads))
         }
       }
       true
@@ -172,7 +194,16 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
       true
     }
     // (a session's summary: how far its transcript goes, its detail read again where shown and its turns moved)
+    CoreEvent::SessionVolatile(st, key, len, usage, needs_touch) => {
+      self.session_volatile_changed(st, key, len, usage, needs_touch)
+      true
+    }
+    CoreEvent::SessionPendingChanged(st, key) => {
+      self.transcript_session_changed(st, key)
+      true
+    }
     CoreEvent::SessionChanged(st, key, _) => {
+      self.transcripts.volatile_usage.remove(tk(st, key))
       self.transcript_session_changed(st, key)
       true
     }
@@ -185,7 +216,7 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
 }
 
 /// A thing asked for here at `at` (`target` of `kind`) shown, tallied.
-fn ClientCore::tally_overlay(self : ClientCore, s : StationTally, t : ChatTally, at : String, target : String, kind : String) -> Unit {
+fn ClientCore::tally_overlay(self : ClientCore, s : StationTally, t : ChatTally, at : String, target : String, kind : String, hint : Option[Int] = None) -> Unit {
   if kind == "chat_window" {
     t.chat = true
     t.non_row_touch = true
@@ -195,12 +226,25 @@ fn ClientCore::tally_overlay(self : ClientCore, s : StationTally, t : ChatTally,
       Some(th) => t.threads.set(chat_thread_key(at, th.to_int()), true)
       None => t.chat_all = true
     }
+  } else if kind == "tags" {
+    // The runtime owns the chat list and the open chat. The other two views belong to the core router.
+    t.chats = true
+    t.all_dirty = true
+    t.chat = true
+    t.chat_all = true
+    s.now.push(("tags", fn(topic : protocol::Topic) -> Bool { topic_text(topic, "scope") == at }))
+    s.now.push(("archive", self.archives_moved()))
   } else if kind == "history_threads" {
     s.now.push(("chat", fn(topic : protocol::Topic) -> Bool { topic_text(topic, "station") == at }))
-  } else if kind == "history_catching" {
+  } else if kind == "history_catching" || kind == "counts_running" || kind == "chats_listed" {
+    // In-memory counts can change placement without an overview write.
+    if kind == "counts_running" { s.running_changed.push(at) }
     s.chats_head = true
+  } else if kind == "updates_reading" {
+    self.overlay_station(t, at)
   } else if kind == "move" {
     // (a move or a move back taken: what it stands at read again where shown)
+    t.chat_all = true
     self.moves_again(at)
   } else if kind == "slackApp" {
     // (a connect's or Slack's write taken: its Slack apps read again)
@@ -224,14 +268,16 @@ fn ClientCore::tally_overlay(self : ClientCore, s : StationTally, t : ChatTally,
     // (a history reads its station's overview: its connect's bot, the Slack people, the workspaces)
     s.live = true
     // (a chat's notices are said with its station's overview: `feedback`, `continueFailed`, `updates`)
-    t.chat = true
-    t.chat_all = true
+    self.overlay_station(t, at)
     s.chats_head = true
   } else if kind == "pending_chat" || kind == "pending_made" {
     t.chats = true
     t.all_dirty = true
     t.chat = true
     t.chat_all = true
+    if self.inbox_feature_enabled() {
+      t.marks = true
+    }
     // (a `new:` chat's bug reports are its made session's: `routing.ts` `#madeTo`)
     s.feedback = true
     if kind == "pending_made" {
@@ -240,21 +286,27 @@ fn ClientCore::tally_overlay(self : ClientCore, s : StationTally, t : ChatTally,
     } else {
       s.watches.push((at, target))
     }
+  } else if kind == "pending_resolved" {
+    if self.inbox_feature_enabled() {
+      t.marks = true
+    }
   } else if kind == "pending_queue" || kind == "upload" {
     if kind == "pending_queue" {
       s.watches.push((at, target))
+      if self.inbox_feature_enabled() {
+        t.marks = true
+      }
     }
     // (a message sent to a chat asked for here, or taken back: its page's outbox; how far a file of a message went,
     // `uploadChanged`)
-    t.chat = true
-    t.chat_all = true
-  } else if kind.starts_with("chat.") || kind == "rename" || kind == "pin" || kind == "archive" || kind == "decision.dismiss" || kind == "decision.close" {
+    self.overlay_chat(t, hint, at, target, kind)
+  } else if kind.starts_with("chat.") || kind == "rename" || kind == "pin" || kind == "archive" || kind == "session.delete" || kind == "decision.dismiss" || kind == "decision.close" {
     t.chats = true
     t.all_dirty = true
-    t.chat = true
-    t.chat_all = true
+    self.overlay_chat(t, hint, at, target, kind)
     // (one archived from here leaves the 待处理 at once, taken back comes again: `marks.ts` `beingArchived`)
-    if kind == "archive" || kind == "chat.archive" || kind == "chat.unarchive" {
+    if kind == "session.delete" { self.tally_delete_views(s, at) }
+    if kind == "session.delete" || kind == "archive" || kind == "chat.archive" || kind == "chat.unarchive" || kind == "decision.dismiss" || kind == "decision.close" {
       t.marks = true
     }
   }
@@ -271,7 +323,7 @@ pub fn ClientCore::station_tally_refresh(
 ) -> Array[ChatRefresh] {
   let out : Array[ChatRefresh] = []
   if s.stations_broad {
-    self.clear_profile_rows_memos()
+    self.stale_profile_rows_memos()
   }
   let all = fn(name : String) -> Unit { out.push(ChatRefresh::Topic(name, fn(_topic : protocol::Topic) -> Bool { true })) }
   for told in s.now {
@@ -284,7 +336,7 @@ pub fn ClientCore::station_tally_refresh(
   if s.feedback {
     all("chatFeedback")
   }
-  if s.chats_head && !t.chats {
+  if (s.chats_head || s.lock) && !t.chats && !t.outbox_chats {
     out.push(ChatRefresh::ChatsHead)
   }
   let part_stations : Array[String] = []
@@ -303,7 +355,7 @@ pub fn ClientCore::station_tally_refresh(
     skip_chat_row_all=s.stations_broad,
     skip_chat_row_stations=part_stations,
     skip_chat_watch=s.stations,
-    skip_chat_jobs=s.jobs,
+    skip_chat_jobs=s.pending_made,
   ) {
     out.push(told)
   }
@@ -376,7 +428,30 @@ pub fn ClientCore::station_tally_refresh(
       all(name)
     }
     all("fleet")
+    // (the long jobs are whose by the Slack identities each station's chat part says: `viewer_slack_users_at`)
+    let mut slack_said = s.stations_broad
+    for ev in s.overviews {
+      slack_said = slack_said || ev.1.contains("part")
+    }
+    if slack_said { all("longJobs") }
     if updates { all("stationUpdates") }
+    // (a lock's page whose upgrade lists its stations with their updates reads them again: `upgrade_reads_updates`)
+    let waited : Array[String] = []
+    for ev in s.overviews {
+      if s.stations_broad || overview_changes_updates(ev.1, ev.2) {
+        let ws = self.membership.station_workspace(ev.0, fallback_ws=self.workspace)
+        if self.upgrade_reads_updates(ws, ev.0) && !waited.contains(ws) {
+          waited.push(ws)
+        }
+      }
+    }
+    if waited.length() > 0 {
+      out.push(ChatRefresh::Topic("lock", fn(topic : protocol::Topic) -> Bool {
+        let named = topic_text(topic, "workspace")
+        let scoped = topic_text(topic, "scope")
+        waited.contains(if named.length() > 0 { named } else if scoped.length() > 0 { scoped } else { self.workspace })
+      }))
+    }
     // (a connect's page and its choice of a session, the stations a station's things may move to and their use: each
     // of the stations' overviews, `views.ts` `#connectOf`, `topics.ts` `#moveShown`)
     for name in ["connect", "connectCandidates", "stationMove", "resources"] {
@@ -464,7 +539,8 @@ pub fn ClientCore::station_tally_refresh(
   // The same frame can also change the overview of another station.
   if s.stations_broad || s.lock {
     all("pick")
-  } else if t.commit || overviews.length() > 0 {
+  } else if t.commit || overviews.length() > 0 || s.running_changed.length() > 0 {
+    let running_changed = s.running_changed
     let scopes = t.scopes
     out.push(ChatRefresh::Topic("pick", fn(topic : protocol::Topic) -> Bool {
       let tst = topic_text(topic, "station")
@@ -480,10 +556,23 @@ pub fn ClientCore::station_tally_refresh(
         }
       }
       let t_ws = self.membership.station_workspace(tst, fallback_ws=self.workspace)
+      let auto_ws = if t_ws.length() > 0 { t_ws } else { choose_scope_of(tst) }
+      let mut watch_auto : Option[Bool] = None
       for ev in overviews {
         let ev_ws = self.membership.station_workspace(ev.0, fallback_ws=self.workspace)
-        if (ev_ws.length() == 0 || t_ws.length() == 0 || t_ws == ev_ws) && overview_changes_pick(ev.1, ev.0, tst, of_name, delta=ev.2) {
-          return true
+        if ev_ws.length() > 0 && t_ws.length() > 0 && t_ws != ev_ws { continue }
+        if overview_changes_pick(ev.1, ev.0, tst, of_name, delta=ev.2) { return true }
+        // (a panel opened lists what every station up runs, one sharing nothing too: `choose_with_elsewhere`)
+        if (of_name == "new" || session.is_some()) && self.choose.other_stations.contains(choose_pick_key(tst, of_name)) && overview_changes_model(ev.1, delta=ev.2) { return true }
+        if pick_follows_auto_pool(of_name) && auto_overview_changes_pick(ev.1, ev.2) {
+          if watch_auto.is_none() { watch_auto = Some(self.choose_pick_watches_auto_pool(auto_ws, tst, of_name)) }
+          if watch_auto == Some(true) { return true }
+        }
+      }
+      if pick_follows_auto_pool(of_name) && watch_auto.is_none() {
+        for addr in running_changed {
+          let ws = self.membership.station_workspace(addr, fallback_ws=self.workspace)
+          if ws == "" || t_ws == "" || ws == t_ws { return self.choose_pick_watches_auto_pool(auto_ws, tst, of_name) }
         }
       }
       false
@@ -515,7 +604,12 @@ pub fn ClientCore::station_tally_refresh(
   }
   if s.jobs {
     // (a job's card: what is held of it as it was told, `job`)
-    for name in ["chatJobs", "longJobs", "job"] {
+    let changed = self.chat_jobs_changed(self.frame_touched.owners)
+    self.frame_touched.owners = JobOwners::new()
+    if s.pending_made { all("chatJobs") } else {
+      out.push(ChatRefresh::Topic("chatJobs", changed))
+    }
+    for name in ["longJobs", "job"] {
       all(name)
     }
     if !s.stations {
@@ -523,4 +617,9 @@ pub fn ClientCore::station_tally_refresh(
     }
   }
   out
+}
+
+fn ClientCore::tally_delete_views(self : ClientCore, s : StationTally, st : String) -> Unit {
+  s.now.push(("archive", self.archives_moved()))
+  s.now.push(("fleet", fn(t : protocol::Topic) -> Bool { self.archive_names_station(t, st) }))
 }

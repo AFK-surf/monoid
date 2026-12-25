@@ -1,0 +1,890 @@
+// What the b6d1b2a tests (`b6d1b2a_profiles_test.pion`, `b6d1b2a_marks_search_test.pion`,
+// `b6d1b2a_schema_burst_test.pion`) run the core on: one real SQLite database (`sqlite_shell`) every connection the core
+// opens shares, as one connection of a host answers them all, each statement it asks kept (`B6aDb.ran`) and, where a
+// test puts one between them, handed to its hook first (a read that fails, a commit a full disk refuses); the core made
+// over it as a signed-in device makes it (`store::open_account_db`, a station linked, its clock words kept), and what the
+// runtime's drain tells of a turn (`core_runtime` `drain.pion`) told the same, wake by wake as time passes.
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+import "wire"
+
+fn b6a_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("b6d1b2a: " + what)
+  }
+}
+
+fn b6a_ok[T](r : sql::SqlResult[T], what : String) -> T {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("b6d1b2a: " + what + ": " + e.message)
+  }
+}
+
+fn b6a_res[T](r : Result[T, String], what : String) -> T {
+  match r {
+    Ok(v) => v
+    Err(e) => panic("b6d1b2a: " + what + ": " + e)
+  }
+}
+
+/// JSON written with `'` for `"` (none of these tests' values holds a `'`).
+fn b6a_q(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text.split("'").join("\"")) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("b6d1b2a: bad JSON " + text + ": " + e)
+  }
+}
+
+fn b6a_s(s : String) -> base_codec::Json {
+  base_codec::json_str(s)
+}
+
+fn b6a_i(n : Int) -> base_codec::Json {
+  base_codec::json_int(n)
+}
+
+fn b6a_l(n : Int64) -> base_codec::Json {
+  base_codec::json_int64(n)
+}
+
+fn b6a_json(j : base_codec::Json) -> String {
+  base_codec::json_stringify(j)
+}
+
+/// `v[k]`, null where it has none.
+fn b6a_at(v : base_codec::Json, k : String) -> base_codec::Json {
+  present::cj_at(v, k)
+}
+
+/// `v[i]`, null past its end.
+fn b6a_ix(v : base_codec::Json, i : Int) -> base_codec::Json {
+  match v {
+    base_codec::Json::Arr(xs) if i < xs.length() => xs[i]
+    _ => base_codec::Json::Null
+  }
+}
+
+fn b6a_items(v : base_codec::Json) -> Array[base_codec::Json] {
+  present::cj_arr_of(v)
+}
+
+fn b6a_text(v : base_codec::Json) -> String {
+  match v {
+    base_codec::Json::Str(s) => s
+    _ => "<" + b6a_json(v) + ">"
+  }
+}
+
+fn b6a_num(v : base_codec::Json) -> Double {
+  match v {
+    base_codec::Json::Num(n, _) => n
+    _ => panic("b6d1b2a: not a number: " + b6a_json(v))
+  }
+}
+
+fn b6a_eq(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  protocol::json_equal(a, b)
+}
+
+/// A frame's subscription id (`id`), -1 where it names none.
+fn b6a_id(frame : base_codec::Json) -> Int {
+  match b6a_at(frame, "id") {
+    base_codec::Json::Num(n, _) => n.to_int()
+    _ => -1
+  }
+}
+
+/// The frame of subscription `id` among `frames`, the first.
+fn b6a_frame(frames : Array[base_codec::Json], id : Int) -> Option[base_codec::Json] {
+  for f in frames {
+    if b6a_id(f) == id {
+      return Some(f)
+    }
+  }
+  None
+}
+
+fn b6a_of(frames : Array[base_codec::Json], id : Int) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for f in frames {
+    if b6a_id(f) == id {
+      out.push(f)
+    }
+  }
+  out
+}
+
+/// What `frame` makes of `value`: its value whole, or its keyed delta applied (`collections.applyKeyed`).
+fn b6a_apply(value : base_codec::Json, frame : base_codec::Json) -> base_codec::Json {
+  if present::cj_in(frame, "value") {
+    return b6a_at(frame, "value")
+  }
+  match b6a_at(frame, "delta") {
+    base_codec::Json::Arr(ops) => protocol::apply_keyed(value, ops)
+    _ => panic("b6d1b2a: a frame with neither value nor delta: " + b6a_json(frame))
+  }
+}
+
+/// `value` after every frame of subscription `id` in `frames`, in order.
+fn b6a_follow(value : base_codec::Json, frames : Array[base_codec::Json], id : Int) -> base_codec::Json {
+  let mut v = value
+  for f in b6a_of(frames, id) {
+    v = b6a_apply(v, f)
+  }
+  v
+}
+
+/// One statement the core asked: its op (`sql.exec`, `sql.run`, `sql.all`), its text, its parameters and what a read
+/// gave.
+struct B6aRan {
+  op : String
+  sql : String
+  params : Array[base_codec::Json]
+  mut rows : Array[base_codec::Json]
+}
+
+/// The database's one connection, for a test's own statements beside the core's (kept out of `ran`, and of the hook).
+struct B6aSql {
+  inner : sqlite_shell::SqliteShell
+  id : Int
+}
+
+fn B6aSql::ask(self : B6aSql, op : String, args : base_codec::Json) -> shell::AskResult {
+  self.inner.answer(op, args)
+}
+
+fn B6aSql::args(self : B6aSql, q : String, params : Array[base_codec::Json]) -> base_codec::Json {
+  base_codec::json_obj([("id", b6a_i(self.id)), ("sql", b6a_s(q)), ("params", base_codec::json_arr(params))])
+}
+
+fn B6aSql::try_all(self : B6aSql, q : String, params : Array[base_codec::Json] = []) -> Result[Array[base_codec::Json], String] {
+  match self.ask("sql.all", self.args(q, params)) {
+    shell::AskResult::Ok(base_codec::Json::Arr(rows)) => Ok(rows)
+    shell::AskResult::Ok(other) => Err("rows of " + b6a_json(other))
+    shell::AskResult::Err(e) => Err(e.message)
+  }
+}
+
+fn B6aSql::all(self : B6aSql, q : String, params : Array[base_codec::Json] = []) -> Array[base_codec::Json] {
+  b6a_res(self.try_all(q, params=params), q)
+}
+
+/// The rows of `q`, each its JSON array, one a line.
+fn B6aSql::lines(self : B6aSql, q : String, params : Array[base_codec::Json] = []) -> String {
+  let out = StringBuilder::new()
+  for r in self.all(q, params=params) {
+    out.write_string(b6a_json(r))
+    out.write_string("\n")
+  }
+  out.to_string()
+}
+
+fn B6aSql::run(self : B6aSql, q : String, params : Array[base_codec::Json] = []) -> Int {
+  match self.ask("sql.run", self.args(q, params)) {
+    shell::AskResult::Ok(n) => b6a_num(n).to_int()
+    shell::AskResult::Err(e) => panic("b6d1b2a: " + q + ": " + e.message)
+  }
+}
+
+fn B6aSql::try_exec(self : B6aSql, q : String) -> Result[Unit, String] {
+  match self.ask("sql.exec", base_codec::json_obj([("id", b6a_i(self.id)), ("sql", b6a_s(q))])) {
+    shell::AskResult::Ok(_) => Ok(())
+    shell::AskResult::Err(e) => Err(e.message)
+  }
+}
+
+fn B6aSql::exec(self : B6aSql, q : String) -> Unit {
+  b6a_res(self.try_exec(q), q)
+}
+
+fn B6aSql::in_tx(self : B6aSql) -> Bool {
+  match self.ask("sql.inTransaction", base_codec::json_obj([("id", b6a_i(self.id))])) {
+    shell::AskResult::Ok(base_codec::Json::Bool(b)) => b
+    _ => panic("b6d1b2a: inTransaction")
+  }
+}
+
+/// A test's database: real SQLite in memory, one connection for all the core opens (as a host answering every `sql.*`
+/// on one connection does), each statement the core asks kept in `ran` and handed to the hook first where one is set.
+struct B6aDb {
+  sq : sqlite_shell::SqliteShell
+  raw : B6aSql
+  ran : Array[B6aRan]
+  hook : Array[(String, base_codec::Json, B6aSql) -> shell::AskResult]
+}
+
+fn B6aDb::new(name : String) -> B6aDb {
+  let sq = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let id = match sq.answer("sql.open", base_codec::json_obj([("name", b6a_s(name))])) {
+    shell::AskResult::Ok(j) => b6a_num(b6a_at(j, "id")).to_int()
+    shell::AskResult::Err(e) => panic("b6d1b2a: open " + name + ": " + e.message)
+  }
+  B6aDb::{ sq, raw: B6aSql::{ inner: sq, id }, ran: [], hook: [] }
+}
+
+fn B6aDb::dispose(self : B6aDb) -> Unit {
+  self.hook.clear()
+  self.sq.dispose()
+}
+
+/// What the core's statements put in the database between them: `f` answers each `sql.*` the core asks (its
+/// connection's id in `args`), the database handed to it.
+fn B6aDb::set_hook(self : B6aDb, f : (String, base_codec::Json, B6aSql) -> shell::AskResult) -> Unit {
+  self.hook.clear()
+  self.hook.push(f)
+}
+
+fn B6aDb::clear_hook(self : B6aDb) -> Unit {
+  self.hook.clear()
+}
+
+/// The statements' texts the core asked since `ran` was emptied.
+fn B6aDb::texts(self : B6aDb) -> Array[String] {
+  let out : Array[String] = []
+  for r in self.ran {
+    out.push(r.sql)
+  }
+  out
+}
+
+/// A shell over the database for a core on `rt`: every connection it opens is the one connection, closing it closes
+/// nothing.
+fn B6aDb::shell(self : B6aDb, rt : effect::Runtime) -> shell::Shell {
+  let raw = self.raw
+  let ran = self.ran
+  let hook = self.hook
+  shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, _op : String, _a : base_codec::Json, _b : Option[Bytes]) -> Unit { },
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.open" {
+        return shell::AskResult::Ok(base_codec::json_obj([("id", b6a_i(1))]))
+      }
+      if op == "sql.close" {
+        return shell::AskResult::Ok(base_codec::json_null())
+      }
+      if !op.starts_with("sql.") || !present::cj_in(args, "id") {
+        return raw.ask(op, args)
+      }
+      let on = present::cj_with(args, "id", b6a_i(raw.id))
+      let said : Option[B6aRan] = if op == "sql.exec" || op == "sql.run" || op == "sql.all" {
+        let r = B6aRan::{ op, sql: b6a_text(b6a_at(args, "sql")), params: b6a_items(b6a_at(args, "params")), rows: [] }
+        ran.push(r)
+        Some(r)
+      } else {
+        None
+      }
+      let answer = if hook.length() > 0 { (hook[0])(op, on, raw) } else { raw.ask(op, on) }
+      match (said, answer) {
+        (Some(r), shell::AskResult::Ok(base_codec::Json::Arr(rows))) => r.rows = rows
+        _ => ()
+      }
+      answer
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+}
+
+/// What of `ran` wrote (a read and the schema's own looks left out, a version set kept): the host's `writes`.
+fn b6a_writes(ran : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for s in ran {
+    let t = ascii_lower(s.trim())
+    let looks = t.starts_with("select") || b6a_word(t, "pragma user_version") || b6a_word(t, "pragma table_info")
+    if !looks || b6a_version_set(s) {
+      out.push(s)
+    }
+  }
+  out
+}
+
+/// Whether `t` begins with `w` as a word of its own (`\b`).
+fn b6a_word(t : String, w : String) -> Bool {
+  if !t.starts_with(w) {
+    return false
+  }
+  if t.length() == w.length() {
+    return true
+  }
+  let c = t.code_unit_at(w.length())
+  !((c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95)
+}
+
+/// `^PRAGMA user_version\s*=`.
+fn b6a_version_set(s : String) -> Bool {
+  if !s.starts_with("PRAGMA user_version") {
+    return false
+  }
+  s.slice(19, s.length()).trim().starts_with("=")
+}
+
+/// `store::open_account_db` on the database, on a runtime of its own (`l5real.initPionDb`): the statements it ran.
+fn B6aDb::open(self : B6aDb) -> Array[String] {
+  self.ran.clear()
+  let h = b6a_ok(store::open_account_db(self.shell(effect::Runtime::new()), "real", slack_read=Some(slack_read_item)), "open_account_db")
+  b6a_must(!h.read_only, "opened to write")
+  self.texts()
+}
+
+/// What `store`'s opens left to after the first views, made on a handle of its own (`l5real.runDeferredUpgrades`): how
+/// many steps of `chat`'s it took.
+fn B6aDb::deferred(self : B6aDb) -> Int {
+  let db = b6a_ok(sql::Sql::open(self.shell(effect::Runtime::new()), "real"), "open")
+  let _ = store::ensure_chat_indexes_later(db, fn(_name : String) -> Bool { true })
+  let mut chat_steps = 0
+  // (once more after `chat.counts`: some indexes wait for it)
+  for _ in 0..<2 {
+    let mut chat_pos = 0
+    while true {
+      match store::ensure_chat_later_step(db, chat_pos) {
+        Some((next, _)) => {
+          chat_steps += 1
+          chat_pos = next
+        }
+        None => break
+      }
+    }
+    if !db.verified_tables.contains("chat_counts") { let _ = store::maint_chat_counts(db, None) }
+  }
+  let mut pos = 0
+  while true {
+    match store::ensure_log_number_step(db, pos) {
+      Some(next) => pos = next
+      None => break
+    }
+  }
+  while true {
+    match store::slack_said_backfill_step(db, slack_read_item) {
+      Some(_) => ()
+      None => break
+    }
+  }
+  chat_steps
+}
+
+/// `INSERT OR REPLACE` of chat `id` of `ws/st`, as the host's `putChat` puts one (`extra`: one more column, set to 3).
+fn B6aDb::put_chat(self : B6aDb, id : String, json : base_codec::Json, extra : String = "") -> Unit {
+  let q = "INSERT OR REPLACE INTO chat (station, id, archived, ord, last_active, mine, json" + (if extra == "" { "" } else { ", " + extra }) + ") VALUES ('ws/st', ?, 0, 1, 5, 1, ?" + (if extra == "" { "" } else { ", 3" }) + ")"
+  let _ = self.raw.run(q, params=[b6a_s(id), b6a_s(b6a_json(json))])
+}
+
+fn b6a_noop_transport() -> StationTransport {
+  StationTransport::{
+    request_k: fn(_method : String, _path : String, _headers : Array[(String, String)], _body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{}".to_bytes() }))
+    },
+    stream_k: fn(_path : String, _headers : Array[(String, String)], _on_chunk : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(()))
+    },
+  }
+}
+
+/// How many times one request may be asked of a fixture station before it is refused as a loop.
+let B6A_ASKED_MOST : Int = 40
+/// How often a station pings its open event streams (`station/src/api/events.ts` `PING_MS`).
+let B6A_PING_MS : Int = 25000
+/// The most wakes one moment of `advance` takes (a timer set again at the same moment for ever is let be).
+let B6A_WAKES_AT_ONCE_MOST : Int = 1000
+
+/// A core signed in on the database (`budget.open`), and the runtime its clock is.
+struct B6aCore {
+  d : B6aDb
+  mut rt : effect::Runtime
+  mut db : sql::Sql
+  mut core : ClientCore
+  mut started : Bool
+}
+
+/// A core of `workspace` and `station` signed in on `d` (`budget.open`, `openAccount`), its clock started at `start`
+/// where one is said.
+fn B6aCore::new(
+  d : B6aDb,
+  workspace : String,
+  station : String,
+  email : String = "lin@example.com",
+  sub : String = "s1",
+  start : Option[Int64] = None,
+  offset_min : Int = 0,
+) -> B6aCore {
+  let rt = match start {
+    Some(at) => effect::Runtime::new_at(None, at)
+    None => effect::Runtime::new()
+  }
+  let (db, core) = b6a_signed_in(d, rt, workspace, station, email, sub, offset_min)
+  let made = B6aCore::{ d, rt, db, core, started: true }
+  made.flushed()
+  made
+}
+
+/// The core made on the database for `workspace` and `station`, `email` signed in, as a host makes it: a station
+/// linked, its clock words kept.
+fn b6a_signed_in(d : B6aDb, rt : effect::Runtime, workspace : String, station : String, email : String, sub : String, offset_min : Int) -> (sql::Sql, ClientCore) {
+  let db = b6a_ok(store::open_account_db(d.shell(rt), "budget", slack_read=Some(slack_read_item)), "open_account_db").db
+  let core = ClientCore::new(workspace, station, rt, db, b6a_noop_transport(), fn() -> Unit { })
+  core.utc_offset_min = offset_min
+  core.set_viewer(email, sub=sub, role="owner")
+  core.note_station_link(core.station, ConnectionState::Connected)
+  // (times in words kept fresh as every host keeps them as it makes the core: `core.ts` `keepTime`)
+  core.keep_time()
+  core.set_frame_driven(fn() -> Bool { false })
+  (db, core)
+}
+
+/// The core made again on the database (`budget.open` again): the one before stopped, the clock started at `start`
+/// where one is said (else as it was).
+fn B6aCore::open(
+  self : B6aCore,
+  workspace : String,
+  station : String,
+  email : String = "lin@example.com",
+  sub : String = "s1",
+  start : Option[Int64] = None,
+  offset_min : Int = 0,
+) -> Unit {
+  if self.started {
+    self.core.stop()
+  }
+  match start {
+    Some(at) => self.rt = effect::Runtime::new_at(None, at)
+    None => ()
+  }
+  let (db, core) = b6a_signed_in(self.d, self.rt, workspace, station, email, sub, offset_min)
+  self.db = db
+  self.core = core
+  self.started = true
+  self.flushed()
+}
+
+/// The account's deferred transaction committed as each `budget.*` answer is (`core_gate` `scale_rpc.pion`
+/// `ScaleRpc::call`: `flush_soon` before it returns), so a turn after counts only its own writes.
+fn B6aCore::flushed(self : B6aCore) -> Unit {
+  if !self.db.is_closed() {
+    let _ = self.db.flush_soon()
+  }
+}
+
+fn B6aCore::stop(self : B6aCore) -> Unit {
+  if self.started {
+    self.core.stop()
+    self.started = false
+  }
+}
+
+fn b6a_parse(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("b6d1b2a: bad wire JSON " + text + ": " + e)
+  }
+}
+
+/// `msg` handed to the core as the app hands it (`core.wire`), and the turns after it while the app sends nothing: its
+/// answer.
+fn B6aCore::wire(self : B6aCore, msg : base_codec::Json) -> base_codec::Json {
+  let answered = self.core.handle_wire(b6a_json(msg))
+  while self.core.chat_find_turn() {}
+  match answered {
+    Some((text, _)) => b6a_parse(text)
+    None => base_codec::json_null()
+  }
+}
+
+/// A subscription `id` to `topic` (`{topic, …}`) asked.
+fn B6aCore::sub(self : B6aCore, id : Int, topic : base_codec::Json) -> base_codec::Json {
+  self.wire(base_codec::json_obj([("id", b6a_i(id)), ("subscribe", topic)]))
+}
+
+/// The value subscription `id` to `topic` is first answered with.
+fn B6aCore::value(self : B6aCore, id : Int, topic : base_codec::Json) -> base_codec::Json {
+  let f = self.sub(id, topic)
+  b6a_must(present::cj_in(f, "value"), "a value for " + b6a_json(topic) + ": " + b6a_json(f))
+  b6a_at(f, "value")
+}
+
+fn B6aCore::unsub(self : B6aCore, id : Int) -> Unit {
+  let _ = self.wire(base_codec::json_obj([("id", b6a_i(id)), ("unsubscribe", base_codec::json_bool(true))]))
+}
+
+/// Call `name` with `params` as `id`: its answer.
+fn B6aCore::call(self : B6aCore, id : Int, name : String, params : base_codec::Json) -> base_codec::Json {
+  self.wire(base_codec::json_obj([("id", b6a_i(id)), ("call", b6a_s(name)), ("params", params)]))
+}
+
+/// `prefs.set` of `params`, answered `ok`.
+fn B6aCore::prefs(self : B6aCore, id : Int, params : base_codec::Json) -> Unit {
+  let answer = self.call(id, "prefs.set", params)
+  b6a_must(present::cj_in(answer, "ok"), "prefs.set " + b6a_json(params) + ": " + b6a_json(answer))
+}
+
+/// Topic `name`'s subscriptions read again (`core.refreshTopic`): what they were told.
+fn B6aCore::refresh(self : B6aCore, name : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for pair in self.core.refresh_topic_wire(name) {
+    out.push(b6a_parse(pair.0))
+  }
+  out
+}
+
+/// What the runtime's drain tells of a turn where the frame drains nothing (`frame_told`, a core not started): what was
+/// chosen, the device's pages, what changed in still.fail, the passwords, the ways, the lock's draft and pairing, a
+/// station's machine, what was read or told since, this phone's adb and the lock's hint; then the turns a search walks
+/// what was said; the frames sent.
+fn B6aCore::drained(self : B6aCore) -> Array[base_codec::Json] {
+  let core = self.core
+  let every = fn(_topic : protocol::Topic) -> Bool { true }
+  for told in core.choose_touched_refresh(preset_overview=false) {
+    core.refresh_topic_out(told.0, include=told.1)
+  }
+  for name in core.take_device_touched() {
+    core.refresh_topic_out(name, include=every)
+  }
+  let focus = core.take_focus_chats_touched()
+  if focus.length() > 0 {
+    core.refresh_topic_out("chat", include=fn(topic : protocol::Topic) -> Bool { core.chat_topic_matches_focus_targets(topic, focus) })
+  }
+  for told in core.changelog_touched_refresh() {
+    core.refresh_topic_out(told.0, include=told.1)
+  }
+  if core.take_passwords_touched() {
+    core.refresh_topic_out("passwords", include=every)
+    core.refresh_topic_out("chat", include=every)
+  }
+  if core.take_ways_touched() {
+    for name in topics_for_refresh(RefreshCause::WaysChanged) {
+      core.refresh_topic_out(name, include=every)
+    }
+  }
+  if core.take_lock_draft_touched() {
+    core.refresh_topic_out("lockDraft", include=every)
+  }
+  let (pair_prompts, pair_lock) = core.take_pair_touched()
+  if pair_prompts {
+    core.refresh_topic_out("lockPrompts", include=every)
+  }
+  if pair_lock {
+    core.refresh_topic_out("lock", include=every)
+    core.refresh_topic_out("rigs", include=every)
+    core.adb_lock_changed()
+  }
+  for told in core.host_touched_scoped() {
+    core.refresh_topic_out(told.0, include=told.1)
+  }
+  for told in core.touched_refresh() {
+    core.refresh_topic_out(told.0, include=told.1)
+  }
+  for name in core.dirty_page_names() {
+    for pair in core.refresh_dirty_pages(name) {
+      let (json, bytes) = core.encode_sub_event(pair.0, pair.1)
+      core.emit_wire_out(json, bytes=bytes)
+    }
+  }
+  if core.take_adb_touched() {
+    core.refresh_topic_out("adbShare", include=every)
+    core.refresh_topic_out("adbCard", include=every)
+  }
+  // (the wakes after it, the app sending nothing: the messages a search looks for walked to their end, its page said
+  // again, `core_runtime` `on_wake_now`)
+  while core.search_said_turn() {}
+  let frames : Array[base_codec::Json] = []
+  for item in core.drain_pending_wire_events() {
+    frames.push(b6a_parse(item.0))
+  }
+  frames
+}
+
+/// `ms` passing as the runtime's wakes take it (`budget.advance`): what is due fires, and the drain tells what it
+/// changed then, wake by wake.
+fn B6aCore::advance(self : B6aCore, ms : Int) -> Array[base_codec::Json] {
+  let rt = self.rt
+  let until = rt.now() + ms.to_int64()
+  let frames : Array[base_codec::Json] = []
+  let mut same = 0
+  let mut was = rt.now()
+  while same < B6A_WAKES_AT_ONCE_MOST {
+    match rt.next_timer() {
+      Some(at) if at <= until => {
+        rt.advance(if at > rt.now() { (at - rt.now()).to_int() } else { 0 })
+        for f in self.drained() {
+          frames.push(f)
+        }
+        same = if rt.now() == was { same + 1 } else { 0 }
+        was = rt.now()
+      }
+      _ => break
+    }
+  }
+  rt.advance((until - rt.now()).to_int())
+  for f in self.drained() {
+    frames.push(f)
+  }
+  self.flushed()
+  frames
+}
+
+/// The cloud's view of the workspace committed (`budget.cloudWorkspace`): the frames it told, or why it was refused.
+fn B6aCore::cloud_workspace(self : B6aCore, view : base_codec::Json) -> Result[Array[base_codec::Json], String] {
+  let told = self.cloud_workspace_told(view)
+  self.flushed()
+  told
+}
+
+fn B6aCore::cloud_workspace_told(self : B6aCore, view : base_codec::Json) -> Result[Array[base_codec::Json], String] {
+  let parsed = match parse_cloud_workspace_strict(view, self.core.workspace) {
+    Ok(ws) => ws
+    Err(e) => return Err(e)
+  }
+  match self.core.commit_cloud_workspace(parsed) {
+    Ok(true) => {
+      // (what the runtime reads again as a workspace's view is committed: `core_runtime` `cloud_wiring.pion`)
+      for told in cloud_committed_refresh(parsed.id) {
+        self.core.refresh_topic_out(told.0, include=told.1)
+      }
+      Ok(self.drained())
+    }
+    Ok(false) => Err("workspace commit skipped")
+    Err(e) => Err(e)
+  }
+}
+
+/// The station's chats said as a snapshot (`budget.snapshot`).
+fn B6aCore::snapshot(self : B6aCore, chats : Array[base_codec::Json]) -> Unit {
+  let _ = b6a_ok(self.core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr(chats))])), "snapshot")
+  self.flushed()
+}
+
+/// Thread `thread`'s entries as the station read them, as far as `last` (`budget.entries`, quiet).
+fn B6aCore::entries(self : B6aCore, thread : Int, last : Int, entries : Array[base_codec::Json]) -> Unit {
+  let payload = base_codec::json_obj([("thread", b6a_i(thread)), ("last", b6a_i(last)), ("entries", base_codec::json_arr(entries))])
+  let _ = b6a_ok(self.core.events.apply_thread_entries(thread, payload, quiet=true), "entries")
+  self.flushed()
+}
+
+/// Event `name` of the core's own station told with `body` (`budget.stationEvent`): the frames it told.
+fn B6aCore::station_event(self : B6aCore, name : String, body : base_codec::Json) -> Array[base_codec::Json] {
+  let _ = b6a_ok(self.core.events.apply_sse_batch([wire::Event::{ id: None, name, data: b6a_json(body) }]), "event " + name)
+  let frames = self.drained()
+  self.flushed()
+  frames
+}
+
+/// Station `station`'s link said `state` (`online`, `reconnecting`, else offline: `budget.link`).
+fn B6aCore::link(self : B6aCore, station : String, state : String) -> Unit {
+  let said = match state {
+    "online" => ConnectionState::Connected
+    "reconnecting" => ConnectionState::Reconnecting(1000)
+    _ => ConnectionState::Disconnected("offline")
+  }
+  self.core.note_station_link(station, said)
+  self.flushed()
+}
+
+/// A fixture station `station` of `workspace` attached, answering each path of `replies` with its body
+/// (`budget.stationReplies`): a GET by its path whole, or without its query; anything else not found. Its event stream
+/// kept open and pinged as a station keeps it.
+fn B6aCore::station_replies(self : B6aCore, station : String, workspace : String, replies : Array[(String, base_codec::Json)]) -> Unit {
+  let said : Map[String, Bytes] = Map::new()
+  for r in replies {
+    said.set(r.0, b6a_json(r.1).to_bytes())
+  }
+  let asked : Map[String, Int] = Map::new()
+  let rt = self.rt
+  let transport = StationTransport::{
+    request_k: fn(method : String, path : String, _headers : Array[(String, String)], _body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      let key = method + " " + path
+      let n = asked.get(key).unwrap_or(0) + 1
+      asked.set(key, n)
+      // (the same request asked over and over in one turn of the clock: refused, so a loop never hangs)
+      if n > B6A_ASKED_MOST {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{}".to_bytes() }))
+        return
+      }
+      let body = match said.get(key) {
+        Some(b) => Some(b)
+        None => if method != "GET" { None } else {
+          match said.get(path) {
+            Some(exact) => Some(exact)
+            None =>
+            match said.get(path.split("&asOf=")[0]) {
+              Some(workload) => Some(workload)
+              None =>
+              match said.get(path.split("&compact=")[0]) {
+                Some(pace) => Some(pace)
+                None => said.get(path.split("?")[0])
+              }
+            }
+          }
+        }
+      }
+      k(effect::Exit::Succeeded(match body {
+        Some(bytes) => HttpReply::{ status: 200, headers: [], body: bytes }
+        None => HttpReply::{ status: 404, headers: [], body: "{}".to_bytes() }
+      }))
+    },
+    stream_k: fn(path : String, _headers : Array[(String, String)], chunk : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      match said.get(path) {
+        Some(bytes) => chunk(bytes)
+        None => ()
+      }
+      // (a station keeps its event stream open, pinging it; it ends only as the link goes)
+      if path.starts_with("/events") {
+        b6a_keepalive(rt, chunk)
+      } else {
+        k(effect::Exit::Succeeded(()))
+      }
+    },
+  }
+  self.core.attach_station_transport(station, transport, workspace=workspace)
+  self.core.note_station_link(station, ConnectionState::Connected)
+  self.flushed()
+}
+
+/// A fixture station's open event stream pinged as a station pings it, so a stream silent past the core's
+/// `STREAM_IDLE_MS` is never let go as a link gone.
+fn b6a_keepalive(rt : effect::Runtime, chunk : (Bytes) -> Unit) -> Unit {
+  rt.after_with(B6A_PING_MS, fn() -> Unit {
+    chunk(": ping\n\n".to_bytes())
+    b6a_keepalive(rt, chunk)
+  }, true, "fixture:ping")
+}
+
+/// The accounts' list of what is kept (`l5real.kept`, `profiles`, in `lang`): a core of its own on the database, its
+/// clock stood still.
+fn B6aDb::kept_profiles(self : B6aDb, lang : String) -> base_codec::Json {
+  let rt = effect::Runtime::live(fn() -> Int64 { 1796990400000L })
+  let db = b6a_ok(store::open_account_db(self.shell(rt), "real", slack_read=Some(slack_read_item)), "open_account_db").db
+  let core = ClientCore::new("ws", "ws/st", rt, db, b6a_noop_transport(), fn() -> Unit { })
+  let value = b6a_ok(views::project_profiles(db, "ws", present::fm_served, lang=lang, keep_rows=true, decorate=Some(fn(p : base_codec::Json) -> base_codec::Json {
+    present::profile_kept(p, lang)
+  })), "profiles")
+  core.stop()
+  value
+}
+
+/// The cloud's view of the account (`account_doc` `me`): `email` in each of `workspaces` with `role`.
+fn B6aDb::put_me(self : B6aDb, workspaces : Array[String], role : String = "owner", named : Bool = false, email : String = "lin@example.com") -> Unit {
+  let list : Array[base_codec::Json] = []
+  for ws in workspaces {
+    list.push(base_codec::json_obj(if named { [("id", b6a_s(ws)), ("name", b6a_s(ws)), ("role", b6a_s(role))] } else { [("id", b6a_s(ws)), ("role", b6a_s(role))] }))
+  }
+  let me = base_codec::json_obj([("user", base_codec::json_obj([("sub", b6a_s("s1")), ("email", b6a_s(email))])), ("workspaces", base_codec::json_arr(list))])
+  let _ = self.raw.run("INSERT INTO account_doc(name,json) VALUES ('me',?)", params=[b6a_s(b6a_json(me))])
+}
+
+fn B6aDb::put_workspace(self : B6aDb, id : String, view : base_codec::Json) -> Unit {
+  let _ = self.raw.run("INSERT INTO workspace(id,json) VALUES (?,?)", params=[b6a_s(id), b6a_s(b6a_json(view))])
+}
+
+fn B6aDb::put_overview(self : B6aDb, address : String, overview : base_codec::Json, replace : Bool = false) -> Unit {
+  let _ = self.raw.run((if replace { "INSERT OR REPLACE" } else { "INSERT" }) + " INTO station(address,kind,json) VALUES (?,'overview',?)", params=[b6a_s(address), b6a_s(b6a_json(overview))])
+}
+
+/// The texts of `ran` that ran a read (`sql.all`), with what each gave.
+fn B6aDb::reads(self : B6aDb) -> Array[B6aRan] {
+  let out : Array[B6aRan] = []
+  for r in self.ran {
+    if r.op == "sql.all" {
+      out.push(r)
+    }
+  }
+  out
+}
+
+/// Whether `w` stands in `s` as a word of its own (`\bw\b`).
+fn b6a_has_word(s : String, w : String) -> Bool {
+  let mut from = 0
+  while from <= s.length() - w.length() {
+    let rest = s.slice(from, s.length())
+    let at = rest.index_of(w)
+    if at < 0 {
+      return false
+    }
+    let i = from + at
+    let before_ok = i == 0 || !b6a_word_unit(s.code_unit_at(i - 1))
+    let end = i + w.length()
+    let after_ok = end >= s.length() || !b6a_word_unit(s.code_unit_at(end))
+    if before_ok && after_ok {
+      return true
+    }
+    from = i + 1
+  }
+  false
+}
+
+fn b6a_word_unit(c : Int) -> Bool {
+  (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95
+}
+
+/// The statements of `ran` from `mark` on.
+fn B6aDb::since(self : B6aDb, mark : Int) -> Array[B6aRan] {
+  let out : Array[B6aRan] = []
+  for i in mark..<self.ran.length() {
+    out.push(self.ran[i])
+  }
+  out
+}
+
+/// How many reads (`sql.all`) of `ran` say `what`.
+fn B6aDb::reads_saying(self : B6aDb, what : String) -> Int {
+  let mut n = 0
+  for r in self.reads() {
+    if r.sql.contains(what) {
+      n += 1
+    }
+  }
+  n
+}
+
+/// The reads (`sql.all`) of `ran` from `mark` on.
+fn B6aDb::reads_since(self : B6aDb, mark : Int) -> Array[B6aRan] {
+  let out : Array[B6aRan] = []
+  for r in self.since(mark) {
+    if r.op == "sql.all" {
+      out.push(r)
+    }
+  }
+  out
+}
+
+/// The ids of `frames`, in order.
+fn b6a_ids(frames : Array[base_codec::Json]) -> Array[Int] {
+  let out : Array[Int] = []
+  for f in frames {
+    out.push(b6a_id(f))
+  }
+  out
+}
+
+/// `xs` sorted.
+fn b6a_sorted(xs : Array[Int]) -> Array[Int] {
+  let out = xs.copy()
+  out.sort()
+  out
+}
+
+/// The item of `items` whose `k` says `v`, null where none does.
+fn b6a_find(items : base_codec::Json, k : String, v : String) -> base_codec::Json {
+  for x in b6a_items(items) {
+    match b6a_at(x, k) {
+      base_codec::Json::Str(s) if s == v => return x
+      _ => ()
+    }
+  }
+  base_codec::json_null()
+}
+
+/// The first column of each row of `q`, as JSON.
+fn B6aSql::col(self : B6aSql, q : String) -> String {
+  let out : Array[base_codec::Json] = []
+  for r in self.all(q) {
+    out.push(b6a_ix(r, 0))
+  }
+  b6a_json(base_codec::json_arr(out))
+}

@@ -16,7 +16,7 @@ let PID : String = "acme.claims"
 let PID_MEMBERS : Array[String] = ["alice@example.com", "bob@example.com", "owner@example.com"]
 
 fn pid_viewer(ws : String, email : String, role : String, sub : String = "sub_1") -> host_mesh::Viewer {
-  host_mesh::Viewer::{ sub, email, name: "", role, workspace: ws, device: "d", home: true, lock_base: None, lock_proof: None }
+  host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub, email, name: "", role, workspace: ws, device: "d", home: true, lock_base: None, lock_proof: None }
 }
 
 fn pid_ask(db : sql_db::Db, v : host_mesh::Viewer, verb : String, body : String) -> (Int, Bool) {
@@ -58,10 +58,12 @@ fn pid_reverted(db : sql_db::Db, key : String) -> Bool {
 fn pid_start(tag : String) -> (sql_db::Db, String) {
   let data = station_sys::tmpdir() + "/host-sessions-plugin-identity-" + tag + "-" + clock_monotonic_us().to_string()
   pcx_ck(station_sys::mkdir_p(data), "data")
+  pcx_ck(station_sys::write_file_atomic(data + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}]}".to_bytes(), 384), "seed profile config")
   (pcp_db(""), data)
 }
 
-test "claimed identity (1): a claim with the plugin's grant missing is an external user's still" {
+test "claimed identity (1): a claim with the plugin's grant missing is an external user's still" (w : World) {
+  station_sys::set_world(w)
   let (db, data) = pid_start("ungranted")
   let ws = "ws_id1"
   pcx_ck(station_store::claim_plugin_identity(db, ws, PID, "alice", "alice@example.com", 1L) is Ok(_), "a row there")
@@ -71,7 +73,8 @@ test "claimed identity (1): a claim with the plugin's grant missing is an extern
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "claimed identity (2): only a signed-in member claims, for themselves; nobody claims or lets go for another" {
+test "claimed identity (2): only a signed-in member claims, for themselves; nobody claims or lets go for another" (w : World) {
+  station_sys::set_world(w)
   let (db, data) = pid_start("door")
   let ws = "ws_id2"
   let alice = pid_viewer(ws, "Alice@example.com", "member")
@@ -102,7 +105,8 @@ test "claimed identity (2): only a signed-in member claims, for themselves; nobo
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "claimed identity (3, 4): a claimed user is that member, apart from the channel's others; the claim or the grant gone, nobody at once" {
+test "claimed identity (3, 4): a claimed user is that member, apart from the channel's others; the claim or the grant gone, nobody at once" (w : World) {
+  station_sys::set_world(w)
   let (db, data) = pid_start("claimed")
   let ws = "ws_id3"
   let _ = station_store::open_plugin_identities(ws, [PID], PID_MEMBERS)
@@ -115,13 +119,13 @@ test "claimed identity (3, 4): a claimed user is that member, apart from the cha
   pcx_ck(author == "alice@example.com" && key != eve, "alice, in a chat of her own")
   let row = match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => panic("row") }
   pcx_ck(!is_external_plugin_session(db, key) && session_person(db, row) == "alice@example.com" && pid_vault(db, ws, key) && !devices_refused_external(db, key, "device_use"), "a member's chat")
-  pcx_ck(pcx_text(db, "SELECT channel || ' ' || thread_ts AS v FROM threads WHERE home='" + key + "'") == "room-1 @alice/alice@example.com", "its thread answers in the same channel")
+  pcx_ck(pcx_text(db, "SELECT t.channel || ' ' || t.thread_ts AS v FROM threads t JOIN thread_sessions m ON m.thread = t.id WHERE m.session='" + key + "'") == "room-1 @alice/alice@example.com", "its thread answers in the same channel")
   // (nothing eve writes ever comes to it)
   let (again, _) = pid_says(db, data, ws, "eve", "p-3")
   pcx_ck(again == eve && pcx_count(db, "SELECT COUNT(*) AS n FROM deliveries WHERE session='" + key + "'") == 1L, "eve stays in hers")
   // (another member's chat that joins alice's thread is not alice's)
   let _ = db.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('c-bob','chat','c-bob','bob@example.com','claude','cc','/w','t-bob',0,0,?1)", [base_codec::json_str(ws)])
-  let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES((SELECT id FROM threads WHERE home=?1),'c-bob',?2,0)", [base_codec::json_str(key), base_codec::json_str("plugin:" + PID)])
+  let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES((SELECT thread FROM thread_sessions WHERE session=?1),'c-bob',?2,0)", [base_codec::json_str(key), base_codec::json_str("plugin:" + PID)])
   pcx_ck(is_external_plugin_session(db, "c-bob"), "external for bob's")
   pcx_ck(!pid_reverted(db, key) && !pid_reverted(db, eve), "nothing to end")
   // (alice off the workspace's lock, the grant taken back, the claim let go: each alone makes it nobody's at once)
@@ -194,7 +198,8 @@ test "plugin identity: a uid is a member's only while the plugin may claim, the 
   db.close()
 }
 
-test "claimed identity: as it goes, the turn, the process, the wait and every job of her chat end, and nothing of another's" {
+test "claimed identity: as it goes, the turn, the process, the wait and every job of her chat end, and nothing of another's" (w : World) {
+  station_sys::set_world(w)
   let (_, data) = pid_start("ended")
   let store = match station_store::Store::open(data + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
@@ -210,7 +215,7 @@ test "claimed identity: as it goes, the turn, the process, the wait and every jo
   // (a directory whose name is the mark a process with no tools carries in its signature: judged by the process, not by words)
   let warm = fn(no_local : Bool) -> WarmRunner {
     let opened : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(1)
-    WarmRunner::{ id: "r", stamp: "t", signature: "[\"/w/no-local-tools\"]", box: match opened { Ok(b) => b; Err(e) => panic(e) }, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, no_local_tools: no_local, lease: None }
+    WarmRunner::{ id: "r", stamp: "t", signature: "[\"/w/no-local-tools\"]", box: match opened { Ok(b) => b; Err(e) => panic(e) }, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: no_local, lease: None }
   }
   let job = fn(id : String, key : String) {
     let j = stored_job(station_store::JobRecord::{ id, session_key: key, name: id, command: "true", cwd: "/", port: None, token: "t-" + id, state: "running", pgid: None, exit_code: None, started_at: 1L, ended_at: None, restarts: 0L, log: "/dev/null", watch: true, queued: None, screen: None, size: None, small: None, ran_at: None })

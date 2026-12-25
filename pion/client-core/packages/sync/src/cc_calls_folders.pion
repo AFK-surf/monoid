@@ -1,0 +1,253 @@
+// Personal folder writes commit locally before the per-station lanes carry their union.
+import "base_codec" as b
+import "i18n"
+import "present"
+import "protocol"
+import "sql"
+import "store"
+import "views"
+import "ws_records"
+
+fn is_folder_call(name : String) -> Bool {
+  name == "folder.create" || name == "folder.update" || name == "folder.delete" || name == "folder.reorder" ||
+  name == "folders.organizePlan" || name == "folders.organizeApply" || name == "folders.organizeUndo"
+}
+
+fn folder_versioned(value : b::Json,old : b::Json,now : Int64) -> b::Json {
+  j_set_field(j_set_field(value,"rev",b::json_int64(j_opt_int64(old,"rev").unwrap_or(0L)+1L)),"updatedAt",b::json_int64(now))
+}
+
+fn live_folder(doc : b::Json,fid : String) -> Bool {
+  let row = shared_field(shared_field(doc,"folders"),fid)
+  j_has(row,"name") && !j_bool(row,"gone")
+}
+
+fn has_live_folder(doc : b::Json) -> Bool {
+  if shared_field(doc,"folders") is Obj(rows) {
+    for pair in rows {
+      if j_has(pair.1,"name") && !j_bool(pair.1,"gone") { return true }
+    }
+  }
+  false
+}
+
+fn folder_create_allowed(doc : b::Json) -> Bool {
+  let mut count = 0
+  if shared_field(doc,"folders") is Obj(rows) {
+    for pair in rows {
+      if !j_bool(pair.1,"gone") { count += 1 }
+      if count >= 200 { return false }
+    }
+  }
+  true
+}
+
+/// `list`'s keys. (Never `Array[b::Json]::contains`: it tells two strings apart by their kind alone.)
+fn folder_keys(list : Array[b::Json]) -> Array[String] {
+  let out : Array[String] = []
+  for item in list { if item is Str(k) { out.push(k) } }
+  out
+}
+
+/// `list` with the keys of `natural` up to `anchor` (it too) it does not hold put after: the natural prefix a first
+/// drop beside `anchor` freezes, so what is moved lands beside it. As it is where it holds `anchor` already.
+fn folder_frozen(list : Array[b::Json],anchor : String,natural : () -> Array[String]) -> Array[b::Json] {
+  let keys = folder_keys(list)
+  if anchor == "" || keys.contains(anchor) { return list }
+  let out = list.copy()
+  for next in natural() {
+    if !keys.contains(next) {
+      keys.push(next)
+      out.push(b::json_str(next))
+    }
+    if next == anchor { break }
+  }
+  out
+}
+
+fn folder_place(list : Array[b::Json],key : String,place : b::Json,insert : Bool) -> b::Json {
+  let before = j_str(place,"before")
+  let after = j_str(place,"after")
+  let aliases = folder_keys(present::cj_arr(place,"aliases"))
+  let out : Array[b::Json] = []
+  let mut put = false
+  if insert && (j_str(place,"at") == "first" || (before == "" && after == "")) {
+    out.push(b::json_str(key))
+    put = true
+  }
+  for item in list {
+    guard item is Str(k) && k != key && !aliases.contains(k) else { continue }
+    if insert && !put && k == before { out.push(b::json_str(key)); put = true }
+    out.push(item)
+    if insert && !put && k == after { out.push(b::json_str(key)); put = true }
+  }
+  if insert && !put { out.push(b::json_str(key)) }
+  b::json_arr(out)
+}
+
+/// A refused folder call's error: `field` of what was asked is not what it may be.
+fn folder_refused(lang : String,field : String) -> protocol::CoreError {
+  invalid_params(i18n::tr(lang,"core-misc.params.invalid",[("error",field)]))
+}
+
+/// A folder asked of that is gone (deleted here or on another device), or never was.
+fn folder_missing(lang : String) -> protocol::CoreError {
+  invalid_params(i18n::tr(lang,"core-misc.folders.missing",[]))
+}
+
+/// The personal Arc top's keys as it shows them now (`views::personal_arc`, `views::arc_groups`): a pinned chat as
+/// `station/id`, a folder as `folder:<id>`, in their order.
+fn ClientCore::personal_top_natural(self : ClientCore,ws : String) -> Array[String] {
+  let topic = protocol::Topic::{name:"chats",params:[("scope",b::json_str(ws)),("groupBy",b::json_str("arc"))]}
+  let out : Array[String] = []
+  if self.answer_chats_topic(0L,topic,self.own_topic_host(),window=Some(views::ARC_TOP_MOST)) is Some(protocol::CoreEvent::Value(_,v,_)) {
+    for g in present::cj_arr(v,"groups") {
+      let k = present::cj_string(g,"key").unwrap_or("")
+      if k.starts_with("pin:") { out.push(k.slice(4,k.length())) } else if k.starts_with("folder:") { out.push(k) }
+    }
+  }
+  out
+}
+
+fn ClientCore::folder_order_moved(self : ClientCore,ws : String,order : b::Json,key : String,target : String,place : b::Json,insert : Bool) -> b::Json {
+  let before = j_str(place,"before")
+  let anchor = if before != "" { before } else { j_str(place,"after") }
+  let kept = present::cj_arr(order,"top")
+  // (the top's natural prefix up to the anchor frozen too, as a folder's is below: else what is moved goes first)
+  let head = if target == "" && insert { folder_frozen(kept,anchor,fn() { self.personal_top_natural(ws) }) } else { kept }
+  let top = folder_place(head,key,place,insert && target == "")
+  let by = shared_field(order,"byFolder")
+  let groups : Array[(String,b::Json)] = []
+  if by is Obj(rows) {
+    for pair in rows {
+      let fid = pair.0
+      if fid != target && pair.1 is Arr(entries) {
+        let next = folder_place(entries,key,place,false)
+        if next is Arr(xs) && xs.length() > 0 { groups.push((fid,next)) }
+      }
+    }
+  }
+  if target != "" && insert {
+    // Freeze just the natural prefix up to the anchor on the first manual drag.
+    let list = folder_frozen(present::cj_arr(by,target),anchor,fn() { self.folder_natural(ws,target,personal=true) })
+    groups.push((target,folder_place(list,key,place,true)))
+  }
+  b::json_obj([("top",top),("byFolder",b::json_obj(groups))])
+}
+
+fn ClientCore::write_folder_order(self : ClientCore,ws : String,order : b::Json) -> Option[b::Json] {
+  let old = shared_field(self.folder_doc(ws),"order")
+  let versioned = folder_versioned(order,old,self.choose_now())
+  self.folder_take(ws,b::json_obj([("folders",b::json_obj([])),("order",versioned)]))
+}
+
+fn ClientCore::call_folder(self : ClientCore,id : Int64,name : String,p : b::Json) -> Option[protocol::CoreEvent] {
+  let ws = j_opt_str(p,"scope").unwrap_or(j_str(p,"workspace"))
+  let bad = fn(field : String) { Some(protocol::CoreEvent::Err(id,folder_refused(self.lang,field))) }
+  if !self.choose_ws_held(ws) { return bad("scope") }
+  self.activate_folders(ws)
+  if name == "folders.organizePlan" || name == "folders.organizeApply" || name == "folders.organizeUndo" { return self.call_folder_organize(id,name,ws,p) }
+  let doc = self.folder_doc_now(ws)
+  if name == "folder.reorder" {
+    let old = shared_field(doc,"order")
+    let mut order = if old is Obj(_) { old } else { b::json_obj([]) }
+    if j_has(p,"move") {
+      let target = j_str(p,"folder")
+      if target != "" && !ws_records::folder_id(target) { return bad("folder") }
+      if target != "" && !live_folder(doc,target) { return Some(protocol::CoreEvent::Err(id,folder_missing(self.lang))) }
+      order = self.folder_order_moved(ws,old,j_str(p,"move"),target,p,true)
+    } else {
+      if !j_has(p,"top") && !j_has(p,"byFolder") { return bad("order") }
+      for field in ["top","byFolder"] { if let Some(x) = b::json_get(p,field) { order = j_set_field(order,field,x) } }
+    }
+    if self.write_folder_order(ws,order).is_none() { return bad("order") }
+    self.folders_carry_all(ws,None)
+    return Some(protocol::CoreEvent::Ok(id,b::json_obj([("ok",b::json_bool(true))]),None))
+  }
+  let create = name == "folder.create"
+  let fid = if create && !j_has(p,"id") { "f_" + b::hex_encode(self.db.shell.random(12)) } else { j_str(p,"id") }
+  let rows = shared_field(doc,"folders")
+  if !ws_records::folder_id(fid) || (create && j_has(rows,fid)) { return bad("id") }
+  if !create && !live_folder(doc,fid) { return Some(protocol::CoreEvent::Err(id,folder_missing(self.lang))) }
+  if create && !folder_create_allowed(doc) { return Some(protocol::CoreEvent::Err(id,invalid_params(i18n::tr(self.lang,"core-misc.folders.limit",[])))) }
+  let old = shared_field(rows,fid)
+  let mut row = if create { b::json_obj([("id",b::json_str(fid))]) } else { old }
+  if name == "folder.delete" {
+    row = b::json_obj([("id",b::json_str(fid)),("gone",b::json_bool(true))])
+  } else {
+    for field in ["name","prompt","refs","icon"] {
+      if let Some(x) = b::json_get(p,field) {
+        row = if x is Null { present::cj_without(row,field) } else { j_set_field(row,field,x) }
+      }
+    }
+  }
+  let patch = b::json_obj([("folders",b::json_obj([(fid,folder_versioned(row,old,self.choose_now()))]))])
+  guard self.folder_take(ws,patch) is Some(_) else { return bad("folder") }
+  self.folders_carry_all(ws,None)
+  Some(protocol::CoreEvent::Ok(id,b::json_obj([("id",b::json_str(fid)),("ok",b::json_bool(true))]),None))
+}
+
+/// Chat `session` of `st` (`p`'s thread first) as an order names it (`folder_chat_key_of`, `manual_at`): its row's id,
+/// else as asked; and every other key it may have been kept under (its session, client key, as asked), each
+/// `station/…`, let go of as it is put.
+fn ClientCore::folder_pin_keys(self : ClientCore,st : String,session : String,p : b::Json) -> (String,Array[String]) {
+  let by_key = fn() {
+    match store::get_chat_by_key(self.db,st,0,session) {
+      sql::SqlResult::Ok(Some(r)) => Some(r)
+      _ => match store::get_chat_by_session(self.db,st,session) { sql::SqlResult::Ok(r) => r; _ => None }
+    }
+  }
+  let found = match j_opt_int64(p,"thread") {
+    Some(t) => match store::get_chat_by_thread(self.db,st,t.to_int()) { sql::SqlResult::Ok(Some(r)) => Some(r); _ => by_key() }
+    None => by_key()
+  }
+  let names = [session]
+  let mut canon = session
+  if found is Some(r) {
+    canon = r.id
+    if b::json_parse(r.json) is b::JsonParseResult::Ok(row) {
+      for f in ["session","clientKey"] { if j_opt_str(row,f) is Some(k) { names.push(k) } }
+    }
+  }
+  let aliases : Array[String] = []
+  for n in names {
+    let k = st + "/" + n
+    if n != "" && n != canon && !aliases.contains(k) { aliases.push(k) }
+  }
+  (canon,aliases)
+}
+
+/// `place` as asked (none: first), with `aliases` among what it takes out.
+fn folder_pin_place(place : b::Json,aliases : Array[String]) -> b::Json {
+  let base = if place is Obj(_) { place } else { b::json_obj([]) }
+  if aliases.length() == 0 { return base }
+  let all = folder_keys(present::cj_arr(base,"aliases"))
+  for a in aliases { if !all.contains(a) { all.push(a) } }
+  let out : Array[b::Json] = []
+  for a in all { out.push(b::json_str(a)) }
+  j_set_field(base,"aliases",b::json_arr(out))
+}
+
+// Revert only the order this request wrote. An intervening reorder owns its own revision.
+fn ClientCore::call_folder_pin(self : ClientCore,id : Int64,st : String,session : String,p : b::Json,req : OpRequest) -> Option[protocol::CoreEvent] {
+  let ws = choose_scope_of(st)
+  let fid = j_str(p,"folder")
+  if fid != "" { self.activate_folders(ws) }
+  let doc = self.folder_doc_now(ws)
+  if fid != "" && !self.folders_enabled(st) {
+    return Some(protocol::CoreEvent::Err(id,invalid_params(i18n::tr(self.lang,"core-misc.folders.station_unsupported",[]))))
+  }
+  if fid != "" && !live_folder(doc,fid) { return Some(protocol::CoreEvent::Err(id,folder_missing(self.lang))) }
+  let previous = shared_field(doc,"order")
+  let (canon,aliases) = self.folder_pin_keys(st,session,p)
+  let place = folder_pin_place(shared_field(p,"place"),aliases)
+  let order = self.folder_order_moved(ws,previous,st + "/" + canon,fid,place,req.method == "PUT")
+  guard self.write_folder_order(ws,order) is Some(saved) else { return Some(protocol::CoreEvent::Err(id,folder_refused(self.lang,"place"))) }
+  let end = fn(ok : Bool) {
+    if !ok && present::cj_eq(shared_field(self.folder_doc(ws),"order"),shared_field(saved,"order")) {
+      let _ = self.write_folder_order(ws,if previous is Obj(_) { previous } else { b::json_obj([]) })
+    }
+    self.folders_carry_all(ws,None)
+  }
+  self.call_overlay_op(id,"chat.pin",req,st,session,folder_end=Some(end))
+}

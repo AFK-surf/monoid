@@ -4,29 +4,33 @@
 import { existsSync, lstatSync, readdirSync, readlinkSync, unlinkSync } from "node:fs";
 import { lstat, readdir, realpath, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, sep } from "node:path";
+import { basename, delimiter, dirname, join, sep } from "node:path";
 import { type Lang, tr } from "../ops/i18n.ts";
 import { wall } from "../ops/fibers.ts";
 import { endCommand, startCommand } from "../ops/processes.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
 import { type Found as PlatformFound, type NodeBuild, platform } from "../platform/index.ts";
+import { isQoder, QODER } from "../agents/qoder.ts";
 import { RUNTIME_KINDS, runtimeLabel, type RuntimeKind } from "../agents/runtime.ts";
 
 /// The environment commands run in: the station's own (its PATH says where the runtimes are).
 export type Env = Record<string, string | undefined>;
 
-export type Kind = "station" | Exclude<RuntimeKind, "acp" | "mar">;
-export const RUNTIMES = RUNTIME_KINDS.filter((runtime) => runtime !== "acp" && runtime !== "mar");
+export type Kind = "station" | keyof typeof QODER | Exclude<RuntimeKind, "acp" | "mar">;
+export { isQoder };
+export const RUNTIMES: Exclude<Kind, "station">[] = [...RUNTIME_KINDS.filter((runtime) => runtime !== "acp" && runtime !== "mar"), "qoder", "qodercn"];
 export const KINDS: Kind[] = ["station", ...RUNTIMES];
 
-export const kindName = (k: Kind) => (k === "station" ? "Station" : runtimeLabel(k));
-export const kindCommand = (k: Kind) => (k === "station" ? "stillfail-station" : k === "kiro" ? "kiro-cli" : k);
+export const kindName = (k: Kind) => (k === "station" ? "Station" : isQoder(k) ? QODER[k].name : runtimeLabel(k));
+export const kindCommand = (k: Kind) => (k === "station" ? "stillfail-station" : isQoder(k) ? QODER[k].command : k === "kiro" ? "kiro-cli" : k === "vibe" ? "vibe-acp" : k);
 /// Where the latest is said: the npm registry's latest of the runtime's package (none for Devin: its manifest says it,
 /// DEVIN_MANIFEST).
-export const kindPackage = (k: Kind) => (k === "claude" ? "@anthropic-ai/claude-code" : k === "codex" ? "@openai/codex" : k === "dsh" ? "@deepseek-ai/dsh" : k === "grok" ? "@xai-official/grok" : k === "cursor" ? "@cursor/sdk" : k === "copilot" ? "@microsoft/copilot-sdk" : k === "pi" ? "@earendil-works/pi-coding-agent" : "");
+export const kindPackage = (k: Kind) => (isQoder(k) ? QODER[k].pkg : k === "claude" ? "@anthropic-ai/claude-code" : k === "codex" ? "@openai/codex" : k === "dsh" ? "@deepseek-ai/dsh" : k === "grok" ? "@xai-official/grok" : k === "cursor" ? "@cursor/sdk" : k === "copilot" ? "@microsoft/copilot-sdk" : k === "pi" ? "@earendil-works/pi-coding-agent" : "");
 
 /// Where fx's installer reads its latest version (`v0.0.20`).
 export const FX_LATEST = "https://releases.fx.sh/latest.txt";
+/// Where Mistral Vibe's latest version is read from PyPI (`mistral-vibe`).
+export const VIBE_LATEST = "https://pypi.org/pypi/mistral-vibe/json";
 
 /// Whether `fx status --json` printed (`stdout`) is Vercel's fx: another `fx` (a JSON viewer of the same name) says no
 /// status of fx's.
@@ -57,51 +61,117 @@ export const DEVIN_MANIFEST = "https://static.devin.ai/cli/current/manifest.json
 export type How = { program: string; args: string[]; node?: OwnNode; noUpdate?: number };
 
 /// A Node as nodejs.org builds it, for what npm installs where the machine has none (as Zed does for its language
-/// servers): `version` (the one the station runs on), unpacked at `at` (<data>/node/<dist>), its commands in `bin`.
-/// Nothing of the person's is touched: `bin` goes last on the station's own PATH (putOwnNodes), which what the station
-/// starts takes; its npm installs a runtime into it (`--prefix` it), and the runtime, a Node script, runs on the Node
-/// PATH finds first (the machine's own, where it has one).
-export type OwnNode = { version: string; build: NodeBuild; at: string; bin: string };
+/// servers): `version` (the one the station runs on), unpacked at `at` (<data>/node/<dist>), its commands in `bin`,
+/// and global npm packages installed into `global` (<data>/node/global) so Windows npm never unlinks a running
+/// `node.exe` in `at`. Nothing of the person's is touched: `global`'s bin then `bin` go last on the station's own PATH
+/// (putOwnNodes), which what the station starts takes; the runtime, a Node script, runs on the Node PATH finds first
+/// (the machine's own, where it has one).
+export type OwnNode = { version: string; build: NodeBuild; at: string; bin: string; global: string };
 
 /// Where the station keeps the Nodes it installs.
 export const ownNodeHome = (data: string) => join(data, "node");
+
+/// The station-owned npm global prefix (<data>/node/global), kept apart from versioned `<data>/node/node-v*` trees so
+/// Windows npm never touches the directory holding the running `node.exe`.
+export const ownNodeGlobal = (data: string) => join(ownNodeHome(data), "global");
 
 /// The Node the station installs for npm where the machine has none; none where nodejs.org has no build for it.
 export function ownNode(data: string, version: string): OwnNode | null {
   const build = platform.nodeBuild(version);
   if (build === null) return null;
   const at = join(ownNodeHome(data), build.dist);
-  return { version, build, at, bin: join(at, build.bin) };
+  return { version, build, at, bin: join(at, build.bin), global: ownNodeGlobal(data) };
 }
 
-/// Each Node the station installed (<data>/node/<dist>, its npm there), newest first, put last on `env`'s PATH, in
-/// place: what they installed is found, and what the station starts has them, behind anything of the machine's. Read
-/// as the station starts (Updates' constructor); once it serves, `putOwnNodesSoon`.
+function normalizeOwnDir(p: string, win: boolean): string {
+  const s = p.replaceAll("\\", "/").replace(/\/+$/, "");
+  return win ? s.toLowerCase() : s;
+}
+
+/// Whether `dir` is a station-owned versioned Node directory (`<data>/node/node-v*`).
+export function isOwnNodeDir(dir: string, data: string, win = platform.os === "windows"): boolean {
+  const home = normalizeOwnDir(ownNodeHome(data), win);
+  const d = normalizeOwnDir(dir, win);
+  if (!d.startsWith(`${home}/`)) return false;
+  const rest = d.slice(home.length + 1);
+  return rest.startsWith("node-v") && !rest.includes("/");
+}
+
+/// Whether `cmdPath` is a command inside a station-owned versioned Node directory (`<data>/node/node-v*`).
+function isOwnNodeCommand(cmdPath: string, node: OwnNode | null, win = platform.os === "windows"): boolean {
+  if (node === null) return false;
+  const home = normalizeOwnDir(dirname(node.at), win);
+  const c = normalizeOwnDir(cmdPath, win);
+  return c.startsWith(`${home}/node-v`);
+}
+
+/// Redirects an npm update whose `--prefix` points into a legacy station-owned `<data>/node/node-v*` directory to
+/// `<data>/node/global`, preventing Windows EPERM on `node.exe`.
+export function redirectOwnNodePrefix(how: How, data: string, win = platform.os === "windows"): How {
+  const idx = how.args.indexOf("--prefix");
+  if (idx < 0 || idx + 1 >= how.args.length) return how;
+  const cur = how.args[idx + 1]!;
+  if (!isOwnNodeDir(cur, data, win)) return how;
+  const target = win && cur.includes("\\") ? `${data.replaceAll("/", "\\").replace(/\\+$/, "")}\\node\\global` : ownNodeGlobal(data);
+  const args = [...how.args];
+  args[idx + 1] = target;
+  return { ...how, args };
+}
+
+function applyOwnNodePath(env: Env, globalBin: string | null, nodeBins: string[]) {
+  if (globalBin !== null) {
+    const win = platform.os === "windows";
+    const same = (a: string, b: string) => (win ? a.toLowerCase() === b.toLowerCase() : a === b);
+    const key = win ? (Object.keys(env).find((k) => k.toUpperCase() === "PATH") ?? "PATH") : "PATH";
+    const cur = env[key] ?? "";
+    const parts = cur === "" ? [] : cur.split(delimiter);
+    if (!parts.some((d) => same(d, globalBin))) {
+      const before = parts.findIndex((d) => nodeBins.some((b) => same(d, b)));
+      if (before >= 0) {
+        parts.splice(before, 0, globalBin);
+        env[key] = parts.join(delimiter);
+      } else {
+        platform.appendPath(env, globalBin);
+      }
+    }
+  }
+  for (const bin of nodeBins) platform.appendPath(env, bin);
+}
+
+/// The station's global npm bin (`<data>/node/global[/bin]`, if present) followed by each Node the station installed
+/// (`<data>/node/<dist>`, its npm there), newest first, put last on `env`'s PATH, in place: what they installed is
+/// found, and what the station starts has them, behind anything of the machine's. Read as the station starts
+/// (Updates' constructor); once it serves, `putOwnNodesSoon`.
 export function putOwnNodes(env: Env, data: string) {
   const build = platform.nodeBuild("0");
   if (build === null) return;
-  let names: string[];
+  const globalBin = join(ownNodeGlobal(data), build.bin);
+  const hasGlobal = existsSync(globalBin); // sync: as Updates is made, before the station serves
+  let names: string[] = [];
   try {
     names = readdirSync(ownNodeHome(data)).filter((n) => n.startsWith("node-v")); // sync: as Updates is made, before the station serves
-  } catch {
-    return;
-  }
+  } catch {}
+  const nodeBins: string[] = [];
   for (const name of names.sort().reverse()) {
     const bin = join(ownNodeHome(data), name, build.bin);
-    if (existsSync(join(bin, build.npm))) platform.appendPath(env, bin); // sync: as above
+    if (existsSync(join(bin, build.npm))) nodeBins.push(bin); // sync: as above
   }
+  applyOwnNodePath(env, hasGlobal ? globalBin : null, nodeBins);
 }
 
-/// `putOwnNodes` off the station's thread (a Node installed while it serves: Updates' installNode).
+/// `putOwnNodes` off the station's thread (a Node or global package installed while it serves).
 export async function putOwnNodesSoon(env: Env, data: string) {
   const build = platform.nodeBuild("0");
   if (build === null) return;
-  const names = await readdir(ownNodeHome(data)).then((all) => all.filter((n) => n.startsWith("node-v")), () => null);
-  if (names === null) return;
+  const globalBin = join(ownNodeGlobal(data), build.bin);
+  const hasGlobal = await exists(globalBin);
+  const names = await readdir(ownNodeHome(data)).then((all) => all.filter((n) => n.startsWith("node-v")), () => []);
+  const nodeBins: string[] = [];
   for (const name of names.sort().reverse()) {
     const bin = join(ownNodeHome(data), name, build.bin);
-    if (await exists(join(bin, build.npm))) platform.appendPath(env, bin);
+    if (await exists(join(bin, build.npm))) nodeBins.push(bin);
   }
+  applyOwnNodePath(env, hasGlobal ? globalBin : null, nodeBins);
 }
 
 /// The links 0.1.4393 made into ~/.local/bin to a Node the station installed and what its npm installed there (node,
@@ -153,7 +223,7 @@ export class Unable {
 
 /// How a runtime installed as `found` is updated, or why it cannot be from here (what it looks at on the disk read off
 /// the station's thread).
-export async function howToUpdateSoon(kind: Kind, found: Found, env: Env): Promise<How | Unable> {
+export async function howToUpdateSoon(kind: Kind, found: Found, env: Env, data?: string): Promise<How | Unable> {
   // The markers below are written with `/`: a path whose machine separates otherwise too is read with them (it has
   // the same length, so where a marker is found is where it is in found.real).
   const realPath = found.real.split(platform.paths.separator).join("/");
@@ -165,6 +235,11 @@ export async function howToUpdateSoon(kind: Kind, found: Found, env: Env): Promi
   if (kind === "kiro") return { program: found.onPath, args: ["update"] };
   // fx updates itself the way its installer put it (`fx upgrade`).
   if (kind === "fx") return { program: found.onPath, args: ["upgrade"] };
+  // Mistral Vibe is installed and upgraded via `uv tool` (PyPI `mistral-vibe`, Python >=3.12).
+  if (kind === "vibe") {
+    const uv = await findCommandSoon("uv", env);
+    return uv !== null ? { program: uv.onPath, args: ["tool", "upgrade", "mistral-vibe"] } : new Unable("station.updates.vibeNoUv");
+  }
   if (kind === "hermes") return new Unable("station.updates.hermesExternal");
   // The Devin CLI's installer keeps its versions under its data directory (devin/cli/_versions), the command a link to
   // the current one: the installer again fetches the latest and switches it (`devin update` wants a terminal: without
@@ -176,7 +251,7 @@ export async function howToUpdateSoon(kind: Kind, found: Found, env: Env): Promi
   // A package manager's of this machine's kind (Windows: winget's, Vite+'s shim beside vp.exe, npm's .cmd in its prefix).
   const shim = await platform.shimUpdate(found, kindPackage(kind), env);
   if (shim === "no-npm") return new Unable("station.updates.noNpm", { name });
-  if (shim !== null) return shim;
+  if (shim !== null) return data ? redirectOwnNodePrefix(shim, data) : shim;
   // Vite+ global commands are shims pointing to vp itself. Its packages are separate from npm's; `claude update` can
   // report success after updating a different installation.
   if (basename(realPath) === "vp") {
@@ -192,18 +267,23 @@ export async function howToUpdateSoon(kind: Kind, found: Found, env: Env): Promi
   const brew = () => brewOf(env, name);
   const using = (program: string | Unable, args: string[]): How | Unable => (program instanceof Unable ? program : { program, args });
   const pkg = `${kindPackage(kind)}@latest`;
+  if (isQoder(kind) && (realPath.includes("/Caskroom/") || realPath.includes("/Cellar/"))) {
+    return new Unable("station.updates.brewManaged", { name, path: realPath });
+  }
   // Homebrew has Claude Code and Codex (DeepSeek Harness, Grok Build and Pi are npm's only here).
-  const npmOnly = kind === "dsh" || kind === "grok" || kind === "pi";
+  const npmOnly = isQoder(kind) || kind === "dsh" || kind === "grok" || kind === "pi";
   if (!npmOnly && realPath.includes("/Caskroom/")) return using(await brew(), ["upgrade", "--cask", kind === "claude" ? "claude-code" : "codex"]);
   if (!npmOnly && realPath.includes("/Cellar/")) return using(await brew(), ["upgrade", kind === "claude" ? "claude-code" : "codex"]);
   if (realPath.includes("/node_modules/")) {
     // npm's shebang uses PATH's node; even the right npm can therefore choose another Node's global prefix. Explicitly
-    // target the installation the station actually uses.
+    // target the installation the station actually uses (migrating legacy `<data>/node/node-v*` installs to
+    // `<data>/node/global`).
     const prefix = npmPrefixOf(found, realPath);
     if (prefix === null) return new Unable("station.updates.npmRootUnknown", { path: realPath });
-    return using(await npmOf(found, realPath, env, name), ["install", "-g", pkg, "--prefix", prefix]);
+    const target = data && isOwnNodeDir(prefix, data) ? ownNodeGlobal(data) : prefix;
+    return using(await npmOf(found, realPath, env, name), ["install", "-g", pkg, "--prefix", target]);
   }
-  if (kind === "claude") return { program: found.onPath, args: ["update"] };
+  if (kind === "claude" || isQoder(kind)) return { program: found.onPath, args: ["update"] };
   if (npmOnly) return new Unable("station.updates.codexElsewhere", { path: realPath });
   // Its installer is a shell script (install.sh): where the platform runs it.
   if (platform.codexStandalone && realPath.includes("/packages/standalone/releases/")) return standaloneCodexUpdate(found);
@@ -260,6 +340,10 @@ export async function howToUninstallSoon(kind: Kind, found: Found, env: Env): Pr
   if (kind === "kiro") return new Unable("station.updates.uninstallKiro", { path: realPath });
   // Nor fx (its installer puts one file on the PATH, its data in ~/.fx).
   if (kind === "fx") return new Unable("station.updates.uninstallFx", { path: realPath });
+  if (kind === "vibe") {
+    const uv = await findCommandSoon("uv", env);
+    return uv !== null ? { program: uv.onPath, args: ["tool", "uninstall", "mistral-vibe"] } : new Unable("station.updates.uninstallVibe", { path: realPath });
+  }
   // The Devin CLI's installer's, removed by itself (docs.devin.ai/cli/reference/commands: `--force` asks nothing, and
   // without `--clean` its sign-in and history stay).
   if (kind === "devin") return realPath.includes("/devin/cli/_versions/") ? { program: found.onPath, args: ["uninstall", "--force"] } : elsewhere;
@@ -282,7 +366,7 @@ export async function howToUninstallSoon(kind: Kind, found: Found, env: Env): Pr
     return { program: vp, args: ["uninstall", "-g", pkg] };
   }
   const using = (program: string | Unable, args: string[]): How | Unable => (program instanceof Unable ? program : { program, args });
-  const npmOnly = kind === "dsh" || kind === "grok" || kind === "pi";
+  const npmOnly = isQoder(kind) || kind === "dsh" || kind === "grok" || kind === "pi";
   const formula = kind === "claude" ? "claude-code" : "codex";
   if (!npmOnly && realPath.includes("/Caskroom/")) return using(await brewOf(env, name), ["uninstall", "--cask", brewPackageIn(realPath, "/Caskroom/", formula)]);
   if (!npmOnly && realPath.includes("/Cellar/")) return using(await brewOf(env, name), ["uninstall", brewPackageIn(realPath, "/Cellar/", formula)]);
@@ -351,26 +435,33 @@ export async function howToInstallSoon(kind: Kind, env: Env, node: OwnNode | nul
   if (kind === "agy") return platform.agyInstall;
   if (kind === "kiro") return platform.kiroInstall ?? new Unable("station.updates.kiroUnsupported");
   if (kind === "fx") return platform.fxInstall ?? new Unable("station.updates.fxUnsupported");
+  if (kind === "vibe") {
+    const uv = await findCommandSoon("uv", env);
+    return uv !== null ? { program: uv.onPath, args: ["tool", "install", "mistral-vibe"] } : new Unable("station.updates.vibeNoUv");
+  }
   if (kind === "devin") return platform.devinInstall;
   // DeepSeek Harness is an npm package (it runs on the Node npm is of: 22.19 or newer), Pi too (22.19 too; it needs none
   // of its dependencies' install scripts, which it says to leave out).
-  if (kind === "dsh" || kind === "grok") return npmInstallSoon(env, node, ["install", "-g", `${kindPackage(kind)}@latest`], kindName(kind));
+  if (isQoder(kind) || kind === "dsh" || kind === "grok") return npmInstallSoon(env, node, ["install", "-g", `${kindPackage(kind)}@latest`], kindName(kind));
   if (kind === "pi") return npmInstallSoon(env, node, ["install", "-g", "--ignore-scripts", `${kindPackage(kind)}@latest`], kindName(kind));
   const args = ["install", "-g", "@openai/codex@latest"];
   const npm = await findCommandSoon("npm", env);
-  if (npm) return { program: npm.onPath, args };
+  if (npm) return { program: npm.onPath, args: isOwnNodeCommand(npm.onPath, node) ? [...args, "--prefix", node!.global] : args };
   if (platform.codexStandalone) return standaloneCodexInstall();
   const brew = await findCommandSoon("brew", env);
   if (brew) return { program: brew.onPath, args: ["install", "--cask", "codex"] };
   return npmInstallSoon(env, node, args, kindName(kind));
 }
 
-/// npm running `args`: the machine's, else `node`'s (installed first; into that Node, unless `args` give a prefix),
-/// else why it cannot be from here. PATH looked at off the station's thread.
+/// npm running `args`: the machine's, else `node`'s (installed first; into `<data>/node/global`, unless `args` give a
+/// prefix), else why it cannot be from here. PATH looked at off the station's thread.
 export async function npmInstallSoon(env: Env, node: OwnNode | null, args: string[], name: string): Promise<How | Unable> {
   const npm = await findCommandSoon("npm", env);
-  if (npm) return { program: npm.onPath, args };
-  if (node) return { program: join(node.bin, node.build.npm), args: args.includes("--prefix") ? args : [...args, "--prefix", node.at], node };
+  if (npm) {
+    const outArgs = !args.includes("--prefix") && isOwnNodeCommand(npm.onPath, node) ? [...args, "--prefix", node!.global] : args;
+    return { program: npm.onPath, args: outArgs };
+  }
+  if (node) return { program: join(node.bin, node.build.npm), args: args.includes("--prefix") ? args : [...args, "--prefix", node.global], node };
   return new Unable("station.updates.noNpmInstall", { name });
 }
 
@@ -401,21 +492,31 @@ export async function linkBesideNpm(kind: Kind, how: How, env: Env): Promise<boo
 /// A command that did not end in time.
 export class NotFinished extends Error {}
 
+/// A runtime command cancelled by its caller (POST /updates/cancel).
+export class Cancelled extends Error {
+  constructor() {
+    super("cancelled");
+    this.name = "Cancelled";
+  }
+}
+
 /// Runs a command to its end: whether it succeeded, and what it said (stdout and stderr), each line told as it is said.
 /// Out of any repository (npm and claude look around them) and in its own process group (npm's children end with it
 /// when it runs too long). The environment is exactly `env`.
 /// Its exit code too (none for a signal), unsigned as Windows has it (winget's 0x8A15002B, not negative).
-export function runLines(program: string, args: string[], env: Env, timeoutMs: number, onLine: (line: string) => void = () => {}, lang: Lang = "zh"): Promise<[boolean, string, number | null]> {
-  return runBoth(program, args, env, timeoutMs, onLine, lang).then(([ok, said, , , code]) => [ok, said, code === null ? null : code >>> 0]);
+export function runLines(program: string, args: string[], env: Env, timeoutMs: number, onLine: (line: string) => void = () => {}, lang: Lang = "zh", signal?: AbortSignal): Promise<[boolean, string, number | null]> {
+  return runBoth(program, args, env, timeoutMs, onLine, lang, signal).then(([ok, said, , , code]) => [ok, said, code === null ? null : code >>> 0]);
 }
 
 /// Runs a command to its end as `runLines` does; what it said as `run` has it: stdout, then stderr.
-export function run(program: string, args: string[], env: Env, timeoutMs: number, lang: Lang = "zh"): Promise<[boolean, string]> {
-  return runBoth(program, args, env, timeoutMs, () => {}, lang).then(([ok, , out, err]) => [ok, out + err]);
+export function run(program: string, args: string[], env: Env, timeoutMs: number, lang: Lang = "zh", signal?: AbortSignal): Promise<[boolean, string]> {
+  return runBoth(program, args, env, timeoutMs, () => {}, lang, signal).then(([ok, , out, err]) => [ok, out + err]);
 }
 
-async function runBoth(program: string, args: string[], env: Env, timeoutMs: number, onLine: (line: string) => void, lang: Lang): Promise<[boolean, string, string, string, number | null]> {
+async function runBoth(program: string, args: string[], env: Env, timeoutMs: number, onLine: (line: string) => void, lang: Lang, signal?: AbortSignal): Promise<[boolean, string, string, string, number | null]> {
+  if (signal?.aborted) throw new Cancelled();
   env = await withShellCommand(program, env);
+  if (signal?.aborted) throw new Cancelled();
   return new Promise((resolve, reject) => {
     const clean: Record<string, string> = {};
     for (const [k, v] of Object.entries(env)) if (v !== undefined) clean[k] = v;
@@ -424,6 +525,7 @@ async function runBoth(program: string, args: string[], env: Env, timeoutMs: num
     const child = startCommand(program, args, { env: clean, cwd: tmpdir(), stdio: ["ignore", "pipe", "pipe"] });
     let said = "";
     const whole = ["", ""];
+    let settled = false;
     const take = (stream: NodeJS.ReadableStream, which: 0 | 1) => {
       let carry = "";
       stream.setEncoding("utf8");
@@ -447,17 +549,45 @@ async function runBoth(program: string, args: string[], env: Env, timeoutMs: num
         }),
       );
     };
+    const cleanup = () => {
+      timer();
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const onAbort = () => {
+      if (settled || aborting) return;
+      aborting = true;
+      timer();
+      endCommand(child, "SIGKILL");
+      if (child.exitCode !== null || child.signalCode !== null) {
+        settled = true;
+        cleanup();
+        reject(new Cancelled());
+      }
+    };
+    let aborting = false;
     const timer = wall.after(timeoutMs, () => {
+      if (settled || aborting) return;
+      settled = true;
+      signal?.removeEventListener("abort", onAbort);
       endCommand(child, "SIGKILL");
       reject(new NotFinished(tr(lang, "station.updates.notFinished", { program })));
     });
+    signal?.addEventListener("abort", onAbort, { once: true });
     // (heard before its streams: one not started (ENFILE, EMFILE) has none, and its error told to none ends the station)
     child.on("error", (e) => {
-      timer();
-      reject(e);
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(aborting ? new Cancelled() : e);
     });
     child.on("close", (code) => {
-      timer();
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (aborting) {
+        reject(new Cancelled());
+        return;
+      }
       void ends.then(() => resolve([code === 0, said, whole[0]!, whole[1]!, code]));
     });
     const ends = Promise.all([child.stdout ? take(child.stdout, 0) : undefined, child.stderr ? take(child.stderr, 1) : undefined]);

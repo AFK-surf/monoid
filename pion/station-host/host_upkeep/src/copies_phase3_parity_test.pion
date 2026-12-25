@@ -14,6 +14,7 @@ import "station_sys"
 
 fn cp3_head_with_manifest(to : Int64, gen : String, batches : Array[String], files : Map[String, Int64], manifest_hash : Option[String]) -> Bytes {
   let h = station_replica::Head::{
+    light_files: None,
     v: 1,
     origin: CP_ORIGIN,
     workspace: "ws1",
@@ -60,21 +61,22 @@ fn cp3_tmp_dir(tag : String) -> (String, String) {
   (parent, dir)
 }
 
-test "phase3 replica-low-disk: disk_low_now fail-closed hysteresis on unreadable path" {
+test "phase3 replica-low-disk: disk_low_now fail-closed hysteresis on unreadable path" (w : World) {
+  station_sys::set_world(w)
   let (parent, base) = cp3_tmp_dir("lowdisk")
   let missing_data = base + "/no-such-data-dir"
   let history = CopyHistory::load(base)
   let s3 = S3Backup::{
     drained: Channel::new(1),
     pending: Mutex::new([]), running: Mutex::new([host_runtime::CancelToken::new()]),
-    status: Mutex::new(Map::new()), rtts: Mutex::new(Map::new()), plane: None, wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), history: history,
+    status: Mutex::new(Map::new()), plane: None, wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), history: history, retry_gate: RetryGate::load(base, 0L),
   }
-  let h = CopiesHandle::{
+  let h = CopiesHandle::{keeper_views:Mutex::new(Map::new()),store_stop:CloudStoreStop::new(),
     s3: s3, wake: Channel::new(1), woken: AtomicInt::new(0), said: Mutex::new([]), replies: Mutex::new([]),
     stop: AtomicInt::new(0), deleting: Mutex::new([0]), deletion_until_us: Mutex::new(0L), deletion_stamps: Mutex::new(""), deletion_drained: Channel::new(1), stop_token: host_runtime::CancelToken::new(), disk_low: AtomicInt::new(0),
     peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(16),
     roster_latch: host_mesh::RosterLatch::new(), roster_dirty: AtomicInt::new(0),
-    chats: ChatReads::new(), history: history, restarts: Channel::new(1), writes: kept_write_gate_new(),
+    chats: ChatReads::new(), history: history, restarts: Channel::new(1), writes: kept_write_gate_new(), traces: host_runtime::BoundedChan::new(1), overview_state: copies_overview_state_new(),
   }
 
   // 1. Unpaused initially -> disk_low_now returns false on unreadable path (keeps prior state).
@@ -86,7 +88,8 @@ test "phase3 replica-low-disk: disk_low_now fail-closed hysteresis on unreadable
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "phase3 replica-manifest: interleaved FolderPlace head advance + kept_drop preserves manifest/chunk/multi-gen refs and fails closed" {
+test "phase3 replica-manifest: interleaved FolderPlace head advance + kept_drop preserves manifest/chunk/multi-gen refs and fails closed" (w : World) {
+  station_sys::set_world(w)
   let (parent, root) = cp3_tmp_dir("manifest")
   let gen2 = "mx6n7cai-55667788"
 
@@ -149,7 +152,9 @@ test "phase3 replica-pace: S3Client PUT sends exact Content-Length, non-chunked 
   let mut saw_te = false
   let mut saw_len = -1
   let target = station_replica::NormalizedS3Target::{
-    id: "t", name: "t", endpoint: "http://127.0.0.1:9999", region: "auto", bucket: "bkt", prefix: "p",
+    ws: "ws1", legacy: true,
+    include_attachments: true,
+    id: "t", name: "t", kind: "s3", endpoint: "http://127.0.0.1:9999", region: "auto", bucket: "bkt", broker_domain: "", broker_token: "", prefix: "p",
     force_path_style: true, access_key_id: "ak", secret_access_key: "sk", encryption_key: CP_ORIGIN, include_transcripts: true,
   }
   let client = station_replica::S3Client::new(target, fn() -> Int64 { 1700000000000L }, fn(m : String, _u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
@@ -177,7 +182,8 @@ test "phase3 replica-pace: S3Client PUT sends exact Content-Length, non-chunked 
   debug_assert(waits > 0, "pace waits on slices past initial burst")
 }
 
-test "phase3 replica-handoff: newest_kept selects newest whole copy over stale/incomplete and flags newer unknown format v:2" {
+test "phase3 replica-handoff: newest_kept selects newest whole copy over stale/incomplete and flags newer unknown format v:2" (w : World) {
+  station_sys::set_world(w)
   let (parent, root) = cp3_tmp_dir("handoff")
   let gen1 = "mx6n7cah-11111111"
   let gen2 = "mx6n7cai-22222222"

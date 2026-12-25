@@ -163,27 +163,67 @@ fn colab_command(data : String, assets : String, place : base_codec::Json, comma
   Ok(args.join(" "))
 }
 
-// Convert `PlaneInbox::rosters_to` JSON (`{current, workspaces: [{workspace, stations}]}`) into
+// Convert `PlaneInbox::rosters_to` JSON (`{current, home, all_workspaces|workspaces: [{workspace, stations}], inbound_controllers}`) into
 // the `(rosters, current)` arguments `#remote` `revoke` expects (`[{workspace, peers}]`, Bool).
+// Prefers `all_workspaces` (which includes joined rig and org-oneway workspaces, matching Node `cloud.memberships()`)
+// so roster updates do not revoke running remote tasks in joined tasks-only workspaces.
+// Merges revocation-only `inbound_controllers` strictly into `home`'s `peers` entry (never into non-home workspaces)
+// so B does not kill tasks dispatched by admitted org one-way controller A, yet stops them once A is revoked.
 fn remote_revoke_rosters_json(rosters_doc : base_codec::Json) -> (base_codec::Json, Bool) {
   let current = prop(rosters_doc, "current") is Bool(true)
+  let home = field(rosters_doc, "home")
+  let inbound_ids : Array[String] = []
+  for ic in values(prop(rosters_doc, "inbound_controllers")) {
+    let id = match ic {
+      Str(s) => s
+      Obj(_) => field(ic, "id")
+      _ => ""
+    }
+    if id != "" && !inbound_ids.contains(id) {
+      inbound_ids.push(id)
+    }
+  }
   let out : Array[base_codec::Json] = []
-  for item in values(prop(rosters_doc, "workspaces")) {
+  let source = match prop(rosters_doc, "all_workspaces") {
+    Arr(items) => items
+    _ => values(prop(rosters_doc, "workspaces"))
+  }
+  let mut saw_home = false
+  for item in source {
     let ws = field(item, "workspace")
     if ws == "" { continue }
     let peers : Array[base_codec::Json] = []
+    let seen : Array[String] = []
     for st in values(prop(item, "stations")) {
-      match st {
-        Str(id) if id != "" => peers.push(base_codec::json_str(id))
-        Obj(_) => {
-          let id = field(st, "id")
-          if id != "" { peers.push(base_codec::json_str(id)) }
+      let id = match st {
+        Str(s) => s
+        Obj(_) => field(st, "id")
+        _ => ""
+      }
+      if id != "" && !seen.contains(id) {
+        seen.push(id)
+        peers.push(base_codec::json_str(id))
+      }
+    }
+    if home != "" && ws == home {
+      saw_home = true
+      for ic_id in inbound_ids {
+        if !seen.contains(ic_id) {
+          seen.push(ic_id)
+          peers.push(base_codec::json_str(ic_id))
         }
-        _ => ()
       }
     }
     out.push(base_codec::json_obj([
       ("workspace", base_codec::json_str(ws)),
+      ("peers", base_codec::json_arr(peers)),
+    ]))
+  }
+  if home != "" && !saw_home && inbound_ids.length() > 0 {
+    let peers : Array[base_codec::Json] = []
+    for ic_id in inbound_ids { peers.push(base_codec::json_str(ic_id)) }
+    out.push(base_codec::json_obj([
+      ("workspace", base_codec::json_str(home)),
       ("peers", base_codec::json_arr(peers)),
     ]))
   }
@@ -192,11 +232,26 @@ fn remote_revoke_rosters_json(rosters_doc : base_codec::Json) -> (base_codec::Js
 
 fn Remoting::revoke_from_rosters(self : Remoting) -> Unit {
   let plane = match self.plane { Some(p) => p; None => return }
-  let _ = plane.rosters_to(self.pending(fn(r : Result[host_mesh::PeerAnswer, String]) -> Unit {
-    let doc = match r { Ok(a) => a.json(); Err(_) => return }
+  if self.revoke_retry_at >= 0L { return }
+  let _ = plane.try_rosters_to(self.pending(fn(r : Result[host_mesh::PeerAnswer, String]) -> Unit {
+    let doc = match r {
+      Ok(a) => {
+        self.revoke_retry_wait = 0L
+        self.revoke_retry_at = -1L
+        a.json()
+      }
+      Err("station mesh busy") => {
+        if self.revoke_retry_at >= 0L { return }
+        let twice = self.revoke_retry_wait * 2L
+        self.revoke_retry_wait = if twice == 0L { SCHED_RETRY_MS } else if twice > SCHED_RETRY_MOST_MS { SCHED_RETRY_MOST_MS } else { twice }
+        self.revoke_retry_at = (self.now_fn)() + self.revoke_retry_wait
+        return
+      }
+      Err(_) => return
+    }
     let hosts = match self.hosts { Some(h) => h; None => return }
     let (rosters, current) = remote_revoke_rosters_json(doc)
-    let _ = hosts.actors.call_raw("#remote", "revoke", [rosters, base_codec::json_bool(current)], None, fn(_ : Result[base_codec::Json, String]) -> Unit { () })
+    let _ = hosts.actors.call_raw("#remote", "revoke", [rosters, base_codec::json_bool(current)], fn(_ : Result[base_codec::Json, String]) -> Unit { () })
   }))
 }
 
@@ -204,7 +259,7 @@ fn Remoting::close_session(self : Remoting, session : String) -> Unit {
   if session == "" { return }
   match self.hosts {
     Some(hosts) => {
-      let _ = hosts.actors.call_raw("#remote", "closeSession", [base_codec::json_str(session), base_codec::json_int64(remote_now())], None, fn(_ : Result[base_codec::Json, String]) -> Unit { () })
+      let _ = hosts.actors.call_raw("#remote", "closeSession", [base_codec::json_str(session), base_codec::json_int64(remote_now())], fn(_ : Result[base_codec::Json, String]) -> Unit { () })
     }
     None => ()
   }

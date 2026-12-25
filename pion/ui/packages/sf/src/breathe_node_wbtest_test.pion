@@ -123,7 +123,7 @@ test "stopped, back to whole over dur_ms from the moment it stopped, then no fra
 ///|
 test "breathe_marks: a placeholder's own ground breathing as breathe_node's, each step a look alone; whole and no frame asked with motion reduced" {
   for reduced in [false, true] {
-    let env = if reduced { [("MBUI_REDUCE_MOTION", "1")] } else { [] }
+    let env = if reduced { [("INVAR_REDUCE_MOTION", "1")] } else { [] }
     let t = ui::Tester::tree(fn(r) {
       r.box(fn(b) {
         b.width(.Is(Some(breathe_test_side))).height(.Is(Some(breathe_test_side))).ground(.Is(breathe_test_ink)) |> ignore

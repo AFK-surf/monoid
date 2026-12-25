@@ -2,7 +2,6 @@
 // plus zero-payload storm detection and superseded-connection tracking.
 // Zero station business imports, zero product names, zero RC cycles.
 
-import "base_codec"
 import "mesh_wire"
 import "mesh_door"
 
@@ -39,17 +38,6 @@ pub enum AcceptAction {
 struct ActiveConn {
   meta : ConnMeta
   mut handler_closed : Bool
-}
-
-pub struct ServedFailure {
-  pub close : Option[CloseDirective]
-  pub log_line : Option[String]
-}
-
-/// Default log line for a served connection that ended with an error (mirrors `station/src/mesh/accept.ts:43`).
-pub fn format_connection_ended_log(error : String) -> String {
-  "mesh: connection ended " +
-  base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(error))]))
 }
 
 /// Pure connection accept & ALPN dispatch manager (mirrors `station/src/mesh/accept.ts`).
@@ -153,31 +141,6 @@ pub fn AcceptLoop::on_served(self : AcceptLoop, conn_id : Int64) -> Option[Close
       }
     }
   }
-}
-
-/// Complete serving `conn_id` after its handler failed or threw: notifies caller's `on_failed` callback
-/// when supplied, otherwise formats the default `mesh: connection ended {"error":...}` log line, and
-/// closes the connection with code 0 + `closing_reason` unless the handler already closed it.
-pub fn AcceptLoop::on_served_failed(
-  self : AcceptLoop,
-  conn_id : Int64,
-  error : String,
-  on_failed~ : Option[(String, ConnMeta) -> Unit] = None,
-) -> ServedFailure {
-  let meta_opt = match self.active.get(conn_id) {
-    Some(ac) => Some(ac.meta)
-    None => None
-  }
-  let close = self.on_served(conn_id)
-  let log_line = match (on_failed, meta_opt) {
-    (Some(cb), Some(meta)) => {
-      cb(error, meta)
-      None
-    }
-    (Some(_), None) => None
-    (None, _) => Some(format_connection_ended_log(error))
-  }
-  ServedFailure::{ close: close, log_line: log_line }
 }
 
 /// Close all remaining active connections in arrival order with code 0 + `closing_reason`
@@ -314,56 +277,3 @@ pub fn KeepaliveMinute::take(self : KeepaliveMinute, now_ms : Int64) -> Option[K
 }
 
 // ── Superseded connection tracker (mirrors `station/src/mesh/superseded.ts`) ──
-
-pub struct SupersededTracker {
-  mut by_remote : Map[String, Array[Int64]]
-}
-
-pub fn SupersededTracker::new() -> SupersededTracker {
-  SupersededTracker::{ by_remote: Map::new() }
-}
-
-pub fn SupersededTracker::arrived(
-  self : SupersededTracker,
-  remote_id : String,
-  conn_id : Int64,
-) -> Array[Int64] {
-  let older : Array[Int64] = []
-  match self.by_remote.get(remote_id) {
-    Some(list) => {
-      for i in 0..<list.length() {
-        if list[i] != conn_id {
-          older.push(list[i])
-        }
-      }
-      list.push(conn_id)
-    }
-    None => {
-      self.by_remote.set(remote_id, [conn_id])
-    }
-  }
-  older
-}
-
-pub fn SupersededTracker::forget(
-  self : SupersededTracker,
-  remote_id : String,
-  conn_id : Int64,
-) -> Unit {
-  match self.by_remote.get(remote_id) {
-    None => ()
-    Some(list) => {
-      let kept : Array[Int64] = []
-      for i in 0..<list.length() {
-        if list[i] != conn_id {
-          kept.push(list[i])
-        }
-      }
-      if kept.length() == 0 {
-        self.by_remote.remove(remote_id)
-      } else {
-        self.by_remote.set(remote_id, kept)
-      }
-    }
-  }
-}

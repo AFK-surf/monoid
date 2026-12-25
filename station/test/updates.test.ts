@@ -4,17 +4,17 @@ import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, symlinkSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { ConfigFile } from "../src/ops/config.ts";
 import { tr } from "../src/ops/i18n.ts";
 import { hearLines, type Line } from "../src/ops/log.ts";
-import { type Env, type Found, howToInstallSoon, howToUpdateSoon, findCommandSoon, ownNode, pinNpmVersion, run, runLines, Unable, kindCommand, kindPackage } from "../src/updates/runtimes.ts";
+import { type Env, type Found, howToInstallSoon, howToUninstallSoon, howToUpdateSoon, findCommandSoon, isOwnNodeDir, ownNode, ownNodeGlobal, pinNpmVersion, putOwnNodes, putOwnNodesSoon, redirectOwnNodePrefix, run, runLines, Unable, kindCommand, kindPackage } from "../src/updates/runtimes.ts";
 import { hold } from "../src/updates/holds.ts";
 import { Updates, type UpdatesOptions } from "../src/updates/updates.ts";
 import { VERSION_TOOL, versionTools } from "../src/tools/version.ts";
@@ -37,6 +37,15 @@ async function until(_what: string, f: () => boolean, signal: AbortSignal) {
   signal.throwIfAborted();
   while (!f()) await sleep(20, undefined, { signal });
 }
+/// Once `f` holds of the files in `dir`: asked again as the system tells of a change there, never by the wall.
+async function heard(dir: string, f: () => boolean, signal: AbortSignal) {
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  const watcher = watch(dir, { signal }, () => f() && resolve());
+  watcher.on("error", reject);
+  signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  if (f()) resolve();
+  await promise.finally(() => watcher.close());
+}
 /// An executable script at `path` (a shell one by the launcher the stand-ins share: see accounts-fakes.ts).
 const script = (path: string, text: string) => {
   mkdirSync(dirname(path), { recursive: true });
@@ -51,9 +60,12 @@ function installed(data: string, build: string, channel: string | null, more: Pa
   writeFileSync(join(app, "BUILD"), build);
   if (channel !== null) writeFileSync(join(app, "CHANNEL"), channel);
   if (installer !== undefined) writeFileSync(join(app, "bin", "install.zh.sh"), installer);
+  const env = more.env ?? { PATH: "/nowhere" };
+  // Without a home of its own, a missing command makes the test search the host's shell PATH.
+  env.HOME ??= data;
   const updates = new Updates({
-    app, data, config: new ConfigFile(data), origin: () => "http://127.0.0.1:1", registry: "http://127.0.0.1:1", devinManifest: "http://127.0.0.1:1", agyManifests: "http://127.0.0.1:1", env: { PATH: "/nowhere" },
-    timing: { followLook: 200 }, trusted, ...more,
+    app, data, config: new ConfigFile(data), origin: () => "http://127.0.0.1:1", registry: "http://127.0.0.1:1", devinManifest: "http://127.0.0.1:1", agyManifests: "http://127.0.0.1:1",
+    timing: { followLook: 200 }, trusted, ...more, env,
   });
   return updates;
 }
@@ -96,6 +108,7 @@ echo "### 50.0%"
 printf '%s %s\\n' "$STILLFAIL_CHANNEL" "$STILLFAIL_DATA" > "$STILLFAIL_DATA/installer-saw"
 printf '%s %s %s %s\\n' "$STILLFAIL_ORIGIN" "$STILLFAIL_RELEASE_SHA256" "$STILLFAIL_NODE_SHA256" "$STILLFAIL_INSTALL_LANG" >> "$STILLFAIL_DATA/installer-saw"
 echo ran >> "$STILLFAIL_DATA/installer-ran"
+printf '%s\\n' "\${STILLFAIL_RELEASE_BUILD:-none}" > "$STILLFAIL_DATA/installer-build"
 if [ -n "\${STILLFAIL_ARCHIVE:-}" ]; then
   case "$STILLFAIL_ARCHIVE" in */stillfail-handed.*/stillfail.tar.gz) ;; *) echo "not where the installer takes one: $STILLFAIL_ARCHIVE" >&2; exit 1 ;; esac
   cp "$STILLFAIL_ARCHIVE" "$STILLFAIL_DATA/handed"
@@ -295,12 +308,41 @@ describe("updates", { concurrency: true }, () => {
     assert.deepEqual([station(updates).state, station(updates).done], ["idle", "已更新到 0.1.1300，agent 未中断"], "not followed again from what was read");
   });
 
+  test("the installer of an update given up on, ending after the next one's, leaves that one's exit and log as they are", { skip: WINDOWS && "install.sh is macOS's and Linux's" }, async (t) => {
+    const dir = temp();
+    const runDir = join(dir, "run");
+    mkdirSync(runDir, { recursive: true });
+    const hold = join(dir, "hold");
+    execFileSync("mkfifo", [hold]);
+    const [first, next] = [join(dir, "first.sh"), join(dir, "next.sh")];
+    writeFileSync(first, `echo "of the first"\nread -r _ < "${hold}"\necho "of the first, late"\nexit 1\n`);
+    writeFileSync(next, `echo "of the next"\nexit 0\n`);
+    const begin = async (at: number, script: string) => {
+      writeFileSync(join(runDir, "update.started"), JSON.stringify({ at, from: "0.1.1299", run: String(at) }));
+      assert.ok(await machine.startInstaller(script, runDir, { PATH: "/usr/bin:/bin", STILLFAIL_UPDATE_RUN: String(at) }, join(dir, "app")));
+    };
+    const read = (f: string) => readFileSync(join(runDir, f), "utf8");
+    await begin(1, first);
+    await heard(runDir, () => existsSync(join(runDir, "update.log")) && read("update.log") !== "", t.signal);
+    await begin(2, next);
+    await heard(runDir, () => existsSync(join(runDir, "update.exit")), t.signal);
+    const [exit, words] = [read("update.exit"), read("update.log")];
+    assert.deepEqual([exit, words], ["0\n", "of the next\n"]);
+    // Let on now, by the test alone.
+    writeFileSync(hold, "\n");
+    await heard(runDir, () => !readdirSync(runDir).some((f) => f.includes("writing")) && (existsSync(join(runDir, "update.exit.1")) || read("update.exit") !== exit), t.signal);
+    assert.deepEqual([read("update.exit"), read("update.log")], [exit, words]);
+    assert.equal(read("update.exit.2"), "0\n");
+    assert.equal(read("update.exit.1"), "1\n");
+  });
+
   test("an update started too long ago is not followed", async (t) => {
     const dir = temp();
     const runDir = join(dir, "run");
     mkdirSync(runDir, { recursive: true });
     writeFileSync(join(runDir, "update.started"), JSON.stringify({ at: Date.now() - 21 * 60_000, from: "0.1.1299" }));
     writeFileSync(join(runDir, "update.step"), "drain\n");
+    utimesSync(join(runDir, "update.step"), 0, 0);
     const updates = installed(dir, "1300", null);
     t.after(() => updates.close());
     await updates.followStarted();
@@ -499,7 +541,7 @@ describe("updates", { concurrency: true }, () => {
     const dir = temp();
     const [origin, server, asked, finish, installer] = await cloudWithRelease("0.1.1310", "1310", true);
     t.after(() => server.close());
-    const updates = installed(dir, "1300", null, { origin: () => origin, env: { PATH: "/usr/bin:/bin" } }, installer);
+    const updates = installed(dir, "1300", null, { origin: () => origin, env: { PATH: "/usr/bin:/bin", STILLFAIL_RELEASE_BUILD: "1200" } }, installer);
     t.after(() => updates.close());
     await updates.check();
     assert.deepEqual([station(updates).latest, station(updates).newer, station(updates).updatable], ["0.1.1310", true, true]);
@@ -514,6 +556,9 @@ describe("updates", { concurrency: true }, () => {
     // Never the cloud's installer.
     assert.ok(!asked.some((a) => a.startsWith("/install")), asked.join());
     assert.equal(readFileSync(join(dir, "installer-saw"), "utf8").trim(), `stable ${dir}\n${origin} ${SHA_A} ${SHA_B} zh`);
+    // And the build it is, so the installer downloads that build's own archive (cloud/src/install.ts), never what the
+    // channel's name holds once a newer release is out; not what this process was started with.
+    assert.equal(readFileSync(join(dir, "installer-build"), "utf8").trim(), "1310");
     assert.ok(!existsSync(join(dir, "run", "update.started")));
     assert.equal(readFileSync(join(dir, "run", "update.exit"), "utf8").trim(), "0");
   });
@@ -688,10 +733,10 @@ cat "$STILLFAIL_DATA/next-build" > "$STILLFAIL_DATA/app/BUILD"
     const [origin, server] = await cloudWithRelease("0.1.1310", "1310");
     t.after(() => server.close());
     // Started and ended at once: the next BUILD in place, its handover step and exit written as it starts.
-    const startInstaller = async (_script: string, runDir: string) => {
+    const startInstaller = async (_script: string, runDir: string, env: Record<string, string>) => {
       writeFileSync(join(dir, "app", "BUILD"), "1310\n");
       writeFileSync(join(runDir, "update.step"), "handoff\n");
-      writeFileSync(join(runDir, "update.exit"), "0\n");
+      for (const f of ["update.exit", `update.exit.${env.STILLFAIL_UPDATE_RUN}`]) writeFileSync(join(runDir, f), "0\n");
       return true;
     };
     const updates = installed(dir, "1300", null, { origin: () => origin, startInstaller }, "#!/bin/sh\n");
@@ -715,7 +760,7 @@ cat "$STILLFAIL_DATA/next-build" > "$STILLFAIL_DATA/app/BUILD"
     const elsewhere = temp();
     mkdirSync(join(elsewhere, "x"));
     writeFileSync(join(elsewhere, "x", "BUILD"), "1300");
-    const other = new Updates({ app: join(elsewhere, "x"), data: elsewhere, config: new ConfigFile(elsewhere), origin: () => null, env: { PATH: "/nowhere" }, stationOnly: true });
+    const other = new Updates({ app: join(elsewhere, "x"), data: elsewhere, config: new ConfigFile(elsewhere), origin: () => null, env: { PATH: "/nowhere", HOME: elsewhere }, stationOnly: true });
     t.after(() => other.close());
     assert.deepEqual([station(other).installed, station(other).version, station(other).note], [true, "0.1.1300", "并非通过安装脚本安装，无法在此更新"]);
   });
@@ -821,6 +866,10 @@ cat "$STILLFAIL_DATA/next-build" > "$STILLFAIL_DATA/app/BUILD"
     await updates.check(false);
     assert.equal(codex().latest, "0.47.0", "kept while the registry is not reached");
     assert.equal(codex().newer, true, "its update still offered");
+    said = "<html>portal</html>";
+    await updates.check(false);
+    assert.equal(codex().latest, "0.47.0", "kept when HTTP 200 carries non-JSON");
+    assert.equal(codex().newer, true, "its update still offered on bad JSON");
     said = "{}";
     await updates.check(false);
     assert.equal(codex().latest, undefined, "the registry read says none");
@@ -837,8 +886,8 @@ cat "$STILLFAIL_DATA/next-build" > "$STILLFAIL_DATA/app/BUILD"
     t.after(() => updates.close());
     const readings: Promise<void>[] = [];
     const check = updates.check.bind(updates);
-    updates.check = (station) => {
-      const reading = check(station);
+    updates.check = (station, withRuntimes) => {
+      const reading = check(station, withRuntimes);
       readings.push(reading);
       return reading;
     };
@@ -862,12 +911,248 @@ cat "$STILLFAIL_DATA/next-build" > "$STILLFAIL_DATA/app/BUILD"
     assert.equal(await after(1), 4);
   });
 
+  const sixHours = 6 * 3600_000;
+
+  async function periodicStation(t: { after: (f: () => unknown) => void }, stationOnly = false) {
+    const dir = temp();
+    const time = testClock();
+    const reads = { feeds: 0, runtimes: 0 };
+    type Response = number | null | "forged" | "truncated";
+    let build: Response = 1300;
+    let joined = true;
+    const [origin, server] = await serve((path) => {
+      if (path !== "/releases/station.json" && path !== "/releases/station-beta.json") return { body: "{}" };
+      reads.feeds++;
+      if (build === null) return { status: 503, body: "unavailable" };
+      if (build === "truncated") return { body: "{" };
+      if (build === "forged") return { body: JSON.stringify(feedOf(1320, {}, OTHER)) };
+      return { body: JSON.stringify(withEarlier(feedOf(build), [feedOf(1290)])) };
+    });
+    t.after(() => server.close());
+    const updates = installed(dir, "1300", null, { origin: () => joined ? origin : null, registry: origin, devinManifest: `${origin}/devin`, agyManifests: `${origin}/agy`, clock: time.clock, stationOnly });
+    t.after(() => updates.close());
+    const own = updates as unknown as {
+      readRuntime(kind: string): Promise<unknown>;
+      updateStation(): Promise<void>;
+      checking: Promise<void> | null;
+      items: { station: { channel: string | null } };
+      lastCheck: number | null;
+      checkedAt: number | null;
+      look(): Promise<void>;
+    };
+    const readRuntime = own.readRuntime.bind(updates);
+    own.readRuntime = (kind) => ((reads.runtimes += 1), readRuntime(kind));
+    const publish = (next: Response) => { build = next; };
+    const advance = async (ms: number) => {
+      await time.adjust(ms);
+      await own.checking;
+    };
+    return { dir, updates, own, reads, publish, advance, leave: () => { joined = false; } };
+  }
+
+  for (const stationOnly of [false, true]) {
+    test(`six hours without a release notification trigger an automatic update (stationOnly=${stationOnly})`, async (t) => {
+      const { dir, updates, own, reads, publish, advance } = await periodicStation(t, stationOnly);
+      new ConfigFile(dir).update((raw) => (raw.autoUpdate = true));
+      const install = t.mock.method(own, "updateStation", async () => {});
+      updates.start();
+      await advance(0);
+      assert.equal(station(updates).latest, "0.1.1300");
+      const first = reads.runtimes;
+      assert.equal(first > 0, !stationOnly);
+      publish(1310);
+      await advance(sixHours - 1);
+      assert.equal(reads.feeds, 1);
+      assert.equal(install.mock.callCount(), 0);
+      await advance(1);
+      assert.deepEqual(reads, { feeds: 2, runtimes: first * 2 });
+      assert.equal(station(updates).latest, "0.1.1310");
+      assert.equal(station(updates).newer, true);
+      assert.ok(install.mock.callCount() > 0);
+    });
+  }
+
+  test("a periodic feed failure keeps the six-hour schedule and the next check finds the release", async (t) => {
+    const { updates, own, reads, publish, advance } = await periodicStation(t);
+    publish(1310);
+    updates.start();
+    await advance(0);
+    const first = reads.runtimes;
+    assert.ok(first > 0);
+    assert.equal(station(updates).latest, "0.1.1310");
+    assert.deepEqual(station(updates).earlier, ["0.1.1290"]);
+    publish(null);
+    await advance(sixHours);
+    assert.deepEqual(reads, { feeds: 2, runtimes: first * 2 });
+    assert.deepEqual([own.lastCheck, own.checkedAt], [sixHours, sixHours]);
+    assert.equal(station(updates).latest, "0.1.1310");
+    assert.equal(station(updates).newer, true);
+    assert.deepEqual(station(updates).earlier, ["0.1.1290"]);
+    publish(1320);
+    await advance(60_000);
+    assert.deepEqual(reads, { feeds: 2, runtimes: first * 2 });
+    // Check eligibility without changing the settings, which would reschedule the next read.
+    const auto = t.mock.method(updates, "auto", () => true);
+    assert.equal(updates.toUpdateTo(), "0.1.1310");
+    auto.mock.restore();
+    await advance(sixHours - 60_000);
+    assert.deepEqual(reads, { feeds: 3, runtimes: first * 3 });
+    assert.equal(station(updates).latest, "0.1.1320");
+    assert.equal(station(updates).newer, true);
+  });
+
+  test("a missing channel at six hours triggers one full check", async (t) => {
+    const { updates, own, reads, advance } = await periodicStation(t);
+    await updates.check();
+    own.items.station.channel = null;
+    const check = t.mock.method(updates, "check");
+    await advance(sixHours);
+    await own.look();
+    assert.deepEqual(check.mock.calls.map(({ arguments: [station = true, runtimes = true] }) => [station, runtimes]), [[true, true]]);
+    assert.equal(reads.feeds, 2);
+  });
+
+  for (const reason of ["channel change", "invalid signature", "workspace exit"] as const) {
+    test(`a truncated feed keeps the release, then clears it on ${reason}`, async (t) => {
+      const { updates, publish, leave } = await periodicStation(t, true);
+      publish(1310);
+      await updates.check();
+      publish("truncated");
+      await updates.check();
+      assert.equal(station(updates).latest, "0.1.1310");
+      if (reason === "channel change") {
+        publish(null);
+        await updates.setChannel("beta");
+      } else {
+        if (reason === "workspace exit") leave();
+        else publish("forged");
+        await updates.check();
+      }
+      const { latest, newer, earlier } = station(updates);
+      assert.deepEqual([latest, newer, earlier], [undefined, false, undefined]);
+    });
+  }
+
+  test("an early look reads only a missing station feed and keeps the runtime deadline", async (t) => {
+    const { updates, own, reads, advance } = await periodicStation(t);
+    await updates.check();
+    const first = reads.runtimes;
+    await advance(60_000);
+    await own.look();
+    assert.deepEqual(reads, { feeds: 1, runtimes: first });
+    own.items.station.channel = null;
+    await own.look();
+    assert.deepEqual(reads, { feeds: 2, runtimes: first });
+    assert.deepEqual([own.lastCheck, own.checkedAt], [0, 0]);
+  });
+
+  /// A station whose runtimes' readings are counted (each `readRuntime`, Codex's host check, the npm registry asked),
+  /// on a cloud whose feeds say the release it runs (nothing to update to), each feed asked counted.
+  async function countedReadings(t: { after: (f: () => unknown) => void }) {
+    const dir = temp();
+    const counts = { runtimes: 0, probes: 0, registry: 0 };
+    const [origin, server, asked] = await cloudWithRelease("0.1.1300", "1300", false, undefined, {
+      "station-beta.json": () => ({ body: JSON.stringify(feedOf(1300)) }),
+    });
+    t.after(() => server.close());
+    const [registry, registryServer] = await serve(() => ((counts.registry += 1), null));
+    t.after(() => registryServer.close());
+    const bin = join(dir, "bin");
+    script(join(bin, "codex"), "#!/bin/sh\necho codex-cli 0.46.0\n");
+    const updates = installed(dir, "1300", null, { origin: () => origin, registry, env: { PATH: withSystem(bin) }, codexHostProbe: async () => ((counts.probes += 1), null) });
+    t.after(() => updates.close());
+    const own = updates as unknown as { readRuntime: (kind: string) => Promise<unknown>; readStation: (channel: string) => Promise<unknown>; lastCheck: number | null; checking: Promise<void> | null };
+    const readRuntime = own.readRuntime.bind(updates);
+    own.readRuntime = (kind) => ((counts.runtimes += 1), readRuntime(kind));
+    const feeds = () => asked.filter((p) => p.startsWith("/releases/station")).length;
+    const reset = () => Object.assign(counts, { runtimes: 0, probes: 0, registry: 0 });
+    return { dir, updates, own, counts, feeds, reset };
+  }
+
+  // Each release the cloud said was out (one a platform, six in 80 s), each change of a setting and each update's end
+  // read every runtime's version again: their commands and the npm registry each time, for the station's feed alone.
+  test("a release said to be out, a setting changed and an update's end read the station's feed alone, not the runtimes", { skip: WINDOWS && "a shell script as codex" }, async (t) => {
+    const { dir, updates, own, counts, feeds, reset } = await countedReadings(t);
+    // Asked from a page (POST /updates/check): every runtime read, the registry asked.
+    await updates.check();
+    assert.ok(counts.runtimes > 0 && counts.probes === 1, `the runtimes read as asked (${JSON.stringify(counts)})`);
+    const lastCheck = own.lastCheck;
+    assert.notEqual(lastCheck, null);
+    const stationOnly = async (what: string, f: () => Promise<unknown>) => {
+      reset();
+      const before = feeds();
+      await f();
+      await until(`${what}: its reading ended`, () => own.checking === null, t.signal);
+      assert.ok(feeds() > before, `${what}: the station's feed read`);
+      assert.deepEqual(counts, { runtimes: 0, probes: 0, registry: 0 }, `${what}: no runtime read`);
+      assert.equal(own.lastCheck, lastCheck, `${what}: the runtimes' next reading not put off`);
+    };
+    await stationOnly("a release out", () => updates.check(true, false));
+    await stationOnly("the channel set", () => updates.setChannel("beta"));
+    await stationOnly("the channel set back", () => updates.setChannel("stable"));
+    await stationOnly("updating by itself turned on", () => updates.setAuto(true));
+    const runDir = join(dir, "run");
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(runDir, "update.step"), "handoff\n");
+    writeFileSync(join(runDir, "update.exit"), "0\n");
+    await stationOnly("an update ended", async () => {
+      const before = feeds();
+      await updates.follow({ at: Date.now(), from: "0.1.1299" });
+      // (the reading after it is spawned)
+      await until("the feed read after the update", () => feeds() > before, t.signal);
+    });
+    // Asked from a page again: the runtimes read again.
+    reset();
+    await updates.check();
+    assert.ok(counts.runtimes > 0 && counts.probes === 1, `the runtimes read again as asked (${JSON.stringify(counts)})`);
+  });
+
+  test("a station-only reading asked while one goes on stays station-only, and one with the runtimes asked meanwhile keeps them", { skip: WINDOWS && "a shell script as codex" }, async (t) => {
+    const { own, updates, counts, feeds, reset } = await countedReadings(t);
+    const read = own.readRuntime;
+    // The runtimes' reading held until let go.
+    let letRuntimes = () => {};
+    let held: Promise<void> = new Promise((r) => (letRuntimes = r));
+    own.readRuntime = async (kind) => {
+      const got = read(kind);
+      await held;
+      return got;
+    };
+    const whole = updates.check(true, true);
+    await until("the runtimes being read", () => counts.runtimes > 0, t.signal);
+    const runtimesNow = counts.runtimes;
+    const feedsBefore = feeds();
+    const releaseOut = updates.check(true, false);
+    letRuntimes();
+    await Promise.all([whole, releaseOut]);
+    assert.equal(counts.runtimes, runtimesNow, "the reading after (a release out) reads no runtime");
+    assert.ok(feeds() > feedsBefore, "the reading after reads the feed again");
+
+    // The other way: a station-only reading under way, the station's feed held; a whole reading asked meanwhile.
+    reset();
+    own.readRuntime = read;
+    const readStation = own.readStation.bind(updates);
+    let letStation = () => {};
+    held = new Promise((r) => (letStation = r));
+    own.readStation = async (channel) => {
+      await held;
+      return readStation(channel);
+    };
+    const lastCheck = own.lastCheck;
+    const out = updates.check(true, false);
+    const asked = updates.check(true, true);
+    letStation();
+    await Promise.all([out, asked]);
+    assert.ok(counts.runtimes > 0 && counts.probes === 1, `the reading after keeps the runtimes (${JSON.stringify(counts)})`);
+    assert.notEqual(own.lastCheck, lastCheck);
+  });
+
   test("a station not installed by the installer, or not in a workspace, is not updated here", async (t) => {
     const dir = temp();
     const app = join(dir, "elsewhere");
     mkdirSync(app);
     writeFileSync(join(app, "BUILD"), "1300");
-    const updates = new Updates({ app, data: dir, config: new ConfigFile(dir), origin: () => "http://127.0.0.1:1", registry: "http://127.0.0.1:1", devinManifest: "http://127.0.0.1:1", agyManifests: "http://127.0.0.1:1", env: { PATH: "/nowhere" } });
+    const updates = new Updates({ app, data: dir, config: new ConfigFile(dir), origin: () => "http://127.0.0.1:1", registry: "http://127.0.0.1:1", devinManifest: "http://127.0.0.1:1", agyManifests: "http://127.0.0.1:1", env: { PATH: "/nowhere", HOME: dir } });
     t.after(() => updates.close());
     await updates.check();
     let line = station(updates);
@@ -1077,7 +1362,8 @@ esac
 prefix=
 while [ $# -gt 0 ]; do [ "$1" = --prefix ] && prefix="$2"; shift; done
 ${WINDOWS
-  ? `printf '@echo grok 1.0.62 (1474f9cb)\\r\\n' > "$prefix/grok.cmd"`
+  ? `mkdir -p "$prefix"
+printf '@echo grok 1.0.62 (1474f9cb)\\r\\n' > "$prefix/grok.cmd"`
   : `pkg="$prefix/lib/node_modules/@xai-official/grok"
 mkdir -p "$pkg/bin" "$prefix/bin"
 printf '#!/bin/sh\\necho "grok 1.0.62 (1474f9cb)"\\n' > "$pkg/bin/grok"
@@ -1122,19 +1408,97 @@ echo "added 1 package"
     await updates.update("grok", "zh");
     await until("installed", () => grok().state !== "updating", t.signal);
     assert.deepEqual([grok().installed, grok().version, grok().state, grok().message], [true, "1.0.62", "idle", undefined]);
-    // Nothing of the download left beside it, nothing put in ~/.local/bin; the station's PATH has it, last.
-    assert.deepEqual(readdirSync(join(data, "node")), [own.build.dist]);
+    // Nothing of the download left beside it, nothing put in ~/.local/bin; global prefix precedes Node's bin on PATH.
+    assert.deepEqual(readdirSync(join(data, "node")).sort(), ["global", own.build.dist]);
     if (!WINDOWS) assert.deepEqual(readdirSync(bin), ["claude"]);
-    assert.ok(machine.pathOf(env).endsWith(own.bin), machine.pathOf(env));
+    const globalBin = join(own.global, own.build.bin);
+    assert.ok(machine.pathOf(env).endsWith(`${delimiter}${globalBin}${delimiter}${own.bin}`), machine.pathOf(env));
     assert.equal((await findCommandSoon("npm", env))!.onPath.toLowerCase(), join(own.bin, own.build.npm).toLowerCase());
-    // A station started again finds it there; Grok Build updated with that Node's npm.
+    // A station started again finds it there; Grok Build updated in global prefix with that Node's npm.
     const again: Env = { PATH: withSystem(bin), HOME: home };
     const later = installed(data, "1300", null, { registry: base, nodeDist: `${base}/dist`, env: again });
     t.after(() => later.close());
     assert.equal(machine.pathOf(again), machine.pathOf(env));
     if (!WINDOWS) {
-      assert.deepEqual(await howToUpdateSoon("grok", (await findCommandSoon("grok", env))!, env), { program: join(own.bin, "npm"), args: ["install", "-g", "@xai-official/grok@latest", "--prefix", own.at] });
+      assert.deepEqual(await howToUpdateSoon("grok", (await findCommandSoon("grok", env))!, env, data), { program: join(own.bin, "npm"), args: ["install", "-g", "@xai-official/grok@latest", "--prefix", own.global] });
     }
+  });
+
+  test("FB-193: ownNode global prefix avoids node-v* dir, migrates legacy updates, and keeps global ahead of node-v* on PATH", async () => {
+    // 1. Windows & POSIX legacy node-v* prefix detection and redirect.
+    const winData = "C:\\Users\\lin\\AppData\\Local\\stillfail";
+    const winLegacy = `${winData}\\node\\node-v24.22.1-win-x64`;
+    const winGlobal = `${winData}\\node\\global`;
+    assert.equal(isOwnNodeDir(winLegacy, winData, true), true);
+    assert.equal(isOwnNodeDir(winLegacy.toUpperCase(), winData, true), true);
+    assert.equal(isOwnNodeDir(winGlobal, winData, true), false);
+    assert.equal(isOwnNodeDir("C:\\Users\\lin\\AppData\\Roaming\\npm", winData, true), false);
+    assert.equal(isOwnNodeDir("C:\\other\\node\\node-v24.22.1-win-x64", winData, true), false);
+    const redirected = redirectOwnNodePrefix({
+      program: `${winLegacy}\\npm.cmd`,
+      args: ["install", "-g", "@openai/codex@latest", "--prefix", winLegacy],
+    }, winData, true);
+    assert.deepEqual(redirected, {
+      program: `${winLegacy}\\npm.cmd`,
+      args: ["install", "-g", "@openai/codex@latest", "--prefix", winGlobal],
+    });
+    assert.deepEqual(redirectOwnNodePrefix({
+      program: `${winLegacy}\\npm.cmd`,
+      args: ["install", "-g", "@openai/codex@latest", "--prefix", winLegacy],
+    }, "C:/Users/lin/AppData/Local/stillfail/", true), {
+      program: `${winLegacy}\\npm.cmd`,
+      args: ["install", "-g", "@openai/codex@latest", "--prefix", winGlobal],
+    });
+    const external = {
+      program: "C:\\Program Files\\nodejs\\npm.cmd",
+      args: ["install", "-g", "@openai/codex@latest", "--prefix", "C:\\Users\\lin\\AppData\\Roaming\\npm"],
+    };
+    assert.deepEqual(redirectOwnNodePrefix(external, winData, true), external);
+
+    // 2. PATH ordering: putOwnNodesSoon inserts newly created global[/bin] ahead of already-present node-v*.
+    const dir = temp();
+    const data = join(dir, "data");
+    const own = ownNode(data, "24.22.1")!;
+    mkdirSync(own.bin, { recursive: true });
+    script(join(own.bin, own.build.npm), "#!/bin/sh\nexit 0\n");
+    const sysBin = join(dir, "sys");
+    mkdirSync(sysBin, { recursive: true });
+    const env: Env = { PATH: sysBin };
+    putOwnNodes(env, data);
+    assert.equal(machine.pathOf(env), `${sysBin}${delimiter}${own.bin}`);
+
+    // Second runtime install via already-installed ownNode npm on PATH still targets own.global.
+    assert.deepEqual(await howToInstallSoon("dsh", env, own), {
+      program: join(own.bin, own.build.npm),
+      args: ["install", "-g", "@deepseek-ai/dsh@latest", "--prefix", own.global],
+    });
+    assert.deepEqual(await howToInstallSoon("codex", env, own), {
+      program: join(own.bin, own.build.npm),
+      args: ["install", "-g", "@openai/codex@latest", "--prefix", own.global],
+    });
+
+    // Legacy CLI in node-v*: update migrates --prefix to own.global, uninstall still removes from node-v*.
+    if (!WINDOWS) {
+      const legacyReal = join(own.at, "lib", "node_modules", "@xai-official", "grok", "bin", "grok");
+      const legacyFound: Found = { onPath: join(own.bin, "grok"), real: legacyReal };
+      assert.deepEqual(await howToUpdateSoon("grok", legacyFound, env, data), {
+        program: join(own.bin, "npm"),
+        args: ["install", "-g", "@xai-official/grok@latest", "--prefix", own.global],
+      });
+      assert.deepEqual(await howToUninstallSoon("grok", legacyFound, env), {
+        program: join(own.bin, "npm"),
+        args: ["uninstall", "-g", "@xai-official/grok", "--prefix", own.at],
+      });
+    }
+
+    // Creating global[/bin] later and calling putOwnNodesSoon inserts it ahead of own.bin and stays idempotent.
+    const globalBin = join(own.global, own.build.bin);
+    mkdirSync(globalBin, { recursive: true });
+    await putOwnNodesSoon(env, data);
+    const wantPath = `${sysBin}${delimiter}${globalBin}${delimiter}${own.bin}`;
+    assert.equal(machine.pathOf(env), wantPath);
+    await putOwnNodesSoon(env, data);
+    assert.equal(machine.pathOf(env), wantPath);
   });
 
   test("a Node whose download does not match nodejs.org's checksum is not installed, nor anything with it", async (t) => {
@@ -1356,8 +1720,8 @@ INSTALLER
     // Without npm: Codex by its own installer (a shell script: on Windows, a Node of the station's npm).
     const own = ownNode(join("/", "data"), "24.22.1")!;
     const build = machine.nodeBuild("24.22.1")!;
-    assert.deepEqual(own, { version: "24.22.1", build, at: join("/", "data", "node", build.dist), bin: join("/", "data", "node", build.dist, build.bin) });
-    const ownNpm = (pkg: string) => ({ program: join(own.bin, build.npm), args: ["install", "-g", pkg, "--prefix", own.at], node: own });
+    assert.deepEqual(own, { version: "24.22.1", build, at: join("/", "data", "node", build.dist), bin: join("/", "data", "node", build.dist, build.bin), global: ownNodeGlobal(join("/", "data")) });
+    const ownNpm = (pkg: string) => ({ program: join(own.bin, build.npm), args: ["install", "-g", pkg, "--prefix", own.global], node: own });
     if (WINDOWS) assert.deepEqual(await howToInstallSoon("codex", bare, own), ownNpm("@openai/codex@latest"));
     else assert.equal((await howToInstallSoon("codex", bare, own) as any).args[2], "stillfail-codex-install");
     // DeepSeek Harness and Grok Build by npm: the machine's, else a Node of the station's put in place first, into it.
@@ -1526,7 +1890,7 @@ describe("going back to a release before the one the station runs", { skip: WIND
   /// A station on 1300 (updating by itself when `auto`), the stable feed's latest (`latest`, 1310) naming before it `earlier`
   /// (default: 1300, 1290, 1280 signed by a key no station takes, 1270 with no build for this machine), each archive
   /// under its own name (`archive`: what the cloud answers for it instead); the installer puts `to`'s BUILD in place.
-  async function backCase(t: { after: (f: () => unknown) => void; signal: AbortSignal }, o: { auto?: boolean; latest?: string; to?: string; earlier?: object[]; archive?: (build: number) => Said } = {}) {
+  async function backCase(t: { after: (f: () => unknown) => void; signal: AbortSignal }, o: { auto?: boolean; latest?: string; to?: string; earlier?: object[]; archive?: (build: number) => Said; env?: Record<string, string> } = {}) {
     const dir = temp();
     const tmp = join(dir, "tmp");
     mkdirSync(tmp);
@@ -1540,7 +1904,7 @@ describe("going back to a release before the one the station runs", { skip: WIND
     const latest = o.latest ?? "0.1.1310";
     const [origin, server, asked, , installer] = await cloudWithRelease(latest, (o.to ?? "0.1.1290").split(".").at(-1)!, false, withEarlier(feedOf(Number(latest.split(".").at(-1))), earlier), files);
     t.after(() => server.close());
-    const updates = installed(data, "1300", "stable\n", { origin: () => origin, env: { PATH: "/usr/bin:/bin" } }, installer);
+    const updates = installed(data, "1300", "stable\n", { origin: () => origin, env: { PATH: "/usr/bin:/bin", ...o.env } }, installer);
     t.after(() => updates.close());
     // (on once its feed is read: on before, it would update itself to the latest as it reads it)
     const check = async () => {
@@ -1576,7 +1940,8 @@ describe("going back to a release before the one the station runs", { skip: WIND
   test("gone back to: its archive downloaded and checked here, handed to the installer, updating by itself off until a release newer than the one left", shInstaller, async (t) => {
     // (the release it left the latest: one newer out would turn updating by itself on again as the station reads what is
     // out after going back, and update it to that)
-    const c = await backCase(t, { auto: true, latest: "0.1.1300" });
+    // (started by an installer that named the build it installed: never passed on to another one)
+    const c = await backCase(t, { auto: true, latest: "0.1.1300", env: { STILLFAIL_RELEASE_BUILD: "1300" } });
     await c.check();
     await c.updates.update("station", "zh", "0.1.1290");
     await until("ended", () => station(c.updates).state !== "updating", t.signal);
@@ -1584,6 +1949,7 @@ describe("going back to a release before the one the station runs", { skip: WIND
     const [, saw] = readFileSync(join(c.data, "installer-saw"), "utf8").trim().split("\n");
     assert.equal(saw!.split(" ")[1], shaOf(archiveOf(1290)), "told the signed hash of the release gone back to");
     assert.ok(readFileSync(join(c.data, "handed")).equals(archiveOf(1290)), "handed its archive");
+    assert.equal(readFileSync(join(c.data, "installer-build"), "utf8").trim(), "none", "no build this process was started with");
     assert.ok(c.asked.includes(`/releases/${kept(1290)}`), c.asked.join());
     assert.equal(readFileSync(join(c.data, "app", "BUILD"), "utf8").trim(), "1290");
     assert.equal(c.config().autoUpdate, false);
@@ -1750,4 +2116,28 @@ describe("a download's progress told at most every two seconds", () => {
     await pass(time, 2_000);
     assert.equal(told.length, 4, "nothing held back left");
   });
+});
+
+test("Qoder editions locate the CLI and install the matching package", async () => {
+  for (const [id, command, pkg] of [
+    ["qoder", "qodercli", "@qoder-ai/qodercli"],
+    ["qodercn", "qoderclicn", "@qodercn-ai/qoderclicn"],
+  ] as const) {
+    assert.equal(kindCommand(id), command);
+    assert.equal(kindPackage(id), pkg);
+    const own = ownNode("/data", "24.22.1")!;
+    const plan = await howToInstallSoon(id, { PATH: "/nowhere" }, own);
+    assert.ok(!(plan instanceof Unable));
+    assert.deepEqual(plan.args, ["install", "-g", pkg + "@latest", "--prefix", own.global]);
+    if (!WINDOWS) {
+      for (const root of ["Cellar", "Caskroom"]) {
+        const path = "/opt/homebrew/" + root + "/" + id + "/1.0/bin/" + command;
+        const managed = await howToUpdateSoon(id, { onPath: path, real: path }, {});
+        assert.ok(managed instanceof Unable);
+        assert.equal(managed.key, "station.updates.brewManaged");
+      }
+      const bin = "/home/user/.local/bin/" + command;
+      assert.deepEqual(await howToUpdateSoon(id, { onPath: bin, real: bin }, {}), { program: bin, args: ["update"] });
+    }
+  }
 });
